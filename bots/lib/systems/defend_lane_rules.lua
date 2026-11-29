@@ -349,8 +349,9 @@ end
 --   held   { lane, at } from the last pick, or nil
 --   now    game time
 -- Returns the rim, why ("heroes" | "hold" | "more-heroes" | "hold-over"), and the time the hold started.
--- The hold applies only while that rim still has heroes. Another rim takes over immediately when it has
--- HERO_RIM_MARGIN more heroes, or when the hold has run out.
+-- The hold lasts HERO_RIM_HOLD seconds even when that entrance is empty for a frame (heroes walking
+-- between the Ancient and a lane). Another rim takes over immediately when it has HERO_RIM_MARGIN
+-- more heroes than the held count, or when the hold has run out.
 function DefendLaneRules.PickHeroRim(rims, held, now)
 	now = now or 0
 	local best = nil
@@ -363,10 +364,8 @@ function DefendLaneRules.PickHeroRim(rims, held, now)
 			end
 		end
 	end
-	if best == nil then
-		return nil, nil, nil
-	end
-	if held ~= nil and held.lane ~= nil and now - (held.at or -999) < DefendLaneRules.HERO_RIM_HOLD then
+	local holding = held ~= nil and held.lane ~= nil and now - (held.at or -999) < DefendLaneRules.HERO_RIM_HOLD
+	if holding then
 		local heldRim = nil
 		for _, rim in ipairs(rims) do
 			if rim.lane == held.lane and rim.why == "heroes" then
@@ -374,13 +373,26 @@ function DefendLaneRules.PickHeroRim(rims, held, now)
 				break
 			end
 		end
-		if heldRim ~= nil and best.lane ~= heldRim.lane then
+		if heldRim == nil then
+			-- Game 093, 50:33: Dire's rim went bot to base to mid in 2s, both why=hold-over. An
+			-- empty frame dropped the hold, so the next entrance won at once. Keep the lane, and
+			-- compare a new rim to the count we stored, not to zero.
+			local stored = held.heroes or 0
+			if best ~= nil and (best.heroes or 0) - stored >= DefendLaneRules.HERO_RIM_MARGIN then
+				return best, "more-heroes", now
+			end
+			return { lane = held.lane, heroes = stored, why = "heroes" }, "hold", held.at
+		end
+		if best ~= nil and best.lane ~= heldRim.lane then
 			local extra = (best.heroes or 0) - (heldRim.heroes or 0)
 			if extra < DefendLaneRules.HERO_RIM_MARGIN then
 				return heldRim, "hold", held.at
 			end
 			return best, "more-heroes", now
 		end
+	end
+	if best == nil then
+		return nil, nil, nil
 	end
 	local why = "heroes"
 	if held ~= nil and held.lane ~= nil and held.lane ~= best.lane then

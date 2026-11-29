@@ -344,4 +344,25 @@ T.test("base split (#295): a hero rim holds for 5s unless another has 2 more her
 	assign, _, _, _, why = R.AssignRims(rims, three, {}, { lane = "base", at = 100, heroes = 4 }, 106)
 	T.eq(assign.a, "mid")
 	T.eq(why, "hold-over")
+	-- The held entrance empties for a frame while heroes walk to another one: the hold stays.
+	local emptied = {
+		{ lane = "mid", why = "heroes", heroes = 1, need = 2, alive = true },
+		{ lane = "base", why = nil, heroes = 0, need = 0, alive = false },
+	}
+	assign, _, _, held, why = R.AssignRims(emptied, three, {}, { lane = "base", at = 100, heroes = 4 }, 102)
+	T.eq(assign.a, "base", "an empty frame does not end the hold")
+	T.eq(why, "hold")
+	T.eq(held.at, 100)
+	emptied[1].heroes = 6
+	assign, _, _, _, why = R.AssignRims(emptied, three, {}, { lane = "base", at = 100, heroes = 4 }, 103)
+	T.eq(assign.a, "mid", "two more than the count we held")
+	T.eq(why, "more-heroes")
+	local none = {
+		{ lane = "mid", why = nil, heroes = 0, need = 0, alive = false },
+		{ lane = "base", why = nil, heroes = 0, need = 0, alive = false },
+	}
+	assign, _, _, held, why = R.AssignRims(none, three, {}, { lane = "base", at = 100, heroes = 4 }, 104)
+	T.eq(assign.a, "base", "nobody at a rim yet: stay")
+	T.eq(why, "hold")
+	T.eq(held.at, 100)
 end)
