@@ -345,6 +345,11 @@ function PushRules.FinishHold(s)
 	if (s.hp or 1) < 0.3 then
 		return false, "low-hp"
 	end
+	-- The tower shoots this bot and no allied creep is in its reach (#305, game 095: Weaver 92% -> 25% under Dire's
+	-- bottom T1 with holders=0). Also while Glyphed: the multishot hits harder.
+	if s.tanking then
+		return false, "tanking"
+	end
 	if s.glyphed then
 		return true, "glyph"
 	end

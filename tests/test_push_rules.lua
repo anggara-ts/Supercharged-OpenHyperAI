@@ -549,6 +549,9 @@ T.test("finish hold: keeps a finishable tower through the gates, drops with a re
 	T.eq(dropWhy({ hp = 0.2 }), "low-hp", "low HP")
 	T.eq(dropWhy({ age = 16 }), "timeout", "15s cap")
 	T.eq(dropWhy({ baseThreat = true }), "base", "our base hit")
+	-- Game 095 t=544 (#305): the tower shoots this bot, no allied creep under it.
+	T.eq(dropWhy({ tanking = true }), "tanking", "tanking the tower")
+	T.eq(dropWhy({ tanking = true, glyphed = true }), "tanking", "tanking a Glyphed tower")
 end)
 
 -- Two return values as "a/b" (T.eq compares with ~=, so not tables).

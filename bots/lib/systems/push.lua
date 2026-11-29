@@ -1259,14 +1259,7 @@ function Push.GetPushDesireHelper(bot, lane)
 			return false
 		end
 		do
-			local towerAllies = 0
-			local damage5s = 0
-			for _, ally in pairs(Fu.GetAlliesNearLoc(tower:GetLocation(), 1200) or {}) do
-				if Fu.IsValidHero(ally) and not ally:IsIllusion() then
-					towerAllies = towerAllies + 1
-					damage5s = damage5s + (ally:GetEstimatedDamageToTarget(true, tower, 5.0, DAMAGE_TYPE_ALL) or 0)
-				end
-			end
+			local towerAllies, damage5s = Push.TowerHitters(tower)
 			local towerHp = tower:GetHealth()
 			local finish = towerAllies >= 2
 				and (towerHp / math.max(1, tower:GetMaxHealth()) < 0.25 or damage5s >= towerHp)
@@ -2027,6 +2020,36 @@ end
 -- and Wyvern TP'd to a creep-only defend; the tower lived). Once FinishTower fires, the push holds at 0.9 on that lane
 -- through every gate while PushRules.FinishHold says so: no TP out, PushThink hits the tower.
 -- Lines: [SHy-PUSH] finish-hold why=gate:<the gate it overrode> (throttled), finish-drop why=, finish-done.
+-- Our heroes at a tower for the finish rules, and their damage over 5s (#12). A human counts only while attacking the
+-- tower (#305, game 095 t=537: Weaver alone at Dire's bottom T1 with the human near but not hitting read
+-- `allies=2 dmg5s=1291`; the tower lost about 100 per 5s, and the hold took Weaver from 92% to 25%).
+function Push.TowerHitters(tower)
+	local allies, damage5s = 0, 0
+	for _, ally in pairs(Fu.GetAlliesNearLoc(tower:GetLocation(), 1200) or {}) do
+		if Fu.IsValidHero(ally) and not ally:IsIllusion() and (ally:IsBot() or ally:GetAttackTarget() == tower) then
+			allies = allies + 1
+			damage5s = damage5s + (ally:GetEstimatedDamageToTarget(true, tower, 5.0, DAMAGE_TYPE_ALL) or 0)
+		end
+	end
+	return allies, damage5s
+end
+-- The tower shoots this bot and no allied lane creep stands in its reach to take the shots back (#305, game 095 t=544:
+-- `in-enemy-tower ... towerOnMe=true holders=0`, the hold kept Weaver hitting it).
+function Push.TowerTanking(bot, tower)
+	if tower:GetAttackTarget() ~= bot then
+		return false
+	end
+	local okRange, range = pcall(function()
+		return tower:GetAttackRange()
+	end)
+	local reach = ((okRange and type(range) == "number" and range > 0) and range or 700) + 100
+	for _, creep in ipairs(bot:GetNearbyLaneCreeps(1600, false) or {}) do
+		if Fu.IsValid(creep) and creep:IsAlive() and GetUnitToUnitDistance(creep, tower) <= reach then
+			return false
+		end
+	end
+	return true
+end
 local function FinishHoldDesire(bot, lane, desire)
 	local hold = bot._finishHold
 	if hold == nil or hold.lane ~= lane then
@@ -2036,14 +2059,11 @@ local function FinishHoldDesire(bot, lane, desire)
 	local tower = hold.tower
 	local towerAlive = Fu.IsValidBuilding(tower) and tower:IsAlive()
 	local allies, damage5s, enemiesNear = 0, 0, 0
+	local tanking = false
 	if towerAlive then
-		for _, ally in pairs(Fu.GetAlliesNearLoc(tower:GetLocation(), 1200) or {}) do
-			if Fu.IsValidHero(ally) and not ally:IsIllusion() then
-				allies = allies + 1
-				damage5s = damage5s + (ally:GetEstimatedDamageToTarget(true, tower, 5.0, DAMAGE_TYPE_ALL) or 0)
-			end
-		end
+		allies, damage5s = Push.TowerHitters(tower)
 		enemiesNear = #(Fu.GetEnemiesNearLoc(tower:GetLocation(), 1200) or {})
+		tanking = Push.TowerTanking(bot, tower)
 	end
 	-- The Glyph pauses the hold (PushRules.FinishHold): its seconds don't count toward the 15s cap.
 	local glyphed = towerAlive and tower:HasModifier("modifier_fountain_glyph")
@@ -2061,10 +2081,21 @@ local function FinishHoldDesire(bot, lane, desire)
 		towerHp = towerAlive and tower:GetHealth() or 0,
 		hp = Fu.GetHP(bot),
 		age = now - hold.start - (hold.paused or 0),
+		tanking = tanking,
 	})
 	if not keep then
 		bot._finishHold = nil
 		bot._finishHoldActiveAt = nil
+		if why == "tanking" then
+			-- Out of the tower's reach: the laning mode's tower exit walks there for 1.5s (#71,
+			-- mode_laning_generic.lua TowerExit).
+			local okRange, range = pcall(function()
+				return tower:GetAttackRange()
+			end)
+			local reach = (okRange and type(range) == "number" and range > 0) and range or 700
+			bot._towerExitTo = Fu.AdjustLocationWithOffsetTowardsFountain(tower:GetLocation(), reach + 350)
+			bot._towerExitUntil = now + 1.5
+		end
 		-- FinishTower arms a new hold on the next think while the tower still qualifies, so the same drop came every
 		-- think (game 074 t=1308-1325: 88 lines of finish-drop why=glyph). Printed when the reason or the tower changes,
 		-- or 10s after the last one.
