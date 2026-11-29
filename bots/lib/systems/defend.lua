@@ -1592,7 +1592,19 @@ function Defend.GetDefendDesireHelper(bot, lane)
 	local defendLocation = isAliveBuilding(building) and building:GetLocation()
 		or GetLaneFrontLocation(ourTeam, lane, 0)
 	local enemiesNearDefendLoc = Fu.GetLastSeenEnemiesNearLoc(defendLocation, 2500)
-	local alliesNearDefendLoc = Fu.GetAlliesNearLoc(defendLocation, 2500)
+	local rawAlliesNearDefendLoc = Fu.GetAlliesNearLoc(defendLocation, 2500)
+	-- A human who is not within PRESENT_RADIUS of the tower is not a defender here (#303): the bots must not count on them.
+	local alliesNearDefendLoc = Fu.TeamGroup.PresentList(rawAlliesNearDefendLoc, defendLocation)
+	if #alliesNearDefendLoc ~= #rawAlliesNearDefendLoc then
+		Fu.TeamGroup.Log(bot, "count", "far-human", {
+			{ "lane", tostring(laneNames[lane]) },
+			{ "tier", tier },
+			{ "raw_allies", #rawAlliesNearDefendLoc },
+			{ "present_allies", #alliesNearDefendLoc },
+			{ "humans_far", #rawAlliesNearDefendLoc - #alliesNearDefendLoc },
+			{ "why", "far-human" },
+		})
+	end
 	local alliesComing = #alliesNearDefendLoc + #Fu.Utils.GetAllyIdsInTpToLocation(defendLocation, 2500)
 	local position = Fu.GetPosition(bot)
 	local distanceToDefendLoc = GetUnitToLocationDistance(bot, defendLocation)
@@ -1637,7 +1649,7 @@ function Defend.GetDefendDesireHelper(bot, lane)
 				local i = 1
 				while i <= #GetTeamPlayers(ourTeam) do
 					local member = GetTeamMember(i)
-					if member ~= nil and member:IsAlive() and member ~= bot and not member:IsIllusion() then
+					if member ~= nil and member:IsAlive() and member ~= bot and member:IsBot() and not member:IsIllusion() then
 						local distance = GetUnitToLocationDistance(member, defendLocation)
 						if distance > 2500 and distance < distanceToDefendLoc - 500 then
 							closerAllies = closerAllies + 1
@@ -2421,18 +2433,114 @@ local function NearestAttackableHero(location, radius, bot)
 	end
 	return best, bestDist
 end
+-- A grouped push at a T1 / T2 and not enough of us grouped to follow up (#303): hold behind the tower, never walk in.
+-- A bot that is pressed steps back; otherwise it chips the one enemy within ChipReach (a ranged hero's attack, and the
+-- target its own spell rules aim at) and waits at the hold point. Logs lane-hold / lane-chip.
+local function LaneGroupHold(bot, lane, building, enemies, allies, group, info)
+	local TeamGroup = Fu.TeamGroup
+	local offset = StableOffset(bot)
+	local botLocation = bot:GetLocation()
+	local holdPoint = Fu.AdjustLocationWithOffsetTowardsFountain(building:GetLocation(), TeamGroup.HOLD_BEHIND)
+	local _, humansNear, humansFar = TeamGroup.PresentAllies(building:GetLocation(), defendRadius)
+	local fields = {
+		{ "lane", tostring(laneNames[lane]) },
+		{ "tier", info.tier or 0 },
+		{ "enemies", #enemies },
+		{ "present", #allies },
+		{ "grouped", group.grouped },
+		{ "need", group.need },
+		{ "humans_near", humansNear },
+		{ "humans_far", humansFar },
+		{ "tower_hp", group.towerHp or -1 },
+		{ "why", group.why },
+	}
+	local nearest, nearestDist = NearestAttackableHero(botLocation, defendRadius, bot)
+	if nearest ~= nil and TeamGroup.IsPressed(nearestDist) then
+		fields[#fields + 1] = { "pressed_by", (string.gsub(nearest:GetUnitName() or "?", "^npc_dota_hero_", "")) }
+		TeamGroup.Log(bot, "hold", "pressed", fields)
+		local away = Fu.AdjustLocationWithOffsetTowardsFountain(botLocation, 500)
+		return DefendStep(bot, lane, "lane-back", "pressed", "move", away, info)
+	end
+	local entries = {}
+	for _, enemy in ipairs(enemies) do
+		if Fu.IsValidHero(enemy) and Fu.CanBeAttacked(enemy) then
+			entries[#entries + 1] = { unit = enemy, dist = GetUnitToUnitDistance(bot, enemy) }
+		end
+	end
+	local reach = TeamGroup.ChipReach(bot:GetAttackRange())
+	local chip = TeamGroup.ChipTarget(entries, reach)
+	if chip ~= nil then
+		TeamGroup.Log(bot, "chip", "safe-range", {
+			{ "lane", tostring(laneNames[lane]) },
+			{ "target", (string.gsub(chip.unit:GetUnitName() or "?", "^npc_dota_hero_", "")) },
+			{ "dist", chip.dist },
+			{ "reach", reach },
+			{ "enemies", #enemies },
+			{ "present", #allies },
+			{ "grouped", group.grouped },
+			{ "need", group.need },
+			{ "why", "safe-range" },
+		})
+		bot:SetTarget(chip.unit)
+		if chip.dist <= bot:GetAttackRange() + 50 then
+			return DefendStep(bot, lane, "lane-chip", group.why, "attack", chip.unit, info)
+		end
+	else
+		TeamGroup.Log(bot, "hold", group.why, fields)
+	end
+	info.spotLoc = holdPoint
+	return DefendStep(bot, lane, "lane-hold", group.why, "move", vectorAdd(holdPoint, offset), info)
+end
 -- T1 / T2 still standing: hold the building, take on heroes there when we can, clear its creeps.
 local function LaneDefendThink(bot, lane, building, info)
 	local defendLocation = building:GetLocation()
 	local offset = StableOffset(bot)
 	local enemies = Fu.GetEnemiesNearLoc(defendLocation, defendRadius)
-	local allies = Fu.GetAlliesNearLoc(defendLocation, defendRadius)
+	local allies = Fu.TeamGroup.PresentList(Fu.GetAlliesNearLoc(defendLocation, defendRadius), defendLocation)
 	info.heroes, info.allies, info.spotLoc = #enemies, #allies, defendLocation
 	if #enemies >= 1 then
 		local ancient = GetAncient(ourTeam)
 		local ancientLow = ancient ~= nil and ancient:IsAlive() and Fu.GetHP(ancient) < 0.5
 		local now = DotaTime()
 		local even = #allies >= #enemies or ancientLow or Fu.WeAreStronger(bot, 2500)
+		-- A grouped push (3+ heroes) at the tower: gather first, go in only with allies grouped that can follow up (#303).
+		local group = nil
+		do
+			local grouped = Fu.TeamGroup.PresentAllies(bot:GetLocation(), Fu.TeamGroup.FOLLOW_RADIUS)
+			local towerHp = Fu.GetHP(building)
+			local action, why, need = Fu.TeamGroup.LaneDecision({
+				enemies = #enemies,
+				present = #allies,
+				grouped = grouped,
+				towerHp = towerHp,
+				stronger = even,
+				committed = now < (bot._teamGroupCommitUntil or -999),
+				order = bot._defendWhy == "order",
+			})
+			if action ~= nil then
+				group = { action = action, why = why, need = need, grouped = grouped, towerHp = towerHp }
+			end
+		end
+		if group ~= nil and group.action == "hold" then
+			bot._teamGroupCommitUntil = nil
+			bot._laneEvenSince = nil
+			return LaneGroupHold(bot, lane, building, enemies, allies, group, info)
+		end
+		if group ~= nil then
+			even = true
+			bot._laneBackUntil = nil
+			bot._teamGroupCommitUntil = now + Fu.TeamGroup.COMMIT_SECONDS
+			Fu.TeamGroup.Log(bot, "initiate", group.why, {
+				{ "lane", tostring(laneNames[lane]) },
+				{ "tier", info.tier or 0 },
+				{ "enemies", #enemies },
+				{ "present", #allies },
+				{ "grouped", group.grouped },
+				{ "need", group.need },
+				{ "tower_hp", group.towerHp or -1 },
+				{ "why", group.why },
+			})
+		end
 		if even then
 			bot._laneEvenSince = bot._laneEvenSince or now
 		else
