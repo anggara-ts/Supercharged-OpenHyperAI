@@ -366,3 +366,12 @@ T.test("base split (#295): a hero rim holds for 5s unless another has 2 more her
 	T.eq(why, "hold")
 	T.eq(held.at, 100)
 end)
+
+T.test("high ground: hg-fight and hg-back do not flip inside the hold (#294, game 095 t=4043)", function()
+	local R = rules()
+	T.eq(R.HoldHighGroundStep("hg-back", "hg-fight", 0.5), "hg-fight", "keeps the fight a second in")
+	T.eq(R.HoldHighGroundStep("hg-fight", "hg-back", 1), "hg-back", "keeps the step back")
+	T.eq(R.HoldHighGroundStep("hg-back", "hg-fight", R.HG_STEP_HOLD + 0.1), "hg-back", "switches after the hold")
+	T.eq(R.HoldHighGroundStep("ancient-heroes", "hg-fight", 0.5), "ancient-heroes", "other steps go through")
+	T.eq(R.HoldHighGroundStep("hg-back", nil, 0), "hg-back", "no earlier step")
+end)

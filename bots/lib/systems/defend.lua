@@ -1365,6 +1365,10 @@ function Defend.GetDefendDesireHelper(bot, lane)
 			if takeGroup then
 				bot._defendGroupUpUntil = DotaTime() + 1
 				bot._defendGroupUpPoint = group.point
+				-- The lane whose read set the point: each defend mode reads all three lanes, so the mid mode's Think
+				-- ran the top / bot siege's group-up (#294, game 095 t=4045-4061: Weaver `hg-step step=group-up
+				-- lane=mid` walking between `group-up lane=top` and `lane=bot` points behind the fountain).
+				bot._defendGroupUpLane = lane
 				if DotaTime() >= (bot._groupUpLogAt or -999) then
 					bot._groupUpLogAt = DotaTime() + 5
 					pcall(
@@ -2204,7 +2208,15 @@ end
 -- needs reads 0 on the base lanes and leaves the defence for farm or push. Urgent reasons (group-up, heroes at the
 -- Ancient, the last stand, a human ping) and lanes with a standing T3 or a T1 / T2 are left alone. Enemy heroes at a
 -- rim pull every bot there, at the desire the defend rules gave (outnumbered rules as before).
-local BASE_ASSIGN_KEEP = { ["group-up"] = true, ["ancient-heroes"] = true, ["ancient-last-stand"] = true, ping = true }
+-- A human's defend order (`order`, #294, game 095 t=4038: Weaver's forced mid defence went 0.97->0.00 base-not-needed
+-- one second in) keeps its lane for the order's time.
+local BASE_ASSIGN_KEEP = {
+	["group-up"] = true,
+	["ancient-heroes"] = true,
+	["ancient-last-stand"] = true,
+	ping = true,
+	order = true,
+}
 -- Cuts the floor never lifts (they may still be zeroed for another lane): outnumbered by enemy heroes, and a siege
 -- group-up on another lane.
 local BASE_ASSIGN_NO_RAISE = { ["hg-outnumbered"] = true, outnumbered = true, ["group-up-other-lane"] = true }
@@ -2641,7 +2653,11 @@ function Defend.DefendThink(bot, lane)
 		return DefendStep(bot, lane, "ancient-heroes", "base-rim", "attack-move", vectorAdd(ancientLoc, offset), info)
 	end
 	-- Group-up (GetDefendDesireHelper): go to the group point and hold there; hit an enemy hero that comes within reach.
-	if (bot._defendGroupUpUntil or -1) > now and bot._defendGroupUpPoint ~= nil then
+	if
+		(bot._defendGroupUpUntil or -1) > now
+		and bot._defendGroupUpPoint ~= nil
+		and (bot._defendGroupUpLane == nil or bot._defendGroupUpLane == lane)
+	then
 		local point = bot._defendGroupUpPoint
 		info.spotLoc = point
 		local reach = math.max(700, bot:GetAttackRange() + 150)
@@ -2746,6 +2762,14 @@ function Defend.DefendThink(bot, lane)
 		waveSafe = waveSafe,
 		ancientHit = AncientBeingHit(ancient),
 	})
+	-- hg-fight and hg-back flip on one think's strength read (#294, game 095 t=4043: both in one second, heroes=4
+	-- allies=2): the other of the two waits DefendLaneRules.HG_STEP_HOLD seconds.
+	step = DefendLaneRules.HoldHighGroundStep(step, bot._hgFightBackStep, now - (bot._hgFightBackAt or -999))
+	if step == "hg-fight" or step == "hg-back" then
+		if step ~= bot._hgFightBackStep then
+			bot._hgFightBackStep, bot._hgFightBackAt = step, now
+		end
+	end
 	local why = rimLane ~= nil and "base-assigned"
 		or (baseDefence and "base-unassigned" or (tier == 3 and "t3" or "lane"))
 	if step == "hg-fight" then

@@ -146,6 +146,19 @@ function DefendLaneRules.HighGroundStep(s)
 	return "hg-spot"
 end
 
+-- hg-fight <-> hg-back flips wait this long after the last switch between the two (#294, game 095 t=4043: hg-fight
+-- then hg-back in one second while the strength read wavered). A choice against flip-flops, not game data.
+DefendLaneRules.HG_STEP_HOLD = 3
+-- step: HighGroundStep's answer; last: the last hg-fight / hg-back this bot took (nil: none), since: seconds since.
+-- Returns last instead of the other of the two inside the hold; any other step goes through.
+function DefendLaneRules.HoldHighGroundStep(step, last, since)
+	local pair = step == "hg-fight" or step == "hg-back"
+	if pair and last ~= nil and last ~= step and (since or math.huge) < DefendLaneRules.HG_STEP_HOLD then
+		return last
+	end
+	return step
+end
+
 -- Base defence split over the rims (#53, maintainer 2026-11-22: "walking back and forth between pushed top and bottom
 -- wouldn't be efficient"; an enemy wave near the high ground is a threat when our creeps are pushed hard). A rim is a
 -- lane whose T3 is down (its spot remembered), or "base": the T4s / the Ancient. Map-scale choices, not game data:
