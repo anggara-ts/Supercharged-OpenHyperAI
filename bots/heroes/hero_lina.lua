@@ -501,8 +501,9 @@ function X.ConsiderSoloCombo()
 	local disabledNow = Fu.IsDisabled(target)
 	local disabled = disabledNow and "now" or lsaPending and "lsa" or "no"
 	local multiplier = X.SpellMultiplier(target)
-	local lsaDamage = (lightStrikeArrayAbility:GetSpecialValueInt("light_strike_array_damage") + lsaBonusDamage)
-		* multiplier
+	-- light_strike_array_damage already holds the +LSA damage talent in 7.42 (#46); adding the talent read on top
+	-- double-counted it, and with PR #260 the local is gone (game 095: `lsaBonusDamage` nil, #311).
+	local lsaDamage = lightStrikeArrayAbility:GetSpecialValueInt("light_strike_array_damage") * multiplier
 	local slaveDamage = dragonSlaveAbility:GetSpecialValueInt("dragon_slave_damage") * multiplier
 	local lagunaDamage = lagunaBladeAbility:GetSpecialValueInt("damage") * multiplier
 	local step, why = NukerRules.LinaComboStep({
