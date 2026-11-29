@@ -47,6 +47,9 @@ local OHA_MUTED = {
 	"^%[SHy%-FARM%] t=%S+ %S+ enemy%-camp%-uncovered", -- 622 per game
 	-- Proven in game 043 (PR #57); muted 2026-11-18.
 	"^%[SHy%-DEFEND%] t=%S+ %S+ chat%-skip why=already%-held", -- 1047 per game
+	-- Proven in games 075-095 (PR #233, all items pass); muted 2026-11-30. Death, isolated-pick, farm-keep and camp-switch
+	-- lines still print (rare decisions / read by open issues #165, #307).
+	"^%[SHy%-DANGER%] t=%S+ %S+ farm%-skip", -- 1622 lines in game 095
 }
 if _G.OHA_RAW_PRINT == nil then
 	_G.OHA_RAW_PRINT = print
@@ -720,6 +723,18 @@ local function IsVector(value)
 	end)
 	return ok and type(x) == "number"
 end
+-- [SHy-CURSE] (bots/lib/systems/curse_log.lua): a unit-target spell or item ordered on an enemy under Winter's Curse.
+-- Log only, the cast goes on unchanged. Loaded on first use.
+local CurseLog = nil
+local function LogCurseCast(self, ability, target)
+	if CurseLog == nil then
+		local ok, curseLog = pcall(require, GetScriptDirectory() .. "/lib/systems/curse_log")
+		CurseLog = ok and curseLog or false
+	end
+	if CurseLog then
+		pcall(CurseLog.OnCast, self, ability, target)
+	end
+end
 local function GuardCast(method, targetKind)
 	local original = CDOTA_Bot_Script[method]
 	if original == nil then
@@ -748,6 +763,9 @@ local function GuardCast(method, targetKind)
 		if targetKind == "tree" and target == nil then
 			CastRefused(self, ability, method, "nil-tree")
 			return nil
+		end
+		if targetKind == "entity" then
+			LogCurseCast(self, ability, target)
 		end
 		-- A no-target cast takes only the ability. Do not hand the engine an extra nil.
 		if targetKind == "none" then

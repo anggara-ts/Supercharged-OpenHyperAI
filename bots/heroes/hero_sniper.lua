@@ -141,8 +141,7 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
-X["bDeafaultItem"] = false
+X["bDefaultItem"] = false
 function X.MinionThink(minion)
 	Minion.MinionThink(minion)
 end
@@ -166,7 +165,6 @@ function X.SkillsComplement()
 	end
 	local context = AbilityContext.Build(bot)
 	retainMana = 280
-	aetherRange = context.aetherRange
 	botLevel = context.level
 	botTarget = context.target
 	nearbyEnemies = context.enemies

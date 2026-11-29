@@ -1,6 +1,7 @@
 -- Outpost capture mode.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local CustomLoader = require(GetScriptDirectory() .. "/lib/systems/custom_loader")
+local SpecialUnits = require(GetScriptDirectory() .. "/lib/hero/special_units")
 local bot = GetBot()
 local botName = bot:GetUnitName()
 if
@@ -292,6 +293,8 @@ function GetDesireHelper()
 		local weakestUnit = Fu.GetVulnerableWeakestUnit(bot, true, true, bot:GetAttackRange() + 250)
 		if Fu.IsValidHero(weakestUnit) then
 			bot:SetTarget(weakestUnit)
+			-- Think reuses this unit: its own search is narrower (game 085, 49:34: it found nothing and indexed nil).
+			bot._deathDelayTarget, bot._deathDelayTargetAt = weakestUnit, DotaTime()
 			return BOT_MODE_DESIRE_ABSOLUTE * 2
 		end
 	end
@@ -1047,21 +1050,101 @@ function TrampleToBase()
 	tramplePoints = {}
 	bot:Action_MoveToLocation(Fu.GetTeamFountain())
 end
+-- [SHy-ROAM] t= <hero> tombstone-slow hit where=think|no-run dist= hits-left= (once per 3s per bot).
+local function LogTombstoneSlowHit(where, dist, hitsLeft)
+	if DotaTime() < (bot._tombstoneSlowLogAt or -999) then
+		return
+	end
+	bot._tombstoneSlowLogAt = DotaTime() + 3
+	pcall(
+		print,
+		string.format(
+			"[SHy-ROAM] t=%.0f %s tombstone-slow hit where=%s dist=%d hits-left=%d",
+			DotaTime(),
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			where,
+			dist,
+			hitsLeft
+		)
+	)
+end
+-- [SHy-ROAM] t= <hero> death-delay src=proper|desire|search|nearest|none target= dist= (Wraith Delay or Helm of the
+-- Undying; on a change of source or target, else at most once per 3s per bot; never twice within 0.5s).
+local function LogDeathDelayTarget(src, target)
+	local targetName = "-"
+	local dist = -1
+	if target ~= nil and not target:IsNull() then
+		targetName = string.gsub(target:GetUnitName(), "npc_dota_hero_", "")
+		dist = GetUnitToUnitDistance(bot, target)
+	end
+	local key = src .. "/" .. targetName
+	local sinceLast = DotaTime() - (bot._deathDelayLogAt or -999)
+	if sinceLast < 0.5 or (key == bot._deathDelayLogKey and sinceLast < 3) then
+		return
+	end
+	bot._deathDelayLogKey, bot._deathDelayLogAt = key, DotaTime()
+	pcall(
+		print,
+		string.format(
+			"[SHy-ROAM] t=%.0f %s death-delay src=%s target=%s dist=%d",
+			DotaTime(),
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			src,
+			targetName,
+			dist
+		)
+	)
+end
 function ThinkGeneralRoaming()
 	local hpRatio = Fu.GetHP(bot)
 	if
 		bot:HasModifier("modifier_skeleton_king_reincarnation_scepter_active")
 		or bot:HasModifier("modifier_item_helm_of_the_undying_active")
 	then
+		-- Game 085, 49:34: Wraith King in Wraith Delay had no proper target and the range+350 search found nothing,
+		-- so target:GetLocation() errored and he stood still. Sources in order: proper target, the unit GetDesire
+		-- picked this second, the search, then an attack-move toward the nearest visible enemy hero within 1200.
+		-- With none of them this block gives no order and the rest of the roaming think runs as for any hero.
 		local target = Fu.GetProperTarget(bot)
+		local src = "proper"
 		if not Fu.IsValid(target) then
-			target = Fu.GetVulnerableWeakestUnit(bot, true, true, bot:GetAttackRange() + 350)
+			target, src = nil, "none"
+			local stored = bot._deathDelayTarget
+			if DotaTime() - (bot._deathDelayTargetAt or -999) <= 1 and Fu.IsValid(stored) then
+				target, src = stored, "desire"
+			end
 		end
-		if GetUnitToUnitDistance(bot, target) > bot:GetAttackRange() + 200 then
-			bot:Action_MoveToLocation(target:GetLocation())
+		if target == nil then
+			target = Fu.GetVulnerableWeakestUnit(bot, true, true, bot:GetAttackRange() + 350)
+			if Fu.IsValid(target) then
+				src = "search"
+			else
+				target = nil
+			end
+		end
+		local nearest = nil
+		if target == nil then
+			local nearestDist = 1200
+			for _, enemyHero in pairs(bot:GetNearbyHeroes(1200, true, BOT_MODE_NONE) or {}) do
+				if Fu.IsValidHero(enemyHero) and GetUnitToUnitDistance(bot, enemyHero) <= nearestDist then
+					nearest, nearestDist = enemyHero, GetUnitToUnitDistance(bot, enemyHero)
+				end
+			end
+			if nearest ~= nil then
+				src = "nearest"
+			end
+		end
+		LogDeathDelayTarget(src, target or nearest)
+		if nearest ~= nil then
+			bot:Action_AttackMove(nearest:GetLocation())
 			return true
-		else
-			bot:Action_AttackUnit(target, false)
+		end
+		if target ~= nil then
+			if GetUnitToUnitDistance(bot, target) > bot:GetAttackRange() + 200 then
+				bot:Action_MoveToLocation(target:GetLocation())
+			else
+				bot:Action_AttackUnit(target, false)
+			end
 			return true
 		end
 	end
@@ -1195,6 +1278,14 @@ function ThinkGeneralRoaming()
 		return true
 	end
 	if bot:HasModifier("modifier_undying_tombstone_zombie_deathstrike_slow") then
+		-- #185: a Tombstone within 400 that dies in 3 hits or fewer: kill it (it stops the zombies) instead of
+		-- running to the fountain slowed.
+		local tombstone, dist, hitsLeft = SpecialUnits.TombstoneToHitWhenSlowed(bot)
+		if tombstone ~= nil then
+			LogTombstoneSlowHit("think", dist, hitsLeft)
+			bot:Action_AttackUnit(tombstone, true)
+			return true
+		end
 		bot:Action_MoveToLocation(Fu.GetTeamFountain())
 		return true
 	end
@@ -1646,6 +1737,8 @@ function ConsiderGeneralRoamingInConditions()
 		end
 		if Fu.IsValidHero(botTarget) then
 			bot:SetTarget(botTarget)
+			-- Think reuses this unit: this search reaches 1600, Think's own only attack range + 350.
+			bot._deathDelayTarget, bot._deathDelayTargetAt = botTarget, DotaTime()
 			return BOT_ACTION_DESIRE_ABSOLUTE * 2
 		end
 	end
@@ -1832,7 +1925,11 @@ function ConsiderGeneralRoamingInConditions()
 		end
 		if bot:HasModifier("modifier_undying_tombstone_zombie_deathstrike_slow") then
 			lastTombstoneSlowTime = DotaTime()
-			if Fu.IsValidTarget(botTarget) and not Fu.Utils.IsUnitWithName(botTarget, "tombstone") then
+			-- #185: no run while a nearly dead Tombstone is within 400 (team roam's Tombstone rule hits it).
+			local slowTombstone, slowDist, slowHits = SpecialUnits.TombstoneToHitWhenSlowed(bot)
+			if slowTombstone ~= nil then
+				LogTombstoneSlowHit("no-run", slowDist, slowHits)
+			elseif Fu.IsValidTarget(botTarget) and not Fu.Utils.IsUnitWithName(botTarget, "tombstone") then
 				local tombstone = Fu.FindEnemyUnit("tombstone")
 				if not tombstone then
 					tombstone = GetTargetEnemy("npc_dota_hero_undying")
@@ -2179,6 +2276,20 @@ heroSpecificDesire["npc_dota_hero_puck"] = function()
 	return BOT_MODE_DESIRE_NONE
 end
 heroSpecificDesire["npc_dota_hero_ringmaster"] = function()
+	-- The Puck pattern (#49, game 085): 36 whips were cut 0.03-0.20s into the channel in Valve's attack and retreat
+	-- modes (no Think of ours there, so the cast hold can't pause them); the 38 in farm, defend and Roshan ran full.
+	-- The checks below never held one (no outpost mode in any of his [SHy-FLIP] lines): the whip has no cast point,
+	-- and a whip cut within 0.2s ends before the next desire read. hero_ringmaster.lua asks for this hold before a
+	-- whip or a Wheel (bot._ringmasterHoldWantAt) and holds from the order until the whip cracks or the Wheel is out
+	-- (bot._castHoldUntil, at most ~3s). Desires are read about 3 times a second (game 085 [SHy-PERFSUM]: 961
+	-- outpost.GetDesire calls in 300s), so the Think's own hold lasts 0.5s past this read (idle, this Think walks
+	-- toward the fountain).
+	local now = DotaTime()
+	local wantAt = bot._ringmasterHoldWantAt
+	if (wantAt ~= nil and now - wantAt < 0.6) or now < (bot._castHoldUntil or -1) then
+		bot._outpostHoldUntil = now + 0.5
+		return BOT_DESIRE_OVERRIDE * 1.5
+	end
 	if highPriorityAbility == nil then
 		highPriorityAbility = bot:GetAbilityByName("ringmaster_tame_the_beasts")
 	end
@@ -2391,6 +2502,18 @@ heroSpecificDesire["npc_dota_hero_nevermore"] = function()
 				return BOT_MODE_DESIRE_VERYHIGH
 			end
 		end
+	end
+	return BOT_MODE_DESIRE_NONE
+end
+heroSpecificDesire["npc_dota_hero_alchemist"] = function()
+	-- Concoction keep-range (#34, hero_alchemist.lua X.ConcoctionKeepRange sets bot._alchChaseUntil while it walks
+	-- him back into throw range of a hero): game 063, 7:32, the laning mode's own move replaced that order (dist 606
+	-- -> 1023) and the brew blew up on him. This mode takes him and gives no order meanwhile, so the hero script's
+	-- move stands. 1.05: above the other modes' 1.0 overrides, below retreat's 1.1 (the hero script also stops
+	-- the chase when retreat wants him out).
+	if bot._alchChaseUntil ~= nil and DotaTime() < bot._alchChaseUntil then
+		bot._outpostHoldUntil = DotaTime() + 0.15
+		return BOT_DESIRE_OVERRIDE * 1.05
 	end
 	return BOT_MODE_DESIRE_NONE
 end

@@ -122,8 +122,7 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
-X["bDeafaultItem"] = false
+X["bDefaultItem"] = false
 function X.MinionThink(minionUnit)
 	Minion.MinionThink(minionUnit)
 end
@@ -144,7 +143,7 @@ local laserDesire, laserTarget
 local marchDesire, marchLocation
 local deployTurretsDesire, deployTurretsLocation
 local warpFlareDesire, warpFlareTarget
-local keenConveyanceDesire, keenConveyanceTarget
+local keenConveyanceDesire, keenConveyanceTarget, Type
 local lastTeleportTime = DotaTime()
 local rearmDesire
 local botTarget

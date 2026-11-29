@@ -9,17 +9,17 @@ end
 local defaultLocale = "en"
 local strings = {
 	en = {
-		welcome_msgs = {
-			"Welcome to Open Hyper AI (OHA-DEV): ",
-			"You can select the heroes for bots to pick, e.g. 10 same heroes or your dream teams, or change their names. Just customize bots in the bots/customize/general file.",
-			"If you feel bots are weak, try enabling the enhanced Fretbots mode to make the game a lot more challenging. Check Workshop page for details.",
-			"You can type `!pos X` to swap position with a bot. For example, type: `!pos 2` to go mid lane. Type `!3pos 5` to ask the 3rd bot on the team to play position 5.",
-			"You can type `!sp zh` for ally bots to 说中文, or `!sp en` for English, `!sp ru` for русский, `!sp ja` for 日本語. Not 100% translated, just be patient.",
-			"Type `!debug` in team chat to toggle verbose bot decision chat (ward coords, etc).",
-			"This is nonprofit project, if you like this script and have any feedback or want to contritute, or give any support or buy me a coffee, please check script's Workshop.",
-		},
 		say_play_pos = "I will play position ",
+		-- `!about` answer (#215); %s is the version, the same text as the welcome's (chat_rules.lua WelcomeVersion). No URL: chat links are not clickable.
+		say_about = "Supercharged OpenHyperAI, version %s. Feedback, bug reports and known limitations: see the bot script's Workshop page.",
 		pos_select_closed = "Position selection closed.",
+		-- Start-of-game welcome in team chat, one bot per team (mode_laning_generic.lua SayWelcome): the version line, then
+		-- the Workshop page. No command hints (!pos, !Xpos Y, !sp, !debug; maintainer 2026-11-23). {version} and {date}:
+		-- bots/lib/systems/chat_rules.lua WelcomeVersion.
+		welcome = {
+			"Supercharged OpenHyperAI {version} ({date})",
+			"Feedback and known limitations: see the bot script's Workshop page.",
+		},
 		say_will_lose = "We estimate our chance of winning is below 1%. The wise know when the story is written. Well played! ",
 		say_will_lose_2 = "Our numbers say less than 1% to win. We accept the verdict of mathematics. Well played!",
 		say_will_win = "We estimate our chance to win a team fight is over 90%. Probability is on our side.",
@@ -123,7 +123,7 @@ local strings = {
 			},
 			{
 				"#D4AC0D",
-				"* Bot link for any feedback: https://steamcommunity.com/sharedfiles/filedetails/?id=3246316298 . Kudos and thanks all for sharing your ideas.",
+				"* Feedback and known limitations: see the bot script's Workshop page. Kudos and thanks all for sharing your ideas.",
 			},
 			{
 				"#839192",
@@ -228,10 +228,27 @@ local strings = {
 		say_ward_sentry_defend = { "Defensive sentry up.", "Sentry near base.", "True sight for defense." },
 		say_ward_observer_offense = { "Offensive observer up.", "Warding their jungle.", "Deep observer." },
 		say_ward_sentry_offense = { "Offensive sentry up.", "Sentry in their jungle.", "Deep sentry." },
+		-- `!chatty` (the decision chat) replies (#222). `!debug` was removed (maintainer, 2026-11-24); say_debug_on /
+		-- say_debug_off below are its old replies, no longer said.
+		say_chatty_on = { "Chatty ON: we'll call out what we do.", "Chatty mode enabled." },
+		say_chatty_off = { "Chatty OFF.", "Chatty mode disabled." },
 		say_take_lotus = { "Taking lotus.", "Grabbing the lotus pool.", "Lotus for me." },
 		say_take_wisdom = { "Taking wisdom shrine.", "Grabbing the XP shrine.", "Wisdom shrine — covering it." },
 		say_debug_on = { "Verbose debug ON. Bots will chat more decisions.", "Debug mode enabled." },
 		say_debug_off = { "Verbose debug OFF.", "Debug mode disabled." },
+		-- `!pos` answer, one line per bot: "Pos 1 Safelane" (#210). zh and ru use these English names.
+		say_pos_prefix = "Pos",
+		pos_names = { "Safelane", "Mid", "Offlane", "Offlane Support", "Hard Support" },
+		-- A refused `!pos Y` / `!Xpos Y` (#210, game 082): one team-chat line naming the reason. {hero} is the hero's
+		-- display name, {pos} a position (bots/lib/systems/pos_command_rules.lua Reply). "same" is said to the human
+		-- who typed the command; "same_self" by the bot that already holds the position; "same_other" about another
+		-- human (game 087: a bot said "you're already pos 2" about itself).
+		say_pos_refused_core = "{hero} can't play pos {pos}",
+		say_pos_refused_human = "pos {pos} is {hero}'s",
+		say_pos_refused_same = "you're already pos {pos}",
+		say_pos_refused_same_self = "I'm already pos {pos}",
+		say_pos_refused_same_other = "{hero} is already pos {pos}",
+		say_pos_refused_missing = "no pos {pos}",
 		mode_laning = "laning",
 		mode_farming = "farming",
 		mode_pushing = "pushing",
@@ -266,16 +283,14 @@ local strings = {
 		},
 	},
 	zh = {
-		welcome_msgs = {
-			"欢迎来到 Open Hyper AI (OHA-DEV)：",
-			"你可以自定义机器人要选择的英雄，例如 10 个相同的英雄或别的梦幻队伍，或者更改他们的名字。只需修改 bots/customize/general 文件",
-			"如果你觉得机器人太弱，可以尝试启用增强的 Fretbots 模式，让游戏更加具有挑战性。详情请查看创意工坊页面",
-			"你可以输入 `!pos X` 与机器人交换位置。例如，输入：`!pos 2` 来走中路。输入 `!3pos 5` 让队伍中的第3个机器人玩5号位。",
-			"你可以输入 `!sp zh` 让盟友机器人说中文，或者输入 `!sp en` 说英语，`!sp ru` 说俄语，`!sp ja` 说日语。并非100%完成翻译，请耐心等待。",
-			"这是一个非营利项目，如果您喜欢这个脚本，有任何反馈或想做贡献，或者给予任何支持或请我喝一杯咖啡，请查看脚本的工坊",
-		},
 		say_play_pos = "我将玩位置 ",
+		say_about = "Supercharged OpenHyperAI，版本 %s。反馈、错误报告和已知限制：请查看脚本的创意工坊页面。",
 		pos_select_closed = "位置选择已关闭",
+		-- Start-of-game welcome in team chat, one bot per team (mode_laning_generic.lua SayWelcome).
+		welcome = {
+			"Supercharged OpenHyperAI {version}（{date}）",
+			"反馈和已知限制：请查看机器人脚本的创意工坊页面。",
+		},
 		say_will_lose = "我们估计胜率不到 1%，所以我们无奈认输！打得不错！",
 		say_will_lose_2 = "我们估计胜率低于 1%。打得不错！",
 		say_will_win = "我们估计赢得团战的概率超过 90%",
@@ -357,7 +372,7 @@ local strings = {
 			},
 			{
 				"#D4AC0D",
-				"* 机器人反馈链接： https://steamcommunity.com/sharedfiles/filedetails/?id=3246316298 。感谢大家分享你们的想法",
+				"* 反馈和已知限制：请查看机器人脚本的创意工坊页面。感谢大家分享你们的想法",
 			},
 			{
 				"#839192",
@@ -467,10 +482,18 @@ local strings = {
 		say_ward_sentry_defend = { "防守假眼。", "家里补哨兵。", "防守真视。" },
 		say_ward_observer_offense = { "进攻真眼。", "对面野区插眼。", "深插观察者。" },
 		say_ward_sentry_offense = { "进攻假眼。", "对面野区哨兵。", "深插哨兵。" },
+		say_chatty_on = { "聊天模式已开启：我们会说出在做什么。", "聊天模式已开启。" },
+		say_chatty_off = { "聊天模式已关闭。", "聊天已关闭。" },
 		say_take_lotus = { "去拿莲花。", "我去采莲花池。", "莲花给我。" },
 		say_take_wisdom = { "去拿智慧神殿。", "我去收经验神殿。", "智慧神殿我来。" },
 		say_debug_on = { "调试模式已开启，机器人会更啰嗦。", "Verbose debug 已开启。" },
 		say_debug_off = { "调试模式已关闭。", "Verbose debug 已关闭。" },
+		say_pos_refused_core = "{hero}不能打{pos}号位",
+		say_pos_refused_human = "{pos}号位是{hero}的",
+		say_pos_refused_same = "你已经是{pos}号位了",
+		say_pos_refused_same_self = "我已经是{pos}号位了",
+		say_pos_refused_same_other = "{hero}已经是{pos}号位了",
+		say_pos_refused_missing = "没有{pos}号位",
 		mode_laning = "在对线",
 		mode_farming = "在打钱",
 		mode_pushing = "在推塔",
@@ -489,16 +512,14 @@ local strings = {
 		say_gg_win = { "ez", "简单", "太简单了", "下把加油", "gg ez", "轻松", "不过如此" },
 	},
 	ru = {
-		welcome_msgs = {
-			"Добро пожаловать в Open Hyper AI (OHA-DEV):",
-			"Вы можете выбрать героев для ботов, например, 10 одинаковых героев или свою команду мечты, или изменить их имена. Просто измените файл bots/customize/general.",
-			"Если вы считаете, что боты слишком слабые, попробуйте включить режим улучшенных Fretbots, чтобы игра стала более сложной. Подробности смотрите на странице Workshop.",
-			"Вы можете ввести `!pos X`, чтобы поменяться позицией с ботом. Например, введите: `!pos 2`, чтобы пойти на центральную линию. Введите `!3pos 5`, чтобы попросить 3-го бота в команде играть на позиции 5.",
-			"Вы можете ввести `!sp zh`, чтобы союзные боты говорили на китайском, или `!sp en` для английского, `!sp ru` для русского, `!sp ja` для японского. Перевод не завершён на 100%, проявите терпение.",
-			"Это некоммерческий проект. Если вам нравится этот скрипт и у вас есть отзывы или вы хотите внести вклад, оказать поддержку или угостить меня кофе, пожалуйста, посетите страницу скрипта в Мастерской.",
-		},
 		say_play_pos = "Я буду играть на позиции ",
+		say_about = "Supercharged OpenHyperAI, версия %s. Отзывы, сообщения об ошибках и известные ограничения: подробнее на странице мастерской скрипта.",
 		pos_select_closed = "Выбор позиции закрыт.",
+		-- Start-of-game welcome in team chat, one bot per team (mode_laning_generic.lua SayWelcome).
+		welcome = {
+			"Supercharged OpenHyperAI {version} ({date})",
+			"Отзывы и известные ограничения: см. страницу скрипта ботов в Мастерской.",
+		},
 		say_will_lose = "Мы оцениваем вероятность победы менее 1%, поэтому мы смирились с поражением! Хорошая игра!",
 		say_will_lose_2 = "Мы оцениваем вероятность победы ниже 1%. Хорошая игра!",
 		say_will_win = "Мы оцениваем вероятность победы в командной битве более 90%",
@@ -585,7 +606,7 @@ local strings = {
 			},
 			{
 				"#D4AC0D",
-				"* Ссылка для обратной связи: https://steamcommunity.com/sharedfiles/filedetails/?id=3246316298 . Спасибо всем за ваши идеи.",
+				"* Отзывы и известные ограничения: см. страницу скрипта ботов в Мастерской. Спасибо всем за ваши идеи.",
 			},
 			{
 				"#839192",
@@ -737,6 +758,11 @@ local strings = {
 			"Сентри в их лесу.",
 			"Глубокий сентри.",
 		},
+		say_chatty_on = {
+			"Болтовня ВКЛ: скажем, что делаем.",
+			"Режим болтовни включён.",
+		},
+		say_chatty_off = { "Болтовня ВЫКЛ.", "Режим болтовни выключен." },
 		say_take_lotus = { "Беру лотос.", "Иду за лотосом.", "Лотос мой." },
 		say_take_wisdom = {
 			"Беру святыню мудрости.",
@@ -745,18 +771,22 @@ local strings = {
 		},
 		say_debug_on = { "Verbose debug ВКЛ.", "Режим отладки включён." },
 		say_debug_off = { "Verbose debug ВЫКЛ.", "Режим отладки выключен." },
+		say_pos_refused_core = "{hero} не может играть на позиции {pos}",
+		say_pos_refused_human = "позиция {pos} занята: {hero}",
+		say_pos_refused_same = "ты уже на позиции {pos}",
+		say_pos_refused_same_self = "я уже на позиции {pos}",
+		say_pos_refused_same_other = "{hero} уже на позиции {pos}",
+		say_pos_refused_missing = "нет позиции {pos}",
 	},
 	ja = {
-		welcome_msgs = {
-			"Open Hyper AI (OHA-DEV)へようこそ：",
-			"ボットが選ぶヒーローを選択したり（例: 10人の同じヒーローや夢のチーム）、名前を変更したりできます。bots/customize/general ファイルを編集するだけです。",
-			"もしボットが弱いと感じる場合は、強化された Fretbots モードを有効にして、より挑戦的なゲームをお楽しみください。詳細はワークショップページをご覧ください。",
-			"`!pos X` を入力してボットとポジションを交換できます。例えば、`!pos 2` を入力するとミッドレーンに行きます。`!3pos 5` を入力すると、チームの3番目のボットにポジション5をプレイさせます。",
-			"`!sp zh` を入力すると味方ボットが中国語を話し、`!sp en` で英語、`!sp ru` でロシア語、`!sp ja` で日本語を話します。翻訳は100％完成していないので、少しお待ちください。",
-			"これは非営利プロジェクトです。もしこのスクリプトが気に入ったら、フィードバックや貢献、サポート、または私にコーヒーをおごっていただける場合は、スクリプトのワークショップをご確認ください",
-		},
 		say_play_pos = "私はポジション ",
+		say_about = "Supercharged OpenHyperAI、バージョン %s。フィードバック、バグ報告、既知の制限については、スクリプトのワークショップページをご覧ください。",
 		pos_select_closed = "ポジション選択は終了しました。",
+		-- Start-of-game welcome in team chat, one bot per team (mode_laning_generic.lua SayWelcome).
+		welcome = {
+			"Supercharged OpenHyperAI {version}（{date}）",
+			"フィードバックと既知の制限：ボットスクリプトのワークショップページをご覧ください。",
+		},
 		say_will_lose = "勝率が1％未満と推定されます。敗北を受け入れます！ナイスプレイ！",
 		say_will_lose_2 = "勝率が1％未満と推定されます。ナイスプレイ！",
 		say_will_win = "チーム戦の勝率が90％以上と推定されます",
@@ -843,7 +873,7 @@ local strings = {
 			},
 			{
 				"#D4AC0D",
-				"* フィードバック用リンク:  https://steamcommunity.com/sharedfiles/filedetails/?id=3246316298 。アイデアを共有してくれた皆さん、感謝します。",
+				"* フィードバックと既知の制限：ボットスクリプトのワークショップページをご覧ください。アイデアを共有してくれた皆さん、感謝します。",
 			},
 			{
 				"#839192",
@@ -979,6 +1009,8 @@ local strings = {
 			"敵ジャングルにセントリー。",
 			"深いセントリー。",
 		},
+		say_chatty_on = { "おしゃべりON：行動を伝えます。", "おしゃべりモード有効。" },
+		say_chatty_off = { "おしゃべりOFF。", "おしゃべりモード無効。" },
 		say_take_lotus = { "ロータスを取る。", "ロータスプールへ。", "ロータスもらう。" },
 		say_take_wisdom = {
 			"ウィズダムを取る。",
@@ -987,6 +1019,20 @@ local strings = {
 		},
 		say_debug_on = { "デバッグON。ボットが詳しく喋ります。", "Verbose debug 有効。" },
 		say_debug_off = { "デバッグOFF。", "Verbose debug 無効。" },
+		say_pos_prefix = "ポジション",
+		pos_names = {
+			"セーフレーン",
+			"ミッド",
+			"オフレーン",
+			"ソフトサポート",
+			"ハードサポート",
+		},
+		say_pos_refused_core = "{hero}はポジション{pos}をプレイできません",
+		say_pos_refused_human = "ポジション{pos}は{hero}のものです",
+		say_pos_refused_same = "あなたはすでにポジション{pos}です",
+		say_pos_refused_same_self = "私はすでにポジション{pos}です",
+		say_pos_refused_same_other = "{hero}はすでにポジション{pos}です",
+		say_pos_refused_missing = "ポジション{pos}はありません",
 	},
 }
 if CustomLoader and CustomLoader.Enable and strings[CustomLoader.Localization] then
