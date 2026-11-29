@@ -626,8 +626,9 @@ function GetBestLastHitCreep(creeps)
 					)
 				)
 			end
-			local predictedHp, ourHit, incomingKills, swingKill =
-				LastHitTiming.Predict(creep, damage, attackDelay, towerShot)
+			-- A higher position's wind-up does not count at the pick (#309): logged as yield-skip by Yield below.
+			local predictedHp, ourHit, incomingKills, swingKill, _, skippedKill =
+				LastHitTiming.Predict(creep, damage, attackDelay, towerShot, nil, Fu.GetPosition(bot))
 			local class = LastHitRules.Classify(predictedHp, ourHit, incomingKills, allowEarly)
 			local hitDamage = damage
 			if class ~= "sure" and bonus > 0 then
@@ -638,7 +639,7 @@ function GetBestLastHitCreep(creeps)
 				end
 			end
 			-- An ally's swing kills it first, or (a support) a core is swinging at it: left to them ([SHy-LH] yield).
-			class = LastHitTiming.Yield(bot, creep, class, swingKill, attackDelay)
+			class = LastHitTiming.Yield(bot, creep, class, swingKill, attackDelay, skippedKill)
 			local walk = GetUnitToUnitDistance(bot, creep) > attackRange
 			if class ~= nil and walk and WalkInTooLate(creep, attackDelay, false) then
 				class = nil

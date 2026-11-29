@@ -120,42 +120,71 @@ end
 -- incomingKills (the other hits alone kill it first), swingKill (the allied swing that made incomingKills true, or
 -- nil), swings (X.AllySwings: every allied hero winding up on it, also those landing after ours). Same sums as
 -- Fu.WillKillTarget, with the tower shot as a hit that lands first and the allied heroes' swings landing before ours
--- (exclude: a hero left out, e.g. the core whose own hit BackupFacts adds).
-function X.Predict(creep, damage, delay, towerShot, exclude)
+-- (exclude: a hero left out, e.g. the core whose own hit BackupFacts adds). pickPos: at the pick, the bot's position;
+-- wind-ups of allies with a higher position number are not counted (LastHitRules.PickCountsSwing, #309), and the 6th
+-- value is the first such swing that would have killed it first (the old yield, logged as yield-skip), else nil.
+function X.Predict(creep, damage, delay, towerShot, exclude, pickPos)
 	towerShot = towerShot or 0
 	local effectiveHealth = creep:GetHealth() + creep:GetHealthRegen() * delay + 0.8
 	local incoming = Fu.GetTotalAttackWillRealDamage(creep, delay)
 	local ourHit = creep:GetActualIncomingDamage(damage, DAMAGE_TYPE_PHYSICAL)
 	local swings = X.AllySwings(GetBot(), creep, exclude)
-	local swingDamage, firstSwing = Rules.SwingDamage(swings, delay)
+	local counted, skipped = swings, false
+	if pickPos ~= nil and #swings > 0 then
+		counted = {}
+		for _, swing in ipairs(swings) do
+			if Rules.PickCountsSwing(pickPos, Fu.GetPosition(swing.ally)) then
+				counted[#counted + 1] = swing
+			else
+				skipped = true
+			end
+		end
+	end
+	local swingDamage, firstSwing = Rules.SwingDamage(counted, delay)
 	local othersKill, bySwing = Rules.OthersKill(effectiveHealth, incoming, swingDamage)
 	local towerKills = towerShot > 0 and towerShot >= creep:GetHealth()
 	local swingKill = bySwing and not towerKills and firstSwing or nil
-	return effectiveHealth - incoming - swingDamage - towerShot, ourHit, othersKill or towerKills, swingKill, swings
+	local skippedKill = nil
+	if skipped and not othersKill and not towerKills then
+		local allDamage, allFirst = Rules.SwingDamage(swings, delay)
+		if Rules.OthersKill(effectiveHealth, incoming, allDamage) then
+			skippedKill = allFirst
+		end
+	end
+	return effectiveHealth - incoming - swingDamage - towerShot,
+		ourHit,
+		othersKill or towerKills,
+		swingKill,
+		swings,
+		skippedKill
 end
 
 -- [SHy-LH] yield: once per creep, reason and stage (at = "pick": no swing of ours started; "windup": our swing is
 -- stopped for the ally), at most every second per bot and stage.
-local function logYield(bot, creep, why, swing, myDelay, at)
+-- what: "yield" (default) or "yield-skip" (#309: the pick no longer yields to a higher position's swing).
+local function logYield(bot, creep, why, swing, myDelay, at, what)
 	at = at or "pick"
+	what = what or "yield"
+	local key = what == "yield" and at or at .. "-skip"
 	bot._lhtYieldSeen = bot._lhtYieldSeen or {}
 	bot._lhtYieldLogAt = bot._lhtYieldLogAt or {}
-	local seen = bot._lhtYieldSeen[at]
+	local seen = bot._lhtYieldSeen[key]
 	if seen ~= nil and seen.creep == creep and seen.why == why then
 		return
 	end
-	if DotaTime() < (bot._lhtYieldLogAt[at] or -99) then
+	if DotaTime() < (bot._lhtYieldLogAt[key] or -99) then
 		return
 	end
-	bot._lhtYieldSeen[at] = { creep = creep, why = why }
-	bot._lhtYieldLogAt[at] = DotaTime() + 1
+	bot._lhtYieldSeen[key] = { creep = creep, why = why }
+	bot._lhtYieldLogAt[key] = DotaTime() + 1
 	local ally = swing.ally
 	pcall(
 		print,
 		string.format(
-			"[SHy-LH] t=%.0f %s yield why=%s at=%s ally=%s human=%d pos=%d creep-hp=%d allyHit=%.0f allyEta=%.2f myEta=%.2f cycle=%.2f since=%.2f",
+			"[SHy-LH] t=%.0f %s %s why=%s at=%s ally=%s human=%d pos=%d creep-hp=%d allyHit=%.0f allyEta=%.2f myEta=%.2f cycle=%.2f since=%.2f",
 			DotaTime(),
 			heroName(bot),
+			what,
 			why,
 			at,
 			heroName(ally),
@@ -190,7 +219,11 @@ end
 -- Yield a creep to an ally's swing (LastHitRules.YieldReason): returns class, or nil when the bot leaves the creep to
 -- the ally (logged [SHy-LH] yield why=ally-swing / core-swing). class: Classify's result for our hit; swingKill:
 -- X.Predict's 4th value; myDelay: when our hit would land. Re-checked at every pick and frame: a human may cancel.
-function X.Yield(bot, creep, class, swingKill, myDelay)
+-- skippedKill: X.Predict's 6th value (a higher position's swing the pick no longer yields to): logged, class kept.
+function X.Yield(bot, creep, class, swingKill, myDelay, skippedKill)
+	if skippedKill ~= nil and swingKill == nil and class ~= nil then
+		logYield(bot, creep, "support-swing", skippedKill, myDelay, "pick", "yield-skip")
+	end
 	local support = Fu.GetPosition(bot) >= 4
 	local own = ownSwing(bot, creep)
 	-- The ally scan only where it can decide something.
@@ -400,10 +433,16 @@ end
 -- Classify the hit if the bot attacked now (fresh attack: turn, walk, wind-up, flight).
 local function classifyNow(bot, st)
 	local delay = Fu.GetAttackProDelayTime(bot, st.creep)
-	local predictedHp, ourHit, incomingKills, swingKill =
-		X.Predict(st.creep, st.damage, delay, X.TowerShotBefore(bot, st.creep, delay))
-	local class =
-		X.Yield(bot, st.creep, Rules.Classify(predictedHp, ourHit, incomingKills, st.allowEarly), swingKill, delay)
+	local predictedHp, ourHit, incomingKills, swingKill, _, skippedKill =
+		X.Predict(st.creep, st.damage, delay, X.TowerShotBefore(bot, st.creep, delay), nil, Fu.GetPosition(bot))
+	local class = X.Yield(
+		bot,
+		st.creep,
+		Rules.Classify(predictedHp, ourHit, incomingKills, st.allowEarly),
+		swingKill,
+		delay,
+		skippedKill
+	)
 	return class, predictedHp, ourHit
 end
 

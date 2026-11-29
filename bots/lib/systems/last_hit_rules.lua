@@ -443,6 +443,18 @@ function LastHitRules.YieldReason(s)
 	return nil
 end
 
+-- At the pick, an allied hero's wind-up counts against our hit only when that ally plays a lower position number (#309,
+-- game 095: Weaver, pos 1, left 16 last hits at the pick to the human Dark Willow, pos 5, whose swing read as killing
+-- first, `yield why=ally-swing at=pick ... pos=5`). The same rule as WindupYield: a core next to its support keeps the
+-- last hit, and of two heroes only one yields. A hit already in flight is in the incoming damage and always counts.
+-- myPos / allyPos: positions 1-5, nil when unknown (counted).
+function LastHitRules.PickCountsSwing(myPos, allyPos)
+	if myPos == nil or allyPos == nil then
+		return true
+	end
+	return allyPos < myPos
+end
+
 -- Yield during our own wind-up (#71, maintainer request after game 077: "yield when an allied core is mid-swing on the
 -- same creep"; games 083-085: 9 support backup swings released at the first look, then the core swung again and took
 -- the creep). The pick-time yield above does not apply once our swing winds up, so the wind-up watch asks this for every

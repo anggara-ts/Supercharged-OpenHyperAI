@@ -378,3 +378,13 @@ T.test("wind-up yield: wait to the last look, then stop; decided swings only for
 		"a decided release is never stopped for survives"
 	)
 end)
+
+T.test("pick yield (#309, game 095): only a lower position's swing counts at the pick", function()
+	local R = rules()
+	T.eq(R.PickCountsSwing(1, 5), false, "Weaver (pos 1) does not yield to Dark Willow (pos 5)")
+	T.eq(R.PickCountsSwing(5, 1), true, "the support leaves it to the core")
+	T.eq(R.PickCountsSwing(3, 4), false)
+	T.eq(R.PickCountsSwing(2, 1), true)
+	T.eq(R.PickCountsSwing(nil, 5), true, "unknown position: counted, as before")
+	T.eq(R.PickCountsSwing(1, nil), true)
+end)

@@ -561,10 +561,15 @@ T.test("ally swing: an ally's wind-up that kills the creep first is counted", fu
 end)
 
 T.test("ally swing: the bot does not walk in on a creep an ally's swing kills, logs it once", function()
-	local _, Timing, bot, creep, state = setup(40)
+	local Fu, Timing, bot, creep, state = setup(40)
 	Stub.time = 1300
 	local props = { attacking = true, cycle = 0.05 }
-	addSwinger(creep, props)
+	local ally = addSwinger(creep, props)
+	-- The ally plays the lower position number (#309: only then does the pick yield).
+	local getPosition = Fu.GetPosition
+	Fu.GetPosition = function(hero)
+		return hero == ally and 1 or 2
+	end
 	local mutedPrint = print
 	print = OHA_RAW_PRINT or print
 	for _ = 1, 5 do
@@ -581,6 +586,44 @@ T.test("ally swing: the bot does not walk in on a creep an ally's swing kills, l
 	Timing.Arm(bot, creep, { damage = 45, allowEarly = false, walk = true })
 	Timing.Tick(bot)
 	T.eq(state.orders[1], "attack", "the ally stopped: the sure hit goes")
+	Fu.GetPosition = getPosition
+end)
+
+T.test("ally swing (#309, game 095): a core keeps the last hit its support's swing would take", function()
+	local Fu, Timing, bot, creep, state = setup(40)
+	Stub.time = 1350
+	local props = { attacking = true, cycle = 0.05 }
+	local ally = addSwinger(creep, props)
+	ally.IsBot = function()
+		return false
+	end
+	-- Weaver (pos 1) and the human Dark Willow (pos 5): her swing would land first and kill it.
+	local getPosition = Fu.GetPosition
+	Fu.GetPosition = function(hero)
+		return hero == ally and 5 or 1
+	end
+	local _, _, incomingKills, swingKill, swings, skipped = Timing.Predict(creep, 45, 0.5, 0, nil, 1)
+	T.ok(not incomingKills, "the pos 5 swing is not counted at the pick")
+	T.eq(swingKill, nil)
+	T.eq(#swings, 1, "the swing is still listed (the wind-up watch reads it)")
+	T.ok(skipped ~= nil and skipped.ally == ally, "the swing that would have made it (yield-skip)")
+	T.ok(select(3, Timing.Predict(creep, 45, 0.5)), "without pickPos it still counts (wind-up, backup)")
+	local mutedPrint = print
+	print = OHA_RAW_PRINT or print
+	Stub.time = Stub.time + 1 / 30
+	Timing.Arm(bot, creep, { damage = 45, allowEarly = false, walk = true })
+	Timing.Tick(bot)
+	print = mutedPrint
+	T.eq(state.orders[1], "attack", "Weaver takes it")
+	T.eq(yieldLines("ally-swing"), 0, "no yield")
+	local skipLines = 0
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "yield-skip why=support-swing", 1, true) then
+			skipLines = skipLines + 1
+		end
+	end
+	T.eq(skipLines, 1, "[SHy-LH] yield-skip why=support-swing")
+	Fu.GetPosition = getPosition
 end)
 
 T.test("ally swing: a support leaves the creep its core is swinging at (core-swing)", function()
