@@ -43,12 +43,14 @@ local dipCooldown = 8
 local function AdjustDesireForHealth(desire)
 	if botName ~= "npc_dota_hero_huskar" and Fu.ShouldLeaveRoshanFight(bot) then
 		bot._roshDipActive = false
+		bot._roshCutWhy = "leave-hp"
 		return 0
 	end
 	-- Tank steps out (#12, game 048 29:07: Sniper stayed at 18% HP with Roshan on him and died to Roshan; under
 	-- 50% Roshan HP nobody leaves). Roshan's next 3s would kill him, and Roshan isn't about to die: 3s out, so
 	-- Roshan turns to someone else.
 	if DotaTime() < (bot._roshStepOutUntil or -999) then
+		bot._roshCutWhy = "step-out"
 		return 0
 	end
 	if desire > 0 and Fu.Utils.IsValidUnit(roshan) and roshan:GetAttackTarget() == bot then
@@ -74,6 +76,7 @@ local function AdjustDesireForHealth(desire)
 					Fu.GetHP(roshan)
 				)
 			)
+			bot._roshCutWhy = "step-out"
 			return 0
 		end
 	end
@@ -86,6 +89,7 @@ local function AdjustDesireForHealth(desire)
 	local hpRatio = Fu.GetHP(bot)
 	local isRoshanHurt = Fu.Utils.IsValidUnit(roshan) and Fu.GetHP(roshan) < 0.9
 	if bot:WasRecentlyDamagedByAnyHero(2.0) and hpRatio < 0.4 and not isRoshanHurt then
+		bot._roshCutWhy = "hit-low-hp"
 		return desire * RemapValClamped(hpRatio, 0.1, 0.4, 0.0, 0.5)
 	end
 	local isRoshanTargetingBot = Fu.Utils.IsValidUnit(roshan) and roshan:GetAttackTarget() == bot
@@ -136,7 +140,7 @@ local function LogDesireChange(final)
 		"%s desire=%.2f why=%s mode=%s dist=%d allies=%d enemies=%d held=%d fit=%s roshHp=%.2f hitting=%d",
 		on and "call" or "drop",
 		final,
-		tostring(bot._roshWhy),
+		tostring(bot._roshWhy) .. (bot._roshCutWhy ~= nil and (">" .. bot._roshCutWhy) or ""),
 		tostring(bot:GetActiveMode()),
 		roshanLocation ~= nil and math.floor(GetUnitToLocationDistance(bot, roshanLocation)) or -1,
 		Fu.GetNumOfAliveHeroes(false),
@@ -152,6 +156,9 @@ function GetDesire()
 		return 0
 	end
 	local rawDesire, gatherCall = GetDesireHelper()
+	-- Why AdjustDesireForHealth cut a live answer (#306, game 095 t=3795: Dawnbreaker left at 40% HP and the drop line
+	-- said why=team-call). LogDesireChange prints it after the reason: `why=team-call>leave-hp`.
+	bot._roshCutWhy = nil
 	local final = AdjustDesireForHealth(rawDesire)
 	-- A live gather has to beat farm and a one-kill push. VERYHIGH in this engine is ~0.6,
 	-- so clamping the call there is why the rest of the team never leaves the lane.
@@ -507,10 +514,11 @@ local function TakeTimeNeeded(roshanLocation)
 			local human = IsHumanUnit(ally)
 			local acked = AllyActiveMode(ally) == BOT_MODE_ROSHAN
 			-- A fresh call still asks every bot that can join. A human counts only after a ping or once they are in
-			-- the mode (game 092 36:16: Axe had not pinged, the fit still said n=5).
+			-- the mode (game 092 36:16: Axe had not pinged, the fit still said n=5), or standing at the pit (#306).
 			local coming = RoshanRules.CountsForTake({
 				human = human,
-				pinged = human and asked,
+				pinged = human
+					and (asked or GetUnitToLocationDistance(ally, roshanLocation) <= RoshanRules.HUMAN_AT_PIT_RANGE),
 				acked = acked,
 				onTheWay = not human,
 			})
@@ -582,10 +590,13 @@ local function GroupFitAt(roshanLocation)
 	local left = KillWindow.WindowLeft()
 	for i = 1, #players do
 		local ally = GetTeamMember(i)
-		-- A human's mode is not a join (the same rule as the call). A ping counts them.
+		-- A human's mode is not a join (the same rule as the call). A ping counts them, and so does standing at the
+		-- pit (#306, game 095 t=1866: Dark Willow pinged the pit, the ping was refused, and the fit went tank-short
+		-- with the four bots alone, `declined=dark_willow`).
 		local human = IsHumanUnit(ally)
-		local joined = human and asked or (not human and (ally == bot or AllyActiveMode(ally) == BOT_MODE_ROSHAN))
 		local dist = ally ~= nil and GetUnitToLocationDistance(ally, roshanLocation) or math.huge
+		local joined = human and (asked or dist <= RoshanRules.HUMAN_AT_PIT_RANGE)
+			or (not human and (ally == bot or AllyActiveMode(ally) == BOT_MODE_ROSHAN))
 		-- Already at the pit, or their walk (distance / 320, the gather's own speed) fits the window.
 		-- A commit then tanks with the heroes who will arrive, not only the two already standing there.
 		local arrives = left ~= nil and dist / 320 <= left
@@ -809,6 +820,11 @@ function GetDesireHelper()
 		roshCall, roshOrderDesire = HumanOrders.RoshCalled(bot)
 	end
 	if roshCall == "order" or roshCall == "ping" and hasEnoughDps and IsRoshanEngageSafe(roshanLocation, false) then
+		-- A ping that joins the bots' own running gather (#306) does not lower it from the team call's 0.96 to the
+		-- request's 0.75, under a 0.80 push.
+		if roshCall == "ping" and type(roshOrderDesire) == "number" and bot:GetActiveMode() == BOT_MODE_ROSHAN then
+			roshOrderDesire = math.max(roshOrderDesire, 0.96)
+		end
 		return Ret(0.95, roshCall, roshOrderDesire)
 	end
 	local alliesInPit = #(Fu.GetAlliesNearLoc(roshanLocation, 1600) or {})
@@ -854,6 +870,32 @@ function GetDesireHelper()
 				end
 			end
 		end
+		-- An ally already hitting a clear, low Roshan (a human counts: game 095 t=3819, the bots dropped
+		-- finish-no-dps at 19% with hitting=1, Dark Willow, who then took him alone at 17% HP): the bots within
+		-- RoshanRules.FINISH_HELP_RANGE come back and finish (#306).
+		if
+			clearSrc == nil
+			and pitGroup < 2
+			and not soloFinish
+			and roshanLocation ~= nil
+			and Fu.Utils.IsValidUnit(roshan)
+			and GetUnitToLocationDistance(bot, roshanLocation) <= RoshanRules.FINISH_HELP_RANGE
+		then
+			local foesNear = #(Fu.GetLastSeenEnemiesNearLoc(roshanLocation, 1600) or {})
+			if RoshanRules.FinishClear(roshRatioNow, foesNear) then
+				local hitting = 0
+				for _, allyHero in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
+					if allyHero ~= nil and allyHero:IsAlive() and allyHero:GetAttackTarget() == roshan then
+						hitting = hitting + 1
+					end
+				end
+				if hitting >= 1 then
+					clearSrc, clearAllies, clearFoes = "ally-hitting", hitting, foesNear
+					pitGroup = 2
+					alliesAtRoshan = math.max(alliesAtRoshan, 2)
+				end
+			end
+		end
 		if safeFinish and alliesAtRoshan < 2 and pitGroup >= 2 and not soloFinish then
 			return Ret(BOT_MODE_DESIRE_NONE, "few-hitters")
 		end
@@ -861,7 +903,10 @@ function GetDesireHelper()
 			if clearSrc ~= nil then
 				LogFinishClear(clearSrc, clearAllies, clearFoes)
 			end
-			return Ret(RemapValClamped(roshRatioNow, 0.8, 0.0, 0.9, 1.0), "finishing")
+			-- Passed as the call: GetDesire clamped this to VERYHIGH (0.6) before, so a 0.80 advantage push took the
+			-- group out of a 49% Roshan (game 095 t=3804 `call desire=0.60 why=finishing`, #306).
+			local finishDesire = RemapValClamped(roshRatioNow, 0.8, 0.0, 0.9, 1.0)
+			return Ret(finishDesire, "finishing", finishDesire)
 		end
 		-- Contested / unsafe finish — do not suicide into the pit.
 		return Ret(BOT_MODE_DESIRE_NONE, safeFinish and "finish-no-dps" or finishWhy)
@@ -1152,6 +1197,25 @@ function Think()
 	-- A commit-fit drop under a human order used to skip this hold (why stays "order"), so the drop line repeated
 	-- (game 092: 119 times, 12 in one second) and the bots stood at the pit. The hold walks them out either way.
 	local commitFitHold = now < (bot._roshCommitFitHold or -999)
+	-- A human Roshan order (a ping, an insisted ping, `!rosh`) made after the hold started ends the hold (#306, game
+	-- 095: the drop at t=1866 held all four bots for 20s and the forced order at t=1868 kept them in Roshan mode, so
+	-- the hold walked them home). The gather and the fit run again with the human counted; a failed fit then ends
+	-- the order with the too-weak reply, and the mode ends.
+	if commitFitHold and humanOrder then
+		local order = HumanOrders.ForBot(bot)
+		if
+			order ~= nil
+			and order.kind == "rosh"
+			and (order.startedAt or -999) > (bot._roshCommitFitHoldFrom or 999999)
+		then
+			RoshLog("think-hold-end why=new-order id=%s tier=%s", tostring(order.id), tostring(order.tier))
+			bot._roshCommitFitHold = nil
+			bot._roshNoAckUntil = nil
+			bot._roshDropKey = nil
+			commitFitHold = false
+			dropped = false
+		end
+	end
 	if commitFitHold or (not humanOrder and (dropped or answeredZero)) then
 		-- A 0 answer can be short (a 3s step-out while Roshan hits this bot): the take's commit stays, so the gather
 		-- does not restart into the fresh-take numbers when the bot comes back. Only its own drop ends the commit.
@@ -1167,7 +1231,15 @@ function Think()
 				(commitFitHold and bot._roshCommitFitHold or bot._roshNoAckUntil or now) - now
 			)
 		end
-		bot:Action_MoveToLocation(Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 400))
+		-- Out of the pit once, to a fixed spot, then stand (#306, game 095 31:11: a 400-unit step from the bot's own
+		-- spot every think, for the 20s hold, walked the team most of the way to the fountain while the mode stayed
+		-- Roshan: `[SHy-HOMEWALK] ... mode=roshan/0.97`).
+		local holdOut = Fu.AdjustLocationWithOffsetTowardsFountain(roshanLocation, RoshanRules.HOLD_OUT_OFFSET)
+		if distanceToPit < RoshanRules.HOLD_OUT_OFFSET - 100 and GetUnitToLocationDistance(bot, holdOut) > 150 then
+			bot:Action_MoveToLocation(holdOut)
+		else
+			bot:Action_ClearActions(false)
+		end
 		return
 	end
 	-- Low Roshan and no enemy hero near the pit (RoshanRules.FinishClear, #12 game 088): allies within
@@ -1185,6 +1257,20 @@ function Think()
 			if wide >= 2 then
 				LogFinishClear("think", wide, foesNear)
 				pitCount = wide
+			elseif Fu.Utils.IsValidUnit(roshan) then
+				-- An ally (a human too) is hitting him alone: go and help finish (#306, as in GetDesireHelper).
+				for _, allyHero in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
+					if
+						allyHero ~= nil
+						and allyHero ~= bot
+						and allyHero:IsAlive()
+						and allyHero:GetAttackTarget() == roshan
+					then
+						LogFinishClear("think-ally-hitting", wide, foesNear)
+						pitCount = 2
+						break
+					end
+				end
 			end
 		end
 	end
@@ -1353,7 +1439,7 @@ function Think()
 					if bot._roshTooWeakKey ~= key then
 						bot._roshTooWeakKey = key
 						pcall(function()
-							bot:ActionImmediate_Chat("too weak for Roshan", false)
+							bot:ActionImmediate_Chat(HumanOrders.Line("too-weak-roshan"), false)
 						end)
 						RoshLog("too-weak")
 					end
@@ -1361,6 +1447,7 @@ function Think()
 			end
 			bot._roshNoAckUntil = now + 20
 			bot._roshCommitFitHold = now + 20
+			bot._roshCommitFitHoldFrom = now
 			bot._roshArmorPending = false
 			bot:Action_MoveToLocation(Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 400))
 			return

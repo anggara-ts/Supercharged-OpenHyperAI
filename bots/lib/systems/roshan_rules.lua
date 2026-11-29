@@ -81,6 +81,16 @@ end
 -- Winter Wyvern 1993 at t=1727, Underlord 2014 at t=1347).
 RoshanRules.FINISH_CLEAR_BELOW = 0.36
 RoshanRules.FINISH_HITTER_RANGE = 2200
+-- An ally (a human too) already hitting a clear finish calls back the bots within this range of the pit (#306, game
+-- 095 t=3819: the bots were 2313-5904 away when they dropped `finish-no-dps` at 19%). A map estimate: about 12s of
+-- walking at 330 speed.
+RoshanRules.FINISH_HELP_RANGE = 4000
+-- A drop's hold steps out of the pit to this distance from it, toward our fountain, once (#306, game 095 31:11: the old
+-- 400-unit step from the bot's own spot every think walked the team home for 20s). Outside the 1600 pit ring.
+RoshanRules.HOLD_OUT_OFFSET = 1800
+-- A human standing this close to the pit counts in the take and its fit like a bot that acked (#306): the gather's own
+-- grouped ring (1800 in RoshanGather), so the gather and the fit agree on who is there.
+RoshanRules.HUMAN_AT_PIT_RANGE = 1800
 
 -- Is the finish clear? roshRatio: his HP ratio (seen, or last seen; nil when unknown), foesNearPit: enemy heroes seen
 -- within 1600 of the pit.
