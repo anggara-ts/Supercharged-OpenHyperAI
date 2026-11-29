@@ -2469,8 +2469,13 @@ local function GlyphWaitThink(bot, lane)
 			)
 		end
 	end
-	if mode == "back" then
+	-- Low HP or outnumbered still walks out of the reach first. Game 093, 23:10: mode=back
+	-- returned here, PushThink then attacked a creep under the tower, and Furion and OD stayed
+	-- inside (glyph-end maxDist 568 and 766, reach 868, moves 0). Once outside, the lane-front
+	-- step back below takes over.
+	if mode == "back" and distance >= reach + 50 then
 		wait.goal = nil
+		wait.exit = nil
 		return false
 	end
 	if wait.baseX == nil then
