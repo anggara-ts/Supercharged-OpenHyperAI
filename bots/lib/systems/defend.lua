@@ -1649,7 +1649,13 @@ function Defend.GetDefendDesireHelper(bot, lane)
 				local i = 1
 				while i <= #GetTeamPlayers(ourTeam) do
 					local member = GetTeamMember(i)
-					if member ~= nil and member:IsAlive() and member ~= bot and member:IsBot() and not member:IsIllusion() then
+					if
+						member ~= nil
+						and member:IsAlive()
+						and member ~= bot
+						and member:IsBot()
+						and not member:IsIllusion()
+					then
 						local distance = GetUnitToLocationDistance(member, defendLocation)
 						if distance > 2500 and distance < distanceToDefendLoc - 500 then
 							closerAllies = closerAllies + 1
