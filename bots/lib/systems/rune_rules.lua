@@ -563,4 +563,45 @@ function RuneRules.LotusYieldStep(state, retreatDesire, open, capped, far)
 	return "hold"
 end
 
+-- Game 095 32:46 (#32): Dire's Viper walked 3982 into Radiant's half for the top lotus, went on after an enemy hero
+-- was seen at the pool and after the farm mode withdrew him as outnumbered, and died alone to four heroes.
+-- LOTUS_FAR_ENEMY_HALF: no trip into the enemy half from farther than this unless our side holds the pool's lane (an
+-- allied hero or creep within LOTUS_SIDE_RADIUS of the pool). LOTUS_POOL_FOES_MEMORY: seconds an enemy hero at the
+-- pool keeps the trip off after he leaves the circle or vision (t=1978 pool-foes, t=1979 walk with him beside).
+-- LOTUS_WITHDRAW_MEMORY: seconds after the farm mode's enemy-half withdraw. LOTUS_PATH_RADIUS: enemy heroes this close
+-- to the way from the bot to the pool.
+RuneRules.LOTUS_FAR_ENEMY_HALF = 2000
+RuneRules.LOTUS_SIDE_RADIUS = 1600
+RuneRules.LOTUS_POOL_FOES_MEMORY = 5
+RuneRules.LOTUS_WITHDRAW_MEMORY = 5
+RuneRules.LOTUS_PATH_RADIUS = 1200
+
+-- The way to a lotus. s.dist: to the pool; s.enemyHalf: the pool is on the enemy side; s.sideOurs: our hero or creep
+-- near the pool; s.contester: the pool's lane bot (IsLotusContester); s.pathFoes: enemy heroes near the way; s.withBot:
+-- allied heroes within 1200, the bot counted; s.poolFoesAgo / s.withdrawAgo: seconds since, nil when never.
+-- Returns a reason ("withdraw", "pool-foes", "path-foes", "enemy-half") or nil when the walk is fine.
+function RuneRules.LotusRouteBlock(s)
+	if s.withdrawAgo ~= nil and s.withdrawAgo <= RuneRules.LOTUS_WITHDRAW_MEMORY then
+		return "withdraw"
+	end
+	if s.poolFoesAgo ~= nil and s.poolFoesAgo <= RuneRules.LOTUS_POOL_FOES_MEMORY then
+		return "pool-foes"
+	end
+	local dist = s.dist or 0
+	local away = dist > RuneRules.LOTUS_AREA
+	local pathFoes = s.pathFoes or 0
+	local withBot = math.max(1, s.withBot or 1)
+	local theirSide = s.enemyHalf and not s.contester
+	if away and pathFoes >= 1 then
+		-- On their side one enemy on the way to each of us is enough; elsewhere only when they outnumber us.
+		if (theirSide and pathFoes >= withBot) or pathFoes > withBot then
+			return "path-foes"
+		end
+	end
+	if theirSide and not s.sideOurs and dist > RuneRules.LOTUS_FAR_ENEMY_HALF then
+		return "enemy-half"
+	end
+	return nil
+end
+
 return RuneRules

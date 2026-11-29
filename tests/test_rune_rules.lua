@@ -502,3 +502,27 @@ T.test("rune rules: a power rune within 300 is taken during a Roshan call (game 
 	T.ok(desire > 0.96, "the Roshan take starts above the call")
 	T.eq(select(1, R.RoshanNearTake(false, true, latch, 1, 11)), desire, "still above 0.96 once the mode is rune")
 end)
+
+T.test("lotus route (game 095, #32): no long walk into the enemy half, past enemies, or after a withdraw", function()
+	local R = load()
+	-- t=1966: Dire's Viper, 3982 from Radiant's top pool, nobody of ours near it.
+	local viper = { dist = 3982, enemyHalf = true, sideOurs = false, pathFoes = 0, withBot = 1 }
+	T.eq(R.LotusRouteBlock(viper), "enemy-half", "3982 into their half with our side away")
+	viper.sideOurs = true
+	T.eq(R.LotusRouteBlock(viper), nil, "our creeps or a hero at the pool: the walk is fine")
+	T.eq(R.LotusRouteBlock({ dist = 1800, enemyHalf = true, withBot = 1 }), nil, "under 2000: still fine")
+	T.eq(R.LotusRouteBlock({ dist = 3982, enemyHalf = true, contester = true, withBot = 1 }), nil, "the lane bot")
+	T.eq(R.LotusRouteBlock({ dist = 3982, enemyHalf = false, withBot = 1 }), nil, "our half")
+	-- t=1979: one enemy beside him on the way, 1890 from the pool.
+	T.eq(R.LotusRouteBlock({ dist = 1890, enemyHalf = true, sideOurs = true, pathFoes = 1, withBot = 1 }), "path-foes")
+	T.eq(R.LotusRouteBlock({ dist = 1890, enemyHalf = false, pathFoes = 1, withBot = 1 }), nil, "our half, 1 on 1")
+	T.eq(R.LotusRouteBlock({ dist = 1890, enemyHalf = false, pathFoes = 2, withBot = 1 }), "path-foes", "outnumbered")
+	T.eq(R.LotusRouteBlock({ dist = 200, enemyHalf = true, sideOurs = true, pathFoes = 1, withBot = 1 }), nil, "pool")
+	-- t=1978 pool-foes, t=1979 the enemy left the circle: still off for 5s.
+	T.eq(R.LotusRouteBlock({ dist = 1890, poolFoesAgo = 1, withBot = 1 }), "pool-foes")
+	T.eq(R.LotusRouteBlock({ dist = 1890, poolFoesAgo = 5.5, withBot = 1 }), nil, "5s later")
+	-- t=1981 enemy-half-withdraw: the farm side's withdraw ends the trip (_farmWithdrawUntil is now + 1).
+	T.eq(R.LotusRouteBlock({ dist = 1500, withdrawAgo = -1, withBot = 1 }), "withdraw")
+	T.eq(R.LotusRouteBlock({ dist = 1500, withdrawAgo = 4, withBot = 1 }), "withdraw", "within 5s of the last one")
+	T.eq(R.LotusRouteBlock({ dist = 1500, withdrawAgo = 6, withBot = 1 }), nil)
+end)

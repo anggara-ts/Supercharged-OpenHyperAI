@@ -878,6 +878,69 @@ local function HeroesNearLoc(loc, radius)
 	return enemyCount
 end
 
+-- What RuneRules.LotusRouteBlock needs to know about the way to the pool at loc (#32, game 095): whether the pool is on
+-- the enemy side (nearer their Ancient), whether our side holds it (an allied hero or creep within LOTUS_SIDE_RADIUS,
+-- read only for a far enemy-side pool), and the enemy heroes seen in the last second within LOTUS_PATH_RADIUS of the
+-- line from the bot to the pool.
+local function LotusRouteState(bot, loc, dist)
+	local state = { enemyHalf = false, sideOurs = false, pathFoes = 0 }
+	if loc == nil then
+		return state
+	end
+	local ownAncient, enemyAncient = GetAncient(GetTeam()), GetAncient(GetOpposingTeam())
+	if ownAncient ~= nil and enemyAncient ~= nil then
+		local own = ownAncient:GetLocation()
+		local enemy = enemyAncient:GetLocation()
+		local ownSq = (loc.x - own.x) ^ 2 + (loc.y - own.y) ^ 2
+		local enemySq = (loc.x - enemy.x) ^ 2 + (loc.y - enemy.y) ^ 2
+		state.enemyHalf = enemySq < ownSq
+	end
+	local sideSq = RuneRules.LOTUS_SIDE_RADIUS * RuneRules.LOTUS_SIDE_RADIUS
+	if state.enemyHalf and type(dist) == "number" and dist > RuneRules.LOTUS_FAR_ENEMY_HALF then
+		for i = 1, #GetTeamPlayers(GetTeam()) do
+			local member = GetTeamMember(i)
+			if member ~= nil and member ~= bot and member:IsAlive() then
+				local at = member:GetLocation()
+				if (at.x - loc.x) ^ 2 + (at.y - loc.y) ^ 2 <= sideSq then
+					state.sideOurs = true
+					break
+				end
+			end
+		end
+		if not state.sideOurs then
+			for _, creep in pairs(GetUnitList(UNIT_LIST_ALLIED_CREEPS) or {}) do
+				if creep ~= nil and creep:IsAlive() then
+					local at = creep:GetLocation()
+					if (at.x - loc.x) ^ 2 + (at.y - loc.y) ^ 2 <= sideSq then
+						state.sideOurs = true
+						break
+					end
+				end
+			end
+		end
+	end
+	-- Distance from each enemy hero to the segment bot -> pool.
+	local from = bot:GetLocation()
+	local ax, ay = loc.x - from.x, loc.y - from.y
+	local lenSq = math.max(1, ax * ax + ay * ay)
+	local pathSq = RuneRules.LOTUS_PATH_RADIUS * RuneRules.LOTUS_PATH_RADIUS
+	for _, pid in pairs(GetTeamPlayers(GetOpposingTeam())) do
+		if IsHeroAlive(pid) then
+			local info = GetHeroLastSeenInfo(pid)
+			local seen = info and info[1]
+			if seen ~= nil and seen.location ~= nil and seen.time_since_seen ~= nil and seen.time_since_seen <= 1.0 then
+				local px, py = seen.location.x - from.x, seen.location.y - from.y
+				local along = math.max(0, math.min(1, (px * ax + py * ay) / lenSq))
+				local dx, dy = px - ax * along, py - ay * along
+				if dx * dx + dy * dy <= pathSq then
+					state.pathFoes = state.pathFoes + 1
+				end
+			end
+		end
+	end
+	return state
+end
+
 -- A lotus trip while a T1 is being hit, or while heroes are already at the pool.
 -- Returns a short reason, or nil when the walk is fine.
 local function LotusTripBlock(bot, loc, dist, foes, friends)
@@ -1336,6 +1399,20 @@ function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 			-- Game 074 t=184/191: pool-foes dropped Winter Wyvern's hold inside the pool, then it came back 2s later.
 			if tripBlock == "pool-foes" and beside and dist <= RuneRules.LOTUS_AREA then
 				tripBlock = nil
+			end
+			-- The way there (#32, game 095: Viper's walk into Radiant's half). Not while already in the pool area.
+			if tripBlock == "pool-foes" then
+				bot._lotusPoolFoesAt = DotaTime()
+			elseif tripBlock == nil and loc ~= nil and not (beside and dist <= RuneRules.LOTUS_AREA) then
+				local route = LotusRouteState(bot, loc, dist)
+				local now = DotaTime()
+				route.dist = type(dist) == "number" and dist or nil
+				route.contester = contester
+				route.withBot = #friends
+				route.poolFoesAgo = bot._lotusPoolFoesAt ~= nil and now - bot._lotusPoolFoesAt or nil
+				-- The farm mode refreshes _farmWithdrawUntil (now + 1) on every enemy-half-withdraw think.
+				route.withdrawAgo = bot._farmWithdrawUntil ~= nil and now - bot._farmWithdrawUntil or nil
+				tripBlock = RuneRules.LotusRouteBlock(route)
 			end
 			if tripBlock ~= nil then
 				beside = false
