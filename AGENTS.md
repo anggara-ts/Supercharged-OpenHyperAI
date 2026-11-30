@@ -331,6 +331,11 @@ game, an outdated mechanic, or an idea that has a better alternative. Not every 
   of implementing the comment as written. Record the disagreement on the issue card or PR so the decision is
   visible, and let the maintainer decide when it is a judgement call.
 - When the comment is right, say what confirmed it.
+- Arguing is welcome (maintainer, 2026-11-30): a comment is input, not an order. Push back to verify it, and
+  suggest a better alternative when you have one, before (or instead of) doing it as written.
+- An in-game report uses this reply shape (maintainer, 2026-11-28): a one-line **Intended** or **Fix**, then
+  **Reason:** (what the bot did and the rule). **Suggested Fix:** only when it is a Fix. Do not leave it as a
+  cause with no verdict.
 
 ## Reviewing a game (regular task)
 
