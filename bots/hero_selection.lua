@@ -1019,6 +1019,16 @@ function GetHumanChatHero(heroQuery)
 	return ""
 end
 function SelectHeroChatCallback(senderId, text, teamOnly)
+	-- The other team's `!sp` confirmation in all chat before the horn (localization.lua FollowLanguageReply).
+	if
+		Localization.FollowLanguageReply(
+			text,
+			senderId ~= nil and IsPlayerBot(senderId) and GetTeamForPlayer(senderId) ~= GetTeam()
+		)
+	then
+		log("[SHy-CHAT] lang-follow locale=%s", Localization.GetLocale())
+		return
+	end
 	local lowerText = string.lower(text)
 	if GetGameState() == GAME_STATE_HERO_SELECTION and string.len(text) == 2 then
 		if Localization.Supported(text) then

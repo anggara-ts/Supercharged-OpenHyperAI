@@ -131,3 +131,30 @@ T.test("chat: team calls have a line in every language, and no decision line is 
 		T.ok(not code:find('ActionImmediate_Chat%(%s*"'), path .. ": an ActionImmediate_Chat with a literal line")
 	end
 end)
+
+-- Game 097 (maintainer, 2026-11-30: "enemy team sent gg in english when ancient destroyed"): `!sp id` in Radiant's
+-- team chat never reached the Dire scripts. A set language is confirmed in all chat and the other team follows
+-- that line; with no language chosen, the end-of-game gg is a short line every player reads.
+T.test("chat: the other team follows a !sp confirmation, and gg without a chosen language is neutral", function()
+	Stub.reset({ hero = "npc_dota_hero_lich" })
+	package.loaded[GetScriptDirectory() .. "/lib/systems/localization"] = nil
+	local Localization = require(GetScriptDirectory() .. "/lib/systems/localization")
+	local TeamMemory = require(GetScriptDirectory() .. "/lib/systems/team_memory")
+	local gg = Localization.GetAllChat("say_gg_win")
+	T.ok(type(gg) == "table" and #gg > 0, "neutral gg lines")
+	for _, line in ipairs(gg) do
+		T.ok(#line <= 6, "a short gg line: " .. line)
+	end
+	T.eq(Localization.LanguageFromReply("Bahasa Indonesia.", true), "id", "the Indonesian confirmation")
+	T.eq(Localization.LanguageFromReply("Bahasa Indonesia.", false), nil, "only from a bot")
+	T.eq(Localization.LanguageFromReply("gg", true), nil, "not any line")
+	T.eq(Localization.FollowLanguageReply("Bahasa Indonesia.", true), true)
+	T.eq(Localization.GetLocale(), "id", "follows the other team")
+	T.eq(TeamMemory.Get(3, "langReply"), nil, "no reply of its own")
+	local idGg = Localization.GetAllChat("say_gg_lose")
+	T.ok(idGg ~= Localization.NEUTRAL_GG, "a chosen language uses its own gg lines")
+	T.eq(Localization.TakeLanguageCommand("!sp ru", 2), true)
+	T.eq(TeamMemory.Get(2, "langReplyAll"), true, "a set language is confirmed in all chat")
+	T.eq(Localization.TakeLanguageCommand("!sp xx", 2), true)
+	T.eq(TeamMemory.Get(2, "langReplyAll"), false, "a refusal stays in team chat")
+end)

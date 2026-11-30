@@ -1128,15 +1128,16 @@ function Usage.SayLanguageReply()
 	end
 	TeamMemory.Set(GetTeam(), "langReply", nil)
 	local said = pcall(function()
-		bot:ActionImmediate_Chat(line, false)
+		bot:ActionImmediate_Chat(line, TeamMemory.Get(GetTeam(), "langReplyAll") == true)
 	end) and "yes" or "error"
 	print(
 		string.format(
-			"[SHy-CHAT] t=%.0f %s lang said=%s locale=%s",
+			"[SHy-CHAT] t=%.0f %s lang said=%s locale=%s all=%s",
 			DotaTime(),
 			(string.gsub(botName, "npc_dota_hero_", "")),
 			said,
-			tostring(Localization.GetLocale())
+			tostring(Localization.GetLocale()),
+			tostring(TeamMemory.Get(GetTeam(), "langReplyAll") == true)
 		)
 	)
 end
@@ -1166,6 +1167,23 @@ function Usage.SetReplyHumanTime(chatEvent)
 	end
 	-- Human orders (#222): `!push top`, `!def mid`, `!rosh`, `!group`, `!stop` (bots/lib/systems/human_orders.lua).
 	if require(GetScriptDirectory() .. "/lib/systems/human_orders").OnChat(chatEvent) then
+		return
+	end
+	-- The other team's `!sp` confirmation (said in all chat): follow its language, silently.
+	if
+		Localization.FollowLanguageReply(
+			chatText,
+			IsPlayerBot(senderPlayerId) and GetTeamForPlayer(senderPlayerId) ~= GetTeam()
+		)
+	then
+		print(
+			string.format(
+				"[SHy-CHAT] t=%.0f %s lang-follow locale=%s",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				tostring(Localization.GetLocale())
+			)
+		)
 		return
 	end
 	-- `!sp ru` and `!speak ru`. One bot confirms in team chat (Usage.SayLanguageReply). A code this script
@@ -12308,7 +12326,7 @@ local function PickChatLine(key)
 		localizationLib = ok and loadedLib or false
 	end
 	if localizationLib and localizationLib.Get then
-		local lines = localizationLib.Get(key)
+		local lines = (localizationLib.GetAllChat or localizationLib.Get)(key)
 		if lines and type(lines) == "table" and #lines > 0 then
 			return lines[RandomInt(1, #lines)]
 		end

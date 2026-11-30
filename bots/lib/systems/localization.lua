@@ -1354,6 +1354,7 @@ function Localization.TakeLanguageCommand(text, team)
 	local ok = code ~= "" and Localization.Supported(code)
 	if ok then
 		CustomLoader.Localization = code
+		Localization.chosen = true
 	end
 	local TeamMemory = require(GetScriptDirectory() .. "/lib/systems/team_memory")
 	local line = ok and Localization.Get("say_lang_set") or Localization.Get("say_lang_bad")
@@ -1361,7 +1362,51 @@ function Localization.TakeLanguageCommand(text, team)
 		line = ok and "Language set." or "Try !sp en, ru, ja, zh, or id."
 	end
 	TeamMemory.Set(team, "langReply", line)
+	-- A language that was set is confirmed in all chat, so the other team's scripts hear it too
+	-- (FollowLanguageReply); a refusal stays in team chat.
+	TeamMemory.Set(team, "langReplyAll", ok)
 	return true
+end
+
+-- Each team's bot scripts run on their own: a `!sp id` typed in team chat reaches only that team, so in game 097
+-- (maintainer, 2026-11-30: "enemy team sent gg in english when ancient destroyed") the Dire bots never left
+-- English. The team that took the command confirms it in all chat; the other team's scripts take the language
+-- from that line. Returns the language code when `text` is one of the confirmation lines from a bot, or nil.
+function Localization.LanguageFromReply(text, fromBot)
+	if fromBot ~= true or type(text) ~= "string" then
+		return nil
+	end
+	for code, set in pairs(strings) do
+		if set.say_lang_set == text then
+			return code
+		end
+	end
+	return nil
+end
+
+-- Follows the other team's language confirmation (LanguageFromReply) without a reply of our own.
+-- Returns true when it did.
+function Localization.FollowLanguageReply(text, fromBot)
+	local code = Localization.LanguageFromReply(text, fromBot)
+	if code == nil then
+		return false
+	end
+	CustomLoader.Localization = code
+	Localization.chosen = true
+	return true
+end
+
+-- The gg lines every player reads, whatever their language: what the bots say in all chat at the end when no
+-- `!sp` reached this team, rather than an English sentence.
+Localization.NEUTRAL_GG = { "gg", "gg wp" }
+
+-- An all-chat line list or line. The gg lines follow the chosen language; with none chosen (no `!sp` heard by
+-- this team), the short NEUTRAL_GG lines.
+function Localization.GetAllChat(key)
+	if (key == "say_gg_win" or key == "say_gg_lose") and Localization.chosen ~= true then
+		return Localization.NEUTRAL_GG
+	end
+	return Localization.Get(key)
 end
 function Localization.GetLocale()
 	return CustomLoader.Localization or defaultLocale
