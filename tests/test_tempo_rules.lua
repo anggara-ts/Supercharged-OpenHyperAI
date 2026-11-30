@@ -186,3 +186,13 @@ T.test("roshan window: an armed call raises a timer desire to the call strength 
 	state.armed = false
 	T.eq(W.Desire(bot, 0.3), 0.3, "not armed: unchanged")
 end)
+
+T.test("base towers before barracks with one enemy alive or none (game 096)", function()
+	local R = rules()
+	-- 30:30-30:57: four Dire heroes dead (alive=5/1); the bots hit barracks at cost 0-0.1 over a T4 at 1.8.
+	T.eq(R.BaseTowerCost(1.8, 1), R.BASE_FIRST_COST, "one alive: the T4 first")
+	T.eq(R.BaseTowerCost(1.8, 0), R.BASE_FIRST_COST, "a wipe")
+	T.ok(R.BASE_FIRST_COST < 0, "below the ranged barracks (0)")
+	T.eq(R.BaseTowerCost(1.8, 2), 1.8, "two alive: barracks first, as before")
+	T.eq(R.BaseTowerCost(1.8, nil), 1.8, "unknown count")
+end)

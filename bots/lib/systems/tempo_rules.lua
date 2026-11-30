@@ -153,4 +153,20 @@ end
 TempoRules.CALL_MAX = 150
 TempoRules.CALL_BLOCK = 180
 
+-- Base towers before barracks once the enemy can't defend (game 096, 30:30-30:57: four Dire heroes dead, `alive=5/1`,
+-- the Radiant bots hit the bottom melee and ranged barracks, touched a T4 for 6s and went back to the barracks; the
+-- T4s stood until 36:37). The push target cost (push.lua getBuildingCost) put barracks at 0-0.1 and the base towers
+-- and Ancient at 1.8, whatever the enemy count. Now with BASE_FIRST_ALIVE or fewer enemy heroes alive the base towers
+-- and the Ancient cost BASE_FIRST_COST, under the barracks: the game ends while the defenders are dead. A T4 is only
+-- picked once it can be attacked (a T3 down); the Ancient once both T4s are down. -0.6 beats a locked barracks (the
+-- 0.25 switch margin) up to about 1000 farther away.
+TempoRules.BASE_FIRST_ALIVE = 1
+TempoRules.BASE_FIRST_COST = -0.6
+function TempoRules.BaseTowerCost(normalCost, enemiesAlive)
+	if enemiesAlive ~= nil and enemiesAlive <= TempoRules.BASE_FIRST_ALIVE then
+		return TempoRules.BASE_FIRST_COST
+	end
+	return normalCost
+end
+
 return TempoRules

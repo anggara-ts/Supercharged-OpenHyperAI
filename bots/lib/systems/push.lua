@@ -1248,7 +1248,14 @@ local function getBuildingCost(bot, building, targetLocation)
 	elseif isTier3Tower(building) then
 		baseCost = tier3TowerCost
 	elseif isBaseTower(building) then
-		baseCost = baseTowerCost
+		-- With one enemy hero or none alive, the base towers and the Ancient come before the barracks (game 096).
+		local enemiesAlive = 0
+		for _, pid in pairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+			if IsHeroAlive(pid) then
+				enemiesAlive = enemiesAlive + 1
+			end
+		end
+		baseCost = TempoRules.BaseTowerCost(baseTowerCost, enemiesAlive)
 	end
 	local distance = GetUnitToUnitDistance(bot, building)
 	if distance > maxTargetDistance then
