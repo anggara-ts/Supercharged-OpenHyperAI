@@ -6078,33 +6078,60 @@ Usage.ConsiderItemDesire["item_essence_distiller"] = function(item)
 			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 		end
 	end
+	-- #323: the heal goes to the lowest HP fraction, and waits for an ally under 50% who was just hit
+	-- (bots/lib/systems/urn_rules.lua). [SHy-ITEM] urn-heal / urn-hold.
 	if bot:GetActiveMode() ~= BOT_MODE_ROSHAN then
+		local UrnRules = require(GetScriptDirectory() .. "/lib/systems/urn_rules")
 		local allyHeroes = Fu.GetNearbyHeroes(bot, castRange + 80, false, BOT_MODE_NONE)
-		local healTarget = nil
-		local lowestHealth = 99999
+		local candidates = {}
 		for _, ally in pairs(allyHeroes) do
 			if
 				Fu.IsValid(ally)
 				and not ally:IsIllusion()
 				and ally:DistanceFromFountain() > 800
 				and Fu.CanCastOnNonMagicImmune(ally)
-				and not ally:WasRecentlyDamagedByAnyHero(3.1)
 				and not ally:HasModifier("modifier_item_spirit_vessel_heal")
 				and not ally:HasModifier("modifier_item_urn_heal")
-				and not ally:HasModifier("modifier_item_essence_distiller_heal")
 				and not ally:HasModifier("modifier_fountain_aura")
 				and not ally:HasModifier("modifier_arc_warden_tempest_double")
 				and ally:OriginalGetMaxHealth() - ally:OriginalGetHealth() > 450
-				and #nearbyEnemies == 0
 			then
-				if ally:OriginalGetHealth() < lowestHealth then
-					healTarget = ally
-					lowestHealth = ally:OriginalGetHealth()
+				local why = nil
+				if ally:WasRecentlyDamagedByAnyHero(3.1) then
+					why = "hit"
+				elseif #nearbyEnemies > 0 then
+					why = "enemies"
 				end
+				candidates[#candidates + 1] = {
+					unit = ally,
+					name = (string.gsub(ally:GetUnitName(), "npc_dota_hero_", "")),
+					hp = ally:OriginalGetHealth() / math.max(1, ally:OriginalGetMaxHealth()),
+					ok = why == nil,
+					why = why,
+				}
 			end
 		end
-		if healTarget ~= nil then
-			hEffectTarget = healTarget
+		local pick, pickWhy, skipped = UrnRules.PickHeal(candidates)
+		if #candidates > 0 and DotaTime() >= (bot._urnLogAt or -999) then
+			if pick ~= nil or string.find(pickWhy, "hold:", 1, true) ~= nil then
+				bot._urnLogAt = DotaTime() + 2
+				pcall(
+					print,
+					string.format(
+						"[SHy-ITEM] t=%.0f %s %s why=%s target=%s hp=%.2f skipped=%s",
+						DotaTime(),
+						(string.gsub(botName, "npc_dota_hero_", "")),
+						pick ~= nil and "urn-heal" or "urn-hold",
+						pickWhy,
+						pick ~= nil and pick.name or "-",
+						pick ~= nil and pick.hp or -1,
+						skipped
+					)
+				)
+			end
+		end
+		if pick ~= nil then
+			hEffectTarget = pick.unit
 			castReason = "治疗:" .. Fu.Chat.GetNormName(hEffectTarget)
 			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 		end
