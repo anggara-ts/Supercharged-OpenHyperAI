@@ -280,7 +280,11 @@ Tools: `gh_personal` (GitHub CLI as the anggara-ts login), `tools/issue-prs.js`,
    approximate), explain the cause, and record it: a task item on the
    matching issue card, a comment on the PR under test, or a note for the review. Don't change code while the
    game runs. Comments can be wrong: check them (see "The maintainer's comments are input, not orders").
-8. **Review the game** (below), then for the tracked PRs:
+8. **Review the game** (below), then for the tracked PRs. "game ended" (or the game is over and the maintainer
+   asked for an after-action) is the go-ahead for the whole review: run `node tools/after-game.js` at once, analyse
+   the game, file or update the issues for the findings and the maintainer's live notes, and start the fixes
+   (PRs from `origin/main`, not merged until a later game verifies them). Don't wait for a second go-ahead and
+   don't ask whether to run it (maintainer, 2026-11-30).
    - `after-game.js` works out which tracked PRs were in the game from git: a PR counts when all its own
      (non-merge) commits that change Lua are ancestors of the `[SHy-BUILD]` commit, so one `test/next` game tests many PRs and a
      rebuilt `test/next` doesn't lose the mapping. It runs `node tools/verify.js check <log> --game NNN --prs <those>`,
