@@ -11,12 +11,12 @@ The maintainer watches the game and tails the log themselves; don't stream or na
 1. **Find the running log:** the newest `console*.log` in `.../dota 2 beta/game/dota` (Dota tears off to
    `console.<matchid>.log` once the match has an ID). Read its `[SHy-MATCH] game ... version=` / `[SHy-BUILD]`
    line for the build and lineup.
-2. **For each reported event** convert the game time to seconds (`2:50` -> `t=170`) and grep a window around it
-   for the heroes involved, e.g.
-   `grep -a -E "t=(1[6-8][0-9])[ .]" <log> | grep -a -iE "kez|tusk|dawnbreaker"` - look at mode flips
-   (`[SHy-FLIP]`), retreat/evasive (`[SHy-RETREAT]`, `[SHy-EVASIVE]`), TP (`[SHy-TP]`), the hero's own
-   `[SHy-<HERO>]` lines, and errors. Game times the maintainer gives are approximate: widen the window to
-   +/- 30 s when nothing matches.
+2. **For each reported event** convert the game time to seconds (`2:50` -> `t=170`) and grep from 45 seconds
+   before to 45 seconds after that time for the heroes involved (for 2:50, `t=125` to `t=215`), e.g.
+   `grep -a -E "t=(1[2-9][0-9]|20[0-9]|21[0-5])[ .]" <log> | grep -a -iE "kez|tusk|dawnbreaker"`. Look at
+   mode flips (`[SHy-FLIP]`), retreat/evasive (`[SHy-RETREAT]`, `[SHy-EVASIVE]`), TP (`[SHy-TP]`), the hero's
+   own `[SHy-<HERO>]` lines, and errors. Game times the maintainer gives are approximate: always search that
+   ±45 s window, not only the exact timestamp; widen it further if nothing matches.
 3. **Explain each event** in one or two lines: what the bot did (mode, desire, reason), why, and whether it is
    a bug, a known issue, or expected. Check Dota mechanics against game data / the datafeed before calling it.
 4. **Record it** (don't fix code during the game; the game runs the checked-out files):
