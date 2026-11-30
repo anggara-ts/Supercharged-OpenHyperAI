@@ -148,6 +148,8 @@ local Lines = {
 		["busy-roshan"] = "Menuju Roshan",
 		["busy-push"] = "Push {lane}",
 		["busy-defend"] = "Def {lane}",
+		-- #87's Roshan refusal (mode_roshan_generic.lua); the en/zh/ru/ja lines come with #87.
+		["too-weak-roshan"] = "Belum kuat lawan Roshan",
 	},
 }
 

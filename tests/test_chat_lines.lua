@@ -81,3 +81,53 @@ T.test("chat: !sp ru sets the language, !lang does not, and jp means Japanese", 
 	T.eq(Localization.TakeLanguageCommand("!lang id", 2), false)
 	T.eq(Localization.GetLocale(), "ja", "!lang does not change it")
 end)
+
+-- Game 097 (maintainer, 2026-11-30: "the 'I'm retreating' is still in english even i activated '!sp id'"): every
+-- line our bots say in team chat comes from a key with a line in all five `!sp` languages. "I'm retreating",
+-- "Roaming to ... to gank" and the other DOTA_Chat_Bot_* lines come from Valve's own roam mode, which the game
+-- translates into the reader's Dota language (no Indonesian), not from these files.
+local TEAM_CALL_KEYS = {
+	"can_try_tormentor",
+	"say_tormentor_ready",
+	"say_come_def",
+	"say_harass",
+	"say_assemble",
+	"say_assemble_attack",
+	"say_roshan",
+	"say_push_top",
+	"say_push_mid",
+	"say_push_bot",
+	"say_defend_top",
+	"say_defend_mid",
+	"say_defend_bot",
+	"say_leave_farm_defend",
+	"say_leave_farm_push",
+	"say_base_defend",
+	"say_not_defending",
+	"say_take_lotus",
+	"say_take_wisdom",
+	"say_ward_observer",
+	"say_ward_sentry",
+}
+
+T.test("chat: team calls have a line in every language, and no decision line is hard-coded English", function()
+	local src = T.read("bots/lib/systems/localization.lua")
+	for _, key in ipairs(TEAM_CALL_KEYS) do
+		local _, count = src:gsub("\n\t\t" .. key .. " = ", "")
+		T.eq(count, 5, key .. ": a line in en, zh, ru, ja and id")
+	end
+	local files = {
+		"bots/mode_assemble_with_humans_generic.lua",
+		"bots/mode_assemble_generic.lua",
+		"bots/mode_farm_generic.lua",
+		"bots/mode_laning_generic.lua",
+		"bots/mode_ward_generic.lua",
+		"bots/lib/systems/push.lua",
+		"bots/lib/systems/defend.lua",
+	}
+	for _, path in ipairs(files) do
+		local code = T.read(path)
+		T.ok(not code:find('SayDecision%(%s*bot,%s*"'), path .. ": a SayDecision with a literal line")
+		T.ok(not code:find('ActionImmediate_Chat%(%s*"'), path .. ": an ActionImmediate_Chat with a literal line")
+	end
+end)
