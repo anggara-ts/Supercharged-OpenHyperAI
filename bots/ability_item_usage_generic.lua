@@ -7390,6 +7390,11 @@ local function TpHoldReason(target)
 	if Fu.GetLocationToLocationDistance(target, Fu.GetTeamFountain()) <= 2500 then
 		return nil
 	end
+	-- #317: a lone-into hold is kept for 3s on the same spot (TpHoldRules.Sticky).
+	local TpHoldRules = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules")
+	if TpHoldRules.Sticky(now, bot._tpHoldUntil, bot._tpHoldX, bot._tpHoldY, targetX, targetY) then
+		return bot._tpHoldWhy or "sticky", bot._tpHoldEnemies or -1, bot._tpHoldAllies or -1
+	end
 	local ancient = GetAncient(team)
 	local states = Fu.Utils.GameStates
 	local siege = states ~= nil and states.baseSiege or nil
@@ -7423,7 +7428,9 @@ local function TpHoldReason(target)
 		local ancientDying = ancient ~= nil
 			and Fu.GetHP(ancient) < 0.4
 			and Fu.GetLocationToLocationDistance(target, ancient:GetLocation()) <= 2500
-		if allies < 2 and not ancientDying then
+		if TpHoldRules.Lone(enemies, allies) and not ancientDying then
+			bot._tpHoldUntil, bot._tpHoldX, bot._tpHoldY = now + TpHoldRules.STICKY_SECONDS, targetX, targetY
+			bot._tpHoldWhy, bot._tpHoldEnemies, bot._tpHoldAllies = "lone-into-" .. enemies, enemies, allies
 			return "lone-into-" .. enemies, enemies, allies
 		end
 	end
@@ -7439,6 +7446,61 @@ do
 		local why, enemies, allies = Usage.TpTimed("tp:hold", TpHoldReason, target)
 		if why == nil then
 			return desire, target, castType, castReason
+		end
+		-- #317: a held defend TP lands at the lane's tier 2 or 3 behind the fight when that spot is not held too.
+		local TpHoldRules = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules")
+		local defendLane = TpHoldRules.DefendLane(castReason)
+		if defendLane ~= nil and string.find(tostring(why), "lone-into", 1, true) ~= nil then
+			local towerIds = {
+				top = { TOWER_TOP_2, TOWER_TOP_3 },
+				mid = { TOWER_MID_2, TOWER_MID_3 },
+				bot = { TOWER_BOT_2, TOWER_BOT_3 },
+			}
+			local fountain = Fu.GetTeamFountain()
+			local towers = {}
+			for index, towerId in ipairs(towerIds[defendLane] or {}) do
+				local tower = GetTower(team, towerId)
+				if tower ~= nil and tower:IsAlive() then
+					local location = tower:GetLocation()
+					towers[#towers + 1] = {
+						tier = index + 1,
+						x = location.x,
+						y = location.y,
+						toFountain = Fu.GetLocationToLocationDistance(location, fountain),
+					}
+				end
+			end
+			local pick = TpHoldRules.PickFallback(
+				towers,
+				Fu.GetLocationToLocationDistance(target, fountain),
+				1000,
+				function(tower)
+					local landing = Vector(tower.x, tower.y, target.z or 0)
+					local enemiesThere = #Fu.GetLastSeenEnemiesNearLoc(landing, 1800)
+					return enemiesThere >= 3
+				end
+			)
+			if pick ~= nil then
+				local landing = Fu.AdjustLocationWithOffsetTowardsFountain(Vector(pick.x, pick.y, target.z or 0), 300)
+				pcall(
+					print,
+					string.format(
+						"[SHy-TP] t=%.0f %s tp-retarget why=%s reason=%s tier=%d from=%.0f,%.0f to=%.0f,%.0f enemies=%d allies=%d",
+						DotaTime(),
+						(string.gsub(botName, "npc_dota_hero_", "")),
+						why,
+						tostring(castReason),
+						pick.tier,
+						target.x,
+						target.y,
+						landing.x,
+						landing.y,
+						enemies,
+						allies
+					)
+				)
+				return desire, landing, castType, tostring(castReason) .. ":t" .. pick.tier
+			end
 		end
 		if DotaTime() >= (bot._tpHoldLogAt or -999) then
 			bot._tpHoldLogAt = DotaTime() + 5
