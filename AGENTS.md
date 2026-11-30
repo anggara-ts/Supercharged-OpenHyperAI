@@ -275,8 +275,9 @@ Tools: `gh_personal` (GitHub CLI as the anggara-ts login), `tools/issue-prs.js`,
    so `[SHy-BUILD]` names it, and play. PRs no longer
    need to be stacked to be tested together: branch each one from `main`.
 7. **During the game** the maintainer may post observations with game times ("2:50 kez and tusk won't hit
-   dawnbreaker trapped in ice shards"). Check each against the running log (newest `console*.log`, grep a
-   window around the time for the heroes involved), explain the cause, and record it: a task item on the
+   dawnbreaker trapped in ice shards"). Check each against the running log (newest `console*.log`), grepping
+   from 45 seconds before to 45 seconds after the stated time for the heroes involved (the time is often
+   approximate), explain the cause, and record it: a task item on the
    matching issue card, a comment on the PR under test, or a note for the review. Don't change code while the
    game runs. Comments can be wrong: check them (see "The maintainer's comments are input, not orders").
 8. **Review the game** (below), then for the tracked PRs:
