@@ -1783,6 +1783,9 @@ GetDesire = require(GetScriptDirectory() .. "/lib/systems/mode_hold").Wrap(
 		return bot:GetHealth() < 0.6 * bot:GetMaxHealth() and not bot:IsRooted()
 	end
 )
+-- #325 / #305: one enemy hero on us: leave when we lose the duel, and keep a dropped retreat 2s while still hit
+-- (bots/lib/systems/duel_rules.lua).
+GetDesire = require(GetScriptDirectory() .. "/lib/systems/duel_rules").WrapRetreat(GetDesire)
 if SafeCall then
 	local originalGetDesire = GetDesire
 	if originalGetDesire then

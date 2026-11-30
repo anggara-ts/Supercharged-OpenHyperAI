@@ -1,0 +1,198 @@
+-- One enemy hero on one bot (#325, #305): fight it or leave, and keep that choice for a moment.
+--
+-- Game 097, 27:00-27:26 (maintainer: "templar assassin won't fight disruptor. just back and forth getting killed"):
+-- Templar Assassin, alone, was hit by one hero, the maintainer's Disruptor. Her modes went defend mid > farm >
+-- defend top > ... > retreat > defend top ([SHy-FLIP] changes=8), retreat desire 0.17 at 51% HP, HP 0.78 > 0.06; no
+-- line shows her hitting Disruptor. 8:51-9:33 the same game, Phantom Lancer traded push / attack with an anti-dive
+-- retreat 15 times at the Dire bottom T1.
+--
+-- Verdict: with exactly one enemy hero near and no enemy tower on us, compare the time to kill it with the time it
+-- takes to kill us (each side's estimated damage over 3s). "take": we kill it well first; "leave": it kills us
+-- first; else nil (no change). A verdict is kept HOLD_SECONDS unless our HP fell REVISIT_DROP since it was made.
+-- The retreat mode reads "leave" (desire up to LEAVE_DESIRE, above the lane jobs at 0.6-0.7), the defend mode
+-- "take" (attack that hero). After a retreat of 0.5+ drops while a hero still hits us, the retreat is kept 2s
+-- (RetreatHold), so the bot does not walk back in every think.
+local DuelRules = {}
+
+DuelRules.HOLD_SECONDS = 2
+DuelRules.REVISIT_DROP = 0.2
+DuelRules.LEAVE_DESIRE = 0.75
+DuelRules.TAKE_MARGIN = 0.75
+DuelRules.RADIUS = 1200
+
+-- s: { enemiesNear, towerOnUs, myHealth, enemyHealth, myDps, enemyDps }. Returns verdict ("take" | "leave" | nil),
+-- why, timeToKill, timeToDie.
+function DuelRules.Verdict(s)
+	if (s.enemiesNear or 0) ~= 1 then
+		return nil, "not-1v1"
+	end
+	if s.towerOnUs then
+		return nil, "tower"
+	end
+	local toKill = (s.enemyHealth or 0) / math.max(1, s.myDps or 0)
+	local toDie = (s.myHealth or 0) / math.max(1, s.enemyDps or 0)
+	if toKill <= toDie * DuelRules.TAKE_MARGIN then
+		return "take", "wins", toKill, toDie
+	end
+	if toDie < toKill then
+		return "leave", "loses", toKill, toDie
+	end
+	return nil, "even", toKill, toDie
+end
+
+-- Keep a verdict: held { verdict, at, hp, target } from earlier, the new one. Returns the verdict to use and
+-- whether it is the held one.
+function DuelRules.Keep(held, now, hp, verdict, target)
+	if
+		held ~= nil
+		and held.verdict ~= nil
+		and now - held.at <= DuelRules.HOLD_SECONDS
+		and hp > held.hp - DuelRules.REVISIT_DROP
+		and (target == nil or held.target == target)
+	then
+		return held.verdict, true
+	end
+	return verdict, false
+end
+
+-- The retreat hold after a drop: held { d, at } is the last retreat desire of 0.5+ while retreat was active.
+function DuelRules.RetreatHold(held, now, desire, stillHit)
+	if held == nil or not stillHit or now - held.at > DuelRules.HOLD_SECONDS then
+		return desire, false
+	end
+	if desire < held.d * 0.8 then
+		return held.d * 0.95, true
+	end
+	return desire, false
+end
+
+local function Short(unit)
+	return (string.gsub(unit:GetUnitName() or "?", "npc_dota_hero_", ""))
+end
+
+-- The game read for `bot`, once per think time: returns verdict, target (nil when none).
+function DuelRules.Read(bot)
+	local now = DotaTime()
+	local cache = bot._duelRead
+	if cache ~= nil and cache.at == now then
+		return cache.verdict, cache.target
+	end
+	cache = { at = now }
+	bot._duelRead = cache
+	if not bot:IsAlive() or bot:IsIllusion() or not bot:WasRecentlyDamagedByAnyHero(2.0) then
+		bot._duelHeld = nil
+		return nil, nil
+	end
+	local enemies = {}
+	for _, enemy in ipairs(bot:GetNearbyHeroes(DuelRules.RADIUS, true, BOT_MODE_NONE) or {}) do
+		if enemy ~= nil and not enemy:IsNull() and enemy:IsAlive() and not enemy:IsIllusion() then
+			enemies[#enemies + 1] = enemy
+		end
+	end
+	local target = enemies[1]
+	local towerOnUs = false
+	for _, tower in ipairs(bot:GetNearbyTowers(900, true) or {}) do
+		if tower ~= nil and not tower:IsNull() and tower:IsAlive() then
+			towerOnUs = true
+		end
+	end
+	local myDps, enemyDps = 0, 0
+	if target ~= nil then
+		local ok1, mine = pcall(function()
+			return bot:GetEstimatedDamageToTarget(true, target, 3.0, DAMAGE_TYPE_ALL)
+		end)
+		local ok2, theirs = pcall(function()
+			return target:GetEstimatedDamageToTarget(true, bot, 3.0, DAMAGE_TYPE_ALL)
+		end)
+		myDps = ok1 and type(mine) == "number" and mine / 3 or 0
+		enemyDps = ok2 and type(theirs) == "number" and theirs / 3 or 0
+	end
+	local verdict, why, toKill, toDie = DuelRules.Verdict({
+		enemiesNear = #enemies,
+		towerOnUs = towerOnUs,
+		myHealth = bot:GetHealth(),
+		enemyHealth = target ~= nil and target:GetHealth() or 0,
+		myDps = myDps,
+		enemyDps = enemyDps,
+	})
+	if #enemies ~= 1 then
+		bot._duelHeld = nil
+		return nil, nil
+	end
+	local hp = bot:GetHealth() / math.max(1, bot:GetMaxHealth())
+	local kept, wasHeld = DuelRules.Keep(bot._duelHeld, now, hp, verdict, target)
+	if not wasHeld then
+		bot._duelHeld = kept ~= nil and { verdict = kept, at = now, hp = hp, target = target } or nil
+		if kept ~= nil then
+			pcall(
+				print,
+				string.format(
+					"[SHy-FIGHT] t=%.0f %s duel-%s why=%s target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f",
+					now,
+					Short(bot),
+					kept,
+					why,
+					Short(target),
+					hp,
+					target:GetHealth() / math.max(1, target:GetMaxHealth()),
+					toKill or -1,
+					toDie or -1
+				)
+			)
+		end
+	end
+	cache.verdict, cache.target = kept, kept ~= nil and target or nil
+	return cache.verdict, cache.target
+end
+
+-- Wraps the retreat mode's GetDesire: "leave" lifts it to LEAVE_DESIRE, and a dropped retreat is kept 2s while a
+-- hero still hits the bot ([SHy-FLIP] retreat-hold).
+function DuelRules.WrapRetreat(getDesire)
+	if getDesire == nil then
+		return getDesire
+	end
+	return function(...)
+		local desire = getDesire(...)
+		local ok, result = pcall(function()
+			local bot = GetBot()
+			if type(desire) ~= "number" or bot == nil or not bot:IsAlive() then
+				return desire
+			end
+			local now = DotaTime()
+			local out = desire
+			local verdict = DuelRules.Read(bot)
+			if verdict == "leave" and out < DuelRules.LEAVE_DESIRE then
+				out = DuelRules.LEAVE_DESIRE
+			end
+			local stillHit = bot:WasRecentlyDamagedByAnyHero(1.5)
+			local heldDesire, holding =
+				DuelRules.RetreatHold(bot._retreatHeldDesire, now, out, stillHit and verdict ~= "take")
+			if holding then
+				if now >= (bot._retreatHoldLogAt or -999) then
+					bot._retreatHoldLogAt = now + 2
+					pcall(
+						print,
+						string.format(
+							"[SHy-FLIP] t=%.0f %s retreat-hold desire=%.2f held=%.2f hp=%.2f",
+							now,
+							Short(bot),
+							out,
+							heldDesire,
+							bot:GetHealth() / math.max(1, bot:GetMaxHealth())
+						)
+					)
+				end
+				out = heldDesire
+			elseif bot:GetActiveMode() == BOT_MODE_RETREAT and out >= 0.5 then
+				bot._retreatHeldDesire = { d = out, at = now }
+			end
+			return out
+		end)
+		if ok then
+			return result
+		end
+		return desire
+	end
+end
+
+return DuelRules

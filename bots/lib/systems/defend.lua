@@ -2512,6 +2512,14 @@ function Defend.DefendThink(bot, lane)
 	if HumanOrders.TravelThink(bot, "defend", lane) then
 		return
 	end
+	-- #325 (game 097, 27:00): one enemy hero on us that we beat (bots/lib/systems/duel_rules.lua): hit it.
+	do
+		local verdict, duelTarget = require(GetScriptDirectory() .. "/lib/systems/duel_rules").Read(bot)
+		if verdict == "take" and duelTarget ~= nil and Fu.CanBeAttacked(duelTarget) then
+			bot:Action_AttackUnit(duelTarget, true)
+			return
+		end
+	end
 	local now = DotaTime()
 	local offset = StableOffset(bot)
 	local ancient = GetAncient(ourTeam)
