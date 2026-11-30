@@ -760,3 +760,53 @@ T.test("glyph edge: each team slot stands on its own angle (game 092 spread=54)"
 	-- At an edge of about 970, 0.4 rad is about 380, past the 300 spread.
 	T.ok(970 * (R.GlyphSlotAngle(2) - R.GlyphSlotAngle(1)) > R.GLYPH_SPREAD, "further apart than the spread")
 end)
+
+-- #324 (game 097, 25:53-26:05): a bottom-lane base push chased under a T4 and stepped out of the mid T3 into mid.
+T.test("base push: no chase under a T4 or another lane's T3, and step out toward our lane", function()
+	local R = rules()
+	local s = {
+		towerTier = 4,
+		targetToTower = 300,
+		pathToTower = 300,
+		towerRange = 700,
+		botToTarget = 900,
+		botToTower = 600,
+		towerHp = 1,
+		advantage = true,
+		killTime = 6,
+		surviveTime = 20,
+	}
+	T.eq(pair(R.HitHeroBehindTower(s)), "true/t4", "game 097: Zeus under a T4, 6s to kill")
+	s.killTime = 2
+	T.eq(pair(R.HitHeroBehindTower(s)), "false/advantage", "a quick kill is still taken")
+	s.towerTier, s.otherLane, s.killTime = 3, true, 6
+	T.eq(pair(R.HitHeroBehindTower(s)), "true/other-lane-tower", "another lane's T3")
+	s.otherLane = false
+	T.eq(pair(R.HitHeroBehindTower(s)), "false/advantage", "the pushed lane's own T3: as before")
+	-- Step out of the Dire mid T3 (4276,3324 area) toward our bottom lane front, away from the bottom T3.
+	local tower = { x = 4000, y = 3500 }
+	local x, y, why = R.StepOutPoint(
+		tower,
+		900,
+		{ x = 4276, y = 3324 },
+		{ x = 5500, y = 1000 },
+		{ x = -7000, y = -6500 },
+		{}
+	)
+	T.eq(why, "lane", "toward the lane front")
+	T.ok(y < 3500 and x > 4000, "down and right, toward the bottom lane")
+	-- The lane point inside another tower's reach: the next candidate.
+	local others = { { x = 4400, y = 2700, reach = 700 } }
+	x, y, why = R.StepOutPoint(
+		tower,
+		900,
+		{ x = 4500, y = 4300 },
+		{ x = 5500, y = 1000 },
+		{ x = -7000, y = -6500 },
+		others
+	)
+	T.eq(why, "radial", "lane point covered: straight out from the bot's side")
+	local all = { { x = 0, y = 0, reach = 99999 } }
+	x, y, why = R.StepOutPoint(tower, 900, { x = 4500, y = 4300 }, { x = 5500, y = 1000 }, nil, all)
+	T.eq(why, "lane-covered", "all covered: the lane point anyway")
+end)

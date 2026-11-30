@@ -3185,7 +3185,12 @@ local function HeroCoveredByTower(bot, enemyHero, alliesNear, enemiesNear, lane)
 		end
 		creepsTanking = inRange >= 3
 	end
+	local towerName = tower:GetUnitName()
+	local towerLaneName = string.match(towerName, "_(%a+)$")
+	local laneNames = { [LANE_TOP] = "top", [LANE_MID] = "mid", [LANE_BOT] = "bot" }
 	local skip, why = PushRules.HitHeroBehindTower({
+		towerTier = PushRules.TowerTier(towerName),
+		otherLane = towerLaneName ~= nil and laneNames[lane] ~= nil and towerLaneName ~= laneNames[lane],
 		targetToTower = targetToTower,
 		pathToTower = pathToTower,
 		towerRange = tower:GetAttackRange(),
@@ -3442,6 +3447,50 @@ function Push.PushThink(bot, lane)
 				- bot:GetHealthRegen() * 5
 			if bot:GetActualIncomingDamage(towerDamage, DamageType.Physical) / bot:GetHealth() > 0.4 then
 				shouldStepOut = true
+			end
+		end
+		-- #324: step out toward our lane front and away from the other enemy towers (PushRules.StepOutPoint).
+		if shouldStepOut then
+			local towerLoc = enemyTowers[1]:GetLocation()
+			local others = {}
+			for _, other in ipairs(bot:GetNearbyTowers(2500, true) or {}) do
+				if other ~= enemyTowers[1] and Fu.IsValidBuilding(other) and other:IsAlive() then
+					local otherLoc = other:GetLocation()
+					others[#others + 1] = { x = otherLoc.x, y = otherLoc.y, reach = other:GetAttackRange() }
+				end
+			end
+			local ourFront = GetLaneFrontLocation(GetTeam(), lane, 0)
+			local fountainLoc = Fu.GetTeamFountain()
+			local x, y, why = PushRules.StepOutPoint(
+				{ x = towerLoc.x, y = towerLoc.y },
+				safeDistance,
+				{ x = botLocation.x, y = botLocation.y },
+				ourFront ~= nil and { x = ourFront.x, y = ourFront.y } or nil,
+				fountainLoc ~= nil and { x = fountainLoc.x, y = fountainLoc.y } or nil,
+				others
+			)
+			if x ~= nil then
+				local point = Vector(x, y, towerLoc.z)
+				if DotaTime() >= (bot._stepOutPickLogAt or -999) and not Fu.IsMeepoClone(bot) then
+					bot._stepOutPickLogAt = DotaTime() + 2
+					pcall(
+						print,
+						string.format(
+							"[SHy-PUSH] t=%.0f %s step-out-pick why=%s lane=%s tower=%s to=%.0f,%.0f others=%d hp=%.2f",
+							DotaTime(),
+							ShortHeroName(bot),
+							why,
+							tostring(lane),
+							string.gsub(enemyTowers[1]:GetUnitName(), "npc_dota_", ""),
+							x,
+							y,
+							#others,
+							hpRatio
+						)
+					)
+				end
+				bot:Action_MoveToLocation(point)
+				return
 			end
 		end
 		if shouldStepOut then

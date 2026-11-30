@@ -272,6 +272,14 @@ function PushRules.HitHeroBehindTower(s)
 	if (s.towerHp or 1) < 0.25 then
 		return false, "tower-low"
 	end
+	-- #324 (game 097, 25:53): a base-push chase took three bots under a T4 and then toward the mid T3 while the
+	-- bottom barracks was the target. No chase under a T4 unless the kill is quick, nor under another lane's T3+.
+	if (s.towerTier or 0) >= 4 and not (s.killTime ~= nil and s.killTime <= 3) then
+		return true, "t4"
+	end
+	if s.otherLane and (s.towerTier or 0) >= 3 then
+		return true, "other-lane-tower"
+	end
 	if s.creepsTanking and s.fightOurs then
 		return false, "creeps-tank"
 	end
@@ -291,6 +299,48 @@ function PushRules.HitHeroBehindTower(s)
 		return false, "kill-first"
 	end
 	return true, "behind-tower"
+end
+
+-- Where a push steps out of a tower's aggro (#324, game 097 25:58: Phantom Lancer and Earth Spirit stepped out of
+-- the mid T3's range "toward the fountain", into mid, 2500 from the bottom lane they pushed). Candidates, best
+-- first: straight out of the reach toward our lane front (stays on the lane), straight out from the bot's side,
+-- then toward the fountain. The first that is outside every other enemy tower's reach (+200) wins.
+-- tower/bot/front/fountain: { x =, y = }; others: { { x =, y =, reach = } }. Returns x, y, why.
+function PushRules.StepOutPoint(tower, safe, bot, front, fountain, others)
+	local function along(px, py)
+		local dx, dy = px - tower.x, py - tower.y
+		local length = math.sqrt(dx * dx + dy * dy)
+		if length < 1 then
+			return nil
+		end
+		return tower.x + dx / length * safe, tower.y + dy / length * safe
+	end
+	local function clear(x, y)
+		for _, other in ipairs(others or {}) do
+			local dx, dy = x - other.x, y - other.y
+			if dx * dx + dy * dy <= (other.reach + 200) * (other.reach + 200) then
+				return false
+			end
+		end
+		return true
+	end
+	local firstX, firstY, firstWhy = nil, nil, nil
+	for _, candidate in ipairs({ { front, "lane" }, { bot, "radial" }, { fountain, "fountain" } }) do
+		local point = candidate[1]
+		local x, y = nil, nil
+		if point ~= nil then
+			x, y = along(point.x, point.y)
+		end
+		if x ~= nil then
+			if clear(x, y) then
+				return x, y, candidate[2]
+			end
+			if firstX == nil then
+				firstX, firstY, firstWhy = x, y, candidate[2] .. "-covered"
+			end
+		end
+	end
+	return firstX, firstY, firstWhy
 end
 
 -- Radians off the lane, one per team slot 1..5, so five bots waiting out a Glyph do not share one edge point
