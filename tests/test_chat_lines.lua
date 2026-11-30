@@ -158,3 +158,15 @@ T.test("chat: the other team follows a !sp confirmation, and gg without a chosen
 	T.eq(Localization.TakeLanguageCommand("!sp xx", 2), true)
 	T.eq(TeamMemory.Get(2, "langReplyAll"), false, "a refusal stays in team chat")
 end)
+
+-- Maintainer approved the Indonesian copy (2026-11-30, "i approve the translation"): these exact lines.
+T.test("chat: the approved Indonesian lines", function()
+	Stub.reset({ hero = "npc_dota_hero_lich" })
+	package.loaded[GetScriptDirectory() .. "/lib/systems/localization"] = nil
+	local Localization = require(GetScriptDirectory() .. "/lib/systems/localization")
+	T.eq(Localization.TakeLanguageCommand("!sp id", 2), true)
+	T.eq(Localization.GetLocale(), "id")
+	T.eq(Localization.Get("say_tormentor_ready"), "Siap lawan Tormentor.", "Tormentor call")
+	local Lines = require(GetScriptDirectory() .. "/lib/data/human_order_lines")
+	T.eq(Lines.Get("id", "too-weak-roshan", "Leshrac"), "Belum kuat lawan Roshan", "Roshan refusal")
+end)
