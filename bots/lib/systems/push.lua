@@ -2549,6 +2549,11 @@ local function GlyphWaitThink(bot, lane)
 				)
 			end
 		end
+		-- Game 098 t=740-741: Valve's attack mode took over the fight and the glyph leave (#297,
+		-- Usage.LeaveGlyphedTower) walked Phantom Lancer out a second later. The leave skips a bot above 50% HP
+		-- while this stamp is ahead (the Glyph's time left).
+		local fightLeft = PushRules.GlyphLeft(GlyphRemaining(tower), now - wait.start)
+		bot._glyphFightUntil = now + math.max(1, fightLeft or 1)
 		bot:Action_AttackUnit(fightTarget, true)
 		return true
 	end
