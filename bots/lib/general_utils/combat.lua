@@ -360,7 +360,8 @@ local function installCombat(Fu)
 	end
 	-- Seconds a hero needs to turn to face target before it can attack (#71, maintainer 2026-11-21). The formula, the
 	-- 11.5 degree tolerance and the per-hero turn rates (Valve datafeed) are in bots/lib/systems/last_hit_rules.lua.
-	-- 0 for non-heroes (lane creeps, summons: their turn rates are not in the table) and on a bad read.
+	-- 0 for non-heroes (lane creeps, summons: their turn rates are not in the table) and on a bad read: a creep
+	-- that died this frame is still a handle but has no location (game 095, 7:11: `combat.lua:373` index nil, #311).
 	function Fu.GetTurnTime(unit, target)
 		if unit == nil or target == nil or not unit:IsHero() then
 			return 0
@@ -370,6 +371,9 @@ local function installCombat(Fu)
 			return 0
 		end
 		local from, to = unit:GetLocation(), target:GetLocation()
+		if from == nil or to == nil then
+			return 0
+		end
 		local angle = LastHitRules.TurnAngle(facing, to.x - from.x, to.y - from.y)
 		return LastHitRules.TurnTime(angle, LastHitRules.TurnRate(unit:GetUnitName()))
 	end

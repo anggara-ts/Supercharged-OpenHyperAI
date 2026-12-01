@@ -1539,6 +1539,33 @@ local function TravelFar(bot, order, loc)
 	end
 	if enemyNear ~= nil then
 		bot:Action_MoveToLocation(StepClearOf(bot, enemyNear))
+	else
+		-- Walking: enemy heroes waiting on the way and too few of ours with the bot. Stand instead of walking into
+		-- them (Rules.WalkBlocked, #307); the order goes on once the way is clear, or ends on its timer. The retreat
+		-- rules still take a bot they come for (the order's desire stays under a strong retreat).
+		local here = bot:GetLocation()
+		local ahead = here + (loc - here):Normalized() * math.min(dist, Rules.WALK_AHEAD)
+		local foesAhead = #(Fu.GetLastSeenEnemiesNearLoc(ahead, Rules.WALK_FOES_RADIUS) or {})
+		local alliesWithBot = #(Fu.GetAlliesNearLoc(here, 1200) or {})
+		if Rules.WalkBlocked(foesAhead, alliesWithBot) then
+			if DotaTime() >= (bot._orderWalkHoldLogAt or -999) then
+				bot._orderWalkHoldLogAt = DotaTime() + 5
+				Log(
+					"%s order-walk-hold id=%d kind=%s tier=%s foes=%d allies=%d dist=%.0f at=%.0f,%.0f",
+					Short(bot),
+					order.id,
+					order.kind,
+					order.tier,
+					foesAhead,
+					alliesWithBot,
+					dist,
+					here.x,
+					here.y
+				)
+			end
+			bot:Action_ClearActions(false)
+			return true
+		end
 	end
 	if dist > WALK_LOG_DIST and DotaTime() >= (bot._orderWalkLogAt or -999) then
 		bot._orderWalkLogAt = DotaTime() + 5
