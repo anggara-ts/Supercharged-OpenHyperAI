@@ -531,6 +531,13 @@ function GetDesireHelper()
 	if roshCall == "order" or roshCall == "ping" and hasEnoughDps and IsRoshanEngageSafe(roshanLocation, false) then
 		return Ret(0.95, roshCall, roshOrderDesire)
 	end
+	-- The wave watch picked this bot out of the gather for an enemy wave walking to our T1/T2 (#333, game 100 t=1564-1597:
+	-- five Radiant bots gathered for Roshan while the top T2 took the wave alone). It picks one only before the take
+	-- and while the rest still make the gather's minimum (WaveWatch.Rules.RoshanSpare). A human's call above still wins.
+	-- Shows as [SHy-ROSH] ... why=wave-claim.
+	if require(GetScriptDirectory() .. "/lib/systems/wave_watch").HeldBy(bot) ~= nil then
+		return Ret(BOT_MODE_DESIRE_NONE, "wave-claim")
+	end
 	local alliesInPit = #(Fu.GetAlliesNearLoc(roshanLocation, 1600) or {})
 	local roshLow = Fu.Utils.IsValidUnit(roshan) and (roshan:GetHealth() / roshan:GetMaxHealth()) < 0.8
 	-- Early game: no fresh pit. Only stay if Roshan is already low and allies are in it.

@@ -1313,6 +1313,12 @@ function GetDesireHelper()
 		bot._farmExitReason = "too_early"
 		return 0.0
 	end
+	-- Wave watch (#333): ahead of the enemy-half withdraw and the farm's other exits (game 100: 3 of 6 claims dropped
+	-- as no-ack were bots in the withdraw, t=1028, 1125 and 1348; the claim is on our half, the way the withdraw goes).
+	local waveClaimDesire = FarmMode.WaveClaimDesire()
+	if waveClaimDesire ~= nil then
+		return waveClaimDesire
+	end
 	local withdrawWhy = EnemyHalfWithdrawWhy()
 	if
 		withdrawWhy == nil
@@ -1634,19 +1640,6 @@ function GetDesireHelper()
 		bot._farmExitReason = "4_allies_pushing"
 		return BOT_MODE_DESIRE_VERYLOW
 	end
-	-- Wave watch (#333): this bot was picked for an enemy wave walking to our T1/T2 with nobody on it. It goes there
-	-- ahead of any camp (Think follows bot._farmLaneTarget; the item_tpscroll rule reads bot._waveClaimTpTo when the
-	-- walk is long). Asking takes the claim and prints [SHy-FARM] wave-claim; a bot that never gets here loses it.
-	local waveClaim = FarmMode.WaveWatch.ClaimFor(bot)
-	if waveClaim ~= nil then
-		bot.farmLocation = waveClaim.loc
-		bot._farmLaneTarget = { loc = waveClaim.loc, at = DotaTime(), kind = "claim", lane = waveClaim.lane }
-		bot._waveClaimTpTo = waveClaim.tpTo
-		bot._waveClaimTpAt = DotaTime()
-		bot._farmExitReason = "wave_claim"
-		return BOT_MODE_DESIRE_VERYHIGH
-	end
-	bot._waveClaimTpTo = nil
 	local isTimeToFarm = Fu.Site.IsTimeToFarm(bot)
 	local isDefending = Fu.IsDefending(bot)
 	local armor = bot:GetArmor()
@@ -2389,6 +2382,35 @@ function Think()
 	end
 	return
 end
+-- Wave watch (#333): this bot was picked for an enemy wave walking to our T1/T2 with nobody on it. It goes there
+-- ahead of any camp (Think follows bot._farmLaneTarget; the item_tpscroll rule reads bot._waveClaimTpTo when the walk
+-- is long). Asking takes the claim and prints [SHy-FARM] wave-claim; a bot that never gets here within
+-- Rules.ACK_SECONDS loses it (wave-claim-drop why=no-ack). Not in a team fight next to the bot (the claim then drops).
+-- Returns the desire, or nil when the bot holds no claim.
+function FarmMode.WaveClaimDesire()
+	bot._waveClaimTpTo = nil
+	if not bot:IsAlive() or FarmMode.WaveWatch.HeldBy(bot) == nil then
+		return nil
+	end
+	local teamFightLocation = Fu.GetTeamFightLocation(bot)
+	if teamFightLocation ~= nil and GetUnitToLocationDistance(bot, teamFightLocation) < 2500 then
+		return nil
+	end
+	local waveClaim = FarmMode.WaveWatch.ClaimFor(bot)
+	if waveClaim == nil then
+		return nil
+	end
+	bot.farmLocation = waveClaim.loc
+	bot._farmLaneTarget = { loc = waveClaim.loc, at = DotaTime(), kind = "claim", lane = waveClaim.lane }
+	bot._waveClaimTpTo = waveClaim.tpTo
+	bot._waveClaimTpAt = DotaTime()
+	-- The withdraw's walk (Think) gives way to the claim.
+	bot._farmWithdrawUntil = nil
+	bot._farmWithdrawTo = nil
+	bot._farmExitReason = "wave_claim"
+	return BOT_MODE_DESIRE_VERYHIGH
+end
+
 -- Another allied hero within radius of loc that farms there: a human, a bot in farm mode, or a core (pos 1-3). A support
 -- walking past does not count. Not this bot (by name: a handle from the unit list need not be the same object as
 -- GetBot()), not an illusion.

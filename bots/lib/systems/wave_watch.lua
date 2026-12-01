@@ -236,12 +236,47 @@ local function TickClaims(state, waves, enemyCreeps, now)
 	end
 end
 
+-- The team's Roshan gather as Rules.RoshanSpare reads it: bots in the Roshan mode, how many of them are at the pit,
+-- the gather's minimum and whether Roshan has been hit. nil: no bot in the Roshan mode.
+local function RoshanGatherState(team)
+	local pit = Fu.GetCurrentRoshanLocation()
+	if pit == nil then
+		return nil
+	end
+	local inRoshan, grouped = 0, 0
+	for i = 1, #(GetTeamPlayers(team) or {}) do
+		local member = GetTeamMember(i)
+		if
+			member ~= nil
+			and not member:IsNull()
+			and member:IsAlive()
+			and member:IsBot()
+			and member:GetActiveMode() == BOT_MODE_ROSHAN
+		then
+			inRoshan = inRoshan + 1
+			if GetUnitToLocationDistance(member, pit) <= Rules.GATHER_RING then
+				grouped = grouped + 1
+			end
+		end
+	end
+	if inRoshan == 0 then
+		return nil
+	end
+	local roshan = Fu.Utils.GameStates ~= nil and Fu.Utils.GameStates.roshHandle or nil
+	local hit = roshan ~= nil and Fu.Utils.IsValidUnit(roshan) and roshan:GetHealth() < roshan:GetMaxHealth()
+	-- mode_roshan_generic.lua GatherMinimum (a chunk local there): 2 late, 3 mid, 4 early game.
+	local min = Fu.IsLateGame() and 2 or (Fu.IsMidGame() and 3 or 4)
+	return { pit = pit, inRoshan = inRoshan, grouped = grouped, min = min, hit = hit }
+end
+
 -- Candidates for a wave at (x, y) on lane: allied bots out of the laning phase, over half HP, no enemy hero near them,
--- not holding another claim and not skipped for this lane.
-local function Candidates(state, team, lane, x, y, tower, now)
+-- not holding another claim and not skipped for this lane. A bot in a Roshan gather is one only while the gather can
+-- spare it (Rules.RoshanSpare). eta: the wave's seconds to the tower (travel may take the TP to make it in time).
+local function Candidates(state, team, lane, x, y, tower, now, eta)
 	local list = {}
 	local loc = Vector(x, y, 0)
 	local towerToWave = GetUnitToLocationDistance(tower, loc)
+	local gather = RoshanGatherState(team)
 	for i = 1, #(GetTeamPlayers(team) or {}) do
 		local member = GetTeamMember(i)
 		local skipUntil = member ~= nil and state.skip[lane] ~= nil and state.skip[lane][member:GetUnitName()] or nil
@@ -262,13 +297,25 @@ local function Candidates(state, team, lane, x, y, tower, now)
 				GetUnitToLocationDistance(member, loc),
 				member:GetCurrentMovementSpeed(),
 				TpReady(member),
-				towerToWave
+				towerToWave,
+				eta + Rules.ARRIVE_SLACK
 			)
+			local spare = false
+			if gather ~= nil and member:GetActiveMode() == BOT_MODE_ROSHAN then
+				spare = Rules.RoshanSpare({
+					inRoshan = gather.inRoshan,
+					grouped = gather.grouped,
+					min = gather.min,
+					atPit = GetUnitToLocationDistance(member, gather.pit) <= Rules.GATHER_RING,
+					hit = gather.hit,
+				})
+			end
 			list[#list + 1] = {
 				unit = member,
 				core = Fu.IsCore(member),
 				farming = member:GetActiveMode() == BOT_MODE_FARM,
 				free = IsFree(member),
+				gather = spare,
 				secs = secs,
 				how = how,
 			}
@@ -277,7 +324,8 @@ local function Candidates(state, team, lane, x, y, tower, now)
 	return list
 end
 
-local function LogSkip(state, lane, tier, eta, why, now)
+-- extra: more key=value fields for the line (nil: none).
+local function LogSkip(state, lane, tier, eta, why, now, extra)
 	local key = lane .. why
 	if now < (state.skipLogAt[key] or -999) then
 		return
@@ -286,15 +334,30 @@ local function LogSkip(state, lane, tier, eta, why, now)
 	pcall(
 		print,
 		string.format(
-			"[SHy-FARM] t=%.0f team=%d wave-skip lane=%s tier=%d eta=%.0f why=%s",
+			"[SHy-FARM] t=%.0f team=%d wave-skip lane=%s tier=%d eta=%.0f why=%s%s",
 			now,
 			GetTeam(),
 			LaneName(lane),
 			tier,
 			eta,
-			why
+			why,
+			extra ~= nil and (" " .. extra) or ""
 		)
 	)
+end
+
+-- The fastest candidate's travel for the wave-skip line: "fastest=<name>:<secs>s:<how> n=<candidates>".
+local function FastestText(candidates)
+	local best = nil
+	for _, c in ipairs(candidates) do
+		if best == nil or c.secs < best.secs then
+			best = c
+		end
+	end
+	if best == nil then
+		return "n=0"
+	end
+	return string.format("fastest=%s:%.0fs:%s n=%d", ShortName(best.unit), best.secs, best.how, #candidates)
 end
 
 local function Rebuild(state, team, now)
@@ -331,10 +394,11 @@ local function Rebuild(state, team, now)
 				farSide = DangerMap.FarSide(loc),
 			})
 			if threat then
-				local candidates = Candidates(state, team, lane, wave.x, wave.y, tower, now)
-				local pick, kind = Rules.PickClaimer(candidates)
+				local candidates = Candidates(state, team, lane, wave.x, wave.y, tower, now, eta)
+				-- Nobody who arrives within eta + Rules.ARRIVE_SLACK: the wave is left to the defend mode (why=nobody-in-time).
+				local pick, kind = Rules.PickClaimer(candidates, eta)
 				if pick == nil then
-					LogSkip(state, lane, tier, eta, "nobody", now)
+					LogSkip(state, lane, tier, eta, kind, now, FastestText(candidates))
 				else
 					local c = candidates[pick]
 					local claim = {
@@ -374,6 +438,16 @@ function WaveWatch.Holds(state, unitName)
 		end
 	end
 	return nil
+end
+
+-- The claim the hero holds, taken or not yet (nil: none). For other modes that step aside for a claim (the Roshan
+-- gather, mode_roshan_generic.lua); it does not take the claim.
+function WaveWatch.HeldBy(bot)
+	local state = WaveWatch.byTeam[GetTeam()]
+	if state == nil or bot == nil then
+		return nil
+	end
+	return WaveWatch.Holds(state, bot:GetUnitName())
 end
 
 -- The team's state, rebuilt when older than REFRESH (only for the asking bot's own team).

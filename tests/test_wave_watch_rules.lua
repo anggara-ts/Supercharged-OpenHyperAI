@@ -64,6 +64,60 @@ T.test("PickClaimer: nearest farming core, else a free support", function()
 	T.eq(R.PickClaimer({}), nil, "no candidates")
 end)
 
+-- Game 100: Death Prophet (t=797, eta=8, dist=12726) and Lina (t=916, eta=3, dist=12251) were picked with the TP on
+-- cooldown and walked about 40s while the bottom T1 was hit.
+T.test("PickClaimer: nobody who cannot arrive within the eta plus the slack (#333, game 100)", function()
+	local R = rules()
+	local walk = R.Travel(12726, 310, false, 800)
+	T.ok(walk > 8 + R.ARRIVE_SLACK, "Death Prophet's walk: " .. walk)
+	local i, why = R.PickClaimer({ { core = true, farming = true, secs = walk } }, 8)
+	T.eq(i, nil, "not picked")
+	T.eq(why, "nobody-in-time", "the skip says why")
+	-- The far core is skipped, a nearer support in time takes it.
+	local kind
+	i, kind = R.PickClaimer({
+		{ core = true, farming = true, secs = 40 },
+		{ core = false, free = true, secs = 9 },
+	}, 3)
+	T.eq(i, 2, "the support in time")
+	T.eq(kind, "support")
+	T.eq(select(2, R.PickClaimer({ { core = true, farming = false, secs = 1 } }, 3)), "nobody", "no candidate role")
+	T.eq(R.PickClaimer({ { core = true, farming = true, secs = 40 } }), 1, "no eta: no time limit")
+end)
+
+T.test("Travel: a walk past the limit takes a ready TP even under WALK_TP (#333, game 100)", function()
+	local R = rules()
+	-- 15s walk (under WALK_TP), 3s eta: the TP (4s + 2s from the tower) arrives in time.
+	local secs, how = R.Travel(4500, 300, true, 600, 3 + R.ARRIVE_SLACK)
+	T.eq(how, "tp", "the TP")
+	T.near(secs, R.TP_SECONDS + 2, 0.001, "TP seconds")
+	T.eq(select(2, R.Travel(4500, 300, true, 600, 30)), "walk", "time enough: walk")
+	T.eq(select(2, R.Travel(4500, 300, false, 600, 3)), "walk", "no TP: walk")
+end)
+
+-- Game 100 t=1564-1571: five Radiant bots gathered for Roshan (min=4) while the top T2 wave walked in.
+T.test("RoshanSpare: one bot out of a gather that has not started the take (#333, game 100)", function()
+	local R = rules()
+	T.eq(R.RoshanSpare({ inRoshan = 5, grouped = 2, min = 4, atPit = false, hit = false }), true, "5 gathering, min 4")
+	T.eq(R.RoshanSpare({ inRoshan = 4, grouped = 2, min = 4, atPit = false, hit = false }), false, "4 left: none spare")
+	T.eq(R.RoshanSpare({ inRoshan = 5, grouped = 4, min = 4, atPit = false, hit = false }), false, "the group is in")
+	T.eq(R.RoshanSpare({ inRoshan = 5, grouped = 2, min = 4, atPit = true, hit = false }), false, "this bot is in")
+	T.eq(R.RoshanSpare({ inRoshan = 5, grouped = 0, min = 4, atPit = false, hit = true }), false, "Roshan is hit")
+	-- PickClaimer takes a spare gather bot only when no farming core or free support arrives in time.
+	local i, kind = R.PickClaimer({
+		{ core = true, farming = false, gather = true, secs = 8 },
+		{ core = false, free = true, secs = 30 },
+	}, 5)
+	T.eq(i, 1, "the gather bot")
+	T.eq(kind, "gather")
+	i, kind = R.PickClaimer({
+		{ core = true, farming = false, gather = true, secs = 8 },
+		{ core = false, free = true, secs = 12 },
+	}, 5)
+	T.eq(i, 2, "a free support in time first")
+	T.eq(kind, "support")
+end)
+
 T.test("ClaimEnd: cleared, ack, busy, heroes, timeout", function()
 	local R = rules()
 	local base = function(over)

@@ -22,6 +22,12 @@ Rules.AT_WAVE = 1600 -- a claimer this close to the wave is on the job whatever 
 Rules.LANE_NEAR = 4500 -- a lane wave this close beats a camp for a core
 Rules.LANE_SLACK = 1500 -- or one at most this much farther than the camp
 Rules.LANE_HOLD = 4 -- seconds a lane-over-camp choice is kept
+-- A claimer must arrive within the wave's eta plus this many seconds (#333, game 100: Death Prophet t=797 and Lina
+-- t=916 were picked 12000+ away for a wave 3-8s from the tower, their TP on cooldown, and walked 40s while the tower
+-- was hit). Past that the tower has taken the wave and the defend mode answers it. A choice, not game data.
+Rules.ARRIVE_SLACK = 10
+-- Allies within this distance of the Roshan pit are in the gather (mode_roshan_generic.lua RoshanGather's ring).
+Rules.GATHER_RING = 1800
 
 -- Seconds until a wave dist away from the tower reaches its attack range, at speed (nil or 0: the default speed).
 function Rules.Eta(dist, speed)
@@ -74,10 +80,11 @@ end
 --   speed      the bot's move speed
 --   tpReady    its TP scroll can be cast now
 --   towerDist  from the TP spot (our tower on that lane) to the wave
-function Rules.Travel(walkDist, speed, tpReady, towerDist)
+--   limit      seconds the bot has (nil: none); a walk longer than this takes a faster TP even under Rules.WALK_TP
+function Rules.Travel(walkDist, speed, tpReady, towerDist, limit)
 	speed = (speed ~= nil and speed > 0) and speed or 300
 	local walk = (walkDist or 0) / speed
-	if walk > Rules.WALK_TP and tpReady then
+	if tpReady and (walk > Rules.WALK_TP or (limit ~= nil and walk > limit)) then
 		local tp = Rules.TP_SECONDS + (towerDist or 0) / speed
 		if tp < walk then
 			return tp, "tp"
@@ -87,24 +94,61 @@ function Rules.Travel(walkDist, speed, tpReady, towerDist)
 end
 
 -- Who claims the wave. candidates: list of { core = bool, farming = bool (in farm mode), free = bool (no other job),
--- secs = travel seconds }. The nearest farming core (pos 1-3), else the nearest free support; a core that is not
--- farming and a busy support are not picked. Returns the index (nil: nobody) and "core" | "support".
-function Rules.PickClaimer(candidates)
-	local best, bestSecs, kind = nil, math.huge, nil
-	for i, c in ipairs(candidates or {}) do
-		if c.core and c.farming and (c.secs or math.huge) < bestSecs then
-			best, bestSecs, kind = i, c.secs, "core"
+-- gather = bool (in a Roshan gather that can spare it, Rules.RoshanSpare), secs = travel seconds }. The nearest
+-- farming core (pos 1-3), else the nearest free support, else the nearest bot the Roshan gather can spare; a core that
+-- is not farming and a busy support are not picked. With eta, a bot that cannot arrive within eta + Rules.ARRIVE_SLACK
+-- is not picked either. Returns the index and "core" | "support" | "gather", or nil and "nobody" (no candidate had
+-- the role) | "nobody-in-time" (some had, none arrives in time).
+local PICK_TIERS = { "core", "support", "gather" }
+local function InTier(tier, c)
+	if tier == "core" then
+		return c.core and c.farming
+	elseif tier == "support" then
+		return not c.core and c.free
+	end
+	return c.gather == true
+end
+function Rules.PickClaimer(candidates, eta)
+	local limit = eta ~= nil and eta + Rules.ARRIVE_SLACK or math.huge
+	local late = false
+	for _, tier in ipairs(PICK_TIERS) do
+		local best, bestSecs = nil, math.huge
+		for i, c in ipairs(candidates or {}) do
+			if InTier(tier, c) then
+				local secs = c.secs or math.huge
+				if secs > limit then
+					late = true
+				elseif secs < bestSecs then
+					best, bestSecs = i, secs
+				end
+			end
+		end
+		if best ~= nil then
+			return best, tier
 		end
 	end
-	if best ~= nil then
-		return best, kind
+	return nil, late and "nobody-in-time" or "nobody"
+end
+
+-- Can a bot in a Roshan gather go to the wave instead? g = {
+--   inRoshan   allied bots in the Roshan mode
+--   grouped    of them, within Rules.GATHER_RING of the pit
+--   min        the gather's minimum (mode_roshan_generic.lua GatherMinimum: 4 early, 3 mid, 2 late game)
+--   atPit      this bot is within Rules.GATHER_RING of the pit
+--   hit        Roshan has taken damage (the take is on)
+-- }
+-- Only before the take (#333, game 100 t=1564-1571: five Radiant bots gathered for Roshan with min=4 while the top T2
+-- wave walked in; it hit the tower with creeps=8 heroes=0 at t=1597). Once the group has the minimum at the pit, or
+-- Roshan is hit, or the bot is at the pit itself, nobody leaves; the others must still make the minimum.
+function Rules.RoshanSpare(g)
+	if g.hit or g.atPit then
+		return false
 	end
-	for i, c in ipairs(candidates or {}) do
-		if not c.core and c.free and (c.secs or math.huge) < bestSecs then
-			best, bestSecs, kind = i, c.secs, "support"
-		end
+	local min = g.min or 4
+	if (g.grouped or 0) >= min then
+		return false
 	end
-	return best, kind
+	return (g.inRoshan or 0) - 1 >= min
 end
 
 -- Why a claim ends now (nil: it goes on). s = {
