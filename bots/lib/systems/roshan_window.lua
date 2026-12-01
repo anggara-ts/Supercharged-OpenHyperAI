@@ -20,6 +20,7 @@ local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/tempo_rules")
 local Utils = require(GetScriptDirectory() .. "/lib/systems/utils")
 local StrengthRules = require(GetScriptDirectory() .. "/lib/systems/strength_rules")
+local RoshanRules = require(GetScriptDirectory() .. "/lib/systems/roshan_rules")
 
 local RoshanWindow = {}
 RoshanWindow.Rules = Rules
@@ -310,6 +311,10 @@ local function UpdateCall(state, team, now, roshAlive)
 	if ok and now < state.blockedUntil then
 		ok, why = false, "gave-up"
 	end
+	-- A bot's drop holds the team's calls (RoshanRules.TeamDropUntil).
+	if ok and now < (state.dropHoldUntil or -math.huge) then
+		ok, why = false, "team-drop"
+	end
 	if ok and state.armed and now - (state.callSince or now) >= Rules.CALL_MAX then
 		RoshLog(
 			"%s rosh-window give-up held=%.0f since-kill=%s",
@@ -391,6 +396,7 @@ function RoshanWindow.Desire(bot, desire)
 	end
 	if
 		state.armed
+		and now >= (state.dropHoldUntil or -math.huge)
 		and desire < RoshanWindow.CALL_DESIRE
 		and RAISABLE[StrengthRules.RoshBase(bot._roshWhy)]
 		and Fu.GetHP(bot) >= CALL_MIN_HP
@@ -478,6 +484,54 @@ end
 -- For tests and other systems: the team's state (armed, phase, peekerId, ...).
 function RoshanWindow.State(team)
 	return TeamState(team or GetTeam())
+end
+
+-- A bot of `team` dropped the Roshan call (nobody-acked, weak-group, commit-fit): no new call for the team until
+-- holdSeconds have passed (RoshanRules.TeamDropUntil). Logs [SHy-ROSH] team-drop-hold once per new hold end.
+function RoshanWindow.NoteTeamDrop(team, why, who, holdSeconds)
+	local state = TeamState(team)
+	local now = DotaTime()
+	local untilAt = RoshanRules.TeamDropUntil(state.dropHoldUntil, now, holdSeconds)
+	if untilAt > (state.dropHoldUntil or -math.huge) + 1 then
+		RoshLog(
+			"%s team-drop-hold why=%s by=%s until=%.0f left=%.0f",
+			TeamName(team),
+			tostring(why),
+			tostring(who),
+			untilAt,
+			untilAt - now
+		)
+	end
+	state.dropHoldUntil = untilAt
+	state.dropHoldWhy = why
+end
+-- Seconds left on the team's drop hold (0 when none) and the drop that set it.
+function RoshanWindow.TeamDropLeft(team)
+	local state = TeamState(team or GetTeam())
+	return math.max(0, (state.dropHoldUntil or -math.huge) - DotaTime()), state.dropHoldWhy
+end
+-- Enemy heroes alive whose last sighting (within maxAge seconds) was within radius of location (Fu's version keeps
+-- 5s only).
+function RoshanWindow.EnemiesRememberedNear(location, radius, maxAge)
+	local count = 0
+	if location == nil then
+		return count
+	end
+	for _, playerId in ipairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+		if IsHeroAlive(playerId) then
+			local info = GetHeroLastSeenInfo(playerId)
+			local last = info ~= nil and info[1] or nil
+			if
+				last ~= nil
+				and last.location ~= nil
+				and (last.time_since_seen or math.huge) <= maxAge
+				and Utils.GetLocationToLocationDistance(last.location, location) <= radius
+			then
+				count = count + 1
+			end
+		end
+	end
+	return count
 end
 RoshanWindow._Tick = Tick
 

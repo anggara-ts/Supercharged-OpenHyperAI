@@ -456,6 +456,15 @@ local function IsRoshanEngageSafe(roshanLocation, finishing)
 		end
 		return false, string.format("finish-unsafe(pit=%d foes=%d)", alliesInPit, enemiesInPit)
 	end
+	-- Their team was at the pit lately, though out of sight now (RoshanRules.PitHeld, #12 game 099 43:16-44:05).
+	local remembered = require(GetScriptDirectory() .. "/lib/systems/roshan_window").EnemiesRememberedNear(
+		roshanLocation,
+		1600,
+		RoshanRules.PIT_HELD_MEMORY
+	)
+	if RoshanRules.PitHeld(remembered, alliesInPit) then
+		return false, string.format("pit-held(%d)", remembered)
+	end
 	-- Fresh take: need a real numbers edge or missing enemies — never full 5v5.
 	return FreshTakeNumbers(alliesAlive, enemiesAlive, missing)
 end
@@ -942,6 +951,14 @@ function GetDesireHelper()
 			end
 		end
 	end
+	-- Another bot's drop holds the team's new calls (RoshanRules.TeamDropUntil, #12 game 099): no team-call, no fresh
+	-- call. A committed take goes on; a finish and a human's order were answered above.
+	if
+		not committedNow
+		and require(GetScriptDirectory() .. "/lib/systems/roshan_window").TeamDropLeft(GetTeam()) > 0
+	then
+		return Ret(BOT_MODE_DESIRE_NONE, "team-drop")
+	end
 	local safeTake, takeWhy = IsRoshanEngageSafe(roshanLocation, committedNow and alliesInPit >= 3)
 	if not safeTake then
 		return Ret(BOT_MODE_DESIRE_NONE, takeWhy)
@@ -1376,6 +1393,13 @@ function Think()
 			RoshLog("drop why=nobody-acked declined=%s", #declined > 0 and table.concat(declined, ",") or "-")
 		end
 		bot._roshNoAckUntil = now + 30
+		-- The whole team holds its calls as long (RoshanRules.TeamDropUntil, #12 game 099). Same for the two drops below.
+		require(GetScriptDirectory() .. "/lib/systems/roshan_window").NoteTeamDrop(
+			GetTeam(),
+			"nobody-acked",
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			30
+		)
 		-- Stop hitting Roshan alone: the last order (attack) would keep running.
 		bot:Action_MoveToLocation(Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 400))
 		return
@@ -1388,6 +1412,12 @@ function Think()
 		and not Fu.HasEnoughDPSForRoshan(coming)
 	then
 		bot._roshNoAckUntil = now + 30
+		require(GetScriptDirectory() .. "/lib/systems/roshan_window").NoteTeamDrop(
+			GetTeam(),
+			"weak-group",
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			30
+		)
 		RoshLog(
 			"drop why=weak-group coming=%d declined=%s",
 			#coming,
@@ -1446,6 +1476,12 @@ function Think()
 				end
 			end
 			bot._roshNoAckUntil = now + 20
+			require(GetScriptDirectory() .. "/lib/systems/roshan_window").NoteTeamDrop(
+				GetTeam(),
+				"commit-fit",
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				20
+			)
 			bot._roshCommitFitHold = now + 20
 			bot._roshCommitFitHoldFrom = now
 			bot._roshArmorPending = false

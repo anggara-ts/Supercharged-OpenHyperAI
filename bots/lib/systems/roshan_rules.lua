@@ -98,6 +98,26 @@ function RoshanRules.FinishClear(roshRatio, foesNearPit)
 	return type(roshRatio) == "number" and roshRatio < RoshanRules.FINISH_CLEAR_BELOW and (foesNearPit or 0) == 0
 end
 
+-- A team drop holds the team's Roshan calls (#12, game 099 43:16-44:05: Dire's call restarted about six times,
+-- nobody-acked, weak-group, timer, commit-fit, each from another bot or the Roshan window, while the whole Radiant team
+-- took Roshan at 2607-2648; Dire then lost all five near the pit at 2658-2682). A bot's drop (nobody-acked, weak-group:
+-- 30s; commit-fit: 20s) used to hold only that bot. Now it holds every new call of the team until the hold ends: the
+-- window's raise, a team-call and a fresh call. A committed take, a finish (Roshan under 80%) and a human's order
+-- still go. Returns the hold's end: the later of the one held and the new one.
+function RoshanRules.TeamDropUntil(heldUntil, now, holdSeconds)
+	return math.max(heldUntil or -math.huge, (now or 0) + (holdSeconds or 0))
+end
+
+-- The pit is held when 3+ enemy heroes (most of their team) were last seen near it within PIT_HELD_MEMORY seconds and
+-- at least as many as ours there (game 099: every Dire gather read `safe=ok` while all five Radiant stood at the pit;
+-- the contested check reads only heroes seen in the last 5s).
+RoshanRules.PIT_HELD_MIN = 3
+RoshanRules.PIT_HELD_MEMORY = 20
+function RoshanRules.PitHeld(foesRemembered, alliesInPit)
+	local foes = foesRemembered or 0
+	return foes >= RoshanRules.PIT_HELD_MIN and foes >= (alliesInPit or 0)
+end
+
 -- Seconds to walk `distance` at `moveSpeed` (#12, game 092: kill-window calls used the travel estimate, which can be a
 -- TP, so the call went out and the walk used the window up). Speed under 100 falls back to 300: hero MovementSpeed in
 -- npc_heroes is per hero and commonly 300; 300 is not one game constant (unverified), used only for that fallback.

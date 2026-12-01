@@ -245,3 +245,24 @@ T.test("a human who has not pinged is not in the take, and the walk has to fit t
 	T.near(R.WalkSeconds(900, 300), 3, 1e-9, "900 at 300")
 	T.near(R.WalkSeconds(900, 0), 3, 1e-9, "missing speed uses 300")
 end)
+
+T.test("team drop hold: one bot's drop holds the team's calls (game 099 43:16-44:05)", function()
+	local R = rules()
+	-- Game 099: Templar Assassin dropped nobody-acked at 2596 (30s), Zeus and Spirit Breaker at 2604, Keeper of the
+	-- Light at 2612; the calls at 2614, 2628-2629 and 2634 came in between.
+	local untilAt = R.TeamDropUntil(nil, 2596, 30)
+	T.eq(untilAt, 2626, "first drop")
+	T.ok(2614 < untilAt, "the 2614 window call is held")
+	untilAt = R.TeamDropUntil(untilAt, 2604, 30)
+	T.eq(untilAt, 2634, "a later drop moves the end")
+	T.eq(R.TeamDropUntil(untilAt, 2610, 20), 2634, "a shorter commit-fit hold does not cut it")
+end)
+
+T.test("pit held: their team seen at the pit lately makes the gather unsafe", function()
+	local R = rules()
+	T.ok(R.PitHeld(5, 0), "all five there, none of ours")
+	T.ok(R.PitHeld(3, 3), "three against three")
+	T.ok(not R.PitHeld(3, 4), "we have more there")
+	T.ok(not R.PitHeld(2, 0), "two are not their team")
+	T.ok(not R.PitHeld(nil, nil), "nothing known")
+end)
