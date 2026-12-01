@@ -208,10 +208,11 @@ end
 -- 100: Huskar's and Keeper's Vital Toadstools sat in the backpack from 26:33 to the end, 53 `wait-slot
 -- why=main-full` lines, never eaten). It can't be moved in: a script swap with an occupied main slot does nothing
 -- (docs/BOT_API_RUNTIME.md, 0 of 6), and dropping a main item for it risks that item for little: the Vital
--- Toadstool is 1% max HP regen for 10s, lost on a hero's hit (local/item-builds/cache/items.json, foragers_health
--- health_regen_pct 1, buff_duration 10, break_on_hero_damage 1), the Ironwood Nut one attribute point. Its cost
--- is 0, so selling earns nothing: it is dropped, which frees the backpack slot (a Roshan item's room drop needs
--- one) and ends the wait lines. A judgement value.
+-- Toadstool is 1% max HP regen for 10s, lost on a hero's hit (7.42 items.txt item_foragers_health:
+-- health_regen_pct 1, buff_duration 10, break_on_hero_damage 1), the Ironwood Nut one attribute point (bonus_stat
+-- 1). Its cost is 0, so selling earns nothing: it is dropped, which frees the backpack slot (a Roshan item's room
+-- drop needs one) and ends the wait lines. An ally that walks over it gets another player's mushroom, which the
+-- no-kit rule drops again. The 180s is a judgement value.
 ForeignItems.FORAGE_GIVE_UP_AFTER = 180
 -- Drop orders per give-up (a drop order can be lost, game 084: item.lua drop-again).
 ForeignItems.FORAGE_GIVE_UP_TRIES = 3
