@@ -454,3 +454,66 @@ T.test("aegis guard: an ally that is not the claimer keeps away from the Aegis",
 	T.ok(math.abs(moved.x - loc.x) + math.abs(moved.y - loc.y) > 1000, "moves out of reach")
 	T.eq(printed("aegis%-guard what=aegis owner="), 1, "logged")
 end)
+
+T.test("roshan drop: a backpack item moved into the freed slot goes down next, not a main item", function()
+	-- Game 100, 51:13-51:16: Dark Willow put her Tranquil Boots down for the Aegis, a backpack item took the slot,
+	-- and 3s later she put her Blink down too.
+	local unit, Item, world = scene(FULL_MAIN, { "item_clarity" })
+	world.putOnGround("item_aegis")
+	Stub.time = 3073
+	Item.TryPickupRoshanDrop(unit)
+	T.eq(world.orders[#world.orders], "drop item_magic_wand", "the first drop, from slot 1")
+	world.land()
+	-- the engine moves the backpack Clarity into the freed slot 1
+	world.bag[1], world.bag[6] = world.bag[6], nil
+	Stub.time = 3076.5
+	Item.TryPickupRoshanDrop(unit)
+	T.eq(world.orders[#world.orders], "drop item_clarity", "the item now in the freed slot")
+	T.eq(world.printed("room drop%-again clarity slot=1 why=refilled first=magic_wand"), 1, "logged")
+	T.eq(world.printed("room dropped"), 1, "no second main item put aside")
+	world.land()
+	T.ok(Item.TryPickupRoshanDrop(unit), "takes the Aegis")
+	T.eq(world.orders[#world.orders], "pick item_aegis", "into the freed slot")
+end)
+
+T.test("roshan drop: the TP hold logs each reason on its own timer", function()
+	-- Game 100, t=3073-3077: claimer and room-return in turn, about 57 lines in 5s.
+	local _, Item, team, loc, printed = claimScene({ 1, 5, 9, 0, 3 })
+	local claimer = team[3]
+	claimer._loc = loc
+	claimer._roshReturn = { { name = "item_boots", at = 3073, location = loc } }
+	Stub.time = 3073
+	for _ = 1, 30 do
+		Item.TryPickupRoshanDrop(claimer)
+		Stub.time = Stub.time + 0.1
+	end
+	T.eq(printed("tp%-hold why=claimer"), 1, "the claimer hold once")
+	T.eq(printed("tp%-hold why=room%-return"), 1, "the room-return hold once")
+end)
+
+T.test("roshan drop: an ally with no room is left out of the Banner claim", function()
+	-- Game 099, 44:08: Earth Spirit's bag was full (room skip why=bag-full) but kept the claim; nobody took it.
+	local _, Item, team, loc = claimScene({ 0, 0, 0, 0, 0 })
+	local filler = {
+		GetName = function()
+			return "item_branches"
+		end,
+		IsNull = function()
+			return false
+		end,
+	}
+	for slot = 1, 4 do
+		for bagSlot = 0, 8 do
+			team[slot]._items[bagSlot] = filler
+		end
+	end
+	Stub.time = 2648
+	for slot = 1, 4 do
+		T.ok(not Item.ShouldClaimRoshanDrop(team[slot], loc, "item_roshans_banner"), "slot " .. slot .. ": bag full")
+	end
+	T.ok(Item.ShouldClaimRoshanDrop(team[5], loc, "item_roshans_banner"), "the one ally with room takes it")
+	-- a free slot but a bag-full skip a moment ago (the 30s no-room window): still left out
+	team[1]._items[8] = nil
+	team[1]._roshNoRoomUntil = Stub.time + 30
+	T.ok(not Item.ShouldClaimRoshanDrop(team[1], loc, "item_roshans_banner"), "slot 1 in its no-room window")
+end)

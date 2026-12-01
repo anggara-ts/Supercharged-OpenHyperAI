@@ -1652,6 +1652,22 @@ local function RoshanDropCandidate(hero, itemName)
 	if Item.HasItem(hero, itemName) then
 		return false
 	end
+	-- No room for a Banner, Cheese or Refresher Shard: left out, so the claim falls to the next ally (#15 game 099,
+	-- 44:08: `room skip roshans_banner why=bag-full` for Earth Spirit, who kept the claim; nobody took the Banner).
+	-- Room is any free slot 0-8: a free main slot takes it, a free backpack slot takes the main item put down for
+	-- it (or the Banner itself). A bag-full skip (_roshNoRoomUntil) counts as no room too. The Aegis has its own
+	-- claim (AegisCandidates: canTake).
+	if Item.RoshanClaimKind(itemName) ~= "aegis" then
+		if DotaTime() < (hero._roshNoRoomUntil or -1) then
+			return false
+		end
+		for slot = 0, 8 do
+			if hero:GetItemInSlot(slot) == nil then
+				return true
+			end
+		end
+		return false
+	end
 	return true
 end
 local function HeroShort(unit)
@@ -1764,9 +1780,11 @@ local function RoshanHoldTp(unit, why)
 	end
 	local now = DotaTime()
 	unit._noTpUntil = math.max(unit._noTpUntil or -999, now + ROSH_TP_HOLD_SECONDS)
-	if unit._roshTpHoldWhy ~= why or now >= (unit._roshTpHoldLogAt or -99) then
-		unit._roshTpHoldWhy = why
-		unit._roshTpHoldLogAt = now + 10
+	-- One timer per reason (#15 game 100, t=3073-3077: Dark Willow held both claimer and room-return, and a single
+	-- last-why timer printed them in turn about 57 times in 5s).
+	unit._roshTpHoldLogAt = unit._roshTpHoldLogAt or {}
+	if now >= (unit._roshTpHoldLogAt[why] or -99) then
+		unit._roshTpHoldLogAt[why] = now + 10
 		pcall(
 			print,
 			string.format(
@@ -2251,6 +2269,12 @@ local function RoshanFetchRoom(bot, itemName)
 end
 local function RoshanRemember(bot, item, fields)
 	local entry = { name = item:GetName(), at = DotaTime(), location = bot:GetLocation() }
+	-- The main slot it leaves: a backpack item the engine moves into it is dropped next, not another main item
+	-- (TryPickupRoshanDrop, drop-again why=refilled).
+	local slot = bot:FindItemSlot(entry.name)
+	if slot ~= nil and slot >= 0 and slot <= 5 then
+		entry.slot = slot
+	end
 	for key, value in pairs(fields or {}) do
 		entry[key] = value
 	end
@@ -2361,10 +2385,46 @@ function Item.TryPickupRoshanDrop(bot)
 					and bot:FindItemSlot(entry.name)
 				or -1
 			if slot >= 0 and slot <= 5 then
-				RoshanRoomLog(bot, "drop-again", entry.name, string.format(" slot=%d", slot))
+				RoshanRoomLog(bot, "drop-again", entry.name, string.format(" slot=%d why=still-held", slot))
 				entry.at, entry.location = DotaTime(), bot:GetLocation()
 				bot._roshDropAt = DotaTime()
 				bot:Action_DropItem(bot:GetItemInSlot(slot), bot:GetLocation())
+				return true
+			end
+		end
+		-- The item went down but the main slot it left is full again: the engine moved a backpack item into it (game
+		-- 100, 51:13-51:16: Dark Willow put her Tranquil Boots down for the Aegis, a backpack item took the slot, and
+		-- 3s later she put her Blink down too). That item goes down instead of another main item, once per entry;
+		-- it came from the backpack, so it goes back there. Every such drop takes a backpack item, so it can chain
+		-- at most three times.
+		for _, entry in ipairs(bot._roshReturn or {}) do
+			local refill = not entry.restore
+					and not entry.refilled
+					and entry.slot ~= nil
+					and DotaTime() - entry.at <= ROSHAN_RETURN_SECONDS
+					and bot:FindItemSlot(entry.name) < 0
+					and bot:GetItemInSlot(entry.slot)
+				or nil
+			local refillName = refill ~= nil and refill:GetName() or nil
+			if
+				refillName ~= nil
+				and not RoshanDropRules.UNDROPPABLE[refillName]
+				and not Item.IsCanNotSwitchItem(refillName)
+				and refillName ~= "item_rapier"
+			then
+				entry.refilled = true
+				RoshanRoomLog(
+					bot,
+					"drop-again",
+					refillName,
+					string.format(" slot=%d why=refilled first=%s", entry.slot, ItemShort(entry.name))
+				)
+				if entry.forAegis then
+					bot._roshKeep = bot._roshKeep or {}
+					bot._roshKeep[refillName] = DotaTime() + ROSH_KEEP_SECONDS
+				end
+				RoshanRemember(bot, refill, { forAegis = entry.forAegis, refillOf = entry.name })
+				bot._roshSlotFreeUntil = DotaTime() + ROSH_SLOT_FREE_SECONDS
 				return true
 			end
 		end
