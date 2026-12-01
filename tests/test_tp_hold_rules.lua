@@ -121,4 +121,6 @@ T.test("tp hold: the fountain TP's safe landing is counted (game 100, 48:22 Lina
 	T.eq(R.FountainSafeHold(1, 0), false, "one enemy: go")
 	local src = T.read("bots/ability_item_usage_generic.lua")
 	T.ok(string.find(src, "fountain-tp-safe %s lane=%s land=", 1, true) ~= nil, "landing logged")
+	-- A hold falls through to the TP reasons below (it does not end the TP rule).
+	T.ok(string.find(src, "if not holdSafe then", 1, true) ~= nil, "hold falls through")
 end)

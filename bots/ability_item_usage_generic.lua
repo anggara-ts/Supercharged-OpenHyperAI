@@ -6652,15 +6652,20 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			local saferLaneFront = GetLaneFrontLocation(GetTeam(), lane, -1500)
 			if GetUnitToLocationDistance(bot, saferLaneFront) > 3500 then
 				-- #317, game 100 t=2902: the safe spot is counted too (TpHoldRules.FountainSafeHold); Lina landed there
-				-- alone against 4 in the Dire base. The bot then walks out (the TP rule asks again next think).
+				-- alone against 4 in the Dire base. A hold falls through to the TP reasons below, as a skipped spot
+				-- did before.
 				local enemiesAtSafe = #Fu.GetLastSeenEnemiesNearLoc(saferLaneFront, 1600)
 				local alliesAtSafe = #Fu.GetAlliesNearLoc(saferLaneFront, 1600)
 				local holdSafe = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules").FountainSafeHold(
 					enemiesAtSafe,
 					alliesAtSafe
 				)
-				if DotaTime() >= (bot._fountainSafeLogAt or -999) or holdSafe ~= bot._fountainSafeLast then
+				if
+					DotaTime() >= (bot._fountainSafeLogAt or -999)
+					or holdSafe ~= bot._fountainSafeLast and DotaTime() >= (bot._fountainSafeChangeLogAt or -999)
+				then
 					bot._fountainSafeLogAt = DotaTime() + 5
+					bot._fountainSafeChangeLogAt = DotaTime() + 1
 					bot._fountainSafeLast = holdSafe
 					pcall(
 						print,
@@ -6681,10 +6686,9 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 						)
 					)
 				end
-				if holdSafe then
-					return BOT_ACTION_DESIRE_NONE
+				if not holdSafe then
+					return BOT_ACTION_DESIRE_HIGH, saferLaneFront, castType, "fountain TP safe"
 				end
-				return BOT_ACTION_DESIRE_HIGH, saferLaneFront, castType, "fountain TP safe"
 			end
 		end
 	end
@@ -7585,8 +7589,15 @@ do
 				return desire, landing, castType, tostring(castReason) .. ":t" .. pick.tier
 			end
 		end
-		if DotaTime() >= (bot._tpHoldLogAt or -999) then
+		-- Every 5s, or when the why changes (at most once a second): game 100 t=2534-2537, a hold set inside the 5s
+		-- went unlogged.
+		if
+			DotaTime() >= (bot._tpHoldLogAt or -999)
+			or why ~= bot._tpHoldLogWhy and DotaTime() >= (bot._tpHoldWhyLogAt or -999)
+		then
 			bot._tpHoldLogAt = DotaTime() + 5
+			bot._tpHoldWhyLogAt = DotaTime() + 1
+			bot._tpHoldLogWhy = why
 			pcall(
 				print,
 				string.format(
