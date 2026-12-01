@@ -981,9 +981,7 @@ end
 -- 0.31 HP after her T3 dive, tp=skip-safe on the first tick, then a storm brewling's Cyclone at 28:33 and an earth
 -- brewling's Hurl Boulder at 28:34; she died to brewlings and lane creeps at 28:37 with no enemy hero near).
 function X.ShadowRealmTeleport(realm, since, castDone)
-	-- A skip is looked at again once the realm turns unsafe (ShadowRealmRules.TpSkipStands).
 	local recheck = realm.tp == "skip-safe"
-		or realm.unsafe ~= nil and (realm.tp == "skip-hp" or realm.tp == "skip-allies")
 	if not castDone or realm.tp ~= "-" and realm.tp ~= "ordered" and not recheck then
 		return false
 	end
@@ -1019,7 +1017,8 @@ function X.ShadowRealmTeleport(realm, since, castDone)
 			realm.tp = "skip-hp"
 		elseif bot:DistanceFromFountain() <= 4900 then
 			realm.tp = "skip-near"
-		elseif threat == nil then
+		elseif threat == nil and ShadowRealmRules.TpSkipStands("skip-safe", realm.unsafe) then
+			-- Not when area damage or damage over time is on her in the realm (ShadowRealmRules.TpSkipStands).
 			realm.tp = "skip-safe"
 		elseif X.AllyFighting() then
 			realm.tp = "skip-allies"
@@ -1031,9 +1030,6 @@ function X.ShadowRealmTeleport(realm, since, castDone)
 			or DotaTime() < (bot._noTpUntil or -999)
 		then
 			realm.tp = "skip-gate"
-		end
-		if realm.tp ~= "-" and not ShadowRealmRules.TpSkipStands(realm.tp, realm.unsafe) then
-			realm.tp = "-"
 		end
 		if realm.tp ~= "-" then
 			return false

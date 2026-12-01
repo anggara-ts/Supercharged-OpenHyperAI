@@ -322,15 +322,16 @@ function ShadowRealmRules.Unsafe(o)
 	return nil
 end
 
--- The escape realm's TP when the realm is not safe (ShadowRealmRules.Unsafe): staying under area damage or a damage-
--- over-time debuff is what kills her, so the gates that keep a safe realm walking (skip-hp: HP above the line,
--- skip-safe: nothing hit her, skip-allies: an ally fights near) give way. skip-near (within 4900 of the fountain),
--- the channel gates and the fit stay. why: the TP rule's skip reason.
+-- The escape realm's TP when the realm is not safe (ShadowRealmRules.Unsafe). Only skip-safe ("nothing hit her in the
+-- last 6s") gives way, and only to area damage or a damage-over-time debuff on her: that is a hit the realm does not
+-- stop. The HP line (skip-hp, the maintainer's TP rule), skip-near, skip-allies, the channel gates and the fit stay; a
+-- charge or a stun on its way would break the channel, so she keeps walking out (#48: walk when an area disable is
+-- likely). why: the TP rule's skip reason.
 function ShadowRealmRules.TpSkipStands(why, unsafe)
-	if unsafe == nil then
-		return true
+	if why == "skip-safe" and (unsafe == "dot" or unsafe == "area-hit") then
+		return false
 	end
-	return why ~= "skip-hp" and why ~= "skip-safe" and why ~= "skip-allies"
+	return true
 end
 
 -- What kept her from walking out of the escape realm, for the end line (blocker=): the reason seen on most ticks

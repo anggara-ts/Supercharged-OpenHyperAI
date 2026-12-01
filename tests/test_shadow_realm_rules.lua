@@ -938,13 +938,16 @@ T.test("shadow realm: an escape realm is not safe under area damage or damage ov
 	T.eq(R.Unsafe({ lost = 0.05, dot = true }), "area-hit", "a hit comes first")
 end)
 
-T.test("shadow realm: an unsafe realm takes the TP past the safe-walk gates", function()
+T.test("shadow realm: area damage or damage over time in the realm lifts only the skip-safe TP gate", function()
 	local R = load()
 	T.eq(R.TpSkipStands("skip-hp", nil), true, "safe realm: HP above the line walks")
 	T.eq(R.TpSkipStands("skip-safe", nil), true, "safe realm: nothing hit her, walk")
-	T.eq(R.TpSkipStands("skip-hp", "dot"), false, "damage over time: TP")
-	T.eq(R.TpSkipStands("skip-safe", "area-hit"), false, "hit in the realm: TP")
-	T.eq(R.TpSkipStands("skip-allies", "dot"), false, "an ally's fight doesn't keep her there")
+	T.eq(R.TpSkipStands("skip-safe", "dot"), false, "damage over time: not safe, TP")
+	T.eq(R.TpSkipStands("skip-safe", "area-hit"), false, "hit in the realm: not safe, TP")
+	T.eq(R.TpSkipStands("skip-safe", "charge"), true, "a charge would break the channel: walk")
+	T.eq(R.TpSkipStands("skip-safe", "stun-incoming"), true, "a stun on its way: walk")
+	T.eq(R.TpSkipStands("skip-hp", "dot"), true, "the HP line stays")
+	T.eq(R.TpSkipStands("skip-allies", "dot"), true, "an ally's fight near stays")
 	T.eq(R.TpSkipStands("skip-near", "dot"), true, "near the fountain: walk")
 	T.eq(R.TpSkipStands("skip-gate", "dot"), true, "rooted or already teleporting: no TP")
 	T.eq(R.TpSkipStands("late", "dot"), true, "the channel no longer fits")
@@ -957,4 +960,82 @@ T.test("shadow realm: the end line names what kept her from walking", function()
 	T.eq(R.TopBlocker(nil), "-", "no record")
 	T.eq(R.TopBlocker({ stunned = 12, rooted = 3 }), "stunned:12", "the most ticks")
 	T.eq(R.TopBlocker({ rooted = 4, stunned = 4 }), "rooted:4", "a tie reads the same every time")
+end)
+
+T.test("dark willow: HP lost inside the escape realm opens the skip-safe TP gate (#203 item 10)", function()
+	local bot, X, orders = realmBot()
+	bot._hp = 100
+	for _, ally in ipairs(T.stub.teams[bot._team]) do
+		if ally ~= bot then
+			ally._loc = Vector(0, 0, 0)
+		end
+	end
+	bot.DistanceFromFountain = function()
+		return 9000
+	end
+	bot.WasRecentlyDamagedByAnyHero = function()
+		return false
+	end
+	local scroll = T.stub.newAbility("item_tpscroll", bot, false)
+	scroll.IsFullyCastable = function()
+		return true
+	end
+	bot._items[15] = scroll
+	bot.FindItemSlot = function(_, name)
+		return name == "item_tpscroll" and 15 or -1
+	end
+	X.StartShadowRealm("retreat", nil, "cornered")
+	T.stub.time = 100.1
+	X.ShadowRealmTick()
+	T.eq(bot._dwRealm.tp, "skip-safe", "nothing hit her yet: walk")
+	T.eq(bot._dwRealm.unsafe, nil, "safe so far")
+	-- Area damage reaches her in the realm (game 092: a net, 0.35 -> 0.22): 4% of her max HP gone.
+	bot._hp = 60
+	T.stub.time = 100.5
+	X.ShadowRealmTick()
+	T.eq(bot._dwRealm.unsafe, "area-hit", "the realm turned unsafe")
+	T.eq(bot._dwRealm.tp, "ordered", "skip-safe gave way: TP inside the realm")
+	T.eq(orders[#orders], "use:item_tpscroll", "TP scroll used")
+	local line = nil
+	for _, l in ipairs(T.stub.printed) do
+		if string.find(l, "realm-unsafe why=area-hit", 1, true) then
+			line = l
+		end
+	end
+	T.ok(line ~= nil, "the realm-unsafe line printed")
+end)
+
+T.test("dark willow: a rooted unsafe realm keeps the channel gate", function()
+	local bot, X = realmBot()
+	bot._hp = 100
+	for _, ally in ipairs(T.stub.teams[bot._team]) do
+		if ally ~= bot then
+			ally._loc = Vector(0, 0, 0)
+		end
+	end
+	bot.DistanceFromFountain = function()
+		return 9000
+	end
+	bot.WasRecentlyDamagedByAnyHero = function()
+		return false
+	end
+	local scroll = T.stub.newAbility("item_tpscroll", bot, false)
+	scroll.IsFullyCastable = function()
+		return true
+	end
+	bot._items[15] = scroll
+	bot.FindItemSlot = function(_, name)
+		return name == "item_tpscroll" and 15 or -1
+	end
+	X.StartShadowRealm("retreat", nil, "cornered")
+	T.stub.time = 100.1
+	X.ShadowRealmTick()
+	bot.IsRooted = function()
+		return true
+	end
+	bot._hp = 60
+	T.stub.time = 100.5
+	X.ShadowRealmTick()
+	T.eq(bot._dwRealm.unsafe, "area-hit", "unsafe")
+	T.eq(bot._dwRealm.tp, "skip-gate", "rooted: no TP order, the later gate still applies")
 end)
