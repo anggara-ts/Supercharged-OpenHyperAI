@@ -1,5 +1,6 @@
--- TempoRules.BaseTowerCost (#316, game 096): with one enemy hero alive or none, the base towers and the Ancient
--- come before the barracks. Its own file so it merges next to other PRs that add tempo_rules tests.
+-- TempoRules.BaseTowerCost (#316, games 096 and 099): with two enemy heroes alive or fewer, the base towers and the
+-- Ancient come before the barracks. TempoRules.FillerCost: the fillers never while a T4 stands. Its own file so it
+-- merges next to other PRs that add tempo_rules tests.
 local T = ...
 
 local function rules()
@@ -7,12 +8,24 @@ local function rules()
 	return require(GetScriptDirectory() .. "/lib/systems/tempo_rules")
 end
 
-T.test("base towers before barracks with one enemy alive or none (game 096)", function()
+T.test("base towers before barracks with two enemies alive or fewer (games 096, 099)", function()
 	local R = rules()
-	-- 30:30-30:57: four Dire heroes dead (alive=5/1); the bots hit barracks at cost 0-0.1 over a T4 at 1.8.
+	-- Game 096 30:30-30:57: four Dire heroes dead (alive=5/1); the bots hit barracks at cost 0-0.1 over a T4 at 1.8.
 	T.eq(R.BaseTowerCost(1.8, 1), R.BASE_FIRST_COST, "one alive: the T4 first")
 	T.eq(R.BaseTowerCost(1.8, 0), R.BASE_FIRST_COST, "a wipe")
+	-- Game 099 40:25: alive=5/2, the bots walked 1700 to the top melee barracks and left the T4 at 744 HP.
+	T.eq(R.BaseTowerCost(1.8, 2), R.BASE_FIRST_COST, "two alive: the T4 first")
 	T.ok(R.BASE_FIRST_COST < 0, "below the ranged barracks (0)")
-	T.eq(R.BaseTowerCost(1.8, 2), 1.8, "two alive: barracks first, as before")
+	T.eq(R.BaseTowerCost(1.8, 3), 1.8, "three alive: barracks first, as before")
 	T.eq(R.BaseTowerCost(1.8, nil), 1.8, "unknown count")
+end)
+
+T.test("fillers never while a T4 stands, after the Ancient once both fell (game 099)", function()
+	local R = rules()
+	T.eq(R.FillerCost(true), math.huge, "a T4 stands (Glyphed or out of range too)")
+	local cost = R.FillerCost(false)
+	-- Game 099 t=2700: a filler 663 away cost 2 + 0.35 * 663 / 2000 = 2.12, the T4 2549 away 1.8 + 0.45 = 2.25.
+	-- The Ancient's worst case: 1.8 + 0.35 * 2600 / 2000 + 0.2 * 15000 / 2500 = 3.46.
+	T.ok(cost < math.huge, "both T4s down: a filler can be picked")
+	T.ok(cost > 1.8 + 0.35 * 2600 / 2000 + 0.2 * 15000 / 2500, "above the Ancient at any distance")
 end)

@@ -160,13 +160,31 @@ TempoRules.CALL_BLOCK = 180
 -- and the Ancient cost BASE_FIRST_COST, under the barracks: the game ends while the defenders are dead. A T4 is only
 -- picked once it can be attacked (a T3 down); the Ancient once both T4s are down. -0.6 beats a locked barracks (the
 -- 0.25 switch margin) up to about 1000 farther away.
-TempoRules.BASE_FIRST_ALIVE = 1
+-- Game 099 (40:25, `alive=5/2`, three Dire heroes dead for 35s more): the bots left a T4 630-990 away for the top melee
+-- barracks 1700 away, and the T4 stood at 744 HP when Dire respawned. So two alive (three or more dead) counts too: a
+-- 5v2 at the T4 is a won fight, and the barracks do not end the game.
+TempoRules.BASE_FIRST_ALIVE = 2
 TempoRules.BASE_FIRST_COST = -0.6
 function TempoRules.BaseTowerCost(normalCost, enemiesAlive)
 	if enemiesAlive ~= nil and enemiesAlive <= TempoRules.BASE_FIRST_ALIVE then
 		return TempoRules.BASE_FIRST_COST
 	end
 	return normalCost
+end
+
+-- The fillers (npc_dota_<team>_fillers, the small base buildings) come after every tower, barracks and the Ancient,
+-- and never while a T4 stands (#316, game 099 t=2688-2717: with the last T4 Glyphed or 2549 away, the push cost a
+-- filler 663 away at 2.12 and the T4 at 2.25, and Death Prophet hit the fillers for 12s while the T4 stood; the
+-- fillers' default cost was 2, the T4's 1.8, and the distance term flipped them). FILLER_COST is above the Ancient's
+-- worst case (1.8 + 0.35 * 2600 / 2000 + the target-location term), so a filler is only picked when no other building
+-- is in range. t4Standing: either enemy T4 alive, attackable or not (a Glyphed T4 can't be attacked for a few seconds
+-- and must not hand the push to the fillers). Returns math.huge (never) while one stands.
+TempoRules.FILLER_COST = 5
+function TempoRules.FillerCost(t4Standing)
+	if t4Standing then
+		return math.huge
+	end
+	return TempoRules.FILLER_COST
 end
 
 return TempoRules
