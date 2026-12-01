@@ -311,10 +311,6 @@ local function UpdateCall(state, team, now, roshAlive)
 	if ok and now < state.blockedUntil then
 		ok, why = false, "gave-up"
 	end
-	-- A bot's drop holds the team's calls (RoshanRules.TeamDropUntil).
-	if ok and now < (state.dropHoldUntil or -math.huge) then
-		ok, why = false, "team-drop"
-	end
 	if ok and state.armed and now - (state.callSince or now) >= Rules.CALL_MAX then
 		RoshLog(
 			"%s rosh-window give-up held=%.0f since-kill=%s",

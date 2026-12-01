@@ -691,8 +691,16 @@ end
 -- Enemy players alive and seen in the last 5s within LANE_FRONT_RADIUS of the lane front or of the lane's target
 -- building (when that is within LANE_FRONT_WALK_IN of the front), each once. Returns the count (at least the visible
 -- heroes near the front) and that visible count.
+local laneFrontSeen = {}
 function Push.LaneFrontEnemies(lane, laneFrontLocation)
 	local visible = Fu.Utils.CountEnemyHeroesNear(laneFrontLocation, LANE_FRONT_RADIUS)
+	-- The last-seen count once a second per team and lane, as the ally count.
+	local now = DotaTime()
+	local cacheKey = GetTeam() * 10 + lane
+	local cached = laneFrontSeen[cacheKey]
+	if cached ~= nil and now - cached.at < 1 and now >= cached.at then
+		return math.max(visible, cached.seen), visible
+	end
 	local target = getLaneTargetBuilding(lane)
 	local targetLocation = target ~= nil and not target:IsNull() and target:GetLocation() or nil
 	-- Only a target the push reaches soon: within the allies' walk-in radius of the front.
@@ -718,6 +726,7 @@ function Push.LaneFrontEnemies(lane, laneFrontLocation)
 			end
 		end
 	end
+	laneFrontSeen[cacheKey] = { at = now, seen = seen }
 	return math.max(visible, seen), visible
 end
 function Push.LaneFrontBlocked(team, lane, laneFrontLocation)
@@ -2087,8 +2096,8 @@ function Push.TowerTanking(bot, tower)
 	end
 	return true
 end
--- A building that has not fallen: the handle is there and alive, seen or not, Glyphed or not (#12, game 099:
--- Fu.IsValidBuilding rejects unseen and invulnerable buildings, so `finish-done why=fell` at t=1600 and
+-- A building that has not fallen: the handle is there and alive, seen or not (#12, game 099: Fu.IsValidBuilding
+-- rejects unseen buildings, so `finish-done why=fell` at t=1600 and
 -- `lane-done-result fell=yes` for badguys_tower4 at 2704 and 2714 printed for towers that stood until 1618 and 2889).
 function Push.IsBuildingStanding(unit)
 	return unit ~= nil and not unit:IsNull() and unit:IsAlive()
@@ -2100,8 +2109,9 @@ local function FinishHoldDesire(bot, lane, desire)
 	end
 	local now = DotaTime()
 	local tower = hold.tower
-	-- Standing (not fallen) and seen are two reads: a Glyphed tower is invulnerable, so it failed Fu.IsValidBuilding and
-	-- the hold ended as "fell" instead of pausing for the Glyph. An unseen one ends it as "unseen".
+	-- Standing (not fallen) and seen are two reads: a tower out of sight failed Fu.IsValidBuilding and the hold ended as
+	-- "fell"; it now ends as "unseen". (A Glyphed tower passes it: game 099 printed finish-drop why=tanking / enemies
+	-- with towerHp during Glyph waits.)
 	local towerAlive = Push.IsBuildingStanding(tower)
 	local towerSeen = towerAlive and tower:CanBeSeen()
 	local allies, damage5s, enemiesNear = 0, 0, 0
@@ -3446,6 +3456,26 @@ end
 -- (the hg-gather wait at spot). Returns true when it gave an order.
 -- Line: [SHy-PUSH] gather-act act= why= where= attackers= toDie= hp= camp= (on change, else every 5s).
 function Push.GatherAct(bot, where, spot)
+	-- Standing enemy towers near: the bot under one waits; a creep inside one's reach is not a target (a melee bot
+	-- would walk under it).
+	local towers, underTower = {}, false
+	for _, tower in ipairs(bot:GetNearbyTowers(1600, true) or {}) do
+		if IsStandingTower(tower) then
+			local reach = TowerReach(bot, tower) + 100
+			towers[#towers + 1] = { tower = tower, reach = reach }
+			if GetUnitToUnitDistance(bot, tower) <= reach then
+				underTower = true
+			end
+		end
+	end
+	local function outsideTowers(creep)
+		for _, entry in ipairs(towers) do
+			if GetUnitToUnitDistance(creep, entry.tower) <= entry.reach then
+				return false
+			end
+		end
+		return true
+	end
 	local attackers, creepDps, target = 0, 0, nil
 	for _, creep in ipairs(bot:GetNearbyLaneCreeps(1200, true) or {}) do
 		if Fu.IsValid(creep) and creep:GetAttackTarget() == bot then
@@ -3454,7 +3484,11 @@ function Push.GatherAct(bot, where, spot)
 				return creep:GetAttackDamage() / math.max(0.5, creep:GetSecondsPerAttack())
 			end)
 			creepDps = creepDps + (okDps and type(value) == "number" and value or 0)
-			if Fu.CanBeAttacked(creep) and (target == nil or creep:GetHealth() < target:GetHealth()) then
+			if
+				Fu.CanBeAttacked(creep)
+				and outsideTowers(creep)
+				and (target == nil or creep:GetHealth() < target:GetHealth())
+			then
 				target = creep
 			end
 		end
@@ -3465,17 +3499,10 @@ function Push.GatherAct(bot, where, spot)
 	end
 	if attackers > 0 and target == nil then
 		for _, creep in ipairs(bot:GetNearbyLaneCreeps(math.min(bot:GetAttackRange() + 200, 1600), true) or {}) do
-			if Fu.IsValid(creep) and Fu.CanBeAttacked(creep) then
+			if Fu.IsValid(creep) and Fu.CanBeAttacked(creep) and outsideTowers(creep) then
 				target = creep
 				break
 			end
-		end
-	end
-	local underTower = false
-	for _, tower in ipairs(bot:GetNearbyTowers(1200, true) or {}) do
-		if IsStandingTower(tower) and GetUnitToUnitDistance(bot, tower) <= TowerReach(bot, tower) + 100 then
-			underTower = true
-			break
 		end
 	end
 	local okIncoming, incoming = pcall(function()
@@ -3504,7 +3531,14 @@ function Push.GatherAct(bot, where, spot)
 		bot:Action_AttackUnit(target, true)
 		acted = true
 	elseif act == "wait" then
-		bot:Action_MoveToLocation(Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 700))
+		-- One spot per step out, kept 3s, so a bot that is still hit does not step 700 further every think.
+		local now = DotaTime()
+		local waitAt = bot._gatherWaitAt
+		if waitAt == nil or now - waitAt.at > 3 or now < waitAt.at then
+			waitAt = { at = now, location = Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 700) }
+			bot._gatherWaitAt = waitAt
+		end
+		bot:Action_MoveToLocation(waitAt.location)
 		acted = true
 	elseif act == "camp" then
 		acted = Push.GatherCampThink(bot, camp)
@@ -3516,7 +3550,7 @@ function Push.GatherAct(bot, where, spot)
 	local logKey = tostring(act) .. "|" .. tostring(why)
 	if
 		act ~= nil
-		and (bot._gatherActKey ~= logKey or now >= (bot._gatherActLogAt or -999))
+		and (bot._gatherActKey ~= logKey and now >= (bot._gatherActLogAt or -999) - 4 or now >= (bot._gatherActLogAt or -999))
 		and not Fu.IsMeepoClone(bot)
 	then
 		bot._gatherActKey, bot._gatherActLogAt = logKey, now + 5

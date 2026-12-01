@@ -456,12 +456,17 @@ local function IsRoshanEngageSafe(roshanLocation, finishing)
 		end
 		return false, string.format("finish-unsafe(pit=%d foes=%d)", alliesInPit, enemiesInPit)
 	end
-	-- Their team was at the pit lately, though out of sight now (RoshanRules.PitHeld, #12 game 099 43:16-44:05).
-	local remembered = require(GetScriptDirectory() .. "/lib/systems/roshan_window").EnemiesRememberedNear(
-		roshanLocation,
-		1600,
-		RoshanRules.PIT_HELD_MEMORY
-	)
+	-- Their team was at the pit lately, though out of sight now (RoshanRules.PitHeld, #12 game 099 43:16-44:05). Read
+	-- once a second per bot.
+	if DotaTime() - (bot._roshPitFoesAt or -999) >= 1 or DotaTime() < (bot._roshPitFoesAt or -999) then
+		bot._roshPitFoesAt = DotaTime()
+		bot._roshPitFoes = require(GetScriptDirectory() .. "/lib/systems/roshan_window").EnemiesRememberedNear(
+			roshanLocation,
+			1600,
+			RoshanRules.PIT_HELD_MEMORY
+		)
+	end
+	local remembered = bot._roshPitFoes or 0
 	if RoshanRules.PitHeld(remembered, alliesInPit) then
 		return false, string.format("pit-held(%d)", remembered)
 	end

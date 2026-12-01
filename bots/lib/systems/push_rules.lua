@@ -96,10 +96,10 @@ function PushRules.FiveAliveCap(s)
 	elseif ahead then
 		return 0.7, 3, "ahead"
 	elseif outer then
-		-- Split push unless grouping is plausible (#333, maintainer priority; game 099: 135 `group-join why=outer` lines
-		-- against 34 `ahead` and 60 `ahead+outer`): with every enemy alive and no lead, an outer tower no longer pulls 3 bots into one push.
-		-- They keep the even cap and spread over the map. Ahead, advantage windows and the high-ground gather are
-		-- unchanged.
+		-- Split push unless grouping is plausible (#333, maintainer priority; game 099: 135 `group-join why=outer` lines,
+		-- against 34 `ahead` and 60 `ahead+outer`): with every enemy alive and no lead, an outer tower no longer pulls
+		-- 3 bots into one push. They keep the even cap and spread over the map. Ahead, advantage windows and the
+		-- high-ground gather are unchanged.
 		return 0.41, 2, "outer-split"
 	end
 	return 0.41, 2, "even"
