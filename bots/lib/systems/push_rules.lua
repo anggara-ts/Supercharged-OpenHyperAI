@@ -346,6 +346,11 @@ function PushRules.FinishHold(s)
 	if not s.towerAlive then
 		return false, "fell"
 	end
+	-- Standing but out of sight (game 099 t=1600: it read as "fell" while the tower stood until 1618). s.towerSeen nil:
+	-- not given, seen.
+	if s.towerSeen == false then
+		return false, "unseen"
+	end
 	if s.baseThreat then
 		return false, "base"
 	end

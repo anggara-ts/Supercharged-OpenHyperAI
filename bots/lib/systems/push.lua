@@ -2079,6 +2079,12 @@ function Push.TowerTanking(bot, tower)
 	end
 	return true
 end
+-- A building that has not fallen: the handle is there and alive, seen or not, Glyphed or not (#12, game 099:
+-- Fu.IsValidBuilding rejects unseen and invulnerable buildings, so `finish-done why=fell` at t=1600 and
+-- `lane-done-result fell=yes` for badguys_tower4 at 2704 and 2714 printed for towers that stood until 1618 and 2889).
+function Push.IsBuildingStanding(unit)
+	return unit ~= nil and not unit:IsNull() and unit:IsAlive()
+end
 local function FinishHoldDesire(bot, lane, desire)
 	local hold = bot._finishHold
 	if hold == nil or hold.lane ~= lane then
@@ -2086,28 +2092,32 @@ local function FinishHoldDesire(bot, lane, desire)
 	end
 	local now = DotaTime()
 	local tower = hold.tower
-	local towerAlive = Fu.IsValidBuilding(tower) and tower:IsAlive()
+	-- Standing (not fallen) and seen are two reads: a Glyphed tower is invulnerable, so it failed Fu.IsValidBuilding and
+	-- the hold ended as "fell" instead of pausing for the Glyph. An unseen one ends it as "unseen".
+	local towerAlive = Push.IsBuildingStanding(tower)
+	local towerSeen = towerAlive and tower:CanBeSeen()
 	local allies, damage5s, enemiesNear = 0, 0, 0
 	local tanking = false
-	if towerAlive then
+	if towerSeen then
 		allies, damage5s = Push.TowerHitters(tower)
 		enemiesNear = #(Fu.GetEnemiesNearLoc(tower:GetLocation(), 1200) or {})
 		tanking = Push.TowerTanking(bot, tower)
 	end
 	-- The Glyph pauses the hold (PushRules.FinishHold): its seconds don't count toward the 15s cap.
-	local glyphed = towerAlive and tower:HasModifier("modifier_fountain_glyph")
+	local glyphed = towerSeen and tower:HasModifier("modifier_fountain_glyph")
 	if glyphed and hold.lastAt ~= nil then
 		hold.paused = (hold.paused or 0) + math.max(0, now - hold.lastAt)
 	end
 	hold.lastAt = now
 	local keep, why = PushRules.FinishHold({
 		towerAlive = towerAlive,
+		towerSeen = towerSeen,
 		glyphed = glyphed,
 		baseThreat = (baseThreat.heroes or 0) >= 1,
 		allies = allies,
 		enemiesNear = enemiesNear,
 		damage5s = damage5s,
-		towerHp = towerAlive and tower:GetHealth() or 0,
+		towerHp = towerSeen and tower:GetHealth() or 0,
 		hp = Fu.GetHP(bot),
 		age = now - hold.start - (hold.paused or 0),
 		tanking = tanking,
@@ -2145,7 +2155,7 @@ local function FinishHoldDesire(bot, lane, desire)
 					allies,
 					enemiesNear,
 					math.floor(damage5s),
-					towerAlive and tower:GetHealth() or 0,
+					towerSeen and tower:GetHealth() or 0,
 					Fu.GetHP(bot)
 				)
 			)
@@ -2853,7 +2863,7 @@ local function LaneDoneEnd(bot, why)
 	if episode == nil or Fu.IsMeepoClone(bot) then
 		return
 	end
-	local fell = not Fu.IsValidBuilding(episode.target) or not episode.target:IsAlive()
+	local fell = not Push.IsBuildingStanding(episode.target)
 	pcall(
 		print,
 		string.format(
@@ -2907,7 +2917,7 @@ local function LaneDoneTick(bot)
 	local dt = now - episode.tickAt
 	episode.tickAt = now
 	local why = PushRules.LaneDoneEpisodeEnd({
-		targetAlive = Fu.IsValidBuilding(episode.target) and episode.target:IsAlive(),
+		targetAlive = Push.IsBuildingStanding(episode.target),
 		botAlive = bot:IsAlive(),
 		gap = dt,
 		outOfPush = now - episode.pushSeenAt,
@@ -2925,8 +2935,10 @@ local function LaneDoneTick(bot)
 		end
 		episode.mode = mode
 	end
-	local hp = episode.target:GetHealth()
-	local near = GetUnitToUnitDistance(bot, episode.target) <= bot:GetAttackRange() + 300
+	-- An unseen target keeps its last HP and counts as not near (the episode stays open until it falls or the cap).
+	local seen = episode.target:CanBeSeen()
+	local hp = seen and episode.target:GetHealth() or episode.hp
+	local near = seen and GetUnitToUnitDistance(bot, episode.target) <= bot:GetAttackRange() + 300
 	if near then
 		episode.held = episode.held + dt
 		episode.hpDrop = episode.hpDrop + math.max(0, episode.hp - hp)

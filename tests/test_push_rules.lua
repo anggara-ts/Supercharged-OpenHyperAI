@@ -609,6 +609,13 @@ T.test("finish hold: a Glyph pauses it instead of dropping it (game 074 t=1308-1
 	T.eq(select(2, R.FinishHold(s)), "low-hp", "low HP")
 	s.hp, s.allies = 1, 1
 	T.eq(select(2, R.FinishHold(s)), "alone", "one left")
+	-- Game 099 t=1600: a standing tower out of sight is "unseen", not "fell" (it stood until 1618).
+	s.allies, s.towerSeen = 3, false
+	T.eq(select(2, R.FinishHold(s)), "unseen", "standing, unseen")
+	s.towerAlive = false
+	T.eq(select(2, R.FinishHold(s)), "fell", "fallen")
+	s.towerAlive, s.towerSeen = true, true
+	T.eq(select(2, R.FinishHold(s)), "glyph", "seen and Glyphed: kept")
 end)
 
 T.test("glyph wait: edge at every tier (game 078: no stay under a T1), back when outnumbered or low", function()
