@@ -1207,9 +1207,15 @@ function RuneMode.LeftoverDesire()
 	-- A Roshan near take (RuneRules.RoshanNearTake) on this spot: the order and the walk keep its 0.98, or the call
 	-- (0.96) takes the bot off the spot before the order lands (game 099: the power rune read type -1, so the take
 	-- ends here). The stand ("hold") stays at 0.60: it is for Valve's item mode.
-	if phase ~= "hold" and RuneRules.NearLatchLive(bot._roshNearTake, hold.id, DotaTime()) then
-		hold.nearTake = true
-		return RuneRules.ROSHAN_NEAR_DESIRE
+	-- Once the stand starts the latch is dropped: a 0.60 stand loses to the call, and a 0.98 walk back would bring her
+	-- onto the spot again every time (a new flip).
+	if RuneRules.NearLatchLive(bot._roshNearTake, hold.id, DotaTime()) then
+		if phase == "hold" then
+			bot._roshNearTake = nil
+		else
+			hold.nearTake = true
+			return RuneRules.ROSHAN_NEAR_DESIRE
+		end
 	end
 	return phase == "hold" and LEFTOVER_HOLD_DESIRE or LEFTOVER_TRY_DESIRE
 end
