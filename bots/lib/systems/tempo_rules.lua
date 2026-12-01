@@ -15,6 +15,7 @@ local TempoRules = {}
 -- systems agree; the defenders' tower is why a 3v2 stays blocked. Returns blocked, why ("outnumbered" / "fewer-alive"
 -- when blocked, "outnumber" when 2+ enemies are there and we keep pushing, nil with under 2 enemies).
 TempoRules.LANE_FRONT_MIN_ENEMIES = 2
+TempoRules.ALIVE_LEAD = 2
 function TempoRules.LaneFrontBlocks(enemies, allies, aliveUs, aliveThem)
 	enemies, allies = enemies or 0, allies or 0
 	if enemies < TempoRules.LANE_FRONT_MIN_ENEMIES then
@@ -24,6 +25,14 @@ function TempoRules.LaneFrontBlocks(enemies, allies, aliveUs, aliveThem)
 		return true, "fewer-alive"
 	end
 	if enemies >= allies + 1 then
+		-- Game 098, 52:28-54:31 (t=3148-3271): both Dire T4s fell at 51:39-52:02 and Radiant, 5 alive against 2-3
+		-- with the Aegis, logged `push-gate why=lane-front-enemies gate=outnumbered lane=2 enemies=2 allies=1
+		-- alive=5/2`: allies count only ours already at the front or in the mid push mode, which this gate keeps
+		-- them out of. The Ancient fell 149s after the second T4. With ALIVE_LEAD more of us alive the gate lets
+		-- the push gather.
+		if (aliveUs or 0) >= (aliveThem or 0) + TempoRules.ALIVE_LEAD then
+			return false, "alive-lead"
+		end
 		return true, "outnumbered"
 	end
 	return false, "outnumber"
@@ -152,5 +161,49 @@ end
 -- A call that hasn't killed Roshan after CALL_MAX seconds gives up for CALL_BLOCK seconds.
 TempoRules.CALL_MAX = 150
 TempoRules.CALL_BLOCK = 180
+
+-- Base towers before barracks once the enemy can't defend (game 096, 30:30-30:57: four Dire heroes dead, `alive=5/1`,
+-- the Radiant bots hit the bottom melee and ranged barracks, touched a T4 for 6s and went back to the barracks; the
+-- T4s stood until 36:37). The push target cost (push.lua getBuildingCost) put barracks at 0-0.1 and the base towers
+-- and Ancient at 1.8, whatever the enemy count. Now with BASE_FIRST_ALIVE or fewer enemy heroes alive the base towers
+-- and the Ancient cost BASE_FIRST_COST, under the barracks: the game ends while the defenders are dead. A T4 is only
+-- picked once it can be attacked (a T3 down); the Ancient once both T4s are down. -0.6 beats a locked barracks (the
+-- 0.25 switch margin) up to about 1000 farther away.
+-- Game 099 (40:25, `alive=5/2`, three Dire heroes dead for 35s more): the bots left a T4 630-990 away for the top melee
+-- barracks 1700 away, and the T4 stood at 744 HP when Dire respawned. So two alive (three or more dead) counts too: a
+-- 5v2 at the T4 is a won fight, and the barracks do not end the game.
+-- Not for a hurt hero (hp under BASE_FIRST_HP, #324's window keeps him on the push at 20%+): the T4 shoots him, the
+-- barracks don't, so he keeps the usual order. Not when we are not more alive than them (a 2v2 is no wipe).
+-- hp and alliesAlive may be nil (not checked).
+TempoRules.BASE_FIRST_ALIVE = 2
+TempoRules.BASE_FIRST_COST = -0.6
+TempoRules.BASE_FIRST_HP = 0.4
+function TempoRules.BaseTowerCost(normalCost, enemiesAlive, hp, alliesAlive)
+	if enemiesAlive == nil or enemiesAlive > TempoRules.BASE_FIRST_ALIVE then
+		return normalCost
+	end
+	if hp ~= nil and hp < TempoRules.BASE_FIRST_HP then
+		return normalCost
+	end
+	if alliesAlive ~= nil and alliesAlive <= enemiesAlive then
+		return normalCost
+	end
+	return TempoRules.BASE_FIRST_COST
+end
+
+-- The fillers (npc_dota_<team>_fillers, the small base buildings) come after every tower, barracks and the Ancient,
+-- and never while a T4 stands (#316, game 099 t=2688-2717: with the last T4 Glyphed or 2549 away, the push cost a
+-- filler 663 away at 2.12 and the T4 at 2.25, and Death Prophet hit the fillers for 12s while the T4 stood; the
+-- fillers' default cost was 2, the T4's 1.8, and the distance term flipped them). FILLER_COST is above the Ancient's
+-- worst case (1.8 + 0.35 * 2600 / 2000 + the target-location term), so a filler is only picked when no other building
+-- is in range. t4Standing: either enemy T4 alive, attackable or not (a Glyphed T4 can't be attacked for a few seconds
+-- and must not hand the push to the fillers). Returns math.huge (never) while one stands.
+TempoRules.FILLER_COST = 5
+function TempoRules.FillerCost(t4Standing)
+	if t4Standing then
+		return math.huge
+	end
+	return TempoRules.FILLER_COST
+end
 
 return TempoRules
