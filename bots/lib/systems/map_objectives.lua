@@ -1308,7 +1308,36 @@ function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 				local capped = stand ~= nil and RuneRules.LotusHeld(stand, DotaTime()) >= RuneRules.LOTUS_HOLD_CAP
 				local open = window and (stand == nil or stand.result == nil)
 				local far = type(dist) == "number" and dist > RuneRules.LOTUS_RESUME_DIST
-				local step = RuneRules.LotusYieldStep(state, retreatDesire, open, capped, far)
+				-- No resume into enemy heroes at the pool, seen there now (last 1s) or within LOTUS_POOL_FOES_MEMORY
+				-- (state.foesAt, kept on the pause state only, so the hold at the pool is not affected; game 099 t=184).
+				local poolFoesNow = loc ~= nil and HeroesNearLoc(loc, 1200) or 0
+				if poolFoesNow > 0 then
+					state.foesAt = DotaTime()
+				end
+				local poolFoes = poolFoesNow > 0
+					or state.foesAt ~= nil and DotaTime() - state.foesAt <= RuneRules.LOTUS_POOL_FOES_MEMORY
+					or bot._lotusPoolFoesAt ~= nil
+						and DotaTime() - bot._lotusPoolFoesAt <= RuneRules.LOTUS_POOL_FOES_MEMORY
+				local step = RuneRules.LotusYieldStep(state, retreatDesire, open, capped, far, poolFoes)
+				if
+					step == "yield"
+					and poolFoes
+					and not RuneRules.LotusHoldYields(retreatDesire)
+					and state.foesLogMark ~= spawnMark
+				then
+					state.foesLogMark = spawnMark
+					pcall(
+						print,
+						string.format(
+							"[SHy-LOTUS] t=%.1f %s resume-skip why=pool-foes foes=%d retreat=%.2f dist=%d",
+							DotaTime(),
+							(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+							poolFoesNow,
+							retreatDesire or -1,
+							type(dist) == "number" and dist or -1
+						)
+					)
+				end
 				if step == "drop" then
 					bot._lotusYield = nil
 					beside = false

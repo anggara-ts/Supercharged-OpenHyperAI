@@ -381,6 +381,22 @@ T.test("rune rules: the lotus hold pauses for retreat and resumes while the spaw
 	local pugna = { yielding = true }
 	T.eq(R.LotusYieldStep(pugna, 0, true, false, true), "drop", "game 084 t=395: 10562 away, no resume")
 	T.eq(R.LotusYieldStep({}, 0.1, true, false, true), "hold", "never paused: far doesn't matter (beside is 800)")
+	-- Game 099 t=184: Earth Spirit resumed from 1569 toward two enemy heroes at the pool. Resume only within 800, and
+	-- not while enemy heroes are at the pool (now or in the last LOTUS_POOL_FOES_MEMORY seconds).
+	T.eq(R.LOTUS_RESUME_DIST, 800, "resume only from 800")
+	local es = {}
+	T.eq(R.LotusYieldStep(es, 0.31, true, false, false, true), "yield-start", "t=180.3 retreat 0.31")
+	T.eq(
+		R.LotusYieldStep(es, 0.11, true, false, false, true),
+		"yield",
+		"t=184.4 retreat 0.11, foes at the pool: no resume"
+	)
+	T.eq(R.LotusYieldStep(es, 0.11, true, false, false, false), "resume", "the pool clears: resume")
+	local esFar = { yielding = true }
+	T.eq(R.LotusYieldStep(esFar, 0.11, true, false, 1569 > R.LOTUS_RESUME_DIST, false), "drop", "1569 away: dropped")
+	local closing = { yielding = true }
+	T.eq(R.LotusYieldStep(closing, 0.11, false, false, false, true), "drop", "foes and the window closed: dropped")
+	T.eq(R.LotusYieldStep({}, 0.11, true, false, false, true), "hold", "never paused: foes are the hold's fight")
 	-- A pause belongs to its spawn: game 083 Winter Wyvern resumed at 182 and read gone at 188; at the next spawn the
 	-- old state must not read resumed (a far bot would drop the new spawn as end=far).
 	local old = { mark = 180, resumed = true }
@@ -501,6 +517,60 @@ T.test("rune rules: a power rune within 300 is taken during a Roshan call (game 
 	local desire, latch = R.RoshanNearTake(true, true, nil, 1, 10)
 	T.ok(desire > 0.96, "the Roshan take starts above the call")
 	T.eq(select(1, R.RoshanNearTake(false, true, latch, 1, 11)), desire, "still above 0.96 once the mode is rune")
+end)
+
+T.test("rune rules: the Roshan near take lasts until the pick-up, capped (game 099)", function()
+	local R = load()
+	local desire, latch = R.RoshanNearTake(true, true, nil, 0, 100)
+	T.ok(desire > 0.96, "granted in Roshan mode")
+	-- The old latch ran out 2s after the mode became rune.
+	T.eq(select(1, R.RoshanNearTake(false, true, latch, 0, 103)), desire, "3s later in rune mode: kept")
+	local again, latch2 = R.RoshanNearTake(true, true, latch, 0, 104)
+	T.eq(again, desire, "a flip back to Roshan mode keeps it")
+	T.eq(latch2.untilAt, latch.untilAt, "and does not restart the cap")
+	T.eq(select(1, R.RoshanNearTake(false, true, latch, 0, 100 + R.ROSHAN_NEAR_HOLD)), nil, "the cap ends it")
+	T.eq(select(1, R.RoshanNearTake(false, true, latch, 1, 101)), nil, "another rune: no latch")
+	T.eq(select(1, R.RoshanNearTake(false, false, latch, 0, 101)), nil, "pushed beyond 300: no latch")
+	T.eq(R.NearLatchLive(latch, 0, 101), true, "the leftover hold reads the latch")
+	T.eq(R.NearLatchLive(nil, 0, 101), false, "none")
+end)
+
+T.test("rune rules: an untyped rune on a river spot counts as power for the Roshan take (game 099)", function()
+	local R = load()
+	-- 30:34: the top spot read `type=-1 status=1` while a power rune was up; Death Prophet stood 260 from it.
+	T.eq(R.PowerForRoshan(false, true, true, false), true, "type -1, available, river spot: power")
+	T.eq(R.TakeDuringRoshan(260, R.PowerForRoshan(false, true, true, false)), true, "so Death Prophet takes it")
+	T.eq(R.PowerForRoshan(true, true, true, false), true, "typed power rune")
+	T.eq(R.PowerForRoshan(false, true, true, true), false, "a bounty or water rune on the river spot: not power")
+	T.eq(R.PowerForRoshan(false, false, true, false), false, "a jungle bounty spot: not power")
+	T.eq(R.PowerForRoshan(false, true, false, false), false, "not available: not power")
+end)
+
+T.test("rune rules: the passing grab's desire holds inside the underfoot range (game 099)", function()
+	local R = load()
+	local underfoot = 0.72 -- BOT_MODE_DESIRE_ABSOLUTE + 0.02 on the rescaled steps
+	local call = 0.96
+	-- 44:02: Spirit Breaker, a jungle bounty: passing gives 0.97 over 400, underfoot 0.72 inside it.
+	local hold = R.GrantTake(nil, 2, R.PASS_DESIRE, 2642)
+	local at401 = R.PASS_DESIRE
+	local at399 = math.max(underfoot, R.HeldTake(hold, 2, 2642.5) or 0)
+	T.ok(at399 >= at401, "399 away is not below 401 away")
+	T.ok(at399 > call, "and still above the Roshan call")
+	T.eq(R.HeldTake(hold, 3, 2642.5), nil, "another rune: nothing held")
+	T.eq(R.HeldTake(hold, 2, 2642 + R.TAKE_HOLD_FOR), nil, "runs out TAKE_HOLD_FOR after the last grant")
+	-- Renewed by every grant, but not past the cap from the first.
+	for t = 2643, 2660 do
+		hold = R.GrantTake(hold, 2, R.PASS_DESIRE, t)
+		T.ok(hold.untilAt <= 2642 + R.TAKE_HOLD_CAP, "capped at " .. t)
+	end
+	T.eq(R.HeldTake(hold, 2, 2642 + R.TAKE_HOLD_CAP), nil, "the cap ends it")
+	-- A later grant with an enemy near (lower desire) lowers the hold.
+	local low = R.GrantTake(nil, 0, R.PASS_DESIRE, 10)
+	low = R.GrantTake(low, 0, 0.6, 11)
+	T.eq(R.HeldTake(low, 0, 11.5), 0.6, "the latest grant counts")
+	-- After the cap a new grant starts a new hold.
+	local fresh = R.GrantTake(hold, 2, R.PASS_DESIRE, 2700)
+	T.eq(fresh.at, 2700, "new hold")
 end)
 
 T.test("lotus route (game 095, #32): no long walk into the enemy half, past enemies, or after a withdraw", function()

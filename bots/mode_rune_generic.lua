@@ -1131,7 +1131,7 @@ local function EndLeftover(why)
 	pcall(
 		print,
 		string.format(
-			"[SHy-RUNE] t=%.0f %s leftover-result spot=%d taken=%s why=%s held=%.1f itemMode=%s gold=%d dist=%d",
+			"[SHy-RUNE] t=%.0f %s leftover-result spot=%d taken=%s why=%s held=%.1f itemMode=%s gold=%d dist=%d near=%s",
 			now,
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 			hold.id,
@@ -1140,7 +1140,8 @@ local function EndLeftover(why)
 			RuneRules.HeldFor(hold, now),
 			hold.itemMode and "yes" or "no",
 			bot:GetGold() - hold.gold,
-			GetUnitToLocationDistance(bot, hold.loc)
+			GetUnitToLocationDistance(bot, hold.loc),
+			hold.nearTake and "yes" or "no"
 		)
 	)
 end
@@ -1203,6 +1204,13 @@ function RuneMode.LeftoverDesire()
 		return nil
 	end
 	hold.phase = phase
+	-- A Roshan near take (RuneRules.RoshanNearTake) on this spot: the order and the walk keep its 0.98, or the call
+	-- (0.96) takes the bot off the spot before the order lands (game 099: the power rune read type -1, so the take
+	-- ends here). The stand ("hold") stays at 0.60: it is for Valve's item mode.
+	if phase ~= "hold" and RuneRules.NearLatchLive(bot._roshNearTake, hold.id, DotaTime()) then
+		hold.nearTake = true
+		return RuneRules.ROSHAN_NEAR_DESIRE
+	end
 	return phase == "hold" and LEFTOVER_HOLD_DESIRE or LEFTOVER_TRY_DESIRE
 end
 -- [SHy-RUNE] spots b1= b2= p1= p2=: where GetRuneSpawnLocation puts the four rune spots, once per team at the first
@@ -1670,7 +1678,7 @@ function GetDesireRaw()
 		local takeDesire = BOT_MODE_DESIRE_ABSOLUTE + 0.02
 		local nearDesire, nearLatch = RuneRules.RoshanNearTake(
 			bot:GetActiveMode() == BOT_MODE_ROSHAN,
-			RuneRules.TakeDuringRoshan(runeDist, RuneMode.IsPowerRune(runeId)),
+			RuneRules.TakeDuringRoshan(runeDist, RuneMode.PowerForRoshan(runeId)),
 			bot._roshNearTake,
 			runeId,
 			DotaTime()
@@ -1679,6 +1687,30 @@ function GetDesireRaw()
 			takeDesire = math.max(takeDesire, nearDesire)
 			bot._roshNearTake = nearLatch
 			LogRoshanNearTake(runeId, runeDist)
+		end
+		-- The passing grab's desire carries into the last 400 (RuneRules.GrantTake, game 099 Spirit Breaker), unless
+		-- the bot is low or a hero hits it (the passing grab's own exits).
+		local held = RuneRules.HeldTake(bot._passHold, runeId, DotaTime())
+		if held ~= nil and held > takeDesire and hpRatio >= 0.35 and not bot:WasRecentlyDamagedByAnyHero(1.5) then
+			local holdKey = runeId .. ":" .. math.floor(DotaTime() / RuneCycle(runeId))
+			if bot._passHoldLogKey ~= holdKey then
+				bot._passHoldLogKey = holdKey
+				pcall(
+					print,
+					string.format(
+						"[SHy-RUNE] t=%.0f %s take-hold spot=%d type=%s dist=%d des=%.2f was=%.2f mode=%s",
+						DotaTime(),
+						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+						runeId,
+						tostring(runeInfo.type),
+						runeDist,
+						held,
+						takeDesire,
+						ModeTag(bot:GetActiveMode())
+					)
+				)
+			end
+			takeDesire = held
 		end
 		return give(takeDesire, "underfoot")
 	end
@@ -1774,7 +1806,7 @@ function GetDesireRaw()
 						closer ~= nil
 						and not yield
 						and bot:GetActiveMode() == BOT_MODE_ROSHAN
-						and not RuneRules.TakeDuringRoshan(mine, RuneMode.IsPowerRune(id))
+						and not RuneRules.TakeDuringRoshan(mine, RuneMode.PowerForRoshan(id))
 					then
 						-- A takeover loses to a running Roshan call (game 069 40:18-40:22: 0.97 never won over the
 						-- Roshan mode), unless the power rune is about a second away. The claim passes to the
@@ -1837,7 +1869,7 @@ function GetDesireRaw()
 						-- 0.97 still loses to the call, so the take uses ROSHAN_NEAR_DESIRE.
 						local nearDesire, nearLatch = RuneRules.RoshanNearTake(
 							bot:GetActiveMode() == BOT_MODE_ROSHAN,
-							RuneRules.TakeDuringRoshan(mine, RuneMode.IsPowerRune(id)),
+							RuneRules.TakeDuringRoshan(mine, RuneMode.PowerForRoshan(id)),
 							bot._roshNearTake,
 							id,
 							DotaTime()
@@ -1876,6 +1908,7 @@ function GetDesireRaw()
 								)
 							)
 						end
+						bot._passHold = RuneRules.GrantTake(bot._passHold, id, passDesire, DotaTime())
 						return give(passDesire, IsRiverRune(id) and "power-passing" or "bounty-passing")
 					end
 				end
@@ -3132,6 +3165,17 @@ function RuneMode.IsPowerRune(runeId)
 		return true
 	end
 	return false
+end
+-- For the Roshan take only: a rune that reads available on a river spot counts as power unless it is typed as a
+-- bounty or water rune (game 099: an up, visible power rune read type -1; RuneRules.PowerForRoshan).
+function RuneMode.PowerForRoshan(runeId)
+	local runeType = GetRuneType(runeId)
+	return RuneRules.PowerForRoshan(
+		RuneMode.IsPowerRune(runeId),
+		IsRiverRune(runeId),
+		GetRuneStatus(runeId) == RUNE_STATUS_AVAILABLE,
+		runeType == RUNE_BOUNTY or (RUNE_WATER ~= nil and runeType == RUNE_WATER)
+	)
 end
 function RuneMode.IsMissing(runeId)
 	if currentSecond < 52 and GetRuneStatus(runeId) == RUNE_STATUS_MISSING then

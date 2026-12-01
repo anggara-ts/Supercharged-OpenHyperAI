@@ -271,18 +271,59 @@ RuneRules.ROSHAN_NEAR = 300
 -- loses to that call, so a near take uses this number instead.
 RuneRules.ROSHAN_NEAR_DESIRE = 0.98
 -- Once this desire wins, the active mode is rune, so the Roshan check would drop it under the call
--- and the bot flips every think. The latch keeps 0.98 for 2s, long enough to walk onto a rune within ROSHAN_NEAR.
+-- and the bot flips every think. The latch keeps 0.98 from the first Roshan-mode grant until the rune is picked up
+-- (the callers only run while it reads available), capped at ROSHAN_NEAR_HOLD seconds for a spot that never empties.
+-- A flip back to Roshan mode keeps the latch, it doesn't restart it (the old 2s latch restarted on every Roshan think
+-- and ran out 2s after the mode became rune).
+RuneRules.ROSHAN_NEAR_HOLD = 6
 function RuneRules.RoshanNearTake(modeIsRoshan, near, latch, runeId, now)
+	local live = RuneRules.NearLatchLive(latch, runeId, now)
 	if modeIsRoshan and near then
-		return RuneRules.ROSHAN_NEAR_DESIRE, { id = runeId, untilAt = now + 2 }
+		if live then
+			return RuneRules.ROSHAN_NEAR_DESIRE, latch
+		end
+		return RuneRules.ROSHAN_NEAR_DESIRE, { id = runeId, untilAt = now + RuneRules.ROSHAN_NEAR_HOLD }
 	end
-	if latch ~= nil and latch.id == runeId and now < (latch.untilAt or 0) and near then
+	if live and near then
 		return RuneRules.ROSHAN_NEAR_DESIRE, latch
 	end
 	return nil, nil
 end
+function RuneRules.NearLatchLive(latch, runeId, now)
+	return latch ~= nil and latch.id == runeId and now < (latch.untilAt or 0)
+end
 function RuneRules.TakeDuringRoshan(dist, power)
 	return power == true and dist ~= nil and dist <= RuneRules.ROSHAN_NEAR
+end
+-- What counts as a power rune for the Roshan take (game 099, 30:34: the power rune at the top river spot read type -1
+-- while it was up and in vision, so the typed check said no and nobody within 300 took it; Spirit Breaker took it 16s
+-- later as a leftover). typedPower: GetRuneType names a power rune. riverSpot: the id is RUNE_POWERUP_1/2. available:
+-- the status reads available. typedOther: GetRuneType names a bounty or water rune. An untyped rune on a river spot
+-- after the water runes is a power rune.
+function RuneRules.PowerForRoshan(typedPower, riverSpot, available, typedOther)
+	return typedPower == true or (riverSpot == true and available == true and typedOther ~= true)
+end
+-- A granted take (the passing grab's desire) carried into the underfoot range. Game 099, 44:02-44:06: Spirit Breaker
+-- flipped rune 0.97 / Roshan 0.96 seven times. The passing grab (over 400 away) gave 0.97 and won; inside 400 the
+-- underfoot grab answers first with 0.72 (ABSOLUTE + 0.02), which lost to the call; back over 400, 0.97 again.
+-- The hold keeps the granted desire for TAKE_HOLD_FOR seconds after the last grant, at most TAKE_HOLD_CAP from the
+-- first, so the bot can walk the last 400 (about 1.3s).
+RuneRules.TAKE_HOLD_FOR = 3
+RuneRules.TAKE_HOLD_CAP = 8
+function RuneRules.GrantTake(hold, runeId, desire, now)
+	if hold == nil or hold.id ~= runeId or now >= hold.untilAt then
+		return { id = runeId, desire = desire, at = now, untilAt = now + RuneRules.TAKE_HOLD_FOR }
+	end
+	hold.desire = desire
+	hold.untilAt = math.min(hold.at + RuneRules.TAKE_HOLD_CAP, now + RuneRules.TAKE_HOLD_FOR)
+	return hold
+end
+-- The held desire for this rune, or nil.
+function RuneRules.HeldTake(hold, runeId, now)
+	if hold ~= nil and hold.id == runeId and now < hold.untilAt then
+		return hold.desire
+	end
+	return nil
 end
 
 -- Wisdom shrine (#32). Game data (7.42 pak01 scripts/npc/npc_units.txt, npc_dota_xp_fountain): RingRadius 100, so a
@@ -525,8 +566,9 @@ RuneRules.LOTUS_RETREAT_YIELD = 0.29
 function RuneRules.LotusHoldYields(retreatDesire)
 	return retreatDesire ~= nil and retreatDesire >= RuneRules.LOTUS_RETREAT_YIELD
 end
--- A yielding bot pushed this far by retreat can still resume the hold (beside is 800 otherwise).
-RuneRules.LOTUS_RESUME_DIST = 1600
+-- A yielding bot resumes the hold only from this close (beside is 800 too). Game 099 t=184: Earth Spirit resumed from
+-- 1569 (the old 1600) toward the pool where two enemy heroes stood, was hit again at 186.7, and the enemy took the lotus.
+RuneRules.LOTUS_RESUME_DIST = 800
 -- The pause state for the spawn at `mark`: one from an earlier spawn is dropped (nil). map_objectives also drops it when
 -- the stand gets its result (taken / gone / cap), so a resumed hold isn't ended as "window" after the lotus is taken.
 function RuneRules.LotusYieldFor(state, mark)
@@ -541,8 +583,10 @@ end
 -- the spawn's window still runs and it has no result; capped: the stand's wall-time cap ran out; far: the bot is beyond
 -- LOTUS_RESUME_DIST. A resumed hold is dropped the same way: game 083 t=199, Zeus resumed from 1074 away and the cap
 -- only ended it at `held=18.4` (the stand's own cap step runs within LOTUS_NEAR); game 084 t=395, Pugna printed
--- `hold-resume` 10562 away after a death. Returns "hold" | "yield-start" | "yield" | "resume" | "drop".
-function RuneRules.LotusYieldStep(state, retreatDesire, open, capped, far)
+-- `hold-resume` 10562 away after a death. poolFoes: enemy heroes at the pool now or within LOTUS_POOL_FOES_MEMORY
+-- seconds; a pause does not resume into them (game 099 t=184), it stays paused until they leave or the spawn closes.
+-- Returns "hold" | "yield-start" | "yield" | "resume" | "drop".
+function RuneRules.LotusYieldStep(state, retreatDesire, open, capped, far, poolFoes)
 	if (state.yielding or state.resumed) and (not open or capped or far) then
 		state.yielding = false
 		state.resumed = false
@@ -554,6 +598,9 @@ function RuneRules.LotusYieldStep(state, retreatDesire, open, capped, far)
 		end
 		state.yielding = true
 		return "yield-start"
+	end
+	if state.yielding and poolFoes == true then
+		return "yield"
 	end
 	if state.yielding then
 		state.yielding = false
