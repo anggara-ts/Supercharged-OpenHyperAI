@@ -298,4 +298,54 @@ function ShadowRealmRules.CastStep(since, sinceOrder, orders)
 	return "wait"
 end
 
+-- The escape realm is a dodge for targeted spells and attacks, not a safe spot (maintainer, 2026-12-01: area skills
+-- such as Berserker's Call or Spirit Breaker's charge still reach her; datafeed hero_id=119 says "untargetable",
+-- never "invulnerable"). Game 092 t=2072: Bushwhack netted her in the realm, HP 0.35 to 0.22. Game 099 t=1230-1234:
+-- she died in a cornered realm (release=died held=3.70). o: dot (a damage-over-time debuff on her,
+-- Fu.HasDamageOverTimeDebuff), lost (share of her max HP lost since the realm took: only area damage and damage over
+-- time reach her there), charge (Spirit Breaker's charge on her), stunIncoming (a stun projectile on its way, cast
+-- before the realm). Returns "area-hit" | "dot" | "charge" | "stun-incoming", or nil.
+ShadowRealmRules.UNSAFE_LOST = 0.03
+function ShadowRealmRules.Unsafe(o)
+	if (o.lost or 0) >= ShadowRealmRules.UNSAFE_LOST then
+		return "area-hit"
+	end
+	if o.dot then
+		return "dot"
+	end
+	if o.charge then
+		return "charge"
+	end
+	if o.stunIncoming then
+		return "stun-incoming"
+	end
+	return nil
+end
+
+-- The escape realm's TP when the realm is not safe (ShadowRealmRules.Unsafe): staying under area damage or a damage-
+-- over-time debuff is what kills her, so the gates that keep a safe realm walking (skip-hp: HP above the line,
+-- skip-safe: nothing hit her, skip-allies: an ally fights near) give way. skip-near (within 4900 of the fountain),
+-- the channel gates and the fit stay. why: the TP rule's skip reason.
+function ShadowRealmRules.TpSkipStands(why, unsafe)
+	if unsafe == nil then
+		return true
+	end
+	return why ~= "skip-hp" and why ~= "skip-safe" and why ~= "skip-allies"
+end
+
+-- What kept her from walking out of the escape realm, for the end line (blocker=): the reason seen on most ticks
+-- with its count ("stunned:12"), or "-". counts: reason -> ticks.
+function ShadowRealmRules.TopBlocker(counts)
+	local best, bestN = nil, 0
+	for why, n in pairs(counts or {}) do
+		if n > bestN or n == bestN and best ~= nil and why < best then
+			best, bestN = why, n
+		end
+	end
+	if best == nil then
+		return "-"
+	end
+	return best .. ":" .. bestN
+end
+
 return ShadowRealmRules

@@ -765,6 +765,13 @@ function X.StartShadowRealm(why, target, rule)
 		-- ShadowRealmRules.CastStep checks it took; orders= and took= go on the end line.
 		orders = 1,
 		orderAt = 0,
+		-- The escape walk (#203 item 10, game 099 t=1230-1234: she died 8 from where she cast it): where she cast it,
+		-- her last spot, move orders sent, ticks run, why no move went out (RealmMoveBlocker) and her lowest move speed.
+		startLoc = bot:GetLocation(),
+		moves = 0,
+		ticks = 0,
+		block = {},
+		minMs = bot:GetCurrentMovementSpeed(),
 	}
 	-- An escape realm holds her other orders (#203 item 1, game 073: 4 rule=hit realms in push / defend ended by
 	-- her own attack, drop-act=4 attacked=yes): the outpost mode takes her and gives no order
@@ -821,7 +828,7 @@ function X.EndShadowRealm(realm, since, endedAt)
 	pcall(
 		print,
 		string.format(
-			"[SHy-DW] t=%.0f dark_willow shadow-realm why=%s held=%.2f ended=%.2f release=%s tp=%s threat=%s target=%s dist=%d mod=%s invuln=%s orders=%d took=%s hold=%s rule=%s",
+			"[SHy-DW] t=%.0f dark_willow shadow-realm why=%s held=%.2f ended=%.2f release=%s tp=%s threat=%s target=%s dist=%d mod=%s invuln=%s orders=%d took=%s hold=%s rule=%s moved=%d moves=%d ticks=%d blocker=%s minMs=%d unsafe=%s",
 			endedAt or DotaTime(),
 			realm.why,
 			realm.releasedAt or since,
@@ -836,7 +843,14 @@ function X.EndShadowRealm(realm, since, endedAt)
 			realm.orders or 1,
 			realm.tookAt ~= nil and string.format("%.2f", realm.tookAt) or "no",
 			realm.hold and "yes" or "no",
-			tostring(realm.rule or realm.why)
+			tostring(realm.rule or realm.why),
+			realm.startLoc ~= nil and realm.lastLoc ~= nil and math.floor(Fu.GetDistance(realm.startLoc, realm.lastLoc))
+				or -1,
+			realm.moves or 0,
+			realm.ticks or 0,
+			ShadowRealmRules.TopBlocker(realm.block),
+			math.floor(realm.minMs or -1),
+			tostring(realm.unsafe or "-")
 		) .. (realm.drop or "")
 	)
 end
@@ -884,6 +898,69 @@ function X.TeleportItem()
 	end
 	return nil
 end
+-- Why no move order went out on an escape-realm tick (the end line's blocker=): stunned | hexed | channel | casting |
+-- using | queued | invuln | other.
+function X.RealmMoveBlocker()
+	if bot:IsStunned() then
+		return "stunned"
+	end
+	if bot:IsHexed() then
+		return "hexed"
+	end
+	if bot:IsChanneling() then
+		return "channel"
+	end
+	if bot:IsCastingAbility() then
+		return "casting"
+	end
+	if bot:IsUsingAbility() then
+		return "using"
+	end
+	if Fu.HasQueuedAction(bot) then
+		return "queued"
+	end
+	if bot:IsInvulnerable() then
+		return "invuln"
+	end
+	return "other"
+end
+function X.NoteRealmBlock(realm, why)
+	realm.block = realm.block or {}
+	realm.block[why] = (realm.block[why] or 0) + 1
+end
+-- The escape realm turns unsafe (ShadowRealmRules.Unsafe): once per realm, [SHy-DW] realm-unsafe why= ... The TP
+-- gates that keep a safe realm walking give way (ShadowRealmRules.TpSkipStands); the walk goes on either way.
+function X.CheckRealmUnsafe(realm, since)
+	if realm.unsafe ~= nil then
+		return
+	end
+	local maxHealth = math.max(1, bot:GetMaxHealth())
+	local lost = realm.hpAtTook ~= nil and (realm.hpAtTook - bot:GetHealth()) / maxHealth or 0
+	local why = ShadowRealmRules.Unsafe({
+		lost = lost,
+		dot = Fu.HasDamageOverTimeDebuff(bot),
+		charge = bot:HasModifier("modifier_spirit_breaker_charge_of_darkness_target")
+			or bot:HasModifier("modifier_spirit_breaker_charge_of_darkness_vision"),
+		stunIncoming = Fu.IsStunProjectileIncoming(bot, 800),
+	})
+	if why == nil then
+		return
+	end
+	realm.unsafe = why
+	pcall(
+		print,
+		string.format(
+			"[SHy-DW] t=%.0f dark_willow realm-unsafe why=%s since=%.1f hp=%.2f lost=%.2f tp=%s rule=%s",
+			DotaTime(),
+			why,
+			since,
+			Fu.GetHP(bot),
+			lost,
+			tostring(realm.tp),
+			tostring(realm.rule or realm.why)
+		)
+	)
+end
 -- An escape realm: TP home at once, so the 3s channel ends inside the 5s untargetable time (#48, game 067 17:06:
 -- realm, then a walk, a TP 4s later, dead after the realm ended). The generic TP rule waits out an enemy tower
 -- within 888 (she was 320 from one); towers can't target her in the realm. HP under 0.45 and over 4900 from the
@@ -897,7 +974,9 @@ end
 -- 0.31 HP after her T3 dive, tp=skip-safe on the first tick, then a storm brewling's Cyclone at 28:33 and an earth
 -- brewling's Hurl Boulder at 28:34; she died to brewlings and lane creeps at 28:37 with no enemy hero near).
 function X.ShadowRealmTeleport(realm, since, castDone)
+	-- A skip is looked at again once the realm turns unsafe (ShadowRealmRules.TpSkipStands).
 	local recheck = realm.tp == "skip-safe"
+		or realm.unsafe ~= nil and (realm.tp == "skip-hp" or realm.tp == "skip-allies")
 	if not castDone or realm.tp ~= "-" and realm.tp ~= "ordered" and not recheck then
 		return false
 	end
@@ -946,6 +1025,10 @@ function X.ShadowRealmTeleport(realm, since, castDone)
 		then
 			realm.tp = "skip-gate"
 		end
+		if realm.tp ~= "-" and not ShadowRealmRules.TpSkipStands(realm.tp, realm.unsafe) then
+			realm.tpOver = realm.tp
+			realm.tp = "-"
+		end
 		if realm.tp ~= "-" then
 			return false
 		end
@@ -986,6 +1069,9 @@ function X.ShadowRealmTick()
 		return false
 	end
 	realm.lastTick = since
+	realm.lastLoc = bot:GetLocation()
+	realm.ticks = (realm.ticks or 0) + 1
+	realm.minMs = math.min(realm.minMs or 9999, bot:GetCurrentMovementSpeed() or 9999)
 	local inRealm = bot:HasModifier("modifier_dark_willow_shadow_realm_buff")
 	if inRealm and realm.modSeen == nil then
 		realm.modSeen = since
@@ -995,6 +1081,7 @@ function X.ShadowRealmTick()
 	local castDone = inRealm or shadowRealmAbility:GetCooldownTimeRemaining() > 0
 	if castDone and realm.tookAt == nil then
 		realm.tookAt = since
+		realm.hpAtTook = bot:GetHealth()
 		if realm.castHold then
 			realm.castHold = nil
 			bot._castHoldUntil = nil
@@ -1057,9 +1144,13 @@ function X.ShadowRealmTick()
 		realm.tp = "now"
 	end
 	if bot:IsChanneling() or bot:IsCastingAbility() or Fu.CanNotUseAction(bot) then
+		if realm.why == "retreat" and realm.tp ~= "now" then
+			X.NoteRealmBlock(realm, X.RealmMoveBlocker())
+		end
 		return false
 	end
 	if realm.why == "retreat" then
+		X.CheckRealmUnsafe(realm, since)
 		if X.ShadowRealmTeleport(realm, since, castDone) then
 			return true
 		end
@@ -1068,6 +1159,14 @@ function X.ShadowRealmTick()
 		-- cancel it; the channel itself returned above). False: a spell may still go out after the move.
 		if realm.hold and realm.tp ~= "ordered" then
 			bot:Action_MoveToLocation(Fu.GetTeamFountain())
+			realm.moves = (realm.moves or 0) + 1
+			if bot:IsRooted() then
+				X.NoteRealmBlock(realm, "rooted")
+			end
+		elseif realm.tp == "ordered" then
+			X.NoteRealmBlock(realm, "tp-order")
+		else
+			X.NoteRealmBlock(realm, "no-hold")
 		end
 		return false
 	end
