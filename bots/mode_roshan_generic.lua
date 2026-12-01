@@ -957,12 +957,26 @@ function GetDesireHelper()
 		end
 	end
 	-- Another bot's drop holds the team's new calls (RoshanRules.TeamDropUntil, #12 game 099): no team-call, no fresh
-	-- call. A committed take goes on; a finish and a human's order were answered above.
-	if
-		not committedNow
-		and require(GetScriptDirectory() .. "/lib/systems/roshan_window").TeamDropLeft(GetTeam()) > 0
-	then
-		return Ret(BOT_MODE_DESIRE_NONE, "team-drop")
+	-- call. A finish and a human's order were answered above. A committed take goes on only while 2+ allies already
+	-- hit Roshan (RoshanRules.TeamDropKeepsCommit); else the drop ends this bot's commit too (#12 game 100 t=2258-2282:
+	-- Lina's team-drop-hold until=2278, but Death Prophet and Dark Willow, still committed, called why=kill-window at
+	-- 2264 and walked out of the push window to a take that dropped few-hitters at roshHp 0.75).
+	if require(GetScriptDirectory() .. "/lib/systems/roshan_window").TeamDropLeft(GetTeam()) > 0 then
+		local hitting = 0
+		if committedNow and Fu.Utils.IsValidUnit(roshan) then
+			for _, allyHero in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
+				if allyHero ~= nil and allyHero:IsAlive() and allyHero:GetAttackTarget() == roshan then
+					hitting = hitting + 1
+				end
+			end
+		end
+		if not RoshanRules.TeamDropKeepsCommit(committedNow, hitting) then
+			if committedNow then
+				bot._roshCommitUntil = nil
+				RoshLog("commit-end why=team-drop hitting=%d inPit=%d", hitting, alliesInPit)
+			end
+			return Ret(BOT_MODE_DESIRE_NONE, "team-drop")
+		end
 	end
 	local safeTake, takeWhy = IsRoshanEngageSafe(roshanLocation, committedNow and alliesInPit >= 3)
 	if not safeTake then
@@ -1019,6 +1033,17 @@ function GetDesireHelper()
 	end
 	if teamCall and not bot:WasRecentlyDamagedByAnyHero(2.0) then
 		local enemiesHere = bot:GetNearbyHeroes(1000, true, BOT_MODE_NONE) or {}
+		-- The team-call answers an ally already in Roshan mode; in a running advantage window it carried the
+		-- kill-window pull on to the next bot (game 100 t=2278: Lina's team-call, push-gate why=roshan). Same rule as
+		-- the kill-window call below.
+		local atPit = #(Fu.GetAlliesNearLoc(roshanLocation, 1600) or {})
+		if RoshanRules.KillWindowYieldsToAdvantage(Push.AdvantageActive(GetTeam()), atPit) then
+			if DotaTime() >= (bot._roshAdvSkipLogAt or -999) and not Fu.IsMeepoClone(bot) then
+				bot._roshAdvSkipLogAt = DotaTime() + 10
+				RoshLog("call-skip why=advantage-window src=team-call atPit=%d", atPit)
+			end
+			return Ret(BOT_MODE_DESIRE_NONE, "advantage-window")
+		end
 		if #enemiesHere == 0 then
 			return Ret(0.96, "team-call", true)
 		end
@@ -1126,6 +1151,15 @@ function GetDesireHelper()
 			and #(bot:GetNearbyHeroes(1200, true, BOT_MODE_NONE) or {}) == 0
 		then
 			return Ret(0.92, "aegis-first", true)
+		end
+		-- A running advantage window keeps the team on its push (RoshanRules.KillWindowYieldsToAdvantage, #12 game
+		-- 100 t=2265-2332) unless 3+ of ours are already at the pit. Line (every 10s at most): call-skip why=advantage-window.
+		if killRosh and RoshanRules.KillWindowYieldsToAdvantage(Push.AdvantageActive(GetTeam()), #alliesNearPit) then
+			if DotaTime() >= (bot._roshAdvSkipLogAt or -999) and not Fu.IsMeepoClone(bot) then
+				bot._roshAdvSkipLogAt = DotaTime() + 10
+				RoshLog("call-skip why=advantage-window atPit=%d desire=%.2f", #alliesNearPit, desire)
+			end
+			return Ret(BOT_MODE_DESIRE_NONE, "advantage-window")
 		end
 		if killRosh then
 			local floor = BOT_MODE_DESIRE_VERYHIGH

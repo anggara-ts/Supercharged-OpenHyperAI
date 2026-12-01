@@ -156,8 +156,15 @@ local function ReadAdvantage(gameState, bot)
 	local baseHeroes = baseThreat.heroes or 0
 	local baseCreeps = baseHeroes == 0 and Utils.BaseUnderCreeps(bot) or false
 	local baseHit = baseHeroes >= 1 or baseCreeps
-	local desire, why = PushRules.Advantage({
-		aegis = gameState.hasAegis == true,
+	-- The Aegis read flickers while its holder reincarnates (#324 game 100 t=3112-3115: four advantage-end
+	-- why=aegis-gone / advantage-start pairs while Dark Willow's Aegis was in use, each start re-picked the window lane);
+	-- held for PushRules.AEGIS_GRACE seconds after it was last seen (PushRules.AegisHeld).
+	if gameState.hasAegis == true then
+		advantage.aegisSeenAt = now
+	end
+	local aegisHeld = PushRules.AegisHeld(gameState.hasAegis == true, now, advantage.aegisSeenAt)
+	local input = {
+		aegis = aegisHeld,
 		alliesAlive = gameState.aliveAllyCount or 0,
 		enemiesAlive = gameState.aliveEnemyCount or 5,
 		dead = dead,
@@ -166,18 +173,27 @@ local function ReadAdvantage(gameState, bot)
 		now = now,
 		-- Players on the enemy team (dead heroes included; an alive or visible count reads 0 in a real wipe).
 		enemyHeroes = #(GetTeamPlayers(GetOpposingTeam()) or {}),
-	})
+	}
+	local desire, why = PushRules.Advantage(input)
 	local was = advantage.desire
 	if (desire ~= nil) ~= (was ~= nil) then
-		-- A new window (or its end) frees the window's lane lock (WindowLane).
+		-- A new window (or its end) frees the window's lane lock (WindowLane). An end keeps the lane for
+		-- PushRules.WINDOW_LANE_KEEP seconds, for a window that starts again (WindowLane why=kept).
+		if desire == nil and advantage.lane ~= nil then
+			advantage.lastLane, advantage.lastLaneTarget, advantage.endedAt = advantage.lane, advantage.laneTarget, now
+		end
 		advantage.startAt = desire ~= nil and now or nil
 		advantage.lane, advantage.laneTarget = nil, nil
 		local endWhy = why
 		if desire == nil then
 			if baseHit then
 				endWhy = "base-threat"
-			elseif string.find(advantage.why or "", "aegis", 1, true) and not gameState.hasAegis then
+			elseif string.find(advantage.why or "", "aegis", 1, true) and not aegisHeld then
 				endWhy = "aegis-gone"
+			elseif PushRules.AdvantageLostToOurDeaths(input, #(GetTeamPlayers(GetTeam()) or {})) then
+				-- The enemy dead still open a window with all of ours alive: our deaths ended it, not their respawn
+				-- (#324 game 100 t=1732: advantage-end why=respawn with alive=3/2).
+				endWhy = "our-deaths"
 			elseif KillWindow.Tick().buyback then
 				endWhy = "buyback"
 			else
@@ -195,7 +211,7 @@ local function ReadAdvantage(gameState, bot)
 				dead,
 				deadLong,
 				minLeft ~= nil and string.format("%.0f", minLeft) or "-",
-				tostring(gameState.hasAegis == true),
+				tostring(aegisHeld),
 				gameState.aliveAllyCount or 0,
 				gameState.aliveEnemyCount or 0,
 				desire or 0,
@@ -230,14 +246,26 @@ end
 -- every 0.1s (Push.WhichLaneToPush, from where the bots stand), so it hopped as they walked. Now the first pick in a
 -- window is kept until the window ends, a human's push order takes its lane at once, and the lane is picked again
 -- only when the building it was locked on falls. Line (per team, on a change): window-lane lane= why=pick|ping|
--- target-down was= window=.
+-- target-down|kept was= window=.
 local function WindowLane(bot, lane, adv)
 	local now = DotaTime()
 	local orderLane = adv.orderLane ~= nil and now - (adv.orderAt or -999) <= 2 and adv.orderLane or nil
 	local was = adv.lane
 	local why = nil
+	local lastTarget = adv.lastLaneTarget
 	if orderLane ~= nil and orderLane ~= was then
 		adv.lane, why = orderLane, "ping"
+	elseif
+		was == nil
+		and adv.lastLane ~= nil
+		and now - (adv.endedAt or -999) <= PushRules.WINDOW_LANE_KEEP
+		and lastTarget ~= nil
+		and not lastTarget:IsNull()
+		and lastTarget:IsAlive()
+	then
+		-- A window that starts again within a few seconds of its end keeps the lane (#324 game 100 t=3112-3115).
+		adv.lane, why = adv.lastLane, "kept"
+		adv.lastLane = nil
 	elseif was == nil then
 		adv.lane, why = Push.WhichLaneToPush(bot, lane), "pick"
 	elseif adv.laneTarget ~= nil and (adv.laneTarget:IsNull() or not adv.laneTarget:IsAlive()) then
@@ -1824,6 +1852,14 @@ function Push.WhichLaneToPush(bot, lane)
 	topLaneCost = topLaneCost * RemapValClamped(topTier, 1, 3, 0.25, 1)
 	midLaneCost = midLaneCost * RemapValClamped(midTier, 1, 3, 0.25, 1)
 	botLaneCost = botLaneCost * RemapValClamped(botTier, 1, 3, 0.25, 1)
+	-- A lane whose next target is a barracks costs less (PushRules.LaneTargetFactor, #324 game 100 28:22-42:15: the
+	-- tier factor tops out at 3, so a T3 lane and an exposed barracks lane cost the same and five windows chose T3 top).
+	local function targetName(target)
+		return target ~= nil and not target:IsNull() and target:GetUnitName() or nil
+	end
+	topLaneCost = topLaneCost * PushRules.LaneTargetFactor(targetName(topLaneTarget))
+	midLaneCost = midLaneCost * PushRules.LaneTargetFactor(targetName(midLaneTarget))
+	botLaneCost = botLaneCost * PushRules.LaneTargetFactor(targetName(botLaneTarget))
 	local topBarracksDown = not Fu.Utils.IsAnyBarracksOnLaneAlive(false, Lane.Top)
 	local midBarracksDown = not Fu.Utils.IsAnyBarracksOnLaneAlive(false, Lane.Mid)
 	local botBarracksDown = not Fu.Utils.IsAnyBarracksOnLaneAlive(false, Lane.Bot)
@@ -2611,8 +2647,23 @@ local function GlyphWaitThink(bot, lane)
 				speedRatio = math.min(1, moveSpeed / baseSpeed)
 			end
 		end
+		-- Hit now or in the last second (the multishot of a Glyphed T2+ does not need the bot as its target).
+		local hitNow = towerHit or bot:WasRecentlyDamagedByTower(1.0)
+		local function awayPoint()
+			local awayX, awayY = PushRules.GlyphAwayPoint(
+				towerLocation.x,
+				towerLocation.y,
+				botLocation.x,
+				botLocation.y,
+				baseX,
+				baseY,
+				reach + 100
+			)
+			return { x = awayX, y = awayY, kind = "away" }
+		end
 		if exit == nil or (towerHit and not exit.towerHit) then
 			repathWhy = exit ~= nil and "tower-hit" or nil
+			local stalledBefore = exit ~= nil and exit.stalled == true
 			local points = PushRules.GlyphExitPoints({
 				tx = towerLocation.x,
 				ty = towerLocation.y,
@@ -2628,31 +2679,43 @@ local function GlyphWaitThink(bot, lane)
 				end,
 			})
 			local from = exit ~= nil and exit.points[exit.index].kind or nil
-			exit = { points = points, index = 1, towerHit = towerHit, progress = {}, from = from }
+			-- Hit after a stall in this exit (game 100 t=1389-1392, Keeper of the Light: stalled at 726 toward the
+			-- lane, the tower-hit repath at 728 sent him back to the lane-back point he had stalled on, HP 0.48 to
+			-- 0.27): straight away first (PushRules.GlyphStallAway).
+			if stalledBefore and PushRules.GlyphStallAway(distance, reach, hitNow) then
+				table.insert(points, 1, awayPoint())
+			end
+			exit = {
+				points = points,
+				index = 1,
+				towerHit = towerHit,
+				progress = {},
+				from = from,
+				stalled = stalledBefore,
+			}
 			wait.exit = exit
 			PushRules.GlyphExitStalled(exit.progress, distance, now, speedRatio)
 		elseif PushRules.GlyphExitStalled(exit.progress, distance, now, speedRatio) then
 			repathWhy = "stalled"
 			exit.from = exit.points[exit.index].kind
-			-- Only a point whose walk does not pass closer to the tower (game 099 23:12, Earth Spirit: lane and own
-			-- took him from 835 back to 458 and 279); none: straight away from the tower.
-			local nextIndex = PushRules.GlyphExitNext(exit.points, exit.index, {
-				tx = towerLocation.x,
-				ty = towerLocation.y,
-				x = botLocation.x,
-				y = botLocation.y,
-				distance = distance,
-			})
+			exit.stalled = true
+			-- Stalled inside the reach while the tower hits it (#12 game 100: Keeper of the Light t=1389 at 726 of
+			-- 868): straight away from the tower, no other exit point (each one is another turn under the shots), and
+			-- no tower-hit rebuild after it. Else only a point whose walk does not pass closer to the tower (game 099
+			-- 23:12, Earth Spirit: lane and own took him from 835 back to 458 and 279); none: straight away.
+			local nextIndex = nil
+			if PushRules.GlyphStallAway(distance, reach, hitNow) then
+				exit.towerHit = true
+			else
+				nextIndex = PushRules.GlyphExitNext(exit.points, exit.index, {
+					tx = towerLocation.x,
+					ty = towerLocation.y,
+					x = botLocation.x,
+					y = botLocation.y,
+					distance = distance,
+				})
+			end
 			if nextIndex == nil then
-				local awayX, awayY = PushRules.GlyphAwayPoint(
-					towerLocation.x,
-					towerLocation.y,
-					botLocation.x,
-					botLocation.y,
-					baseX,
-					baseY,
-					reach + 100
-				)
 				nextIndex = #exit.points + 1
 				for i, point in ipairs(exit.points) do
 					if point.kind == "away" then
@@ -2660,7 +2723,7 @@ local function GlyphWaitThink(bot, lane)
 						break
 					end
 				end
-				exit.points[nextIndex] = { x = awayX, y = awayY, kind = "away" }
+				exit.points[nextIndex] = awayPoint()
 			end
 			exit.index = nextIndex
 		end
@@ -2670,7 +2733,7 @@ local function GlyphWaitThink(bot, lane)
 				pcall(
 					print,
 					string.format(
-						"[SHy-PUSH] t=%.0f %s glyph-wait-repath why=%s tower=%s from=%s to=%s dist=%d reach=%d n=%d hp=%.2f ms=%d slow=%.2f",
+						"[SHy-PUSH] t=%.0f %s glyph-wait-repath why=%s tower=%s from=%s to=%s dist=%d reach=%d n=%d hp=%.2f ms=%d slow=%.2f hit=%s",
 						now,
 						ShortHeroName(bot),
 						repathWhy,
@@ -2682,7 +2745,8 @@ local function GlyphWaitThink(bot, lane)
 						wait.repaths,
 						Fu.GetHP(bot),
 						math.floor(moveSpeed),
-						speedRatio
+						speedRatio,
+						hitNow and "yes" or "no"
 					)
 				)
 			end
@@ -3676,7 +3740,8 @@ function Push.PushThink(bot, lane)
 		-- left them standing in the creeps that were already hitting them.
 		-- With no enemy hero near, the wave on it is hit (it was a 700 step back, then the walk in again: game 099
 		-- 21:18-21:55); under an enemy tower or hurt it still steps out (Push.GatherAct).
-		if creepOnMe and Push.GatherAct(bot, "front", nil) then
+		-- A wait keeps its hold out of the creeps' range (Push.GatherWaitHolding, game 100 t=2804-2816).
+		if (creepOnMe or Push.GatherWaitHolding(bot)) and Push.GatherAct(bot, "front", nil) then
 			return
 		end
 	end
@@ -3985,7 +4050,23 @@ end
 -- near: hit that wave, or step out of the creeps' range under an enemy tower or when hurt; at the hg-gather spot with
 -- nothing on it: farm a camp near the spot until the group is ready. where: "front" (the push's creep step) or "gather"
 -- (the hg-gather wait at spot). Returns true when it gave an order.
--- Line: [SHy-PUSH] gather-act act= why= where= attackers= toDie= hp= camp= (on change, else every 5s).
+-- Line: [SHy-PUSH] gather-act act= why= where= attackers= toDie= hp= camp= waited= (on change, else every 5s).
+-- Seconds since this bot's gather wait began, or nil when it is not waiting (no wait answer in the last second: the
+-- bot left push mode, or the wait ended).
+function Push.GatherWaitAge(bot)
+	local state = bot._gatherWaitState
+	local now = DotaTime()
+	if state == nil or now - (state.lastAt or -999) > 1 or now < state.start then
+		return nil
+	end
+	return now - state.start
+end
+-- A wait that still holds (PushRules.GATHER_WAIT_HOLD): PushThink asks Push.GatherAct again though no creep hits the
+-- bot any more, so the push's own step does not walk it straight back into the wave.
+function Push.GatherWaitHolding(bot)
+	local age = Push.GatherWaitAge(bot)
+	return age ~= nil and age < PushRules.GATHER_WAIT_HOLD
+end
 function Push.GatherAct(bot, where, spot)
 	-- Standing enemy towers near: the bot under one waits; a creep inside one's reach is not a target (a melee bot
 	-- would walk under it).
@@ -4045,7 +4126,10 @@ function Push.GatherAct(bot, where, spot)
 	if where == "gather" and attackers == 0 then
 		camp = Push.GatherCamp(bot, spot)
 	end
+	local now = DotaTime()
+	local waitAge = Push.GatherWaitAge(bot)
 	local act, why = PushRules.GatherAct({
+		waitAge = waitAge,
 		heroesNear = #(bot:GetNearbyHeroes(1000, true, BotMode.None) or {}),
 		creepsOnMe = attackers,
 		underTower = underTower,
@@ -4063,7 +4147,6 @@ function Push.GatherAct(bot, where, spot)
 		acted = true
 	elseif act == "wait" then
 		-- One spot per step out, kept 3s, so a bot that is still hit does not step 700 further every think.
-		local now = DotaTime()
 		local waitAt = bot._gatherWaitAt
 		if waitAt == nil or now - waitAt.at > 3 or now < waitAt.at then
 			waitAt = { at = now, location = Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 700) }
@@ -4077,7 +4160,17 @@ function Push.GatherAct(bot, where, spot)
 			why = "camp-empty"
 		end
 	end
-	local now = DotaTime()
+	-- The wait episode (PushRules.GatherAct waitAge): starts on the first wait, ends on any other answer.
+	if act == "wait" then
+		local state = bot._gatherWaitState
+		if waitAge == nil or state == nil then
+			state = { start = now }
+			bot._gatherWaitState = state
+		end
+		state.lastAt = now
+	else
+		bot._gatherWaitState = nil
+	end
 	local logKey = tostring(act) .. "|" .. tostring(why)
 	if
 		act ~= nil
@@ -4088,7 +4181,7 @@ function Push.GatherAct(bot, where, spot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s gather-act act=%s why=%s where=%s attackers=%d toDie=%.1f hp=%.2f camp=%s",
+				"[SHy-PUSH] t=%.0f %s gather-act act=%s why=%s where=%s attackers=%d toDie=%.1f hp=%.2f camp=%s waited=%.1f",
 				now,
 				ShortHeroName(bot),
 				act,
@@ -4097,7 +4190,8 @@ function Push.GatherAct(bot, where, spot)
 				attackers,
 				math.min(toDie, 99),
 				Fu.GetHP(bot),
-				camp ~= nil and camp.key or "-"
+				camp ~= nil and camp.key or "-",
+				waitAge or -1
 			)
 		)
 	end

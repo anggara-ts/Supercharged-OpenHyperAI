@@ -865,3 +865,58 @@ T.test("gather act: hit the wave on a waiting bot, farm a camp at the gather, el
 	s.camp = false
 	T.eq(pair(R.GatherAct(s)), "nil/none", "no camp: wait at the spot")
 end)
+
+T.test("gather act: a wait holds 2s and resumes the creeps only above 9s (game 100 t=2804-2816)", function()
+	local R = rules()
+	-- Spirit Breaker: toDie 5.5 (wait), then 7.6 with fewer creeps on him (was creeps: the walk back in).
+	local s = { heroesNear = 0, creepsOnMe = 6, underTower = false, hp = 0.92, toDie = 5.5 }
+	T.eq(pair(R.GatherAct(s)), "wait/low", "the first wait")
+	s.creepsOnMe, s.toDie, s.waitAge = 4, 7.6, 0.5
+	T.eq(pair(R.GatherAct(s)), "wait/low", "7.6s is not enough to go back in while waiting")
+	s.toDie = 11.5
+	T.eq(pair(R.GatherAct(s)), "wait/hold", "safe again, but the hold runs 2s")
+	s.waitAge = 2.5
+	T.eq(pair(R.GatherAct(s)), "creeps/hit", "after the hold, above 9s: hit the wave")
+	-- Out of the creeps' range during the hold: stand there.
+	s.creepsOnMe, s.waitAge = 0, 1
+	T.eq(pair(R.GatherAct(s)), "wait/hold", "nothing on it, hold running: no walk back in")
+	s.waitAge = 2.5
+	T.eq(pair(R.GatherAct(s)), "nil/none", "hold over: the push's usual step")
+	-- Not waiting: the 6s line as before.
+	s.creepsOnMe, s.toDie, s.waitAge = 3, 7.6, nil
+	T.eq(pair(R.GatherAct(s)), "creeps/hit", "not waiting: 7.6s is enough")
+	s.underTower, s.waitAge = true, 0.5
+	T.eq(pair(R.GatherAct(s)), "wait/tower", "under a tower first")
+end)
+
+T.test("window lane: a barracks lane costs half; Aegis grace; our-deaths end label (#324, game 100)", function()
+	local R = rules()
+	T.eq(R.LaneTargetFactor("npc_dota_badguys_melee_rax_mid"), 0.5, "melee barracks")
+	T.eq(R.LaneTargetFactor("npc_dota_badguys_range_rax_bot"), 0.5, "ranged barracks")
+	T.eq(R.LaneTargetFactor("npc_dota_badguys_tower3_top"), 1, "a T3")
+	T.eq(R.LaneTargetFactor(nil), 1, "no target")
+	-- t=3112-3115: the read flickered while Dark Willow reincarnated.
+	T.ok(R.AegisHeld(true, 3112, nil), "seen now")
+	T.ok(R.AegisHeld(false, 3115, 3111), "4s after the last sighting: still held")
+	T.ok(not R.AegisHeld(false, 3118, 3111), "7s after: gone")
+	T.ok(not R.AegisHeld(false, 3112, nil), "never seen")
+	-- t=1732: the Aegis window ended with alive=3/2 (dead=3 deadLong=2).
+	local s = { aegis = true, alliesAlive = 3, enemiesAlive = 2, dead = 3, deadLong = 2, now = 1732, enemyHeroes = 5 }
+	T.eq(R.Advantage(s), nil, "no window with 3 of ours alive")
+	T.ok(R.AdvantageLostToOurDeaths(s, 5), "our deaths ended it")
+	-- t=2046: a dead2 window that ended when one of theirs came back (dead=1, all of ours alive).
+	s = { alliesAlive = 5, enemiesAlive = 3, dead = 1, deadLong = 0, now = 2046, enemyHeroes = 5 }
+	T.ok(not R.AdvantageLostToOurDeaths(s, 5), "their respawn")
+	s.alliesAlive = 4
+	T.ok(not R.AdvantageLostToOurDeaths(s, 5), "dead=1 opens no window even with 5 alive: still a respawn")
+	s.baseThreat, s.dead = true, 3
+	T.ok(not R.AdvantageLostToOurDeaths(s, 5), "base threat is its own label")
+end)
+
+T.test("glyph stall: straight away only inside the reach while hit (game 100 t=1389)", function()
+	local R = rules()
+	T.ok(R.GlyphStallAway(726, 868, true), "Keeper of the Light: stalled at 726, hit")
+	T.ok(not R.GlyphStallAway(726, 868, false), "not hit: the next exit point")
+	T.ok(not R.GlyphStallAway(900, 868, true), "outside the reach: the next exit point")
+	T.ok(not R.GlyphStallAway(nil, 868, true), "no distance")
+end)

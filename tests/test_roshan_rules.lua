@@ -258,6 +258,19 @@ T.test("team drop hold: one bot's drop holds the team's calls (game 099 43:16-44
 	T.eq(R.TeamDropUntil(untilAt, 2610, 20), 2634, "a shorter commit-fit hold does not cut it")
 end)
 
+T.test("team drop hold ends a commit unless 2+ hit Roshan; a kill-window call yields to a window (game 100)", function()
+	local R = rules()
+	-- Game 100 t=2264: Death Prophet and Dark Willow committed, nobody hitting, under Lina's hold.
+	T.ok(not R.TeamDropKeepsCommit(true, 0), "committed, nobody hitting: held")
+	T.ok(not R.TeamDropKeepsCommit(true, 1), "one hitter: held")
+	T.ok(R.TeamDropKeepsCommit(true, 2), "two hitting: the take goes on")
+	T.ok(not R.TeamDropKeepsCommit(false, 3), "not committed: held")
+	-- t=2265-2272: 4 Dire dead, advantage window running, 2 of ours near the pit.
+	T.ok(R.KillWindowYieldsToAdvantage(true, 2), "window running, 2 at the pit: stay on the push")
+	T.ok(not R.KillWindowYieldsToAdvantage(true, 3), "3 already at the pit: take him")
+	T.ok(not R.KillWindowYieldsToAdvantage(false, 0), "no window: the call goes")
+end)
+
 T.test("pit held: their team seen at the pit lately makes the gather unsafe", function()
 	local R = rules()
 	T.ok(R.PitHeld(5, 0), "all five there, none of ours")

@@ -79,6 +79,35 @@ function PushRules.Advantage(s)
 	return desire, why
 end
 
+-- The Aegis counts as held for AEGIS_GRACE seconds after it was last seen (#324 game 100 t=3112-3115: its holder's
+-- reincarnation and the bots' 2s team-Aegis caches flickered the read, four window end / start pairs in 3s). The
+-- reincarnation delay is 5s (Aegis of the Immortal, reincarnate_time; unverified against the 7.42 item data).
+PushRules.AEGIS_GRACE = 6
+function PushRules.AegisHeld(hasAegis, now, lastSeenAt)
+	if hasAegis then
+		return true
+	end
+	return lastSeenAt ~= nil and (now or 0) - lastSeenAt <= PushRules.AEGIS_GRACE
+end
+
+-- A window that starts again within this many seconds of its end keeps the ended window's lane (push.lua WindowLane).
+PushRules.WINDOW_LANE_KEEP = 5
+
+-- Did our own deaths end the window (s: the PushRules.Advantage input of the think that ended it)? True when the same
+-- enemy dead would still open a window with all `players` of ours alive (#324 game 100 t=1732: the Aegis window ended
+-- with alive=3/2 and was labelled why=respawn).
+function PushRules.AdvantageLostToOurDeaths(s, players)
+	if s == nil or s.baseThreat then
+		return false
+	end
+	local full = {}
+	for key, value in pairs(s) do
+		full[key] = value
+	end
+	full.alliesAlive = math.max(players or 5, s.alliesAlive or 0)
+	return (s.alliesAlive or 0) < full.alliesAlive and PushRules.Advantage(full) ~= nil
+end
+
 -- The push cap while every enemy hero is alive and we don't have more alive (#12, game 067 33:00 and game 066
 -- 67:54-81:58: `lock-capped why=cap desire=0.41 allies=2 alive=5/5` kept 3 of 5 farming at 0.6-0.77 farm).
 --   s.enemiesAlive, s.alliesAlive, s.nwLead (our inventory net worth minus theirs), s.levelLead (our average level
@@ -648,6 +677,25 @@ function PushRules.GlyphAwayPoint(tx, ty, x, y, bx, by, radius)
 	return tx + dx / length * radius, ty + dy / length * radius
 end
 
+-- The lane cost factor for the lane's next target (Push.WhichLaneToPush): a barracks
+-- (npc_dota_<team>_<melee|range>_rax_<lane>, the names game 100 printed) is the push's real prize, so its lane costs
+-- BARRACKS_LANE_FACTOR (#324 game 100: after the Dire mid T3 fell at 28:22, the windows at t=1762-2093 all chose the
+-- T3 top; the mid barracks stood until 45:16). Anything else: 1.
+PushRules.BARRACKS_LANE_FACTOR = 0.5
+function PushRules.LaneTargetFactor(unitName)
+	if type(unitName) == "string" and string.find(unitName, "_rax_", 1, true) then
+		return PushRules.BARRACKS_LANE_FACTOR
+	end
+	return 1
+end
+
+-- A Glyph exit that stalled inside the tower's reach (distance < reach) while the tower hits the bot goes straight away
+-- from the tower, not to the next exit point (#12 game 100 t=1389: Keeper of the Light stalled at 726 of 868 toward
+-- the lane, then a tower-hit repath at 728 sent him back to the lane-back point; HP 0.48 to 0.27).
+function PushRules.GlyphStallAway(distance, reach, hit)
+	return hit == true and (distance or math.huge) < (reach or 0)
+end
+
 -- How much a tower counts in a fight estimate (Fu.WeAreStronger) while it has the Glyph: per target its damage is
 -- unchanged, so a tier 1 tower (no multishot) counts as usual (1). A tier 2+ tower hits up to 6 targets at once, so
 -- against a group it deals its damage to each hero of the group in its range (`heroesInRange`, at least 1, at most 6).
@@ -706,25 +754,38 @@ end
 --   camp         a camp near the gather spot it may farm (ours, or covered by our wave)
 -- Returns act, why: "creeps" (hit that wave: the push needs it gone anyway), "camp" (farm it until the group is ready),
 -- "wait" (out of the creeps' range: under a tower or too hurt to trade), or nil (the push's usual step).
+--   waitAge      seconds since the bot's current wait began (nil: it is not waiting). A wait holds at least
+--                GATHER_WAIT_HOLD seconds, and while it runs the creeps are hit again only above
+--                GATHER_CREEP_RESUME_SECONDS (#12 game 100 t=2804-2816: Spirit Breaker switched creeps / wait 8 times on
+--                toDie 5.3-17 around the 6s line, then `[SHy-STUCK] ... push_tower_mid moved=165`; 13 such STUCK lines).
 PushRules.GATHER_CREEP_MIN_HP = 0.35
 PushRules.GATHER_CREEP_MIN_SECONDS = 6
+PushRules.GATHER_CREEP_RESUME_SECONDS = 9
+PushRules.GATHER_WAIT_HOLD = 2
 -- The maintainer's "~1500" less the walk around the camp: the bot stays inside the 1600 the gather counts as at the spot.
 PushRules.GATHER_CAMP_RADIUS = 1000
 function PushRules.GatherAct(s)
 	if (s.heroesNear or 0) > 0 then
 		return nil, "heroes"
 	end
+	local waiting = s.waitAge ~= nil
+	local holding = waiting and s.waitAge < PushRules.GATHER_WAIT_HOLD
 	if (s.creepsOnMe or 0) > 0 then
 		if s.underTower then
 			return "wait", "tower"
 		end
-		if
-			(s.hp or 1) < PushRules.GATHER_CREEP_MIN_HP
-			or (s.toDie or math.huge) < PushRules.GATHER_CREEP_MIN_SECONDS
-		then
+		local minSeconds = waiting and PushRules.GATHER_CREEP_RESUME_SECONDS or PushRules.GATHER_CREEP_MIN_SECONDS
+		if (s.hp or 1) < PushRules.GATHER_CREEP_MIN_HP or (s.toDie or math.huge) < minSeconds then
 			return "wait", "low"
 		end
+		if holding then
+			return "wait", "hold"
+		end
 		return "creeps", "hit"
+	end
+	-- Out of the creeps' range: stand there for the rest of the hold, not straight back into the wave.
+	if holding then
+		return "wait", "hold"
 	end
 	if s.gathering and s.camp then
 		return "camp", "camp"

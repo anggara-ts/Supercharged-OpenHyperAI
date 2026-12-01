@@ -108,6 +108,24 @@ function RoshanRules.TeamDropUntil(heldUntil, now, holdSeconds)
 	return math.max(heldUntil or -math.huge, (now or 0) + (holdSeconds or 0))
 end
 
+-- Does a committed bot's take go on under the team's drop hold? Only while TEAM_DROP_KEEP_HITTERS+ allies already hit
+-- Roshan (#12 game 100 t=2258-2282: Lina's team-drop-hold, but Death Prophet and Dark Willow, committed since 2257 and
+-- with nobody hitting, called why=kill-window at 2264 and left the advantage window for a take that dropped
+-- few-hitters at roshHp 0.75). A bot that is not committed is always held.
+RoshanRules.TEAM_DROP_KEEP_HITTERS = 2
+function RoshanRules.TeamDropKeepsCommit(committed, hitting)
+	return committed == true and (hitting or 0) >= RoshanRules.TEAM_DROP_KEEP_HITTERS
+end
+
+-- A kill-window Roshan call does not pull bots out of a running advantage window (the dead enemies are the window's
+-- push time) unless KILL_WINDOW_PIT_GROUP+ allies are already at the pit (#12 game 100 37:38-38:02: up to 4 Dire dead
+-- for 67s, Death Prophet and Dark Willow went to Roshan (`push-gate why=roshan`), only Lina and Dark Willow reached the
+-- bot T3, no building fell). Returns true when the call yields to the window.
+RoshanRules.KILL_WINDOW_PIT_GROUP = 3
+function RoshanRules.KillWindowYieldsToAdvantage(advantageRunning, alliesAtPit)
+	return advantageRunning == true and (alliesAtPit or 0) < RoshanRules.KILL_WINDOW_PIT_GROUP
+end
+
 -- The pit is held when 3+ enemy heroes (most of their team) were last seen near it within PIT_HELD_MEMORY seconds and
 -- at least as many as ours there (game 099: every Dire gather read `safe=ok` while all five Radiant stood at the pit;
 -- the contested check reads only heroes seen in the last 5s).
