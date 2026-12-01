@@ -7022,8 +7022,15 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		-- Game 048: Puck went home at ~50% HP with 2 tangos, and heroes TP'd out of a Roshan fight. HP counts the
 		-- heal in the bag, and has to be low in value too (a level-based floor), not only in percent. No trip
 		-- while invisible (the walk is safe) or while an ally near is doing Roshan.
+		-- A dead-enemy window (#324, game 099 t=2177-2216: four Dire heroes dead, Earth Spirit, Lina, Dark Willow and
+		-- Death Prophet TP'd home at 21-33% HP with no enemy near while the top barracks stood): no TP home while
+		-- WindowStay says "stay" or "step-out" (a tower or creeps hitting: retreat walks him out of them). Under 20% HP,
+		-- or stuck under tower fire, it says "home". The 撤退:1 TP above (under 19%) is not asked.
+		local windowKeep = require(GetScriptDirectory() .. "/lib/systems/window_stay").ForBot(bot)
+		windowKeep = windowKeep == "stay" or windowKeep == "step-out"
 		if
 			activeMode == BOT_MODE_RETREAT
+			and not windowKeep
 			and nearbyEnemyCount == 0
 			and not bot:WasRecentlyDamagedByAnyHero(3.0)
 			and bot:DistanceFromFountain() > 6000
@@ -7120,6 +7127,7 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		end
 		if
 			hpRatio < tpHpLine
+			and not windowKeep
 			and #attackingAllies == 0
 			and bot:WasRecentlyDamagedByAnyHero(6.0)
 			and Usage.CanJuke()
@@ -7148,6 +7156,7 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		end
 		if
 			(hpRatio < 0.34 or hpRatio + mpRatio < 0.43)
+			and not windowKeep
 			and #attackingAllies == 0
 			and bot:GetLevel() >= 9
 			and Usage.CanJuke()

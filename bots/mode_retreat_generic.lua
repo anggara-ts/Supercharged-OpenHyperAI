@@ -1287,6 +1287,13 @@ function GetDesireHelper()
 			end
 		end
 	end
+	-- A dead-enemy window (#324, game 099 t=2179-2216: four Dire heroes dead, Lina at 0.38 HP with no enemy near went
+	-- retreat 1.10 next to their Ancient, line 383, and TP'd home while the barracks stood): no retreat while
+	-- WindowStay says "stay" (no enemy hero near, 20%+ HP, no tower or creep fire); the push keeps hitting the
+	-- buildings. Above creep-low and the enemy-base run rules (374/383). [SHy-RETREAT] window-stay.
+	if require(GetScriptDirectory() .. "/lib/systems/window_stay").ForBot(bot) == "stay" then
+		return RetreatTag(338, BOT_MODE_DESIRE_NONE)
+	end
 	-- Before tag 350 (0.6 within 4000 of the fountain, below attack), after the Huskar HP rewrite above.
 	local creepLow = CreepLowDesire()
 	if creepLow > 0 then

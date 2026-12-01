@@ -242,10 +242,16 @@ local function WindowLane(bot, lane, adv)
 		adv.lane, why = Push.WhichLaneToPush(bot, lane), "pick"
 	elseif adv.laneTarget ~= nil and (adv.laneTarget:IsNull() or not adv.laneTarget:IsAlive()) then
 		adv.lane, why = Push.WhichLaneToPush(bot, lane), "target-down"
+		-- The lane the team opened stays while a barracks of it stands (#324, game 099 t=2211: the top ranged
+		-- barracks fell, the window went mid by where the bots stood, and the heroes back from the fountain went mid
+		-- while the top melee barracks stood). WindowStay.OpenedLane keeps `was` while it is open.
+		if was ~= nil and require(GetScriptDirectory() .. "/lib/systems/window_stay").OpenedLane(was) == was then
+			adv.lane, why = was, "opened"
+		end
 	end
 	if why ~= nil then
 		adv.laneTarget = getLaneTargetBuilding(adv.lane)
-		if adv.lane ~= was and not Fu.IsMeepoClone(bot) then
+		if (adv.lane ~= was or why == "opened") and not Fu.IsMeepoClone(bot) then
 			pcall(
 				print,
 				string.format(
@@ -467,6 +473,16 @@ local function TeamGatherLane(bot, team, enemyFountain)
 	end
 	local lane, why = PushRules.HgGatherLane({ counts = counts, kept = keptLane, advLane = advLane, hgLanes = hgLanes })
 	local was = pick ~= nil and pick.lane or nil
+	-- In an advantage window the lane the team opened (T3 down, a barracks of it standing and hit) stays the gather
+	-- lane while its barracks stand (#324, game 099 t=2199: `hg-gather-lane pick=2 why=most-allies counts=1/2/0` took
+	-- the gather mid while the top barracks stood). WindowStay.OpenedLane keeps the last pick while it is open, else
+	-- the opened lane with most of our heroes.
+	if windowAdv ~= nil and windowAdv.desire ~= nil and now - (windowAdv.at or -999) <= 2 then
+		local opened = require(GetScriptDirectory() .. "/lib/systems/window_stay").OpenedLane(was, counts)
+		if opened ~= nil and opened ~= lane then
+			lane, why = opened, "opened"
+		end
+	end
 	pick = { at = now, lane = lane, why = why, counts = counts, logAt = pick ~= nil and pick.logAt or -999 }
 	gatherPickByTeam[team] = pick
 	if (lane ~= was or now >= pick.logAt + 10) and not Fu.IsMeepoClone(bot) then
@@ -1045,7 +1061,10 @@ function Push.GetPushDesireHelper(bot, lane)
 			wasCapped = bot._ownHpCapped == true,
 		})
 	bot._ownHpCapped = ownHpCapped
-	if ownHpCapped then
+	-- Not in a dead-enemy window the retreat stays out of (#324, game 099 t=2177-2198: `lock-capped src=own-hp` held
+	-- Earth Spirit, Lina and Dark Willow at 0.25 with four Dire heroes dead; WindowStay "stay": 20%+ HP, no enemy near,
+	-- no tower or creep fire).
+	if ownHpCapped and require(GetScriptDirectory() .. "/lib/systems/window_stay").ForBot(bot) ~= "stay" then
 		CapPush(0.25, "own-hp")
 	end
 	if Fu.IsDoingRoshan(bot) and #Fu.GetAlliesNearLoc(locationState.roshanLocation, 2800) >= 3 then
