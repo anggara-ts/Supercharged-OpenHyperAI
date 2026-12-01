@@ -198,23 +198,6 @@ function RetreatRules.DiesBeforeFinish(hp, health, hitting, incoming)
 	return false, nil
 end
 
--- Is a bot that is attacking outnumbered enough to break off (mode_retreat_generic.lua, hard retreat)?
---   allies   heroes of ours near it, itself and Meepo clones included (they fight), illusions not
---   visible  enemy heroes seen near it right now
---   recent   enemy heroes last seen near it in the past few seconds (vision flickers)
---   hp       its HP ratio; hit: damaged by a hero in the last ~2s; stronger: Fu.WeAreStronger
--- Below 60% HP the recent sightings count too: being caught matters more than being sure.
--- At 60%+ only enemies it can see, two more than us, while it is being hit. Game 038: the old rule sent
--- Mirana back at full HP with no enemy within 1200 (two lane opponents last seen within 2000), and Meepo
--- with 3 bodies against 2 (his clones were not counted), 156 times in one game.
-function RetreatRules.HardRetreatOutnumbered(allies, visible, recent, hp, hit, stronger)
-	local pressure = math.max(visible, recent)
-	if hp < 0.6 then
-		return allies <= 1 and pressure >= 2 or pressure >= allies + 1 and not stronger
-	end
-	return hit and visible >= allies + 2 and not stronger
-end
-
 -- A healthy bot that HardRetreatOutnumbered says is outnumbered: break off above the attack mode, or stay for a kill?
 -- Game 099, 34:01-34:08 (#159 item 5): Templar Assassin, full HP, 2 allies against 5 visible enemy heroes in
 -- Radiant's jungle with Dire 2 of 5 alive, printed hard-retreat healthy-outnumbered (0.70); Valve's attack mode
@@ -239,6 +222,23 @@ function RetreatRules.OutnumberedLeave(toKill, toDie)
 		return true, "slow-kill"
 	end
 	return false, "kill-in-reach"
+end
+
+-- Is a bot that is attacking outnumbered enough to break off (mode_retreat_generic.lua, hard retreat)?
+--   allies   heroes of ours near it, itself and Meepo clones included (they fight), illusions not
+--   visible  enemy heroes seen near it right now
+--   recent   enemy heroes last seen near it in the past few seconds (vision flickers)
+--   hp       its HP ratio; hit: damaged by a hero in the last ~2s; stronger: Fu.WeAreStronger
+-- Below 60% HP the recent sightings count too: being caught matters more than being sure.
+-- At 60%+ only enemies it can see, two more than us, while it is being hit. Game 038: the old rule sent
+-- Mirana back at full HP with no enemy within 1200 (two lane opponents last seen within 2000), and Meepo
+-- with 3 bodies against 2 (his clones were not counted), 156 times in one game.
+function RetreatRules.HardRetreatOutnumbered(allies, visible, recent, hp, hit, stronger)
+	local pressure = math.max(visible, recent)
+	if hp < 0.6 then
+		return allies <= 1 and pressure >= 2 or pressure >= allies + 1 and not stronger
+	end
+	return hit and visible >= allies + 2 and not stronger
 end
 
 return RetreatRules

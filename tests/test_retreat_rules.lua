@@ -57,82 +57,6 @@ T.test("creep-low: a TP home keeps retreat up (game 064, Death Prophet 42:05)", 
 	T.eq(R.CreepLowRetreat(0.24, true, false, false, true, true, true, false), false, "other channel")
 end)
 
-T.test("finish exemption: no finish when the bot dies first (game 064, Alchemist 22:23)", function()
-	local R = rules()
-	-- t=1343: 18% HP, 5 enemy heroes hitting him: no exemption, whatever the damage estimate says.
-	T.eq(R.DiesBeforeFinish(0.18, 400, 5, 0), true, "18%, 5 heroes on him")
-	T.eq(select(2, R.DiesBeforeFinish(0.18, 400, 5, 0)), "low-hp", "why=low-hp")
-	-- One hero on him at 18% with a small estimate: the finish can go ahead.
-	T.eq(R.DiesBeforeFinish(0.18, 400, 1, 150), false, "18%, one hero, 150 incoming")
-	-- Healthier, but the heroes on him deal more than his HP before his hit lands: no exemption.
-	T.eq(R.DiesBeforeFinish(0.40, 900, 2, 950), true, "40%, 950 incoming vs 900 HP")
-	T.eq(select(2, R.DiesBeforeFinish(0.40, 900, 2, 950)), "burst", "why=burst")
-	-- Nobody hitting him: finish it.
-	T.eq(R.DiesBeforeFinish(0.10, 200, 0, 0), false, "10%, nobody hitting")
-	-- The retreat file uses the target-only check, not Fu.ShouldFinishCommittedKill, for both exemptions.
-	local src = T.read("bots/mode_retreat_generic.lua")
-	T.ok(string.find(src, 'local freeKill = FinishKillExempt("hard-retreat")', 1, true) ~= nil, "hard retreat")
-	T.ok(string.find(src, 'FinishKillExempt("creep-low")', 1, true) ~= nil, "creep-low")
-end)
-
-T.test("creep-low: Roshan counts as a creep (game 063, Earth Spirit and Alchemist died in Roshan mode)", function()
-	local R = rules()
-	-- Alchemist t=2755: 18% HP, Roshan hitting him (a creep hit), out of the exemption now.
-	T.eq(R.CreepLowRetreat(0.18, true, false, false, false, false, true), true, "Roshan hit at 18%")
-	-- Held near the pit (the caller passes "within 2500 of the pit" as in reach): Roshan mode can't call him back.
-	T.eq(R.CreepLowRetreat(0.20, false, false, false, false, true, true), true, "held near the pit at 20%")
-	-- The retreat file runs the rule inside the Roshan / Tormentor exemption, before its NONE (tag 232).
-	local src = T.read("bots/mode_retreat_generic.lua")
-	local ruleAt = string.find(src, "CreepLowDesire(true)", 1, true)
-	local exemptAt = string.find(src, "RetreatTag(232, BOT_MODE_DESIRE_NONE)", 1, true)
-	T.ok(ruleAt ~= nil and exemptAt ~= nil and ruleAt < exemptAt, "creep-low before the Roshan exemption")
-end)
-
-T.test("pit leave: only for a bot in a Roshan fight (game 065, tag 217)", function()
-	local R = rules()
-	-- Clinkz t=126 / Dark Willow t=398: low in a lane near the pit, never in the Roshan fight: other rules decide.
-	local applies, why = R.RoshanLeaveApplies(true, true, 999, false)
-	T.eq(applies, false, "lane bot near the pit")
-	T.eq(why, "not-in-fight", "lane bot near the pit: why")
-	-- Primal Beast t=2609: hit Roshan a second before, but Roshan just died: no pit leave, creep-low keeps its 0.98.
-	applies, why = R.RoshanLeaveApplies(true, false, 1, false)
-	T.eq(applies, false, "Roshan dead")
-	T.eq(why, "rosh-dead", "Roshan dead: why")
-	-- In the fight (hit by Roshan 1s ago), or already sent out and not healed yet: leave.
-	T.eq(R.RoshanLeaveApplies(true, true, 1, false), true, "in the fight")
-	T.eq(R.RoshanLeaveApplies(true, true, 30, true), true, "sent out, still under 60%")
-	-- Far from the pit: never.
-	T.eq(R.RoshanLeaveApplies(false, true, 0, true), false, "far from the pit")
-	-- The retreat file asks the creep-low rule first inside the pit leave (0.98 is not cut to 0.70).
-	local src = T.read("bots/mode_retreat_generic.lua")
-	local creepAt = string.find(src, "local roshanLow = CreepLowDesire(true)", 1, true)
-	local tagAt = string.find(src, "RetreatTag(217, leaveDesire)", 1, true)
-	T.ok(creepAt ~= nil and tagAt ~= nil and creepAt < tagAt, "creep-low before the pit-leave return")
-end)
-
-T.test("hard retreat: healthy cases from game 038 keep fighting", function()
-	local R = rules()
-	-- Mirana t=29: alone, nobody within 1200, two lane opponents last seen within 2000, full HP.
-	T.eq(R.HardRetreatOutnumbered(1, 0, 2, 1.00, false, false), false, "Mirana t=29")
-	-- Meepo t=1115: three bodies (clones counted now) against two, full HP.
-	T.eq(R.HardRetreatOutnumbered(3, 2, 2, 1.00, true, false), false, "Meepo t=1115")
-	-- Healthy, one more enemy than us and being hit: still fight (not two more).
-	T.eq(R.HardRetreatOutnumbered(2, 3, 3, 0.85, true, false), false, "2 vs 3 at 85%")
-end)
-
-T.test("hard retreat: still breaks off when it should", function()
-	local R = rules()
-	-- Healthy but alone against three that it can see, and being hit.
-	T.eq(R.HardRetreatOutnumbered(1, 3, 3, 0.90, true, false), true, "1 vs 3 at 90%, hit")
-	-- Same but not being hit yet: hold (the fight may not be on us).
-	T.eq(R.HardRetreatOutnumbered(1, 3, 3, 0.90, false, false), false, "1 vs 3 at 90%, not hit")
-	-- Hurt: stale sightings count, as before.
-	T.eq(R.HardRetreatOutnumbered(1, 0, 2, 0.45, false, false), true, "alone at 45%, two last seen")
-	T.eq(R.HardRetreatOutnumbered(2, 3, 3, 0.50, false, false), true, "2 vs 3 at 50%")
-	-- Hurt but our side is stronger (Fu.WeAreStronger): keep fighting unless alone.
-	T.eq(R.HardRetreatOutnumbered(2, 3, 3, 0.50, false, true), false, "2 vs 3 at 50%, stronger")
-end)
-
 -- Game 099 (#294, #12, #159): the creep-low rule on the HP loss rate, the TP drop, the healthy outnumbered leave.
 T.test("hp loss rate: seconds to die from the samples", function()
 	local R = rules()
@@ -256,4 +180,80 @@ T.test("hard retreat: outnumbered leaves over attack unless a kill is in reach (
 	T.eq(why, "kill-in-reach", "why=kill-in-reach")
 	local src = T.read("bots/mode_retreat_generic.lua")
 	T.ok(string.find(src, "return RetreatRules.OUTNUMBERED_LEAVE_DESIRE, 201", 1, true) ~= nil, "leave returns 0.98")
+end)
+
+T.test("finish exemption: no finish when the bot dies first (game 064, Alchemist 22:23)", function()
+	local R = rules()
+	-- t=1343: 18% HP, 5 enemy heroes hitting him: no exemption, whatever the damage estimate says.
+	T.eq(R.DiesBeforeFinish(0.18, 400, 5, 0), true, "18%, 5 heroes on him")
+	T.eq(select(2, R.DiesBeforeFinish(0.18, 400, 5, 0)), "low-hp", "why=low-hp")
+	-- One hero on him at 18% with a small estimate: the finish can go ahead.
+	T.eq(R.DiesBeforeFinish(0.18, 400, 1, 150), false, "18%, one hero, 150 incoming")
+	-- Healthier, but the heroes on him deal more than his HP before his hit lands: no exemption.
+	T.eq(R.DiesBeforeFinish(0.40, 900, 2, 950), true, "40%, 950 incoming vs 900 HP")
+	T.eq(select(2, R.DiesBeforeFinish(0.40, 900, 2, 950)), "burst", "why=burst")
+	-- Nobody hitting him: finish it.
+	T.eq(R.DiesBeforeFinish(0.10, 200, 0, 0), false, "10%, nobody hitting")
+	-- The retreat file uses the target-only check, not Fu.ShouldFinishCommittedKill, for both exemptions.
+	local src = T.read("bots/mode_retreat_generic.lua")
+	T.ok(string.find(src, 'local freeKill = FinishKillExempt("hard-retreat")', 1, true) ~= nil, "hard retreat")
+	T.ok(string.find(src, 'FinishKillExempt("creep-low")', 1, true) ~= nil, "creep-low")
+end)
+
+T.test("creep-low: Roshan counts as a creep (game 063, Earth Spirit and Alchemist died in Roshan mode)", function()
+	local R = rules()
+	-- Alchemist t=2755: 18% HP, Roshan hitting him (a creep hit), out of the exemption now.
+	T.eq(R.CreepLowRetreat(0.18, true, false, false, false, false, true), true, "Roshan hit at 18%")
+	-- Held near the pit (the caller passes "within 2500 of the pit" as in reach): Roshan mode can't call him back.
+	T.eq(R.CreepLowRetreat(0.20, false, false, false, false, true, true), true, "held near the pit at 20%")
+	-- The retreat file runs the rule inside the Roshan / Tormentor exemption, before its NONE (tag 232).
+	local src = T.read("bots/mode_retreat_generic.lua")
+	local ruleAt = string.find(src, "CreepLowDesire(true)", 1, true)
+	local exemptAt = string.find(src, "RetreatTag(232, BOT_MODE_DESIRE_NONE)", 1, true)
+	T.ok(ruleAt ~= nil and exemptAt ~= nil and ruleAt < exemptAt, "creep-low before the Roshan exemption")
+end)
+
+T.test("pit leave: only for a bot in a Roshan fight (game 065, tag 217)", function()
+	local R = rules()
+	-- Clinkz t=126 / Dark Willow t=398: low in a lane near the pit, never in the Roshan fight: other rules decide.
+	local applies, why = R.RoshanLeaveApplies(true, true, 999, false)
+	T.eq(applies, false, "lane bot near the pit")
+	T.eq(why, "not-in-fight", "lane bot near the pit: why")
+	-- Primal Beast t=2609: hit Roshan a second before, but Roshan just died: no pit leave, creep-low keeps its 0.98.
+	applies, why = R.RoshanLeaveApplies(true, false, 1, false)
+	T.eq(applies, false, "Roshan dead")
+	T.eq(why, "rosh-dead", "Roshan dead: why")
+	-- In the fight (hit by Roshan 1s ago), or already sent out and not healed yet: leave.
+	T.eq(R.RoshanLeaveApplies(true, true, 1, false), true, "in the fight")
+	T.eq(R.RoshanLeaveApplies(true, true, 30, true), true, "sent out, still under 60%")
+	-- Far from the pit: never.
+	T.eq(R.RoshanLeaveApplies(false, true, 0, true), false, "far from the pit")
+	-- The retreat file asks the creep-low rule first inside the pit leave (0.98 is not cut to 0.70).
+	local src = T.read("bots/mode_retreat_generic.lua")
+	local creepAt = string.find(src, "local roshanLow = CreepLowDesire(true)", 1, true)
+	local tagAt = string.find(src, "RetreatTag(217, leaveDesire)", 1, true)
+	T.ok(creepAt ~= nil and tagAt ~= nil and creepAt < tagAt, "creep-low before the pit-leave return")
+end)
+
+T.test("hard retreat: healthy cases from game 038 keep fighting", function()
+	local R = rules()
+	-- Mirana t=29: alone, nobody within 1200, two lane opponents last seen within 2000, full HP.
+	T.eq(R.HardRetreatOutnumbered(1, 0, 2, 1.00, false, false), false, "Mirana t=29")
+	-- Meepo t=1115: three bodies (clones counted now) against two, full HP.
+	T.eq(R.HardRetreatOutnumbered(3, 2, 2, 1.00, true, false), false, "Meepo t=1115")
+	-- Healthy, one more enemy than us and being hit: still fight (not two more).
+	T.eq(R.HardRetreatOutnumbered(2, 3, 3, 0.85, true, false), false, "2 vs 3 at 85%")
+end)
+
+T.test("hard retreat: still breaks off when it should", function()
+	local R = rules()
+	-- Healthy but alone against three that it can see, and being hit.
+	T.eq(R.HardRetreatOutnumbered(1, 3, 3, 0.90, true, false), true, "1 vs 3 at 90%, hit")
+	-- Same but not being hit yet: hold (the fight may not be on us).
+	T.eq(R.HardRetreatOutnumbered(1, 3, 3, 0.90, false, false), false, "1 vs 3 at 90%, not hit")
+	-- Hurt: stale sightings count, as before.
+	T.eq(R.HardRetreatOutnumbered(1, 0, 2, 0.45, false, false), true, "alone at 45%, two last seen")
+	T.eq(R.HardRetreatOutnumbered(2, 3, 3, 0.50, false, false), true, "2 vs 3 at 50%")
+	-- Hurt but our side is stronger (Fu.WeAreStronger): keep fighting unless alone.
+	T.eq(R.HardRetreatOutnumbered(2, 3, 3, 0.50, false, true), false, "2 vs 3 at 50%, stronger")
 end)
