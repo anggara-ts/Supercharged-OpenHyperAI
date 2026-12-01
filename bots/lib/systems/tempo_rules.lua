@@ -163,13 +163,23 @@ TempoRules.CALL_BLOCK = 180
 -- Game 099 (40:25, `alive=5/2`, three Dire heroes dead for 35s more): the bots left a T4 630-990 away for the top melee
 -- barracks 1700 away, and the T4 stood at 744 HP when Dire respawned. So two alive (three or more dead) counts too: a
 -- 5v2 at the T4 is a won fight, and the barracks do not end the game.
+-- Not for a hurt hero (hp under BASE_FIRST_HP, #324's window keeps him on the push at 20%+): the T4 shoots him, the
+-- barracks don't, so he keeps the usual order. Not when we are not more alive than them (a 2v2 is no wipe).
+-- hp and alliesAlive may be nil (not checked).
 TempoRules.BASE_FIRST_ALIVE = 2
 TempoRules.BASE_FIRST_COST = -0.6
-function TempoRules.BaseTowerCost(normalCost, enemiesAlive)
-	if enemiesAlive ~= nil and enemiesAlive <= TempoRules.BASE_FIRST_ALIVE then
-		return TempoRules.BASE_FIRST_COST
+TempoRules.BASE_FIRST_HP = 0.4
+function TempoRules.BaseTowerCost(normalCost, enemiesAlive, hp, alliesAlive)
+	if enemiesAlive == nil or enemiesAlive > TempoRules.BASE_FIRST_ALIVE then
+		return normalCost
 	end
-	return normalCost
+	if hp ~= nil and hp < TempoRules.BASE_FIRST_HP then
+		return normalCost
+	end
+	if alliesAlive ~= nil and alliesAlive <= enemiesAlive then
+		return normalCost
+	end
+	return TempoRules.BASE_FIRST_COST
 end
 
 -- The fillers (npc_dota_<team>_fillers, the small base buildings) come after every tower, barracks and the Ancient,

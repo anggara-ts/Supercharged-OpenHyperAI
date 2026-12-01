@@ -20,6 +20,14 @@ T.test("base towers before barracks with two enemies alive or fewer (games 096, 
 	T.eq(R.BaseTowerCost(1.8, nil), 1.8, "unknown count")
 end)
 
+T.test("a hurt hero or an even count keeps the barracks first (#324's window keeps hurt heroes on the push)", function()
+	local R = rules()
+	T.eq(R.BaseTowerCost(1.8, 1, 0.8, 5), R.BASE_FIRST_COST, "healthy, 5v1")
+	T.eq(R.BaseTowerCost(1.8, 1, 0.3, 5), 1.8, "30% HP: the T4 would shoot him")
+	T.eq(R.BaseTowerCost(1.8, 2, 0.8, 2), 1.8, "2v2 is no wipe")
+	T.eq(R.BaseTowerCost(1.8, 2, 0.8, 3), R.BASE_FIRST_COST, "3v2")
+end)
+
 T.test("fillers never while a T4 stands, after the Ancient once both fell (game 099)", function()
 	local R = rules()
 	T.eq(R.FillerCost(true), math.huge, "a T4 stands (Glyphed or out of range too)")

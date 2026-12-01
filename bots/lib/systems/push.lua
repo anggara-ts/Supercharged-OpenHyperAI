@@ -1260,13 +1260,18 @@ local function getBuildingCost(bot, building, targetLocation)
 	elseif isBaseTower(building) then
 		-- With two enemy heroes or fewer alive, the base towers and the Ancient come before the barracks (games 096,
 		-- 099).
-		local enemiesAlive = 0
+		local enemiesAlive, alliesAlive = 0, 0
 		for _, pid in pairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
 			if IsHeroAlive(pid) then
 				enemiesAlive = enemiesAlive + 1
 			end
 		end
-		baseCost = TempoRules.BaseTowerCost(baseTowerCost, enemiesAlive)
+		for _, pid in pairs(GetTeamPlayers(GetTeam()) or {}) do
+			if IsHeroAlive(pid) then
+				alliesAlive = alliesAlive + 1
+			end
+		end
+		baseCost = TempoRules.BaseTowerCost(baseTowerCost, enemiesAlive, Fu.GetHP(bot), alliesAlive)
 	end
 	local distance = GetUnitToUnitDistance(bot, building)
 	if distance > maxTargetDistance then
@@ -1293,13 +1298,14 @@ function Push.LogBaseFirst(bot, building, cost)
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUSH] t=%.0f %s base-first target=%s alive=%d dist=%d cost=%.2f",
+			"[SHy-PUSH] t=%.0f %s base-first target=%s alive=%d dist=%d cost=%.2f hp=%.2f",
 			DotaTime(),
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 			(string.gsub(building:GetUnitName(), "npc_dota_", "")),
 			alive,
 			GetUnitToUnitDistance(bot, building),
-			cost
+			cost,
+			Fu.GetHP(bot)
 		)
 	)
 end
