@@ -1768,6 +1768,10 @@ function GetDesireHelper()
 							/ math.max(1, frontDistance)
 							* distanceToEnemyFountain
 							/ math.max(1, distanceToOurFountain)
+						-- #333: for a core, a front with a real enemy wave (2+ creeps seen) ranks above an empty one.
+						if isCoreBot and FarmMode.WaveWatch.EnemyCreepsNear(laneFront, 1200) >= 2 then
+							score = score * 100
+						end
 						if score > bestScore then
 							bestScore = score
 							bestLane = lane
@@ -2385,8 +2389,9 @@ function Think()
 	end
 	return
 end
--- Another allied hero (not this bot, not an illusion) within radius of loc. By name: a handle from the unit list need
--- not be the same object as GetBot().
+-- Another allied hero within radius of loc that farms there: a human, a bot in farm mode, or a core (pos 1-3). A support
+-- walking past does not count. Not this bot (by name: a handle from the unit list need not be the same object as
+-- GetBot()), not an illusion.
 function FarmMode.AllyOnSpot(loc, radius)
 	local myName = bot:GetUnitName()
 	for _, ally in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
@@ -2396,6 +2401,7 @@ function FarmMode.AllyOnSpot(loc, radius)
 			and not ally:IsIllusion()
 			and ally:GetUnitName() ~= myName
 			and GetUnitToLocationDistance(ally, loc) <= radius
+			and (not ally:IsBot() or ally:GetActiveMode() == BOT_MODE_FARM or Fu.IsCore(ally))
 		then
 			return true
 		end

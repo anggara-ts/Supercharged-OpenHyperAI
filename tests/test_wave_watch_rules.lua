@@ -27,6 +27,8 @@ T.test("WaveThreat: a big lone wave near the tower with nobody on it", function(
 	T.eq(select(2, R.WaveThreat({ creeps = 6, own = 0, eta = 20 })), "far", "20s away")
 	T.eq(select(2, R.WaveThreat({ creeps = 6, own = 0, eta = 5, allies = 1 })), "ally", "an ally is there")
 	T.eq(select(2, R.WaveThreat({ creeps = 6, own = 0, eta = 5, seen = 1 })), "heroes", "an enemy hero seen there")
+	T.eq(select(2, R.WaveThreat({ creeps = 6, own = 0, eta = 12, farSide = true })), "far-side", "past the river")
+	T.eq(select(2, R.WaveThreat({ creeps = 6, own = 0, eta = 5, danger = "danger" })), "danger", "the farm skips it")
 end)
 
 T.test("Travel: walk, or TP when the walk is long and the TP is ready", function()
@@ -74,6 +76,7 @@ T.test("ClaimEnd: cleared, ack, busy, heroes, timeout", function()
 			atWave = 3000,
 			creepsLeft = 4,
 			towerAlive = true,
+			visible = true,
 			seen = 0,
 		}
 		for k, v in pairs(over or {}) do
@@ -83,6 +86,8 @@ T.test("ClaimEnd: cleared, ack, busy, heroes, timeout", function()
 	end
 	T.eq(R.ClaimEnd(base()), nil, "on the way")
 	T.eq(R.ClaimEnd(base({ creepsLeft = 0 })), "cleared", "wave gone")
+	T.eq(R.ClaimEnd(base({ creepsLeft = 0, visible = false })), nil, "out of vision: not gone, only unseen")
+	T.eq(R.ClaimEnd(base({ creepsLeft = 0, visible = false, atWave = 800 })), "cleared", "claimer at the spot")
 	T.eq(R.ClaimEnd(base({ alive = false })), "dead", "claimer died")
 	T.eq(R.ClaimEnd(base({ towerAlive = false })), "tower-lost", "tower fell")
 	T.eq(R.ClaimEnd(base({ acked = false, age = 1 })), nil, "not taken yet, still waiting")
@@ -104,4 +109,67 @@ T.test("PreferLaneOverCamp: a real wave nobody farms, within reach", function()
 	T.eq(R.PreferLaneOverCamp({ creeps = 4, waveDist = 1000, allyOn = true }), false, "an ally farms it")
 	T.eq(R.PreferLaneOverCamp({ creeps = 4, waveDist = 1000, finishing = true }), false, "finishing a camp")
 	T.eq(R.PreferLaneOverCamp({ creeps = 4, waveDist = 5800 }), true, "no camp")
+end)
+
+-- bots/lib/systems/wave_watch.lua under the stub: 5 Dire creeps at the mid lane front (0,0 in the stub) walk to our mid
+-- T1, no hero of either team near. A free support is picked (no core is in farm mode), takes the claim, and the claim
+-- ends cleared when the creeps are gone.
+T.test("WaveWatch: claim, take and clear a lone wave (stub)", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich", time = 1200 })
+	local WaveWatch = require(GetScriptDirectory() .. "/lib/systems/wave_watch")
+	WaveWatch.byTeam = {}
+	T.stub.towers[TEAM_RADIANT][TOWER_MID_1] = T.stub.newUnit({
+		name = "npc_dota_goodguys_tower1_mid",
+		team = TEAM_RADIANT,
+		loc = Vector(-1500, -1500, 0),
+		maxHp = 1800,
+		hero = false,
+	})
+	for i, unit in ipairs(T.stub.teams[TEAM_RADIANT]) do
+		unit._loc = Vector(-4000 - 100 * i, -4000, 0)
+		unit.assignedRole = i -- slot = position: 1-3 cores, 4-5 supports
+	end
+	for i, unit in ipairs(T.stub.teams[TEAM_DIRE]) do
+		unit._loc = Vector(6000, 5000 + 100 * i, 0)
+	end
+	local creeps = {}
+	for i = 1, 5 do
+		creeps[i] =
+			T.stub.newUnit({ name = "npc_dota_creep_badguys_melee", team = TEAM_DIRE, loc = Vector(50 * i, 0, 0) })
+	end
+	local stubList = GetUnitList
+	GetUnitList = function(listType)
+		if listType == UNIT_LIST_ENEMY_CREEPS then
+			return creeps
+		end
+		return stubList(listType)
+	end
+	local ok, err = pcall(function()
+		local function printedWith(text)
+			for _, line in ipairs(T.stub.printed) do
+				if string.find(line, text, 1, true) then
+					return line
+				end
+			end
+			return nil
+		end
+		WaveWatch.Update()
+		T.eq(printedWith("wave-watch-error"), nil, "no error: " .. tostring(printedWith("wave-watch-error")))
+		local state = WaveWatch.byTeam[GetTeam()]
+		local claim = state.claims[LANE_MID]
+		T.ok(claim ~= nil, "mid wave claimed; printed: " .. table.concat(T.stub.printed, " | "))
+		T.eq(claim.kind, "support", "no core farms: a support goes")
+		T.eq(claim.how, "walk", "a short walk")
+		T.eq(WaveWatch.ClaimFor(claim.unit), claim, "the picked bot takes it")
+		T.ok(printedWith("wave-claim lane=mid tier=1") ~= nil, "wave-claim printed")
+		creeps = {}
+		T.stub.time = T.stub.time + 1.1
+		WaveWatch.Update()
+		T.eq(state.claims[LANE_MID], nil, "claim ended")
+		T.ok(printedWith("wave-result lane=mid tier=1 cleared=yes towerHit=0") ~= nil, "cleared, tower not hit")
+	end)
+	GetUnitList = stubList
+	if not ok then
+		error(err, 0)
+	end
 end)

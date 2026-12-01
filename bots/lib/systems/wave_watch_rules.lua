@@ -38,8 +38,10 @@ end
 --   eta      seconds until it reaches the tower's range (Rules.Eta)
 --   allies   allied heroes within Rules.ALLY_RADIUS of it
 --   seen     enemy heroes seen near it (last seen, or the danger map's seen danger)
+--   danger   the farm's danger skip for the spot (DangerMap.FarmSkip as a lane wave; nil: none)
+--   farSide  the wave is on the enemy half (DangerMap.FarSide)
 -- }
--- Returns true, or false and the reason: small | held | far | ally | heroes.
+-- Returns true, or false and the reason: small | held | far | far-side | ally | heroes | danger.
 function Rules.WaveThreat(w)
 	local creeps = w.creeps or 0
 	if creeps < Rules.MIN_CREEPS and not (w.siege and creeps >= 1) then
@@ -52,11 +54,17 @@ function Rules.WaveThreat(w)
 	if (w.eta or math.huge) > Rules.ETA_MAX then
 		return false, "far"
 	end
+	if w.farSide then
+		return false, "far-side"
+	end
 	if (w.allies or 0) > 0 then
 		return false, "ally"
 	end
 	if (w.seen or 0) > 0 then
 		return false, "heroes"
+	end
+	if w.danger ~= nil then
+		return false, "danger"
 	end
 	return true, nil
 end
@@ -106,7 +114,8 @@ end
 --   onJob      the claimer is in farm mode or defends this lane
 --   busyFor    seconds the claimer has not been on the job
 --   atWave     the claimer's distance to the wave
---   creepsLeft enemy lane creeps still at the wave
+--   creepsLeft enemy lane creeps still at the wave (visible ones: the unit list holds no creep in the fog)
+--   visible    the wave's spot is in our vision (none left there means gone, not only unseen)
 --   towerAlive the tower the wave walks to still stands
 --   seen       enemy heroes seen at the wave
 -- }
@@ -118,7 +127,7 @@ function Rules.ClaimEnd(s)
 	if not s.towerAlive then
 		return "tower-lost"
 	end
-	if s.acked and (s.creepsLeft or 0) == 0 then
+	if s.acked and (s.creepsLeft or 0) == 0 and (s.visible or (s.atWave or math.huge) <= Rules.AT_WAVE) then
 		return "cleared"
 	end
 	if not s.acked then

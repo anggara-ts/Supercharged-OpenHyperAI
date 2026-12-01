@@ -227,6 +227,7 @@ local function TickClaims(state, waves, enemyCreeps, now)
 			atWave = atWave,
 			creepsLeft = creepsLeft,
 			towerAlive = towerAlive,
+			visible = IsLocationVisible(claim.loc),
 			seen = SeenNear(claim.loc),
 		})
 		if why ~= nil then
@@ -325,6 +326,9 @@ local function Rebuild(state, team, now)
 				eta = eta,
 				allies = AlliesNear(allies, wave.x, wave.y, Rules.ALLY_RADIUS, nil),
 				seen = SeenNear(loc),
+				-- The farm's own danger skip for a lane wave there (our tower's cover counts only the seen enemies).
+				danger = DangerMap.FarmSkip(GetBot(), loc, false, true),
+				farSide = DangerMap.FarSide(loc),
 			})
 			if threat then
 				local candidates = Candidates(state, team, lane, wave.x, wave.y, tower, now)
@@ -354,7 +358,7 @@ local function Rebuild(state, team, now)
 					}
 					state.claims[lane] = claim
 				end
-			elseif why == "heroes" then
+			elseif why == "heroes" or why == "danger" then
 				LogSkip(state, lane, tier, eta, why, now)
 			end
 		end
