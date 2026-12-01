@@ -232,6 +232,11 @@ T.test("strength: a window ends on the building, the timeout, deaths, outnumbere
 	T.eq(endWhy(120, { aliveUs = 3, aliveThem = 3 }), "deaths", "two of ours died")
 	T.eq(endWhy(120, { aliveUs = 4, aliveThem = 5 }), "deaths", "fewer alive than them")
 	T.eq(endWhy(120, { enemiesAtFront = 3, alliesAtFront = 2 }), "outnumbered", "3 enemies at the front vs 2")
+	T.eq(
+		endWhy(120, { enemiesAtFront = 3, alliesAtFront = 0, aliveUs = 5, aliveThem = 3 }),
+		nil,
+		"game 098 t=3179: 5 alive against 3 at the fort, nobody at the front yet: keeps going"
+	)
 	T.eq(endWhy(120, { defendDesire = 0.5 }), "defend", "a lane needs defending")
 	T.eq(endWhy(120, { ourLvl = 19, theirNw = 75000 }), "no-lead", "+0.2 levels and 7%: lead lost")
 	T.eq(R.Cooldown("building-down"), 5, "chain to the next building")
