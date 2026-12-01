@@ -10928,6 +10928,10 @@ function Usage.LeaveGlyphedTower()
 	if not bot:IsAlive() or bot:IsInvulnerable() then
 		return false
 	end
+	-- #322 (push.lua GlyphWaitThink glyph-fight) stamps the Glyph's time left while it fights under a tier 1.
+	if (bot._glyphFightUntil or -1) > DotaTime() and Fu.GetHP(bot) >= 0.5 then
+		return false
+	end
 	if bot:IsStunned() or bot:IsRooted() or bot:IsHexed() or bot:IsChanneling() then
 		return false
 	end
