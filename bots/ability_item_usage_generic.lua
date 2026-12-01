@@ -10883,24 +10883,26 @@ function GlyphLeave.TargetDiesFirst(tower, target)
 		LaneTowerRules.SecondsUntilDead(GlyphLeave.UnitHealth(bot), GlyphLeave.TowerDamagePerSecond(tower))
 	return LaneTowerRules.DiesFirst(targetSeconds, botSeconds)
 end
--- A spot at least reach + margin + step from the tower, along "away from the tower" blended toward our fountain,
--- and never closer than the bot already is. The same blend as the laning tower-exit.
+-- A spot at least reach + margin + step from the tower, away from the tower and bent toward our fountain
+-- (LaneTowerRules.GlyphExitDir: a bot beyond the tower is not sent back across it, game 100 t=700-706), never closer
+-- than the bot already is. Straight away from the tower when that spot is not walkable.
 function GlyphLeave.StandOff(tower, reach, dist)
 	local towerLoc = tower:GetLocation()
-	local away = bot:GetLocation() - towerLoc
-	local home = Fu.GetTeamFountain() - towerLoc
-	local dir = away + home
-	if dir:Length2D() < 0.3 then
-		dir = away
+	local botLoc = bot:GetLocation()
+	local fountain = Fu.GetTeamFountain()
+	local dx, dy = LaneTowerRules.GlyphExitDir(
+		botLoc.x - towerLoc.x,
+		botLoc.y - towerLoc.y,
+		fountain.x - towerLoc.x,
+		fountain.y - towerLoc.y
+	)
+	local radius = math.max(dist, reach + LaneTowerRules.EXIT_MARGIN + LaneTowerRules.EXIT_STEP)
+	local goal = Vector(towerLoc.x + dx * radius, towerLoc.y + dy * radius, botLoc.z)
+	if not IsLocationPassable(goal) then
+		local ax, ay = LaneTowerRules.GlyphExitDir(botLoc.x - towerLoc.x, botLoc.y - towerLoc.y, 0, 0)
+		goal = Vector(towerLoc.x + ax * radius, towerLoc.y + ay * radius, botLoc.z)
 	end
-	if dir:Length2D() < 0.3 then
-		dir = home
-	end
-	if dir:Length2D() < 0.3 then
-		dir = Vector(1, 0, 0)
-	end
-	local minDist = reach + LaneTowerRules.EXIT_MARGIN + LaneTowerRules.EXIT_STEP
-	return towerLoc + dir:Normalized() * math.max(dist, minDist)
+	return goal
 end
 -- why=finish stays on the kill, why=zone walks out of the reach, why=target walks off an attack into it.
 function GlyphLeave.Log(why, dist, reach)
@@ -10923,6 +10925,31 @@ function GlyphLeave.Log(why, dist, reach)
 		)
 	)
 end
+-- Ends the walk-out hold (bot._glyphLeaveHold). Line: [SHy-AGGRO] glyph-leave-end why=glyph-ended|fell|far|push|dead
+-- held= fromDist= maxDist= backIn= (walks back inside the reach during the hold) reach= mode= (where it started).
+function GlyphLeave.EndHold(why, dist)
+	local hold = bot._glyphLeaveHold
+	bot._glyphLeaveHold = nil
+	if hold == nil then
+		return
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-AGGRO] t=%.0f %s glyph-leave-end why=%s held=%.1f fromDist=%d dist=%d maxDist=%d backIn=%d reach=%d mode=%s",
+			DotaTime(),
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			why,
+			DotaTime() - (hold.start or DotaTime()),
+			math.floor(hold.fromDist or 0),
+			math.floor(dist or hold.lastDist or 0),
+			math.floor(hold.maxDist or 0),
+			hold.backIn or 0,
+			math.floor(hold.reach or 0),
+			tostring(hold.mode)
+		)
+	)
+end
 -- Outside push mode, walk out of a Glyphed enemy tower (#12, game 092: tower-deflect-skip why=glyph ran in attack
 -- mode and the heroes stayed; the walk-out exists only in push). Do not attack a unit standing inside that tower's
 -- reach unless that unit dies before the bot (LaneTowerRules.GlyphLeave). Runs from the item think, after the mode's
@@ -10932,9 +10959,14 @@ function Usage.LeaveGlyphedTower()
 	if Fu.IsPushing(bot) then
 		-- Push walks out on its own. Drop a leave started in another mode so the next one logs.
 		bot._glyphLeaveOn = nil
+		GlyphLeave.EndHold("push")
 		return false
 	end
-	if not bot:IsAlive() or bot:IsInvulnerable() then
+	if not bot:IsAlive() then
+		GlyphLeave.EndHold("dead")
+		return false
+	end
+	if bot:IsInvulnerable() then
 		return false
 	end
 	-- #322 (push.lua GlyphWaitThink glyph-fight) stamps the Glyph's time left while it fights under a tier 1.
@@ -10943,6 +10975,34 @@ function Usage.LeaveGlyphedTower()
 	end
 	if bot:IsStunned() or bot:IsRooted() or bot:IsHexed() or bot:IsChanneling() then
 		return false
+	end
+	-- A walk-out that started holds for the Glyph's duration in every mode (LaneTowerRules.GlyphLeaveHold, game 100
+	-- t=703-706: farm withdraw and evasive mode walked Sniper back in): inside, the same stand-off spot; outside, the
+	-- mode acts until it walks the bot back in.
+	local hold = bot._glyphLeaveHold
+	if hold ~= nil then
+		local tower = hold.tower
+		if tower == nil or tower:IsNull() or not tower:IsAlive() then
+			GlyphLeave.EndHold("fell")
+		else
+			local dist = GetUnitToUnitDistance(bot, tower)
+			local state = LaneTowerRules.GlyphLeaveHold(tower:HasModifier("modifier_fountain_glyph"), dist, hold.reach)
+			if state == "walk" then
+				if dist < (hold.lastDist or dist) - 50 then
+					hold.backIn = (hold.backIn or 0) + 1
+				end
+				hold.lastDist = dist
+				hold.maxDist = math.max(hold.maxDist or 0, dist)
+				GlyphLeave.Log("hold", dist, hold.reach)
+				bot:Action_MoveToLocation(hold.goal)
+				return true
+			elseif state == "out" then
+				hold.lastDist = dist
+				hold.maxDist = math.max(hold.maxDist or 0, dist)
+			else
+				GlyphLeave.EndHold(dist > LaneTowerRules.GLYPH_HOLD_FAR and "far" or "glyph-ended", dist)
+			end
+		end
 	end
 	local towers = {}
 	for _, tower in pairs(bot:GetNearbyTowers(1200, true) or {}) do
@@ -11034,7 +11094,20 @@ function Usage.LeaveGlyphedTower()
 	else
 		bot._glyphLeaveOn = nil
 	end
-	bot:Action_MoveToLocation(GlyphLeave.StandOff(focus.tower, focus.reach, focus.dist))
+	local goal = GlyphLeave.StandOff(focus.tower, focus.reach, focus.dist)
+	-- The bot inside: this walk-out holds for the Glyph's duration (the block above).
+	if botInZone then
+		bot._glyphLeaveHold = {
+			tower = focus.tower,
+			reach = focus.reach,
+			goal = goal,
+			start = DotaTime(),
+			fromDist = focus.dist,
+			maxDist = focus.dist,
+			mode = StuckModeName(bot:GetActiveMode()),
+		}
+	end
+	bot:Action_MoveToLocation(goal)
 	return true
 end
 function Usage.DeflectTowerAggro()

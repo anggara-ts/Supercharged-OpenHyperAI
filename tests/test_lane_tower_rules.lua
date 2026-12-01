@@ -58,6 +58,27 @@ T.test("glyph leave: outside push, walk out unless the unit inside dies first", 
 	T.eq(R.GlyphLeave(true, true, true, false), nil, "push mode walks out itself")
 end)
 
+T.test("glyph leave: the walk-out never crosses the tower, and holds for the Glyph (game 100 t=700-706)", function()
+	local R = rules()
+	-- Sniper beyond the Dire mid T1 (tower at 0,0, him toward Dire, our fountain toward Radiant).
+	local dx, dy = R.GlyphExitDir(500, 400, -7000, -6500)
+	T.near(dx * dx + dy * dy, 1, 1e-9, "a unit vector")
+	T.ok(dx * 500 + dy * 400 > 0, "beyond the tower: away from it, not back across")
+	-- Beside the tower: away, bent toward our side but still outward.
+	dx, dy = R.GlyphExitDir(500, -500, -7000, -6500)
+	T.ok(dx * 500 + dy * -500 > 0, "outward")
+	T.ok(dx * -7000 + dy * -6500 > 0, "toward our side")
+	-- On our side: the old blend.
+	dx, dy = R.GlyphExitDir(-300, -300, -7000, -6500)
+	T.ok(dx < 0 and dy < 0, "on our side: home and away agree")
+	dx, dy = R.GlyphExitDir(0, 0, -7000, -6500)
+	T.ok(dx < 0 and dy < 0, "on the tower's centre: home")
+	T.eq(R.GlyphLeaveHold(true, 366, 868), "walk", "back inside under the Glyph: walk out again")
+	T.eq(R.GlyphLeaveHold(true, 1000, 868), "out", "outside: the mode acts, the hold stays")
+	T.eq(R.GlyphLeaveHold(false, 366, 868), nil, "Glyph over: the hold ends")
+	T.eq(R.GlyphLeaveHold(true, 2500, 868), nil, "far away: the hold ends")
+end)
+
 T.test("glyph leave: dies first only when both times are known and the target's is shorter", function()
 	local R = rules()
 	T.eq(R.SecondsUntilDead(200, 100), 2, "200 health at 100 damage a second")

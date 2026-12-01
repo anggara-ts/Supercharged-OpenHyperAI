@@ -124,6 +124,61 @@ function LaneTowerRules.DiesFirst(targetSeconds, botSeconds)
 	return targetSeconds < botSeconds
 end
 
+-- The walk-out direction from a Glyphed tower (#12 game 100 t=700-706, Sniper beyond the Dire mid T1: the old blend
+-- of the raw tower->bot and tower->fountain vectors was almost all fountain, so the stand-off spot lay on our side of
+-- the tower and the walk to it crossed the tower; 621 -> 366, dead at t=706). (ax, ay): tower -> bot, (hx, hy):
+-- tower -> our fountain. Both are made unit length. On our side (they point the same way): their sum. Beyond the
+-- tower: away from it, bent toward our side only sideways (the part of the fountain direction across the away line,
+-- at half weight), so the walk never comes closer to the tower. Returns a unit vector.
+function LaneTowerRules.GlyphExitDir(ax, ay, hx, hy)
+	local function unit(x, y)
+		local length = math.sqrt(x * x + y * y)
+		if length < 1e-6 then
+			return nil, nil
+		end
+		return x / length, y / length
+	end
+	local awayX, awayY = unit(ax or 0, ay or 0)
+	local homeX, homeY = unit(hx or 0, hy or 0)
+	if awayX == nil then
+		if homeX == nil then
+			return 1, 0
+		end
+		return homeX, homeY
+	end
+	if homeX == nil then
+		return awayX, awayY
+	end
+	local along = awayX * homeX + awayY * homeY
+	local dx, dy
+	if along >= 0 then
+		dx, dy = awayX + homeX, awayY + homeY
+	else
+		dx, dy = awayX + 0.5 * (homeX - along * awayX), awayY + 0.5 * (homeY - along * awayY)
+	end
+	local outX, outY = unit(dx, dy)
+	if outX == nil then
+		return awayX, awayY
+	end
+	return outX, outY
+end
+
+-- A walk-out that started holds for the Glyph's duration (#12 game 100 t=703-706: Sniper's glyph-leave in farm mode,
+-- then the farm withdraw and evasive mode walked him back inside; the leave was re-decided from scratch on every
+-- think). Returns "walk" (inside reach + EXIT_MARGIN: keep walking to the same stand-off spot, whatever the mode),
+-- "out" (outside: the mode acts, the hold stays for a walk back in) or nil (the Glyph ended, or the bot is
+-- GLYPH_HOLD_FAR away: the hold ends).
+LaneTowerRules.GLYPH_HOLD_FAR = 2000
+function LaneTowerRules.GlyphLeaveHold(glyphed, dist, reach)
+	if glyphed ~= true or type(dist) ~= "number" or dist > LaneTowerRules.GLYPH_HOLD_FAR then
+		return nil
+	end
+	if dist <= (reach or 0) + LaneTowerRules.EXIT_MARGIN then
+		return "walk"
+	end
+	return "out"
+end
+
 -- Outside push mode, under a Glyphed tower (#12, game 092: the deflect skip runs in every mode, and the walk-out
 -- lived only in push, so heroes in attack mode stood in the multishot and died).
 --   inPush          a push-tower mode; that mode walks out on its own
