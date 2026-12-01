@@ -1026,7 +1026,6 @@ function X.ShadowRealmTeleport(realm, since, castDone)
 			realm.tp = "skip-gate"
 		end
 		if realm.tp ~= "-" and not ShadowRealmRules.TpSkipStands(realm.tp, realm.unsafe) then
-			realm.tpOver = realm.tp
 			realm.tp = "-"
 		end
 		if realm.tp ~= "-" then
