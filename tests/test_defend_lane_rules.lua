@@ -375,3 +375,62 @@ T.test("high ground: hg-fight and hg-back do not flip inside the hold (#294, gam
 	T.eq(R.HoldHighGroundStep("ancient-heroes", "hg-fight", 0.5), "ancient-heroes", "other steps go through")
 	T.eq(R.HoldHighGroundStep("hg-back", nil, 0), "hg-back", "no earlier step")
 end)
+
+T.test("group-up: an assigned bot groups up only for a siege on its own rim (#294, game 099)", function()
+	local R = rules()
+	-- Keeper of the Light, assigned mid, siege on top: neither lane read takes the group-up.
+	T.eq(R.TakeGroupUp(1, 1, 2), false, "top read, assigned mid")
+	T.eq(R.TakeGroupUp(2, 1, 2), false, "mid read is not the siege lane")
+	T.eq(R.TakeGroupUp(1, 1, 1), true, "assigned to the siege lane")
+	T.eq(R.TakeGroupUp(1, 1, nil), true, "no assignment: the siege lane")
+	T.eq(R.TakeGroupUp(3, 1, nil), false, "no assignment: another lane")
+end)
+
+T.test("group-up route: no walk past the siege heroes (#294, game 099 35:46)", function()
+	local R = rules()
+	-- Keeper of the Light at the camp west of the top lane (camp-switch to=-3911,4829), five Radiant heroes at the Dire
+	-- top T3, the group-up point by the Dire Ancient.
+	local from = { x = -3911, y = 4829 }
+	local point = { x = 6200, y = 5500 }
+	local siege = {
+		{ x = 3552, y = 5776 },
+		{ x = 3300, y = 5600 },
+		{ x = 3700, y = 5900 },
+		{ x = 3400, y = 5400 },
+		{ x = 3600, y = 5650 },
+	}
+	local topRim = { x = 3800, y = 5680 }
+	local midRim = { x = 4450, y = 3935 }
+	local via, index, blockedBy = R.GroupUpRoute(from, point, siege, { topRim, midRim }, false)
+	T.eq(via, "base", "through another rim")
+	T.eq(index, 2, "the mid rim")
+	T.eq(blockedBy, 5, "all five on the straight walk")
+	-- No clear rim: a TP to the fountain when one is ready, else a rim past fewer of them, else stay out.
+	T.eq((R.GroupUpRoute(from, point, siege, { topRim }, true)), "tp-fountain")
+	T.eq((R.GroupUpRoute(from, point, siege, { topRim }, false)), "hold", "the top rim passes all five")
+	local nearMid = { siege[1], siege[2], siege[3], siege[4], siege[5], { x = 4450, y = 3700 } }
+	local via2, index2 = R.GroupUpRoute(from, point, nearMid, { topRim, midRim }, false)
+	T.eq(via2, "blocked")
+	T.eq(index2, 2, "the mid rim passes one hero, the straight walk five")
+	-- Nothing on the way: direct.
+	T.eq((R.GroupUpRoute(from, point, {}, { topRim, midRim }, true)), "direct")
+	-- A hero at the point itself does not block (every route ends there).
+	T.eq((R.GroupUpRoute(from, point, { { x = 6300, y = 5500 } }, { midRim }, true)), "direct")
+end)
+
+T.test("segment distance", function()
+	local R = rules()
+	T.near(R.SegmentDistance({ x = 0, y = 0 }, { x = 10, y = 0 }, { x = 5, y = 3 }), 3, 1e-6)
+	T.near(R.SegmentDistance({ x = 0, y = 0 }, { x = 10, y = 0 }, { x = 13, y = 4 }), 5, 1e-6)
+	T.near(R.SegmentDistance({ x = 2, y = 2 }, { x = 2, y = 2 }, { x = 5, y = 6 }), 5, 1e-6)
+end)
+
+T.test("lone wave: a lone support leaves a big wave to the next building (#294, game 099 32:30)", function()
+	local R = rules()
+	-- Dark Willow, alone at the bottom T3 with 9 creeps.
+	T.eq(R.LoneWaveBackOff(9, 1, true, 0.96), true, "lone support, 9 creeps")
+	T.eq(R.LoneWaveBackOff(9, 2, true, 0.96), false, "a second hero there")
+	T.eq(R.LoneWaveBackOff(5, 1, true, 0.96), false, "one hero's wave")
+	T.eq(R.LoneWaveBackOff(9, 1, false, 0.9), false, "a healthy core stays")
+	T.eq(R.LoneWaveBackOff(9, 1, false, 0.4), true, "a hurt core steps back")
+end)

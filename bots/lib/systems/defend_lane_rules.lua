@@ -159,6 +159,106 @@ function DefendLaneRules.HoldHighGroundStep(step, last, since)
 	return step
 end
 
+-- Does this lane's read take the siege group-up? Only the siege's own lane, and for a bot with a rim assignment only
+-- when the siege is on that rim (#294, game 099 t=2431-2451: Keeper of the Light, assigned mid, logged `group-up
+-- lane=top` and `hg-step lane=mid` in turn every 2s; the group-up reason is kept by the base gate, so the top read won
+-- every other second).
+--   lane / siegeLane / assignedLane: lane ids (assignedLane nil: no assignment)
+function DefendLaneRules.TakeGroupUp(lane, siegeLane, assignedLane)
+	if lane ~= siegeLane then
+		return false
+	end
+	return assignedLane == nil or assignedLane == siegeLane
+end
+
+-- The group-up walk (#294, game 099 35:46-35:53): Keeper of the Light farmed west of the top lane and walked to the
+-- base group-up point straight up the lane, behind the five heroes sieging our top T3 (dead 5s later). A path that
+-- passes this close to a siege hero is blocked. A map-scale choice (about one cast range plus a step), not game data.
+DefendLaneRules.GROUP_UP_BLOCK_RADIUS = 1200
+
+-- Distance from point p to the segment a-b (x / y only).
+function DefendLaneRules.SegmentDistance(a, b, p)
+	local dx, dy = b.x - a.x, b.y - a.y
+	local lengthSq = dx * dx + dy * dy
+	local t = 0
+	if lengthSq > 0 then
+		t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / lengthSq
+		t = math.max(0, math.min(1, t))
+	end
+	local cx, cy = a.x + t * dx - p.x, a.y + t * dy - p.y
+	return math.sqrt(cx * cx + cy * cy)
+end
+
+-- Siege heroes within radius of the walk a-b. A hero this close to the end point does not count: every route ends
+-- there, so going round would not help.
+local function Blockers(a, b, blockers, radius)
+	local n = 0
+	for _, p in ipairs(blockers or {}) do
+		local toEnd = math.sqrt((p.x - b.x) ^ 2 + (p.y - b.y) ^ 2)
+		if toEnd > radius and DefendLaneRules.SegmentDistance(a, b, p) <= radius then
+			n = n + 1
+		end
+	end
+	return n
+end
+
+-- How a bot walks to the group-up point.
+--   from / to     the bot / the group-up point
+--   blockers      the siege heroes' positions (seen or last seen)
+--   waypoints     points inside our base the walk may go through (the high-ground rims), as positions
+--   canTp         a TP is ready and the walk is long
+--   radius        GROUP_UP_BLOCK_RADIUS when nil
+-- Returns via ("direct", "base": through waypoints[index], "tp-fountain", "blocked": no clear way and no TP, through
+-- the least blocked waypoint when it passes fewer siege heroes than the straight walk, "hold": not even that, the bot
+-- stays out), the waypoint index (nil for direct / tp-fountain / hold) and the siege heroes on the straight path.
+function DefendLaneRules.GroupUpRoute(from, to, blockers, waypoints, canTp, radius)
+	radius = radius or DefendLaneRules.GROUP_UP_BLOCK_RADIUS
+	local blockedBy = Blockers(from, to, blockers, radius)
+	if blockedBy == 0 then
+		return "direct", nil, 0
+	end
+	local best, bestLength = nil, math.huge
+	local leastBad, leastBadCount, leastBadLength = nil, math.huge, math.huge
+	for index, wp in ipairs(waypoints or {}) do
+		local count = Blockers(from, wp, blockers, radius) + Blockers(wp, to, blockers, radius)
+		local length = math.sqrt((wp.x - from.x) ^ 2 + (wp.y - from.y) ^ 2)
+			+ math.sqrt((to.x - wp.x) ^ 2 + (to.y - wp.y) ^ 2)
+		if count == 0 and length < bestLength then
+			best, bestLength = index, length
+		end
+		if count < leastBadCount or (count == leastBadCount and length < leastBadLength) then
+			leastBad, leastBadCount, leastBadLength = index, count, length
+		end
+	end
+	if best ~= nil then
+		return "base", best, blockedBy
+	end
+	if canTp then
+		return "tp-fountain", nil, blockedBy
+	end
+	if leastBad ~= nil and leastBadCount < blockedBy then
+		return "blocked", leastBad, blockedBy
+	end
+	return "hold", nil, blockedBy
+end
+
+-- A lone defender on a big high-ground wave (#294, game 099 32:30-32:38): Dark Willow held a 9-creep wave at our bottom
+-- T3 alone (`base-assign need=3 ... ours=0`), the other two assigned heroes 8000-11000 away, and went from 96% to 26%
+-- HP in 6s. One defender per CREEPS_PER_HERO creeps: a wave bigger than the helpers there (or TPing in) can take is
+-- left to the next building, unless the bot is a core at good HP.
+--   wave      enemy creeps of the rim's wave
+--   helpers   our heroes at the rim or arriving within seconds (this bot included)
+--   isSupport the bot plays position 4 or 5
+--   hp        the bot's HP ratio
+-- Returns true when the bot should step back behind the next building and wait for help.
+DefendLaneRules.LONE_WAVE_CORE_HP = 0.5
+function DefendLaneRules.LoneWaveBackOff(wave, helpers, isSupport, hp)
+	if (wave or 0) <= DefendLaneRules.CREEPS_PER_HERO * math.max(1, helpers or 1) then
+		return false
+	end
+	return isSupport or (hp or 1) < DefendLaneRules.LONE_WAVE_CORE_HP
+end
+
 -- Base defence split over the rims (#53, maintainer 2026-11-22: "walking back and forth between pushed top and bottom
 -- wouldn't be efficient"; an enemy wave near the high ground is a threat when our creeps are pushed hard). A rim is a
 -- lane whose T3 is down (its spot remembered), or "base": the T4s / the Ancient. Map-scale choices, not game data:

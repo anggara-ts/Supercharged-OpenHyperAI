@@ -1357,8 +1357,27 @@ function Defend.GetDefendDesireHelper(bot, lane)
 		local group = SiegeGroupUp(bot, siege)
 		if group ~= nil then
 			local siegeLane = siege.lane or threatLane
-			local takeGroup = lane == siegeLane
+			local takeGroup = DefendLaneRules.TakeGroupUp(lane, siegeLane, assignedLane)
 			local keepAssigned = assignedLane ~= nil and lane == assignedLane
+			if
+				lane == siegeLane
+				and not takeGroup
+				and DotaTime() >= (bot._groupUpAssignedSkipLogAt or -999)
+				and not Fu.IsMeepoClone(bot)
+			then
+				bot._groupUpAssignedSkipLogAt = DotaTime() + 5
+				pcall(
+					print,
+					string.format(
+						"[SHy-DEFEND] t=%.0f %s group-up-skip why=assigned-other lane=%s assigned=%s siege=%d",
+						DotaTime(),
+						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+						tostring(laneNames[siegeLane]),
+						tostring(laneNames[assignedLane] or assignedLane),
+						siege.n
+					)
+				)
+			end
 			if not takeGroup and not keepAssigned and not (basePriority and assignedLane == nil) then
 				return DefNone(bot, "group-up-other-lane")
 			end
@@ -2427,16 +2446,18 @@ local function DefendStep(bot, lane, step, why, order, target, info)
 	local targetLoc = order == "attack" and target:GetLocation() or target
 	-- Throttled per step name, so two steps that alternate print at most twice per 5s.
 	bot._defendStepLogAt = bot._defendStepLogAt or {}
-	if now >= (bot._defendStepLogAt[step] or -999) then
+	if info.forceLog or now >= (bot._defendStepLogAt[step] or -999) then
 		bot._defendStepLogAt[step] = now + 5
 		local ancient = GetAncient(ourTeam)
 		pcall(
 			print,
 			string.format(
-				"[SHy-DEFEND] t=%.0f %s hg-step step=%s lane=%s why=%s dist=%d ancDist=%d spot=%s toSpot=%d tier=%d wave=%d heroes=%d allies=%d order=%s target=%s",
+				"[SHy-DEFEND] t=%.0f %s hg-step step=%s last=%s since=%.1f lane=%s why=%s dist=%d ancDist=%d spot=%s toSpot=%d tier=%d wave=%d heroes=%d allies=%d order=%s target=%s",
 				now,
 				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 				step,
+				tostring(info.hgLast or "-"),
+				info.hgSince or -1,
 				tostring(laneNames[lane]),
 				tostring(why),
 				math.floor(GetUnitToLocationDistance(bot, targetLoc)),
@@ -2530,6 +2551,94 @@ local function NearestAttackableHero(location, radius, bot)
 		end
 	end
 	return best, bestDist
+end
+-- The group-up walk around a siege (#294, game 099 35:46: Keeper of the Light walked up the top lane behind the five
+-- heroes sieging our T3 and died 5s later). The siege heroes (seen or last seen within 10s, near the siege) block a
+-- straight walk that passes within DefendLaneRules.GROUP_UP_BLOCK_RADIUS; the bot then walks in through another
+-- high-ground rim, or TPs to the fountain when the walk is long, or stays out (via=hold) when no way in passes fewer of
+-- them. Evaluated once a second per bot. Returns where to walk, or nil when it cast the TP. Log: [SHy-DEFEND] group-up-route via= on change (every 5s while not direct).
+local GROUP_UP_TP_MIN_DIST = 4000
+local function GroupUpWalk(bot, point)
+	local now = DotaTime()
+	local route = bot._groupUpRoute
+	if route == nil or now - route.at >= 1 or getLocationToLocationDistance(route.point, point) > 300 then
+		local siege = Defend.GetBaseSiege()
+		local blockers = {}
+		if siege ~= nil then
+			for _, playerId in ipairs(GetTeamPlayers(GetOpposingTeam())) do
+				if IsHeroAlive(playerId) then
+					local seen = GetHeroLastSeenInfo(playerId)
+					if
+						seen ~= nil
+						and seen[1] ~= nil
+						and seen[1].time_since_seen <= 10
+						and getLocationToLocationDistance(seen[1].location, siege.loc) <= 2400
+					then
+						blockers[#blockers + 1] = seen[1].location
+					end
+				end
+			end
+		end
+		local waypoints, waypointLanes = {}, {}
+		for _, lane in ipairs(creepLaneIds) do
+			local rim = getHighGroundWaitPoint(ourTeam, lane)
+			if rim ~= nil then
+				waypoints[#waypoints + 1] = rim
+				waypointLanes[#waypointLanes + 1] = lane
+			end
+		end
+		local tp = Fu.Utils.GetItemFromFullInventory(bot, "item_tpscroll")
+		local canTp = Fu.CanCastAbility(tp)
+			and GetUnitToLocationDistance(bot, point) >= GROUP_UP_TP_MIN_DIST
+			and bot:DistanceFromFountain() >= GROUP_UP_TP_MIN_DIST
+			and not bot:WasRecentlyDamagedByAnyHero(2)
+		local via, index, blockedBy = DefendLaneRules.GroupUpRoute(bot:GetLocation(), point, blockers, waypoints, canTp)
+		route = {
+			at = now,
+			point = point,
+			via = via,
+			wp = index ~= nil and waypoints[index] or nil,
+			wpLane = index ~= nil and waypointLanes[index] or nil,
+			blockedBy = blockedBy,
+			tp = tp,
+		}
+		bot._groupUpRoute = route
+		local key = via .. "|" .. tostring(route.wpLane)
+		if key ~= bot._groupUpRouteKey or (via ~= "direct" and now >= (bot._groupUpRouteLogAt or -999)) then
+			bot._groupUpRouteKey = key
+			bot._groupUpRouteLogAt = now + 5
+			pcall(
+				print,
+				string.format(
+					"[SHy-DEFEND] t=%.0f %s group-up-route via=%s wp=%s blockedBy=%d siegeHeroes=%d dist=%d tp=%s",
+					now,
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					via,
+					tostring(laneNames[route.wpLane] or "-"),
+					blockedBy,
+					#blockers,
+					math.floor(GetUnitToLocationDistance(bot, point)),
+					tostring(canTp)
+				)
+			)
+		end
+	end
+	if route.via ~= "direct" then
+		-- The TP rule (ability_item_usage_generic.lua) would TP to the tower nearest the siege: hold it.
+		bot._noTpUntil = math.max(bot._noTpUntil or -999, now + 1)
+	end
+	if route.via == "tp-fountain" and Fu.CanCastAbility(route.tp) then
+		bot:Action_UseAbilityOnLocation(route.tp, Fu.GetTeamFountain())
+		return nil
+	end
+	if route.wp ~= nil then
+		return route.wp
+	end
+	if route.via == "hold" then
+		-- No way in that passes fewer siege heroes than the straight walk: stay out of it.
+		return bot:GetLocation()
+	end
+	return point
 end
 -- T1 / T2 still standing: hold the building, take on heroes there when we can, clear its creeps.
 local function LaneDefendThink(bot, lane, building, info)
@@ -2628,7 +2737,17 @@ function Defend.DefendThink(bot, lane)
 	local ancientLoc = ancient ~= nil and ancient:GetLocation() or Fu.GetTeamFountain()
 	local homeSpot = Fu.AdjustLocationWithOffsetTowardsFountain(ancientLoc, 300)
 	local building, tier = LaneBuildingEntry(lane)
-	local info = { tier = tier, wave = 0, heroes = 0, spotLane = lane }
+	-- last= / since= on the hg-step line: the bot's last hg-fight / hg-back and the seconds since it switched to it, read
+	-- before this think's step (#294 item 10: a re-print of a held hg-fight 2s before the switch to hg-back looked
+	-- like a flip under HG_STEP_HOLD).
+	local info = {
+		tier = tier,
+		wave = 0,
+		heroes = 0,
+		spotLane = lane,
+		hgLast = bot._hgFightBackStep,
+		hgSince = bot._hgFightBackAt ~= nil and now - bot._hgFightBackAt or -1,
+	}
 	-- The "base" rim is the Ancient, whichever defend mode the lane label mapped to (#295). Game 092 sent
 	-- a base-assign lane=base bot to that lane's group-up while the heroes hit the tier-4 towers.
 	-- A !def order or a T1/T2 defend uses this Think too: only a base lane walks to the Ancient.
@@ -2670,7 +2789,12 @@ function Defend.DefendThink(bot, lane)
 			return DefendStep(bot, lane, "group-up", "enemy-in-reach", "attack", closeEnemies[1], info)
 		end
 		if GetUnitToLocationDistance(bot, point) > 300 then
-			return DefendStep(bot, lane, "group-up", "walk", "move", vectorAdd(point, offset), info)
+			local walkTo = GroupUpWalk(bot, point)
+			if walkTo == nil then
+				return
+			end
+			local walkWhy = bot._groupUpRoute ~= nil and bot._groupUpRoute.via ~= "direct" and "walk-around" or "walk"
+			return DefendStep(bot, lane, "group-up", walkWhy, "move", vectorAdd(walkTo, offset), info)
 		end
 		return DefendStep(bot, lane, "group-up", "hold", "attack-move", vectorAdd(point, offset), info)
 	end
@@ -2768,10 +2892,32 @@ function Defend.DefendThink(bot, lane)
 	if step == "hg-fight" or step == "hg-back" then
 		if step ~= bot._hgFightBackStep then
 			bot._hgFightBackStep, bot._hgFightBackAt = step, now
+			-- Every switch prints (the per-step throttle would hide it), so `step=hg-back last=hg-fight since=` reads
+			-- how long the bot held the other step.
+			info.forceLog = true
 		end
 	end
 	local why = rimLane ~= nil and "base-assigned"
 		or (baseDefence and "base-unassigned" or (tier == 3 and "t3" or "lane"))
+	-- With the T3 standing, just behind it; once it is down, back to the Ancient (hg-back and hg-wait).
+	local backSpot = homeSpot
+	-- isAliveBuilding, not Fu.IsValidBuilding: that rejects an invulnerable T3 (Glyph, or its T2 still up; game 069).
+	if tier == 3 and isAliveBuilding(GetTower(ourTeam, tier3TowerIds[lane])) then
+		backSpot = Fu.AdjustLocationWithOffsetTowardsFountain(rim, 400)
+	end
+	-- A wave too big for the heroes there or TPing in (DefendLaneRules.LoneWaveBackOff, #294 game 099 32:30: Dark
+	-- Willow alone on 9 creeps): the bot waits behind the next building and lets it tank until help arrives.
+	if step == "hg-near" or step == "hg-wave" then
+		local helpers = alliesAtRim + #Fu.Utils.GetAllyIdsInTpToLocation(rim, 2500)
+		local isSupport = Fu.GetPosition(bot) >= 4
+		if DefendLaneRules.LoneWaveBackOff(info.wave, helpers, isSupport, Fu.GetHP(bot)) then
+			info.allies = helpers
+			if GetUnitToLocationDistance(bot, backSpot) > 400 then
+				return DefendStep(bot, lane, "hg-wait", "lone-wave", "move", backSpot, info)
+			end
+			return DefendStep(bot, lane, "hg-wait", "lone-wave", "attack-move", vectorAdd(backSpot, offset), info)
+		end
+	end
 	if step == "hg-fight" then
 		-- Only a hero within reach of the bot: no chase down the ramp, out of the T3's range.
 		local attackRange = bot:GetAttackRange()
@@ -2782,12 +2928,6 @@ function Defend.DefendThink(bot, lane)
 		end
 		return DefendStep(bot, lane, step, why, "attack-move", vectorAdd(rim, offset), info)
 	elseif step == "hg-back" then
-		-- With the T3 standing, just behind it; once it is down, back to the Ancient.
-		local backSpot = homeSpot
-		-- isAliveBuilding, not Fu.IsValidBuilding: that rejects an invulnerable T3 (Glyph, or its T2 still up; game 069).
-		if tier == 3 and isAliveBuilding(GetTower(ourTeam, tier3TowerIds[lane])) then
-			backSpot = Fu.AdjustLocationWithOffsetTowardsFountain(rim, 400)
-		end
 		if GetUnitToLocationDistance(bot, backSpot) > 400 then
 			return DefendStep(bot, lane, step, why, "move", backSpot, info)
 		end
