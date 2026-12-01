@@ -195,6 +195,14 @@ local NIMBUS_ALLY_FINISH_RANGE = 600
 -- The finish result line comes this long after the cast: the first bolt struck 2.5 s after a cast in game 068
 -- (t=2388, nimbus-result stunnedAfter=2.5; cloud_bolt_interval 2.5, datafeed hero_id=22), so 2 s would see none.
 local NIMBUS_FINISH_RESULT_AFTER = 3
+-- Seconds from the cast order to the first bolt: cast point 0.2 + cloud_bolt_interval 2.5 (datafeed hero_id=22,
+-- zuus_cloud). That the first bolt waits a full interval is from game 068 (stunnedAfter=2.5), not the game data.
+-- Game 099, 32:39: the finish cloud went on Dark Willow at 25% HP while creeps at her own bottom T3 killed her
+-- the same second (nimbus-result stuns=0 diedAfter=0.0). A target losing HP fast enough to die before the first
+-- bolt is skipped. Its HP drop is read over NIMBUS_HP_WINDOW seconds (at least NIMBUS_HP_MIN_AGE).
+local NIMBUS_FIRST_BOLT = 2.7
+local NIMBUS_HP_WINDOW = 2.0
+local NIMBUS_HP_MIN_AGE = 0.5
 local nimbusFinishCast = nil -- { target, targetName, pid, deaths, hp, allies, at, castAt, stuns, stunnedAfter, diedAfter }
 local nextNimbusHelpCheckAt = -100
 local fleeingAllyCache = { at = -100, list = {} }
@@ -969,9 +977,69 @@ function X.LogNimbusAllyFinishing(rule, enemy, hp, allies)
 		)
 	)
 end
+-- Would the target die before the first bolt? health: its HP now; lossPerSec: its HP loss per second over the last
+-- NIMBUS_HP_WINDOW seconds (nil when not read yet). Returns the seconds it has left, or nil when it outlives the bolt.
+function X.NimbusDiesFirst(health, lossPerSec)
+	if health == nil or lossPerSec == nil or lossPerSec <= 0 then
+		return nil
+	end
+	local left = health / lossPerSec
+	if left < NIMBUS_FIRST_BOLT then
+		return left
+	end
+	return nil
+end
+-- The enemy's HP loss per second, from a sample kept per player ID (X.nimbusHpSeen). The sample moves on once it is
+-- half a window old; until the new one is NIMBUS_HP_MIN_AGE old the last reading stands. nil when there is no
+-- reading yet (first sight, or a gap over NIMBUS_HP_WINDOW): the finish waits for one. A heal reads as a negative
+-- loss.
+X.nimbusHpSeen = {}
+function X.NimbusHpLoss(enemy, now)
+	local pid = enemy:GetPlayerID()
+	local health = enemy:GetHealth()
+	local seen = X.nimbusHpSeen[pid]
+	if seen == nil or now - seen.at > NIMBUS_HP_WINDOW or now < seen.at then
+		X.nimbusHpSeen[pid] = { health = health, at = now }
+		return nil
+	end
+	local age = now - seen.at
+	if age < NIMBUS_HP_MIN_AGE then
+		return seen.lastLoss
+	end
+	local loss = (seen.health - health) / age
+	if age >= NIMBUS_HP_WINDOW / 2 then
+		X.nimbusHpSeen[pid] = { health = health, at = now, lastLoss = loss }
+	end
+	return loss
+end
+-- nimbus-skip why=creeps-finishing (creeps or a tower hit it) or why=dies-first, at most every 5 s.
+function X.LogNimbusDiesFirst(enemy, hp, left, loss)
+	if DotaTime() < (bot._zeusNimbusDiesSkipLogAt or -999) then
+		return
+	end
+	bot._zeusNimbusDiesSkipLogAt = DotaTime() + 5
+	local creeps = enemy:WasRecentlyDamagedByCreep(1.0)
+	local tower = enemy:WasRecentlyDamagedByTower(1.0)
+	pcall(
+		print,
+		string.format(
+			"[SHy-ZEUS] t=%.0f zuus nimbus-skip why=%s target=%s targetHp=%.2f left=%.1f loss=%d creeps=%s tower=%s dist=%d",
+			DotaTime(),
+			(creeps or tower) and "creeps-finishing" or "dies-first",
+			enemy:GetUnitName(),
+			hp,
+			left,
+			math.floor(loss),
+			tostring(creeps),
+			tostring(tower),
+			math.floor(GetUnitToUnitDistance(bot, enemy))
+		)
+	)
+end
 -- A visible enemy hero under 25% HP, or under 50% and fleeing from an allied hero that chases it (a walking
--- enemy alone is not worth a 275-mana, 45 s spell); not one the allies are finishing (NimbusAllyFinishing).
--- Returns the target and how many allied heroes near it hit it.
+-- enemy alone is not worth a 275-mana, 45 s spell); not one the allies are finishing (NimbusAllyFinishing), and
+-- not one that dies before the first bolt (NimbusDiesFirst). Returns the target and how many allied heroes near
+-- it hit it.
 function X.NimbusFinishTarget()
 	local best, bestHp, bestAllies = nil, math.huge, 0
 	for _, enemy in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}) do
@@ -983,6 +1051,7 @@ function X.NimbusFinishTarget()
 			and Fu.CanCastOnNonMagicImmune(enemy)
 		then
 			local hp = Fu.GetHP(enemy)
+			local loss = X.NimbusHpLoss(enemy, DotaTime())
 			local fleeing = false
 			if hp < 0.5 then
 				for _, ally in pairs(Fu.GetAlliesNearLoc(enemy:GetLocation(), 1200) or {}) do
@@ -997,9 +1066,12 @@ function X.NimbusFinishTarget()
 			end
 			if (hp < 0.25 or fleeing) and hp < bestHp then
 				local allies = X.NimbusAlliesHitting(enemy, NIMBUS_ALLY_FINISH_RANGE)
+				local left = X.NimbusDiesFirst(enemy:GetHealth(), loss)
 				if X.NimbusAllyFinishing(hp, allies) then
 					X.LogNimbusAllyFinishing("finish", enemy, hp, allies)
-				else
+				elseif left ~= nil then
+					X.LogNimbusDiesFirst(enemy, hp, left, loss)
+				elseif loss ~= nil then
 					best, bestHp, bestAllies = enemy, hp, allies
 				end
 			end

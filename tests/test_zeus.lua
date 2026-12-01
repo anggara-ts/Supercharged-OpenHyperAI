@@ -190,9 +190,48 @@ T.test("zeus: the finish pick leaves a target under 15% to an ally hitting it", 
 	end
 	ally._loc = enemy._loc + Vector(9000, 0, 0)
 	Stub.time = 110
+	target = X.NimbusFinishTarget()
+	T.eq(target, nil, "first sight after a gap: its HP trend is read first")
+	Stub.time = 110.6
 	target, allies = X.NimbusFinishTarget()
 	T.eq(target, enemy, "nobody on it: finish cast")
 	T.eq(allies, 0, "no ally hitting")
+end)
+
+-- Game 099, 32:39: creeps killed Dark Willow (25% HP) the same second the finish cloud went on her (stuns=0).
+-- The first bolt lands NIMBUS_FIRST_BOLT (0.2 cast point + 2.5 bolt interval, datafeed hero_id=22) after the cast.
+T.test("zeus: no finishing Nimbus on a target that dies before the first bolt (game 099)", function()
+	local X = zeus()
+	T.eq(X.NimbusDiesFirst(250, 200), 1.25, "250 HP losing 200 a second: dead in 1.25 s")
+	T.eq(X.NimbusDiesFirst(250, 50), nil, "5 s left: the bolt lands first")
+	T.eq(X.NimbusDiesFirst(250, 0), nil, "not losing HP")
+	T.eq(X.NimbusDiesFirst(250, -10), nil, "healing")
+	T.eq(X.NimbusDiesFirst(250, nil), nil, "no reading")
+	local enemy = Stub.teams[TEAM_DIRE][1]
+	enemy._hp = 250 -- 25% of 1000
+	enemy.WasRecentlyDamagedByCreep = function()
+		return true
+	end
+	Stub.time = 200
+	T.eq(X.NimbusFinishTarget(), nil, "first sight: no reading yet")
+	enemy._hp = 150 -- 100 lost in 0.6 s: about 0.9 s left
+	Stub.time = 200.6
+	T.eq(X.NimbusFinishTarget(), nil, "dies before the first bolt: no cast")
+	local skipped = false
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "nimbus-skip why=creeps-finishing", 1, true) then
+			skipped = string.find(line, "creeps=true", 1, true) ~= nil
+		end
+	end
+	T.ok(skipped, "the skip line says creeps are finishing it")
+	-- The creeps stop: a steady 15% HP target gets the cloud.
+	enemy.WasRecentlyDamagedByCreep = function()
+		return false
+	end
+	Stub.time = 203.0 -- over the 2 s window: a new reading
+	T.eq(X.NimbusFinishTarget(), nil, "a gap: read again")
+	Stub.time = 203.6
+	T.eq(X.NimbusFinishTarget(), enemy, "not losing HP: finish cast")
 end)
 
 -- Game 083: ally-fight casts get the result line too (target, death time, stuns after the cast).
