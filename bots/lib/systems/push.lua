@@ -631,6 +631,10 @@ end
 -- our numbers. The ally count is read only with 2+ enemies there, at most once per second per lane.
 -- Logs (per team and lane, on change, repeated every 15s): [SHy-PUSH] push-gate why=lane-front-enemies / push-keep
 -- why=outnumber.
+-- The enemies count on the same ground as the allies (#12, game 099 23:09-23:22: `push-keep why=outnumber enemies=2
+-- allies=5` while the Glyph wait read 4 enemies at the target T2 and four of ours died there): enemy heroes seen in the
+-- last 5s within 2200 of the lane front or of the lane's target building (where its defenders stand, as our walkers
+-- stand on the way in), each counted once (Push.LaneFrontEnemies); at least the visible count it used before.
 local TempoRules = require(GetScriptDirectory() .. "/lib/systems/tempo_rules")
 local LANE_FRONT_RADIUS = 2200
 local LANE_FRONT_WALK_IN = 4000
@@ -655,7 +659,7 @@ local function CountLaneFrontAllies(lane, laneFrontLocation)
 	end
 	return count
 end
-local function LogLaneFront(team, lane, why, enemies, allies, aliveUs, aliveThem)
+local function LogLaneFront(team, lane, why, enemies, allies, aliveUs, aliveThem, visible)
 	local now = DotaTime()
 	local byTeam = laneFrontLog[team] or {}
 	laneFrontLog[team] = byTeam
@@ -670,7 +674,7 @@ local function LogLaneFront(team, lane, why, enemies, allies, aliveUs, aliveThem
 	end
 	print(
 		string.format(
-			"[SHy-PUSH] t=%.0f %s %s lane=%d enemies=%d allies=%d alive=%d/%d",
+			"[SHy-PUSH] t=%.0f %s %s lane=%d enemies=%d allies=%d alive=%d/%d visible=%d",
 			now,
 			team == TEAM_DIRE and "dire" or "radiant",
 			why == "outnumber" and "push-keep why=outnumber"
@@ -679,12 +683,37 @@ local function LogLaneFront(team, lane, why, enemies, allies, aliveUs, aliveThem
 			enemies,
 			allies,
 			aliveUs,
-			aliveThem
+			aliveThem,
+			visible or enemies
 		)
 	)
 end
+-- Enemy players alive and seen in the last 5s within LANE_FRONT_RADIUS of the lane front or of the lane's target
+-- building, each once. Returns the count (at least the visible heroes near the front) and that visible count.
+function Push.LaneFrontEnemies(lane, laneFrontLocation)
+	local visible = Fu.Utils.CountEnemyHeroesNear(laneFrontLocation, LANE_FRONT_RADIUS)
+	local target = getLaneTargetBuilding(lane)
+	local targetLocation = target ~= nil and not target:IsNull() and target:GetLocation() or nil
+	local seen = 0
+	for _, playerId in ipairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+		if IsHeroAlive(playerId) then
+			local info = GetHeroLastSeenInfo(playerId)
+			local last = info ~= nil and info[1] or nil
+			if last ~= nil and last.location ~= nil and (last.time_since_seen or 99) <= 5 then
+				if
+					getLocationToLocationDistance(last.location, laneFrontLocation) <= LANE_FRONT_RADIUS
+					or targetLocation ~= nil
+						and getLocationToLocationDistance(last.location, targetLocation) <= LANE_FRONT_RADIUS
+				then
+					seen = seen + 1
+				end
+			end
+		end
+	end
+	return math.max(visible, seen), visible
+end
 function Push.LaneFrontBlocked(team, lane, laneFrontLocation)
-	local enemies = Fu.Utils.CountEnemyHeroesNear(laneFrontLocation, LANE_FRONT_RADIUS)
+	local enemies, visible = Push.LaneFrontEnemies(lane, laneFrontLocation)
 	if enemies < TempoRules.LANE_FRONT_MIN_ENEMIES then
 		LogLaneFront(team, lane, nil, enemies, 0, 0, 0)
 		return false
@@ -700,7 +729,7 @@ function Push.LaneFrontBlocked(team, lane, laneFrontLocation)
 	local gameState = getGlobalGameState()
 	local aliveUs, aliveThem = gameState.aliveAllyCount or 0, gameState.aliveEnemyCount or 0
 	local blocked, why = TempoRules.LaneFrontBlocks(enemies, cached.allies, aliveUs, aliveThem)
-	LogLaneFront(team, lane, why, enemies, cached.allies, aliveUs, aliveThem)
+	LogLaneFront(team, lane, why, enemies, cached.allies, aliveUs, aliveThem, visible)
 	return blocked
 end
 function getGameState()
