@@ -792,24 +792,32 @@ local function CreepLowDesire(byRoshan)
 	end
 	if teleporting then
 		if tpBreak ~= nil then
-			if not bot._creepLowTpDropped then
-				bot._creepLowTpDropped = true
+			-- Sent again every 0.3s while the channel goes on (an order from the desire check breaking it is
+			-- unverified); orders= in the log says how many it took.
+			local drop = bot._creepLowTpDropped
+			if drop == nil or now - drop.at >= 0.3 then
+				drop = { at = now, orders = (drop ~= nil and drop.orders or 0) + 1, loggedAt = drop and drop.loggedAt }
+				bot._creepLowTpDropped = drop
 				bot:Action_MoveToLocation(Fu.GetTeamFountain())
-				pcall(
-					print,
-					string.format(
-						"[SHy-RETREAT] t=%.0f %s creep-low tp-drop why=%s hp=%.2f ttd=%.1f tpLeft=%.1f creeps=%d tower=%s mode=%d",
-						now,
-						HeroName(),
-						tpBreak,
-						hpRatio,
-						secondsToDie or -1,
-						tpLeft or -1,
-						creepCount,
-						tostring(towerHit or towerNear),
-						activeMode or -1
+				if drop.loggedAt == nil or now - drop.loggedAt >= 1 then
+					drop.loggedAt = now
+					pcall(
+						print,
+						string.format(
+							"[SHy-RETREAT] t=%.0f %s creep-low tp-drop why=%s hp=%.2f ttd=%.1f tpLeft=%.1f creeps=%d tower=%s mode=%d orders=%d",
+							now,
+							HeroName(),
+							tpBreak,
+							hpRatio,
+							secondsToDie or -1,
+							tpLeft or -1,
+							creepCount,
+							tostring(towerHit or towerNear),
+							activeMode or -1,
+							drop.orders
+						)
 					)
-				)
+				end
 			end
 			return 0.98
 		end
