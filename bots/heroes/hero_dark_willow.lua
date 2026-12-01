@@ -694,7 +694,11 @@ function X.LogCorneredRealm(trigger, o)
 		)
 	)
 end
--- Real enemy heroes and our heroes (her included) within ShadowRealmRules.FIGHT_RADIUS (1200).
+-- Real enemy heroes and our heroes (her included) within ShadowRealmRules.FIGHT_RADIUS (1200). The enemies are the
+-- visible ones or, when more, the heroes whose last-seen spot (team vision, seen in the last 3s) or incoming TP is
+-- within the radius (Fu.Utils.GetLastSeenEnemyIdsNearLocation, by player ID: illusions don't count). #48 game 100
+-- t=1796: in one second shadow-realm-skip why=outnumbered enemies=5, then a cast at enemies=3 once Templar
+-- Assassin's Meld and the fog hid two; she held the realm 0.13s, was caught by four and died at t=1804.
 function X.FightCounts()
 	local radius = ShadowRealmRules.FIGHT_RADIUS
 	local enemies, ourHeroes = 0, 1
@@ -703,6 +707,7 @@ function X.FightCounts()
 			enemies = enemies + 1
 		end
 	end
+	enemies = math.max(enemies, #Fu.Utils.GetLastSeenEnemyIdsNearLocation(bot:GetLocation(), radius))
 	for _, ally in pairs(Fu.GetNearbyHeroes(bot, radius, false, BOT_MODE_NONE) or {}) do
 		if Fu.IsValidHero(ally) and ally ~= bot and not ally:IsIllusion() then
 			ourHeroes = ourHeroes + 1
