@@ -5,7 +5,9 @@ description: Review the latest OpenHyperAI bot game after the user says a game e
 
 # Review a game
 
-Rules: `AGENTS.md` ("Reviewing a game", workflow steps 7-8). Checklist:
+Rules: `AGENTS.md` ("Reviewing a game", workflow steps 7-8). "game ended" is the go-ahead for all of it: run
+after-game at once, analyse, file or update the issues, and start the fixes without waiting for a second go-ahead
+(maintainer, 2026-11-30). Checklist:
 
 1. **Collect:** `node tools/after-game.js` - splits the console, finds the newest game and its build/commit,
    runs the tracker check, groups script errors, ranks log spam, pulls the scoreboard/deaths and the
