@@ -207,6 +207,10 @@ T.test("zeus: no finishing Nimbus on a target that dies before the first bolt (g
 	T.eq(X.NimbusDiesFirst(250, 0), nil, "not losing HP")
 	T.eq(X.NimbusDiesFirst(250, -10), nil, "healing")
 	T.eq(X.NimbusDiesFirst(250, nil), nil, "no reading")
+	-- Game 099: about 0.07 of her max HP a second at 25%: 3.5 s left. Creeps on her: skip; nothing on her: cast.
+	T.near(X.NimbusDiesFirst(250, 70, true), 250 / 70, 1e-9, "creeps on her: 3.6 s is inside 2.7 + 1.5")
+	T.eq(X.NimbusDiesFirst(250, 70, false), nil, "no creeps: 3.6 s outlives the bolt")
+	T.eq(X.NimbusDiesFirst(250, 50, true), nil, "5 s left even with creeps: cast")
 	local enemy = Stub.teams[TEAM_DIRE][1]
 	enemy._hp = 250 -- 25% of 1000
 	enemy.WasRecentlyDamagedByCreep = function()

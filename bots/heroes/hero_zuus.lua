@@ -201,6 +201,10 @@ local NIMBUS_FINISH_RESULT_AFTER = 3
 -- the same second (nimbus-result stuns=0 diedAfter=0.0). A target losing HP fast enough to die before the first
 -- bolt is skipped. Its HP drop is read over NIMBUS_HP_WINDOW seconds (at least NIMBUS_HP_MIN_AGE).
 local NIMBUS_FIRST_BOLT = 2.7
+-- With creeps or a tower on the target the horizon is longer: their hits come in batches, so a 1-2 s reading
+-- understates them. Game 099: Dark Willow went 0.47 -> 0.30 -> 0.26 HP over 1955-1958 under a creep wave, about
+-- 3-4 s left at 25%, and died at once. Judgement value (no game data).
+local NIMBUS_CREEP_MARGIN = 1.5
 local NIMBUS_HP_WINDOW = 2.0
 local NIMBUS_HP_MIN_AGE = 0.5
 local nimbusFinishCast = nil -- { target, targetName, pid, deaths, hp, allies, at, castAt, stuns, stunnedAfter, diedAfter }
@@ -978,13 +982,14 @@ function X.LogNimbusAllyFinishing(rule, enemy, hp, allies)
 	)
 end
 -- Would the target die before the first bolt? health: its HP now; lossPerSec: its HP loss per second over the last
--- NIMBUS_HP_WINDOW seconds (nil when not read yet). Returns the seconds it has left, or nil when it outlives the bolt.
-function X.NimbusDiesFirst(health, lossPerSec)
+-- NIMBUS_HP_WINDOW seconds (nil when not read yet); creepsOn: creeps or a tower hit it in the last second (the horizon
+-- grows by NIMBUS_CREEP_MARGIN). Returns the seconds it has left, or nil when it outlives the bolt.
+function X.NimbusDiesFirst(health, lossPerSec, creepsOn)
 	if health == nil or lossPerSec == nil or lossPerSec <= 0 then
 		return nil
 	end
 	local left = health / lossPerSec
-	if left < NIMBUS_FIRST_BOLT then
+	if left < NIMBUS_FIRST_BOLT + (creepsOn and NIMBUS_CREEP_MARGIN or 0) then
 		return left
 	end
 	return nil
@@ -1066,7 +1071,8 @@ function X.NimbusFinishTarget()
 			end
 			if (hp < 0.25 or fleeing) and hp < bestHp then
 				local allies = X.NimbusAlliesHitting(enemy, NIMBUS_ALLY_FINISH_RANGE)
-				local left = X.NimbusDiesFirst(enemy:GetHealth(), loss)
+				local creepsOn = enemy:WasRecentlyDamagedByCreep(1.0) or enemy:WasRecentlyDamagedByTower(1.0)
+				local left = X.NimbusDiesFirst(enemy:GetHealth(), loss, creepsOn)
 				if X.NimbusAllyFinishing(hp, allies) then
 					X.LogNimbusAllyFinishing("finish", enemy, hp, allies)
 				elseif left ~= nil then
