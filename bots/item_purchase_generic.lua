@@ -1681,6 +1681,8 @@ function ItemPurchaseThink()
 			-- Not another player's item this bot dropped (#141): whether drop.owner names the buyer or whoever
 			-- dropped it is unverified, and the second would walk the bot straight back to it.
 			and not ForeignItems.WasDropped(bot, drop.item:GetName())
+			-- Nor a mushroom it gave up on (#116, [SHy-FORAGE] give-up)
+			and not (bot._forageDropped ~= nil and bot._forageDropped[drop.item:GetName()] ~= nil)
 		then
 			local distance = GetUnitToLocationDistance(bot, drop.location)
 			if distance > 200 and distance < 1000 then
@@ -2309,13 +2311,21 @@ function ItemPurchaseThink()
 		and not bot:WasRecentlyDamagedByAnyHero(3.0)
 	if forageCalm and now > (bot._lastBackpackForage or -100) + 3.0 then
 		local forageName, forageSlot, forageItem = BackpackForage()
+		-- A give-up wait ends when its mushroom left the backpack (eaten, dropped, swapped in).
+		for name in pairs(bot._forageGiveUp or {}) do
+			local slotNow = bot:FindItemSlot(name)
+			if slotNow < 6 or slotNow > 8 then
+				bot._forageGiveUp[name] = nil
+			end
+		end
 		if forageItem ~= nil then
 			bot._lastBackpackForage = now
 			-- Only into an empty main slot (#116, game 085): Venomancer's 6 swaps of her own mushrooms with an occupied
 			-- main slot (Clarity, Magic Wand, Smoke) all left the mushroom in the backpack (`swap-result ... ok=no`); the
 			-- one into an empty slot while alive (t=1374) moved it and it was eaten. The same as every other bot swap of a
 			-- backpack item with a main item (discussion #50 item 5, pull-check: about 15 of 1,640 stuck). A mushroom is
-			-- worth less than any main item, so none is moved out for it; it waits for a free main slot.
+			-- worth less than any main item, so none is moved out for it; it waits for a free main slot, and is dropped
+			-- after ForeignItems.FORAGE_GIVE_UP_AFTER seconds of waiting (#116, game 100).
 			local dest = nil
 			for slot = 0, 5 do
 				if bot:GetItemInSlot(slot) == nil then
@@ -2323,7 +2333,38 @@ function ItemPurchaseThink()
 					break
 				end
 			end
-			if dest == nil then
+			-- bot._forageGiveUp[name] = { since (the first wait with the main slots full), tries (drop orders) }
+			bot._forageGiveUp = bot._forageGiveUp or {}
+			local giveUp = bot._forageGiveUp[forageName]
+			if dest ~= nil then
+				bot._forageGiveUp[forageName] = nil
+			elseif giveUp == nil then
+				giveUp = { since = now, tries = 0 }
+				bot._forageGiveUp[forageName] = giveUp
+			end
+			local giveUpStep = giveUp ~= nil and ForeignItems.ForageGiveUp(now - giveUp.since, giveUp.tries) or "wait"
+			if dest == nil and giveUpStep == "drop" then
+				-- [SHy-FORAGE] give-up item= slot= waited= try=: the drop order (the next 3s tick repeats it while the
+				-- mushroom is still in the bag, up to FORAGE_GIVE_UP_TRIES). The own-drop pick-up below leaves it.
+				giveUp.tries = giveUp.tries + 1
+				bot._forageDropped = bot._forageDropped or {}
+				bot._forageDropped[forageName] = now
+				pcall(
+					print,
+					string.format(
+						"[SHy-FORAGE] t=%.0f %s give-up item=%s slot=%d waited=%.0f try=%d",
+						now,
+						(string.gsub(botName, "npc_dota_hero_", "")),
+						forageName,
+						forageSlot,
+						now - giveUp.since,
+						giveUp.tries
+					)
+				)
+				bot:Action_DropItem(forageItem, bot:GetLocation())
+				return
+			end
+			if dest == nil and giveUpStep == "wait" then
 				-- [SHy-FORAGE] wait-slot item= slot= why=main-full: at most once per 60s per bot.
 				if now >= (bot._forageWaitLogAt or -999) then
 					bot._forageWaitLogAt = now + 60
@@ -2338,7 +2379,7 @@ function ItemPurchaseThink()
 						)
 					)
 				end
-			else
+			elseif dest ~= nil then
 				-- A mushroom that can't be used here (another hero's Forager's Kit) went back and forth every 4s for the
 				-- rest of the game (game 045: Weaver, 34 swap lines). After 2 swaps of the same forage within 60s, the
 				-- next try leaves it for 120s instead.

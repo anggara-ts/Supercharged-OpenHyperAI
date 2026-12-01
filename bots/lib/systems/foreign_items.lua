@@ -204,6 +204,29 @@ function ForeignItems.MarkName(bot, name, owner, how)
 	return true
 end
 
+-- An own mushroom that waits in the backpack with every main slot full is given up after this long (#116, game
+-- 100: Huskar's and Keeper's Vital Toadstools sat in the backpack from 26:33 to the end, 53 `wait-slot
+-- why=main-full` lines, never eaten). It can't be moved in: a script swap with an occupied main slot does nothing
+-- (docs/BOT_API_RUNTIME.md, 0 of 6), and dropping a main item for it risks that item for little: the Vital
+-- Toadstool is 1% max HP regen for 10s, lost on a hero's hit (local/item-builds/cache/items.json, foragers_health
+-- health_regen_pct 1, buff_duration 10, break_on_hero_damage 1), the Ironwood Nut one attribute point. Its cost
+-- is 0, so selling earns nothing: it is dropped, which frees the backpack slot (a Roshan item's room drop needs
+-- one) and ends the wait lines. A judgement value.
+ForeignItems.FORAGE_GIVE_UP_AFTER = 180
+-- Drop orders per give-up (a drop order can be lost, game 084: item.lua drop-again).
+ForeignItems.FORAGE_GIVE_UP_TRIES = 3
+-- Pure: the next give-up step for a mushroom that has waited `waited` seconds with the main slots full and had
+-- `tries` drop orders: "wait", "drop", or "done" (the tries are used up: no more orders or lines).
+function ForeignItems.ForageGiveUp(waited, tries)
+	if (tries or 0) >= ForeignItems.FORAGE_GIVE_UP_TRIES then
+		return "done"
+	end
+	if waited >= ForeignItems.FORAGE_GIVE_UP_AFTER then
+		return "drop"
+	end
+	return "wait"
+end
+
 -- Was this name dropped as foreign by this bot? Its own-drop pick-ups leave it on the ground.
 function ForeignItems.WasDropped(bot, name)
 	return bot._foreignDropped ~= nil and bot._foreignDropped[name] ~= nil

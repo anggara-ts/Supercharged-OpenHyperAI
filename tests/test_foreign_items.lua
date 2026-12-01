@@ -110,3 +110,16 @@ T.test("foreign items: a mushroom is the bot's only while it holds or held a For
 	bot._items[16] = T.stub.newAbility("item_mana_draught", bot, false)
 	T.eq(F.Check(bot, nut), false, "still his after the kit was replaced")
 end)
+
+T.test("foreign items: an own mushroom waiting for a main slot is given up after 3 minutes (#116, game 100)", function()
+	T.stub.reset({ hero = "npc_dota_hero_huskar" })
+	local F = load("foreign_items")
+	T.eq(F.FORAGE_GIVE_UP_AFTER, 180, "the wait")
+	T.eq(F.ForageGiveUp(0, 0), "wait", "just started waiting")
+	T.eq(F.ForageGiveUp(179, 0), "wait", "under 3 minutes")
+	-- game 100: Huskar's Vital Toadstool waited from 26:33 to the end of the game
+	T.eq(F.ForageGiveUp(180, 0), "drop", "3 minutes with the main slots full")
+	T.eq(F.ForageGiveUp(186, 2), "drop", "a lost drop order is repeated")
+	T.eq(F.ForageGiveUp(189, 3), "done", "three orders: no more orders or lines")
+	T.eq(F.ForageGiveUp(0, 3), "done", "done stays done")
+end)
