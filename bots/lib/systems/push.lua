@@ -194,7 +194,7 @@ local function LogLaneFront(team, lane, why, enemies, allies, aliveUs, aliveThem
 			"[SHy-PUSH] t=%.0f %s %s lane=%d enemies=%d allies=%d alive=%d/%d",
 			now,
 			team == TEAM_DIRE and "dire" or "radiant",
-			why == "outnumber" and "push-keep why=outnumber"
+			(why == "outnumber" or why == "alive-lead") and ("push-keep why=" .. why)
 				or ("push-gate why=lane-front-enemies gate=" .. tostring(why)),
 			lane,
 			enemies,
