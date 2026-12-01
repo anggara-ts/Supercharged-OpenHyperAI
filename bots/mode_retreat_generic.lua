@@ -744,6 +744,8 @@ function GetDesire()
 		return 0
 	end
 	bot._retreatDesireAt = now
+	-- Bramble Maze probe (#310): logs what the bot API shows of an enemy Bramble Maze; nothing reads it yet.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/bramble_probe").Tick, bot)
 	retreatLine = 0
 	local desire = GetDesireHelper()
 	-- Read by hero scripts that must not start a long cast while the bot wants to run (hero_alchemist.lua: no brew;

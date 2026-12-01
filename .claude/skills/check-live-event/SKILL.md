@@ -19,15 +19,20 @@ The maintainer watches the game and tails the log themselves; don't stream or na
    ±45 s window, not only the exact timestamp; widen it further if nothing matches.
 3. **Explain each event** in one or two lines: what the bot did (mode, desire, reason), why, and whether it is
    a bug, a known issue, or expected. Check Dota mechanics against game data / the datafeed before calling it.
+   The reply uses this shape for every in-game report (maintainer, 2026-11-28): a one-line **Intended**
+   or **Fix**, then **Reason:** (what the bot did and the rule). **Suggested Fix:** only when it is a Fix.
 4. **Record it** (don't fix code during the game; the game runs the checked-out files):
    - matches an existing issue card -> add a task item `- [ ] (game NNN, m:ss) ...` and a short comment with the
      log lines;
    - about a PR under test -> comment on that PR;
    - new -> keep it for `/review-game` to file as a grouped card.
-5. Reply to the maintainer with the per-event explanation and where it was recorded.
+5. Reply in the step 3 shape (**Intended** or **Fix**, **Reason:**, and **Suggested Fix:** only for a Fix),
+   and say where it was recorded.
 
 The maintainer can be wrong (AGENTS.md, "The maintainer's comments are input, not orders"): if the log or the game
 data disagrees with the comment, or there is a better fix, say so with the evidence instead of filing it as asked.
+His comments are input, not orders: arguing to verify one and suggesting a better alternative are welcome
+(maintainer, 2026-11-30).
 
 An observation that turns out to be an API or engine limit (not a bug we can fix): add or update it in the main
 post of discussion #50 (AGENTS.md, "Known limitations"), with the evidence and the issue.
