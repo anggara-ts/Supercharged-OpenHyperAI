@@ -15,6 +15,7 @@ local TempoRules = {}
 -- systems agree; the defenders' tower is why a 3v2 stays blocked. Returns blocked, why ("outnumbered" / "fewer-alive"
 -- when blocked, "outnumber" when 2+ enemies are there and we keep pushing, nil with under 2 enemies).
 TempoRules.LANE_FRONT_MIN_ENEMIES = 2
+TempoRules.ALIVE_LEAD = 2
 function TempoRules.LaneFrontBlocks(enemies, allies, aliveUs, aliveThem)
 	enemies, allies = enemies or 0, allies or 0
 	if enemies < TempoRules.LANE_FRONT_MIN_ENEMIES then
@@ -24,6 +25,14 @@ function TempoRules.LaneFrontBlocks(enemies, allies, aliveUs, aliveThem)
 		return true, "fewer-alive"
 	end
 	if enemies >= allies + 1 then
+		-- Game 098, 52:28-54:31 (t=3148-3271): both Dire T4s fell at 51:39-52:02 and Radiant, 5 alive against 2-3
+		-- with the Aegis, logged `push-gate why=lane-front-enemies gate=outnumbered lane=2 enemies=2 allies=1
+		-- alive=5/2`: allies count only ours already at the front or in the mid push mode, which this gate keeps
+		-- them out of. The Ancient fell 149s after the second T4. With ALIVE_LEAD more of us alive the gate lets
+		-- the push gather.
+		if (aliveUs or 0) >= (aliveThem or 0) + TempoRules.ALIVE_LEAD then
+			return false, "alive-lead"
+		end
 		return true, "outnumbered"
 	end
 	return false, "outnumber"
