@@ -1239,7 +1239,17 @@ local function getBuildingCost(bot, building, targetLocation)
 		return math.huge
 	end
 	local baseCost = 2
-	if isRangedBarracks(building) then
+	if stringIncludes(building:GetUnitName(), "fillers") then
+		-- The fillers after every tower, barracks and the Ancient, and never while a T4 stands, Glyphed or out of
+		-- range included (#316, game 099 t=2700: a filler 663 away cost 2.12 and the last T4 2549 away 2.25, so Death
+		-- Prophet's lane-done push hit the fillers for 12s while the T4 stood).
+		local enemyTeam = GetOpposingTeam()
+		local leftT4, rightT4 = GetTower(enemyTeam, Tower.Base1), GetTower(enemyTeam, Tower.Base2)
+		baseCost = TempoRules.FillerCost((leftT4 ~= nil and leftT4:IsAlive()) or (rightT4 ~= nil and rightT4:IsAlive()))
+		if baseCost == math.huge then
+			return baseCost
+		end
+	elseif isRangedBarracks(building) then
 		baseCost = rangedBarracksCost
 	elseif isMeleeBarracks(building) then
 		baseCost = isExposedMeleeBarracks(building) and rangedBarracksCost or meleeBarracksCost
@@ -1248,7 +1258,20 @@ local function getBuildingCost(bot, building, targetLocation)
 	elseif isTier3Tower(building) then
 		baseCost = tier3TowerCost
 	elseif isBaseTower(building) then
-		baseCost = baseTowerCost
+		-- With two enemy heroes or fewer alive, the base towers and the Ancient come before the barracks (games 096,
+		-- 099).
+		local enemiesAlive, alliesAlive = 0, 0
+		for _, pid in pairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+			if IsHeroAlive(pid) then
+				enemiesAlive = enemiesAlive + 1
+			end
+		end
+		for _, pid in pairs(GetTeamPlayers(GetTeam()) or {}) do
+			if IsHeroAlive(pid) then
+				alliesAlive = alliesAlive + 1
+			end
+		end
+		baseCost = TempoRules.BaseTowerCost(baseTowerCost, enemiesAlive, Fu.GetHP(bot), alliesAlive)
 	end
 	local distance = GetUnitToUnitDistance(bot, building)
 	if distance > maxTargetDistance then
@@ -1257,6 +1280,34 @@ local function getBuildingCost(bot, building, targetLocation)
 	local distanceCost = distance / 2000
 	local targetLocationCost = targetLocation and GetUnitToLocationDistance(building, targetLocation) / 2500 or 0
 	return baseCost + 0.35 * distanceCost + 0.2 * targetLocationCost
+end
+-- [SHy-PUSH] base-first: the push picked a base tower or the Ancient over the barracks because two enemy heroes or
+-- fewer are alive (#316, TempoRules.BaseTowerCost). A base tower costs at least baseTowerCost otherwise, so a cheaper
+-- one was picked by that rule. Once per 5s per bot.
+function Push.LogBaseFirst(bot, building, cost)
+	if cost >= baseTowerCost or not isBaseTower(building) or DotaTime() < (bot._baseFirstLogAt or -999) then
+		return
+	end
+	bot._baseFirstLogAt = DotaTime() + 5
+	local alive = 0
+	for _, pid in pairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+		if IsHeroAlive(pid) then
+			alive = alive + 1
+		end
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s base-first target=%s alive=%d dist=%d cost=%.2f hp=%.2f",
+			DotaTime(),
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			(string.gsub(building:GetUnitName(), "npc_dota_", "")),
+			alive,
+			GetUnitToUnitDistance(bot, building),
+			cost,
+			Fu.GetHP(bot)
+		)
+	)
 end
 local function pickPushTarget(bot, lane, targetLocation)
 	local playerId = bot:GetPlayerID()
@@ -1283,6 +1334,7 @@ local function pickPushTarget(bot, lane, targetLocation)
 		if bestBuilding and bestCost + switchTargetMargin < lockedCost then
 			lock.target = bestBuilding
 			lock.lockUntil = now + targetLockSeconds
+			Push.LogBaseFirst(bot, bestBuilding, bestCost)
 			return bestBuilding
 		else
 			lock.lockUntil = now + 0.6
@@ -1292,6 +1344,7 @@ local function pickPushTarget(bot, lane, targetLocation)
 	if bestBuilding then
 		lock.target = bestBuilding
 		lock.lockUntil = now + targetLockSeconds
+		Push.LogBaseFirst(bot, bestBuilding, bestCost)
 		return bestBuilding
 	end
 	lock.target = nil
