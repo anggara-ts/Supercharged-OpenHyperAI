@@ -783,6 +783,11 @@ T.test("base push: no chase under a T4 or another lane's T3, and step out toward
 	T.eq(pair(R.HitHeroBehindTower(s)), "true/other-lane-tower", "another lane's T3")
 	s.otherLane = false
 	T.eq(pair(R.HitHeroBehindTower(s)), "false/advantage", "the pushed lane's own T3: as before")
+	s.towerHp = 0.2
+	T.eq(pair(R.HitHeroBehindTower(s)), "false/tower-low", "a tower under 25%, the kill first")
+	s.killTime, s.surviveTime = 10.6, 7.6
+	T.eq(pair(R.HitHeroBehindTower(s)), "true/slow-kill", "game 098 t=1445: Zeus, kill 10.6 against survive 7.6")
+	s.towerHp, s.killTime, s.surviveTime = 1, 6, 20
 	-- Step out of the Dire mid T3 (4276,3324 area) toward our bottom lane front, away from the bottom T3.
 	local tower = { x = 4000, y = 3500 }
 	local x, y, why = R.StepOutPoint(
@@ -800,13 +805,30 @@ T.test("base push: no chase under a T4 or another lane's T3, and step out toward
 	x, y, why = R.StepOutPoint(
 		tower,
 		900,
-		{ x = 4500, y = 4300 },
+		{ x = 3300, y = 3900 },
 		{ x = 5500, y = 1000 },
 		{ x = -7000, y = -6500 },
 		others
 	)
 	T.eq(why, "radial", "lane point covered: straight out from the bot's side")
+	x, y, why = R.StepOutPoint(
+		tower,
+		900,
+		{ x = 4500, y = 4300 },
+		{ x = 5500, y = 1000 },
+		{ x = -7000, y = -6500 },
+		others
+	)
+	T.eq(why, "fountain", "the bot past the tower: its side is not ours")
 	local all = { { x = 0, y = 0, reach = 99999 } }
 	x, y, why = R.StepOutPoint(tower, 900, { x = 4500, y = 4300 }, { x = 5500, y = 1000 }, nil, all)
 	T.eq(why, "lane-covered", "all covered: the lane point anyway")
+	-- Game 098 t=1446: Dire's lane front at the Radiant bottom T2 (-250,-6050); the lane point went south, past it.
+	local t2 = { x = -250, y = -6050 }
+	local direFountain = { x = 7000, y = 6400 }
+	x, y, why = R.StepOutPoint(t2, 900, { x = -181, y = -6194 }, { x = -300, y = -6900 }, direFountain, {})
+	T.eq(why, "fountain", "lane and radial points past the tower: toward our fountain")
+	T.ok(x > -250 and y > -6050, "up and right, Dire's side")
+	x, y, why = R.StepOutPoint(t2, 900, { x = 200, y = -5800 }, { x = -300, y = -6900 }, direFountain, {})
+	T.eq(why, "radial", "the bot's own side is ours")
 end)

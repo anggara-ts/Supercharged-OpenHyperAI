@@ -269,7 +269,12 @@ function PushRules.HitHeroBehindTower(s)
 	if (s.botToTarget or 0) <= (s.botToTower or 0) then
 		return false, "in-front"
 	end
+	-- Game 098 24:05 (t=1445): Zeus took Lina under the Radiant bottom T2 at 26% (`why=tower-low kill=10.6
+	-- survive=7.6`) and died 5s later. A low tower lets the chase through only when the target dies first too.
 	if (s.towerHp or 1) < 0.25 then
+		if s.killTime ~= nil and s.surviveTime ~= nil and not PushRules.KillBeforeTower(s.killTime, s.surviveTime) then
+			return true, "slow-kill"
+		end
 		return false, "tower-low"
 	end
 	-- #324 (game 097, 25:53): a base-push chase took three bots under a T4 and then toward the mid T3 while the
@@ -305,6 +310,9 @@ end
 -- the mid T3's range "toward the fountain", into mid, 2500 from the bottom lane they pushed). Candidates, best
 -- first: straight out of the reach toward our lane front (stays on the lane), straight out from the bot's side,
 -- then toward the fountain. The first that is outside every other enemy tower's reach (+200) wins.
+-- The lane and radial points count only on our side of the tower (toward our fountain): game 098 24:06 (t=1446-1450),
+-- Dire's lane front was at the Radiant bottom T2 itself and Zeus's step-out went to (-370,-7156), then (-1196,-6589),
+-- past the tower toward the Radiant fountain; he died at the tower.
 -- tower/bot/front/fountain: { x =, y = }; others: { { x =, y =, reach = } }. Returns x, y, why.
 function PushRules.StepOutPoint(tower, safe, bot, front, fountain, others)
 	local function along(px, py)
@@ -324,12 +332,21 @@ function PushRules.StepOutPoint(tower, safe, bot, front, fountain, others)
 		end
 		return true
 	end
+	local function ourSide(x, y)
+		if fountain == nil then
+			return true
+		end
+		return (x - tower.x) * (fountain.x - tower.x) + (y - tower.y) * (fountain.y - tower.y) > 0
+	end
 	local firstX, firstY, firstWhy = nil, nil, nil
 	for _, candidate in ipairs({ { front, "lane" }, { bot, "radial" }, { fountain, "fountain" } }) do
 		local point = candidate[1]
 		local x, y = nil, nil
 		if point ~= nil then
 			x, y = along(point.x, point.y)
+		end
+		if x ~= nil and candidate[2] ~= "fountain" and not ourSide(x, y) then
+			x, y = nil, nil
 		end
 		if x ~= nil then
 			if clear(x, y) then
