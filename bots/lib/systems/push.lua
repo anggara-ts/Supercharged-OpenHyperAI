@@ -3372,206 +3372,6 @@ local function getAllyLaneTower(team, lane)
 	end
 	return nil
 end
--- A camp near the gather spot to farm while the group gathers (PushRules.GatherAct): the nearest within
--- PushRules.GATHER_CAMP_RADIUS of the spot that is ours or covered by our wave (FarmRules.EnemyCampCovered: our lane
--- front on the camp's lane at least as deep toward their Ancient), not an ancient camp, no enemy hero seen within 1600
--- of it in the last 5s, and not found empty in the last 60s. Every 2s per bot. Returns { key =, location = } or nil.
-function Push.GatherCamp(bot, spot)
-	local now = DotaTime()
-	local pick = bot._gatherCampPick
-	if pick ~= nil and now - pick.at < 2 and now >= pick.at then
-		return pick.camp
-	end
-	local FarmRules = require(GetScriptDirectory() .. "/lib/systems/farm_rules")
-	local enemyAncient = GetAncient(GetOpposingTeam())
-	bot._gatherCampEmpty = bot._gatherCampEmpty or {}
-	local best, bestDist = nil, PushRules.GATHER_CAMP_RADIUS
-	for _, spawner in pairs(spot ~= nil and GetNeutralSpawners() or {}) do
-		local location = spawner ~= nil and spawner.location or nil
-		local dist = location ~= nil and getLocationToLocationDistance(location, spot) or math.huge
-		local key = location ~= nil and string.format("%.0f,%.0f", location.x, location.y) or ""
-		if
-			dist <= bestDist
-			and now >= (bot._gatherCampEmpty[key] or -999)
-			and not Fu.Site.IsAncientCamp(spawner)
-			and #(Fu.GetLastSeenEnemiesNearLoc(location, 1600) or {}) == 0
-		then
-			local allowed = not Fu.Site.IsEnemyCamp(spawner)
-			if not allowed and enemyAncient ~= nil then
-				local campLane, laneDist = nil, math.huge
-				for _, candidate in ipairs({ Lane.Top, Lane.Mid, Lane.Bot }) do
-					local along = GetAmountAlongLane(candidate, location)
-					if along ~= nil and along.distance < laneDist then
-						campLane, laneDist = candidate, along.distance
-					end
-				end
-				if campLane ~= nil then
-					local ancientLocation = enemyAncient:GetLocation()
-					allowed = FarmRules.EnemyCampCovered(
-						getLocationToLocationDistance(GetLaneFrontLocation(GetTeam(), campLane, 0), ancientLocation),
-						getLocationToLocationDistance(location, ancientLocation)
-					)
-				end
-			end
-			if allowed then
-				best, bestDist = { key = key, location = location }, dist
-			end
-		end
-	end
-	bot._gatherCampPick = { at = now, camp = best }
-	return best
-end
--- Walk to the camp and hit its weakest neutral; false (and the camp marked empty for 60s) when nothing is left there.
-function Push.GatherCampThink(bot, camp)
-	local location = camp.location
-	if GetUnitToLocationDistance(bot, location) > 600 then
-		bot:Action_MoveToLocation(location)
-		return true
-	end
-	local target = nil
-	for _, creep in ipairs(bot:GetNearbyNeutralCreeps(1000) or {}) do
-		if
-			Fu.IsValid(creep)
-			and Fu.CanBeAttacked(creep)
-			and not Fu.IsRoshan(creep)
-			and not Fu.IsTormentor(creep)
-			and GetUnitToLocationDistance(creep, location) <= 800
-			and (target == nil or creep:GetHealth() < target:GetHealth())
-		then
-			target = creep
-		end
-	end
-	if target ~= nil then
-		bot:Action_AttackUnit(target, true)
-		return true
-	end
-	bot._gatherCampEmpty = bot._gatherCampEmpty or {}
-	bot._gatherCampEmpty[camp.key] = DotaTime() + 60
-	bot._gatherCampPick = nil
-	return false
-end
--- While a push waits (PushRules.GatherAct, #12 game 099 21:18-21:55): enemy lane creeps on the bot and no enemy hero
--- near: hit that wave, or step out of the creeps' range under an enemy tower or when hurt; at the hg-gather spot with
--- nothing on it: farm a camp near the spot until the group is ready. where: "front" (the push's creep step) or "gather"
--- (the hg-gather wait at spot). Returns true when it gave an order.
--- Line: [SHy-PUSH] gather-act act= why= where= attackers= toDie= hp= camp= (on change, else every 5s).
-function Push.GatherAct(bot, where, spot)
-	-- Standing enemy towers near: the bot under one waits; a creep inside one's reach is not a target (a melee bot
-	-- would walk under it).
-	local towers, underTower = {}, false
-	for _, tower in ipairs(bot:GetNearbyTowers(1600, true) or {}) do
-		if IsStandingTower(tower) then
-			local reach = TowerReach(bot, tower) + 100
-			towers[#towers + 1] = { tower = tower, reach = reach }
-			if GetUnitToUnitDistance(bot, tower) <= reach then
-				underTower = true
-			end
-		end
-	end
-	local function outsideTowers(creep)
-		for _, entry in ipairs(towers) do
-			if GetUnitToUnitDistance(creep, entry.tower) <= entry.reach then
-				return false
-			end
-		end
-		return true
-	end
-	local attackers, creepDps, target = 0, 0, nil
-	for _, creep in ipairs(bot:GetNearbyLaneCreeps(1200, true) or {}) do
-		if Fu.IsValid(creep) and creep:GetAttackTarget() == bot then
-			attackers = attackers + 1
-			local okDps, value = pcall(function()
-				return creep:GetAttackDamage() / math.max(0.5, creep:GetSecondsPerAttack())
-			end)
-			creepDps = creepDps + (okDps and type(value) == "number" and value or 0)
-			if
-				Fu.CanBeAttacked(creep)
-				and outsideTowers(creep)
-				and (target == nil or creep:GetHealth() < target:GetHealth())
-			then
-				target = creep
-			end
-		end
-	end
-	-- Hit by a creep that no longer targets it (the push's old creep check): the wave in reach.
-	if attackers == 0 and where == "front" and bot:WasRecentlyDamagedByCreep(1.0) then
-		attackers = 1
-	end
-	if attackers > 0 and target == nil then
-		for _, creep in ipairs(bot:GetNearbyLaneCreeps(math.min(bot:GetAttackRange() + 200, 1600), true) or {}) do
-			if Fu.IsValid(creep) and Fu.CanBeAttacked(creep) and outsideTowers(creep) then
-				target = creep
-				break
-			end
-		end
-	end
-	local okIncoming, incoming = pcall(function()
-		return bot:GetActualIncomingDamage(creepDps, DAMAGE_TYPE_PHYSICAL)
-	end)
-	local dps = okIncoming and type(incoming) == "number" and incoming or creepDps
-	local toDie = bot:GetHealth() / math.max(1, dps)
-	local camp = nil
-	if where == "gather" and attackers == 0 then
-		camp = Push.GatherCamp(bot, spot)
-	end
-	local act, why = PushRules.GatherAct({
-		heroesNear = #(bot:GetNearbyHeroes(1000, true, BotMode.None) or {}),
-		creepsOnMe = attackers,
-		underTower = underTower,
-		hp = Fu.GetHP(bot),
-		toDie = toDie,
-		gathering = where == "gather",
-		camp = camp ~= nil,
-	})
-	if act == "creeps" and target == nil then
-		act, why = "wait", "no-target"
-	end
-	local acted = false
-	if act == "creeps" then
-		bot:Action_AttackUnit(target, true)
-		acted = true
-	elseif act == "wait" then
-		-- One spot per step out, kept 3s, so a bot that is still hit does not step 700 further every think.
-		local now = DotaTime()
-		local waitAt = bot._gatherWaitAt
-		if waitAt == nil or now - waitAt.at > 3 or now < waitAt.at then
-			waitAt = { at = now, location = Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 700) }
-			bot._gatherWaitAt = waitAt
-		end
-		bot:Action_MoveToLocation(waitAt.location)
-		acted = true
-	elseif act == "camp" then
-		acted = Push.GatherCampThink(bot, camp)
-		if not acted then
-			why = "camp-empty"
-		end
-	end
-	local now = DotaTime()
-	local logKey = tostring(act) .. "|" .. tostring(why)
-	if
-		act ~= nil
-		and (bot._gatherActKey ~= logKey and now >= (bot._gatherActLogAt or -999) - 4 or now >= (bot._gatherActLogAt or -999))
-		and not Fu.IsMeepoClone(bot)
-	then
-		bot._gatherActKey, bot._gatherActLogAt = logKey, now + 5
-		pcall(
-			print,
-			string.format(
-				"[SHy-PUSH] t=%.0f %s gather-act act=%s why=%s where=%s attackers=%d toDie=%.1f hp=%.2f camp=%s",
-				now,
-				ShortHeroName(bot),
-				act,
-				why,
-				where,
-				attackers,
-				math.min(toDie, 99),
-				Fu.GetHP(bot),
-				camp ~= nil and camp.key or "-"
-			)
-		)
-	end
-	return acted
-end
 function Push.PushThink(bot, lane)
 	if Fu.CanNotUseAction(bot) then
 		return
@@ -4050,6 +3850,207 @@ function Push.PushThink(bot, lane)
 		end
 	end
 end
+-- A camp near the gather spot to farm while the group gathers (PushRules.GatherAct): the nearest within
+-- PushRules.GATHER_CAMP_RADIUS of the spot that is ours or covered by our wave (FarmRules.EnemyCampCovered: our lane
+-- front on the camp's lane at least as deep toward their Ancient), not an ancient camp, no enemy hero seen within 1600
+-- of it in the last 5s, and not found empty in the last 60s. Every 2s per bot. Returns { key =, location = } or nil.
+function Push.GatherCamp(bot, spot)
+	local now = DotaTime()
+	local pick = bot._gatherCampPick
+	if pick ~= nil and now - pick.at < 2 and now >= pick.at then
+		return pick.camp
+	end
+	local FarmRules = require(GetScriptDirectory() .. "/lib/systems/farm_rules")
+	local enemyAncient = GetAncient(GetOpposingTeam())
+	bot._gatherCampEmpty = bot._gatherCampEmpty or {}
+	local best, bestDist = nil, PushRules.GATHER_CAMP_RADIUS
+	for _, spawner in pairs(spot ~= nil and GetNeutralSpawners() or {}) do
+		local location = spawner ~= nil and spawner.location or nil
+		local dist = location ~= nil and getLocationToLocationDistance(location, spot) or math.huge
+		local key = location ~= nil and string.format("%.0f,%.0f", location.x, location.y) or ""
+		if
+			dist <= bestDist
+			and now >= (bot._gatherCampEmpty[key] or -999)
+			and not Fu.Site.IsAncientCamp(spawner)
+			and #(Fu.GetLastSeenEnemiesNearLoc(location, 1600) or {}) == 0
+		then
+			local allowed = not Fu.Site.IsEnemyCamp(spawner)
+			if not allowed and enemyAncient ~= nil then
+				local campLane, laneDist = nil, math.huge
+				for _, candidate in ipairs({ Lane.Top, Lane.Mid, Lane.Bot }) do
+					local along = GetAmountAlongLane(candidate, location)
+					if along ~= nil and along.distance < laneDist then
+						campLane, laneDist = candidate, along.distance
+					end
+				end
+				if campLane ~= nil then
+					local ancientLocation = enemyAncient:GetLocation()
+					allowed = FarmRules.EnemyCampCovered(
+						getLocationToLocationDistance(GetLaneFrontLocation(GetTeam(), campLane, 0), ancientLocation),
+						getLocationToLocationDistance(location, ancientLocation)
+					)
+				end
+			end
+			if allowed then
+				best, bestDist = { key = key, location = location }, dist
+			end
+		end
+	end
+	bot._gatherCampPick = { at = now, camp = best }
+	return best
+end
+-- Walk to the camp and hit its weakest neutral; false (and the camp marked empty for 60s) when nothing is left there.
+function Push.GatherCampThink(bot, camp)
+	local location = camp.location
+	if GetUnitToLocationDistance(bot, location) > 600 then
+		bot:Action_MoveToLocation(location)
+		return true
+	end
+	local target = nil
+	for _, creep in ipairs(bot:GetNearbyNeutralCreeps(1000) or {}) do
+		if
+			Fu.IsValid(creep)
+			and Fu.CanBeAttacked(creep)
+			and not Fu.IsRoshan(creep)
+			and not Fu.IsTormentor(creep)
+			and GetUnitToLocationDistance(creep, location) <= 800
+			and (target == nil or creep:GetHealth() < target:GetHealth())
+		then
+			target = creep
+		end
+	end
+	if target ~= nil then
+		bot:Action_AttackUnit(target, true)
+		return true
+	end
+	bot._gatherCampEmpty = bot._gatherCampEmpty or {}
+	bot._gatherCampEmpty[camp.key] = DotaTime() + 60
+	bot._gatherCampPick = nil
+	return false
+end
+-- While a push waits (PushRules.GatherAct, #12 game 099 21:18-21:55): enemy lane creeps on the bot and no enemy hero
+-- near: hit that wave, or step out of the creeps' range under an enemy tower or when hurt; at the hg-gather spot with
+-- nothing on it: farm a camp near the spot until the group is ready. where: "front" (the push's creep step) or "gather"
+-- (the hg-gather wait at spot). Returns true when it gave an order.
+-- Line: [SHy-PUSH] gather-act act= why= where= attackers= toDie= hp= camp= (on change, else every 5s).
+function Push.GatherAct(bot, where, spot)
+	-- Standing enemy towers near: the bot under one waits; a creep inside one's reach is not a target (a melee bot
+	-- would walk under it).
+	local towers, underTower = {}, false
+	for _, tower in ipairs(bot:GetNearbyTowers(1600, true) or {}) do
+		if IsStandingTower(tower) then
+			local reach = TowerReach(bot, tower) + 100
+			towers[#towers + 1] = { tower = tower, reach = reach }
+			if GetUnitToUnitDistance(bot, tower) <= reach then
+				underTower = true
+			end
+		end
+	end
+	local function outsideTowers(creep)
+		for _, entry in ipairs(towers) do
+			if GetUnitToUnitDistance(creep, entry.tower) <= entry.reach then
+				return false
+			end
+		end
+		return true
+	end
+	local attackers, creepDps, target = 0, 0, nil
+	for _, creep in ipairs(bot:GetNearbyLaneCreeps(1200, true) or {}) do
+		if Fu.IsValid(creep) and creep:GetAttackTarget() == bot then
+			attackers = attackers + 1
+			local okDps, value = pcall(function()
+				return creep:GetAttackDamage() / math.max(0.5, creep:GetSecondsPerAttack())
+			end)
+			creepDps = creepDps + (okDps and type(value) == "number" and value or 0)
+			if
+				Fu.CanBeAttacked(creep)
+				and outsideTowers(creep)
+				and (target == nil or creep:GetHealth() < target:GetHealth())
+			then
+				target = creep
+			end
+		end
+	end
+	-- Hit by a creep that no longer targets it (the push's old creep check): the wave in reach.
+	if attackers == 0 and where == "front" and bot:WasRecentlyDamagedByCreep(1.0) then
+		attackers = 1
+	end
+	if attackers > 0 and target == nil then
+		for _, creep in ipairs(bot:GetNearbyLaneCreeps(math.min(bot:GetAttackRange() + 200, 1600), true) or {}) do
+			if Fu.IsValid(creep) and Fu.CanBeAttacked(creep) and outsideTowers(creep) then
+				target = creep
+				break
+			end
+		end
+	end
+	local okIncoming, incoming = pcall(function()
+		return bot:GetActualIncomingDamage(creepDps, DAMAGE_TYPE_PHYSICAL)
+	end)
+	local dps = okIncoming and type(incoming) == "number" and incoming or creepDps
+	local toDie = bot:GetHealth() / math.max(1, dps)
+	local camp = nil
+	if where == "gather" and attackers == 0 then
+		camp = Push.GatherCamp(bot, spot)
+	end
+	local act, why = PushRules.GatherAct({
+		heroesNear = #(bot:GetNearbyHeroes(1000, true, BotMode.None) or {}),
+		creepsOnMe = attackers,
+		underTower = underTower,
+		hp = Fu.GetHP(bot),
+		toDie = toDie,
+		gathering = where == "gather",
+		camp = camp ~= nil,
+	})
+	if act == "creeps" and target == nil then
+		act, why = "wait", "no-target"
+	end
+	local acted = false
+	if act == "creeps" then
+		bot:Action_AttackUnit(target, true)
+		acted = true
+	elseif act == "wait" then
+		-- One spot per step out, kept 3s, so a bot that is still hit does not step 700 further every think.
+		local now = DotaTime()
+		local waitAt = bot._gatherWaitAt
+		if waitAt == nil or now - waitAt.at > 3 or now < waitAt.at then
+			waitAt = { at = now, location = Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 700) }
+			bot._gatherWaitAt = waitAt
+		end
+		bot:Action_MoveToLocation(waitAt.location)
+		acted = true
+	elseif act == "camp" then
+		acted = Push.GatherCampThink(bot, camp)
+		if not acted then
+			why = "camp-empty"
+		end
+	end
+	local now = DotaTime()
+	local logKey = tostring(act) .. "|" .. tostring(why)
+	if
+		act ~= nil
+		and (bot._gatherActKey ~= logKey and now >= (bot._gatherActLogAt or -999) - 4 or now >= (bot._gatherActLogAt or -999))
+		and not Fu.IsMeepoClone(bot)
+	then
+		bot._gatherActKey, bot._gatherActLogAt = logKey, now + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s gather-act act=%s why=%s where=%s attackers=%d toDie=%.1f hp=%.2f camp=%s",
+				now,
+				ShortHeroName(bot),
+				act,
+				why,
+				where,
+				attackers,
+				math.min(toDie, 99),
+				Fu.GetHP(bot),
+				camp ~= nil and camp.key or "-"
+			)
+		)
+	end
+	return acted
+end
+
 function Push.TryClearingOtherLaneHighGround(bot, location)
 	local gameState = getGameState()
 	local unitState = getUnitState()
