@@ -493,7 +493,7 @@ end)
 
 T.test("roshan drop: an ally with no room is left out of the Banner claim", function()
 	-- Game 099, 44:08: Earth Spirit's bag was full (room skip why=bag-full) but kept the claim; nobody took it.
-	local _, Item, team, loc = claimScene({ 0, 0, 0, 0, 0 })
+	local _, Item, team, loc, printed = claimScene({ 0, 0, 0, 0, 0 })
 	local filler = {
 		GetName = function()
 			return "item_branches"
@@ -512,8 +512,11 @@ T.test("roshan drop: an ally with no room is left out of the Banner claim", func
 		T.ok(not Item.ShouldClaimRoshanDrop(team[slot], loc, "item_roshans_banner"), "slot " .. slot .. ": bag full")
 	end
 	T.ok(Item.ShouldClaimRoshanDrop(team[5], loc, "item_roshans_banner"), "the one ally with room takes it")
-	-- a free slot but a bag-full skip a moment ago (the 30s no-room window): still left out
+	T.eq(printed("room pass roshans_banner why=bag%-full"), 4, "each full bag says it passed, once")
+	Stub.time = Stub.time + 1
+	Item.ShouldClaimRoshanDrop(team[1], loc, "item_roshans_banner")
+	T.eq(printed("room pass roshans_banner why=bag%-full"), 4, "not again within 30s")
+	-- a free backpack slot is room: the Banner goes there
 	team[1]._items[8] = nil
-	team[1]._roshNoRoomUntil = Stub.time + 30
-	T.ok(not Item.ShouldClaimRoshanDrop(team[1], loc, "item_roshans_banner"), "slot 1 in its no-room window")
+	T.eq(Item.RoshanHasRoom(team[1]), true, "slot 8 free")
 end)

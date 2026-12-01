@@ -1654,21 +1654,21 @@ local function RoshanDropCandidate(hero, itemName)
 	end
 	-- No room for a Banner, Cheese or Refresher Shard: left out, so the claim falls to the next ally (#15 game 099,
 	-- 44:08: `room skip roshans_banner why=bag-full` for Earth Spirit, who kept the claim; nobody took the Banner).
-	-- Room is any free slot 0-8: a free main slot takes it, a free backpack slot takes the main item put down for
-	-- it (or the Banner itself). A bag-full skip (_roshNoRoomUntil) counts as no room too. The Aegis has its own
-	-- claim (AegisCandidates: canTake).
-	if Item.RoshanClaimKind(itemName) ~= "aegis" then
-		if DotaTime() < (hero._roshNoRoomUntil or -1) then
-			return false
-		end
-		for slot = 0, 8 do
-			if hero:GetItemInSlot(slot) == nil then
-				return true
-			end
-		end
+	-- The Aegis has its own claim (AegisCandidates: canTake).
+	if Item.RoshanClaimKind(itemName) ~= "aegis" and not Item.RoshanHasRoom(hero) then
 		return false
 	end
 	return true
+end
+-- Room is any free slot 0-8: a free main slot takes the item, a free backpack slot takes the main item put down for
+-- it (or the Banner itself).
+function Item.RoshanHasRoom(hero)
+	for slot = 0, 8 do
+		if hero:GetItemInSlot(slot) == nil then
+			return true
+		end
+	end
+	return false
 end
 local function HeroShort(unit)
 	return (string.gsub(unit:GetUnitName(), "npc_dota_hero_", ""))
@@ -1866,7 +1866,32 @@ function Item.AegisClaim(loc)
 end
 function Item.ShouldClaimRoshanDrop(bot, loc, itemName)
 	local kind = Item.RoshanClaimKind(itemName)
-	if kind == nil or loc == nil or not RoshanDropCandidate(bot, itemName) then
+	if kind == nil or loc == nil then
+		return false
+	end
+	if not RoshanDropCandidate(bot, itemName) then
+		-- A bag too full for it near the item: passed over, the next ally claims it (#15, game 099). Once per 30s per
+		-- bot: [SHy-ROSH] room pass <item> why=bag-full dist=
+		if
+			kind ~= "aegis"
+			and bot:IsAlive()
+			and not Item.HasItem(bot, itemName)
+			and not Item.RoshanHasRoom(bot)
+			and GetUnitToLocationDistance(bot, loc) <= 4000
+			and DotaTime() >= (bot._roshPassLogAt or -99)
+		then
+			bot._roshPassLogAt = DotaTime() + 30
+			pcall(
+				print,
+				string.format(
+					"[SHy-ROSH] t=%.0f %s room pass %s why=bag-full dist=%.0f",
+					DotaTime(),
+					HeroShort(bot),
+					ItemShort(itemName),
+					GetUnitToLocationDistance(bot, loc)
+				)
+			)
+		end
 		return false
 	end
 	if kind == "aegis" then
