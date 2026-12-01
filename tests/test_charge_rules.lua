@@ -135,7 +135,7 @@ T.test("charge rules: the near charges (engage, an ally's target)", function()
 		T.eq(R.ChargeSkipWhy(near(kind, { selfHp = 0.3 })), "low-hp", kind .. ": under 40%")
 		T.eq(R.ChargeSkipWhy(near(kind, { retreating = true })), "retreat", kind .. ": retreating")
 		T.eq(R.ChargeSkipWhy(near(kind, { tower = true })), "tower", kind .. ": 2 vs 2 under their tower")
-		T.eq(R.ChargeSkipWhy(near(kind, { tower = true, allies = 2 })), nil, kind .. ": 3 vs 2 under the tower")
+		T.eq(R.ChargeSkipWhy(near(kind, { tower = true, allies = 3 })), nil, kind .. ": 3 allies vs 2 there already")
 		T.eq(R.ChargeSkipWhy(near(kind, { hitBy = 0 })), nil, kind .. ": no gank rule (save only)")
 	end
 end)
