@@ -40,6 +40,10 @@ function WindowStay.ForBot(bot)
 	end
 	bot._windowStayFrame = now
 	local dead, deadLong, respawnIn = KillWindow.DeadCounts()
+	if (dead or 0) < WindowRules.DEAD and bot._windowStayAct == nil then
+		-- No window (most of the game): nothing else to read.
+		return nil
+	end
 	local hp = bot:GetHealth() / math.max(1, bot:GetMaxHealth())
 	local s = {
 		dead = dead,
@@ -58,6 +62,8 @@ function WindowStay.ForBot(bot)
 	-- Asked only when the rest could apply (a frame's nearby list is not free).
 	if not s.channeling and WindowRules.Open(s) then
 		s.enemiesNear = EnemiesNear(bot)
+		local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+		s.enemyFountainDist = GetUnitToLocationDistance(bot, Fu.GetEnemyFountain())
 	end
 	local act, why = WindowRules.Stay(s)
 	if why == "channel" then

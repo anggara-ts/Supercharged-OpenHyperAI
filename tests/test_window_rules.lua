@@ -84,3 +84,19 @@ T.test("opened lane: T3 down and a barracks standing and hit; the last pick stay
 	lanes[1].allies = 2
 	T.eq(R.OpenedLane({ lanes = lanes }), 1, "more of us there")
 end)
+
+T.test("WindowStay runs on the stub: no window, no opened lane", function()
+	T.stub.reset({ hero = "npc_dota_hero_lina" })
+	local WindowStay = require(GetScriptDirectory() .. "/lib/systems/window_stay")
+	local bot = GetBot()
+	T.eq(WindowStay.ForBot(bot), nil, "no enemy dead")
+	T.eq(WindowStay.ForBot(bot), nil, "same frame, cached")
+	T.eq(WindowStay.OpenedLane(nil, { 0, 0, 0 }), nil, "no barracks hit")
+	T.eq(WindowStay.OpenedLane(1), nil, "was not open")
+end)
+
+T.test("an enemy fountain near keeps the retreat's run from it", function()
+	local R = rules()
+	T.eq(R.Stay(lina({ enemyFountainDist = 1500 })), nil)
+	T.eq(R.Stay(lina({ enemyFountainDist = 4000 })), "stay")
+end)

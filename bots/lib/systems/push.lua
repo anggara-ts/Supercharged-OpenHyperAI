@@ -250,8 +250,11 @@ local function WindowLane(bot, lane, adv)
 		end
 	end
 	if why ~= nil then
+		local oldTarget = adv.laneTarget
 		adv.laneTarget = getLaneTargetBuilding(adv.lane)
-		if (adv.lane ~= was or why == "opened") and not Fu.IsMeepoClone(bot) then
+		-- An "opened" keep prints once per new target (the lane does not change).
+		local keptNew = why == "opened" and adv.laneTarget ~= oldTarget
+		if (adv.lane ~= was or keptNew) and not Fu.IsMeepoClone(bot) then
 			pcall(
 				print,
 				string.format(

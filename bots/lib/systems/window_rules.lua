@@ -17,6 +17,7 @@ WindowRules.HOME_HP = 0.20 -- under this a hero still goes home
 WindowRules.HOME_KEEP_HP = 0.40 -- a hero sent home keeps going until this (HP ticking around 0.20 must not flip it)
 WindowRules.CREEP_HP = 0.35 -- creeps hitting a hero under this: step out of them
 WindowRules.FOUNTAIN_MIN = 6000 -- nearer the own fountain the usual rules stay (topping up, the heal-trip floor)
+WindowRules.ENEMY_FOUNTAIN_MIN = 2000 -- nearer their fountain the retreat's run from it stays (it runs at 1560)
 
 -- The window (s.dead: enemies dead with 5s+ of respawn left, s.deadLong: with 20s+ left, s.respawnIn: the shortest
 -- respawn left, KillWindow.DeadCounts; s.alliesAlive, s.enemiesAlive). One enemy about to come back does not close it
@@ -33,7 +34,7 @@ end
 
 -- What a hurt hero does in the window. s: the window inputs above, plus
 --   hp (0-1), enemiesNear (enemy heroes within 1600), towerFire / creepFire (hit by a tower / creeps in the last
---   1.5s), stuck (rooted, stunned or hexed), fountainDist, channeling (a TP or another channel in progress),
+--   1.5s), stuck (rooted, stunned or hexed), fountainDist, enemyFountainDist, channeling (a TP or another channel),
 --   wasHome (this rule sent the hero home and he has not healed past HOME_KEEP_HP)
 -- Returns nil (no window: the usual retreat and TP rules), or:
 --   "home"     go home as usual: under HOME_HP, or stuck under tower fire
@@ -52,6 +53,10 @@ function WindowRules.Stay(s)
 	end
 	if (s.fountainDist or 0) <= WindowRules.FOUNTAIN_MIN then
 		return nil, "home-side"
+	end
+	-- Their fountain shoots: the retreat's run from it (Retreat.ShouldRun, 1560) stays.
+	if (s.enemyFountainDist or math.huge) <= WindowRules.ENEMY_FOUNTAIN_MIN then
+		return nil, "enemy-fountain"
 	end
 	local hp = s.hp or 1
 	if hp < WindowRules.HOME_HP or (s.wasHome and hp < WindowRules.HOME_KEEP_HP) then
