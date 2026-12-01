@@ -376,6 +376,24 @@ T.test("high ground: hg-fight and hg-back do not flip inside the hold (#294, gam
 	T.eq(R.HoldHighGroundStep("hg-back", nil, 0), "hg-back", "no earlier step")
 end)
 
+T.test("high ground: re-entering hg-fight after another step restarts the hold (#294, game 100 t=2539)", function()
+	local R = rules()
+	-- Huskar: hg-fight 437s earlier, then group-up, now hg-fight again: a new entry.
+	T.eq(R.HighGroundPairEntered("hg-fight", "hg-fight", "hg-fight", "group-up", 0.2), true, "after group-up")
+	T.eq(R.HighGroundPairEntered("hg-fight", "hg-fight", "hg-fight", "hg-wave", 0.2), true, "after hg-wave")
+	T.eq(R.HighGroundPairEntered("hg-fight", "hg-fight", "hg-fight", "hg-fight", 0.2), false, "still on it")
+	T.eq(
+		R.HighGroundPairEntered("hg-fight", "hg-fight", "hg-fight", "hg-fight", R.HG_STEP_GAP + 1),
+		true,
+		"after a gap"
+	)
+	T.eq(R.HighGroundPairEntered("hg-fight", "hg-fight", "hg-fight", nil, nil), true, "no step before")
+	T.eq(R.HighGroundPairEntered("hg-back", "hg-back", "hg-fight", "hg-fight", 0.2), true, "a switch")
+	-- A back read kept as hg-fight by the hold is not a new entry, or a wave between would hold the fight forever.
+	T.eq(R.HighGroundPairEntered("hg-fight", "hg-back", "hg-fight", "hg-wave", 0.2), false, "held, not entered")
+	T.eq(R.HighGroundPairEntered("hg-wave", "hg-wave", "hg-fight", "hg-fight", 0.2), false, "other steps never")
+end)
+
 T.test("group-up: an assigned bot groups up only for a siege on its own rim (#294, game 099)", function()
 	local R = rules()
 	-- Keeper of the Light, assigned mid, siege on top: neither lane read takes the group-up.

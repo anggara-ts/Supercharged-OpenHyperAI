@@ -2444,6 +2444,8 @@ end
 local function DefendStep(bot, lane, step, why, order, target, info)
 	local now = DotaTime()
 	local targetLoc = order == "attack" and target:GetLocation() or target
+	-- The step this think took, for DefendLaneRules.HighGroundPairEntered on the next think (#294, game 100).
+	bot._hgPrevStep, bot._hgPrevStepAt = step, now
 	-- Throttled per step name, so two steps that alternate print at most twice per 5s.
 	bot._defendStepLogAt = bot._defendStepLogAt or {}
 	if info.forceLog or now >= (bot._defendStepLogAt[step] or -999) then
@@ -2888,14 +2890,24 @@ function Defend.DefendThink(bot, lane)
 	})
 	-- hg-fight and hg-back flip on one think's strength read (#294, game 095 t=4043: both in one second, heroes=4
 	-- allies=2): the other of the two waits DefendLaneRules.HG_STEP_HOLD seconds.
+	-- The clock restarts on a switch and on a re-entry after another step (#294, game 100 t=2539: Huskar's hg-fight
+	-- after group-up kept a 437s-old stamp, so hg-back followed in the same second). since= then reads the seconds
+	-- since the bot last entered the step it leaves.
+	local rawStep = step
 	step = DefendLaneRules.HoldHighGroundStep(step, bot._hgFightBackStep, now - (bot._hgFightBackAt or -999))
-	if step == "hg-fight" or step == "hg-back" then
-		if step ~= bot._hgFightBackStep then
-			bot._hgFightBackStep, bot._hgFightBackAt = step, now
-			-- Every switch prints (the per-step throttle would hide it), so `step=hg-back last=hg-fight since=` reads
-			-- how long the bot held the other step.
-			info.forceLog = true
-		end
+	if
+		DefendLaneRules.HighGroundPairEntered(
+			step,
+			rawStep,
+			bot._hgFightBackStep,
+			bot._hgPrevStep,
+			now - (bot._hgPrevStepAt or -999)
+		)
+	then
+		-- Every switch prints (the per-step throttle would hide it), so `step=hg-back last=hg-fight since=` reads
+		-- how long ago the bot entered the other step. A re-entry of the same step does not print.
+		info.forceLog = step ~= bot._hgFightBackStep
+		bot._hgFightBackStep, bot._hgFightBackAt = step, now
 	end
 	local why = rimLane ~= nil and "base-assigned"
 		or (baseDefence and "base-unassigned" or (tier == 3 and "t3" or "lane"))

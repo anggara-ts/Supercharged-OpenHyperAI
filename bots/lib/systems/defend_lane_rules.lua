@@ -159,6 +159,29 @@ function DefendLaneRules.HoldHighGroundStep(step, last, since)
 	return step
 end
 
+-- A think without a high-ground step for this long (out of the defend mode, a TP, a skipped think) ends the bot's run
+-- on its last step. A choice above the think interval, not game data.
+DefendLaneRules.HG_STEP_GAP = 1
+-- Does this think start the hold clock (bot._hgFightBackAt) again? (#294, game 100 t=2539: Huskar took hg-fight after
+-- group-up with a stamp from 437s earlier and switched to hg-back in the same second; 12 such switches under 3s.)
+-- A switch between the two always does. Re-entering the same step after another step (hg-wave, group-up, hg-spot) or
+-- after a gap does too, but only when the bot's own read picked it: a step HoldHighGroundStep kept is not a new entry,
+-- or a back read between wave reads would keep the fight forever.
+--   step: the step after HoldHighGroundStep; rawStep: HighGroundStep's read; pairLast: bot._hgFightBackStep;
+--   prevStep / prevGap: the step of the bot's last DefendStep and the seconds since it.
+function DefendLaneRules.HighGroundPairEntered(step, rawStep, pairLast, prevStep, prevGap)
+	if step ~= "hg-fight" and step ~= "hg-back" then
+		return false
+	end
+	if step ~= pairLast then
+		return true
+	end
+	if rawStep ~= step then
+		return false
+	end
+	return prevStep ~= step or (prevGap or math.huge) > DefendLaneRules.HG_STEP_GAP
+end
+
 -- Does this lane's read take the siege group-up? Only the siege's own lane, and for a bot with a rim assignment only
 -- when the siege is on that rim (#294, game 099 t=2431-2451: Keeper of the Light, assigned mid, logged `group-up
 -- lane=top` and `hg-step lane=mid` in turn every 2s; the group-up reason is kept by the base gate, so the top read won
