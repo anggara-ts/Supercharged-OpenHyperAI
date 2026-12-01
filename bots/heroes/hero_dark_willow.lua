@@ -844,8 +844,7 @@ function X.EndShadowRealm(realm, since, endedAt)
 			realm.tookAt ~= nil and string.format("%.2f", realm.tookAt) or "no",
 			realm.hold and "yes" or "no",
 			tostring(realm.rule or realm.why),
-			realm.startLoc ~= nil and realm.lastLoc ~= nil and math.floor(Fu.GetDistance(realm.startLoc, realm.lastLoc))
-				or -1,
+			X.RealmMoved(realm),
 			realm.moves or 0,
 			realm.ticks or 0,
 			ShadowRealmRules.TopBlocker(realm.block),
@@ -923,6 +922,14 @@ function X.RealmMoveBlocker()
 		return "invuln"
 	end
 	return "other"
+end
+-- How far she got from the spot where she cast the realm (her last tick in it), or -1.
+function X.RealmMoved(realm)
+	local a, b = realm.startLoc, realm.lastLoc
+	if a == nil or b == nil then
+		return -1
+	end
+	return math.floor(math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2))
 end
 function X.NoteRealmBlock(realm, why)
 	realm.block = realm.block or {}
