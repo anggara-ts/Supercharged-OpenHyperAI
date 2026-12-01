@@ -66,6 +66,38 @@ function DuelRules.RetreatHold(held, now, desire, stillHit)
 	return desire, false
 end
 
+-- The "leave" lift (game 098: 11 [SHy-FLIP] windows of 6+ changes with one enemy near showed retreat:0.75 for about
+-- a second between laning or attack, against 1 in game 097; earth_spirit t=109-124 flipped laning/retreat 8 times at
+-- 65% HP). A leave now lasts LEAVE_KEEP seconds after its last "leave" read, hit or not, and a "take" ends it.
+-- Before LANING_SECONDS a leave above LANING_LEAVE_HP is not lifted: lane trades at that HP are the laning mode's own
+-- (lina t=246 at 96%, death_prophet t=602 at 93%). Under LOW_HP the lift is LOW_DESIRE, over Valve's attack mode at
+-- 0.95 (huskar t=1155-1165 at 20%: attack 0.95 / retreat 0.75 six times).
+-- s: { verdict, now, untilAt, hp }. Returns desire (nil: no lift), the new untilAt.
+DuelRules.LEAVE_KEEP = 3
+DuelRules.LANING_SECONDS = 600
+DuelRules.LANING_LEAVE_HP = 0.6
+DuelRules.LOW_HP = 0.4
+DuelRules.LOW_DESIRE = 0.96
+function DuelRules.LeaveLift(s)
+	local untilAt = s.untilAt
+	if s.verdict == "take" then
+		return nil, nil
+	end
+	if s.verdict == "leave" then
+		if (s.now or 0) < DuelRules.LANING_SECONDS and (s.hp or 1) >= DuelRules.LANING_LEAVE_HP then
+			return nil, nil
+		end
+		untilAt = s.now + DuelRules.LEAVE_KEEP
+	end
+	if untilAt == nil or s.now >= untilAt then
+		return nil, nil
+	end
+	if (s.hp or 1) < DuelRules.LOW_HP then
+		return DuelRules.LOW_DESIRE, untilAt
+	end
+	return DuelRules.LEAVE_DESIRE, untilAt
+end
+
 local function Short(unit)
 	return (string.gsub(unit:GetUnitName() or "?", "npc_dota_hero_", ""))
 end
@@ -145,7 +177,7 @@ function DuelRules.Read(bot)
 	return cache.verdict, cache.target
 end
 
--- Wraps the retreat mode's GetDesire: "leave" lifts it to LEAVE_DESIRE, and a dropped retreat is kept 2s while a
+-- Wraps the retreat mode's GetDesire: "leave" lifts it (DuelRules.LeaveLift), and a dropped retreat is kept 2s while a
 -- hero still hits the bot ([SHy-FLIP] retreat-hold).
 function DuelRules.WrapRetreat(getDesire)
 	if getDesire == nil then
@@ -161,8 +193,15 @@ function DuelRules.WrapRetreat(getDesire)
 			local now = DotaTime()
 			local out = desire
 			local verdict = DuelRules.Read(bot)
-			if verdict == "leave" and out < DuelRules.LEAVE_DESIRE then
-				out = DuelRules.LEAVE_DESIRE
+			local lift
+			lift, bot._duelLeaveUntil = DuelRules.LeaveLift({
+				verdict = verdict,
+				now = now,
+				untilAt = bot._duelLeaveUntil,
+				hp = bot:GetHealth() / math.max(1, bot:GetMaxHealth()),
+			})
+			if lift ~= nil and out < lift then
+				out = lift
 			end
 			local stillHit = bot:WasRecentlyDamagedByAnyHero(1.5)
 			local heldDesire, holding =
