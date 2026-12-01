@@ -1234,6 +1234,120 @@ local function isOuterTower(unit)
 		or unit == GetTower(enemyTeam, Tower.Bot2)
 end
 local outerTowerCost = 0.2
+-- The team's measured building damage (#316, game 100): every 0.5s the HP of the enemy buildings the team can see is
+-- sampled; dmg5s is the HP they lost over the last 5s, summed. The last reading above 0 is kept DMG5S_KEEP seconds, so
+-- a fight or a Glyph between two buildings does not erase it. Per team (both teams' bots share this module).
+Push.buildingHp = {}
+Push.DMG5S_KEEP = 20
+function Push.SampleBuildingDamage(now)
+	local team = GetTeam()
+	local state = Push.buildingHp[team]
+	if state == nil then
+		state = { at = -999, samples = {}, dmg5s = 0, dmgAt = -999 }
+		Push.buildingHp[team] = state
+	end
+	if now - state.at < 0.5 then
+		return state
+	end
+	state.at = now
+	local total = 0
+	for _, building in ipairs(getUnitState().enemyBuildings or {}) do
+		if building ~= nil and not building:IsNull() and building:IsAlive() then
+			local loc = building:GetLocation()
+			local key = string.format("%s@%.0f,%.0f", building:GetUnitName() or "?", loc.x, loc.y)
+			local list = state.samples[key] or {}
+			state.samples[key] = list
+			local hp = building:GetHealth()
+			list[#list + 1] = { t = now, hp = hp }
+			while #list > 1 and list[1].t < now - 5 do
+				table.remove(list, 1)
+			end
+			total = total + math.max(0, list[1].hp - hp)
+		end
+	end
+	if total > 0 then
+		state.dmg5s, state.dmgAt = total, now
+	end
+	return state
+end
+
+-- Does base-first fit the window (TempoRules.BaseFirstFits)? Once per frame per team. Log: [SHy-PUSH] base-first-check
+-- on a change of the answer, and every 10s while it is not "fits".
+Push.baseFirstCache = {}
+function Push.BaseFirstFit(bot)
+	local team = GetTeam()
+	local now = DotaTime()
+	local cache = Push.baseFirstCache[team]
+	if cache ~= nil and cache.at == now then
+		return cache.fits, cache
+	end
+	local damage = Push.SampleBuildingDamage(now)
+	local dmg5s = now - damage.dmgAt <= Push.DMG5S_KEEP and damage.dmg5s or 0
+	local enemyTeam = GetOpposingTeam()
+	local hpLeft, t4Alive = 0, 0
+	for _, id in ipairs({ Tower.Base1, Tower.Base2 }) do
+		local t4 = GetTower(enemyTeam, id)
+		if t4 ~= nil and t4:IsAlive() then
+			hpLeft = hpLeft + t4:GetHealth()
+			t4Alive = t4Alive + 1
+		end
+	end
+	if t4Alive == 0 then
+		local ancient = GetAncient(enemyTeam)
+		hpLeft = ancient ~= nil and ancient:IsAlive() and ancient:GetHealth() or 0
+	end
+	local barracksHit = false
+	for _, id in ipairs({
+		Barracks.TopMelee,
+		Barracks.TopRanged,
+		Barracks.MidMelee,
+		Barracks.MidRanged,
+		Barracks.BotMelee,
+		Barracks.BotRanged,
+	}) do
+		local rax = GetBarracks(enemyTeam, id)
+		if rax ~= nil and rax:IsAlive() and rax:GetHealth() < rax:GetMaxHealth() then
+			barracksHit = true
+		end
+	end
+	local window = KillWindow.WindowLeft()
+	local fits, need, why = TempoRules.BaseFirstFits(hpLeft, dmg5s, window, barracksHit)
+	local last = cache
+	cache = {
+		at = now,
+		fits = fits,
+		why = why,
+		need = need,
+		window = window,
+		dmg5s = dmg5s,
+		hpLeft = hpLeft,
+		t4Alive = t4Alive,
+		barracksHit = barracksHit,
+		logAt = last ~= nil and last.logAt or -999,
+	}
+	Push.baseFirstCache[team] = cache
+	if (last == nil or last.why ~= why) or (why ~= "fits" and now >= cache.logAt) then
+		cache.logAt = now + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s base-first-check fits=%s why=%s need=%s window=%s dmg5s=%d hpLeft=%d t4=%d barracksHit=%s",
+				now,
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				tostring(fits),
+				why,
+				need ~= nil and string.format("%.0f", need) or "-",
+				window ~= nil and string.format("%.0f", window) or "-",
+				math.floor(dmg5s),
+				math.floor(hpLeft),
+				t4Alive,
+				tostring(barracksHit)
+			)
+		)
+	end
+	return fits, cache
+end
+
 local function getBuildingCost(bot, building, targetLocation)
 	if not isAttackableBuilding(building) then
 		return math.huge
@@ -1271,7 +1385,13 @@ local function getBuildingCost(bot, building, targetLocation)
 				alliesAlive = alliesAlive + 1
 			end
 		end
-		baseCost = TempoRules.BaseTowerCost(baseTowerCost, enemiesAlive, Fu.GetHP(bot), alliesAlive)
+		-- Only when the window covers both T4s at the team's measured damage (#316, game 100); otherwise a barracks
+		-- that has taken hits is kept (Push.BaseFirstFit, TempoRules.BaseFirstFits).
+		local fits = nil
+		if enemiesAlive <= TempoRules.BASE_FIRST_ALIVE then
+			fits = Push.BaseFirstFit(bot)
+		end
+		baseCost = TempoRules.BaseTowerCost(baseTowerCost, enemiesAlive, Fu.GetHP(bot), alliesAlive, fits)
 	end
 	local distance = GetUnitToUnitDistance(bot, building)
 	if distance > maxTargetDistance then
@@ -1295,21 +1415,28 @@ function Push.LogBaseFirst(bot, building, cost)
 			alive = alive + 1
 		end
 	end
+	local check = Push.baseFirstCache[GetTeam()] or {}
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUSH] t=%.0f %s base-first target=%s alive=%d dist=%d cost=%.2f hp=%.2f",
+			"[SHy-PUSH] t=%.0f %s base-first target=%s alive=%d dist=%d cost=%.2f hp=%.2f why=%s need=%s window=%s dmg5s=%d",
 			DotaTime(),
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 			(string.gsub(building:GetUnitName(), "npc_dota_", "")),
 			alive,
 			GetUnitToUnitDistance(bot, building),
 			cost,
-			Fu.GetHP(bot)
+			Fu.GetHP(bot),
+			tostring(check.why or "-"),
+			check.need ~= nil and string.format("%.0f", check.need) or "-",
+			check.window ~= nil and string.format("%.0f", check.window) or "-",
+			math.floor(check.dmg5s or 0)
 		)
 	)
 end
 local function pickPushTarget(bot, lane, targetLocation)
+	-- Keeps the team's building damage read for the base-first check (#316); at most every 0.5s per team.
+	Push.SampleBuildingDamage(DotaTime())
 	local playerId = bot:GetPlayerID()
 	targetLocks[playerId] = targetLocks[playerId] or {}
 	targetLocks[playerId][lane] = targetLocks[playerId][lane] or {}

@@ -178,8 +178,12 @@ TempoRules.CALL_BLOCK = 180
 TempoRules.BASE_FIRST_ALIVE = 2
 TempoRules.BASE_FIRST_COST = -0.6
 TempoRules.BASE_FIRST_HP = 0.4
-function TempoRules.BaseTowerCost(normalCost, enemiesAlive, hp, alliesAlive)
+-- fits: TempoRules.BaseFirstFits's answer (nil: not checked); false keeps the usual order (barracks first).
+function TempoRules.BaseTowerCost(normalCost, enemiesAlive, hp, alliesAlive, fits)
 	if enemiesAlive == nil or enemiesAlive > TempoRules.BASE_FIRST_ALIVE then
+		return normalCost
+	end
+	if fits == false then
 		return normalCost
 	end
 	if hp ~= nil and hp < TempoRules.BASE_FIRST_HP then
@@ -189,6 +193,37 @@ function TempoRules.BaseTowerCost(normalCost, enemiesAlive, hp, alliesAlive)
 		return normalCost
 	end
 	return TempoRules.BASE_FIRST_COST
+end
+
+-- Base-first only when the window lets it end in a building that matters (#316, game 100 35:21-36:08): with four
+-- Dire heroes dead (`alive=1`) the bots left `badguys_melee_rax_top`, hit from t=2098 to 2106, for a T4 at t=2121;
+-- the T4 read `hp=1299 dmg5s=1011` at 2157, the window ended at 2168 with both T4s standing, and the barracks stood
+-- 7 more minutes. The Ancient needs both T4s, so one T4 taken in a window gains nothing a barracks would not.
+--   hpLeft     HP of the base-first targets left: both T4s (the alive ones), or the Ancient once both are down
+--   dmg5s      the team's measured building damage over the last 5s (nil or 0: not measured)
+--   windowLeft seconds until the next enemy hero respawns (KillWindow.WindowLeft; nil: none dead)
+--   barracksHit an enemy barracks has taken hits (HP under its maximum)
+-- Returns fits (true: base-first may go on), the seconds needed (nil when not measured) and why:
+-- fits | short (the window is too short) | unmeasured / no-window (no damage read or no window: base-first only while
+-- no barracks has taken hits, so a hit barracks is kept).
+-- BASE_FIRST_WALK: seconds for the walk between the two T4s and onto the first one (about 1000 apart; a choice, not
+-- game data).
+TempoRules.BASE_FIRST_WALK = 6
+function TempoRules.BaseFirstFits(hpLeft, dmg5s, windowLeft, barracksHit)
+	if (hpLeft or 0) <= 0 then
+		return true, 0, "fits"
+	end
+	if dmg5s == nil or dmg5s <= 0 then
+		return not barracksHit, nil, "unmeasured"
+	end
+	local need = hpLeft / (dmg5s / 5) + TempoRules.BASE_FIRST_WALK
+	if windowLeft == nil then
+		return not barracksHit, need, "no-window"
+	end
+	if need <= windowLeft then
+		return true, need, "fits"
+	end
+	return false, need, "short"
 end
 
 -- The fillers (npc_dota_<team>_fillers, the small base buildings) come after every tower, barracks and the Ancient,
