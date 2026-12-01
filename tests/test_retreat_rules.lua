@@ -7,7 +7,8 @@ local function rules()
 	return require(GetScriptDirectory() .. "/lib/systems/retreat_rules")
 end
 
--- Arguments: hp, creep hit, tower hit, can finish a hero, channeling, holding, creeps/tower still in reach.
+-- Arguments: hp, creep hit, tower hit, can finish a hero, channeling, holding, creeps/tower still in reach,
+-- teleporting, opts (secondsToDie, heroHit, releaseHp, towerNear, tpLeft).
 T.test("creep-low: game 062 Weaver leaves the creep wave", function()
 	local R = rules()
 	-- t=1050: 13% HP, creeps hitting her, no enemy hero near.
@@ -130,4 +131,129 @@ T.test("hard retreat: still breaks off when it should", function()
 	T.eq(R.HardRetreatOutnumbered(2, 3, 3, 0.50, false, false), true, "2 vs 3 at 50%")
 	-- Hurt but our side is stronger (Fu.WeAreStronger): keep fighting unless alone.
 	T.eq(R.HardRetreatOutnumbered(2, 3, 3, 0.50, false, true), false, "2 vs 3 at 50%, stronger")
+end)
+
+-- Game 099 (#294, #12, #159): the creep-low rule on the HP loss rate, the TP drop, the healthy outnumbered leave.
+T.test("hp loss rate: seconds to die from the samples", function()
+	local R = rules()
+	local samples = R.HpSample(nil, 100.0, 1000)
+	T.eq(R.SecondsToDie(samples, 100.0, 1000), nil, "one sample: no rate")
+	-- 1000 -> 800 HP in 1s: 200 per second, 4s to live.
+	for i = 1, 5 do
+		samples = R.HpSample(samples, 100.0 + i * 0.2, 1000 - i * 40)
+	end
+	T.near(R.SecondsToDie(samples, 101.0, 800), 4.0, 0.01, "200 HP/s at 800 HP")
+	-- No loss (regen, a heal): no rate.
+	T.eq(R.SecondsToDie(samples, 101.0, 1000), nil, "no loss")
+	-- Kept for 2s: older samples go.
+	for i = 1, 20 do
+		samples = R.HpSample(samples, 101.0 + i * 0.2, 800)
+	end
+	T.ok(105.0 - samples[1].t <= R.HP_RATE_WINDOW + 1e-6, "window trimmed")
+	-- A gap (dead, not thinking): the old samples go, no rate from them.
+	samples = R.HpSample(samples, 130.0, 300)
+	T.eq(#samples, 1, "gap leaves the new sample only")
+	T.eq(R.SecondsToDie(samples, 130.0, 300), nil, "gap: no rate")
+end)
+
+T.test("creep-low: starts on the loss rate (game 099, 32:37 Dark Willow on the bottom T3 wave)", function()
+	local R = rules()
+	-- Max HP taken as 1600 (estimate): t=1955 at 47%, t=1957 at 30%, 9 creeps, no enemy hero. Old rule: 30% is over
+	-- the 25% line, no retreat; she died at t=1958.
+	local samples = R.HpSample(nil, 1955.0, 752)
+	samples = R.HpSample(samples, 1956.0, 616)
+	local ttd = R.SecondsToDie(samples, 1957.0, 480)
+	T.ok(ttd ~= nil and ttd < R.CREEP_LOW_DIE_SECONDS, "about 3.5s to live: " .. tostring(ttd))
+	local fire, renew, why =
+		R.CreepLowRetreat(0.30, true, false, false, false, false, true, false, { secondsToDie = ttd })
+	T.eq(fire, true, "fires at 30%")
+	T.eq(renew, true, "window starts")
+	T.eq(why, "fast", "why=fast")
+	-- A slow wave (game 062 Weaver, ~8s to live at 25%) does not start it above 25%.
+	T.eq(R.CreepLowRetreat(0.40, true, false, false, false, false, true, false, { secondsToDie = 12 }), false, "slow")
+	-- An enemy hero hit it too: the hero rules decide, not the rate.
+	T.eq(
+		R.CreepLowRetreat(0.40, true, false, false, false, false, true, false, { secondsToDie = 2, heroHit = true }),
+		false,
+		"hero hit: no rate start"
+	)
+	-- The 25% floor stays, hero hit or not.
+	T.eq(R.CreepLowRetreat(0.20, true, false, false, false, false, true, false, { heroHit = true }), true, "floor")
+	-- A kill to finish still comes first.
+	T.eq(R.CreepLowRetreat(0.40, true, false, true, false, false, true, false, { secondsToDie = 2 }), false, "finish")
+end)
+
+T.test("creep-low: a hold that started on the rate keeps above 35%", function()
+	local R = rules()
+	-- Started at 45%: holds until 55% (or the window ends), not 35%.
+	local release = R.CreepLowReleaseHp(0.45)
+	T.near(release, 0.55, 1e-9, "release 10% above the start")
+	T.eq(R.CreepLowRetreat(0.45, false, false, false, false, true, true, false, { releaseHp = release }), true, "held")
+	-- Never above 60%; never under 35%.
+	T.near(R.CreepLowReleaseHp(0.58), 0.6, 1e-9, "capped at 60%")
+	T.near(R.CreepLowReleaseHp(0.10), 0.35, 1e-9, "35% floor")
+	-- Without a release line (a 25% start) it lets go at 35% as before.
+	T.eq(R.CreepLowRetreat(0.40, true, false, false, false, true, true, false, {}), false, "old release")
+end)
+
+T.test("creep-low: a TP that a tower or the creeps end is dropped (game 099, 23:16 Dark Willow)", function()
+	local R = rules()
+	-- t=1396: 13% HP, 4 creeps, tower=true, holding, TP channel: it was kept and she died at t=1397.
+	local fire, renew, why = R.CreepLowRetreat(0.13, true, true, false, true, true, true, true, { tpLeft = 2.5 })
+	T.eq(fire, true, "retreat stays up")
+	T.eq(renew, true, "window renewed")
+	T.eq(why, "tp-drop-tower", "dropped: tower")
+	-- Tower within 900 but not hit yet counts too (the log's tower=).
+	why = select(
+		3,
+		R.CreepLowRetreat(0.13, true, false, false, true, true, true, true, { towerNear = true, tpLeft = 2.5 })
+	)
+	T.eq(why, "tp-drop-tower", "tower near")
+	-- No tower, but the creeps kill it before the channel ends.
+	why = select(
+		3,
+		R.CreepLowRetreat(0.13, true, false, false, true, true, true, true, { secondsToDie = 1.5, tpLeft = 2.5 })
+	)
+	T.eq(why, "tp-drop-dies", "dies before it lands")
+	-- No tower and time to spare: keep the TP (game 064 Clinkz 20:32 went through).
+	why = select(
+		3,
+		R.CreepLowRetreat(0.20, true, false, false, true, true, true, true, { secondsToDie = 8, tpLeft = 2.5 })
+	)
+	T.eq(why, "tp-keep", "safe TP kept")
+	why = select(3, R.CreepLowRetreat(0.20, true, false, false, true, true, true, true, { tpLeft = 1.0 }))
+	T.eq(why, "tp-keep", "no loss: kept")
+	-- The same check before a TP starts (no time left given: a full 3s channel).
+	T.eq(R.TpBreak(false, 3.2, nil), "dies", "3.2s to live < 3s channel + 0.5")
+	T.eq(R.TpBreak(false, 4.0, nil), nil, "4s to live: TP fine")
+	T.eq(R.TpBreak(true, nil, nil), "tower", "tower")
+	-- The retreat file breaks the channel with an order and keeps the TP rule off.
+	local src = T.read("bots/mode_retreat_generic.lua")
+	T.ok(string.find(src, "bot:Action_MoveToLocation(Fu.GetTeamFountain())", 1, true) ~= nil, "move order")
+	T.ok(string.find(src, "bot._noTpUntil = math.max(", 1, true) ~= nil, "TP rule off")
+end)
+
+T.test("hard retreat: outnumbered leaves over attack unless a kill is in reach (game 099, 34:01)", function()
+	local R = rules()
+	-- The attack mode reads 0.95: the leave must beat it.
+	T.ok(R.OUTNUMBERED_LEAVE_DESIRE > 0.95, "above attack")
+	-- Templar Assassin t=2041: 1580 HP, the enemy estimate 2591 over 1.3s (finish-denied line), so ~0.8s to die;
+	-- her target Dark Willow at ~60% (~900 HP, estimate) to her and one ally: well over 0.8s. Leave.
+	local leave, why = R.OutnumberedLeave(2.2, 0.8)
+	T.eq(leave, true, "TA t=2041 leaves")
+	T.eq(why, "dies-first", "why=dies-first")
+	-- No hero target in reach: leave.
+	leave, why = R.OutnumberedLeave(nil, 6)
+	T.eq(leave, true, "no target")
+	T.eq(why, "no-target", "why=no-target")
+	-- The kill takes too long even if the bot would live: leave.
+	leave, why = R.OutnumberedLeave(4, 10)
+	T.eq(leave, true, "slow kill")
+	T.eq(why, "slow-kill", "why=slow-kill")
+	-- A kill in reach before the bot dies: stay (the old 0.70, under attack).
+	leave, why = R.OutnumberedLeave(1.0, 5)
+	T.eq(leave, false, "kill in reach")
+	T.eq(why, "kill-in-reach", "why=kill-in-reach")
+	local src = T.read("bots/mode_retreat_generic.lua")
+	T.ok(string.find(src, "return RetreatRules.OUTNUMBERED_LEAVE_DESIRE, 201", 1, true) ~= nil, "leave returns 0.98")
 end)

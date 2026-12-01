@@ -521,6 +521,19 @@ local function HardRetreatDesire(lastStand)
 	local hit = bot:WasRecentlyDamagedByAnyHero(2.0)
 	local outnumbered =
 		RetreatRules.HardRetreatOutnumbered(alliesNearby, enemiesNearby, #lastSeen, hpRatio, hit, stronger)
+	-- A healthy break-off over attack (RetreatRules.OutnumberedLeave, below) keeps going for its 3s while the enemy
+	-- still outnumbers the bot, seen or last seen, unless a kill turns up: the healthy rule needs a hit in the last
+	-- 2s and two more enemies seen, and both lapse as soon as the bot walks off, which gave attack the fight back.
+	-- A hero hit renews the 3s.
+	if bot._outnumberedLeaveUntil ~= nil then
+		if now < bot._outnumberedLeaveUntil and not freeKill and pressure > alliesNearby then
+			if hit then
+				bot._outnumberedLeaveUntil = now + 3
+			end
+			return RetreatRules.OUTNUMBERED_LEAVE_DESIRE, 202
+		end
+		bot._outnumberedLeaveUntil = nil
+	end
 	local attacking = activeMode == BOT_MODE_ATTACK
 		or activeMode == BOT_MODE_TEAM_ROAM
 		or activeMode == BOT_MODE_ROAM
@@ -577,24 +590,68 @@ local function HardRetreatDesire(lastStand)
 		end
 		return 0.98, holding and 202 or 201
 	end
-	-- Healthy but clearly outnumbered (seen, two more than us, being hit): back off at 0.7. Held for 2s like the
+	-- Healthy but clearly outnumbered (seen, two more than us, being hit): back off. Held for 2s like the
 	-- hurt case; without the hold it returned 0 on the next think (retreat active, no longer attacking) and
 	-- attack won back, a one-think pulse every time.
+	-- Game 099, 34:01 (#159 item 5): at 0.7 it lost to Valve's attack mode (0.95), and Templar Assassin stayed in a
+	-- 2 v 5 at full HP and died 7s later. Now it leaves at 0.98 unless a kill is in reach
+	-- (RetreatRules.OutnumberedLeave): the bot's hero target, within its attack range + 400, dies to the bot and its allies near (their estimated
+	-- damage over 3s, the engine's estimate the duel and finish rules use) within 2.5s and before the visible enemy
+	-- heroes near kill the bot.
 	bot._hardRetreatUntil = now + 2
-	if now >= (bot._hardRetreatLogAt or -999) then
+	local toKill, toDie = nil, nil
+	local target = botTarget
+	if
+		Fu.IsValidHero(target)
+		and not Fu.IsSuspiciousIllusion(target)
+		and GetUnitToUnitDistance(bot, target) <= (bot:GetAttackRange() or 150) + 400
+	then
+		local teamDamage = 0
+		for _, ally in pairs(bot:GetNearbyHeroes(1400, false, BOT_MODE_NONE) or {}) do
+			if Fu.IsValidHero(ally) and not ally:IsIllusion() then
+				teamDamage = teamDamage + (ally:GetEstimatedDamageToTarget(true, target, 3.0, DAMAGE_TYPE_ALL) or 0)
+			end
+		end
+		toKill = target:GetHealth() / math.max(1, teamDamage / 3)
+	end
+	local incoming = 0
+	for _, enemyHero in pairs(bot:GetNearbyHeroes(1400, true, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) then
+			incoming = incoming + (enemyHero:GetEstimatedDamageToTarget(true, bot, 3.0, DAMAGE_TYPE_ALL) or 0)
+		end
+	end
+	toDie = (botHealth or bot:GetHealth()) / math.max(1, incoming / 3)
+	local leave, leaveWhy = RetreatRules.OutnumberedLeave(toKill, toDie)
+	-- Every 3s, or when the verdict changes (at most once a second).
+	if
+		now >= (bot._hardRetreatLogAt or -999)
+		or leaveWhy ~= bot._outnumberedWhy and now >= (bot._outnumberedWhyLogAt or -999)
+	then
 		bot._hardRetreatLogAt = now + 3
+		bot._outnumberedWhyLogAt = now + 1
+		bot._outnumberedWhy = leaveWhy
 		pcall(
 			print,
 			string.format(
-				"[SHy-RETREAT] t=%.0f %s hard-retreat healthy-outnumbered hp=%.2f allies=%d visible=%d hit=%s",
+				"[SHy-RETREAT] t=%.0f %s hard-retreat healthy-outnumbered hp=%.2f allies=%d visible=%d hit=%s leave=%s why=%s toKill=%.1f toDie=%.1f target=%s mode=%d",
 				now,
 				HeroName(),
 				hpRatio,
 				alliesNearby,
 				enemiesNearby,
-				tostring(hit)
+				tostring(hit),
+				tostring(leave),
+				leaveWhy,
+				toKill or -1,
+				toDie,
+				Fu.IsValidHero(target) and (string.gsub(target:GetUnitName(), "npc_dota_hero_", "")) or "none",
+				activeMode or -1
 			)
 		)
+	end
+	if leave then
+		bot._outnumberedLeaveUntil = now + 3
+		return RetreatRules.OUTNUMBERED_LEAVE_DESIRE, 201
 	end
 	return BOT_MODE_DESIRE_ABSOLUTE, 201
 end
@@ -626,6 +683,8 @@ local function CreepLowDesire(byRoshan)
 	if not creepHit and not towerHit and not holding then
 		bot._creepLowUntil = nil
 		bot._creepLowByRoshan = nil
+		bot._creepLowReleaseHp = nil
+		bot._creepLowTpDropped = nil
 		return 0
 	end
 	local channeling = bot:IsChanneling()
@@ -635,7 +694,25 @@ local function CreepLowDesire(byRoshan)
 	local roshanPit = (byRoshan or bot._creepLowByRoshan) and Fu.GetCurrentRoshanLocation() or nil
 	local nearPit = roshanPit ~= nil and GetUnitToLocationDistance(bot, roshanPit) < CREEP_LOW_PIT_HOLD
 	local canFinish = not channeling and FinishKillExempt("creep-low")
-	local fire, renew = RetreatRules.CreepLowRetreat(
+	-- Seconds to die at the HP loss rate of the last ~2s (sampled in GetDesire, #294). Not at Roshan: there the 25%
+	-- line and the pit hold stay as they were (a Roshan tank loses HP fast on purpose).
+	local roshanSide = byRoshan or bot._creepLowByRoshan or activeMode == BOT_MODE_ROSHAN
+	local secondsToDie = not roshanSide and RetreatRules.SecondsToDie(bot._creepLowHpSamples, now, bot:GetHealth())
+		or nil
+	-- The TP's time left (#12): modifier_teleporting counts down with the clock (docs/BOT_API_RUNTIME.md); the
+	-- first think that saw the channel is the fallback.
+	local tpLeft = nil
+	if teleporting then
+		bot._creepLowTpSeenAt = bot._creepLowTpSeenAt or now
+		local okLeft, left = pcall(function()
+			return bot:GetModifierRemainingDuration(bot:GetModifierByName("modifier_teleporting"))
+		end)
+		tpLeft = okLeft and type(left) == "number" and left > 0 and left
+			or math.max(0, RetreatRules.TP_CHANNEL - (now - bot._creepLowTpSeenAt))
+	else
+		bot._creepLowTpSeenAt = nil
+	end
+	local fire, renew, why = RetreatRules.CreepLowRetreat(
 		hpRatio,
 		creepHit,
 		towerHit,
@@ -643,7 +720,14 @@ local function CreepLowDesire(byRoshan)
 		channeling,
 		holding,
 		creepCount > 0 or towerNear or nearPit,
-		teleporting
+		teleporting,
+		{
+			secondsToDie = secondsToDie,
+			heroHit = bot:WasRecentlyDamagedByAnyHero(2.0),
+			releaseHp = bot._creepLowReleaseHp,
+			towerNear = towerNear,
+			tpLeft = tpLeft,
+		}
 	)
 	if not fire then
 		if canFinish and hpRatio < RetreatRules.CREEP_LOW_HP and now >= (bot._creepLowSkipLogAt or -999) then
@@ -678,6 +762,8 @@ local function CreepLowDesire(byRoshan)
 		bot._creepLowUntil = nil
 		bot._creepLowByRoshan = nil
 		bot._creepLowTpLogged = nil
+		bot._creepLowReleaseHp = nil
+		bot._creepLowTpDropped = nil
 		return 0
 	end
 	if renew then
@@ -686,18 +772,60 @@ local function CreepLowDesire(byRoshan)
 	if byRoshan then
 		bot._creepLowByRoshan = true
 	end
-	-- Once per TP channel: the line that shows retreat kept the TP (did the bot arrive? the next creep-low line, or
-	-- none because the fountain ended the rule).
+	-- Started on the HP loss rate above the 25% line: keep the hold until a little above that HP (or the window runs
+	-- out), not the usual 35%, which it is already over.
+	if why == "fast" and not holding then
+		bot._creepLowReleaseHp = RetreatRules.CreepLowReleaseHp(hpRatio)
+	elseif not holding and why == "low" then
+		bot._creepLowReleaseHp = nil
+	end
+	-- #12, game 099 23:16: a TP that a tower or the creeps end before it lands is dropped; the bot walks out
+	-- (retreat stays at 0.98, Valve's retreat walks it home). A move order is what breaks the channel (the retreat
+	-- Think is Valve's and leaves a TP alone), and the TP rule is kept off while the danger lasts
+	-- (bot._noTpUntil, read by the TP wrapper in ability_item_usage_generic.lua), so it is not cast again in place.
+	local tpBreak = why ~= nil and string.sub(why, 1, 8) == "tp-drop-" and string.sub(why, 9) or nil
+	if not channeling then
+		tpBreak = RetreatRules.TpBreak(towerHit or towerNear, secondsToDie, nil)
+	end
+	if tpBreak ~= nil then
+		bot._noTpUntil = math.max(bot._noTpUntil or -999, now + 0.5)
+	end
 	if teleporting then
+		if tpBreak ~= nil then
+			if not bot._creepLowTpDropped then
+				bot._creepLowTpDropped = true
+				bot:Action_MoveToLocation(Fu.GetTeamFountain())
+				pcall(
+					print,
+					string.format(
+						"[SHy-RETREAT] t=%.0f %s creep-low tp-drop why=%s hp=%.2f ttd=%.1f tpLeft=%.1f creeps=%d tower=%s mode=%d",
+						now,
+						HeroName(),
+						tpBreak,
+						hpRatio,
+						secondsToDie or -1,
+						tpLeft or -1,
+						creepCount,
+						tostring(towerHit or towerNear),
+						activeMode or -1
+					)
+				)
+			end
+			return 0.98
+		end
+		-- Once per TP channel: the line that shows retreat kept the TP (did the bot arrive? the next creep-low line,
+		-- or none because the fountain ended the rule).
 		if not bot._creepLowTpLogged then
 			bot._creepLowTpLogged = true
 			pcall(
 				print,
 				string.format(
-					"[SHy-RETREAT] t=%.0f %s creep-low tp-keep hp=%.2f creeps=%d tower=%s mode=%d",
+					"[SHy-RETREAT] t=%.0f %s creep-low tp-keep hp=%.2f ttd=%.1f tpLeft=%.1f creeps=%d tower=%s mode=%d",
 					now,
 					HeroName(),
 					hpRatio,
+					secondsToDie or -1,
+					tpLeft or -1,
 					creepCount,
 					tostring(towerHit or towerNear),
 					activeMode or -1
@@ -707,16 +835,36 @@ local function CreepLowDesire(byRoshan)
 		return 0.98
 	end
 	bot._creepLowTpLogged = nil
-	if now >= (bot._creepLowLogAt or -999) then
+	bot._creepLowTpDropped = nil
+	if tpBreak ~= nil and now >= (bot._creepLowTpBlockLogAt or -999) then
+		bot._creepLowTpBlockLogAt = now + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-RETREAT] t=%.0f %s creep-low tp-block why=%s hp=%.2f ttd=%.1f creeps=%d mode=%d",
+				now,
+				HeroName(),
+				tpBreak,
+				hpRatio,
+				secondsToDie or -1,
+				creepCount,
+				activeMode or -1
+			)
+		)
+	end
+	if now >= (bot._creepLowLogAt or -999) or why == "fast" and not holding then
 		bot._creepLowLogAt = now + 3
 		pcall(
 			print,
 			string.format(
-				"[SHy-RETREAT] t=%.0f %s creep-low %s hp=%.2f creeps=%d tower=%s mode=%d src=%s renew=%s",
+				"[SHy-RETREAT] t=%.0f %s creep-low %s why=%s hp=%.2f ttd=%.1f release=%.2f creeps=%d tower=%s mode=%d src=%s renew=%s",
 				now,
 				HeroName(),
 				holding and "hold" or "start",
+				tostring(why),
 				hpRatio,
+				secondsToDie or -1,
+				math.max(RetreatRules.CREEP_LOW_RELEASE_HP, bot._creepLowReleaseHp or 0),
 				creepCount,
 				tostring(towerHit or towerNear),
 				activeMode or -1,
@@ -736,6 +884,7 @@ function GetDesire()
 		bot._hardRetreatUntil = nil
 		bot._overEvasiveUntil = nil
 		bot._creepLowUntil = nil
+		bot._outnumberedLeaveUntil = nil
 	end
 	if now - (bot._retreatDesireAt or -999) > 1.5 then
 		bot._retreatResumeAt = now
@@ -744,6 +893,9 @@ function GetDesire()
 		return 0
 	end
 	bot._retreatDesireAt = now
+	-- The HP loss rate for the creep-low rule (#294, RetreatRules.SecondsToDie): sampled here, ahead of every early
+	-- return of the rules, so the rate is fresh when the rule runs.
+	bot._creepLowHpSamples = RetreatRules.HpSample(bot._creepLowHpSamples, now, bot:GetHealth())
 	-- Bramble Maze probe (#310): logs what the bot API shows of an enemy Bramble Maze; nothing reads it yet.
 	pcall(require(GetScriptDirectory() .. "/lib/systems/bramble_probe").Tick, bot)
 	retreatLine = 0
