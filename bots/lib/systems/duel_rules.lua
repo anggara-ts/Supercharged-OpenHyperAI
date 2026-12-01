@@ -10,7 +10,7 @@
 -- takes to kill us (each side's estimated damage over 3s). "take": we kill it well first; "leave": it kills us
 -- first; else nil (no change). A verdict is kept HOLD_SECONDS unless our HP fell REVISIT_DROP since it was made.
 -- The retreat mode reads "leave" (desire up to LEAVE_DESIRE, above the lane jobs at 0.6-0.7), the defend mode
--- "take" (attack that hero). After a retreat of 0.5+ drops while a hero still hits us, the retreat is kept 2s
+-- "take" (attack that hero). After a retreat of 0.5+ drops while a hero hits us or the read says leave, it is kept 2s
 -- (RetreatHold), so the bot does not walk back in every think.
 local DuelRules = {}
 
@@ -20,8 +20,17 @@ DuelRules.LEAVE_DESIRE = 0.75
 DuelRules.TAKE_MARGIN = 0.75
 DuelRules.RADIUS = 1200
 
--- s: { enemiesNear, towerOnUs, myHealth, enemyHealth, myDps, enemyDps }. Returns verdict ("take" | "leave" | nil),
--- why, timeToKill, timeToDie.
+-- Allies (#325, games 099 / 100): a lone enemy hero with 2+ of our heroes within ALLY_RADIUS of it (the bot counted)
+-- is not a duel. Game 100 t=1717: all five Radiant bots printed duel-leave against Keeper of the Light at 68% inside
+-- an Aegis window, each comparing only its own damage; 40 times 2+ bots left the same lone hero in one second. Then
+-- toKill uses the damage of every one of those heroes (teamDps), and a lost read gives no verdict ("team") instead
+-- of "leave", except under LEAVE_ALONE_HP: a bot that low still leaves on its own read.
+DuelRules.ALLY_RADIUS = 1200
+DuelRules.LEAVE_ALONE_HP = 0.2
+
+-- s: { enemiesNear, towerOnUs, myHealth, enemyHealth, myDps, enemyDps, allies (our heroes near the target, the bot
+-- included), teamDps (their damage per second, the bot's included), hp (the bot's HP ratio) }. Returns verdict
+-- ("take" | "leave" | nil), why, timeToKill, timeToDie.
 function DuelRules.Verdict(s)
 	if (s.enemiesNear or 0) ~= 1 then
 		return nil, "not-1v1"
@@ -29,12 +38,20 @@ function DuelRules.Verdict(s)
 	if s.towerOnUs then
 		return nil, "tower"
 	end
-	local toKill = (s.enemyHealth or 0) / math.max(1, s.myDps or 0)
+	local team = (s.allies or 1) >= 2
+	local killDps = s.myDps or 0
+	if team and (s.hp or 1) >= DuelRules.LEAVE_ALONE_HP then
+		killDps = math.max(killDps, s.teamDps or 0)
+	end
+	local toKill = (s.enemyHealth or 0) / math.max(1, killDps)
 	local toDie = (s.myHealth or 0) / math.max(1, s.enemyDps or 0)
 	if toKill <= toDie * DuelRules.TAKE_MARGIN then
-		return "take", "wins", toKill, toDie
+		return "take", team and "team-wins" or "wins", toKill, toDie
 	end
 	if toDie < toKill then
+		if team and (s.hp or 1) >= DuelRules.LEAVE_ALONE_HP then
+			return nil, "team", toKill, toDie
+		end
 		return "leave", "loses", toKill, toDie
 	end
 	return nil, "even", toKill, toDie
@@ -56,14 +73,30 @@ function DuelRules.Keep(held, now, hp, verdict, target)
 end
 
 -- The retreat hold after a drop: held { d, at } is the last retreat desire of 0.5+ while retreat was active.
-function DuelRules.RetreatHold(held, now, desire, stillHit)
-	if held == nil or not stillHit or now - held.at > DuelRules.HOLD_SECONDS then
+-- A hold starts on a drop under 80% of it within HOLD_SECONDS of `at`, when a hero hit the bot in the last 1.5s
+-- (stillHit) or the duel read says leave (leave). Once started it lasts HOLD_SECONDS from its start, hit or not
+-- (held.startedAt, kept on `held`). Game 100, death_prophet t=145-146: duel-leave, retreat-hold held=1.04, and one
+-- second later attack 0.95 won back (no hero hit in the last 1.5s); 6 [SHy-FLIP] windows like it with one enemy near.
+-- A desire back over 80% of the held one ends the hold. The caller ends it on a "take" and while rooted.
+function DuelRules.RetreatHold(held, now, desire, stillHit, leave)
+	if held == nil then
 		return desire, false
 	end
-	if desire < held.d * 0.8 then
-		return held.d * 0.95, true
+	if desire >= held.d * 0.8 then
+		held.startedAt = nil
+		return desire, false
 	end
-	return desire, false
+	if held.startedAt ~= nil then
+		if now >= held.startedAt and now - held.startedAt <= DuelRules.HOLD_SECONDS then
+			return held.d * 0.95, true
+		end
+		return desire, false
+	end
+	if now - held.at > DuelRules.HOLD_SECONDS or not (stillHit or leave) then
+		return desire, false
+	end
+	held.startedAt = now
+	return held.d * 0.95, true
 end
 
 -- The "leave" lift (game 098: 11 [SHy-FLIP] windows of 6+ changes with one enemy near showed retreat:0.75 for about
@@ -128,38 +161,72 @@ function DuelRules.Read(bot)
 			towerOnUs = true
 		end
 	end
-	local myDps, enemyDps = 0, 0
-	if target ~= nil then
-		local ok1, mine = pcall(function()
-			return bot:GetEstimatedDamageToTarget(true, target, 3.0, DAMAGE_TYPE_ALL)
-		end)
-		local ok2, theirs = pcall(function()
-			return target:GetEstimatedDamageToTarget(true, bot, 3.0, DAMAGE_TYPE_ALL)
-		end)
-		myDps = ok1 and type(mine) == "number" and mine / 3 or 0
-		enemyDps = ok2 and type(theirs) == "number" and theirs / 3 or 0
-	end
-	local verdict, why, toKill, toDie = DuelRules.Verdict({
-		enemiesNear = #enemies,
-		towerOnUs = towerOnUs,
-		myHealth = bot:GetHealth(),
-		enemyHealth = target ~= nil and target:GetHealth() or 0,
-		myDps = myDps,
-		enemyDps = enemyDps,
-	})
 	if #enemies ~= 1 then
 		bot._duelHeld = nil
 		return nil, nil
 	end
+	local function EstimatedDps(from, to)
+		local ok, damage = pcall(function()
+			return from:GetEstimatedDamageToTarget(true, to, 3.0, DAMAGE_TYPE_ALL)
+		end)
+		return ok and type(damage) == "number" and damage / 3 or 0
+	end
+	local myDps = EstimatedDps(bot, target)
+	local enemyDps = EstimatedDps(target, bot)
+	-- Our heroes within ALLY_RADIUS of the target (the bot counted once; whether GetNearbyHeroes lists the bot itself
+	-- is not relied on).
+	local allies, teamDps = 1, myDps
+	for _, ally in ipairs(bot:GetNearbyHeroes(1600, false, BOT_MODE_NONE) or {}) do
+		if
+			ally ~= nil
+			and ally ~= bot
+			and not ally:IsNull()
+			and ally:IsAlive()
+			and not ally:IsIllusion()
+			and GetUnitToUnitDistance(ally, target) <= DuelRules.ALLY_RADIUS
+		then
+			allies = allies + 1
+			teamDps = teamDps + EstimatedDps(ally, target)
+		end
+	end
 	local hp = bot:GetHealth() / math.max(1, bot:GetMaxHealth())
+	local verdict, why, toKill, toDie = DuelRules.Verdict({
+		enemiesNear = #enemies,
+		towerOnUs = towerOnUs,
+		myHealth = bot:GetHealth(),
+		enemyHealth = target:GetHealth(),
+		myDps = myDps,
+		enemyDps = enemyDps,
+		allies = allies,
+		teamDps = teamDps,
+		hp = hp,
+	})
 	local kept, wasHeld = DuelRules.Keep(bot._duelHeld, now, hp, verdict, target)
+	-- A lost read that the allies near the target turned into no verdict (would have been duel-leave): every 3s.
+	if why == "team" and kept == nil and now >= (bot._duelTeamLogAt or -999) then
+		bot._duelTeamLogAt = now + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-FIGHT] t=%.0f %s duel-team-stay target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d",
+				now,
+				Short(bot),
+				Short(target),
+				hp,
+				target:GetHealth() / math.max(1, target:GetMaxHealth()),
+				toKill or -1,
+				toDie or -1,
+				allies
+			)
+		)
+	end
 	if not wasHeld then
 		bot._duelHeld = kept ~= nil and { verdict = kept, at = now, hp = hp, target = target } or nil
 		if kept ~= nil then
 			pcall(
 				print,
 				string.format(
-					"[SHy-FIGHT] t=%.0f %s duel-%s why=%s target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f",
+					"[SHy-FIGHT] t=%.0f %s duel-%s why=%s target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d",
 					now,
 					Short(bot),
 					kept,
@@ -168,7 +235,8 @@ function DuelRules.Read(bot)
 					hp,
 					target:GetHealth() / math.max(1, target:GetMaxHealth()),
 					toKill or -1,
-					toDie or -1
+					toDie or -1,
+					allies
 				)
 			)
 		end
@@ -200,24 +268,59 @@ function DuelRules.WrapRetreat(getDesire)
 				untilAt = bot._duelLeaveUntil,
 				hp = bot:GetHealth() / math.max(1, bot:GetMaxHealth()),
 			})
+			-- Rooted (game 100, Templar Assassin t=2683 at full HP, Keeper of the Light t=2117 at 75%): the retreat
+			-- mode's rooted fight-back drops retreat to low so attack hits back, and the hold raised it to 0.93
+			-- again; a rooted bot neither fought nor moved and died. No lift and no hold while rooted.
+			if bot:IsRooted() then
+				if
+					(
+						lift ~= nil and out < lift
+						or bot._retreatHeldDesire ~= nil and out < bot._retreatHeldDesire.d * 0.8
+					) and now >= (bot._retreatRootedLogAt or -999)
+				then
+					bot._retreatRootedLogAt = now + 3
+					pcall(
+						print,
+						string.format(
+							"[SHy-FLIP] t=%.0f %s retreat-hold-skip why=rooted desire=%.2f lift=%.2f hp=%.2f",
+							now,
+							Short(bot),
+							out,
+							lift or -1,
+							bot:GetHealth() / math.max(1, bot:GetMaxHealth())
+						)
+					)
+				end
+				bot._retreatHeldDesire = nil
+				return out
+			end
 			if lift ~= nil and out < lift then
 				out = lift
 			end
 			local stillHit = bot:WasRecentlyDamagedByAnyHero(1.5)
-			local heldDesire, holding =
-				DuelRules.RetreatHold(bot._retreatHeldDesire, now, out, stillHit and verdict ~= "take")
+			local heldDesire, holding
+			if verdict == "take" then
+				heldDesire, holding = out, false
+				bot._retreatHeldDesire = nil
+			else
+				heldDesire, holding =
+					DuelRules.RetreatHold(bot._retreatHeldDesire, now, out, stillHit, verdict == "leave" or lift ~= nil)
+			end
 			if holding then
 				if now >= (bot._retreatHoldLogAt or -999) then
 					bot._retreatHoldLogAt = now + 2
 					pcall(
 						print,
 						string.format(
-							"[SHy-FLIP] t=%.0f %s retreat-hold desire=%.2f held=%.2f hp=%.2f",
+							"[SHy-FLIP] t=%.0f %s retreat-hold desire=%.2f held=%.2f hp=%.2f hit=%s leave=%s age=%.1f",
 							now,
 							Short(bot),
 							out,
 							heldDesire,
-							bot:GetHealth() / math.max(1, bot:GetMaxHealth())
+							bot:GetHealth() / math.max(1, bot:GetMaxHealth()),
+							tostring(stillHit),
+							tostring(verdict == "leave" or lift ~= nil),
+							now - (bot._retreatHeldDesire.startedAt or now)
 						)
 					)
 				end

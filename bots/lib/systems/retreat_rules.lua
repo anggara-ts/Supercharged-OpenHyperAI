@@ -30,13 +30,15 @@ local RetreatRules = {}
 --     releaseHp     the hold's release line when it started above the usual one (CreepLowReleaseHp)
 --     towerNear     an enemy tower within 900 (the log's tower=)
 --     tpLeft        seconds left on the TP channel
+--     tpDropWhy     the why of a TP drop made earlier in this channel: the drop is kept
+--     chipSeconds   seconds of the creep chip window (CreepLossTrack); chipLost: HP ratio lost in it
 -- Game 099, 32:30-32:38 (#294): Dark Willow lost ~10% HP per second to 9 creeps on Radiant's bottom T3
 -- (0.96 -> 0.71 -> 0.47 -> 0.30 in 7s, no enemy hero) and the rule only fires under 25%, about 2.5s from death at
 -- that rate. Now it also starts when the creeps / tower kill the bot within CREEP_LOW_DIE_SECONDS; 25% stays the
 -- floor. Game 099, 23:16 (#12): Dark Willow at 13% kept a TP home under 4 creeps with a tower on her
 -- (creep-low tp-keep ... tower=true) and died 1s into the 3s channel: the TP is now dropped (walk out) when a
 -- tower is on the bot or the HP loss rate kills it before the channel ends (RetreatRules.TpBreak).
--- Returns: retreat now, renew the window, why ("low", "fast", "hold", "tp-keep", "tp-drop-tower",
+-- Returns: retreat now, renew the window, why ("low", "fast", "chip", "hold", "tp-keep", "tp-drop-tower",
 -- "tp-drop-dies", or nil when it does not fire).
 RetreatRules.CREEP_LOW_HP = 0.25
 RetreatRules.CREEP_LOW_RELEASE_HP = 0.35
@@ -55,6 +57,28 @@ function RetreatRules.CreepLowReleaseHp(startHp)
 		math.max(RetreatRules.CREEP_LOW_RELEASE_HP, (startHp or 0) + RetreatRules.CREEP_LOW_RELEASE_GAIN)
 	)
 end
+-- Steady creep chip (game 100, 4:00-4:26, #325 comment): Dark Willow lost HP to the Dire lane creeps from 98% to
+-- 25% in 25s (about 3% per second, 14-28s to die at each read, far above the 4.5s "fast" line) and the rule only
+-- started at 25%. Now it also starts under CREEP_CHIP_HP when the creeps / tower took at least CREEP_CHIP_LOST of
+-- max HP over the last CREEP_CHIP_SECONDS or more of creep hits with no hero hit (RetreatRules.CreepLossTrack;
+-- the caller passes it only with enemy lane creeps near, so a jungle camp does not start it). opts.chipSeconds,
+-- opts.chipLost.
+RetreatRules.CREEP_CHIP_HP = 0.5
+RetreatRules.CREEP_CHIP_SECONDS = 5
+RetreatRules.CREEP_CHIP_LOST = 0.1
+-- The chip window: stamp { t, hp, seen } (hp a ratio) started at the first creep hit with no hero hit; restarted after
+-- a hero hit, a gap of over a second between reads, or HP back over the start (a heal: counted from the new top).
+-- Returns the new stamp (nil: no window), seconds in it, HP lost in it.
+function RetreatRules.CreepLossTrack(stamp, now, creepHit, heroHit, hp)
+	if not creepHit or heroHit then
+		return nil, 0, 0
+	end
+	if stamp == nil or now < stamp.t or now - stamp.seen > 1 or hp > stamp.hp then
+		return { t = now, hp = hp, seen = now }, 0, 0
+	end
+	stamp.seen = now
+	return stamp, now - stamp.t, stamp.hp - hp
+end
 function RetreatRules.CreepLowRetreat(
 	hp,
 	creepHit,
@@ -71,6 +95,11 @@ function RetreatRules.CreepLowRetreat(
 		if not (holding and teleporting == true) then
 			return false, false, nil
 		end
+		-- A drop is kept for the rest of the channel (game 100, death_prophet t=2558 tp-drop why=dies, t=2559
+		-- tp-keep at a slightly slower loss rate, and the TP went through): opts.tpDropWhy is the earlier drop's why.
+		if opts.tpDropWhy ~= nil then
+			return true, true, "tp-drop-" .. opts.tpDropWhy
+		end
 		local breakWhy = RetreatRules.TpBreak(towerHit or opts.towerNear, opts.secondsToDie, opts.tpLeft)
 		return true, true, breakWhy ~= nil and "tp-drop-" .. breakWhy or "tp-keep"
 	end
@@ -83,6 +112,14 @@ function RetreatRules.CreepLowRetreat(
 		end
 		if not opts.heroHit and opts.secondsToDie ~= nil and opts.secondsToDie < RetreatRules.CREEP_LOW_DIE_SECONDS then
 			return true, true, "fast"
+		end
+		if
+			not opts.heroHit
+			and hp < RetreatRules.CREEP_CHIP_HP
+			and (opts.chipSeconds or 0) >= RetreatRules.CREEP_CHIP_SECONDS
+			and (opts.chipLost or 0) >= RetreatRules.CREEP_CHIP_LOST
+		then
+			return true, true, "chip"
 		end
 	end
 	local release = math.max(RetreatRules.CREEP_LOW_RELEASE_HP, opts.releaseHp or 0)

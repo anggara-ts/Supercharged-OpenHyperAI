@@ -30,15 +30,52 @@ T.test("duel: a verdict is kept 2s unless HP fell 20%", function()
 	T.eq(R.Keep(held, 101, 0.55, nil, "other"), nil, "another hero: new read")
 end)
 
-T.test("duel: a dropped retreat is kept 2s while a hero still hits us (game 097 PL / TA flips)", function()
+T.test("duel: a dropped retreat is kept 2s from the drop, hit or leave to start it (games 097, 100)", function()
 	local R = rules()
 	local held = { d = 1.10, at = 531 }
 	local d, holding = R.RetreatHold(held, 532, 0.2, true)
 	T.eq(holding, true, "anti-dive 1.10 dropped to 0.2 one second later: kept")
 	T.ok(math.abs(d - 1.045) < 1e-6, "95% of the held desire")
-	T.eq(select(2, R.RetreatHold(held, 534, 0.2, true)), false, "after 2s")
-	T.eq(select(2, R.RetreatHold(held, 532, 0.2, false)), false, "nobody hits us: let go")
-	T.eq(select(2, R.RetreatHold(held, 532, 1.0, true)), false, "no drop")
+	T.eq(select(2, R.RetreatHold(held, 533, 0.2, false)), true, "started: kept with no hit")
+	T.eq(select(2, R.RetreatHold(held, 534, 0.2, true)), true, "2s after the start")
+	T.eq(select(2, R.RetreatHold(held, 534.1, 0.2, true)), false, "over 2s after the start")
+	T.eq(select(2, R.RetreatHold({ d = 1.10, at = 531 }, 532, 0.2, false)), false, "no hit, no leave: no start")
+	T.eq(select(2, R.RetreatHold({ d = 1.10, at = 531 }, 534, 0.2, true)), false, "a drop 3s after: no start")
+	T.eq(select(2, R.RetreatHold({ d = 1.10, at = 531 }, 532, 1.0, true)), false, "no drop")
+	-- Game 100, death_prophet t=145: duel-leave, hold held=1.04; a second later no hero hit in the last 1.5s and
+	-- attack 0.95 won back. A leave starts the hold with no hit, and it lasts the 2s.
+	held = { d = 1.04, at = 145 }
+	T.eq(select(2, R.RetreatHold(held, 145.2, 0.2, false, true)), true, "leave starts it")
+	d, holding = R.RetreatHold(held, 146.5, 0.2, false, false)
+	T.eq(holding, true, "t=146.5: still held, no hit")
+	T.ok(d > 0.95, "over attack 0.95")
+	-- A desire back over 80% of the held one ends it.
+	T.eq(select(2, R.RetreatHold(held, 146.6, 0.9, false)), false, "back up: no hold")
+	T.eq(held.startedAt, nil, "hold ended")
+end)
+
+T.test("duel: no lift and no hold while rooted (game 100, TA t=2683, KotL t=2117)", function()
+	local src = T.read("bots/lib/systems/duel_rules.lua")
+	T.ok(string.find(src, "if bot:IsRooted() then", 1, true) ~= nil, "rooted guard in WrapRetreat")
+	T.ok(string.find(src, "retreat-hold-skip why=rooted", 1, true) ~= nil, "rooted log")
+end)
+
+T.test("duel: allies near the target make it a team fight, not a duel (game 100, t=1717)", function()
+	local R = rules()
+	-- One bot loses its own read (15s to kill, 6s to die); three of ours near Keeper of the Light.
+	local s = { enemiesNear = 1, myHealth = 1200, enemyHealth = 900, myDps = 60, enemyDps = 200, hp = 0.8 }
+	T.eq((R.Verdict(s)), "leave", "alone: leave")
+	s.allies, s.teamDps = 3, 120
+	local verdict, why = R.Verdict(s)
+	T.eq(verdict, nil, "three of us: no leave")
+	T.eq(why, "team", "why=team")
+	s.teamDps = 600
+	verdict, why = R.Verdict(s)
+	T.eq(verdict, "take", "1.5s to kill with the team: take")
+	T.eq(why, "team-wins")
+	-- Under 20% HP the bot still leaves on its own read.
+	s.hp, s.teamDps = 0.15, 120
+	T.eq((R.Verdict(s)), "leave", "15% HP: leave")
 end)
 
 T.test("duel: a leave lasts 3s, not in lane trades at 60%+, over attack under 40% (game 098 flips)", function()

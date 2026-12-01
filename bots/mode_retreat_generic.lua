@@ -712,6 +712,8 @@ local function CreepLowDesire(byRoshan)
 	else
 		bot._creepLowTpSeenAt = nil
 	end
+	-- The steady chip start (game 100): lane creeps only (not a jungle camp, not Roshan).
+	local chipOn = not roshanSide and creepHit and #(bot:GetNearbyLaneCreeps(700, true) or {}) > 0
 	local fire, renew, why = RetreatRules.CreepLowRetreat(
 		hpRatio,
 		creepHit,
@@ -727,6 +729,9 @@ local function CreepLowDesire(byRoshan)
 			releaseHp = bot._creepLowReleaseHp,
 			towerNear = towerNear,
 			tpLeft = tpLeft,
+			tpDropWhy = teleporting and bot._creepLowTpDropped ~= nil and bot._creepLowTpDropped.why or nil,
+			chipSeconds = chipOn and bot._creepChipSeconds or nil,
+			chipLost = chipOn and bot._creepChipLost or nil,
 		}
 	)
 	if not fire then
@@ -774,7 +779,7 @@ local function CreepLowDesire(byRoshan)
 	end
 	-- Started on the HP loss rate above the 25% line: keep the hold until a little above that HP (or the window runs
 	-- out), not the usual 35%, which it is already over.
-	if why == "fast" and not holding then
+	if (why == "fast" or why == "chip") and not holding then
 		bot._creepLowReleaseHp = RetreatRules.CreepLowReleaseHp(hpRatio)
 	elseif not holding and why == "low" then
 		bot._creepLowReleaseHp = nil
@@ -793,11 +798,22 @@ local function CreepLowDesire(byRoshan)
 	if teleporting then
 		if tpBreak ~= nil then
 			-- Sent again every 0.3s while the channel goes on (an order from the desire check breaking it is
-			-- unverified); orders= in the log says how many it took.
+			-- unverified: game 100, death_prophet t=2558 sent one and was still channeling a second later); orders= in
+			-- the log says how many it took. The drop is kept for the whole channel (tpDropWhy above). From the third
+			-- order on a stop order goes first (clears=), in case a move alone does not break a channel; the
+			-- tp-drop-result line (GetDesire) says whether and when the channel ended.
 			local drop = bot._creepLowTpDropped
-			if drop == nil or now - drop.at >= 0.3 then
-				drop = { at = now, orders = (drop ~= nil and drop.orders or 0) + 1, loggedAt = drop and drop.loggedAt }
+			if drop == nil then
+				drop = { at = -999, orders = 0, clears = 0, firstAt = now, from = bot:GetLocation(), why = tpBreak }
 				bot._creepLowTpDropped = drop
+			end
+			if now - drop.at >= 0.3 then
+				drop.at = now
+				drop.orders = drop.orders + 1
+				if drop.orders >= 3 then
+					drop.clears = drop.clears + 1
+					bot:Action_ClearActions(true)
+				end
 				bot:Action_MoveToLocation(Fu.GetTeamFountain())
 				if drop.loggedAt == nil or now - drop.loggedAt >= 1 then
 					drop.loggedAt = now
@@ -860,12 +876,12 @@ local function CreepLowDesire(byRoshan)
 			)
 		)
 	end
-	if now >= (bot._creepLowLogAt or -999) or why == "fast" and not holding then
+	if now >= (bot._creepLowLogAt or -999) or (why == "fast" or why == "chip") and not holding then
 		bot._creepLowLogAt = now + 3
 		pcall(
 			print,
 			string.format(
-				"[SHy-RETREAT] t=%.0f %s creep-low %s why=%s hp=%.2f ttd=%.1f release=%.2f creeps=%d tower=%s mode=%d src=%s renew=%s",
+				"[SHy-RETREAT] t=%.0f %s creep-low %s why=%s hp=%.2f ttd=%.1f release=%.2f chipSecs=%.1f chipLost=%.2f creeps=%d tower=%s mode=%d src=%s renew=%s",
 				now,
 				HeroName(),
 				holding and "hold" or "start",
@@ -873,6 +889,8 @@ local function CreepLowDesire(byRoshan)
 				hpRatio,
 				secondsToDie or -1,
 				math.max(RetreatRules.CREEP_LOW_RELEASE_HP, bot._creepLowReleaseHp or 0),
+				bot._creepChipSeconds or 0,
+				bot._creepChipLost or 0,
 				creepCount,
 				tostring(towerHit or towerNear),
 				activeMode or -1,
@@ -893,6 +911,7 @@ function GetDesire()
 		bot._overEvasiveUntil = nil
 		bot._creepLowUntil = nil
 		bot._outnumberedLeaveUntil = nil
+		bot._creepLowTpDropped = nil
 	end
 	if now - (bot._retreatDesireAt or -999) > 1.5 then
 		bot._retreatResumeAt = now
@@ -904,6 +923,47 @@ function GetDesire()
 	-- The HP loss rate for the creep-low rule (#294, RetreatRules.SecondsToDie): sampled here, ahead of every early
 	-- return of the rules, so the rate is fresh when the rule runs.
 	bot._creepLowHpSamples = RetreatRules.HpSample(bot._creepLowHpSamples, now, bot:GetHealth())
+	-- The steady creep chip window (game 100, RetreatRules.CreepLossTrack), kept here for the same reason.
+	bot._creepChip, bot._creepChipSeconds, bot._creepChipLost = RetreatRules.CreepLossTrack(
+		bot._creepChip,
+		now,
+		bot:WasRecentlyDamagedByCreep(1.5) or bot:WasRecentlyDamagedByTower(1.5),
+		bot:WasRecentlyDamagedByAnyHero(2.0),
+		bot:GetHealth() / math.max(1, bot:GetMaxHealth())
+	)
+	-- Did a TP drop (creep-low tp-drop, below) end the channel? Checked here, ahead of the fountain return in
+	-- CreepLowDesire, so a TP that landed anyway is logged too: once when the channel ends (channelEnded=true; a
+	-- fountainDist under ~1500 means it landed, not that it broke), and once if it still runs 1s after the first
+	-- order (channelEnded=false). orders= move orders sent, clears= stop orders sent with them (from the third on).
+	do
+		local tpDrop = bot._creepLowTpDropped
+		if tpDrop ~= nil and tpDrop.firstAt ~= nil and bot:IsAlive() then
+			local stillTp = bot:IsChanneling() and bot:HasModifier("modifier_teleporting")
+			if not stillTp or not tpDrop.lateLogged and now - tpDrop.firstAt >= 1 then
+				pcall(
+					print,
+					string.format(
+						"[SHy-RETREAT] t=%.0f %s creep-low tp-drop-result channelEnded=%s after=%.1f orders=%d clears=%d moved=%.0f fountainDist=%.0f hp=%.2f why=%s",
+						now,
+						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+						tostring(not stillTp),
+						now - tpDrop.firstAt,
+						tpDrop.orders or 0,
+						tpDrop.clears or 0,
+						tpDrop.from ~= nil and GetUnitToLocationDistance(bot, tpDrop.from) or -1,
+						bot:DistanceFromFountain(),
+						bot:GetHealth() / math.max(1, bot:GetMaxHealth()),
+						tostring(tpDrop.why)
+					)
+				)
+				if stillTp then
+					tpDrop.lateLogged = true
+				else
+					bot._creepLowTpDropped = nil
+				end
+			end
+		end
+	end
 	-- Bramble Maze probe (#310): logs what the bot API shows of an enemy Bramble Maze; nothing reads it yet.
 	pcall(require(GetScriptDirectory() .. "/lib/systems/bramble_probe").Tick, bot)
 	retreatLine = 0

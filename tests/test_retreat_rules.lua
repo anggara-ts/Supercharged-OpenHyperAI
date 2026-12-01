@@ -157,6 +157,86 @@ T.test("creep-low: a TP that a tower or the creeps end is dropped (game 099, 23:
 	T.ok(string.find(src, "bot._noTpUntil = math.max(", 1, true) ~= nil, "TP rule off")
 end)
 
+T.test("creep-low: a TP drop is kept for the channel (game 100, death_prophet t=2558)", function()
+	local R = rules()
+	-- t=2558 tp-drop why=dies; t=2559 the loss rate read 2.6s with 1.9s left (2.4 with the margin): kept before.
+	local why = select(
+		3,
+		R.CreepLowRetreat(0.15, true, false, false, true, true, true, true, { secondsToDie = 2.6, tpLeft = 1.9 })
+	)
+	T.eq(why, "tp-keep", "re-decided: kept (the old behaviour)")
+	why = select(
+		3,
+		R.CreepLowRetreat(
+			0.15,
+			true,
+			false,
+			false,
+			true,
+			true,
+			true,
+			true,
+			{ secondsToDie = 2.6, tpLeft = 1.9, tpDropWhy = "dies" }
+		)
+	)
+	T.eq(why, "tp-drop-dies", "an earlier drop stays")
+	local src = T.read("bots/mode_retreat_generic.lua")
+	T.ok(string.find(src, "tp-drop-result channelEnded=", 1, true) ~= nil, "result line")
+end)
+
+T.test("creep-low: starts on a steady creep chip under 50% (game 100, 4:00-4:26 Dark Willow)", function()
+	local R = rules()
+	-- 98% -> 25% in 25s, about 3% per second.
+	local stamp, seconds, lost = R.CreepLossTrack(nil, 250, true, false, 0.62)
+	T.eq(seconds, 0, "window starts")
+	for i = 1, 30 do
+		stamp, seconds, lost = R.CreepLossTrack(stamp, 250 + i * 0.2, true, false, 0.62 - i * 0.006)
+	end
+	T.near(seconds, 6, 1e-6, "6s of creep hits")
+	T.near(lost, 0.18, 1e-6, "18% lost")
+	local fire, renew, why = R.CreepLowRetreat(
+		0.44,
+		true,
+		false,
+		false,
+		false,
+		false,
+		true,
+		false,
+		{ secondsToDie = 14, chipSeconds = seconds, chipLost = lost }
+	)
+	T.eq(fire, true, "fires at 44%")
+	T.eq(renew, true)
+	T.eq(why, "chip", "why=chip")
+	-- Over 50%, too short, too little lost, or a hero hit: no chip start.
+	local function chip(hp, secs, lostHp, heroHit)
+		return (
+			R.CreepLowRetreat(
+				hp,
+				true,
+				false,
+				false,
+				false,
+				false,
+				true,
+				false,
+				{ secondsToDie = 14, chipSeconds = secs, chipLost = lostHp, heroHit = heroHit }
+			)
+		)
+	end
+	T.eq(chip(0.55, 6, 0.18), false, "55%: no")
+	T.eq(chip(0.44, 4, 0.18), false, "4s: no")
+	T.eq(chip(0.44, 6, 0.05), false, "5% lost: no")
+	T.eq(chip(0.44, 6, 0.18, true), false, "hero hit: no")
+	-- The window: a hero hit or no creep hit ends it, a gap or a heal restarts it.
+	T.eq((R.CreepLossTrack(stamp, 256.2, true, true, 0.4)), nil, "hero hit")
+	T.eq((R.CreepLossTrack(stamp, 256.2, false, false, 0.4)), nil, "no creep hit")
+	stamp = { t = 250, hp = 0.6, seen = 255 }
+	T.eq(select(2, R.CreepLossTrack(stamp, 257, true, false, 0.4)), 0, "gap: restart")
+	stamp = { t = 250, hp = 0.6, seen = 255 }
+	T.eq(select(2, R.CreepLossTrack(stamp, 255.2, true, false, 0.7)), 0, "healed over the start: restart")
+end)
+
 T.test("hard retreat: outnumbered leaves over attack unless a kill is in reach (game 099, 34:01)", function()
 	local R = rules()
 	-- The attack mode reads 0.95: the leave must beat it.
