@@ -1079,7 +1079,7 @@ do
 				pcall(
 					print,
 					string.format(
-						"[SHy-LANE] t=%.0f %s creep-aggro-step error=%s",
+						"[SHy-LANE] t=%.0f %s creep-aggro-error error=%s",
 						DotaTime(),
 						botName,
 						tostring(stepped)

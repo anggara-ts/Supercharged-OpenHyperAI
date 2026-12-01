@@ -131,9 +131,24 @@ T.test("creep-aggro step: no safe direction: still steps, farthest past the haza
 		willowAttackers(),
 		{ { x = -600, y = -100, range = 2000 } }
 	)
-	T.eq(spot.to, "tower-45", "the largest gap")
+	-- Gaps past the 2000 range: tower -1820, away -1881, tower+45 -1646, tower-45 -1484, tower+90 -1250, tower-90 -1078.
+	T.eq(spot.to, "tower-90", "the largest gap")
 	T.ok(not spot.safe, "not safe")
 	T.ok(spot.gap < 0, "gap")
+end)
+
+T.test("creep-aggro step: creeps on our side of the bot: no walk through them", function()
+	local R = rules()
+	-- Two melee creeps between the bot and our tower: "tower" would clear at 750 only by walking through them.
+	local spot = R.AggroStepSpot(
+		{ x = 0, y = 0 },
+		{ x = -3000, y = 0 },
+		{ { x = -200, y = 0, acquire = 500 }, { x = -200, y = 0, acquire = 500 } },
+		{}
+	)
+	T.eq(spot.to, "away", "away from the creeps, not through them")
+	T.eq(spot.step, 350, "200 + 350 = 550")
+	T.ok(not spot.closing, "not closing")
 end)
 
 T.test("creep-aggro step: nothing to step from", function()

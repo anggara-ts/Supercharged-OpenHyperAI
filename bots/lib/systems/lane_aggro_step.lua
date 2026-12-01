@@ -3,8 +3,10 @@
 -- their acquisition range (LaneTowerRules.AggroStepSpot) for LaneTowerRules.AGGRO_STEP_TIME seconds, then the wait
 -- spot brings it back. Not while the bot took the aggro on purpose (harass-and-reset, melee aggro pull): those step
 -- back on their own. The API side only; the rules are in lane_tower_rules.lua (tests/test_lane_tower_rules.lua).
--- [SHy-LANE] creep-aggro-step attackers= hp= to= step= src= cleared= safe= gap=   once per step start
+-- [SHy-LANE] creep-aggro-step attackers= hp= to= step= src= cleared= safe= closing= gap=  once per step start
 -- [SHy-LANE] creep-aggro-end attackers= hp= lost= to=                              once per step end (did it drop?)
+--   attackers= at the end: enemy lane creeps within 900 whose attack target is still the bot (also one that chases
+--   and has not hit yet), so 0 means they let it go.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local LastHitOverlay = require(GetScriptDirectory() .. "/lib/systems/last_hit_overlay")
 local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rules")
@@ -17,8 +19,22 @@ local X = {}
 local ATTACKER_RADIUS = 900
 local HAZARD_RADIUS = 1600
 
+-- A step whose end was not seen within this many seconds (the bot left laning mode or died meanwhile) ends silently:
+-- its lost= would cover an unknown time.
+local STALE_END = 0.5
+
 local function shortName(unit)
 	return (string.gsub(unit:GetUnitName(), "npc_dota_hero_", ""))
+end
+
+local function creepsOn(bot)
+	local count = 0
+	for _, creep in ipairs(bot:GetNearbyLaneCreeps(ATTACKER_RADIUS, true) or {}) do
+		if Fu.IsValid(creep) and creep:GetAttackTarget() == bot then
+			count = count + 1
+		end
+	end
+	return count
 end
 
 -- "Back": our lane T1 while it is still between the bot and our fountain, else our fountain.
@@ -95,7 +111,7 @@ local function startStep(bot, ourT1, aggro)
 	pcall(
 		print,
 		string.format(
-			"[SHy-LANE] t=%.0f %s creep-aggro-step attackers=%d hp=%.2f to=%s step=%d src=%s cleared=%s safe=%s gap=%s",
+			"[SHy-LANE] t=%.0f %s creep-aggro-step attackers=%d hp=%.2f to=%s step=%d src=%s cleared=%s safe=%s closing=%s gap=%s",
 			now,
 			shortName(bot),
 			#attackers,
@@ -105,6 +121,7 @@ local function startStep(bot, ourT1, aggro)
 			tostring(aggro.why),
 			tostring(spot.cleared),
 			tostring(spot.safe),
+			tostring(spot.closing),
 			spot.gap ~= nil and tostring(math.floor(spot.gap)) or "-"
 		)
 	)
@@ -116,16 +133,18 @@ end
 function X.Think(bot, ourT1)
 	local now = DotaTime()
 	local step = bot._creepAggroStep
-	if step ~= nil and now >= step.untilTime then
+	if step ~= nil and now >= step.untilTime + STALE_END then
 		bot._creepAggroStep = nil
-		local aggro = LastHitOverlay.CreepAggro(bot)
+		step = nil
+	elseif step ~= nil and now >= step.untilTime then
+		bot._creepAggroStep = nil
 		pcall(
 			print,
 			string.format(
 				"[SHy-LANE] t=%.0f %s creep-aggro-end attackers=%d hp=%.2f lost=%.2f to=%s",
 				now,
 				shortName(bot),
-				aggro.attackers,
+				creepsOn(bot),
 				Fu.GetHP(bot),
 				step.hp - Fu.GetHP(bot),
 				step.to

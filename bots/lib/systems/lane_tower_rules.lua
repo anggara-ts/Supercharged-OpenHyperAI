@@ -135,6 +135,9 @@ LaneTowerRules.AGGRO_STEP_INC = 50
 LaneTowerRules.AGGRO_STEP_TIME = 2
 -- A spot is safe when it is more than this past every enemy hero's attack range and every enemy tower's reach.
 LaneTowerRules.AGGRO_HAZARD_PAD = 100
+-- A direction "closes on the attackers" when the cosine between it and the way to their centre is above this (about
+-- 78 degrees or less): a step across the lane, perpendicular to them, does not count.
+LaneTowerRules.AGGRO_CLOSING_COS = 0.2
 
 -- Acquisition range of a lane creep kind (LastHitRules.CreepKind); unknown kinds count as ranged.
 function LaneTowerRules.AggroAcquire(kind)
@@ -166,12 +169,14 @@ end
 --   attackers  { x, y, acquire } for each enemy lane creep hitting the bot (acquire: AggroAcquire(kind))
 --   hazards    { x, y, range } for each enemy hero (range: his attack range) and enemy tower (range: its reach)
 -- Candidates, in preference order: toward home ("tower"), straight away from the attackers ("away"), and home turned
--- 45 degrees either way ("tower+45", "tower-45"). Along each, the step is the shortest (AGGRO_STEP_MIN..MAX) that puts
--- the spot AGGRO_CLEAR_PAD past every attacker's acquisition range ("cleared"), else AGGRO_STEP_MAX. A spot is "safe"
--- when every hazard is more than AGGRO_HAZARD_PAD past its range. Picked: the first safe and cleared one, else the
--- first safe one, else the one farthest past the hazards' ranges (no safer direction exists).
--- Returns { x, y, to, step, cleared, safe, gap } (gap: smallest distance minus range over the hazards, nil: none) or
--- nil when no direction can be worked out (no home, no attackers).
+-- 45 and 90 degrees either way ("tower+45", "tower-45", "tower+90", "tower-90"). Along each, the step is the shortest
+-- (AGGRO_STEP_MIN..MAX) that puts the spot AGGRO_CLEAR_PAD past every attacker's acquisition range ("cleared"), else
+-- AGGRO_STEP_MAX. A spot is "safe" when every hazard is more than AGGRO_HAZARD_PAD past its range. A direction that
+-- closes on the attackers (toward their centre: creeps on our side of the bot) would walk through them, so it comes
+-- after every direction that does not. Picked, in that order: safe and cleared, else safe, else the one farthest past
+-- the hazards' ranges (no safer direction exists).
+-- Returns { x, y, to, step, cleared, safe, gap, closing } (gap: smallest distance minus range over the hazards, nil:
+-- none), or nil when no direction can be worked out (no home, no attackers).
 function LaneTowerRules.AggroStepSpot(bot, home, attackers, hazards)
 	if bot == nil or home == nil or attackers == nil or #attackers == 0 then
 		return nil
@@ -194,6 +199,10 @@ function LaneTowerRules.AggroStepSpot(bot, home, attackers, hazards)
 		candidates[#candidates + 1] = { to = "tower+45", x = px, y = py }
 		local mx, my = rotate(hx, hy, -45)
 		candidates[#candidates + 1] = { to = "tower-45", x = mx, y = my }
+		local qx, qy = rotate(hx, hy, 90)
+		candidates[#candidates + 1] = { to = "tower+90", x = qx, y = qy }
+		local nx, ny = rotate(hx, hy, -90)
+		candidates[#candidates + 1] = { to = "tower-90", x = nx, y = ny }
 	end
 	if #candidates == 0 then
 		return nil
@@ -234,25 +243,33 @@ function LaneTowerRules.AggroStepSpot(bot, home, attackers, hazards)
 			cleared = cleared,
 			safe = gap == nil or gap > LaneTowerRules.AGGRO_HAZARD_PAD,
 			gap = gap,
+			closing = awayX ~= nil and -(dir.x * awayX + dir.y * awayY) > LaneTowerRules.AGGRO_CLOSING_COS,
 		}
 	end
-	for _, option in ipairs(options) do
-		if option.safe and option.cleared then
-			return option
+	for _, closing in ipairs({ false, true }) do
+		for _, option in ipairs(options) do
+			if option.closing == closing and option.safe and option.cleared then
+				return option
+			end
+		end
+		for _, option in ipairs(options) do
+			if option.closing == closing and option.safe then
+				return option
+			end
 		end
 	end
-	for _, option in ipairs(options) do
-		if option.safe then
-			return option
+	local best = nil
+	for _, closing in ipairs({ false, true }) do
+		for _, option in ipairs(options) do
+			if option.closing == closing and (best == nil or (option.gap or math.huge) > (best.gap or math.huge)) then
+				best = option
+			end
+		end
+		if best ~= nil then
+			return best
 		end
 	end
-	local best = options[1]
-	for _, option in ipairs(options) do
-		if (option.gap or math.huge) > (best.gap or math.huge) then
-			best = option
-		end
-	end
-	return best
+	return options[1]
 end
 
 -- Should the laning Think start a creep-aggro step this think?
