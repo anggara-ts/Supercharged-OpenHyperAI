@@ -64,3 +64,83 @@ T.test("pull bait: the nearest hero within 1000, else the first one", function()
 	T.eq(R.PickBait({}), nil, "none visible")
 	T.eq(R.PickBait(nil), nil, "no list")
 end)
+
+T.test("creep-aggro step: acquisition ranges from npc_units.txt", function()
+	local R = rules()
+	T.eq(R.AggroAcquire("melee"), 500, "melee lane creep")
+	T.eq(R.AggroAcquire("flag"), 500, "flagbearer")
+	T.eq(R.AggroAcquire("ranged"), 600, "ranged lane creep")
+	T.eq(R.AggroAcquire("siege"), 800, "siege creep")
+	T.eq(R.AggroAcquire(nil), 600, "unknown: as ranged")
+end)
+
+T.test("creep-aggro step: starts on creep aggro, not on deliberate aggro", function()
+	local R = rules()
+	-- Game 100 t=241-266: Dark Willow hit by Dire's lane creeps, no harass-and-reset or pull running.
+	T.eq(R.AggroStepStart("attackers", false), true, "2+ creeps on the bot")
+	T.eq(R.AggroStepStart("damage", false), true, "one creep taking 15% in 3s")
+	T.eq(R.AggroStepStart(nil, false), false, "no aggro")
+	T.eq(R.AggroStepStart("attackers", true), false, "harass-and-reset / aggro pull steps back on its own")
+end)
+
+-- Our tower to the west; two melee creeps and a ranged creep to the east hit the bot.
+local function willowAttackers()
+	return {
+		{ x = 100, y = 0, acquire = 500 },
+		{ x = 120, y = 50, acquire = 500 },
+		{ x = 450, y = 0, acquire = 600 },
+	}
+end
+
+T.test(
+	"creep-aggro step: game 100 Dark Willow, no enemy hero near: toward our tower, out of acquisition range",
+	function()
+		local R = rules()
+		local spot = R.AggroStepSpot({ x = 0, y = 0 }, { x = -3000, y = 0 }, willowAttackers(), {})
+		T.eq(spot.to, "tower", "toward our tower")
+		-- The melee creep at (100, 0) needs 500 + 50: the spot at x = -450.
+		T.eq(spot.step, 450, "shortest step past every acquisition range")
+		T.near(spot.x, -450, 0.01, "x")
+		T.near(spot.y, 0, 0.01, "y")
+		T.ok(spot.cleared, "cleared")
+		T.ok(spot.safe, "safe")
+		T.eq(spot.gap, nil, "no hazard")
+	end
+)
+
+T.test("creep-aggro step: an enemy hero on the tower-side path: a safer direction", function()
+	local R = rules()
+	-- A melee hero (range 150) at (-450, 200): the tower spot is 200 from him (50 past his range) and the spot straight
+	-- away from the creeps 92 past it; turned 45 degrees it is 411 past it.
+	local spot = R.AggroStepSpot(
+		{ x = 0, y = 0 },
+		{ x = -3000, y = 0 },
+		willowAttackers(),
+		{ { x = -450, y = 200, range = 150 } }
+	)
+	T.eq(spot.to, "tower+45", "the safe direction")
+	T.eq(spot.step, 500, "step")
+	T.ok(spot.safe and spot.cleared, "safe and cleared")
+end)
+
+T.test("creep-aggro step: no safe direction: still steps, farthest past the hazards' ranges", function()
+	local R = rules()
+	local spot = R.AggroStepSpot(
+		{ x = 0, y = 0 },
+		{ x = -3000, y = 0 },
+		willowAttackers(),
+		{ { x = -600, y = -100, range = 2000 } }
+	)
+	T.eq(spot.to, "tower-45", "the largest gap")
+	T.ok(not spot.safe, "not safe")
+	T.ok(spot.gap < 0, "gap")
+end)
+
+T.test("creep-aggro step: nothing to step from", function()
+	local R = rules()
+	T.eq(R.AggroStepSpot({ x = 0, y = 0 }, { x = -3000, y = 0 }, {}, {}), nil, "no attackers")
+	T.eq(R.AggroStepSpot({ x = 0, y = 0 }, nil, willowAttackers(), {}), nil, "no home")
+	-- Home under the bot: only the "away" direction is left.
+	local spot = R.AggroStepSpot({ x = 0, y = 0 }, { x = 0, y = 0 }, willowAttackers(), {})
+	T.eq(spot.to, "away", "away from the creeps")
+end)

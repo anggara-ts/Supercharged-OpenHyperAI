@@ -1068,6 +1068,27 @@ do
 		elseif okExit and exited then
 			return
 		end
+		-- Enemy lane creeps hitting the bot: out of their acquisition range for 2s, then the wait spot below (#71, game
+		-- 100 4:00-4:26: Dark Willow went from 98% to 25% HP in laning mode with no reply). Before the deny / last hit,
+		-- whose orders would keep it in the wave. lane_aggro_step.lua; [SHy-LANE] creep-aggro-step / creep-aggro-end.
+		do
+			local AggroStep = require(GetScriptDirectory() .. "/lib/systems/lane_aggro_step")
+			local okStep, stepped = pcall(AggroStep.Think, bot, GetLaneT1(GetTeam(), botLane))
+			if not okStep and not bot._aggroStepErr then
+				bot._aggroStepErr = true
+				pcall(
+					print,
+					string.format(
+						"[SHy-LANE] t=%.0f %s creep-aggro-step error=%s",
+						DotaTime(),
+						botName,
+						tostring(stepped)
+					)
+				)
+			elseif okStep and stepped then
+				return
+			end
+		end
 		local enemyTowers = bot:GetNearbyTowers(1200, true)
 		if ShiftTowerAggro(allyLaneCreeps) then
 			return

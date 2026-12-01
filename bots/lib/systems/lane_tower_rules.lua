@@ -117,4 +117,149 @@ function LaneTowerRules.PickBait(dists)
 	return nil
 end
 
+-- Drop creep aggro (#71, game 100 4:00-4:26: Dark Willow stood in laning mode while Dire's lane creeps took her from
+-- 98% to 25% HP; no laning line printed and retreat came only at 25%). While enemy lane creeps hit the bot
+-- (RoamRules.CreepAggroWhy: 2+ on it, or one taking more than 15% of its HP in 3s), the laning Think steps it out of
+-- their acquisition range for AGGRO_STEP_TIME seconds, then the wait spot brings it back.
+-- Acquisition ranges, game data: scripts/npc/npc_units.txt in pak01_dir.vpk (7.42), "AttackAcquisitionRange": every
+-- melee and flagbearer lane creep 500, every ranged lane creep 600, the siege creeps (npc_dota_goodguys_siege /
+-- npc_dota_badguys_siege) 800. Lane creeps move at 325 (same file), about a hero's speed: whether a creep keeps chasing
+-- a target that leaves its acquisition range is unverified; the end line (attackers= after the step) measures it.
+LaneTowerRules.AGGRO_ACQUIRE = { melee = 500, flag = 500, ranged = 600, siege = 800 }
+-- The step spot lies this far past every attacker's acquisition range.
+LaneTowerRules.AGGRO_CLEAR_PAD = 50
+-- Step length bounds and increment (the spot is a destination: the step itself ends after AGGRO_STEP_TIME).
+LaneTowerRules.AGGRO_STEP_MIN = 250
+LaneTowerRules.AGGRO_STEP_MAX = 900
+LaneTowerRules.AGGRO_STEP_INC = 50
+LaneTowerRules.AGGRO_STEP_TIME = 2
+-- A spot is safe when it is more than this past every enemy hero's attack range and every enemy tower's reach.
+LaneTowerRules.AGGRO_HAZARD_PAD = 100
+
+-- Acquisition range of a lane creep kind (LastHitRules.CreepKind); unknown kinds count as ranged.
+function LaneTowerRules.AggroAcquire(kind)
+	return LaneTowerRules.AGGRO_ACQUIRE[kind] or LaneTowerRules.AGGRO_ACQUIRE.ranged
+end
+
+local function dist2(ax, ay, bx, by)
+	local dx, dy = ax - bx, ay - by
+	return math.sqrt(dx * dx + dy * dy)
+end
+
+local function unit(x, y)
+	local len = math.sqrt(x * x + y * y)
+	if len < 1e-6 then
+		return nil
+	end
+	return x / len, y / len
+end
+
+local function rotate(x, y, degrees)
+	local r = math.rad(degrees)
+	local c, s = math.cos(r), math.sin(r)
+	return x * c - y * s, x * s + y * c
+end
+
+-- Where the bot steps to drop creep aggro. All positions are plain { x, y } tables.
+--   bot        the bot's position
+--   home       where "back" is: our lane T1 when it is still behind the bot, else our fountain
+--   attackers  { x, y, acquire } for each enemy lane creep hitting the bot (acquire: AggroAcquire(kind))
+--   hazards    { x, y, range } for each enemy hero (range: his attack range) and enemy tower (range: its reach)
+-- Candidates, in preference order: toward home ("tower"), straight away from the attackers ("away"), and home turned
+-- 45 degrees either way ("tower+45", "tower-45"). Along each, the step is the shortest (AGGRO_STEP_MIN..MAX) that puts
+-- the spot AGGRO_CLEAR_PAD past every attacker's acquisition range ("cleared"), else AGGRO_STEP_MAX. A spot is "safe"
+-- when every hazard is more than AGGRO_HAZARD_PAD past its range. Picked: the first safe and cleared one, else the
+-- first safe one, else the one farthest past the hazards' ranges (no safer direction exists).
+-- Returns { x, y, to, step, cleared, safe, gap } (gap: smallest distance minus range over the hazards, nil: none) or
+-- nil when no direction can be worked out (no home, no attackers).
+function LaneTowerRules.AggroStepSpot(bot, home, attackers, hazards)
+	if bot == nil or home == nil or attackers == nil or #attackers == 0 then
+		return nil
+	end
+	local candidates = {}
+	local hx, hy = unit(home.x - bot.x, home.y - bot.y)
+	local ax, ay = 0, 0
+	for _, attacker in ipairs(attackers) do
+		ax, ay = ax + attacker.x, ay + attacker.y
+	end
+	local awayX, awayY = unit(bot.x - ax / #attackers, bot.y - ay / #attackers)
+	if hx ~= nil then
+		candidates[#candidates + 1] = { to = "tower", x = hx, y = hy }
+	end
+	if awayX ~= nil then
+		candidates[#candidates + 1] = { to = "away", x = awayX, y = awayY }
+	end
+	if hx ~= nil then
+		local px, py = rotate(hx, hy, 45)
+		candidates[#candidates + 1] = { to = "tower+45", x = px, y = py }
+		local mx, my = rotate(hx, hy, -45)
+		candidates[#candidates + 1] = { to = "tower-45", x = mx, y = my }
+	end
+	if #candidates == 0 then
+		return nil
+	end
+	local options = {}
+	for _, dir in ipairs(candidates) do
+		local step, cleared = LaneTowerRules.AGGRO_STEP_MAX, false
+		local s = LaneTowerRules.AGGRO_STEP_MIN
+		while s <= LaneTowerRules.AGGRO_STEP_MAX do
+			local sx, sy = bot.x + dir.x * s, bot.y + dir.y * s
+			local clear = true
+			for _, attacker in ipairs(attackers) do
+				local need = (attacker.acquire or LaneTowerRules.AggroAcquire(nil)) + LaneTowerRules.AGGRO_CLEAR_PAD
+				if dist2(sx, sy, attacker.x, attacker.y) < need then
+					clear = false
+					break
+				end
+			end
+			if clear then
+				step, cleared = s, true
+				break
+			end
+			s = s + LaneTowerRules.AGGRO_STEP_INC
+		end
+		local sx, sy = bot.x + dir.x * step, bot.y + dir.y * step
+		local gap = nil
+		for _, hazard in ipairs(hazards or {}) do
+			local g = dist2(sx, sy, hazard.x, hazard.y) - (hazard.range or 0)
+			if gap == nil or g < gap then
+				gap = g
+			end
+		end
+		options[#options + 1] = {
+			x = sx,
+			y = sy,
+			to = dir.to,
+			step = step,
+			cleared = cleared,
+			safe = gap == nil or gap > LaneTowerRules.AGGRO_HAZARD_PAD,
+			gap = gap,
+		}
+	end
+	for _, option in ipairs(options) do
+		if option.safe and option.cleared then
+			return option
+		end
+	end
+	for _, option in ipairs(options) do
+		if option.safe then
+			return option
+		end
+	end
+	local best = options[1]
+	for _, option in ipairs(options) do
+		if (option.gap or math.huge) > (best.gap or math.huge) then
+			best = option
+		end
+	end
+	return best
+end
+
+-- Should the laning Think start a creep-aggro step this think?
+--   why          RoamRules.CreepAggroWhy for this frame ("attackers" / "damage" / nil)
+--   deliberate   the bot took the aggro on purpose and already steps back on its own (harass-and-reset, aggro pull)
+function LaneTowerRules.AggroStepStart(why, deliberate)
+	return why ~= nil and not deliberate
+end
+
 return LaneTowerRules
