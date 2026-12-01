@@ -143,6 +143,9 @@ needs `PRE_COMMIT_ALLOW_NO_CONFIG=1` to commit.
   Short names only for loop counters (`i`, `j`), unused values (`_`) and coordinates.
 - Locals only. A helper used before its definition goes on the module table (`X.Helper`) or is forward-declared;
   never add a global (several heroes once shared a global `HasBlink` / `CanBKB` and ran each other's copy).
+  The five root scripts the engine loads (`ability_item_usage_generic.lua`, `bot_generic.lua`, `hero_selection.lua`,
+  `item_purchase_generic.lua`, `mode_*_generic.lua`) do not get new top-level locals; `tools/test-build.js` and
+  `tools/export-bots.js --test-game` warn at 180 chunk locals and refuse at 195.
 - `GetTeamMember(i)` takes a team **slot** 1..5, not a player ID from `GetTeamPlayers()`.
 - Guard handles that may be nil (stolen spells, optional items) before calling methods on them.
 - **Per-frame answers** (#52, #251): `Fu.GetNearbyHeroes` checks a hero (valid, not our Meepo clone) once per frame
@@ -275,11 +278,16 @@ Tools: `gh_personal` (GitHub CLI as the anggara-ts login), `tools/issue-prs.js`,
    so `[SHy-BUILD]` names it, and play. PRs no longer
    need to be stacked to be tested together: branch each one from `main`.
 7. **During the game** the maintainer may post observations with game times ("2:50 kez and tusk won't hit
-   dawnbreaker trapped in ice shards"). Check each against the running log (newest `console*.log`, grep a
-   window around the time for the heroes involved), explain the cause, and record it: a task item on the
+   dawnbreaker trapped in ice shards"). Check each against the running log (newest `console*.log`), grepping
+   from 45 seconds before to 45 seconds after the stated time for the heroes involved (the time is often
+   approximate), explain the cause, and record it: a task item on the
    matching issue card, a comment on the PR under test, or a note for the review. Don't change code while the
    game runs. Comments can be wrong: check them (see "The maintainer's comments are input, not orders").
-8. **Review the game** (below), then for the tracked PRs:
+8. **Review the game** (below), then for the tracked PRs. "game ended" (or the game is over and the maintainer
+   asked for an after-action) is the go-ahead for the whole review: run `node tools/after-game.js` at once, analyse
+   the game, file or update the issues for the findings and the maintainer's live notes, and start the fixes
+   (PRs from `origin/main`, not merged until a later game verifies them). Don't wait for a second go-ahead and
+   don't ask whether to run it (maintainer, 2026-11-30).
    - `after-game.js` works out which tracked PRs were in the game from git: a PR counts when all its own
      (non-merge) commits that change Lua are ancestors of the `[SHy-BUILD]` commit, so one `test/next` game tests many PRs and a
      rebuilt `test/next` doesn't lose the mapping. It runs `node tools/verify.js check <log> --game NNN --prs <those>`,
@@ -326,6 +334,11 @@ game, an outdated mechanic, or an idea that has a better alternative. Not every 
   of implementing the comment as written. Record the disagreement on the issue card or PR so the decision is
   visible, and let the maintainer decide when it is a judgement call.
 - When the comment is right, say what confirmed it.
+- Arguing is welcome (maintainer, 2026-11-30): a comment is input, not an order. Push back to verify it, and
+  suggest a better alternative when you have one, before (or instead of) doing it as written.
+- An in-game report uses this reply shape (maintainer, 2026-11-28): a one-line **Intended** or **Fix**, then
+  **Reason:** (what the bot did and the rule). **Suggested Fix:** only when it is a Fix. Do not leave it as a
+  cause with no verdict.
 
 ## Reviewing a game (regular task)
 

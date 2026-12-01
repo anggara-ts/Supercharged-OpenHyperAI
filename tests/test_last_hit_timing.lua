@@ -77,6 +77,12 @@ T.test("turn time: a hero facing away from the creep", function()
 	local east = Stub.newUnit({ name = "npc_dota_creep_badguys_melee", loc = bot:GetLocation() + Vector(300, 0, 0) })
 	T.eq(Fu.GetTurnTime(bot, east), 0, "already facing it")
 	T.eq(Fu.GetTurnTime(west, bot), 0, "creeps: no turn time")
+	-- A creep that died this frame: the handle is there, its location is not (game 095, 7:11, #311).
+	local gone = Stub.newUnit({ name = "npc_dota_creep_badguys_melee", loc = bot:GetLocation() + Vector(-300, 0, 0) })
+	gone.GetLocation = function()
+		return nil
+	end
+	T.eq(Fu.GetTurnTime(bot, gone), 0, "no location: no turn time, no error")
 end)
 
 T.test("wind-up: an early swing that would not kill is cancelled before the attack point", function()
