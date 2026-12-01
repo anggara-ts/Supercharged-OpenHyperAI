@@ -947,8 +947,8 @@ function Push.GetPushDesireHelper(bot, lane)
 	local enemyFountainTpPoint = team == Team.Radiant and direFountainTpPoint or radiantFountainTpPoint
 	local laneFrontLocation = GetLaneFrontLocation(team, lane, 0)
 	-- All enemies alive (#12, game 067 33:00: `lock-capped why=cap desire=0.41 allies=2 alive=5/5`, 3 of 5 farmed):
-	-- ahead (2000+ net worth or 1+ level) or the target a T1/T2, 3-4 bots (closest to the lane front) may join a group
-	-- push that is already on this lane (PushRules.FiveAliveCap); the rest keep the 0.41 cap.
+	-- ahead (2000+ net worth or 1+ level; a T1/T2 alone no longer, #333), 3-4 bots (closest to the lane front) may
+	-- join a group push that is already on this lane (PushRules.FiveAliveCap); the rest keep the 0.41 cap.
 	-- Worked out only with every enemy alive and a group already on this lane (per think, per lane: keep it cheap).
 	local fiveCap, fiveJoiners, fiveWhy = nil, 5, "off"
 	local fiveInputs = { nwLead = 0, levelLead = 0, tier = 0 }

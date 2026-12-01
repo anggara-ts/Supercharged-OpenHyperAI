@@ -53,14 +53,15 @@ T.test("advantage: no wipe window before the horn or without enemy heroes (game 
 	T.eq(why, "wipe", "wipe why")
 end)
 
-T.test("five-alive cap: 0.41 for an even game, joiners when ahead or at a T1/T2", function()
+T.test("five-alive cap: 0.41 for an even game (a T1/T2 too, #333), joiners when ahead", function()
 	local R = rules()
 	-- Game 067 33:00: Radiant mid T1 (tier 1), 5 alive each, about even.
 	local cap, joiners, why =
 		R.FiveAliveCap({ enemiesAlive = 5, alliesAlive = 5, nwLead = -500, levelLead = 0.2, tier = 1 })
-	T.eq(cap, 0.7, "outer cap")
-	T.eq(joiners, 3, "outer joiners")
-	T.eq(why, "outer", "outer why")
+	-- #333 (game 099): an even game at a T1/T2 splits (the even cap), no 3-bot group push.
+	T.eq(cap, 0.41, "outer, even: the even cap")
+	T.eq(joiners, 2, "outer, even: the even joiners")
+	T.eq(why, "outer-split", "outer-split why")
 	cap, joiners = R.FiveAliveCap({ enemiesAlive = 5, alliesAlive = 5, nwLead = 2500, levelLead = 0, tier = 2 })
 	T.eq(cap, 0.75, "ahead+outer cap")
 	T.eq(joiners, 4, "ahead+outer joiners")
