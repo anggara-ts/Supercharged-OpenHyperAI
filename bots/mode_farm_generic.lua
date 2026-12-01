@@ -1889,7 +1889,24 @@ function GetDesireHelper()
 				)
 				local chatKey = maxDefendDesire >= maxPushDesire and "say_leave_farm_defend" or "say_leave_farm_push"
 				local chatKind = maxDefendDesire >= maxPushDesire and "leave_farm_defend" or "leave_farm_push"
-				if FarmDefend.ClaimDecisionChat(chatKind) then
+				-- "Stop farming, push!" only when a push or defend actually bids (#307, game 095 59:24-60:23: four
+				-- leave-farm lines from the late-game numbers rule alone, then more camp-switch: no mode beat farm's LOW).
+				local bidding = maxDefendDesire > 0.4 or maxPushDesire > 0.35
+				if not bidding and DotaTime() >= (bot._farmYieldLogAt or -999) then
+					bot._farmYieldLogAt = DotaTime() + 10
+					print(
+						string.format(
+							"[SHy-FARM] t=%.0f %s yield-quiet push=%.2f defend=%.2f allies=%d enemies=%d",
+							DotaTime(),
+							(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+							maxPushDesire,
+							maxDefendDesire,
+							aliveAllyHeroes,
+							aliveEnemyHeroes
+						)
+					)
+				end
+				if bidding and FarmDefend.ClaimDecisionChat(chatKind) then
 					local chatLines = Localization.Get(chatKey)
 					if type(chatLines) == "table" and #chatLines > 0 then
 						ChatRules.SayDecision(bot, chatLines[RandomInt(1, #chatLines)], "leave_farm")
