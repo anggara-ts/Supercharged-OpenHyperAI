@@ -3171,7 +3171,21 @@ local function HeroCoveredByTower(bot, enemyHero, alliesNear, enemiesNear, lane)
 		return bot:GetActualIncomingDamage(tower:GetAttackDamage(), DAMAGE_TYPE_PHYSICAL)
 			/ math.max(0.5, tower:GetSecondsPerAttack())
 	end)
-	local surviveTime = bot:GetHealth() / math.max(1, okTower and type(towerDps) == "number" and towerDps or 150)
+	-- Plus the enemy heroes seen within 1200 of the target, the target included (game 099 16:20: survive 5.5-8.3
+	-- counted the tower only, against four defenders; three chasers died). Their own 3s estimate on this bot.
+	local heroDps = 0
+	for _, enemy in ipairs(Fu.GetEnemiesNearLoc(targetLoc, 1200) or {}) do
+		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+			local okHero, estimate = pcall(function()
+				return enemy:GetEstimatedDamageToTarget(true, bot, 3.0, DAMAGE_TYPE_ALL)
+			end)
+			if okHero and type(estimate) == "number" and estimate > 0 then
+				heroDps = heroDps + estimate / 3
+			end
+		end
+	end
+	local towerPart = okTower and type(towerDps) == "number" and towerDps or 150
+	local surviveTime = bot:GetHealth() / math.max(1, towerPart + heroDps)
 	local adv = advantageByTeam[GetTeam()]
 	local towerTarget = tower:GetAttackTarget()
 	local creepsTanking = false
@@ -3206,7 +3220,7 @@ local function HeroCoveredByTower(bot, enemyHero, alliesNear, enemiesNear, lane)
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s hit-hero-take why=%s target=%s responders=%d chasers=%d kill=%.1f survive=%.1f path=%d",
+				"[SHy-PUSH] t=%.0f %s hit-hero-take why=%s target=%s responders=%d chasers=%d kill=%.1f survive=%.1f heroDps=%d towerDps=%d path=%d",
 				DotaTime(),
 				ShortHeroName(bot),
 				why,
@@ -3215,6 +3229,8 @@ local function HeroCoveredByTower(bot, enemyHero, alliesNear, enemiesNear, lane)
 				chasers,
 				killTime,
 				surviveTime,
+				math.floor(heroDps),
+				math.floor(towerPart),
 				math.floor(pathToTower)
 			)
 		)
@@ -3224,7 +3240,7 @@ local function HeroCoveredByTower(bot, enemyHero, alliesNear, enemiesNear, lane)
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s hit-hero-skip why=%s target=%s tower=%s lane=%s targetToTower=%d botToTower=%d botToTarget=%d towerHp=%.2f path=%d responders=%d chasers=%d kill=%.1f survive=%.1f",
+				"[SHy-PUSH] t=%.0f %s hit-hero-skip why=%s target=%s tower=%s lane=%s targetToTower=%d botToTower=%d botToTarget=%d towerHp=%.2f path=%d responders=%d chasers=%d kill=%.1f survive=%.1f heroDps=%d towerDps=%d",
 				DotaTime(),
 				ShortHeroName(bot),
 				why,
@@ -3239,7 +3255,9 @@ local function HeroCoveredByTower(bot, enemyHero, alliesNear, enemiesNear, lane)
 				responders,
 				chasers,
 				killTime,
-				surviveTime
+				surviveTime,
+				math.floor(heroDps),
+				math.floor(towerPart)
 			)
 		)
 	end

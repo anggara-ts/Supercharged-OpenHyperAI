@@ -418,12 +418,44 @@ T.test("hit-hero: a hero the enemy tower covers is skipped (game 068 16:52)", fu
 	T.eq(why, "behind-tower", "why")
 	s.botToTarget = 250
 	T.ok(not R.HitHeroBehindTower(s), "the hero is in front of the tower")
-	s.botToTarget, s.towerHp = 1006, 0.2
-	T.ok(not R.HitHeroBehindTower(s), "tower nearly dead")
-	s.towerHp, s.creepsTanking, s.fightOurs = 0.8, true, true
-	T.ok(not R.HitHeroBehindTower(s), "creeps tank it and the fight is ours")
+	s.botToTarget, s.towerHp, s.killTime, s.surviveTime = 1006, 0.2, 3, 6
+	T.eq(select(2, R.HitHeroBehindTower(s)), "tower-low", "tower nearly dead and the target dies first")
+	s.surviveTime = 2
+	T.ok(R.HitHeroBehindTower(s), "tower nearly dead, but we die first (game 099 14:52)")
+	s.towerHp, s.creepsTanking, s.fightOurs, s.surviveTime = 0.8, true, true, 6
+	s.responders, s.chasers = 2, 3
+	T.eq(select(2, R.HitHeroBehindTower(s)), "creeps-tank", "creeps tank it, the fight is ours, fewer defenders")
 	s.fightOurs = false
+	s.responders, s.chasers, s.killTime = 4, 2, 7
 	T.ok(R.HitHeroBehindTower(s), "creeps tank it but the fight is even")
+end)
+
+T.test("hit-hero: creeps tanking is no chase into more defenders or a slow kill (game 099 16:20)", function()
+	local R = rules()
+	-- Game 099 t=980-986: Zeus under Dire's full-HP mid T2, our creeps tanking, responders=4 chasers=4, kill 4.3-5.1;
+	-- survive 5.5-8.3 counted the tower only. Dark Willow, Death Prophet and Lina died.
+	local s = {
+		targetToTower = 500,
+		towerRange = 700,
+		botToTarget = 900,
+		botToTower = 400,
+		towerHp = 1,
+		creepsTanking = true,
+		fightOurs = true,
+		responders = 4,
+		chasers = 4,
+		killTime = 4.3,
+		surviveTime = 3.4,
+	}
+	T.eq(select(2, R.HitHeroBehindTower(s)), "slow-kill", "even numbers: the heroes near the target kill us first")
+	s.chasers = 5
+	T.eq(select(2, R.HitHeroBehindTower(s)), "slow-kill", "more chasers, but we still die first")
+	s.surviveTime = 8.3
+	T.eq(select(2, R.HitHeroBehindTower(s)), "creeps-tank", "more chasers and the target dies first")
+	s.chasers = 4
+	T.eq(select(2, R.HitHeroBehindTower(s)), "numbers", "even numbers fall to the numbers check")
+	s.responders, s.chasers, s.killTime = 5, 3, 6
+	T.ok(R.HitHeroBehindTower(s), "more defenders and a slow kill: skipped")
 	T.ok(
 		not R.HitHeroBehindTower({ targetToTower = 1200, towerRange = 700, botToTarget = 1500, botToTower = 300 }),
 		"far from the tower"

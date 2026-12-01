@@ -256,6 +256,11 @@ end
 -- An advantage window or even numbers also need the target to die before the tower kills us
 -- (s.killTime < s.surviveTime): game 092, Rubick chased with survive under kill (`why=advantage survive=4.7 kill=4.9`,
 -- `why=numbers survive=3.6 kill=4.1`) and died within 8s. That refusal is `slow-kill`.
+-- A low tower and the creep tank need it too, and the creep tank also needs fewer responders than chasers (game 099
+-- 16:20: `why=creeps-tank` on Zeus under Dire's full-HP mid T2 with responders=4 chasers=4 and kill 4.3-5.1: Dark
+-- Willow, Death Prophet and Lina died at 982-986; game 099 14:52: Earth Spirit died after `why=tower-low`). A chase
+-- that fails them goes on to the checks below. s.surviveTime counts the tower and the enemy heroes near the target
+-- (push.lua HeroCoveredByTower; it counted the tower only).
 -- Returns skip, why.
 function PushRules.KillBeforeTower(killTime, surviveTime)
 	return type(killTime) == "number" and type(surviveTime) == "number" and killTime < surviveTime
@@ -269,10 +274,18 @@ function PushRules.HitHeroBehindTower(s)
 	if (s.botToTarget or 0) <= (s.botToTower or 0) then
 		return false, "in-front"
 	end
-	if (s.towerHp or 1) < 0.25 then
+	local killFirst = PushRules.KillBeforeTower(s.killTime, s.surviveTime)
+	if (s.towerHp or 1) < 0.25 and killFirst then
 		return false, "tower-low"
 	end
-	if s.creepsTanking and s.fightOurs then
+	if
+		s.creepsTanking
+		and s.fightOurs
+		and killFirst
+		and s.responders ~= nil
+		and s.chasers ~= nil
+		and s.responders < s.chasers
+	then
 		return false, "creeps-tank"
 	end
 	if s.advantage then
