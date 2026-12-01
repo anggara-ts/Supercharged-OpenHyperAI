@@ -36,19 +36,90 @@ function TpHoldRules.DefendLane(reason)
 	return string.match(reasonText, "tower_(%a+)$")
 end
 
--- Fallback landings for a held defend TP, nearest the fight first: the lane's tier 2, then tier 3. Each entry is
--- { tier =, x =, y = } for an alive tower; keep those at least `minBack` closer to our fountain than the target.
--- Returns the first, or nil.
-function TpHoldRules.PickFallback(towers, targetToFountain, minBack, holdAt)
-	table.sort(towers, function(a, b)
-		return a.tier < b.tier
-	end)
-	for _, tower in ipairs(towers) do
-		if tower.toFountain <= targetToFountain - (minBack or 1000) and not (holdAt and holdAt(tower)) then
-			return tower
+-- Where a held defend TP lands instead (#317, game 098 19:30, maintainer: "lina TPed to t3, too far from bot t2. she
+-- could have TP to t2 but behind the tower"). A point-targeted TP lands at the friendly building nearest the click,
+-- up to 800 from it toward the click, so a click AIM_BACK behind a tower (toward our fountain) lands behind it.
+-- Each tower, outermost first, is tried with that landing: taken when the enemy heroes within AIM_RADIUS of the
+-- landing are no more than our heroes there (a lone bot needs none). Game 098 t=1170: Lina's old fallback skipped the
+-- bot T2 (-250,-6050) because 5 Dire stood within 1800 of the tower itself (x 369..1068); 700 behind it, at about
+-- (-945,-6135), none was within 1200. Only when every tower fails does the lane's tier 3 take the TP, at 300 behind
+-- it, while fewer than 3 enemies stand within 1800 of it (the old check).
+-- towers: { tier =, x =, y = } for the lane's alive towers (any order; tiers above 3 are ignored).
+-- fountain: { x =, y = }. targetToFountain: the held target's distance to our fountain (towers more than 500
+-- farther out than the target are skipped). count(x, y, radius) -> enemies, allies (allies not counting the bot).
+-- Returns pick { tier =, x =, y =, landX =, landY =, enemies =, allies =, why = "clear"|"covered"|"t3-fallback" }
+-- or nil, and a "t2:0/0,t3:1/0" summary of what was tried (enemies/allies).
+TpHoldRules.AIM_BACK = 700
+TpHoldRules.AIM_RADIUS = 1200
+TpHoldRules.FALLBACK_BACK = 300
+TpHoldRules.FALLBACK_RADIUS = 1800
+
+function TpHoldRules.Behind(tower, fountain, back)
+	local dx, dy = fountain.x - tower.x, fountain.y - tower.y
+	local len = math.sqrt(dx * dx + dy * dy)
+	if len < 1 then
+		return tower.x, tower.y
+	end
+	return tower.x + dx / len * back, tower.y + dy / len * back
+end
+
+function TpHoldRules.PickAim(towers, fountain, targetToFountain, count)
+	local list = {}
+	for _, tower in ipairs(towers or {}) do
+		if (tower.tier or 9) <= 3 then
+			list[#list + 1] = tower
 		end
 	end
-	return nil
+	table.sort(list, function(a, b)
+		return a.tier < b.tier
+	end)
+	local tried = {}
+	local tier3 = nil
+	for _, tower in ipairs(list) do
+		if tower.tier == 3 then
+			tier3 = tower
+		end
+		local tdx, tdy = fountain.x - tower.x, fountain.y - tower.y
+		local toFountain = math.sqrt(tdx * tdx + tdy * tdy)
+		if targetToFountain == nil or toFountain <= targetToFountain + 500 then
+			local landX, landY = TpHoldRules.Behind(tower, fountain, TpHoldRules.AIM_BACK)
+			local enemies, allies = count(landX, landY, TpHoldRules.AIM_RADIUS)
+			enemies, allies = enemies or 0, allies or 0
+			tried[#tried + 1] = string.format("t%d:%d/%d", tower.tier, enemies, allies)
+			if enemies <= allies then
+				return {
+					tier = tower.tier,
+					x = tower.x,
+					y = tower.y,
+					landX = landX,
+					landY = landY,
+					enemies = enemies,
+					allies = allies,
+					why = enemies == 0 and "clear" or "covered",
+				},
+					table.concat(tried, ",")
+			end
+		end
+	end
+	if tier3 ~= nil then
+		local enemies, allies = count(tier3.x, tier3.y, TpHoldRules.FALLBACK_RADIUS)
+		enemies, allies = enemies or 0, allies or 0
+		if enemies < 3 then
+			local landX, landY = TpHoldRules.Behind(tier3, fountain, TpHoldRules.FALLBACK_BACK)
+			return {
+				tier = 3,
+				x = tier3.x,
+				y = tier3.y,
+				landX = landX,
+				landY = landY,
+				enemies = enemies,
+				allies = allies,
+				why = "t3-fallback",
+			},
+				table.concat(tried, ",")
+		end
+	end
+	return nil, table.concat(tried, ",")
 end
 
 return TpHoldRules

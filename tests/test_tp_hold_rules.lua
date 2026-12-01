@@ -26,19 +26,74 @@ T.test("tp hold: a hold sticks for 3s on the same spot", function()
 	T.eq(R.Sticky(689.2, nil, nil, nil, 0, 0), false, "no hold")
 end)
 
-T.test("tp hold: a held defend TP falls back to the lane's tier 2 or 3", function()
+T.test("tp hold: the defend lane from the TP reason", function()
 	local R = rules()
 	T.eq(R.DefendLane("前往守塔:tower_bot"), "bot")
 	T.eq(R.DefendLane("出去发育"), nil, "not a defend TP")
-	local towers = {
-		{ tier = 3, x = 5300, y = 3900, toFountain = 3000 },
-		{ tier = 2, x = 6300, y = 400, toFountain = 6000 },
-	}
-	T.eq(R.PickFallback(towers, 9000, 1000).tier, 2, "the tier 2 first")
-	local held = function(tower)
-		return tower.tier == 2
+end)
+
+-- Game 098 19:30 (t=1170): Lina's defend TP to the Radiant bottom lane was held (lone-into-5) and the old fallback sent
+-- her to the T3 (-4251,-6137). The T2 at about (-250,-6050) was alive; Dire stood at (369,-6371) (578,-6266)
+-- (737,-6131) (1055,-6131) (1068,-6190).
+local FOUNTAIN = { x = -7172, y = -6652 }
+local DIRE_1930 = { { 369, -6371 }, { 578, -6266 }, { 737, -6131 }, { 1055, -6131 }, { 1068, -6190 } }
+local function counter(enemies, allies)
+	return function(x, y, radius)
+		local e, a = 0, 0
+		for _, p in ipairs(enemies) do
+			if (p[1] - x) ^ 2 + (p[2] - y) ^ 2 <= radius * radius then
+				e = e + 1
+			end
+		end
+		for _, p in ipairs(allies or {}) do
+			if (p[1] - x) ^ 2 + (p[2] - y) ^ 2 <= radius * radius then
+				a = a + 1
+			end
+		end
+		return e, a
 	end
-	T.eq(R.PickFallback(towers, 9000, 1000, held).tier, 3, "tier 2 covered by enemies: tier 3")
-	T.eq(R.PickFallback(towers, 6500, 1000).tier, 3, "only towers 1000+ closer to our fountain")
-	T.eq(R.PickFallback({}, 9000, 1000), nil, "no tower left")
+end
+
+T.test("tp hold: game 098 19:30 aims 700 behind the bot T2, not the T3", function()
+	local R = rules()
+	local towers = { { tier = 3, x = -3951, y = -6100 }, { tier = 2, x = -250, y = -6050 } }
+	local pick, tried = R.PickAim(towers, FOUNTAIN, 8000, counter(DIRE_1930))
+	T.eq(pick.tier, 2, "the T2")
+	T.eq(pick.why, "clear")
+	T.eq(pick.enemies, 0, "none within 1200 of the landing")
+	T.eq(tried, "t2:0/0")
+	T.ok(pick.landX < pick.x - 600 and pick.landX > pick.x - 720, "about 700 toward our fountain: " .. pick.landX)
+	local dx, dy = pick.landX - pick.x, pick.landY - pick.y
+	T.ok(math.abs(math.sqrt(dx * dx + dy * dy) - 700) < 1, "700 behind")
+end)
+
+T.test("tp hold: a covered landing moves inward, the T3 fallback last", function()
+	local R = rules()
+	local towers =
+		{ { tier = 1, x = 1000, y = -6400 }, { tier = 2, x = -250, y = -6050 }, { tier = 3, x = -3951, y = -6100 } }
+	local pick, tried = R.PickAim(towers, FOUNTAIN, 8000, counter(DIRE_1930))
+	T.eq(pick.tier, 2, "behind the T1 has 5 Dire within 1200: the T2")
+	T.eq(tried, "t1:5/0,t2:0/0")
+	local atT2 = { { -900, -6100 }, { -1000, -6200 }, { -800, -6000 } }
+	pick, tried = R.PickAim(towers, FOUNTAIN, 8000, counter(atT2))
+	T.eq(pick.tier, 3, "3 Dire behind the T2: the T3")
+	T.eq(pick.why, "clear", "the T3 landing is clear too")
+	pick = R.PickAim(towers, FOUNTAIN, 8000, counter(atT2, { { -950, -6100 }, { -900, -6150 }, { -1000, -6050 } }))
+	T.eq(pick.tier, 2, "3 allies there too: covered")
+	T.eq(pick.why, "covered")
+	local atT3 = { { -4500, -6200 }, { -4600, -6250 }, { -4400, -6150 } }
+	pick = R.PickAim({ { tier = 3, x = -3951, y = -6100 } }, FOUNTAIN, 8000, counter(atT3))
+	T.eq(pick, nil, "3 Dire at the T3 too: hold")
+	local twoAtT3 = { { -4500, -6200 }, { -4600, -6250 } }
+	pick = R.PickAim({ { tier = 3, x = -3951, y = -6100 } }, FOUNTAIN, 8000, counter(twoAtT3))
+	T.eq(pick.why, "t3-fallback", "2 within 1200 of the landing, fewer than 3 at the T3")
+	T.eq(R.PickAim({}, FOUNTAIN, 8000, counter({})), nil, "no tower left")
+end)
+
+T.test("tp hold: a tower farther out than the held target is skipped", function()
+	local R = rules()
+	local towers = { { tier = 1, x = 5000, y = -6400 }, { tier = 2, x = -250, y = -6050 } }
+	local pick, tried = R.PickAim(towers, FOUNTAIN, 7000, counter({}))
+	T.eq(pick.tier, 2)
+	T.eq(tried, "t2:0/0")
 end)

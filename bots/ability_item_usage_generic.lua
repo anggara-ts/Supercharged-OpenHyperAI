@@ -7447,41 +7447,61 @@ do
 		if why == nil then
 			return desire, target, castType, castReason
 		end
-		-- #317: a held defend TP lands at the lane's tier 2 or 3 behind the fight when that spot is not held too.
+		-- #317: a held defend TP aims 700 behind the lane's outermost tower whose landing is clear (TpHoldRules.PickAim),
+		-- the tier 3 last. Logs [SHy-TP] tp-aim, then tp-retarget.
 		local TpHoldRules = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules")
 		local defendLane = TpHoldRules.DefendLane(castReason)
 		if defendLane ~= nil and string.find(tostring(why), "lone-into", 1, true) ~= nil then
 			local towerIds = {
-				top = { TOWER_TOP_2, TOWER_TOP_3 },
-				mid = { TOWER_MID_2, TOWER_MID_3 },
-				bot = { TOWER_BOT_2, TOWER_BOT_3 },
+				top = { TOWER_TOP_1, TOWER_TOP_2, TOWER_TOP_3 },
+				mid = { TOWER_MID_1, TOWER_MID_2, TOWER_MID_3 },
+				bot = { TOWER_BOT_1, TOWER_BOT_2, TOWER_BOT_3 },
 			}
-			local fountain = Fu.GetTeamFountain()
+			local fountainLoc = Fu.GetTeamFountain()
 			local towers = {}
 			for index, towerId in ipairs(towerIds[defendLane] or {}) do
 				local tower = GetTower(team, towerId)
 				if tower ~= nil and tower:IsAlive() then
 					local location = tower:GetLocation()
-					towers[#towers + 1] = {
-						tier = index + 1,
-						x = location.x,
-						y = location.y,
-						toFountain = Fu.GetLocationToLocationDistance(location, fountain),
-					}
+					towers[#towers + 1] = { tier = index, x = location.x, y = location.y }
 				end
 			end
-			local pick = TpHoldRules.PickFallback(
+			local z = target.z or 0
+			local pick, tried = TpHoldRules.PickAim(
 				towers,
-				Fu.GetLocationToLocationDistance(target, fountain),
-				1000,
-				function(tower)
-					local landing = Vector(tower.x, tower.y, target.z or 0)
-					local enemiesThere = #Fu.GetLastSeenEnemiesNearLoc(landing, 1800)
-					return enemiesThere >= 3
+				{ x = fountainLoc.x, y = fountainLoc.y },
+				Fu.GetLocationToLocationDistance(target, fountainLoc),
+				function(x, y, radius)
+					local spot = Vector(x, y, z)
+					local alliesThere = 0
+					for _, ally in ipairs(Fu.GetAlliesNearLoc(spot, radius)) do
+						if ally ~= bot then
+							alliesThere = alliesThere + 1
+						end
+					end
+					return #Fu.GetLastSeenEnemiesNearLoc(spot, radius), alliesThere
 				end
 			)
+			if DotaTime() >= (bot._tpAimLogAt or -999) then
+				bot._tpAimLogAt = DotaTime() + 3
+				pcall(
+					print,
+					string.format(
+						"[SHy-TP] t=%.0f %s tp-aim tower=%s side=behind land=%s enemies1200=%s allies=%s pick=%s why=%s tried=%s",
+						DotaTime(),
+						(string.gsub(botName, "npc_dota_hero_", "")),
+						pick and ("t" .. pick.tier) or "-",
+						pick and string.format("%.0f,%.0f", pick.landX, pick.landY) or "-",
+						pick and tostring(pick.enemies) or "-",
+						pick and tostring(pick.allies) or "-",
+						pick and ("t" .. pick.tier) or "hold",
+						pick and pick.why or "all-covered",
+						tostring(tried)
+					)
+				)
+			end
 			if pick ~= nil then
-				local landing = Fu.AdjustLocationWithOffsetTowardsFountain(Vector(pick.x, pick.y, target.z or 0), 300)
+				local landing = Vector(pick.landX, pick.landY, z)
 				pcall(
 					print,
 					string.format(
