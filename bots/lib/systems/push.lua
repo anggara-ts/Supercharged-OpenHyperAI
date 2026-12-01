@@ -689,11 +689,19 @@ local function LogLaneFront(team, lane, why, enemies, allies, aliveUs, aliveThem
 	)
 end
 -- Enemy players alive and seen in the last 5s within LANE_FRONT_RADIUS of the lane front or of the lane's target
--- building, each once. Returns the count (at least the visible heroes near the front) and that visible count.
+-- building (when that is within LANE_FRONT_WALK_IN of the front), each once. Returns the count (at least the visible
+-- heroes near the front) and that visible count.
 function Push.LaneFrontEnemies(lane, laneFrontLocation)
 	local visible = Fu.Utils.CountEnemyHeroesNear(laneFrontLocation, LANE_FRONT_RADIUS)
 	local target = getLaneTargetBuilding(lane)
 	local targetLocation = target ~= nil and not target:IsNull() and target:GetLocation() or nil
+	-- Only a target the push reaches soon: within the allies' walk-in radius of the front.
+	if
+		targetLocation ~= nil
+		and getLocationToLocationDistance(targetLocation, laneFrontLocation) > LANE_FRONT_WALK_IN
+	then
+		targetLocation = nil
+	end
 	local seen = 0
 	for _, playerId in ipairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
 		if IsHeroAlive(playerId) then
