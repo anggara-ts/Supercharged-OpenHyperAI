@@ -6651,6 +6651,39 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			end
 			local saferLaneFront = GetLaneFrontLocation(GetTeam(), lane, -1500)
 			if GetUnitToLocationDistance(bot, saferLaneFront) > 3500 then
+				-- #317, game 100 t=2902: the safe spot is counted too (TpHoldRules.FountainSafeHold); Lina landed there
+				-- alone against 4 in the Dire base. The bot then walks out (the TP rule asks again next think).
+				local enemiesAtSafe = #Fu.GetLastSeenEnemiesNearLoc(saferLaneFront, 1600)
+				local alliesAtSafe = #Fu.GetAlliesNearLoc(saferLaneFront, 1600)
+				local holdSafe = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules").FountainSafeHold(
+					enemiesAtSafe,
+					alliesAtSafe
+				)
+				if DotaTime() >= (bot._fountainSafeLogAt or -999) or holdSafe ~= bot._fountainSafeLast then
+					bot._fountainSafeLogAt = DotaTime() + 5
+					bot._fountainSafeLast = holdSafe
+					pcall(
+						print,
+						string.format(
+							"[SHy-TP] t=%.0f %s fountain-tp-safe %s lane=%s land=%.0f,%.0f enemies=%d allies=%d front=%.0f,%.0f frontEnemies=%d frontAllies=%d",
+							DotaTime(),
+							(string.gsub(botName, "npc_dota_hero_", "")),
+							holdSafe and "hold" or "go",
+							tostring(laneLabels[lane] or lane),
+							saferLaneFront.x,
+							saferLaneFront.y,
+							enemiesAtSafe,
+							alliesAtSafe,
+							fountainTpLocation.x,
+							fountainTpLocation.y,
+							#enemiesAtFront,
+							#alliesAtFront
+						)
+					)
+				end
+				if holdSafe then
+					return BOT_ACTION_DESIRE_NONE
+				end
 				return BOT_ACTION_DESIRE_HIGH, saferLaneFront, castType, "fountain TP safe"
 			end
 		end
@@ -7388,6 +7421,26 @@ end
 -- - a lone TP into 3+ enemy heroes waits until 2 allies are there or teleporting there (Night
 --   Stalker t=1449 "go to the teamfight", the moment Meepo died there).
 -- TPs to the fountain (retreat) are never held.
+-- The lone-TP count at a TP target: enemy heroes last seen within 1800, and our heroes there or teleporting there
+-- (within 2500), the bot not counted.
+function Usage.TpHoldCount(target)
+	local enemies = #Fu.GetLastSeenEnemiesNearLoc(target, 1800)
+	local allies = 0
+	if enemies < 3 then
+		return enemies, allies
+	end
+	for _, ally in ipairs(Fu.GetAlliesNearLoc(target, 1800)) do
+		if ally ~= bot then
+			allies = allies + 1
+		end
+	end
+	for _, playerId in ipairs(Fu.Utils.GetAllyIdsInTpToLocation(target, 2500)) do
+		if playerId ~= bot:GetPlayerID() then
+			allies = allies + 1
+		end
+	end
+	return enemies, allies
+end
 local function TpHoldReason(target)
 	local ok, targetX, targetY = pcall(function()
 		return target.x, target.y
@@ -7399,12 +7452,27 @@ local function TpHoldReason(target)
 	if Fu.GetLocationToLocationDistance(target, Fu.GetTeamFountain()) <= 2500 then
 		return nil
 	end
-	-- #317: a lone-into hold is kept for 3s on the same spot (TpHoldRules.Sticky).
+	-- #317: a lone-into hold is kept for 3s on the same spot (TpHoldRules.Sticky), renewed while a fresh count there
+	-- is still lone (TpHoldRules.StickyNext). The why says which: "+renew" (counted lone again) or "+kept" (not lone
+	-- now, the hold runs out at its old time).
 	local TpHoldRules = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules")
-	if TpHoldRules.Sticky(now, bot._tpHoldUntil, bot._tpHoldX, bot._tpHoldY, targetX, targetY) then
-		return bot._tpHoldWhy or "sticky", bot._tpHoldEnemies or -1, bot._tpHoldAllies or -1
-	end
 	local ancient = GetAncient(team)
+	local ancientDying = ancient ~= nil
+		and Fu.GetHP(ancient) < 0.4
+		and Fu.GetLocationToLocationDistance(target, ancient:GetLocation()) <= 2500
+	if ancientDying then
+		bot._tpHoldUntil = nil
+	end
+	if TpHoldRules.Sticky(now, bot._tpHoldUntil, bot._tpHoldX, bot._tpHoldY, targetX, targetY) then
+		local enemiesNow, alliesNow = Usage.TpHoldCount(target)
+		local renewed
+		bot._tpHoldUntil, renewed =
+			TpHoldRules.StickyNext(now, bot._tpHoldUntil, TpHoldRules.Lone(enemiesNow, alliesNow))
+		if renewed then
+			bot._tpHoldWhy = "lone-into-" .. enemiesNow
+		end
+		return (bot._tpHoldWhy or "sticky") .. (renewed and "+renew" or "+kept"), enemiesNow, alliesNow
+	end
 	local states = Fu.Utils.GameStates
 	local siege = states ~= nil and states.baseSiege or nil
 	if
@@ -7421,22 +7489,8 @@ local function TpHoldReason(target)
 		end
 		return nil
 	end
-	local enemies = #Fu.GetLastSeenEnemiesNearLoc(target, 1800)
+	local enemies, allies = Usage.TpHoldCount(target)
 	if enemies >= 3 then
-		local allies = 0
-		for _, ally in ipairs(Fu.GetAlliesNearLoc(target, 1800)) do
-			if ally ~= bot then
-				allies = allies + 1
-			end
-		end
-		for _, playerId in ipairs(Fu.Utils.GetAllyIdsInTpToLocation(target, 2500)) do
-			if playerId ~= bot:GetPlayerID() then
-				allies = allies + 1
-			end
-		end
-		local ancientDying = ancient ~= nil
-			and Fu.GetHP(ancient) < 0.4
-			and Fu.GetLocationToLocationDistance(target, ancient:GetLocation()) <= 2500
 		if TpHoldRules.Lone(enemies, allies) and not ancientDying then
 			bot._tpHoldUntil, bot._tpHoldX, bot._tpHoldY = now + TpHoldRules.STICKY_SECONDS, targetX, targetY
 			bot._tpHoldWhy, bot._tpHoldEnemies, bot._tpHoldAllies = "lone-into-" .. enemies, enemies, allies

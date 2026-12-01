@@ -97,3 +97,28 @@ T.test("tp hold: a tower farther out than the held target is skipped", function(
 	T.eq(pick.tier, 2)
 	T.eq(tried, "t2:0/0")
 end)
+
+T.test("tp hold: a sticky hold renews while still lone (game 100, t=2537 Spirit Breaker)", function()
+	local R = rules()
+	-- Set at t=2534 until 2537. A count at 2536.5 that is still lone renews it to 2539.5.
+	local untilAt, renewed = R.StickyNext(2536.5, 2537, R.Lone(5, 1))
+	T.eq(renewed, true, "lone-into-5 again: renewed")
+	T.near(untilAt, 2539.5, 1e-9)
+	-- One count that is not lone does not end it: it runs out at its old time.
+	untilAt, renewed = R.StickyNext(2537, untilAt, R.Lone(5, 3))
+	T.eq(renewed, false, "4 against 5: kept, not renewed")
+	T.near(untilAt, 2539.5, 1e-9, "old time")
+	T.eq(R.Sticky(2538, untilAt, 3831, 5798, 3998, 5838), true, "t=2538 TP 170 away: still held")
+	local src = T.read("bots/ability_item_usage_generic.lua")
+	T.ok(string.find(src, "TpHoldRules.StickyNext(", 1, true) ~= nil, "the TP wrapper renews")
+end)
+
+T.test("tp hold: the fountain TP's safe landing is counted (game 100, 48:22 Lina)", function()
+	local R = rules()
+	T.eq(R.FountainSafeHold(4, 0), true, "alone against 4: hold")
+	T.eq(R.FountainSafeHold(2, 1), true, "1 against 2: hold")
+	T.eq(R.FountainSafeHold(2, 2), false, "2 against 2: go")
+	T.eq(R.FountainSafeHold(1, 0), false, "one enemy: go")
+	local src = T.read("bots/ability_item_usage_generic.lua")
+	T.ok(string.find(src, "fountain-tp-safe %s lane=%s land=", 1, true) ~= nil, "landing logged")
+end)

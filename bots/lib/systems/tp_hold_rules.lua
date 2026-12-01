@@ -27,6 +27,25 @@ function TpHoldRules.Sticky(now, untilAt, hx, hy, x, y)
 	return dx * dx + dy * dy <= TpHoldRules.STICKY_RADIUS * TpHoldRules.STICKY_RADIUS
 end
 
+-- A sticky hit (the TP rule asks again for the held spot): the hold is renewed for STICKY_SECONDS while a fresh count
+-- there is still lone, and otherwise runs out at its old time. So it lets go only after STICKY_SECONDS of counts that
+-- are not lone, not on the first one. Game 100, t=2537: Spirit Breaker's hold (lone-into-5) was never renewed, ran
+-- out 3s after it was set, and one count a second later sent the TP 170 from the held spot.
+-- Returns the new untilAt and whether it was renewed.
+function TpHoldRules.StickyNext(now, untilAt, lone)
+	if lone then
+		return now + TpHoldRules.STICKY_SECONDS, true
+	end
+	return untilAt, false
+end
+
+-- The fountain TP's fallback landing (our lane front minus 1500, "fountain TP safe") when the -500 front is
+-- outnumbered: hold it too when 2+ enemy heroes were last seen near that landing and fewer of ours are there. Game 100,
+-- 48:22 (t=2902): Lina TP'd from the fountain to the front in the Dire base, alone against 4, and died 7s later.
+function TpHoldRules.FountainSafeHold(enemies, allies)
+	return (enemies or 0) >= 2 and (allies or 0) < (enemies or 0)
+end
+
 -- The defended tower's label from a defend TP reason ("前往守塔:tower_bot" -> "bot"), or nil.
 function TpHoldRules.DefendLane(reason)
 	local reasonText = tostring(reason)
