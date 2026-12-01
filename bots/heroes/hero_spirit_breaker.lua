@@ -316,6 +316,8 @@ function X.ConsiderChargeOfDarkness()
 			local alliesNearEnemy = Fu.GetNearbyHeroes(enemyHero, 1600, true, BOT_MODE_NONE)
 			if alliesNearEnemy ~= nil and nearbyEnemies and #alliesNearEnemy >= #nearbyEnemies then
 				if enemyHero:IsChanneling() then
+					-- a channel interrupt keeps its own gate (above); only the log is new (#47 game 100)
+					X.LogChannelCharge(enemyHero)
 					return BOT_ACTION_DESIRE_HIGH, enemyHero
 				end
 			end
@@ -354,7 +356,8 @@ function X.ConsiderChargeOfDarkness()
 				end
 			end
 		end
-		if bestTarget ~= nil then
+		-- #47 game 100: the landing gate and the log (X.NearChargeAllowed, defined below the helpers it calls)
+		if bestTarget ~= nil and X.NearChargeAllowed("engage", bestTarget, nil) then
 			return BOT_ACTION_DESIRE_HIGH, bestTarget
 		end
 	end
@@ -477,6 +480,7 @@ function X.ConsiderChargeOfDarkness()
 					(Fu.IsChasingTarget(allyHero, allyTarget) or Fu.IsAttacking(allyHero))
 					and distance > 600
 					and distance < 1900
+					and X.NearChargeAllowed("ally-target", allyTarget, allyHero)
 				then
 					-- fix: charge the ally's validated target allyTarget, not our own (possibly nil) botTarget
 					return BOT_ACTION_DESIRE_HIGH, allyTarget
@@ -519,18 +523,46 @@ function X.TraceFarCharge()
 	if not trace.started and DotaTime() - trace.ordered < 1 then
 		return
 	end
-	farChargeTrace = nil
 	local target = trace.target
-	local targetDist = -1
-	-- Why a charge ended early when no cancel of ours did it (#208: started=1, took 0.2-0.5s, the target far):
-	-- blocked= orders the charge lock dropped (an order that got through ends the charge), self= a disable on him
-	-- (the ability has ROOT_DISABLES: a root ends it), targetState= the target (gone, invulnerable, debuff immune:
-	-- the charge does not pierce it, datafeed immunity 4), mode=/endMode= the mode during the charge and now,
-	-- action= his current action now.
+	if trace.endedAt == nil then
+		-- The end state is read now: ChargeLockTick resets the blocked count right after this call. The target is
+		-- read 0.1s later (#47 game 099 t=907: Lina died the think the charge ended, and charge-land printed her as
+		-- targetState=ok targetDist=1937 because IsAlive still said yes that think).
+		-- Why a charge ended early when no cancel of ours did it (#208: started=1, took 0.2-0.5s, the target far):
+		-- blocked= orders the charge lock dropped (an order that got through ends the charge), self= a disable on
+		-- him (the ability has ROOT_DISABLES: a root ends it), targetState= the target (gone, invulnerable, debuff
+		-- immune: the charge does not pierce it, datafeed immunity 4), mode=/endMode= the mode during the charge
+		-- and at its end, action= his action at its end.
+		trace.endedAt = DotaTime()
+		trace.endBlocked = chargeLock.blocked
+		trace.endMode = bot:GetActiveMode()
+		trace.selfState = "ok"
+		if bot:IsRooted() then
+			trace.selfState = "rooted"
+		elseif bot:IsStunned() then
+			trace.selfState = "stunned"
+		elseif bot:IsHexed() then
+			trace.selfState = "hexed"
+		end
+		local okAction, action = pcall(function()
+			return bot:GetCurrentActionType()
+		end)
+		trace.action = okAction and tostring(action) or "?"
+		trace.targetDist = -1
+		if target ~= nil and not target:IsNull() and target:IsAlive() and target:CanBeSeen() then
+			trace.targetDist = GetUnitToUnitDistance(bot, target)
+		end
+		return
+	end
+	if DotaTime() - trace.endedAt < 0.1 then
+		return
+	end
+	farChargeTrace = nil
+	local targetDist = trace.targetDist
 	local targetState = "ok"
 	if target == nil or target:IsNull() then
 		targetState = "gone"
-	elseif not target:IsAlive() then
+	elseif not target:IsAlive() or target:GetHealth() <= 0 then
 		targetState = "dead"
 	elseif not target:CanBeSeen() then
 		targetState = "unseen"
@@ -539,39 +571,28 @@ function X.TraceFarCharge()
 	elseif target:IsMagicImmune() then
 		targetState = "immune"
 	end
-	if target ~= nil and not target:IsNull() and target:IsAlive() and target:CanBeSeen() then
-		targetDist = GetUnitToUnitDistance(bot, target)
+	if targetState == "dead" or targetState == "gone" then
+		targetDist = -1
 	end
-	local selfState = "ok"
-	if bot:IsRooted() then
-		selfState = "rooted"
-	elseif bot:IsStunned() then
-		selfState = "stunned"
-	elseif bot:IsHexed() then
-		selfState = "hexed"
-	end
-	local okAction, action = pcall(function()
-		return bot:GetCurrentActionType()
-	end)
 	print(string.format(
 		"[SHy-SB] t=%.0f spirit_breaker charge-land why=%s started=%d eta=%.1f took=%.1f dist=%d targetDist=%d cancel=%s stopped=%s cancelLag=%.1f blocked=%d self=%s targetState=%s mode=%s endMode=%s action=%s",
-		DotaTime(),
+		trace.endedAt,
 		trace.kind,
 		trace.started and 1 or 0,
 		trace.eta,
-		DotaTime() - trace.ordered,
+		trace.endedAt - trace.ordered,
 		trace.dist,
 		targetDist,
 		trace.cancelWhy or "none",
 		-- which order ended the cancelled charge: the stop (clear), the later move, or neither yet
 		trace.cancelWhy == nil and "-" or trace.moveTried and "move" or "clear",
-		trace.cancelAt ~= nil and DotaTime() - trace.cancelAt or -1,
-		chargeLock.blocked,
-		selfState,
+		trace.cancelAt ~= nil and trace.endedAt - trace.cancelAt or -1,
+		trace.endBlocked,
+		trace.selfState,
 		targetState,
 		tostring(trace.chargeMode or "-"),
-		tostring(bot:GetActiveMode()),
-		okAction and tostring(action) or "?"
+		tostring(trace.endMode),
+		trace.action
 	))
 end
 function X.SampleAllyHp()
@@ -639,6 +660,35 @@ end
 local function enemyCountNear(location, visible)
 	return math.max(#visible, #Fu.Utils.GetLastSeenEnemyIdsNearLocation(location, 1200))
 end
+-- Our heroes without him and enemy heroes where a charge onto a target at location lands: allies alive within 1600,
+-- enemies within 1200 (enemyCountNear). The start gates and the running re-check (X.CheckFarChargeCancel) count
+-- the same way, so a charge never starts in a state its first re-check cancels (game 100 t=755: a fight charge
+-- started at ours=4 enemies=1 counted around the fight centre, cancelled 0.2s later at ours=2 enemies=4 counted at
+-- the target; t=1431 a save the same way).
+local function landingCounts(location)
+	local allies = 0
+	for i = 1, #GetTeamPlayers(GetTeam()) do
+		local member = GetTeamMember(i)
+		if
+			member ~= nil
+			and member ~= bot
+			and member:IsAlive()
+			and GetUnitToLocationDistance(member, location) <= 1600
+		then
+			allies = allies + 1
+		end
+	end
+	return allies, enemyCountNear(location, Fu.GetEnemiesNearLoc(location, 1200))
+end
+-- the travel-time limit the skip line prints: the save's, the fight's, none (0) for a near charge
+local function etaLimit(kind)
+	if kind == "save" then
+		return ChargeRules.MAX_SAVE_ETA
+	elseif kind == "fight" then
+		return ChargeRules.MAX_FIGHT_ETA
+	end
+	return 0
+end
 -- On change (the same reason again after 30s), at most every 3s; "no-gank" (any ally taking lane harass) never.
 local function logFarSkip(why, kind, ally, target, s)
 	if why == "no-gank" then
@@ -659,7 +709,7 @@ local function logFarSkip(why, kind, ally, target, s)
 			shortName(ally),
 			shortName(target),
 			s.eta or 0,
-			ChargeRules.MAX_FIGHT_ETA,
+			etaLimit(kind),
 			s.dist or 0,
 			(s.allies or 0) + 1,
 			s.enemies or 0,
@@ -729,20 +779,9 @@ function X.CheckFarChargeCancel(trace)
 		return
 	end
 	local targetLoc = target:GetLocation()
-	local enemies = enemyCountNear(targetLoc, Fu.GetEnemiesNearLoc(targetLoc, 1200))
-	-- our heroes that will be there: him, plus allies within 1600 of the target
-	local ours = 1
-	for i = 1, #GetTeamPlayers(GetTeam()) do
-		local member = GetTeamMember(i)
-		if
-			member ~= nil
-			and member ~= bot
-			and member:IsAlive()
-			and GetUnitToLocationDistance(member, targetLoc) <= 1600
-		then
-			ours = ours + 1
-		end
-	end
+	-- our heroes that will be there: him, plus allies within 1600 of the target (the start gates count the same)
+	local allies, enemies = landingCounts(targetLoc)
+	local ours = allies + 1
 	local tower = standingEnemyTowerAt(targetLoc)
 	local c = {
 		kind = trace.kind,
@@ -826,13 +865,15 @@ function X.ConsiderFarCharge()
 			-- nobody hits the ally: no gank, nothing to check or log
 			if hitBy > 0 then
 				local samples = allyHpSamples[ally:GetPlayerID()] or {}
+				-- counted at the landing (the target), as the running re-check counts (game 100 t=1431)
+				local landAllies, landEnemies = landingCounts((target or ally):GetLocation())
 				local s = {
 					kind = "save",
 					selfHp = selfHp,
 					retreating = isRetreating,
 					dist = target ~= nil and GetUnitToUnitDistance(bot, target) or 0,
-					allies = #Fu.GetAlliesNearLoc(ally:GetLocation(), 1200),
-					enemies = enemyCountNear(ally:GetLocation(), enemiesThere),
+					allies = landAllies,
+					enemies = landEnemies,
 					hitBy = hitBy,
 					allyHp = ally:GetHealth(),
 					allyHpRatio = Fu.GetHP(ally),
@@ -893,9 +934,9 @@ function X.ConsiderFarCharge()
 		selfHp = selfHp,
 		retreating = isRetreating,
 		dist = target ~= nil and GetUnitToUnitDistance(bot, target) or 0,
-		allies = #Fu.GetAlliesNearLoc(fightLocation, 1400),
-		enemies = #enemiesThere,
 	}
+	-- counted at the landing (the target), as the running re-check counts (game 100 t=755)
+	s.allies, s.enemies = landingCounts(target ~= nil and target:GetLocation() or fightLocation)
 	s.eta, s.ms, s.bonus = chargeEta(s.dist)
 	local why
 	if target == nil then
@@ -911,6 +952,52 @@ function X.ConsiderFarCharge()
 	end
 	logFarCharge("fight", nil, target, s, nil)
 	return target
+end
+-- #47 game 100: the engage and ally's-target charges (the target in sight) had no landing check and no log: 11 of
+-- his 18 charges ([SHy-HUNT] start spell=charge) had no charge line, 3 ended in his death within 4-5s (t=1179 on
+-- Lina into 3-4 heroes, t=1515 on Dark Willow into three, t=1710 on Earth Spirit). Now the far fight charge's HP,
+-- retreat, outnumbered and tower rules (ChargeRules.ChargeSkipWhy with a NEAR_KINDS kind), counted at the target
+-- like the running re-check. A charge that goes gets the far charge's trace too: charge-land, and the cancel while
+-- he is 600+ from the target. [SHy-SB] charge why=engage|ally-target, charge-skip kind=engage|ally-target.
+function X.NearChargeAllowed(kind, target, ally)
+	local targetLoc = target:GetLocation()
+	local s = {
+		kind = kind,
+		selfHp = Fu.GetHP(bot),
+		retreating = isRetreating,
+		dist = GetUnitToUnitDistance(bot, target),
+	}
+	s.allies, s.enemies = landingCounts(targetLoc)
+	s.eta, s.ms, s.bonus = chargeEta(s.dist)
+	s.tower = standingEnemyTowerAt(targetLoc) ~= nil
+	s.hit, s.away = escapeState(target)
+	local why = ChargeRules.ChargeSkipWhy(s)
+	if why ~= nil then
+		logFarSkip(why, kind, ally, target, s)
+		return false
+	end
+	logFarCharge(kind, ally, target, s, nil)
+	return true
+end
+-- The channel interrupt keeps its own gate; its charge is logged too (why=channel), so every charge at a hero has a
+-- line. No trace: an interrupt is not cancelled on the way.
+function X.LogChannelCharge(target)
+	if DotaTime() - lastFarChargeLog < 3 then
+		return
+	end
+	lastFarChargeLog = DotaTime()
+	local allies, enemies = landingCounts(target:GetLocation())
+	print(
+		string.format(
+			"[SHy-SB] t=%.0f spirit_breaker charge why=channel ally=- target=%s ours=%d enemies=%d dist=%d hp=%.2f",
+			DotaTime(),
+			shortName(target),
+			allies + 1,
+			enemies,
+			GetUnitToUnitDistance(bot, target),
+			Fu.GetHP(bot)
+		)
+	)
 end
 function X.ConsiderBulldoze()
 	if not bulldozeAbility:IsFullyCastable() then

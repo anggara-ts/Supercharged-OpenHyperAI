@@ -76,7 +76,13 @@ T.test("charge rules: the save charge", function()
 	noSample.lossRate = nil -- (an override table cannot carry a nil)
 	T.eq(R.ChargeSkipWhy(noSample), "no-sample", "no HP history yet: no guess")
 	T.eq(R.ChargeSkipWhy(save({ lossRate = 0 })), "no-danger", "hit but not losing HP: no save needed")
-	T.eq(R.ChargeSkipWhy(save({ lossRate = 0, allyHpRatio = 0.4 })), nil, "under 50% and hit: danger")
+	-- #47 game 099 t=141: Zeus at 34% HP with no HP lost (ttd=99) got a 25s charge, cancelled as ally-safe 5s later
+	T.eq(
+		R.ChargeSkipWhy(save({ lossRate = 0, allyHpRatio = 0.34 })),
+		"no-danger",
+		"under 50% but losing no HP: no danger"
+	)
+	T.eq(R.ChargeSkipWhy(save({ lossRate = 900 / 8, allyHpRatio = 0.4 })), nil, "under 50% and losing HP: danger")
 	-- game 072 t=863: a 14.5s charge for Largo at ttd=99 ran him into four heroes under Dire's tier 1
 	T.eq(R.ChargeSkipWhy(save({ eta = 14.5, lossRate = 900 / 99, allyHpRatio = 0.7 })), "no-danger", "game 072")
 	T.eq(R.ChargeSkipWhy(save({ eta = 6, lossRate = 900 / 12 })), "no-danger", "dies 6s after he lands: no")
@@ -96,6 +102,42 @@ T.test("charge rules: the save charge", function()
 	T.eq(R.ChargeSkipWhy(save({ dist = 1200 })), "near", "the near rules cover it")
 	T.eq(R.ChargeSkipWhy(save({ tower = true })), "tower", "2 vs 2 under their tower")
 	T.eq(R.ChargeSkipWhy(save({ tower = true, allies = 3, enemies = 2 })), nil, "already ours: tower is fine")
+end)
+
+T.test("charge rules: the save charge has a travel-time cap (#47 games 099 and 100)", function()
+	local R = rules()
+	T.eq(R.MAX_SAVE_ETA, 9, "the cap")
+	-- game 100 t=475: eta=28.5 ttd=29.9 (the ally dies 1.4s after he lands): in danger, but far too far
+	T.eq(
+		R.ChargeSkipWhy(save({ eta = 28.5, dist = 14724, lossRate = 900 / 29.9, allyHpRatio = 0.56 })),
+		"too-far",
+		"game 100 t=475"
+	)
+	T.eq(R.ChargeSkipWhy(save({ eta = 9.5, lossRate = 900 / 12, allyHpRatio = 0.3 })), "too-far", "just over 9s")
+	T.eq(R.ChargeSkipWhy(save({ eta = 8.5, lossRate = 900 / 12, allyHpRatio = 0.3 })), nil, "just under 9s")
+end)
+
+T.test("charge rules: the near charges (engage, an ally's target)", function()
+	local R = rules()
+	local function near(kind, over)
+		local s = { kind = kind, selfHp = 0.8, dist = 900, eta = 2, allies = 1, enemies = 2, tower = false }
+		for k, v in pairs(over or {}) do
+			s[k] = v
+		end
+		return s
+	end
+	for _, kind in ipairs({ "engage", "ally-target" }) do
+		T.eq(R.ChargeSkipWhy(near(kind)), nil, kind .. ": 2 vs 2, no near rule under 1600")
+		T.eq(R.ChargeSkipWhy(near(kind, { eta = 20 })), nil, kind .. ": no travel-time rule")
+		-- game 100 t=1179: from 0.71 HP onto Lina into 3-4 heroes, dead 4s later
+		T.eq(R.ChargeSkipWhy(near(kind, { allies = 0, enemies = 3 })), "outnumbered", kind .. ": 1 vs 3")
+		T.eq(R.ChargeSkipWhy(near(kind, { allies = 1, enemies = 3 })), "outnumbered", kind .. ": 2 vs 3")
+		T.eq(R.ChargeSkipWhy(near(kind, { selfHp = 0.3 })), "low-hp", kind .. ": under 40%")
+		T.eq(R.ChargeSkipWhy(near(kind, { retreating = true })), "retreat", kind .. ": retreating")
+		T.eq(R.ChargeSkipWhy(near(kind, { tower = true })), "tower", kind .. ": 2 vs 2 under their tower")
+		T.eq(R.ChargeSkipWhy(near(kind, { tower = true, allies = 2 })), nil, kind .. ": 3 vs 2 under the tower")
+		T.eq(R.ChargeSkipWhy(near(kind, { hitBy = 0 })), nil, kind .. ": no gank rule (save only)")
+	end
 end)
 
 T.test("charge rules: the teamfight charge", function()

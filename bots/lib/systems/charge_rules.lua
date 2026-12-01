@@ -22,6 +22,14 @@ Rules.FAR_DIST = 1600
 -- includes it is unverified: the charge line logs bonus=) and ROOT_DISABLES.
 -- A teamfight charge that lands later than this is likely too late (fights end; no duration estimate exists).
 Rules.MAX_FIGHT_ETA = 7
+-- A save charge that lands later than this is skipped as too far (game 099 t=141: eta=25.0 for Zeus, cancelled 5s
+-- later as ally-safe; game 100 t=143 eta=25.5 and t=475 eta=28.5, both cancelled on the way): the lane is left and
+-- the 13-22s cooldown spent for a gank that is over long before he lands. A judgement value inside the card's 8-10s;
+-- the estimate runs long (charge-land took= is shorter than eta=), so 9 is about 6-8s of real travel.
+Rules.MAX_SAVE_ETA = 9
+-- Charges at a target already in sight ("engage": his own fight, "ally-target": an ally's target 600-1900 away):
+-- no distance or travel-time rule, only his HP, the retreat, the side that outnumbers at the landing and the tower.
+Rules.NEAR_KINDS = { engage = true, ["ally-target"] = true }
 -- Spirit Breaker himself below this HP ratio does not charge into a fight or a gank.
 Rules.SELF_HP_MIN = 0.4
 Rules.TOWER_RANGE = 700
@@ -97,13 +105,16 @@ function Rules.TimeToDie(hp, rate)
 end
 
 -- Why Spirit Breaker does not charge, or nil to charge. s:
---   kind        "save" (an ally ganked in another lane) or "fight" (a teamfight far away)
+--   kind        "save" (an ally ganked in another lane), "fight" (a teamfight far away), or a NEAR_KINDS charge
+--               ("engage", "ally-target": the target in sight, no near / travel-time rule)
 --   selfHp      his HP ratio; retreating: his mode is retreat
 --   hit         an enemy hero hit him in the last ~1.5s; away: the charge heads away from those attackers (IsAway)
 --               Being hit does not block a long charge (maintainer, #208: the charge's speed carries him out too);
 --               under 40% HP or retreating it goes only when it doubles as his escape (hit and away).
 --   dist, eta   to the charge target (ChargeEta)
---   allies      our heroes at the spot without him (the ganked ally counts); enemies: enemy heroes there
+--   allies      our heroes at the landing spot without him (the ganked ally counts); enemies: enemy heroes there
+--               (seen or last seen). Counted like CancelWhy's ours / enemies, so a charge never starts in a state
+--               its first re-check would cancel.
 --   hitBy       (save) enemy heroes that hit the ally recently
 --   allyHp, lossRate   (save) the ally's health and HP lost per second (LossRate; nil = no sample yet)
 --   allyHpRatio (save) the ally's HP ratio
@@ -124,7 +135,8 @@ function Rules.ChargeSkipWhy(s)
 	if s.retreating and not escape then
 		return "retreat"
 	end
-	if s.dist <= Rules.FAR_DIST then
+	local near = Rules.NEAR_KINDS[s.kind] == true
+	if not near and s.dist <= Rules.FAR_DIST then
 		return "near"
 	end
 	if s.kind == "save" then
@@ -135,10 +147,18 @@ function Rules.ChargeSkipWhy(s)
 		if ttd <= s.eta then
 			return "too-late"
 		end
+		-- no HP lost over the last 0.5-1.5s (the charge line's ttd=99): no danger at any HP (game 099 t=141: Zeus
+		-- at 34% HP, ttd=99, a 25s charge cancelled as ally-safe 5s later)
+		if ttd == math.huge then
+			return "no-danger"
+		end
 		if ttd > s.eta + Rules.DANGER_MARGIN and (s.allyHpRatio or 1) >= Rules.DANGER_HP then
 			return "no-danger"
 		end
-	elseif s.eta > Rules.MAX_FIGHT_ETA then
+		if s.eta > Rules.MAX_SAVE_ETA then
+			return "too-far"
+		end
+	elseif s.kind == "fight" and s.eta > Rules.MAX_FIGHT_ETA then
 		return "too-far"
 	end
 	-- after he lands: him + the allies there not outnumbered (the same test as CancelWhy, so a charge never starts
