@@ -166,8 +166,9 @@ T.test("PreferLaneOverCamp: a real wave nobody farms, within reach", function()
 end)
 
 -- bots/lib/systems/wave_watch.lua under the stub: 5 Dire creeps at the mid lane front (0,0 in the stub) walk to our mid
--- T1, no hero of either team near. A free support is picked (no core is in farm mode), takes the claim, and the claim
--- ends cleared when the creeps are gone.
+-- T1, no hero of either team near. With our five 5600+ away (19s+ for a 5s eta) nobody is sent (#333, game 100:
+-- wave-skip why=nobody-in-time). Once they are 3500-4000 away, a free support is picked (no core is in farm mode),
+-- takes the claim, and the claim ends cleared when the creeps are gone.
 T.test("WaveWatch: claim, take and clear a lone wave (stub)", function()
 	T.stub.reset({ hero = "npc_dota_hero_lich", time = 1200 })
 	local WaveWatch = require(GetScriptDirectory() .. "/lib/systems/wave_watch")
@@ -210,6 +211,13 @@ T.test("WaveWatch: claim, take and clear a lone wave (stub)", function()
 		WaveWatch.Update()
 		T.eq(printedWith("wave-watch-error"), nil, "no error: " .. tostring(printedWith("wave-watch-error")))
 		local state = WaveWatch.byTeam[GetTeam()]
+		T.eq(state.claims[LANE_MID], nil, "too far: nobody claims it")
+		T.ok(printedWith("wave-skip lane=mid tier=1 eta=5 why=nobody-in-time") ~= nil, "nobody-in-time printed")
+		for i, unit in ipairs(T.stub.teams[TEAM_RADIANT]) do
+			unit._loc = Vector(-2500 - 100 * i, -2500, 0)
+		end
+		T.stub.time = T.stub.time + 1.1
+		WaveWatch.Update()
 		local claim = state.claims[LANE_MID]
 		T.ok(claim ~= nil, "mid wave claimed; printed: " .. table.concat(T.stub.printed, " | "))
 		T.eq(claim.kind, "support", "no core farms: a support goes")
