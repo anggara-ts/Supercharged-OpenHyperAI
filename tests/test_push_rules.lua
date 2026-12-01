@@ -764,6 +764,49 @@ T.test("glyph wait: re-path when the walk out gains nothing for 1s", function()
 	T.eq(R.GlyphExitStalled(q, 400, 0.6), false, "gaining")
 	T.eq(R.GlyphExitStalled(q, 430, 1.4), false, "0.8s since the last 50 gained")
 	T.eq(R.GlyphExitStalled(q, 440, 1.7), true, "stopped gaining for 1.1s")
+	-- Game 099 23:12: Earth Spirit slowed to 100 of 300 move speed: 3s to gain, not 1s.
+	local slow = {}
+	R.GlyphExitStalled(slow, 800, 0, 1 / 3)
+	T.eq(R.GlyphExitStalled(slow, 830, 0.5, 1 / 3), false, "slowed: 0.5s")
+	T.eq(R.GlyphExitStalled(slow, 835, 1.0, 1 / 3), false, "slowed: 1s")
+	T.eq(R.GlyphExitStalled(slow, 838, 1.5, 1 / 3), false, "slowed: 1.5s is no stall")
+	T.eq(R.GlyphExitStalled(slow, 840, 2.0, 1 / 3), false, "slowed: 2s")
+	T.eq(R.GlyphExitStalled(slow, 840, 2.5, 1 / 3), false, "slowed: 2.5s")
+	T.eq(R.GlyphExitStalled(slow, 840, 3.1, 1 / 3), true, "slowed: 3.1s without 50 gained")
+	-- Rooted or stunned: the clock starts again; so does a think gap (the push Think did not run).
+	local held = {}
+	R.GlyphExitStalled(held, 500, 0)
+	T.eq(R.GlyphExitStalled(held, 500, 0.5, 0), false, "rooted")
+	T.eq(R.GlyphExitStalled(held, 500, 1.2, 0), false, "still rooted at 1.2s")
+	T.eq(R.GlyphExitStalled(held, 500, 1.8), false, "free again: 0.6s since the root")
+	T.eq(R.GlyphExitStalled(held, 500, 2.3), true, "1.1s without gain after the root")
+	local gap = {}
+	R.GlyphExitStalled(gap, 500, 0)
+	T.eq(R.GlyphExitStalled(gap, 500, 2), false, "2s gap: a stun, not a stall")
+	T.eq(R.GlyphExitStalled(gap, 500, 2.5), false, "0.5s after the gap")
+end)
+
+T.test("glyph exit: after a stall only a point whose walk keeps the bot as far from the tower (game 099)", function()
+	local R = rules()
+	-- Tower at 0,0; the bot at 835 along +x (just inside reach + 50). Points on the edge at 950.
+	local s = { tx = 0, ty = 0, x = 835, y = 0, distance = 835 }
+	T.ok(R.GlyphExitAway(0, 0, 835, 0, 950, 0, 835), "straight out")
+	T.ok(R.GlyphExitAway(0, 0, 835, 0, 900, 360, 835), "out and to the side")
+	T.ok(not R.GlyphExitAway(0, 0, 835, 0, 0, 950, 835), "across the tower's front: passes closer")
+	T.ok(not R.GlyphExitAway(0, 0, 835, 0, -950, 0, 835), "the far side: through the tower")
+	local points = {
+		{ x = 950, y = 0, kind = "back" },
+		{ x = 0, y = 950, kind = "lane" },
+		{ x = 900, y = 300, kind = "own" },
+	}
+	T.eq(R.GlyphExitNext(points, 1, s), 3, "lane skipped, own taken")
+	T.eq(R.GlyphExitNext(points, 3, s), 1, "wraps to back")
+	T.eq(R.GlyphExitNext({ points[1], points[2] }, 1, s), nil, "none: step straight away")
+	local ax, ay = R.GlyphAwayPoint(0, 0, 300, 400, 1, 0, 950)
+	T.near(ax, 570, 1e-6, "away x")
+	T.near(ay, 760, 1e-6, "away y")
+	ax, ay = R.GlyphAwayPoint(0, 0, 0, 0, 0, -1, 950)
+	T.near(ay, -950, 1e-6, "on the centre: along the lane")
 end)
 
 T.test("glyph helpers: tower tier, time left, fight factor", function()

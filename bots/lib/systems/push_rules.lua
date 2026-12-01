@@ -579,16 +579,64 @@ end
 -- the farthest distance from the tower so far, bestAt = when it last grew by GLYPH_REPATH_GAIN). distance: now, from
 -- the tower. True when the bot has not gained GLYPH_REPATH_GAIN for GLYPH_REPATH_SECONDS (standing against trees);
 -- the clock then starts again for the next candidate.
-function PushRules.GlyphExitStalled(p, distance, now)
+-- A slow walk is not a stall (#12, game 099 23:12: Earth Spirit, slowed to 100 move speed, "stalled" at 835 of a 868
+-- reach and the next exit points sent him back to 458 and 279; he died at 1396). speedRatio (optional): current move
+-- speed over base, at most 1; the window grows to GLYPH_REPATH_SECONDS / speedRatio (3x at most). 0 (rooted, stunned)
+-- restarts the clock, and so does a gap of more than GLYPH_REPATH_MAX_GAP between two calls (the push Think did not run:
+-- a disable).
+PushRules.GLYPH_REPATH_MAX_GAP = 0.9
+PushRules.GLYPH_REPATH_MIN_RATIO = 1 / 3
+function PushRules.GlyphExitStalled(p, distance, now, speedRatio)
+	local lastAt = p.lastAt
+	p.lastAt = now
 	if p.best == nil or distance >= p.best + PushRules.GLYPH_REPATH_GAIN then
 		p.best, p.bestAt = math.max(distance, p.best or 0), now
 		return false
 	end
-	if now - p.bestAt >= PushRules.GLYPH_REPATH_SECONDS then
+	local ratio = math.min(speedRatio or 1, 1)
+	if ratio <= 0 or (lastAt ~= nil and now - lastAt > PushRules.GLYPH_REPATH_MAX_GAP) then
+		p.bestAt = now
+		return false
+	end
+	if now - p.bestAt >= PushRules.GLYPH_REPATH_SECONDS / math.max(ratio, PushRules.GLYPH_REPATH_MIN_RATIO) then
 		p.best, p.bestAt = distance, now
 		return true
 	end
 	return false
+end
+
+-- Does the walk from the bot (x, y) to the point (px, py) keep it at least as far from the tower (tx, ty) as it is
+-- now (distance)? The exit points all lie on the edge, but the straight walk to one can pass the tower (game 099
+-- 23:12: the lane and own points took Earth Spirit from 835 back to 458 and 279). GLYPH_EXIT_AWAY_SLACK of rounding.
+PushRules.GLYPH_EXIT_AWAY_SLACK = 25
+function PushRules.GlyphExitAway(tx, ty, x, y, px, py, distance)
+	return PushRules.PointToSegment(tx, ty, x, y, px, py) >= distance - PushRules.GLYPH_EXIT_AWAY_SLACK
+end
+
+-- The exit point to take after a stall: the next one in the list (after index, wrapping) whose walk keeps the bot
+-- as far from the tower (GlyphExitAway). s: tx, ty (tower), x, y (bot), distance (bot to tower). nil when none does:
+-- the caller then steps straight away (GlyphAwayPoint).
+function PushRules.GlyphExitNext(points, index, s)
+	local count = #points
+	for step = 1, count - 1 do
+		local i = (index + step - 1) % count + 1
+		local point = points[i]
+		if PushRules.GlyphExitAway(s.tx, s.ty, s.x, s.y, point.x, point.y, s.distance) then
+			return i
+		end
+	end
+	return nil
+end
+
+-- The point `radius` from the tower straight through the bot (tower -> bot direction); along (bx, by) when the bot
+-- stands on the tower's centre.
+function PushRules.GlyphAwayPoint(tx, ty, x, y, bx, by, radius)
+	local dx, dy = x - tx, y - ty
+	local length = math.sqrt(dx * dx + dy * dy)
+	if length < 1 then
+		dx, dy, length = bx, by, 1
+	end
+	return tx + dx / length * radius, ty + dy / length * radius
 end
 
 -- How much a tower counts in a fight estimate (Fu.WeAreStronger) while it has the Glyph: per target its damage is

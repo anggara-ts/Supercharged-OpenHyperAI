@@ -2544,6 +2544,16 @@ local function GlyphWaitThink(bot, lane)
 		local towerHit = tower:GetAttackTarget() == bot or bot:WasRecentlyDamagedByTower(0.5)
 		local exit = wait.exit
 		local repathWhy = nil
+		-- A slowed bot gets longer to gain, a rooted or stunned one is not stalled (PushRules.GlyphExitStalled).
+		local speedRatio, moveSpeed = 1, bot:GetCurrentMovementSpeed() or 0
+		if bot:IsRooted() or bot:IsStunned() or bot:IsNightmared() then
+			speedRatio = 0
+		else
+			local baseSpeed = bot:GetBaseMovementSpeed()
+			if type(baseSpeed) == "number" and baseSpeed > 0 then
+				speedRatio = math.min(1, moveSpeed / baseSpeed)
+			end
+		end
 		if exit == nil or (towerHit and not exit.towerHit) then
 			repathWhy = exit ~= nil and "tower-hit" or nil
 			local points = PushRules.GlyphExitPoints({
@@ -2563,11 +2573,39 @@ local function GlyphWaitThink(bot, lane)
 			local from = exit ~= nil and exit.points[exit.index].kind or nil
 			exit = { points = points, index = 1, towerHit = towerHit, progress = {}, from = from }
 			wait.exit = exit
-			PushRules.GlyphExitStalled(exit.progress, distance, now)
-		elseif PushRules.GlyphExitStalled(exit.progress, distance, now) then
+			PushRules.GlyphExitStalled(exit.progress, distance, now, speedRatio)
+		elseif PushRules.GlyphExitStalled(exit.progress, distance, now, speedRatio) then
 			repathWhy = "stalled"
 			exit.from = exit.points[exit.index].kind
-			exit.index = exit.index % #exit.points + 1
+			-- Only a point whose walk does not pass closer to the tower (game 099 23:12, Earth Spirit: lane and own
+			-- took him from 835 back to 458 and 279); none: straight away from the tower.
+			local nextIndex = PushRules.GlyphExitNext(exit.points, exit.index, {
+				tx = towerLocation.x,
+				ty = towerLocation.y,
+				x = botLocation.x,
+				y = botLocation.y,
+				distance = distance,
+			})
+			if nextIndex == nil then
+				local awayX, awayY = PushRules.GlyphAwayPoint(
+					towerLocation.x,
+					towerLocation.y,
+					botLocation.x,
+					botLocation.y,
+					baseX,
+					baseY,
+					reach + 100
+				)
+				nextIndex = #exit.points + 1
+				for i, point in ipairs(exit.points) do
+					if point.kind == "away" then
+						nextIndex = i
+						break
+					end
+				end
+				exit.points[nextIndex] = { x = awayX, y = awayY, kind = "away" }
+			end
+			exit.index = nextIndex
 		end
 		if repathWhy ~= nil then
 			wait.repaths = wait.repaths + 1
@@ -2575,7 +2613,7 @@ local function GlyphWaitThink(bot, lane)
 				pcall(
 					print,
 					string.format(
-						"[SHy-PUSH] t=%.0f %s glyph-wait-repath why=%s tower=%s from=%s to=%s dist=%d reach=%d n=%d hp=%.2f",
+						"[SHy-PUSH] t=%.0f %s glyph-wait-repath why=%s tower=%s from=%s to=%s dist=%d reach=%d n=%d hp=%.2f ms=%d slow=%.2f",
 						now,
 						ShortHeroName(bot),
 						repathWhy,
@@ -2585,7 +2623,9 @@ local function GlyphWaitThink(bot, lane)
 						math.floor(distance),
 						math.floor(reach),
 						wait.repaths,
-						Fu.GetHP(bot)
+						Fu.GetHP(bot),
+						math.floor(moveSpeed),
+						speedRatio
 					)
 				)
 			end
