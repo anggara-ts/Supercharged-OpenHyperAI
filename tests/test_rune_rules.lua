@@ -558,8 +558,8 @@ T.test("rune rules: the passing grab's desire holds inside the underfoot range (
 	T.ok(at399 > call, "and still above the Roshan call")
 	T.eq(R.HeldTake(hold, 3, 2642.5), nil, "another rune: nothing held")
 	T.eq(R.HeldTake(hold, 2, 2642 + R.TAKE_HOLD_FOR), nil, "runs out TAKE_HOLD_FOR after the last grant")
-	-- Renewed by every grant, but not past the cap from the first.
-	for t = 2643, 2660 do
+	-- Renewed by every grant, but not past the cap from the first (a grant after the cap starts a new hold).
+	for t = 2643, 2649 do
 		hold = R.GrantTake(hold, 2, R.PASS_DESIRE, t)
 		T.ok(hold.untilAt <= 2642 + R.TAKE_HOLD_CAP, "capped at " .. t)
 	end
