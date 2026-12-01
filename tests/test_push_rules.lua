@@ -842,3 +842,25 @@ T.test("glyph edge: each team slot stands on its own angle (game 092 spread=54)"
 	-- At an edge of about 970, 0.4 rad is about 380, past the 300 spread.
 	T.ok(970 * (R.GlyphSlotAngle(2) - R.GlyphSlotAngle(1)) > R.GLYPH_SPREAD, "further apart than the spread")
 end)
+
+T.test("gather act: hit the wave on a waiting bot, farm a camp at the gather, else wait (game 099 21:18)", function()
+	local R = rules()
+	-- Game 099 t=1292-1313: Templar Assassin at 0.90-0.54 HP, 2-3 Radiant creeps on her, no enemy hero, no tower.
+	local s = { heroesNear = 0, creepsOnMe = 3, underTower = false, hp = 0.9, toDie = 30 }
+	T.eq(pair(R.GatherAct(s)), "creeps/hit", "the wave on her: hit it")
+	s.hp = 0.3
+	T.eq(pair(R.GatherAct(s)), "wait/low", "too hurt to trade")
+	s.hp, s.toDie = 0.9, 4
+	T.eq(pair(R.GatherAct(s)), "wait/low", "the creeps kill her in 4s")
+	s.toDie, s.underTower = 30, true
+	T.eq(pair(R.GatherAct(s)), "wait/tower", "under their tower: step out")
+	s.underTower, s.heroesNear = false, 1
+	T.eq(pair(R.GatherAct(s)), "nil/heroes", "an enemy hero near: the push's hero rules")
+	-- Nothing on it.
+	s.heroesNear, s.creepsOnMe = 0, 0
+	T.eq(pair(R.GatherAct(s)), "nil/none", "a push with nothing on it: its usual step")
+	s.gathering, s.camp = true, true
+	T.eq(pair(R.GatherAct(s)), "camp/camp", "at the gather with a camp near: farm it")
+	s.camp = false
+	T.eq(pair(R.GatherAct(s)), "nil/none", "no camp: wait at the spot")
+end)

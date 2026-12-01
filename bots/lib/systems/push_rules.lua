@@ -689,6 +689,45 @@ function PushRules.PointToSegment(px, py, ax, ay, bx, by)
 	return math.sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy))
 end
 
+-- What a pushing bot does while it waits (#12, game 099 21:18-21:55: Templar Assassin, Keeper of the Light and Zeus
+-- held the bottom push at 4800-5060,-4200 inside a Radiant wave; the push stepped them 700 back each time the creeps
+-- hit them and walked them in again, `[SHy-STUCK] ... moved=220/173/128` and HP 0.90 -> 0.54 with no enemy hero, then
+-- they took the tower fight low. Maintainer, 2026-12-01: "when waiting they can attack the creeps or clear nearby camp
+-- instead idling back and forth"). s:
+--   heroesNear   enemy heroes within 1000 (the push's own hero rules answer then)
+--   creepsOnMe   enemy lane creeps hitting the bot
+--   underTower   a standing enemy tower's reach covers the bot
+--   hp, toDie    the bot's HP ratio, seconds the creeps on it need to kill it
+--   gathering    waiting for the group at a gather spot (the hg-gather below their high ground)
+--   camp         a camp near the gather spot it may farm (ours, or covered by our wave)
+-- Returns act, why: "creeps" (hit that wave: the push needs it gone anyway), "camp" (farm it until the group is ready),
+-- "wait" (out of the creeps' range: under a tower or too hurt to trade), or nil (the push's usual step).
+PushRules.GATHER_CREEP_MIN_HP = 0.35
+PushRules.GATHER_CREEP_MIN_SECONDS = 6
+-- The maintainer's "~1500" less the walk around the camp: the bot stays inside the 1600 the gather counts as at the spot.
+PushRules.GATHER_CAMP_RADIUS = 1000
+function PushRules.GatherAct(s)
+	if (s.heroesNear or 0) > 0 then
+		return nil, "heroes"
+	end
+	if (s.creepsOnMe or 0) > 0 then
+		if s.underTower then
+			return "wait", "tower"
+		end
+		if
+			(s.hp or 1) < PushRules.GATHER_CREEP_MIN_HP
+			or (s.toDie or math.huge) < PushRules.GATHER_CREEP_MIN_SECONDS
+		then
+			return "wait", "low"
+		end
+		return "creeps", "hit"
+	end
+	if s.gathering and s.camp then
+		return "camp", "camp"
+	end
+	return nil, "none"
+end
+
 -- A lane our creeps press (#12, maintainer idea 2026-11-22): the lane's next target is their T3 or deeper (tier 3+:
 -- T1 and T2 down) and our lane front, with 2+ of our creeps, stands within 1500 of that target. Such a wave pulls
 -- their heroes home.
