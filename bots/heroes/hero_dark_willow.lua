@@ -1003,7 +1003,7 @@ function X.ChargeTpGuard()
 end
 -- The Bramble Maze mana gate (BrambleRules.Skip, #203 game 101), at the call site so it covers every cast branch of
 -- X.ConsiderBrambleMaze (the zone, engage and retreat casts). The zone is the 500 placement_range (datafeed hero 119)
--- around the cast point. An interrupt: an enemy hero in it channeling, casting or teleporting. A real fight: a team
+-- around the cast point. An interrupt: an enemy hero in it channeling, casting an ultimate or teleporting. A real fight: a team
 -- fight, an allied hero attacking an enemy hero in the zone, or one there under 50% HP.
 -- [SHy-DW] t= dark_willow bramble-skip why=lane-no-fight|mana mp= reserve= cost= enemies= mode=, at most once per 3s;
 -- bramble-cast why=interrupt|retreat|fight|mana-ok ... for a cast it lets out, at most once per 2s.
@@ -1021,7 +1021,12 @@ function X.BrambleAllowed(location)
 	for _, enemy in pairs(Fu.GetEnemiesNearLoc(location, zone) or {}) do
 		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
 			inZone[enemy] = true
-			if enemy:IsChanneling() or enemy:IsCastingAbility() or enemy:HasModifier("modifier_teleporting") then
+			-- What the root can stop (the interrupt branch's own test), not any cast point: that read every lane cast as one.
+			if
+				enemy:IsChanneling()
+				or Fu.IsCastingUltimateAbility(enemy)
+				or enemy:HasModifier("modifier_teleporting")
+			then
 				interrupt = true
 			end
 			if Fu.GetHP(enemy) < BrambleRules.LOW_TARGET_HP then
