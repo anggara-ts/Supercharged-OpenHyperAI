@@ -118,7 +118,10 @@ T.test("full-HP groups at 31:00: 5 carries' worth of right-click fit, 4 supports
 	T.ok(ok, "5 at 31:00 " .. why)
 	T.near(numbers.tank, 5500 / 205, 1e-9, "tank")
 	T.near(numbers.half, 5015 / (800 / 2.8 * 0.7 - 20), 1e-6, "half")
-	T.ok(string.find(why, "dps=800,hit=180)", 1, true) ~= nil, "the line names the right-click and what lands: " .. why)
+	T.ok(
+		string.find(why, "dps=800,hit=180,spellDps=0)", 1, true) ~= nil,
+		"the line names the right-click and what lands: " .. why
+	)
 	-- 4 x 1500 HP, 4 x 130: tank 3300 / 198 = 16.7s; half 5015 / (520 / 2.8 * 0.7 - 20) = 45.6s.
 	ok, why = group(4, 1500, 130, 31)
 	T.ok(not ok, "4 at 31:00 " .. why)
