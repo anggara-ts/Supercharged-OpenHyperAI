@@ -2000,6 +2000,32 @@ function Usage.RetreatTpHeld(unit, enemiesNear, hpRatio)
 	end
 	return true
 end
+-- No lane-farm TP while the team's advantage window runs (#12, game 106 fix A.4: 22:13 Sniper `tpscroll why=线上打钱`
+-- and 29:29 Viper `tpscroll why=飞鞋带线 hp=0.53` out of running windows). Called last in the farm TP's condition, so
+-- it logs only a TP it stops. Line (once per 10s per bot): [SHy-TP] tp-skip why=window reason= window= hp=.
+function Usage.FarmTpWindowSkip(unit, reason)
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local windowWhy = Push.AdvantageWindow(GetTeam())
+	if windowWhy == nil then
+		return false
+	end
+	local now = DotaTime()
+	if now >= (unit._farmTpWindowLogAt or -999) then
+		unit._farmTpWindowLogAt = now + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-TP] t=%.0f %s tp-skip why=window reason=%s window=%s hp=%.2f",
+				now,
+				(string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
+				tostring(reason),
+				tostring(windowWhy),
+				Fu.GetHP(unit)
+			)
+		)
+	end
+	return true
+end
 -- Main slots, backpack and stash (a Salve bought in lane lands in the stash first), plus a Salve or Tango the
 -- emergency buy just ordered (item_purchase_generic.lua, bot._emergencyHealAt / _emergencyHealName) that is not in
 -- any slot yet. Game 053, 7:05: Alchemist TP'd home on a heal trip (bag=15, his Magic Wand) with a Salve he had
@@ -7448,7 +7474,11 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			if hasTravelBoots then
 				tpLocation = GetLaneFrontLocation(team, farmLane, -600)
 				local alliesNearLane = Fu.GetAlliesNearLoc(tpLocation, 1600)
-				if GetUnitToLocationDistance(bot, tpLocation) > tpDistance - 1500 and #alliesNearLane == 0 then
+				if
+					GetUnitToLocationDistance(bot, tpLocation) > tpDistance - 1500
+					and #alliesNearLane == 0
+					and not Usage.FarmTpWindowSkip(bot, "boots-lane")
+				then
 					Fu.Role["lastFarmTpTime"] = DotaTime()
 					castReason = "飞鞋带线"
 					if botName == "npc_dota_hero_furion" then
@@ -7470,6 +7500,7 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 				and Fu.IsLocHaveTower(1850, false, tpLocation)
 				and GetUnitToLocationDistance(bot, nearestTpSpot) > tpDistance - 800
 				and #alliesNearLane == 0
+				and not Usage.FarmTpWindowSkip(bot, "lane-farm")
 			then
 				Fu.Role["lastFarmTpTime"] = DotaTime()
 				castReason = "线上打钱"
