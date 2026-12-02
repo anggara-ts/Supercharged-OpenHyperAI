@@ -8,6 +8,8 @@ local OHA_MUTED = {
 	"^%[SHy%-LANE%] t=%S+ %S+ pos=%d",
 	-- #157: the last-hit overlay owning the swing (691 of 1707 [SHy-LH] lines in game 068, proven in games 064-068).
 	"^%[SHy%-LH%] t=%S+ %S+ skip why=overlay%-owns",
+	-- #223: a support's backup swing for its core (go / wait / result; 214 lines in game 105, proven in games 087-089).
+	"^%[SHy%-LH%] t=%S+ %S+ backup ",
 	"^%[SHy%-TUSK%] t=%S+ snowball%-launch", -- early launch (median 0.6s)
 	"^%[SHy%-TUSK%] t=%S+ punch ", -- Tag Team before Punch
 	"^%[SHy%-TUSK%] t=%S+ tag%-team ",
