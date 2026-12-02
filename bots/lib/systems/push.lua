@@ -4246,7 +4246,8 @@ function Push.StepHoldThink(bot, lane)
 	end
 	local unitOk = nil
 	if held.unit ~= nil then
-		unitOk = Fu.IsValid(held.unit) and Fu.CanBeAttacked(held.unit)
+		-- A building that turned backdoor-protected (our creeps left) is no target either, as in the steps below.
+		unitOk = Fu.IsValid(held.unit) and Fu.CanBeAttacked(held.unit) and not Push.HasBackdoorProtect(held.unit)
 	end
 	local reached = false
 	if held.order == "move" then
