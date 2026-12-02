@@ -158,6 +158,26 @@ T.test("duel: a team read that dies in under 2s is a leave, lifted over attack (
 	T.eq((R.LeaveLift({ verdict = "leave", why = "loses", now = 1100, hp = 0.67 })), 0.75, "a plain leave keeps 0.75")
 end)
 
+T.test("duel: a leave under 50% HP that dies first is lifted over attack for 3s (game 106, Huskar t=494)", function()
+	local R = rules()
+	-- Huskar t=494: duel-leave why=loses hp=0.46 toKill=16.8 toDie=7.1; attack 0.95 beat retreat 0.75 twice by t=495.
+	local d, untilAt, highUntil =
+		R.LeaveLift({ verdict = "leave", why = "loses", now = 494, hp = 0.46, toKill = 16.8, toDie = 7.1 })
+	T.eq(d, 0.96, "over attack 0.95")
+	T.eq(untilAt, 497)
+	T.eq(highUntil, 497)
+	d = R.LeaveLift({ verdict = nil, now = 496, untilAt = untilAt, highUntil = highUntil, hp = 0.47 })
+	T.eq(d, 0.96, "kept two seconds later with no read")
+	T.eq((R.LeaveLift({ verdict = nil, now = 497.1, untilAt = untilAt, highUntil = highUntil, hp = 0.47 })), nil)
+	-- At 50% or more, or without the read's numbers, it stays 0.75.
+	T.eq(
+		(R.LeaveLift({ verdict = "leave", why = "loses", now = 1100, hp = 0.5, toKill = 16.8, toDie = 7.1 })),
+		0.75,
+		"at 50%"
+	)
+	T.eq((R.LeaveLift({ verdict = "leave", why = "loses", now = 1100, hp = 0.46 })), 0.75, "no toKill / toDie")
+end)
+
 T.test("duel: only fighting allies count (game 101, Sniper last-hitting at t=137)", function()
 	local R = rules()
 	T.eq(R.AllyFights(BOT_MODE_LANING, false), false, "laning, not hitting the target")

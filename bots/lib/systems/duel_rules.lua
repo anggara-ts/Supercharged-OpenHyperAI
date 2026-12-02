@@ -224,12 +224,17 @@ end
 -- (lina t=246 at 96%, death_prophet t=602 at 93%). Under LOW_HP the lift is LOW_DESIRE, over Valve's attack mode at
 -- 0.95 (huskar t=1155-1165 at 20%: attack 0.95 / retreat 0.75 six times). A why=team-dying leave (the team read, dead
 -- in under 2s) is lifted to LOW_DESIRE at any HP and game time, for its whole LEAVE_KEEP (highUntil).
--- s: { verdict, why, now, untilAt, highUntil, hp }. Returns desire (nil: no lift), the new untilAt, the new highUntil.
+-- A leave read under HIGH_LEAVE_HP whose toDie is under its toKill (it dies first) is lifted to LOW_DESIRE for its
+-- whole LEAVE_KEEP too (game 106, #330 item 1: Huskar t=494 `duel-leave why=loses hp=0.46 toKill=16.8 toDie=7.1`,
+-- then attack 0.95 beat retreat 0.75 twice by t=495; 38 FLIP windows of 6+ changes with one enemy near).
+-- s: { verdict, why, now, untilAt, highUntil, hp, toKill, toDie (the leave read's; nil when unknown) }. Returns desire
+-- (nil: no lift), the new untilAt, the new highUntil.
 DuelRules.LEAVE_KEEP = 3
 DuelRules.LANING_SECONDS = 600
 DuelRules.LANING_LEAVE_HP = 0.6
 DuelRules.LOW_HP = 0.4
 DuelRules.LOW_DESIRE = 0.96
+DuelRules.HIGH_LEAVE_HP = 0.5
 function DuelRules.LeaveLift(s)
 	local untilAt, highUntil = s.untilAt, s.highUntil
 	if s.verdict == "take" then
@@ -243,6 +248,9 @@ function DuelRules.LeaveLift(s)
 			return nil, nil, nil
 		else
 			untilAt = s.now + DuelRules.LEAVE_KEEP
+			if (s.hp or 1) < DuelRules.HIGH_LEAVE_HP and s.toDie ~= nil and s.toKill ~= nil and s.toDie < s.toKill then
+				highUntil = untilAt
+			end
 		end
 	end
 	if untilAt == nil or s.now >= untilAt then
@@ -469,11 +477,23 @@ function DuelRules.Read(bot)
 			or nil
 		if kept ~= nil then
 			-- prev= / revisit=: the verdict held before and why it gave way (expired, hp, target, danger, kill-near,
-			-- team-dying; "-" when none was held).
+			-- team-dying; "-" when none was held). lift=: the retreat desire this leave lifts to (DuelRules.LeaveLift;
+			-- "-" for a take or an unlifted laning leave).
+			local leaveLift = kept == "leave"
+				and DuelRules.LeaveLift({
+					verdict = kept,
+					why = why,
+					now = now,
+					untilAt = bot._duelLeaveUntil,
+					highUntil = bot._duelLeaveHighUntil,
+					hp = hp,
+					toKill = toKill,
+					toDie = toDie,
+				})
 			pcall(
 				print,
 				string.format(
-					"[SHy-FIGHT] t=%.0f %s duel-%s why=%s target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d prev=%s revisit=%s",
+					"[SHy-FIGHT] t=%.0f %s duel-%s why=%s target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d prev=%s revisit=%s lift=%s",
 					now,
 					Short(bot),
 					kept,
@@ -486,7 +506,8 @@ function DuelRules.Read(bot)
 					allies,
 					idle,
 					prevHeld ~= nil and tostring(prevHeld.verdict) or "-",
-					revisit or "-"
+					revisit or "-",
+					leaveLift and string.format("%.2f", leaveLift) or "-"
 				)
 			)
 		end
@@ -513,6 +534,8 @@ function DuelRules.WrapRetreat(getDesire)
 			local out = desire
 			local verdict, _, verdictWhy = DuelRules.Read(bot)
 			local lift
+			-- The leave's toKill / toDie: those of the read that made the held verdict.
+			local leaveHeld = verdict == "leave" and bot._duelHeld or nil
 			lift, bot._duelLeaveUntil, bot._duelLeaveHighUntil = DuelRules.LeaveLift({
 				verdict = verdict,
 				why = verdictWhy,
@@ -520,6 +543,8 @@ function DuelRules.WrapRetreat(getDesire)
 				untilAt = bot._duelLeaveUntil,
 				highUntil = bot._duelLeaveHighUntil,
 				hp = bot:GetHealth() / math.max(1, bot:GetMaxHealth()),
+				toKill = leaveHeld and leaveHeld.toKill or nil,
+				toDie = leaveHeld and leaveHeld.toDie or nil,
 			})
 			-- Rooted (game 100, Templar Assassin t=2683 at full HP, Keeper of the Light t=2117 at 75%): the retreat
 			-- mode's rooted fight-back drops retreat to low so attack hits back, and the hold raised it to 0.93
