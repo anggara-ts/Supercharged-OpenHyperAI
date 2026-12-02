@@ -94,9 +94,9 @@ end)
 
 T.test("duel: a team read that dies in under 2s is a leave, lifted over attack (game 101, KotL t=650)", function()
 	local R = rules()
-	-- Keeper of the Light t=650: toKill=2.3, toDie=0.8, allies=2, hp 0.28.
+	-- Keeper of the Light t=650 at 28%: toDie=0.8 with 2 fighting allies (toKill 3.6 here).
 	local s = { enemiesNear = 1, myHealth = 160, enemyHealth = 900, myDps = 60, enemyDps = 200, hp = 0.28 }
-	s.allies, s.teamDps = 2, 391
+	s.allies, s.teamDps = 2, 250
 	local verdict, why = R.Verdict(s)
 	T.eq(verdict, "leave", "dies first in 0.8s: leave")
 	T.eq(why, "team-dying")
