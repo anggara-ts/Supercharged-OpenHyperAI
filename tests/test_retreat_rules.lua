@@ -315,6 +315,23 @@ T.test("pit leave: only for a bot in a Roshan fight (game 065, tag 217)", functi
 	T.ok(creepAt ~= nil and tagAt ~= nil and creepAt < tagAt, "creep-low before the pit-leave return")
 end)
 
+-- Game 102: Keeper of the Light and Huskar swapped defend / retreat at our high ground at 69-94% HP with allies near.
+T.test("hg bonus: skipped for a healthy defender with an ally beside it (game 102)", function()
+	local R = rules()
+	-- hp, defendAgo, alliesNear
+	T.eq(R.SkipHighGroundBonus(0.84, 0, 1), true, "Keeper t=1205: defending, 84%, an ally near")
+	T.eq(R.SkipHighGroundBonus(0.69, 0, 2), true, "Keeper t=1372: 69%")
+	T.eq(R.SkipHighGroundBonus(0.88, 1.5, 2), true, "a retreat frame 1.5s after defend: still skipped")
+	T.eq(R.SkipHighGroundBonus(0.88, 2.5, 2), false, "out of defend 2.5s: the bonus is back")
+	T.eq(R.SkipHighGroundBonus(0.88, nil, 2), false, "never defended")
+	T.eq(R.SkipHighGroundBonus(0.60, 0, 2), false, "under 65%: the bonus stays")
+	T.eq(R.SkipHighGroundBonus(0.95, 0, 0), false, "alone: the bonus stays")
+	-- The retreat mode stamps the defend time and clears the duel hold on a skip.
+	local src = T.read("bots/mode_retreat_generic.lua")
+	T.ok(string.find(src, "bot._retreatDefendAt = DotaTime()", 1, true) ~= nil, "defend stamp")
+	T.ok(string.find(src, "hg-bonus-skip", 1, true) ~= nil, "skip line")
+end)
+
 T.test("hard retreat: healthy cases from game 038 keep fighting", function()
 	local R = rules()
 	-- Mirana t=29: alone, nobody within 1200, two lane opponents last seen within 2000, full HP.
@@ -336,21 +353,4 @@ T.test("hard retreat: still breaks off when it should", function()
 	T.eq(R.HardRetreatOutnumbered(2, 3, 3, 0.50, false, false), true, "2 vs 3 at 50%")
 	-- Hurt but our side is stronger (Fu.WeAreStronger): keep fighting unless alone.
 	T.eq(R.HardRetreatOutnumbered(2, 3, 3, 0.50, false, true), false, "2 vs 3 at 50%, stronger")
-end)
-
--- Game 102: Keeper of the Light and Huskar swapped defend / retreat at our high ground at 69-94% HP with allies near.
-T.test("hg bonus: skipped for a healthy defender with an ally beside it (game 102)", function()
-	local R = rules()
-	-- hp, defendAgo, alliesNear
-	T.eq(R.SkipHighGroundBonus(0.84, 0, 1), true, "Keeper t=1205: defending, 84%, an ally near")
-	T.eq(R.SkipHighGroundBonus(0.69, 0, 2), true, "Keeper t=1372: 69%")
-	T.eq(R.SkipHighGroundBonus(0.88, 1.5, 2), true, "a retreat frame 1.5s after defend: still skipped")
-	T.eq(R.SkipHighGroundBonus(0.88, 2.5, 2), false, "out of defend 2.5s: the bonus is back")
-	T.eq(R.SkipHighGroundBonus(0.88, nil, 2), false, "never defended")
-	T.eq(R.SkipHighGroundBonus(0.60, 0, 2), false, "under 65%: the bonus stays")
-	T.eq(R.SkipHighGroundBonus(0.95, 0, 0), false, "alone: the bonus stays")
-	-- The retreat mode stamps the defend time and clears the duel hold on a skip.
-	local src = T.read("bots/mode_retreat_generic.lua")
-	T.ok(string.find(src, "bot._retreatDefendAt = DotaTime()", 1, true) ~= nil, "defend stamp")
-	T.ok(string.find(src, "hg-bonus-skip", 1, true) ~= nil, "skip line")
 end)
