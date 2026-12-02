@@ -408,8 +408,11 @@ T.test("WaveWatch: a base window keeps the push group's support, and ends a clai
 	T.stub.reset({ hero = "npc_dota_hero_lich", time = 1900 })
 	local WaveWatch = require(GetScriptDirectory() .. "/lib/systems/wave_watch")
 	WaveWatch.byTeam = {}
-	T.stub.towers[TEAM_RADIANT][TOWER_MID_1] = T.stub.newUnit({
-		name = "npc_dota_goodguys_tower1_mid",
+	-- Our mid T1 is down and the wave walks to the T2, as in game 103 (a healthy T1 keeps its own wave in a deep push,
+	-- Rules.PushDeepSkip).
+	T.stub.towers[TEAM_RADIANT][TOWER_MID_1] = nil
+	T.stub.towers[TEAM_RADIANT][TOWER_MID_2] = T.stub.newUnit({
+		name = "npc_dota_goodguys_tower2_mid",
 		team = TEAM_RADIANT,
 		loc = Vector(-500, -500, 0),
 		maxHp = 1800,
