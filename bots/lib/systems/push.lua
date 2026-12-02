@@ -2867,6 +2867,7 @@ local function GlyphWaitThink(bot, lane)
 			moves = 0,
 			backs = 0,
 			repaths = 0,
+			stalls = 0,
 			edgeSlot = GlyphBotSlot(bot),
 		}
 		bot._glyphWait = wait
@@ -3015,7 +3016,9 @@ local function GlyphWaitThink(bot, lane)
 			-- Hit after a stall in this exit (game 100 t=1389-1392, Keeper of the Light: stalled at 726 toward the
 			-- lane, the tower-hit repath at 728 sent him back to the lane-back point he had stalled on, HP 0.48 to
 			-- 0.27): straight away first (PushRules.GlyphStallAway).
-			if stalledBefore and PushRules.GlyphStallAway(distance, reach, hitNow) then
+			-- Two stalls in this wait already (game 104 fix, see below): straight away, moved directly.
+			local direct = (wait.stalls or 0) >= 2
+			if stalledBefore and PushRules.GlyphStallAway(distance, reach, hitNow) or direct then
 				table.insert(points, 1, awayPoint())
 			end
 			exit = {
@@ -3025,6 +3028,7 @@ local function GlyphWaitThink(bot, lane)
 				progress = {},
 				from = from,
 				stalled = stalledBefore,
+				direct = direct,
 			}
 			wait.exit = exit
 			PushRules.GlyphExitStalled(exit.progress, distance, now, speedRatio)
@@ -3059,6 +3063,15 @@ local function GlyphWaitThink(bot, lane)
 				exit.points[nextIndex] = awayPoint()
 			end
 			exit.index = nextIndex
+			-- The second stall in one wait (game 104 15:46-15:52: Death Prophet's `glyph-wait-repath why=stalled` n=1 and
+			-- n=3, HP 0.76 to 0.55, she stood 3.5s under the Glyphed T2 and died with no enemy hero near): a direct move
+			-- (Action_MoveDirectly, no path) straight away from the tower from now on in this wait.
+			wait.stalls = (wait.stalls or 0) + 1
+			if wait.stalls >= 2 then
+				exit.direct = true
+				exit.points[#exit.points + 1] = awayPoint()
+				exit.index = #exit.points
+			end
 		end
 		if repathWhy ~= nil then
 			wait.repaths = wait.repaths + 1
@@ -3066,7 +3079,7 @@ local function GlyphWaitThink(bot, lane)
 				pcall(
 					print,
 					string.format(
-						"[SHy-PUSH] t=%.0f %s glyph-wait-repath why=%s tower=%s from=%s to=%s dist=%d reach=%d n=%d hp=%.2f ms=%d slow=%.2f hit=%s",
+						"[SHy-PUSH] t=%.0f %s glyph-wait-repath why=%s tower=%s from=%s to=%s dist=%d reach=%d n=%d hp=%.2f ms=%d slow=%.2f hit=%s move=%s",
 						now,
 						ShortHeroName(bot),
 						repathWhy,
@@ -3079,12 +3092,18 @@ local function GlyphWaitThink(bot, lane)
 						Fu.GetHP(bot),
 						math.floor(moveSpeed),
 						speedRatio,
-						hitNow and "yes" or "no"
+						hitNow and "yes" or "no",
+						exit.direct and "direct" or "path"
 					)
 				)
 			end
 		end
 		local point = exit.points[exit.index]
+		if exit.direct then
+			wait.goal = Vector(point.x, point.y, botLocation.z)
+			bot:Action_MoveDirectly(wait.goal)
+			return true
+		end
 		return moveTo(Vector(point.x, point.y, botLocation.z))
 	end
 	wait.exit = nil
