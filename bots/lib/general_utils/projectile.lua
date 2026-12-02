@@ -221,17 +221,38 @@ local function installProjectile(Fu)
 	-- cancelled charge (game 106 t=1612 and t=1741: Viper's Lotus Orb on Death Prophet and her own Eul's answered
 	-- spirit_breaker_charge_of_darkness why=projectile kind=tracking after he had cancelled, 475 and 990-1230 from
 	-- her). Ended only when he is seen and his own modifier_spirit_breaker_charge_of_darkness is gone (the modifier
-	-- Fu.IncomingCharge reads); an unseen caster keeps the projectile (a charge from the fog is still dodged).
-	-- [SHy-DODGE] t= <hero> dodge-skip why=charge-ended target= dist= (the reading bot, at most every 3s).
+	-- Fu.IncomingCharge reads); an unseen caster keeps the projectile (a charge from the fog is still dodged). Whether
+	-- the listed charge carries its caster is unverified (docs/BOT_API_RUNTIME.md names only its ability handle): with
+	-- no caster, ended when an enemy Spirit Breaker is in sight, every enemy Spirit Breaker is, and no enemy hero in
+	-- sight has the charge buff (src=lookup; src=caster when the projectile names him).
+	-- [SHy-DODGE] t= <hero> dodge-skip why=charge-ended target= dist= src= (the reading bot, at most every 3s).
 	function Fu.IsEndedChargeProjectile(unit, projectile)
 		if not Fu.IsChargeTrackingProjectile(projectile) then
 			return false
 		end
-		local caster = projectile.caster
-		if caster == nil or caster:IsNull() or not caster:CanBeSeen() then
+		local caster, src = projectile.caster, "caster"
+		if caster == nil or caster:IsNull() then
+			caster, src = nil, "lookup"
+			for _, enemy in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}) do
+				if enemy ~= nil and not enemy:IsNull() then
+					local seen = enemy:CanBeSeen()
+					if seen and enemy:HasModifier("modifier_spirit_breaker_charge_of_darkness") then
+						return false
+					end
+					if enemy:GetUnitName() == "npc_dota_hero_spirit_breaker" then
+						if not seen then
+							return false
+						end
+						caster = enemy
+					end
+				end
+			end
+			if caster == nil then
+				return false
+			end
+		elseif not caster:CanBeSeen() then
 			return false
-		end
-		if caster:HasModifier("modifier_spirit_breaker_charge_of_darkness") then
+		elseif caster:HasModifier("modifier_spirit_breaker_charge_of_darkness") then
 			return false
 		end
 		local reader = GetBot()
@@ -240,11 +261,12 @@ local function installProjectile(Fu)
 			reader._chargeEndedSkipLogAt = now + 3
 			print(
 				string.format(
-					"[SHy-DODGE] t=%.0f %s dodge-skip why=charge-ended target=%s dist=%.0f",
+					"[SHy-DODGE] t=%.0f %s dodge-skip why=charge-ended target=%s dist=%.0f src=%s",
 					now,
 					(string.gsub(reader:GetUnitName(), "npc_dota_hero_", "")),
 					unit == reader and "self" or (string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
-					GetUnitToUnitDistance(unit, caster)
+					GetUnitToUnitDistance(unit, caster),
+					src
 				)
 			)
 		end

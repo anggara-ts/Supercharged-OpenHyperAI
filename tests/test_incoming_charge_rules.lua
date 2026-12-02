@@ -231,4 +231,18 @@ T.test("incoming charge: a cancelled charge's projectile draws no dodge (game 10
 		return false
 	end
 	T.eq(Fu.FindUnitTargetProjectileIncoming(bot, 2000), listed, "unseen caster: kept")
+	-- a projectile without its caster: the enemy Spirit Breaker in sight is looked up (src=lookup)
+	Stub.time = 804
+	breaker.CanBeSeen = function()
+		return true
+	end
+	breaker._name = "npc_dota_hero_spirit_breaker"
+	listed.caster = nil
+	Stub.printed = {}
+	T.eq(Fu.FindUnitTargetProjectileIncoming(bot, 2000), nil, "no caster, he is seen and not charging: ended")
+	T.ok(printedWith("dodge-skip why=charge-ended target=self") ~= "", "the skip line (lookup)")
+	breaker.HasModifier = function(_, name)
+		return name == "modifier_spirit_breaker_charge_of_darkness"
+	end
+	T.eq(Fu.FindUnitTargetProjectileIncoming(bot, 2000), listed, "no caster, he still charges: kept")
 end)
