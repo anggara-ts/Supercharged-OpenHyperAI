@@ -1341,7 +1341,7 @@ end)
 T.test("high ground: no Aegis-only window, no finish into a full team, focused bots drop (game 106 fix A.3)", function()
 	local R = rules()
 	-- 22:12: why=aegis, target badguys_tower3_mid, Sniper at 0.08 and Death Prophet at 0.34.
-	local s = { why = "aegis", targetHg = true, allReady = false }
+	local s = { why = "aegis", dead = 0, targetHg = true, allReady = false }
 	T.ok(R.AegisHighGroundSkip(s), "Aegis only, high ground, not ready: skipped")
 	s.allReady = true
 	T.ok(not R.AegisHighGroundSkip(s), "all five alive, healthy and together: goes")
@@ -1349,8 +1349,8 @@ T.test("high ground: no Aegis-only window, no finish into a full team, focused b
 	T.ok(not R.AegisHighGroundSkip(s), "an outer tower: goes")
 	s.held = true
 	T.ok(R.AegisHighGroundSkip(s), "skipped once: kept skipped while the reason lasts")
-	s.why = "dead2+aegis"
-	T.ok(not R.AegisHighGroundSkip(s), "an enemy dead: the window's own rules")
+	s.dead = 1
+	T.ok(not R.AegisHighGroundSkip(s), "one enemy dead (why still aegis): goes")
 	-- 22:58: four Dire arriving at the T3 with every Dire hero alive.
 	T.ok(R.FinishArmHgBlocked({ tier = 3, allEnemiesAlive = true, coming = 4, allies = 4 }), "T3, 4 coming vs 4")
 	T.ok(R.FinishArmHgBlocked({ tier = 4, allEnemiesAlive = true, coming = 3, allies = 4 }), "T4, 3 coming vs 4")
@@ -1390,5 +1390,6 @@ T.test("gather act: a no-target step-out holds one spot, then blocks (game 106 f
 	T.eq(pair(R.GatherAct(s)), "nil/none", "spot over: the push's usual step")
 	T.eq(pair(R.GatherSpotHold({ age = 2, creepsNearSpot = 2 })), "true/hold", "the wave is near the spot")
 	T.eq(pair(R.GatherSpotHold({ age = 2, creepsNearSpot = 0 })), "false/wave-left", "the wave left")
+	T.eq(pair(R.GatherSpotHold({ age = 0.5, creepsNearSpot = 0 })), "true/hold", "the first second: no wave read yet")
 	T.eq(pair(R.GatherSpotHold({ age = R.GATHER_SPOT_MAX, creepsNearSpot = 2 })), "false/timeout", "6s at most")
 end)

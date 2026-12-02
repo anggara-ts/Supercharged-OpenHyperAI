@@ -150,7 +150,14 @@ end
 -- PushRules.AEGIS_HG_READY_HP or more, and within PushRules.AEGIS_HG_GROUP of the group's centre. Returns the window's
 -- desire and why: unchanged, or nil and "aegis-hg". Line (per team, when a skip starts):
 -- [SHy-PUSH] advantage-target-skip why=aegis-hg target= ready= alive= low= far=.
-function Push.AegisHighGroundRead(advantage, desire, why)
+function Push.AegisHighGroundRead(advantage, desire, why, dead)
+	-- A window that passed with everyone ready keeps the pass until it ends (no close when one hero dips under half HP
+	-- or steps away, no reopen and lane re-pick as HP hovers).
+	if advantage.desire == nil then
+		advantage.aegisHgPass = nil
+	elseif advantage.aegisHgPass then
+		return desire, why
+	end
 	local target, targetHg = nil, false
 	local running = advantage.laneTarget
 	if advantage.desire ~= nil and running ~= nil and not running:IsNull() and running:IsAlive() then
@@ -193,12 +200,17 @@ function Push.AegisHighGroundRead(advantage, desire, why)
 	local allReady = alive > 0 and alive == #(GetTeamPlayers(GetTeam()) or {}) and low == 0 and far == 0
 	local skip = PushRules.AegisHighGroundSkip({
 		why = why,
+		dead = dead,
 		targetHg = targetHg,
 		allReady = allReady,
 		held = advantage.aegisHgHeld,
 	})
 	if not skip then
 		advantage.aegisHgHeld = nil
+		-- Latched once the window runs on a high-ground target with everyone ready.
+		if advantage.desire ~= nil and targetHg and allReady then
+			advantage.aegisHgPass = true
+		end
 		return desire, why
 	end
 	if not advantage.aegisHgHeld then
@@ -260,9 +272,9 @@ local function ReadAdvantage(gameState, bot)
 	local desire, why = PushRules.Advantage(input)
 	-- An Aegis-only window does not go up their high ground (Push.AegisHighGroundRead, game 106 fix A.3).
 	if why == "aegis" then
-		desire, why = Push.AegisHighGroundRead(advantage, desire, why)
+		desire, why = Push.AegisHighGroundRead(advantage, desire, why, dead)
 	else
-		advantage.aegisHgHeld = nil
+		advantage.aegisHgHeld, advantage.aegisHgPass = nil, nil
 	end
 	if desire ~= nil then
 		advantage.keeping = nil
@@ -2553,8 +2565,10 @@ end
 -- and refuses a tower 2500+ from this lane's front, so neither a held finish whose Glyph just ended (the front had
 -- jumped to 8991) nor a low tower next to a bot of another lane (Sniper 346 from a 409 HP T4) was armed.
 --   re-arm        the tower of this bot's hold on this lane, within PushRules.FINISH_REARM_SECONDS of a drop that
---                 PushRules.FinishReArmAfter lets back (alone, tanking, slow), still finishable as FinishTower reads it
---   low-in-reach  PushRules.LowInReach, on Push.LowInReachLane only
+--                 PushRules.FinishReArmAfter lets back (alone, tanking, slow), with 2+ of ours there whose 5s damage
+--                 beats its HP
+--   low-in-reach  PushRules.LowInReach with our 5s damage at it beating its HP (the hold drops "slow" otherwise), on
+--                 Push.LowInReachLane only
 -- Not while any hold of this bot is on that tower, in a finish block, or on a tower a fort or T4 window skips; not on a
 -- tier 3+ tower with every enemy alive and enough coming (Push.FinishHgBlocked). Arms bot._finishHold (FinishHoldDesire
 -- then holds the push at 0.9 through every gate). Line (5s per bot): [SHy-PUSH] finish-tower why=low-in-reach|re-arm.
@@ -2579,7 +2593,7 @@ function Push.FinishExemptArm(bot, lane)
 	local towerAllies, damage5s = 0, 0
 	if reArm ~= nil and reArm.tower == tower and reArm.lane == lane and now < reArm.untilAt then
 		towerAllies, damage5s = Push.TowerHitters(tower)
-		if towerAllies >= 2 and (hpRatio < 0.25 or damage5s >= towerHp) then
+		if towerAllies >= 2 and damage5s >= towerHp then
 			why = "re-arm"
 		end
 	end
@@ -2594,7 +2608,7 @@ function Push.FinishExemptArm(bot, lane)
 			enemiesNear = enemiesNear,
 			alliesNear = towerAllies,
 		})
-		if low and Push.LowInReachLane(bot, tower) == lane then
+		if low and damage5s >= towerHp and Push.LowInReachLane(bot, tower) == lane then
 			why = "low-in-reach"
 		end
 	end
@@ -5187,21 +5201,27 @@ function Push.T4DirectHitThink(bot, lane)
 	if not (Push.IsBuildingStanding(t4) and PushRules.IsT4Name(t4:GetUnitName())) then
 		t4 = Push.WindowT4(lane)
 	end
-	-- Outside a lock or a window: a low T4 in reach (PushRules.LowInReach, game 106 fix A.2: Dire's T4 at 409 HP stood
-	-- 34:00-37:21 with Sniper 346 from it).
-	local lowInReach = false
-	if t4 == nil or not Push.IsBuildingStanding(t4) then
-		local tower = (bot:GetNearbyTowers(PushRules.LOW_IN_REACH_RANGE, true) or {})[1]
-		if Fu.IsValidBuilding(tower) and tower:IsAlive() and PushRules.IsT4Name(tower:GetUnitName()) then
-			lowInReach = PushRules.LowInReach({
+	-- A low T4 in reach (PushRules.LowInReach, game 106 fix A.2: Dire's T4 at 409 HP stood 34:00-37:21 with Sniper 346
+	-- from it): the lock's or window's T4, else the nearest enemy tower when it is a T4; then no window or ally needed.
+	local function LowT4(tower)
+		return Fu.IsValidBuilding(tower)
+			and tower:IsAlive()
+			and PushRules.IsT4Name(tower:GetUnitName())
+			and PushRules.LowInReach({
 				attackable = Fu.CanBeAttacked(tower) and not Push.HasBackdoorProtect(tower),
 				hpRatio = tower:GetHealth() / math.max(1, tower:GetMaxHealth()),
 				distance = GetUnitToUnitDistance(bot, tower),
 				enemiesNear = #(Fu.GetEnemiesNearLoc(tower:GetLocation(), 1200) or {}),
 				alliesNear = (Push.TowerHitters(tower)),
 			})
-			t4 = lowInReach and tower or nil
-		end
+	end
+	local lowInReach = false
+	if t4 == nil or not Push.IsBuildingStanding(t4) then
+		local tower = (bot:GetNearbyTowers(PushRules.LOW_IN_REACH_RANGE, true) or {})[1]
+		lowInReach = LowT4(tower) == true
+		t4 = lowInReach and tower or nil
+	else
+		lowInReach = LowT4(t4) == true
 	end
 	if t4 == nil or not Push.IsBuildingStanding(t4) then
 		return false
@@ -5651,7 +5671,7 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 	-- Every creep on the bot in a tower's reach: one spot out of their range, held while the wave is near it
 	-- (PushRules.GatherSpotHold, game 106 fix A.5). Ended (wave-left, timeout): no new no-target step-out for
 	-- PushRules.GATHER_SPOT_BLOCK seconds, the push's usual step runs. Lines: gather-spot-end why= held= creeps=
-	-- (each end), gather-act-skip why=spot-block (5s).
+	-- (each end), gather-spot-skip why=block (5s).
 	local spotLocation = nil
 	if why == "no-target" or why == "spot" then
 		local spotHold = bot._gatherSpotHold
@@ -5662,7 +5682,7 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 				pcall(
 					print,
 					string.format(
-						"[SHy-PUSH] t=%.0f %s gather-act-skip why=spot-block left=%.1f attackers=%d hp=%.2f",
+						"[SHy-PUSH] t=%.0f %s gather-spot-skip why=block left=%.1f attackers=%d hp=%.2f",
 						now,
 						ShortHeroName(bot),
 						bot._gatherSpotBlockUntil - now,
@@ -5674,15 +5694,20 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 			return false
 		end
 		if spotHold == nil then
-			spotHold = { start = now, location = Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 700) }
+			spotHold = {
+				start = now,
+				from = bot:GetLocation(),
+				location = Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 700),
+			}
 			bot._gatherSpotHold = spotHold
 		end
 		spotHold.lastAt = now
+		-- The wave near where the bot was hit (from), not near the spot 700 behind it.
 		local creepsNearSpot = 0
 		for _, creep in ipairs(bot:GetNearbyLaneCreeps(1600, true) or {}) do
 			if
 				Fu.IsValid(creep)
-				and GetUnitToLocationDistance(creep, spotHold.location) <= PushRules.GATHER_SPOT_CREEP_RANGE
+				and GetUnitToLocationDistance(creep, spotHold.from) <= PushRules.GATHER_SPOT_CREEP_RANGE
 			then
 				creepsNearSpot = creepsNearSpot + 1
 			end

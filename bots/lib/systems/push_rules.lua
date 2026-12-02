@@ -79,18 +79,20 @@ function PushRules.Advantage(s)
 	return desire, why
 end
 
--- An Aegis-only window (why "aegis": no enemy dead) does not go up their high ground (game 106 fix A.3, 22:12:
+-- An Aegis-only window (why "aegis" with no enemy dead) does not go up their high ground (game 106 fix A.3, 22:12:
 -- `advantage-start why=aegis dead=0 alive=5/5` on Dire's mid T3 with Sniper at 0.08 and Death Prophet at 0.34; at 22:58
 -- four Dire arrived, Earth Spirit, Viper and Dark Willow died and Dire lost nobody). s.why: PushRules.Advantage's why;
+-- s.dead: enemy heroes dead now (one dead lets the window go, as the plan says; "aegis" alone also covers one dead);
 -- s.targetHg: the window's target (or, before it picks one, every lane's next target) is a tier 3+ tower, a barracks or
 -- the Ancient; s.allReady: every hero of ours alive, at AEGIS_HG_READY_HP or more and within AEGIS_HG_GROUP of their
--- centre; s.held: this window was already skipped for it (kept while the Aegis-only reason lasts, so the window does
--- not start and end every read). Returns true when no window opens: the strength push's own gates decide the high
--- ground. AEGIS_HG_READY_HP is the plan's 50%; AEGIS_HG_GROUP is a choice.
+-- centre (the caller latches a pass for the rest of that window); s.held: this window was already skipped for it (kept
+-- while the Aegis-only reason lasts, so the window does not start and end every read). Returns true when no window
+-- opens: the strength push's own gates decide the high ground. AEGIS_HG_READY_HP is the plan's 50%; AEGIS_HG_GROUP is
+-- a choice.
 PushRules.AEGIS_HG_READY_HP = 0.5
 PushRules.AEGIS_HG_GROUP = 2000
 function PushRules.AegisHighGroundSkip(s)
-	if s.why ~= "aegis" or s.allReady then
+	if s.why ~= "aegis" or (s.dead or 0) > 0 or s.allReady then
 		return false
 	end
 	return s.held == true or s.targetHg == true
@@ -1070,17 +1072,18 @@ end
 -- The no-target step-out's spot (game 106 fix A.5: 9 SHy-STUCK push lines with enemies=0 within 10s of a gather-act;
 -- `act=wait why=no-target` and why=hold flipped every second at attackers=1, the hitting creep in a tower's reach, and
 -- the push step walked the bot back into it after each 2s hold). The bot holds one spot out of the creeps' range while
--- enemy creeps stay within GATHER_SPOT_CREEP_RANGE of it, for GATHER_SPOT_MAX seconds at most; then no new no-target
--- step-out for GATHER_SPOT_BLOCK seconds, so the push's usual step runs. s: age (seconds since the spot was taken),
--- creepsNearSpot. Returns hold and why: hold | timeout | wave-left. Choices, not game data.
+-- enemy creeps stay within GATHER_SPOT_CREEP_RANGE of where it was hit (read from GATHER_SPOT_MIN seconds on), for
+-- GATHER_SPOT_MAX seconds at most; then no new no-target step-out for GATHER_SPOT_BLOCK seconds, so the push's usual
+-- step runs. s: age (seconds since the spot was taken), creepsNearSpot (enemy lane creeps near where it was hit). Returns hold and why: hold | timeout | wave-left. Choices, not game data.
 PushRules.GATHER_SPOT_MAX = 6
 PushRules.GATHER_SPOT_BLOCK = 5
 PushRules.GATHER_SPOT_CREEP_RANGE = 900
+PushRules.GATHER_SPOT_MIN = 1
 function PushRules.GatherSpotHold(s)
 	if (s.age or 0) >= PushRules.GATHER_SPOT_MAX then
 		return false, "timeout"
 	end
-	if (s.creepsNearSpot or 0) < 1 then
+	if (s.age or 0) >= PushRules.GATHER_SPOT_MIN and (s.creepsNearSpot or 0) < 1 then
 		return false, "wave-left"
 	end
 	return true, "hold"
