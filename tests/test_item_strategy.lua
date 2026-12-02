@@ -17,6 +17,8 @@ local PARTS = {
 	item_headdress = { "item_ring_of_regen", "item_recipe_headdress" },
 	item_wraith_band = { "item_slippers", "item_circlet", "item_recipe_wraith_band" },
 	item_magic_wand = { "item_magic_stick", "item_branches", "item_branches", "item_recipe_magic_wand" },
+	item_bracer = { "item_circlet", "item_gauntlets", "item_recipe_bracer" },
+	item_null_talisman = { "item_circlet", "item_mantle", "item_recipe_null_talisman" },
 }
 local function partsOf(name)
 	return PARTS[name]
@@ -108,6 +110,134 @@ T.test("a mid Keeper of the Light loses the Spirit Vessel and the Ring and Circl
 	T.ok(has(stripped, "item_spirit_vessel") and has(stripped, "item_ring_of_protection"), table.concat(stripped, ","))
 	T.ok(has(stripped, "item_circlet"), "circlet")
 	T.eq(#inserted, 0, "nothing added")
+end)
+
+-- Keeper of the Light mid, game 102 (pos 2 list before the plan).
+local function keeperList()
+	return {
+		"item_tango",
+		"item_double_branches",
+		"item_circlet",
+		"item_faerie_fire",
+		"item_ring_of_protection",
+		"item_boots",
+		"item_spirit_vessel",
+		"item_travel_boots",
+		"item_octarine_core",
+	}
+end
+local KEEPER_OWNERS = { urn = 104, mek = 105, pipe = 103, crimson = 103 }
+
+T.test(
+	"a stripped team item leaves the data-picked filler in its place: Keeper mid gets a Magic Wand (game 102)",
+	function()
+		local S = load("item_strategy")
+		local out, stripped, inserted, filler, why =
+			S.ApplyPlan(keeperList(), 102, nil, KEEPER_OWNERS, partsOf, { items = { "item_magic_wand" } })
+		T.eq(
+			table.concat(out, ","),
+			"item_tango,item_double_branches,item_faerie_fire,item_boots,item_magic_wand,item_travel_boots,item_octarine_core"
+		)
+		T.eq(filler, "item_magic_wand", "filler")
+		T.eq(why, nil, "no why when there is a filler")
+		T.ok(has(stripped, "item_spirit_vessel") and has(stripped, "item_circlet"), table.concat(stripped, ","))
+		T.eq(#inserted, 0, "nothing added for the team")
+	end
+)
+
+T.test(
+	"filler: a candidate the list buys already is skipped; Bracer when none is left, and it keeps the Circlet",
+	function()
+		local S = load("item_strategy")
+		local list = keeperList()
+		table.insert(list, 3, "item_magic_wand")
+		local out, _, _, filler = S.ApplyPlan(list, 102, nil, KEEPER_OWNERS, partsOf, {
+			items = { "item_magic_wand", "item_null_talisman" },
+		})
+		T.eq(filler, "item_null_talisman", "the wand is in the list already")
+		T.eq(indexOf(out, "item_null_talisman"), indexOf(out, "item_boots") + 1, "where the Vessel was")
+		out, _, _, filler = S.ApplyPlan(keeperList(), 102, nil, KEEPER_OWNERS, partsOf, { items = nil })
+		T.eq(filler, "item_bracer", "no data: the fallback")
+		T.ok(has(out, "item_circlet"), "the Bracer builds from the starting Circlet, so it stays")
+		T.ok(not has(out, "item_ring_of_protection"), "the Ring was only for the Vessel")
+		-- A part of a kept item counts as bought: a Magic Stick candidate with a Magic Wand in the list.
+		T.eq(
+			S.PickFiller({ "item_magic_wand" }, { "item_magic_stick" }, partsOf),
+			"item_bracer",
+			"the stick is in the wand"
+		)
+		local none, why = S.PickFiller({ "item_bracer" }, {}, partsOf)
+		T.eq(none, nil, "nothing left")
+		T.eq(why, "in-list")
+	end
+)
+
+T.test("filler: none when the bot got a team item put in, or the stripped item comes late", function()
+	local S = load("item_strategy")
+	-- Dark Willow, game 102: Essence Distiller out (the Urn is pos 4's), Mekansm in (she is pos 5).
+	local list = { "item_tango", "item_arcane_boots", "item_essence_distiller", "item_force_staff" }
+	local out, _, inserted, filler, why = S.ApplyPlan(
+		list,
+		105,
+		nil,
+		{ urn = 104, mek = 105 },
+		partsOf,
+		{ items = { "item_magic_wand" } }
+	)
+	T.eq(table.concat(inserted, ","), "item_mekansm")
+	T.eq(filler, nil, "no filler")
+	T.eq(why, "inserted")
+	T.ok(not has(out, "item_magic_wand"), "no wand")
+	-- A Pipe after three big items: no cheap item there.
+	list = { "item_tango", "item_power_treads", "item_black_king_bar", "item_satanic", "item_pipe", "item_butterfly" }
+	local costs = { item_power_treads = 1400, item_black_king_bar = 4050, item_satanic = 5050, item_tango = 90 }
+	out, _, _, filler, why = S.ApplyPlan(list, 101, nil, { pipe = 103 }, partsOf, {
+		items = { "item_magic_wand" },
+		costOf = function(name)
+			return costs[name] or 0
+		end,
+	})
+	T.eq(filler, nil, "late")
+	T.eq(why, "late")
+	T.eq(table.concat(out, ","), "item_tango,item_power_treads,item_black_king_bar,item_satanic,item_butterfly")
+	-- Nothing stripped: no filler and no why.
+	out, _, _, filler, why = S.ApplyPlan({ "item_tango", "item_boots" }, 101, nil, {}, partsOf, { items = {} })
+	T.eq(filler, nil)
+	T.eq(why, nil)
+end)
+
+T.test("filler data: every entry is an item name; Keeper of the Light mid starts with the Magic Wand", function()
+	Stub.reset({ hero = "npc_dota_hero_keeper_of_the_light", slot = 2 })
+	local data = require(GetScriptDirectory() .. "/lib/data/team_item_fillers")
+	local count = 0
+	for hero, byPos in pairs(data) do
+		for pos, names in pairs(byPos) do
+			T.ok(type(pos) == "number" and pos >= 1 and pos <= 5, hero .. " pos " .. tostring(pos))
+			for _, name in ipairs(names) do
+				T.ok(string.find(name, "^item_") ~= nil, hero .. ": " .. tostring(name))
+				count = count + 1
+			end
+		end
+	end
+	T.ok(count > 100, "entries: " .. count)
+	-- Maintainer, game 102: "if bracer is not for kotl, use magic wand".
+	T.eq(data.keeper_of_the_light[2][1], "item_magic_wand", "Keeper mid")
+end)
+
+T.test("ApplyTeamItems prints its plan line once per bot (game 102: three times at t=-90)", function()
+	local S = load("item_strategy")
+	local bot = GetBot()
+	for _ = 1, 3 do
+		S.ApplyTeamItems(bot, keeperList())
+	end
+	local lines = 0
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "[SHy-TEAMITEMS]", 1, true) then
+			lines = lines + 1
+			T.ok(string.find(line, "filler=", 1, true) ~= nil, line)
+		end
+	end
+	T.eq(lines, 1, "one line for three loads")
 end)
 
 T.test("a starting part another kept item builds from stays", function()

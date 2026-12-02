@@ -318,18 +318,57 @@ local function BaseName(name)
 	return rest ~= nil and ("item_" .. rest) or name
 end
 
+-- A cheap item in the place of a stripped team item (#15, maintainer, game 102: "data picked item then. if bracer is
+-- not for kotl, use magic wand"). Keeper of the Light mid went Boots, then the 2,500-gold Boots of Travel with nothing
+-- in between once his Spirit Vessel was stripped. The candidates come from Stratz (bots/lib/data/team_item_fillers.lua,
+-- written by tools/item-builds/generate.js --fillers): the hero's most-bought finished items under 1000 gold for the
+-- position. Bracer is the fallback when the data has none, or all of them are already in the list.
+Strategy.FILLER_FALLBACK = "item_bracer"
+-- No filler when the list's entries before the stripped item cost more than this (a late Pipe): a cheap item there
+-- does not fill a gap.
+Strategy.FILLER_MAX_BEFORE = 6000
+
+-- Pure. The filler for one list: the first candidate (then the fallback) that the list does not buy already, on its
+-- own or as a part. Returns the item, or nil and why ("in-list").
+function Strategy.PickFiller(list, candidates, partsOf)
+	local have = {}
+	for i = 1, #list do
+		if partsOf ~= nil then
+			AddTree(list[i], have, partsOf)
+		end
+		have[list[i]] = true
+		have[BaseName(list[i])] = true
+	end
+	local options = {}
+	for _, name in ipairs(candidates or {}) do
+		options[#options + 1] = name
+	end
+	options[#options + 1] = Strategy.FILLER_FALLBACK
+	for _, name in ipairs(options) do
+		if not have[name] then
+			return name
+		end
+	end
+	return nil, "in-list"
+end
+
 -- Pure. One bot's list under the plan:
 --   * a team item whose family belongs to another bot (or to no bot) comes out;
 --   * the flexible placeholder becomes this bot's pick;
 --   * a family this bot owns and its list lacks goes in right after its boots (Urn of Shadows, Mekansm);
 --   * a starting part bought before the boots only for an item that came out goes too (Keeper of the Light's Ring
 --     of Protection, game 101), unless a kept entry still builds from it.
--- me: this bot's player ID, mine: its flexible pick. Returns the list, the names taken out, and the names put in.
-function Strategy.ApplyPlan(list, me, mine, owners, partsOf)
+--   * filler (optional, { items = candidates, costOf = function(name) }): a stripped team item leaves a cheap item
+--     in its place (Strategy.PickFiller), unless this bot got a team item put in, or the entries before it cost more
+--     than FILLER_MAX_BEFORE.
+-- me: this bot's player ID, mine: its flexible pick. Returns the list, the names taken out, the names put in, and the
+-- filler with why= when there is none ("inserted" | "late" | "in-list"; nil when nothing was stripped).
+function Strategy.ApplyPlan(list, me, mine, owners, partsOf, filler)
 	-- An empty list (the Lone Druid bear) or a PvN one: nothing to plan.
 	if #list == 0 or string.find(tostring(list[1]), "^PvN_") ~= nil then
 		return list, {}, {}
 	end
+	local stripAt = nil
 	local firstBoots = nil
 	for i = 1, #list do
 		if BOOTS[list[i]] then
@@ -349,6 +388,7 @@ function Strategy.ApplyPlan(list, me, mine, owners, partsOf)
 			end
 		elseif family ~= nil and owners[family.key] ~= me then
 			stripped[#stripped + 1] = item
+			stripAt = stripAt or (#out + 1)
 		elseif family ~= nil or FLEX_ONE[item] then
 			if not seen[item] then
 				out[#out + 1] = item
@@ -388,6 +428,28 @@ function Strategy.ApplyPlan(list, me, mine, owners, partsOf)
 			end
 		end
 	end
+	local fillerItem, fillerWhy = nil, nil
+	if filler ~= nil and stripAt ~= nil then
+		local before = 0
+		if filler.costOf ~= nil then
+			for i = 1, stripAt - 1 do
+				before = before + (filler.costOf(out[i]) or 0)
+			end
+		end
+		if #inserted > 0 then
+			-- The Urn or Mekansm put in for this bot fills the gap already (Dark Willow in game 102: Essence Distiller
+			-- out, Mekansm in).
+			fillerWhy = "inserted"
+		elseif before > Strategy.FILLER_MAX_BEFORE then
+			fillerWhy = "late"
+		else
+			fillerItem, fillerWhy = Strategy.PickFiller(out, filler.items, partsOf)
+			if fillerItem ~= nil then
+				table.insert(out, stripAt, fillerItem)
+				table.insert(early, stripAt, false)
+			end
+		end
+	end
 	if #stripped > 0 and partsOf ~= nil then
 		local pool = {}
 		for _, name in ipairs(stripped) do
@@ -415,7 +477,7 @@ function Strategy.ApplyPlan(list, me, mine, owners, partsOf)
 		end
 		out = kept
 	end
-	return out, stripped, inserted
+	return out, stripped, inserted, fillerItem, fillerWhy
 end
 
 -- Allies as the plan sees them. Same answer in every bot.
@@ -462,8 +524,27 @@ local function ShortItems(items)
 	return #names > 0 and table.concat(names, ",") or "-"
 end
 
--- Applies the plan to this bot's list. Called once, from Fu.SetUserHeroInit.
+-- Filler candidates per hero and position (bots/lib/data/team_item_fillers.lua), loaded once per team.
+local fillerData = nil
+local function FillerCandidates(heroName, pos)
+	if fillerData == nil then
+		local ok, data = pcall(require, GetScriptDirectory() .. "/lib/data/team_item_fillers")
+		fillerData = ok and type(data) == "table" and data or {}
+	end
+	local byPos = fillerData[ShortName(heroName)]
+	return byPos ~= nil and byPos[pos] or nil
+end
+
+local function ItemCost(name)
+	local ok, cost = pcall(GetItemCost, BaseName(name))
+	return ok and type(cost) == "number" and cost or 0
+end
+
+-- Applies the plan to this bot's list. Called from Fu.SetUserHeroInit and the hero builder: every root script that
+-- loads the hero file (three of them) gets the planned list, and the line prints once per bot (again only when the
+-- plan changes).
 -- [SHy-TEAMITEMS] t= <hero> plan urn= mek= pipe= crimson= enemy= pick= inserted= stripped=<hero>:<items>
+--   filler=<item>|-:<why> pos=
 function Strategy.ApplyTeamItems(bot, list)
 	if bot == nil or type(list) ~= "table" then
 		return list
@@ -471,7 +552,21 @@ function Strategy.ApplyTeamItems(bot, list)
 	local heroName = bot:GetUnitName()
 	local myId = bot:GetPlayerID()
 	local plan, _, kind, owners, members = Strategy.TeamPlan()
-	local out, stripped, inserted = Strategy.ApplyPlan(list, myId, plan[myId], owners, PartsOf)
+	-- The position whose list the hero file picked (Item.GetRoleItemsBuyList).
+	local okPos, myPos = pcall(function()
+		return require(GetScriptDirectory() .. "/lib/systems/role").GetPosition(bot)
+	end)
+	if not okPos or type(myPos) ~= "number" then
+		myPos = nil
+		for _, member in ipairs(members) do
+			if member.id == myId then
+				myPos = member.pos
+			end
+		end
+	end
+	local filler = { items = FillerCandidates(heroName, myPos), costOf = ItemCost }
+	local out, stripped, inserted, fillerItem, fillerWhy =
+		Strategy.ApplyPlan(list, myId, plan[myId], owners, PartsOf, filler)
 	local set = {}
 	for _, name in ipairs(stripped) do
 		set[name] = true
@@ -484,23 +579,32 @@ function Strategy.ApplyTeamItems(bot, list)
 	local function Owner(key)
 		return owners[key] ~= nil and (nameOf[owners[key]] or tostring(owners[key])) or "-"
 	end
-	pcall(
-		print,
-		string.format(
-			"[SHy-TEAMITEMS] t=%.0f %s plan urn=%s mek=%s pipe=%s crimson=%s enemy=%s pick=%s inserted=%s stripped=%s:%s",
-			DotaTime(),
-			ShortName(heroName),
-			Owner("urn"),
-			Owner("mek"),
-			Owner("pipe"),
-			Owner("crimson"),
-			tostring(kind),
-			tostring(plan[myId] or "-"),
-			ShortItems(inserted),
-			ShortName(heroName),
-			ShortItems(stripped)
-		)
+	local fillerText = "-"
+	if fillerItem ~= nil then
+		fillerText = (string.gsub(fillerItem, "^item_", ""))
+	elseif fillerWhy ~= nil then
+		fillerText = "-:" .. fillerWhy
+	end
+	local text = string.format(
+		"%s plan urn=%s mek=%s pipe=%s crimson=%s enemy=%s pick=%s inserted=%s stripped=%s:%s filler=%s pos=%s",
+		ShortName(heroName),
+		Owner("urn"),
+		Owner("mek"),
+		Owner("pipe"),
+		Owner("crimson"),
+		tostring(kind),
+		tostring(plan[myId] or "-"),
+		ShortItems(inserted),
+		ShortName(heroName),
+		ShortItems(stripped),
+		fillerText,
+		tostring(myPos or "?")
 	)
+	-- Game 102: the line printed three times per bot at t=-90 (the hero file loads from three root scripts).
+	if bot._teamItemsLine ~= text then
+		bot._teamItemsLine = text
+		pcall(print, string.format("[SHy-TEAMITEMS] t=%.0f %s", DotaTime(), text))
+	end
 	return out
 end
 
