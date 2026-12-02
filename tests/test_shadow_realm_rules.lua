@@ -491,8 +491,8 @@ T.test("shadow realm: the cornered realm (#203, game 083 47:06)", function()
 	T.eq(cornered({ enemiesNear = 3, enemies = 3 }), "crowd", "47:07: 3 enemies within 900, no ally")
 	T.eq(cornered({ enemiesNear = 3, enemies = 3, alliesNear = 1, ourHeroes = 2 }), nil, "an ally near: no")
 	T.eq(cornered({ enemiesNear = 2, enemies = 3 }), nil, "only 2 within 900")
-	T.eq(cornered({ charge = 900 }), "charge", "the charge on her, Spirit Breaker 900 away")
-	T.eq(cornered({ charge = 2000 }), nil, "the charge from far: it would land after the realm")
+	T.eq(cornered({ disable = true }), "disable", "a disable on its way (a stun projectile or a charge, #343)")
+	T.eq(cornered({ disable = false }), nil, "nothing on its way")
 	T.eq(cornered({ jump = true, enemies = 2 }), "jump", "a jump-in with a second enemy near")
 	T.eq(cornered({ jump = true, enemies = 1 }), nil, "a lone jump-in: the hit rule decides")
 	T.eq(cornered({ jump = true, enemies = 2, ourHeroes = 3 }), nil, "a jump-in into more of ours")
@@ -932,7 +932,6 @@ T.test("shadow realm: an escape realm is not safe under area damage or damage ov
 	T.eq(R.Unsafe({ lost = 0.13 }), "area-hit", "game 092: 0.35 -> 0.22 inside the realm")
 	T.eq(R.Unsafe({ lost = 0.01 }), nil, "a regen flicker is not a hit")
 	T.eq(R.Unsafe({ dot = true }), "dot", "burning spears on her")
-	T.eq(R.Unsafe({ charge = true }), "charge", "Spirit Breaker's charge on her")
 	T.eq(R.Unsafe({ stunIncoming = true }), "stun-incoming", "a stun on its way")
 	T.eq(R.Unsafe({}), nil, "nothing on her: the realm holds")
 	T.eq(R.Unsafe({ lost = 0.05, dot = true }), "area-hit", "a hit comes first")
@@ -944,7 +943,6 @@ T.test("shadow realm: area damage or damage over time in the realm lifts only th
 	T.eq(R.TpSkipStands("skip-safe", nil), true, "safe realm: nothing hit her, walk")
 	T.eq(R.TpSkipStands("skip-safe", "dot"), false, "damage over time: not safe, TP")
 	T.eq(R.TpSkipStands("skip-safe", "area-hit"), false, "hit in the realm: not safe, TP")
-	T.eq(R.TpSkipStands("skip-safe", "charge"), true, "a charge would break the channel: walk")
 	T.eq(R.TpSkipStands("skip-safe", "stun-incoming"), true, "a stun on its way: walk")
 	T.eq(R.TpSkipStands("skip-hp", "dot"), true, "the HP line stays")
 	T.eq(R.TpSkipStands("skip-allies", "dot"), true, "an ally's fight near stays")
@@ -1110,14 +1108,6 @@ T.test("shadow realm: her HP dropped in the last second", function()
 	T.eq(R.RecentDrop(nil, 10, 1.0), false, "none")
 end)
 
-T.test("shadow realm: a TP under Spirit Breaker's charge (#203, game 101 t=1537)", function()
-	local R = load()
-	T.eq(R.ChargeTp(1.0, 3.0), "keep", "the TP lands 2s before he does")
-	T.eq(R.ChargeTp(2.8, 1.5), "cancel", "he lands first: the stun breaks the channel")
-	T.eq(R.ChargeTp(2.8, 3.0), "cancel", "inside the margin")
-	T.eq(R.ChargeTp(1.0, nil), "cancel", "he is out of sight")
-end)
-
 -- Game 101 27:40 (t=1659-1662): Roshan on her in retreat, 40% to 4%, the realm ready; no enemy hero near.
 T.test("dark willow: the danger realm on Roshan with no enemy hero near", function()
 	local bot = T.stub.reset({ hero = "npc_dota_hero_dark_willow", slot = 4, time = 1659 })
@@ -1171,137 +1161,48 @@ T.test("dark willow: the danger realm on Roshan with no enemy hero near", functi
 	T.eq(bot._dwRealm ~= nil and bot._dwRealm.hold, true, "an escape realm: the hold walks her home")
 end)
 
--- Game 101 t=1534-1539: Spirit Breaker's charge on her; no TP while it runs, and a running TP gives way to the realm.
-T.test("dark willow: no TP under Spirit Breaker's charge, and the realm ends a TP he beats", function()
-	local bot = T.stub.reset({ hero = "npc_dota_hero_dark_willow", slot = 4, time = 1535 })
-	local ok, X = T.stub.load("bots/heroes/hero_dark_willow")
-	T.ok(ok, "hero_dark_willow loads: " .. tostring(X))
-	local realm = bot:GetAbilityByName("dark_willow_shadow_realm")
-	realm.IsFullyCastable = function()
-		return true
-	end
-	local breaker = T.stub.teams[bot._team == TEAM_RADIANT and TEAM_DIRE or TEAM_RADIANT][1]
-	for _, hero in ipairs(T.stub.heroes) do
-		if hero ~= bot then
-			hero._loc = bot._loc + Vector(5000, 5000, 0)
+-- #343 (maintainer after game 103: "willow should handle any incoming stuns"): the cornered realm goes out for a stun
+-- projectile on its way to her, at any HP, and the line names the source.
+T.test(
+	"dark willow: the cornered realm on an incoming stun projectile ([SHy-DW] realm-cornered trigger=disable)",
+	function()
+		local bot = T.stub.reset({ hero = "npc_dota_hero_dark_willow", slot = 4, time = 900 })
+		local ok, X = T.stub.load("bots/heroes/hero_dark_willow")
+		T.ok(ok, "hero_dark_willow loads: " .. tostring(X))
+		local realm = bot:GetAbilityByName("dark_willow_shadow_realm")
+		realm.IsFullyCastable = function()
+			return true
 		end
-	end
-	breaker._loc = bot._loc + Vector(2400, 0, 0)
-	breaker.HasModifier = function(_, name)
-		return name == "modifier_spirit_breaker_charge_of_darkness"
-	end
-	breaker.GetCurrentMovementSpeed = function()
-		return 800
-	end
-	local teleporting = false
-	bot.HasModifier = function(_, name)
-		return name == "modifier_spirit_breaker_charge_of_darkness_target"
-			or teleporting and name == "modifier_teleporting"
-	end
-	local used = {}
-	bot.Action_UseAbility = function(_, ability)
-		used[#used + 1] = ability:GetName()
-	end
-	bot.Action_MoveToLocation = function() end
-	X.SkillsComplement()
-	T.ok((bot._noTpUntil or 0) > 1535, "the TP rule is held while the charge is on her")
-	T.ok(printedWith("charge-tp why=block mod=target") ~= nil, "block line")
-	-- A TP channel already running, 2.8s left; he arrives in 3s (2400 at 800).
-	teleporting = true
-	bot.IsChanneling = function()
-		return true
-	end
-	bot.NumModifiers = function()
-		return 1
-	end
-	bot.GetModifierName = function()
-		return "modifier_teleporting"
-	end
-	bot.GetModifierRemainingDuration = function()
-		return 2.8
-	end
-	T.stub.time = 1535.5
-	X.SkillsComplement()
-	T.eq(used[#used], "dark_willow_shadow_realm", "the realm ends the channel")
-	local line = printedWith("charge-tp why=cancel")
-	T.ok(line ~= nil and string.find(line, "act=realm", 1, true) ~= nil, tostring(line))
-end)
-
--- #203 game 102 t=195: Spirit Breaker's charge at her ran with neither charge modifier read on her (charge-probe
--- target=no vision=no). The fallback: his velocity points at her, or the distance falls at about his speed.
-T.test("shadow realm: a charging Spirit Breaker coming at her without the charge modifier (#203 game 102)", function()
-	local R = load()
-	local function headed(vx, vy, dx, dy, samples, speed)
-		return R.ChargeHeadedAt({ vx = vx, vy = vy, dx = dx, dy = dy, samples = samples or {}, speed = speed })
-	end
-	T.eq(headed(600, 0, 829, 0), "heading", "straight at her")
-	T.eq(headed(600, 200, 829, 0), "heading", "18 degrees off")
-	T.eq(headed(600, 300, 829, 0), nil, "27 degrees off, no samples")
-	T.eq(headed(0, 0, 829, 0), nil, "no velocity (the stub's and an unread one): no heading")
-	T.eq(headed(50, 0, 829, 0), nil, "under 100 speed: no heading")
-	-- closing: three samples 0.2s apart, 120 closer each (600/s), his speed 650
-	local closing = { { t = 10, d = 1500 }, { t = 10.2, d = 1380 }, { t = 10.4, d = 1260 } }
-	T.eq(headed(0, 0, 1260, 0, closing, 650), "closing", "600/s against 650: at her")
-	T.eq(headed(0, 0, 1260, 0, closing, nil), "closing", "speed unknown: the falling distance is enough")
-	T.eq(headed(0, 0, 1260, 0, closing, 900), nil, "600/s against 900: a charge at someone near her path")
-	local _, _, rate = headed(0, 0, 1260, 0, closing, 650)
-	T.near(rate, 600, 0.01, "the rate")
-	T.eq(headed(0, 0, 1260, 0, { closing[1], closing[2] }, 650), nil, "two samples: too few")
-	local stall = { { t = 10, d = 1500 }, { t = 10.2, d = 1380 }, { t = 10.4, d = 1370 } }
-	T.eq(headed(0, 0, 1370, 0, stall, nil), nil, "a step under 40: no")
-	-- #203 game 103 t=2146: heading at 6 degrees and closing fast, but 5354 away (a charge at Lina): no verdict
-	local far = { { t = 10, d = 5800 }, { t = 10.2, d = 5590 }, { t = 10.4, d = 5380 } }
-	T.eq(headed(800, 0, 5354, 0, far, 800), nil, "5354 away: no fallback")
-	T.eq(headed(800, 0, 2500, 0), "heading", "2500 away, straight at her: heading")
-	T.eq(headed(800, 0, 2501, 0), nil, "just beyond 2500: no")
-	-- the samples: one closer than 0.15s to the last is skipped, three kept
-	local samples = {}
-	R.ChargeSample(samples, 10, 1500)
-	R.ChargeSample(samples, 10.1, 1450)
-	T.eq(#samples, 1, "0.1s after: skipped")
-	R.ChargeSample(samples, 10.2, 1380)
-	R.ChargeSample(samples, 10.4, 1260)
-	R.ChargeSample(samples, 10.6, 1140)
-	T.eq(#samples, 3, "three kept")
-	T.eq(samples[1].d, 1380, "the oldest dropped")
-end)
-
--- The hero side: the TP block reads the fallback (mod=heading) when the charge modifier does not read on her, and the
--- probe prints several times per charge.
-T.test("dark willow: no TP when a charging Spirit Breaker heads at her without the modifier (#203 game 102)", function()
-	local bot = T.stub.reset({ hero = "npc_dota_hero_dark_willow", slot = 4, time = 195 })
-	local ok, X = T.stub.load("bots/heroes/hero_dark_willow")
-	T.ok(ok, "hero_dark_willow loads: " .. tostring(X))
-	local breaker = T.stub.teams[bot._team == TEAM_RADIANT and TEAM_DIRE or TEAM_RADIANT][1]
-	for _, hero in ipairs(T.stub.heroes) do
-		if hero ~= bot then
-			hero._loc = bot._loc + Vector(5000, 5000, 0)
+		local enemy = T.stub.teams[bot._team == TEAM_RADIANT and TEAM_DIRE or TEAM_RADIANT][1]
+		for _, hero in ipairs(T.stub.heroes) do
+			if hero ~= bot then
+				hero._loc = bot._loc + Vector(5000, 5000, 0)
+			end
 		end
+		enemy._loc = bot._loc + Vector(900, 0, 0)
+		local used = {}
+		bot.Action_UseAbility = function(_, ability)
+			used[#used + 1] = ability:GetName()
+		end
+		bot.Action_MoveToLocation = function() end
+		T.eq(X.DisableIncoming(1200), false, "nothing on its way")
+		bot.GetIncomingTrackingProjectiles = function()
+			return {
+				{
+					is_dodgeable = true,
+					is_attack = false,
+					location = bot:GetLocation() + Vector(600, 0, 0),
+					caster = enemy,
+					ability = T.stub.newAbility("sven_storm_bolt", enemy, false),
+				},
+			}
+		end
+		local incoming, src = X.DisableIncoming(1200)
+		T.eq(incoming, true, "a Storm Bolt 600 away")
+		T.eq(src, "projectile", "src")
+		X.SkillsComplement()
+		T.eq(used[#used], "dark_willow_shadow_realm", "the realm goes out")
+		local line = printedWith("realm-cornered trigger=disable")
+		T.ok(line ~= nil and string.find(line, "src=projectile", 1, true) ~= nil, tostring(line))
 	end
-	breaker._loc = bot._loc + Vector(829, 0, 0)
-	local charging = true
-	breaker.HasModifier = function(_, name)
-		return charging and name == "modifier_spirit_breaker_charge_of_darkness"
-	end
-	breaker.GetVelocity = function()
-		return Vector(-600, 0, 0)
-	end
-	bot.Action_MoveToLocation = function() end
-	local E = require(GetScriptDirectory() .. "/lib/systems/enemy_spell_tracker")
-	-- the cast callback saw the charge 0.3s ago (the probe reads it by hero name)
-	E.Record("npc_dota_hero_spirit_breaker", "spirit_breaker_charge_of_darkness", 194.7, 1, nil, "callback")
-	X.SkillsComplement()
-	T.eq(X.ChargeModifier(), "heading", "the fallback")
-	T.ok((bot._noTpUntil or 0) > 195, "the TP rule is held")
-	T.ok(printedWith("charge-tp why=block mod=heading") ~= nil, "block line")
-	local probe = printedWith("charge-probe k=1")
-	T.ok(probe ~= nil and string.find(probe, "fallback=heading angle=0", 1, true) ~= nil, tostring(probe))
-	T.stub.time = 195.8
-	X.SkillsComplement()
-	T.ok(printedWith("charge-probe k=2") ~= nil, "a second probe 1s after the cast")
-	-- the charge ends: the samples are cleared
-	charging = false
-	T.stub.time = 196
-	T.eq(X.ChargeModifier(), nil, "no charging Spirit Breaker: nil")
-	T.eq(bot._dwChargeApproach, nil, "samples cleared")
-end)
+)

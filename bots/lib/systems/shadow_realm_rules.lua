@@ -112,19 +112,19 @@ end
 -- Cornered realm (#203, game 083 47:06: Puck jaunted to her and rifted, Templar Assassin blinked in, Spirit Breaker
 -- charged her; at hp 0.59 in a defend mode no rule cast the ready realm, and she died at 47:07). At any HP, before
 -- the silence or stun lands. o: enemiesNear (real enemy heroes within CORNER_RADIUS), alliesNear (our other heroes
--- within CORNER_ALLY_RADIUS), charge (distance to a charging Spirit Breaker while the charge is on her, or nil),
--- jump (an enemy hero jumped next to her just now, ShadowRealmRules.Jump), enemies / ourHeroes (within FIGHT_RADIUS,
--- her included in ourHeroes). Returns "charge" | "crowd" | "jump", or nil.
--- Charge: Charge of Darkness movement_speed bonus 275/325/375/425, windup 1.5s, stun 1.3-2.2s (datafeed hero 71,
--- read 2026-11-26), so from 1200 it lands in about 1.5-2s, after the 0.3s fade and inside the 5s realm.
--- Thresholds 900 / 1200 / 3 enemies: the [SHy-CORNERED] counts (ability_context.lua), judgement values.
+-- within CORNER_ALLY_RADIUS), disable (a disable on its way to her within DISABLE_RANGE: a stun projectile, or
+-- Spirit Breaker's charge with #343; the realm disjoints projectiles on cast, datafeed hero 119), jump (an enemy hero
+-- jumped next to her just now, ShadowRealmRules.Jump), enemies / ourHeroes (within FIGHT_RADIUS, her included in
+-- ourHeroes). Returns "disable" | "crowd" | "jump", or nil.
+-- Thresholds 900 / 1200 / 3 enemies: the [SHy-CORNERED] counts (ability_context.lua), judgement values; DISABLE_RANGE
+-- 1200 is the old charge trigger's distance (a charge from 1200 lands in about 1.5-2s, after the 0.3s fade).
 ShadowRealmRules.CORNER_RADIUS = 900
 ShadowRealmRules.CORNER_ALLY_RADIUS = 1200
 ShadowRealmRules.CORNER_ENEMIES = 3
-ShadowRealmRules.CHARGE_NEAR = 1200
+ShadowRealmRules.DISABLE_RANGE = 1200
 function ShadowRealmRules.Cornered(o)
-	if o.charge ~= nil and o.charge <= ShadowRealmRules.CHARGE_NEAR then
-		return "charge"
+	if o.disable then
+		return "disable"
 	end
 	if o.enemiesNear >= ShadowRealmRules.CORNER_ENEMIES and o.alliesNear == 0 then
 		return "crowd"
@@ -303,8 +303,8 @@ end
 -- never "invulnerable"). Game 092 t=2072: Bushwhack netted her in the realm, HP 0.35 to 0.22. Game 099 t=1230-1234:
 -- she died in a cornered realm (release=died held=3.70). o: dot (a damage-over-time debuff on her,
 -- Fu.HasDamageOverTimeDebuff), lost (share of her max HP lost since the realm took: only area damage and damage over
--- time reach her there), charge (Spirit Breaker's charge on her), stunIncoming (a stun projectile on its way, cast
--- before the realm). Returns "area-hit" | "dot" | "charge" | "stun-incoming", or nil.
+-- time reach her there), stunIncoming (a disable on its way: a stun projectile cast before the realm, or Spirit
+-- Breaker's charge with #343). Returns "area-hit" | "dot" | "stun-incoming", or nil.
 ShadowRealmRules.UNSAFE_LOST = 0.03
 function ShadowRealmRules.Unsafe(o)
 	if (o.lost or 0) >= ShadowRealmRules.UNSAFE_LOST then
@@ -312,9 +312,6 @@ function ShadowRealmRules.Unsafe(o)
 	end
 	if o.dot then
 		return "dot"
-	end
-	if o.charge then
-		return "charge"
 	end
 	if o.stunIncoming then
 		return "stun-incoming"
@@ -410,95 +407,6 @@ function ShadowRealmRules.RecentDrop(samples, now, window)
 		end
 	end
 	return false
-end
-
--- Her own TP channel while Spirit Breaker's charge is on her (#203, game 101 t=1534-1539: the charge started 2711
--- away, she began a heal-trip TP at t=1537, the charge's stun broke it and she died at t=1539 with the realm ready).
--- The charge's bash stuns, which ends a TP channel (datafeed hero 71: Charge of Darkness stuns on arrival), so the
--- channel is worth keeping only when it ends before he arrives. tpLeft: seconds left of the channel; eta: his time to
--- reach her (nil: not known, he is out of sight). Returns "keep" | "cancel".
-ShadowRealmRules.CHARGE_TP_MARGIN = 0.3
-function ShadowRealmRules.ChargeTp(tpLeft, eta)
-	if tpLeft == nil or eta == nil then
-		return "cancel"
-	end
-	if tpLeft + ShadowRealmRules.CHARGE_TP_MARGIN < eta then
-		return "keep"
-	end
-	return "cancel"
-end
-
--- Is a charging Spirit Breaker coming at her when neither charge modifier reads on her (#203, game 102 t=195: the
--- charge at her ran with `charge-probe target=no vision=no n=1 sbDist=829`)? Two tests, either one:
---   heading: his velocity points at her within CHARGE_HEADING_DEG (a speed under CHARGE_MIN_SPEED reads no heading:
---            GetVelocity on an enemy hero is unverified, and a zero velocity must not pass);
---   closing: the last CHARGE_CLOSE_SAMPLES distances (each CHARGE_SAMPLE_GAP or more apart) fall at every step by
---            CHARGE_CLOSE_STEP or more, and their rate is at least CHARGE_CLOSE_RATIO of his speed (cos 25 degrees: a
---            charge at an ally near her path closes slower), when his speed is known.
--- Judgement values, not game data. h: vx, vy (his velocity), dx, dy (from him to her), speed (his move speed, nil:
--- unknown), samples (ChargeSample's list). Returns the verdict ("heading" | "closing" | nil), the angle between his
--- velocity and her (degrees, nil: no velocity) and the closing rate (units per second, nil: too few samples).
-ShadowRealmRules.CHARGE_HEADING_DEG = 20
-ShadowRealmRules.CHARGE_MIN_SPEED = 100
-ShadowRealmRules.CHARGE_SAMPLE_GAP = 0.15
-ShadowRealmRules.CHARGE_CLOSE_SAMPLES = 3
-ShadowRealmRules.CHARGE_CLOSE_STEP = 40
-ShadowRealmRules.CHARGE_CLOSE_RATIO = 0.9
--- #203 game 103: no fallback verdict for a Spirit Breaker farther than this. At t=948 (sbDist=5789, mod=closing) and
--- t=2146 (sbDist=5976, mod=heading; the next probes read angle 6 and 17 at 5354 and 4274) she blocked her TP for
--- charges at a creep and at Lina across the map; a charge at her from that far leaves her time to TP. A judgement
--- value: about 3s of a full-speed charge (~850/s measured, charge_rules.lua).
-ShadowRealmRules.CHARGE_FALLBACK_MAX_DIST = 2500
--- Keeps the last CHARGE_CLOSE_SAMPLES { t, d } samples; one closer than CHARGE_SAMPLE_GAP to the last is skipped.
-function ShadowRealmRules.ChargeSample(samples, now, dist)
-	local last = samples[#samples]
-	if last ~= nil and now - last.t < ShadowRealmRules.CHARGE_SAMPLE_GAP then
-		return
-	end
-	samples[#samples + 1] = { t = now, d = dist }
-	while #samples > ShadowRealmRules.CHARGE_CLOSE_SAMPLES do
-		table.remove(samples, 1)
-	end
-end
-function ShadowRealmRules.ChargeHeadedAt(h)
-	local angle = nil
-	local speed2d = math.sqrt((h.vx or 0) ^ 2 + (h.vy or 0) ^ 2)
-	local gap = math.sqrt((h.dx or 0) ^ 2 + (h.dy or 0) ^ 2)
-	if speed2d >= ShadowRealmRules.CHARGE_MIN_SPEED and gap >= 1 then
-		local cosine = (h.vx * h.dx + h.vy * h.dy) / (speed2d * gap)
-		angle = math.deg(math.acos(math.max(-1, math.min(1, cosine))))
-	end
-	local rate = nil
-	local samples = h.samples or {}
-	local closingSteps = #samples >= ShadowRealmRules.CHARGE_CLOSE_SAMPLES
-	if #samples >= 2 then
-		local first, last = samples[1], samples[#samples]
-		if last.t > first.t then
-			rate = (first.d - last.d) / (last.t - first.t)
-		end
-		for i = 2, #samples do
-			if samples[i - 1].d - samples[i].d < ShadowRealmRules.CHARGE_CLOSE_STEP then
-				closingSteps = false
-			end
-		end
-	end
-	if gap > ShadowRealmRules.CHARGE_FALLBACK_MAX_DIST then
-		return nil, angle, rate
-	end
-	if angle ~= nil and angle <= ShadowRealmRules.CHARGE_HEADING_DEG then
-		return "heading", angle, rate
-	end
-	if closingSteps and rate ~= nil then
-		local speed = h.speed
-		if
-			speed == nil
-			or speed < ShadowRealmRules.CHARGE_MIN_SPEED
-			or rate >= speed * ShadowRealmRules.CHARGE_CLOSE_RATIO
-		then
-			return "closing", angle, rate
-		end
-	end
-	return nil, angle, rate
 end
 
 return ShadowRealmRules
