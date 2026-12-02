@@ -136,3 +136,18 @@ T.test("base-first: a raw estimate never fits (#335, game 102)", function()
 	-- Not raw: as before.
 	T.eq((R.BaseFirstFits(3266, 3433, 27, true, false)), true, "a real 3433 read fits a 27s window")
 end)
+
+-- #335, game 103 31:50-32:14: the window's target became the T4 from base-first, but Lina and Death Prophet hit a
+-- scratched `badguys_melee_rax_top` for 20s. A base-first window takes a T4, the Ancient, or a nearly dead barracks.
+T.test("base-first window: no scratched barracks (#335, game 103)", function()
+	local R = rules()
+	T.eq((R.BaseFirstWindowAllows("npc_dota_badguys_tower4", 0.9)), true, "a T4")
+	T.eq((R.BaseFirstWindowAllows("npc_dota_badguys_fort", 1)), true, "the Ancient")
+	local allowed, why = R.BaseFirstWindowAllows("npc_dota_badguys_melee_rax_top", 0.95)
+	T.eq(allowed, false, "t=1915: a scratched melee barracks is skipped")
+	T.eq(why, "base-first")
+	T.eq((R.BaseFirstWindowAllows("npc_dota_badguys_range_rax_mid", 0.6)), false, "a barracks at 60%")
+	T.eq(select(2, R.BaseFirstWindowAllows("npc_dota_badguys_range_rax_mid", 0.2)), "rax-low", "a barracks at 20%")
+	T.eq((R.BaseFirstWindowAllows("npc_dota_badguys_tower3_mid", 0.1)), false, "another lane's T3")
+	T.eq((R.BaseFirstWindowAllows(nil, 0.1)), false, "no name")
+end)

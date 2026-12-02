@@ -238,6 +238,30 @@ function TempoRules.BaseFirstFits(hpLeft, dmg5s, windowLeft, barracksHit, raw)
 	return false, need, "short"
 end
 
+-- What a base-first window may hit (#335, game 103 31:50-32:14): base-first fit (`need=23 window=36`) and the window's
+-- target became `badguys_tower4` (#87's window-target why=base-first), but its T4 filter lets through any barracks below
+-- full HP, so Lina and Death Prophet hit `badguys_melee_rax_top` for 20s and only Lina touched the T4. While the
+-- window's target came from base-first: a T4, the Ancient, or a barracks under BASE_FIRST_RAX_HP (one the group nearly
+-- has). name: the building's unit name; hpRatio its HP / max HP. Read by #87's push.lua (Push.T4WindowAllowsUnit) when
+-- both PRs are in the build. Returns allowed and why: t4 | fort | rax-low | base-first (skipped).
+-- BASE_FIRST_RAX_HP: a choice, not game data (a 30% barracks falls in a few seconds to the group at it).
+TempoRules.BASE_FIRST_RAX_HP = 0.3
+function TempoRules.BaseFirstWindowAllows(name, hpRatio)
+	if type(name) ~= "string" then
+		return false, "base-first"
+	end
+	if string.find(name, "tower4", 1, true) ~= nil then
+		return true, "t4"
+	end
+	if string.find(name, "_fort", 1, true) ~= nil then
+		return true, "fort"
+	end
+	if string.find(name, "rax", 1, true) ~= nil and (hpRatio or 1) < TempoRules.BASE_FIRST_RAX_HP then
+		return true, "rax-low"
+	end
+	return false, "base-first"
+end
+
 -- The team's damage to a T4 over 5s while no T4 is being hit (#335, game 101 18:29): the read then came from the mid
 -- barracks (`dmg5s=3265`, spells and creeps on a barracks), and the T4s took far less once the bots got there.
 -- hits: one entry per allied hero near the enemy base, { damage = one attack on the T4 after its armor (the engine's
