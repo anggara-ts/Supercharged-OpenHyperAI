@@ -28,10 +28,16 @@ Strategy.SLOT = "item_team_aura"
 --     heroes' own units (Visage pos 1-3 and Morphling pos 1 buy it in at least half their matches, must_have_items.lua).
 --   * Lotus Orb: a personal item, several Lotus Orbs work.
 -- order: the positions that may own it, first the bot at order[1]; a human there passes it to the next one.
--- insert: added right after the owner's boots when its list has none of the family. Pipe and Crimson are never
--- added: an owner keeps the one its list has, and the flexible slot still picks Pipe or Crimson.
--- tools/item-builds/generate.js (TEAM_FAMILIES) takes the families out of every other position's list; keep the two
--- alike (tests/test_item_strategy.lua compares them).
+-- insert: the family's base item, taken out of every list (the owner's too) and put back for the owner right after
+-- its boots (maintainer, #15: "didn't we plan to remove team-shared from each heroes item build to let pos 4/5 build it
+-- for the team?"). Game 102: Spirit Breaker pos 4 owned the Urn, but his list held only a Spirit Vessel 12th, after
+-- Shadow Blade, Yasha and Kaya and Scepter, so Dire had no Urn all game. An upgrade (Spirit Vessel, Essence
+-- Distiller, Guardian Greaves; they build from the base item, tools/item-builds/items.json from scripts/npc/items.txt)
+-- stays in the owner's list where it was. Pipe and Crimson have no base item: an owner keeps the one its list has, and
+-- the flexible slot still picks Pipe or Crimson.
+-- tools/item-builds/generate.js (TEAM_FAMILIES, TEAM_BASE) takes the base items out of every position's list and the
+-- rest of a family out of every other position's list; keep the two alike (tests/test_item_strategy.lua compares
+-- them).
 local TEAM_FAMILIES = {
 	{
 		key = "urn",
@@ -213,15 +219,6 @@ local function Has(list, item)
 	return false
 end
 
-local function HasAny(list, items)
-	for _, item in ipairs(items) do
-		if Has(list, item) then
-			return true
-		end
-	end
-	return false
-end
-
 -- Pure. members: { id = player ID, name =, pos =, idx = roster index, isBot = }, every ally. rank: RankTeamItems.
 -- Returns player ID -> item for every bot with a flexible slot, and item -> player ID for the one-per-team picks.
 function Strategy.FlexPlan(members, rank)
@@ -359,21 +356,24 @@ end
 -- Pure. One bot's list under the plan:
 --   * a team item whose family belongs to another bot (or to no bot) comes out;
 --   * the flexible placeholder becomes this bot's pick;
---   * a family this bot owns and its list lacks goes in right after its boots (Urn of Shadows, Mekansm);
+--   * the base item of a family this bot owns goes in right after its boots (Urn of Shadows, Mekansm), and wherever
+--     the list had it comes out; an upgrade of it (Spirit Vessel, Guardian Greaves) stays where the list had it;
 --   * a starting part bought before the boots only for an item that came out goes too (Keeper of the Light's Ring
 --     of Protection, game 101), unless a kept entry still builds from it.
 --   * filler (optional, { items = candidates, costOf = function(name) }): a stripped team item leaves a cheap item
 --     in its place (Strategy.PickFiller), unless this bot got a team item put in, or the entries before it cost more
 --     than FILLER_MAX_BEFORE.
--- me: this bot's player ID, mine: its flexible pick. Returns the list, the names taken out, the names put in, and the
--- filler with why= when there is none ("inserted" | "late" | "in-list"; nil when nothing was stripped).
+-- me: this bot's player ID, mine: its flexible pick. Returns the list, the names taken out, the names put in, the
+-- filler with why= when there is none ("inserted" | "late" | "in-list"; nil when nothing was stripped), and the
+-- upgrades of an inserted base item the list kept.
 function Strategy.ApplyPlan(list, me, mine, owners, partsOf, filler)
 	-- An empty list (the Lone Druid bear) or a PvN one: nothing to plan.
 	if #list == 0 or string.find(tostring(list[1]), "^PvN_") ~= nil then
-		return list, {}, {}
+		return list, {}, {}, nil, nil, {}
 	end
 	local stripAt = nil
 	local firstBoots = nil
+	local upgrades = {}
 	for i = 1, #list do
 		if BOOTS[list[i]] then
 			firstBoots = i
@@ -393,7 +393,13 @@ function Strategy.ApplyPlan(list, me, mine, owners, partsOf, filler)
 		elseif family ~= nil and owners[family.key] ~= me then
 			stripped[#stripped + 1] = item
 			stripAt = stripAt or (#out + 1)
+		elseif family ~= nil and item == family.insert then
+			-- This bot's own base item: it goes back in right after the boots below.
+			seen[item] = true
 		elseif family ~= nil or FLEX_ONE[item] then
+			if family ~= nil and family.insert ~= nil and not seen[item] then
+				upgrades[#upgrades + 1] = item
+			end
 			if not seen[item] then
 				out[#out + 1] = item
 				early[#out] = false
@@ -408,7 +414,8 @@ function Strategy.ApplyPlan(list, me, mine, owners, partsOf, filler)
 	local inserted = {}
 	local at = nil
 	for i = 1, #out do
-		if BOOTS[out[i]] then
+		-- Not Guardian Greaves: a Mekansm goes in before the Greaves that build from it.
+		if BOOTS[out[i]] and FAMILY_OF[out[i]] == nil then
 			at = i + 1
 			break
 		end
@@ -422,8 +429,15 @@ function Strategy.ApplyPlan(list, me, mine, owners, partsOf, filler)
 		end
 	end
 	for _, family in ipairs(TEAM_FAMILIES) do
-		if family.insert ~= nil and owners[family.key] == me and not HasAny(out, family.items) then
+		if family.insert ~= nil and owners[family.key] == me then
 			local where = at or (#out + 1)
+			-- Never after the upgrade that builds from it (Guardian Greaves as the list's only boots).
+			for i = 1, where - 1 do
+				if FAMILY_OF[out[i]] == family then
+					where = i
+					break
+				end
+			end
 			table.insert(out, where, family.insert)
 			table.insert(early, where, false)
 			inserted[#inserted + 1] = family.insert
@@ -487,7 +501,7 @@ function Strategy.ApplyPlan(list, me, mine, owners, partsOf, filler)
 		end
 		out = kept
 	end
-	return out, stripped, inserted, fillerItem, fillerWhy
+	return out, stripped, inserted, fillerItem, fillerWhy, upgrades
 end
 
 -- Allies as the plan sees them. Same answer in every bot.
@@ -553,7 +567,7 @@ end
 -- Applies the plan to this bot's list. Called from Fu.SetUserHeroInit and the hero builder: every root script that
 -- loads the hero file (three of them) gets the planned list, and the line prints once per bot (again only when the
 -- plan changes).
--- [SHy-TEAMITEMS] t= <hero> plan urn= mek= pipe= crimson= enemy= pick= inserted= stripped=<hero>:<items>
+-- [SHy-TEAMITEMS] t= <hero> plan urn= mek= pipe= crimson= enemy= pick= inserted= upgrade= stripped=<hero>:<items>
 --   filler=<item>|-:<why> pos=
 function Strategy.ApplyTeamItems(bot, list)
 	if bot == nil or type(list) ~= "table" then
@@ -575,7 +589,7 @@ function Strategy.ApplyTeamItems(bot, list)
 		end
 	end
 	local filler = { items = FillerCandidates(heroName, myPos), costOf = ItemCost }
-	local out, stripped, inserted, fillerItem, fillerWhy =
+	local out, stripped, inserted, fillerItem, fillerWhy, upgrades =
 		Strategy.ApplyPlan(list, myId, plan[myId], owners, PartsOf, filler)
 	local set = {}
 	for _, name in ipairs(stripped) do
@@ -596,7 +610,7 @@ function Strategy.ApplyTeamItems(bot, list)
 		fillerText = "-:" .. fillerWhy
 	end
 	local text = string.format(
-		"%s plan urn=%s mek=%s pipe=%s crimson=%s enemy=%s pick=%s inserted=%s stripped=%s:%s filler=%s pos=%s",
+		"%s plan urn=%s mek=%s pipe=%s crimson=%s enemy=%s pick=%s inserted=%s upgrade=%s stripped=%s:%s filler=%s pos=%s",
 		ShortName(heroName),
 		Owner("urn"),
 		Owner("mek"),
@@ -605,6 +619,7 @@ function Strategy.ApplyTeamItems(bot, list)
 		tostring(kind),
 		tostring(plan[myId] or "-"),
 		ShortItems(inserted),
+		ShortItems(upgrades),
 		ShortName(heroName),
 		ShortItems(stripped),
 		fillerText,

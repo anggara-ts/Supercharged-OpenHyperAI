@@ -263,19 +263,85 @@ T.test("a part bought after the boots is not a starting part and stays", functio
 	T.eq(table.concat(out, ","), "item_tango,item_boots,item_headdress,item_blink")
 end)
 
-T.test("the owner keeps its own Urn and Spirit Vessel where its list has them, with the Ring", function()
+T.test("the owner's Urn goes right after its boots, its Spirit Vessel stays where it was, with the Ring", function()
 	local S = load("item_strategy")
 	local list = {
 		"item_tango",
 		"item_ring_of_protection",
 		"item_tranquil_boots",
-		"item_urn_of_shadows",
 		"item_force_staff",
+		"item_urn_of_shadows",
 		"item_spirit_vessel",
 	}
-	local out, stripped, inserted = S.ApplyPlan(list, 104, nil, { urn = 104, mek = 105 }, partsOf)
-	T.eq(table.concat(out, ","), table.concat(list, ","))
-	T.eq(#stripped + #inserted, 0, "nothing changed")
+	local out, stripped, inserted, _, _, upgrades = S.ApplyPlan(list, 104, nil, { urn = 104, mek = 105 }, partsOf)
+	T.eq(
+		table.concat(out, ","),
+		"item_tango,item_ring_of_protection,item_tranquil_boots,item_urn_of_shadows,item_force_staff,item_spirit_vessel"
+	)
+	T.eq(#stripped, 0, "nothing stripped: the Ring builds the Urn")
+	T.eq(table.concat(inserted, ","), "item_urn_of_shadows")
+	T.eq(table.concat(upgrades, ","), "item_spirit_vessel")
+end)
+
+-- Maintainer on #15: "didn't we plan to remove team-shared from each heroes item build to let pos 4/5 build it for the
+-- team?" Game 102: Spirit Breaker pos 4 owned the Urn, his list held only a Spirit Vessel 12th, and Dire had no Urn.
+T.test(
+	"the Urn owner gets the Urn right after the boots, the late Spirit Vessel stays (game 102: Spirit Breaker)",
+	function()
+		local S = load("item_strategy")
+		-- Spirit Breaker pos 4 (hero_spirit_breaker.lua).
+		local list = {
+			"item_tango",
+			"item_blood_grenade",
+			"item_branches",
+			"item_wind_lace",
+			"item_gauntlets",
+			"item_magic_wand",
+			"item_phase_boots",
+			"item_invis_sword",
+			"item_yasha_and_kaya",
+			"item_ultimate_scepter",
+			"item_ancient_janggo",
+			"item_spirit_vessel",
+			"item_ultimate_scepter_2",
+			"item_blade_mail",
+		}
+		local out, stripped, inserted, _, _, upgrades = S.ApplyPlan(
+			list,
+			104,
+			nil,
+			{ urn = 104, mek = 105 },
+			partsOf,
+			{ items = {} }
+		)
+		T.eq(indexOf(out, "item_urn_of_shadows"), indexOf(out, "item_phase_boots") + 1, "Urn after the boots")
+		T.eq(indexOf(out, "item_spirit_vessel"), indexOf(out, "item_ancient_janggo") + 1, "the Vessel where it was")
+		T.eq(table.concat(inserted, ","), "item_urn_of_shadows")
+		T.eq(table.concat(upgrades, ","), "item_spirit_vessel")
+		T.eq(#stripped, 0, "nothing stripped")
+		T.eq(#out, #list + 1, "one entry more")
+		-- Pos 5 with the same list: the Vessel comes out, no Urn and no upgrade.
+		out, _, inserted, _, _, upgrades = S.ApplyPlan(list, 105, nil, { urn = 104, mek = 105 }, partsOf)
+		T.ok(not has(out, "item_urn_of_shadows") and not has(out, "item_spirit_vessel"), "not the owner")
+		T.eq(table.concat(inserted, ","), "item_mekansm", "pos 5 gets the Mekansm")
+		T.eq(#upgrades, 0, "no upgrade")
+		-- The owner's own Urn late in the list moves up; it is put in once.
+		local urnLate = { "item_tango", "item_tranquil_boots", "item_invis_sword", "item_urn_of_shadows", "item_blink" }
+		out = S.ApplyPlan(urnLate, 104, nil, { urn = 104 }, partsOf)
+		T.eq(table.concat(out, ","), "item_tango,item_tranquil_boots,item_urn_of_shadows,item_invis_sword,item_blink")
+	end
+)
+
+T.test("the Mekansm owner: Mekansm right after the boots, before the Guardian Greaves that build from it", function()
+	local S = load("item_strategy")
+	local list = { "item_tango", "item_arcane_boots", "item_force_staff", "item_mekansm", "item_guardian_greaves" }
+	local out, _, inserted, _, _, upgrades = S.ApplyPlan(list, 105, nil, { mek = 105 }, partsOf)
+	T.eq(table.concat(out, ","), "item_tango,item_arcane_boots,item_mekansm,item_force_staff,item_guardian_greaves")
+	T.eq(table.concat(inserted, ","), "item_mekansm")
+	T.eq(table.concat(upgrades, ","), "item_guardian_greaves")
+	-- The Greaves as the only boots: the Mekansm goes in before them.
+	out = S.ApplyPlan({ "item_tango", "item_guardian_greaves", "item_blink" }, 105, nil, { mek = 105 }, partsOf)
+	T.eq(table.concat(out, ","), "item_tango,item_mekansm,item_guardian_greaves,item_blink")
 end)
 
 T.test("an owner without the item gets it right after its boots", function()
@@ -357,6 +423,18 @@ T.test("generate.js takes the team items out of the same positions the plan give
 		local key = table.concat(family.items, ",")
 		T.eq(fromJs[key], table.concat(family.order, ", "), "positions of " .. key)
 	end
+	-- The base items no list keeps (TEAM_BASE) are the ones the plan puts in.
+	local baseJs = {}
+	for name in string.gmatch(string.match(source, "const TEAM_BASE = new Set%(%[([^%]]*)%]") or "", '"(item_[%w_]+)"') do
+		baseJs[#baseJs + 1] = name
+	end
+	local inserts = {}
+	for _, family in ipairs(S.TEAM_FAMILIES) do
+		if family.insert ~= nil then
+			inserts[#inserts + 1] = family.insert
+		end
+	end
+	T.eq(table.concat(baseJs, ","), table.concat(inserts, ","), "TEAM_BASE")
 end)
 
 T.test("low-mana Clarity: only on the real mana pool and with a trained spell that costs mana", function()

@@ -40,11 +40,13 @@ const MUST_MAX = 3;
 const MUST_MIN_COST = 1500;
 const NOT_MUST = /^item_(travel_boots|travel_boots_2|guardian_greaves|boots_of_bearing|aghanims_shard|moon_shard|ultimate_scepter_2)$/;
 // Team items (#15, maintainer after game 101: "shared ally support items like mekansm, urn of shadow, etc should be taken
-// out from all heroes item build list"): one copy per team. A position's list keeps a family only when that position
-// may own it; every other list loses it, with the starting parts bought only for it (lib/build.js). In game the plan
-// gives each family to one bot (bots/lib/systems/item_strategy.lua TEAM_FAMILIES, same positions; the order there is
-// who comes first) and adds Urn of Shadows / Mekansm after the owner's boots when its list has none.
-// tests/test_item_strategy.lua checks that the two tables match.
+// out from all heroes item build list"): one copy per team. No list keeps a base item (TEAM_BASE: Urn of Shadows,
+// Mekansm); in game the plan gives each family to one bot (bots/lib/systems/item_strategy.lua TEAM_FAMILIES, same
+// positions; the order there is who comes first) and puts the base item right after that bot's boots (maintainer,
+// #15: "didn't we plan to remove team-shared from each heroes item build to let pos 4/5 build it for the team?").
+// The rest of a family (Spirit Vessel, Essence Distiller, Guardian Greaves: upgrades of the base item; Pipe, Crimson
+// Guard) stays only in a position that may own it, and every other list loses it, with the starting parts bought only
+// for it (lib/build.js). tests/test_item_strategy.lua checks that the two tables match.
 const TEAM_FAMILIES = [
 	{ items: ["item_urn_of_shadows", "item_spirit_vessel", "item_essence_distiller"], positions: [4, 5] },
 	{ items: ["item_mekansm", "item_guardian_greaves"], positions: [5, 4] },
@@ -66,8 +68,11 @@ const FILLER_MAX_COST = 1000;
 const FILLER_MIN_SHARE = 0.05;
 const FILLER_MAX_MINUTE = 20;
 const FILLER_COUNT = 4;
+// The base item of a family: out of every position's list (item_strategy.lua TEAM_FAMILIES insert).
+const TEAM_BASE = new Set(["item_urn_of_shadows", "item_mekansm"]);
 const TEAM_ITEMS = new Set(TEAM_FAMILIES.flatMap((family) => family.items));
-const teamItemsOff = (pos) => TEAM_FAMILIES.filter((family) => !family.positions.includes(pos)).flatMap((family) => family.items);
+const teamItemsOff = (pos) =>
+	TEAM_FAMILIES.flatMap((family) => (family.positions.includes(pos) ? family.items.filter((item) => TEAM_BASE.has(item)) : family.items));
 
 function weekLabel(week) {
 	const date = new Date(week + "T12:00:00Z");
