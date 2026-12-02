@@ -326,6 +326,7 @@ function X.SkillsComplement()
 		return
 	end
 	if Fu.CanNotUseAbility(bot) then
+		X.NoteChargeAskGate("cant-use")
 		return
 	end
 	local context = AbilityContext.Build(bot)
@@ -341,16 +342,19 @@ function X.SkillsComplement()
 			CDOTA_Bot_Script.Action_MoveToLocation(bot, bot:GetLocation() + RandomVector(150))
 			bot.chargeRetreat = false
 		end
+		X.NoteChargeAskGate("charging")
 		return
 	end
 	-- #136 game 104: a charge order that has not started yet is given once more, and no other order goes meanwhile
 	if X.ChargePendingTick() then
+		X.NoteChargeAskGate("pending")
 		return
 	end
 	-- #136 game 102: Bulldoze before a disable lands. Before the charge ask (its wait returns early, up to 1s).
 	local incomingWhy, incomingSpell, incomingTti = X.ConsiderBulldozeIncoming()
 	if incomingWhy ~= nil then
 		X.CastBulldoze(incomingWhy, incomingSpell, incomingTti)
+		X.NoteChargeAskGate("bulldoze-incoming")
 		return
 	end
 	-- #136 game 101: the outpost hold first, then the cast. A charge asked for is decided already: the charge rule is
@@ -658,7 +662,9 @@ function X.TraceFarCharge()
 		end
 		return
 	end
-	if not trace.started and DotaTime() - trace.ordered < 1 then
+	-- an ask still open (X.ChargeAskStart): not ordered yet, so nothing to end (game 105 t=1921: charge-land started=0
+	-- for an ask never ordered); a stale or dropped ask drops the trace (X.EndChargeAsk)
+	if not trace.started and (bot._chargeHoldAskAt ~= nil or DotaTime() - trace.ordered < 1) then
 		return
 	end
 	local target = trace.target
@@ -967,6 +973,24 @@ function X.CheckFarChargeCancel(trace)
 			c.allySafeFor = trace.safeSince ~= nil and now - trace.safeSince or 0
 		end
 	end
+	-- #136 game 105 25:16: the ganked ally counts at the landing only while it will still be alive there (its time to
+	-- die longer than the time left to the landing, at his speed now); ChargeRules.CancelWhy "ally-dying"
+	local etaLeft = c.distLeft / math.max(bot:GetCurrentMovementSpeed(), 1)
+	local allyTtd = -1
+	if trace.kind == "save" or trace.kind == "peel" then
+		local ally = trace.ally
+		if
+			ally ~= nil
+			and not ally:IsNull()
+			and ally:IsAlive()
+			and GetUnitToLocationDistance(ally, targetLoc) <= 1600
+		then
+			local rate = ChargeRules.LossRate(allyHpSamples[ally:GetPlayerID()] or {}, now, ally:GetHealth())
+			local ttd = ChargeRules.TimeToDie(ally:GetHealth(), rate)
+			c.allyDying = ttd <= etaLeft
+			allyTtd = math.min(ttd, 99)
+		end
+	end
 	local why = ChargeRules.CancelWhy(c)
 	if why == nil then
 		return
@@ -976,17 +1000,18 @@ function X.CheckFarChargeCancel(trace)
 	CDOTA_Bot_Script.Action_ClearActions(bot, true)
 	print(
 		string.format(
-			"[SHy-SB] t=%.0f spirit_breaker charge-cancel why=%s kind=%s ally=%s target=%s eta-left=%.1f ours=%d enemies=%d distLeft=%d towerDist=%d",
+			"[SHy-SB] t=%.0f spirit_breaker charge-cancel why=%s kind=%s ally=%s target=%s eta-left=%.1f ours=%d enemies=%d distLeft=%d towerDist=%d allyTtd=%.1f",
 			now,
 			why,
 			trace.kind,
 			shortName(trace.ally),
 			shortName(target),
-			c.distLeft / math.max(bot:GetCurrentMovementSpeed(), 1),
+			etaLeft,
 			ours,
 			enemies,
 			c.distLeft,
-			c.towerDist or -1
+			c.towerDist or -1,
+			allyTtd
 		)
 	)
 end
@@ -1566,6 +1591,7 @@ function X.ChargeAskStart(target)
 	bot._chargeHoldAskUntil = now + CHARGE_ASK_WAIT
 	bot._chargeAskTarget = target
 	bot._chargeAskRetreat = bot.chargeRetreat == true
+	bot._chargeAskGate, bot._chargeAskGateCount = nil, 0
 	if bot:GetActiveMode() == outpostMode then
 		return true
 	end
@@ -1617,9 +1643,19 @@ end
 function X.EndChargeAsk(why, target)
 	local askAt = bot._chargeHoldAskAt
 	local asked = bot._chargeAskTarget
+	local gate, gateCount = bot._chargeAskGate, bot._chargeAskGateCount or 0
 	bot._chargeHoldAskAt = nil
 	bot._chargeAskTarget = nil
 	bot._chargeAskRetreat = nil
+	bot._chargeAskGate, bot._chargeAskGateCount = nil, 0
+	if (why == "stale" or why == "dropped") and askAt ~= nil then
+		X.LogChargeAskNoStart(why, asked, gate, gateCount, DotaTime() - askAt)
+		-- no charge-land line for a charge never cast (game 105 t=1921: charge-land started=0 for an ask that was
+		-- never ordered)
+		if farChargeTrace ~= nil and farChargeTrace.target == asked and farChargeTrace.started == nil then
+			farChargeTrace = nil
+		end
+	end
 	if why == "cast" then
 		bot._chargeHoldAskUntil = DotaTime() + 0.5
 		if farChargeTrace ~= nil and farChargeTrace.target == target and farChargeTrace.started == nil then
@@ -1639,6 +1675,64 @@ function X.EndChargeAsk(why, target)
 		-- the asked target only on a timeout-drop (dropped / stale: it may be gone)
 		X.LogChargeWait(why, why == "timeout-drop" and asked or nil, DotaTime() - askAt)
 	end
+end
+-- #136 game 105 32:00 (item 43): an engage charge at Lina was asked (charge-wait why=mode) and never ordered: no
+-- pending, retry or nostart line followed, only charge-wait why=stale 2.9s later, while charge-land read self=ok in
+-- the hold mode. A think of the hero script that returns before X.ChargeAskStep while an ask is open now records the
+-- gate that returned (the last one, and how many thinks): cant-use:<why> (Fu.CanNotUseAbility: stunned, hexed,
+-- silenced, queued, casting, channeling, invulnerable, other), charging (the charge modifier or its cast point),
+-- pending (a charge order pending), bulldoze-incoming (the Bulldoze cast before a disable). An ask that ends stale or
+-- dropped prints, once:
+-- [SHy-SB] t= spirit_breaker charge-nostart stage=ask why=<gate>|no-gate|target-lost|not-castable end=stale|dropped
+-- kind= target= orderMode=- realm= waited= swallowed= self=
+function X.NoteChargeAskGate(gate)
+	if bot._chargeHoldAskAt == nil then
+		return
+	end
+	if gate == "cant-use" then
+		gate = "cant-use:" .. X.CanNotUseWhy()
+	end
+	bot._chargeAskGate = gate
+	bot._chargeAskGateCount = (bot._chargeAskGateCount or 0) + 1
+end
+-- Which part of Fu.CanNotUseAbility holds him (bots/lib/general_utils/hero_state.lua), for the line above.
+function X.CanNotUseWhy()
+	if bot:IsStunned() then
+		return "stunned"
+	elseif bot:IsHexed() then
+		return "hexed"
+	elseif bot:IsSilenced() then
+		return "silenced"
+	elseif bot:IsChanneling() then
+		return "channeling"
+	elseif bot:IsCastingAbility() or bot:IsUsingAbility() then
+		return "casting"
+	elseif Fu.HasQueuedAction(bot) then
+		return "queued"
+	elseif bot:IsInvulnerable() then
+		return "invulnerable"
+	end
+	return "other"
+end
+function X.LogChargeAskNoStart(endWhy, asked, gate, gateCount, waited)
+	local why = gate or "no-gate"
+	if endWhy == "dropped" then
+		why = chargeOfDarknessAbility:IsFullyCastable() and "target-lost" or "not-castable"
+	end
+	print(
+		string.format(
+			"[SHy-SB] t=%.0f spirit_breaker charge-nostart stage=ask why=%s end=%s kind=%s target=%s orderMode=- realm=%s waited=%.2f swallowed=%d self=%s",
+			DotaTime(),
+			why,
+			endWhy,
+			farChargeTrace ~= nil and farChargeTrace.target == asked and farChargeTrace.kind or "-",
+			shortUnitName(asked),
+			X.ChargeUntargetable(asked) and "yes" or "no",
+			waited,
+			gateCount,
+			selfState()
+		)
+	)
 end
 -- #136 game 104 t=1552: a charge ordered in the outpost hold never started (charge-nostart orderMode=26 mode=2
 -- phaseOrders=0): no order of ours came between, the 0.5s hold ran out, Valve's attack mode took him, and the charge

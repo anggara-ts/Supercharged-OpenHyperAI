@@ -421,6 +421,38 @@ T.test("spirit breaker: a charge order with no charge after 1s prints charge-nos
 	end)
 end)
 
+-- #136 game 105 32:00: an engage charge was asked, never ordered, and only charge-wait why=stale told it. Thinks that
+-- return before the ask step now name their gate, and the stale ask prints charge-nostart stage=ask once.
+T.test("spirit breaker: an ask a stun swallows ends stale with charge-nostart stage=ask", function()
+	withHero(function(bot, X)
+		local _, orders = askingHero(bot, X)
+		Stub.time = 1200
+		X.SkillsComplement()
+		T.eq(#orders, 0, "attack mode: ask first, no cast")
+		T.ok(bot._chargeHoldAskAt ~= nil, "the ask is open")
+		local stunned = true
+		bot.IsStunned = function()
+			return stunned
+		end
+		Stub.time = 1200.3
+		X.SkillsComplement()
+		Stub.time = 1201
+		X.SkillsComplement()
+		T.eq(printedWith("charge-nostart"), nil, "nothing while the ask is open")
+		stunned = false
+		Stub.time = 1201.8
+		X.SkillsComplement()
+		T.eq(#orders, 0, "never cast")
+		T.eq(bot._chargeHoldAskAt, nil, "the stale ask is done")
+		T.ok(printedWith("charge-wait why=stale") ~= nil, "charge-wait why=stale as before")
+		local line = printedWith("charge-nostart stage=ask")
+		T.ok(line ~= nil and string.find(line, "why=cant-use:stunned", 1, true) ~= nil, tostring(line))
+		T.ok(line ~= nil and string.find(line, "end=stale", 1, true) ~= nil, tostring(line))
+		T.ok(line ~= nil and string.find(line, "swallowed=2", 1, true) ~= nil, tostring(line))
+		T.ok(line ~= nil and string.find(line, "realm=no", 1, true) ~= nil, tostring(line))
+	end)
+end)
+
 -- #136 game 104 t=1552: a charge ordered in the outpost hold never started (charge-nostart orderMode=26 mode=2
 -- phaseOrders=0) and went only on a new ask 1s later. The order stays pending: the hold is kept, the order is given
 -- once more after 0.3s, and the pending order ends when the charge shows.

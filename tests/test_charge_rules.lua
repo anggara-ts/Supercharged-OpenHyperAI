@@ -196,7 +196,10 @@ T.test("charge rules: the peel charge for an ally ganked next to him (#136 game 
 	local R = rules()
 	-- game 102 t=191: Huskar 0.76, hit by Dark Willow and Sniper, dead 4s later; Spirit Breaker 0.82, 2 v 2
 	T.eq(R.ChargeSkipWhy(peel()), nil, "game 102 t=191: Huskar dies within 5s, 2 v 2: go")
-	T.eq(R.ChargeSkipWhy(peel({ eta = 20 })), nil, "no travel-time rule")
+	T.eq(R.ChargeSkipWhy(peel({ eta = 3.5 })), nil, "no travel-time limit: dies in 4s, lands in 3.5s")
+	-- #136 game 105 8:33: eta=2.8 ttd=1.6, Huskar dead at 8:37 and Spirit Breaker alone next to two at 8:44
+	T.eq(R.ChargeSkipWhy(peel({ eta = 2.8, lossRate = 532 / 1.6 })), "too-late", "game 105 8:33: dies before he lands")
+	T.eq(R.ChargeSkipWhy(peel({ eta = 4 })), "too-late", "dies at the moment he lands")
 	-- the save's gank test (him not counted): 1 hitting in a 2 v 2 lane passes, the danger test decides
 	T.eq(R.ChargeSkipWhy(peel({ hitBy = 1, enemies = 2 })), nil, "1 hitting in a 2 v 2 lane, the ally dying")
 	T.eq(R.ChargeSkipWhy(peel({ hitBy = 1, enemies = 2, lossRate = 532 / 10 })), "no-danger", "2 v 2 lane harass")
@@ -211,7 +214,7 @@ T.test("charge rules: the peel charge for an ally ganked next to him (#136 game 
 	T.eq(R.ChargeSkipWhy(peel({ lossRate = 0, allyHpRatio = 0.3 })), "no-danger", "low but losing no HP")
 	T.eq(R.ChargeSkipWhy(peel({ lossRate = 532 / 8 })), "no-danger", "above half, dies in 8s: lane harass")
 	T.eq(R.ChargeSkipWhy(peel({ lossRate = 532 / 8, allyHpRatio = 0.45 })), nil, "under half and losing HP")
-	T.eq(R.ChargeSkipWhy(peel({ lossRate = 532 / 1 })), nil, "dies in 1s: no too-late rule for a near charge")
+	T.eq(R.ChargeSkipWhy(peel({ lossRate = 532 / 1 })), "too-late", "dies in 1s, lands in 2s: too late")
 	T.eq(R.ChargeSkipWhy(peel({ enemies = 4, hitBy = 3 })), "outnumbered", "2 vs 4")
 	T.eq(R.ChargeSkipWhy(peel({ tower = true })), "tower", "2 vs 2 under their tower")
 	T.eq(R.ChargeSkipWhy(peel({ selfHp = 0.35 })), "low-hp", "Spirit Breaker under 40%")
@@ -275,6 +278,12 @@ T.test("charge rules: cancel a running long charge", function()
 	T.eq(R.CancelWhy(running({ tower = true, towerDist = 950, ours = 1, enemies = 4 })), nil, "inside range + 300")
 	T.eq(R.CancelWhy(running({ tower = true, towerDist = 1010 })), "tower", "just outside range + 300")
 	T.eq(R.CancelWhy(running({ distLeft = 500, ours = 1, enemies = 3 })), nil, "next to the target: committed")
+	-- #136 game 105 25:16: a save for Zeus, 2 v 2 at the start; Zeus at 0.18 by 25:18 and fleeing, dead at 25:27
+	T.eq(R.CancelWhy(running({ allyDying = true })), "ally-dying", "game 105: the ally dies before he lands, 1 v 2")
+	T.eq(R.CancelWhy(running({ allyDying = true, ours = 3 })), nil, "another ally is there: 2 v 2 without it")
+	T.eq(R.CancelWhy(running({ allyDying = true, kind = "peel" })), "ally-dying", "the peel the same")
+	T.eq(R.CancelWhy(running({ allyDying = true, kind = "fight" })), nil, "a fight charge has no ganked ally")
+	T.eq(R.CancelWhy(running({ allyDying = true, distLeft = 500 })), nil, "next to the target: committed")
 end)
 
 T.test("charge rules: when a ganked ally no longer needs the save", function()

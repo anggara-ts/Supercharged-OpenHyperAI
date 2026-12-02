@@ -175,6 +175,11 @@ function Rules.ChargeSkipWhy(s)
 		-- danger: dying within DANGER_MARGIN seconds, or under DANGER_HP while losing HP (the save's values; no
 		-- travel-time term: he lands in about 1-2.5s). No HP lost over the last 0.5-1.5s: no danger at any HP.
 		local ttd = Rules.TimeToDie(s.allyHp, s.lossRate)
+		-- #136 game 105 8:33: `charge why=peel ally=huskar eta=2.8 ttd=1.6`; Huskar died at 8:37 and he landed alone
+		-- next to Dark Willow and Sniper (dead at 8:44). The save's too-late test: the ally dies before he lands.
+		if ttd <= s.eta then
+			return "too-late"
+		end
 		if ttd == math.huge then
 			return "no-danger"
 		end
@@ -277,6 +282,10 @@ end
 --   ours        our heroes within reach of the target when he lands, him included; enemies: enemy heroes seen or
 --               last seen there
 --   tower       the target stands in a standing enemy tower's range; towerDist: him to that tower
+--   allyDying   (save, peel) the ganked ally is counted in ours but will not be alive when he lands (its time to die
+--               is not longer than the time left to the landing): without it, ours - 1 < enemies cancels as
+--               "ally-dying". #136 game 105 25:16: a save for Zeus (ttd=8.4, eta=4.3, 2 v 2 at the start) landed at
+--               25:20 next to Lina and Earth Spirit while Zeus, at 0.18 HP by 25:18, had fled; dead at 25:27.
 function Rules.CancelWhy(c)
 	local towerEdge = Rules.TOWER_RANGE + Rules.TOWER_MARGIN
 	if c.tower and c.towerDist ~= nil and c.towerDist <= towerEdge then
@@ -293,6 +302,9 @@ function Rules.CancelWhy(c)
 		if (c.allySafeFor or 0) >= Rules.SAFE_FOR then
 			return "ally-safe"
 		end
+	end
+	if (c.kind == "save" or c.kind == "peel") and c.allyDying and c.ours - 1 < c.enemies then
+		return "ally-dying"
 	end
 	if c.ours < c.enemies then
 		return "outnumbered"
