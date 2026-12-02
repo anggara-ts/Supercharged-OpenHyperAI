@@ -53,13 +53,14 @@ function X.TravelTime(bot, creep)
 end
 
 -- Our tower's next shot on a creep (#71, game 045): when an allied tower is attacking this creep and its next shot
--- lands before our hit (hitDelay seconds from now), the damage it deals, else 0.
+-- lands before our hit (hitDelay seconds from now), the damage it deals, else 0. On a deny (our own creep, #71 game
+-- 102, deny_timing.lua) the enemy tower's shot.
 function X.TowerShotBefore(bot, creep, hitDelay)
 	-- An unreachable hit (delay inf, game 046: a melee bot far from the creep) has no timing to plan.
 	if hitDelay == nil or hitDelay ~= hitDelay or hitDelay > 3 then
 		return 0
 	end
-	for _, tower in pairs(bot:GetNearbyTowers(1000, false) or {}) do
+	for _, tower in pairs(bot:GetNearbyTowers(1000, creep:GetTeam() == bot:GetTeam()) or {}) do
 		if Fu.IsValidBuilding(tower) and tower:GetAttackTarget() == creep then
 			local nextShot = tower:GetLastAttackTime() + tower:GetSecondsPerAttack()
 			local travel = GetUnitToUnitDistance(tower, creep) / math.max(1, tower:GetAttackProjectileSpeed())
