@@ -5,7 +5,7 @@
 -- attack point when it would not kill. The order stays as before: supports deny first, cores after a last hit.
 -- Logs (X.Track, once per attempt when the creep dies):
 --   [SHy-LH] deny got|missed|cancelled|dropped expect= took= creep-hp= dmg= launch= walk= early= cancels= kind= pos=
---     killer= phase= drop= hero=
+--     killer= phase= drop= hero= hero-hit=
 --     expect= when our hit was planned to land (s from the order), took= when the creep died (s from the order),
 --     launch= s from the order to our first attack (-1: none). "deny got expect=" never contains the last-hit line's
 --     "got creep-hp=". killer= (game 105 fix) who most likely killed it: inferred at the last look while it lived, as
@@ -14,7 +14,8 @@
 --     a spell is not seen). phase= the last-hit timing's phase on this creep at that look (walk, attack, windup, hold,
 --     decided, released; off: not timing it; mode: the bot was not laning). drop= the skip that gave the walk-in up
 --     (dropped), else -. hero= (game 106 fix) beat: an in-range deny taken against an enemy hero's killing hit that
---     lands after ours can (DenyRules.InRangeHero), else -.
+--     lands after ours can (DenyRules.InRangeHero), else -. hero-hit= the most enemy-hero damage not yet released that
+--     the per-frame timing counted on it (an in-range deny, at the last look of a wind-up or in classifyNow; 0: none).
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rules")
 local LastHitTiming = require(GetScriptDirectory() .. "/lib/systems/last_hit_timing")
@@ -397,7 +398,10 @@ end
 -- is given up until it dies, X.Remember), or to a creep an enemy hero takes first is left out (DenyRules.WalkInSkip).
 -- A walk-in already under way is judged by DenyRules.WalkOnSkip only, and one it gives up ends as deny dropped
 -- (X.DropWalk). After DenyRules.CANCEL_CAP stopped swings a creep is taken only as a sure deny. Before: only creeps
--- already within one hit, in range first, by value. The pick is kept on bot._denyPick for X.Order.
+-- already within one hit, in range first, by value. In range (game 106 fix) an enemy hero attacking the creep counts
+-- (DenyRules.InRangeHero): a creep its hit takes first is skipped (deny-skip why=hero-first), and one whose killing
+-- hit lands after ours can is taken with its hits counted and an early swing allowed (deny-hero-beat). The pick is
+-- kept on bot._denyPick for X.Order.
 function X.Pick(bot, creeps, damage, attackRange)
 	damage = damage - 3
 	local allowEarly = LastHitTiming.EarlyAllowed(bot)
@@ -583,11 +587,14 @@ function X.Order(bot, creep, attackRange)
 	local info = {
 		damage = pick ~= nil and pick.damage or bot:GetAttackDamage() - 3,
 		allowEarly = pick ~= nil and pick.allowEarly and givenUp ~= "cancels" or false,
-		-- The enemy heroes' coming hits on it, counted by the per-frame prediction (game 106 fix).
-		heroHits = X.HeroHitsBefore,
 		walk = false,
 	}
 	local distance = GetUnitToUnitDistance(bot, creep)
+	-- In range (game 106 fix): the enemy heroes' coming hits on it, counted by the per-frame prediction. A walk-in
+	-- keeps the old read; the next arm once in range switches it on.
+	if distance <= attackRange then
+		info.heroHits = X.HeroHitsBefore
+	end
 	if distance > attackRange and givenUp == "harassed" and not LastHitTiming.Holding(bot, creep) then
 		return false
 	end
@@ -640,6 +647,7 @@ function X.Track(bot)
 	local st = bot._lhTiming
 	if st ~= nil and st.creep == creep then
 		attempt.cancels = math.max(attempt.cancels, st.cancels or 0)
+		attempt.heroHit = math.max(attempt.heroHit or 0, st.heroHitCounted or 0)
 	end
 	if attempt.deadAt == nil and attempt.launchAt == nil then
 		local lastAttack = bot:GetLastAttackTime()
@@ -694,7 +702,7 @@ function X.Track(bot)
 	pcall(
 		print,
 		string.format(
-			"[SHy-LH] t=%.0f %s deny %s expect=%.2f took=%.2f creep-hp=%d dmg=%d launch=%.2f walk=%d early=%s cancels=%d kind=%s pos=%d killer=%s phase=%s drop=%s hero=%s",
+			"[SHy-LH] t=%.0f %s deny %s expect=%.2f took=%.2f creep-hp=%d dmg=%d launch=%.2f walk=%d early=%s cancels=%d kind=%s pos=%d killer=%s phase=%s drop=%s hero=%s hero-hit=%.0f",
 			now,
 			heroName(bot),
 			result,
@@ -711,7 +719,8 @@ function X.Track(bot)
 			got and "self" or (attempt.killer or "none"),
 			attempt.phase or "off",
 			attempt.dropped or "-",
-			attempt.heroBeat and "beat" or "-"
+			attempt.heroBeat and "beat" or "-",
+			attempt.heroHit or 0
 		)
 	)
 end

@@ -133,6 +133,7 @@ T.test("deny order: a creep out of range is walked to, the timing attacks", func
 	Deny.Order(bot, creep, 500)
 	T.eq(state.orders[1], "move", "walk in")
 	T.eq(bot._lhTiming.phase, "walk", "the per-frame timing attacks when the hit is sure")
+	T.eq(bot._lhTiming.heroHits, nil, "a walk-in keeps the old prediction: no enemy-hero hits (game 106 fix)")
 end)
 
 -- Game 103: 103 of 125 `deny missed launch=-1` were walk-ins; Huskar walked in 4 times under Sniper and Dark Willow.

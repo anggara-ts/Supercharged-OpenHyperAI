@@ -435,7 +435,8 @@ end
 
 -- A deny's enemy-hero hits not released yet that land before ours (#71 game 106 fix: st.heroHits, deny_timing.lua
 -- X.HeroHitsBefore via Arm's info.heroHits; nil for a last hit): lower the predicted HP, and kill it first when they
--- take the rest. Hits already in flight are in X.Predict.
+-- take the rest. Hits already in flight are in X.Predict. st.heroHitCounted: the most counted on this creep (the deny
+-- result line's hero-hit=).
 local function withHeroHits(bot, st, delay, predictedHp, incomingKills)
 	if st.heroHits == nil then
 		return predictedHp, incomingKills
@@ -444,6 +445,7 @@ local function withHeroHits(bot, st, delay, predictedHp, incomingKills)
 	if type(extra) ~= "number" or extra <= 0 then
 		return predictedHp, incomingKills
 	end
+	st.heroHitCounted = math.max(st.heroHitCounted or 0, extra)
 	predictedHp = predictedHp - extra
 	return predictedHp, incomingKills or predictedHp <= 1
 end
@@ -902,7 +904,11 @@ local function watchWindup(bot, st, now, recheck)
 	local delay = math.max(0, remaining) + X.TravelTime(bot, st.creep)
 	local predictedHp, ourHit, incomingKills, swingKill, swings =
 		X.Predict(st.creep, st.damage, delay, X.TowerShotBefore(bot, st.creep, delay))
-	predictedHp, incomingKills = withHeroHits(bot, st, delay, predictedHp, incomingKills)
+	-- A deny's enemy-hero hits only at the last look: an earlier look releases on "kills" at once and reads st.early,
+	-- so a hero hit that does not come (it was only targeting the creep) cannot make the swing a sure one.
+	if Rules.LastLook(remaining, X.FrameGap(bot)) then
+		predictedHp, incomingKills = withHeroHits(bot, st, delay, predictedHp, incomingKills)
+	end
 	-- An ally winding up on it that the bot leaves it to (#71, LastHitRules.WindupYield): stopped at the last look.
 	local yieldWhy, yieldTo = windupYield(bot, swings, swingKill, delay)
 	local core = backupCoreOf(st)
