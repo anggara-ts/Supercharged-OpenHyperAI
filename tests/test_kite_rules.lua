@@ -631,3 +631,104 @@ T.test("chase step is off in the game: no chase step toward a running hero", fun
 	T.eq(SpecialUnits.TryKiteInAttack(bot), false, "no chase step")
 	T.eq(#moves, 0, "no move order")
 end)
+
+-- #72 game 106: late-attack 12 of 88 steps and late-due 28 of 88; Viper 9 of 26 with only 3 early steps. The window
+-- ended when the next wind-up may start, but after a step the bot still has to turn back to the target.
+T.test("kite: the step's window ends the turn back earlier, and no step leaves the target (#72 game 106)", function()
+	local R = rules()
+	T.near(R.StepWindowEnd(1.1, 0.15), 0.95, 1e-9, "the turn comes off the window's end")
+	T.near(R.StepWindowEnd(1.1, 0), 1.1, 1e-9, "target ahead: no turn")
+	T.near(R.StepWindowEnd(1.1, nil), 1.1, 1e-9, "no turn given")
+	-- Range 600, hulls 24 + 24: in range up to 648 between the centres.
+	T.eq(R.TargetLeavesRange(0, 0, 640, 0, 600, 24, 24), false, "640 away: still in range")
+	T.eq(R.TargetLeavesRange(0, 0, 0, 700, 600, 24, 24), true, "700 away: out of range")
+	T.eq(R.NOT_BASELINE.turn, true, "a step too late for the turn is not a baseline sample")
+end)
+
+-- A melee neutral on us that is also our attack target: the step goes away from him, so the bot turns back 180.
+local function turnScene()
+	local bot, SpecialUnits, attacker, _, moves = kiteScene("npc_dota_neutral_kobold", TEAM_NEUTRAL)
+	bot.GetNearbyNeutralCreeps = function()
+		return { attacker }
+	end
+	bot.GetAttackTarget = function()
+		return attacker
+	end
+	-- Lina: the base turn rate 0.6 (last_hit_rules.lua), a 180 degree turn after the 11.5 degree tolerance.
+	local turn = 0.03 * math.rad(180 - 11.5) / 0.6
+	return bot, SpecialUnits, attacker, moves, turn
+end
+
+T.test("kite hook: no step past the window's end less the turn back (#72 game 106)", function()
+	local bot, SpecialUnits, _, moves, turn = turnScene()
+	-- Window 0.1 .. 1.1; less the turn (0.147) it ends at 0.953. 1.0 after the release: too late for a step.
+	bot.GetLastAttackTime = function()
+		return GameTime() - 1.0
+	end
+	T.eq(SpecialUnits.TryKiteInAttack(bot), false, "no step")
+	T.eq(#moves, 0, "no move order")
+	T.stub.time = T.stub.time + 61
+	SpecialUnits.KiteResultTick(bot)
+	local result = printedWith("result kind=jungle")
+	T.ok(result ~= nil and string.find(result, "turn:1", 1, true) ~= nil, "no-step=turn: " .. tostring(result))
+	T.ok(string.find(result or "", "base=0", 1, true) ~= nil, "not a baseline sample: " .. tostring(result))
+	T.ok(turn > 0.14 and turn < 0.15, "turn " .. turn)
+end)
+
+T.test(
+	"kite hook: the attack order goes at the window's end less the turn, the step stops there (#72 game 106)",
+	function()
+		local bot, SpecialUnits, attacker, moves, turn = turnScene()
+		local release = GameTime() - 0.8
+		bot.GetLastAttackTime = function()
+			return release
+		end
+		T.eq(SpecialUnits.TryKiteInAttack(bot), true, "stepped")
+		T.ok(moves[1].x > bot:GetLocation().x, "away from him")
+		T.near(
+			bot._kiteWindowAttack.at,
+			release + 1.1 - turn,
+			1e-6,
+			"the attack order at the window's end less the turn"
+		)
+		local line = printedWith("kind=jungle")
+		T.ok(line ~= nil and string.find(line, "turn=0.15", 1, true) ~= nil, "from line turn=: " .. tostring(line))
+		-- Past that end, still short of the step's end point: no move order over the attack.
+		local attacks = {}
+		bot.Action_AttackUnit = function(_, unit)
+			attacks[#attacks + 1] = unit
+		end
+		bot.GetAttackTarget = function()
+			return nil
+		end
+		T.stub.time = release + 1.1 - turn + 0.01
+		T.eq(SpecialUnits.TryKiteInAttack(bot), true, "the attack order")
+		T.eq(attacks[1], attacker, "on him")
+		T.stub.time = T.stub.time + 1 / 30
+		bot.GetAttackTarget = function()
+			return attacker
+		end
+		T.eq(SpecialUnits.TryKiteInAttack(bot), false, "no move order after it")
+		T.eq(#moves, 1, "only the first move")
+	end
+)
+
+T.test("kite hook: no step when the target will be out of range after it (#72 game 106)", function()
+	local bot, SpecialUnits, attacker, target, moves = kiteScene("npc_dota_neutral_kobold", TEAM_NEUTRAL)
+	bot.GetNearbyNeutralCreeps = function()
+		return { attacker }
+	end
+	-- He runs east: 950 from the bot by the step's end (250 east), 700 from it, past range 600 + hulls 48.
+	target.GetExtrapolatedLocation = function()
+		return bot:GetLocation() + Vector(950, 0, 0)
+	end
+	T.eq(SpecialUnits.TryKiteInAttack(bot), false, "no step")
+	T.eq(#moves, 0, "no move order")
+	T.stub.time = T.stub.time + 61
+	SpecialUnits.KiteResultTick(bot)
+	local result = printedWith("result kind=jungle")
+	T.ok(
+		result ~= nil and string.find(result, "target-leaves:1", 1, true) ~= nil,
+		"no-step=target-leaves: " .. tostring(result)
+	)
+end)

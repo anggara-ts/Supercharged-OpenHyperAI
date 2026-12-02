@@ -1230,9 +1230,11 @@ function X.KiteStep(unit, attacker, target, kind)
 	-- One step per attack cycle (#72 game 105): the attack mode asks on every think, and each ask gave a new step from
 	-- where the bot stood, so with the window starting at the release the bot walked most of the cycle. The step of
 	-- this cycle is kept (the same end point) until the bot is there; then the mode's attack order goes.
+	-- Not past the step's own window end (the window less the turn back, game 106 fix): there the attack order goes
+	-- (X.KiteWindowAttack), and a move order now would cancel it.
 	local cycleStep = unit._kiteCycleStep
 	if cycleStep ~= nil and cycleStep.lastAttack == lastAttack then
-		if GetUnitToLocationDistance(unit, cycleStep.stepEnd) > 30 then
+		if GameTime() <= cycleStep.endAt and GetUnitToLocationDistance(unit, cycleStep.stepEnd) > 30 then
 			unit:Action_MoveToLocation(cycleStep.stepEnd)
 			return true
 		end
@@ -1248,8 +1250,9 @@ function X.KiteStep(unit, attacker, target, kind)
 	-- The early step (in the backswing right after the release) only when the walk and the turn back fit before the
 	-- next wind-up (KiteRules.FitEarlyStep), cut to what fits; else no step yet (a later one keeps game 104's rule).
 	local early = since < point + KiteRules.BUF
+	-- The turn back to the target at the step's end (every step, game 106 fix; before, only the early step read it).
+	local turn = KiteRules.StepTurnSeconds(here.x, here.y, endX, endY, targetAt.x, targetAt.y, unit:GetUnitName())
 	if early then
-		local turn = KiteRules.StepTurnSeconds(here.x, here.y, endX, endY, targetAt.x, targetAt.y, unit:GetUnitName())
 		local fitted = KiteRules.FitEarlyStep(step, unit:GetCurrentMovementSpeed(), to - since, turn)
 		if fitted == nil then
 			return false
@@ -1263,6 +1266,33 @@ function X.KiteStep(unit, attacker, target, kind)
 				return false
 			end
 			endX, endY, step = cutX, cutY, fitted
+		end
+	end
+	-- The step's window ends the turn back earlier (#72 game 106 fix: late-attack 12 of 88 steps, late-due 28 of 88,
+	-- Viper 9 of 26 with only 3 early steps): no step after that, it counts as no-step=turn (not a baseline sample).
+	local windowEnd = KiteRules.StepWindowEnd(to, turn)
+	if since > windowEnd then
+		KiteSample(unit, attacker, kind, false, "turn")
+		return false
+	end
+	-- No step that leaves the target out of attack range once the walk and the turn are over (game 106 fix): the next
+	-- attack would need a walk back. Where he will be: his extrapolated location (only while we see him).
+	if target:CanBeSeen() then
+		local future =
+			target:GetExtrapolatedLocation(KiteRules.StepSeconds(step, unit:GetCurrentMovementSpeed()) + turn)
+		if
+			KiteRules.TargetLeavesRange(
+				endX,
+				endY,
+				future.x,
+				future.y,
+				range,
+				unit:GetBoundingRadius(),
+				target:GetBoundingRadius()
+			)
+		then
+			KiteSample(unit, attacker, kind, false, "target-leaves")
+			return false
 		end
 	end
 	if X.KiteLastHitDue(unit, step) then
@@ -1281,13 +1311,13 @@ function X.KiteStep(unit, attacker, target, kind)
 		pending.early = early
 		pending.dueAt = lastAttack + spa
 	end
-	unit._kiteCycleStep = { lastAttack = lastAttack, stepEnd = away }
+	unit._kiteCycleStep = { lastAttack = lastAttack, stepEnd = away, endAt = lastAttack + windowEnd }
 	-- The attack order again at the window's end, if none of ours was released by then (X.KiteWindowAttack).
 	unit._kiteWindowAttack = {
 		target = target,
 		kind = kind,
 		mode = unit:GetActiveMode(),
-		at = lastAttack + to,
+		at = lastAttack + windowEnd,
 		stepAt = GameTime(),
 	}
 	-- From lines: every 2s for heroes (about 30 a game), every 10s for creeps (many more steps; the result line
@@ -1298,7 +1328,7 @@ function X.KiteStep(unit, attacker, target, kind)
 		pcall(
 			print,
 			string.format(
-				"[SHy-KITE] t=%.0f %s from %s kind=%s mode=%d target=%s dist=%d step=%d since=%.2f window=%.2f-%.2f spa=%.2f early=%s",
+				"[SHy-KITE] t=%.0f %s from %s kind=%s mode=%d target=%s dist=%d step=%d since=%.2f window=%.2f-%.2f spa=%.2f early=%s turn=%.2f",
 				DotaTime(),
 				ShortName(unit),
 				ShortName(attacker),
@@ -1313,7 +1343,8 @@ function X.KiteStep(unit, attacker, target, kind)
 				spa,
 				-- yes: a step inside the wind-up after the release, which the window before game 104's fix
 				-- (from = point + BUF) did not allow.
-				early and "yes" or "no"
+				early and "yes" or "no",
+				turn
 			)
 		)
 	end

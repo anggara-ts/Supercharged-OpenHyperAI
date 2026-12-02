@@ -118,6 +118,23 @@ function KiteRules.FitEarlyStep(step, moveSpeed, timeLeft, turnSeconds)
 	return math.min(step, reach)
 end
 
+-- The window's end for one step (#72 game 106 fix): KiteRules.Window ends when the next wind-up may start, but after
+-- a step the bot faces away and has to turn back to the target before that wind-up (game 106: late-attack 12 of 88
+-- steps, late-due 28 of 88; Viper 9 of 26 with only 3 early steps, so the late ones were the later steps). The window
+-- of a step ends turnSeconds (KiteRules.StepTurnSeconds) earlier: no step starts after it, the cycle's step stops
+-- there and the attack order goes there.
+function KiteRules.StepWindowEnd(to, turnSeconds)
+	return to - math.max(0, turnSeconds or 0)
+end
+
+-- The target out of our attack range once the step and the turn back are over (#72 game 106 fix): then the next
+-- attack needs a walk back too, so no step. (endX, endY) is the step's end, (futureX, futureY) the target at that
+-- time (its extrapolated location); Dota measures attack range between the hulls (KiteRules.InAttackRange).
+function KiteRules.TargetLeavesRange(endX, endY, futureX, futureY, range, botRadius, targetRadius)
+	local dx, dy = futureX - endX, futureY - endY
+	return not KiteRules.InAttackRange(math.sqrt(dx * dx + dy * dy), range, botRadius, targetRadius)
+end
+
 -- After a step the attack order is given again when the window ends (#72 game 105: 14 of 74 steps had no attack of
 -- ours before the check): plan.at is the window's end (the release + the window's to), plan.stepAt the step. True
 -- when the order is due now: the window ended no more than WINDOW_ATTACK_STALE ago (else no think came: stale), and
@@ -221,7 +238,9 @@ end
 -- no room, outnumbered) stopped. They still count in no-step=, not in base=.
 -- Outnumbered (#72, game 065 review): the gate now runs before the attack window is checked, so it comes up outside
 -- the window too; it counts in no-step= only.
-KiteRules.NOT_BASELINE = { fast = true, outnumbered = true }
+-- Turn (#72 game 106 fix): the turn back did not fit before the window's end, so the step came too late in the cycle;
+-- like a step outside the window, not a gate that stopped a step in the same situation.
+KiteRules.NOT_BASELINE = { fast = true, outnumbered = true, turn = true }
 
 -- Within attack range at the next attack: Dota measures attack range between the two hulls.
 function KiteRules.InAttackRange(dist, range, botRadius, targetRadius)
