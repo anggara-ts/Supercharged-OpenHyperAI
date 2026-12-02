@@ -425,3 +425,126 @@ T.test("deny pick: after 3 stopped swings only a sure deny (game 104 t=275 Snipe
 	T.eq(Deny.Pick(bot, { creep }, 63, 500), creep, "a sure deny is still taken")
 	T.eq(bot._denyPick.allowEarly, false, "and never cancelled")
 end)
+
+-- Game 106: in-range denies got fell from 52 to 38; 21 of the 52 in-range misses were killed by an enemy hero (Keeper
+-- of the Light mid: 10 of his 15). The in-range pick now reads the enemy heroes' hits too.
+T.test("deny rules: an enemy hero's killing hit on an in-range deny, skip or beat (game 106)", function()
+	local R = rules()
+	local death, kind, hpBefore = R.DeathTime(80, {
+		{ hit = 20, first = 0, interval = 1.7, kind = "creep" },
+		{ hit = 70, first = 0.4, interval = 1.7, kind = "hero" },
+	})
+	T.near(death, 0.4, 1e-9, "the creep's 20, then the hero's 70")
+	T.eq(kind, "hero")
+	T.eq(hpBefore, 60, "60 HP left before the hero's hit")
+	T.eq(select(3, R.DeathTime(50, {})), nil, "nothing kills it: no HP before")
+	T.eq(R.InRangeHero(0.5, 0.4, "hero", 60, 60), "hero-first", "its hit lands before ours")
+	T.eq(R.InRangeHero(0.5, 0.5, "hero", 40, 60), "hero-first", "both land together: not ours")
+	T.eq(R.InRangeHero(0.5, 1.5, "hero", 50, 60), "beat", "ours can land first, and 50 HP before its hit")
+	T.eq(R.InRangeHero(0.5, 1.5, "hero", 70, 60), "hero-first", "70 HP until its hit: ours never kills first")
+	T.eq(R.InRangeHero(0.5, 1.5, "hero", 70, 60, true), "beat", "a sure read is kept unless its hit lands first")
+	T.eq(R.InRangeHero(0.5, 0.4, "hero", 70, 60, true), "hero-first", "sure, but its hit lands first")
+	T.eq(R.InRangeHero(0.5, 0.4, "creep", 10, 60), nil, "a creep kills it: as before")
+	T.eq(R.InRangeHero(0.5, math.huge, nil, nil, 60), nil, "nothing kills it")
+end)
+
+-- An enemy hero in range of the creep (100 away) attacking it: 0.4 s wind-up, 1.7 s per attack (stub).
+local function attackingHero(creep, damage)
+	local enemy = Stub.teams[GetOpposingTeam()][1]
+	enemy._loc = creep:GetLocation() + Vector(100, 0, 0)
+	enemy.GetAttackTarget = function()
+		return creep
+	end
+	enemy.GetAttackDamage = function()
+		return damage
+	end
+	enemy.GetAttackPoint = function()
+		return 0.4
+	end
+	enemy.GetAttackSpeed = function()
+		return 1
+	end
+	return enemy
+end
+
+T.test("deny next hero hit: wind-up seen, a full wind-up, the cooldown, the walk (game 106)", function()
+	local Deny, _, creep = setup(80, false)
+	Stub.time = 1000
+	local enemy = attackingHero(creep, 50)
+	local now = GameTime()
+	local first, hit, interval = Deny.HeroNextHit(creep, enemy, now)
+	T.near(first, 0.4, 1e-9, "not seen winding up, long since its last attack: a full 0.4 s wind-up")
+	T.eq(hit, 50)
+	T.near(interval, 1.7, 1e-9)
+	enemy.GetLastAttackTime = function()
+		return now - 0.2
+	end
+	T.near(Deny.HeroNextHit(creep, enemy, now), 1.5, 1e-9, "released 0.2 s ago: its next at 1.7 - 0.2")
+	enemy.GetLastAttackTime = function()
+		return now - 1.65
+	end
+	enemy.GetAnimActivity = function()
+		return 1503
+	end
+	enemy.GetAnimCycle = function()
+		return 0.1
+	end
+	T.near(Deny.HeroNextHit(creep, enemy, now), 0.3, 1e-9, "winding up at cycle 0.1 of 0.4: 0.3 s left")
+	enemy.GetAnimActivity = function()
+		return 0
+	end
+	enemy.GetLastAttackTime = function()
+		return now - 10
+	end
+	enemy._loc = creep:GetLocation() + Vector(400, 0, 0)
+	T.near(
+		Deny.HeroNextHit(creep, enemy, now),
+		(400 - 150 - 24) / 300 + 0.4,
+		1e-9,
+		"out of range: its walk, then the wind-up"
+	)
+end)
+
+T.test("deny pick in range: an enemy hero's hit that lands first skips the creep (game 106)", function()
+	local Deny, bot, creep = setup(80, true)
+	Stub.time = 1100
+	-- Our hit lands in 0.5 s (wind-up); the enemy creep's 20 at 0, the hero's 70 at 0.4 kill it first.
+	attackingHero(creep, 70)
+	T.eq(Deny.Pick(bot, { creep }, 63, 500), nil, "the hero takes it before our hit: no deny")
+	T.eq(skipLines("hero-first"), 1, "[SHy-LH] deny-skip why=hero-first")
+	-- Our swing already winding up on it is left to the per-frame timing.
+	bot._lhTiming = { creep = creep, phase = "windup" }
+	Stub.time = Stub.time + 0.1
+	T.eq(Deny.Pick(bot, { creep }, 63, 500), creep, "a swing under way is not dropped")
+end)
+
+T.test(
+	"deny pick in range: a creep only an enemy hero hits is denied early before its killing hit (game 106)",
+	function()
+		local Deny, bot, creep, state = setup(80, false)
+		Stub.time = 1200
+		-- No creep or tower on it (no early swing before); the hero's 30 at 1.5, 3.2 and 4.9 s kill it, 20 HP before
+		-- the last: our 60 can land first.
+		local enemy = attackingHero(creep, 30)
+		enemy.GetLastAttackTime = function()
+			return GameTime() - 0.2
+		end
+		T.eq(Deny.Pick(bot, { creep }, 63, 500), creep, "beat the hero: early deny")
+		T.eq(bot._denyPick.early, true)
+		T.eq(bot._denyPick.heroBeat, true)
+		local beat = 0
+		for _, line in ipairs(Stub.printed) do
+			if string.find(line, "deny-hero-beat class=early", 1, true) then
+				beat = beat + 1
+			end
+		end
+		T.eq(beat, 1, "[SHy-LH] deny-hero-beat class=early")
+		-- The per-frame prediction counts the hero's hits not released yet that land before ours.
+		Deny.Order(bot, creep, 500)
+		T.eq(state.orders[1], "attack-creep")
+		T.eq(bot._lhTiming.heroHits, Deny.HeroHitsBefore, "armed with the hero hits")
+		T.eq(Deny.HeroHitsBefore(bot, creep, 0.5), 0, "its next lands at 1.5 s, after ours")
+		T.eq(Deny.HeroHitsBefore(bot, creep, 2.0), 30, "one hit by 2 s")
+		T.eq(Deny.HeroHitsBefore(bot, creep, 3.5), 60, "two hits by 3.5 s")
+	end
+)

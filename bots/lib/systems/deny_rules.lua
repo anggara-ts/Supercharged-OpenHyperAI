@@ -92,7 +92,8 @@ end
 -- before our planned hit; the old estimate spread the enemy creeps' and towers' hits evenly over time and left heroes
 -- out). hitters: one per hit source, { hit (after armour), first (s until its next hit lands), interval (s per attack;
 -- nil: one hit only, an attack in flight), kind }. The hits are played in time order until the HP is gone. Returns the
--- time and the kind of the killing hit, or math.huge and nil when they do not kill it within DEATH_HORIZON s.
+-- time and the kind of the killing hit, or math.huge and nil when they do not kill it within DEATH_HORIZON s. Third
+-- value (game 106 fix): the creep's HP just before the killing hit (nil when nothing kills it).
 DenyRules.DEATH_HORIZON = 6
 function DenyRules.DeathTime(hp, hitters)
 	if hp <= 0 then
@@ -120,9 +121,10 @@ function DenyRules.DeathTime(hp, hitters)
 		if soonest == nil or soonest.at > DenyRules.DEATH_HORIZON then
 			return math.huge, nil
 		end
+		local before = left
 		left = left - soonest.hit
 		if left <= 0 then
-			return soonest.at, soonest.kind
+			return soonest.at, soonest.kind, before
 		end
 		if type(soonest.interval) == "number" and soonest.interval > 0 then
 			soonest.at = soonest.at + math.max(0.1, soonest.interval)
@@ -131,6 +133,32 @@ function DenyRules.DeathTime(hp, hitters)
 		end
 	end
 	return math.huge, nil
+end
+
+-- An in-range deny against an enemy hero's hit (#71 game 106: in-range denies got fell from 52 to 38, and 21 of the
+-- 52 in-range misses were killed by an enemy hero; Keeper of the Light mid had 3 denies by 10:00, 10 of his 15
+-- in-range misses killer=hero). Before, the in-range pick read the creep's death from the enemy creeps and towers
+-- only, and an early swing needed a creep or tower hitting it, so a creep only Lina hit was waited on until her next
+-- hit took it. delay: s until our hit lands if we swing now; death, kind, hpBefore: DenyRules.DeathTime over every
+-- other hitter, enemy heroes included; ourHit: our hit after armour; sure: the pick already reads our hit as killing
+-- it when it lands (that read and DeathTime count the creeps' swings apart, so then only a hero hit landing first
+-- skips it). Returns
+--   "hero-first"  an enemy hero's hit kills it before ours can: it lands first (death <= delay), or the creep's HP
+--                 just before it is still at or above our hit (no moment when ours kills): skip the creep;
+--   "beat"        its killing hit lands after ours can, with a moment before it when our hit kills: an early swing
+--                 is allowed (the per-frame timing, which now counts the hero's coming hits, releases it then);
+--   nil           no enemy hero's hit kills it (as before).
+function DenyRules.InRangeHero(delay, death, kind, hpBefore, ourHit, sure)
+	if kind ~= "hero" or type(death) ~= "number" or death == math.huge or type(delay) ~= "number" then
+		return nil
+	end
+	if death <= delay then
+		return "hero-first"
+	end
+	if not sure and type(hpBefore) == "number" and type(ourHit) == "number" and hpBefore >= ourHit then
+		return "hero-first"
+	end
+	return "beat"
 end
 
 -- A walk-in already under way (#71 game 105: 63 of the 87 walk-in misses with no attack came within 3 s after a

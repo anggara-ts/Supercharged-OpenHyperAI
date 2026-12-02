@@ -433,11 +433,27 @@ local function backupCoreOf(st)
 	return core
 end
 
+-- A deny's enemy-hero hits not released yet that land before ours (#71 game 106 fix: st.heroHits, deny_timing.lua
+-- X.HeroHitsBefore via Arm's info.heroHits; nil for a last hit): lower the predicted HP, and kill it first when they
+-- take the rest. Hits already in flight are in X.Predict.
+local function withHeroHits(bot, st, delay, predictedHp, incomingKills)
+	if st.heroHits == nil then
+		return predictedHp, incomingKills
+	end
+	local extra = st.heroHits(bot, st.creep, delay)
+	if type(extra) ~= "number" or extra <= 0 then
+		return predictedHp, incomingKills
+	end
+	predictedHp = predictedHp - extra
+	return predictedHp, incomingKills or predictedHp <= 1
+end
+
 -- Classify the hit if the bot attacked now (fresh attack: turn, walk, wind-up, flight).
 local function classifyNow(bot, st)
 	local delay = Fu.GetAttackProDelayTime(bot, st.creep)
 	local predictedHp, ourHit, incomingKills, swingKill, _, skippedKill =
 		X.Predict(st.creep, st.damage, delay, X.TowerShotBefore(bot, st.creep, delay), nil, Fu.GetPosition(bot))
+	predictedHp, incomingKills = withHeroHits(bot, st, delay, predictedHp, incomingKills)
 	local class = X.Yield(
 		bot,
 		st.creep,
@@ -668,7 +684,8 @@ local function overlayOwns(bot)
 end
 X.OverlayOwns = overlayOwns
 
--- The laning Think orders (or keeps) a last hit on creep. info = { damage, allowEarly, walk }. Returns the state.
+-- The laning Think orders (or keeps) a last hit on creep. info = { damage, allowEarly, walk, backupCore, heroHits (a
+-- deny: deny_timing.lua X.HeroHitsBefore) }. Returns the state.
 function X.Arm(bot, creep, info)
 	if overlayOwns(bot) then
 		return nil
@@ -689,6 +706,7 @@ function X.Arm(bot, creep, info)
 	st.damage = info.damage
 	st.allowEarly = info.allowEarly and X.EarlyAllowed(bot)
 	st.backupCore = info.backupCore
+	st.heroHits = info.heroHits
 	-- "decided": the release is decided and the swing still plays; it stays until the release is seen.
 	if
 		st.phase == "hold"
@@ -884,6 +902,7 @@ local function watchWindup(bot, st, now, recheck)
 	local delay = math.max(0, remaining) + X.TravelTime(bot, st.creep)
 	local predictedHp, ourHit, incomingKills, swingKill, swings =
 		X.Predict(st.creep, st.damage, delay, X.TowerShotBefore(bot, st.creep, delay))
+	predictedHp, incomingKills = withHeroHits(bot, st, delay, predictedHp, incomingKills)
 	-- An ally winding up on it that the bot leaves it to (#71, LastHitRules.WindupYield): stopped at the last look.
 	local yieldWhy, yieldTo = windupYield(bot, swings, swingKill, delay)
 	local core = backupCoreOf(st)

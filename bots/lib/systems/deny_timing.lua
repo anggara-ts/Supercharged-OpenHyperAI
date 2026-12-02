@@ -5,7 +5,7 @@
 -- attack point when it would not kill. The order stays as before: supports deny first, cores after a last hit.
 -- Logs (X.Track, once per attempt when the creep dies):
 --   [SHy-LH] deny got|missed|cancelled|dropped expect= took= creep-hp= dmg= launch= walk= early= cancels= kind= pos=
---     killer= phase= drop=
+--     killer= phase= drop= hero=
 --     expect= when our hit was planned to land (s from the order), took= when the creep died (s from the order),
 --     launch= s from the order to our first attack (-1: none). "deny got expect=" never contains the last-hit line's
 --     "got creep-hp=". killer= (game 105 fix) who most likely killed it: inferred at the last look while it lived, as
@@ -13,7 +13,8 @@
 --     tower, hero = an enemy hero, ally; our own hits are left out, self only on got; none = no other hitter;
 --     a spell is not seen). phase= the last-hit timing's phase on this creep at that look (walk, attack, windup, hold,
 --     decided, released; off: not timing it; mode: the bot was not laning). drop= the skip that gave the walk-in up
---     (dropped), else -.
+--     (dropped), else -. hero= (game 106 fix) beat: an in-range deny taken against an enemy hero's killing hit that
+--     lands after ours can (DenyRules.InRangeHero), else -.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rules")
 local LastHitTiming = require(GetScriptDirectory() .. "/lib/systems/last_hit_timing")
@@ -43,11 +44,61 @@ local function hitterKind(bot, unit)
 	return "creep"
 end
 
+-- An enemy hero's next hit on the creep, read for an in-range deny (#71 game 106 fix): s until it lands, its hit after
+-- armour and its s per attack. Its release: when its wind-up ends if it is seen winding up on it (GetAnimActivity /
+-- GetAnimCycle, LastHitRules.SwingRemaining; on an enemy hero unverified, a non-number falls back), else a full
+-- wind-up from now at the earliest, and not before its attack cooldown ends (GetLastAttackTime + seconds per attack),
+-- after its walk into attack range; plus a ranged hit's flight. unitHitter's early end (release now) is right for
+-- opening a walk-in, but in range it would give up denies the bot wins.
+local HERO_ATTACK_ACTIVITY = 1503
+function X.HeroNextHit(creep, hero, now)
+	local attackSpeed = math.max(0.1, hero:GetAttackSpeed() or 1)
+	local attackPoint = hero:GetAttackPoint() or 0
+	local point = attackPoint / attackSpeed
+	local interval = hero:GetSecondsPerAttack()
+	local lastAttack = hero:GetLastAttackTime()
+	local since = type(lastAttack) == "number" and now - lastAttack or nil
+	local hasInterval = type(interval) == "number" and interval > 0
+	local distance = GetUnitToUnitDistance(hero, creep)
+	local range = hero:GetAttackRange()
+	local walk = math.max(0, distance - range - creep:GetBoundingRadius())
+		/ math.max(100, hero:GetCurrentMovementSpeed())
+	local release = nil
+	if walk <= 0 and hero:GetAnimActivity() == HERO_ATTACK_ACTIVITY then
+		local cycle = hero:GetAnimCycle()
+		local remaining = type(cycle) == "number"
+				and LastHitRules.SwingRemaining(attackPoint, attackSpeed, cycle, since, hasInterval and interval or nil)
+			or nil
+		if remaining ~= nil then
+			release = now + remaining
+		end
+	end
+	if release == nil then
+		release = now + walk + point
+		if since ~= nil and hasInterval then
+			release = math.max(release, lastAttack + interval)
+		end
+	end
+	local flight = 0
+	local speed = hero:GetAttackProjectileSpeed()
+	if range > 320 and type(speed) == "number" and speed > 0 then
+		flight = math.min(distance, range) / speed
+	end
+	return release - now + flight,
+		creep:GetActualIncomingDamage(hero:GetAttackDamage(), DAMAGE_TYPE_PHYSICAL),
+		hasInterval and interval or nil
+end
+
 -- A unit attacking the creep as a hitter for DenyRules.DeathTime: its hit after armour, when its next hit lands
 -- (its next release, GetLastAttackTime + seconds per attack and at the earliest now, plus a ranged unit's flight) and
 -- its seconds per attack. A unit that has not attacked for a full attack (it just turned to the creep) is read as
--- releasing now: the early end, so a walk-in is not opened on it.
-local function unitHitter(bot, creep, unit, now)
+-- releasing now: the early end, so a walk-in is not opened on it. precise (in-range denies, game 106 fix): an enemy
+-- hero is read by X.HeroNextHit instead.
+local function unitHitter(bot, creep, unit, now, precise)
+	if precise and unit:IsHero() and unit:GetTeam() ~= bot:GetTeam() then
+		local first, hit, perAttack = X.HeroNextHit(creep, unit, now)
+		return { hit = hit, first = first, interval = perAttack, kind = "hero" }
+	end
 	local interval = unit:GetSecondsPerAttack()
 	local release = now
 	local lastAttack = unit:GetLastAttackTime()
@@ -71,8 +122,8 @@ end
 -- / speed), the enemy lane creeps and towers attacking it, and the heroes in heroes (a list; nil: none) attacking it.
 -- withSelf: the bot's own attacks too (killer=); the pick leaves them out. Returns the hitters (DenyRules.DeathTime),
 -- the enemy creeps' and towers' damage per second (as before: the early-swing gate and DenyRules.HeroFirst) and the
--- damage in flight from others than the bot.
-function X.Hitters(bot, creep, heroes, withSelf)
+-- damage in flight from others than the bot. precise: enemy heroes read by X.HeroNextHit (in-range denies).
+function X.Hitters(bot, creep, heroes, withSelf, precise)
 	local now = GameTime()
 	local hitters = {}
 	local dps = 0
@@ -102,7 +153,7 @@ function X.Hitters(bot, creep, heroes, withSelf)
 	end
 	local function add(unit, countDps)
 		if Fu.IsValid(unit) and unit:GetAttackTarget() == creep and (withSelf or unit ~= bot) then
-			local hitter = unitHitter(bot, creep, unit, now)
+			local hitter = unitHitter(bot, creep, unit, now, precise)
 			hitters[#hitters + 1] = hitter
 			if countDps then
 				dps = dps + hitter.hit / math.max(0.1, hitter.interval or 1)
@@ -128,11 +179,37 @@ end
 
 -- When the creep dies to the other hitters (X.Hitters with heroes; our own hits not counted) and the kind of the
 -- killing hit, plus the enemy creeps' and towers' damage per second and the damage in flight. Before (game 105): the
--- enemy creeps' and towers' damage per second spread evenly (LastHitRules.DeathEta), heroes left out.
-function X.DeathEta(bot, creep, heroes)
-	local hitters, dps, inFlight = X.Hitters(bot, creep, heroes, false)
-	local death, kind = DenyRules.DeathTime(creep:GetHealth(), hitters)
-	return death, dps, kind, inFlight
+-- enemy creeps' and towers' damage per second spread evenly (LastHitRules.DeathEta), heroes left out. precise: as
+-- X.Hitters. Fifth value: the creep's HP just before the killing hit (DenyRules.DeathTime).
+function X.DeathEta(bot, creep, heroes, precise)
+	local hitters, dps, inFlight = X.Hitters(bot, creep, heroes, false, precise)
+	local death, kind, hpBefore = DenyRules.DeathTime(creep:GetHealth(), hitters)
+	return death, dps, kind, inFlight, hpBefore
+end
+
+-- The damage of the enemy heroes' hits on creep that are not released yet and land within delay s (#71 game 106 fix;
+-- X.HeroNextHit: its next hit, then one every s per attack). Hits already in flight are left out: the last-hit
+-- prediction counts them (Fu.GetTotalAttackWillRealDamage). Read by the per-frame deny timing (info.heroHits on
+-- LastHitTiming.Arm) and by the in-range pick on a creep an enemy hero kills after our hit can land.
+function X.HeroHitsBefore(bot, creep, delay)
+	if creep == nil or creep:IsNull() or type(delay) ~= "number" then
+		return 0
+	end
+	local now = GameTime()
+	local total = 0
+	for _, hero in pairs(Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(hero) and hero:GetAttackTarget() == creep then
+			local first, hit, interval = X.HeroNextHit(creep, hero, now)
+			if type(hit) == "number" and hit > 0 and first < delay then
+				local hits = 1
+				if interval ~= nil then
+					hits = 1 + math.floor((delay - first) / math.max(0.1, interval))
+				end
+				total = total + hits * hit
+			end
+		end
+	end
+	return total
 end
 
 -- Whether a visible enemy hero takes the creep before our walk-in lands (DenyRules.HeroFirst: its hits kill the creep
@@ -228,9 +305,10 @@ function X.Cancels(bot, creep)
 	return cancels
 end
 
--- [SHy-LH] deny-skip why=walk-late|harassed|hero-near|kept-harassed|cancels: a deny not opened (once per 3 s per bot).
--- hero-eta= the fastest enemy hero's time to hit the creep (-1: none read); underway=1: a walk-in under way given up
--- (DenyRules.WalkOnSkip; its attempt ends as deny dropped).
+-- [SHy-LH] deny-skip why=walk-late|harassed|hero-near|kept-harassed|cancels|hero-first: a deny not opened (once per
+-- 3 s per bot). hero-eta= the fastest enemy hero's time to hit the creep (-1: none read; hero-first, game 106 fix: the
+-- time of the enemy hero's killing hit on an in-range creep, DenyRules.InRangeHero); underway=1: a walk-in under way
+-- given up (DenyRules.WalkOnSkip; its attempt ends as deny dropped).
 function X.LogSkip(bot, why, creep, expect, death, heroEta, underway)
 	local now = DotaTime()
 	if now < (bot._denySkipLogAt or -99) then
@@ -251,6 +329,38 @@ function X.LogSkip(bot, why, creep, expect, death, heroEta, underway)
 			Fu.GetPosition(bot),
 			heroEta or -1,
 			underway and 1 or 0
+		)
+	)
+end
+
+-- Our swing on creep is winding up, or its release is decided (the per-frame timing owns it).
+function X.SwingingOn(bot, creep)
+	local st = bot._lhTiming
+	return st ~= nil and st.creep == creep and (st.phase == "windup" or st.phase == "decided")
+end
+
+-- [SHy-LH] deny-hero-beat (game 106 fix): an in-range deny taken against an enemy hero's killing hit that lands after
+-- ours can (DenyRules.InRangeHero "beat"), once per 3 s per bot. class= sure|early; expect= our landing if we swing
+-- now; death= the hero's killing hit; hp-before= the creep's HP just before it; hit= ours.
+function X.LogHeroBeat(bot, creep, class, expect, death, hpBefore, ourHit)
+	local now = DotaTime()
+	if now < (bot._denyHeroBeatLogAt or -99) then
+		return
+	end
+	bot._denyHeroBeatLogAt = now + 3
+	pcall(
+		print,
+		string.format(
+			"[SHy-LH] t=%.0f %s deny-hero-beat class=%s creep-hp=%d expect=%.2f death=%.2f hp-before=%.0f hit=%.0f pos=%d",
+			now,
+			heroName(bot),
+			class,
+			creep:GetHealth(),
+			expect,
+			math.min(death, 99),
+			hpBefore or -1,
+			ourHit or 0,
+			Fu.GetPosition(bot)
 		)
 	)
 end
@@ -291,8 +401,8 @@ end
 function X.Pick(bot, creeps, damage, attackRange)
 	damage = damage - 3
 	local allowEarly = LastHitTiming.EarlyAllowed(bot)
-	-- Read on the first walk-in only.
-	local harassed, heroes, enemies = false, nil, nil
+	-- The heroes near the bot: read on the first deniable creep; the harass read on the first walk-in only.
+	local harassed, harassRead, heroes, enemies = false, false, nil, nil
 	local best = nil
 	for _, creep in pairs(creeps or {}) do
 		if
@@ -316,25 +426,55 @@ function X.Pick(bot, creeps, damage, attackRange)
 							and attackRange / projectileSpeed
 						or 0
 				)
-				if heroes == nil then
+				if not harassRead then
+					harassRead = true
 					harassed = bot:WasRecentlyDamagedByAnyHero(DenyRules.HARASS_SECONDS)
-					enemies = Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}
-					heroes = {}
-					for _, hero in pairs(enemies) do
+				end
+			end
+			if heroes == nil then
+				enemies = Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}
+				heroes = {}
+				for _, hero in pairs(enemies) do
+					heroes[#heroes + 1] = hero
+				end
+				for _, hero in pairs(Fu.GetNearbyHeroes(bot, 1600, false, BOT_MODE_NONE) or {}) do
+					if hero ~= bot then
 						heroes[#heroes + 1] = hero
-					end
-					for _, hero in pairs(Fu.GetNearbyHeroes(bot, 1600, false, BOT_MODE_NONE) or {}) do
-						if hero ~= bot then
-							heroes[#heroes + 1] = hero
-						end
 					end
 				end
 			end
 			local predictedHp, ourHit, incomingKills =
 				LastHitTiming.Predict(creep, damage, delay, LastHitTiming.TowerShotBefore(bot, creep, delay))
-			-- Heroes (enemies and allies attacking it) only for a walk-in: the in-range deny is timed per frame.
-			local death, dps, _, inFlight = X.DeathEta(bot, creep, walk and heroes or nil)
-			local class = DenyRules.Classify(predictedHp, ourHit, incomingKills, allowEarly, dps)
+			-- Heroes (enemies and allies attacking it) in the death estimate. In range (game 106 fix; before: no heroes,
+			-- the in-range deny was left to the per-frame timing) an enemy hero's next hit is read by X.HeroNextHit.
+			local death, dps, killKind, inFlight, hpBefore = X.DeathEta(bot, creep, heroes, not walk)
+			local earlyDps = dps
+			-- In range, an enemy hero's hit that kills the creep (DenyRules.InRangeHero, game 106 fix): "beat" (ours can
+			-- land first, with a moment when it kills): its hits before ours count, and an early swing is allowed with
+			-- no creep or tower on it; "hero-first": skipped below.
+			local heroCase = nil
+			if not walk then
+				heroCase = DenyRules.InRangeHero(
+					delay,
+					death,
+					killKind,
+					hpBefore,
+					ourHit,
+					not incomingKills and ourHit > predictedHp
+				)
+				if heroCase == "beat" then
+					predictedHp = predictedHp - X.HeroHitsBefore(bot, creep, delay)
+					earlyDps = math.max(dps, 1)
+				end
+			end
+			local class = DenyRules.Classify(predictedHp, ourHit, incomingKills, allowEarly, earlyDps)
+			if class ~= nil and heroCase == "beat" then
+				X.LogHeroBeat(bot, creep, class, delay, death, hpBefore, ourHit)
+			elseif class ~= nil and heroCase == "hero-first" and not X.SwingingOn(bot, creep) then
+				-- A swing of ours already winding up on it (or its release decided) is left to the per-frame timing.
+				class = nil
+				X.LogSkip(bot, "hero-first", creep, delay, death, death, false)
+			end
 			local givenUp = X.Remembered(bot, creep)
 			-- A walk-in that lands too close to the creep's death, under hero harass, or that an enemy hero beats
 			-- (DenyRules.WalkInSkip, games 103-104): not opened ([SHy-LH] deny-skip). A creep skipped under harass
@@ -393,6 +533,7 @@ function X.Pick(bot, creeps, damage, attackRange)
 						kind = kind,
 						early = class == "early",
 						allowEarly = allowEarly and not capped,
+						heroBeat = heroCase == "beat",
 					}
 				end
 			end
@@ -420,6 +561,7 @@ local function noteAttempt(bot, creep, pick, walk)
 		walk = walk,
 		early = pick ~= nil and pick.early or false,
 		kind = pick ~= nil and pick.kind or LastHitRules.CreepKind(creep:GetUnitName()),
+		heroBeat = pick ~= nil and pick.heroBeat or false,
 		cancels = 0,
 	}
 end
@@ -441,6 +583,8 @@ function X.Order(bot, creep, attackRange)
 	local info = {
 		damage = pick ~= nil and pick.damage or bot:GetAttackDamage() - 3,
 		allowEarly = pick ~= nil and pick.allowEarly and givenUp ~= "cancels" or false,
+		-- The enemy heroes' coming hits on it, counted by the per-frame prediction (game 106 fix).
+		heroHits = X.HeroHitsBefore,
 		walk = false,
 	}
 	local distance = GetUnitToUnitDistance(bot, creep)
@@ -550,7 +694,7 @@ function X.Track(bot)
 	pcall(
 		print,
 		string.format(
-			"[SHy-LH] t=%.0f %s deny %s expect=%.2f took=%.2f creep-hp=%d dmg=%d launch=%.2f walk=%d early=%s cancels=%d kind=%s pos=%d killer=%s phase=%s drop=%s",
+			"[SHy-LH] t=%.0f %s deny %s expect=%.2f took=%.2f creep-hp=%d dmg=%d launch=%.2f walk=%d early=%s cancels=%d kind=%s pos=%d killer=%s phase=%s drop=%s hero=%s",
 			now,
 			heroName(bot),
 			result,
@@ -566,7 +710,8 @@ function X.Track(bot)
 			Fu.GetPosition(bot),
 			got and "self" or (attempt.killer or "none"),
 			attempt.phase or "off",
-			attempt.dropped or "-"
+			attempt.dropped or "-",
+			attempt.heroBeat and "beat" or "-"
 		)
 	)
 end
