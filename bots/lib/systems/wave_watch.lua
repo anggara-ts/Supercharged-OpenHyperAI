@@ -7,10 +7,24 @@
 --   WaveWatch.Update()          rebuild the team's waves and claims when due (farm GetDesire calls it)
 --   WaveWatch.ClaimFor(bot)     the claim this bot holds (it takes it by asking): { lane, tier, loc, how, tpTo, ... }
 --   WaveWatch.EnemyCreepsNear(loc, radius)   enemy lane creeps seen near loc in the last scan
--- Logs: [SHy-FARM] wave-claim (the claimer took it), wave-result (the claim ended), wave-skip (a threat nobody takes).
+-- Logs: [SHy-FARM] wave-claim (the claimer took it), wave-result (the claim ended), wave-skip (a threat nobody takes),
+-- wave-claim-resume (the claimer is back after another mode), wave-gather-keep (a Roshan gather bot kept: the fit).
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local DangerMap = require(GetScriptDirectory() .. "/lib/systems/danger_map")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/wave_watch_rules")
+-- The Roshan take's group fit (#87's bots/lib/systems/roshan_rules.lua). Optional: a build without it keeps the count
+-- rule of Rules.RoshanSpare. Asked once.
+local roshanRulesLoaded, RoshanRules = false, nil
+local function GetRoshanRules()
+	if not roshanRulesLoaded then
+		roshanRulesLoaded = true
+		local ok, module = pcall(require, GetScriptDirectory() .. "/lib/systems/roshan_rules")
+		if ok and type(module) == "table" and type(module.GroupFit) == "function" then
+			RoshanRules = module
+		end
+	end
+	return RoshanRules
+end
 
 local WaveWatch = { byTeam = {}, REFRESH = 1, Rules = Rules }
 
@@ -126,6 +140,79 @@ local function SeenNear(loc)
 	return #Fu.GetLastSeenEnemiesNearLoc(loc, 1600) + DangerMap.SeenDanger(loc)
 end
 
+local PUSH_MODES = nil
+local function PushModeLane(mode)
+	PUSH_MODES = PUSH_MODES
+		or {
+			[BOT_MODE_PUSH_TOWER_TOP] = LANE_TOP,
+			[BOT_MODE_PUSH_TOWER_MID] = LANE_MID,
+			[BOT_MODE_PUSH_TOWER_BOT] = LANE_BOT,
+		}
+	return PUSH_MODES[mode]
+end
+
+-- Is this allied bot in the team's push group: in a push mode, or raised into a group push in the last 2s (the strength
+-- push's join, bot._strengthPushAt; #87's advantage windows and group pushes, bot._groupPushJoin)?
+local function InPushGroup(unit, now)
+	if PushModeLane(unit:GetActiveMode()) ~= nil then
+		return true
+	end
+	if now - (unit._strengthPushAt or -999) <= 2 then
+		return true
+	end
+	local join = unit._groupPushJoin
+	return join ~= nil and now - (join.at or -999) <= 2
+end
+
+-- The team's push: { active = Rules.PUSH_GROUP or more allied bots in the push group, size, names = { [unitName] =
+-- true }, lane = the lane most of them push (push modes), tier = the enemy's outermost living tower tier on it (4: none
+-- left, the base) }.
+local ENEMY_LANE_TOWERS = nil
+local function PushGroupState(team, now)
+	local push = { active = false, size = 0, names = {}, lane = nil, tier = nil }
+	local laneCount = {}
+	for i = 1, #(GetTeamPlayers(team) or {}) do
+		local member = GetTeamMember(i)
+		if
+			member ~= nil
+			and not member:IsNull()
+			and member:IsAlive()
+			and member:IsBot()
+			and not member:IsIllusion()
+			and not Fu.IsMeepoClone(member)
+			and InPushGroup(member, now)
+		then
+			push.size = push.size + 1
+			push.names[member:GetUnitName()] = true
+			local lane = PushModeLane(member:GetActiveMode())
+			if lane ~= nil then
+				laneCount[lane] = (laneCount[lane] or 0) + 1
+				if push.lane == nil or laneCount[lane] > laneCount[push.lane] then
+					push.lane = lane
+				end
+			end
+		end
+	end
+	push.active = push.size >= Rules.PUSH_GROUP
+	if push.active and push.lane ~= nil then
+		ENEMY_LANE_TOWERS = ENEMY_LANE_TOWERS
+			or {
+				[LANE_TOP] = { TOWER_TOP_1, TOWER_TOP_2, TOWER_TOP_3 },
+				[LANE_MID] = { TOWER_MID_1, TOWER_MID_2, TOWER_MID_3 },
+				[LANE_BOT] = { TOWER_BOT_1, TOWER_BOT_2, TOWER_BOT_3 },
+			}
+		push.tier = 4
+		for tier, id in ipairs(ENEMY_LANE_TOWERS[push.lane] or {}) do
+			local tower = GetTower(GetOpposingTeam(), id)
+			if tower ~= nil and tower:IsAlive() then
+				push.tier = tier
+				break
+			end
+		end
+	end
+	return push
+end
+
 local function OnJob(unit, lane)
 	local mode = unit:GetActiveMode()
 	if mode == BOT_MODE_FARM then
@@ -181,7 +268,7 @@ local function EndClaim(state, lane, claim, why, now)
 	pcall(
 		print,
 		string.format(
-			"[SHy-FARM] t=%.0f %s wave-result lane=%s tier=%d cleared=%s towerHit=%d why=%s lasted=%.0f how=%s",
+			"[SHy-FARM] t=%.0f %s wave-result lane=%s tier=%d cleared=%s towerHit=%d why=%s lasted=%.0f how=%s kind=%s busyMode=%s",
 			now,
 			claim.byName,
 			LaneName(lane),
@@ -190,7 +277,9 @@ local function EndClaim(state, lane, claim, why, now)
 			math.floor(hpLost),
 			why,
 			now - claim.at,
-			claim.how
+			claim.how,
+			tostring(claim.kind),
+			why == "busy" and tostring(claim.busyMode) or "-"
 		)
 	)
 end
@@ -213,10 +302,28 @@ local function TickClaims(state, waves, enemyCreeps, now)
 		end
 		local atWave = alive and GetUnitToLocationDistance(unit, claim.loc) or math.huge
 		local onJob = alive and OnJob(unit, lane)
+		-- A short other mode keeps the claim with this bot (Rules.BUSY_SECONDS, 10s): its farm desire asks for it
+		-- again, and `wave-claim-resume` shows the bot came back (#333, game 101 item 2).
 		if onJob then
+			if claim.busySince ~= nil and claim.acked then
+				pcall(
+					print,
+					string.format(
+						"[SHy-FARM] t=%.0f %s wave-claim-resume lane=%s tier=%d away=%.1f busyMode=%s atWave=%d",
+						now,
+						claim.byName,
+						LaneName(lane),
+						claim.tier,
+						now - claim.busySince,
+						tostring(claim.busyMode),
+						math.floor(atWave)
+					)
+				)
+			end
 			claim.busySince = nil
-		elseif claim.busySince == nil then
+		elseif claim.busySince == nil and claim.acked then
 			claim.busySince = now
+			claim.busyMode = alive and unit:GetActiveMode() or nil
 		end
 		local why = Rules.ClaimEnd({
 			age = now - claim.at,
@@ -244,6 +351,7 @@ local function RoshanGatherState(team)
 		return nil
 	end
 	local inRoshan, grouped = 0, 0
+	local members = {}
 	for i = 1, #(GetTeamPlayers(team) or {}) do
 		local member = GetTeamMember(i)
 		if
@@ -257,6 +365,7 @@ local function RoshanGatherState(team)
 			if GetUnitToLocationDistance(member, pit) <= Rules.GATHER_RING then
 				grouped = grouped + 1
 			end
+			members[#members + 1] = member
 		end
 	end
 	if inRoshan == 0 then
@@ -266,13 +375,56 @@ local function RoshanGatherState(team)
 	local hit = roshan ~= nil and Fu.Utils.IsValidUnit(roshan) and roshan:GetHealth() < roshan:GetMaxHealth()
 	-- mode_roshan_generic.lua GatherMinimum (a chunk local there): 2 late, 3 mid, 4 early game.
 	local min = Fu.IsLateGame() and 2 or (Fu.IsMidGame() and 3 or 4)
-	return { pit = pit, inRoshan = inRoshan, grouped = grouped, min = min, hit = hit }
+	return {
+		pit = pit,
+		inRoshan = inRoshan,
+		grouped = grouped,
+		min = min,
+		hit = hit,
+		members = members,
+		roshan = roshan,
+	}
+end
+
+-- The Roshan take's group fit (RoshanRules.GroupFit, #87) of the bots in the Roshan mode without `except`, with the
+-- inputs mode_roshan_generic.lua's GroupFitAt gives it: each member's HP, Roshan's damage on them (the last seen
+-- estimate, GameStates.roshDpsSeen, else RoshanRules.FALLBACK_DPS), their right-click damage per second, and Roshan's
+-- HP (seen, else 6000 + 130 per minute as there). Returns ok (nil: no fit model in this build) and the why.
+local function RoshanFitWithout(gather, except)
+	local roshanRules = GetRoshanRules()
+	if roshanRules == nil then
+		return nil, "no-fit-model"
+	end
+	local states = Fu.Utils.GameStates or {}
+	local members, groupDps = {}, 0
+	for _, member in ipairs(gather.members or {}) do
+		if member ~= except and member:GetUnitName() ~= except:GetUnitName() then
+			local secondsPerAttack = member:GetSecondsPerAttack()
+			if secondsPerAttack ~= nil and secondsPerAttack > 0 then
+				groupDps = groupDps + member:GetAttackDamage() / secondsPerAttack
+			end
+			members[#members + 1] = {
+				hp = member:GetHealth(),
+				maxHp = member:GetMaxHealth(),
+				roshDps = states.roshDpsSeen or roshanRules.FALLBACK_DPS,
+			}
+		end
+	end
+	local roshMax = 6000 + 130 * math.max(0, DotaTime() / 60)
+	local roshHp = roshMax
+	local roshan = gather.roshan
+	if roshan ~= nil and Fu.Utils.IsValidUnit(roshan) and roshan:CanBeSeen() then
+		roshHp, roshMax = roshan:GetHealth(), roshan:GetMaxHealth()
+	end
+	local ok, why = roshanRules.GroupFit({ members = members, groupDps = groupDps, roshHp = roshHp, roshMax = roshMax })
+	return ok == true, why
 end
 
 -- Candidates for a wave at (x, y) on lane: allied bots out of the laning phase, over half HP, no enemy hero near them,
 -- not holding another claim and not skipped for this lane. A bot in a Roshan gather is one only while the gather can
 -- spare it (Rules.RoshanSpare). eta: the wave's seconds to the tower (travel may take the TP to make it in time).
-local function Candidates(state, team, lane, x, y, tower, now, eta)
+-- push: PushGroupState (inPush marks a bot of the team's push group, Rules.PickClaimer).
+local function Candidates(state, team, lane, x, y, tower, now, eta, push)
 	local list = {}
 	local loc = Vector(x, y, 0)
 	local towerToWave = GetUnitToLocationDistance(tower, loc)
@@ -300,15 +452,37 @@ local function Candidates(state, team, lane, x, y, tower, now, eta)
 				towerToWave,
 				eta + Rules.ARRIVE_SLACK
 			)
-			local spare = false
+			local spare, fitWhy = false, nil
 			if gather ~= nil and member:GetActiveMode() == BOT_MODE_ROSHAN then
-				spare = Rules.RoshanSpare({
+				local g = {
 					inRoshan = gather.inRoshan,
 					grouped = gather.grouped,
 					min = gather.min,
 					atPit = GetUnitToLocationDistance(member, gather.pit) <= Rules.GATHER_RING,
 					hit = gather.hit,
-				})
+				}
+				-- The fit only when the count would let it go (#333, game 101 t=1596-1613: the spare broke the take's
+				-- tank check).
+				if Rules.RoshanSpare(g) then
+					g.fitWithout, fitWhy = RoshanFitWithout(gather, member)
+					spare = Rules.RoshanSpare(g)
+					local key = lane .. "gather-fit"
+					if not spare and now >= (state.skipLogAt[key] or -999) then
+						state.skipLogAt[key] = now + 20
+						pcall(
+							print,
+							string.format(
+								"[SHy-FARM] t=%.0f %s wave-gather-keep lane=%s inRoshan=%d min=%d why=%s",
+								now,
+								ShortName(member),
+								LaneName(lane),
+								gather.inRoshan,
+								gather.min,
+								tostring(fitWhy)
+							)
+						)
+					end
+				end
 			end
 			list[#list + 1] = {
 				unit = member,
@@ -316,6 +490,8 @@ local function Candidates(state, team, lane, x, y, tower, now, eta)
 				farming = member:GetActiveMode() == BOT_MODE_FARM,
 				free = IsFree(member),
 				gather = spare,
+				fitWhy = fitWhy,
+				inPush = push ~= nil and push.names[member:GetUnitName()] == true,
 				secs = secs,
 				how = how,
 			}
@@ -376,6 +552,7 @@ local function Rebuild(state, team, now)
 		waves[lane] = LaneWave(enemyCreeps, lane)
 	end
 	TickClaims(state, waves, enemyCreeps, now)
+	local push = PushGroupState(team, now)
 	for _, lane in ipairs({ LANE_TOP, LANE_MID, LANE_BOT }) do
 		local wave = waves[lane]
 		local tower, tier = OuterTower(team, lane)
@@ -393,12 +570,32 @@ local function Rebuild(state, team, now)
 				danger = DangerMap.FarmSkip(GetBot(), loc, false, true),
 				farSide = DangerMap.FarSide(loc),
 			})
-			if threat then
-				local candidates = Candidates(state, team, lane, wave.x, wave.y, tower, now, eta)
+			local towerHp = tower:GetHealth() / math.max(1, tower:GetMaxHealth())
+			if threat and Rules.PushDeepSkip(tier, towerHp, push.active and push.tier or nil) then
+				-- #333, game 101: a healthy T1 holds its wave while the team pushes a T3 or deeper.
+				LogSkip(
+					state,
+					lane,
+					tier,
+					eta,
+					"push-deep",
+					now,
+					string.format("towerHp=%.2f pushLane=%s pushTier=%d", towerHp, LaneName(push.lane), push.tier)
+				)
+			elseif threat then
+				local candidates = Candidates(state, team, lane, wave.x, wave.y, tower, now, eta, push)
 				-- Nobody who arrives within eta + Rules.ARRIVE_SLACK: the wave is left to the defend mode (why=nobody-in-time).
-				local pick, kind = Rules.PickClaimer(candidates, eta)
+				local pick, kind = Rules.PickClaimer(candidates, eta, push)
 				if pick == nil then
-					LogSkip(state, lane, tier, eta, kind, now, FastestText(candidates))
+					LogSkip(
+						state,
+						lane,
+						tier,
+						eta,
+						kind,
+						now,
+						FastestText(candidates) .. (push.active and string.format(" push=%d", push.size) or "")
+					)
 				else
 					local c = candidates[pick]
 					local claim = {
@@ -414,6 +611,10 @@ local function Rebuild(state, team, now)
 						unitName = c.unit:GetUnitName(),
 						byName = ShortName(c.unit),
 						kind = kind,
+						-- A support out of a push group (kind=push): its farm desire beats the push, and the push yields
+						-- (mode_farm_generic.lua FarmMode.WaveClaimDesire, StrengthPush.LaneDesire).
+						pushSize = push.active and push.size or 0,
+						fitWhy = c.fitWhy,
 						how = c.how,
 						secs = c.secs,
 						tpTo = c.how == "tp" and tower:GetLocation() or nil,
@@ -485,7 +686,7 @@ function WaveWatch.ClaimFor(bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-FARM] t=%.0f %s wave-claim lane=%s tier=%d eta=%.0f by=%s how=%s creeps=%d siege=%s dist=%d kind=%s",
+				"[SHy-FARM] t=%.0f %s wave-claim lane=%s tier=%d eta=%.0f by=%s how=%s creeps=%d siege=%s dist=%d kind=%s push=%d fit=%s",
 				DotaTime(),
 				claim.byName,
 				LaneName(claim.lane),
@@ -496,7 +697,9 @@ function WaveWatch.ClaimFor(bot)
 				claim.creeps,
 				tostring(claim.siege),
 				math.floor(GetUnitToLocationDistance(bot, claim.loc)),
-				claim.kind
+				claim.kind,
+				claim.pushSize or 0,
+				tostring(claim.fitWhy or "-")
 			)
 		)
 	end

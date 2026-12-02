@@ -17,6 +17,7 @@ local EXTERNAL = {
 -- Repo paths that may legitimately be absent.
 local OPTIONAL = {
 	["bots/customize/build_info"] = "git-ignored, written by tools/build-info.js; bots/customize/version.lua loads it with pcall",
+	["bots/lib/systems/roshan_rules"] = "the Roshan take's fit from #87; bots/lib/systems/wave_watch.lua loads it with pcall (#333)",
 }
 
 -- Known bugs: "<file> -> <module>" = reason. Reported as expected failures until fixed (then XPASS).

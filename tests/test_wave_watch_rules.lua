@@ -118,6 +118,78 @@ T.test("RoshanSpare: one bot out of a gather that has not started the take (#333
 	T.eq(kind, "support")
 end)
 
+-- Game 101 t=1596-1613: Earth Spirit was spared from a 5-bot gather (min 4); the four left logged `drop
+-- why=commit-fit tank-short(tank=20,half=32,...,n=4)` and the team held 20s.
+T.test("RoshanSpare: nobody leaves when the others fail the take's fit (#333, game 101)", function()
+	local R = rules()
+	local g = { inRoshan = 5, grouped = 0, min = 4, atPit = false, hit = false }
+	T.eq(R.RoshanSpare(g), true, "the count alone lets one go")
+	g.fitWithout = false
+	T.eq(R.RoshanSpare(g), false, "the four fail the fit: nobody leaves")
+	g.fitWithout = true
+	T.eq(R.RoshanSpare(g), true, "the four still fit")
+	-- The fit itself (#87's RoshanRules.GroupFit), when this build has it: the game 101 numbers without Earth Spirit.
+	local ok, RoshanRules = pcall(require, GetScriptDirectory() .. "/lib/systems/roshan_rules")
+	if ok and type(RoshanRules) == "table" and RoshanRules.TankCovers ~= nil then
+		T.eq(RoshanRules.TankCovers(20, 32), false, "tank=20 against half=32: short")
+	end
+end)
+
+-- Game 101: t=773 radiant `tower-undefended lane=bot tier=1 creeps=5 heroes=0 why=cut-push-group:4` (all five in
+-- push_tower_mid); t=1755 the bottom T1 at hp 0.10 with all five in push_tower_top. Lina t=965 (advantage push) and
+-- Death Prophet t=1128 (in farm mode, 3s before the strength push) were taken out of the push for a top T1 wave.
+T.test("PickClaimer: no core out of a team push, one support may go (#333, game 101)", function()
+	local R = rules()
+	local push = { active = true, size = 5 }
+	-- t=965: Lina farming but raised into the advantage push (inPush); a far support outside the push is late.
+	local i, kind = R.PickClaimer({
+		{ core = true, farming = true, inPush = true, secs = 8 },
+		{ core = false, free = true, inPush = false, secs = 9 },
+	}, 3, push)
+	T.eq(i, 2, "the support outside the push, not Lina")
+	T.eq(kind, "support")
+	-- No push: Lina, the farming core, as before.
+	T.eq(
+		R.PickClaimer({
+			{ core = true, farming = true, inPush = true, secs = 8 },
+			{ core = false, free = true, secs = 9 },
+		}, 3, nil),
+		1,
+		"no team push: the farming core"
+	)
+	-- t=773: all five push mid; a support of the group goes, never a core.
+	local five = {
+		{ core = true, inPush = true, secs = 6 }, -- lina
+		{ core = true, inPush = true, secs = 5 }, -- sniper
+		{ core = false, inPush = true, secs = 9 }, -- dark willow
+		{ core = true, inPush = true, secs = 4 }, -- death prophet
+		{ core = false, inPush = true, secs = 7 }, -- earth spirit
+	}
+	i, kind = R.PickClaimer(five, 5, push)
+	T.eq(i, 5, "the nearer support of the group")
+	T.eq(kind, "push")
+	-- A group of 3 cannot spare one.
+	T.eq(select(2, R.PickClaimer(five, 5, { active = true, size = 3 })), "nobody", "3 pushing: nobody leaves")
+	-- 4 pushing (t=773: 4 in the push group, Lina cut no-heroes): still one support.
+	T.eq(select(2, R.PickClaimer(five, 5, { active = true, size = 4 })), "push", "4 pushing: one support goes")
+	-- A support too far is not picked either.
+	T.eq(select(2, R.PickClaimer({ { core = false, inPush = true, secs = 30 } }, 5, push)), "nobody-in-time")
+	-- The spare leaves: its farm desire skips the push scaling and the push yields under it.
+	T.ok(R.PUSH_SPARE_YIELD < R.PUSH_SPARE_DESIRE - 0.1, "the push yields under the claim")
+	T.ok(string.find(T.read("bots/mode_farm_generic.lua"), "bot._pushSpareClaimAt = DotaTime()", 1, true) ~= nil)
+	T.ok(string.find(T.read("bots/lib/systems/strength_push.lua"), "push-yield why=wave-claim", 1, true) ~= nil)
+end)
+
+T.test("PushDeepSkip: a healthy T1 keeps its wave while the team pushes a T3 or deeper (#333, game 101)", function()
+	local R = rules()
+	T.eq(R.PushDeepSkip(1, 0.9, 3), true, "T1 at 90%, push on a T3")
+	T.eq(R.PushDeepSkip(1, 0.9, 4), true, "T1 at 90%, push on the base")
+	T.eq(R.PushDeepSkip(1, 0.4, 3), false, "T1 under half: claim it")
+	T.eq(R.PushDeepSkip(1, 0.9, 2), false, "push on a T2 (t=1755): claim it")
+	T.eq(R.PushDeepSkip(2, 0.9, 3), false, "our T2: claim it")
+	T.eq(R.PushDeepSkip(1, 0.9, nil), false, "no team push")
+end)
+
 T.test("ClaimEnd: cleared, ack, busy, heroes, timeout", function()
 	local R = rules()
 	local base = function(over)
@@ -147,8 +219,10 @@ T.test("ClaimEnd: cleared, ack, busy, heroes, timeout", function()
 	T.eq(R.ClaimEnd(base({ acked = false, age = 1 })), nil, "not taken yet, still waiting")
 	T.eq(R.ClaimEnd(base({ acked = false, age = 3 })), "no-ack", "never taken")
 	T.eq(R.ClaimEnd(base({ acked = false, age = 1, creepsLeft = 0 })), nil, "not taken: no cleared yet")
-	T.eq(R.ClaimEnd(base({ onJob = false, busyFor = 7 })), "busy", "doing something else")
-	T.eq(R.ClaimEnd(base({ onJob = false, busyFor = 7, atWave = 800 })), nil, "at the wave: still on it")
+	-- Game 101 item 2: a short other mode keeps the claim (10s, was 6s).
+	T.eq(R.ClaimEnd(base({ onJob = false, busyFor = 7 })), nil, "7s in another mode: still its claim")
+	T.eq(R.ClaimEnd(base({ onJob = false, busyFor = 11 })), "busy", "doing something else")
+	T.eq(R.ClaimEnd(base({ onJob = false, busyFor = 11, atWave = 800 })), nil, "at the wave: still on it")
 	T.eq(R.ClaimEnd(base({ seen = 1 })), "heroes", "enemy heroes came, claimer far")
 	T.eq(R.ClaimEnd(base({ seen = 1, atWave = 500 })), nil, "enemy heroes came, claimer already there")
 	T.eq(R.ClaimEnd(base({ age = 41 })), "timeout", "40s")

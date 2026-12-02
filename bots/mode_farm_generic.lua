@@ -1087,6 +1087,13 @@ function GetDesire()
 		bot._farmCommitFloor = nil
 		return desire * RemapValClamped(Fu.GetHP(bot), 0.3, 0.7, 0, 1)
 	end
+	-- #333: a support sent out of a push group for a wave (FarmMode.WaveClaimDesire, kind=push) skips the push
+	-- scaling below (a team push would cut it to a third); not in a base siege.
+	if bot._pushSpareClaimAt == DotaTime() and desire > 0 and BaseSiege() == nil then
+		bot._farmCommitUntil = nil
+		bot._farmCommitFloor = nil
+		return desire * RemapValClamped(Fu.GetHP(bot), 0.3, 0.7, 0, 1)
+	end
 	Fu.Utils["GameStates"] = Fu.Utils["GameStates"] or {}
 	Fu.Utils["GameStates"]["defendPings"] = Fu.Utils["GameStates"]["defendPings"] or { pingedTime = GameTime() }
 	if IsDebug and DotaTime() > 3 * 60 and DotaTime() > lastDesireLogTime + 10 then
@@ -2408,6 +2415,13 @@ function FarmMode.WaveClaimDesire()
 	bot._farmWithdrawUntil = nil
 	bot._farmWithdrawTo = nil
 	bot._farmExitReason = "wave_claim"
+	-- A support out of the team's push group (kind=push, #333 game 101 t=773 / t=1755: creep-only waves took our
+	-- bottom T1 while 4-5 bots pushed elsewhere). Its desire beats the push floors, GetDesire skips the push scaling
+	-- for it, and StrengthPush.LaneDesire keeps its push desire under it while bot._pushSpareClaimAt is fresh.
+	if waveClaim.kind == "push" then
+		bot._pushSpareClaimAt = DotaTime()
+		return FarmMode.WaveWatch.Rules.PUSH_SPARE_DESIRE
+	end
 	return BOT_MODE_DESIRE_VERYHIGH
 end
 

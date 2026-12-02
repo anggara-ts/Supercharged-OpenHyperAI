@@ -15,7 +15,10 @@ Rules.WALK_TP = 20 -- walks longer than this many seconds use the TP when it is 
 -- adds the walk from the tower.
 Rules.TP_SECONDS = 4
 Rules.ACK_SECONDS = 2 -- the picked bot must take the claim in its farm desire within this time
-Rules.BUSY_SECONDS = 6 -- a claimer doing something else this long (and not at the wave) gives the claim up
+-- A claimer doing something else this long (and not at the wave) gives the claim up. Until then the claim stays with
+-- it and its farm desire asks for it again (#333, game 101: 7 of 14 claims ended why=busy, some after a short other
+-- mode; it was 6s). A choice, not game data.
+Rules.BUSY_SECONDS = 10
 Rules.CLAIM_MAX = 40 -- a claim ends after this many seconds whatever happened
 Rules.SKIP_SECONDS = 20 -- a bot that gave up a claim is not picked for that lane again this long
 Rules.AT_WAVE = 1600 -- a claimer this close to the wave is on the job whatever its mode
@@ -93,28 +96,53 @@ function Rules.Travel(walkDist, speed, tpReady, towerDist, limit)
 	return walk, "walk"
 end
 
+-- A team push (#333, game 101): this many allied bots in the push group (a push mode, or raised into a group push)
+-- make the team's push one the wave watch must not break up. The group keeps at least this many when one support
+-- leaves it for a wave (the "push" pick). Choices, not game data.
+Rules.PUSH_GROUP = 3
+-- The farm desire of a bot that left a push group for a wave: above the push floors it beats (strength 0.78,
+-- advantage window 0.8) after the push side yields (StrengthPush.LaneDesire), under a real retreat.
+Rules.PUSH_SPARE_DESIRE = 0.85
+-- The push desire a bot holding such a claim keeps (StrengthPush.LaneDesire), under the farm cap of a group push
+-- (#87's yield-group-push: the push desire minus 0.1) and FARM_CAP 0.7.
+Rules.PUSH_SPARE_YIELD = 0.4
+-- A T1 above this HP share is left to its own wave while the push target is a T3 or deeper (#333, game 101).
+Rules.PUSH_DEEP_T1_HP = 0.5
+
 -- Who claims the wave. candidates: list of { core = bool, farming = bool (in farm mode), free = bool (no other job),
--- gather = bool (in a Roshan gather that can spare it, Rules.RoshanSpare), secs = travel seconds }. The nearest
--- farming core (pos 1-3), else the nearest free support, else the nearest bot the Roshan gather can spare; a core that
--- is not farming and a busy support are not picked. With eta, a bot that cannot arrive within eta + Rules.ARRIVE_SLACK
--- is not picked either. Returns the index and "core" | "support" | "gather", or nil and "nobody" (no candidate had
--- the role) | "nobody-in-time" (some had, none arrives in time).
-local PICK_TIERS = { "core", "support", "gather" }
-local function InTier(tier, c)
+-- gather = bool (in a Roshan gather that can spare it, Rules.RoshanSpare), inPush = bool (in the team's push group),
+-- secs = travel seconds }. The nearest farming core (pos 1-3), else the nearest free support, else the nearest bot
+-- the Roshan gather can spare; a core that is not farming and a busy support are not picked. With eta, a bot that
+-- cannot arrive within eta + Rules.ARRIVE_SLACK is not picked either.
+-- push = { active = bool, size = bots in the push group } (nil: no team push). During a team push no bot of the push
+-- group is picked as a core, support or gather bot (#333, game 101: Lina t=965 left an advantage push for a top T1
+-- wave; Death Prophet t=1128 left 3s before the strength push on the T4s). Only a support of the group may go, last,
+-- while the group keeps Rules.PUSH_GROUP without it (game 101 t=773 and t=1755: our bottom T1 took creep-only waves
+-- while 4-5 bots pushed elsewhere, `cut-push-group`).
+-- Returns the index and "core" | "support" | "gather" | "push", or nil and "nobody" (no candidate had the role) |
+-- "nobody-in-time" (some had, none arrives in time).
+local PICK_TIERS = { "core", "support", "gather", "push" }
+local function InTier(tier, c, push)
+	local pushing = push ~= nil and push.active
+	if pushing and c.inPush and tier ~= "push" then
+		return false
+	end
 	if tier == "core" then
 		return c.core and c.farming
 	elseif tier == "support" then
 		return not c.core and c.free
+	elseif tier == "gather" then
+		return c.gather == true
 	end
-	return c.gather == true
+	return pushing and c.inPush == true and not c.core and (push.size or 0) - 1 >= Rules.PUSH_GROUP
 end
-function Rules.PickClaimer(candidates, eta)
+function Rules.PickClaimer(candidates, eta, push)
 	local limit = eta ~= nil and eta + Rules.ARRIVE_SLACK or math.huge
 	local late = false
 	for _, tier in ipairs(PICK_TIERS) do
 		local best, bestSecs = nil, math.huge
 		for i, c in ipairs(candidates or {}) do
-			if InTier(tier, c) then
+			if InTier(tier, c, push) then
 				local secs = c.secs or math.huge
 				if secs > limit then
 					late = true
@@ -140,8 +168,12 @@ end
 -- Only before the take (#333, game 100 t=1564-1571: five Radiant bots gathered for Roshan with min=4 while the top T2
 -- wave walked in; it hit the tower with creeps=8 heroes=0 at t=1597). Once the group has the minimum at the pit, or
 -- Roshan is hit, or the bot is at the pit itself, nobody leaves; the others must still make the minimum.
+--   fitWithout  the Roshan take's group fit (RoshanRules.GroupFit, #87) of the others without this bot: false = it
+--               fails, so nobody leaves (game 101 t=1596: Earth Spirit left, and at t=1613 the four left logged
+--               `drop why=commit-fit tank-short(tank=20,half=32,...,n=4)` and the team held 20s). nil: no fit model
+--               in this build, the count above decides.
 function Rules.RoshanSpare(g)
-	if g.hit or g.atPit then
+	if g.hit or g.atPit or g.fitWithout == false then
 		return false
 	end
 	local min = g.min or 4
@@ -149,6 +181,13 @@ function Rules.RoshanSpare(g)
 		return false
 	end
 	return (g.inRoshan or 0) - 1 >= min
+end
+
+-- Leave a T1 wave to the tower while the team pushes deep (#333, game 101): a T1 over Rules.PUSH_DEEP_T1_HP while the
+-- push target is a T3 or deeper. tier: our tower's tier (1-2); towerHp: its HP share; pushTier: the push target's
+-- tier (nil: no team push).
+function Rules.PushDeepSkip(tier, towerHp, pushTier)
+	return tier == 1 and pushTier ~= nil and pushTier >= 3 and (towerHp or 0) > Rules.PUSH_DEEP_T1_HP
 end
 
 -- Why a claim ends now (nil: it goes on). s = {

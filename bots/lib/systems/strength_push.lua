@@ -21,6 +21,8 @@ local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/strength_rules")
 local Utils = require(GetScriptDirectory() .. "/lib/systems/utils")
+-- Pure rules only (no bot API), for the wave watch's push yield (#333).
+local WaveRules = require(GetScriptDirectory() .. "/lib/systems/wave_watch_rules")
 local Barracks = Dota.Barracks
 local Tower = Dota.Tower
 
@@ -578,6 +580,26 @@ end
 -- for a bot that joins, kept under the bot's own retreat desire (mode_retreat_generic.lua bot._retreatFinalDesire).
 function StrengthPush.LaneDesire(bot, lane, baseDesire)
 	local base = type(baseDesire) == "number" and baseDesire or 0
+	-- A support the wave watch sent out of the push group for a creep wave at our tower (#333, game 101 t=773 / t=1755;
+	-- mode_farm_generic.lua FarmMode.WaveClaimDesire stamps bot._pushSpareClaimAt every desire of that claim): its
+	-- push desire stays under the claim's farm desire, on every lane, and it is no strength joiner meanwhile.
+	if DotaTime() - (bot._pushSpareClaimAt or -999) <= 1.5 then
+		local yield = math.min(base, WaveRules.PUSH_SPARE_YIELD)
+		if base > yield and DotaTime() >= (bot._pushSpareYieldLogAt or -999) then
+			bot._pushSpareYieldLogAt = DotaTime() + 5
+			print(
+				string.format(
+					"[SHy-PUSH] t=%.0f %s push-yield why=wave-claim lane=%d desire=%.2f was=%.2f",
+					DotaTime(),
+					ShortName(bot),
+					lane,
+					yield,
+					base
+				)
+			)
+		end
+		return yield
+	end
 	local okTick, state = pcall(TickTeam, bot)
 	if not okTick then
 		if not StrengthPush._errorLogged then
