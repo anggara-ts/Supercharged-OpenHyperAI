@@ -60,8 +60,8 @@ end)
 T.test("wave-won engage: our creeps by the bot keep it going when the target steps back (game 106)", function()
 	local bot, Engage, enemy, creeps = setup()
 	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "engages")
-	-- He steps back to 1400 from the bot: the creeps (500 from the bot) are 900 from him.
-	enemy._loc = bot:GetLocation() + T.stub.Vector(1400, 0, 0)
+	-- He steps back to 1300 from the bot: the creeps (500 from the bot) are about 800 from him.
+	enemy._loc = bot:GetLocation() + T.stub.Vector(1300, 0, 0)
 	T.stub.time = 203
 	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "goes on: 3 creeps by the bot")
 	T.eq(printed("engage-end"), nil, "no end")

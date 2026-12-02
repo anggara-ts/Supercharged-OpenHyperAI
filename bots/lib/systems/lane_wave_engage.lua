@@ -8,7 +8,8 @@
 -- [SHy-HARASS] engage why=wave-won allyCreeps= enemyCreeps= target= hp= targetHp= dist= allies= enemies= targetCreeps=
 --   once per start; enemyCreeps= within 800 of the bot (the start gate), targetCreeps= within 800 of the target (the
 --   wave stop's start count, game 105 fix)
--- [SHy-HARASS] engage-end why= target= dur= hp= targetHp= traded= hit= hits= enemyCreeps= start= low=   once per end
+-- [SHy-HARASS] engage-end why= target= dur= hp= targetHp= traded= hit= hits= enemyCreeps= start= low= ownCreeps= src=
+--   once per end
 --   enemyCreeps= the enemy lane creeps within 800 of the target at the last look, start= at the start, low= the
 --   fewest since (why=wave: enemyCreeps - low reached LaneHarassRules.ENGAGE_WAVE_RISE)
 --   ownCreeps= our lane creeps within 700 of the target or of the bot at the last look (why=creeps: under 2, after our
