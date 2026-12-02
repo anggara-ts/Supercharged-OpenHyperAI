@@ -439,17 +439,18 @@ end
 -- retreat hold, he went back to push mid at hp 0.27 and 0.09 with no enemy hero within 1600, and Sniper's Assassinate
 -- killed him from 1877 away. Now no rewrite for HUSKAR_REWRITE_WAIT seconds after a retreat or a leave, nor while an
 -- enemy hero was seen within HUSKAR_REWRITE_SEEN in the last HUSKAR_REWRITE_WAIT seconds. Both numbers are the game
--- 105 review's choice. The enemy-seen block turns the regen read off in every fight within 2000 too: there the
--- normal low-HP desire (plus its outnumbered terms) can beat an attack mode at 0.95, so Huskar under about 30% HP may
--- now leave a fight he would have stayed in (a choice for the lead, game 105 fix).
+-- 105 review's choice. The enemy-seen block applies only outside the attack mode (the lead's choice, pending the
+-- maintainer): low HP is when Berserker's Blood is strongest, so a fight Huskar is in keeps the full-HP read, while the
+-- game 105 death (push mode) is still covered. The after-retreat wait applies in every mode.
 --   hp, regen      the HP ratio and HP regen per second; armlet: he holds item_armlet
 --   enemiesNear    enemy heroes within 1600 (the retreat mode's count)
 --   sinceRetreat   seconds since the last retreat or leave (nil: none); seenNear: enemy heroes seen within 2000 in 5s
+--   attacking      the bot's active mode is BOT_MODE_ATTACK (no enemy-seen block then)
 -- Returns rewrite (true: read as full HP), why ("regen", "armlet"; nil: the rule does not apply), block (nil, or
 -- "recent-retreat", "enemy-seen").
 RetreatRules.HUSKAR_REWRITE_WAIT = 5
 RetreatRules.HUSKAR_REWRITE_SEEN = 2000
-function RetreatRules.HuskarHpRewrite(hp, regen, armlet, enemiesNear, sinceRetreat, seenNear)
+function RetreatRules.HuskarHpRewrite(hp, regen, armlet, enemiesNear, sinceRetreat, seenNear, attacking)
 	local why = nil
 	if (hp or 0) > 0.2 and (regen or 0) > 30 then
 		why = "regen"
@@ -462,7 +463,7 @@ function RetreatRules.HuskarHpRewrite(hp, regen, armlet, enemiesNear, sinceRetre
 	if sinceRetreat ~= nil and sinceRetreat < RetreatRules.HUSKAR_REWRITE_WAIT then
 		return false, why, "recent-retreat"
 	end
-	if (seenNear or 0) > 0 then
+	if (seenNear or 0) > 0 and not attacking then
 		return false, why, "enemy-seen"
 	end
 	return true, why, nil

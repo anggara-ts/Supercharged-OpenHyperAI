@@ -1544,7 +1544,8 @@ function GetDesireHelper()
 		local berserkersBloodAbility = bot:GetAbilityByName("huskar_berserkers_blood")
 		if berserkersBloodAbility and berserkersBloodAbility:IsTrained() and berserkersBloodAbility:GetLevel() >= 3 then
 			-- Game 105 fix (#330): not right after a retreat or a leave, nor with an enemy hero seen within 2000 in
-			-- the last 5s (RetreatRules.HuskarHpRewrite; 22:51 he pushed at hp 0.27 / 0.09 and Sniper killed him).
+			-- the last 5s outside the attack mode (RetreatRules.HuskarHpRewrite; 22:51 he pushed at hp 0.27 / 0.09 and
+			-- Sniper killed him).
 			-- The last retreat or leave: bot._bbRewriteHoldAt, kept in GetDesire.
 			local now = DotaTime()
 			local lastRetreat = bot._bbRewriteHoldAt or -999
@@ -1564,7 +1565,8 @@ function GetDesireHelper()
 				hasArmlet,
 				#enemyHeroes,
 				lastRetreat > -999 and now - lastRetreat or nil,
-				seenNear
+				seenNear,
+				activeMode == BOT_MODE_ATTACK
 			)
 			if rewrite then
 				hpRatio = 1
@@ -1572,7 +1574,11 @@ function GetDesireHelper()
 			-- [SHy-RETREAT] bb-rewrite: on a change of why / block, at most once a second (regen above 30 over 20% HP
 			-- holds in the fountain too, so no repeat while nothing changes).
 			if rewriteWhy ~= nil then
-				local state = rewriteWhy .. "/" .. tostring(rewriteBlock)
+				local state = rewriteWhy
+					.. "/"
+					.. tostring(rewriteBlock)
+					.. "/"
+					.. tostring(activeMode == BOT_MODE_ATTACK)
 				if state ~= bot._huskarRewriteLast and now >= (bot._huskarRewriteChangeAt or -999) then
 					bot._huskarRewriteChangeAt = now + 1
 					bot._huskarRewriteLast = state

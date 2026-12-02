@@ -460,6 +460,15 @@ T.test("retreat: Huskar's Berserker's Blood HP rewrite waits after a retreat and
 	T.eq(why, "regen")
 	T.eq(rewrite, false, "Sniper seen within 2000 in the last 5s: no rewrite")
 	T.eq(block, "enemy-seen")
+	rewrite, why, block = R.HuskarHpRewrite(0.25, 35, false, 1, 10, 2, true)
+	T.eq(rewrite, true, "attack mode with enemies seen: the fight he is in keeps the full-HP read")
+	T.eq(block, nil)
+	T.eq(select(3, R.HuskarHpRewrite(0.25, 35, false, 0, 10, 1, false)), "enemy-seen", "push mode: blocked")
+	T.eq(
+		select(3, R.HuskarHpRewrite(0.25, 35, false, 1, 2, 2, true)),
+		"recent-retreat",
+		"the wait applies in attack too"
+	)
 	T.eq((R.HuskarHpRewrite(0.25, 35, false, 0, 10, 0)), true, "long after a retreat, no enemy seen: rewrite")
 	T.eq((R.HuskarHpRewrite(0.25, 35, false, 0, nil, 0)), true, "no retreat yet: rewrite")
 	T.eq((R.HuskarHpRewrite(0.25, 35, false, 0, 5, 0)), true, "5s after: rewrite")
@@ -474,6 +483,7 @@ T.test("retreat: Huskar's Berserker's Blood HP rewrite waits after a retreat and
 	local skipAt = string.find(src, "if ShouldSkipBotThink(GetBot()) then", 1, true)
 	T.ok(stampAt ~= nil and skipAt ~= nil and stampAt < skipAt, "kept in GetDesire ahead of its early returns")
 	T.ok(string.find(src, "local lastRetreat = bot._bbRewriteHoldAt or -999", 1, true) ~= nil, "read by the rule")
+	T.ok(string.find(src, "seenNear,%s*activeMode == BOT_MODE_ATTACK") ~= nil, "the caller passes the attack mode")
 	T.ok(string.find(src, "bb-rewrite why=%s apply=%s block=%s", 1, true) ~= nil, "logged with regen= and why=")
 end)
 
