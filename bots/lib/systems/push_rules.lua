@@ -79,6 +79,23 @@ function PushRules.Advantage(s)
 	return desire, why
 end
 
+-- An Aegis-only window (why "aegis": no enemy dead) does not go up their high ground (game 106 fix A.3, 22:12:
+-- `advantage-start why=aegis dead=0 alive=5/5` on Dire's mid T3 with Sniper at 0.08 and Death Prophet at 0.34; at 22:58
+-- four Dire arrived, Earth Spirit, Viper and Dark Willow died and Dire lost nobody). s.why: PushRules.Advantage's why;
+-- s.targetHg: the window's target (or, before it picks one, every lane's next target) is a tier 3+ tower, a barracks or
+-- the Ancient; s.allReady: every hero of ours alive, at AEGIS_HG_READY_HP or more and within AEGIS_HG_GROUP of their
+-- centre; s.held: this window was already skipped for it (kept while the Aegis-only reason lasts, so the window does
+-- not start and end every read). Returns true when no window opens: the strength push's own gates decide the high
+-- ground. AEGIS_HG_READY_HP is the plan's 50%; AEGIS_HG_GROUP is a choice.
+PushRules.AEGIS_HG_READY_HP = 0.5
+PushRules.AEGIS_HG_GROUP = 2000
+function PushRules.AegisHighGroundSkip(s)
+	if s.why ~= "aegis" or s.allReady then
+		return false
+	end
+	return s.held == true or s.targetHg == true
+end
+
 -- Do enemy creeps on our high ground (no enemy hero there) count as a base threat (game 104 fix 5)? Game 104 37:28 and
 -- 37:32: `advantage-end why=base-threat baseHeroes=0 baseCreeps=true` with our Ancient at 1.00 and theirs at 0.49; the
 -- team scattered and their fort fell only at 38:14. A running window (s.running: the advantage window, or a strength
@@ -487,6 +504,62 @@ PushRules.FINISH_DROP_OUT_CAP = 0.1
 function PushRules.FinishDropOut(why)
 	return why == "stronger" or why == "outdamaged"
 end
+-- The focused bot's horizon for "outdamaged" (game 106 fix A.3; a choice, the plan's 2-3s).
+PushRules.FINISH_FOCUS_SECONDS = 2.5
+-- A tower that falls in about a second is not left for a tanking drop (game 106 fix A.1, 24:03-24:08: Spirit Breaker,
+-- Zeus and Templar Assassin dropped why=tanking at towerHp 693 / 527 / 364 with dmg5s 3189-3916, and the tower stood
+-- until 30:45). Kept when our 5s damage, at that rate, kills it within FINISH_KILL_SOON_SECONDS, the bot is above
+-- FINISH_KILL_SOON_HP and the tower has no Glyph (the multishot). Choices, not game data.
+PushRules.FINISH_KILL_SOON_SECONDS = 1.5
+PushRules.FINISH_KILL_SOON_HP = 0.5
+function PushRules.FinishKillsSoon(s)
+	if s.glyphed or (s.hp or 0) <= PushRules.FINISH_KILL_SOON_HP or (s.towerHp or 0) <= 0 then
+		return false
+	end
+	return (s.damage5s or 0) / 5 * PushRules.FINISH_KILL_SOON_SECONDS >= s.towerHp
+end
+-- After a held finish dropped while staying was safe (alone, tanking, slow), the bot may arm it again on that tower
+-- for FINISH_REARM_SECONDS past the lane gates (not-team-lane, the lane front 2500 away; game 106 fix A.1, 24:03: the
+-- Glyph ended, the lane front had jumped to 8991, `push-gate why=not-team-lane` kept them off a 693 HP tower).
+PushRules.FINISH_REARM_SECONDS = 8
+function PushRules.FinishReArmAfter(why)
+	return why == "alone" or why == "tanking" or why == "slow"
+end
+-- Our heroes count at a Glyphed tower from this far (game 106 fix A.1, 23:56-24:01: the five waited the Glyph out at
+-- 970-1368 from Radiant's mid T2, Push.TowerHitters counted 1 within 1200, and all five dropped the finish why=alone).
+-- The Glyph wait's cap (the reach + 500, about 1370) + 200.
+PushRules.FINISH_GLYPH_HITTER_RANGE = 1600
+-- A low enemy tower in reach is a finish target whatever the lane (game 106 fix A.2, 35:44: Sniper at full HP 346 from
+-- Dire's T4 at 409 HP, 16%, walked 5476 to the top lane's front: `finish-tower-check hp=409 why=lane-front`). The
+-- tower can be hit (no Glyph, no backdoor), is under LOW_IN_REACH_HP of its HP, within LOW_IN_REACH_RANGE of the bot,
+-- and fewer enemy heroes than our heroes stand within 1200 of it (strictly fewer, not the plan's "at most": the finish
+-- hold drops on as many, why=enemies, so an even count would arm and drop every think). s: attackable, hpRatio (the
+-- tower's), distance (bot to tower), enemiesNear, alliesNear (our heroes at the tower, the bot included). Returns true
+-- and "low-in-reach", or false and why: closed | hp | far | enemies.
+PushRules.LOW_IN_REACH_HP = 0.25
+PushRules.LOW_IN_REACH_RANGE = 1200
+function PushRules.LowInReach(s)
+	if not s.attackable then
+		return false, "closed"
+	end
+	if (s.hpRatio or 1) >= PushRules.LOW_IN_REACH_HP then
+		return false, "hp"
+	end
+	if (s.distance or math.huge) > PushRules.LOW_IN_REACH_RANGE then
+		return false, "far"
+	end
+	if (s.enemiesNear or 0) >= math.max(1, s.alliesNear or 0) then
+		return false, "enemies"
+	end
+	return true, "low-in-reach"
+end
+-- No new finish on a tier 3 or 4 tower while every enemy hero is alive and about as many of them come (game 106 fix
+-- A.3, 22:12-23:13: Radiant held a finish on Dire's mid T3 in an Aegis window as four Dire arrived; Earth Spirit, Viper
+-- and Dark Willow died, Dire lost nobody). s: tier, allEnemiesAlive, coming (enemy heroes within FINISH_COMING_RANGE of
+-- the tower), allies (our heroes at it). True when the finish is not armed. It runs before the low-in-reach finish.
+function PushRules.FinishArmHgBlocked(s)
+	return (s.tier or 0) >= 3 and s.allEnemiesAlive == true and (s.coming or 0) >= (s.allies or 0) - 1
+end
 function PushRules.FinishHold(s)
 	if not s.towerAlive then
 		return false, "fell"
@@ -499,7 +572,9 @@ function PushRules.FinishHold(s)
 	if s.baseThreat then
 		return false, "base"
 	end
-	if (s.allies or 0) < 2 then
+	-- A low tower in reach (PushRules.LowInReach, game 106 fix A.2) may be finished by one bot while no enemy hero is
+	-- near it.
+	if (s.allies or 0) < 2 and not (s.lowInReach and (s.enemiesNear or 0) == 0) then
 		return false, "alone"
 	end
 	if (s.enemiesNear or 0) >= (s.allies or 0) then
@@ -517,6 +592,16 @@ function PushRules.FinishHold(s)
 	if coming >= 2 and s.nwLead ~= nil and s.nwLead < PushRules.FINISH_STRONGER_LEAD then
 		return false, "stronger"
 	end
+	-- The bot the enemies (or the tower) hit (game 106 fix A.3, 22:58: the hold dropped why=outdamaged at held=0 and
+	-- Earth Spirit died 2s later): s.focused (an enemy hero hit it lately, or the tower shoots it). Their damage over
+	-- FINISH_FOCUS_SECONDS (s.enemyDamage5s and s.towerDamage5s scaled from 5s) kills it: "outdamaged", whatever our
+	-- lead or count.
+	if s.focused and s.enemyDamage5s ~= nil and s.health ~= nil then
+		local burst = (s.enemyDamage5s + (s.towerDamage5s or 0)) * PushRules.FINISH_FOCUS_SECONDS / 5
+		if burst >= s.health then
+			return false, "outdamaged"
+		end
+	end
 	-- s.enemyDamage5s: the enemies' estimated damage on this bot in 5s; s.health: its HP. They kill it first: "outdamaged".
 	-- Game 105 fix A.2: 35 of the 40 outdamaged drops were the team that was ahead and outnumbering (t=1930: Radiant 4v2
 	-- at the last T4, nwLead 11185): the sum of every enemy's damage on this one bot. Now only when we are not ahead (lead
@@ -533,7 +618,7 @@ function PushRules.FinishHold(s)
 	end
 	-- The tower shoots this bot and no allied creep is in its reach (#305, game 095: Weaver 92% -> 25% under Dire's
 	-- bottom T1 with holders=0). Also while Glyphed: the multishot hits harder.
-	if s.tanking then
+	if s.tanking and not PushRules.FinishKillsSoon(s) then
 		return false, "tanking"
 	end
 	if s.glyphed then
@@ -963,17 +1048,44 @@ function PushRules.GatherAct(s)
 		if holding then
 			return "wait", "hold"
 		end
+		-- Every creep on the bot stands in an enemy tower's reach (s.noTarget): nothing to hit, step out.
+		if s.noTarget then
+			return "wait", "no-target"
+		end
 		return "creeps", "hit"
 	end
 	-- Out of the creeps' range: stand there for the rest of the hold, not straight back into the wave.
 	if holding then
 		return "wait", "hold"
 	end
+	-- A no-target step-out keeps its spot while it holds (PushRules.GatherSpotHold).
+	if s.spotHolding then
+		return "wait", "spot"
+	end
 	if s.gathering and s.camp then
 		return "camp", "camp"
 	end
 	return nil, "none"
 end
+-- The no-target step-out's spot (game 106 fix A.5: 9 SHy-STUCK push lines with enemies=0 within 10s of a gather-act;
+-- `act=wait why=no-target` and why=hold flipped every second at attackers=1, the hitting creep in a tower's reach, and
+-- the push step walked the bot back into it after each 2s hold). The bot holds one spot out of the creeps' range while
+-- enemy creeps stay within GATHER_SPOT_CREEP_RANGE of it, for GATHER_SPOT_MAX seconds at most; then no new no-target
+-- step-out for GATHER_SPOT_BLOCK seconds, so the push's usual step runs. s: age (seconds since the spot was taken),
+-- creepsNearSpot. Returns hold and why: hold | timeout | wave-left. Choices, not game data.
+PushRules.GATHER_SPOT_MAX = 6
+PushRules.GATHER_SPOT_BLOCK = 5
+PushRules.GATHER_SPOT_CREEP_RANGE = 900
+function PushRules.GatherSpotHold(s)
+	if (s.age or 0) >= PushRules.GATHER_SPOT_MAX then
+		return false, "timeout"
+	end
+	if (s.creepsNearSpot or 0) < 1 then
+		return false, "wave-left"
+	end
+	return true, "hold"
+end
+
 -- No creep fight on a far wave in a base window (#12, game 103 31:51-32:16: Earth Spirit ran `gather-act act=creeps
 -- where=front` on the top wave 3500 from the window's T4 for 25s while three of ours hit the base). While the advantage
 -- window's target is a T4 or the Ancient (push.lua Push.WindowT4 / Push.WindowFort; base-first sets a T4 too), the
@@ -1267,10 +1379,11 @@ end
 PushRules.T4_DIRECT_REACH = 300
 PushRules.T4_DIRECT_HP = 0.25
 function PushRules.T4DirectHit(s)
-	if not s.window then
+	-- s.lowInReach: the T4 is a low tower in reach (PushRules.LowInReach, game 106 fix A.2): no window or ally needed.
+	if not s.window and not s.lowInReach then
 		return false, "no-window"
 	end
-	if (s.alliesNear or 0) < 1 then
+	if (s.alliesNear or 0) < 1 and not s.lowInReach then
 		return false, "alone"
 	end
 	if s.gatherWait then

@@ -1279,3 +1279,116 @@ T.test("finish hold: drops for a stronger team arriving or the enemies' damage (
 	T.ok(R.FinishDropOut("stronger") and R.FinishDropOut("outdamaged"), "these drops step out")
 	T.ok(not R.FinishDropOut("slow") and not R.FinishDropOut("fell"), "the others do not")
 end)
+
+T.test("finish hold: a tower about to fall keeps a tanking bot, the Glyph range counts (game 106 A.1)", function()
+	local R = rules()
+	-- Game 106 t=1444-1448: Radiant's mid T2 after the Glyph, 693 HP, our dmg5s 3189, Spirit Breaker at 0.91 tanking.
+	local s = { towerAlive = true, allies = 4, enemiesNear = 0, damage5s = 3189, towerHp = 693, hp = 0.91, age = 2 }
+	s.tanking = true
+	T.eq(select(2, R.FinishHold(s)), "ok", "3189 / 5 * 1.5 = 957 >= 693: it falls in about a second")
+	s.hp = 0.45
+	T.eq(select(2, R.FinishHold(s)), "tanking", "under half HP: step out")
+	s.hp, s.towerHp = 0.91, 1500
+	T.eq(select(2, R.FinishHold(s)), "tanking", "a tower that takes 2s+ more: step out")
+	s.towerHp, s.glyphed = 693, true
+	T.eq(select(2, R.FinishHold(s)), "tanking", "glyphed (multishot): step out")
+	T.ok(R.FINISH_GLYPH_HITTER_RANGE >= 1370 + 200, "the Glyph wait's cap (about 1370) + 200 counts")
+	T.ok(R.FinishReArmAfter("alone") and R.FinishReArmAfter("tanking"), "safe drops re-arm")
+	T.ok(not R.FinishReArmAfter("enemies") and not R.FinishReArmAfter("outdamaged"), "dangerous drops do not")
+end)
+
+T.test("low tower in reach: a finish target whatever the lane (game 106 fix A.2, 35:44)", function()
+	local R = rules()
+	-- Sniper at full HP 346 from Dire's T4 at 409 HP (16%), no enemy hero there.
+	local s = { attackable = true, hpRatio = 0.16, distance = 346, enemiesNear = 0, alliesNear = 1 }
+	local low, why = R.LowInReach(s)
+	T.ok(low, "taken")
+	T.eq(why, "low-in-reach", "why")
+	s.enemiesNear = 1
+	T.eq(select(2, R.LowInReach(s)), "enemies", "one of ours against one of theirs: no (the hold would drop)")
+	s.alliesNear = 2
+	T.ok(R.LowInReach(s), "two of ours against one")
+	s.enemiesNear, s.hpRatio = 0, 0.3
+	T.eq(select(2, R.LowInReach(s)), "hp", "30%: the usual finish rules")
+	s.hpRatio, s.distance = 0.16, 1300
+	T.eq(select(2, R.LowInReach(s)), "far", "out of reach")
+	s.distance, s.attackable = 346, false
+	T.eq(select(2, R.LowInReach(s)), "closed", "Glyph or backdoor")
+	-- The hold keeps a lone bot on it while no enemy hero is near.
+	local hold = { towerAlive = true, allies = 1, enemiesNear = 0, damage5s = 600, towerHp = 409, hp = 1, age = 1 }
+	T.eq(select(2, R.FinishHold(hold)), "alone", "a normal hold: one left")
+	hold.lowInReach = true
+	T.eq(select(2, R.FinishHold(hold)), "ok", "a low tower in reach: kept")
+	hold.enemiesNear = 1
+	T.eq(select(2, R.FinishHold(hold)), "alone", "an enemy hero came")
+	-- T4DirectHit takes it without a window or an ally.
+	local hit = {
+		window = false,
+		lowInReach = true,
+		alliesNear = 0,
+		enemiesNear = 0,
+		isT4 = true,
+		attackable = true,
+		distance = 346,
+		attackRange = 550,
+		hp = 1,
+	}
+	T.ok(R.T4DirectHit(hit), "outside a window, alone: hit the low T4")
+	hit.lowInReach = false
+	T.eq(select(2, R.T4DirectHit(hit)), "no-window", "not low: the window rule")
+end)
+
+T.test("high ground: no Aegis-only window, no finish into a full team, focused bots drop (game 106 fix A.3)", function()
+	local R = rules()
+	-- 22:12: why=aegis, target badguys_tower3_mid, Sniper at 0.08 and Death Prophet at 0.34.
+	local s = { why = "aegis", targetHg = true, allReady = false }
+	T.ok(R.AegisHighGroundSkip(s), "Aegis only, high ground, not ready: skipped")
+	s.allReady = true
+	T.ok(not R.AegisHighGroundSkip(s), "all five alive, healthy and together: goes")
+	s.allReady, s.targetHg = false, false
+	T.ok(not R.AegisHighGroundSkip(s), "an outer tower: goes")
+	s.held = true
+	T.ok(R.AegisHighGroundSkip(s), "skipped once: kept skipped while the reason lasts")
+	s.why = "dead2+aegis"
+	T.ok(not R.AegisHighGroundSkip(s), "an enemy dead: the window's own rules")
+	-- 22:58: four Dire arriving at the T3 with every Dire hero alive.
+	T.ok(R.FinishArmHgBlocked({ tier = 3, allEnemiesAlive = true, coming = 4, allies = 4 }), "T3, 4 coming vs 4")
+	T.ok(R.FinishArmHgBlocked({ tier = 4, allEnemiesAlive = true, coming = 3, allies = 4 }), "T4, 3 coming vs 4")
+	T.ok(not R.FinishArmHgBlocked({ tier = 3, allEnemiesAlive = true, coming = 2, allies = 4 }), "2 coming vs 4")
+	T.ok(not R.FinishArmHgBlocked({ tier = 3, allEnemiesAlive = false, coming = 4, allies = 4 }), "one of theirs dead")
+	T.ok(not R.FinishArmHgBlocked({ tier = 2, allEnemiesAlive = true, coming = 4, allies = 4 }), "a tier 2")
+	-- The focused bot: their 2.5s damage kills it, whatever our lead.
+	local hold = {
+		towerAlive = true,
+		allies = 5,
+		enemiesNear = 2,
+		enemiesComing = 1,
+		nwLead = 11185,
+		damage5s = 3000,
+		towerHp = 1500,
+		hp = 0.5,
+		age = 1,
+		enemyDamage5s = 1800,
+		health = 800,
+		focused = true,
+	}
+	T.eq(select(2, R.FinishHold(hold)), "outdamaged", "1800 * 2.5 / 5 = 900 >= 800")
+	hold.focused = false
+	T.eq(select(2, R.FinishHold(hold)), "ok", "not focused, far ahead: kept")
+	hold.focused, hold.enemyDamage5s, hold.towerDamage5s = true, 1200, 600
+	T.eq(select(2, R.FinishHold(hold)), "outdamaged", "with the tower's shots: (1200 + 600) / 2 = 900")
+end)
+
+T.test("gather act: a no-target step-out holds one spot, then blocks (game 106 fix A.5)", function()
+	local R = rules()
+	-- Game 106 t=836: Huskar, one creep on him standing in the tower's reach, no target.
+	local s = { heroesNear = 0, creepsOnMe = 1, underTower = false, hp = 0.99, toDie = 99, noTarget = true }
+	T.eq(pair(R.GatherAct(s)), "wait/no-target", "nothing to hit outside the tower: step out")
+	s.creepsOnMe, s.noTarget, s.waitAge, s.spotHolding = 0, false, 2.5, true
+	T.eq(pair(R.GatherAct(s)), "wait/spot", "out of range, the spot holds: no walk back in")
+	s.spotHolding = false
+	T.eq(pair(R.GatherAct(s)), "nil/none", "spot over: the push's usual step")
+	T.eq(pair(R.GatherSpotHold({ age = 2, creepsNearSpot = 2 })), "true/hold", "the wave is near the spot")
+	T.eq(pair(R.GatherSpotHold({ age = 2, creepsNearSpot = 0 })), "false/wave-left", "the wave left")
+	T.eq(pair(R.GatherSpotHold({ age = R.GATHER_SPOT_MAX, creepsNearSpot = 2 })), "false/timeout", "6s at most")
+end)
