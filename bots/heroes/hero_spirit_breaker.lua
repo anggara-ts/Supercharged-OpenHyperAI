@@ -249,6 +249,7 @@ function X.SkillsComplement()
 	X.TraceFarCharge()
 	X.ChargeLockTick()
 	X.TraceDisabled()
+	X.BulldozeResultTick()
 	if Fu.CanNotUseAbility(bot) then
 		return
 	end
@@ -1230,7 +1231,16 @@ end
 -- Enemy disable casts with a location (Bramble Maze, Light Strike Array, ...) from the shared cast callback
 -- (enemy_spell_tracker.lua AddCastListener; the callback reported Bramble Maze in time in games 101 and 102:
 -- [SHy-BRAMBLE] rooted age=0.5..0.9), kept 2s. Installed once per bot.
-local bulldozeState = { casts = {}, lastAt = nil, lastLog = -99, disabled = nil, disabledLog = -99 }
+local bulldozeState = {
+	casts = {},
+	lastAt = nil,
+	pending = nil,
+	missLog = -99,
+	disabled = nil,
+	disabledLog = -99,
+	errors = {},
+	errorCount = 0,
+}
 do
 	local ok, EnemySpells = pcall(require, GetScriptDirectory() .. "/lib/systems/enemy_spell_tracker")
 	if ok and EnemySpells ~= nil and EnemySpells.AddCastListener ~= nil then
@@ -1259,31 +1269,70 @@ end
 local function shortSpell(name)
 	return name ~= nil and name or "-"
 end
--- [SHy-SB] t= spirit_breaker bulldoze why=incoming|retreat|engage|charge spell= tti= hp= enemies=: every Bulldoze
--- order (its 16-22s cooldown keeps it rare; a line at most every 2s in case the order does not go out).
+-- A Bulldoze order. The line comes once the cast is seen (X.BulldozeResultTick): an order replaced in the same think
+-- or refused prints a miss instead, so a bulldoze line always means a real cast.
 function X.CastBulldoze(why, spell, tti)
-	local now = DotaTime()
 	bot:Action_UseAbility(bulldozeAbility)
-	bulldozeState.lastAt = now
-	if now - bulldozeState.lastLog < 2 then
+	if bulldozeState.pending == nil then
+		bulldozeState.pending = {
+			at = DotaTime(),
+			why = why,
+			spell = spell,
+			tti = tti,
+			hp = Fu.GetHP(bot),
+			enemies = nearbyEnemies ~= nil and #nearbyEnemies or 0,
+		}
+	end
+end
+-- Every think, before the gates: [SHy-SB] t= spirit_breaker bulldoze why=incoming|retreat|engage|charge spell= tti=
+-- hp= enemies= once the ability is on cooldown after an order (the cast went out), or bulldoze-miss why= spell= when
+-- it is still castable 0.5s after the order (at most every 10s). Bulldoze's 16-22s cooldown keeps the lines rare.
+function X.BulldozeResultTick()
+	local pending = bulldozeState.pending
+	if pending == nil then
 		return
 	end
-	bulldozeState.lastLog = now
+	local now = DotaTime()
+	if bulldozeAbility:GetCooldownTimeRemaining() > 0 then
+		bulldozeState.pending = nil
+		bulldozeState.lastAt = now
+		print(
+			string.format(
+				"[SHy-SB] t=%.0f spirit_breaker bulldoze why=%s spell=%s tti=%.2f hp=%.2f enemies=%d took=%.2f",
+				pending.at,
+				pending.why,
+				shortSpell(pending.spell),
+				pending.tti or -1,
+				pending.hp,
+				pending.enemies,
+				now - pending.at
+			)
+		)
+		return
+	end
+	if now - pending.at < 0.5 then
+		return
+	end
+	bulldozeState.pending = nil
+	if now - bulldozeState.missLog < 10 then
+		return
+	end
+	bulldozeState.missLog = now
 	print(
 		string.format(
-			"[SHy-SB] t=%.0f spirit_breaker bulldoze why=%s spell=%s tti=%.2f hp=%.2f enemies=%d",
+			"[SHy-SB] t=%.0f spirit_breaker bulldoze-miss why=%s spell=%s castable=%s stunned=%s",
 			now,
-			why,
-			shortSpell(spell),
-			tti or -1,
-			Fu.GetHP(bot),
-			nearbyEnemies ~= nil and #nearbyEnemies or 0
+			pending.why,
+			shortSpell(pending.spell),
+			tostring(bulldozeAbility:IsFullyCastable()),
+			tostring(bot:IsStunned())
 		)
 	)
 end
 -- The effect: [SHy-SB] t= spirit_breaker disabled kind=stun|root|hex bulldoze=on|off castAgo= hp=, once when a
--- disable starts (at most every 2s). bulldoze=on: a Bulldoze order within its duration (7s, datafeed) and the ability
--- on cooldown (the order went out). The share of disables that land with it on is the measure.
+-- disable starts (at most every 2s). bulldoze=on: a Bulldoze cast (seen by X.BulldozeResultTick) within its duration
+-- (7s, datafeed). The share of disables that land with it on is the measure. A stun or hex shows only when the item
+-- think reaches the hero script during it (it has early returns before SkillsComplement); a root does.
 function X.TraceDisabled()
 	local kind = nil
 	if bot:IsStunned() then
@@ -1307,8 +1356,9 @@ function X.TraceDisabled()
 	if duration == nil or duration <= 0 then
 		duration = 7
 	end
+	-- lastAt: the cast seen by X.BulldozeResultTick (not just ordered)
 	local castAgo = bulldozeState.lastAt ~= nil and now - bulldozeState.lastAt or -1
-	local on = castAgo >= 0 and castAgo <= duration and bulldozeAbility:GetCooldownTimeRemaining() > 0
+	local on = castAgo >= 0 and castAgo <= duration
 	print(
 		string.format(
 			"[SHy-SB] t=%.0f spirit_breaker disabled kind=%s bulldoze=%s castAgo=%.1f hp=%.2f",
@@ -1359,19 +1409,36 @@ function X.ConsiderBulldozeIncoming()
 		if threat ~= nil and BulldozeRules.IsDisable(threat.name, false) and BulldozeRules.InTime(threat.tti) then
 			return threat.name, threat.tti
 		end
-		local _, ability = Fu.FindWillBeCastUnitTargetSpell(bot, 1200)
+		local caster, ability = Fu.FindWillBeCastUnitTargetSpell(bot, 1200)
 		if
 			ability ~= nil and BulldozeRules.IsDisable(ability:GetName(), Fu.IsStunProjectileSpell(ability:GetName()))
 		then
 			return ability:GetName(), -1
 		end
-		_, ability = Fu.FindWillBeCastPointSpell(bot, 1200)
-		if ability ~= nil and BulldozeRules.IsDisable(ability:GetName(), false) then
+		-- a point or no-target spell (an Axe Call, a Hoof Stomp) facing him: only from a caster within the BKB
+		-- dodge's 600 (ability_item_usage_generic.lua: closeEnemyCount), not from across the lane
+		caster, ability = Fu.FindWillBeCastPointSpell(bot, 600)
+		if
+			ability ~= nil
+			and caster ~= nil
+			and GetUnitToUnitDistance(caster, bot) <= 600
+			and BulldozeRules.IsDisable(ability:GetName(), false)
+		then
 			return ability:GetName(), -1
 		end
 		return nil
 	end)
-	if ok and found ~= nil then
+	if not ok then
+		-- [SHy-ERROR]: the first 3 distinct reader errors, so "no disable came" and "the reader throws" differ
+		local key = tostring(found)
+		if not bulldozeState.errors[key] and bulldozeState.errorCount < 3 then
+			bulldozeState.errors[key] = true
+			bulldozeState.errorCount = bulldozeState.errorCount + 1
+			print(string.format("[SHy-ERROR] t=%.1f spirit_breaker bulldoze-incoming %s", DotaTime(), key))
+		end
+		return nil
+	end
+	if found ~= nil then
 		return "incoming", found, foundTti
 	end
 	return nil
