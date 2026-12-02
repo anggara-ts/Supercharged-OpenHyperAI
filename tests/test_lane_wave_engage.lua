@@ -43,12 +43,31 @@ T.test("wave-won engage: starts on a hero by 3 of our creeps, ends when they are
 	-- Still engaged with 2 creeps left.
 	T.eq(Engage.Think(bot, { creeps[1], creeps[2] }, {}, { enemy }, 600, safe), true, "goes on with 2 creeps")
 	T.eq(printed("engage-end"), nil, "no end yet")
-	-- One creep left: ends, with the cooldown.
+	-- One creep left before a hit and 2 s: goes on (game 106 fix).
+	T.eq(Engage.Think(bot, { creeps[1] }, {}, { enemy }, 600, safe), true, "1 creep, no hit, 0 s: goes on")
+	T.eq(printed("engage-end"), nil, "no end yet")
+	-- 2 s later: ends, with the cooldown.
+	T.stub.time = 202
 	T.eq(Engage.Think(bot, { creeps[1] }, {}, { enemy }, 600, safe), false, "stops")
 	local endLine = printed("engage-end why=creeps")
 	T.ok(endLine ~= nil, "engage-end why=creeps")
+	T.ok(string.find(endLine, "ownCreeps=1 src=none", 1, true) ~= nil, tostring(endLine))
 	T.eq(bot._waveEngage, nil, "state cleared")
 	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), false, "no new engage within the cooldown")
+end)
+
+-- Game 106: the target stepped back out of our creeps' 700 and the engage ended why=creeps, though they stood by the bot.
+T.test("wave-won engage: our creeps by the bot keep it going when the target steps back (game 106)", function()
+	local bot, Engage, enemy, creeps = setup()
+	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "engages")
+	-- He steps back to 1400 from the bot: the creeps (500 from the bot) are 900 from him.
+	enemy._loc = bot:GetLocation() + T.stub.Vector(1400, 0, 0)
+	T.stub.time = 203
+	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "goes on: 3 creeps by the bot")
+	T.eq(printed("engage-end"), nil, "no end")
+	Engage.Watch(bot)
+	local endLine = printed("engage-end why=mode")
+	T.ok(endLine ~= nil and string.find(endLine, "ownCreeps=3 src=bot", 1, true) ~= nil, tostring(endLine))
 end)
 
 T.test("wave-won engage: no start by the enemy tower, nor before 0:30", function()

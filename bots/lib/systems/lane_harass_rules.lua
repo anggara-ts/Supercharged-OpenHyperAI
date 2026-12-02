@@ -47,8 +47,11 @@ LaneHarassRules.ENGAGE_MIN_TIME = 30 -- not in the first 0:30 (creeps meet at ab
 LaneHarassRules.ENGAGE_HP = 0.6 -- start at this HP ratio or more
 LaneHarassRules.ENGAGE_END_HP = 0.45 -- stop under this
 LaneHarassRules.ENGAGE_CREEPS = 3 -- our lane creeps within ENGAGE_CREEP_RADIUS of the target to start
-LaneHarassRules.ENGAGE_END_CREEPS = 2 -- stop when fewer stay near him
+LaneHarassRules.ENGAGE_END_CREEPS = 2 -- stop when fewer stay near him or the bot
 LaneHarassRules.ENGAGE_CREEP_RADIUS = 700
+-- The creeps stop waits for our first attack on the target or this many seconds (game 106 fix): the start needs 3
+-- creeps by him, so one creep death or his step back ended 11 of 28 engages why=creeps in 0.7-4.6 s, most before a hit.
+LaneHarassRules.ENGAGE_CREEPS_GRACE = 2
 LaneHarassRules.ENGAGE_ENEMY_CREEPS = 1 -- at most this many enemy lane creeps within 800 of the bot to start
 -- A new enemy wave ends the engage (game 105 fix): the enemy lane creeps within ENGAGE_WAVE_RADIUS of the target rose
 -- by ENGAGE_WAVE_RISE or more over the fewest seen since the start. Before: 3 within 800 of the bot, so the walk to a
@@ -119,13 +122,35 @@ function LaneHarassRules.EngageBlock(s)
 	return nil
 end
 
+-- Where the creeps that keep an engage going stand (src= on [SHy-HARASS] engage-end, game 106 fix). nearTarget and
+-- nearBot: our lane creeps within ENGAGE_CREEP_RADIUS of the target / of the bot; either: within it of one or the other
+-- (each creep once). target: enough by him alone (the old count); bot: only by the bot; split: only the two together;
+-- none: too few either way.
+function LaneHarassRules.EngageCreepSource(nearTarget, nearBot, either)
+	local need = LaneHarassRules.ENGAGE_END_CREEPS
+	if nearTarget >= need then
+		return "target"
+	end
+	if nearBot >= need then
+		return "bot"
+	end
+	if either >= need then
+		return "split"
+	end
+	return "none"
+end
+
 -- Whether a running wave-won engage stops now. Returns nil to go on, else why= for [SHy-HARASS] engage-end. s fields as
 -- EngageBlock, except:
+--   allyCreeps      our lane creeps within ENGAGE_CREEP_RADIUS of the target or of the bot (game 106 fix: before, of
+--                   the target only)
+--   hits            our attacks released on the target since the start
 --   enemyCreeps     enemy lane creeps within ENGAGE_WAVE_RADIUS of the target now (game 105 fix: not of the bot)
 --   enemyCreepsLow  the fewest of them seen since the start (the start count at first)
 --   targetOk        the target is still a valid, visible, attackable hero
 --   elapsed         seconds since the engage started
--- Gates: target, hp, creeps, wave, outnumbered, tower, far, time.
+-- Gates: target, hp, creeps, wave, outnumbered, tower, far, time. The creeps gate waits for our first attack on the
+-- target or ENGAGE_CREEPS_GRACE seconds (game 106 fix).
 function LaneHarassRules.EngageStop(s)
 	if not s.targetOk then
 		return "target"
@@ -133,7 +158,10 @@ function LaneHarassRules.EngageStop(s)
 	if s.hp < LaneHarassRules.ENGAGE_END_HP then
 		return "hp"
 	end
-	if s.allyCreeps < LaneHarassRules.ENGAGE_END_CREEPS then
+	if
+		s.allyCreeps < LaneHarassRules.ENGAGE_END_CREEPS
+		and ((s.hits or 0) >= 1 or s.elapsed >= LaneHarassRules.ENGAGE_CREEPS_GRACE)
+	then
 		return "creeps"
 	end
 	if (s.enemyCreeps or 0) - (s.enemyCreepsLow or 0) >= LaneHarassRules.ENGAGE_WAVE_RISE then

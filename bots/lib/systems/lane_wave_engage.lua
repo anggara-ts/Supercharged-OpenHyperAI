@@ -11,6 +11,8 @@
 -- [SHy-HARASS] engage-end why= target= dur= hp= targetHp= traded= hit= hits= enemyCreeps= start= low=   once per end
 --   enemyCreeps= the enemy lane creeps within 800 of the target at the last look, start= at the start, low= the
 --   fewest since (why=wave: enemyCreeps - low reached LaneHarassRules.ENGAGE_WAVE_RISE)
+--   ownCreeps= our lane creeps within 700 of the target or of the bot at the last look (why=creeps: under 2, after our
+--   first attack on him or 2 s; game 106 fix), src= where they stood: target / bot / split / none (- before a look)
 --   traded= the target's HP ratio lost (from his last seen HP; all of it when he died) minus ours (above 0: we won the
 --   trade); hits= our attacks released on the target (GetAttackTarget() was him), hit= yes when 1 or more.
 --   why=attack: the attack mode took over (a duel-take); a hand-off, not an engage that failed, so traded= there is
@@ -49,6 +51,30 @@ end
 -- from the bot and the target can stand 1300 away, so this reads its own 1600 list.
 local function enemyCreepsNearTarget(bot, target)
 	return countNear(bot:GetNearbyLaneCreeps(1600, true), target, LaneHarassRules.ENGAGE_WAVE_RADIUS)
+end
+
+-- Our lane creeps that keep a running engage going (game 106 fix): within ENGAGE_CREEP_RADIUS of the target or of the
+-- bot, each creep once. Before, only those by the target counted, so his step back out of their reach ended it. Returns
+-- that count and src= (LaneHarassRules.EngageCreepSource: which side holds it).
+local function ownCreepsForStop(allyLaneCreeps, bot, target)
+	local radius = LaneHarassRules.ENGAGE_CREEP_RADIUS
+	local nearTarget, nearBot, either = 0, 0, 0
+	for _, creep in pairs(allyLaneCreeps or {}) do
+		if Fu.IsValid(creep) then
+			local byTarget = GetUnitToUnitDistance(creep, target) <= radius
+			local byBot = GetUnitToUnitDistance(creep, bot) <= radius
+			if byTarget then
+				nearTarget = nearTarget + 1
+			end
+			if byBot then
+				nearBot = nearBot + 1
+			end
+			if byTarget or byBot then
+				either = either + 1
+			end
+		end
+	end
+	return either, LaneHarassRules.EngageCreepSource(nearTarget, nearBot, either)
 end
 
 local function realEnemies(nearbyEnemies)
@@ -108,7 +134,7 @@ local function finish(bot, why)
 	local hp = Fu.GetHP(bot)
 	print(
 		string.format(
-			"[SHy-HARASS] t=%.0f %s engage-end why=%s target=%s dur=%.1f hp=%.2f targetHp=%.2f traded=%.2f hit=%s hits=%d enemyCreeps=%d start=%d low=%d",
+			"[SHy-HARASS] t=%.0f %s engage-end why=%s target=%s dur=%.1f hp=%.2f targetHp=%.2f traded=%.2f hit=%s hits=%d enemyCreeps=%d start=%d low=%d ownCreeps=%d src=%s",
 			DotaTime(),
 			shortName(bot),
 			why,
@@ -121,7 +147,9 @@ local function finish(bot, why)
 			engage.hits,
 			engage.targetCreepsNow or -1,
 			engage.targetCreepsStart or -1,
-			engage.targetCreepsLow or -1
+			engage.targetCreepsLow or -1,
+			engage.ownCreeps or -1,
+			engage.ownCreepsSrc or "-"
 		)
 	)
 end
@@ -142,11 +170,13 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 		if targetOk then
 			engage.targetCreepsNow = enemyCreepsNearTarget(bot, target)
 			engage.targetCreepsLow = math.min(engage.targetCreepsLow, engage.targetCreepsNow)
+			engage.ownCreeps, engage.ownCreepsSrc = ownCreepsForStop(allyLaneCreeps, bot, target)
 		end
 		local why = LaneHarassRules.EngageStop({
 			targetOk = targetOk,
 			hp = Fu.GetHP(bot),
-			allyCreeps = targetOk and countNear(allyLaneCreeps, target, LaneHarassRules.ENGAGE_CREEP_RADIUS) or 0,
+			allyCreeps = targetOk and engage.ownCreeps or 0,
+			hits = engage.hits,
 			enemyCreeps = engage.targetCreepsNow,
 			enemyCreepsLow = engage.targetCreepsLow,
 			enemies = enemies,

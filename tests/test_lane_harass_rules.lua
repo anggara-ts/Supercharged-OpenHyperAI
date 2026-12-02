@@ -119,3 +119,31 @@ T.test("wave-won engage: the wave stop is a rise by the target, not the creeps a
 	T.eq(R.EngageStop(stopState({ enemyCreeps = 5, enemyCreepsLow = 3 })), "wave", "two more")
 	T.eq(R.EngageStop(stopState({ enemyCreeps = 2, enemyCreepsLow = 0 })), "wave", "his creeps died, a new wave came")
 end)
+
+-- Game 106: 11 of 28 engages ended why=creeps in 0.7-4.6 s (the start needs 3 by him, one creep death or his step back
+-- was enough), most before a hit.
+T.test(
+	"wave-won engage: the creeps stop waits for a hit or 2 s, and counts the creeps by the bot (game 106)",
+	function()
+		local R = rules()
+		T.eq(R.ENGAGE_CREEPS_GRACE, 2, "2 s")
+		T.eq(R.EngageStop(stopState({ allyCreeps = 1, elapsed = 1.9, hits = 0 })), nil, "under 2 s and no hit: goes on")
+		T.eq(R.EngageStop(stopState({ allyCreeps = 1, elapsed = 2, hits = 0 })), "creeps", "2 s passed")
+		T.eq(R.EngageStop(stopState({ allyCreeps = 1, elapsed = 0.5, hits = 1 })), "creeps", "our first hit went out")
+		T.eq(R.EngageStop(stopState({ allyCreeps = 0, elapsed = 0.5 })), nil, "hits not given: 0")
+		-- The other stops do not wait.
+		T.eq(R.EngageStop(stopState({ allyCreeps = 1, elapsed = 0.5, hp = 0.44 })), "hp", "HP still ends it at once")
+		T.eq(
+			R.EngageStop(stopState({ allyCreeps = 1, elapsed = 0.5, enemies = 2 })),
+			"outnumbered",
+			"so does a 2nd hero"
+		)
+		-- src=: which side holds the count.
+		T.eq(R.EngageCreepSource(2, 0, 2), "target", "2 by him")
+		T.eq(R.EngageCreepSource(3, 3, 3), "target", "by both: his side first (the old count)")
+		T.eq(R.EngageCreepSource(1, 2, 2), "bot", "he stepped back, 2 by the bot")
+		T.eq(R.EngageCreepSource(1, 1, 2), "split", "one by each")
+		T.eq(R.EngageCreepSource(1, 1, 1), "none", "one creep by both")
+		T.eq(R.EngageCreepSource(0, 0, 0), "none", "none")
+	end
+)
