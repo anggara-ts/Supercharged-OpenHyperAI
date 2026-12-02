@@ -98,3 +98,23 @@ T.test("base-first: three quarters of the window, the heroes' estimate off the T
 		0.001
 	)
 end)
+
+-- #335: the measured T4 loss only while the team hits a T4. Game 101 t=1835-1912: the T4s lost about 13 HP/s (65 per
+-- 5s) to creeps while the bots hit other buildings; read as the team's damage it would make base-first `short` forever.
+T.test("base-first reads the T4 loss only while the team hits a T4 for 5s (#335, game 101)", function()
+	local R = rules()
+	-- measured, hitters, hittersFor, heroesNear, estimate
+	local dmg5s, src = R.BaseDamageSource(65, 0, 0, 5, 1500)
+	T.eq(src, "estimate", "creeps chipping a T4, no ally on it")
+	T.eq(dmg5s, 1500)
+	T.eq((R.BaseFirstFits(3732, dmg5s, 40, false)), true, "the chip read does not block a 40s window")
+	dmg5s, src = R.BaseDamageSource(1370, 4, 3, 5, 1500)
+	T.eq(src, "estimate", "four on the T4 for 3s: the first swings are not a full read")
+	dmg5s, src = R.BaseDamageSource(1370, 4, 5, 5, 1500)
+	T.eq(src, "measured", "four on the T4 for 5s")
+	T.eq(dmg5s, 1370)
+	T.eq(select(2, R.BaseDamageSource(1370, 2, 8, 5, 1500)), "estimate", "two of five near: under half the team")
+	T.eq(select(2, R.BaseDamageSource(1370, 2, 8, 3, 1500)), "measured", "two of three near")
+	T.eq(select(2, R.BaseDamageSource(0, 4, 8, 5, 1500)), "estimate", "no HP lost: the estimate")
+	T.eq(R.BaseDamageSource(0, 0, 0, 0, nil), 0, "nobody near, nothing measured")
+end)

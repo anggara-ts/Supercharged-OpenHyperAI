@@ -246,6 +246,23 @@ function TempoRules.HeroBuildingDmg5s(hits)
 	return perSecond * 5
 end
 
+-- Which damage read the base-first check uses (#335). The measured T4 HP loss only while the team really hits a T4:
+-- at least BASE_MEASURE_HITTERS allies, and half of the heroes near the base, have had a T4 (or the Ancient) as their
+-- attack target for BASE_MEASURE_SECONDS. Otherwise the heroes' estimate: creeps chipping a T4 while the team hits a
+-- barracks (game 101 t=1835-1912: the T4s lost about 13 HP/s with no base-first target) would read as a slow team.
+--   measured   the T4s' HP loss over the last 5s;  hitters / hittersFor  allies attacking a T4 now / for how long
+--   heroesNear allies near the enemy base;  estimate  TempoRules.HeroBuildingDmg5s
+-- Returns dmg5s and the source: measured | estimate.
+TempoRules.BASE_MEASURE_HITTERS = 2
+TempoRules.BASE_MEASURE_SECONDS = 5
+function TempoRules.BaseDamageSource(measured, hitters, hittersFor, heroesNear, estimate)
+	local enough = math.max(TempoRules.BASE_MEASURE_HITTERS, math.ceil((heroesNear or 0) / 2))
+	if (hitters or 0) >= enough and (hittersFor or 0) >= TempoRules.BASE_MEASURE_SECONDS and (measured or 0) > 0 then
+		return measured, "measured"
+	end
+	return estimate or 0, "estimate"
+end
+
 -- The fillers (npc_dota_<team>_fillers, the small base buildings) come after every tower, barracks and the Ancient,
 -- and never while a T4 stands (#316, game 099 t=2688-2717: with the last T4 Glyphed or 2549 away, the push cost a
 -- filler 663 away at 2.12 and the T4 at 2.25, and Death Prophet hit the fillers for 12s while the T4 stood; the

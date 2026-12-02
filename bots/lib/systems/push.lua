@@ -1237,20 +1237,22 @@ local outerTowerCost = 0.2
 -- The team's measured damage on the base-first targets (#316, game 100; #335, game 101): every 0.5s the HP of the
 -- enemy T4s (the Ancient once both are down) is sampled; dmg5s is the HP they lost over the last 5s, summed. Only
 -- those buildings count: in game 101 at 18:29 a `dmg5s=3265` read on the mid barracks (spells and creeps) sent the
--- team to the T4s, which then lost 1370 in 5s, and neither fell. hitSince: when the current run of hits began (nil
--- while they take none); the read counts as measured only once the hits have run a full 5s, so the walk and the first
--- swings do not read low. Per team (both teams' bots share this module).
+-- team to the T4s, which then lost 1370 in 5s, and neither fell. hitters: allies whose attack target is one of those
+-- buildings; hittersSince: since when two or more have hit them (a sample more than 1s old breaks the run).
+-- TempoRules.BaseDamageSource uses the measured loss only once enough hitters have run 5s, so creeps chipping a T4 and
+-- the first swings do not read as the team's damage. Per team (both teams' bots share this module).
 Push.buildingHp = {}
 function Push.SampleBuildingDamage(now)
 	local team = GetTeam()
 	local state = Push.buildingHp[team]
 	if state == nil then
-		state = { at = -999, samples = {}, dmg5s = 0, hitSince = nil }
+		state = { at = -999, samples = {}, dmg5s = 0, hitters = 0, hittersSince = nil }
 		Push.buildingHp[team] = state
 	end
 	if now - state.at < 0.5 then
 		return state
 	end
+	local lastAt = state.at
 	state.at = now
 	local enemyTeam = GetOpposingTeam()
 	local targets = {}
@@ -1278,11 +1280,25 @@ function Push.SampleBuildingDamage(now)
 		total = total + math.max(0, list[1].hp - hp)
 	end
 	state.dmg5s = total
-	if total > 0 then
-		state.hitSince = state.hitSince or now
-	else
-		state.hitSince = nil
+	local hitters = 0
+	for i = 1, 5 do
+		local member = GetTeamMember(i)
+		if member ~= nil and member:IsAlive() then
+			local attackTarget = member:GetAttackTarget()
+			for _, target in ipairs(targets) do
+				if attackTarget ~= nil and attackTarget == target.unit then
+					hitters = hitters + 1
+					break
+				end
+			end
+		end
 	end
+	if hitters < TempoRules.BASE_MEASURE_HITTERS then
+		state.hittersSince = nil
+	elseif state.hittersSince == nil or now - lastAt > 1 then
+		state.hittersSince = now
+	end
+	state.hitters = hitters
 	return state
 end
 
@@ -1305,6 +1321,7 @@ function Push.EstimateBaseDamage()
 		target = ancient
 	end
 	local hits = {}
+	local raw = false
 	for i = 1, 5 do
 		local member = GetTeamMember(i)
 		if
@@ -1313,13 +1330,16 @@ function Push.EstimateBaseDamage()
 			and GetUnitToUnitDistance(member, ancient) <= Push.BASE_ESTIMATE_RADIUS
 		then
 			local damage = member:GetAttackDamage() or 0
-			hits[#hits + 1] = {
-				damage = target:GetActualIncomingDamage(damage, DAMAGE_TYPE_PHYSICAL) or 0,
-				secondsPerAttack = member:GetSecondsPerAttack() or 1,
-			}
+			local reduced = target:GetActualIncomingDamage(damage, DAMAGE_TYPE_PHYSICAL) or 0
+			-- A building that reads no damage at all would turn the estimate off (and base-first on through the
+			-- unmeasured rule): take the raw attack instead, and say so (src=estimate-raw).
+			if reduced <= 0 and damage > 0 then
+				reduced, raw = damage, true
+			end
+			hits[#hits + 1] = { damage = reduced, secondsPerAttack = member:GetSecondsPerAttack() or 1 }
 		end
 	end
-	return TempoRules.HeroBuildingDmg5s(hits), #hits
+	return TempoRules.HeroBuildingDmg5s(hits), #hits, raw
 end
 
 -- Does base-first fit the window (TempoRules.BaseFirstFits)? Once per frame per team. Log: [SHy-PUSH] base-first-check
@@ -1332,13 +1352,14 @@ function Push.BaseFirstFit(bot)
 	if cache ~= nil and cache.at == now then
 		return cache.fits, cache
 	end
-	-- Measured only while a T4 (the Ancient once both are down) has been hit for a full 5s; otherwise the heroes'
-	-- estimate (#335).
+	-- Measured only while the team has hit a T4 (the Ancient once both are down) for a full 5s; otherwise the heroes'
+	-- estimate (#335, TempoRules.BaseDamageSource).
 	local damage = Push.SampleBuildingDamage(now)
-	local estimate, heroesNear = Push.EstimateBaseDamage()
-	local dmg5s, src = estimate, "estimate"
-	if damage.hitSince ~= nil and now - damage.hitSince >= 5 and damage.dmg5s > 0 then
-		dmg5s, src = damage.dmg5s, "measured"
+	local estimate, heroesNear, raw = Push.EstimateBaseDamage()
+	local hittersFor = damage.hittersSince ~= nil and now - damage.hittersSince or 0
+	local dmg5s, src = TempoRules.BaseDamageSource(damage.dmg5s, damage.hitters, hittersFor, heroesNear, estimate)
+	if src == "estimate" and raw then
+		src = "estimate-raw"
 	end
 	local enemyTeam = GetOpposingTeam()
 	local hpLeft, t4Alive = 0, 0
@@ -1380,6 +1401,7 @@ function Push.BaseFirstFit(bot)
 		src = src,
 		estimate = estimate,
 		heroesNear = heroesNear,
+		hitters = damage.hitters,
 		hpLeft = hpLeft,
 		t4Alive = t4Alive,
 		barracksHit = barracksHit,
@@ -1391,7 +1413,7 @@ function Push.BaseFirstFit(bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s base-first-check fits=%s why=%s need=%s window=%s dmg5s=%d hpLeft=%d t4=%d barracksHit=%s src=%s est=%d heroesNear=%d",
+				"[SHy-PUSH] t=%.0f %s base-first-check fits=%s why=%s need=%s window=%s dmg5s=%d hpLeft=%d t4=%d barracksHit=%s src=%s est=%d heroesNear=%d hitters=%d",
 				now,
 				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 				tostring(fits),
@@ -1404,7 +1426,8 @@ function Push.BaseFirstFit(bot)
 				tostring(barracksHit),
 				src,
 				math.floor(estimate),
-				heroesNear
+				heroesNear,
+				damage.hitters or 0
 			)
 		)
 	end
