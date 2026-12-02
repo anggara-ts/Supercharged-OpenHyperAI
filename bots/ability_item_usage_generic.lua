@@ -2021,6 +2021,8 @@ local function ConsiderItems()
 						-- #53: the last defend TP (lane, time) for DefendLaneRules.DefendTpBlock, stamped at the cast.
 						if string.find(tostring(castReason), "前往守塔", 1, true) ~= nil then
 							bot._defendTpLane, bot._defendTpAt = bot._defendTpCandidateLane, DotaTime()
+							-- #328: where the defend TP lands, once per TP.
+							Usage.LogDefendTpAim()
 						end
 					end
 					Usage.SetUseItem(item, target, castType)
@@ -6644,7 +6646,9 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		end
 		if fountainTpLocation ~= nil and GetUnitToLocationDistance(bot, fountainTpLocation) > 3500 then
 			local laneLabels = { [LANE_TOP] = "top", [LANE_MID] = "mid", [LANE_BOT] = "bot" }
-			local enemiesAtFront = Fu.GetLastSeenEnemiesNearLoc(fountainTpLocation, 1600)
+			-- #328, game 101 (Lina t=1145, a fountain TP out into 4): heroes last seen up to 10s ago count.
+			local seenAge = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules").LAST_SEEN_AGE
+			local enemiesAtFront = Fu.GetLastSeenEnemiesNearLoc(fountainTpLocation, 1600, seenAge)
 			local alliesAtFront = Fu.GetAlliesNearLoc(fountainTpLocation, 1600)
 			if #enemiesAtFront <= 1 or #alliesAtFront >= #enemiesAtFront then
 				return BOT_ACTION_DESIRE_HIGH, fountainTpLocation, castType, "fountain TP out"
@@ -6654,11 +6658,14 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 				-- #317, game 100 t=2902: the safe spot is counted too (TpHoldRules.FountainSafeHold); Lina landed there
 				-- alone against 4 in the Dire base. A hold falls through to the TP reasons below, as a skipped spot
 				-- did before.
-				local enemiesAtSafe = #Fu.GetLastSeenEnemiesNearLoc(saferLaneFront, 1600)
+				-- #328 item 6 (game 101 t=1406, Earth Spirit): an outnumbered front holds the safe spot too.
+				local enemiesAtSafe = #Fu.GetLastSeenEnemiesNearLoc(saferLaneFront, 1600, seenAge)
 				local alliesAtSafe = #Fu.GetAlliesNearLoc(saferLaneFront, 1600)
 				local holdSafe = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules").FountainSafeHold(
 					enemiesAtSafe,
-					alliesAtSafe
+					alliesAtSafe,
+					#enemiesAtFront,
+					#alliesAtFront
 				)
 				if
 					DotaTime() >= (bot._fountainSafeLogAt or -999)
@@ -7428,7 +7435,12 @@ end
 -- The lone-TP count at a TP target: enemy heroes last seen within 1800, and our heroes there or teleporting there
 -- (within 2500), the bot not counted.
 function Usage.TpHoldCount(target)
-	local enemies = #Fu.GetLastSeenEnemiesNearLoc(target, 1800)
+	-- #328, game 101 t=1744: heroes last seen up to TpHoldRules.LAST_SEEN_AGE (10s) ago count too.
+	local enemies = #Fu.GetLastSeenEnemiesNearLoc(
+		target,
+		1800,
+		require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules").LAST_SEEN_AGE
+	)
 	local allies = 0
 	if enemies < 3 then
 		return enemies, allies
@@ -7444,6 +7456,100 @@ function Usage.TpHoldCount(target)
 		end
 	end
 	return enemies, allies
+end
+-- The landing of a defend TP (#328, maintainer decision, game 101): behind the lane's defended tower, away from the
+-- enemy heroes seen near it, or toward our fountain (TpHoldRules.DefendAim). The click is not the lane front any more,
+-- so the TP no longer lands between the tower and the wave. Returns the landing (a Vector) and the pick, or nil when
+-- the lane has no tower left (the click stays). The [SHy-TP] tp-aim why=defend line is kept on the bot and printed
+-- at the cast (Usage.LogDefendTpAim), once per TP.
+function Usage.DefendTpAim(laneLabel, target)
+	local TpHoldRules = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules")
+	local laneIds = { top = LANE_TOP, mid = LANE_MID, bot = LANE_BOT }
+	local towerIds = {
+		top = { TOWER_TOP_1, TOWER_TOP_2, TOWER_TOP_3 },
+		mid = { TOWER_MID_1, TOWER_MID_2, TOWER_MID_3 },
+		bot = { TOWER_BOT_1, TOWER_BOT_2, TOWER_BOT_3 },
+	}
+	local towers = {}
+	for index, towerId in ipairs(towerIds[laneLabel] or {}) do
+		local tower = GetTower(team, towerId)
+		if tower ~= nil and tower:IsAlive() then
+			local location = tower:GetLocation()
+			towers[#towers + 1] = { tier = index, x = location.x, y = location.y }
+		end
+	end
+	-- No lane tower left: the base towers (the T4s) are what the lane defends.
+	if #towers == 0 then
+		for _, towerId in ipairs({ TOWER_BASE_1, TOWER_BASE_2 }) do
+			local tower = GetTower(team, towerId)
+			if tower ~= nil and tower:IsAlive() then
+				local location = tower:GetLocation()
+				towers[#towers + 1] = { tier = 4, x = location.x, y = location.y }
+			end
+		end
+	end
+	if #towers == 0 then
+		return nil, nil
+	end
+	local maxAge = TpHoldRules.LAST_SEEN_AGE
+	local enemies = {}
+	for _, playerId in pairs(GetTeamPlayers(GetOpposingTeam())) do
+		if IsHeroAlive(playerId) then
+			local info = GetHeroLastSeenInfo(playerId)
+			local lastSeen = info ~= nil and info[1] or nil
+			if lastSeen ~= nil and lastSeen.location ~= nil and lastSeen.time_since_seen < maxAge then
+				enemies[#enemies + 1] = { x = lastSeen.location.x, y = lastSeen.location.y }
+			end
+		end
+	end
+	local laneId = laneIds[laneLabel]
+	local enemyFront = laneId ~= nil and GetLaneFrontLocation(GetOpposingTeam(), laneId, 0) or nil
+	local fountainLoc = Fu.GetTeamFountain()
+	local z = target ~= nil and target.z or 0
+	local pick, tried = TpHoldRules.DefendAim(
+		towers,
+		{ x = fountainLoc.x, y = fountainLoc.y },
+		enemyFront ~= nil and { x = enemyFront.x, y = enemyFront.y } or nil,
+		enemies,
+		function(x, y, radius)
+			local spot = Vector(x, y, z)
+			local alliesThere = 0
+			for _, ally in ipairs(Fu.GetAlliesNearLoc(spot, radius)) do
+				if ally ~= bot then
+					alliesThere = alliesThere + 1
+				end
+			end
+			return #Fu.GetLastSeenEnemiesNearLoc(spot, radius, maxAge), alliesThere
+		end
+	)
+	if pick == nil then
+		return nil, nil
+	end
+	-- front= is the landing's distance to the enemy front minus the tower's: above 0 = the landing is on the far side
+	-- of the tower from the wave (the in-game check).
+	bot._defendTpAimLine = string.format(
+		"[SHy-TP] t=%%.0f %s tp-aim why=defend side=%s tower=t%d enemies=%d land=%.0f,%.0f landEnemies=%d landAllies=%d pick=%s front=%.0f tried=%s",
+		(string.gsub(botName, "npc_dota_hero_", "")),
+		pick.side,
+		pick.tier,
+		pick.near,
+		pick.landX,
+		pick.landY,
+		pick.enemies,
+		pick.allies,
+		pick.why,
+		pick.towerFront >= 0 and pick.landFront - pick.towerFront or 0,
+		tostring(tried)
+	)
+	bot._defendTpAimAt = DotaTime()
+	return Vector(pick.landX, pick.landY, z), pick
+end
+-- Prints the defend TP's tp-aim line at the cast (once per TP; ItemUsageThink's TP cast).
+function Usage.LogDefendTpAim()
+	if bot._defendTpAimLine ~= nil and DotaTime() - (bot._defendTpAimAt or -999) <= 2 then
+		pcall(print, string.format(bot._defendTpAimLine, DotaTime()))
+	end
+	bot._defendTpAimLine = nil
 end
 local function TpHoldReason(target)
 	local ok, targetX, targetY = pcall(function()
@@ -7510,14 +7616,27 @@ do
 		if desire == nil or desire <= 0 or target == nil then
 			return desire, target, castType, castReason
 		end
+		local TpHoldRules = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules")
+		local defendLane = TpHoldRules.DefendLane(castReason)
+		-- #328 (maintainer decision, game 101): every defend TP lands behind the defended tower, or on its side away
+		-- from the enemy heroes (Usage.DefendTpAim); the holds below count that landing. Backup-ally (支援队友) and
+		-- team-fight (支援团战) TPs keep their click next to the ally. A landing the bot can walk to is no TP.
+		if defendLane ~= nil then
+			local landing = Usage.DefendTpAim(defendLane, target)
+			if landing ~= nil then
+				if GetUnitToLocationDistance(bot, landing) < TpHoldRules.DEFEND_WALK then
+					bot._defendTpAimLine = nil
+					return BOT_ACTION_DESIRE_NONE
+				end
+				target = landing
+			end
+		end
 		local why, enemies, allies = Usage.TpTimed("tp:hold", TpHoldReason, target)
 		if why == nil then
 			return desire, target, castType, castReason
 		end
 		-- #317: a held defend TP aims 700 behind the lane's outermost tower whose landing is clear (TpHoldRules.PickAim),
 		-- the tier 3 last. Logs [SHy-TP] tp-aim, then tp-retarget.
-		local TpHoldRules = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules")
-		local defendLane = TpHoldRules.DefendLane(castReason)
 		if defendLane ~= nil and string.find(tostring(why), "lone-into", 1, true) ~= nil then
 			local towerIds = {
 				top = { TOWER_TOP_1, TOWER_TOP_2, TOWER_TOP_3 },
@@ -7534,10 +7653,16 @@ do
 				end
 			end
 			local z = target.z or 0
+			-- #328: the target is already behind a tower (Usage.DefendTpAim), so "farther out" is measured from the enemy
+			-- front, not from the target (which would skip the tower it is behind).
+			local laneIds = { top = LANE_TOP, mid = LANE_MID, bot = LANE_BOT }
+			local enemyFront = laneIds[defendLane] ~= nil
+					and GetLaneFrontLocation(GetOpposingTeam(), laneIds[defendLane], 0)
+				or target
 			local pick, tried = TpHoldRules.PickAim(
 				towers,
 				{ x = fountainLoc.x, y = fountainLoc.y },
-				Fu.GetLocationToLocationDistance(target, fountainLoc),
+				Fu.GetLocationToLocationDistance(enemyFront, fountainLoc),
 				function(x, y, radius)
 					local spot = Vector(x, y, z)
 					local alliesThere = 0
@@ -7546,7 +7671,7 @@ do
 							alliesThere = alliesThere + 1
 						end
 					end
-					return #Fu.GetLastSeenEnemiesNearLoc(spot, radius), alliesThere
+					return #Fu.GetLastSeenEnemiesNearLoc(spot, radius, TpHoldRules.LAST_SEEN_AGE), alliesThere
 				end
 			)
 			if DotaTime() >= (bot._tpAimLogAt or -999) then
@@ -7569,23 +7694,30 @@ do
 			end
 			if pick ~= nil then
 				local landing = Vector(pick.landX, pick.landY, z)
-				pcall(
-					print,
-					string.format(
-						"[SHy-TP] t=%.0f %s tp-retarget why=%s reason=%s tier=%d from=%.0f,%.0f to=%.0f,%.0f enemies=%d allies=%d",
-						DotaTime(),
-						(string.gsub(botName, "npc_dota_hero_", "")),
-						why,
-						tostring(castReason),
-						pick.tier,
-						target.x,
-						target.y,
-						landing.x,
-						landing.y,
-						enemies,
-						allies
+				-- Once per 3s, or when the tier changes (it printed every think).
+				if DotaTime() >= (bot._tpRetargetLogAt or -999) or pick.tier ~= bot._tpRetargetTier then
+					bot._tpRetargetLogAt = DotaTime() + 3
+					bot._tpRetargetTier = pick.tier
+					pcall(
+						print,
+						string.format(
+							"[SHy-TP] t=%.0f %s tp-retarget why=%s reason=%s tier=%d from=%.0f,%.0f to=%.0f,%.0f enemies=%d allies=%d",
+							DotaTime(),
+							(string.gsub(botName, "npc_dota_hero_", "")),
+							why,
+							tostring(castReason),
+							pick.tier,
+							target.x,
+							target.y,
+							landing.x,
+							landing.y,
+							enemies,
+							allies
+						)
 					)
-				)
+				end
+				-- The held aim replaced the defend aim: its tp-aim / tp-retarget lines tell the landing.
+				bot._defendTpAimLine = nil
 				return desire, landing, castType, tostring(castReason) .. ":t" .. pick.tier
 			end
 		end

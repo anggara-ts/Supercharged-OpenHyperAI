@@ -42,9 +42,19 @@ end
 -- The fountain TP's fallback landing (our lane front minus 1500, "fountain TP safe") when the -500 front is
 -- outnumbered: hold it too when 2+ enemy heroes were last seen near that landing and fewer of ours are there. Game 100,
 -- 48:22 (t=2902): Lina TP'd from the fountain to the front in the Dire base, alone against 4, and died 7s later.
-function TpHoldRules.FountainSafeHold(enemies, allies)
-	return (enemies or 0) >= 2 and (allies or 0) < (enemies or 0)
+-- Game 101 t=1406 (#328 item 6): Earth Spirit's safe landing read enemies=0, but the lane front 1000 ahead had
+-- frontEnemies=5 frontAllies=0; he was rooted at t=1411 and dead at t=1414. So the safe landing is also held while the
+-- front it backs up is outnumbered: 3+ enemy heroes there and our heroes fewer than them minus one.
+function TpHoldRules.FountainSafeHold(enemies, allies, frontEnemies, frontAllies)
+	if (enemies or 0) >= 2 and (allies or 0) < (enemies or 0) then
+		return true
+	end
+	return (frontEnemies or 0) >= 3 and (frontAllies or 0) < (frontEnemies or 0) - 1
 end
+
+-- Enemy heroes count at a TP landing when last seen within this many seconds (#328, game 101 t=1744: Spirit
+-- Breaker's defend TP read foes=0 with the 5s window and landed into 3-4 heroes, dead at t=1749). A choice.
+TpHoldRules.LAST_SEEN_AGE = 10
 
 -- The defended tower's label from a defend TP reason ("前往守塔:tower_bot" -> "bot"), or nil.
 function TpHoldRules.DefendLane(reason)
@@ -139,6 +149,104 @@ function TpHoldRules.PickAim(towers, fountain, targetToFountain, count)
 		end
 	end
 	return nil, table.concat(tried, ",")
+end
+
+-- Every defend TP lands behind the defended tower (#328, maintainer decision, game 101: "always TP behind tower when
+-- defending tower (or always on the other side of grouped enemy), but backing up ally teleport to nearby ally and
+-- allowed to be in front"). Before, the click was the lane front, so the TP landed between the tower and the wave.
+-- "Behind" is away from the centre of the enemy heroes last seen within DEFEND_SIDE_RADIUS of the tower, or toward
+-- our fountain when none is seen; AIM_BACK from the tower, inside the TP's 800 landing reach (see PickAim).
+-- Returns landX, landY, side ("behind" | "away") and the enemy heroes counted for the side.
+-- enemies: { { x =, y = }, ... } the enemy heroes last seen (any distance; the rule takes those near the tower).
+TpHoldRules.DEFEND_SIDE_RADIUS = 1800
+-- A defend landing closer than this to the bot is walked to, not teleported to (a choice).
+TpHoldRules.DEFEND_WALK = 2500
+function TpHoldRules.DefendSide(tower, fountain, enemies)
+	local sumX, sumY, n = 0, 0, 0
+	local radiusSq = TpHoldRules.DEFEND_SIDE_RADIUS * TpHoldRules.DEFEND_SIDE_RADIUS
+	for _, enemy in ipairs(enemies or {}) do
+		local dx, dy = enemy.x - tower.x, enemy.y - tower.y
+		if dx * dx + dy * dy <= radiusSq then
+			sumX, sumY, n = sumX + enemy.x, sumY + enemy.y, n + 1
+		end
+	end
+	if n > 0 then
+		local dx, dy = tower.x - sumX / n, tower.y - sumY / n
+		local len = math.sqrt(dx * dx + dy * dy)
+		-- A centre on the tower itself gives no side: toward the fountain.
+		if len >= 50 then
+			return tower.x + dx / len * TpHoldRules.AIM_BACK, tower.y + dy / len * TpHoldRules.AIM_BACK, "away", n
+		end
+	end
+	local landX, landY = TpHoldRules.Behind(tower, fountain, TpHoldRules.AIM_BACK)
+	return landX, landY, "behind", n
+end
+
+-- Which tower a defend TP lands behind. The defended tower is the lane's living tower nearest the enemy front; when
+-- its landing (DefendSide) has more enemy heroes than ours within AIM_RADIUS (as PickAim counts, the bot not counted;
+-- a single enemy hero is taken on, why=one), the next one in is tried, and so on. When every landing is covered the innermost tried one is taken (why=deepest):
+-- the lone-into hold (TpHoldRules.Lone) still counts it before the TP goes.
+-- towers: { tier =, x =, y = } of the lane's living towers (any order; tier 4 = a base tower when the lane has none).
+-- enemyFront: { x =, y = } or nil (nil: the outermost tower). enemies: as DefendSide. count(x, y, radius) ->
+-- enemies, allies. Returns pick { tier, x, y, landX, landY, side, near (enemies counted for the side), enemies,
+-- allies, why = "clear" | "covered" | "deepest", towerFront, landFront (tower and landing distance to the enemy
+-- front, -1 without one) } or nil (no tower), and a "t1:2/0,t2:0/0" summary.
+function TpHoldRules.DefendAim(towers, fountain, enemyFront, enemies, count)
+	local list = {}
+	for _, tower in ipairs(towers or {}) do
+		list[#list + 1] = tower
+	end
+	if #list == 0 then
+		return nil, ""
+	end
+	table.sort(list, function(a, b)
+		return a.tier < b.tier
+	end)
+	local function FrontDist(x, y)
+		if enemyFront == nil then
+			return -1
+		end
+		local dx, dy = x - enemyFront.x, y - enemyFront.y
+		return math.sqrt(dx * dx + dy * dy)
+	end
+	local start = 1
+	if enemyFront ~= nil then
+		local best = math.huge
+		for i, tower in ipairs(list) do
+			local d = FrontDist(tower.x, tower.y)
+			if d < best then
+				start, best = i, d
+			end
+		end
+	end
+	local tried, pick = {}, nil
+	for i = start, #list do
+		local tower = list[i]
+		local landX, landY, side, near = TpHoldRules.DefendSide(tower, fountain, enemies)
+		local enemiesThere, alliesThere = count(landX, landY, TpHoldRules.AIM_RADIUS)
+		enemiesThere, alliesThere = enemiesThere or 0, alliesThere or 0
+		tried[#tried + 1] = string.format("t%d:%d/%d", tower.tier, enemiesThere, alliesThere)
+		pick = {
+			tier = tower.tier,
+			x = tower.x,
+			y = tower.y,
+			landX = landX,
+			landY = landY,
+			side = side,
+			near = near,
+			enemies = enemiesThere,
+			allies = alliesThere,
+			towerFront = FrontDist(tower.x, tower.y),
+			landFront = FrontDist(landX, landY),
+		}
+		-- One enemy hero at the landing is no reason to give up the tower: the bot and the tower against him.
+		if enemiesThere <= alliesThere or enemiesThere == 1 then
+			pick.why = enemiesThere == 0 and "clear" or (enemiesThere <= alliesThere and "covered" or "one")
+			return pick, table.concat(tried, ",")
+		end
+	end
+	pick.why = "deepest"
+	return pick, table.concat(tried, ",")
 end
 
 return TpHoldRules

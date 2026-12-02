@@ -124,3 +124,101 @@ T.test("tp hold: the fountain TP's safe landing is counted (game 100, 48:22 Lina
 	-- A hold falls through to the TP reasons below (it does not end the TP rule).
 	T.ok(string.find(src, "if not holdSafe then", 1, true) ~= nil, "hold falls through")
 end)
+
+T.test("tp hold: an outnumbered front holds the safe landing too (#328, game 101 t=1406 Earth Spirit)", function()
+	local R = rules()
+	T.eq(R.FountainSafeHold(0, 1, 5, 0), true, "safe spot empty, but 5 against 0 at the front: hold")
+	T.eq(R.FountainSafeHold(0, 0, 3, 1), true, "3 against 1 at the front: hold")
+	T.eq(R.FountainSafeHold(0, 0, 3, 2), false, "3 against 2: go")
+	T.eq(R.FountainSafeHold(0, 0, 2, 0), false, "2 at the front: the safe spot is fine")
+	local src = T.read("bots/ability_item_usage_generic.lua")
+	T.ok(
+		string.find(src, "FountainSafeHold%(%s*enemiesAtSafe,%s*alliesAtSafe,%s*#enemiesAtFront,%s*#alliesAtFront")
+			~= nil,
+		"the front counts are passed"
+	)
+end)
+
+-- #328, maintainer decision (game 101): every defend TP lands behind the defended tower, or on its side away from the
+-- grouped enemy heroes. Radiant bottom lane: T1 (4900,-6100), T2 (-250,-6050), T3 (-3951,-6100); fountain FOUNTAIN.
+local BOT_TOWERS = {
+	{ tier = 3, x = -3951, y = -6100 },
+	{ tier = 1, x = 4900, y = -6100 },
+	{ tier = 2, x = -250, y = -6050 },
+}
+
+T.test("tp aim: a defend TP lands 700 behind the tower nearest the enemy front", function()
+	local R = rules()
+	local front = { x = 5600, y = -6200 }
+	local pick, tried = R.DefendAim(BOT_TOWERS, FOUNTAIN, front, {}, counter({}))
+	T.eq(pick.tier, 1, "the T1 (nearest the enemy wave)")
+	T.eq(pick.side, "behind", "no enemy hero seen: toward the fountain")
+	T.eq(pick.why, "clear")
+	T.eq(tried, "t1:0/0")
+	local dx, dy = pick.landX - pick.x, pick.landY - pick.y
+	T.ok(math.abs(math.sqrt(dx * dx + dy * dy) - 700) < 1, "700 from the tower")
+	T.ok(pick.landFront > pick.towerFront, "the landing is farther from the wave than the tower")
+	-- The old click (the lane front) was on the wave's side of the tower.
+	T.ok(pick.landX < pick.x, "on our side")
+end)
+
+T.test("tp aim: the landing is on the side away from the grouped enemy heroes", function()
+	local R = rules()
+	-- Three Dire heroes stand south-west of the T2 (diving from our jungle): the landing goes north-east of it.
+	local heroes = { { x = -700, y = -6600 }, { x = -600, y = -6700 }, { x = -800, y = -6500 } }
+	local front = { x = 400, y = -6100 }
+	local pick = R.DefendAim({ { tier = 2, x = -250, y = -6050 } }, FOUNTAIN, front, heroes, counter({}))
+	T.eq(pick.side, "away", "away from their centre")
+	T.eq(pick.near, 3, "three counted")
+	T.ok(pick.landX > pick.x and pick.landY > pick.y, "north-east of the tower: " .. pick.landX .. "," .. pick.landY)
+	-- A hero far from the tower does not count: toward the fountain.
+	local far = R.DefendAim(
+		{ { tier = 2, x = -250, y = -6050 } },
+		FOUNTAIN,
+		front,
+		{ { x = 5000, y = 0 } },
+		counter({})
+	)
+	T.eq(far.side, "behind")
+end)
+
+T.test("tp aim: a covered landing moves one tower in, one enemy hero does not (#328)", function()
+	local R = rules()
+	local front = { x = 5600, y = -6200 }
+	-- 2 Dire heroes behind our T1 (where the landing is): the T2.
+	local behindT1 = { { 4300, -6200 }, { 4100, -6150 } }
+	local pick, tried = R.DefendAim(BOT_TOWERS, FOUNTAIN, front, {}, counter(behindT1))
+	T.eq(pick.tier, 2, "the T2")
+	T.eq(tried, "t1:2/0,t2:0/0")
+	-- 2 heroes there and 2 allies: covered, the T1.
+	pick = R.DefendAim(BOT_TOWERS, FOUNTAIN, front, {}, counter(behindT1, { { 4200, -6100 }, { 4250, -6000 } }))
+	T.eq(pick.tier, 1)
+	T.eq(pick.why, "covered")
+	-- A single enemy hero: the bot and the tower take him on.
+	pick = R.DefendAim(BOT_TOWERS, FOUNTAIN, front, {}, counter({ { 4300, -6200 } }))
+	T.eq(pick.tier, 1)
+	T.eq(pick.why, "one")
+	-- Every landing covered: the innermost tried, the lone-into hold still counts it.
+	local everywhere =
+		{ { 4300, -6200 }, { 4100, -6150 }, { -900, -6100 }, { -1000, -6100 }, { -4600, -6200 }, { -4500, -6150 } }
+	pick, tried = R.DefendAim(BOT_TOWERS, FOUNTAIN, front, {}, counter(everywhere))
+	T.eq(pick.tier, 3)
+	T.eq(pick.why, "deepest")
+	T.eq(tried, "t1:2/0,t2:2/0,t3:2/0")
+	-- The wave at the T2 (the T1 still stands on the far side): the T2 is the defended tower.
+	pick = R.DefendAim(BOT_TOWERS, FOUNTAIN, { x = 300, y = -6100 }, {}, counter({}))
+	T.eq(pick.tier, 2, "nearest the wave")
+	T.eq(R.DefendAim({}, FOUNTAIN, front, {}, counter({})), nil, "no tower")
+end)
+
+T.test("tp aim: the TP wrapper aims every defend TP and logs it at the cast (#328)", function()
+	local R = rules()
+	T.eq(R.LAST_SEEN_AGE, 10, "heroes last seen within 10s count")
+	local src = T.read("bots/ability_item_usage_generic.lua")
+	T.ok(string.find(src, "local landing = Usage.DefendTpAim(defendLane, target)", 1, true) ~= nil, "defend TPs aimed")
+	T.ok(string.find(src, "tp-aim why=defend side=%s tower=t%d", 1, true) ~= nil, "tp-aim why=defend logged")
+	T.ok(string.find(src, "Usage.LogDefendTpAim()", 1, true) ~= nil, "printed at the cast")
+	-- Backup-ally and team-fight TPs are not defend TPs: their click stays.
+	T.eq(R.DefendLane("支援队友:lina"), nil)
+	T.eq(R.DefendLane("支援团战:3000"), nil)
+end)
