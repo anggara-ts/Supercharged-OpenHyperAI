@@ -343,7 +343,14 @@ function X.LogSpear(target, reason)
 	end
 	local now = DotaTime()
 	local log = X._spearLog
-	if log ~= nil and log.why == why and log.target == target and now < log.at + 5 then
+	-- One line per cast (game 105: each harass spear also printed why=fight in the same second, at 4:25, 4:28, 6:15
+	-- and 6:19): the same target again within one attack cycle is the same spear ordered on the next think, whatever
+	-- branch gave it; the same why and target is printed at most every 5s.
+	if
+		log ~= nil
+		and log.target == target
+		and (now < log.at + math.max(1, bot:GetSecondsPerAttack()) or log.why == why and now < log.at + 5)
+	then
 		return
 	end
 	X._spearLog = { why = why, target = target, at = now }
@@ -366,8 +373,10 @@ function X.LogSpear(target, reason)
 	)
 end
 -- Lane harass spear held back (game 104: only 3 harass spears in lane, and no line told which gate held them):
--- [SHy-HUSKAR] t= huskar spear-skip why=hp|tower|creep-hit|no-ally-creep|no-target hp= allyCreeps= enemy=, when the
--- why changes (at most every 1s), else at most every 8s. Only while laning (level 6 or less) with an enemy hero near.
+-- [SHy-HUSKAR] t= huskar spear-skip why=hp|tower|creep-hit|no-ally-creep|no-target hp= allyCreeps= enemy= enemyDist=,
+-- when the why changes (at most every 1s), else at most every 8s. Only while laning (level 6 or less) with an enemy
+-- hero near. enemyDist: the nearest enemy hero (-1: none), so a no-target skip shows how far past the harass radius
+-- the enemy stood.
 function X.LogSpearSkip(why, allyCreeps, harassTarget)
 	local now = DotaTime()
 	local log = X._spearSkipLog
@@ -379,18 +388,33 @@ function X.LogSpearSkip(why, allyCreeps, harassTarget)
 	if Fu.IsValid(harassTarget) then
 		enemyName = string.gsub(harassTarget:GetUnitName(), "npc_dota_hero_", "")
 	end
+	local enemyDist = -1
+	for _, enemyHero in pairs(nearbyEnemies or {}) do
+		if Fu.IsValidHero(enemyHero) then
+			local dist = GetUnitToUnitDistance(bot, enemyHero)
+			if enemyDist < 0 or dist < enemyDist then
+				enemyDist = dist
+			end
+		end
+	end
 	print(
 		string.format(
-			"[SHy-HUSKAR] t=%.0f huskar spear-skip why=%s hp=%.2f allyCreeps=%d enemy=%s",
+			"[SHy-HUSKAR] t=%.0f huskar spear-skip why=%s hp=%.2f allyCreeps=%d enemy=%s enemyDist=%d",
 			now,
 			why,
 			Fu.GetHP(bot),
 			allyCreeps,
-			enemyName
+			enemyName,
+			enemyDist
 		)
 	)
 end
 local lastAutoCastOnTime = 0
+-- Huskar's attack range: 400 (Valve datafeed herodata hero_id=59, attack_range, read 2026-12-03). The lane harass
+-- looks for an enemy hero within his attack range + SPEAR_HARASS_REACH (game 105: 25 of 27 lane harass skips were
+-- no-target with the old fixed 600). SPEAR_HARASS_REACH is a judgement value: he walks up to 300 to land the spear.
+local HUSKAR_ATTACK_RANGE = 400
+local SPEAR_HARASS_REACH = 300
 function X.ConsiderW()
 	if not burningSpearAbility:IsFullyCastable() or bot:IsDisarmed() then
 		return 0
@@ -432,6 +456,11 @@ function X.ConsiderW()
 		and not botTarget:IsMagicImmune()
 		and not botTarget:IsAttackImmune()
 	then
+		-- In the lane this is the harass spear again (the harass branch below set the target): labelled as such, so the
+		-- log shows one reason per cast (game 105: harass and fight lines alternated on the same spear).
+		if Fu.IsLaning(bot) then
+			return BOT_ACTION_DESIRE_HIGH, botTarget, "W对线进攻:" .. Fu.Chat.GetNormName(botTarget)
+		end
 		return BOT_ACTION_DESIRE_HIGH, botTarget
 	end
 	local laneHarassWatch = Fu.IsLaning(bot) and botLevel <= 6 and nearbyEnemies[1] ~= nil
@@ -458,7 +487,8 @@ function X.ConsiderW()
 				end
 			end
 		end
-		local harassTarget = Fu.GetAttackableWeakestUnit(bot, 600, true, true)
+		local harassRadius = math.max(bot:GetAttackRange(), HUSKAR_ATTACK_RANGE) + SPEAR_HARASS_REACH
+		local harassTarget = Fu.GetAttackableWeakestUnit(bot, harassRadius, true, true)
 		local allyCreepsNear = bot:GetNearbyCreeps(500, false)
 		local allyCreepsFar = bot:GetNearbyCreeps(800, false)
 		if
