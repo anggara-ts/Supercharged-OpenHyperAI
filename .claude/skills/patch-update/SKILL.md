@@ -77,7 +77,7 @@ active was changed, another that it was removed. The game file settles such a qu
   `tests/data/hero_abilities.lua`. CI's `tests/test_skill_builds.lua` then fails every hero whose level-up list no
   longer fits (an ability now innate, a new slot, another max level, the ultimate's levels).
 - **Renames and removals:** grep the old name in `bots/heroes/hero_<name>.lua`, `bots/lib/data/spell_list.lua`,
-  `bots/lib/data/spell_prob_list.lua`, `bots/lib/hero/rubick_hero/<hero>.lua` (Rubick's stolen spells), modifier
+  `bots/lib/systems/spell_steal_rules.lua` (Rubick's steal table, `KIND`; check new disables in the patch notes too), `bots/lib/hero/rubick_hero/<hero>.lua` (Rubick's stolen spells), modifier
   lists (`bots/lib/data/buff.lua`) and the spell-name lists in `bots/lib/systems/`. Add removed names to
   `tests/test_removed_abilities.lua`.
 - **Innates:** a spell that became innate leaves the learnable slots. Fix `tAllAbilityBuildList` (its numbers are
@@ -128,6 +128,11 @@ active was changed, another that it was removed. The game file settles such a qu
 - The dump runs once per game (Radiant's first bot). Diff the first game of the new patch against the last game of
   the old one:
   `grep -a "\[SHy-API\]" <game.log> | sed 's/^.*\[SHy-API\]/[SHy-API]/' | sort > api-<patch>.txt`, then `diff`.
+- Ringmaster souvenirs (#49): 7.42 grants only set 1 (`ringmaster_dark_carnival_souvenirs` `use_souvenir_set_1` 1,
+  `use_souvenir_set_2` 0), so `[SHy-API] abilities ringmaster` lists Funhouse Mirror, Strongman Tonic, Whoopee
+  Cushion and Unicycle only. If a patch turns set 2 back on (Weighted Pie and Crystal Ball appear in the dump), the
+  cast rules `X.ConsiderWeightedPie` / `X.ConsiderCrystalBall` in `bots/heroes/hero_ringmaster.lua` start working:
+  check their `souvenir=` lines in the first game.
   The lines that describe the API (`globals`, `CDOTA_Bot_Script`, `CDOTABaseAbility_BotScript`,
   `CDOTA_TeamCommander`, `bot-handle`, `constants`, `item`, `item-names`, `shrine`) compare across games. Ignore
   `slots <hero>` (the items held at that moment) and the lines with `t=`; compare `abilities <hero>` only for heroes

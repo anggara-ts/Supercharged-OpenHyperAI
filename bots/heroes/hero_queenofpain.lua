@@ -14,7 +14,7 @@ local tAllAbilityBuildList = { { 3, 1, 1, 2, 3, 6, 3, 3, 2, 2, 6, 2, 1, 1, 6 } }
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 136,679 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 2, 166,008 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
@@ -36,12 +36,12 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_bloodthorn",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 1, 1,418 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 1, 1,365 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
-	"item_faerie_fire",
 	"item_circlet",
+	"item_faerie_fire",
 	"item_mantle",
 	"item_null_talisman",
 	"item_magic_wand",
@@ -56,11 +56,12 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_shivas_guard",
 	"item_travel_boots",
 	"item_ultimate_scepter_2",
+	"item_cyclone",
 	"item_wind_waker",
 	"item_moon_shard",
 	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 4,990 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 3, 5,105 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
@@ -70,27 +71,25 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_magic_wand",
 	"item_power_treads",
 	"item_kaya_and_sange",
+	"item_cyclone",
 	"item_ultimate_scepter",
 	-- Shard right after Witch Blade, before Kaya and Sange (user call).
 	"item_aghanims_shard",
-	"item_black_king_bar",
 	"item_shivas_guard",
-	"item_travel_boots",
 	"item_ultimate_scepter_2",
 	"item_orchid",
+	"item_wind_waker",
 	"item_spirit_vessel",
 	"item_bloodthorn",
 	"item_moon_shard",
-	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 18,784 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 4, 19,836 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
 	"item_branches",
-	"item_circlet",
 	"item_magic_stick",
-	"item_null_talisman",
+	"item_mantle",
 	"item_magic_wand",
 	"item_arcane_boots",
 	"item_cyclone",
@@ -98,34 +97,31 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_pers",
 	"item_ultimate_scepter",
 	"item_sphere",
-	"item_travel_boots",
-	"item_wind_waker",
+	"item_shivas_guard",
 	"item_ultimate_scepter_2",
 	"item_sheepstick",
 	"item_black_king_bar",
-	"item_octarine_core",
+	"item_wind_waker",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 8,178 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 5, 9,423 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
 	"item_double_branches",
 	"item_magic_stick",
-	"item_faerie_fire",
+	"item_mantle",
 	"item_magic_wand",
-	"item_null_talisman",
-	"item_urn_of_shadows",
 	"item_arcane_boots",
-	"item_spirit_vessel",
 	"item_cyclone",
 	"item_aghanims_shard",
 	"item_ultimate_scepter",
-	"item_wind_waker",
-	"item_ultimate_scepter_2",
 	"item_shivas_guard",
+	"item_orchid",
+	"item_ultimate_scepter_2",
 	"item_sheepstick",
-	"item_octarine_core",
+	"item_wind_waker",
+	"item_black_king_bar",
 	"item_moon_shard",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
@@ -136,10 +132,9 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
 -- Cast when cornered (retreating into 3+ enemies with no way out), before running further.
 X["LastStandSpells"] = { { name = "queenofpain_sonic_wave", kind = "point" } }
-X["bDeafaultItem"] = true
+X["bDefaultItem"] = true
 function X.MinionThink(minionUnit)
 	if Minion.IsValidUnit(minionUnit) then
 		Minion.IllusionThink(minionUnit)
@@ -309,7 +304,6 @@ function X.ConsiderW()
 	-- datafeed: Scream of Pain has no AbilityDamage; its damage is the special value "damage" (90/175/260/345).
 	local screamDamage = screamOfPainAbility:GetSpecialValueInt("damage")
 	local damageType = DAMAGE_TYPE_MAGICAL
-	local enemiesInRange = Fu.GetAroundEnemyHeroList(castRange)
 	local castLocation = nil
 	local debugText = nil
 	if Fu.IsStuck(bot) then
@@ -431,7 +425,6 @@ function X.ConsiderE()
 		return 0
 	end
 	local abilityLevel = screamOfPainAbility:GetLevel()
-	local castRange = screamOfPainAbility:GetCastRange()
 	local castPoint = screamOfPainAbility:GetCastPoint()
 	local radius = screamOfPainAbility:GetSpecialValueInt("area_of_effect")
 	local manaCost = screamOfPainAbility:GetManaCost()
@@ -440,7 +433,6 @@ function X.ConsiderE()
 	local damage = screamOfPainAbility:GetSpecialValueInt("damage")
 	local damageType = DAMAGE_TYPE_MAGICAL
 	local enemiesInRange = Fu.GetAroundEnemyHeroList(radius - 30)
-	local enemiesNearby = Fu.GetAroundEnemyHeroList(radius + 200)
 	local castTarget = nil
 	local debugText = nil
 	for _, enemyHero in pairs(enemiesInRange) do

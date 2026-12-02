@@ -19,7 +19,6 @@ if not bot.frameProcessTime then
 	bot.frameProcessTime = 0.1
 end
 local team = GetTeam()
-local alwaysTrue = 10 == 10
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local LastHitOverlay = require(GetScriptDirectory() .. "/lib/systems/last_hit_overlay")
 -- Logs switched off once their feature works (the TP diag lines, game 029).
@@ -40,37 +39,37 @@ local GlyphRules = require(GetScriptDirectory() .. "/lib/systems/glyph_rules")
 local SpecialUnits = require(GetScriptDirectory() .. "/lib/hero/special_units")
 local ForeignItems = require(GetScriptDirectory() .. "/lib/systems/foreign_items")
 CustomLoader.ThinkLess = CustomLoader.Enable and CustomLoader.ThinkLess or 1
-local lastHumanPingTime = -1
+-- One table, not three chunk locals: this file's main chunk has to stay under Lua's 200-local limit.
+local Ping = { lastHumanPingTime = -1, pingLoggerId = nil, pingLoggerAt = -999 }
 -- Which bot logs the pings, re-read once a second (#52: five team members read on every item think of every bot).
-local pingLoggerId, pingLoggerAt = nil, -999
 local function LogHumanPing()
 	local myId = bot:GetPlayerID()
-	if DotaTime() >= pingLoggerAt or DotaTime() < pingLoggerAt - 1 then
-		pingLoggerAt = DotaTime() + 1
-		pingLoggerId = nil
+	if DotaTime() >= Ping.pingLoggerAt or DotaTime() < Ping.pingLoggerAt - 1 then
+		Ping.pingLoggerAt = DotaTime() + 1
+		Ping.pingLoggerId = nil
 		-- GetTeamMember takes a team slot (1-5), not a player ID (game 037 review).
 		for slot = 1, #GetTeamPlayers(GetTeam()) do
 			local member = GetTeamMember(slot)
 			if member ~= nil and member:IsBot() and not member:IsIllusion() and member:IsAlive() then
 				local id = member:GetPlayerID()
-				if pingLoggerId == nil or id < pingLoggerId then
-					pingLoggerId = id
+				if Ping.pingLoggerId == nil or id < Ping.pingLoggerId then
+					Ping.pingLoggerId = id
 				end
 			end
 		end
 	end
-	if pingLoggerId ~= myId then
+	if Ping.pingLoggerId ~= myId then
 		return
 	end
 	local human, ping = Utils.GetHumanPing()
 	if human == nil or ping == nil or ping.location == nil or ping.time == nil or ping.time == 0 then
 		return
 	end
-	if ping.time == lastHumanPingTime or GameTime() - ping.time > 1.5 then
-		lastHumanPingTime = ping.time
+	if ping.time == Ping.lastHumanPingTime or GameTime() - ping.time > 1.5 then
+		Ping.lastHumanPingTime = ping.time
 		return
 	end
-	lastHumanPingTime = ping.time
+	Ping.lastHumanPingTime = ping.time
 	local loc = ping.location
 	print(
 		string.format(
@@ -85,7 +84,6 @@ local function LogHumanPing()
 end
 -- When already attacking a valid target and not in danger, skip heavy item/ability
 -- rescans for ~3 engine frames * ThinkLess (DotaTime-based, not wall clock).
-local THINK_SAMPLE_FRAME = 0.033
 local function ShouldThrottleHeavyThink()
 	local thinkLess = tonumber(CustomLoader.ThinkLess) or 1
 	if thinkLess <= 0 then
@@ -104,7 +102,7 @@ local function ShouldThrottleHeavyThink()
 		or bot:WasRecentlyDamagedByTower(1.2)
 		or bot:WasRecentlyDamagedByCreep(1.0)
 	-- Urgent / no target: every tick. Locked & safe: every ~3 ticks * ThinkLess.
-	local interval = urgent and 0 or (THINK_SAMPLE_FRAME * 3 * math.max(1, thinkLess))
+	local interval = urgent and 0 or (0.033 * 3 * math.max(1, thinkLess))
 	local last = bot._ohaHeavyThinkAt or -100
 	if now - last < interval then
 		return true
@@ -126,7 +124,7 @@ if BotBuild == nil then
 	log("[ERROR] BotBuild is nil for %s - hero file failed to load. No items/abilities.", botName)
 	return
 end
-local useDefaultItem = BotBuild["bDeafaultItem"]
+local useDefaultItem = BotBuild["bDefaultItem"]
 local abilityLevelUpList = BotBuild["sSkillList"]
 local radiantFountain = Vector(-6619, -6336, 384)
 local direFountain = Vector(6928, 6372, 392)
@@ -148,7 +146,7 @@ local function ReloadBotBuild(reason)
 	local loaded, build = pcall(dofile, GetScriptDirectory() .. "/heroes/" .. heroFile)
 	if loaded and build ~= nil then
 		BotBuild = build
-		useDefaultItem = BotBuild["bDeafaultItem"]
+		useDefaultItem = BotBuild["bDefaultItem"]
 		if build["sSkillList"] ~= nil and #build["sSkillList"] > 0 then
 			local fullSkillList = build["sSkillList"]
 			-- Drop what is already learned, by each ability's own level (#45). "Hero level minus unspent
@@ -194,7 +192,7 @@ local function CheckArdmHeroSwap()
 		end
 		if loaded and build ~= nil and build["sSkillList"] ~= nil and #build["sSkillList"] > 0 then
 			BotBuild = build
-			useDefaultItem = BotBuild["bDeafaultItem"]
+			useDefaultItem = BotBuild["bDefaultItem"]
 			abilityLevelUpList = BotBuild["sSkillList"]
 			log(
 				"[ARDM] Loaded bots/heroes for %s with %s skill entries, first: %s",
@@ -225,6 +223,15 @@ local function CheckArdmHeroSwap()
 		log("[ARDM] Waiting for %s to respawn", botName)
 	end
 	return false
+end
+-- "I will play position 1 (Safelane)": the position name from the `!pos` list (#210, maintainer 2026-11-23).
+local function PlayPosLine(position)
+	local PosRules = require(GetScriptDirectory() .. "/lib/systems/pos_command_rules")
+	return Localization.Get("say_play_pos")
+		.. tostring(position)
+		.. " ("
+		.. PosRules.Name(position, Localization.Get("pos_names"))
+		.. ")"
 end
 local function LevelUpAbilities()
 	if GetGameState() ~= GAME_STATE_PRE_GAME and GetGameState() ~= GAME_STATE_GAME_IN_PROGRESS then
@@ -277,18 +284,28 @@ local function LevelUpAbilities()
 			and bot.announcedRole ~= position
 		then
 			pcall(function()
-				bot:ActionImmediate_Chat(Localization.Get("say_play_pos") .. tostring(position), false)
+				bot:ActionImmediate_Chat(PlayPosLine(position), false)
 				bot.announcedRole = position
 			end)
 		end
 	elseif position ~= lastPosition then
-		log("[PosSwap] %s position changed: pos%s -> pos%s", botName, lastPosition, position)
+		print(
+			string.format(
+				"[SHy-ROLE] t=%.0f %s position-change pos=%s->%s",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				tostring(lastPosition),
+				tostring(position)
+			)
+		)
 		lastPosition = position
 		ReloadBotBuild("Position swap to pos" .. position)
 		bot.needPurchaseRebuild = true
 		if bot.isBear == nil and bot.announcedRole ~= position then
+			-- After a swap the line answers the player's command: not filtered as a repeat (game 088, #211).
+			local ChatGuard = require(GetScriptDirectory() .. "/lib/systems/chat_guard")
 			pcall(function()
-				bot:ActionImmediate_Chat(Localization.Get("say_play_pos") .. tostring(position), false)
+				ChatGuard.SayDirect(bot, PlayPosLine(position), false)
 				bot.announcedRole = position
 			end)
 		end
@@ -773,17 +790,20 @@ function Usage.GetRemainingRespawnTime()
 		return bot:GetRespawnTime() - (DotaTime() - deathTime)
 	end
 end
-local sayEndDeathThreshold = RandomInt(14, 20)
-local chatReplyDelay = RandomInt(19, 56) / 10
-local killStreakEndedTime = -999
-local lastGold = 9999
-local lastKills = 999
-local saidFirstBloodAt = nil
-local lastDeaths = 0
-local killStreak = 0
-local replyCount = 0
-local maxReplies = RandomInt(5, 9)
-local chatCallbackInstalled = false
+-- Kill and chat state for SetTalkMessage. One chunk local (the 200-local limit).
+local Talk = {
+	sayEndDeathThreshold = RandomInt(14, 20),
+	chatReplyDelay = RandomInt(19, 56) / 10,
+	killStreakEndedTime = -999,
+	lastGold = 9999,
+	lastKills = 999,
+	saidFirstBloodAt = nil,
+	lastDeaths = 0,
+	killStreak = 0,
+	replyCount = 0,
+	maxReplies = RandomInt(5, 9),
+	chatCallbackInstalled = false,
+}
 local humanChatTime = nil
 local humanChatString = nil
 local replyToAllChat = false
@@ -871,15 +891,15 @@ function Usage.SetTalkMessage()
 		)
 	end
 	-- The chat callback carries every chat command (!push, !chatty, ...), so it does not depend on the reply count;
-	-- only the small-talk replies below stop after maxReplies (#222). One per team (Fu.Role.chatListenerId): a later
+	-- only the small-talk replies below stop after Talk.maxReplies (#222). One per team (Fu.Role.chatListenerId): a later
 	-- re-pick of the reply member (Role.GetReplyMemberID) must not install a second one.
 	if playerId == Fu.Role.GetReplyMemberID() then
 		if
-			not chatCallbackInstalled
+			not Talk.chatCallbackInstalled
 			and Fu.Role.chatListenerId == nil
 			and GetGameState() == GAME_STATE_GAME_IN_PROGRESS
 		then
-			chatCallbackInstalled = true
+			Talk.chatCallbackInstalled = true
 			Fu.Role.chatListenerId = playerId
 			InstallChatCallback(function(chatEvent)
 				Usage.SetReplyHumanTime(chatEvent)
@@ -895,21 +915,21 @@ function Usage.SetTalkMessage()
 			)
 		end
 		if
-			replyCount <= maxReplies
+			Talk.replyCount <= Talk.maxReplies
 			and humanChatString ~= nil
 			and humanChatTime ~= nil
-			and DotaTime() > humanChatTime + chatReplyDelay
+			and DotaTime() > humanChatTime + Talk.chatReplyDelay
 		then
 			local replyString = Fu.Chat.GetReplyString(humanChatString, replyToAllChat)
 			if replyString ~= nil then
-				if replyCount == maxReplies then
+				if Talk.replyCount == Talk.maxReplies then
 					replyString = Fu.Chat.GetStopReplyString()
 				end
 				bot:ActionImmediate_Chat(replyString, replyToAllChat)
-				replyCount = replyCount + 1
-				chatReplyDelay = RandomInt(6, 30) / 10
-				if chatReplyDelay > 2.0 then
-					chatReplyDelay = RandomInt(6, 30) / 10
+				Talk.replyCount = Talk.replyCount + 1
+				Talk.chatReplyDelay = RandomInt(6, 30) / 10
+				if Talk.chatReplyDelay > 2.0 then
+					Talk.chatReplyDelay = RandomInt(6, 30) / 10
 				end
 			end
 			humanChatString = nil
@@ -926,22 +946,22 @@ function Usage.SetTalkMessage()
 		if
 			DotaTime() < 600
 			and bot:IsAlive()
-			and kills > lastKills
+			and kills > Talk.lastKills
 			and Fu.GetNumOfTeamTotalKills(false) == 1
 			and Fu.GetNumOfTeamTotalKills(true) == 0
 			and RandomInt(1, 9) > 4
 		then
 			local chatLine = Localization.Get("got_first_blood")[RandomInt(1, #Localization.Get("got_first_blood"))]
 			bot:ActionImmediate_Chat(chatLine, true)
-			saidFirstBloodAt = kills
+			Talk.saidFirstBloodAt = kills
 		end
 		-- One chat line per kill: first blood's bonus gold also passed the kill-gold check below, so the first blood got
 		-- two lines (maintainer, 2026-11-23).
 		if
 			bot:IsAlive()
-			and gold > lastGold + 300 * turboGoldScale
-			and kills > lastKills
-			and saidFirstBloodAt ~= kills
+			and gold > Talk.lastGold + 300 * turboGoldScale
+			and kills > Talk.lastKills
+			and Talk.saidFirstBloodAt ~= kills
 		then
 			local chatLine = "?"
 			if Fu.Customize.Trash_Talk_Level and Fu.Customize.Trash_Talk_Level >= 2 then
@@ -949,13 +969,13 @@ function Usage.SetTalkMessage()
 				if RandomInt(1, 4) > 1 then
 					chatLine = Localization.Get("got_a_kill")[RandomInt(1, #Localization.Get("got_a_kill"))]
 				end
-				if gold > lastGold + 800 * turboGoldScale and RandomInt(1, 9) > 4 then
+				if gold > Talk.lastGold + 800 * turboGoldScale and RandomInt(1, 9) > 4 then
 					chatLine = Localization.Get("got_big_kill")[RandomInt(1, #Localization.Get("got_big_kill"))]
 				end
-				if gold > lastGold + 1000 * turboGoldScale and RandomInt(1, 9) > 3 then
+				if gold > Talk.lastGold + 1000 * turboGoldScale and RandomInt(1, 9) > 3 then
 					chatLine = Localization.Get("got_big_kill_2")[RandomInt(1, #Localization.Get("got_big_kill_2"))]
 				end
-				if gold > lastGold + 1500 * turboGoldScale then
+				if gold > Talk.lastGold + 1500 * turboGoldScale then
 					chatLine = Localization.Get("got_big_kill_3")[RandomInt(1, #Localization.Get("got_big_kill_3"))]
 				end
 			end
@@ -964,34 +984,133 @@ function Usage.SetTalkMessage()
 			end
 		end
 		if not bot:IsAlive() then
-			if killStreak >= 8 and killStreakEndedTime == -999 then
-				killStreakEndedTime = DotaTime()
-				killStreak = 0
+			if Talk.killStreak >= 8 and Talk.killStreakEndedTime == -999 then
+				Talk.killStreakEndedTime = DotaTime()
+				Talk.killStreak = 0
 			end
-			if killStreakEndedTime ~= -999 and killStreakEndedTime < DotaTime() - chatReplyDelay then
+			if Talk.killStreakEndedTime ~= -999 and Talk.killStreakEndedTime < DotaTime() - Talk.chatReplyDelay then
 				bot:ActionImmediate_Chat(
 					Localization.Get("kill_streak_ended")[RandomInt(1, #Localization.Get("kill_streak_ended"))],
 					true
 				)
-				killStreakEndedTime = -999
-				chatReplyDelay = RandomInt(36, 49) / 10
+				Talk.killStreakEndedTime = -999
+				Talk.chatReplyDelay = RandomInt(36, 49) / 10
 			end
 		end
-		if kills == 0 and deaths >= sayEndDeathThreshold and Fu.Role.NotSayJiDi() then
+		if kills == 0 and deaths >= Talk.sayEndDeathThreshold and Fu.Role.NotSayJiDi() then
 			bot:ActionImmediate_Chat(Localization.Get("say_end")[RandomInt(1, #Localization.Get("say_end"))], true)
 			Fu.Role["sayJiDi"] = true
 		end
 	end
-	if lastDeaths == deaths then
-		if kills >= lastKills + 1 then
-			killStreak = killStreak + 1
+	if Talk.lastDeaths == deaths then
+		if kills >= Talk.lastKills + 1 then
+			Talk.killStreak = Talk.killStreak + 1
 		end
 	else
-		killStreak = 0
+		Talk.killStreak = 0
 	end
-	lastKills = GetHeroKills(playerId)
-	lastDeaths = GetHeroDeaths(playerId)
-	lastGold = bot:GetGold()
+	Talk.lastKills = GetHeroKills(playerId)
+	Talk.lastDeaths = GetHeroDeaths(playerId)
+	Talk.lastGold = bot:GetGold()
+end
+-- `!pos` (#210): every bot of the team says its position in team chat, "Pos 1 Safelane" ... "Pos 5 Hard Support".
+-- hero_selection.lua (draft and pre-game) and the reply member's chat callback (in game) put the request on the
+-- shared Role table; each bot answers it from its own think, pos 1 first (bots/lib/systems/pos_command_rules.lua).
+do
+	local PosRules = require(GetScriptDirectory() .. "/lib/systems/pos_command_rules")
+	function Usage.NotePosRequest(chatText, senderPlayerId)
+		local posCommand = PosRules.Parse(chatText)
+		if posCommand == nil then
+			return false
+		end
+		if posCommand.kind == "list" and not IsPlayerBot(senderPlayerId) and Fu.Role.IsAllyMemberID(senderPlayerId) then
+			Fu.Role.PosListRequest = { at = GameTime(), sender = senderPlayerId }
+			print(
+				string.format(
+					'[SHy-ROLE] t=%.0f %s cmd="%s" result=list-request via=bot-chat',
+					DotaTime(),
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					chatText
+				)
+			)
+		end
+		return true
+	end
+	function Usage.AnswerPosRequest()
+		local request = Fu.Role.PosListRequest
+		if
+			request == nil
+			or bot.isBear ~= nil
+			or bot:IsIllusion()
+			or Fu.IsMeepoClone(bot)
+			or bot:HasModifier("modifier_arc_warden_tempest_double")
+		then
+			return
+		end
+		local position = Fu.GetPosition(bot)
+		local now = GameTime()
+		local state = PosRules.AnswerState(request.at, bot.posRequestHandledAt, bot.posAnsweredAt, now, position)
+		if state == "none" or state == "wait" then
+			return
+		end
+		bot.posRequestHandledAt = request.at
+		if state == "drop" then
+			return
+		end
+		bot.posAnsweredAt = now
+		local line = PosRules.Line(position, Localization.Get("pos_names"), Localization.Get("say_pos_prefix"))
+		local said = pcall(function()
+			bot:ActionImmediate_Chat(line, false)
+		end)
+		print(
+			string.format(
+				'[SHy-ROLE] t=%.0f %s pos-say pos=%s said=%s line="%s"',
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				tostring(position),
+				said and "yes" or "no",
+				line
+			)
+		)
+	end
+	-- A refused `!pos Y` / `!Xpos Y` (hero_selection.lua QueueSwapReply): the chosen bot says the reason in team chat,
+	-- once. Any bot drops a reply nobody said within PosRules.ReplyMaxAge, so a lost reply still leaves a log line.
+	local ChatGuard = require(GetScriptDirectory() .. "/lib/systems/chat_guard")
+	function Usage.AnswerPosSwapReply()
+		local reply = Fu.Role.PosSwapReply
+		if
+			reply == nil
+			or bot.isBear ~= nil
+			or bot:IsIllusion()
+			or Fu.IsMeepoClone(bot)
+			or bot:HasModifier("modifier_arc_warden_tempest_double")
+		then
+			return
+		end
+		local stale = GameTime() - reply.at > PosRules.ReplyMaxAge
+		if not stale and bot:GetPlayerID() ~= reply.speaker then
+			return
+		end
+		Fu.Role.PosSwapReply = nil
+		local said = "stale"
+		if not stale then
+			-- A reply to a typed command skips the repeat guard (game 088: the same command typed twice must be answered
+			-- twice), see ChatGuard.SayDirect.
+			said = pcall(function()
+				ChatGuard.SayDirect(bot, reply.line, false)
+			end) and "yes" or "error"
+		end
+		print(
+			string.format(
+				'[SHy-ROLE] t=%.0f %s swap-reply result=%s said=%s line="%s"',
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				tostring(reply.result),
+				said,
+				reply.line
+			)
+		)
+	end
 end
 function Usage.SetReplyHumanTime(chatEvent)
 	pcall(LogHeardAny, chatEvent)
@@ -1025,6 +1144,10 @@ function Usage.SetReplyHumanTime(chatEvent)
 		local command, language = Fu.Utils.TrimString(chatText):match("^(%S+)%s+(.*)$")
 		log("Set to speak: %s", language)
 		Fu.Customize.Localization = language
+		return
+	end
+	-- Position commands (#210): `!pos` asks the bots for their positions; none of them gets a chat reply.
+	if Usage.NotePosRequest(chatText, senderPlayerId) then
 		return
 	end
 	local chatCommand = Fu.Utils.TrimString(chatText or ""):lower()
@@ -1094,7 +1217,9 @@ function Usage.SetReplyHumanTime(chatEvent)
 	end
 end
 -- [SHy-BUYBACK]: every buyback with its reason, and a support's skipped one (once per 10s).
-local function BuybackLog(what, why, ancientHp, remaining)
+-- Buyback helpers share one chunk local (the 200-local limit).
+local Buyback = {}
+function Buyback.BuybackLog(what, why, ancientHp, remaining)
 	pcall(
 		print,
 		string.format(
@@ -1110,17 +1235,17 @@ local function BuybackLog(what, why, ancientHp, remaining)
 		)
 	)
 end
-local function BuybackNow(why, ancientHp, remaining)
+function Buyback.BuybackNow(why, ancientHp, remaining)
 	Fu.Role["lastbbtime"] = DotaTime()
-	BuybackLog("buyback", why, ancientHp, remaining)
+	Buyback.BuybackLog("buyback", why, ancientHp, remaining)
 	bot:ActionImmediate_Buyback()
 end
-local function BuybackSkipLog(why, ancientHp, remaining)
+function Buyback.BuybackSkipLog(why, ancientHp, remaining)
 	if DotaTime() < (bot._buybackSkipLogAt or -99) + 10 then
 		return
 	end
 	bot._buybackSkipLogAt = DotaTime()
-	BuybackLog("skip", why, ancientHp, remaining)
+	Buyback.BuybackLog("skip", why, ancientHp, remaining)
 end
 -- `!about` (#215): the team's first bot (GetTeamPlayers order) says the script name, the version (the welcome's
 -- text: AboutRules.VersionOf, from bots/customize/version.lua) and where to send feedback, in the chat the command came from. Called from the buyback
@@ -1182,12 +1307,36 @@ function Usage.WatchFountainPings()
 	local team = GetTeam()
 	local shared = PingStreak.Team(team)
 	if shared.slots == nil or now >= shared.slotsAt or now < shared.slotsAt - 5 then
-		-- The humans' team slots (GetTeamMember takes a slot 1-5), re-read every 5s.
-		shared.slots, shared.slotsAt = {}, now + 5
-		for slot, playerId in ipairs(GetTeamPlayers(team)) do
-			if not IsPlayerBot(playerId) then
-				shared.slots[#shared.slots + 1] = { slot = slot, id = playerId }
+		-- The humans' team slots, re-read every 5s, from GetTeamMember itself (PingStreak.HumanSlots): the
+		-- GetTeamPlayers order is not the GetTeamMember slot order on a Dire team with a human (games 086 and 087: the
+		-- human was GetTeamMember(1) but second in GetTeamPlayers, so slot 2, Zeus, was read and no ping counted).
+		local members = {}
+		for slot = 1, #GetTeamPlayers(team) do
+			local member = GetTeamMember(slot)
+			if member ~= nil and not member:IsNull() then
+				members[slot] = { bot = member:IsBot(), id = member:GetPlayerID() }
 			end
+		end
+		local slotsKey
+		shared.slots, slotsKey = PingStreak.HumanSlots(members)
+		shared.slotsAt = now + 5
+		-- [SHy-CHAT] fountain-watch (#222): which humans the team reads pings from, once per change per team.
+		if slotsKey ~= shared.slotsKey then
+			shared.slotsKey = slotsKey
+			local playerIds = {}
+			for _, playerId in ipairs(GetTeamPlayers(team)) do
+				playerIds[#playerIds + 1] = tostring(playerId)
+			end
+			print(
+				string.format(
+					"[SHy-CHAT] t=%.0f %s fountain-watch team=%s humans=%s players=%s",
+					DotaTime(),
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					team == TEAM_RADIANT and "radiant" or "dire",
+					slotsKey,
+					table.concat(playerIds, ",")
+				)
+			)
 		end
 	end
 	local fountain = Fu.GetTeamFountain()
@@ -1316,7 +1465,7 @@ local function ConsiderBuyback()
 		local enemiesNearAncient = Fu.GetEnemiesAroundLoc(ancient:GetLocation(), 1500)
 		local alliesNearAncient = Fu.GetAlliesNearLoc(ancient:GetLocation(), 1500)
 		if enemiesNearAncient > 1 and #alliesNearAncient == 0 and remainingRespawnTime > 20 then
-			BuybackNow("ancient-hp", ancientHp, remainingRespawnTime)
+			Buyback.BuybackNow("ancient-hp", ancientHp, remainingRespawnTime)
 			return
 		end
 	end
@@ -1354,23 +1503,22 @@ local function ConsiderBuyback()
 			end
 		end
 		if supportWhy == nil then
-			BuybackSkipLog("support-" .. wantWhy, ancientHp, remainingRespawnTime)
+			Buyback.BuybackSkipLog("support-" .. wantWhy, ancientHp, remainingRespawnTime)
 			return
 		end
 		wantWhy = wantWhy .. "+" .. supportWhy
 	end
-	BuybackNow(wantWhy, ancientHp, remainingRespawnTime)
+	Buyback.BuybackNow(wantWhy, ancientHp, remainingRespawnTime)
 end
-local lastCourierActionTime = -90
-local courierState = -1
 bot.SShopUser = false
-local lastCourierReturnTime = -90
-local lastCourierBurstTime = -90
+-- Courier timing shares one chunk local (the 200-local limit).
+local Courier =
+	{ lastCourierActionTime = -90, courierState = -1, lastCourierReturnTime = -90, lastCourierBurstTime = -90 }
 local function ManageCourier()
 	if
 		DotaTime() < -56
 		or bot:HasModifier("modifier_arc_warden_tempest_double")
-		or lastCourierReturnTime + 5.0 > DotaTime()
+		or Courier.lastCourierReturnTime + 5.0 > DotaTime()
 	then
 		return
 	end
@@ -1380,19 +1528,19 @@ local function ManageCourier()
 	end
 	local reportEnabled = 10 == 10
 	local courier = bot.theCourier
-	courierState = GetCourierState(courier)
+	Courier.courierState = GetCourierState(courier)
 	local courierHpRatio = courier:GetHealth() / courier:GetMaxHealth()
 	local now = DotaTime()
 	local isAlive = bot:IsAlive()
 	local botLevel = bot:GetLevel()
 	local deliverCooldown = 2.3
 	local returnCooldown = 5.0
-	if courierState == COURIER_STATE_DEAD then
+	if Courier.courierState == COURIER_STATE_DEAD then
 		return
 	end
 	if Usage.IsCourierTargetedByUnit(courier) then
-		if now > lastCourierReturnTime + returnCooldown then
-			lastCourierReturnTime = now
+		if now > Courier.lastCourierReturnTime + returnCooldown then
+			Courier.lastCourierReturnTime = now
 			Fu.SetReportMotive(reportEnabled, "信使可能会被攻击")
 			bot:ActionImmediate_Courier(courier, COURIER_ACTION_RETURN_STASH_ITEMS)
 			local courierBurst = courier:GetAbilityByName("courier_burst")
@@ -1410,15 +1558,15 @@ local function ManageCourier()
 	end
 	if
 		(
-			courierState == COURIER_STATE_RETURNING_TO_BASE
-			or courierState == COURIER_STATE_AT_BASE
-			or courierState == COURIER_STATE_IDLE
-		) and now > lastCourierReturnTime + returnCooldown
+			Courier.courierState == COURIER_STATE_RETURNING_TO_BASE
+			or Courier.courierState == COURIER_STATE_AT_BASE
+			or Courier.courierState == COURIER_STATE_IDLE
+		) and now > Courier.lastCourierReturnTime + returnCooldown
 	then
-		if courierState == COURIER_STATE_AT_BASE and courierHpRatio < 0.8 then
+		if Courier.courierState == COURIER_STATE_AT_BASE and courierHpRatio < 0.8 then
 			return
 		end
-		if courierState == COURIER_STATE_IDLE and courier:DistanceFromFountain() > 800 then
+		if Courier.courierState == COURIER_STATE_IDLE and courier:DistanceFromFountain() > 800 then
 			Fu.SetReportMotive(reportEnabled, "让空闲的信使返回")
 			bot:ActionImmediate_Courier(courier, COURIER_ACTION_RETURN_STASH_ITEMS)
 			return
@@ -1429,8 +1577,8 @@ local function ManageCourier()
 			isAlive
 			and now < 20
 			and (
-				courierState == COURIER_STATE_AT_BASE
-				or courierState == COURIER_STATE_IDLE and courier:DistanceFromFountain() < 800
+				Courier.courierState == COURIER_STATE_AT_BASE
+				or Courier.courierState == COURIER_STATE_IDLE and courier:DistanceFromFountain() < 800
 			)
 		then
 			local wardInStash = false
@@ -1449,13 +1597,13 @@ local function ManageCourier()
 			if wardInStash then
 				pcall(Usage.LogCourier, "take")
 				bot:ActionImmediate_Courier(courier, COURIER_ACTION_TAKE_STASH_ITEMS)
-				lastCourierActionTime = now
+				Courier.lastCourierActionTime = now
 				return
 			end
-			if bot:GetCourierValue() > 0 and now > lastCourierActionTime + deliverCooldown then
+			if bot:GetCourierValue() > 0 and now > Courier.lastCourierActionTime + deliverCooldown then
 				pcall(Usage.LogCourier, "deliver")
 				bot:ActionImmediate_Courier(courier, COURIER_ACTION_TRANSFER_ITEMS)
-				lastCourierActionTime = now
+				Courier.lastCourierActionTime = now
 				return
 			end
 		end
@@ -1463,8 +1611,8 @@ local function ManageCourier()
 			isAlive
 			and (not Usage.IsInvFull(bot) or now <= 5 * 60 or bot.currBuyingBasicItemList ~= nil and #bot.currBuyingBasicItemList == 0 and bot.currBuyingItemInPurchaseList ~= "item_travel_boots")
 			and (
-				courierState == COURIER_STATE_AT_BASE
-				or courierState == COURIER_STATE_IDLE and courier:DistanceFromFountain() < 800
+				Courier.courierState == COURIER_STATE_AT_BASE
+				or Courier.courierState == COURIER_STATE_IDLE and courier:DistanceFromFountain() < 800
 			)
 		then
 			local stashItemCount = Usage.GetNumStashItem(bot)
@@ -1479,9 +1627,9 @@ local function ManageCourier()
 					Fu.SetReportMotive(reportEnabled, "信使取出物品并开始运输")
 					pcall(Usage.LogCourier, "take")
 					bot:ActionImmediate_Courier(courier, COURIER_ACTION_TAKE_STASH_ITEMS)
-					lastCourierActionTime = now
-					if now > lastCourierBurstTime + returnCooldown then
-						lastCourierBurstTime = now
+					Courier.lastCourierActionTime = now
+					if now > Courier.lastCourierBurstTime + returnCooldown then
+						Courier.lastCourierBurstTime = now
 						local courierBurst = courier:GetAbilityByName("courier_burst")
 						if courierBurst and courierBurst:IsFullyCastable() then
 							Fu.SetReportMotive(reportEnabled, "信使加速配送")
@@ -1497,12 +1645,12 @@ local function ManageCourier()
 			and courier:DistanceFromFountain() < 7000
 			and Fu.Item.GetEmptyInventoryAmount(courier) >= 2
 			and not Usage.IsEnemyHeroAroundSecretShop()
-			and now > lastCourierActionTime + deliverCooldown
+			and now > Courier.lastCourierActionTime + deliverCooldown
 		then
 			Fu.SetReportMotive(reportEnabled, "信使前往神秘商店购物")
 			bot:ActionImmediate_Courier(courier, COURIER_ACTION_SECRET_SHOP)
 			bot.SShopUser = true
-			lastCourierActionTime = now
+			Courier.lastCourierActionTime = now
 			return
 		end
 		if
@@ -1512,12 +1660,12 @@ local function ManageCourier()
 			and bot:GetStashValue() < 100
 			and (not Usage.IsInvFull(bot) or Usage.GetNumStashItem(bot) == 0 and bot.currBuyingBasicItemList ~= nil and #bot.currBuyingBasicItemList == 0)
 			and (courier:DistanceFromFountain() < 4000 + botLevel * 200 or GetUnitToUnitDistance(bot, courier) < 1800)
-			and now > lastCourierActionTime + deliverCooldown
+			and now > Courier.lastCourierActionTime + deliverCooldown
 		then
 			Fu.SetReportMotive(reportEnabled, "信使运输背包中的东西")
 			pcall(Usage.LogCourier, "deliver")
 			bot:ActionImmediate_Courier(courier, COURIER_ACTION_TRANSFER_ITEMS)
-			lastCourierActionTime = now
+			Courier.lastCourierActionTime = now
 			return
 		end
 	end
@@ -1658,7 +1806,6 @@ function Usage.IsEnemyHeroAroundSecretShop()
 end
 local stashItemSeenTime = {}
 local castRangeBonus = 0
-local unusedCounter = 0
 local enemyHasMonkeyKing = false
 local lastTreadsSwitchTime = -90
 local nearbyEnemies = {}
@@ -1698,26 +1845,29 @@ function Usage.IsDoomMuted(unit)
 end
 -- Only healing is blocked; mana still pays for item actives (BKB, Force Staff, Shiva's...).
 -- Pure heals are skipped; HP+mana items only when mana is not low; mana items are not touched.
-local DOOM_HEAL_ONLY = {
-	item_flask = true,
-	item_tango = true,
-	item_tango_single = true,
-	item_faerie_fire = true,
-	item_greater_faerie_fire = true,
-	item_satanic = true,
-}
-local DOOM_HEAL_AND_MANA = {
-	item_magic_stick = true,
-	item_magic_wand = true,
-	item_holy_locket = true,
-	item_bottle = true,
-	item_cheese = true,
+-- Doom item groups share one chunk local (the 200-local limit).
+local Doom = {
+	healOnly = {
+		item_flask = true,
+		item_tango = true,
+		item_tango_single = true,
+		item_faerie_fire = true,
+		item_greater_faerie_fire = true,
+		item_satanic = true,
+	},
+	healAndMana = {
+		item_magic_stick = true,
+		item_magic_wand = true,
+		item_holy_locket = true,
+		item_bottle = true,
+		item_cheese = true,
+	},
 }
 local function DoomWastes(name)
-	if DOOM_HEAL_ONLY[name] then
+	if Doom.healOnly[name] then
 		return true
 	end
-	return DOOM_HEAL_AND_MANA[name] == true and bot:GetMana() / math.max(1, bot:GetMaxMana()) >= 0.3
+	return Doom.healAndMana[name] == true and bot:GetMana() / math.max(1, bot:GetMaxMana()) >= 0.3
 end
 -- The slots ConsiderItems reads: main, backpack (Smoke only), TP scroll, neutral. Built once instead of on every
 -- item think (#52: one table less per bot per think); same slots in the same order.
@@ -2170,7 +2320,6 @@ Usage.ConsiderItemDesire["item_arcane_boots"] = function(item)
 	local castType = "none"
 	local hEffectTarget = nil
 	local castReason = nil
-	local enemyHeroes = Fu.GetNearbyHeroes(bot, radius, true, BOT_MODE_NONE)
 	local allyHeroes = Fu.GetAllyList(bot, radius)
 	if #allyHeroes >= 2 and bot:GetHealth() <= 120 and bot:WasRecentlyDamagedByAnyHero(3.0) then
 		castReason = "死前为队友用"
@@ -2785,7 +2934,6 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 			and not botTarget:HasModifier("modifier_enigma_black_hole_pull")
 		then
 			local alliesNearTarget = Fu.GetAlliesNearLoc(botTarget:GetLocation(), 1200)
-			local nInRangeEnemy = Fu.GetEnemiesNearLoc(botTarget:GetLocation(), 1200)
 			local weAreStronger = Fu.WeAreStronger(bot, 1200)
 			local enemyCountNearTarget = 0
 			for _, playerId in pairs(GetTeamPlayers(GetOpposingTeam())) do
@@ -2845,7 +2993,6 @@ Usage.ConsiderItemDesire["item_cheese"] = function(item)
 	local castType = "none"
 	local hEffectTarget = nil
 	local castReason = nil
-	local enemyHeroes = Fu.GetNearbyHeroes(bot, radius, true, BOT_MODE_NONE)
 	local missingHealth = bot:GetMaxHealth() - bot:GetHealth()
 	local hpRatio = bot:GetHealth() / bot:GetMaxHealth()
 	local missingMana = bot:GetMaxMana() - bot:GetMana()
@@ -2999,7 +3146,6 @@ Usage.ConsiderItemDesire["item_bottle"] = function(item)
 	if Fu.HasDamageOverTimeDebuff(bot) then
 		return BOT_ACTION_DESIRE_NONE
 	end
-	local castRange = 400 + castRangeBonus
 	local castType = "none"
 	local hEffectTarget = nil
 	local castReason = nil
@@ -3084,7 +3230,6 @@ Usage.ConsiderItemDesire["item_crimson_guard"] = function(item)
 	local castType = "none"
 	local hEffectTarget = nil
 	local castReason = nil
-	local enemyHeroes = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
 	local allyHeroes = Fu.GetAllyList(bot, castRange)
 	for _, ally in pairs(allyHeroes) do
 		if
@@ -3158,7 +3303,6 @@ Usage.ConsiderItemDesire["item_cyclone"] = function(item)
 	local castType = "unit"
 	local hEffectTarget = nil
 	local castReason = nil
-	local enemyHeroes = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
 	if bot:HasModifier("modifier_nyx_assassin_vendetta") then
 		return BOT_ACTION_DESIRE_NONE
 	end
@@ -3314,7 +3458,6 @@ Usage.ConsiderItemDesire["item_diffusal_blade"] = function(item)
 	local castType = "unit"
 	local hEffectTarget = nil
 	local castReason = nil
-	local enemyHeroes = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
 	if botMode == BOT_MODE_RETREAT then
 		for _, enemy in pairs(nearbyEnemies) do
 			if
@@ -3394,7 +3537,6 @@ Usage.ConsiderItemDesire["item_ethereal_blade"] = function(item)
 	local castType = "unit"
 	local hEffectTarget = nil
 	local castReason = nil
-	local enemyHeroes = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
 	if Fu.IsGoingOnSomeone(bot) then
 		if
 			Fu.IsValidHero(botTarget)
@@ -3413,20 +3555,42 @@ Usage.ConsiderItemDesire["item_faerie_fire"] = function(item)
 	if bot:DistanceFromFountain() < 1800 then
 		return BOT_ACTION_DESIRE_NONE
 	end
-	local castRange = 300 + castRangeBonus
 	local castType = "none"
 	local hEffectTarget = nil
 	local castReason = nil
-	local enemyHeroes = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
+	-- Retreat (#15, game 102, 20:50): Sniper died retreating from 0.49 to 0.09 HP without it. The rule needed under 90
+	-- HP (absolute), one hit from death for any hero past the early game. Faerie Fire restores 85 HP (Valve datafeed
+	-- item 237, hp_restore 85, cooldown 5); used under 30% or under 300 HP while a hero hit us in the last 3s.
+	-- [SHy-ITEM] t= <hero> faerie-fire use|skip why=retreat|hp hp= hpAbs= slot= : at most every 5s per bot, in a
+	-- high-desire retreat when hit and under 50% (shows the item is in the bag; Greater Faerie Fire shares this rule).
 	if
 		botMode == BOT_MODE_RETREAT
 		and bot:GetActiveModeDesire() >= BOT_MODE_DESIRE_HIGH
 		and bot:WasRecentlyDamagedByAnyHero(3.0)
-		and bot:OriginalGetHealth() < 90
 	then
-		hEffectTarget = bot
-		castReason = "撤退"
-		return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
+		local use = Fu.GetHP(bot) < 0.3 or bot:OriginalGetHealth() < 300
+		if (use or Fu.GetHP(bot) < 0.5) and DotaTime() >= (bot._faerieRetreatLogAt or -999) then
+			bot._faerieRetreatLogAt = DotaTime() + 5
+			pcall(
+				print,
+				string.format(
+					"[SHy-ITEM] t=%.0f %s faerie-fire %s why=%s item=%s hp=%.2f hpAbs=%d slot=%d",
+					DotaTime(),
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					use and "use" or "skip",
+					use and "retreat" or "hp",
+					item:GetName(),
+					Fu.GetHP(bot),
+					bot:OriginalGetHealth(),
+					bot:FindItemSlot(item:GetName())
+				)
+			)
+		end
+		if use then
+			hEffectTarget = bot
+			castReason = "撤退"
+			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
+		end
 	end
 	if
 		Fu.IsGoingOnSomeone(bot)
@@ -3661,7 +3825,6 @@ Usage.ConsiderItemDesire["item_force_staff"] = function(item)
 	local castType = "unit"
 	local hEffectTarget = nil
 	local castReason = nil
-	local enemyHeroes = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
 	if bot:HasModifier("modifier_nyx_assassin_vendetta") then
 		return BOT_ACTION_DESIRE_NONE
 	end
@@ -3766,11 +3929,9 @@ Usage.ConsiderItemDesire["item_force_staff"] = function(item)
 	return BOT_ACTION_DESIRE_NONE
 end
 Usage.ConsiderItemDesire["item_ghost"] = function(item)
-	local castRange = 800
 	local castType = "none"
 	local hEffectTarget = nil
 	local castReason = nil
-	local enemyHeroes = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
 	-- A right-click carry is on me. Ghost now, before the 500 HP line below.
 	for _, enemy in pairs(nearbyEnemies) do
 		if
@@ -3802,7 +3963,6 @@ Usage.ConsiderItemDesire["item_ghost"] = function(item)
 	return BOT_ACTION_DESIRE_NONE
 end
 Usage.ConsiderItemDesire["item_crellas_crozier"] = function(item)
-	local castRange = 800
 	local castType = "none"
 	local hEffectTarget = nil
 	local castReason = nil
@@ -4046,19 +4206,20 @@ end
 -- bots/lib/systems/edda_rules.lua. The order is Action_UseAbility on the item from whatever slot it is in (it is
 -- UNSWAPPABLE: every swap of it was reverted in game 070). Whether that order consumes a passive item, and what
 -- the engine does with the basic-ability choice, is what [SHy-ITEM] edda-result shows.
-local EddaRules = require(GetScriptDirectory() .. "/lib/systems/edda_rules")
-local function EddaSlot()
+-- Edda helpers share one chunk local (the 200-local limit).
+local Edda = { Rules = require(GetScriptDirectory() .. "/lib/systems/edda_rules") }
+function Edda.Slot()
 	for slot = 0, 16 do
 		local item = bot:GetItemInSlot(slot)
-		if item ~= nil and not item:IsNull() and item:GetName() == EddaRules.ITEM then
+		if item ~= nil and not item:IsNull() and item:GetName() == Edda.Rules.ITEM then
 			return slot, item
 		end
 	end
 	return -1, nil
 end
-local function EddaSnapshot()
+function Edda.Snapshot()
 	local levels = {}
-	for _, name in ipairs(EddaRules.BASIC_ABILITIES) do
+	for _, name in ipairs(Edda.Rules.BASIC_ABILITIES) do
 		local ability = bot:GetAbilityByName(name)
 		local level, max, up = -1, -1, "-"
 		if ability ~= nil and not ability:IsNull() then
@@ -4068,7 +4229,7 @@ local function EddaSnapshot()
 		end
 		levels[#levels + 1] = { name = name, level = level, max = max, up = up }
 	end
-	local slot = EddaSlot()
+	local slot = Edda.Slot()
 	return {
 		at = DotaTime(),
 		levels = levels,
@@ -4079,23 +4240,23 @@ local function EddaSnapshot()
 		slot = slot,
 	}
 end
-local function EddaUpgradeText(levels)
+function Edda.UpgradeText(levels)
 	local parts = {}
 	for _, entry in ipairs(levels) do
 		parts[#parts + 1] = entry.up
 	end
 	return table.concat(parts, "/")
 end
-local function EddaHeroName()
+function Edda.HeroName()
 	return (string.gsub(botName, "npc_dota_hero_", ""))
 end
-local function LogEddaState(when, slot, item)
+function Edda.LogEddaState(when, slot, item)
 	pcall(
 		print,
 		string.format(
 			"[SHy-ITEM] t=%.0f %s edda-state when=%s slot=%d passive=%s castable=%s ready=%s cd=%.0f cdLeft=%.0f",
 			DotaTime(),
-			EddaHeroName(),
+			Edda.HeroName(),
 			when,
 			slot,
 			tostring(item:IsPassive()),
@@ -4107,12 +4268,12 @@ local function LogEddaState(when, slot, item)
 	)
 end
 -- The probe after a consume order: levels, max levels, ability points, int and the item at +1s and +5s.
-local function EddaFollowUp(state)
+function Edda.FollowUp(state)
 	local probe = state.probe
 	if probe == nil then
 		return
 	end
-	local step = EddaRules.RESULT_AFTER[probe.step]
+	local step = Edda.Rules.RESULT_AFTER[probe.step]
 	if step == nil then
 		state.probe = nil
 		return
@@ -4121,8 +4282,8 @@ local function EddaFollowUp(state)
 		return
 	end
 	probe.step = probe.step + 1
-	local after = EddaSnapshot()
-	local outcome, changed = EddaRules.Outcome(probe.before, after)
+	local after = Edda.Snapshot()
+	local outcome, changed = Edda.Rules.Outcome(probe.before, after)
 	if outcome ~= "not-consumed" then
 		state.consumed = true
 	end
@@ -4131,15 +4292,15 @@ local function EddaFollowUp(state)
 		string.format(
 			"[SHy-ITEM] t=%.0f %s edda-result after=%.1f try=%d outcome=%s changed=%s consumed=%d levels=%s was=%s up=%s points=%d->%d int=%.0f->%.0f slot=%d",
 			DotaTime(),
-			EddaHeroName(),
+			Edda.HeroName(),
 			DotaTime() - probe.before.at,
 			state.tries,
 			outcome,
 			changed ~= nil and (string.gsub(changed, "^winter_wyvern_", "")) or "-",
 			outcome ~= "not-consumed" and 1 or 0,
-			EddaRules.LevelsText(after.levels),
-			EddaRules.LevelsText(probe.before.levels),
-			EddaUpgradeText(after.levels),
+			Edda.Rules.LevelsText(after.levels),
+			Edda.Rules.LevelsText(probe.before.levels),
+			Edda.UpgradeText(after.levels),
 			probe.before.points,
 			after.points,
 			probe.before.int,
@@ -4148,16 +4309,16 @@ local function EddaFollowUp(state)
 		)
 	)
 	-- The only API call that could answer the ability choice: tried once per game, logged, nothing further.
-	if not state.choiceTried and EddaRules.ShouldTryChoice(after, outcome) then
+	if not state.choiceTried and Edda.Rules.ShouldTryChoice(after, outcome) then
 		state.choiceTried = true
-		bot:ActionImmediate_LevelAbility(EddaRules.KEY_ABILITY)
+		bot:ActionImmediate_LevelAbility(Edda.Rules.KEY_ABILITY)
 		pcall(
 			print,
 			string.format(
 				"[SHy-ITEM] t=%.0f %s edda-choice try=LevelAbility ability=%s outcome=%s points=%d",
 				DotaTime(),
-				EddaHeroName(),
-				(string.gsub(EddaRules.KEY_ABILITY, "^winter_wyvern_", "")),
+				Edda.HeroName(),
+				(string.gsub(Edda.Rules.KEY_ABILITY, "^winter_wyvern_", "")),
 				outcome,
 				after.points
 			)
@@ -4173,25 +4334,25 @@ function Usage.TryConsumeEdda()
 		state = { tries = 0 }
 		bot._edda = state
 	end
-	EddaFollowUp(state)
+	Edda.FollowUp(state)
 	if state.consumed then
 		return false
 	end
-	local slot, item = EddaSlot()
+	local slot, item = Edda.Slot()
 	if item == nil then
 		return false
 	end
 	if state.loggedSlot ~= slot then
 		state.loggedSlot = slot
-		LogEddaState(state.loggedFirst and "slot" or "first", slot, item)
+		Edda.LogEddaState(state.loggedFirst and "slot" or "first", slot, item)
 		state.loggedFirst = true
 	end
 	local cooldown = item:GetCooldownTimeRemaining() or 0
 	if cooldown <= 0 and not state.loggedReady then
 		state.loggedReady = true
-		LogEddaState("ready", slot, item)
+		Edda.LogEddaState("ready", slot, item)
 	end
-	local why = EddaRules.ConsumeWhy({
+	local why = Edda.Rules.ConsumeWhy({
 		cooldown = cooldown,
 		tries = state.tries,
 		sinceTry = state.lastTryAt ~= nil and DotaTime() - state.lastTryAt or nil,
@@ -4205,25 +4366,25 @@ function Usage.TryConsumeEdda()
 	if why == nil then
 		return false
 	end
-	local before = EddaSnapshot()
+	local before = Edda.Snapshot()
 	state.tries = state.tries + 1
 	state.lastTryAt = DotaTime()
 	state.probe = { before = before, step = 1 }
-	local key = bot:GetAbilityByName(EddaRules.KEY_ABILITY)
+	local key = bot:GetAbilityByName(Edda.Rules.KEY_ABILITY)
 	pcall(
 		print,
 		string.format(
 			"[SHy-ITEM] t=%.0f %s edda-consume why=%s try=%d ability=%s level=%s heroLevel=%d int=%.0f slot=%d levels=%s points=%d",
 			DotaTime(),
-			EddaHeroName(),
+			Edda.HeroName(),
 			why,
 			state.tries,
-			(string.gsub(EddaRules.KEY_ABILITY, "^winter_wyvern_", "")),
+			(string.gsub(Edda.Rules.KEY_ABILITY, "^winter_wyvern_", "")),
 			key ~= nil and string.format("%d/%d", key:GetLevel() or -1, key:GetMaxLevel() or -1) or "-",
 			before.heroLevel,
 			before.int,
 			slot,
-			EddaRules.LevelsText(before.levels),
+			Edda.Rules.LevelsText(before.levels),
 			before.points
 		)
 	)
@@ -4517,7 +4678,6 @@ Usage.ConsiderItemDesire["item_hurricane_pike"] = function(item)
 	local castType = "unit"
 	local hEffectTarget = nil
 	local castReason = nil
-	local enemyHeroes = Fu.GetNearbyHeroes(bot, pushRange, true, BOT_MODE_NONE)
 	if botMode == BOT_MODE_RETREAT and bot:GetActiveModeDesire() > BOT_MODE_DESIRE_HIGH then
 		for _, enemy in pairs(nearbyEnemies) do
 			if Fu.IsInRange(bot, enemy, pushRange) and Fu.CanCastOnNonMagicImmune(enemy) then
@@ -4609,7 +4769,6 @@ Usage.ConsiderItemDesire["item_invis_sword"] = function(item)
 	local castType = "none"
 	local hEffectTarget = nil
 	local castReason = nil
-	local enemyHeroes = Fu.GetNearbyHeroes(bot, radius, true, BOT_MODE_NONE)
 	if Fu.IsRetreating(bot) and bot:GetActiveModeDesire() > BOT_MODE_DESIRE_MODERATE and #nearbyEnemies > 0 then
 		hEffectTarget = bot
 		castReason = "撤退了"
@@ -4747,8 +4906,6 @@ Usage.ConsiderItemDesire["item_manta"] = function(item)
 	local castType = "none"
 	local hEffectTarget = nil
 	local castReason = nil
-	local enemyHeroes = Fu.GetNearbyHeroes(bot, radius, true, BOT_MODE_NONE)
-	local attackingAllies = Fu.GetNearbyHeroes(bot, 1000, false, BOT_MODE_ATTACK)
 	local enemyHeroesInRange = Fu.GetNearbyHeroes(bot, 1000, true, BOT_MODE_NONE)
 	local enemyTowers = bot:GetNearbyTowers(800, true)
 	local enemyBarracks = bot:GetNearbyBarracks(600, true)
@@ -4822,7 +4979,6 @@ Usage.ConsiderItemDesire["item_mjollnir"] = function(item)
 	local castType = "unit"
 	local hEffectTarget = nil
 	local castReason = nil
-	local enemyHeroes = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
 	local allyHeroes = Fu.GetNearbyHeroes(bot, castRange + 100, false, BOT_MODE_NONE)
 	if Fu.IsInTeamFight(bot, 900) then
 		local bestAlly = nil
@@ -4943,7 +5099,6 @@ Usage.ConsiderItemDesire["item_mask_of_madness"] = function(item)
 	return BOT_ACTION_DESIRE_NONE
 end
 Usage.ConsiderItemDesire["item_medallion_of_courage"] = function(item)
-	local castRange = 900 + castRangeBonus
 	local castType = "unit"
 	local hEffectTarget = nil
 	local castReason = nil
@@ -5008,7 +5163,6 @@ Usage.ConsiderItemDesire["item_moon_shard"] = function(item)
 	if bot:GetNetWorth() < 18000 or Utils.CountBackpackEmptySpace(bot) >= 3 then
 		return BOT_ACTION_DESIRE_NONE
 	end
-	local castRange = 2000
 	local castType = "unit"
 	local hEffectTarget = nil
 	local castReason = nil
@@ -5053,7 +5207,6 @@ Usage.ConsiderItemDesire["item_nullifier"] = function(item)
 	local castType = "unit"
 	local hEffectTarget = nil
 	local castReason = nil
-	local enemyHeroes = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
 	if Fu.IsGoingOnSomeone(bot) then
 		if
 			Fu.IsValidHero(botTarget)
@@ -5134,11 +5287,9 @@ Usage.ConsiderItemDesire["item_phase_boots"] = function(item)
 	return BOT_ACTION_DESIRE_NONE
 end
 Usage.ConsiderItemDesire["item_pipe"] = function(item)
-	local castRange = 1000
 	local castType = "none"
 	local hEffectTarget = nil
 	local castReason = nil
-	local enemyHeroes = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
 	local allyHeroes = Fu.GetNearbyHeroes(bot, 1200, false, BOT_MODE_NONE)
 	for _, ally in pairs(allyHeroes) do
 		if
@@ -5220,7 +5371,6 @@ Usage.ConsiderItemDesire["item_quelling_blade"] = function(item)
 	local castType = "tree"
 	local hEffectTarget = nil
 	local castReason = nil
-	local enemyHeroes = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
 	if bot:HasModifier("modifier_furion_sprout_damage") then
 		local sproutTrees = bot:GetNearbyTrees(280)
 		if
@@ -5372,11 +5522,9 @@ Usage.ConsiderItemDesire["item_refresher_shard"] = function(item)
 	return Usage.ConsiderItemDesire["item_refresher"](item)
 end
 Usage.ConsiderItemDesire["item_ultimate_scepter_roshan"] = function(item)
-	local castRange = 300
 	local castType = "none"
 	local hEffectTarget = nil
 	local castReason = nil
-	local enemyHeroes = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
 	if item:IsFullyCastable() then
 		hEffectTarget = bot
 		castReason = "吃A杖"
@@ -5385,11 +5533,9 @@ Usage.ConsiderItemDesire["item_ultimate_scepter_roshan"] = function(item)
 	return BOT_ACTION_DESIRE_NONE
 end
 Usage.ConsiderItemDesire["item_aghanims_shard_roshan"] = function(item)
-	local castRange = 300
 	local castType = "none"
 	local hEffectTarget = nil
 	local castReason = nil
-	local enemyHeroes = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
 	if item:IsFullyCastable() then
 		hEffectTarget = bot
 		castReason = "吃魔晶"
@@ -5629,11 +5775,9 @@ Usage.ConsiderItemDesire["item_shivas_guard"] = function(item)
 	return BOT_ACTION_DESIRE_NONE
 end
 Usage.ConsiderItemDesire["item_silver_edge"] = function(item)
-	local castRange = 1600
 	local castType = "none"
 	local hEffectTarget = nil
 	local castReason = nil
-	local enemyHeroes = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
 	if
 		Fu.IsGoingOnSomeone(bot)
 		and not bot:HasModifier("modifier_slardar_amplify_damage")
@@ -5692,7 +5836,6 @@ Usage.ConsiderItemDesire["item_sphere"] = function(item)
 	local castType = "unit"
 	local hEffectTarget = nil
 	local castReason = nil
-	local enemyHeroes = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
 	local allyHeroes = Fu.GetNearbyHeroes(bot, castRange, false, BOT_MODE_NONE)
 	-- (#134) Incoming projectiles by time to impact (was: any unit-target spell projectile within 800). Skillshots:
 	-- Linken's blocks targeted spells only (Valve item text), so linear projectiles are not answered here.
@@ -5761,7 +5904,9 @@ end
 -- Enemy heroes seen turning invisible, kept 4s (Dust keeps its own copy with its own logs). The
 -- reveal order is Dust, then a Sentry (plain or from a dispenser), then the Distiller: each one
 -- holds back while one earlier in the order is ready.
-local function TrackFaders()
+-- Sentry and distiller reveal helpers share one chunk local (the 200-local limit).
+local Reveal = {}
+function Reveal.TrackFaders()
 	local now = DotaTime()
 	bot._faders = bot._faders or {}
 	for _, enemy in pairs(Fu.GetEnemiesNearLoc(bot:GetLocation(), 1600) or {}) do
@@ -5780,7 +5925,7 @@ local function TrackFaders()
 		end
 	end
 end
-local function ReadyMainItem(name)
+function Reveal.ReadyMainItem(name)
 	local slot = bot:FindItemSlot(name)
 	if slot < 0 or slot > 5 then
 		return nil
@@ -5791,17 +5936,17 @@ local function ReadyMainItem(name)
 	end
 	return nil
 end
-local function SentryReady()
-	if ReadyMainItem("item_ward_sentry") ~= nil then
+function Reveal.SentryReady()
+	if Reveal.ReadyMainItem("item_ward_sentry") ~= nil then
 		return true
 	end
-	local dispenser = ReadyMainItem("item_ward_dispenser")
+	local dispenser = Reveal.ReadyMainItem("item_ward_dispenser")
 	return dispenser ~= nil and (dispenser:GetSecondaryCharges() or 0) > 0
 end
 -- A fader out of sight whose last spot is within maxDist and still in our vision. Faders in skip
 -- (playerId -> DotaTime until which he is passed over) are passed over.
-local function FaderSpot(maxDist, skip)
-	TrackFaders()
+function Reveal.FaderSpot(maxDist, skip)
+	Reveal.TrackFaders()
 	local now = DotaTime()
 	for playerId, fader in pairs(bot._faders) do
 		local info = GetHeroLastSeenInfo(playerId)
@@ -5815,7 +5960,7 @@ local function FaderSpot(maxDist, skip)
 	end
 	return nil
 end
-local function RevealLog(item, who, dist)
+function Reveal.Log(item, who, dist)
 	pcall(
 		print,
 		string.format(
@@ -5830,7 +5975,7 @@ local function RevealLog(item, who, dist)
 end
 -- Sentry spot for a fader: cast range 500, True Sight 1050 (game files). The ward goes on his
 -- last spot when that is within 500, else 480 toward it.
-local function SentrySpotFor(loc)
+function Reveal.SentrySpotFor(loc)
 	local botLocation = bot:GetLocation()
 	local dx, dy = loc.x - botLocation.x, loc.y - botLocation.y
 	local len = math.sqrt(dx * dx + dy * dy)
@@ -5842,8 +5987,8 @@ end
 -- No sentry where True Sight already is (our towers, an allied sentry or Gem: Site.IsLocationHaveTrueSight),
 -- and none closer than 1050 (sentry True Sight radius, game files) to an allied sentry, so the circles
 -- do not overlap. User rule.
-local SENTRY_SIGHT = 1050
 local function SentrySpotUseless(spot)
+	local SENTRY_SIGHT = 1050
 	if Fu.Site.IsLocationHaveTrueSight(spot) then
 		return "true-sight"
 	end
@@ -5860,18 +6005,18 @@ local function SentrySpotUseless(spot)
 end
 Usage.SentrySpotUseless = SentrySpotUseless
 function Usage.ConsiderSentryReveal(item, isDispenser)
-	if ReadyMainItem("item_dust") ~= nil then
+	if Reveal.ReadyMainItem("item_dust") ~= nil then
 		return BOT_ACTION_DESIRE_NONE
 	end
 	-- Game 037: a skip cleared the fader and the next think re-added him (up to 30 lines/s). A skipped
 	-- fader is now passed over for 5s, so the skip is logged once per fader per 5s.
 	bot._sentrySkipUntil = bot._sentrySkipUntil or {}
-	local pid, loc, who = FaderSpot(500 + 1000, bot._sentrySkipUntil)
+	local pid, loc, who = Reveal.FaderSpot(500 + 1000, bot._sentrySkipUntil)
 	if pid == nil then
 		return BOT_ACTION_DESIRE_NONE
 	end
 	do
-		local why = SentrySpotUseless(loc) or SentrySpotUseless(SentrySpotFor(loc))
+		local why = SentrySpotUseless(loc) or SentrySpotUseless(Reveal.SentrySpotFor(loc))
 		if why ~= nil then
 			bot._sentrySkipUntil[pid] = DotaTime() + 5
 			pcall(
@@ -5906,17 +6051,17 @@ function Usage.ConsiderSentryReveal(item, isDispenser)
 		end
 	end
 	bot._faders[pid] = nil
-	RevealLog(isDispenser and "dispenser-sentry" or "sentry", who, GetUnitToLocationDistance(bot, loc))
-	return BOT_ACTION_DESIRE_HIGH, SentrySpotFor(loc), "ground", "sentry-reveal"
+	Reveal.Log(isDispenser and "dispenser-sentry" or "sentry", who, GetUnitToLocationDistance(bot, loc))
+	return BOT_ACTION_DESIRE_HIGH, Reveal.SentrySpotFor(loc), "ground", "sentry-reveal"
 end
 Usage.ConsiderItemDesire["item_ward_dispenser"] = function(item)
 	return Usage.ConsiderSentryReveal(item, true)
 end
 local function DistillerGroundSpot()
-	if ReadyMainItem("item_dust") ~= nil or SentryReady() then
+	if Reveal.ReadyMainItem("item_dust") ~= nil or Reveal.SentryReady() then
 		return nil
 	end
-	local pid, loc, who = FaderSpot(1000 + castRangeBonus)
+	local pid, loc, who = Reveal.FaderSpot(1000 + castRangeBonus)
 	if pid ~= nil then
 		bot._faders[pid] = nil
 		return loc, who
@@ -5947,7 +6092,6 @@ Usage.ConsiderItemDesire["item_essence_distiller"] = function(item)
 	local castType = "unit"
 	local hEffectTarget = nil
 	local castReason = nil
-	local enemyHeroes = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
 	if Fu.IsGoingOnSomeone(bot) then
 		if
 			Fu.IsValidHero(botTarget)
@@ -6007,7 +6151,6 @@ Usage.ConsiderItemDesire["item_tango"] = function(item)
 	if bot._lastTangoUseTime and DotaTime() - bot._lastTangoUseTime < 16 then
 		return BOT_ACTION_DESIRE_NONE
 	end
-	local castRange = 300 + castRangeBonus
 	local castType = "unit"
 	local hEffectTarget = nil
 	local castReason = nil
@@ -6055,7 +6198,6 @@ Usage.ConsiderItemDesire["item_tango_single"] = function(item)
 	if bot._lastTangoUseTime and DotaTime() - bot._lastTangoUseTime < 16 then
 		return 0
 	end
-	local castRange = 300 + castRangeBonus
 	local castType = "tree"
 	local hEffectTarget = nil
 	local castReason = nil
@@ -7371,7 +7513,6 @@ Usage.ConsiderItemDesire["item_urn_of_shadows"] = function(item)
 	local castType = "unit"
 	local hEffectTarget = nil
 	local castReason = nil
-	local enemyHeroes = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
 	if Fu.IsGoingOnSomeone(bot) then
 		if
 			Fu.IsValidHero(botTarget)
@@ -7443,7 +7584,6 @@ Usage.ConsiderItemDesire["item_veil_of_discord"] = function(item)
 	end
 	return BOT_ACTION_DESIRE_NONE
 end
-local unusedSentryCounter = 0
 Usage.ConsiderItemDesire["item_ward_sentry"] = function(item)
 	do
 		local desire, spot, kind, why = Usage.ConsiderSentryReveal(item, false)
@@ -7456,7 +7596,6 @@ Usage.ConsiderItemDesire["item_ward_sentry"] = function(item)
 	local hEffectTarget = nil
 	local castReason = nil
 	local enemyHeroes = Fu.GetNearbyHeroes(bot, 1200, true, BOT_MODE_NONE)
-	local allyTowers = bot:GetNearbyTowers(1200, false)
 	if Fu.IsGoingOnSomeone(bot) and #enemyHeroes >= 1 then
 		local chosenEnemy = nil
 		for _, enemy in pairs(enemyHeroes) do
@@ -7499,11 +7638,9 @@ Usage.ConsiderItemDesire["item_essence_ring"] = function(item)
 	if bot:DistanceFromFountain() < 1000 then
 		return 0
 	end
-	local castRange = 600
 	local castType = "none"
 	local hEffectTarget = nil
 	local castReason = nil
-	local enemyHeroes = Fu.GetNearbyHeroes(bot, 1400, true, BOT_MODE_NONE)
 	if bot:GetMaxHealth() - bot:GetHealth() > 600 and Fu.IsAllowedToSpam(bot, 200) then
 		hEffectTarget = bot
 		castReason = "治疗自己"
@@ -7681,7 +7818,6 @@ Usage.ConsiderItemDesire["item_flicker"] = function(item)
 	if bot:DistanceFromFountain() < 600 or bot:IsRooted() then
 		return BOT_ACTION_DESIRE_NONE
 	end
-	local castRange = 600
 	local castType = "none"
 	local hEffectTarget = nil
 	local castReason = nil
@@ -7716,7 +7852,6 @@ Usage.ConsiderItemDesire["item_woodland_striders"] = function(item)
 	if bot:DistanceFromFountain() < 600 then
 		return 0
 	end
-	local castRange = 800
 	local castType = "none"
 	local hEffectTarget = nil
 	local castReason = nil
@@ -7772,11 +7907,9 @@ Usage.ConsiderItemDesire["item_fallen_sky"] = function(item)
 	return BOT_ACTION_DESIRE_NONE
 end
 Usage.ConsiderItemDesire["item_ex_machina"] = function(item)
-	local castRange = 800
 	local castType = "none"
 	local hEffectTarget = nil
 	local castReason = nil
-	local enemyHeroes = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
 	if Fu.IsGoingOnSomeone(bot) then
 		if Fu.IsValidHero(botTarget) then
 			local inventorySlots = { 0, 1, 2, 3, 4, 5 }
@@ -7798,6 +7931,7 @@ Usage.ConsiderItemDesire["item_ex_machina"] = function(item)
 	return BOT_ACTION_DESIRE_NONE
 end
 Usage.ConsiderItemDesire["item_gungir"] = function(item)
+	local hEffectTarget = nil
 	local nInRangeEnemy = Fu.GetEnemiesNearLoc(bot:GetLocation(), 1000)
 	for _, enemy in pairs(nInRangeEnemy) do
 		if
@@ -7889,7 +8023,6 @@ Usage.ConsiderItemDesire["item_paintball"] = function(item)
 	local castType = "unit"
 	local hEffectTarget = nil
 	local castReason = nil
-	local enemyHeroes = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
 	if
 		Fu.IsValidHero(botTarget)
 		and Fu.CanCastOnNonMagicImmune(botTarget)
@@ -7997,11 +8130,9 @@ Usage.ConsiderItemDesire["item_boots_of_bearing"] = function(item)
 	return Usage.ConsiderItemDesire["item_ancient_janggo"](item)
 end
 Usage.ConsiderItemDesire["item_new"] = function(item)
-	local castRange = 300 + castRangeBonus
 	local castType = "unit"
 	local hEffectTarget = nil
 	local castReason = nil
-	local enemyHeroes = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
 	if Fu.IsGoingOnSomeone(bot) then
 		if Fu.IsValidHero(botTarget) then
 			hEffectTarget = botTarget
@@ -8032,7 +8163,6 @@ Usage.ConsiderItemDesire["item_pavise"] = function(item)
 	local castType = "unit"
 	local hEffectTarget = nil
 	local castReason = nil
-	local enemyHeroes = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
 	local allyHeroes = Fu.GetNearbyHeroes(bot, castRange, false, BOT_MODE_NONE)
 	local hpRatio = bot:OriginalGetHealth() / bot:OriginalGetMaxHealth()
 	for _, ally in pairs(allyHeroes) do
@@ -8908,7 +9038,6 @@ Usage.ConsiderItemDesire["item_unstable_wand"] = function(item)
 end
 Usage.ConsiderItemDesire["item_seeds_of_serenity"] = function(item)
 	local radius = 400
-	local nInRangeEnemy = Fu.GetNearbyHeroes(bot, radius, true, BOT_MODE_NONE)
 	local enemyTowers = bot:GetNearbyTowers(700, true)
 	if Fu.IsFarming(bot) then
 		if Fu.IsAttacking(bot) then
@@ -9142,7 +9271,6 @@ local doubloonNextSwap = "health"
 Usage.ConsiderItemDesire["item_doubloon"] = function(item)
 	local nInRangeEnemy = Fu.GetEnemiesNearLoc(bot:GetLocation(), 1000)
 	if Fu.IsGoingOnSomeone(bot) then
-		local allyHeroes = Fu.GetNearbyHeroes(bot, 1000, false, BOT_MODE_NONE)
 		if
 			Fu.IsValidTarget(botTarget)
 			and Fu.IsInRange(bot, botTarget, 1000)
@@ -9172,7 +9300,6 @@ Usage.ConsiderItemDesire["item_doubloon"] = function(item)
 	return BOT_ACTION_DESIRE_NONE
 end
 Usage.ConsiderItemDesire["item_ninja_gear"] = function(item)
-	local castRange = 1600
 	if Fu.IsGoingOnSomeone(bot) then
 		if
 			Fu.IsValidTarget(botTarget)
@@ -9251,7 +9378,6 @@ Usage.ConsiderItemDesire["item_havoc_hammer"] = function(item)
 		end
 	end
 	if Fu.IsGoingOnSomeone(bot) then
-		local allyHeroes = Fu.GetNearbyHeroes(bot, 1000, false, BOT_MODE_NONE)
 		if
 			Fu.IsValidTarget(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
@@ -9280,7 +9406,6 @@ end
 Usage.ConsiderItemDesire["item_martyrs_plate"] = function(item)
 	local radius = 900
 	if Fu.IsInTeamFight(bot) then
-		local allyHeroes = Fu.GetAlliesNearLoc(bot:GetLocation(), radius)
 		local nInRangeEnemy = Fu.GetEnemiesNearLoc(bot:GetLocation(), radius)
 		if nInRangeEnemy ~= nil and #nInRangeEnemy >= 2 then
 			if
@@ -9430,8 +9555,6 @@ Usage.ConsiderItemDesire["item_seer_stone"] = function(item)
 	return BOT_ACTION_DESIRE_NONE
 end
 Usage.ConsiderItemDesire["item_demonicon"] = function(item)
-	local castRange = 750
-	local enemyHeroes = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
 	if Fu.IsPushing(bot) then
 		local enemyTowers = bot:GetNearbyTowers(900, true)
 		local allyLaneCreeps = bot:GetNearbyLaneCreeps(900, false)
@@ -10089,7 +10212,6 @@ end
 Usage.ConsiderItemDesire["item_book_of_shadows"] = function(item)
 	local castRange = 700 + castRangeBonus
 	local allyHeroes = Fu.GetAlliesNearLoc(bot:GetLocation(), castRange)
-	local nInRangeEnemy = Fu.GetEnemiesNearLoc(bot:GetLocation(), 1200)
 	for _, ally in pairs(allyHeroes) do
 		if Fu.IsValidHero(ally) and Fu.CanCastOnNonMagicImmune(ally) and ally:WasRecentlyDamagedByAnyHero(3) then
 			local enemiesNearAlly = Fu.GetNearbyHeroes(ally, 1200, true, BOT_MODE_NONE)
@@ -10126,7 +10248,10 @@ end
 -- the human keeps the shared Glyph for their own call (a bot spending it would take the charge from them). The rules
 -- (values, 7.42 sources) are in bots/lib/systems/glyph_rules.lua. Our own charge count is only valid because of this
 -- guard (no one else on the team casts).
-local GlyphState = { charges = nil, towerHp = {}, pending = nil, lastWaitLog = -100 }
+-- lastAt: our last Glyph per building name; allyLoc: our heroes' locations at the last tick (walking in or not);
+-- lastHelpLog: the last glyph-skip why=no-help line per building.
+local GlyphState =
+	{ charges = nil, towerHp = {}, pending = nil, lastWaitLog = -100, lastAt = {}, allyLoc = {}, lastHelpLog = {} }
 local GLYPH_TOWERS = {
 	{ id = TOWER_TOP_1, name = "top_1", tier = 1 },
 	{ id = TOWER_MID_1, name = "mid_1", tier = 1 },
@@ -10187,13 +10312,51 @@ local function GlyphTowerAttacked(tower)
 	end
 	return false
 end
-local function GlyphCast(why, building, name, enemies, allies)
+-- Our heroes on the way to a building, who can help within its 7s of Glyph (#12, second save Glyph): alive, not
+-- retreating, within HELP_RADIUS and 100+ closer than at the last tick (walking in), or a teleport of ours landing
+-- within TP_RADIUS of it. One standing near it without fighting (game 085 t=3636: two Radiant heroes held at the
+-- fountain while Dire took the T4) does not count; one fighting there is in GlyphAlliesFighting.
+-- Returns the count and how many of them are teleports.
+local function GlyphHelpComing(building, prevLoc)
+	local count, tp, seen = 0, 0, {}
+	for _, ally in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES)) do
+		if Fu.IsValidHero(ally) and not ally:IsIllusion() and not seen[ally:GetPlayerID()] then
+			local dist = GetUnitToUnitDistance(ally, building)
+			local prev = prevLoc[ally:GetPlayerID()]
+			if
+				dist <= GlyphRules.HELP_RADIUS
+				and ally:GetActiveMode() ~= BOT_MODE_RETREAT
+				and prev ~= nil
+				and GetUnitToLocationDistance(building, prev) - dist >= 100
+			then
+				seen[ally:GetPlayerID()] = true
+				count = count + 1
+			end
+		end
+	end
+	for _, teleport in ipairs(GetIncomingTeleports() or {}) do
+		if
+			teleport ~= nil
+			and teleport.location ~= nil
+			and IsTeamPlayer(teleport.playerid)
+			and not seen[teleport.playerid]
+			and GetUnitToLocationDistance(building, teleport.location) <= GlyphRules.TP_RADIUS
+		then
+			seen[teleport.playerid] = true
+			count = count + 1
+			tp = tp + 1
+		end
+	end
+	return count, tp
+end
+local function GlyphCast(why, building, name, enemies, allies, help, tp, rule)
 	bot:ActionImmediate_Glyph()
 	GlyphRules.Spend(GlyphState.charges, DotaTime())
 	GlyphState.pending = { building = building, name = name, why = why }
+	GlyphState.lastAt[name] = DotaTime()
 	print(
 		string.format(
-			"[SHy-GLYPH] t=%.0f %s glyph why=%s tower=%s enemies=%d allies=%d hp=%.2f team=%d charges=%d",
+			"[SHy-GLYPH] t=%.0f %s glyph why=%s tower=%s enemies=%d allies=%d hp=%.2f team=%d charges=%d help=%d tp=%d rule=%s alone=%s",
 			DotaTime(),
 			string.gsub(botName, "npc_dota_hero_", ""),
 			why,
@@ -10202,9 +10365,56 @@ local function GlyphCast(why, building, name, enemies, allies)
 			allies,
 			building:GetHealth() / building:GetMaxHealth(),
 			team,
-			GlyphState.charges.charges
+			GlyphState.charges.charges,
+			help,
+			tp,
+			rule or "none",
+			(allies < 1 and help < 1) and "yes" or "no"
 		)
 	)
+end
+-- Save a dying building (#12). A repeat on the same building within 20s, or our last charge, needs one of our heroes
+-- there or walking in (GlyphRules.ShouldSpendSave); else keep the charge and say so (at most every 10s per building).
+-- true when the Glyph was cast.
+local function GlyphTrySave(kind, building, name, radius, prevLoc, now)
+	local enemies = GlyphEnemiesNear(building, radius)
+	local allies = GlyphAlliesFighting(building, enemies)
+	local help, tp = GlyphHelpComing(building, prevLoc)
+	local last = GlyphState.lastAt[name]
+	local sinceSame = last ~= nil and now - last or nil
+	local ok, why, rule = GlyphRules.ShouldSpendSave({
+		kind = kind,
+		charges = GlyphState.charges.charges,
+		sinceSame = sinceSame,
+		allies = allies,
+		coming = help,
+	})
+	if ok then
+		GlyphCast("save", building, name, #enemies, allies, help, tp, rule)
+		return true
+	end
+	if now - (GlyphState.lastHelpLog[name] or -100) >= 10 then
+		GlyphState.lastHelpLog[name] = now
+		print(
+			string.format(
+				"[SHy-GLYPH] t=%.0f %s glyph-skip why=%s rule=%s tower=%s enemies=%d allies=%d help=%d tp=%d hp=%.2f team=%d charges=%d since=%s",
+				now,
+				string.gsub(botName, "npc_dota_hero_", ""),
+				why,
+				rule or "none",
+				name,
+				#enemies,
+				allies,
+				help,
+				tp,
+				building:GetHealth() / building:GetMaxHealth(),
+				team,
+				GlyphState.charges.charges,
+				sinceSame ~= nil and string.format("%.0f", sinceSame) or "-"
+			)
+		)
+	end
+	return false
 end
 local function UseGlyphIfNeeded()
 	if
@@ -10222,6 +10432,31 @@ local function UseGlyphIfNeeded()
 		GlyphState.charges = GlyphRules.NewCharges()
 	end
 	GlyphRules.Tick(GlyphState.charges, now)
+	-- Correct our count from what the API says (#12, game 085: our count gave a charge back 96s early).
+	local glyphCdNow = GetGlyphCooldown()
+	local syncedFrom = GlyphRules.Sync(GlyphState.charges, now, glyphCdNow)
+	if syncedFrom ~= nil then
+		print(
+			string.format(
+				"[SHy-GLYPH] t=%.0f %s charge-sync charges=%d->%d cd=%.1f team=%d",
+				now,
+				string.gsub(botName, "npc_dota_hero_", ""),
+				syncedFrom,
+				GlyphState.charges.charges,
+				glyphCdNow,
+				team
+			)
+		)
+	end
+	-- Our heroes' locations now and at the last tick (2s ago): who is walking in to a building (GlyphHelpComing).
+	local prevLoc = GlyphState.allyLoc
+	local allyLoc = {}
+	for _, ally in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES)) do
+		if Fu.IsValidHero(ally) and not ally:IsIllusion() then
+			allyLoc[ally:GetPlayerID()] = ally:GetLocation()
+		end
+	end
+	GlyphState.allyLoc = allyLoc
 	-- One tick (2s) after a cast: did the building get the Glyph, and what does GetGlyphCooldown read with 2 charges?
 	local pending = GlyphState.pending
 	if pending ~= nil then
@@ -10254,8 +10489,8 @@ local function UseGlyphIfNeeded()
 	local prevHp = GlyphState.towerHp
 	GlyphState.towerHp = towerHp
 	-- On cooldown: no cast, but the fight scan still runs so glyph-skip why=cooldown shows what the API reads.
-	local glyphCd = GetGlyphCooldown()
-	-- 1. Save a dying building (unchanged thresholds), first.
+	local glyphCd = glyphCdNow
+	-- 1. Save a dying building (unchanged thresholds), first; a repeat or our last charge only with help (#12).
 	for _, info in ipairs(GLYPH_TOWERS) do
 		local tower = GetTower(team, info.id)
 		if
@@ -10270,10 +10505,10 @@ local function UseGlyphIfNeeded()
 				tower:HasModifier("modifier_fountain_glyph")
 			)
 		then
-			local enemies =
-				GlyphEnemiesNear(tower, (tower:GetAttackRange() or GlyphRules.TOWER_RANGE) + GlyphRules.RANGE_MARGIN)
-			GlyphCast("save", tower, info.name, #enemies, GlyphAlliesFighting(tower, enemies))
-			return
+			local radius = (tower:GetAttackRange() or GlyphRules.TOWER_RANGE) + GlyphRules.RANGE_MARGIN
+			if GlyphTrySave("tower", tower, info.name, radius, prevLoc, now) then
+				return
+			end
 		end
 	end
 	local barracksList = {
@@ -10294,9 +10529,9 @@ local function UseGlyphIfNeeded()
 				barracks:HasModifier("modifier_fountain_glyph")
 			)
 		then
-			local enemies = GlyphEnemiesNear(barracks, 900)
-			GlyphCast("save", barracks, info.name, #enemies, GlyphAlliesFighting(barracks, enemies))
-			return
+			if GlyphTrySave("barracks", barracks, info.name, 900, prevLoc, now) then
+				return
+			end
 		end
 	end
 	local ancient = GetAncient(team)
@@ -10311,9 +10546,9 @@ local function UseGlyphIfNeeded()
 			ancient:HasModifier("modifier_fountain_glyph")
 		)
 	then
-		local enemies = GlyphEnemiesNear(ancient, 900)
-		GlyphCast("save", ancient, "ancient", #enemies, GlyphAlliesFighting(ancient, enemies))
-		return
+		if GlyphTrySave("ancient", ancient, "ancient", 900, prevLoc, now) then
+			return
+		end
 	end
 	-- 2. Fight under one of our towers (T2 and higher: multishot).
 	local aliveEnemies = Fu.GetNumOfAliveHeroes(true)
@@ -10338,7 +10573,8 @@ local function UseGlyphIfNeeded()
 					fortified = tower:HasModifier("modifier_fountain_glyph"),
 				})
 				if ok and glyphCd <= 0 then
-					GlyphCast("fight", tower, info.name, #enemies, allies)
+					local help, tp = GlyphHelpComing(tower, prevLoc)
+					GlyphCast("fight", tower, info.name, #enemies, allies, help, tp, nil)
 					return
 				end
 				-- A fight under the tower that did not get the Glyph: say why (at most every 10s).
@@ -10490,7 +10726,7 @@ function Usage.LogStuck()
 			print,
 			string.format(
 				"[SHy-STUCK] t=%.0f %s mode=%s/%.2f action=%s moved=%d path=%d at=%.0f,%.0f hp=%.2f enemies=%d"
-					.. " queued=%d using=%s casting=%s channel=%s active=%s",
+					.. " queued=%d using=%s casting=%s channel=%s active=%s%s",
 				now,
 				(string.gsub(botName, "npc_dota_hero_", "")),
 				StuckModeName(bot:GetActiveMode()),
@@ -10506,7 +10742,9 @@ function Usage.LogStuck()
 				tostring(bot:IsUsingAbility()),
 				tostring(bot:IsCastingAbility()),
 				tostring(bot:IsChanneling()),
-				activeName
+				activeName,
+				-- A camp stack (#229) runs inside the ward mode and stands still while it waits: say so.
+				bot._stack ~= nil and (" stack=" .. tostring(bot._stack.phase)) or ""
 			)
 		)
 	end
@@ -11874,6 +12112,8 @@ function AbilityLevelUpThink()
 	if CheckArdmHeroSwap() then
 		return
 	end
+	Usage.AnswerPosRequest()
+	Usage.AnswerPosSwapReply()
 	if bot.lastLevelUpFrameProcessTime == nil then
 		bot.lastLevelUpFrameProcessTime = DotaTime()
 	end
@@ -11889,7 +12129,7 @@ function AbilityLevelUpThink()
 		LevelUpAbilities()
 	end
 end
-function Usage.SetAbilityItemList(enableDefaultAbility, enableDefaultItem, levelUpList)
+function Usage.SetAbilityItemList(enableDefaultItem, levelUpList)
 	useDefaultItem = enableDefaultItem
 	abilityLevelUpList = levelUpList
 end

@@ -48,15 +48,18 @@ T.test("Meepo: Blink right after Sange and Yasha, before the Shard", function()
 	end
 end)
 
-T.test("Keeper of the Light pos 4/5: Scepter, Urn and Force Staff, no Solar Crest", function()
+-- #15: one Urn per team, the pos 4 bot's (item_strategy.lua TEAM_FAMILIES). In the stub team pos 4 is Rubick, a bot,
+-- so a pos 5 Keeper leaves it to him.
+T.test("Keeper of the Light pos 4/5: Scepter, Urn (pos 4) and Force Staff, no Solar Crest", function()
 	for slot = 4, 5 do
 		local list = buyList("hero_keeper_of_the_light", slot)
 		for _, gone in ipairs({ "item_solar_crest", "item_mekansm", "item_kaya_and_sange" }) do
 			T.eq(indexOf(list, gone), nil, "pos " .. slot .. " " .. gone)
 		end
-		for _, wanted in ipairs({ "item_magic_wand", "item_urn_of_shadows", "item_force_staff" }) do
+		for _, wanted in ipairs({ "item_magic_wand", "item_force_staff" }) do
 			T.ok(indexOf(list, wanted) ~= nil, "pos " .. slot .. " has " .. wanted)
 		end
+		T.eq(indexOf(list, "item_urn_of_shadows") ~= nil, slot == 4, "pos " .. slot .. " Urn of Shadows")
 		T.ok(
 			indexOf(list, "item_ultimate_scepter") < indexOf(list, "item_ultimate_scepter_2"),
 			"pos " .. slot .. " Scepter before the Blessing"
@@ -73,6 +76,16 @@ T.test("Arc Warden: no Spirit Vessel, Diffusal Blade or Disperser", function()
 	end
 end)
 
+-- #38 (PR #246): Marci pos 1 and 2 share the sell pair "Abyssal Blade sells Armlet". An Armlet bought after the
+-- Abyssal Blade would be sold at once (the 7.42 data buys it at minute 41 in pos 2), so pins.json forbids it there.
+T.test("Marci pos 1/2: an Armlet, if bought, comes before the Abyssal Blade that sells it", function()
+	for slot = 1, 2 do
+		local list = buyList("hero_marci", slot)
+		local armlet, abyssal = indexOf(list, "item_armlet"), indexOf(list, "item_abyssal_blade")
+		T.ok(armlet == nil or abyssal == nil or armlet < abyssal, "pos " .. slot .. " Armlet before Abyssal Blade")
+	end
+end)
+
 T.test("Spectre's sell pair is triggered by an item her list buys", function()
 	Stub.reset({ hero = "npc_dota_hero_spectre", slot = 1 })
 	local ok, result = Stub.load("bots/heroes/hero_spectre")
@@ -84,7 +97,12 @@ T.test("Weaver: a support list with Urn, Spirit Vessel and the Scepter; no Scept
 	for slot = 4, 5 do
 		local list = buyList("hero_weaver", slot)
 		local urn, vessel = indexOf(list, "item_urn_of_shadows"), indexOf(list, "item_spirit_vessel")
-		T.ok(urn ~= nil and vessel ~= nil and urn < vessel, "pos " .. slot .. " Urn then Spirit Vessel")
+		if slot == 4 then
+			T.ok(urn ~= nil and vessel ~= nil and urn < vessel, "pos 4 Urn then Spirit Vessel")
+		else
+			-- #15: one Urn per team, the pos 4 bot's.
+			T.ok(urn == nil and vessel == nil, "pos 5 leaves the Urn family to pos 4")
+		end
 		T.ok(indexOf(list, "item_ultimate_scepter") ~= nil, "pos " .. slot .. " buys the Scepter (ally Time Lapse)")
 		for _, carryItem in ipairs({ "item_satanic", "item_greater_crit", "item_falcon_blade" }) do
 			T.eq(indexOf(list, carryItem), nil, "pos " .. slot .. " " .. carryItem)
@@ -137,13 +155,16 @@ T.test("Ember Spirit pos 3, 4 and 5 have their own lists", function()
 end)
 
 -- #9: Io's item table had only pos 1, 4 and 5, so a pos 2 or pos 3 Io got whichever list pairs() met first
--- (bots/lib/hero/hero_builder.lua). Each position now has its own list from the Stratz data.
+-- (bots/lib/hero/hero_builder.lua). Each position now has its own list from the Stratz data. The marker items follow
+-- the data (7.42, week of 19 Nov 2026: pos 3 ends with Mekansm, so a support list is told apart by Holy Locket and
+-- Glimmer Cape, which only the pos 4/5 lists buy).
 T.test("Io has its own buy list in every position", function()
 	local own = {
-		[1] = { has = "item_helm_of_the_dominator", lacks = "item_mekansm" },
-		[2] = { has = "item_octarine_core", lacks = "item_helm_of_the_dominator" },
-		[3] = { has = "item_heart", lacks = "item_helm_of_the_dominator" },
-		[4] = { has = "item_mekansm", lacks = "item_black_king_bar" },
+		[1] = { has = "item_maelstrom", lacks = "item_mekansm" },
+		[2] = { has = "item_wind_waker", lacks = "item_helm_of_the_dominator" },
+		[3] = { has = "item_octarine_core", lacks = "item_maelstrom" },
+		-- #15: one Mekansm per team, the pos 5 bot's (pos 4 Io leaves it to Lion in the stub team).
+		[4] = { has = "item_holy_locket", lacks = "item_mekansm" },
 		[5] = { has = "item_mekansm", lacks = "item_black_king_bar" },
 	}
 	for slot = 1, 5 do
@@ -151,7 +172,8 @@ T.test("Io has its own buy list in every position", function()
 		T.ok(indexOf(list, own[slot].has) ~= nil, "Io pos " .. slot .. " has " .. own[slot].has)
 		T.eq(indexOf(list, own[slot].lacks), nil, "Io pos " .. slot .. " " .. own[slot].lacks)
 		if slot == 2 or slot == 3 then
-			T.eq(indexOf(list, "item_mekansm"), nil, "Io pos " .. slot .. " is not the support list")
+			T.eq(indexOf(list, "item_holy_locket"), nil, "Io pos " .. slot .. " is not the support list")
+			T.eq(indexOf(list, "item_glimmer_cape"), nil, "Io pos " .. slot .. " is not the support list")
 		end
 	end
 end)

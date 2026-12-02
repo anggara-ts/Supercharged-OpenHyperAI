@@ -17,6 +17,7 @@ end
 local Item = require(GetScriptDirectory() .. "/lib/systems/item")
 local Role = require(GetScriptDirectory() .. "/lib/systems/role")
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+local PauseDiff = require(GetScriptDirectory() .. "/lib/systems/pause_diff")
 local Utils = require(GetScriptDirectory() .. "/lib/systems/utils")
 local MatchTrace = require(GetScriptDirectory() .. "/lib/systems/match_trace")
 local TeamItems = require(GetScriptDirectory() .. "/lib/systems/item_strategy")
@@ -1429,6 +1430,8 @@ local function BuyBasicItemTurbo()
 end
 function ItemPurchaseThink()
 	now = DotaTime()
+	-- #15: what a pause changed in the stash, bag and gold ([SHy-BUY] pause-diff).
+	pcall(PauseDiff.Watch, bot)
 	local isStale, currentHero, currentName = Fu.IsStaleARDMHero(bot, botName)
 	if isStale then
 		return
@@ -1554,10 +1557,12 @@ function ItemPurchaseThink()
 	if bot.needPurchaseRebuild then
 		bot.needPurchaseRebuild = nil
 		local position = Fu.GetPosition(bot)
-		log("[PosSwap] Item purchase rebuild for %s -> pos%s", botName, position)
 		local heroFile = string.gsub(botName, "npc_dota_", "")
 		local loaded, newHeroModule = pcall(dofile, GetScriptDirectory() .. "/heroes/" .. heroFile)
-		if loaded and newHeroModule ~= nil and newHeroModule["sBuyList"] ~= nil then
+		-- [SHy-ROLE] rebuild (#210): the swap path was only in debug logs, so no game had shown it.
+		local buildLoaded = loaded and newHeroModule ~= nil and newHeroModule["sBuyList"] ~= nil
+		local bootsSold = {}
+		if buildLoaded then
 			heroModule = newHeroModule
 			buyList = FixTravelBoots(newHeroModule["sBuyList"])
 			sellList = newHeroModule["sSellList"]
@@ -1589,10 +1594,27 @@ function ItemPurchaseThink()
 					if not kept[boot] then
 						local slot = bot:FindItemSlot(boot)
 						if slot >= 0 and slot <= 8 then
-							log("[PosSwap] Selling %s — %s no longer builds it", boot, botName)
+							bootsSold[#bootsSold + 1] = (string.gsub(boot, "item_", ""))
 							bot:ActionImmediate_SellItem(bot:GetItemInSlot(slot))
 						end
 					end
+				end
+			end
+			-- #15 (game 103): plain Boots of Speed alone are a part of the upgrade still to come, not a pair: the Phase
+			-- / Tranquil / Arcane entry stays in the rebuilt list.
+			local ownsOnlySpeed = bot:FindItemSlot("item_boots") >= 0
+			for _, other in ipairs({
+				"item_phase_boots",
+				"item_power_treads",
+				"item_tranquil_boots",
+				"item_arcane_boots",
+				"item_guardian_greaves",
+				"item_travel_boots",
+				"item_travel_boots_2",
+				"item_boots_of_bearing",
+			}) do
+				if bot:FindItemSlot(other) >= 0 then
+					ownsOnlySpeed = false
 				end
 			end
 			bot.purchaseListInReverseOrder = {}
@@ -1602,7 +1624,7 @@ function ItemPurchaseThink()
 				local skip = false
 				if Item.IsItemInHero(itemName) then
 					skip = true
-				elseif ownsBoots and earlyBootsSet[itemName] then
+				elseif ownsBoots and earlyBootsSet[itemName] and not (ownsOnlySpeed and itemName ~= "item_boots") then
 					skip = true
 				elseif DotaTime() > 10 * 60 and tEarlyGameItems[itemName] then
 					skip = true
@@ -1620,7 +1642,19 @@ function ItemPurchaseThink()
 		bot.currBuyingRequiredCounts = nil
 		bot.rebuildCount = 0
 		bot.countInvCheck = 0
-		log("[PosSwap] Purchase list rebuilt with %s items", #bot.purchaseListInReverseOrder)
+		local reverseList = bot.purchaseListInReverseOrder or {}
+		print(
+			string.format(
+				"[SHy-ROLE] t=%.0f %s rebuild pos=%s loaded=%s items=%d boots-sold=%s next=%s",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				tostring(position),
+				buildLoaded and "yes" or "no",
+				#reverseList,
+				#bootsSold > 0 and table.concat(bootsSold, ",") or "-",
+				tostring(reverseList[#reverseList] or "-")
+			)
+		)
 	end
 	if bot.lastItemPurchaseFrameProcessTime == nil then
 		bot.lastItemPurchaseFrameProcessTime = now
@@ -1717,7 +1751,7 @@ function ItemPurchaseThink()
 		lastBootsCheckTime = now
 	end
 	if
-		Fu.GetMP(bot) < 0.3
+		Item.WantsLowManaClarity(bot)
 		and fountainDistance > 2000
 		and courierValue == 0
 		and GetItemStockCount("item_clarity") > 1
@@ -2564,8 +2598,14 @@ function ItemPurchaseThink()
 		item_arcane_boots = true,
 	}
 	local function OwnsOtherBoots(item)
+		-- Plain Boots of Speed that the next boots build from are a part, not a second pair (#15, game 103: a list
+		-- with Boots of Speed then Tranquil or Arcane Boots, Kez pos 4/5, sold the Boots of Speed and bought them again).
+		local partOf = {}
+		for _, part in pairs(Item[item] or {}) do
+			partOf[part] = true
+		end
 		for _, boot in pairs(Item["tEarlyBoots"]) do
-			if boot ~= item and bot:FindItemSlot(boot) >= 0 then
+			if boot ~= item and not partOf[boot] and bot:FindItemSlot(boot) >= 0 then
 				return boot
 			end
 		end
