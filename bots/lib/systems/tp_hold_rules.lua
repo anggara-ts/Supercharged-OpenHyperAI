@@ -249,10 +249,8 @@ function TpHoldRules.DefendAim(towers, fountain, enemyFront, enemies, count)
 	return pick, table.concat(tried, ",")
 end
 
--- Channel times (7.42 items.txt in pak01_dir.vpk, as concoction_rules.lua cites): item_tpscroll AbilityChannelTime 3.0,
--- item_travel_boots_2 tp_channel_time 2.
+-- Channel time (7.42 items.txt in pak01_dir.vpk, as concoction_rules.lua cites): item_tpscroll AbilityChannelTime 3.0.
 TpHoldRules.TP_CHANNEL = 3.0
-TpHoldRules.TP_CHANNEL_BOOTS2 = 2.0
 -- A retreat TP needs this much life left past its channel (a choice).
 TpHoldRules.DIES_MARGIN = 0.5
 -- The retreat TPs to the fountain with enemy heroes near (ability_item_usage_generic.lua's TP rule).

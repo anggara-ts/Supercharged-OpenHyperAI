@@ -283,8 +283,8 @@ T.test("tp skip: a retreat TP the bot does not live through (#328, game 102 6:06
 	-- The same HP losing half as fast lives 6s: the TP goes.
 	dies = R.RetreatTpDies(390, 65, R.TP_CHANNEL)
 	T.eq(dies, false, "6s to live")
-	-- Boots of Travel 2 channel 2s: 3s to live is enough.
-	T.eq((R.RetreatTpDies(390, 130, R.TP_CHANNEL_BOOTS2)), false, "BoT2")
+	-- A shorter channel (2s): 3s to live is enough.
+	T.eq((R.RetreatTpDies(390, 130, 2.0)), false, "2s channel")
 	-- Not measured, or healing: the TP goes.
 	T.eq((R.RetreatTpDies(140, nil, R.TP_CHANNEL)), false, "no rate")
 	local _, ttdHeal = R.RetreatTpDies(140, 0, R.TP_CHANNEL)

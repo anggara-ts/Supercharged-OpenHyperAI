@@ -7819,7 +7819,8 @@ do
 	end
 end
 -- #328, game 102: a retreat TP to the fountain while the bot dies before the channel ends (TpHoldRules.RetreatTpDies).
--- The bot's own HP is sampled every 0.1s while the TP rule runs (ChargeRules' 0.5-1.5s loss rate). A rooted bot never
+-- The bot's own HP is sampled every 0.1s while the TP rule runs (ChargeRules' 0.5-1.5s loss rate; after a gap, the
+-- newest sample up to 4s old). A rooted bot never
 -- gets here: Usage.TpGatesClosed already closes the TP rule while rooted.
 -- [SHy-TP] t= <hero> tp-skip why=dies reason= ttd= hp= rate= channel=, at most every 2s.
 do
@@ -7831,6 +7832,12 @@ do
 		bot._tpHpSamples = bot._tpHpSamples or {}
 		local samples = bot._tpHpSamples
 		local last = samples[#samples]
+		-- After a gap in the samples (the item think did not run: a stun, a TP on cooldown), the newest sample up to 4s
+		-- old gives the rate until the 0.5-1.5s window fills again. Read before the push drops it.
+		local gapRate = nil
+		if last ~= nil and now - last.t >= ChargeRules.SAMPLE_MIN_AGE and now - last.t <= 4 then
+			gapRate = math.max(0, (last.hp - hpNow) / (now - last.t))
+		end
 		if last == nil or now - last.t >= 0.1 or now < last.t then
 			if last ~= nil and now < last.t then
 				-- A reloaded game clock: start over.
@@ -7845,11 +7852,9 @@ do
 		if desire == nil or desire <= 0 or not TpHoldRules.RETREAT_REASONS[tostring(castReason)] then
 			return desire, target, castType, castReason
 		end
+		-- Always the scroll's channel: travel boots have no rule of their own here, the scroll is what this rule casts.
 		local channel = TpHoldRules.TP_CHANNEL
-		if item ~= nil and item.GetName ~= nil and item:GetName() == "item_travel_boots_2" then
-			channel = TpHoldRules.TP_CHANNEL_BOOTS2
-		end
-		local rate = ChargeRules.LossRate(samples, now, hpNow)
+		local rate = ChargeRules.LossRate(samples, now, hpNow) or gapRate
 		local dies, ttd = TpHoldRules.RetreatTpDies(hpNow, rate, channel)
 		if not dies then
 			return desire, target, castType, castReason
