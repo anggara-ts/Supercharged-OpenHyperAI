@@ -10698,11 +10698,21 @@ function Usage.LogStuck()
 		-- casting/channel are always false here (the check above returns first); kept so the line is complete.
 		local activeAbility = bot:GetCurrentActiveAbility()
 		local activeName = activeAbility ~= nil and not activeAbility:IsNull() and activeAbility:GetName() or "-"
+		-- The last ability or item ordered (global_overrides.lua cast wrappers): GetCurrentActiveAbility read nil in a
+		-- use-ability stall (#203, game 101 t=1660 Dark Willow: action=6 using=true active=-).
+		local lastCast = "-"
+		local lastAbility = bot._lastCastAbility
+		if lastAbility ~= nil and bot._lastCastAt ~= nil then
+			local okName, lastName = pcall(function()
+				return lastAbility:GetName()
+			end)
+			lastCast = string.format("%s@%.1f", okName and tostring(lastName) or "?", now - bot._lastCastAt)
+		end
 		pcall(
 			print,
 			string.format(
 				"[SHy-STUCK] t=%.0f %s mode=%s/%.2f action=%s moved=%d path=%d at=%.0f,%.0f hp=%.2f enemies=%d"
-					.. " queued=%d using=%s casting=%s channel=%s active=%s%s",
+					.. " queued=%d using=%s casting=%s channel=%s active=%s last=%s%s",
 				now,
 				(string.gsub(botName, "npc_dota_hero_", "")),
 				StuckModeName(bot:GetActiveMode()),
@@ -10719,6 +10729,7 @@ function Usage.LogStuck()
 				tostring(bot:IsCastingAbility()),
 				tostring(bot:IsChanneling()),
 				activeName,
+				lastCast,
 				-- A camp stack (#229) runs inside the ward mode and stands still while it waits: say so.
 				bot._stack ~= nil and (" stack=" .. tostring(bot._stack.phase)) or ""
 			)

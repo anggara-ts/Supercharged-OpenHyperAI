@@ -1039,3 +1039,190 @@ T.test("dark willow: a rooted unsafe realm keeps the channel gate", function()
 	T.eq(bot._dwRealm.unsafe, "area-hit", "unsafe")
 	T.eq(bot._dwRealm.tp, "skip-gate", "rooted: no TP order, the later gate still applies")
 end)
+
+T.test("shadow realm: the danger realm on any attacker (#203, game 101 27:40 and 2:23)", function()
+	local R = load()
+	local function danger(over)
+		local o = {
+			hp = 0.4,
+			health = 400,
+			attackDps = 0,
+			attackers = 0,
+			lossRate = 0,
+			hit = true,
+			dot = false,
+			duration = 5,
+			tpLeft = nil,
+		}
+		for key, value in pairs(over or {}) do
+			o[key] = value
+		end
+		return R.Danger(o)
+	end
+	-- 27:40: Roshan took her from 40% to 4% in about 3s (roshDmg3s=582).
+	local cast, ttd, why = danger({ attackDps = 194, attackers = 1, lossRate = 150 })
+	T.eq(cast, true, "Roshan on her at 40%")
+	T.eq(why, "ttd", "dying within 3s")
+	T.near(ttd, 400 / 194, 0.01, "ttd from the bigger of attack damage and the loss")
+	-- 2:23: creep-low ttd=2.4 with three creeps on her.
+	T.eq((danger({ hp = 0.3, health = 180, attackDps = 75, attackers = 3 })), true, "three creeps, ttd 2.4")
+	-- Hit once at 30% with nothing fast on her: under 35% and hit in the last second.
+	cast, _, why = danger({ hp = 0.3, health = 300, attackDps = 20, attackers = 1 })
+	T.eq(cast, true, "under 35% and hit")
+	T.eq(why, "low-hit", "why=low-hit")
+	cast, _, why = danger({ hp = 0.6, health = 600, attackDps = 50, attackers = 2 })
+	T.eq(cast, false, "12s to live at 60%: no realm")
+	T.eq(why, "slow", "why=slow")
+	cast, _, why = danger({ hit = false, attackDps = 500, attackers = 3 })
+	T.eq(cast, false, "not hit in the last second")
+	T.eq(why, "no-hit", "why=no-hit")
+end)
+
+T.test("shadow realm: no danger realm when it can't save her or the TP lands first", function()
+	local R = load()
+	local base = { hp = 0.3, health = 300, attackDps = 50, attackers = 1, lossRate = 150, hit = true, duration = 5 }
+	local function with(over)
+		local o = {}
+		for key, value in pairs(base) do
+			o[key] = value
+		end
+		for key, value in pairs(over) do
+			o[key] = value
+		end
+		return R.Danger(o)
+	end
+	local cast, _, why = with({ dot = true })
+	T.eq(cast, false, "100 HP/s that is not an attack, with a DoT on her: 500 in the realm >= 300")
+	T.eq(why, "dot-kills", "why=dot-kills")
+	T.eq((with({ dot = true, lossRate = 80 })), true, "30 HP/s of DoT: the realm still saves her")
+	cast, _, why = with({ tpLeft = 1.0 })
+	T.eq(cast, false, "ttd 2.0, the TP lands in 1.0")
+	T.eq(why, "tp-first", "why=tp-first")
+	T.eq((with({ tpLeft = 2.5 })), true, "the TP lands after she would die")
+end)
+
+T.test("shadow realm: her HP dropped in the last second", function()
+	local R = load()
+	local samples = { { at = 10, hp = 500 }, { at = 10.2, hp = 480 }, { at = 10.4, hp = 485 }, { at = 10.6, hp = 490 } }
+	T.eq(R.RecentDrop(samples, 10.7, 1.0), true, "the drop at 10.2")
+	T.eq(R.RecentDrop(samples, 11.5, 1.0), false, "the drop is older than 1s")
+	T.eq(R.RecentDrop({ { at = 10, hp = 500 } }, 10.1, 1.0), false, "one sample")
+	T.eq(R.RecentDrop(nil, 10, 1.0), false, "none")
+end)
+
+T.test("shadow realm: a TP under Spirit Breaker's charge (#203, game 101 t=1537)", function()
+	local R = load()
+	T.eq(R.ChargeTp(1.0, 3.0), "keep", "the TP lands 2s before he does")
+	T.eq(R.ChargeTp(2.8, 1.5), "cancel", "he lands first: the stun breaks the channel")
+	T.eq(R.ChargeTp(2.8, 3.0), "cancel", "inside the margin")
+	T.eq(R.ChargeTp(1.0, nil), "cancel", "he is out of sight")
+end)
+
+-- Game 101 27:40 (t=1659-1662): Roshan on her in retreat, 40% to 4%, the realm ready; no enemy hero near.
+T.test("dark willow: the danger realm on Roshan with no enemy hero near", function()
+	local bot = T.stub.reset({ hero = "npc_dota_hero_dark_willow", slot = 4, time = 1659 })
+	local ok, X = T.stub.load("bots/heroes/hero_dark_willow")
+	T.ok(ok, "hero_dark_willow loads: " .. tostring(X))
+	local realm = bot:GetAbilityByName("dark_willow_shadow_realm")
+	realm.IsFullyCastable = function()
+		return true
+	end
+	for _, hero in ipairs(T.stub.heroes) do
+		if hero ~= bot then
+			hero._loc = bot._loc + Vector(5000, 5000, 0)
+		end
+	end
+	local used = {}
+	bot.Action_UseAbility = function(_, ability)
+		used[#used + 1] = ability:GetName()
+	end
+	bot.Action_MoveToLocation = function() end
+	bot.GetActiveMode = function()
+		return BOT_MODE_RETREAT
+	end
+	bot.GetActualIncomingDamage = function(_, damage)
+		return damage
+	end
+	local roshan = T.stub.newUnit({ name = "npc_dota_roshan", team = TEAM_NEUTRAL, loc = bot._loc + Vector(150, 0, 0) })
+	roshan.GetAttackTarget = function()
+		return bot
+	end
+	roshan.GetAttackDamage = function()
+		return 190
+	end
+	roshan.GetSecondsPerAttack = function()
+		return 1.0
+	end
+	bot.GetNearbyNeutralCreeps = function()
+		return { roshan }
+	end
+	bot._hp = 0.42 * bot._maxHp
+	X.SkillsComplement()
+	T.eq(#used, 0, "one sample: nothing yet")
+	T.stub.time = 1659.25
+	bot._hp = 0.40 * bot._maxHp
+	X.SkillsComplement()
+	T.eq(used[#used], "dark_willow_shadow_realm", "the realm")
+	local line = printedWith("realm-danger why=")
+	T.ok(line ~= nil and string.find(line, "src=roshan", 1, true) ~= nil, tostring(line))
+	T.ok(string.find(tostring(line), "attackers=1", 1, true) ~= nil, tostring(line))
+	line = printedWith("shadow-realm-cast why=retreat")
+	T.ok(line ~= nil and string.find(line, "rule=danger", 1, true) ~= nil, tostring(line))
+	T.eq(bot._dwRealm ~= nil and bot._dwRealm.hold, true, "an escape realm: the hold walks her home")
+end)
+
+-- Game 101 t=1534-1539: Spirit Breaker's charge on her; no TP while it runs, and a running TP gives way to the realm.
+T.test("dark willow: no TP under Spirit Breaker's charge, and the realm ends a TP he beats", function()
+	local bot = T.stub.reset({ hero = "npc_dota_hero_dark_willow", slot = 4, time = 1535 })
+	local ok, X = T.stub.load("bots/heroes/hero_dark_willow")
+	T.ok(ok, "hero_dark_willow loads: " .. tostring(X))
+	local realm = bot:GetAbilityByName("dark_willow_shadow_realm")
+	realm.IsFullyCastable = function()
+		return true
+	end
+	local breaker = T.stub.teams[bot._team == TEAM_RADIANT and TEAM_DIRE or TEAM_RADIANT][1]
+	for _, hero in ipairs(T.stub.heroes) do
+		if hero ~= bot then
+			hero._loc = bot._loc + Vector(5000, 5000, 0)
+		end
+	end
+	breaker._loc = bot._loc + Vector(2400, 0, 0)
+	breaker.HasModifier = function(_, name)
+		return name == "modifier_spirit_breaker_charge_of_darkness"
+	end
+	breaker.GetCurrentMovementSpeed = function()
+		return 800
+	end
+	local teleporting = false
+	bot.HasModifier = function(_, name)
+		return name == "modifier_spirit_breaker_charge_of_darkness_target"
+			or teleporting and name == "modifier_teleporting"
+	end
+	local used = {}
+	bot.Action_UseAbility = function(_, ability)
+		used[#used + 1] = ability:GetName()
+	end
+	bot.Action_MoveToLocation = function() end
+	X.SkillsComplement()
+	T.ok((bot._noTpUntil or 0) > 1535, "the TP rule is held while the charge is on her")
+	T.ok(printedWith("charge-tp why=block mod=target") ~= nil, "block line")
+	-- A TP channel already running, 2.8s left; he arrives in 3s (2400 at 800).
+	teleporting = true
+	bot.IsChanneling = function()
+		return true
+	end
+	bot.NumModifiers = function()
+		return 1
+	end
+	bot.GetModifierName = function()
+		return "modifier_teleporting"
+	end
+	bot.GetModifierRemainingDuration = function()
+		return 2.8
+	end
+	T.stub.time = 1535.5
+	X.SkillsComplement()
+	T.eq(used[#used], "dark_willow_shadow_realm", "the realm ends the channel")
+	local line = printedWith("charge-tp why=cancel")
+	T.ok(line ~= nil and string.find(line, "act=realm", 1, true) ~= nil, tostring(line))
+end)

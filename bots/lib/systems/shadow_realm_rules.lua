@@ -349,4 +349,83 @@ function ShadowRealmRules.TopBlocker(counts)
 	return best .. ":" .. bestN
 end
 
+-- The danger realm (#203, maintainer decision game 101: "any danger that may kill her should trigger including lane
+-- creeps or jungle"). The realm makes her untargetable (datafeed hero 119), so every unit attacking her drops her:
+-- lane creeps, neutrals, towers, Roshan and heroes' right-clicks. Game 101 27:40: Roshan took her from 40% to 4% with
+-- the realm ready (the escape rules needed an enemy hero near); 2:23: creep-low ttd=2.4 with three creeps on her.
+-- o: hp (ratio), health, attackDps (the physical damage per second of the units whose attack target is her, after
+-- her armour), attackers (how many), lossRate (HP per second she lost over the last ~1.5s, her own samples), hit (her
+-- HP dropped in the last second), dot (a damage-over-time debuff on her), duration (the realm's), tpLeft (seconds
+-- left of her own TP channel, nil when none).
+-- Returns cast (bool), ttd (seconds, 99 when nothing hurts her), why: "ttd" | "low-hit" (cast), or "no-hit" |
+-- "slow" | "dot-kills" | "tp-first" (no cast).
+-- dot-kills: the damage that is not an attack (lossRate above attackDps) still kills her within the realm with a
+-- damage-over-time debuff on her: the realm doesn't stop it (maintainer 2026-12-01, "realm is not completely
+-- invulnerable"). tp-first: her TP lands before she would die (an attack doesn't stop a TP channel).
+-- 3s and 35%: the maintainer's numbers (decision quoted on #203).
+ShadowRealmRules.DANGER_TTD = 3
+ShadowRealmRules.DANGER_HIT_HP = 0.35
+ShadowRealmRules.DANGER_TP_MARGIN = 0.2
+function ShadowRealmRules.Danger(o)
+	if not o.hit then
+		return false, 99, "no-hit"
+	end
+	local rate = math.max(o.attackDps or 0, o.lossRate or 0)
+	local ttd = 99
+	if rate > 0 then
+		ttd = (o.health or 0) / rate
+	end
+	local why = nil
+	if ttd < ShadowRealmRules.DANGER_TTD then
+		why = "ttd"
+	elseif (o.hp or 1) < ShadowRealmRules.DANGER_HIT_HP then
+		why = "low-hit"
+	end
+	if why == nil then
+		return false, ttd, "slow"
+	end
+	local notAttack = math.max(0, (o.lossRate or 0) - (o.attackDps or 0))
+	if o.dot and notAttack * (o.duration or ShadowRealmRules.DURATION) >= (o.health or 0) then
+		return false, ttd, "dot-kills"
+	end
+	if o.tpLeft ~= nil and o.tpLeft + ShadowRealmRules.DANGER_TP_MARGIN < ttd then
+		return false, ttd, "tp-first"
+	end
+	return true, ttd, why
+end
+
+-- Her HP dropped between two samples taken in the last `window` seconds (samples: { at=, hp= }, oldest first, as
+-- EnemySpells.AddHpSample keeps them). Her own samples, not WasRecentlyDamagedBy*: whether those count Roshan or a
+-- neutral is unverified.
+function ShadowRealmRules.RecentDrop(samples, now, window)
+	if samples == nil then
+		return false
+	end
+	for i = #samples, 2, -1 do
+		if now - samples[i].at > window then
+			return false
+		end
+		if samples[i].hp < samples[i - 1].hp then
+			return true
+		end
+	end
+	return false
+end
+
+-- Her own TP channel while Spirit Breaker's charge is on her (#203, game 101 t=1534-1539: the charge started 2711
+-- away, she began a heal-trip TP at t=1537, the charge's stun broke it and she died at t=1539 with the realm ready).
+-- The charge's bash stuns, which ends a TP channel (datafeed hero 71: Charge of Darkness stuns on arrival), so the
+-- channel is worth keeping only when it ends before he arrives. tpLeft: seconds left of the channel; eta: his time to
+-- reach her (nil: not known, he is out of sight). Returns "keep" | "cancel".
+ShadowRealmRules.CHARGE_TP_MARGIN = 0.3
+function ShadowRealmRules.ChargeTp(tpLeft, eta)
+	if tpLeft == nil or eta == nil then
+		return "cancel"
+	end
+	if tpLeft + ShadowRealmRules.CHARGE_TP_MARGIN < eta then
+		return "keep"
+	end
+	return "cancel"
+end
+
 return ShadowRealmRules

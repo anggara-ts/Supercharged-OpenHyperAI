@@ -130,6 +130,7 @@ function X.MinionThink(hMinionUnit)
 end
 local ShadowRealmRules = require(GetScriptDirectory() .. "/lib/systems/shadow_realm_rules")
 local EnemySpells = require(GetScriptDirectory() .. "/lib/systems/enemy_spell_tracker")
+local BrambleRules = require(GetScriptDirectory() .. "/lib/systems/bramble_rules")
 local brambleMazeAbility =
 	SafeAbility(bot:GetAbilityByName("dark_willow_bramble_maze"), "dark_willow_bramble_maze", "dark_willow")
 local shadowRealmAbility =
@@ -156,11 +157,17 @@ local isInTeamFight
 X["bThinkWhileInvulnerable"] = true
 function X.SkillsComplement()
 	X.TrackEnemyJumps()
+	X.SampleOwnHp()
 	local okRealm, realmOrder = pcall(X.ShadowRealmTick)
 	if not okRealm then
 		X.LogRealmError(realmOrder)
 	end
 	if okRealm and realmOrder or bot:IsInvulnerable() then
+		return
+	end
+	-- Before Fu.CanNotUseAbility below: both act while she channels a TP or uses an ability (#203, game 101 t=1537
+	-- heal-trip TP under Spirit Breaker's charge; t=1660 a retreat stall with using=true under Roshan).
+	if X.ChargeTpGuard() or X.ConsiderDangerRealm() then
 		return
 	end
 	local context = AbilityContext.Build(bot)
@@ -181,7 +188,7 @@ function X.SkillsComplement()
 		return
 	end
 	brambleMazeDesire, brambleMazeLocation = X.ConsiderBrambleMaze()
-	if brambleMazeDesire > 0 then
+	if brambleMazeDesire > 0 and X.BrambleAllowed(brambleMazeLocation) then
 		bot:Action_UseAbilityOnLocation(brambleMazeAbility, brambleMazeLocation)
 		return
 	end
@@ -714,6 +721,382 @@ function X.FightCounts()
 		end
 	end
 	return enemies, ourHeroes
+end
+-- Her own HP every 0.2s over the last ~1.5s (EnemySpells.AddHpSample), for the danger realm: the loss rate and "hit
+-- in the last second" (#203). Every think, before anything returns.
+local ownHpSamples = {}
+function X.SampleOwnHp()
+	if not bot:IsAlive() then
+		for i = #ownHpSamples, 1, -1 do
+			ownHpSamples[i] = nil
+		end
+		return
+	end
+	EnemySpells.AddHpSample(ownHpSamples, DotaTime(), bot:GetHealth())
+end
+-- The units whose attack target is her (#203, maintainer decision game 101: "any danger that may kill her"): enemy
+-- heroes (illusions too: the realm drops them as well), lane creeps and summons, neutrals, Roshan and towers. Each
+-- one's right-click per second after her armour (GetAttackDamage / GetSecondsPerAttack). Returns the count, the summed
+-- damage per second, and the source that deals the most: heroes | creeps | neutrals | roshan | tower ("spells" when no
+-- unit attacks her).
+local DANGER_RADIUS = 1200
+function X.ReadAttackers()
+	local count, dps = 0, 0
+	local bySource = {}
+	local seen = {}
+	local function add(unit, source)
+		if seen[unit] or not Fu.IsValid(unit) or unit:GetAttackTarget() ~= bot then
+			return
+		end
+		seen[unit] = true
+		local ok, rate = pcall(function()
+			return bot:GetActualIncomingDamage(unit:GetAttackDamage(), DAMAGE_TYPE_PHYSICAL)
+				/ math.max(0.2, unit:GetSecondsPerAttack())
+		end)
+		if not ok or type(rate) ~= "number" or rate ~= rate or rate < 0 then
+			rate = 0
+		end
+		count = count + 1
+		dps = dps + rate
+		bySource[source] = (bySource[source] or 0) + rate
+	end
+	for _, unit in pairs(Fu.GetNearbyHeroes(bot, DANGER_RADIUS, true, BOT_MODE_NONE) or {}) do
+		add(unit, "heroes")
+	end
+	-- Neutrals first: whether GetNearbyCreeps(r, true) also lists them is unverified; `seen` counts a unit once.
+	for _, unit in pairs(bot:GetNearbyNeutralCreeps(DANGER_RADIUS) or {}) do
+		if Fu.IsValid(unit) then
+			add(unit, unit:GetUnitName() == "npc_dota_roshan" and "roshan" or "neutrals")
+		end
+	end
+	for _, unit in pairs(bot:GetNearbyCreeps(DANGER_RADIUS, true) or {}) do
+		add(unit, "creeps")
+	end
+	for _, unit in pairs(bot:GetNearbyTowers(1000, true) or {}) do
+		add(unit, "tower")
+	end
+	local source, best = "spells", -1
+	for name, rate in pairs(bySource) do
+		if rate > best or rate == best and name < source then
+			source, best = name, rate
+		end
+	end
+	return count, dps, source
+end
+-- The danger realm (ShadowRealmRules.Danger), in any mode: hit in the last second, and dying within ~3s to what hits
+-- her, or under 35% HP. Before the Fu.CanNotUseAbility gate of X.SkillsComplement: game 101 t=1660, Roshan on her in
+-- retreat, `[SHy-STUCK] ... action=6 using=true` for a second while she went from 40% to 4%. Its own narrower gate:
+-- stunned, silenced, hexed, nightmared, invisible, a channel that is not her TP. During her TP channel it casts only
+-- when she would die before the TP lands (the cast ends the channel).
+-- The realm is an escape realm (why=retreat, rule=danger): the hold walks her home, and the realm TP may go out.
+-- [SHy-DW] t= dark_willow realm-danger why=ttd|low-hit src= ttd= hp= attackers= dps= loss= tp= mode=, right after the
+-- shadow-realm-cast line (once per cast). realm-danger-skip why=dot-kills|tp-first ... at most once per 3s.
+function X.ConsiderDangerRealm()
+	if bot._dwRealm ~= nil or not shadowRealmAbility:IsFullyCastable() then
+		return false
+	end
+	if
+		not bot:IsAlive()
+		or bot:IsStunned()
+		or bot:IsSilenced()
+		or bot:IsHexed()
+		or bot:IsNightmared()
+		or Fu.IsRealInvisible(bot)
+	then
+		return false
+	end
+	local now = DotaTime()
+	if not ShadowRealmRules.RecentDrop(ownHpSamples, now, 1.0) then
+		return false
+	end
+	local teleporting = bot:HasModifier("modifier_teleporting")
+	if bot:IsChanneling() and not teleporting then
+		return false
+	end
+	local attackers, attackDps, source = X.ReadAttackers()
+	local duration = shadowRealmAbility:GetSpecialValueFloat("duration")
+	if duration <= 0 then
+		duration = ShadowRealmRules.DURATION
+	end
+	local tpLeft = nil
+	if teleporting then
+		tpLeft = Fu.GetModifierTime(bot, "modifier_teleporting")
+	end
+	local loss = EnemySpells.LossRate(ownHpSamples, now)
+	local cast, ttd, why = ShadowRealmRules.Danger({
+		hp = Fu.GetHP(bot),
+		health = bot:GetHealth(),
+		attackDps = attackDps,
+		attackers = attackers,
+		lossRate = loss,
+		hit = true,
+		dot = Fu.HasDamageOverTimeDebuff(bot),
+		duration = duration,
+		tpLeft = tpLeft,
+	})
+	local line = string.format(
+		"why=%s src=%s ttd=%.1f hp=%.2f attackers=%d dps=%.0f loss=%.0f tp=%s mode=%d",
+		why,
+		source,
+		ttd,
+		Fu.GetHP(bot),
+		attackers,
+		attackDps,
+		loss,
+		tpLeft ~= nil and string.format("%.1f", tpLeft) or "-",
+		bot:GetActiveMode()
+	)
+	if not cast then
+		if (why == "dot-kills" or why == "tp-first") and now >= (bot._dwDangerSkipLogAt or -999) then
+			bot._dwDangerSkipLogAt = now + 3
+			pcall(print, string.format("[SHy-DW] t=%.0f dark_willow realm-danger-skip %s", now, line))
+		end
+		return false
+	end
+	X.StartShadowRealm("retreat", nil, "danger")
+	pcall(print, string.format("[SHy-DW] t=%.0f dark_willow realm-danger %s", now, line))
+	bot:Action_UseAbility(shadowRealmAbility)
+	return true
+end
+-- Spirit Breaker's charge on her (#203, game 101 t=1534-1539): the charge started 2711 away at t=1534, she began a
+-- heal-trip TP at t=1537 (no enemy hero in sight), the stun broke it and she died at t=1539 with the realm ready
+-- (Fu.CanNotUseAbility kept every spell out during the channel). While a charge modifier is on her:
+--   - no TP from the TP rule (bot._noTpUntil, the wrapper in ability_item_usage_generic.lua: that covers the heal
+--     trip of #87 and every other TP reason; the realm's own TP reads it too);
+--   - a TP channel she is in already: kept only when it ends before he arrives (ShadowRealmRules.ChargeTp); else the
+--     realm if it is ready (the cast ends the channel; rule=cornered, trigger=charge-tp), or a walk home.
+-- Which modifier reads on the target is unverified: no `realm-cornered trigger=charge` line in games 085-101 (mod=
+-- says which one). X.ProbeChargeMods prints her modifiers once per charge cast the team sees.
+-- [SHy-DW] t= dark_willow charge-tp why=block|keep|cancel mod= tp= eta= sbDist= act=realm|walk|-; block at most once
+-- per 3s, keep / cancel once per channel.
+local CHARGE_SPELL = "spirit_breaker_charge_of_darkness"
+EnemySpells.InstallCastProbe({ [CHARGE_SPELL] = true })
+function X.ChargeModifier()
+	if bot:HasModifier("modifier_spirit_breaker_charge_of_darkness_target") then
+		return "target"
+	end
+	if bot:HasModifier("modifier_spirit_breaker_charge_of_darkness_vision") then
+		return "vision"
+	end
+	return nil
+end
+-- The charging Spirit Breaker in sight (any distance) and his distance, or nil.
+function X.ChargingBreaker()
+	local best, bestDist = nil, nil
+	for _, enemy in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}) do
+		if
+			Fu.IsValidHero(enemy)
+			and enemy:CanBeSeen()
+			and enemy:HasModifier("modifier_spirit_breaker_charge_of_darkness")
+		then
+			local dist = GetUnitToUnitDistance(bot, enemy)
+			if bestDist == nil or dist < bestDist then
+				best, bestDist = enemy, dist
+			end
+		end
+	end
+	return best, bestDist
+end
+function X.LogChargeTp(why, mod, tpLeft, eta, dist, act)
+	pcall(
+		print,
+		string.format(
+			"[SHy-DW] t=%.0f dark_willow charge-tp why=%s mod=%s tp=%s eta=%s sbDist=%d act=%s hp=%.2f mode=%d",
+			DotaTime(),
+			why,
+			tostring(mod),
+			tpLeft ~= nil and string.format("%.1f", tpLeft) or "-",
+			eta ~= nil and string.format("%.1f", eta) or "-",
+			math.floor(dist or -1),
+			act or "-",
+			Fu.GetHP(bot),
+			bot:GetActiveMode()
+		)
+	)
+end
+-- Once per charge cast the team saw (the cast callback, EnemySpells), 0.3-4s after it: which charge modifiers she
+-- reads (target / vision) and every modifier name of hers that mentions spirit_breaker or charge. Tells whether the
+-- TP block and the cornered charge trigger can ever fire. Remove once a game shows it.
+-- [SHy-DW] t= dark_willow charge-probe ago= target=yes|no vision=yes|no mine=<names>|- n= sbDist=
+function X.ProbeChargeMods(now)
+	local _, entry = EnemySpells.State("npc_dota_hero_spirit_breaker", CHARGE_SPELL, now)
+	if entry == nil or entry.at == nil or bot._dwChargeProbeFor == entry.at then
+		return
+	end
+	local ago = now - entry.at
+	if ago < 0.3 or ago > 4 then
+		return
+	end
+	bot._dwChargeProbeFor = entry.at
+	local mine = {}
+	local count = bot:NumModifiers() or 0
+	for i = 0, count - 1 do
+		local name = bot:GetModifierName(i)
+		if
+			type(name) == "string"
+			and (string.find(name, "spirit_breaker", 1, true) or string.find(name, "charge", 1, true))
+		then
+			mine[#mine + 1] = name
+		end
+	end
+	local _, dist = X.ChargingBreaker()
+	pcall(
+		print,
+		string.format(
+			"[SHy-DW] t=%.0f dark_willow charge-probe ago=%.1f target=%s vision=%s mine=%s n=%d sbDist=%d",
+			now,
+			ago,
+			bot:HasModifier("modifier_spirit_breaker_charge_of_darkness_target") and "yes" or "no",
+			bot:HasModifier("modifier_spirit_breaker_charge_of_darkness_vision") and "yes" or "no",
+			#mine > 0 and table.concat(mine, ",") or "-",
+			count,
+			math.floor(dist or -1)
+		)
+	)
+end
+-- Returns true when it gave an order (the realm or the walk that ends the TP channel).
+function X.ChargeTpGuard()
+	local now = DotaTime()
+	pcall(X.ProbeChargeMods, now)
+	local mod = X.ChargeModifier()
+	if mod == nil then
+		return false
+	end
+	bot._noTpUntil = math.max(bot._noTpUntil or -999, now + 1)
+	local teleporting = bot:HasModifier("modifier_teleporting")
+	-- In a realm the TP is the realm's own (X.ShadowRealmTeleport reads bot._noTpUntil before it orders one).
+	if not teleporting or bot._dwRealm ~= nil then
+		if now >= (bot._dwChargeTpLogAt or -999) then
+			bot._dwChargeTpLogAt = now + 3
+			X.LogChargeTp("block", mod, nil, nil, select(2, X.ChargingBreaker()), "-")
+		end
+		return false
+	end
+	local breaker, dist = X.ChargingBreaker()
+	local eta = nil
+	if breaker ~= nil then
+		local speed = breaker:GetCurrentMovementSpeed() or 0
+		if speed >= 100 then
+			eta = dist / speed
+		end
+	end
+	local tpLeft = Fu.GetModifierTime(bot, "modifier_teleporting")
+	local step = ShadowRealmRules.ChargeTp(tpLeft, eta)
+	if step == "keep" then
+		if bot._dwChargeTpKeepAt == nil or now - bot._dwChargeTpKeepAt > 4 then
+			bot._dwChargeTpKeepAt = now
+			X.LogChargeTp("keep", mod, tpLeft, eta, dist, "-")
+		end
+		return false
+	end
+	local act
+	if shadowRealmAbility:IsFullyCastable() and not bot:IsSilenced() and not bot:IsStunned() and not bot:IsHexed() then
+		act = "realm"
+		X.StartShadowRealm("retreat", nil, "cornered")
+		bot:Action_UseAbility(shadowRealmAbility)
+	else
+		act = "walk"
+		bot:Action_MoveToLocation(Fu.GetTeamFountain())
+	end
+	X.LogChargeTp("cancel", mod, tpLeft, eta, dist, act)
+	return true
+end
+-- The Bramble Maze mana gate (BrambleRules.Skip, #203 game 101), at the call site so it covers every cast branch of
+-- X.ConsiderBrambleMaze (the zone, engage and retreat casts). The zone is the 500 placement_range (datafeed hero 119)
+-- around the cast point. An interrupt: an enemy hero in it channeling, casting or teleporting. A real fight: a team
+-- fight, an allied hero attacking an enemy hero in the zone, or one there under 50% HP.
+-- [SHy-DW] t= dark_willow bramble-skip why=lane-no-fight|mana mp= reserve= cost= enemies= mode=, at most once per 3s;
+-- bramble-cast why=interrupt|retreat|fight|mana-ok ... for a cast it lets out, at most once per 2s.
+function X.BrambleAllowed(location)
+	if location == nil or type(location) == "number" then
+		return true
+	end
+	local zoneRadius = brambleMazeAbility:GetSpecialValueInt("placement_range")
+	if zoneRadius <= 0 then
+		zoneRadius = 500
+	end
+	local zone = zoneRadius + 100
+	local interrupt, lowTarget, allyOnTarget = false, false, false
+	local inZone = {}
+	for _, enemy in pairs(Fu.GetEnemiesNearLoc(location, zone) or {}) do
+		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+			inZone[enemy] = true
+			if enemy:IsChanneling() or enemy:IsCastingAbility() or enemy:HasModifier("modifier_teleporting") then
+				interrupt = true
+			end
+			if Fu.GetHP(enemy) < BrambleRules.LOW_TARGET_HP then
+				lowTarget = true
+			end
+		end
+	end
+	for _, ally in pairs(Fu.GetNearbyHeroes(bot, 1600, false, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(ally) and ally ~= bot and not ally:IsIllusion() then
+			local target = ally:GetAttackTarget()
+			if target ~= nil and inZone[target] then
+				allyOnTarget = true
+			end
+		end
+	end
+	local realmCost = shadowRealmAbility:IsTrained() and shadowRealmAbility:GetManaCost() or 0
+	local crownCost = cursedCrownAbility:IsTrained() and cursedCrownAbility:GetManaCost() or 0
+	local cost = brambleMazeAbility:GetManaCost()
+	local skip, reserve = BrambleRules.Skip({
+		now = DotaTime(),
+		interrupt = interrupt,
+		retreating = isRetreating,
+		teamFight = isInTeamFight,
+		allyOnTarget = allyOnTarget,
+		lowTarget = lowTarget,
+		mana = bot:GetMana(),
+		cost = cost,
+		realmCost = realmCost,
+		crownCost = crownCost,
+	})
+	if skip == nil then
+		-- The cast that goes out (#166's own bramble lines print before this gate, also for a skipped cast).
+		if DotaTime() >= (bot._dwBrambleOkLogAt or -999) then
+			bot._dwBrambleOkLogAt = DotaTime() + 2
+			pcall(
+				print,
+				string.format(
+					"[SHy-DW] t=%.0f dark_willow bramble-cast why=%s mp=%.2f mana=%d reserve=%d cost=%d mode=%d",
+					DotaTime(),
+					interrupt and "interrupt"
+						or isRetreating and "retreat"
+						or (isInTeamFight or allyOnTarget or lowTarget) and "fight"
+						or "mana-ok",
+					Fu.GetMP(bot),
+					math.floor(bot:GetMana()),
+					math.floor(reserve),
+					math.floor(cost),
+					bot:GetActiveMode()
+				)
+			)
+		end
+		return true
+	end
+	if DotaTime() >= (bot._dwBrambleSkipLogAt or -999) then
+		bot._dwBrambleSkipLogAt = DotaTime() + 3
+		local enemies = 0
+		for _ in pairs(inZone) do
+			enemies = enemies + 1
+		end
+		pcall(
+			print,
+			string.format(
+				"[SHy-DW] t=%.0f dark_willow bramble-skip why=%s mp=%.2f mana=%d reserve=%d cost=%d enemies=%d mode=%d",
+				DotaTime(),
+				skip,
+				Fu.GetMP(bot),
+				math.floor(bot:GetMana()),
+				math.floor(reserve),
+				math.floor(cost),
+				enemies,
+				bot:GetActiveMode()
+			)
+		)
+	end
+	return false
 end
 -- [SHy-DW] t= dark_willow shadow-realm-skip kind=attack|retreat why=low-hp|outnumbered|full-hp hp= enemies= allies=
 -- (allies: our heroes within 1200, her included): a realm the old rules would have cast. Once per 5s.
