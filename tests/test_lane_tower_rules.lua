@@ -97,6 +97,11 @@ T.test("glyph leave: a stalled walk-out goes straight away, then with no path (g
 	T.eq(R.GlyphHoldMove(1), "away", "first stall: a path straight away")
 	T.eq(R.GlyphHoldMove(2), "direct", "second stall: straight away, no path")
 	T.eq(R.GlyphHoldMove(5), "direct", "later stalls")
+	-- The push's wait had repaths n=1 stalled, n=2 tower-hit, n=3 stalled before her retreat's walk-out.
+	T.eq(R.GlyphHoldSeed(true, 3), 2, "Death Prophet: straight away with no path at once")
+	T.eq(R.GlyphHoldSeed(true, 1), 1, "one stalled repath: a path straight away")
+	T.eq(R.GlyphHoldSeed(false, 3), 0, "the push's exit never stalled")
+	T.eq(R.GlyphHoldSeed(nil, nil), 0, "no push wait")
 end)
 
 T.test("glyph leave: a push keeps the walk-out only under 40% HP (game 104 t=947, Earth Spirit at 0.29)", function()

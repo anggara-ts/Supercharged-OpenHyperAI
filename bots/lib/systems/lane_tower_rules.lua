@@ -216,6 +216,20 @@ function LaneTowerRules.GlyphHoldMove(stalls)
 	return "path"
 end
 
+-- The stalls a new walk-out starts with, from the push's Glyph wait on the same tower (#87's push.lua bot._glyphWait,
+-- read only when it is there): its exit stalled (exit.stalled) and it re-pathed `repaths` times (stalls and tower
+-- hits together). Game 104 t=947-949, Death Prophet: push repaths n=1 stalled, n=2 tower-hit, n=3 stalled at 725, then
+-- the retreat's walk-out started from scratch. Stalled with 2+ repaths: 2 (a direct move at once); stalled: 1.
+function LaneTowerRules.GlyphHoldSeed(pushStalled, pushRepaths)
+	if pushStalled ~= true then
+		return 0
+	end
+	if (pushRepaths or 0) >= 2 then
+		return 2
+	end
+	return 1
+end
+
 -- Push mode walks out with its own code, so a push ends the walk-out hold, except under GLYPH_HOLD_PUSH_HP (#12 game
 -- 104 t=947, Earth Spirit: glyph-leave-end why=push at hp 0.29 after 1 s, still at 401 of 868 under the multishot;
 -- the push's low-hp wait kept him there and he died at t=950).
