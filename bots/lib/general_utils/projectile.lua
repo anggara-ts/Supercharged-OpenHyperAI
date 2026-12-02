@@ -132,6 +132,87 @@ local function installProjectile(Fu)
 		end
 		return false
 	end
+	-- #343: an enemy Spirit Breaker charging `unit` (bots/lib/systems/incoming_charge_rules.lua: his own charge
+	-- modifier, heading at the unit or the distance closing at about his speed, within 2500). Returns him, the seconds
+	-- until he lands (nil: no speed known) and the verdict ("heading" | "closing"), or nil. The distance is sampled at
+	-- most every SAMPLE_GAP seconds per unit; in between the last answer is kept (with the ETA moved on by the time
+	-- passed). The state lives on the reading bot (bot._incomingCharge, keyed by the unit's player ID or name).
+	local IncomingChargeRules = require(GetScriptDirectory() .. "/lib/systems/incoming_charge_rules")
+	Fu.IncomingChargeRules = IncomingChargeRules
+	local function chargingBreaker(unit)
+		local best, bestDist = nil, nil
+		for _, enemy in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}) do
+			if
+				enemy ~= nil
+				and not enemy:IsNull()
+				and enemy:IsAlive()
+				and enemy:CanBeSeen()
+				and enemy:GetTeam() ~= unit:GetTeam()
+				and enemy:HasModifier("modifier_spirit_breaker_charge_of_darkness")
+			then
+				local dist = GetUnitToUnitDistance(unit, enemy)
+				if dist <= IncomingChargeRules.MAX_DIST and (bestDist == nil or dist < bestDist) then
+					best, bestDist = enemy, dist
+				end
+			end
+		end
+		return best, bestDist
+	end
+	function Fu.IncomingCharge(unit)
+		if unit == nil or unit:IsNull() or not unit:IsAlive() then
+			return nil
+		end
+		local reader = GetBot()
+		reader._incomingCharge = reader._incomingCharge or {}
+		local okId, playerId = pcall(unit.GetPlayerID, unit)
+		local key = okId and playerId ~= nil and playerId >= 0 and playerId or unit:GetUnitName()
+		local state = reader._incomingCharge[key]
+		local now = DotaTime()
+		if state ~= nil and state.lastAt ~= nil and now - state.lastAt < IncomingChargeRules.SAMPLE_GAP then
+			if state.verdict == nil then
+				return nil
+			end
+			local eta = state.eta ~= nil and math.max(0, state.eta - (now - state.lastAt)) or nil
+			return state.breaker, eta, state.verdict
+		end
+		local breaker, dist = chargingBreaker(unit)
+		if breaker == nil then
+			reader._incomingCharge[key] = nil
+			return nil
+		end
+		if state == nil or state.breaker ~= breaker then
+			state = { breaker = breaker, samples = {} }
+			reader._incomingCharge[key] = state
+		end
+		state.lastAt = now
+		IncomingChargeRules.Sample(state.samples, now, dist)
+		local velocity = breaker:GetVelocity()
+		local from, to = breaker:GetLocation(), unit:GetLocation()
+		local speed = breaker:GetCurrentMovementSpeed()
+		state.verdict, state.angle, state.rate = IncomingChargeRules.HeadedAt({
+			vx = velocity ~= nil and velocity.x or 0,
+			vy = velocity ~= nil and velocity.y or 0,
+			dx = to.x - from.x,
+			dy = to.y - from.y,
+			speed = speed,
+			samples = state.samples,
+		})
+		state.dist = dist
+		state.eta = IncomingChargeRules.Eta(dist, state.rate, speed)
+		if state.verdict == nil then
+			return nil
+		end
+		return breaker, state.eta, state.verdict
+	end
+	-- #343: a disable on its way to `unit`: a stun projectile within range (Fu.IsStunProjectileIncoming), or an enemy
+	-- Spirit Breaker's charge at it (Fu.IncomingCharge) within range.
+	function Fu.IsDisableIncoming(unit, range)
+		if Fu.IsStunProjectileIncoming(unit, range) then
+			return true
+		end
+		local breaker = Fu.IncomingCharge(unit)
+		return breaker ~= nil and GetUnitToUnitDistance(unit, breaker) <= range
+	end
 	function Fu.IsAttackProjectileIncoming(unit, range)
 		local projectiles = unit:GetIncomingTrackingProjectiles()
 		for _, projectile in pairs(projectiles) do

@@ -2614,6 +2614,34 @@ function Usage.LinearThreat(item, target, tool)
 	end
 	return threat, { kind = "linear", tti = threat.tti, src = threat.src }
 end
+-- #343: an enemy Spirit Breaker's charge at `target` (Fu.IncomingCharge) that this item should answer now: it lands
+-- within the item's reaction time plus DodgeRules.SLACK (DodgeRules.Window on the charge's ETA), the same timing as a
+-- stun projectile. Returns the breaker, his charge ability (LogDodge's spell=; nil when he has none by that name) and
+-- the timing (kind=charge, src= the verdict: heading | closing), or nil. A charge landing before the item can work
+-- prints too-late (at most every 3s per item) and keeps the item.
+function Usage.ChargeThreat(item, target)
+	if DodgeChosenThisThink(target) then
+		return nil
+	end
+	local ok, breaker, eta, verdict = pcall(Fu.IncomingCharge, target)
+	if not ok then
+		LogDodgeError("charge", breaker)
+		return nil
+	end
+	if breaker == nil or eta == nil then
+		return nil
+	end
+	local window = Fu.DodgeRules.Window(eta, DodgeCastPoint(item))
+	if window == "late" then
+		pcall(LogDodgeTooLate, item, target, "spirit_breaker_charge_of_darkness", eta, verdict)
+		return nil
+	end
+	if window ~= "now" then
+		return nil
+	end
+	local okAbility, ability = pcall(breaker.GetAbilityByName, breaker, "spirit_breaker_charge_of_darkness")
+	return breaker, okAbility and ability or nil, { kind = "charge", tti = eta, src = verdict }
+end
 function Usage.WatchDodgeResults()
 	local pending = bot._dodgePending
 	if pending == nil or #pending == 0 then
@@ -2671,6 +2699,14 @@ Usage.ConsiderItemDesire["item_black_king_bar"] = function(item)
 		if threat ~= nil then
 			pcall(Usage.LogDodge, item, bot, threat.spec.why, threat.projectile, nil, nil, timing)
 			castReason = "防御弹道"
+			return BOT_ACTION_DESIRE_HIGH, bot, castType, castReason
+		end
+		-- #343: Spirit Breaker's charge about to land: the charge does not pierce debuff immunity (datafeed hero 71,
+		-- spirit_breaker_charge_of_darkness immunity 4), so BKB keeps the bash's stun off.
+		local breaker, chargeAbility, chargeTiming = Usage.ChargeThreat(item, bot)
+		if breaker ~= nil then
+			pcall(Usage.LogDodge, item, bot, "charge", nil, breaker, chargeAbility, chargeTiming)
+			castReason = "防御冲锋"
 			return BOT_ACTION_DESIRE_HIGH, bot, castType, castReason
 		end
 	end
@@ -3397,6 +3433,16 @@ Usage.ConsiderItemDesire["item_cyclone"] = function(item)
 			pcall(Usage.LogDodge, item, bot, threat.spec.why, threat.projectile, nil, nil, timing)
 			hEffectTarget = bot
 			castReason = "防御弹道:" .. Fu.Chat.GetNormName(hEffectTarget)
+			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
+		end
+		-- #343: Spirit Breaker's charge about to land: the self-cyclone is invulnerable when he arrives. Whether the
+		-- charge then ends or waits for the cyclone to end is unverified (no game data); the [SHy-DODGE] result line
+		-- (hit=) shows it.
+		local breaker, chargeAbility, chargeTiming = Usage.ChargeThreat(item, bot)
+		if breaker ~= nil then
+			pcall(Usage.LogDodge, item, bot, "charge", nil, breaker, chargeAbility, chargeTiming)
+			hEffectTarget = bot
+			castReason = "防御冲锋:" .. Fu.Chat.GetNormName(hEffectTarget)
 			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 		end
 	end
@@ -5831,6 +5877,15 @@ Usage.ConsiderItemDesire["item_sphere"] = function(item)
 			if projectile == nil then
 				caster, ability = Fu.FindWillBeCastUnitTargetSpell(ally, 1200)
 			end
+			-- #343: Spirit Breaker's charge at the ally about to land. Charge of Darkness is a unit-target spell
+			-- (datafeed hero 71, behavior unit target); that Linken's blocks it on contact is unverified (no game data).
+			if projectile == nil and caster == nil then
+				local breaker, chargeAbility, chargeTiming = Usage.ChargeThreat(item, ally)
+				if breaker ~= nil then
+					pcall(Usage.LogDodge, item, ally, "charge", nil, breaker, chargeAbility, chargeTiming)
+					return BOT_ACTION_DESIRE_HIGH, ally, castType, "帮助队友"
+				end
+			end
 			if projectile ~= nil or caster ~= nil or bot:GetHealth() < 150 then
 				if projectile ~= nil or caster ~= nil then
 					local why = projectile ~= nil and "projectile" or "will-cast"
@@ -7480,6 +7535,49 @@ do
 		end
 		return tpRuleNoTp(item)
 	end
+end
+-- #343: no TP channel that an enemy Spirit Breaker's charge lands in (Fu.IncomingCharge: his charge heading at the
+-- bot within 2500; IncomingChargeRules.TpBlocked: the ETA within the channel, 3s from the handle or the datafeed, plus
+-- 0.3s). Every TP reason goes through here (heal trip, defend, push, retreat). Before game 103 only Dark Willow had
+-- this (#203). [SHy-TP] t= <hero> tp-skip why=charge eta= dist= verdict= reason= (at most every 3s).
+do
+	local tpRuleCharge = Usage.ConsiderItemDesire["item_tpscroll"]
+	Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
+		local desire, target, castType, castReason = tpRuleCharge(item)
+		if desire == nil or desire <= 0 or not Usage.ChargeBlocksTp(item, castReason) then
+			return desire, target, castType, castReason
+		end
+		return BOT_ACTION_DESIRE_NONE
+	end
+end
+function Usage.ChargeBlocksTp(item, castReason)
+	local ok, breaker, eta, verdict = pcall(Fu.IncomingCharge, bot)
+	if not ok or breaker == nil then
+		return false
+	end
+	local okChannel, channel = pcall(item.GetChannelTime, item)
+	if not okChannel or type(channel) ~= "number" or channel <= 0 then
+		channel = nil
+	end
+	if not Fu.IncomingChargeRules.TpBlocked(eta, channel) then
+		return false
+	end
+	if DotaTime() >= (bot._tpChargeLogAt or -999) then
+		bot._tpChargeLogAt = DotaTime() + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-TP] t=%.0f %s tp-skip why=charge eta=%.1f dist=%d verdict=%s reason=%s",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				eta or -1,
+				GetUnitToUnitDistance(bot, breaker),
+				tostring(verdict),
+				tostring(castReason)
+			)
+		)
+	end
+	return true
 end
 Usage.ConsiderItemDesire["item_urn_of_shadows"] = function(item)
 	if item:GetCurrentCharges() == 0 then
