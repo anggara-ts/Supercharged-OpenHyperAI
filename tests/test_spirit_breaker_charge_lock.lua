@@ -85,40 +85,90 @@ end)
 
 -- #136, game 101: 6 of 15 charges broke 0.2-0.3s in, all in Valve's attack (2) or roam (3) mode. He asks for the
 -- outpost hold first and casts once the outpost mode has him; after 1s in another mode he casts anyway.
-T.test("spirit breaker: the charge waits for the outpost hold, then goes", function()
-	withHero(function(bot, X)
-		local mode = BOT_MODE_ATTACK
-		bot.GetActiveMode = function()
-			return mode
+-- Drives X.SkillsComplement with a charge rule that says yes only in the attack mode (its engage branch reads the
+-- active mode, so in the outpost mode the ask brings it would say no). Returns the charge orders.
+local function askingHero(bot, X)
+	local mode = BOT_MODE_ATTACK
+	bot.GetActiveMode = function()
+		return mode
+	end
+	local target = Stub.teams[bot._team == TEAM_RADIANT and TEAM_DIRE or TEAM_RADIANT][1]
+	X.ConsiderChargeOfDarkness = function()
+		if mode == BOT_MODE_ATTACK then
+			return BOT_ACTION_DESIRE_HIGH, target
 		end
-		local target = Stub.teams[bot._team == TEAM_RADIANT and TEAM_DIRE or TEAM_RADIANT][1]
+		return BOT_ACTION_DESIRE_NONE, nil
+	end
+	local charge = bot:GetAbilityByName("spirit_breaker_charge_of_darkness")
+	charge.IsFullyCastable = function()
+		return true
+	end
+	local orders = {}
+	bot.Action_UseAbilityOnEntity = function(_, ability, unit)
+		orders[#orders + 1] = { ability:GetName(), unit }
+	end
+	return target, orders, function(m)
+		mode = m
+	end
+end
+
+local function printedWith(text)
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, text, 1, true) then
+			return line
+		end
+	end
+	return nil
+end
+
+T.test("spirit breaker: the charge waits for the outpost hold, then goes at the asked target", function()
+	withHero(function(bot, X)
+		local target, orders, setMode = askingHero(bot, X)
 		Stub.time = 600
-		T.eq(X.ChargeHoldReady(target), false, "attack mode: ask first")
+		X.SkillsComplement()
+		T.eq(#orders, 0, "attack mode: ask first, no cast")
 		T.ok((bot._chargeHoldAskUntil or 0) > 600, "the ask is up")
+		T.ok(printedWith("charge-wait why=mode") ~= nil, "charge-wait why=mode")
 		Stub.time = 600.2
-		T.eq(X.ChargeHoldReady(target), false, "still attack mode: wait")
-		mode = BOT_MODE_OUTPOST or 26
+		X.SkillsComplement()
+		T.eq(#orders, 0, "still attack mode: wait")
+		-- The outpost mode has him: the rule would now say no, but the asked charge goes out.
+		setMode(BOT_MODE_OUTPOST or 26)
 		Stub.time = 600.35
-		T.eq(X.ChargeHoldReady(target), true, "the outpost mode has him: cast")
-		T.eq(X.ChargeAskTarget(nil), target, "the asked target is kept")
-		X.EndChargeAsk("cast", target)
+		X.SkillsComplement()
+		T.eq(#orders, 1, "the charge is cast in the outpost mode")
+		T.eq(orders[1] and orders[1][2], target, "at the asked target")
+		T.ok(printedWith("charge-wait why=held") ~= nil, "charge-wait why=held")
 		T.eq(bot._chargeHoldAskAt, nil, "the ask is done")
 		T.ok((bot._chargeHoldAskUntil or 0) > 600.35, "the hold stays until the charge holds it")
-		local held = false
-		for _, line in ipairs(Stub.printed) do
-			if string.find(line, "charge-wait why=held", 1, true) then
-				held = true
-			end
-		end
-		T.ok(held, "charge-wait why=held")
-		-- another mode keeps him: the charge goes out after 1s
-		mode = BOT_MODE_ROAM
+	end)
+end)
+
+T.test("spirit breaker: another mode keeps him 1s: the charge goes anyway; a dead target ends the ask", function()
+	withHero(function(bot, X)
+		local target, orders, setMode = askingHero(bot, X)
 		Stub.time = 610
-		T.eq(X.ChargeHoldReady(target), false, "a new ask")
+		X.SkillsComplement()
+		T.eq(#orders, 0, "a new ask")
+		setMode(BOT_MODE_ROAM)
+		Stub.time = 610.5
+		X.SkillsComplement()
+		T.eq(#orders, 0, "roam mode, 0.5s: wait")
 		Stub.time = 611.05
-		T.eq(X.ChargeHoldReady(target), true, "timeout: cast anyway")
-		-- the charge rule said no: the ask and its hold end
-		X.EndChargeAsk("dropped", nil)
+		X.SkillsComplement()
+		T.eq(#orders, 1, "timeout: cast anyway")
+		T.ok(printedWith("charge-wait why=timeout") ~= nil, "charge-wait why=timeout")
+		-- A new ask whose target dies before the hold comes: dropped, the hold ends.
+		setMode(BOT_MODE_ATTACK)
+		Stub.time = 620
+		X.SkillsComplement()
+		T.eq(#orders, 1, "a new ask, no cast yet")
+		target._alive = false
+		setMode(BOT_MODE_OUTPOST or 26)
+		Stub.time = 620.3
+		X.SkillsComplement()
+		T.eq(#orders, 1, "no charge at a dead target")
+		T.ok(printedWith("charge-wait why=dropped") ~= nil, "charge-wait why=dropped")
 		T.eq(bot._chargeHoldAskUntil, nil, "no hold")
 	end)
 end)

@@ -263,16 +263,32 @@ function X.SkillsComplement()
 		end
 		return
 	end
-	chargeOfDarknessDesire, chargeOfDarknessTarget = X.ConsiderChargeOfDarkness()
-	if chargeOfDarknessDesire <= 0 and bot._chargeHoldAskAt ~= nil then
-		X.EndChargeAsk("dropped", nil)
-	end
-	if chargeOfDarknessDesire > 0 then
-		-- #136 game 101: the outpost hold first, then the cast (X.ChargeHoldReady).
-		if not X.ChargeHoldReady(chargeOfDarknessTarget) then
+	-- #136 game 101: the outpost hold first, then the cast. A charge asked for is decided already: the charge rule is
+	-- not asked again while the ask runs, because most of its branches read the active mode (engage, escape, push,
+	-- farm, laning, Roshan), and the outpost mode the ask brings turns them off.
+	local castNow = false
+	if bot._chargeHoldAskAt ~= nil then
+		local step = X.ChargeAskStep()
+		if step == "wait" then
 			return
 		end
-		chargeOfDarknessTarget = X.ChargeAskTarget(chargeOfDarknessTarget)
+		chargeOfDarknessTarget = X.ChargeAskTarget()
+		if step == "stale" or chargeOfDarknessTarget == nil or not chargeOfDarknessAbility:IsFullyCastable() then
+			X.EndChargeAsk(step == "stale" and "stale" or "dropped", nil)
+		else
+			bot.chargeRetreat = bot._chargeAskRetreat == true
+			castNow = true
+		end
+	else
+		chargeOfDarknessDesire, chargeOfDarknessTarget = X.ConsiderChargeOfDarkness()
+		if chargeOfDarknessDesire > 0 then
+			if not X.ChargeAskStart(chargeOfDarknessTarget) then
+				return
+			end
+			castNow = true
+		end
+	end
+	if castNow then
 		X.EndChargeAsk("cast", chargeOfDarknessTarget)
 		if
 			chargeOfDarknessAbility:GetLevel() >= 3
@@ -1016,8 +1032,9 @@ end
 -- first (bot._chargeHoldAskUntil, read by heroSpecificDesire in mode_outpost_generic.lua), and cast once the outpost
 -- mode is active. When another mode still has him after CHARGE_ASK_WAIT, the charge goes out anyway (the old
 -- behaviour).
--- [SHy-SB] t= spirit_breaker charge-wait why=mode|timeout|held|dropped mode= target= waited=: mode once per ask, then
--- one of held (cast in the outpost mode), timeout (cast in another mode) or dropped (the charge rule said no).
+-- [SHy-SB] t= spirit_breaker charge-wait why=mode|held|timeout|dropped|stale mode= target= waited=: mode once per ask,
+-- then one of held (cast in the outpost mode), timeout (cast in another mode), dropped (the target is gone or the
+-- charge is not castable) or stale (no think for a while).
 local CHARGE_ASK_WAIT = 1.0
 local outpostMode = BOT_MODE_OUTPOST or 26
 local function shortUnitName(unit)
@@ -1038,39 +1055,45 @@ function X.LogChargeWait(why, target, waited)
 		)
 	)
 end
--- True when the charge may go out now. The target of the first think is kept for the ask (X.ChargeAskTarget): the
--- charge rule runs every think and its pick can change.
-function X.ChargeHoldReady(target)
+-- A new ask (the charge rule said yes this think). The target and whether it is the escape charge are kept: the rule
+-- is not asked again until the ask ends. True: the outpost mode has him already, cast now.
+function X.ChargeAskStart(target)
 	local now = DotaTime()
-	local askAt = bot._chargeHoldAskAt
-	if askAt == nil or now - askAt > CHARGE_ASK_WAIT + 0.5 then
-		bot._chargeHoldAskAt = now
-		bot._chargeHoldAskUntil = now + CHARGE_ASK_WAIT
-		bot._chargeAskTarget = target
-		if bot:GetActiveMode() == outpostMode then
-			return true
-		end
-		X.LogChargeWait("mode", target, 0)
-		return false
-	end
-	local waited = now - askAt
+	bot._chargeHoldAskAt = now
+	bot._chargeHoldAskUntil = now + CHARGE_ASK_WAIT
+	bot._chargeAskTarget = target
+	bot._chargeAskRetreat = bot.chargeRetreat == true
 	if bot:GetActiveMode() == outpostMode then
-		X.LogChargeWait("held", X.ChargeAskTarget(target), waited)
 		return true
 	end
-	if now >= (bot._chargeHoldAskUntil or now) then
-		X.LogChargeWait("timeout", X.ChargeAskTarget(target), waited)
-		return true
-	end
+	X.LogChargeWait("mode", target, 0)
 	return false
 end
--- The target asked for, while it is still a valid one to charge; else this think's pick.
-function X.ChargeAskTarget(target)
+-- One think of a running ask: "held" (the outpost mode has him: cast), "timeout" (another mode kept him for
+-- CHARGE_ASK_WAIT: cast anyway), "stale" (no think for a while, e.g. a stun: drop it) or "wait".
+function X.ChargeAskStep()
+	local now = DotaTime()
+	local waited = now - bot._chargeHoldAskAt
+	if waited > CHARGE_ASK_WAIT + 0.5 then
+		return "stale"
+	end
+	if bot:GetActiveMode() == outpostMode then
+		X.LogChargeWait("held", bot._chargeAskTarget, waited)
+		return "held"
+	end
+	if now >= (bot._chargeHoldAskUntil or now) then
+		X.LogChargeWait("timeout", bot._chargeAskTarget, waited)
+		return "timeout"
+	end
+	return "wait"
+end
+-- The target asked for, while it is alive and in sight; else nil (the ask is dropped).
+function X.ChargeAskTarget()
 	local asked = bot._chargeAskTarget
-	if asked ~= nil and asked ~= target and Fu.IsValid(asked) and asked:CanBeSeen() then
+	if asked ~= nil and Fu.IsValid(asked) and asked:CanBeSeen() then
 		return asked
 	end
-	return target
+	return nil
 end
 -- The ask ends: cast (the hold stays 0.5s, until the charge's ability phase or modifier holds it by itself), or
 -- dropped (the hold ends now). The charge trace (charge-land took=) counts from the cast, not the ask.
@@ -1078,6 +1101,7 @@ function X.EndChargeAsk(why, target)
 	local askAt = bot._chargeHoldAskAt
 	bot._chargeHoldAskAt = nil
 	bot._chargeAskTarget = nil
+	bot._chargeAskRetreat = nil
 	if why == "cast" then
 		bot._chargeHoldAskUntil = DotaTime() + 0.5
 		if farChargeTrace ~= nil and farChargeTrace.target == target and farChargeTrace.started == nil then
