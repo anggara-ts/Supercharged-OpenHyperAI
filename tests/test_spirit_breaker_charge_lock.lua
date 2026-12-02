@@ -144,9 +144,11 @@ T.test("spirit breaker: the charge waits for the outpost hold, then goes at the 
 	end)
 end)
 
-T.test("spirit breaker: another mode keeps him 1s: the charge goes anyway; a dead target ends the ask", function()
+T.test("spirit breaker: another mode keeps him 1s: a near charge goes anyway; a dead target ends the ask", function()
 	withHero(function(bot, X)
 		local target, orders, setMode = askingHero(bot, X)
+		-- near: 1500 away (a far one is dropped, the next test)
+		target._loc = bot._loc + Vector(1500, 0, 0)
 		Stub.time = 610
 		X.SkillsComplement()
 		T.eq(#orders, 0, "a new ask")
@@ -183,12 +185,43 @@ T.test("spirit breaker: the outpost mode holds him while the charge is asked for
 	bot._chargeHoldAskUntil = 601
 	local okD, desire = pcall(GetDesire)
 	T.ok(okD, "GetDesire: " .. tostring(desire))
-	T.near(desire, BOT_DESIRE_OVERRIDE * 1.2, 1e-9, "the hold desire")
+	-- #136 game 102 t=1018: above Valve's roam mode (1.20 tied the old 1.2 hold; up to 1.35 seen) and our retreat 1.25
+	T.near(desire, BOT_DESIRE_OVERRIDE * 1.5, 1e-9, "the hold desire")
 	T.ok(bot._outpostHoldUntil ~= nil and bot._outpostHoldUntil > 600, "Think gives no order")
 	bot._chargeHoldAskUntil = nil
 	bot._outpostHoldUntil = nil
 	local okN, after = pcall(GetDesire)
 	T.ok(okN and after < BOT_DESIRE_OVERRIDE * 1.2, "no hold without an ask: " .. tostring(after))
+end)
+
+-- #136 game 102 t=1018: a save charge 4015 away timed out in Valve's roam mode, was cast anyway and broke at once
+-- (took=0.0 targetDist=3710). A far target on a timeout is dropped, and no new ask comes for 3s.
+T.test("spirit breaker: a timed-out ask at a far target is dropped, then a 3s pause", function()
+	withHero(function(bot, X)
+		local target, orders, setMode = askingHero(bot, X)
+		target._loc = bot._loc + Vector(4000, 0, 0)
+		Stub.time = 700
+		X.SkillsComplement()
+		T.eq(#orders, 0, "a new ask")
+		setMode(BOT_MODE_ROAM)
+		Stub.time = 701.05
+		X.SkillsComplement()
+		T.eq(#orders, 0, "timeout at 4000: no cast")
+		local line = printedWith("charge-wait why=timeout-drop")
+		T.ok(line ~= nil and string.find(line, "target=", 1, true) ~= nil, tostring(line))
+		T.eq(printedWith("charge-wait why=timeout "), nil, "no plain timeout line")
+		T.eq(bot._chargeHoldAskAt, nil, "the ask is done")
+		T.eq(bot._chargeHoldAskUntil, nil, "no hold")
+		-- the rule says yes again in the attack mode: paused for 3s
+		setMode(BOT_MODE_ATTACK)
+		Stub.time = 702
+		X.SkillsComplement()
+		T.eq(bot._chargeHoldAskAt, nil, "no new ask within 3s")
+		Stub.time = 704.2
+		X.SkillsComplement()
+		T.ok(bot._chargeHoldAskAt ~= nil, "a new ask after the pause")
+		T.eq(#orders, 0, "still no cast")
+	end)
 end)
 
 -- #136 game 102 (maintainer: "bulldoze and silver edge/lothar do not cancel charge"): the casts the hero file sends

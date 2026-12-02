@@ -38,6 +38,15 @@ Rules.NEAR_KINDS = { engage = true, ["ally-target"] = true, peel = true }
 Rules.PEEL_MIN_DIST = 600
 -- Spirit Breaker himself below this HP ratio does not charge into a fight or a gank.
 Rules.SELF_HP_MIN = 0.4
+-- No engage charge (his own fight, the target in sight) under this HP ratio while an enemy hero hit him in the last
+-- ENGAGE_HIT_WINDOW seconds (#136 game 102, 12:10: `charge why=engage target=lina hit=yes hp=0.64`, he landed at 0.24
+-- and died 5s later). Judgement values from the game 102 review, not game data.
+Rules.ENGAGE_HIT_HP = 0.65
+Rules.ENGAGE_HIT_WINDOW = 2
+-- A push or farm charge at a creep is skipped while an enemy hero was seen within CREEP_ENEMY_RADIUS of him in the
+-- last CREEP_ENEMY_SEEN seconds (#136 game 102: a kobold charge 10s before the 22:41 death). Judgement values.
+Rules.CREEP_ENEMY_RADIUS = 2000
+Rules.CREEP_ENEMY_SEEN = 5
 Rules.TOWER_RANGE = 700
 -- A save needs the ally in real danger (game 072 t=863: a 14.5s charge for an ally at ttd=99 ran him into four
 -- heroes under their tier 1): dying within DANGER_MARGIN seconds after he lands, or under DANGER_HP while hit.
@@ -115,6 +124,7 @@ end
 --               ("engage", "ally-target": the target in sight, no near / travel-time rule; "peel": an ally ganked
 --               next to him, the save's gank and danger tests without the travel time, PEEL_MIN_DIST..FAR_DIST)
 --   selfHp      his HP ratio; retreating: his mode is retreat
+--   hitRecent   (engage) an enemy hero hit him in the last ENGAGE_HIT_WINDOW seconds: under ENGAGE_HIT_HP, no engage
 --   hit         an enemy hero hit him in the last ~1.5s; away: the charge heads away from those attackers (IsAway)
 --               Being hit does not block a long charge (maintainer, #208: the charge's speed carries him out too);
 --               under 40% HP or retreating it goes only when it doubles as his escape (hit and away).
@@ -142,6 +152,11 @@ function Rules.ChargeSkipWhy(s)
 	end
 	if s.retreating and not escape then
 		return "retreat"
+	end
+	-- engage only: hurt and being hit, his own fight is not worth the charge (hitRecent: hit in the last
+	-- ENGAGE_HIT_WINDOW seconds; the 1.5s `hit` drives the escape test above)
+	if s.kind == "engage" and s.hitRecent and s.selfHp < Rules.ENGAGE_HIT_HP then
+		return "hit-low"
 	end
 	local near = Rules.NEAR_KINDS[s.kind] == true
 	if not near and s.dist <= Rules.FAR_DIST then
@@ -197,6 +212,18 @@ function Rules.ChargeSkipWhy(s)
 	-- a tower in range of the landing spot: only when our side already wins there without him
 	if s.tower and s.allies <= s.enemies then
 		return "tower"
+	end
+	return nil
+end
+
+-- Why a push or farm charge at a creep is skipped, or nil to charge. seenDist: the nearest enemy hero seen within
+-- the last CREEP_ENEMY_SEEN seconds, from him (nil: none). Other kinds (escape, laning, Roshan) are never skipped here.
+function Rules.CreepChargeSkipWhy(kind, seenDist)
+	if kind ~= "push" and kind ~= "farm" then
+		return nil
+	end
+	if seenDist ~= nil and seenDist <= Rules.CREEP_ENEMY_RADIUS then
+		return "enemy-near"
 	end
 	return nil
 end

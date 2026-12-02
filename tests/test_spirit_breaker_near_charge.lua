@@ -120,3 +120,48 @@ T.test("spirit breaker: no peel charge while the ally is not in danger, or the a
 		T.eq(#printed("charge-skip why=too-close kind=peel"), 1, "the skip line")
 	end)
 end)
+
+-- #136 game 102 12:10: `charge why=engage target=lina ... hit=yes hp=0.64`, he landed at 0.24 and died 5s later.
+T.test("spirit breaker: no engage charge under 0.65 HP while hit (#136 game 102)", function()
+	withHero(function(bot, X)
+		local target = dire(1)
+		for slot = 2, 5 do
+			dire(slot)._loc = Vector(-200 * slot, 6000, 0)
+		end
+		bot._loc = Vector(target._loc.x - 500, target._loc.y - 500, 0)
+		bot._hp = 640
+		bot.WasRecentlyDamagedByAnyHero = function()
+			return true
+		end
+		T.eq(X.NearChargeAllowed("engage", target, nil), false, "0.64 HP and hit")
+		local lines = printed("charge-skip why=hit-low kind=engage")
+		T.eq(#lines, 1, "the skip line")
+		T.ok(lines[1] ~= nil and string.find(lines[1], "hp=0.64", 1, true) ~= nil, tostring(lines[1]))
+		-- not hit for 2s: the charge goes
+		bot.WasRecentlyDamagedByAnyHero = function()
+			return false
+		end
+		Stub.time = Stub.time + 1
+		T.eq(X.NearChargeAllowed("engage", target, nil), true, "0.64 HP, not hit")
+	end)
+end)
+
+-- #136 game 102: the creep charges had no charge line; a push or farm charge is skipped with an enemy hero seen near.
+T.test("spirit breaker: creep charges are logged, and skipped for push and farm with an enemy hero near", function()
+	withHero(function(bot, X)
+		local creep = Stub.newUnit({ name = "npc_dota_creep_badguys_melee", team = TEAM_DIRE, loc = Vector(0, 0, 0) })
+		bot._loc = Vector(-300, 0, 0)
+		for slot = 1, 5 do
+			dire(slot)._loc = Vector(5000 + 100 * slot, 5000, 0)
+		end
+		T.eq(X.CreepCharge("push", creep), true, "no enemy hero near: charge")
+		T.eq(#printed("charge why=push target=npc_dota_creep_badguys_melee"), 1, "the charge line")
+		dire(1)._loc = Vector(800, 0, 0)
+		Stub.time = Stub.time + 4
+		T.eq(X.CreepCharge("farm", creep), false, "an enemy hero seen 1100 away: no farm charge")
+		local lines = printed("charge-skip why=enemy-near kind=farm")
+		T.eq(#lines, 1, "the skip line")
+		T.ok(lines[1] ~= nil and string.find(lines[1], "seen=1 seenDist=1100", 1, true) ~= nil, tostring(lines[1]))
+		T.eq(X.CreepCharge("escape", creep), true, "the escape charge is never skipped")
+	end)
+end)

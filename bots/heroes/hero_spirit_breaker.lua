@@ -292,7 +292,9 @@ function X.SkillsComplement()
 			return
 		end
 		chargeOfDarknessTarget = X.ChargeAskTarget()
-		if step == "stale" or chargeOfDarknessTarget == nil or not chargeOfDarknessAbility:IsFullyCastable() then
+		if step == "timeout-drop" then
+			X.EndChargeAsk("timeout-drop", nil)
+		elseif step == "stale" or chargeOfDarknessTarget == nil or not chargeOfDarknessAbility:IsFullyCastable() then
 			X.EndChargeAsk(step == "stale" and "stale" or "dropped", nil)
 		else
 			bot.chargeRetreat = bot._chargeAskRetreat == true
@@ -300,6 +302,10 @@ function X.SkillsComplement()
 		end
 	else
 		chargeOfDarknessDesire, chargeOfDarknessTarget = X.ConsiderChargeOfDarkness()
+		-- after a timeout-drop, no new ask for a while except the escape charge (X.EndChargeAsk)
+		if chargeOfDarknessDesire > 0 and bot.chargeRetreat ~= true and DotaTime() < (bot._chargeAskOffUntil or -1) then
+			chargeOfDarknessDesire = 0
+		end
 		if chargeOfDarknessDesire > 0 then
 			if not X.ChargeAskStart(chargeOfDarknessTarget) then
 				return
@@ -427,6 +433,8 @@ function X.ConsiderChargeOfDarkness()
 				and GetUnitToUnitDistance(creep, bot) > 1600
 				and GetUnitToLocationDistance(creep, escape) < myEscDist - 1000
 			then
+				-- #136 game 102: logged (never skipped: it is his escape)
+				X.CreepCharge("escape", creep)
 				bot.chargeRetreat = true
 				return BOT_ACTION_DESIRE_HIGH, creep
 			end
@@ -437,6 +445,8 @@ function X.ConsiderChargeOfDarkness()
 				and GetUnitToUnitDistance(creep, bot) > 1600
 				and GetUnitToLocationDistance(creep, escape) < myEscDist - 1000
 			then
+				-- #136 game 102: logged (never skipped: it is his escape)
+				X.CreepCharge("escape", creep)
 				bot.chargeRetreat = true
 				return BOT_ACTION_DESIRE_HIGH, creep
 			end
@@ -446,7 +456,12 @@ function X.ConsiderChargeOfDarkness()
 		local aoeLocation =
 			bot:FindAoELocation(true, false, bot:GetLocation(), bot:GetCurrentVisionRange(), bashRadius, 0, 0)
 		local laneCreeps = bot:GetNearbyLaneCreeps(bashRadius, true)
-		if laneCreeps ~= nil and #laneCreeps >= 4 and aoeLocation.count >= 4 then
+		if
+			laneCreeps ~= nil
+			and #laneCreeps >= 4
+			and aoeLocation.count >= 4
+			and X.CreepCharge("push", laneCreeps[4])
+		then
 			return BOT_ACTION_DESIRE_HIGH, laneCreeps[4]
 		end
 	end
@@ -462,14 +477,14 @@ function X.ConsiderChargeOfDarkness()
 					or #neutralCreeps >= 2 and neutralCreeps[1]:IsAncientCreep() and aoeLocation.count >= 2
 				)
 			then
-				if Fu.CanBeAttacked(neutralCreeps[1]) then
+				if Fu.CanBeAttacked(neutralCreeps[1]) and X.CreepCharge("farm", neutralCreeps[2]) then
 					return BOT_ACTION_DESIRE_HIGH, neutralCreeps[2]
 				end
 			end
 			local laneCreeps = bot:GetNearbyLaneCreeps(bashRadius, true)
 			if laneCreeps ~= nil and #laneCreeps >= 3 and aoeLocation.count >= 3 then
-				if Fu.CanBeAttacked(laneCreeps[1]) then
-					-- fix: returned neutralCreeps[3] (may be nil) instead of the lane creep laneCreeps[3]
+				-- fix: returned neutralCreeps[3] (may be nil) instead of the lane creep laneCreeps[3]
+				if Fu.CanBeAttacked(laneCreeps[1]) and X.CreepCharge("farm", laneCreeps[3]) then
 					return BOT_ACTION_DESIRE_HIGH, laneCreeps[3]
 				end
 			end
@@ -496,17 +511,28 @@ function X.ConsiderChargeOfDarkness()
 			and #nearbyEnemies == 0
 			and greaterBashAbility:IsTrained()
 			and greaterBashAbility:GetLevel() >= 2
+			and X.CreepCharge("laning", lowHpCreeps[2])
 		then
 			return BOT_ACTION_DESIRE_HIGH, lowHpCreeps[2]
 		end
 	end
 	if Fu.IsDoingRoshan(bot) then
-		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, 500) and isAttacking then
+		if
+			Fu.IsRoshan(botTarget)
+			and Fu.IsInRange(bot, botTarget, 500)
+			and isAttacking
+			and X.CreepCharge("roshan", botTarget)
+		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget
 		end
 	end
 	if Fu.IsDoingTormentor(bot) then
-		if Fu.IsTormentor(botTarget) and Fu.IsInRange(bot, botTarget, 500) and isAttacking then
+		if
+			Fu.IsTormentor(botTarget)
+			and Fu.IsInRange(bot, botTarget, 500)
+			and isAttacking
+			and X.CreepCharge("tormentor", botTarget)
+		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget
 		end
 	end
@@ -767,7 +793,7 @@ local function logFarSkip(why, kind, ally, target, s)
 	end
 	print(
 		string.format(
-			"[SHy-SB] t=%.0f spirit_breaker charge-skip why=%s kind=%s ally=%s target=%s eta=%.1f limit=%d dist=%d ours=%d enemies=%d hit=%s hitBy=%d allyHp=%.2f",
+			"[SHy-SB] t=%.0f spirit_breaker charge-skip why=%s kind=%s ally=%s target=%s eta=%.1f limit=%d dist=%d ours=%d enemies=%d hit=%s hitBy=%d allyHp=%.2f hp=%.2f",
 			DotaTime(),
 			why,
 			kind,
@@ -780,7 +806,8 @@ local function logFarSkip(why, kind, ally, target, s)
 			s.enemies or 0,
 			s.hit and "yes" or "no",
 			s.hitBy or 0,
-			s.allyHpRatio or -1
+			s.allyHpRatio or -1,
+			s.selfHp or -1
 		)
 	)
 end
@@ -1039,6 +1066,8 @@ function X.NearChargeAllowed(kind, target, ally)
 	s.eta, s.ms, s.bonus = chargeEta(s.dist)
 	s.tower = standingEnemyTowerAt(targetLoc) ~= nil
 	s.hit, s.away = escapeState(target)
+	-- #136 game 102 12:10: no engage charge under 0.65 HP while hit in the last 2s (ChargeRules: why=hit-low)
+	s.hitRecent = bot:WasRecentlyDamagedByAnyHero(ChargeRules.ENGAGE_HIT_WINDOW)
 	local why = ChargeRules.ChargeSkipWhy(s)
 	if why ~= nil then
 		logFarSkip(why, kind, ally, target, s)
@@ -1145,18 +1174,93 @@ function X.LogChannelCharge(target)
 		)
 	)
 end
+-- #136 game 102: the creep and neutral charges printed no charge line (7 lane-creep charges and a kobold charge 10s
+-- before the 22:41 death showed only charge-wait lines). Every charge at a creep, Roshan or a Tormentor now logs
+-- [SHy-SB] t= spirit_breaker charge why=push|farm|escape|laning|roshan|tormentor target= dist= seen= seenDist= hp=
+-- (at most once per 3s). A push or farm charge is skipped while an enemy hero was seen within 2000 of him in the last
+-- 5s (ChargeRules.CreepChargeSkipWhy): charge-skip why=enemy-near kind=push|farm target= seen= seenDist= hp= (at most
+-- once per 5s). seen= counts the enemy heroes seen in that window within 2000; seenDist= the nearest (-1: none).
+local creepChargeLog = { at = -99, skipAt = -99 }
+function X.SeenEnemyHeroesNear(radius, seconds)
+	local count, nearest = 0, nil
+	for _, playerId in ipairs(GetTeamPlayers(GetOpposingTeam())) do
+		if IsHeroAlive(playerId) then
+			local info = GetHeroLastSeenInfo(playerId)
+			local last = info ~= nil and info[1] or nil
+			if last ~= nil and last.location ~= nil and (last.time_since_seen or 99) <= seconds then
+				local dist = GetUnitToLocationDistance(bot, last.location)
+				if dist <= radius then
+					count = count + 1
+				end
+				if nearest == nil or dist < nearest then
+					nearest = dist
+				end
+			end
+		end
+	end
+	return count, nearest
+end
+-- True to charge target (a creep, Roshan or a Tormentor) for kind; logs the charge or the skip.
+function X.CreepCharge(kind, target)
+	if not Fu.IsValid(target) then
+		return false
+	end
+	local now = DotaTime()
+	local seen, seenDist = X.SeenEnemyHeroesNear(ChargeRules.CREEP_ENEMY_RADIUS, ChargeRules.CREEP_ENEMY_SEEN)
+	local why = ChargeRules.CreepChargeSkipWhy(kind, seenDist)
+	if why ~= nil then
+		if now - creepChargeLog.skipAt >= 5 then
+			creepChargeLog.skipAt = now
+			print(
+				string.format(
+					"[SHy-SB] t=%.0f spirit_breaker charge-skip why=%s kind=%s target=%s seen=%d seenDist=%d hp=%.2f",
+					now,
+					why,
+					kind,
+					shortName(target),
+					seen,
+					math.floor(seenDist or -1),
+					Fu.GetHP(bot)
+				)
+			)
+		end
+		return false
+	end
+	if now - creepChargeLog.at >= 3 then
+		creepChargeLog.at = now
+		print(
+			string.format(
+				"[SHy-SB] t=%.0f spirit_breaker charge why=%s target=%s dist=%d seen=%d seenDist=%d hp=%.2f",
+				now,
+				kind,
+				shortName(target),
+				GetUnitToUnitDistance(bot, target),
+				seen,
+				math.floor(seenDist or -1),
+				Fu.GetHP(bot)
+			)
+		)
+	end
+	return true
+end
 -- The outpost hold before the charge (#136, game 101): 6 of 15 charges broke 0.2-0.3s after they started, all in
 -- Valve's attack (mode 2) or roam (3) mode, with cancel=none blocked=0 (charge-land, t=127, 988, 1244, 1320, 1870,
 -- 1933). Those Thinks are the engine's, so their orders never pass this file's charge lock. Every charge cast in the
 -- outpost mode (26, the cast hold) ran to the end. The outpost mode's own hold takes over only at its next desire read
 -- (about 3 a second), after the charge had already broken. So, as hero_puck.lua asks for Phase Shift's hold: ask
 -- first (bot._chargeHoldAskUntil, read by heroSpecificDesire in mode_outpost_generic.lua), and cast once the outpost
--- mode is active. When another mode still has him after CHARGE_ASK_WAIT, the charge goes out anyway (the old
--- behaviour).
--- [SHy-SB] t= spirit_breaker charge-wait why=mode|held|timeout|dropped|stale mode= target= waited=: mode once per ask,
--- then one of held (cast in the outpost mode), timeout (cast in another mode), dropped (the target is gone or the
--- charge is not castable) or stale (no think for a while).
+-- mode is active. When another mode still has him after CHARGE_ASK_WAIT, a near charge or his escape goes out anyway
+-- (the old behaviour); a far one is dropped (#136 game 102).
+-- [SHy-SB] t= spirit_breaker charge-wait why=mode|held|timeout|timeout-drop|dropped|stale mode= target= waited=: mode
+-- once per ask, then one of held (cast in the outpost mode), timeout (cast in another mode: a near target or his
+-- escape), timeout-drop (another mode kept him and the target is over 2000 away: not cast), dropped (the target is
+-- gone or the charge is not castable) or stale (no think for a while).
 local CHARGE_ASK_WAIT = 1.0
+-- A timed-out ask whose target is farther than this is dropped, not cast (#136 game 102); after a drop no new ask
+-- (except the escape charge) for CHARGE_DROP_BACKOFF seconds, so the rule does not re-ask every second. Judgement
+-- values.
+local CHARGE_TIMEOUT_DROP_DIST = 2000
+local CHARGE_DROP_BACKOFF = 3
 local outpostMode = BOT_MODE_OUTPOST or 26
 local function shortUnitName(unit)
 	if unit == nil or unit:IsNull() then
@@ -1191,7 +1295,8 @@ function X.ChargeAskStart(target)
 	return false
 end
 -- One think of a running ask: "held" (the outpost mode has him: cast), "timeout" (another mode kept him for
--- CHARGE_ASK_WAIT: cast anyway), "stale" (no think for a while, e.g. a stun: drop it) or "wait".
+-- CHARGE_ASK_WAIT: cast anyway), "timeout-drop" (the same, but the target is over CHARGE_TIMEOUT_DROP_DIST away and
+-- it is not his escape: drop it), "stale" (no think for a while, e.g. a stun: drop it) or "wait".
 function X.ChargeAskStep()
 	local now = DotaTime()
 	local waited = now - bot._chargeHoldAskAt
@@ -1203,7 +1308,20 @@ function X.ChargeAskStep()
 		return "held"
 	end
 	if now >= (bot._chargeHoldAskUntil or now) then
-		X.LogChargeWait("timeout", bot._chargeAskTarget, waited)
+		-- #136 game 102 t=1018: a save charge 4015 away timed out in Valve's roam mode and broke at once (took=0.0
+		-- targetDist=3710). A far charge cast in the mode that kept him breaks: dropped (EndChargeAsk logs
+		-- why=timeout-drop with the target). His escape charge goes anyway (the retreat mode is ours: the charge lock
+		-- keeps it), and so does a near one (it lands before another order can break it).
+		local target = bot._chargeAskTarget
+		if
+			not bot._chargeAskRetreat
+			and target ~= nil
+			and not target:IsNull()
+			and GetUnitToUnitDistance(bot, target) > CHARGE_TIMEOUT_DROP_DIST
+		then
+			return "timeout-drop"
+		end
+		X.LogChargeWait("timeout", target, waited)
 		return "timeout"
 	end
 	return "wait"
@@ -1220,6 +1338,7 @@ end
 -- dropped (the hold ends now). The charge trace (charge-land took=) counts from the cast, not the ask.
 function X.EndChargeAsk(why, target)
 	local askAt = bot._chargeHoldAskAt
+	local asked = bot._chargeAskTarget
 	bot._chargeHoldAskAt = nil
 	bot._chargeAskTarget = nil
 	bot._chargeAskRetreat = nil
@@ -1231,8 +1350,12 @@ function X.EndChargeAsk(why, target)
 		return
 	end
 	bot._chargeHoldAskUntil = nil
+	if why == "timeout-drop" then
+		bot._chargeAskOffUntil = DotaTime() + CHARGE_DROP_BACKOFF
+	end
 	if askAt ~= nil then
-		X.LogChargeWait(why, nil, DotaTime() - askAt)
+		-- the asked target only on a timeout-drop (dropped / stale: it may be gone)
+		X.LogChargeWait(why, why == "timeout-drop" and asked or nil, DotaTime() - askAt)
 	end
 end
 -- #136 game 102 (maintainer at 6:00: "do spirit breaker use bulldoze when disabled? it should use same rule for

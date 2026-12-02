@@ -2315,10 +2315,13 @@ heroSpecificDesire["npc_dota_hero_spirit_breaker"] = function()
 	-- hero_spirit_breaker.lua asks for this hold before a charge (bot._chargeHoldAskUntil, #136 game 101: 6 of 15
 	-- charges broke in Valve's attack / roam Think 0.2-0.3s in) and casts once this mode is active. No order from
 	-- Think meanwhile (the Ringmaster pattern).
+	-- The ask's hold is above every mode desire seen (#136 game 102 t=1018: Valve's roam mode, which has no file of
+	-- ours, at 1.20 tied the old 1.2 hold and kept him; game 102 logged roam up to 1.35 and our retreat returns 1.25).
+	-- The hold while he charges stays 1.2: the retreat mode (1.25) may still take a charge that is not the escape.
 	local now = DotaTime()
 	if now < (bot._chargeHoldAskUntil or -1) then
 		bot._outpostHoldUntil = now + 0.5
-		return BOT_DESIRE_OVERRIDE * 1.2
+		return BOT_DESIRE_OVERRIDE * 1.5
 	end
 	if highPriorityAbility == nil then
 		highPriorityAbility = bot:GetAbilityByName("spirit_breaker_charge_of_darkness")

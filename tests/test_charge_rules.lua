@@ -140,6 +140,35 @@ T.test("charge rules: the near charges (engage, an ally's target)", function()
 	end
 end)
 
+T.test("charge rules: no engage charge under 0.65 HP while hit (#136 game 102, 12:10)", function()
+	local R = rules()
+	local function engage(over)
+		local s = { kind = "engage", selfHp = 0.64, dist = 700, eta = 1.6, allies = 2, enemies = 2, tower = false }
+		for k, v in pairs(over or {}) do
+			s[k] = v
+		end
+		return s
+	end
+	-- game 102 t=730: hit=yes hp=0.64, 3 v 2 at the landing; he landed at 0.24 and died 5s later
+	T.eq(R.ChargeSkipWhy(engage({ hitRecent = true, hit = true })), "hit-low", "game 102 t=730")
+	T.eq(R.ChargeSkipWhy(engage({ hitRecent = true })), "hit-low", "hit 1.5-2s ago counts too")
+	T.eq(R.ChargeSkipWhy(engage({ hitRecent = false })), nil, "not hit: the old rules")
+	T.eq(R.ChargeSkipWhy(engage({ hitRecent = true, selfHp = 0.66 })), nil, "hit at 0.66: go")
+	T.eq(R.ChargeSkipWhy(engage({ hitRecent = true, selfHp = 0.3 })), "low-hp", "under 0.4: the low-hp rule first")
+	-- an ally's target keeps its rules
+	T.eq(R.ChargeSkipWhy(engage({ kind = "ally-target", hitRecent = true })), nil, "ally-target: no hit-low rule")
+end)
+
+T.test("charge rules: no push or farm creep charge with an enemy hero seen near (#136 game 102)", function()
+	local R = rules()
+	T.eq(R.CreepChargeSkipWhy("farm", 1500), "enemy-near", "an enemy hero seen 1500 away")
+	T.eq(R.CreepChargeSkipWhy("push", 2000), "enemy-near", "at 2000")
+	T.eq(R.CreepChargeSkipWhy("push", 2001), nil, "just beyond 2000")
+	T.eq(R.CreepChargeSkipWhy("farm", nil), nil, "no enemy hero seen in 5s")
+	T.eq(R.CreepChargeSkipWhy("escape", 300), nil, "the escape charge is never skipped here")
+	T.eq(R.CreepChargeSkipWhy("laning", 300), nil, "laning keeps its own no-enemy test")
+end)
+
 local function peel(over)
 	local s = {
 		kind = "peel",
