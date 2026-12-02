@@ -365,4 +365,65 @@ function RoshanRules.GroupFit(s)
 		numbers
 end
 
+-- Where a Roshan take goes (#12, game 105 fix A.1, 19:44-20:00: Radiant committed five at Dire's pit at t=1184; at
+-- t=1200 the clock pit (Fu.GetCurrentRoshanLocation: Radiant's pit by day, Dire's by night, Radiant's before 15:00)
+-- flipped to the other side, the bots read dist=7531-7687 and dropped `finish-no-dps` with Roshan at 60% and two of
+-- them still hitting him). In this order: Roshan himself while he is seen, or was seen within SEEN_MEMORY seconds (he
+-- walks to the other pit at the day / night change since 7.38, and can be fought on the way); a committed take's pit
+-- (the pit it committed at) until the commit ends; else the clock pit. Returns the location and its source:
+-- "seen" | "commit" | "pit".
+RoshanRules.SEEN_MEMORY = 3
+function RoshanRules.TakeLocation(seenLoc, seenAge, commitPit, clockPit)
+	if seenLoc ~= nil and seenAge ~= nil and seenAge <= RoshanRules.SEEN_MEMORY then
+		return seenLoc, "seen"
+	end
+	if commitPit ~= nil then
+		return commitPit, "commit"
+	end
+	return clockPit, "pit"
+end
+
+-- Seconds until the clock pit changes sides (Fu.GetCurrentRoshanLocation: day / night every 300s of DotaTime, Dire's
+-- pit from 15:00 on; before 15:00 it does not change, so the first change is at 15:00).
+RoshanRules.PIT_SWITCH_PERIOD = 300
+RoshanRules.PIT_SWITCH_FIRST = 900
+function RoshanRules.PitSwitchLeft(now)
+	local t = now or 0
+	if t < RoshanRules.PIT_SWITCH_FIRST then
+		return RoshanRules.PIT_SWITCH_FIRST - t
+	end
+	return RoshanRules.PIT_SWITCH_PERIOD - (t % RoshanRules.PIT_SWITCH_PERIOD)
+end
+
+-- A new take (a call, or a commit at the rally) is not started when it would still run at the pit change: its seconds
+-- (`need`: the walk and the kill for a call, the kill for a commit) are more than the seconds left to the change,
+-- unless Roshan is already under SWITCH_FINISH_BELOW of his HP (game 105 t=1171: `fit=window(need=35 left=50)` with
+-- 29s to the 20:00 change). Whether a fight delays his walk to the other pit is unverified. Returns true when blocked.
+-- A need of 999 or more is the take-time estimate's "nobody counted" answer: not this rule's call.
+RoshanRules.SWITCH_FINISH_BELOW = 0.4
+function RoshanRules.PitSwitchBlocks(need, switchLeft, roshRatio)
+	if type(roshRatio) == "number" and roshRatio < RoshanRules.SWITCH_FINISH_BELOW then
+		return false
+	end
+	if need == nil or need >= 999 then
+		return false
+	end
+	return (need or 0) > (switchLeft or math.huge)
+end
+
+-- Pop Roshan's spell block only for a follow-up (#12, game 105: Death Prophet spent 60 mana on Spirit Siphon every 15s
+-- at t=1190, 1579, 1594 and 1608, and no Radiant hero cast a single-target spell on Roshan after any of them). A hero
+-- file that would cast a single-target spell on him asks Fu.CanCastOnTargetAdvanced / Fu.IsSpellBlockUp about him
+-- (RoshanSpells.BlockOpen notes the ask). asks: { [playerId] = time of the last ask }. True when a bot other than the
+-- popper asked within FOLLOW_ASK_SECONDS.
+RoshanRules.FOLLOW_ASK_SECONDS = 3
+function RoshanRules.PopHasFollowUp(asks, popperId, now)
+	for id, at in pairs(asks or {}) do
+		if id ~= popperId and type(at) == "number" and (now or 0) - at <= RoshanRules.FOLLOW_ASK_SECONDS then
+			return true
+		end
+	end
+	return false
+end
+
 return RoshanRules

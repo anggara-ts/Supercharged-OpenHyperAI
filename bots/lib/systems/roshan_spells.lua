@@ -173,9 +173,9 @@ local function ReadBlock(roshan)
 	return mod, cd
 end
 
--- Per team: { at, roshan, ready, popper, popperId, electAt, popAt, backAt, popBot, popMana, popCost, popHero,
--- popSpell, resultLogged, freeLoggedAt, probeAt, bad, readsChange }. backAt: when the block is back after the last pop
--- (RoshanRules.SpellBlockBackAt; nil: up). readsChange: a read has shown the block going down (the modifier off, or his
+-- Per team: { at, roshan, ready, popper, popperId, electAt, popAt, backAt, popBot, popMana, popCost, popHero, popId,
+-- popSpell, popFollowed, asks, noPopUntil, skipLogAt, resultLogged, freeLoggedAt, probeAt, bad, readsChange }.
+-- backAt: when the block is back after the last pop (RoshanRules.SpellBlockBackAt; nil: up). readsChange: a read has shown the block going down (the modifier off, or his
 -- cooldown above 0), so a modifier still on after a pop means the spell did not break it.
 local blockState = {}
 -- Notes whether a read can tell the block's state at all.
@@ -304,6 +304,36 @@ local function PopResult(roshan, state, now)
 	)
 end
 
+-- A pop that was not made, once per NO_FOLLOW_HOLD seconds per team (about once per take). Line: [SHy-ROSH]
+-- spellblock-skip why=no-follow|unused-pop hero= asks= roshHp=. no-follow: no bot but the popper asked about a single-target
+-- cast on Roshan in the last RoshanRules.FOLLOW_ASK_SECONDS; unused-pop: nobody asked between the last pop and the
+-- block's return.
+RoshanSpells.NO_FOLLOW_HOLD = 60
+local function SkipLog(state, bot, roshan, now, why)
+	if now < (state.skipLogAt or -999) and state.skipLogWhy == why then
+		return
+	end
+	state.skipLogAt, state.skipLogWhy = now + RoshanSpells.NO_FOLLOW_HOLD, why
+	local asks = 0
+	for _, at in pairs(state.asks or {}) do
+		if now - at <= 15 then
+			asks = asks + 1
+		end
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-ROSH] t=%.0f %s spellblock-skip why=%s hero=%s asks=%d roshHp=%.2f",
+			now,
+			ShortName(bot),
+			why,
+			ShortName(bot),
+			asks,
+			roshan:GetHealth() / math.max(1, roshan:GetMaxHealth())
+		)
+	)
+end
+
 -- Roshan mode, in the pit, about to hit him. Returns true when this think was spent on the block (the pop, or its cast
 -- still going). Lines: [SHy-ROSH] spellblock-pop hero= spell= mana= cd= back= (the pop), spellblock-result (PopResult).
 function RoshanSpells.Think(bot, roshan)
@@ -347,12 +377,28 @@ function RoshanSpells.Think(bot, roshan)
 	if state.popAt ~= nil and not state.resultLogged or now < (state.retryAt or -999) then
 		return false
 	end
+	-- A pop only for a follow-up (RoshanRules.PopHasFollowUp, #12 game 105 fix A.5: Death Prophet popped every 15s and
+	-- nobody cast a single-target spell on Roshan). A pop that no other bot asked about before the block was back stops
+	-- the pops for NO_FOLLOW_HOLD seconds (the rest of the take).
+	if state.popFollowed == false and state.backAt ~= nil and now >= state.backAt then
+		state.popFollowed = nil
+		state.noPopUntil = now + RoshanSpells.NO_FOLLOW_HOLD
+		SkipLog(state, bot, roshan, now, "unused-pop")
+	end
+	if now < (state.noPopUntil or -999) then
+		return false
+	end
+	if not RoshanRules.PopHasFollowUp(state.asks, bot:GetPlayerID(), now) then
+		SkipLog(state, bot, roshan, now, "no-follow")
+		return false
+	end
 	local ability = bot:GetAbilityByName(popper.name)
 	if ability == nil or not ability:IsFullyCastable() then
 		return false
 	end
 	bot:Action_UseAbilityOnEntity(ability, roshan)
 	state.popAt, state.resultLogged, state.popHero, state.popSpell = now, false, ShortName(bot), popper.name
+	state.popId, state.popFollowed = bot:GetPlayerID(), false
 	state.popBot, state.popMana, state.popCost = bot, bot:GetMana(), popper.mana or 0
 	state.backAt = RoshanRules.SpellBlockBackAt(now, popper.castPoint)
 	bot._roshPopUntil = now + (popper.castPoint or 0.3) + 0.5
@@ -379,11 +425,26 @@ end
 -- when no bot in the pit has a spell that can pop it). Line (once per pop, the first single-target cast check let
 -- through): [SHy-ROSH] spellblock-free caster= sincePop= left=.
 function RoshanSpells.BlockOpen(caster, unit)
-	local state = blockState[GetTeam()]
-	if state == nil or state.roshan == nil or unit ~= state.roshan then
+	local now = DotaTime()
+	-- The ask (RoshanRules.PopHasFollowUp, game 105 fix A.5): called only for a unit with Roshan's spell block, so a
+	-- hero file asking here would cast a single-target spell on him. Noted before the checks below.
+	local team = GetTeam()
+	local state = blockState[team]
+	if state == nil then
+		state = { bad = {} }
+		blockState[team] = state
+	end
+	if caster ~= nil and not caster:IsNull() then
+		local id = caster:GetPlayerID()
+		state.asks = state.asks or {}
+		state.asks[id] = now
+		if state.popAt ~= nil and now >= state.popAt and id ~= state.popId then
+			state.popFollowed = true
+		end
+	end
+	if state.roshan == nil or unit ~= state.roshan then
 		return false
 	end
-	local now = DotaTime()
 	if now - (state.at or -999) > 1 or now < (state.at or -999) then
 		return false
 	end

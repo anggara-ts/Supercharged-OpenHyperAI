@@ -529,6 +529,32 @@ function RoshanWindow.EnemiesRememberedNear(location, radius, maxAge)
 	end
 	return count
 end
+-- Where this bot's Roshan take goes, and why (RoshanRules.TakeLocation, #12 game 105 fix A.1): Roshan while the team
+-- sees him or saw him within RoshanRules.SEEN_MEMORY seconds, else the pit this bot's live commit was made at
+-- (bot._roshCommitPit, set by mode_roshan_generic.lua's commit, read only while bot._roshCommitUntil runs), else the
+-- clock pit (Fu.GetCurrentRoshanLocation, unchanged for its other callers). Returns location, src (seen|commit|pit).
+-- The last sighting is kept per team in Fu.Utils.GameStates.roshSeenLoc (the Roshan handle is shared there too).
+function RoshanWindow.TakeLocation(bot)
+	local now = DotaTime()
+	local team = GetTeam()
+	local states = Fu.Utils.GameStates or {}
+	states.roshSeenLoc = states.roshSeenLoc or {}
+	local handle = states.roshHandle
+	if Utils.IsValidUnit(handle) then
+		states.roshSeenLoc[team] = { at = now, loc = handle:GetLocation() }
+	end
+	local seen = states.roshSeenLoc[team]
+	local commitPit = nil
+	if bot ~= nil and bot._roshCommitPit ~= nil and now < (bot._roshCommitUntil or -999) then
+		commitPit = bot._roshCommitPit
+	end
+	return RoshanRules.TakeLocation(
+		seen ~= nil and seen.loc or nil,
+		seen ~= nil and now - seen.at or nil,
+		commitPit,
+		Fu.GetCurrentRoshanLocation()
+	)
+end
 RoshanWindow._Tick = Tick
 
 return RoshanWindow
