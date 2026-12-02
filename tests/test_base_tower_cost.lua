@@ -118,3 +118,21 @@ T.test("base-first reads the T4 loss only while the team hits a T4 for 5s (#335,
 	T.eq(select(2, R.BaseDamageSource(0, 4, 8, 5, 1500)), "estimate", "no HP lost: the estimate")
 	T.eq(R.BaseDamageSource(0, 0, 0, 0, nil), 0, "nobody near, nothing measured")
 end)
+
+-- #335, game 102 t=1574-1575: `src=estimate-raw dmg5s=3433` (the heroes' raw attack, the T4 read no damage after its
+-- armor) said fits, and one second later the plain estimate read 953 (`short`). A raw read is unknown, never fits.
+T.test("base-first: a raw estimate never fits (#335, game 102)", function()
+	local R = rules()
+	local fits, need, why = R.BaseFirstFits(3266, 3433, 27, true, true)
+	T.eq(fits, false, "t=1574: raw 3433 in a 27s window does not fit")
+	T.eq(why, "raw")
+	T.eq(need, nil, "no time needed from a raw read")
+	-- t=1594: barracksHit=false, raw. The unmeasured rule would have said true; raw stays false.
+	T.eq((R.BaseFirstFits(3266, 3121, 7, false, true)), false, "raw with no barracks hit")
+	T.eq((R.BaseFirstFits(3266, 0, 45, false, true)), false, "raw with no damage read either")
+	T.eq(R.BaseTowerCost(1.8, 2, 0.8, 5, false), 1.8, "a raw read keeps the barracks first")
+	-- Nothing left to take still fits (no T4 and no Ancient HP).
+	T.eq((R.BaseFirstFits(0, 3433, 27, true, true)), true, "nothing left")
+	-- Not raw: as before.
+	T.eq((R.BaseFirstFits(3266, 3433, 27, true, false)), true, "a real 3433 read fits a 27s window")
+end)

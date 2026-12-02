@@ -1339,9 +1339,51 @@ function Push.EstimateBaseDamage()
 			hits[#hits + 1] = { damage = reduced, secondsPerAttack = member:GetSecondsPerAttack() or 1 }
 		end
 	end
-	return TempoRules.HeroBuildingDmg5s(hits), #hits, raw
+	return TempoRules.HeroBuildingDmg5s(hits), #hits, raw, target
 end
 
+-- [SHy-PUSH] base-first-raw (#335, game 102 t=1574: `src=estimate-raw est=3433`, 953 one second later): the building
+-- the estimate read, whether it is seen, invulnerable, and which backdoor / Glyph modifier it has, so a game shows why
+-- GetActualIncomingDamage read 0 on it. Once per 10s per team.
+Push.baseFirstRawLogAt = {}
+function Push.LogBaseFirstRaw(bot, target, estimate, heroesNear)
+	local team = GetTeam()
+	local now = DotaTime()
+	if now < (Push.baseFirstRawLogAt[team] or -999) or target == nil or target:IsNull() then
+		return
+	end
+	Push.baseFirstRawLogAt[team] = now + 10
+	local modifiers = {}
+	for _, name in ipairs({
+		"modifier_backdoor_protection",
+		"modifier_backdoor_protection_in_base",
+		"modifier_backdoor_protection_active",
+		"modifier_fountain_glyph",
+	}) do
+		if target:HasModifier(name) then
+			modifiers[#modifiers + 1] = (string.gsub(name, "modifier_", ""))
+		end
+	end
+	local okArmor, armor = pcall(function()
+		return target:GetArmor()
+	end)
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s base-first-raw target=%s seen=%s invuln=%s mods=%s armor=%s hp=%d est=%d heroesNear=%d",
+			now,
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			(string.gsub(target:GetUnitName(), "npc_dota_", "")),
+			tostring(target:CanBeSeen()),
+			tostring(target:IsInvulnerable()),
+			#modifiers > 0 and table.concat(modifiers, ",") or "-",
+			okArmor and type(armor) == "number" and string.format("%.0f", armor) or "-",
+			math.floor(target:GetHealth() or 0),
+			math.floor(estimate or 0),
+			heroesNear or 0
+		)
+	)
+end
 -- Does base-first fit the window (TempoRules.BaseFirstFits)? Once per frame per team. Log: [SHy-PUSH] base-first-check
 -- on a change of the answer, and every 10s while it is not "fits".
 Push.baseFirstCache = {}
@@ -1355,11 +1397,15 @@ function Push.BaseFirstFit(bot)
 	-- Measured only while the team has hit a T4 (the Ancient once both are down) for a full 5s; otherwise the heroes'
 	-- estimate (#335, TempoRules.BaseDamageSource).
 	local damage = Push.SampleBuildingDamage(now)
-	local estimate, heroesNear, raw = Push.EstimateBaseDamage()
+	local estimate, heroesNear, raw, rawTarget = Push.EstimateBaseDamage()
 	local hittersFor = damage.hittersSince ~= nil and now - damage.hittersSince or 0
 	local dmg5s, src = TempoRules.BaseDamageSource(damage.dmg5s, damage.hitters, hittersFor, heroesNear, estimate)
-	if src == "estimate" and raw then
+	-- A raw read (the T4 took no damage after its armor) is unknown, never fits (#335, game 102 t=1574:
+	-- TempoRules.BaseFirstFits raw). The building it read is logged (Push.LogBaseFirstRaw).
+	local rawRead = src == "estimate" and raw == true
+	if rawRead then
 		src = "estimate-raw"
+		Push.LogBaseFirstRaw(bot, rawTarget, estimate, heroesNear)
 	end
 	local enemyTeam = GetOpposingTeam()
 	local hpLeft, t4Alive = 0, 0
@@ -1389,7 +1435,7 @@ function Push.BaseFirstFit(bot)
 		end
 	end
 	local window = KillWindow.WindowLeft()
-	local fits, need, why = TempoRules.BaseFirstFits(hpLeft, dmg5s, window, barracksHit)
+	local fits, need, why = TempoRules.BaseFirstFits(hpLeft, dmg5s, window, barracksHit, rawRead)
 	local last = cache
 	cache = {
 		at = now,
@@ -1408,7 +1454,12 @@ function Push.BaseFirstFit(bot)
 		logAt = last ~= nil and last.logAt or -999,
 	}
 	Push.baseFirstCache[team] = cache
-	if (last == nil or last.why ~= why) or (why ~= "fits" and now >= cache.logAt) then
+	-- A change to or from "raw" keeps the 10s throttle: the raw read came and went within a second (game 102 t=1574-1575).
+	local changed = last == nil or last.why ~= why
+	if changed and (why == "raw" or last ~= nil and last.why == "raw") and now < cache.logAt then
+		changed = false
+	end
+	if changed or (why ~= "fits" and now >= cache.logAt) then
 		cache.logAt = now + 10
 		pcall(
 			print,
@@ -1434,6 +1485,35 @@ function Push.BaseFirstFit(bot)
 	return fits, cache
 end
 
+-- The T4 a base-first push should take (#335, game 102 t=1735: `base-first target=badguys_tower4 need=16 window=42`
+-- while the advantage window's lane target stayed `badguys_range_rax_mid`, and the bots walked to the mid barracks for
+-- 15s). While the team's last base-first check (Push.BaseFirstFit, within BASE_FIRST_T4_FRESH seconds) answered
+-- why=fits, the standing enemy T4 nearest `unit`; else nil. Read by the advantage window's lane target in push.lua
+-- (#87's WindowLane, when that PR is in the build: it sets the window's target to this T4 so its T4 filter applies).
+Push.BASE_FIRST_T4_FRESH = 2
+function Push.BaseFirstT4(unit)
+	local cache = Push.baseFirstCache[GetTeam()]
+	if
+		cache == nil
+		or cache.fits ~= true
+		or cache.why ~= "fits"
+		or DotaTime() - (cache.at or -999) > Push.BASE_FIRST_T4_FRESH
+	then
+		return nil
+	end
+	local enemyTeam = GetOpposingTeam()
+	local best, bestDistance = nil, math.huge
+	for _, id in ipairs({ Tower.Base1, Tower.Base2 }) do
+		local t4 = GetTower(enemyTeam, id)
+		if t4 ~= nil and not t4:IsNull() and t4:IsAlive() then
+			local distance = unit ~= nil and GetUnitToUnitDistance(unit, t4) or 0
+			if distance < bestDistance then
+				best, bestDistance = t4, distance
+			end
+		end
+	end
+	return best
+end
 local function getBuildingCost(bot, building, targetLocation)
 	if not isAttackableBuilding(building) then
 		return math.huge

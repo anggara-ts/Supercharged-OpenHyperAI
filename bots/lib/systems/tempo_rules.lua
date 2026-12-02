@@ -212,11 +212,18 @@ end
 -- BASE_FIRST_MARGIN (#335, game 101 18:29): the time needed must fit in three quarters of the window, not all of it.
 -- At t=1109 `need=11-14 window=16` went, then the read fell to `need=25` two seconds later and neither T4 fell; a
 -- respawned hero, a Glyph or a hero who stops to fight eats the rest of the window. A choice, not game data.
+-- raw (#335, game 102 t=1574-1575): the estimate took the heroes' raw attack because the T4 read no damage after its
+-- armor (src=estimate-raw: `dmg5s=3433` one second, `953` the next with the same hpLeft). That read is unknown, never
+-- "fits": false, why "raw" (the usual order, barracks first), and not the unmeasured rule, which goes base-first when no
+-- barracks is hit (t=1594).
 TempoRules.BASE_FIRST_WALK = 6
 TempoRules.BASE_FIRST_MARGIN = 0.75
-function TempoRules.BaseFirstFits(hpLeft, dmg5s, windowLeft, barracksHit)
+function TempoRules.BaseFirstFits(hpLeft, dmg5s, windowLeft, barracksHit, raw)
 	if (hpLeft or 0) <= 0 then
 		return true, 0, "fits"
+	end
+	if raw then
+		return false, nil, "raw"
 	end
 	if dmg5s == nil or dmg5s <= 0 then
 		return not barracksHit, nil, "unmeasured"
