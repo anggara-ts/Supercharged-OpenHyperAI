@@ -196,7 +196,9 @@ T.test("charge rules: the peel charge for an ally ganked next to him (#136 game 
 	local R = rules()
 	-- game 102 t=191: Huskar 0.76, hit by Dark Willow and Sniper, dead 4s later; Spirit Breaker 0.82, 2 v 2
 	T.eq(R.ChargeSkipWhy(peel()), nil, "game 102 t=191: Huskar dies within 5s, 2 v 2: go")
-	T.eq(R.ChargeSkipWhy(peel({ eta = 3.5 })), nil, "no travel-time limit: dies in 4s, lands in 3.5s")
+	T.eq(R.ChargeSkipWhy(peel({ eta = 2.9 })), nil, "no travel-time limit: dies in 4s, lands in 2.9s")
+	-- #136 game 106: the start margin (1s, the rate lags a burst)
+	T.eq(R.ChargeSkipWhy(peel({ eta = 3.5 })), "thin-margin", "dies in 4s, lands in 3.5s: under 1s to spare")
 	-- #136 game 105 8:33: eta=2.8 ttd=1.6, Huskar dead at 8:37 and Spirit Breaker alone next to two at 8:44
 	T.eq(R.ChargeSkipWhy(peel({ eta = 2.8, lossRate = 532 / 1.6 })), "too-late", "game 105 8:33: dies before he lands")
 	T.eq(R.ChargeSkipWhy(peel({ eta = 4 })), "too-late", "dies at the moment he lands")
@@ -219,6 +221,60 @@ T.test("charge rules: the peel charge for an ally ganked next to him (#136 game 
 	T.eq(R.ChargeSkipWhy(peel({ tower = true })), "tower", "2 vs 2 under their tower")
 	T.eq(R.ChargeSkipWhy(peel({ selfHp = 0.35 })), "low-hp", "Spirit Breaker under 40%")
 	T.eq(R.ChargeSkipWhy(peel({ retreating = true })), "retreat", "retreating")
+end)
+
+T.test("charge rules: the start margin of a save or peel charge (#136 game 106)", function()
+	local R = rules()
+	-- game 106 t=799: Huskar ttd=3.3 eta=2.9 hitBy=3 (dead at t=800), 3 v 3
+	T.eq(
+		R.ChargeSkipWhy(peel({ eta = 2.9, lossRate = 532 / 3.3, hitBy = 3, enemies = 3, allies = 2 })),
+		"thin-margin",
+		"game 106 t=799"
+	)
+	-- game 106 t=1611: Keeper ttd=1.8 eta=1.6
+	T.eq(R.ChargeSkipWhy(peel({ eta = 1.6, lossRate = 532 / 1.8 })), "thin-margin", "game 106 t=1611")
+	-- game 106 t=1738: Huskar ttd=3.5 eta=2.2 hitBy=4, 4 v 4: passes the margin (3.2) and 1.5 x eta (3.3)
+	local t1738 = { eta = 2.2, lossRate = 532 / 3.5, hitBy = 4, enemies = 4, allies = 3 }
+	T.eq(R.ChargeSkipWhy(peel(t1738)), nil, "game 106 t=1738 without a burst read")
+	t1738.burstTtd = 2.5
+	T.eq(R.ChargeSkipWhy(peel(t1738)), "burst", "the attackers' estimate: dies in 2.5s")
+	t1738.burstTtd = 3.5
+	T.eq(R.ChargeSkipWhy(peel(t1738)), nil, "the estimate leaves 1.3s")
+	-- 3+ on the ally: ttd also needs 1.5 x eta
+	T.eq(R.MarginWhy(4.4, 3.2, 3, nil), "thin-margin", "4.4 < 4.8")
+	T.eq(R.MarginWhy(4.4, 3.2, 2, nil), nil, "2 on the ally: eta + 1 only")
+	T.eq(R.MarginWhy(5, 3.2, 3, nil), nil, "5 >= 4.8")
+	T.eq(R.MarginWhy(5, 3.2, 2, 1), nil, "the burst read only with 3+ on the ally")
+	T.eq(R.MarginWhy(math.huge, 3, 4, nil), nil, "not losing HP: the danger test decides")
+	-- game 106 t=1485: a save for Templar Assassin ttd=5.4 eta=2.4 hitBy=4 (dead at t=1486)
+	T.eq(
+		R.ChargeSkipWhy(save({ dist = 1710, eta = 2.4, lossRate = 900 / 5.4, hitBy = 4, enemies = 4, allies = 3 })),
+		nil,
+		"game 106 t=1485 without a burst read"
+	)
+	T.eq(
+		R.ChargeSkipWhy(
+			save({ dist = 1710, eta = 2.4, lossRate = 900 / 5.4, hitBy = 4, enemies = 4, allies = 3, burstTtd = 2 })
+		),
+		"burst",
+		"game 106 t=1485 with the attackers' estimate under eta + 1"
+	)
+	T.eq(R.ChargeSkipWhy(save({ eta = 6, lossRate = 900 / 6.5 })), "thin-margin", "a save: 0.5s to spare")
+	T.eq(R.BurstTtd(900, 0), nil, "no damage estimate")
+	T.near(R.BurstTtd(900, 900), 3, 0.001, "900 HP, 900 damage in 3s")
+end)
+
+T.test("charge rules: the time left of a running charge (#136 game 106)", function()
+	local R = rules()
+	-- at the start it is the whole charge without the cast point
+	T.near(R.ChargeEtaLeft(3000, 300, 275, 0, 1.5, 25), R.ChargeEta(3000, 300, 275, 1.5, 25, 0), 0.001, "since 0")
+	-- after the windup: the full speed
+	T.near(R.ChargeEtaLeft(1150, 300, 275, 2, 1.5, 25), 2, 0.001, "1150 at 575")
+	-- game 106 t=799: 1565 left 0.2s in, 355 + 275 bonus: not the 3.7 read at his windup speed (1565 / 423)
+	local left = R.ChargeEtaLeft(1565, 355, 275, 0.2, 1.5, 25)
+	T.ok(left < 3.2 and left > 2.4, "game 106 t=799: " .. tostring(left))
+	-- half the windup gone: faster than restarting it
+	T.ok(R.ChargeEtaLeft(2000, 300, 275, 0.75) < R.ChargeEta(2000, 300, 275, 0.75, 25, 0), "the speed share kept")
 end)
 
 T.test("charge rules: the peel target", function()
@@ -284,6 +340,14 @@ T.test("charge rules: cancel a running long charge", function()
 	T.eq(R.CancelWhy(running({ allyDying = true, kind = "peel" })), "ally-dying", "the peel the same")
 	T.eq(R.CancelWhy(running({ allyDying = true, kind = "fight" })), nil, "a fight charge has no ganked ally")
 	T.eq(R.CancelWhy(running({ allyDying = true, distLeft = 500 })), nil, "next to the target: committed")
+	-- #136 game 106: every ally-dying cancel came 0.2-0.3s after the cast
+	T.eq(R.CancelWhy(running({ allyDying = true, sinceStart = 0.3 })), nil, "game 106: in the first 0.5s")
+	T.eq(R.CancelWhy(running({ allyDying = true, sinceStart = 0.5 })), "ally-dying", "after 0.5s")
+	T.eq(
+		R.CancelWhy(running({ ours = 1, enemies = 3, sinceStart = 0.2 })),
+		"outnumbered",
+		"the grace is ally-dying only"
+	)
 end)
 
 T.test("charge rules: when a ganked ally no longer needs the save", function()

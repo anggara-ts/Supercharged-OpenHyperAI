@@ -52,6 +52,24 @@ Rules.TOWER_RANGE = 700
 -- heroes under their tier 1): dying within DANGER_MARGIN seconds after he lands, or under DANGER_HP while hit.
 Rules.DANGER_MARGIN = 5
 Rules.DANGER_HP = 0.5
+-- The start margin of a save or peel charge (#136 game 106; judgement values from the game 106 review, not game data).
+-- The ally's time to die is read from its HP lost over the last 0.5-1.5s, which lags a burst: game 106 t=799 a peel
+-- for Huskar at ttd=3.3 eta=2.9 hitBy=3, t=1611 for Keeper at ttd=1.8 eta=1.6, t=1738 for Huskar at ttd=3.5 eta=2.2
+-- hitBy=4 and t=1485 a save for Templar Assassin at ttd=5.4 eta=2.4 hitBy=4: each ally died 1s or less after the cast,
+-- before he landed. A charge needs ttd >= eta + START_MARGIN, and with BURST_HIT_BY or more heroes on the ally also
+-- ttd >= BURST_RATIO x eta (why=thin-margin).
+Rules.START_MARGIN = 1.0
+Rules.BURST_HIT_BY = 3
+Rules.BURST_RATIO = 1.5
+-- With BURST_HIT_BY or more heroes on the ally, the attackers' own damage estimate is read too (burstTtd: the ally's HP
+-- over the sum of their GetEstimatedDamageToTarget for BURST_WINDOW seconds, per second): under eta + START_MARGIN,
+-- why=burst. The two rules above stop t=799 and t=1611 only; t=1738 and t=1485 pass them (ttd 3.5 vs 3.3, 5.4 vs 3.6),
+-- so this one is the try for those. Unverified: how close the engine's estimate comes to the real burst (the lines
+-- print burst=).
+Rules.BURST_WINDOW = 3.0
+-- An ally-dying cancel waits this long after the charge started (game 106: all 5 ally-dying cancels came 0.2-0.3s
+-- after the cast, read with the windup's slow speed). Judgement value.
+Rules.DYING_GRACE = 0.5
 -- A running long charge is re-checked (CancelWhy) until he is this close to the target: then he is committed.
 Rules.COMMIT_DIST = 600
 -- The tower cancel must come before he is inside the tower's range + this margin.
@@ -89,6 +107,49 @@ function Rules.ChargeEta(dist, moveSpeed, bonus, windup, minPct, castPoint, maxS
 		return castPoint + (-start + math.sqrt(start * start + 2 * accel * dist)) / accel
 	end
 	return castPoint + windup + (dist - windupDist) / top
+end
+
+-- Seconds left to the landing of a running charge (#136 game 106: his move speed read during the windup gave eta-left
+-- 9.1 for a 6.4 charge). moveSpeed: his speed before the cast (without the bonus), since: seconds since the charge
+-- started. The windup's speed share at `since` is the linear one ChargeEta assumes; the rest of the windup and the full
+-- speed after it as in ChargeEta, with no cast point.
+function Rules.ChargeEtaLeft(distLeft, moveSpeed, bonus, since, windup, minPct)
+	windup = windup or 1.5
+	minPct = minPct or 25
+	since = math.max(0, since or 0)
+	local windupLeft = math.max(0, windup - since)
+	local pctNow = 100
+	if windup > 0 and since < windup then
+		pctNow = minPct + (100 - minPct) * since / windup
+	end
+	return Rules.ChargeEta(distLeft, moveSpeed, bonus, windupLeft, pctNow, 0)
+end
+
+-- Why a save or peel charge is skipped for its start margin, or nil (see START_MARGIN). ttd: the ally's time to die
+-- from its HP loss, eta: the charge's, hitBy: enemy heroes hitting the ally, burstTtd: the ally's HP over the
+-- attackers' estimated damage per second (nil: not read).
+function Rules.MarginWhy(ttd, eta, hitBy, burstTtd)
+	if ttd < eta + Rules.START_MARGIN then
+		return "thin-margin"
+	end
+	if (hitBy or 0) >= Rules.BURST_HIT_BY then
+		if ttd < Rules.BURST_RATIO * eta then
+			return "thin-margin"
+		end
+		if burstTtd ~= nil and burstTtd < eta + Rules.START_MARGIN then
+			return "burst"
+		end
+	end
+	return nil
+end
+
+-- The ally's time to die from the attackers' estimated damage over BURST_WINDOW seconds (damage: their sum), or nil
+-- when there is none.
+function Rules.BurstTtd(allyHp, damage)
+	if damage == nil or damage <= 0 or allyHp == nil then
+		return nil
+	end
+	return allyHp / (damage / Rules.BURST_WINDOW)
 end
 
 -- HP history of one hero: an array of { t = seconds, hp = health }, oldest first.
@@ -135,6 +196,8 @@ end
 --   hitBy       (save, peel) enemy heroes that hit the ally recently
 --   allyHp, lossRate   (save, peel) the ally's health and HP lost per second (LossRate; nil = no sample yet)
 --   allyHpRatio (save, peel) the ally's HP ratio
+--   burstTtd    (save, peel) the ally's HP over its attackers' estimated damage per second (BurstTtd; nil: not read),
+--               read by MarginWhy with BURST_HIT_BY or more on the ally
 --   tower       the target stands in a standing enemy tower's range
 function Rules.ChargeSkipWhy(s)
 	-- first: not a gank at all (the caller doesn't log this one: lane harass on any ally would flood the log)
@@ -180,6 +243,11 @@ function Rules.ChargeSkipWhy(s)
 		if ttd <= s.eta then
 			return "too-late"
 		end
+		-- #136 game 106: the start margin (START_MARGIN; the rate lags a burst)
+		local marginWhy = Rules.MarginWhy(ttd, s.eta, s.hitBy, s.burstTtd)
+		if marginWhy ~= nil then
+			return marginWhy
+		end
 		if ttd == math.huge then
 			return "no-danger"
 		end
@@ -194,6 +262,11 @@ function Rules.ChargeSkipWhy(s)
 		local ttd = Rules.TimeToDie(s.allyHp, s.lossRate)
 		if ttd <= s.eta then
 			return "too-late"
+		end
+		-- #136 game 106: the start margin (START_MARGIN; the rate lags a burst)
+		local marginWhy = Rules.MarginWhy(ttd, s.eta, s.hitBy, s.burstTtd)
+		if marginWhy ~= nil then
+			return marginWhy
 		end
 		-- no HP lost over the last 0.5-1.5s (the charge line's ttd=99): no danger at any HP (game 099 t=141: Zeus
 		-- at 34% HP, ttd=99, a 25s charge cancelled as ally-safe 5s later)
@@ -286,6 +359,7 @@ end
 --               is not longer than the time left to the landing): without it, ours - 1 < enemies cancels as
 --               "ally-dying". #136 game 105 25:16: a save for Zeus (ttd=8.4, eta=4.3, 2 v 2 at the start) landed at
 --               25:20 next to Lina and Earth Spirit while Zeus, at 0.18 HP by 25:18, had fled; dead at 25:27.
+--   sinceStart  seconds since the charge started (nil: not known): no ally-dying cancel under DYING_GRACE
 function Rules.CancelWhy(c)
 	local towerEdge = Rules.TOWER_RANGE + Rules.TOWER_MARGIN
 	if c.tower and c.towerDist ~= nil and c.towerDist <= towerEdge then
@@ -303,7 +377,12 @@ function Rules.CancelWhy(c)
 			return "ally-safe"
 		end
 	end
-	if (c.kind == "save" or c.kind == "peel") and c.allyDying and c.ours - 1 < c.enemies then
+	if
+		(c.kind == "save" or c.kind == "peel")
+		and c.allyDying
+		and c.ours - 1 < c.enemies
+		and (c.sinceStart == nil or c.sinceStart >= Rules.DYING_GRACE)
+	then
 		return "ally-dying"
 	end
 	if c.ours < c.enemies then

@@ -651,6 +651,8 @@ function X.TraceFarCharge()
 	local charging = bot:HasModifier("modifier_spirit_breaker_charge_of_darkness")
 	if charging then
 		trace.started = true
+		-- the first think the charge modifier reads: the windup's start for the re-check (#136 game 106)
+		trace.chargeStartAt = trace.chargeStartAt or DotaTime()
 		-- for the end line: the mode during the charge (a change of mode right before the end points at its Think)
 		trace.chargeMode = bot:GetActiveMode()
 		if trace.cancelWhy == nil then
@@ -768,11 +770,8 @@ local function shortName(unit)
 end
 -- Seconds from the cast to the arrival, his move speed and the charge bonus used. Datafeed hero_id=71 (2026-11-22): movement_speed 275/325/375/425 bonus,
 -- windup_time 1.5, min_movespeed_bonus_pct 25, AbilityCastPoint 0.1; read from the ability, these are fallbacks.
-local function chargeEta(dist)
-	local bonus = chargeOfDarknessAbility:GetSpecialValueInt("movement_speed")
-	if bonus == nil or bonus <= 0 then
-		bonus = 275 + 50 * math.max(0, chargeOfDarknessAbility:GetLevel() - 1)
-	end
+-- The windup values (windup_time, min_movespeed_bonus_pct; datafeed hero_id=71 re-read 2026-12-03: 1.5 and 25).
+function X.ChargeWindup()
 	local windup = chargeOfDarknessAbility:GetSpecialValueFloat("windup_time")
 	if windup == nil or windup <= 0 then
 		windup = 1.5
@@ -781,6 +780,14 @@ local function chargeEta(dist)
 	if minPct == nil or minPct <= 0 then
 		minPct = 25
 	end
+	return windup, minPct
+end
+local function chargeEta(dist)
+	local bonus = chargeOfDarknessAbility:GetSpecialValueInt("movement_speed")
+	if bonus == nil or bonus <= 0 then
+		bonus = 275 + 50 * math.max(0, chargeOfDarknessAbility:GetLevel() - 1)
+	end
+	local windup, minPct = X.ChargeWindup()
 	local moveSpeed = bot:GetCurrentMovementSpeed()
 	-- No speed cap: the charge is faster than 550 (charge_rules.lua, measured in games 074-078).
 	return ChargeRules.ChargeEta(dist, moveSpeed, bonus, windup, minPct, 0.1, nil), moveSpeed, bonus
@@ -863,35 +870,46 @@ local function logFarSkip(why, kind, ally, target, s)
 		end
 		lastFarSkipWhy, lastFarSkipLog = key, DotaTime()
 	end
-	print(
-		string.format(
-			"[SHy-SB] t=%.0f spirit_breaker charge-skip why=%s kind=%s ally=%s target=%s eta=%.1f limit=%d dist=%d ours=%d enemies=%d hit=%s hitBy=%d allyHp=%.2f hp=%.2f",
-			DotaTime(),
-			why,
-			kind,
-			shortName(ally),
-			shortName(target),
-			s.eta or 0,
-			etaLimit(kind),
-			s.dist or 0,
-			(s.allies or 0) + 1,
-			s.enemies or 0,
-			s.hit and "yes" or "no",
-			s.hitBy or 0,
-			s.allyHpRatio or -1,
-			s.selfHp or -1
-		)
-	)
+	print(string.format(
+		"[SHy-SB] t=%.0f spirit_breaker charge-skip why=%s kind=%s ally=%s target=%s eta=%.1f limit=%d dist=%d ours=%d enemies=%d hit=%s hitBy=%d allyHp=%.2f hp=%.2f ttd=%.1f burst=%.1f",
+		DotaTime(),
+		why,
+		kind,
+		shortName(ally),
+		shortName(target),
+		s.eta or 0,
+		etaLimit(kind),
+		s.dist or 0,
+		(s.allies or 0) + 1,
+		s.enemies or 0,
+		s.hit and "yes" or "no",
+		s.hitBy or 0,
+		s.allyHpRatio or -1,
+		s.selfHp or -1,
+		-- #136 game 106: the start margin's inputs (-1: not read)
+		(s.allyHp ~= nil and s.lossRate ~= nil) and math.min(ChargeRules.TimeToDie(s.allyHp, s.lossRate), 99) or -1,
+		s.burstTtd ~= nil and math.min(s.burstTtd, 99) or -1
+	))
 end
 local function logFarCharge(kind, ally, target, s, ttd)
 	if DotaTime() - lastFarChargeLog < 3 then
 		return
 	end
 	lastFarChargeLog = DotaTime()
-	farChargeTrace = { kind = kind, ally = ally, target = target, eta = s.eta, dist = s.dist, ordered = DotaTime() }
+	-- ms, bonus: his speed before the cast and the charge bonus, for the running re-check's time left (#136 game 106)
+	farChargeTrace = {
+		kind = kind,
+		ally = ally,
+		target = target,
+		eta = s.eta,
+		dist = s.dist,
+		ordered = DotaTime(),
+		ms = s.ms,
+		bonus = s.bonus,
+	}
 	print(
 		string.format(
-			"[SHy-SB] t=%.0f spirit_breaker charge why=%s ally=%s target=%s eta=%.1f ours=%d enemies=%d down=%d dist=%d ttd=%.1f hitBy=%d hit=%s away=%s hp=%.2f ms=%d bonus=%d allyHp=%.2f",
+			"[SHy-SB] t=%.0f spirit_breaker charge why=%s ally=%s target=%s eta=%.1f ours=%d enemies=%d down=%d dist=%d ttd=%.1f hitBy=%d hit=%s away=%s hp=%.2f ms=%d bonus=%d allyHp=%.2f burst=%.1f",
 			DotaTime(),
 			kind,
 			shortName(ally),
@@ -908,7 +926,8 @@ local function logFarCharge(kind, ally, target, s, ttd)
 			s.selfHp,
 			s.ms or 0,
 			s.bonus or 0,
-			s.allyHpRatio or -1
+			s.allyHpRatio or -1,
+			s.burstTtd ~= nil and math.min(s.burstTtd, 99) or -1
 		)
 	)
 end
@@ -974,8 +993,22 @@ function X.CheckFarChargeCancel(trace)
 		end
 	end
 	-- #136 game 105 25:16: the ganked ally counts at the landing only while it will still be alive there (its time to
-	-- die longer than the time left to the landing, at his speed now); ChargeRules.CancelWhy "ally-dying"
-	local etaLeft = c.distLeft / math.max(bot:GetCurrentMovementSpeed(), 1)
+	-- die longer than the time left to the landing); ChargeRules.CancelWhy "ally-dying".
+	-- #136 game 106: the time left was distLeft / his speed now, which during the windup is the slow start (eta-left 9.1
+	-- for a 6.4 charge 0.2s in, 3.2 for 2.2): now ChargeRules.ChargeEtaLeft from his speed before the cast, the bonus
+	-- and the windup left (src=trace); his speed now only when the trace has no start speed (src=speed). No ally-dying
+	-- cancel in the first DYING_GRACE seconds (c.sinceStart).
+	local sinceStart = now - (trace.chargeStartAt or now)
+	c.sinceStart = sinceStart
+	local etaLeft, etaSrc
+	if trace.ms ~= nil and trace.bonus ~= nil and trace.ms > 0 then
+		local windup, minPct = X.ChargeWindup()
+		etaLeft = ChargeRules.ChargeEtaLeft(c.distLeft, trace.ms, trace.bonus, sinceStart, windup, minPct)
+		etaSrc = "trace"
+	else
+		etaLeft = c.distLeft / math.max(bot:GetCurrentMovementSpeed(), 1)
+		etaSrc = "speed"
+	end
 	local allyTtd = -1
 	if trace.kind == "save" or trace.kind == "peel" then
 		local ally = trace.ally
@@ -1000,13 +1033,15 @@ function X.CheckFarChargeCancel(trace)
 	CDOTA_Bot_Script.Action_ClearActions(bot, true)
 	print(
 		string.format(
-			"[SHy-SB] t=%.0f spirit_breaker charge-cancel why=%s kind=%s ally=%s target=%s eta-left=%.1f ours=%d enemies=%d distLeft=%d towerDist=%d allyTtd=%.1f",
+			"[SHy-SB] t=%.0f spirit_breaker charge-cancel why=%s kind=%s ally=%s target=%s etaLeft=%.1f src=%s since=%.1f ours=%d enemies=%d distLeft=%d towerDist=%d allyTtd=%.1f",
 			now,
 			why,
 			trace.kind,
 			shortName(trace.ally),
 			shortName(target),
 			etaLeft,
+			etaSrc,
+			sinceStart,
 			ours,
 			enemies,
 			c.distLeft,
@@ -1031,10 +1066,23 @@ function X.ConsiderFarCharge()
 		then
 			local enemiesThere = Fu.GetEnemiesNearLoc(ally:GetLocation(), 1200)
 			local hitBy, target, targetScore = 0, nil, nil
+			-- #136 game 106: the attackers' estimated damage (ChargeRules.BurstTtd, read with 3+ on the ally)
+			local burstDamage = 0
 			for _, enemyHero in pairs(enemiesThere) do
 				local hits = enemyHero:GetAttackTarget() == ally or ally:WasRecentlyDamagedByHero(enemyHero, 1.5)
 				if hits then
 					hitBy = hitBy + 1
+					if enemyHero:CanBeSeen() then
+						burstDamage = burstDamage
+							+ (
+								enemyHero:GetEstimatedDamageToTarget(
+									true,
+									ally,
+									ChargeRules.BURST_WINDOW,
+									DAMAGE_TYPE_ALL
+								) or 0
+							)
+					end
 				end
 				if canChargeHero(enemyHero) then
 					local score = ChargeRules.TargetScore({
@@ -1064,6 +1112,7 @@ function X.ConsiderFarCharge()
 					allyHp = ally:GetHealth(),
 					allyHpRatio = Fu.GetHP(ally),
 					lossRate = ChargeRules.LossRate(samples, now, ally:GetHealth()),
+					burstTtd = ChargeRules.BurstTtd(ally:GetHealth(), burstDamage),
 				}
 				s.eta, s.ms, s.bonus = chargeEta(s.dist)
 				local why
@@ -1182,16 +1231,28 @@ function X.ConsiderPeelCharge()
 		local ally = GetTeamMember(i)
 		if Fu.IsValidHero(ally) and ally ~= bot and not ally:IsIllusion() then
 			local candidates, hitBy = {}, 0
+			-- #136 game 106: the attackers' estimated damage (ChargeRules.BurstTtd, read with 3+ on the ally)
+			local burstDamage = 0
 			for _, enemyHero in pairs(Fu.GetEnemiesNearLoc(ally:GetLocation(), 1200)) do
 				local hits = enemyHero:GetAttackTarget() == ally or ally:WasRecentlyDamagedByHero(enemyHero, 1.5)
+				local damage = 0
 				if hits then
 					hitBy = hitBy + 1
+					if enemyHero:CanBeSeen() then
+						damage = enemyHero:GetEstimatedDamageToTarget(
+							true,
+							ally,
+							ChargeRules.BURST_WINDOW,
+							DAMAGE_TYPE_ALL
+						) or 0
+						burstDamage = burstDamage + damage
+					end
 				end
 				if canChargeHero(enemyHero) then
 					candidates[#candidates + 1] = {
 						hero = enemyHero,
 						hits = hits,
-						damage = hits and enemyHero:GetEstimatedDamageToTarget(true, ally, 3.0, DAMAGE_TYPE_ALL) or 0,
+						damage = damage,
 						distToAlly = GetUnitToUnitDistance(enemyHero, ally),
 						dist = GetUnitToUnitDistance(bot, enemyHero),
 					}
@@ -1221,6 +1282,7 @@ function X.ConsiderPeelCharge()
 						allyHp = ally:GetHealth(),
 						allyHpRatio = Fu.GetHP(ally),
 						lossRate = ChargeRules.LossRate(allyHpSamples[ally:GetPlayerID()] or {}, now, ally:GetHealth()),
+						burstTtd = ChargeRules.BurstTtd(ally:GetHealth(), burstDamage),
 					}
 					s.allies, s.enemies = landingCounts(probe:GetLocation())
 					s.eta, s.ms, s.bonus = chargeEta(s.dist)
