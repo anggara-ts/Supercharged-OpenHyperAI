@@ -189,6 +189,10 @@ function RoshanWindow.UnseenEnemies()
 	end
 	return count
 end
+-- Another of our heroes within RoshanRules.PEEK_ESCORT_RANGE of the peeker (the list holds the peeker too).
+function RoshanWindow.PeekEscorted(member)
+	return #(Fu.GetAlliesNearLoc(member:GetLocation(), RoshanRules.PEEK_ESCORT_RANGE) or {}) >= 2
+end
 local function UpdatePeek(state, team, now, seen, pit)
 	local pitVisible = pit ~= nil and IsLocationVisible(pit) == true
 	-- Only read in the respawn window (a peek can start or run only then).
@@ -208,6 +212,9 @@ local function UpdatePeek(state, team, now, seen, pit)
 			why = "timeout"
 		elseif Danger(peeker) then
 			why = "danger"
+		elseif RoshanRules.PeekUnseenBlocks(RoshanWindow.UnseenEnemies(), RoshanWindow.PeekEscorted(peeker)) then
+			-- Its escort left while the enemies are still unseen (game 106 fix A.6).
+			why = "unseen"
 		elseif pitVisible then
 			state.visibleSince = state.visibleSince or now
 			if now - state.visibleSince >= PEEK_SEE_HOLD then
@@ -262,8 +269,7 @@ local function UpdatePeek(state, team, now, seen, pit)
 			-- Willow peeked alone 6228 away with 4 Dire alive and unseen and died at 30:26).
 			if free then
 				unseenEnemies = unseenEnemies or RoshanWindow.UnseenEnemies()
-				local escorted = #(Fu.GetAlliesNearLoc(member:GetLocation(), RoshanRules.PEEK_ESCORT_RANGE) or {}) >= 2
-				if RoshanRules.PeekUnseenBlocks(unseenEnemies, escorted) then
+				if RoshanRules.PeekUnseenBlocks(unseenEnemies, RoshanWindow.PeekEscorted(member)) then
 					free = false
 					unseenBlocked = unseenBlocked + 1
 				end
