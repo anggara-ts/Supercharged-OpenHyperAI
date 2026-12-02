@@ -67,6 +67,11 @@ function X.Pick(bot, creeps, damage, attackRange)
 			if class ~= nil and walk and LastHitRules.WalkTooLate(delay, death) then
 				class = nil
 			end
+			-- A creep the timing dropped under creep aggro after repeated cancels (#223's LastHitTiming.Dropped, read
+			-- only when that function exists): a sure deny only, as for last hits.
+			if class == "early" and LastHitTiming.Dropped ~= nil and LastHitTiming.Dropped(bot, creep) then
+				class = nil
+			end
 			if class ~= nil then
 				local kind = LastHitRules.CreepKind(creep:GetUnitName())
 				local score = LastHitRules.PickScore(kind, class == "sure", walk)
