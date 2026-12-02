@@ -420,3 +420,74 @@ T.test("spirit breaker: a charge order with no charge after 1s prints charge-nos
 		T.ok(line ~= nil and string.find(line, "orderMode=", 1, true) ~= nil, tostring(line))
 	end)
 end)
+
+-- #136 game 104 t=1552: a charge ordered in the outpost hold never started (charge-nostart orderMode=26 mode=2
+-- phaseOrders=0) and went only on a new ask 1s later. The order stays pending: the hold is kept, the order is given
+-- once more after 0.3s, and the pending order ends when the charge shows.
+T.test("spirit breaker: a charge order that does not start is given once more, then ends with the charge", function()
+	withHero(function(bot, X)
+		local target, orders, setMode = askingHero(bot, X)
+		Stub.time = 1000
+		X.SkillsComplement()
+		setMode(BOT_MODE_OUTPOST or 26)
+		Stub.time = 1000.2
+		X.SkillsComplement()
+		T.eq(#orders, 1, "the charge is cast")
+		Stub.time = 1000.4
+		X.SkillsComplement()
+		T.eq(#orders, 1, "0.2s: no retry yet")
+		T.ok((bot._chargeHoldAskUntil or 0) > 1000.4, "the hold is kept")
+		Stub.time = 1000.6
+		X.SkillsComplement()
+		T.eq(#orders, 2, "0.4s with no charge: the order once more")
+		T.eq(orders[2] and orders[2][2], target, "at the same target")
+		T.ok(printedWith("charge-retry") ~= nil, "the charge-retry line")
+		Stub.time = 1000.8
+		X.SkillsComplement()
+		T.eq(#orders, 2, "only once")
+		T.ok((bot._chargeHoldAskUntil or 0) > 1000.8, "the hold is still kept")
+		bot.HasModifier = function(_, name)
+			return name == CHARGE
+		end
+		Stub.time = 1001
+		X.SkillsComplement()
+		T.eq(bot._chargeCastPending, nil, "the charge shows: no pending order")
+		T.ok(printedWith("charge-pending-end why=started") ~= nil, "charge-pending-end why=started")
+		T.eq(bot._chargeHoldAskUntil, nil, "the ask's hold ends (the charge's own hold takes over)")
+	end)
+end)
+
+T.test("spirit breaker: a pending charge order ends when the target is lost or after the cap", function()
+	withHero(function(bot, X)
+		local target, orders, setMode = askingHero(bot, X)
+		Stub.time = 1100
+		X.SkillsComplement()
+		setMode(BOT_MODE_OUTPOST or 26)
+		Stub.time = 1100.2
+		X.SkillsComplement()
+		T.eq(#orders, 1, "the charge is cast")
+		target._alive = false
+		Stub.time = 1100.6
+		X.SkillsComplement()
+		T.eq(#orders, 1, "no retry at a dead target")
+		T.ok(printedWith("charge-pending-end why=target-lost") ~= nil, "charge-pending-end why=target-lost")
+		T.eq(bot._chargeHoldAskUntil, nil, "no hold")
+		-- a new charge whose order never starts: one retry, then the cap ends it
+		target._alive = true
+		setMode(BOT_MODE_ATTACK)
+		Stub.time = 1110
+		X.SkillsComplement()
+		setMode(BOT_MODE_OUTPOST or 26)
+		Stub.time = 1110.2
+		X.SkillsComplement()
+		T.eq(#orders, 2, "the second charge is cast")
+		Stub.time = 1110.6
+		X.SkillsComplement()
+		T.eq(#orders, 3, "one retry")
+		Stub.time = 1111.5
+		X.SkillsComplement()
+		T.eq(#orders, 3, "no more orders")
+		T.ok(printedWith("charge-pending-end why=cap") ~= nil, "charge-pending-end why=cap")
+		T.eq(bot._chargeCastPending, nil, "no pending order")
+	end)
+end)

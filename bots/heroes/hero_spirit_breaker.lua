@@ -332,6 +332,9 @@ function X.SkillsComplement()
 	isAttacking = Fu.IsAttacking(bot)
 	nearbyEnemies = context.enemies
 	if bot:HasModifier("modifier_spirit_breaker_charge_of_darkness") or chargeOfDarknessAbility:IsInAbilityPhase() then
+		if bot._chargeCastPending ~= nil and bot:HasModifier("modifier_spirit_breaker_charge_of_darkness") then
+			X.EndChargePending("started")
+		end
 		if bot.chargeRetreat and #nearbyEnemies == 0 then
 			-- the class method: this file's own stop of the escape charge passes the charge lock (#136 game 103:
 			-- named in charge-end-read own=; it printed nothing before)
@@ -339,6 +342,10 @@ function X.SkillsComplement()
 			CDOTA_Bot_Script.Action_MoveToLocation(bot, bot:GetLocation() + RandomVector(150))
 			bot.chargeRetreat = false
 		end
+		return
+	end
+	-- #136 game 104: a charge order that has not started yet keeps the hold, and is given once more (X.ChargePendingTick)
+	if X.ChargePendingTick() then
 		return
 	end
 	-- #136 game 102: Bulldoze before a disable lands. Before the charge ask (its wait returns early, up to 1s).
@@ -391,6 +398,7 @@ function X.SkillsComplement()
 		-- bulldoze"; after game 103: "no need to activate bulldoze upon arrival. use it when chasing or almost being
 		-- disabled": X.ConsiderChaseBulldoze and X.ConsiderBulldozeIncoming).
 		X.NoteChargeOrder(chargeOfDarknessTarget)
+		bot._chargeCastPending = { at = DotaTime(), target = chargeOfDarknessTarget, retried = false }
 		-- Read only by the [SHy-HUNT] trace (bots/lib/systems/hunt_trace.lua, #165).
 		bot._chargeTarget = chargeOfDarknessTarget
 		bot:Action_UseAbilityOnEntity(chargeOfDarknessAbility, chargeOfDarknessTarget)
@@ -1605,7 +1613,7 @@ function X.ChargeAskTarget()
 	end
 	return nil
 end
--- The ask ends: cast (the hold stays 0.5s, until the charge's ability phase or modifier holds it by itself), or
+-- The ask ends: cast (the hold stays 0.5s, and X.ChargePendingTick keeps it until the charge shows), or
 -- dropped (the hold ends now). The charge trace (charge-land took=) counts from the cast, not the ask.
 function X.EndChargeAsk(why, target)
 	local askAt = bot._chargeHoldAskAt
@@ -1632,6 +1640,77 @@ function X.EndChargeAsk(why, target)
 		-- the asked target only on a timeout-drop (dropped / stale: it may be gone)
 		X.LogChargeWait(why, why == "timeout-drop" and asked or nil, DotaTime() - askAt)
 	end
+end
+-- #136 game 104 t=1552: a charge ordered in the outpost hold never started (charge-nostart orderMode=26 mode=2
+-- phaseOrders=0): no order of ours came between, the 0.5s hold ran out, Valve's attack mode took him, and the charge
+-- went only on a new ask 1s later. A charge order now stays pending (bot._chargeCastPending) until the charge
+-- modifier shows: the hold is kept, no other spell of this file is ordered, and the order is given once more after
+-- CHARGE_RETRY_AFTER. CHARGE_PENDING_CAP ends it (then the hold ends and another mode may take him). Judgement values.
+-- [SHy-SB] t= spirit_breaker charge-retry target= waited= mode= action= phase= (once per charge order)
+-- [SHy-SB] t= spirit_breaker charge-pending-end why=started|cooldown|not-castable|cap|target-lost waited= retried=
+-- target= (once per charge order)
+local CHARGE_RETRY_AFTER = 0.3
+local CHARGE_PENDING_CAP = 1.2
+function X.EndChargePending(why)
+	local pending = bot._chargeCastPending
+	bot._chargeCastPending = nil
+	if pending == nil then
+		return
+	end
+	-- a running ask owns the hold; else the hold ends here (while charging the outpost mode's 1.2 hold takes over)
+	if bot._chargeHoldAskAt == nil then
+		bot._chargeHoldAskUntil = nil
+	end
+	print(
+		string.format(
+			"[SHy-SB] t=%.0f spirit_breaker charge-pending-end why=%s waited=%.2f retried=%s target=%s",
+			DotaTime(),
+			why,
+			DotaTime() - pending.at,
+			tostring(pending.retried),
+			shortUnitName(pending.target)
+		)
+	)
+end
+-- Each think with a pending charge order and no charge yet (the charge's modifier and ability phase return earlier).
+-- True: the hold is kept, and this think gives no other order.
+function X.ChargePendingTick()
+	local pending = bot._chargeCastPending
+	if pending == nil then
+		return false
+	end
+	local now = DotaTime()
+	local waited = now - pending.at
+	if not chargeOfDarknessAbility:IsFullyCastable() then
+		X.EndChargePending(chargeOfDarknessAbility:GetCooldownTimeRemaining() > 0 and "cooldown" or "not-castable")
+		return false
+	end
+	if waited > CHARGE_PENDING_CAP then
+		X.EndChargePending("cap")
+		return false
+	end
+	local target = pending.target
+	if not Fu.IsValid(target) or not target:CanBeSeen() or X.ChargeUntargetable(target) then
+		X.EndChargePending("target-lost")
+		return false
+	end
+	bot._chargeHoldAskUntil = math.max(bot._chargeHoldAskUntil or now, now + 0.3)
+	if not pending.retried and waited >= CHARGE_RETRY_AFTER then
+		pending.retried = true
+		print(
+			string.format(
+				"[SHy-SB] t=%.0f spirit_breaker charge-retry target=%s waited=%.2f mode=%d action=%s phase=%s",
+				now,
+				shortUnitName(target),
+				waited,
+				bot:GetActiveMode(),
+				actionType(),
+				tostring(chargeOfDarknessAbility:IsInAbilityPhase())
+			)
+		)
+		bot:Action_UseAbilityOnEntity(chargeOfDarknessAbility, target)
+	end
+	return true
 end
 -- #136 game 102 (maintainer at 6:00: "do spirit breaker use bulldoze when disabled? it should use same rule for
 -- self-dispel for debuff like lotus (before stun/slow/root)"). Bulldoze is status resistance plus speed, not a
