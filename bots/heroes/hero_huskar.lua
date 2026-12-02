@@ -179,8 +179,10 @@ function X.SkillsComplement()
 		bot:ActionQueue_UseAbilityOnEntity(lifeBreakAbility, lifeBreakTarget)
 		return
 	end
-	burningSpearDesire, burningSpearTarget = X.ConsiderW()
+	local spearWhy
+	burningSpearDesire, burningSpearTarget, spearWhy = X.ConsiderW()
 	if burningSpearDesire > 0 then
+		X.LogSpear(burningSpearTarget, spearWhy)
 		bot:Action_ClearActions(true)
 		bot:ActionQueue_UseAbilityOnEntity(burningSpearAbility, burningSpearTarget)
 		return
@@ -323,6 +325,53 @@ function X.ConsiderQ()
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE
+end
+-- Burning Spear casts by hand (before level 7 and the rules below; autocast attacks are not orders and do not show):
+-- [SHy-HUSKAR] t= huskar spear why=harass|lasthit|fight|retarget|jungle|push|other target= hp= targetHp= dist=, when the
+-- why or the target changes, else at most every 5s (maintainer, game 103: "did huskar do the harass?" - no line
+-- told).
+local SPEAR_WHY = {
+	["W对线进攻"] = "harass",
+	["W对线补刀"] = "lasthit",
+	["W修改目标"] = "retarget",
+	["W打野buff"] = "jungle",
+	["W打野消耗"] = "jungle",
+	["W带线"] = "push",
+}
+function X.LogSpear(target, reason)
+	local why = "fight"
+	if type(reason) == "string" then
+		why = "other"
+		for prefix, name in pairs(SPEAR_WHY) do
+			if reason:sub(1, #prefix) == prefix then
+				why = name
+				break
+			end
+		end
+	end
+	local now = DotaTime()
+	local log = X._spearLog
+	if log ~= nil and log.why == why and log.target == target and now < log.at + 5 then
+		return
+	end
+	X._spearLog = { why = why, target = target, at = now }
+	local name, targetHp, dist = "-", -1, -1
+	if Fu.IsValid(target) then
+		name = string.gsub(target:GetUnitName(), "npc_dota_hero_", "")
+		targetHp = Fu.GetHP(target)
+		dist = GetUnitToUnitDistance(bot, target)
+	end
+	print(
+		string.format(
+			"[SHy-HUSKAR] t=%.0f huskar spear why=%s target=%s hp=%.2f targetHp=%.2f dist=%d",
+			now,
+			why,
+			name,
+			Fu.GetHP(bot),
+			targetHp,
+			dist
+		)
+	)
 end
 local lastAutoCastOnTime = 0
 function X.ConsiderW()
