@@ -729,17 +729,11 @@ local function Rebuild(state, team, now)
 				-- Nobody who arrives within eta + Rules.ARRIVE_SLACK: the wave is left to the defend mode (why=nobody-in-time).
 				local pick, kind, blocked = Rules.PickClaimer(candidates, eta, push)
 				if pick == nil and kind == "base-window" then
-					-- The push support stays in the base window (#333, game 103); the defend mode has the tower.
-					LogBaseWindowSkip(
-						state,
-						lane,
-						tier,
-						eta,
-						now,
-						push,
-						blocked ~= nil and ShortName(candidates[blocked].unit) or "-",
-						false
-					)
+					-- The push support stays in the base window (#333, game 103); the defend mode has the tower. Logged
+					-- only where the push pick would have gone (Rules.PushPickWorth), so the line means a kept pusher.
+					if Rules.PushPickWorth(eta, towerHit) then
+						LogBaseWindowSkip(state, lane, tier, eta, now, push, ShortName(candidates[blocked].unit), false)
+					end
 				-- A support out of the push group only for a wave that hurts the tower now (#333, game 102).
 				elseif kind == "push" and not Rules.PushPickWorth(eta, towerHit) then
 					LogSkip(

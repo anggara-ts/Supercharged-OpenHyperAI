@@ -402,3 +402,88 @@ T.test("WaveWatch: claim, take and clear a lone wave (stub)", function()
 		error(err, 0)
 	end
 end)
+
+-- #333, game 103: the base-window wiring in WaveWatch.Update (the window read, the pick skip, the held claim's end).
+T.test("WaveWatch: a base window keeps the push group's support, and ends a claim it held (stub)", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich", time = 1900 })
+	local WaveWatch = require(GetScriptDirectory() .. "/lib/systems/wave_watch")
+	WaveWatch.byTeam = {}
+	T.stub.towers[TEAM_RADIANT][TOWER_MID_1] = T.stub.newUnit({
+		name = "npc_dota_goodguys_tower1_mid",
+		team = TEAM_RADIANT,
+		loc = Vector(-500, -500, 0),
+		maxHp = 1800,
+		hero = false,
+	})
+	-- All five push mid (the enemy mid towers are gone in the stub: the push is at the base, pushTier 4). They stand
+	-- 2300-2700 from the wave: outside the ally radius, a walk inside the eta plus the slack.
+	for i, unit in ipairs(T.stub.teams[TEAM_RADIANT]) do
+		unit._loc = Vector(-1700 - 100 * i, -1300, 0)
+		unit.assignedRole = i
+		unit.GetActiveMode = function()
+			return BOT_MODE_PUSH_TOWER_MID
+		end
+	end
+	for i, unit in ipairs(T.stub.teams[TEAM_DIRE]) do
+		unit._loc = Vector(6000, 5000 + 100 * i, 0)
+	end
+	local creeps = {}
+	for i = 1, 5 do
+		creeps[i] =
+			T.stub.newUnit({ name = "npc_dota_creep_badguys_melee", team = TEAM_DIRE, loc = Vector(50 * i, 0, 0) })
+	end
+	-- #87's window, as Push.AdvantageWindow answers it: why, seconds left, dead enemies, target is a T4 or the Ancient.
+	local pushKey = GetScriptDirectory() .. "/lib/systems/push"
+	local window = nil
+	package.loaded[pushKey] = {
+		AdvantageWindow = function()
+			if window == nil then
+				return nil
+			end
+			return window, 20, 3, true
+		end,
+	}
+	local stubList = GetUnitList
+	GetUnitList = function(listType)
+		if listType == UNIT_LIST_ENEMY_CREEPS then
+			return creeps
+		end
+		return stubList(listType)
+	end
+	local ok, err = pcall(function()
+		local function printedWith(text)
+			for _, line in ipairs(T.stub.printed) do
+				if string.find(line, text, 1, true) then
+					return line
+				end
+			end
+			return nil
+		end
+		window = "dead3"
+		WaveWatch.Update()
+		T.eq(printedWith("wave-watch-error"), nil, "no error: " .. tostring(printedWith("wave-watch-error")))
+		local state = WaveWatch.byTeam[GetTeam()]
+		T.eq(state.claims[LANE_MID], nil, "in the window nobody of the group goes")
+		local line = printedWith("wave-claim-skip why=base-window")
+		T.ok(line ~= nil, "skip printed: " .. table.concat(T.stub.printed, " | "))
+		T.ok(string.find(line, "held=0", 1, true) and string.find(line, "window=adv:dead3", 1, true), line)
+		-- The window ends: a support of the group takes the wave (kind=push).
+		window = nil
+		T.stub.time = T.stub.time + 1.1
+		WaveWatch.Update()
+		local claim = state.claims[LANE_MID]
+		T.ok(claim ~= nil, "claimed without the window: " .. table.concat(T.stub.printed, " | "))
+		T.eq(claim.kind, "push")
+		-- A new window: the claim ends.
+		window = "aegis"
+		T.stub.time = T.stub.time + 1.1
+		WaveWatch.Update()
+		T.eq(state.claims[LANE_MID], nil, "the held claim ended")
+		T.ok(printedWith("held=1") ~= nil, "held=1 printed")
+	end)
+	GetUnitList = stubList
+	package.loaded[pushKey] = nil
+	if not ok then
+		error(err, 0)
+	end
+end)

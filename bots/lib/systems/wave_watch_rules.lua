@@ -191,8 +191,8 @@ local function InTier(tier, c, push)
 	end
 	return pushing and c.inPush == true and not c.core and (push.size or 0) - 1 >= Rules.PUSH_GROUP
 end
--- In a base window (push.base) a support the "push" tier would have sent is not picked: nil, "base-window" and its
--- index come back when nobody else was picked.
+-- In a base window (push.base) a support the "push" tier would have sent in time is not picked: nil, "base-window" and
+-- its index come back when nobody else was picked.
 function Rules.PickClaimer(candidates, eta, push)
 	local limit = eta ~= nil and eta + Rules.ARRIVE_SLACK or math.huge
 	local late = false
@@ -201,7 +201,13 @@ function Rules.PickClaimer(candidates, eta, push)
 	for _, tier in ipairs(PICK_TIERS) do
 		local best, bestSecs = nil, math.huge
 		for i, c in ipairs(candidates or {}) do
-			if tier == "push" and unblocked ~= nil and blocked == nil and InTier(tier, c, unblocked) then
+			if
+				tier == "push"
+				and unblocked ~= nil
+				and blocked == nil
+				and (c.secs or math.huge) <= limit
+				and InTier(tier, c, unblocked)
+			then
 				blocked = i
 			end
 			if InTier(tier, c, push) then
