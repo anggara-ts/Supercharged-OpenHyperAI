@@ -90,6 +90,7 @@ local function installProjectile(Fu)
 				and GetUnitToLocationDistance(unit, projectile.location) < range
 				and (projectile.caster == nil or projectile.caster:GetTeam() ~= GetTeam())
 				and (projectile.ability ~= nil and not Fu.IsOnlyProjectileSpell(projectile.ability:GetName()) and (projectile.ability:GetName() ~= "medusa_mystic_snake" or projectile.caster == nil or projectile.caster:GetUnitName() == "npc_dota_hero_medusa"))
+				and not Fu.IsEndedChargeProjectile(unit, projectile)
 				and (accept == nil or accept(projectile))
 			then
 				return projectile
@@ -111,6 +112,7 @@ local function installProjectile(Fu)
 				and (projectile.ability:GetBehavior() == ABILITY_BEHAVIOR_UNIT_TARGET or not Fu.IsOnlyProjectileSpell(
 					projectile.ability:GetName()
 				))
+				and not Fu.IsEndedChargeProjectile(unit, projectile)
 				and (accept == nil or accept(projectile))
 			then
 				return projectile
@@ -214,6 +216,39 @@ local function installProjectile(Fu)
 		end
 		local ok, name = pcall(projectile.ability.GetName, projectile.ability)
 		return ok and name == "spirit_breaker_charge_of_darkness"
+	end
+	-- (game 106 fix) A charge projectile whose Spirit Breaker no longer charges: the listed projectile outlives a
+	-- cancelled charge (game 106 t=1612 and t=1741: Viper's Lotus Orb on Death Prophet and her own Eul's answered
+	-- spirit_breaker_charge_of_darkness why=projectile kind=tracking after he had cancelled, 475 and 990-1230 from
+	-- her). Ended only when he is seen and his own modifier_spirit_breaker_charge_of_darkness is gone (the modifier
+	-- Fu.IncomingCharge reads); an unseen caster keeps the projectile (a charge from the fog is still dodged).
+	-- [SHy-DODGE] t= <hero> dodge-skip why=charge-ended target= dist= (the reading bot, at most every 3s).
+	function Fu.IsEndedChargeProjectile(unit, projectile)
+		if not Fu.IsChargeTrackingProjectile(projectile) then
+			return false
+		end
+		local caster = projectile.caster
+		if caster == nil or caster:IsNull() or not caster:CanBeSeen() then
+			return false
+		end
+		if caster:HasModifier("modifier_spirit_breaker_charge_of_darkness") then
+			return false
+		end
+		local reader = GetBot()
+		local now = DotaTime()
+		if reader ~= nil and now >= (reader._chargeEndedSkipLogAt or -99) then
+			reader._chargeEndedSkipLogAt = now + 3
+			print(
+				string.format(
+					"[SHy-DODGE] t=%.0f %s dodge-skip why=charge-ended target=%s dist=%.0f",
+					now,
+					(string.gsub(reader:GetUnitName(), "npc_dota_hero_", "")),
+					unit == reader and "self" or (string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
+					GetUnitToUnitDistance(unit, caster)
+				)
+			)
+		end
+		return true
 	end
 	function Fu.IsChargeInTrackingProjectiles(unit)
 		local okList, projectiles = pcall(unit.GetIncomingTrackingProjectiles, unit)

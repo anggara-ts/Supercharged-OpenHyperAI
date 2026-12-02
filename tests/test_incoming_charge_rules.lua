@@ -200,3 +200,35 @@ T.test("incoming charge: a listed charge, one dodge per charge across both reads
 	Stub.time = 702.1
 	T.eq(Usage.ChargeDodged(bot), false, "the hold ends")
 end)
+
+-- Game 106 t=1612 and t=1741: the listed charge outlived a cancelled charge, and Viper's Lotus Orb on Death Prophet and
+-- her own Eul's answered it. The finders keep a charge projectile only while its seen caster still charges.
+T.test("incoming charge: a cancelled charge's projectile draws no dodge (game 106)", function()
+	local bot = Stub.reset({ hero = "npc_dota_hero_lich", time = 800 })
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	local breaker = charging(bot, 300, 800)
+	local chargeAbility = Stub.newAbility("spirit_breaker_charge_of_darkness", breaker, false)
+	local listed = {
+		ability = chargeAbility,
+		caster = breaker,
+		is_attack = false,
+		is_dodgeable = true,
+		location = breaker._loc,
+	}
+	bot.GetIncomingTrackingProjectiles = function()
+		return { listed }
+	end
+	T.eq(Fu.FindUnitTargetProjectileIncoming(bot, 2000), listed, "still charging: listed")
+	breaker.HasModifier = function()
+		return false
+	end
+	Stub.printed = {}
+	T.eq(Fu.FindUnitTargetProjectileIncoming(bot, 2000), nil, "the charge ended: not a threat")
+	T.ok(printedWith("dodge-skip why=charge-ended target=self") ~= "", "the skip line")
+	T.eq(Fu.IsUnitTargetProjectileIncoming(bot, 2000), false, "the hero files' check too")
+	-- an unseen caster: kept (a charge from the fog is still dodged)
+	breaker.CanBeSeen = function()
+		return false
+	end
+	T.eq(Fu.FindUnitTargetProjectileIncoming(bot, 2000), listed, "unseen caster: kept")
+end)
