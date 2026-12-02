@@ -319,18 +319,38 @@ end
 RetreatRules.LEAVE_HOLD = 3
 RetreatRules.LEAVE_RENEW = 1
 RetreatRules.LEAVE_HOLD_MAX = 9
+-- Game 105 fix (#330): inside the first 3s an even count keeps the hold too (Huskar 30:35 left with 3 of ours against
+-- 4, backed into a fourth ally, and the hold dropped at 4 against 4 about 2s in: defend 0.60 at 30:37, attack 0.95 at
+-- 30:38, a new leave at 30:39 against 5). Only our side ahead ends it early; a hit renews it only while outnumbered.
+-- A drop returns its why: "free-kill", "ahead" (inside the 3s), "even" / "stronger" / "cap" (past them), "no-start".
 function RetreatRules.LeaveHoldKeep(now, untilAt, startedAt, freeKill, stronger, pressure, allies, hit)
-	if untilAt == nil or freeKill or (pressure or 0) <= (allies or 1) then
+	if untilAt == nil then
 		return false, nil, nil
 	end
+	if freeKill then
+		return false, nil, "free-kill"
+	end
+	pressure, allies = pressure or 0, allies or 1
 	if now < untilAt then
-		if hit then
+		if pressure < allies then
+			return false, nil, "ahead"
+		end
+		if hit and pressure > allies then
 			untilAt = math.max(untilAt, now + RetreatRules.LEAVE_HOLD)
 		end
 		return true, untilAt, "held"
 	end
-	if stronger or startedAt == nil or now - startedAt >= RetreatRules.LEAVE_HOLD_MAX then
-		return false, nil, nil
+	if pressure <= allies then
+		return false, nil, "even"
+	end
+	if stronger then
+		return false, nil, "stronger"
+	end
+	if startedAt == nil then
+		return false, nil, "no-start"
+	end
+	if now - startedAt >= RetreatRules.LEAVE_HOLD_MAX then
+		return false, nil, "cap"
 	end
 	return true, now + RetreatRules.LEAVE_RENEW, "extended"
 end
@@ -411,6 +431,39 @@ function RetreatRules.HardRetreatOutnumbered(allies, visible, recent, hp, hit, s
 		return allies <= 1 and pressure >= 2 or pressure >= allies + 1 and not stronger
 	end
 	return hit and visible >= allies + 2 and not stronger
+end
+
+-- Huskar's HP rewrite (mode_retreat_generic.lua, Berserker's Blood level 3+): HP above 0.2 with HP regen above 30 reads
+-- as full HP ("regen"), and HP under 0.3 with an Armlet and no enemy hero within 1600 too ("armlet"). Game 105, 22:49-
+-- 22:54: Huskar's retreat read desire 0.00 at hp 0.25 (the full-HP formula's answer) right after a duel leave and a
+-- retreat hold, he went back to push mid at hp 0.27 and 0.09 with no enemy hero within 1600, and Sniper's Assassinate
+-- killed him from 1877 away. Now no rewrite for HUSKAR_REWRITE_WAIT seconds after a retreat or a leave, nor while an
+-- enemy hero was seen within HUSKAR_REWRITE_SEEN in the last HUSKAR_REWRITE_WAIT seconds. Both numbers are the game
+-- 105 review's choice. An attack mode at 0.95 still beats the unrewritten desire, so a fight he is in goes on.
+--   hp, regen      the HP ratio and HP regen per second; armlet: he holds item_armlet
+--   enemiesNear    enemy heroes within 1600 (the retreat mode's count)
+--   sinceRetreat   seconds since the last retreat or leave (nil: none); seenNear: enemy heroes seen within 2000 in 5s
+-- Returns rewrite (true: read as full HP), why ("regen", "armlet"; nil: the rule does not apply), block (nil, or
+-- "recent-retreat", "enemy-seen").
+RetreatRules.HUSKAR_REWRITE_WAIT = 5
+RetreatRules.HUSKAR_REWRITE_SEEN = 2000
+function RetreatRules.HuskarHpRewrite(hp, regen, armlet, enemiesNear, sinceRetreat, seenNear)
+	local why = nil
+	if (hp or 0) > 0.2 and (regen or 0) > 30 then
+		why = "regen"
+	elseif (hp or 1) < 0.3 and (enemiesNear or 0) == 0 and armlet then
+		why = "armlet"
+	end
+	if why == nil then
+		return false, nil, nil
+	end
+	if sinceRetreat ~= nil and sinceRetreat < RetreatRules.HUSKAR_REWRITE_WAIT then
+		return false, why, "recent-retreat"
+	end
+	if (seenNear or 0) > 0 then
+		return false, why, "enemy-seen"
+	end
+	return true, why, nil
 end
 
 return RetreatRules

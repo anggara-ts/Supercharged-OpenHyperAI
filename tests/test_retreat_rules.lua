@@ -419,13 +419,57 @@ T.test("hard retreat: the leave hold goes on while they outnumber us, up to 9s (
 	T.eq(why, "extended")
 	T.eq((R.LeaveHoldKeep(109, 109, 100, false, false, 5, 3, false)), false, "9s from the leave: dropped")
 	T.eq((R.LeaveHoldKeep(103, 103, 100, false, true, 5, 3, false)), false, "our side stronger: no extension")
-	T.eq((R.LeaveHoldKeep(101, 103, 100, false, false, 3, 3, false)), false, "no longer outnumbered")
+	-- Game 105 fix: inside the 3s an even count keeps the hold; only our side ahead ends it early.
+	keep, untilAt, why = R.LeaveHoldKeep(101, 103, 100, false, false, 3, 3, false)
+	T.eq(keep, true, "Huskar 30:37: 4 against 4 inside the 3s, the hold stays")
+	T.eq(why, "held")
+	T.eq(
+		select(2, R.LeaveHoldKeep(101, 103, 100, false, false, 3, 3, true)),
+		103,
+		"an even count: a hit does not renew"
+	)
+	keep, untilAt, why = R.LeaveHoldKeep(101, 103, 100, false, false, 2, 3, false)
+	T.eq(keep, false, "our side ahead inside the 3s: dropped")
+	T.eq(why, "ahead")
+	T.eq(select(3, R.LeaveHoldKeep(103, 103, 100, false, false, 3, 3, false)), "even", "past the 3s, even: dropped")
+	T.eq(select(3, R.LeaveHoldKeep(103, 103, 100, false, true, 5, 3, false)), "stronger")
+	T.eq(select(3, R.LeaveHoldKeep(109, 109, 100, false, false, 5, 3, false)), "cap")
 	T.eq((R.LeaveHoldKeep(101, 103, 100, true, false, 5, 3, false)), false, "a free kill")
+	T.eq(select(3, R.LeaveHoldKeep(101, 103, 100, true, false, 5, 3, false)), "free-kill")
 	T.eq((R.LeaveHoldKeep(103, 103, nil, false, false, 5, 3, false)), false, "start unknown: no extension")
 	T.eq((R.LeaveHoldKeep(101, nil, 100, false, false, 5, 3, false)), false, "no hold")
 	local src = T.read("bots/mode_retreat_generic.lua")
 	T.ok(string.find(src, "bot._outnumberedLeaveAt = now", 1, true) ~= nil, "the leave start is kept")
 	T.ok(string.find(src, "leave-hold-extend", 1, true) ~= nil, "logged")
+	T.ok(string.find(src, "leave-hold-end why=%s", 1, true) ~= nil, "the end is logged with its why")
+end)
+
+-- Game 105 fix (#330): Huskar's retreat read 0.00 at hp 0.25 after a leave and pushed on to his death at 22:54.
+T.test("retreat: Huskar's Berserker's Blood HP rewrite waits after a retreat and near enemies (game 105)", function()
+	local R = rules()
+	-- hp, regen, armlet, enemiesNear, sinceRetreat, seenNear
+	local rewrite, why, block = R.HuskarHpRewrite(0.27, 35, true, 0, 2, 0)
+	T.eq(rewrite, false, "22:51: 2s after the retreat hold, no rewrite")
+	T.eq(why, "regen")
+	T.eq(block, "recent-retreat")
+	rewrite, why, block = R.HuskarHpRewrite(0.09, 10, true, 0, 4, 0)
+	T.eq(rewrite, false, "22:53 at hp 0.09: the armlet rewrite waits too")
+	T.eq(why, "armlet")
+	T.eq(block, "recent-retreat")
+	rewrite, why, block = R.HuskarHpRewrite(0.25, 35, false, 0, 10, 1)
+	T.eq(why, "regen")
+	T.eq(rewrite, false, "Sniper seen within 2000 in the last 5s: no rewrite")
+	T.eq(block, "enemy-seen")
+	T.eq((R.HuskarHpRewrite(0.25, 35, false, 0, 10, 0)), true, "long after a retreat, no enemy seen: rewrite")
+	T.eq((R.HuskarHpRewrite(0.25, 35, false, 0, nil, 0)), true, "no retreat yet: rewrite")
+	T.eq((R.HuskarHpRewrite(0.25, 35, false, 0, 5, 0)), true, "5s after: rewrite")
+	rewrite, why = R.HuskarHpRewrite(0.15, 35, false, 0, nil, 0)
+	T.eq(rewrite, false, "hp 0.15 without an Armlet: the rule does not apply")
+	T.eq(why, nil)
+	T.eq(select(2, R.HuskarHpRewrite(0.25, 20, true, 1, nil, 0)), nil, "armlet branch needs no enemy within 1600")
+	local src = T.read("bots/mode_retreat_generic.lua")
+	T.ok(string.find(src, "RetreatRules.HuskarHpRewrite(", 1, true) ~= nil, "the mode asks")
+	T.ok(string.find(src, "bb-rewrite why=%s apply=%s block=%s", 1, true) ~= nil, "logged with regen= and why=")
 end)
 
 -- Game 103 fix (#330 item 1): the laning creep-aggro retreat (tag 369) is held 2s from its start.

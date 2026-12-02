@@ -559,6 +559,25 @@ local function HardRetreatDesire(lastStand)
 			end
 			return RetreatRules.OUTNUMBERED_LEAVE_DESIRE, 202
 		end
+		-- Game 105 fix (#330): the hold's end and why, once per leave (Huskar 30:35: it ended about 2s in with no line).
+		pcall(
+			print,
+			string.format(
+				"[SHy-RETREAT] t=%.0f %s leave-hold-end why=%s pressure=%d visible=%d allies=%d age=%.1f left=%.1f hit=%s stronger=%s hp=%.2f mode=%d",
+				now,
+				HeroName(),
+				tostring(keepWhy),
+				pressure,
+				enemiesNearby,
+				alliesNearby,
+				now - (bot._outnumberedLeaveAt or now),
+				bot._outnumberedLeaveUntil - now,
+				tostring(hit),
+				tostring(stronger),
+				hpRatio,
+				activeMode or -1
+			)
+		)
 		bot._outnumberedLeaveUntil = nil
 		bot._outnumberedLeaveAt = nil
 	end
@@ -1508,11 +1527,71 @@ function GetDesireHelper()
 	if botName == "npc_dota_hero_huskar" and not bot:HasModifier("modifier_item_spirit_vessel_damage") then
 		local berserkersBloodAbility = bot:GetAbilityByName("huskar_berserkers_blood")
 		if berserkersBloodAbility and berserkersBloodAbility:IsTrained() and berserkersBloodAbility:GetLevel() >= 3 then
-			if hpRatio > 0.2 and healthRegen > 30 then
+			-- Game 105 fix (#330): not right after a retreat or a leave, nor with an enemy hero seen within 2000 in
+			-- the last 5s (RetreatRules.HuskarHpRewrite; 22:51 he pushed at hp 0.27 / 0.09 and Sniper killed him).
+			-- The last retreat or leave: the end of the duel leave lift, of the leave / hard / creep-low holds, or of
+			-- the retreat hold (DuelRules.HOLD_SECONDS = 2 from its start). Event times, not "retreat was active": a
+			-- blocked rewrite keeps retreat up, which must not block it again.
+			local now = DotaTime()
+			local lastRetreat = math.max(
+				bot._duelLeaveUntil or -999,
+				bot._outnumberedLeaveUntil or -999,
+				bot._hardRetreatUntil or -999,
+				bot._creepLowUntil or -999,
+				bot._retreatHeldDesire ~= nil
+						and bot._retreatHeldDesire.startedAt ~= nil
+						and bot._retreatHeldDesire.startedAt + 2
+					or -999
+			)
+			local hasArmlet = Fu.HasItem(bot, "item_armlet")
+			local seenNear = 0
+			if hpRatio > 0.2 and healthRegen > 30 or hpRatio < 0.3 and #enemyHeroes == 0 and hasArmlet then
+				seenNear = #Fu.GetLastSeenEnemiesNearLoc(
+					bot:GetLocation(),
+					RetreatRules.HUSKAR_REWRITE_SEEN,
+					RetreatRules.HUSKAR_REWRITE_WAIT
+				)
+			end
+			local hpBefore = hpRatio
+			local rewrite, rewriteWhy, rewriteBlock = RetreatRules.HuskarHpRewrite(
+				hpRatio,
+				healthRegen,
+				hasArmlet,
+				#enemyHeroes,
+				lastRetreat > -999 and now - lastRetreat or nil,
+				seenNear
+			)
+			if rewrite then
 				hpRatio = 1
 			end
-			if hpRatio < 0.3 and (#enemyHeroes == 0 and Fu.HasItem(bot, "item_armlet")) then
-				hpRatio = 1
+			-- [SHy-RETREAT] bb-rewrite: on a change of why / block (at most once a second), else every 3s while it applies.
+			if rewriteWhy ~= nil then
+				local state = rewriteWhy .. "/" .. tostring(rewriteBlock)
+				if
+					now >= (bot._huskarRewriteLogAt or -999)
+					or state ~= bot._huskarRewriteLast and now >= (bot._huskarRewriteChangeAt or -999)
+				then
+					bot._huskarRewriteLogAt = now + 3
+					bot._huskarRewriteChangeAt = now + 1
+					bot._huskarRewriteLast = state
+					pcall(
+						print,
+						string.format(
+							"[SHy-RETREAT] t=%.0f %s bb-rewrite why=%s apply=%s block=%s hp=%.2f regen=%.1f enemies=%d seen=%d since=%.1f mode=%d",
+							now,
+							HeroName(),
+							rewriteWhy,
+							rewrite and "yes" or "no",
+							rewriteBlock or "-",
+							hpBefore,
+							healthRegen or 0,
+							#enemyHeroes,
+							seenNear,
+							lastRetreat > -999 and now - lastRetreat or -1,
+							activeMode or -1
+						)
+					)
+				end
 			end
 		end
 	end
