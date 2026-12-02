@@ -550,6 +550,8 @@ local function TakeTimeNeeded(roshanLocation)
 					eta = eta,
 					walk = RoshanRules.WalkSeconds(GetUnitToLocationDistance(ally, rally), MoveSpeed(ally)),
 					dps = hit,
+					-- Spell damage on Roshan (#12, game 103 fix 6; RoshanRules.SpellDps).
+					spellDps = require(GetScriptDirectory() .. "/lib/systems/roshan_spells").SpellDps(ally),
 					hp = ally:GetHealth(),
 					maxHp = ally:GetMaxHealth(),
 					roshDps = RoshanDpsOn(ally),
@@ -558,7 +560,7 @@ local function TakeTimeNeeded(roshanLocation)
 		end
 	end
 	if #etas == 0 then
-		return 999, 999, 999, {}, 0, 1, 1
+		return 999, 999, 999, {}, 0, 1, 1, 0
 	end
 	table.sort(etas, function(first, second)
 		return first.eta < second.eta
@@ -568,11 +570,12 @@ local function TakeTimeNeeded(roshanLocation)
 	-- the first n. With only the first two, the estimate jumped as soon as the walk started and
 	-- the closest heroes changed (game 014: called at need=31, dropped 5s later at need=55;
 	-- 19 calls, 19 drops, no Roshan all game).
-	local groupDps = 0
+	local groupDps, spellDps = 0, 0
 	local members = {}
 	for wasRoshanAlive = 1, #etas do
 		if wasRoshanAlive <= gatherCount or etas[wasRoshanAlive].eta <= etas[gatherCount].eta + 15 then
 			groupDps = groupDps + etas[wasRoshanAlive].dps
+			spellDps = spellDps + (etas[wasRoshanAlive].spellDps or 0)
 			members[#members + 1] = etas[wasRoshanAlive]
 		end
 	end
@@ -586,12 +589,25 @@ local function TakeTimeNeeded(roshanLocation)
 	-- (RoshanRules.GroupFit) uses RoshanRules.HitDps, which game 091 measured at about a quarter (#12): left as it is
 	-- until a game shows the call windows with the fit's new numbers.
 	local killTime = math.max(8, math.min(60, roshHp / math.max(1, groupDps * 0.5)))
-	return etas[gatherCount].eta + killTime, etas[gatherCount].eta, killTime, members, groupDps, roshHp, roshMax
+	return etas[gatherCount].eta + killTime,
+		etas[gatherCount].eta,
+		killTime,
+		members,
+		groupDps,
+		roshHp,
+		roshMax,
+		spellDps
 end
 -- The group coming can tank Roshan to half HP (RoshanRules.GroupFit, #12 game 068). Returns ok, why.
 local function GroupFitsTake(roshanLocation)
-	local _, _, _, members, groupDps, roshHp, roshMax = TakeTimeNeeded(roshanLocation)
-	local ok, why = RoshanRules.GroupFit({ members = members, groupDps = groupDps, roshHp = roshHp, roshMax = roshMax })
+	local _, _, _, members, groupDps, roshHp, roshMax, spellDps = TakeTimeNeeded(roshanLocation)
+	local ok, why = RoshanRules.GroupFit({
+		members = members,
+		groupDps = groupDps,
+		spellDps = spellDps,
+		roshHp = roshHp,
+		roshMax = roshMax,
+	})
 	return ok, why, #members
 end
 -- The same fit with the allies in Roshan mode within COMMIT_RANGE at the commit (#12, game 069 20:17-21:14: the call
@@ -599,6 +615,7 @@ end
 -- left out a fifth hero 2150-2240 away, so the tank read 15-16 against a half of 25-29). Returns ok, why, count.
 local function GroupFitAt(roshanLocation)
 	local members, groupDps, names = {}, 0, {}
+	local spellDps = 0
 	local players = GetTeamPlayers(GetTeam())
 	local asked = HumanAskedRoshan()
 	local left = KillWindow.WindowLeft()
@@ -619,6 +636,7 @@ local function GroupFitAt(roshanLocation)
 			local hit = (secondsPerAttack ~= nil and secondsPerAttack > 0) and ally:GetAttackDamage() / secondsPerAttack
 				or 0
 			groupDps = groupDps + hit
+			spellDps = spellDps + require(GetScriptDirectory() .. "/lib/systems/roshan_spells").SpellDps(ally)
 			members[#members + 1] = { hp = ally:GetHealth(), maxHp = ally:GetMaxHealth(), roshDps = RoshanDpsOn(ally) }
 			names[#names + 1] = string.format(
 				"%s:%.2f",
@@ -641,7 +659,13 @@ local function GroupFitAt(roshanLocation)
 			armor = string.format("%.1f", value)
 		end
 	end
-	local ok, why = RoshanRules.GroupFit({ members = members, groupDps = groupDps, roshHp = roshHp, roshMax = roshMax })
+	local ok, why = RoshanRules.GroupFit({
+		members = members,
+		groupDps = groupDps,
+		spellDps = spellDps,
+		roshHp = roshHp,
+		roshMax = roshMax,
+	})
 	return ok, why .. " armor=" .. armor .. " members=" .. (#names > 0 and table.concat(names, ",") or "-"), #members
 end
 -- Roshan's HP ratio: seen now (remembered per team), or last seen within 10s while he is alive (#12, game 069 24:18:
@@ -1226,6 +1250,9 @@ function Think()
 	end
 	local function AttackRoshanOrMove()
 		if isInPit and Fu.Utils.IsValidUnit(roshan) and Fu.CanBeAttacked(roshan) then
+			if require(GetScriptDirectory() .. "/lib/systems/roshan_spells").Think(bot, roshan) then
+				return
+			end
 			bot:Action_AttackUnit(roshan, true)
 		else
 			MoveToPit()
@@ -1625,6 +1652,11 @@ function Think()
 		return
 	end
 	if Fu.Utils.IsValidUnit(roshan) and Fu.CanBeAttacked(roshan) then
+		-- Roshan's spell block: the probe, and one bot pops it with its cheapest unit-target spell (#12, game 103 fix 7;
+		-- bots/lib/systems/roshan_spells.lua).
+		if require(GetScriptDirectory() .. "/lib/systems/roshan_spells").Think(bot, roshan) then
+			return
+		end
 		bot:Action_AttackUnit(roshan, true)
 	else
 		bot:Action_MoveToLocation(roshanLocation + RandomVector(50))

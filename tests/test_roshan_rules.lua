@@ -279,3 +279,70 @@ T.test("pit held: their team seen at the pit lately makes the gather unsafe", fu
 	T.ok(not R.PitHeld(2, 0), "two are not their team")
 	T.ok(not R.PitHeld(nil, nil), "nothing known")
 end)
+
+-- #12, game 103 fix 6 (maintainer: "for roshan, count spell damage too"). npc_units "npc_dota_roshan"
+-- MagicalResistance 55, ArmorPhysical 30.
+T.test("spell damage on Roshan: resistances and cooldowns (game 103 fix 6)", function()
+	local R = rules()
+	T.eq(R.MAGIC_RESIST, 0.55)
+	-- 300 magical every 10s: 300 * 0.45 / 10 = 13.5 per second.
+	T.near(R.SpellDps({ { damage = 300, cooldown = 10, damageType = "magical" } }), 13.5, 1e-9, "magical")
+	T.near(R.SpellDps({ { damage = 200, cooldown = 8, damageType = "pure" } }), 25, 1e-9, "pure stays as is")
+	T.near(
+		R.SpellDps({ { damage = 280, cooldown = 4, damageType = "physical" } }),
+		70 / 2.8,
+		1e-9,
+		"physical: his armor"
+	)
+	T.near(
+		R.SpellDps({ { damage = 100, cooldown = 0.5, damageType = "pure" } }),
+		100,
+		1e-9,
+		"a cooldown under 1s counts 1s"
+	)
+	T.eq(R.SpellDps({ { damage = 0, cooldown = 5 } }), 0, "no damage value")
+	T.eq(R.SpellDps(nil), 0, "no spells")
+	-- Added after the right-click: 1000 right-click (230 after regeneration) and 100 spell damage.
+	T.near(R.HitDps(1000, 100), 330, 1e-6, "right-click and spells")
+	T.near(R.HitDps(1000), 230, 1e-6, "no spells: as before")
+	T.near(R.HalfTime(10000, 10000, 1000, 100), 5000 / 330, 1e-6, "spells shorten the time to half")
+end)
+
+T.test("the group fit counts spell damage and logs it (game 103 25:00 tank=22 half=31)", function()
+	local R = rules()
+	local members = {}
+	for _ = 1, 5 do
+		members[#members + 1] = { hp = 2000, maxHp = 2000, roshDps = 170 }
+	end
+	local s = { members = members, groupDps = 1000, roshHp = 9000, roshMax = 9000 }
+	local _, _, plain = R.GroupFit(s)
+	s.spellDps = 150
+	local _, why, withSpells = R.GroupFit(s)
+	T.ok(withSpells.half < plain.half, "spells shorten the half")
+	T.eq(withSpells.spellDps, 150)
+	T.ok(string.find(why, "spellDps=150", 1, true) ~= nil, why)
+end)
+
+-- #12, game 103 fix 7 (maintainer: "can bot cast cheap single unit target spell first for roshan to break the spell
+-- block?"). npc_abilities "roshan_spell_block": passive, AbilityCooldown 15.
+T.test("spell block: the cheapest ready short-cooldown spell pops it (game 103 fix 7)", function()
+	local R = rules()
+	local pick = R.SpellBlockPopper({
+		{ id = 3, mana = 120, cooldown = 12, ready = true },
+		{ id = 1, mana = 90, cooldown = 8, ready = true },
+		{ id = 2, mana = 50, cooldown = 100, ready = true, ultimate = true },
+		{ id = 4, mana = 40, cooldown = 30, ready = true },
+		{ id = 5, mana = 30, cooldown = 10, ready = true, channel = true },
+		{ id = 6, mana = 20, cooldown = 10, ready = false },
+	})
+	T.eq(pick.id, 1, "90 mana, 8s: no ultimate, no 30s cooldown, no channel, not one on cooldown")
+	T.eq(
+		R.SpellBlockPopper({
+			{ id = 4, mana = 90, ready = true, cooldown = 5 },
+			{ id = 2, mana = 90, ready = true, cooldown = 5 },
+		}).id,
+		2,
+		"a tie: the lower id"
+	)
+	T.eq(R.SpellBlockPopper({}), nil, "nobody")
+end)

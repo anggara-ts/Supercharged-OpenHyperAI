@@ -63,14 +63,75 @@ end
 RoshanRules.ARMOR_THROUGH = RoshanRules.ArmorThrough(RoshanRules.BASE_ARMOR)
 
 -- HP per second the group's right-click (groupDps, before armor) takes off Roshan, after his regeneration (0 or more).
-function RoshanRules.HitDps(groupDps)
-	return math.max(0, (groupDps or 0) * RoshanRules.ARMOR_THROUGH * RoshanRules.HIT_SHARE - RoshanRules.REGEN)
+-- spellDps: the group's spell damage per second after his resistances (RoshanRules.SpellDps; nil: none), added as is.
+function RoshanRules.HitDps(groupDps, spellDps)
+	return math.max(
+		0,
+		(groupDps or 0) * RoshanRules.ARMOR_THROUGH * RoshanRules.HIT_SHARE + (spellDps or 0) - RoshanRules.REGEN
+	)
 end
 
 -- Seconds until Roshan is down to STAY_BELOW of his HP (0 when he is there already).
-function RoshanRules.HalfTime(roshHp, roshMax, groupDps)
+function RoshanRules.HalfTime(roshHp, roshMax, groupDps, spellDps)
 	local max = math.max(1, roshMax or roshHp or 1)
-	return math.max(0, (roshHp or max) - RoshanRules.STAY_BELOW * max) / math.max(1, RoshanRules.HitDps(groupDps))
+	return math.max(0, (roshHp or max) - RoshanRules.STAY_BELOW * max)
+		/ math.max(1, RoshanRules.HitDps(groupDps, spellDps))
+end
+
+-- Spell damage on Roshan (#12, maintainer 2026-12-02: "for roshan, count spell damage too"; game 103 25:00 and 30:16:
+-- `drop why=commit-fit tank-short(tank=22,half=31,n=5)` with five at full HP, and the fit counted right-clicks only).
+-- Roshan's resistances: 7.42 npc_units "npc_dota_roshan" MagicalResistance 55 and ArmorPhysical 30 (pak01_dir.vpk,
+-- read 2026-12-02). spells: { { damage = one cast's damage, cooldown = seconds, damageType = "magical" | "pure" |
+-- "physical" }, ... }, the casters' learned damaging spells that can hit him (bots/lib/systems/roshan_spells.lua picks
+-- them: no ultimates, no self buffs or heals). Each counts once per max(cooldown, 1) seconds: an upper bound (a bot
+-- does not cast every spell on cooldown), so the fit line logs it apart (spellDps=) to be measured. Returns the HP per
+-- second the spells take off him.
+RoshanRules.MAGIC_RESIST = 0.55
+function RoshanRules.SpellDps(spells)
+	local total = 0
+	for _, spell in ipairs(spells or {}) do
+		local damage = spell.damage or 0
+		if damage > 0 then
+			local through = 1
+			if spell.damageType == "magical" then
+				through = 1 - RoshanRules.MAGIC_RESIST
+			elseif spell.damageType == "physical" then
+				through = RoshanRules.ARMOR_THROUGH
+			end
+			total = total + damage * through / math.max(1, spell.cooldown or 1)
+		end
+	end
+	return total
+end
+
+-- Roshan's Spell Block (#12, maintainer 2026-12-02: "can bot cast cheap single unit target spell first for roshan to
+-- break the spell block?"). 7.42 npc_abilities "roshan_spell_block": DOTA_ABILITY_BEHAVIOR_PASSIVE, AbilityCooldown
+-- 15.0 (pak01_dir.vpk, read 2026-12-02). Our cast check (Fu.CanCastOnTargetAdvanced) refuses a target holding
+-- modifier_roshan_spell_block, so while it shows nobody lands a single-target spell on him. One bot pops it with its
+-- cheapest spell. candidates: { { id = player id, mana = the spell's mana cost, cooldown = its full cooldown,
+-- ready = castable now, ultimate = true/false, channel = true/false }, ... }. Not an ultimate, not a channelled spell,
+-- cooldown SPELL_BLOCK_POP_CD or less (a choice: the block is back in 15s, so a long-cooldown spell is wasted on it).
+-- Returns the chosen candidate (lowest mana, then lowest player id) or nil.
+RoshanRules.SPELL_BLOCK_POP_CD = 20
+function RoshanRules.SpellBlockPopper(candidates)
+	local best = nil
+	for _, c in ipairs(candidates or {}) do
+		if
+			c.ready
+			and not c.ultimate
+			and not c.channel
+			and (c.cooldown or math.huge) <= RoshanRules.SPELL_BLOCK_POP_CD
+		then
+			if
+				best == nil
+				or (c.mana or 0) < (best.mana or 0)
+				or (c.mana or 0) == (best.mana or 0) and (c.id or 0) < (best.id or 0)
+			then
+				best = c
+			end
+		end
+	end
+	return best
 end
 -- Finishing a low Roshan with nobody contesting (#12, game 088: Dire had him at 18-20% and Radiant at 34-35% with
 -- foes=0 near the pit; heroes he had focused stepped out a little, the few-hitters and finish-unsafe checks dropped
@@ -178,7 +239,8 @@ end
 --   s.members: { { hp = HP, maxHp = max HP, roshDps = Roshan's damage per second on this hero }, ... } (the heroes
 --     the take time counts)
 --   s.roshHp, s.roshMax: Roshan's HP; s.groupDps: the members' right-click damage per second before his armor
---     (RoshanRules.HitDps turns it into the HP he loses)
+--     (RoshanRules.HitDps turns it into the HP he loses); s.spellDps: their spell damage per second after his
+--     resistances (RoshanRules.SpellDps; nil: none)
 -- The members' HP above the leave line is the group's tanking pool: Roshan hits one hero at a time (the average of
 -- roshDps) and his Slam hits everyone. The pool must last until Roshan is at half HP, after which nobody leaves.
 -- Returns ok, why, numbers { avg, tank, half, low, hit }.
@@ -209,36 +271,38 @@ function RoshanRules.GroupFit(s)
 	local avg = ratioSum / n
 	local drain = dpsSum / n + RoshanRules.SLAM_DPS * n
 	local tank = pool / math.max(1, drain)
-	local toHalf = RoshanRules.HalfTime(s.roshHp, s.roshMax, s.groupDps)
-	local hit = RoshanRules.HitDps(s.groupDps)
-	local numbers = { avg = avg, tank = tank, half = toHalf, low = low or 0, hit = hit }
+	local toHalf = RoshanRules.HalfTime(s.roshHp, s.roshMax, s.groupDps, s.spellDps)
+	local hit = RoshanRules.HitDps(s.groupDps, s.spellDps)
+	local numbers = { avg = avg, tank = tank, half = toHalf, low = low or 0, hit = hit, spellDps = s.spellDps or 0 }
 	if avg < (s.minAvg or RoshanRules.MIN_AVG_HP) then
 		return false, string.format("group-hurt(avg=%.2f,n=%d)", avg, n), numbers
 	end
 	if not RoshanRules.TankCovers(tank, toHalf) then
 		return false,
 			string.format(
-				"tank-short(tank=%.0f,half=%.0f,avg=%.2f,n=%d,low=%.0f,dps=%.0f,hit=%.0f)",
+				"tank-short(tank=%.0f,half=%.0f,avg=%.2f,n=%d,low=%.0f,dps=%.0f,hit=%.0f,spellDps=%.0f)",
 				tank,
 				toHalf,
 				avg,
 				n,
 				low or 0,
 				s.groupDps or 0,
-				hit
+				hit,
+				s.spellDps or 0
 			),
 			numbers
 	end
 	return true,
 		string.format(
-			"group(tank=%.0f,half=%.0f,avg=%.2f,n=%d,low=%.0f,dps=%.0f,hit=%.0f)",
+			"group(tank=%.0f,half=%.0f,avg=%.2f,n=%d,low=%.0f,dps=%.0f,hit=%.0f,spellDps=%.0f)",
 			tank,
 			toHalf,
 			avg,
 			n,
 			low or 0,
 			s.groupDps or 0,
-			hit
+			hit,
+			s.spellDps or 0
 		),
 		numbers
 end

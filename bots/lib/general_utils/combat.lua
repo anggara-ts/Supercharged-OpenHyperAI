@@ -1,6 +1,7 @@
 -- Shared helper: combat.
 local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rules")
 local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
+local RoshanSpells = require(GetScriptDirectory() .. "/lib/systems/roshan_spells")
 local function installCombat(Fu)
 	function Fu.IsOtherAllyCanKillTarget(bot, target)
 		if not Fu.IsValid(target) then
@@ -147,6 +148,11 @@ local function installCombat(Fu)
 					return true
 				end
 			end
+			return false
+		end
+		-- Roshan's spell block: while one bot pops it, the others hold their single-target spells on him until the
+		-- pop and 1s after (#12, game 103 fix 7; bots/lib/systems/roshan_spells.lua). Heroes keep the checks below.
+		if RoshanSpells.HoldCast(GetBot(), unit) then
 			return false
 		end
 		return not unit:HasModifier("modifier_item_sphere_target")
