@@ -134,3 +134,53 @@ T.test("deny order: a creep out of range is walked to, the timing attacks", func
 	T.eq(state.orders[1], "move", "walk in")
 	T.eq(bot._lhTiming.phase, "walk", "the per-frame timing attacks when the hit is sure")
 end)
+
+-- Game 103: 103 of 125 `deny missed launch=-1` were walk-ins; Huskar walked in 4 times under Sniper and Dark Willow.
+T.test("deny walk-in skip: late, harassed, next to an enemy hero (game 103)", function()
+	local R = rules()
+	T.eq(R.WalkInSkip(1.0, 1.2, false, false), "walk-late", "lands within 0.3 s of the creep's death")
+	T.eq(R.WalkInSkip(1.0, 0.8, false, false), "walk-late", "lands after the death")
+	T.eq(R.WalkInSkip(1.0, 1.5, false, false), nil, "lands 0.5 s before the death")
+	T.eq(R.WalkInSkip(1.0, math.huge, false, false), nil, "nothing kills it")
+	T.eq(R.WalkInSkip(1.0, 5, true, false), "harassed", "an enemy hero hit the bot in the last 2 s")
+	T.eq(R.WalkInSkip(1.0, 5, false, true), "hero-near", "an enemy hero can reach the creep")
+	T.eq(R.WalkInSkip(1.0, 1.1, true, true), "walk-late", "late is named first")
+end)
+
+local function skipLines(why)
+	local lines = 0
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "deny-skip why=" .. why, 1, true) then
+			lines = lines + 1
+		end
+	end
+	return lines
+end
+
+T.test("deny pick: no walk-in while an enemy hero hits the bot", function()
+	local Deny, bot, creep = setup(50, true)
+	Stub.time = 500
+	creep._loc = bot:GetLocation() + Vector(900, 0, 0)
+	bot.WasRecentlyDamagedByAnyHero = function()
+		return true
+	end
+	T.eq(Deny.Pick(bot, { creep }, 63, 500), nil, "harassed: no walk-in")
+	T.eq(skipLines("harassed"), 1, "[SHy-LH] deny-skip why=harassed")
+	Deny.Pick(bot, { creep }, 63, 500)
+	T.eq(skipLines("harassed"), 1, "the line is throttled")
+	creep._loc = bot:GetLocation() + Vector(100, 0, 0)
+	T.eq(Deny.Pick(bot, { creep }, 63, 500), creep, "in range: the deny is still taken")
+end)
+
+T.test("deny pick: no walk-in to a creep an enemy hero can reach", function()
+	local Deny, bot, creep = setup(50, true)
+	Stub.time = 500
+	creep._loc = bot:GetLocation() + Vector(900, 0, 0)
+	local enemy = Stub.teams[GetOpposingTeam()][1]
+	enemy._loc = creep:GetLocation() + Vector(200, 0, 0)
+	T.eq(Deny.Pick(bot, { creep }, 63, 500), nil, "enemy hero 200 from the creep (range 150 + 150)")
+	T.eq(skipLines("hero-near"), 1, "[SHy-LH] deny-skip why=hero-near")
+	enemy._loc = creep:GetLocation() + Vector(600, 0, 0)
+	Stub.time = Stub.time + 1
+	T.eq(Deny.Pick(bot, { creep }, 63, 500), creep, "the enemy hero out of reach: walk in")
+end)

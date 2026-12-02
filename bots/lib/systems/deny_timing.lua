@@ -42,14 +42,54 @@ function X.DeathEta(bot, creep)
 	return LastHitRules.DeathEta(hp, dps), dps
 end
 
+-- Whether a visible enemy hero stands within its attack range plus DenyRules.HERO_REACH_MARGIN of the creep (it can
+-- take it before our walk-in lands). enemies: the bot's visible enemy heroes within 1600.
+function X.EnemyHeroNear(enemies, creep)
+	for _, enemy in pairs(enemies) do
+		if
+			Fu.IsValidHero(enemy)
+			and GetUnitToUnitDistance(enemy, creep) <= enemy:GetAttackRange() + DenyRules.HERO_REACH_MARGIN
+		then
+			return true
+		end
+	end
+	return false
+end
+
+-- [SHy-LH] deny-skip why=walk-late|harassed|hero-near: a walk-in deny not opened (once per 3 s per bot).
+function X.LogSkip(bot, why, creep, expect, death)
+	local now = DotaTime()
+	if now < (bot._denySkipLogAt or -99) then
+		return
+	end
+	bot._denySkipLogAt = now + 3
+	pcall(
+		print,
+		string.format(
+			"[SHy-LH] t=%.0f %s deny-skip why=%s creep-hp=%d expect=%.2f death=%.2f dist=%d pos=%d",
+			now,
+			heroName(bot),
+			why,
+			creep:GetHealth(),
+			expect,
+			death,
+			GetUnitToUnitDistance(bot, creep),
+			Fu.GetPosition(bot)
+		)
+	)
+end
+
 -- The best deny among creeps (allied lane creeps), or nil. damage: the bot's hit (attack damage, Quelling Blade
 -- included); attackRange: its attack range. Like the last-hit pick: every creep is classified for the moment our hit
 -- would land (turn, walk, wind-up, flight): sure beats early, then the creep's value less a walk-in penalty, then the
--- hit that lands first (LastHitRules.PickScore). A walk-in that lands after the creep dies is left out. Before: only
--- creeps already within one hit, in range first, by value. The pick is kept on bot._denyPick for X.Order.
+-- hit that lands first (LastHitRules.PickScore). A walk-in that lands less than 0.3 s before the creep dies, by a bot
+-- an enemy hero hit in the last 2 s, or to a creep next to an enemy hero is left out (DenyRules.WalkInSkip). Before:
+-- only creeps already within one hit, in range first, by value. The pick is kept on bot._denyPick for X.Order.
 function X.Pick(bot, creeps, damage, attackRange)
 	damage = damage - 3
 	local allowEarly = LastHitTiming.EarlyAllowed(bot)
+	-- Read on the first walk-in only.
+	local harassed, enemies = false, nil
 	local best = nil
 	for _, creep in pairs(creeps or {}) do
 		if
@@ -64,8 +104,18 @@ function X.Pick(bot, creeps, damage, attackRange)
 			local death, dps = X.DeathEta(bot, creep)
 			local class = DenyRules.Classify(predictedHp, ourHit, incomingKills, allowEarly, dps)
 			local walk = GetUnitToUnitDistance(bot, creep) > attackRange
-			if class ~= nil and walk and LastHitRules.WalkTooLate(delay, death) then
-				class = nil
+			-- A walk-in that lands too close to the creep's death, under hero harass, or next to an enemy hero
+			-- (DenyRules.WalkInSkip, game 103): not opened ([SHy-LH] deny-skip).
+			if class ~= nil and walk then
+				if enemies == nil then
+					harassed = bot:WasRecentlyDamagedByAnyHero(DenyRules.HARASS_SECONDS)
+					enemies = Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}
+				end
+				local why = DenyRules.WalkInSkip(delay, death, harassed, X.EnemyHeroNear(enemies, creep))
+				if why ~= nil then
+					class = nil
+					X.LogSkip(bot, why, creep, delay, death)
+				end
 			end
 			-- A creep the timing dropped under creep aggro after repeated cancels (#223's LastHitTiming.Dropped, read
 			-- only when that function exists): a sure deny only, as for last hits.
