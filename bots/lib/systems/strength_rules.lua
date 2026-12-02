@@ -220,7 +220,13 @@ function StrengthRules.EndWhy(state, now, i)
 	if aliveUs < (state.aliveAtStart or 0) - 1 or aliveUs < aliveThem or aliveUs < D.minAlive then
 		return "deaths"
 	end
-	if (i.enemiesAtFront or 0) >= 2 and (i.enemiesAtFront or 0) > (i.alliesAtFront or 0) then
+	-- 2+ more of us alive keeps the window (game 098 t=3179: `strength-end why=outnumbered ... target=badguys_fort
+	-- front=0/3 alive=5/3`, both T4s down; TempoRules.LaneFrontBlocks "alive-lead").
+	if
+		(i.enemiesAtFront or 0) >= 2
+		and (i.enemiesAtFront or 0) > (i.alliesAtFront or 0)
+		and aliveUs < aliveThem + 2
+	then
 		return "outnumbered"
 	end
 	if i.baseThreat then
