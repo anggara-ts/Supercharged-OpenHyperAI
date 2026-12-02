@@ -355,7 +355,7 @@ local function EndWindow(state, team, now, why, i)
 	state.cooldownUntil = now + Rules.Cooldown(why, state.kind)
 	print(
 		string.format(
-			"[SHy-PUSH] t=%.0f %s strength-end why=%s kind=%s lane=%s target=%s targetHp=%.2f held=%.0f gathered=%s front=%d/%d alive=%d/%d",
+			"[SHy-PUSH] t=%.0f %s strength-end why=%s kind=%s lane=%s target=%s targetHp=%.2f held=%.0f gathered=%s front=%d/%d alive=%d/%d hgGo=%s",
 			now,
 			TeamName(team),
 			why,
@@ -368,7 +368,8 @@ local function EndWindow(state, team, now, why, i)
 			i.alliesAtFront or 0,
 			i.enemiesAtFront or 0,
 			i.aliveUs or 0,
-			i.aliveThem or 0
+			i.aliveThem or 0,
+			state.hgGoAt ~= nil and string.format("%.0f", now - state.hgGoAt) or "-"
 		)
 	)
 end
@@ -533,6 +534,10 @@ local function TickTeam(bot)
 	state.startedAt = now
 	state.aliveAtStart = i.aliveUs
 	state.arrivedAt = nil
+	-- A target inside their base (tier 4: T4, barracks, Ancient): the hold clock waits for the high-ground go
+	-- (StrengthRules.EndWhy, StrengthPush.NoteHgGo).
+	state.highGround = (pick.tier or 0) >= 4
+	state.hgGoAt = nil
 	state.lastTargetHp = pick.hp
 	state.roshanFirstAt = nil
 	print(
@@ -697,6 +702,30 @@ function StrengthPush.RoshanDesire(bot, desire)
 		)
 	end
 	return boost
+end
+
+-- The high-ground go on the window's lane (game 104 fix 6: from 29:45 to 30:31 the five waited at the lane front,
+-- `lock-capped ... five=ahead`, hgMode=go came at 30:29 and `strength-end why=timeout` at 30:31, 46s after the
+-- arrival). Called by bots/lib/systems/push.lua when a bot's push on a lane near their fountain may go up (hgMode go,
+-- or no enemy alive). The first one after the start starts a high-ground target's hold clock (StrengthRules.EndWhy).
+-- Line (once per window): [SHy-PUSH] strength-hg-go lane= target= after= arrivedAgo=.
+function StrengthPush.NoteHgGo(team, lane, now)
+	local state = states[team]
+	if state == nil or not state.active or state.lane ~= lane or state.hgGoAt ~= nil then
+		return
+	end
+	state.hgGoAt = now
+	print(
+		string.format(
+			"[SHy-PUSH] t=%.0f %s strength-hg-go lane=%s target=%s after=%.0f arrivedAgo=%s",
+			now,
+			TeamName(team),
+			tostring(lane),
+			state.targetName or "-",
+			now - (state.startedAt or now),
+			state.arrivedAt ~= nil and string.format("%.0f", now - state.arrivedAt) or "-"
+		)
+	)
 end
 
 -- For tests: the team tick.

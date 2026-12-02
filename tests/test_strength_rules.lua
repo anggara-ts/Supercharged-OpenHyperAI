@@ -479,3 +479,18 @@ T.test("strength push: lane hint for an advantage window and the Aegis window (g
 	T.eq(S.LaneHint(nil, true), nil, "too long after")
 	state.roshanLane, state.roshanTarget, state.roshanEndAt = nil, nil, nil
 end)
+
+-- #12, game 104 fix 6: 29:45-30:31 the five waited at the lane front for the high ground, hgMode=go came at 30:29 and
+-- the window ended why=timeout at 30:31, 46s after the arrival.
+T.test("strength push: a target inside their base starts its hold clock at the high-ground go", function()
+	local R = require(GetScriptDirectory() .. "/lib/systems/strength_rules")
+	local i = { targetAlive = true, aliveUs = 5, aliveThem = 5 }
+	local state = { kind = "late-even", startedAt = 1785, aliveAtStart = 5, arrivedAt = 1790, highGround = true }
+	T.eq(R.EndWhy(state, 1831, i), nil, "41s at the front, no go yet: waits")
+	T.eq(R.EndWhy(state, 1835, i), "no-hg-go", "no go 45s after the arrival")
+	state.hgGoAt = 1823
+	T.eq(R.EndWhy(state, 1835, i), nil, "the go at 1823: 12s held")
+	T.eq(R.EndWhy(state, 1863, i), "timeout", "40s after the go")
+	state.highGround = nil
+	T.eq(R.EndWhy(state, 1831, i), "timeout", "an outer target: the clock runs from the arrival, as before")
+end)

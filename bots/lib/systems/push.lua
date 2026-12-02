@@ -382,6 +382,14 @@ function Push.StrengthLaneHint(adv)
 	end
 	return StrengthPush.LaneHint(GetTeam(), string.find(tostring(adv.why or ""), "aegis", 1, true) ~= nil)
 end
+-- The strength push's high-ground go on this lane (StrengthPush.NoteHgGo, game 104 fix 6); required here for the same
+-- reason as above.
+function Push.NoteStrengthHgGo(lane)
+	local ok, StrengthPush = pcall(require, GetScriptDirectory() .. "/lib/systems/strength_push")
+	if ok and type(StrengthPush) == "table" and StrengthPush.NoteHgGo ~= nil then
+		StrengthPush.NoteHgGo(GetTeam(), lane, DotaTime())
+	end
+end
 -- The advantage window's lane (#12, game 087 27:32-28:26: the Aegis window went lane 3, then 1 at 1669, then mid from
 -- 1684, about 30 of its 54s spent walking; the human had pinged mid at 1658-1660). teamPushLane is worked out again
 -- every 0.1s (Push.WhichLaneToPush, from where the bots stand), so it hopped as they walked. Now the first pick in a
@@ -1307,6 +1315,10 @@ function Push.GetPushDesireHelper(bot, lane)
 		if hgMode == "cap" then
 			CapPush(0.15, "hg")
 		end
+	end
+	-- The high ground may be taken on this lane: the strength push's hold clock starts (game 104 fix 6).
+	if isNearEnemyFountain and hgMode ~= "cap" and hgMode ~= "gather" then
+		Push.NoteStrengthHgGo(lane)
 	end
 	-- With every enemy dead (wipe) the own-HP cap starts at 30% (game 067 t=1376: `lock-capped why=cap desire=0.25
 	-- alive=4/0` held the push of a bot at 30-50% HP while nobody could defend). In an advantage window (dead enemies
