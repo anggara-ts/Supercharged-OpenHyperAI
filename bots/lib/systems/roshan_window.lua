@@ -174,6 +174,21 @@ local function SiegeWhy(team)
 	end
 	return nil
 end
+-- Living enemy heroes not seen for RoshanRules.PEEK_UNSEEN_SECONDS or more (never seen counts too), for the peek's
+-- unseen rule (RoshanRules.PeekUnseenBlocks, game 106 fix A.6).
+function RoshanWindow.UnseenEnemies()
+	local count = 0
+	for _, playerId in pairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+		if IsHeroAlive(playerId) then
+			local info = GetHeroLastSeenInfo(playerId)
+			local seen = info ~= nil and info[1] or nil
+			if seen == nil or (seen.time_since_seen or math.huge) >= RoshanRules.PEEK_UNSEEN_SECONDS then
+				count = count + 1
+			end
+		end
+	end
+	return count
+end
 local function UpdatePeek(state, team, now, seen, pit)
 	local pitVisible = pit ~= nil and IsLocationVisible(pit) == true
 	-- Only read in the respawn window (a peek can start or run only then).
@@ -234,6 +249,7 @@ local function UpdatePeek(state, team, now, seen, pit)
 		return
 	end
 	local candidates = {}
+	local unseenEnemies, unseenBlocked = nil, 0
 	for slot = 1, #(GetTeamPlayers(team) or {}) do
 		local member = GetTeamMember(slot)
 		if member ~= nil and not member:IsNull() and member:IsAlive() and not member:IsIllusion() then
@@ -242,6 +258,16 @@ local function UpdatePeek(state, team, now, seen, pit)
 				and Fu.GetHP(member) >= PEEK_MIN_HP
 				and not member:WasRecentlyDamagedByAnyHero(3.0)
 				and not Busy(member)
+			-- Not alone into enemies unseen for a while (RoshanRules.PeekUnseenBlocks, game 106 fix A.6, 30:10: Dark
+			-- Willow peeked alone 6228 away with 4 Dire alive and unseen and died at 30:26).
+			if free then
+				unseenEnemies = unseenEnemies or RoshanWindow.UnseenEnemies()
+				local escorted = #(Fu.GetAlliesNearLoc(member:GetLocation(), RoshanRules.PEEK_ESCORT_RANGE) or {}) >= 2
+				if RoshanRules.PeekUnseenBlocks(unseenEnemies, escorted) then
+					free = false
+					unseenBlocked = unseenBlocked + 1
+				end
+			end
 			candidates[#candidates + 1] = {
 				id = pid,
 				support = not Fu.IsCore(member),
@@ -256,6 +282,17 @@ local function UpdatePeek(state, team, now, seen, pit)
 	if pick == nil then
 		-- Nobody free now: look again in 10s, not a full interval.
 		state.lastTripEnd = now - Rules.PEEK_INTERVAL + 10
+		-- Line (per team, at most every 30s): rosh-peek-skip why=unseen unseen= blocked=.
+		if unseenBlocked > 0 and now >= (state.unseenLogAt or -999) then
+			state.unseenLogAt = now + 30
+			RoshLog(
+				"%s rosh-peek-skip why=unseen unseen=%d blocked=%d since-kill=%s",
+				TeamName(team),
+				unseenEnemies or 0,
+				unseenBlocked,
+				SinceKillText(state)
+			)
+		end
 		return
 	end
 	state.peekerId = pick.id

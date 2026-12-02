@@ -432,3 +432,18 @@ T.test("spell block pop: only for a follow-up caster (game 105: four pops, no si
 	T.ok(R.PopHasFollowUp({ [3] = 100, [4] = 98 }, 3, 100), "another bot asked 2s ago")
 	T.ok(not R.PopHasFollowUp({ [4] = 96 }, 3, 100), "the ask is 4s old")
 end)
+
+T.test("spell block pop: the popper's own ask counts with a second spell (game 106 fix A.7)", function()
+	local R = rules()
+	T.ok(not R.PopHasFollowUp({ [3] = 100 }, 3, 100, false), "only the pop spell: its ask is about the pop")
+	T.ok(R.PopHasFollowUp({ [3] = 100 }, 3, 100, true), "a second single-target spell: its own ask counts")
+	T.ok(not R.PopHasFollowUp({ [3] = 96 }, 3, 100, true), "the ask is 4s old")
+end)
+
+T.test("rosh peek: not alone into enemies unseen for 10s (game 106 fix A.6, 30:10)", function()
+	local R = rules()
+	T.ok(R.PeekUnseenBlocks(4, false), "Dark Willow alone, 4 Dire unseen")
+	T.ok(not R.PeekUnseenBlocks(4, true), "an ally within 1200: goes")
+	T.ok(not R.PeekUnseenBlocks(2, false), "two unseen: goes")
+	T.eq(R.PEEK_UNSEEN_SECONDS, 10, "unseen for 10s")
+end)

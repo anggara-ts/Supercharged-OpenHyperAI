@@ -247,6 +247,19 @@ local function Candidates(roshan, state)
 	return candidates
 end
 
+-- The popper has a learned, ready single-target spell on an enemy other than the pop spell (its follow-up; game 106
+-- fix A.7). Ultimates count (Viper Strike after a pop).
+function RoshanSpells.HasOtherTargetSpell(unit, popName)
+	local found = false
+	local mana = unit:GetMana()
+	ForEachSpell(unit, function(info)
+		if info.unitTarget and info.name ~= popName and info.ready and mana >= (info.mana or 0) then
+			found = true
+		end
+	end)
+	return found
+end
+
 -- The pop's result, 1s after the order. Line: [SHy-ROSH] spellblock-result cast=yes|no|unknown popped=yes|no|unknown
 -- spell= mod= abilityCd= back=. cast: the popper's mana went down by the spell's cost (RoshanRules.PopCast); no: the
 -- timer is cleared (the block is still up) and the next pop is elected. popped: what the reads show (game 104: always
@@ -388,7 +401,9 @@ function RoshanSpells.Think(bot, roshan)
 	if now < (state.noPopUntil or -999) then
 		return false
 	end
-	if not RoshanRules.PopHasFollowUp(state.asks, bot:GetPlayerID(), now) then
+	-- The popper's own ask counts when it has a second single-target spell ready (game 106 fix A.7).
+	local ownFollow = RoshanSpells.HasOtherTargetSpell(bot, popper.name)
+	if not RoshanRules.PopHasFollowUp(state.asks, bot:GetPlayerID(), now, ownFollow) then
 		SkipLog(state, bot, roshan, now, "no-follow")
 		return false
 	end
@@ -398,14 +413,14 @@ function RoshanSpells.Think(bot, roshan)
 	end
 	bot:Action_UseAbilityOnEntity(ability, roshan)
 	state.popAt, state.resultLogged, state.popHero, state.popSpell = now, false, ShortName(bot), popper.name
-	state.popId, state.popFollowed = bot:GetPlayerID(), false
+	state.popId, state.popFollowed, state.popOwnFollow = bot:GetPlayerID(), false, ownFollow
 	state.popBot, state.popMana, state.popCost = bot, bot:GetMana(), popper.mana or 0
 	state.backAt = RoshanRules.SpellBlockBackAt(now, popper.castPoint)
 	bot._roshPopUntil = now + (popper.castPoint or 0.3) + 0.5
 	pcall(
 		print,
 		string.format(
-			"[SHy-ROSH] t=%.0f %s spellblock-pop hero=%s spell=%s mana=%d cd=%.0f back=%.1f roshHp=%.2f",
+			"[SHy-ROSH] t=%.0f %s spellblock-pop hero=%s spell=%s mana=%d cd=%.0f back=%.1f roshHp=%.2f own=%s",
 			now,
 			ShortName(bot),
 			ShortName(bot),
@@ -413,7 +428,8 @@ function RoshanSpells.Think(bot, roshan)
 			popper.mana or 0,
 			popper.cooldown or 0,
 			state.backAt - now,
-			roshan:GetHealth() / math.max(1, roshan:GetMaxHealth())
+			roshan:GetHealth() / math.max(1, roshan:GetMaxHealth()),
+			ownFollow and "yes" or "no"
 		)
 	)
 	return true
@@ -438,7 +454,13 @@ function RoshanSpells.BlockOpen(caster, unit)
 		local id = caster:GetPlayerID()
 		state.asks = state.asks or {}
 		state.asks[id] = now
-		if state.popAt ~= nil and now >= state.popAt and id ~= state.popId then
+		-- The popper's own ask follows its pop when it had a second single-target spell (game 106 fix A.7), from
+		-- SPELL_BLOCK_HOLD after the pop order (its own cast of the pop spell is before that).
+		local own = id == state.popId
+			and state.popOwnFollow == true
+			and state.popAt ~= nil
+			and now >= state.popAt + RoshanRules.SPELL_BLOCK_HOLD
+		if state.popAt ~= nil and now >= state.popAt and (id ~= state.popId or own) then
 			state.popFollowed = true
 		end
 	end

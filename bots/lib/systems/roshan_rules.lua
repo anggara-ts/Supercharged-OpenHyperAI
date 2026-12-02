@@ -416,14 +416,33 @@ end
 -- file that would cast a single-target spell on him asks Fu.CanCastOnTargetAdvanced / Fu.IsSpellBlockUp about him
 -- (RoshanSpells.BlockOpen notes the ask). asks: { [playerId] = time of the last ask }. True when a bot other than the
 -- popper asked within FOLLOW_ASK_SECONDS.
+-- ownCounts (game 106 fix A.7: Viper was the lineup's only single-target caster, `spellblock-skip why=no-follow asks=0`
+-- at 21:44 and 31:53): the popper's own ask counts too when it has a second single-target spell ready besides the pop
+-- spell (the ask names no spell, so an ask from a popper with only the pop spell is about that spell: game 105's Death
+-- Prophet). Whether a given spell pops the block is unverified; the spellblock-result read stays.
 RoshanRules.FOLLOW_ASK_SECONDS = 3
-function RoshanRules.PopHasFollowUp(asks, popperId, now)
+function RoshanRules.PopHasFollowUp(asks, popperId, now, ownCounts)
 	for id, at in pairs(asks or {}) do
-		if id ~= popperId and type(at) == "number" and (now or 0) - at <= RoshanRules.FOLLOW_ASK_SECONDS then
+		if
+			(id ~= popperId or ownCounts == true)
+			and type(at) == "number"
+			and (now or 0) - at <= RoshanRules.FOLLOW_ASK_SECONDS
+		then
 			return true
 		end
 	end
 	return false
+end
+
+-- No lone Roshan peek into enemies unseen for a while (game 106 fix A.6, 30:10: `rosh-peek who=dark_willow ...
+-- step=start dist=6228` with 4 Dire alive and unseen; the trip ended why=danger at 30:22 and she died at 30:26).
+-- unseen: living enemy heroes not seen for PEEK_UNSEEN_SECONDS or more; escorted: another of our heroes within
+-- PEEK_ESCORT_RANGE of the peeker. True when this bot does not peek. Choices from the plan, not game data.
+RoshanRules.PEEK_UNSEEN_COUNT = 3
+RoshanRules.PEEK_UNSEEN_SECONDS = 10
+RoshanRules.PEEK_ESCORT_RANGE = 1200
+function RoshanRules.PeekUnseenBlocks(unseen, escorted)
+	return (unseen or 0) >= RoshanRules.PEEK_UNSEEN_COUNT and not escorted
 end
 
 return RoshanRules
