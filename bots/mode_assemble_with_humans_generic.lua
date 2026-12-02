@@ -44,7 +44,51 @@ function GetDesire()
 	if ShouldSkipBotThink(GetBot()) then
 		return 0
 	end
-	local desire, reason = GetDesireHelper()
+	local desire, reason, coreLvl, suppLvl, damage = GetDesireHelper()
+	-- [SHy-TORMENTOR] not-ready: why the team does not go once the Tormentor is up, once per 60s per team (game 102: no
+	-- Tormentor line at all). why= is the first unmet gate (TormentorRules.NotReadyWhy) or the mode's early reason.
+	if
+		desire <= 0
+		and reason ~= "do_tormentor"
+		and X.Rules.SpawnUp(DotaTime(), Fu.IsModeTurbo(), bot.tormentor_kill_time)
+		and X.Rules.LogDue(X.Rules.notReadyLogAt, GetTeam(), DotaTime())
+	then
+		local why = reason
+		if reason == "state_false_or_conditions_unmet" then
+			why = X.Rules.NotReadyWhy(
+				bot.tormentor_state == true,
+				damage,
+				coreLvl,
+				suppLvl,
+				not hasHumanAlly or X.DidHumanPingedOrAtLocation()
+			)
+		end
+		local scoutBy = bot._tormentorScoutBy
+		scoutBy = (scoutBy ~= nil and not scoutBy:IsNull())
+				and ("(" .. (string.gsub(scoutBy:GetUnitName(), "npc_dota_hero_", "")) .. ")")
+			or ""
+		pcall(
+			print,
+			string.format(
+				"[SHy-TORMENTOR] t=%.0f %s not-ready why=%s reason=%s state=%s coreLvl=%s suppLvl=%s damage=%s alive=%d coresNear=%d suppsNear=%d killTime=%.0f human=%s scout=%s%s",
+				DotaTime(),
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				tostring(why),
+				tostring(reason),
+				tostring(bot.tormentor_state),
+				coreLvl ~= nil and string.format("%.1f", coreLvl) or "-",
+				suppLvl ~= nil and string.format("%.1f", suppLvl) or "-",
+				tostring(damage),
+				Fu.GetNumOfAliveHeroes(false),
+				coresNearTormentor,
+				supportsNearTormentor,
+				bot.tormentor_kill_time or 0,
+				tostring(hasHumanAlly),
+				tostring(bot._tormentorScout or "-"),
+				scoutBy
+			)
+		)
+	end
 	if IsDebug and DotaTime() > 60 and DotaTime() > lastDebugLogTime + 15 then
 		lastDebugLogTime = DotaTime()
 		log(
@@ -66,8 +110,8 @@ function GetDesireHelper()
 	local alliesNearTormentor = Fu.GetAlliesNearLoc(tormentorLocation, 900)
 	local alliesNearWaitingSpot = Fu.GetAlliesNearLoc(tormentorWaitingLocation, 900)
 	local aliveAllyCount = 0
-	local respawnMinutes = Fu.IsModeTurbo() and 5 or 10
-	local firstSpawnMinutes = Fu.IsModeTurbo() and 10 or 20
+	local respawnMinutes = X.Rules.RespawnMinutes(Fu.IsModeTurbo())
+	local firstSpawnMinutes = X.Rules.FirstSpawnMinutes(Fu.IsModeTurbo())
 	local humansNearTormentor = 0
 	local alliesAttackingTormentor = 0
 	local coreLevelSum = 0
@@ -263,7 +307,7 @@ function GetDesireHelper()
 	coreLevelSum = coreLevelSum / 3
 	supportLevelSum = supportLevelSum / 2
 	if supportLevelSum < 11 then
-		return BOT_MODE_DESIRE_NONE, "supp_lvl_low"
+		return BOT_MODE_DESIRE_NONE, "supp_lvl_low", coreLevelSum, supportLevelSum
 	end
 	local isGoodRightClickDamage = X.IsGoodRighClickDamage()
 	if DotaTime() >= firstSpawnMinutes * 60 and DotaTime() - bot.tormentor_kill_time >= respawnMinutes * 60 then
@@ -287,11 +331,25 @@ function GetDesireHelper()
 						end
 					end
 				end
+				-- Why the scout does not go, for the not-ready line (scout=): hit by a hero in the last 15s, or another
+				-- bot is the scout (scout=not-closest(<hero>)).
+				bot._tormentorScoutBy = nil
 				if closestBot ~= nil and bot == closestBot and bot.tormentor_state == false then
 					if not bot:WasRecentlyDamagedByAnyHero(15) then
+						bot._tormentorScout = "go"
 						return BOT_MODE_DESIRE_VERYHIGH, "scout_go"
 					end
+					bot._tormentorScout = "hit"
+				else
+					bot._tormentorScout = closestBot == nil and "none" or "not-closest"
+					bot._tormentorScoutBy = closestBot
 				end
+			else
+				-- gates: levels or right-click damage; far: this bot is near the enemy Ancient or 9200+ from the Tormentor.
+				bot._tormentorScout = (coreLevelSum >= 13 and supportLevelSum >= 11 and isGoodRightClickDamage)
+						and "far"
+					or "gates"
+				bot._tormentorScoutBy = nil
 			end
 		else
 			bot.tormentor_state = true
@@ -404,7 +462,12 @@ function GetDesireHelper()
 	canDoTormentor = false
 	-- Not ready (levels, damage, the first-kill bar, no human ping): the team waits, so no ally is read as declined.
 	X.RestartAcks()
-	return BOT_MODE_DESIRE_NONE, "state_false_or_conditions_unmet"
+	-- The levels and the damage read go to the not-ready line (GetDesire).
+	return BOT_MODE_DESIRE_NONE,
+		"state_false_or_conditions_unmet",
+		coreLevelSum,
+		supportLevelSum,
+		isGoodRightClickDamage
 end
 function Think()
 	if Fu.CanNotUseAction(bot) then

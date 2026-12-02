@@ -64,3 +64,27 @@ T.test("tormentor: no gather during our smoke or a dead-enemy push window (game 
 	-- Two allies already hit the Tormentor: the kill is finished.
 	T.eq(R.StayWhy(true, 2, false, 5, 3, 2), nil, "a started kill")
 end)
+
+T.test("tormentor: the not-ready line names the first unmet gate, once per 60s per team (game 102)", function()
+	local R = load()
+	-- Spawn: 20 minutes (10 in turbo), and 10 minutes after a kill (5 in turbo).
+	T.eq(R.SpawnUp(19 * 60, false, 0), false, "before the first spawn")
+	T.eq(R.SpawnUp(20 * 60, false, 0), true, "first spawn")
+	T.eq(R.SpawnUp(10 * 60, true, 0), true, "turbo first spawn")
+	T.eq(R.SpawnUp(25 * 60, false, 20 * 60), false, "killed at 20:00: not back at 25:00")
+	T.eq(R.SpawnUp(30 * 60, false, 20 * 60), true, "back at 30:00")
+	-- state, damage, coreLvl, suppLvl, humanOk
+	T.eq(R.NotReadyWhy(false, true, 15, 12, true), "unseen", "nobody saw it alive")
+	T.eq(R.NotReadyWhy(true, false, 15, 12, true), "damage")
+	T.eq(R.NotReadyWhy(true, true, 12, 12, true), "core-lvl")
+	T.eq(R.NotReadyWhy(true, true, 15, 10, true), "supp-lvl")
+	T.eq(R.NotReadyWhy(true, true, 15, 12, false), "human-ping")
+	T.eq(R.NotReadyWhy(true, true, 15, 12, true), "allies", "every other gate met: the ally counts")
+	-- Throttle: one line per team per 60s, both teams apart.
+	local stamps = {}
+	T.eq(R.LogDue(stamps, 2, 1200), true, "first line")
+	T.eq(R.LogDue(stamps, 2, 1230), false, "30s later: not yet")
+	T.eq(R.LogDue(stamps, 3, 1230), true, "the other team has its own")
+	T.eq(R.LogDue(stamps, 2, 1260), true, "60s later")
+	T.ok(type(R.notReadyLogAt) == "table", "the shared stamps table")
+end)

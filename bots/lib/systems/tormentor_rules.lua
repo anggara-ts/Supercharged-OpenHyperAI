@@ -68,4 +68,62 @@ function TormentorRules.StayWhy(smoked, killFresh, buyback, alliesAlive, enemies
 	return nil
 end
 
+-- Spawn times: the values mode_assemble_with_humans_generic.lua has always used (first spawn at 20 minutes, 10 in
+-- turbo; back 10 minutes after a kill, 5 in turbo). Not checked against the game data here (unverified).
+TormentorRules.FIRST_SPAWN_MINUTES = 20
+TormentorRules.FIRST_SPAWN_MINUTES_TURBO = 10
+TormentorRules.RESPAWN_MINUTES = 10
+TormentorRules.RESPAWN_MINUTES_TURBO = 5
+function TormentorRules.FirstSpawnMinutes(turbo)
+	return turbo and TormentorRules.FIRST_SPAWN_MINUTES_TURBO or TormentorRules.FIRST_SPAWN_MINUTES
+end
+function TormentorRules.RespawnMinutes(turbo)
+	return turbo and TormentorRules.RESPAWN_MINUTES_TURBO or TormentorRules.RESPAWN_MINUTES
+end
+
+-- Should the Tormentor be up now? killTime: the team's last kill (0: none yet).
+function TormentorRules.SpawnUp(now, turbo, killTime)
+	return now >= TormentorRules.FirstSpawnMinutes(turbo) * 60
+		and now - (killTime or 0) >= TormentorRules.RespawnMinutes(turbo) * 60
+end
+
+-- The first gate of the gather that is not met (the mode's last check before "do_tormentor"), for the not-ready line:
+--   unseen      nobody has seen the Tormentor alive yet (the scout did not go: see the line's scout= field)
+--   damage      the team's right-click damage is too low (X.IsGoodRighClickDamage)
+--   core-lvl    the cores' level read is under 13
+--   supp-lvl    the supports' level read is under 11
+--   human-ping  a human ally is in the game and has not pinged or gone to the Tormentor
+--   allies      too few allies alive, or too few cores near it (the kill-time rules)
+function TormentorRules.NotReadyWhy(state, damage, coreLvl, suppLvl, humanOk)
+	if not state then
+		return "unseen"
+	end
+	if not damage then
+		return "damage"
+	end
+	if (coreLvl or 0) < 13 then
+		return "core-lvl"
+	end
+	if (suppLvl or 0) < 11 then
+		return "supp-lvl"
+	end
+	if not humanOk then
+		return "human-ping"
+	end
+	return "allies"
+end
+
+-- The not-ready line (game 102: the Tormentor was never taken and no Tormentor line printed; the mode's reasons print
+-- only under IsDebug). Once per NOT_READY_EVERY seconds per team. stamps: { [team] = next time }; one table for both
+-- teams (TormentorRules.notReadyLogAt: `require` caches this module once for every bot). Returns true when due.
+TormentorRules.NOT_READY_EVERY = 60
+TormentorRules.notReadyLogAt = {}
+function TormentorRules.LogDue(stamps, team, now)
+	if now < (stamps[team] or -math.huge) then
+		return false
+	end
+	stamps[team] = now + TormentorRules.NOT_READY_EVERY
+	return true
+end
+
 return TormentorRules
