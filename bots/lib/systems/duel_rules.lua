@@ -27,6 +27,49 @@ DuelRules.RADIUS = 1200
 -- of "leave", except under LEAVE_ALONE_HP: a bot that low still leaves on its own read.
 DuelRules.ALLY_RADIUS = 1200
 DuelRules.LEAVE_ALONE_HP = 0.2
+-- A team read that dies first in under TEAM_DYING_SECONDS is a leave after all (game 101, item 1): Keeper of the Light
+-- t=650 `duel-team-stay ... toKill=2.3 toDie=0.8 allies=2` and Templar Assassin t=652 toDie=0.9 got no verdict, so no
+-- held retreat, and attack 0.95 / retreat swapped 13-20 times in t=641-659 with one enemy near. 19 of the 62
+-- duel-team-stay reads of that game had toDie under 2s. why=team-dying; LeaveLift lifts it over attack at any HP.
+DuelRules.TEAM_DYING_SECONDS = 2
+
+-- An ally counts toward the team only while it fights (game 101, maintainer's note on PR #330): Dark Willow t=137
+-- `duel-take why=team-wins target=spirit_breaker allies=2` counted Sniper, who stood near and last-hit creeps in his
+-- laning mode. Fighting: its mode is attack, team roam (team fight), roam (gank) or defend-ally, or it attacks the
+-- duel target (any mode: a human ally, or a bot fighting back from its retreat mode).
+function DuelRules.AllyFights(mode, attacksTarget)
+	if attacksTarget then
+		return true
+	end
+	return mode ~= nil
+		and (
+			mode == BOT_MODE_ATTACK
+			or mode == BOT_MODE_TEAM_ROAM
+			or mode == BOT_MODE_ROAM
+			or mode == BOT_MODE_DEFEND_ALLY
+		)
+end
+
+-- A read of the target that cannot be trusted (game 101, Dark Willow t=139: `targetHp=666.00 toDie=518.0`): an unseen
+-- hero's GetHealth is our wrapper's 666 (bots/lib/systems/global_overrides.lua) and its max HP and damage read as
+-- about 0, which gave "wins". Returns the reason to skip, or nil.
+function DuelRules.SkipRead(canBeSeen, maxHealth)
+	if not canBeSeen then
+		return "unseen"
+	end
+	if (maxHealth or 0) <= 1 then
+		return "max-hp"
+	end
+	return nil
+end
+
+-- The take order (bots/lib/systems/defend.lua) is given only while the target is within the bot's attack range +
+-- TAKE_REACH_EXTRA (game 101, Huskar t=1001-1011: a take on a Dark Willow who walked away, and Valve's attack 0.95
+-- swapped with defend 0.70 32 times). The radius Valve's own attack mode uses is unverified.
+DuelRules.TAKE_REACH_EXTRA = 300
+function DuelRules.TakeInReach(distance, attackRange)
+	return (distance or math.huge) <= (attackRange or 150) + DuelRules.TAKE_REACH_EXTRA
+end
 
 -- s: { enemiesNear, towerOnUs, myHealth, enemyHealth, myDps, enemyDps, allies (our heroes near the target, the bot
 -- included), teamDps (their damage per second, the bot's included), hp (the bot's HP ratio) }. Returns verdict
@@ -50,6 +93,9 @@ function DuelRules.Verdict(s)
 	end
 	if toDie < toKill then
 		if team and (s.hp or 1) >= DuelRules.LEAVE_ALONE_HP then
+			if toDie < DuelRules.TEAM_DYING_SECONDS then
+				return "leave", "team-dying", toKill, toDie
+			end
 			return nil, "team", toKill, toDie
 		end
 		return "leave", "loses", toKill, toDie
@@ -65,7 +111,7 @@ function DuelRules.Keep(held, now, hp, verdict, target)
 		and held.verdict ~= nil
 		and now - held.at <= DuelRules.HOLD_SECONDS
 		and hp > held.hp - DuelRules.REVISIT_DROP
-		and (target == nil or held.target == target)
+		and (target == nil or DuelRules.SameHero(held.target, target))
 	then
 		return held.verdict, true
 	end
@@ -104,43 +150,63 @@ end
 -- 65% HP). A leave now lasts LEAVE_KEEP seconds after its last "leave" read, hit or not, and a "take" ends it.
 -- Before LANING_SECONDS a leave above LANING_LEAVE_HP is not lifted: lane trades at that HP are the laning mode's own
 -- (lina t=246 at 96%, death_prophet t=602 at 93%). Under LOW_HP the lift is LOW_DESIRE, over Valve's attack mode at
--- 0.95 (huskar t=1155-1165 at 20%: attack 0.95 / retreat 0.75 six times).
--- s: { verdict, now, untilAt, hp }. Returns desire (nil: no lift), the new untilAt.
+-- 0.95 (huskar t=1155-1165 at 20%: attack 0.95 / retreat 0.75 six times). A why=team-dying leave (the team read, dead
+-- in under 2s) is lifted to LOW_DESIRE at any HP and game time, for its whole LEAVE_KEEP (highUntil).
+-- s: { verdict, why, now, untilAt, highUntil, hp }. Returns desire (nil: no lift), the new untilAt, the new highUntil.
 DuelRules.LEAVE_KEEP = 3
 DuelRules.LANING_SECONDS = 600
 DuelRules.LANING_LEAVE_HP = 0.6
 DuelRules.LOW_HP = 0.4
 DuelRules.LOW_DESIRE = 0.96
 function DuelRules.LeaveLift(s)
-	local untilAt = s.untilAt
+	local untilAt, highUntil = s.untilAt, s.highUntil
 	if s.verdict == "take" then
-		return nil, nil
+		return nil, nil, nil
 	end
 	if s.verdict == "leave" then
-		if (s.now or 0) < DuelRules.LANING_SECONDS and (s.hp or 1) >= DuelRules.LANING_LEAVE_HP then
-			return nil, nil
+		if s.why == "team-dying" then
+			untilAt = s.now + DuelRules.LEAVE_KEEP
+			highUntil = untilAt
+		elseif (s.now or 0) < DuelRules.LANING_SECONDS and (s.hp or 1) >= DuelRules.LANING_LEAVE_HP then
+			return nil, nil, nil
+		else
+			untilAt = s.now + DuelRules.LEAVE_KEEP
 		end
-		untilAt = s.now + DuelRules.LEAVE_KEEP
 	end
 	if untilAt == nil or s.now >= untilAt then
-		return nil, nil
+		return nil, nil, nil
 	end
-	if (s.hp or 1) < DuelRules.LOW_HP then
-		return DuelRules.LOW_DESIRE, untilAt
+	if (s.hp or 1) < DuelRules.LOW_HP or highUntil ~= nil and s.now < highUntil then
+		return DuelRules.LOW_DESIRE, untilAt, highUntil
 	end
-	return DuelRules.LEAVE_DESIRE, untilAt
+	return DuelRules.LEAVE_DESIRE, untilAt, highUntil
 end
 
 local function Short(unit)
 	return (string.gsub(unit:GetUnitName() or "?", "npc_dota_hero_", ""))
 end
 
--- The game read for `bot`, once per think time: returns verdict, target (nil when none).
+-- The same hero: handles compared by player ID (a handle may not compare equal to itself between reads).
+local function SameHero(a, b)
+	if a == nil or b == nil then
+		return false
+	end
+	if a == b then
+		return true
+	end
+	local ok, same = pcall(function()
+		return a:IsHero() and b:IsHero() and a:GetPlayerID() == b:GetPlayerID() and a:GetTeam() == b:GetTeam()
+	end)
+	return ok and same == true
+end
+DuelRules.SameHero = SameHero
+
+-- The game read for `bot`, once per think time: returns verdict, target (nil when none), why.
 function DuelRules.Read(bot)
 	local now = DotaTime()
 	local cache = bot._duelRead
 	if cache ~= nil and cache.at == now then
-		return cache.verdict, cache.target
+		return cache.verdict, cache.target, cache.why
 	end
 	cache = { at = now }
 	bot._duelRead = cache
@@ -165,6 +231,32 @@ function DuelRules.Read(bot)
 		bot._duelHeld = nil
 		return nil, nil
 	end
+	local hp = bot:GetHealth() / math.max(1, bot:GetMaxHealth())
+	-- An unseen target or a max HP of 1 or less: no new verdict; a held one runs out its 2s as usual.
+	local skipWhy = DuelRules.SkipRead(target:CanBeSeen(), target:GetMaxHealth())
+	if skipWhy ~= nil then
+		local held = bot._duelHeld
+		local kept = DuelRules.Keep(held, now, hp, nil, target)
+		if now >= (bot._duelSkipLogAt or -999) then
+			bot._duelSkipLogAt = now + 3
+			pcall(
+				print,
+				string.format(
+					"[SHy-FIGHT] t=%.0f %s duel-skip why=%s target=%s hp=%.2f kept=%s",
+					now,
+					Short(bot),
+					skipWhy,
+					Short(target),
+					hp,
+					tostring(kept)
+				)
+			)
+		end
+		cache.verdict = kept
+		cache.target = kept ~= nil and held.target or nil
+		cache.why = kept ~= nil and held.why or nil
+		return cache.verdict, cache.target, cache.why
+	end
 	local function EstimatedDps(from, to)
 		local ok, damage = pcall(function()
 			return from:GetEstimatedDamageToTarget(true, to, 3.0, DAMAGE_TYPE_ALL)
@@ -173,9 +265,9 @@ function DuelRules.Read(bot)
 	end
 	local myDps = EstimatedDps(bot, target)
 	local enemyDps = EstimatedDps(target, bot)
-	-- Our heroes within ALLY_RADIUS of the target (the bot counted once; whether GetNearbyHeroes lists the bot itself
-	-- is not relied on).
-	local allies, teamDps = 1, myDps
+	-- Our fighting heroes within ALLY_RADIUS of the target (the bot counted once; whether GetNearbyHeroes lists the bot
+	-- itself is not relied on). DuelRules.AllyFights: an ally that only stands near (last-hitting in lane) is left out.
+	local allies, teamDps, idle = 1, myDps, 0
 	for _, ally in ipairs(bot:GetNearbyHeroes(1600, false, BOT_MODE_NONE) or {}) do
 		if
 			ally ~= nil
@@ -185,11 +277,17 @@ function DuelRules.Read(bot)
 			and not ally:IsIllusion()
 			and GetUnitToUnitDistance(ally, target) <= DuelRules.ALLY_RADIUS
 		then
-			allies = allies + 1
-			teamDps = teamDps + EstimatedDps(ally, target)
+			local okMode, mode = pcall(function()
+				return ally:GetActiveMode()
+			end)
+			if DuelRules.AllyFights(okMode and mode or nil, SameHero(ally:GetAttackTarget(), target)) then
+				allies = allies + 1
+				teamDps = teamDps + EstimatedDps(ally, target)
+			else
+				idle = idle + 1
+			end
 		end
 	end
-	local hp = bot:GetHealth() / math.max(1, bot:GetMaxHealth())
 	local verdict, why, toKill, toDie = DuelRules.Verdict({
 		enemiesNear = #enemies,
 		towerOnUs = towerOnUs,
@@ -208,7 +306,7 @@ function DuelRules.Read(bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-FIGHT] t=%.0f %s duel-team-stay target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d",
+				"[SHy-FIGHT] t=%.0f %s duel-team-stay target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d",
 				now,
 				Short(bot),
 				Short(target),
@@ -216,17 +314,18 @@ function DuelRules.Read(bot)
 				target:GetHealth() / math.max(1, target:GetMaxHealth()),
 				toKill or -1,
 				toDie or -1,
-				allies
+				allies,
+				idle
 			)
 		)
 	end
 	if not wasHeld then
-		bot._duelHeld = kept ~= nil and { verdict = kept, at = now, hp = hp, target = target } or nil
+		bot._duelHeld = kept ~= nil and { verdict = kept, at = now, hp = hp, target = target, why = why } or nil
 		if kept ~= nil then
 			pcall(
 				print,
 				string.format(
-					"[SHy-FIGHT] t=%.0f %s duel-%s why=%s target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d",
+					"[SHy-FIGHT] t=%.0f %s duel-%s why=%s target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d",
 					now,
 					Short(bot),
 					kept,
@@ -236,13 +335,15 @@ function DuelRules.Read(bot)
 					target:GetHealth() / math.max(1, target:GetMaxHealth()),
 					toKill or -1,
 					toDie or -1,
-					allies
+					allies,
+					idle
 				)
 			)
 		end
 	end
 	cache.verdict, cache.target = kept, kept ~= nil and target or nil
-	return cache.verdict, cache.target
+	cache.why = kept ~= nil and (wasHeld and bot._duelHeld ~= nil and bot._duelHeld.why or why) or nil
+	return cache.verdict, cache.target, cache.why
 end
 
 -- Wraps the retreat mode's GetDesire: "leave" lifts it (DuelRules.LeaveLift), and a dropped retreat is kept 2s while a
@@ -260,12 +361,14 @@ function DuelRules.WrapRetreat(getDesire)
 			end
 			local now = DotaTime()
 			local out = desire
-			local verdict = DuelRules.Read(bot)
+			local verdict, _, verdictWhy = DuelRules.Read(bot)
 			local lift
-			lift, bot._duelLeaveUntil = DuelRules.LeaveLift({
+			lift, bot._duelLeaveUntil, bot._duelLeaveHighUntil = DuelRules.LeaveLift({
 				verdict = verdict,
+				why = verdictWhy,
 				now = now,
 				untilAt = bot._duelLeaveUntil,
+				highUntil = bot._duelLeaveHighUntil,
 				hp = bot:GetHealth() / math.max(1, bot:GetMaxHealth()),
 			})
 			-- Rooted (game 100, Templar Assassin t=2683 at full HP, Keeper of the Light t=2117 at 75%): the retreat

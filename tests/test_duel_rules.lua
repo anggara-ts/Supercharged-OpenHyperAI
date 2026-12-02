@@ -91,3 +91,54 @@ T.test("duel: a leave lasts 3s, not in lane trades at 60%+, over attack under 40
 	T.eq(select(1, R.LeaveLift({ verdict = "leave", now = 123, hp = 0.5 })), 0.75, "laning at 50%: lifted")
 	T.eq(select(1, R.LeaveLift({ verdict = "leave", now = 1164, hp = 0.2 })), 0.96, "huskar t=1164 at 20%: over 0.95")
 end)
+
+T.test("duel: a team read that dies in under 2s is a leave, lifted over attack (game 101, KotL t=650)", function()
+	local R = rules()
+	-- Keeper of the Light t=650: toKill=2.3, toDie=0.8, allies=2, hp 0.28.
+	local s = { enemiesNear = 1, myHealth = 160, enemyHealth = 900, myDps = 60, enemyDps = 200, hp = 0.28 }
+	s.allies, s.teamDps = 2, 391
+	local verdict, why = R.Verdict(s)
+	T.eq(verdict, "leave", "dies first in 0.8s: leave")
+	T.eq(why, "team-dying")
+	-- toDie 3s: still the team's call.
+	s.myHealth = 600
+	T.eq(select(2, R.Verdict(s)), "team", "3s to die: no verdict")
+	-- The lift: 0.96 at any HP and before 10:00, for the whole 3s.
+	local d, untilAt, highUntil = R.LeaveLift({ verdict = "leave", why = "team-dying", now = 300, hp = 0.9 })
+	T.eq(d, 0.96, "over attack 0.95 at 90% in the laning stage")
+	T.eq(untilAt, 303)
+	d = R.LeaveLift({ verdict = nil, now = 302, untilAt = untilAt, highUntil = highUntil, hp = 0.9 })
+	T.eq(d, 0.96, "still 0.96 two seconds later with no read")
+	T.eq((R.LeaveLift({ verdict = "leave", why = "loses", now = 1100, hp = 0.67 })), 0.75, "a plain leave keeps 0.75")
+end)
+
+T.test("duel: only fighting allies count (game 101, Sniper last-hitting at t=137)", function()
+	local R = rules()
+	T.eq(R.AllyFights(BOT_MODE_LANING, false), false, "laning, not hitting the target")
+	T.eq(R.AllyFights(BOT_MODE_FARM, false), false, "farming")
+	T.eq(R.AllyFights(BOT_MODE_ATTACK, false), true, "attack mode")
+	T.eq(R.AllyFights(BOT_MODE_TEAM_ROAM, false), true, "team fight")
+	T.eq(R.AllyFights(BOT_MODE_DEFEND_ALLY, false), true, "defend ally")
+	T.eq(R.AllyFights(BOT_MODE_RETREAT, true), true, "retreat but hitting the target")
+	T.eq(R.AllyFights(nil, true), true, "a human hitting the target")
+	T.eq(R.AllyFights(nil, false), false, "a human not hitting it")
+end)
+
+T.test("duel: no read of an unseen target or max HP of 1 or less (game 101, DW t=139 targetHp=666)", function()
+	local R = rules()
+	T.eq(R.SkipRead(false, 1800), "unseen")
+	T.eq(R.SkipRead(true, 1), "max-hp")
+	T.eq(R.SkipRead(true, 0), "max-hp")
+	T.eq(R.SkipRead(true, 1800), nil)
+	local src = T.read("bots/lib/systems/duel_rules.lua")
+	T.ok(string.find(src, "duel-skip why=%s", 1, true) ~= nil, "skip log")
+end)
+
+T.test("duel: the take order only in reach (game 101, Huskar t=1001-1011)", function()
+	local R = rules()
+	T.eq(R.TakeInReach(600, 400), true, "Huskar 400 range, 600 away")
+	T.eq(R.TakeInReach(800, 400), false, "800 away: walked off")
+	T.eq(R.TakeInReach(nil, 400), false)
+	local src = T.read("bots/lib/systems/defend.lua")
+	T.ok(string.find(src, "duel-take-skip why=range", 1, true) ~= nil, "skip log in the defend Think")
+end)
