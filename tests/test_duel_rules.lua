@@ -28,6 +28,10 @@ T.test("duel: a verdict is kept 2s unless HP fell 20%", function()
 	T.eq(R.Keep(held, 102.5, 0.55, "leave", "dis"), "leave", "after 2s")
 	T.eq(R.Keep(held, 101, 0.35, "leave", "dis"), "leave", "HP fell 25%: revisit")
 	T.eq(R.Keep(held, 101, 0.55, nil, "other"), nil, "another hero: new read")
+	-- Game 101: a held take does not mask a team read that dies in under 2s.
+	T.eq(R.Keep(held, 101, 0.55, "leave", "dis", "team-dying"), "leave", "team-dying replaces a held take")
+	local leaveHeld = { verdict = "leave", at = 100, hp = 0.6, target = "dis" }
+	T.eq(select(2, R.Keep(leaveHeld, 101, 0.55, "leave", "dis", "team-dying")), true, "a held leave stays held")
 end)
 
 T.test("duel: a dropped retreat is kept 2s from the drop, hit or leave to start it (games 097, 100)", function()

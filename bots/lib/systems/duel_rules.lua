@@ -103,12 +103,14 @@ function DuelRules.Verdict(s)
 	return nil, "even", toKill, toDie
 end
 
--- Keep a verdict: held { verdict, at, hp, target } from earlier, the new one. Returns the verdict to use and
--- whether it is the held one.
-function DuelRules.Keep(held, now, hp, verdict, target)
+-- Keep a verdict: held { verdict, at, hp, target } from earlier, the new one (and its why). Returns the verdict to use
+-- and whether it is the held one. A new why=team-dying leave replaces a held take or nil at once: the 2s hold would
+-- outlast the time the bot has left.
+function DuelRules.Keep(held, now, hp, verdict, target, why)
 	if
 		held ~= nil
 		and held.verdict ~= nil
+		and not (why == "team-dying" and held.verdict ~= "leave")
 		and now - held.at <= DuelRules.HOLD_SECONDS
 		and hp > held.hp - DuelRules.REVISIT_DROP
 		and (target == nil or DuelRules.SameHero(held.target, target))
@@ -299,7 +301,7 @@ function DuelRules.Read(bot)
 		teamDps = teamDps,
 		hp = hp,
 	})
-	local kept, wasHeld = DuelRules.Keep(bot._duelHeld, now, hp, verdict, target)
+	local kept, wasHeld = DuelRules.Keep(bot._duelHeld, now, hp, verdict, target, why)
 	-- A lost read that the allies near the target turned into no verdict (would have been duel-leave): every 3s.
 	if why == "team" and kept == nil and now >= (bot._duelTeamLogAt or -999) then
 		bot._duelTeamLogAt = now + 3
