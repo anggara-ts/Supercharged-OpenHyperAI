@@ -5,8 +5,10 @@
 //                                     [--explain] [--report <file.md>]
 //
 //   (no flag)   dry run: builds every list, prints what would change, writes nothing but status.json
-//   --write     rewrites the build blocks in bots/heroes/hero_<name>.lua, the sell lists that need a new pair and
-//               URN_BUILDS in bots/lib/systems/item_strategy.lua; run StyLua on bots/heroes afterwards
+//   --write     rewrites the build blocks in bots/heroes/hero_<name>.lua, the sell lists that need a new pair,
+//               bots/lib/data/must_have_items.lua and bots/lib/data/team_item_fillers.lua; run StyLua on bots/heroes
+//               afterwards
+//   --fillers   writes only bots/lib/data/team_item_fillers.lua (no hero file, no must-have file, no status.json)
 //   --fetch     fetches what the cache lacks (STRATZ_TOKEN in the repo's .env; never printed)
 //   --week      a day inside the Stratz week to use; the cache remembers its week and refuses another one
 //   --explain   prints every decision for the heroes named
@@ -37,7 +39,40 @@ const MUST_SHARE = 0.5;
 const MUST_MAX = 3;
 const MUST_MIN_COST = 1500;
 const NOT_MUST = /^item_(travel_boots|travel_boots_2|guardian_greaves|boots_of_bearing|aghanims_shard|moon_shard|ultimate_scepter_2)$/;
-const URN_FAMILY = ["item_urn_of_shadows", "item_spirit_vessel", "item_essence_distiller"];
+// Team items (#15, maintainer after game 101: "shared ally support items like mekansm, urn of shadow, etc should be taken
+// out from all heroes item build list"): one copy per team. No list keeps a base item (TEAM_BASE: Urn of Shadows,
+// Mekansm); in game the plan gives each family to one bot (bots/lib/systems/item_strategy.lua TEAM_FAMILIES, same
+// positions; the order there is who comes first) and puts the base item right after that bot's boots (maintainer,
+// #15: "didn't we plan to remove team-shared from each heroes item build to let pos 4/5 build it for the team?").
+// The rest of a family (Spirit Vessel, Essence Distiller, Guardian Greaves: upgrades of the base item; Pipe, Crimson
+// Guard) stays only in a position that may own it, and every other list loses it, with the starting parts bought only
+// for it (lib/build.js). tests/test_item_strategy.lua checks that the two tables match.
+const TEAM_FAMILIES = [
+	{ items: ["item_urn_of_shadows", "item_spirit_vessel", "item_essence_distiller"], positions: [4, 5] },
+	{ items: ["item_mekansm", "item_guardian_greaves"], positions: [5, 4] },
+	{ items: ["item_pipe"], positions: [3, 4, 5] },
+	{ items: ["item_crimson_guard"], positions: [3, 4, 5] },
+];
+// Fillers (#15, maintainer, game 102: "data picked item then. if bracer is not for kotl, use magic wand"): the cheap
+// item that takes a stripped team item's place in a bot's list (bots/lib/systems/item_strategy.lua PickFiller). Per
+// hero and position, the most-bought finished items (an item with a recipe: Magic Wand, Bracer, Null Talisman; not a
+// basic part such as Wind Lace, bought mostly toward a bigger item) under FILLER_MAX_COST gold that at least
+// FILLER_MIN_SHARE of the players buy, best first; no boots and no team item. Also:
+//   * bought by FILLER_MAX_MINUTE (median minute): a late Headdress or Buckler is a part on the way to a bigger item;
+//   * one the bot sells when its six slots are full (bots/lib/systems/item.lua tEarlyItem, a support's
+//     tSupportSellWhenFull, and the Magic Wand, which item_purchase_generic.lua sells late for anyone), so the extra
+//     item never blocks the slots.
+// The game takes the first one its list does not buy already and that is not a part of the stripped item, and
+// Bracer when none is left.
+const FILLER_MAX_COST = 1000;
+const FILLER_MIN_SHARE = 0.05;
+const FILLER_MAX_MINUTE = 20;
+const FILLER_COUNT = 4;
+// The base item of a family: out of every position's list (item_strategy.lua TEAM_FAMILIES insert).
+const TEAM_BASE = new Set(["item_urn_of_shadows", "item_mekansm"]);
+const TEAM_ITEMS = new Set(TEAM_FAMILIES.flatMap((family) => family.items));
+const teamItemsOff = (pos) =>
+	TEAM_FAMILIES.flatMap((family) => (family.positions.includes(pos) ? family.items.filter((item) => TEAM_BASE.has(item)) : family.items));
 
 function weekLabel(week) {
 	const date = new Date(week + "T12:00:00Z");
@@ -79,13 +114,18 @@ async function main() {
 			for (const key of ["boots", "start", "next", "keep"]) if (pin[key] !== undefined) merged[key] = pin[key];
 			merged.reasons.push(pin.reason);
 		}
+		// Team items this position does not own: out of its list (they are forbidden like a pin's, so a pin may not
+		// require one there).
+		merged.teamOff = teamItemsOff(pos);
+		merged.forbid = [...(merged.forbid || []), ...merged.teamOff];
 		return merged;
 	};
 
 	const status = { source: label, week, patch, minMatches: MIN_MATCHES, heroes: {} };
 	const report = [];
-	const urn = {};
 	const mustHave = {};
+	const fillers = {};
+	const fillerOnly = flag("--fillers");
 	const totals = { data: 0, neighbour: 0, alias: 0, kept: 0 };
 	const missingFromGame = new Set();
 	let changedFiles = 0;
@@ -139,6 +179,25 @@ async function main() {
 				plan[pos] = { status: "kept", matches: plan[pos].matches, reason: `follows pos ${plan[pos].to} as before, and that list is kept` };
 			}
 		}
+
+		// Filler candidates per position: from the data the list is built from, else the position's own data.
+		for (const pos of positions) {
+			const todo = plan[pos];
+			const data = todo.from && datas[todo.from] ? datas[todo.from] : datas[pos] && datas[pos].matches >= MIN_MATCHES ? datas[pos] : null;
+			const number = posNumber(pos);
+			if (!data || !data.matches || (fillers[hero] && fillers[hero][number])) continue;
+			const picks = Object.values(data.items)
+				.filter((item) => {
+					const info = game.items[item.name];
+					const sold = game.earlyItems.has(item.name) || item.name === "item_magic_wand" || (number >= 4 && game.supportSellWhenFull.has(item.name));
+					return info && info.parts && info.cost > 0 && info.cost < FILLER_MAX_COST && !TEAM_ITEMS.has(item.name) && !/boots|greaves/.test(item.name) && item.matches / data.matches >= FILLER_MIN_SHARE && item.minute <= FILLER_MAX_MINUTE && sold;
+				})
+				.sort((a, b) => b.matches - a.matches)
+				.slice(0, FILLER_COUNT)
+				.map((item) => item.name);
+			if (picks.length) (fillers[hero] = fillers[hero] || {})[number] = picks;
+		}
+		if (fillerOnly) continue;
 
 		// Build, sharing one sell list between the positions; a pair that hurts another position is banned and all
 		// positions are built again.
@@ -275,16 +334,6 @@ async function main() {
 				report.push(row);
 			}
 		}
-		// Urn owners: every position whose final list holds an Urn, a Spirit Vessel or an Essence Distiller.
-		for (const pos of positions) {
-			let at = pos;
-			for (let hop = 0; hop < 5 && !finalNames[at] && plan[at].status === "alias"; hop++) at = plan[at].to;
-			const names = finalNames[at] ? finalNames[at].map((entry) => entry.name) : oldEntries(pos) ? resolve(oldEntries(pos)) : null;
-			if (names === null) urn[hero] = urn[hero] || "keep";
-			else if (names.some((name) => name && [...sim.closure(name)].some((part) => URN_FAMILY.includes(part)))) {
-				if (urn[hero] !== "keep" && /^[0-9]$/.test(pos)) (urn[hero] = urn[hero] || []).push(Number(pos));
-			}
-		}
 		// Must-have items for the farm rules (maintainer, 2026-11-20): per core position, the list items at least
 		// MUST_SHARE of the players buy, in list order (at most MUST_MAX), each with the net worth that ends the wait
 		// (the list's cost up to it, x 1.25 + 1000) and what counts as having it (a later upgrade of it in the list, or
@@ -343,27 +392,6 @@ async function main() {
 		}
 	}
 
-	// URN_BUILDS in item_strategy.lua follows the lists.
-	if (!ONLY.length) {
-		const strategyPath = path.join(ROOT, "bots/lib", "systems", "item_strategy.lua");
-		const strategy = fs.readFileSync(strategyPath, "utf8");
-		const start = strategy.indexOf("local URN_BUILDS = {");
-		const end = strategy.indexOf("\n}", start);
-		const before = {};
-		for (const m of strategy.slice(start, end).matchAll(/npc_dota_hero_([a-z_]+) = \{([^}]*)\}/g)) before[m[1]] = m[2].trim();
-		const rows = [];
-		for (const hero of [...new Set([...Object.keys(before), ...Object.keys(urn)])].sort()) {
-			const value = urn[hero] === "keep" || (urn[hero] === undefined && !status.heroes[hero]) ? before[hero] : urn[hero] ? urn[hero].sort().join(", ") : null;
-			if (value) rows.push(`\tnpc_dota_hero_${hero} = { ${value} },`);
-		}
-		const text = strategy.slice(0, start) + "local URN_BUILDS = {\n" + rows.join("\n") + strategy.slice(end);
-		status.urn = rows.length;
-		if (text !== strategy) {
-			changedFiles++;
-			if (flag("--write")) fs.writeFileSync(strategyPath, text);
-		}
-	}
-
 	// bots/lib/data/must_have_items.lua follows the lists.
 	if (!ONLY.length) {
 		const mustPath = path.join(ROOT, "bots/lib", "data", "must_have_items.lua");
@@ -396,6 +424,28 @@ async function main() {
 			if (flag("--write")) fs.writeFileSync(mustPath, text);
 		}
 	}
+
+	// bots/lib/data/team_item_fillers.lua: the filler candidates (see FILLER_MAX_COST).
+	if (!ONLY.length && (flag("--write") || fillerOnly)) {
+		const out = [
+			`-- Generated by tools/item-builds/generate.js (--fillers or --write) from ${label}: do not edit by hand.`,
+			"-- A cheap item in the place of a team item the plan strips from a bot's list (#15; bots/lib/systems/item_strategy.lua",
+			`-- PickFiller). Per hero and position: the most-bought finished items under ${FILLER_MAX_COST} gold that at least ${Math.round(FILLER_MIN_SHARE * 100)}% of`,
+			`-- the players buy by minute ${FILLER_MAX_MINUTE}, best first; no boots, no team item, only items the bot sells when its slots are full.`,
+			"-- The game takes the first one the list does not buy already and that is not a part of the stripped item, and",
+			"-- Bracer when none is left.",
+			"return {",
+		];
+		for (const hero of Object.keys(fillers).sort()) {
+			out.push(`\t${hero} = {`);
+			for (const number of Object.keys(fillers[hero]).sort()) out.push(`\t\t[${number}] = { ${fillers[hero][number].map((name) => `"${name}"`).join(", ")} },`);
+			out.push("\t},");
+		}
+		out.push("}");
+		fs.writeFileSync(path.join(ROOT, "bots/lib", "data", "team_item_fillers.lua"), out.join("\n") + "\n");
+		console.log(`fillers: ${Object.keys(fillers).length} heroes written to bots/lib/data/team_item_fillers.lua`);
+	}
+	if (fillerOnly) return;
 
 	status.totals = totals;
 	if (!ONLY.length) {
