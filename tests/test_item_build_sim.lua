@@ -490,8 +490,11 @@ T.test("the pins of tools/item-builds/pins.json hold in the lists", function()
 						)
 					end
 					if pin.boots then
+						-- #15 (game 103): Boots of Speed the team plan puts before the pinned upgrade (the owner's
+						-- Urn or Mekansm between them) are a part of it.
+						local speedPart = pin.boots ~= "item_boots" and indexOf(list, pin.boots) ~= nil
 						for _, name in ipairs(list) do
-							if BOOT_FAMILY[name] ~= nil then
+							if BOOT_FAMILY[name] ~= nil and not (name == "item_boots" and speedPart) then
 								T.eq(BOOT_FAMILY[name], pin.boots, where .. "boots")
 							end
 						end

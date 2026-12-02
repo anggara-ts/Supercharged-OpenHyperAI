@@ -364,12 +364,12 @@ end
 --     in its place (Strategy.PickFiller), unless this bot got a team item put in, or the entries before it cost more
 --     than FILLER_MAX_BEFORE.
 -- me: this bot's player ID, mine: its flexible pick. Returns the list, the names taken out, the names put in, the
--- filler with why= when there is none ("inserted" | "late" | "in-list"; nil when nothing was stripped), and the
--- upgrades of an inserted base item the list kept.
+-- filler with why= when there is none ("inserted" | "late" | "in-list"; nil when nothing was stripped), the
+-- upgrades of an inserted base item the list kept, and inserted item -> the entry it follows.
 function Strategy.ApplyPlan(list, me, mine, owners, partsOf, filler)
 	-- An empty list (the Lone Druid bear) or a PvN one: nothing to plan.
 	if #list == 0 or string.find(tostring(list[1]), "^PvN_") ~= nil then
-		return list, {}, {}, nil, nil, {}
+		return list, {}, {}, nil, nil, {}, {}
 	end
 	local stripAt = nil
 	local firstBoots = nil
@@ -418,6 +418,30 @@ function Strategy.ApplyPlan(list, me, mine, owners, partsOf, filler)
 		if BOOTS[out[i]] and FAMILY_OF[out[i]] == nil then
 			at = i + 1
 			break
+		end
+	end
+	-- Game 103: a poor pos 4 finished the Urn late (Spirit Breaker's Phase Boots at 20:04, his Urn at 24:05; Earth
+	-- Spirit's Urn at 14:23). Most lists hold only the upgraded boots (Phase, Tranquil, Arcane, Treads), so when this
+	-- bot gets a base item and its first boots build from Boots of Speed, the plain Boots of Speed go in before them
+	-- and the base item between the two: Boots of Speed, Urn, then the rest of the Phase Boots. The purchase loop keeps
+	-- the plain boots for an upgrade that builds from them (item_purchase_generic.lua, OwnsOtherBoots).
+	if at ~= nil and out[at - 1] ~= "item_boots" and partsOf ~= nil then
+		local wantsInsert = false
+		for _, family in ipairs(TEAM_FAMILIES) do
+			if family.insert ~= nil and owners[family.key] == me then
+				wantsInsert = true
+			end
+		end
+		local buildsFromBoots = false
+		for _, part in ipairs(partsOf(out[at - 1]) or {}) do
+			if part == "item_boots" then
+				buildsFromBoots = true
+			end
+		end
+		if wantsInsert and buildsFromBoots then
+			table.insert(out, at - 1, "item_boots")
+			table.insert(early, at - 1, false)
+			-- The base items go between the plain boots (now at at - 1) and the upgrade.
 		end
 	end
 	if at == nil then
@@ -501,7 +525,17 @@ function Strategy.ApplyPlan(list, me, mine, owners, partsOf, filler)
 		end
 		out = kept
 	end
-	return out, stripped, inserted, fillerItem, fillerWhy, upgrades
+	-- The entry each inserted item follows, for the log ("start" when it is first).
+	local after = {}
+	for _, name in ipairs(inserted) do
+		for i = 1, #out do
+			if out[i] == name then
+				after[name] = i > 1 and out[i - 1] or "start"
+				break
+			end
+		end
+	end
+	return out, stripped, inserted, fillerItem, fillerWhy, upgrades, after
 end
 
 -- Allies as the plan sees them. Same answer in every bot.
@@ -567,7 +601,8 @@ end
 -- Applies the plan to this bot's list. Called from Fu.SetUserHeroInit and the hero builder: every root script that
 -- loads the hero file (three of them) gets the planned list, and the line prints once per bot (again only when the
 -- plan changes).
--- [SHy-TEAMITEMS] t= <hero> plan urn= mek= pipe= crimson= enemy= pick= inserted= upgrade= stripped=<hero>:<items>
+-- [SHy-TEAMITEMS] t= <hero> plan urn= mek= pipe= crimson= enemy= pick= inserted=<item>(after=<entry>)
+--   upgrade= stripped=<hero>:<items>
 --   filler=<item>|-:<why> pos=
 function Strategy.ApplyTeamItems(bot, list)
 	if bot == nil or type(list) ~= "table" then
@@ -589,8 +624,14 @@ function Strategy.ApplyTeamItems(bot, list)
 		end
 	end
 	local filler = { items = FillerCandidates(heroName, myPos), costOf = ItemCost }
-	local out, stripped, inserted, fillerItem, fillerWhy, upgrades =
+	local out, stripped, inserted, fillerItem, fillerWhy, upgrades, after =
 		Strategy.ApplyPlan(list, myId, plan[myId], owners, PartsOf, filler)
+	-- inserted=urn_of_shadows(after=item_boots): where each inserted item went (game 103 fix).
+	local insertedText = {}
+	for _, name in ipairs(inserted) do
+		insertedText[#insertedText + 1] =
+			string.format("%s(after=%s)", (string.gsub(name, "^item_", "")), tostring(after[name] or "?"))
+	end
 	local set = {}
 	for _, name in ipairs(stripped) do
 		set[name] = true
@@ -618,7 +659,7 @@ function Strategy.ApplyTeamItems(bot, list)
 		Owner("crimson"),
 		tostring(kind),
 		tostring(plan[myId] or "-"),
-		ShortItems(inserted),
+		#insertedText > 0 and table.concat(insertedText, ",") or "-",
 		ShortItems(upgrades),
 		ShortName(heroName),
 		ShortItems(stripped),

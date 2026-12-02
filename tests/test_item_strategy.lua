@@ -19,6 +19,12 @@ local PARTS = {
 	item_magic_wand = { "item_magic_stick", "item_branches", "item_branches", "item_recipe_magic_wand" },
 	item_bracer = { "item_circlet", "item_gauntlets", "item_recipe_bracer" },
 	item_null_talisman = { "item_circlet", "item_mantle", "item_recipe_null_talisman" },
+	-- The boots upgrades build from Boots of Speed (game 103 fix: the base team item goes between them).
+	item_phase_boots = { "item_boots", "item_chainmail", "item_blades_of_attack" },
+	item_tranquil_boots = { "item_boots", "item_wind_lace", "item_ring_of_regen" },
+	item_arcane_boots = { "item_boots", "item_ring_of_basilius", "item_wizard_hat", "item_recipe_arcane_boots" },
+	item_power_treads = { "item_boots", "item_gloves", "item_belt_of_strength" },
+	item_travel_boots = { "item_boots", "item_recipe_travel_boots" },
 }
 local function partsOf(name)
 	return PARTS[name]
@@ -263,30 +269,56 @@ T.test("a part bought after the boots is not a starting part and stays", functio
 	T.eq(table.concat(out, ","), "item_tango,item_boots,item_headdress,item_blink")
 end)
 
-T.test("the owner's Urn goes right after its boots, its Spirit Vessel stays where it was, with the Ring", function()
-	local S = load("item_strategy")
-	local list = {
-		"item_tango",
-		"item_ring_of_protection",
-		"item_tranquil_boots",
-		"item_force_staff",
-		"item_urn_of_shadows",
-		"item_spirit_vessel",
-	}
-	local out, stripped, inserted, _, _, upgrades = S.ApplyPlan(list, 104, nil, { urn = 104, mek = 105 }, partsOf)
-	T.eq(
-		table.concat(out, ","),
-		"item_tango,item_ring_of_protection,item_tranquil_boots,item_urn_of_shadows,item_force_staff,item_spirit_vessel"
-	)
-	T.eq(#stripped, 0, "nothing stripped: the Ring builds the Urn")
-	T.eq(table.concat(inserted, ","), "item_urn_of_shadows")
-	T.eq(table.concat(upgrades, ","), "item_spirit_vessel")
-end)
+T.test(
+	"the owner's Urn goes between Boots of Speed and its boots upgrade, its Spirit Vessel stays where it was",
+	function()
+		local S = load("item_strategy")
+		local list = {
+			"item_tango",
+			"item_ring_of_protection",
+			"item_tranquil_boots",
+			"item_force_staff",
+			"item_urn_of_shadows",
+			"item_spirit_vessel",
+		}
+		local out, stripped, inserted, _, _, upgrades, after =
+			S.ApplyPlan(list, 104, nil, { urn = 104, mek = 105 }, partsOf)
+		T.eq(
+			table.concat(out, ","),
+			"item_tango,item_ring_of_protection,item_boots,item_urn_of_shadows,item_tranquil_boots,item_force_staff,"
+				.. "item_spirit_vessel"
+		)
+		T.eq(#stripped, 0, "nothing stripped: the Ring builds the Urn")
+		T.eq(table.concat(inserted, ","), "item_urn_of_shadows")
+		T.eq(table.concat(upgrades, ","), "item_spirit_vessel")
+		T.eq(after.item_urn_of_shadows, "item_boots", "after= for the log")
+		-- A list with Boots of Speed already: right after them, nothing added (Kez pos 4).
+		out = S.ApplyPlan(
+			{ "item_tango", "item_magic_wand", "item_boots", "item_tranquil_boots", "item_blink" },
+			104,
+			nil,
+			{ urn = 104 },
+			partsOf
+		)
+		T.eq(
+			table.concat(out, ","),
+			"item_tango,item_magic_wand,item_boots,item_urn_of_shadows,item_tranquil_boots,item_blink"
+		)
+		-- A recipe the plan does not know: after the boots, as before.
+		out = S.ApplyPlan({ "item_tango", "item_tranquil_boots", "item_blink" }, 104, nil, { urn = 104 }, function()
+			return nil
+		end)
+		T.eq(table.concat(out, ","), "item_tango,item_tranquil_boots,item_urn_of_shadows,item_blink")
+		-- Not an owner: no plain boots added.
+		out = S.ApplyPlan({ "item_tango", "item_tranquil_boots", "item_blink" }, 103, nil, { urn = 104 }, partsOf)
+		T.eq(table.concat(out, ","), "item_tango,item_tranquil_boots,item_blink")
+	end
+)
 
 -- Maintainer on #15: "didn't we plan to remove team-shared from each heroes item build to let pos 4/5 build it for the
 -- team?" Game 102: Spirit Breaker pos 4 owned the Urn, his list held only a Spirit Vessel 12th, and Dire had no Urn.
 T.test(
-	"the Urn owner gets the Urn right after the boots, the late Spirit Vessel stays (game 102: Spirit Breaker)",
+	"the Urn owner gets the Urn right after Boots of Speed, the late Spirit Vessel stays (games 102-103: Spirit Breaker)",
 	function()
 		local S = load("item_strategy")
 		-- Spirit Breaker pos 4 (hero_spirit_breaker.lua).
@@ -306,7 +338,7 @@ T.test(
 			"item_ultimate_scepter_2",
 			"item_blade_mail",
 		}
-		local out, stripped, inserted, _, _, upgrades = S.ApplyPlan(
+		local out, stripped, inserted, _, _, upgrades, after = S.ApplyPlan(
 			list,
 			104,
 			nil,
@@ -314,12 +346,20 @@ T.test(
 			partsOf,
 			{ items = {} }
 		)
-		T.eq(indexOf(out, "item_urn_of_shadows"), indexOf(out, "item_phase_boots") + 1, "Urn after the boots")
+		-- Game 103: his Phase Boots finished at 20:04 and the Urn at 24:05. Now Boots of Speed, Urn, Phase Boots.
+		T.eq(
+			indexOf(out, "item_boots"),
+			indexOf(out, "item_magic_wand") + 1,
+			"Boots of Speed where the Phase Boots were"
+		)
+		T.eq(indexOf(out, "item_urn_of_shadows"), indexOf(out, "item_boots") + 1, "Urn after Boots of Speed")
+		T.eq(indexOf(out, "item_phase_boots"), indexOf(out, "item_urn_of_shadows") + 1, "then the Phase Boots")
+		T.eq(after.item_urn_of_shadows, "item_boots")
 		T.eq(indexOf(out, "item_spirit_vessel"), indexOf(out, "item_ancient_janggo") + 1, "the Vessel where it was")
 		T.eq(table.concat(inserted, ","), "item_urn_of_shadows")
 		T.eq(table.concat(upgrades, ","), "item_spirit_vessel")
 		T.eq(#stripped, 0, "nothing stripped")
-		T.eq(#out, #list + 1, "one entry more")
+		T.eq(#out, #list + 2, "Boots of Speed and the Urn")
 		-- Pos 5 with the same list: the Vessel comes out, no Urn and no upgrade.
 		out, _, inserted, _, _, upgrades = S.ApplyPlan(list, 105, nil, { urn = 104, mek = 105 }, partsOf)
 		T.ok(not has(out, "item_urn_of_shadows") and not has(out, "item_spirit_vessel"), "not the owner")
@@ -328,15 +368,21 @@ T.test(
 		-- The owner's own Urn late in the list moves up; it is put in once.
 		local urnLate = { "item_tango", "item_tranquil_boots", "item_invis_sword", "item_urn_of_shadows", "item_blink" }
 		out = S.ApplyPlan(urnLate, 104, nil, { urn = 104 }, partsOf)
-		T.eq(table.concat(out, ","), "item_tango,item_tranquil_boots,item_urn_of_shadows,item_invis_sword,item_blink")
+		T.eq(
+			table.concat(out, ","),
+			"item_tango,item_boots,item_urn_of_shadows,item_tranquil_boots,item_invis_sword,item_blink"
+		)
 	end
 )
 
-T.test("the Mekansm owner: Mekansm right after the boots, before the Guardian Greaves that build from it", function()
+T.test("the Mekansm owner: Mekansm after Boots of Speed, before the Guardian Greaves that build from it", function()
 	local S = load("item_strategy")
 	local list = { "item_tango", "item_arcane_boots", "item_force_staff", "item_mekansm", "item_guardian_greaves" }
 	local out, _, inserted, _, _, upgrades = S.ApplyPlan(list, 105, nil, { mek = 105 }, partsOf)
-	T.eq(table.concat(out, ","), "item_tango,item_arcane_boots,item_mekansm,item_force_staff,item_guardian_greaves")
+	T.eq(
+		table.concat(out, ","),
+		"item_tango,item_boots,item_mekansm,item_arcane_boots,item_force_staff,item_guardian_greaves"
+	)
 	T.eq(table.concat(inserted, ","), "item_mekansm")
 	T.eq(table.concat(upgrades, ","), "item_guardian_greaves")
 	-- The Greaves as the only boots: the Mekansm goes in before them.
@@ -348,9 +394,10 @@ T.test("an owner without the item gets it right after its boots", function()
 	local S = load("item_strategy")
 	local list = { "item_tango", "item_magic_wand", "item_arcane_boots", "item_force_staff", "item_glimmer_cape" }
 	local out, _, inserted = S.ApplyPlan(list, 105, nil, { urn = 104, mek = 105 }, partsOf)
-	T.eq(indexOf(out, "item_mekansm"), indexOf(out, "item_arcane_boots") + 1, "Mekansm after the boots")
+	T.eq(indexOf(out, "item_mekansm"), indexOf(out, "item_boots") + 1, "Mekansm after Boots of Speed")
+	T.eq(indexOf(out, "item_arcane_boots"), indexOf(out, "item_mekansm") + 1, "then the Arcane Boots")
 	T.eq(table.concat(inserted, ","), "item_mekansm")
-	-- Both families (pos 4 human): both go in after the boots, in plan order.
+	-- Both families (pos 4 human): both go in after Boots of Speed, in plan order.
 	out = S.ApplyPlan(list, 105, nil, { urn = 105, mek = 105 }, partsOf)
 	T.eq(out[4], "item_urn_of_shadows", "Urn first")
 	T.eq(out[5], "item_mekansm", "then Mekansm")
