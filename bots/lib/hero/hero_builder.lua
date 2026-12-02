@@ -36,6 +36,13 @@ function X.buildHeroConfig(bot, heroConfig)
 		end
 	end
 	local sRoleItemsBuyList = itemBuilds[sRole] or defaultItemBuild
+	-- One copy of each team item per team (#15), as Fu.SetUserHeroInit does for the other hero files.
+	local planned, applied = pcall(function()
+		return require(GetScriptDirectory() .. "/lib/systems/item_strategy").ApplyTeamItems(bot, sRoleItemsBuyList)
+	end)
+	if planned and type(applied) == "table" then
+		sRoleItemsBuyList = applied
+	end
 	local sSkillList = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
 	return { role = sRole, skillBuild = sSkillList, itemBuild = sRoleItemsBuyList, sellList = heroConfig.sell or {} }
 end

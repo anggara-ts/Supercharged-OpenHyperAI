@@ -1,9 +1,9 @@
--- Team defensive items. Picks Pipe / Crimson Guard / Lotus Orb from the enemy's damage
--- and gives each one to a single bot on the team.
+-- Team items (#15): one copy of each per team, given to one bot by position, and the flexible defensive slot
+-- (Pipe / Crimson Guard / Lotus Orb) picked from the enemy's damage.
 --
--- Every bot builds its item list on its own, so the plan only reads things that are the
--- same for every bot: ally heroes, their roster positions, and the enemy lineup.
--- Every bot then arrives at the same split without sharing state.
+-- Every bot builds its item list on its own, so the plan only reads things that are the same for every bot: ally
+-- heroes, their roster positions, which of them are bots, and the enemy lineup. Every bot then arrives at the same
+-- split without sharing state.
 local Strategy = {}
 
 local Roles = require(GetScriptDirectory() .. "/lib/data/hero_roles_map").HeroRolesMap
@@ -11,13 +11,60 @@ local Roles = require(GetScriptDirectory() .. "/lib/data/hero_roles_map").HeroRo
 -- Placeholder a hero build puts where its flexible defensive item goes.
 Strategy.SLOT = "item_team_aura"
 
--- Items a team should not double. Their effects do not stack.
-local TEAM_ITEMS = {
+-- One copy per team (maintainer, after game 101 on #15: "shared ally support items like mekansm, urn of shadow, etc
+-- should be taken out from all heroes item build list"). A second copy adds little (Valve datafeed itemdata,
+-- 2 Dec 2026):
+--   * Urn of Shadows (id 92), Spirit Vessel (267), Essence Distiller (1852): "Only the closest Spirit Vessel [Essence
+--     Distiller] to the dying hero will gain a charge", so two copies split the kill charges. The Urn's own notes say
+--     nothing on two Urns: unverified for that pair.
+--   * Mekansm (79), Guardian Greaves (231): "Restore does not affect units that have been affected by Restore or
+--     Guardian Greaves Mend within Mekansm's cooldown", "Multiple instances of Mekansm Aura do not stack".
+--   * Pipe of Insight (90): "Barrier does not affect units that have been affected by Barrier within Pipe of Insight's
+--     cooldown".
+--   * Crimson Guard (242): "Guard does not affect units that have been affected by Guard within Crimson Guard's
+--     cooldown".
+-- Not on the list:
+--   * Vladmir's Offering (81): the datafeed has no note on stacking (unverified), and it is a core item for some
+--     heroes' own units (Visage pos 1-3 and Morphling pos 1 buy it in at least half their matches, must_have_items.lua).
+--   * Lotus Orb: a personal item, several Lotus Orbs work.
+-- order: the positions that may own it, first the bot at order[1]; a human there passes it to the next one.
+-- insert: added right after the owner's boots when its list has none of the family. Pipe and Crimson are never
+-- added: an owner keeps the one its list has, and the flexible slot still picks Pipe or Crimson.
+-- tools/item-builds/generate.js (TEAM_FAMILIES) takes the families out of every other position's list; keep the two
+-- alike (tests/test_item_strategy.lua compares them).
+local TEAM_FAMILIES = {
+	{
+		key = "urn",
+		items = { "item_urn_of_shadows", "item_spirit_vessel", "item_essence_distiller" },
+		order = { 4, 5 },
+		insert = "item_urn_of_shadows",
+	},
+	{ key = "mek", items = { "item_mekansm", "item_guardian_greaves" }, order = { 5, 4 }, insert = "item_mekansm" },
+	{ key = "pipe", items = { "item_pipe" }, order = { 3, 4, 5 } },
+	{ key = "crimson", items = { "item_crimson_guard" }, order = { 3, 4, 5 } },
+}
+Strategy.TEAM_FAMILIES = TEAM_FAMILIES
+local FAMILY_OF = {}
+for _, family in ipairs(TEAM_FAMILIES) do
+	for _, item in ipairs(family.items) do
+		FAMILY_OF[item] = family
+	end
+end
+Strategy.FAMILY_OF = FAMILY_OF
+
+-- Heroes whose build pin forbids a family (tools/item-builds/pins.json): the plan passes it to the next position.
+local REFUSES = {
+	npc_dota_hero_keeper_of_the_light = { mek = true },
+	npc_dota_hero_night_stalker = { mek = true },
+}
+Strategy.REFUSES = REFUSES
+
+-- The flexible slot hands these out one per team, so two flexible heroes do not both pick the same one.
+local FLEX_ONE = {
 	item_pipe = true,
 	item_crimson_guard = true,
 	item_lotus_orb = true,
 }
-Strategy.TEAM_ITEMS = TEAM_ITEMS
 
 -- Heroes with a flexible defensive slot, and the items that slot may hold.
 -- Non-team items here (Halberd, Shiva's) are the fallback once the team items are taken.
@@ -40,6 +87,7 @@ local FLEX = {
 	npc_dota_hero_venomancer = { "item_pipe", "item_lotus_orb", "item_heavens_halberd" },
 	npc_dota_hero_winter_wyvern = { "item_lotus_orb", "item_shivas_guard" },
 }
+Strategy.FLEX = FLEX
 
 -- Heroes the role table scores wrong for damage type.
 local DAMAGE_OVERRIDE = {
@@ -48,44 +96,38 @@ local DAMAGE_OVERRIDE = {
 	npc_dota_hero_bristleback = { magic = 0, physical = 2 },
 }
 
--- Offlaner leads team items, then supports, then mid, then carry.
+-- The flexible slot: offlaner first, then supports, then mid, then carry.
 local POS_ORDER = { [3] = 1, [4] = 2, [5] = 3, [2] = 4, [1] = 5 }
 
--- Urn of Shadows and its upgrades share one heal/damage effect, so one per team.
-local URN_FAMILY = { item_urn_of_shadows = true, item_spirit_vessel = true, item_essence_distiller = true }
--- Roamer first, then hard support.
-local URN_POS_ORDER = { [4] = 1, [5] = 2, [3] = 3, [2] = 4, [1] = 5 }
--- Positions whose bots/heroes build has Urn, Spirit Vessel or Essence Distiller. A bot cannot read an ally's
--- build at runtime, so this is kept by hand. Update it when a hero build adds or drops one.
-local URN_BUILDS = {
-	npc_dota_hero_arc_warden = { 4, 5 },
-	npc_dota_hero_axe = { 5 },
-	npc_dota_hero_bounty_hunter = { 2, 3, 4, 5 },
-	npc_dota_hero_brewmaster = { 1, 3, 4, 5 },
-	npc_dota_hero_dark_willow = { 4, 5 },
-	npc_dota_hero_death_prophet = { 4, 5 },
-	npc_dota_hero_earth_spirit = { 1, 2, 3, 4, 5 },
-	npc_dota_hero_ember_spirit = { 2, 3, 4, 5 },
-	npc_dota_hero_gyrocopter = { 4, 5 },
-	npc_dota_hero_hoodwink = { 4, 5 },
-	npc_dota_hero_invoker = { 3, 4, 5 },
-	npc_dota_hero_keeper_of_the_light = { 1, 2, 3, 4, 5 },
-	npc_dota_hero_kunkka = { 4, 5 },
-	npc_dota_hero_largo = { 2 },
-	npc_dota_hero_mirana = { 4, 5 },
-	npc_dota_hero_phoenix = { 1, 2, 3, 4, 5 },
-	npc_dota_hero_queenofpain = { 3 },
-	npc_dota_hero_rattletrap = { 1, 2, 3, 4, 5 },
-	npc_dota_hero_spirit_breaker = { 4 },
-	npc_dota_hero_venomancer = { 1, 2, 3, 4, 5 },
-	npc_dota_hero_void_spirit = { 2, 3, 4, 5 },
-	npc_dota_hero_weaver = { 4, 5 },
-	npc_dota_hero_windrunner = { 5 },
-	npc_dota_hero_witch_doctor = { 1, 2, 3, 4, 5 },
+-- Boots a list buys; a team item an owner lacks goes in right after the first of them.
+local BOOTS = {
+	item_boots = true,
+	item_power_treads = true,
+	item_phase_boots = true,
+	item_arcane_boots = true,
+	item_tranquil_boots = true,
+	item_travel_boots = true,
+	item_boots_of_bearing = true,
+	item_guardian_greaves = true,
+}
+
+-- Starting items worth keeping on their own even when they were also a part of a team item.
+local KEEP_START = {
+	item_tango = true,
+	item_flask = true,
+	item_clarity = true,
+	item_enchanted_mango = true,
+	item_faerie_fire = true,
+	item_blood_grenade = true,
+	item_branches = true,
 }
 
 local function TeamKey(team)
 	return team == TEAM_RADIANT and "TEAM_RADIANT" or "TEAM_DIRE"
+end
+
+local function ShortName(name)
+	return (string.gsub(tostring(name), "npc_dota_hero_", ""))
 end
 
 -- Returns magic, physical summed over the enemy lineup.
@@ -146,7 +188,7 @@ function Strategy.EnemyHeavyPhysical()
 	return weight >= 3, names
 end
 
--- Team items, best first, for this enemy lineup.
+-- Flexible-slot items, best first, for this enemy lineup.
 function Strategy.RankTeamItems()
 	local magic, physical = Strategy.EnemyDamage()
 	local total = magic + physical
@@ -171,49 +213,33 @@ local function Has(list, item)
 	return false
 end
 
--- The one bot ally whose build keeps Urn / Spirit Vessel. Same result in every bot.
-function Strategy.UrnOwner()
-	local team = GetTeam()
-	local roles = require(GetScriptDirectory() .. "/lib/systems/role").RoleAssignment[TeamKey(team)] or {}
-	local best, bestOrder, bestIdx = nil, 99, 99
-	for idx, pid in pairs(GetTeamPlayers(team) or {}) do
-		local name = GetSelectedHeroName(pid)
-		local positions = name ~= nil and URN_BUILDS[name] or nil
-		if positions ~= nil and IsPlayerBot(pid) then
-			local pos = roles[idx] or idx
-			if Has(positions, pos) then
-				local order = URN_POS_ORDER[pos] or 9
-				if order < bestOrder or (order == bestOrder and idx < bestIdx) then
-					best, bestOrder, bestIdx = name, order, idx
-				end
-			end
+local function HasAny(list, items)
+	for _, item in ipairs(items) do
+		if Has(list, item) then
+			return true
 		end
 	end
-	return best
+	return false
 end
 
--- heroName -> item for every bot ally with a flexible slot. Same result in every bot.
-function Strategy.TeamPlan()
-	local team = GetTeam()
-	local key = TeamKey(team)
-	local roles = require(GetScriptDirectory() .. "/lib/systems/role").RoleAssignment[key] or {}
-	local members = {}
-	for idx, pid in pairs(GetTeamPlayers(team) or {}) do
-		local name = GetSelectedHeroName(pid)
-		if name ~= nil and FLEX[name] ~= nil and IsPlayerBot(pid) then
-			local pos = roles[idx] or idx
-			members[#members + 1] = { name = name, order = POS_ORDER[pos] or 9, idx = idx }
+-- Pure. members: { id = player ID, name =, pos =, idx = roster index, isBot = }, every ally. rank: RankTeamItems.
+-- Returns player ID -> item for every bot with a flexible slot, and item -> player ID for the one-per-team picks.
+function Strategy.FlexPlan(members, rank)
+	local flexMembers = {}
+	for _, member in ipairs(members) do
+		if member.isBot and FLEX[member.name] ~= nil then
+			flexMembers[#flexMembers + 1] =
+				{ id = member.id, name = member.name, order = POS_ORDER[member.pos] or 9, idx = member.idx }
 		end
 	end
-	table.sort(members, function(left, right)
+	table.sort(flexMembers, function(left, right)
 		if left.order ~= right.order then
 			return left.order < right.order
 		end
 		return left.idx < right.idx
 	end)
-	local rank, kind = Strategy.RankTeamItems()
 	local plan, owner = {}, {}
-	for _, member in ipairs(members) do
+	for _, member in ipairs(flexMembers) do
 		local options = FLEX[member.name]
 		local pick = nil
 		for _, item in ipairs(rank) do
@@ -224,74 +250,271 @@ function Strategy.TeamPlan()
 		end
 		if pick == nil then
 			for _, item in ipairs(options) do
-				if not TEAM_ITEMS[item] then
+				if not FLEX_ONE[item] then
 					pick = item
 					break
 				end
 			end
 		end
 		if pick ~= nil then
-			plan[member.name] = pick
-			if TEAM_ITEMS[pick] then
-				owner[pick] = member.name
+			plan[member.id] = pick
+			if FLEX_ONE[pick] then
+				owner[pick] = member.id
 			end
 		end
 	end
-	return plan, owner, kind
+	return plan, owner
 end
 
--- Fill this bot's placeholder, and drop a fixed team item the plan gave to an ally.
-function Strategy.ApplyTeamItems(bot, list)
-	if bot == nil or type(list) ~= "table" then
-		return list
+-- Pure. The owner of every team-item family: family key -> player ID (nil: no bot gets it). Pipe and Crimson Guard go
+-- to the flexible slot that picked them, else by position like the rest. A human at a position passes the item on.
+function Strategy.PlanOwners(members, flexOwner)
+	local byIdx = {}
+	for _, member in ipairs(members) do
+		byIdx[#byIdx + 1] = member
 	end
-	local me = bot:GetUnitName()
-	local plan, owner, kind = Strategy.TeamPlan()
-	local mine = plan[me]
-	local urnOwner = Strategy.UrnOwner()
-	local dropUrn = urnOwner ~= nil and urnOwner ~= me
-	local out, seen = {}, {}
+	table.sort(byIdx, function(left, right)
+		return left.idx < right.idx
+	end)
+	local owners = {}
+	for _, family in ipairs(TEAM_FAMILIES) do
+		local owner = nil
+		for _, item in ipairs(family.items) do
+			owner = owner or (flexOwner or {})[item]
+		end
+		for _, pos in ipairs(family.order) do
+			if owner ~= nil then
+				break
+			end
+			for _, member in ipairs(byIdx) do
+				if member.isBot and member.pos == pos and not (REFUSES[member.name] or {})[family.key] then
+					owner = member.id
+					break
+				end
+			end
+		end
+		owners[family.key] = owner
+	end
+	return owners
+end
+
+-- Every name in an item's part tree, the item included. partsOf(name) returns its parts, or nil for a basic item.
+local function AddTree(name, out, partsOf, depth)
+	if out[name] or (depth or 0) > 8 then
+		return
+	end
+	out[name] = true
+	local parts = partsOf(name)
+	if type(parts) == "table" then
+		for _, part in ipairs(parts) do
+			AddTree(part, out, partsOf, (depth or 0) + 1)
+		end
+	end
+end
+
+-- "item_double_circlet" is two Circlets.
+local function BaseName(name)
+	local rest = string.match(name, "^item_double_(.+)$")
+	return rest ~= nil and ("item_" .. rest) or name
+end
+
+-- Pure. One bot's list under the plan:
+--   * a team item whose family belongs to another bot (or to no bot) comes out;
+--   * the flexible placeholder becomes this bot's pick;
+--   * a family this bot owns and its list lacks goes in right after its boots (Urn of Shadows, Mekansm);
+--   * a starting part bought before the boots only for an item that came out goes too (Keeper of the Light's Ring
+--     of Protection, game 101), unless a kept entry still builds from it.
+-- me: this bot's player ID, mine: its flexible pick. Returns the list, the names taken out, and the names put in.
+function Strategy.ApplyPlan(list, me, mine, owners, partsOf)
+	local firstBoots = nil
+	for i = 1, #list do
+		if BOOTS[list[i]] then
+			firstBoots = i
+			break
+		end
+	end
+	local out, early, stripped, seen = {}, {}, {}, {}
 	for i = 1, #list do
 		local item = list[i]
-		if URN_FAMILY[item] then
-			if not dropUrn then
-				out[#out + 1] = item
-			end
-		elseif item == Strategy.SLOT then
+		local family = FAMILY_OF[item]
+		if item == Strategy.SLOT then
 			if mine ~= nil and not seen[mine] then
 				out[#out + 1] = mine
+				early[#out] = false
 				seen[mine] = true
 			end
-		elseif TEAM_ITEMS[item] then
-			if (owner[item] == nil or owner[item] == me) and not seen[item] then
+		elseif family ~= nil and owners[family.key] ~= me then
+			stripped[#stripped + 1] = item
+		elseif family ~= nil or FLEX_ONE[item] then
+			if not seen[item] then
 				out[#out + 1] = item
+				early[#out] = false
 				seen[item] = true
 			end
 		else
 			out[#out + 1] = item
+			-- Bought before the boots: a starting item.
+			early[#out] = firstBoots == nil or i < firstBoots
 		end
 	end
-	log("[TeamItems] %s enemy=%s pick=%s urn=%s", me, kind, tostring(mine), tostring(urnOwner))
+	local inserted = {}
+	local at = nil
+	for i = 1, #out do
+		if BOOTS[out[i]] then
+			at = i + 1
+			break
+		end
+	end
+	if at == nil then
+		for i = 1, #out do
+			if out[i] == "item_magic_wand" then
+				at = i + 1
+				break
+			end
+		end
+	end
+	for _, family in ipairs(TEAM_FAMILIES) do
+		if family.insert ~= nil and owners[family.key] == me and not HasAny(out, family.items) then
+			local where = at or (#out + 1)
+			table.insert(out, where, family.insert)
+			table.insert(early, where, false)
+			inserted[#inserted + 1] = family.insert
+			if at ~= nil then
+				at = at + 1
+			end
+		end
+	end
+	if #stripped > 0 and partsOf ~= nil then
+		local pool = {}
+		for _, name in ipairs(stripped) do
+			AddTree(name, pool, partsOf)
+		end
+		-- Parts some kept entry still builds from.
+		local used = {}
+		for i = 1, #out do
+			local tree = {}
+			AddTree(out[i], tree, partsOf)
+			for name in pairs(tree) do
+				if name ~= out[i] then
+					used[name] = true
+				end
+			end
+		end
+		local kept = {}
+		for i = 1, #out do
+			local base = BaseName(out[i])
+			if early[i] and pool[base] and not used[base] and not KEEP_START[base] then
+				stripped[#stripped + 1] = out[i]
+			else
+				kept[#kept + 1] = out[i]
+			end
+		end
+		out = kept
+	end
+	return out, stripped, inserted
+end
+
+-- Allies as the plan sees them. Same answer in every bot.
+local function TeamMembers()
+	local team = GetTeam()
+	local roles = require(GetScriptDirectory() .. "/lib/systems/role").RoleAssignment[TeamKey(team)] or {}
+	local members = {}
+	for idx, pid in pairs(GetTeamPlayers(team) or {}) do
+		local name = GetSelectedHeroName(pid)
+		if name ~= nil and name ~= "" then
+			members[#members + 1] =
+				{ id = pid, name = name, pos = roles[idx] or idx, idx = idx, isBot = IsPlayerBot(pid) }
+		end
+	end
+	return members
+end
+
+-- Player ID -> flexible pick, item -> player ID of the flexible picks, the enemy damage kind, family -> player ID, and
+-- the allies.
+function Strategy.TeamPlan()
+	local members = TeamMembers()
+	local rank, kind = Strategy.RankTeamItems()
+	local plan, flexOwner = Strategy.FlexPlan(members, rank)
+	return plan, flexOwner, kind, Strategy.PlanOwners(members, flexOwner), members
+end
+
+-- heroName -> { item = true } for what the plan took out of that bot's list (Site.FarmForMustHave skips them).
+local strippedFor = {}
+function Strategy.WasStripped(heroName, item)
+	return (strippedFor[heroName] or {})[item] == true
+end
+
+local function PartsOf(name)
+	local Item = require(GetScriptDirectory() .. "/lib/systems/item")
+	local parts = Item[name]
+	return type(parts) == "table" and parts or nil
+end
+
+local function ShortItems(items)
+	local names = {}
+	for _, name in ipairs(items) do
+		names[#names + 1] = (string.gsub(name, "^item_", ""))
+	end
+	return #names > 0 and table.concat(names, ",") or "-"
+end
+
+-- Applies the plan to this bot's list. Called once, from Fu.SetUserHeroInit.
+-- [SHy-TEAMITEMS] t= <hero> plan urn= mek= pipe= crimson= enemy= pick= inserted= stripped=<hero>:<items>
+function Strategy.ApplyTeamItems(bot, list)
+	if bot == nil or type(list) ~= "table" then
+		return list
+	end
+	local heroName = bot:GetUnitName()
+	local myId = bot:GetPlayerID()
+	local plan, _, kind, owners, members = Strategy.TeamPlan()
+	local out, stripped, inserted = Strategy.ApplyPlan(list, myId, plan[myId], owners, PartsOf)
+	local set = {}
+	for _, name in ipairs(stripped) do
+		set[name] = true
+	end
+	strippedFor[heroName] = set
+	local nameOf = {}
+	for _, member in ipairs(members) do
+		nameOf[member.id] = ShortName(member.name)
+	end
+	local function Owner(key)
+		return owners[key] ~= nil and (nameOf[owners[key]] or tostring(owners[key])) or "-"
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-TEAMITEMS] t=%.0f %s plan urn=%s mek=%s pipe=%s crimson=%s enemy=%s pick=%s inserted=%s stripped=%s:%s",
+			DotaTime(),
+			ShortName(heroName),
+			Owner("urn"),
+			Owner("mek"),
+			Owner("pipe"),
+			Owner("crimson"),
+			tostring(kind),
+			tostring(plan[myId] or "-"),
+			ShortItems(inserted),
+			ShortName(heroName),
+			ShortItems(stripped)
+		)
+	)
 	return out
 end
 
--- True when an ally hero already carries this team item (or one from the Urn family).
+-- True when an ally hero already carries an item of this team-item family (a human, or a bot whose plan ran with
+-- another roster). Upgrading our own copy (Urn into Spirit Vessel, Mekansm into Guardian Greaves) is fine.
 function Strategy.AllyOwns(bot, item)
-	local family = nil
-	if URN_FAMILY[item] then
-		-- Upgrading our own Urn is fine.
-		if item ~= "item_urn_of_shadows" and bot:FindItemSlot("item_urn_of_shadows") >= 0 then
+	local family = FAMILY_OF[item]
+	if family == nil then
+		return false
+	end
+	for _, name in ipairs(family.items) do
+		if name ~= item and bot:FindItemSlot(name) >= 0 then
 			return false
 		end
-		family = URN_FAMILY
-	elseif TEAM_ITEMS[item] then
-		family = { [item] = true }
-	else
-		return false
 	end
 	for _, ally in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
 		if ally ~= nil and ally ~= bot and not ally:IsIllusion() then
-			for name in pairs(family) do
+			for _, name in ipairs(family.items) do
 				if ally:FindItemSlot(name) >= 0 then
 					return true
 				end

@@ -1734,7 +1734,7 @@ function ItemPurchaseThink()
 		lastBootsCheckTime = now
 	end
 	if
-		Fu.GetMP(bot) < 0.3
+		Item.WantsLowManaClarity(bot)
 		and fountainDistance > 2000
 		and courierValue == 0
 		and GetItemStockCount("item_clarity") > 1

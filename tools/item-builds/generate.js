@@ -6,7 +6,7 @@
 //
 //   (no flag)   dry run: builds every list, prints what would change, writes nothing but status.json
 //   --write     rewrites the build blocks in bots/heroes/hero_<name>.lua, the sell lists that need a new pair and
-//               URN_BUILDS in bots/lib/systems/item_strategy.lua; run StyLua on bots/heroes afterwards
+//               bots/lib/data/must_have_items.lua; run StyLua on bots/heroes afterwards
 //   --fetch     fetches what the cache lacks (STRATZ_TOKEN in the repo's .env; never printed)
 //   --week      a day inside the Stratz week to use; the cache remembers its week and refuses another one
 //   --explain   prints every decision for the heroes named
@@ -37,7 +37,19 @@ const MUST_SHARE = 0.5;
 const MUST_MAX = 3;
 const MUST_MIN_COST = 1500;
 const NOT_MUST = /^item_(travel_boots|travel_boots_2|guardian_greaves|boots_of_bearing|aghanims_shard|moon_shard|ultimate_scepter_2)$/;
-const URN_FAMILY = ["item_urn_of_shadows", "item_spirit_vessel", "item_essence_distiller"];
+// Team items (#15, maintainer after game 101: "shared ally support items like mekansm, urn of shadow, etc should be taken
+// out from all heroes item build list"): one copy per team. A position's list keeps a family only when that position
+// may own it; every other list loses it, with the starting parts bought only for it (lib/build.js). In game the plan
+// gives each family to one bot (bots/lib/systems/item_strategy.lua TEAM_FAMILIES, same positions; the order there is
+// who comes first) and adds Urn of Shadows / Mekansm after the owner's boots when its list has none.
+// tests/test_item_strategy.lua checks that the two tables match.
+const TEAM_FAMILIES = [
+	{ items: ["item_urn_of_shadows", "item_spirit_vessel", "item_essence_distiller"], positions: [4, 5] },
+	{ items: ["item_mekansm", "item_guardian_greaves"], positions: [5, 4] },
+	{ items: ["item_pipe"], positions: [3, 4, 5] },
+	{ items: ["item_crimson_guard"], positions: [3, 4, 5] },
+];
+const teamItemsOff = (pos) => TEAM_FAMILIES.filter((family) => !family.positions.includes(pos)).flatMap((family) => family.items);
 
 function weekLabel(week) {
 	const date = new Date(week + "T12:00:00Z");
@@ -79,12 +91,15 @@ async function main() {
 			for (const key of ["boots", "start", "next", "keep"]) if (pin[key] !== undefined) merged[key] = pin[key];
 			merged.reasons.push(pin.reason);
 		}
+		// Team items this position does not own: out of its list (they are forbidden like a pin's, so a pin may not
+		// require one there).
+		merged.teamOff = teamItemsOff(pos);
+		merged.forbid = [...(merged.forbid || []), ...merged.teamOff];
 		return merged;
 	};
 
 	const status = { source: label, week, patch, minMatches: MIN_MATCHES, heroes: {} };
 	const report = [];
-	const urn = {};
 	const mustHave = {};
 	const totals = { data: 0, neighbour: 0, alias: 0, kept: 0 };
 	const missingFromGame = new Set();
@@ -275,16 +290,6 @@ async function main() {
 				report.push(row);
 			}
 		}
-		// Urn owners: every position whose final list holds an Urn, a Spirit Vessel or an Essence Distiller.
-		for (const pos of positions) {
-			let at = pos;
-			for (let hop = 0; hop < 5 && !finalNames[at] && plan[at].status === "alias"; hop++) at = plan[at].to;
-			const names = finalNames[at] ? finalNames[at].map((entry) => entry.name) : oldEntries(pos) ? resolve(oldEntries(pos)) : null;
-			if (names === null) urn[hero] = urn[hero] || "keep";
-			else if (names.some((name) => name && [...sim.closure(name)].some((part) => URN_FAMILY.includes(part)))) {
-				if (urn[hero] !== "keep" && /^[0-9]$/.test(pos)) (urn[hero] = urn[hero] || []).push(Number(pos));
-			}
-		}
 		// Must-have items for the farm rules (maintainer, 2026-11-20): per core position, the list items at least
 		// MUST_SHARE of the players buy, in list order (at most MUST_MAX), each with the net worth that ends the wait
 		// (the list's cost up to it, x 1.25 + 1000) and what counts as having it (a later upgrade of it in the list, or
@@ -340,27 +345,6 @@ async function main() {
 				}
 			}
 			console.log(`   sell: ${pairs.map((pair) => pair.map(short).join(">")).join(", ")}`);
-		}
-	}
-
-	// URN_BUILDS in item_strategy.lua follows the lists.
-	if (!ONLY.length) {
-		const strategyPath = path.join(ROOT, "bots/lib", "systems", "item_strategy.lua");
-		const strategy = fs.readFileSync(strategyPath, "utf8");
-		const start = strategy.indexOf("local URN_BUILDS = {");
-		const end = strategy.indexOf("\n}", start);
-		const before = {};
-		for (const m of strategy.slice(start, end).matchAll(/npc_dota_hero_([a-z_]+) = \{([^}]*)\}/g)) before[m[1]] = m[2].trim();
-		const rows = [];
-		for (const hero of [...new Set([...Object.keys(before), ...Object.keys(urn)])].sort()) {
-			const value = urn[hero] === "keep" || (urn[hero] === undefined && !status.heroes[hero]) ? before[hero] : urn[hero] ? urn[hero].sort().join(", ") : null;
-			if (value) rows.push(`\tnpc_dota_hero_${hero} = { ${value} },`);
-		}
-		const text = strategy.slice(0, start) + "local URN_BUILDS = {\n" + rows.join("\n") + strategy.slice(end);
-		status.urn = rows.length;
-		if (text !== strategy) {
-			changedFiles++;
-			if (flag("--write")) fs.writeFileSync(strategyPath, text);
 		}
 	}
 
