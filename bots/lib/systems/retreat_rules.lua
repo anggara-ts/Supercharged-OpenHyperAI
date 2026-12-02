@@ -288,9 +288,10 @@ end
 -- Leave on the time to die (game 104 fix, PR #330 items 5 and 30): the healthy rule and the pre-hit rule both wait for
 -- two more enemy heroes than ours, and in game 104 the bot read toDie 0.8-2.2s by then (8 of 21 leave=true lines dead
 -- within 10s). An attacking bot at PRE_HIT_HP or more, hit or not, now also leaves when the visible enemy heroes
--- within PRE_HIT_RADIUS outnumber ours by FAST_DEATH_MORE and their estimated damage (GetEstimatedDamageToTarget over
--- 3s, the same estimate as OutnumberedLeave's toDie) kills it in under FAST_DEATH_SECONDS, unless our side is
--- stronger. The caller then asks OutnumberedLeave, so a kill in reach still stays. 4s is the plan's line, a choice.
+-- within 1400 (the radius ours are counted in) outnumber ours by FAST_DEATH_MORE and their estimated damage
+-- (GetEstimatedDamageToTarget over 3s, the same estimate as OutnumberedLeave's toDie) kills it in under
+-- FAST_DEATH_SECONDS, unless our side is stronger. The caller then asks OutnumberedLeave, so a kill in reach still
+-- stays. 4s is the plan's line, a choice.
 --   toDie     seconds for those enemy heroes to kill the bot
 RetreatRules.FAST_DEATH_SECONDS = 4
 RetreatRules.FAST_DEATH_MORE = 1

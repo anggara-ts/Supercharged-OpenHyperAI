@@ -377,7 +377,7 @@ end)
 -- Game 104 fix (#330 item 30): 8 of 21 leave=true lines died within 10s, at toDie 0.8-2.2s.
 T.test("hard retreat: leaves on a short time to die when outnumbered by one, hit or not (game 104)", function()
 	local R = rules()
-	-- hp, toDie, visible within PRE_HIT_RADIUS, allies (the bot counted), stronger
+	-- hp, toDie, visible within 1400 (as our heroes), allies (the bot counted), stronger
 	T.eq(R.FastDeathLeave(0.93, 3.5, 3, 2), true, "2 against 3, dead in 3.5s")
 	T.eq(R.FastDeathLeave(1.00, 1.4, 2, 1), true, "alone against 2")
 	T.eq(R.FastDeathLeave(0.93, 4.5, 3, 2), false, "4.5s to live: not this rule")
@@ -390,12 +390,16 @@ T.test("hard retreat: leaves on a short time to die when outnumbered by one, hit
 	T.eq(R.FastDeathCounts(0.93, 2, 2), false)
 	local src = T.read("bots/mode_retreat_generic.lua")
 	T.ok(
-		string.find(src, "RetreatRules.FastDeathCounts(hpRatio, farVisible, alliesNearby, stronger)", 1, true) ~= nil,
+		string.find(src, "RetreatRules.FastDeathCounts(hpRatio, enemiesNearby, alliesNearby, stronger)", 1, true) ~= nil,
 		"the estimate waits for the counts"
 	)
 	T.ok(
-		string.find(src, "RetreatRules.FastDeathLeave(hpRatio, farToDie, farVisible, alliesNearby, stronger)", 1, true)
-			~= nil,
+		string.find(
+			src,
+			"RetreatRules.FastDeathLeave(hpRatio, fastToDie, enemiesNearby, alliesNearby, stronger)",
+			1,
+			true
+		) ~= nil,
 		"the mode asks"
 	)
 end)

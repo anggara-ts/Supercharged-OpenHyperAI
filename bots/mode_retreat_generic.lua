@@ -568,24 +568,25 @@ local function HardRetreatDesire(lastStand)
 		or Fu.IsGoingOnSomeone(bot)
 	-- Game 103 fix (#330 item 5): an attacking bot that sees enemy heroes >= allies + 2 within 1600 (1200 until game
 	-- 104) leaves before the first hit (RetreatRules.PreHitLeave). Game 104 fix (#330 item 30): hit or not, it also
-	-- leaves when they outnumber us by one and their estimated damage kills it in under 4s (RetreatRules.FastDeathLeave).
-	-- Then the healthy rule below asks OutnumberedLeave (a kill in reach stays). The damage estimate runs only when the
-	-- counts already say outnumbered.
+	-- leaves when the enemy heroes within 1400 (the radius ours are counted in, so an ally at 1500 does not make an even
+	-- fight look outnumbered) outnumber us by one and their estimated damage kills it in under 4s
+	-- (RetreatRules.FastDeathLeave). Then the healthy rule below asks OutnumberedLeave (a kill in reach stays). The damage
+	-- estimate runs only when the counts already say outnumbered.
 	local preHit, fastDeath = false, false
-	local farVisible, farToDie = -1, nil
+	local farVisible, fastToDie = -1, nil
 	if not outnumbered and not freeKill and attacking and not stronger and hpRatio >= RetreatRules.PRE_HIT_HP then
 		farVisible = Fu.GetEnemyCount(bot, RetreatRules.PRE_HIT_RADIUS)
 		preHit = RetreatRules.PreHitLeave(hpRatio, hit, farVisible, alliesNearby, stronger)
-		if not preHit and RetreatRules.FastDeathCounts(hpRatio, farVisible, alliesNearby, stronger) then
-			local farIncoming = 0
-			for _, enemyHero in pairs(bot:GetNearbyHeroes(RetreatRules.PRE_HIT_RADIUS, true, BOT_MODE_NONE) or {}) do
+		if not preHit and RetreatRules.FastDeathCounts(hpRatio, enemiesNearby, alliesNearby, stronger) then
+			local fastIncoming = 0
+			for _, enemyHero in pairs(bot:GetNearbyHeroes(1400, true, BOT_MODE_NONE) or {}) do
 				if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) then
-					farIncoming = farIncoming
+					fastIncoming = fastIncoming
 						+ (enemyHero:GetEstimatedDamageToTarget(true, bot, 3.0, DAMAGE_TYPE_ALL) or 0)
 				end
 			end
-			farToDie = (botHealth or bot:GetHealth()) / math.max(1, farIncoming / 3)
-			fastDeath = RetreatRules.FastDeathLeave(hpRatio, farToDie, farVisible, alliesNearby, stronger)
+			fastToDie = (botHealth or bot:GetHealth()) / math.max(1, fastIncoming / 3)
+			fastDeath = RetreatRules.FastDeathLeave(hpRatio, fastToDie, enemiesNearby, alliesNearby, stronger)
 		end
 		outnumbered = preHit or fastDeath
 	end
@@ -665,11 +666,14 @@ local function HardRetreatDesire(lastStand)
 		end
 		toKill = target:GetHealth() / math.max(1, teamDamage / 3)
 	end
-	-- The fast-death read already has the estimate (within 1600); the others count within 1400.
-	toDie = farToDie
+	-- The fast-death read already has the estimate. A pre-hit leave reads it within PRE_HIT_RADIUS, where it counted the
+	-- enemy heroes; the others within 1400.
+	toDie = fastToDie
 	if toDie == nil then
 		local incoming = 0
-		for _, enemyHero in pairs(bot:GetNearbyHeroes(1400, true, BOT_MODE_NONE) or {}) do
+		for _, enemyHero in
+			pairs(bot:GetNearbyHeroes(preHit and RetreatRules.PRE_HIT_RADIUS or 1400, true, BOT_MODE_NONE) or {})
+		do
 			if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) then
 				incoming = incoming + (enemyHero:GetEstimatedDamageToTarget(true, bot, 3.0, DAMAGE_TYPE_ALL) or 0)
 			end
