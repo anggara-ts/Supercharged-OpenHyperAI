@@ -2768,6 +2768,25 @@ function Defend.DefendThink(bot, lane)
 		if target ~= nil and targetDist <= 1600 then
 			return DefendStep(bot, lane, "ancient-heroes", "base-rim", "attack", target, info)
 		end
+		-- No hero: hit the creeps on the Ancient (maintainer, game 104 38:00: Spirit Breaker and Huskar walked back and
+		-- forth between the home spot and an attack-move while 4-6 lane creeps took the Ancient from 0.37 to 0.03; the
+		-- move back to the spot ran whenever the attack-move had carried them 600 past it).
+		local creep, creepDist = nil, math.huge
+		for _, unit in ipairs(bot:GetNearbyLaneCreeps(1600, true) or {}) do
+			if
+				Fu.IsValid(unit)
+				and Fu.CanBeAttacked(unit)
+				and GetUnitToLocationDistance(unit, ancientLoc) <= DefendLaneRules.BASE_RADIUS
+			then
+				local d = GetUnitToUnitDistance(bot, unit)
+				if d < creepDist then
+					creep, creepDist = unit, d
+				end
+			end
+		end
+		if creep ~= nil then
+			return DefendStep(bot, lane, "ancient-heroes", "base-creeps", "attack", creep, info)
+		end
 		if GetUnitToLocationDistance(bot, homeSpot) > 600 then
 			return DefendStep(bot, lane, "ancient-heroes", "base-rim", "move", homeSpot, info)
 		end
