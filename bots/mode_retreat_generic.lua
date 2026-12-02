@@ -762,8 +762,8 @@ local function CreepLowDesire(byRoshan)
 		bot._creepLowUntil = nil
 		bot._creepLowByRoshan = nil
 		bot._creepLowReleaseHp = nil
-		if now >= (bot._aegisStayLogAt or -999) then
-			bot._aegisStayLogAt = now + 3
+		if now >= (bot._creepAegisStayLogAt or -999) then
+			bot._creepAegisStayLogAt = now + 3
 			pcall(
 				print,
 				string.format(
