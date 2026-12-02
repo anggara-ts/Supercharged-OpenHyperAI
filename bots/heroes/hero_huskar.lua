@@ -334,7 +334,8 @@ function X.LogSpear(target, reason)
 	if type(reason) == "string" then
 		why = "other"
 		for prefix, name in pairs(SPEAR_WHY) do
-			if reason:sub(1, #prefix) == prefix then
+			-- a plain find, not a prefix: the last-hit reason starts with the hit damage ("123W对线补刀:45")
+			if reason:find(prefix, 1, true) ~= nil then
 				why = name
 				break
 			end
@@ -361,6 +362,31 @@ function X.LogSpear(target, reason)
 			Fu.GetHP(bot),
 			targetHp,
 			dist
+		)
+	)
+end
+-- Lane harass spear held back (game 104: only 3 harass spears in lane, and no line told which gate held them):
+-- [SHy-HUSKAR] t= huskar spear-skip why=hp|tower|creep-hit|no-ally-creep|no-target hp= allyCreeps= enemy=, when the
+-- why changes (at most every 1s), else at most every 8s. Only while laning (level 6 or less) with an enemy hero near.
+function X.LogSpearSkip(why, allyCreeps, harassTarget)
+	local now = DotaTime()
+	local log = X._spearSkipLog
+	if log ~= nil and (now < log.at + 1 or (log.why == why and now < log.at + 8)) then
+		return
+	end
+	X._spearSkipLog = { why = why, at = now }
+	local enemyName = "-"
+	if Fu.IsValid(harassTarget) then
+		enemyName = string.gsub(harassTarget:GetUnitName(), "npc_dota_hero_", "")
+	end
+	print(
+		string.format(
+			"[SHy-HUSKAR] t=%.0f huskar spear-skip why=%s hp=%.2f allyCreeps=%d enemy=%s",
+			now,
+			why,
+			Fu.GetHP(bot),
+			allyCreeps,
+			enemyName
 		)
 	)
 end
@@ -408,6 +434,12 @@ function X.ConsiderW()
 	then
 		return BOT_ACTION_DESIRE_HIGH, botTarget
 	end
+	local laneHarassWatch = Fu.IsLaning(bot) and botLevel <= 6 and nearbyEnemies[1] ~= nil
+	if laneHarassWatch and #enemyTowers > 0 then
+		X.LogSpearSkip("tower", #bot:GetNearbyCreeps(500, false), nil)
+	elseif laneHarassWatch and hpRatio <= 0.5 then
+		X.LogSpearSkip("hp", #bot:GetNearbyCreeps(500, false), nil)
+	end
 	if Fu.IsLaning(bot) and #enemyTowers == 0 and hpRatio > 0.5 then
 		if Fu.IsWithoutTarget(bot) and not Fu.IsAttacking(bot) then
 			local laneCreeps = bot:GetNearbyLaneCreeps(666, true)
@@ -437,6 +469,17 @@ function X.ConsiderW()
 			and not bot:WasRecentlyDamagedByCreep(1.5)
 		then
 			return BOT_ACTION_DESIRE_HIGH, harassTarget, "W对线进攻:" .. Fu.Chat.GetNormName(harassTarget)
+		end
+		if laneHarassWatch then
+			local skipWhy = "no-target"
+			if harassTarget ~= nil and not harassTarget:IsMagicImmune() then
+				if #allyCreepsNear < 1 or #allyCreepsFar - #allyCreepsNear > 4 then
+					skipWhy = "no-ally-creep"
+				else
+					skipWhy = "creep-hit"
+				end
+			end
+			X.LogSpearSkip(skipWhy, #allyCreepsNear, harassTarget)
 		end
 	end
 	if
