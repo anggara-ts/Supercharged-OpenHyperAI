@@ -1455,8 +1455,9 @@ function Push.BaseFirstFit(bot)
 	}
 	Push.baseFirstCache[team] = cache
 	-- A change to or from "raw" keeps the 10s throttle: the raw read came and went within a second (game 102 t=1574-1575).
+	-- A change to "fits" always prints (the window-target and base-first lines are read against it).
 	local changed = last == nil or last.why ~= why
-	if changed and (why == "raw" or last ~= nil and last.why == "raw") and now < cache.logAt then
+	if changed and why ~= "fits" and (why == "raw" or last ~= nil and last.why == "raw") and now < cache.logAt then
 		changed = false
 	end
 	if changed or (why ~= "fits" and now >= cache.logAt) then
