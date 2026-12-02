@@ -4776,6 +4776,31 @@ function Push.RetreatTpHeldThink(bot, lane)
 	if now >= (bot._retreatTpHeldUntil or -999) then
 		return false
 	end
+	-- The TP rule that sets the hold runs only in retreat mode, so the push renews it here while the rule still holds
+	-- (else the bot flipped between push and retreat every 3s); an enemy hero within 1600, HP under
+	-- RETREAT_TP_HOLD_HP, HP back to 0.34 or the window's end lets go at once.
+	local why, _, dead, baseTarget = Push.AdvantageWindow(GetTeam())
+	local hp = Fu.GetHP(bot)
+	local enemiesNear = 0
+	for _, enemy in pairs(Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+			enemiesNear = enemiesNear + 1
+		end
+	end
+	if
+		hp >= 0.34
+		or not PushRules.RetreatTpHold({
+			why = why,
+			dead = dead,
+			baseTarget = baseTarget,
+			enemiesNear = enemiesNear,
+			hp = hp,
+		})
+	then
+		bot._retreatTpHeldUntil = nil
+		return false
+	end
+	bot._retreatTpHeldUntil = now + 3
 	local towers = {}
 	local tower, reach, distance = nil, 0, math.huge
 	for _, nearbyTower in ipairs(bot:GetNearbyTowers(1600, true) or {}) do
