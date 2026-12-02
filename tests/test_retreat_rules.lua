@@ -315,6 +315,22 @@ T.test("pit leave: only for a bot in a Roshan fight (game 065, tag 217)", functi
 	T.ok(creepAt ~= nil and tagAt ~= nil and creepAt < tagAt, "creep-low before the pit-leave return")
 end)
 
+-- Game 103 fix (#330): the Aegis carrier is not walked out by the creep / tower low retreat.
+T.test("creep-low: the Aegis carrier stays above 15% (game 103, Death Prophet 35:12-35:18)", function()
+	local R = rules()
+	T.eq(R.AegisStay(true, 0.40), true, "Death Prophet with the Aegis under our T4's hits")
+	T.eq(R.AegisStay(true, 0.16), true, "just above the line")
+	T.eq(R.AegisStay(true, 0.15), false, "at 15%: the retreat decides")
+	T.eq(R.AegisStay(false, 0.40), false, "no Aegis")
+	T.eq(R.AegisStay(nil, 0.40), false, "unknown")
+	local src = T.read("bots/mode_retreat_generic.lua")
+	T.ok(string.find(src, "aegis-stay why=creep-low hp=%.2f", 1, true) ~= nil, "logged")
+	-- Checked before the creep-low rule decides.
+	local stayAt = string.find(src, "RetreatRules.AegisStay(Fu.IsHaveAegis(bot), Fu.GetHP(bot))", 1, true)
+	local ruleAt = string.find(src, "RetreatRules.CreepLowRetreat(", 1, true)
+	T.ok(stayAt ~= nil and ruleAt ~= nil and stayAt < ruleAt, "before the rule")
+end)
+
 -- Game 103 fix (#330 item 24): the skip is off while the enemy heroes on our high ground outnumber us.
 T.test(
 	"hg bonus: no skip when outnumbered on our high ground (game 103, Keeper 31:33, TA 31:48, Keeper 35:03)",

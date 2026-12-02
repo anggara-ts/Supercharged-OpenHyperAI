@@ -708,6 +708,29 @@ local function CreepLowDesire(byRoshan)
 		bot._creepLowTpDropped = nil
 		return 0
 	end
+	-- Game 103 fix (#330): the Aegis carrier is not walked out of the fight by creeps or a tower (RetreatRules.AegisStay;
+	-- not at Roshan, where byRoshan counts Roshan's hits).
+	if not byRoshan and RetreatRules.AegisStay(Fu.IsHaveAegis(bot), Fu.GetHP(bot)) then
+		bot._creepLowUntil = nil
+		bot._creepLowByRoshan = nil
+		bot._creepLowReleaseHp = nil
+		if now >= (bot._aegisStayLogAt or -999) then
+			bot._aegisStayLogAt = now + 3
+			pcall(
+				print,
+				string.format(
+					"[SHy-RETREAT] t=%.0f %s aegis-stay why=creep-low hp=%.2f creepHit=%s towerHit=%s mode=%d",
+					now,
+					HeroName(),
+					Fu.GetHP(bot),
+					tostring(creepHit),
+					tostring(towerHit),
+					activeMode or -1
+				)
+			)
+		end
+		return 0
+	end
 	local channeling = bot:IsChanneling()
 	local teleporting = channeling and bot:HasModifier("modifier_teleporting")
 	local creepCount = #(bot:GetNearbyCreeps(700, true) or {})

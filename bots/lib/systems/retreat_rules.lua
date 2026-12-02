@@ -299,6 +299,16 @@ function RetreatRules.CreepAggroHold(now, holdUntil, start)
 	return false, nil, false
 end
 
+-- The Aegis carrier stays (game 103 fix, #330): at 35:12-35:18 Death Prophet held the Aegis in a window with three
+-- Radiant heroes dead and the creep-low retreat walked her out from under our T4's hits; the Aegis expired unused at
+-- about 39:09. While the bot holds item_aegis and its HP ratio is above AEGIS_STAY_HP, the creep / tower low retreat
+-- does not fire (a death costs the Aegis, not the hero). 0.15 is the lead's line, a choice. No window check: the
+-- Aegis alone is the reason, and #87's window is not on main.
+RetreatRules.AEGIS_STAY_HP = 0.15
+function RetreatRules.AegisStay(hasAegis, hp)
+	return hasAegis == true and (hp or 0) > RetreatRules.AEGIS_STAY_HP
+end
+
 -- The high-ground bonus (mode_retreat_generic.lua: +0.15, and +0.05 per enemy hero on our high ground over our alive
 -- count, while enemy heroes stand on our high ground and we are not stronger) is skipped for a healthy defender with
 -- an ally beside it. Game 102: Keeper of the Light, 84-94% HP with allies near, read retreat 0.54-0.55 (that bonus
