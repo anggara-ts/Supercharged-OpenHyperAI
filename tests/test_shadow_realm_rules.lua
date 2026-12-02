@@ -1249,6 +1249,11 @@ T.test("shadow realm: a charging Spirit Breaker coming at her without the charge
 	T.eq(headed(0, 0, 1260, 0, { closing[1], closing[2] }, 650), nil, "two samples: too few")
 	local stall = { { t = 10, d = 1500 }, { t = 10.2, d = 1380 }, { t = 10.4, d = 1370 } }
 	T.eq(headed(0, 0, 1370, 0, stall, nil), nil, "a step under 40: no")
+	-- #203 game 103 t=2146: heading at 6 degrees and closing fast, but 5354 away (a charge at Lina): no verdict
+	local far = { { t = 10, d = 5800 }, { t = 10.2, d = 5590 }, { t = 10.4, d = 5380 } }
+	T.eq(headed(800, 0, 5354, 0, far, 800), nil, "5354 away: no fallback")
+	T.eq(headed(800, 0, 2500, 0), "heading", "2500 away, straight at her: heading")
+	T.eq(headed(800, 0, 2501, 0), nil, "just beyond 2500: no")
 	-- the samples: one closer than 0.15s to the last is skipped, three kept
 	local samples = {}
 	R.ChargeSample(samples, 10, 1500)

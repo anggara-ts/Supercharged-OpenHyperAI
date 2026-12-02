@@ -444,6 +444,11 @@ ShadowRealmRules.CHARGE_SAMPLE_GAP = 0.15
 ShadowRealmRules.CHARGE_CLOSE_SAMPLES = 3
 ShadowRealmRules.CHARGE_CLOSE_STEP = 40
 ShadowRealmRules.CHARGE_CLOSE_RATIO = 0.9
+-- #203 game 103: no fallback verdict for a Spirit Breaker farther than this. At t=948 (sbDist=5789, mod=closing) and
+-- t=2146 (sbDist=5976, mod=heading; the next probes read angle 6 and 17 at 5354 and 4274) she blocked her TP for
+-- charges at a creep and at Lina across the map; a charge at her from that far leaves her time to TP. A judgement
+-- value: about 3s of a full-speed charge (~850/s measured, charge_rules.lua).
+ShadowRealmRules.CHARGE_FALLBACK_MAX_DIST = 2500
 -- Keeps the last CHARGE_CLOSE_SAMPLES { t, d } samples; one closer than CHARGE_SAMPLE_GAP to the last is skipped.
 function ShadowRealmRules.ChargeSample(samples, now, dist)
 	local last = samples[#samples]
@@ -476,6 +481,9 @@ function ShadowRealmRules.ChargeHeadedAt(h)
 				closingSteps = false
 			end
 		end
+	end
+	if gap > ShadowRealmRules.CHARGE_FALLBACK_MAX_DIST then
+		return nil, angle, rate
 	end
 	if angle ~= nil and angle <= ShadowRealmRules.CHARGE_HEADING_DEG then
 		return "heading", angle, rate
