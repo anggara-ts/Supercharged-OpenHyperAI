@@ -34,19 +34,30 @@ DenyRules.HARASS_SECONDS = 2
 DenyRules.CANCEL_CAP = 3
 
 -- An enemy hero takes the creep before our hit lands (#71 game 104: the old "within its attack range + 150" skip fired
--- 120 times and denies fell from 54/115 to 35/81 at 5:00/10:00, Keeper of the Light from 20 to 7 at 10:00). True when
--- it is attacking the creep already, or when its walk into range ((distance - range) / move speed) plus its wind-up
--- (attack point / attack speed, seconds) is shorter than our expect (seconds until our hit lands). Second value: that
--- time (0 when attacking it, nil when unknown).
-function DenyRules.HeroFirst(attackingCreep, distance, range, moveSpeed, windup, expect)
-	if attackingCreep then
+-- 120 times, at expect= 0.28-3.59 s (median 1.16), and denies fell from 54/115 to 35/81 at 5:00/10:00, Keeper of the
+-- Light from 20 to 7 at 10:00). hero = { attacking (its attack target is the creep), distance, range, speed (move),
+-- windup (attack point / attack speed, s), flight (its projectile's time to the creep, s; 0 for melee), hit (its hit on
+-- the creep after armour), hp (the creep's HP now), dps (the enemy creeps' and towers' damage per second on it) }.
+-- True when it is attacking the creep already, or when its hit lands (walk into range + wind-up + flight) before ours
+-- (expect, s) and kills the creep then (hp - dps * that time <= hit): a hit that does not kill only helps our deny.
+-- Second value: its time (0 when attacking it, nil when unknown).
+function DenyRules.HeroFirst(hero, expect)
+	if hero.attacking then
 		return true, 0
 	end
-	if type(distance) ~= "number" or type(range) ~= "number" or type(expect) ~= "number" then
+	if type(hero.distance) ~= "number" or type(hero.range) ~= "number" or type(expect) ~= "number" then
 		return false, nil
 	end
-	local eta = math.max(0, distance - range) / math.max(100, moveSpeed or 0) + math.max(0, windup or 0)
-	return eta < expect, eta
+	local eta = math.max(0, hero.distance - hero.range) / math.max(100, hero.speed or 0)
+		+ math.max(0, hero.windup or 0)
+		+ math.max(0, hero.flight or 0)
+	if eta >= expect then
+		return false, eta
+	end
+	if type(hero.hit) == "number" and type(hero.hp) == "number" then
+		return hero.hp - (hero.dps or 0) * eta <= hero.hit, eta
+	end
+	return true, eta
 end
 
 -- A deny whose swing was stopped CANCEL_CAP times: only a sure hit from then on.

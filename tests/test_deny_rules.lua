@@ -179,7 +179,10 @@ T.test("deny pick: no walk-in to a creep an enemy hero takes first (game 104)", 
 	creep._loc = bot:GetLocation() + Vector(600, 0, 0)
 	local enemy = Stub.teams[GetOpposingTeam()][1]
 	enemy._loc = creep:GetLocation() + Vector(200, 0, 0)
-	T.eq(Deny.Pick(bot, { creep }, 63, 500), nil, "enemy hero 200 from the creep: in range in 0.17 s")
+	enemy.GetAttackDamage = function()
+		return 60
+	end
+	T.eq(Deny.Pick(bot, { creep }, 63, 500), nil, "enemy hero 200 from the creep: in range in 0.17 s, 60 kills it")
 	T.eq(skipLines("hero-near"), 1, "[SHy-LH] deny-skip why=hero-near")
 	-- Game 104: the old range + 150 skip also fired for heroes that could not get there before our hit.
 	enemy._loc = creep:GetLocation() + Vector(0, 900, 0)
@@ -193,16 +196,32 @@ T.test("deny pick: no walk-in to a creep an enemy hero takes first (game 104)", 
 	T.eq(skipLines("hero-near"), 2, "[SHy-LH] deny-skip why=hero-near again")
 end)
 
-T.test("deny hero first: attacking the creep, or in range plus wind-up before our hit (game 104)", function()
+T.test("deny hero first: attacking the creep, or a killing hit that lands before ours (game 104)", function()
 	local R = rules()
-	T.eq(R.HeroFirst(true, 1000, 150, 300, 0.3, 0.5), true, "attacking it already")
-	T.eq(R.HeroFirst(false, 200, 150, 300, 0.3, 1.0), true, "50 to walk and a 0.3 s wind-up: 0.47 s")
-	T.eq(R.HeroFirst(false, 900, 150, 300, 0.3, 1.0), false, "750 to walk: 2.8 s, our 1 s hit first")
-	T.eq(R.HeroFirst(false, 100, 500, 300, 0.4, 0.4), false, "in range, its wind-up 0.4 s is not under our 0.4 s")
-	local first, eta = R.HeroFirst(false, 450, 150, 300, 0.2, 2)
+	local function hero(distance, windup, extra)
+		local h = { distance = distance, range = 150, speed = 300, windup = windup }
+		for k, v in pairs(extra or {}) do
+			h[k] = v
+		end
+		return h
+	end
+	T.eq(R.HeroFirst(hero(1000, 0.3, { attacking = true }), 0.5), true, "attacking it already")
+	T.eq(R.HeroFirst(hero(200, 0.3), 1.0), true, "50 to walk and a 0.3 s wind-up: 0.47 s")
+	T.eq(R.HeroFirst(hero(900, 0.3), 1.0), false, "750 to walk: 2.8 s, our 1 s hit first")
+	T.eq(R.HeroFirst(hero(100, 0.4), 0.4), false, "in range, its wind-up 0.4 s is not under our 0.4 s")
+	local first, eta = R.HeroFirst(hero(450, 0.2), 2)
 	T.eq(first, true)
 	T.near(eta, 1.2, 1e-9, "300 / 300 + 0.2")
-	T.eq(R.HeroFirst(false, nil, 150, 300, 0.3, 1.0), false, "no distance")
+	first, eta = R.HeroFirst(hero(100, 0.3, { range = 600, flight = 0.1 }), 1.0)
+	T.eq(first, true)
+	T.near(eta, 0.4, 1e-9, "a ranged hit: wind-up + flight")
+	T.eq(
+		R.HeroFirst(hero(200, 0.3, { hit = 50, hp = 90, dps = 20 }), 1.0),
+		false,
+		"80 HP left at 0.47 s: 50 does not kill"
+	)
+	T.eq(R.HeroFirst(hero(200, 0.3, { hit = 50, hp = 55, dps = 20 }), 1.0), true, "45 HP left at 0.47 s: it kills")
+	T.eq(R.HeroFirst(hero(nil, 0.3), 1.0), false, "no distance")
 	T.ok(not R.CancelCapped(2), "2 cancels")
 	T.ok(R.CancelCapped(3), "3 cancels: a sure deny only")
 	T.ok(not R.CancelCapped(nil))
