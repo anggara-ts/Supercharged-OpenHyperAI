@@ -55,8 +55,9 @@ Rules.DANGER_HP = 0.5
 -- The start margin of a save or peel charge (#136 game 106; judgement values from the game 106 review, not game data).
 -- The ally's time to die is read from its HP lost over the last 0.5-1.5s, which lags a burst: game 106 t=799 a peel
 -- for Huskar at ttd=3.3 eta=2.9 hitBy=3, t=1611 for Keeper at ttd=1.8 eta=1.6, t=1738 for Huskar at ttd=3.5 eta=2.2
--- hitBy=4 and t=1485 a save for Templar Assassin at ttd=5.4 eta=2.4 hitBy=4: each ally died 1s or less after the cast,
--- before he landed. A charge needs ttd >= eta + START_MARGIN, and with BURST_HIT_BY or more heroes on the ally also
+-- hitBy=4 and t=1485 a save for Templar Assassin at ttd=5.4 eta=2.4 hitBy=4. Huskar (twice) and Templar Assassin died
+-- 1s or less after the cast, before he landed; Keeper lived, but the charge was cancelled at once and he died at t=1615
+-- next to three heroes with it on cooldown. A charge needs ttd >= eta + START_MARGIN, and with BURST_HIT_BY or more heroes on the ally also
 -- ttd >= BURST_RATIO x eta (why=thin-margin).
 Rules.START_MARGIN = 1.0
 Rules.BURST_HIT_BY = 3
