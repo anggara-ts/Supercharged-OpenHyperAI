@@ -371,6 +371,9 @@ T.test("tp hold: a team-fight TP counts the fight before and during the channel 
 	local src = T.read("bots/ability_item_usage_generic.lua")
 	T.ok(string.find(src, "tp-skip why=fight-lost", 1, true) ~= nil, "the skip is logged")
 	T.ok(string.find(src, "tp-cancel why=fight-lost", 1, true) ~= nil, "the cancel is logged")
-	T.ok(string.find(src, "tp-cancel-result stopped=%s", 1, true) ~= nil, "the cancel's effect is logged")
+	T.ok(
+		string.find(src, "tp-cancel-result stopped=%s after=%.1f fightDist=%d", 1, true) ~= nil,
+		"the cancel's effect is logged"
+	)
 	T.ok(string.find(src, "pcall(Usage.WatchFightTp)", 1, true) ~= nil, "the watcher runs every item think")
 end)

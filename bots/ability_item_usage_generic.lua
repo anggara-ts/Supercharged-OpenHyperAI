@@ -7542,7 +7542,8 @@ end
 -- within TpHoldRules.FIGHT_TP_RADIUS of it), the fight is counted every 0.2s, and a lost fight (TpHoldRules.FightTpCancel)
 -- cancels the TP with a move order toward our fountain. Runs from ItemUsageThink before its gates (the item rules are
 -- off while channelling) and returns at once without a live stamp. [SHy-TP] tp-cancel why=fight-lost once per TP, then
--- tp-cancel-result stopped=yes|no 0.5s later (whether the order ended the channel: unverified for a bot's TP). A
+-- tp-cancel-result stopped=yes|no 0.5s later (whether the order ended the channel: unverified for a bot's TP;
+-- fightDist= tells a cancel, far from the fight, from a channel that ended by landing there). A
 -- channel to the fight without the bot's own incoming teleport prints tp-watch why=no-incoming once.
 function Usage.WatchFightTp()
 	local stampAt = bot._fightTpAt
@@ -7555,11 +7556,12 @@ function Usage.WatchFightTp()
 			pcall(
 				print,
 				string.format(
-					"[SHy-TP] t=%.0f %s tp-cancel-result stopped=%s after=%.1f hp=%.2f",
+					"[SHy-TP] t=%.0f %s tp-cancel-result stopped=%s after=%.1f fightDist=%d hp=%.2f",
 					now,
 					(string.gsub(botName, "npc_dota_hero_", "")),
 					bot:HasModifier("modifier_teleporting") and "no" or "yes",
 					now - bot._fightTpCancelAt,
+					math.floor(GetUnitToLocationDistance(bot, Vector(bot._fightTpX or 0, bot._fightTpY or 0, 0))),
 					Fu.GetHP(bot)
 				)
 			)
@@ -12340,10 +12342,10 @@ function ItemUsageThink()
 	pcall(Usage.TrackTeleportJump)
 	pcall(Usage.WatchStillUnderHit)
 	pcall(Usage.WatchArrivals)
-	-- #328 (game 105 fix): a team-fight TP's channel into a lost fight is cancelled.
-	pcall(Usage.WatchFightTp)
 	pcall(Usage.DumpBotApi)
 	pcall(Usage.DumpHeroAbilities)
+	-- #328 (game 105 fix): a team-fight TP's channel into a lost fight is cancelled.
+	pcall(Usage.WatchFightTp)
 	pcall(Usage.ProbeHiddenItems)
 	-- [SHy-CURSE]: right-clicks on enemies under Winter's Curse (log only).
 	pcall(CurseLog.Watch, bot)
