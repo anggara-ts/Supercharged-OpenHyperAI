@@ -3,9 +3,10 @@
 -- their acquisition range (LaneTowerRules.AggroStepSpot) for LaneTowerRules.AGGRO_STEP_TIME seconds, then the wait
 -- spot brings it back. Not while the bot took the aggro on purpose (harass-and-reset, melee aggro pull): those step
 -- back on their own. The API side only; the rules are in lane_tower_rules.lua (tests/test_lane_tower_rules.lua).
--- [SHy-LANE] creep-aggro-step attackers= hp= to= step= src= cleared= safe= closing= gap=  once per step start
+-- [SHy-LANE] creep-aggro-step attackers= hp= to= step= src= cleared= safe= closing= gap= ... idle= gate=  once per step
+--   start (idle= s since the bot's last attack, gate=idle: a core let through by the idle rule, game 103)
 -- [SHy-LANE] creep-aggro-end attackers= hp= lost= to=                              once per step end (did it drop?)
--- [SHy-LANE] creep-aggro-skip why=hp|gap|last-hit pos= hp= loss= since= lhIn= attackers= phase=
+-- [SHy-LANE] creep-aggro-skip why=hp|gap|last-hit pos= hp= loss= since= lhIn= attackers= phase= idle=
 --   a core's step not taken, every 3s (phase= the last-hit timing's phase, - when none)
 --   attackers= at the end: enemy lane creeps within 900 whose attack target is still the bot (also one that chases
 --   and has not hit yet), so 0 means they let it go.
@@ -92,7 +93,7 @@ local function logSkip(bot, now, why, gate)
 	pcall(
 		print,
 		string.format(
-			"[SHy-LANE] t=%.0f %s creep-aggro-skip why=%s pos=%d hp=%.2f loss=%.2f since=%.1f lhIn=%.1f attackers=%d phase=%s",
+			"[SHy-LANE] t=%.0f %s creep-aggro-skip why=%s pos=%d hp=%.2f loss=%.2f since=%.1f lhIn=%.1f attackers=%d phase=%s idle=%.1f",
 			now,
 			shortName(bot),
 			why,
@@ -102,7 +103,8 @@ local function logSkip(bot, now, why, gate)
 			gate.sinceStep or -1,
 			gate.lastHitIn ~= nil and math.min(gate.lastHitIn, 99) or -1,
 			gate.attackers or 0,
-			bot._lhTiming ~= nil and tostring(bot._lhTiming.phase) or "-"
+			bot._lhTiming ~= nil and tostring(bot._lhTiming.phase) or "-",
+			math.min(gate.sinceAttack or -1, 99)
 		)
 	)
 end
@@ -168,7 +170,7 @@ local function startStep(bot, ourT1, aggro, gate)
 	pcall(
 		print,
 		string.format(
-			"[SHy-LANE] t=%.0f %s creep-aggro-step attackers=%d hp=%.2f to=%s step=%d src=%s cleared=%s safe=%s closing=%s gap=%s pos=%d loss=%.2f since=%.1f",
+			"[SHy-LANE] t=%.0f %s creep-aggro-step attackers=%d hp=%.2f to=%s step=%d src=%s cleared=%s safe=%s closing=%s gap=%s pos=%d loss=%.2f since=%.1f idle=%.1f gate=%s",
 			now,
 			shortName(bot),
 			#attackers,
@@ -182,7 +184,9 @@ local function startStep(bot, ourT1, aggro, gate)
 			spot.gap ~= nil and tostring(math.floor(spot.gap)) or "-",
 			gate.pos or -1,
 			gate.loss or 0,
-			gate.sinceStep or -1
+			gate.sinceStep or -1,
+			math.min(gate.sinceAttack or -1, 99),
+			gate.why or "-"
 		)
 	)
 	return true
@@ -230,12 +234,14 @@ function X.Think(bot, ourT1)
 			attackers = aggro.attackers,
 			sinceStep = bot._creepAggroLastStepAt ~= nil and now - bot._creepAggroLastStepAt or nil,
 			lastHitIn = exempt and 0 or nil,
+			sinceAttack = GameTime() - bot:GetLastAttackTime(),
 		}
-		local pass, skipWhy = LaneTowerRules.AggroStepCoreGate(gate)
+		local pass, gateWhy = LaneTowerRules.AggroStepCoreGate(gate)
 		if not pass then
-			logSkip(bot, now, skipWhy, gate)
+			logSkip(bot, now, gateWhy, gate)
 			return false
 		end
+		gate.why = gateWhy
 		if not startStep(bot, ourT1, aggro, gate) then
 			return false
 		end

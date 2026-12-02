@@ -459,6 +459,7 @@ function X.Stats(bot)
 			late = 0,
 			early = 0,
 			cancelled = 0,
+			denyCancelled = 0,
 			cancelLost = 0,
 			released = 0,
 			sureShort = 0,
@@ -504,20 +505,21 @@ function X.NoteResult(bot, got, launch, early, cancels, backupResult)
 	end
 end
 
--- One line per bot per minute with any attempt.
+-- One line per bot per minute with any attempt. cancelled= counts stopped last-hit swings, deny-cancelled= stopped
+-- deny swings (game 103).
 function X.LogMinute(bot)
 	local stats = bot._lhtStats
 	if stats == nil or DotaTime() - stats.since < 60 then
 		return
 	end
 	bot._lhtStats = nil
-	if stats.got + stats.missed + stats.cancelled + stats.backup + stats.walkSkip == 0 then
+	if stats.got + stats.missed + stats.cancelled + stats.denyCancelled + stats.backup + stats.walkSkip == 0 then
 		return
 	end
 	pcall(
 		print,
 		string.format(
-			"[SHy-LH] t=%.0f %s minute got=%d missed=%d late=%d early=%d cancelled=%d cancel-lost=%d released=%d sure-short=%d stop-ok=%d stop-fail=%d backup=%d backupGot=%d backupCore=%d walk-skip=%d",
+			"[SHy-LH] t=%.0f %s minute got=%d missed=%d late=%d early=%d cancelled=%d cancel-lost=%d released=%d sure-short=%d stop-ok=%d stop-fail=%d backup=%d backupGot=%d backupCore=%d walk-skip=%d deny-cancelled=%d",
 			DotaTime(),
 			heroName(bot),
 			stats.got,
@@ -533,7 +535,8 @@ function X.LogMinute(bot)
 			stats.backup,
 			stats.backupGot,
 			stats.backupCore,
-			stats.walkSkip
+			stats.walkSkip,
+			stats.denyCancelled
 		)
 	)
 end
@@ -840,7 +843,12 @@ local function cancelSwing(bot, st, now, pointAt, predictedHp, ourHit, remaining
 	st.stopPending = method
 	st.windupAt = nil
 	local stats = X.Stats(bot)
-	stats.cancelled = stats.cancelled + 1
+	-- A deny (our own creep, timed since #340) is counted apart (game 103: Sniper's cancelled=17 and 21 mixed both).
+	if st.creep:GetTeam() == bot:GetTeam() then
+		stats.denyCancelled = stats.denyCancelled + 1
+	else
+		stats.cancelled = stats.cancelled + 1
+	end
 	local attempt = bot._lhAttempt
 	if attempt ~= nil and attempt.creep == st.creep then
 		attempt.cancels = (attempt.cancels or 0) + 1

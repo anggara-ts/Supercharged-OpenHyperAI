@@ -192,6 +192,30 @@ T.test("lane: a core steps out of creep aggro less (game 101, Templar Assassin 1
 	T.eq((R.AggroStepCoreGate({ pos = 5, hp = 0.98 })), true, "pos 5")
 end)
 
+T.test(
+	"lane: a core that has not attacked for 5s steps out of creep aggro (game 103, Templar Assassin 3:52)",
+	function()
+		local R = rules()
+		-- t=232: 2 creeps on her, 0.96 HP, 4% lost, 2s after her last step, no attack for 11.7s.
+		local pass, why =
+			R.AggroStepCoreGate({ pos = 1, hp = 0.96, loss = 0.04, attackers = 2, sinceStep = 2, sinceAttack = 11.7 })
+		T.eq(pass, true, "idle under the wave: step at any HP and without the gap")
+		T.eq(why, "idle")
+		pass, why =
+			R.AggroStepCoreGate({ pos = 1, hp = 0.96, loss = 0.04, attackers = 2, sinceStep = 2, sinceAttack = 3 })
+		T.eq(pass, false, "attacked 3s ago: the old gate")
+		T.eq(why, "hp")
+		pass = R.AggroStepCoreGate({ pos = 2, hp = 1, loss = 0, attackers = 1, sinceAttack = 5 })
+		T.eq(pass, true, "one creep, 5s without an attack")
+		pass, why = R.AggroStepCoreGate({ pos = 2, hp = 1, loss = 0, attackers = 0, sinceAttack = 20 })
+		T.eq(pass, false, "no creep on it: no step")
+		T.eq(why, "hp")
+		pass, why = R.AggroStepCoreGate({ pos = 3, hp = 1, attackers = 2, sinceAttack = 8, lastHitIn = 0 })
+		T.eq(pass, false, "its last-hit swing is going out")
+		T.eq(why, "last-hit")
+	end
+)
+
 T.test("lane: a core's last-hit exemption is one swing per creep (game 102, Sniper 10s under the wave)", function()
 	local R = rules()
 	local exempt, grace = R.AggroLhGrace(nil, nil, nil)

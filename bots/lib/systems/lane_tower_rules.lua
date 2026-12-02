@@ -297,12 +297,28 @@ LaneTowerRules.AGGRO_CORE_ATTACKERS = 3
 LaneTowerRules.AGGRO_LOSS_WINDOW = 3
 LaneTowerRules.AGGRO_STEP_GAP = 6
 LaneTowerRules.AGGRO_LH_DUE = 1
+-- Game 103 (#223 item 21, 3:48-3:55): Templar Assassin stood in the wave with 2 creeps on her and no attack for 11.7s
+-- (cancel since=11.67) while the gate skipped the step (why=hp at 0.96, loss 0.04, then why=gap). A core that is not
+-- attacking gains nothing by staying: with AGGRO_IDLE_ATTACKERS or more creeps on it and no attack for
+-- AGGRO_IDLE_SECONDS, it steps at any HP and without the gap (only a last-hit swing going out still holds it).
+LaneTowerRules.AGGRO_IDLE_ATTACKERS = 1
+LaneTowerRules.AGGRO_IDLE_SECONDS = 5
 -- s: { pos, hp (ratio), loss (share of max HP lost to creeps in the window), attackers (enemy lane creeps hitting
 -- it), sinceStep (seconds since the last step started, nil: none), lastHitIn (seconds until a due last hit, nil:
--- none) }. Returns true, or false and why ("hp" | "gap" | "last-hit").
+-- none), sinceAttack (seconds since its last attack went out, nil: unknown) }. Returns true (and "idle" when the idle
+-- rule let it through), or false and why ("hp" | "gap" | "last-hit").
 function LaneTowerRules.AggroStepCoreGate(s)
 	if (s.pos or 5) > 3 then
 		return true
+	end
+	if
+		(s.attackers or 0) >= LaneTowerRules.AGGRO_IDLE_ATTACKERS
+		and (s.sinceAttack or 0) >= LaneTowerRules.AGGRO_IDLE_SECONDS
+	then
+		if s.lastHitIn ~= nil and s.lastHitIn <= LaneTowerRules.AGGRO_LH_DUE then
+			return false, "last-hit"
+		end
+		return true, "idle"
 	end
 	if
 		(s.hp or 1) >= LaneTowerRules.AGGRO_CORE_HP

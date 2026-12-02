@@ -110,6 +110,34 @@ T.test("wind-up: an early swing that would not kill is cancelled before the atta
 	T.eq(bot._lhTiming.phase, "attack")
 end)
 
+-- Game 103: deny swings (timed since #340) shared the minute line's cancelled= with last hits.
+T.test("minute line: a stopped deny swing counts as deny-cancelled, a stopped last hit as cancelled", function()
+	for _, deny in ipairs({ false, true }) do
+		local _, Timing, bot, creep, state = setup(60)
+		if deny then
+			creep._team = bot:GetTeam()
+		end
+		Stub.time = 100
+		Timing.Arm(bot, creep, { damage = 45, allowEarly = true })
+		state.activity = 1503
+		frames(Timing, bot, creep, 3, 45)
+		untilOrder(Timing, bot, creep, state, 45)
+		T.eq(state.orders[1], "clear", "cancelled")
+		local stats = Timing.Stats(bot)
+		T.eq(stats.cancelled, deny and 0 or 1, deny and "deny: not a last-hit cancel" or "last hit: cancelled")
+		T.eq(stats.denyCancelled, deny and 1 or 0, deny and "deny: deny-cancelled" or "last hit: no deny cancel")
+		Stub.time = Stub.time + 61
+		Timing.LogMinute(bot)
+		local seen = false
+		for _, line in ipairs(Stub.printed) do
+			if string.find(line, "deny-cancelled=" .. (deny and 1 or 0), 1, true) then
+				seen = true
+			end
+		end
+		T.ok(seen, "the minute line prints deny-cancelled=")
+	end
+end)
+
 T.test("wind-up: a swing that kills is released, never cancelled", function()
 	local _, Timing, bot, creep, state = setup(40)
 	Stub.time = 200
