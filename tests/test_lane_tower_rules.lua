@@ -196,13 +196,17 @@ T.test(
 	"lane: a core that has not attacked for 5s steps out of creep aggro (game 103, Templar Assassin 3:52)",
 	function()
 		local R = rules()
-		-- t=232: 2 creeps on her, 0.96 HP, 4% lost, 2s after her last step, no attack for 11.7s.
+		-- t=228: 2 creeps on her, full HP, 6.6s after her last step, no attack for 7.7s (skipped why=hp in game 103).
 		local pass, why =
-			R.AggroStepCoreGate({ pos = 1, hp = 0.96, loss = 0.04, attackers = 2, sinceStep = 2, sinceAttack = 11.7 })
-		T.eq(pass, true, "idle under the wave: step at any HP and without the gap")
+			R.AggroStepCoreGate({ pos = 1, hp = 1, loss = 0, attackers = 2, sinceStep = 6.6, sinceAttack = 7.7 })
+		T.eq(pass, true, "idle under the wave: step at any HP")
 		T.eq(why, "idle")
+		-- t=232: right after the step ended (a step is itself time without an attack): the gap still holds.
 		pass, why =
-			R.AggroStepCoreGate({ pos = 1, hp = 0.96, loss = 0.04, attackers = 2, sinceStep = 2, sinceAttack = 3 })
+			R.AggroStepCoreGate({ pos = 1, hp = 0.96, loss = 0.04, attackers = 2, sinceStep = 2, sinceAttack = 11.7 })
+		T.eq(pass, false, "2s after the last step")
+		T.eq(why, "gap")
+		pass, why = R.AggroStepCoreGate({ pos = 1, hp = 1, loss = 0, attackers = 2, sinceStep = 6.6, sinceAttack = 3 })
 		T.eq(pass, false, "attacked 3s ago: the old gate")
 		T.eq(why, "hp")
 		pass = R.AggroStepCoreGate({ pos = 2, hp = 1, loss = 0, attackers = 1, sinceAttack = 5 })

@@ -298,9 +298,10 @@ LaneTowerRules.AGGRO_LOSS_WINDOW = 3
 LaneTowerRules.AGGRO_STEP_GAP = 6
 LaneTowerRules.AGGRO_LH_DUE = 1
 -- Game 103 (#223 item 21, 3:48-3:55): Templar Assassin stood in the wave with 2 creeps on her and no attack for 11.7s
--- (cancel since=11.67) while the gate skipped the step (why=hp at 0.96, loss 0.04, then why=gap). A core that is not
+-- (cancel since=11.67) while the gate skipped the step (why=hp at 1.00 and 0.96, loss 0.04). A core that is not
 -- attacking gains nothing by staying: with AGGRO_IDLE_ATTACKERS or more creeps on it and no attack for
--- AGGRO_IDLE_SECONDS, it steps at any HP and without the gap (only a last-hit swing going out still holds it).
+-- AGGRO_IDLE_SECONDS, it steps at any HP. The AGGRO_STEP_GAP and a last-hit swing going out still hold it (a step
+-- is itself time without an attack: without the gap it would step again at once, the game 101 pattern).
 LaneTowerRules.AGGRO_IDLE_ATTACKERS = 1
 LaneTowerRules.AGGRO_IDLE_SECONDS = 5
 -- s: { pos, hp (ratio), loss (share of max HP lost to creeps in the window), attackers (enemy lane creeps hitting
@@ -311,17 +312,11 @@ function LaneTowerRules.AggroStepCoreGate(s)
 	if (s.pos or 5) > 3 then
 		return true
 	end
-	if
-		(s.attackers or 0) >= LaneTowerRules.AGGRO_IDLE_ATTACKERS
+	local idle = (s.attackers or 0) >= LaneTowerRules.AGGRO_IDLE_ATTACKERS
 		and (s.sinceAttack or 0) >= LaneTowerRules.AGGRO_IDLE_SECONDS
-	then
-		if s.lastHitIn ~= nil and s.lastHitIn <= LaneTowerRules.AGGRO_LH_DUE then
-			return false, "last-hit"
-		end
-		return true, "idle"
-	end
 	if
-		(s.hp or 1) >= LaneTowerRules.AGGRO_CORE_HP
+		not idle
+		and (s.hp or 1) >= LaneTowerRules.AGGRO_CORE_HP
 		and (s.loss or 0) < LaneTowerRules.AGGRO_CORE_LOSS
 		and (s.attackers or 0) < LaneTowerRules.AGGRO_CORE_ATTACKERS
 	then
@@ -332,6 +327,9 @@ function LaneTowerRules.AggroStepCoreGate(s)
 	end
 	if s.lastHitIn ~= nil and s.lastHitIn <= LaneTowerRules.AGGRO_LH_DUE then
 		return false, "last-hit"
+	end
+	if idle then
+		return true, "idle"
 	end
 	return true
 end
