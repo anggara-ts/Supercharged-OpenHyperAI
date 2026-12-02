@@ -250,7 +250,7 @@ end
 
 local function EndClaim(state, lane, claim, why, now)
 	state.claims[lane] = nil
-	if why == "no-ack" or why == "busy" or why == "heroes" then
+	if why == "no-ack" or why == "busy" or why == "heroes" or why == "late" then
 		state.skip[lane] = state.skip[lane] or {}
 		state.skip[lane][claim.unitName] = now + Rules.SKIP_SECONDS
 	end
@@ -683,6 +683,8 @@ local function Rebuild(state, team, now)
 						how = c.how,
 						secs = c.secs,
 						tpTo = c.how == "tp" and tower:GetLocation() or nil,
+						-- The tower-hit read at the pick (creep | hp | false), for wave-claim (#333, game 102).
+						towerHitHow = towerHitHow or false,
 						at = now,
 						acked = false,
 					}
@@ -751,7 +753,7 @@ function WaveWatch.ClaimFor(bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-FARM] t=%.0f %s wave-claim lane=%s tier=%d eta=%.0f by=%s how=%s creeps=%d siege=%s dist=%d kind=%s push=%d fit=%s",
+				"[SHy-FARM] t=%.0f %s wave-claim lane=%s tier=%d eta=%.0f by=%s how=%s creeps=%d siege=%s dist=%d kind=%s push=%d fit=%s towerHit=%s",
 				DotaTime(),
 				claim.byName,
 				LaneName(claim.lane),
@@ -764,7 +766,8 @@ function WaveWatch.ClaimFor(bot)
 				math.floor(GetUnitToLocationDistance(bot, claim.loc)),
 				claim.kind,
 				claim.pushSize or 0,
-				tostring(claim.fitWhy or "-")
+				tostring(claim.fitWhy or "-"),
+				tostring(claim.towerHitHow)
 			)
 		)
 	end
