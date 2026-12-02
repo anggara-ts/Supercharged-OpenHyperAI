@@ -324,3 +324,25 @@ T.test("charge rules: Shadow Walk during a charge (#136 game 102)", function()
 	T.near(R.DistToPath({ x = 0, y = 0 }, { x = 3000, y = 0 }, { x = 1500, y = 800 }), 800, 0.01, "beside the path")
 	T.near(R.DistToPath({ x = 0, y = 0 }, { x = 3000, y = 0 }, { x = 3600, y = 0 }), 600, 0.01, "past the target")
 end)
+
+T.test(
+	"charge rules: the escape charge goes toward home and only when he lives to get clear (#136 game 103)",
+	function()
+		local R = rules()
+		local me, home = { x = 0, y = 0 }, { x = -5000, y = 0 }
+		T.near(R.AngleFrom(me, home, { x = -3000, y = 0 }), 0, 0.01, "straight home")
+		T.near(R.AngleFrom(me, home, { x = 3000, y = 0 }), 180, 0.01, "straight away from home")
+		T.near(R.AngleFrom(me, home, { x = -2000, y = 2000 }), 45, 0.01, "45 degrees off")
+		T.eq(R.AngleFrom(me, me, { x = 1, y = 0 }), 180, "no direction home: never toward it")
+		-- t=947: a creep nearer home but off to the side, and one behind him
+		T.eq(select(2, R.EscapePick({ { angle = 80, eta = 9 }, { angle = 170, eta = 4 } }, 2.4, 10)), "off-path")
+		T.eq(select(2, R.EscapePick({}, 2.4, 10)), "no-target", "no creep at all")
+		-- the quickest one toward home, not the first one found
+		T.eq(R.EscapePick({ { angle = 50, eta = 9 }, { angle = 10, eta = 4 }, { angle = 90, eta = 3 } }, 2.4, 10), 2)
+		T.eq(R.EscapePick({ { angle = 60, eta = 5 } }, 2.4, nil), 1, "on the edge of the cone; ttd unknown: go")
+		T.eq(R.EscapePick({ { angle = 20, eta = 5 } }, 2.4, math.huge), 1, "not losing HP: go")
+		-- t=1594: 0.06 HP, he dies before the charge carries him clear
+		T.eq(select(2, R.EscapePick({ { angle = 20, eta = 12 } }, 2.4, 0.6)), "too-slow")
+		T.eq(R.EscapePick({ { angle = 20, eta = 12 } }, 2.4, 2.5), 1, "clear just before he would die: go")
+	end
+)

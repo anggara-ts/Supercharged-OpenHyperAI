@@ -193,11 +193,49 @@ local LOCKED_ORDERS = {
 X.CHARGE_CASTS = { spirit_breaker_bulldoze = true, item_invis_sword = true, item_silver_edge = true }
 -- this charge: orders blocked, the first one (method@mode); reset once the modifier is gone
 local chargeLock = { blocked = 0, first = nil }
+-- #136 game 103: every charge's own trace (creep charges too), for X.ChargeEndTick. A charge at t=2291 ended 0.5s in,
+-- 2407 from its target, with blocked=0, mode=26 and action=1, and a peel charge at t=274 never started (started=0):
+-- nothing showed what ended or stopped them. Kept: the order (orderedAt, its mode, target, kind), the orders other
+-- code gave between the order and the modifier (the 0.1s cast point, which the lock does not cover: phaseOrders,
+-- phaseFirst), the last order that passed the lock and the last cast order during the charge (passed, cast), this
+-- file's own stop (own), and the mode and action on the last think with the modifier. bulldozeAt: Bulldoze asked with
+-- the charge, cast by X.ChargeTick on the first think with the modifier.
+local chargeEnd = { phaseOrders = 0, charging = false }
+-- the order methods that are not locked but are recorded during a charge (cast orders do not end it: X.CHARGE_CASTS)
+local RECORDED_CASTS = {
+	"Action_UseAbility",
+	"Action_UseAbilityOnEntity",
+	"Action_UseAbilityOnLocation",
+	"Action_UseAbilityOnTree",
+}
 local function chargeLocked()
 	if not bot:HasModifier(CHARGE_MODIFIER) then
 		return false
 	end
 	return bot:GetActiveMode() ~= BOT_MODE_RETREAT or bot.chargeRetreat == true
+end
+-- An order that went through: during the cast point (ordered, no modifier yet) it is counted; during the charge it is
+-- kept as passed= (a move or attack) or cast= (a cast order, ability name).
+local function noteChargeOrder(method, ability)
+	local state = chargeEnd
+	local where = method .. "@" .. tostring(bot:GetActiveMode())
+	if ability ~= nil then
+		local okName, name = pcall(ability.GetName, ability)
+		if okName and name == "spirit_breaker_charge_of_darkness" then
+			return
+		end
+		where = (okName and tostring(name) or "?") .. "@" .. tostring(bot:GetActiveMode())
+	end
+	if state.charging then
+		if ability ~= nil then
+			state.cast = where
+		else
+			state.passed = where
+		end
+	elseif state.orderedAt ~= nil and DotaTime() - state.orderedAt < 1.5 then
+		state.phaseOrders = state.phaseOrders + 1
+		state.phaseFirst = state.phaseFirst or where
+	end
 end
 local function noteChargeLockBlock(method)
 	chargeLock.blocked = chargeLock.blocked + 1
@@ -227,8 +265,21 @@ if CDOTA_Bot_Script ~= nil then
 						pcall(noteChargeLockBlock, method)
 						return nil
 					end
+					if chargeEnd.charging or chargeEnd.orderedAt ~= nil then
+						pcall(noteChargeOrder, method, nil)
+					end
 				end
 				return CDOTA_Bot_Script[method](self, ...)
+			end
+		end
+	end
+	for _, method in ipairs(RECORDED_CASTS) do
+		if CDOTA_Bot_Script[method] ~= nil then
+			bot[method] = function(self, ability, ...)
+				if self == bot and (chargeEnd.charging or chargeEnd.orderedAt ~= nil) and ability ~= nil then
+					pcall(noteChargeOrder, method, ability)
+				end
+				return CDOTA_Bot_Script[method](self, ability, ...)
 			end
 		end
 	end
@@ -252,6 +303,8 @@ function X.SkillsComplement()
 	-- before every gate: the save charge needs each ally's HP history when the charge comes off cooldown
 	X.SampleAllyHp()
 	X.TraceFarCharge()
+	-- before ChargeLockTick: the end read takes the blocked count
+	X.ChargeEndTick()
 	X.ChargeLockTick()
 	X.TraceDisabled()
 	X.BulldozeResultTick()
@@ -270,7 +323,9 @@ function X.SkillsComplement()
 	nearbyEnemies = context.enemies
 	if bot:HasModifier("modifier_spirit_breaker_charge_of_darkness") or chargeOfDarknessAbility:IsInAbilityPhase() then
 		if bot.chargeRetreat and #nearbyEnemies == 0 then
-			-- the class method: this file's own stop of the escape charge passes the charge lock
+			-- the class method: this file's own stop of the escape charge passes the charge lock (#136 game 103:
+			-- named in charge-end-read own=; it printed nothing before)
+			chargeEnd.own = "escape-safe"
 			CDOTA_Bot_Script.Action_MoveToLocation(bot, bot:GetLocation() + RandomVector(150))
 			bot.chargeRetreat = false
 		end
@@ -321,13 +376,20 @@ function X.SkillsComplement()
 	end
 	if castNow then
 		X.EndChargeAsk("cast", chargeOfDarknessTarget)
+		-- #136 game 103: Bulldoze with the charge is cast from X.ChargeTick on the first think with the charge modifier.
+		-- Ordered here, in the same think, the charge order replaced it (14 bulldoze-miss why=charge against 1 cast).
+		-- Bulldoze "can be used while charging" (datafeed hero 71), and the t=1712 cast during a charge left it running
+		-- to its target. Only for a charge at a hero or his escape: on a creep charge it would only take the cooldown
+		-- from the incoming-disable cast.
+		chargeEnd.bulldozeAt = nil
 		if
 			chargeOfDarknessAbility:GetLevel() >= 3
 			and bulldozeAbility:IsTrained()
-			and bulldozeAbility:IsFullyCastable()
+			and (Fu.IsValidHero(chargeOfDarknessTarget) or bot.chargeRetreat == true)
 		then
-			X.CastBulldoze("charge", nil, nil)
+			chargeEnd.bulldozeAt = DotaTime()
 		end
+		X.NoteChargeOrder(chargeOfDarknessTarget)
 		-- Read only by the [SHy-HUNT] trace (bots/lib/systems/hunt_trace.lua, #165).
 		bot._chargeTarget = chargeOfDarknessTarget
 		bot:Action_UseAbilityOnEntity(chargeOfDarknessAbility, chargeOfDarknessTarget)
@@ -361,6 +423,8 @@ function X.ConsiderChargeOfDarkness()
 	if not isRetreating then
 		bot.chargeRetreat = false
 	end
+	-- the kind of a creep charge (X.CreepCharge), for charge-end-read / charge-nostart kind=
+	chargeEnd.pickKind = nil
 	local bashRadius = chargeOfDarknessAbility:GetSpecialValueInt("bash_radius")
 	botTarget = Fu.GetProperTarget(bot)
 	for _, enemyHero in pairs(nearbyEnemies) do
@@ -429,33 +493,11 @@ function X.ConsiderChargeOfDarkness()
 		and Fu.IsValidHero(nearbyEnemies[1])
 		and Fu.IsInRange(bot, nearbyEnemies[1], 500)
 	then
-		-- Review fix: the escape charge took the first creep 1600+ away in any direction, often
-		-- one deeper in enemy territory. Only charge a creep that is clearly nearer our escape spot.
-		local escape = Fu.GetEscapeLoc()
-		local myEscDist = GetUnitToLocationDistance(bot, escape)
-		for _, creep in pairs(GetUnitList(UNIT_LIST_ENEMY_CREEPS)) do
-			if
-				Fu.IsValid(creep)
-				and GetUnitToUnitDistance(creep, bot) > 1600
-				and GetUnitToLocationDistance(creep, escape) < myEscDist - 1000
-			then
-				-- #136 game 102: logged (never skipped: it is his escape)
-				X.CreepCharge("escape", creep)
-				bot.chargeRetreat = true
-				return BOT_ACTION_DESIRE_HIGH, creep
-			end
-		end
-		for _, creep in pairs(GetUnitList(UNIT_LIST_NEUTRAL_CREEPS)) do
-			if
-				Fu.IsValid(creep)
-				and GetUnitToUnitDistance(creep, bot) > 1600
-				and GetUnitToLocationDistance(creep, escape) < myEscDist - 1000
-			then
-				-- #136 game 102: logged (never skipped: it is his escape)
-				X.CreepCharge("escape", creep)
-				bot.chargeRetreat = true
-				return BOT_ACTION_DESIRE_HIGH, creep
-			end
+		-- #136 game 103: a creep toward home that he lives to get clear on (X.ConsiderEscapeCharge)
+		local escapeTarget = X.ConsiderEscapeCharge()
+		if escapeTarget ~= nil then
+			bot.chargeRetreat = true
+			return BOT_ACTION_DESIRE_HIGH, escapeTarget
 		end
 	end
 	if Fu.IsPushing(bot) then
@@ -575,6 +617,8 @@ end
 -- #47: the long charge to another lane. Each ally's HP is sampled every 0.2s (player ID -> samples) so the save
 -- knows how fast the ally is losing HP; the rules are in bots/lib/systems/charge_rules.lua.
 local allyHpSamples = {}
+-- his own HP (#136 game 103: the escape charge's time to die, X.ConsiderEscapeCharge)
+local selfHpSamples = {}
 local lastHpSampleTime = -99
 local lastFarChargeLog = -99
 local lastFarSkipWhy, lastFarSkipLog = nil, -99
@@ -686,6 +730,11 @@ function X.SampleAllyHp()
 		return
 	end
 	lastHpSampleTime = now
+	if bot:IsAlive() then
+		ChargeRules.PushSample(selfHpSamples, now, bot:GetHealth())
+	else
+		selfHpSamples = {}
+	end
 	for i = 1, #GetTeamPlayers(GetTeam()) do
 		local member = GetTeamMember(i)
 		if member ~= nil and member ~= bot then
@@ -1207,8 +1256,9 @@ function X.SeenEnemyHeroesNear(radius, seconds)
 	end
 	return count, nearest
 end
--- True to charge target (a creep, Roshan or a Tormentor) for kind; logs the charge or the skip.
-function X.CreepCharge(kind, target)
+-- True to charge target (a creep, Roshan or a Tormentor) for kind; logs the charge or the skip. extra: more
+-- key=value fields for the charge line (the escape charge's angle= eta= clear= ttd=), or nil.
+function X.CreepCharge(kind, target, extra)
 	if not Fu.IsValid(target) then
 		return false
 	end
@@ -1237,18 +1287,218 @@ function X.CreepCharge(kind, target)
 		creepChargeLog.at = now
 		print(
 			string.format(
-				"[SHy-SB] t=%.0f spirit_breaker charge why=%s target=%s dist=%d enemiesSeen=%d enemyDist=%d hp=%.2f",
+				"[SHy-SB] t=%.0f spirit_breaker charge why=%s target=%s dist=%d enemiesSeen=%d enemyDist=%d hp=%.2f%s",
 				now,
 				kind,
 				shortName(target),
 				GetUnitToUnitDistance(bot, target),
 				seen,
 				math.floor(seenDist or -1),
-				Fu.GetHP(bot)
+				Fu.GetHP(bot),
+				extra ~= nil and (" " .. extra) or ""
 			)
 		)
 	end
+	chargeEnd.pickKind = kind
 	return true
+end
+-- #136 game 103: the escape charge's target (ChargeRules.EscapePick): an enemy creep or neutral 1600+ away, clearly
+-- nearer the escape spot than he is (an older review fix, kept), whose direction is within 60 degrees of the
+-- way home, the quickest of those; none when he dies (his own HP loss) before the charge carries him 1200 clear.
+-- [SHy-SB] t= spirit_breaker charge why=escape ... angle= eta= clear= ttd=, or
+-- [SHy-SB] t= spirit_breaker charge-skip kind=escape why=no-target|off-path|too-slow cands= clear= ttd= hp= (at most
+-- once per 5s).
+local escapeSkipLog = -99
+function X.ConsiderEscapeCharge()
+	local escape = Fu.GetEscapeLoc()
+	local myLoc = bot:GetLocation()
+	local myEscDist = GetUnitToLocationDistance(bot, escape)
+	local me, home = { x = myLoc.x, y = myLoc.y }, { x = escape.x, y = escape.y }
+	local units, candidates = {}, {}
+	for _, list in ipairs({ UNIT_LIST_ENEMY_CREEPS, UNIT_LIST_NEUTRAL_CREEPS }) do
+		for _, creep in pairs(GetUnitList(list) or {}) do
+			if
+				Fu.IsValid(creep)
+				and GetUnitToUnitDistance(creep, bot) > 1600
+				and GetUnitToLocationDistance(creep, escape) < myEscDist - 1000
+			then
+				local loc = creep:GetLocation()
+				units[#units + 1] = creep
+				candidates[#candidates + 1] = {
+					angle = ChargeRules.AngleFrom(me, home, { x = loc.x, y = loc.y }),
+					eta = chargeEta(GetUnitToUnitDistance(creep, bot)),
+				}
+			end
+		end
+	end
+	local now = DotaTime()
+	local clear = chargeEta(ChargeRules.ESCAPE_CLEAR_DIST)
+	local rate = ChargeRules.LossRate(selfHpSamples, now, bot:GetHealth())
+	local ttd = ChargeRules.TimeToDie(bot:GetHealth(), rate)
+	local pick, why = ChargeRules.EscapePick(candidates, clear, ttd)
+	if pick == nil then
+		if now - escapeSkipLog >= 5 then
+			escapeSkipLog = now
+			print(
+				string.format(
+					"[SHy-SB] t=%.0f spirit_breaker charge-skip kind=escape why=%s cands=%d clear=%.1f ttd=%.1f hp=%.2f",
+					now,
+					why or "-",
+					#candidates,
+					clear,
+					math.min(ttd or 99, 99),
+					Fu.GetHP(bot)
+				)
+			)
+		end
+		return nil
+	end
+	local target = units[pick]
+	X.CreepCharge(
+		"escape",
+		target,
+		string.format(
+			"angle=%d eta=%.1f clear=%.1f ttd=%.1f",
+			math.floor(candidates[pick].angle),
+			candidates[pick].eta,
+			clear,
+			math.min(ttd or 99, 99)
+		)
+	)
+	return target
+end
+-- #136 game 103: the charge order (castNow); X.ChargeEndTick reads what came of it.
+function X.NoteChargeOrder(target)
+	local state = chargeEnd
+	state.orderedAt = DotaTime()
+	state.orderMode = bot:GetActiveMode()
+	state.target = target
+	local trace = farChargeTrace
+	state.kind = trace ~= nil and trace.target == target and trace.kind
+		or state.pickKind
+		or (Fu.IsValidHero(target) and "hero" or "-")
+	state.phaseOrders, state.phaseFirst = 0, nil
+	state.passed, state.cast, state.own = nil, nil, nil
+end
+local function selfState()
+	if bot:IsRooted() then
+		return "rooted"
+	elseif bot:IsStunned() then
+		return "stunned"
+	elseif bot:IsHexed() then
+		return "hexed"
+	elseif bot:IsSilenced() then
+		return "silenced"
+	end
+	return "ok"
+end
+local function actionType()
+	local ok, action = pcall(bot.GetCurrentActionType, bot)
+	return ok and tostring(action) or "?"
+end
+-- Every think, before ChargeLockTick. Once per charge, on the think the charge modifier is gone:
+-- [SHy-SB] t= spirit_breaker charge-end-read kind= target= took= targetDist= mode= lastMode= action= lastAction= cd=
+-- blocked= passed= cast= own= self= (mode / action now, lastMode / lastAction on the last think with the modifier;
+-- cd= the charge's cooldown left; passed= the last move or attack order that got through the lock, cast= the last
+-- cast order during the charge, own= this file's own stop: escape-safe, or the long charge's cancel).
+-- Once per order that never started a charge, 1s after it:
+-- [SHy-SB] t= spirit_breaker charge-nostart kind= target= orderMode= mode= action= active= phase= cd= mana= cost=
+-- seen= alive= targetDist= self= phaseOrders= first= (phaseOrders: orders other code gave between the charge order
+-- and its start, first= the first one as method@mode; active= the ability he is using, phase= the charge's cast point
+-- still running).
+function X.ChargeEndTick()
+	local state = chargeEnd
+	local now = DotaTime()
+	if bot:HasModifier(CHARGE_MODIFIER) then
+		if not state.charging then
+			state.charging, state.since = true, now
+			state.orderedAt = nil
+		end
+		state.lastMode = bot:GetActiveMode()
+		state.lastAction = actionType()
+		return
+	end
+	if state.charging then
+		state.charging = false
+		pcall(X.LogChargeEnd, now)
+		state.passed, state.cast, state.own, state.target, state.since = nil, nil, nil, nil, nil
+		return
+	end
+	if state.orderedAt ~= nil and now - state.orderedAt >= 1 then
+		pcall(X.LogChargeNoStart, now)
+		state.orderedAt, state.bulldozeAt, state.target = nil, nil, nil
+	end
+end
+local function targetRead(target)
+	if target == nil or target:IsNull() then
+		return "gone", -1
+	end
+	if not target:IsAlive() then
+		return "dead", -1
+	end
+	if not target:CanBeSeen() then
+		return "unseen", -1
+	end
+	return "ok", GetUnitToUnitDistance(bot, target)
+end
+function X.LogChargeEnd(now)
+	local state = chargeEnd
+	local _, targetDist = targetRead(state.target)
+	local own = state.own
+	local trace = farChargeTrace
+	if own == nil and trace ~= nil and trace.target == state.target and trace.cancelWhy ~= nil then
+		own = "cancel:" .. trace.cancelWhy
+	end
+	print(
+		string.format(
+			"[SHy-SB] t=%.0f spirit_breaker charge-end-read kind=%s target=%s took=%.1f targetDist=%d mode=%d lastMode=%s action=%s lastAction=%s cd=%.1f blocked=%d passed=%s cast=%s own=%s self=%s",
+			now,
+			state.kind or "-",
+			shortName(state.target ~= nil and not state.target:IsNull() and state.target or nil),
+			now - (state.since or now),
+			math.floor(targetDist),
+			bot:GetActiveMode(),
+			tostring(state.lastMode or "-"),
+			actionType(),
+			tostring(state.lastAction or "-"),
+			chargeOfDarknessAbility:GetCooldownTimeRemaining(),
+			chargeLock.blocked,
+			state.passed or "-",
+			state.cast or "-",
+			own or "-",
+			selfState()
+		)
+	)
+end
+function X.LogChargeNoStart(now)
+	local state = chargeEnd
+	local seen, targetDist = targetRead(state.target)
+	local okActive, active = pcall(bot.GetCurrentActiveAbility, bot)
+	local activeName = "-"
+	if okActive and active ~= nil and not active:IsNull() then
+		activeName = active:GetName()
+	end
+	print(
+		string.format(
+			"[SHy-SB] t=%.0f spirit_breaker charge-nostart kind=%s target=%s orderMode=%s mode=%d action=%s active=%s phase=%s cd=%.1f mana=%d cost=%d seen=%s targetDist=%d self=%s phaseOrders=%d first=%s",
+			now,
+			state.kind or "-",
+			shortName(state.target ~= nil and not state.target:IsNull() and state.target or nil),
+			tostring(state.orderMode or "-"),
+			bot:GetActiveMode(),
+			actionType(),
+			activeName,
+			tostring(chargeOfDarknessAbility:IsInAbilityPhase()),
+			chargeOfDarknessAbility:GetCooldownTimeRemaining(),
+			math.floor(bot:GetMana()),
+			math.floor(chargeOfDarknessAbility:GetManaCost() or 0),
+			seen,
+			math.floor(targetDist),
+			selfState(),
+			state.phaseOrders,
+			state.phaseFirst or "-"
+		)
+	)
 end
 -- The outpost hold before the charge (#136, game 101): 6 of 15 charges broke 0.2-0.3s after they started, all in
 -- Valve's attack (mode 2) or roam (3) mode, with cancel=none blocked=0 (charge-land, t=127, 988, 1244, 1320, 1870,
@@ -1591,7 +1841,8 @@ function X.ConsiderBulldozeIncoming(enemies)
 	return nil
 end
 -- During a charge (#136 game 102), every think: Bulldoze against an incoming disable (X.ConsiderBulldozeIncoming,
--- [SHy-SB] bulldoze why=incoming ... charging=yes), else Shadow Walk (Silver Edge first, else Shadow Blade) on the
+-- [SHy-SB] bulldoze why=incoming ... charging=yes), else the Bulldoze asked with the charge (#136 game 103, on the
+-- first think with the modifier: bulldoze why=charge ... charging=yes), else Shadow Walk (Silver Edge first, else Shadow Blade) on the
 -- way in to a hero (ChargeRules.ChargeItemWhyNot: more than 2s left and another enemy hero within 1200 of the path
 -- or the target), once per charge. True when it gave an order.
 -- [SHy-SB] t= spirit_breaker charge-item item= left= enemiesNearPath= target= kind=
@@ -1604,8 +1855,18 @@ function X.ChargeTick()
 	if not bot:IsSilenced() then
 		local why, spell, tti = X.ConsiderBulldozeIncoming(enemies)
 		if why ~= nil then
+			chargeEnd.bulldozeAt = nil
 			X.CastBulldoze(why, spell, tti)
 			return true
+		end
+		-- #136 game 103: the Bulldoze asked with the charge (castNow), on the first think with the modifier
+		local wantAt = chargeEnd.bulldozeAt
+		if wantAt ~= nil then
+			chargeEnd.bulldozeAt = nil
+			if DotaTime() - wantAt <= 2 and bulldozeAbility:IsTrained() and bulldozeAbility:IsFullyCastable() then
+				X.CastBulldoze("charge", nil, nil)
+				return true
+			end
 		end
 	end
 	local target = bot._chargeTarget

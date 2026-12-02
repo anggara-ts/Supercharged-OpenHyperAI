@@ -228,6 +228,47 @@ function Rules.CreepChargeSkipWhy(kind, seenDist)
 	return nil
 end
 
+-- The escape charge (#136 game 103): he charged a creep 5804 away in any direction that was nearer home (t=947,
+-- rooted on the way and dead at 958) and one 8301 away at 0.06 HP (t=1594, dead the same second). The charge targets
+-- enemy units only (datafeed hero 71: target_team 2), so an allied unit cannot be the target: the target is an enemy
+-- creep whose direction from him is within ESCAPE_MAX_ANGLE of the direction home. Judgement values.
+Rules.ESCAPE_MAX_ANGLE = 60
+-- The charge is his escape once he is this far from where he started (out of a chaser's attack and most cast ranges;
+-- the windup's slow start is in ChargeEta). No escape charge when he dies before that (time to die from his own HP
+-- loss). A judgement value.
+Rules.ESCAPE_CLEAR_DIST = 1200
+-- Degrees between the direction from me to p and the direction from me to home (tables with x, y); 180 when either
+-- direction has no length.
+function Rules.AngleFrom(me, home, p)
+	local ax, ay = home.x - me.x, home.y - me.y
+	local bx, by = p.x - me.x, p.y - me.y
+	local la, lb = math.sqrt(ax * ax + ay * ay), math.sqrt(bx * bx + by * by)
+	if la < 1 or lb < 1 then
+		return 180
+	end
+	local cosine = (ax * bx + ay * by) / (la * lb)
+	return math.deg(math.acos(math.max(-1, math.min(1, cosine))))
+end
+-- The escape charge's target among candidates ({ angle = AngleFrom, eta = seconds to reach it }): the quickest one
+-- within ESCAPE_MAX_ANGLE. clear: seconds until the charge has carried him ESCAPE_CLEAR_DIST (ChargeEta); ttd: his
+-- time to die (math.huge or nil: not losing HP). Returns the index, or nil and why: "no-target" (no candidate),
+-- "off-path" (none toward home), "too-slow" (he dies before the charge gets him clear).
+function Rules.EscapePick(candidates, clear, ttd)
+	local best, bestEta = nil, math.huge
+	for i, c in ipairs(candidates or {}) do
+		if c.angle <= Rules.ESCAPE_MAX_ANGLE and c.eta < bestEta then
+			best, bestEta = i, c.eta
+		end
+	end
+	if best == nil then
+		return nil, (#(candidates or {}) == 0) and "no-target" or "off-path"
+	end
+	if ttd ~= nil and clear ~= nil and ttd < clear then
+		return nil, "too-slow"
+	end
+	return best
+end
+
 -- Why a running long charge should be cancelled now, or nil to keep charging. c:
 --   kind        "save" or "fight"; distLeft: him to the target
 --   allyDead    (save) the ally died; allySafeFor: seconds the ally has looked safe (no enemy hero near it, or not

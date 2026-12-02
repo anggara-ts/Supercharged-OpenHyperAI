@@ -313,3 +313,64 @@ T.test("spirit breaker: Shadow Walk on the way in only with another enemy near t
 		end
 	end)
 end)
+
+-- #136 game 103: 14 bulldoze-miss why=charge against 1 cast. Ordered in the cast think, the charge order replaced
+-- Bulldoze; it goes on the first think with the charge modifier instead (datafeed hero 71: usable while charging).
+T.test("spirit breaker: Bulldoze with a hero charge goes on the first charging think", function()
+	withHero(function(bot, X)
+		local _, orders, setMode = askingHero(bot, X)
+		local charge = bot:GetAbilityByName("spirit_breaker_charge_of_darkness")
+		charge.GetLevel = function()
+			return 3
+		end
+		local bulldoze = bot:GetAbilityByName("spirit_breaker_bulldoze")
+		bulldoze.IsTrained = function()
+			return true
+		end
+		bulldoze.IsFullyCastable = function()
+			return true
+		end
+		local casts = {}
+		local original = CDOTA_Bot_Script.Action_UseAbility
+		CDOTA_Bot_Script.Action_UseAbility = function(_, ability)
+			casts[#casts + 1] = ability:GetName()
+		end
+		local ok, err = pcall(function()
+			Stub.time = 800
+			X.SkillsComplement()
+			setMode(BOT_MODE_OUTPOST or 26)
+			Stub.time = 800.2
+			X.SkillsComplement()
+			T.eq(#orders, 1, "the charge is cast")
+			T.eq(#casts, 0, "no Bulldoze order in the cast think (the charge order would replace it)")
+			bot.HasModifier = function(_, name)
+				return name == CHARGE
+			end
+			Stub.time = 800.4
+			X.SkillsComplement()
+			T.eq(casts[1], "spirit_breaker_bulldoze", "Bulldoze on the first think with the charge modifier")
+		end)
+		CDOTA_Bot_Script.Action_UseAbility = original
+		if not ok then
+			error(err, 0)
+		end
+	end)
+end)
+
+-- #136 game 103: a charge that never started (t=274, started=0) prints why the order did not take, once.
+T.test("spirit breaker: a charge order with no charge after 1s prints charge-nostart", function()
+	withHero(function(bot, X)
+		local _, orders, setMode = askingHero(bot, X)
+		Stub.time = 900
+		X.SkillsComplement()
+		setMode(BOT_MODE_OUTPOST or 26)
+		Stub.time = 900.2
+		X.SkillsComplement()
+		T.eq(#orders, 1, "the charge is cast")
+		T.eq(printedWith("charge-nostart"), nil, "not before 1s")
+		Stub.time = 901.3
+		X.SkillsComplement()
+		local line = printedWith("charge-nostart")
+		T.ok(line ~= nil and string.find(line, "orderMode=", 1, true) ~= nil, tostring(line))
+	end)
+end)
