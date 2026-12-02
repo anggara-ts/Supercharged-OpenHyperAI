@@ -1083,9 +1083,11 @@ do
 					LastHitTiming.KeepTimed(bot)
 					return
 				end
-				-- The deny's arm replaces the timed last hit (another creep), as the old Clear did.
-				DenyTiming.Order(bot, denyCreep, attackRange)
-				return
+				-- The deny's arm replaces the timed last hit (another creep), as the old Clear did. false: a walk-in to a
+				-- creep given up under harass (deny_timing.lua X.Remember), no order: go on.
+				if DenyTiming.Order(bot, denyCreep, attackRange) ~= false then
+					return
+				end
 			end
 		end
 		-- A support next to its core backs up the creep the core is hitting, else any creep about to die.
@@ -1240,8 +1242,12 @@ do
 		if not bSupport then
 			local coreDenyCreep = GetBestDenyCreep(allyLaneCreeps)
 			if Fu.IsValid(coreDenyCreep) and not InTowerExitZone(coreDenyCreep:GetLocation()) then
-				require(GetScriptDirectory() .. "/lib/systems/deny_timing").Order(bot, coreDenyCreep, attackRange)
-				return
+				if
+					require(GetScriptDirectory() .. "/lib/systems/deny_timing").Order(bot, coreDenyCreep, attackRange)
+					~= false
+				then
+					return
+				end
 			end
 		end
 		-- Offside poke (after LH/deny, before general harass). Stay in attack range.

@@ -172,15 +172,83 @@ T.test("deny pick: no walk-in while an enemy hero hits the bot", function()
 	T.eq(Deny.Pick(bot, { creep }, 63, 500), creep, "in range: the deny is still taken")
 end)
 
-T.test("deny pick: no walk-in to a creep an enemy hero can reach", function()
+T.test("deny pick: no walk-in to a creep an enemy hero takes first (game 104)", function()
 	local Deny, bot, creep = setup(50, true)
 	Stub.time = 500
-	creep._loc = bot:GetLocation() + Vector(900, 0, 0)
+	-- Our hit lands in about 1.8 s: 0.5 s wind-up, (600 - 150 - 50) / 300 s walk (Fu.GetAttackProDelayTime, melee).
+	creep._loc = bot:GetLocation() + Vector(600, 0, 0)
 	local enemy = Stub.teams[GetOpposingTeam()][1]
 	enemy._loc = creep:GetLocation() + Vector(200, 0, 0)
-	T.eq(Deny.Pick(bot, { creep }, 63, 500), nil, "enemy hero 200 from the creep (range 150 + 150)")
+	T.eq(Deny.Pick(bot, { creep }, 63, 500), nil, "enemy hero 200 from the creep: in range in 0.17 s")
 	T.eq(skipLines("hero-near"), 1, "[SHy-LH] deny-skip why=hero-near")
-	enemy._loc = creep:GetLocation() + Vector(600, 0, 0)
-	Stub.time = Stub.time + 1
-	T.eq(Deny.Pick(bot, { creep }, 63, 500), creep, "the enemy hero out of reach: walk in")
+	-- Game 104: the old range + 150 skip also fired for heroes that could not get there before our hit.
+	enemy._loc = creep:GetLocation() + Vector(0, 900, 0)
+	Stub.time = Stub.time + 4
+	T.eq(Deny.Pick(bot, { creep }, 63, 500), creep, "900 away: 2.5 s to range, our hit lands first: walk in")
+	enemy.GetAttackTarget = function()
+		return creep
+	end
+	Stub.time = Stub.time + 4
+	T.eq(Deny.Pick(bot, { creep }, 63, 500), nil, "the same hero already attacking the creep: no walk-in")
+	T.eq(skipLines("hero-near"), 2, "[SHy-LH] deny-skip why=hero-near again")
+end)
+
+T.test("deny hero first: attacking the creep, or in range plus wind-up before our hit (game 104)", function()
+	local R = rules()
+	T.eq(R.HeroFirst(true, 1000, 150, 300, 0.3, 0.5), true, "attacking it already")
+	T.eq(R.HeroFirst(false, 200, 150, 300, 0.3, 1.0), true, "50 to walk and a 0.3 s wind-up: 0.47 s")
+	T.eq(R.HeroFirst(false, 900, 150, 300, 0.3, 1.0), false, "750 to walk: 2.8 s, our 1 s hit first")
+	T.eq(R.HeroFirst(false, 100, 500, 300, 0.4, 0.4), false, "in range, its wind-up 0.4 s is not under our 0.4 s")
+	local first, eta = R.HeroFirst(false, 450, 150, 300, 0.2, 2)
+	T.eq(first, true)
+	T.near(eta, 1.2, 1e-9, "300 / 300 + 0.2")
+	T.eq(R.HeroFirst(false, nil, 150, 300, 0.3, 1.0), false, "no distance")
+	T.ok(not R.CancelCapped(2), "2 cancels")
+	T.ok(R.CancelCapped(3), "3 cancels: a sure deny only")
+	T.ok(not R.CancelCapped(nil))
+end)
+
+T.test("deny pick: a creep skipped under harass stays skipped until it dies (game 104 t=74 Zeus)", function()
+	local Deny, bot, creep, state = setup(50, true)
+	Stub.time = 600
+	creep._loc = bot:GetLocation() + Vector(900, 0, 0)
+	local harassed = true
+	bot.WasRecentlyDamagedByAnyHero = function()
+		return harassed
+	end
+	T.eq(Deny.Pick(bot, { creep }, 63, 500), nil, "harassed: no walk-in")
+	harassed = false
+	Stub.time = Stub.time + 0.5
+	T.eq(Deny.Pick(bot, { creep }, 63, 500), nil, "0.5 s later, no longer hit: still no walk-in")
+	T.eq(Deny.Order(bot, creep, 500), false, "an order for it walks nowhere")
+	T.eq(#state.orders, 0, "no move order")
+	creep._loc = bot:GetLocation() + Vector(100, 0, 0)
+	T.eq(Deny.Pick(bot, { creep }, 63, 500), creep, "in range: the deny is taken")
+	T.eq(Deny.Order(bot, creep, 500), true)
+	local other = Stub.newUnit({
+		name = "npc_dota_creep_goodguys_melee",
+		team = bot:GetTeam(),
+		hp = 50,
+		maxHp = 550,
+		loc = bot:GetLocation() + Vector(900, 0, 0),
+	})
+	creep._alive = false
+	T.eq(Deny.Remembered(bot, other), nil, "another creep is not given up")
+	T.eq(#bot._denyGivenUp, 0, "the dead creep's entry is dropped")
+end)
+
+T.test("deny pick: after 3 stopped swings only a sure deny (game 104 t=275 Sniper cancels=4)", function()
+	local Deny, bot, creep = setup(80, true)
+	Stub.time = 700
+	T.eq(Deny.Pick(bot, { creep }, 63, 500), creep, "early deny")
+	Deny.Order(bot, creep, 500)
+	bot._lhTiming.cancels = 3
+	Stub.time = Stub.time + 0.1
+	T.eq(Deny.Pick(bot, { creep }, 63, 500), nil, "3 cancels: no early deny")
+	T.eq(skipLines("cancels"), 1, "[SHy-LH] deny-skip why=cancels")
+	T.eq(Deny.Remembered(bot, creep), "cancels")
+	creep._hp = 50
+	Stub.time = Stub.time + 0.1
+	T.eq(Deny.Pick(bot, { creep }, 63, 500), creep, "a sure deny is still taken")
+	T.eq(bot._denyPick.allowEarly, false, "and never cancelled")
 end)

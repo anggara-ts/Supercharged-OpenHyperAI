@@ -42,22 +42,84 @@ function X.DeathEta(bot, creep)
 	return LastHitRules.DeathEta(hp, dps), dps
 end
 
--- Whether a visible enemy hero stands within its attack range plus DenyRules.HERO_REACH_MARGIN of the creep (it can
--- take it before our walk-in lands). enemies: the bot's visible enemy heroes within 1600.
-function X.EnemyHeroNear(enemies, creep)
+-- Whether a visible enemy hero takes the creep before our walk-in lands (DenyRules.HeroFirst: it attacks the creep, or
+-- its walk into range plus its wind-up is shorter than expect). enemies: the bot's visible enemy heroes within 1600.
+-- Second value: the fastest such hero's time (nil when none was read).
+function X.EnemyHeroFirst(enemies, creep, expect)
+	local fastest = nil
 	for _, enemy in pairs(enemies) do
-		if
-			Fu.IsValidHero(enemy)
-			and GetUnitToUnitDistance(enemy, creep) <= enemy:GetAttackRange() + DenyRules.HERO_REACH_MARGIN
-		then
-			return true
+		if Fu.IsValidHero(enemy) then
+			local windup = enemy:GetAttackPoint() / math.max(0.1, enemy:GetAttackSpeed())
+			local first, eta = DenyRules.HeroFirst(
+				enemy:GetAttackTarget() == creep,
+				GetUnitToUnitDistance(enemy, creep),
+				enemy:GetAttackRange(),
+				enemy:GetCurrentMovementSpeed(),
+				windup,
+				expect
+			)
+			if first then
+				return true, eta
+			end
+			if eta ~= nil and (fastest == nil or eta < fastest) then
+				fastest = eta
+			end
 		end
 	end
-	return false
+	return false, fastest
 end
 
--- [SHy-LH] deny-skip why=walk-late|harassed|hero-near: a walk-in deny not opened (once per 3 s per bot).
-function X.LogSkip(bot, why, creep, expect, death)
+-- Creeps a deny was given up on until they die (#71 game 104): why "harassed" (a walk-in skipped under hero harass:
+-- t=74 Zeus and t=372 Templar Assassin walked in on the same creep 0.5 s later, once the 2 s harass read ran out) or
+-- "cancels" (DenyRules.CancelCapped: a sure deny only). A list, not a table keyed by the handle: handles compare
+-- with ==.
+function X.Remember(bot, creep, why)
+	local list = bot._denyGivenUp or {}
+	bot._denyGivenUp = list
+	for _, entry in ipairs(list) do
+		if entry.creep == creep then
+			entry.why = why
+			return
+		end
+	end
+	list[#list + 1] = { creep = creep, why = why }
+end
+
+-- Why the deny on creep was given up (X.Remember), or nil. Drops the entries of dead creeps.
+function X.Remembered(bot, creep)
+	local list = bot._denyGivenUp
+	if list == nil then
+		return nil
+	end
+	local found = nil
+	for i = #list, 1, -1 do
+		local entry = list[i]
+		if entry.creep == nil or entry.creep:IsNull() or not entry.creep:IsAlive() then
+			table.remove(list, i)
+		elseif entry.creep == creep then
+			found = entry.why
+		end
+	end
+	return found
+end
+
+-- Stopped swings on this deny so far: the attempt's count and the timing's (bot._lhTiming), whichever is higher.
+function X.Cancels(bot, creep)
+	local cancels = 0
+	local attempt = bot._denyAttempt
+	if attempt ~= nil and attempt.creep == creep then
+		cancels = attempt.cancels or 0
+	end
+	local st = bot._lhTiming
+	if st ~= nil and st.creep == creep then
+		cancels = math.max(cancels, st.cancels or 0)
+	end
+	return cancels
+end
+
+-- [SHy-LH] deny-skip why=walk-late|harassed|hero-near|harassed-kept|cancels: a deny not opened (once per 3 s per bot).
+-- hero-eta= the fastest enemy hero's time to hit the creep (-1: none read).
+function X.LogSkip(bot, why, creep, expect, death, heroEta)
 	local now = DotaTime()
 	if now < (bot._denySkipLogAt or -99) then
 		return
@@ -66,7 +128,7 @@ function X.LogSkip(bot, why, creep, expect, death)
 	pcall(
 		print,
 		string.format(
-			"[SHy-LH] t=%.0f %s deny-skip why=%s creep-hp=%d expect=%.2f death=%.2f dist=%d pos=%d",
+			"[SHy-LH] t=%.0f %s deny-skip why=%s creep-hp=%d expect=%.2f death=%.2f dist=%d pos=%d hero-eta=%.2f",
 			now,
 			heroName(bot),
 			why,
@@ -74,7 +136,8 @@ function X.LogSkip(bot, why, creep, expect, death)
 			expect,
 			death,
 			GetUnitToUnitDistance(bot, creep),
-			Fu.GetPosition(bot)
+			Fu.GetPosition(bot),
+			heroEta or -1
 		)
 	)
 end
@@ -83,8 +146,10 @@ end
 -- included); attackRange: its attack range. Like the last-hit pick: every creep is classified for the moment our hit
 -- would land (turn, walk, wind-up, flight): sure beats early, then the creep's value less a walk-in penalty, then the
 -- hit that lands first (LastHitRules.PickScore). A walk-in that lands less than 0.3 s before the creep dies, by a bot
--- an enemy hero hit in the last 2 s, or to a creep next to an enemy hero is left out (DenyRules.WalkInSkip). Before:
--- only creeps already within one hit, in range first, by value. The pick is kept on bot._denyPick for X.Order.
+-- an enemy hero hit in the last 2 s (that creep is given up until it dies, X.Remember), or to a creep an enemy hero
+-- takes first is left out (DenyRules.WalkInSkip). After DenyRules.CANCEL_CAP stopped swings a creep is taken only as
+-- a sure deny. Before: only creeps already within one hit, in range first, by value. The pick is kept on
+-- bot._denyPick for X.Order.
 function X.Pick(bot, creeps, damage, attackRange)
 	damage = damage - 3
 	local allowEarly = LastHitTiming.EarlyAllowed(bot)
@@ -104,18 +169,36 @@ function X.Pick(bot, creeps, damage, attackRange)
 			local death, dps = X.DeathEta(bot, creep)
 			local class = DenyRules.Classify(predictedHp, ourHit, incomingKills, allowEarly, dps)
 			local walk = GetUnitToUnitDistance(bot, creep) > attackRange
-			-- A walk-in that lands too close to the creep's death, under hero harass, or next to an enemy hero
-			-- (DenyRules.WalkInSkip, game 103): not opened ([SHy-LH] deny-skip).
-			if class ~= nil and walk then
+			local givenUp = X.Remembered(bot, creep)
+			-- A walk-in that lands too close to the creep's death, under hero harass, or that an enemy hero beats
+			-- (DenyRules.WalkInSkip, games 103-104): not opened ([SHy-LH] deny-skip). A creep skipped under harass
+			-- stays skipped until it dies (why=harassed-kept).
+			if class ~= nil and walk and givenUp == "harassed" then
+				class = nil
+				X.LogSkip(bot, "harassed-kept", creep, delay, death)
+			elseif class ~= nil and walk then
 				if enemies == nil then
 					harassed = bot:WasRecentlyDamagedByAnyHero(DenyRules.HARASS_SECONDS)
 					enemies = Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}
 				end
-				local why = DenyRules.WalkInSkip(delay, death, harassed, X.EnemyHeroNear(enemies, creep))
+				local heroFirst, heroEta = X.EnemyHeroFirst(enemies, creep, delay)
+				local why = DenyRules.WalkInSkip(delay, death, harassed, heroFirst)
 				if why ~= nil then
 					class = nil
-					X.LogSkip(bot, why, creep, delay, death)
+					if why == "harassed" then
+						X.Remember(bot, creep, "harassed")
+					end
+					X.LogSkip(bot, why, creep, delay, death, heroEta)
 				end
+			end
+			-- Stopped CANCEL_CAP times (game 104 t=275, Sniper cancels=4 with no creep aggro): a sure deny only.
+			local capped = givenUp == "cancels" or DenyRules.CancelCapped(X.Cancels(bot, creep))
+			if capped and givenUp ~= "cancels" then
+				X.Remember(bot, creep, "cancels")
+			end
+			if class == "early" and capped then
+				class = nil
+				X.LogSkip(bot, "cancels", creep, delay, death)
 			end
 			-- A creep the timing dropped under creep aggro after repeated cancels (#223's LastHitTiming.Dropped, read
 			-- only when that function exists): a sure deny only, as for last hits.
@@ -133,7 +216,7 @@ function X.Pick(bot, creeps, damage, attackRange)
 						score = score,
 						kind = kind,
 						early = class == "early",
-						allowEarly = allowEarly,
+						allowEarly = allowEarly and not capped,
 					}
 				end
 			end
@@ -171,21 +254,26 @@ end
 --   an early start this hero's wind-up is too short to check (LastHitRules.CanTimeWindup): stand, the timing attacks
 --   when the hit is sure;
 --   else: attack now.
+-- Returns false (no order) for a walk-in to a creep given up under harass (X.Remember): the laning Think goes on.
 function X.Order(bot, creep, attackRange)
 	local pick = bot._denyPick
 	if pick ~= nil and pick.creep ~= creep then
 		pick = nil
 	end
+	local givenUp = X.Remembered(bot, creep)
 	local info = {
 		damage = pick ~= nil and pick.damage or bot:GetAttackDamage() - 3,
-		allowEarly = pick ~= nil and pick.allowEarly or false,
+		allowEarly = pick ~= nil and pick.allowEarly and givenUp ~= "cancels" or false,
 		walk = false,
 	}
 	local distance = GetUnitToUnitDistance(bot, creep)
+	if distance > attackRange and givenUp == "harassed" and not LastHitTiming.Holding(bot, creep) then
+		return false
+	end
 	noteAttempt(bot, creep, pick, distance > attackRange)
 	if LastHitTiming.Holding(bot, creep) then
 		LastHitTiming.Arm(bot, creep, info)
-		return
+		return true
 	end
 	if distance > attackRange then
 		info.walk = true
@@ -197,7 +285,7 @@ function X.Order(bot, creep, attackRange)
 				attackRange - creep:GetBoundingRadius()
 			)
 		)
-		return
+		return true
 	end
 	if
 		pick ~= nil
@@ -209,11 +297,12 @@ function X.Order(bot, creep, attackRange)
 	then
 		info.walk = true
 		LastHitTiming.Arm(bot, creep, info)
-		return
+		return true
 	end
 	LastHitTiming.Arm(bot, creep, info)
 	bot:SetTarget(creep)
 	bot:Action_AttackUnit(creep, true)
+	return true
 end
 
 -- From the laning mode's GetDesire and Think: ends the deny attempt when its creep died ([SHy-LH] deny ...).

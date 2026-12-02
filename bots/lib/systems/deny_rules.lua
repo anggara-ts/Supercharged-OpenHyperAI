@@ -29,12 +29,34 @@ end
 DenyRules.WALK_MARGIN = 0.3
 -- HARASS_SECONDS: a bot an enemy hero hit within this many seconds does not walk in for a deny.
 DenyRules.HARASS_SECONDS = 2
--- HERO_REACH_MARGIN: an enemy hero within its attack range plus this of the creep can take it first.
-DenyRules.HERO_REACH_MARGIN = 150
+-- CANCEL_CAP: after this many stopped swings on one deny the creep is taken only as a sure deny (#71 game 104 t=275:
+-- Sniper's deny ended with cancels=4 while no creep hit him, so the last-hit cap under creep aggro did not apply).
+DenyRules.CANCEL_CAP = 3
+
+-- An enemy hero takes the creep before our hit lands (#71 game 104: the old "within its attack range + 150" skip fired
+-- 120 times and denies fell from 54/115 to 35/81 at 5:00/10:00, Keeper of the Light from 20 to 7 at 10:00). True when
+-- it is attacking the creep already, or when its walk into range ((distance - range) / move speed) plus its wind-up
+-- (attack point / attack speed, seconds) is shorter than our expect (seconds until our hit lands). Second value: that
+-- time (0 when attacking it, nil when unknown).
+function DenyRules.HeroFirst(attackingCreep, distance, range, moveSpeed, windup, expect)
+	if attackingCreep then
+		return true, 0
+	end
+	if type(distance) ~= "number" or type(range) ~= "number" or type(expect) ~= "number" then
+		return false, nil
+	end
+	local eta = math.max(0, distance - range) / math.max(100, moveSpeed or 0) + math.max(0, windup or 0)
+	return eta < expect, eta
+end
+
+-- A deny whose swing was stopped CANCEL_CAP times: only a sure hit from then on.
+function DenyRules.CancelCapped(cancels)
+	return (cancels or 0) >= DenyRules.CANCEL_CAP
+end
 
 -- Why a walk-in deny is not opened, or nil. expect: seconds until our hit lands (walk, turn, wind-up, flight); death:
 -- seconds until the enemy creeps and towers kill the creep (LastHitRules.DeathEta); harassed: an enemy hero hit the
--- bot in the last HARASS_SECONDS; heroNear: an enemy hero within its attack range plus HERO_REACH_MARGIN of the creep.
+-- bot in the last HARASS_SECONDS; heroNear: an enemy hero takes the creep before our hit lands (DenyRules.HeroFirst).
 -- Returns "walk-late", "harassed" or "hero-near".
 function DenyRules.WalkInSkip(expect, death, harassed, heroNear)
 	if expect + DenyRules.WALK_MARGIN > death then
