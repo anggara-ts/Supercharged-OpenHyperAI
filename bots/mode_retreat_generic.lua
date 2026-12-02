@@ -1611,8 +1611,12 @@ function GetDesireHelper()
 				local defendAgo = bot._retreatDefendAt ~= nil and DotaTime() - bot._retreatDefendAt or nil
 				if RetreatRules.SkipHighGroundBonus(ownHp, defendAgo, alliesNear) then
 					-- The duel hold (duel_rules.lua RetreatHold) would put 95% of the bonus desire back while a hero
-					-- hits the bot (Keeper t=1372 / 1378: retreat-hold held=0.49 / 0.60 at 69-73% HP).
-					bot._retreatHeldDesire = nil
+					-- hits the bot (Keeper t=1372 / 1378: retreat-hold held=0.49 / 0.60 at 69-73% HP). Only a held
+					-- desire under HG_DEFEND_HOLD_MAX: a held leave lift (0.75-0.98) stays.
+					local heldRetreat = bot._retreatHeldDesire
+					if heldRetreat ~= nil and (heldRetreat.d or 0) < RetreatRules.HG_DEFEND_HOLD_MAX then
+						bot._retreatHeldDesire = nil
+					end
 					if DotaTime() >= (bot._retreatHgSkipLogAt or -999) then
 						bot._retreatHgSkipLogAt = DotaTime() + 3
 						pcall(

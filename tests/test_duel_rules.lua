@@ -60,6 +60,13 @@ T.test("duel: a held verdict ignores a toKill jump and gives way when the danger
 	local leave = { verdict = "leave", at = 139, hp = 0.71, target = "dp", toKill = 19.1, toDie = 13.9 }
 	T.eq(select(3, R.Keep(leave, 141, 0.72, "take", "dp", "team-wins", 4.3, 14.2)), "kill-near", "zuus t=144 read")
 	T.eq(R.Keep(leave, 141, 0.72, nil, "dp", "even", 15, 30), "leave", "toDie up only: the leave holds")
+	-- An agreeing read restarts the 3s: a different read must last 3s after the last agreeing one.
+	local fight = { verdict = "take", at = 100, hp = 0.8, target = "lina", toKill = 2.4, toDie = 4.6 }
+	T.eq(R.Keep(fight, 102, 0.8, "take", "lina", "wins", 2.6, 4.6), "take", "agreeing read at 102")
+	T.eq(fight.at, 102, "the hold restarts")
+	T.eq(fight.toKill, 2.4, "the baseline stays the first read's")
+	T.eq(R.Keep(fight, 104.5, 0.8, "leave", "lina", "loses", 19.9, 5.1), "take", "2.5s after the agreeing read")
+	T.eq(R.Keep(fight, 105.5, 0.8, "leave", "lina", "loses", 19.9, 5.1), "leave", "3.5s after it")
 	-- No read (unseen target): a held take is kept, no move check.
 	T.eq(R.Keep(keeper, 1221, 0.9, nil, "lina"), "take", "no read")
 	-- A held verdict from before this change (no toKill / toDie stored) holds as before.

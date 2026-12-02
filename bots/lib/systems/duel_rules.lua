@@ -104,9 +104,9 @@ function DuelRules.Verdict(s)
 	return nil, "even", toKill, toDie
 end
 
--- A verdict is kept VERDICT_HOLD_SECONDS (game 102 fix; the retreat hold keeps its own 2s, HOLD_SECONDS). Inside it a
--- different read replaces it only on a real change: our HP fell REVISIT_DROP, another hero, a why=team-dying leave,
--- or the read moved READ_MOVE against the held verdict on the side that counts:
+-- A verdict is kept VERDICT_HOLD_SECONDS after its last agreeing read (game 102 fix; the retreat hold keeps its own 2s,
+-- HOLD_SECONDS). Inside it a different read replaces it only on a real change: our HP fell REVISIT_DROP, another
+-- hero, a why=team-dying leave, or the read moved READ_MOVE against the held verdict on the side that counts:
 --   held take:  toDie fell by READ_MOVE or more (the enemy hits harder, or we got weaker)
 --   held leave: toKill fell by READ_MOVE or more (the enemy got low, or allies joined)
 -- toKill rising does not end a take, and toDie rising does not end a leave. Game 102: zuus t=137 take (toKill 8.9,
@@ -136,7 +136,11 @@ function DuelRules.Keep(held, now, hp, verdict, target, why, toKill, toDie)
 	if target ~= nil and not DuelRules.SameHero(held.target, target) then
 		return verdict, false, "target"
 	end
-	if verdict ~= held.verdict then
+	if verdict == held.verdict then
+		-- An agreeing read restarts the hold (held.at; the hp / toKill / toDie it compares with stay those of the first
+		-- read), so a different read must last VERDICT_HOLD_SECONDS after the last agreeing one to replace it.
+		held.at = now
+	else
 		local keep = 1 - DuelRules.READ_MOVE
 		if held.verdict == "take" and toDie ~= nil and held.toDie ~= nil and toDie <= held.toDie * keep then
 			return verdict, false, "danger"
