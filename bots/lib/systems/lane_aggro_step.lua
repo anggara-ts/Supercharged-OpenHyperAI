@@ -5,13 +5,17 @@
 -- back on their own. The API side only; the rules are in lane_tower_rules.lua (tests/test_lane_tower_rules.lua).
 -- [SHy-LANE] creep-aggro-step attackers= hp= to= step= src= cleared= safe= closing= gap=  once per step start
 -- [SHy-LANE] creep-aggro-end attackers= hp= lost= to=                              once per step end (did it drop?)
--- [SHy-LANE] creep-aggro-skip why=hp|gap|last-hit pos= hp= loss= since= lhIn=    a core's step not taken, every 3s
+-- [SHy-LANE] creep-aggro-skip why=hp|gap|last-hit pos= hp= loss= since= lhIn= attackers= phase=
+--   a core's step not taken, every 3s (phase= the last-hit timing's phase, - when none)
 --   attackers= at the end: enemy lane creeps within 900 whose attack target is still the bot (also one that chases
 --   and has not hit yet), so 0 means they let it go.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local LastHitOverlay = require(GetScriptDirectory() .. "/lib/systems/last_hit_overlay")
 local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rules")
 local LastHitTiming = require(GetScriptDirectory() .. "/lib/systems/last_hit_timing")
+-- LastHitTiming phases in which the bot's own last-hit swing is going out (game 102, #223): a wind-up being watched
+-- or a release decided. Not "hold" (standing after a cancel), "walk" or "attack" (no swing yet).
+local SWING_PHASES = { windup = true, decided = true }
 local LaneTowerRules = require(GetScriptDirectory() .. "/lib/systems/lane_tower_rules")
 
 local X = {}
@@ -70,20 +74,14 @@ local function creepLoss(bot, now)
 	return LaneTowerRules.AggroLoss(samples, now, bot:GetMaxHealth())
 end
 
--- Seconds until the bot's armed last hit is due (nil: none): 0 while it is being timed or the creep is already in
--- one hit, else the creep's death estimate (LastHitTiming.DeathEta). The state is the previous think's.
-local function lastHitDueIn(bot)
-	if LastHitTiming.IsTiming(bot) then
-		return 0
-	end
+-- The bot's last-hit swing going out now (#223, game 102: only a wind-up or a decided release, never a hold after a
+-- cancel): its creep and the swing's id (its wind-up start), else nil. The state is the previous frame's.
+local function swingGoingOut(bot)
 	local st = bot._lhTiming
-	if st == nil or st.armedAt == nil or GameTime() - st.armedAt > 0.5 or not Fu.IsValid(st.creep) then
-		return nil
+	if st == nil or not SWING_PHASES[st.phase] or not Fu.IsValid(st.creep) then
+		return nil, nil
 	end
-	if st.damage ~= nil and st.creep:GetHealth() <= st.damage then
-		return 0
-	end
-	return (LastHitTiming.DeathEta(bot, st.creep))
+	return st.creep, st.windupAt or GameTime()
 end
 
 local function logSkip(bot, now, why, gate)
@@ -94,7 +92,7 @@ local function logSkip(bot, now, why, gate)
 	pcall(
 		print,
 		string.format(
-			"[SHy-LANE] t=%.0f %s creep-aggro-skip why=%s pos=%d hp=%.2f loss=%.2f since=%.1f lhIn=%.1f",
+			"[SHy-LANE] t=%.0f %s creep-aggro-skip why=%s pos=%d hp=%.2f loss=%.2f since=%.1f lhIn=%.1f attackers=%d phase=%s",
 			now,
 			shortName(bot),
 			why,
@@ -102,7 +100,9 @@ local function logSkip(bot, now, why, gate)
 			gate.hp or -1,
 			gate.loss or 0,
 			gate.sinceStep or -1,
-			gate.lastHitIn ~= nil and math.min(gate.lastHitIn, 99) or -1
+			gate.lastHitIn ~= nil and math.min(gate.lastHitIn, 99) or -1,
+			gate.attackers or 0,
+			bot._lhTiming ~= nil and tostring(bot._lhTiming.phase) or "-"
 		)
 	)
 end
@@ -219,12 +219,17 @@ function X.Think(bot, ourT1)
 		if not LaneTowerRules.AggroStepStart(aggro.why, deliberate) then
 			return false
 		end
+		-- A core's own last-hit swing going out holds the step, once per creep (LaneTowerRules.AggroLhGrace).
+		local swingCreep, swingId = swingGoingOut(bot)
+		local exempt, grace = LaneTowerRules.AggroLhGrace(bot._creepAggroLhGrace, swingCreep, swingId)
+		bot._creepAggroLhGrace = grace
 		local gate = {
 			pos = Fu.GetPosition(bot),
 			hp = Fu.GetHP(bot),
 			loss = loss,
+			attackers = aggro.attackers,
 			sinceStep = bot._creepAggroLastStepAt ~= nil and now - bot._creepAggroLastStepAt or nil,
-			lastHitIn = lastHitDueIn(bot),
+			lastHitIn = exempt and 0 or nil,
 		}
 		local pass, skipWhy = LaneTowerRules.AggroStepCoreGate(gate)
 		if not pass then

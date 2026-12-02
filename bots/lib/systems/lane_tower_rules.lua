@@ -282,23 +282,33 @@ end
 -- Cores step less (game 101, #223 item 14): Templar Assassin made 18 creep-aggro-steps in 10 minutes, several at HP
 -- 0.91-0.95 and one every 2s at t=269-273 and t=462-473, and had 17 last hits at 10:00 (35-37 in games before the
 -- step); Death Prophet 11 steps, 21 last hits. A pos 1-3 bot now steps only
---   - under AGGRO_CORE_HP, or when the creeps took AGGRO_CORE_LOSS of its max HP in the last AGGRO_LOSS_WINDOW s;
+--   - under AGGRO_CORE_HP, or when AGGRO_CORE_ATTACKERS or more lane creeps hit it, or when the creeps took
+--     AGGRO_CORE_LOSS of its max HP in the last AGGRO_LOSS_WINDOW s (at any HP);
 --   - AGGRO_STEP_GAP s or more after its last step started;
---   - not while a last hit is due within AGGRO_LH_DUE s (being timed now, or the armed creep dies that soon).
+--   - not while its last-hit swing is about to go out (lastHitIn = 0: a wind-up running or a release decided, once
+--     per creep, AggroLhGrace).
+-- Game 102 (7:28-7:38): Sniper stood about 10s under the Dire wave, 0.97 to 0.83 HP: the 75% gate skipped the step
+-- with 4 creeps on him (why=hp at 0.97, loss 0.03), and a hold after a cancelled swing read as "a last hit due"
+-- (why=last-hit lhIn=0.0). So 3+ creeps or 5% in 3s now step at any HP, and a hold is no longer a due hit.
 -- Supports (pos 4-5) keep the plain rule (Dark Willow in game 100 lost 98% to 25% to creeps with no step).
 LaneTowerRules.AGGRO_CORE_HP = 0.75
-LaneTowerRules.AGGRO_CORE_LOSS = 0.10
+LaneTowerRules.AGGRO_CORE_LOSS = 0.05
+LaneTowerRules.AGGRO_CORE_ATTACKERS = 3
 LaneTowerRules.AGGRO_LOSS_WINDOW = 3
 LaneTowerRules.AGGRO_STEP_GAP = 6
 LaneTowerRules.AGGRO_LH_DUE = 1
--- s: { pos, hp (ratio), loss (share of max HP lost to creeps in the window), sinceStep (seconds since the last step
--- started, nil: none), lastHitIn (seconds until a due last hit, nil: none) }. Returns true, or false and why
--- ("hp" | "gap" | "last-hit").
+-- s: { pos, hp (ratio), loss (share of max HP lost to creeps in the window), attackers (enemy lane creeps hitting
+-- it), sinceStep (seconds since the last step started, nil: none), lastHitIn (seconds until a due last hit, nil:
+-- none) }. Returns true, or false and why ("hp" | "gap" | "last-hit").
 function LaneTowerRules.AggroStepCoreGate(s)
 	if (s.pos or 5) > 3 then
 		return true
 	end
-	if (s.hp or 1) >= LaneTowerRules.AGGRO_CORE_HP and (s.loss or 0) < LaneTowerRules.AGGRO_CORE_LOSS then
+	if
+		(s.hp or 1) >= LaneTowerRules.AGGRO_CORE_HP
+		and (s.loss or 0) < LaneTowerRules.AGGRO_CORE_LOSS
+		and (s.attackers or 0) < LaneTowerRules.AGGRO_CORE_ATTACKERS
+	then
 		return false, "hp"
 	end
 	if s.sinceStep ~= nil and s.sinceStep < LaneTowerRules.AGGRO_STEP_GAP then
@@ -308,6 +318,22 @@ function LaneTowerRules.AggroStepCoreGate(s)
 		return false, "last-hit"
 	end
 	return true
+end
+
+-- The last-hit exemption, once per creep (game 102, #223): a core's step waits for its own last-hit swing only while
+-- that swing is really going out (a wind-up running or its release decided, never a hold after a cancel), and only
+-- for the first swing on a creep: the timing cancelled the same last hit again and again for 10s (since=10.20 why=
+-- survives) and every swing would have kept him in the wave. grace: the previous answer's memory ({ creep, swing },
+-- nil at first); creep: the creep of the swing going out now (nil: none); swing: that swing's id (its wind-up start).
+-- Returns exempt, the new grace.
+function LaneTowerRules.AggroLhGrace(grace, creep, swing)
+	if creep == nil then
+		return false, grace
+	end
+	if grace == nil or grace.creep ~= creep then
+		return true, { creep = creep, swing = swing }
+	end
+	return grace.swing == swing, grace
 end
 
 -- The creeps' share of max HP taken in the last AGGRO_LOSS_WINDOW s: samples { t, hp } oldest first, the newest now;

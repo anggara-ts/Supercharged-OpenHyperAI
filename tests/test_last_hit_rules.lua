@@ -103,6 +103,15 @@ T.test("restart after a cancel: sure at once, early a few times, then hold", fun
 	T.eq(R.RestartDecision(nil, 0), "hold")
 end)
 
+T.test("cancel drop: 2 cancels on a creep while lane creeps hit the bot (game 102, Sniper 7:28)", function()
+	local R = rules()
+	T.eq(R.CancelDrop(1, 4), false, "one cancel: keep timing it")
+	T.eq(R.CancelDrop(2, 4), true, "two cancels under 4 creeps: drop")
+	T.eq(R.CancelDrop(2, 1), true, "one creep on the bot is enough")
+	T.eq(R.CancelDrop(5, 0), false, "no creep aggro: the hold stays (RestartDecision)")
+	T.eq(R.CancelDrop(nil, nil), false)
+end)
+
 T.test("an early swing needs two looks inside the wind-up", function()
 	local R = rules()
 	T.ok(R.CanTimeWindup(0.21, 0.033), "Dark Willow's 0.21s wind-up at 30 looks a second")

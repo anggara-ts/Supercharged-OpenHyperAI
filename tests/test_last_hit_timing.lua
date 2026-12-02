@@ -839,3 +839,77 @@ T.test("wind-up yield: looks 0.2s apart still stop the swing before the attack p
 		T.ok(GameTime() < bot._lhTiming.cancelPointAt, "before the attack point")
 	end)
 end)
+
+T.test(
+	"creep aggro: a creep cancelled twice while lane creeps hit the bot is dropped (game 102, Sniper 7:28)",
+	function()
+		local _, Timing, bot, creep, state = setup(60)
+		Stub.time = 2000
+		local onBot =
+			Stub.newUnit({ name = "npc_dota_creep_badguys_melee", loc = bot:GetLocation() + Vector(150, 0, 0) })
+		onBot.GetAttackTarget = function()
+			return bot
+		end
+		local aggro = false
+		bot.WasRecentlyDamagedByCreep = function()
+			return aggro
+		end
+		bot.GetNearbyLaneCreeps = function(_, _, enemy)
+			return enemy and { onBot } or {}
+		end
+		Timing.Arm(bot, creep, { damage = 45, allowEarly = true })
+		state.activity = 1503
+		untilOrder(Timing, bot, creep, state, 45)
+		T.eq(state.orders[1], "clear", "first early swing cancelled")
+		T.eq(bot._lhTiming.cancels, 1)
+		-- The creeps start hitting the bot. One cancel: the stop result, then an early restart (RestartDecision).
+		aggro = true
+		state.activity = 0
+		frames(Timing, bot, creep, 8, 45)
+		T.ok(bot._lhTiming ~= nil, "one cancel: still timed")
+		T.eq(state.orders[#state.orders], "attack", "early restart")
+		T.eq(printedCount("cancel-drop"), 0)
+		-- The timing is dropped and re-armed (the laning Think picked nothing for one think): the creep keeps its count.
+		Timing.Clear(bot)
+		Timing.Arm(bot, creep, { damage = 45, allowEarly = true })
+		T.eq(bot._lhTiming.cancels, 1, "the creep's cancels survive a re-arm")
+		bot._lhTiming.phase = "attack"
+		state.orders = {}
+		state.activity = 1503
+		untilOrder(Timing, bot, creep, state, 45)
+		T.eq(state.orders[1], "clear", "second early swing cancelled")
+		T.eq(bot._lhTiming.cancels, 2)
+		state.activity = 0
+		for _ = 1, 8 do
+			Stub.time = Stub.time + 1 / 30
+			if bot._lhTiming == nil then
+				break
+			end
+			Timing.Arm(bot, creep, { damage = 45, allowEarly = true })
+			Timing.Tick(bot)
+		end
+		T.eq(bot._lhTiming, nil, "dropped after the stop result")
+		T.ok(Timing.Dropped(bot, creep), "the pick takes it only as a sure hit")
+		T.ok(not Timing.Dropped(bot, onBot), "another creep is not dropped")
+		T.eq(printedCount("cancel-drop why=aggro"), 1, "[SHy-LH] cancel-drop why=aggro")
+		T.eq(printedCount("cancels=2 attackers=1"), 1, "cancels= and attackers= on the line")
+		T.eq(bot._lhtStopOk, 2, "both stops counted before the drop")
+	end
+)
+
+T.test("creep aggro: no drop without creeps on the bot (the hold after a cancel stays)", function()
+	local _, Timing, bot, creep, state = setup(60)
+	Stub.time = 2100
+	bot.WasRecentlyDamagedByCreep = function()
+		return false
+	end
+	Timing.Arm(bot, creep, { damage = 45, allowEarly = true })
+	bot._lhTiming.cancels = 2
+	state.activity = 1503
+	untilOrder(Timing, bot, creep, state, 45)
+	T.eq(bot._lhTiming.cancels, 3)
+	state.activity = 0
+	frames(Timing, bot, creep, 8, 45)
+	T.ok(bot._lhTiming ~= nil and bot._lhTiming.phase == "hold", "holding (3 cancels: no early restart)")
+	T.ok(not Timing.Dropped(bot, creep))
+end)

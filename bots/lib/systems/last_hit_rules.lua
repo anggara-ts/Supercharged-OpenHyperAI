@@ -221,6 +221,14 @@ function LastHitRules.RestartDecision(kind, cancels)
 	return "hold"
 end
 
+-- Under creep aggro the hold ends (#223, game 102 7:28-7:38: Sniper held one last hit for 10s under 4 Dire creeps,
+-- cancelling it 15 times in a minute): after CANCEL_DROP cancels on the same creep while enemy lane creeps hit the bot
+-- (creepsOnBot: how many), the creep is dropped. The pick takes it again only as a sure hit.
+LastHitRules.CANCEL_DROP = 2
+function LastHitRules.CancelDrop(cancels, creepsOnBot)
+	return (cancels or 0) >= LastHitRules.CANCEL_DROP and (creepsOnBot or 0) >= 1
+end
+
 -- Backup last hits (maintainer, game 064: "lane supports still don't try to last hit; they must, with a delay slightly
 -- longer than the carry, so that when the carry misses the support gets it"). A support next to its core lands its
 -- hit BACKUP_MARGIN after the core's. b = {

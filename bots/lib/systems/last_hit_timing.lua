@@ -10,6 +10,8 @@
 --                attacks again at the right moment. Never cancels a hit that was sure when its wind-up started, a
 --                deny or a harass hit (those never arm this), except to yield the creep to an ally winding up on it
 --                (LastHitRules.WindupYield, [SHy-LH] yield ... at=windup) or, for a backup, to its core.
+-- Under creep aggro (game 102, #223) a creep whose swing was cancelled LastHitRules.CANCEL_DROP times is dropped: the
+-- timing lets it go and the pick takes it again only as a sure hit (X.Dropped, [SHy-LH] cancel-drop why=aggro).
 -- The pure decisions are in last_hit_rules.lua. Logs: [SHy-LH] release / cancel / cancel-result and the per-minute
 -- [SHy-LH] minute summary. Other per-frame code (kiting #72, team roam's overlay #165) can ask X.IsTiming(bot) to keep
 -- its hands off while a last hit is being timed.
@@ -670,7 +672,11 @@ function X.Arm(bot, creep, info)
 	local now = GameTime()
 	local st = bot._lhTiming
 	if st == nil or st.creep ~= creep then
-		st = { creep = creep, cancels = 0, lastAttackSeen = bot:GetLastAttackTime() }
+		-- The creep's cancels so far (game 102: Sniper's timing was dropped and re-armed after every cancel, so n=1 in
+		-- each of 15 cancels in a minute and MAX_EARLY_RESTARTS never applied).
+		local memory = bot._lhtCreepCancels
+		local cancels = memory ~= nil and memory.creep == creep and memory.n or 0
+		st = { creep = creep, cancels = cancels, lastAttackSeen = bot:GetLastAttackTime() }
 		bot._lhTiming = st
 	end
 	st.armedAt = now
@@ -738,6 +744,56 @@ function X.Clear(bot)
 	bot._lhTiming = nil
 end
 
+-- The creep was dropped under creep aggro (#223, game 102): the pick takes it again only as a sure hit, no early swing.
+function X.Dropped(bot, creep)
+	return creep ~= nil and bot._lhtDropped == creep
+end
+
+-- Enemy lane creeps attacking the bot now (0 unless a creep hit it in the last 1.5s; the radius is
+-- LastHitOverlay.CreepAggro's).
+local function creepsOnBot(bot)
+	if not bot:WasRecentlyDamagedByCreep(1.5) then
+		return 0
+	end
+	local count = 0
+	for _, unit in ipairs(bot:GetNearbyLaneCreeps(900, true) or {}) do
+		if Fu.IsValid(unit) and unit:GetAttackTarget() == bot then
+			count = count + 1
+		end
+	end
+	return count
+end
+
+-- Holding after a cancel under creep aggro (#223, game 102, 7:28-7:38): Sniper's timing cancelled the same last hit
+-- for 10s (since=10.20 why=survives, cancelled=15 in that minute) while 4 Dire creeps hit him. After
+-- LastHitRules.CANCEL_DROP cancels on the creep while creeps hit the bot, the timing lets the creep go (the creep-aggro
+-- step can then run) and the pick takes it again only as a sure hit. True when dropped. [SHy-LH] cancel-drop why=aggro,
+-- every 3s per bot at most.
+local function dropUnderAggro(bot, st)
+	-- The creep scan only once the cancels can drop it (a hold runs every frame).
+	if not Rules.CancelDrop(st.cancels, 1) then
+		return false
+	end
+	local attackers = creepsOnBot(bot)
+	if not Rules.CancelDrop(st.cancels, attackers) then
+		return false
+	end
+	bot._lhtDropped = st.creep
+	bot._lhTiming = nil
+	throttledLog(
+		bot,
+		"canceldrop",
+		"[SHy-LH] t=%.0f %s cancel-drop why=aggro creep-hp=%d cancels=%d attackers=%d hp=%.2f",
+		DotaTime(),
+		heroName(bot),
+		st.creep:GetHealth(),
+		st.cancels,
+		attackers,
+		bot:GetHealth() / math.max(1, bot:GetMaxHealth())
+	)
+	return true
+end
+
 local function cancelSwing(bot, st, now, pointAt, predictedHp, ourHit, remaining, why)
 	-- Which order stops a wind-up is not documented for the bot API: Action_ClearActions(true) first; after two stops
 	-- that did not hold (the attack released anyway) and none that did, a move order to where the bot stands.
@@ -749,6 +805,7 @@ local function cancelSwing(bot, st, now, pointAt, predictedHp, ourHit, remaining
 		bot:Action_ClearActions(true)
 	end
 	st.cancels = st.cancels + 1
+	bot._lhtCreepCancels = { creep = st.creep, n = st.cancels }
 	st.phase = "hold"
 	st.cancelAt = now
 	st.cancelPointAt = pointAt
@@ -894,6 +951,9 @@ local function watchHold(bot, st, now)
 			st.stopPending
 		)
 		st.stopPending = nil
+	end
+	if dropUnderAggro(bot, st) then
+		return
 	end
 	local core = backupCoreOf(st)
 	local restart

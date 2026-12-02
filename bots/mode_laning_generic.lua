@@ -640,6 +640,10 @@ function GetBestLastHitCreep(creeps)
 			end
 			-- An ally's swing kills it first, or (a support) a core is swinging at it: left to them ([SHy-LH] yield).
 			class = LastHitTiming.Yield(bot, creep, class, swingKill, attackDelay, skippedKill)
+			-- Dropped under creep aggro after repeated cancels (#223, game 102): only a sure hit, no early swing.
+			if class == "early" and LastHitTiming.Dropped(bot, creep) then
+				class = nil
+			end
 			local walk = GetUnitToUnitDistance(bot, creep) > attackRange
 			if class ~= nil and walk and WalkInTooLate(creep, attackDelay, false) then
 				class = nil
