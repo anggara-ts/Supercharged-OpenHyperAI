@@ -1241,6 +1241,8 @@ T.test("finish hold: drops for a stronger team arriving or the enemies' damage (
 		age = 2,
 	}
 	T.eq(select(2, R.FinishHold(s)), "stronger", "three arriving against four, behind")
+	s.nwLead = 0
+	T.eq(select(2, R.FinishHold(s)), "ok", "even: the count rule decides")
 	s.nwLead = 3000
 	T.eq(select(2, R.FinishHold(s)), "ok", "ahead: kept")
 	s.enemyDamage5s, s.health = 1200, 900

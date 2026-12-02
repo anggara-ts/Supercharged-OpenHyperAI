@@ -275,6 +275,18 @@ local function PopResult(roshan, state, now)
 	if cast == "no" or popped == "no" then
 		state.backAt = nil
 	end
+	-- A cast that did not go off: the next pop waits 2s, and a spell whose pop failed twice in a row is not picked again
+	-- this game (the Roshan mode's attack order may keep overriding it).
+	state.castFails = state.castFails or {}
+	if cast == "no" and state.popSpell ~= nil then
+		state.retryAt = now + 2
+		state.castFails[state.popSpell] = (state.castFails[state.popSpell] or 0) + 1
+		if state.castFails[state.popSpell] >= 2 then
+			state.bad[state.popSpell] = true
+		end
+	elseif cast == "yes" and state.popSpell ~= nil then
+		state.castFails[state.popSpell] = 0
+	end
 	NoteRead(state, mod, cd)
 	pcall(
 		print,
@@ -331,8 +343,8 @@ function RoshanSpells.Think(bot, roshan)
 	if popper == nil or popper.id ~= bot:GetPlayerID() then
 		return false
 	end
-	-- A pop whose result has not been read yet: wait for it.
-	if state.popAt ~= nil and not state.resultLogged then
+	-- A pop whose result has not been read yet, or a retry after a cast that did not go off: wait.
+	if state.popAt ~= nil and not state.resultLogged or now < (state.retryAt or -999) then
 		return false
 	end
 	local ability = bot:GetAbilityByName(popper.name)

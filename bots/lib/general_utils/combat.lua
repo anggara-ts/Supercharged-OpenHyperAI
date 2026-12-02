@@ -160,6 +160,11 @@ local function installCombat(Fu)
 			and (not unit:HasModifier("modifier_roshan_spell_block") or RoshanSpells.BlockOpen(GetBot(), unit))
 			and (not unit:HasModifier("modifier_dazzle_shallow_grave") or unit:GetHealth() > 300)
 	end
+	-- Roshan's spell block is up for a single-target cast: the modifier shows and no pop's timer says it is down (#12,
+	-- game 104 fix 1). For the hero files' own Roshan casts.
+	function Fu.IsSpellBlockUp(unit)
+		return unit:HasModifier("modifier_roshan_spell_block") and not RoshanSpells.BlockOpen(GetBot(), unit)
+	end
 	function Fu.CanKillTarget(unit, damage, damageType)
 		if damageType == DAMAGE_TYPE_PURE then
 			return damage >= unit:GetHealth()
