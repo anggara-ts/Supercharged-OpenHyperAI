@@ -538,7 +538,6 @@ local function HardRetreatDesire(lastStand)
 		or activeMode == BOT_MODE_TEAM_ROAM
 		or activeMode == BOT_MODE_ROAM
 		or Fu.IsGoingOnSomeone(bot)
-	local holding = bot._hardRetreatUntil ~= nil and now < bot._hardRetreatUntil and activeMode == BOT_MODE_RETREAT
 	-- Game 103 fix (#330 item 5): an attacking bot that sees enemy heroes >= allies + 2 within 1200 leaves before the
 	-- first hit (RetreatRules.PreHitLeave), then the healthy rule below asks OutnumberedLeave (a kill in reach stays).
 	local preHit = false
@@ -552,6 +551,7 @@ local function HardRetreatDesire(lastStand)
 		)
 		outnumbered = preHit
 	end
+	local holding = bot._hardRetreatUntil ~= nil and now < bot._hardRetreatUntil and activeMode == BOT_MODE_RETREAT
 	if freeKill or not outnumbered or not attacking and not holding then
 		-- Game 038: the old rule (Meepo clones not counted, stale sightings at any HP) fired 156 times on healthy
 		-- bots. Say when it would have, to show the new rule holding the fight. At most every 5s.
