@@ -217,8 +217,14 @@ end
 --   0.46-0.53 in the Aegis window) and s.enemiesNear == 0: 0.4; else 0.5. s.deadWindow is the older name of
 --   s.window. s.wasCapped: the cap held this bot last think: it lets go 0.05 higher, so HP ticking around the line
 --   doesn't flip the push.
+--   s.aegisStay (#12, game 103 35:12-35:23): this bot holds the Aegis in an advantage window: no cap at all (0). Death
+--   Prophet took the Aegis at 34:09, `lock-capped src=own-hp` held her at 0.29-0.16 in a dead3+aegis window, and the
+--   Aegis expired unused 3s before the second T4 fell. A death with the Aegis respawns her where she fell.
 -- Returns the HP under which the cap applies.
 function PushRules.OwnHpCap(s)
+	if s.aegisStay then
+		return 0
+	end
 	local below = PushRules.OwnHpCapBelow(s.wipe or s.aegisHolder)
 	if not s.wipe and not s.aegisHolder and (s.window or s.deadWindow) and (s.enemiesNear or 0) == 0 then
 		below = 0.4
@@ -919,6 +925,18 @@ function PushRules.GatherAct(s)
 	end
 	return nil, "none"
 end
+-- No creep fight on a far wave in a base window (#12, game 103 31:51-32:16: Earth Spirit ran `gather-act act=creeps
+-- where=front` on the top wave 3500 from the window's T4 for 25s while three of ours hit the base). While the advantage
+-- window's target is a T4 or the Ancient (push.lua Push.WindowT4 / Push.WindowFort; base-first sets a T4 too), the
+-- push's creep step ("creeps" at the lane front) is skipped more than GATHER_WINDOW_FAR from that target: the bot walks
+-- on to it. A wait (too hurt, under a tower) and the gather spot's own acts stay.
+--   act, where   PushRules.GatherAct's act and the caller's where
+--   windowDist   the bot's distance to the window's target (nil: no such window)
+-- Returns true when the creep step is skipped. GATHER_WINDOW_FAR: the plan's "about 1500" (a choice, not game data).
+PushRules.GATHER_WINDOW_FAR = 1500
+function PushRules.GatherActWindowSkip(act, where, windowDist)
+	return act == "creeps" and where == "front" and windowDist ~= nil and windowDist > PushRules.GATHER_WINDOW_FAR
+end
 
 -- A lane our creeps press (#12, maintainer idea 2026-11-22): the lane's next target is their T3 or deeper (tier 3+:
 -- T1 and T2 down) and our lane front, with 2+ of our creeps, stands within 1500 of that target. Such a wave pulls
@@ -1088,7 +1106,13 @@ end
 --                "+aegis".
 --   left         seconds until the first dead enemy respawns (nil: unknown)
 --   enemiesNear  enemy heroes within 1600 of the bot;  alliesNear  allied heroes within 1600 (itself not counted)
--- Returns hold (true: no heal trip, the bot walks out of tower range instead) and why.
+--   dead         enemy heroes dead now (nil: unknown). Game 103 t=1916-1927: Sniper's trip was held `why=dead3`, then
+--                the window's why turned to dead2 once one respawn fell under 20s (KillWindow.DeadCounts), and at
+--                t=1927 he took `tpscroll why=heal-trip` at 0.42 with no foe near while the team hit the T4. Three
+--                dead hold whatever the why says.
+--   baseTarget   the window's target is a T4 or the Ancient (Push.WindowT4 / Push.WindowFort): held too ("base").
+--   aegisHolder  this bot holds the Aegis in the window: held ("aegis"; it respawns where it falls).
+-- Returns hold (true: no heal trip, the bot walks out of tower range instead) and why (the release reason when false).
 -- HEAL_TRIP_HOLD_LEFT: under this many seconds of window the trip goes (a choice: about a TP channel and a walk back).
 PushRules.HEAL_TRIP_HOLD_LEFT = 10
 function PushRules.HealTripHold(s)
@@ -1097,7 +1121,15 @@ function PushRules.HealTripHold(s)
 	end
 	local kind = string.match(s.why, "^(%a+%d?)")
 	if kind ~= "wipe" and kind ~= "dead3" then
-		return false, "window-" .. tostring(kind)
+		if (s.dead or 0) >= 3 then
+			kind = "dead3"
+		elseif s.baseTarget then
+			kind = "base"
+		elseif s.aegisHolder then
+			kind = "aegis"
+		else
+			return false, "window-" .. tostring(kind)
+		end
 	end
 	if (s.enemiesNear or 0) > 0 then
 		return false, "enemy-near"

@@ -1122,3 +1122,53 @@ T.test("T4 direct hit: in reach with no enemy hero near (game 102 t=1803-1812)",
 	s.hp = 0.8
 	T.ok(R.T4DirectHit(s), "healthy with creeps on: hit the T4")
 end)
+
+T.test("heal-trip hold: the dead count, a base target or the Aegis hold too (game 103 t=1927)", function()
+	local R = rules()
+	-- t=1927: the why read dead2 (one respawn under 20s) with three dead; Sniper's trip went at 0.42.
+	local hold, why = R.HealTripHold({ why = "dead2", left = 20, enemiesNear = 0, alliesNear = 2, dead = 3 })
+	T.ok(hold, "three dead: held whatever the why")
+	T.eq(why, "dead3")
+	T.eq(
+		select(2, R.HealTripHold({ why = "dead2", left = 20, enemiesNear = 0, alliesNear = 2, dead = 2 })),
+		"window-dead2"
+	)
+	T.eq(
+		select(
+			2,
+			R.HealTripHold({ why = "dead2", left = 20, enemiesNear = 0, alliesNear = 2, dead = 2, baseTarget = true })
+		),
+		"base",
+		"the window targets a T4: held"
+	)
+	T.eq(
+		select(2, R.HealTripHold({ why = "aegis", left = nil, enemiesNear = 0, alliesNear = 1, aegisHolder = true })),
+		"aegis",
+		"the Aegis holder: held"
+	)
+	T.eq(
+		select(2, R.HealTripHold({ why = "dead2", left = 5, enemiesNear = 0, alliesNear = 2, dead = 3 })),
+		"window-short",
+		"the window ends in 5s: the trip goes"
+	)
+	T.eq(
+		select(2, R.HealTripHold({ why = "dead2", left = 20, enemiesNear = 1, alliesNear = 2, dead = 3 })),
+		"enemy-near"
+	)
+end)
+
+T.test("own-HP cap: none for the Aegis holder in a window (game 103 35:12-35:23)", function()
+	local R = rules()
+	T.eq(R.OwnHpCap({ window = true, aegisHolder = true, aegisStay = true, enemiesNear = 0 }), 0, "Aegis holder")
+	T.eq(R.OwnHpCap({ window = true, aegisHolder = true, enemiesNear = 0 }), 0.3, "old floor without aegisStay")
+	T.eq(R.OwnHpCap({ window = true, enemiesNear = 0 }), 0.4, "others keep their cap")
+end)
+
+T.test("gather-act: no far creep fight in a base window (game 103 31:51-32:16)", function()
+	local R = rules()
+	T.ok(R.GatherActWindowSkip("creeps", "front", 3536), "Earth Spirit 3536 from the T4: skipped")
+	T.ok(not R.GatherActWindowSkip("creeps", "front", 900), "near the T4: the wave is hit")
+	T.ok(not R.GatherActWindowSkip("creeps", "front", nil), "no base window")
+	T.ok(not R.GatherActWindowSkip("wait", "front", 3536), "a wait (hurt, under a tower) stays")
+	T.ok(not R.GatherActWindowSkip("creeps", "gather", 3536), "the gather spot's acts stay")
+end)

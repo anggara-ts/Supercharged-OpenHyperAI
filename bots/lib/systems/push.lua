@@ -189,7 +189,7 @@ local function ReadAdvantage(gameState, bot)
 			advantage.lastLane, advantage.lastLaneTarget, advantage.endedAt = advantage.lane, advantage.laneTarget, now
 		end
 		advantage.startAt = desire ~= nil and now or nil
-		advantage.lane, advantage.laneTarget = nil, nil
+		advantage.lane, advantage.laneTarget, advantage.baseFirstTarget = nil, nil, nil
 		local endWhy = why
 		if desire == nil then
 			if baseHit then
@@ -284,13 +284,36 @@ function Push.AdvantageActive(team)
 	return advantage ~= nil and advantage.desire ~= nil and DotaTime() - (advantage.at or -999) <= 2
 end
 -- The running advantage window's why and the seconds until its first dead enemy respawns (for the heal-trip hold in
--- ability_item_usage_generic.lua, PushRules.HealTripHold), else nil.
+-- ability_item_usage_generic.lua, PushRules.HealTripHold), else nil. Third and fourth: the enemy heroes dead now, and
+-- whether the window's target is a T4 or the Ancient (game 103 t=1927: the why read dead2 with three dead).
 function Push.AdvantageWindow(team)
 	if not Push.AdvantageActive(team) then
 		return nil
 	end
 	local advantage = advantageByTeam[team or GetTeam()]
-	return advantage.why, advantage.minLeft
+	local baseTarget = Push.WindowFort() ~= nil or advantage.lane ~= nil and Push.WindowT4(advantage.lane) ~= nil
+	return advantage.why, advantage.minLeft, advantage.dead, baseTarget
+end
+-- [SHy-PUSH] aegis-stay why=own-hp|retreat-tp (#12, game 103): the Aegis holder stayed in the advantage window where the
+-- own-HP cap or a retreat TP would have sent it home. Once per 10s per bot and why.
+function Push.LogAegisStay(bot, why)
+	bot._aegisStayLogAt = bot._aegisStayLogAt or {}
+	if DotaTime() < (bot._aegisStayLogAt[why] or -999) or Fu.IsMeepoClone(bot) then
+		return
+	end
+	bot._aegisStayLogAt[why] = DotaTime() + 10
+	local adv = advantageByTeam[GetTeam()] or {}
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s aegis-stay why=%s hp=%.2f window=%s",
+			DotaTime(),
+			ShortHeroName(bot),
+			why,
+			Fu.GetHP(bot),
+			tostring(adv.why)
+		)
+	)
 end
 -- A bot whose heal trip was held in a wipe window (bot._healTripHeldUntil, set by the TP rule) keeps its push down to
 -- PushRules.HEAL_TRIP_HELD_HP instead of the wipe floor (PushRules.OwnHpCap), so it stays at the push. Returns the HP
@@ -346,7 +369,7 @@ function Push.WindowBaseFirstT4(bot, adv)
 	if t4 == nil then
 		return
 	end
-	adv.laneTarget = t4
+	adv.laneTarget, adv.baseFirstTarget = t4, t4
 	if not Fu.IsMeepoClone(bot) then
 		pcall(
 			print,
@@ -394,7 +417,7 @@ local function WindowLane(bot, lane, adv)
 		end
 	end
 	if why ~= nil then
-		adv.laneTarget = hintTarget or getLaneTargetBuilding(adv.lane)
+		adv.laneTarget, adv.baseFirstTarget = hintTarget or getLaneTargetBuilding(adv.lane), nil
 		if adv.lane ~= was and not Fu.IsMeepoClone(bot) then
 			pcall(
 				print,
@@ -1249,18 +1272,25 @@ function Push.GetPushDesireHelper(bot, lane)
 	-- alive=4/0` held the push of a bot at 30-50% HP while nobody could defend). In an advantage window (dead enemies
 	-- or the Aegis) with no enemy hero near: 40%; the Aegis holder 30%; a capped bot lets go 5% higher
 	-- (PushRules.OwnHpCap, game 068 2331-2376, game 069 1543-1640).
+	-- The Aegis holder in a window is not capped at all (PushRules.OwnHpCap aegisStay, game 103 35:12-35:23); line:
+	-- aegis-stay why=own-hp where the holder's old 30% floor would have capped it.
 	local wipeWindow = advDesire ~= nil and gameState.aliveEnemyCount == 0
+	local aegisStay = advDesire ~= nil and Fu.IsHaveAegis(bot)
 	local ownHpCapped = Fu.GetHP(bot)
 		< (
-			Push.HealTripHeldFloor(bot, wipeWindow)
+			not aegisStay and Push.HealTripHeldFloor(bot, wipeWindow)
 			or PushRules.OwnHpCap({
 				wipe = wipeWindow,
 				window = advDesire ~= nil,
-				aegisHolder = advDesire ~= nil and Fu.IsHaveAegis(bot),
+				aegisHolder = aegisStay,
+				aegisStay = aegisStay,
 				enemiesNear = #enemiesNearBot,
 				wasCapped = bot._ownHpCapped == true,
 			})
 		)
+	if aegisStay and Fu.GetHP(bot) < PushRules.OwnHpCapBelow(true) then
+		Push.LogAegisStay(bot, "own-hp")
+	end
 	bot._ownHpCapped = ownHpCapped
 	if ownHpCapped then
 		CapPush(0.25, "own-hp")
@@ -1470,6 +1500,19 @@ function Push.GetPushDesireHelper(bot, lane)
 					)
 				)
 			end
+			return false
+		end
+		-- Not a tower the window keeps the push off (#12, game 103 41:41-41:54: `fort-window-skip` named tower3_mid, then
+		-- all five ran finish-tower on it at 948 HP while the Ancient was the window's target). In a fort window: only a
+		-- tower Push.FortWindowAllowsUnit lets through (backdoor or one covering the walk); in a T4 window on this lane:
+		-- only a T4. Line: finish-tower-skip why=fort-window|t4-window (Push.LogFinishTowerSkip).
+		local fortWindow = Push.WindowFort()
+		if fortWindow ~= nil and not Push.FortWindowAllowsUnit(bot, fortWindow, tower, Push.FortOpen(fortWindow)) then
+			Push.LogFinishTowerSkip(bot, lane, tower, "fort-window")
+			return false
+		end
+		if Push.WindowT4(lane) ~= nil and not Push.T4WindowAllowsUnit(tower) then
+			Push.LogFinishTowerSkip(bot, lane, tower, "t4-window")
 			return false
 		end
 		local frontDist = getLocationToLocationDistance(GetLaneFrontLocation(team, lane, 0), tower:GetLocation())
@@ -3512,11 +3555,19 @@ local function pickPushTarget(bot, lane, targetLocation)
 	local now = GameTime()
 	local lockedTarget = lock.target or nil
 	-- In a T4 window on this lane (Push.WindowT4) only a T4, the Ancient or a barracks that has taken hits is a target
-	-- (PushRules.T4WindowAllows); a lock on anything else is dropped.
+	-- (PushRules.T4WindowAllows); a lock on anything else is dropped. A T4 the window took from base-first
+	-- (Push.WindowFromBaseFirst) also skips a barracks above 30% HP (#335, game 103; Push.T4WindowAllowsUnit).
 	local windowT4 = Push.WindowT4(lane)
+	local baseFirstWindow = windowT4 ~= nil and Push.WindowFromBaseFirst(lane)
 	local t4Cost = nil
-	if lockedTarget ~= nil and windowT4 ~= nil and not Push.T4WindowAllowsUnit(lockedTarget) then
-		lockedTarget, lock.target, lock.lockUntil = nil, nil, nil
+	if lockedTarget ~= nil and windowT4 ~= nil then
+		local lockAllowed, lockWhy = Push.T4WindowAllowsUnit(lockedTarget, baseFirstWindow)
+		if not lockAllowed then
+			if lockWhy == "base-first" then
+				Push.LogT4WindowSkip(bot, lane, lockedTarget, windowT4, lockWhy)
+			end
+			lockedTarget, lock.target, lock.lockUntil = nil, nil, nil
+		end
 	end
 	-- In a fort window (Push.WindowFort, any lane) only the Ancient, unless it still has backdoor protection or a tower
 	-- covers the walk to it (Push.FortWindowAllowsUnit); a lock on anything else is dropped.
@@ -3539,13 +3590,16 @@ local function pickPushTarget(bot, lane, targetLocation)
 	local bestCost = math.huge
 	for _, building in ipairs(unitState.enemyBuildings) do
 		local cost = getBuildingCost(bot, building, targetLocation)
-		if windowT4 ~= nil and cost < math.huge and not Push.T4WindowAllowsUnit(building) then
-			-- Logged only for a building that would have beaten the T4.
-			t4Cost = t4Cost or getBuildingCost(bot, windowT4, targetLocation)
-			if cost < t4Cost then
-				Push.LogT4WindowSkip(bot, lane, building, windowT4)
+		if windowT4 ~= nil and cost < math.huge then
+			local t4Allowed, t4Why = Push.T4WindowAllowsUnit(building, baseFirstWindow)
+			if not t4Allowed then
+				-- Logged only for a building that would have beaten the T4.
+				t4Cost = t4Cost or getBuildingCost(bot, windowT4, targetLocation)
+				if cost < t4Cost then
+					Push.LogT4WindowSkip(bot, lane, building, windowT4, t4Why)
+				end
+				cost = math.huge
 			end
-			cost = math.huge
 		end
 		local fortWhy = nil
 		if windowFort ~= nil and cost < math.huge then
@@ -3701,15 +3755,59 @@ function Push.T4WindowHeroDistance(hero, lane)
 	end
 	return best
 end
-function Push.T4WindowAllowsUnit(building)
+-- PushRules.T4WindowAllows for a handle: allowed, why ("t4-window" when skipped). baseFirst: the window's T4 came from
+-- base-first (Push.WindowFromBaseFirst): then also #335's TempoRules.BaseFirstWindowAllows (a T4, the Ancient, or a
+-- barracks under 30% HP; game 103 31:55-32:14: Lina and Death Prophet hit a scratched melee_rax_top). Without #335 in
+-- the build that rule is missing and only the T4 window's applies.
+function Push.T4WindowAllowsUnit(building, baseFirst)
 	if building == nil or building:IsNull() then
-		return false
+		return false, "t4-window"
 	end
-	return PushRules.T4WindowAllows(building:GetUnitName(), building:GetHealth() / math.max(1, building:GetMaxHealth()))
+	local name, hpRatio = building:GetUnitName(), building:GetHealth() / math.max(1, building:GetMaxHealth())
+	if not PushRules.T4WindowAllows(name, hpRatio) then
+		return false, "t4-window"
+	end
+	if baseFirst and TempoRules.BaseFirstWindowAllows ~= nil then
+		local allowed, why = TempoRules.BaseFirstWindowAllows(name, hpRatio)
+		if not allowed then
+			return false, why
+		end
+	end
+	return true, nil
 end
--- [SHy-PUSH] t4-window-skip: a building the T4 window kept the push off (it would have cost less than the T4). Once per
--- 5s per bot.
-function Push.LogT4WindowSkip(bot, lane, building, windowT4)
+-- [SHy-PUSH] finish-tower-skip why=fort-window|t4-window: the finish-tower push (0.9 whatever the caps) left a tower
+-- the window keeps the push off (#12, game 103). Once per 5s per bot.
+function Push.LogFinishTowerSkip(bot, lane, tower, why)
+	if DotaTime() < (bot._finishTowerSkipLogAt or -999) or Fu.IsMeepoClone(bot) then
+		return
+	end
+	bot._finishTowerSkipLogAt = DotaTime() + 5
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s finish-tower-skip why=%s lane=%s tower=%s towerHp=%d dist=%d",
+			DotaTime(),
+			ShortHeroName(bot),
+			why,
+			tostring(lane),
+			(string.gsub(tower:GetUnitName(), "npc_dota_", "")),
+			tower:GetHealth(),
+			math.floor(GetUnitToUnitDistance(bot, tower))
+		)
+	)
+end
+-- The window's T4 on this lane came from base-first (Push.WindowBaseFirstT4 set it and it is still the target).
+function Push.WindowFromBaseFirst(lane)
+	local adv = advantageByTeam[GetTeam()]
+	return adv ~= nil
+		and adv.lane == lane
+		and adv.baseFirstTarget ~= nil
+		and adv.baseFirstTarget == adv.laneTarget
+		and Push.IsBuildingStanding(adv.baseFirstTarget)
+end
+-- [SHy-PUSH] t4-window-skip: a building the T4 window kept the push off (it would have cost less than the T4). why=
+-- t4-window, or base-first (#335's rule in a base-first window). Once per 5s per bot.
+function Push.LogT4WindowSkip(bot, lane, building, windowT4, why)
 	if DotaTime() < (bot._t4WindowSkipLogAt or -999) or Fu.IsMeepoClone(bot) then
 		return
 	end
@@ -3717,14 +3815,16 @@ function Push.LogT4WindowSkip(bot, lane, building, windowT4)
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUSH] t=%.0f %s t4-window-skip lane=%s skipped=%s t4=%s dist=%d t4Dist=%d",
+			"[SHy-PUSH] t=%.0f %s t4-window-skip lane=%s skipped=%s t4=%s dist=%d t4Dist=%d why=%s hp=%.2f",
 			DotaTime(),
 			ShortHeroName(bot),
 			tostring(lane),
 			(string.gsub(building:GetUnitName(), "npc_dota_", "")),
 			(string.gsub(windowT4:GetUnitName(), "npc_dota_", "")),
 			math.floor(GetUnitToUnitDistance(bot, building)),
-			math.floor(GetUnitToUnitDistance(bot, windowT4))
+			math.floor(GetUnitToUnitDistance(bot, windowT4)),
+			tostring(why or "t4-window"),
+			building:GetHealth() / math.max(1, building:GetMaxHealth())
 		)
 	)
 end
@@ -4195,7 +4295,10 @@ function Push.PushThink(bot, lane)
 		-- With no enemy hero near, the wave on it is hit (it was a 700 step back, then the walk in again: game 099
 		-- 21:18-21:55); under an enemy tower or hurt it still steps out (Push.GatherAct).
 		-- A wait keeps its hold out of the creeps' range (Push.GatherWaitHolding, game 100 t=2804-2816).
-		if (creepOnMe or Push.GatherWaitHolding(bot)) and Push.GatherAct(bot, "front", nil) then
+		if
+			(creepOnMe or Push.GatherWaitHolding(bot))
+			and Push.GatherAct(bot, "front", nil, Push.WindowT4(lane) or Push.WindowFort())
+		then
 			return
 		end
 	end
@@ -4875,7 +4978,7 @@ function Push.GatherWaitHolding(bot)
 	local age = Push.GatherWaitAge(bot)
 	return age ~= nil and age < PushRules.GATHER_WAIT_HOLD
 end
-function Push.GatherAct(bot, where, spot)
+function Push.GatherAct(bot, where, spot, windowTarget)
 	-- Standing enemy towers near: the bot under one waits; a creep inside one's reach is not a target (a melee bot
 	-- would walk under it).
 	local towers, underTower = {}, false
@@ -4948,6 +5051,29 @@ function Push.GatherAct(bot, where, spot)
 	})
 	if act == "creeps" and target == nil then
 		act, why = "wait", "no-target"
+	end
+	-- A far wave in a base window (windowTarget: the window's T4 or the Ancient) is left: the push walks on to the
+	-- target (PushRules.GatherActWindowSkip, game 103 31:51-32:16). Line: gather-act-skip why=window-far dist= (5s).
+	local windowDist = windowTarget ~= nil and not windowTarget:IsNull() and GetUnitToUnitDistance(bot, windowTarget)
+		or nil
+	if PushRules.GatherActWindowSkip(act, where, windowDist) then
+		bot._gatherWaitState = nil
+		if now >= (bot._gatherActSkipLogAt or -999) and not Fu.IsMeepoClone(bot) then
+			bot._gatherActSkipLogAt = now + 5
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s gather-act-skip why=window-far dist=%d target=%s attackers=%d hp=%.2f",
+					now,
+					ShortHeroName(bot),
+					math.floor(windowDist),
+					(string.gsub(windowTarget:GetUnitName(), "npc_dota_", "")),
+					attackers,
+					Fu.GetHP(bot)
+				)
+			)
+		end
+		return false
 	end
 	local acted = false
 	if act == "creeps" then

@@ -1846,19 +1846,45 @@ end
 function Usage.HealTripHeld(unit, enemiesNear, hpRatio)
 	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
 	local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
-	local why, left = Push.AdvantageWindow(GetTeam())
+	local why, left, dead, baseTarget = Push.AdvantageWindow(GetTeam())
 	local allies = 0
 	for _, ally in pairs(Fu.GetNearbyHeroes(unit, 1600, false, BOT_MODE_NONE) or {}) do
 		if Fu.IsValidHero(ally) and ally ~= unit and not ally:IsIllusion() then
 			allies = allies + 1
 		end
 	end
-	local hold, holdWhy =
-		PushRules.HealTripHold({ why = why, left = left, enemiesNear = enemiesNear, alliesNear = allies })
+	local hold, holdWhy = PushRules.HealTripHold({
+		why = why,
+		left = left,
+		enemiesNear = enemiesNear,
+		alliesNear = allies,
+		dead = dead,
+		baseTarget = baseTarget,
+		aegisHolder = why ~= nil and Fu.IsHaveAegis(unit),
+	})
+	local now = DotaTime()
+	-- A held trip that goes now says why (game 103 t=1927: the hold ended on the window's why, not its dead count).
+	-- Line (on the change): [SHy-TP] heal-trip-release why= window= dead= left= hp=.
 	if not hold then
+		if unit._healTripHolding then
+			unit._healTripHolding = nil
+			pcall(
+				print,
+				string.format(
+					"[SHy-TP] t=%.0f %s heal-trip-release why=%s window=%s dead=%s left=%s hp=%.2f",
+					now,
+					(string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
+					tostring(holdWhy),
+					tostring(why),
+					tostring(dead or "-"),
+					left ~= nil and string.format("%.0f", left) or "-",
+					hpRatio
+				)
+			)
+		end
 		return false
 	end
-	local now = DotaTime()
+	unit._healTripHolding = true
 	if holdWhy == "wipe" then
 		unit._healTripHeldUntil = now + 15
 	end
@@ -1867,17 +1893,34 @@ function Usage.HealTripHeld(unit, enemiesNear, hpRatio)
 		pcall(
 			print,
 			string.format(
-				"[SHy-TP] t=%.0f %s heal-trip-hold why=%s left=%s allies=%d hp=%.2f floor=%s",
+				"[SHy-TP] t=%.0f %s heal-trip-hold why=%s left=%s allies=%d dead=%s hp=%.2f floor=%s",
 				now,
 				(string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
 				holdWhy,
 				left ~= nil and string.format("%.0f", left) or "-",
 				allies,
+				tostring(dead or "-"),
 				hpRatio,
 				holdWhy == "wipe" and string.format("%.2f", PushRules.HEAL_TRIP_HELD_HP) or "-"
 			)
 		)
 	end
+	return true
+end
+-- The Aegis holder stays in the advantage window (#12, game 103 35:19: Death Prophet took `tpscroll why=撤退:3` home
+-- at 0.16 HP with the Aegis in a dead3+aegis window; the Aegis expired unused at about 39:09, 3s before the second T4
+-- fell). A death with the Aegis respawns the bot where it fell, so its retreat TPs home are skipped while the window
+-- runs. Called last in the retreat TP's condition, so it logs only a TP it stops.
+-- Line (once per 10s per bot): [SHy-PUSH] aegis-stay why=retreat-tp (Push.LogAegisStay).
+function Usage.AegisStay(unit)
+	if not Fu.IsHaveAegis(unit) then
+		return false
+	end
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	if not Push.AdvantageActive(GetTeam()) then
+		return false
+	end
+	Push.LogAegisStay(unit, "retreat-tp")
 	return true
 end
 -- Main slots, backpack and stash (a Salve bought in lane lands in the stash first), plus a Salve or Tango the
@@ -7055,6 +7098,7 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			and not bot:HasModifier("modifier_item_urn_heal")
 			and not bot:HasModifier("modifier_item_spirit_vessel_heal")
 			and bot:DistanceFromFountain() > tpDistance
+			and not Usage.AegisStay(bot)
 		then
 			tpLocation = Fu.GetTeamFountain()
 			castReason = "撤退:1"
@@ -7187,6 +7231,7 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			and not bot:HasModifier("modifier_item_spirit_vessel_heal")
 			and not bot:HasModifier("modifier_juggernaut_healing_ward_heal")
 			and bot:DistanceFromFountain() > tpDistance - 600
+			and not Usage.AegisStay(bot)
 		then
 			tpLocation = Fu.GetTeamFountain()
 			castReason = "撤退:2"
@@ -7221,6 +7266,7 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			and not bot:HasModifier("modifier_tango_heal")
 			and not tangoInstead
 			and bot:DistanceFromFountain() > tpDistance - 600
+			and not Usage.AegisStay(bot)
 		then
 			tpLocation = Fu.GetTeamFountain()
 			castReason = "撤退:3"
