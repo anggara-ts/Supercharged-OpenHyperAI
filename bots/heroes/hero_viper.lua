@@ -203,23 +203,36 @@ function X.SkillsComplement()
 		return
 	end
 end
--- Sets Poison Attack's autocast; true when it had to flip it.
--- [SHy-VIPER] poison-autocast on|off why=engage|roshan|tormentor|low-mana|idle, at most once per 3s.
+-- An on-reason (engage, roshan, tormentor) keeps the autocast on until POISON_KEEP_SECONDS after the last think that
+-- had one; only then does "idle" turn it off (#118 game 106: at Roshan, 21:44-22:08 and 34:02-34:23, one think without
+-- isAttacking or in range turned it off, and it flipped on / off every 3-4 s). "low-mana" turns it off at once.
+X.POISON_KEEP_SECONDS = 4
+-- Sets Poison Attack's autocast; true when it had to flip it. [SHy-VIPER] poison-autocast on|off
+-- why=engage|roshan|tormentor|low-mana|idle kept=<seconds since the last on-reason>, at most once per 3s for "on"
+-- and once per 3s for "off" (separate throttles, so an off right after an on still prints).
 function X.SetPoisonAutocast(wanted, why)
+	local now = DotaTime()
+	if wanted then
+		bot._viperPoisonOnReasonAt = now
+	elseif why == "idle" and now - (bot._viperPoisonOnReasonAt or -999) < X.POISON_KEEP_SECONDS then
+		return false
+	end
 	if poisonAttackAbility:GetAutoCastState() == wanted then
 		return false
 	end
 	poisonAttackAbility:ToggleAutoCast()
-	if DotaTime() >= (bot._viperAutocastLogAt or -999) then
-		bot._viperAutocastLogAt = DotaTime() + 3
+	local logField = wanted and "_viperAutocastOnLogAt" or "_viperAutocastOffLogAt"
+	if now >= (bot[logField] or -999) then
+		bot[logField] = now + 3
 		pcall(
 			print,
 			string.format(
-				"[SHy-VIPER] t=%.0f poison-autocast %s why=%s mp=%.2f",
-				DotaTime(),
+				"[SHy-VIPER] t=%.0f viper poison-autocast %s why=%s mp=%.2f kept=%.1f",
+				now,
 				wanted and "on" or "off",
 				why,
-				mpRatio or 0
+				mpRatio or 0,
+				now - (bot._viperPoisonOnReasonAt or now)
 			)
 		)
 	end
@@ -309,8 +322,10 @@ function X.ConsiderPoisonAttack()
 			return BOT_ACTION_DESIRE_HIGH, nearbyEnemies[1]
 		end
 	end
+	-- Roshan / Tormentor: within attack range + 100 (Viper's base attack range is 575, Valve datafeed hero_id 47; the
+	-- old 500 was under it, so a hit from full range read as out of range).
 	if Fu.IsDoingRoshan(bot) then
-		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, 500) and isAttacking then
+		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, attackRange + 100) and isAttacking then
 			if mpRatio > 0.25 and X.SetPoisonAutocast(true, "roshan") then
 				return BOT_ACTION_DESIRE_HIGH, nil
 			end
@@ -321,7 +336,7 @@ function X.ConsiderPoisonAttack()
 		end
 	end
 	if Fu.IsDoingTormentor(bot) then
-		if Fu.IsTormentor(botTarget) and Fu.IsInRange(bot, botTarget, 500) and isAttacking then
+		if Fu.IsTormentor(botTarget) and Fu.IsInRange(bot, botTarget, attackRange + 100) and isAttacking then
 			if mpRatio > 0.25 and X.SetPoisonAutocast(true, "tormentor") then
 				return BOT_ACTION_DESIRE_HIGH, nil
 			end
