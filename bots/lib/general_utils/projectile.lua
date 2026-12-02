@@ -207,7 +207,7 @@ local function installProjectile(Fu)
 	-- #343: a disable on its way to `unit`: a stun projectile within range (Fu.IsStunProjectileIncoming), or an enemy
 	-- Spirit Breaker's charge at it (Fu.IncomingCharge) within range.
 	-- (game 104 fix) Is Spirit Breaker's charge in the unit's incoming tracking projectiles? It is listed there (one
-	-- sample, docs/BOT_API_RUNTIME.md), so the dodge items' projectile path answers it before the charge read does.
+	-- sample, docs/BOT_API_RUNTIME.md), so a dodge item's projectile read may answer it as well as the charge read.
 	function Fu.IsChargeTrackingProjectile(projectile)
 		if projectile == nil or projectile.ability == nil then
 			return false

@@ -163,9 +163,9 @@ T.test(
 )
 
 -- Game 104 t=1295: the charge is also listed in the charged hero's incoming tracking projectiles, and Death Prophet's
--- Eul's answered it there (why=projectile kind=tracking). The charge read keeps out while it is listed, and the
--- projectile path does not answer a charge another item answered already.
-T.test("incoming charge: the tracking-projectile path goes first, one dodge per charge", function()
+-- Eul's answered it there (why=projectile kind=tracking). A listed charge still gets the charge read (BKB's projectile
+-- read sits under narrower gates), marked +listed; the projectile read does not answer a charge already answered.
+T.test("incoming charge: a listed charge, one dodge per charge across both reads", function()
 	local bot = Stub.reset({ hero = "npc_dota_hero_lich", time = 700 })
 	local ok, Usage = Stub.load("ability_item_usage_generic")
 	T.ok(ok, "ability_item_usage_generic loads: " .. tostring(Usage))
@@ -183,9 +183,9 @@ T.test("incoming charge: the tracking-projectile path goes first, one dodge per 
 		return { listed }
 	end
 	local bkb = Stub.newAbility("item_black_king_bar", bot, false)
-	Stub.printed = {}
-	T.eq(Usage.ChargeThreat(bkb, bot), nil, "listed as a projectile: the charge read keeps out")
-	T.ok(printedWith("charge-skip item=black_king_bar target=self why=projectile-path") ~= "", "why=projectile-path")
+	local who, _, timing = Usage.ChargeThreat(bkb, bot)
+	T.eq(who, breaker, "listed as a projectile: the charge read still answers at the landing")
+	T.eq(timing and timing.src, "heading+listed", "marked as listed")
 	-- an item answered the charge on the projectile path: stamped
 	Stub.printed = {}
 	Usage.LogDodge(bkb, bot, "projectile", listed, nil, nil, { kind = "tracking", tti = 0.3, src = "default" })

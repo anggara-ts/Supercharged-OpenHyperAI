@@ -2471,7 +2471,7 @@ function Usage.LogDodge(item, target, why, projectile, caster, ability, timing)
 	-- (#343, game 104 fix) one dodge per Spirit Breaker charge, whichever path answered it (Usage.ChargeDodged)
 	if why == "charge" or Fu.IsChargeTrackingProjectile(projectile) then
 		bot._chargeDodgedAt = bot._chargeDodgedAt or {}
-		bot._chargeDodgedAt[target] = now
+		bot._chargeDodgedAt[Usage.ChargeDodgeKey(target)] = now
 	end
 	bot._dodgeLogAt = bot._dodgeLogAt or {}
 	if now < (bot._dodgeLogAt[itemName] or -99) then
@@ -2630,9 +2630,11 @@ end
 -- the timing (kind=charge, src= the verdict: heading | closing), or nil. A charge landing before the item can work
 -- prints too-late (at most every 3s per item) and keeps the item.
 -- Game 104 fix: the charge is also listed in the target's incoming tracking projectiles (t=1295, Death Prophet's
--- Eul's: why=projectile kind=tracking tti=0.38), and the items read that path first. This read covers the early part
--- only: it keeps out while the charge is listed there, and once any item answered the charge (Usage.ChargeDodged).
--- [SHy-DODGE] t= <hero> charge-skip item= target= why=projectile-path|dodged (at most every 3s per item).
+-- Eul's: why=projectile kind=tracking tti=0.38). Eul's and Linken's read that path first in the same think; BKB's
+-- projectile read comes after this one under narrower gates (an enemy within 600, going on someone or retreating), so
+-- a listed charge is not skipped here: one item per charge comes from Usage.ChargeDodged, whichever read answered.
+-- A listed charge shows as src=<verdict>+listed on the dodge line.
+-- [SHy-DODGE] t= <hero> charge-skip item= target= why=dodged (at most every 3s per item).
 function Usage.ChargeThreat(item, target)
 	if DodgeChosenThisThink(target) then
 		return nil
@@ -2649,10 +2651,6 @@ function Usage.ChargeThreat(item, target)
 		pcall(Usage.LogChargeSkip, item, target, "dodged")
 		return nil
 	end
-	if Fu.IsChargeInTrackingProjectiles(target) then
-		pcall(Usage.LogChargeSkip, item, target, "projectile-path")
-		return nil
-	end
 	local window = Fu.DodgeRules.Window(eta, DodgeCastPoint(item))
 	if window == "late" then
 		pcall(LogDodgeTooLate, item, target, "spirit_breaker_charge_of_darkness", eta, verdict)
@@ -2662,12 +2660,24 @@ function Usage.ChargeThreat(item, target)
 		return nil
 	end
 	local okAbility, ability = pcall(breaker.GetAbilityByName, breaker, "spirit_breaker_charge_of_darkness")
-	return breaker, okAbility and ability or nil, { kind = "charge", tti = eta, src = verdict }
+	local src = verdict
+	if Fu.IsChargeInTrackingProjectiles(target) then
+		src = tostring(verdict) .. "+listed"
+	end
+	return breaker, okAbility and ability or nil, { kind = "charge", tti = eta, src = src }
 end
 -- Did an item answer a Spirit Breaker charge at `target` within IncomingChargeRules.DODGED_HOLD? (stamped by LogDodge)
 function Usage.ChargeDodged(target)
 	local stamps = bot._chargeDodgedAt
-	return stamps ~= nil and Fu.IncomingChargeRules.DodgedRecently(stamps[target], DotaTime())
+	return stamps ~= nil and Fu.IncomingChargeRules.DodgedRecently(stamps[Usage.ChargeDodgeKey(target)], DotaTime())
+end
+-- The stamp's key: the player ID, else the unit name (as Fu.IncomingCharge keys its state), not the handle.
+function Usage.ChargeDodgeKey(target)
+	local okId, playerId = pcall(target.GetPlayerID, target)
+	if okId and playerId ~= nil and playerId >= 0 then
+		return playerId
+	end
+	return target:GetUnitName()
 end
 function Usage.LogChargeSkip(item, target, why)
 	local itemName = item:GetName()
