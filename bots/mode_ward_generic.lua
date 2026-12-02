@@ -272,8 +272,6 @@ function GetDesire()
 	if ShouldSkipBotThink(GetBot()) then
 		return 0
 	end
-	-- PROBE, remove before merge (#293): which ActionImmediate_Ping third argument shows on the minimap.
-	pcall(Stack.PingProbe, bot)
 	if Fu.GetPosition(bot) <= 3 then
 		return false
 	end
