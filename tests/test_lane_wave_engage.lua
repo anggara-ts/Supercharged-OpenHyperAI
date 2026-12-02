@@ -88,3 +88,56 @@ T.test("wave-won engage: the 10s cap starts again at once, and a fogged target k
 	T.ok(string.find(endLine, "targetHp=0.50 traded=0.50", 1, true) ~= nil, endLine)
 	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "no cooldown after the cap")
 end)
+
+T.test("wave-won engage: the attack mode taking over ends it with why=attack", function()
+	local bot, Engage, enemy, creeps = setup()
+	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "engages")
+	bot.GetActiveMode = function()
+		return BOT_MODE_ATTACK
+	end
+	Engage.Watch(bot)
+	T.ok(printed("engage-end why=attack") ~= nil, "engage-end why=attack (a duel-take, not a failed engage)")
+	T.eq(printed("engage-end why=mode"), nil, "not why=mode")
+	T.eq(bot._waveEngage, nil, "state cleared")
+end)
+
+T.test("wave-won engage: hit= counts only attacks released on the target", function()
+	local bot, Engage, enemy, creeps = setup()
+	local lastAttack, attackTarget = 150, creeps[1]
+	bot.GetLastAttackTime = function()
+		return lastAttack
+	end
+	bot.GetAttackTarget = function()
+		return attackTarget
+	end
+	-- Laning stays the mode, so Watch keeps the engage.
+	bot.GetActiveMode = function()
+		return BOT_MODE_LANING
+	end
+	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "engages")
+	-- An attack released on a creep during the engage: not a hit on him.
+	lastAttack = 200.4
+	Engage.Watch(bot)
+	attackTarget = enemy
+	Engage.Watch(bot)
+	T.eq(bot._waveEngage.hits, 0, "the creep hit does not count, nor the same release read again")
+	-- Two releases on the target.
+	lastAttack = 201.4
+	Engage.Watch(bot)
+	Engage.Watch(bot)
+	lastAttack = 202.4
+	T.eq(Engage.Think(bot, { creeps[1] }, {}, { enemy }, 600, safe), false, "stops")
+	local endLine = printed("engage-end why=creeps")
+	T.ok(endLine ~= nil and string.find(endLine, "hit=yes hits=2", 1, true) ~= nil, tostring(endLine))
+end)
+
+T.test("wave-won engage: no release on the target reads hit=no", function()
+	local bot, Engage, enemy, creeps = setup()
+	bot.GetLastAttackTime = function()
+		return 150
+	end
+	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "engages")
+	Engage.Watch(bot)
+	local endLine = printed("engage-end why=mode")
+	T.ok(endLine ~= nil and string.find(endLine, "hit=no hits=0", 1, true) ~= nil, tostring(endLine))
+end)

@@ -11763,9 +11763,6 @@ function ItemUsageThink()
 	pcall(Usage.LogHomeWalk)
 	pcall(Usage.WatchDodgeResults)
 	pcall(Usage.WatchDeflectResult)
-	-- PROBE, remove after the measurement: does GetLastAttackTime mark the wind-up start or the release? [SHy-KITE]
-	-- lat-probe, two lines per ranged bot (lat_probe.lua).
-	pcall(require(GetScriptDirectory() .. "/lib/systems/lat_probe").Tick, bot)
 	PartEnd("watchers", tWatch)
 	local okQ, cleared = pcall(Usage.WatchStuckQueue)
 	if okQ and cleared then

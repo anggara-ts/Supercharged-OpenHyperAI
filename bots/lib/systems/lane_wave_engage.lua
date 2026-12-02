@@ -7,9 +7,11 @@
 -- runs (another mode took over, or the last hits kept it busy past the time limit).
 -- [SHy-HARASS] engage why=wave-won allyCreeps= enemyCreeps= target= hp= targetHp= dist= allies= enemies=
 --   once per start
--- [SHy-HARASS] engage-end why= target= dur= hp= targetHp= traded= hit=   once per end
+-- [SHy-HARASS] engage-end why= target= dur= hp= targetHp= traded= hit= hits=   once per end
 --   traded= the target's HP ratio lost (from his last seen HP; all of it when he died) minus ours (above 0: we won the
---   trade); hit= our attack went out
+--   trade); hits= our attacks released on the target (GetAttackTarget() was him), hit= yes when 1 or more.
+--   why=attack: the attack mode took over (a duel-take); a hand-off, not an engage that failed, so traded= there is
+--   only the start of a longer fight.
 -- [SHy-HARASS] engage-skip why= target= allyCreeps= enemyCreeps= hp=
 --   our wave won next to a hero but a gate stopped the engage; every 10s at most
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
@@ -62,9 +64,26 @@ local function underOurTower(bot, hero)
 	return false
 end
 
+-- Counts an attack the bot released on the engage target. GetLastAttackTime() moves at the release (game 104
+-- lat-probe: ratio 1.02-1.12 for every ranged hero, #72), so a new value read while GetAttackTarget() is the target
+-- is one hit on him; a creep the bot hit during the engage does not count. Called every frame (Watch runs in
+-- GetDesire).
+local function noteHit(bot, engage)
+	local lastAttack = bot:GetLastAttackTime()
+	if lastAttack ~= nil and lastAttack > engage.lastAttack then
+		engage.lastAttack = lastAttack
+		if engage.target ~= nil and bot:GetAttackTarget() == engage.target then
+			engage.hits = engage.hits + 1
+		end
+	end
+end
+
 -- One engage ends: the line with its effect, and the cooldown before the next.
 local function finish(bot, why)
 	local engage = bot._waveEngage
+	if engage ~= nil then
+		noteHit(bot, engage)
+	end
 	bot._waveEngage = nil
 	-- The 10s cap is only a re-check: an engage that is still good may start again at once.
 	bot._waveEngageNextAt = DotaTime() + (why == "time" and 0 or LaneHarassRules.ENGAGE_COOLDOWN)
@@ -80,7 +99,7 @@ local function finish(bot, why)
 	local hp = Fu.GetHP(bot)
 	print(
 		string.format(
-			"[SHy-HARASS] t=%.0f %s engage-end why=%s target=%s dur=%.1f hp=%.2f targetHp=%.2f traded=%.2f hit=%s",
+			"[SHy-HARASS] t=%.0f %s engage-end why=%s target=%s dur=%.1f hp=%.2f targetHp=%.2f traded=%.2f hit=%s hits=%d",
 			DotaTime(),
 			shortName(bot),
 			why,
@@ -89,7 +108,8 @@ local function finish(bot, why)
 			hp,
 			targetHp,
 			(engage.targetHp0 - targetHp) - (engage.hp0 - hp),
-			bot:GetLastAttackTime() >= engage.gameAt and "yes" or "no"
+			engage.hits > 0 and "yes" or "no",
+			engage.hits
 		)
 	)
 end
@@ -103,6 +123,7 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 	local enemies = realEnemies(nearbyEnemies)
 	local engage = bot._waveEngage
 	if engage ~= nil then
+		noteHit(bot, engage)
 		local target = engage.target
 		local targetOk = Fu.IsValidHero(target) and Fu.CanBeAttacked(target)
 		local why = LaneHarassRules.EngageStop({
@@ -179,7 +200,9 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 		target = best,
 		targetName = shortName(best),
 		at = now,
-		gameAt = GameTime(),
+		-- Attacks released before the engage (a creep hit) do not count.
+		lastAttack = bot:GetLastAttackTime() or 0,
+		hits = 0,
 		hp0 = bestState.hp,
 		targetHp0 = Fu.GetHP(best),
 		targetHpLast = Fu.GetHP(best),
@@ -203,15 +226,18 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 	return true
 end
 
--- From GetDesire (every mode): an engage the laning Think no longer runs ends here, with why=mode when another mode is
--- active, why=time past the time limit (last hits kept the Think busy), why=target when the target is gone.
+-- From GetDesire (every mode): an engage the laning Think no longer runs ends here, with why=attack when the attack
+-- mode took over (a duel-take: the fight goes on there), why=mode when another mode is active, why=time past the time
+-- limit (last hits kept the Think busy), why=target when the target is gone.
 function X.Watch(bot)
 	local engage = bot._waveEngage
 	if engage == nil then
 		return
 	end
-	if bot:GetActiveMode() ~= BOT_MODE_LANING then
-		finish(bot, "mode")
+	noteHit(bot, engage)
+	local mode = bot:GetActiveMode()
+	if mode ~= BOT_MODE_LANING then
+		finish(bot, mode == BOT_MODE_ATTACK and "attack" or "mode")
 	elseif DotaTime() - engage.at > LaneHarassRules.ENGAGE_MAX_TIME + 1 then
 		finish(bot, "time")
 	elseif not Fu.IsValidHero(engage.target) then
