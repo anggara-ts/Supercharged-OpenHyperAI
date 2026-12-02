@@ -277,6 +277,10 @@ T.test("deny result line: killer= the hitter that would kill the creep at the la
 	Stub.time = 900
 	Deny.Pick(bot, { creep }, 63, 500)
 	Deny.Order(bot, creep, 500)
+	-- Our own attack order is on the creep (a sure deny: our 60 would kill it now): a miss must not read killer=self.
+	bot.GetAttackTarget = function()
+		return creep
+	end
 	Stub.time = Stub.time + 0.2
 	Deny.Track(bot)
 	creep._alive = false

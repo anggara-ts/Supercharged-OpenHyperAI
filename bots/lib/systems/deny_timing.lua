@@ -10,9 +10,10 @@
 --     launch= s from the order to our first attack (-1: none). "deny got expect=" never contains the last-hit line's
 --     "got creep-hp=". killer= (game 105 fix) who most likely killed it: inferred at the last look while it lived, as
 --     the source of the hit that the hits in flight and the units attacking it would land first to kill it (creep,
---     tower, hero = an enemy hero, ally, self, none = nobody was hitting it; a spell is not seen). phase= the last-hit
---     timing's phase on this creep at that look (walk, attack, windup, hold, decided, released; off: not timing it;
---     mode: the bot was not laning). drop= the skip that gave the walk-in up (dropped), else -.
+--     tower, hero = an enemy hero, ally; our own hits are left out, self only on got; none = no other hitter;
+--     a spell is not seen). phase= the last-hit timing's phase on this creep at that look (walk, attack, windup, hold,
+--     decided, released; off: not timing it; mode: the bot was not laning). drop= the skip that gave the walk-in up
+--     (dropped), else -.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rules")
 local LastHitTiming = require(GetScriptDirectory() .. "/lib/systems/last_hit_timing")
@@ -519,7 +520,8 @@ function X.Track(bot)
 					heroes[#heroes + 1] = ally
 				end
 			end
-			local hitters = X.Hitters(bot, creep, heroes, true)
+			-- Without the bot's own hits: a got prints self, and on a miss our ordered swing would read as the killer.
+			local hitters = X.Hitters(bot, creep, heroes, false)
 			local _, kind = DenyRules.DeathTime(creep:GetHealth(), hitters)
 			attempt.killer = kind or "none"
 			if bot:GetActiveMode() ~= BOT_MODE_LANING then
