@@ -171,6 +171,95 @@ T.test("kite hook: a step right after the release, inside the old window's wind-
 		"window from the release: " .. tostring(line)
 	)
 	T.ok(string.find(line or "", "early=yes", 1, true) ~= nil, "early=yes: " .. tostring(line))
+	-- #72 game 105: 0.8s left to the window's end, no turn (the target is ahead), 300 speed: cut to 0.8 / 2 * 300
+	T.near(moves[1].x - bot:GetLocation().x, 120, 1e-6, "the early step cut to what fits: 120 east")
+end)
+
+T.test("kite hook: no early step when the walk and the turn do not fit (#72 game 105)", function()
+	local bot, SpecialUnits, attacker, _, moves = kiteScene("npc_dota_neutral_kobold", TEAM_NEUTRAL)
+	bot.GetNearbyNeutralCreeps = function()
+		return { attacker }
+	end
+	-- 0.3s per attack less: window 0.1 .. 0.8, 0.3s after the release 0.5s are left: 75 units, but a slowed bot at
+	-- 200 speed walks 50 in 0.25s
+	bot.GetSecondsPerAttack = function()
+		return 1.4
+	end
+	bot.GetCurrentMovementSpeed = function()
+		return 200
+	end
+	bot.GetLastAttackTime = function()
+		return GameTime() - 0.3
+	end
+	T.eq(SpecialUnits.TryKiteInAttack(bot), false, "no step")
+	T.eq(#moves, 0, "no move order")
+end)
+
+T.test("kite: the early step fits the walk twice and the turn before the next wind-up (#72 game 105)", function()
+	local R = rules()
+	-- 0.8s left, no turn, 300 speed: 0.8 / 2 * 300 = 120.
+	T.near(R.FitEarlyStep(250, 300, 0.8, 0), 120, 1e-9, "cut to what fits")
+	T.near(R.FitEarlyStep(100, 300, 0.8, 0), 100, 1e-9, "a short step stays")
+	T.near(R.FitEarlyStep(250, 300, 0.8, 0.15), (0.8 - 0.15) / 2 * 300, 1e-9, "the turn counts")
+	T.eq(R.FitEarlyStep(250, 300, 0.45, 0.1), nil, "52 units: no early step")
+	-- A step east with the target west of its end: a 180 degree turn at the base rate 0.6, after 11.5 degrees.
+	T.near(
+		R.StepTurnSeconds(0, 0, 100, 0, -300, 0, "npc_dota_hero_lina"),
+		0.03 * math.rad(180 - 11.5) / 0.6,
+		1e-9,
+		"turn back to the target"
+	)
+	T.eq(R.StepTurnSeconds(0, 0, 100, 0, 400, 0, "npc_dota_hero_lina"), 0, "target ahead: no turn")
+end)
+
+T.test("kite: the window-end attack and the late-due count (#72 game 105)", function()
+	local R = rules()
+	local plan = { at = 10, stepAt = 9 }
+	T.eq(R.WindowAttackDue(9.9, plan, 8.5), false, "window not over")
+	T.eq(R.WindowAttackDue(10.1, plan, 8.5), true, "over, no attack since the step")
+	T.eq(R.WindowAttackDue(10.1, plan, 9.5), false, "an attack went out after the step")
+	T.eq(R.WindowAttackDue(10.6, plan, 8.5), false, "no think for 0.5s: stale")
+	-- Due at 10 (the release before the step + seconds per attack), 0.25s slack.
+	T.eq(R.LateDue(9, 10, 10.2), false, "on time")
+	T.eq(R.LateDue(9, 10, 10.3), true, "0.3s late")
+	T.eq(R.LateDue(9, 10, 8.5), true, "no attack since the step")
+end)
+
+T.test("kite hook: one step per attack cycle, then the attack order at the window's end (#72 game 105)", function()
+	local bot, SpecialUnits, attacker, target, moves = kiteScene("npc_dota_neutral_kobold", TEAM_NEUTRAL)
+	bot.GetNearbyNeutralCreeps = function()
+		return { attacker }
+	end
+	-- Released 0.8s ago (window 0.1 .. 1.1): a step of the old window, ends at the release + 1.1.
+	local release = GameTime() - 0.8
+	bot.GetLastAttackTime = function()
+		return release
+	end
+	T.eq(SpecialUnits.TryKiteInAttack(bot), true, "stepped")
+	local first = moves[1]
+	T.stub.time = T.stub.time + 0.1
+	T.eq(SpecialUnits.TryKiteInAttack(bot), true, "the same step goes on")
+	T.eq(#moves, 2, "one more move order")
+	T.near(moves[2].x, first.x, 1e-6, "to the same end point, not a new step from here")
+	bot._loc = first
+	T.stub.time = T.stub.time + 0.1
+	T.eq(SpecialUnits.TryKiteInAttack(bot), false, "at the end: no second step in this cycle")
+	T.eq(#moves, 2, "no new move order")
+	local attacks = {}
+	bot.Action_AttackUnit = function(_, unit)
+		attacks[#attacks + 1] = unit
+	end
+	bot.GetAttackTarget = function()
+		return nil
+	end
+	-- The window ends with no attack of ours released since the step: the attack order again, once.
+	T.stub.time = T.stub.time + 0.15
+	T.eq(SpecialUnits.TryKiteInAttack(bot), true, "the attack order")
+	T.eq(attacks[1], target, "on the same target")
+	T.ok(printedWith("window-attack kind=jungle") ~= nil, "the window-attack line")
+	T.stub.time = T.stub.time + 1 / 30
+	SpecialUnits.TryKiteInAttack(bot)
+	T.eq(#attacks, 1, "once")
 end)
 
 T.test("kite hook: a step at the release itself waits for BUF", function()

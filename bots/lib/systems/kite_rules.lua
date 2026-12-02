@@ -1,6 +1,9 @@
 -- Shared bot system: pure kiting rules (no bot API calls), so they can be tested with plain numbers (#72).
 -- Used by bots/lib/hero/special_units.lua (X.TryKite, X.TryKiteAny).
 local KiteRules = {}
+local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rules")
+-- LuaJIT (the game) has math.atan2; Lua 5.3 (the local test runner) has math.atan(y, x).
+local atan2 = math.atan2 or math.atan
 
 -- Seconds added on both sides of the safe window, see KiteRules.Window.
 KiteRules.BUF = 0.1
@@ -85,6 +88,56 @@ end
 -- Seconds the step takes at the bot's movement speed (at least 100, so a slowed bot gives a finite time).
 function KiteRules.StepSeconds(step, moveSpeed)
 	return step / math.max(100, moveSpeed)
+end
+
+-- Seconds to turn, at the end of a step from (bx, by) to (ex, ey), from the step's heading to face the target (tx, ty)
+-- (bots/lib/systems/last_hit_rules.lua: Valve datafeed turn rates, 11.5 degree tolerance). unitName picks the rate.
+function KiteRules.StepTurnSeconds(bx, by, ex, ey, tx, ty, unitName)
+	local hx, hy = ex - bx, ey - by
+	if hx == 0 and hy == 0 then
+		return 0
+	end
+	local heading = math.deg(atan2(hy, hx))
+	local angle = LastHitRules.TurnAngle(heading, tx - ex, ty - ey)
+	return LastHitRules.TurnTime(angle, LastHitRules.TurnRate(unitName))
+end
+
+-- The early step (#72 game 105): a step in the backswing right after the release (since < point + BUF, the part the
+-- window before game 104's fix refused) doubled the steps (33 to 74) and raised the late attacks (2 to 14). It is
+-- taken only when the walk, counted twice, plus the turn back to the target ends before the next wind-up may start:
+-- step seconds * 2 + turn <= timeLeft (the plan of the game 105 review; KiteRules.Step ends inside range, so no walk
+-- back is needed: the second walk is a margin for the move order's start and stop). timeLeft: the window's end less
+-- the time since the release. Returns the step cut to what fits, or nil when that is under MIN_STEP. A step later in
+-- the window (not early) keeps the rule of game 104.
+function KiteRules.FitEarlyStep(step, moveSpeed, timeLeft, turnSeconds)
+	local walk = (timeLeft - (turnSeconds or 0)) / 2
+	local reach = math.max(0, walk) * math.max(100, moveSpeed)
+	if reach < KiteRules.MIN_STEP then
+		return nil
+	end
+	return math.min(step, reach)
+end
+
+-- After a step the attack order is given again when the window ends (#72 game 105: 14 of 74 steps had no attack of
+-- ours before the check): plan.at is the window's end (the release + the window's to), plan.stepAt the step. True
+-- when the order is due now: the window ended no more than WINDOW_ATTACK_STALE ago (else no think came: stale), and
+-- no attack of ours was released since the step.
+KiteRules.WINDOW_ATTACK_STALE = 0.5
+function KiteRules.WindowAttackDue(now, plan, lastAttack)
+	if plan == nil or now < plan.at or now > plan.at + KiteRules.WINDOW_ATTACK_STALE then
+		return false
+	end
+	return lastAttack < plan.stepAt
+end
+
+-- A late attack against the same slack for every step (#72 game 105): late-attack= checks at the step + the slower
+-- seconds per attack + 0.1, so a step right after the release gets about 0.2s of slack and one late in the window
+-- 0.7s or more. late-due counts a step whose next attack was not released within LATE_DUE_SLACK of its due time (the
+-- release before the step + seconds per attack). lastAttack: our last release read at the check (a check before the
+-- due time + slack with no release yet counts as late).
+KiteRules.LATE_DUE_SLACK = 0.25
+function KiteRules.LateDue(stepAt, dueAt, lastAttack)
+	return not (lastAttack >= stepAt and lastAttack <= dueAt + KiteRules.LATE_DUE_SLACK)
 end
 
 -- Chase (#72, maintainer 2026-11-21: "does kite also move forward to chase running enemy?" - "yes please"): the
