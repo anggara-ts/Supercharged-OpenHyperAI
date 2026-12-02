@@ -417,6 +417,11 @@ T.test("chase hook: a melee unit hitting the bot wins, and no chase into a tower
 	-- The runner still in range, so the step away from the creep keeps it there.
 	local runnerAt = runner._loc
 	runner._loc = bot:GetLocation() + Vector(550, 0, 0)
+	-- He stays there (game 106 fix: a kite step that leaves a running target out of range is refused).
+	local runnerAhead = runner.GetExtrapolatedLocation
+	runner.GetExtrapolatedLocation = function()
+		return runner._loc
+	end
 	-- A melee creep hits the bot from the north: the step goes south, away from it, not east after the runner.
 	local creep = T.stub.newUnit({ name = "npc_dota_creep_badguys_melee", loc = bot:GetLocation() + Vector(0, 100, 0) })
 	creep.GetAttackTarget = function()
@@ -434,6 +439,7 @@ T.test("chase hook: a melee unit hitting the bot wins, and no chase into a tower
 	-- No creep, but an enemy tower covers the step end: no chase, counted in the baseline.
 	bot._kitePending = nil
 	runner._loc = runnerAt
+	runner.GetExtrapolatedLocation = runnerAhead
 	bot.GetNearbyLaneCreeps = function()
 		return {}
 	end
@@ -701,7 +707,8 @@ T.test(
 		bot.GetAttackTarget = function()
 			return nil
 		end
-		T.stub.time = release + 1.1 - turn + 0.01
+		-- (GameTime() is the stub's time + 90)
+		T.stub.time = T.stub.time + (1.1 - turn - 0.8) + 0.01
 		T.eq(SpecialUnits.TryKiteInAttack(bot), true, "the attack order")
 		T.eq(attacks[1], attacker, "on him")
 		T.stub.time = T.stub.time + 1 / 30
