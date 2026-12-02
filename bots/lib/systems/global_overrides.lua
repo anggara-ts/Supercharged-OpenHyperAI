@@ -47,6 +47,9 @@ local OHA_MUTED = {
 	"^%[SHy%-FARM%] t=%S+ %S+ enemy%-camp%-uncovered", -- 622 per game
 	-- Proven in game 043 (PR #57); muted 2026-11-18.
 	"^%[SHy%-DEFEND%] t=%S+ %S+ chat%-skip why=already%-held", -- 1047 per game
+	-- Proven in games 075-095 (PR #233, all items pass); muted 2026-11-30. Death, isolated-pick, farm-keep and camp-switch
+	-- lines still print (rare decisions / read by open issues #165, #307).
+	"^%[SHy%-DANGER%] t=%S+ %S+ farm%-skip", -- 1622 lines in game 095
 }
 if _G.OHA_RAW_PRINT == nil then
 	_G.OHA_RAW_PRINT = print
