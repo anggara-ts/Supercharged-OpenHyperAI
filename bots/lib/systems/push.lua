@@ -292,7 +292,14 @@ function Push.AdvantageWindow(team)
 	end
 	local advantage = advantageByTeam[team or GetTeam()]
 	local baseTarget = Push.WindowFort() ~= nil or advantage.lane ~= nil and Push.WindowT4(advantage.lane) ~= nil
-	return advantage.why, advantage.minLeft, advantage.dead, baseTarget
+	-- Fifth (game 104 fix 3): where the window's group is, its target building or else its lane's front (nil: none).
+	local groupLoc = nil
+	if Push.IsBuildingStanding(advantage.laneTarget) then
+		groupLoc = advantage.laneTarget:GetLocation()
+	elseif advantage.lane ~= nil then
+		groupLoc = GetLaneFrontLocation(team or GetTeam(), advantage.lane, 0)
+	end
+	return advantage.why, advantage.minLeft, advantage.dead, baseTarget, groupLoc
 end
 -- [SHy-PUSH] aegis-stay why=own-hp|retreat-tp (#12, game 103): the Aegis holder stayed in the advantage window where the
 -- own-HP cap or a retreat TP would have sent it home. Once per 10s per bot and why.
@@ -318,9 +325,11 @@ end
 -- A bot whose heal trip was held in a wipe window (bot._healTripHeldUntil, set by the TP rule) keeps its push down to
 -- PushRules.HEAL_TRIP_HELD_HP instead of the wipe floor (PushRules.OwnHpCap), so it stays at the push. Returns the HP
 -- under which its push is capped, or nil when the hold does not apply.
-function Push.HealTripHeldFloor(bot, wipeWindow)
-	if wipeWindow and DotaTime() < (bot._healTripHeldUntil or -999) then
-		return PushRules.HEAL_TRIP_HELD_HP
+-- In any advantage window (game 104 fix 3: a trip held in a dead3 or base window too) the floor is
+-- PushRules.HEAL_TRIP_HELD_HP_ALIVE (PushRules.HealTripHeldHp), so the push walks it back to the window's group.
+function Push.HealTripHeldFloor(bot, wipeWindow, window)
+	if (wipeWindow or window) and DotaTime() < (bot._healTripHeldUntil or -999) then
+		return PushRules.HealTripHeldHp(wipeWindow)
 	end
 	return nil
 end
@@ -1278,7 +1287,7 @@ function Push.GetPushDesireHelper(bot, lane)
 	local aegisStay = advDesire ~= nil and Fu.IsHaveAegis(bot)
 	local ownHpCapped = Fu.GetHP(bot)
 		< (
-			not aegisStay and Push.HealTripHeldFloor(bot, wipeWindow)
+			not aegisStay and Push.HealTripHeldFloor(bot, wipeWindow, advDesire ~= nil)
 			or PushRules.OwnHpCap({
 				wipe = wipeWindow,
 				window = advDesire ~= nil,
@@ -4545,7 +4554,7 @@ end
 -- attack, attack-move), unit, location, reach (a move without a unit ends within it), start, lastAt, hp, target, holds.
 -- Line: [SHy-PUSH] push-step-hold step= was= after= (a step change less than 4s after the last one within 1600 of an
 -- enemy tower, once per 4s per bot) with how the last hold ended (prevEnd=, prevHolds= thinks it re-ordered).
--- A bot whose heal trip was held in a wipe window (Push.HealTripHeldFloor, 20-30% HP) stays out of every enemy tower's
+-- A bot whose heal trip was held in a window (Push.HealTripHeldFloor, 20-30% HP) stays out of every enemy tower's
 -- reach + HELD_TOWER_MARGIN: inside it, it walks out (back toward our fountain); within HELD_TOWER_BAND past that, it
 -- hits a creep in its attack range that stands outside the tower's reach, or holds where it is, so the push's approach
 -- steps don't walk it back under the tower (game 102 t=1805: Death Prophet at 29%). Returns true when it gave an order.

@@ -1842,15 +1842,38 @@ end
 -- `heal-trip hp=0.29 foes=0` took Death Prophet from their T4s to our fountain in a wipe window, PushRules.HealTripHold).
 -- In a wipe window the bot's push floor drops to PushRules.HEAL_TRIP_HELD_HP for 15s (Push.HealTripHeldFloor), so it
 -- stays at the push out of the T4's reach instead of the retreat walking it home. Returns true when the trip is held.
--- Line (once per 10s per bot): [SHy-TP] heal-trip-hold why= left= allies= hp=.
-function Usage.HealTripHeld(unit, enemiesNear, hpRatio)
+-- Game 104 fix 3: in a wipe, dead3 or base window the allies counted are also those within 3000 of the bot or 2500 of
+-- the window's target / lane front (group=), a held bot's push floor is PushRules.HealTripHeldHp in any window, and a
+-- trip for mana only (lowHp false) is held while hp is 0.5 or more (why=mana).
+-- Line (once per 10s per bot): [SHy-TP] heal-trip-hold why= left= allies= group= dead= hp= floor=.
+function Usage.HealTripHeld(unit, enemiesNear, hpRatio, lowHp)
 	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
 	local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
-	local why, left, dead, baseTarget = Push.AdvantageWindow(GetTeam())
+	local why, left, dead, baseTarget, groupLoc = Push.AdvantageWindow(GetTeam())
 	local allies = 0
 	for _, ally in pairs(Fu.GetNearbyHeroes(unit, 1600, false, BOT_MODE_NONE) or {}) do
 		if Fu.IsValidHero(ally) and ally ~= unit and not ally:IsIllusion() then
 			allies = allies + 1
+		end
+	end
+	local group = nil
+	if why ~= nil then
+		group = 0
+		for slot = 1, 5 do
+			local member = GetTeamMember(slot)
+			if
+				member ~= nil
+				and member ~= unit
+				and not member:IsNull()
+				and member:IsAlive()
+				and not member:IsIllusion()
+				and (
+					GetUnitToUnitDistance(member, unit) <= 3000
+					or groupLoc ~= nil and GetUnitToLocationDistance(member, groupLoc) <= 2500
+				)
+			then
+				group = group + 1
+			end
 		end
 	end
 	local hold, holdWhy = PushRules.HealTripHold({
@@ -1858,34 +1881,44 @@ function Usage.HealTripHeld(unit, enemiesNear, hpRatio)
 		left = left,
 		enemiesNear = enemiesNear,
 		alliesNear = allies,
+		groupNear = group,
 		dead = dead,
 		baseTarget = baseTarget,
 		aegisHolder = why ~= nil and Fu.IsHaveAegis(unit),
+		lowHp = lowHp,
+		hp = hpRatio,
 	})
 	local now = DotaTime()
 	-- A held trip that goes now says why (game 103 t=1927: the hold ended on the window's why, not its dead count).
-	-- Line (on the change): [SHy-TP] heal-trip-release why= window= dead= left= hp=.
+	-- Game 104 30:43: Earth Spirit's trip went in a T4 window with no line; a trip in a window now says why too
+	-- (was=go: it was not held before; once per 10s per bot).
+	-- Line (on the change): [SHy-TP] heal-trip-release why= window= dead= left= hp= group= was=held|go.
 	if not hold then
-		if unit._healTripHolding then
-			unit._healTripHolding = nil
+		local inWindow = why ~= nil and string.find(tostring(holdWhy), "window-", 1, true) ~= 1
+		if unit._healTripHolding or inWindow and now >= (unit._healTripGoLogAt or -999) then
+			unit._healTripGoLogAt = now + 10
 			pcall(
 				print,
 				string.format(
-					"[SHy-TP] t=%.0f %s heal-trip-release why=%s window=%s dead=%s left=%s hp=%.2f",
+					"[SHy-TP] t=%.0f %s heal-trip-release why=%s window=%s dead=%s left=%s hp=%.2f group=%s was=%s",
 					now,
 					(string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
 					tostring(holdWhy),
 					tostring(why),
 					tostring(dead or "-"),
 					left ~= nil and string.format("%.0f", left) or "-",
-					hpRatio
+					hpRatio,
+					tostring(group or "-"),
+					unit._healTripHolding and "held" or "go"
 				)
 			)
+			unit._healTripHolding = nil
 		end
 		return false
 	end
 	unit._healTripHolding = true
-	if holdWhy == "wipe" then
+	local wipe = holdWhy == "wipe"
+	if wipe or holdWhy == "dead3" or holdWhy == "base" then
 		unit._healTripHeldUntil = now + 15
 	end
 	if now >= (unit._healTripHoldLogAt or -999) then
@@ -1893,15 +1926,18 @@ function Usage.HealTripHeld(unit, enemiesNear, hpRatio)
 		pcall(
 			print,
 			string.format(
-				"[SHy-TP] t=%.0f %s heal-trip-hold why=%s left=%s allies=%d dead=%s hp=%.2f floor=%s",
+				"[SHy-TP] t=%.0f %s heal-trip-hold why=%s left=%s allies=%d group=%s dead=%s hp=%.2f floor=%s",
 				now,
 				(string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
 				holdWhy,
 				left ~= nil and string.format("%.0f", left) or "-",
 				allies,
+				tostring(group or "-"),
 				tostring(dead or "-"),
 				hpRatio,
-				holdWhy == "wipe" and string.format("%.2f", PushRules.HEAL_TRIP_HELD_HP) or "-"
+				(wipe or holdWhy == "dead3" or holdWhy == "base")
+						and string.format("%.2f", PushRules.HealTripHeldHp(wipe))
+					or "-"
 			)
 		)
 	end
@@ -7170,7 +7206,7 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 					roshanNear = true
 				end
 			end
-			if (lowHp or lowMana) and not roshanNear and Usage.HealTripHeld(bot, nearbyEnemyCount, hpRatio) then
+			if (lowHp or lowMana) and not roshanNear and Usage.HealTripHeld(bot, nearbyEnemyCount, hpRatio, lowHp) then
 				return BOT_ACTION_DESIRE_NONE
 			end
 			if (lowHp or lowMana) and not roshanNear then

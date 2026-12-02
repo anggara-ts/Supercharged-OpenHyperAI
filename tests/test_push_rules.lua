@@ -1172,3 +1172,48 @@ T.test("gather-act: no far creep fight in a base window (game 103 31:51-32:16)",
 	T.ok(not R.GatherActWindowSkip("wait", "front", 3536), "a wait (hurt, under a tower) stays")
 	T.ok(not R.GatherActWindowSkip("creeps", "gather", 3536), "the gather spot's acts stay")
 end)
+
+T.test("heal-trip hold: a lone bot walks back to the window group, mana trips wait (game 104 fix 3)", function()
+	local R = rules()
+	-- 30:43 Earth Spirit hp=0.32 in a T4 window, nobody within 1600: the group at the T4 still counts.
+	local base = { why = "dead2", left = 37, enemiesNear = 0, alliesNear = 0, dead = 2, baseTarget = true }
+	T.eq(select(2, R.HealTripHold(base)), "alone", "no group read: as before")
+	base.groupNear = 3
+	local hold, why = R.HealTripHold(base)
+	T.ok(hold, "three at the T4: held")
+	T.eq(why, "base")
+	base.groupNear = 0
+	T.eq(select(2, R.HealTripHold(base)), "alone", "nobody anywhere near: the trip goes")
+	-- The Aegis kind keeps the 1600 count.
+	T.eq(
+		select(
+			2,
+			R.HealTripHold({
+				why = "aegis",
+				left = 30,
+				enemiesNear = 0,
+				alliesNear = 0,
+				aegisHolder = true,
+				groupNear = 3,
+			})
+		),
+		"alone",
+		"the Aegis holder: allies within 1600 only"
+	)
+	-- 31:05 Sniper hp=0.60 mana=0.19 in a dead3 window: a mana trip waits.
+	local mana = { why = "dead3", left = 20, enemiesNear = 0, alliesNear = 0, groupNear = 0, lowHp = false, hp = 0.6 }
+	hold, why = R.HealTripHold(mana)
+	T.ok(hold, "mana only at 0.60: held")
+	T.eq(why, "mana")
+	mana.hp = 0.45
+	T.eq(select(2, R.HealTripHold(mana)), "alone", "mana trip under 0.5: the old checks")
+	mana.lowHp, mana.hp = true, 0.6
+	T.eq(select(2, R.HealTripHold(mana)), "alone", "an HP trip: the old checks")
+	T.eq(
+		select(2, R.HealTripHold({ why = "dead2", dead = 2, left = 20, lowHp = false, hp = 0.9 })),
+		"window-dead2",
+		"no wipe, dead3 or base window: the trip goes"
+	)
+	T.eq(R.HealTripHeldHp(true), R.HEAL_TRIP_HELD_HP, "wipe floor")
+	T.eq(R.HealTripHeldHp(false), 0.25, "enemies alive: higher floor")
+end)

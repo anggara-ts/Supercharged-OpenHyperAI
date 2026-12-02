@@ -1112,9 +1112,17 @@ end
 --                dead hold whatever the why says.
 --   baseTarget   the window's target is a T4 or the Ancient (Push.WindowT4 / Push.WindowFort): held too ("base").
 --   aegisHolder  this bot holds the Aegis in the window: held ("aegis"; it respawns where it falls).
+--   groupNear    (game 104 fix 3) our heroes within 3000 of the bot or near the window's target / lane front (nil: not
+--                read). In a wipe, dead3 or base window a bot that walked away from the group still counts them: it
+--                walks back instead of going home (game 104: Earth Spirit 30:43 hp=0.32 and Death Prophet 33:43 TP'd
+--                home from T4 windows with `allies=0`, DP after `heal-trip-release why=alone`).
+--   lowHp, hp    (game 104 fix 3) the trip's HP reason and the bot's HP ratio. A trip for mana only (lowHp false) in a
+--                wipe, dead3 or base window is held while hp is HEAL_TRIP_MANA_HP or more, wherever the allies are
+--                ("mana"; game 104 31:05: Sniper TP'd home at hp=0.60 mana=0.19 from a dead3 window). nil: as before.
 -- Returns hold (true: no heal trip, the bot walks out of tower range instead) and why (the release reason when false).
 -- HEAL_TRIP_HOLD_LEFT: under this many seconds of window the trip goes (a choice: about a TP channel and a walk back).
 PushRules.HEAL_TRIP_HOLD_LEFT = 10
+PushRules.HEAL_TRIP_MANA_HP = 0.5
 function PushRules.HealTripHold(s)
 	if s == nil or type(s.why) ~= "string" then
 		return false, "no-window"
@@ -1131,10 +1139,17 @@ function PushRules.HealTripHold(s)
 			return false, "window-" .. tostring(kind)
 		end
 	end
+	if kind ~= "aegis" and s.lowHp == false and (s.hp or 0) >= PushRules.HEAL_TRIP_MANA_HP then
+		return true, "mana"
+	end
 	if (s.enemiesNear or 0) > 0 then
 		return false, "enemy-near"
 	end
-	if (s.alliesNear or 0) < 1 then
+	local allies = s.alliesNear or 0
+	if kind ~= "aegis" and s.groupNear ~= nil then
+		allies = math.max(allies, s.groupNear)
+	end
+	if allies < 1 then
 		return false, "alone"
 	end
 	if s.left ~= nil and s.left < PushRules.HEAL_TRIP_HOLD_LEFT then
@@ -1146,7 +1161,14 @@ end
 -- The own-HP floor of a bot whose heal trip was held in a wipe window (PushRules.HealTripHold): its push is not capped
 -- above this, so it stays at the push and its tower step-out keeps it out of the T4's reach instead of the retreat
 -- walking it home (game 102 t=1802: `lock-capped ... adv=wipe hp=0.28 src=own-hp`). A choice, not game data.
+-- HEAL_TRIP_HELD_HP_ALIVE (game 104 fix 3): the same in a dead3 or base window, where enemies are alive: higher. Game 104
+-- 30:41-30:43: Earth Spirit at 0.27-0.32 was `lock-capped src=own-hp` in a T4 window, the retreat walked him away from
+-- the group and the trip went.
 PushRules.HEAL_TRIP_HELD_HP = 0.2
+PushRules.HEAL_TRIP_HELD_HP_ALIVE = 0.25
+function PushRules.HealTripHeldHp(wipe)
+	return wipe and PushRules.HEAL_TRIP_HELD_HP or PushRules.HEAL_TRIP_HELD_HP_ALIVE
+end
 
 -- Hit the T4 directly (#12, items 86 and 93; game 102 t=1803-1812: Lina and Dark Willow at the T4 in a wipe window
 -- went tower-step-out, gather-act, hit-unit and approach-target in turn, `[SHy-STUCK] moved=121 path=1292`). s:
