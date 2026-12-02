@@ -360,7 +360,8 @@ T.test(
 -- Game 103 fix (#330 item 5): an attacking bot leaves before the first hit when it sees allies + 2 enemy heroes.
 T.test("hard retreat: leaves before the first hit when it sees two more (game 103)", function()
 	local R = rules()
-	-- hp, hit, visible within 1200, allies (the bot counted), stronger
+	-- hp, hit, visible within PRE_HIT_RADIUS (1600 since game 104), allies (the bot counted), stronger
+	T.eq(R.PRE_HIT_RADIUS, 1600, "Sniper and Lina hit from outside 1200 (game 104)")
 	T.eq(R.PreHitLeave(0.95, false, 3, 1), true, "alone against 3")
 	T.eq(R.PreHitLeave(0.95, false, 4, 2), true, "2 against 4")
 	T.eq(R.PreHitLeave(0.95, false, 3, 2), false, "2 against 3: not yet")
@@ -368,9 +369,59 @@ T.test("hard retreat: leaves before the first hit when it sees two more (game 10
 	T.eq(R.PreHitLeave(0.95, false, 4, 2, true), false, "our side stronger")
 	T.eq(R.PreHitLeave(0.55, false, 4, 2), false, "under 60%: the hurt rule decides")
 	local src = T.read("bots/mode_retreat_generic.lua")
-	T.ok(string.find(src, 'leaveWhy = "pre-hit"', 1, true) ~= nil, "why=pre-hit")
+	T.ok(string.find(src, 'leaveWhy = fastDeath and "fast-death" or "pre-hit"', 1, true) ~= nil, "why=pre-hit")
 	-- A kill in reach (OutnumberedLeave stays) keeps the fight.
-	T.ok(string.find(src, "if preHit then", 1, true) ~= nil, "asks OutnumberedLeave first")
+	T.ok(string.find(src, "if preHit or fastDeath then", 1, true) ~= nil, "asks OutnumberedLeave first")
+end)
+
+-- Game 104 fix (#330 item 30): 8 of 21 leave=true lines died within 10s, at toDie 0.8-2.2s.
+T.test("hard retreat: leaves on a short time to die when outnumbered by one, hit or not (game 104)", function()
+	local R = rules()
+	-- hp, toDie, visible within PRE_HIT_RADIUS, allies (the bot counted), stronger
+	T.eq(R.FastDeathLeave(0.93, 3.5, 3, 2), true, "2 against 3, dead in 3.5s")
+	T.eq(R.FastDeathLeave(1.00, 1.4, 2, 1), true, "alone against 2")
+	T.eq(R.FastDeathLeave(0.93, 4.5, 3, 2), false, "4.5s to live: not this rule")
+	T.eq(R.FastDeathLeave(0.93, 2.0, 2, 2), false, "2 against 2: even")
+	T.eq(R.FastDeathLeave(0.93, 2.0, 3, 2, true), false, "our side stronger")
+	T.eq(R.FastDeathLeave(0.55, 2.0, 3, 2), false, "under 60%: the hurt rule decides")
+	T.eq(R.FastDeathLeave(0.93, nil, 3, 2), false, "no estimate")
+	-- The counts are asked before the damage estimate is paid for.
+	T.eq(R.FastDeathCounts(0.93, 3, 2), true)
+	T.eq(R.FastDeathCounts(0.93, 2, 2), false)
+	local src = T.read("bots/mode_retreat_generic.lua")
+	T.ok(
+		string.find(src, "RetreatRules.FastDeathCounts(hpRatio, farVisible, alliesNearby, stronger)", 1, true) ~= nil,
+		"the estimate waits for the counts"
+	)
+	T.ok(
+		string.find(src, "RetreatRules.FastDeathLeave(hpRatio, farToDie, farVisible, alliesNearby, stronger)", 1, true)
+			~= nil,
+		"the mode asks"
+	)
+end)
+
+-- Game 104 fix (#330 item 30): Spirit Breaker left at 18:36 and attacked again at 18:39, the five still there.
+T.test("hard retreat: the leave hold goes on while they outnumber us, up to 9s (game 104, 18:36)", function()
+	local R = rules()
+	-- now, untilAt, startedAt, freeKill, stronger, pressure, allies, hit
+	local keep, untilAt, why = R.LeaveHoldKeep(101, 103, 100, false, false, 5, 3, false)
+	T.eq(keep, true, "inside the 3s")
+	T.eq(untilAt, 103)
+	T.eq(why, "held")
+	T.eq(select(2, R.LeaveHoldKeep(101, 103, 100, false, false, 5, 3, true)), 104, "a hit renews the 3s")
+	keep, untilAt, why = R.LeaveHoldKeep(103, 103, 100, false, false, 5, 3, false)
+	T.eq(keep, true, "SB at 18:39: the five still there, the hold goes on")
+	T.eq(untilAt, 104)
+	T.eq(why, "extended")
+	T.eq((R.LeaveHoldKeep(109, 109, 100, false, false, 5, 3, false)), false, "9s from the leave: dropped")
+	T.eq((R.LeaveHoldKeep(103, 103, 100, false, true, 5, 3, false)), false, "our side stronger: no extension")
+	T.eq((R.LeaveHoldKeep(101, 103, 100, false, false, 3, 3, false)), false, "no longer outnumbered")
+	T.eq((R.LeaveHoldKeep(101, 103, 100, true, false, 5, 3, false)), false, "a free kill")
+	T.eq((R.LeaveHoldKeep(103, 103, nil, false, false, 5, 3, false)), false, "start unknown: no extension")
+	T.eq((R.LeaveHoldKeep(101, nil, 100, false, false, 5, 3, false)), false, "no hold")
+	local src = T.read("bots/mode_retreat_generic.lua")
+	T.ok(string.find(src, "bot._outnumberedLeaveAt = now", 1, true) ~= nil, "the leave start is kept")
+	T.ok(string.find(src, "leave-hold-extend", 1, true) ~= nil, "logged")
 end)
 
 -- Game 103 fix (#330 item 1): the laning creep-aggro retreat (tag 369) is held 2s from its start.

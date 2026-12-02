@@ -271,14 +271,67 @@ end
 --   visible   enemy heroes seen within PRE_HIT_RADIUS
 --   allies    our heroes near, the bot counted (as HardRetreatOutnumbered)
 --   stronger  Fu.WeAreStronger
+-- Game 104 fix (#330 item 30): PRE_HIT_RADIUS 1200 -> 1600. Of game 104's 21 leave=true lines, 8 ended in the bot's
+-- death within 10s, the pre-hit ones at toDie 1.4-2.2s: 1200 is inside the reach of Sniper and Lina, who hit from
+-- outside the count. 1600 is the radius the code base uses as the largest for GetNearbyHeroes (the engine caps the
+-- search there; unverified); the line is a choice.
 RetreatRules.PRE_HIT_HP = 0.6
-RetreatRules.PRE_HIT_RADIUS = 1200
+RetreatRules.PRE_HIT_RADIUS = 1600
 RetreatRules.PRE_HIT_MORE = 2
 function RetreatRules.PreHitLeave(hp, hit, visible, allies, stronger)
 	return (hp or 0) >= RetreatRules.PRE_HIT_HP
 		and not hit
 		and not stronger
 		and (visible or 0) >= (allies or 1) + RetreatRules.PRE_HIT_MORE
+end
+
+-- Leave on the time to die (game 104 fix, PR #330 items 5 and 30): the healthy rule and the pre-hit rule both wait for
+-- two more enemy heroes than ours, and in game 104 the bot read toDie 0.8-2.2s by then (8 of 21 leave=true lines dead
+-- within 10s). An attacking bot at PRE_HIT_HP or more, hit or not, now also leaves when the visible enemy heroes
+-- within PRE_HIT_RADIUS outnumber ours by FAST_DEATH_MORE and their estimated damage (GetEstimatedDamageToTarget over
+-- 3s, the same estimate as OutnumberedLeave's toDie) kills it in under FAST_DEATH_SECONDS, unless our side is
+-- stronger. The caller then asks OutnumberedLeave, so a kill in reach still stays. 4s is the plan's line, a choice.
+--   toDie     seconds for those enemy heroes to kill the bot
+RetreatRules.FAST_DEATH_SECONDS = 4
+RetreatRules.FAST_DEATH_MORE = 1
+-- The counts alone, before the caller pays for the damage estimate.
+function RetreatRules.FastDeathCounts(hp, visible, allies, stronger)
+	return (hp or 0) >= RetreatRules.PRE_HIT_HP
+		and not stronger
+		and (visible or 0) >= (allies or 1) + RetreatRules.FAST_DEATH_MORE
+end
+function RetreatRules.FastDeathLeave(hp, toDie, visible, allies, stronger)
+	return RetreatRules.FastDeathCounts(hp, visible, allies, stronger)
+		and toDie ~= nil
+		and toDie < RetreatRules.FAST_DEATH_SECONDS
+end
+
+-- The outnumbered leave's hold (mode_retreat_generic.lua: OUTNUMBERED_LEAVE_DESIRE for 3s, a hero hit renews it).
+-- Game 104, 18:36: Spirit Breaker left (why=pre-hit, 3 of ours against 5), the 3s ran out with the five still there,
+-- and at 18:39 he attacked again (attack 0.95). Now, once the 3s are over, the hold goes on in LEAVE_RENEW steps while
+-- the enemy heroes (seen, or last seen: vision flickers) still outnumber ours and our side is not stronger, up to
+-- LEAVE_HOLD_MAX seconds from the leave, so a 2 v 3 at our own tower does not pin a bot in retreat. Choices.
+--   untilAt   the hold's end; startedAt: when the leave started (nil: unknown, no extension)
+--   freeKill  the finish exemption; pressure: max(seen, last seen) enemy heroes; allies: ours, the bot counted
+--   hit       damaged by a hero in the last 2s
+-- Returns keep, the new untilAt, and why ("held", "extended"; nil when dropped).
+RetreatRules.LEAVE_HOLD = 3
+RetreatRules.LEAVE_RENEW = 1
+RetreatRules.LEAVE_HOLD_MAX = 9
+function RetreatRules.LeaveHoldKeep(now, untilAt, startedAt, freeKill, stronger, pressure, allies, hit)
+	if untilAt == nil or freeKill or (pressure or 0) <= (allies or 1) then
+		return false, nil, nil
+	end
+	if now < untilAt then
+		if hit then
+			untilAt = math.max(untilAt, now + RetreatRules.LEAVE_HOLD)
+		end
+		return true, untilAt, "held"
+	end
+	if stronger or startedAt == nil or now - startedAt >= RetreatRules.LEAVE_HOLD_MAX then
+		return false, nil, nil
+	end
+	return true, now + RetreatRules.LEAVE_RENEW, "extended"
 end
 
 -- The laning creep-aggro retreat (mode_retreat_generic.lua tag 369: in the laning phase, going on a hero with 4+ enemy

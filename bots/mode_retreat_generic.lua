@@ -524,32 +524,70 @@ local function HardRetreatDesire(lastStand)
 	-- A healthy break-off over attack (RetreatRules.OutnumberedLeave, below) keeps going for its 3s while the enemy
 	-- still outnumbers the bot, seen or last seen, unless a kill turns up: the healthy rule needs a hit in the last
 	-- 2s and two more enemies seen, and both lapse as soon as the bot walks off, which gave attack the fight back.
-	-- A hero hit renews the 3s.
+	-- A hero hit renews the 3s. Game 104 fix (#330 item 30): past the 3s it goes on in 1s steps, up to 9s from the leave,
+	-- while they still outnumber us and our side is not stronger (RetreatRules.LeaveHoldKeep; Spirit Breaker 18:36 left,
+	-- then attacked again at 18:39). [SHy-RETREAT] leave-hold-extend, at most every 3s.
 	if bot._outnumberedLeaveUntil ~= nil then
-		if now < bot._outnumberedLeaveUntil and not freeKill and pressure > alliesNearby then
-			if hit then
-				bot._outnumberedLeaveUntil = now + 3
+		local keepLeave, leaveUntil, keepWhy = RetreatRules.LeaveHoldKeep(
+			now,
+			bot._outnumberedLeaveUntil,
+			bot._outnumberedLeaveAt,
+			freeKill,
+			stronger,
+			pressure,
+			alliesNearby,
+			hit
+		)
+		if keepLeave then
+			bot._outnumberedLeaveUntil = leaveUntil
+			if keepWhy == "extended" and now >= (bot._leaveExtendLogAt or -999) then
+				bot._leaveExtendLogAt = now + 3
+				pcall(
+					print,
+					string.format(
+						"[SHy-RETREAT] t=%.0f %s leave-hold-extend pressure=%d visible=%d allies=%d age=%.1f hp=%.2f mode=%d",
+						now,
+						HeroName(),
+						pressure,
+						enemiesNearby,
+						alliesNearby,
+						now - (bot._outnumberedLeaveAt or now),
+						hpRatio,
+						activeMode or -1
+					)
+				)
 			end
 			return RetreatRules.OUTNUMBERED_LEAVE_DESIRE, 202
 		end
 		bot._outnumberedLeaveUntil = nil
+		bot._outnumberedLeaveAt = nil
 	end
 	local attacking = activeMode == BOT_MODE_ATTACK
 		or activeMode == BOT_MODE_TEAM_ROAM
 		or activeMode == BOT_MODE_ROAM
 		or Fu.IsGoingOnSomeone(bot)
-	-- Game 103 fix (#330 item 5): an attacking bot that sees enemy heroes >= allies + 2 within 1200 leaves before the
-	-- first hit (RetreatRules.PreHitLeave), then the healthy rule below asks OutnumberedLeave (a kill in reach stays).
-	local preHit = false
-	if not outnumbered and not freeKill and attacking and not hit and hpRatio >= RetreatRules.PRE_HIT_HP then
-		preHit = RetreatRules.PreHitLeave(
-			hpRatio,
-			hit,
-			Fu.GetEnemyCount(bot, RetreatRules.PRE_HIT_RADIUS),
-			alliesNearby,
-			stronger
-		)
-		outnumbered = preHit
+	-- Game 103 fix (#330 item 5): an attacking bot that sees enemy heroes >= allies + 2 within 1600 (1200 until game
+	-- 104) leaves before the first hit (RetreatRules.PreHitLeave). Game 104 fix (#330 item 30): hit or not, it also
+	-- leaves when they outnumber us by one and their estimated damage kills it in under 4s (RetreatRules.FastDeathLeave).
+	-- Then the healthy rule below asks OutnumberedLeave (a kill in reach stays). The damage estimate runs only when the
+	-- counts already say outnumbered.
+	local preHit, fastDeath = false, false
+	local farVisible, farToDie = -1, nil
+	if not outnumbered and not freeKill and attacking and not stronger and hpRatio >= RetreatRules.PRE_HIT_HP then
+		farVisible = Fu.GetEnemyCount(bot, RetreatRules.PRE_HIT_RADIUS)
+		preHit = RetreatRules.PreHitLeave(hpRatio, hit, farVisible, alliesNearby, stronger)
+		if not preHit and RetreatRules.FastDeathCounts(hpRatio, farVisible, alliesNearby, stronger) then
+			local farIncoming = 0
+			for _, enemyHero in pairs(bot:GetNearbyHeroes(RetreatRules.PRE_HIT_RADIUS, true, BOT_MODE_NONE) or {}) do
+				if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) then
+					farIncoming = farIncoming
+						+ (enemyHero:GetEstimatedDamageToTarget(true, bot, 3.0, DAMAGE_TYPE_ALL) or 0)
+				end
+			end
+			farToDie = (botHealth or bot:GetHealth()) / math.max(1, farIncoming / 3)
+			fastDeath = RetreatRules.FastDeathLeave(hpRatio, farToDie, farVisible, alliesNearby, stronger)
+		end
+		outnumbered = preHit or fastDeath
 	end
 	local holding = bot._hardRetreatUntil ~= nil and now < bot._hardRetreatUntil and activeMode == BOT_MODE_RETREAT
 	if freeKill or not outnumbered or not attacking and not holding then
@@ -627,21 +665,25 @@ local function HardRetreatDesire(lastStand)
 		end
 		toKill = target:GetHealth() / math.max(1, teamDamage / 3)
 	end
-	local incoming = 0
-	for _, enemyHero in pairs(bot:GetNearbyHeroes(1400, true, BOT_MODE_NONE) or {}) do
-		if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) then
-			incoming = incoming + (enemyHero:GetEstimatedDamageToTarget(true, bot, 3.0, DAMAGE_TYPE_ALL) or 0)
+	-- The fast-death read already has the estimate (within 1600); the others count within 1400.
+	toDie = farToDie
+	if toDie == nil then
+		local incoming = 0
+		for _, enemyHero in pairs(bot:GetNearbyHeroes(1400, true, BOT_MODE_NONE) or {}) do
+			if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) then
+				incoming = incoming + (enemyHero:GetEstimatedDamageToTarget(true, bot, 3.0, DAMAGE_TYPE_ALL) or 0)
+			end
 		end
+		toDie = (botHealth or bot:GetHealth()) / math.max(1, incoming / 3)
 	end
-	toDie = (botHealth or bot:GetHealth()) / math.max(1, incoming / 3)
 	local leave, leaveWhy = RetreatRules.OutnumberedLeave(toKill, toDie)
-	if preHit then
+	if preHit or fastDeath then
 		if not leave then
-			-- A kill in reach: the pre-hit rule does not take the fight away (and sets no hold).
+			-- A kill in reach: the pre-hit and fast-death rules do not take the fight away (and set no hold).
 			bot._hardRetreatUntil = nil
 			return 0, 201
 		end
-		leaveWhy = "pre-hit"
+		leaveWhy = fastDeath and "fast-death" or "pre-hit"
 	end
 	-- Every 3s, or when the verdict changes (at most once a second).
 	if
@@ -654,7 +696,7 @@ local function HardRetreatDesire(lastStand)
 		pcall(
 			print,
 			string.format(
-				"[SHy-RETREAT] t=%.0f %s hard-retreat healthy-outnumbered hp=%.2f allies=%d visible=%d hit=%s leave=%s why=%s toKill=%.1f toDie=%.1f target=%s mode=%d",
+				"[SHy-RETREAT] t=%.0f %s hard-retreat healthy-outnumbered hp=%.2f allies=%d visible=%d hit=%s leave=%s why=%s toKill=%.1f toDie=%.1f target=%s mode=%d far=%d",
 				now,
 				HeroName(),
 				hpRatio,
@@ -666,12 +708,14 @@ local function HardRetreatDesire(lastStand)
 				toKill or -1,
 				toDie,
 				Fu.IsValidHero(target) and (string.gsub(target:GetUnitName(), "npc_dota_hero_", "")) or "none",
-				activeMode or -1
+				activeMode or -1,
+				farVisible
 			)
 		)
 	end
 	if leave then
-		bot._outnumberedLeaveUntil = now + 3
+		bot._outnumberedLeaveUntil = now + RetreatRules.LEAVE_HOLD
+		bot._outnumberedLeaveAt = now
 		return RetreatRules.OUTNUMBERED_LEAVE_DESIRE, 201
 	end
 	return BOT_MODE_DESIRE_ABSOLUTE, 201
