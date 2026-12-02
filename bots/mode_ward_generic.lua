@@ -269,6 +269,8 @@ local function AnnounceWard(kind)
 end
 function GetDesire()
 	DumpWards()
+	-- PROBE, remove before merge (#293): which ActionImmediate_Ping third argument shows on the minimap.
+	pcall(Stack.PingProbe, bot)
 	if ShouldSkipBotThink(GetBot()) then
 		return 0
 	end

@@ -436,6 +436,55 @@ function Stack.IsActive(bot)
 	return bot._stack ~= nil
 end
 
+-- PROBE, remove before merge (#293, game 103 review): the maintainer never sees the stack ping
+-- (ActionImmediate_Ping(x, y, true)), only the tower-defence ping (defend.lua, ActionImmediate_Ping(x, y, false)).
+-- Once per game, from -1:15: the lowest team slot that is an alive bot pings its own top T1 with true, then 2 s later
+-- its own bottom T1 with false. A human watches which shows on the minimap and how each looks.
+-- [SHy-STACK] ping-probe kind=true|false at=top|bot
+local pingProbe = {}
+function Stack.PingProbe(bot)
+	local now = DotaTime()
+	if now < -75 or now > -55 then
+		return
+	end
+	local team = GetTeam()
+	local st = pingProbe[team]
+	if st == nil then
+		local chosen = nil
+		for i = 1, 5 do
+			local member = GetTeamMember(i)
+			if member ~= nil and member:IsAlive() and member:IsBot() then
+				chosen = member
+				break
+			end
+		end
+		if chosen ~= bot then
+			return
+		end
+		st = { bot = bot, step = 0 }
+		pingProbe[team] = st
+	end
+	if st.bot ~= bot or st.step >= 2 or st.step == 1 and now - st.at < 2 then
+		return
+	end
+	local danger = st.step == 0
+	local tower = GetTower(team, danger and TOWER_TOP_1 or TOWER_BOT_1)
+	local loc = tower ~= nil and tower:GetLocation() or bot:GetLocation()
+	bot:ActionImmediate_Ping(loc.x, loc.y, danger)
+	st.step = st.step + 1
+	st.at = now
+	Log(
+		"[SHy-STACK] t=%.0f %s ping-probe kind=%s at=%s x=%d y=%d tower=%s",
+		now,
+		HeroName(bot),
+		tostring(danger),
+		danger and "top" or "bot",
+		math.floor(loc.x),
+		math.floor(loc.y),
+		tower ~= nil and "yes" or "no"
+	)
+end
+
 -- True for Rules.ABORT_HOLD s after a partner abort: the ward mode stays off (no ward trip, no new stack), so the
 -- laning mode takes the support back to its core. [SHy-STACK] abort-hold once per abort, when it first holds.
 function Stack.AbortHold(bot)
