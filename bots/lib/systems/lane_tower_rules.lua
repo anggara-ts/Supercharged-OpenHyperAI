@@ -323,17 +323,26 @@ end
 -- The last-hit exemption, once per creep (game 102, #223): a core's step waits for its own last-hit swing only while
 -- that swing is really going out (a wind-up running or its release decided, never a hold after a cancel), and only
 -- for the first swing on a creep: the timing cancelled the same last hit again and again for 10s (since=10.20 why=
--- survives) and every swing would have kept him in the wave. grace: the previous answer's memory ({ creep, swing },
--- nil at first); creep: the creep of the swing going out now (nil: none); swing: that swing's id (its wind-up start).
--- Returns exempt, the new grace.
+-- survives) and every swing would have kept him in the wave. grace: the memory of earlier answers (creep -> the first
+-- exempted swing's id, size = entries; nil at first), one entry per creep so two creeps taking turns do not reset
+-- each other; it starts over after AGGRO_GRACE_KEEP creeps. creep: the creep of the swing going out now (nil: none);
+-- swing: that swing's id (its wind-up start). Returns exempt, the grace to keep.
+LaneTowerRules.AGGRO_GRACE_KEEP = 16
 function LaneTowerRules.AggroLhGrace(grace, creep, swing)
+	grace = grace or { size = 0 }
 	if creep == nil then
 		return false, grace
 	end
-	if grace == nil or grace.creep ~= creep then
-		return true, { creep = creep, swing = swing }
+	local first = grace[creep]
+	if first == nil then
+		if grace.size >= LaneTowerRules.AGGRO_GRACE_KEEP then
+			grace = { size = 0 }
+		end
+		grace[creep] = swing
+		grace.size = grace.size + 1
+		return true, grace
 	end
-	return grace.swing == swing, grace
+	return first == swing, grace
 end
 
 -- The creeps' share of max HP taken in the last AGGRO_LOSS_WINDOW s: samples { t, hp } oldest first, the newest now;

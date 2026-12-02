@@ -674,9 +674,11 @@ function X.Arm(bot, creep, info)
 	if st == nil or st.creep ~= creep then
 		-- The creep's cancels so far (game 102: Sniper's timing was dropped and re-armed after every cancel, so n=1 in
 		-- each of 15 cancels in a minute and MAX_EARLY_RESTARTS never applied).
-		local memory = bot._lhtCreepCancels
-		local cancels = memory ~= nil and memory.creep == creep and memory.n or 0
-		st = { creep = creep, cancels = cancels, lastAttackSeen = bot:GetLastAttackTime() }
+		st = {
+			creep = creep,
+			cancels = X.CreepMemory(bot, "_lhtCreepCancels", creep) or 0,
+			lastAttackSeen = bot:GetLastAttackTime(),
+		}
 		bot._lhTiming = st
 	end
 	st.armedAt = now
@@ -744,9 +746,33 @@ function X.Clear(bot)
 	bot._lhTiming = nil
 end
 
+-- Per-creep memory on the bot (#223, game 102): field -> { [creep] = { value, at } }, one entry per creep so two creeps
+-- do not reset each other. An entry older than CREEP_MEMORY seconds is gone (a lane creep dies long before); expired
+-- and removed handles are pruned on every write.
+local CREEP_MEMORY = 20
+function X.CreepMemory(bot, field, creep)
+	local memory = bot[field]
+	local entry = memory ~= nil and creep ~= nil and memory[creep] or nil
+	if entry == nil or GameTime() - entry.at > CREEP_MEMORY then
+		return nil
+	end
+	return entry.value
+end
+local function rememberCreep(bot, field, creep, value)
+	local now = GameTime()
+	local memory = bot[field] or {}
+	for unit, entry in pairs(memory) do
+		if now - entry.at > CREEP_MEMORY or unit:IsNull() then
+			memory[unit] = nil
+		end
+	end
+	memory[creep] = { value = value, at = now }
+	bot[field] = memory
+end
+
 -- The creep was dropped under creep aggro (#223, game 102): the pick takes it again only as a sure hit, no early swing.
 function X.Dropped(bot, creep)
-	return creep ~= nil and bot._lhtDropped == creep
+	return X.CreepMemory(bot, "_lhtDropped", creep) == true
 end
 
 -- Enemy lane creeps attacking the bot now (0 unless a creep hit it in the last 1.5s; the radius is
@@ -770,26 +796,28 @@ end
 -- step can then run) and the pick takes it again only as a sure hit. True when dropped. [SHy-LH] cancel-drop why=aggro,
 -- every 3s per bot at most.
 local function dropUnderAggro(bot, st)
-	-- The creep scan only once the cancels can drop it (a hold runs every frame).
-	if not Rules.CancelDrop(st.cancels, 1) then
+	-- The creep scan only once the cancels can drop it (a hold runs every frame). Not a support's backup hit: its
+	-- path never reads X.Dropped, and its own step out of aggro has no gate.
+	if st.backupCore ~= nil or not Rules.CancelDrop(st.cancels, 1) then
 		return false
 	end
 	local attackers = creepsOnBot(bot)
 	if not Rules.CancelDrop(st.cancels, attackers) then
 		return false
 	end
-	bot._lhtDropped = st.creep
+	rememberCreep(bot, "_lhtDropped", st.creep, true)
 	bot._lhTiming = nil
 	throttledLog(
 		bot,
 		"canceldrop",
-		"[SHy-LH] t=%.0f %s cancel-drop why=aggro creep-hp=%d cancels=%d attackers=%d hp=%.2f",
+		"[SHy-LH] t=%.0f %s cancel-drop why=aggro creep-hp=%d cancels=%d attackers=%d hp=%.2f pos=%d",
 		DotaTime(),
 		heroName(bot),
 		st.creep:GetHealth(),
 		st.cancels,
 		attackers,
-		bot:GetHealth() / math.max(1, bot:GetMaxHealth())
+		bot:GetHealth() / math.max(1, bot:GetMaxHealth()),
+		Fu.GetPosition(bot)
 	)
 	return true
 end
@@ -805,7 +833,7 @@ local function cancelSwing(bot, st, now, pointAt, predictedHp, ourHit, remaining
 		bot:Action_ClearActions(true)
 	end
 	st.cancels = st.cancels + 1
-	bot._lhtCreepCancels = { creep = st.creep, n = st.cancels }
+	rememberCreep(bot, "_lhtCreepCancels", st.creep, st.cancels)
 	st.phase = "hold"
 	st.cancelAt = now
 	st.cancelPointAt = pointAt
