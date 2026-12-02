@@ -3528,9 +3528,9 @@ function Push.WindowT4(lane)
 end
 -- The fort window (#12, game 102 t=1827: `window-lane lane=3 ... target=badguys_fort`, and the same second every
 -- pusher's pickPushTarget on lane 2 went for badguys_tower3_top 1700 away). While the advantage window's lane target is
--- the Ancient, or a running strength push's target is, the Ancient is returned on every lane (it is every lane's last
--- building, and the pushers' lane was not yet the window lane); the second value names the window (adv / strength).
--- Else nil.
+-- the Ancient, the Ancient is returned on every lane (it is every lane's last building, and the pushers' lane was not
+-- yet the window lane); else nil. A strength push on the Ancient alone does not count: it runs with every enemy alive,
+-- where the barracks may come first (#316, TempoRules.BaseTowerCost).
 function Push.WindowFort()
 	local adv = advantageByTeam[GetTeam()]
 	if
@@ -3540,11 +3540,7 @@ function Push.WindowFort()
 		and Push.IsBuildingStanding(adv.laneTarget)
 		and PushRules.IsFortName(adv.laneTarget:GetUnitName())
 	then
-		return adv.laneTarget, "adv"
-	end
-	local _, hintTarget = Push.StrengthLaneHint({})
-	if Push.IsBuildingStanding(hintTarget) and PushRules.IsFortName(hintTarget:GetUnitName()) then
-		return hintTarget, "strength"
+		return adv.laneTarget
 	end
 	return nil
 end

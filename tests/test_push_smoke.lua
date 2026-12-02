@@ -245,3 +245,69 @@ T.test("push: a lone bot walks to this lane's push group instead of dropping (al
 	T.ok(ok, tostring(err))
 	T.eq(bot._pushGate, "alone", "no group: dropped as alone")
 end)
+
+T.test("push: the fort window and the kept window run on the stub (game 102 t=1827-1835)", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich" })
+	T.stub.time = 1835
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local bot = GetBot()
+	local ancient = GetAncient(GetOpposingTeam())
+	local at = ancient:GetLocation()
+	T.ok(Push.FortOpen(ancient), "the Ancient is open")
+	-- A T3 on the walk from the top lane, and one 2000 off it.
+	bot._loc = Vector(at.x - 3500, at.y + 900, 0)
+	local function tower(x, y)
+		local unit = T.stub.newUnit({
+			name = "npc_dota_badguys_tower3_top",
+			team = GetOpposingTeam(),
+			loc = Vector(x, y, 0),
+			hero = false,
+		})
+		unit.GetAttackRange = function()
+			return 700
+		end
+		return unit
+	end
+	local ok, err = pcall(function()
+		T.eq(select(2, Push.FortWindowAllowsUnit(bot, ancient, ancient, true)), "fort", "the Ancient")
+		local onPath = tower(at.x - 2500, at.y + 800)
+		T.eq(select(2, Push.FortWindowAllowsUnit(bot, ancient, onPath, true)), "blocks", "a tower on the walk")
+		local offPath = tower(at.x - 2500, at.y - 1500)
+		T.eq(select(2, Push.FortWindowAllowsUnit(bot, ancient, offPath, true)), "skip", "a tower off the walk")
+		T.eq(select(2, Push.FortWindowAllowsUnit(bot, ancient, offPath, false)), "backdoor", "Ancient protected")
+		Push.LogFortWindow(bot, "skip", offPath, ancient)
+		Push.LogFortWindow(bot, "blocks", onPath, ancient)
+		Push.WindowFort()
+	end)
+	T.ok(ok, tostring(err))
+	-- The keep: three of ours at their Ancient, 5 alive against 2.
+	local ourTeam = T.stub.teams[GetTeam()]
+	for i = 1, 3 do
+		ourTeam[i]._loc = Vector(at.x - 300 * i, at.y, 0)
+	end
+	local advantage = { desire = 0.9, why = "wipe" }
+	local input = { alliesAlive = 5, enemiesAlive = 2, now = 1835 }
+	local desire, why
+	ok, err = pcall(function()
+		desire, why = Push.AdvantageKeep(advantage, input, "none")
+	end)
+	T.ok(ok, tostring(err))
+	T.eq(desire, 0.8, "kept")
+	T.eq(why, "keep", "why=keep")
+	input.enemiesAlive = 4
+	advantage.desire, advantage.why = desire, why
+	desire, why = Push.AdvantageKeep(advantage, input, "none")
+	T.eq(desire, nil, "5/4: ends")
+	T.eq(why, "none", "why unchanged")
+	local function printed(pattern)
+		for _, line in ipairs(T.stub.printed) do
+			if string.find(tostring(line), pattern, 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+	T.ok(printed("fort-window-skip skipped=badguys_tower3_top"), "fort-window-skip line")
+	T.ok(printed("fort-window-pass why=blocks target=badguys_tower3_top"), "fort-window-pass line")
+	T.ok(printed("advantage-keep why=ancient was=wipe alive=5/2"), "advantage-keep line")
+end)

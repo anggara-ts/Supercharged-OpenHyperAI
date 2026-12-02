@@ -296,10 +296,10 @@ end
 
 -- The fort window (#12, game 102 t=1827: `window-lane ... target=badguys_fort`, and in the same second every pusher went
 -- `step=approach-target target=badguys_tower3_top`, a 214 HP T3 about 1700 away, while the Ancient was open with all
--- five Dire heroes dead or respawning). While a window's target is the Ancient (push.lua Push.WindowFort), the push's
--- target is the Ancient. Another building only when the Ancient still has backdoor protection (s.ancientOpen false) or
--- when it is a tower whose attack covers the walk to the Ancient (s.blocksPath, PushRules.BlocksPath). Returns
--- allowed, why ("fort" / "backdoor" / "blocks" / "skip").
+-- five Dire heroes dead or respawning). While the advantage window's target is the Ancient (push.lua Push.WindowFort),
+-- the push's target is the Ancient. Another building only when the Ancient still has backdoor protection
+-- (s.ancientOpen false) or when it is a tower whose attack covers the walk to the Ancient (s.blocksPath,
+-- PushRules.BlocksPath). Returns allowed, why ("fort" / "backdoor" / "blocks" / "skip").
 function PushRules.IsFortName(name)
 	return type(name) == "string" and string.find(name, "_fort", 1, true) ~= nil
 end
