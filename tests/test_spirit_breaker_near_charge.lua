@@ -161,7 +161,10 @@ T.test("spirit breaker: creep charges are logged, and skipped for push and farm 
 		T.eq(X.CreepCharge("farm", creep), false, "an enemy hero seen 1100 away: no farm charge")
 		local lines = printed("charge-skip why=enemy-near kind=farm")
 		T.eq(#lines, 1, "the skip line")
-		T.ok(lines[1] ~= nil and string.find(lines[1], "seen=1 seenDist=1100", 1, true) ~= nil, tostring(lines[1]))
+		T.ok(
+			lines[1] ~= nil and string.find(lines[1], "enemiesSeen=1 enemyDist=1100", 1, true) ~= nil,
+			tostring(lines[1])
+		)
 		T.eq(X.CreepCharge("escape", creep), true, "the escape charge is never skipped")
 	end)
 end)

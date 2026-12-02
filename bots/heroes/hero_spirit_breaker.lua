@@ -1176,10 +1176,11 @@ function X.LogChannelCharge(target)
 end
 -- #136 game 102: the creep and neutral charges printed no charge line (7 lane-creep charges and a kobold charge 10s
 -- before the 22:41 death showed only charge-wait lines). Every charge at a creep, Roshan or a Tormentor now logs
--- [SHy-SB] t= spirit_breaker charge why=push|farm|escape|laning|roshan|tormentor target= dist= seen= seenDist= hp=
--- (at most once per 3s). A push or farm charge is skipped while an enemy hero was seen within 2000 of him in the last
--- 5s (ChargeRules.CreepChargeSkipWhy): charge-skip why=enemy-near kind=push|farm target= seen= seenDist= hp= (at most
--- once per 5s). seen= counts the enemy heroes seen in that window within 2000; seenDist= the nearest (-1: none).
+-- [SHy-SB] t= spirit_breaker charge why=push|farm|escape|laning|roshan|tormentor target= dist= enemiesSeen=
+-- enemyDist= hp= (at most once per 3s). A push or farm charge is skipped while an enemy hero was seen within 2000 of
+-- him in the last 5s (ChargeRules.CreepChargeSkipWhy): charge-skip why=enemy-near kind=push|farm target= enemiesSeen=
+-- enemyDist= hp= (at most once per 5s). enemiesSeen= counts the enemy heroes seen in that window within 2000;
+-- enemyDist= the nearest one seen (-1: none).
 local creepChargeLog = { at = -99, skipAt = -99 }
 function X.SeenEnemyHeroesNear(radius, seconds)
 	local count, nearest = 0, nil
@@ -1213,7 +1214,7 @@ function X.CreepCharge(kind, target)
 			creepChargeLog.skipAt = now
 			print(
 				string.format(
-					"[SHy-SB] t=%.0f spirit_breaker charge-skip why=%s kind=%s target=%s seen=%d seenDist=%d hp=%.2f",
+					"[SHy-SB] t=%.0f spirit_breaker charge-skip why=%s kind=%s target=%s enemiesSeen=%d enemyDist=%d hp=%.2f",
 					now,
 					why,
 					kind,
@@ -1230,7 +1231,7 @@ function X.CreepCharge(kind, target)
 		creepChargeLog.at = now
 		print(
 			string.format(
-				"[SHy-SB] t=%.0f spirit_breaker charge why=%s target=%s dist=%d seen=%d seenDist=%d hp=%.2f",
+				"[SHy-SB] t=%.0f spirit_breaker charge why=%s target=%s dist=%d enemiesSeen=%d enemyDist=%d hp=%.2f",
 				now,
 				kind,
 				shortName(target),
