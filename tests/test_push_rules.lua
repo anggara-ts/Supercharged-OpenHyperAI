@@ -1003,3 +1003,51 @@ T.test("game 101: finish block, T4 window, gather lane margin, pull-out, push st
 	T.eq(hold({ creepHit = true }), "creeps", "creeps hit a walking bot")
 	T.eq(hold({ creepHit = true, order = "attack", unitOk = true }), "hold", "an attack holds under creep hits")
 end)
+
+T.test("game 102: fort window takes only the Ancient, a kept window at their Ancient", function()
+	local R = rules()
+	-- t=1827: the window target became badguys_fort and the pushers went for badguys_tower3_top 1700 away.
+	local function allows(s)
+		return select(2, R.FortWindowAllows(s))
+	end
+	T.eq(allows({ name = "npc_dota_badguys_fort", ancientOpen = true }), "fort", "the Ancient")
+	T.eq(allows({ name = "npc_dota_badguys_tower3_top", ancientOpen = true }), "skip", "a T3 out of the way: no")
+	T.eq(allows({ name = "npc_dota_badguys_fillers", ancientOpen = true }), "skip", "a filler: no")
+	T.eq(allows({ name = "npc_dota_badguys_tower3_top", ancientOpen = false }), "backdoor", "Ancient protected: yes")
+	T.eq(
+		allows({ name = "npc_dota_badguys_tower3_top", ancientOpen = true, blocksPath = true }),
+		"blocks",
+		"in the way"
+	)
+	T.ok(R.IsFortName("npc_dota_goodguys_fort") and not R.IsFortName("npc_dota_goodguys_tower4"), "fort names")
+	-- Rounded positions: the Ancient at 5500,4900; Lina stood at 4368,4231 at t=1827 with the top T3 behind her.
+	T.ok(not R.BlocksPath(4368, 4231, 5500, 4900, 3000, 5700, 700), "a T3 behind the hero does not block")
+	T.ok(R.BlocksPath(2000, 5800, 5500, 4900, 3000, 5700, 700), "a T3 on the walk from the top lane blocks")
+	T.ok(not R.BlocksPath(2000, 5800, 5500, 4900, 3000, 3500, 700), "a tower 2000 off the walk does not")
+	T.ok(not R.BlocksPath(4000, 4000, 4000, 4000, 4100, 4100, 700), "already at the Ancient: nothing blocks")
+	-- t=1835: advantage-end why=respawn with alive=5/2 (dead=1: KillWindow leaves out the ones 5s from respawn).
+	local s = {
+		wasOpen = true,
+		alliesAlive = 5,
+		enemiesAlive = 2,
+		ancientOpen = true,
+		alliesNearAncient = 3,
+	}
+	T.ok(R.AdvantageKeep(s), "5/2 at the open Ancient: kept")
+	s.enemiesAlive = 3
+	T.ok(R.AdvantageKeep(s), "5/3: kept")
+	s.enemiesAlive = 4
+	T.ok(not R.AdvantageKeep(s), "5/4 (t=1840): ends")
+	s.enemiesAlive = 2
+	s.wasOpen = false
+	T.ok(not R.AdvantageKeep(s), "no window open: never opens one")
+	s.wasOpen = true
+	s.baseThreat = true
+	T.ok(not R.AdvantageKeep(s), "our base threatened: ends")
+	s.baseThreat = nil
+	s.ancientOpen = false
+	T.ok(not R.AdvantageKeep(s), "Ancient invulnerable: ends")
+	s.ancientOpen = true
+	s.alliesNearAncient = 1
+	T.ok(not R.AdvantageKeep(s), "one hero at the Ancient: ends")
+end)

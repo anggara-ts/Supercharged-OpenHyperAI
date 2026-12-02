@@ -294,6 +294,63 @@ function PushRules.T4WindowAllows(name, hpRatio)
 	return string.find(name, "rax", 1, true) ~= nil and (hpRatio or 1) < 1
 end
 
+-- The fort window (#12, game 102 t=1827: `window-lane ... target=badguys_fort`, and in the same second every pusher went
+-- `step=approach-target target=badguys_tower3_top`, a 214 HP T3 about 1700 away, while the Ancient was open with all
+-- five Dire heroes dead or respawning). While a window's target is the Ancient (push.lua Push.WindowFort), the push's
+-- target is the Ancient. Another building only when the Ancient still has backdoor protection (s.ancientOpen false) or
+-- when it is a tower whose attack covers the walk to the Ancient (s.blocksPath, PushRules.BlocksPath). Returns
+-- allowed, why ("fort" / "backdoor" / "blocks" / "skip").
+function PushRules.IsFortName(name)
+	return type(name) == "string" and string.find(name, "_fort", 1, true) ~= nil
+end
+function PushRules.FortWindowAllows(s)
+	if s == nil or PushRules.IsFortName(s.name) then
+		return true, "fort"
+	end
+	if not s.ancientOpen then
+		return true, "backdoor"
+	end
+	if s.blocksPath then
+		return true, "blocks"
+	end
+	return false, "skip"
+end
+-- Does a tower at (tx, ty) with attack range `range` cover the straight walk from the hero (bx, by) to the Ancient
+-- (ax, ay)? Only a tower nearer to the hero than the Ancient, whose distance to that segment is within range + 100
+-- (a hero's hull and a step).
+function PushRules.BlocksPath(bx, by, ax, ay, tx, ty, range)
+	local dx, dy = ax - bx, ay - by
+	local lengthSq = dx * dx + dy * dy
+	local towerDistSq = (tx - bx) * (tx - bx) + (ty - by) * (ty - by)
+	if towerDistSq >= lengthSq then
+		return false
+	end
+	local along = lengthSq > 0 and math.max(0, math.min(1, ((tx - bx) * dx + (ty - by) * dy) / lengthSq)) or 0
+	local px, py = bx + along * dx, by + along * dy
+	local offSq = (tx - px) * (tx - px) + (ty - py) * (ty - py)
+	local reach = (range or 700) + 100
+	return offSq <= reach * reach
+end
+
+-- Keep an advantage window after a respawn (#12, game 102 t=1835: `advantage-end why=respawn ... alive=5/2` with the
+-- Ancient at 0.87 and both T4s down; the push went to the top barracks and the enemy got back to five). A window that
+-- was open on the previous read stays while we have 2 or more heroes alive than they do, the Ancient can be attacked
+-- and at least ADVANTAGE_KEEP_NEAR of our heroes stand within ADVANTAGE_KEEP_RADIUS of it. It never opens a window.
+--   s.wasOpen, s.alliesAlive, s.enemiesAlive (the live counts: KillWindow's `dead` leaves out enemies 5s or less from
+--   their respawn), s.baseThreat, s.ancientOpen, s.alliesNearAncient
+PushRules.ADVANTAGE_KEEP_RADIUS = 1500
+PushRules.ADVANTAGE_KEEP_NEAR = 2
+PushRules.ADVANTAGE_KEEP_DESIRE = 0.8
+function PushRules.AdvantageKeep(s)
+	if s == nil or not s.wasOpen or s.baseThreat or not s.ancientOpen then
+		return false
+	end
+	if (s.alliesAlive or 0) < (s.enemiesAlive or 5) + 2 then
+		return false
+	end
+	return (s.alliesNearAncient or 0) >= PushRules.ADVANTAGE_KEEP_NEAR
+end
+
 -- A push's hero target behind an enemy tower (#12, game 068 16:52-16:58: push's hit-hero step walked Clinkz past
 -- Radiant's mid T2 toward Alchemist 1006 away; he died next to the tower. Game 069 22:48: Undying stood 1064 from
 -- Dire's mid T2, outside range + 150, and Alchemist and Axe chased him past it up to the T3 and died). Covered: the

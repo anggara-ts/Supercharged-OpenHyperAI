@@ -175,6 +175,12 @@ local function ReadAdvantage(gameState, bot)
 		enemyHeroes = #(GetTeamPlayers(GetOpposingTeam()) or {}),
 	}
 	local desire, why = PushRules.Advantage(input)
+	if desire ~= nil then
+		advantage.keeping = nil
+	elseif advantage.desire ~= nil then
+		-- A running window stays after a respawn while we are 2+ up next to their open Ancient (Push.AdvantageKeep).
+		desire, why = Push.AdvantageKeep(advantage, input, why)
+	end
 	local was = advantage.desire
 	if (desire ~= nil) ~= (was ~= nil) then
 		-- A new window (or its end) frees the window's lane lock (WindowLane). An end keeps the lane for
@@ -196,6 +202,9 @@ local function ReadAdvantage(gameState, bot)
 				endWhy = "our-deaths"
 			elseif KillWindow.Tick().buyback then
 				endWhy = "buyback"
+			elseif advantage.why == "keep" then
+				-- A kept window (Push.AdvantageKeep) whose lead, Ancient or heroes at it went.
+				endWhy = "keep-lost"
 			else
 				endWhy = "respawn"
 			end
@@ -227,6 +236,47 @@ local function ReadAdvantage(gameState, bot)
 	advantage.minLeft = minLeft
 	advantage.names = names
 	return advantage
+end
+-- Keep the advantage window after a respawn (#12, game 102 t=1835: `advantage-end why=respawn ... alive=5/2` with the
+-- Ancient at 0.87; PushRules.AdvantageKeep). Read only when PushRules.Advantage closed a running window. Returns
+-- PushRules.ADVANTAGE_KEEP_DESIRE, "keep" while kept, else nil and `why` unchanged. Line (per team, when a keep
+-- starts): advantage-keep why=ancient was= alive= anc= near=.
+function Push.AdvantageKeep(advantage, input, why)
+	local ancient = GetAncient(GetOpposingTeam())
+	local ancientOpen = Push.IsBuildingStanding(ancient) and not ancient:IsInvulnerable()
+	local near = 0
+	if ancientOpen then
+		near = #(Fu.GetAlliesNearLoc(ancient:GetLocation(), PushRules.ADVANTAGE_KEEP_RADIUS) or {})
+	end
+	local keep = PushRules.AdvantageKeep({
+		wasOpen = advantage.desire ~= nil,
+		alliesAlive = input.alliesAlive,
+		enemiesAlive = input.enemiesAlive,
+		baseThreat = input.baseThreat,
+		ancientOpen = ancientOpen,
+		alliesNearAncient = near,
+	})
+	if not keep then
+		advantage.keeping = nil
+		return nil, why
+	end
+	if not advantage.keeping then
+		advantage.keeping = true
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s advantage-keep why=ancient was=%s alive=%d/%d anc=%.2f near=%d",
+				input.now or DotaTime(),
+				GetTeam() == TEAM_DIRE and "dire" or "radiant",
+				tostring(advantage.why),
+				input.alliesAlive or 0,
+				input.enemiesAlive or 0,
+				ancient:GetHealth() / math.max(1, ancient:GetMaxHealth()),
+				near
+			)
+		)
+	end
+	return PushRules.ADVANTAGE_KEEP_DESIRE, "keep"
 end
 -- The team's advantage window is running (for bots/lib/systems/roshan_window.lua's peek): read within the last 2s.
 function Push.AdvantageActive(team)
@@ -1116,7 +1166,8 @@ function Push.GetPushDesireHelper(bot, lane)
 	-- A bot of an allowed group push gathers below their high ground instead of being cut to 0.15 (PushRules.HgGather,
 	-- game 068 52:33-54:00): an advantage window, or a joiner of an all-alive push whose group the fewer-than-alive cap
 	-- would let up (their Ancient open and us ahead).
-	local hgAllies = (advDesire ~= nil and (adv.dead or 0) >= 2) and 2 or 3
+	-- A kept window (Push.AdvantageKeep: 2+ more of ours alive, at their open Ancient) counts as such a window.
+	local hgAllies = (advDesire ~= nil and ((adv.dead or 0) >= 2 or adv.why == "keep")) and 2 or 3
 	local hgMode = "none"
 	if isNearEnemyFountain and gameState.aliveEnemyCount > 0 then
 		hgMode = ReadHgGather(bot, lane, {
@@ -3370,6 +3421,18 @@ local function pickPushTarget(bot, lane, targetLocation)
 	if lockedTarget ~= nil and windowT4 ~= nil and not Push.T4WindowAllowsUnit(lockedTarget) then
 		lockedTarget, lock.target, lock.lockUntil = nil, nil, nil
 	end
+	-- In a fort window (Push.WindowFort, any lane) only the Ancient, unless it still has backdoor protection or a tower
+	-- covers the walk to it (Push.FortWindowAllowsUnit); a lock on anything else is dropped.
+	local windowFort = Push.WindowFort()
+	local fortOpen = windowFort ~= nil and Push.FortOpen(windowFort)
+	local fortCost, fortPassWhy = nil, nil
+	if
+		lockedTarget ~= nil
+		and windowFort ~= nil
+		and not Push.FortWindowAllowsUnit(bot, windowFort, lockedTarget, fortOpen)
+	then
+		lockedTarget, lock.target, lock.lockUntil = nil, nil, nil
+	end
 	if lockedTarget and isAttackableBuilding(lockedTarget) and now < (lock.lockUntil or 0) then
 		return lockedTarget
 	end
@@ -3387,10 +3450,27 @@ local function pickPushTarget(bot, lane, targetLocation)
 			end
 			cost = math.huge
 		end
+		local fortWhy = nil
+		if windowFort ~= nil and cost < math.huge then
+			local fortAllowed
+			fortAllowed, fortWhy = Push.FortWindowAllowsUnit(bot, windowFort, building, fortOpen)
+			if not fortAllowed then
+				-- Logged only for a building that would have beaten the Ancient.
+				fortCost = fortCost or getBuildingCost(bot, windowFort, targetLocation)
+				if cost < fortCost then
+					Push.LogFortWindow(bot, "skip", building, windowFort)
+				end
+				cost = math.huge
+			end
+		end
 		if cost < bestCost then
 			bestBuilding = building
 			bestCost = cost
+			fortPassWhy = fortWhy
 		end
+	end
+	if bestBuilding ~= nil and fortPassWhy ~= nil and fortPassWhy ~= "fort" then
+		Push.LogFortWindow(bot, fortPassWhy, bestBuilding, windowFort)
 	end
 	if lockedTarget and isAttackableBuilding(lockedTarget) then
 		if bestBuilding and bestCost + switchTargetMargin < lockedCost then
@@ -3415,6 +3495,10 @@ local function pickPushTarget(bot, lane, targetLocation)
 	-- the lane-done check does not walk the bot 3000-4000 back to the lane front.
 	if windowT4 ~= nil then
 		return windowT4
+	end
+	-- The same for an open Ancient in a fort window (out of reach, unseen or Glyphed for a moment).
+	if windowFort ~= nil and fortOpen then
+		return windowFort
 	end
 	return nil
 end
@@ -3441,6 +3525,69 @@ function Push.WindowT4(lane)
 		return hintTarget, "strength"
 	end
 	return nil
+end
+-- The fort window (#12, game 102 t=1827: `window-lane lane=3 ... target=badguys_fort`, and the same second every
+-- pusher's pickPushTarget on lane 2 went for badguys_tower3_top 1700 away). While the advantage window's lane target is
+-- the Ancient, or a running strength push's target is, the Ancient is returned on every lane (it is every lane's last
+-- building, and the pushers' lane was not yet the window lane); the second value names the window (adv / strength).
+-- Else nil.
+function Push.WindowFort()
+	local adv = advantageByTeam[GetTeam()]
+	if
+		adv ~= nil
+		and adv.desire ~= nil
+		and DotaTime() - (adv.at or -999) <= 2
+		and Push.IsBuildingStanding(adv.laneTarget)
+		and PushRules.IsFortName(adv.laneTarget:GetUnitName())
+	then
+		return adv.laneTarget, "adv"
+	end
+	local _, hintTarget = Push.StrengthLaneHint({})
+	if Push.IsBuildingStanding(hintTarget) and PushRules.IsFortName(hintTarget:GetUnitName()) then
+		return hintTarget, "strength"
+	end
+	return nil
+end
+-- The Ancient can be hit: not invulnerable (a T4 standing) and no backdoor protection. Read on a building that may be
+-- unseen (Fu.CanBeAttacked needs it seen).
+function Push.FortOpen(ancient)
+	return Push.IsBuildingStanding(ancient) and not ancient:IsInvulnerable() and not Push.HasBackdoorOnly(ancient)
+end
+-- PushRules.FortWindowAllows for a building handle: allowed, why. A tower blocks when its attack range covers the
+-- straight walk from the bot to the Ancient (PushRules.BlocksPath).
+function Push.FortWindowAllowsUnit(bot, ancient, building, fortOpen)
+	if building == nil or building:IsNull() then
+		return false, "skip"
+	end
+	local name = building:GetUnitName()
+	local blocks = false
+	if fortOpen and not PushRules.IsFortName(name) and string.find(name, "tower", 1, true) ~= nil then
+		local from, to, at = bot:GetLocation(), ancient:GetLocation(), building:GetLocation()
+		blocks = PushRules.BlocksPath(from.x, from.y, to.x, to.y, at.x, at.y, building:GetAttackRange())
+	end
+	return PushRules.FortWindowAllows({ name = name, ancientOpen = fortOpen, blocksPath = blocks })
+end
+-- [SHy-PUSH] fort-window-skip: a building the fort window kept the push off (it would have cost less than the Ancient);
+-- fort-window-pass why=backdoor|blocks: a building it let through. Once per 5s per bot and kind.
+function Push.LogFortWindow(bot, verdict, building, ancient)
+	bot._fortWindowLogAt = bot._fortWindowLogAt or {}
+	if DotaTime() < (bot._fortWindowLogAt[verdict] or -999) or Fu.IsMeepoClone(bot) then
+		return
+	end
+	bot._fortWindowLogAt[verdict] = DotaTime() + 5
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s fort-window-%s %s=%s dist=%d ancDist=%d",
+			DotaTime(),
+			ShortHeroName(bot),
+			verdict == "skip" and "skip" or ("pass why=" .. verdict),
+			verdict == "skip" and "skipped" or "target",
+			(string.gsub(building:GetUnitName(), "npc_dota_", "")),
+			math.floor(GetUnitToUnitDistance(bot, building)),
+			math.floor(GetUnitToUnitDistance(bot, ancient))
+		)
+	)
 end
 -- In a T4 window on this lane: the hero's distance to the nearest standing T4 (PushRules.HitHeroBehindTower's
 -- t4WindowDist), else nil.
