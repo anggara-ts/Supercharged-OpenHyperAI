@@ -84,16 +84,34 @@ T.test(
 	function()
 		local R = rules()
 		-- Huskar fighting Dark Willow and Sniper while Spirit Breaker stacks: two enemy heroes near him.
-		T.eq(R.AbortForPartner(8 * 60 + 54, R.PartnerThreat(true, 0.8, true, 2)), true, "8:54, 1v2: abort")
-		T.eq(R.AbortForPartner(8 * 60 + 54, R.PartnerThreat(true, 0.9, false, 1)), false, "one enemy, not hit: go on")
-		T.eq(R.AbortForPartner(12 * 60, true), false, "after the lane phase: go on")
-		T.eq(R.AbortForPartner(8 * 60, false), false, "no threat")
+		T.eq(R.AbortForPartner(8 * 60 + 54, true, 0.8, 2), true, "8:54, 1v2: abort")
+		T.eq(R.AbortForPartner(8 * 60 + 54, true, 0.9, 1), false, "one enemy: go on")
+		T.eq(R.AbortForPartner(8 * 60 + 54, true, 0.55, 0), true, "the core under 0.6: abort")
+		T.eq(R.AbortForPartner(12 * 60, true, 0.3, 3), false, "after the lane phase: go on")
+		T.eq(R.AbortForPartner(8 * 60, false, 0, 3), false, "the core is dead: nothing to go back to")
 		local src = T.read("bots/lib/systems/stack.lua")
-		T.ok(string.find(src, "Rules.AbortForPartner(now, threat)", 1, true) ~= nil, "checked while the stack runs")
+		T.ok(
+			string.find(src, "Rules.AbortForPartner(now, partner ~= nil", 1, true) ~= nil,
+			"checked while the stack runs"
+		)
 		T.ok(string.find(src, "abort why=partner camp=%s phase=%s", 1, true) ~= nil, "logged")
 		T.ok(string.find(src, 'Finish(bot, dropped, "partner")', 1, true) ~= nil, "the stack ends")
 	end
 )
+
+T.test("partner: a lane trade does not abort; after an abort the lane is held 10s (#293, game 103 6:08)", function()
+	local R = rules()
+	-- Zeus: Templar Assassin at 0.85 HP, one enemy hero near her, hit by it.
+	T.eq(R.PartnerThreat(true, 0.85, true, 1), true, "the start rule still calls it a threat")
+	T.eq(R.AbortForPartner(6 * 60 + 8, true, 0.85, 1), false, "a lane trade: the running stack goes on")
+	T.eq(R.AbortHold(370, 368), true, "2s after the abort: held")
+	T.eq(R.AbortHold(377.9, 368), true, "9.9s: held")
+	T.eq(R.AbortHold(378, 368), false, "10s: free")
+	T.eq(R.AbortHold(370, nil), false, "no abort")
+	local src = T.read("bots/mode_ward_generic.lua")
+	T.ok(string.find(src, "if Stack.AbortHold(bot) then", 1, true) ~= nil, "the ward mode stays off during the hold")
+	T.ok(string.find(T.read("bots/lib/systems/stack.lua"), "abort-hold left=", 1, true) ~= nil, "logged")
+end)
 
 local function camp(over)
 	local c = {

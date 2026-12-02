@@ -138,10 +138,25 @@ function StackRules.PartnerThreat(alive, hp, recentlyHit, enemiesNear)
 	return recentlyHit or (hp or 1) < 0.5 or (enemiesNear or 0) >= 2
 end
 
--- A running stack ends when the lane core is under threat (StackRules.PartnerThreat) in the lane phase, the same rule
--- as at the start (#293, game 102 8:31-9:04: Huskar left in a 1v2 while Spirit Breaker stacked 4400 away).
-function StackRules.AbortForPartner(time, partnerThreat)
-	return time < StackRules.LANE_PHASE_END and partnerThreat == true
+-- A running stack ends in the lane phase when the lane core is in real danger (#293, game 102 8:31-9:04: Huskar left
+-- in a 1v2 while Spirit Breaker stacked 4400 away): under ABORT_PARTNER_HP, or ABORT_ENEMIES or more enemy heroes near
+-- him. Not for a plain lane trade: game 103 6:08, Zeus aborted on Templar Assassin at 0.85 HP, one enemy, hit (the
+-- start rule's PartnerThreat counts any hero hit), then walked 3685 away to ward instead of going back to her.
+--   alive, hp (ratio), enemiesNear (visible enemy heroes within 1600 of him)
+StackRules.ABORT_PARTNER_HP = 0.6
+StackRules.ABORT_ENEMIES = 2
+function StackRules.AbortForPartner(time, alive, hp, enemiesNear)
+	if time >= StackRules.LANE_PHASE_END or not alive then
+		return false
+	end
+	return (hp or 1) < StackRules.ABORT_PARTNER_HP or (enemiesNear or 0) >= StackRules.ABORT_ENEMIES
+end
+
+-- After a partner abort the support stays in the laning mode for ABORT_HOLD s: no ward trip and no new stack (game 103:
+-- Zeus's ward trip right after the abort). abortAt: DotaTime() of the abort (nil: none).
+StackRules.ABORT_HOLD = 10
+function StackRules.AbortHold(time, abortAt)
+	return abortAt ~= nil and time >= abortAt and time - abortAt < StackRules.ABORT_HOLD
 end
 
 -- Whether a camp can be stacked by this bot this minute.
