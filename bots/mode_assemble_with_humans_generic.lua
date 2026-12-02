@@ -332,19 +332,6 @@ function GetDesireHelper()
 			return BOT_MODE_DESIRE_NONE, "tormentor_timeout"
 		end
 	end
-	-- Five seconds after the call, fewer than three allies (or no core) are at the spot or on the way: give up now
-	-- instead of waiting out the timeout (game 101, TormentorRules.GatherShort). A human's call is kept.
-	if bot.tormentor_state == true then
-		local acks = X.ReadAcks()
-		local humanCalled = humansNearTormentor >= 1 or (hasHumanAlly and X.DidHumanPingedOrAtLocation())
-		local short = X.Rules.GatherShort(acks.callAge, acks.avail, acks.availCores, humanCalled)
-		local giveUp
-		giveUp, bot._tormentorShortSince = X.Rules.DeclinedGiveUp(short, bot._tormentorShortSince, DotaTime())
-		if giveUp then
-			X.GiveUpDeclined(acks)
-			return BOT_MODE_DESIRE_NONE, "tormentor_declined"
-		end
-	end
 	if bot.tormentor_state == false then
 		tormentorStartTime = 0
 	end
@@ -367,7 +354,23 @@ function GetDesireHelper()
 			end
 		end
 		if bot.tormentor_team_healthy == false then
+			-- A wait, not a decline: the acks start again once the team is healthy.
+			X.RestartAcks()
 			return BOT_MODE_DESIRE_NONE, "team_not_healthy"
+		end
+		-- The bot is ready to go. Five seconds after the call, fewer than three allies (or no core) are at the spot or
+		-- on the way: give up now instead of waiting out the timeout (game 101, TormentorRules.GatherShort). A human's
+		-- call is kept.
+		do
+			local acks = X.ReadAcks()
+			local humanCalled = humansNearTormentor >= 1 or (hasHumanAlly and X.DidHumanPingedOrAtLocation())
+			local short = X.Rules.GatherShort(acks.callAge, acks.avail, acks.availCores, humanCalled)
+			local giveUp
+			giveUp, bot._tormentorShortSince = X.Rules.DeclinedGiveUp(short, bot._tormentorShortSince, DotaTime())
+			if giveUp then
+				X.GiveUpDeclined(acks)
+				return BOT_MODE_DESIRE_NONE, "tormentor_declined"
+			end
 		end
 		canDoTormentor = true
 		if
@@ -399,6 +402,8 @@ function GetDesireHelper()
 		bot.tormentor_team_healthy = false
 	end
 	canDoTormentor = false
+	-- Not ready (levels, damage, the first-kill bar, no human ping): the team waits, so no ally is read as declined.
+	X.RestartAcks()
 	return BOT_MODE_DESIRE_NONE, "state_false_or_conditions_unmet"
 end
 function Think()
