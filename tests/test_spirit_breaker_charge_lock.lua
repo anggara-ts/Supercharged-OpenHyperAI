@@ -190,3 +190,93 @@ T.test("spirit breaker: the outpost mode holds him while the charge is asked for
 	local okN, after = pcall(GetDesire)
 	T.ok(okN and after < BOT_DESIRE_OVERRIDE * 1.2, "no hold without an ask: " .. tostring(after))
 end)
+
+-- #136 game 102 (maintainer: "bulldoze and silver edge/lothar do not cancel charge"): the casts the hero file sends
+-- during a charge pass the lock, and Shadow Walk goes out on the way in when another enemy hero is near the path.
+local function chargingWithItem(bot, itemName)
+	bot.HasModifier = function(_, name)
+		return name == CHARGE
+	end
+	bot.GetActiveMode = function()
+		return BOT_MODE_LANING
+	end
+	local item = {
+		GetName = function()
+			return itemName
+		end,
+		IsFullyCastable = function()
+			return true
+		end,
+		IsHidden = function()
+			return false
+		end,
+		IsNull = function()
+			return false
+		end,
+	}
+	bot.FindItemSlot = function(_, name)
+		return name == itemName and 0 or -1
+	end
+	bot.GetItemInSlot = function(_, slot)
+		return slot == 0 and item or nil
+	end
+	local bulldoze = bot:GetAbilityByName("spirit_breaker_bulldoze")
+	bulldoze.IsTrained = function()
+		return false
+	end
+	bulldoze.IsFullyCastable = function()
+		return false
+	end
+	local casts = {}
+	local original = CDOTA_Bot_Script.Action_UseAbility
+	CDOTA_Bot_Script.Action_UseAbility = function(_, ability)
+		casts[#casts + 1] = ability:GetName()
+	end
+	return item, casts, function()
+		CDOTA_Bot_Script.Action_UseAbility = original
+	end
+end
+
+T.test("spirit breaker: charging, Bulldoze and Shadow Walk casts pass the lock", function()
+	withHero(function(bot, X)
+		local item, casts, restore = chargingWithItem(bot, "item_silver_edge")
+		local ok, err = pcall(function()
+			for _, name in ipairs({ "spirit_breaker_bulldoze", "item_invis_sword", "item_silver_edge" }) do
+				T.ok(X.CHARGE_CASTS[name] == true, name .. " is a charge cast")
+			end
+			bot:Action_UseAbility(item)
+			T.eq(#casts, 1, "a Silver Edge order during a laning-mode charge reaches the class method")
+		end)
+		restore()
+		if not ok then
+			error(err, 0)
+		end
+	end)
+end)
+
+T.test("spirit breaker: Shadow Walk on the way in only with another enemy near the path", function()
+	withHero(function(bot, X)
+		local _, casts, restore = chargingWithItem(bot, "item_silver_edge")
+		local ok, err = pcall(function()
+			local enemyTeam = bot._team == TEAM_RADIANT and TEAM_DIRE or TEAM_RADIANT
+			local target, other = Stub.teams[enemyTeam][1], Stub.teams[enemyTeam][2]
+			bot._loc = Vector(-1500, 0, 0)
+			target._loc = Vector(1500, 0, 0)
+			other._loc = Vector(-400, 6000, 0)
+			bot._chargeTarget = target
+			T.eq(X.ChargeTick(), false, "nobody else near the path: no item")
+			T.eq(#casts, 0, "no cast")
+			other._loc = Vector(1500, 500, 0)
+			Stub.time = Stub.time + 1
+			T.eq(X.ChargeTick(), true, "another enemy next to the target")
+			T.eq(#casts, 1, "the Silver Edge order")
+			T.ok(printedWith("charge-item item=silver_edge") ~= nil, "the charge-item line")
+			Stub.time = Stub.time + 1
+			T.eq(X.ChargeTick(), false, "once per charge")
+		end)
+		restore()
+		if not ok then
+			error(err, 0)
+		end
+	end)
+end)

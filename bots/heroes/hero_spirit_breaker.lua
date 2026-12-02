@@ -186,6 +186,11 @@ local LOCKED_ORDERS = {
 	"ActionQueue_AttackUnit",
 	"ActionQueue_AttackMove",
 }
+-- Cast orders (Action_UseAbility*) are not in the list, so they pass the lock. The ones this file sends during a
+-- charge (X.ChargeTick) are these: they do not end the charge (Bulldoze: datafeed hero 71, "Can be used while
+-- charging"; Shadow Blade and Silver Edge: maintainer, game 102: "bulldoze and silver edge/lothar do not cancel
+-- charge"). tests/test_spirit_breaker_charge_lock.lua checks that they reach the class method while charging.
+X.CHARGE_CASTS = { spirit_breaker_bulldoze = true, item_invis_sword = true, item_silver_edge = true }
 -- this charge: orders blocked, the first one (method@mode); reset once the modifier is gone
 local chargeLock = { blocked = 0, first = nil }
 local function chargeLocked()
@@ -250,6 +255,11 @@ function X.SkillsComplement()
 	X.ChargeLockTick()
 	X.TraceDisabled()
 	X.BulldozeResultTick()
+	-- #136 game 102: during a charge, Bulldoze against an incoming disable and Shadow Walk on the way in (these casts
+	-- do not end the charge; the charge lock lets them through). Before the gate below: while charging it may say no.
+	if bot:HasModifier(CHARGE_MODIFIER) and X.ChargeTick() then
+		return
+	end
 	if Fu.CanNotUseAbility(bot) then
 		return
 	end
@@ -1281,6 +1291,7 @@ function X.CastBulldoze(why, spell, tti)
 			tti = tti,
 			hp = Fu.GetHP(bot),
 			enemies = nearbyEnemies ~= nil and #nearbyEnemies or 0,
+			charging = bot:HasModifier(CHARGE_MODIFIER),
 		}
 	end
 end
@@ -1298,14 +1309,15 @@ function X.BulldozeResultTick()
 		bulldozeState.lastAt = now
 		print(
 			string.format(
-				"[SHy-SB] t=%.0f spirit_breaker bulldoze why=%s spell=%s tti=%.2f hp=%.2f enemies=%d took=%.2f",
+				"[SHy-SB] t=%.0f spirit_breaker bulldoze why=%s spell=%s tti=%.2f hp=%.2f enemies=%d took=%.2f charging=%s",
 				pending.at,
 				pending.why,
 				shortSpell(pending.spell),
 				pending.tti or -1,
 				pending.hp,
 				pending.enemies,
-				now - pending.at
+				now - pending.at,
+				pending.charging and "yes" or "no"
 			)
 		)
 		return
@@ -1374,7 +1386,8 @@ end
 -- projectile), or nil. The reads the dodge items use (#134), with Bulldoze's cast point 0 and a disable filter
 -- (BulldozeRules.IsDisable), so a nuke or a buff never takes the cooldown: a zone cast at his feet, a tracking
 -- projectile, a linear skillshot, a unit-target or point spell being cast at him.
-function X.ConsiderBulldozeIncoming()
+function X.ConsiderBulldozeIncoming(enemies)
+	enemies = enemies or nearbyEnemies
 	if not bulldozeAbility:IsTrained() or not bulldozeAbility:IsFullyCastable() or bot:IsStunned() or bot:IsHexed() then
 		return nil
 	end
@@ -1385,7 +1398,7 @@ function X.ConsiderBulldozeIncoming()
 			return "incoming", cast.spell, -1
 		end
 	end
-	if nearbyEnemies == nil or #nearbyEnemies == 0 then
+	if enemies == nil or #enemies == 0 then
 		return nil
 	end
 	local ok, found, foundTti = pcall(function()
@@ -1442,6 +1455,80 @@ function X.ConsiderBulldozeIncoming()
 		return "incoming", found, foundTti
 	end
 	return nil
+end
+-- During a charge (#136 game 102), every think: Bulldoze against an incoming disable (X.ConsiderBulldozeIncoming,
+-- [SHy-SB] bulldoze why=incoming ... charging=yes), else Shadow Walk (Silver Edge first, else Shadow Blade) on the
+-- way in to a hero (ChargeRules.ChargeItemWhyNot: more than 2s left and another enemy hero within 1200 of the path
+-- or the target), once per charge. True when it gave an order.
+-- [SHy-SB] t= spirit_breaker charge-item item= left= enemiesNearPath= target= kind=
+local chargeItemState = { target = nil, at = -99 }
+function X.ChargeTick()
+	if bot:IsStunned() or bot:IsHexed() then
+		return false
+	end
+	local enemies = Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE)
+	if not bot:IsSilenced() then
+		local why, spell, tti = X.ConsiderBulldozeIncoming(enemies)
+		if why ~= nil then
+			X.CastBulldoze(why, spell, tti)
+			return true
+		end
+	end
+	local target = bot._chargeTarget
+	if
+		bot:IsMuted()
+		or bot:IsInvisible()
+		or bot:HasModifier("modifier_item_dustofappearance")
+		or not Fu.IsValidHero(target)
+		or target:IsIllusion()
+	then
+		return false
+	end
+	-- once per charge: the same target within a charge's longest run (about 20s) is the same charge
+	if chargeItemState.target == target and DotaTime() - chargeItemState.at < 20 then
+		return false
+	end
+	local item = Fu.IsItemAvailable("item_silver_edge")
+	if item == nil or not item:IsFullyCastable() then
+		item = Fu.IsItemAvailable("item_invis_sword")
+	end
+	if item == nil or not item:IsFullyCastable() or not X.CHARGE_CASTS[item:GetName()] then
+		return false
+	end
+	local myLoc, targetLoc = bot:GetLocation(), target:GetLocation()
+	local me, there = { x = myLoc.x, y = myLoc.y }, { x = targetLoc.x, y = targetLoc.y }
+	local nearPath = 0
+	for _, enemyHero in pairs(Fu.GetRealEnemyHeroes()) do
+		if enemyHero ~= target then
+			local loc = enemyHero:GetLocation()
+			local p = { x = loc.x, y = loc.y }
+			if
+				ChargeRules.DistToPath(me, there, p) <= ChargeRules.CHARGE_ITEM_RADIUS
+				or GetUnitToUnitDistance(enemyHero, target) <= ChargeRules.CHARGE_ITEM_RADIUS
+			then
+				nearPath = nearPath + 1
+			end
+		end
+	end
+	local left = GetUnitToUnitDistance(bot, target) / math.max(bot:GetCurrentMovementSpeed(), 1)
+	if ChargeRules.ChargeItemWhyNot(left, nearPath) ~= nil then
+		return false
+	end
+	chargeItemState.target, chargeItemState.at = target, DotaTime()
+	bot:Action_UseAbility(item)
+	local trace = farChargeTrace
+	print(
+		string.format(
+			"[SHy-SB] t=%.0f spirit_breaker charge-item item=%s left=%.1f enemiesNearPath=%d target=%s kind=%s",
+			DotaTime(),
+			(string.gsub(item:GetName(), "^item_", "")),
+			left,
+			nearPath,
+			shortName(target),
+			trace ~= nil and trace.target == target and trace.kind or "-"
+		)
+	)
+	return true
 end
 -- desire, why ("engage" | "retreat"). The incoming-disable cast is X.ConsiderBulldozeIncoming (before the charge).
 function X.ConsiderBulldoze()

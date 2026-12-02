@@ -258,6 +258,30 @@ local function segmentDist(ax, ay, bx, by, px, py)
 	return math.sqrt(cx * cx + cy * cy)
 end
 
+-- The distance from p to the charge's path, the straight line from me to target (tables with x, y).
+function Rules.DistToPath(me, target, p)
+	return segmentDist(me.x, me.y, target.x, target.y, p.x, p.y)
+end
+
+-- Shadow Walk on the way in (#136 game 102, maintainer: "bulldoze and silver edge/lothar do not cancel charge"; the
+-- datafeed says nothing about the items and the charge either way). Shadow Blade / Silver Edge go out during a charge
+-- at a hero when more than CHARGE_ITEM_MIN_LEFT seconds are left (an earlier cast keeps him untargetable on the way;
+-- the fade time and the hit at the end come after) and an enemy hero other than the target stands within
+-- CHARGE_ITEM_RADIUS of the path or of the target (no enemy near: a save across the map needs no invisibility).
+-- Both are judgement values from the coordinator's request, not game data.
+Rules.CHARGE_ITEM_MIN_LEFT = 2
+Rules.CHARGE_ITEM_RADIUS = 1200
+-- nil to cast, else why not: "short" (little time left), "alone" (no other enemy hero near the path or the target).
+function Rules.ChargeItemWhyNot(left, enemiesNearPath)
+	if left == nil or left <= Rules.CHARGE_ITEM_MIN_LEFT then
+		return "short"
+	end
+	if (enemiesNearPath or 0) < 1 then
+		return "alone"
+	end
+	return nil
+end
+
 -- Does a charge from me to target (tables with x, y) head away from the attackers (array of {x, y})? Away when, for
 -- every attacker, the target is farther from it than I am and the straight path never passes within PATH_CLEAR of
 -- it (he runs through units, so crossing them means charging into them). No attackers: not an escape (false).
