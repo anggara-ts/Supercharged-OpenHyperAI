@@ -61,3 +61,40 @@ T.test("base-first only when the window covers both T4s at the measured damage (
 	T.eq(R.BaseFirstFits(0, 0, nil, true), true, "nothing left to take")
 	T.eq(R.BaseTowerCost(1.8, 1, 0.8, 5, nil), R.BASE_FIRST_COST, "not checked: as before")
 end)
+
+-- Game 101 18:29 (#335): `base-first why=fits need=11-14 window=16 dmg5s=3265`, a read taken on the mid barracks;
+-- two seconds later the T4s gave `need=25 dmg5s=1370` and neither fell. The time needed must fit in three quarters of
+-- the window, and a T4 that is not being hit is judged by the heroes' right-clicks.
+T.test("base-first: three quarters of the window, the heroes' estimate off the T4s (#335, game 101)", function()
+	local R = rules()
+	-- t=1107: need=13 in a 19s window, read on the barracks. 13 is under 0.75 * 19 = 14.25, so the margin alone does
+	-- not stop it: the barracks read has to go.
+	T.eq((R.BaseFirstFits(5190, 3834, 19, false)), true, "the barracks read still fits the margin")
+	-- Five heroes at 18 min: about 60 damage per hit after the T4's armor, one hit per second each (a guess for the
+	-- test; the game reads GetAttackDamage, GetActualIncomingDamage and GetSecondsPerAttack).
+	local hits = {}
+	for i = 1, 5 do
+		hits[i] = { damage = 60, secondsPerAttack = 1 }
+	end
+	local estimate = R.HeroBuildingDmg5s(hits)
+	T.near(estimate, 1500, 0.001, "5 heroes x 60 per second x 5s")
+	local fits, need, why = R.BaseFirstFits(5190, estimate, 19, false)
+	T.eq(fits, false, "both T4s (5190 HP) in a 19s window at 300 per second: short")
+	T.eq(why, "short")
+	T.ok(need > 0.75 * 19, "need: " .. tostring(need))
+	-- Game 101 35:00 (t=2097): hpLeft=2533, window=44: the go took both T4s before the first respawn. It still fits
+	-- at the same 300 per second (need about 14 <= 33).
+	T.eq((R.BaseFirstFits(2533, estimate, 44, true)), true, "the t=2097 go still fits")
+	-- The margin: a need just under the window no longer fits.
+	T.eq((R.BaseFirstFits(5000, 1250, 27, true)), false, "need 26 in a 27s window: short (26 > 20.25)")
+	T.eq((R.BaseFirstFits(5000, 1250, 35, true)), true, "need 26 in a 35s window: fits (26 <= 26.25)")
+	-- No heroes near: no estimate, so the unmeasured rule (a hit barracks is kept).
+	T.eq(R.HeroBuildingDmg5s({}), 0, "nobody near")
+	T.eq(select(3, R.BaseFirstFits(5000, R.HeroBuildingDmg5s({}), 30, true)), "unmeasured")
+	-- A zero-damage entry (a disarmed or unseen hero) adds nothing; a very fast attack is capped at 10 per second.
+	T.near(
+		R.HeroBuildingDmg5s({ { damage = 0, secondsPerAttack = 1 }, { damage = 10, secondsPerAttack = 0 } }),
+		500,
+		0.001
+	)
+end)

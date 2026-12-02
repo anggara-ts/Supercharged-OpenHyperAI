@@ -200,7 +200,8 @@ end
 -- the T4 read `hp=1299 dmg5s=1011` at 2157, the window ended at 2168 with both T4s standing, and the barracks stood
 -- 7 more minutes. The Ancient needs both T4s, so one T4 taken in a window gains nothing a barracks would not.
 --   hpLeft     HP of the base-first targets left: both T4s (the alive ones), or the Ancient once both are down
---   dmg5s      the team's measured building damage over the last 5s (nil or 0: not measured)
+--   dmg5s      the team's damage to the T4s over 5s: measured while a T4 has been hit for 5s, otherwise the heroes'
+--              estimate (TempoRules.HeroBuildingDmg5s) (nil or 0: none)
 --   windowLeft seconds until the next enemy hero respawns (KillWindow.WindowLeft; nil: none dead)
 --   barracksHit an enemy barracks has taken hits (HP under its maximum)
 -- Returns fits (true: base-first may go on), the seconds needed (nil when not measured) and why:
@@ -208,7 +209,11 @@ end
 -- no barracks has taken hits, so a hit barracks is kept).
 -- BASE_FIRST_WALK: seconds for the walk between the two T4s and onto the first one (about 1000 apart; a choice, not
 -- game data).
+-- BASE_FIRST_MARGIN (#335, game 101 18:29): the time needed must fit in three quarters of the window, not all of it.
+-- At t=1109 `need=11-14 window=16` went, then the read fell to `need=25` two seconds later and neither T4 fell; a
+-- respawned hero, a Glyph or a hero who stops to fight eats the rest of the window. A choice, not game data.
 TempoRules.BASE_FIRST_WALK = 6
+TempoRules.BASE_FIRST_MARGIN = 0.75
 function TempoRules.BaseFirstFits(hpLeft, dmg5s, windowLeft, barracksHit)
 	if (hpLeft or 0) <= 0 then
 		return true, 0, "fits"
@@ -220,10 +225,25 @@ function TempoRules.BaseFirstFits(hpLeft, dmg5s, windowLeft, barracksHit)
 	if windowLeft == nil then
 		return not barracksHit, need, "no-window"
 	end
-	if need <= windowLeft then
+	if need <= TempoRules.BASE_FIRST_MARGIN * windowLeft then
 		return true, need, "fits"
 	end
 	return false, need, "short"
+end
+
+-- The team's damage to a T4 over 5s while no T4 is being hit (#335, game 101 18:29): the read then came from the mid
+-- barracks (`dmg5s=3265`, spells and creeps on a barracks), and the T4s took far less once the bots got there.
+-- hits: one entry per allied hero near the enemy base, { damage = one attack on the T4 after its armor (the engine's
+-- GetActualIncomingDamage), secondsPerAttack = GetSecondsPerAttack() }. Right-clicks only: spells and creeps are left
+-- out, so the estimate errs low. Returns the HP the T4 would lose in 5s (0: nobody near).
+function TempoRules.HeroBuildingDmg5s(hits)
+	local perSecond = 0
+	for _, hit in ipairs(hits or {}) do
+		if (hit.damage or 0) > 0 then
+			perSecond = perSecond + hit.damage / math.max(0.1, hit.secondsPerAttack or 1)
+		end
+	end
+	return perSecond * 5
 end
 
 -- The fillers (npc_dota_<team>_fillers, the small base buildings) come after every tower, barracks and the Ancient,
