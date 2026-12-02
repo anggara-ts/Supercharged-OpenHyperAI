@@ -107,7 +107,7 @@ end
 -- Roshan's Spell Block (#12, maintainer 2026-12-02: "can bot cast cheap single unit target spell first for roshan to
 -- break the spell block?"). 7.42 npc_abilities "roshan_spell_block": DOTA_ABILITY_BEHAVIOR_PASSIVE, AbilityCooldown
 -- 15.0 (pak01_dir.vpk, read 2026-12-02). Our cast check (Fu.CanCastOnTargetAdvanced) refuses a target holding
--- modifier_roshan_spell_block, so while it shows nobody lands a single-target spell on him. One bot pops it with its
+-- modifier_roshan_spell_block unless a pop's timer reads it down (RoshanRules.SpellBlockCast). One bot pops it with its
 -- cheapest spell. candidates: { { id = player id, mana = the spell's mana cost, cooldown = its full cooldown,
 -- ready = castable now, ultimate = true/false, channel = true/false }, ... }. Not an ultimate, not a channelled spell,
 -- cooldown SPELL_BLOCK_POP_CD or less (a choice: the block is back in 15s, so a long-cooldown spell is wasted on it).
@@ -132,6 +132,64 @@ function RoshanRules.SpellBlockPopper(candidates)
 		end
 	end
 	return best
+end
+
+-- The spell block's timer (#12, game 104 fix 1). Game 104 read the block 16 times during two takes: the modifier
+-- always showed and Roshan's roshan_spell_block cooldown always read -1.0 (`spellblock-read mod=yes abilityCd=-1.0`,
+-- also 1s after each pop), so neither read tells whether it is up. The pop's time is the only clock: the block is
+-- down from the pop until SPELL_BLOCK_CD (npc_abilities.txt "roshan_spell_block" AbilityCooldown 15.0, d2vpkr) after
+-- the spell lands, less SPELL_BLOCK_MARGIN for the other casters' cast points. From the pop order the others hold
+-- SPELL_BLOCK_HOLD seconds (the popper's cast point and its projectile, a choice), then cast freely until the block is
+-- back. s: now, popAt (the pop order's time; nil: no pop), backAt (when the block is back; nil: up). Returns cast (true:
+-- a single-target spell may go on him now) and why: down | held | up.
+RoshanRules.SPELL_BLOCK_CD = 15
+RoshanRules.SPELL_BLOCK_MARGIN = 1
+RoshanRules.SPELL_BLOCK_HOLD = 0.5
+function RoshanRules.SpellBlockBackAt(popAt, castPoint)
+	return popAt + (castPoint or 0) + RoshanRules.SPELL_BLOCK_CD - RoshanRules.SPELL_BLOCK_MARGIN
+end
+function RoshanRules.SpellBlockCast(s)
+	if s.backAt == nil or s.now >= s.backAt then
+		return false, "up"
+	end
+	if s.popAt ~= nil and s.now < s.popAt + RoshanRules.SPELL_BLOCK_HOLD and s.now >= s.popAt then
+		return false, "held"
+	end
+	return true, "down"
+end
+-- Did the pop's cast go off (1s after the order)? The popper's mana before the order and now, and the spell's mana
+-- cost. Spirit Siphon read cd=0 when it was cast (charges), so the cooldown can't tell; the mana spent can.
+-- Returns "yes", "no" or "unknown" (no cost, or no read).
+function RoshanRules.PopCast(manaBefore, manaNow, cost)
+	if manaBefore == nil or manaNow == nil or (cost or 0) <= 0 then
+		return "unknown"
+	end
+	if manaBefore - manaNow >= 0.5 * cost then
+		return "yes"
+	end
+	return "no"
+end
+
+-- Spell damage keys (#12, game 104 fix 2: spellDps stayed 66 with or without Lina, because Dragon Slave keeps its damage in
+-- "dragon_slave_damage" and Light Strike Array in "light_strike_array_damage", npc_dota_hero_lina.txt, d2vpkr).
+-- The names to try with GetSpecialValueInt, in order, for an ability: "damage", then the ability's name without its
+-- first word, then without each further word, each with "_damage" ("lina_dragon_slave": "dragon_slave_damage",
+-- "slave_damage"), then a few common per-cast names (from the hero files' reads). Not "bonus_damage",
+-- "damage_per_second", tick or min / max values: they are not one cast's damage.
+RoshanRules.COMMON_DAMAGE_KEYS = { "impact_damage", "damage_impact", "base_damage", "initial_damage", "total_damage" }
+function RoshanRules.DamageKeys(abilityName)
+	local keys = { "damage" }
+	local words = {}
+	for word in string.gmatch(abilityName or "", "[^_]+") do
+		words[#words + 1] = word
+	end
+	for first = 2, #words do
+		keys[#keys + 1] = table.concat(words, "_", first) .. "_damage"
+	end
+	for _, key in ipairs(RoshanRules.COMMON_DAMAGE_KEYS) do
+		keys[#keys + 1] = key
+	end
+	return keys
 end
 -- Finishing a low Roshan with nobody contesting (#12, game 088: Dire had him at 18-20% and Radiant at 34-35% with
 -- foes=0 near the pit; heroes he had focused stepped out a little, the few-hitters and finish-unsafe checks dropped

@@ -1,8 +1,9 @@
 -- Shared bot system: spells on Roshan (#12, game 103). Reads the bot API; the pure rules are in roshan_rules.lua
--- (RoshanRules.SpellDps, RoshanRules.SpellBlockPopper).
+-- (RoshanRules.SpellDps, RoshanRules.SpellBlockPopper, RoshanRules.SpellBlockCast, RoshanRules.DamageKeys).
 --   RoshanSpells.SpellDps(unit): a hero's spell damage per second on Roshan, for the take's group fit.
 --   RoshanSpells.Think(bot, roshan): Roshan mode, in the pit: the spell block probe, and one bot pops the block.
---   RoshanSpells.HoldCast(caster, unit): Fu.CanCastOnTargetAdvanced's hold while another bot pops the block.
+--   RoshanSpells.BlockOpen(caster, unit): Fu.CanCastOnTargetAdvanced: the block is down after a pop (timer), so a
+--     single-target spell may go on Roshan although the modifier still shows.
 -- It does not require func_utils: bots/lib/general_utils/combat.lua (part of Fu) requires this file.
 local RoshanRules = require(GetScriptDirectory() .. "/lib/systems/roshan_rules")
 
@@ -13,6 +14,9 @@ local RoshanSpells = {}
 local TEAM_ENEMY = ABILITY_TARGET_TEAM_ENEMY or 2
 local BEHAVIOR_UNIT_TARGET = ABILITY_BEHAVIOR_UNIT_TARGET or 8
 local BEHAVIOR_CHANNELLED = ABILITY_BEHAVIOR_CHANNELLED or 128
+local BEHAVIOR_NO_TARGET = ABILITY_BEHAVIOR_NO_TARGET or 4
+local BEHAVIOR_POINT = ABILITY_BEHAVIOR_POINT or 16
+local BEHAVIOR_AOE = ABILITY_BEHAVIOR_AOE or 32
 local TARGET_CREEP = ABILITY_TARGET_TYPE_CREEP or 2
 -- Hero ability slots read (basic spells and the ultimate are 0-5; a few heroes have more before the talents).
 local MAX_SLOT = 9
@@ -33,9 +37,50 @@ local function DamageTypeName(damageType)
 	return "magical"
 end
 
--- A learned, active spell that can be aimed at an enemy (no self buffs, no heals), with what the rules need; nil
--- otherwise.
-local function SpellInfo(ability)
+-- One cast's damage: AbilityDamage, else the first special value of RoshanRules.DamageKeys that reads above 0 (game 104
+-- fix 2: Lina's nukes keep theirs in "dragon_slave_damage" / "light_strike_array_damage", and spellDps stayed 66 with
+-- or without her). The key is kept per spell name. Line (once per spell name): [SHy-ROSH] spell-damage spell=
+-- key=<key|none> value=.
+local damageKeyBySpell = {}
+local function SpellDamage(ability, unit)
+	local damage = ability:GetAbilityDamage() or 0
+	if damage > 0 then
+		return damage
+	end
+	local name = ability:GetName()
+	local key = damageKeyBySpell[name]
+	if key == nil then
+		key = false
+		for _, candidate in ipairs(RoshanRules.DamageKeys(name)) do
+			if (ability:GetSpecialValueInt(candidate) or 0) > 0 then
+				key = candidate
+				break
+			end
+		end
+		damageKeyBySpell[name] = key
+		pcall(
+			print,
+			string.format(
+				"[SHy-ROSH] t=%.0f %s spell-damage spell=%s key=%s value=%d",
+				DotaTime(),
+				ShortName(unit),
+				name,
+				key or "none",
+				key and ability:GetSpecialValueInt(key) or 0
+			)
+		)
+	end
+	if not key then
+		return 0
+	end
+	return ability:GetSpecialValueInt(key) or 0
+end
+
+-- A learned, active spell that can be aimed at an enemy (no self buffs, no heals), or an area spell aimed at the
+-- ground, with what the rules need; nil otherwise. An area spell has no target team in the game data
+-- (lina_light_strike_array: DOTA_ABILITY_BEHAVIOR_POINT | DOTA_ABILITY_BEHAVIOR_AOE and no AbilityUnitTargetTeam,
+-- npc_dota_hero_lina.txt, d2vpkr), so the enemy-team check dropped it (game 104 fix 2).
+local function SpellInfo(ability, unit)
 	local ok, info = pcall(function()
 		if
 			ability == nil
@@ -44,20 +89,22 @@ local function SpellInfo(ability)
 			or ability:IsPassive()
 			or ability:IsHidden()
 			or ability:IsTalent()
-			or not HasFlag(ability:GetTargetTeam(), TEAM_ENEMY)
 		then
 			return nil
 		end
 		local behavior = ability:GetBehavior()
-		-- Most spells keep their damage in the "damage" special value (88 hero-file reads against 48 of
-		-- GetAbilityDamage), not in AbilityDamage: read that when AbilityDamage is 0.
-		local damage = ability:GetAbilityDamage() or 0
-		if damage <= 0 then
-			damage = ability:GetSpecialValueInt("damage") or 0
+		local targetTeam = ability:GetTargetTeam()
+		if not HasFlag(targetTeam, TEAM_ENEMY) then
+			local groundArea = (targetTeam == nil or targetTeam == 0)
+				and (HasFlag(behavior, BEHAVIOR_POINT) or HasFlag(behavior, BEHAVIOR_AOE))
+				and not HasFlag(behavior, BEHAVIOR_NO_TARGET)
+			if not groundArea then
+				return nil
+			end
 		end
 		return {
 			name = ability:GetName(),
-			damage = damage,
+			damage = SpellDamage(ability, unit),
 			cooldown = ability:GetCooldown() or 0,
 			damageType = DamageTypeName(ability:GetDamageType()),
 			mana = ability:GetManaCost() or 0,
@@ -77,7 +124,7 @@ local function ForEachSpell(unit, fn)
 			return unit:GetAbilityInSlot(slot)
 		end)
 		if okSlot and ability ~= nil then
-			local info = SpellInfo(ability)
+			local info = SpellInfo(ability, unit)
 			if info ~= nil then
 				fn(info)
 			end
@@ -86,8 +133,8 @@ local function ForEachSpell(unit, fn)
 end
 
 -- The hero's spell damage per second on Roshan (RoshanRules.SpellDps): its learned damaging spells that are not
--- ultimates, each once per cooldown, after his resistances. The damage is the spell's AbilityDamage value, else its
--- "damage" special value; a spell with neither (damage per second, other key names) reads 0 and is not counted.
+-- ultimates, each once per cooldown, after his resistances. The damage is the spell's AbilityDamage value, else a
+-- special value (SpellDamage); a spell with neither (damage per second, other key names) reads 0 and is not counted.
 -- Kept 2s per hero. Returns the HP per second (0: none).
 function RoshanSpells.SpellDps(unit)
 	if unit == nil or unit:IsNull() then
@@ -109,8 +156,8 @@ function RoshanSpells.SpellDps(unit)
 	return dps
 end
 
--- The spell block: ready (the modifier shows and the ability's cooldown, when it reads, is not running), the modifier,
--- and the ability's cooldown left (nil when Roshan's ability handle or its cooldown does not read).
+-- The block's reads: the modifier, and Roshan's ability cooldown left (nil when his ability handle or its cooldown does
+-- not read). Game 104 read -1.0 in all 16 reads, before and after pops: a negative cooldown is no read (nil).
 local function ReadBlock(roshan)
 	local mod = roshan:HasModifier(SPELL_BLOCK_MODIFIER) == true
 	local okCd, cd = pcall(function()
@@ -120,14 +167,15 @@ local function ReadBlock(roshan)
 		end
 		return ability:GetCooldownTimeRemaining()
 	end)
-	if not okCd or type(cd) ~= "number" then
+	if not okCd or type(cd) ~= "number" or cd < 0 then
 		cd = nil
 	end
-	return mod and not (cd ~= nil and cd > 0), mod, cd
+	return mod, cd
 end
 
--- Per team: { at, roshan, ready, popper, popperId, electAt, popAt, nextPopAt, popHero, popSpell, resultLogged,
--- probeAt, bad, readsChange }. readsChange: a read has shown the block going down (the modifier off, or his
+-- Per team: { at, roshan, ready, popper, popperId, electAt, popAt, backAt, popBot, popMana, popCost, popHero,
+-- popSpell, resultLogged, freeLoggedAt, probeAt, bad, readsChange }. backAt: when the block is back after the last pop
+-- (RoshanRules.SpellBlockBackAt; nil: up). readsChange: a read has shown the block going down (the modifier off, or his
 -- cooldown above 0), so a modifier still on after a pop means the spell did not break it.
 local blockState = {}
 -- Notes whether a read can tell the block's state at all.
@@ -136,25 +184,30 @@ local function NoteRead(state, mod, cd)
 		state.readsChange = true
 	end
 end
+-- The block is up: the modifier shows, his cooldown (when it reads) is not running, and no pop's timer runs.
+local function BlockUp(state, mod, cd, now)
+	return mod and not (cd ~= nil and cd > 0) and not (state.backAt ~= nil and now < state.backAt)
+end
 
--- [SHy-ROSH] spellblock-read mod=yes|no abilityCd=<s|n/a> ready= roshHp= (#12, game 103 fix 7): when the modifier
--- shows, and whether his ability's cooldown reads. Once per 5s per team.
+-- [SHy-ROSH] spellblock-read mod=yes|no abilityCd=<s|n/a> ready= back= roshHp= (#12, game 103 fix 7): when the
+-- modifier shows, whether his ability's cooldown reads, and the pop timer's seconds left. Once per 5s per team.
 local function Probe(bot, roshan, state, now)
 	if now < (state.probeAt or -999) then
 		return
 	end
 	state.probeAt = now + 5
-	local ready, mod, cd = ReadBlock(roshan)
+	local mod, cd = ReadBlock(roshan)
 	NoteRead(state, mod, cd)
 	pcall(
 		print,
 		string.format(
-			"[SHy-ROSH] t=%.0f %s spellblock-read mod=%s abilityCd=%s ready=%s roshHp=%.2f",
+			"[SHy-ROSH] t=%.0f %s spellblock-read mod=%s abilityCd=%s ready=%s back=%s roshHp=%.2f",
 			now,
 			ShortName(bot),
 			mod and "yes" or "no",
 			cd ~= nil and string.format("%.1f", cd) or "n/a",
-			ready and "yes" or "no",
+			BlockUp(state, mod, cd, now) and "yes" or "no",
+			state.backAt ~= nil and now < state.backAt and string.format("%.1f", state.backAt - now) or "-",
 			roshan:GetHealth() / math.max(1, roshan:GetMaxHealth())
 		)
 	)
@@ -194,10 +247,53 @@ local function Candidates(roshan, state)
 	return candidates
 end
 
+-- The pop's result, 1s after the order. Line: [SHy-ROSH] spellblock-result cast=yes|no|unknown popped=yes|no|unknown
+-- spell= mod= abilityCd= back=. cast: the popper's mana went down by the spell's cost (RoshanRules.PopCast); no: the
+-- timer is cleared (the block is still up) and the next pop is elected. popped: what the reads show (game 104: always
+-- unknown, the modifier never read off); no (the reads have shown the block going down before, and it did not): that
+-- spell is not picked again this game and the timer is cleared.
+local function PopResult(roshan, state, now)
+	state.resultLogged = true
+	local mod, cd = ReadBlock(roshan)
+	local manaNow = nil
+	if state.popBot ~= nil and not state.popBot:IsNull() and state.popBot:IsAlive() then
+		manaNow = state.popBot:GetMana()
+	end
+	local cast = RoshanRules.PopCast(state.popMana, manaNow, state.popCost)
+	local popped = "unknown"
+	if not mod or (cd ~= nil and cd > 0) then
+		popped = "yes"
+		if cd ~= nil and cd > 0 then
+			state.backAt = now + cd
+		end
+	elseif state.readsChange then
+		popped = "no"
+		if state.popSpell ~= nil then
+			state.bad[state.popSpell] = true
+		end
+	end
+	if cast == "no" or popped == "no" then
+		state.backAt = nil
+	end
+	NoteRead(state, mod, cd)
+	pcall(
+		print,
+		string.format(
+			"[SHy-ROSH] t=%.0f %s spellblock-result cast=%s popped=%s spell=%s mod=%s abilityCd=%s back=%s",
+			now,
+			tostring(state.popHero),
+			cast,
+			popped,
+			tostring(state.popSpell),
+			mod and "yes" or "no",
+			cd ~= nil and string.format("%.1f", cd) or "n/a",
+			state.backAt ~= nil and string.format("%.1f", state.backAt - now) or "-"
+		)
+	)
+end
+
 -- Roshan mode, in the pit, about to hit him. Returns true when this think was spent on the block (the pop, or its cast
--- still going). Lines: [SHy-ROSH] spellblock-pop hero= spell= mana= cd= (the pop), spellblock-result
--- popped=yes|no|unknown (1s later: the modifier and the cooldown again; a spell that did not pop it is not picked again
--- this game; unknown waits 15s).
+-- still going). Lines: [SHy-ROSH] spellblock-pop hero= spell= mana= cd= back= (the pop), spellblock-result (PopResult).
 function RoshanSpells.Think(bot, roshan)
 	if roshan == nil or roshan:IsNull() or not roshan:CanBeSeen() then
 		return false
@@ -210,41 +306,14 @@ function RoshanSpells.Think(bot, roshan)
 	end
 	Probe(bot, roshan, state, now)
 	if state.popAt ~= nil and not state.resultLogged and now - state.popAt >= 1 then
-		state.resultLogged = true
-		local _, mod, cd = ReadBlock(roshan)
-		-- yes: the read shows the block down. no: still up, and reads have shown it going down before (that spell
-		-- is not picked again). unknown: the modifier never read off and his cooldown does not read, so the next pop
-		-- waits out the block's 15s cooldown (npc_abilities roshan_spell_block AbilityCooldown 15.0).
-		local popped = "unknown"
-		if not mod or (cd ~= nil and cd > 0) then
-			popped = "yes"
-		elseif state.readsChange then
-			popped = "no"
-			if state.popSpell ~= nil then
-				state.bad[state.popSpell] = true
-			end
-		else
-			state.nextPopAt = state.popAt + 15
-		end
-		NoteRead(state, mod, cd)
-		pcall(
-			print,
-			string.format(
-				"[SHy-ROSH] t=%.0f %s spellblock-result popped=%s spell=%s mod=%s abilityCd=%s",
-				now,
-				tostring(state.popHero),
-				popped,
-				tostring(state.popSpell),
-				mod and "yes" or "no",
-				cd ~= nil and string.format("%.1f", cd) or "n/a"
-			)
-		)
+		PopResult(roshan, state, now)
 	end
 	if now < (bot._roshPopUntil or -999) and (bot:IsCastingAbility() or bot:IsUsingAbility()) then
 		return true
 	end
-	local ready, readMod, readCd = ReadBlock(roshan)
+	local readMod, readCd = ReadBlock(roshan)
 	NoteRead(state, readMod, readCd)
+	local ready = BlockUp(state, readMod, readCd, now)
 	state.at, state.roshan, state.ready = now, roshan, ready
 	if not ready then
 		return false
@@ -262,7 +331,8 @@ function RoshanSpells.Think(bot, roshan)
 	if popper == nil or popper.id ~= bot:GetPlayerID() then
 		return false
 	end
-	if state.popAt ~= nil and now >= state.popAt and now < (state.nextPopAt or state.popAt + 3) then
+	-- A pop whose result has not been read yet: wait for it.
+	if state.popAt ~= nil and not state.resultLogged then
 		return false
 	end
 	local ability = bot:GetAbilityByName(popper.name)
@@ -271,42 +341,56 @@ function RoshanSpells.Think(bot, roshan)
 	end
 	bot:Action_UseAbilityOnEntity(ability, roshan)
 	state.popAt, state.resultLogged, state.popHero, state.popSpell = now, false, ShortName(bot), popper.name
-	state.nextPopAt = now + 3
+	state.popBot, state.popMana, state.popCost = bot, bot:GetMana(), popper.mana or 0
+	state.backAt = RoshanRules.SpellBlockBackAt(now, popper.castPoint)
 	bot._roshPopUntil = now + (popper.castPoint or 0.3) + 0.5
 	pcall(
 		print,
 		string.format(
-			"[SHy-ROSH] t=%.0f %s spellblock-pop hero=%s spell=%s mana=%d cd=%.0f roshHp=%.2f",
+			"[SHy-ROSH] t=%.0f %s spellblock-pop hero=%s spell=%s mana=%d cd=%.0f back=%.1f roshHp=%.2f",
 			now,
 			ShortName(bot),
 			ShortName(bot),
 			popper.name,
 			popper.mana or 0,
 			popper.cooldown or 0,
+			state.backAt - now,
 			roshan:GetHealth() / math.max(1, roshan:GetMaxHealth())
 		)
 	)
 	return true
 end
 
--- Fu.CanCastOnTargetAdvanced: hold a single-target spell on Roshan while the block reads ready and another bot is
--- the one to pop it, and for 1s after the pop (RoshanSpells.Think read the state within the last second).
-function RoshanSpells.HoldCast(caster, unit)
+-- Fu.CanCastOnTargetAdvanced on a unit with modifier_roshan_spell_block: true while a pop's timer says the block is
+-- down (RoshanRules.SpellBlockCast: SPELL_BLOCK_HOLD after the pop order until the block is back), read by
+-- RoshanSpells.Think within the last second. Otherwise false (the cast check refuses him, as before: with no pop, or
+-- when no bot in the pit has a spell that can pop it). Line (once per pop, the first single-target cast check let
+-- through): [SHy-ROSH] spellblock-free caster= sincePop= left=.
+function RoshanSpells.BlockOpen(caster, unit)
 	local state = blockState[GetTeam()]
-	if state == nil or state.roshan == nil then
+	if state == nil or state.roshan == nil or unit ~= state.roshan then
 		return false
 	end
 	local now = DotaTime()
-	if now - (state.at or -999) > 1 or unit ~= state.roshan then
+	if now - (state.at or -999) > 1 or now < (state.at or -999) then
 		return false
 	end
-	if caster ~= nil and state.popperId ~= nil and caster:GetPlayerID() == state.popperId then
-		return false
+	local open = RoshanRules.SpellBlockCast({ now = now, popAt = state.popAt, backAt = state.backAt })
+	if open and state.freeLoggedAt ~= state.popAt and caster ~= nil and not caster:IsNull() then
+		state.freeLoggedAt = state.popAt
+		pcall(
+			print,
+			string.format(
+				"[SHy-ROSH] t=%.0f %s spellblock-free caster=%s sincePop=%.1f left=%.1f",
+				now,
+				ShortName(caster),
+				ShortName(caster),
+				now - (state.popAt or now),
+				state.backAt - now
+			)
+		)
 	end
-	if state.ready then
-		return true
-	end
-	return state.popAt ~= nil and now - state.popAt <= 1 and now >= state.popAt
+	return open
 end
 
 return RoshanSpells

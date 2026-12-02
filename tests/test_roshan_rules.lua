@@ -349,3 +349,49 @@ T.test("spell block: the cheapest ready short-cooldown spell pops it (game 103 f
 	)
 	T.eq(R.SpellBlockPopper({}), nil, "nobody")
 end)
+
+-- #12, game 104 fix 1: the block always read mod=yes abilityCd=-1.0, so the pop's time is the only clock.
+-- npc_abilities.txt "roshan_spell_block" AbilityCooldown 15.0.
+T.test("spell block timer: hold after the pop, then free until the block is back (game 104 fix 1)", function()
+	local R = rules()
+	T.eq(R.SPELL_BLOCK_CD, 15)
+	local backAt = R.SpellBlockBackAt(100, 0.3)
+	T.near(backAt, 114.3, 1e-9, "15s after the spell lands, less the margin")
+	T.eq(R.SpellBlockCast({ now = 99 }), false, "no pop: the block is up")
+	local cast, why = R.SpellBlockCast({ now = 100.2, popAt = 100, backAt = backAt })
+	T.eq(cast, false, "right after the pop order: held")
+	T.eq(why, "held")
+	cast, why = R.SpellBlockCast({ now = 100.6, popAt = 100, backAt = backAt })
+	T.eq(cast, true, "0.5s after the pop: free")
+	T.eq(why, "down")
+	T.eq(R.SpellBlockCast({ now = 114, popAt = 100, backAt = backAt }), true, "still down at 14s")
+	T.eq(R.SpellBlockCast({ now = 114.3, popAt = 100, backAt = backAt }), false, "back up")
+end)
+
+T.test("spell block pop: the cast seen from the mana spent (game 104: Spirit Siphon cd=0)", function()
+	local R = rules()
+	T.eq(R.PopCast(500, 441, 60), "yes", "60 spent, a little regeneration")
+	T.eq(R.PopCast(500, 503, 60), "no", "nothing spent")
+	T.eq(R.PopCast(500, 500, 0), "unknown", "a free spell")
+	T.eq(R.PopCast(500, nil, 60), "unknown", "no read")
+end)
+
+T.test("spell damage keys: Lina's nukes (game 104 fix 2)", function()
+	local R = rules()
+	local function has(keys, key)
+		for _, k in ipairs(keys) do
+			if k == key then
+				return true
+			end
+		end
+		return false
+	end
+	local slave = R.DamageKeys("lina_dragon_slave")
+	T.eq(slave[1], "damage", "the plain name first")
+	T.eq(slave[2], "dragon_slave_damage", "npc_dota_hero_lina.txt")
+	T.ok(has(R.DamageKeys("lina_light_strike_array"), "light_strike_array_damage"), "npc_dota_hero_lina.txt")
+	T.ok(has(R.DamageKeys("vengefulspirit_magic_missile"), "magic_missile_damage"), "a one-word hero prefix")
+	T.ok(has(R.DamageKeys("crystal_maiden_crystal_nova"), "crystal_nova_damage"), "a two-word hero prefix")
+	T.ok(not has(R.DamageKeys("lina_dragon_slave"), "bonus_damage"), "no buff values")
+	T.ok(not has(R.DamageKeys("lina_dragon_slave"), "damage_per_second"), "no damage over time")
+end)

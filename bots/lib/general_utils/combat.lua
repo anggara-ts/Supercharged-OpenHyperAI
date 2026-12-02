@@ -150,17 +150,14 @@ local function installCombat(Fu)
 			end
 			return false
 		end
-		-- Roshan's spell block: while one bot pops it, the others hold their single-target spells on him until the
-		-- pop and 1s after (#12, game 103 fix 7; bots/lib/systems/roshan_spells.lua). Heroes keep the checks below.
-		if RoshanSpells.HoldCast(GetBot(), unit) then
-			return false
-		end
 		return not unit:HasModifier("modifier_item_sphere_target")
 			and not unit:HasModifier("modifier_antimage_spell_shield")
 			and not unit:HasModifier("modifier_brewmaster_earth_spell_immunity")
 			and not unit:HasModifier("modifier_item_lotus_orb_active")
 			and not unit:HasModifier("modifier_item_aeon_disk_buff")
-			and not unit:HasModifier("modifier_roshan_spell_block")
+			-- Roshan's spell block shows all the time (game 104): after one bot's pop its timer lets the others' spells
+			-- through (#12, game 104 fix 1; RoshanSpells.BlockOpen).
+			and (not unit:HasModifier("modifier_roshan_spell_block") or RoshanSpells.BlockOpen(GetBot(), unit))
 			and (not unit:HasModifier("modifier_dazzle_shallow_grave") or unit:GetHealth() > 300)
 	end
 	function Fu.CanKillTarget(unit, damage, damageType)
