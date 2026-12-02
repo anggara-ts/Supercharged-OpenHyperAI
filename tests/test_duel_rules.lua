@@ -21,17 +21,52 @@ T.test("duel: take a hero we kill well first, leave one that kills us first", fu
 	T.eq(select(2, R.Verdict(s)), "tower", "under their tower: not a duel")
 end)
 
-T.test("duel: a verdict is kept 2s unless HP fell 20%", function()
+T.test("duel: a verdict is kept 3s unless HP fell 20%", function()
 	local R = rules()
 	local held = { verdict = "take", at = 100, hp = 0.6, target = "dis" }
-	T.eq(R.Keep(held, 101, 0.55, "leave", "dis"), "take", "kept inside 2s")
-	T.eq(R.Keep(held, 102.5, 0.55, "leave", "dis"), "leave", "after 2s")
+	T.eq(R.Keep(held, 101, 0.55, "leave", "dis"), "take", "kept inside 3s")
+	T.eq(R.Keep(held, 102.5, 0.55, "leave", "dis"), "take", "still kept at 2.5s (game 102: was 2s)")
+	T.eq(R.Keep(held, 103.5, 0.55, "leave", "dis"), "leave", "after 3s")
+	T.eq(select(3, R.Keep(held, 103.5, 0.55, "leave", "dis")), "expired")
 	T.eq(R.Keep(held, 101, 0.35, "leave", "dis"), "leave", "HP fell 25%: revisit")
 	T.eq(R.Keep(held, 101, 0.55, nil, "other"), nil, "another hero: new read")
 	-- Game 101: a held take does not mask a team read that dies in under 2s.
 	T.eq(R.Keep(held, 101, 0.55, "leave", "dis", "team-dying"), "leave", "team-dying replaces a held take")
 	local leaveHeld = { verdict = "leave", at = 100, hp = 0.6, target = "dis" }
 	T.eq(select(2, R.Keep(leaveHeld, 101, 0.55, "leave", "dis", "team-dying")), true, "a held leave stays held")
+	T.eq(R.RetreatHold ~= nil and R.HOLD_SECONDS, 2, "the retreat hold keeps its 2s")
+end)
+
+-- Game 102: the reads that flipped. toDie stayed flat and toKill jumped (spells spent, an ally back in its lane mode).
+T.test("duel: a held verdict ignores a toKill jump and gives way when the danger rises 30% (game 102)", function()
+	local R = rules()
+	-- zuus t=137 take (toKill 8.9, toDie 14.0, allies 2) > t=139 read leave (19.1, 13.9, allies 1).
+	local zuus = { verdict = "take", at = 137, hp = 0.71, target = "dp", toKill = 8.9, toDie = 14.0 }
+	local kept, wasHeld = R.Keep(zuus, 139, 0.71, "leave", "dp", "loses", 19.1, 13.9)
+	T.eq(kept, "take", "zuus t=139: the take holds")
+	T.eq(wasHeld, true)
+	-- keeper t=1220 take (2.4, 4.6) > t=1222 read leave (19.9, 5.1) at 96% HP.
+	local keeper = { verdict = "take", at = 1220, hp = 0.86, target = "lina", toKill = 2.4, toDie = 4.6 }
+	T.eq(R.Keep(keeper, 1222, 0.96, "leave", "lina", "loses", 19.9, 5.1), "take", "keeper t=1222: the take holds")
+	-- The same read 3s+ later: the hold is over, the new read stands.
+	T.eq(R.Keep(keeper, 1223.5, 0.96, "leave", "lina", "loses", 19.9, 5.1), "leave", "after 3s")
+	-- A real rise in danger ends a take inside the hold: toDie 4.6 > 3.0 (-35%).
+	local verdict, held, revisit = R.Keep(keeper, 1221, 0.84, "leave", "lina", "loses", 6.0, 3.0)
+	T.eq(verdict, "leave", "danger up 35%")
+	T.eq(held, false)
+	T.eq(revisit, "danger")
+	T.eq(R.Keep(keeper, 1221, 0.84, "leave", "lina", "loses", 6.0, 3.5), "take", "danger up 24%: still held")
+	-- A held leave gives way when the kill came 30% nearer (toKill 19.1 > 4.3, zuus t=144), not on toDie alone.
+	local leave = { verdict = "leave", at = 139, hp = 0.71, target = "dp", toKill = 19.1, toDie = 13.9 }
+	T.eq(select(3, R.Keep(leave, 141, 0.72, "take", "dp", "team-wins", 4.3, 14.2)), "kill-near", "zuus t=144 read")
+	T.eq(R.Keep(leave, 141, 0.72, nil, "dp", "even", 15, 30), "leave", "toDie up only: the leave holds")
+	-- No read (unseen target): a held take is kept, no move check.
+	T.eq(R.Keep(keeper, 1221, 0.9, nil, "lina"), "take", "no read")
+	-- A held verdict from before this change (no toKill / toDie stored) holds as before.
+	T.eq(
+		R.Keep({ verdict = "take", at = 100, hp = 0.6, target = "dis" }, 101, 0.6, "leave", "dis", "loses", 9, 1),
+		"take"
+	)
 end)
 
 T.test("duel: a dropped retreat is kept 2s from the drop, hit or leave to start it (games 097, 100)", function()

@@ -1061,6 +1061,14 @@ function GetDesire()
 end
 function GetDesireHelper()
 	activeMode = bot:GetActiveMode()
+	-- The last time the bot was in a defend-tower mode, for the high-ground bonus skip (RetreatRules.SkipHighGroundBonus).
+	if
+		activeMode == BOT_MODE_DEFEND_TOWER_TOP
+		or activeMode == BOT_MODE_DEFEND_TOWER_MID
+		or activeMode == BOT_MODE_DEFEND_TOWER_BOT
+	then
+		bot._retreatDefendAt = DotaTime()
+	end
 	if activeMode == BOT_MODE_EVASIVE_MANEUVERS and bot:IsAlive() then
 		pcall(LogEvasiveEntry)
 	end
@@ -1586,7 +1594,46 @@ function GetDesireHelper()
 			local aliveEnemies = Fu.GetNumOfAliveHeroes(true)
 			if aliveEnemies > aliveAllies or not weAreStronger then
 				local extraDesire = 0.15 + Max(0, enemiesOnHighGround - aliveAllies) * 0.05
-				desire = desire + GetAdjustedDesireValue(extraDesire)
+				-- Not for a healthy defender with an ally beside it (game 102: Keeper of the Light and Huskar swapped
+				-- defend / retreat 11-13 times at full or 70%+ HP while enemies stood on our high ground).
+				local ownHp = bot:GetHealth() / Max(1, bot:GetMaxHealth())
+				local alliesNear = 0
+				for _, allyHero in pairs(allyHeroes) do
+					if
+						Fu.IsValidHero(allyHero)
+						and not allyHero:IsIllusion()
+						and allyHero:GetPlayerID() ~= bot:GetPlayerID()
+						and GetUnitToUnitDistance(bot, allyHero) <= RetreatRules.HG_DEFEND_ALLY_RADIUS
+					then
+						alliesNear = alliesNear + 1
+					end
+				end
+				local defendAgo = bot._retreatDefendAt ~= nil and DotaTime() - bot._retreatDefendAt or nil
+				if RetreatRules.SkipHighGroundBonus(ownHp, defendAgo, alliesNear) then
+					-- The duel hold (duel_rules.lua RetreatHold) would put 95% of the bonus desire back while a hero
+					-- hits the bot (Keeper t=1372 / 1378: retreat-hold held=0.49 / 0.60 at 69-73% HP).
+					bot._retreatHeldDesire = nil
+					if DotaTime() >= (bot._retreatHgSkipLogAt or -999) then
+						bot._retreatHgSkipLogAt = DotaTime() + 3
+						pcall(
+							print,
+							string.format(
+								"[SHy-RETREAT] t=%.0f %s hg-bonus-skip bonus=%.2f desire=%.2f hp=%.2f defendAgo=%.1f allies=%d hgEnemies=%d mode=%d",
+								DotaTime(),
+								HeroName(),
+								GetAdjustedDesireValue(extraDesire),
+								desire,
+								ownHp,
+								defendAgo,
+								alliesNear,
+								enemiesOnHighGround,
+								activeMode or -1
+							)
+						)
+					end
+				else
+					desire = desire + GetAdjustedDesireValue(extraDesire)
+				end
 			end
 		end
 	end

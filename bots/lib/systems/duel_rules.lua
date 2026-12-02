@@ -8,7 +8,8 @@
 --
 -- Verdict: with exactly one enemy hero near and no enemy tower on us, compare the time to kill it with the time it
 -- takes to kill us (each side's estimated damage over 3s). "take": we kill it well first; "leave": it kills us
--- first; else nil (no change). A verdict is kept HOLD_SECONDS unless our HP fell REVISIT_DROP since it was made.
+-- first; else nil (no change). A verdict is kept VERDICT_HOLD_SECONDS unless our HP fell REVISIT_DROP since it was made
+-- or the read moved against it (DuelRules.Keep).
 -- The retreat mode reads "leave" (desire up to LEAVE_DESIRE, above the lane jobs at 0.6-0.7), the defend mode
 -- "take" (attack that hero). After a retreat of 0.5+ drops while a hero hits us or the read says leave, it is kept 2s
 -- (RetreatHold), so the bot does not walk back in every think.
@@ -103,21 +104,48 @@ function DuelRules.Verdict(s)
 	return nil, "even", toKill, toDie
 end
 
--- Keep a verdict: held { verdict, at, hp, target } from earlier, the new one (and its why). Returns the verdict to use
--- and whether it is the held one. A new why=team-dying leave replaces a held take or nil at once: the 2s hold would
--- outlast the time the bot has left.
-function DuelRules.Keep(held, now, hp, verdict, target, why)
-	if
-		held ~= nil
-		and held.verdict ~= nil
-		and not (why == "team-dying" and held.verdict ~= "leave")
-		and now - held.at <= DuelRules.HOLD_SECONDS
-		and hp > held.hp - DuelRules.REVISIT_DROP
-		and (target == nil or DuelRules.SameHero(held.target, target))
-	then
-		return held.verdict, true
+-- A verdict is kept VERDICT_HOLD_SECONDS (game 102 fix; the retreat hold keeps its own 2s, HOLD_SECONDS). Inside it a
+-- different read replaces it only on a real change: our HP fell REVISIT_DROP, another hero, a why=team-dying leave,
+-- or the read moved READ_MOVE against the held verdict on the side that counts:
+--   held take:  toDie fell by READ_MOVE or more (the enemy hits harder, or we got weaker)
+--   held leave: toKill fell by READ_MOVE or more (the enemy got low, or allies joined)
+-- toKill rising does not end a take, and toDie rising does not end a leave. Game 102: zuus t=137 take (toKill 8.9,
+-- toDie 14.0) > t=139 leave (19.1, 13.9: an ally went from attack to its lane mode) > t=144 take; keeper t=1220 take
+-- (2.4, 4.6) > t=1222 leave (19.9, 5.1: spells spent, at 96% HP against a Lina at 65%). toDie stayed flat in both,
+-- and toKill moved by 115% and 730%: a "30% on either side" rule would have let both flips through.
+DuelRules.VERDICT_HOLD_SECONDS = 3
+DuelRules.READ_MOVE = 0.3
+
+-- Keep a verdict: held { verdict, at, hp, target, toKill, toDie } from earlier, the new read (verdict, its why, its
+-- toKill and toDie; nil when there is no read). Returns the verdict to use, whether it is the held one, and why the
+-- held one was replaced (nil when kept or none was held): team-dying | expired | hp | target | danger | kill-near.
+-- A new why=team-dying leave replaces a held take or nil at once: the hold would outlast the time the bot has left.
+function DuelRules.Keep(held, now, hp, verdict, target, why, toKill, toDie)
+	if held == nil or held.verdict == nil then
+		return verdict, false, nil
 	end
-	return verdict, false
+	if why == "team-dying" and held.verdict ~= "leave" then
+		return verdict, false, "team-dying"
+	end
+	if now - held.at > DuelRules.VERDICT_HOLD_SECONDS then
+		return verdict, false, "expired"
+	end
+	if hp <= held.hp - DuelRules.REVISIT_DROP then
+		return verdict, false, "hp"
+	end
+	if target ~= nil and not DuelRules.SameHero(held.target, target) then
+		return verdict, false, "target"
+	end
+	if verdict ~= held.verdict then
+		local keep = 1 - DuelRules.READ_MOVE
+		if held.verdict == "take" and toDie ~= nil and held.toDie ~= nil and toDie <= held.toDie * keep then
+			return verdict, false, "danger"
+		end
+		if held.verdict == "leave" and toKill ~= nil and held.toKill ~= nil and toKill <= held.toKill * keep then
+			return verdict, false, "kill-near"
+		end
+	end
+	return held.verdict, true, nil
 end
 
 -- The retreat hold after a drop: held { d, at } is the last retreat desire of 0.5+ while retreat was active.
@@ -301,7 +329,31 @@ function DuelRules.Read(bot)
 		teamDps = teamDps,
 		hp = hp,
 	})
-	local kept, wasHeld = DuelRules.Keep(bot._duelHeld, now, hp, verdict, target, why)
+	local prevHeld = bot._duelHeld
+	local kept, wasHeld, revisit = DuelRules.Keep(prevHeld, now, hp, verdict, target, why, toKill, toDie)
+	-- The hold kept a verdict against a different read: every 3s per bot ([SHy-FIGHT] duel-hold).
+	if wasHeld and verdict ~= nil and verdict ~= kept and now >= (bot._duelHoldLogAt or -999) then
+		bot._duelHoldLogAt = now + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-FIGHT] t=%.0f %s duel-hold kept=%s read=%s why=%s target=%s hp=%.2f age=%.1f toKill=%.1f toDie=%.1f heldToKill=%.1f heldToDie=%.1f allies=%d",
+				now,
+				Short(bot),
+				tostring(kept),
+				tostring(verdict),
+				tostring(why),
+				Short(target),
+				hp,
+				now - prevHeld.at,
+				toKill or -1,
+				toDie or -1,
+				prevHeld.toKill or -1,
+				prevHeld.toDie or -1,
+				allies
+			)
+		)
+	end
 	-- A lost read that the allies near the target turned into no verdict (would have been duel-leave): every 3s.
 	if why == "team" and kept == nil and now >= (bot._duelTeamLogAt or -999) then
 		bot._duelTeamLogAt = now + 3
@@ -322,12 +374,16 @@ function DuelRules.Read(bot)
 		)
 	end
 	if not wasHeld then
-		bot._duelHeld = kept ~= nil and { verdict = kept, at = now, hp = hp, target = target, why = why } or nil
+		bot._duelHeld = kept ~= nil
+				and { verdict = kept, at = now, hp = hp, target = target, why = why, toKill = toKill, toDie = toDie }
+			or nil
 		if kept ~= nil then
+			-- prev= / revisit=: the verdict held before and why it gave way (expired, hp, target, danger, kill-near,
+			-- team-dying; "-" when none was held).
 			pcall(
 				print,
 				string.format(
-					"[SHy-FIGHT] t=%.0f %s duel-%s why=%s target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d",
+					"[SHy-FIGHT] t=%.0f %s duel-%s why=%s target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d prev=%s revisit=%s",
 					now,
 					Short(bot),
 					kept,
@@ -338,7 +394,9 @@ function DuelRules.Read(bot)
 					toKill or -1,
 					toDie or -1,
 					allies,
-					idle
+					idle,
+					prevHeld ~= nil and tostring(prevHeld.verdict) or "-",
+					revisit or "-"
 				)
 			)
 		end

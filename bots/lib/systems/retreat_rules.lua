@@ -278,4 +278,24 @@ function RetreatRules.HardRetreatOutnumbered(allies, visible, recent, hp, hit, s
 	return hit and visible >= allies + 2 and not stronger
 end
 
+-- The high-ground bonus (mode_retreat_generic.lua: +0.15, and +0.05 per enemy hero on our high ground over our alive
+-- count, while enemy heroes stand on our high ground and we are not stronger) is skipped for a healthy defender with
+-- an ally beside it. Game 102: Keeper of the Light, 84-94% HP with allies near, read retreat 0.54-0.55 (that bonus
+-- on top) against defend 0.55, and swapped defend / retreat / attack 11 times in t=1209-1225; at t=1366-1376 Keeper
+-- (69-73% HP) and Huskar (86-88%) swapped defend 0.60 with retreat 0.41-0.52 at our top T3, 13 and 11 changes.
+--   hp           the bot's own HP ratio (GetHealth / GetMaxHealth, not the retreat's regen-padded hpRatio)
+--   defendAgo    seconds since the bot was last in a defend-tower mode (nil: never): the skip holds HG_DEFEND_MEMORY
+--                seconds after defend lost a frame, so one retreat frame does not bring the bonus back at once
+--   alliesNear   allied heroes within HG_DEFEND_ALLY_RADIUS, the bot itself not counted
+-- HG_DEFEND_HP is 0.65, under the plan's 0.7: Keeper read 0.69 at t=1372 in that window. Choices, not game data.
+RetreatRules.HG_DEFEND_HP = 0.65
+RetreatRules.HG_DEFEND_MEMORY = 2
+RetreatRules.HG_DEFEND_ALLY_RADIUS = 1200
+function RetreatRules.SkipHighGroundBonus(hp, defendAgo, alliesNear)
+	return (hp or 0) >= RetreatRules.HG_DEFEND_HP
+		and defendAgo ~= nil
+		and defendAgo <= RetreatRules.HG_DEFEND_MEMORY
+		and (alliesNear or 0) >= 1
+end
+
 return RetreatRules
