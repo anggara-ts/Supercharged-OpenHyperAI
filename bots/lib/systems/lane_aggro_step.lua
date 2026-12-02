@@ -5,6 +5,7 @@
 -- back on their own. The API side only; the rules are in lane_tower_rules.lua (tests/test_lane_tower_rules.lua).
 -- [SHy-LANE] creep-aggro-step attackers= hp= to= step= src= cleared= safe= closing= gap=  once per step start
 -- [SHy-LANE] creep-aggro-end attackers= hp= lost= to=                              once per step end (did it drop?)
+-- [SHy-LANE] creep-aggro-skip why=hp|gap|last-hit pos= hp= loss= since= lhIn=    a core's step not taken, every 3s
 --   attackers= at the end: enemy lane creeps within 900 whose attack target is still the bot (also one that chases
 --   and has not hit yet), so 0 means they let it go.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
@@ -51,7 +52,62 @@ local function homeOf(bot, ourT1)
 	return fountain
 end
 
-local function startStep(bot, ourT1, aggro)
+-- HP samples for the creeps' damage over LaneTowerRules.AGGRO_LOSS_WINDOW (reset by a hero or tower hit, so only
+-- creep damage counts).
+local function creepLoss(bot, now)
+	local samples = bot._aggroStepHp
+	if samples == nil or bot:WasRecentlyDamagedByAnyHero(1.0) or bot:WasRecentlyDamagedByTower(1.0) then
+		samples = {}
+		bot._aggroStepHp = samples
+	end
+	samples[#samples + 1] = { t = now, hp = bot:GetHealth() }
+	while #samples > 1 and now - samples[1].t > LaneTowerRules.AGGRO_LOSS_WINDOW + 0.2 do
+		table.remove(samples, 1)
+	end
+	if not bot:WasRecentlyDamagedByCreep(LaneTowerRules.AGGRO_LOSS_WINDOW) then
+		return 0
+	end
+	return LaneTowerRules.AggroLoss(samples, now, bot:GetMaxHealth())
+end
+
+-- Seconds until the bot's armed last hit is due (nil: none): 0 while it is being timed or the creep is already in
+-- one hit, else the creep's death estimate (LastHitTiming.DeathEta). The state is the previous think's.
+local function lastHitDueIn(bot)
+	if LastHitTiming.IsTiming(bot) then
+		return 0
+	end
+	local st = bot._lhTiming
+	if st == nil or st.armedAt == nil or GameTime() - st.armedAt > 0.5 or not Fu.IsValid(st.creep) then
+		return nil
+	end
+	if st.damage ~= nil and st.creep:GetHealth() <= st.damage then
+		return 0
+	end
+	return (LastHitTiming.DeathEta(bot, st.creep))
+end
+
+local function logSkip(bot, now, why, gate)
+	if now < (bot._creepAggroSkipLogAt or -999) then
+		return
+	end
+	bot._creepAggroSkipLogAt = now + 3
+	pcall(
+		print,
+		string.format(
+			"[SHy-LANE] t=%.0f %s creep-aggro-skip why=%s pos=%d hp=%.2f loss=%.2f since=%.1f lhIn=%.1f",
+			now,
+			shortName(bot),
+			why,
+			gate.pos or -1,
+			gate.hp or -1,
+			gate.loss or 0,
+			gate.sinceStep or -1,
+			gate.lastHitIn ~= nil and math.min(gate.lastHitIn, 99) or -1
+		)
+	)
+end
+
+local function startStep(bot, ourT1, aggro, gate)
 	local attackers = {}
 	for _, creep in ipairs(bot:GetNearbyLaneCreeps(ATTACKER_RADIUS, true) or {}) do
 		if Fu.IsValid(creep) and creep:GetAttackTarget() == bot then
@@ -102,6 +158,7 @@ local function startStep(bot, ourT1, aggro)
 		return false
 	end
 	local now = DotaTime()
+	bot._creepAggroLastStepAt = now
 	bot._creepAggroStep = {
 		untilTime = now + LaneTowerRules.AGGRO_STEP_TIME,
 		to = spot.to,
@@ -111,7 +168,7 @@ local function startStep(bot, ourT1, aggro)
 	pcall(
 		print,
 		string.format(
-			"[SHy-LANE] t=%.0f %s creep-aggro-step attackers=%d hp=%.2f to=%s step=%d src=%s cleared=%s safe=%s closing=%s gap=%s",
+			"[SHy-LANE] t=%.0f %s creep-aggro-step attackers=%d hp=%.2f to=%s step=%d src=%s cleared=%s safe=%s closing=%s gap=%s pos=%d loss=%.2f since=%.1f",
 			now,
 			shortName(bot),
 			#attackers,
@@ -122,7 +179,10 @@ local function startStep(bot, ourT1, aggro)
 			tostring(spot.cleared),
 			tostring(spot.safe),
 			tostring(spot.closing),
-			spot.gap ~= nil and tostring(math.floor(spot.gap)) or "-"
+			spot.gap ~= nil and tostring(math.floor(spot.gap)) or "-",
+			gate.pos or -1,
+			gate.loss or 0,
+			gate.sinceStep or -1
 		)
 	)
 	return true
@@ -132,6 +192,7 @@ end
 -- Returns true when it gave the order this think (the Think returns).
 function X.Think(bot, ourT1)
 	local now = DotaTime()
+	local loss = creepLoss(bot, GameTime())
 	local step = bot._creepAggroStep
 	if step ~= nil and now >= step.untilTime + STALE_END then
 		bot._creepAggroStep = nil
@@ -155,7 +216,22 @@ function X.Think(bot, ourT1)
 	if step == nil then
 		local deliberate = bot._harassReset ~= nil or (bot._aggroBackUntil ~= nil and now < bot._aggroBackUntil)
 		local aggro = LastHitOverlay.CreepAggro(bot)
-		if not LaneTowerRules.AggroStepStart(aggro.why, deliberate) or not startStep(bot, ourT1, aggro) then
+		if not LaneTowerRules.AggroStepStart(aggro.why, deliberate) then
+			return false
+		end
+		local gate = {
+			pos = Fu.GetPosition(bot),
+			hp = Fu.GetHP(bot),
+			loss = loss,
+			sinceStep = bot._creepAggroLastStepAt ~= nil and now - bot._creepAggroLastStepAt or nil,
+			lastHitIn = lastHitDueIn(bot),
+		}
+		local pass, skipWhy = LaneTowerRules.AggroStepCoreGate(gate)
+		if not pass then
+			logSkip(bot, now, skipWhy, gate)
+			return false
+		end
+		if not startStep(bot, ourT1, aggro, gate) then
 			return false
 		end
 		step = bot._creepAggroStep

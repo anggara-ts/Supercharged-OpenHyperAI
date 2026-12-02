@@ -279,4 +279,51 @@ function LaneTowerRules.AggroStepStart(why, deliberate)
 	return why ~= nil and not deliberate
 end
 
+-- Cores step less (game 101, #223 item 14): Templar Assassin made 18 creep-aggro-steps in 10 minutes, several at HP
+-- 0.91-0.95 and one every 2s at t=269-273 and t=462-473, and had 17 last hits at 10:00 (35-37 in games before the
+-- step); Death Prophet 11 steps, 21 last hits. A pos 1-3 bot now steps only
+--   - under AGGRO_CORE_HP, or when the creeps took AGGRO_CORE_LOSS of its max HP in the last AGGRO_LOSS_WINDOW s;
+--   - AGGRO_STEP_GAP s or more after its last step started;
+--   - not while a last hit is due within AGGRO_LH_DUE s (being timed now, or the armed creep dies that soon).
+-- Supports (pos 4-5) keep the plain rule (Dark Willow in game 100 lost 98% to 25% to creeps with no step).
+LaneTowerRules.AGGRO_CORE_HP = 0.75
+LaneTowerRules.AGGRO_CORE_LOSS = 0.10
+LaneTowerRules.AGGRO_LOSS_WINDOW = 3
+LaneTowerRules.AGGRO_STEP_GAP = 6
+LaneTowerRules.AGGRO_LH_DUE = 1
+-- s: { pos, hp (ratio), loss (share of max HP lost to creeps in the window), sinceStep (seconds since the last step
+-- started, nil: none), lastHitIn (seconds until a due last hit, nil: none) }. Returns true, or false and why
+-- ("hp" | "gap" | "last-hit").
+function LaneTowerRules.AggroStepCoreGate(s)
+	if (s.pos or 5) > 3 then
+		return true
+	end
+	if (s.hp or 1) >= LaneTowerRules.AGGRO_CORE_HP and (s.loss or 0) < LaneTowerRules.AGGRO_CORE_LOSS then
+		return false, "hp"
+	end
+	if s.sinceStep ~= nil and s.sinceStep < LaneTowerRules.AGGRO_STEP_GAP then
+		return false, "gap"
+	end
+	if s.lastHitIn ~= nil and s.lastHitIn <= LaneTowerRules.AGGRO_LH_DUE then
+		return false, "last-hit"
+	end
+	return true
+end
+
+-- The creeps' share of max HP taken in the last AGGRO_LOSS_WINDOW s: samples { t, hp } oldest first, the newest now;
+-- the highest HP in the window minus the HP now, over maxHp (0 when it rose).
+function LaneTowerRules.AggroLoss(samples, now, maxHp)
+	local last = samples[#samples]
+	if last == nil then
+		return 0
+	end
+	local top = last.hp
+	for _, sample in ipairs(samples) do
+		if now - sample.t <= LaneTowerRules.AGGRO_LOSS_WINDOW and sample.hp > top then
+			top = sample.hp
+		end
+	end
+	return math.max(0, top - last.hp) / math.max(1, maxHp or 1)
+end
+
 return LaneTowerRules
