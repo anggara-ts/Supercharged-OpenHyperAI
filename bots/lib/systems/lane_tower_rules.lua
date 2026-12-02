@@ -163,6 +163,29 @@ function LaneTowerRules.GlyphExitDir(ax, ay, hx, hy)
 	return outX, outY
 end
 
+-- The walk-out goal toward our own side (#12 game 106 t=992-996, Earth Spirit at the Dire top T2 near -129,6016: the
+-- goal bent toward our fountain points south from the top lane, into the Dire jungle; the walk went south-east, dist
+-- 297 -> 848, and he died at 163,5238 at 3% HP inside the reach). (ax, ay): tower -> bot. (hx, hy): tower -> the
+-- lane point, a point on the tower's lane toward our base at least `radius` from the tower (lanePoint true), or tower
+-- -> our fountain when the tower has no lane point (lanePoint false). On our side of the tower (tower -> bot and
+-- tower -> lane point agree): the lane point itself, "lane", so the bot walks back down the lane. Beyond the tower, or
+-- with no lane point: away from the tower bent toward that point (GlyphExitDir) at `radius`, "bent" / "fountain".
+-- Returns the goal's offset from the tower (x, y) and the kind.
+function LaneTowerRules.GlyphHomeGoal(ax, ay, hx, hy, radius, lanePoint)
+	hx, hy = hx or 0, hy or 0
+	if lanePoint and (ax or 0) * hx + (ay or 0) * hy >= 0 then
+		local length = math.sqrt(hx * hx + hy * hy)
+		if length >= (radius or 0) then
+			return hx, hy, "lane"
+		end
+		if length > 1e-6 then
+			return hx * radius / length, hy * radius / length, "lane"
+		end
+	end
+	local dx, dy = LaneTowerRules.GlyphExitDir(ax, ay, hx, hy)
+	return dx * radius, dy * radius, lanePoint and "bent" or "fountain"
+end
+
 -- A walk-out that started holds for the Glyph's duration (#12 game 100 t=703-706: Sniper's glyph-leave in farm mode,
 -- then the farm withdraw and evasive mode walked him back inside; the leave was re-decided from scratch on every
 -- think). Returns "walk" (inside reach + EXIT_MARGIN: keep walking to the same stand-off spot, whatever the mode),

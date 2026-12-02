@@ -79,6 +79,29 @@ T.test("glyph leave: the walk-out never crosses the tower, and holds for the Gly
 	T.eq(R.GlyphLeaveHold(true, 2500, 868), nil, "far away: the hold ends")
 end)
 
+T.test("glyph leave: the walk-out goes back down the lane, not into their jungle (game 106 t=992-996)", function()
+	local R = rules()
+	-- Earth Spirit south-west of the Dire top T2 (-129,6016) at -303,5769; the lane point toward Radiant lies west.
+	local gx, gy, kind = R.GlyphHomeGoal(-174, -247, -1171, 34, 1118, true)
+	T.eq(kind, "lane", "on our side: the lane point")
+	T.near(gx, -1171, 1e-9, "x")
+	T.near(gy, 34, 1e-9, "y")
+	-- A lane point nearer than the radius is pushed out to it.
+	gx, gy, kind = R.GlyphHomeGoal(-174, -247, -500, 0, 1118, true)
+	T.eq(kind, "lane")
+	T.near(gx, -1118, 1e-9, "x at the radius")
+	T.near(gy, 0, 1e-9, "y on the lane")
+	-- Beyond the tower (toward Dire): away from it, never back across.
+	gx, gy, kind = R.GlyphHomeGoal(400, 0, -1171, 34, 1118, true)
+	T.eq(kind, "bent")
+	T.ok(gx * 400 > 0, "outward")
+	T.near(math.sqrt(gx * gx + gy * gy), 1118, 1e-6, "at the radius")
+	-- No lane point (a base tower): the old fountain bend.
+	gx, gy, kind = R.GlyphHomeGoal(-174, -247, -6871, -12516, 1118, false)
+	T.eq(kind, "fountain")
+	T.near(math.sqrt(gx * gx + gy * gy), 1118, 1e-6, "at the radius")
+end)
+
 T.test("glyph leave: a stalled walk-out goes straight away, then with no path (game 104 t=949-952)", function()
 	local R = rules()
 	-- Death Prophet held at 725 of 868 for 3 s without moving.
