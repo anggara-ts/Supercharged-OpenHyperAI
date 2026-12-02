@@ -1027,6 +1027,22 @@ function GetDesire()
 	if now - (bot._retreatDesireAt or -999) > 1.5 then
 		bot._retreatResumeAt = now
 	end
+	-- Game 105 fix (#330): the last time a retreat or a leave was live, for Huskar's full-HP read
+	-- (RetreatRules.HuskarHpRewrite). The hold fields are cleared when their hold ends, so the time is kept here, on
+	-- every think (the Huskar rule sits behind early returns). Live: the duel leave lift, the outnumbered-leave,
+	-- hard-retreat and creep-low holds, and the retreat hold's first 2s (DuelRules.HOLD_SECONDS). Hold events only,
+	-- not "retreat is the active mode": a blocked read keeps retreat up, which must not block the read again.
+	if
+		(bot._duelLeaveUntil or -999) > now
+		or (bot._outnumberedLeaveUntil or -999) > now
+		or (bot._hardRetreatUntil or -999) > now
+		or (bot._creepLowUntil or -999) > now
+		or bot._retreatHeldDesire ~= nil
+			and bot._retreatHeldDesire.startedAt ~= nil
+			and now - bot._retreatHeldDesire.startedAt <= 2
+	then
+		bot._bbRewriteHoldAt = now
+	end
 	if ShouldSkipBotThink(GetBot()) then
 		return 0
 	end
@@ -1529,20 +1545,9 @@ function GetDesireHelper()
 		if berserkersBloodAbility and berserkersBloodAbility:IsTrained() and berserkersBloodAbility:GetLevel() >= 3 then
 			-- Game 105 fix (#330): not right after a retreat or a leave, nor with an enemy hero seen within 2000 in
 			-- the last 5s (RetreatRules.HuskarHpRewrite; 22:51 he pushed at hp 0.27 / 0.09 and Sniper killed him).
-			-- The last retreat or leave: the end of the duel leave lift, of the leave / hard / creep-low holds, or of
-			-- the retreat hold (DuelRules.HOLD_SECONDS = 2 from its start). Event times, not "retreat was active": a
-			-- blocked rewrite keeps retreat up, which must not block it again.
+			-- The last retreat or leave: bot._bbRewriteHoldAt, kept in GetDesire.
 			local now = DotaTime()
-			local lastRetreat = math.max(
-				bot._duelLeaveUntil or -999,
-				bot._outnumberedLeaveUntil or -999,
-				bot._hardRetreatUntil or -999,
-				bot._creepLowUntil or -999,
-				bot._retreatHeldDesire ~= nil
-						and bot._retreatHeldDesire.startedAt ~= nil
-						and bot._retreatHeldDesire.startedAt + 2
-					or -999
-			)
+			local lastRetreat = bot._bbRewriteHoldAt or -999
 			local hasArmlet = Fu.HasItem(bot, "item_armlet")
 			local seenNear = 0
 			if hpRatio > 0.2 and healthRegen > 30 or hpRatio < 0.3 and #enemyHeroes == 0 and hasArmlet then
@@ -1564,14 +1569,11 @@ function GetDesireHelper()
 			if rewrite then
 				hpRatio = 1
 			end
-			-- [SHy-RETREAT] bb-rewrite: on a change of why / block (at most once a second), else every 3s while it applies.
+			-- [SHy-RETREAT] bb-rewrite: on a change of why / block, at most once a second (regen above 30 over 20% HP
+			-- holds in the fountain too, so no repeat while nothing changes).
 			if rewriteWhy ~= nil then
 				local state = rewriteWhy .. "/" .. tostring(rewriteBlock)
-				if
-					now >= (bot._huskarRewriteLogAt or -999)
-					or state ~= bot._huskarRewriteLast and now >= (bot._huskarRewriteChangeAt or -999)
-				then
-					bot._huskarRewriteLogAt = now + 3
+				if state ~= bot._huskarRewriteLast and now >= (bot._huskarRewriteChangeAt or -999) then
 					bot._huskarRewriteChangeAt = now + 1
 					bot._huskarRewriteLast = state
 					pcall(

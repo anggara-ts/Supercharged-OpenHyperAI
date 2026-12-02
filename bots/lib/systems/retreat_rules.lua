@@ -439,7 +439,9 @@ end
 -- retreat hold, he went back to push mid at hp 0.27 and 0.09 with no enemy hero within 1600, and Sniper's Assassinate
 -- killed him from 1877 away. Now no rewrite for HUSKAR_REWRITE_WAIT seconds after a retreat or a leave, nor while an
 -- enemy hero was seen within HUSKAR_REWRITE_SEEN in the last HUSKAR_REWRITE_WAIT seconds. Both numbers are the game
--- 105 review's choice. An attack mode at 0.95 still beats the unrewritten desire, so a fight he is in goes on.
+-- 105 review's choice. The enemy-seen block turns the regen read off in every fight within 2000 too: there the
+-- normal low-HP desire (plus its outnumbered terms) can beat an attack mode at 0.95, so Huskar under about 30% HP may
+-- now leave a fight he would have stayed in (a choice for the lead, game 105 fix).
 --   hp, regen      the HP ratio and HP regen per second; armlet: he holds item_armlet
 --   enemiesNear    enemy heroes within 1600 (the retreat mode's count)
 --   sinceRetreat   seconds since the last retreat or leave (nil: none); seenNear: enemy heroes seen within 2000 in 5s

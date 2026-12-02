@@ -469,6 +469,11 @@ T.test("retreat: Huskar's Berserker's Blood HP rewrite waits after a retreat and
 	T.eq(select(2, R.HuskarHpRewrite(0.25, 20, true, 1, nil, 0)), nil, "armlet branch needs no enemy within 1600")
 	local src = T.read("bots/mode_retreat_generic.lua")
 	T.ok(string.find(src, "RetreatRules.HuskarHpRewrite(", 1, true) ~= nil, "the mode asks")
+	-- The hold fields are cleared when their hold ends: the last live time is kept on every think, before any return.
+	local stampAt = string.find(src, "bot._bbRewriteHoldAt = now", 1, true)
+	local skipAt = string.find(src, "if ShouldSkipBotThink(GetBot()) then", 1, true)
+	T.ok(stampAt ~= nil and skipAt ~= nil and stampAt < skipAt, "kept in GetDesire ahead of its early returns")
+	T.ok(string.find(src, "local lastRetreat = bot._bbRewriteHoldAt or -999", 1, true) ~= nil, "read by the rule")
 	T.ok(string.find(src, "bb-rewrite why=%s apply=%s block=%s", 1, true) ~= nil, "logged with regen= and why=")
 end)
 
