@@ -2495,6 +2495,33 @@ local function CreepScore(creep)
 	end
 	return score
 end
+-- The enemy creep to hit at our Ancient when no enemy hero is attackable there (#294, maintainer game 104 38:00: Spirit
+-- Breaker and Huskar paced between the home spot and an attack-move while 4-6 lane creeps took the Ancient from 0.37
+-- to 0.03). From the team's 1s creep cache (EnemyCreepLanes, lane "base" = within DefendLaneRules.BASE_RADIUS of the
+-- Ancient, summons included), so a bot far from the Ancient sees them too. Only creeps hitting the Ancient or within
+-- BASE_CREEP_REACH of it, so nobody walks out to a wave at the T4s; the best by CreepScore (siege first), a creep on
+-- the Ancient over one that is not. Returns the creep and how many such creeps there are.
+local BASE_CREEP_REACH = 900
+local function BaseCreepTarget(ancient)
+	if ancient == nil or not ancient:IsAlive() then
+		return nil, 0
+	end
+	local best, bestScore, count = nil, -math.huge, 0
+	for _, entry in ipairs(EnemyCreepLanes()) do
+		local unit = entry.unit
+		if entry.lane == "base" and Fu.IsValid(unit) and Fu.CanBeAttacked(unit) then
+			local onAncient = unit:GetAttackTarget() == ancient
+			if onAncient or GetUnitToUnitDistance(unit, ancient) <= BASE_CREEP_REACH then
+				count = count + 1
+				local score = CreepScore(unit) + (onAncient and 100000 or 0)
+				if score > bestScore then
+					best, bestScore = unit, score
+				end
+			end
+		end
+	end
+	return best, count
+end
 -- A lone TP into 3+ enemy heroes waits until 2 allies are there or teleporting there (game 037: Kez, Meepo, Night Stalker
 -- and Hoodwink TP'd into the bottom siege one after another). Holds the TP rule through bot._noTpUntil.
 local function DefendTpHold(bot, lane, spot)
@@ -2768,24 +2795,10 @@ function Defend.DefendThink(bot, lane)
 		if target ~= nil and targetDist <= 1600 then
 			return DefendStep(bot, lane, "ancient-heroes", "base-rim", "attack", target, info)
 		end
-		-- No hero: hit the creeps on the Ancient (maintainer, game 104 38:00: Spirit Breaker and Huskar walked back and
-		-- forth between the home spot and an attack-move while 4-6 lane creeps took the Ancient from 0.37 to 0.03; the
-		-- move back to the spot ran whenever the attack-move had carried them 600 past it).
-		local creep, creepDist = nil, math.huge
-		for _, unit in ipairs(bot:GetNearbyLaneCreeps(1600, true) or {}) do
-			if
-				Fu.IsValid(unit)
-				and Fu.CanBeAttacked(unit)
-				and GetUnitToLocationDistance(unit, ancientLoc) <= DefendLaneRules.BASE_RADIUS
-			then
-				local d = GetUnitToUnitDistance(bot, unit)
-				if d < creepDist then
-					creep, creepDist = unit, d
-				end
-			end
-		end
+		local creep, creepCount = BaseCreepTarget(ancient)
 		if creep ~= nil then
-			return DefendStep(bot, lane, "ancient-heroes", "base-creeps", "attack", creep, info)
+			info.wave = creepCount
+			return DefendStep(bot, lane, "ancient-creeps", "base-rim", "attack", creep, info)
 		end
 		if GetUnitToLocationDistance(bot, homeSpot) > 600 then
 			return DefendStep(bot, lane, "ancient-heroes", "base-rim", "move", homeSpot, info)
@@ -2828,6 +2841,12 @@ function Defend.DefendThink(bot, lane)
 		local target, targetDist = NearestAttackableHero(ancientLoc, DefendLaneRules.BASE_RADIUS + 400, bot)
 		if target ~= nil and targetDist <= 1600 then
 			return DefendStep(bot, lane, "ancient-heroes", "fight", "attack", target, info)
+		end
+		-- A hero seen at the Ancient but not attackable now (dead, fogged, out of reach): the creeps on it first.
+		local creep, creepCount = BaseCreepTarget(ancient)
+		if creep ~= nil then
+			info.wave = creepCount
+			return DefendStep(bot, lane, "ancient-creeps", "fight", "attack", creep, info)
 		end
 		if GetUnitToLocationDistance(bot, homeSpot) > 600 then
 			return DefendStep(bot, lane, "ancient-heroes", "walk", "move", homeSpot, info)
