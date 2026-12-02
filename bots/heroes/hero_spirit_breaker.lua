@@ -301,10 +301,16 @@ function X.SkillsComplement()
 			castNow = true
 		end
 	else
-		chargeOfDarknessDesire, chargeOfDarknessTarget = X.ConsiderChargeOfDarkness()
-		-- after a timeout-drop, no new ask for a while except the escape charge (X.EndChargeAsk)
-		if chargeOfDarknessDesire > 0 and bot.chargeRetreat ~= true and DotaTime() < (bot._chargeAskOffUntil or -1) then
+		-- after a timeout-drop, no new ask for a while except the escape charge (X.EndChargeAsk). The rule is not
+		-- asked at all then unless he retreats, so it prints no charge line for a charge that cannot go.
+		local backoff = DotaTime() < (bot._chargeAskOffUntil or -1)
+		if backoff and not isRetreating then
 			chargeOfDarknessDesire = 0
+		else
+			chargeOfDarknessDesire, chargeOfDarknessTarget = X.ConsiderChargeOfDarkness()
+			if backoff and chargeOfDarknessDesire > 0 and bot.chargeRetreat ~= true then
+				chargeOfDarknessDesire = 0
+			end
 		end
 		if chargeOfDarknessDesire > 0 then
 			if not X.ChargeAskStart(chargeOfDarknessTarget) then
@@ -1353,6 +1359,10 @@ function X.EndChargeAsk(why, target)
 	bot._chargeHoldAskUntil = nil
 	if why == "timeout-drop" then
 		bot._chargeAskOffUntil = DotaTime() + CHARGE_DROP_BACKOFF
+		-- no charge-land line for a charge never cast (the trace of the dropped decision)
+		if farChargeTrace ~= nil and farChargeTrace.target == asked and farChargeTrace.started == nil then
+			farChargeTrace = nil
+		end
 	end
 	if askAt ~= nil then
 		-- the asked target only on a timeout-drop (dropped / stale: it may be gone)
