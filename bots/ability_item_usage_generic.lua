@@ -7626,6 +7626,21 @@ do
 			if landing ~= nil then
 				if GetUnitToLocationDistance(bot, landing) < TpHoldRules.DEFEND_WALK then
 					bot._defendTpAimLine = nil
+					if DotaTime() >= (bot._defendTpWalkLogAt or -999) then
+						bot._defendTpWalkLogAt = DotaTime() + 5
+						pcall(
+							print,
+							string.format(
+								"[SHy-TP] t=%.0f %s tp-aim-walk why=near lane=%s land=%.0f,%.0f dist=%d",
+								DotaTime(),
+								(string.gsub(botName, "npc_dota_hero_", "")),
+								defendLane,
+								landing.x,
+								landing.y,
+								math.floor(GetUnitToLocationDistance(bot, landing))
+							)
+						)
+					end
 					return BOT_ACTION_DESIRE_NONE
 				end
 				target = landing

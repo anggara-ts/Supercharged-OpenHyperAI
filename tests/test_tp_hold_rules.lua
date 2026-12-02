@@ -222,3 +222,52 @@ T.test("tp aim: the TP wrapper aims every defend TP and logs it at the cast (#32
 	T.eq(R.DefendLane("支援队友:lina"), nil)
 	T.eq(R.DefendLane("支援团战:3000"), nil)
 end)
+
+-- Usage.DefendTpAim under the stub (#328): the bot lane front is (0,-3000) there, our bottom T1 (1000,-3000) and
+-- T2 (-3000,-3000), our fountain (-7000,-6500).
+T.test("tp aim: Usage.DefendTpAim lands behind the T1, or the T2 when Dire heroes stand at the T1 landing", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich", time = 900 })
+	local Usage = dofile("bots/ability_item_usage_generic.lua")
+	local bot = GetBot()
+	T.stub.towers[TEAM_RADIANT][TOWER_BOT_1] = T.stub.newUnit({
+		name = "npc_dota_goodguys_tower1_bot",
+		team = TEAM_RADIANT,
+		loc = Vector(1000, -3000, 0),
+		maxHp = 1800,
+		hero = false,
+	})
+	T.stub.towers[TEAM_RADIANT][TOWER_BOT_2] = T.stub.newUnit({
+		name = "npc_dota_goodguys_tower2_bot",
+		team = TEAM_RADIANT,
+		loc = Vector(-3000, -3000, 0),
+		maxHp = 2500,
+		hero = false,
+	})
+	for i, unit in ipairs(T.stub.teams[TEAM_RADIANT]) do
+		unit._loc = Vector(-6500 + 50 * i, 5000, 0)
+	end
+	for i, unit in ipairs(T.stub.teams[TEAM_DIRE]) do
+		unit._loc = Vector(6000, 5000 + 100 * i, 0)
+	end
+	local landing, pick = Usage.DefendTpAim("bot", Vector(0, -3000, 0))
+	T.ok(landing ~= nil, "a landing")
+	T.eq(pick.tier, 1, "the T1, nearest the wave")
+	T.eq(pick.side, "behind", "no Dire hero near: toward the fountain")
+	T.ok(landing.x < 1000 and landing.y < -3000, "between the T1 and our fountain: " .. landing.x .. "," .. landing.y)
+	T.ok(
+		string.find(bot._defendTpAimLine, "tp-aim why=defend side=behind tower=t1", 1, true) ~= nil,
+		bot._defendTpAimLine
+	)
+	-- Three Dire heroes on the wave's side of the T1: the landing goes the other way, and with them within 1200 of it
+	-- the T2 takes the TP.
+	for i = 1, 3 do
+		T.stub.teams[TEAM_DIRE][i]._loc = Vector(1300 + 50 * i, -3000, 0)
+	end
+	landing, pick = Usage.DefendTpAim("bot", Vector(0, -3000, 0))
+	T.eq(pick.tier, 2, "the T2: " .. bot._defendTpAimLine)
+	T.ok(landing.x < -3000, "behind the T2")
+	Usage.LogDefendTpAim()
+	T.eq(bot._defendTpAimLine, nil, "printed once")
+	-- No lane tower: the click stays.
+	T.eq(Usage.DefendTpAim("top", Vector(0, 3000, 0)), nil, "no top tower in the stub")
+end)
