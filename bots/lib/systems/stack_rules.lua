@@ -138,6 +138,12 @@ function StackRules.PartnerThreat(alive, hp, recentlyHit, enemiesNear)
 	return recentlyHit or (hp or 1) < 0.5 or (enemiesNear or 0) >= 2
 end
 
+-- A running stack ends when the lane core is under threat (StackRules.PartnerThreat) in the lane phase, the same rule
+-- as at the start (#293, game 102 8:31-9:04: Huskar left in a 1v2 while Spirit Breaker stacked 4400 away).
+function StackRules.AbortForPartner(time, partnerThreat)
+	return time < StackRules.LANE_PHASE_END and partnerThreat == true
+end
+
 -- Whether a camp can be stacked by this bot this minute.
 --   c.ourSide        the camp is on our side by position (Site.CampSide: by == "position", side == ours)
 --   c.type           small / medium / large / ancient

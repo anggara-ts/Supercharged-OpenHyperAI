@@ -79,6 +79,22 @@ T.test("partner: 5 with 1, 4 with 3; threat when hit, low or facing two", functi
 	T.eq(R.PartnerThreat(false, 0, false, 3), false)
 end)
 
+T.test(
+	"partner: a running stack ends when the lane core is under threat in the lane phase (#293, game 102 8:54)",
+	function()
+		local R = rules()
+		-- Huskar fighting Dark Willow and Sniper while Spirit Breaker stacks: two enemy heroes near him.
+		T.eq(R.AbortForPartner(8 * 60 + 54, R.PartnerThreat(true, 0.8, true, 2)), true, "8:54, 1v2: abort")
+		T.eq(R.AbortForPartner(8 * 60 + 54, R.PartnerThreat(true, 0.9, false, 1)), false, "one enemy, not hit: go on")
+		T.eq(R.AbortForPartner(12 * 60, true), false, "after the lane phase: go on")
+		T.eq(R.AbortForPartner(8 * 60, false), false, "no threat")
+		local src = T.read("bots/lib/systems/stack.lua")
+		T.ok(string.find(src, "Rules.AbortForPartner(now, threat)", 1, true) ~= nil, "checked while the stack runs")
+		T.ok(string.find(src, "abort why=partner camp=%s phase=%s", 1, true) ~= nil, "logged")
+		T.ok(string.find(src, 'Finish(bot, dropped, "partner")', 1, true) ~= nil, "the stack ends")
+	end
+)
+
 local function camp(over)
 	local c = {
 		ourSide = true,

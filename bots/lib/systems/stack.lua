@@ -135,6 +135,8 @@ local function PositionLane(pos)
 	return safe and LANE_TOP or LANE_BOT
 end
 
+-- Whether the lane core this support plays with is under threat (Rules.PartnerThreat), then the core, his HP share,
+-- the enemy heroes near him and whether a hero hit him (for the abort line).
 local function PartnerThreat(pos)
 	local partnerPos = Rules.PartnerPosition(pos)
 	if partnerPos == nil then
@@ -144,12 +146,10 @@ local function PartnerThreat(pos)
 		local member = GetTeamMember(i)
 		if member ~= nil and member:IsHero() and Fu.GetPosition(member) == partnerPos then
 			local alive = member:IsAlive()
-			return Rules.PartnerThreat(
-				alive,
-				alive and Fu.GetHP(member) or 0,
-				alive and member:WasRecentlyDamagedByAnyHero(3.0),
-				alive and EnemyHeroesNearUnit(member, 1600) or 0
-			)
+			local hp = alive and Fu.GetHP(member) or 0
+			local hit = alive and member:WasRecentlyDamagedByAnyHero(3.0)
+			local enemies = alive and EnemyHeroesNearUnit(member, 1600) or 0
+			return Rules.PartnerThreat(alive, hp, hit, enemies), member, hp, enemies, hit
 		end
 	end
 	return false
@@ -382,6 +382,33 @@ local function ActiveDesire(bot)
 	if EnemyHeroNear(bot:GetLocation(), 1200) or s.phase == "walk" and EnemyHeroNear(s.loc, Rules.ENEMY_RADIUS) then
 		Finish(bot, dropped, "enemy")
 		return 0
+	end
+	-- #293, game 102 8:31: Spirit Breaker started a large-camp stack 4400 from Huskar; Huskar fought Dark Willow and
+	-- Sniper alone from 8:54 and died at 9:04. The lane core's threat was checked only when the stack started: it is
+	-- checked again twice a second while the stack runs in the lane phase, and the stack ends (the laning mode takes
+	-- the bot back to the lane).
+	if now >= (s.partnerCheckAt or -1) then
+		s.partnerCheckAt = now + 0.5
+		local threat, partner, partnerHp, partnerEnemies, partnerHit = false, nil, 0, 0, false
+		if now < Rules.LANE_PHASE_END then
+			threat, partner, partnerHp, partnerEnemies, partnerHit = PartnerThreat(Fu.GetPosition(bot))
+		end
+		if Rules.AbortForPartner(now, threat) then
+			Log(
+				"[SHy-STACK] t=%.0f %s abort why=partner camp=%s phase=%s partner=%s partnerHp=%.2f enemies=%d hit=%s partnerDist=%d",
+				now,
+				HeroName(bot),
+				s.key,
+				s.phase,
+				partner ~= nil and HeroName(partner) or "-",
+				partnerHp or 0,
+				partnerEnemies or 0,
+				partnerHit and "yes" or "no",
+				partner ~= nil and math.floor(GetUnitToUnitDistance(bot, partner)) or -1
+			)
+			Finish(bot, dropped, "partner")
+			return 0
+		end
 	end
 	return STACK_DESIRE
 end
