@@ -7525,31 +7525,6 @@ do
 		return BOT_ACTION_DESIRE_NONE
 	end
 end
--- #343: no TP channel that an enemy Spirit Breaker's charge lands in (Fu.IncomingCharge: his charge heading at the
--- bot within 2500; IncomingChargeRules.TpBlocked: the ETA within the channel, 3s from the handle or the datafeed, plus
--- 0.3s). Every TP reason goes through here (heal trip, defend, push, retreat). Before game 103 only Dark Willow had
--- this (#203). [SHy-TP] t= <hero> tp-skip why=charge eta= dist= verdict= reason= (at most every 3s).
-do
-	local tpRuleCharge = Usage.ConsiderItemDesire["item_tpscroll"]
-	Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
-		local desire, target, castType, castReason = tpRuleCharge(item)
-		if desire == nil or desire <= 0 or not Usage.ChargeBlocksTp(item, castReason) then
-			return desire, target, castType, castReason
-		end
-		return BOT_ACTION_DESIRE_NONE
-	end
-end
--- A hero script's own escape comes first (Puck under Spirit Siphon, hero_puck.lua ConsiderSiphonEscape sets
--- bot._noTpUntil). A wrapper, not a line in the TP rule, so it stays apart from the TP rule's own edits (#52).
-do
-	local tpRuleNoTp = Usage.ConsiderItemDesire["item_tpscroll"]
-	Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
-		if DotaTime() < (bot._noTpUntil or -999) then
-			return BOT_ACTION_DESIRE_NONE
-		end
-		return tpRuleNoTp(item)
-	end
-end
 function Usage.ChargeBlocksTp(item, castReason)
 	local ok, breaker, eta, verdict = pcall(Fu.IncomingCharge, bot)
 	if not ok or breaker == nil then
@@ -7578,6 +7553,31 @@ function Usage.ChargeBlocksTp(item, castReason)
 		)
 	end
 	return true
+end
+-- #343: no TP channel that an enemy Spirit Breaker's charge lands in (Fu.IncomingCharge: his charge heading at the
+-- bot within 2500; IncomingChargeRules.TpBlocked: the ETA within the channel, 3s from the handle or the datafeed, plus
+-- 0.3s). Every TP reason goes through here (heal trip, defend, push, retreat). Before game 103 only Dark Willow had
+-- this (#203). [SHy-TP] t= <hero> tp-skip why=charge eta= dist= verdict= reason= (at most every 3s).
+do
+	local tpRuleCharge = Usage.ConsiderItemDesire["item_tpscroll"]
+	Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
+		local desire, target, castType, castReason = tpRuleCharge(item)
+		if desire == nil or desire <= 0 or not Usage.ChargeBlocksTp(item, castReason) then
+			return desire, target, castType, castReason
+		end
+		return BOT_ACTION_DESIRE_NONE
+	end
+end
+-- A hero script's own escape comes first (Puck under Spirit Siphon, hero_puck.lua ConsiderSiphonEscape sets
+-- bot._noTpUntil). A wrapper, not a line in the TP rule, so it stays apart from the TP rule's own edits (#52).
+do
+	local tpRuleNoTp = Usage.ConsiderItemDesire["item_tpscroll"]
+	Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
+		if DotaTime() < (bot._noTpUntil or -999) then
+			return BOT_ACTION_DESIRE_NONE
+		end
+		return tpRuleNoTp(item)
+	end
 end
 Usage.ConsiderItemDesire["item_urn_of_shadows"] = function(item)
 	if item:GetCurrentCharges() == 0 then
