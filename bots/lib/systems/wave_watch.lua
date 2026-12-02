@@ -629,19 +629,14 @@ local function FastestText(candidates)
 	return string.format("fastest=%s:%.0fs:%s n=%d", ShortName(best.unit), best.secs, best.how, #candidates)
 end
 
--- Is the tower being hit by creeps? WasRecentlyDamagedByCreep on a tower (that it answers for a building is
--- unverified), or its HP lower than at the last scan (Rules.PushPickWorth). Updates the stored HP on every scan.
+-- Is the tower being hit? Its HP lower than at the last scan (Rules.PushPickWorth). Updates the stored HP on every
+-- scan. WasRecentlyDamagedByCreep can't answer for a tower: the engine refuses it on a unit that is not a bot
+-- ("isn't a bot!" warning, #348; docs/BOT_API_RUNTIME.md).
 local function TowerHitNow(state, lane, tower)
 	state.towerHp = state.towerHp or {}
 	local hp = tower:GetHealth()
 	local last = state.towerHp[lane]
 	state.towerHp[lane] = { hp = hp, name = tower:GetUnitName() }
-	local ok, byCreep = pcall(function()
-		return tower:WasRecentlyDamagedByCreep(2.0)
-	end)
-	if ok and byCreep == true then
-		return true, "creep"
-	end
 	if last ~= nil and last.name == tower:GetUnitName() and hp < last.hp then
 		return true, "hp"
 	end
