@@ -1051,3 +1051,62 @@ T.test("game 102: fort window takes only the Ancient, a kept window at their Anc
 	s.alliesNearAncient = 1
 	T.ok(not R.AdvantageKeep(s), "one hero at the Ancient: ends")
 end)
+
+T.test("heal-trip hold: wipe and dead3 windows keep the bot at the push (game 102 t=1805)", function()
+	local R = rules()
+	-- t=1805: `heal-trip hp=0.29 foes=0 allies=3` in a wipe window with 20s of respawn left.
+	local s = { why = "wipe", left = 20, enemiesNear = 0, alliesNear = 3 }
+	local hold, why = R.HealTripHold(s)
+	T.ok(hold, "wipe, 20s left, allies near: held")
+	T.eq(why, "wipe", "why wipe")
+	T.eq(select(2, R.HealTripHold({ why = "dead3+aegis", left = 30, enemiesNear = 0, alliesNear = 1 })), "dead3")
+	T.eq(select(2, R.HealTripHold({ why = "wipe+aegis", left = nil, enemiesNear = 0, alliesNear = 1 })), "wipe")
+	T.ok(not R.HealTripHold({ why = "dead2", left = 30, enemiesNear = 0, alliesNear = 3 }), "dead2: the trip goes")
+	T.ok(not R.HealTripHold({ why = "aegis", left = 30, enemiesNear = 0, alliesNear = 3 }), "aegis: the trip goes")
+	T.ok(not R.HealTripHold({ why = "keep", left = 30, enemiesNear = 0, alliesNear = 3 }), "kept window: the trip goes")
+	T.ok(not R.HealTripHold({ why = nil, left = 30, enemiesNear = 0, alliesNear = 3 }), "no window")
+	T.ok(not R.HealTripHold({ why = "wipe", left = 5, enemiesNear = 0, alliesNear = 3 }), "window about to end")
+	T.ok(not R.HealTripHold({ why = "wipe", left = 20, enemiesNear = 1, alliesNear = 3 }), "an enemy near")
+	T.ok(not R.HealTripHold({ why = "wipe", left = 20, enemiesNear = 0, alliesNear = 0 }), "alone")
+	T.ok(not R.HealTripHold(nil), "nil input")
+end)
+
+T.test("T4 direct hit: in reach with no enemy hero near (game 102 t=1803-1812)", function()
+	local R = rules()
+	-- Dark Willow t=1807: approach-target badguys_tower4 dist=970, attack range 600 (unverified number, a test value).
+	local s = {
+		enemiesNear = 0,
+		isT4 = true,
+		attackable = true,
+		distance = 850,
+		attackRange = 600,
+		towerOnMe = false,
+		hp = 0.85,
+		creepHit = false,
+	}
+	local hit, why = R.T4DirectHit(s)
+	T.ok(hit, "in range + 300: hit")
+	T.eq(why, "hit", "why hit")
+	s.distance = 970
+	T.eq(select(2, R.T4DirectHit(s)), "far", "970 against 600 + 300: walk first")
+	s.distance = 850
+	s.towerOnMe = true
+	T.eq(select(2, R.T4DirectHit(s)), "tower-on-me", "the T4 shoots the bot: the step-out decides")
+	s.towerOnMe = false
+	s.enemiesNear = 1
+	T.eq(select(2, R.T4DirectHit(s)), "enemy-near", "an enemy hero near")
+	s.enemiesNear = 0
+	s.attackable = false
+	T.eq(select(2, R.T4DirectHit(s)), "closed", "Glyph or backdoor")
+	s.attackable = true
+	s.isT4 = false
+	T.eq(select(2, R.T4DirectHit(s)), "not-t4", "a barracks target is not this rule's")
+	s.isT4 = true
+	s.hp = 0.2
+	T.eq(select(2, R.T4DirectHit(s)), "hp", "too hurt")
+	s.hp = 0.42
+	s.creepHit = true
+	T.eq(select(2, R.T4DirectHit(s)), "creeps", "Lina t=1807 at 0.42 with creeps on her: the creep step first")
+	s.hp = 0.8
+	T.ok(R.T4DirectHit(s), "healthy with creeps on: hit the T4")
+end)

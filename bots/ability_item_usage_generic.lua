@@ -1838,6 +1838,48 @@ function Usage.StillTakingDamage()
 	-- Lower than either of the last two samples (2-4s back): still falling.
 	return hp < math.max(sample.hp, sample.prev) - 25
 end
+-- No heal-trip TP while a wipe or dead3 window runs with an ally near and no enemy hero near (#12, game 102 t=1805:
+-- `heal-trip hp=0.29 foes=0` took Death Prophet from their T4s to our fountain in a wipe window, PushRules.HealTripHold).
+-- In a wipe window the bot's push floor drops to PushRules.HEAL_TRIP_HELD_HP for 15s (Push.HealTripHeldFloor), so it
+-- stays at the push out of the T4's reach instead of the retreat walking it home. Returns true when the trip is held.
+-- Line (once per 10s per bot): [SHy-TP] heal-trip-hold why= left= allies= hp=.
+function Usage.HealTripHeld(unit, enemiesNear, hpRatio)
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
+	local why, left = Push.AdvantageWindow(GetTeam())
+	local allies = 0
+	for _, ally in pairs(Fu.GetNearbyHeroes(unit, 1600, false, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(ally) and ally ~= unit and not ally:IsIllusion() then
+			allies = allies + 1
+		end
+	end
+	local hold, holdWhy =
+		PushRules.HealTripHold({ why = why, left = left, enemiesNear = enemiesNear, alliesNear = allies })
+	if not hold then
+		return false
+	end
+	local now = DotaTime()
+	if holdWhy == "wipe" then
+		unit._healTripHeldUntil = now + 15
+	end
+	if now >= (unit._healTripHoldLogAt or -999) then
+		unit._healTripHoldLogAt = now + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-TP] t=%.0f %s heal-trip-hold why=%s left=%s allies=%d hp=%.2f floor=%s",
+				now,
+				(string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
+				holdWhy,
+				left ~= nil and string.format("%.0f", left) or "-",
+				allies,
+				hpRatio,
+				holdWhy == "wipe" and string.format("%.2f", PushRules.HEAL_TRIP_HELD_HP) or "-"
+			)
+		)
+	end
+	return true
+end
 -- Main slots, backpack and stash (a Salve bought in lane lands in the stash first), plus a Salve or Tango the
 -- emergency buy just ordered (item_purchase_generic.lua, bot._emergencyHealAt / _emergencyHealName) that is not in
 -- any slot yet. Game 053, 7:05: Alchemist TP'd home on a heal trip (bag=15, his Magic Wand) with a Salve he had
@@ -7059,6 +7101,9 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 				if Fu.IsValidHero(ally) and ally ~= bot then
 					roshanNear = true
 				end
+			end
+			if (lowHp or lowMana) and not roshanNear and Usage.HealTripHeld(bot, nearbyEnemyCount, hpRatio) then
+				return BOT_ACTION_DESIRE_NONE
 			end
 			if (lowHp or lowMana) and not roshanNear then
 				if DotaTime() >= (bot._healTripLogAt or -999) then

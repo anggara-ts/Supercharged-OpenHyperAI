@@ -1081,4 +1081,77 @@ function PushRules.AloneGate(s)
 	return "drop", "alone"
 end
 
+-- No heal-trip TP while a wipe or dead3 window runs (#12, game 102 t=1805: `heal-trip hp=0.29 foes=0` took Death
+-- Prophet from their T4s to our fountain in a wipe window with 20s of respawn left, and three heroes took the T4s
+-- without her). s:
+--   why          the advantage window's why (Push.AdvantageWindow; nil: no window). "wipe" / "dead3" with or without
+--                "+aegis".
+--   left         seconds until the first dead enemy respawns (nil: unknown)
+--   enemiesNear  enemy heroes within 1600 of the bot;  alliesNear  allied heroes within 1600 (itself not counted)
+-- Returns hold (true: no heal trip, the bot walks out of tower range instead) and why.
+-- HEAL_TRIP_HOLD_LEFT: under this many seconds of window the trip goes (a choice: about a TP channel and a walk back).
+PushRules.HEAL_TRIP_HOLD_LEFT = 10
+function PushRules.HealTripHold(s)
+	if s == nil or type(s.why) ~= "string" then
+		return false, "no-window"
+	end
+	local kind = string.match(s.why, "^(%a+%d?)")
+	if kind ~= "wipe" and kind ~= "dead3" then
+		return false, "window-" .. tostring(kind)
+	end
+	if (s.enemiesNear or 0) > 0 then
+		return false, "enemy-near"
+	end
+	if (s.alliesNear or 0) < 1 then
+		return false, "alone"
+	end
+	if s.left ~= nil and s.left < PushRules.HEAL_TRIP_HOLD_LEFT then
+		return false, "window-short"
+	end
+	return true, kind
+end
+
+-- The own-HP floor of a bot whose heal trip was held in a wipe window (PushRules.HealTripHold): its push is not capped
+-- above this, so it stays at the push and its tower step-out keeps it out of the T4's reach instead of the retreat
+-- walking it home (game 102 t=1802: `lock-capped ... adv=wipe hp=0.28 src=own-hp`). A choice, not game data.
+PushRules.HEAL_TRIP_HELD_HP = 0.2
+
+-- Hit the T4 directly (#12, items 86 and 93; game 102 t=1803-1812: Lina and Dark Willow at the T4 in a wipe window
+-- went tower-step-out, gather-act, hit-unit and approach-target in turn, `[SHy-STUCK] moved=121 path=1292`). s:
+--   enemiesNear   enemy heroes within 1600;  isT4  the push's target is a standing T4
+--   attackable    the T4 can be attacked (no Glyph, no backdoor protection)
+--   distance, attackRange   the bot's distance to the T4 and its attack range
+--   towerOnMe     the T4's attack target is the bot, or a tower hit it in the last second
+--   hp            the bot's HP ratio;  creepHit  creeps hit the bot in the last second
+-- Returns hit and why: hit | enemy-near | not-t4 | closed | far | tower-on-me | hp | creeps.
+-- T4_DIRECT_REACH: how far past its attack range the bot walks in to hit (game 102 sniper, t=1745: path 1000-1400
+-- against moved 100-240 within this). T4_DIRECT_HP: under it the step-out rules decide (a choice).
+PushRules.T4_DIRECT_REACH = 300
+PushRules.T4_DIRECT_HP = 0.25
+function PushRules.T4DirectHit(s)
+	if (s.enemiesNear or 0) > 0 then
+		return false, "enemy-near"
+	end
+	if not s.isT4 then
+		return false, "not-t4"
+	end
+	if not s.attackable then
+		return false, "closed"
+	end
+	if (s.distance or math.huge) > (s.attackRange or 0) + PushRules.T4_DIRECT_REACH then
+		return false, "far"
+	end
+	if s.towerOnMe then
+		return false, "tower-on-me"
+	end
+	if (s.hp or 0) < PushRules.T4_DIRECT_HP then
+		return false, "hp"
+	end
+	-- Creeps on a hurt bot: the push's creep step (Push.GatherAct) hits or leaves them first.
+	if s.creepHit and (s.hp or 0) < 0.5 then
+		return false, "creeps"
+	end
+	return true, "hit"
+end
+
 return PushRules

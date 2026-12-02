@@ -283,6 +283,24 @@ function Push.AdvantageActive(team)
 	local advantage = advantageByTeam[team or GetTeam()]
 	return advantage ~= nil and advantage.desire ~= nil and DotaTime() - (advantage.at or -999) <= 2
 end
+-- The running advantage window's why and the seconds until its first dead enemy respawns (for the heal-trip hold in
+-- ability_item_usage_generic.lua, PushRules.HealTripHold), else nil.
+function Push.AdvantageWindow(team)
+	if not Push.AdvantageActive(team) then
+		return nil
+	end
+	local advantage = advantageByTeam[team or GetTeam()]
+	return advantage.why, advantage.minLeft
+end
+-- A bot whose heal trip was held in a wipe window (bot._healTripHeldUntil, set by the TP rule) keeps its push down to
+-- PushRules.HEAL_TRIP_HELD_HP instead of the wipe floor (PushRules.OwnHpCap), so it stays at the push. Returns the HP
+-- under which its push is capped, or nil when the hold does not apply.
+function Push.HealTripHeldFloor(bot, wipeWindow)
+	if wipeWindow and DotaTime() < (bot._healTripHeldUntil or -999) then
+		return PushRules.HEAL_TRIP_HELD_HP
+	end
+	return nil
+end
 -- The lane of a human's push order (#222) a bot of this team carries out: noted by Push.GetPushDesire, read by
 -- WindowLane within 2s.
 local function NoteOrderLane(lane)
@@ -1195,13 +1213,16 @@ function Push.GetPushDesireHelper(bot, lane)
 	-- (PushRules.OwnHpCap, game 068 2331-2376, game 069 1543-1640).
 	local wipeWindow = advDesire ~= nil and gameState.aliveEnemyCount == 0
 	local ownHpCapped = Fu.GetHP(bot)
-		< PushRules.OwnHpCap({
-			wipe = wipeWindow,
-			window = advDesire ~= nil,
-			aegisHolder = advDesire ~= nil and Fu.IsHaveAegis(bot),
-			enemiesNear = #enemiesNearBot,
-			wasCapped = bot._ownHpCapped == true,
-		})
+		< (
+			Push.HealTripHeldFloor(bot, wipeWindow)
+			or PushRules.OwnHpCap({
+				wipe = wipeWindow,
+				window = advDesire ~= nil,
+				aegisHolder = advDesire ~= nil and Fu.IsHaveAegis(bot),
+				enemiesNear = #enemiesNearBot,
+				wasCapped = bot._ownHpCapped == true,
+			})
+		)
 	bot._ownHpCapped = ownHpCapped
 	if ownHpCapped then
 		CapPush(0.25, "own-hp")
@@ -2383,6 +2404,8 @@ local GLYPH_MODIFIER = "modifier_fountain_glyph"
 local GLYPH_THREAT_RADIUS = 800
 local GLYPH_BACK_STEP = 300
 local GLYPH_BACK_MAX = 500
+-- A Glyph wait not run for longer than this (seconds) was left in between (GlyphWaitThink gaps=).
+Push.GLYPH_GAP = 0.5
 local function IsStandingTower(unit)
 	return unit ~= nil and not unit:IsNull() and unit:IsAlive() and unit:CanBeSeen()
 end
@@ -2410,6 +2433,14 @@ local function GlyphRemaining(tower)
 	end
 	return nil
 end
+-- The off= field of the Glyph lines: "-" while the bot stayed in a push mode for the whole wait, else the last other
+-- mode it was in (BOT_MODE_* number) and how many seconds ago, e.g. "4@1.2".
+function Push.GlyphOffText(wait, now)
+	if wait == nil or wait.offMode == nil then
+		return "-"
+	end
+	return string.format("%s@%.1f", tostring(wait.offMode), (now or 0) - (wait.offAt or 0))
+end
 local function GlyphWaitEnd(bot, why)
 	local wait = bot._glyphWait
 	bot._glyphWait = nil
@@ -2419,7 +2450,7 @@ local function GlyphWaitEnd(bot, why)
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUSH] t=%.0f %s glyph-end why=%s lane=%s tower=%s held=%.1f mode=%s allies=%d enemies=%d creeps=%d maxDist=%d holdMaxDist=%d moves=%d backs=%d spread=%d reach=%d repaths=%d edge=%d",
+			"[SHy-PUSH] t=%.0f %s glyph-end why=%s lane=%s tower=%s held=%.1f mode=%s allies=%d enemies=%d creeps=%d maxDist=%d holdMaxDist=%d moves=%d backs=%d spread=%d reach=%d repaths=%d edge=%d gaps=%d off=%s",
 			DotaTime(),
 			ShortHeroName(bot),
 			why,
@@ -2437,7 +2468,9 @@ local function GlyphWaitEnd(bot, why)
 			wait.spread ~= nil and math.floor(wait.spread) or -1,
 			math.floor(wait.reach or 0),
 			wait.repaths or 0,
-			wait.edgeSlot or 0
+			wait.edgeSlot or 0,
+			wait.gaps or 0,
+			Push.GlyphOffText(wait, DotaTime())
 		)
 	)
 end
@@ -2447,6 +2480,16 @@ local function GlyphWaitTick(bot)
 	local wait = bot._glyphWait
 	if wait == nil then
 		return
+	end
+	-- The mode the bot was in when it was not in a push mode during the wait (#12 items 42 / 105, game 102 t=1778: Death
+	-- Prophet clamped at 1396, then read 1456): printed on glyph-wait-clamp and glyph-end as off=.
+	local activeMode = bot:GetActiveMode()
+	if
+		activeMode ~= BotMode.PushTowerTop
+		and activeMode ~= BotMode.PushTowerMid
+		and activeMode ~= BotMode.PushTowerBot
+	then
+		wait.offMode, wait.offAt = activeMode, DotaTime()
 	end
 	-- "fell" only for a tower that is gone (#12, game 087 24:16: `glyph-end why=fell` for the Radiant mid T3, which fell
 	-- at 32:47; IsStandingTower also needs it seen). A standing tower out of sight is lost-sight.
@@ -2673,10 +2716,17 @@ local function GlyphWaitThink(bot, lane)
 		}
 		bot._glyphWait = wait
 	end
+	-- Seconds since this wait last ran here: more than Push.GLYPH_GAP means the bot was out of it (another mode, or an
+	-- earlier branch of PushThink), and the distance it comes back at is not the wait's hold (#12 items 42 / 105, game
+	-- 102 t=1778: Death Prophet clamped at 1396, then holdMaxDist=1456). That first reading is not counted (gaps=).
+	local gap = now - (wait.seenAt or now)
+	wait.lastGap = gap
 	wait.lane, wait.seenAt, wait.reach = lane, now, reach
 	wait.allies, wait.enemies, wait.creeps = allies, enemies, creeps
 	wait.maxDist = math.max(wait.maxDist, distance)
-	if mode ~= "back" and now - wait.start >= 2 then
+	if gap > Push.GLYPH_GAP then
+		wait.gaps = (wait.gaps or 0) + 1
+	elseif mode ~= "back" and now - wait.start >= 2 then
 		wait.holdMaxDist = math.max(wait.holdMaxDist, distance)
 	end
 	if (mode ~= wait.mode or why ~= wait.why) and now >= (wait.logAt or -999) then
@@ -2903,7 +2953,7 @@ local function GlyphWaitThink(bot, lane)
 			pcall(
 				print,
 				string.format(
-					"[SHy-PUSH] t=%.0f %s glyph-wait-clamp tower=%s dist=%d cap=%d reach=%d mode=%s hp=%.2f",
+					"[SHy-PUSH] t=%.0f %s glyph-wait-clamp tower=%s dist=%d cap=%d reach=%d mode=%s hp=%.2f active=%s gap=%.1f off=%s",
 					now,
 					ShortHeroName(bot),
 					wait.name,
@@ -2911,7 +2961,10 @@ local function GlyphWaitThink(bot, lane)
 					math.floor(cap),
 					math.floor(reach),
 					tostring(mode),
-					Fu.GetHP(bot)
+					Fu.GetHP(bot),
+					tostring(bot:GetActiveMode()),
+					wait.lastGap or 0,
+					Push.GlyphOffText(wait, now)
 				)
 			)
 		end
@@ -3954,6 +4007,10 @@ function Push.PushThink(bot, lane)
 	if Push.StepHoldThink(bot, lane) then
 		return
 	end
+	-- The push's T4 in reach with no enemy hero near: hit it (Push.T4DirectHitThink).
+	if Push.T4DirectHitThink(bot, lane) then
+		return
+	end
 	do
 		local laneFront = GetLaneFrontLocation(GetTeam(), lane, 0)
 		-- 0 while the lane is done and its target is in reach (LaneDoneFrontDistance), so the walk below doesn't run.
@@ -4332,6 +4389,58 @@ end
 -- attack, attack-move), unit, location, reach (a move without a unit ends within it), start, lastAt, hp, target, holds.
 -- Line: [SHy-PUSH] push-step-hold step= was= after= (a step change less than 4s after the last one within 1600 of an
 -- enemy tower, once per 4s per bot) with how the last hold ended (prevEnd=, prevHolds= thinks it re-ordered).
+-- Hit the push's T4 directly while no enemy hero is near and it is within the bot's attack range + 300
+-- (PushRules.T4DirectHit; #12 items 86 / 93, game 102 t=1803-1812 and t=1745: at the T4 with no enemy alive the steps
+-- went hit-unit, approach-target, tower-step-out and gather-act in turn, `[SHy-STUCK] path=1292 moved=121`). The T4 is
+-- the push lock's target on this lane, or the window's T4 (Push.WindowT4). Not while the T4 shoots this bot: the tower
+-- step-out below decides then. Recorded as the step "t4-direct" (Push.NoteStep), so the step hold keeps it.
+-- Line (once per 5s per bot): [SHy-PUSH] t4-direct-hit lane= tower= dist= range= hp= was=.
+function Push.T4DirectHitThink(bot, lane)
+	local lock = (targetLocks[bot:GetPlayerID()] or {})[lane]
+	local t4 = lock ~= nil and lock.target or nil
+	if not (Push.IsBuildingStanding(t4) and PushRules.IsT4Name(t4:GetUnitName())) then
+		t4 = Push.WindowT4(lane)
+	end
+	if t4 == nil or not Push.IsBuildingStanding(t4) then
+		return false
+	end
+	local distance = GetUnitToUnitDistance(bot, t4)
+	local attackRange = bot:GetAttackRange()
+	local hit = PushRules.T4DirectHit({
+		enemiesNear = #(bot:GetNearbyHeroes(1600, true, BotMode.None) or {}),
+		isT4 = PushRules.IsT4Name(t4:GetUnitName()),
+		attackable = Fu.CanBeAttacked(t4) and not Push.HasBackdoorProtect(t4) and not t4:HasModifier(GLYPH_MODIFIER),
+		distance = distance,
+		attackRange = attackRange,
+		towerOnMe = t4:GetAttackTarget() == bot or bot:WasRecentlyDamagedByTower(1),
+		hp = Fu.GetHP(bot),
+		creepHit = bot:WasRecentlyDamagedByCreep(1),
+	})
+	if not hit then
+		return false
+	end
+	local was = bot._stepHoldPrev ~= nil and bot._stepHoldPrev.kind or "-"
+	bot:Action_AttackUnit(t4, true)
+	Push.NoteStep(bot, lane, "t4-direct", "attack", t4, nil)
+	if was ~= "t4-direct" and DotaTime() >= (bot._t4DirectLogAt or -999) and not Fu.IsMeepoClone(bot) then
+		bot._t4DirectLogAt = DotaTime() + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s t4-direct-hit lane=%s tower=%s dist=%d range=%d hp=%.2f was=%s",
+				DotaTime(),
+				ShortHeroName(bot),
+				tostring(lane),
+				(string.gsub(t4:GetUnitName(), "npc_dota_", "")),
+				math.floor(distance),
+				math.floor(attackRange),
+				Fu.GetHP(bot),
+				was
+			)
+		)
+	end
+	return true
+end
 function Push.NoteStep(bot, lane, kind, order, unit, location, reach)
 	local now = DotaTime()
 	local prev = bot._stepHoldPrev
