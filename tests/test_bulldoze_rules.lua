@@ -54,3 +54,37 @@ T.test("bulldoze rules: in a retreat", function()
 	T.eq(R.RetreatWhy({ hitBy = 0, hpRatio = 0.4 }), nil, "low, walking home alone: keep it")
 	T.eq(R.RetreatWhy({ hitBy = 1, hpRatio = 0.7, hitRecently = true }), nil, "above half, one hitter")
 end)
+
+T.test("bulldoze rules: the chase cast (#136, after game 103)", function()
+	local R = rules()
+	local function chase(over)
+		local c = {
+			chasing = true,
+			charging = false,
+			dist = 800,
+			attackRange = 150,
+			distGrew = true,
+			targetSpeed = 300,
+			ownSpeed = 320,
+			hpRatio = 0.8,
+			invisible = false,
+		}
+		for k, v in pairs(over or {}) do
+			c[k] = v
+		end
+		return R.ChaseWhyNot(c)
+	end
+	T.eq(chase(), nil, "the target gets away 800 off: cast")
+	T.eq(chase({ distGrew = false, targetSpeed = 320 }), nil, "not away yet, but as fast as him: cast")
+	T.eq(chase({ distGrew = false, targetSpeed = 280 }), "closing", "slower and not away: he catches up")
+	T.eq(chase({ chasing = false }), "not-chasing", "not in an attack mode")
+	T.eq(chase({ charging = true }), "charging", "the charge carries him")
+	T.eq(chase({ invisible = true }), "invisible", "a cast ends Shadow Walk")
+	T.eq(chase({ hpRatio = 0.29 }), "low-hp", "under 0.3")
+	T.eq(chase({ hpRatio = 0.3 }), nil, "0.3")
+	T.eq(chase({ dist = nil }), "no-target", "no hero target")
+	T.eq(chase({ dist = 250 }), "in-range", "within his attack range + 100")
+	T.eq(chase({ dist = 251 }), nil, "just outside")
+	T.eq(chase({ dist = 1200 }), nil, "1200")
+	T.eq(chase({ dist = 1201 }), "far", "beyond 1200")
+end)

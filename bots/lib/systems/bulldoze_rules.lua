@@ -84,4 +84,43 @@ function Rules.RetreatWhy(r)
 	return nil
 end
 
+-- The chase cast (#136, maintainer after game 103: "no need to activate bulldoze upon arrival. use it when chasing or
+-- almost being disabled"). Bulldoze's 8-20% move speed (datafeed hero 71) for an enemy hero getting away on foot.
+-- CHASE_RANGE_MARGIN past his attack range, up to CHASE_MAX_DIST, at CHASE_HP or more: judgement values from the
+-- coordinator.
+Rules.CHASE_RANGE_MARGIN = 100
+Rules.CHASE_MAX_DIST = 1200
+Rules.CHASE_HP = 0.3
+-- nil to cast, else why not. c: chasing (an attack or team-roam mode, or going on someone), charging, dist (to the
+-- target hero, nil: none), attackRange, distGrew (the distance grew over the last ~0.5s), targetSpeed, ownSpeed,
+-- hpRatio, invisible. Returns "not-chasing" | "charging" | "invisible" | "low-hp" | "no-target" | "in-range" | "far"
+-- | "closing" (he catches up anyway).
+function Rules.ChaseWhyNot(c)
+	if not c.chasing then
+		return "not-chasing"
+	end
+	if c.charging then
+		return "charging"
+	end
+	if c.invisible then
+		return "invisible"
+	end
+	if (c.hpRatio or 0) < Rules.CHASE_HP then
+		return "low-hp"
+	end
+	if c.dist == nil then
+		return "no-target"
+	end
+	if c.dist <= (c.attackRange or 0) + Rules.CHASE_RANGE_MARGIN then
+		return "in-range"
+	end
+	if c.dist > Rules.CHASE_MAX_DIST then
+		return "far"
+	end
+	if not c.distGrew and (c.targetSpeed or 0) < (c.ownSpeed or 0) then
+		return "closing"
+	end
+	return nil
+end
+
 return Rules

@@ -270,31 +270,6 @@ function Rules.EscapePick(candidates, clear, ttd)
 	return best
 end
 
--- Bulldoze during a charge (#136 game 103; maintainer: "bulldoze before charge is not wise, it would waste
--- bulldoze"). Bulldoze lasts 7s with a 22/20/18/16s cooldown, and the charge reaches its full bonus (275-425) only
--- after a 1.5s windup (datafeed hero 71), so a cast at the charge's start spends most of the 7s on the way. It goes
--- when the charge lands within LANDING_ETA seconds and at least one other enemy hero stands within LANDING_RADIUS of
--- the target (a fight follows the bash). Judgement values from the coordinator.
-Rules.LANDING_ETA = 1.0
-Rules.LANDING_RADIUS = 1200
--- nil to cast, else why not: "far" (lands later than LANDING_ETA, or unknown), "alone" (no other enemy hero near).
-function Rules.LandingBulldozeWhyNot(eta, enemiesNear)
-	if eta == nil or eta > Rules.LANDING_ETA then
-		return "far"
-	end
-	if (enemiesNear or 0) < 1 then
-		return "alone"
-	end
-	return nil
-end
--- Units per second the distance fell from prevDist (at prevAt) to dist (at now); nil when no time passed.
-function Rules.ClosingSpeed(prevDist, prevAt, dist, now)
-	if prevDist == nil or prevAt == nil or now <= prevAt then
-		return nil
-	end
-	return (prevDist - dist) / (now - prevAt)
-end
-
 -- Why a running long charge should be cancelled now, or nil to keep charging. c:
 --   kind        "save" or "fight"; distLeft: him to the target
 --   allyDead    (save) the ally died; allySafeFor: seconds the ally has looked safe (no enemy hero near it, or not

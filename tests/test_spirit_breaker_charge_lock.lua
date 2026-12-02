@@ -315,9 +315,10 @@ T.test("spirit breaker: Shadow Walk on the way in only with another enemy near t
 end)
 
 -- #136 game 103: 14 bulldoze-miss why=charge against 1 cast (ordered in the cast think, the charge order replaced it).
--- Maintainer: "bulldoze before charge is not wise, it would waste bulldoze": no Bulldoze with the order or at the
--- charge's start; it goes when the charge lands within 1s and another enemy hero is near the target.
-T.test("spirit breaker: Bulldoze goes at the charge's landing into a fight, not at its start", function()
+-- Maintainer: "bulldoze before charge is not wise, it would waste bulldoze", then "no need to activate bulldoze upon
+-- arrival. use it when chasing or almost being disabled": no Bulldoze with the order, at the charge's start or at
+-- its landing; on foot it goes when an enemy hero he chases gets away.
+T.test("spirit breaker: Bulldoze not with the charge, but when chasing on foot", function()
 	withHero(function(bot, X)
 		local target, orders, setMode = askingHero(bot, X)
 		local enemyTeam = bot._team == TEAM_RADIANT and TEAM_DIRE or TEAM_RADIANT
@@ -359,25 +360,41 @@ T.test("spirit breaker: Bulldoze goes at the charge's landing into a fight, not 
 			Stub.time = 800.4
 			X.SkillsComplement()
 			T.eq(#casts, 0, "3000 away at the charge's start: no Bulldoze")
-			-- 200 away and closing fast, but nobody else near the target
+			-- 200 away with another enemy hero next to the target: still no Bulldoze at the landing
 			target._loc = Vector(-1300, 0, 0)
+			other._loc = Vector(-800, 0, 0)
 			Stub.time = 800.6
 			X.SkillsComplement()
-			T.eq(#casts, 0, "the target alone: no Bulldoze")
-			-- another enemy hero 500 from the target: a fight follows the bash
-			other._loc = Vector(-800, 0, 0)
-			Stub.time = 800.8
-			X.SkillsComplement()
-			T.eq(casts[1], "spirit_breaker_bulldoze", "Bulldoze at the landing")
-			-- the charge ends: one end read, naming the Bulldoze cast during it
+			T.eq(#casts, 0, "no Bulldoze at the landing")
+			-- the charge ends: one end read
 			bot.HasModifier = function()
 				return false
 			end
 			Stub.time = 801
 			X.SkillsComplement()
-			local line = printedWith("charge-end-read")
-			T.ok(line ~= nil and string.find(line, "cast=spirit_breaker_bulldoze@", 1, true) ~= nil, tostring(line))
+			T.ok(printedWith("charge-end-read") ~= nil, "the end read")
 			T.eq(printedWith("[SHy-ERROR]"), nil, "no log error")
+			-- On foot in the attack mode after the target hero, 800 away, slower than him: no Bulldoze yet
+			X.ConsiderChargeOfDarkness = function()
+				return BOT_ACTION_DESIRE_NONE, nil
+			end
+			setMode(BOT_MODE_ATTACK)
+			other._loc = Vector(9000, 9000, 0)
+			bot.GetTarget = function()
+				return target
+			end
+			target.GetCurrentMovementSpeed = function()
+				return 250
+			end
+			target._loc = bot._loc + Vector(800, 0, 0)
+			Stub.time = 802
+			X.SkillsComplement()
+			T.eq(#casts, 0, "he catches up anyway: no Bulldoze")
+			-- 0.6s later the target is 900 away: it gets away
+			target._loc = bot._loc + Vector(900, 0, 0)
+			Stub.time = 802.6
+			X.SkillsComplement()
+			T.eq(casts[1], "spirit_breaker_bulldoze", "Bulldoze on the chase")
 		end)
 		CDOTA_Bot_Script.Action_UseAbility = original
 		if not ok then
