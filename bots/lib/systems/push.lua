@@ -325,6 +325,43 @@ end
 -- window is kept until the window ends, a human's push order takes its lane at once, and the lane is picked again
 -- only when the building it was locked on falls. Line (per team, on a change): window-lane lane= why=pick|ping|
 -- target-down|kept|strength|aegis-strength was= window= (the last two: Push.StrengthLaneHint, game 101).
+-- The window's lane target becomes a T4 while base-first fits (#335, game 102 t=1735: `base-first
+-- target=badguys_tower4 need=16 window=42`, but the window's target stayed `badguys_range_rax_mid` and the bots walked
+-- to the mid barracks for 15s). Push.BaseFirstT4 comes from #335's base-first check (nil without it: nothing happens).
+-- Set once: a target that is already a T4 or the Ancient is kept until it falls (WindowLane then picks again, and this
+-- runs again). Push.WindowT4 and pickPushTarget's T4 filter then apply on the window lane. Line (per team, on a change):
+-- [SHy-PUSH] window-target why=base-first lane= was= target= from=.
+function Push.WindowBaseFirstT4(bot, adv)
+	if Push.BaseFirstT4 == nil or adv == nil or adv.lane == nil then
+		return
+	end
+	local current = adv.laneTarget
+	if Push.IsBuildingStanding(current) then
+		local name = current:GetUnitName()
+		if PushRules.IsT4Name(name) or PushRules.IsFortName(name) then
+			return
+		end
+	end
+	local t4 = Push.BaseFirstT4(bot)
+	if t4 == nil then
+		return
+	end
+	adv.laneTarget = t4
+	if not Fu.IsMeepoClone(bot) then
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s window-target why=base-first lane=%s was=%s target=%s from=%s",
+				DotaTime(),
+				GetTeam() == TEAM_DIRE and "dire" or "radiant",
+				tostring(adv.lane),
+				current ~= nil and not current:IsNull() and (string.gsub(current:GetUnitName(), "npc_dota_", "")) or "-",
+				(string.gsub(t4:GetUnitName(), "npc_dota_", "")),
+				ShortHeroName(bot)
+			)
+		)
+	end
+end
 local function WindowLane(bot, lane, adv)
 	local now = DotaTime()
 	local orderLane = adv.orderLane ~= nil and now - (adv.orderAt or -999) <= 2 and adv.orderLane or nil
@@ -375,6 +412,7 @@ local function WindowLane(bot, lane, adv)
 			)
 		end
 	end
+	Push.WindowBaseFirstT4(bot, adv)
 	return adv.lane
 end
 -- How many living allies are closer to `location` than this bot (0 = the closest).
