@@ -249,4 +249,40 @@ function TpHoldRules.DefendAim(towers, fountain, enemyFront, enemies, count)
 	return pick, table.concat(tried, ",")
 end
 
+-- Channel times (7.42 items.txt in pak01_dir.vpk, as concoction_rules.lua cites): item_tpscroll AbilityChannelTime 3.0,
+-- item_travel_boots_2 tp_channel_time 2.
+TpHoldRules.TP_CHANNEL = 3.0
+TpHoldRules.TP_CHANNEL_BOOTS2 = 2.0
+-- A retreat TP needs this much life left past its channel (a choice).
+TpHoldRules.DIES_MARGIN = 0.5
+-- The retreat TPs to the fountain with enemy heroes near (ability_item_usage_generic.lua's TP rule).
+TpHoldRules.RETREAT_REASONS = { ["撤退:2"] = true, ["撤退:3"] = true }
+
+-- A retreat TP the bot does not live through (#328, game 102): at 6:06 Spirit Breaker's 撤退:2 TP went out at hp 0.39
+-- after he lost 0.40 of his HP in the 3s before (0.79 at t=363, dead at t=368, 2s into the 3s channel); at 13:16
+-- Sniper's at hp 0.14, dead 2s later. hp: health now; lossRate: HP per second lost (nil: not measured, the TP goes);
+-- channel: the TP's channel in seconds. Returns whether the bot dies first, and the time to die (math.huge when it is
+-- not losing HP).
+function TpHoldRules.RetreatTpDies(hp, lossRate, channel)
+	if hp == nil or lossRate == nil or lossRate <= 0 then
+		return false, math.huge
+	end
+	local ttd = hp / lossRate
+	return ttd < (channel or TpHoldRules.TP_CHANNEL) + TpHoldRules.DIES_MARGIN, ttd
+end
+
+-- A defend TP is held below this HP share while 3+ enemy heroes are counted at the defended tower and fewer of ours
+-- (#328, game 102 t=1189: Huskar at hp 0.59 TP'd to the bottom T3 with 3 enemy heroes there and none of ours, dead at
+-- t=1196). The 0.75 line is a choice from the game 102 team review.
+TpHoldRules.DEFEND_LOW_HP = 0.75
+-- hp: the bot's HP share; enemies, allies: Usage.TpHoldCount at the tower (allies not counting the bot).
+function TpHoldRules.DefendLowHp(hp, enemies, allies)
+	return (hp or 1) < TpHoldRules.DEFEND_LOW_HP and (enemies or 0) >= 3 and (allies or 0) < (enemies or 0)
+end
+
+-- A group-up (defend.lua SiegeGroupUp) lets a TP to its point go without the lone-into count only once this many of
+-- our heroes stand within GROUP_UP_RADIUS of the point (the bot not counted; defend.lua counts within 1600 too).
+TpHoldRules.GROUP_UP_ALLIES = 2
+TpHoldRules.GROUP_UP_RADIUS = 1600
+
 return TpHoldRules

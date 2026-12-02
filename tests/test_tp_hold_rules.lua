@@ -215,7 +215,10 @@ T.test("tp aim: the TP wrapper aims every defend TP and logs it at the cast (#32
 	local R = rules()
 	T.eq(R.LAST_SEEN_AGE, 10, "heroes last seen within 10s count")
 	local src = T.read("bots/ability_item_usage_generic.lua")
-	T.ok(string.find(src, "local landing = Usage.DefendTpAim(defendLane, target)", 1, true) ~= nil, "defend TPs aimed")
+	T.ok(
+		string.find(src, "local landing, aimPick = Usage.DefendTpAim(defendLane, target)", 1, true) ~= nil,
+		"defend TPs aimed"
+	)
 	T.ok(string.find(src, "tp-aim why=defend side=%s tower=t%d", 1, true) ~= nil, "tp-aim why=defend logged")
 	T.ok(string.find(src, "Usage.LogDefendTpAim()", 1, true) ~= nil, "printed at the cast")
 	-- Backup-ally and team-fight TPs are not defend TPs: their click stays.
@@ -271,3 +274,44 @@ T.test("tp aim: Usage.DefendTpAim lands behind the T1, or the T2 when Dire heroe
 	-- No lane tower: the click stays.
 	T.eq(Usage.DefendTpAim("top", Vector(0, 3000, 0)), nil, "no top tower in the stub")
 end)
+
+T.test("tp skip: a retreat TP the bot does not live through (#328, game 102 6:06 Spirit Breaker)", function()
+	local R = rules()
+	-- Spirit Breaker: 0.79 at t=362.9, 0.39 at t=366 (HP share; a 1000-HP pool): 129 HP/s, 3.0s to live.
+	local dies, ttd = R.RetreatTpDies(390, (790 - 390) / 3.1, R.TP_CHANNEL)
+	T.eq(dies, true, "dies before the 3s channel and its 0.5s margin ends: " .. ttd)
+	-- The same HP losing half as fast lives 6s: the TP goes.
+	dies = R.RetreatTpDies(390, 65, R.TP_CHANNEL)
+	T.eq(dies, false, "6s to live")
+	-- Boots of Travel 2 channel 2s: 3s to live is enough.
+	T.eq((R.RetreatTpDies(390, 130, R.TP_CHANNEL_BOOTS2)), false, "BoT2")
+	-- Not measured, or healing: the TP goes.
+	T.eq((R.RetreatTpDies(140, nil, R.TP_CHANNEL)), false, "no rate")
+	local _, ttdHeal = R.RetreatTpDies(140, 0, R.TP_CHANNEL)
+	T.eq(ttdHeal, math.huge, "not losing HP")
+	T.eq(R.RETREAT_REASONS["撤退:2"], true)
+	T.eq(R.RETREAT_REASONS["撤退:3"], true)
+	T.eq(R.RETREAT_REASONS["撤退:1"], nil, "no enemy near: not checked")
+	local src = T.read("bots/ability_item_usage_generic.lua")
+	T.ok(string.find(src, "tp-skip why=dies reason=%s ttd=%.1f", 1, true) ~= nil, "logged")
+	T.ok(string.find(src, "TpHoldRules.RetreatTpDies(hpNow, rate, channel)", 1, true) ~= nil, "the wrapper asks")
+	-- A rooted bot never gets to the retreat TP: the gates close the TP rule.
+	T.ok(string.find(src, "or bot:IsRooted()", 1, true) ~= nil, "TpGatesClosed checks the root")
+end)
+
+T.test(
+	"tp hold: a defend TP below 0.75 HP waits while 3+ enemy heroes are at the tower (#328, game 102 t=1189)",
+	function()
+		local R = rules()
+		T.eq(R.DefendLowHp(0.59, 3, 0), true, "Huskar at 0.59, 3 Dire at the T3, none of ours: hold")
+		T.eq(R.DefendLowHp(0.80, 3, 0), false, "0.80: go")
+		T.eq(R.DefendLowHp(0.59, 2, 0), false, "two enemy heroes: go")
+		T.eq(R.DefendLowHp(0.59, 3, 3), false, "three of ours there: go")
+		T.eq(R.DefendLowHp(0.59, 4, 3), true, "3 of ours against 4: hold")
+		local src = T.read("bots/ability_item_usage_generic.lua")
+		T.ok(string.find(src, "tp-hold why=low-hp-defend lane=%s tower=t%d", 1, true) ~= nil, "logged")
+		-- The group-up point no longer skips the lone-into count until 2 of ours stand there.
+		T.eq(R.GROUP_UP_ALLIES, 2)
+		T.ok(string.find(src, "alliesAtPoint >= TpHoldRules.GROUP_UP_ALLIES", 1, true) ~= nil, "group-up counts")
+	end
+)

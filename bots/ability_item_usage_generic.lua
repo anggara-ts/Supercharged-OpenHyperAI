@@ -7597,7 +7597,18 @@ local function TpHoldReason(target)
 		if Fu.GetLocationToLocationDistance(target, bot._defendGroupUpPoint) > 2000 then
 			return "group-up", -1, -1
 		end
-		return nil
+		-- #328, game 102 t=1189: a TP near the group point skipped the lone-into count below, and Huskar (grouped=1)
+		-- landed alone next to 3 enemy heroes at the bottom T3. It goes without the count only once 2 of ours stand at
+		-- the point.
+		local alliesAtPoint = 0
+		for _, ally in ipairs(Fu.GetAlliesNearLoc(bot._defendGroupUpPoint, TpHoldRules.GROUP_UP_RADIUS)) do
+			if ally ~= bot then
+				alliesAtPoint = alliesAtPoint + 1
+			end
+		end
+		if alliesAtPoint >= TpHoldRules.GROUP_UP_ALLIES then
+			return nil
+		end
 	end
 	local enemies, allies = Usage.TpHoldCount(target)
 	if enemies >= 3 then
@@ -7622,7 +7633,7 @@ do
 		-- from the enemy heroes (Usage.DefendTpAim); the holds below count that landing. Backup-ally (支援队友) and
 		-- team-fight (支援团战) TPs keep their click next to the ally. A landing the bot can walk to is no TP.
 		if defendLane ~= nil then
-			local landing = Usage.DefendTpAim(defendLane, target)
+			local landing, aimPick = Usage.DefendTpAim(defendLane, target)
 			if landing ~= nil then
 				if GetUnitToLocationDistance(bot, landing) < TpHoldRules.DEFEND_WALK then
 					bot._defendTpAimLine = nil
@@ -7644,6 +7655,38 @@ do
 					return BOT_ACTION_DESIRE_NONE
 				end
 				target = landing
+				-- #328, game 102 t=1189: Huskar at hp 0.59 TP'd to the bottom T3 with 3 enemy heroes at it and none of
+				-- ours, and died 7s later. Below TpHoldRules.DEFEND_LOW_HP the defend TP waits while 3+ enemy heroes are
+				-- counted at the tower and fewer of ours (not when our Ancient under 40% is there).
+				if aimPick ~= nil then
+					local towerLoc = Vector(aimPick.x, aimPick.y, target.z or 0)
+					local towerEnemies, towerAllies = Usage.TpHoldCount(towerLoc)
+					local ancient = GetAncient(team)
+					local ancientDying = ancient ~= nil
+						and Fu.GetHP(ancient) < 0.4
+						and Fu.GetLocationToLocationDistance(towerLoc, ancient:GetLocation()) <= 2500
+					local hpNow = Fu.GetHP(bot)
+					if not ancientDying and TpHoldRules.DefendLowHp(hpNow, towerEnemies, towerAllies) then
+						bot._defendTpAimLine = nil
+						if DotaTime() >= (bot._tpLowHpLogAt or -999) then
+							bot._tpLowHpLogAt = DotaTime() + 3
+							pcall(
+								print,
+								string.format(
+									"[SHy-TP] t=%.0f %s tp-hold why=low-hp-defend lane=%s tower=t%d hp=%.2f enemies=%d allies=%d",
+									DotaTime(),
+									(string.gsub(botName, "npc_dota_hero_", "")),
+									defendLane,
+									aimPick.tier,
+									hpNow,
+									towerEnemies,
+									towerAllies
+								)
+							)
+						end
+						return BOT_ACTION_DESIRE_NONE
+					end
+				end
 			end
 		end
 		local why, enemies, allies = Usage.TpTimed("tp:hold", TpHoldReason, target)
@@ -7773,6 +7816,61 @@ do
 			return BOT_ACTION_DESIRE_NONE
 		end
 		return tpRuleNoTp(item)
+	end
+end
+-- #328, game 102: a retreat TP to the fountain while the bot dies before the channel ends (TpHoldRules.RetreatTpDies).
+-- The bot's own HP is sampled every 0.1s while the TP rule runs (ChargeRules' 0.5-1.5s loss rate). A rooted bot never
+-- gets here: Usage.TpGatesClosed already closes the TP rule while rooted.
+-- [SHy-TP] t= <hero> tp-skip why=dies reason= ttd= hp= rate= channel=, at most every 2s.
+do
+	local tpRuleDies = Usage.ConsiderItemDesire["item_tpscroll"]
+	Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
+		local ChargeRules = require(GetScriptDirectory() .. "/lib/systems/charge_rules")
+		local now = DotaTime()
+		local hpNow = bot:GetHealth()
+		bot._tpHpSamples = bot._tpHpSamples or {}
+		local samples = bot._tpHpSamples
+		local last = samples[#samples]
+		if last == nil or now - last.t >= 0.1 or now < last.t then
+			if last ~= nil and now < last.t then
+				-- A reloaded game clock: start over.
+				for i = #samples, 1, -1 do
+					samples[i] = nil
+				end
+			end
+			ChargeRules.PushSample(samples, now, hpNow)
+		end
+		local desire, target, castType, castReason = tpRuleDies(item)
+		local TpHoldRules = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules")
+		if desire == nil or desire <= 0 or not TpHoldRules.RETREAT_REASONS[tostring(castReason)] then
+			return desire, target, castType, castReason
+		end
+		local channel = TpHoldRules.TP_CHANNEL
+		if item ~= nil and item.GetName ~= nil and item:GetName() == "item_travel_boots_2" then
+			channel = TpHoldRules.TP_CHANNEL_BOOTS2
+		end
+		local rate = ChargeRules.LossRate(samples, now, hpNow)
+		local dies, ttd = TpHoldRules.RetreatTpDies(hpNow, rate, channel)
+		if not dies then
+			return desire, target, castType, castReason
+		end
+		if now >= (bot._tpDiesLogAt or -999) then
+			bot._tpDiesLogAt = now + 2
+			pcall(
+				print,
+				string.format(
+					"[SHy-TP] t=%.0f %s tp-skip why=dies reason=%s ttd=%.1f hp=%.2f rate=%.0f channel=%.1f",
+					now,
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					tostring(castReason),
+					ttd,
+					Fu.GetHP(bot),
+					rate or 0,
+					channel
+				)
+			)
+		end
+		return BOT_ACTION_DESIRE_NONE
 	end
 end
 Usage.ConsiderItemDesire["item_urn_of_shadows"] = function(item)
