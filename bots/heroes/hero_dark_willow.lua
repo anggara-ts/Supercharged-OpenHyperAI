@@ -620,12 +620,8 @@ function X.ConsiderCorneredRealm()
 	if not shadowRealmAbility:IsFullyCastable() or Fu.IsRealInvisible(bot) then
 		return nil
 	end
-	local mod = nil
-	if bot:HasModifier("modifier_spirit_breaker_charge_of_darkness_target") then
-		mod = "target"
-	elseif bot:HasModifier("modifier_spirit_breaker_charge_of_darkness_vision") then
-		mod = "vision"
-	end
+	-- the charge modifier on her, or the fallback (#203 game 102: heading / closing)
+	local mod = X.ChargeModifier()
 	local o = { enemiesNear = 0, alliesNear = 0, enemies = 0, ourHeroes = 1, jump = false, mod = mod }
 	for _, enemy in pairs(Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}) do
 		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
@@ -866,11 +862,15 @@ end
 --   - a TP channel she is in already: kept only when it ends before he arrives (ShadowRealmRules.ChargeTp); else the
 --     realm if it is ready (the cast ends the channel; rule=cornered, trigger=charge-tp), or a walk home.
 -- Which modifier reads on the target is unverified: no `realm-cornered trigger=charge` line in games 085-101 (mod=
--- says which one). X.ProbeChargeMods prints her modifiers once per charge cast the team sees.
+-- says which one). Game 102 t=195: neither read while the charge at her ran (charge-probe target=no vision=no n=1
+-- sbDist=829), so a fallback (X.ChargeFallback) reads a visible charging Spirit Breaker coming at her: mod=heading
+-- or mod=closing. X.ProbeChargeMods prints her modifiers and the fallback's inputs several times per charge cast.
 -- [SHy-DW] t= dark_willow charge-tp why=block|keep|cancel mod= tp= eta= sbDist= act=realm|walk|-; block at most once
 -- per 3s, keep / cancel once per channel.
 local CHARGE_SPELL = "spirit_breaker_charge_of_darkness"
 EnemySpells.InstallCastProbe({ [CHARGE_SPELL] = true })
+-- "target" | "vision" (the charge modifier on her), "heading" | "closing" (the fallback) or nil. The one read for the
+-- TP guard, the cornered realm and the unsafe-realm check.
 function X.ChargeModifier()
 	if bot:HasModifier("modifier_spirit_breaker_charge_of_darkness_target") then
 		return "target"
@@ -878,7 +878,42 @@ function X.ChargeModifier()
 	if bot:HasModifier("modifier_spirit_breaker_charge_of_darkness_vision") then
 		return "vision"
 	end
-	return nil
+	return X.ChargeFallback()
+end
+-- #203 game 102: a visible charging Spirit Breaker coming at her (ShadowRealmRules.ChargeHeadedAt). Sampled at most
+-- every CHARGE_SAMPLE_GAP seconds (the answer is kept in between); the samples are cleared when no charging Spirit
+-- Breaker is in sight or another one charges. bot._dwChargeApproach = { breaker, samples, lastAt, verdict, angle,
+-- rate, dist, speed }.
+function X.ChargeFallback()
+	local now = DotaTime()
+	local state = bot._dwChargeApproach
+	if state ~= nil and state.lastAt ~= nil and now - state.lastAt < ShadowRealmRules.CHARGE_SAMPLE_GAP then
+		return state.verdict
+	end
+	local breaker, dist = X.ChargingBreaker()
+	if breaker == nil then
+		bot._dwChargeApproach = nil
+		return nil
+	end
+	if state == nil or state.breaker ~= breaker then
+		state = { breaker = breaker, samples = {} }
+		bot._dwChargeApproach = state
+	end
+	state.lastAt = now
+	ShadowRealmRules.ChargeSample(state.samples, now, dist)
+	local velocity = breaker:GetVelocity()
+	local from, to = breaker:GetLocation(), bot:GetLocation()
+	state.dist = dist
+	state.speed = breaker:GetCurrentMovementSpeed()
+	state.verdict, state.angle, state.rate = ShadowRealmRules.ChargeHeadedAt({
+		vx = velocity ~= nil and velocity.x or 0,
+		vy = velocity ~= nil and velocity.y or 0,
+		dx = to.x - from.x,
+		dy = to.y - from.y,
+		speed = state.speed,
+		samples = state.samples,
+	})
+	return state.verdict
 end
 -- The charging Spirit Breaker in sight (any distance) and his distance, or nil.
 function X.ChargingBreaker()
@@ -914,20 +949,31 @@ function X.LogChargeTp(why, mod, tpLeft, eta, dist, act)
 		)
 	)
 end
--- Once per charge cast the team saw (the cast callback, EnemySpells), 0.3-4s after it: which charge modifiers she
--- reads (target / vision) and every modifier name of hers that mentions spirit_breaker or charge. Tells whether the
--- TP block and the cornered charge trigger can ever fire. Remove once a game shows it.
--- [SHy-DW] t= dark_willow charge-probe ago= target=yes|no vision=yes|no mine=<names>|- n= sbDist=
+-- Per charge cast the team saw (the cast callback, EnemySpells), at 0.3, 1, 2 and 3.5s after it (each once, k=1..4;
+-- game 102 probed once at 0.3s): which charge modifiers she reads (target / vision), every modifier name of hers that
+-- mentions spirit_breaker or charge, and the fallback's inputs and verdict (fallback=heading|closing|-, angle= between
+-- his velocity and her, -1: no velocity; rate= closing speed, -1: too few samples; sbSpeed=). Tells whether the TP
+-- block and the cornered charge trigger can fire, and whether the fallback fires on a charge at someone else (most
+-- probes: game 102 had 15, one at her). Remove once a game shows it.
+-- [SHy-DW] t= dark_willow charge-probe k= ago= target=yes|no vision=yes|no mine=<names>|- n= sbDist= fallback= angle=
+-- rate= sbSpeed=
+local CHARGE_PROBE_AT = { 0.3, 1.0, 2.0, 3.5 }
 function X.ProbeChargeMods(now)
 	local _, entry = EnemySpells.State("npc_dota_hero_spirit_breaker", CHARGE_SPELL, now)
-	if entry == nil or entry.at == nil or bot._dwChargeProbeFor == entry.at then
+	if entry == nil or entry.at == nil then
 		return
 	end
+	if bot._dwChargeProbeFor ~= entry.at then
+		bot._dwChargeProbeFor = entry.at
+		bot._dwChargeProbeDone = 0
+	end
+	local done = bot._dwChargeProbeDone or 0
+	local nextAt = CHARGE_PROBE_AT[done + 1]
 	local ago = now - entry.at
-	if ago < 0.3 or ago > 4 then
+	if nextAt == nil or ago < nextAt or ago > 4.5 then
 		return
 	end
-	bot._dwChargeProbeFor = entry.at
+	bot._dwChargeProbeDone = done + 1
 	local mine = {}
 	local count = bot:NumModifiers() or 0
 	for i = 0, count - 1 do
@@ -940,17 +986,24 @@ function X.ProbeChargeMods(now)
 		end
 	end
 	local _, dist = X.ChargingBreaker()
+	local fallback = X.ChargeFallback()
+	local approach = bot._dwChargeApproach or {}
 	pcall(
 		print,
 		string.format(
-			"[SHy-DW] t=%.0f dark_willow charge-probe ago=%.1f target=%s vision=%s mine=%s n=%d sbDist=%d",
+			"[SHy-DW] t=%.0f dark_willow charge-probe k=%d ago=%.1f target=%s vision=%s mine=%s n=%d sbDist=%d fallback=%s angle=%d rate=%d sbSpeed=%d",
 			now,
+			done + 1,
 			ago,
 			bot:HasModifier("modifier_spirit_breaker_charge_of_darkness_target") and "yes" or "no",
 			bot:HasModifier("modifier_spirit_breaker_charge_of_darkness_vision") and "yes" or "no",
 			#mine > 0 and table.concat(mine, ",") or "-",
 			count,
-			math.floor(dist or -1)
+			math.floor(dist or -1),
+			fallback or "-",
+			math.floor(approach.angle or -1),
+			math.floor(approach.rate or -1),
+			math.floor(approach.speed or -1)
 		)
 	)
 end
@@ -1339,8 +1392,7 @@ function X.CheckRealmUnsafe(realm, since)
 	local why = ShadowRealmRules.Unsafe({
 		lost = lost,
 		dot = Fu.HasDamageOverTimeDebuff(bot),
-		charge = bot:HasModifier("modifier_spirit_breaker_charge_of_darkness_target")
-			or bot:HasModifier("modifier_spirit_breaker_charge_of_darkness_vision"),
+		charge = X.ChargeModifier() ~= nil,
 		stunIncoming = Fu.IsStunProjectileIncoming(bot, 800),
 	})
 	if why == nil then

@@ -428,4 +428,69 @@ function ShadowRealmRules.ChargeTp(tpLeft, eta)
 	return "cancel"
 end
 
+-- Is a charging Spirit Breaker coming at her when neither charge modifier reads on her (#203, game 102 t=195: the
+-- charge at her ran with `charge-probe target=no vision=no n=1 sbDist=829`)? Two tests, either one:
+--   heading: his velocity points at her within CHARGE_HEADING_DEG (a speed under CHARGE_MIN_SPEED reads no heading:
+--            GetVelocity on an enemy hero is unverified, and a zero velocity must not pass);
+--   closing: the last CHARGE_CLOSE_SAMPLES distances (each CHARGE_SAMPLE_GAP or more apart) fall at every step by
+--            CHARGE_CLOSE_STEP or more, and their rate is at least CHARGE_CLOSE_RATIO of his speed (cos 25 degrees: a
+--            charge at an ally near her path closes slower), when his speed is known.
+-- Judgement values, not game data. h: vx, vy (his velocity), dx, dy (from him to her), speed (his move speed, nil:
+-- unknown), samples (ChargeSample's list). Returns the verdict ("heading" | "closing" | nil), the angle between his
+-- velocity and her (degrees, nil: no velocity) and the closing rate (units per second, nil: too few samples).
+ShadowRealmRules.CHARGE_HEADING_DEG = 20
+ShadowRealmRules.CHARGE_MIN_SPEED = 100
+ShadowRealmRules.CHARGE_SAMPLE_GAP = 0.15
+ShadowRealmRules.CHARGE_CLOSE_SAMPLES = 3
+ShadowRealmRules.CHARGE_CLOSE_STEP = 40
+ShadowRealmRules.CHARGE_CLOSE_RATIO = 0.9
+-- Keeps the last CHARGE_CLOSE_SAMPLES { t, d } samples; one closer than CHARGE_SAMPLE_GAP to the last is skipped.
+function ShadowRealmRules.ChargeSample(samples, now, dist)
+	local last = samples[#samples]
+	if last ~= nil and now - last.t < ShadowRealmRules.CHARGE_SAMPLE_GAP then
+		return
+	end
+	samples[#samples + 1] = { t = now, d = dist }
+	while #samples > ShadowRealmRules.CHARGE_CLOSE_SAMPLES do
+		table.remove(samples, 1)
+	end
+end
+function ShadowRealmRules.ChargeHeadedAt(h)
+	local angle = nil
+	local speed2d = math.sqrt((h.vx or 0) ^ 2 + (h.vy or 0) ^ 2)
+	local gap = math.sqrt((h.dx or 0) ^ 2 + (h.dy or 0) ^ 2)
+	if speed2d >= ShadowRealmRules.CHARGE_MIN_SPEED and gap >= 1 then
+		local cosine = (h.vx * h.dx + h.vy * h.dy) / (speed2d * gap)
+		angle = math.deg(math.acos(math.max(-1, math.min(1, cosine))))
+	end
+	local rate = nil
+	local samples = h.samples or {}
+	local closingSteps = #samples >= ShadowRealmRules.CHARGE_CLOSE_SAMPLES
+	if #samples >= 2 then
+		local first, last = samples[1], samples[#samples]
+		if last.t > first.t then
+			rate = (first.d - last.d) / (last.t - first.t)
+		end
+		for i = 2, #samples do
+			if samples[i - 1].d - samples[i].d < ShadowRealmRules.CHARGE_CLOSE_STEP then
+				closingSteps = false
+			end
+		end
+	end
+	if angle ~= nil and angle <= ShadowRealmRules.CHARGE_HEADING_DEG then
+		return "heading", angle, rate
+	end
+	if closingSteps and rate ~= nil then
+		local speed = h.speed
+		if
+			speed == nil
+			or speed < ShadowRealmRules.CHARGE_MIN_SPEED
+			or rate >= speed * ShadowRealmRules.CHARGE_CLOSE_RATIO
+		then
+			return "closing", angle, rate
+		end
+	end
+	return nil, angle, rate
+end
+
 return ShadowRealmRules

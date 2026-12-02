@@ -1226,3 +1226,77 @@ T.test("dark willow: no TP under Spirit Breaker's charge, and the realm ends a T
 	local line = printedWith("charge-tp why=cancel")
 	T.ok(line ~= nil and string.find(line, "act=realm", 1, true) ~= nil, tostring(line))
 end)
+
+-- #203 game 102 t=195: Spirit Breaker's charge at her ran with neither charge modifier read on her (charge-probe
+-- target=no vision=no). The fallback: his velocity points at her, or the distance falls at about his speed.
+T.test("shadow realm: a charging Spirit Breaker coming at her without the charge modifier (#203 game 102)", function()
+	local R = load()
+	local function headed(vx, vy, dx, dy, samples, speed)
+		return R.ChargeHeadedAt({ vx = vx, vy = vy, dx = dx, dy = dy, samples = samples or {}, speed = speed })
+	end
+	T.eq(headed(600, 0, 829, 0), "heading", "straight at her")
+	T.eq(headed(600, 200, 829, 0), "heading", "18 degrees off")
+	T.eq(headed(600, 300, 829, 0), nil, "27 degrees off, no samples")
+	T.eq(headed(0, 0, 829, 0), nil, "no velocity (the stub's and an unread one): no heading")
+	T.eq(headed(50, 0, 829, 0), nil, "under 100 speed: no heading")
+	-- closing: three samples 0.2s apart, 120 closer each (600/s), his speed 650
+	local closing = { { t = 10, d = 1500 }, { t = 10.2, d = 1380 }, { t = 10.4, d = 1260 } }
+	T.eq(headed(0, 0, 1260, 0, closing, 650), "closing", "600/s against 650: at her")
+	T.eq(headed(0, 0, 1260, 0, closing, nil), "closing", "speed unknown: the falling distance is enough")
+	T.eq(headed(0, 0, 1260, 0, closing, 900), nil, "600/s against 900: a charge at someone near her path")
+	local _, _, rate = headed(0, 0, 1260, 0, closing, 650)
+	T.near(rate, 600, 0.01, "the rate")
+	T.eq(headed(0, 0, 1260, 0, { closing[1], closing[2] }, 650), nil, "two samples: too few")
+	local stall = { { t = 10, d = 1500 }, { t = 10.2, d = 1380 }, { t = 10.4, d = 1370 } }
+	T.eq(headed(0, 0, 1370, 0, stall, nil), nil, "a step under 40: no")
+	-- the samples: one closer than 0.15s to the last is skipped, three kept
+	local samples = {}
+	R.ChargeSample(samples, 10, 1500)
+	R.ChargeSample(samples, 10.1, 1450)
+	T.eq(#samples, 1, "0.1s after: skipped")
+	R.ChargeSample(samples, 10.2, 1380)
+	R.ChargeSample(samples, 10.4, 1260)
+	R.ChargeSample(samples, 10.6, 1140)
+	T.eq(#samples, 3, "three kept")
+	T.eq(samples[1].d, 1380, "the oldest dropped")
+end)
+
+-- The hero side: the TP block reads the fallback (mod=heading) when the charge modifier does not read on her, and the
+-- probe prints several times per charge.
+T.test("dark willow: no TP when a charging Spirit Breaker heads at her without the modifier (#203 game 102)", function()
+	local bot = T.stub.reset({ hero = "npc_dota_hero_dark_willow", slot = 4, time = 195 })
+	local ok, X = T.stub.load("bots/heroes/hero_dark_willow")
+	T.ok(ok, "hero_dark_willow loads: " .. tostring(X))
+	local breaker = T.stub.teams[bot._team == TEAM_RADIANT and TEAM_DIRE or TEAM_RADIANT][1]
+	for _, hero in ipairs(T.stub.heroes) do
+		if hero ~= bot then
+			hero._loc = bot._loc + Vector(5000, 5000, 0)
+		end
+	end
+	breaker._loc = bot._loc + Vector(829, 0, 0)
+	local charging = true
+	breaker.HasModifier = function(_, name)
+		return charging and name == "modifier_spirit_breaker_charge_of_darkness"
+	end
+	breaker.GetVelocity = function()
+		return Vector(-600, 0, 0)
+	end
+	bot.Action_MoveToLocation = function() end
+	local E = require(GetScriptDirectory() .. "/lib/systems/enemy_spell_tracker")
+	-- the cast callback saw the charge 0.3s ago (the probe reads it by hero name)
+	E.Record("npc_dota_hero_spirit_breaker", "spirit_breaker_charge_of_darkness", 194.7, 1, nil, "callback")
+	X.SkillsComplement()
+	T.eq(X.ChargeModifier(), "heading", "the fallback")
+	T.ok((bot._noTpUntil or 0) > 195, "the TP rule is held")
+	T.ok(printedWith("charge-tp why=block mod=heading") ~= nil, "block line")
+	local probe = printedWith("charge-probe k=1")
+	T.ok(probe ~= nil and string.find(probe, "fallback=heading angle=0", 1, true) ~= nil, tostring(probe))
+	T.stub.time = 195.8
+	X.SkillsComplement()
+	T.ok(printedWith("charge-probe k=2") ~= nil, "a second probe 1s after the cast")
+	-- the charge ends: the samples are cleared
+	charging = false
+	T.stub.time = 196
+	T.eq(X.ChargeModifier(), nil, "no charging Spirit Breaker: nil")
+	T.eq(bot._dwChargeApproach, nil, "samples cleared")
+end)
