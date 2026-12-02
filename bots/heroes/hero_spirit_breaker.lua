@@ -315,6 +315,8 @@ function X.SkillsComplement()
 	X.TraceFarCharge()
 	-- before ChargeLockTick: the end read takes the blocked count
 	X.ChargeEndTick()
+	-- before the ability gate: a pending charge order ends or keeps its hold even while he casts (X.ChargePendingWatch)
+	X.ChargePendingWatch()
 	X.ChargeLockTick()
 	X.TraceDisabled()
 	X.BulldozeResultTick()
@@ -332,9 +334,6 @@ function X.SkillsComplement()
 	isAttacking = Fu.IsAttacking(bot)
 	nearbyEnemies = context.enemies
 	if bot:HasModifier("modifier_spirit_breaker_charge_of_darkness") or chargeOfDarknessAbility:IsInAbilityPhase() then
-		if bot._chargeCastPending ~= nil and bot:HasModifier("modifier_spirit_breaker_charge_of_darkness") then
-			X.EndChargePending("started")
-		end
 		if bot.chargeRetreat and #nearbyEnemies == 0 then
 			-- the class method: this file's own stop of the escape charge passes the charge lock (#136 game 103:
 			-- named in charge-end-read own=; it printed nothing before)
@@ -344,7 +343,7 @@ function X.SkillsComplement()
 		end
 		return
 	end
-	-- #136 game 104: a charge order that has not started yet keeps the hold, and is given once more (X.ChargePendingTick)
+	-- #136 game 104: a charge order that has not started yet is given once more, and no other order goes meanwhile
 	if X.ChargePendingTick() then
 		return
 	end
@@ -1672,8 +1671,38 @@ function X.EndChargePending(why)
 		)
 	)
 end
--- Each think with a pending charge order and no charge yet (the charge's modifier and ability phase return earlier).
--- True: the hold is kept, and this think gives no other order.
+-- Every think, before the ability gate (Fu.CanNotUseAbility is true while he casts): the pending order ends when the
+-- charge shows (started), when the charge is not castable outside its cast point (cooldown: it went and ended
+-- between thinks; not-castable), when the target is lost, or after CHARGE_PENDING_CAP; else the hold is kept.
+function X.ChargePendingWatch()
+	local pending = bot._chargeCastPending
+	if pending == nil then
+		return
+	end
+	if bot:HasModifier(CHARGE_MODIFIER) then
+		X.EndChargePending("started")
+		return
+	end
+	local now = DotaTime()
+	if now - pending.at > CHARGE_PENDING_CAP then
+		X.EndChargePending("cap")
+		return
+	end
+	if not chargeOfDarknessAbility:IsInAbilityPhase() then
+		if not chargeOfDarknessAbility:IsFullyCastable() then
+			X.EndChargePending(chargeOfDarknessAbility:GetCooldownTimeRemaining() > 0 and "cooldown" or "not-castable")
+			return
+		end
+		local target = pending.target
+		if not Fu.IsValid(target) or not target:CanBeSeen() or X.ChargeUntargetable(target) then
+			X.EndChargePending("target-lost")
+			return
+		end
+	end
+	bot._chargeHoldAskUntil = math.max(bot._chargeHoldAskUntil or now, now + 0.3)
+end
+-- After the ability gate, on a think with a pending order and no charge or cast point (those return earlier): the
+-- order once more after CHARGE_RETRY_AFTER. True while an order is pending: this think gives no other order.
 function X.ChargePendingTick()
 	local pending = bot._chargeCastPending
 	if pending == nil then
@@ -1681,34 +1710,20 @@ function X.ChargePendingTick()
 	end
 	local now = DotaTime()
 	local waited = now - pending.at
-	if not chargeOfDarknessAbility:IsFullyCastable() then
-		X.EndChargePending(chargeOfDarknessAbility:GetCooldownTimeRemaining() > 0 and "cooldown" or "not-castable")
-		return false
-	end
-	if waited > CHARGE_PENDING_CAP then
-		X.EndChargePending("cap")
-		return false
-	end
-	local target = pending.target
-	if not Fu.IsValid(target) or not target:CanBeSeen() or X.ChargeUntargetable(target) then
-		X.EndChargePending("target-lost")
-		return false
-	end
-	bot._chargeHoldAskUntil = math.max(bot._chargeHoldAskUntil or now, now + 0.3)
 	if not pending.retried and waited >= CHARGE_RETRY_AFTER then
 		pending.retried = true
 		print(
 			string.format(
 				"[SHy-SB] t=%.0f spirit_breaker charge-retry target=%s waited=%.2f mode=%d action=%s phase=%s",
 				now,
-				shortUnitName(target),
+				shortUnitName(pending.target),
 				waited,
 				bot:GetActiveMode(),
 				actionType(),
 				tostring(chargeOfDarknessAbility:IsInAbilityPhase())
 			)
 		)
-		bot:Action_UseAbilityOnEntity(chargeOfDarknessAbility, target)
+		bot:Action_UseAbilityOnEntity(chargeOfDarknessAbility, pending.target)
 	end
 	return true
 end
