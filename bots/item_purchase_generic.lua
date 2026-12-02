@@ -1600,8 +1600,8 @@ function ItemPurchaseThink()
 					end
 				end
 			end
-			-- #15 (game 103): plain Boots of Speed alone (bought before the team plan's Urn or Mekansm) are a part of
-			-- the upgrade still to come, not a pair: the Phase / Tranquil / Arcane entry stays in the rebuilt list.
+			-- #15 (game 103): plain Boots of Speed alone are a part of the upgrade still to come, not a pair: the Phase
+			-- / Tranquil / Arcane entry stays in the rebuilt list.
 			local ownsOnlySpeed = bot:FindItemSlot("item_boots") >= 0
 			for _, other in ipairs({
 				"item_phase_boots",
@@ -2598,8 +2598,8 @@ function ItemPurchaseThink()
 		item_arcane_boots = true,
 	}
 	local function OwnsOtherBoots(item)
-		-- Plain Boots of Speed that the next boots build from are a part, not a second pair (#15, game 103: the
-		-- team plan puts the owner's Urn between the Boots of Speed and the Phase / Tranquil Boots).
+		-- Plain Boots of Speed that the next boots build from are a part, not a second pair (#15, game 103: a list
+		-- with Boots of Speed then Tranquil or Arcane Boots, Kez pos 4/5, sold the Boots of Speed and bought them again).
 		local partOf = {}
 		for _, part in pairs(Item[item] or {}) do
 			partOf[part] = true

@@ -420,30 +420,6 @@ function Strategy.ApplyPlan(list, me, mine, owners, partsOf, filler)
 			break
 		end
 	end
-	-- Game 103: a poor pos 4 finished the Urn late (Spirit Breaker's Phase Boots at 20:04, his Urn at 24:05; Earth
-	-- Spirit's Urn at 14:23). Most lists hold only the upgraded boots (Phase, Tranquil, Arcane, Treads), so when this
-	-- bot gets a base item and its first boots build from Boots of Speed, the plain Boots of Speed go in before them
-	-- and the base item between the two: Boots of Speed, Urn, then the rest of the Phase Boots. The purchase loop keeps
-	-- the plain boots for an upgrade that builds from them (item_purchase_generic.lua, OwnsOtherBoots).
-	if at ~= nil and out[at - 1] ~= "item_boots" and partsOf ~= nil then
-		local wantsInsert = false
-		for _, family in ipairs(TEAM_FAMILIES) do
-			if family.insert ~= nil and owners[family.key] == me then
-				wantsInsert = true
-			end
-		end
-		local buildsFromBoots = false
-		for _, part in ipairs(partsOf(out[at - 1]) or {}) do
-			if part == "item_boots" then
-				buildsFromBoots = true
-			end
-		end
-		if wantsInsert and buildsFromBoots then
-			table.insert(out, at - 1, "item_boots")
-			table.insert(early, at - 1, false)
-			-- The base items go between the plain boots (now at at - 1) and the upgrade.
-		end
-	end
 	if at == nil then
 		for i = 1, #out do
 			if out[i] == "item_magic_wand" then
@@ -626,7 +602,8 @@ function Strategy.ApplyTeamItems(bot, list)
 	local filler = { items = FillerCandidates(heroName, myPos), costOf = ItemCost }
 	local out, stripped, inserted, fillerItem, fillerWhy, upgrades, after =
 		Strategy.ApplyPlan(list, myId, plan[myId], owners, PartsOf, filler)
-	-- insertedAfter=item_boots: the entry each inserted item follows, in the order of inserted= (game 103 fix).
+	-- insertedAfter=item_phase_boots: the entry each inserted item follows, in the order of inserted= (game 103 fix;
+	-- maintainer: "cheap boots first (tranquil/arcane/phase/power thread), then urn/mekansm").
 	local afterText = {}
 	for _, name in ipairs(inserted) do
 		afterText[#afterText + 1] = tostring(after[name] or "?")

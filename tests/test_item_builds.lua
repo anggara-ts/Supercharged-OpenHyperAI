@@ -191,17 +191,8 @@ T.test("the heroes whose boots changed name one pair of boots, with its upgrade 
 	}
 	for _, case in ipairs(changed) do
 		local families = {}
-		local list = buyList(case[1], case[2])
-		-- #15 (game 103): the team plan puts Boots of Speed before an Urn or Mekansm owner's upgrade, with the team
-		-- item between them; those Boots of Speed are a part of the upgrade, not a second pair.
-		local upgrade = false
-		for _, name in ipairs(list) do
-			if BOOTS[name] ~= nil and BOOTS[name] ~= "boots" then
-				upgrade = true
-			end
-		end
-		for _, name in ipairs(list) do
-			if BOOTS[name] ~= nil and not (name == "item_boots" and upgrade) and not families[BOOTS[name]] then
+		for _, name in ipairs(buyList(case[1], case[2])) do
+			if BOOTS[name] ~= nil and not families[BOOTS[name]] then
 				families[BOOTS[name]] = true
 				families[#families + 1] = BOOTS[name]
 			end
