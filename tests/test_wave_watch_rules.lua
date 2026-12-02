@@ -180,6 +180,15 @@ T.test("PickClaimer: no core out of a team push, one support may go (#333, game 
 	T.ok(string.find(T.read("bots/lib/systems/strength_push.lua"), "push-yield why=wave-claim", 1, true) ~= nil)
 end)
 
+T.test("NearPushGroup: a bot standing with 2+ of the push group is in it (#333, game 101 t=2000)", function()
+	local R = rules()
+	local group = { { x = 5000, y = -4000 }, { x = 5400, y = -4200 }, { x = 9000, y = 0 } }
+	T.eq(R.NearPushGroup(5200, -3900, group), true, "farming next to two pushers")
+	T.eq(R.NearPushGroup(5200, -3900, { group[1] }), false, "next to one only")
+	T.eq(R.NearPushGroup(-6000, 1800, group), false, "far away at the top T1")
+	T.eq(R.NearPushGroup(0, 0, {}), false, "no group")
+end)
+
 T.test("PushDeepSkip: a healthy T1 keeps its wave while the team pushes a T3 or deeper (#333, game 101)", function()
 	local R = rules()
 	T.eq(R.PushDeepSkip(1, 0.9, 3), true, "T1 at 90%, push on a T3")

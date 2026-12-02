@@ -105,7 +105,25 @@ Rules.PUSH_GROUP = 3
 Rules.PUSH_SPARE_DESIRE = 0.85
 -- The push desire a bot holding such a claim keeps (StrengthPush.LaneDesire), under the farm cap of a group push
 -- (#87's yield-group-push: the push desire minus 0.1) and FARM_CAP 0.7.
-Rules.PUSH_SPARE_YIELD = 0.4
+Rules.PUSH_SPARE_YIELD = 0.3
+-- A bot within this distance of 2+ bots of the push group stands with it (game 101 t=2000: Lina in farm mode at the
+-- bottom push with Sniper and Dark Willow in push_tower_bot took a top T1 wave). A choice.
+Rules.PUSH_NEAR = 1600
+
+-- Is a bot at (x, y) with the push group? group: { { x =, y = }, ... } of the push group's bots.
+function Rules.NearPushGroup(x, y, group)
+	local n = 0
+	for _, member in ipairs(group or {}) do
+		local dx, dy = member.x - x, member.y - y
+		if dx * dx + dy * dy <= Rules.PUSH_NEAR * Rules.PUSH_NEAR then
+			n = n + 1
+			if n >= 2 then
+				return true
+			end
+		end
+	end
+	return false
+end
 -- A T1 above this HP share is left to its own wave while the push target is a T3 or deeper (#333, game 101).
 Rules.PUSH_DEEP_T1_HP = 0.5
 

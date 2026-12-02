@@ -171,6 +171,7 @@ local ENEMY_LANE_TOWERS = nil
 local function PushGroupState(team, now)
 	local push = { active = false, size = 0, names = {}, lane = nil, tier = nil }
 	local laneCount = {}
+	local group, others = {}, {}
 	for i = 1, #(GetTeamPlayers(team) or {}) do
 		local member = GetTeamMember(i)
 		if
@@ -180,17 +181,29 @@ local function PushGroupState(team, now)
 			and member:IsBot()
 			and not member:IsIllusion()
 			and not Fu.IsMeepoClone(member)
-			and InPushGroup(member, now)
 		then
-			push.size = push.size + 1
-			push.names[member:GetUnitName()] = true
-			local lane = PushModeLane(member:GetActiveMode())
-			if lane ~= nil then
-				laneCount[lane] = (laneCount[lane] or 0) + 1
-				if push.lane == nil or laneCount[lane] > laneCount[push.lane] then
-					push.lane = lane
+			local loc = member:GetLocation()
+			if InPushGroup(member, now) then
+				push.size = push.size + 1
+				push.names[member:GetUnitName()] = true
+				group[#group + 1] = { x = loc.x, y = loc.y }
+				local lane = PushModeLane(member:GetActiveMode())
+				if lane ~= nil then
+					laneCount[lane] = (laneCount[lane] or 0) + 1
+					if push.lane == nil or laneCount[lane] > laneCount[push.lane] then
+						push.lane = lane
+					end
 				end
+			else
+				others[#others + 1] = { name = member:GetUnitName(), x = loc.x, y = loc.y }
 			end
+		end
+	end
+	-- A bot standing with 2+ of the group (in farm mode next to the push) is in it too (Rules.NearPushGroup).
+	for _, other in ipairs(others) do
+		if Rules.NearPushGroup(other.x, other.y, group) then
+			push.size = push.size + 1
+			push.names[other.name] = true
 		end
 	end
 	push.active = push.size >= Rules.PUSH_GROUP
@@ -305,7 +318,8 @@ local function TickClaims(state, waves, enemyCreeps, now)
 		-- A short other mode keeps the claim with this bot (Rules.BUSY_SECONDS, 10s): its farm desire asks for it
 		-- again, and `wave-claim-resume` shows the bot came back (#333, game 101 item 2).
 		if onJob then
-			if claim.busySince ~= nil and claim.acked then
+			if claim.busySince ~= nil and claim.acked and now >= (claim.resumeLogAt or -999) then
+				claim.resumeLogAt = now + 5
 				pcall(
 					print,
 					string.format(
