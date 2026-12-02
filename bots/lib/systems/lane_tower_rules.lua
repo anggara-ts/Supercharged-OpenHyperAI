@@ -179,6 +179,51 @@ function LaneTowerRules.GlyphLeaveHold(glyphed, dist, reach)
 	return "out"
 end
 
+-- A walk-out that gains nothing (#12 game 104 t=949-952, Death Prophet: glyph-leave hold at 725 of 868 for 3 s in
+-- retreat mode, her position unchanged, dead at hp 0.07 with no enemy hero near). progress: one table per hold.
+-- Stalled when the bot got less than GLYPH_STALL_GAIN farther from the tower in GLYPH_STALL_SECS; a gap between
+-- checks of more than twice that (a stun, a mode that kept the think) starts a new window. True once per window.
+LaneTowerRules.GLYPH_STALL_SECS = 1.0
+LaneTowerRules.GLYPH_STALL_GAIN = 50
+function LaneTowerRules.GlyphHoldStalled(progress, dist, now)
+	if type(progress) ~= "table" or type(dist) ~= "number" or type(now) ~= "number" then
+		return false
+	end
+	if progress.at == nil or now - (progress.seen or progress.at) > 2 * LaneTowerRules.GLYPH_STALL_SECS then
+		progress.at, progress.dist, progress.seen = now, dist, now
+		return false
+	end
+	progress.seen = now
+	if now - progress.at < LaneTowerRules.GLYPH_STALL_SECS then
+		return false
+	end
+	local gained = dist - progress.dist
+	progress.at, progress.dist = now, dist
+	return gained < LaneTowerRules.GLYPH_STALL_GAIN
+end
+
+-- How the hold walks after `stalls` stalled windows: "path" (a pathed move to the stand-off spot), "away" after the
+-- first (a pathed move to a spot straight away from the tower), "direct" from the second (a move straight away with
+-- no path: the pathed walk stood still twice).
+function LaneTowerRules.GlyphHoldMove(stalls)
+	stalls = stalls or 0
+	if stalls >= 2 then
+		return "direct"
+	end
+	if stalls >= 1 then
+		return "away"
+	end
+	return "path"
+end
+
+-- Push mode walks out with its own code, so a push ends the walk-out hold, except under GLYPH_HOLD_PUSH_HP (#12 game
+-- 104 t=947, Earth Spirit: glyph-leave-end why=push at hp 0.29 after 1 s, still at 401 of 868 under the multishot;
+-- the push's low-hp wait kept him there and he died at t=950).
+LaneTowerRules.GLYPH_HOLD_PUSH_HP = 0.4
+function LaneTowerRules.GlyphHoldKeepInPush(hp)
+	return type(hp) == "number" and hp < LaneTowerRules.GLYPH_HOLD_PUSH_HP
+end
+
 -- Outside push mode, under a Glyphed tower (#12, game 092: the deflect skip runs in every mode, and the walk-out
 -- lived only in push, so heroes in attack mode stood in the multishot and died).
 --   inPush          a push-tower mode; that mode walks out on its own
