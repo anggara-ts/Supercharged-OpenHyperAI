@@ -611,7 +611,7 @@ function X.TrackEnemyJumps()
 	X.SampleEnemyLastSeen(now)
 end
 -- The cornered realm (ShadowRealmRules.Cornered): a disable on its way to her within 1200 (X.DisableIncoming: a stun
--- projectile, or Spirit Breaker's charge with #343; the realm disjoints projectiles on cast, datafeed hero 119), 3+
+-- projectile, not Spirit Breaker's charge; the realm disjoints projectiles on cast, datafeed hero 119), 3+
 -- enemy heroes within 900 and none of ours within 1200, or an enemy jump-in in the last 0.5s with more of them than
 -- of us within 1200. Returns the trigger and the counts, or nil.
 function X.ConsiderCorneredRealm()
@@ -619,7 +619,7 @@ function X.ConsiderCorneredRealm()
 		return nil
 	end
 	local o = { enemiesNear = 0, alliesNear = 0, enemies = 0, ourHeroes = 1, jump = false }
-	local okDisable, disable, src = pcall(X.DisableIncoming, ShadowRealmRules.DISABLE_RANGE)
+	local okDisable, disable, src = pcall(X.DisableIncoming, ShadowRealmRules.DISABLE_RANGE, true)
 	o.disable = okDisable and disable == true
 	o.src = o.disable and src or nil
 	for _, enemy in pairs(Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}) do
@@ -659,7 +659,7 @@ end
 -- [SHy-DW] t= dark_willow realm-cornered trigger=disable|crowd|jump hp= near= allies= enemies= ours= src=
 -- jump=<hero> kind=jump|appear from= to= seen= ago= why= jumper= mode=, right after the rule=cornered cast line (once per cast).
 -- near: enemy heroes within 900; allies: ours within 1200 (her not counted); enemies / ours: within 1200 (ours with
--- her); src: the disable on its way (projectile | charge, -: none); from / to: the jumper's last and current distance
+-- her); src: the disable on its way (projectile, -: none); from / to: the jumper's last and current distance
 -- (from=-1: not seen before, kind=appear); seen / ago: for kind=appear, her distance to his last-seen spot and its age
 -- (GetHeroLastSeenInfo); why: last-seen | jumper (ShadowRealmRules.AppearIsJump); jumper: his jump item or spell.
 function X.LogCorneredRealm(trigger, o)
@@ -846,17 +846,40 @@ function X.ConsiderDangerRealm()
 	return true
 end
 -- Any disable on its way to her (#343, maintainer after game 103: "willow should handle any incoming stuns, on the
--- other hand all spiritbreaker enemy hero should handle incoming charges"): a stun projectile within range, or
--- (with #343's Fu.IsDisableIncoming in the build) an enemy Spirit Breaker's charge at her within range. Her own
+-- other hand all spiritbreaker enemy hero should handle incoming charges"): a stun projectile within range. Her own
 -- Spirit Breaker charge read (probe, heading fallback, TP block) is gone: #343 reads the charge for every hero and
--- blocks every hero's TP into it. Returns true and src ("projectile" | "charge"), or false.
-function X.DisableIncoming(range)
+-- blocks every hero's TP into it. Returns true, "projectile"; or false, "charge" (with #343's Fu.IsDisableIncoming in
+-- the build, an enemy Spirit Breaker's charge at her within range); or false.
+--
+-- A charge at her is not a realm trigger: the maintainer reported on 2026-12-01 that Spirit Breaker's charge still
+-- reaches her inside Shadow Realm, so a realm cast against it is wasted. Whether an untargetable unit drops a charge
+-- already running is unverified (Valve hero data for heroes 71 and 119 says nothing about it); we act on his report.
+-- The charge comes back as false, "charge"; with logSkip (the cornered check, the realm ready) it prints
+-- [SHy-DW] t= dark_willow realm-skip why=charge-not-dodged sbDist= eta= hp= (at most every 3s).
+function X.DisableIncoming(range, logSkip)
 	if Fu.IsStunProjectileIncoming(bot, range) then
 		return true, "projectile"
 	end
 	local read = Fu.IsDisableIncoming
 	if read ~= nil and read(bot, range) then
-		return true, "charge"
+		if logSkip and DotaTime() >= (bot._dwChargeSkipLogAt or -999) then
+			bot._dwChargeSkipLogAt = DotaTime() + 3
+			local breaker, eta = nil, nil
+			if Fu.IncomingCharge ~= nil then
+				breaker, eta = Fu.IncomingCharge(bot)
+			end
+			pcall(
+				print,
+				string.format(
+					"[SHy-DW] t=%.0f dark_willow realm-skip why=charge-not-dodged sbDist=%d eta=%.1f hp=%.2f",
+					DotaTime(),
+					breaker ~= nil and GetUnitToUnitDistance(bot, breaker) or -1,
+					eta or -1,
+					Fu.GetHP(bot)
+				)
+			)
+		end
+		return false, "charge"
 	end
 	return false, nil
 end
@@ -1198,7 +1221,7 @@ function X.CheckRealmUnsafe(realm, since)
 	local why = ShadowRealmRules.Unsafe({
 		lost = lost,
 		dot = Fu.HasDamageOverTimeDebuff(bot),
-		-- a stun projectile, or Spirit Breaker's charge with #343 (X.DisableIncoming)
+		-- a stun projectile (X.DisableIncoming; not Spirit Breaker's charge, see there)
 		stunIncoming = X.DisableIncoming(800),
 	})
 	if why == nil then

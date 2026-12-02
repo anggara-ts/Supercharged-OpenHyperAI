@@ -1186,6 +1186,24 @@ T.test(
 		end
 		bot.Action_MoveToLocation = function() end
 		T.eq(X.DisableIncoming(1200), false, "nothing on its way")
+		-- A charge at her (#343's read, faked here): no realm, the maintainer reports it still reaches her in the realm.
+		local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+		local oldRead = Fu.IsDisableIncoming
+		Fu.IsDisableIncoming = function()
+			return true
+		end
+		local okCharge, chargeErr = pcall(function()
+			local charged, chargeSrc = X.DisableIncoming(1200, true)
+			T.eq(charged, false, "a charge is not a realm trigger")
+			T.eq(chargeSrc, "charge", "but it is named")
+			X.SkillsComplement()
+			T.ok(used[#used] ~= "dark_willow_shadow_realm", "no realm against the charge")
+			T.ok(printedWith("realm-skip why=charge-not-dodged") ~= nil, "the skip line")
+		end)
+		Fu.IsDisableIncoming = oldRead
+		if not okCharge then
+			error(chargeErr, 0)
+		end
 		bot.GetIncomingTrackingProjectiles = function()
 			return {
 				{

@@ -112,8 +112,9 @@ end
 -- Cornered realm (#203, game 083 47:06: Puck jaunted to her and rifted, Templar Assassin blinked in, Spirit Breaker
 -- charged her; at hp 0.59 in a defend mode no rule cast the ready realm, and she died at 47:07). At any HP, before
 -- the silence or stun lands. o: enemiesNear (real enemy heroes within CORNER_RADIUS), alliesNear (our other heroes
--- within CORNER_ALLY_RADIUS), disable (a disable on its way to her within DISABLE_RANGE: a stun projectile, or
--- Spirit Breaker's charge with #343; the realm disjoints projectiles on cast, datafeed hero 119), jump (an enemy hero
+-- within CORNER_ALLY_RADIUS), disable (a disable on its way to her within DISABLE_RANGE: a stun projectile; the realm
+-- disjoints projectiles on cast, datafeed hero 119; not Spirit Breaker's charge, which the maintainer reports still
+-- reaches her in the realm), jump (an enemy hero
 -- jumped next to her just now, ShadowRealmRules.Jump), enemies / ourHeroes (within FIGHT_RADIUS, her included in
 -- ourHeroes). Returns "disable" | "crowd" | "jump", or nil.
 -- Thresholds 900 / 1200 / 3 enemies: the [SHy-CORNERED] counts (ability_context.lua), judgement values; DISABLE_RANGE
@@ -303,8 +304,8 @@ end
 -- never "invulnerable"). Game 092 t=2072: Bushwhack netted her in the realm, HP 0.35 to 0.22. Game 099 t=1230-1234:
 -- she died in a cornered realm (release=died held=3.70). o: dot (a damage-over-time debuff on her,
 -- Fu.HasDamageOverTimeDebuff), lost (share of her max HP lost since the realm took: only area damage and damage over
--- time reach her there), stunIncoming (a disable on its way: a stun projectile cast before the realm, or Spirit
--- Breaker's charge with #343). Returns "area-hit" | "dot" | "stun-incoming", or nil.
+-- time reach her there), stunIncoming (a stun projectile on its way, cast before the realm). Returns "area-hit" |
+-- "dot" | "stun-incoming", or nil.
 ShadowRealmRules.UNSAFE_LOST = 0.03
 function ShadowRealmRules.Unsafe(o)
 	if (o.lost or 0) >= ShadowRealmRules.UNSAFE_LOST then
