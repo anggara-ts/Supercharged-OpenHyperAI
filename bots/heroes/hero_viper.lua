@@ -232,7 +232,7 @@ function X.SetPoisonAutocast(wanted, why)
 				wanted and "on" or "off",
 				why,
 				mpRatio or 0,
-				now - (bot._viperPoisonOnReasonAt or now)
+				now - (bot._viperPoisonOnReasonAt or -999)
 			)
 		)
 	end
