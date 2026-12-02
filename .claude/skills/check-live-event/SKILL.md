@@ -13,7 +13,8 @@ The maintainer watches the game and tails the log themselves; don't stream or na
    line for the build and lineup.
 2. **For each reported event** convert the game time to seconds (`2:50` -> `t=170`) and grep from 45 seconds
    before to 45 seconds after that time for the heroes involved (for 2:50, `t=125` to `t=215`), e.g.
-   `grep -a -E "t=(1[2-9][0-9]|20[0-9]|21[0-5])[ .]" <log> | grep -a -iE "kez|tusk|dawnbreaker"`. Look at
+   `node tools/log-slice.js --around 2:50 --heroes kez,tusk,dawnbreaker` (it reads the newest console by itself;
+   add `--tags FLIP,RETREAT,TP`, `--not "SHy-(LH|CS|PERF)]"`, or `--count` for a summary first). Look at
    mode flips (`[SHy-FLIP]`), retreat/evasive (`[SHy-RETREAT]`, `[SHy-EVASIVE]`), TP (`[SHy-TP]`), the hero's
    own `[SHy-<HERO>]` lines, and errors. Game times the maintainer gives are approximate: always search that
    ±45 s window, not only the exact timestamp; widen it further if nothing matches.
