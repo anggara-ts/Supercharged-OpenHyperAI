@@ -920,3 +920,77 @@ T.test("glyph stall: straight away only inside the reach while hit (game 100 t=1
 	T.ok(not R.GlyphStallAway(900, 868, true), "outside the reach: the next exit point")
 	T.ok(not R.GlyphStallAway(nil, 868, true), "no distance")
 end)
+
+T.test("game 101: finish block, T4 window, gather lane margin, pull-out, push step hold", function()
+	local R = rules()
+	-- Finish block (game 101 t=953-955: Earth Spirit re-latched 2s after a drop for enemies).
+	T.eq(R.FinishBlockSeconds("enemies"), 5, "a drop for enemies blocks 5s")
+	T.eq(R.FinishBlockSeconds("low-hp"), 5, "a drop at low HP blocks 5s")
+	T.eq(R.FinishBlockSeconds("slow"), 0, "a slow drop does not block")
+	T.eq(R.FinishBlockSeconds("fell"), 0, "a fallen tower does not block")
+	-- T4 window targets (game 101 t=1499: lane-done to badguys_tower3_bot in a T4 window).
+	T.ok(R.T4WindowAllows("npc_dota_badguys_tower4", 1), "a T4")
+	T.ok(R.T4WindowAllows("npc_dota_badguys_fort", 1), "the Ancient")
+	T.ok(R.T4WindowAllows("npc_dota_badguys_melee_rax_bot", 0.8), "a barracks that took hits")
+	T.ok(not R.T4WindowAllows("npc_dota_badguys_melee_rax_bot", 1), "a full barracks: no")
+	T.ok(not R.T4WindowAllows("npc_dota_badguys_tower3_bot", 0.5), "another lane's T3: no")
+	T.ok(not R.T4WindowAllows("npc_dota_badguys_tower2_top", 0.2), "an outer tower: no")
+	T.ok(R.IsT4Name("npc_dota_goodguys_tower4") and not R.IsT4Name("npc_dota_goodguys_tower3_mid"), "T4 names")
+	-- An advantage chase in a T4 window only near a T4 (game 101 t=1496-1498, Spirit Breaker).
+	local s = {
+		targetToTower = 500,
+		towerRange = 700,
+		botToTarget = 900,
+		botToTower = 400,
+		towerHp = 1,
+		advantage = true,
+		killTime = 3,
+		surviveTime = 5,
+	}
+	T.eq(select(2, R.HitHeroBehindTower(s)), "advantage", "no T4 window: the advantage take")
+	s.t4WindowDist = 900
+	local skip, why = R.HitHeroBehindTower(s)
+	T.ok(skip, "T4 window, the hero 900 from the T4: skip")
+	T.eq(why, "t4-window", "why")
+	s.t4WindowDist = 500
+	T.eq(select(2, R.HitHeroBehindTower(s)), "advantage", "within 600 of the T4: taken")
+	-- Gather lane: the window lane and the kept lane hold unless another lane has 2 more (game 101 t=1878-1916).
+	local lane, laneWhy = R.HgGatherLane({ counts = { 1, 2, 0 }, advLane = 1 })
+	T.eq(lane, 1, "one more ally elsewhere: the window lane stays")
+	T.eq(laneWhy, "adv-lane", "adv-lane")
+	T.eq(R.HgGatherLane({ counts = { 1, 3, 0 }, advLane = 1 }), 2, "two more: the lane with the allies")
+	T.eq(R.HgGatherLane({ counts = { 2, 1, 0 }, kept = 2, advLane = 1 }), 2, "the kept pick holds against one more")
+	T.eq(R.HgGatherLane({ counts = { 3, 1, 0 }, kept = 2, advLane = 1 }), 1, "the kept pick loses to two more")
+	-- Pull-out of a lone bot (game 101 t=1916: Death Prophet alone at the spot when the window ended).
+	local function pull(over)
+		local p = { alliesNear = 1, spotDist = 339, windowOn = false, enemiesAlive = 3, enemiesAliveAtStart = 2 }
+		for k, v in pairs(over or {}) do
+			p[k] = v
+		end
+		return { R.HgPullOut(p) }
+	end
+	T.eq(pull()[2], "window-end", "alone, the window ended: pull out")
+	T.eq(pull({ windowOn = true })[2], "respawn", "window on, an enemy back alive: pull out")
+	T.eq(pull({ windowOn = true, enemiesAlive = 2 })[1], false, "window on, same enemies: stay")
+	T.eq(pull({ alliesNear = 2 })[1], false, "an ally with it: no pull")
+	T.eq(pull({ spotDist = 5000 })[1], false, "far from the spot: no pull")
+	T.eq(pull({ windowOn = true, enemiesAlive = 2, gaveUp = true })[2], "gave-up", "the gather gave up: pull out")
+	-- Push step hold (game 101 t=1109-1120: steps alternated every few seconds at the T4 with no enemy near).
+	local function hold(over)
+		local h = { age = 0.5, order = "move" }
+		for k, v in pairs(over or {}) do
+			h[k] = v
+		end
+		return select(2, R.StepHold(h))
+	end
+	T.eq(hold(), "hold", "0.5s in, nothing changed: hold")
+	T.eq(hold({ age = 2 }), "done", "2s: done")
+	T.eq(hold({ heroNear = true }), "hero", "an enemy hero near")
+	T.eq(hold({ hit = true }), "hit", "hit by a hero or tower")
+	T.eq(hold({ hpDrop = 0.1 }), "hp", "HP dropped")
+	T.eq(hold({ targetGone = true }), "target", "the push target fell")
+	T.eq(hold({ unitOk = false, order = "attack" }), "unit", "the attacked unit is gone")
+	T.eq(hold({ reached = true }), "reached", "the move arrived")
+	T.eq(hold({ creepHit = true }), "creeps", "creeps hit a walking bot")
+	T.eq(hold({ creepHit = true, order = "attack", unitOk = true }), "hold", "an attack holds under creep hits")
+end)

@@ -276,6 +276,24 @@ function PushRules.HgGather(s)
 	return "gather"
 end
 
+-- The T4 window (#12, game 101, push.lua Push.WindowT4): while a window's target is a T4, the push's targets are a T4,
+-- the Ancient, or a barracks that has taken hits (hpRatio under 1); no other lane's T3 or outer tower. And an
+-- advantage-window chase of a hero behind a tower (HitHeroBehindTower) only within T4_WINDOW_HERO_RADIUS of a T4
+-- (s.t4WindowDist: the hero's distance to the nearest standing T4, nil outside a T4 window).
+PushRules.T4_WINDOW_HERO_RADIUS = 600
+function PushRules.IsT4Name(name)
+	return type(name) == "string" and string.find(name, "tower4", 1, true) ~= nil
+end
+function PushRules.T4WindowAllows(name, hpRatio)
+	if type(name) ~= "string" then
+		return false
+	end
+	if PushRules.IsT4Name(name) or string.find(name, "_fort", 1, true) ~= nil then
+		return true
+	end
+	return string.find(name, "rax", 1, true) ~= nil and (hpRatio or 1) < 1
+end
+
 -- A push's hero target behind an enemy tower (#12, game 068 16:52-16:58: push's hit-hero step walked Clinkz past
 -- Radiant's mid T2 toward Alchemist 1006 away; he died next to the tower. Game 069 22:48: Undying stood 1064 from
 -- Dire's mid T2, outside range + 150, and Alchemist and Axe chased him past it up to the T3 and died). Covered: the
@@ -322,6 +340,11 @@ function PushRules.HitHeroBehindTower(s)
 		return false, "creeps-tank"
 	end
 	if s.advantage then
+		-- In a T4 window (#12, game 101 t=1496-1498: three bots chased Spirit Breaker away from the mid T4 with
+		-- why=advantage, and the window ended with the T4 at 98%): only a hero within T4_WINDOW_HERO_RADIUS of a T4.
+		if s.t4WindowDist ~= nil and s.t4WindowDist > PushRules.T4_WINDOW_HERO_RADIUS then
+			return true, "t4-window"
+		end
 		if PushRules.KillBeforeTower(s.killTime, s.surviveTime) then
 			return false, "advantage"
 		end
@@ -411,6 +434,17 @@ function PushRules.FinishHold(s)
 		return false, "timeout"
 	end
 	return true, "ok"
+end
+
+-- Seconds a bot may not start a new finish on the same tower after its hold dropped with this why (#12, game 101
+-- t=953-955: Earth Spirit dropped for enemies at hp 0.31, FinishTower armed a new hold 2s later and it dropped again at
+-- hp 0.13). Only the drops where staying is the danger: enemies and low-hp. 0: no block.
+PushRules.FINISH_BLOCK_SECONDS = 5
+function PushRules.FinishBlockSeconds(why)
+	if why == "enemies" or why == "low-hp" then
+		return PushRules.FINISH_BLOCK_SECONDS
+	end
+	return 0
 end
 
 -- Glyph of Fortification, 7.42 (abilities_english.txt in pak01_dir.vpk, DOTA_Tooltip_ability_fountain_glyph*):
@@ -741,6 +775,42 @@ function PushRules.PointToSegment(px, py, ax, ay, bx, by)
 	return math.sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy))
 end
 
+-- The push step hold (#12, game 101 t=1109-1120, 1503-1514: PushThink's steps alternated at the Dire T4 with no
+-- enemy hero near; push.lua Push.StepHoldThink). The step PushThink last ordered is kept STEP_HOLD_SECONDS unless:
+-- an enemy hero is near (heroNear), a hero or tower hit the bot (hit), its HP dropped STEP_HOLD_HP_DROP or more since
+-- (hpDrop), the push target fell (targetGone), the step's unit is gone (unitOk false), a move arrived (reached), or
+-- creeps hit a bot whose step is not an attack (creepHit, order). Returns keep, why
+-- (hold / done / hero / hit / hp / target / unit / reached / creeps).
+PushRules.STEP_HOLD_SECONDS = 2
+PushRules.STEP_HOLD_HP_DROP = 0.1
+function PushRules.StepHold(s)
+	if (s.age or math.huge) >= PushRules.STEP_HOLD_SECONDS then
+		return false, "done"
+	end
+	if s.heroNear then
+		return false, "hero"
+	end
+	if s.hit then
+		return false, "hit"
+	end
+	if (s.hpDrop or 0) >= PushRules.STEP_HOLD_HP_DROP then
+		return false, "hp"
+	end
+	if s.targetGone then
+		return false, "target"
+	end
+	if s.unitOk == false then
+		return false, "unit"
+	end
+	if s.reached then
+		return false, "reached"
+	end
+	if s.creepHit and s.order ~= "attack" then
+		return false, "creeps"
+	end
+	return true, "hold"
+end
+
 -- What a pushing bot does while it waits (#12, game 099 21:18-21:55: Templar Assassin, Keeper of the Light and Zeus
 -- held the bottom push at 4800-5060,-4200 inside a Radiant wave; the push stepped them 700 back each time the creeps
 -- hit them and walked them in again, `[SHy-STUCK] ... moved=220/173/128` and HP 0.90 -> 0.54 with no enemy hero, then
@@ -848,12 +918,17 @@ end
 -- he asked first, and the three heroes at the mid T3 were capped to 0.15). Worked out from the team's positions only,
 -- so every bot gets the same answer whichever asks:
 --   s.counts[lane]: our heroes at that lane's front (within 3000 of it or 1600 of its gather spot)
---   s.kept: the lane a gathering bot within 4000 of its spot set less than 3s ago (nil when none). It stays unless
---     another lane has strictly more allies, so the pick doesn't flip on a tie.
+--   s.kept: the team's pick of the last HG_GATHER_KEEP seconds, or the lane a gathering bot within 4000 of its spot
+--     set less than 3s ago (nil when none).
 --   s.advLane: the group push's locked lane (nil when none); s.hgLanes[lane]: its front is near their fountain
--- The lane with the most allies; on a tie the advantage push's lane, then the lowest tied lane. With nobody at any
--- front: the kept lane, the advantage lane, the lowest high-ground lane, then lane 1.
--- Returns lane, why (kept / most-allies / adv-lane / first-hg / first).
+-- The kept lane, then the advantage lane, each unless another lane has HG_GATHER_SWITCH (2) more allies (game 101
+-- t=1878-1916: with a margin of one ally the pick went 1 > 2 > 1 > 2 in 11s, counts 2/1, 1/3, 2/2, 1/2, while the
+-- window's lane was 1; nobody met and Death Prophet waited alone on the mid high ground). Else the lane with the most
+-- allies; on a tie the advantage push's lane, then the lowest tied lane. With nobody at any front: the kept lane, the
+-- advantage lane, the lowest high-ground lane, then lane 1.
+-- Returns lane, why (kept / adv-lane / most-allies / first-hg / first).
+PushRules.HG_GATHER_KEEP = 10
+PushRules.HG_GATHER_SWITCH = 2
 function PushRules.HgGatherLane(s)
 	local counts = s.counts or {}
 	local best = 0
@@ -861,8 +936,11 @@ function PushRules.HgGatherLane(s)
 		best = math.max(best, counts[lane] or 0)
 	end
 	local kept, advLane = s.kept, s.advLane
-	if kept ~= nil and (counts[kept] or 0) >= best then
+	if kept ~= nil and best < (counts[kept] or 0) + PushRules.HG_GATHER_SWITCH then
 		return kept, "kept"
+	end
+	if advLane ~= nil and best < (counts[advLane] or 0) + PushRules.HG_GATHER_SWITCH then
+		return advLane, "adv-lane"
 	end
 	if best >= 1 then
 		local tied, first = 0, nil
@@ -886,6 +964,33 @@ function PushRules.HgGatherLane(s)
 		end
 	end
 	return 1, "first"
+end
+
+-- The pull-out of a lone bot when its high-ground gather ends without the group's "go" (#12, game 101 t=1916-1940:
+-- Death Prophet stayed near the mid gather spot after the window ended and died there 1v5). push.lua
+-- Push.HgGatherEnded. s: alliesNear (our heroes within 1600 of the bot, itself included), spotDist (bot to the gather
+-- spot), gaveUp (the gather timed out), windowOn (the advantage window still runs), enemiesAlive (now) and
+-- enemiesAliveAtStart (when it last gathered). Returns pull, why: window-end / respawn / gave-up, or allies / far / none.
+PushRules.HG_PULL_OUT_SECONDS = 10
+PushRules.HG_PULL_OUT_DESIRE = 0.8
+PushRules.HG_PULL_OUT_SPOT = 3000
+function PushRules.HgPullOut(s)
+	if (s.alliesNear or 1) > 1 then
+		return false, "allies"
+	end
+	if (s.spotDist or 0) > PushRules.HG_PULL_OUT_SPOT then
+		return false, "far"
+	end
+	if s.gaveUp then
+		return true, "gave-up"
+	end
+	if not s.windowOn then
+		return true, "window-end"
+	end
+	if s.enemiesAliveAtStart ~= nil and (s.enemiesAlive or 0) > s.enemiesAliveAtStart then
+		return true, "respawn"
+	end
+	return false, "none"
 end
 
 -- The push gate for a bot with no ally within 1600 while 3+ enemies are alive (#12, game 085 35:17-35:56: bots that

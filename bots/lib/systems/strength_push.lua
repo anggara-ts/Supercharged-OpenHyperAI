@@ -342,6 +342,10 @@ local function TargetName(target)
 end
 local function EndWindow(state, team, now, why, i)
 	state.active = false
+	-- A window ended for the Aegis keeps its lane and target for the Aegis window after it (StrengthPush.LaneHint).
+	if why == "roshan-first" then
+		state.roshanLane, state.roshanTarget, state.roshanEndAt = state.lane, state.target, now
+	end
 	state.cooldownUntil = now + Rules.Cooldown(why, state.kind)
 	print(
 		string.format(
@@ -694,6 +698,32 @@ StrengthPush._Tick = TickTeam
 -- For tests and other systems: the team's window (active, lane, targetName, startedAt).
 function StrengthPush.State(team)
 	return TeamState(team or GetTeam())
+end
+
+-- The lane and target an advantage window should take from the strength push (#12, game 101 t=1633-1680: the strength
+-- push on lane 2 / badguys_tower4 ended `why=roshan-first`; after the Aegis the strength push went back to lane 2, but
+-- the Aegis window picked lane 1 / badguys_tower2_top from where the bots stood, and the team split). A running window:
+-- its lane and target ("strength"). For an Aegis window (aegisWindow): the lane and target of a window that ended for
+-- the Aegis less than ROSH_HINT_SECONDS ago, while that target stands ("aegis-strength"). Returns lane, target, why, or
+-- nil.
+StrengthPush.ROSH_HINT_SECONDS = 180
+function StrengthPush.LaneHint(team, aegisWindow)
+	local state = states[team or GetTeam()]
+	if state == nil then
+		return nil
+	end
+	if state.active and state.lane ~= nil and Alive(state.target) then
+		return state.lane, state.target, "strength"
+	end
+	if
+		aegisWindow
+		and state.roshanLane ~= nil
+		and DotaTime() - (state.roshanEndAt or -999) <= StrengthPush.ROSH_HINT_SECONDS
+		and Alive(state.roshanTarget)
+	then
+		return state.roshanLane, state.roshanTarget, "aegis-strength"
+	end
+	return nil
 end
 
 return StrengthPush

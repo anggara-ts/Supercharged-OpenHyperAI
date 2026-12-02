@@ -241,18 +241,29 @@ local function NoteOrderLane(lane)
 	advantageByTeam[team].orderLane = lane
 	advantageByTeam[team].orderAt = DotaTime()
 end
+-- The strength push's lane and target for this advantage window (StrengthPush.LaneHint; #12, game 101 t=1680: the Aegis
+-- window picked lane 1 while the strength push had gone back to lane 2 / badguys_tower4 a second earlier). Required
+-- here, not at the top: strength_push is loaded by the push mode files. Returns lane, target, why, or nil.
+function Push.StrengthLaneHint(adv)
+	local ok, StrengthPush = pcall(require, GetScriptDirectory() .. "/lib/systems/strength_push")
+	if not ok or type(StrengthPush) ~= "table" or StrengthPush.LaneHint == nil then
+		return nil
+	end
+	return StrengthPush.LaneHint(GetTeam(), string.find(tostring(adv.why or ""), "aegis", 1, true) ~= nil)
+end
 -- The advantage window's lane (#12, game 087 27:32-28:26: the Aegis window went lane 3, then 1 at 1669, then mid from
 -- 1684, about 30 of its 54s spent walking; the human had pinged mid at 1658-1660). teamPushLane is worked out again
 -- every 0.1s (Push.WhichLaneToPush, from where the bots stand), so it hopped as they walked. Now the first pick in a
 -- window is kept until the window ends, a human's push order takes its lane at once, and the lane is picked again
 -- only when the building it was locked on falls. Line (per team, on a change): window-lane lane= why=pick|ping|
--- target-down|kept was= window=.
+-- target-down|kept|strength|aegis-strength was= window= (the last two: Push.StrengthLaneHint, game 101).
 local function WindowLane(bot, lane, adv)
 	local now = DotaTime()
 	local orderLane = adv.orderLane ~= nil and now - (adv.orderAt or -999) <= 2 and adv.orderLane or nil
 	local was = adv.lane
 	local why = nil
 	local lastTarget = adv.lastLaneTarget
+	local hintTarget = nil
 	if orderLane ~= nil and orderLane ~= was then
 		adv.lane, why = orderLane, "ping"
 	elseif
@@ -266,13 +277,19 @@ local function WindowLane(bot, lane, adv)
 		-- A window that starts again within a few seconds of its end keeps the lane (#324 game 100 t=3112-3115).
 		adv.lane, why = adv.lastLane, "kept"
 		adv.lastLane = nil
-	elseif was == nil then
-		adv.lane, why = Push.WhichLaneToPush(bot, lane), "pick"
-	elseif adv.laneTarget ~= nil and (adv.laneTarget:IsNull() or not adv.laneTarget:IsAlive()) then
-		adv.lane, why = Push.WhichLaneToPush(bot, lane), "target-down"
+	elseif was == nil or adv.laneTarget ~= nil and (adv.laneTarget:IsNull() or not adv.laneTarget:IsAlive()) then
+		-- The strength push's lane and target first (Push.StrengthLaneHint: a running strength window, or for an Aegis
+		-- window the one that ended for the Aegis), else from where the bots stand.
+		local hintLane, hintWhy
+		hintLane, hintTarget, hintWhy = Push.StrengthLaneHint(adv)
+		if hintLane ~= nil then
+			adv.lane, why = hintLane, hintWhy
+		else
+			adv.lane, why = Push.WhichLaneToPush(bot, lane), was == nil and "pick" or "target-down"
+		end
 	end
 	if why ~= nil then
-		adv.laneTarget = getLaneTargetBuilding(adv.lane)
+		adv.laneTarget = hintTarget or getLaneTargetBuilding(adv.lane)
 		if adv.lane ~= was and not Fu.IsMeepoClone(bot) then
 			pcall(
 				print,
@@ -487,6 +504,11 @@ local function TeamGatherLane(bot, team, enemyFountain)
 	end
 	local kept = gatherLaneByTeam[team]
 	local keptLane = kept ~= nil and now - kept.at <= 3 and now >= kept.at and kept.lane or nil
+	-- The team's own pick holds HG_GATHER_KEEP seconds from its last change (game 101 t=1878-1916: it flipped four
+	-- times in 11s).
+	if pick ~= nil and now - (pick.since or -999) < PushRules.HG_GATHER_KEEP and now >= (pick.since or -999) then
+		keptLane = pick.lane
+	end
 	local advLane = lockedPushLane ~= nil and now < (lockedPushLaneUntil or -999) and lockedPushLane or nil
 	-- In an advantage window its locked lane (WindowLane) breaks a tie, as the bot-only lock does.
 	local windowAdv = advantageByTeam[team]
@@ -495,7 +517,9 @@ local function TeamGatherLane(bot, team, enemyFountain)
 	end
 	local lane, why = PushRules.HgGatherLane({ counts = counts, kept = keptLane, advLane = advLane, hgLanes = hgLanes })
 	local was = pick ~= nil and pick.lane or nil
-	pick = { at = now, lane = lane, why = why, counts = counts, logAt = pick ~= nil and pick.logAt or -999 }
+	local since = (pick ~= nil and lane == was) and pick.since or now
+	pick =
+		{ at = now, lane = lane, why = why, counts = counts, logAt = pick ~= nil and pick.logAt or -999, since = since }
 	gatherPickByTeam[team] = pick
 	if (lane ~= was or now >= pick.logAt + 10) and not Fu.IsMeepoClone(bot) then
 		pick.logAt = now
@@ -581,7 +605,7 @@ local function ReadHgGather(bot, lane, s)
 		bot._hgGatherActive = nil
 	elseif mode == "gather" then
 		state.since = state.since or now
-		bot._hgGatherActive = { lane = lane, at = now, spot = spot }
+		bot._hgGatherActive = { lane = lane, at = now, spot = spot, enemiesAlive = s.enemiesAlive }
 		if GetUnitToLocationDistance(bot, spot) <= GATHER_SET_DIST then
 			gatherLaneByTeam[s.team] = { lane = lane, at = now }
 		end
@@ -606,7 +630,8 @@ local function ReadHgGather(bot, lane, s)
 			)
 		end
 	else
-		if state.since ~= nil and now - state.since > 45 then
+		local gaveUp = state.since ~= nil and now - state.since > 45
+		if gaveUp then
 			state.coolUntil = now + 30
 			pcall(
 				print,
@@ -624,6 +649,7 @@ local function ReadHgGather(bot, lane, s)
 		state.since = nil
 		if active ~= nil and active.lane == lane then
 			bot._hgGatherActive = nil
+			Push.HgGatherEnded(bot, lane, active, gaveUp)
 		end
 	end
 	return mode
@@ -1304,6 +1330,29 @@ function Push.GetPushDesireHelper(bot, lane)
 	local function FinishTower()
 		local tower = (bot:GetNearbyTowers(1200, true) or {})[1]
 		if not Fu.IsValidBuilding(tower) or not tower:IsAlive() then
+			return false
+		end
+		-- Blocked for a few seconds after this bot's finish on this tower dropped for enemies or low HP (#12, game 101
+		-- t=953-955: Earth Spirit `finish-drop why=enemies hp=0.31`, then finish-tower again 2s later and a drop at
+		-- hp 0.13). Line: finish-block (once per block).
+		local block = bot._finishBlock
+		if block ~= nil and block.tower == tower and DotaTime() < block.untilAt then
+			if not block.logged and not Fu.IsMeepoClone(bot) then
+				block.logged = true
+				pcall(
+					print,
+					string.format(
+						"[SHy-PUSH] t=%.0f %s finish-block why=%s lane=%s left=%.1f towerHp=%d hp=%.2f",
+						DotaTime(),
+						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+						tostring(block.why),
+						tostring(lane),
+						block.untilAt - DotaTime(),
+						tower:GetHealth(),
+						Fu.GetHP(bot)
+					)
+				)
+			end
 			return false
 		end
 		local frontDist = getLocationToLocationDistance(GetLaneFrontLocation(team, lane, 0), tower:GetLocation())
@@ -2179,6 +2228,12 @@ local function FinishHoldDesire(bot, lane, desire)
 	if not keep then
 		bot._finishHold = nil
 		bot._finishHoldActiveAt = nil
+		-- No new finish on this tower for a few seconds after a drop for enemies or low HP (PushRules.FinishBlockSeconds;
+		-- FinishTower reads it).
+		local blockSeconds = PushRules.FinishBlockSeconds(why)
+		if blockSeconds > 0 then
+			bot._finishBlock = { tower = tower, untilAt = now + blockSeconds, why = why, logged = false }
+		end
 		if why == "tanking" then
 			-- Out of the tower's reach: the laning mode's tower exit walks there for 1.5s (#71,
 			-- mode_laning_generic.lua TowerExit).
@@ -2620,8 +2675,17 @@ local function GlyphWaitThink(bot, lane)
 		)
 		return Vector(x, y, botLocation.z)
 	end
-	-- A move order; a new goal (100+ from the last one) counts as a move.
+	-- The farthest a waiting bot goes from the tower: its reach + GLYPH_BACK_MAX (#12 game 101 29:08-29:15: Lina, Earth
+	-- Spirit and Death Prophet read holdMaxDist 1404-1477 against a cap of about 1370).
+	local cap = reach + GLYPH_BACK_MAX
+	-- A move order; a new goal (100+ from the last one) counts as a move. A goal past the cap is pulled in to it, on
+	-- the line from the tower.
 	local function moveTo(goal)
+		local gx, gy = goal.x - towerLocation.x, goal.y - towerLocation.y
+		local goalDist = math.sqrt(gx * gx + gy * gy)
+		if goalDist > cap then
+			goal = Vector(towerLocation.x + gx / goalDist * cap, towerLocation.y + gy / goalDist * cap, goal.z)
+		end
 		if wait.goal == nil or Fu.GetLocationToLocationDistance(wait.goal, goal) > 100 then
 			wait.moves = wait.moves + 1
 		end
@@ -2763,11 +2827,37 @@ local function GlyphWaitThink(bot, lane)
 		if not Fu.IsValid(unit) or not Fu.CanBeAttacked(unit) then
 			return false
 		end
+		-- Only within the cap of the tower, so the attack order does not follow a unit out past it.
+		local toTower = GetUnitToUnitDistance(unit, tower)
+		if toTower > cap then
+			return false
+		end
 		if GetUnitToUnitDistance(bot, unit) <= attackRange + 50 then
 			return true
 		end
-		local toTower = GetUnitToUnitDistance(unit, tower)
 		return toTower <= reach + 300 and toTower > reach
+	end
+	-- Past the cap (an attack order that followed a unit walking away, or a walk around trees): back in to the edge
+	-- at cap - 100 on its own bearing first. Line (once per wait): glyph-wait-clamp.
+	if distance > cap + 25 then
+		if not wait.clampLogged and not Fu.IsMeepoClone(bot) then
+			wait.clampLogged = true
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s glyph-wait-clamp tower=%s dist=%d cap=%d reach=%d mode=%s hp=%.2f",
+					now,
+					ShortHeroName(bot),
+					wait.name,
+					math.floor(distance),
+					math.floor(cap),
+					math.floor(reach),
+					tostring(mode),
+					Fu.GetHP(bot)
+				)
+			)
+		end
+		return moveTo(edgeAt(cap - 100))
 	end
 	local target, lowestHealth = nil, math.huge
 	local threatHero = false
@@ -3059,6 +3149,7 @@ function Push.GetPushDesire(bot, lane)
 	bot._pushGate = nil
 	local desire = math.min(Push.GetPushDesireHelper(bot, lane), 1)
 	desire = FinishHoldDesire(bot, lane, desire)
+	desire = Push.HgPullOutDesire(bot, lane, desire)
 	GlyphWaitTick(bot)
 	LogPushGate(bot, lane, desire)
 	-- A Roshan call the team answers outranks a push (#12, game 067 32:11: four bots called a kill-window Roshan and
@@ -3265,6 +3356,12 @@ local function pickPushTarget(bot, lane, targetLocation)
 	local lock = targetLocks[playerId][lane]
 	local now = GameTime()
 	local lockedTarget = lock.target or nil
+	-- In a T4 window on this lane (Push.WindowT4) only a T4, the Ancient or a barracks that has taken hits is a target
+	-- (PushRules.T4WindowAllows); a lock on anything else is dropped.
+	local windowT4 = Push.WindowT4(lane)
+	if lockedTarget ~= nil and windowT4 ~= nil and not Push.T4WindowAllowsUnit(lockedTarget) then
+		lockedTarget, lock.target, lock.lockUntil = nil, nil, nil
+	end
 	if lockedTarget and isAttackableBuilding(lockedTarget) and now < (lock.lockUntil or 0) then
 		return lockedTarget
 	end
@@ -3274,6 +3371,10 @@ local function pickPushTarget(bot, lane, targetLocation)
 	local bestCost = math.huge
 	for _, building in ipairs(unitState.enemyBuildings) do
 		local cost = getBuildingCost(bot, building, targetLocation)
+		if windowT4 ~= nil and cost < math.huge and not Push.T4WindowAllowsUnit(building) then
+			Push.LogT4WindowSkip(bot, lane, building, windowT4)
+			cost = math.huge
+		end
 		if cost < bestCost then
 			bestBuilding = building
 			bestCost = cost
@@ -3298,9 +3399,83 @@ local function pickPushTarget(bot, lane, targetLocation)
 	end
 	lock.target = nil
 	lock.lockUntil = nil
+	-- Nothing allowed can be hit right now (the T4 Glyphed or backdoor-protected): the window's T4 stays the target, so
+	-- the lane-done check does not walk the bot 3000-4000 back to the lane front.
+	if windowT4 ~= nil then
+		return windowT4
+	end
 	return nil
 end
 laneTargetCache = {}
+-- The T4 window (#12, game 101 18:12-35:32: the T4s stood 17 minutes after the mid barracks fell). At t=1499, in a
+-- dead2 window on mid whose target was badguys_tower4, all five bots took `lane-done target=badguys_tower3_bot` 1600-2500
+-- away: with three enemies alive the T4 had its normal cost and the bottom T3 was cheaper. Now, while the advantage
+-- window's lane target on this lane is a T4, or a running strength push's target is (Push.StrengthLaneHint), that T4
+-- is returned; else nil, and the second value names the window (adv / strength).
+function Push.WindowT4(lane)
+	local adv = advantageByTeam[GetTeam()]
+	if
+		adv ~= nil
+		and adv.desire ~= nil
+		and DotaTime() - (adv.at or -999) <= 2
+		and adv.lane == lane
+		and Push.IsBuildingStanding(adv.laneTarget)
+		and PushRules.IsT4Name(adv.laneTarget:GetUnitName())
+	then
+		return adv.laneTarget, "adv"
+	end
+	local hintLane, hintTarget = Push.StrengthLaneHint({})
+	if hintLane == lane and Push.IsBuildingStanding(hintTarget) and PushRules.IsT4Name(hintTarget:GetUnitName()) then
+		return hintTarget, "strength"
+	end
+	return nil
+end
+-- In a T4 window on this lane: the hero's distance to the nearest standing T4 (PushRules.HitHeroBehindTower's
+-- t4WindowDist), else nil.
+function Push.T4WindowHeroDistance(hero, lane)
+	if Push.WindowT4(lane) == nil then
+		return nil
+	end
+	local enemyTeam = GetOpposingTeam()
+	local best = nil
+	for _, towerId in ipairs({ Tower.Base1, Tower.Base2 }) do
+		local t4 = GetTower(enemyTeam, towerId)
+		if Push.IsBuildingStanding(t4) then
+			local distance = GetUnitToUnitDistance(hero, t4)
+			if best == nil or distance < best then
+				best = distance
+			end
+		end
+	end
+	return best
+end
+function Push.T4WindowAllowsUnit(building)
+	if building == nil or building:IsNull() then
+		return false
+	end
+	return PushRules.T4WindowAllows(building:GetUnitName(), building:GetHealth() / math.max(1, building:GetMaxHealth()))
+end
+-- [SHy-PUSH] t4-window-skip: a building the T4 window kept the push off (it would have cost less than the T4). Once per
+-- 5s per bot.
+function Push.LogT4WindowSkip(bot, lane, building, windowT4)
+	if DotaTime() < (bot._t4WindowSkipLogAt or -999) or Fu.IsMeepoClone(bot) then
+		return
+	end
+	bot._t4WindowSkipLogAt = DotaTime() + 5
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s t4-window-skip lane=%s skipped=%s t4=%s dist=%d t4Dist=%d",
+			DotaTime(),
+			ShortHeroName(bot),
+			tostring(lane),
+			(string.gsub(building:GetUnitName(), "npc_dota_", "")),
+			(string.gsub(windowT4:GetUnitName(), "npc_dota_", "")),
+			math.floor(GetUnitToUnitDistance(bot, building)),
+			math.floor(GetUnitToUnitDistance(bot, windowT4))
+		)
+	)
+end
 -- The distance PushThink's walk to the lane front reads. A lane with none of its own buildings left (T3 and both
 -- barracks down) picks another lane's building or the T4s; walking back to this lane's own front then undoes the
 -- approach every 2s (#12, game 071 47:20-47:41: five Radiant bots alternated between Dire's mid melee barracks and the
@@ -3425,6 +3600,7 @@ local function HeroCoveredByTower(bot, enemyHero, alliesNear, enemiesNear, lane)
 		creepsTanking = creepsTanking,
 		fightOurs = alliesNear >= enemiesNear + 1,
 		advantage = adv ~= nil and adv.desire ~= nil,
+		t4WindowDist = adv ~= nil and adv.desire ~= nil and Push.T4WindowHeroDistance(enemyHero, lane) or nil,
 		responders = responders,
 		chasers = chasers,
 		killTime = killTime,
@@ -3549,6 +3725,14 @@ function Push.PushThink(bot, lane)
 			return
 		end
 	end
+	-- A lone bot pulled out of an ended high-ground gather (Push.HgGatherEnded): walk back to our tower on this lane.
+	do
+		local pull = bot._hgPullOut
+		if pull ~= nil and pull.lane == lane and DotaTime() - (pull.activeAt or -999) <= 1 then
+			bot:Action_MoveToLocation(pull.to)
+			return
+		end
+	end
 	-- Gathering below the enemy high ground (#12 hg-gather, set by Push.GetPushDesireHelper this think): walk to the
 	-- spot and wait there, hitting creeps in range, until enough allies are there. Before the walk to the lane front,
 	-- which at their T4s is inside their base.
@@ -3610,12 +3794,18 @@ function Push.PushThink(bot, lane)
 			end
 		end
 	end
+	-- The last push step holds PushRules.STEP_HOLD_SECONDS while nothing changes (Push.StepHoldThink): the steps below
+	-- alternated every few seconds at the enemy T4 with no enemy near (game 101 t=1109-1120, 1503-1514).
+	if Push.StepHoldThink(bot, lane) then
+		return
+	end
 	do
 		local laneFront = GetLaneFrontLocation(GetTeam(), lane, 0)
 		-- 0 while the lane is done and its target is in reach (LaneDoneFrontDistance), so the walk below doesn't run.
 		local distanceToFront = LaneDoneFrontDistance(bot, lane, laneFront)
 		if distanceToFront > 2000 and not bot:WasRecentlyDamagedByAnyHero(3) then
 			bot:Action_MoveToLocation(add(laneFront, RandomVector(100)))
+			Push.NoteStep(bot, lane, "to-front", "move", nil, laneFront, 2000)
 			return
 		end
 	end
@@ -3808,10 +3998,12 @@ function Push.PushThink(bot, lane)
 		local distanceToTarget = GetUnitToLocationDistance(bot, targetLocation)
 		if distanceToTarget > 300 then
 			bot:Action_MoveToLocation(targetLocation)
+			Push.NoteStep(bot, lane, "no-support-move", "move", nil, targetLocation, 300)
 			return
 		end
 		local laneFront = GetLaneFrontLocation(GetTeam(), lane, -300)
 		bot:Action_AttackMove(laneFront)
+		Push.NoteStep(bot, lane, "no-support-attack-move", "attack-move", nil, laneFront)
 		return
 	end
 	local specialUnitRange = math.min(700 + attackRange, 1600)
@@ -3875,6 +4067,7 @@ function Push.PushThink(bot, lane)
 			goto continue
 		end
 		bot:Action_AttackUnit(unit, true)
+		Push.NoteStep(bot, lane, "hit-unit", "attack", unit, nil)
 		do
 			return
 		end
@@ -3889,9 +4082,11 @@ function Push.PushThink(bot, lane)
 	then
 		if Fu.IsInRange(bot, pushTarget, attackRange + 150) then
 			bot:Action_AttackUnit(pushTarget, true)
+			Push.NoteStep(bot, lane, "hit-target", "attack", pushTarget, nil)
 		else
 			local approachLocation = Fu.AdjustLocationWithOffsetTowardsFountain(pushTarget:GetLocation(), attackRange)
 			bot:Action_MoveToLocation(add(approachLocation, RandomVector(50)))
+			Push.NoteStep(bot, lane, "approach-target", "move", pushTarget, approachLocation)
 		end
 		return
 	end
@@ -3905,10 +4100,12 @@ function Push.PushThink(bot, lane)
 		local distance = GetUnitToUnitDistance(bot, laneTarget)
 		if distance <= attackRange + 150 then
 			bot:Action_AttackUnit(laneTarget, true)
+			Push.NoteStep(bot, lane, "hit-lane-building", "attack", laneTarget, nil)
 			return
 		else
 			local approachLocation = Fu.AdjustLocationWithOffsetTowardsFountain(laneTarget:GetLocation(), attackRange)
 			bot:Action_MoveToLocation(approachLocation)
+			Push.NoteStep(bot, lane, "approach-lane-building", "move", laneTarget, approachLocation)
 			return
 		end
 	end
@@ -3942,6 +4139,7 @@ function Push.PushThink(bot, lane)
 				end
 				local waitLocation = Fu.AdjustLocationWithOffsetTowardsFountain(tower:GetLocation(), towerRange + 250)
 				bot:Action_MoveToLocation(add(waitLocation, RandomVector(80)))
+				Push.NoteStep(bot, lane, "wait-outside", "move", nil, waitLocation, 150)
 				return
 			end
 		end
@@ -3958,15 +4156,225 @@ function Push.PushThink(bot, lane)
 	if distanceToEnemyFountain < 2500 and #allyLaneCreeps < 2 then
 		local retreatLocation = GetLaneFrontLocation(GetTeam(), lane, -500)
 		bot:Action_MoveToLocation(add(retreatLocation, RandomVector(100)))
+		Push.NoteStep(bot, lane, "fallback-back", "move", nil, retreatLocation, 150)
 	else
 		local distanceToTarget = GetUnitToLocationDistance(bot, targetLocation)
 		if distanceToTarget > 300 then
 			bot:Action_MoveToLocation(targetLocation)
+			Push.NoteStep(bot, lane, "fallback-move", "move", nil, targetLocation, 300)
 		else
 			local laneFront = GetLaneFrontLocation(gameState.team, lane, 200)
 			bot:Action_AttackMove(laneFront)
+			Push.NoteStep(bot, lane, "fallback-attack-move", "attack-move", nil, laneFront)
 		end
 	end
+end
+-- The push step hold (#12, items 86 and 93; game 101 t=1109-1120 and 1503-1514: at the Dire T4 with no enemy hero
+-- near, PushThink's steps alternated (to-front, approach-target, hit-unit, fallback-attack-move) and 15-20 SHy-STUCK
+-- push lines read enemies=0). Push.NoteStep records the step PushThink just ordered; on the next thinks
+-- Push.StepHoldThink orders it again instead of working the steps out anew, until PushRules.StepHold lets go: after
+-- STEP_HOLD_SECONDS, an enemy hero within 1200, a hit from a hero or tower, an HP drop, the push target or the step's
+-- unit gone, a move that arrived, or creeps hitting a bot that is not attacking. bot._stepHold: lane, kind, order (move,
+-- attack, attack-move), unit, location, reach (a move without a unit ends within it), start, lastAt, hp, target, holds.
+-- Line: [SHy-PUSH] push-step-hold step= was= after= (a step change less than 4s after the last one within 1600 of an
+-- enemy tower, once per 4s per bot) with how the last hold ended (prevEnd=, prevHolds= thinks it re-ordered).
+function Push.NoteStep(bot, lane, kind, order, unit, location, reach)
+	local now = DotaTime()
+	local prev = bot._stepHoldPrev
+	local lock = (targetLocks[bot:GetPlayerID()] or {})[lane]
+	bot._stepHold = {
+		lane = lane,
+		kind = kind,
+		order = order,
+		unit = unit,
+		location = location,
+		reach = reach,
+		start = now,
+		lastAt = now,
+		hp = Fu.GetHP(bot),
+		target = lock ~= nil and lock.target or nil,
+		holds = 0,
+	}
+	if
+		prev ~= nil
+		and prev.kind ~= kind
+		and now - prev.at < 4
+		and now >= (bot._stepHoldLogAt or -999)
+		and not Fu.IsMeepoClone(bot)
+		and #(bot:GetNearbyTowers(1600, true) or {}) > 0
+	then
+		bot._stepHoldLogAt = now + 4
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s push-step-hold lane=%s step=%s was=%s after=%.1f prevEnd=%s prevHolds=%d hp=%.2f",
+				now,
+				ShortHeroName(bot),
+				tostring(lane),
+				kind,
+				prev.kind,
+				now - prev.at,
+				tostring(prev.endWhy or "-"),
+				prev.holds or 0,
+				Fu.GetHP(bot)
+			)
+		)
+	end
+	bot._stepHoldPrev = { kind = kind, at = now }
+end
+-- Returns true when it ordered the held step again this think.
+function Push.StepHoldThink(bot, lane)
+	local held = bot._stepHold
+	if held == nil then
+		return false
+	end
+	local now = DotaTime()
+	local function release(why)
+		bot._stepHold = nil
+		local prev = bot._stepHoldPrev
+		if prev ~= nil then
+			prev.endWhy, prev.holds = why, held.holds
+		end
+		return false
+	end
+	-- Another lane, or a think in between that did not come here (an earlier branch of PushThink or another mode).
+	if held.lane ~= lane or now - held.lastAt > 0.5 then
+		return release("gap")
+	end
+	if Push.GatherWaitHolding(bot) then
+		return release("gather")
+	end
+	local unitOk = nil
+	if held.unit ~= nil then
+		unitOk = Fu.IsValid(held.unit) and Fu.CanBeAttacked(held.unit)
+	end
+	local reached = false
+	if held.order == "move" then
+		if held.unit ~= nil then
+			reached = unitOk == true and GetUnitToUnitDistance(bot, held.unit) <= bot:GetAttackRange() + 150
+		elseif held.location ~= nil then
+			reached = GetUnitToLocationDistance(bot, held.location) <= (held.reach or 150)
+		end
+	end
+	local keep, why = PushRules.StepHold({
+		age = now - held.start,
+		heroNear = #(bot:GetNearbyHeroes(1200, true, BotMode.None) or {}) > 0,
+		hit = bot:WasRecentlyDamagedByAnyHero(1) or bot:WasRecentlyDamagedByTower(1),
+		hpDrop = held.hp - Fu.GetHP(bot),
+		targetGone = held.target ~= nil and not Push.IsBuildingStanding(held.target),
+		unitOk = unitOk,
+		reached = reached,
+		creepHit = bot:WasRecentlyDamagedByCreep(1),
+		order = held.order,
+	})
+	if not keep then
+		return release(why)
+	end
+	held.lastAt, held.holds = now, held.holds + 1
+	if held.order == "attack" then
+		bot:Action_AttackUnit(held.unit, true)
+	elseif held.order == "attack-move" then
+		bot:Action_AttackMove(held.location)
+	else
+		bot:Action_MoveToLocation(held.location)
+	end
+	return true
+end
+-- The pull-out of a lone bot from a high-ground gather (#12, game 101 t=1895-1940: Death Prophet waited alone at the
+-- mid gather spot below Dire's high ground, `atSpot=1` for 20s; the window ended at 1916, the strength push kept him in
+-- push mode near the spot, and he died there 1v5 at 1940). A gather on a lane that ends without the group's "go" (the
+-- high-ground read gives no gather, or the push stopped renewing it for 1s+) with the bot alone (no ally within 1600)
+-- within 3000 of the spot, and the window gone, an enemy back alive, or the gather given up (PushRules.HgPullOut): for
+-- HG_PULL_OUT_SECONDS the lane's push desire is at least HG_PULL_OUT_DESIRE and PushThink walks the bot to our
+-- outermost tower on that lane (our fountain when none stands). It ends early when an ally comes within 1600 or the bot
+-- is within 600 of the point. Lines: hg-pull-out (start), hg-pull-out-end why=joined|arrived|timeout|dead.
+function Push.HgGatherEnded(bot, lane, active, gaveUp)
+	local now = DotaTime()
+	local enemiesAlive = 0
+	for _, pid in ipairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+		if IsHeroAlive(pid) then
+			enemiesAlive = enemiesAlive + 1
+		end
+	end
+	local adv = advantageByTeam[GetTeam()]
+	local alliesNear = #(getCachedAlliesNearLoc(bot:GetLocation(), 1600) or {})
+	local spotDist = active.spot ~= nil and GetUnitToLocationDistance(bot, active.spot) or 0
+	local pull, why = PushRules.HgPullOut({
+		alliesNear = alliesNear,
+		spotDist = spotDist,
+		gaveUp = gaveUp,
+		windowOn = adv ~= nil and adv.desire ~= nil and now - (adv.at or -999) <= 2,
+		enemiesAlive = enemiesAlive,
+		enemiesAliveAtStart = active.enemiesAlive,
+	})
+	if not pull or not bot:IsAlive() then
+		return
+	end
+	local tower = getAllyLaneTower(GetTeam(), lane)
+	local to = tower ~= nil and tower:GetLocation() or Fu.GetTeamFountain()
+	bot._hgPullOut = { lane = lane, to = to, start = now, untilAt = now + PushRules.HG_PULL_OUT_SECONDS, why = why }
+	if not Fu.IsMeepoClone(bot) then
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s hg-pull-out why=%s lane=%s allies=%d spotDist=%d enemiesAlive=%d was=%s dist=%d hp=%.2f",
+				now,
+				ShortHeroName(bot),
+				why,
+				tostring(lane),
+				alliesNear,
+				math.floor(spotDist),
+				enemiesAlive,
+				tostring(active.enemiesAlive or "-"),
+				math.floor(GetUnitToLocationDistance(bot, to)),
+				Fu.GetHP(bot)
+			)
+		)
+	end
+end
+-- From Push.GetPushDesire after the helper: notices a gather the helper stopped renewing (Push.HgGatherEnded), ends a
+-- pull-out, and raises the lane's desire while one runs.
+function Push.HgPullOutDesire(bot, lane, desire)
+	local now = DotaTime()
+	local active = bot._hgGatherActive
+	if active ~= nil and active.lane == lane and now - (active.at or -999) > 1 then
+		bot._hgGatherActive = nil
+		Push.HgGatherEnded(bot, lane, active, false)
+	end
+	local pull = bot._hgPullOut
+	if pull == nil or pull.lane ~= lane then
+		return desire
+	end
+	local endWhy = nil
+	if not bot:IsAlive() then
+		endWhy = "dead"
+	elseif now >= pull.untilAt then
+		endWhy = "timeout"
+	elseif #(getCachedAlliesNearLoc(bot:GetLocation(), 1600) or {}) >= 2 then
+		endWhy = "joined"
+	elseif GetUnitToLocationDistance(bot, pull.to) <= 600 then
+		endWhy = "arrived"
+	end
+	if endWhy ~= nil then
+		bot._hgPullOut = nil
+		if not Fu.IsMeepoClone(bot) then
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s hg-pull-out-end why=%s lane=%s held=%.1f hp=%.2f",
+					now,
+					ShortHeroName(bot),
+					endWhy,
+					tostring(lane),
+					now - pull.start,
+					Fu.GetHP(bot)
+				)
+			)
+		end
+		return desire
+	end
+	pull.activeAt = now
+	return math.max(desire, PushRules.HG_PULL_OUT_DESIRE)
 end
 -- A camp near the gather spot to farm while the group gathers (PushRules.GatherAct): the nearest within
 -- PushRules.GATHER_CAMP_RADIUS of the spot that is ours or covered by our wave (FarmRules.EnemyCampCovered: our lane

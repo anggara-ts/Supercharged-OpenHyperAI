@@ -453,3 +453,29 @@ T.test("strength: Roshan reasons with a suffix (#87 timer+pressure) count as the
 	T.eq(on, true, "Roshan first with #87's timer+pressure reasons")
 	T.eq(why, "rosh-ok", "reason")
 end)
+
+T.test("strength push: lane hint for an advantage window and the Aegis window (game 101)", function()
+	T.stub.reset({ hero = "npc_dota_hero_alchemist" })
+	T.stub.time = 1633
+	local S = require(GetScriptDirectory() .. "/lib/systems/strength_push")
+	local state = S.State()
+	local t4 = T.stub.newUnit({ name = "npc_dota_badguys_tower4", maxHp = 2600 })
+	state.active, state.lane, state.target = false, nil, nil
+	state.roshanLane, state.roshanTarget, state.roshanEndAt = nil, nil, nil
+	T.eq(S.LaneHint(nil, true), nil, "nothing to hint")
+	state.active, state.lane, state.target = true, 2, t4
+	local lane, target, why = S.LaneHint(nil, false)
+	T.eq(lane, 2, "a running window: its lane")
+	T.ok(target == t4, "and its target")
+	T.eq(why, "strength", "why")
+	state.active = false
+	state.roshanLane, state.roshanTarget, state.roshanEndAt = 2, t4, 1633
+	T.stub.time = 1680
+	T.eq(S.LaneHint(nil, false), nil, "not an Aegis window: no hint from the ended window")
+	lane, target, why = S.LaneHint(nil, true)
+	T.eq(lane, 2, "the Aegis window: the lane of the window that ended for the Aegis")
+	T.eq(why, "aegis-strength", "why")
+	T.stub.time = 1633 + S.ROSH_HINT_SECONDS + 1
+	T.eq(S.LaneHint(nil, true), nil, "too long after")
+	state.roshanLane, state.roshanTarget, state.roshanEndAt = nil, nil, nil
+end)
