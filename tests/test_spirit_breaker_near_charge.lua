@@ -69,3 +69,54 @@ T.test("spirit breaker: an ally's-target charge counts the allies at the target"
 		T.eq(#printed("charge why=ally-target"), 1, "the charge line")
 	end)
 end)
+
+-- #136 game 102 t=191: Huskar ganked next to him by Dark Willow and Sniper, no charge. The scene in the middle of the
+-- map: him at (-500, 0), the ally at (0, 0), two Dire heroes hitting it from about 1000 away from him.
+local function peelScene(bot, X, allyHpLater)
+	local ally = Stub.teams[TEAM_RADIANT][2]
+	bot._loc = Vector(-500, 0, 0)
+	ally._loc = Vector(0, 0, 0)
+	local first, second = dire(1), dire(2)
+	first._loc = Vector(500, 0, 0)
+	second._loc = Vector(500, 200, 0)
+	ally.WasRecentlyDamagedByHero = function(_, enemy)
+		return enemy == first or enemy == second
+	end
+	ally._maxHp = 1000
+	ally._hp = 760
+	Stub.time = 100
+	X.SampleAllyHp()
+	ally._hp = allyHpLater
+	Stub.time = 101
+	X.SampleAllyHp()
+	return ally, first
+end
+
+T.test("spirit breaker: a peel charge for an ally ganked next to him (#136 game 102)", function()
+	withHero(function(bot, X)
+		-- 760 -> 600 in 1s: dies in about 3.8s
+		local _, first = peelScene(bot, X, 600)
+		T.eq(X.ConsiderPeelCharge(), first, "the attacker nearest to the ally")
+		local lines = printed("charge why=peel")
+		T.eq(#lines, 1, "the charge line")
+		T.ok(lines[1] ~= nil and string.find(lines[1], "ally=lina", 1, true) ~= nil, tostring(lines[1]))
+		T.ok(lines[1] ~= nil and string.find(lines[1], "hitBy=2", 1, true) ~= nil, tostring(lines[1]))
+		T.ok(lines[1] ~= nil and string.find(lines[1], "allyHp=0.60", 1, true) ~= nil, tostring(lines[1]))
+	end)
+end)
+
+T.test("spirit breaker: no peel charge while the ally is not in danger, or the attackers are too close", function()
+	withHero(function(bot, X)
+		-- 760 -> 750 in 1s, above half: lane harass
+		peelScene(bot, X, 750)
+		T.eq(X.ConsiderPeelCharge(), nil, "no danger")
+		T.eq(#printed("charge-skip why=no-danger kind=peel"), 1, "the skip line")
+	end)
+	withHero(function(bot, X)
+		local _, first = peelScene(bot, X, 600)
+		first._loc = Vector(-300, 0, 0)
+		dire(2)._loc = Vector(-300, 200, 0)
+		T.eq(X.ConsiderPeelCharge(), nil, "both attackers within 600 of him")
+		T.eq(#printed("charge-skip why=too-close kind=peel"), 1, "the skip line")
+	end)
+end)

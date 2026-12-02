@@ -29,7 +29,13 @@ Rules.MAX_FIGHT_ETA = 7
 Rules.MAX_SAVE_ETA = 9
 -- Charges at a target already in sight ("engage": his own fight, "ally-target": an ally's target 600-1900 away):
 -- no distance or travel-time rule, only his HP, the retreat, the side that outnumbers at the landing and the tower.
-Rules.NEAR_KINDS = { engage = true, ["ally-target"] = true }
+Rules.NEAR_KINDS = { engage = true, ["ally-target"] = true, peel = true }
+-- "peel" (#136 game 102, maintainer at 3:10: "spirit breaker don't charge enemy to save huskar when he's quite
+-- healthy"): an ally within reach is ganked next to him (Huskar ~500 away, 0.76 to dead in 4s at t=191-195 to Bramble
+-- Maze, Shadow Realm and Sniper; no charge rule covered it: save is for 1600+ only, ally-target needs the ally
+-- attacking). The bash interrupts the attacker. The target must be PEEL_MIN_DIST or more away (the charge needs a
+-- run-up; closer, he is about in melee range already) and no more than FAR_DIST (beyond it the save rule decides).
+Rules.PEEL_MIN_DIST = 600
 -- Spirit Breaker himself below this HP ratio does not charge into a fight or a gank.
 Rules.SELF_HP_MIN = 0.4
 Rules.TOWER_RANGE = 700
@@ -106,7 +112,8 @@ end
 
 -- Why Spirit Breaker does not charge, or nil to charge. s:
 --   kind        "save" (an ally ganked in another lane), "fight" (a teamfight far away), or a NEAR_KINDS charge
---               ("engage", "ally-target": the target in sight, no near / travel-time rule)
+--               ("engage", "ally-target": the target in sight, no near / travel-time rule; "peel": an ally ganked
+--               next to him, the save's gank and danger tests without the travel time, PEEL_MIN_DIST..FAR_DIST)
 --   selfHp      his HP ratio; retreating: his mode is retreat
 --   hit         an enemy hero hit him in the last ~1.5s; away: the charge heads away from those attackers (IsAway)
 --               Being hit does not block a long charge (maintainer, #208: the charge's speed carries him out too);
@@ -115,14 +122,15 @@ end
 --   allies      our heroes at the landing spot without him (the ganked ally counts); enemies: enemy heroes there
 --               (seen or last seen). Counted like CancelWhy's ours / enemies, so a charge never starts in a state
 --               its first re-check would cancel.
---   hitBy       (save) enemy heroes that hit the ally recently
---   allyHp, lossRate   (save) the ally's health and HP lost per second (LossRate; nil = no sample yet)
---   allyHpRatio (save) the ally's HP ratio
+--   hitBy       (save, peel) enemy heroes that hit the ally recently
+--   allyHp, lossRate   (save, peel) the ally's health and HP lost per second (LossRate; nil = no sample yet)
+--   allyHpRatio (save, peel) the ally's HP ratio
 --   tower       the target stands in a standing enemy tower's range
 function Rules.ChargeSkipWhy(s)
 	-- first: not a gank at all (the caller doesn't log this one: lane harass on any ally would flood the log)
-	if s.kind == "save" then
-		-- ganked: 2+ heroes on it, or 1+ hitting it while their side outnumbers ours there
+	if s.kind == "save" or s.kind == "peel" then
+		-- ganked: 2+ heroes on it, or 1+ hitting it while their side outnumbers ours there (without him: the peel
+		-- uses the save's test as asked on #136; lane harass in a 2 v 2 passes it, the danger test below stops that)
 		local ganked = s.hitBy >= 2 or s.hitBy >= 1 and s.enemies > s.allies
 		if not ganked then
 			return "no-gank"
@@ -138,6 +146,26 @@ function Rules.ChargeSkipWhy(s)
 	local near = Rules.NEAR_KINDS[s.kind] == true
 	if not near and s.dist <= Rules.FAR_DIST then
 		return "near"
+	end
+	if s.kind == "peel" then
+		if s.dist < Rules.PEEL_MIN_DIST then
+			return "too-close"
+		end
+		if s.dist > Rules.FAR_DIST then
+			return "far"
+		end
+		if s.lossRate == nil then
+			return "no-sample"
+		end
+		-- danger: dying within DANGER_MARGIN seconds, or under DANGER_HP while losing HP (the save's values; no
+		-- travel-time term: he lands in about 1-2.5s). No HP lost over the last 0.5-1.5s: no danger at any HP.
+		local ttd = Rules.TimeToDie(s.allyHp, s.lossRate)
+		if ttd == math.huge then
+			return "no-danger"
+		end
+		if ttd > Rules.DANGER_MARGIN and (s.allyHpRatio or 1) >= Rules.DANGER_HP then
+			return "no-danger"
+		end
 	end
 	if s.kind == "save" then
 		if s.lossRate == nil then
@@ -249,6 +277,41 @@ function Rules.IsAway(me, target, attackers)
 		end
 	end
 	return true
+end
+
+-- The peel target among the enemy heroes near a ganked ally. Each candidate: dist (him to it), hits (it attacks /
+-- recently damaged the ally), damage (its estimated damage to the ally over a few seconds), distToAlly. Only
+-- candidates PEEL_MIN_DIST..FAR_DIST from him count: the attacker hurting the ally most, else (none hits it) the
+-- nearest one to the ally. Returns the index, or nil and why: "too-close" (only candidates under PEEL_MIN_DIST),
+-- "far" (only beyond FAR_DIST), "no-target" (none).
+function Rules.PeelPick(candidates)
+	local best, bestHits, bestDamage, bestDist = nil, false, -1, math.huge
+	local tooClose, far = false, false
+	for i, c in ipairs(candidates) do
+		if c.dist < Rules.PEEL_MIN_DIST then
+			tooClose = true
+		elseif c.dist > Rules.FAR_DIST then
+			far = true
+		else
+			local hits = c.hits == true
+			local damage = c.damage or 0
+			local better
+			if hits ~= bestHits then
+				better = hits
+			elseif hits then
+				better = damage > bestDamage or damage == bestDamage and c.distToAlly < bestDist
+			else
+				better = c.distToAlly < bestDist
+			end
+			if best == nil or better then
+				best, bestHits, bestDamage, bestDist = i, hits, damage, c.distToAlly
+			end
+		end
+	end
+	if best ~= nil then
+		return best
+	end
+	return nil, tooClose and "too-close" or far and "far" or "no-target"
 end
 
 -- Which enemy hero to charge (higher is better). t:

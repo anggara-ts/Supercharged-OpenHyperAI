@@ -5,6 +5,7 @@ local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
 local ChargeRules = require(GetScriptDirectory() .. "/lib/systems/charge_rules")
+local BulldozeRules = require(GetScriptDirectory() .. "/lib/systems/bulldoze_rules")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -247,6 +248,7 @@ function X.SkillsComplement()
 	X.SampleAllyHp()
 	X.TraceFarCharge()
 	X.ChargeLockTick()
+	X.TraceDisabled()
 	if Fu.CanNotUseAbility(bot) then
 		return
 	end
@@ -261,6 +263,12 @@ function X.SkillsComplement()
 			CDOTA_Bot_Script.Action_MoveToLocation(bot, bot:GetLocation() + RandomVector(150))
 			bot.chargeRetreat = false
 		end
+		return
+	end
+	-- #136 game 102: Bulldoze before a disable lands. Before the charge ask (its wait returns early, up to 1s).
+	local incomingWhy, incomingSpell, incomingTti = X.ConsiderBulldozeIncoming()
+	if incomingWhy ~= nil then
+		X.CastBulldoze(incomingWhy, incomingSpell, incomingTti)
 		return
 	end
 	-- #136 game 101: the outpost hold first, then the cast. A charge asked for is decided already: the charge rule is
@@ -295,16 +303,17 @@ function X.SkillsComplement()
 			and bulldozeAbility:IsTrained()
 			and bulldozeAbility:IsFullyCastable()
 		then
-			bot:Action_UseAbility(bulldozeAbility)
+			X.CastBulldoze("charge", nil, nil)
 		end
 		-- Read only by the [SHy-HUNT] trace (bots/lib/systems/hunt_trace.lua, #165).
 		bot._chargeTarget = chargeOfDarknessTarget
 		bot:Action_UseAbilityOnEntity(chargeOfDarknessAbility, chargeOfDarknessTarget)
 		return
 	end
-	bulldozeDesire = X.ConsiderBulldoze()
+	local bulldozeWhy
+	bulldozeDesire, bulldozeWhy = X.ConsiderBulldoze()
 	if bulldozeDesire > 0 then
-		bot:Action_UseAbility(bulldozeAbility)
+		X.CastBulldoze(bulldozeWhy or "engage", nil, nil)
 		return
 	end
 	-- datafeed: Planar Pocket is unit-target (behavior 8, target team both), not no-target
@@ -347,6 +356,11 @@ function X.ConsiderChargeOfDarkness()
 				end
 			end
 		end
+	end
+	-- #136 game 102: an ally ganked next to him (the save rule covers 1600+ only)
+	local peelTarget = X.ConsiderPeelCharge()
+	if peelTarget ~= nil then
+		return BOT_ACTION_DESIRE_HIGH, peelTarget
 	end
 	-- #47: a long charge to another lane, to save a ganked ally (also in the laning phase) or join a teamfight
 	local farTarget = X.ConsiderFarCharge()
@@ -521,6 +535,9 @@ local allyHpSamples = {}
 local lastHpSampleTime = -99
 local lastFarChargeLog = -99
 local lastFarSkipWhy, lastFarSkipLog = nil, -99
+-- the peel's skip lines have their own throttle (evaluated all through the laning phase, they would take the far
+-- charges' 3s slot): { key, at }
+local peelSkipLog = { key = nil, at = -99 }
 -- the last long charge ordered: { kind, ally, target, eta, dist, ordered, started, cancelWhy, cancelAt, moveTried }
 -- until its charge-land line
 local farChargeTrace = nil
@@ -720,14 +737,26 @@ local function logFarSkip(why, kind, ally, target, s)
 		return
 	end
 	local key = why .. kind .. shortName(ally)
-	local sinceLog = DotaTime() - lastFarSkipLog
-	if sinceLog < 3 or key == lastFarSkipWhy and sinceLog < 30 then
-		return
+	if kind == "peel" then
+		-- no HP history yet: a fraction of a second after the game starts or an ally respawns, not a decision
+		if why == "no-sample" then
+			return
+		end
+		local sincePeel = DotaTime() - peelSkipLog.at
+		if sincePeel < 3 or key == peelSkipLog.key and sincePeel < 30 then
+			return
+		end
+		peelSkipLog.key, peelSkipLog.at = key, DotaTime()
+	else
+		local sinceLog = DotaTime() - lastFarSkipLog
+		if sinceLog < 3 or key == lastFarSkipWhy and sinceLog < 30 then
+			return
+		end
+		lastFarSkipWhy, lastFarSkipLog = key, DotaTime()
 	end
-	lastFarSkipWhy, lastFarSkipLog = key, DotaTime()
 	print(
 		string.format(
-			"[SHy-SB] t=%.0f spirit_breaker charge-skip why=%s kind=%s ally=%s target=%s eta=%.1f limit=%d dist=%d ours=%d enemies=%d hit=%s",
+			"[SHy-SB] t=%.0f spirit_breaker charge-skip why=%s kind=%s ally=%s target=%s eta=%.1f limit=%d dist=%d ours=%d enemies=%d hit=%s hitBy=%d allyHp=%.2f",
 			DotaTime(),
 			why,
 			kind,
@@ -738,7 +767,9 @@ local function logFarSkip(why, kind, ally, target, s)
 			s.dist or 0,
 			(s.allies or 0) + 1,
 			s.enemies or 0,
-			s.hit and "yes" or "no"
+			s.hit and "yes" or "no",
+			s.hitBy or 0,
+			s.allyHpRatio or -1
 		)
 	)
 end
@@ -750,7 +781,7 @@ local function logFarCharge(kind, ally, target, s, ttd)
 	farChargeTrace = { kind = kind, ally = ally, target = target, eta = s.eta, dist = s.dist, ordered = DotaTime() }
 	print(
 		string.format(
-			"[SHy-SB] t=%.0f spirit_breaker charge why=%s ally=%s target=%s eta=%.1f ours=%d enemies=%d down=%d dist=%d ttd=%.1f hitBy=%d hit=%s away=%s hp=%.2f ms=%d bonus=%d",
+			"[SHy-SB] t=%.0f spirit_breaker charge why=%s ally=%s target=%s eta=%.1f ours=%d enemies=%d down=%d dist=%d ttd=%.1f hitBy=%d hit=%s away=%s hp=%.2f ms=%d bonus=%d allyHp=%.2f",
 			DotaTime(),
 			kind,
 			shortName(ally),
@@ -766,7 +797,8 @@ local function logFarCharge(kind, ally, target, s, ttd)
 			s.away and "yes" or "no",
 			s.selfHp,
 			s.ms or 0,
-			s.bonus or 0
+			s.bonus or 0,
+			s.allyHpRatio or -1
 		)
 	)
 end
@@ -1004,6 +1036,84 @@ function X.NearChargeAllowed(kind, target, ally)
 	logFarCharge(kind, ally, target, s, nil)
 	return true
 end
+-- #136 game 102 (maintainer at 3:10: "spirit breaker don't charge enemy to save huskar when he's quite healthy"): an
+-- ally ganked next to him. t=190-195: Dark Willow's Bramble Maze and Shadow Realm plus Sniper took Huskar, about 500
+-- from him, from 0.76 to dead; he logged no charge (save is for allies 1600+ away, ally-target needs the ally
+-- attacking, engage needs his own attack mode) until an engage charge at t=194. Now: every ally (any distance) whose
+-- attackers include one 600-1600 from him (ChargeRules.PeelPick: the one hurting it most); the save's gank test
+-- (him not counted), its danger test without the travel time (ttd within 5s, or under 50% while losing HP), and the
+-- near charges' landing gates (his HP, retreat, outnumbered, tower) in ChargeRules.ChargeSkipWhy kind=peel. Several:
+-- the ally that dies first. [SHy-SB] charge why=peel ... ttd= hitBy= allyHp=, charge-skip why= kind=peel.
+function X.ConsiderPeelCharge()
+	local now = DotaTime()
+	local best, bestTtd = nil, nil
+	for i = 1, #GetTeamPlayers(GetTeam()) do
+		local ally = GetTeamMember(i)
+		if Fu.IsValidHero(ally) and ally ~= bot and not ally:IsIllusion() then
+			local candidates, hitBy = {}, 0
+			for _, enemyHero in pairs(Fu.GetEnemiesNearLoc(ally:GetLocation(), 1200)) do
+				local hits = enemyHero:GetAttackTarget() == ally or ally:WasRecentlyDamagedByHero(enemyHero, 1.5)
+				if hits then
+					hitBy = hitBy + 1
+				end
+				if canChargeHero(enemyHero) then
+					candidates[#candidates + 1] = {
+						hero = enemyHero,
+						hits = hits,
+						damage = hits and enemyHero:GetEstimatedDamageToTarget(true, ally, 3.0, DAMAGE_TYPE_ALL) or 0,
+						distToAlly = GetUnitToUnitDistance(enemyHero, ally),
+						dist = GetUnitToUnitDistance(bot, enemyHero),
+					}
+				end
+			end
+			-- nobody hits the ally: no gank, nothing to check or log
+			if hitBy > 0 then
+				local index, pickWhy = ChargeRules.PeelPick(candidates)
+				-- beyond 1600 only: the save rule's (logged there)
+				if pickWhy ~= "far" and pickWhy ~= "no-target" then
+					local target = index ~= nil and candidates[index].hero or nil
+					local probe = target
+					if probe == nil then
+						-- only attackers under 600: the nearest of them, for the line and the counts
+						for _, c in ipairs(candidates) do
+							if probe == nil or c.dist < GetUnitToUnitDistance(bot, probe) then
+								probe = c.hero
+							end
+						end
+					end
+					local s = {
+						kind = "peel",
+						selfHp = Fu.GetHP(bot),
+						retreating = isRetreating,
+						dist = GetUnitToUnitDistance(bot, probe),
+						hitBy = hitBy,
+						allyHp = ally:GetHealth(),
+						allyHpRatio = Fu.GetHP(ally),
+						lossRate = ChargeRules.LossRate(allyHpSamples[ally:GetPlayerID()] or {}, now, ally:GetHealth()),
+					}
+					s.allies, s.enemies = landingCounts(probe:GetLocation())
+					s.eta, s.ms, s.bonus = chargeEta(s.dist)
+					s.tower = standingEnemyTowerAt(probe:GetLocation()) ~= nil
+					s.hit, s.away = escapeState(probe)
+					local why = ChargeRules.ChargeSkipWhy(s)
+					if why ~= nil then
+						logFarSkip(why, "peel", ally, probe, s)
+					else
+						local ttd = ChargeRules.TimeToDie(s.allyHp, s.lossRate)
+						if bestTtd == nil or ttd < bestTtd then
+							best, bestTtd = { ally = ally, target = target, s = s }, ttd
+						end
+					end
+				end
+			end
+		end
+	end
+	if best == nil then
+		return nil
+	end
+	logFarCharge("peel", best.ally, best.target, best.s, bestTtd)
+	return best.target
+end
 -- The channel interrupt keeps its own gate; its charge is logged too (why=channel), so every charge at a hero has a
 -- line. No trace: an interrupt is not cancelled on the way.
 function X.LogChannelCharge(target)
@@ -1114,14 +1224,164 @@ function X.EndChargeAsk(why, target)
 		X.LogChargeWait(why, nil, DotaTime() - askAt)
 	end
 end
+-- #136 game 102 (maintainer at 6:00: "do spirit breaker use bulldoze when disabled? it should use same rule for
+-- self-dispel for debuff like lotus (before stun/slow/root)"). Bulldoze is status resistance plus speed, not a
+-- dispel (bots/lib/systems/bulldoze_rules.lua has the datafeed values), so it goes out before the disable lands.
+-- Enemy disable casts with a location (Bramble Maze, Light Strike Array, ...) from the shared cast callback
+-- (enemy_spell_tracker.lua AddCastListener; the callback reported Bramble Maze in time in games 101 and 102:
+-- [SHy-BRAMBLE] rooted age=0.5..0.9), kept 2s. Installed once per bot.
+local bulldozeState = { casts = {}, lastAt = nil, lastLog = -99, disabled = nil, disabledLog = -99 }
+do
+	local ok, EnemySpells = pcall(require, GetScriptDirectory() .. "/lib/systems/enemy_spell_tracker")
+	if ok and EnemySpells ~= nil and EnemySpells.AddCastListener ~= nil then
+		EnemySpells.AddCastListener(function(cast)
+			if
+				type(cast) ~= "table"
+				or cast.location == nil
+				or cast.team == nil
+				or cast.team == GetTeam()
+				or not BulldozeRules.ZoneReaches(cast.spell, 0, 0)
+			then
+				return
+			end
+			local now = DotaTime()
+			local kept = {}
+			for _, old in ipairs(bulldozeState.casts) do
+				if now - old.at <= 2 then
+					kept[#kept + 1] = old
+				end
+			end
+			kept[#kept + 1] = { at = now, spell = cast.spell, location = cast.location }
+			bulldozeState.casts = kept
+		end)
+	end
+end
+local function shortSpell(name)
+	return name ~= nil and name or "-"
+end
+-- [SHy-SB] t= spirit_breaker bulldoze why=incoming|retreat|engage|charge spell= tti= hp= enemies=: every Bulldoze
+-- order (its 16-22s cooldown keeps it rare; a line at most every 2s in case the order does not go out).
+function X.CastBulldoze(why, spell, tti)
+	local now = DotaTime()
+	bot:Action_UseAbility(bulldozeAbility)
+	bulldozeState.lastAt = now
+	if now - bulldozeState.lastLog < 2 then
+		return
+	end
+	bulldozeState.lastLog = now
+	print(
+		string.format(
+			"[SHy-SB] t=%.0f spirit_breaker bulldoze why=%s spell=%s tti=%.2f hp=%.2f enemies=%d",
+			now,
+			why,
+			shortSpell(spell),
+			tti or -1,
+			Fu.GetHP(bot),
+			nearbyEnemies ~= nil and #nearbyEnemies or 0
+		)
+	)
+end
+-- The effect: [SHy-SB] t= spirit_breaker disabled kind=stun|root|hex bulldoze=on|off castAgo= hp=, once when a
+-- disable starts (at most every 2s). bulldoze=on: a Bulldoze order within its duration (7s, datafeed) and the ability
+-- on cooldown (the order went out). The share of disables that land with it on is the measure.
+function X.TraceDisabled()
+	local kind = nil
+	if bot:IsStunned() then
+		kind = "stun"
+	elseif bot:IsHexed() then
+		kind = "hex"
+	elseif bot:IsRooted() then
+		kind = "root"
+	end
+	local previous = bulldozeState.disabled
+	bulldozeState.disabled = kind
+	if kind == nil or kind == previous or not bulldozeAbility:IsTrained() then
+		return
+	end
+	local now = DotaTime()
+	if now - bulldozeState.disabledLog < 2 then
+		return
+	end
+	bulldozeState.disabledLog = now
+	local duration = bulldozeAbility:GetSpecialValueFloat("duration")
+	if duration == nil or duration <= 0 then
+		duration = 7
+	end
+	local castAgo = bulldozeState.lastAt ~= nil and now - bulldozeState.lastAt or -1
+	local on = castAgo >= 0 and castAgo <= duration and bulldozeAbility:GetCooldownTimeRemaining() > 0
+	print(
+		string.format(
+			"[SHy-SB] t=%.0f spirit_breaker disabled kind=%s bulldoze=%s castAgo=%.1f hp=%.2f",
+			now,
+			kind,
+			on and "on" or "off",
+			castAgo,
+			Fu.GetHP(bot)
+		)
+	)
+end
+-- A disable about to land on him: why ("incoming"), the spell and the seconds to impact (-1: a cast seen, no
+-- projectile), or nil. The reads the dodge items use (#134), with Bulldoze's cast point 0 and a disable filter
+-- (BulldozeRules.IsDisable), so a nuke or a buff never takes the cooldown: a zone cast at his feet, a tracking
+-- projectile, a linear skillshot, a unit-target or point spell being cast at him.
+function X.ConsiderBulldozeIncoming()
+	if not bulldozeAbility:IsTrained() or not bulldozeAbility:IsFullyCastable() or bot:IsStunned() or bot:IsHexed() then
+		return nil
+	end
+	local now = DotaTime()
+	for _, cast in ipairs(bulldozeState.casts) do
+		local dist = GetUnitToLocationDistance(bot, cast.location)
+		if BulldozeRules.ZoneReaches(cast.spell, now - cast.at, dist) then
+			return "incoming", cast.spell, -1
+		end
+	end
+	if nearbyEnemies == nil or #nearbyEnemies == 0 then
+		return nil
+	end
+	local ok, found, foundTti = pcall(function()
+		local tti = nil
+		local projectile = Fu.FindNotAttackProjectileIncoming(bot, 2000, function(candidate)
+			local name = candidate.ability ~= nil and candidate.ability:GetName() or nil
+			if not BulldozeRules.IsDisable(name, name ~= nil and Fu.IsStunProjectileSpell(name)) then
+				return false
+			end
+			local _, candidateTti = Fu.TrackingProjectileWindow(bot, candidate, 0)
+			if BulldozeRules.InTime(candidateTti) then
+				tti = candidateTti
+				return true
+			end
+			return false
+		end)
+		if projectile ~= nil then
+			return projectile.ability:GetName(), tti
+		end
+		local threat = Fu.FindLinearProjectileIncoming(bot, 0, "blink")
+		if threat ~= nil and BulldozeRules.IsDisable(threat.name, false) and BulldozeRules.InTime(threat.tti) then
+			return threat.name, threat.tti
+		end
+		local _, ability = Fu.FindWillBeCastUnitTargetSpell(bot, 1200)
+		if
+			ability ~= nil and BulldozeRules.IsDisable(ability:GetName(), Fu.IsStunProjectileSpell(ability:GetName()))
+		then
+			return ability:GetName(), -1
+		end
+		_, ability = Fu.FindWillBeCastPointSpell(bot, 1200)
+		if ability ~= nil and BulldozeRules.IsDisable(ability:GetName(), false) then
+			return ability:GetName(), -1
+		end
+		return nil
+	end)
+	if ok and found ~= nil then
+		return "incoming", found, foundTti
+	end
+	return nil
+end
+-- desire, why ("engage" | "retreat"). The incoming-disable cast is X.ConsiderBulldozeIncoming (before the charge).
 function X.ConsiderBulldoze()
 	if not bulldozeAbility:IsFullyCastable() then
 		return BOT_ACTION_DESIRE_NONE
 	end
 	botTarget = Fu.GetProperTarget(bot)
-	if bot:HasModifier("modifier_spirit_breaker_charge_of_darkness") then
-		return BOT_ACTION_DESIRE_HIGH
-	end
 	if isEngaging then
 		if
 			Fu.IsValidTarget(botTarget)
@@ -1131,10 +1391,32 @@ function X.ConsiderBulldoze()
 			and not Fu.IsSuspiciousIllusion(botTarget)
 			and not Fu.IsDisabled(botTarget)
 		then
-			return BOT_ACTION_DESIRE_HIGH
+			return BOT_ACTION_DESIRE_HIGH, "engage"
 		end
 	end
-	if isRetreating then
+	if isRetreating and not bot:IsStunned() then
+		-- #136 game 102: chased or not (Dark Willow stood and cast at t=362); hit by 2+ heroes, or under 50% HP
+		-- with an enemy hero close or hitting him (BulldozeRules.RetreatWhy). Not when nobody is near.
+		local hitBy, enemyClose = 0, false
+		for _, enemyHero in pairs(nearbyEnemies or {}) do
+			if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) then
+				if bot:WasRecentlyDamagedByHero(enemyHero, 1.5) then
+					hitBy = hitBy + 1
+				end
+				if Fu.IsInRange(bot, enemyHero, 900) then
+					enemyClose = true
+				end
+			end
+		end
+		local why = BulldozeRules.RetreatWhy({
+			hitBy = hitBy,
+			hpRatio = Fu.GetHP(bot),
+			hitRecently = bot:WasRecentlyDamagedByAnyHero(2),
+			enemyClose = enemyClose,
+		})
+		if why ~= nil then
+			return BOT_ACTION_DESIRE_HIGH, "retreat"
+		end
 		if
 			Fu.IsValidHero(nearbyEnemies[1])
 			and Fu.IsInRange(bot, nearbyEnemies[1], 600)
@@ -1142,7 +1424,7 @@ function X.ConsiderBulldoze()
 			and not Fu.IsSuspiciousIllusion(nearbyEnemies[1])
 			and not Fu.IsDisabled(nearbyEnemies[1])
 		then
-			return BOT_ACTION_DESIRE_HIGH
+			return BOT_ACTION_DESIRE_HIGH, "retreat"
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE

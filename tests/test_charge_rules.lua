@@ -140,6 +140,73 @@ T.test("charge rules: the near charges (engage, an ally's target)", function()
 	end
 end)
 
+local function peel(over)
+	local s = {
+		kind = "peel",
+		selfHp = 0.82,
+		retreating = false,
+		hit = false,
+		away = false,
+		dist = 900,
+		eta = 2,
+		allies = 1,
+		enemies = 2,
+		hitBy = 2,
+		allyHp = 532,
+		allyHpRatio = 0.76,
+		lossRate = 532 / 4,
+		tower = false,
+	}
+	for k, v in pairs(over or {}) do
+		s[k] = v
+	end
+	return s
+end
+
+T.test("charge rules: the peel charge for an ally ganked next to him (#136 game 102)", function()
+	local R = rules()
+	-- game 102 t=191: Huskar 0.76, hit by Dark Willow and Sniper, dead 4s later; Spirit Breaker 0.82, 2 v 2
+	T.eq(R.ChargeSkipWhy(peel()), nil, "game 102 t=191: Huskar dies within 5s, 2 v 2: go")
+	T.eq(R.ChargeSkipWhy(peel({ eta = 20 })), nil, "no travel-time rule")
+	-- the save's gank test (him not counted): 1 hitting in a 2 v 2 lane passes, the danger test decides
+	T.eq(R.ChargeSkipWhy(peel({ hitBy = 1, enemies = 2 })), nil, "1 hitting in a 2 v 2 lane, the ally dying")
+	T.eq(R.ChargeSkipWhy(peel({ hitBy = 1, enemies = 2, lossRate = 532 / 10 })), "no-danger", "2 v 2 lane harass")
+	T.eq(R.ChargeSkipWhy(peel({ hitBy = 1, enemies = 1 })), "no-gank", "a 1 v 1 next to him is no gank")
+	T.eq(R.ChargeSkipWhy(peel({ hitBy = 1, enemies = 3 })), "outnumbered", "2 vs 3 with him")
+	T.eq(R.ChargeSkipWhy(peel({ hitBy = 0, selfHp = 0.2 })), "no-gank", "no gank comes first (not logged)")
+	T.eq(R.ChargeSkipWhy(peel({ dist = 500 })), "too-close", "under 600: no run-up")
+	T.eq(R.ChargeSkipWhy(peel({ dist = 1700 })), "far", "beyond 1600: the save rule's")
+	local noSample = peel()
+	noSample.lossRate = nil
+	T.eq(R.ChargeSkipWhy(noSample), "no-sample", "no HP history: no guess")
+	T.eq(R.ChargeSkipWhy(peel({ lossRate = 0, allyHpRatio = 0.3 })), "no-danger", "low but losing no HP")
+	T.eq(R.ChargeSkipWhy(peel({ lossRate = 532 / 8 })), "no-danger", "above half, dies in 8s: lane harass")
+	T.eq(R.ChargeSkipWhy(peel({ lossRate = 532 / 8, allyHpRatio = 0.45 })), nil, "under half and losing HP")
+	T.eq(R.ChargeSkipWhy(peel({ lossRate = 532 / 1 })), nil, "dies in 1s: no too-late rule for a near charge")
+	T.eq(R.ChargeSkipWhy(peel({ enemies = 4, hitBy = 3 })), "outnumbered", "2 vs 4")
+	T.eq(R.ChargeSkipWhy(peel({ tower = true })), "tower", "2 vs 2 under their tower")
+	T.eq(R.ChargeSkipWhy(peel({ selfHp = 0.35 })), "low-hp", "Spirit Breaker under 40%")
+	T.eq(R.ChargeSkipWhy(peel({ retreating = true })), "retreat", "retreating")
+end)
+
+T.test("charge rules: the peel target", function()
+	local R = rules()
+	local function c(dist, hits, damage, distToAlly)
+		return { dist = dist, hits = hits, damage = damage, distToAlly = distToAlly }
+	end
+	T.eq(R.PeelPick({ c(900, true, 100, 600), c(1000, true, 250, 500) }), 2, "the attacker hurting the ally most")
+	T.eq(R.PeelPick({ c(900, false, 0, 200), c(1000, true, 50, 600) }), 2, "an attacker before a bystander")
+	T.eq(R.PeelPick({ c(900, false, 0, 700), c(1000, false, 0, 300) }), 2, "no attacker: the nearest to the ally")
+	T.eq(R.PeelPick({ c(400, true, 300, 100), c(1000, true, 50, 600) }), 2, "the one under 600 is skipped")
+	local index, why = R.PeelPick({ c(400, true, 300, 100) })
+	T.eq(index, nil, "only one under 600")
+	T.eq(why, "too-close", "logged as too-close")
+	index, why = R.PeelPick({ c(2000, true, 300, 100) })
+	T.eq(why, "far", "only one beyond 1600: the save rule's")
+	index, why = R.PeelPick({})
+	T.eq(why, "no-target", "nobody chargeable")
+end)
+
 T.test("charge rules: the teamfight charge", function()
 	local R = rules()
 	local fight = { kind = "fight", selfHp = 0.7, dist = 3500, eta = 5, allies = 3, enemies = 3, tower = false }
