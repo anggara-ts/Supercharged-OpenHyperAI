@@ -605,7 +605,14 @@ local function ReadHgGather(bot, lane, s)
 		bot._hgGatherActive = nil
 	elseif mode == "gather" then
 		state.since = state.since or now
-		bot._hgGatherActive = { lane = lane, at = now, spot = spot, enemiesAlive = s.enemiesAlive }
+		local gatherWindow = advantageByTeam[s.team]
+		bot._hgGatherActive = {
+			lane = lane,
+			at = now,
+			spot = spot,
+			enemiesAlive = s.enemiesAlive,
+			windowOn = gatherWindow ~= nil and gatherWindow.desire ~= nil,
+		}
 		if GetUnitToLocationDistance(bot, spot) <= GATHER_SET_DIST then
 			gatherLaneByTeam[s.team] = { lane = lane, at = now }
 		end
@@ -3359,6 +3366,7 @@ local function pickPushTarget(bot, lane, targetLocation)
 	-- In a T4 window on this lane (Push.WindowT4) only a T4, the Ancient or a barracks that has taken hits is a target
 	-- (PushRules.T4WindowAllows); a lock on anything else is dropped.
 	local windowT4 = Push.WindowT4(lane)
+	local t4Cost = nil
 	if lockedTarget ~= nil and windowT4 ~= nil and not Push.T4WindowAllowsUnit(lockedTarget) then
 		lockedTarget, lock.target, lock.lockUntil = nil, nil, nil
 	end
@@ -3372,7 +3380,11 @@ local function pickPushTarget(bot, lane, targetLocation)
 	for _, building in ipairs(unitState.enemyBuildings) do
 		local cost = getBuildingCost(bot, building, targetLocation)
 		if windowT4 ~= nil and cost < math.huge and not Push.T4WindowAllowsUnit(building) then
-			Push.LogT4WindowSkip(bot, lane, building, windowT4)
+			-- Logged only for a building that would have beaten the T4.
+			t4Cost = t4Cost or getBuildingCost(bot, windowT4, targetLocation)
+			if cost < t4Cost then
+				Push.LogT4WindowSkip(bot, lane, building, windowT4)
+			end
 			cost = math.huge
 		end
 		if cost < bestCost then
@@ -3805,7 +3817,6 @@ function Push.PushThink(bot, lane)
 		local distanceToFront = LaneDoneFrontDistance(bot, lane, laneFront)
 		if distanceToFront > 2000 and not bot:WasRecentlyDamagedByAnyHero(3) then
 			bot:Action_MoveToLocation(add(laneFront, RandomVector(100)))
-			Push.NoteStep(bot, lane, "to-front", "move", nil, laneFront, 2000)
 			return
 		end
 	end
@@ -4285,7 +4296,8 @@ end
 -- mid gather spot below Dire's high ground, `atSpot=1` for 20s; the window ended at 1916, the strength push kept him in
 -- push mode near the spot, and he died there 1v5 at 1940). A gather on a lane that ends without the group's "go" (the
 -- high-ground read gives no gather, or the push stopped renewing it for 1s+) with the bot alone (no ally within 1600)
--- within 3000 of the spot, and the window gone, an enemy back alive, or the gather given up (PushRules.HgPullOut): for
+-- within 3000 of the spot, and the window it gathered in gone, an enemy back alive, or the gather given up
+-- (PushRules.HgPullOut): for
 -- HG_PULL_OUT_SECONDS the lane's push desire is at least HG_PULL_OUT_DESIRE and PushThink walks the bot to our
 -- outermost tower on that lane (our fountain when none stands). It ends early when an ally comes within 1600 or the bot
 -- is within 600 of the point. Lines: hg-pull-out (start), hg-pull-out-end why=joined|arrived|timeout|dead.
@@ -4305,6 +4317,7 @@ function Push.HgGatherEnded(bot, lane, active, gaveUp)
 		spotDist = spotDist,
 		gaveUp = gaveUp,
 		windowOn = adv ~= nil and adv.desire ~= nil and now - (adv.at or -999) <= 2,
+		windowWasOn = active.windowOn == true,
 		enemiesAlive = enemiesAlive,
 		enemiesAliveAtStart = active.enemiesAlive,
 	})

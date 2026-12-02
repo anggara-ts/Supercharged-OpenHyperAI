@@ -963,7 +963,14 @@ T.test("game 101: finish block, T4 window, gather lane margin, pull-out, push st
 	T.eq(R.HgGatherLane({ counts = { 3, 1, 0 }, kept = 2, advLane = 1 }), 1, "the kept pick loses to two more")
 	-- Pull-out of a lone bot (game 101 t=1916: Death Prophet alone at the spot when the window ended).
 	local function pull(over)
-		local p = { alliesNear = 1, spotDist = 339, windowOn = false, enemiesAlive = 3, enemiesAliveAtStart = 2 }
+		local p = {
+			alliesNear = 1,
+			spotDist = 339,
+			windowOn = false,
+			windowWasOn = true,
+			enemiesAlive = 3,
+			enemiesAliveAtStart = 2,
+		}
 		for k, v in pairs(over or {}) do
 			p[k] = v
 		end
@@ -975,6 +982,8 @@ T.test("game 101: finish block, T4 window, gather lane margin, pull-out, push st
 	T.eq(pull({ alliesNear = 2 })[1], false, "an ally with it: no pull")
 	T.eq(pull({ spotDist = 5000 })[1], false, "far from the spot: no pull")
 	T.eq(pull({ windowOn = true, enemiesAlive = 2, gaveUp = true })[2], "gave-up", "the gather gave up: pull out")
+	T.eq(pull({ windowWasOn = false, enemiesAlive = 2 })[1], false, "no window when it gathered (all-alive push): stay")
+	T.eq(pull({ windowWasOn = false })[2], "respawn", "no window, but an enemy back alive: pull out")
 	-- Push step hold (game 101 t=1109-1120: steps alternated every few seconds at the T4 with no enemy near).
 	local function hold(over)
 		local h = { age = 0.5, order = "move" }

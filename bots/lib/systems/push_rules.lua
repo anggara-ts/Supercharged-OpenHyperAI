@@ -969,8 +969,10 @@ end
 -- The pull-out of a lone bot when its high-ground gather ends without the group's "go" (#12, game 101 t=1916-1940:
 -- Death Prophet stayed near the mid gather spot after the window ended and died there 1v5). push.lua
 -- Push.HgGatherEnded. s: alliesNear (our heroes within 1600 of the bot, itself included), spotDist (bot to the gather
--- spot), gaveUp (the gather timed out), windowOn (the advantage window still runs), enemiesAlive (now) and
--- enemiesAliveAtStart (when it last gathered). Returns pull, why: window-end / respawn / gave-up, or allies / far / none.
+-- spot), gaveUp (the gather timed out), windowOn (the advantage window still runs), windowWasOn (one ran when it last
+-- gathered: a gather of an all-alive push has none, and its end, e.g. the team's pick moving to another lane, is no
+-- pull), enemiesAlive (now) and enemiesAliveAtStart (when it last gathered).
+-- Returns pull, why: window-end / respawn / gave-up, or allies / far / none.
 PushRules.HG_PULL_OUT_SECONDS = 10
 PushRules.HG_PULL_OUT_DESIRE = 0.8
 PushRules.HG_PULL_OUT_SPOT = 3000
@@ -984,7 +986,7 @@ function PushRules.HgPullOut(s)
 	if s.gaveUp then
 		return true, "gave-up"
 	end
-	if not s.windowOn then
+	if s.windowWasOn and not s.windowOn then
 		return true, "window-end"
 	end
 	if s.enemiesAliveAtStart ~= nil and (s.enemiesAlive or 0) > s.enemiesAliveAtStart then
