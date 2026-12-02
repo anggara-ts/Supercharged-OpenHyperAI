@@ -165,25 +165,26 @@ end
 
 -- The walk-out goal toward our own side (#12 game 106 t=992-996, Earth Spirit at the Dire top T2 near -129,6016: the
 -- goal bent toward our fountain points south from the top lane, into the Dire jungle; the walk went south-east, dist
--- 297 -> 848, and he died at 163,5238 at 3% HP inside the reach). (ax, ay): tower -> bot. (hx, hy): tower -> the
--- lane point, a point on the tower's lane toward our base at least `radius` from the tower (lanePoint true), or tower
--- -> our fountain when the tower has no lane point (lanePoint false). On our side of the tower (tower -> bot and
--- tower -> lane point agree): the lane point itself, "lane", so the bot walks back down the lane. Beyond the tower, or
--- with no lane point: away from the tower bent toward that point (GlyphExitDir) at `radius`, "bent" / "fountain".
+-- 297 -> 848, and he died at 163,5238 at 3% HP inside the reach). (ax, ay): tower -> bot. (lx, ly): tower -> the lane
+-- point, a point on the tower's lane toward our base (nil when the tower has none), pushed out to `radius` when it is
+-- nearer. (fx, fy): tower -> our fountain. The lane point is the goal ("lane") only when the straight walk to it never
+-- comes closer to the tower: a . l >= |a|^2 (the distance along a straight line is convex, so it rises all the way).
+-- That holds on our side of the tower, and not for a bot off to the side (a long chord through the reach) or beyond it.
+-- Otherwise: away from the tower bent toward our fountain (GlyphExitDir) at `radius`, "fountain", as before.
 -- Returns the goal's offset from the tower (x, y) and the kind.
-function LaneTowerRules.GlyphHomeGoal(ax, ay, hx, hy, radius, lanePoint)
-	hx, hy = hx or 0, hy or 0
-	if lanePoint and (ax or 0) * hx + (ay or 0) * hy >= 0 then
-		local length = math.sqrt(hx * hx + hy * hy)
-		if length >= (radius or 0) then
-			return hx, hy, "lane"
+function LaneTowerRules.GlyphHomeGoal(ax, ay, lx, ly, fx, fy, radius)
+	ax, ay = ax or 0, ay or 0
+	if lx ~= nil and ly ~= nil then
+		local length = math.sqrt(lx * lx + ly * ly)
+		if length > 1e-6 and length < radius then
+			lx, ly = lx * radius / length, ly * radius / length
 		end
-		if length > 1e-6 then
-			return hx * radius / length, hy * radius / length, "lane"
+		if length > 1e-6 and ax * lx + ay * ly >= ax * ax + ay * ay then
+			return lx, ly, "lane"
 		end
 	end
-	local dx, dy = LaneTowerRules.GlyphExitDir(ax, ay, hx, hy)
-	return dx * radius, dy * radius, lanePoint and "bent" or "fountain"
+	local dx, dy = LaneTowerRules.GlyphExitDir(ax, ay, fx, fy)
+	return dx * radius, dy * radius, "fountain"
 end
 
 -- A walk-out that started holds for the Glyph's duration (#12 game 100 t=703-706: Sniper's glyph-leave in farm mode,

@@ -81,23 +81,29 @@ end)
 
 T.test("glyph leave: the walk-out goes back down the lane, not into their jungle (game 106 t=992-996)", function()
 	local R = rules()
-	-- Earth Spirit south-west of the Dire top T2 (-129,6016) at -303,5769; the lane point toward Radiant lies west.
-	local gx, gy, kind = R.GlyphHomeGoal(-174, -247, -1171, 34, 1118, true)
+	-- Earth Spirit south-west of the Dire top T2 (-129,6016) at -303,5769; the lane point toward Radiant lies west,
+	-- Radiant's fountain (about -7000,-6500) south-south-west.
+	local fx, fy = -6871, -12516
+	local gx, gy, kind = R.GlyphHomeGoal(-174, -247, -1171, 34, fx, fy, 1118)
 	T.eq(kind, "lane", "on our side: the lane point")
 	T.near(gx, -1171, 1e-9, "x")
 	T.near(gy, 34, 1e-9, "y")
 	-- A lane point nearer than the radius is pushed out to it.
-	gx, gy, kind = R.GlyphHomeGoal(-174, -247, -500, 0, 1118, true)
+	gx, gy, kind = R.GlyphHomeGoal(-174, -247, -500, 0, fx, fy, 1118)
 	T.eq(kind, "lane")
 	T.near(gx, -1118, 1e-9, "x at the radius")
 	T.near(gy, 0, 1e-9, "y on the lane")
-	-- Beyond the tower (toward Dire): away from it, never back across.
-	gx, gy, kind = R.GlyphHomeGoal(400, 0, -1171, 34, 1118, true)
-	T.eq(kind, "bent")
+	-- Beyond the tower (toward Dire): the old fountain bend, away from it, never back across.
+	gx, gy, kind = R.GlyphHomeGoal(400, 0, -1171, 34, fx, fy, 1118)
+	T.eq(kind, "fountain")
 	T.ok(gx * 400 > 0, "outward")
 	T.near(math.sqrt(gx * gx + gy * gy), 1118, 1e-6, "at the radius")
+	-- Off to the side (south of the tower, at 800): the walk to the lane point would cut back through the reach.
+	gx, gy, kind = R.GlyphHomeGoal(0, -800, -1171, 34, fx, fy, 1118)
+	T.eq(kind, "fountain", "the chord to the lane point comes closer: fountain bend")
+	T.ok(gy * -800 > 0, "outward")
 	-- No lane point (a base tower): the old fountain bend.
-	gx, gy, kind = R.GlyphHomeGoal(-174, -247, -6871, -12516, 1118, false)
+	gx, gy, kind = R.GlyphHomeGoal(-174, -247, nil, nil, fx, fy, 1118)
 	T.eq(kind, "fountain")
 	T.near(math.sqrt(gx * gx + gy * gy), 1118, 1e-6, "at the radius")
 end)
