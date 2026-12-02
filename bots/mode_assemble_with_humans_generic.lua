@@ -16,6 +16,9 @@ local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Localization = require(GetScriptDirectory() .. "/lib/systems/localization")
 local ChatRules = require(GetScriptDirectory() .. "/lib/systems/chat_rules")
 local ObjectiveTravel = require(GetScriptDirectory() .. "/lib/systems/objective_travel")
+-- On X, not new chunk locals: this root script counts toward the engine's local limit (AGENTS.md).
+X.Rules = require(GetScriptDirectory() .. "/lib/systems/tormentor_rules")
+X.KillWindow = require(GetScriptDirectory() .. "/lib/systems/kill_window")
 local tormentorUnit = nil
 local tormentorLocation = 0
 local tormentorWaitingLocation = 0
@@ -150,10 +153,22 @@ function GetDesireHelper()
 			then
 				bot.tormentor_kill_time = member.tormentor_kill_time
 			end
+			-- A declined gather's retry time is the team's, like the kill time (X.GiveUpDeclined).
+			if (member.tormentor_retry_at or 0) > (bot.tormentor_retry_at or 0) then
+				bot.tormentor_retry_at = member.tormentor_retry_at
+				bot.tormentor_retry_len = member.tormentor_retry_len
+			end
 			if not member:IsBot() and not hasHumanAlly then
 				hasHumanAlly = true
 			end
 		end
+	end
+	-- After a give-up (timeout: this bot; declined: the team), no call and no scout until the retry. Checked before the
+	-- scout below, which would otherwise walk the caller back at once.
+	if DotaTime() < math.max(tormentorCooldownUntil, bot.tormentor_retry_at or 0) then
+		bot.tormentor_state = false
+		X.RestartAcks()
+		return BOT_MODE_DESIRE_NONE, "tormentor_cooldown"
 	end
 	if
 		#alliesNearTormentor <= 1
@@ -183,6 +198,7 @@ function GetDesireHelper()
 			or GetTower(GetTeam(), TOWER_BOT_3) == nil
 		)
 	then
+		X.RestartAcks()
 		return BOT_MODE_DESIRE_NONE, "base_threatened"
 	end
 	-- Base siege (defend.lua Defend.GetBaseSiege, kept 10s after the last sighting): stay home.
@@ -202,6 +218,7 @@ function GetDesireHelper()
 					)
 				)
 			end
+			X.RestartAcks()
 			return BOT_MODE_DESIRE_NONE, "base_siege"
 		end
 	end
@@ -222,7 +239,25 @@ function GetDesireHelper()
 					)
 				)
 			end
+			X.RestartAcks()
 			return BOT_MODE_DESIRE_NONE, "lane_threatened"
+		end
+	end
+	-- Not while our smoke is on the bot, and not in a dead-enemy push window (game 101: Dark Willow smoked for a push
+	-- at t=1995, then waited at the Tormentor and missed the push window at t=2038). TormentorRules.StayWhy.
+	do
+		local killWindow = X.KillWindow.Tick()
+		local why = X.Rules.StayWhy(
+			bot:HasModifier("modifier_smoke_of_deceit"),
+			killWindow.fresh,
+			killWindow.buyback,
+			Fu.GetNumOfAliveHeroes(false),
+			Fu.GetNumOfAliveHeroes(true),
+			alliesAttackingTormentor
+		)
+		if why ~= nil then
+			X.HoldCall(why, killWindow.fresh)
+			return BOT_MODE_DESIRE_NONE, why
 		end
 	end
 	coreLevelSum = coreLevelSum / 3
@@ -264,10 +299,6 @@ function GetDesireHelper()
 	else
 		bot.tormentor_state = false
 	end
-	if DotaTime() < tormentorCooldownUntil then
-		bot.tormentor_state = false
-		return BOT_MODE_DESIRE_NONE, "tormentor_cooldown"
-	end
 	if bot.tormentor_state == true and tormentorStartTime == 0 then
 		tormentorStartTime = DotaTime()
 	end
@@ -299,6 +330,19 @@ function GetDesireHelper()
 				)
 			)
 			return BOT_MODE_DESIRE_NONE, "tormentor_timeout"
+		end
+	end
+	-- Five seconds after the call, fewer than three allies (or no core) are at the spot or on the way: give up now
+	-- instead of waiting out the timeout (game 101, TormentorRules.GatherShort). A human's call is kept.
+	if bot.tormentor_state == true then
+		local acks = X.ReadAcks()
+		local humanCalled = humansNearTormentor >= 1 or (hasHumanAlly and X.DidHumanPingedOrAtLocation())
+		local short = X.Rules.GatherShort(acks.callAge, acks.avail, acks.availCores, humanCalled)
+		local giveUp
+		giveUp, bot._tormentorShortSince = X.Rules.DeclinedGiveUp(short, bot._tormentorShortSince, DotaTime())
+		if giveUp then
+			X.GiveUpDeclined(acks)
+			return BOT_MODE_DESIRE_NONE, "tormentor_declined"
 		end
 	end
 	if bot.tormentor_state == false then
@@ -474,33 +518,10 @@ function X.IsEnoughAllies(location, radius)
 			end
 		end
 	end
-	-- Acks: who the gather waits for. An ally counts when at the spot, in Tormentor mode (bots),
-	-- or in the first 5s of the call. One that stayed in another mode after that declined, and
-	-- the four-with-two-cores bar drops to the allies who are coming (a core busy elsewhere
-	-- used to hold the whole group).
-	if bot.tormentor_state then
-		bot._tormentorCallAt = bot._tormentorCallAt or DotaTime()
-	else
-		bot._tormentorCallAt = nil
-	end
-	local callAge = DotaTime() - (bot._tormentorCallAt or DotaTime())
-	local avail, availCores = 0, 0
-	local declined = {}
-	for i = 1, 5 do
-		local member = GetTeamMember(i)
-		if member ~= nil and member:IsAlive() then
-			local here = GetUnitToLocationDistance(member, tormentorWaitingLocation) <= 1600
-				or GetUnitToLocationDistance(member, tormentorLocation) <= 900
-			if here or member == bot or (member:IsBot() and Fu.IsDoingTormentor(member)) or callAge < 5 then
-				avail = avail + 1
-				if Fu.IsCore(member) then
-					availCores = availCores + 1
-				end
-			else
-				declined[#declined + 1] = (string.gsub(member:GetUnitName(), "npc_dota_hero_", ""))
-			end
-		end
-	end
+	-- Acks (X.ReadAcks): the four-with-two-cores bar drops to the allies who are coming (a core busy elsewhere used to
+	-- hold the whole group).
+	local acks = X.ReadAcks()
+	local avail, availCores, declined = acks.avail, acks.availCores, acks.declined
 	local needCores = math.min(2, math.max(1, availCores))
 	local allComing = alliesInRange >= math.max(3, avail) and coresInRange >= needCores
 	if radius >= 1600 and #declined > 0 and DotaTime() >= (bot._tormentorAckLogAt or -999) then
@@ -537,6 +558,98 @@ function X.IsEnoughAllies(location, radius)
 		or bot.tormentor_kill_time > 0 and alliesInRange >= 3
 		or allComing
 	) and coresInRange >= needCores
+end
+-- Acks: who the gather waits for. An ally counts when at the spot, in this mode (bots), or in the first
+-- TormentorRules.ACK_SECONDS of the call; one that stayed in another mode after that declined. The mode is
+-- BOT_MODE_ASSEMBLE_WITH_HUMANS (15, docs/BOT_API_RUNTIME.md; the logs name it assemble_with_humans):
+-- Fu.IsDoingTormentor tests SIDE_SHOP / WATCHER and never matched, so a bot walking here from far read as declined
+-- (game 101 t=2020: Dark Willow listed Earth Spirit as declined while Earth Spirit ran this mode).
+-- The call clock starts on the first read while the call is on (X.RestartAcks starts it again).
+function X.ReadAcks()
+	local now = DotaTime()
+	if bot.tormentor_state then
+		bot._tormentorCallAt = bot._tormentorCallAt or now
+	else
+		bot._tormentorCallAt = nil
+	end
+	local callAge = now - (bot._tormentorCallAt or now)
+	local avail, availCores, here = 0, 0, 0
+	local declined = {}
+	for i = 1, 5 do
+		local member = GetTeamMember(i)
+		if member ~= nil and member:IsAlive() then
+			local isHere = GetUnitToLocationDistance(member, tormentorWaitingLocation) <= 1600
+				or GetUnitToLocationDistance(member, tormentorLocation) <= 900
+			local coming = member:IsBot() and member:GetActiveMode() == BOT_MODE_ASSEMBLE_WITH_HUMANS
+			if isHere then
+				here = here + 1
+			end
+			if isHere or member == bot or coming or callAge < X.Rules.ACK_SECONDS then
+				avail = avail + 1
+				if Fu.IsCore(member) then
+					availCores = availCores + 1
+				end
+			else
+				declined[#declined + 1] = (string.gsub(member:GetUnitName(), "npc_dota_hero_", ""))
+			end
+		end
+	end
+	return { callAge = callAge, avail = avail, availCores = availCores, here = here, declined = declined }
+end
+-- A stay gate held the bot away: its ack clock starts again when the gate lifts, so the allies who were held too are
+-- not read as declined.
+function X.RestartAcks()
+	bot._tormentorCallAt = nil
+	bot._tormentorShortSince = nil
+end
+-- Log: [SHy-TORMENTOR] stay why=smoke|push-window dead= (every 10s per bot while a call is on).
+function X.HoldCall(why, dead)
+	X.RestartAcks()
+	if bot.tormentor_state == true and DotaTime() >= (bot._tormentorStayLogAt or -999) then
+		bot._tormentorStayLogAt = DotaTime() + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-TORMENTOR] t=%.0f %s stay why=%s dead=%d",
+				DotaTime(),
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				why,
+				dead or 0
+			)
+		)
+	end
+end
+-- The gather is short of allies (TormentorRules.GatherShort): give up for the whole team and retry after
+-- TormentorRules.RetrySeconds (90s, doubled when the last declined gather was just before). Unlike the timeout, the
+-- kill time is left alone: the Tormentor was not killed, so the next call keeps the first-kill bar.
+-- Log: [SHy-TORMENTOR] give-up why=declined.
+function X.GiveUpDeclined(acks)
+	local now = DotaTime()
+	local lastLen = bot.tormentor_retry_len
+	local lastAt = bot.tormentor_retry_at ~= nil and lastLen ~= nil and bot.tormentor_retry_at - lastLen or nil
+	local retry = X.Rules.RetrySeconds(lastAt, lastLen, now)
+	bot.tormentor_state = false
+	bot.tormentor_team_healthy = false
+	bot.tormentor_retry_at = now + retry
+	bot.tormentor_retry_len = retry
+	tormentorCooldownUntil = bot.tormentor_retry_at
+	tormentorStartTime = 0
+	canDoTormentor = false
+	X.RestartAcks()
+	pcall(
+		print,
+		string.format(
+			"[SHy-TORMENTOR] t=%.0f %s give-up why=declined here=%d avail=%d cores=%d age=%.0f declined=%s retry-after=%ds",
+			now,
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			acks.here,
+			acks.avail,
+			acks.availCores,
+			acks.callAge,
+			#acks.declined > 0 and table.concat(acks.declined, ",") or "-",
+			retry
+		)
+	)
 end
 function X.GetClosestBot()
 	local alliesNearWaitingSpot = Fu.GetAlliesNearLoc(tormentorWaitingLocation, 2800)
