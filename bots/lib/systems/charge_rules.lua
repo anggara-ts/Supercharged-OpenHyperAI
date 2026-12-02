@@ -233,9 +233,10 @@ end
 -- enemy units only (datafeed hero 71: target_team 2), so an allied unit cannot be the target: the target is an enemy
 -- creep whose direction from him is within ESCAPE_MAX_ANGLE of the direction home. Judgement values.
 Rules.ESCAPE_MAX_ANGLE = 60
--- The charge is his escape once he is this far from where he started (out of a chaser's attack and most cast ranges;
--- the windup's slow start is in ChargeEta). No escape charge when he dies before that (time to die from his own HP
--- loss). A judgement value.
+-- The shortest run an escape charge takes (the windup's slow start is in ChargeEta): he is out of a chaser's attack
+-- and most cast ranges once this far. The skip compares his time to die (his own HP loss) with the charge's arrival
+-- at the creep (the plan of the game 103 review; game 103 t=947: about 10s for 5804 against 4-6s to die), and never
+-- with less than this run. A judgement value.
 Rules.ESCAPE_CLEAR_DIST = 1200
 -- Degrees between the direction from me to p and the direction from me to home (tables with x, y); 180 when either
 -- direction has no length.
@@ -252,7 +253,7 @@ end
 -- The escape charge's target among candidates ({ angle = AngleFrom, eta = seconds to reach it }): the quickest one
 -- within ESCAPE_MAX_ANGLE. clear: seconds until the charge has carried him ESCAPE_CLEAR_DIST (ChargeEta); ttd: his
 -- time to die (math.huge or nil: not losing HP). Returns the index, or nil and why: "no-target" (no candidate),
--- "off-path" (none toward home), "too-slow" (he dies before the charge gets him clear).
+-- "off-path" (none toward home), "too-slow" (he dies before the charge reaches the pick, or before clear).
 function Rules.EscapePick(candidates, clear, ttd)
 	local best, bestEta = nil, math.huge
 	for i, c in ipairs(candidates or {}) do
@@ -263,7 +264,7 @@ function Rules.EscapePick(candidates, clear, ttd)
 	if best == nil then
 		return nil, (#(candidates or {}) == 0) and "no-target" or "off-path"
 	end
-	if ttd ~= nil and clear ~= nil and ttd < clear then
+	if ttd ~= nil and ttd < math.max(bestEta, clear or 0) then
 		return nil, "too-slow"
 	end
 	return best

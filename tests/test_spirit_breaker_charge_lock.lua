@@ -349,6 +349,15 @@ T.test("spirit breaker: Bulldoze with a hero charge goes on the first charging t
 			Stub.time = 800.4
 			X.SkillsComplement()
 			T.eq(casts[1], "spirit_breaker_bulldoze", "Bulldoze on the first think with the charge modifier")
+			-- the charge ends: one end read, naming the Bulldoze cast during it
+			bot.HasModifier = function()
+				return false
+			end
+			Stub.time = 801
+			X.SkillsComplement()
+			local line = printedWith("charge-end-read")
+			T.ok(line ~= nil and string.find(line, "cast=spirit_breaker_bulldoze@", 1, true) ~= nil, tostring(line))
+			T.eq(printedWith("[SHy-ERROR]"), nil, "no log error")
 		end)
 		CDOTA_Bot_Script.Action_UseAbility = original
 		if not ok then

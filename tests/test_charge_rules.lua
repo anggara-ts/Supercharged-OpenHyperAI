@@ -343,6 +343,9 @@ T.test(
 		T.eq(R.EscapePick({ { angle = 20, eta = 5 } }, 2.4, math.huge), 1, "not losing HP: go")
 		-- t=1594: 0.06 HP, he dies before the charge carries him clear
 		T.eq(select(2, R.EscapePick({ { angle = 20, eta = 12 } }, 2.4, 0.6)), "too-slow")
-		T.eq(R.EscapePick({ { angle = 20, eta = 12 } }, 2.4, 2.5), 1, "clear just before he would die: go")
+		-- t=947: about 10s to the creep, 4-6s to die at his loss: no
+		T.eq(select(2, R.EscapePick({ { angle = 20, eta = 10 } }, 2.4, 5)), "too-slow", "arrives after he dies")
+		T.eq(R.EscapePick({ { angle = 20, eta = 3 } }, 2.4, 3.5), 1, "arrives just before he would die: go")
+		T.eq(select(2, R.EscapePick({ { angle = 20, eta = 1 } }, 2.4, 2)), "too-slow", "never under the clear run")
 	end
 )

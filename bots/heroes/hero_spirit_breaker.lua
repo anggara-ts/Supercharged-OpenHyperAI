@@ -227,6 +227,10 @@ local function noteChargeOrder(method, ability)
 		where = (okName and tostring(name) or "?") .. "@" .. tostring(bot:GetActiveMode())
 	end
 	if state.charging then
+		-- the modifier may be gone already (the end read comes at the next ChargeEndTick): not part of the charge
+		if not bot:HasModifier(CHARGE_MODIFIER) then
+			return
+		end
 		if ability ~= nil then
 			state.cast = where
 		else
@@ -298,6 +302,13 @@ function X.ChargeLockTick()
 		)
 	)
 	chargeLock.blocked, chargeLock.first = 0, nil
+end
+-- #136 game 103: all three charges that never started (charge-land started=0 at t=274, 632 and 635) were at Dark
+-- Willow while her Shadow Realm was on (her realm lines: 270-275 and 628-633). The realm makes her untargetable
+-- (maintainer decision on #203, 2026-12-01: "untargetable, not invulnerable"), so the charge order on her does not
+-- take. No charge at a unit with the realm buff.
+function X.ChargeUntargetable(unit)
+	return unit ~= nil and not unit:IsNull() and unit:HasModifier("modifier_dark_willow_shadow_realm_buff")
 end
 function X.SkillsComplement()
 	-- before every gate: the save charge needs each ally's HP history when the charge comes off cooldown
@@ -467,6 +478,7 @@ function X.ConsiderChargeOfDarkness()
 				and not Fu.IsLocationInChrono(enemyHero:GetLocation())
 				and not enemyHero:HasModifier("modifier_legion_commander_duel")
 				and not enemyHero:HasModifier("modifier_necrolyte_reapers_scythe")
+				and not X.ChargeUntargetable(enemyHero)
 			then
 				local alliesNearTarget = Fu.GetNearbyHeroes(enemyHero, 1200, true, BOT_MODE_NONE)
 				local enemiesNearTarget = Fu.GetNearbyHeroes(enemyHero, 1200, false, BOT_MODE_NONE)
@@ -770,9 +782,11 @@ local function chargeEta(dist)
 	-- No speed cap: the charge is faster than 550 (charge_rules.lua, measured in games 074-078).
 	return ChargeRules.ChargeEta(dist, moveSpeed, bonus, windup, minPct, 0.1, nil), moveSpeed, bonus
 end
--- Fu.CanCastOnNonMagicImmune: visible, not magic immune, not invulnerable, not an illusion
+-- Fu.CanCastOnNonMagicImmune: visible, not magic immune, not invulnerable, not an illusion; and not in Dark Willow's
+-- Shadow Realm (X.ChargeUntargetable)
 local function canChargeHero(enemyHero)
 	return Fu.IsValidHero(enemyHero)
+		and not X.ChargeUntargetable(enemyHero)
 		and Fu.CanCastOnNonMagicImmune(enemyHero)
 		and not Fu.IsSuspiciousIllusion(enemyHero)
 		and not Fu.IsLocationInChrono(enemyHero:GetLocation())
@@ -1304,7 +1318,7 @@ function X.CreepCharge(kind, target, extra)
 end
 -- #136 game 103: the escape charge's target (ChargeRules.EscapePick): an enemy creep or neutral 1600+ away, clearly
 -- nearer the escape spot than he is (an older review fix, kept), whose direction is within 60 degrees of the
--- way home, the quickest of those; none when he dies (his own HP loss) before the charge carries him 1200 clear.
+-- way home, the quickest of those; none when he dies (his own HP loss) before the charge reaches it.
 -- [SHy-SB] t= spirit_breaker charge why=escape ... angle= eta= clear= ttd=, or
 -- [SHy-SB] t= spirit_breaker charge-skip kind=escape why=no-target|off-path|too-slow cands= clear= ttd= hp= (at most
 -- once per 5s).
@@ -1403,9 +1417,9 @@ end
 -- cast order during the charge, own= this file's own stop: escape-safe, or the long charge's cancel).
 -- Once per order that never started a charge, 1s after it:
 -- [SHy-SB] t= spirit_breaker charge-nostart kind= target= orderMode= mode= action= active= phase= cd= mana= cost=
--- seen= alive= targetDist= self= phaseOrders= first= (phaseOrders: orders other code gave between the charge order
--- and its start, first= the first one as method@mode; active= the ability he is using, phase= the charge's cast point
--- still running).
+-- seen= realm= targetDist= self= phaseOrders= first= (phaseOrders: orders our scripts gave between the charge order
+-- and its start, first= the first one as method@mode; Valve's own modes' orders are not seen; active= the ability he
+-- is using, phase= the charge's cast point still running, realm= the target in Shadow Realm).
 function X.ChargeEndTick()
 	local state = chargeEnd
 	local now = DotaTime()
@@ -1420,13 +1434,22 @@ function X.ChargeEndTick()
 	end
 	if state.charging then
 		state.charging = false
-		pcall(X.LogChargeEnd, now)
+		X.ChargeLogCall(X.LogChargeEnd, now, "charge-end-read")
 		state.passed, state.cast, state.own, state.target, state.since = nil, nil, nil, nil, nil
 		return
 	end
 	if state.orderedAt ~= nil and now - state.orderedAt >= 1 then
-		pcall(X.LogChargeNoStart, now)
+		X.ChargeLogCall(X.LogChargeNoStart, now, "charge-nostart")
 		state.orderedAt, state.bulldozeAt, state.target = nil, nil, nil
+	end
+end
+-- A log call; an error prints [SHy-ERROR] t= spirit_breaker <what> <error> (the first 3 per game).
+local chargeLogErrors = 0
+function X.ChargeLogCall(fn, now, what)
+	local ok, err = pcall(fn, now)
+	if not ok and chargeLogErrors < 3 then
+		chargeLogErrors = chargeLogErrors + 1
+		print(string.format("[SHy-ERROR] t=%.0f spirit_breaker %s %s", now, what, tostring(err)))
 	end
 end
 local function targetRead(target)
@@ -1480,7 +1503,7 @@ function X.LogChargeNoStart(now)
 	end
 	print(
 		string.format(
-			"[SHy-SB] t=%.0f spirit_breaker charge-nostart kind=%s target=%s orderMode=%s mode=%d action=%s active=%s phase=%s cd=%.1f mana=%d cost=%d seen=%s targetDist=%d self=%s phaseOrders=%d first=%s",
+			"[SHy-SB] t=%.0f spirit_breaker charge-nostart kind=%s target=%s orderMode=%s mode=%d action=%s active=%s phase=%s cd=%.1f mana=%d cost=%d seen=%s realm=%s targetDist=%d self=%s phaseOrders=%d first=%s",
 			now,
 			state.kind or "-",
 			shortName(state.target ~= nil and not state.target:IsNull() and state.target or nil),
@@ -1493,6 +1516,7 @@ function X.LogChargeNoStart(now)
 			math.floor(bot:GetMana()),
 			math.floor(chargeOfDarknessAbility:GetManaCost() or 0),
 			seen,
+			X.ChargeUntargetable(state.target) and "yes" or "no",
 			math.floor(targetDist),
 			selfState(),
 			state.phaseOrders,
@@ -1586,7 +1610,7 @@ end
 -- The target asked for, while it is alive and in sight; else nil (the ask is dropped).
 function X.ChargeAskTarget()
 	local asked = bot._chargeAskTarget
-	if asked ~= nil and Fu.IsValid(asked) and asked:CanBeSeen() then
+	if asked ~= nil and Fu.IsValid(asked) and asked:CanBeSeen() and not X.ChargeUntargetable(asked) then
 		return asked
 	end
 	return nil
@@ -2022,6 +2046,7 @@ function X.ConsiderNetherStrike()
 				and not Fu.IsLocationInChrono(enemyHero:GetLocation())
 				and not enemyHero:HasModifier("modifier_legion_commander_duel")
 				and not enemyHero:HasModifier("modifier_necrolyte_reapers_scythe")
+				and not X.ChargeUntargetable(enemyHero)
 			then
 				local alliesNearTarget = Fu.GetNearbyHeroes(enemyHero, 1200, true, BOT_MODE_NONE)
 				local enemiesNearTarget = Fu.GetNearbyHeroes(enemyHero, 1200, false, BOT_MODE_NONE)
