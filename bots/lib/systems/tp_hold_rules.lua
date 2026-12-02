@@ -318,4 +318,27 @@ end
 TpHoldRules.GROUP_UP_ALLIES = 2
 TpHoldRules.GROUP_UP_RADIUS = 1600
 
+-- A team-fight TP (支援团战) counts the fight first (#328, game 105 fix): at 29:33 Spirit Breaker TP'd about 11200 to the
+-- top fight with 2 of ours there against 5 Radiant heroes; Templar Assassin and Huskar died during his channel and he
+-- landed into the five (dead at 29:41). Counted within FIGHT_RADIUS of the fight: our living heroes there or teleporting
+-- there (the bot not counted), and enemy heroes seen there in the last LAST_SEEN_AGE seconds. 1600 is a choice: the
+-- radius the bots count a fight in (Fu.GetTeamFightLocation reads 1400-1500 around an ally).
+TpHoldRules.FIGHT_RADIUS = 1600
+-- An ally teleporting to a landing this far from the fight counts as there (a scroll lands up to 1800 from the fight).
+TpHoldRules.FIGHT_TP_RADIUS = 2500
+-- No team-fight TP while fewer of ours are at the fight than enemy heroes there.
+function TpHoldRules.FightTpSkip(allies, enemies)
+	return (allies or 0) < (enemies or 0)
+end
+-- During the channel the team-fight TP is cancelled once the fight is lost: none of ours left there while an enemy
+-- hero is, or the enemy heroes there are 2 or more above ours. A fight that only got even keeps the TP (a margin of one
+-- over the skip above, so a count that moves by one does not cancel a TP the skip let go).
+function TpHoldRules.FightTpCancel(allies, enemies)
+	allies, enemies = allies or 0, enemies or 0
+	return allies == 0 and enemies >= 1 or enemies >= allies + 2
+end
+-- The channel watcher looks for the bot's TP to the fight this long after the TP rule chose it: the cast follows within
+-- a frame or two, then the channel (TP_CHANNEL).
+TpHoldRules.FIGHT_TP_WATCH = TpHoldRules.TP_CHANNEL + 2
+
 return TpHoldRules

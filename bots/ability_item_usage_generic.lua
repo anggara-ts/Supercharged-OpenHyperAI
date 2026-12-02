@@ -7272,6 +7272,8 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			#enemyHeroes == 0
 			and teamFightLocation ~= nil
 			and GetUnitToLocationDistance(bot, teamFightLocation) > tpDistance - 1200
+			-- #328 (game 105 fix), 29:33: no TP into a fight of fewer of ours than enemy heroes (Usage.TpFightLost).
+			and not Usage.TpFightLost(teamFightLocation, hasTravelBoots)
 		then
 			if hasTravelBoots then
 				castReason = "飞鞋支援团战距离:" .. GetUnitToLocationDistance(bot, teamFightLocation)
@@ -7482,6 +7484,148 @@ function Usage.TpHoldCount(target, radius)
 		end
 	end
 	return enemies, allies
+end
+-- #328 (game 105 fix): the count at a team fight. Our living heroes within TpHoldRules.FIGHT_RADIUS and those
+-- teleporting to within FIGHT_TP_RADIUS (the bot not counted), and enemy heroes seen within FIGHT_RADIUS in the last
+-- TpHoldRules.LAST_SEEN_AGE seconds. Returns allies, enemies. (Not Usage.TpHoldCount: it counts no allies under 3
+-- enemies.)
+function Usage.TpFightCount(location)
+	local TpHoldRules = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules")
+	local enemies = #Fu.GetLastSeenEnemiesNearLoc(location, TpHoldRules.FIGHT_RADIUS, TpHoldRules.LAST_SEEN_AGE)
+	local allies = 0
+	for _, ally in ipairs(Fu.GetAlliesNearLoc(location, TpHoldRules.FIGHT_RADIUS)) do
+		if ally ~= bot then
+			allies = allies + 1
+		end
+	end
+	for _, playerId in ipairs(Fu.Utils.GetAllyIdsInTpToLocation(location, TpHoldRules.FIGHT_TP_RADIUS)) do
+		if playerId ~= bot:GetPlayerID() then
+			allies = allies + 1
+		end
+	end
+	return allies, enemies
+end
+-- #328 (game 105 fix), 29:33: Spirit Breaker TP'd about 11200 to a fight of 2 of ours against 5 and landed into the
+-- five. The team-fight TP (支援团战) does not go while fewer of ours are at the fight than enemy heroes there
+-- (TpHoldRules.FightTpSkip). One that goes is stamped (bot._fightTpAt, _fightTpX/Y) for the channel watcher
+-- (Usage.WatchFightTp). [SHy-TP] tp-skip why=fight-lost / tp-fight-go, at most every 3s.
+function Usage.TpFightLost(location, boots)
+	local TpHoldRules = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules")
+	local allies, enemies = Usage.TpFightCount(location)
+	local lost = TpHoldRules.FightTpSkip(allies, enemies)
+	local now = DotaTime()
+	if now >= (bot._fightTpLogAt or -999) then
+		bot._fightTpLogAt = now + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-TP] t=%.0f %s %s allies=%d enemies=%d dist=%d fight=%.0f,%.0f boots=%s",
+				now,
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				lost and "tp-skip why=fight-lost" or "tp-fight-go",
+				allies,
+				enemies,
+				math.floor(GetUnitToLocationDistance(bot, location)),
+				location.x,
+				location.y,
+				tostring(boots)
+			)
+		)
+	end
+	if not lost then
+		bot._fightTpAt, bot._fightTpX, bot._fightTpY = now, location.x, location.y
+	end
+	return lost
+end
+-- #328 (game 105 fix): the team-fight TP's channel. Spirit Breaker's channel ran on while Templar Assassin (29:34) and
+-- Huskar (29:36) died at the fight. While the bot channels its TP to the stamped fight (its own incoming teleport lands
+-- within TpHoldRules.FIGHT_TP_RADIUS of it), the fight is counted every 0.2s, and a lost fight (TpHoldRules.FightTpCancel)
+-- cancels the TP with a move order toward our fountain. Runs from ItemUsageThink before its gates (the item rules are
+-- off while channelling) and returns at once without a live stamp. [SHy-TP] tp-cancel why=fight-lost once per TP, then
+-- tp-cancel-result stopped=yes|no 0.5s later (whether the order ended the channel: unverified for a bot's TP). A
+-- channel to the fight without the bot's own incoming teleport prints tp-watch why=no-incoming once.
+function Usage.WatchFightTp()
+	local stampAt = bot._fightTpAt
+	if stampAt == nil then
+		return
+	end
+	local now = DotaTime()
+	if bot._fightTpCancelAt ~= nil then
+		if now - bot._fightTpCancelAt >= 0.5 or now < bot._fightTpCancelAt then
+			pcall(
+				print,
+				string.format(
+					"[SHy-TP] t=%.0f %s tp-cancel-result stopped=%s after=%.1f hp=%.2f",
+					now,
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					bot:HasModifier("modifier_teleporting") and "no" or "yes",
+					now - bot._fightTpCancelAt,
+					Fu.GetHP(bot)
+				)
+			)
+			bot._fightTpAt, bot._fightTpCancelAt, bot._fightTpNoIncoming = nil, nil, nil
+		end
+		return
+	end
+	local TpHoldRules = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules")
+	if now < stampAt or now - stampAt > TpHoldRules.FIGHT_TP_WATCH or not bot:IsAlive() then
+		bot._fightTpAt, bot._fightTpNoIncoming = nil, nil
+		return
+	end
+	if not bot:HasModifier("modifier_teleporting") or now < (bot._fightTpCheckAt or -999) then
+		return
+	end
+	bot._fightTpCheckAt = now + 0.2
+	local fight = Vector(bot._fightTpX, bot._fightTpY, 0)
+	local landing = nil
+	for _, teleport in ipairs(GetIncomingTeleports() or {}) do
+		if teleport ~= nil and teleport.playerid == bot:GetPlayerID() then
+			landing = teleport.location
+			break
+		end
+	end
+	if landing == nil then
+		if not bot._fightTpNoIncoming then
+			bot._fightTpNoIncoming = true
+			pcall(
+				print,
+				string.format(
+					"[SHy-TP] t=%.0f %s tp-watch why=no-incoming age=%.1f",
+					now,
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					now - stampAt
+				)
+			)
+		end
+		return
+	end
+	if Fu.GetLocationToLocationDistance(landing, fight) > TpHoldRules.FIGHT_TP_RADIUS then
+		-- Another TP (not the one to the fight): nothing to watch.
+		bot._fightTpAt, bot._fightTpNoIncoming = nil, nil
+		return
+	end
+	local allies, enemies = Usage.TpFightCount(fight)
+	if not TpHoldRules.FightTpCancel(allies, enemies) then
+		return
+	end
+	local here = bot:GetLocation()
+	local home = Fu.GetTeamFountain()
+	bot:Action_MoveToLocation(here + (home - here):Normalized() * 300)
+	bot._fightTpCancelAt = now
+	pcall(
+		print,
+		string.format(
+			"[SHy-TP] t=%.0f %s tp-cancel why=fight-lost allies=%d enemies=%d age=%.1f land=%.0f,%.0f hp=%.2f",
+			now,
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			allies,
+			enemies,
+			now - stampAt,
+			landing.x,
+			landing.y,
+			Fu.GetHP(bot)
+		)
+	)
 end
 -- The landing of a defend TP (#328, maintainer decision, game 101): behind the lane's defended tower, away from the
 -- enemy heroes seen near it, or toward our fountain (TpHoldRules.DefendAim). The click is not the lane front any more,
@@ -12196,6 +12340,8 @@ function ItemUsageThink()
 	pcall(Usage.TrackTeleportJump)
 	pcall(Usage.WatchStillUnderHit)
 	pcall(Usage.WatchArrivals)
+	-- #328 (game 105 fix): a team-fight TP's channel into a lost fight is cancelled.
+	pcall(Usage.WatchFightTp)
 	pcall(Usage.DumpBotApi)
 	pcall(Usage.DumpHeroAbilities)
 	pcall(Usage.ProbeHiddenItems)
