@@ -74,3 +74,17 @@ T.test("wave-won engage: GetDesire ends an engage when laning is not the mode", 
 	T.ok(printed("engage-end why=mode") ~= nil, "engage-end why=mode")
 	T.eq(bot._waveEngage, nil, "state cleared")
 end)
+
+T.test("wave-won engage: the 10s cap starts again at once, and a fogged target keeps its last HP", function()
+	local bot, Engage, enemy, creeps = setup()
+	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "engages")
+	enemy._hp = 500
+	T.stub.time = 201
+	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "goes on; his HP is read")
+	T.stub.time = 211
+	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), false, "10s cap")
+	local endLine = printed("engage-end why=time")
+	T.ok(endLine ~= nil, "engage-end why=time")
+	T.ok(string.find(endLine, "targetHp=0.50 traded=0.50", 1, true) ~= nil, endLine)
+	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "no cooldown after the cap")
+end)

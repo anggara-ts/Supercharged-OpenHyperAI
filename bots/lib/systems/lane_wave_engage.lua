@@ -8,7 +8,8 @@
 -- [SHy-HARASS] engage why=wave-won allyCreeps= enemyCreeps= target= hp= targetHp= dist= allies= enemies=
 --   once per start
 -- [SHy-HARASS] engage-end why= target= dur= hp= targetHp= traded= hit=   once per end
---   traded= the target's HP ratio lost minus ours over the engage (above 0: we won the trade); hit= our attack went out
+--   traded= the target's HP ratio lost (from his last seen HP; all of it when he died) minus ours (above 0: we won the
+--   trade); hit= our attack went out
 -- [SHy-HARASS] engage-skip why= target= allyCreeps= enemyCreeps= hp=
 --   our wave won next to a hero but a gate stopped the engage; every 10s at most
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
@@ -65,12 +66,17 @@ end
 local function finish(bot, why)
 	local engage = bot._waveEngage
 	bot._waveEngage = nil
-	bot._waveEngageNextAt = DotaTime() + LaneHarassRules.ENGAGE_COOLDOWN
+	-- The 10s cap is only a re-check: an engage that is still good may start again at once.
+	bot._waveEngageNextAt = DotaTime() + (why == "time" and 0 or LaneHarassRules.ENGAGE_COOLDOWN)
 	if engage == nil then
 		return
 	end
+	-- The target's HP as last seen (an enemy handle reads null out of vision while he lives), 0 once he died.
 	local target = engage.target
-	local targetHp = Fu.IsValidHero(target) and Fu.GetHP(target) or 0
+	local targetHp = engage.targetHpLast
+	if target ~= nil and not target:IsNull() and not target:IsAlive() then
+		targetHp = 0
+	end
 	local hp = Fu.GetHP(bot)
 	print(
 		string.format(
@@ -114,6 +120,7 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 			finish(bot, why)
 			return false
 		end
+		engage.targetHpLast = Fu.GetHP(target)
 		bot:Action_AttackUnit(target, true)
 		return true
 	end
@@ -175,6 +182,7 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 		gameAt = GameTime(),
 		hp0 = bestState.hp,
 		targetHp0 = Fu.GetHP(best),
+		targetHpLast = Fu.GetHP(best),
 	}
 	print(
 		string.format(
