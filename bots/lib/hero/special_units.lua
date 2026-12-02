@@ -1280,8 +1280,11 @@ function X.KiteStep(unit, attacker, target, kind)
 	if target:CanBeSeen() then
 		local future =
 			target:GetExtrapolatedLocation(KiteRules.StepSeconds(step, unit:GetCurrentMovementSpeed()) + turn)
+		-- GetExtrapolatedLocation on a lane creep or a neutral is unverified in game (used on heroes so far): no
+		-- answer, no check.
 		if
-			KiteRules.TargetLeavesRange(
+			future ~= nil
+			and KiteRules.TargetLeavesRange(
 				endX,
 				endY,
 				future.x,
