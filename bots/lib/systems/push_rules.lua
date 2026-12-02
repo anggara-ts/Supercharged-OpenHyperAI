@@ -1118,17 +1118,30 @@ PushRules.HEAL_TRIP_HELD_HP = 0.2
 
 -- Hit the T4 directly (#12, items 86 and 93; game 102 t=1803-1812: Lina and Dark Willow at the T4 in a wipe window
 -- went tower-step-out, gather-act, hit-unit and approach-target in turn, `[SHy-STUCK] moved=121 path=1292`). s:
+--   window        an advantage window runs, or no enemy hero is alive (with enemies alive and no window: no change)
+--   alliesNear    our other heroes within 1600 (0: a lone bot keeps the push's own lone-bot rules)
+--   gatherWait    the bot holds a wait out of the creeps' range (Push.GatherWaitHolding)
 --   enemiesNear   enemy heroes within 1600;  isT4  the push's target is a standing T4
 --   attackable    the T4 can be attacked (no Glyph, no backdoor protection)
 --   distance, attackRange   the bot's distance to the T4 and its attack range
---   towerOnMe     the T4's attack target is the bot, or a tower hit it in the last second
+--   towerOnMe     the T4's attack target is the bot, or a tower hit it lately (the caller uses the tower step-out's
+--                 window: 4s under 60% HP, else 1s)
 --   hp            the bot's HP ratio;  creepHit  creeps hit the bot in the last second
--- Returns hit and why: hit | enemy-near | not-t4 | closed | far | tower-on-me | hp | creeps.
+-- Returns hit and why: hit | no-window | alone | wait | enemy-near | not-t4 | closed | far | tower-on-me | hp | creeps.
 -- T4_DIRECT_REACH: how far past its attack range the bot walks in to hit (game 102 sniper, t=1745: path 1000-1400
 -- against moved 100-240 within this). T4_DIRECT_HP: under it the step-out rules decide (a choice).
 PushRules.T4_DIRECT_REACH = 300
 PushRules.T4_DIRECT_HP = 0.25
 function PushRules.T4DirectHit(s)
+	if not s.window then
+		return false, "no-window"
+	end
+	if (s.alliesNear or 0) < 1 then
+		return false, "alone"
+	end
+	if s.gatherWait then
+		return false, "wait"
+	end
 	if (s.enemiesNear or 0) > 0 then
 		return false, "enemy-near"
 	end

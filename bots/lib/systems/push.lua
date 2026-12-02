@@ -2756,7 +2756,8 @@ local function GlyphWaitThink(bot, lane)
 	end
 	-- Seconds since this wait last ran here: more than Push.GLYPH_GAP means the bot was out of it (another mode, or an
 	-- earlier branch of PushThink), and the distance it comes back at is not the wait's hold (#12 items 42 / 105, game
-	-- 102 t=1778: Death Prophet clamped at 1396, then holdMaxDist=1456). That first reading is not counted (gaps=).
+	-- 102 t=1778: Death Prophet clamped at 1396, then holdMaxDist=1456). After a gap holdMaxDist is not sampled until the
+	-- bot is back within the wait's cap (reach + GLYPH_BACK_MAX); gaps= counts them.
 	local gap = now - (wait.seenAt or now)
 	wait.lastGap = gap
 	wait.lane, wait.seenAt, wait.reach = lane, now, reach
@@ -2764,7 +2765,12 @@ local function GlyphWaitThink(bot, lane)
 	wait.maxDist = math.max(wait.maxDist, distance)
 	if gap > Push.GLYPH_GAP then
 		wait.gaps = (wait.gaps or 0) + 1
-	elseif mode ~= "back" and now - wait.start >= 2 then
+		wait.regain = true
+	end
+	if wait.regain and distance <= reach + GLYPH_BACK_MAX then
+		wait.regain = nil
+	end
+	if not wait.regain and mode ~= "back" and now - wait.start >= 2 then
 		wait.holdMaxDist = math.max(wait.holdMaxDist, distance)
 	end
 	if (mode ~= wait.mode or why ~= wait.why) and now >= (wait.logAt or -999) then
@@ -3730,6 +3736,11 @@ end
 local function LaneDoneFrontDistance(bot, lane, laneFront)
 	local distanceToFront = GetUnitToLocationDistance(bot, laneFront)
 	local tier = distanceToFront > 2000 and Push.GetLaneBuildingTier(lane) or 0
+	-- A T4 window on this lane counts as a done lane (#335, game 102 t=1736-1737: with the window on the Dire T4 and
+	-- the mid barracks standing, `step=to-front` walked Lina and Earth Spirit 3600-4000 back to our wave).
+	if distanceToFront > 2000 and tier < 4 and Push.WindowT4(lane) ~= nil then
+		tier = 4
+	end
 	local target = tier >= 4 and pickPushTarget(bot, lane, nil) or nil
 	local walk = PushRules.FrontWalk({
 		distanceToFront = distanceToFront,
@@ -4039,6 +4050,10 @@ function Push.PushThink(bot, lane)
 				return
 			end
 		end
+	end
+	-- A bot whose heal trip was held stays out of the towers' reach (Push.HealTripHeldThink), before any held step.
+	if Push.HealTripHeldThink(bot, lane) then
+		return
 	end
 	-- The last push step holds PushRules.STEP_HOLD_SECONDS while nothing changes (Push.StepHoldThink): the steps below
 	-- alternated every few seconds at the enemy T4 with no enemy near (game 101 t=1109-1120, 1503-1514).
@@ -4427,6 +4442,70 @@ end
 -- attack, attack-move), unit, location, reach (a move without a unit ends within it), start, lastAt, hp, target, holds.
 -- Line: [SHy-PUSH] push-step-hold step= was= after= (a step change less than 4s after the last one within 1600 of an
 -- enemy tower, once per 4s per bot) with how the last hold ended (prevEnd=, prevHolds= thinks it re-ordered).
+-- A bot whose heal trip was held in a wipe window (Push.HealTripHeldFloor, 20-30% HP) stays out of every enemy tower's
+-- reach + HELD_TOWER_MARGIN: inside it, it walks out (back toward our fountain); within HELD_TOWER_BAND past that, it
+-- hits a creep in its attack range that stands outside the tower's reach, or holds where it is, so the push's approach
+-- steps don't walk it back under the tower (game 102 t=1805: Death Prophet at 29%). Returns true when it gave an order.
+-- Line (once per 5s per bot): [SHy-PUSH] held-step-out tower= dist= reach= act=out|creep|hold hp=.
+Push.HELD_TOWER_MARGIN = 150
+Push.HELD_TOWER_BAND = 300
+function Push.HealTripHeldThink(bot, lane)
+	if DotaTime() >= (bot._healTripHeldUntil or -999) then
+		return false
+	end
+	local tower, reach, distance = nil, 0, math.huge
+	for _, nearbyTower in ipairs(bot:GetNearbyTowers(1600, true) or {}) do
+		if IsStandingTower(nearbyTower) then
+			local towerReach = TowerReach(bot, nearbyTower)
+			local towerDistance = GetUnitToUnitDistance(bot, nearbyTower)
+			if towerDistance - towerReach < distance - reach then
+				tower, reach, distance = nearbyTower, towerReach, towerDistance
+			end
+		end
+	end
+	if tower == nil or distance > reach + Push.HELD_TOWER_MARGIN + Push.HELD_TOWER_BAND then
+		return false
+	end
+	local act = "hold"
+	if distance < reach + Push.HELD_TOWER_MARGIN then
+		act = "out"
+		local outLocation =
+			Fu.AdjustLocationWithOffsetTowardsFountain(tower:GetLocation(), reach + Push.HELD_TOWER_MARGIN + 100)
+		bot:Action_MoveToLocation(outLocation)
+		Push.NoteStep(bot, lane, "held-step-out", "move", nil, outLocation, 100)
+	else
+		local creepTarget = nil
+		for _, creep in ipairs(bot:GetNearbyLaneCreeps(math.min(bot:GetAttackRange() + 100, 1600), true) or {}) do
+			if Fu.IsValid(creep) and Fu.CanBeAttacked(creep) and GetUnitToUnitDistance(creep, tower) > reach + 50 then
+				creepTarget = creep
+				break
+			end
+		end
+		if creepTarget ~= nil then
+			act = "creep"
+			bot:Action_AttackUnit(creepTarget, true)
+		else
+			bot:Action_MoveToLocation(bot:GetLocation())
+		end
+	end
+	if DotaTime() >= (bot._heldStepOutLogAt or -999) and not Fu.IsMeepoClone(bot) then
+		bot._heldStepOutLogAt = DotaTime() + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s held-step-out tower=%s dist=%d reach=%d act=%s hp=%.2f",
+				DotaTime(),
+				ShortHeroName(bot),
+				(string.gsub(tower:GetUnitName(), "npc_dota_", "")),
+				math.floor(distance),
+				math.floor(reach),
+				act,
+				Fu.GetHP(bot)
+			)
+		)
+	end
+	return true
+end
 -- Hit the push's T4 directly while no enemy hero is near and it is within the bot's attack range + 300
 -- (PushRules.T4DirectHit; #12 items 86 / 93, game 102 t=1803-1812 and t=1745: at the T4 with no enemy alive the steps
 -- went hit-unit, approach-target, tower-step-out and gather-act in turn, `[SHy-STUCK] path=1292 moved=121`). The T4 is
@@ -4444,14 +4523,31 @@ function Push.T4DirectHitThink(bot, lane)
 	end
 	local distance = GetUnitToUnitDistance(bot, t4)
 	local attackRange = bot:GetAttackRange()
+	local hp = Fu.GetHP(bot)
+	local enemiesAlive = 0
+	for _, playerId in pairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+		if IsHeroAlive(playerId) then
+			enemiesAlive = enemiesAlive + 1
+		end
+	end
+	local alliesNear = 0
+	for _, ally in pairs(bot:GetNearbyHeroes(1600, false, BotMode.None) or {}) do
+		if Fu.IsValidHero(ally) and ally ~= bot and not ally:IsIllusion() then
+			alliesNear = alliesNear + 1
+		end
+	end
 	local hit = PushRules.T4DirectHit({
+		window = Push.AdvantageActive(GetTeam()) or enemiesAlive == 0,
+		alliesNear = alliesNear,
+		gatherWait = Push.GatherWaitHolding(bot),
 		enemiesNear = #(bot:GetNearbyHeroes(1600, true, BotMode.None) or {}),
 		isT4 = PushRules.IsT4Name(t4:GetUnitName()),
 		attackable = Fu.CanBeAttacked(t4) and not Push.HasBackdoorProtect(t4) and not t4:HasModifier(GLYPH_MODIFIER),
 		distance = distance,
 		attackRange = attackRange,
-		towerOnMe = t4:GetAttackTarget() == bot or bot:WasRecentlyDamagedByTower(1),
-		hp = Fu.GetHP(bot),
+		-- The tower step-out's window (PushThink: hit by a tower in the last 2-4s under 60% HP).
+		towerOnMe = t4:GetAttackTarget() == bot or bot:WasRecentlyDamagedByTower(hp < 0.6 and 4 or 1),
+		hp = hp,
 		creepHit = bot:WasRecentlyDamagedByCreep(1),
 	})
 	if not hit then

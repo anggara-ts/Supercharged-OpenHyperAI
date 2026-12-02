@@ -1075,6 +1075,9 @@ T.test("T4 direct hit: in reach with no enemy hero near (game 102 t=1803-1812)",
 	local R = rules()
 	-- Dark Willow t=1807: approach-target badguys_tower4 dist=970, attack range 600 (unverified number, a test value).
 	local s = {
+		window = true,
+		alliesNear = 3,
+		gatherWait = false,
 		enemiesNear = 0,
 		isT4 = true,
 		attackable = true,
@@ -1087,6 +1090,15 @@ T.test("T4 direct hit: in reach with no enemy hero near (game 102 t=1803-1812)",
 	local hit, why = R.T4DirectHit(s)
 	T.ok(hit, "in range + 300: hit")
 	T.eq(why, "hit", "why hit")
+	s.window = false
+	T.eq(select(2, R.T4DirectHit(s)), "no-window", "enemies alive and no window: the push's usual steps")
+	s.window = true
+	s.alliesNear = 0
+	T.eq(select(2, R.T4DirectHit(s)), "alone", "a lone bot keeps the lone-bot rules near their Ancient")
+	s.alliesNear = 3
+	s.gatherWait = true
+	T.eq(select(2, R.T4DirectHit(s)), "wait", "a creep wait holds (Lina t=1808 act=wait why=hold)")
+	s.gatherWait = false
 	s.distance = 970
 	T.eq(select(2, R.T4DirectHit(s)), "far", "970 against 600 + 300: walk first")
 	s.distance = 850
