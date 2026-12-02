@@ -281,7 +281,7 @@ local function EndClaim(state, lane, claim, why, now)
 	pcall(
 		print,
 		string.format(
-			"[SHy-FARM] t=%.0f %s wave-result lane=%s tier=%d cleared=%s towerHit=%d why=%s lasted=%.0f how=%s kind=%s busyMode=%s",
+			"[SHy-FARM] t=%.0f %s wave-result lane=%s tier=%d cleared=%s towerHit=%d why=%s lasted=%.0f how=%s kind=%s busyMode=%s arrived=%.0f travelLimit=%.0f atWave=%d",
 			now,
 			claim.byName,
 			LaneName(lane),
@@ -292,7 +292,11 @@ local function EndClaim(state, lane, claim, why, now)
 			now - claim.at,
 			claim.how,
 			tostring(claim.kind),
-			why == "busy" and tostring(claim.busyMode) or "-"
+			why == "busy" and tostring(claim.busyMode) or "-",
+			-- Seconds from the claim to the arrival at the wave (-1: never got there).
+			claim.arrivedAt ~= nil and claim.arrivedAt - claim.at or -1,
+			Rules.TravelLimit(claim.secs),
+			math.floor(math.min(claim.lastAtWave or 99999, 99999))
 		)
 	)
 end
@@ -314,6 +318,11 @@ local function TickClaims(state, waves, enemyCreeps, now)
 			claim.towerHpMin = math.min(claim.towerHpMin or hp, hp)
 		end
 		local atWave = alive and GetUnitToLocationDistance(unit, claim.loc) or math.huge
+		claim.lastAtWave = atWave
+		-- The time limit at the wave starts on arrival (#333, game 102); before that the travel limit runs.
+		if claim.arrivedAt == nil and claim.acked and atWave <= Rules.AT_WAVE then
+			claim.arrivedAt = now
+		end
 		local onJob = alive and OnJob(unit, lane)
 		-- A short other mode keeps the claim with this bot (Rules.BUSY_SECONDS, 10s): its farm desire asks for it
 		-- again, and `wave-claim-resume` shows the bot came back (#333, game 101 item 2).
@@ -341,6 +350,8 @@ local function TickClaims(state, waves, enemyCreeps, now)
 		end
 		local why = Rules.ClaimEnd({
 			age = now - claim.at,
+			arrivedFor = claim.arrivedAt ~= nil and now - claim.arrivedAt or nil,
+			travelLimit = Rules.TravelLimit(claim.secs),
 			acked = claim.acked,
 			alive = alive,
 			onJob = onJob,
@@ -550,6 +561,25 @@ local function FastestText(candidates)
 	return string.format("fastest=%s:%.0fs:%s n=%d", ShortName(best.unit), best.secs, best.how, #candidates)
 end
 
+-- Is the tower being hit by creeps? WasRecentlyDamagedByCreep on a tower (that it answers for a building is
+-- unverified), or its HP lower than at the last scan (Rules.PushPickWorth). Updates the stored HP on every scan.
+local function TowerHitNow(state, lane, tower)
+	state.towerHp = state.towerHp or {}
+	local hp = tower:GetHealth()
+	local last = state.towerHp[lane]
+	state.towerHp[lane] = { hp = hp, name = tower:GetUnitName() }
+	local ok, byCreep = pcall(function()
+		return tower:WasRecentlyDamagedByCreep(2.0)
+	end)
+	if ok and byCreep == true then
+		return true, "creep"
+	end
+	if last ~= nil and last.name == tower:GetUnitName() and hp < last.hp then
+		return true, "hp"
+	end
+	return false, nil
+end
+
 local function Rebuild(state, team, now)
 	local enemyCreeps = LaneCreeps(UNIT_LIST_ENEMY_CREEPS)
 	local ownCreeps = LaneCreeps(UNIT_LIST_ALLIED_CREEPS)
@@ -570,6 +600,10 @@ local function Rebuild(state, team, now)
 	for _, lane in ipairs({ LANE_TOP, LANE_MID, LANE_BOT }) do
 		local wave = waves[lane]
 		local tower, tier = OuterTower(team, lane)
+		local towerHit, towerHitHow = false, nil
+		if tower ~= nil then
+			towerHit, towerHitHow = TowerHitNow(state, lane, tower)
+		end
 		if wave ~= nil and tower ~= nil and state.claims[lane] == nil then
 			local loc = Vector(wave.x, wave.y, 0)
 			local eta = Rules.Eta(GetUnitToLocationDistance(tower, loc), wave.speed)
@@ -600,7 +634,24 @@ local function Rebuild(state, team, now)
 				local candidates = Candidates(state, team, lane, wave.x, wave.y, tower, now, eta, push)
 				-- Nobody who arrives within eta + Rules.ARRIVE_SLACK: the wave is left to the defend mode (why=nobody-in-time).
 				local pick, kind = Rules.PickClaimer(candidates, eta, push)
-				if pick == nil then
+				-- A support out of the push group only for a wave that hurts the tower now (#333, game 102).
+				if kind == "push" and not Rules.PushPickWorth(eta, towerHit) then
+					LogSkip(
+						state,
+						lane,
+						tier,
+						eta,
+						"push-no-hit",
+						now,
+						string.format(
+							"towerHit=%s pickEta<=%d push=%d by=%s",
+							tostring(towerHitHow or false),
+							Rules.PUSH_PICK_ETA,
+							push.size,
+							ShortName(candidates[pick].unit)
+						)
+					)
+				elseif pick == nil then
 					LogSkip(
 						state,
 						lane,

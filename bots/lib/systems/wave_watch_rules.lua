@@ -19,7 +19,12 @@ Rules.ACK_SECONDS = 2 -- the picked bot must take the claim in its farm desire w
 -- it and its farm desire asks for it again (#333, game 101: 7 of 14 claims ended why=busy, some after a short other
 -- mode; it was 6s). A choice, not game data.
 Rules.BUSY_SECONDS = 10
-Rules.CLAIM_MAX = 40 -- a claim ends after this many seconds whatever happened
+-- A claim has two clocks (#333, game 102: 5 timeouts, every one with towerHit=0; Earth Spirit t=929 was picked for a
+-- TP that went out only at t=946, and t=1625 walked 4236; Keeper of the Light t=696 walked 7459): the travel limit,
+-- the claimer's travel seconds plus TRAVEL_SLACK, ends a claim whose bot never gets to the wave (why=late), and
+-- CLAIM_MAX starts when it gets there (atWave within AT_WAVE; why=timeout). Choices, not game data.
+Rules.CLAIM_MAX = 40 -- seconds at the wave
+Rules.TRAVEL_SLACK = 20 -- seconds over the claimer's travel time to get there
 Rules.SKIP_SECONDS = 20 -- a bot that gave up a claim is not picked for that lane again this long
 Rules.AT_WAVE = 1600 -- a claimer this close to the wave is on the job whatever its mode
 Rules.LANE_NEAR = 4500 -- a lane wave this close beats a camp for a core
@@ -208,8 +213,27 @@ function Rules.PushDeepSkip(tier, towerHp, pushTier)
 	return tier == 1 and pushTier ~= nil and pushTier >= 3 and (towerHp or 0) > Rules.PUSH_DEEP_T1_HP
 end
 
+-- The travel limit of a claim: the claimer's travel seconds (Rules.Travel) plus Rules.TRAVEL_SLACK.
+function Rules.TravelLimit(secs)
+	return (secs or 0) + Rules.TRAVEL_SLACK
+end
+
+-- A support out of the team's push group (kind=push) is pulled only for a wave that hurts the tower now (#333, game
+-- 102): the tower was hit by creeps in the last scan (towerHit), or the wave reaches its range within PUSH_PICK_ETA
+-- seconds. Of game 102's eight push picks, the one at eta=0 (Spirit Breaker t=1084, top T2) saw the tower lose 661
+-- HP; the seven at eta 3-12 saw it lose nothing, and in the three that timed out (t=929, 1173, 1355) the tower lost
+-- nothing in 40s with the wave not cleared, so the wave never reached it (the eta assumes it walks on; our next wave
+-- meets it first, likely, not traced). It applies to the
+-- claimed tower, T1 or T2. A choice, not game data.
+Rules.PUSH_PICK_ETA = 2
+function Rules.PushPickWorth(eta, towerHit)
+	return towerHit == true or (eta or math.huge) <= Rules.PUSH_PICK_ETA
+end
+
 -- Why a claim ends now (nil: it goes on). s = {
 --   age        seconds since it was made
+--   arrivedFor seconds since the claimer first got within Rules.AT_WAVE of the wave (nil: not yet)
+--   travelLimit  seconds it has to get there (Rules.TravelLimit; nil: CLAIM_MAX)
 --   acked      the claimer took it in its farm desire
 --   alive      the claimer is alive
 --   onJob      the claimer is in farm mode or defends this lane
@@ -220,7 +244,7 @@ end
 --   towerAlive the tower the wave walks to still stands
 --   seen       enemy heroes seen at the wave
 -- }
--- Reasons: cleared | tower-lost | dead | no-ack | busy | heroes | timeout.
+-- Reasons: cleared | tower-lost | dead | no-ack | busy | heroes | late | timeout.
 function Rules.ClaimEnd(s)
 	if not s.alive then
 		return "dead"
@@ -243,8 +267,12 @@ function Rules.ClaimEnd(s)
 	if not s.onJob and (s.atWave or math.huge) > Rules.AT_WAVE and (s.busyFor or 0) >= Rules.BUSY_SECONDS then
 		return "busy"
 	end
-	if (s.age or 0) >= Rules.CLAIM_MAX then
-		return "timeout"
+	if s.arrivedFor ~= nil then
+		if s.arrivedFor >= Rules.CLAIM_MAX then
+			return "timeout"
+		end
+	elseif (s.age or 0) >= (s.travelLimit or Rules.CLAIM_MAX) then
+		return "late"
 	end
 	return nil
 end

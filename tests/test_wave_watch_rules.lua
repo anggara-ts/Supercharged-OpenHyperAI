@@ -199,7 +199,7 @@ T.test("PushDeepSkip: a healthy T1 keeps its wave while the team pushes a T3 or 
 	T.eq(R.PushDeepSkip(1, 0.9, nil), false, "no team push")
 end)
 
-T.test("ClaimEnd: cleared, ack, busy, heroes, timeout", function()
+T.test("ClaimEnd: cleared, ack, busy, heroes, late, timeout", function()
 	local R = rules()
 	local base = function(over)
 		local s = {
@@ -234,7 +234,53 @@ T.test("ClaimEnd: cleared, ack, busy, heroes, timeout", function()
 	T.eq(R.ClaimEnd(base({ onJob = false, busyFor = 11, atWave = 800 })), nil, "at the wave: still on it")
 	T.eq(R.ClaimEnd(base({ seen = 1 })), "heroes", "enemy heroes came, claimer far")
 	T.eq(R.ClaimEnd(base({ seen = 1, atWave = 500 })), nil, "enemy heroes came, claimer already there")
-	T.eq(R.ClaimEnd(base({ age = 41 })), "timeout", "40s")
+	T.eq(R.ClaimEnd(base({ age = 41, arrivedFor = 41 })), "timeout", "40s at the wave")
+	T.eq(R.ClaimEnd(base({ age = 41 })), "late", "never got there, no travel limit given: 40s")
+end)
+
+-- Game 102: 5 claims timed out after 40s, every one with towerHit=0; Earth Spirit t=929 TP'd only at t=946, t=1625
+-- walked 4236, Keeper of the Light t=696 walked 7459. The 40s now start on arrival; before that the travel limit runs.
+T.test("ClaimEnd: the time limit starts on arrival, a travel limit before it (#333, game 102)", function()
+	local R = rules()
+	local function s(age, arrivedFor, travelLimit)
+		return {
+			age = age,
+			arrivedFor = arrivedFor,
+			travelLimit = travelLimit,
+			acked = true,
+			alive = true,
+			onJob = true,
+			busyFor = 0,
+			atWave = arrivedFor ~= nil and 800 or 3000,
+			creepsLeft = 4,
+			towerAlive = true,
+			visible = true,
+			seen = 0,
+		}
+	end
+	-- Keeper t=696: a 7459 walk at about 300 is 25s; the travel limit is 45s.
+	local limit = R.TravelLimit(7459 / 300)
+	T.near(limit, 7459 / 300 + R.TRAVEL_SLACK, 0.001)
+	T.eq(R.ClaimEnd(s(40, nil, limit)), nil, "40s on the way, under the travel limit: goes on")
+	T.eq(R.ClaimEnd(s(46, nil, limit)), "late", "past the travel limit without arriving")
+	-- Arrived at 30s: 40s at the wave from there.
+	T.eq(R.ClaimEnd(s(60, 30, limit)), nil, "30s at the wave")
+	T.eq(R.ClaimEnd(s(71, 41, limit)), "timeout", "41s at the wave")
+	-- An arrived claimer is not ended by the travel limit.
+	T.eq(R.ClaimEnd(s(80, 10, 30)), nil, "past the travel limit but at the wave")
+end)
+
+-- Game 102: a support left the push for 8 waves; only the one at eta=0 (Spirit Breaker t=1084, top T2) cost the
+-- tower HP (661). The 7 at eta 3-12 cost nothing, and the timeouts (t=929, 1173, 1355) never reached the tower.
+T.test("PushPickWorth: a push support only for a wave that hurts the tower now (#333, game 102)", function()
+	local R = rules()
+	T.eq(R.PushPickWorth(0, false), true, "t=1084: at the tower")
+	T.eq(R.PushPickWorth(2, false), true, "in range within 2s")
+	T.eq(R.PushPickWorth(10, false), false, "t=929: 10s away, the tower not hit")
+	T.eq(R.PushPickWorth(12, true), true, "the tower is being hit already")
+	T.eq(R.PushPickWorth(nil, false), false, "no eta")
+	local src = T.read("bots/lib/systems/wave_watch.lua")
+	T.ok(string.find(src, '"push-no-hit"', 1, true) ~= nil, "the wave-skip reason")
 end)
 
 T.test("PreferLaneOverCamp: a real wave nobody farms, within reach", function()
