@@ -269,6 +269,38 @@ function TpHoldRules.RetreatTpDies(hp, lossRate, channel)
 	return ttd < (channel or TpHoldRules.TP_CHANNEL) + TpHoldRules.DIES_MARGIN, ttd
 end
 
+-- A retreat TP into a burst (#328, game 103 fix): at 5:36 Huskar's 撤退:2 TP went out at hp 0.27 with Sniper and Dark
+-- Willow hitting him, and he died at 5:39 inside the channel. The measured loss rate (RetreatTpDies) read too low:
+-- his regen hid it (Berserker's Blood: health regen up to 25-70% of Strength as HP drops, datafeed hero 59). With 2+
+-- enemy heroes hitting and HP under BURST_HP, the TP also needs the bot to outlive the channel against what those
+-- heroes deal in it: burst = their GetEstimatedDamageToTarget over window seconds (the channel plus the margin),
+-- minus the bot's own regen.
+-- hpShare: HP share now; hp: HP now; hitting: enemy heroes that hit the bot lately; burst: their estimated damage over
+-- window seconds; regen: the bot's HP regen per second. Returns whether the bot dies first, and the time to die
+-- (math.huge when the rule does not apply or the burst does not beat the regen).
+TpHoldRules.BURST_HP = 0.3
+TpHoldRules.BURST_HITTERS = 2
+function TpHoldRules.RetreatTpBurstDies(hpShare, hp, hitting, burst, window, regen)
+	if (hitting or 0) < TpHoldRules.BURST_HITTERS or (hpShare or 1) >= TpHoldRules.BURST_HP or hp == nil then
+		return false, math.huge
+	end
+	if window == nil or window <= 0 then
+		return false, math.huge
+	end
+	local rate = (burst or 0) / window - (regen or 0)
+	if rate <= 0 then
+		return false, math.huge
+	end
+	local ttd = hp / rate
+	return ttd < TpHoldRules.TP_CHANNEL + TpHoldRules.DIES_MARGIN, ttd
+end
+
+-- A defend TP behind a T3 or a T4 counts enemy heroes (seen in the last LAST_SEEN_AGE seconds) and ours (there or
+-- teleporting there) this far from the landing (#328, game 103 fix): at 34:49 Spirit Breaker and Huskar TP'd behind the
+-- top T4 reading 0 enemy heroes within 1800 while the five Radiant heroes stood about 2400 away; they reached the
+-- landing 4s later. 3000 is a choice: a few seconds' walk, inside the base.
+TpHoldRules.BASE_COUNT_RADIUS = 3000
+
 -- A defend TP is held below this HP share while 3+ enemy heroes are counted at the defended tower and fewer of ours
 -- (#328, game 102 t=1189: Huskar at hp 0.59 TP'd to the bottom T3 with 3 enemy heroes there and none of ours, dead at
 -- t=1196). The 0.75 line is a choice from the game 102 team review.

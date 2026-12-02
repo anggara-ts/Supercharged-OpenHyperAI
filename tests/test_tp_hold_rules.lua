@@ -293,10 +293,46 @@ T.test("tp skip: a retreat TP the bot does not live through (#328, game 102 6:06
 	T.eq(R.RETREAT_REASONS["撤退:3"], true)
 	T.eq(R.RETREAT_REASONS["撤退:1"], nil, "no enemy near: not checked")
 	local src = T.read("bots/ability_item_usage_generic.lua")
-	T.ok(string.find(src, "tp-skip why=dies reason=%s ttd=%.1f", 1, true) ~= nil, "logged")
+	T.ok(string.find(src, "tp-skip why=%s reason=%s ttd=%.1f", 1, true) ~= nil, "logged")
+	T.ok(string.find(src, 'local skipWhy = "dies"', 1, true) ~= nil, "why=dies by default")
 	T.ok(string.find(src, "TpHoldRules.RetreatTpDies(hpNow, rate, channel)", 1, true) ~= nil, "the wrapper asks")
 	-- A rooted bot never gets to the retreat TP: the gates close the TP rule.
 	T.ok(string.find(src, "or bot:IsRooted()", 1, true) ~= nil, "TpGatesClosed checks the root")
+end)
+
+T.test("tp hold: a retreat TP into a burst from 2+ heroes waits (#328, game 103 fix, 5:36 Huskar)", function()
+	local R = rules()
+	-- Huskar at hp 0.27 (about 270 of 1000), Sniper and Dark Willow hitting: their estimate over 3.5s beats his regen.
+	local dies, ttd = R.RetreatTpBurstDies(0.27, 270, 2, 600, 3.5, 8)
+	T.eq(dies, true, "dies inside the channel: " .. ttd)
+	-- The same burst from one hero: the burst rule does not apply.
+	T.eq((R.RetreatTpBurstDies(0.27, 270, 1, 600, 3.5, 8)), false, "one hero hitting")
+	-- At 0.30 or more: not this rule.
+	T.eq((R.RetreatTpBurstDies(0.30, 300, 2, 600, 3.5, 8)), false, "hp 0.30")
+	-- A small burst the regen outpaces: the TP goes.
+	local small, smallTtd = R.RetreatTpBurstDies(0.27, 270, 2, 20, 3.5, 8)
+	T.eq(small, false, "regen beats the burst")
+	T.eq(smallTtd, math.huge)
+	-- Enough HP for the channel and the margin: the TP goes.
+	T.eq((R.RetreatTpBurstDies(0.27, 270, 2, 210, 3.5, 0)), false, "4.5s to live")
+	T.eq((R.RetreatTpBurstDies(0.27, 270, 2, 600, 0, 0)), false, "no window")
+	local src = T.read("bots/ability_item_usage_generic.lua")
+	T.ok(
+		string.find(src, "TpHoldRules.RetreatTpBurstDies(Fu.GetHP(bot), hpNow, hitting, burst, window, regen)", 1, true)
+			~= nil,
+		"the wrapper asks"
+	)
+	T.ok(string.find(src, 'dies, ttd, skipWhy = true, burstTtd, "burst"', 1, true) ~= nil, "why=burst")
+end)
+
+T.test("tp hold: a defend TP behind a T3 or T4 counts within 3000 (#328, game 103 fix, 34:49)", function()
+	local R = rules()
+	T.eq(R.BASE_COUNT_RADIUS, 3000)
+	T.ok(R.BASE_COUNT_RADIUS > 1800, "wider than the lone-into count")
+	local src = T.read("bots/ability_item_usage_generic.lua")
+	T.ok(string.find(src, "if defendLane ~= nil and (aimTier or 0) >= 3 then", 1, true) ~= nil, "T3 / T4 landings")
+	T.ok(string.find(src, 'Usage.TpTimed("tp:hold", TpHoldReason, target, countRadius)', 1, true) ~= nil, "passed on")
+	T.ok(string.find(src, '"base-lone-into-"', 1, true) ~= nil, "its own why")
 end)
 
 T.test(

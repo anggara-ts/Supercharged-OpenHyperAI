@@ -7432,25 +7432,27 @@ end
 -- - a lone TP into 3+ enemy heroes waits until 2 allies are there or teleporting there (Night
 --   Stalker t=1449 "go to the teamfight", the moment Meepo died there).
 -- TPs to the fountain (retreat) are never held.
--- The lone-TP count at a TP target: enemy heroes last seen within 1800, and our heroes there or teleporting there
--- (within 2500), the bot not counted.
-function Usage.TpHoldCount(target)
+-- The lone-TP count at a TP target: enemy heroes last seen within 1800 (radius: a wider count, see
+-- TpHoldRules.BASE_COUNT_RADIUS), and our heroes there or teleporting there (within 2500, or the wider radius), the bot
+-- not counted.
+function Usage.TpHoldCount(target, radius)
+	radius = radius or 1800
 	-- #328, game 101 t=1744: heroes last seen up to TpHoldRules.LAST_SEEN_AGE (10s) ago count too.
 	local enemies = #Fu.GetLastSeenEnemiesNearLoc(
 		target,
-		1800,
+		radius,
 		require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules").LAST_SEEN_AGE
 	)
 	local allies = 0
 	if enemies < 3 then
 		return enemies, allies
 	end
-	for _, ally in ipairs(Fu.GetAlliesNearLoc(target, 1800)) do
+	for _, ally in ipairs(Fu.GetAlliesNearLoc(target, radius)) do
 		if ally ~= bot then
 			allies = allies + 1
 		end
 	end
-	for _, playerId in ipairs(Fu.Utils.GetAllyIdsInTpToLocation(target, 2500)) do
+	for _, playerId in ipairs(Fu.Utils.GetAllyIdsInTpToLocation(target, math.max(2500, radius))) do
 		if playerId ~= bot:GetPlayerID() then
 			allies = allies + 1
 		end
@@ -7551,7 +7553,9 @@ function Usage.LogDefendTpAim()
 	end
 	bot._defendTpAimLine = nil
 end
-local function TpHoldReason(target)
+-- countRadius: the lone-into count's radius (nil: 1800; a base defend TP passes TpHoldRules.BASE_COUNT_RADIUS and its
+-- holds read why=base-lone-into-N).
+local function TpHoldReason(target, countRadius)
 	local ok, targetX, targetY = pcall(function()
 		return target.x, target.y
 	end)
@@ -7566,6 +7570,7 @@ local function TpHoldReason(target)
 	-- is still lone (TpHoldRules.StickyNext). The why says which: "+renew" (counted lone again) or "+kept" (not lone
 	-- now, the hold runs out at its old time).
 	local TpHoldRules = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules")
+	local holdPrefix = (countRadius or 1800) > 1800 and "base-lone-into-" or "lone-into-"
 	local ancient = GetAncient(team)
 	local ancientDying = ancient ~= nil
 		and Fu.GetHP(ancient) < 0.4
@@ -7574,12 +7579,12 @@ local function TpHoldReason(target)
 		bot._tpHoldUntil = nil
 	end
 	if TpHoldRules.Sticky(now, bot._tpHoldUntil, bot._tpHoldX, bot._tpHoldY, targetX, targetY) then
-		local enemiesNow, alliesNow = Usage.TpHoldCount(target)
+		local enemiesNow, alliesNow = Usage.TpHoldCount(target, countRadius)
 		local renewed
 		bot._tpHoldUntil, renewed =
 			TpHoldRules.StickyNext(now, bot._tpHoldUntil, TpHoldRules.Lone(enemiesNow, alliesNow))
 		if renewed then
-			bot._tpHoldWhy = "lone-into-" .. enemiesNow
+			bot._tpHoldWhy = holdPrefix .. enemiesNow
 		end
 		return (bot._tpHoldWhy or "sticky") .. (renewed and "+renew" or "+kept"), enemiesNow, alliesNow
 	end
@@ -7610,12 +7615,12 @@ local function TpHoldReason(target)
 			return nil
 		end
 	end
-	local enemies, allies = Usage.TpHoldCount(target)
+	local enemies, allies = Usage.TpHoldCount(target, countRadius)
 	if enemies >= 3 then
 		if TpHoldRules.Lone(enemies, allies) and not ancientDying then
 			bot._tpHoldUntil, bot._tpHoldX, bot._tpHoldY = now + TpHoldRules.STICKY_SECONDS, targetX, targetY
-			bot._tpHoldWhy, bot._tpHoldEnemies, bot._tpHoldAllies = "lone-into-" .. enemies, enemies, allies
-			return "lone-into-" .. enemies, enemies, allies
+			bot._tpHoldWhy, bot._tpHoldEnemies, bot._tpHoldAllies = holdPrefix .. enemies, enemies, allies
+			return holdPrefix .. enemies, enemies, allies
 		end
 	end
 	return nil
@@ -7632,6 +7637,7 @@ do
 		-- #328 (maintainer decision, game 101): every defend TP lands behind the defended tower, or on its side away
 		-- from the enemy heroes (Usage.DefendTpAim); the holds below count that landing. Backup-ally (支援队友) and
 		-- team-fight (支援团战) TPs keep their click next to the ally. A landing the bot can walk to is no TP.
+		local aimTier = nil
 		if defendLane ~= nil then
 			local landing, aimPick = Usage.DefendTpAim(defendLane, target)
 			if landing ~= nil then
@@ -7655,6 +7661,7 @@ do
 					return BOT_ACTION_DESIRE_NONE
 				end
 				target = landing
+				aimTier = aimPick ~= nil and aimPick.tier or nil
 				-- #328, game 102 t=1189: Huskar at hp 0.59 TP'd to the bottom T3 with 3 enemy heroes at it and none of
 				-- ours, and died 7s later. Below TpHoldRules.DEFEND_LOW_HP the defend TP waits while 3+ enemy heroes are
 				-- counted at the tower and fewer of ours (not when our Ancient under 40% is there).
@@ -7689,13 +7696,22 @@ do
 				end
 			end
 		end
-		local why, enemies, allies = Usage.TpTimed("tp:hold", TpHoldReason, target)
+		-- #328 (game 103 fix), 34:49: Spirit Breaker and Huskar TP'd behind the top T4 reading 0 enemy heroes within 1800;
+		-- the five Radiant heroes stood about 2400 away and reached the landing 4s later (both dead by 34:59). A defend TP
+		-- behind a T3 or a T4 (the base) counts within TpHoldRules.BASE_COUNT_RADIUS: enemy heroes seen in the last 10s,
+		-- and ours there or teleporting there.
+		local countRadius = nil
+		if defendLane ~= nil and (aimTier or 0) >= 3 then
+			countRadius = TpHoldRules.BASE_COUNT_RADIUS
+		end
+		local why, enemies, allies = Usage.TpTimed("tp:hold", TpHoldReason, target, countRadius)
 		if why == nil then
 			return desire, target, castType, castReason
 		end
 		-- #317: a held defend TP aims 700 behind the lane's outermost tower whose landing is clear (TpHoldRules.PickAim),
 		-- the tier 3 last. Logs [SHy-TP] tp-aim, then tp-retarget.
-		if defendLane ~= nil and string.find(tostring(why), "lone-into", 1, true) ~= nil then
+		-- A base hold (base-lone-into) is not moved to another tower: the lane's T3 landing is the one just counted.
+		if defendLane ~= nil and countRadius == nil and string.find(tostring(why), "lone-into", 1, true) ~= nil then
 			local towerIds = {
 				top = { TOWER_TOP_1, TOWER_TOP_2, TOWER_TOP_3 },
 				mid = { TOWER_MID_1, TOWER_MID_2, TOWER_MID_3 },
@@ -7822,7 +7838,7 @@ end
 -- The bot's own HP is sampled every 0.1s while the TP rule runs (ChargeRules' 0.5-1.5s loss rate; after a gap, the
 -- newest sample up to 4s old). A rooted bot never
 -- gets here: Usage.TpGatesClosed already closes the TP rule while rooted.
--- [SHy-TP] t= <hero> tp-skip why=dies reason= ttd= hp= rate= channel=, at most every 2s.
+-- [SHy-TP] t= <hero> tp-skip why=dies|burst reason= ttd= hp= rate= channel= [hitting= burst= regen=], at most every 2s.
 do
 	local tpRuleDies = Usage.ConsiderItemDesire["item_tpscroll"]
 	Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
@@ -7856,6 +7872,31 @@ do
 		local channel = TpHoldRules.TP_CHANNEL
 		local rate = ChargeRules.LossRate(samples, now, hpNow) or gapRate
 		local dies, ttd = TpHoldRules.RetreatTpDies(hpNow, rate, channel)
+		-- #328 (game 103 fix), 5:36: Huskar's regen hid the loss rate. With 2+ enemy heroes hitting and HP under 0.3, the
+		-- TP also needs the bot to outlive their estimated damage over the channel (TpHoldRules.RetreatTpBurstDies).
+		local skipWhy = "dies"
+		local burstLine = ""
+		if not dies and Fu.GetHP(bot) < TpHoldRules.BURST_HP then
+			local window = channel + TpHoldRules.DIES_MARGIN
+			local hitting, burst = 0, 0
+			for _, enemy in ipairs(bot:GetNearbyHeroes(1600, true, BOT_MODE_NONE) or {}) do
+				if
+					Fu.IsValidHero(enemy)
+					and not Fu.IsSuspiciousIllusion(enemy)
+					and bot:WasRecentlyDamagedByHero(enemy, 2.0)
+				then
+					hitting = hitting + 1
+					burst = burst + (enemy:GetEstimatedDamageToTarget(true, bot, window, DAMAGE_TYPE_ALL) or 0)
+				end
+			end
+			local regen = bot:GetHealthRegen() or 0
+			local burstDies, burstTtd =
+				TpHoldRules.RetreatTpBurstDies(Fu.GetHP(bot), hpNow, hitting, burst, window, regen)
+			if burstDies then
+				dies, ttd, skipWhy = true, burstTtd, "burst"
+				burstLine = string.format(" hitting=%d burst=%.0f regen=%.1f", hitting, burst, regen)
+			end
+		end
 		if not dies then
 			return desire, target, castType, castReason
 		end
@@ -7864,14 +7905,16 @@ do
 			pcall(
 				print,
 				string.format(
-					"[SHy-TP] t=%.0f %s tp-skip why=dies reason=%s ttd=%.1f hp=%.2f rate=%.0f channel=%.1f",
+					"[SHy-TP] t=%.0f %s tp-skip why=%s reason=%s ttd=%.1f hp=%.2f rate=%.0f channel=%.1f%s",
 					now,
 					(string.gsub(botName, "npc_dota_hero_", "")),
+					skipWhy,
 					tostring(castReason),
 					ttd,
 					Fu.GetHP(bot),
 					rate or 0,
-					channel
+					channel,
+					burstLine
 				)
 			)
 		end
