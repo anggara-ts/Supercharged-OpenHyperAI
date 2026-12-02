@@ -373,6 +373,42 @@ function RetreatRules.CreepAggroHold(now, holdUntil, start)
 	return false, nil, false
 end
 
+-- Huskar's HP rewrite (mode_retreat_generic.lua, Berserker's Blood level 3+): HP above 0.2 with HP regen above 30 reads
+-- as full HP ("regen"), and HP under 0.3 with an Armlet and no enemy hero within 1600 too ("armlet"). Game 105, 22:49-
+-- 22:54: Huskar's retreat read desire 0.00 at hp 0.25 (the full-HP formula's answer) right after a duel leave and a
+-- retreat hold, he went back to push mid at hp 0.27 and 0.09 with no enemy hero within 1600, and Sniper's Assassinate
+-- killed him from 1877 away. Now no rewrite for HUSKAR_REWRITE_WAIT seconds after a retreat or a leave, nor while an
+-- enemy hero was seen within HUSKAR_REWRITE_SEEN in the last HUSKAR_REWRITE_WAIT seconds. Both numbers are the game
+-- 105 review's choice. The enemy-seen block applies only outside the attack mode (the lead's choice, pending the
+-- maintainer): low HP is when Berserker's Blood is strongest, so a fight Huskar is in keeps the full-HP read, while the
+-- game 105 death (push mode) is still covered. The after-retreat wait applies in every mode.
+--   hp, regen      the HP ratio and HP regen per second; armlet: he holds item_armlet
+--   enemiesNear    enemy heroes within 1600 (the retreat mode's count)
+--   sinceRetreat   seconds since the last retreat or leave (nil: none); seenNear: enemy heroes seen within 2000 in 5s
+--   attacking      the bot's active mode is BOT_MODE_ATTACK (no enemy-seen block then)
+-- Returns rewrite (true: read as full HP), why ("regen", "armlet"; nil: the rule does not apply), block (nil, or
+-- "recent-retreat", "enemy-seen").
+RetreatRules.HUSKAR_REWRITE_WAIT = 5
+RetreatRules.HUSKAR_REWRITE_SEEN = 2000
+function RetreatRules.HuskarHpRewrite(hp, regen, armlet, enemiesNear, sinceRetreat, seenNear, attacking)
+	local why = nil
+	if (hp or 0) > 0.2 and (regen or 0) > 30 then
+		why = "regen"
+	elseif (hp or 1) < 0.3 and (enemiesNear or 0) == 0 and armlet then
+		why = "armlet"
+	end
+	if why == nil then
+		return false, nil, nil
+	end
+	if sinceRetreat ~= nil and sinceRetreat < RetreatRules.HUSKAR_REWRITE_WAIT then
+		return false, why, "recent-retreat"
+	end
+	if (seenNear or 0) > 0 and not attacking then
+		return false, why, "enemy-seen"
+	end
+	return true, why, nil
+end
+
 -- The Aegis carrier stays (game 103 fix, #330): at 35:12-35:18 Death Prophet held the Aegis in a window with three
 -- Radiant heroes dead and the creep-low retreat walked her out from under our T4's hits; the Aegis expired unused at
 -- about 39:09. While the bot holds item_aegis and its HP ratio is above AEGIS_STAY_HP, the creep / tower low retreat
@@ -431,42 +467,6 @@ function RetreatRules.HardRetreatOutnumbered(allies, visible, recent, hp, hit, s
 		return allies <= 1 and pressure >= 2 or pressure >= allies + 1 and not stronger
 	end
 	return hit and visible >= allies + 2 and not stronger
-end
-
--- Huskar's HP rewrite (mode_retreat_generic.lua, Berserker's Blood level 3+): HP above 0.2 with HP regen above 30 reads
--- as full HP ("regen"), and HP under 0.3 with an Armlet and no enemy hero within 1600 too ("armlet"). Game 105, 22:49-
--- 22:54: Huskar's retreat read desire 0.00 at hp 0.25 (the full-HP formula's answer) right after a duel leave and a
--- retreat hold, he went back to push mid at hp 0.27 and 0.09 with no enemy hero within 1600, and Sniper's Assassinate
--- killed him from 1877 away. Now no rewrite for HUSKAR_REWRITE_WAIT seconds after a retreat or a leave, nor while an
--- enemy hero was seen within HUSKAR_REWRITE_SEEN in the last HUSKAR_REWRITE_WAIT seconds. Both numbers are the game
--- 105 review's choice. The enemy-seen block applies only outside the attack mode (the lead's choice, pending the
--- maintainer): low HP is when Berserker's Blood is strongest, so a fight Huskar is in keeps the full-HP read, while the
--- game 105 death (push mode) is still covered. The after-retreat wait applies in every mode.
---   hp, regen      the HP ratio and HP regen per second; armlet: he holds item_armlet
---   enemiesNear    enemy heroes within 1600 (the retreat mode's count)
---   sinceRetreat   seconds since the last retreat or leave (nil: none); seenNear: enemy heroes seen within 2000 in 5s
---   attacking      the bot's active mode is BOT_MODE_ATTACK (no enemy-seen block then)
--- Returns rewrite (true: read as full HP), why ("regen", "armlet"; nil: the rule does not apply), block (nil, or
--- "recent-retreat", "enemy-seen").
-RetreatRules.HUSKAR_REWRITE_WAIT = 5
-RetreatRules.HUSKAR_REWRITE_SEEN = 2000
-function RetreatRules.HuskarHpRewrite(hp, regen, armlet, enemiesNear, sinceRetreat, seenNear, attacking)
-	local why = nil
-	if (hp or 0) > 0.2 and (regen or 0) > 30 then
-		why = "regen"
-	elseif (hp or 1) < 0.3 and (enemiesNear or 0) == 0 and armlet then
-		why = "armlet"
-	end
-	if why == nil then
-		return false, nil, nil
-	end
-	if sinceRetreat ~= nil and sinceRetreat < RetreatRules.HUSKAR_REWRITE_WAIT then
-		return false, why, "recent-retreat"
-	end
-	if (seenNear or 0) > 0 and not attacking then
-		return false, why, "enemy-seen"
-	end
-	return true, why, nil
 end
 
 return RetreatRules

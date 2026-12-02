@@ -1024,9 +1024,6 @@ function GetDesire()
 		bot._outnumberedLeaveUntil = nil
 		bot._creepLowTpDropped = nil
 	end
-	if now - (bot._retreatDesireAt or -999) > 1.5 then
-		bot._retreatResumeAt = now
-	end
 	-- Game 105 fix (#330): the last time a retreat or a leave was live, for Huskar's full-HP read
 	-- (RetreatRules.HuskarHpRewrite). The hold fields are cleared when their hold ends, so the time is kept here, on
 	-- every think (the Huskar rule sits behind early returns). Live: the duel leave lift, the outnumbered-leave,
@@ -1042,6 +1039,9 @@ function GetDesire()
 			and now - bot._retreatHeldDesire.startedAt <= 2
 	then
 		bot._bbRewriteHoldAt = now
+	end
+	if now - (bot._retreatDesireAt or -999) > 1.5 then
+		bot._retreatResumeAt = now
 	end
 	if ShouldSkipBotThink(GetBot()) then
 		return 0
