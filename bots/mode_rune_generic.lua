@@ -584,12 +584,37 @@ function RuneMode.WaterWalk()
 			for _, id in ipairs(spotOrder) do
 				local key = spawnTime .. ":" .. id
 				local loc = GetRuneSpawnLocation(id)
+				local allowed, skipWhy = false, nil
 				if
 					not bot._waterDone[key]
 					-- Not the hero who just planted the early mid ward: he goes behind his T1 and to lane.
 					and not (spawnTime == 0 and bot._earlyWardPlantedAt ~= nil)
 					and GetUnitToLocationDistance(bot, loc) <= 2200
 					and RuneMode.IsTheClosestAlly(bot, loc)
+				then
+					-- #32, game 102: at the horn only the own spot, and not while a ward trip runs (ward mode active).
+					allowed, skipWhy =
+						RuneRules.RiverWalkAllowed(spawnTime, id == spotOrder[1], bot:GetActiveMode() == BOT_MODE_WARD)
+					-- [SHy-RUNE] river-walk-skip why=not-own|ward-trip spot= dist= spawn= mode=: once per spawn, spot and bot.
+					if not allowed and not bot._waterDone[key .. ":skip"] then
+						bot._waterDone[key .. ":skip"] = true
+						pcall(
+							print,
+							string.format(
+								"[SHy-RUNE] t=%.0f %s river-walk-skip why=%s spot=%d dist=%d spawn=%d mode=%s",
+								now,
+								(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+								tostring(skipWhy),
+								id,
+								GetUnitToLocationDistance(bot, loc),
+								spawnTime,
+								ModeTag(bot:GetActiveMode())
+							)
+						)
+					end
+				end
+				if
+					allowed
 					and #(Fu.GetEnemiesNearLoc(loc, 1000) or {}) <= #(Fu.GetAlliesNearLoc(loc, 1000) or {}) + 1
 				then
 					bot._waterDone[key] = true

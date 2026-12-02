@@ -228,6 +228,24 @@ function RuneRules.RiverSpotOrder(isDire, top, bottom)
 	return { top, bottom }
 end
 
+-- May this bot start the river walk to this spot (#32, game 102, -0:08)? Zeus (Dire pos 5), in ward mode on the way to
+-- his mid ward, was picked for Radiant's top spot (`river-walk-pick spot=0 own=0`) with Lina picking it the same second,
+-- and left at 0.11 HP after a 3v1. At the horn (spawnTime 0) only the team's own spot (RiverSpotOrder's first: Radiant
+-- top, Dire bottom), and not while a ward trip runs. The 2:00 / 4:00 water runes keep both spots.
+-- Returns true, or false and why= ("not-own" | "ward-trip").
+function RuneRules.RiverWalkAllowed(spawnTime, isOwnSpot, inWardTrip)
+	if spawnTime ~= 0 then
+		return true
+	end
+	if not isOwnSpot then
+		return false, "not-own"
+	end
+	if inWardTrip then
+		return false, "ward-trip"
+	end
+	return true
+end
+
 -- A takeover claims the rune for the team (#32, game 069 40:18-40:22: during a Roshan take Vengeful Spirit took a rune
 -- over from Puck, Puck took it back from her, then Zeus from her: each takeover lost to the Roshan mode, nobody picked it
 -- up). Claims are shared by the team's bots (this module is one table per team VM), keyed by team and rune id: an

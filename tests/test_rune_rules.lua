@@ -425,6 +425,21 @@ T.test("rune rules: the team's own river spot first", function()
 	T.eq(R.RiverSpotOrder(true, top, bottom)[2], top, "Dire: then top")
 end)
 
+T.test("rune rules: the horn river walk only to the own spot and not on a ward trip (game 102)", function()
+	local R = load()
+	-- Game 102, -0:08: Zeus (Dire), in ward mode, was picked for Radiant's top spot (own=0).
+	local ok, why = R.RiverWalkAllowed(0, false, true)
+	T.eq(ok, false, "horn, the other team's spot")
+	T.eq(why, "not-own")
+	ok, why = R.RiverWalkAllowed(0, true, true)
+	T.eq(ok, false, "horn, own spot, ward trip running")
+	T.eq(why, "ward-trip")
+	T.eq(R.RiverWalkAllowed(0, true, false), true, "horn, own spot")
+	-- The 2:00 / 4:00 water runes keep both spots, ward trip or not.
+	T.eq(R.RiverWalkAllowed(120, false, false), true, "2:00, the other spot")
+	T.eq(R.RiverWalkAllowed(240, false, true), true, "4:00, the other spot on a ward trip")
+end)
+
 T.test("rune rules: a failed river pick-up lets go of the spot (game 080)", function()
 	local R = load()
 	-- Game 080, 0:01.7: Winter Wyvern on the bottom spot (dist 0), `river-pickup-try id=1 worked=no`, rune still up.
