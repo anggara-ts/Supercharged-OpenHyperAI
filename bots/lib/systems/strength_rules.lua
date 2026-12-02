@@ -203,6 +203,13 @@ end
 -- The hold clock runs from the arrival, so the walk does not eat the window; gatherSeconds without an arrival ends
 -- it, and a target still losing HP at the end of the hold gets up to extendSeconds more. Our ultimates are not
 -- checked here: they are cast in the fight the push starts. Returns the end reason or nil.
+-- A strength-push target whose hold clock runs from the high-ground go (StrengthRules.EndWhy state.highGround): a tier 3
+-- tower, or tier 4 (barracks, T4, Ancient; strength_push.lua LaneTarget). Game 105 fix A.3: at t=1613 a strength push
+-- on badguys_tower3_mid got its go at t=1637 and ended why=timeout at t=1658 (hgGo=21: the clock had run from the
+-- arrival); Earth Spirit and Death Prophet died at that T3 at t=1675-1682.
+function StrengthRules.HighGroundTier(tier)
+	return (tier or 0) >= 3
+end
 function StrengthRules.EndWhy(state, now, i)
 	if not i.targetAlive then
 		return "building-down"

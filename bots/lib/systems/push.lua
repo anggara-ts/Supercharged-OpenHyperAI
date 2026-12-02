@@ -335,11 +335,11 @@ end
 -- [SHy-PUSH] aegis-stay why=own-hp|retreat-tp (#12, game 103): the Aegis holder stayed in the advantage window where the
 -- own-HP cap or a retreat TP would have sent it home. Once per 10s per bot and why.
 function Push.LogAegisStay(bot, why)
-	bot._aegisStayLogAt = bot._aegisStayLogAt or {}
-	if DotaTime() < (bot._aegisStayLogAt[why] or -999) or Fu.IsMeepoClone(bot) then
+	bot._aegisStayPushLogAt = bot._aegisStayPushLogAt or {}
+	if DotaTime() < (bot._aegisStayPushLogAt[why] or -999) or Fu.IsMeepoClone(bot) then
 		return
 	end
-	bot._aegisStayLogAt[why] = DotaTime() + 10
+	bot._aegisStayPushLogAt[why] = DotaTime() + 10
 	local adv = advantageByTeam[GetTeam()] or {}
 	pcall(
 		print,
@@ -358,7 +358,13 @@ end
 -- under which its push is capped, or nil when the hold does not apply.
 -- In any advantage window (game 104 fix 3: a trip held in a dead3 or base window too) the floor is
 -- PushRules.HEAL_TRIP_HELD_HP_ALIVE (PushRules.HealTripHeldHp), so the push walks it back to the window's group.
+-- A bot whose low-HP retreat TP is held (bot._retreatTpHeldUntil, Usage.RetreatTpHeld in ability_item_usage_generic.lua,
+-- game 105 fix A.4): PushRules.RETREAT_TP_HOLD_HP, so the push mode holds it out of the towers' reach
+-- (Push.RetreatTpHeldThink) instead of the retreat walking it home.
 function Push.HealTripHeldFloor(bot, wipeWindow, window)
+	if (wipeWindow or window) and DotaTime() < (bot._retreatTpHeldUntil or -999) then
+		return PushRules.RETREAT_TP_HOLD_HP
+	end
 	if (wipeWindow or window) and DotaTime() < (bot._healTripHeldUntil or -999) then
 		return PushRules.HealTripHeldHp(wipeWindow)
 	end
@@ -465,6 +471,7 @@ local function WindowLane(bot, lane, adv)
 		end
 	end
 	if why ~= nil then
+		local prevTarget = adv.laneTarget
 		adv.laneTarget, adv.baseFirstTarget = hintTarget or getLaneTargetBuilding(adv.lane), nil
 		if adv.lane ~= was and not Fu.IsMeepoClone(bot) then
 			pcall(
@@ -482,6 +489,8 @@ local function WindowLane(bot, lane, adv)
 				)
 			)
 		end
+		-- No enemy T4 standing: the Ancient at once, with its line (Push.WindowPickNoT4, game 105 fix A.7).
+		Push.WindowPickNoT4(adv, prevTarget)
 	end
 	Push.WindowBaseFirstT4(bot, adv)
 	return adv.lane
@@ -2465,6 +2474,13 @@ local function FinishHoldDesire(bot, lane, desire)
 		if blockSeconds > 0 then
 			bot._finishBlock = { tower = tower, untilAt = now + blockSeconds, why = why, logged = false }
 		end
+		-- A stronger team or the enemies' damage: the push stays down for a few seconds on every lane
+		-- (FinishDropOutDesire, game 105 fix A.2).
+		if PushRules.FinishDropOut(why) then
+			bot._finishDropOutUntil = now + PushRules.FINISH_DROP_OUT_SECONDS
+			bot._finishDropOutWhy = why
+			bot._finishDropOutLogged = false
+		end
 		if why == "tanking" then
 			-- Out of the tower's reach: the laning mode's tower exit walks there for 1.5s (#71,
 			-- mode_laning_generic.lua TowerExit).
@@ -2531,6 +2547,35 @@ local function FinishHoldDesire(bot, lane, desire)
 		desire = 0.9
 	end
 	return desire
+end
+-- After a finish-drop why=stronger or why=outdamaged (PushRules.FinishDropOut, #12 game 105 fix A.2: the dropped bots
+-- stayed in push mode at the tower; Dire's TA, Zeus and Spirit Breaker died at 20:50-21:05 after their drops, Huskar
+-- in push_mid at hp 0.14 13s after his t=1361 drop) the push desire stays under PushRules.FINISH_DROP_OUT_CAP for
+-- PushRules.FINISH_DROP_OUT_SECONDS on every lane, so the bot leaves the tower's fight. Line (once per drop):
+-- [SHy-PUSH] finish-drop-out why= lane= desire= left= hp=.
+local function FinishDropOutDesire(bot, lane, desire)
+	local now = DotaTime()
+	if now >= (bot._finishDropOutUntil or -999) or desire <= PushRules.FINISH_DROP_OUT_CAP then
+		return desire
+	end
+	if not bot._finishDropOutLogged and not Fu.IsMeepoClone(bot) then
+		bot._finishDropOutLogged = true
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s finish-drop-out why=%s lane=%s desire=%.2f->%.2f left=%.1f hp=%.2f",
+				now,
+				ShortHeroName(bot),
+				tostring(bot._finishDropOutWhy),
+				tostring(lane),
+				desire,
+				PushRules.FINISH_DROP_OUT_CAP,
+				bot._finishDropOutUntil - now,
+				Fu.GetHP(bot)
+			)
+		)
+	end
+	return PushRules.FINISH_DROP_OUT_CAP
 end
 -- Backdoor protection alone (not the Glyph): Push.HasBackdoorProtect counts both.
 function Push.HasBackdoorOnly(building)
@@ -3440,6 +3485,7 @@ function Push.GetPushDesire(bot, lane)
 	bot._pushGate = nil
 	local desire = math.min(Push.GetPushDesireHelper(bot, lane), 1)
 	desire = FinishHoldDesire(bot, lane, desire)
+	desire = FinishDropOutDesire(bot, lane, desire)
 	desire = Push.HgPullOutDesire(bot, lane, desire)
 	GlyphWaitTick(bot)
 	LogPushGate(bot, lane, desire)
@@ -3793,44 +3839,68 @@ end
 -- nil, and Death Prophet started a finish-tower on the tower3_mid she had skipped 4s before). With both T4s down the
 -- target stays the Ancient for the rest of the window (game 104 fix 5). Sets the window's lane target to it. Line (per
 -- team, on the change): [SHy-PUSH] window-target why=no-t4 lane= was= target= from=.
-function Push.WindowFortNoT4(adv)
-	if adv == nil or adv.desire == nil or DotaTime() - (adv.at or -999) > 2 then
-		return nil
-	end
+-- via= (game 105 fix A.7): fort-read (Push.WindowFort found another target) or lane-pick (WindowLane's re-pick).
+function Push.EnemyT4Standing()
 	local enemy = GetOpposingTeam()
-	if
-		Push.IsBuildingStanding(GetTower(enemy, TOWER_BASE_1))
+	return Push.IsBuildingStanding(GetTower(enemy, TOWER_BASE_1))
 		or Push.IsBuildingStanding(GetTower(enemy, TOWER_BASE_2))
-	then
-		return nil
-	end
-	local ancient = GetAncient(enemy)
-	if not Push.IsBuildingStanding(ancient) then
-		return nil
-	end
+end
+local function LogWindowNoT4(adv, was, ancient, via)
 	local wasName = "-"
-	if adv.laneTarget ~= nil and not adv.laneTarget:IsNull() then
+	if was ~= nil and not was:IsNull() then
 		pcall(function()
-			wasName = (string.gsub(adv.laneTarget:GetUnitName(), "npc_dota_", ""))
+			wasName = (string.gsub(was:GetUnitName(), "npc_dota_", ""))
 		end)
 	end
-	adv.laneTarget, adv.baseFirstTarget = ancient, nil
 	local bot = GetBot()
 	if bot ~= nil and not Fu.IsMeepoClone(bot) then
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s window-target why=no-t4 lane=%s was=%s target=%s from=%s",
+				"[SHy-PUSH] t=%.0f %s window-target why=no-t4 lane=%s was=%s target=%s from=%s via=%s",
 				DotaTime(),
 				GetTeam() == TEAM_DIRE and "dire" or "radiant",
 				tostring(adv.lane),
 				wasName,
 				(string.gsub(ancient:GetUnitName(), "npc_dota_", "")),
-				ShortHeroName(bot)
+				ShortHeroName(bot),
+				via
 			)
 		)
 	end
+end
+function Push.WindowFortNoT4(adv)
+	if adv == nil or adv.desire == nil or DotaTime() - (adv.at or -999) > 2 then
+		return nil
+	end
+	if Push.EnemyT4Standing() then
+		return nil
+	end
+	local ancient = GetAncient(GetOpposingTeam())
+	if not Push.IsBuildingStanding(ancient) then
+		return nil
+	end
+	LogWindowNoT4(adv, adv.laneTarget, ancient, "fort-read")
+	adv.laneTarget, adv.baseFirstTarget = ancient, nil
 	return ancient
+end
+-- WindowLane's re-pick when the window's target fell (#12, game 105 fix A.7: at t=1941 the last T4 fell, the
+-- target-down re-pick on lane 2 took badguys_fort itself, so Push.WindowFort returned it before Push.WindowFortNoT4 ran
+-- and window-target why=no-t4 never printed; the window-lane line prints only for a new lane). With no enemy T4
+-- standing: a pick that is the Ancient prints the no-t4 line (via=lane-pick); any other pick (a tier 3 on another lane)
+-- becomes the Ancient through Push.WindowFortNoT4, which prints it.
+function Push.WindowPickNoT4(adv, prevTarget)
+	if adv == nil or Push.EnemyT4Standing() then
+		return
+	end
+	local picked = adv.laneTarget
+	if Push.IsBuildingStanding(picked) and PushRules.IsFortName(picked:GetUnitName()) then
+		if prevTarget ~= picked then
+			LogWindowNoT4(adv, prevTarget, picked, "lane-pick")
+		end
+		return
+	end
+	Push.WindowFortNoT4(adv)
 end
 -- The Ancient can be hit: not invulnerable (a T4 standing) and no backdoor protection. Read on a building that may be
 -- unseen (Fu.CanBeAttacked needs it seen).
@@ -4288,6 +4358,10 @@ function Push.PushThink(bot, lane)
 			end
 		end
 	end
+	-- A bot whose low-HP retreat TP is held does not hit: it holds out of the towers' reach (Push.RetreatTpHeldThink).
+	if Push.RetreatTpHeldThink(bot, lane) then
+		return
+	end
 	-- A bot whose heal trip was held stays out of the towers' reach (Push.HealTripHeldThink), before any held step.
 	if Push.HealTripHeldThink(bot, lane) then
 		return
@@ -4689,6 +4763,77 @@ end
 -- Line (once per 5s per bot): [SHy-PUSH] held-step-out tower= dist= reach= act=out|creep|hold hp=.
 Push.HELD_TOWER_MARGIN = 150
 Push.HELD_TOWER_BAND = 300
+-- A bot whose low-HP retreat TP is held in a window (Usage.RetreatTpHeld, PushRules.RetreatTpHold; #12 game 105 fix
+-- A.4) does not rejoin the hit at that HP: inside an enemy tower's reach + HELD_TOWER_MARGIN it walks out (toward our
+-- fountain); else it walks to RETREAT_HOLD_OFFSET from the window's target toward our fountain (the group's side) when it
+-- is more than RETREAT_HOLD_NEAR from there and that spot is outside every nearby tower's reach + margin, or stands. No
+-- attack order. Returns true while the hold runs (it always gives an order).
+-- Line (once per 5s per bot): [SHy-PUSH] retreat-tp-held act=out|group|hold tower= dist= reach= spotDist= hp=.
+Push.RETREAT_HOLD_OFFSET = 1200
+Push.RETREAT_HOLD_NEAR = 400
+function Push.RetreatTpHeldThink(bot, lane)
+	local now = DotaTime()
+	if now >= (bot._retreatTpHeldUntil or -999) then
+		return false
+	end
+	local towers = {}
+	local tower, reach, distance = nil, 0, math.huge
+	for _, nearbyTower in ipairs(bot:GetNearbyTowers(1600, true) or {}) do
+		if IsStandingTower(nearbyTower) then
+			local towerReach = TowerReach(bot, nearbyTower)
+			towers[#towers + 1] = { unit = nearbyTower, reach = towerReach }
+			local towerDistance = GetUnitToUnitDistance(bot, nearbyTower)
+			if towerDistance - towerReach < distance - reach then
+				tower, reach, distance = nearbyTower, towerReach, towerDistance
+			end
+		end
+	end
+	local act, spotDist = "hold", -1
+	if tower ~= nil and distance < reach + Push.HELD_TOWER_MARGIN then
+		act = "out"
+		bot:Action_MoveToLocation(
+			Fu.AdjustLocationWithOffsetTowardsFountain(tower:GetLocation(), reach + Push.HELD_TOWER_MARGIN + 100)
+		)
+	else
+		local _, _, _, _, groupLoc = Push.AdvantageWindow(GetTeam())
+		local spot = groupLoc ~= nil and Fu.AdjustLocationWithOffsetTowardsFountain(groupLoc, Push.RETREAT_HOLD_OFFSET)
+			or nil
+		if spot ~= nil then
+			spotDist = GetUnitToLocationDistance(bot, spot)
+			for _, t in ipairs(towers) do
+				if GetUnitToLocationDistance(t.unit, spot) < t.reach + Push.HELD_TOWER_MARGIN then
+					spot = nil
+					break
+				end
+			end
+		end
+		if spot ~= nil and spotDist > Push.RETREAT_HOLD_NEAR then
+			act = "group"
+			bot:Action_MoveToLocation(spot)
+		else
+			bot:Action_MoveToLocation(bot:GetLocation())
+		end
+	end
+	if now >= (bot._retreatTpHeldLogAt or -999) and not Fu.IsMeepoClone(bot) then
+		bot._retreatTpHeldLogAt = now + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s retreat-tp-held act=%s tower=%s dist=%d reach=%d spotDist=%d hp=%.2f lane=%s",
+				now,
+				ShortHeroName(bot),
+				act,
+				tower ~= nil and (string.gsub(tower:GetUnitName(), "npc_dota_", "")) or "-",
+				tower ~= nil and math.floor(distance) or -1,
+				math.floor(reach),
+				math.floor(spotDist),
+				Fu.GetHP(bot),
+				tostring(lane)
+			)
+		)
+	end
+	return true
+end
 function Push.HealTripHeldThink(bot, lane)
 	if DotaTime() >= (bot._healTripHeldUntil or -999) then
 		return false

@@ -493,4 +493,15 @@ T.test("strength push: a target inside their base starts its hold clock at the h
 	T.eq(R.EndWhy(state, 1863, i), "timeout", "40s after the go")
 	state.highGround = nil
 	T.eq(R.EndWhy(state, 1831, i), "timeout", "an outer target: the clock runs from the arrival, as before")
+	-- Game 105 fix A.3: a tier 3 tower counts too (t=1613 strength push on badguys_tower3_mid, go at 1637, timeout at
+	-- 1658 with hgGo=21).
+	T.ok(R.HighGroundTier(3), "tier 3: from the go")
+	T.ok(R.HighGroundTier(4), "barracks, T4, Ancient: from the go")
+	T.ok(not R.HighGroundTier(2), "tier 2: from the arrival")
+	T.ok(not R.HighGroundTier(nil), "no tier: from the arrival")
+	local t3 =
+		{ kind = "late-even", startedAt = 1613, aliveAtStart = 5, arrivedAt = 1612, highGround = R.HighGroundTier(3) }
+	t3.hgGoAt = 1637
+	T.eq(R.EndWhy(t3, 1658, i), nil, "21s after the go: still held")
+	T.eq(R.EndWhy(t3, 1677, i), "timeout", "40s after the go")
 end)

@@ -1071,6 +1071,20 @@ T.test("heal-trip hold: wipe and dead3 windows keep the bot at the push (game 10
 	T.ok(not R.HealTripHold(nil), "nil input")
 end)
 
+T.test("retreat TP hold: a low-HP TP home waits in a wipe, dead3 or base window (game 105 t=1933)", function()
+	local R = rules()
+	-- t=1933: Death Prophet `tpscroll why=撤退:3 hp=0.20 foes=0 allies=0`, the window on their last T4 (dead3).
+	local hold, why = R.RetreatTpHold({ why = "dead3", dead = 4, baseTarget = true, enemiesNear = 0, hp = 0.20 })
+	T.ok(hold, "dead3, nobody near, 20%: held")
+	T.eq(why, "dead3", "why")
+	T.eq(select(2, R.RetreatTpHold({ why = "wipe+aegis", enemiesNear = 0, hp = 0.3 })), "wipe", "wipe")
+	T.eq(select(2, R.RetreatTpHold({ why = "dead2", dead = 2, baseTarget = true, enemiesNear = 0, hp = 0.3 })), "base")
+	T.eq(select(2, R.RetreatTpHold({ why = "dead2", dead = 2, enemiesNear = 0, hp = 0.3 })), "window-dead2")
+	T.eq(select(2, R.RetreatTpHold({ why = "dead3", enemiesNear = 1, hp = 0.3 })), "enemy-near", "an enemy within 1600")
+	T.eq(select(2, R.RetreatTpHold({ why = "dead3", enemiesNear = 0, hp = 0.14 })), "hp", "under 15%: the TP goes")
+	T.eq(select(2, R.RetreatTpHold(nil)), "no-window", "no window")
+end)
+
 T.test("T4 direct hit: in reach with no enemy hero near (game 102 t=1803-1812)", function()
 	local R = rules()
 	-- Dark Willow t=1807: approach-target badguys_tower4 dist=970, attack range 600 (unverified number, a test value).
@@ -1241,15 +1255,27 @@ T.test("finish hold: drops for a stronger team arriving or the enemies' damage (
 		age = 2,
 	}
 	T.eq(select(2, R.FinishHold(s)), "stronger", "three arriving against four, behind")
+	-- Game 105 fix A.2: two or more arriving with our lead under FINISH_STRONGER_LEAD, whatever our count.
 	s.nwLead = 0
-	T.eq(select(2, R.FinishHold(s)), "ok", "even: the count rule decides")
+	T.eq(select(2, R.FinishHold(s)), "stronger", "even: stronger now (game 105 t=1250, +180, died after)")
 	s.nwLead = 3000
 	T.eq(select(2, R.FinishHold(s)), "ok", "ahead: kept")
+	-- Ahead and outnumbering: the enemies' damage split over our heroes at the tower decides (game 105 t=1930).
 	s.enemyDamage5s, s.health = 1200, 900
-	T.eq(select(2, R.FinishHold(s)), "outdamaged", "they kill this bot in 5s")
+	T.eq(select(2, R.FinishHold(s)), "ok", "ahead, 3 coming against 4: 300 each, it survives")
+	s.enemyDamage5s = 3800
+	T.eq(select(2, R.FinishHold(s)), "outdamaged", "split over four it still kills this bot")
+	s.enemyDamage5s, s.enemiesComing = 1200, 4
+	T.eq(select(2, R.FinishHold(s)), "outdamaged", "as many coming as we have: not ahead")
+	s.enemiesComing, s.nwLead = 1, -500
+	T.eq(select(2, R.FinishHold(s)), "outdamaged", "behind: they kill this bot in 5s")
 	s.enemyDamage5s = 400
 	T.eq(select(2, R.FinishHold(s)), "ok", "it survives")
 	s.nwLead, s.allies, s.enemiesNear, s.enemiesComing = -3960, 5, 1, 2
-	T.eq(select(2, R.FinishHold(s)), "ok", "two coming against five: kept")
+	T.eq(select(2, R.FinishHold(s)), "stronger", "two coming against five, behind (game 105 t=1356)")
+	s.nwLead = 11185
+	T.eq(select(2, R.FinishHold(s)), "ok", "two coming against five, far ahead: kept")
 	T.eq(R.FinishBlockSeconds("stronger"), R.FINISH_BLOCK_SECONDS, "no re-arm for a few seconds")
+	T.ok(R.FinishDropOut("stronger") and R.FinishDropOut("outdamaged"), "these drops step out")
+	T.ok(not R.FinishDropOut("slow") and not R.FinishDropOut("fell"), "the others do not")
 end)

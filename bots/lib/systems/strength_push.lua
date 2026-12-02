@@ -534,9 +534,9 @@ local function TickTeam(bot)
 	state.startedAt = now
 	state.aliveAtStart = i.aliveUs
 	state.arrivedAt = nil
-	-- A target inside their base (tier 4: T4, barracks, Ancient): the hold clock waits for the high-ground go
-	-- (StrengthRules.EndWhy, StrengthPush.NoteHgGo).
-	state.highGround = (pick.tier or 0) >= 4
+	-- A target at or inside their base (tier 3, or tier 4: barracks, T4, Ancient): the hold clock waits for the
+	-- high-ground go (StrengthRules.EndWhy, StrengthPush.NoteHgGo; StrengthRules.HighGroundTier, game 105 fix A.3).
+	state.highGround = Rules.HighGroundTier(pick.tier)
 	state.hgGoAt = nil
 	state.lastTargetHp = pick.hp
 	state.roshanFirstAt = nil

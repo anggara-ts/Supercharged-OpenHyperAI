@@ -1959,6 +1959,47 @@ function Usage.AegisStay(unit)
 	Push.LogAegisStay(unit, "retreat-tp")
 	return true
 end
+-- The low-HP retreat TP (`撤退:3`) waits in a wipe, dead3, T4 or Ancient window while no enemy hero is within 1600
+-- (#12, game 105 fix A.4, t=1933: Death Prophet `tpscroll why=撤退:3 hp=0.20 foes=0 allies=0` out of the dead3 window
+-- on their last T4; PushRules.RetreatTpHold). Under PushRules.RETREAT_TP_HOLD_HP, or with an enemy hero within 1600,
+-- the TP goes. A held bot gets bot._retreatTpHeldUntil (3s, renewed while held): its push floor is that HP
+-- (Push.HealTripHeldFloor) and the push holds it out of the towers' reach without hitting (Push.RetreatTpHeldThink).
+-- Called last in the TP's condition, so it logs only a TP it stops.
+-- Line (once per 10s per bot): [SHy-TP] retreat-tp-hold why=window kind= dead= hp= foes=.
+function Usage.RetreatTpHeld(unit, enemiesNear, hpRatio)
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
+	local why, _, dead, baseTarget = Push.AdvantageWindow(GetTeam())
+	local hold, kind = PushRules.RetreatTpHold({
+		why = why,
+		dead = dead,
+		baseTarget = baseTarget,
+		enemiesNear = enemiesNear,
+		hp = hpRatio,
+	})
+	if not hold then
+		return false
+	end
+	local now = DotaTime()
+	unit._retreatTpHeldUntil = now + 3
+	if now >= (unit._retreatTpHoldLogAt or -999) then
+		unit._retreatTpHoldLogAt = now + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-TP] t=%.0f %s retreat-tp-hold why=window kind=%s window=%s dead=%s hp=%.2f foes=%d",
+				now,
+				(string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
+				tostring(kind),
+				tostring(why),
+				tostring(dead or "-"),
+				hpRatio,
+				enemiesNear or 0
+			)
+		)
+	end
+	return true
+end
 -- Main slots, backpack and stash (a Salve bought in lane lands in the stash first), plus a Salve or Tango the
 -- emergency buy just ordered (item_purchase_generic.lua, bot._emergencyHealAt / _emergencyHealName) that is not in
 -- any slot yet. Game 053, 7:05: Alchemist TP'd home on a heal trip (bag=15, his Magic Wand) with a Salve he had
@@ -7327,6 +7368,7 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			and not tangoInstead
 			and bot:DistanceFromFountain() > tpDistance - 600
 			and not Usage.AegisStay(bot)
+			and not (hpRatio < 0.34 and Usage.RetreatTpHeld(bot, nearbyEnemyCount, hpRatio))
 		then
 			tpLocation = Fu.GetTeamFountain()
 			castReason = "撤退:3"

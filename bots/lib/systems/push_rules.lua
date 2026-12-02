@@ -475,6 +475,18 @@ end
 -- caller stops the 15s clock for the Glyph's duration (s.age excludes it). Was: a Glyph dropped the hold every think.
 -- Returns keep, why.
 PushRules.FINISH_COMING_RANGE = 1800
+-- Our net-worth lead under which two arriving enemies end a finish as "stronger" (game 105 fix A.2). A choice, set
+-- against game 105's drops: Dire at +180..+380 (died after the hold) and -1905 drop; Radiant at +2475 (t=1435), +4965
+-- (t=635) and +11185 (t=1930) keep.
+PushRules.FINISH_STRONGER_LEAD = 1000
+-- After a "stronger" or "outdamaged" drop the bot's push desire stays under FINISH_DROP_OUT_CAP for
+-- FINISH_DROP_OUT_SECONDS on every lane, so the drop takes it out of the tower's fight (game 105: the dropped bots stayed
+-- in push mode at the tower and died). Choices, not game data.
+PushRules.FINISH_DROP_OUT_SECONDS = 5
+PushRules.FINISH_DROP_OUT_CAP = 0.1
+function PushRules.FinishDropOut(why)
+	return why == "stronger" or why == "outdamaged"
+end
 function PushRules.FinishHold(s)
 	if not s.towerAlive then
 		return false, "fell"
@@ -498,13 +510,23 @@ function PushRules.FinishHold(s)
 	-- behind in net worth). s.enemiesComing: enemy heroes within FINISH_COMING_RANGE of the tower; s.nwLead: our
 	-- inventory net worth minus theirs (nil: not read). Two or more coming, at most one fewer than us, and we are behind
 	-- in net worth: "stronger" (an even or ahead team keeps the count rule above).
+	-- Game 105 fix A.2: `why=stronger` never printed (coming >= allies - 1 was never true while the five held a finish:
+	-- t=1250-1253 Dire, allies=5, coming=2-3, nwLead=180-380, then TA, Zeus and Spirit Breaker died at 20:50-21:05).
+	-- Now two or more coming with our lead under FINISH_STRONGER_LEAD is "stronger", whatever our count.
 	local coming = s.enemiesComing or 0
-	if coming >= 2 and coming >= (s.allies or 0) - 1 and s.nwLead ~= nil and s.nwLead < 0 then
+	if coming >= 2 and s.nwLead ~= nil and s.nwLead < PushRules.FINISH_STRONGER_LEAD then
 		return false, "stronger"
 	end
 	-- s.enemyDamage5s: the enemies' estimated damage on this bot in 5s; s.health: its HP. They kill it first: "outdamaged".
+	-- Game 105 fix A.2: 35 of the 40 outdamaged drops were the team that was ahead and outnumbering (t=1930: Radiant 4v2
+	-- at the last T4, nwLead 11185): the sum of every enemy's damage on this one bot. Now only when we are not ahead (lead
+	-- at or under 0, unknown, or as many coming as we have at the tower), or when that damage split over our heroes at
+	-- the tower still kills this bot.
 	if s.enemyDamage5s ~= nil and s.health ~= nil and s.enemyDamage5s >= s.health then
-		return false, "outdamaged"
+		local notAhead = s.nwLead == nil or s.nwLead <= 0 or coming >= (s.allies or 0)
+		if notAhead or s.enemyDamage5s / math.max(1, s.allies or 0) >= s.health then
+			return false, "outdamaged"
+		end
 	end
 	if (s.hp or 1) < 0.3 then
 		return false, "low-hp"
@@ -1195,6 +1217,37 @@ PushRules.HEAL_TRIP_HELD_HP = 0.2
 PushRules.HEAL_TRIP_HELD_HP_ALIVE = 0.25
 function PushRules.HealTripHeldHp(wipe)
 	return wipe and PushRules.HEAL_TRIP_HELD_HP or PushRules.HEAL_TRIP_HELD_HP_ALIVE
+end
+
+-- The low-HP retreat TP (ability_item_usage_generic.lua `撤退:3`, HP under 0.34) in a window (#12, game 105 fix A.4,
+-- t=1933: Death Prophet `tpscroll why=撤退:3 hp=0.20 foes=0 allies=0` while the window had targeted their last T4 since
+-- t=1926, dead3). It is held in a wipe or dead3 window (the why, or 3+ enemies dead) or one whose target is a T4 or the
+-- Ancient, while no enemy hero is within 1600 and the bot's HP is at least RETREAT_TP_HOLD_HP. s: why (the window's,
+-- nil: none), dead, baseTarget, enemiesNear (enemy heroes within 1600), hp. Returns hold, why: wipe | dead3 | base, or
+-- no-window | window-<why> | enemy-near | hp. RETREAT_TP_HOLD_HP is also the held bot's push floor
+-- (Push.HealTripHeldFloor), so the push keeps it at the hold spot (Push.RetreatTpHeldThink). A choice, not game data.
+PushRules.RETREAT_TP_HOLD_HP = 0.15
+function PushRules.RetreatTpHold(s)
+	if s == nil or type(s.why) ~= "string" then
+		return false, "no-window"
+	end
+	local kind = string.match(s.why, "^(%a+%d?)")
+	if kind ~= "wipe" and kind ~= "dead3" then
+		if (s.dead or 0) >= 3 then
+			kind = "dead3"
+		elseif s.baseTarget then
+			kind = "base"
+		else
+			return false, "window-" .. tostring(kind)
+		end
+	end
+	if (s.enemiesNear or 0) > 0 then
+		return false, "enemy-near"
+	end
+	if (s.hp or 0) < PushRules.RETREAT_TP_HOLD_HP then
+		return false, "hp"
+	end
+	return true, kind
 end
 
 -- Hit the T4 directly (#12, items 86 and 93; game 102 t=1803-1812: Lina and Dark Willow at the T4 in a wipe window
