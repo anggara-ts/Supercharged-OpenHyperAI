@@ -42,17 +42,40 @@ end
 
 -- The low-mana Clarity rule for this bot. The ability scan runs at most once every 10 s per bot (abilities only
 -- change on a level up) and only while the pool is low.
+-- [SHy-BUY] t= <hero> clarity-skip why=no-mana-spell|hp-not-mana mana= hp= : once per bot, the first time the old rule
+-- (Fu.GetMP < 0.3: Huskar's health share) would have bought a Clarity and this one does not.
 function ManaRules.LowManaClarity(bot)
 	local maxMana = bot:GetMaxMana()
-	if maxMana <= 0 or bot:GetMana() / maxMana >= ManaRules.LOW_MANA then
-		return false
+	local manaShare = maxMana > 0 and bot:GetMana() / maxMana or 1
+	local wants = false
+	if manaShare < ManaRules.LOW_MANA then
+		local now = DotaTime()
+		if bot._manaCostsAt == nil or now - bot._manaCostsAt > 10 then
+			bot._manaCostsAt = now
+			bot._manaCosts = ManaRules.TrainedCosts(bot)
+		end
+		wants = ManaRules.WantsClarity(bot:GetMana(), maxMana, bot._manaCosts)
 	end
-	local now = DotaTime()
-	if bot._manaCostsAt == nil or now - bot._manaCostsAt > 10 then
-		bot._manaCostsAt = now
-		bot._manaCosts = ManaRules.TrainedCosts(bot)
+	if not wants and not bot._claritySkipLogged then
+		local name = bot:GetUnitName()
+		local hpShare = bot:GetHealth() / math.max(1, bot:GetMaxHealth())
+		local oldShare = name == "npc_dota_hero_huskar" and hpShare or manaShare
+		if oldShare < ManaRules.LOW_MANA then
+			bot._claritySkipLogged = true
+			pcall(
+				print,
+				string.format(
+					"[SHy-BUY] t=%.0f %s clarity-skip why=%s mana=%.2f hp=%.2f",
+					DotaTime(),
+					(string.gsub(name, "npc_dota_hero_", "")),
+					manaShare < ManaRules.LOW_MANA and "no-mana-spell" or "hp-not-mana",
+					manaShare,
+					hpShare
+				)
+			)
+		end
 	end
-	return ManaRules.WantsClarity(bot:GetMana(), maxMana, bot._manaCosts)
+	return wants
 end
 
 return ManaRules

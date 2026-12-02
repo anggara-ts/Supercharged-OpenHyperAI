@@ -156,6 +156,13 @@ T.test("an owner without the item gets it right after its boots", function()
 	T.eq(out[3], "item_mekansm", "after the wand")
 end)
 
+T.test("an empty list or a PvN list is left alone", function()
+	local S = load("item_strategy")
+	local owners = { urn = 104, mek = 104 }
+	T.eq(#S.ApplyPlan({}, 104, nil, owners, partsOf), 0, "the Lone Druid bear's empty list")
+	T.eq(table.concat(S.ApplyPlan({ "PvN_mid" }, 104, nil, owners, partsOf), ","), "PvN_mid", "PvN")
+end)
+
 T.test("a fixed Pipe the flexible plan gave to another bot goes; Lotus Orb stays personal", function()
 	local S = load("item_strategy")
 	local list = { "item_tango", "item_boots", "item_pipe", "item_lotus_orb", "item_team_aura" }

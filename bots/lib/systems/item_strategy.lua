@@ -326,6 +326,10 @@ end
 --     of Protection, game 101), unless a kept entry still builds from it.
 -- me: this bot's player ID, mine: its flexible pick. Returns the list, the names taken out, and the names put in.
 function Strategy.ApplyPlan(list, me, mine, owners, partsOf)
+	-- An empty list (the Lone Druid bear) or a PvN one: nothing to plan.
+	if #list == 0 or string.find(tostring(list[1]), "^PvN_") ~= nil then
+		return list, {}, {}
+	end
 	local firstBoots = nil
 	for i = 1, #list do
 		if BOOTS[list[i]] then
