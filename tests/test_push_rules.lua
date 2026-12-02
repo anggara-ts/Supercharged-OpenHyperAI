@@ -1225,3 +1225,29 @@ T.test("base creeps: a running window keeps going while our Ancient is healthy (
 	T.eq(R.BaseCreepsEnd({ running = true, ancientHp = 0.85 }), true, "our Ancient hit: the creeps count")
 	T.eq(R.BaseCreepsEnd({ running = false, ancientHp = 1.0 }), true, "no window: they still keep one from starting")
 end)
+
+T.test("finish hold: drops for a stronger team arriving or the enemies' damage (game 104 fix 7)", function()
+	local R = rules()
+	-- 22:21 (t=1341): four Dire held Radiant's top T1 at 500 HP with three Radiant heroes there, 15% behind.
+	local s = {
+		towerAlive = true,
+		allies = 4,
+		enemiesNear = 3,
+		enemiesComing = 3,
+		nwLead = -3960,
+		damage5s = 3434,
+		towerHp = 500,
+		hp = 0.54,
+		age = 2,
+	}
+	T.eq(select(2, R.FinishHold(s)), "stronger", "three arriving against four, behind")
+	s.nwLead = 3000
+	T.eq(select(2, R.FinishHold(s)), "ok", "ahead: kept")
+	s.enemyDamage5s, s.health = 1200, 900
+	T.eq(select(2, R.FinishHold(s)), "outdamaged", "they kill this bot in 5s")
+	s.enemyDamage5s = 400
+	T.eq(select(2, R.FinishHold(s)), "ok", "it survives")
+	s.nwLead, s.allies, s.enemiesNear, s.enemiesComing = -3960, 5, 1, 2
+	T.eq(select(2, R.FinishHold(s)), "ok", "two coming against five: kept")
+	T.eq(R.FinishBlockSeconds("stronger"), R.FINISH_BLOCK_SECONDS, "no re-arm for a few seconds")
+end)

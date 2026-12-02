@@ -474,6 +474,8 @@ end
 -- hold is kept ("glyph": the bots wait at the tower, PushRules.GlyphWait) without the damage and 15s checks; the
 -- caller stops the 15s clock for the Glyph's duration (s.age excludes it). Was: a Glyph dropped the hold every think.
 -- Returns keep, why.
+PushRules.FINISH_COMING_RANGE = 1800
+PushRules.FINISH_AHEAD_NW = 2000
 function PushRules.FinishHold(s)
 	if not s.towerAlive then
 		return false, "fell"
@@ -491,6 +493,19 @@ function PushRules.FinishHold(s)
 	end
 	if (s.enemiesNear or 0) >= (s.allies or 0) then
 		return false, "enemies"
+	end
+	-- A stronger team arriving (game 104 fix 7, 22:20-22:28: all five Dire held a finish on Radiant's top T1 while 3-4
+	-- Radiant heroes arrived, `finish-hold ... allies=4` against enemies=3 at t=1341, and all five died; Dire was 15%
+	-- behind in net worth). s.enemiesComing: enemy heroes within FINISH_COMING_RANGE of the tower; s.nwLead: our
+	-- inventory net worth minus theirs (nil: not read). Two or more coming, at most one fewer than us, and we are not
+	-- ahead (FINISH_AHEAD_NW, the mark PushRules.FiveAliveCap uses): "stronger".
+	local coming = s.enemiesComing or 0
+	if coming >= 2 and coming >= (s.allies or 0) - 1 and (s.nwLead or 0) < PushRules.FINISH_AHEAD_NW then
+		return false, "stronger"
+	end
+	-- s.enemyDamage5s: the enemies' estimated damage on this bot in 5s; s.health: its HP. They kill it first: "outdamaged".
+	if s.enemyDamage5s ~= nil and s.health ~= nil and s.enemyDamage5s >= s.health then
+		return false, "outdamaged"
 	end
 	if (s.hp or 1) < 0.3 then
 		return false, "low-hp"
@@ -517,7 +532,7 @@ end
 -- hp 0.13). Only the drops where staying is the danger: enemies and low-hp. 0: no block.
 PushRules.FINISH_BLOCK_SECONDS = 5
 function PushRules.FinishBlockSeconds(why)
-	if why == "enemies" or why == "low-hp" then
+	if why == "enemies" or why == "low-hp" or why == "stronger" or why == "outdamaged" then
 		return PushRules.FINISH_BLOCK_SECONDS
 	end
 	return 0

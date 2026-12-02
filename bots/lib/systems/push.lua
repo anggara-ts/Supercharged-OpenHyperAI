@@ -2418,6 +2418,21 @@ local function FinishHoldDesire(bot, lane, desire)
 		enemiesNear = #(Fu.GetEnemiesNearLoc(tower:GetLocation(), 1200) or {})
 		tanking = Push.TowerTanking(bot, tower)
 	end
+	-- The arriving enemies and their damage on this bot (PushRules.FinishHold "stronger" / "outdamaged", game 104 fix 7).
+	local enemiesComing, enemyDamage5s = 0, 0
+	if towerSeen then
+		enemiesComing = #(Fu.GetEnemiesNearLoc(tower:GetLocation(), PushRules.FINISH_COMING_RANGE) or {})
+		if enemiesComing > 0 then
+			for _, enemy in pairs(Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}) do
+				if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+					enemyDamage5s = enemyDamage5s
+						+ (enemy:GetEstimatedDamageToTarget(true, bot, 5.0, DAMAGE_TYPE_ALL) or 0)
+				end
+			end
+		end
+	end
+	local finishState = getGlobalGameState()
+	local nwLead = (finishState.teamNetworth or 0) - (finishState.enemyNetworth or 0)
 	-- The Glyph pauses the hold (PushRules.FinishHold): its seconds don't count toward the 15s cap.
 	local glyphed = towerSeen and tower:HasModifier("modifier_fountain_glyph")
 	if glyphed and hold.lastAt ~= nil then
@@ -2436,6 +2451,10 @@ local function FinishHoldDesire(bot, lane, desire)
 		hp = Fu.GetHP(bot),
 		age = now - hold.start - (hold.paused or 0),
 		tanking = tanking,
+		enemiesComing = enemiesComing,
+		nwLead = nwLead,
+		enemyDamage5s = enemiesComing > 0 and enemyDamage5s or nil,
+		health = bot:GetHealth(),
 	})
 	if not keep then
 		bot._finishHold = nil
@@ -2466,7 +2485,7 @@ local function FinishHoldDesire(bot, lane, desire)
 			pcall(
 				print,
 				string.format(
-					"[SHy-PUSH] t=%.0f %s %s why=%s lane=%s held=%.0f allies=%d enemies=%d dmg5s=%d towerHp=%d hp=%.2f",
+					"[SHy-PUSH] t=%.0f %s %s why=%s lane=%s held=%.0f allies=%d enemies=%d dmg5s=%d towerHp=%d hp=%.2f coming=%d nwLead=%d enemyDmg5s=%d",
 					now,
 					ShortHeroName(bot),
 					why == "fell" and "finish-done" or "finish-drop",
@@ -2477,7 +2496,10 @@ local function FinishHoldDesire(bot, lane, desire)
 					enemiesNear,
 					math.floor(damage5s),
 					towerSeen and tower:GetHealth() or 0,
-					Fu.GetHP(bot)
+					Fu.GetHP(bot),
+					enemiesComing,
+					math.floor(nwLead),
+					math.floor(enemyDamage5s)
 				)
 			)
 		end
