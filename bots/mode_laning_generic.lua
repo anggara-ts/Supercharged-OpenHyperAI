@@ -628,7 +628,9 @@ function GetBestLastHitCreep(creeps)
 					)
 				)
 			end
-			local predictedHp, ourHit, incomingKills = LastHitTiming.Predict(creep, damage, attackDelay, towerShot)
+			-- A higher position's wind-up does not count at the pick (#309): logged as yield-skip by Yield below.
+			local predictedHp, ourHit, incomingKills, swingKill, _, skippedKill =
+				LastHitTiming.Predict(creep, damage, attackDelay, towerShot, nil, Fu.GetPosition(bot))
 			local class = LastHitRules.Classify(predictedHp, ourHit, incomingKills, allowEarly)
 			local hitDamage = damage
 			if class ~= "sure" and bonus > 0 then
@@ -637,6 +639,12 @@ function GetBestLastHitCreep(creeps)
 				if LastHitRules.Classify(predictedHp, bonusHit, incomingKills, false) == "sure" then
 					class, hitDamage = "sure", damage + bonus
 				end
+			end
+			-- An ally's swing kills it first, or (a support) a core is swinging at it: left to them ([SHy-LH] yield).
+			class = LastHitTiming.Yield(bot, creep, class, swingKill, attackDelay, skippedKill)
+			-- Dropped under creep aggro after repeated cancels (#223, game 102): only a sure hit, no early swing.
+			if class == "early" and LastHitTiming.Dropped(bot, creep) then
+				class = nil
 			end
 			local walk = GetUnitToUnitDistance(bot, creep) > attackRange
 			if class ~= nil and walk and WalkInTooLate(creep, attackDelay, false) then
@@ -1065,6 +1073,27 @@ do
 			)
 		elseif okExit and exited then
 			return
+		end
+		-- Enemy lane creeps hitting the bot: out of their acquisition range for 2s, then the wait spot below (#71, game
+		-- 100 4:00-4:26: Dark Willow went from 98% to 25% HP in laning mode with no reply). Before the deny / last hit,
+		-- whose orders would keep it in the wave. lane_aggro_step.lua; [SHy-LANE] creep-aggro-step / creep-aggro-end.
+		do
+			local AggroStep = require(GetScriptDirectory() .. "/lib/systems/lane_aggro_step")
+			local okStep, stepped = pcall(AggroStep.Think, bot, GetLaneT1(GetTeam(), botLane))
+			if not okStep and not bot._aggroStepErr then
+				bot._aggroStepErr = true
+				pcall(
+					print,
+					string.format(
+						"[SHy-LANE] t=%.0f %s creep-aggro-error error=%s",
+						DotaTime(),
+						botName,
+						tostring(stepped)
+					)
+				)
+			elseif okStep and stepped then
+				return
+			end
 		end
 		local enemyTowers = bot:GetNearbyTowers(1200, true)
 		if ShiftTowerAggro(allyLaneCreeps) then
