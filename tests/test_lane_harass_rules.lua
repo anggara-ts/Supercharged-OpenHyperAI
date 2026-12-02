@@ -1,6 +1,6 @@
 -- bots/lib/systems/lane_harass_rules.lua: when a ranged laner may hit an enemy hero and step back with fresh enemy
--- creeps near (#71). Arguments: attack range, HP ratio, fresh creeps, creeps hitting us, target safe (not by the
--- enemy T1), reset cooldown over.
+-- creeps near (#71), and when the wave-won engage starts and stops (#71, game 103). ResetBlock arguments: attack range,
+-- HP ratio, fresh creeps, creeps hitting us, target safe (not by the enemy T1), reset cooldown over.
 local T = ...
 
 local function rules()
@@ -28,4 +28,83 @@ T.test("harass reset: the gates that still stop it", function()
 	T.eq(R.ResetBlock(600, 0.9, 1, 1, true, true), "hitting", "a creep already on us")
 	T.eq(R.ResetBlock(600, 0.9, 1, 0, false, true), "tower", "target by the enemy T1")
 	T.eq(R.ResetBlock(600, 0.9, 1, 0, true, false), "cooldown", "a reset less than 6s ago")
+end)
+
+-- Wave-won engage (#71, maintainer game 103): our wave killed theirs next to an enemy laner, so the bot walks in.
+local function engageState(over)
+	local s = {
+		time = 200,
+		allyCreeps = 3,
+		enemyCreeps = 1,
+		hp = 0.8,
+		enemies = 1,
+		allies = 1,
+		safeTarget = true,
+		underOurTower = false,
+		walk = 0,
+		timedHit = false,
+		cooldownReady = true,
+	}
+	for key, value in pairs(over or {}) do
+		s[key] = value
+	end
+	return s
+end
+
+T.test("wave-won engage: starts when our wave has won by the hero", function()
+	local R = rules()
+	T.eq(R.EngageBlock(engageState()), nil, "3 of our creeps by him, 1 enemy creep, 80% HP, 1v1")
+	T.eq(R.EngageBlock(engageState({ enemyCreeps = 0, walk = 500 })), nil, "no enemy creep, 500 past our range")
+	T.eq(R.EngageBlock(engageState({ hp = 0.6 })), nil, "60% HP is enough")
+	T.eq(R.EngageBlock(engageState({ enemies = 2, allies = 2 })), nil, "2v2")
+	T.eq(R.WaveWonBlock(30, 3, 1), nil, "from 0:30")
+end)
+
+T.test("wave-won engage: the gates that stop the start", function()
+	local R = rules()
+	T.eq(R.EngageBlock(engageState({ time = 29 })), "early", "not in the first 0:30")
+	T.eq(R.EngageBlock(engageState({ allyCreeps = 2 })), "creeps", "2 of our creeps is not a won wave")
+	T.eq(R.EngageBlock(engageState({ enemyCreeps = 2 })), "enemy-creeps", "2 enemy creeps still by us")
+	T.eq(R.EngageBlock(engageState({ hp = 0.59 })), "hp", "under 60% HP")
+	T.eq(R.EngageBlock(engageState({ enemies = 2, allies = 1 })), "outnumbered", "1v2")
+	T.eq(R.EngageBlock(engageState({ safeTarget = false })), "tower", "by the enemy T1 or a deep tower")
+	T.eq(R.EngageBlock(engageState({ underOurTower = true })), "own-tower", "the tower punish owns that hero")
+	T.eq(R.EngageBlock(engageState({ walk = 501 })), "far", "more than 500 past our range")
+	T.eq(R.EngageBlock(engageState({ timedHit = true })), "last-hit", "a last hit is being timed")
+	T.eq(R.EngageBlock(engageState({ cooldownReady = false })), "cooldown", "an engage ended under 5s ago")
+	-- The wave gates come first, so engage-skip only logs a won wave stopped by something else.
+	T.eq(R.EngageBlock(engageState({ time = 10, hp = 0.1, enemies = 3 })), "early", "wave gates first")
+	T.eq(R.EngageBlock(engageState({ allyCreeps = 0, hp = 0.1 })), "creeps", "wave gates first")
+end)
+
+local function stopState(over)
+	local s = {
+		targetOk = true,
+		hp = 0.7,
+		allyCreeps = 2,
+		enemyCreeps = 2,
+		enemies = 1,
+		allies = 1,
+		safeTarget = true,
+		walk = 300,
+		elapsed = 4,
+	}
+	for key, value in pairs(over or {}) do
+		s[key] = value
+	end
+	return s
+end
+
+T.test("wave-won engage: goes on with 2 creeps and 45% HP, stops past them", function()
+	local R = rules()
+	T.eq(R.EngageStop(stopState()), nil, "2 creeps, 2 enemy creeps, 70% HP")
+	T.eq(R.EngageStop(stopState({ hp = 0.45, walk = 800, elapsed = 10 })), nil, "the stop limits themselves still go")
+	T.eq(R.EngageStop(stopState({ targetOk = false })), "target", "target dead or gone")
+	T.eq(R.EngageStop(stopState({ hp = 0.44 })), "hp", "under 45% HP")
+	T.eq(R.EngageStop(stopState({ allyCreeps = 1 })), "creeps", "our creeps dropped under 2")
+	T.eq(R.EngageStop(stopState({ enemyCreeps = 3 })), "wave", "a new enemy wave arrived")
+	T.eq(R.EngageStop(stopState({ enemies = 2 })), "outnumbered", "a second enemy came")
+	T.eq(R.EngageStop(stopState({ safeTarget = false })), "tower", "walked to the enemy tower")
+	T.eq(R.EngageStop(stopState({ walk = 801 })), "far", "he ran away")
+	T.eq(R.EngageStop(stopState({ elapsed = 10.1 })), "time", "10s limit")
 end)

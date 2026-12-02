@@ -419,6 +419,8 @@ function GetDesire()
 	if bot._harassReset ~= nil and DotaTime() > bot._harassReset.untilTime then
 		pcall(FinishHarassReset)
 	end
+	-- A wave-won engage ends here when laning is not the mode (lane_wave_engage.lua).
+	pcall(require(GetScriptDirectory() .. "/lib/systems/lane_wave_engage").Watch, bot)
 	return GetDesireRaw()
 end
 function GetDesireRaw()
@@ -1362,6 +1364,37 @@ do
 						return
 					end
 				end
+			end
+		end
+		-- Wave-won engage (#71, maintainer game 103): our lane creeps killed the enemy wave and stand by an enemy laner,
+		-- so walk in and hit him and they join. After the last hit, deny and tower punish above, so a pending last hit
+		-- goes first; not by the enemy T1 or a deep tower (SafeToHarassHero). lane_wave_engage.lua, gates in
+		-- lane_harass_rules.lua; [SHy-HARASS] engage / engage-end / engage-skip.
+		do
+			local WaveEngage = require(GetScriptDirectory() .. "/lib/systems/lane_wave_engage")
+			local okEngage, engaged = pcall(
+				WaveEngage.Think,
+				bot,
+				allyLaneCreeps,
+				enemyLaneCreeps,
+				nearbyEnemies,
+				attackRange,
+				SafeToHarassHero
+			)
+			if not okEngage and not bot._waveEngageErr then
+				-- Once per bot: a broken engage would silently skip the harass below too.
+				bot._waveEngageErr = true
+				pcall(
+					print,
+					string.format(
+						"[SHy-HARASS] t=%.0f %s engage-error error=%s",
+						DotaTime(),
+						botName,
+						tostring(engaged)
+					)
+				)
+			elseif okEngage and engaged then
+				return
 			end
 		end
 		-- Harass a hero in attack range: supports above 50% HP, cores above 45%, no fresh creep aggro, not by

@@ -39,4 +39,112 @@ function LaneHarassRules.ResetBlock(attackRange, hpRatio, fresh, hitting, safeTa
 	return nil
 end
 
+-- Wave-won engage (#71, maintainer game 103: "when laning, can bot engage when ally creeps won the wave and many
+-- remaining near enemy heroes?"). Our lane wave has killed theirs and our creeps stand near an enemy laner: the bot
+-- walks in and attacks him, so our creeps (no enemy creep left to hit) turn on him too. The thresholds are the
+-- proposal on the card; none of them is a game-data value.
+LaneHarassRules.ENGAGE_MIN_TIME = 30 -- not in the first 0:30 (creeps meet at about 0:20)
+LaneHarassRules.ENGAGE_HP = 0.6 -- start at this HP ratio or more
+LaneHarassRules.ENGAGE_END_HP = 0.45 -- stop under this
+LaneHarassRules.ENGAGE_CREEPS = 3 -- our lane creeps within ENGAGE_CREEP_RADIUS of the target to start
+LaneHarassRules.ENGAGE_END_CREEPS = 2 -- stop when fewer stay near him
+LaneHarassRules.ENGAGE_CREEP_RADIUS = 700
+LaneHarassRules.ENGAGE_ENEMY_CREEPS = 1 -- at most this many enemy lane creeps within 800 of the bot to start
+LaneHarassRules.ENGAGE_END_ENEMY_CREEPS = 3 -- stop when a new enemy wave arrives (this many within 800)
+LaneHarassRules.ENGAGE_MAX_WALK = 500 -- start only on a hero at most this far past our attack range
+LaneHarassRules.ENGAGE_END_WALK = 800 -- stop when he got this far past it (ran away)
+LaneHarassRules.ENGAGE_MAX_TIME = 10 -- one engage lasts at most this long; a new one may start after the cooldown
+LaneHarassRules.ENGAGE_COOLDOWN = 5 -- seconds after an engage ends before the next may start
+
+-- The wave part of the engage gate alone (cheap: the laning mode checks it first for each enemy hero, before the tower
+-- reads). nil when our wave has won next to this hero, else early / creeps / enemy-creeps.
+function LaneHarassRules.WaveWonBlock(time, allyCreeps, enemyCreeps)
+	if time < LaneHarassRules.ENGAGE_MIN_TIME then
+		return "early"
+	end
+	if allyCreeps < LaneHarassRules.ENGAGE_CREEPS then
+		return "creeps"
+	end
+	if enemyCreeps > LaneHarassRules.ENGAGE_ENEMY_CREEPS then
+		return "enemy-creeps"
+	end
+	return nil
+end
+
+-- Whether a wave-won engage may start on one enemy hero. Returns nil when it may, else the first gate that stops it
+-- (for [SHy-HARASS] engage-skip why=). The wave gates come first, so a caller can tell "our wave has not won" (early,
+-- creeps, enemy-creeps) from "the wave won but something else stops it" (the rest). s fields:
+--   time          DotaTime()
+--   allyCreeps    our lane creeps within ENGAGE_CREEP_RADIUS of the target
+--   enemyCreeps   enemy lane creeps within 800 of the bot
+--   hp            the bot's HP ratio
+--   enemies       enemy heroes near (visible, not illusions); allies: our heroes near, the bot included
+--   safeTarget    false when the bot or the target is by the enemy T1 or a deep tower (the harass's SafeToHarassHero)
+--   underOurTower the target stands inside our tower's range (the tower-punish rule owns that case)
+--   walk          how far the target is past the bot's attack range (0 when in range)
+--   timedHit      a last hit is being timed (the per-frame last-hit timing holds one)
+--   cooldownReady the last engage ended ENGAGE_COOLDOWN or more seconds ago
+-- Gates: early, creeps, enemy-creeps, hp, outnumbered, tower, own-tower, far, last-hit, cooldown.
+function LaneHarassRules.EngageBlock(s)
+	local waveBlock = LaneHarassRules.WaveWonBlock(s.time, s.allyCreeps, s.enemyCreeps)
+	if waveBlock ~= nil then
+		return waveBlock
+	end
+	if s.hp < LaneHarassRules.ENGAGE_HP then
+		return "hp"
+	end
+	if s.enemies > s.allies then
+		return "outnumbered"
+	end
+	if not s.safeTarget then
+		return "tower"
+	end
+	if s.underOurTower then
+		return "own-tower"
+	end
+	if s.walk > LaneHarassRules.ENGAGE_MAX_WALK then
+		return "far"
+	end
+	if s.timedHit then
+		return "last-hit"
+	end
+	if not s.cooldownReady then
+		return "cooldown"
+	end
+	return nil
+end
+
+-- Whether a running wave-won engage stops now. Returns nil to go on, else why= for [SHy-HARASS] engage-end. s fields as
+-- EngageBlock, plus:
+--   targetOk  the target is still a valid, visible, attackable hero
+--   elapsed   seconds since the engage started
+-- Gates: target, hp, creeps, wave, outnumbered, tower, far, time.
+function LaneHarassRules.EngageStop(s)
+	if not s.targetOk then
+		return "target"
+	end
+	if s.hp < LaneHarassRules.ENGAGE_END_HP then
+		return "hp"
+	end
+	if s.allyCreeps < LaneHarassRules.ENGAGE_END_CREEPS then
+		return "creeps"
+	end
+	if s.enemyCreeps >= LaneHarassRules.ENGAGE_END_ENEMY_CREEPS then
+		return "wave"
+	end
+	if s.enemies > s.allies then
+		return "outnumbered"
+	end
+	if not s.safeTarget then
+		return "tower"
+	end
+	if s.walk > LaneHarassRules.ENGAGE_END_WALK then
+		return "far"
+	end
+	if s.elapsed > LaneHarassRules.ENGAGE_MAX_TIME then
+		return "time"
+	end
+	return nil
+end
+
 return LaneHarassRules
