@@ -21,10 +21,10 @@ local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/strength_rules")
 local Utils = require(GetScriptDirectory() .. "/lib/systems/utils")
--- Pure rules only (no bot API), for the wave watch's push yield (#333).
-local WaveRules = require(GetScriptDirectory() .. "/lib/systems/wave_watch_rules")
 local Barracks = Dota.Barracks
 local Tower = Dota.Tower
+-- Pure rules only (no bot API), for the wave watch's push yield (#333).
+local WaveRules = require(GetScriptDirectory() .. "/lib/systems/wave_watch_rules")
 
 local StrengthPush = {}
 StrengthPush.Rules = Rules
