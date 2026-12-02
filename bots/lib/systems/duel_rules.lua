@@ -152,6 +152,44 @@ function DuelRules.Keep(held, now, hp, verdict, target, why, toKill, toDie)
 	return held.verdict, true, nil
 end
 
+-- A frame that gives no 1-v-1 read (no hero hit the bot in 2s, or not exactly one enemy hero near) used to clear the
+-- held verdict (game 103 fix, PR #330 item 22): Keeper of the Light t=1187 duel-take on Lina, t=1188 duel-hold
+-- kept=take, then one frame with a second enemy cleared it and the next 1-v-1 read printed duel-leave prev=- (toDie 7.1
+-- against the held 9.5: inside READ_MOVE, so the hold would have kept the take). Now such a gap frame keeps the hold
+-- until it runs out (held.at is not renewed by a gap) or the target changes:
+--   expired / hp: VERDICT_HOLD_SECONDS since the last agreeing read, or our HP fell REVISIT_DROP: cleared
+--   none-near:    no enemy hero near: no verdict this frame, the hold stays (paused)
+--   target:       the held hero is not among the enemy heroes near: cleared
+--   outnumbered:  2+ enemy heroes near: a held leave is returned, a held take is not (the take read was 1-v-1; the
+--                 defend mode would attack into two): no verdict this frame, the hold stays (paused)
+--   kept:         one enemy hero, the held one, no hit in 2s: the held verdict is returned
+-- held: as Keep. enemyCount: enemy heroes near (DuelRules.RADIUS); heldNear: the held hero is one of them.
+-- Returns the verdict for this frame (nil: none), whether to clear the hold, and the why.
+function DuelRules.GapKeep(held, now, hp, enemyCount, heldNear)
+	if held == nil or held.verdict == nil then
+		return nil, false, nil
+	end
+	if now - held.at > DuelRules.VERDICT_HOLD_SECONDS then
+		return nil, true, "expired"
+	end
+	if hp <= held.hp - DuelRules.REVISIT_DROP then
+		return nil, true, "hp"
+	end
+	if (enemyCount or 0) == 0 then
+		return nil, false, "none-near"
+	end
+	if not heldNear then
+		return nil, true, "target"
+	end
+	if enemyCount >= 2 then
+		if held.verdict == "leave" then
+			return "leave", false, "outnumbered"
+		end
+		return nil, false, "outnumbered"
+	end
+	return held.verdict, false, "kept"
+end
+
 -- The retreat hold after a drop: held { d, at } is the last retreat desire of 0.5+ while retreat was active.
 -- A hold starts on a drop under 80% of it within HOLD_SECONDS of `at`, when a hero hit the bot in the last 1.5s
 -- (stillHit) or the duel read says leave (leave). Once started it lasts HOLD_SECONDS from its start, hit or not
@@ -244,8 +282,13 @@ function DuelRules.Read(bot)
 	end
 	cache = { at = now }
 	bot._duelRead = cache
-	if not bot:IsAlive() or bot:IsIllusion() or not bot:WasRecentlyDamagedByAnyHero(2.0) then
+	if not bot:IsAlive() or bot:IsIllusion() then
 		bot._duelHeld = nil
+		return nil, nil
+	end
+	local heroHit = bot:WasRecentlyDamagedByAnyHero(2.0)
+	-- Not hit and nothing held: no read (the enemy list below is only needed for a held verdict's gap).
+	if not heroHit and bot._duelHeld == nil then
 		return nil, nil
 	end
 	local enemies = {}
@@ -261,11 +304,54 @@ function DuelRules.Read(bot)
 			towerOnUs = true
 		end
 	end
-	if #enemies ~= 1 then
-		bot._duelHeld = nil
-		return nil, nil
-	end
 	local hp = bot:GetHealth() / math.max(1, bot:GetMaxHealth())
+	-- A gap frame (game 103 fix): the held verdict stays until it runs out or the target changes (DuelRules.GapKeep).
+	if not heroHit or #enemies ~= 1 then
+		local held = bot._duelHeld
+		local heldHandle = nil
+		for _, enemy in ipairs(enemies) do
+			if held ~= nil and SameHero(held.target, enemy) then
+				heldHandle = enemy
+			end
+		end
+		local heldNear = heldHandle ~= nil
+		local gapVerdict, clear, gapWhy = DuelRules.GapKeep(held, now, hp, #enemies, heldNear)
+		if clear then
+			bot._duelHeld = nil
+		end
+		-- [SHy-FIGHT] duel-gap: every 3s per bot, or when the why changes (at most once a second).
+		if
+			held ~= nil
+			and gapWhy ~= nil
+			and (
+				now >= (bot._duelGapLogAt or -999)
+				or gapWhy ~= bot._duelGapWhy and now >= (bot._duelGapWhyLogAt or -999)
+			)
+		then
+			bot._duelGapLogAt = now + 3
+			bot._duelGapWhyLogAt = now + 1
+			bot._duelGapWhy = gapWhy
+			pcall(
+				print,
+				string.format(
+					"[SHy-FIGHT] t=%.0f %s duel-gap held=%s kept=%s why=%s enemies=%d hit=%s age=%.1f hp=%.2f",
+					now,
+					Short(bot),
+					tostring(held.verdict),
+					tostring(gapVerdict or "-"),
+					gapWhy,
+					#enemies,
+					tostring(heroHit),
+					now - held.at,
+					hp
+				)
+			)
+		end
+		cache.verdict = gapVerdict
+		cache.target = gapVerdict ~= nil and (heldHandle or held.target) or nil
+		cache.why = gapVerdict ~= nil and held.why or nil
+		return cache.verdict, cache.target, cache.why
+	end
 	-- An unseen target or a max HP of 1 or less: no new verdict; a held one runs out its 2s as usual.
 	local skipWhy = DuelRules.SkipRead(target:CanBeSeen(), target:GetMaxHealth())
 	if skipWhy ~= nil then

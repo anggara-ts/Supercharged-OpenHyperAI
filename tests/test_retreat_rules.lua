@@ -315,6 +315,73 @@ T.test("pit leave: only for a bot in a Roshan fight (game 065, tag 217)", functi
 	T.ok(creepAt ~= nil and tagAt ~= nil and creepAt < tagAt, "creep-low before the pit-leave return")
 end)
 
+-- Game 103 fix (#330 item 24): the skip is off while the enemy heroes on our high ground outnumber us.
+T.test(
+	"hg bonus: no skip when outnumbered on our high ground (game 103, Keeper 31:33, TA 31:48, Keeper 35:03)",
+	function()
+		local R = rules()
+		-- hp, defendAgo, alliesNear (the bot not counted), hgEnemies
+		T.eq(R.SkipHighGroundBonus(0.90, 0, 1, 5), false, "Keeper t=1893: 2 of ours against 5")
+		T.eq(R.SkipHighGroundBonus(0.90, 0, 1, 3), false, "TA t=1908 and Keeper t=2103: 2 of ours against 3")
+		T.eq(select(2, R.SkipHighGroundBonus(0.90, 0, 1, 3)), "outnumbered", "why")
+		T.eq(R.SkipHighGroundBonus(0.90, 0, 1, 2), true, "2 against 2: still skipped")
+		T.eq(R.SkipHighGroundBonus(0.90, 0, 2, 3), true, "3 against 3: still skipped")
+		T.eq(R.SkipHighGroundBonus(0.90, 0, 1, nil), true, "not counted: as before")
+		local src = T.read("bots/mode_retreat_generic.lua")
+		T.ok(string.find(src, "hg-bonus-keep why=outnumbered", 1, true) ~= nil, "logged")
+		T.ok(
+			string.find(
+				src,
+				"RetreatRules.SkipHighGroundBonus(ownHp, defendAgo, alliesNear, enemiesOnHighGround)",
+				1,
+				true
+			) ~= nil,
+			"the count is passed"
+		)
+	end
+)
+
+-- Game 103 fix (#330 item 5): an attacking bot leaves before the first hit when it sees allies + 2 enemy heroes.
+T.test("hard retreat: leaves before the first hit when it sees two more (game 103)", function()
+	local R = rules()
+	-- hp, hit, visible within 1200, allies (the bot counted), stronger
+	T.eq(R.PreHitLeave(0.95, false, 3, 1), true, "alone against 3")
+	T.eq(R.PreHitLeave(0.95, false, 4, 2), true, "2 against 4")
+	T.eq(R.PreHitLeave(0.95, false, 3, 2), false, "2 against 3: not yet")
+	T.eq(R.PreHitLeave(0.95, true, 4, 2), false, "hit: the healthy rule decides")
+	T.eq(R.PreHitLeave(0.95, false, 4, 2, true), false, "our side stronger")
+	T.eq(R.PreHitLeave(0.55, false, 4, 2), false, "under 60%: the hurt rule decides")
+	local src = T.read("bots/mode_retreat_generic.lua")
+	T.ok(string.find(src, 'leaveWhy = "pre-hit"', 1, true) ~= nil, "why=pre-hit")
+	-- A kill in reach (OutnumberedLeave stays) keeps the fight.
+	T.ok(string.find(src, "if preHit then", 1, true) ~= nil, "asks OutnumberedLeave first")
+end)
+
+-- Game 103 fix (#330 item 1): the laning creep-aggro retreat (tag 369) is held 2s from its start.
+T.test("creep aggro: tag 369 is held 2s (game 103, Dark Willow 8:39-8:57)", function()
+	local R = rules()
+	local fire, untilAt, started = R.CreepAggroHold(519, nil, true)
+	T.eq(fire, true, "starts")
+	T.eq(started, true)
+	T.eq(untilAt, 521)
+	-- Retreat active: no longer going on a hero, the start conditions fail, the hold keeps it.
+	fire, untilAt, started = R.CreepAggroHold(520, untilAt, false)
+	T.eq(fire, true, "held at 1s")
+	T.eq(started, false)
+	T.eq(untilAt, 521, "not renewed")
+	fire, untilAt = R.CreepAggroHold(521.2, untilAt, false)
+	T.eq(fire, false, "released after 2s")
+	T.eq(untilAt, nil)
+	-- A clock that went back (a reload): starts over.
+	T.eq((R.CreepAggroHold(100, 521, false)), false, "old hold ignored")
+	local src = T.read("bots/mode_retreat_generic.lua")
+	T.ok(string.find(src, "creep-aggro-hold start creeps=%d", 1, true) ~= nil, "logged")
+	-- The held seconds are a floor at the end, after the run rules (374 / 383).
+	local floorAt = string.find(src, "if creepAggroHeld and desire < BOT_MODE_DESIRE_VERYHIGH then", 1, true)
+	local runAt = string.find(src, "return RetreatTag(383, BOT_DESIRE_OVERRIDE * 1.1)", 1, true)
+	T.ok(floorAt ~= nil and runAt ~= nil and floorAt > runAt, "floor after the run rule")
+end)
+
 -- Game 102: Keeper of the Light and Huskar swapped defend / retreat at our high ground at 69-94% HP with allies near.
 T.test("hg bonus: skipped for a healthy defender with an ally beside it (game 102)", function()
 	local R = rules()

@@ -261,6 +261,44 @@ function RetreatRules.OutnumberedLeave(toKill, toDie)
 	return false, "kill-in-reach"
 end
 
+-- Leave before the first hit (game 103 fix, PR #330 item 5): of game 103's 15 healthy-outnumbered leave=true lines, 5
+-- ended in the bot's death within 10s, with toDie 1.3-2.3s at the leave: the healthy rule waits for a hero hit, and by
+-- then the bot is in reach of all of them. A bot that attacks (the caller's gate) at PRE_HIT_HP or more also leaves when
+-- it sees enemy heroes >= allies + PRE_HIT_MORE within PRE_HIT_RADIUS before any hero hit, unless our side is
+-- stronger (Fu.WeAreStronger); the caller then asks OutnumberedLeave, so a kill in reach still stays.
+--   hp        the bot's HP ratio
+--   hit       damaged by a hero in the last 2s (then the healthy rule decides)
+--   visible   enemy heroes seen within PRE_HIT_RADIUS
+--   allies    our heroes near, the bot counted (as HardRetreatOutnumbered)
+--   stronger  Fu.WeAreStronger
+RetreatRules.PRE_HIT_HP = 0.6
+RetreatRules.PRE_HIT_RADIUS = 1200
+RetreatRules.PRE_HIT_MORE = 2
+function RetreatRules.PreHitLeave(hp, hit, visible, allies, stronger)
+	return (hp or 0) >= RetreatRules.PRE_HIT_HP
+		and not hit
+		and not stronger
+		and (visible or 0) >= (allies or 1) + RetreatRules.PRE_HIT_MORE
+end
+
+-- The laning creep-aggro retreat (mode_retreat_generic.lua tag 369: in the laning phase, going on a hero with 4+ enemy
+-- creeps within 600 and a creep hit in 3s, retreat 0.6) cancels itself: once retreat is active the bot is no longer
+-- "going on someone", so the next think drops it and attack wins back. Game 103, 8:39-8:57: Dark Willow swapped attack
+-- 0.65 / retreat 0.60 (tag 369) 14 times (#330 item 1; the review called it a low-mana retreat, her mana was 0.02, but
+-- the tag is this rule). Now it is kept CREEP_AGGRO_HOLD seconds from its start, whatever the mode.
+-- holdUntil: the hold's end (nil: none). start: the rule's own conditions this think. Returns fire, the new holdUntil,
+-- and whether it started now.
+RetreatRules.CREEP_AGGRO_HOLD = 2
+function RetreatRules.CreepAggroHold(now, holdUntil, start)
+	if holdUntil ~= nil and now < holdUntil and now >= holdUntil - RetreatRules.CREEP_AGGRO_HOLD then
+		return true, holdUntil, false
+	end
+	if start then
+		return true, now + RetreatRules.CREEP_AGGRO_HOLD, true
+	end
+	return false, nil, false
+end
+
 -- The high-ground bonus (mode_retreat_generic.lua: +0.15, and +0.05 per enemy hero on our high ground over our alive
 -- count, while enemy heroes stand on our high ground and we are not stronger) is skipped for a healthy defender with
 -- an ally beside it. Game 102: Keeper of the Light, 84-94% HP with allies near, read retreat 0.54-0.55 (that bonus
@@ -270,6 +308,11 @@ end
 --   defendAgo    seconds since the bot was last in a defend-tower mode (nil: never): the skip holds HG_DEFEND_MEMORY
 --                seconds after defend lost a frame, so one retreat frame does not bring the bonus back at once
 --   alliesNear   allied heroes within HG_DEFEND_ALLY_RADIUS, the bot itself not counted
+--   hgEnemies    enemy heroes on our high ground (nil: not counted, the skip as before)
+-- Game 103 fix (PR #330 item 24): 36 skips, all with one ally; Keeper of the Light died at 31:43 (skip at 31:33, 5 on
+-- our high ground), Templar Assassin at 31:50 (skip at 31:48, 3) and Keeper at 35:07 (skip at 35:03, 3). No skip when
+-- they outnumber us, the bot counted: hgEnemies >= alliesNear + 2 (2 of ours against 3). The plan's +3 (3 against 2
+-- still skipped) would have kept two of those three skips.
 -- HG_DEFEND_HP is 0.65, under the plan's 0.7: Keeper read 0.69 at t=1372 in that window. Choices, not game data.
 RetreatRules.HG_DEFEND_HP = 0.65
 RetreatRules.HG_DEFEND_MEMORY = 2
@@ -278,7 +321,11 @@ RetreatRules.HG_DEFEND_ALLY_RADIUS = 1200
 -- leave lift (DuelRules.LEAVE_DESIRE 0.75), the team-dying lift (0.96) and the outnumbered leave (0.98) keep theirs.
 -- Keeper's game 102 holds were 0.52-0.63.
 RetreatRules.HG_DEFEND_HOLD_MAX = 0.75
-function RetreatRules.SkipHighGroundBonus(hp, defendAgo, alliesNear)
+RetreatRules.HG_OUTNUMBERED_BY = 2
+function RetreatRules.SkipHighGroundBonus(hp, defendAgo, alliesNear, hgEnemies)
+	if hgEnemies ~= nil and hgEnemies >= (alliesNear or 0) + RetreatRules.HG_OUTNUMBERED_BY then
+		return false, "outnumbered"
+	end
 	return (hp or 0) >= RetreatRules.HG_DEFEND_HP
 		and defendAgo ~= nil
 		and defendAgo <= RetreatRules.HG_DEFEND_MEMORY

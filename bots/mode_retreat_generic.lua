@@ -539,6 +539,19 @@ local function HardRetreatDesire(lastStand)
 		or activeMode == BOT_MODE_ROAM
 		or Fu.IsGoingOnSomeone(bot)
 	local holding = bot._hardRetreatUntil ~= nil and now < bot._hardRetreatUntil and activeMode == BOT_MODE_RETREAT
+	-- Game 103 fix (#330 item 5): an attacking bot that sees enemy heroes >= allies + 2 within 1200 leaves before the
+	-- first hit (RetreatRules.PreHitLeave), then the healthy rule below asks OutnumberedLeave (a kill in reach stays).
+	local preHit = false
+	if not outnumbered and not freeKill and attacking and not hit and hpRatio >= RetreatRules.PRE_HIT_HP then
+		preHit = RetreatRules.PreHitLeave(
+			hpRatio,
+			hit,
+			Fu.GetEnemyCount(bot, RetreatRules.PRE_HIT_RADIUS),
+			alliesNearby,
+			stronger
+		)
+		outnumbered = preHit
+	end
 	if freeKill or not outnumbered or not attacking and not holding then
 		-- Game 038: the old rule (Meepo clones not counted, stale sightings at any HP) fired 156 times on healthy
 		-- bots. Say when it would have, to show the new rule holding the fight. At most every 5s.
@@ -622,6 +635,14 @@ local function HardRetreatDesire(lastStand)
 	end
 	toDie = (botHealth or bot:GetHealth()) / math.max(1, incoming / 3)
 	local leave, leaveWhy = RetreatRules.OutnumberedLeave(toKill, toDie)
+	if preHit then
+		if not leave then
+			-- A kill in reach: the pre-hit rule does not take the fight away (and sets no hold).
+			bot._hardRetreatUntil = nil
+			return 0, 201
+		end
+		leaveWhy = "pre-hit"
+	end
 	-- Every 3s, or when the verdict changes (at most once a second).
 	if
 		now >= (bot._hardRetreatLogAt or -999)
@@ -1456,11 +1477,40 @@ function GetDesireHelper()
 			return RetreatTag(363, BOT_MODE_DESIRE_HIGH)
 		end
 	end
+	-- Game 103 fix (#330 item 1): tag 369 held 2s from its start (RetreatRules.CreepAggroHold); it dropped on the next
+	-- think once retreat was active (no longer going on a hero), 14 swaps with attack in 18s (Dark Willow 8:39-8:57). The
+	-- start returns here as before; the held seconds are a floor at the end (tag 533), so the run (374 / 383) and
+	-- complete-item (388) rules below still come first.
+	local creepAggroHeld = false
 	if Fu.IsInLaningPhase() or Fu.IsEarlyGame() and hpRatio < 0.35 then
 		local nearbyCreeps = bot:GetNearbyCreeps(600, true)
-		if Fu.IsGoingOnSomeone(bot) and #nearbyCreeps >= 4 and bot:WasRecentlyDamagedByCreep(3.0) then
+		local creepAggro, started
+		creepAggro, bot._creepAggroUntil, started = RetreatRules.CreepAggroHold(
+			DotaTime(),
+			bot._creepAggroUntil,
+			Fu.IsGoingOnSomeone(bot) and #nearbyCreeps >= 4 and bot:WasRecentlyDamagedByCreep(3.0)
+		)
+		creepAggroHeld = creepAggro and not started
+		if creepAggro and started then
+			if DotaTime() >= (bot._creepAggroLogAt or -999) then
+				bot._creepAggroLogAt = DotaTime() + 3
+				pcall(
+					print,
+					string.format(
+						"[SHy-RETREAT] t=%.0f %s creep-aggro-hold start creeps=%d hp=%.2f mode=%d hold=%.0f",
+						DotaTime(),
+						HeroName(),
+						#nearbyCreeps,
+						hpRatio,
+						activeMode or -1,
+						RetreatRules.CREEP_AGGRO_HOLD
+					)
+				)
+			end
 			return RetreatTag(369, BOT_MODE_DESIRE_VERYHIGH)
 		end
+	else
+		bot._creepAggroUntil = nil
 	end
 	if bot:IsAlive() and not bot:HasModifier("modifier_fountain_aura_buff") then
 		if runStartTime ~= 0 and DotaTime() < runStartTime + runDuration then
@@ -1609,7 +1659,29 @@ function GetDesireHelper()
 					end
 				end
 				local defendAgo = bot._retreatDefendAt ~= nil and DotaTime() - bot._retreatDefendAt or nil
-				if RetreatRules.SkipHighGroundBonus(ownHp, defendAgo, alliesNear) then
+				-- Game 103 fix (#330 item 24): no skip while the enemy heroes on our high ground outnumber us, the bot
+				-- counted ([SHy-RETREAT] hg-bonus-keep why=outnumbered).
+				local wouldSkip = RetreatRules.SkipHighGroundBonus(ownHp, defendAgo, alliesNear)
+				local skipBonus = wouldSkip
+					and RetreatRules.SkipHighGroundBonus(ownHp, defendAgo, alliesNear, enemiesOnHighGround)
+				if wouldSkip and not skipBonus and DotaTime() >= (bot._retreatHgKeepLogAt or -999) then
+					bot._retreatHgKeepLogAt = DotaTime() + 3
+					pcall(
+						print,
+						string.format(
+							"[SHy-RETREAT] t=%.0f %s hg-bonus-keep why=outnumbered bonus=%.2f desire=%.2f hp=%.2f allies=%d hgEnemies=%d mode=%d",
+							DotaTime(),
+							HeroName(),
+							GetAdjustedDesireValue(extraDesire),
+							desire,
+							ownHp,
+							alliesNear,
+							enemiesOnHighGround,
+							activeMode or -1
+						)
+					)
+				end
+				if skipBonus then
 					-- The duel hold (duel_rules.lua RetreatHold) would put 95% of the bonus desire back while a hero
 					-- hits the bot (Keeper t=1372 / 1378: retreat-hold held=0.49 / 0.60 at 69-73% HP). Only a held
 					-- desire under HG_DEFEND_HOLD_MAX: a held leave lift (0.75-0.98) stays.
@@ -1678,6 +1750,9 @@ function GetDesireHelper()
 	end
 	if bot:HasModifier("modifier_slark_shadow_dance_passive_regen") then
 		desire = desire - GetAdjustedDesireValue(0.25)
+	end
+	if creepAggroHeld and desire < BOT_MODE_DESIRE_VERYHIGH then
+		return RetreatTag(369, BOT_MODE_DESIRE_VERYHIGH)
 	end
 	return RetreatTag(533, Clamp(desire, 0.0, BOT_MODE_DESIRE_ABSOLUTE))
 end

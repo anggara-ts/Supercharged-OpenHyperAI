@@ -188,3 +188,39 @@ T.test("duel: the take order only in reach (game 101, Huskar t=1001-1011)", func
 	local src = T.read("bots/lib/systems/defend.lua")
 	T.ok(string.find(src, "duel-take-skip why=range", 1, true) ~= nil, "skip log in the defend Think")
 end)
+
+T.test(
+	"duel: a gap frame keeps the held verdict until it runs out or the target changes (game 103, Keeper 19:48)",
+	function()
+		local R = rules()
+		-- Keeper t=1187 take on Lina; a frame with a second enemy hero near: paused, not cleared.
+		local held = { verdict = "take", at = 1187, hp = 0.97, target = "lina", toKill = 2.6, toDie = 9.5 }
+		local verdict, clear, why = R.GapKeep(held, 1188, 0.94, 2, true)
+		T.eq(verdict, nil, "no take handed back with two enemy heroes near")
+		T.eq(clear, false, "the hold stays")
+		T.eq(why, "outnumbered")
+		-- The next 1-v-1 read (leave, toDie 7.1 against the held 9.5) is then measured against the held take: kept.
+		T.eq(R.Keep(held, 1188.2, 0.94, "leave", "lina", "loses", 23.8, 7.1), "take", "the hold keeps the take")
+		-- No hero hit in 2s, the held hero still the one near: the held verdict.
+		T.eq(R.GapKeep(held, 1189, 0.94, 1, true), "take", "no-hit gap: kept")
+		-- A held leave is returned with two near.
+		local leaveHeld = { verdict = "leave", at = 100, hp = 0.5, target = "lina" }
+		T.eq(R.GapKeep(leaveHeld, 101, 0.5, 2, true), "leave", "leave kept when outnumbered")
+		-- Nobody near: no verdict, the hold stays.
+		local none, noneClear, noneWhy = R.GapKeep(held, 1188, 0.94, 0, false)
+		T.eq(none, nil)
+		T.eq(noneClear, false, "paused")
+		T.eq(noneWhy, "none-near")
+		-- Another hero: cleared.
+		T.eq(select(2, R.GapKeep(held, 1188, 0.94, 1, false)), true, "target changed: cleared")
+		T.eq(select(3, R.GapKeep(held, 1188, 0.94, 1, false)), "target")
+		-- Run out (a gap does not renew held.at) or HP fell 20%: cleared.
+		T.eq(select(3, R.GapKeep(held, 1190.5, 0.94, 1, true)), "expired")
+		T.eq(select(2, R.GapKeep(held, 1190.5, 0.94, 1, true)), true)
+		T.eq(select(3, R.GapKeep(held, 1188, 0.70, 1, true)), "hp")
+		T.eq(R.GapKeep(nil, 1188, 0.9, 1, true), nil, "nothing held")
+		local src = T.read("bots/lib/systems/duel_rules.lua")
+		T.ok(string.find(src, "duel-gap held=%s kept=%s why=%s", 1, true) ~= nil, "logged")
+		T.ok(string.find(src, "DuelRules.GapKeep(held, now, hp, #enemies, heldNear)", 1, true) ~= nil, "Read asks")
+	end
+)
