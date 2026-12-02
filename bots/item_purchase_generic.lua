@@ -3048,6 +3048,8 @@ function SetPairedItems(sellPairs)
 			and secondSlot >= 0
 			and not KeepForBuild(sellPairs[i], "pair:" .. ShortItem(sellPairs[i - 1]))
 		then
+			-- This sale printed nothing (game 104: Keeper's Magic Wand vanished at 9:58 with no line).
+			BuyLog("sell-pair %s for=%s slot=%d", ShortItem(sellPairs[i]), ShortItem(sellPairs[i - 1]), secondSlot)
 			bot:ActionImmediate_SellItem(bot:GetItemInSlot(secondSlot))
 		end
 	end

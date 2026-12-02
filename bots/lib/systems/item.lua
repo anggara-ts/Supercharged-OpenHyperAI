@@ -382,8 +382,8 @@ Item["sSellList"] = {
 	"item_quelling_blade",
 	"item_assault",
 	"item_orb_of_corrosion",
-	"item_travel_boots",
-	"item_magic_wand",
+	-- No "item_travel_boots" -> "item_magic_wand" pair (maintainer, game 104: Keeper of the Light's Magic Wand was sold the
+	-- moment his Boots of Travel arrived at 9:58). A wand is sold only for room (the full-inventory rule).
 	"item_travel_boots",
 	"item_phase_boots",
 	"item_travel_boots_2",
