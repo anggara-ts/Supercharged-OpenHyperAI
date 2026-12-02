@@ -145,9 +145,41 @@ Rules.PUSH_DEEP_T1_HP = 0.5
 -- Returns the index and "core" | "support" | "gather" | "push", or nil and "nobody" (no candidate had the role) |
 -- "nobody-in-time" (some had, none arrives in time).
 local PICK_TIERS = { "core", "support", "gather", "push" }
+
+-- A base window (#333, game 103): an advantage, wipe or Aegis window whose push is at the enemy's T3 or deeper (a T3,
+-- barracks, a T4 or the Ancient). Game 103: Dark Willow TP'd out of the dead3+Aegis window at the enemy T4 for a wave
+-- at our mid T2 (t=2109, kind=push), and Earth Spirit held `push-yield why=wave-claim` at t=2330-2351 in the dead3
+-- window. Each base window lost 1-3 of its 5 pushers. w = {
+--   active      the team's push group has Rules.PUSH_GROUP bots
+--   window      the window's name (nil: none)
+--   pushTier    the enemy's outermost living tower tier on the push lane (4: none left)
+--   baseTarget  the window's own target is a T4 or the Ancient (#87's Push.AdvantageWindow)
+-- }
+Rules.BASE_TIER = 3
+function Rules.BaseWindow(w)
+	if w == nil or not w.active or w.window == nil then
+		return false
+	end
+	return w.baseTarget == true or (w.pushTier ~= nil and w.pushTier >= Rules.BASE_TIER)
+end
+-- Does a held claim end for a base window? c = { base = Rules.BaseWindow, kind = the claim's pick kind, inGroup = its
+-- bot is in the push group now, towerTier = our tower the wave walks to }. A claim from the push group (kind=push, or a
+-- bot that has joined the group since) ends. The only exception is a wave at our own T3 or T4 (the wave watch claims
+-- only T1/T2 waves today, so it does not come up yet).
+function Rules.BaseWindowDrops(c)
+	if c == nil or not c.base or (c.towerTier or 1) >= Rules.BASE_TIER then
+		return false
+	end
+	return c.kind == "push" or c.inGroup == true
+end
+
 local function InTier(tier, c, push)
 	local pushing = push ~= nil and push.active
 	if pushing and c.inPush and tier ~= "push" then
+		return false
+	end
+	-- No support out of the push group in a base window (Rules.BaseWindow; push.base set by the caller).
+	if tier == "push" and push ~= nil and push.base then
 		return false
 	end
 	if tier == "core" then
@@ -159,12 +191,19 @@ local function InTier(tier, c, push)
 	end
 	return pushing and c.inPush == true and not c.core and (push.size or 0) - 1 >= Rules.PUSH_GROUP
 end
+-- In a base window (push.base) a support the "push" tier would have sent is not picked: nil, "base-window" and its
+-- index come back when nobody else was picked.
 function Rules.PickClaimer(candidates, eta, push)
 	local limit = eta ~= nil and eta + Rules.ARRIVE_SLACK or math.huge
 	local late = false
+	local blocked = nil
+	local unblocked = push ~= nil and push.base and { active = push.active, size = push.size } or nil
 	for _, tier in ipairs(PICK_TIERS) do
 		local best, bestSecs = nil, math.huge
 		for i, c in ipairs(candidates or {}) do
+			if tier == "push" and unblocked ~= nil and blocked == nil and InTier(tier, c, unblocked) then
+				blocked = i
+			end
 			if InTier(tier, c, push) then
 				local secs = c.secs or math.huge
 				if secs > limit then
@@ -177,6 +216,9 @@ function Rules.PickClaimer(candidates, eta, push)
 		if best ~= nil then
 			return best, tier
 		end
+	end
+	if blocked ~= nil then
+		return nil, "base-window", blocked
 	end
 	return nil, late and "nobody-in-time" or "nobody"
 end

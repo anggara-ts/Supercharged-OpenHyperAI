@@ -180,6 +180,44 @@ T.test("PickClaimer: no core out of a team push, one support may go (#333, game 
 	T.ok(string.find(T.read("bots/lib/systems/strength_push.lua"), "push-yield why=wave-claim", 1, true) ~= nil)
 end)
 
+T.test("BaseWindow: no push-group bot leaves a window at the enemy base for a wave (#333, game 103)", function()
+	local R = rules()
+	-- t=2109: dead3+Aegis window at the enemy T4 (the lane's T3 down: pushTier 4).
+	T.eq(R.BaseWindow({ active = true, window = "adv:dead3", pushTier = 4 }), true, "window at the T4")
+	T.eq(R.BaseWindow({ active = true, window = "adv:wipe", pushTier = 3 }), true, "window at a T3")
+	T.eq(R.BaseWindow({ active = true, window = "adv:aegis", pushTier = 2, baseTarget = true }), true, "#87 target")
+	T.eq(R.BaseWindow({ active = true, window = "adv:dead2", pushTier = 2 }), false, "window at a T2")
+	T.eq(R.BaseWindow({ active = true, window = nil, pushTier = 4 }), false, "no window")
+	T.eq(R.BaseWindow({ active = false, window = "aegis", pushTier = 4 }), false, "no team push")
+	T.eq(R.BaseWindow(nil), false)
+	-- The pick: Dark Willow (t=2109) and Earth Spirit (t=2330) were the push group's supports (kind=push, push=4).
+	local four = {
+		{ core = true, inPush = true, secs = 6 },
+		{ core = false, inPush = true, secs = 3 }, -- dark willow, TP
+		{ core = true, inPush = true, secs = 5 },
+		{ core = false, inPush = true, secs = 4 }, -- earth spirit
+	}
+	local i, kind = R.PickClaimer(four, 2, { active = true, size = 4 })
+	T.eq(kind, "push", "outside a base window a support still goes")
+	T.eq(i, 2)
+	local why, blocked
+	i, why, blocked = R.PickClaimer(four, 2, { active = true, size = 4, base = true })
+	T.eq(i, nil, "in the base window nobody of the group goes")
+	T.eq(why, "base-window")
+	T.eq(blocked, 2, "the support the push tier would have sent")
+	-- A farming core outside the group may still take it.
+	local withFarmer = { four[1], four[2], { core = true, farming = true, inPush = false, secs = 5 } }
+	i, kind = R.PickClaimer(withFarmer, 2, { active = true, size = 4, base = true })
+	T.eq(i, 3, "the core outside the push group")
+	T.eq(kind, "core")
+	-- A held claim from the group ends; one by a bot outside it, or at our own T3, stays.
+	T.eq(R.BaseWindowDrops({ base = true, kind = "push", inGroup = false, towerTier = 2 }), true, "kind=push")
+	T.eq(R.BaseWindowDrops({ base = true, kind = "core", inGroup = true, towerTier = 1 }), true, "joined the group")
+	T.eq(R.BaseWindowDrops({ base = true, kind = "core", inGroup = false, towerTier = 2 }), false, "a farmer outside")
+	T.eq(R.BaseWindowDrops({ base = true, kind = "push", inGroup = true, towerTier = 3 }), false, "our own T3")
+	T.eq(R.BaseWindowDrops({ base = false, kind = "push", inGroup = true, towerTier = 2 }), false, "no base window")
+end)
+
 T.test("NearPushGroup: a bot standing with 2+ of the push group is in it (#333, game 101 t=2000)", function()
 	local R = rules()
 	local group = { { x = 5000, y = -4000 }, { x = 5400, y = -4200 }, { x = 9000, y = 0 } }

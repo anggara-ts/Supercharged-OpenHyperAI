@@ -226,6 +226,74 @@ local function PushGroupState(team, now)
 	return push
 end
 
+-- A module of bots/lib/systems another script has loaded (nil: not loaded). Read from package.loaded, not required: the
+-- push mode files load push.lua and kill_window.lua, and their windows exist only once those run.
+local function Loaded(name)
+	local path = GetScriptDirectory() .. "/lib/systems/" .. name
+	local pkg = rawget(_G, "package")
+	if type(pkg) == "table" and type(pkg.loaded) == "table" then
+		return pkg.loaded[path]
+	end
+	-- No package table in this Lua state (unverified for the game's): require, which returns the cached module.
+	local ok, module = pcall(require, path)
+	return ok and module or nil
+end
+-- The team's advantage / wipe / Aegis window (#333, game 103), for Rules.BaseWindow. #87's Push.AdvantageWindow when
+-- the build has it: its why, and whether its target is a T4 or the Ancient. Without it: 2+ enemy heroes dead
+-- (KillWindow) or our team holds the Aegis (a choice; main has no window of its own). Returns the window's name (nil:
+-- none) and baseTarget.
+local function TeamWindow(team)
+	local Push = Loaded("push")
+	if type(Push) == "table" and type(Push.AdvantageWindow) == "function" then
+		local ok, why, _, _, baseTarget = pcall(Push.AdvantageWindow, team)
+		if ok and why ~= nil then
+			return "adv:" .. tostring(why), baseTarget == true
+		end
+		return nil, false
+	end
+	local dead = 0
+	local KillWindow = Loaded("kill_window")
+	if type(KillWindow) == "table" and type(KillWindow.RespawningWithin) == "function" then
+		local okDead, n = pcall(KillWindow.RespawningWithin, math.huge)
+		dead = okDead and tonumber(n) or 0
+	end
+	if dead >= 2 then
+		return "dead" .. dead, false
+	end
+	local okAegis, aegis = pcall(Fu.DoesTeamHaveAegis)
+	if okAegis and aegis == true then
+		return "aegis", false
+	end
+	return nil, false
+end
+
+-- [SHy-FARM] wave-claim-skip why=base-window (#333, game 103): a push-group bot kept in a base window, at the pick
+-- (held=0, by= the support the push tier would have sent) or on a claim it held (held=1). Once per lane per 20s.
+local function LogBaseWindowSkip(state, lane, tier, eta, now, push, byName, held)
+	local key = lane .. "base-window" .. (held and "held" or "")
+	if now < (state.skipLogAt[key] or -999) then
+		return
+	end
+	state.skipLogAt[key] = now + 20
+	pcall(
+		print,
+		string.format(
+			"[SHy-FARM] t=%.0f %s wave-claim-skip why=base-window lane=%s tier=%d eta=%.0f held=%d window=%s pushTier=%s baseTarget=%s push=%d team=%d",
+			now,
+			tostring(byName),
+			LaneName(lane),
+			tier or 0,
+			eta or -1,
+			held and 1 or 0,
+			tostring(push.window),
+			tostring(push.tier or "-"),
+			tostring(push.baseTarget == true),
+			push.size or 0,
+			GetTeam()
+		)
+	)
+end
+
 local function OnJob(unit, lane)
 	local mode = unit:GetActiveMode()
 	if mode == BOT_MODE_FARM then
@@ -597,6 +665,32 @@ local function Rebuild(state, team, now)
 	end
 	TickClaims(state, waves, enemyCreeps, now)
 	local push = PushGroupState(team, now)
+	-- A base window keeps the push group together: no claim for its bots, and a claim one of them holds ends
+	-- (Rules.BaseWindow, Rules.BaseWindowDrops; #333, game 103).
+	if push.active then
+		push.window, push.baseTarget = TeamWindow(team)
+	end
+	push.base = Rules.BaseWindow({
+		active = push.active,
+		window = push.window,
+		pushTier = push.tier,
+		baseTarget = push.baseTarget,
+	})
+	if push.base then
+		for lane, claim in pairs(state.claims) do
+			if
+				Rules.BaseWindowDrops({
+					base = true,
+					kind = claim.kind,
+					inGroup = push.names[claim.unitName] == true,
+					towerTier = claim.tier,
+				})
+			then
+				LogBaseWindowSkip(state, lane, claim.tier, claim.eta, now, push, claim.byName, true)
+				EndClaim(state, lane, claim, "base-window", now)
+			end
+		end
+	end
 	for _, lane in ipairs({ LANE_TOP, LANE_MID, LANE_BOT }) do
 		local wave = waves[lane]
 		local tower, tier = OuterTower(team, lane)
@@ -633,9 +727,21 @@ local function Rebuild(state, team, now)
 			elseif threat then
 				local candidates = Candidates(state, team, lane, wave.x, wave.y, tower, now, eta, push)
 				-- Nobody who arrives within eta + Rules.ARRIVE_SLACK: the wave is left to the defend mode (why=nobody-in-time).
-				local pick, kind = Rules.PickClaimer(candidates, eta, push)
+				local pick, kind, blocked = Rules.PickClaimer(candidates, eta, push)
+				if pick == nil and kind == "base-window" then
+					-- The push support stays in the base window (#333, game 103); the defend mode has the tower.
+					LogBaseWindowSkip(
+						state,
+						lane,
+						tier,
+						eta,
+						now,
+						push,
+						blocked ~= nil and ShortName(candidates[blocked].unit) or "-",
+						false
+					)
 				-- A support out of the push group only for a wave that hurts the tower now (#333, game 102).
-				if kind == "push" and not Rules.PushPickWorth(eta, towerHit) then
+				elseif kind == "push" and not Rules.PushPickWorth(eta, towerHit) then
 					LogSkip(
 						state,
 						lane,
