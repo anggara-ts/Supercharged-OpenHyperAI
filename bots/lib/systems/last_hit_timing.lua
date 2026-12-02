@@ -672,8 +672,8 @@ function X.Arm(bot, creep, info)
 	local now = GameTime()
 	local st = bot._lhTiming
 	if st == nil or st.creep ~= creep then
-		-- The creep's cancels so far (game 102: Sniper's timing was dropped and re-armed after every cancel, so n=1 in
-		-- each of 15 cancels in a minute and MAX_EARLY_RESTARTS never applied).
+		-- The creep's cancels so far, kept over a re-arm (game 102: Sniper cancelled 15 times in a minute; a state
+		-- dropped and re-armed between two thinks started again at 0, so MAX_EARLY_RESTARTS could restart too).
 		st = {
 			creep = creep,
 			cancels = X.CreepMemory(bot, "_lhtCreepCancels", creep) or 0,
