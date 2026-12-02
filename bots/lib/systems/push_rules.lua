@@ -79,6 +79,19 @@ function PushRules.Advantage(s)
 	return desire, why
 end
 
+-- Do enemy creeps on our high ground (no enemy hero there) count as a base threat (game 104 fix 5)? Game 104 37:28 and
+-- 37:32: `advantage-end why=base-threat baseHeroes=0 baseCreeps=true` with our Ancient at 1.00 and theirs at 0.49; the
+-- team scattered and their fort fell only at 38:14. A running window (s.running: the advantage window, or a strength
+-- push) keeps going while our Ancient is at BASE_CREEPS_KEEP_HP or more (s.ancientHp); the defence's base-assign still
+-- sends a bot to the creeps. No window yet: the creeps still keep one from starting. Returns true when they count.
+PushRules.BASE_CREEPS_KEEP_HP = 0.9
+function PushRules.BaseCreepsEnd(s)
+	if s.running and (s.ancientHp or 0) >= PushRules.BASE_CREEPS_KEEP_HP then
+		return false
+	end
+	return true
+end
+
 -- The Aegis counts as held for AEGIS_GRACE seconds after it was last seen (#324 game 100 t=3112-3115: its holder's
 -- reincarnation and the bots' 2s team-Aegis caches flickered the read, four window end / start pairs in 3s). The
 -- reincarnation delay is 5s (Aegis of the Immortal, reincarnate_time; unverified against the 7.42 item data).

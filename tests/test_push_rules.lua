@@ -1217,3 +1217,11 @@ T.test("heal-trip hold: a lone bot walks back to the window group, mana trips wa
 	T.eq(R.HealTripHeldHp(true), R.HEAL_TRIP_HELD_HP, "wipe floor")
 	T.eq(R.HealTripHeldHp(false), 0.25, "enemies alive: higher floor")
 end)
+
+T.test("base creeps: a running window keeps going while our Ancient is healthy (game 104 fix 5)", function()
+	local R = rules()
+	-- 37:28: advantage-end why=base-threat baseCreeps=true with our Ancient at 1.00.
+	T.eq(R.BaseCreepsEnd({ running = true, ancientHp = 1.0 }), false, "window kept")
+	T.eq(R.BaseCreepsEnd({ running = true, ancientHp = 0.85 }), true, "our Ancient hit: the creeps count")
+	T.eq(R.BaseCreepsEnd({ running = false, ancientHp = 1.0 }), true, "no window: they still keep one from starting")
+end)

@@ -311,3 +311,27 @@ T.test("push: the fort window and the kept window run on the stub (game 102 t=18
 	T.ok(printed("fort-window-pass why=blocks target=badguys_tower3_top"), "fort-window-pass line")
 	T.ok(printed("advantage-keep why=ancient was=wipe alive=5/2"), "advantage-keep line")
 end)
+
+T.test("push: with no enemy T4 standing the window's target is their Ancient at once (game 104 fix 4)", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich" })
+	T.stub.time = 2235
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local ancient = GetAncient(GetOpposingTeam())
+	-- The last T4 just fell: the window still holds its handle.
+	local deadT4 =
+		T.stub.newUnit({ name = "npc_dota_badguys_tower4", team = GetOpposingTeam(), hero = false, alive = false })
+	local adv = { desire = 0.9, why = "dead3", at = DotaTime(), lane = 2, laneTarget = deadT4 }
+	local fort
+	local ok, err = pcall(function()
+		fort = Push.WindowFortNoT4(adv)
+	end)
+	T.ok(ok, tostring(err))
+	T.eq(fort, ancient, "the Ancient")
+	T.eq(adv.laneTarget, ancient, "the window's target moved to it")
+	-- A T4 still standing: no change.
+	local t4 = T.stub.newUnit({ name = "npc_dota_badguys_tower4", team = GetOpposingTeam(), hero = false })
+	T.stub.towers[GetOpposingTeam()][TOWER_BASE_1] = t4
+	adv.laneTarget = deadT4
+	T.eq(Push.WindowFortNoT4(adv), nil, "a T4 stands")
+	T.eq(Push.WindowFortNoT4({ desire = nil, at = DotaTime() }), nil, "no window")
+end)

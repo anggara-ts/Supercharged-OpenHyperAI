@@ -21,6 +21,7 @@ local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/strength_rules")
 local Utils = require(GetScriptDirectory() .. "/lib/systems/utils")
+local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
 local Barracks = Dota.Barracks
 local Tower = Dota.Tower
 
@@ -293,7 +294,12 @@ local function ReadInputs(state, team, bot, now)
 		ultsReadyAll = ultsReadyAll,
 		ultsTotalAll = ultsTotalAll,
 		laning = Fu.IsInLaningPhase(),
-		baseThreat = baseHeroes >= 1 or Utils.BaseUnderCreeps(bot),
+		-- Creeps alone don't end a running window while our Ancient is healthy (game 104 fix 5: `strength-end why=base`
+		-- at 37:34 with our Ancient at 1.00; PushRules.BaseCreepsEnd).
+		baseThreat = baseHeroes >= 1 or Utils.BaseUnderCreeps(bot) and PushRules.BaseCreepsEnd({
+			running = state.active == true,
+			ancientHp = ourAncient ~= nil and ourAncient:GetHealth() / math.max(1, ourAncient:GetMaxHealth()) or 0,
+		}),
 		defendPing = DefendPinged(),
 		defendDesire = defendDesire,
 		aliveUs = AliveCount(team),

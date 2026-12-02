@@ -155,6 +155,10 @@ local function ReadAdvantage(gameState, bot)
 	-- the `hgcreeps=` of the [SHy-DEFEND] line).
 	local baseHeroes = baseThreat.heroes or 0
 	local baseCreeps = baseHeroes == 0 and Utils.BaseUnderCreeps(bot) or false
+	-- Creeps alone don't end a running window while our Ancient is healthy (game 104 fix 5; PushRules.BaseCreepsEnd).
+	if baseCreeps and not Push.BaseCreepsEnd(advantage.desire ~= nil, now) then
+		baseCreeps = false
+	end
 	local baseHit = baseHeroes >= 1 or baseCreeps
 	-- The Aegis read flickers while its holder reincarnates (#324 game 100 t=3112-3115: four advantage-end
 	-- why=aegis-gone / advantage-start pairs while Dark Willow's Aegis was in use, each start re-picked the window lane);
@@ -277,6 +281,33 @@ function Push.AdvantageKeep(advantage, input, why)
 		)
 	end
 	return PushRules.ADVANTAGE_KEEP_DESIRE, "keep"
+end
+-- Do enemy creeps on our high ground end (or block) the advantage window (PushRules.BaseCreepsEnd, game 104 fix 5)?
+-- running: a window runs. False keeps it: the line [SHy-PUSH] advantage-creeps-kept anc= window= says so, once per 10s
+-- per team.
+local creepsKeptLogAt = {}
+function Push.BaseCreepsEnd(running, now)
+	local team = GetTeam()
+	local ancient = GetAncient(team)
+	local ancientHp = ancient ~= nil and ancient:GetHealth() / math.max(1, ancient:GetMaxHealth()) or 0
+	if PushRules.BaseCreepsEnd({ running = running, ancientHp = ancientHp }) then
+		return true
+	end
+	if now >= (creepsKeptLogAt[team] or -999) then
+		creepsKeptLogAt[team] = now + 10
+		local adv = advantageByTeam[team] or {}
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s advantage-creeps-kept anc=%.2f window=%s",
+				now,
+				team == TEAM_DIRE and "dire" or "radiant",
+				ancientHp,
+				tostring(adv.why)
+			)
+		)
+	end
+	return false
 end
 -- The team's advantage window is running (for bots/lib/systems/roshan_window.lua's peek): read within the last 2s.
 function Push.AdvantageActive(team)
@@ -3702,7 +3733,51 @@ function Push.WindowFort()
 	then
 		return adv.laneTarget
 	end
-	return nil
+	return Push.WindowFortNoT4(adv)
+end
+-- No enemy T4 stands: the Ancient is the window's target at once (game 104 fix 4: at 37:15 the last T4 fell, the
+-- window's target was still that T4's handle until WindowLane picked again, Push.WindowT4 and Push.WindowFort both read
+-- nil, and Death Prophet started a finish-tower on the tower3_mid she had skipped 4s before). With both T4s down the
+-- target stays the Ancient for the rest of the window (game 104 fix 5). Sets the window's lane target to it. Line (per
+-- team, on the change): [SHy-PUSH] window-target why=no-t4 lane= was= target= from=.
+function Push.WindowFortNoT4(adv)
+	if adv == nil or adv.desire == nil or DotaTime() - (adv.at or -999) > 2 then
+		return nil
+	end
+	local enemy = GetOpposingTeam()
+	if
+		Push.IsBuildingStanding(GetTower(enemy, TOWER_BASE_1))
+		or Push.IsBuildingStanding(GetTower(enemy, TOWER_BASE_2))
+	then
+		return nil
+	end
+	local ancient = GetAncient(enemy)
+	if not Push.IsBuildingStanding(ancient) then
+		return nil
+	end
+	local wasName = "-"
+	if adv.laneTarget ~= nil and not adv.laneTarget:IsNull() then
+		pcall(function()
+			wasName = (string.gsub(adv.laneTarget:GetUnitName(), "npc_dota_", ""))
+		end)
+	end
+	adv.laneTarget, adv.baseFirstTarget = ancient, nil
+	local bot = GetBot()
+	if bot ~= nil and not Fu.IsMeepoClone(bot) then
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s window-target why=no-t4 lane=%s was=%s target=%s from=%s",
+				DotaTime(),
+				GetTeam() == TEAM_DIRE and "dire" or "radiant",
+				tostring(adv.lane),
+				wasName,
+				(string.gsub(ancient:GetUnitName(), "npc_dota_", "")),
+				ShortHeroName(bot)
+			)
+		)
+	end
+	return ancient
 end
 -- The Ancient can be hit: not invulnerable (a T4 standing) and no backdoor protection. Read on a building that may be
 -- unseen (Fu.CanBeAttacked needs it seen).
