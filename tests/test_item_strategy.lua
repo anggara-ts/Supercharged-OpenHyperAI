@@ -169,6 +169,13 @@ T.test(
 		local none, why = S.PickFiller({ "item_bracer" }, {}, partsOf)
 		T.eq(none, nil, "nothing left")
 		T.eq(why, "in-list")
+		-- A part of the stripped item is no filler: no Headdress where the Mekansm was.
+		local mekList = { "item_tango", "item_magic_wand", "item_boots", "item_mekansm", "item_blink" }
+		out, _, _, filler = S.ApplyPlan(mekList, 101, nil, { mek = 105 }, partsOf, {
+			items = { "item_magic_wand", "item_headdress" },
+		})
+		T.eq(filler, "item_bracer", "the wand is in the list, the Headdress builds the Mekansm")
+		T.eq(table.concat(out, ","), "item_tango,item_magic_wand,item_boots,item_bracer,item_blink")
 	end
 )
 

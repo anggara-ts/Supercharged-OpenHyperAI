@@ -329,8 +329,9 @@ Strategy.FILLER_FALLBACK = "item_bracer"
 Strategy.FILLER_MAX_BEFORE = 6000
 
 -- Pure. The filler for one list: the first candidate (then the fallback) that the list does not buy already, on its
--- own or as a part. Returns the item, or nil and why ("in-list").
-function Strategy.PickFiller(list, candidates, partsOf)
+-- own or as a part, and that is not in exclude (name -> true: the part trees of the stripped items, so a Headdress
+-- does not replace the Mekansm it builds). Returns the item, or nil and why ("in-list").
+function Strategy.PickFiller(list, candidates, partsOf, exclude)
 	local have = {}
 	for i = 1, #list do
 		if partsOf ~= nil then
@@ -338,6 +339,9 @@ function Strategy.PickFiller(list, candidates, partsOf)
 		end
 		have[list[i]] = true
 		have[BaseName(list[i])] = true
+	end
+	for name in pairs(exclude or {}) do
+		have[name] = true
 	end
 	local options = {}
 	for _, name in ipairs(candidates or {}) do
@@ -443,7 +447,13 @@ function Strategy.ApplyPlan(list, me, mine, owners, partsOf, filler)
 		elseif before > Strategy.FILLER_MAX_BEFORE then
 			fillerWhy = "late"
 		else
-			fillerItem, fillerWhy = Strategy.PickFiller(out, filler.items, partsOf)
+			local strippedTree = {}
+			if partsOf ~= nil then
+				for _, name in ipairs(stripped) do
+					AddTree(name, strippedTree, partsOf)
+				end
+			end
+			fillerItem, fillerWhy = Strategy.PickFiller(out, filler.items, partsOf, strippedTree)
 			if fillerItem ~= nil then
 				table.insert(out, stripAt, fillerItem)
 				table.insert(early, stripAt, false)
