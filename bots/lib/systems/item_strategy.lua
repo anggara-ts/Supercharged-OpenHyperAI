@@ -601,7 +601,7 @@ end
 -- Applies the plan to this bot's list. Called from Fu.SetUserHeroInit and the hero builder: every root script that
 -- loads the hero file (three of them) gets the planned list, and the line prints once per bot (again only when the
 -- plan changes).
--- [SHy-TEAMITEMS] t= <hero> plan urn= mek= pipe= crimson= enemy= pick= inserted=<item>(after=<entry>)
+-- [SHy-TEAMITEMS] t= <hero> plan urn= mek= pipe= crimson= enemy= pick= inserted=<items> insertedAfter=<entries>
 --   upgrade= stripped=<hero>:<items>
 --   filler=<item>|-:<why> pos=
 function Strategy.ApplyTeamItems(bot, list)
@@ -626,11 +626,10 @@ function Strategy.ApplyTeamItems(bot, list)
 	local filler = { items = FillerCandidates(heroName, myPos), costOf = ItemCost }
 	local out, stripped, inserted, fillerItem, fillerWhy, upgrades, after =
 		Strategy.ApplyPlan(list, myId, plan[myId], owners, PartsOf, filler)
-	-- inserted=urn_of_shadows(after=item_boots): where each inserted item went (game 103 fix).
-	local insertedText = {}
+	-- insertedAfter=item_boots: the entry each inserted item follows, in the order of inserted= (game 103 fix).
+	local afterText = {}
 	for _, name in ipairs(inserted) do
-		insertedText[#insertedText + 1] =
-			string.format("%s(after=%s)", (string.gsub(name, "^item_", "")), tostring(after[name] or "?"))
+		afterText[#afterText + 1] = tostring(after[name] or "?")
 	end
 	local set = {}
 	for _, name in ipairs(stripped) do
@@ -651,7 +650,7 @@ function Strategy.ApplyTeamItems(bot, list)
 		fillerText = "-:" .. fillerWhy
 	end
 	local text = string.format(
-		"%s plan urn=%s mek=%s pipe=%s crimson=%s enemy=%s pick=%s inserted=%s upgrade=%s stripped=%s:%s filler=%s pos=%s",
+		"%s plan urn=%s mek=%s pipe=%s crimson=%s enemy=%s pick=%s inserted=%s insertedAfter=%s upgrade=%s stripped=%s:%s filler=%s pos=%s",
 		ShortName(heroName),
 		Owner("urn"),
 		Owner("mek"),
@@ -659,7 +658,8 @@ function Strategy.ApplyTeamItems(bot, list)
 		Owner("crimson"),
 		tostring(kind),
 		tostring(plan[myId] or "-"),
-		#insertedText > 0 and table.concat(insertedText, ",") or "-",
+		ShortItems(inserted),
+		#afterText > 0 and table.concat(afterText, ",") or "-",
 		ShortItems(upgrades),
 		ShortName(heroName),
 		ShortItems(stripped),
