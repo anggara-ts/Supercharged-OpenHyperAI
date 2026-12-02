@@ -2468,6 +2468,11 @@ function Usage.LogDodge(item, target, why, projectile, caster, ability, timing)
 	-- (#134) One dodge per target per think: the items after this one in the same think see it and keep their
 	-- charge (each item's order would replace the previous one anyway).
 	bot._dodgeChosen = { t = now, target = target }
+	-- (#343, game 104 fix) one dodge per Spirit Breaker charge, whichever path answered it (Usage.ChargeDodged)
+	if why == "charge" or Fu.IsChargeTrackingProjectile(projectile) then
+		bot._chargeDodgedAt = bot._chargeDodgedAt or {}
+		bot._chargeDodgedAt[target] = now
+	end
 	bot._dodgeLogAt = bot._dodgeLogAt or {}
 	if now < (bot._dodgeLogAt[itemName] or -99) then
 		return
@@ -2568,6 +2573,11 @@ function Usage.TimedTrackingProjectile(item, target, finder, searchRange)
 	local timing, late = nil, nil
 	local ok, found = pcall(finder, target, searchRange, function(projectile)
 		Fu.LogTrackingProjectileFields(projectile)
+		-- (#343, game 104 fix) a charge another item answered already: not again
+		if Fu.IsChargeTrackingProjectile(projectile) and Usage.ChargeDodged(target) then
+			pcall(Usage.LogChargeSkip, item, target, "dodged")
+			return false
+		end
 		local window, tti, src, first = Fu.TrackingProjectileWindow(target, projectile, castPoint)
 		if window == "now" then
 			timing = { kind = "tracking", tti = tti, src = src }
@@ -2619,6 +2629,10 @@ end
 -- stun projectile. Returns the breaker, his charge ability (LogDodge's spell=; nil when he has none by that name) and
 -- the timing (kind=charge, src= the verdict: heading | closing), or nil. A charge landing before the item can work
 -- prints too-late (at most every 3s per item) and keeps the item.
+-- Game 104 fix: the charge is also listed in the target's incoming tracking projectiles (t=1295, Death Prophet's
+-- Eul's: why=projectile kind=tracking tti=0.38), and the items read that path first. This read covers the early part
+-- only: it keeps out while the charge is listed there, and once any item answered the charge (Usage.ChargeDodged).
+-- [SHy-DODGE] t= <hero> charge-skip item= target= why=projectile-path|dodged (at most every 3s per item).
 function Usage.ChargeThreat(item, target)
 	if DodgeChosenThisThink(target) then
 		return nil
@@ -2631,6 +2645,14 @@ function Usage.ChargeThreat(item, target)
 	if breaker == nil or eta == nil then
 		return nil
 	end
+	if Usage.ChargeDodged(target) then
+		pcall(Usage.LogChargeSkip, item, target, "dodged")
+		return nil
+	end
+	if Fu.IsChargeInTrackingProjectiles(target) then
+		pcall(Usage.LogChargeSkip, item, target, "projectile-path")
+		return nil
+	end
 	local window = Fu.DodgeRules.Window(eta, DodgeCastPoint(item))
 	if window == "late" then
 		pcall(LogDodgeTooLate, item, target, "spirit_breaker_charge_of_darkness", eta, verdict)
@@ -2641,6 +2663,30 @@ function Usage.ChargeThreat(item, target)
 	end
 	local okAbility, ability = pcall(breaker.GetAbilityByName, breaker, "spirit_breaker_charge_of_darkness")
 	return breaker, okAbility and ability or nil, { kind = "charge", tti = eta, src = verdict }
+end
+-- Did an item answer a Spirit Breaker charge at `target` within IncomingChargeRules.DODGED_HOLD? (stamped by LogDodge)
+function Usage.ChargeDodged(target)
+	local stamps = bot._chargeDodgedAt
+	return stamps ~= nil and Fu.IncomingChargeRules.DodgedRecently(stamps[target], DotaTime())
+end
+function Usage.LogChargeSkip(item, target, why)
+	local itemName = item:GetName()
+	local now = DotaTime()
+	bot._chargeSkipLogAt = bot._chargeSkipLogAt or {}
+	if now < (bot._chargeSkipLogAt[itemName] or -99) then
+		return
+	end
+	bot._chargeSkipLogAt[itemName] = now + 3
+	print(
+		string.format(
+			"[SHy-DODGE] t=%.0f %s charge-skip item=%s target=%s why=%s",
+			now,
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			(string.gsub(itemName, "^item_", "")),
+			target == bot and "self" or (string.gsub(target:GetUnitName(), "npc_dota_hero_", "")),
+			why
+		)
+	)
 end
 function Usage.WatchDodgeResults()
 	local pending = bot._dodgePending
@@ -3435,9 +3481,9 @@ Usage.ConsiderItemDesire["item_cyclone"] = function(item)
 			castReason = "防御弹道:" .. Fu.Chat.GetNormName(hEffectTarget)
 			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 		end
-		-- #343: Spirit Breaker's charge about to land: the self-cyclone is invulnerable when he arrives. Whether the
-		-- charge then ends or waits for the cyclone to end is unverified (no game data); the [SHy-DODGE] result line
-		-- (hit=) shows it.
+		-- #343: Spirit Breaker's charge about to land: the self-cyclone is invulnerable when he arrives. One sample
+		-- (game 104 t=1295, on the projectile path above): the charge ended at the cyclone (his charge-end-read
+		-- took=0.7 targetDist=192, targetState=invulnerable) and the bash missed (result hit=false).
 		local breaker, chargeAbility, chargeTiming = Usage.ChargeThreat(item, bot)
 		if breaker ~= nil then
 			pcall(Usage.LogDodge, item, bot, "charge", nil, breaker, chargeAbility, chargeTiming)

@@ -54,6 +54,25 @@ T.test("incoming charge rules: the ETA and the TP block", function()
 	T.eq(R.TpBlocked(nil, 3), false, "no ETA: no block")
 end)
 
+T.test("incoming charge rules: one dodge per charge (DodgedRecently)", function()
+	local R = rules()
+	T.eq(R.DodgedRecently(nil, 100), false, "no dodge")
+	T.eq(R.DodgedRecently(100, 100), true, "just now")
+	T.eq(R.DodgedRecently(100, 101.9), true, "within the hold")
+	T.eq(R.DodgedRecently(100, 102), false, "the hold is over")
+	T.eq(R.DodgedRecently(100, 99), false, "a stamp from the future (a new game) does not count")
+end)
+
+-- The first printed line with `text` in it, or "".
+local function printedWith(text)
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, text, 1, true) then
+			return line
+		end
+	end
+	return ""
+end
+
 -- A charging Spirit Breaker `dist` in front of the bot, moving at it at `speed`.
 local function charging(bot, dist, speed)
 	local breaker = Stub.teams[bot._team == TEAM_RADIANT and TEAM_DIRE or TEAM_RADIANT][1]
@@ -127,13 +146,57 @@ T.test(
 		local line = Stub.printed[#Stub.printed] or ""
 		T.ok(string.find(line, "item=black_king_bar target=self", 1, true), line)
 		T.ok(string.find(line, "why=charge kind=charge", 1, true), line)
-		-- Eul's in a later think
+		-- game 104 fix: one dodge per charge. Eul's in a later think keeps out (BKB answered it)
 		Stub.time = 600.6
 		bot._dodgeChosen = nil
 		breaker._loc = bot._loc + Vector(300, 0, 0)
 		local euls = Stub.newAbility("item_cyclone", bot, false)
+		Stub.printed = {}
+		T.eq((Usage.ConsiderItemDesire["item_cyclone"](euls)), BOT_ACTION_DESIRE_NONE, "the charge is answered already")
+		T.ok(printedWith("charge-skip item=cyclone target=self why=dodged") ~= "", "charge-skip why=dodged")
+		-- without the BKB: Eul's on self at the landing
+		bot._chargeDodgedAt = nil
 		local desire, target = Usage.ConsiderItemDesire["item_cyclone"](euls)
 		T.eq(desire, BOT_ACTION_DESIRE_HIGH, "Eul's on self at the landing")
 		T.eq(target, bot, "self")
 	end
 )
+
+-- Game 104 t=1295: the charge is also listed in the charged hero's incoming tracking projectiles, and Death Prophet's
+-- Eul's answered it there (why=projectile kind=tracking). The charge read keeps out while it is listed, and the
+-- projectile path does not answer a charge another item answered already.
+T.test("incoming charge: the tracking-projectile path goes first, one dodge per charge", function()
+	local bot = Stub.reset({ hero = "npc_dota_hero_lich", time = 700 })
+	local ok, Usage = Stub.load("ability_item_usage_generic")
+	T.ok(ok, "ability_item_usage_generic loads: " .. tostring(Usage))
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	local breaker = charging(bot, 300, 800)
+	local chargeAbility = Stub.newAbility("spirit_breaker_charge_of_darkness", breaker, false)
+	local listed = {
+		ability = chargeAbility,
+		caster = breaker,
+		is_attack = false,
+		is_dodgeable = true,
+		location = breaker._loc,
+	}
+	bot.GetIncomingTrackingProjectiles = function()
+		return { listed }
+	end
+	local bkb = Stub.newAbility("item_black_king_bar", bot, false)
+	Stub.printed = {}
+	T.eq(Usage.ChargeThreat(bkb, bot), nil, "listed as a projectile: the charge read keeps out")
+	T.ok(printedWith("charge-skip item=black_king_bar target=self why=projectile-path") ~= "", "why=projectile-path")
+	-- an item answered the charge on the projectile path: stamped
+	Stub.printed = {}
+	Usage.LogDodge(bkb, bot, "projectile", listed, nil, nil, { kind = "tracking", tti = 0.3, src = "default" })
+	T.eq(Usage.ChargeDodged(bot), true, "the charge is answered")
+	-- the projectile path in a later think for another item: not again
+	Stub.time = 700.3
+	local euls = Stub.newAbility("item_cyclone", bot, false)
+	Stub.printed = {}
+	T.eq(Usage.TimedTrackingProjectile(euls, bot, Fu.FindUnitTargetProjectileIncoming, 2000), nil, "not answered twice")
+	T.ok(printedWith("charge-skip item=cyclone target=self why=dodged") ~= "", "the projectile path skips it")
+	-- 2s later the stamp is gone
+	Stub.time = 702.1
+	T.eq(Usage.ChargeDodged(bot), false, "the hold ends")
+end)

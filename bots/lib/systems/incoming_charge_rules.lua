@@ -30,6 +30,11 @@ Rules.CLOSE_RATIO = 0.9
 -- itemdata item 46, item_tpscroll AbilityChannelTime 3); the handle's own GetChannelTime is read first.
 Rules.TP_CHANNEL = 3
 Rules.TP_MARGIN = 0.3
+-- One dodge per charge (game 104 fix): after an item answered a charge at a hero (the charge path or the
+-- tracking-projectile path, which also lists the charge), no other item answers it for DODGED_HOLD seconds. The
+-- charge ends at the landing or when its target turns invulnerable (game 104 t=1295: a self-Eul's, then
+-- charge-end-read took=0.7 at 192 from her). Judgement value.
+Rules.DODGED_HOLD = 2.0
 
 -- Keeps the last CLOSE_SAMPLES { t, d } samples; one closer than SAMPLE_GAP to the last is skipped.
 function Rules.Sample(samples, now, dist)
@@ -102,6 +107,11 @@ function Rules.TpBlocked(eta, channel)
 		return false
 	end
 	return eta <= (channel or Rules.TP_CHANNEL) + Rules.TP_MARGIN
+end
+
+-- True while a dodge made at dodgedAt (nil: none) still covers the charge.
+function Rules.DodgedRecently(dodgedAt, now)
+	return dodgedAt ~= nil and now >= dodgedAt and now - dodgedAt < Rules.DODGED_HOLD
 end
 
 return Rules
