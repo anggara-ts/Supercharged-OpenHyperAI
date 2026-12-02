@@ -235,6 +235,20 @@ apart. A global written by a `require`d module (`bots/lib/`, `bots/heroes/`) is 
 
 `IsNull`
 
+- **Calls the engine refuses** (game 106, #348). Each refused call prints a `[Developer]` warning in the in-game
+  console (developer output on) and returns a placeholder instead of the value. These warnings are **not** written to
+  the `-condebug` log file, so a log never shows them: watch the console in game.
+  - `WasRecentlyDamagedByCreep(t)` on a unit that is not a bot: "called on an entity (npc_dota_badguys_tower1_top ...)
+    that isn't a bot!" for all six tier-1 towers. Read a building's hits from its HP drop instead. The
+    `WasRecentlyDamagedByAnyHero` wrapper in `bots/lib/systems/global_overrides.lua` already returns nil for a non-hero;
+    whether `WasRecentlyDamagedByTower` / `ByCreep` work on our own summons (Visage's familiars) is unverified.
+  - `GetNetWorth()` on an enemy hero: "called on an entity (npc_dota_hero_earth_spirit ...) that is not a teammate!";
+    it returns -1 (game 105 `[SHy-PUSH] strength-nw-probe ... nw=-1` for all ten heroes). Only our own heroes' net worth
+    reads; the strength push compares item costs (`bots/lib/systems/strength_push.lua`).
+  - `GetMaxHealth()` on a unit we can't see: "called on an entity (npc_dota_badguys_fort ...) that cannot be seen!" for
+    the enemy Ancient in fog; our own Ancient reads. Check `CanBeSeen()` first. The `GetHealth` wrapper in
+    `global_overrides.lua` returns 666 for an unseen unit, the `GetMaxHealth` wrapper has no such guard.
+
 The bot handle (`GetBot()`) exposes the same 220 functions as `CDOTA_Bot_Script`.
 
 ## Enemy hero handles
