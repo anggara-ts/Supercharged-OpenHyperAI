@@ -233,10 +233,14 @@ local function LaneEntries(team)
 	for _, lane in ipairs(LANES) do
 		local target, tier = LaneTarget(lane)
 		if target ~= nil then
+			local hp = SeenHpRatio(target)
 			entries[#entries + 1] = {
 				lane = lane,
 				tier = tier,
-				hp = SeenHpRatio(target) or 1, -- unseen: counted as full (StrengthRules.LaneCost's default)
+				-- Unseen: counted as full (StrengthRules.LaneCost's default). Game 105 picked badguys_tower3_mid twice
+				-- with targetHp=666.00 (666 / a refused max HP); strength-push targetSeen= shows how often.
+				hp = hp or 1,
+				seen = hp ~= nil,
 				allyDist = CoresAverageDistance(team, GetLaneFrontLocation(team, lane, 0)),
 				target = target,
 			}
@@ -500,7 +504,7 @@ local function TickTeam(bot)
 	state.roshanFirstAt = nil
 	print(
 		string.format(
-			"[SHy-PUSH] t=%.0f %s strength-push why=%s lead=%s %s lane=%d target=%s tier=%d targetHp=%.2f allyDist=%.0f after=%s rosh=%s",
+			"[SHy-PUSH] t=%.0f %s strength-push why=%s lead=%s %s lane=%d target=%s tier=%d targetHp=%.2f allyDist=%.0f after=%s rosh=%s targetSeen=%s",
 			now,
 			TeamName(team),
 			state.kind,
@@ -512,7 +516,8 @@ local function TickTeam(bot)
 			pick.hp,
 			pick.allyDist,
 			afterAegis and "aegis" or "-",
-			tostring(state.lastRoshWhy or "-")
+			tostring(state.lastRoshWhy or "-"),
+			tostring(pick.seen)
 		)
 	)
 	return state

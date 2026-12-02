@@ -246,8 +246,10 @@ apart. A global written by a `require`d module (`bots/lib/`, `bots/heroes/`) is 
     it returns -1 (game 105 `[SHy-PUSH] strength-nw-probe ... nw=-1` for all ten heroes). Only our own heroes' net worth
     reads; the strength push compares item costs (`bots/lib/systems/strength_push.lua`).
   - `GetMaxHealth()` on a unit we can't see: "called on an entity (npc_dota_badguys_fort ...) that cannot be seen!" for
-    the enemy Ancient in fog; our own Ancient reads. Check `CanBeSeen()` first. The `GetHealth` wrapper in
-    `global_overrides.lua` returns 666 for an unseen unit, the `GetMaxHealth` wrapper has no such guard.
+    the enemy Ancient in fog; our own Ancient reads. Towers too: game 105's strength push read an unseen
+    `badguys_tower3_mid` as `targetHp=666.00`, i.e. the wrapped `GetHealth` (666 for an unseen unit) over a refused
+    max HP of 1 or less. Check `CanBeSeen()` first. The `GetMaxHealth` wrapper in `global_overrides.lua` has no
+    such guard.
 
 The bot handle (`GetBot()`) exposes the same 220 functions as `CDOTA_Bot_Script`.
 
