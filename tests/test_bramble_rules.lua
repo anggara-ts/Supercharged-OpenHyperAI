@@ -45,7 +45,7 @@ end)
 
 T.test("bramble: after minute 10, outside a fight, the realm and crown mana stays", function()
 	local R = load()
-	T.eq(R.Skip(lane({ now = 900, mana = 340, realmCost = 100, crownCost = 100, cost = 140 })), "mana", "340-140 < 200")
+	T.eq(R.Skip(lane({ now = 900, mana = 330, realmCost = 100, crownCost = 100, cost = 140 })), "mana", "330-140 < 200")
 	T.eq(R.Skip(lane({ now = 900, mana = 380, realmCost = 100, crownCost = 100, cost = 140 })), nil, "380-140 >= 200")
 	T.eq(
 		R.Skip(lane({ now = 900, mana = 200, realmCost = 100, crownCost = 100, cost = 140, teamFight = true })),
