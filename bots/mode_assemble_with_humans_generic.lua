@@ -105,6 +105,8 @@ function GetDesire()
 	return RemapValClamped(Fu.GetHP(bot), 0, 0.8, 0, desire)
 end
 function GetDesireHelper()
+	-- The scout's why for the not-ready line is this frame's (set in the scout block below; "-" when it was not reached).
+	bot._tormentorScout, bot._tormentorScoutBy = nil, nil
 	tormentorLocation = Fu.GetTormentorLocation(GetTeam())
 	tormentorWaitingLocation = Fu.GetTormentorWaitingLocation(GetTeam())
 	local alliesNearTormentor = Fu.GetAlliesNearLoc(tormentorLocation, 900)
