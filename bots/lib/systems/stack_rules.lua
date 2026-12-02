@@ -129,13 +129,16 @@ function StackRules.PartnerPosition(pos)
 end
 
 -- The lane core is under threat when he was hit by a hero in the last seconds, is low, or faces two or more
--- enemy heroes (the support leaving makes it a 1v2).
+-- enemy heroes (the support leaving makes it a 1v2). Low is under ABORT_PARTNER_HP (0.6, was 0.5), the HP at which a
+-- running stack aborts: a stack started at 0.50-0.59 would abort on its first check (game 103 fix).
 --   hp, recentlyHit, enemiesNear (visible enemy heroes within 1600 of him), alive
+StackRules.ABORT_PARTNER_HP = 0.6
+StackRules.ABORT_ENEMIES = 2
 function StackRules.PartnerThreat(alive, hp, recentlyHit, enemiesNear)
 	if not alive then
 		return false
 	end
-	return recentlyHit or (hp or 1) < 0.5 or (enemiesNear or 0) >= 2
+	return recentlyHit or (hp or 1) < StackRules.ABORT_PARTNER_HP or (enemiesNear or 0) >= StackRules.ABORT_ENEMIES
 end
 
 -- A running stack ends in the lane phase when the lane core is in real danger (#293, game 102 8:31-9:04: Huskar left
@@ -143,8 +146,6 @@ end
 -- him. Not for a plain lane trade: game 103 6:08, Zeus aborted on Templar Assassin at 0.85 HP, one enemy, hit (the
 -- start rule's PartnerThreat counts any hero hit), then walked 3685 away to ward instead of going back to her.
 --   alive, hp (ratio), enemiesNear (visible enemy heroes within 1600 of him)
-StackRules.ABORT_PARTNER_HP = 0.6
-StackRules.ABORT_ENEMIES = 2
 function StackRules.AbortForPartner(time, alive, hp, enemiesNear)
 	if time >= StackRules.LANE_PHASE_END or not alive then
 		return false

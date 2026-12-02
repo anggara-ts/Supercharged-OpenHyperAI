@@ -74,6 +74,8 @@ T.test("partner: 5 with 1, 4 with 3; threat when hit, low or facing two", functi
 	T.eq(R.PartnerThreat(true, 0.9, false, 1), false)
 	T.eq(R.PartnerThreat(true, 0.9, true, 0), true)
 	T.eq(R.PartnerThreat(true, 0.4, false, 0), true)
+	T.eq(R.PartnerThreat(true, 0.55, false, 0), true, "under the abort HP: no start (it would abort at once)")
+	T.eq(R.PartnerThreat(true, 0.6, false, 0), false)
 	T.eq(R.PartnerThreat(true, 0.9, false, 2), true)
 	-- A dead core: nothing to protect in lane.
 	T.eq(R.PartnerThreat(false, 0, false, 3), false)
