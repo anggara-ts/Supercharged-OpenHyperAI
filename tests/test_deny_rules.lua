@@ -192,8 +192,158 @@ T.test("deny pick: no walk-in to a creep an enemy hero takes first (game 104)", 
 		return creep
 	end
 	Stub.time = Stub.time + 4
-	T.eq(Deny.Pick(bot, { creep }, 63, 500), nil, "the same hero already attacking the creep: no walk-in")
-	T.eq(skipLines("hero-near"), 2, "[SHy-LH] deny-skip why=hero-near again")
+	T.eq(Deny.Pick(bot, { creep }, 63, 500), nil, "the same hero attacking the creep, its 60 kills 50 HP: no walk-in")
+	-- Game 105 fix: its hit is now in the creep's death estimate, so the walk is late before the hero test is read.
+	T.eq(skipLines("walk-late"), 1, "[SHy-LH] deny-skip why=walk-late")
+end)
+
+-- Game 105: 72 of the 100 hero-near skips were a hero attacking the creep, also when its hit would not kill it.
+T.test(
+	"deny pick: a hero attacking the creep with a hit that does not kill leaves the walk-in open (game 105)",
+	function()
+		local Deny, bot, creep = setup(80, true)
+		Stub.time = 500
+		-- Our hit lands in about 1.8 s (walk and wind-up); 80 HP, our 60: an early deny while the enemy creep hits it.
+		creep._loc = bot:GetLocation() + Vector(600, 0, 0)
+		local enemy = Stub.teams[GetOpposingTeam()][1]
+		enemy._loc = creep:GetLocation() + Vector(100, 0, 0)
+		enemy.GetAttackTarget = function()
+			return creep
+		end
+		enemy.GetAttackDamage = function()
+			return 30
+		end
+		-- It released a hit 0.2 s ago: its next lands at 1.5 s, then every 1.7 s.
+		enemy.GetLastAttackTime = function()
+			return GameTime() - 0.2
+		end
+		T.eq(
+			Deny.Pick(bot, { creep }, 63, 500),
+			creep,
+			"80 - 30 - the creep's 20 per 1.7 s by 1.83 s: 28 HP left, walk in"
+		)
+		T.eq(skipLines("hero-near"), 0, "no hero-near skip")
+		enemy.GetAttackDamage = function()
+			return 70
+		end
+		Stub.time = Stub.time + 4
+		T.eq(Deny.Pick(bot, { creep }, 63, 500), nil, "its 70 at 1.5 s kills it before our hit: no walk-in")
+	end
+)
+
+T.test("deny walk-in under way: goes on past a hero-near read, dropped under harass (game 105)", function()
+	local Deny, bot, creep, state = setup(50, true)
+	Stub.time = 800
+	creep._loc = bot:GetLocation() + Vector(600, 0, 0)
+	local enemy = Stub.teams[GetOpposingTeam()][1]
+	enemy._loc = creep:GetLocation() + Vector(0, 1500, 0)
+	enemy.GetAttackDamage = function()
+		return 60
+	end
+	T.eq(Deny.Pick(bot, { creep }, 63, 500), creep, "no hero near: walk in")
+	Deny.Order(bot, creep, 500)
+	T.eq(state.orders[1], "move", "walking")
+	T.ok(Deny.WalkUnderWay(bot, creep), "the walk-in is under way")
+	-- The hero comes within 200 of the creep: the open test would skip it, the walk under way goes on.
+	enemy._loc = creep:GetLocation() + Vector(200, 0, 0)
+	Stub.time = Stub.time + 0.1
+	T.eq(Deny.Pick(bot, { creep }, 63, 500), creep, "a walk under way is not judged by hero-near again")
+	T.eq(skipLines("hero-near"), 0)
+	-- An enemy hero hits the bot: the walk is given up and its attempt ends as dropped.
+	bot.WasRecentlyDamagedByAnyHero = function()
+		return true
+	end
+	Stub.time = Stub.time + 0.1
+	T.eq(Deny.Pick(bot, { creep }, 63, 500), nil, "harassed: the walk stops")
+	T.eq(bot._denyAttempt.dropped, "harassed")
+	T.eq(bot._lhTiming, nil, "the per-frame timing no longer walks to it")
+	Deny.Track(bot)
+	creep._alive = false
+	Stub.time = Stub.time + 0.1
+	Deny.Track(bot)
+	Stub.time = Stub.time + 0.4
+	Deny.Track(bot)
+	local dropped = 0
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "deny dropped expect=", 1, true) and string.find(line, "drop=harassed", 1, true) then
+			dropped = dropped + 1
+		end
+	end
+	T.eq(dropped, 1, "[SHy-LH] deny dropped ... drop=harassed, not missed")
+end)
+
+T.test("deny result line: killer= the hitter that would kill the creep at the last look (game 105)", function()
+	local Deny, bot, creep = setup(50, true)
+	Stub.time = 900
+	Deny.Pick(bot, { creep }, 63, 500)
+	Deny.Order(bot, creep, 500)
+	Stub.time = Stub.time + 0.2
+	Deny.Track(bot)
+	creep._alive = false
+	Stub.time = Stub.time + 0.1
+	Deny.Track(bot)
+	Stub.time = Stub.time + 0.4
+	Deny.Track(bot)
+	local found = 0
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "deny missed expect=", 1, true) and string.find(line, "killer=creep", 1, true) then
+			found = found + 1
+		end
+	end
+	T.eq(found, 1, "[SHy-LH] deny missed ... killer=creep (the enemy creep was hitting it)")
+end)
+
+T.test("deny rules: death from discrete hits, the walk-in's own landing, the walk under way (game 105)", function()
+	local R = rules()
+	local creep20 = { hit = 20, first = 0, interval = 1, kind = "creep" }
+	local death, kind = R.DeathTime(50, { creep20 })
+	T.near(death, 2, 1e-9, "20 at 0, 1 and 2 s")
+	T.eq(kind, "creep")
+	death, kind = R.DeathTime(50, {
+		{ hit = 20, first = 0, interval = 1, kind = "creep" },
+		{ hit = 40, first = 0.5, interval = 1.7, kind = "hero" },
+	})
+	T.near(death, 0.5, 1e-9, "20 then the hero's 40")
+	T.eq(kind, "hero")
+	death, kind =
+		R.DeathTime(50, { { hit = 30, first = 0.2, kind = "tower" }, { hit = 30, first = 0.4, kind = "creep" } })
+	T.near(death, 0.4, 1e-9, "two hits in flight")
+	T.eq(kind, "creep")
+	T.eq(R.DeathTime(50, { { hit = 30, first = 0.2, kind = "creep" } }), math.huge, "one hit in flight does not kill")
+	T.eq(R.DeathTime(50, {}), math.huge, "nobody hits it")
+	T.eq(R.DeathTime(0, {}), 0, "already dead")
+	T.eq(R.DeathTime(500, { creep20 }), math.huge, "past the horizon")
+	T.near(R.WalkExpect(0.4, 300, 300, 0.3, 0.5), 1.8, 1e-9, "Sniper: 1 s walk + 0.3 + 0.5 over a 0.4 delay")
+	T.near(R.WalkExpect(2.5, 300, 300, 0.3, 0), 2.5, 1e-9, "the longer delay stays")
+	T.eq(R.WalkOnSkip(1.0, 1.1, false), nil, "under way: lands before the death, no margin")
+	T.eq(R.WalkOnSkip(1.2, 1.1, false), "walk-late", "under way: the creep now dies first")
+	T.eq(R.WalkOnSkip(1.0, 5, true), "harassed")
+	T.eq(R.Result(false, 0, true), "dropped")
+	T.eq(R.Result(true, 0, true), "got", "got wins over dropped")
+	T.eq(R.Result(false, 2, false), "cancelled")
+end)
+
+T.test("deny hero first: an attacking hero counts only with hits that kill by our landing (game 105)", function()
+	local R = rules()
+	local function attacker(extra)
+		local h = { attacking = true, distance = 100, range = 150, speed = 300, windup = 0.3 }
+		for k, v in pairs(extra) do
+			h[k] = v
+		end
+		return h
+	end
+	T.eq(R.HeroFirst(attacker({ hit = 30, hp = 80, dps = 10 }), 1.0), false, "80 - 30 - 10: 40 left")
+	T.eq(R.HeroFirst(attacker({ hit = 30, hp = 50, dps = 25 }), 1.0), true, "50 - 30 - 25 <= 0")
+	T.eq(
+		R.HeroFirst(attacker({ hit = 30, hp = 80, dps = 0, first = 0.2, interval = 1 }), 2.5),
+		true,
+		"three hits by 2.5 s (0.2, 1.2, 2.2): 90"
+	)
+	T.eq(
+		R.HeroFirst(attacker({ hit = 30, hp = 80, dps = 0, first = 1.5, interval = 1.7 }), 1.0),
+		false,
+		"its next hit lands after ours"
+	)
 end)
 
 T.test("deny hero first: attacking the creep, or a killing hit that lands before ours (game 104)", function()

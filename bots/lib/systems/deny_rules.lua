@@ -37,13 +37,27 @@ DenyRules.CANCEL_CAP = 3
 -- 120 times, at expect= 0.28-3.59 s (median 1.16), and denies fell from 54/115 to 35/81 at 5:00/10:00, Keeper of the
 -- Light from 20 to 7 at 10:00). hero = { attacking (its attack target is the creep), distance, range, speed (move),
 -- windup (attack point / attack speed, s), flight (its projectile's time to the creep, s; 0 for melee), hit (its hit on
--- the creep after armour), hp (the creep's HP now), dps (the enemy creeps' and towers' damage per second on it) }.
--- True when it is attacking the creep already, or when its hit lands (walk into range + wind-up + flight) before ours
+-- the creep after armour), hp (the creep's HP now), dps (the enemy creeps' and towers' damage per second on it), first
+-- and interval (attacking: s until its next hit lands, s per attack) }.
+-- True when it is attacking the creep and its hits kill it by our landing (below), or when its hit lands (walk into range + wind-up + flight) before ours
 -- (expect, s) and kills the creep then (hp - dps * that time <= hit): a hit that does not kill only helps our deny.
 -- Second value: its time (0 when attacking it, nil when unknown).
+-- #71 game 105: 72 of the 100 hero-near skips were a hero attacking the creep, skipped also when its hits would not
+-- kill it (Keeper of the Light mid against Lina: 20 denies in game 103, 8 in game 105). An attacking hero now counts
+-- only when its hits by our landing (the first at hero.first s, then one every hero.interval s; one when unknown) and
+-- the creeps' and towers' damage by then kill the creep: hp - hits * hit - dps * expect <= 0, with hp the creep's HP
+-- less the attacks in flight. Without hit or hp it still counts (unknown: no walk-in).
 function DenyRules.HeroFirst(hero, expect)
 	if hero.attacking then
-		return true, 0
+		if type(hero.hit) ~= "number" or type(hero.hp) ~= "number" or type(expect) ~= "number" then
+			return true, 0
+		end
+		local hits = 1
+		if type(hero.interval) == "number" and hero.interval > 0 then
+			local first = math.max(0, hero.first or 0)
+			hits = first > expect and 0 or 1 + math.floor((expect - first) / hero.interval)
+		end
+		return hero.hp - hits * hero.hit - (hero.dps or 0) * expect <= 0, 0
 	end
 	if type(hero.distance) ~= "number" or type(hero.range) ~= "number" or type(expect) ~= "number" then
 		return false, nil
@@ -65,6 +79,74 @@ function DenyRules.CancelCapped(cancels)
 	return (cancels or 0) >= DenyRules.CANCEL_CAP
 end
 
+-- The walk-in's landing (#71 game 105): our walk to attack range, wind-up and flight, at least the delay the last-hit
+-- code reads (Fu.GetAttackProDelayTime). That delay leaves out Sniper's walk (his walk-in misses read expect=0.33-0.56)
+-- and a melee hero's first 50 units. walk: distance - attack range (0 in range); speed: move speed; windup: attack
+-- point / attack speed; flight: the projectile's time over the attack range (0 for melee).
+function DenyRules.WalkExpect(delay, walk, speed, windup, flight)
+	local own = math.max(0, walk or 0) / math.max(100, speed or 0) + math.max(0, windup or 0) + math.max(0, flight or 0)
+	return math.max(delay or 0, own)
+end
+
+-- When the other hitters kill the creep (#71 game 105: in 39 of the 87 walk-in misses with no attack the creep died
+-- before our planned hit; the old estimate spread the enemy creeps' and towers' hits evenly over time and left heroes
+-- out). hitters: one per hit source, { hit (after armour), first (s until its next hit lands), interval (s per attack;
+-- nil: one hit only, an attack in flight), kind }. The hits are played in time order until the HP is gone. Returns the
+-- time and the kind of the killing hit, or math.huge and nil when they do not kill it within DEATH_HORIZON s.
+DenyRules.DEATH_HORIZON = 6
+function DenyRules.DeathTime(hp, hitters)
+	if hp <= 0 then
+		return 0, nil
+	end
+	local queue = {}
+	for _, hitter in ipairs(hitters or {}) do
+		if type(hitter.hit) == "number" and hitter.hit > 0 then
+			queue[#queue + 1] = {
+				at = math.max(0, hitter.first or 0),
+				hit = hitter.hit,
+				interval = hitter.interval,
+				kind = hitter.kind,
+			}
+		end
+	end
+	local left = hp
+	for _ = 1, 200 do
+		local soonest = nil
+		for _, entry in ipairs(queue) do
+			if entry.at ~= nil and (soonest == nil or entry.at < soonest.at) then
+				soonest = entry
+			end
+		end
+		if soonest == nil or soonest.at > DenyRules.DEATH_HORIZON then
+			return math.huge, nil
+		end
+		left = left - soonest.hit
+		if left <= 0 then
+			return soonest.at, soonest.kind
+		end
+		if type(soonest.interval) == "number" and soonest.interval > 0 then
+			soonest.at = soonest.at + math.max(0.1, soonest.interval)
+		else
+			soonest.at = nil
+		end
+	end
+	return math.huge, nil
+end
+
+-- A walk-in already under way (#71 game 105: 63 of the 87 walk-in misses with no attack came within 3 s after a
+-- deny-skip line of the same bot: the pick judged the walk again on every think, a hero-near or walk-late skip ended it
+-- half way, and the attempt printed missed). The open test (DenyRules.WalkInSkip) is not run again: the walk goes on
+-- unless an enemy hero hits the bot, or the creep now dies before our hit lands (no margin). nil: go on.
+function DenyRules.WalkOnSkip(expect, death, harassed)
+	if harassed then
+		return "harassed"
+	end
+	if expect > death then
+		return "walk-late"
+	end
+	return nil
+end
+
 -- Why a walk-in deny is not opened, or nil. expect: seconds until our hit lands (walk, turn, wind-up, flight); death:
 -- seconds until the enemy creeps and towers kill the creep (LastHitRules.DeathEta); harassed: an enemy hero hit the
 -- bot in the last HARASS_SECONDS; heroNear: an enemy hero takes the creep before our hit lands (DenyRules.HeroFirst).
@@ -82,11 +164,15 @@ function DenyRules.WalkInSkip(expect, death, harassed, heroNear)
 	return nil
 end
 
--- The end of a deny attempt, once the creep died: got (our deny count went up), else cancelled (we stopped a swing
--- on it, so the timing held and lost it) or missed (our hit was late or never went out).
-function DenyRules.Result(got, cancels)
+-- The end of a deny attempt, once the creep died: got (our deny count went up), else dropped (a walk-in the pick gave
+-- up on before our attack, DenyRules.WalkOnSkip; game 105 counted those as missed), cancelled (we stopped a swing on
+-- it, so the timing held and lost it) or missed (our hit was late or never went out).
+function DenyRules.Result(got, cancels, dropped)
 	if got then
 		return "got"
+	end
+	if dropped then
+		return "dropped"
 	end
 	if (cancels or 0) > 0 then
 		return "cancelled"
