@@ -278,7 +278,10 @@ end
 -- hpShare: HP share now; hp: HP now; hitting: enemy heroes that hit the bot lately; burst: their estimated damage over
 -- window seconds; regen: the bot's HP regen per second. Returns whether the bot dies first, and the time to die
 -- (math.huge when the rule does not apply or the burst does not beat the regen).
-TpHoldRules.BURST_HP = 0.3
+-- Game 104 fix (#328 item 14): at 9:51 Huskar's 撤退:2 TP went out at hp 0.35 with Sniper and Dark Willow on him, and
+-- he died at 9:55: the 0.3 line kept the burst read off. The time to die decides now; BURST_HP only keeps a healthy
+-- bot's TP out of the read (0.6, the hard-retreat's healthy line, a choice).
+TpHoldRules.BURST_HP = 0.6
 TpHoldRules.BURST_HITTERS = 2
 function TpHoldRules.RetreatTpBurstDies(hpShare, hp, hitting, burst, window, regen)
 	if (hitting or 0) < TpHoldRules.BURST_HITTERS or (hpShare or 1) >= TpHoldRules.BURST_HP or hp == nil then

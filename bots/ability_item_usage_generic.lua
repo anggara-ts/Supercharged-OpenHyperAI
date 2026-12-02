@@ -7896,8 +7896,9 @@ do
 		local channel = TpHoldRules.TP_CHANNEL
 		local rate = ChargeRules.LossRate(samples, now, hpNow) or gapRate
 		local dies, ttd = TpHoldRules.RetreatTpDies(hpNow, rate, channel)
-		-- #328 (game 103 fix), 5:36: Huskar's regen hid the loss rate. With 2+ enemy heroes hitting and HP under 0.3, the
-		-- TP also needs the bot to outlive their estimated damage over the channel (TpHoldRules.RetreatTpBurstDies).
+		-- #328 (game 103 fix), 5:36: Huskar's regen hid the loss rate. With 2+ enemy heroes hitting and HP under
+		-- TpHoldRules.BURST_HP (0.6 since game 104), the TP also needs the bot to outlive their estimated damage over the
+		-- channel (TpHoldRules.RetreatTpBurstDies).
 		local skipWhy = "dies"
 		local burstLine = ""
 		if not dies and Fu.GetHP(bot) < TpHoldRules.BURST_HP then

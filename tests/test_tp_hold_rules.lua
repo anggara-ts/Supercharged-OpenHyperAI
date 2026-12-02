@@ -307,8 +307,11 @@ T.test("tp hold: a retreat TP into a burst from 2+ heroes waits (#328, game 103 
 	T.eq(dies, true, "dies inside the channel: " .. ttd)
 	-- The same burst from one hero: the burst rule does not apply.
 	T.eq((R.RetreatTpBurstDies(0.27, 270, 1, 600, 3.5, 8)), false, "one hero hitting")
-	-- At 0.30 or more: not this rule.
-	T.eq((R.RetreatTpBurstDies(0.30, 300, 2, 600, 3.5, 8)), false, "hp 0.30")
+	-- Game 104 fix (#328 item 14, 9:51): Huskar at hp 0.35 (about 350 of 1000) into the same burst waits too.
+	T.eq(R.BURST_HP, 0.6)
+	T.eq((R.RetreatTpBurstDies(0.35, 350, 2, 600, 3.5, 8)), true, "hp 0.35 dies inside the channel")
+	-- At 0.6 or more: not this rule.
+	T.eq((R.RetreatTpBurstDies(0.60, 600, 2, 1200, 3.5, 8)), false, "hp 0.60")
 	-- A small burst the regen outpaces: the TP goes.
 	local small, smallTtd = R.RetreatTpBurstDies(0.27, 270, 2, 20, 3.5, 8)
 	T.eq(small, false, "regen beats the burst")
