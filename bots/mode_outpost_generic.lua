@@ -2312,6 +2312,14 @@ heroSpecificDesire["npc_dota_hero_snapfire"] = function()
 	return BOT_MODE_DESIRE_NONE
 end
 heroSpecificDesire["npc_dota_hero_spirit_breaker"] = function()
+	-- hero_spirit_breaker.lua asks for this hold before a charge (bot._chargeHoldAskUntil, #136 game 101: 6 of 15
+	-- charges broke in Valve's attack / roam Think 0.2-0.3s in) and casts once this mode is active. No order from
+	-- Think meanwhile (the Ringmaster pattern).
+	local now = DotaTime()
+	if now < (bot._chargeHoldAskUntil or -1) then
+		bot._outpostHoldUntil = now + 0.5
+		return BOT_DESIRE_OVERRIDE * 1.2
+	end
 	if highPriorityAbility == nil then
 		highPriorityAbility = bot:GetAbilityByName("spirit_breaker_charge_of_darkness")
 	end

@@ -82,3 +82,61 @@ T.test("spirit breaker: the charge-lock count resets when the charge ends", func
 		X.ChargeLockTick()
 	end)
 end)
+
+-- #136, game 101: 6 of 15 charges broke 0.2-0.3s in, all in Valve's attack (2) or roam (3) mode. He asks for the
+-- outpost hold first and casts once the outpost mode has him; after 1s in another mode he casts anyway.
+T.test("spirit breaker: the charge waits for the outpost hold, then goes", function()
+	withHero(function(bot, X)
+		local mode = BOT_MODE_ATTACK
+		bot.GetActiveMode = function()
+			return mode
+		end
+		local target = Stub.teams[bot._team == TEAM_RADIANT and TEAM_DIRE or TEAM_RADIANT][1]
+		Stub.time = 600
+		T.eq(X.ChargeHoldReady(target), false, "attack mode: ask first")
+		T.ok((bot._chargeHoldAskUntil or 0) > 600, "the ask is up")
+		Stub.time = 600.2
+		T.eq(X.ChargeHoldReady(target), false, "still attack mode: wait")
+		mode = BOT_MODE_OUTPOST or 26
+		Stub.time = 600.35
+		T.eq(X.ChargeHoldReady(target), true, "the outpost mode has him: cast")
+		T.eq(X.ChargeAskTarget(nil), target, "the asked target is kept")
+		X.EndChargeAsk("cast", target)
+		T.eq(bot._chargeHoldAskAt, nil, "the ask is done")
+		T.ok((bot._chargeHoldAskUntil or 0) > 600.35, "the hold stays until the charge holds it")
+		local held = false
+		for _, line in ipairs(Stub.printed) do
+			if string.find(line, "charge-wait why=held", 1, true) then
+				held = true
+			end
+		end
+		T.ok(held, "charge-wait why=held")
+		-- another mode keeps him: the charge goes out after 1s
+		mode = BOT_MODE_ROAM
+		Stub.time = 610
+		T.eq(X.ChargeHoldReady(target), false, "a new ask")
+		Stub.time = 611.05
+		T.eq(X.ChargeHoldReady(target), true, "timeout: cast anyway")
+		-- the charge rule said no: the ask and its hold end
+		X.EndChargeAsk("dropped", nil)
+		T.eq(bot._chargeHoldAskUntil, nil, "no hold")
+	end)
+end)
+
+T.test("spirit breaker: the outpost mode holds him while the charge is asked for", function()
+	local bot = Stub.reset({ hero = "npc_dota_hero_spirit_breaker", time = 600 })
+	local ok, err = Stub.load("mode_outpost_generic")
+	T.ok(ok, tostring(err))
+	bot.DistanceFromFountain = function()
+		return 6000
+	end
+	bot._chargeHoldAskUntil = 601
+	local okD, desire = pcall(GetDesire)
+	T.ok(okD, "GetDesire: " .. tostring(desire))
+	T.near(desire, BOT_DESIRE_OVERRIDE * 1.2, 1e-9, "the hold desire")
+	T.ok(bot._outpostHoldUntil ~= nil and bot._outpostHoldUntil > 600, "Think gives no order")
+	bot._chargeHoldAskUntil = nil
+	bot._outpostHoldUntil = nil
+	local okN, after = pcall(GetDesire)
+	T.ok(okN and after < BOT_DESIRE_OVERRIDE * 1.2, "no hold without an ask: " .. tostring(after))
+end)

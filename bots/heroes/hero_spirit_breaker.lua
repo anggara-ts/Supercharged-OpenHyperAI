@@ -264,7 +264,16 @@ function X.SkillsComplement()
 		return
 	end
 	chargeOfDarknessDesire, chargeOfDarknessTarget = X.ConsiderChargeOfDarkness()
+	if chargeOfDarknessDesire <= 0 and bot._chargeHoldAskAt ~= nil then
+		X.EndChargeAsk("dropped", nil)
+	end
 	if chargeOfDarknessDesire > 0 then
+		-- #136 game 101: the outpost hold first, then the cast (X.ChargeHoldReady).
+		if not X.ChargeHoldReady(chargeOfDarknessTarget) then
+			return
+		end
+		chargeOfDarknessTarget = X.ChargeAskTarget(chargeOfDarknessTarget)
+		X.EndChargeAsk("cast", chargeOfDarknessTarget)
 		if
 			chargeOfDarknessAbility:GetLevel() >= 3
 			and bulldozeAbility:IsTrained()
@@ -998,6 +1007,88 @@ function X.LogChannelCharge(target)
 			Fu.GetHP(bot)
 		)
 	)
+end
+-- The outpost hold before the charge (#136, game 101): 6 of 15 charges broke 0.2-0.3s after they started, all in
+-- Valve's attack (mode 2) or roam (3) mode, with cancel=none blocked=0 (charge-land, t=127, 988, 1244, 1320, 1870,
+-- 1933). Those Thinks are the engine's, so their orders never pass this file's charge lock. Every charge cast in the
+-- outpost mode (26, the cast hold) ran to the end. The outpost mode's own hold takes over only at its next desire read
+-- (about 3 a second), after the charge had already broken. So, as hero_puck.lua asks for Phase Shift's hold: ask
+-- first (bot._chargeHoldAskUntil, read by heroSpecificDesire in mode_outpost_generic.lua), and cast once the outpost
+-- mode is active. When another mode still has him after CHARGE_ASK_WAIT, the charge goes out anyway (the old
+-- behaviour).
+-- [SHy-SB] t= spirit_breaker charge-wait why=mode|timeout|held|dropped mode= target= waited=: mode once per ask, then
+-- one of held (cast in the outpost mode), timeout (cast in another mode) or dropped (the charge rule said no).
+local CHARGE_ASK_WAIT = 1.0
+local outpostMode = BOT_MODE_OUTPOST or 26
+local function shortUnitName(unit)
+	if unit == nil or unit:IsNull() then
+		return "-"
+	end
+	return (string.gsub(unit:GetUnitName(), "npc_dota_hero_", ""))
+end
+function X.LogChargeWait(why, target, waited)
+	print(
+		string.format(
+			"[SHy-SB] t=%.0f spirit_breaker charge-wait why=%s mode=%d target=%s waited=%.2f",
+			DotaTime(),
+			why,
+			bot:GetActiveMode(),
+			shortUnitName(target),
+			waited or 0
+		)
+	)
+end
+-- True when the charge may go out now. The target of the first think is kept for the ask (X.ChargeAskTarget): the
+-- charge rule runs every think and its pick can change.
+function X.ChargeHoldReady(target)
+	local now = DotaTime()
+	local askAt = bot._chargeHoldAskAt
+	if askAt == nil or now - askAt > CHARGE_ASK_WAIT + 0.5 then
+		bot._chargeHoldAskAt = now
+		bot._chargeHoldAskUntil = now + CHARGE_ASK_WAIT
+		bot._chargeAskTarget = target
+		if bot:GetActiveMode() == outpostMode then
+			return true
+		end
+		X.LogChargeWait("mode", target, 0)
+		return false
+	end
+	local waited = now - askAt
+	if bot:GetActiveMode() == outpostMode then
+		X.LogChargeWait("held", X.ChargeAskTarget(target), waited)
+		return true
+	end
+	if now >= (bot._chargeHoldAskUntil or now) then
+		X.LogChargeWait("timeout", X.ChargeAskTarget(target), waited)
+		return true
+	end
+	return false
+end
+-- The target asked for, while it is still a valid one to charge; else this think's pick.
+function X.ChargeAskTarget(target)
+	local asked = bot._chargeAskTarget
+	if asked ~= nil and asked ~= target and Fu.IsValid(asked) and asked:CanBeSeen() then
+		return asked
+	end
+	return target
+end
+-- The ask ends: cast (the hold stays 0.5s, until the charge's ability phase or modifier holds it by itself), or
+-- dropped (the hold ends now). The charge trace (charge-land took=) counts from the cast, not the ask.
+function X.EndChargeAsk(why, target)
+	local askAt = bot._chargeHoldAskAt
+	bot._chargeHoldAskAt = nil
+	bot._chargeAskTarget = nil
+	if why == "cast" then
+		bot._chargeHoldAskUntil = DotaTime() + 0.5
+		if farChargeTrace ~= nil and farChargeTrace.target == target and farChargeTrace.started == nil then
+			farChargeTrace.ordered = DotaTime()
+		end
+		return
+	end
+	bot._chargeHoldAskUntil = nil
+	if askAt ~= nil then
+		X.LogChargeWait(why, nil, DotaTime() - askAt)
+	end
 end
 function X.ConsiderBulldoze()
 	if not bulldozeAbility:IsFullyCastable() then
