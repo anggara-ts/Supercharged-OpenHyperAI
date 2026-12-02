@@ -314,11 +314,21 @@ T.test("spirit breaker: Shadow Walk on the way in only with another enemy near t
 	end)
 end)
 
--- #136 game 103: 14 bulldoze-miss why=charge against 1 cast. Ordered in the cast think, the charge order replaced
--- Bulldoze; it goes on the first think with the charge modifier instead (datafeed hero 71: usable while charging).
-T.test("spirit breaker: Bulldoze with a hero charge goes on the first charging think", function()
+-- #136 game 103: 14 bulldoze-miss why=charge against 1 cast (ordered in the cast think, the charge order replaced it).
+-- Maintainer: "bulldoze before charge is not wise, it would waste bulldoze": no Bulldoze with the order or at the
+-- charge's start; it goes when the charge lands within 1s and another enemy hero is near the target.
+T.test("spirit breaker: Bulldoze goes at the charge's landing into a fight, not at its start", function()
 	withHero(function(bot, X)
-		local _, orders, setMode = askingHero(bot, X)
+		local target, orders, setMode = askingHero(bot, X)
+		local enemyTeam = bot._team == TEAM_RADIANT and TEAM_DIRE or TEAM_RADIANT
+		local other = Stub.teams[enemyTeam][2]
+		for _, hero in ipairs(Stub.heroes) do
+			if hero ~= bot then
+				hero._loc = Vector(9000, 9000, 0)
+			end
+		end
+		bot._loc = Vector(-1500, 0, 0)
+		target._loc = Vector(1500, 0, 0)
 		local charge = bot:GetAbilityByName("spirit_breaker_charge_of_darkness")
 		charge.GetLevel = function()
 			return 3
@@ -348,7 +358,17 @@ T.test("spirit breaker: Bulldoze with a hero charge goes on the first charging t
 			end
 			Stub.time = 800.4
 			X.SkillsComplement()
-			T.eq(casts[1], "spirit_breaker_bulldoze", "Bulldoze on the first think with the charge modifier")
+			T.eq(#casts, 0, "3000 away at the charge's start: no Bulldoze")
+			-- 200 away and closing fast, but nobody else near the target
+			target._loc = Vector(-1300, 0, 0)
+			Stub.time = 800.6
+			X.SkillsComplement()
+			T.eq(#casts, 0, "the target alone: no Bulldoze")
+			-- another enemy hero 500 from the target: a fight follows the bash
+			other._loc = Vector(-800, 0, 0)
+			Stub.time = 800.8
+			X.SkillsComplement()
+			T.eq(casts[1], "spirit_breaker_bulldoze", "Bulldoze at the landing")
 			-- the charge ends: one end read, naming the Bulldoze cast during it
 			bot.HasModifier = function()
 				return false

@@ -325,6 +325,17 @@ T.test("charge rules: Shadow Walk during a charge (#136 game 102)", function()
 	T.near(R.DistToPath({ x = 0, y = 0 }, { x = 3000, y = 0 }, { x = 3600, y = 0 }), 600, 0.01, "past the target")
 end)
 
+T.test("charge rules: Bulldoze at the charge's landing, not its start (#136 game 103)", function()
+	local R = rules()
+	T.eq(R.LandingBulldozeWhyNot(0.8, 1), nil, "lands in 0.8s, another enemy near the target: cast")
+	T.eq(R.LandingBulldozeWhyNot(1.0, 2), nil, "1.0s: cast")
+	T.eq(R.LandingBulldozeWhyNot(1.3, 2), "far", "1.3s: the 7s would start too early")
+	T.eq(R.LandingBulldozeWhyNot(nil, 2), "far", "no estimate: no cast")
+	T.eq(R.LandingBulldozeWhyNot(0.5, 0), "alone", "the target alone: no fight after the bash")
+	T.near(R.ClosingSpeed(3000, 10, 2850, 10.2), 750, 0.01, "150 in 0.2s")
+	T.eq(R.ClosingSpeed(3000, 10, 2850, 10), nil, "no time passed")
+end)
+
 T.test(
 	"charge rules: the escape charge goes toward home and only when he lives to get clear (#136 game 103)",
 	function()

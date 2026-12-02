@@ -198,8 +198,7 @@ local chargeLock = { blocked = 0, first = nil }
 -- nothing showed what ended or stopped them. Kept: the order (orderedAt, its mode, target, kind), the orders other
 -- code gave between the order and the modifier (the 0.1s cast point, which the lock does not cover: phaseOrders,
 -- phaseFirst), the last order that passed the lock and the last cast order during the charge (passed, cast), this
--- file's own stop (own), and the mode and action on the last think with the modifier. bulldozeAt: Bulldoze asked with
--- the charge, cast by X.ChargeTick on the first think with the modifier.
+-- file's own stop (own), and the mode and action on the last think with the modifier.
 local chargeEnd = { phaseOrders = 0, charging = false }
 -- the order methods that are not locked but are recorded during a charge (cast orders do not end it: X.CHARGE_CASTS)
 local RECORDED_CASTS = {
@@ -387,19 +386,9 @@ function X.SkillsComplement()
 	end
 	if castNow then
 		X.EndChargeAsk("cast", chargeOfDarknessTarget)
-		-- #136 game 103: Bulldoze with the charge is cast from X.ChargeTick on the first think with the charge modifier.
-		-- Ordered here, in the same think, the charge order replaced it (14 bulldoze-miss why=charge against 1 cast).
-		-- Bulldoze "can be used while charging" (datafeed hero 71), and the t=1712 cast during a charge left it running
-		-- to its target. Only for a charge at a hero or his escape: on a creep charge it would only take the cooldown
-		-- from the incoming-disable cast.
-		chargeEnd.bulldozeAt = nil
-		if
-			chargeOfDarknessAbility:GetLevel() >= 3
-			and bulldozeAbility:IsTrained()
-			and (Fu.IsValidHero(chargeOfDarknessTarget) or bot.chargeRetreat == true)
-		then
-			chargeEnd.bulldozeAt = DotaTime()
-		end
+		-- #136 game 103: no Bulldoze with the charge order (ordered in the same think, the charge order replaced it: 14
+		-- bulldoze-miss why=charge against 1 cast). Maintainer: "bulldoze before charge is not wise, it would waste
+		-- bulldoze" (its 7s run out on a long charge): it goes at the landing instead (X.ConsiderLandingBulldoze).
 		X.NoteChargeOrder(chargeOfDarknessTarget)
 		-- Read only by the [SHy-HUNT] trace (bots/lib/systems/hunt_trace.lua, #165).
 		bot._chargeTarget = chargeOfDarknessTarget
@@ -1440,7 +1429,7 @@ function X.ChargeEndTick()
 	end
 	if state.orderedAt ~= nil and now - state.orderedAt >= 1 then
 		X.ChargeLogCall(X.LogChargeNoStart, now, "charge-nostart")
-		state.orderedAt, state.bulldozeAt, state.target = nil, nil, nil
+		state.orderedAt, state.target = nil, nil
 	end
 end
 -- A log call; an error prints [SHy-ERROR] t= spirit_breaker <what> <error> (the first 3 per game).
@@ -1689,7 +1678,7 @@ local function shortSpell(name)
 end
 -- A Bulldoze order. The line comes once the cast is seen (X.BulldozeResultTick): an order replaced in the same think
 -- or refused prints a miss instead, so a bulldoze line always means a real cast.
-function X.CastBulldoze(why, spell, tti)
+function X.CastBulldoze(why, spell, tti, extra)
 	bot:Action_UseAbility(bulldozeAbility)
 	if bulldozeState.pending == nil then
 		bulldozeState.pending = {
@@ -1700,10 +1689,11 @@ function X.CastBulldoze(why, spell, tti)
 			hp = Fu.GetHP(bot),
 			enemies = nearbyEnemies ~= nil and #nearbyEnemies or 0,
 			charging = bot:HasModifier(CHARGE_MODIFIER),
+			extra = extra,
 		}
 	end
 end
--- Every think, before the gates: [SHy-SB] t= spirit_breaker bulldoze why=incoming|retreat|engage|charge spell= tti=
+-- Every think, before the gates: [SHy-SB] t= spirit_breaker bulldoze why=incoming|retreat|engage|landing spell= tti=
 -- hp= enemies= once the ability is on cooldown after an order (the cast went out), or bulldoze-miss why= spell= when
 -- it is still castable 0.5s after the order (at most every 10s). Bulldoze's 16-22s cooldown keeps the lines rare.
 function X.BulldozeResultTick()
@@ -1717,7 +1707,7 @@ function X.BulldozeResultTick()
 		bulldozeState.lastAt = now
 		print(
 			string.format(
-				"[SHy-SB] t=%.0f spirit_breaker bulldoze why=%s spell=%s tti=%.2f hp=%.2f enemies=%d took=%.2f charging=%s",
+				"[SHy-SB] t=%.0f spirit_breaker bulldoze why=%s spell=%s tti=%.2f hp=%.2f enemies=%d took=%.2f charging=%s%s",
 				pending.at,
 				pending.why,
 				shortSpell(pending.spell),
@@ -1725,7 +1715,8 @@ function X.BulldozeResultTick()
 				pending.hp,
 				pending.enemies,
 				now - pending.at,
-				pending.charging and "yes" or "no"
+				pending.charging and "yes" or "no",
+				pending.extra ~= nil and (" " .. pending.extra) or ""
 			)
 		)
 		return
@@ -1865,8 +1856,8 @@ function X.ConsiderBulldozeIncoming(enemies)
 	return nil
 end
 -- During a charge (#136 game 102), every think: Bulldoze against an incoming disable (X.ConsiderBulldozeIncoming,
--- [SHy-SB] bulldoze why=incoming ... charging=yes), else the Bulldoze asked with the charge (#136 game 103, on the
--- first think with the modifier: bulldoze why=charge ... charging=yes), else Shadow Walk (Silver Edge first, else Shadow Blade) on the
+-- [SHy-SB] bulldoze why=incoming ... charging=yes), else Bulldoze at the landing (#136 game 103,
+-- X.ConsiderLandingBulldoze: bulldoze why=landing ... dist= eta= enemiesNear=), else Shadow Walk (Silver Edge first, else Shadow Blade) on the
 -- way in to a hero (ChargeRules.ChargeItemWhyNot: more than 2s left and another enemy hero within 1200 of the path
 -- or the target), once per charge. True when it gave an order.
 -- [SHy-SB] t= spirit_breaker charge-item item= left= enemiesNearPath= target= kind=
@@ -1879,18 +1870,11 @@ function X.ChargeTick()
 	if not bot:IsSilenced() then
 		local why, spell, tti = X.ConsiderBulldozeIncoming(enemies)
 		if why ~= nil then
-			chargeEnd.bulldozeAt = nil
 			X.CastBulldoze(why, spell, tti)
 			return true
 		end
-		-- #136 game 103: the Bulldoze asked with the charge (castNow), on the first think with the modifier
-		local wantAt = chargeEnd.bulldozeAt
-		if wantAt ~= nil then
-			chargeEnd.bulldozeAt = nil
-			if DotaTime() - wantAt <= 2 and bulldozeAbility:IsTrained() and bulldozeAbility:IsFullyCastable() then
-				X.CastBulldoze("charge", nil, nil)
-				return true
-			end
+		if X.ConsiderLandingBulldoze() then
+			return true
 		end
 	end
 	local target = bot._chargeTarget
@@ -1947,6 +1931,56 @@ function X.ChargeTick()
 			trace ~= nil and trace.target == target and trace.kind or "-"
 		)
 	)
+	return true
+end
+-- #136 game 103 (maintainer: "bulldoze before charge is not wise, it would waste bulldoze"): during a charge at a hero
+-- (not the escape charge), Bulldoze once the charge lands within ChargeRules.LANDING_ETA and another enemy hero
+-- stands within LANDING_RADIUS of the target, so its 7s (datafeed hero 71) cover the fight after the bash. The
+-- closing speed is measured from the distance to the target between thinks (0.1s or more apart; his move speed
+-- until there are two readings). Not while invisible: a cast ends Shadow Walk and its bonus damage (datafeed item
+-- 152: "until you attack or cast a spell"). True when it gave the order.
+-- [SHy-SB] t= spirit_breaker bulldoze why=landing ... charging=yes dist= eta= enemiesNear=
+local landingState = { target = nil, since = nil, at = nil, dist = nil, rate = nil }
+function X.ConsiderLandingBulldoze()
+	local target = bot._chargeTarget
+	if bot.chargeRetreat == true or not Fu.IsValidHero(target) or target:IsIllusion() then
+		landingState.target = nil
+		return false
+	end
+	local now = DotaTime()
+	local dist = GetUnitToUnitDistance(bot, target)
+	if landingState.target ~= target or landingState.since ~= chargeEnd.since then
+		landingState.target, landingState.since, landingState.rate = target, chargeEnd.since, nil
+		landingState.at, landingState.dist = now, dist
+	elseif now - landingState.at >= 0.1 then
+		landingState.rate = ChargeRules.ClosingSpeed(landingState.dist, landingState.at, dist, now)
+		landingState.at, landingState.dist = now, dist
+	end
+	if bot:IsInvisible() or not bulldozeAbility:IsTrained() or not bulldozeAbility:IsFullyCastable() then
+		return false
+	end
+	local speed = landingState.rate
+	if speed == nil or speed < 100 then
+		speed = bot:GetCurrentMovementSpeed()
+	end
+	local eta = dist / math.max(speed or 0, 1)
+	if eta > ChargeRules.LANDING_ETA then
+		return false
+	end
+	local near = 0
+	for _, enemyHero in pairs(Fu.GetRealEnemyHeroes()) do
+		if
+			enemyHero ~= target
+			and Fu.IsValidHero(enemyHero)
+			and GetUnitToUnitDistance(enemyHero, target) <= ChargeRules.LANDING_RADIUS
+		then
+			near = near + 1
+		end
+	end
+	if ChargeRules.LandingBulldozeWhyNot(eta, near) ~= nil then
+		return false
+	end
+	X.CastBulldoze("landing", nil, nil, string.format("dist=%d eta=%.2f enemiesNear=%d", dist, eta, near))
 	return true
 end
 -- desire, why ("engage" | "retreat"). The incoming-disable cast is X.ConsiderBulldozeIncoming (before the charge).
