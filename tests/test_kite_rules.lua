@@ -7,26 +7,31 @@ local function rules()
 	return require(GetScriptDirectory() .. "/lib/systems/kite_rules")
 end
 
-T.test("kite window: never inside a wind-up, ends before the next one", function()
+T.test("kite window: starts at the release, ends before the next wind-up", function()
 	local R = rules()
-	-- 1.7s per attack, attack point 0.5 at attack speed 1.0: window 0.6 .. 1.1.
-	local from, to = R.Window(1.7, 0.5, 1.0)
-	T.near(from, 0.6, 1e-9, "from = point + 0.1")
+	-- GetLastAttackTime() is the release (game 104 lat-probe). 1.7s per attack, attack point 0.5 at attack speed 1.0:
+	-- window 0.1 .. 1.1.
+	local from, to, point = R.Window(1.7, 0.5, 1.0)
+	T.near(from, 0.1, 1e-9, "from = BUF: the attack is already out")
 	T.near(to, 1.1, 1e-9, "to = spa - point - 0.1")
-	T.eq(R.InWindow(0.3, from, to), false, "wind-up still playing")
+	T.near(point, 0.5, 1e-9, "the wind-up")
+	T.eq(R.InWindow(0.05, from, to), false, "right at the release")
+	T.eq(R.InWindow(0.3, from, to), true, "the backswing after the release (before game 104's fix: refused)")
 	T.eq(R.InWindow(0.8, from, to), true, "between attacks")
 	T.eq(R.InWindow(1.2, from, to), false, "next wind-up may have started")
 	-- A tiny attack point still counts as 0.25s.
-	local fromFast = R.Window(1.0, 0.1, 2.0)
-	T.near(fromFast, 0.35, 1e-9, "point at least 0.25")
+	local fromFast, toFast, pointFast = R.Window(1.0, 0.1, 2.0)
+	T.near(fromFast, 0.1, 1e-9, "from = BUF")
+	T.near(pointFast, 0.25, 1e-9, "point at least 0.25")
+	T.near(toFast, 0.65, 1e-9, "to = 1.0 - 0.25 - 0.1")
 end)
 
 T.test("kite window: too fast to kite (Strafe, Mask of Madness)", function()
 	local R = rules()
-	-- Early game, 1.7s per attack, 300 speed: 0.5s gap, 150 units of room.
+	-- Early game, 1.7s per attack, 300 speed: window 0.1 .. 1.1, a 1.0s gap, 300 units of room.
 	local from, to = R.Window(1.7, 0.5, 1.0)
 	T.eq((R.TooFast(from, to, 300)), false, "long gap kites")
-	-- 0.6s per attack: the window is empty.
+	-- 0.6s per attack (wind-up counted as 0.25s): window 0.1 .. 0.25, a 0.15s gap.
 	from, to = R.Window(0.6, 0.3, 2.0)
 	local tooFast, gap = R.TooFast(from, to, 350)
 	T.eq(tooFast, true, "fast attacks skip")
@@ -149,6 +154,37 @@ T.test("kite hook: jungling steps back from the neutral and reports the result",
 	T.ok(string.find(result or "", "moved=1", 1, true) ~= nil, "moved counted: " .. tostring(result))
 end)
 
+T.test("kite hook: a step right after the release, inside the old window's wind-up, reads early=yes", function()
+	local bot, SpecialUnits, attacker, _, moves = kiteScene("npc_dota_neutral_kobold", TEAM_NEUTRAL)
+	bot.GetNearbyNeutralCreeps = function()
+		return { attacker }
+	end
+	-- 0.3s after the release, wind-up 0.5s: the window before game 104's fix (0.6 .. 1.1) refused this step.
+	bot.GetLastAttackTime = function()
+		return GameTime() - 0.3
+	end
+	T.eq(SpecialUnits.TryKiteInAttack(bot), true, "stepped")
+	T.eq(#moves, 1, "one move order")
+	local line = printedWith("kind=jungle")
+	T.ok(
+		line ~= nil and string.find(line, "window=0.10-1.10", 1, true) ~= nil,
+		"window from the release: " .. tostring(line)
+	)
+	T.ok(string.find(line or "", "early=yes", 1, true) ~= nil, "early=yes: " .. tostring(line))
+end)
+
+T.test("kite hook: a step at the release itself waits for BUF", function()
+	local bot, SpecialUnits, attacker, _, moves = kiteScene("npc_dota_neutral_kobold", TEAM_NEUTRAL)
+	bot.GetNearbyNeutralCreeps = function()
+		return { attacker }
+	end
+	bot.GetLastAttackTime = function()
+		return GameTime() - 0.05
+	end
+	T.eq(SpecialUnits.TryKiteInAttack(bot), false, "no step yet")
+	T.eq(#moves, 0, "no move order")
+end)
+
 T.test("kite hook: laning keeps the attack when a last hit is due, and counts it in the baseline", function()
 	local bot, SpecialUnits, attacker, target, moves = kiteScene("npc_dota_creep_badguys_melee", TEAM_DIRE)
 	bot.GetActiveMode = function()
@@ -242,9 +278,9 @@ end)
 
 T.test("chase: next attack time and attack range between hulls", function()
 	local R = rules()
-	-- 1.7s per attack, 0.8s since the last one, wind-up 0.5s (from = 0.6): 0.9 + 0.5 = 1.4s.
-	T.near(R.NextAttackIn(1.7, 0.8, 0.6), 1.4, 1e-9, "rest of the cycle plus the wind-up")
-	T.near(R.NextAttackIn(1.7, 2.0, 0.6), 0.5, 1e-9, "attack overdue: only the wind-up")
+	-- 1.7s per attack, 0.8s since the last release, wind-up 0.5s: the next release 0.9s from now.
+	T.near(R.NextAttackIn(1.7, 0.8, 0.5), 0.9, 1e-9, "the rest of the cycle")
+	T.near(R.NextAttackIn(1.7, 2.0, 0.5), 0.5, 1e-9, "attack overdue: a whole wind-up from now")
 	T.eq(R.InAttackRange(640, 600, 24, 24), true, "hulls count")
 	T.eq(R.InAttackRange(660, 600, 24, 24), false, "out of range")
 end)

@@ -1184,7 +1184,7 @@ function X.KiteStep(unit, attacker, target, kind)
 		return false
 	end
 	local spa = unit:GetSecondsPerAttack()
-	local from, to = KiteRules.Window(spa, unit:GetAttackPoint(), unit:GetAttackSpeed())
+	local from, to, point = KiteRules.Window(spa, unit:GetAttackPoint(), unit:GetAttackSpeed())
 	local tooFast, gap = KiteRules.TooFast(from, to, unit:GetCurrentMovementSpeed())
 	if tooFast then
 		KiteSample(unit, attacker, kind, false, "fast")
@@ -1238,7 +1238,7 @@ function X.KiteStep(unit, attacker, target, kind)
 		pcall(
 			print,
 			string.format(
-				"[SHy-KITE] t=%.0f %s from %s kind=%s mode=%d target=%s dist=%d step=%d since=%.2f window=%.2f-%.2f spa=%.2f",
+				"[SHy-KITE] t=%.0f %s from %s kind=%s mode=%d target=%s dist=%d step=%d since=%.2f window=%.2f-%.2f spa=%.2f early=%s",
 				DotaTime(),
 				ShortName(unit),
 				ShortName(attacker),
@@ -1250,7 +1250,10 @@ function X.KiteStep(unit, attacker, target, kind)
 				since,
 				from,
 				to,
-				spa
+				spa,
+				-- yes: a step inside the wind-up after the release, which the window before game 104's fix
+				-- (from = point + BUF) did not allow.
+				since < point + KiteRules.BUF and "yes" or "no"
 			)
 		)
 	end
@@ -1396,9 +1399,9 @@ function X.ChaseStep(unit, target)
 	end
 	local spa = unit:GetSecondsPerAttack()
 	local range = unit:GetAttackRange()
-	local from, to = KiteRules.Window(spa, unit:GetAttackPoint(), unit:GetAttackSpeed())
+	local from, to, point = KiteRules.Window(spa, unit:GetAttackPoint(), unit:GetAttackSpeed())
 	local since = GameTime() - unit:GetLastAttackTime()
-	local nextIn = KiteRules.NextAttackIn(spa, since, from)
+	local nextIn = KiteRules.NextAttackIn(spa, since, point)
 	local here, targetAt = unit:GetLocation(), target:GetLocation()
 	-- Extrapolated to our next attack, at most KiteRules.CHASE_HORIZON ahead.
 	local horizon = KiteRules.ChaseHorizon(nextIn)

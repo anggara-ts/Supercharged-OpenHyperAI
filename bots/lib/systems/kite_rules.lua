@@ -17,15 +17,17 @@ KiteRules.RANGE_MARGIN = 30
 -- outnumbered skip, stepping away from melee units and the kite steps stay. true turns it back on.
 KiteRules.CHASE_STEP_ON = false
 
--- The safe window between two attacks, in seconds since the last attack. It is not known whether
--- GetLastAttackTime is the start of the attack or the moment it is released, so the window assumes the worst
--- of both:
---   from  point + BUF          (wind-up surely over even if "last" is the start)
---   until spa - point - BUF    (next wind-up can start even if "last" is the release)
--- point = attack point / attack speed (as combat.lua GetAttackProDelayTime), at least 0.25s.
+-- The safe window between two attacks, in seconds since the last attack. GetLastAttackTime() is the moment the
+-- attack is released (game 104 lat-probe, #72: the value moved 1.02-1.12 wind-ups after the wind-up started, for 7
+-- ranged heroes over 20-60 attacks each; docs/BOT_API_RUNTIME.md "Attack timing"), so:
+--   from  BUF                  (the attack is already out; until game 104 this was point + BUF, a whole wind-up
+--                               late, in case "last" was the start)
+--   until spa - point - BUF    (the next wind-up starts at spa - point after the release)
+-- point = attack point / attack speed (as combat.lua GetAttackProDelayTime), at least 0.25s. The third value is
+-- point (the wind-up), for KiteRules.NextAttackIn.
 function KiteRules.Window(secondsPerAttack, attackPoint, attackSpeed)
 	local point = math.max(attackPoint / math.max(attackSpeed, 0.1), 0.25)
-	return point + KiteRules.BUF, secondsPerAttack - point - KiteRules.BUF
+	return KiteRules.BUF, secondsPerAttack - point - KiteRules.BUF, point
 end
 
 -- Too fast to kite (maintainer, #96: with Strafe, Mask of Madness or Hurricane Pike stepping only costs attacks):
@@ -132,10 +134,14 @@ function KiteRules.FitChaseStep(step, moveSpeed, timeLeft)
 	return math.min(step, reach)
 end
 
--- Seconds from now until our next attack is released: the rest of this attack's cycle plus the wind-up. from is
--- KiteRules.Window's first value (wind-up + BUF).
-function KiteRules.NextAttackIn(secondsPerAttack, since, from)
-	return math.max(0, secondsPerAttack - since) + from - KiteRules.BUF
+-- Seconds from now until our next attack is released. since counts from the last release, so the next one comes
+-- secondsPerAttack after it; once that is past (no attack started: out of range, a spell), a whole wind-up from now.
+-- point is KiteRules.Window's third value.
+function KiteRules.NextAttackIn(secondsPerAttack, since, point)
+	if since <= secondsPerAttack then
+		return secondsPerAttack - since
+	end
+	return point
 end
 
 -- How far ahead the target's position is extrapolated for a chase step: the time to our next attack, at most
