@@ -5,9 +5,12 @@
 -- tests/test_lane_harass_rules.lua). The laning Think calls X.Think after its last hit, deny and tower-punish orders,
 -- so a pending last hit always goes first; GetDesire calls X.Watch, which ends an engage the laning Think no longer
 -- runs (another mode took over, or the last hits kept it busy past the time limit).
--- [SHy-HARASS] engage why=wave-won allyCreeps= enemyCreeps= target= hp= targetHp= dist= allies= enemies=
---   once per start
--- [SHy-HARASS] engage-end why= target= dur= hp= targetHp= traded= hit= hits=   once per end
+-- [SHy-HARASS] engage why=wave-won allyCreeps= enemyCreeps= target= hp= targetHp= dist= allies= enemies= targetCreeps=
+--   once per start; enemyCreeps= within 800 of the bot (the start gate), targetCreeps= within 800 of the target (the
+--   wave stop's start count, game 105 fix)
+-- [SHy-HARASS] engage-end why= target= dur= hp= targetHp= traded= hit= hits= enemyCreeps= start= low=   once per end
+--   enemyCreeps= the enemy lane creeps within 800 of the target at the last look, start= at the start, low= the
+--   fewest since (why=wave: enemyCreeps - low reached LaneHarassRules.ENGAGE_WAVE_RISE)
 --   traded= the target's HP ratio lost (from his last seen HP; all of it when he died) minus ours (above 0: we won the
 --   trade); hits= our attacks released on the target (GetAttackTarget() was him), hit= yes when 1 or more.
 --   why=attack: the attack mode took over (a duel-take); a hand-off, not an engage that failed, so traded= there is
@@ -40,6 +43,12 @@ local function countNear(units, unit, radius)
 		end
 	end
 	return count
+end
+
+-- Enemy lane creeps around the engage target (the wave stop, game 105 fix). The laning mode's list reaches only 800
+-- from the bot and the target can stand 1300 away, so this reads its own 1600 list.
+local function enemyCreepsNearTarget(bot, target)
+	return countNear(bot:GetNearbyLaneCreeps(1600, true), target, LaneHarassRules.ENGAGE_WAVE_RADIUS)
 end
 
 local function realEnemies(nearbyEnemies)
@@ -99,7 +108,7 @@ local function finish(bot, why)
 	local hp = Fu.GetHP(bot)
 	print(
 		string.format(
-			"[SHy-HARASS] t=%.0f %s engage-end why=%s target=%s dur=%.1f hp=%.2f targetHp=%.2f traded=%.2f hit=%s hits=%d",
+			"[SHy-HARASS] t=%.0f %s engage-end why=%s target=%s dur=%.1f hp=%.2f targetHp=%.2f traded=%.2f hit=%s hits=%d enemyCreeps=%d start=%d low=%d",
 			DotaTime(),
 			shortName(bot),
 			why,
@@ -109,7 +118,10 @@ local function finish(bot, why)
 			targetHp,
 			(engage.targetHp0 - targetHp) - (engage.hp0 - hp),
 			engage.hits > 0 and "yes" or "no",
-			engage.hits
+			engage.hits,
+			engage.targetCreepsNow or -1,
+			engage.targetCreepsStart or -1,
+			engage.targetCreepsLow or -1
 		)
 	)
 end
@@ -126,11 +138,17 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 		noteHit(bot, engage)
 		local target = engage.target
 		local targetOk = Fu.IsValidHero(target) and Fu.CanBeAttacked(target)
+		-- The wave stop counts around the target, against the fewest seen since the start (game 105 fix).
+		if targetOk then
+			engage.targetCreepsNow = enemyCreepsNearTarget(bot, target)
+			engage.targetCreepsLow = math.min(engage.targetCreepsLow, engage.targetCreepsNow)
+		end
 		local why = LaneHarassRules.EngageStop({
 			targetOk = targetOk,
 			hp = Fu.GetHP(bot),
 			allyCreeps = targetOk and countNear(allyLaneCreeps, target, LaneHarassRules.ENGAGE_CREEP_RADIUS) or 0,
-			enemyCreeps = enemyCreeps,
+			enemyCreeps = engage.targetCreepsNow,
+			enemyCreepsLow = engage.targetCreepsLow,
 			enemies = enemies,
 			allies = allies,
 			safeTarget = targetOk and safeToHarass(target),
@@ -196,6 +214,7 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 		end
 		return false
 	end
+	local targetCreeps = enemyCreepsNearTarget(bot, best)
 	bot._waveEngage = {
 		target = best,
 		targetName = shortName(best),
@@ -206,10 +225,13 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 		hp0 = bestState.hp,
 		targetHp0 = Fu.GetHP(best),
 		targetHpLast = Fu.GetHP(best),
+		targetCreepsStart = targetCreeps,
+		targetCreepsLow = targetCreeps,
+		targetCreepsNow = targetCreeps,
 	}
 	print(
 		string.format(
-			"[SHy-HARASS] t=%.0f %s engage why=wave-won allyCreeps=%d enemyCreeps=%d target=%s hp=%.2f targetHp=%.2f dist=%d allies=%d enemies=%d",
+			"[SHy-HARASS] t=%.0f %s engage why=wave-won allyCreeps=%d enemyCreeps=%d target=%s hp=%.2f targetHp=%.2f dist=%d allies=%d enemies=%d targetCreeps=%d",
 			now,
 			shortName(bot),
 			bestState.allyCreeps,
@@ -219,7 +241,8 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 			Fu.GetHP(best),
 			GetUnitToUnitDistance(bot, best),
 			bestState.allies,
-			bestState.enemies
+			bestState.enemies,
+			targetCreeps
 		)
 	)
 	bot:Action_AttackUnit(best, true)

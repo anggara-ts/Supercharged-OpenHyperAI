@@ -50,7 +50,12 @@ LaneHarassRules.ENGAGE_CREEPS = 3 -- our lane creeps within ENGAGE_CREEP_RADIUS 
 LaneHarassRules.ENGAGE_END_CREEPS = 2 -- stop when fewer stay near him
 LaneHarassRules.ENGAGE_CREEP_RADIUS = 700
 LaneHarassRules.ENGAGE_ENEMY_CREEPS = 1 -- at most this many enemy lane creeps within 800 of the bot to start
-LaneHarassRules.ENGAGE_END_ENEMY_CREEPS = 3 -- stop when a new enemy wave arrives (this many within 800)
+-- A new enemy wave ends the engage (game 105 fix): the enemy lane creeps within ENGAGE_WAVE_RADIUS of the target rose
+-- by ENGAGE_WAVE_RISE or more over the fewest seen since the start. Before: 3 within 800 of the bot, so the walk to a
+-- target behind his creeps counted them (game 105: 19 why=wave ends 0.2-2.7 s after the start, 1 hit=yes in 28 ends).
+-- A wave is 3 or more creeps, so a rise of 2 is half of it in and one straggler does not end it.
+LaneHarassRules.ENGAGE_WAVE_RADIUS = 800
+LaneHarassRules.ENGAGE_WAVE_RISE = 2
 LaneHarassRules.ENGAGE_MAX_WALK = 500 -- start only on a hero at most this far past our attack range
 LaneHarassRules.ENGAGE_END_WALK = 800 -- stop when he got this far past it (ran away)
 LaneHarassRules.ENGAGE_MAX_TIME = 10 -- one engage lasts at most this long; a new one may start after the cooldown
@@ -115,9 +120,11 @@ function LaneHarassRules.EngageBlock(s)
 end
 
 -- Whether a running wave-won engage stops now. Returns nil to go on, else why= for [SHy-HARASS] engage-end. s fields as
--- EngageBlock, plus:
---   targetOk  the target is still a valid, visible, attackable hero
---   elapsed   seconds since the engage started
+-- EngageBlock, except:
+--   enemyCreeps     enemy lane creeps within ENGAGE_WAVE_RADIUS of the target now (game 105 fix: not of the bot)
+--   enemyCreepsLow  the fewest of them seen since the start (the start count at first)
+--   targetOk        the target is still a valid, visible, attackable hero
+--   elapsed         seconds since the engage started
 -- Gates: target, hp, creeps, wave, outnumbered, tower, far, time.
 function LaneHarassRules.EngageStop(s)
 	if not s.targetOk then
@@ -129,7 +136,7 @@ function LaneHarassRules.EngageStop(s)
 	if s.allyCreeps < LaneHarassRules.ENGAGE_END_CREEPS then
 		return "creeps"
 	end
-	if s.enemyCreeps >= LaneHarassRules.ENGAGE_END_ENEMY_CREEPS then
+	if (s.enemyCreeps or 0) - (s.enemyCreepsLow or 0) >= LaneHarassRules.ENGAGE_WAVE_RISE then
 		return "wave"
 	end
 	if s.enemies > s.allies then

@@ -83,6 +83,7 @@ local function stopState(over)
 		hp = 0.7,
 		allyCreeps = 2,
 		enemyCreeps = 2,
+		enemyCreepsLow = 1,
 		enemies = 1,
 		allies = 1,
 		safeTarget = true,
@@ -102,9 +103,19 @@ T.test("wave-won engage: goes on with 2 creeps and 45% HP, stops past them", fun
 	T.eq(R.EngageStop(stopState({ targetOk = false })), "target", "target dead or gone")
 	T.eq(R.EngageStop(stopState({ hp = 0.44 })), "hp", "under 45% HP")
 	T.eq(R.EngageStop(stopState({ allyCreeps = 1 })), "creeps", "our creeps dropped under 2")
-	T.eq(R.EngageStop(stopState({ enemyCreeps = 3 })), "wave", "a new enemy wave arrived")
+	T.eq(R.EngageStop(stopState({ enemyCreeps = 3 })), "wave", "a new enemy wave arrived: 1 to 3 by the target")
 	T.eq(R.EngageStop(stopState({ enemies = 2 })), "outnumbered", "a second enemy came")
 	T.eq(R.EngageStop(stopState({ safeTarget = false })), "tower", "walked to the enemy tower")
 	T.eq(R.EngageStop(stopState({ walk = 801 })), "far", "he ran away")
 	T.eq(R.EngageStop(stopState({ elapsed = 10.1 })), "time", "10s limit")
+end)
+
+-- Game 105: 19 engages ended why=wave 0.2-2.7 s after the start, by the creeps the target stood behind.
+T.test("wave-won engage: the wave stop is a rise by the target, not the creeps already there (game 105)", function()
+	local R = rules()
+	T.eq(R.ENGAGE_WAVE_RISE, 2, "half a wave")
+	T.eq(R.EngageStop(stopState({ enemyCreeps = 3, enemyCreepsLow = 3 })), nil, "3 by him from the start: goes on")
+	T.eq(R.EngageStop(stopState({ enemyCreeps = 4, enemyCreepsLow = 3 })), nil, "one more: a straggler")
+	T.eq(R.EngageStop(stopState({ enemyCreeps = 5, enemyCreepsLow = 3 })), "wave", "two more")
+	T.eq(R.EngageStop(stopState({ enemyCreeps = 2, enemyCreepsLow = 0 })), "wave", "his creeps died, a new wave came")
 end)

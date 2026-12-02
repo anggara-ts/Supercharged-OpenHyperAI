@@ -131,6 +131,48 @@ T.test("wave-won engage: hit= counts only attacks released on the target", funct
 	T.ok(endLine ~= nil and string.find(endLine, "hit=yes hits=2", 1, true) ~= nil, tostring(endLine))
 end)
 
+-- Game 105: the walk to a hero behind his creeps brought 3 of them within 800 of the bot and ended the engage.
+T.test("wave-won engage: the creeps by the target at the start do not end it, a new wave does (game 105)", function()
+	local bot, Engage, enemy, creeps = setup()
+	bot.GetActiveMode = function()
+		return BOT_MODE_LANING
+	end
+	local enemyCreeps = {}
+	for i = 1, 3 do
+		enemyCreeps[i] = T.stub.newUnit({
+			name = "npc_dota_creep_badguys_melee",
+			team = TEAM_DIRE,
+			loc = enemy:GetLocation() + T.stub.Vector(200, i * 50, 0),
+			hero = false,
+		})
+	end
+	local nearTarget = { enemyCreeps[1], enemyCreeps[2], enemyCreeps[3] }
+	bot.GetNearbyLaneCreeps = function(_, _, enemy_)
+		return enemy_ and nearTarget or {}
+	end
+	-- The laning mode's list (800 from the bot) holds none of them: the start gate passes.
+	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "engages")
+	local line = printed("engage why=wave-won")
+	T.ok(line ~= nil and string.find(line, "targetCreeps=3", 1, true) ~= nil, tostring(line))
+	-- The bot walked in: the 3 creeps by him are now within 800 of the bot too.
+	T.eq(Engage.Think(bot, creeps, nearTarget, { enemy }, 600, safe), true, "goes on")
+	T.eq(printed("engage-end"), nil, "no why=wave end")
+	-- Two of them die, then a new wave of 3 comes: 1 to 4.
+	nearTarget = { enemyCreeps[1] }
+	T.eq(Engage.Think(bot, creeps, nearTarget, { enemy }, 600, safe), true, "goes on")
+	for i = 1, 3 do
+		nearTarget[#nearTarget + 1] = T.stub.newUnit({
+			name = "npc_dota_creep_badguys_melee",
+			team = TEAM_DIRE,
+			loc = enemy:GetLocation() + T.stub.Vector(300, i * 50, 0),
+			hero = false,
+		})
+	end
+	T.eq(Engage.Think(bot, creeps, nearTarget, { enemy }, 600, safe), false, "a new wave: stops")
+	local endLine = printed("engage-end why=wave")
+	T.ok(endLine ~= nil and string.find(endLine, "enemyCreeps=4 start=3 low=1", 1, true) ~= nil, tostring(endLine))
+end)
+
 T.test("wave-won engage: no release on the target reads hit=no", function()
 	local bot, Engage, enemy, creeps = setup()
 	bot.GetLastAttackTime = function()
