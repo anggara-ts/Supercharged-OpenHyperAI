@@ -6172,28 +6172,40 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 	-- (each end), gather-spot-skip why=block (5s).
 	-- Game 107 fix A.4: every wait takes this spot when it starts and keeps it (the 2s hold included), and the hold ends
 	-- into it; the block skips only a wait that is not under a tower or too hurt (PushRules.GatherSpotBlocks).
+	-- Game 108 fix: during the block while creeps still press, stand at the last spot (why=block-hold) instead of
+	-- returning false and letting PushThink walk back into the wave (15 STUCK near gather-act).
 	local spotLocation = nil
 	if act == "wait" then
 		local spotHold = bot._gatherSpotHold
 		if spotHold == nil and now < (bot._gatherSpotBlockUntil or -999) and PushRules.GatherSpotBlocks(why) then
-			bot._gatherWaitState = nil
-			if now >= (bot._gatherSpotSkipLogAt or -999) and not Fu.IsMeepoClone(bot) then
-				bot._gatherSpotSkipLogAt = now + 5
-				pcall(
-					print,
-					string.format(
-						"[SHy-PUSH] t=%.0f %s gather-spot-skip why=block left=%.1f attackers=%d hp=%.2f",
-						now,
-						ShortHeroName(bot),
-						bot._gatherSpotBlockUntil - now,
-						attackers,
-						Fu.GetHP(bot)
+			-- Still pressed, or finishing the 2s hold: stand at the last spot; do not thrash (game 108).
+			local keepBlockHold = attackers > 0 or why == "hold" or why == "spot"
+			if keepBlockHold then
+				spotLocation = bot._gatherSpotLast or Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 700)
+				why = attackers > 0 and "block-hold" or why
+				if bot._gatherWaitState == nil then
+					bot._gatherWaitState = { start = now }
+				end
+				bot._gatherWaitState.lastAt = now
+			else
+				bot._gatherWaitState = nil
+				if now >= (bot._gatherSpotSkipLogAt or -999) and not Fu.IsMeepoClone(bot) then
+					bot._gatherSpotSkipLogAt = now + 5
+					pcall(
+						print,
+						string.format(
+							"[SHy-PUSH] t=%.0f %s gather-spot-skip why=block left=%.1f attackers=%d hp=%.2f",
+							now,
+							ShortHeroName(bot),
+							bot._gatherSpotBlockUntil - now,
+							attackers,
+							Fu.GetHP(bot)
+						)
 					)
-				)
+				end
+				return false
 			end
-			return false
-		end
-		if spotHold == nil then
+		elseif spotHold == nil then
 			spotHold = {
 				start = now,
 				movedAt = now,
@@ -6202,53 +6214,69 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 			}
 			bot._gatherSpotHold = spotHold
 		end
-		spotHold.lastAt = now
-		if why == "no-target" then
-			spotHold.noTarget = true
-		end
-		-- Still hit at the spot after PushRules.GATHER_SPOT_RENEW seconds: one spot 700 further back.
-		if
-			attackers > 0
-			and now - (spotHold.movedAt or spotHold.start) > PushRules.GATHER_SPOT_RENEW
-			and GetUnitToLocationDistance(bot, spotHold.location) <= 150
-		then
-			spotHold.from = bot:GetLocation()
-			spotHold.location = Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 700)
-			spotHold.movedAt = now
-		end
-		-- The wave near where the bot was hit (from), not near the spot 700 behind it.
-		local creepsNearSpot = 0
-		for _, creep in ipairs(bot:GetNearbyLaneCreeps(1600, true) or {}) do
+		if spotHold ~= nil and spotLocation == nil then
+			spotHold.lastAt = now
+			if why == "no-target" then
+				spotHold.noTarget = true
+			end
+			-- Still hit at the spot after PushRules.GATHER_SPOT_RENEW seconds: one spot 700 further back.
 			if
-				Fu.IsValid(creep)
-				and GetUnitToLocationDistance(creep, spotHold.from) <= PushRules.GATHER_SPOT_CREEP_RANGE
+				attackers > 0
+				and now - (spotHold.movedAt or spotHold.start) > PushRules.GATHER_SPOT_RENEW
+				and GetUnitToLocationDistance(bot, spotHold.location) <= 150
 			then
-				creepsNearSpot = creepsNearSpot + 1
+				spotHold.from = bot:GetLocation()
+				spotHold.location = Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 700)
+				spotHold.movedAt = now
 			end
-		end
-		local hold, holdWhy = PushRules.GatherSpotHold({ age = now - spotHold.start, creepsNearSpot = creepsNearSpot })
-		if not hold then
-			bot._gatherSpotHold = nil
-			bot._gatherSpotBlockUntil = now + PushRules.GATHER_SPOT_BLOCK
-			bot._gatherWaitState = nil
-			if not Fu.IsMeepoClone(bot) then
-				pcall(
-					print,
-					string.format(
-						"[SHy-PUSH] t=%.0f %s gather-spot-end why=%s held=%.1f creeps=%d attackers=%d hp=%.2f",
-						now,
-						ShortHeroName(bot),
-						holdWhy,
-						now - spotHold.start,
-						creepsNearSpot,
-						attackers,
-						Fu.GetHP(bot)
+			-- The wave near where the bot was hit, near the bot, or near the spot (game 108: creeps under a tower
+			-- left `from` within 1s while still pressing the bot).
+			local creepsNearSpot = 0
+			local range = PushRules.GATHER_SPOT_CREEP_RANGE
+			for _, creep in ipairs(bot:GetNearbyLaneCreeps(1600, true) or {}) do
+				if Fu.IsValid(creep) then
+					if
+						GetUnitToLocationDistance(creep, spotHold.from) <= range
+						or GetUnitToUnitDistance(bot, creep) <= range
+						or GetUnitToLocationDistance(creep, spotHold.location) <= range
+					then
+						creepsNearSpot = creepsNearSpot + 1
+					end
+				end
+			end
+			local hold, holdWhy = PushRules.GatherSpotHold({
+				age = now - spotHold.start,
+				creepsNearSpot = creepsNearSpot,
+				creepsOnMe = attackers,
+			})
+			if not hold then
+				bot._gatherSpotLast = spotHold.location
+				bot._gatherSpotHold = nil
+				-- Only block when the wave really left; still pressed: a new wait may start (game 108).
+				if attackers == 0 then
+					bot._gatherSpotBlockUntil = now + PushRules.GATHER_SPOT_BLOCK
+				end
+				bot._gatherWaitState = nil
+				if not Fu.IsMeepoClone(bot) then
+					pcall(
+						print,
+						string.format(
+							"[SHy-PUSH] t=%.0f %s gather-spot-end why=%s held=%.1f creeps=%d attackers=%d hp=%.2f",
+							now,
+							ShortHeroName(bot),
+							holdWhy,
+							now - spotHold.start,
+							creepsNearSpot,
+							attackers,
+							Fu.GetHP(bot)
+						)
 					)
-				)
+				end
+				return false
 			end
-			return false
+			spotLocation = spotHold.location
+			bot._gatherSpotLast = spotLocation
 		end
-		spotLocation = spotHold.location
 	end
 	-- A far wave in a base window (windowTarget: the window's T4 or the Ancient) is left: the push walks on to the
 	-- target (PushRules.GatherActWindowSkip, game 103 31:51-32:16). Line: gather-act-skip why=window-far dist= (5s).

@@ -1152,17 +1152,23 @@ end
 -- the push step walked the bot back into it after each 2s hold). The bot holds one spot out of the creeps' range while
 -- enemy creeps stay within GATHER_SPOT_CREEP_RANGE of where it was hit (read from GATHER_SPOT_MIN seconds on), for
 -- GATHER_SPOT_MAX seconds at most; then no new no-target step-out for GATHER_SPOT_BLOCK seconds, so the push's usual
--- step runs. s: age (seconds since the spot was taken), creepsNearSpot (enemy lane creeps near where it was hit). Returns hold and why: hold | timeout | wave-left. Choices, not game data.
+-- step runs. s: age (seconds since the spot was taken), creepsNearSpot (enemy lane creeps near where it was hit),
+-- creepsOnMe (creeps still pressing the bot). Returns hold and why: hold | timeout | wave-left. Choices, not game data.
 -- Game 107 fix A.4: every wait takes this spot when it starts (was: only no-target; why=hold walked to another spot
 -- 700 behind wherever the bot stood, so no-target then hold a second later went to two spots: Templar Assassin 15:11,
 -- Spirit Breaker 22:43, Death Prophet 27:27, each followed by [SHy-STUCK] push lines with enemies=0), and the 2s hold ends
 -- into the spot hold instead of the push's step. A bot still hit at its spot after GATHER_SPOT_RENEW seconds takes a
 -- new spot 700 further back.
+-- Game 108 fix: 15 [SHy-STUCK] push enemies=0 within 10s of gather-act (items 86/93/144/154). 12 of 17 gather-spot-end
+-- why=wave-left fired at held<=1.5 (GATHER_SPOT_MIN was 1): WasRecentlyDamagedByCreep set attackers with no creep
+-- near `from`, the spot ended, and GATHER_SPOT_BLOCK then returned false so PushThink walked back into the wave.
+-- GATHER_SPOT_MIN is 2.5s, and wave-left never fires while creepsOnMe > 0 (still pressed). During the block, push.lua
+-- stands at the last spot instead of thrashing.
 PushRules.GATHER_SPOT_RENEW = 3
 PushRules.GATHER_SPOT_MAX = 6
 PushRules.GATHER_SPOT_BLOCK = 5
 PushRules.GATHER_SPOT_CREEP_RANGE = 900
-PushRules.GATHER_SPOT_MIN = 1
+PushRules.GATHER_SPOT_MIN = 2.5
 -- The step-out block (GATHER_SPOT_BLOCK) applies to a wait of this why: not to one under a tower or too hurt to trade,
 -- which steps out whatever the block.
 function PushRules.GatherSpotBlocks(why)
@@ -1171,6 +1177,10 @@ end
 function PushRules.GatherSpotHold(s)
 	if (s.age or 0) >= PushRules.GATHER_SPOT_MAX then
 		return false, "timeout"
+	end
+	-- Still pressed: the wave has not left (game 108: wave-left at 1.1s while attackers came from recent damage).
+	if (s.creepsOnMe or 0) > 0 then
+		return true, "hold"
 	end
 	if (s.age or 0) >= PushRules.GATHER_SPOT_MIN and (s.creepsNearSpot or 0) < 1 then
 		return false, "wave-left"
