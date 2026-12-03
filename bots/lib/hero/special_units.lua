@@ -1058,17 +1058,31 @@ function X.KiteResultTick(unit)
 				-- One line per chase step (about 20-40 a game): did our attack follow it (the same test as late-attack),
 				-- was the target in range at the check, and which order attacked (queue: the attack queued behind the
 				-- step; frame: X.ChaseReattack once the target was back in range).
+				-- Game 106 decision (Huskar's chase step): attack= kept / late / lost (KiteRules.ChaseAttackOutcome),
+				-- late= seconds past the due time (- when none came), the target's distance at the step and at the
+				-- check (-1: not seen), and the extrapolation horizon.
+				local target = pending.enemy
+				local lastAttack = unit:GetLastAttackTime()
+				local distAfter = -1
+				if Fu.IsValid(target) and target:CanBeSeen() then
+					distAfter = GetUnitToUnitDistance(unit, target)
+				end
 				pcall(
 					print,
 					string.format(
-						"[SHy-KITE] t=%.0f %s chase-result result=%s inRange=%d reattack=%s target=%s step=%d",
+						"[SHy-KITE] t=%.0f %s chase-result result=%s attack=%s late=%s inRange=%d reattack=%s target=%s step=%d distStep=%d distAfter=%d horizon=%.2f",
 						DotaTime(),
 						ShortName(unit),
 						attacked and "attacked" or "no-attack",
+						pending.dueAt and KiteRules.ChaseAttackOutcome(pending.at, pending.dueAt, lastAttack) or "-",
+						(attacked and pending.dueAt) and string.format("%.2f", lastAttack - pending.dueAt) or "-",
 						inRange and 1 or 0,
 						pending.reattack or "queue",
-						Fu.IsValid(pending.enemy) and ShortName(pending.enemy) or "-",
-						pending.step or 0
+						Fu.IsValid(target) and ShortName(target) or "-",
+						pending.step or 0,
+						pending.distStep or -1,
+						distAfter,
+						pending.horizon or 0
 					)
 				)
 			end
@@ -1101,12 +1115,13 @@ function X.KiteResultTick(unit)
 					pcall(
 						print,
 						string.format(
-							"[SHy-KITE] t=%.0f %s result kind=chase steps=%d inRangeNext=%d late-attack=%d moved=%d base=%d base-inRangeNext=%d no-step=%s window=%.0fs",
+							"[SHy-KITE] t=%.0f %s result kind=chase steps=%d inRangeNext=%d late-attack=%d late-due=%d moved=%d base=%d base-inRangeNext=%d no-step=%s window=%.0fs",
 							DotaTime(),
 							ShortName(unit),
 							kindStats.steps,
 							kindStats.inRange,
 							kindStats.late,
+							kindStats.lateDue,
 							kindStats.moved,
 							kindStats.base,
 							kindStats.baseInRange,
@@ -1546,10 +1561,19 @@ function X.ChaseStep(unit, target)
 	if target:GetTeam() == unit:GetTeam() or Fu.IsSuspiciousIllusion(target) or unit:IsRooted() then
 		return false
 	end
+	-- One chase step per attack cycle (#72, game 106 decision: Huskar's chase step). Before, every think of the window
+	-- gave a new move from where the bot stood and returned true, and a true from the hook ends ItemUsageThink
+	-- (ability_item_usage_generic.lua) before the hero's spells and items: for Huskar, Life Break, Inner Fire and the
+	-- Armlet would wait for the whole window. The step's move and the attack queued behind it stay; the rest of the
+	-- cycle belongs to the mode and the spells.
+	local lastAttack = unit:GetLastAttackTime()
+	if unit._kiteChaseCycle == lastAttack then
+		return false
+	end
 	local spa = unit:GetSecondsPerAttack()
 	local range = unit:GetAttackRange()
 	local from, to, point = KiteRules.Window(spa, unit:GetAttackPoint(), unit:GetAttackSpeed())
-	local since = GameTime() - unit:GetLastAttackTime()
+	local since = GameTime() - lastAttack
 	local nextIn = KiteRules.NextAttackIn(spa, since, point)
 	local here, targetAt = unit:GetLocation(), target:GetLocation()
 	-- Extrapolated to our next attack, at most KiteRules.CHASE_HORIZON ahead.
@@ -1621,13 +1645,30 @@ function X.ChaseStep(unit, target)
 		KiteSample(unit, target, "chase", false, "blocked", nil, checkIn)
 		return false
 	end
+	-- Every step gets its chase-result line (game 106 decision): an open sample without a step (a lane or jungle
+	-- baseline, or this kind's gate a think ago) would make KiteSample drop this one, so it ends here unchecked. A
+	-- step's own open sample (its result still owed) waits a think instead.
+	local open = unit._kitePending
+	if open ~= nil then
+		if open.stepped then
+			return false
+		end
+		unit._kitePending = nil
+	end
 	-- The attack follows the step (game 065: a bare move left the next attack to the mode's next order); the
 	-- per-frame check in X.KiteResultTick attacks at once when the target is back in range before the step ends.
 	unit:Action_MoveToLocation(stepEnd)
 	unit:ActionQueue_AttackUnit(target, false)
+	unit._kiteChaseCycle = lastAttack
+	local distStep = GetUnitToUnitDistance(unit, target)
 	KiteSample(unit, target, "chase", true, nil, stepEnd, checkIn)
-	if unit._kitePending ~= nil and unit._kitePending.kind == "chase" and unit._kitePending.step == nil then
-		unit._kitePending.step = step
+	pending = unit._kitePending
+	if pending ~= nil and pending.kind == "chase" and pending.step == nil then
+		pending.step = step
+		pending.distStep = distStep
+		pending.horizon = horizon
+		-- our next attack is due spa after the release before the step (KiteRules.ChaseAttackOutcome)
+		pending.dueAt = lastAttack + spa
 	end
 	unit._kiteLogAt = unit._kiteLogAt or {}
 	if DotaTime() >= (unit._kiteLogAt.chase or -99) + 2 then
@@ -1635,12 +1676,12 @@ function X.ChaseStep(unit, target)
 		pcall(
 			print,
 			string.format(
-				"[SHy-KITE] t=%.0f %s chase %s kind=chase mode=%d dist=%d ahead=%d horizon=%.2f enemies=%d allies=%d step=%d since=%.2f window=%.2f-%.2f spa=%.2f",
+				"[SHy-KITE] t=%.0f %s chase %s kind=chase mode=%d dist=%d ahead=%d horizon=%.2f enemies=%d allies=%d step=%d since=%.2f window=%.2f-%.2f spa=%.2f range=%d",
 				DotaTime(),
 				ShortName(unit),
 				ShortName(target),
 				unit:GetActiveMode(),
-				GetUnitToUnitDistance(unit, target),
+				distStep,
 				GetUnitToLocationDistance(unit, ahead),
 				horizon,
 				enemies,
@@ -1649,7 +1690,8 @@ function X.ChaseStep(unit, target)
 				since,
 				from,
 				to,
-				spa
+				spa,
+				range
 			)
 		)
 	end
@@ -1666,7 +1708,7 @@ function X.TryChase(unit, target)
 		or unit:IsInvisible()
 		or X.MeleeThreat(unit, target)
 		or X.FindMeleeAttacker(unit) ~= nil
-		or not KiteRules.CHASE_STEP_ON
+		or not KiteRules.ChaseStepOn(unit:GetUnitName())
 	then
 		return false
 	end
@@ -1701,8 +1743,8 @@ local function KiteHook(unit)
 		end
 		return X.KiteStep(unit, attacker, target, kind)
 	end
-	-- No melee unit on us: chase a hero target that runs out of range.
-	if Fu.IsValidHero(heroTarget) and KiteRules.CHASE_STEP_ON then
+	-- No melee unit on us: chase a hero target that runs out of range (heroes on KiteRules.CHASE_STEP_HEROES).
+	if Fu.IsValidHero(heroTarget) and KiteRules.ChaseStepOn(unit:GetUnitName()) then
 		return X.ChaseStep(unit, heroTarget)
 	end
 	return false

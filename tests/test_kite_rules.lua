@@ -83,8 +83,8 @@ T.test("kite: last hit due keeps the attack", function()
 end)
 
 -- The per-think hook with stub units: a ranged bot farming a camp, a melee neutral hitting it, between attacks.
-local function kiteScene(attackerName, attackerTeam)
-	local bot = T.stub.reset({ hero = "npc_dota_hero_lina", time = 300 })
+local function kiteScene(attackerName, attackerTeam, heroName)
+	local bot = T.stub.reset({ hero = heroName or "npc_dota_hero_lina", time = 300 })
 	local SpecialUnits = require(GetScriptDirectory() .. "/lib/hero/special_units")
 	local here = bot:GetLocation()
 	local attacker = T.stub.newUnit({ name = attackerName, team = attackerTeam, loc = here + Vector(-100, 0, 0) })
@@ -375,10 +375,14 @@ T.test("chase: next attack time and attack range between hulls", function()
 end)
 
 -- A ranged bot attacking an enemy hero that runs east.
-local function chaseScene()
-	local bot, SpecialUnits, _, _, moves = kiteScene("npc_dota_neutral_kobold", TEAM_NEUTRAL)
-	-- The chase step is off in the game (KiteRules.CHASE_STEP_ON); these tests keep its code working.
-	require(GetScriptDirectory() .. "/lib/systems/kite_rules").CHASE_STEP_ON = true
+-- heroName: the bot (default Lina); flagOff: leave KiteRules.CHASE_STEP_ON as shipped (off).
+local function chaseScene(heroName, flagOff)
+	local bot, SpecialUnits, _, _, moves = kiteScene("npc_dota_neutral_kobold", TEAM_NEUTRAL, heroName)
+	-- The chase step is off in the game for heroes not on KiteRules.CHASE_STEP_HEROES; these tests keep its code
+	-- working for every hero.
+	if not flagOff then
+		require(GetScriptDirectory() .. "/lib/systems/kite_rules").CHASE_STEP_ON = true
+	end
 	local here = bot:GetLocation()
 	-- A real enemy hero of the stub game (a made-up one has no player and reads as an illusion).
 	local runner = T.stub.teams[TEAM_DIRE][2]
@@ -738,4 +742,68 @@ T.test("kite hook: no step when the target will be out of range after it (#72 ga
 		result ~= nil and string.find(result, "target-leaves:1", 1, true) ~= nil,
 		"no-step=target-leaves: " .. tostring(result)
 	)
+end)
+
+T.test("chase: on for the heroes of the allow list only (game 106 decision: Huskar)", function()
+	local R = rules()
+	T.eq(R.CHASE_STEP_ON, false, "off for every hero as shipped")
+	T.eq(R.ChaseStepOn("npc_dota_hero_huskar"), true, "Huskar on the list")
+	T.eq(R.ChaseStepOn("npc_dota_hero_lina"), false, "Lina not")
+	T.eq(R.ChaseStepOn(nil), false, "no name")
+	R.CHASE_STEP_ON = true
+	T.eq(R.ChaseStepOn("npc_dota_hero_lina"), true, "the switch turns it on for every hero")
+	R.CHASE_STEP_ON = false
+end)
+
+T.test("chase: what the step did to our next attack", function()
+	local R = rules()
+	-- Step at 10.0, our next attack due at 10.5 (release 9.2 + 1.3 per attack).
+	T.eq(R.ChaseAttackOutcome(10.0, 10.5, 9.2), "lost", "no release since the step")
+	T.eq(R.ChaseAttackOutcome(10.0, 10.5, 10.6), "kept", "within 0.25s of the due time")
+	T.eq(R.ChaseAttackOutcome(10.0, 10.5, 10.9), "late", "0.4s past it")
+end)
+
+T.test("chase hook: with the switch off, Huskar steps and Lina does not", function()
+	local bot, SpecialUnits, _, moves = chaseScene("npc_dota_hero_lina", true)
+	T.eq(SpecialUnits.TryKiteInAttack(bot), false, "Lina: no chase step")
+	T.eq(#moves, 0, "no move order")
+	local huskar, SpecialUnitsHuskar, _, huskarMoves = chaseScene("npc_dota_hero_huskar", true)
+	T.eq(huskar:GetUnitName(), "npc_dota_hero_huskar", "the stub bot is Huskar")
+	T.eq(SpecialUnitsHuskar.TryKiteInAttack(huskar), true, "Huskar: chase step")
+	T.eq(#huskarMoves, 1, "one move order")
+	T.ok(printedWith("range=600") ~= nil, "chase line with the range")
+end)
+
+T.test("chase hook: one step per attack cycle, then the spells' turn; the result line says what it did", function()
+	local bot, SpecialUnits, runner, moves = chaseScene("npc_dota_hero_huskar", true)
+	local release = GameTime() - 0.8
+	bot.GetLastAttackTime = function()
+		return release
+	end
+	bot.ActionQueue_AttackUnit = function() end
+	T.eq(SpecialUnits.TryKiteInAttack(bot), true, "stepped")
+	-- The next think, same cycle, the runner still flees: no new move, the hook lets the spells run.
+	T.stub.time = T.stub.time + 1 / 30
+	T.eq(SpecialUnits.TryKiteInAttack(bot), false, "no second step in the cycle")
+	T.eq(#moves, 1, "still the one move order")
+	-- Our next attack released on time (due 1.7s after the last one), the runner 600 away at the check.
+	release = release + 1.7
+	runner._loc = bot:GetLocation() + Vector(600, 0, 0)
+	T.stub.time = T.stub.time + 2
+	SpecialUnits.KiteResultTick(bot)
+	local line = printedWith("chase-result")
+	T.ok(line ~= nil and string.find(line, "attack=kept", 1, true) ~= nil, "attack kept: " .. tostring(line))
+	T.ok(string.find(line or "", "distStep=590", 1, true) ~= nil, "distance at the step: " .. tostring(line))
+	T.ok(string.find(line or "", "distAfter=600", 1, true) ~= nil, "distance at the check: " .. tostring(line))
+	T.ok(string.find(line or "", "horizon=0.90", 1, true) ~= nil, "horizon: " .. tostring(line))
+end)
+
+T.test("chase hook: an open baseline sample does not swallow the step's result", function()
+	local bot, SpecialUnits = chaseScene("npc_dota_hero_huskar", true)
+	bot.ActionQueue_AttackUnit = function() end
+	-- A lane baseline sample from a think ago is still open.
+	bot._kitePending = { kind = "lane", stepped = false, at = GameTime(), checkAt = GameTime() + 1, window = 1 }
+	T.eq(SpecialUnits.TryKiteInAttack(bot), true, "stepped")
+	T.eq(bot._kitePending.kind, "chase", "the chase step's sample")
+	T.eq(bot._kitePending.stepped, true, "a step")
 end)

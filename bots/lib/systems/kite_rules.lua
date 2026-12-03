@@ -14,11 +14,21 @@ KiteRules.MAX_STEP = 250
 KiteRules.MIN_STEP = 60
 -- The step ends at least this far inside our attack range of the target, so the next attack needs no walk back.
 KiteRules.RANGE_MARGIN = 30
--- The chase step (a step toward a hero running out of range) is off: in games 065 and 067 the target was in range at
+-- The chase step (a step toward a hero running out of range) is off, except for CHASE_STEP_HEROES: in games 065 and 067 the target was in range at
 -- the next attack after 5 of 23 and 4 of 19 steps, against 2 of 6 and 4 of 12 without a step, so stepping did not
 -- help (#72 tracker item 8, decided in advance: "if it still does not beat no-step, drop the chase step"). The
--- outnumbered skip, stepping away from melee units and the kite steps stay. true turns it back on.
+-- outnumbered skip, stepping away from melee units and the kite steps stay. true turns it back on for every hero.
 KiteRules.CHASE_STEP_ON = false
+-- Heroes that take the chase step while CHASE_STEP_ON is off, by unit name (maintainer, 2026-12-03 after game 106:
+-- "yes please debug huskar chase-step, we might apply to other heroes too"). Add a hero here to try it on him.
+-- Huskar is a ranged hero: Valve datafeed hero_id 59 attack_capability 2 (ranged; Axe, melee, reads 1), attack_range
+-- 400, attack_rate 1.6, projectile_speed 1400. The datafeed has no attack point; the game's GetAttackPoint() reads
+-- 0.300 for him ([SHy-LH] probe lines). A melee hero on this list would get nothing: the kite hook and X.TryChase
+-- (bots/lib/hero/special_units.lua) leave out every bot with attack range <= MELEE_RANGE.
+KiteRules.CHASE_STEP_HEROES = { npc_dota_hero_huskar = true }
+function KiteRules.ChaseStepOn(unitName)
+	return KiteRules.CHASE_STEP_ON or KiteRules.CHASE_STEP_HEROES[unitName] == true
+end
 
 -- The safe window between two attacks, in seconds since the last attack. GetLastAttackTime() is the moment the
 -- attack is released (game 104 lat-probe, #72: the value moved 1.02-1.12 wind-ups after the wind-up started, for 7
@@ -155,6 +165,21 @@ end
 KiteRules.LATE_DUE_SLACK = 0.25
 function KiteRules.LateDue(stepAt, dueAt, lastAttack)
 	return not (lastAttack >= stepAt and lastAttack <= dueAt + KiteRules.LATE_DUE_SLACK)
+end
+
+-- What a chase step did to our next attack (#72, game 106 decision: Huskar's chase step), for the chase-result line:
+--   "lost"  no attack of ours released since the step (by the check, our next attack + 0.1s)
+--   "late"  released, but more than LATE_DUE_SLACK past its due time (the release before the step + seconds per
+--           attack; KiteRules.LateDue)
+--   "kept"  released on time
+function KiteRules.ChaseAttackOutcome(stepAt, dueAt, lastAttack)
+	if lastAttack < stepAt then
+		return "lost"
+	end
+	if KiteRules.LateDue(stepAt, dueAt, lastAttack) then
+		return "late"
+	end
+	return "kept"
 end
 
 -- Chase (#72, maintainer 2026-11-21: "does kite also move forward to chase running enemy?" - "yes please"): the
