@@ -6132,6 +6132,17 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 	local now = DotaTime()
 	local waitAge = Push.GatherWaitAge(bot)
 	local spotHolding = Push.GatherSpotHolding(bot)
+	-- In a base window (windowTarget: the window's T4 or the Ancient) only a no-target step-out keeps its spot past the
+	-- 2s hold, so the T4 direct hit (Push.T4DirectHitThink, which waits while Push.GatherWaitHolding) resumes as before
+	-- (game 107 fix A.4).
+	if
+		spotHolding
+		and windowTarget ~= nil
+		and not bot._gatherSpotHold.noTarget
+		and (waitAge == nil or waitAge >= PushRules.GATHER_WAIT_HOLD)
+	then
+		spotHolding = false
+	end
 	if not spotHolding then
 		bot._gatherSpotHold = nil
 	end
@@ -6146,7 +6157,8 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 		camp = camp ~= nil,
 		noTarget = attackers > 0 and target == nil,
 		spotHolding = spotHolding,
-		latched = latchUnit ~= nil,
+		-- No creep latch in a base window: the window's target comes first (game 107 fix A.4).
+		latched = latchUnit ~= nil and windowTarget == nil,
 	})
 	if act == "creeps" and target == nil then
 		act, why = "wait", "no-target"
@@ -6191,6 +6203,9 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 			bot._gatherSpotHold = spotHold
 		end
 		spotHold.lastAt = now
+		if why == "no-target" then
+			spotHold.noTarget = true
+		end
 		-- Still hit at the spot after PushRules.GATHER_SPOT_RENEW seconds: one spot 700 further back.
 		if
 			attackers > 0
@@ -6266,7 +6281,11 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 		bot:Action_AttackUnit(target, true)
 		-- The creep is kept as the target (latch) until it dies or leaves (game 107 fix A.4).
 		local current = bot._gatherCreepLatch
-		if current == nil or current.unit ~= target then
+		if windowTarget ~= nil then
+			if current ~= nil then
+				Push.EndGatherLatch(bot, "window")
+			end
+		elseif current == nil or current.unit ~= target then
 			bot._gatherCreepLatch = { unit = target, start = now, lastAt = now }
 		else
 			current.lastAt = now
