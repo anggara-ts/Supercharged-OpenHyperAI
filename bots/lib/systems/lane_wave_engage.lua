@@ -19,9 +19,10 @@
 --   mode= enemiesNear= enemiesStart= hold= would= nearBot= nearTarget= nearBot0= nearTarget0=
 --   once per end. why= is one of the maintainer's ends: kill (the target died), retreat (HP under 45%, or the retreat
 --   mode won), tower (the chase reached the enemy tower), backup (another enemy hero came, or theirs outnumber ours);
---   else attack (the attack mode took over: a duel-take, the fight goes on there, so traded= is only its start),
---   target (alive but out of sight), death (the bot died), mode (another mode won over the hold: mode= names it),
---   time (the 20 s guard).
+--   tower and backup wait for a hit on him or ENGAGE_HIT_GRACE (game 108: otherwise the walk into the T1 margin ended
+--   the engage in under 1 s with hit=no). Else attack (the attack mode took over: a duel-take, the fight goes on there,
+--   so traded= is only its start), target (alive but out of sight), death (the bot died), mode (another mode won over
+--   the hold: mode= names it), time (the 20 s guard).
 --   enemyCreeps= start= low=: the enemy lane creeps within 800 of the target at the last look / the start / the fewest
 --   since; ownCreeps= src=: our lane creeps within 700 of the target or of the bot at the last look and where they
 --   stood (target / bot / split / none). would=: the old stops that would have ended it and when (creeps@1.2,wave@3.0;
@@ -328,6 +329,7 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 			enemiesByBot = enemies,
 			allies = allies,
 			elapsed = elapsed,
+			hits = engage.hits,
 		})
 		if why ~= nil then
 			finish(bot, why)

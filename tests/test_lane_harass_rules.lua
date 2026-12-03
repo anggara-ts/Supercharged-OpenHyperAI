@@ -139,7 +139,7 @@ local function stopState(over)
 end
 
 -- Maintainer, 2026-12-03 (after game 106): "yes hold engage until it kill a hero or retreat (when chasing under tower or
--- enemy got backup)".
+-- enemy got backup)". Game 108: tower / backup wait for a hit or ENGAGE_HIT_GRACE so the walk-in can release an attack.
 T.test("wave-won engage: holds until a kill or a retreat (maintainer 2026-12-03)", function()
 	local R = rules()
 	T.eq(R.EngageStop(stopState()), nil, "2v2, 70% HP, 4 s: goes on")
@@ -155,6 +155,43 @@ T.test("wave-won engage: holds until a kill or a retreat (maintainer 2026-12-03)
 	-- The enemy support who was already there at the start is not backup.
 	T.eq(R.EngageStop(stopState({ enemies = 2, enemiesStart = 2 })), nil, "same heroes as at the start")
 	T.eq(R.EngageStop(stopState({ enemies = 1, enemiesStart = 2 })), nil, "one left")
+end)
+
+-- Game 108: 3 why=tower ends in 0.8-1.0 s and 1 why=backup at 2.5 s, all hit=no while the bot walked from 760-1000.
+T.test("wave-won engage: tower and backup wait for a hit or ENGAGE_HIT_GRACE (game 108)", function()
+	local R = rules()
+	T.eq(R.ENGAGE_HIT_GRACE, 3, "grace")
+	T.eq(R.EngageStop(stopState({ safeTarget = false, elapsed = 1, hits = 0 })), nil, "tower under grace, no hit yet")
+	T.eq(R.EngageStop(stopState({ enemies = 3, elapsed = 2.5, hits = 0 })), nil, "backup under grace, no hit yet")
+	T.eq(R.EngageStop(stopState({ enemiesByBot = 3, elapsed = 1, hits = 0 })), nil, "outnumber under grace")
+	T.eq(
+		R.EngageStop(stopState({ safeTarget = false, elapsed = 1, hits = 1 })),
+		"tower",
+		"tower after a hit, even under grace"
+	)
+	T.eq(
+		R.EngageStop(stopState({ enemies = 3, elapsed = 1, hits = 1 })),
+		"backup",
+		"backup after a hit, even under grace"
+	)
+	T.eq(
+		R.EngageStop(stopState({ safeTarget = false, elapsed = 3, hits = 0 })),
+		"tower",
+		"tower after the grace with no hit"
+	)
+	T.eq(
+		R.EngageStop(stopState({ enemies = 3, elapsed = 3, hits = 0 })),
+		"backup",
+		"backup after the grace with no hit"
+	)
+	-- Kill / retreat / fog still end at once during the walk-in.
+	T.eq(
+		R.EngageStop(stopState({ targetDead = true, targetOk = false, elapsed = 0.5, hits = 0 })),
+		"kill",
+		"kill at once"
+	)
+	T.eq(R.EngageStop(stopState({ hp = 0.44, elapsed = 0.5, hits = 0 })), "retreat", "retreat at once")
+	T.eq(R.EngageStop(stopState({ targetOk = false, elapsed = 0.5, hits = 0 })), "target", "fog at once")
 end)
 
 T.test("wave-won engage: creeps, a new wave and his walk away no longer end it", function()

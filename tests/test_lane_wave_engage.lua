@@ -83,7 +83,8 @@ T.test("wave-won engage: another enemy hero by the target ends it why=backup", f
 	-- Their support walks up behind him, out of the bot's 1600 list but by the target.
 	local support = T.stub.teams[TEAM_DIRE][4]
 	support._loc = enemy:GetLocation() + T.stub.Vector(900, 0, 0)
-	T.stub.time = 201
+	-- Past ENGAGE_HIT_GRACE (game 108: backup under the grace would keep going until a hit).
+	T.stub.time = 204
 	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), false, "backup came: ends")
 	local endLine = printed("engage-end why=backup")
 	T.ok(has(endLine, "enemiesNear=2 enemiesStart=1"), tostring(endLine))
@@ -92,12 +93,22 @@ end)
 T.test("wave-won engage: the chase stops at the enemy tower (why=tower)", function()
 	local bot, Engage, enemy, creeps = setup()
 	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "engages")
+	-- Under ENGAGE_HIT_GRACE the walk into the tower margin keeps going (game 108: 0.8-1.0 s ends with hit=no).
+	T.eq(
+		Engage.Think(bot, creeps, {}, { enemy }, 600, function()
+			return false
+		end),
+		true,
+		"tower under the hit grace: keeps going"
+	)
+	T.eq(printed("engage-end"), nil, "no end yet")
+	T.stub.time = 204
 	T.eq(
 		Engage.Think(bot, creeps, {}, { enemy }, 600, function()
 			return false
 		end),
 		false,
-		"he reached the enemy tower"
+		"he reached the enemy tower past the grace"
 	)
 	T.ok(printed("engage-end why=tower") ~= nil, "engage-end why=tower")
 end)

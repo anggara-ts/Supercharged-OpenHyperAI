@@ -59,6 +59,11 @@ LaneHarassRules.ENGAGE_END_CREEPS = 2 -- read: fewer of our creeps stay near him
 -- The creeps read waits for our first attack on the target or this many seconds (game 106: the start needs 3 creeps by
 -- him, so one creep death or his step back ended 11 of 28 engages why=creeps in 0.7-4.6 s, most before a hit).
 LaneHarassRules.ENGAGE_CREEPS_GRACE = 2
+-- Tower / backup also wait for our first attack on him or this many seconds (game 108: 3 of 6 non-attack ends were
+-- why=tower in 0.8-1.0 s and 1 why=backup at 2.5 s, all hit=no; the bot started 760-1000 away and the walk into the
+-- T1 / deep-tower margin, or a brief outnumber flicker, cut the engage before Action_AttackUnit could release).
+-- Kill, retreat, fog and the time guard still end at once. After a hit (or the grace), tower and backup end as before.
+LaneHarassRules.ENGAGE_HIT_GRACE = 3
 -- Read: the enemy lane creeps within ENGAGE_WAVE_RADIUS of the target rose by ENGAGE_WAVE_RISE or more over the fewest
 -- seen since the start (game 105: counted by the bot, the walk to a target behind his creeps ended 19 engages). A wave
 -- is 3 or more creeps, so a rise of 2 is half of it in and one straggler does not count.
@@ -201,12 +206,13 @@ end
 --   enemies       enemy heroes near the bot or the target now; enemiesStart: the same count at the start
 --   enemiesByBot  enemy heroes within 1600 of the bot (the start gate's count); allies: ours, the bot included
 --   elapsed       seconds since the engage started
+--   hits          our attacks released on the target since the start (GetLastAttackTime while GetAttackTarget was him)
 -- Ends, in this order:
 --   kill     the target died
 --   target   he is alive but out of sight or not attackable (fog, invulnerable): nothing left to hit
 --   retreat  HP under ENGAGE_END_HP (the retreat mode winning is read by lane_wave_engage.Watch)
---   tower    the chase reached the enemy tower
---   backup   another enemy hero came (more near than at the start), or theirs now outnumber ours
+--   tower    the chase reached the enemy tower (after a hit on him, or ENGAGE_HIT_GRACE: game 108 fix)
+--   backup   another enemy hero came (more near than at the start), or theirs now outnumber ours (same grace)
 --   time     the ENGAGE_MAX_TIME guard
 function LaneHarassRules.EngageStop(s)
 	if s.targetDead then
@@ -218,10 +224,13 @@ function LaneHarassRules.EngageStop(s)
 	if s.hp < LaneHarassRules.ENGAGE_END_HP then
 		return "retreat"
 	end
-	if not s.safeTarget then
+	-- Walk-in grace: tower and backup wait for a released attack on him or ENGAGE_HIT_GRACE (game 108: ends in
+	-- 0.8-2.5 s with hit=no while the bot was still walking from 760-1000).
+	local hitReady = (s.hits or 0) >= 1 or (s.elapsed or 0) >= LaneHarassRules.ENGAGE_HIT_GRACE
+	if hitReady and not s.safeTarget then
 		return "tower"
 	end
-	if s.enemies > (s.enemiesStart or s.enemies) or (s.enemiesByBot or 0) > s.allies then
+	if hitReady and (s.enemies > (s.enemiesStart or s.enemies) or (s.enemiesByBot or 0) > s.allies) then
 		return "backup"
 	end
 	if s.elapsed > LaneHarassRules.ENGAGE_MAX_TIME then
