@@ -98,6 +98,18 @@ local function installProjectile(Fu)
 		end
 		return nil
 	end
+	-- #344 game 107: tracking projectiles that carry an ability but are attacks in the game (an attack modifier). Lotus
+	-- Orb and Linken's Sphere answer targeted spells only, so a unit-target dodge item is not spent on them. t=1507
+	-- `viper item=lotus_orb target=death_prophet spell=templar_assassin_meld why=projectile`, and Death Prophet's
+	-- Eul's at 18:16, 20:14 and 22:30 on the same Meld hit: the caster-name filter below did not catch her (the projectile's
+	-- caster is likely nil while she is invisible; unverified). Valve datafeed (hero_id=46, 2026-12-03): "If Meld's
+	-- invisibility is broken by attacking an enemy, Lanaya's attack will deal bonus damage", target_type 0 (no unit
+	-- target), so the projectile is her attack. Only the names seen in game logs (games
+	-- 106 and 107: meld is the only one); other attack modifiers that fly as an ability projectile are unverified.
+	Fu.AttackModifierProjectiles = { templar_assassin_meld = true }
+	function Fu.IsAttackModifierProjectile(abilityName)
+		return Fu.AttackModifierProjectiles[abilityName] == true
+	end
 	function Fu.IsUnitTargetProjectileIncoming(unit, range)
 		return Fu.FindUnitTargetProjectileIncoming(unit, range) ~= nil
 	end
@@ -109,6 +121,7 @@ local function installProjectile(Fu)
 				and GetUnitToLocationDistance(unit, projectile.location) < range
 				and (projectile.caster == nil or projectile.caster:GetTeam() ~= unit:GetTeam() and projectile.caster:IsHero() and projectile.caster:GetUnitName() ~= "npc_dota_hero_antimage" and projectile.caster:GetUnitName() ~= "npc_dota_hero_templar_assassin")
 				and (projectile.ability ~= nil and (projectile.ability:GetName() ~= "medusa_mystic_snake" or projectile.caster == nil or projectile.caster:GetUnitName() == "npc_dota_hero_medusa"))
+				and not Fu.IsAttackModifierProjectile(projectile.ability:GetName())
 				and (projectile.ability:GetBehavior() == ABILITY_BEHAVIOR_UNIT_TARGET or not Fu.IsOnlyProjectileSpell(
 					projectile.ability:GetName()
 				))
