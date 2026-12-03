@@ -118,7 +118,7 @@ end
 -- step seconds * 2 + turn <= timeLeft (the plan of the game 105 review; KiteRules.Step ends inside range, so no walk
 -- back is needed: the second walk is a margin for the move order's start and stop). timeLeft: the window's end less
 -- the time since the release. Returns the step cut to what fits, or nil when that is under MIN_STEP. A step later in
--- the window (not early) keeps the rule of game 104.
+-- the window (not early) fits its walk once in the step's window (KiteRules.FitStep, game 107 fix).
 function KiteRules.FitEarlyStep(step, moveSpeed, timeLeft, turnSeconds)
 	local walk = (timeLeft - (turnSeconds or 0)) / 2
 	local reach = math.max(0, walk) * math.max(100, moveSpeed)
@@ -135,6 +135,20 @@ end
 -- there and the attack order goes there.
 function KiteRules.StepWindowEnd(to, turnSeconds)
 	return to - math.max(0, turnSeconds or 0)
+end
+
+-- Every step fits its window (#72 game 107 fix: late-attack 11 of 60 steps, late-due 21 of 60; Viper late-due 9 of 11).
+-- Before, only the early step was cut to the time left (KiteRules.FitEarlyStep); a later step kept KiteRules.Step's
+-- length, up to MAX_STEP: Viper's were 250 at since=0.36-0.38 with the window ending at 0.59-0.65 less a 0.15 turn, so
+-- the walk alone (about 0.8 s at 300 speed) ran past the next wind-up. timeLeft: the step's window end
+-- (KiteRules.StepWindowEnd) less the time since the release. Returns the step cut to what the bot walks in that time,
+-- or nil when that is under MIN_STEP (no-step=fit; the chase step's no-step=no-time).
+function KiteRules.FitStep(step, moveSpeed, timeLeft)
+	local reach = math.max(0, timeLeft) * math.max(100, moveSpeed)
+	if reach < KiteRules.MIN_STEP then
+		return nil
+	end
+	return math.min(step, reach)
 end
 
 -- The target out of our attack range once the step and the turn back are over (#72 game 106 fix): then the next
@@ -221,12 +235,10 @@ end
 -- before the check; a 250 step takes about 0.8s at 300 movement speed, longer than the 0.3-0.5s left in Dark Willow's
 -- and Clinkz's windows). timeLeft: seconds until the next wind-up may start (the window's end less the time since the
 -- last attack). Returns the step cut to what the bot walks in that time, or nil when that is under MIN_STEP.
+-- Since the game 107 fix the caller passes the step's window end (KiteRules.StepWindowEnd: the turn back comes off), as
+-- for every kite step (KiteRules.FitStep).
 function KiteRules.FitChaseStep(step, moveSpeed, timeLeft)
-	local reach = math.max(0, timeLeft) * math.max(100, moveSpeed)
-	if reach < KiteRules.MIN_STEP then
-		return nil
-	end
-	return math.min(step, reach)
+	return KiteRules.FitStep(step, moveSpeed, timeLeft)
 end
 
 -- Seconds from now until our next attack is released. since counts from the last release, so the next one comes
@@ -265,7 +277,9 @@ end
 -- the window too; it counts in no-step= only.
 -- Turn (#72 game 106 fix): the turn back did not fit before the window's end, so the step came too late in the cycle;
 -- like a step outside the window, not a gate that stopped a step in the same situation.
-KiteRules.NOT_BASELINE = { fast = true, outnumbered = true, turn = true }
+-- Fit (#72 game 107 fix): what is left of the step's window walks under MIN_STEP (KiteRules.FitStep): the same case as
+-- turn, a step too late in the cycle.
+KiteRules.NOT_BASELINE = { fast = true, outnumbered = true, turn = true, fit = true }
 
 -- Within attack range at the next attack: Dota measures attack range between the two hulls.
 function KiteRules.InAttackRange(dist, range, botRadius, targetRadius)

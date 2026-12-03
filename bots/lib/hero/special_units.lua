@@ -1262,33 +1262,47 @@ function X.KiteStep(unit, attacker, target, kind)
 		KiteSample(unit, attacker, kind, false, "no-room")
 		return false
 	end
-	-- The early step (in the backswing right after the release) only when the walk and the turn back fit before the
-	-- next wind-up (KiteRules.FitEarlyStep), cut to what fits; else no step yet (a later one keeps game 104's rule).
 	local early = since < point + KiteRules.BUF
 	-- The turn back to the target at the step's end (every step, game 106 fix; before, only the early step read it).
+	-- Cutting the step keeps its heading, so the turn stays the same.
 	local turn = KiteRules.StepTurnSeconds(here.x, here.y, endX, endY, targetAt.x, targetAt.y, unit:GetUnitName())
-	if early then
-		local fitted = KiteRules.FitEarlyStep(step, unit:GetCurrentMovementSpeed(), to - since, turn)
-		if fitted == nil then
-			return false
-		end
-		if fitted < step then
-			local cutX = here.x + (endX - here.x) * fitted / step
-			local cutY = here.y + (endY - here.y) * fitted / step
-			-- the shorter step must still end in range of the target (the full one does)
-			local dx, dy = targetAt.x - cutX, targetAt.y - cutY
-			if math.sqrt(dx * dx + dy * dy) > range - KiteRules.RANGE_MARGIN then
-				return false
-			end
-			endX, endY, step = cutX, cutY, fitted
-		end
-	end
 	-- The step's window ends the turn back earlier (#72 game 106 fix: late-attack 12 of 88 steps, late-due 28 of 88,
 	-- Viper 9 of 26 with only 3 early steps): no step after that, it counts as no-step=turn (not a baseline sample).
 	local windowEnd = KiteRules.StepWindowEnd(to, turn)
 	if since > windowEnd then
 		KiteSample(unit, attacker, kind, false, "turn")
 		return false
+	end
+	-- Every step is cut to what fits before the next wind-up. The early step (in the backswing right after the release)
+	-- fits its walk twice and the turn (KiteRules.FitEarlyStep, game 105); else no step yet. A later step fits its walk
+	-- in the step's window (KiteRules.FitStep, #72 game 107 fix: late-due 21 of 60 steps, Viper 9 of 11, his 250 steps
+	-- at since=0.36-0.38 had 0.1-0.15 s left); under MIN_STEP it is no-step=fit (not a baseline sample).
+	local fullStep = step
+	local fitted
+	if early then
+		fitted = KiteRules.FitEarlyStep(step, unit:GetCurrentMovementSpeed(), to - since, turn)
+		if fitted == nil then
+			return false
+		end
+	else
+		fitted = KiteRules.FitStep(step, unit:GetCurrentMovementSpeed(), windowEnd - since)
+		if fitted == nil then
+			KiteSample(unit, attacker, kind, false, "fit")
+			return false
+		end
+	end
+	if fitted < step then
+		local cutX = here.x + (endX - here.x) * fitted / step
+		local cutY = here.y + (endY - here.y) * fitted / step
+		-- the shorter step must still end in range of the target (the full one does)
+		local dx, dy = targetAt.x - cutX, targetAt.y - cutY
+		if math.sqrt(dx * dx + dy * dy) > range - KiteRules.RANGE_MARGIN then
+			if not early then
+				KiteSample(unit, attacker, kind, false, "fit")
+			end
+			return false
+		end
+		endX, endY, step = cutX, cutY, fitted
 	end
 	-- No step that leaves the target out of attack range once the walk and the turn are over (game 106 fix): the next
 	-- attack would need a walk back. Where he will be: his extrapolated location (only while we see him).
@@ -1346,7 +1360,7 @@ function X.KiteStep(unit, attacker, target, kind)
 		pcall(
 			print,
 			string.format(
-				"[SHy-KITE] t=%.0f %s from %s kind=%s mode=%d target=%s dist=%d step=%d since=%.2f window=%.2f-%.2f spa=%.2f early=%s turn=%.2f",
+				"[SHy-KITE] t=%.0f %s from %s kind=%s mode=%d target=%s dist=%d step=%d since=%.2f window=%.2f-%.2f spa=%.2f early=%s turn=%.2f full=%d left=%.2f",
 				DotaTime(),
 				ShortName(unit),
 				ShortName(attacker),
@@ -1362,7 +1376,11 @@ function X.KiteStep(unit, attacker, target, kind)
 				-- yes: a step inside the wind-up after the release, which the window before game 104's fix
 				-- (from = point + BUF) did not allow.
 				early and "yes" or "no",
-				turn
+				turn,
+				-- full: KiteRules.Step's length before the cut; left: the step's window end less since (game 107 fix:
+				-- step / movement speed fits in it)
+				fullStep,
+				windowEnd - since
 			)
 		)
 	end
@@ -1618,8 +1636,12 @@ function X.ChaseStep(unit, target)
 	if unit:GetAnimActivity() == 1503 and unit:GetAnimCycle() < unit:GetAttackPoint() + 0.05 then
 		return false
 	end
-	-- The step ends before our next wind-up can start (game 065: 9 of 23 steps had no attack before the check).
-	local fitted = KiteRules.FitChaseStep(step, unit:GetCurrentMovementSpeed(), to - since)
+	-- The step ends before our next wind-up can start (game 065: 9 of 23 steps had no attack before the check), less the
+	-- turn to face him at its end (#72 game 107 fix: every step fits the step's window, KiteRules.StepWindowEnd; a step
+	-- toward where he will be needs little or no turn).
+	local turn = KiteRules.StepTurnSeconds(here.x, here.y, endX, endY, ahead.x, ahead.y, unit:GetUnitName())
+	local fitted =
+		KiteRules.FitChaseStep(step, unit:GetCurrentMovementSpeed(), KiteRules.StepWindowEnd(to, turn) - since)
 	if fitted == nil then
 		KiteSample(unit, target, "chase", false, "no-time", nil, checkIn)
 		return false
@@ -1676,7 +1698,7 @@ function X.ChaseStep(unit, target)
 		pcall(
 			print,
 			string.format(
-				"[SHy-KITE] t=%.0f %s chase %s kind=chase mode=%d dist=%d ahead=%d horizon=%.2f enemies=%d allies=%d step=%d since=%.2f window=%.2f-%.2f spa=%.2f range=%d",
+				"[SHy-KITE] t=%.0f %s chase %s kind=chase mode=%d dist=%d ahead=%d horizon=%.2f enemies=%d allies=%d step=%d since=%.2f window=%.2f-%.2f spa=%.2f range=%d turn=%.2f",
 				DotaTime(),
 				ShortName(unit),
 				ShortName(target),
@@ -1691,7 +1713,8 @@ function X.ChaseStep(unit, target)
 				from,
 				to,
 				spa,
-				range
+				range,
+				turn
 			)
 		)
 	end
