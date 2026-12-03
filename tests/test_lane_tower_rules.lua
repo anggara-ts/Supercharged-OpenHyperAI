@@ -192,6 +192,31 @@ T.test("lane: a core steps out of creep aggro less (game 101, Templar Assassin 1
 	T.eq((R.AggroStepCoreGate({ pos = 5, hp = 0.98 })), true, "pos 5")
 end)
 
+T.test("short-range stand-off and wait-spot: game 101 / 108 Huskar and Spirit Breaker vs Sniper", function()
+	local R = rules()
+	-- Spirit Breaker melee (150), Sniper 550: closer stand-off at 45%+ HP.
+	T.eq(R.CloseStandOff(150, 0.45, 550), true, "SB vs Sniper")
+	T.eq(R.CloseStandOff(150, 0.44, 550), false, "under 45% HP")
+	T.eq(R.CloseStandOff(150, 0.9, 150), false, "not outranged")
+	-- Huskar 400 (datafeed hero_id=59), Sniper 550.
+	T.eq(R.CloseStandOff(400, 0.5, 550), true, "Huskar vs Sniper")
+	T.eq(R.CloseStandOff(550, 0.9, 550), false, "Sniper himself")
+	T.eq(R.CloseStandOff(575, 0.9, 700), false, "Viper: not short-range")
+	T.eq(R.CreepWaitSpot(150, 0.45, false), true, "SB wait-spot")
+	T.eq(R.CreepWaitSpot(400, 0.45, false), true, "Huskar wait-spot")
+	T.eq(R.CreepWaitSpot(150, 0.45, true), false, "creep aggro unsafe")
+	T.eq(R.CreepWaitSpot(550, 0.9, false), false, "long range: no wait-spot")
+end)
+
+T.test("aggro pull who: melee any role, short-range when outranged (#71 games 099 / 108)", function()
+	local R = rules()
+	T.eq(R.AggroPullWhy(150, 0.6, 550), "farm", "melee support / core")
+	T.eq(R.AggroPullWhy(150, 0.59, 550), nil, "under 60% HP")
+	T.eq(R.AggroPullWhy(400, 0.7, 550), "outranged", "Huskar vs Sniper")
+	T.eq(R.AggroPullWhy(400, 0.7, 350), nil, "Huskar not outranged")
+	T.eq(R.AggroPullWhy(550, 0.9, 700), nil, "Sniper: not short-range")
+end)
+
 T.test(
 	"lane: a core that has not attacked for 5s steps out of creep aggro (game 103, Templar Assassin 3:52)",
 	function()
