@@ -556,3 +556,48 @@ T.test("tower hold: the team finish turns the latch off (decision D9, game 087 Z
 	T.ok(string.find(src, "if entered and not hold.finish then", 1, true) ~= nil, "no latch while finish is on")
 	T.ok(string.find(src, "tower-hold-finish on=%d healthy=%d", 1, true) ~= nil, "finish line")
 end)
+
+T.test("team finish: an allied bot counts only in a push mode, a hero chase is no finish (game 107)", function()
+	local R = rules()
+	T.eq(R.FinishAllyCounts(true, true), true, "a bot pushing the tower counts")
+	T.eq(R.FinishAllyCounts(true, false), false, "a bot in attack mode at the tower does not")
+	T.eq(R.FinishAllyCounts(true, nil), false, "no mode read: not counted")
+	T.eq(R.FinishAllyCounts(false, false), true, "a human counts by proximity")
+	-- Game 107, 17:03-17:05, Radiant's mid T1: Huskar's hold (not-killable, chasing Earth Spirit), four healthy allies
+	-- within 1200 with a creep in range, all in attack mode. Counted by proximity the finish was on (healthy=4), so his
+	-- re-entry at t=1025 did not latch and he flipped retreat / attack. Counted as pushers it is off, and it latches.
+	local pushers = 0
+	for _ = 1, 4 do
+		if R.FinishAllyCounts(true, false) then
+			pushers = pushers + 1
+		end
+	end
+	local on = R.TeamFinish(pushers, true, true, 1023, nil)
+	T.eq(on, false, "4 allies chasing a hero: no finish")
+	local hold = { inside = true, untilTime = 1022 + R.HOLD_SECONDS, why = "not-killable", finish = on or nil }
+	local state, run = holdStep(R, hold, 1023, 892, false)
+	T.eq(run, true, "t=1023 the stop's own run")
+	state, run = holdStep(R, hold, 1024.5, 1080, false)
+	T.eq(run, false, "walked out past the release")
+	state, run = holdStep(R, hold, 1025, 477, false)
+	T.eq(run, true, "attack walked him back in: runs")
+	T.eq(hold.latched, true, "the re-entry latches")
+	state, run = holdStep(R, hold, 1027, 1300, false)
+	T.eq(run, true, "latched: still runs out of the zone, no attack flip")
+	T.eq(state, "keep")
+	-- The same four allies in a push: the finish is on (decision D9 unchanged).
+	pushers = 0
+	for _ = 1, 4 do
+		if R.FinishAllyCounts(true, true) then
+			pushers = pushers + 1
+		end
+	end
+	T.eq((R.TeamFinish(pushers, true, true, 1023, nil)), true, "4 allies pushing: finish on")
+	-- The retreat file counts allies through the rule and prints the latch line.
+	local src = T.read("bots/mode_retreat_generic.lua")
+	T.ok(
+		string.find(src, "DiveRules.FinishAllyCounts(ally:IsBot(), Fu.IsPushing(ally))", 1, true) ~= nil,
+		"ally count through the rule"
+	)
+	T.ok(string.find(src, "tower-hold-latch on=%d why=%s", 1, true) ~= nil, "latch line")
+end)

@@ -1517,7 +1517,8 @@ local function TowerHoldCheck()
 	-- 1700+ and would lose the far allies from its own nearby list. Proximity, not each ally's attack target: that
 	-- changes every swing (creep, tower, creep) and would bring the flipping back. The creeps are the bot's nearby lane
 	-- creeps (radius 1600) inside the tower's range; a bot far from the tower may miss some, which only keeps the latch.
-	-- Not read once the bot is dead (the clear line prints the last check's values).
+	-- An allied bot counts only in a push mode (DiveRules.FinishAllyCounts, game 107: a hero chase at the tower is no
+	-- finish). Not read once the bot is dead (the clear line prints the last check's values).
 	if bot:IsAlive() then
 		local healthy = 0
 		for slot = 1, 5 do
@@ -1529,6 +1530,7 @@ local function TowerHoldCheck()
 				and not ally:IsIllusion()
 				and GetUnitToLocationDistance(ally, hold.loc) <= DiveRules.FINISH_RADIUS
 				and Fu.GetHP(ally) >= DiveRules.FINISH_HEALTHY_HP
+				and DiveRules.FinishAllyCounts(ally:IsBot(), Fu.IsPushing(ally))
 			then
 				healthy = healthy + 1
 			end
@@ -1748,6 +1750,30 @@ local function TowerHoldCheck()
 	-- No latch while the team finish is on (decision D9).
 	if entered and not hold.finish then
 		hold.latched = true
+	end
+	-- tower-hold-latch (game 107 fix): one line per re-entry, on=1 when it latched the hold, on=0 why=finish when the
+	-- team finish kept it unlatched (healthy= the allies counted: humans near, bots near and pushing).
+	if entered then
+		pcall(
+			print,
+			string.format(
+				"[SHy-RETREAT] t=%.0f %s tower-hold-latch on=%d why=%s stop=%s tower=%s dist=%d left=%.1f hp=%.2f mode=%d age=%.1f healthy=%d creeps=%d runs=%d",
+				now,
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				(hold.latched and not hold.finish) and 1 or 0,
+				hold.finish and "finish" or "reentry",
+				tostring(hold.why),
+				tostring(hold.name),
+				math.floor(dist),
+				hold.untilTime - now,
+				hpRatio,
+				activeMode or -1,
+				now - (hold.startTime or now),
+				hold.finishHealthy or 0,
+				hold.finishCreeps and 1 or 0,
+				hold.runs or 0
+			)
+		)
 	end
 	-- inZone / depth (zone minus dist): game 087, t=1030, Zeus resumed 18 inside the zone (882 of 900) after team
 	-- roam took over from a dropped push.

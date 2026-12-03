@@ -149,6 +149,19 @@ function DiveRules.TeamFinish(healthyAllies, botHealthy, creepsInRange, now, ful
 	return false, nil
 end
 
+-- Which healthy allies at the hold tower count for TeamFinish (game 107 fix): D9 is "no latch while 3+ allies push the
+-- same tower", but the count was proximity only. Game 107, 17:02-17:18: five Dire bots chased Earth Spirit into
+-- Radiant's mid T1 in attack mode, not a push. Four healthy allies stood within 1200 with a creep in the tower's
+-- range, so the finish turned on, re-entries did not latch, and Huskar, Zeus, Spirit Breaker, Templar Assassin and
+-- Keeper of the Light flipped retreat 1.10 / attack 0.95 every 1-2 s. An allied bot now counts only while it is in a
+-- push mode. A human counts by proximity as before: the active mode of a human hero is not a decision of ours
+-- (unverified what GetActiveMode returns for one).
+--   isBot     the ally is a bot
+--   pushing   the ally's active mode is a push mode (Fu.IsPushing)
+function DiveRules.FinishAllyCounts(isBot, pushing)
+	return not isBot or pushing == true
+end
+
 -- What the hold does at this check. A push pauses it instead of ending it: PushThink steps out of tower aggro itself,
 -- and retreat must not pull a bot out of a team siege. Game 064, 12:24-12:31: Alchemist was stopped at Dire's mid T1
 -- (tower-entry-stop), one push-mode think during the hold cleared it, and attack mode walked him back under the
