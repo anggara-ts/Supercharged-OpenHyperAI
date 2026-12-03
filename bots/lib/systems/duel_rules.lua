@@ -8,8 +8,9 @@
 --
 -- Verdict: with exactly one enemy hero near and no enemy tower on us, compare the time to kill it with the time it
 -- takes to kill us (each side's estimated damage over 3s). "take": we kill it well first; "leave": it kills us
--- first; else nil (no change). A verdict is kept VERDICT_HOLD_SECONDS unless our HP fell REVISIT_DROP since it was made
--- or the read moved against it (DuelRules.Keep).
+-- first; else nil (no change). In the laning stage "leave" needs real danger (DuelRules.LaneDanger, game 106
+-- decision): a long lost fight there is a lane trade (why=lane-trade, no verdict). A verdict is kept
+-- VERDICT_HOLD_SECONDS unless our HP fell REVISIT_DROP since it was made or the read moved against it (DuelRules.Keep).
 -- The retreat mode reads "leave" (desire up to LEAVE_DESIRE, above the lane jobs at 0.6-0.7), the defend mode
 -- "take" (attack that hero). After a retreat of 0.5+ drops while a hero hits us or the read says leave, it is kept 2s
 -- (RetreatHold), so the bot does not walk back in every think.
@@ -72,9 +73,45 @@ function DuelRules.TakeInReach(distance, attackRange)
 	return (distance or math.huge) <= (attackRange or 150) + DuelRules.TAKE_REACH_EXTRA
 end
 
+-- The laning stage (game 106 decision, PR #330; maintainer: "he seemed to run away to avoid harass from enemy when
+-- laning, making him uderfarmed. the low-hp fight mechanism is okay"): Huskar printed 16 duel-leaves before 10:00, all
+-- why=loses, e.g. t=372 hp=0.90 toKill=32.5 toDie=19.2 and t=440 hp=0.91 toKill=32.9 toDie=22.6. A 20-30s fight time
+-- is not a lane trade: in the laning stage a lost read is a leave only in real danger, otherwise no verdict
+-- (why=lane-trade; the laning mode's harass / aggro rules keep the trade):
+--   lane-dying  toDie under LANE_DANGER_SECONDS (t=466: hp=0.21 toDie=3.9)
+--   lane-low    our HP under LANE_DANGER_HP (a new read is made only while a hero hit us in the last 2s)
+-- Outnumbered needs no rule here: two enemy heroes near is no 1-v-1 read (why=not-1v1, the retreat mode's own rules),
+-- and a leave held before the second hero came stays (DuelRules.GapKeep why=outnumbered). Both values are choices
+-- ("toDie under about 6 s, or HP under 0.3"), not game data.
+DuelRules.LANING_SECONDS = 600
+DuelRules.LANE_DANGER_SECONDS = 6
+DuelRules.LANE_DANGER_HP = 0.3
+
+-- In the laning stage: before LANING_SECONDS (10:00), or in the laning mode. Returns "time" | "mode" | nil.
+function DuelRules.InLane(now, mode)
+	if (now or 0) < DuelRules.LANING_SECONDS then
+		return "time"
+	end
+	if mode ~= nil and mode == BOT_MODE_LANING then
+		return "mode"
+	end
+	return nil
+end
+
+-- A lost lane read in real danger: "lane-dying" | "lane-low" | nil.
+function DuelRules.LaneDanger(hp, toDie)
+	if toDie ~= nil and toDie < DuelRules.LANE_DANGER_SECONDS then
+		return "lane-dying"
+	end
+	if (hp or 1) < DuelRules.LANE_DANGER_HP then
+		return "lane-low"
+	end
+	return nil
+end
+
 -- s: { enemiesNear, towerOnUs, myHealth, enemyHealth, myDps, enemyDps, allies (our heroes near the target, the bot
--- included), teamDps (their damage per second, the bot's included), hp (the bot's HP ratio) }. Returns verdict
--- ("take" | "leave" | nil), why, timeToKill, timeToDie.
+-- included), teamDps (their damage per second, the bot's included), hp (the bot's HP ratio), laning (in the laning
+-- stage, DuelRules.InLane) }. Returns verdict ("take" | "leave" | nil), why, timeToKill, timeToDie.
 function DuelRules.Verdict(s)
 	if (s.enemiesNear or 0) ~= 1 then
 		return nil, "not-1v1"
@@ -98,6 +135,13 @@ function DuelRules.Verdict(s)
 				return "leave", "team-dying", toKill, toDie
 			end
 			return nil, "team", toKill, toDie
+		end
+		if s.laning then
+			local danger = DuelRules.LaneDanger(s.hp, toDie)
+			if danger == nil then
+				return nil, "lane-trade", toKill, toDie
+			end
+			return "leave", danger, toKill, toDie
 		end
 		return "leave", "loses", toKill, toDie
 	end
@@ -220,18 +264,21 @@ end
 -- The "leave" lift (game 098: 11 [SHy-FLIP] windows of 6+ changes with one enemy near showed retreat:0.75 for about
 -- a second between laning or attack, against 1 in game 097; earth_spirit t=109-124 flipped laning/retreat 8 times at
 -- 65% HP). A leave now lasts LEAVE_KEEP seconds after its last "leave" read, hit or not, and a "take" ends it.
--- Before LANING_SECONDS a leave above LANING_LEAVE_HP is not lifted: lane trades at that HP are the laning mode's own
--- (lina t=246 at 96%, death_prophet t=602 at 93%). Under LOW_HP the lift is LOW_DESIRE, over Valve's attack mode at
--- 0.95 (huskar t=1155-1165 at 20%: attack 0.95 / retreat 0.75 six times). A why=team-dying leave (the team read, dead
+-- Before LANING_SECONDS a leave at 60%+ HP was not lifted (lane trades: lina t=246 at 96%, death_prophet t=602 at
+-- 93%); the game 106 decision below replaced that rule. Under LOW_HP the lift is LOW_DESIRE, over Valve's attack
+-- mode at 0.95 (huskar t=1155-1165 at 20%: attack 0.95 / retreat 0.75 six times). A why=team-dying leave (the team read, dead
 -- in under 2s) is lifted to LOW_DESIRE at any HP and game time, for its whole LEAVE_KEEP (highUntil).
 -- A leave read under HIGH_LEAVE_HP whose toDie is under its toKill (it dies first) is lifted to LOW_DESIRE for its
 -- whole LEAVE_KEEP too (game 106, #330 item 1: Huskar t=494 `duel-leave why=loses hp=0.46 toKill=16.8 toDie=7.1`,
 -- then attack 0.95 beat retreat 0.75 twice by t=495; 38 FLIP windows of 6+ changes with one enemy near).
+-- Game 106 decision (#330, the laning stage, DuelRules.LaneDanger): before LANING_SECONDS only a danger leave
+-- (why=lane-dying | lane-low) is lifted, to LOW_DESIRE for its whole LEAVE_KEEP like team-dying (at 0.75 it lost to
+-- Valve's attack 0.95: the item 1 flip). Any other leave before 10:00 is not lifted at any HP (the old rule skipped it
+-- only at 60% HP or more); the duel read gives none, so this is a guard. So the t=494 Huskar leave above
+-- (toDie 7.1) is now no leave and no lift in lane; after 10:00 such a read still lifts to 0.96.
 -- s: { verdict, why, now, untilAt, highUntil, hp, toKill, toDie (the leave read's; nil when unknown) }. Returns desire
 -- (nil: no lift), the new untilAt, the new highUntil.
 DuelRules.LEAVE_KEEP = 3
-DuelRules.LANING_SECONDS = 600
-DuelRules.LANING_LEAVE_HP = 0.6
 DuelRules.LOW_HP = 0.4
 DuelRules.LOW_DESIRE = 0.96
 DuelRules.HIGH_LEAVE_HP = 0.5
@@ -241,10 +288,10 @@ function DuelRules.LeaveLift(s)
 		return nil, nil, nil
 	end
 	if s.verdict == "leave" then
-		if s.why == "team-dying" then
+		if s.why == "team-dying" or s.why == "lane-dying" or s.why == "lane-low" then
 			untilAt = s.now + DuelRules.LEAVE_KEEP
 			highUntil = untilAt
-		elseif (s.now or 0) < DuelRules.LANING_SECONDS and (s.hp or 1) >= DuelRules.LANING_LEAVE_HP then
+		elseif (s.now or 0) < DuelRules.LANING_SECONDS then
 			return nil, nil, nil
 		else
 			untilAt = s.now + DuelRules.LEAVE_KEEP
@@ -416,7 +463,12 @@ function DuelRules.Read(bot)
 			end
 		end
 	end
+	local okMode, botMode = pcall(function()
+		return bot:GetActiveMode()
+	end)
+	local laneBy = DuelRules.InLane(now, okMode and botMode or nil)
 	local verdict, why, toKill, toDie = DuelRules.Verdict({
+		laning = laneBy ~= nil,
 		enemiesNear = #enemies,
 		towerOnUs = towerOnUs,
 		myHealth = bot:GetHealth(),
@@ -471,6 +523,25 @@ function DuelRules.Read(bot)
 			)
 		)
 	end
+	-- A lost read in the laning stage that is no real danger (game 106 decision): no leave, every 3s per bot.
+	if why == "lane-trade" and now >= (bot._duelLaneStayLogAt or -999) then
+		bot._duelLaneStayLogAt = now + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-FIGHT] t=%.0f %s duel-lane-stay target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f lane=%s kept=%s",
+				now,
+				Short(bot),
+				Short(target),
+				hp,
+				target:GetHealth() / math.max(1, target:GetMaxHealth()),
+				toKill or -1,
+				toDie or -1,
+				laneBy or "-",
+				tostring(kept or "-")
+			)
+		)
+	end
 	if not wasHeld then
 		bot._duelHeld = kept ~= nil
 				and { verdict = kept, at = now, hp = hp, target = target, why = why, toKill = toKill, toDie = toDie }
@@ -478,7 +549,7 @@ function DuelRules.Read(bot)
 		if kept ~= nil then
 			-- prev= / revisit=: the verdict held before and why it gave way (expired, hp, target, danger, kill-near,
 			-- team-dying; "-" when none was held). lift=: the retreat desire this leave lifts to (DuelRules.LeaveLift;
-			-- "-" for a take or an unlifted laning leave).
+			-- "-" for a take; a leave before 10:00 is a lane danger leave, lifted to 0.96).
 			local leaveLift = kept == "leave"
 				and DuelRules.LeaveLift({
 					verdict = kept,

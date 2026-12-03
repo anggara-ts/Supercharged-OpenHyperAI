@@ -438,7 +438,8 @@ RetreatRules.HG_DEFEND_HP = 0.65
 RetreatRules.HG_DEFEND_MEMORY = 2
 RetreatRules.HG_DEFEND_ALLY_RADIUS = 1200
 -- The skip also drops the duel retreat hold (duel_rules.lua RetreatHold), but only a held desire under this: the duel
--- leave lift (DuelRules.LEAVE_DESIRE 0.75), the team-dying lift (0.96) and the outnumbered leave (0.98) keep theirs.
+-- leave lift (DuelRules.LEAVE_DESIRE 0.75), the team-dying and lane danger lifts (0.96) and the outnumbered leave
+-- (0.98) keep theirs.
 -- Keeper's game 102 holds were 0.52-0.63.
 RetreatRules.HG_DEFEND_HOLD_MAX = 0.75
 RetreatRules.HG_OUTNUMBERED_BY = 2

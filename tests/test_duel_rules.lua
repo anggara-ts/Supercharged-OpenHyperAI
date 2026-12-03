@@ -124,7 +124,7 @@ T.test("duel: allies near the target make it a team fight, not a duel (game 100,
 	T.eq((R.Verdict(s)), "leave", "15% HP: leave")
 end)
 
-T.test("duel: a leave lasts 3s, not in lane trades at 60%+, over attack under 40% (game 098 flips)", function()
+T.test("duel: a leave lasts 3s, not lifted in the laning stage, over attack under 40% (game 098 flips)", function()
 	local R = rules()
 	local d, untilAt = R.LeaveLift({ verdict = "leave", now = 1100, hp = 0.67 })
 	T.eq(d, 0.75, "death_prophet t=1100: lifted")
@@ -134,7 +134,8 @@ T.test("duel: a leave lasts 3s, not in lane trades at 60%+, over attack under 40
 	T.eq(select(1, R.LeaveLift({ verdict = nil, now = 1103.1, untilAt = 1103, hp = 0.6 })), nil, "after 3s")
 	T.eq(select(1, R.LeaveLift({ verdict = "take", now = 1101, untilAt = 1103, hp = 0.6 })), nil, "a take ends it")
 	T.eq(select(1, R.LeaveLift({ verdict = "leave", now = 123, hp = 0.65 })), nil, "earth_spirit t=123 at 65%: laning")
-	T.eq(select(1, R.LeaveLift({ verdict = "leave", now = 123, hp = 0.5 })), 0.75, "laning at 50%: lifted")
+	-- Game 106 decision: a leave in the laning stage that is no lane danger leave is not lifted at any HP.
+	T.eq(select(1, R.LeaveLift({ verdict = "leave", now = 123, hp = 0.5 })), nil, "laning at 50%: not lifted")
 	T.eq(select(1, R.LeaveLift({ verdict = "leave", now = 1164, hp = 0.2 })), 0.96, "huskar t=1164 at 20%: over 0.95")
 end)
 
@@ -161,14 +162,21 @@ end)
 T.test("duel: a leave under 50% HP that dies first is lifted over attack for 3s (game 106, Huskar t=494)", function()
 	local R = rules()
 	-- Huskar t=494: duel-leave why=loses hp=0.46 toKill=16.8 toDie=7.1; attack 0.95 beat retreat 0.75 twice by t=495.
+	-- That read was in the laning stage: the game 106 decision makes it no leave there (see the laning test below), so
+	-- the same read 10 minutes later (t=1094) shows the lift.
 	local d, untilAt, highUntil =
-		R.LeaveLift({ verdict = "leave", why = "loses", now = 494, hp = 0.46, toKill = 16.8, toDie = 7.1 })
+		R.LeaveLift({ verdict = "leave", why = "loses", now = 1094, hp = 0.46, toKill = 16.8, toDie = 7.1 })
 	T.eq(d, 0.96, "over attack 0.95")
-	T.eq(untilAt, 497)
-	T.eq(highUntil, 497)
-	d = R.LeaveLift({ verdict = nil, now = 496, untilAt = untilAt, highUntil = highUntil, hp = 0.47 })
+	T.eq(untilAt, 1097)
+	T.eq(highUntil, 1097)
+	d = R.LeaveLift({ verdict = nil, now = 1096, untilAt = untilAt, highUntil = highUntil, hp = 0.47 })
 	T.eq(d, 0.96, "kept two seconds later with no read")
-	T.eq((R.LeaveLift({ verdict = nil, now = 497.1, untilAt = untilAt, highUntil = highUntil, hp = 0.47 })), nil)
+	T.eq((R.LeaveLift({ verdict = nil, now = 1097.1, untilAt = untilAt, highUntil = highUntil, hp = 0.47 })), nil)
+	T.eq(
+		(R.LeaveLift({ verdict = "leave", why = "loses", now = 494, hp = 0.46, toKill = 16.8, toDie = 7.1 })),
+		nil,
+		"the t=494 read itself, in the laning stage: no lift"
+	)
 	-- At 50% or more, or without the read's numbers, it stays 0.75.
 	T.eq(
 		(R.LeaveLift({ verdict = "leave", why = "loses", now = 1100, hp = 0.5, toKill = 16.8, toDie = 7.1 })),
@@ -176,6 +184,62 @@ T.test("duel: a leave under 50% HP that dies first is lifted over attack for 3s 
 		"at 50%"
 	)
 	T.eq((R.LeaveLift({ verdict = "leave", why = "loses", now = 1100, hp = 0.46 })), 0.75, "no toKill / toDie")
+end)
+
+T.test("duel: in the laning stage a lost read is a leave only in real danger (game 106 decision, Huskar)", function()
+	local R = rules()
+	-- A read with toKill and toDie in seconds (both sides 100 damage per second).
+	local function laneRead(hp, toKill, toDie, laning)
+		return R.Verdict({
+			enemiesNear = 1,
+			myHealth = toDie * 100,
+			enemyHealth = toKill * 100,
+			myDps = 100,
+			enemyDps = 100,
+			hp = hp,
+			laning = laning,
+		})
+	end
+	-- Game 106 Huskar leaves before 10:00 that the maintainer called lane trades: no verdict now.
+	for _, read in ipairs({
+		{ 372, 0.90, 32.5, 19.2 },
+		{ 440, 0.91, 32.9, 22.6 },
+		{ 494, 0.46, 16.8, 7.1 },
+		{ 214, 0.42, 16.1, 11.0 },
+	}) do
+		local verdict, why = laneRead(read[2], read[3], read[4], true)
+		T.eq(verdict, nil, "t=" .. read[1] .. ": no leave in lane")
+		T.eq(why, "lane-trade", "t=" .. read[1])
+	end
+	-- t=466: hp=0.21 toKill=12.3 toDie=3.9 still leaves, dies in under 6s.
+	local verdict, why = laneRead(0.21, 12.3, 3.9, true)
+	T.eq(verdict, "leave", "t=466: leave")
+	T.eq(why, "lane-dying")
+	-- Under 30% HP while hit, with a longer toDie: a leave too.
+	verdict, why = laneRead(0.25, 30, 9, true)
+	T.eq(verdict, "leave", "25% HP: leave")
+	T.eq(why, "lane-low")
+	-- Outside the laning stage the t=372 read is a plain leave as before.
+	T.eq(select(2, laneRead(0.90, 32.5, 19.2, false)), "loses", "after the laning stage: why=loses")
+	T.eq(select(2, laneRead(0.90, 32.5, 19.2, nil)), "loses", "no laning flag: as before")
+	-- A take is not touched by the laning stage.
+	T.eq((laneRead(0.9, 3, 20, true)), "take", "a won read is still a take in lane")
+	-- The laning stage: before 10:00, or in the laning mode.
+	T.eq(R.InLane(372, BOT_MODE_ATTACK), "time")
+	T.eq(R.InLane(700, BOT_MODE_LANING), "mode")
+	T.eq(R.InLane(700, BOT_MODE_ATTACK), nil)
+	T.eq(R.InLane(700, nil), nil)
+	-- A lane danger leave is lifted over Valve's attack 0.95 for its whole 3s, at any HP.
+	local d, untilAt, highUntil = R.LeaveLift({ verdict = "leave", why = "lane-dying", now = 466, hp = 0.65 })
+	T.eq(d, 0.96, "lane-dying at 65%: over attack")
+	d = R.LeaveLift({ verdict = nil, now = 468, untilAt = untilAt, highUntil = highUntil, hp = 0.6 })
+	T.eq(d, 0.96, "kept two seconds later")
+	T.eq((R.LeaveLift({ verdict = "leave", why = "lane-low", now = 300, hp = 0.25 })), 0.96, "lane-low")
+	-- Any other leave in the laning stage is not lifted (a guard: the read gives none).
+	T.eq((R.LeaveLift({ verdict = "leave", why = "loses", now = 372, hp = 0.9, toKill = 32.5, toDie = 19.2 })), nil)
+	local src = T.read("bots/lib/systems/duel_rules.lua")
+	T.ok(string.find(src, "duel-lane-stay target=%s", 1, true) ~= nil, "logged")
+	T.ok(string.find(src, "laning = laneBy ~= nil", 1, true) ~= nil, "Read passes the laning stage")
 end)
 
 T.test("duel: only fighting allies count (game 101, Sniper last-hitting at t=137)", function()
