@@ -16,6 +16,8 @@
 --     (dropped), else -. hero= (game 106 fix) beat: an in-range deny taken against an enemy hero's killing hit that
 --     lands after ours can (DenyRules.InRangeHero), else -. hero-hit= the most enemy-hero damage not yet released that
 --     the per-frame timing counted on it (an in-range deny, at the last look of a wind-up or in classifyNow; 0: none).
+--     Game 109: enemy heroes that threaten the creep (GetAttackTarget==creep or in-range attack anim) count in the
+--     in-range pick and in hero-hit=; a last-look cancel next to a beat or a near hero can release why=hero-close.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rules")
 local LastHitTiming = require(GetScriptDirectory() .. "/lib/systems/last_hit_timing")
@@ -45,13 +47,34 @@ local function hitterKind(bot, unit)
 	return "creep"
 end
 
+-- An enemy hero contests our creep for an in-range deny (#71 game 109: 27 of 32 walk=0 killer=hero misses had
+-- hero=- / hero-hit=0; only GetAttackTarget==creep was counted, so a hero who turned onto the creep after our cancel
+-- took it while phase=off). True when it is already attacking the creep, or when it is in attack range (plus a small
+-- margin) and winding up (attack anim): the target read can lag the anim. Idle heroes and heroes last-hitting the
+-- enemy wave are left out (game 104: a broad in-range skip killed deny counts).
+local HERO_ATTACK_ACTIVITY = 1503
+local HERO_REACH_MARGIN = 50
+function X.HeroThreatensCreep(hero, creep)
+	if not Fu.IsValidHero(hero) or creep == nil or creep:IsNull() then
+		return false
+	end
+	if hero:GetAttackTarget() == creep then
+		return true
+	end
+	local distance = GetUnitToUnitDistance(hero, creep)
+	local range = hero:GetAttackRange() + creep:GetBoundingRadius() + HERO_REACH_MARGIN
+	if distance > range then
+		return false
+	end
+	return hero:GetAnimActivity() == HERO_ATTACK_ACTIVITY
+end
+
 -- An enemy hero's next hit on the creep, read for an in-range deny (#71 game 106 fix): s until it lands, its hit after
 -- armour and its s per attack. Its release: when its wind-up ends if it is seen winding up on it (GetAnimActivity /
 -- GetAnimCycle, LastHitRules.SwingRemaining; on an enemy hero unverified, a non-number falls back), else a full
 -- wind-up from now at the earliest, and not before its attack cooldown ends (GetLastAttackTime + seconds per attack),
 -- after its walk into attack range; plus a ranged hit's flight. unitHitter's early end (release now) is right for
 -- opening a walk-in, but in range it would give up denies the bot wins.
-local HERO_ATTACK_ACTIVITY = 1503
 function X.HeroNextHit(creep, hero, now)
 	local attackSpeed = math.max(0.1, hero:GetAttackSpeed() or 1)
 	local attackPoint = hero:GetAttackPoint() or 0
@@ -169,7 +192,14 @@ function X.Hitters(bot, creep, heroes, withSelf, precise)
 	end
 	for _, hero in pairs(heroes or {}) do
 		if Fu.IsValidHero(hero) then
-			add(hero, false)
+			-- In-range (precise): enemy heroes that threaten the creep, not only GetAttackTarget==creep (game 109).
+			if precise and hero:GetTeam() ~= bot:GetTeam() then
+				if X.HeroThreatensCreep(hero, creep) then
+					hitters[#hitters + 1] = unitHitter(bot, creep, hero, now, true)
+				end
+			else
+				add(hero, false)
+			end
 		end
 	end
 	if withSelf and bot:GetAttackTarget() == creep then
@@ -199,7 +229,8 @@ function X.HeroHitsBefore(bot, creep, delay)
 	local now = GameTime()
 	local total = 0
 	for _, hero in pairs(Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}) do
-		if Fu.IsValidHero(hero) and hero:GetAttackTarget() == creep then
+		-- Game 109: threaten = GetAttackTarget==creep or in-range attack anim (X.HeroThreatensCreep).
+		if Fu.IsValidHero(hero) and X.HeroThreatensCreep(hero, creep) then
 			local first, hit, interval = X.HeroNextHit(creep, hero, now)
 			if type(hit) == "number" and hit > 0 and first < delay then
 				local hits = 1
@@ -211,6 +242,25 @@ function X.HeroHitsBefore(bot, creep, delay)
 		end
 	end
 	return total
+end
+
+-- True when any visible enemy hero stands within its attack range of the creep (plus the reach margin). Used at a
+-- deny's last look (game 109): a cancel then switches to a last hit and the nearby hero takes the creep (phase=off,
+-- hero=-); HeroCloseRelease with near= commits instead.
+function X.EnemyHeroNearCreep(bot, creep)
+	if creep == nil or creep:IsNull() then
+		return false
+	end
+	for _, hero in pairs(Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(hero) then
+			local distance = GetUnitToUnitDistance(hero, creep)
+			local range = hero:GetAttackRange() + creep:GetBoundingRadius() + HERO_REACH_MARGIN
+			if distance <= range then
+				return true
+			end
+		end
+	end
+	return false
 end
 
 -- Whether a visible enemy hero takes the creep before our walk-in lands (DenyRules.HeroFirst: its hits kill the creep

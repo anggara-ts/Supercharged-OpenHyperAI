@@ -441,7 +441,8 @@ T.test("deny rules: an enemy hero's killing hit on an in-range deny, skip or bea
 	T.eq(select(3, R.DeathTime(50, {})), nil, "nothing kills it: no HP before")
 	T.eq(R.InRangeHero(0.5, 0.4, "hero", 60, 60), "hero-first", "its hit lands before ours")
 	T.eq(R.InRangeHero(0.5, 0.5, "hero", 40, 60), "hero-first", "both land together: not ours")
-	T.eq(R.InRangeHero(0.5, 0.6, "hero", 40, 60), "hero-first", "within BEAT_MARGIN (0.15): thin race skipped")
+	T.eq(R.InRangeHero(0.5, 0.7, "hero", 40, 60), "hero-first", "within BEAT_MARGIN (0.25): thin race skipped")
+	T.eq(R.InRangeHero(0.5, 0.6, "hero", 40, 60), "hero-first", "0.10 gap still inside the 0.25 margin")
 	T.eq(R.InRangeHero(0.5, 1.5, "hero", 50, 60), "beat", "ours can land first, and 50 HP before its hit")
 	T.eq(R.InRangeHero(0.5, 1.5, "hero", 70, 60), "hero-first", "70 HP until its hit: ours never kills first")
 	T.eq(R.InRangeHero(0.5, 1.5, "hero", 70, 60, true), "beat", "a sure read is kept unless its hit lands first")
@@ -453,6 +454,11 @@ T.test("deny rules: an enemy hero's killing hit on an in-range deny, skip or bea
 	T.eq(R.HeroCloseRelease(70, 53, 52), false, "too far above our hit: still cancel")
 	T.eq(R.HeroCloseRelease(46, 45, 0), false, "no hero damage counted: no close release")
 	T.eq(R.HeroCloseRelease(40, 45, 46), false, "already kills: WindupDecision releases as kills")
+	-- Game 109: beat / near commit without chip this frame.
+	T.eq(R.HeroCloseRelease(59, 42, 0, true), true, "beat race: 17 HP short within HERO_CLOSE_BEAT")
+	T.eq(R.HeroCloseRelease(80, 42, 0, true), false, "beat race: too far above our hit")
+	T.eq(R.HeroCloseRelease(59, 42, 0, false, true), true, "hero near creep: commit within HERO_CLOSE_NEAR")
+	T.eq(R.HeroCloseRelease(80, 42, 0, false, true), false, "hero near but creep still too high")
 end)
 
 -- An enemy hero in range of the creep (100 away) attacking it: 0.4 s wind-up, 1.7 s per attack (stub).
@@ -510,6 +516,72 @@ T.test("deny next hero hit: wind-up seen, a full wind-up, the cooldown, the walk
 		1e-9,
 		"out of range: its walk, then the wind-up"
 	)
+end)
+
+-- Game 109: only GetAttackTarget==creep was counted; heroes winding up in range with a lagging target read took the
+-- creep after our cancel (hero=- / hero-hit=0).
+T.test("deny hero threatens: attack target or in-range attack anim (game 109)", function()
+	local Deny, _, creep = setup(80, false)
+	Stub.time = 1050
+	local enemy = Stub.teams[GetOpposingTeam()][1]
+	enemy._loc = creep:GetLocation() + Vector(100, 0, 0)
+	enemy.GetAttackTarget = function()
+		return nil
+	end
+	enemy.GetAnimActivity = function()
+		return 0
+	end
+	T.eq(Deny.HeroThreatensCreep(enemy, creep), false, "idle in range: not a threat")
+	enemy.GetAnimActivity = function()
+		return 1503
+	end
+	T.eq(Deny.HeroThreatensCreep(enemy, creep), true, "in-range attack anim: threatens")
+	enemy.GetAnimActivity = function()
+		return 0
+	end
+	enemy.GetAttackTarget = function()
+		return creep
+	end
+	T.eq(Deny.HeroThreatensCreep(enemy, creep), true, "attacking the creep: threatens")
+	enemy._loc = creep:GetLocation() + Vector(800, 0, 0)
+	enemy.GetAttackTarget = function()
+		return nil
+	end
+	enemy.GetAnimActivity = function()
+		return 1503
+	end
+	T.eq(Deny.HeroThreatensCreep(enemy, creep), false, "attack anim out of range: not a threat")
+	T.eq(Deny.EnemyHeroNearCreep(GetBot(), creep), false, "out of range: not near")
+	enemy._loc = creep:GetLocation() + Vector(100, 0, 0)
+	T.eq(Deny.EnemyHeroNearCreep(GetBot(), creep), true, "in range: near")
+end)
+
+T.test("deny pick in range: winding-up hero without attack target still skips (game 109)", function()
+	local Deny, bot, creep = setup(80, true)
+	Stub.time = 1060
+	local enemy = Stub.teams[GetOpposingTeam()][1]
+	enemy._loc = creep:GetLocation() + Vector(100, 0, 0)
+	enemy.GetAttackTarget = function()
+		return nil
+	end
+	enemy.GetAttackDamage = function()
+		return 70
+	end
+	enemy.GetAttackPoint = function()
+		return 0.4
+	end
+	enemy.GetAttackSpeed = function()
+		return 1
+	end
+	enemy.GetAnimActivity = function()
+		return 1503
+	end
+	enemy.GetAnimCycle = function()
+		return 0.1
+	end
+	T.eq(Deny.Pick(bot, { creep }, 63, 500), nil, "in-range anim hero kills first: no deny")
+	T.eq(skipLines("hero-first"), 1, "[SHy-LH] deny-skip why=hero-first")
+	T.eq(Deny.HeroHitsBefore(bot, creep, 0.5), 70, "HeroHitsBefore counts the anim threat")
 end)
 
 T.test("deny pick in range: an enemy hero's hit that lands first skips the creep (game 106)", function()

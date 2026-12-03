@@ -947,9 +947,24 @@ local function watchWindup(bot, st, now, recheck)
 		yield = yieldWhy,
 	})
 	-- Game 108: a last-look cancel that was within a sliver of killing after hero damage lost the restart to the hero
-	-- (hero-hit>0 got 2 vs miss/cancel 4). Release instead (DenyRules.HeroCloseRelease).
+	-- (hero-hit>0 got 2 vs miss/cancel 4). Game 109: why=hero-close never fired (hero-hit=0 / hero=-); beat cancels
+	-- lost with launch=-1, and cancels next to an in-range hero left phase=off for that hero. Release instead
+	-- (DenyRules.HeroCloseRelease: chip, beat, or near). Near is inlined here (no require of deny_timing: it requires
+	-- this file). Reach margin matches deny_timing's HERO_REACH_MARGIN (50).
 	if decision == "cancel" and why == "survives" and lastLook and st.heroHits ~= nil then
-		if DenyRules.HeroCloseRelease(predictedHp, ourHit, st.heroHitCounted) then
+		local near = false
+		if not heroBeat and st.creep ~= nil and not st.creep:IsNull() then
+			for _, hero in pairs(Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}) do
+				if Fu.IsValidHero(hero) then
+					local reach = hero:GetAttackRange() + st.creep:GetBoundingRadius() + 50
+					if GetUnitToUnitDistance(hero, st.creep) <= reach then
+						near = true
+						break
+					end
+				end
+			end
+		end
+		if DenyRules.HeroCloseRelease(predictedHp, ourHit, st.heroHitCounted, heroBeat, near) then
 			decision, why = "release", "hero-close"
 		end
 	end
