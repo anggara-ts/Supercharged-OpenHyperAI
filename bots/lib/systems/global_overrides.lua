@@ -12,6 +12,8 @@ local OHA_MUTED = {
 	"^%[SHy%-EARTHSPIRIT%] t=%S+ grip why=silence",
 	-- #357: stack starts (22 in game 109). Keep skip why=group-up (rare defend/fight).
 	"^%[SHy%-STACK%] t=%S+ %S+ start",
+	-- #358: wait-camp while Roshan gather waits (proven game 109). Keep other ROSH call/commit lines.
+	"^%[SHy%-ROSH%] t=%S+ %S+ wait%-camp ",
 	-- Only the 20s laning summary (standoff / last hits). lasthit-skip, harass-step, summons-step-back and
 	-- go-home print again: the whole tag was muted, so game 037 could not show them working.
 	"^%[SHy%-LANE%] t=%S+ %S+ pos=%d",
