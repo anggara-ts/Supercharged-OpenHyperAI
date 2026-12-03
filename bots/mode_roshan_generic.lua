@@ -930,7 +930,39 @@ function Think()
 	end
 	if not ready then
 		bot._roshCommitUntil = nil
-		if GetUnitToLocationDistance(bot, rally) > 50 then
+		-- While the gather waits, clear a nearby camp (Think-side only; do not raise farm desire).
+		-- #229 game 108 ~20:30: Radiant idled at the pit with gather 3/4. Shared GatherCamp helpers
+		-- (same radius / empty marks push GatherAct can reuse). Log: [SHy-ROSH] wait-camp.
+		local waitCamped = false
+		do
+			local GatherCampRules = require(GetScriptDirectory() .. "/lib/systems/gather_camp_rules")
+			local GatherCamp = require(GetScriptDirectory() .. "/lib/systems/gather_camp")
+			local atWait = GetUnitToLocationDistance(bot, rally) <= GatherCampRules.AT_WAIT
+			local clear, clearWhy = GatherCampRules.ShouldClear({
+				ready = false,
+				safe = safe,
+				atWait = atWait,
+				alreadyClearing = GatherCamp.AlreadyClearing(bot),
+			})
+			if clear then
+				local camp = GatherCamp.Pick(bot, rally)
+				if camp ~= nil and GatherCamp.Think(bot, camp) then
+					waitCamped = true
+					if now >= (bot._roshWaitCampLogAt or -999) then
+						bot._roshWaitCampLogAt = now + 5
+						RoshLog(
+							"wait-camp camp=%s dist=%d grouped=%d/%d why=%s",
+							camp.key,
+							math.floor(GetUnitToLocationDistance(bot, camp.location)),
+							grouped,
+							minimum,
+							clearWhy
+						)
+					end
+				end
+			end
+		end
+		if not waitCamped and GetUnitToLocationDistance(bot, rally) > 50 then
 			if not ObjectiveTravel.Go(bot, rally, "roshan") then
 				bot:Action_MoveToLocation(rally + RandomVector(80))
 			end
