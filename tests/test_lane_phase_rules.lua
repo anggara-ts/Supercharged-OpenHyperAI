@@ -49,7 +49,8 @@ T.test("lane phase: an early return of the laning desire keeps the flag (source 
 	T.eq(cleared, 0, "no branch clears the flag")
 	T.eq(setTrue, 0, "no branch sets it either: one assignment from the rules")
 	local flagAt = string.find(body, "bot.isInLanePhase = LanePhase.InLanePhase", 1, true)
-	local firstReturn = string.find(body, "return ", 1, true)
+	-- The first return on a code line (a comment above may say "return").
+	local firstReturn = string.find(body, "\n%s*return[ \n]")
 	T.ok(flagAt ~= nil and firstReturn ~= nil and flagAt < firstReturn, "the flag is set before the first return")
 end)
 
