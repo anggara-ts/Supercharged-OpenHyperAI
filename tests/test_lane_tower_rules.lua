@@ -93,6 +93,13 @@ T.test("glyph leave: a HasModifier flicker keeps the hold until untilAt (game 10
 	T.ok(not R.GlyphHoldDipped(968, 944), "under the dip threshold")
 	T.ok(not R.GlyphHoldDipped(968, 980), "farther is not a dip")
 	T.ok(not R.GlyphHoldDipped(nil, 815), "no peak yet")
+	-- Game 109: Viper 978↔992 under max~1027 must not re-fire dip every think.
+	T.ok(R.GlyphHoldDipBegin(false, 1027, 978), "first think under the peak")
+	T.ok(R.GlyphHoldDipBegin(nil, 1027, 978), "nil was under: first")
+	T.ok(not R.GlyphHoldDipBegin(true, 1027, 978), "still under: no new dip")
+	T.ok(not R.GlyphHoldDipBegin(true, 1027, 992), "oscillation under peak: no new dip")
+	T.ok(not R.GlyphHoldDipBegin(false, 1027, 1010), "drop under the threshold: not a dip")
+	T.ok(R.GlyphHoldDipBegin(false, 1142, 1117), "Sniper 1142 -> 1117: first dip")
 end)
 
 T.test("glyph leave: the walk-out goes back down the lane, not into their jungle (game 106 t=992-996)", function()

@@ -225,6 +225,12 @@ end
 function LaneTowerRules.GlyphHoldDipped(maxDist, dist)
 	return type(maxDist) == "number" and type(dist) == "number" and maxDist - dist >= LaneTowerRules.GLYPH_DIP
 end
+-- True only on the think that first goes under the peak (wasUnderPeak was not set). Game 109: Viper at t=1151
+-- stayed 978↔992 under maxDist~1027 and logged glyph-leave-repath why=dip n=1..18 in one second because every
+-- under-peak think counted as a new dip.
+function LaneTowerRules.GlyphHoldDipBegin(wasUnderPeak, maxDist, dist)
+	return LaneTowerRules.GlyphHoldDipped(maxDist, dist) and wasUnderPeak ~= true
+end
 
 -- A walk-out that gains nothing (#12 game 104 t=949-952, Death Prophet: glyph-leave hold at 725 of 868 for 3 s in
 -- retreat mode, her position unchanged, dead at hp 0.07 with no enemy hero near). progress: one table per hold.

@@ -11108,6 +11108,22 @@ function GlyphLeave.AwayPoint(tower, reach, dist)
 	GlyphLeave.goalKind = "away"
 	return Vector(towerLoc.x + ax * radius, towerLoc.y + ay * radius, botLoc.z)
 end
+-- Straight away along GlyphExitDir (never closer to the tower). Used while under the peak after a dip: the lane
+-- AwayPoint can chord back in (game 109 ~32:50 Sniper home=lane MoveDirectly ground dist 1142→1086).
+function GlyphLeave.ExitDirect(tower, reach, dist)
+	local towerLoc = tower:GetLocation()
+	local botLoc = bot:GetLocation()
+	local fountain = Fu.GetTeamFountain()
+	local radius = math.max(dist + 300, (reach or 0) + LaneTowerRules.EXIT_MARGIN + LaneTowerRules.EXIT_STEP)
+	local dx, dy = LaneTowerRules.GlyphExitDir(
+		botLoc.x - towerLoc.x,
+		botLoc.y - towerLoc.y,
+		fountain.x - towerLoc.x,
+		fountain.y - towerLoc.y
+	)
+	GlyphLeave.goalKind = "away"
+	return Vector(towerLoc.x + dx * radius, towerLoc.y + dy * radius, botLoc.z)
+end
 -- Seconds of Glyph left on the tower (modifier remaining when the API gives one), else the 7s structure duration.
 -- Used to stamp hold.untilAt so a lost-sight HasModifier flicker does not end the walk-out (game 108 t=1074).
 function GlyphLeave.Remaining(tower)
@@ -11134,7 +11150,8 @@ function GlyphLeave.Repath(hold, tower, dist, why)
 		hold.goal = GlyphLeave.AwayPoint(tower, hold.reach, dist)
 		hold.home = GlyphLeave.goalKind
 	elseif move == "direct" then
-		GlyphLeave.AwayPoint(tower, hold.reach, dist)
+		-- ExitDirect so home= matches the move (lane AwayPoint can chord in, game 109 Sniper).
+		GlyphLeave.ExitDirect(tower, hold.reach, dist)
 		hold.home = GlyphLeave.goalKind
 	end
 	pcall(
@@ -11266,15 +11283,20 @@ function Usage.LeaveGlyphedTower()
 				hold.untilAt = now + GlyphLeave.Remaining(tower)
 			end
 			local state = LaneTowerRules.GlyphLeaveHold(glyphed, dist, hold.reach, hold.untilAt, now)
-			-- Outside the zone the mode may act, but a dip back toward the tower takes the walk over again.
-			local resumeDip = false
-			if state == "out" and LaneTowerRules.GlyphHoldDipped(hold.maxDist, dist) then
+			-- Outside the zone the mode may act, but a dip under the peak takes the walk over again until dist
+			-- recovers (game 108). Count a dip only on the edge into under-peak or a frame drop of GLYPH_DIP
+			-- (game 109: Viper why=dip n=18 while 978↔992 under max~1027; Sniper 1142→1117 then lane AwayPoint
+			-- ground further — ExitDirect while under the peak so dist rises).
+			local underPeak = LaneTowerRules.GlyphHoldDipped(hold.maxDist, dist)
+			local dipBegin = LaneTowerRules.GlyphHoldDipBegin(hold.underPeak, hold.maxDist, dist)
+			local frameDip = LaneTowerRules.GlyphHoldDipped(hold.lastDist or dist, dist)
+			hold.underPeak = underPeak
+			if state == "out" and underPeak then
 				state = "walk"
-				resumeDip = true
 			end
 			if state == "walk" then
-				local dipped = resumeDip or LaneTowerRules.GlyphHoldDipped(hold.lastDist or dist, dist)
-				if dipped then
+				local newDip = dipBegin or frameDip
+				if newDip then
 					hold.backIn = (hold.backIn or 0) + 1
 				end
 				hold.lastDist = dist
@@ -11282,12 +11304,18 @@ function Usage.LeaveGlyphedTower()
 				GlyphLeave.Log(pushing and "push-hold" or "hold", dist, hold.reach)
 				hold.progress = hold.progress or {}
 				local stalled = LaneTowerRules.GlyphHoldStalled(hold.progress, dist, now)
-				if stalled or dipped then
+				if stalled or newDip then
 					hold.stalls = (hold.stalls or 0) + 1
-					GlyphLeave.Repath(hold, tower, dist, dipped and "dip" or "stalled")
+					-- A dip must leave on ExitDirect at once (lane AwayPoint can chord in, game 109 Sniper).
+					if newDip and hold.stalls < 2 then
+						hold.stalls = 2
+					end
+					GlyphLeave.Repath(hold, tower, dist, newDip and "dip" or "stalled")
 				end
-				if LaneTowerRules.GlyphHoldMove(hold.stalls) == "direct" then
-					bot:Action_MoveDirectly(GlyphLeave.AwayPoint(tower, hold.reach, dist))
+				if underPeak or LaneTowerRules.GlyphHoldMove(hold.stalls) == "direct" then
+					local goal = GlyphLeave.ExitDirect(tower, hold.reach, dist)
+					hold.home = GlyphLeave.goalKind
+					bot:Action_MoveDirectly(goal)
 				else
 					bot:Action_MoveToLocation(hold.goal)
 				end
@@ -11295,6 +11323,7 @@ function Usage.LeaveGlyphedTower()
 			elseif state == "out" then
 				hold.lastDist = dist
 				hold.maxDist = math.max(hold.maxDist or 0, dist)
+				hold.underPeak = false
 				hold.progress = nil
 				-- Do not fall through into a new leave decision: that restarted DW closer in (game 108).
 				if pushing then
