@@ -437,6 +437,14 @@ end)
 
 T.test("chase hook: a melee unit hitting the bot wins, and no chase into a tower", function()
 	local bot, SpecialUnits, runner, moves = chaseScene()
+	-- spa 2.0 → window 0.1 .. 1.4: a later south step (turn back to the runner) still fits MIN_STEP after
+	-- FIT_MARGIN 0.2 (default spa 1.7 / since 0.7 leaves under MIN_STEP).
+	bot.GetSecondsPerAttack = function()
+		return 2.0
+	end
+	bot.GetLastAttackTime = function()
+		return GameTime() - 0.7
+	end
 	-- The runner still in range, so the step away from the creep keeps it there.
 	local runnerAt = runner._loc
 	runner._loc = bot:GetLocation() + Vector(550, 0, 0)
