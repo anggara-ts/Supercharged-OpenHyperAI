@@ -360,6 +360,9 @@ function X.SkillsComplement()
 	-- #136 game 101: the outpost hold first, then the cast. A charge asked for is decided already: the charge rule is
 	-- not asked again while the ask runs, because most of its branches read the active mode (engage, escape, push,
 	-- farm, laning, Roshan), and the outpost mode the ask brings turns them off.
+	-- #136 game 109: the landing outnumbered/tower gate is re-checked at cast time (same LandingWhy + counts as the
+	-- first cancel): during the hold ask vision can catch up, and a charge that would cancel at since=0 is dropped
+	-- instead (prefer don't-start over delaying cancel).
 	local castNow = false
 	if bot._chargeHoldAskAt ~= nil then
 		local step = X.ChargeAskStep()
@@ -395,6 +398,10 @@ function X.SkillsComplement()
 		end
 	end
 	if castNow then
+		-- #136 game 109: drop when the landing gate (same as cancel) already fails at cast time
+		if X.DropChargeIfLandingBad(chargeOfDarknessTarget) then
+			return
+		end
 		X.EndChargeAsk("cast", chargeOfDarknessTarget)
 		-- #136 game 103: no Bulldoze with the charge order (ordered in the same think, the charge order replaced it: 14
 		-- bulldoze-miss why=charge against 1 cast). Maintainer: "bulldoze before charge is not wise, it would waste
@@ -838,6 +845,87 @@ local function landingCounts(location)
 	end
 	return allies, enemyCountNear(location, Fu.GetEnemiesNearLoc(location, 1200))
 end
+-- #136 game 109 t=1580/1849: a save started at ours=3 enemies=2 (or 2 v 2), then charge-cancel why=outnumbered at
+-- since=0.0 with enemies=4 (or 3). Charge of Darkness shares the target's vision, so the first re-check saw heroes
+-- the start never counted around a lone visible target; the ganked ally was already in that fight. For save/peel,
+-- take the worse of the target spot and the ally spot (ChargeRules.WorseLanding); fight/engage stay target-only.
+-- allies returned without him (ChargeSkipWhy adds 1); same shape as landingCounts.
+local function chargeLandingCounts(targetLoc, allyLoc)
+	local allies, enemies = landingCounts(targetLoc)
+	if allyLoc == nil then
+		return allies, enemies
+	end
+	local aAllies, aEnemies = landingCounts(allyLoc)
+	local ours, en = ChargeRules.WorseLanding(allies + 1, enemies, aAllies + 1, aEnemies)
+	return ours - 1, en
+end
+-- Kinds that have no hero-landing outnumbered/tower gate (creep charges, escape).
+local function noLandingGate(kind)
+	return kind == "push"
+		or kind == "farm"
+		or kind == "escape"
+		or kind == "laning"
+		or kind == "roshan"
+		or kind == "tormentor"
+		or kind == "channel"
+end
+-- Re-check the landing gate with the same counts cancel will use (at cast time, after the hold ask). True: dropped
+-- (logged charge-skip why=outnumbered|tower with ours=/enemies= matching the cancel fields). False: still ok to cast.
+function X.DropChargeIfLandingBad(target)
+	if target == nil or target:IsNull() then
+		return false
+	end
+	local kind = farChargeTrace ~= nil and farChargeTrace.kind or nil
+	if noLandingGate(kind) then
+		return false
+	end
+	local ally = farChargeTrace ~= nil and farChargeTrace.ally or nil
+	local allyLoc = nil
+	if
+		(kind == "save" or kind == "peel" or kind == "ally-target")
+		and ally ~= nil
+		and not ally:IsNull()
+		and ally:IsAlive()
+	then
+		allyLoc = ally:GetLocation()
+	end
+	local allies, enemies = chargeLandingCounts(target:GetLocation(), allyLoc)
+	local ours = allies + 1
+	local tower = standingEnemyTowerAt(target:GetLocation()) ~= nil
+	local why = ChargeRules.LandingWhy(ours, enemies, tower)
+	if why == nil then
+		return false
+	end
+	print(
+		string.format(
+			"[SHy-SB] t=%.0f spirit_breaker charge-skip why=%s kind=%s ally=%s target=%s eta=%.1f limit=%d dist=%d ours=%d enemies=%d hit=%s hitBy=%d allyHp=%.2f hp=%.2f ttd=%.1f burst=%.1f fight=%d/%d burstFrom=%d",
+			DotaTime(),
+			why,
+			kind or "-",
+			shortName(ally),
+			shortName(target),
+			farChargeTrace ~= nil and farChargeTrace.eta or 0,
+			0,
+			farChargeTrace ~= nil and farChargeTrace.dist or 0,
+			ours,
+			enemies,
+			"?",
+			0,
+			-1,
+			Fu.GetHP(bot),
+			-1,
+			-1,
+			-1,
+			-1,
+			-1
+		)
+	)
+	X.EndChargeAsk("dropped", nil)
+	if farChargeTrace ~= nil and farChargeTrace.target == target then
+		farChargeTrace = nil
+	end
+	return true
+end
 -- #136 game 107 (t=1510, t=1721: peels for Templar Assassin in a 5 v 5 and a 4 v 4, she died 1-2s after the cast): a
 -- save or peel in a team fight around the ally (ChargeRules.IsTeamFight: him + our heroes within 1600 of the ally, the
 -- enemy heroes within 1200, as landingCounts counts) adds to the burst every visible enemy hero within
@@ -997,8 +1085,17 @@ function X.CheckFarChargeCancel(trace)
 		return
 	end
 	local targetLoc = target:GetLocation()
-	-- our heroes that will be there: him, plus allies within 1600 of the target (the start gates count the same)
-	local allies, enemies = landingCounts(targetLoc)
+	-- same counts as the start gates (chargeLandingCounts: save/peel/ally-target also read the ally spot; #136 game 109)
+	local allyLoc = nil
+	if
+		(trace.kind == "save" or trace.kind == "peel" or trace.kind == "ally-target")
+		and trace.ally ~= nil
+		and not trace.ally:IsNull()
+		and trace.ally:IsAlive()
+	then
+		allyLoc = trace.ally:GetLocation()
+	end
+	local allies, enemies = chargeLandingCounts(targetLoc, allyLoc)
 	local ours = allies + 1
 	local tower = standingEnemyTowerAt(targetLoc)
 	local c = {
@@ -1135,8 +1232,8 @@ function X.ConsiderFarCharge()
 			-- nobody hits the ally: no gank, nothing to check or log
 			if hitBy > 0 then
 				local samples = allyHpSamples[ally:GetPlayerID()] or {}
-				-- counted at the landing (the target), as the running re-check counts (game 100 t=1431)
-				local landAllies, landEnemies = landingCounts((target or ally):GetLocation())
+				-- counted at the landing (worse of target and ally; same as the running re-check; #136 game 109)
+				local landAllies, landEnemies = chargeLandingCounts((target or ally):GetLocation(), ally:GetLocation())
 				local s = {
 					kind = "save",
 					selfHp = selfHp,
@@ -1209,7 +1306,7 @@ function X.ConsiderFarCharge()
 		dist = target ~= nil and GetUnitToUnitDistance(bot, target) or 0,
 	}
 	-- counted at the landing (the target), as the running re-check counts (game 100 t=755)
-	s.allies, s.enemies = landingCounts(target ~= nil and target:GetLocation() or fightLocation)
+	s.allies, s.enemies = chargeLandingCounts(target ~= nil and target:GetLocation() or fightLocation, nil)
 	s.eta, s.ms, s.bonus = chargeEta(s.dist)
 	local why
 	if target == nil then
@@ -1240,7 +1337,9 @@ function X.NearChargeAllowed(kind, target, ally)
 		retreating = isRetreating,
 		dist = GetUnitToUnitDistance(bot, target),
 	}
-	s.allies, s.enemies = landingCounts(targetLoc)
+	-- ally-target: worse of target and the ally's spot (same as save/peel); engage: target only
+	local allyLoc = kind == "ally-target" and ally ~= nil and ally:GetLocation() or nil
+	s.allies, s.enemies = chargeLandingCounts(targetLoc, allyLoc)
 	s.eta, s.ms, s.bonus = chargeEta(s.dist)
 	s.tower = standingEnemyTowerAt(targetLoc) ~= nil
 	s.hit, s.away = escapeState(target)
@@ -1328,7 +1427,7 @@ function X.ConsiderPeelCharge()
 						hitRecent = bot:WasRecentlyDamagedByAnyHero(ChargeRules.ENGAGE_HIT_WINDOW),
 					}
 					s.burstTtd = ChargeRules.BurstTtd(ally:GetHealth(), fightBurst(s, ally, others, burstDamage))
-					s.allies, s.enemies = landingCounts(probe:GetLocation())
+					s.allies, s.enemies = chargeLandingCounts(probe:GetLocation(), ally:GetLocation())
 					s.eta, s.ms, s.bonus = chargeEta(s.dist)
 					s.tower = standingEnemyTowerAt(probe:GetLocation()) ~= nil
 					s.hit, s.away = escapeState(probe)

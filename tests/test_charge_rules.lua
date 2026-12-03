@@ -267,6 +267,41 @@ T.test("charge rules: the start margin of a save or peel charge (#136 game 106)"
 	T.near(R.BurstTtd(900, 900), 3, 0.001, "900 HP, 900 damage in 3s")
 end)
 
+T.test("charge rules: start and cancel share LandingWhy (#136 game 109 outnumbered)", function()
+	local R = rules()
+	-- same formula: ours includes him; outnumbered when ours < enemies; tower when not already winning without him
+	T.eq(R.LandingWhy(2, 2, false), nil, "2 v 2: go")
+	T.eq(R.LandingWhy(2, 3, false), "outnumbered", "2 v 3: skip / cancel")
+	T.eq(R.LandingWhy(3, 2, false), nil, "3 v 2: go")
+	T.eq(R.LandingWhy(2, 2, true), "tower", "2 v 2 under tower")
+	T.eq(R.LandingWhy(4, 2, true), nil, "4 v 2 under tower: already ours")
+	-- ChargeSkipWhy and CancelWhy both call LandingWhy (allies+1 vs ours)
+	T.eq(R.ChargeSkipWhy(save({ allies = 1, enemies = 3, hitBy = 3 })), "outnumbered", "start: allies+1 < enemies")
+	local cancelBase = {
+		kind = "save",
+		distLeft = 4000,
+		ours = 2,
+		enemies = 3,
+		tower = false,
+		allyDead = false,
+		allySafeFor = 0,
+	}
+	T.eq(R.CancelWhy(cancelBase), "outnumbered", "cancel: same ours < enemies")
+	T.eq(R.ChargeSkipWhy(save({ allies = 1, enemies = 2, hitBy = 2 })), nil, "start 2 v 2: go")
+	cancelBase.enemies = 2
+	T.eq(R.CancelWhy(cancelBase), nil, "cancel 2 v 2: keep")
+	-- WorseLanding: save/peel take the worse of target and ally spots (game 109 t=1580: 3 v 2 at target, 2 v 4 at ally)
+	local ours, enemies = R.WorseLanding(3, 2, 2, 4)
+	T.eq(ours, 2, "worse ours")
+	T.eq(enemies, 4, "worse enemies")
+	T.eq(R.LandingWhy(ours, enemies, false), "outnumbered", "game 109 t=1580 shape: skip at start")
+	ours, enemies = R.WorseLanding(2, 2, 2, 3)
+	T.eq(R.LandingWhy(ours, enemies, false), "outnumbered", "game 109 t=1849 shape: 2 v 3 at ally")
+	ours, enemies = R.WorseLanding(3, 2, nil, nil)
+	T.eq(ours, 3, "no ally spot: keep target")
+	T.eq(enemies, 2, "no ally spot: keep target enemies")
+end)
+
 T.test("charge rules: no long save for an ally already critical (#136 game 109)", function()
 	local R = rules()
 	T.eq(R.CRITICAL_HP, 0.25, "critical HP ratio")

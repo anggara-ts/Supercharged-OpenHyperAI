@@ -232,8 +232,8 @@ end
 --               under 40% HP or retreating it goes only when it doubles as his escape (hit and away).
 --   dist, eta   to the charge target (ChargeEta)
 --   allies      our heroes at the landing spot without him (the ganked ally counts); enemies: enemy heroes there
---               (seen or last seen). Counted like CancelWhy's ours / enemies, so a charge never starts in a state
---               its first re-check would cancel.
+--               (seen or last seen). LandingWhy(allies+1, enemies) matches CancelWhy's ours / enemies. Save/peel also
+--               take the worse of the target spot and the ally spot (WorseLanding; #136 game 109).
 --   hitBy       (save, peel) enemy heroes that hit the ally recently
 --   allyHp, lossRate   (save, peel) the ally's health and HP lost per second (LossRate; nil = no sample yet)
 --   allyHpRatio (save, peel) the ally's HP ratio; under CRITICAL_HP, MarginWhy asks CRITICAL_MARGIN after eta
@@ -341,16 +341,40 @@ function Rules.ChargeSkipWhy(s)
 	elseif s.kind == "fight" and s.eta > Rules.MAX_FIGHT_ETA then
 		return "too-far"
 	end
-	-- after he lands: him + the allies there not outnumbered (the same test as CancelWhy, so a charge never starts
-	-- in a state its first re-check would cancel; maintainer, #208 game 072: "ours < enemies" cancels)
-	if s.allies + 1 < s.enemies then
+	-- after he lands: him + the allies there not outnumbered / not under a tower unless already winning
+	-- (Rules.LandingWhy: the same test as CancelWhy, so a charge never starts in a state its first re-check would
+	-- cancel; maintainer, #208 game 072: "ours < enemies" cancels)
+	return Rules.LandingWhy((s.allies or 0) + 1, s.enemies, s.tower)
+end
+
+-- Shared landing gate for start (ChargeSkipWhy) and cancel (CancelWhy): ours includes him. Same formula so the two
+-- never disagree when given the same counts (#136 game 109 t=1580/1849: start passed, cancel outnumbered at since=0).
+-- Returns "outnumbered", "tower", or nil.
+function Rules.LandingWhy(ours, enemies, tower)
+	ours, enemies = ours or 0, enemies or 0
+	if ours < enemies then
 		return "outnumbered"
 	end
 	-- a tower in range of the landing spot: only when our side already wins there without him
-	if s.tower and s.allies <= s.enemies then
+	if tower and ours - 1 <= enemies then
 		return "tower"
 	end
 	return nil
+end
+
+-- The worse of two landing pictures (ours includes him): lower ours - enemies. A save/peel reads the target spot and
+-- the ganked ally's spot (#136 game 109: Charge of Darkness shares the target's vision, so the first cancel often
+-- saw more enemies than the start counted around a lone visible target; the ally was already in that fight).
+function Rules.WorseLanding(oursA, enemiesA, oursB, enemiesB)
+	oursA, enemiesA = oursA or 0, enemiesA or 0
+	if oursB == nil then
+		return oursA, enemiesA
+	end
+	oursB, enemiesB = oursB or 0, enemiesB or 0
+	if oursA - enemiesA <= oursB - enemiesB then
+		return oursA, enemiesA
+	end
+	return oursB, enemiesB
 end
 
 -- Why a push or farm charge at a creep is skipped, or nil to charge. seenDist: the nearest enemy hero seen within
@@ -444,14 +468,9 @@ function Rules.CancelWhy(c)
 	then
 		return "ally-dying"
 	end
-	if c.ours < c.enemies then
-		return "outnumbered"
-	end
-	-- the fight is ours there when our side outnumbers theirs without him
-	if c.tower and c.ours - 1 <= c.enemies then
-		return "tower"
-	end
-	return nil
+	-- outnumbered / tower: same LandingWhy as ChargeSkipWhy (same ours/enemies inputs when the hero file counts the
+	-- same way at cast and on the re-check)
+	return Rules.LandingWhy(c.ours, c.enemies, c.tower)
 end
 
 -- Does a ganked ally still need the save? Safe when no enemy hero is near it, it is back home, or nobody hit it
