@@ -267,6 +267,44 @@ T.test("charge rules: the start margin of a save or peel charge (#136 game 106)"
 	T.near(R.BurstTtd(900, 900), 3, 0.001, "900 HP, 900 damage in 3s")
 end)
 
+T.test("charge rules: no long save for an ally already critical (#136 game 109)", function()
+	local R = rules()
+	T.eq(R.CRITICAL_HP, 0.25, "critical HP ratio")
+	T.eq(R.CRITICAL_MARGIN, 3.0, "spare time when critical")
+	T.eq(R.DYING_GRACE, 0.5, "grace unchanged: start gate preferred over a longer cancel")
+	-- game 109 t=286: charge why=save ally=huskar eta=7.4 ttd=9.0 allyHp=0.15 burst=1.8 hitBy=2; cancelled
+	-- ally-dying at t=287 since=0.7 allyTtd=2.3, CD 22s for took=0.8
+	local t286 = {
+		eta = 7.4,
+		lossRate = 900 / 9.0,
+		allyHpRatio = 0.15,
+		hitBy = 2,
+		allies = 1,
+		enemies = 2,
+		burstTtd = 1.8,
+	}
+	T.eq(R.ChargeSkipWhy(save(t286)), "won't-arrive", "game 109 t=286: 9.0 < 7.4 + 3")
+	-- without the critical read the old thin-margin (eta + 1) would have passed
+	T.eq(R.MarginWhy(9.0, 7.4, 2, nil, false, nil), nil, "no allyHpRatio: old rules pass")
+	T.eq(R.MarginWhy(9.0, 7.4, 2, nil, false, 0.15), "won't-arrive", "critical + little spare")
+	-- burst still catches a critical ally whose rate looks OK (ttd clears CRITICAL_MARGIN) but estimate does not
+	T.eq(R.MarginWhy(11.0, 7.4, 2, 1.8, false, 0.15), "burst", "critical: burst at any hitBy")
+	T.eq(R.MarginWhy(11.0, 7.4, 2, 1.8, false, 0.4), nil, "not critical: burst only with 3+ hitters")
+	-- a critical ally on a short peel with room still goes
+	T.eq(
+		R.ChargeSkipWhy(peel({ eta = 2, lossRate = 532 / 6, allyHpRatio = 0.15, hitBy = 2 })),
+		nil,
+		"critical but lands in 2s with 4s spare: go"
+	)
+	-- just under CRITICAL_HP with CRITICAL_MARGIN spare: go
+	T.eq(R.ChargeSkipWhy(save({ eta = 6, lossRate = 900 / 9.5, allyHpRatio = 0.24 })), nil, "0.24 HP, 3.5s spare: go")
+	T.eq(
+		R.ChargeSkipWhy(save({ eta = 6, lossRate = 900 / 8.5, allyHpRatio = 0.24 })),
+		"won't-arrive",
+		"0.24 HP, 2.5s spare: skip"
+	)
+end)
+
 T.test("charge rules: a save or peel in a team fight around the ally (#136 game 107)", function()
 	local R = rules()
 	T.ok(R.IsTeamFight(3, 3), "3 v 3 is a team fight")

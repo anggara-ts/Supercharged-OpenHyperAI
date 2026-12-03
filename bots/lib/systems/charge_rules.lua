@@ -77,6 +77,14 @@ Rules.BURST_WINDOW = 3.0
 Rules.FIGHT_MIN = 3
 Rules.FIGHT_RATIO = 2.0
 Rules.FIGHT_BURST_RADIUS = 900
+-- A save or peel for an ally already this low on HP needs more spare travel time (#136 game 109 ~4:45: save for
+-- Huskar at allyHp=0.15 eta=7.4 ttd=9.0; cancelled ally-dying at since=0.7 with allyTtd=2.3, CD 22s for took=0.8).
+-- The HP-loss rate read 9s left while he was at 15%; the charge never arrived. Judgement values: under CRITICAL_HP,
+-- ttd must leave CRITICAL_MARGIN after eta (why=won't-arrive), and a burstTtd read (any hitBy) must still clear
+-- eta + START_MARGIN (why=burst). DYING_GRACE stays 0.5: the start gate is preferred over cancelling later in the
+-- windup (lead, game 109).
+Rules.CRITICAL_HP = 0.25
+Rules.CRITICAL_MARGIN = 3.0
 -- An ally-dying cancel waits this long after the charge started (game 106: all 5 ally-dying cancels came 0.2-0.3s
 -- after the cast, read with the windup's slow speed). Judgement value.
 Rules.DYING_GRACE = 0.5
@@ -138,10 +146,16 @@ end
 -- Why a save or peel charge is skipped for its start margin, or nil (see START_MARGIN). ttd: the ally's time to die
 -- from its HP loss, eta: the charge's, hitBy: enemy heroes hitting the ally, burstTtd: the ally's HP over the
 -- attackers' estimated damage per second (nil: not read), teamFight: a team fight around the ally (IsTeamFight; then
--- burstTtd counts every visible enemy hero within FIGHT_BURST_RADIUS of it).
-function Rules.MarginWhy(ttd, eta, hitBy, burstTtd, teamFight)
+-- burstTtd counts every visible enemy hero within FIGHT_BURST_RADIUS of it), allyHpRatio: the ally's HP ratio
+-- (CRITICAL_HP / CRITICAL_MARGIN when already critical on a long charge).
+function Rules.MarginWhy(ttd, eta, hitBy, burstTtd, teamFight, allyHpRatio)
 	if ttd < eta + Rules.START_MARGIN then
 		return "thin-margin"
+	end
+	-- #136 game 109: ally already critical on a long eta — the rate lags; do not burn the charge for a cancel
+	local critical = (allyHpRatio or 1) < Rules.CRITICAL_HP
+	if critical and ttd ~= math.huge and ttd < eta + Rules.CRITICAL_MARGIN then
+		return "won't-arrive"
 	end
 	-- #136 game 107: in a team fight both reads of the ally's time to die must leave FIGHT_RATIO x eta
 	if teamFight and ttd ~= math.huge then
@@ -156,6 +170,9 @@ function Rules.MarginWhy(ttd, eta, hitBy, burstTtd, teamFight)
 		if burstTtd ~= nil and burstTtd < eta + Rules.START_MARGIN then
 			return "burst"
 		end
+	elseif critical and burstTtd ~= nil and burstTtd < eta + Rules.START_MARGIN then
+		-- critical ally: the burst read counts at any hitBy (game 109: hitBy=2 burst=1.8 vs eta=7.4)
+		return "burst"
 	end
 	return nil
 end
@@ -219,9 +236,10 @@ end
 --               its first re-check would cancel.
 --   hitBy       (save, peel) enemy heroes that hit the ally recently
 --   allyHp, lossRate   (save, peel) the ally's health and HP lost per second (LossRate; nil = no sample yet)
---   allyHpRatio (save, peel) the ally's HP ratio
+--   allyHpRatio (save, peel) the ally's HP ratio; under CRITICAL_HP, MarginWhy asks CRITICAL_MARGIN after eta
+--               (why=won't-arrive) and applies the burst read at any hitBy
 --   burstTtd    (save, peel) the ally's HP over its attackers' estimated damage per second (BurstTtd; nil: not read),
---               read by MarginWhy with BURST_HIT_BY or more on the ally, or in a team fight
+--               read by MarginWhy with BURST_HIT_BY or more on the ally, a critical ally, or in a team fight
 --   teamFight   (save, peel) a team fight around the ally (IsTeamFight): burstTtd then counts every visible enemy
 --               hero within FIGHT_BURST_RADIUS of the ally, and MarginWhy asks FIGHT_RATIO x eta (why=fight-margin)
 --   tower       the target stands in a standing enemy tower's range
@@ -283,7 +301,8 @@ function Rules.ChargeSkipWhy(s)
 			return "too-late"
 		end
 		-- #136 game 106: the start margin (START_MARGIN; the rate lags a burst)
-		local marginWhy = Rules.MarginWhy(ttd, s.eta, s.hitBy, s.burstTtd, s.teamFight)
+		-- #136 game 109: critical ally + long eta (CRITICAL_HP / CRITICAL_MARGIN; why=won't-arrive|burst)
+		local marginWhy = Rules.MarginWhy(ttd, s.eta, s.hitBy, s.burstTtd, s.teamFight, s.allyHpRatio)
 		if marginWhy ~= nil then
 			return marginWhy
 		end
@@ -303,7 +322,8 @@ function Rules.ChargeSkipWhy(s)
 			return "too-late"
 		end
 		-- #136 game 106: the start margin (START_MARGIN; the rate lags a burst)
-		local marginWhy = Rules.MarginWhy(ttd, s.eta, s.hitBy, s.burstTtd, s.teamFight)
+		-- #136 game 109: critical ally + long eta (CRITICAL_HP / CRITICAL_MARGIN; why=won't-arrive|burst)
+		local marginWhy = Rules.MarginWhy(ttd, s.eta, s.hitBy, s.burstTtd, s.teamFight, s.allyHpRatio)
 		if marginWhy ~= nil then
 			return marginWhy
 		end
