@@ -793,7 +793,7 @@ function X.ConsiderGeomagneticGrip()
 	local mpRatio = bot:GetMana() / bot:GetMaxMana()
 	local rockDamage = geomagneticGripAbility:GetSpecialValueInt("rock_damage")
 	-- The ally save (pull) moved to X.ConsiderAllySave (#47): it fired 0 times in games 055, 057 and 058.
-	local nearbyEnemies = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE) or {}
+	local nearbyEnemies = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
 	local killableEnemy = Fu.GetCanBeKilledUnit(nearbyEnemies, rockDamage, DAMAGE_TYPE_MAGICAL, false)
 	if
 		killableEnemy ~= nil
