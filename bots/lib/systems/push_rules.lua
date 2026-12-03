@@ -1164,26 +1164,35 @@ end
 -- near `from`, the spot ended, and GATHER_SPOT_BLOCK then returned false so PushThink walked back into the wave.
 -- GATHER_SPOT_MIN is 2.5s, and wave-left never fires while creepsOnMe > 0 (still pressed). During the block, push.lua
 -- stands at the last spot instead of thrashing.
+-- Game 109 fix: 34 STUCK near gather-act (need <15). gather-spot-end why=timeout with creeps=2-7 (ES t=993 creeps=4)
+-- returned false while the wave was still near; same think PushThink hit-unit then approach-target under the tower.
+-- No timeout into a living wave: while creepsNearSpot > 0 the spot keeps holding; wave-left ends it when they leave.
 PushRules.GATHER_SPOT_RENEW = 3
 PushRules.GATHER_SPOT_MAX = 6
 PushRules.GATHER_SPOT_BLOCK = 5
 PushRules.GATHER_SPOT_CREEP_RANGE = 900
 PushRules.GATHER_SPOT_MIN = 2.5
 -- The step-out block (GATHER_SPOT_BLOCK) applies to a wait of this why: not to one under a tower or too hurt to trade,
--- which steps out whatever the block.
+-- which steps out whatever the block (push.lua still reuses the last spot during the block).
 function PushRules.GatherSpotBlocks(why)
 	return why ~= "tower" and why ~= "low"
 end
 function PushRules.GatherSpotHold(s)
-	if (s.age or 0) >= PushRules.GATHER_SPOT_MAX then
-		return false, "timeout"
-	end
 	-- Still pressed: the wave has not left (game 108: wave-left at 1.1s while attackers came from recent damage).
 	if (s.creepsOnMe or 0) > 0 then
 		return true, "hold"
 	end
 	if (s.age or 0) >= PushRules.GATHER_SPOT_MIN and (s.creepsNearSpot or 0) < 1 then
 		return false, "wave-left"
+	end
+	-- Wave still near the spot: keep holding. Game 109: timeout at GATHER_SPOT_MAX with creeps=4 (ES t=993) released
+	-- into PushThink thrash under the tower (34 STUCK near gather-act).
+	if (s.creepsNearSpot or 0) >= 1 then
+		return true, "hold"
+	end
+	-- Under MIN with no creeps read yet, or a long empty hold: leave after MAX (safety; wave-left usually ends first).
+	if (s.age or 0) >= PushRules.GATHER_SPOT_MAX then
+		return false, "timeout"
 	end
 	return true, "hold"
 end

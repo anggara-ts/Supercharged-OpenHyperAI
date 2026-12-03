@@ -1400,7 +1400,16 @@ T.test("gather act: a no-target step-out holds one spot, then blocks (game 106 f
 		"true/hold",
 		"game 108: still pressed, no wave-left"
 	)
-	T.eq(pair(R.GatherSpotHold({ age = R.GATHER_SPOT_MAX, creepsNearSpot = 2 })), "false/timeout", "6s at most")
+	T.eq(
+		pair(R.GatherSpotHold({ age = R.GATHER_SPOT_MAX, creepsNearSpot = 2 })),
+		"true/hold",
+		"game 109: no timeout into a living wave (ES t=993 creeps=4)"
+	)
+	T.eq(
+		pair(R.GatherSpotHold({ age = R.GATHER_SPOT_MAX, creepsNearSpot = 0 })),
+		"false/wave-left",
+		"empty at MAX: wave-left (MIN already passed)"
+	)
 	T.eq(R.GATHER_SPOT_MIN, 2.5, "game 108: min hold 2.5s (was 1; 12 of 17 wave-left at <=1.5)")
 end)
 

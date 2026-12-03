@@ -5204,8 +5204,10 @@ function Push.PushThink(bot, lane)
 		-- With no enemy hero near, the wave on it is hit (it was a 700 step back, then the walk in again: game 099
 		-- 21:18-21:55); under an enemy tower or hurt it still steps out (Push.GatherAct).
 		-- A wait keeps its hold out of the creeps' range (Push.GatherWaitHolding, game 100 t=2804-2816).
+		-- Game 109: after gather-spot-end the block is set but creep damage may have aged out, so GatherAct never
+		-- ran and PushThink walked into the wave (ES t=993). Enter while the block holds too.
 		if
-			(creepOnMe or Push.GatherWaitHolding(bot) or Push.GatherCreepLatched(bot))
+			(creepOnMe or Push.GatherWaitHolding(bot) or Push.GatherCreepLatched(bot) or Push.GatherSpotBlocked(bot))
 			and Push.GatherAct(bot, "front", nil, Push.WindowT4(lane) or Push.WindowFort())
 		then
 			return
@@ -5996,7 +5998,8 @@ end
 function Push.GatherWaitAge(bot)
 	local state = bot._gatherWaitState
 	local now = DotaTime()
-	if state == nil or now - (state.lastAt or -999) > 1 or now < state.start then
+	-- 2s grace: a 1s think gap used to drop the wait and let PushThink thrash (game 109 SB t=1696-1699).
+	if state == nil or now - (state.lastAt or -999) > 2 or now < state.start then
 		return nil
 	end
 	return now - state.start
@@ -6008,10 +6011,15 @@ function Push.GatherWaitHolding(bot)
 	return age ~= nil and age < PushRules.GATHER_WAIT_HOLD or Push.GatherSpotHolding(bot)
 end
 -- A no-target step-out's spot that still holds (PushRules.GatherSpotHold, game 106 fix A.5): renewed by Push.GatherAct
--- within the last second.
+-- within the last 2s (game 109: a 1s gap dropped the hold into to-front / approach and STUCK, SB t=1696-1699).
 function Push.GatherSpotHolding(bot)
 	local spotHold = bot._gatherSpotHold
-	return spotHold ~= nil and DotaTime() - (spotHold.lastAt or -999) <= 1 and DotaTime() >= spotHold.start
+	return spotHold ~= nil and DotaTime() - (spotHold.lastAt or -999) <= 2 and DotaTime() >= spotHold.start
+end
+-- The step-out block after a clean spot end (PushRules.GATHER_SPOT_BLOCK): PushThink asks GatherAct so block-hold can
+-- stand at the last spot even when creep damage has aged out (game 109 ES t=993).
+function Push.GatherSpotBlocked(bot)
+	return DotaTime() < (bot._gatherSpotBlockUntil or -999)
 end
 -- The creep this bot hits in a gather act is kept as its target (PushRules.GatherAct "latch", game 107 fix A.4), so
 -- PushThink asks Push.GatherAct again though no creep hits the bot (its creep turned to our wave).
@@ -6174,10 +6182,13 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 	-- into it; the block skips only a wait that is not under a tower or too hurt (PushRules.GatherSpotBlocks).
 	-- Game 108 fix: during the block while creeps still press, stand at the last spot (why=block-hold) instead of
 	-- returning false and letting PushThink walk back into the wave (15 STUCK near gather-act).
+	-- Game 109 fix: timeout with creeps still near, and tower/low bypassing the block into a new 700 spot, both
+	-- thrashed under towers (34 STUCK); reuse the last spot and keep block-hold while the wave or tower presses.
 	local spotLocation = nil
 	if act == "wait" then
 		local spotHold = bot._gatherSpotHold
-		if spotHold == nil and now < (bot._gatherSpotBlockUntil or -999) and PushRules.GatherSpotBlocks(why) then
+		local blocked = now < (bot._gatherSpotBlockUntil or -999)
+		if spotHold == nil and blocked and PushRules.GatherSpotBlocks(why) then
 			-- Still pressed, or finishing the 2s hold: stand at the last spot; do not thrash (game 108).
 			local keepBlockHold = attackers > 0 or why == "hold" or why == "spot"
 			if keepBlockHold then
@@ -6205,6 +6216,14 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 				end
 				return false
 			end
+		elseif spotHold == nil and blocked and bot._gatherSpotLast ~= nil and (why == "tower" or why == "low") then
+			-- Tower/low used to bypass the block and open a new spot from wherever the bot stood (game 109).
+			spotLocation = bot._gatherSpotLast
+			why = "block-hold"
+			if bot._gatherWaitState == nil then
+				bot._gatherWaitState = { start = now }
+			end
+			bot._gatherWaitState.lastAt = now
 		elseif spotHold == nil then
 			spotHold = {
 				start = now,
@@ -6256,7 +6275,6 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 				if attackers == 0 then
 					bot._gatherSpotBlockUntil = now + PushRules.GATHER_SPOT_BLOCK
 				end
-				bot._gatherWaitState = nil
 				if not Fu.IsMeepoClone(bot) then
 					pcall(
 						print,
@@ -6272,10 +6290,23 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 						)
 					)
 				end
-				return false
+				-- Game 109: ending into PushThink while the wave or tower still presses thrashes (ES t=993).
+				-- Stand at the last spot for this think; the block keeps later thinks on block-hold.
+				if creepsNearSpot > 0 or underTower or attackers > 0 then
+					spotLocation = bot._gatherSpotLast
+					why = "block-hold"
+					if bot._gatherWaitState == nil then
+						bot._gatherWaitState = { start = now }
+					end
+					bot._gatherWaitState.lastAt = now
+				else
+					bot._gatherWaitState = nil
+					return false
+				end
+			else
+				spotLocation = spotHold.location
+				bot._gatherSpotLast = spotLocation
 			end
-			spotLocation = spotHold.location
-			bot._gatherSpotLast = spotLocation
 		end
 	end
 	-- A far wave in a base window (windowTarget: the window's T4 or the Ancient) is left: the push walks on to the
