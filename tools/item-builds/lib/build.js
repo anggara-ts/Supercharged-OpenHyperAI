@@ -167,11 +167,14 @@ function makeBuilder(game, sim) {
 		}
 
 		// 3. Candidates from the purchase data.
-		const candidates = Object.values(data.items)
-			.filter((item) => buyable(item.name) && !NOT_AN_ENTRY.test(item.name) && !BOOTS.has(item.name) && !START_ONLY.has(item.name))
-			.filter((item) => !forbid.has(item.name) && !variableItems.has(item.name) && item.minute !== undefined);
+		const entries = Object.values(data.items).filter((item) => buyable(item.name) && !NOT_AN_ENTRY.test(item.name) && !BOOTS.has(item.name) && !START_ONLY.has(item.name));
+		const candidates = entries.filter((item) => !forbid.has(item.name) && !variableItems.has(item.name) && item.minute !== undefined);
 		const isCandidate = new Set(candidates.map((item) => item.name));
-		const upgradesOf = (name) => candidates.filter((item) => item.name !== name && parts(item.name).includes(name));
+		// Team items this position does not own (generate.js TEAM_FAMILIES) still count as what a part is turned into:
+		// a Ring of Protection players build into an Urn is a part, not an item of its own, also where the Urn is gone.
+		const teamOff = new Set(pin.teamOff || []);
+		const upgradeSource = [...candidates, ...entries.filter((item) => teamOff.has(item.name) && !isCandidate.has(item.name))];
+		const upgradesOf = (name) => upgradeSource.filter((item) => item.name !== name && parts(item.name).includes(name));
 		const isPart = (name) => {
 			const own = stat(name);
 			if (!own) return false;
@@ -434,6 +437,22 @@ function makeBuilder(game, sim) {
 		}
 		order();
 		if (tailKept.length) notes.push(`tail kept from the old list: ${tailKept.join(", ")}`);
+
+		// 6b. Team items (#15): a starting entry bought only on the way to a team item this position does not own goes
+		// (Keeper of the Light mid started with a Ring of Protection for a Spirit Vessel, game 101). Consumables stay.
+		if (teamOff.size) {
+			const offTree = new Set([...teamOff].flatMap((name) => [...tree(name)]));
+			const baseOf = (name) => (/^item_double_/.test(name) ? name.replace("item_double_", "item_") : name);
+			for (const entry of list.slice()) {
+				if (entry.role !== "start" || !entry.name) continue;
+				const name = baseOf(entry.name);
+				if (!offTree.has(name) || START_ONLY.has(name)) continue;
+				const needed = list.some((other) => other !== entry && [...(other.name ? [other.name] : other.options || [])].some((upgrade) => upgrade && upgrade !== name && tree(upgrade).has(name)));
+				if (needed) continue;
+				list.splice(list.indexOf(entry), 1);
+				notes.push(`${entry.name} left out: a starting part of a team item this position does not own`);
+			}
+		}
 
 		// 7. Final walk.
 		newPairs.length = 0;

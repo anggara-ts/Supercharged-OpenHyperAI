@@ -8,6 +8,7 @@ local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rule
 local LastHitTiming = require(GetScriptDirectory() .. "/lib/systems/last_hit_timing")
 local TeamMemory = require(GetScriptDirectory() .. "/lib/systems/team_memory")
 local ChatRules = require(GetScriptDirectory() .. "/lib/systems/chat_rules")
+local DeepTower = require(GetScriptDirectory() .. "/lib/systems/deep_tower")
 local bot = GetBot()
 local botName = bot:GetUnitName()
 if
@@ -672,7 +673,9 @@ function GetBestLastHitCreep(creeps)
 					)
 				)
 			end
-			local predictedHp, ourHit, incomingKills = LastHitTiming.Predict(creep, damage, attackDelay, towerShot)
+			-- A higher position's wind-up does not count at the pick (#309): logged as yield-skip by Yield below.
+			local predictedHp, ourHit, incomingKills, swingKill, _, skippedKill =
+				LastHitTiming.Predict(creep, damage, attackDelay, towerShot, nil, Fu.GetPosition(bot))
 			local class = LastHitRules.Classify(predictedHp, ourHit, incomingKills, allowEarly)
 			local hitDamage = damage
 			if class ~= "sure" and bonus > 0 then
@@ -681,6 +684,12 @@ function GetBestLastHitCreep(creeps)
 				if LastHitRules.Classify(predictedHp, bonusHit, incomingKills, false) == "sure" then
 					class, hitDamage = "sure", damage + bonus
 				end
+			end
+			-- An ally's swing kills it first, or (a support) a core is swinging at it: left to them ([SHy-LH] yield).
+			class = LastHitTiming.Yield(bot, creep, class, swingKill, attackDelay, skippedKill)
+			-- Dropped under creep aggro after repeated cancels (#223, game 102): only a sure hit, no early swing.
+			if class == "early" and LastHitTiming.Dropped(bot, creep) then
+				class = nil
 			end
 			local walk = GetUnitToUnitDistance(bot, creep) > attackRange
 			if class ~= nil and walk and WalkInTooLate(creep, attackDelay, false) then
@@ -1110,6 +1119,27 @@ do
 		elseif okExit and exited then
 			return
 		end
+		-- Enemy lane creeps hitting the bot: out of their acquisition range for 2s, then the wait spot below (#71, game
+		-- 100 4:00-4:26: Dark Willow went from 98% to 25% HP in laning mode with no reply). Before the deny / last hit,
+		-- whose orders would keep it in the wave. lane_aggro_step.lua; [SHy-LANE] creep-aggro-step / creep-aggro-end.
+		do
+			local AggroStep = require(GetScriptDirectory() .. "/lib/systems/lane_aggro_step")
+			local okStep, stepped = pcall(AggroStep.Think, bot, GetLaneT1(GetTeam(), botLane))
+			if not okStep and not bot._aggroStepErr then
+				bot._aggroStepErr = true
+				pcall(
+					print,
+					string.format(
+						"[SHy-LANE] t=%.0f %s creep-aggro-error error=%s",
+						DotaTime(),
+						botName,
+						tostring(stepped)
+					)
+				)
+			elseif okStep and stepped then
+				return
+			end
+		end
 		local enemyTowers = bot:GetNearbyTowers(1200, true)
 		if ShiftTowerAggro(allyLaneCreeps) then
 			return
@@ -1233,6 +1263,15 @@ do
 							end
 						end
 					end
+					-- Early game: never from inside a tier-2+ enemy tower's range (#12, game 087). The tower list above
+					-- misses a T2 while its T1 stands (invulnerable), and the core exception is for a T1 only.
+					if why == nil then
+						local deepTower, deepDist = DeepTower.InReach(spot)
+						if deepTower ~= nil then
+							why, harasser = "deep-tower", deepTower
+							DeepTower.LogSkip(bot, "lasthit", deepTower, deepDist, lastHitCreep)
+						end
+					end
 					-- Just walked out of an enemy tower's range (TowerExit): no walk back in for a last hit.
 					if why == nil and InTowerExitZone(spot) then
 						why, harasser = "tower-exit", bot._towerExitZone.tower
@@ -1350,6 +1389,13 @@ do
 			then
 				return false
 			end
+			-- Early game: not from or into a tier-2+ enemy tower's range (#12, game 087 0:26: Puck harassed Marci
+			-- past Dire's mid T1 into the T2's range and died there; the T1 test above never saw the T2).
+			local deepTower, deepDist = DeepTower.InReach(bot:GetLocation(), hero:GetLocation())
+			if deepTower ~= nil then
+				DeepTower.LogSkip(bot, "harass", deepTower, deepDist, hero)
+				return false
+			end
 			return true
 		end
 		do
@@ -1365,8 +1411,15 @@ do
 					bot:Action_MoveToLocation(Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 350))
 					return
 				else
-					bot:Action_AttackUnit(reset.target, true)
-					return
+					-- The reset's hit, re-ordered every think for up to 2.5s: dropped once it would be under a deep
+					-- tower (#12, game 087).
+					local deepTower, deepDist = DeepTower.InReach(bot:GetLocation(), reset.target:GetLocation())
+					if deepTower == nil then
+						bot:Action_AttackUnit(reset.target, true)
+						return
+					end
+					DeepTower.LogSkip(bot, "reset", deepTower, deepDist, reset.target)
+					pcall(FinishHarassReset)
 				end
 			end
 		end
