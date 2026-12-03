@@ -3,6 +3,11 @@
 -- [SHy-*] diagnostics for behaviour already confirmed working in test games. Muted so the
 -- console log shows what still needs work. Delete a line here to bring that log back.
 local OHA_MUTED = {
+	-- #355: pre-horn river ward skip (830 lines in game 108; effect: no lone pre-horn death).
+	"^%[SHy%-WARD%] t=%S+ %S+ ward%-skip why=pre%-horn",
+	-- #356: melee/short-range creep-aggro pull (72 lines in game 109; effect: SB/Huskar CS not zero-stuck).
+	"^%[SHy%-AGGRO%] t=%S+ %S+ pull",
+	"^%[SHy%-LANE%] t=%S+ %S+ aggro%-pull why=",
 	-- Only the 20s laning summary (standoff / last hits). lasthit-skip, harass-step, summons-step-back and
 	-- go-home print again: the whole tag was muted, so game 037 could not show them working.
 	"^%[SHy%-LANE%] t=%S+ %S+ pos=%d",
