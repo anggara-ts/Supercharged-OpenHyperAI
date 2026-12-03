@@ -10,6 +10,8 @@ local OHA_MUTED = {
 	"^%[SHy%-LANE%] t=%S+ %S+ aggro%-pull why=",
 	-- #361: Grip silence in fights (15 silence lines in game 109; effect verified). Keep grip why=kill / skip.
 	"^%[SHy%-EARTHSPIRIT%] t=%S+ grip why=silence",
+	-- #357: stack starts (22 in game 109). Keep skip why=group-up (rare defend/fight).
+	"^%[SHy%-STACK%] t=%S+ %S+ start",
 	-- #358: wait-camp while Roshan gather waits (proven game 109). Keep other ROSH call/commit lines.
 	"^%[SHy%-ROSH%] t=%S+ %S+ wait%-camp ",
 	-- Only the 20s laning summary (standoff / last hits). lasthit-skip, harass-step, summons-step-back and
