@@ -1067,6 +1067,7 @@ function Ward.AllyGoingTo(loc, gap)
 			Fu.IsValidHero(ally)
 			and ally ~= me
 			and ally:GetActiveMode() == BOT_MODE_WARD
+			and ally._stack == nil -- stacking a camp in the ward mode (#229), not walking to a ward spot
 			and Fu.GetDistance(ally:GetExtrapolatedLocation(3), loc) <= gap
 		then
 			return true
@@ -1111,5 +1112,13 @@ function Ward.IsThereEnemySentry(location, radius)
 		end
 	end
 	return false
+end
+-- #15 (game 101): no lane observer beyond our tower into an enemy push. A lane spot drops out of the list while an
+-- enemy hero was seen within 1600 of it in the last 5 s (bots/lib/systems/lane_ward_rules.lua); ward mode asks again
+-- every think, so a bot already walking there turns away. Kept as a wrapper at the end of the file.
+local AvailableObserverSpots = Ward.GetAvailabeObserverWardSpots
+local LaneWardRules = require(GetScriptDirectory() .. "/lib/systems/lane_ward_rules")
+function Ward.GetAvailabeObserverWardSpots(bot)
+	return LaneWardRules.DropPushedLaneSpots(bot, AvailableObserverSpots(bot))
 end
 return Ward

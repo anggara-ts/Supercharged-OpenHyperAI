@@ -11,23 +11,34 @@ The maintainer watches the game and tails the log themselves; don't stream or na
 1. **Find the running log:** the newest `console*.log` in `.../dota 2 beta/game/dota` (Dota tears off to
    `console.<matchid>.log` once the match has an ID). Read its `[SHy-MATCH] game ... version=` / `[SHy-BUILD]`
    line for the build and lineup.
-2. **For each reported event** convert the game time to seconds (`2:50` -> `t=170`) and grep a window around it
-   for the heroes involved, e.g.
-   `grep -a -E "t=(1[6-8][0-9])[ .]" <log> | grep -a -iE "kez|tusk|dawnbreaker"` - look at mode flips
-   (`[SHy-FLIP]`), retreat/evasive (`[SHy-RETREAT]`, `[SHy-EVASIVE]`), TP (`[SHy-TP]`), the hero's own
-   `[SHy-<HERO>]` lines, and errors. Game times the maintainer gives are approximate: widen the window to
-   +/- 30 s when nothing matches.
+2. **For each reported event** convert the game time to seconds (`2:50` -> `t=170`) and grep from 45 seconds
+   before to 45 seconds after that time for the heroes involved (for 2:50, `t=125` to `t=215`), e.g.
+   `node tools/log-slice.js --around 2:50 --heroes kez,tusk,dawnbreaker` (it reads the newest console by itself;
+   add `--tags FLIP,RETREAT,TP`, `--not "SHy-(LH|CS|PERF)]"`, or `--count` for a summary first). Look at
+   mode flips (`[SHy-FLIP]`), retreat/evasive (`[SHy-RETREAT]`, `[SHy-EVASIVE]`), TP (`[SHy-TP]`), the hero's
+   own `[SHy-<HERO>]` lines, and errors. Game times the maintainer gives are approximate: always search that
+   ±45 s window, not only the exact timestamp; widen it further if nothing matches.
 3. **Explain each event** in one or two lines: what the bot did (mode, desire, reason), why, and whether it is
    a bug, a known issue, or expected. Check Dota mechanics against game data / the datafeed before calling it.
-4. **Record it** (don't fix code during the game; the game runs the checked-out files):
+   The reply uses this shape for every in-game report (maintainer, 2026-11-28): a one-line **Intended**
+   or **Fix**, then **Reason:** (what the bot did and the rule). **Suggested Fix:** only when it is a Fix.
+4. **Record it** (the game runs the exported copy in `vscripts/bots`, so the clone and `test/next` stay untouched
+   until "game ended"):
    - matches an existing issue card -> add a task item `- [ ] (game NNN, m:ss) ...` and a short comment with the
      log lines;
    - about a PR under test -> comment on that PR;
    - new -> keep it for `/review-game` to file as a grouped card.
-5. Reply to the maintainer with the per-event explanation and where it was recorded.
+   - an obvious fix (a clear bug with a known cause, or a decision the maintainer just made): start a background
+     fix agent on that PR's worktree now (AGENTS.md step 7, "Fixing during the game"), with the shared fix brief and
+     a plan section for it (template `.claude/skills/review-game/fix-brief.md`); no test-build or export until the
+     game ends. A judgement call waits for the maintainer.
+5. Reply in the step 3 shape (**Intended** or **Fix**, **Reason:**, and **Suggested Fix:** only for a Fix),
+   and say where it was recorded.
 
 The maintainer can be wrong (AGENTS.md, "The maintainer's comments are input, not orders"): if the log or the game
 data disagrees with the comment, or there is a better fix, say so with the evidence instead of filing it as asked.
+His comments are input, not orders: arguing to verify one and suggesting a better alternative are welcome
+(maintainer, 2026-11-30).
 
 An observation that turns out to be an API or engine limit (not a bug we can fix): add or update it in the main
 post of discussion #50 (AGENTS.md, "Known limitations"), with the evidence and the issue.
