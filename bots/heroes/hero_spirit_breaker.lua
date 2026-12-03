@@ -410,7 +410,7 @@ function X.SkillsComplement()
 	local bulldozeWhy, bulldozeExtra
 	bulldozeDesire, bulldozeWhy, bulldozeExtra = X.ConsiderBulldoze()
 	if bulldozeDesire > 0 then
-		X.CastBulldoze(bulldozeWhy or "engage", nil, nil, bulldozeExtra)
+		X.CastBulldoze(bulldozeWhy or "-", nil, nil, bulldozeExtra)
 		return
 	end
 	-- datafeed: Planar Pocket is unit-target (behavior 8, target team both), not no-target
@@ -1518,6 +1518,11 @@ function X.ChargeEndTick()
 	end
 	if state.charging then
 		state.charging = false
+		-- read by X.ConsiderBulldoze: no chase Bulldoze in the bash right after a charge at an enemy hero
+		state.endedAt = now
+		state.endedOnHero = bot.chargeRetreat ~= true
+			and Fu.IsValidHero(state.target)
+			and state.target:GetTeam() ~= bot:GetTeam()
 		X.ChargeLogCall(X.LogChargeEnd, now, "charge-end-read")
 		state.passed, state.cast, state.own, state.target, state.since = nil, nil, nil, nil, nil
 		return
@@ -1944,7 +1949,7 @@ function X.CastBulldoze(why, spell, tti, extra)
 		}
 	end
 end
--- Every think, before the gates: [SHy-SB] t= spirit_breaker bulldoze why=incoming|retreat|engage|chase spell= tti=
+-- Every think, before the gates: [SHy-SB] t= spirit_breaker bulldoze why=incoming|retreat|chase spell= tti=
 -- hp= enemies= once the ability is on cooldown after an order (the cast went out), or bulldoze-miss why= spell= when
 -- it is still castable 0.5s after the order (at most every 10s). Bulldoze's 16-22s cooldown keeps the lines rare.
 function X.BulldozeResultTick()
@@ -2220,8 +2225,33 @@ function X.ConsiderChaseBulldoze()
 	end
 	return "chase", string.format("dist=%d targetSpeed=%d ownSpeed=%d", dist, targetSpeed, ownSpeed)
 end
--- desire, why ("chase" | "engage" | "retreat"), extra (the chase line's fields). The incoming-disable cast is
--- X.ConsiderBulldozeIncoming (before the charge).
+-- #136 after game 106, the maintainer: "bulldoze when runaway, chasing and avoid disables. not upon starting the
+-- initiation". After a charge at an enemy hero, Greater Bash stuns 0.9-1.5 s and knocks the target back 143-162
+-- (datafeed hero 71: duration, knockback_distance, knockback_duration 0.5), so the distance grows and the chase rule
+-- read the start of the fight as a chase: game 106 t=285, 676, 891, 1826, each within 1 s of the charge's end
+-- (t=1826: Dark Willow at targetSpeed=100 died a second later). 2 s = the longest stun + the knockback.
+X.BULLDOZE_AFTER_CHARGE = 2.0
+-- [SHy-SB] t= spirit_breaker bulldoze-skip why=initiation src=engage|after-charge target= dist= since=, at most every
+-- 10s: a Bulldoze the old rules would have cast at the start of a fight.
+function X.LogBulldozeSkip(src, target, since)
+	local now = DotaTime()
+	if now - (bulldozeState.skipLog or -99) < 10 then
+		return
+	end
+	bulldozeState.skipLog = now
+	print(
+		string.format(
+			"[SHy-SB] t=%.0f spirit_breaker bulldoze-skip why=initiation src=%s target=%s dist=%d since=%.1f",
+			now,
+			src,
+			shortName(target),
+			Fu.IsValidHero(target) and math.floor(GetUnitToUnitDistance(bot, target)) or -1,
+			since or -1
+		)
+	)
+end
+-- desire, why ("chase" | "retreat"), extra (the chase line's fields). The incoming-disable cast is
+-- X.ConsiderBulldozeIncoming (before the charge). No engage cast (#136 after game 106, above).
 function X.ConsiderBulldoze()
 	if not bulldozeAbility:IsFullyCastable() then
 		return BOT_ACTION_DESIRE_NONE
@@ -2229,19 +2259,22 @@ function X.ConsiderBulldoze()
 	botTarget = Fu.GetProperTarget(bot)
 	local chaseWhy, chaseExtra = X.ConsiderChaseBulldoze()
 	if chaseWhy ~= nil then
-		return BOT_ACTION_DESIRE_HIGH, chaseWhy, chaseExtra
-	end
-	if isEngaging then
-		if
-			Fu.IsValidTarget(botTarget)
-			and Fu.CanCastOnNonMagicImmune(botTarget)
-			and Fu.IsInRange(bot, botTarget, 600)
-			and bot:WasRecentlyDamagedByAnyHero(1)
-			and not Fu.IsSuspiciousIllusion(botTarget)
-			and not Fu.IsDisabled(botTarget)
-		then
-			return BOT_ACTION_DESIRE_HIGH, "engage"
+		local since = DotaTime() - (chargeEnd.endedAt or -99)
+		if chargeEnd.endedOnHero and since < X.BULLDOZE_AFTER_CHARGE then
+			X.LogBulldozeSkip("after-charge", botTarget, since)
+		else
+			return BOT_ACTION_DESIRE_HIGH, chaseWhy, chaseExtra
 		end
+	end
+	-- The old engage cast (target within 600, a hero hit him in the last second): now only a skip line.
+	if
+		isEngaging
+		and Fu.IsValidHero(botTarget)
+		and Fu.IsInRange(bot, botTarget, 600)
+		and bot:WasRecentlyDamagedByAnyHero(1)
+		and not Fu.IsSuspiciousIllusion(botTarget)
+	then
+		X.LogBulldozeSkip("engage", botTarget, nil)
 	end
 	if isRetreating and not bot:IsStunned() then
 		-- #136 game 102: chased or not (Dark Willow stood and cast at t=362); hit by 2+ heroes, or under 50% HP

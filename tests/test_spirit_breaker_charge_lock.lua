@@ -387,12 +387,19 @@ T.test("spirit breaker: Bulldoze not with the charge, but when chasing on foot",
 				return 250
 			end
 			target._loc = bot._loc + Vector(800, 0, 0)
-			Stub.time = 802
+			Stub.time = 801.4
 			X.SkillsComplement()
 			T.eq(#casts, 0, "he catches up anyway: no Bulldoze")
-			-- 0.6s later the target is 900 away: it gets away
+			-- #136 after game 106 ("not upon starting the initiation"): 0.6s later the target is 900 away, but the
+			-- charge ended 1s ago (the bash's knockback and stun): no Bulldoze, one skip line
 			target._loc = bot._loc + Vector(900, 0, 0)
-			Stub.time = 802.6
+			Stub.time = 802
+			X.SkillsComplement()
+			T.eq(#casts, 0, "no chase Bulldoze within 2s of the charge's end")
+			T.ok(printedWith("bulldoze-skip why=initiation src=after-charge") ~= nil, "the skip line")
+			-- 1.2s later still farther: a real chase, Bulldoze
+			target._loc = bot._loc + Vector(1000, 0, 0)
+			Stub.time = 803.2
 			X.SkillsComplement()
 			T.eq(casts[1], "spirit_breaker_bulldoze", "Bulldoze on the chase")
 		end)
@@ -400,6 +407,64 @@ T.test("spirit breaker: Bulldoze not with the charge, but when chasing on foot",
 		if not ok then
 			error(err, 0)
 		end
+	end)
+end)
+
+-- #136 after game 106, the maintainer: "bulldoze when runaway, chasing and avoid disables. not upon starting the
+-- initiation". The old engage cast (attack mode, the target within 600, a hero hit him in the last second) is gone:
+-- no Bulldoze order, one throttled skip line.
+T.test("spirit breaker: no Bulldoze to start a fight, only a skip line", function()
+	withHero(function(bot, X)
+		local target = askingHero(bot, X)
+		X.ConsiderChargeOfDarkness = function()
+			return BOT_ACTION_DESIRE_NONE, nil
+		end
+		for _, hero in ipairs(Stub.heroes) do
+			if hero ~= bot then
+				hero._loc = Vector(9000, 9000, 0)
+			end
+		end
+		bot._loc = Vector(0, 0, 0)
+		target._loc = Vector(400, 0, 0)
+		bot.GetTarget = function()
+			return target
+		end
+		bot.WasRecentlyDamagedByAnyHero = function()
+			return true
+		end
+		target.GetCurrentMovementSpeed = function()
+			return 100
+		end
+		local bulldoze = bot:GetAbilityByName("spirit_breaker_bulldoze")
+		bulldoze.IsTrained = function()
+			return true
+		end
+		bulldoze.IsFullyCastable = function()
+			return true
+		end
+		local casts = {}
+		local original = CDOTA_Bot_Script.Action_UseAbility
+		CDOTA_Bot_Script.Action_UseAbility = function(_, ability)
+			casts[#casts + 1] = ability:GetName()
+		end
+		local ok, err = pcall(function()
+			for step = 0, 4 do
+				Stub.time = 900 + step * 0.5
+				X.SkillsComplement()
+			end
+		end)
+		CDOTA_Bot_Script.Action_UseAbility = original
+		if not ok then
+			error(err, 0)
+		end
+		T.eq(#casts, 0, "no Bulldoze at the start of the fight")
+		local skips = 0
+		for _, line in ipairs(Stub.printed) do
+			if string.find(line, "bulldoze-skip why=initiation src=engage", 1, true) then
+				skips = skips + 1
+			end
+		end
+		T.eq(skips, 1, "one skip line in 2s (at most every 10s)")
 	end)
 end)
 
