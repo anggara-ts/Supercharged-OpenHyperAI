@@ -3146,12 +3146,15 @@ end
 -- stayed in push mode at the tower; Dire's TA, Zeus and Spirit Breaker died at 20:50-21:05 after their drops, Huskar
 -- in push_mid at hp 0.14 13s after his t=1361 drop) the push desire stays under PushRules.FINISH_DROP_OUT_CAP for
 -- PushRules.FINISH_DROP_OUT_SECONDS on every lane, so the bot leaves the tower's fight. Line (once per drop):
--- [SHy-PUSH] finish-drop-out why= lane= desire= left= hp=.
+-- [SHy-PUSH] finish-drop-out why= lane= desire= left= hp=. Printed also when the desire is already at or under the cap
+-- (game 107 fix A.2: the line was lost when the gate had already set the push to 0, so a drop-out could not be told
+-- from a missing one); then desire= shows the desire kept.
 local function FinishDropOutDesire(bot, lane, desire)
 	local now = DotaTime()
-	if now >= (bot._finishDropOutUntil or -999) or desire <= PushRules.FINISH_DROP_OUT_CAP then
+	if now >= (bot._finishDropOutUntil or -999) then
 		return desire
 	end
+	local capped = math.min(desire, PushRules.FINISH_DROP_OUT_CAP)
 	if not bot._finishDropOutLogged and not Fu.IsMeepoClone(bot) then
 		bot._finishDropOutLogged = true
 		pcall(
@@ -3163,13 +3166,13 @@ local function FinishDropOutDesire(bot, lane, desire)
 				tostring(bot._finishDropOutWhy),
 				tostring(lane),
 				desire,
-				PushRules.FINISH_DROP_OUT_CAP,
+				capped,
 				bot._finishDropOutUntil - now,
 				Fu.GetHP(bot)
 			)
 		)
 	end
-	return PushRules.FINISH_DROP_OUT_CAP
+	return capped
 end
 -- Backdoor protection alone (not the Glyph): Push.HasBackdoorProtect counts both.
 function Push.HasBackdoorOnly(building)
