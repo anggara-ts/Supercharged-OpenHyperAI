@@ -112,15 +112,22 @@ function KiteRules.StepTurnSeconds(bx, by, ex, ey, tx, ty, unitName)
 	return LastHitRules.TurnTime(angle, LastHitRules.TurnRate(unitName))
 end
 
+-- Extra seconds beyond the turn back (#72 game 108 fix). LastHitRules.TurnTime is a lower bound (the turn ramps up;
+-- last_hit_rules.lua), and the move order's start/stop needs room the x2 early margin alone did not cover. Game 108:
+-- late-attack 12 of 41 steps (~29%), late-due 14 of 41 (~34%), 37 of 41 early; window-attack late= under 0.05 but the
+-- release still missed due + LATE_DUE_SLACK. Used in StepWindowEnd (attack order / cycle end earlier) and FitEarlyStep.
+KiteRules.FIT_MARGIN = 0.1
+
 -- The early step (#72 game 105): a step in the backswing right after the release (since < point + BUF, the part the
 -- window before game 104's fix refused) doubled the steps (33 to 74) and raised the late attacks (2 to 14). It is
--- taken only when the walk, counted twice, plus the turn back to the target ends before the next wind-up may start:
--- step seconds * 2 + turn <= timeLeft (the plan of the game 105 review; KiteRules.Step ends inside range, so no walk
--- back is needed: the second walk is a margin for the move order's start and stop). timeLeft: the window's end less
--- the time since the release. Returns the step cut to what fits, or nil when that is under MIN_STEP. A step later in
--- the window (not early) fits its walk once in the step's window (KiteRules.FitStep, game 107 fix).
+-- taken only when the walk, counted twice, plus the turn back to the target and FIT_MARGIN ends before the next
+-- wind-up may start: step seconds * 2 + turn + FIT_MARGIN <= timeLeft (the plan of the game 105 review; KiteRules.Step
+-- ends inside range, so no walk back is needed: the second walk is a margin for the move order's start and stop).
+-- timeLeft: the window's end less the time since the release. Returns the step cut to what fits, or nil when that is
+-- under MIN_STEP. A step later in the window (not early) fits its walk once in the step's window (KiteRules.FitStep,
+-- game 107 fix).
 function KiteRules.FitEarlyStep(step, moveSpeed, timeLeft, turnSeconds)
-	local walk = (timeLeft - (turnSeconds or 0)) / 2
+	local walk = (timeLeft - (turnSeconds or 0) - KiteRules.FIT_MARGIN) / 2
 	local reach = math.max(0, walk) * math.max(100, moveSpeed)
 	if reach < KiteRules.MIN_STEP then
 		return nil
@@ -131,18 +138,19 @@ end
 -- The window's end for one step (#72 game 106 fix): KiteRules.Window ends when the next wind-up may start, but after
 -- a step the bot faces away and has to turn back to the target before that wind-up (game 106: late-attack 12 of 88
 -- steps, late-due 28 of 88; Viper 9 of 26 with only 3 early steps, so the late ones were the later steps). The window
--- of a step ends turnSeconds (KiteRules.StepTurnSeconds) earlier: no step starts after it, the cycle's step stops
--- there and the attack order goes there.
+-- of a step ends turnSeconds (KiteRules.StepTurnSeconds) + FIT_MARGIN earlier (game 108: turn alone still left
+-- late-due high on early steps): no step starts after it, the cycle's step stops there and the attack order goes there.
 function KiteRules.StepWindowEnd(to, turnSeconds)
-	return to - math.max(0, turnSeconds or 0)
+	return to - math.max(0, turnSeconds or 0) - KiteRules.FIT_MARGIN
 end
 
 -- Every step fits its window (#72 game 107 fix: late-attack 11 of 60 steps, late-due 21 of 60; Viper late-due 9 of 11).
 -- Before, only the early step was cut to the time left (KiteRules.FitEarlyStep); a later step kept KiteRules.Step's
 -- length, up to MAX_STEP: Viper's were 250 at since=0.36-0.38 with the window ending at 0.59-0.65 less a 0.15 turn, so
 -- the walk alone (about 0.8 s at 300 speed) ran past the next wind-up. timeLeft: the step's window end
--- (KiteRules.StepWindowEnd) less the time since the release. Returns the step cut to what the bot walks in that time,
--- or nil when that is under MIN_STEP (no-step=fit; the chase step's no-step=no-time).
+-- (KiteRules.StepWindowEnd, which already reserves the turn and FIT_MARGIN) less the time since the release. Returns
+-- the step cut to what the bot walks in that time, or nil when that is under MIN_STEP (no-step=fit; the chase step's
+-- no-step=no-time).
 function KiteRules.FitStep(step, moveSpeed, timeLeft)
 	local reach = math.max(0, timeLeft) * math.max(100, moveSpeed)
 	if reach < KiteRules.MIN_STEP then

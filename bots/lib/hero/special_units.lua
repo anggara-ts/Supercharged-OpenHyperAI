@@ -1266,17 +1266,19 @@ function X.KiteStep(unit, attacker, target, kind)
 	-- The turn back to the target at the step's end (every step, game 106 fix; before, only the early step read it).
 	-- Cutting the step keeps its heading, so the turn stays the same.
 	local turn = KiteRules.StepTurnSeconds(here.x, here.y, endX, endY, targetAt.x, targetAt.y, unit:GetUnitName())
-	-- The step's window ends the turn back earlier (#72 game 106 fix: late-attack 12 of 88 steps, late-due 28 of 88,
-	-- Viper 9 of 26 with only 3 early steps): no step after that, it counts as no-step=turn (not a baseline sample).
+	-- The step's window ends the turn back + FIT_MARGIN earlier (#72 game 106 / 108 fix: late-attack 12 of 88 then
+	-- 12 of 41; turn alone was not enough on early steps): no step after that, it counts as no-step=turn (not a
+	-- baseline sample).
 	local windowEnd = KiteRules.StepWindowEnd(to, turn)
 	if since > windowEnd then
 		KiteSample(unit, attacker, kind, false, "turn")
 		return false
 	end
 	-- Every step is cut to what fits before the next wind-up. The early step (in the backswing right after the release)
-	-- fits its walk twice and the turn (KiteRules.FitEarlyStep, game 105); else no step yet. A later step fits its walk
-	-- in the step's window (KiteRules.FitStep, #72 game 107 fix: late-due 21 of 60 steps, Viper 9 of 11, his 250 steps
-	-- at since=0.36-0.38 had 0.1-0.15 s left); under MIN_STEP it is no-step=fit (not a baseline sample).
+	-- fits its walk twice, the turn and FIT_MARGIN (KiteRules.FitEarlyStep, game 105 / 108); else no step yet. A later
+	-- step fits its walk in the step's window (KiteRules.FitStep, #72 game 107 fix: late-due 21 of 60 steps, Viper 9 of
+	-- 11, his 250 steps at since=0.36-0.38 had 0.1-0.15 s left); under MIN_STEP it is no-step=fit (not a baseline
+	-- sample).
 	local fullStep = step
 	local fitted
 	if early then

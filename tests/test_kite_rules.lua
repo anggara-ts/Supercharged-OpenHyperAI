@@ -171,8 +171,10 @@ T.test("kite hook: a step right after the release, inside the old window's wind-
 		"window from the release: " .. tostring(line)
 	)
 	T.ok(string.find(line or "", "early=yes", 1, true) ~= nil, "early=yes: " .. tostring(line))
-	-- #72 game 105: 0.8s left to the window's end, no turn (the target is ahead), 300 speed: cut to 0.8 / 2 * 300
-	T.near(moves[1].x - bot:GetLocation().x, 120, 1e-6, "the early step cut to what fits: 120 east")
+	-- #72 game 105 / 108: 0.8s left to the window's end, no turn (the target is ahead), 300 speed: cut to
+	-- (0.8 - FIT_MARGIN) / 2 * 300
+	local R = require(GetScriptDirectory() .. "/lib/systems/kite_rules")
+	T.near(moves[1].x - bot:GetLocation().x, (0.8 - R.FIT_MARGIN) / 2 * 300, 1e-6, "the early step cut to what fits")
 end)
 
 T.test("kite hook: no early step when the walk and the turn do not fit (#72 game 105)", function()
@@ -195,13 +197,14 @@ T.test("kite hook: no early step when the walk and the turn do not fit (#72 game
 	T.eq(#moves, 0, "no move order")
 end)
 
-T.test("kite: the early step fits the walk twice and the turn before the next wind-up (#72 game 105)", function()
+T.test("kite: the early step fits the walk twice and the turn before the next wind-up (#72 game 105 / 108)", function()
 	local R = rules()
-	-- 0.8s left, no turn, 300 speed: 0.8 / 2 * 300 = 120.
-	T.near(R.FitEarlyStep(250, 300, 0.8, 0), 120, 1e-9, "cut to what fits")
+	local margin = R.FIT_MARGIN
+	-- 0.8s left, no turn, 300 speed: (0.8 - FIT_MARGIN) / 2 * 300.
+	T.near(R.FitEarlyStep(250, 300, 0.8, 0), (0.8 - margin) / 2 * 300, 1e-9, "cut to what fits")
 	T.near(R.FitEarlyStep(100, 300, 0.8, 0), 100, 1e-9, "a short step stays")
-	T.near(R.FitEarlyStep(250, 300, 0.8, 0.15), (0.8 - 0.15) / 2 * 300, 1e-9, "the turn counts")
-	T.eq(R.FitEarlyStep(250, 300, 0.45, 0.1), nil, "52 units: no early step")
+	T.near(R.FitEarlyStep(250, 300, 0.8, 0.15), (0.8 - 0.15 - margin) / 2 * 300, 1e-9, "the turn and margin count")
+	T.eq(R.FitEarlyStep(250, 300, 0.45, 0.1), nil, "under MIN_STEP: no early step")
 	-- A step east with the target west of its end: a 180 degree turn at the base rate 0.6, after 11.5 degrees.
 	T.near(
 		R.StepTurnSeconds(0, 0, 100, 0, -300, 0, "npc_dota_hero_lina"),
@@ -225,42 +228,47 @@ T.test("kite: the window-end attack and the late-due count (#72 game 105)", func
 	T.eq(R.LateDue(9, 10, 8.5), true, "no attack since the step")
 end)
 
-T.test("kite hook: one step per attack cycle, then the attack order at the window's end (#72 game 105)", function()
-	local bot, SpecialUnits, attacker, target, moves = kiteScene("npc_dota_neutral_kobold", TEAM_NEUTRAL)
-	bot.GetNearbyNeutralCreeps = function()
-		return { attacker }
+T.test(
+	"kite hook: one step per attack cycle, then the attack order at the window's end (#72 game 105 / 108)",
+	function()
+		local bot, SpecialUnits, attacker, target, moves = kiteScene("npc_dota_neutral_kobold", TEAM_NEUTRAL)
+		bot.GetNearbyNeutralCreeps = function()
+			return { attacker }
+		end
+		local R = require(GetScriptDirectory() .. "/lib/systems/kite_rules")
+		-- Released 0.8s ago (window 0.1 .. 1.1): the step's window ends at the release + 1.1 - FIT_MARGIN.
+		local release = GameTime() - 0.8
+		bot.GetLastAttackTime = function()
+			return release
+		end
+		T.eq(SpecialUnits.TryKiteInAttack(bot), true, "stepped")
+		local first = moves[1]
+		local windowEnd = 1.1 - R.FIT_MARGIN
+		T.stub.time = T.stub.time + 0.05
+		T.eq(SpecialUnits.TryKiteInAttack(bot), true, "the same step goes on")
+		T.eq(#moves, 2, "one more move order")
+		T.near(moves[2].x, first.x, 1e-6, "to the same end point, not a new step from here")
+		bot._loc = first
+		T.stub.time = T.stub.time + 0.05
+		T.eq(SpecialUnits.TryKiteInAttack(bot), false, "at the end: no second step in this cycle")
+		T.eq(#moves, 2, "no new move order")
+		local attacks = {}
+		bot.Action_AttackUnit = function(_, unit)
+			attacks[#attacks + 1] = unit
+		end
+		bot.GetAttackTarget = function()
+			return nil
+		end
+		-- The window ends with no attack of ours released since the step: the attack order again, once.
+		T.stub.time = T.stub.time + (windowEnd - 0.9) + 0.01
+		T.eq(SpecialUnits.TryKiteInAttack(bot), true, "the attack order")
+		T.eq(attacks[1], target, "on the same target")
+		T.ok(printedWith("window-attack kind=jungle") ~= nil, "the window-attack line")
+		T.stub.time = T.stub.time + 1 / 30
+		SpecialUnits.TryKiteInAttack(bot)
+		T.eq(#attacks, 1, "once")
 	end
-	-- Released 0.8s ago (window 0.1 .. 1.1): a step of the old window, ends at the release + 1.1.
-	local release = GameTime() - 0.8
-	bot.GetLastAttackTime = function()
-		return release
-	end
-	T.eq(SpecialUnits.TryKiteInAttack(bot), true, "stepped")
-	local first = moves[1]
-	T.stub.time = T.stub.time + 0.1
-	T.eq(SpecialUnits.TryKiteInAttack(bot), true, "the same step goes on")
-	T.eq(#moves, 2, "one more move order")
-	T.near(moves[2].x, first.x, 1e-6, "to the same end point, not a new step from here")
-	bot._loc = first
-	T.stub.time = T.stub.time + 0.1
-	T.eq(SpecialUnits.TryKiteInAttack(bot), false, "at the end: no second step in this cycle")
-	T.eq(#moves, 2, "no new move order")
-	local attacks = {}
-	bot.Action_AttackUnit = function(_, unit)
-		attacks[#attacks + 1] = unit
-	end
-	bot.GetAttackTarget = function()
-		return nil
-	end
-	-- The window ends with no attack of ours released since the step: the attack order again, once.
-	T.stub.time = T.stub.time + 0.15
-	T.eq(SpecialUnits.TryKiteInAttack(bot), true, "the attack order")
-	T.eq(attacks[1], target, "on the same target")
-	T.ok(printedWith("window-attack kind=jungle") ~= nil, "the window-attack line")
-	T.stub.time = T.stub.time + 1 / 30
-	SpecialUnits.TryKiteInAttack(bot)
-	T.eq(#attacks, 1, "once")
-end)
+)
 
 T.test("kite hook: a step at the release itself waits for BUF", function()
 	local bot, SpecialUnits, attacker, _, moves = kiteScene("npc_dota_neutral_kobold", TEAM_NEUTRAL)
@@ -642,18 +650,27 @@ T.test("chase step is off in the game: no chase step toward a running hero", fun
 	T.eq(#moves, 0, "no move order")
 end)
 
--- #72 game 106: late-attack 12 of 88 steps and late-due 28 of 88; Viper 9 of 26 with only 3 early steps. The window
--- ended when the next wind-up may start, but after a step the bot still has to turn back to the target.
-T.test("kite: the step's window ends the turn back earlier, and no step leaves the target (#72 game 106)", function()
-	local R = rules()
-	T.near(R.StepWindowEnd(1.1, 0.15), 0.95, 1e-9, "the turn comes off the window's end")
-	T.near(R.StepWindowEnd(1.1, 0), 1.1, 1e-9, "target ahead: no turn")
-	T.near(R.StepWindowEnd(1.1, nil), 1.1, 1e-9, "no turn given")
-	-- Range 600, hulls 24 + 24: in range up to 648 between the centres.
-	T.eq(R.TargetLeavesRange(0, 0, 640, 0, 600, 24, 24), false, "640 away: still in range")
-	T.eq(R.TargetLeavesRange(0, 0, 0, 700, 600, 24, 24), true, "700 away: out of range")
-	T.eq(R.NOT_BASELINE.turn, true, "a step too late for the turn is not a baseline sample")
-end)
+-- #72 game 106 / 108: late-attack 12 of 88 then 12 of 41; Viper 9 of 26 with only 3 early steps. The window ended
+-- when the next wind-up may start, but after a step the bot still has to turn back to the target; FIT_MARGIN covers
+-- the turn ramp and move start/stop.
+T.test(
+	"kite: the step's window ends the turn back earlier, and no step leaves the target (#72 game 106 / 108)",
+	function()
+		local R = rules()
+		T.near(
+			R.StepWindowEnd(1.1, 0.15),
+			0.95 - R.FIT_MARGIN,
+			1e-9,
+			"the turn and FIT_MARGIN come off the window's end"
+		)
+		T.near(R.StepWindowEnd(1.1, 0), 1.1 - R.FIT_MARGIN, 1e-9, "target ahead: FIT_MARGIN only")
+		T.near(R.StepWindowEnd(1.1, nil), 1.1 - R.FIT_MARGIN, 1e-9, "no turn given: FIT_MARGIN only")
+		-- Range 600, hulls 24 + 24: in range up to 648 between the centres.
+		T.eq(R.TargetLeavesRange(0, 0, 640, 0, 600, 24, 24), false, "640 away: still in range")
+		T.eq(R.TargetLeavesRange(0, 0, 0, 700, 600, 24, 24), true, "700 away: out of range")
+		T.eq(R.NOT_BASELINE.turn, true, "a step too late for the turn is not a baseline sample")
+	end
+)
 
 -- A melee neutral on us that is also our attack target: the step goes away from him, so the bot turns back 180.
 local function turnScene()
@@ -689,19 +706,20 @@ T.test(
 	"kite hook: the attack order goes at the window's end less the turn, the step stops there (#72 game 106)",
 	function()
 		local bot, SpecialUnits, attacker, moves, turn = turnScene()
-		-- 0.65 after the release (not early: point 0.5 + BUF): 0.30 s of the step's window left, a 91 step (game 107 fix:
-		-- at 0.8 only 0.15 s are left, under MIN_STEP).
+		-- 0.65 after the release (not early: point 0.5 + BUF). With FIT_MARGIN the step's window left is
+		-- 1.1 - turn - FIT_MARGIN - 0.65 (at 0.8 that is under MIN_STEP).
 		local release = GameTime() - 0.65
 		bot.GetLastAttackTime = function()
 			return release
 		end
+		local R = require(GetScriptDirectory() .. "/lib/systems/kite_rules")
 		T.eq(SpecialUnits.TryKiteInAttack(bot), true, "stepped")
 		T.ok(moves[1].x > bot:GetLocation().x, "away from him")
 		T.near(
 			bot._kiteWindowAttack.at,
-			release + 1.1 - turn,
+			release + 1.1 - turn - R.FIT_MARGIN,
 			1e-6,
-			"the attack order at the window's end less the turn"
+			"the attack order at the window's end less the turn and FIT_MARGIN"
 		)
 		local line = printedWith("kind=jungle")
 		T.ok(line ~= nil and string.find(line, "turn=0.15", 1, true) ~= nil, "from line turn=: " .. tostring(line))
@@ -714,7 +732,7 @@ T.test(
 			return nil
 		end
 		-- (GameTime() is the stub's time + 90)
-		T.stub.time = T.stub.time + (1.1 - turn - 0.65) + 0.01
+		T.stub.time = T.stub.time + (1.1 - turn - R.FIT_MARGIN - 0.65) + 0.01
 		T.eq(SpecialUnits.TryKiteInAttack(bot), true, "the attack order")
 		T.eq(attacks[1], attacker, "on him")
 		T.stub.time = T.stub.time + 1 / 30
@@ -811,12 +829,14 @@ T.test("chase hook: an open baseline sample does not swallow the step's result",
 	T.eq(bot._kitePending.stepped, true, "a step")
 end)
 
--- #72 game 107: late-attack 11 of 60 steps, late-due 21 of 60; Viper late-due 9 of 11. Only the early step was cut to
--- the time left; Viper's later steps were 250 at since=0.36-0.38 with the window ending at 0.59-0.65 less a 0.15 turn.
-T.test("kite: every step fits the step's window (#72 game 107)", function()
+-- #72 game 107 / 108: late-attack 11 of 60 then 12 of 41; Viper late-due 9 of 11. Only the early step was cut to the
+-- time left; Viper's later steps were 250 at since=0.36-0.38 with the window ending at 0.59-0.65 less a 0.15 turn.
+-- Game 108: StepWindowEnd also reserves FIT_MARGIN so the attack order and the walk leave room for the turn ramp.
+T.test("kite: every step fits the step's window (#72 game 107 / 108)", function()
 	local R = rules()
-	-- Viper-like: window end 0.62 less a 0.15 turn, 0.37 after the release, 300 speed: 0.10 s, 30 units.
-	T.eq(R.FitStep(250, 300, R.StepWindowEnd(0.62, 0.15) - 0.37), nil, "30 units: no step")
+	-- Viper-like: window end 0.62 less a 0.15 turn and FIT_MARGIN, 0.37 after the release: under MIN_STEP.
+	T.eq(R.FitStep(250, 300, R.StepWindowEnd(0.62, 0.15) - 0.37), nil, "under MIN_STEP: no step")
+	T.near(R.StepWindowEnd(0.62, 0.15), 0.62 - 0.15 - R.FIT_MARGIN, 1e-9, "window end less turn and FIT_MARGIN")
 	T.near(R.FitStep(250, 300, 0.3), 90, 1e-9, "cut to 0.3 s of walking")
 	T.eq(R.FitStep(80, 300, 0.5), 80, "a short step stays")
 	T.eq(R.FitStep(250, 300, -0.1), nil, "window over")
@@ -824,17 +844,22 @@ T.test("kite: every step fits the step's window (#72 game 107)", function()
 	T.eq(R.NOT_BASELINE.fit, true, "a step with no time left is not a baseline sample")
 end)
 
-T.test("kite hook: a later step is cut to its window; none when under MIN_STEP (#72 game 107)", function()
+T.test("kite hook: a later step is cut to its window; none when under MIN_STEP (#72 game 107 / 108)", function()
 	local bot, SpecialUnits, attacker, _, moves = kiteScene("npc_dota_neutral_kobold", TEAM_NEUTRAL)
 	bot.GetNearbyNeutralCreeps = function()
 		return { attacker }
 	end
-	-- 0.8 after the release (window 0.1 .. 1.1, the target ahead: no turn): 0.3 s left at 300 speed, 90 of the 250.
+	local R = require(GetScriptDirectory() .. "/lib/systems/kite_rules")
+	-- 0.8 after the release (window 0.1 .. 1.1, the target ahead: no turn): left = 0.3 - FIT_MARGIN at 300 speed.
+	local left = 0.3 - R.FIT_MARGIN
 	T.eq(SpecialUnits.TryKiteInAttack(bot), true, "stepped")
-	T.near(moves[1].x - bot:GetLocation().x, 90, 1e-6, "cut to 90 east")
+	T.near(moves[1].x - bot:GetLocation().x, left * 300, 1e-6, "cut to what fits in left")
 	local line = printedWith("kind=jungle")
-	T.ok(string.find(line or "", "full=250 left=0.30", 1, true) ~= nil, "from line full= left=: " .. tostring(line))
-	-- The next cycle 1.0 after its release: 0.1 s left, 30 units: no step, no-step=fit, no baseline sample.
+	T.ok(
+		string.find(line or "", string.format("full=250 left=%.2f", left), 1, true) ~= nil,
+		"from line full= left=: " .. tostring(line)
+	)
+	-- The next cycle 1.0 after its release: left under MIN_STEP: no step, no-step=fit, no baseline sample.
 	local bot2, SpecialUnits2, attacker2, _, moves2 = kiteScene("npc_dota_neutral_kobold", TEAM_NEUTRAL)
 	bot2.GetNearbyNeutralCreeps = function()
 		return { attacker2 }
