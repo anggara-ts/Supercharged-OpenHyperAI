@@ -88,3 +88,60 @@ T.test("ward goal: back in ward mode after a gap is a new pick, not a change", f
 	local again = Run(Goal, state, "b", 140, 141)
 	T.eq(#again, 1, "a trip to the same spot after a gap prints too")
 end)
+
+-- Pre-horn ward walks past a river power rune (#15, games 106 and 107). Rune points from the game logs (the top power
+-- rune about -1640,1112; the bottom one about 1180,-1205).
+local RUNES = { { -1640, 1112 }, { 1180, -1205 } }
+
+T.test(
+	"ward goal pre-horn: Zuus's walk from the top jungle to the top-rune mid spot is refused (games 106, 107)",
+	function()
+		local Goal = Load()
+		-- Game 107 t=-19: me=-5437,3855, goal mid-dire-rune -521,901.
+		local why, rune = Goal.PreHornRisk(-19, -5437, 3855, -521, 901, RUNES, 0)
+		T.eq(why, "rune-spot", "the spot is by the top rune")
+		T.eq(rune, 1, "top rune")
+		-- The next spot on the same walk (mid-dire-1) and (12, 257): the walk passes the top rune.
+		T.ok(Goal.PreHornRisk(-19, -5437, 3855, -533, 737, RUNES, 0) ~= nil, "mid-dire-1 refused")
+		T.eq(Goal.PreHornRisk(-19, -5437, 3855, 12, 257, RUNES, 0), "rune-path", "the walk to 12,257 passes the rune")
+	end
+)
+
+T.test("ward goal pre-horn: Dark Willow's walk across the bottom river is refused (game 107)", function()
+	local Goal = Load()
+	-- Game 107 t=-15: me=5498,-3574, goal mid-radiant-1 -300,-909.
+	local why, rune, dist = Goal.PreHornRisk(-15, 5498, -3574, -300, -909, RUNES, 0)
+	T.eq(why, "rune-path", "the walk passes the bottom rune")
+	T.eq(rune, 2, "bottom rune")
+	T.ok(dist < Goal.RUNE_PATH_RADIUS, "within the path radius")
+end)
+
+T.test("ward goal pre-horn: a walk from our base to a mid spot away from the runes is fine", function()
+	local Goal = Load()
+	-- Game 106 t=-42: Dark Willow from me=-1773,-5323 to mid-radiant-1 -300,-909 (planted at -0:26, no fight).
+	T.eq(Goal.PreHornRisk(-42, -1773, -5323, -300, -909, RUNES, 0), nil, "Radiant mid-radiant-1 from base")
+	-- Dire from its base side to mid-dire-2 (488, -100).
+	T.eq(Goal.PreHornRisk(-40, 3500, 2500, 488, -100, RUNES, 0), nil, "Dire mid-dire-2 from the Dire side")
+	-- The first Dire ward in the top jungle (-5862, 3476) from the Dire top shop area.
+	T.eq(Goal.PreHornRisk(-30, -2423, 4716, -5862, 3476, RUNES, 0), nil, "Dire top-jungle ward")
+end)
+
+T.test("ward goal pre-horn: the Radiant spot by the top rune is refused too (mirror)", function()
+	local Goal = Load()
+	T.eq(Goal.PreHornRisk(-30, -1773, -5323, -1223, -1, RUNES, 0), "rune-spot", "mid-radiant-rune")
+end)
+
+T.test("ward goal pre-horn: an ally walking along, or 0:30 reached, lifts the rule", function()
+	local Goal = Load()
+	T.eq(Goal.PreHornRisk(-19, -5437, 3855, -521, 901, RUNES, 1), nil, "an ally with the bot")
+	T.eq(Goal.PreHornRisk(Goal.PRE_HORN_UNTIL, -5437, 3855, -521, 901, RUNES, 0), nil, "0:30")
+	T.ok(Goal.PreHornRisk(Goal.PRE_HORN_UNTIL - 1, -5437, 3855, -521, 901, RUNES, 0) ~= nil, "0:29 still refused")
+	T.eq(Goal.PreHornRisk(-19, -5437, 3855, -521, 901, nil, 0), nil, "no rune points: no rule")
+end)
+
+T.test("ward goal pre-horn: segment distance", function()
+	local Goal = Load()
+	T.near(Goal.SegmentDistance(0, 0, 10, 0, 5, 3), 3, 1e-9, "above the middle")
+	T.near(Goal.SegmentDistance(0, 0, 10, 0, -4, 3), 5, 1e-9, "past the start: to the end point")
+	T.near(Goal.SegmentDistance(0, 0, 0, 0, 3, 4), 5, 1e-9, "a point segment")
+end)

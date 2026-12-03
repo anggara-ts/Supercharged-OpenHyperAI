@@ -117,4 +117,319 @@ function LaneTowerRules.PickBait(dists)
 	return nil
 end
 
+-- Short-range laning (#71, games 099 / 101 / 108): Spirit Breaker (melee pos 4) and Huskar (AttackRange 400, datafeed
+-- hero_id=59) stood at Sniper's ~550 range, walked in late for last hits and denies, and never pulled creep aggro
+-- because those tricks were gated to melee cores only (IsCoreRole and attackRange < 326). Melee matches the laning
+-- split (LaneHarassRules.RANGED_ABOVE = 326). Short-range covers Huskar and other sub-Sniper ranges without pulling
+-- true ranged laners (Viper 575, Sniper 550) into the wave.
+LaneTowerRules.MELEE_RANGE = 326
+LaneTowerRules.SHORT_RANGE = 425
+LaneTowerRules.CLOSE_STANDOFF = 300
+LaneTowerRules.STANDOFF_HP = 0.45
+LaneTowerRules.PULL_HP = 0.6
+
+function LaneTowerRules.IsMelee(attackRange)
+	return (attackRange or 0) <= LaneTowerRules.MELEE_RANGE
+end
+
+function LaneTowerRules.IsShortRange(attackRange)
+	return (attackRange or 0) <= LaneTowerRules.SHORT_RANGE
+end
+
+-- Closer stand-off (300 from the front): any short-range laner (core or support) above STANDOFF_HP when an enemy
+-- laner outranges it. Returns true when LaneStandOff should cap at CLOSE_STANDOFF.
+function LaneTowerRules.CloseStandOff(attackRange, hp, furthestEnemyRange)
+	if (hp or 0) < LaneTowerRules.STANDOFF_HP then
+		return false
+	end
+	if not LaneTowerRules.IsShortRange(attackRange) then
+		return false
+	end
+	return (furthestEnemyRange or 0) > (attackRange or 0)
+end
+
+-- Wait at a soon-to-die enemy creep instead of behind the wave. Same short-range set; no creep aggro on the bot.
+function LaneTowerRules.CreepWaitSpot(attackRange, hp, creepAggroUnsafe)
+	if creepAggroUnsafe then
+		return false
+	end
+	if (hp or 0) < LaneTowerRules.STANDOFF_HP then
+		return false
+	end
+	return LaneTowerRules.IsShortRange(attackRange)
+end
+
+-- Intentional creep-aggro pull: A-click a visible enemy hero so nearby lane creeps turn on us, then step back.
+-- Returns "farm" (melee, any role), "outranged" (short-range and an enemy outranges us), or nil (do not pull).
+function LaneTowerRules.AggroPullWhy(attackRange, hp, furthestEnemyRange)
+	if (hp or 0) < LaneTowerRules.PULL_HP then
+		return nil
+	end
+	if LaneTowerRules.IsMelee(attackRange) then
+		return "farm"
+	end
+	if LaneTowerRules.IsShortRange(attackRange) and (furthestEnemyRange or 0) > (attackRange or 0) then
+		return "outranged"
+	end
+	return nil
+end
+
+-- Drop creep aggro (#71, game 100 4:00-4:26: Dark Willow stood in laning mode while Dire's lane creeps took her from
+-- 98% to 25% HP; no laning line printed and retreat came only at 25%). While enemy lane creeps hit the bot
+-- (RoamRules.CreepAggroWhy: 2+ on it, or one taking more than 15% of its HP in 3s), the laning Think steps it out of
+-- their acquisition range for AGGRO_STEP_TIME seconds, then the wait spot brings it back.
+-- Acquisition ranges, game data: scripts/npc/npc_units.txt in pak01_dir.vpk (7.42), "AttackAcquisitionRange": every
+-- melee and flagbearer lane creep 500, every ranged lane creep 600, the siege creeps (npc_dota_goodguys_siege /
+-- npc_dota_badguys_siege) 800. Lane creeps move at 325 (same file), about a hero's speed: whether a creep keeps chasing
+-- a target that leaves its acquisition range is unverified; the end line (attackers= after the step) measures it.
+LaneTowerRules.AGGRO_ACQUIRE = { melee = 500, flag = 500, ranged = 600, siege = 800 }
+-- The step spot lies this far past every attacker's acquisition range.
+LaneTowerRules.AGGRO_CLEAR_PAD = 50
+-- Step length bounds and increment (the spot is a destination: the step itself ends after AGGRO_STEP_TIME).
+LaneTowerRules.AGGRO_STEP_MIN = 250
+LaneTowerRules.AGGRO_STEP_MAX = 900
+LaneTowerRules.AGGRO_STEP_INC = 50
+LaneTowerRules.AGGRO_STEP_TIME = 2
+-- A spot is safe when it is more than this past every enemy hero's attack range and every enemy tower's reach.
+LaneTowerRules.AGGRO_HAZARD_PAD = 100
+-- A direction "closes on the attackers" when the cosine between it and the way to their centre is above this (about
+-- 78 degrees or less): a step across the lane, perpendicular to them, does not count.
+LaneTowerRules.AGGRO_CLOSING_COS = 0.2
+
+-- Acquisition range of a lane creep kind (LastHitRules.CreepKind); unknown kinds count as ranged.
+function LaneTowerRules.AggroAcquire(kind)
+	return LaneTowerRules.AGGRO_ACQUIRE[kind] or LaneTowerRules.AGGRO_ACQUIRE.ranged
+end
+
+local function dist2(ax, ay, bx, by)
+	local dx, dy = ax - bx, ay - by
+	return math.sqrt(dx * dx + dy * dy)
+end
+
+local function unit(x, y)
+	local len = math.sqrt(x * x + y * y)
+	if len < 1e-6 then
+		return nil
+	end
+	return x / len, y / len
+end
+
+local function rotate(x, y, degrees)
+	local r = math.rad(degrees)
+	local c, s = math.cos(r), math.sin(r)
+	return x * c - y * s, x * s + y * c
+end
+
+-- Where the bot steps to drop creep aggro. All positions are plain { x, y } tables.
+--   bot        the bot's position
+--   home       where "back" is: our lane T1 when it is still behind the bot, else our fountain
+--   attackers  { x, y, acquire } for each enemy lane creep hitting the bot (acquire: AggroAcquire(kind))
+--   hazards    { x, y, range } for each enemy hero (range: his attack range) and enemy tower (range: its reach)
+-- Candidates, in preference order: toward home ("tower"), straight away from the attackers ("away"), and home turned
+-- 45 and 90 degrees either way ("tower+45", "tower-45", "tower+90", "tower-90"). Along each, the step is the shortest
+-- (AGGRO_STEP_MIN..MAX) that puts the spot AGGRO_CLEAR_PAD past every attacker's acquisition range ("cleared"), else
+-- AGGRO_STEP_MAX. A spot is "safe" when every hazard is more than AGGRO_HAZARD_PAD past its range. A direction that
+-- closes on the attackers (toward their centre: creeps on our side of the bot) would walk through them, so it comes
+-- after every direction that does not. Picked, in that order: safe and cleared, else safe, else the one farthest past
+-- the hazards' ranges (no safer direction exists).
+-- Returns { x, y, to, step, cleared, safe, gap, closing } (gap: smallest distance minus range over the hazards, nil:
+-- none), or nil when no direction can be worked out (no home, no attackers).
+function LaneTowerRules.AggroStepSpot(bot, home, attackers, hazards)
+	if bot == nil or home == nil or attackers == nil or #attackers == 0 then
+		return nil
+	end
+	local candidates = {}
+	local hx, hy = unit(home.x - bot.x, home.y - bot.y)
+	local ax, ay = 0, 0
+	for _, attacker in ipairs(attackers) do
+		ax, ay = ax + attacker.x, ay + attacker.y
+	end
+	local awayX, awayY = unit(bot.x - ax / #attackers, bot.y - ay / #attackers)
+	if hx ~= nil then
+		candidates[#candidates + 1] = { to = "tower", x = hx, y = hy }
+	end
+	if awayX ~= nil then
+		candidates[#candidates + 1] = { to = "away", x = awayX, y = awayY }
+	end
+	if hx ~= nil then
+		local px, py = rotate(hx, hy, 45)
+		candidates[#candidates + 1] = { to = "tower+45", x = px, y = py }
+		local mx, my = rotate(hx, hy, -45)
+		candidates[#candidates + 1] = { to = "tower-45", x = mx, y = my }
+		local qx, qy = rotate(hx, hy, 90)
+		candidates[#candidates + 1] = { to = "tower+90", x = qx, y = qy }
+		local nx, ny = rotate(hx, hy, -90)
+		candidates[#candidates + 1] = { to = "tower-90", x = nx, y = ny }
+	end
+	if #candidates == 0 then
+		return nil
+	end
+	local options = {}
+	for _, dir in ipairs(candidates) do
+		local step, cleared = LaneTowerRules.AGGRO_STEP_MAX, false
+		local s = LaneTowerRules.AGGRO_STEP_MIN
+		while s <= LaneTowerRules.AGGRO_STEP_MAX do
+			local sx, sy = bot.x + dir.x * s, bot.y + dir.y * s
+			local clear = true
+			for _, attacker in ipairs(attackers) do
+				local need = (attacker.acquire or LaneTowerRules.AggroAcquire(nil)) + LaneTowerRules.AGGRO_CLEAR_PAD
+				if dist2(sx, sy, attacker.x, attacker.y) < need then
+					clear = false
+					break
+				end
+			end
+			if clear then
+				step, cleared = s, true
+				break
+			end
+			s = s + LaneTowerRules.AGGRO_STEP_INC
+		end
+		local sx, sy = bot.x + dir.x * step, bot.y + dir.y * step
+		local gap = nil
+		for _, hazard in ipairs(hazards or {}) do
+			local g = dist2(sx, sy, hazard.x, hazard.y) - (hazard.range or 0)
+			if gap == nil or g < gap then
+				gap = g
+			end
+		end
+		options[#options + 1] = {
+			x = sx,
+			y = sy,
+			to = dir.to,
+			step = step,
+			cleared = cleared,
+			safe = gap == nil or gap > LaneTowerRules.AGGRO_HAZARD_PAD,
+			gap = gap,
+			closing = awayX ~= nil and -(dir.x * awayX + dir.y * awayY) > LaneTowerRules.AGGRO_CLOSING_COS,
+		}
+	end
+	for _, closing in ipairs({ false, true }) do
+		for _, option in ipairs(options) do
+			if option.closing == closing and option.safe and option.cleared then
+				return option
+			end
+		end
+		for _, option in ipairs(options) do
+			if option.closing == closing and option.safe then
+				return option
+			end
+		end
+	end
+	local best = nil
+	for _, closing in ipairs({ false, true }) do
+		for _, option in ipairs(options) do
+			if option.closing == closing and (best == nil or (option.gap or math.huge) > (best.gap or math.huge)) then
+				best = option
+			end
+		end
+		if best ~= nil then
+			return best
+		end
+	end
+	return options[1]
+end
+
+-- Should the laning Think start a creep-aggro step this think?
+--   why          RoamRules.CreepAggroWhy for this frame ("attackers" / "damage" / nil)
+--   deliberate   the bot took the aggro on purpose and already steps back on its own (harass-and-reset, aggro pull)
+function LaneTowerRules.AggroStepStart(why, deliberate)
+	return why ~= nil and not deliberate
+end
+
+-- Cores step less (game 101, #223 item 14): Templar Assassin made 18 creep-aggro-steps in 10 minutes, several at HP
+-- 0.91-0.95 and one every 2s at t=269-273 and t=462-473, and had 17 last hits at 10:00 (35-37 in games before the
+-- step); Death Prophet 11 steps, 21 last hits. A pos 1-3 bot now steps only
+--   - under AGGRO_CORE_HP, or when AGGRO_CORE_ATTACKERS or more lane creeps hit it, or when the creeps took
+--     AGGRO_CORE_LOSS of its max HP in the last AGGRO_LOSS_WINDOW s (at any HP);
+--   - AGGRO_STEP_GAP s or more after its last step started;
+--   - not while its last-hit swing is about to go out (lastHitIn = 0: a wind-up running or a release decided, once
+--     per creep, AggroLhGrace).
+-- Game 102 (7:28-7:38): Sniper stood about 10s under the Dire wave, 0.97 to 0.83 HP: the 75% gate skipped the step
+-- with 4 creeps on him (why=hp at 0.97, loss 0.03), and a hold after a cancelled swing read as "a last hit due"
+-- (why=last-hit lhIn=0.0). So 3+ creeps or 5% in 3s now step at any HP, and a hold is no longer a due hit.
+-- Supports (pos 4-5) keep the plain rule (Dark Willow in game 100 lost 98% to 25% to creeps with no step).
+LaneTowerRules.AGGRO_CORE_HP = 0.75
+LaneTowerRules.AGGRO_CORE_LOSS = 0.05
+LaneTowerRules.AGGRO_CORE_ATTACKERS = 3
+LaneTowerRules.AGGRO_LOSS_WINDOW = 3
+LaneTowerRules.AGGRO_STEP_GAP = 6
+LaneTowerRules.AGGRO_LH_DUE = 1
+-- Game 103 (#223 item 21, 3:48-3:55): Templar Assassin stood in the wave with 2 creeps on her and no attack for 11.7s
+-- (cancel since=11.67) while the gate skipped the step (why=hp at 1.00 and 0.96, loss 0.04). A core that is not
+-- attacking gains nothing by staying: with AGGRO_IDLE_ATTACKERS or more creeps on it and no attack for
+-- AGGRO_IDLE_SECONDS, it steps at any HP. The AGGRO_STEP_GAP and a last-hit swing going out still hold it (a step
+-- is itself time without an attack: without the gap it would step again at once, the game 101 pattern).
+LaneTowerRules.AGGRO_IDLE_ATTACKERS = 1
+LaneTowerRules.AGGRO_IDLE_SECONDS = 5
+-- s: { pos, hp (ratio), loss (share of max HP lost to creeps in the window), attackers (enemy lane creeps hitting
+-- it), sinceStep (seconds since the last step started, nil: none), lastHitIn (seconds until a due last hit, nil:
+-- none), sinceAttack (seconds since its last attack went out, nil: unknown) }. Returns true (and "idle" when the idle
+-- rule let it through), or false and why ("hp" | "gap" | "last-hit").
+function LaneTowerRules.AggroStepCoreGate(s)
+	if (s.pos or 5) > 3 then
+		return true
+	end
+	local idle = (s.attackers or 0) >= LaneTowerRules.AGGRO_IDLE_ATTACKERS
+		and (s.sinceAttack or 0) >= LaneTowerRules.AGGRO_IDLE_SECONDS
+	if
+		not idle
+		and (s.hp or 1) >= LaneTowerRules.AGGRO_CORE_HP
+		and (s.loss or 0) < LaneTowerRules.AGGRO_CORE_LOSS
+		and (s.attackers or 0) < LaneTowerRules.AGGRO_CORE_ATTACKERS
+	then
+		return false, "hp"
+	end
+	if s.sinceStep ~= nil and s.sinceStep < LaneTowerRules.AGGRO_STEP_GAP then
+		return false, "gap"
+	end
+	if s.lastHitIn ~= nil and s.lastHitIn <= LaneTowerRules.AGGRO_LH_DUE then
+		return false, "last-hit"
+	end
+	if idle then
+		return true, "idle"
+	end
+	return true
+end
+
+-- The last-hit exemption, once per creep (game 102, #223): a core's step waits for its own last-hit swing only while
+-- that swing is really going out (a wind-up running or its release decided, never a hold after a cancel), and only
+-- for the first swing on a creep: the timing cancelled the same last hit again and again for 10s (since=10.20 why=
+-- survives) and every swing would have kept him in the wave. grace: the memory of earlier answers (creep -> the first
+-- exempted swing's id, size = entries; nil at first), one entry per creep so two creeps taking turns do not reset
+-- each other; it starts over after AGGRO_GRACE_KEEP creeps. creep: the creep of the swing going out now (nil: none);
+-- swing: that swing's id (its wind-up start). Returns exempt, the grace to keep.
+LaneTowerRules.AGGRO_GRACE_KEEP = 16
+function LaneTowerRules.AggroLhGrace(grace, creep, swing)
+	grace = grace or { size = 0 }
+	if creep == nil then
+		return false, grace
+	end
+	local first = grace[creep]
+	if first == nil then
+		if grace.size >= LaneTowerRules.AGGRO_GRACE_KEEP then
+			grace = { size = 0 }
+		end
+		grace[creep] = swing
+		grace.size = grace.size + 1
+		return true, grace
+	end
+	return first == swing, grace
+end
+
+-- The creeps' share of max HP taken in the last AGGRO_LOSS_WINDOW s: samples { t, hp } oldest first, the newest now;
+-- the highest HP in the window minus the HP now, over maxHp (0 when it rose).
+function LaneTowerRules.AggroLoss(samples, now, maxHp)
+	local last = samples[#samples]
+	if last == nil then
+		return 0
+	end
+	local top = last.hp
+	for _, sample in ipairs(samples) do
+		if now - sample.t <= LaneTowerRules.AGGRO_LOSS_WINDOW and sample.hp > top then
+			top = sample.hp
+		end
+	end
+	return math.max(0, top - last.hp) / math.max(1, maxHp or 1)
+end
+
 return LaneTowerRules
