@@ -1501,3 +1501,28 @@ T.test("enemy Aegis likely: a kill within the Aegis's time and no Aegis of ours 
 	T.ok(not R.EnemyAegisLikely(1439, 1745, false, nil), "expired")
 	T.ok(not R.EnemyAegisLikely(0, 100, false, nil), "never killed")
 end)
+
+T.test("gather act: the creep hit last stays the target when its creep turns away (game 107 fix A.4)", function()
+	local R = rules()
+	-- Game 107 19:22: Dark Willow `act=creeps why=hit attackers=1`, then the creep turned to our wave.
+	local s = { heroesNear = 0, creepsOnMe = 0, underTower = false, hp = 0.97, toDie = 99, latched = true }
+	T.eq(pair(R.GatherAct(s)), "creeps/latch", "no creep on her, the latched one still near: hit it on")
+	s.hp = 0.3
+	T.eq(pair(R.GatherAct(s)), "nil/none", "too hurt: no latch")
+	s.hp, s.waitAge = 0.97, 1
+	T.eq(pair(R.GatherAct(s)), "wait/hold", "a hold running comes first")
+	s.waitAge, s.spotHolding = nil, true
+	T.eq(pair(R.GatherAct(s)), "wait/spot", "a held spot comes first")
+	s.spotHolding, s.heroesNear = false, 1
+	T.eq(pair(R.GatherAct(s)), "nil/heroes", "an enemy hero near: the push's hero rules")
+	s.heroesNear, s.creepsOnMe = 0, 2
+	T.eq(pair(R.GatherAct(s)), "creeps/hit", "creeps on her: hit as before")
+end)
+
+T.test("gather act: the step-out block skips no wait under a tower or too hurt (game 107 fix A.4)", function()
+	local R = rules()
+	T.ok(not R.GatherSpotBlocks("tower"), "under a tower: steps out")
+	T.ok(not R.GatherSpotBlocks("low"), "too hurt: steps out")
+	T.ok(R.GatherSpotBlocks("no-target"), "no target: blocked")
+	T.ok(R.GatherSpotBlocks("hold"), "a hold: blocked")
+end)

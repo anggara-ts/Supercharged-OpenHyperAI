@@ -1099,6 +1099,13 @@ PushRules.GATHER_CREEP_MIN_HP = 0.35
 PushRules.GATHER_CREEP_MIN_SECONDS = 6
 PushRules.GATHER_CREEP_RESUME_SECONDS = 9
 PushRules.GATHER_WAIT_HOLD = 2
+--   latched      (game 107 fix A.4) the creep this bot hit last is still a target: alive, seen, within GATHER_LATCH_RANGE,
+--                outside every enemy tower's reach, for GATHER_LATCH_MAX seconds at most (Push.GatherAct). With no creep
+--                on the bot and no hold running it is hit on ("creeps", "latch") instead of the push's step walking off
+--                and back when its creep turns to our wave (game 107: 4 of the 6 pacing [SHy-STUCK] push lines came
+--                after `act=creeps why=hit`). Not under GATHER_CREEP_MIN_HP. Choices, not game data.
+PushRules.GATHER_LATCH_MAX = 6
+PushRules.GATHER_LATCH_RANGE = 1200
 -- The maintainer's "~1500" less the walk around the camp: the bot stays inside the 1600 the gather counts as at the spot.
 PushRules.GATHER_CAMP_RADIUS = 1000
 function PushRules.GatherAct(s)
@@ -1132,6 +1139,9 @@ function PushRules.GatherAct(s)
 	if s.spotHolding then
 		return "wait", "spot"
 	end
+	if s.latched and (s.hp or 1) >= PushRules.GATHER_CREEP_MIN_HP then
+		return "creeps", "latch"
+	end
 	if s.gathering and s.camp then
 		return "camp", "camp"
 	end
@@ -1143,10 +1153,21 @@ end
 -- enemy creeps stay within GATHER_SPOT_CREEP_RANGE of where it was hit (read from GATHER_SPOT_MIN seconds on), for
 -- GATHER_SPOT_MAX seconds at most; then no new no-target step-out for GATHER_SPOT_BLOCK seconds, so the push's usual
 -- step runs. s: age (seconds since the spot was taken), creepsNearSpot (enemy lane creeps near where it was hit). Returns hold and why: hold | timeout | wave-left. Choices, not game data.
+-- Game 107 fix A.4: every wait takes this spot when it starts (was: only no-target; why=hold walked to another spot
+-- 700 behind wherever the bot stood, so no-target then hold a second later went to two spots: Templar Assassin 15:11,
+-- Spirit Breaker 22:43, Death Prophet 27:27, each followed by [SHy-STUCK] push lines with enemies=0), and the 2s hold ends
+-- into the spot hold instead of the push's step. A bot still hit at its spot after GATHER_SPOT_RENEW seconds takes a
+-- new spot 700 further back.
+PushRules.GATHER_SPOT_RENEW = 3
 PushRules.GATHER_SPOT_MAX = 6
 PushRules.GATHER_SPOT_BLOCK = 5
 PushRules.GATHER_SPOT_CREEP_RANGE = 900
 PushRules.GATHER_SPOT_MIN = 1
+-- The step-out block (GATHER_SPOT_BLOCK) applies to a wait of this why: not to one under a tower or too hurt to trade,
+-- which steps out whatever the block.
+function PushRules.GatherSpotBlocks(why)
+	return why ~= "tower" and why ~= "low"
+end
 function PushRules.GatherSpotHold(s)
 	if (s.age or 0) >= PushRules.GATHER_SPOT_MAX then
 		return false, "timeout"

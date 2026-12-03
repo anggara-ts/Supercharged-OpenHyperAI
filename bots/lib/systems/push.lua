@@ -5205,7 +5205,7 @@ function Push.PushThink(bot, lane)
 		-- 21:18-21:55); under an enemy tower or hurt it still steps out (Push.GatherAct).
 		-- A wait keeps its hold out of the creeps' range (Push.GatherWaitHolding, game 100 t=2804-2816).
 		if
-			(creepOnMe or Push.GatherWaitHolding(bot))
+			(creepOnMe or Push.GatherWaitHolding(bot) or Push.GatherCreepLatched(bot))
 			and Push.GatherAct(bot, "front", nil, Push.WindowT4(lane) or Push.WindowFort())
 		then
 			return
@@ -6013,6 +6013,34 @@ function Push.GatherSpotHolding(bot)
 	local spotHold = bot._gatherSpotHold
 	return spotHold ~= nil and DotaTime() - (spotHold.lastAt or -999) <= 1 and DotaTime() >= spotHold.start
 end
+-- The creep this bot hits in a gather act is kept as its target (PushRules.GatherAct "latch", game 107 fix A.4), so
+-- PushThink asks Push.GatherAct again though no creep hits the bot (its creep turned to our wave).
+function Push.GatherCreepLatched(bot)
+	local latch = bot._gatherCreepLatch
+	return latch ~= nil and DotaTime() - (latch.lastAt or -999) <= 1
+end
+-- Line (3s per bot): [SHy-PUSH] gather-latch-end why=dead|left|tower|closed|timeout|lapsed|window-far|<the act's why>
+-- held= hp=.
+function Push.EndGatherLatch(bot, why)
+	local latch = bot._gatherCreepLatch
+	bot._gatherCreepLatch = nil
+	local now = DotaTime()
+	if latch == nil or Fu.IsMeepoClone(bot) or now < (bot._gatherLatchLogAt or -999) then
+		return
+	end
+	bot._gatherLatchLogAt = now + 3
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s gather-latch-end why=%s held=%.1f hp=%.2f",
+			now,
+			ShortHeroName(bot),
+			tostring(why),
+			now - (latch.start or now),
+			Fu.GetHP(bot)
+		)
+	)
+end
 function Push.GatherAct(bot, where, spot, windowTarget)
 	-- Standing enemy towers near: the bot under one waits; a creep inside one's reach is not a target (a melee bot
 	-- would walk under it).
@@ -6033,6 +6061,32 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 			end
 		end
 		return true
+	end
+	-- The creep this bot hit last (PushRules.GatherAct latched, game 107 fix A.4) stays its target until it dies, leaves,
+	-- walks into a tower's reach or PushRules.GATHER_LATCH_MAX runs out. Line: gather-latch-end (Push.EndGatherLatch).
+	local latchUnit = nil
+	local latch = bot._gatherCreepLatch
+	if latch ~= nil then
+		local unit, latchEnd = latch.unit, nil
+		local latchNow = DotaTime()
+		if unit == nil or unit:IsNull() or not unit:IsAlive() then
+			latchEnd = "dead"
+		elseif not unit:CanBeSeen() or GetUnitToUnitDistance(bot, unit) > PushRules.GATHER_LATCH_RANGE then
+			latchEnd = "left"
+		elseif not outsideTowers(unit) then
+			latchEnd = "tower"
+		elseif not Fu.CanBeAttacked(unit) then
+			latchEnd = "closed"
+		elseif latchNow - (latch.start or latchNow) > PushRules.GATHER_LATCH_MAX then
+			latchEnd = "timeout"
+		elseif latchNow - (latch.lastAt or -999) > 1 then
+			latchEnd = "lapsed"
+		end
+		if latchEnd ~= nil then
+			Push.EndGatherLatch(bot, latchEnd)
+		else
+			latchUnit = unit
+		end
 	end
 	local attackers, creepDps, target = 0, 0, nil
 	for _, creep in ipairs(bot:GetNearbyLaneCreeps(1200, true) or {}) do
@@ -6063,6 +6117,9 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 			end
 		end
 	end
+	if latchUnit ~= nil then
+		target = latchUnit
+	end
 	local okIncoming, incoming = pcall(function()
 		return bot:GetActualIncomingDamage(creepDps, DAMAGE_TYPE_PHYSICAL)
 	end)
@@ -6089,18 +6146,24 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 		camp = camp ~= nil,
 		noTarget = attackers > 0 and target == nil,
 		spotHolding = spotHolding,
+		latched = latchUnit ~= nil,
 	})
 	if act == "creeps" and target == nil then
 		act, why = "wait", "no-target"
+	end
+	if act ~= "creeps" and bot._gatherCreepLatch ~= nil then
+		Push.EndGatherLatch(bot, why)
 	end
 	-- Every creep on the bot in a tower's reach: one spot out of their range, held while the wave is near it
 	-- (PushRules.GatherSpotHold, game 106 fix A.5). Ended (wave-left, timeout): no new no-target step-out for
 	-- PushRules.GATHER_SPOT_BLOCK seconds, the push's usual step runs. Lines: gather-spot-end why= held= creeps=
 	-- (each end), gather-spot-skip why=block (5s).
+	-- Game 107 fix A.4: every wait takes this spot when it starts and keeps it (the 2s hold included), and the hold ends
+	-- into it; the block skips only a wait that is not under a tower or too hurt (PushRules.GatherSpotBlocks).
 	local spotLocation = nil
-	if why == "no-target" or why == "spot" then
+	if act == "wait" then
 		local spotHold = bot._gatherSpotHold
-		if spotHold == nil and now < (bot._gatherSpotBlockUntil or -999) then
+		if spotHold == nil and now < (bot._gatherSpotBlockUntil or -999) and PushRules.GatherSpotBlocks(why) then
 			bot._gatherWaitState = nil
 			if now >= (bot._gatherSpotSkipLogAt or -999) and not Fu.IsMeepoClone(bot) then
 				bot._gatherSpotSkipLogAt = now + 5
@@ -6121,12 +6184,23 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 		if spotHold == nil then
 			spotHold = {
 				start = now,
+				movedAt = now,
 				from = bot:GetLocation(),
 				location = Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 700),
 			}
 			bot._gatherSpotHold = spotHold
 		end
 		spotHold.lastAt = now
+		-- Still hit at the spot after PushRules.GATHER_SPOT_RENEW seconds: one spot 700 further back.
+		if
+			attackers > 0
+			and now - (spotHold.movedAt or spotHold.start) > PushRules.GATHER_SPOT_RENEW
+			and GetUnitToLocationDistance(bot, spotHold.location) <= 150
+		then
+			spotHold.from = bot:GetLocation()
+			spotHold.location = Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 700)
+			spotHold.movedAt = now
+		end
 		-- The wave near where the bot was hit (from), not near the spot 700 behind it.
 		local creepsNearSpot = 0
 		for _, creep in ipairs(bot:GetNearbyLaneCreeps(1600, true) or {}) do
@@ -6167,6 +6241,9 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 		or nil
 	if PushRules.GatherActWindowSkip(act, where, windowDist) then
 		bot._gatherWaitState = nil
+		if bot._gatherCreepLatch ~= nil then
+			Push.EndGatherLatch(bot, "window-far")
+		end
 		if now >= (bot._gatherActSkipLogAt or -999) and not Fu.IsMeepoClone(bot) then
 			bot._gatherActSkipLogAt = now + 5
 			pcall(
@@ -6187,15 +6264,17 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 	local acted = false
 	if act == "creeps" then
 		bot:Action_AttackUnit(target, true)
+		-- The creep is kept as the target (latch) until it dies or leaves (game 107 fix A.4).
+		local current = bot._gatherCreepLatch
+		if current == nil or current.unit ~= target then
+			bot._gatherCreepLatch = { unit = target, start = now, lastAt = now }
+		else
+			current.lastAt = now
+		end
 		acted = true
 	elseif act == "wait" then
-		-- One spot per step out, kept 3s, so a bot that is still hit does not step 700 further every think.
-		local waitAt = bot._gatherWaitAt
-		if waitAt == nil or now - waitAt.at > 3 or now < waitAt.at then
-			waitAt = { at = now, location = Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 700) }
-			bot._gatherWaitAt = waitAt
-		end
-		bot:Action_MoveToLocation(spotLocation or waitAt.location)
+		-- One spot per wait episode (bot._gatherSpotHold, renewed only when still hit there: game 107 fix A.4).
+		bot:Action_MoveToLocation(spotLocation or Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 700))
 		acted = true
 	elseif act == "camp" then
 		acted = Push.GatherCampThink(bot, camp)
@@ -6224,7 +6303,7 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s gather-act act=%s why=%s where=%s attackers=%d toDie=%.1f hp=%.2f camp=%s waited=%.1f",
+				"[SHy-PUSH] t=%.0f %s gather-act act=%s why=%s where=%s attackers=%d toDie=%.1f hp=%.2f camp=%s waited=%.1f target=%s spotDist=%s",
 				now,
 				ShortHeroName(bot),
 				act,
@@ -6234,7 +6313,9 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 				math.min(toDie, 99),
 				Fu.GetHP(bot),
 				camp ~= nil and camp.key or "-",
-				waitAge or -1
+				waitAge or -1,
+				act == "creeps" and target ~= nil and (string.gsub(target:GetUnitName(), "npc_dota_", "")) or "-",
+				spotLocation ~= nil and tostring(math.floor(GetUnitToLocationDistance(bot, spotLocation))) or "-"
 			)
 		)
 	end
