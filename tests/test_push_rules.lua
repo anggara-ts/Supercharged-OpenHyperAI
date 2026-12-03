@@ -1,0 +1,1547 @@
+-- bots/lib/systems/push_rules.lua: advantage window, the all-alive push cap, Roshan over push, respawn estimate;
+-- and bots/lib/systems/kill_window.lua learning respawn times from our own deaths (#12).
+local T = ...
+
+local function rules()
+	T.stub.reset({ hero = "npc_dota_hero_lich" })
+	return require(GetScriptDirectory() .. "/lib/systems/push_rules")
+end
+
+T.test("advantage: Aegis and dead enemies open the window, a base threat closes it", function()
+	local R = rules()
+	-- Game 066 21:44: Dire held the Aegis, 5 alive each.
+	local desire, why = R.Advantage({ aegis = true, alliesAlive = 5, enemiesAlive = 5, dead = 0, deadLong = 0 })
+	T.eq(desire, 0.8, "aegis desire")
+	T.eq(why, "aegis", "aegis why")
+	-- Aegis with only 3 alive: no window.
+	T.eq(R.Advantage({ aegis = true, alliesAlive = 3, enemiesAlive = 5, dead = 0, deadLong = 0 }), nil, "aegis 3 alive")
+	-- Three dead for 20s+: 0.9.
+	desire, why = R.Advantage({ alliesAlive = 4, enemiesAlive = 2, dead = 3, deadLong = 3 })
+	T.eq(desire, 0.9, "dead3 desire")
+	T.eq(why, "dead3", "dead3 why")
+	-- Two dead with 4-5 of ours alive: 0.8; with 3 of ours alive: no window.
+	T.eq(R.Advantage({ alliesAlive = 4, enemiesAlive = 3, dead = 2, deadLong = 0 }), 0.8, "dead2 with 4")
+	T.eq(R.Advantage({ alliesAlive = 3, enemiesAlive = 3, dead = 2, deadLong = 2 }), nil, "dead2 with 3")
+	-- Every enemy dead (#87's wipe push).
+	T.eq(select(2, R.Advantage({ alliesAlive = 2, enemiesAlive = 0, dead = 5, deadLong = 5 })), "wipe", "wipe")
+	-- Aegis on top of a dead window.
+	desire, why = R.Advantage({ aegis = true, alliesAlive = 5, enemiesAlive = 3, dead = 2, deadLong = 1 })
+	T.eq(desire, 0.85, "dead2+aegis desire")
+	T.eq(why, "dead2+aegis", "dead2+aegis why")
+	-- Our base is being hit: nothing.
+	T.eq(
+		R.Advantage({ aegis = true, alliesAlive = 5, enemiesAlive = 0, dead = 5, deadLong = 5, baseThreat = true }),
+		nil,
+		"base threat"
+	)
+end)
+
+T.test("advantage: no wipe window before the horn or without enemy heroes (game 088 t=-88)", function()
+	local R = rules()
+	-- Game 088 t=-88: `radiant advantage-start why=wipe dead=0 alive=1/0` (the enemy heroes were not in the game yet).
+	local desire, why =
+		R.Advantage({ alliesAlive = 1, enemiesAlive = 0, dead = 0, deadLong = 0, now = -88, enemyHeroes = 5 })
+	T.eq(desire, nil, "pre-horn desire")
+	T.eq(why, "pre-horn", "pre-horn why")
+	desire, why = R.Advantage({ alliesAlive = 5, enemiesAlive = 0, dead = 0, deadLong = 0, now = 30, enemyHeroes = 0 })
+	T.eq(desire, nil, "no enemy heroes desire")
+	T.eq(why, "no-enemy-heroes", "no enemy heroes why")
+	-- A real wipe after the horn: every enemy hero dead, five on their team.
+	desire, why =
+		R.Advantage({ alliesAlive = 4, enemiesAlive = 0, dead = 5, deadLong = 5, now = 1376, enemyHeroes = 5 })
+	T.eq(desire, 0.9, "wipe desire")
+	T.eq(why, "wipe", "wipe why")
+end)
+
+T.test("five-alive cap: 0.41 for an even game (a T1/T2 too, #333), joiners when ahead", function()
+	local R = rules()
+	-- Game 067 33:00: Radiant mid T1 (tier 1), 5 alive each, about even.
+	local cap, joiners, why =
+		R.FiveAliveCap({ enemiesAlive = 5, alliesAlive = 5, nwLead = -500, levelLead = 0.2, tier = 1 })
+	-- #333 (game 099): an even game at a T1/T2 splits (the even cap), no 3-bot group push.
+	T.eq(cap, 0.41, "outer, even: the even cap")
+	T.eq(joiners, 2, "outer, even: the even joiners")
+	T.eq(why, "outer-split", "outer-split why")
+	cap, joiners = R.FiveAliveCap({ enemiesAlive = 5, alliesAlive = 5, nwLead = 2500, levelLead = 0, tier = 2 })
+	T.eq(cap, 0.75, "ahead+outer cap")
+	T.eq(joiners, 4, "ahead+outer joiners")
+	cap, joiners = R.FiveAliveCap({ enemiesAlive = 5, alliesAlive = 5, nwLead = 0, levelLead = 1.2, tier = 3 })
+	T.eq(cap, 0.7, "ahead at the high ground")
+	T.eq(joiners, 3, "ahead at the high ground joiners")
+	cap, joiners, why = R.FiveAliveCap({ enemiesAlive = 5, alliesAlive = 5, nwLead = 0, levelLead = 0, tier = 3 })
+	T.eq(cap, 0.41, "even high ground cap")
+	T.eq(joiners, 2, "even high ground joiners")
+	T.eq(why, "even", "even why")
+	-- An enemy dead: the cap is off.
+	T.eq(R.FiveAliveCap({ enemiesAlive = 4, alliesAlive = 5, tier = 3 }), nil, "4 alive")
+end)
+
+T.test("Roshan over push: a live call wins unless the tower is about to fall", function()
+	local R = rules()
+	-- Game 067 32:11: 0.99 kill push, the call now goes in at 0.96.
+	local desire, yielded = R.PushUnderRosh(0.99, 0.96, 0.1, false)
+	T.near(desire, 0.91, 1e-9, "push under the call")
+	T.eq(yielded, true, "yielded")
+	T.eq(select(2, R.PushUnderRosh(0.99, 0.96, 0.1, true)), false, "finishing a tower")
+	T.eq(select(2, R.PushUnderRosh(0.99, 0.96, 3.0, false)), false, "stale Roshan desire")
+	T.eq(select(2, R.PushUnderRosh(0.99, 0.3, 0.1, false)), false, "call off")
+	-- A plain 0.60 call (held back on the high ground, or a timer call) does not cut a 0.99 push.
+	T.eq(select(2, R.PushUnderRosh(0.99, 0.60, 0.1, false)), false, "0.60 call")
+	T.eq(R.PushUnderRosh(0.4, 0.6, 0.1, false), 0.4, "push already lower")
+end)
+
+T.test("lock branch with every enemy dead: the wipe push goes at 0.9 through the lock", function()
+	local R = rules()
+	-- Game 067 t=1376: Dire bots in the mid lock, all five Radiant dead, `lock-capped why=cap desire=0.25 alive=4/0`
+	-- and no wipe push. Now the own-HP cap starts at 30% in a wipe, and the lock raises to the window.
+	T.eq(R.OwnHpCapBelow(true), 0.3, "wipe HP floor")
+	T.eq(R.OwnHpCapBelow(false), 0.5, "normal HP floor")
+	local wipe = R.Advantage({ alliesAlive = 4, enemiesAlive = 0, dead = 5, deadLong = 5 })
+	local desire, cap, raised = R.LockDesire({
+		base = 0.55,
+		advantage = wipe,
+		maxPush = wipe,
+		alliesNear = 2,
+		enemiesNear = 0,
+		enemiesAlive = 0,
+		tier = 3,
+		nearAncient = true,
+		groupHurt = true,
+	})
+	T.eq(desire, 0.9, "wipe desire in the lock")
+	T.eq(cap, nil, "no cap: group-hurt and fewer-than-alive skipped")
+	T.eq(raised, "advantage", "raised")
+	-- The same bot under 30%: maxPush holds the 0.25 cap.
+	desire, cap = R.LockDesire({ base = 0.55, advantage = wipe, maxPush = 0.25, alliesNear = 2, enemiesAlive = 0 })
+	T.eq(desire, 0.25, "low HP still capped")
+	T.eq(cap, "cap", "cap reason")
+end)
+
+T.test("lock branch: the old caps still hold without a window", function()
+	local R = rules()
+	-- 5 alive each, 3 bots at a T2 within 6000 of the Ancient, no window: fewer-than-alive 0.4.
+	local desire, cap = R.LockDesire({
+		base = 0.55,
+		maxPush = 0.41,
+		alliesNear = 3,
+		enemiesNear = 0,
+		enemiesAlive = 5,
+		tier = 2,
+		nearAncient = true,
+	})
+	T.eq(desire, 0.4, "fewer-than-alive")
+	T.eq(cap, "fewer-than-alive", "reason")
+	-- A joiner (ahead, T2) is past it below the high ground.
+	desire, cap = R.LockDesire({
+		base = 0.55,
+		joinCap = 0.75,
+		maxPush = 0.75,
+		alliesNear = 3,
+		enemiesAlive = 5,
+		tier = 2,
+		nearAncient = true,
+	})
+	T.eq(desire, 0.75, "joiner at a T2")
+	T.eq(cap, nil, "joiner no cap")
+	-- Alone against two, and a hurt group with enemies alive.
+	T.eq(
+		R.LockDesire({ base = 0.55, advantage = 0.9, maxPush = 0.9, alliesNear = 1, enemiesNear = 2 }),
+		0.2,
+		"alone-vs-2"
+	)
+	T.eq(
+		R.LockDesire({ base = 0.55, maxPush = 0.65, alliesNear = 3, enemiesAlive = 2, groupHurt = true }),
+		0.15,
+		"group-hurt"
+	)
+end)
+
+T.test("respawn estimate: nearest learned level, else the default", function()
+	local R = rules()
+	T.eq(R.RespawnEstimate({}, 14, 30), 30, "nothing learned")
+	T.eq(R.RespawnEstimate({ [12] = 44, [20] = 70 }, nil, 30), 30, "no level")
+	T.eq(R.RespawnEstimate({ [12] = 44, [20] = 70 }, 13, 30), 44, "nearest below")
+	T.eq(R.RespawnEstimate({ [12] = 44, [20] = 70 }, 18, 30), 70, "nearest above")
+	T.eq(R.RespawnEstimate({ [12] = 44, [14] = 52 }, 13, 30), 52, "tie takes the higher level")
+	-- Only an early sample (level 3, 14s) for a level-20 enemy: not under the 30s default.
+	T.eq(R.RespawnEstimate({ [3] = 14 }, 20, 30), 30, "lower sample floored")
+	T.eq(R.RespawnEstimate({ [25] = 20 }, 20, 30), 20, "higher sample as is")
+	local seconds, source, level = R.RespawnEstimate({ [25] = 100 }, 25, 30)
+	T.eq(seconds, 100, "exact")
+	T.eq(source, "learned", "source")
+	T.eq(level, 25, "level used")
+end)
+
+T.test("kill window: an enemy death uses the respawn time our own death at that level showed", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich", time = 1800 })
+	local KillWindow = require(GetScriptDirectory() .. "/lib/systems/kill_window")
+	KillWindow.Tick()
+	-- Our slot 2 dies at level 14; GetRespawnTime() says 52.
+	local ally = GetTeamMember(2)
+	ally._level = 14
+	ally.GetRespawnTime = function()
+		return 52
+	end
+	ally._alive = false
+	T.stub.time = 1810
+	KillWindow.Tick()
+	-- An enemy at level 14 dies: no API answer on enemies, so 52 from what we learned.
+	local enemy = T.stub.teams[GetOpposingTeam()][1]
+	enemy._level = 14
+	enemy._alive = false
+	T.stub.time = 1900
+	KillWindow.Tick()
+	local dead, deadLong, minLeft = KillWindow.DeadCounts()
+	T.eq(dead, 1, "one dead")
+	T.eq(deadLong, 1, "20s+ left")
+	T.near(minLeft, 52, 0.01, "left")
+	T.stub.time = 1940
+	dead, deadLong = KillWindow.DeadCounts()
+	T.eq(dead, 1, "still dead at 40s")
+	T.eq(deadLong, 0, "under 20s left")
+	local logged = false
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(tostring(line), "src=learned", 1, true) then
+			logged = true
+		end
+	end
+	T.ok(logged, "death line names the learned source")
+end)
+
+T.test("fewer-than-alive: an open Ancient and a lead count the enemies seen near (game 068 50:33)", function()
+	local R = rules()
+	-- Game 068 t=3033-3061: four Dire at Radiant's open Ancient, 18k ahead, no Radiant hero near, five alive.
+	local inputs = {
+		base = 0.55,
+		joinCap = 0.7,
+		maxPush = 0.7,
+		alliesNear = 4,
+		enemiesNear = 0,
+		enemiesAlive = 5,
+		tier = 4,
+		nearAncient = true,
+	}
+	local desire, cap = R.LockDesire(inputs)
+	T.eq(cap, "fewer-than-alive", "T4s up or even: still capped")
+	T.eq(desire, 0.4, "capped desire")
+	inputs.ancientOpen, inputs.ahead = true, true
+	desire, cap = R.LockDesire(inputs)
+	T.eq(cap, nil, "open Ancient + lead: no cap")
+	T.eq(desire, 0.7, "joiner desire")
+	-- Open Ancient but not ahead: the enemies alive count.
+	inputs.ahead = false
+	T.eq(select(2, R.LockDesire(inputs)), "fewer-than-alive", "open, not ahead")
+	-- Open and ahead, but 5 enemies seen near: capped.
+	inputs.ahead, inputs.enemiesNear = true, 5
+	T.eq(select(2, R.LockDesire(inputs)), "fewer-than-alive", "enemies seen near")
+	T.eq(R.FewerThanAliveCount(true, true, 5, 1), 1, "count: seen near")
+	T.eq(R.FewerThanAliveCount(true, false, 5, 1), 5, "count: alive")
+end)
+
+T.test("high-ground gather: an allowed group waits below the high ground, then goes up (game 068 52:33)", function()
+	local R = rules()
+	-- Game 068 t=3153: Undying, joiner 1 of 3, alone near Radiant's open base, 5v5 alive.
+	local s = {
+		nearEnemyFountain = true,
+		enemiesAlive = 5,
+		alliesAlive = 5,
+		alliesNear = 1,
+		atSpot = 1,
+		need = 3,
+		groupAllowed = true,
+	}
+	T.eq(R.HgGather(s), "gather", "joiner alone: gather")
+	s.atSpot = 3
+	T.eq(R.HgGather(s), "go", "3 at the spot: go")
+	s.atSpot, s.alliesNear = 1, 3
+	T.eq(R.HgGather(s), "go", "3 near the bot: go")
+	s.alliesNear, s.released = 1, true
+	T.eq(R.HgGather(s), "go", "latched release while walking up")
+	s.released = nil
+	s.groupAllowed = false
+	T.eq(R.HgGather(s), "cap", "not an allowed group: the 0.15 cap")
+	s.groupAllowed, s.gatherAge = true, 50
+	T.eq(R.HgGather(s), "cap", "gave up after 45s")
+	s.gatherAge, s.coolDown = 0, true
+	T.eq(R.HgGather(s), "cap", "cooling down")
+	s.coolDown, s.atSpot = nil, nil
+	T.eq(R.HgGather(s), "cap", "no spot found")
+	s.atSpot, s.alliesAlive = 1, 4
+	T.eq(R.HgGather(s), "cap", "fewer alive than them")
+	s.enemiesAlive = 0
+	T.eq(R.HgGather(s), "none", "every enemy dead: no high-ground cap")
+	T.eq(R.HgGather({ nearEnemyFountain = false }), "none", "not near their fountain")
+end)
+
+T.test(
+	"high-ground gather: a group already at the front goes, the other-lane cap comes after (game 085 50:43)",
+	function()
+		local R = rules()
+		-- Game 085 t=3043: Shadow Fiend, Sniper and Phoenix at the mid T3 (allies=3, need 2, alive 4/2) while the team's
+		-- gather lane was bot: they were capped to 0.15.
+		local s = {
+			nearEnemyFountain = true,
+			enemiesAlive = 2,
+			alliesAlive = 4,
+			alliesNear = 3,
+			atSpot = 0,
+			need = 2,
+			groupAllowed = true,
+			atFront = 3,
+			otherLane = true,
+		}
+		T.eq(R.HgGather(s), "go", "3 near the bot: go even when the team gathers on another lane")
+		-- A fourth bot arriving alone at the spot while the three stand at the T3: it walks up instead of waiting.
+		s.alliesNear, s.atSpot = 1, 1
+		T.eq(R.HgGather(s), "go", "3 at the front against 2 alive: go")
+		s.enemiesAlive, s.alliesAlive = 4, 5
+		T.eq(R.HgGather(s), "cap", "3 at the front against 4 alive, team gathers elsewhere: cap")
+		s.otherLane = false
+		T.eq(R.HgGather(s), "gather", "3 at the front against 4 alive on the team's lane: gather")
+		s.released, s.otherLane = true, true
+		T.eq(R.HgGather(s), "go", "a latched release beats the other-lane cap")
+	end
+)
+
+T.test("high-ground gather lane: most allies at a front, then the advantage lane, the same for every bot", function()
+	local R = rules()
+	-- Game 085 t=3039: nobody near bot, three at mid; Ringmaster (far, no count anywhere) asked for bot first.
+	local lane, why = R.HgGatherLane({ counts = { 0, 3, 0 }, hgLanes = { true, true, true } })
+	T.eq(lane, 2, "mid has the allies")
+	T.eq(why, "most-allies", "why")
+	-- A kept lane holds on a tie, loses to a lane with strictly more.
+	lane, why = R.HgGatherLane({ counts = { 2, 2, 0 }, kept = 1, advLane = 2 })
+	T.eq(lane, 1, "kept on a tie")
+	T.eq(why, "kept", "kept why")
+	lane = R.HgGatherLane({ counts = { 1, 3, 0 }, kept = 1 })
+	T.eq(lane, 2, "a lane with more allies takes over")
+	-- Ties without a kept lane: the advantage lane, else the lowest tied lane (the smoke test's identical fronts).
+	lane, why = R.HgGatherLane({ counts = { 1, 1, 1 }, advLane = 3 })
+	T.eq(lane, 3, "tie: the advantage lane")
+	T.eq(why, "adv-lane", "tie why")
+	T.eq(R.HgGatherLane({ counts = { 1, 1, 1 } }), 1, "tie, no advantage lane: the lowest")
+	T.eq(R.HgGatherLane({ counts = { 0, 2, 2 } }), 2, "tie between mid and bot: mid")
+	-- Nobody at any front (every bot far): one lane for all of them, never each asker's own lane (game 069 45:57).
+	local counts = { 0, 0, 0 }
+	lane, why = R.HgGatherLane({ counts = counts, hgLanes = { false, true, true } })
+	T.eq(lane, 2, "nobody near: the lowest high-ground lane")
+	T.eq(why, "first-hg", "nobody near why")
+	T.eq(R.HgGatherLane({ counts = counts, advLane = 3, hgLanes = { true, true, true } }), 3, "nobody near: adv lane")
+	T.eq(R.HgGatherLane({ counts = counts, kept = 3, advLane = 1 }), 3, "nobody near: the kept lane")
+	T.eq(R.HgGatherLane({ counts = counts }), 1, "nothing known: lane 1")
+end)
+
+T.test("alone gate: walk to this lane's push group instead of dropping (game 085 35:17-35:56)", function()
+	local R = rules()
+	-- Game 085 t=2147: Phoenix alone (allies=1) on the top push while Sniper, Brewmaster and Shadow Fiend pushed it.
+	local s = { alliesNear = 1, enemiesAlive = 3, enemiesNear = 0, group = 3, joinAge = 0 }
+	local gate, why = R.AloneGate(s)
+	T.eq(gate, "join", "a group on the lane: join")
+	T.eq(why, "alone-join", "join why")
+	s.group = 1
+	gate, why = R.AloneGate(s)
+	T.eq(gate, "drop", "one ally on the lane is no group")
+	T.eq(why, "alone", "drop why")
+	s.group, s.enemiesNear = 3, 1
+	T.eq(R.AloneGate(s), "drop", "an enemy hero near the lone bot: drop")
+	s.enemiesNear, s.joinAge = 0, R.ALONE_JOIN_MAX_SECONDS + 1
+	gate, why = R.AloneGate(s)
+	T.eq(gate, "drop", "walking to the group for too long: drop")
+	T.eq(why, "join-timeout", "timeout why")
+	s.joinAge, s.group, s.window = 0, 0, true
+	T.eq(R.AloneGate(s), "window", "advantage window: comes alone as before")
+	s.window, s.alliesNear = nil, 2
+	T.eq(R.AloneGate(s), "pass", "an ally near: not alone")
+	s.alliesNear, s.enemiesAlive = 1, 2
+	T.eq(R.AloneGate(s), "pass", "2 enemies alive: no alone gate")
+end)
+
+T.test("own-HP cap: 40% in a dead-enemies window with no enemy near, 5% hysteresis (game 068 2331-2376)", function()
+	local R = rules()
+	T.eq(R.OwnHpCap({}), 0.5, "normal")
+	T.eq(R.OwnHpCap({ wipe = true }), 0.3, "wipe")
+	T.eq(R.OwnHpCap({ deadWindow = true, enemiesNear = 0 }), 0.4, "dead window, nobody near")
+	T.eq(R.OwnHpCap({ deadWindow = true, enemiesNear = 1 }), 0.5, "dead window, an enemy near")
+	T.near(R.OwnHpCap({ wasCapped = true }), 0.55, 1e-9, "capped lets go at 55%")
+	T.near(R.OwnHpCap({ deadWindow = true, enemiesNear = 0, wasCapped = true }), 0.45, 1e-9, "dead window capped")
+end)
+
+T.test("creep pressure: tier 3+ lanes with our wave at the target, +0.1 per lane up to +0.2", function()
+	local R = rules()
+	T.ok(R.LaneUnderPressure(3, 900, 4), "wave at their T3")
+	T.ok(not R.LaneUnderPressure(2, 500, 4), "T2 still up")
+	T.ok(not R.LaneUnderPressure(3, 2500, 4), "wave far from the T3")
+	T.ok(not R.LaneUnderPressure(4, 800, 1), "one creep is no wave")
+	T.eq(R.CreepPressureBonus(0), 0, "no lane")
+	T.near(R.CreepPressureBonus(1), 0.1, 1e-9, "one lane")
+	T.near(R.CreepPressureBonus(3), 0.2, 1e-9, "capped at 0.2")
+end)
+
+T.test("Roshan first: every enemy alive, their base open, Roshan up, no window (maintainer 2026-11-22)", function()
+	local R = rules()
+	local s = {
+		enemiesAlive = 5,
+		enemyPlayers = 5,
+		alliesAlive = 5,
+		baseOpen = true,
+		roshAlive = true,
+		ahead = true,
+	}
+	local on, why = R.RoshanFirst(s)
+	T.ok(on, "game 068 52:50: Roshan first")
+	T.eq(why, "ahead", "why")
+	s.advantage = true
+	T.eq(select(2, R.RoshanFirst(s)), "advantage", "an open window still pushes first")
+	s.advantage, s.baseThreat = nil, true
+	T.eq(select(2, R.RoshanFirst(s)), "base-threat", "never with our base hit")
+	s.baseThreat, s.ourAegis = nil, true
+	T.eq(select(2, R.RoshanFirst(s)), "have-aegis", "Aegis taken: push")
+	s.ourAegis, s.roshAlive = nil, false
+	T.eq(select(2, R.RoshanFirst(s)), "rosh-dead", "Roshan down: push (hg-gather)")
+	s.roshAlive, s.enemiesAlive = true, 4
+	T.eq(select(2, R.RoshanFirst(s)), "enemy-dead", "an enemy dead")
+	s.enemiesAlive, s.baseOpen = 5, false
+	T.eq(select(2, R.RoshanFirst(s)), "base-closed", "base closed")
+	s.baseOpen, s.ahead = true, false
+	T.eq(select(2, R.RoshanFirst(s)), "even", "even, no pressure")
+	s.pressureLanes = 1
+	T.eq(select(2, R.RoshanFirst(s)), "pressure", "even with creep pressure")
+	s.alliesAlive = 3
+	T.eq(select(2, R.RoshanFirst(s)), "few-alive", "3 of ours alive")
+end)
+
+T.test("hit-hero: a hero the enemy tower covers is skipped (game 068 16:52)", function()
+	local R = rules()
+	-- Game 068 t=1010-1012: Clinkz 323 from Radiant's mid T2, Alchemist behind it, 1006 from Clinkz.
+	local s = { targetToTower = 690, towerRange = 700, botToTarget = 1006, botToTower = 323, towerHp = 0.8 }
+	local skip, why = R.HitHeroBehindTower(s)
+	T.ok(skip, "behind the tower: skip")
+	T.eq(why, "behind-tower", "why")
+	s.botToTarget = 250
+	T.ok(not R.HitHeroBehindTower(s), "the hero is in front of the tower")
+	s.botToTarget, s.towerHp, s.killTime, s.surviveTime = 1006, 0.2, 3, 6
+	T.eq(select(2, R.HitHeroBehindTower(s)), "tower-low", "tower nearly dead and the target dies first")
+	s.surviveTime = 2
+	T.ok(R.HitHeroBehindTower(s), "tower nearly dead, but we die first (game 099 14:52)")
+	s.towerHp, s.creepsTanking, s.fightOurs, s.surviveTime = 0.8, true, true, 6
+	s.responders, s.chasers = 2, 3
+	T.eq(select(2, R.HitHeroBehindTower(s)), "creeps-tank", "creeps tank it, the fight is ours, fewer defenders")
+	s.fightOurs = false
+	s.responders, s.chasers, s.killTime = 4, 2, 7
+	T.ok(R.HitHeroBehindTower(s), "creeps tank it but the fight is even")
+end)
+
+T.test("hit-hero: creeps tanking is no chase into more defenders or a slow kill (game 099 16:20)", function()
+	local R = rules()
+	-- Game 099 t=980-986: Zeus under Dire's full-HP mid T2, our creeps tanking, responders=4 chasers=4, kill 4.3-5.1;
+	-- survive 5.5-8.3 counted the tower only. Dark Willow, Death Prophet and Lina died.
+	local s = {
+		targetToTower = 500,
+		towerRange = 700,
+		botToTarget = 900,
+		botToTower = 400,
+		towerHp = 1,
+		creepsTanking = true,
+		fightOurs = true,
+		responders = 4,
+		chasers = 4,
+		killTime = 4.3,
+		surviveTime = 3.4,
+	}
+	T.eq(select(2, R.HitHeroBehindTower(s)), "slow-kill", "even numbers: the heroes near the target kill us first")
+	s.chasers = 5
+	T.eq(select(2, R.HitHeroBehindTower(s)), "slow-kill", "more chasers, but we still die first")
+	s.surviveTime = 8.3
+	T.eq(select(2, R.HitHeroBehindTower(s)), "creeps-tank", "more chasers and the target dies first")
+	s.chasers = 4
+	T.eq(select(2, R.HitHeroBehindTower(s)), "numbers", "even numbers fall to the numbers check")
+	s.responders, s.chasers, s.killTime = 5, 3, 6
+	T.ok(R.HitHeroBehindTower(s), "more defenders and a slow kill: skipped")
+	T.ok(
+		not R.HitHeroBehindTower({ targetToTower = 1200, towerRange = 700, botToTarget = 1500, botToTower = 300 }),
+		"far from the tower"
+	)
+end)
+
+T.test(
+	"hit-hero: the path past the tower counts; numbers, a window or a quick kill keep a good chase (game 069)",
+	function()
+		local R = rules()
+		-- Game 069 t=1368: Dire's mid T2 at (2593,2170); Alchemist at (2896,2571) goes for Undying at (3437,2818), 1064
+		-- from the tower (outside range + 150), past it. 1 Dire dead: 4 can respond to 2 chasers.
+		local tower, bot, target = { 2593, 2170 }, { 2896, 2571 }, { 3437, 2818 }
+		local function dist(a, b)
+			return math.sqrt((a[1] - b[1]) ^ 2 + (a[2] - b[2]) ^ 2)
+		end
+		local path = R.PointToSegment(tower[1], tower[2], bot[1], bot[2], target[1], target[2])
+		T.ok(path <= 850, "the path passes within range + 150 (" .. path .. ")")
+		local s = {
+			targetToTower = dist(target, tower),
+			pathToTower = path,
+			towerRange = 700,
+			botToTarget = dist(bot, target),
+			botToTower = dist(bot, tower),
+			towerHp = 0.83,
+			responders = 4,
+			chasers = 2,
+			killTime = 9,
+			surviveTime = 6,
+		}
+		T.ok(s.targetToTower > 850, "Undying outside range + 150")
+		local skip, why = R.HitHeroBehindTower(s)
+		T.ok(skip, "22:48: blocked")
+		T.eq(why, "behind-tower", "why")
+		-- Game 069 t=2013-2022: a dead2 window, 3 Dire alive and near against 3 of ours: the chase that paid off.
+		s.advantage = true
+		s.killTime, s.surviveTime = 4.9, 4.7
+		T.eq(select(2, R.HitHeroBehindTower(s)), "slow-kill", "game 092: a window, but the tower kills us first")
+		s.killTime, s.surviveTime = 3, 6
+		T.eq(select(2, R.HitHeroBehindTower(s)), "advantage", "33:30: an open window and the target dies first")
+		s.advantage, s.responders, s.chasers = nil, 3, 3
+		s.killTime, s.surviveTime = 4.1, 3.6
+		T.eq(select(2, R.HitHeroBehindTower(s)), "slow-kill", "game 092: even numbers, but the tower kills us first")
+		s.killTime, s.surviveTime = 3, 6
+		T.eq(select(2, R.HitHeroBehindTower(s)), "numbers", "33:30: 3 against 3 and the target dies first")
+		s.responders, s.chasers, s.killTime, s.surviveTime = 4, 2, 3, 6
+		T.eq(select(2, R.HitHeroBehindTower(s)), "kill-first", "the target dies first")
+		s.killTime, s.surviveTime = 3, 2
+		T.ok(R.HitHeroBehindTower(s), "the tower kills us first")
+		-- A hero sideways, the path clear of the tower: taken.
+		T.eq(
+			select(
+				2,
+				R.HitHeroBehindTower({ targetToTower = 1500, pathToTower = 1200, botToTarget = 900, botToTower = 1300 })
+			),
+			"clear",
+			"clear"
+		)
+		T.near(R.PointToSegment(0, 5, -10, 0, 10, 0), 5, 1e-9, "point above the segment")
+		T.near(R.PointToSegment(20, 0, -10, 0, 10, 0), 10, 1e-9, "past the end")
+	end
+)
+
+T.test("own-HP cap in an Aegis window: 40% with nobody near, the holder 30% (game 069 1543-1640)", function()
+	local R = rules()
+	-- Puck at 0.46-0.53 in the Aegis window, no enemy near: not capped any more.
+	T.eq(R.OwnHpCap({ window = true, enemiesNear = 0 }), 0.4, "Aegis window, nobody near")
+	T.eq(R.OwnHpCap({ window = true, enemiesNear = 2 }), 0.5, "Aegis window, enemies near")
+	T.eq(R.OwnHpCap({ window = true, aegisHolder = true, enemiesNear = 2 }), 0.3, "the holder")
+end)
+
+T.test("front walk: a lane with no building left stays on its target (game 071 47:20)", function()
+	local R = rules()
+	-- Game 071 t=2855-2859: Dire's top lane gone, target Dire's mid melee barracks, the top front 2000+ away.
+	T.eq(R.FrontWalk({ distanceToFront = 2300, laneTier = 4, hasTarget = true }), "lane-done", "stay on the barracks")
+	T.eq(R.FrontWalk({ distanceToFront = 2300, laneTier = 4, hasTarget = false }), "walk", "nothing in reach: walk")
+	T.eq(
+		R.FrontWalk({ distanceToFront = 2300, laneTier = 3, hasTarget = true }),
+		"walk",
+		"the lane still has buildings"
+	)
+	T.eq(R.FrontWalk({ distanceToFront = 1500, laneTier = 4, hasTarget = true }), "stay", "near the front")
+	T.eq(R.FrontWalk({ distanceToFront = 2300, recentlyHit = true }), "stay", "hit by a hero")
+end)
+
+T.test("lane-done episode ends: target fell, died, left push, 20s cap", function()
+	local R = rules()
+	local s = { targetAlive = true, botAlive = true, gap = 0.1, outOfPush = 0, age = 5 }
+	T.eq(R.LaneDoneEpisodeEnd(s), nil, "running")
+	s.age = 20
+	T.eq(R.LaneDoneEpisodeEnd(s), "cap", "20s")
+	s.age, s.outOfPush = 5, 2.5
+	T.eq(R.LaneDoneEpisodeEnd(s), "left-push", "out of push 2s+")
+	s.outOfPush, s.gap = 0, 4
+	T.eq(R.LaneDoneEpisodeEnd(s), "died", "no think for 3s+")
+	s.gap, s.targetAlive = 0.1, false
+	T.eq(R.LaneDoneEpisodeEnd(s), "fell", "target dead")
+end)
+
+T.test("finish hold: keeps a finishable tower through the gates, drops with a reason (game 072 10:27)", function()
+	local R = rules()
+	-- Game 072 t=627: Undying + Winter Wyvern at Radiant's bottom T1, 970 HP, 1006 damage in 5s, nobody defending.
+	local s = { towerAlive = true, allies = 2, enemiesNear = 0, damage5s = 1006, towerHp = 970, hp = 0.77, age = 1 }
+	local keep, why = R.FinishHold(s)
+	T.ok(keep, "hold")
+	T.eq(why, "ok", "why")
+	local function dropWhy(changes)
+		local copy = {}
+		for k, v in pairs(s) do
+			copy[k] = v
+		end
+		for k, v in pairs(changes) do
+			copy[k] = v
+		end
+		local kept, reason = R.FinishHold(copy)
+		T.ok(not kept, reason)
+		return reason
+	end
+	T.eq(dropWhy({ towerAlive = false }), "fell", "tower down")
+	T.eq(dropWhy({ allies = 1 }), "alone", "one left")
+	T.eq(dropWhy({ enemiesNear = 2 }), "enemies", "defenders came")
+	T.eq(dropWhy({ damage5s = 600 }), "slow", "damage no longer enough")
+	T.eq(dropWhy({ hp = 0.2 }), "low-hp", "low HP")
+	T.eq(dropWhy({ age = 16 }), "timeout", "15s cap")
+	T.eq(dropWhy({ baseThreat = true }), "base", "our base hit")
+	-- Game 095 t=544 (#305): the tower shoots this bot, no allied creep under it.
+	T.eq(dropWhy({ tanking = true }), "tanking", "tanking the tower")
+	T.eq(dropWhy({ tanking = true, glyphed = true }), "tanking", "tanking a Glyphed tower")
+end)
+
+-- Two return values as "a/b" (T.eq compares with ~=, so not tables).
+local function pair(a, b)
+	return tostring(a) .. "/" .. tostring(b)
+end
+
+T.test("finish hold: a Glyph pauses it instead of dropping it (game 074 t=1308-1325)", function()
+	local R = rules()
+	-- Game 074 t=1323: Alchemist, Largo (+1) at Dire's bottom T1, 106 HP, 3405 damage in 5s, no defender, Glyph on.
+	local s = { towerAlive = true, glyphed = true, allies = 3, enemiesNear = 0, damage5s = 3405, towerHp = 106, hp = 1 }
+	local keep, why = R.FinishHold(s)
+	T.ok(keep, "kept through the Glyph")
+	T.eq(why, "glyph", "why")
+	-- The damage and 15s checks wait for the Glyph to end.
+	s.damage5s, s.age = 0, 30
+	keep, why = R.FinishHold(s)
+	T.ok(keep and why == "glyph", "no slow / timeout drop while glyphed")
+	-- Outnumbered, alone or low HP still drop it.
+	s.enemiesNear = 3
+	T.eq(select(2, R.FinishHold(s)), "enemies", "defenders came")
+	s.enemiesNear, s.hp = 0, 0.2
+	T.eq(select(2, R.FinishHold(s)), "low-hp", "low HP")
+	s.hp, s.allies = 1, 1
+	T.eq(select(2, R.FinishHold(s)), "alone", "one left")
+	-- Game 099 t=1600: a standing tower out of sight is "unseen", not "fell" (it stood until 1618).
+	s.allies, s.towerSeen = 3, false
+	T.eq(select(2, R.FinishHold(s)), "unseen", "standing, unseen")
+	s.towerAlive = false
+	T.eq(select(2, R.FinishHold(s)), "fell", "fallen")
+	s.towerAlive, s.towerSeen = true, true
+	T.eq(select(2, R.FinishHold(s)), "glyph", "seen and Glyphed: kept")
+end)
+
+T.test("glyph wait: edge at every tier (game 078: no stay under a T1), back when outnumbered or low", function()
+	local R = rules()
+	-- Game 074's case: a glyphed T1, our creeps under it, 3 of ours and no enemy hero. Game 078 (maintainer): wait at
+	-- the edge, not under the tower.
+	local s = { tier = 1, hp = 1, allies = 3, enemies = 0, creeps = 3 }
+	T.eq(pair(R.GlyphWait(s)), "edge/tier1", "T1 with creeps: edge, no stay")
+	s.creeps = 0
+	T.eq(pair(R.GlyphWait(s)), "edge/no-creeps", "T1 without creeps: just outside its range")
+	s.creeps, s.tier = 3, 2
+	T.eq(pair(R.GlyphWait(s)), "edge/multishot", "T2: multishot hits 5 more, creeps don't cover us")
+	s.tier, s.enemies = 1, 4
+	T.eq(pair(R.GlyphWait(s)), "back/outnumbered", "more enemy heroes than ours")
+	s.enemies = 3
+	T.eq(R.GlyphWait(s), "edge", "even numbers wait at the edge")
+	s.hp = 0.25
+	T.eq(pair(R.GlyphWait(s)), "back/low-hp", "low HP")
+end)
+
+T.test("glyph wait: edge point stays on the arc toward our fountain", function()
+	local R = rules()
+	-- Tower at the origin, our fountain straight down (b = 0,-1), radius 1000, arc 0.8 rad.
+	local x, y = R.GlyphEdgePoint(0, 0, 0, -400, 0, -1, 1000, 0.8)
+	T.near(x, 0, 0.01, "on the line: x")
+	T.near(y, -1000, 0.01, "on the line: pushed out to the radius")
+	-- A bot on the far side of the tower is put on the arc's end on its side (x > 0), not behind the tower.
+	x, y = R.GlyphEdgePoint(0, 0, 500, 500, 0, -1, 1000, 0.8)
+	T.near(x, 1000 * math.sin(0.8), 0.01, "arc end x")
+	T.near(y, -1000 * math.cos(0.8), 0.01, "arc end y")
+	x = R.GlyphEdgePoint(0, 0, -500, 500, 0, -1, 1000, 0.8)
+	T.ok(x < 0, "the other side's end")
+	-- The bot on the tower itself: straight toward our fountain.
+	x, y = R.GlyphEdgePoint(0, 0, 0, 0, 0, -1, 1000, 0.8)
+	T.near(y, -1000, 0.01, "zero vector")
+	T.eq(R.NearestDistance(0, 0, {}), nil, "no allies")
+	T.near(R.NearestDistance(0, 0, { { x = 300, y = 400 }, { x = 0, y = 100 } }), 100, 0.01, "nearest ally")
+end)
+
+T.test("glyph wait: side-steps alternate along the edge and keep 300 from waiting allies", function()
+	local R = rules()
+	local s = { tx = 0, ty = 0, x = 0, y = -1000, bx = 0, by = -1, radius = 1000, step = 250, side = 1, maxAngle = 0.8 }
+	-- Side 1 at the bottom of the tower: the tangent (-uy, ux) = (1, 0), so x grows; it stays on the edge.
+	local x, y, side, gap = R.GlyphSideStep(s)
+	T.ok(x > 200, "stepped along the edge: " .. x)
+	T.near(math.sqrt(x * x + y * y), 1000, 0.01, "on the edge")
+	T.eq(side, 1, "the way asked")
+	T.eq(gap, nil, "no ally")
+	-- The next step (caller flips the side) comes back the other way.
+	s.x, s.y, s.side = x, y, -side
+	local x2 = R.GlyphSideStep(s)
+	T.ok(x2 < x - 200, "alternates: " .. x2)
+	-- An ally waiting where the step would go: the bot steps the other way.
+	s.x, s.y, s.side = 0, -1000, 1
+	s.allies = { { x = 250, y = -970 } }
+	x, y, side, gap = R.GlyphSideStep(s)
+	T.ok(x < 0 and side == -1, "away from the ally: " .. x)
+	T.ok(gap >= 300, "300+ from it: " .. gap)
+	-- At the arc's end the step that way is no move: it goes back along the arc.
+	s.allies = nil
+	s.x, s.y = 1000 * math.sin(0.8), -1000 * math.cos(0.8)
+	s.side = 1
+	x, y, side = R.GlyphSideStep(s)
+	T.ok(x < s.x - 100 and side == -1, "turns at the arc's end: " .. x)
+	-- Crowded on both sides: the candidate farthest from its nearest ally.
+	s.x, s.y, s.side = 0, -1000, 1
+	s.allies = { { x = 0, y = -1000 } }
+	x, y, side, gap = R.GlyphSideStep(s)
+	T.ok(gap ~= nil and gap >= 300 and math.abs(x) > 300, "two steps out when one is too close: " .. x)
+	-- Ground that can't be walked (trees, a cliff) is skipped: the step goes the other way.
+	s.allies = nil
+	s.passable = function(px)
+		return px <= 0
+	end
+	x, y, side = R.GlyphSideStep(s)
+	T.ok(x < 0 and side == -1, "around the blocked side: " .. x .. "," .. y)
+end)
+
+T.test("glyph wait: exit points keep to walkable ground near the lane (#12, games 089 and 091)", function()
+	local R = rules()
+	-- Game 091 t=1657 shape: the lane runs back toward +x (b = 1,0), the bot stands north-east of the tower at about
+	-- 268 (45 degrees off the lane), trees north of the lane (y >= 300), the edge at 950.
+	local s = { tx = 0, ty = 0, x = 190, y = 190, bx = 1, by = 0, radius = 950, lane = { x = 1100, y = -40 } }
+	local points = R.GlyphExitPoints(s)
+	local kinds = {}
+	for i, point in ipairs(points) do
+		kinds[i] = point.kind
+	end
+	T.eq(table.concat(kinds, ","), "own,back,lane,side,side", "not hit: own bearing first, then back along the lane")
+	T.near(
+		math.atan2(points[1].y, points[1].x),
+		R.GLYPH_EXIT_ARC,
+		0.001,
+		"own bearing kept within 0.35 rad of the lane"
+	)
+	T.near(math.sqrt(points[1].x ^ 2 + points[1].y ^ 2), 950, 0.01, "on the edge")
+	T.near(points[2].x, 950, 0.01, "back: straight along the lane")
+	T.ok(points[4].y > 0 and points[5].y < 0, "the arc end on the bot's side first")
+	-- The trees beside the lane: the own-bearing point and the arc end there are left out.
+	s.passable = function(_, y)
+		return y < 300
+	end
+	points = R.GlyphExitPoints(s)
+	kinds = {}
+	for i, point in ipairs(points) do
+		kinds[i] = point.kind
+	end
+	T.eq(table.concat(kinds, ","), "back,lane,side", "blocked ground skipped")
+	T.ok(points[3].y < 0, "the walkable arc end")
+	-- The tower hits the bot (multishot): straight back along the lane first.
+	s.passable = nil
+	s.towerHit = true
+	points = R.GlyphExitPoints(s)
+	T.eq(points[1].kind .. "," .. points[2].kind .. "," .. points[3].kind, "back,lane,own", "tower hit: back first")
+	-- A bot already on the lane line: its own bearing is the back point, listed once.
+	points = R.GlyphExitPoints({ tx = 0, ty = 0, x = 300, y = 10, bx = 1, by = 0, radius = 950 })
+	T.eq(points[1].kind, "back", "own = back: no duplicate")
+	-- Nothing walkable and no lane point: still somewhere to go (back), and a lane point is always kept.
+	points = R.GlyphExitPoints({
+		tx = 0,
+		ty = 0,
+		x = 190,
+		y = 190,
+		bx = 1,
+		by = 0,
+		radius = 950,
+		passable = function()
+			return false
+		end,
+	})
+	T.eq(#points, 1, "one fallback")
+	T.eq(points[1].kind, "back", "fallback back")
+	s.passable = function()
+		return false
+	end
+	s.towerHit = false
+	points = R.GlyphExitPoints(s)
+	T.eq(#points, 1, "only the lane point")
+	T.eq(points[1].kind, "lane", "the lane is walkable")
+end)
+
+T.test("glyph wait: re-path when the walk out gains nothing for 1s", function()
+	local R = rules()
+	-- Game 091: Wraith King walked from 268 to about 300 and stood against the trees.
+	local p = {}
+	T.eq(R.GlyphExitStalled(p, 268, 0), false, "start")
+	T.eq(R.GlyphExitStalled(p, 300, 0.5), false, "0.5s: too early to tell")
+	T.eq(R.GlyphExitStalled(p, 310, 1.0), true, "1s and under 50 gained: next exit point")
+	T.eq(R.GlyphExitStalled(p, 320, 1.5), false, "the clock starts again for the next point")
+	-- A bot that walks out keeps its point.
+	local q = {}
+	R.GlyphExitStalled(q, 268, 0)
+	T.eq(R.GlyphExitStalled(q, 400, 0.6), false, "gaining")
+	T.eq(R.GlyphExitStalled(q, 430, 1.4), false, "0.8s since the last 50 gained")
+	T.eq(R.GlyphExitStalled(q, 440, 1.7), true, "stopped gaining for 1.1s")
+	-- Game 099 23:12: Earth Spirit slowed to 100 of 300 move speed: 3s to gain, not 1s.
+	local slow = {}
+	R.GlyphExitStalled(slow, 800, 0, 1 / 3)
+	T.eq(R.GlyphExitStalled(slow, 830, 0.5, 1 / 3), false, "slowed: 0.5s")
+	T.eq(R.GlyphExitStalled(slow, 835, 1.0, 1 / 3), false, "slowed: 1s")
+	T.eq(R.GlyphExitStalled(slow, 838, 1.5, 1 / 3), false, "slowed: 1.5s is no stall")
+	T.eq(R.GlyphExitStalled(slow, 840, 2.0, 1 / 3), false, "slowed: 2s")
+	T.eq(R.GlyphExitStalled(slow, 840, 2.5, 1 / 3), false, "slowed: 2.5s")
+	T.eq(R.GlyphExitStalled(slow, 840, 3.1, 1 / 3), true, "slowed: 3.1s without 50 gained")
+	-- Rooted or stunned: the clock starts again; so does a think gap (the push Think did not run).
+	local held = {}
+	R.GlyphExitStalled(held, 500, 0)
+	T.eq(R.GlyphExitStalled(held, 500, 0.5, 0), false, "rooted")
+	T.eq(R.GlyphExitStalled(held, 500, 1.2, 0), false, "still rooted at 1.2s")
+	T.eq(R.GlyphExitStalled(held, 500, 1.8), false, "free again: 0.6s since the root")
+	T.eq(R.GlyphExitStalled(held, 500, 2.3), true, "1.1s without gain after the root")
+	local gap = {}
+	R.GlyphExitStalled(gap, 500, 0)
+	T.eq(R.GlyphExitStalled(gap, 500, 2), false, "2s gap: a stun, not a stall")
+	T.eq(R.GlyphExitStalled(gap, 500, 2.5), false, "0.5s after the gap")
+end)
+
+T.test("glyph exit: after a stall only a point whose walk keeps the bot as far from the tower (game 099)", function()
+	local R = rules()
+	-- Tower at 0,0; the bot at 835 along +x (just inside reach + 50). Points on the edge at 950.
+	local s = { tx = 0, ty = 0, x = 835, y = 0, distance = 835 }
+	T.ok(R.GlyphExitAway(0, 0, 835, 0, 950, 0, 835), "straight out")
+	T.ok(R.GlyphExitAway(0, 0, 835, 0, 900, 360, 835), "out and to the side")
+	T.ok(not R.GlyphExitAway(0, 0, 835, 0, 0, 950, 835), "across the tower's front: passes closer")
+	T.ok(not R.GlyphExitAway(0, 0, 835, 0, -950, 0, 835), "the far side: through the tower")
+	local points = {
+		{ x = 950, y = 0, kind = "back" },
+		{ x = 0, y = 950, kind = "lane" },
+		{ x = 900, y = 300, kind = "own" },
+	}
+	T.eq(R.GlyphExitNext(points, 1, s), 3, "lane skipped, own taken")
+	T.eq(R.GlyphExitNext(points, 3, s), 1, "wraps to back")
+	T.eq(R.GlyphExitNext({ points[1], points[2] }, 1, s), nil, "none: step straight away")
+	local ax, ay = R.GlyphAwayPoint(0, 0, 300, 400, 1, 0, 950)
+	T.near(ax, 570, 1e-6, "away x")
+	T.near(ay, 760, 1e-6, "away y")
+	ax, ay = R.GlyphAwayPoint(0, 0, 0, 0, 0, -1, 950)
+	T.near(ay, -950, 1e-6, "on the centre: along the lane")
+end)
+
+T.test("glyph helpers: tower tier, time left, fight factor", function()
+	local R = rules()
+	T.eq(R.TowerTier("npc_dota_badguys_tower1_bot"), 1, "T1")
+	T.eq(R.TowerTier("npc_dota_goodguys_tower4"), 4, "T4")
+	T.eq(R.TowerTier("npc_dota_goodguys_melee_rax_mid"), nil, "not a tower")
+	T.eq(pair(R.GlyphLeft(4.5, 2)), "4.5/modifier", "modifier time read")
+	T.eq(pair(R.GlyphLeft(nil, 2)), "5/timer", "7s from first seen")
+	T.eq(pair(R.GlyphLeft(nil, 9)), "0/timer", "never negative")
+	-- 7.42 tooltip: no multishot for tier 1, so no multiplier (was 2).
+	T.eq(R.GlyphTowerFactor("npc_dota_badguys_tower1_bot", true, 3), 1, "T1 glyphed")
+	T.eq(R.GlyphTowerFactor("npc_dota_badguys_tower2_mid", false, 3), 1, "no Glyph")
+	T.eq(R.GlyphTowerFactor("npc_dota_badguys_tower2_mid", true, 1), 1, "T2, one hero in reach: same damage")
+	T.eq(R.GlyphTowerFactor("npc_dota_badguys_tower3_top", true, 3), 3, "T3, three heroes: each hit")
+	T.eq(R.GlyphTowerFactor("npc_dota_badguys_tower2_mid", true, 9), 6, "at most 6 targets")
+	T.eq(R.GlyphTowerFactor("npc_dota_badguys_tower2_mid", true, 0), 1, "at least 1")
+end)
+
+T.test("glyph edge: each team slot stands on its own angle (game 092 spread=54)", function()
+	local R = rules()
+	T.near(R.GlyphSlotAngle(1), -0.8, 1e-9, "slot 1")
+	T.near(R.GlyphSlotAngle(3), 0, 1e-9, "slot 3, the lane")
+	T.near(R.GlyphSlotAngle(5), 0.8, 1e-9, "slot 5")
+	T.near(R.GlyphSlotAngle(2) - R.GlyphSlotAngle(1), 0.4, 1e-9, "neighbours differ")
+	-- At an edge of about 970, 0.4 rad is about 380, past the 300 spread.
+	T.ok(970 * (R.GlyphSlotAngle(2) - R.GlyphSlotAngle(1)) > R.GLYPH_SPREAD, "further apart than the spread")
+end)
+
+T.test("gather act: hit the wave on a waiting bot, farm a camp at the gather, else wait (game 099 21:18)", function()
+	local R = rules()
+	-- Game 099 t=1292-1313: Templar Assassin at 0.90-0.54 HP, 2-3 Radiant creeps on her, no enemy hero, no tower.
+	local s = { heroesNear = 0, creepsOnMe = 3, underTower = false, hp = 0.9, toDie = 30 }
+	T.eq(pair(R.GatherAct(s)), "creeps/hit", "the wave on her: hit it")
+	s.hp = 0.3
+	T.eq(pair(R.GatherAct(s)), "wait/low", "too hurt to trade")
+	s.hp, s.toDie = 0.9, 4
+	T.eq(pair(R.GatherAct(s)), "wait/low", "the creeps kill her in 4s")
+	s.toDie, s.underTower = 30, true
+	T.eq(pair(R.GatherAct(s)), "wait/tower", "under their tower: step out")
+	s.underTower, s.heroesNear = false, 1
+	T.eq(pair(R.GatherAct(s)), "nil/heroes", "an enemy hero near: the push's hero rules")
+	-- Nothing on it.
+	s.heroesNear, s.creepsOnMe = 0, 0
+	T.eq(pair(R.GatherAct(s)), "nil/none", "a push with nothing on it: its usual step")
+	s.gathering, s.camp = true, true
+	T.eq(pair(R.GatherAct(s)), "camp/camp", "at the gather with a camp near: farm it")
+	s.camp = false
+	T.eq(pair(R.GatherAct(s)), "nil/none", "no camp: wait at the spot")
+end)
+
+T.test("gather act: a wait holds 2s and resumes the creeps only above 9s (game 100 t=2804-2816)", function()
+	local R = rules()
+	-- Spirit Breaker: toDie 5.5 (wait), then 7.6 with fewer creeps on him (was creeps: the walk back in).
+	local s = { heroesNear = 0, creepsOnMe = 6, underTower = false, hp = 0.92, toDie = 5.5 }
+	T.eq(pair(R.GatherAct(s)), "wait/low", "the first wait")
+	s.creepsOnMe, s.toDie, s.waitAge = 4, 7.6, 0.5
+	T.eq(pair(R.GatherAct(s)), "wait/low", "7.6s is not enough to go back in while waiting")
+	s.toDie = 11.5
+	T.eq(pair(R.GatherAct(s)), "wait/hold", "safe again, but the hold runs 2s")
+	s.waitAge = 2.5
+	T.eq(pair(R.GatherAct(s)), "creeps/hit", "after the hold, above 9s: hit the wave")
+	-- Out of the creeps' range during the hold: stand there.
+	s.creepsOnMe, s.waitAge = 0, 1
+	T.eq(pair(R.GatherAct(s)), "wait/hold", "nothing on it, hold running: no walk back in")
+	s.waitAge = 2.5
+	T.eq(pair(R.GatherAct(s)), "nil/none", "hold over: the push's usual step")
+	-- Not waiting: the 6s line as before.
+	s.creepsOnMe, s.toDie, s.waitAge = 3, 7.6, nil
+	T.eq(pair(R.GatherAct(s)), "creeps/hit", "not waiting: 7.6s is enough")
+	s.underTower, s.waitAge = true, 0.5
+	T.eq(pair(R.GatherAct(s)), "wait/tower", "under a tower first")
+end)
+
+T.test("window lane: a barracks lane costs half; Aegis grace; our-deaths end label (#324, game 100)", function()
+	local R = rules()
+	T.eq(R.LaneTargetFactor("npc_dota_badguys_melee_rax_mid"), 0.5, "melee barracks")
+	T.eq(R.LaneTargetFactor("npc_dota_badguys_range_rax_bot"), 0.5, "ranged barracks")
+	T.eq(R.LaneTargetFactor("npc_dota_badguys_tower3_top"), 1, "a T3")
+	T.eq(R.LaneTargetFactor(nil), 1, "no target")
+	-- t=3112-3115: the read flickered while Dark Willow reincarnated.
+	T.ok(R.AegisHeld(true, 3112, nil), "seen now")
+	T.ok(R.AegisHeld(false, 3115, 3111), "4s after the last sighting: still held")
+	T.ok(not R.AegisHeld(false, 3118, 3111), "7s after: gone")
+	T.ok(not R.AegisHeld(false, 3112, nil), "never seen")
+	-- t=1732: the Aegis window ended with alive=3/2 (dead=3 deadLong=2).
+	local s = { aegis = true, alliesAlive = 3, enemiesAlive = 2, dead = 3, deadLong = 2, now = 1732, enemyHeroes = 5 }
+	T.eq(R.Advantage(s), nil, "no window with 3 of ours alive")
+	T.ok(R.AdvantageLostToOurDeaths(s, 5), "our deaths ended it")
+	-- t=2046: a dead2 window that ended when one of theirs came back (dead=1, all of ours alive).
+	s = { alliesAlive = 5, enemiesAlive = 3, dead = 1, deadLong = 0, now = 2046, enemyHeroes = 5 }
+	T.ok(not R.AdvantageLostToOurDeaths(s, 5), "their respawn")
+	s.alliesAlive = 4
+	T.ok(not R.AdvantageLostToOurDeaths(s, 5), "dead=1 opens no window even with 5 alive: still a respawn")
+	s.baseThreat, s.dead = true, 3
+	T.ok(not R.AdvantageLostToOurDeaths(s, 5), "base threat is its own label")
+end)
+
+T.test("glyph stall: straight away only inside the reach while hit (game 100 t=1389)", function()
+	local R = rules()
+	T.ok(R.GlyphStallAway(726, 868, true), "Keeper of the Light: stalled at 726, hit")
+	T.ok(not R.GlyphStallAway(726, 868, false), "not hit: the next exit point")
+	T.ok(not R.GlyphStallAway(900, 868, true), "outside the reach: the next exit point")
+	T.ok(not R.GlyphStallAway(nil, 868, true), "no distance")
+end)
+
+T.test("game 101: finish block, T4 window, gather lane margin, pull-out, push step hold", function()
+	local R = rules()
+	-- Finish block (game 101 t=953-955: Earth Spirit re-latched 2s after a drop for enemies).
+	T.eq(R.FinishBlockSeconds("enemies"), 5, "a drop for enemies blocks 5s")
+	T.eq(R.FinishBlockSeconds("low-hp"), 5, "a drop at low HP blocks 5s")
+	T.eq(R.FinishBlockSeconds("slow"), 0, "a slow drop does not block")
+	T.eq(R.FinishBlockSeconds("fell"), 0, "a fallen tower does not block")
+	-- T4 window targets (game 101 t=1499: lane-done to badguys_tower3_bot in a T4 window).
+	T.ok(R.T4WindowAllows("npc_dota_badguys_tower4", 1), "a T4")
+	T.ok(R.T4WindowAllows("npc_dota_badguys_fort", 1), "the Ancient")
+	T.ok(R.T4WindowAllows("npc_dota_badguys_melee_rax_bot", 0.8), "a barracks that took hits")
+	T.ok(not R.T4WindowAllows("npc_dota_badguys_melee_rax_bot", 1), "a full barracks: no")
+	T.ok(not R.T4WindowAllows("npc_dota_badguys_tower3_bot", 0.5), "another lane's T3: no")
+	T.ok(not R.T4WindowAllows("npc_dota_badguys_tower2_top", 0.2), "an outer tower: no")
+	T.ok(R.IsT4Name("npc_dota_goodguys_tower4") and not R.IsT4Name("npc_dota_goodguys_tower3_mid"), "T4 names")
+	-- An advantage chase in a T4 window only near a T4 (game 101 t=1496-1498, Spirit Breaker).
+	local s = {
+		targetToTower = 500,
+		towerRange = 700,
+		botToTarget = 900,
+		botToTower = 400,
+		towerHp = 1,
+		advantage = true,
+		killTime = 3,
+		surviveTime = 5,
+	}
+	T.eq(select(2, R.HitHeroBehindTower(s)), "advantage", "no T4 window: the advantage take")
+	s.t4WindowDist = 900
+	local skip, why = R.HitHeroBehindTower(s)
+	T.ok(skip, "T4 window, the hero 900 from the T4: skip")
+	T.eq(why, "t4-window", "why")
+	s.t4WindowDist = 500
+	T.eq(select(2, R.HitHeroBehindTower(s)), "advantage", "within 600 of the T4: taken")
+	-- Gather lane: the window lane and the kept lane hold unless another lane has 2 more (game 101 t=1878-1916).
+	local lane, laneWhy = R.HgGatherLane({ counts = { 1, 2, 0 }, advLane = 1 })
+	T.eq(lane, 1, "one more ally elsewhere: the window lane stays")
+	T.eq(laneWhy, "adv-lane", "adv-lane")
+	T.eq(R.HgGatherLane({ counts = { 1, 3, 0 }, advLane = 1 }), 2, "two more: the lane with the allies")
+	T.eq(R.HgGatherLane({ counts = { 2, 1, 0 }, kept = 2, advLane = 1 }), 2, "the kept pick holds against one more")
+	T.eq(R.HgGatherLane({ counts = { 3, 1, 0 }, kept = 2, advLane = 1 }), 1, "the kept pick loses to two more")
+	-- Pull-out of a lone bot (game 101 t=1916: Death Prophet alone at the spot when the window ended).
+	local function pull(over)
+		local p = {
+			alliesNear = 1,
+			spotDist = 339,
+			windowOn = false,
+			windowWasOn = true,
+			enemiesAlive = 3,
+			enemiesAliveAtStart = 2,
+		}
+		for k, v in pairs(over or {}) do
+			p[k] = v
+		end
+		return { R.HgPullOut(p) }
+	end
+	T.eq(pull()[2], "window-end", "alone, the window ended: pull out")
+	T.eq(pull({ windowOn = true })[2], "respawn", "window on, an enemy back alive: pull out")
+	T.eq(pull({ windowOn = true, enemiesAlive = 2 })[1], false, "window on, same enemies: stay")
+	T.eq(pull({ alliesNear = 2 })[1], false, "an ally with it: no pull")
+	T.eq(pull({ spotDist = 5000 })[1], false, "far from the spot: no pull")
+	T.eq(pull({ windowOn = true, enemiesAlive = 2, gaveUp = true })[2], "gave-up", "the gather gave up: pull out")
+	T.eq(pull({ windowWasOn = false, enemiesAlive = 2 })[1], false, "no window when it gathered (all-alive push): stay")
+	T.eq(pull({ windowWasOn = false })[2], "respawn", "no window, but an enemy back alive: pull out")
+	-- Push step hold (game 101 t=1109-1120: steps alternated every few seconds at the T4 with no enemy near).
+	local function hold(over)
+		local h = { age = 0.5, order = "move" }
+		for k, v in pairs(over or {}) do
+			h[k] = v
+		end
+		return select(2, R.StepHold(h))
+	end
+	T.eq(hold(), "hold", "0.5s in, nothing changed: hold")
+	T.eq(hold({ age = 2 }), "done", "2s: done")
+	T.eq(hold({ heroNear = true }), "hero", "an enemy hero near")
+	T.eq(hold({ hit = true }), "hit", "hit by a hero or tower")
+	T.eq(hold({ hpDrop = 0.1 }), "hp", "HP dropped")
+	T.eq(hold({ targetGone = true }), "target", "the push target fell")
+	T.eq(hold({ unitOk = false, order = "attack" }), "unit", "the attacked unit is gone")
+	T.eq(hold({ reached = true }), "reached", "the move arrived")
+	T.eq(hold({ creepHit = true }), "creeps", "creeps hit a walking bot")
+	T.eq(hold({ creepHit = true, order = "attack", unitOk = true }), "hold", "an attack holds under creep hits")
+end)
+
+T.test("game 102: fort window takes only the Ancient, a kept window at their Ancient", function()
+	local R = rules()
+	-- t=1827: the window target became badguys_fort and the pushers went for badguys_tower3_top 1700 away.
+	local function allows(s)
+		return select(2, R.FortWindowAllows(s))
+	end
+	T.eq(allows({ name = "npc_dota_badguys_fort", ancientOpen = true }), "fort", "the Ancient")
+	T.eq(allows({ name = "npc_dota_badguys_tower3_top", ancientOpen = true }), "skip", "a T3 out of the way: no")
+	T.eq(allows({ name = "npc_dota_badguys_fillers", ancientOpen = true }), "skip", "a filler: no")
+	T.eq(allows({ name = "npc_dota_badguys_tower3_top", ancientOpen = false }), "backdoor", "Ancient protected: yes")
+	T.eq(
+		allows({ name = "npc_dota_badguys_tower3_top", ancientOpen = true, blocksPath = true }),
+		"blocks",
+		"in the way"
+	)
+	T.ok(R.IsFortName("npc_dota_goodguys_fort") and not R.IsFortName("npc_dota_goodguys_tower4"), "fort names")
+	-- Rounded positions: the Ancient at 5500,4900; Lina stood at 4368,4231 at t=1827 with the top T3 behind her.
+	T.ok(not R.BlocksPath(4368, 4231, 5500, 4900, 3000, 5700, 700), "a T3 behind the hero does not block")
+	T.ok(R.BlocksPath(2000, 5800, 5500, 4900, 3000, 5700, 700), "a T3 on the walk from the top lane blocks")
+	T.ok(not R.BlocksPath(2000, 5800, 5500, 4900, 3000, 3500, 700), "a tower 2000 off the walk does not")
+	T.ok(not R.BlocksPath(4000, 4000, 4000, 4000, 4100, 4100, 700), "already at the Ancient: nothing blocks")
+	-- t=1835: advantage-end why=respawn with alive=5/2 (dead=1: KillWindow leaves out the ones 5s from respawn).
+	local s = {
+		wasOpen = true,
+		alliesAlive = 5,
+		enemiesAlive = 2,
+		ancientOpen = true,
+		alliesNearAncient = 3,
+	}
+	T.ok(R.AdvantageKeep(s), "5/2 at the open Ancient: kept")
+	s.enemiesAlive = 3
+	T.ok(R.AdvantageKeep(s), "5/3: kept")
+	s.enemiesAlive = 4
+	T.ok(not R.AdvantageKeep(s), "5/4 (t=1840): ends")
+	s.enemiesAlive = 2
+	s.wasOpen = false
+	T.ok(not R.AdvantageKeep(s), "no window open: never opens one")
+	s.wasOpen = true
+	s.baseThreat = true
+	T.ok(not R.AdvantageKeep(s), "our base threatened: ends")
+	s.baseThreat = nil
+	s.ancientOpen = false
+	T.ok(not R.AdvantageKeep(s), "Ancient invulnerable: ends")
+	s.ancientOpen = true
+	s.alliesNearAncient = 1
+	T.ok(not R.AdvantageKeep(s), "one hero at the Ancient: ends")
+end)
+
+T.test("heal-trip hold: wipe and dead3 windows keep the bot at the push (game 102 t=1805)", function()
+	local R = rules()
+	-- t=1805: `heal-trip hp=0.29 foes=0 allies=3` in a wipe window with 20s of respawn left.
+	local s = { why = "wipe", left = 20, enemiesNear = 0, alliesNear = 3 }
+	local hold, why = R.HealTripHold(s)
+	T.ok(hold, "wipe, 20s left, allies near: held")
+	T.eq(why, "wipe", "why wipe")
+	T.eq(select(2, R.HealTripHold({ why = "dead3+aegis", left = 30, enemiesNear = 0, alliesNear = 1 })), "dead3")
+	T.eq(select(2, R.HealTripHold({ why = "wipe+aegis", left = nil, enemiesNear = 0, alliesNear = 1 })), "wipe")
+	T.ok(not R.HealTripHold({ why = "dead2", left = 30, enemiesNear = 0, alliesNear = 3 }), "dead2: the trip goes")
+	T.ok(not R.HealTripHold({ why = "aegis", left = 30, enemiesNear = 0, alliesNear = 3 }), "aegis: the trip goes")
+	T.ok(not R.HealTripHold({ why = "keep", left = 30, enemiesNear = 0, alliesNear = 3 }), "kept window: the trip goes")
+	T.ok(not R.HealTripHold({ why = nil, left = 30, enemiesNear = 0, alliesNear = 3 }), "no window")
+	T.ok(not R.HealTripHold({ why = "wipe", left = 5, enemiesNear = 0, alliesNear = 3 }), "window about to end")
+	T.ok(not R.HealTripHold({ why = "wipe", left = 20, enemiesNear = 1, alliesNear = 3 }), "an enemy near")
+	T.ok(not R.HealTripHold({ why = "wipe", left = 20, enemiesNear = 0, alliesNear = 0 }), "alone")
+	T.ok(not R.HealTripHold(nil), "nil input")
+end)
+
+T.test("retreat TP hold: a low-HP TP home waits in a wipe, dead3 or base window (game 105 t=1933)", function()
+	local R = rules()
+	-- t=1933: Death Prophet `tpscroll why=撤退:3 hp=0.20 foes=0 allies=0`, the window on their last T4 (dead3).
+	local hold, why = R.RetreatTpHold({ why = "dead3", dead = 4, baseTarget = true, enemiesNear = 0, hp = 0.20 })
+	T.ok(hold, "dead3, nobody near, 20%: held")
+	T.eq(why, "dead3", "why")
+	T.eq(select(2, R.RetreatTpHold({ why = "wipe+aegis", enemiesNear = 0, hp = 0.3 })), "wipe", "wipe")
+	T.eq(select(2, R.RetreatTpHold({ why = "dead2", dead = 2, baseTarget = true, enemiesNear = 0, hp = 0.3 })), "base")
+	T.eq(select(2, R.RetreatTpHold({ why = "dead2", dead = 2, enemiesNear = 0, hp = 0.3 })), "window-dead2")
+	T.eq(select(2, R.RetreatTpHold({ why = "dead3", enemiesNear = 1, hp = 0.3 })), "enemy-near", "an enemy within 1600")
+	T.eq(select(2, R.RetreatTpHold({ why = "dead3", enemiesNear = 0, hp = 0.14 })), "hp", "under 15%: the TP goes")
+	T.eq(select(2, R.RetreatTpHold(nil)), "no-window", "no window")
+end)
+
+T.test("T4 direct hit: in reach with no enemy hero near (game 102 t=1803-1812)", function()
+	local R = rules()
+	-- Dark Willow t=1807: approach-target badguys_tower4 dist=970, attack range 600 (unverified number, a test value).
+	local s = {
+		window = true,
+		alliesNear = 3,
+		gatherWait = false,
+		enemiesNear = 0,
+		isT4 = true,
+		attackable = true,
+		distance = 850,
+		attackRange = 600,
+		towerOnMe = false,
+		hp = 0.85,
+		creepHit = false,
+	}
+	local hit, why = R.T4DirectHit(s)
+	T.ok(hit, "in range + 300: hit")
+	T.eq(why, "hit", "why hit")
+	s.window = false
+	T.eq(select(2, R.T4DirectHit(s)), "no-window", "enemies alive and no window: the push's usual steps")
+	s.window = true
+	s.alliesNear = 0
+	T.eq(select(2, R.T4DirectHit(s)), "alone", "a lone bot keeps the lone-bot rules near their Ancient")
+	s.alliesNear = 3
+	s.gatherWait = true
+	T.eq(select(2, R.T4DirectHit(s)), "wait", "a creep wait holds (Lina t=1808 act=wait why=hold)")
+	s.gatherWait = false
+	s.distance = 970
+	T.eq(select(2, R.T4DirectHit(s)), "far", "970 against 600 + 300: walk first")
+	s.distance = 850
+	s.towerOnMe = true
+	T.eq(select(2, R.T4DirectHit(s)), "tower-on-me", "the T4 shoots the bot: the step-out decides")
+	s.towerOnMe = false
+	s.enemiesNear = 1
+	T.eq(select(2, R.T4DirectHit(s)), "enemy-near", "an enemy hero near")
+	s.enemiesNear = 0
+	s.attackable = false
+	T.eq(select(2, R.T4DirectHit(s)), "closed", "Glyph or backdoor")
+	s.attackable = true
+	s.isT4 = false
+	T.eq(select(2, R.T4DirectHit(s)), "not-t4", "a barracks target is not this rule's")
+	s.isT4 = true
+	s.hp = 0.2
+	T.eq(select(2, R.T4DirectHit(s)), "hp", "too hurt")
+	s.hp = 0.42
+	s.creepHit = true
+	T.eq(select(2, R.T4DirectHit(s)), "creeps", "Lina t=1807 at 0.42 with creeps on her: the creep step first")
+	s.hp = 0.8
+	T.ok(R.T4DirectHit(s), "healthy with creeps on: hit the T4")
+end)
+
+T.test("heal-trip hold: the dead count, a base target or the Aegis hold too (game 103 t=1927)", function()
+	local R = rules()
+	-- t=1927: the why read dead2 (one respawn under 20s) with three dead; Sniper's trip went at 0.42.
+	local hold, why = R.HealTripHold({ why = "dead2", left = 20, enemiesNear = 0, alliesNear = 2, dead = 3 })
+	T.ok(hold, "three dead: held whatever the why")
+	T.eq(why, "dead3")
+	T.eq(
+		select(2, R.HealTripHold({ why = "dead2", left = 20, enemiesNear = 0, alliesNear = 2, dead = 2 })),
+		"window-dead2"
+	)
+	T.eq(
+		select(
+			2,
+			R.HealTripHold({ why = "dead2", left = 20, enemiesNear = 0, alliesNear = 2, dead = 2, baseTarget = true })
+		),
+		"base",
+		"the window targets a T4: held"
+	)
+	T.eq(
+		select(2, R.HealTripHold({ why = "aegis", left = nil, enemiesNear = 0, alliesNear = 1, aegisHolder = true })),
+		"aegis",
+		"the Aegis holder: held"
+	)
+	T.eq(
+		select(2, R.HealTripHold({ why = "dead2", left = 5, enemiesNear = 0, alliesNear = 2, dead = 3 })),
+		"window-short",
+		"the window ends in 5s: the trip goes"
+	)
+	T.eq(
+		select(2, R.HealTripHold({ why = "dead2", left = 20, enemiesNear = 1, alliesNear = 2, dead = 3 })),
+		"enemy-near"
+	)
+end)
+
+T.test("own-HP cap: none for the Aegis holder in a window (game 103 35:12-35:23)", function()
+	local R = rules()
+	T.eq(R.OwnHpCap({ window = true, aegisHolder = true, aegisStay = true, enemiesNear = 0 }), 0, "Aegis holder")
+	T.eq(R.OwnHpCap({ window = true, aegisHolder = true, enemiesNear = 0 }), 0.3, "old floor without aegisStay")
+	T.eq(R.OwnHpCap({ window = true, enemiesNear = 0 }), 0.4, "others keep their cap")
+end)
+
+T.test("gather-act: no far creep fight in a base window (game 103 31:51-32:16)", function()
+	local R = rules()
+	T.ok(R.GatherActWindowSkip("creeps", "front", 3536), "Earth Spirit 3536 from the T4: skipped")
+	T.ok(not R.GatherActWindowSkip("creeps", "front", 900), "near the T4: the wave is hit")
+	T.ok(not R.GatherActWindowSkip("creeps", "front", nil), "no base window")
+	T.ok(not R.GatherActWindowSkip("wait", "front", 3536), "a wait (hurt, under a tower) stays")
+	T.ok(not R.GatherActWindowSkip("creeps", "gather", 3536), "the gather spot's acts stay")
+end)
+
+T.test("heal-trip hold: a lone bot walks back to the window group, mana trips wait (game 104 fix 3)", function()
+	local R = rules()
+	-- 30:43 Earth Spirit hp=0.32 in a T4 window, nobody within 1600: the group at the T4 still counts.
+	local base = { why = "dead2", left = 37, enemiesNear = 0, alliesNear = 0, dead = 2, baseTarget = true }
+	T.eq(select(2, R.HealTripHold(base)), "alone", "no group read: as before")
+	base.groupNear = 3
+	local hold, why = R.HealTripHold(base)
+	T.ok(hold, "three at the T4: held")
+	T.eq(why, "base")
+	base.groupNear = 0
+	T.eq(select(2, R.HealTripHold(base)), "alone", "nobody anywhere near: the trip goes")
+	-- The Aegis kind keeps the 1600 count.
+	T.eq(
+		select(
+			2,
+			R.HealTripHold({
+				why = "aegis",
+				left = 30,
+				enemiesNear = 0,
+				alliesNear = 0,
+				aegisHolder = true,
+				groupNear = 3,
+			})
+		),
+		"alone",
+		"the Aegis holder: allies within 1600 only"
+	)
+	-- 31:05 Sniper hp=0.60 mana=0.19 in a dead3 window: a mana trip waits.
+	local mana = { why = "dead3", left = 20, enemiesNear = 0, alliesNear = 0, groupNear = 0, lowHp = false, hp = 0.6 }
+	hold, why = R.HealTripHold(mana)
+	T.ok(hold, "mana only at 0.60: held")
+	T.eq(why, "mana")
+	mana.hp = 0.45
+	T.eq(select(2, R.HealTripHold(mana)), "alone", "mana trip under 0.5: the old checks")
+	mana.lowHp, mana.hp = true, 0.6
+	T.eq(select(2, R.HealTripHold(mana)), "alone", "an HP trip: the old checks")
+	T.eq(
+		select(2, R.HealTripHold({ why = "dead2", dead = 2, left = 20, lowHp = false, hp = 0.9 })),
+		"window-dead2",
+		"no wipe, dead3 or base window: the trip goes"
+	)
+	T.eq(R.HealTripHeldHp(true), R.HEAL_TRIP_HELD_HP, "wipe floor")
+	T.eq(R.HealTripHeldHp(false), 0.25, "enemies alive: higher floor")
+end)
+
+T.test("base creeps: a running window keeps going while our Ancient is healthy (game 104 fix 5)", function()
+	local R = rules()
+	-- 37:28: advantage-end why=base-threat baseCreeps=true with our Ancient at 1.00.
+	T.eq(R.BaseCreepsEnd({ running = true, ancientHp = 1.0 }), false, "window kept")
+	T.eq(R.BaseCreepsEnd({ running = true, ancientHp = 0.85 }), true, "our Ancient hit: the creeps count")
+	T.eq(R.BaseCreepsEnd({ running = false, ancientHp = 1.0 }), true, "no window: they still keep one from starting")
+end)
+
+T.test("finish hold: drops for a stronger team arriving or the enemies' damage (game 104 fix 7)", function()
+	local R = rules()
+	-- 22:21 (t=1341): four Dire held Radiant's top T1 at 500 HP with three Radiant heroes there, 15% behind.
+	local s = {
+		towerAlive = true,
+		allies = 4,
+		enemiesNear = 3,
+		enemiesComing = 3,
+		nwLead = -3960,
+		damage5s = 3434,
+		towerHp = 500,
+		hp = 0.54,
+		age = 2,
+	}
+	T.eq(select(2, R.FinishHold(s)), "stronger", "three arriving against four, behind")
+	-- Game 105 fix A.2: two or more arriving with our lead under FINISH_STRONGER_LEAD, whatever our count.
+	s.nwLead = 0
+	T.eq(select(2, R.FinishHold(s)), "stronger", "even: stronger now (game 105 t=1250, +180, died after)")
+	s.nwLead = 3000
+	T.eq(select(2, R.FinishHold(s)), "ok", "ahead: kept")
+	-- Ahead and outnumbering: the enemies' damage split over our heroes at the tower decides (game 105 t=1930).
+	s.enemyDamage5s, s.health = 1200, 900
+	T.eq(select(2, R.FinishHold(s)), "ok", "ahead, 3 coming against 4: 300 each, it survives")
+	s.enemyDamage5s = 3800
+	T.eq(select(2, R.FinishHold(s)), "outdamaged", "split over four it still kills this bot")
+	s.enemyDamage5s, s.enemiesComing = 1200, 4
+	T.eq(select(2, R.FinishHold(s)), "outdamaged", "as many coming as we have: not ahead")
+	s.enemiesComing, s.nwLead = 1, -500
+	T.eq(select(2, R.FinishHold(s)), "outdamaged", "behind: they kill this bot in 5s")
+	s.enemyDamage5s = 400
+	T.eq(select(2, R.FinishHold(s)), "ok", "it survives")
+	s.nwLead, s.allies, s.enemiesNear, s.enemiesComing = -3960, 5, 1, 2
+	T.eq(select(2, R.FinishHold(s)), "stronger", "two coming against five, behind (game 105 t=1356)")
+	s.nwLead = 11185
+	T.eq(select(2, R.FinishHold(s)), "ok", "two coming against five, far ahead: kept")
+	T.eq(R.FinishBlockSeconds("stronger"), R.FINISH_BLOCK_SECONDS, "no re-arm for a few seconds")
+	T.ok(R.FinishDropOut("stronger") and R.FinishDropOut("outdamaged"), "these drops step out")
+	T.ok(not R.FinishDropOut("slow") and not R.FinishDropOut("fell"), "the others do not")
+end)
+
+T.test("finish hold: a tower about to fall keeps a tanking bot, the Glyph range counts (game 106 A.1)", function()
+	local R = rules()
+	-- Game 106 t=1444-1448: Radiant's mid T2 after the Glyph, 693 HP, our dmg5s 3189, Spirit Breaker at 0.91 tanking.
+	local s = { towerAlive = true, allies = 4, enemiesNear = 0, damage5s = 3189, towerHp = 693, hp = 0.91, age = 2 }
+	s.tanking = true
+	T.eq(select(2, R.FinishHold(s)), "ok", "3189 / 5 * 1.5 = 957 >= 693: it falls in about a second")
+	s.hp = 0.45
+	T.eq(select(2, R.FinishHold(s)), "tanking", "under half HP: step out")
+	s.hp, s.towerHp = 0.91, 1500
+	T.eq(select(2, R.FinishHold(s)), "tanking", "a tower that takes 2s+ more: step out")
+	s.towerHp, s.glyphed = 693, true
+	T.eq(select(2, R.FinishHold(s)), "tanking", "glyphed (multishot): step out")
+	T.ok(R.FINISH_GLYPH_HITTER_RANGE >= 1370 + 200, "the Glyph wait's cap (about 1370) + 200 counts")
+	T.ok(R.FinishReArmAfter("alone") and R.FinishReArmAfter("tanking"), "safe drops re-arm")
+	T.ok(not R.FinishReArmAfter("enemies") and not R.FinishReArmAfter("outdamaged"), "dangerous drops do not")
+end)
+
+T.test("low tower in reach: a finish target whatever the lane (game 106 fix A.2, 35:44)", function()
+	local R = rules()
+	-- Sniper at full HP 346 from Dire's T4 at 409 HP (16%), no enemy hero there.
+	local s = { attackable = true, hpRatio = 0.16, distance = 346, enemiesNear = 0, alliesNear = 1 }
+	local low, why = R.LowInReach(s)
+	T.ok(low, "taken")
+	T.eq(why, "low-in-reach", "why")
+	s.enemiesNear = 1
+	T.eq(select(2, R.LowInReach(s)), "enemies", "one of ours against one of theirs: no (the hold would drop)")
+	s.alliesNear = 2
+	T.ok(R.LowInReach(s), "two of ours against one")
+	s.enemiesNear, s.hpRatio = 0, 0.3
+	T.eq(select(2, R.LowInReach(s)), "hp", "30%: the usual finish rules")
+	s.hpRatio, s.distance = 0.16, 1300
+	T.eq(select(2, R.LowInReach(s)), "far", "out of reach")
+	s.distance, s.attackable = 346, false
+	T.eq(select(2, R.LowInReach(s)), "closed", "Glyph or backdoor")
+	-- The hold keeps a lone bot on it while no enemy hero is near.
+	local hold = { towerAlive = true, allies = 1, enemiesNear = 0, damage5s = 600, towerHp = 409, hp = 1, age = 1 }
+	T.eq(select(2, R.FinishHold(hold)), "alone", "a normal hold: one left")
+	hold.lowInReach = true
+	T.eq(select(2, R.FinishHold(hold)), "ok", "a low tower in reach: kept")
+	hold.enemiesNear = 1
+	T.eq(select(2, R.FinishHold(hold)), "alone", "an enemy hero came")
+	-- T4DirectHit takes it without a window or an ally.
+	local hit = {
+		window = false,
+		lowInReach = true,
+		alliesNear = 0,
+		enemiesNear = 0,
+		isT4 = true,
+		attackable = true,
+		distance = 346,
+		attackRange = 550,
+		hp = 1,
+	}
+	T.ok(R.T4DirectHit(hit), "outside a window, alone: hit the low T4")
+	hit.lowInReach = false
+	T.eq(select(2, R.T4DirectHit(hit)), "no-window", "not low: the window rule")
+end)
+
+T.test("high ground: no Aegis-only window, no finish into a full team, focused bots drop (game 106 fix A.3)", function()
+	local R = rules()
+	-- 22:12: why=aegis, target badguys_tower3_mid, Sniper at 0.08 and Death Prophet at 0.34.
+	local s = { why = "aegis", dead = 0, targetHg = true, allReady = false }
+	T.ok(R.AegisHighGroundSkip(s), "Aegis only, high ground, not ready: skipped")
+	s.allReady = true
+	T.ok(not R.AegisHighGroundSkip(s), "all five alive, healthy and together: goes")
+	s.allReady, s.targetHg = false, false
+	T.ok(not R.AegisHighGroundSkip(s), "an outer tower: goes")
+	s.held = true
+	T.ok(R.AegisHighGroundSkip(s), "skipped once: kept skipped while the reason lasts")
+	s.dead = 1
+	T.ok(not R.AegisHighGroundSkip(s), "one enemy dead (why still aegis): goes")
+	-- 22:58: four Dire arriving at the T3 with every Dire hero alive.
+	T.ok(R.FinishArmHgBlocked({ tier = 3, allEnemiesAlive = true, coming = 4, allies = 4 }), "T3, 4 coming vs 4")
+	T.ok(R.FinishArmHgBlocked({ tier = 4, allEnemiesAlive = true, coming = 3, allies = 4 }), "T4, 3 coming vs 4")
+	T.ok(not R.FinishArmHgBlocked({ tier = 3, allEnemiesAlive = true, coming = 2, allies = 4 }), "2 coming vs 4")
+	T.ok(not R.FinishArmHgBlocked({ tier = 3, allEnemiesAlive = false, coming = 4, allies = 4 }), "one of theirs dead")
+	T.ok(not R.FinishArmHgBlocked({ tier = 2, allEnemiesAlive = true, coming = 4, allies = 4 }), "a tier 2")
+	-- The focused bot: their 2.5s damage kills it, whatever our lead.
+	local hold = {
+		towerAlive = true,
+		allies = 5,
+		enemiesNear = 2,
+		enemiesComing = 1,
+		nwLead = 11185,
+		damage5s = 3000,
+		towerHp = 1500,
+		hp = 0.5,
+		age = 1,
+		enemyDamage5s = 1800,
+		health = 800,
+		focused = true,
+	}
+	T.eq(select(2, R.FinishHold(hold)), "outdamaged", "1800 * 2.5 / 5 = 900 >= 800")
+	hold.focused = false
+	T.eq(select(2, R.FinishHold(hold)), "ok", "not focused, far ahead: kept")
+	hold.focused, hold.enemyDamage5s, hold.towerDamage5s = true, 1200, 600
+	T.eq(select(2, R.FinishHold(hold)), "outdamaged", "with the tower's shots: (1200 + 600) / 2 = 900")
+end)
+
+T.test("gather act: a no-target step-out holds one spot, then blocks (game 106 fix A.5)", function()
+	local R = rules()
+	-- Game 106 t=836: Huskar, one creep on him standing in the tower's reach, no target.
+	local s = { heroesNear = 0, creepsOnMe = 1, underTower = false, hp = 0.99, toDie = 99, noTarget = true }
+	T.eq(pair(R.GatherAct(s)), "wait/no-target", "nothing to hit outside the tower: step out")
+	s.creepsOnMe, s.noTarget, s.waitAge, s.spotHolding = 0, false, 2.5, true
+	T.eq(pair(R.GatherAct(s)), "wait/spot", "out of range, the spot holds: no walk back in")
+	s.spotHolding = false
+	T.eq(pair(R.GatherAct(s)), "nil/none", "spot over: the push's usual step")
+	T.eq(pair(R.GatherSpotHold({ age = 3, creepsNearSpot = 2 })), "true/hold", "the wave is near the spot")
+	T.eq(pair(R.GatherSpotHold({ age = 3, creepsNearSpot = 0 })), "false/wave-left", "the wave left")
+	T.eq(
+		pair(R.GatherSpotHold({ age = 1.5, creepsNearSpot = 0 })),
+		"true/hold",
+		"under GATHER_SPOT_MIN: no wave read yet"
+	)
+	T.eq(
+		pair(R.GatherSpotHold({ age = 3, creepsNearSpot = 0, creepsOnMe = 1 })),
+		"true/hold",
+		"game 108: still pressed, no wave-left"
+	)
+	T.eq(
+		pair(R.GatherSpotHold({ age = R.GATHER_SPOT_MAX, creepsNearSpot = 2 })),
+		"true/hold",
+		"game 109: no timeout into a living wave (ES t=993 creeps=4)"
+	)
+	T.eq(
+		pair(R.GatherSpotHold({ age = R.GATHER_SPOT_MAX, creepsNearSpot = 0 })),
+		"false/wave-left",
+		"empty at MAX: wave-left (MIN already passed)"
+	)
+	T.eq(R.GATHER_SPOT_MIN, 2.5, "game 108: min hold 2.5s (was 1; 12 of 17 wave-left at <=1.5)")
+end)
+
+T.test(
+	"heal-trip hold: an Aegis window ends on the Aegis, a held retreat TP holds the trip (game 107 25:45)",
+	function()
+		local R = rules()
+		-- 25:45: Death Prophet in an Aegis window on their T4 (base), one enemy dead with 9s to respawn, hp 0.29.
+		local s = { why = "aegis", left = 9, dead = 1, baseTarget = true, enemiesNear = 0, alliesNear = 1, hp = 0.29 }
+		T.eq(select(2, R.HealTripHold(s)), "window-short", "before: the respawn ended the window")
+		s.aegisLeft = 194
+		T.eq(pair(R.HealTripHold(s)), "true/base", "the Aegis's 194s: held")
+		s.aegisLeft = 6
+		T.eq(select(2, R.HealTripHold(s)), "window-short", "the Aegis about to expire: the trip goes")
+		s.aegisLeft = nil
+		s.retreatTpHeld = true
+		T.eq(pair(R.HealTripHold(s)), "true/retreat-held", "the retreat TP held this second: the trip waits too")
+		s.enemiesNear = 1
+		T.eq(select(2, R.HealTripHold(s)), "enemy-near", "an enemy near still releases")
+		-- A kept window (no base, no dead3, no Aegis holder) is not changed by either.
+		T.eq(
+			select(2, R.HealTripHold({ why = "keep", left = 5, enemiesNear = 0, alliesNear = 2, retreatTpHeld = true })),
+			"window-keep"
+		)
+	end
+)
+
+T.test("Aegis left: 300s from the kill, 240s in turbo (datafeed item 117)", function()
+	local R = rules()
+	T.eq(R.AegisLeft(1439, 1545, false), 194)
+	T.eq(R.AegisLeft(1439, 1545, true), 134)
+	T.eq(R.AegisLeft(1439, 1745, false), nil, "expired")
+	T.eq(R.AegisLeft(0, 100, false), nil, "never killed")
+end)
+
+T.test("finish arm: above 25% HP the measured loss must beat the tower's HP too (game 107 23:55)", function()
+	local R = rules()
+	-- t=1435: five Dire walking in on Radiant's full-HP mid T2, estimate 3036, the tower lost 419 in the next 5s.
+	local s = { hpRatio = 1.0, towerHp = 2500, estimate5s = 3036, real5s = nil }
+	T.eq(pair(R.FinishArmDamage(s)), "false/real-wait", "no samples yet: no arm")
+	s.real5s = 419
+	T.eq(pair(R.FinishArmDamage(s)), "false/real-slow", "the measured loss is far under its HP")
+	s.real5s = 2600
+	T.eq(pair(R.FinishArmDamage(s)), "true/dmg", "both reads beat its HP")
+	s.estimate5s = 2000
+	T.eq(pair(R.FinishArmDamage(s)), "false/est", "the estimate stays a cap")
+	T.eq(
+		pair(R.FinishArmDamage({ hpRatio = 0.2, towerHp = 500, estimate5s = 100, real5s = nil })),
+		"true/low",
+		"under 25%: armed as before"
+	)
+end)
+
+T.test("finish arm: the measured loss from HP samples over the last 3s", function()
+	local R = rules()
+	local samples = { { t = 10, hp = 2500 } }
+	T.eq(R.RealDamage5s(samples, 10), nil, "one sample")
+	samples[#samples + 1] = { t = 11, hp = 2400 }
+	T.eq(R.RealDamage5s(samples, 11), nil, "1s of samples: not yet")
+	samples[#samples + 1] = { t = 12, hp = 2300 }
+	T.near(R.RealDamage5s(samples, 12), 500, 0.001, "200 in 2s = 500 per 5s")
+	samples[#samples + 1] = { t = 14, hp = 2100 }
+	T.near(R.RealDamage5s(samples, 14), 500, 0.001, "the t=10 sample dropped: 300 in 3s")
+	T.eq(samples[1].t, 11, "older than 3s dropped")
+	local stale = { { t = 0, hp = 2500 }, { t = 20, hp = 2500 } }
+	T.eq(R.RealDamage5s(stale, 20), nil, "a sample from long ago is dropped, not read as a span")
+	T.eq(#stale, 1)
+end)
+
+T.test("finish hold: behind-stop is not lifted while behind with the enemy's Aegis (game 107 24:00)", function()
+	local R = rules()
+	-- t=1440: five Dire at Radiant's mid T2, 2081 HP, estimate 4335, nwLead -4375, Radiant's fresh Aegis, gate behind-stop.
+	local s = {
+		towerAlive = true,
+		allies = 5,
+		enemiesNear = 0,
+		damage5s = 4335,
+		towerHp = 2081,
+		towerHpRatio = 0.83,
+		hp = 1,
+		age = 5,
+		nwLead = -4375,
+		behindStop = true,
+		enemyAegis = true,
+		real5s = 700,
+	}
+	T.eq(pair(R.FinishHold(s)), "false/behind", "dropped")
+	s.real5s = 2200
+	T.eq(pair(R.FinishHold(s)), "true/ok", "the measured loss kills it within 5s: kept")
+	s.real5s, s.towerHp, s.towerHpRatio = nil, 400, 0.16
+	T.eq(pair(R.FinishHold(s)), "true/ok", "under 25%: kept")
+	s.towerHp, s.towerHpRatio, s.real5s = 2081, 0.83, 700
+	s.enemyAegis, s.nwLead = false, -1500
+	T.eq(pair(R.FinishHold(s)), "true/ok", "a little behind, no Aegis: the gate is lifted as before")
+	s.nwLead = -3500
+	T.eq(pair(R.FinishHold(s)), "false/behind", "clearly behind")
+	s.behindStop = false
+	T.eq(pair(R.FinishHold(s)), "true/ok", "another gate: unchanged")
+	T.ok(R.FinishDropOut("behind"), "a behind drop takes the bot out")
+	T.eq(R.FinishBlockSeconds("behind"), R.FINISH_BLOCK_SECONDS)
+end)
+
+T.test("enemy Aegis likely: a kill within the Aegis's time and no Aegis of ours since", function()
+	local R = rules()
+	T.ok(R.EnemyAegisLikely(1439, 1445, false, nil), "Radiant's fresh Aegis, Dire never held one")
+	T.ok(not R.EnemyAegisLikely(1439, 1445, false, 1441), "ours since the kill")
+	T.ok(R.EnemyAegisLikely(1439, 1445, false, 900), "ours from an older kill")
+	T.ok(not R.EnemyAegisLikely(1439, 1745, false, nil), "expired")
+	T.ok(not R.EnemyAegisLikely(0, 100, false, nil), "never killed")
+end)
+
+T.test("gather act: the creep hit last stays the target when its creep turns away (game 107 fix A.4)", function()
+	local R = rules()
+	-- Game 107 19:22: Dark Willow `act=creeps why=hit attackers=1`, then the creep turned to our wave.
+	local s = { heroesNear = 0, creepsOnMe = 0, underTower = false, hp = 0.97, toDie = 99, latched = true }
+	T.eq(pair(R.GatherAct(s)), "creeps/latch", "no creep on her, the latched one still near: hit it on")
+	s.hp = 0.3
+	T.eq(pair(R.GatherAct(s)), "nil/none", "too hurt: no latch")
+	s.hp, s.waitAge = 0.97, 1
+	T.eq(pair(R.GatherAct(s)), "wait/hold", "a hold running comes first")
+	s.waitAge, s.spotHolding = nil, true
+	T.eq(pair(R.GatherAct(s)), "wait/spot", "a held spot comes first")
+	s.spotHolding, s.heroesNear = false, 1
+	T.eq(pair(R.GatherAct(s)), "nil/heroes", "an enemy hero near: the push's hero rules")
+	s.heroesNear, s.creepsOnMe = 0, 2
+	T.eq(pair(R.GatherAct(s)), "creeps/hit", "creeps on her: hit as before")
+end)
+
+T.test("gather act: the step-out block skips no wait under a tower or too hurt (game 107 fix A.4)", function()
+	local R = rules()
+	T.ok(not R.GatherSpotBlocks("tower"), "under a tower: steps out")
+	T.ok(not R.GatherSpotBlocks("low"), "too hurt: steps out")
+	T.ok(R.GatherSpotBlocks("no-target"), "no target: blocked")
+	T.ok(R.GatherSpotBlocks("hold"), "a hold: blocked")
+end)

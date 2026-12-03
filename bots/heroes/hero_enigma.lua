@@ -351,7 +351,7 @@ function X.ConsiderMalefice()
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, castRange)
 			and isAttacking
-			and not botTarget:HasModifier("modifier_roshan_spell_block")
+			and not Fu.IsSpellBlockUp(botTarget)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget
 		end
