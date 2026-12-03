@@ -549,3 +549,34 @@ T.test(
 		T.eq(Deny.HeroHitsBefore(bot, creep, 3.5), 60, "two hits by 3.5 s")
 	end
 )
+
+T.test("deny attempt: a beat pick after the first order still prints hero=beat (game 107)", function()
+	local Deny, bot, creep, state = setup(80, true)
+	Stub.time = 1300
+	Deny.Pick(bot, { creep }, 63, 500)
+	T.eq(bot._denyPick.heroBeat, false, "first pick: no enemy hero on it")
+	Deny.Order(bot, creep, 500)
+	T.eq(bot._denyAttempt.heroBeat, false)
+	-- A later think picks the same creep as a beat of an enemy hero's hit: the open attempt takes the mark.
+	bot._denyPick.heroBeat = true
+	Stub.time = Stub.time + 0.1
+	Deny.Order(bot, creep, 500)
+	T.eq(bot._denyAttempt.heroBeat, true, "the attempt is marked beat")
+	bot._denyPick.heroBeat = false
+	Deny.Order(bot, creep, 500)
+	T.eq(bot._denyAttempt.heroBeat, true, "a later plain pick does not clear it")
+	Deny.Track(bot)
+	creep._alive = false
+	state.denies = 1
+	Stub.time = Stub.time + 0.1
+	Deny.Track(bot)
+	Stub.time = Stub.time + 0.4
+	Deny.Track(bot)
+	local found = 0
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "deny got expect=", 1, true) and string.find(line, "hero=beat", 1, true) then
+			found = found + 1
+		end
+	end
+	T.eq(found, 1, "[SHy-LH] deny got ... hero=beat")
+end)

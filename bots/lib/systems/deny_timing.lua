@@ -552,6 +552,9 @@ local function noteAttempt(bot, creep, pick, walk)
 	local attempt = bot._denyAttempt
 	-- A walk-in given up (X.DropWalk) and ordered again starts a new attempt.
 	if attempt ~= nil and attempt.creep == creep and attempt.dropped == nil then
+		-- A later pick that beats an enemy hero's hit marks the attempt (game 107 fix: 2 of 20 deny-hero-beat picks
+		-- printed hero=beat, the beat came after the first order on the creep).
+		attempt.heroBeat = attempt.heroBeat or (pick ~= nil and pick.heroBeat) or false
 		return
 	end
 	bot._denyAttempt = {
