@@ -1,4 +1,5 @@
--- #15: bots/lib/systems/roshan_drop_rules.lua (who takes the Aegis by KDA, which item it puts aside).
+-- #15: bots/lib/systems/roshan_drop_rules.lua (who takes the Aegis: a core with a free main slot first, then KDA;
+-- which item it puts aside). cand() leaves freeSlot unset: a full bag (the put-aside rank).
 local T = ...
 
 local function rules()
@@ -21,18 +22,63 @@ T.test("aegis rules: KDA is (kills + assists) / max(1, deaths)", function()
 	T.near(R.Kda(nil, nil, nil), 0, 1e-9, "nothing known")
 end)
 
-T.test("aegis rules: the best KDA near takes it, cores before supports on a tie", function()
+T.test("aegis rules: every bag full, a core first, then KDA, position, player ID", function()
 	local R = rules()
-	-- Maintainer, 2026-11-23: a core with a full bag left it to a support; the top performer takes it now.
 	local support = cand(14, 6, 5, 300)
 	local carry = cand(10, 3, 1, 2900)
-	T.eq(R.AegisClaimer({ support, carry }).id, 14, "a support with the best KDA takes it")
-	local tiedCore = cand(11, 6, 2, 700)
-	local pick, why = R.AegisClaimer({ support, carry, tiedCore })
-	T.eq(pick.id, 11, "same KDA: the core first")
-	T.eq(why, "best-kda", "why")
+	T.eq(R.AegisClaimer({ support, carry }).id, 14, "the carry is not at the pit (2900): the support at it")
+	local lowerCore = cand(11, 2, 2, 700)
+	local pick, why = R.AegisClaimer({ support, carry, lowerCore })
+	T.eq(pick.id, 11, "a core at the pit before a support with a better KDA")
+	T.eq(why, "put-aside", "why")
+	T.eq(R.AegisClaimer({ cand(12, 4, 3, 500), cand(10, 2, 1, 700) }).id, 12, "both cores: the better KDA")
 	T.eq(R.AegisClaimer({ cand(12, 2, 3, 500), cand(10, 2, 1, 700) }).id, 10, "same KDA, both cores: pos 1")
 	T.eq(R.AegisClaimer({ cand(13, 2, 4, 500), cand(12, 2, 4, 700) }).id, 12, "all the same: lower player ID")
+end)
+
+T.test("aegis rules: a core with a free main slot first, then a support with one, then a full bag", function()
+	local R = rules()
+	-- Maintainer, 2026-12-03: "aegis to core first unless inventory full". Game 106, 22:10: Dark Willow (pos 5,
+	-- KDA 9, all assists) took it over Viper (pos 2, KDA 5.5), both at the pit, and lost it 56 s later.
+	local darkWillow = cand(14, 9, 5, 212, { freeSlot = true, hp = 0.86 })
+	local viper = cand(11, 5.5, 2, 228, { freeSlot = true })
+	local pick, why = R.AegisClaimer({ darkWillow, viper })
+	T.eq(pick.id, 11, "game 106: Viper, the core with a free slot")
+	T.eq(why, "core-free", "why")
+	T.eq(R.PassedCoreFree({ darkWillow, viper }, pick, why), 0, "no core with a free slot passed over")
+	pick, why = R.AegisClaimer({ darkWillow, cand(11, 5.5, 2, 228) })
+	T.eq(pick.id, 14, "the core's bag is full: the support with a free slot, nothing put aside")
+	T.eq(why, "support-free", "why")
+	pick, why = R.AegisClaimer({ cand(14, 9, 5, 212), cand(11, 5.5, 2, 228), cand(12, 1, 3, 400) })
+	T.eq(pick.id, 11, "every bag full: a core first, then KDA")
+	T.eq(why, "put-aside", "why")
+	pick = R.AegisClaimer({ cand(10, 1, 1, 300, { freeSlot = true }), cand(11, 5.5, 2, 228, { freeSlot = true }) })
+	T.eq(pick.id, 11, "two cores with a free slot: the better KDA")
+	pick = R.AegisClaimer({ cand(14, 9, 5, 212, { freeSlot = true }), cand(15, 2, 4, 228, { freeSlot = true }) })
+	T.eq(pick.id, 14, "two supports with a free slot: the better KDA")
+end)
+
+T.test("aegis rules: the order applies inside a tier: a fit support beats a core not at the pit", function()
+	local R = rules()
+	local support = cand(14, 9, 5, 212, { freeSlot = true })
+	local farCore = cand(11, 5.5, 2, 1500, { freeSlot = true })
+	local pick, why = R.AegisClaimer({ support, farCore })
+	T.eq(pick.id, 14, "the core is 1500 away: not fit")
+	T.eq(why, "support-free", "why")
+	T.eq(R.PassedCoreFree({ support, farCore }, pick, why), 0, "a core that is not fit is not counted")
+	pick, why = R.AegisClaimer({ support, cand(11, 5.5, 2, 228, { freeSlot = true }) }, { current = 14 })
+	T.eq(pick.id, 14, "a support's claim is kept when a core with a free slot arrives")
+	T.eq(why, "kept", "why")
+	T.eq(
+		R.PassedCoreFree({ support, cand(11, 5.5, 2, 228, { freeSlot = true }) }, support, "support-free"),
+		1,
+		"a fit core with a free slot passed over is counted (a bug in the log)"
+	)
+	T.eq(
+		R.PassedCoreFree({ support, cand(11, 5.5, 2, 228, { freeSlot = true }) }, support, "kept"),
+		0,
+		"not for a kept claim"
+	)
 end)
 
 T.test("aegis rules: one claimer is kept until it is released", function()
@@ -71,7 +117,7 @@ T.test("aegis rules: a hero that can't stay at the pit is skipped when one that 
 	local loneDruid = cand(12, 10, 1, 207, { hp = 0.96 })
 	local pick, why = R.AegisClaimer({ lina, loneDruid })
 	T.eq(pick.id, 12, "Lone Druid, who stands at it")
-	T.eq(why, "best-kda", "why")
+	T.eq(why, "put-aside", "why")
 	T.eq(R.AegisClaimer({ cand(11, 13, 2, 300, { hp = 0.3 }), loneDruid }).id, 12, "under 35% HP")
 	T.eq(R.AegisClaimer({ cand(11, 13, 2, 300, { retreating = true }), loneDruid }).id, 12, "retreating")
 	T.eq(R.AegisClaimer({ cand(11, 13, 2, 1000), loneDruid }).id, 12, "further than 800")

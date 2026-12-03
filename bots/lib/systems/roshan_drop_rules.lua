@@ -4,8 +4,12 @@
 -- 7.42 game file (scripts/npc/items.txt, item_aegis): AllowedInBackpack 0, SpeciallyBannedFromNeutralSlot 1,
 -- ItemDroppable 0, disappear_time 300. So the Aegis goes into a main slot only: with the six main slots full
 -- the pick-up fails ("Can't pick up item, no room in inventory", game 070 at 31:09), and once taken it can't be
--- passed on. Maintainer (2026-11-23): the team's top performer by KDA takes it, even if that means putting a
--- high-value item aside (boots, a passive like Octarine Core), and the item put aside is never sold.
+-- passed on. Maintainer (2026-12-03, replacing the 2026-11-23 rule "the team's top performer by KDA takes it"):
+-- "aegis to core first unless inventory full". Game 106, 22:10: the claim went to Dark Willow (pos 5, KDA 9, all
+-- assists) over Viper (pos 2, KDA 5.5), and she lost it 56 s later. So among the bots that can take it: a core
+-- (pos 1-3) with a free main slot first, then a support with a free main slot, then (every bag full) the put-aside
+-- path, cores before supports; KDA only orders bots inside one of those ranks. An item put aside is the cheapest
+-- one the bot can spare (boots or a passive like Octarine Core only if it must), and it is never sold.
 local RoshanDropRules = {}
 
 -- Allies within this range of the Aegis count as near (the walking range the claim already used).
@@ -57,14 +61,27 @@ function RoshanDropRules.Fit(c)
 		and (c.dist or math.huge) <= RoshanDropRules.FIT_DIST
 end
 
--- a goes before b: higher KDA; on a tie a core (pos 1-3) before a support, then the lower position, then
--- the lower player ID, so every bot of the team computes the same order.
+-- The rank of a candidate (maintainer 2026-12-03, "aegis to core first unless inventory full"): "core-free" (pos
+-- 1-3 with a free main slot), "support-free" (pos 4-5 with a free main slot) or "put-aside" (the six main slots
+-- are full: an item has to be put aside for it).
+function RoshanDropRules.Rank(c)
+	if c.freeSlot == true then
+		return IsCore(c) and "core-free" or "support-free"
+	end
+	return "put-aside"
+end
+
+-- a goes before b: a free main slot first, then a core (pos 1-3) before a support, then the higher KDA, then the
+-- lower position, then the lower player ID, so every bot of the team computes the same order.
 function RoshanDropRules.Before(a, b)
-	if math.abs((a.kda or 0) - (b.kda or 0)) > 1e-6 then
-		return (a.kda or 0) > (b.kda or 0)
+	if (a.freeSlot == true) ~= (b.freeSlot == true) then
+		return a.freeSlot == true
 	end
 	if IsCore(a) ~= IsCore(b) then
 		return IsCore(a)
+	end
+	if math.abs((a.kda or 0) - (b.kda or 0)) > 1e-6 then
+		return (a.kda or 0) > (b.kda or 0)
 	end
 	if (a.pos or 3) ~= (b.pos or 3) then
 		return (a.pos or 3) < (b.pos or 3)
@@ -83,16 +100,19 @@ local function Best(cands, accept)
 end
 
 -- cands: one entry per allied hero: { id, kda, pos, dist (to the Aegis), alive, human, canTake (a free main
--- slot or an item it can put aside), hp (0-1), retreating }. o: { current = id of the claimer so far, excluded =
--- { [id] = true } released claimers, humanWait = true while a human near still gets the first go }.
+-- slot or an item it can put aside), freeSlot (a free main slot: nothing has to be put aside), hp (0-1),
+-- retreating }. o: { current = id of the claimer so far, excluded = { [id] = true } released claimers,
+-- humanWait = true while a human near still gets the first go }. Every tier below picks the first by Before (a
+-- free main slot, then a core, then KDA).
 -- Returns the claimer's entry (nil: nobody), why, and on a handover why the claimer so far left (Leaving):
 --   kept       the claimer so far, still alive, able and within KEEP (staying, or nobody fit to take over)
 --   handover   the claimer so far has to leave and a fit bot near takes over; the caller excludes the old one
 --   human      a human ally is near and still gets the first go (bots leave it to the player)
---   best-kda   the best KDA of the fit bots (Fit: HP, not retreating, within FIT_DIST)
---   walk       nobody fit: the best KDA of the bots near that can stay (further than FIT_DIST)
---   weak       nobody near can stay: the best KDA of the bots near (one that has to leave still beats nobody)
---   far        nobody near can take it: the best KDA of the rest within KEEP
+--   core-free, support-free, put-aside
+--              the first of the fit bots (Fit: HP, not retreating, within FIT_DIST); why is its Rank
+--   walk       nobody fit: the first of the bots near that can stay (further than FIT_DIST)
+--   weak       nobody near can stay: the first of the bots near (one that has to leave still beats nobody)
+--   far        nobody near can take it: the first of the rest within KEEP
 function RoshanDropRules.AegisClaimer(cands, o)
 	o = o or {}
 	local excluded = o.excluded or {}
@@ -136,7 +156,7 @@ function RoshanDropRules.AegisClaimer(cands, o)
 	end
 	local fit = Best(cands, fitBot)
 	if fit ~= nil then
-		return fit, "best-kda"
+		return fit, RoshanDropRules.Rank(fit)
 	end
 	local staying = Best(cands, function(c)
 		return nearBot(c) and RoshanDropRules.Leaving(c) == nil
@@ -155,6 +175,32 @@ function RoshanDropRules.AegisClaimer(cands, o)
 		return far, "far"
 	end
 	return nil, "nobody"
+end
+
+-- For the claim log: how many fit bots with Rank "core-free" (alive, able, not released, Fit, within NEAR) a new
+-- bot pick passed over. 0 when the pick is itself core-free, and for why "kept" and "human", which pass over
+-- the order on purpose (one claimer is kept; a human near gets the first go). Anything else above 0 is a bug.
+function RoshanDropRules.PassedCoreFree(cands, pick, why, excluded)
+	if why == "kept" or why == "human" or (pick ~= nil and RoshanDropRules.Rank(pick) == "core-free") then
+		return 0
+	end
+	excluded = excluded or {}
+	local passed = 0
+	for _, c in ipairs(cands) do
+		if
+			c ~= pick
+			and c.alive
+			and c.canTake
+			and not c.human
+			and not excluded[c.id]
+			and (c.dist or math.huge) <= RoshanDropRules.NEAR
+			and RoshanDropRules.Fit(c)
+			and RoshanDropRules.Rank(c) == "core-free"
+		then
+			passed = passed + 1
+		end
+	end
+	return passed
 end
 
 -- items: the six main slots, { slot, name, cost, keep } for each filled one (keep: an item the bag code never

@@ -1697,12 +1697,13 @@ function Item.AegisAsideItem(hero)
 	end
 	return RoshanDropRules.AsideItem(items)
 end
--- One Aegis claim per team (#15, maintainer 2026-11-23: "the top mvp of the team based on KDA take the aegis").
+-- One Aegis claim per team (#15). Who: maintainer 2026-12-03, "aegis to core first unless inventory full"
+-- (replacing 2026-11-23, "the top mvp of the team based on KDA take the aegis"): RoshanDropRules.Before.
 -- Games 058, 063 and 067: two bots each dropped an item for the same Aegis (`room dropped ... for=aegis` from two
 -- heroes within 2s), because the claim went to the closest core and flipped as both walked in. Now the claim is
 -- worked out once per Aegis for the whole team (every bot of a team runs in one Lua state, so this table is
 -- shared) and kept until the claimer dies, can't take it, walks out of range or makes no progress for
--- AEGIS_STUCK_SECONDS; then the next best KDA takes over. A human ally near gets the first AEGIS_HUMAN_WAIT seconds.
+-- AEGIS_STUCK_SECONDS; then the next in that order takes over. A human ally near gets the first AEGIS_HUMAN_WAIT seconds.
 local AEGIS_HUMAN_WAIT = 15
 local AEGIS_STUCK_SECONDS = 10
 local aegisClaims = {}
@@ -1714,6 +1715,7 @@ local function AegisCandidates(loc)
 			local id = ally:GetPlayerID()
 			local alive = ally:IsAlive() and not Item.HasItem(ally, "item_aegis")
 			local human = ally.IsBot ~= nil and not ally:IsBot()
+			local freeSlot = alive and Item.GetEmptyNonBackpackInventoryAmount(ally) > 0
 			cands[#cands + 1] = {
 				unit = ally,
 				id = id,
@@ -1722,8 +1724,8 @@ local function AegisCandidates(loc)
 				dist = GetUnitToLocationDistance(ally, loc),
 				alive = alive,
 				human = human,
-				canTake = alive
-					and (Item.GetEmptyNonBackpackInventoryAmount(ally) > 0 or Item.AegisAsideItem(ally) ~= nil),
+				canTake = alive and (freeSlot or Item.AegisAsideItem(ally) ~= nil),
+				freeSlot = freeSlot,
 				hp = (ally:GetHealth() or 0) / math.max(1, ally:GetMaxHealth() or 1),
 				retreating = not human and ally:GetActiveMode() == BOT_MODE_RETREAT,
 			}
@@ -1754,7 +1756,7 @@ local function AegisClaimLog(state, pick, why, cands)
 		print,
 		string.format(
 			"[SHy-ROSH] t=%.0f %s aegis-claim hero=%s kda=%.2f why=%s pos=%d dist=%.0f near=%d next=%s released=%s"
-				.. " hp=%.2f retreat=%s",
+				.. " hp=%.2f retreat=%s core=%s free=%s missedCore=%d",
 			DotaTime(),
 			pick ~= nil and HeroShort(pick.unit) or "team",
 			pick ~= nil and HeroShort(pick.unit) or "none",
@@ -1766,7 +1768,10 @@ local function AegisClaimLog(state, pick, why, cands)
 			runnerUp ~= nil and string.format("%s:%.2f", HeroShort(runnerUp.unit), runnerUp.kda) or "-",
 			state.released or "-",
 			pick ~= nil and pick.hp or -1,
-			pick ~= nil and (pick.retreating and "yes" or "no") or "-"
+			pick ~= nil and (pick.retreating and "yes" or "no") or "-",
+			pick ~= nil and ((pick.pos or 3) <= 3 and "yes" or "no") or "-",
+			pick ~= nil and (pick.freeSlot and "yes" or "no") or "-",
+			RoshanDropRules.PassedCoreFree(cands, pick, why, state.excluded)
 		)
 	)
 	state.released = nil
