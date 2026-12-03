@@ -2035,10 +2035,43 @@ function Push.GetPushDesireHelper(bot, lane)
 			return false
 		end
 		do
-			local towerAllies, damage5s = Push.TowerHitters(tower)
+			local towerAllies, damage5s, hitting = Push.TowerHitters(tower)
 			local towerHp = tower:GetHealth()
-			local finish = towerAllies >= 2
-				and (towerHp / math.max(1, tower:GetMaxHealth()) < 0.25 or damage5s >= towerHp)
+			-- Above 25% HP the measured loss must beat its HP too (PushRules.FinishArmDamage, game 107 fix A.1).
+			local real5s = Push.TowerRealDamage5s(tower)
+			local armOk, armWhy = PushRules.FinishArmDamage({
+				hpRatio = towerHp / math.max(1, tower:GetMaxHealth()),
+				towerHp = towerHp,
+				estimate5s = damage5s,
+				real5s = real5s,
+			})
+			local finish = towerAllies >= 2 and armOk
+			-- The estimate said yes and the measured loss said no (5s per bot and lane).
+			-- Line: [SHy-PUSH] finish-tower-check why=real-slow hp= dmg5s= real= hitting= allies= lane=.
+			if
+				not finish
+				and towerAllies >= 2
+				and armWhy == "real-slow"
+				and DotaTime() >= ((bot._finishRealCheckAt or {})[lane] or -999)
+				and not Fu.IsMeepoClone(bot)
+			then
+				bot._finishRealCheckAt = bot._finishRealCheckAt or {}
+				bot._finishRealCheckAt[lane] = DotaTime() + 5
+				pcall(
+					print,
+					string.format(
+						"[SHy-PUSH] t=%.0f %s finish-tower-check why=real-slow hp=%d dmg5s=%d real=%d hitting=%d allies=%d lane=%s",
+						DotaTime(),
+						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+						towerHp,
+						math.floor(damage5s),
+						math.floor(real5s or 0),
+						hitting,
+						towerAllies,
+						tostring(lane)
+					)
+				)
+			end
 			-- Not a tier 3+ tower with every enemy alive and about as many coming (game 106 fix A.3).
 			if finish and Push.FinishHgBlocked(bot, lane, tower, towerAllies) then
 				return false
@@ -2075,13 +2108,16 @@ function Push.GetPushDesireHelper(bot, lane)
 					pcall(
 						print,
 						string.format(
-							"[SHy-PUSH] t=%.0f %s finish-tower hp=%d dmg5s=%d allies=%d lane=%s",
+							"[SHy-PUSH] t=%.0f %s finish-tower hp=%d dmg5s=%d allies=%d lane=%s real=%s hitting=%d arm=%s",
 							DotaTime(),
 							(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 							towerHp,
 							math.floor(damage5s),
 							towerAllies,
-							tostring(lane)
+							tostring(lane),
+							real5s ~= nil and tostring(math.floor(real5s)) or "-",
+							hitting,
+							tostring(armWhy)
 						)
 					)
 				end
@@ -2812,15 +2848,54 @@ end
 -- tower (#305, game 095 t=537: Weaver alone at Dire's bottom T1 with the human near but not hitting read
 -- `allies=2 dmg5s=1291`; the tower lost about 100 per 5s, and the hold took Weaver from 92% to 25%).
 -- radius: 1200 unless given (a Glyphed tower: PushRules.FINISH_GLYPH_HITTER_RANGE, game 106 fix A.1).
+-- Third: how many of them attack the tower now (game 107 fix A.1, evidence for the estimate: at t=1435 the five that
+-- read dmg5s=3036 were still walking in).
 function Push.TowerHitters(tower, radius)
-	local allies, damage5s = 0, 0
+	local allies, damage5s, hitting = 0, 0, 0
 	for _, ally in pairs(Fu.GetAlliesNearLoc(tower:GetLocation(), radius or 1200) or {}) do
-		if Fu.IsValidHero(ally) and not ally:IsIllusion() and (ally:IsBot() or ally:GetAttackTarget() == tower) then
-			allies = allies + 1
-			damage5s = damage5s + (ally:GetEstimatedDamageToTarget(true, tower, 5.0, DAMAGE_TYPE_ALL) or 0)
+		if Fu.IsValidHero(ally) and not ally:IsIllusion() then
+			local onTower = ally:GetAttackTarget() == tower
+			if ally:IsBot() or onTower then
+				allies = allies + 1
+				damage5s = damage5s + (ally:GetEstimatedDamageToTarget(true, tower, 5.0, DAMAGE_TYPE_ALL) or 0)
+				if onTower then
+					hitting = hitting + 1
+				end
+			end
 		end
 	end
-	return allies, damage5s
+	return allies, damage5s, hitting
+end
+-- The HP an enemy tower really lost, scaled to 5s (PushRules.RealDamage5s, game 107 fix A.1), or nil while there are
+-- under PushRules.FINISH_REAL_MIN_SPAN seconds of samples. Samples are taken by every call (at most every 0.2s, any
+-- bot of this team); a Glyphed or unseen tower drops its samples.
+local towerHpSamples = {}
+function Push.TowerRealDamage5s(tower)
+	if not Push.IsBuildingStanding(tower) or not tower:CanBeSeen() or tower:HasModifier("modifier_fountain_glyph") then
+		towerHpSamples[tower] = nil
+		return nil
+	end
+	local now = DotaTime()
+	local samples = towerHpSamples[tower]
+	if samples == nil then
+		samples = {}
+		towerHpSamples[tower] = samples
+	end
+	local last = samples[#samples]
+	if last == nil or now - last.t >= 0.2 then
+		samples[#samples + 1] = { t = now, hp = tower:GetHealth() }
+	end
+	return PushRules.RealDamage5s(samples, now)
+end
+-- The enemy likely holds the Aegis (PushRules.EnemyAegisLikely; game 107 fix A.1).
+function Push.EnemyAegisLikely()
+	local advantage = advantageByTeam[GetTeam()]
+	return PushRules.EnemyAegisLikely(
+		Fu.GetRoshanKillTime(),
+		DotaTime(),
+		Fu.IsModeTurbo(),
+		advantage ~= nil and advantage.aegisSeenAt or nil
+	)
 end
 -- The tower shoots this bot and no allied lane creep stands in its reach to take the shots back (#305, game 095 t=544:
 -- `in-enemy-tower ... towerOnMe=true holders=0`, the hold kept Weaver hitting it).
@@ -3036,6 +3111,10 @@ local function FinishHoldDesire(bot, lane, desire)
 	end
 	local finishState = getGlobalGameState()
 	local nwLead = (finishState.teamNetworth or 0) - (finishState.enemyNetworth or 0)
+	-- The behind-stop gate's reads (PushRules.FinishHold "behind", game 107 fix A.1).
+	local behindStop = bot._pushGate == "behind-stop"
+	local real5s = towerSeen and Push.TowerRealDamage5s(tower) or nil
+	local enemyAegis = behindStop and Push.EnemyAegisLikely() or false
 	-- The Glyph pauses the hold (PushRules.FinishHold): its seconds don't count toward the 15s cap.
 	if glyphed and hold.lastAt ~= nil then
 		hold.paused = (hold.paused or 0) + math.max(0, now - hold.lastAt)
@@ -3060,6 +3139,10 @@ local function FinishHoldDesire(bot, lane, desire)
 		lowInReach = lowInReach,
 		focused = focused,
 		towerDamage5s = towerDamage5s,
+		behindStop = behindStop,
+		enemyAegis = enemyAegis,
+		real5s = real5s,
+		towerHpRatio = towerSeen and tower:GetHealth() / math.max(1, tower:GetMaxHealth()) or nil,
 	})
 	if not keep then
 		bot._finishHold = nil
@@ -3102,7 +3185,7 @@ local function FinishHoldDesire(bot, lane, desire)
 			pcall(
 				print,
 				string.format(
-					"[SHy-PUSH] t=%.0f %s %s why=%s lane=%s held=%.0f allies=%d enemies=%d dmg5s=%d towerHp=%d hp=%.2f coming=%d nwLead=%d enemyDmg5s=%d",
+					"[SHy-PUSH] t=%.0f %s %s why=%s lane=%s held=%.0f allies=%d enemies=%d dmg5s=%d towerHp=%d hp=%.2f coming=%d nwLead=%d enemyDmg5s=%d real=%s aegisFoe=%s",
 					now,
 					ShortHeroName(bot),
 					why == "fell" and "finish-done" or "finish-drop",
@@ -3116,7 +3199,9 @@ local function FinishHoldDesire(bot, lane, desire)
 					Fu.GetHP(bot),
 					enemiesComing,
 					math.floor(nwLead),
-					math.floor(enemyDamage5s)
+					math.floor(enemyDamage5s),
+					real5s ~= nil and tostring(math.floor(real5s)) or "-",
+					enemyAegis and "likely" or "no"
 				)
 			)
 		end
@@ -3134,7 +3219,7 @@ local function FinishHoldDesire(bot, lane, desire)
 			pcall(
 				print,
 				string.format(
-					"[SHy-PUSH] t=%.0f %s finish-hold why=gate:%s lane=%s desire=%.2f->0.90 dmg5s=%d towerHp=%d allies=%d",
+					"[SHy-PUSH] t=%.0f %s finish-hold why=gate:%s lane=%s desire=%.2f->0.90 dmg5s=%d towerHp=%d allies=%d real=%s nwLead=%d",
 					now,
 					ShortHeroName(bot),
 					tostring(bot._pushGate or "cap"),
@@ -3142,7 +3227,9 @@ local function FinishHoldDesire(bot, lane, desire)
 					desire,
 					math.floor(damage5s),
 					tower:GetHealth(),
-					allies
+					allies,
+					real5s ~= nil and tostring(math.floor(real5s)) or "-",
+					math.floor(nwLead)
 				)
 			)
 		end

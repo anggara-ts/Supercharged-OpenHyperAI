@@ -1425,3 +1425,79 @@ T.test("Aegis left: 300s from the kill, 240s in turbo (datafeed item 117)", func
 	T.eq(R.AegisLeft(1439, 1745, false), nil, "expired")
 	T.eq(R.AegisLeft(0, 100, false), nil, "never killed")
 end)
+
+T.test("finish arm: above 25% HP the measured loss must beat the tower's HP too (game 107 23:55)", function()
+	local R = rules()
+	-- t=1435: five Dire walking in on Radiant's full-HP mid T2, estimate 3036, the tower lost 419 in the next 5s.
+	local s = { hpRatio = 1.0, towerHp = 2500, estimate5s = 3036, real5s = nil }
+	T.eq(pair(R.FinishArmDamage(s)), "false/real-wait", "no samples yet: no arm")
+	s.real5s = 419
+	T.eq(pair(R.FinishArmDamage(s)), "false/real-slow", "the measured loss is far under its HP")
+	s.real5s = 2600
+	T.eq(pair(R.FinishArmDamage(s)), "true/dmg", "both reads beat its HP")
+	s.estimate5s = 2000
+	T.eq(pair(R.FinishArmDamage(s)), "false/est", "the estimate stays a cap")
+	T.eq(
+		pair(R.FinishArmDamage({ hpRatio = 0.2, towerHp = 500, estimate5s = 100, real5s = nil })),
+		"true/low",
+		"under 25%: armed as before"
+	)
+end)
+
+T.test("finish arm: the measured loss from HP samples over the last 3s", function()
+	local R = rules()
+	local samples = { { t = 10, hp = 2500 } }
+	T.eq(R.RealDamage5s(samples, 10), nil, "one sample")
+	samples[#samples + 1] = { t = 11, hp = 2400 }
+	T.eq(R.RealDamage5s(samples, 11), nil, "1s of samples: not yet")
+	samples[#samples + 1] = { t = 12, hp = 2300 }
+	T.near(R.RealDamage5s(samples, 12), 500, 0.001, "200 in 2s = 500 per 5s")
+	samples[#samples + 1] = { t = 14, hp = 2100 }
+	T.near(R.RealDamage5s(samples, 14), 500, 0.001, "the t=10 sample dropped: 300 in 3s")
+	T.eq(samples[1].t, 11, "older than 3s dropped")
+	local stale = { { t = 0, hp = 2500 }, { t = 20, hp = 2500 } }
+	T.eq(R.RealDamage5s(stale, 20), nil, "a sample from long ago is dropped, not read as a span")
+	T.eq(#stale, 1)
+end)
+
+T.test("finish hold: behind-stop is not lifted while behind with the enemy's Aegis (game 107 24:00)", function()
+	local R = rules()
+	-- t=1440: five Dire at Radiant's mid T2, 2081 HP, estimate 4335, nwLead -4375, Radiant's fresh Aegis, gate behind-stop.
+	local s = {
+		towerAlive = true,
+		allies = 5,
+		enemiesNear = 0,
+		damage5s = 4335,
+		towerHp = 2081,
+		towerHpRatio = 0.83,
+		hp = 1,
+		age = 5,
+		nwLead = -4375,
+		behindStop = true,
+		enemyAegis = true,
+		real5s = 700,
+	}
+	T.eq(pair(R.FinishHold(s)), "false/behind", "dropped")
+	s.real5s = 2200
+	T.eq(pair(R.FinishHold(s)), "true/ok", "the measured loss kills it within 5s: kept")
+	s.real5s, s.towerHp, s.towerHpRatio = nil, 400, 0.16
+	T.eq(pair(R.FinishHold(s)), "true/ok", "under 25%: kept")
+	s.towerHp, s.towerHpRatio, s.real5s = 2081, 0.83, 700
+	s.enemyAegis, s.nwLead = false, -1500
+	T.eq(pair(R.FinishHold(s)), "true/ok", "a little behind, no Aegis: the gate is lifted as before")
+	s.nwLead = -3500
+	T.eq(pair(R.FinishHold(s)), "false/behind", "clearly behind")
+	s.behindStop = false
+	T.eq(pair(R.FinishHold(s)), "true/ok", "another gate: unchanged")
+	T.ok(R.FinishDropOut("behind"), "a behind drop takes the bot out")
+	T.eq(R.FinishBlockSeconds("behind"), R.FINISH_BLOCK_SECONDS)
+end)
+
+T.test("enemy Aegis likely: a kill within the Aegis's time and no Aegis of ours since", function()
+	local R = rules()
+	T.ok(R.EnemyAegisLikely(1439, 1445, false, nil), "Radiant's fresh Aegis, Dire never held one")
+	T.ok(not R.EnemyAegisLikely(1439, 1445, false, 1441), "ours since the kill")
+	T.ok(R.EnemyAegisLikely(1439, 1445, false, 900), "ours from an older kill")
+	T.ok(not R.EnemyAegisLikely(1439, 1745, false, nil), "expired")
+	T.ok(not R.EnemyAegisLikely(0, 100, false, nil), "never killed")
+end)

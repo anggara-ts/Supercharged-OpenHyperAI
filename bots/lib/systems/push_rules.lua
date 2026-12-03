@@ -504,7 +504,7 @@ PushRules.FINISH_STRONGER_LEAD = 1000
 PushRules.FINISH_DROP_OUT_SECONDS = 5
 PushRules.FINISH_DROP_OUT_CAP = 0.1
 function PushRules.FinishDropOut(why)
-	return why == "stronger" or why == "outdamaged"
+	return why == "stronger" or why == "outdamaged" or why == "behind"
 end
 -- The focused bot's horizon for "outdamaged" (game 106 fix A.3; a choice, the plan's 2-3s).
 PushRules.FINISH_FOCUS_SECONDS = 2.5
@@ -555,6 +555,59 @@ function PushRules.LowInReach(s)
 	end
 	return true, "low-in-reach"
 end
+-- The finish arms on damage that is really landing (#12, game 107 fix A.1, 23:55: all five Dire armed
+-- `finish-tower hp=2500 dmg5s=3036 allies=5` on Radiant's full-HP mid T2 while they still walked in
+-- (`step=approach-target dist=562-1407`); the tower lost 419 HP in the next 5s and about 820 in the 5s after, the hold
+-- lifted past behind-stop, and all five died at 24:12-24:22). Our 5s estimate (Push.TowerHitters, the engine's
+-- GetEstimatedDamageToTarget of every bot within 1200, hitting or not) read 1.6-7x the HP the tower lost in game 107
+-- (t=690 2203 vs about 810; t=1189 2041 vs 635; t=1435 3036 vs 419-930; t=1848 1619 vs 1030). Under FINISH_REAL_HP of
+-- its HP the tower is armed as before; above it the estimate must beat its HP and so must the measured loss (the
+-- tower's HP over the last FINISH_REAL_WINDOW seconds, scaled to 5s; read from FINISH_REAL_MIN_SPAN seconds of
+-- samples on). s: hpRatio, towerHp, estimate5s, real5s (nil: not enough samples). Returns arm and why:
+-- low | dmg, or est | real-wait | real-slow. Only the first arm (FinishTower) reads it: a re-arm after a Glyph
+-- (Push.FinishExemptArm) keeps the estimate, the Glyph's seconds read as no loss. Choices, not game data.
+PushRules.FINISH_REAL_HP = 0.25
+PushRules.FINISH_REAL_WINDOW = 3
+PushRules.FINISH_REAL_MIN_SPAN = 2
+function PushRules.FinishArmDamage(s)
+	if (s.hpRatio or 1) < PushRules.FINISH_REAL_HP then
+		return true, "low"
+	end
+	if (s.estimate5s or 0) < (s.towerHp or 0) then
+		return false, "est"
+	end
+	if s.real5s == nil then
+		return false, "real-wait"
+	end
+	if s.real5s < (s.towerHp or 0) then
+		return false, "real-slow"
+	end
+	return true, "dmg"
+end
+-- The measured loss over 5s from a tower's HP samples ({ t =, hp = }, oldest first; the last is the current HP). Drops
+-- the samples older than FINISH_REAL_WINDOW (keeping one), and returns nil while they span under FINISH_REAL_MIN_SPAN.
+function PushRules.RealDamage5s(samples, now)
+	while #samples > 1 and samples[1].t < now - PushRules.FINISH_REAL_WINDOW do
+		table.remove(samples, 1)
+	end
+	local first, last = samples[1], samples[#samples]
+	if first == nil or now - first.t < PushRules.FINISH_REAL_MIN_SPAN then
+		return nil
+	end
+	return math.max(0, first.hp - last.hp) / (now - first.t) * 5
+end
+-- An enemy that likely holds the Aegis (game 107 fix A.1: Radiant took it at 23:59 and Dire's finish held on): Roshan
+-- died within the Aegis's time (PushRules.AegisLeft) and our team has not held an Aegis since that kill (ourSeenAt: the
+-- last time our team held one, nil: never). A proxy: the enemy may have used it or let it expire.
+function PushRules.EnemyAegisLikely(killAt, now, turbo, ourSeenAt)
+	if PushRules.AegisLeft(killAt, now, turbo) == nil then
+		return false
+	end
+	return ourSeenAt == nil or ourSeenAt < killAt
+end
+-- How far behind in net worth "clearly stronger" is for the behind-stop finish drop (PushRules.FinishHold "behind").
+-- A choice: game 107's drop came at -4375; behind-stop itself starts at 2000 behind.
+PushRules.FINISH_BEHIND_STRONG_LEAD = 3000
 -- No new finish on a tier 3 or 4 tower while every enemy hero is alive and about as many of them come (game 106 fix
 -- A.3, 22:12-23:13: Radiant held a finish on Dire's mid T3 in an Aegis window as four Dire arrived; Earth Spirit, Viper
 -- and Dark Willow died, Dire lost nobody). s: tier, allEnemiesAlive, coming (enemy heroes within FINISH_COMING_RANGE of
@@ -593,6 +646,21 @@ function PushRules.FinishHold(s)
 	local coming = s.enemiesComing or 0
 	if coming >= 2 and s.nwLead ~= nil and s.nwLead < PushRules.FINISH_STRONGER_LEAD then
 		return false, "stronger"
+	end
+	-- The behind-stop gate (we are behind with every enemy alive) is not lifted while we are behind in net worth and
+	-- the enemy likely holds the Aegis or is FINISH_BEHIND_STRONG_LEAD ahead (game 107 fix A.1, 24:00-24:05:
+	-- `finish-hold why=gate:behind-stop desire=0.00->0.90` at nwLead -4375 with Radiant's fresh Aegis; all five Dire
+	-- died). s.behindStop: that gate returned no push this think; s.enemyAegis (PushRules.EnemyAegisLikely). Kept only
+	-- for a tower under FINISH_REAL_HP or one the measured loss (s.real5s) kills within 5s; not on the estimate, which
+	-- read 3850 against 1150 HP there.
+	if s.behindStop and s.nwLead ~= nil and s.nwLead < 0 then
+		if s.enemyAegis or s.nwLead <= -PushRules.FINISH_BEHIND_STRONG_LEAD then
+			local towerHp = s.towerHp or 0
+			local low = (s.towerHpRatio or 1) < PushRules.FINISH_REAL_HP
+			if not low and not (s.real5s ~= nil and towerHp > 0 and s.real5s >= towerHp) then
+				return false, "behind"
+			end
+		end
 	end
 	-- The bot the enemies (or the tower) hit (game 106 fix A.3, 22:58: the hold dropped why=outdamaged at held=0 and
 	-- Earth Spirit died 2s later): s.focused (an enemy hero hit it lately, or the tower shoots it). Their damage over
@@ -640,7 +708,7 @@ end
 -- hp 0.13). Only the drops where staying is the danger: enemies and low-hp. 0: no block.
 PushRules.FINISH_BLOCK_SECONDS = 5
 function PushRules.FinishBlockSeconds(why)
-	if why == "enemies" or why == "low-hp" or why == "stronger" or why == "outdamaged" then
+	if why == "enemies" or why == "low-hp" or why == "stronger" or why == "outdamaged" or why == "behind" then
 		return PushRules.FINISH_BLOCK_SECONDS
 	end
 	return 0
