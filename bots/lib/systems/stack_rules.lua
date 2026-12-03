@@ -68,7 +68,7 @@ end
 --   f.hp             HP ratio
 --   f.partnerThreat  the lane core this support plays with is under threat (lane phase only)
 --   f.laneBehind     our side is behind on the bot's lane (push.lua's enemy-half flag)
---   f.groupUp        the team wants to push or defend (high push/defend desire, team fight)
+--   f.groupUp        the team must group (high defend desire or a team fight; see IsGroupUp)
 --   f.enemyNear      a visible enemy hero within ENEMY_RADIUS of the bot
 --   f.otherMode      a mode that must not be cut (retreat, fight, rune, ...)
 --   f.wardWanted     the ward mode has a ward to plant
@@ -116,6 +116,16 @@ function StackRules.CanStart(f)
 		return false, "lane-behind"
 	end
 	return true, "ok"
+end
+
+-- Whether stacking must yield to a real group-up. Defend desire high or a team fight: yes. High push desire
+-- alone is not: game 108 ~6:00 Dark Willow skipped with why=group-up while Radiant bot was pushed deep and she
+-- was idle (a free deep push raised GetPushLaneDesire above 0.5). Push is left out on purpose; OtherMode still
+-- covers Fu.IsDefending / going-on / retreat when the bot is already in those modes.
+--   defendHigh   max GetDefendLaneDesire > 0.5
+--   inTeamFight  Fu.IsInTeamFight near the bot
+function StackRules.IsGroupUp(defendHigh, inTeamFight)
+	return defendHigh == true or inTeamFight == true
 end
 
 -- The lane core a support plays with (by position, as the laning mode assigns lanes): 5 with 1, 4 with 3.

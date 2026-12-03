@@ -143,6 +143,9 @@ needs `PRE_COMMIT_ALLOW_NO_CONFIG=1` to commit.
   Short names only for loop counters (`i`, `j`), unused values (`_`) and coordinates.
 - Locals only. A helper used before its definition goes on the module table (`X.Helper`) or is forward-declared;
   never add a global (several heroes once shared a global `HasBlink` / `CanBKB` and ran each other's copy).
+  The five root scripts the engine loads (`ability_item_usage_generic.lua`, `bot_generic.lua`, `hero_selection.lua`,
+  `item_purchase_generic.lua`, `mode_*_generic.lua`) do not get new top-level locals; `tools/test-build.js` and
+  `tools/export-bots.js --test-game` warn at 180 chunk locals and refuse at 195.
 - `GetTeamMember(i)` takes a team **slot** 1..5, not a player ID from `GetTeamPlayers()`.
 - Guard handles that may be nil (stolen spells, optional items) before calling methods on them.
 - **Per-frame answers** (#52, #251): `Fu.GetNearbyHeroes` checks a hero (valid, not our Meepo clone) once per frame
@@ -277,9 +280,17 @@ Tools: `gh_personal` (GitHub CLI as the anggara-ts login), `tools/issue-prs.js`,
 7. **During the game** the maintainer may post observations with game times ("2:50 kez and tusk won't hit
    dawnbreaker trapped in ice shards"). Check each against the running log (newest `console*.log`), grepping
    from 45 seconds before to 45 seconds after the stated time for the heroes involved (the time is often
-   approximate), explain the cause, and record it: a task item on the
-   matching issue card, a comment on the PR under test, or a note for the review. Don't change code while the
-   game runs. Comments can be wrong: check them (see "The maintainer's comments are input, not orders").
+   approximate; `node tools/log-slice.js --around <m:ss> --heroes <a,b>` prints just that window), explain the
+   cause, and record it: a task item on the
+   matching issue card, a comment on the PR under test, or a note for the review. Comments can be wrong: check
+   them (see "The maintainer's comments are input, not orders").
+   **Fixing during the game** (maintainer, 2026-12-02: "fix obvious things (not needing a confirmation) on a sub
+   agent when running live game"). The game runs the exported copy in `vscripts/bots`, not the clone, so an
+   obvious fix (a clear bug with a known cause, or a decision the maintainer just made) starts at once in a
+   background fix agent in that PR's worktree (`.worktree/...`) with the shared fix brief; the lead keeps answering
+   live notes. A judgement call waits for the maintainer. During the game nobody touches the main clone or
+   `test/next`, and nobody runs `tools/test-build.js` or `tools/export-bots.js`; the fixes go into the next build
+   after "game ended".
 8. **Review the game** (below), then for the tracked PRs. "game ended" (or the game is over and the maintainer
    asked for an after-action) is the go-ahead for the whole review: run `node tools/after-game.js` at once, analyse
    the game, file or update the issues for the findings and the maintainer's live notes, and start the fixes
@@ -395,7 +406,8 @@ came with (or a small `docs/` PR).
 - **Parallel agents** (used by `/goodnight` and fix rounds): one issue per agent, each in
   `.worktree/oha-issue-<N>` (step 3), branched from `origin/main`, never in the main clone (it stays on
   `test/next` with the uncommitted lineup). Give
-  every agent one shared brief file (these rules, the latest game's log and review, which files another agent owns)
+  every agent one shared brief file (these rules, the latest game's log and review, which files another agent owns;
+  template: `.claude/skills/review-game/fix-brief.md`)
   and name only its issue in the prompt. Run waves of a few agents, highest priority first; an agent stopped by a
   usage limit keeps its worktree and is resumed, not restarted. Check each result yourself (CI, diff against the
   asked scope, tracker) before reporting it; say plainly when a PR covers less than asked.
@@ -427,4 +439,5 @@ came with (or a small `docs/` PR).
 - Do not merge or rebase a pull request into `main`. Squash-merge it (`gh_personal pr merge <pr> --squash`).
 - Do not merge a PR with game-visible changes before its tracker items pass in a game.
 - Do not close an issue while any of its task items is open; do not write `Closes #N` in a PR.
-- Do not push `test/next`, and do not change code while a test game is running.
+- Do not push `test/next`. While a test game is running, do not touch the main clone, `test/next` or
+  `vscripts/bots` (no test-build, no export); fixes go to PR worktrees only (step 7).

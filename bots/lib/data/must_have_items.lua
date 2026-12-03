@@ -233,14 +233,6 @@ return {
 			{ "item_echo_sabre", 11000 },
 		},
 	},
-	chen = {
-		[1] = {
-			{ "item_mekansm", 8000, done = { "item_guardian_greaves" } },
-		},
-		[2] = {
-			{ "item_mekansm", 8000, done = { "item_guardian_greaves" } },
-		},
-	},
 	clinkz = {
 		[1] = {
 			{ "item_desolator", 9500 },
@@ -402,17 +394,14 @@ return {
 	},
 	earth_spirit = {
 		[1] = {
-			{ "item_spirit_vessel", 7500 },
 			{ "item_kaya", 10000, done = { "item_kaya_and_sange" } },
 			{ "item_black_king_bar", 15000 },
 		},
 		[2] = {
-			{ "item_spirit_vessel", 7500 },
 			{ "item_kaya", 10000, done = { "item_kaya_and_sange" } },
 			{ "item_black_king_bar", 15000 },
 		},
 		[3] = {
-			{ "item_spirit_vessel", 8000 },
 			{ "item_black_king_bar", 18000 },
 		},
 	},
@@ -450,11 +439,7 @@ return {
 	},
 	ember_spirit = {
 		[2] = {
-			{ "item_spirit_vessel", 7500 },
 			{ "item_ultimate_scepter", 19500, done = { "item_ultimate_scepter_2" } },
-		},
-		[3] = {
-			{ "item_spirit_vessel", 7500 },
 		},
 	},
 	enchantress = {
@@ -588,11 +573,9 @@ return {
 	},
 	keeper_of_the_light = {
 		[1] = {
-			{ "item_spirit_vessel", 5500 },
 			{ "item_octarine_core", 14500 },
 		},
 		[2] = {
-			{ "item_spirit_vessel", 5500 },
 			{ "item_octarine_core", 14500 },
 		},
 		[3] = {
@@ -1032,15 +1015,12 @@ return {
 	},
 	phoenix = {
 		[1] = {
-			{ "item_spirit_vessel", 7000 },
 			{ "item_shivas_guard", 13000 },
 		},
 		[2] = {
-			{ "item_spirit_vessel", 7000 },
 			{ "item_shivas_guard", 18000 },
 		},
 		[3] = {
-			{ "item_spirit_vessel", 7000 },
 			{ "item_shivas_guard", 13000 },
 		},
 	},
@@ -1565,7 +1545,6 @@ return {
 			{ "item_manta", 10000 },
 		},
 		[2] = {
-			{ "item_spirit_vessel", 7500 },
 			{ "item_ultimate_scepter", 15000, done = { "item_ultimate_scepter_2" } },
 		},
 		[3] = {
