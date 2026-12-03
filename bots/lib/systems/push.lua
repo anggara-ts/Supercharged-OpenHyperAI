@@ -332,7 +332,7 @@ local function ReadAdvantage(gameState, bot)
 			)
 		)
 		if desire == nil then
-			Push.WipeVsRoshanEnd(advantage, endWhy, now)
+			Push.WipeRoshSafe(Push.WipeVsRoshanEnd, advantage, endWhy, now)
 		end
 	end
 	advantage.desire = desire
@@ -437,7 +437,7 @@ end
 -- Evidence for a wipe / dead3 window that meets a Roshan call or take (#12, game 106 33:55: the wiped-out enemy left a
 -- 16% T4, and the team finished a 0.66 Roshan instead). The maintainer, 2026-12-03: "let's collect more evidence. i
 -- lean to finish the ancient after wipe and retreat when more enemy hero respawn or bot is unhealthy". Logging only:
--- no decision reads these functions.
+-- no decision reads these functions, and both callers run them under pcall (Push.WipeRoshSafe).
 -- The enemy's standing buildings: { kind = "tower"|"barracks"|"fort", id =, name =, unit = }.
 function Push.WipeRoshBuildings()
 	local enemy = GetOpposingTeam()
@@ -460,18 +460,61 @@ function Push.WipeRoshBuildings()
 	end
 	return list
 end
--- HP ratio of a building we can see, else nil (GetMaxHealth is refused on an unseen unit; GetHealth reads 666).
-function Push.WipeRoshSeenHp(unit)
-	if not Push.IsBuildingStanding(unit) or not unit:CanBeSeen() then
+-- The last HP ratio we saw on each enemy building, per team: { [name] = { ratio =, at = } }. A building in the fog reads
+-- 666 HP and refuses GetMaxHealth, and the group at Roshan rarely sees their base (game 106: the 16% T4 was read by a
+-- bot standing next to it, minutes before). Refreshed every 2s from Push.GetPushDesire, outside the window too.
+Push.wipeRoshSeen = {}
+function Push.WipeRoshSeenTick(now)
+	local team = GetTeam()
+	local seen = Push.wipeRoshSeen[team]
+	if seen == nil then
+		seen = { at = -999, hp = {} }
+		Push.wipeRoshSeen[team] = seen
+	end
+	if now - seen.at < 2 and now >= seen.at then
+		return seen
+	end
+	seen.at = now
+	for _, building in ipairs(Push.WipeRoshBuildings()) do
+		if building.unit:CanBeSeen() then
+			seen.hp[building.name] = {
+				ratio = building.unit:GetHealth() / math.max(1, building.unit:GetMaxHealth()),
+				at = now,
+			}
+		end
+	end
+	return seen
+end
+-- HP ratio of a building: seen now (age 0), else the last ratio seen and its age in seconds, else nil.
+function Push.WipeRoshHp(name, unit, now)
+	if not Push.IsBuildingStanding(unit) then
 		return nil
 	end
-	return unit:GetHealth() / math.max(1, unit:GetMaxHealth())
+	if unit:CanBeSeen() then
+		return unit:GetHealth() / math.max(1, unit:GetMaxHealth()), 0
+	end
+	local seen = Push.wipeRoshSeen[GetTeam()]
+	local last = seen ~= nil and name ~= nil and seen.hp[name] or nil
+	if last == nil then
+		return nil
+	end
+	return last.ratio, now - last.at
+end
+-- "0.16" seen now, "0.16@14" last seen 14s ago, "-" never seen.
+function Push.WipeRoshHpText(ratio, age)
+	if ratio == nil then
+		return "-"
+	end
+	if (age or 0) < 1 then
+		return string.format("%.2f", ratio)
+	end
+	return string.format("%.2f@%.0f", ratio, age)
 end
 -- The Roshan side of the line: his HP ratio (nil unseen), the seconds our heroes within 900 of him need to kill him
 -- (right-clicks through his armor at half, as mode_roshan_generic.lua's TakeTimeNeeded, plus RoshanSpells.SpellDps;
 -- nil with nobody there) and how many of ours are there.
 function Push.WipeRoshRoshan()
-	local roshan = Fu.Utils.GameStates and Fu.Utils.GameStates.roshHandle
+	local roshan = Utils.GameStates and Utils.GameStates.roshHandle
 	if not isValidUnit(roshan) or not roshan:CanBeSeen() then
 		return nil, nil, 0
 	end
@@ -497,9 +540,9 @@ function Push.WipeRoshRoshan()
 	end
 	return ratio, near > 0 and hp / math.max(1, dps) or nil, near
 end
--- A Roshan call or take of the team, or this bot's Roshan desire over the window's push: "take" (a hero of ours in the
--- Roshan mode), "call" (bots/lib/systems/roshan_window.lua armed the call), "beats", else nil.
-function Push.WipeRoshRunning(roshWins)
+-- Our living heroes' modes: how many are in the Roshan mode and how many in a push mode.
+function Push.WipeRoshModes()
+	local inRosh, inPush = 0, 0
 	for slot = 1, #(GetTeamPlayers(GetTeam()) or {}) do
 		local member = GetTeamMember(slot)
 		if member ~= nil and not member:IsNull() and member:IsAlive() then
@@ -507,24 +550,48 @@ function Push.WipeRoshRunning(roshWins)
 				return member:GetActiveMode()
 			end)
 			if ok and mode == BotMode.Roshan then
-				return "take"
+				inRosh = inRosh + 1
+			elseif
+				ok
+				and (mode == BotMode.PushTowerTop or mode == BotMode.PushTowerMid or mode == BotMode.PushTowerBot)
+			then
+				inPush = inPush + 1
 			end
 		end
 	end
-	local ok, RoshanWindow = pcall(require, GetScriptDirectory() .. "/lib/systems/roshan_window")
-	if ok and RoshanWindow ~= nil and RoshanWindow.State(GetTeam()).armed then
-		return "call"
+	return inRosh, inPush
+end
+-- Runs a wipe-vs-roshan function under pcall: an error prints one [SHy-PUSH] wipe-vs-roshan error= line per team and
+-- changes nothing else.
+function Push.WipeRoshSafe(fn, ...)
+	local ok, err = pcall(fn, ...)
+	if not ok then
+		Push.wipeRoshErrors = Push.wipeRoshErrors or {}
+		if not Push.wipeRoshErrors[GetTeam()] then
+			Push.wipeRoshErrors[GetTeam()] = true
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s wipe-vs-roshan error=%s",
+					DotaTime(),
+					GetTeam() == TEAM_DIRE and "dire" or "radiant",
+					tostring(err)
+				)
+			)
+		end
 	end
-	return roshWins and "beats" or nil
 end
 function Push.WipeRoshText(value, fmt)
 	return value ~= nil and string.format(fmt, value) or "-"
 end
--- Line (per team, on a change of winner / call kind / target, else at most once per 5s; read once a second per bot):
--- [SHy-PUSH] wipe-vs-roshan team= window= dead= respawnLeft= winner=roshan|push running=take|call|beats rosh= push=
--- roshHp= roshKill= roshers= target= targetHp= walk= exposed= alive= groupHp= lane=. Called from Push.GetPushDesire
--- with this lane's push desire before the Roshan yield.
+-- Line (per team, on a change of winner / Roshan state / target, else at most once per 5s; read once a second per
+-- bot): [SHy-PUSH] <hero> wipe-vs-roshan team= window= dead= respawnLeft= winner=roshan|push inRosh= inPush=
+-- running=take|call|beats rosh= push= roshHp= roshKill= roshers= target= targetHp= walk= exposed= alive= groupHp= lane=.
+-- winner: roshan when more of our heroes are in the Roshan mode than in a push mode (rosh= / push= are this bot's
+-- desires). HPs read "0.16@14" when last seen 14s ago. Called from Push.GetPushDesire with this lane's push desire
+-- before the Roshan yield.
 function Push.WipeVsRoshanNote(bot, lane, pushDesire, roshDesire, yielded, now)
+	Push.WipeRoshSeenTick(now)
 	local advantage = advantageByTeam[GetTeam()]
 	if advantage == nil or advantage.desire == nil or now - (advantage.at or -999) > 2 or Fu.IsMeepoClone(bot) then
 		return
@@ -542,22 +609,33 @@ function Push.WipeVsRoshanNote(bot, lane, pushDesire, roshDesire, yielded, now)
 		return
 	end
 	bot._wipeRoshCheckAt = now + 1
-	local roshWins = yielded
-		or (roshDesire ~= nil and now - (bot._roshDesireAt or -999) < 1 and roshDesire > (pushDesire or 0))
-	local running = Push.WipeRoshRunning(roshWins)
+	local inRosh, inPush = Push.WipeRoshModes()
+	local running = nil
+	if inRosh > 0 then
+		running = "take"
+	else
+		local ok, RoshanWindow = pcall(require, GetScriptDirectory() .. "/lib/systems/roshan_window")
+		if ok and RoshanWindow ~= nil and RoshanWindow.State(GetTeam()).armed then
+			running = "call"
+		elseif
+			yielded
+			or (roshDesire ~= nil and now - (bot._roshDesireAt or -999) < 1 and roshDesire > (pushDesire or 0))
+		then
+			running = "beats"
+		end
+	end
 	if running == nil then
 		return
 	end
-	local winner = roshWins and "roshan" or "push"
+	local winner = inRosh > inPush and "roshan" or "push"
 	-- The window's target as WindowLane set it (read only: Push.WindowFort can set it, and this line changes nothing).
 	local target = advantage.laneTarget
-	local targetName = "-"
-	if Push.IsBuildingStanding(target) then
-		targetName = (string.gsub(target:GetUnitName(), "npc_dota_", ""))
+	if not Push.IsBuildingStanding(target) then
+		target = nil
 	end
+	local targetName = target ~= nil and (string.gsub(target:GetUnitName(), "npc_dota_", "")) or "-"
 	local key = winner .. "|" .. running .. "|" .. targetName
-	-- Bots can read different winners: a change prints at most every 2s.
-	if note ~= nil and (now - note.lastAt < 2 or key == note.key and now - note.lastAt < 5) then
+	if note ~= nil and key == note.key and now - note.lastAt < 5 then
 		return
 	end
 	local buildings = Push.WipeRoshBuildings()
@@ -571,14 +649,18 @@ function Push.WipeVsRoshanNote(bot, lane, pushDesire, roshDesire, yielded, now)
 	end
 	note.key, note.lastAt, note.lines = key, now, note.lines + 1
 	local roshHp, roshKill, roshers = Push.WipeRoshRoshan()
-	-- Lowest seen T4, barracks or Ancient that can be hit now.
-	local exposedName, exposedHp = "-", nil
+	-- The target's last-seen key, and the lowest T4, barracks or Ancient that can be hit now (seen or last seen).
+	local targetKey = nil
+	local exposedName, exposedHp, exposedAge = "-", nil, nil
 	for _, building in ipairs(buildings) do
+		if building.unit == target then
+			targetKey = building.name
+		end
 		local tier = building.kind == "tower" and PushRules.TowerTier(building.unit:GetUnitName()) or nil
 		if (building.kind ~= "tower" or tier == 4) and not building.unit:IsInvulnerable() then
-			local hp = Push.WipeRoshSeenHp(building.unit)
+			local hp, age = Push.WipeRoshHp(building.name, building.unit, now)
 			if hp ~= nil and (exposedHp == nil or hp < exposedHp) then
-				exposedName, exposedHp = building.name, hp
+				exposedName, exposedHp, exposedAge = building.name, hp, age
 			end
 		end
 	end
@@ -589,7 +671,7 @@ function Push.WipeVsRoshanNote(bot, lane, pushDesire, roshDesire, yielded, now)
 		if member ~= nil and not member:IsNull() and member:IsAlive() then
 			alive = alive + 1
 			hpSum = hpSum + Fu.GetHP(member)
-			if Push.IsBuildingStanding(target) then
+			if target ~= nil then
 				local seconds = GetUnitToUnitDistance(member, target)
 					/ math.max(100, member:GetCurrentMovementSpeed() or 300)
 				walk = math.max(walk or 0, seconds)
@@ -605,7 +687,7 @@ function Push.WipeVsRoshanNote(bot, lane, pushDesire, roshDesire, yielded, now)
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUSH] t=%.0f %s wipe-vs-roshan team=%s window=%s dead=%d respawnLeft=%s winner=%s running=%s rosh=%s push=%.2f roshHp=%s roshKill=%s roshers=%d target=%s targetHp=%s walk=%s exposed=%s:%s alive=%d/%d groupHp=%.2f lane=%s",
+			"[SHy-PUSH] t=%.0f %s wipe-vs-roshan team=%s window=%s dead=%d respawnLeft=%s winner=%s inRosh=%d inPush=%d running=%s rosh=%s push=%.2f roshHp=%s roshKill=%s roshers=%d target=%s targetHp=%s walk=%s exposed=%s:%s alive=%d/%d groupHp=%.2f lane=%s",
 			now,
 			ShortHeroName(bot),
 			GetTeam() == TEAM_DIRE and "dire" or "radiant",
@@ -613,6 +695,8 @@ function Push.WipeVsRoshanNote(bot, lane, pushDesire, roshDesire, yielded, now)
 			advantage.dead or 0,
 			Push.WipeRoshText(advantage.minLeft, "%.0f"),
 			winner,
+			inRosh,
+			inPush,
 			running,
 			Push.WipeRoshText(roshDesire, "%.2f"),
 			pushDesire or 0,
@@ -620,10 +704,10 @@ function Push.WipeVsRoshanNote(bot, lane, pushDesire, roshDesire, yielded, now)
 			Push.WipeRoshText(roshKill, "%.0f"),
 			roshers,
 			targetName,
-			Push.WipeRoshText(Push.WipeRoshSeenHp(target), "%.2f"),
+			Push.WipeRoshHpText(Push.WipeRoshHp(targetKey, target, now)),
 			Push.WipeRoshText(walk, "%.0f"),
 			exposedName,
-			Push.WipeRoshText(exposedHp, "%.2f"),
+			Push.WipeRoshHpText(exposedHp, exposedAge),
 			alive,
 			enemiesAlive,
 			alive > 0 and hpSum / alive or 0,
@@ -632,7 +716,8 @@ function Push.WipeVsRoshanNote(bot, lane, pushDesire, roshDesire, yielded, now)
 	)
 end
 -- The window that printed wipe-vs-roshan lines ended (ReadAdvantage). Line: [SHy-PUSH] <team> wipe-vs-roshan-end why=
--- (the advantage-end why) dur= lines= fell=<enemy buildings standing at the first line and gone now, or -> roshDied=.
+-- (the advantage-end why) dur= lines= fell=<enemy buildings standing at the first line and gone now, or -> roshDied=
+-- roshHp= (Roshan's HP now, "-" unseen or dead).
 function Push.WipeVsRoshanEnd(advantage, endWhy, now)
 	local note = advantage.wipeRosh
 	advantage.wipeRosh = nil
@@ -655,17 +740,19 @@ function Push.WipeVsRoshanEnd(advantage, endWhy, now)
 		end
 	end
 	local killAt = Fu.GetRoshanKillTime()
+	local roshHp = Push.WipeRoshRoshan()
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUSH] t=%.0f %s wipe-vs-roshan-end why=%s dur=%.0f lines=%d fell=%s roshDied=%s",
+			"[SHy-PUSH] t=%.0f %s wipe-vs-roshan-end why=%s dur=%.0f lines=%d fell=%s roshDied=%s roshHp=%s",
 			now,
 			GetTeam() == TEAM_DIRE and "dire" or "radiant",
 			tostring(endWhy),
 			now - note.startAt,
 			note.lines,
 			#fell > 0 and table.concat(fell, ",") or "-",
-			tostring(killAt > 0 and killAt ~= note.killAt)
+			tostring(killAt > 0 and killAt ~= note.killAt),
+			Push.WipeRoshText(roshHp, "%.2f")
 		)
 	)
 end
@@ -4009,7 +4096,7 @@ function Push.GetPushDesire(bot, lane)
 	desire, yielded =
 		PushRules.PushUnderRosh(desire, roshDesire, now - (bot._roshDesireAt or -999), bot._finishTowerAt == now)
 	-- Evidence only (game 106 33:55): a wipe / dead3 window against a Roshan call or take.
-	Push.WipeVsRoshanNote(bot, lane, pushBefore, roshDesire, yielded, now)
+	Push.WipeRoshSafe(Push.WipeVsRoshanNote, bot, lane, pushBefore, roshDesire, yielded, now)
 	if yielded and now >= (bot._roshVsPushLogAt or -999) and not Fu.IsMeepoClone(bot) then
 		bot._roshVsPushLogAt = now + 5
 		pcall(
