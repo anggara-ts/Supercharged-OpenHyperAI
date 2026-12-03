@@ -1275,10 +1275,10 @@ function X.KiteStep(unit, attacker, target, kind)
 		return false
 	end
 	-- Every step is cut to what fits before the next wind-up. The early step (in the backswing right after the release)
-	-- fits its walk twice, the turn and FIT_MARGIN (KiteRules.FitEarlyStep, game 105 / 108); else no step yet. A later
-	-- step fits its walk in the step's window (KiteRules.FitStep, #72 game 107 fix: late-due 21 of 60 steps, Viper 9 of
-	-- 11, his 250 steps at since=0.36-0.38 had 0.1-0.15 s left); under MIN_STEP it is no-step=fit (not a baseline
-	-- sample).
+	-- fits its walk EARLY_WALK_DIV times, the turn and FIT_MARGIN (KiteRules.FitEarlyStep, game 105 / 108 / 109); else
+	-- no step yet. A later step fits its walk in the step's window (KiteRules.FitStep, #72 game 107 fix: late-due 21 of
+	-- 60 steps, Viper 9 of 11, his 250 steps at since=0.36-0.38 had 0.1-0.15 s left); under MIN_STEP it is no-step=fit
+	-- (not a baseline sample).
 	local fullStep = step
 	local fitted
 	if early then
