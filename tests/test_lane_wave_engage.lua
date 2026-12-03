@@ -133,10 +133,10 @@ T.test("wave-won engage: the laning desire is held while it runs, logged once", 
 	local bot, Engage, enemy, creeps = setup()
 	T.eq(Engage.HoldDesire(bot, 0.3), nil, "no engage: no hold")
 	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "engages")
-	T.eq(Engage.HoldDesire(bot, 0.3), 0.7, "held")
-	T.ok(has(printed("engage-hold"), "raw=0.30 held=0.70"), tostring(printed("engage-hold")))
+	T.eq(Engage.HoldDesire(bot, 0.3), 0.62, "held")
+	T.ok(has(printed("engage-hold"), "raw=0.30 held=0.62"), tostring(printed("engage-hold")))
 	local lines = #T.stub.printed
-	T.eq(Engage.HoldDesire(bot, 0.1), 0.7, "held again")
+	T.eq(Engage.HoldDesire(bot, 0.1), 0.62, "held again")
 	T.eq(#T.stub.printed, lines, "one engage-hold line per engage")
 	T.eq(Engage.HoldDesire(bot, 0), nil, "the laning mode gave up: not held")
 	Engage.Watch(bot)

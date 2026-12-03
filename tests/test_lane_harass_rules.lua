@@ -160,12 +160,15 @@ end)
 -- Game 106: 8 of 28 engages ended why=mode (the outpost mode's 0.60 among them).
 T.test("wave-won engage: the laning desire is held while it runs", function()
 	local R = rules()
-	T.eq(R.HoldDesire(0.45, 200, 0.8), 0.7, "the laning mode's 0.45 lifted over the outpost's 0.60")
-	T.eq(R.HoldDesire(0.1, 200, 0.8), 0.7, "the hurt-enemy yield is held over")
+	T.eq(R.HoldDesire(0.45, 200, 0.8), 0.62, "the laning mode's 0.45 lifted over the outpost's 0.60")
+	T.eq(R.HoldDesire(0.1, 200, 0.8), 0.62, "the hurt-enemy yield is held over")
 	T.eq(R.HoldDesire(0.79, 200, 0.8), nil, "the mode already wants more")
 	T.eq(R.HoldDesire(0, 200, 0.8), nil, "the laning mode gave up (Ancient, tier-2 push, T2 gone)")
 	T.eq(R.HoldDesire(nil, 200, 0.8), nil, "no desire")
 	T.eq(R.HoldDesire(0.45, 601, 0.8), nil, "after the laning phase")
 	T.eq(R.HoldDesire(0.45, 200, 0.44), nil, "under 45% HP: the engage ends why=retreat")
-	T.ok(R.ENGAGE_HOLD_DESIRE < 0.75, "under the duel leave's retreat lift, so a retreat still wins")
+	T.ok(
+		R.ENGAGE_HOLD_DESIRE > 0.61 and R.ENGAGE_HOLD_DESIRE < 0.63,
+		"over outpost 0.60 and roam 0.61, under Valve's attack 0.63+"
+	)
 end)

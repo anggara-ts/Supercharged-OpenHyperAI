@@ -70,10 +70,13 @@ LaneHarassRules.ENGAGE_END_WALK = 800 -- read: he got this far past our attack r
 -- no cooldown, so an engage whose start gates still pass starts again at once.
 LaneHarassRules.ENGAGE_MAX_TIME = 20
 -- While an engage runs, the laning desire is held at this or more (game 106: 8 of 28 engages ended why=mode; the
--- outpost mode's 0.60 took at least 3 of them). Under Valve's attack mode at a duel-take (0.95: the fight goes on there,
--- why=attack) and the duel leave's retreat lift (0.75, duel_rules.lua LEAVE_DESIRE), so a retreat still ends it. Only
--- in the laning phase (the laning mode's own 10:00).
-LaneHarassRules.ENGAGE_HOLD_DESIRE = 0.7
+-- outpost mode's 0.60 took at least 3 of them). Game 106's [SHy-FLIP] lines before 10:00: outpost 0.60 (22), rune 0.60,
+-- roam 0.61 sit under it; Valve's attack mode 0.63-0.68 (13, most 0.65) and 0.95 at a duel-take sit over it, so the
+-- attack mode still takes the fight over (why=attack: 93 hero files cast their attack spells only in it,
+-- Fu.IsGoingOnSomeone). Team roam 0.63-0.72 and retreat 0.70 / the duel leave's 0.75 lift also stay over it; the
+-- ordinary lane retreat 0.34-0.38 does not (the engage's own 45% HP end covers that). Only in the laning phase (the
+-- laning mode's own 10:00).
+LaneHarassRules.ENGAGE_HOLD_DESIRE = 0.62
 LaneHarassRules.ENGAGE_HOLD_UNTIL = 600
 -- The creep counts on engage / engage-end (nearBot=ours/theirs nearTarget=ours/theirs; maintainer 2026-12-03: "collect
 -- more evidence. i'm leaning towards near enemy hero"): one radius for both sides, the start gate's enemy-creep radius.
