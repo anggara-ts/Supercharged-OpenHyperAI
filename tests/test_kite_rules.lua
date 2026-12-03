@@ -853,6 +853,9 @@ T.test("kite hook: a later step is cut to its window; none when under MIN_STEP (
 	end
 	local R = require(GetScriptDirectory() .. "/lib/systems/kite_rules")
 	-- 0.8 after the release (window 0.1 .. 1.1, the target ahead: no turn): left = 0.3 - FIT_MARGIN at 300 speed.
+	bot.GetLastAttackTime = function()
+		return GameTime() - 0.8
+	end
 	local left = 0.3 - R.FIT_MARGIN
 	T.eq(SpecialUnits.TryKiteInAttack(bot), true, "stepped")
 	T.near(moves[1].x - bot:GetLocation().x, left * 300, 1e-6, "cut to what fits in left")
