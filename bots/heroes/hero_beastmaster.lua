@@ -119,10 +119,6 @@ X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = {
 	"item_assault",
 	"item_quelling_blade",
-	"item_abyssal_blade",
-	"item_magic_wand",
-	"item_black_king_bar",
-	"item_magic_wand",
 }
 if Fu.Role.IsPvNMode() or Fu.Role.IsAllShadow() then
 	X["sBuyList"], X["sSellList"] = { "PvN_antimage" }, {}

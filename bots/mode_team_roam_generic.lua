@@ -2448,7 +2448,9 @@ function TrySellOrDropItem()
 				-- Sell only. A consumable dropped in the field was picked straight back up
 				-- (by the engine's own item mode, nothing of ours picks these), then dropped
 				-- again 3s later: Bristleback looped a Clarity at 55:30.
-				if slot >= 6 and slot <= 8 and bot:DistanceFromFountain() <= 300 then
+				-- Not the Magic Wand: it goes only for room, by the purchase script's full-inventory rule (#15,
+				-- maintainer after game 106: "wand only sold when need a room").
+				if itemName ~= "item_magic_wand" and slot >= 6 and slot <= 8 and bot:DistanceFromFountain() <= 300 then
 					pcall(
 						print,
 						string.format(
