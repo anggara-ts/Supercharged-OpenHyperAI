@@ -875,8 +875,10 @@ function X.DropChargeIfLandingBad(target)
 	if target == nil or target:IsNull() then
 		return false
 	end
+	-- only hero-landing kinds that logged a charge why= line: no trace (creep tests, stub asks) or a creep/escape
+	-- kind must not drop the cast
 	local kind = farChargeTrace ~= nil and farChargeTrace.kind or nil
-	if noLandingGate(kind) then
+	if kind == nil or noLandingGate(kind) then
 		return false
 	end
 	local ally = farChargeTrace ~= nil and farChargeTrace.ally or nil
