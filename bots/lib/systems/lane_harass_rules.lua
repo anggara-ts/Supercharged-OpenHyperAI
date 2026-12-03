@@ -81,6 +81,32 @@ LaneHarassRules.ENGAGE_HOLD_UNTIL = 600
 -- The creep counts on engage / engage-end (nearBot=ours/theirs nearTarget=ours/theirs; maintainer 2026-12-03: "collect
 -- more evidence. i'm leaning towards near enemy hero"): one radius for both sides, the start gate's enemy-creep radius.
 LaneHarassRules.ENGAGE_READ_RADIUS = 800
+-- The pair gate (game 107 fix; maintainer 2026-12-03: "i'm leaning towards near enemy hero"). Game 107: Huskar's two
+-- engages on Dark Willow in a 2v2 at full HP (hp=0.85 / targetHp=0.99 and 1.00 / 1.00, allies=2 enemies=2) killed him
+-- 9 and 12 s later, the only 2 of 25 engages whose engager died within 15 s. No start when another enemy hero stands
+-- within ENGAGE_PAIR_RADIUS of the target while he and that hero are both above ENGAGE_PAIR_HP, unless our heroes
+-- there (within ENGAGE_PAIR_ALLY_RADIUS of the target, the bot always counted) outnumber theirs. Not game values.
+LaneHarassRules.ENGAGE_PAIR_RADIUS = 900
+LaneHarassRules.ENGAGE_PAIR_HP = 0.8
+LaneHarassRules.ENGAGE_PAIR_ALLY_RADIUS = 1200
+-- The target-wave gate (game 107 fix): 9 of 18 ends other than why=attack were why=wave 0.1-2.1 s after the start with
+-- start=1 low=0-1, his next wave reaching him. No start with more than ENGAGE_TARGET_WAVE_CREEPS enemy lane creeps (seen)
+-- within ENGAGE_TARGET_WAVE_RADIUS of the target: one straggler is allowed, as at the bot (ENGAGE_ENEMY_CREEPS).
+LaneHarassRules.ENGAGE_TARGET_WAVE_RADIUS = 1200
+LaneHarassRules.ENGAGE_TARGET_WAVE_CREEPS = 1
+
+-- The pair gate alone (game 107 fix): true when it stops the start. targetHp: the target's HP ratio; partnerHp: the
+-- highest HP ratio of the other enemy heroes within ENGAGE_PAIR_RADIUS of him (nil when none; an unseen one reads 1);
+-- theirs: the enemy heroes there, the target included; ours: our heroes there, the bot included.
+function LaneHarassRules.PairBlocks(targetHp, partnerHp, theirs, ours)
+	if partnerHp == nil then
+		return false
+	end
+	if targetHp <= LaneHarassRules.ENGAGE_PAIR_HP or partnerHp <= LaneHarassRules.ENGAGE_PAIR_HP then
+		return false
+	end
+	return ours <= theirs
+end
 
 -- The wave part of the engage gate alone (cheap: the laning mode checks it first for each enemy hero, before the tower
 -- reads). nil when our wave has won next to this hero, else early / creeps / enemy-creeps.
@@ -110,7 +136,9 @@ end
 --   walk          how far the target is past the bot's attack range (0 when in range)
 --   timedHit      a last hit is being timed (the per-frame last-hit timing holds one)
 --   cooldownReady the last engage ended ENGAGE_COOLDOWN or more seconds ago
--- Gates: early, creeps, enemy-creeps, hp, outnumbered, tower, own-tower, far, last-hit, cooldown.
+--   targetHp, partnerHp, pairTheirs, pairOurs   the pair gate's reads (LaneHarassRules.PairBlocks; game 107 fix)
+--   targetWave    enemy lane creeps (seen) within ENGAGE_TARGET_WAVE_RADIUS of the target (game 107 fix)
+-- Gates: early, creeps, enemy-creeps, hp, outnumbered, pair, target-wave, tower, own-tower, far, last-hit, cooldown.
 function LaneHarassRules.EngageBlock(s)
 	local waveBlock = LaneHarassRules.WaveWonBlock(s.time, s.allyCreeps, s.enemyCreeps)
 	if waveBlock ~= nil then
@@ -121,6 +149,12 @@ function LaneHarassRules.EngageBlock(s)
 	end
 	if s.enemies > s.allies then
 		return "outnumbered"
+	end
+	if LaneHarassRules.PairBlocks(s.targetHp or 0, s.partnerHp, s.pairTheirs or 1, s.pairOurs or 1) then
+		return "pair"
+	end
+	if (s.targetWave or 0) > LaneHarassRules.ENGAGE_TARGET_WAVE_CREEPS then
+		return "target-wave"
 	end
 	if not s.safeTarget then
 		return "tower"

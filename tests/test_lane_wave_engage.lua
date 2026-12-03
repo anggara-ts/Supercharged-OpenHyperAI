@@ -286,3 +286,51 @@ T.test("wave-won engage: no release on the target reads hit=no", function()
 	local endLine = printed("engage-end why=mode")
 	T.ok(has(endLine, "hit=no hits=0"), tostring(endLine))
 end)
+
+-- Game 107 fix: Huskar's engages on Dark Willow in a 2v2 at full HP killed him twice.
+T.test("wave-won engage: no start on a healthy pair, skip line why=pair with the counts (game 107 fix)", function()
+	local bot, Engage, enemy, creeps = setup()
+	local support = T.stub.teams[TEAM_DIRE][4]
+	support._loc = enemy:GetLocation() + T.stub.Vector(300, 0, 0)
+	local partner = T.stub.teams[TEAM_RADIANT][2]
+	partner._loc = bot:GetLocation() + T.stub.Vector(0, 100, 0)
+	T.eq(Engage.Think(bot, creeps, {}, { enemy, support }, 600, safe), false, "no engage")
+	T.eq(bot._waveEngage, nil, "none started")
+	local line = printed("engage-skip why=pair")
+	T.ok(has(line, "partnerHp=1.00 pairTheirs=2 pairOurs=2 targetWave=0"), tostring(line))
+	-- A third of ours by the target: 3v2 there, the engage goes.
+	local third = T.stub.teams[TEAM_RADIANT][3]
+	third._loc = enemy:GetLocation() + T.stub.Vector(-200, 100, 0)
+	T.stub.time = 200.5
+	T.eq(Engage.Think(bot, creeps, {}, { enemy, support }, 600, safe), true, "3v2: engages")
+	T.ok(has(printed("engage why=wave-won"), "pairTheirs=2 pairOurs=3"), tostring(printed("engage why=wave-won")))
+end)
+
+-- Game 107 fix: 9 of 18 ends other than why=attack were his next wave reaching him 0.1-2.1 s after the start.
+T.test("wave-won engage: no start with his wave by him, counted past the bot's creep list (game 107 fix)", function()
+	local bot, Engage, enemy, creeps = setup()
+	-- His wave 1000 past him, 1700 from the bot: out of the bot's 1600 list, in the list of every creep we see.
+	local wave = {}
+	for i = 1, 2 do
+		wave[i] = T.stub.newUnit({
+			name = "npc_dota_creep_badguys_melee",
+			team = TEAM_DIRE,
+			loc = enemy:GetLocation() + T.stub.Vector(1000, i * 50, 0),
+			hero = false,
+		})
+	end
+	local listAll = GetUnitList
+	_G.GetUnitList = function(listType)
+		if listType == UNIT_LIST_ENEMY_CREEPS then
+			return wave
+		end
+		return listAll(listType)
+	end
+	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), false, "no engage")
+	T.ok(has(printed("engage-skip why=target-wave"), "targetWave=2"), tostring(printed("engage-skip")))
+	-- One straggler is allowed.
+	wave[2] = nil
+	T.stub.time = 200.5
+	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "one creep: engages")
+	T.ok(has(printed("engage why=wave-won"), "targetWave=1"), tostring(printed("engage why=wave-won")))
+end)

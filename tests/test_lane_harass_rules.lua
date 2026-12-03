@@ -77,6 +77,49 @@ T.test("wave-won engage: the gates that stop the start", function()
 	T.eq(R.EngageBlock(engageState({ allyCreeps = 0, hp = 0.1 })), "creeps", "wave gates first")
 end)
 
+-- Game 107 fix: Huskar's two engages on Dark Willow in a 2v2 at full HP killed him (t=276 hp=0.85 targetHp=0.99, t=448
+-- hp=1.00 targetHp=1.00, allies=2 enemies=2); 9 of 18 ends other than why=attack were his next wave reaching him.
+T.test("wave-won engage: no start on a healthy pair, nor with his wave by him (game 107 fix)", function()
+	local R = rules()
+	local pair = { enemies = 2, allies = 2, hp = 0.85, targetHp = 0.99, partnerHp = 1.0, pairTheirs = 2, pairOurs = 2 }
+	T.eq(R.EngageBlock(engageState(pair)), "pair", "game 107 t=276: 2v2, both above 80%")
+	T.eq(
+		R.EngageBlock(
+			engageState({ enemies = 2, allies = 2, hp = 1.0, targetHp = 1.0, partnerHp = 1.0, pairTheirs = 2 })
+		),
+		"pair",
+		"game 107 t=448: pairOurs unset reads 1, the bot alone"
+	)
+	T.eq(
+		R.EngageBlock(
+			engageState({ enemies = 2, allies = 3, targetHp = 0.99, partnerHp = 1.0, pairTheirs = 2, pairOurs = 3 })
+		),
+		nil,
+		"3v2 there: ours outnumber theirs"
+	)
+	T.eq(
+		R.EngageBlock(
+			engageState({ enemies = 2, allies = 2, targetHp = 0.99, partnerHp = 0.8, pairTheirs = 2, pairOurs = 2 })
+		),
+		nil,
+		"the partner at 80%: hurt enough"
+	)
+	T.eq(
+		R.EngageBlock(
+			engageState({ enemies = 2, allies = 2, targetHp = 0.7, partnerHp = 1.0, pairTheirs = 2, pairOurs = 2 })
+		),
+		nil,
+		"the target at 70%"
+	)
+	T.eq(R.EngageBlock(engageState({ targetHp = 1.0 })), nil, "no partner within 900")
+	T.eq(R.PairBlocks(0.9, 0.9, 3, 3), true, "3v3 there: not outnumbered by us")
+	T.eq(R.PairBlocks(0.9, nil, 1, 1), false, "alone")
+	T.eq(R.EngageBlock(engageState({ targetWave = 2 })), "target-wave", "2 of his creeps within 1200 of him")
+	T.eq(R.EngageBlock(engageState({ targetWave = 1 })), nil, "one straggler")
+	T.eq(R.EngageBlock(engageState({ targetWave = 4, enemies = 2, allies = 1 })), "outnumbered", "the older gate first")
+	T.eq(R.EngageBlock(engageState({ targetWave = 4, enemyCreeps = 2 })), "enemy-creeps", "the wave part first")
+end)
+
 local function stopState(over)
 	local s = {
 		targetDead = false,

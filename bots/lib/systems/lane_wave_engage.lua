@@ -28,8 +28,11 @@
 --   - for none): only read since the maintainer's decision. nearBot0= nearTarget0=: the counts at the start.
 --   traded= the target's HP ratio lost (from his last seen HP; all of it when he died) minus ours (above 0: we won the
 --   trade); hits= our attacks released on the target (GetAttackTarget() was him), hit= yes when 1 or more.
--- [SHy-HARASS] engage-skip why= target= allyCreeps= enemyCreeps= hp=
---   our wave won next to a hero but a gate stopped the engage; every 10s at most
+-- [SHy-HARASS] engage-skip why= target= allyCreeps= enemyCreeps= hp= targetHp= partnerHp= pairTheirs= pairOurs=
+--   targetWave=
+--   our wave won next to a hero but a gate stopped the engage; every 10s at most. why=pair / why=target-wave are the
+--   game 107 fix's start gates (LaneHarassRules.PairBlocks, ENGAGE_TARGET_WAVE_CREEPS); partnerHp=- when no other enemy
+--   hero stands within 900 of the target. The engage line prints the same reads (targetWave= pairTheirs= pairOurs=).
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local LaneHarassRules = require(GetScriptDirectory() .. "/lib/systems/lane_harass_rules")
 local LastHitTiming = require(GetScriptDirectory() .. "/lib/systems/last_hit_timing")
@@ -48,6 +51,50 @@ local BACKUP_TARGET_RADIUS = 1200
 -- A hero this close to one of our towers counts as under it (the tower's attack range plus this margin).
 local OWN_TOWER_MARGIN = 100
 local SKIP_LOG_GAP = 10
+
+local function isLaneCreep(unit)
+	local name = unit:GetUnitName() or ""
+	return string.find(name, "npc_dota_creep_", 1, true) ~= nil or string.find(name, "_siege", 1, true) ~= nil
+end
+
+-- The target-wave read (game 107 fix): enemy lane creeps within ENGAGE_TARGET_WAVE_RADIUS of the target, from every
+-- enemy creep we see (GetUnitList, asked once per think: enemyCreepList). His next wave comes from beyond him, 1800-2400
+-- from the bot, out of the bot's 1600 creep list. A creep in fog is not counted.
+local function targetWaveCount(enemyCreepList, target)
+	local radius = LaneHarassRules.ENGAGE_TARGET_WAVE_RADIUS
+	local count = 0
+	for _, creep in pairs(enemyCreepList or {}) do
+		if Fu.IsValid(creep) and isLaneCreep(creep) and GetUnitToUnitDistance(creep, target) <= radius then
+			count = count + 1
+		end
+	end
+	return count
+end
+
+-- The pair read (game 107 fix): the highest HP ratio of the other enemy heroes within ENGAGE_PAIR_RADIUS of the target
+-- (nil when none; one we do not see reads 1, healthy), the enemy heroes there (the target included) and our heroes
+-- within ENGAGE_PAIR_ALLY_RADIUS of him (the bot always counted).
+local function pairReads(bot, target)
+	local targetPid = target:GetPlayerID()
+	local partnerHp, theirs = nil, 1
+	for _, enemyHero in pairs(Fu.GetEnemiesNearLoc(target:GetLocation(), LaneHarassRules.ENGAGE_PAIR_RADIUS)) do
+		if enemyHero:GetPlayerID() ~= targetPid then
+			theirs = theirs + 1
+			local hp = enemyHero:CanBeSeen() and Fu.GetHP(enemyHero) or 1
+			if partnerHp == nil or hp > partnerHp then
+				partnerHp = hp
+			end
+		end
+	end
+	local botPid = bot:GetPlayerID()
+	local ours = 1
+	for _, ally in pairs(Fu.GetAlliesNearLoc(target:GetLocation(), LaneHarassRules.ENGAGE_PAIR_ALLY_RADIUS)) do
+		if ally:GetPlayerID() ~= botPid then
+			ours = ours + 1
+		end
+	end
+	return partnerHp, theirs, ours
+end
 local OLD_STOP_NAMES = { "creeps", "wave", "far" }
 
 local function shortName(unit)
@@ -293,11 +340,15 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 	local best, bestState, skipWhy, skipTarget, skipState = nil, nil, nil, nil, nil
 	local timedHit = Fu.IsValid(LastHitTiming.TimedHit(bot))
 	local cooldownReady = now >= (bot._waveEngageNextAt or -999)
+	-- Every enemy creep we see, asked once and only when a hero passes the wave part (the target-wave read).
+	local enemyCreepList = nil
 	for _, enemyHero in pairs(nearbyEnemies or {}) do
 		if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) and Fu.CanBeAttacked(enemyHero) then
 			local allyCreeps = countNear(allyLaneCreeps, enemyHero, LaneHarassRules.ENGAGE_CREEP_RADIUS)
 			-- The wave part first: the tower reads below only for a hero our wave has won next to.
 			if LaneHarassRules.WaveWonBlock(now, allyCreeps, enemyCreeps) == nil then
+				enemyCreepList = enemyCreepList or GetUnitList(UNIT_LIST_ENEMY_CREEPS) or {}
+				local partnerHp, pairTheirs, pairOurs = pairReads(bot, enemyHero)
 				local state = {
 					time = now,
 					allyCreeps = allyCreeps,
@@ -310,6 +361,11 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 					walk = math.max(0, GetUnitToUnitDistance(bot, enemyHero) - attackRange),
 					timedHit = timedHit,
 					cooldownReady = cooldownReady,
+					targetHp = Fu.GetHP(enemyHero),
+					partnerHp = partnerHp,
+					pairTheirs = pairTheirs,
+					pairOurs = pairOurs,
+					targetWave = targetWaveCount(enemyCreepList, enemyHero),
 				}
 				local why = LaneHarassRules.EngageBlock(state)
 				if why == nil then
@@ -328,14 +384,19 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 			bot._waveEngageSkipLogAt = now + SKIP_LOG_GAP
 			print(
 				string.format(
-					"[SHy-HARASS] t=%.0f %s engage-skip why=%s target=%s allyCreeps=%d enemyCreeps=%d hp=%.2f",
+					"[SHy-HARASS] t=%.0f %s engage-skip why=%s target=%s allyCreeps=%d enemyCreeps=%d hp=%.2f targetHp=%.2f partnerHp=%s pairTheirs=%d pairOurs=%d targetWave=%d",
 					now,
 					shortName(bot),
 					skipWhy,
 					shortName(skipTarget),
 					skipState.allyCreeps,
 					skipState.enemyCreeps,
-					skipState.hp
+					skipState.hp,
+					skipState.targetHp,
+					skipState.partnerHp ~= nil and string.format("%.2f", skipState.partnerHp) or "-",
+					skipState.pairTheirs,
+					skipState.pairOurs,
+					skipState.targetWave
 				)
 			)
 		end
@@ -367,7 +428,7 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 	}
 	print(
 		string.format(
-			"[SHy-HARASS] t=%.0f %s engage why=wave-won allyCreeps=%d enemyCreeps=%d target=%s hp=%.2f targetHp=%.2f dist=%d allies=%d enemies=%d targetCreeps=%d nearBot=%s nearTarget=%s enemiesNear=%d",
+			"[SHy-HARASS] t=%.0f %s engage why=wave-won allyCreeps=%d enemyCreeps=%d target=%s hp=%.2f targetHp=%.2f dist=%d allies=%d enemies=%d targetCreeps=%d nearBot=%s nearTarget=%s enemiesNear=%d targetWave=%d pairTheirs=%d pairOurs=%d",
 			now,
 			shortName(bot),
 			bestState.allyCreeps,
@@ -381,7 +442,10 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 			targetCreeps,
 			nearBot,
 			nearTarget,
-			enemiesStart
+			enemiesStart,
+			bestState.targetWave,
+			bestState.pairTheirs,
+			bestState.pairOurs
 		)
 	)
 	bot:Action_AttackUnit(best, true)
