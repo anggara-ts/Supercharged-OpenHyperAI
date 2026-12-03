@@ -142,3 +142,46 @@ T.test("buy rules: IsPartOf sees built parts (an Urn inside the Essence Distille
 	T.ok(not R.IsPartOf("item_essence_distiller", "item_magic_wand", direct), "not a Wand")
 	T.ok(not R.IsPartOf("item_blink", "item_circlet", direct), "a basic item has no parts")
 end)
+
+-- #15, maintainer after game 106: "wand only sold when need a room".
+T.test("buy rules: the full-inventory rule sells the Magic Wand only for room", function()
+	local R = rules()
+	-- Game 106 t=1863 Dark Willow and t=2146 Earth Spirit: one slot free, nothing bought or carried.
+	T.eq(R.WandSellWhyNot(1, 0, 0), "free-slot", "a slot free")
+	T.eq(R.WandSellWhyNot(1, 1, 0), "free-slot", "a slot free takes the stash item")
+	T.eq(R.WandSellWhyNot(0, 0, 0), "nothing-arriving", "full, nothing arriving")
+	T.eq(R.WandSellWhyNot(0, 1, 0), nil, "full, an item in the stash")
+	T.eq(R.WandSellWhyNot(0, 0, 2000), nil, "full, an item on the courier")
+	T.eq(R.WandSellWhyNot(nil, nil, nil), "nothing-arriving", "nil reads as nothing")
+end)
+
+T.test("buy rules: no sell pair sells the Magic Wand (shared and every hero list, every position)", function()
+	local R = rules()
+	T.ok(R.PAIR_NEVER_SELLS.item_magic_wand, "the guard in the pair sales")
+	local problems = {}
+	local function scan(list, where)
+		for index = 2, #(list or {}), 2 do
+			if list[index] == "item_magic_wand" then
+				problems[#problems + 1] = where .. ": " .. tostring(list[index - 1]) .. " sells the Magic Wand"
+			end
+		end
+	end
+	local Item = require(GetScriptDirectory() .. "/lib/systems/item")
+	scan(Item.sSellList, "Item.sSellList")
+	local checked = 0
+	for _, path in ipairs(T.files("^bots/heroes/hero_[%w_]+%.lua$")) do
+		local file = string.match(path, "^bots/heroes/(hero_[%w_]+)%.lua$")
+		for slot = 1, 5 do
+			T.stub.reset({ hero = "npc_dota_" .. file, slot = slot })
+			local ok, result = T.stub.load("bots/heroes/" .. file)
+			if ok and type(result) == "table" then
+				scan(result.sSellList, file .. " pos " .. slot)
+				checked = checked + 1
+			end
+		end
+	end
+	T.ok(checked >= 500, "hero lists read (" .. checked .. ")")
+	if #problems > 0 then
+		error(table.concat(problems, "\n      "), 0)
+	end
+end)

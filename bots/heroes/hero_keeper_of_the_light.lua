@@ -125,7 +125,7 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_moon_shard",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
-X["sSellList"] = { "item_ethereal_blade", "item_magic_wand" }
+X["sSellList"] = {}
 if Fu.Role.IsPvNMode() or Fu.Role.IsAllShadow() then
 	X["sBuyList"], X["sSellList"] = { "PvN_mid" }, {}
 end

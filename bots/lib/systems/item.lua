@@ -371,22 +371,15 @@ Item["sCanNotSwitchItems"] = {
 Item["sSellList"] = {
 	"item_black_king_bar",
 	"item_quelling_blade",
-	"item_ultimate_scepter",
-	"item_magic_wand",
-	"item_cyclone",
-	"item_magic_wand",
-	"item_shivas_guard",
-	"item_magic_wand",
 	"item_lotus_orb",
 	"item_quelling_blade",
-	"item_assault",
-	"item_magic_wand",
 	"item_assault",
 	"item_quelling_blade",
 	"item_assault",
 	"item_orb_of_corrosion",
-	-- No "item_travel_boots" -> "item_magic_wand" pair (maintainer, game 104: Keeper of the Light's Magic Wand was sold the
-	-- moment his Boots of Travel arrived at 9:58). A wand is sold only for room (the full-inventory rule).
+	-- No pair sells the Magic Wand (maintainer, after game 106: "wand only sold when need a room"; game 104: Keeper's
+	-- wand went the moment his Boots of Travel arrived; game 106 t=1781: Sniper's for his Mjollnir). The
+	-- full-inventory rule sells it, only when no slot is free for an item that arrives (BuyRules.WandSellWhyNot).
 	"item_travel_boots",
 	"item_phase_boots",
 	"item_travel_boots_2",
@@ -395,8 +388,6 @@ Item["sSellList"] = {
 	"item_arcane_boots",
 	"item_assault",
 	"item_ancient_janggo",
-	"item_vladmir",
-	"item_magic_wand",
 	"item_solar_crest",
 	"item_pavise",
 	"item_spirit_vessel",

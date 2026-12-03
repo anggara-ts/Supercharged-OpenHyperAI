@@ -70,4 +70,24 @@ function BuyRules.IsPartOf(item, name, partsOf, depth)
 	return false
 end
 
+-- Items no sell pair sells (#15, maintainer after game 106: "wand only sold when need a room"). Game 104: Keeper of
+-- the Light's Magic Wand went the moment his Boots of Travel arrived; game 106 t=1781: Sniper's for his Mjollnir. The
+-- hero and shared sell lists hold no such pair any more; this also covers a list from the user's own settings.
+BuyRules.PAIR_NEVER_SELLS = { item_magic_wand = true }
+
+-- nil when the full-inventory rule may sell the Magic Wand, else why not (#15, maintainer after game 106: "wand only
+-- sold when need a room"). Room is needed only when no main or backpack slot (0-8) is free and an item waits for
+-- one: in the stash (a buy at a full inventory goes there) or on the courier. Game 106 t=1863 Dark Willow and t=2146
+-- Earth Spirit sold their wands with one slot free and nothing arriving: the rule kept two slots free for a support
+-- above level 10. freeSlots: empty slots 0-8; stashItems: items in stash slots 9-14; courierValue: GetCourierValue().
+function BuyRules.WandSellWhyNot(freeSlots, stashItems, courierValue)
+	if (freeSlots or 0) > 0 then
+		return "free-slot"
+	end
+	if (stashItems or 0) <= 0 and (courierValue or 0) <= 0 then
+		return "nothing-arriving"
+	end
+	return nil
+end
+
 return BuyRules

@@ -2242,10 +2242,42 @@ function ItemPurchaseThink()
 				for i = 1, #Item["tSupportSellWhenFull"] do
 					local itemName = Item["tSupportSellWhenFull"][i]
 					local itemSlot = bot:FindItemSlot(itemName)
-					if itemSlot >= 0 and itemSlot <= 8 and not KeepForBuild(itemName, "full") then
+					-- The wand comes last, below, and only for room (#15, maintainer after game 106).
+					if
+						itemName ~= "item_magic_wand"
+						and itemSlot >= 0
+						and itemSlot <= 8
+						and not KeepForBuild(itemName, "full")
+					then
 						sellSlot = itemSlot
 						break
 					end
+				end
+			end
+			-- #15 (maintainer after game 106: "wand only sold when need a room"): the Magic Wand, for any bot, only
+			-- when no slot 0-8 is free and an item waits in the stash or on the courier (BuyRules.WandSellWhyNot).
+			-- Game 106 t=1863 Dark Willow and t=2146 Earth Spirit sold it with one slot free and nothing arriving.
+			-- [SHy-BUY] sell-keep magic_wand why=free-slot|nothing-arriving empty= stash= courier=, once per 60s.
+			local wandSlot = bot:FindItemSlot("item_magic_wand")
+			if sellSlot == nil and wandSlot >= 0 and wandSlot <= 8 and not KeepForBuild("item_magic_wand", "full") then
+				local stashItems = 0
+				for slot = 9, 14 do
+					if bot:GetItemInSlot(slot) ~= nil then
+						stashItems = stashItems + 1
+					end
+				end
+				local why = BuyRules.WandSellWhyNot(emptyInventory, stashItems, courierValue)
+				if why == nil then
+					sellSlot = wandSlot
+				elseif now >= (bot._wandRoomKeepLogAt or -999) then
+					bot._wandRoomKeepLogAt = now + 60
+					BuyLog(
+						"sell-keep magic_wand why=%s empty=%d stash=%d courier=%d",
+						why,
+						emptyInventory,
+						stashItems,
+						courierValue or 0
+					)
 				end
 			end
 		end
@@ -2890,9 +2922,10 @@ end
 -- shop), so the bot keeps its own list. An item is marked once it is no use any more, and sold at
 -- the first shop visit (fountain, secret shop or side shop), with free slots or not. The old rule
 -- only sold with the backpack nearly full and within 100 of the fountain or at the secret shop,
--- so Invoker carried Power Treads and Magic Wand next to Boots of Travel for a long time.
+-- so Invoker carried Power Treads next to Boots of Travel for a long time.
 -- Marked:
--- - the second item of each sell pair (hero and shared sell lists) once the first is owned,
+-- - the second item of each sell pair (hero and shared sell lists) once the first is owned, never the Magic Wand
+--   (BuyRules.PAIR_NEVER_SELLS: it goes only for room, by the full-inventory rule; #15, maintainer after game 106),
 -- - early boots once Boots of Travel is owned,
 -- - a standalone early item that nothing left in the build is made from (Helm of Iron Will:
 --   game 016, Doom still carried it at 53:00 because his team item was not Crimson Guard).
@@ -2946,7 +2979,8 @@ local function MarkedForSale()
 			-- Not while the build still uses it: the Wizard Hat / Circlet pair sold the Circlets Dark Willow bought
 			-- for the Urn of her Essence Distiller (#15, game 065, 42:36).
 			if
-				bot:FindItemSlot(list[i - 1]) >= 0
+				not BuyRules.PAIR_NEVER_SELLS[list[i]]
+				and bot:FindItemSlot(list[i - 1]) >= 0
 				and bot:FindItemSlot(list[i]) >= 0
 				and not KeepForBuild(list[i], "pair:" .. ShortItem(list[i - 1]))
 			then
@@ -3084,7 +3118,8 @@ function SetPairedItems(sellPairs)
 		local firstSlot = bot:FindItemSlot(sellPairs[i - 1])
 		local secondSlot = bot:FindItemSlot(sellPairs[i])
 		if
-			firstSlot >= 0
+			not BuyRules.PAIR_NEVER_SELLS[sellPairs[i]]
+			and firstSlot >= 0
 			and secondSlot >= 0
 			and not KeepForBuild(sellPairs[i], "pair:" .. ShortItem(sellPairs[i - 1]))
 		then
