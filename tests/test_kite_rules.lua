@@ -864,13 +864,14 @@ T.test("kite hook: a later step is cut to its window; none when under MIN_STEP (
 		string.find(line or "", string.format("full=250 left=%.2f", left), 1, true) ~= nil,
 		"from line full= left=: " .. tostring(line)
 	)
-	-- The next cycle 1.0 after its release: left under MIN_STEP: no step, no-step=fit, no baseline sample.
+	-- The next cycle 0.95 after its release: left under MIN_STEP (FIT_MARGIN already took 0.1 off the window end),
+	-- no-step=fit, no baseline sample. (1.0 after the release reads as turn: float puts windowEnd a hair under 1.0.)
 	local bot2, SpecialUnits2, attacker2, _, moves2 = kiteScene("npc_dota_neutral_kobold", TEAM_NEUTRAL)
 	bot2.GetNearbyNeutralCreeps = function()
 		return { attacker2 }
 	end
 	bot2.GetLastAttackTime = function()
-		return GameTime() - 1.0
+		return GameTime() - 0.95
 	end
 	T.eq(SpecialUnits2.TryKiteInAttack(bot2), false, "no step")
 	T.eq(#moves2, 0, "no move order")
