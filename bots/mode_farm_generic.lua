@@ -1026,6 +1026,8 @@ local function IdleFallback(rawDesire)
 	return IDLE_FALLBACK_DESIRE
 end
 -- #165: [SHy-FARM] defend-ping-leave / defend-ping-stay, each at most every 10s per bot (own throttle, not FarmLog's).
+-- exit= is farm's own exit this think for another reason than the call (e.g. mode_not_suitable_17): a stay line with
+-- an exit and a low farm= is a bot that kept no real farm desire for that other reason.
 function FarmMode.LogDefendPing(what, why, lane, trigger, defendDesire, defendWhy, farmDesire)
 	local key = what == "leave" and "_farmPingLeaveLogAt" or "_farmPingStayLogAt"
 	if DotaTime() < (bot[key] or -999) then
@@ -1036,7 +1038,7 @@ function FarmMode.LogDefendPing(what, why, lane, trigger, defendDesire, defendWh
 	pcall(
 		print,
 		string.format(
-			"[SHy-FARM] t=%.0f %s defend-ping-%s why=%s lane=%s trigger=%s defend=%.2f defendWhy=%s farm=%.2f",
+			"[SHy-FARM] t=%.0f %s defend-ping-%s why=%s lane=%s trigger=%s defend=%.2f defendWhy=%s farm=%.2f exit=%s hp=%.2f",
 			DotaTime(),
 			ShortName(bot),
 			what,
@@ -1045,7 +1047,9 @@ function FarmMode.LogDefendPing(what, why, lane, trigger, defendDesire, defendWh
 			tostring(trigger),
 			defendDesire or -1,
 			tostring(defendWhy or "-"),
-			farmDesire or -1
+			farmDesire or -1,
+			tostring(bot._farmExitReason or "-"),
+			Fu.GetHP(bot)
 		)
 	)
 end

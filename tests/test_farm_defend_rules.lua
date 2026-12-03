@@ -23,11 +23,21 @@ T.test("defend call: game 107 Huskar and Templar Assassin keep farming when thei
 	T.eq(why, "defend-low")
 end)
 
-T.test("defend call: game 107 Zeus leaves farm, his mid defend (0.60) beats farm", function()
+T.test("defend call: game 107 mid defenders leave farm", function()
 	local R = rules()
-	local answer, why = R.Answer("tower", 0.6, "lane", false, 0.32)
+	-- Zeus read defend_tower_mid 0.60 at 12:34; an unscaled farm desire read 0.60-0.65 in the same minute.
+	local answer, why = R.Answer("tower", 0.6, "lane", false, nil)
+	T.eq(answer, true, "before farm has a desire")
+	T.eq(why, "committed")
+	T.eq((R.Answer("tower", 0.6, "lane", false, 0.65)), true, "0.60 against farm 0.65")
+	T.eq((R.Answer("tower", 0.55, "lane", false, 0.59)), true, "0.55 against farm 0.59")
+	-- Below the commit level it must beat farm.
+	answer, why = R.Answer("tower", 0.48, "lane", false, 0.32)
 	T.eq(answer, true)
 	T.eq(why, "defend-beats-farm")
+	answer, why = R.Answer("tower", 0.48, "lane", false, 0.59)
+	T.eq(answer, false)
+	T.eq(why, "defend-low")
 end)
 
 T.test("defend call: a picked or held defender leaves farm before farm has a desire", function()

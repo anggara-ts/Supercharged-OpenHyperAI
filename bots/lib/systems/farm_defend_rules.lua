@@ -19,6 +19,12 @@ FarmDefendRules.PICKED_WHY = {
 	["ancient-last-stand"] = true,
 }
 
+-- A defend desire at or above this answers the call whatever farm reads: the level the defend code already treats as a
+-- commitment (pingForDefense pings above 0.5, the defend chat fires at 0.5; bots/lib/systems/defend.lua). Game 107:
+-- the mid defenders read 0.48-0.60 while an unscaled farm desire read 0.60-0.65, so a plain "beats farm" would have
+-- kept a fresh defender (0.55) farming where the old yield sent it.
+FarmDefendRules.COMMIT_DESIRE = 0.5
+
 local LANES = { 1, 2, 3 }
 
 -- Which lane's defend read decides. The lane of the threatened objective when it has a read; otherwise (no lane:
@@ -52,7 +58,8 @@ end
 --   held           this bot is in that lane's defend mode, or left it within the defend hold window
 --   farmDesire     farm's own desire this frame; nil on the first check, before farm has worked it out
 -- Returns answer (true = leave farm) and why:
---   leave: base, no-read (the defend mode gave no read: keep the old yield), held, picked, defend-beats-farm
+--   leave: base, no-read (the defend mode gave no read: keep the old yield), held, picked, committed (defend desire
+--          at or above COMMIT_DESIRE), defend-beats-farm
 --   stay:  pending (farmDesire not known yet: ask again with it), not-picked (a defend rule cut this bot to 0),
 --          defend-low (the defend desire is above 0 but below farm)
 function FarmDefendRules.Answer(trigger, defendDesire, defendWhy, held, farmDesire)
@@ -69,6 +76,9 @@ function FarmDefendRules.Answer(trigger, defendDesire, defendWhy, held, farmDesi
 	end
 	if FarmDefendRules.PICKED_WHY[defendWhy or ""] and defendDesire > 0 then
 		return true, "picked"
+	end
+	if defendDesire >= FarmDefendRules.COMMIT_DESIRE then
+		return true, "committed"
 	end
 	if farmDesire == nil then
 		return false, "pending"
