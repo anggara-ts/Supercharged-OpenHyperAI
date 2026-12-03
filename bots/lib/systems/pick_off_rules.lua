@@ -45,6 +45,12 @@ Rules.DESIRE = 0.75
 -- cleared before a pick-off starts (the farm mode's own wave radius is 1600 too). A running pick-off is not
 -- interrupted by a wave (that would be a flip mid-chase).
 Rules.WAVE_RADIUS = 1600
+-- A target within TARGET_AT_WAVE of those creeps stands at the wave: the farm mode does not take a wave with an enemy
+-- hero within 1600 of it (mode_farm_generic.lua, Fu.GetEnemiesNearLoc(wave centre, 1600)), so the bot would wait for a
+-- wave it never clears. Then the 1-v-1 is fought at the wave.
+Rules.TARGET_AT_WAVE = 1600
+-- The start scan runs at most every SCAN_SECONDS per bot.
+Rules.SCAN_SECONDS = 0.3
 
 -- toKill, toDie in seconds (DuelRules.Verdict's formula). Health and damage per second as numbers (nil reads 0).
 function Rules.Read(myHealth, enemyHealth, myDps, enemyDps)
@@ -114,15 +120,17 @@ function Rules.Beats(toKill, toDie)
 	return toKill ~= nil and toDie ~= nil and toKill <= Rules.MAX_TO_KILL and toKill <= toDie * Rules.START_MARGIN
 end
 
--- Wave first (the maintainer's "clear lane wave before 1v1"): our-half enemy lane creeps near the bot.
-function Rules.WaveFirst(waveCreeps)
-	return (waveCreeps or 0) > 0
+-- Wave first (the maintainer's "clear lane wave before 1v1"): our-half enemy lane creeps near the bot, unless the
+-- target stands at them (targetToWave: its distance to the nearest of them; nil reads as far).
+function Rules.WaveFirst(waveCreeps, targetToWave)
+	return (waveCreeps or 0) > 0 and (targetToWave or math.huge) > Rules.TARGET_AT_WAVE
 end
 
 -- A running pick-off: nil to keep it, else why it ends. k:
 --   targetDead, botDied   the target's player is dead (IsHeroAlive; checked first, so a trade counts as the kill) /
 --                         our bot died since the start
 --   visible               the target is seen now (an unseen target cannot be attacked: Think has nothing to do)
+--   attackable            seen and attackable (false: invulnerable or attack immune, e.g. Eul's, Ghost Scepter)
 --   dist, othersNearTarget, othersNearBot, unseenNear, underTower   as PlaceSkipWhy
 --   toKill, toDie         this think's read (nil when not visible)
 --   hp, retreating        our HP ratio, the retreat mode is active
@@ -142,6 +150,9 @@ function Rules.KeepWhy(k)
 	end
 	if not k.visible then
 		return "unseen"
+	end
+	if k.attackable == false then
+		return "immune"
 	end
 	if (k.dist or math.huge) > Rules.KEEP_RANGE then
 		return "range"

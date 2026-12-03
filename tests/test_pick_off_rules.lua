@@ -75,6 +75,8 @@ T.test("pick-off rules: the lane wave on our half first", function()
 	T.ok(R.WaveFirst(1), "even the last creep")
 	T.ok(not R.WaveFirst(0), "no wave: go")
 	T.ok(not R.WaveFirst(nil), "no count: go")
+	T.ok(R.WaveFirst(3, R.TARGET_AT_WAVE + 1), "the hero stands away from the wave: the wave first")
+	T.ok(not R.WaveFirst(3, 800), "the hero stands at the wave (farm would not take it): fight it there")
 end)
 
 T.test("pick-off rules: a running pick-off keeps a looser read and ends on its rules", function()
@@ -107,6 +109,8 @@ T.test("pick-off rules: a running pick-off keeps a looser read and ends on its r
 	T.eq(keep({ hp = R.KEEP_HP - 0.01 }), "hp", "low HP: retreat's job")
 	T.eq(keep({ retreating = true }), "retreat", "the retreat mode took over")
 	T.eq(keep({ visible = false, dist = nil, toKill = nil, toDie = nil }), "unseen", "into the fog")
+	T.eq(keep({ attackable = false, dist = nil, toKill = nil, toDie = nil }), "immune", "Eul's / Ghost Scepter")
+	T.eq(keep({ attackable = true }), nil, "attackable: kept")
 	T.eq(keep({ dist = R.KEEP_RANGE + 1 }), "range", "it ran away")
 	T.eq(keep({ dist = R.WALK_RANGE + 300 }), nil, "past the start range but inside the keep range")
 	T.eq(keep({ othersNearTarget = 1 }), "backup", "backup by the target")
@@ -122,7 +126,7 @@ T.test("pick-off rules: the result words", function()
 	for _, why in ipairs({ "died", "hp", "retreat" }) do
 		T.eq(R.Result(why), "lost", why)
 	end
-	for _, why in ipairs({ "unseen", "range", "backup", "tower", "duel", "timeout" }) do
+	for _, why in ipairs({ "unseen", "immune", "range", "backup", "tower", "duel", "timeout" }) do
 		T.eq(R.Result(why), "leave", why)
 	end
 end)
@@ -136,7 +140,9 @@ end)
 
 -- Team roam with the stub API: Juggernaut (a core) at a camp in his farm mode, Crystal Maiden alone 2000 away (past
 -- the help-ally reads' 1600). His estimated damage kills her in 5s (1000 HP at 200 per second); hers kills him in 20s.
-local function pickOffGame(withWave)
+-- wave: nil, "away" (an enemy creep on our half 400 from the bot, 2300 from her) or "at" (on our half, 1500 from
+-- both).
+local function pickOffGame(wave)
 	local bot = T.stub.reset({ hero = "npc_dota_hero_juggernaut", time = 900 })
 	bot._loc = Vector(0, 0, 0)
 	bot._farmExitReason = "farming_camp"
@@ -151,9 +157,9 @@ local function pickOffGame(withWave)
 	function target:GetEstimatedDamageToTarget()
 		return 150
 	end
-	if withWave then
-		-- An enemy creep on our half (closer to our Ancient), 400 from the bot.
-		local creep = T.stub.newUnit({ team = TEAM_DIRE, loc = Vector(-300, -250, 0) })
+	if wave ~= nil then
+		local creepLoc = wave == "at" and Vector(1000, -1150, 0) or Vector(-300, -250, 0)
+		local creep = T.stub.newUnit({ team = TEAM_DIRE, loc = creepLoc })
 		function bot:GetNearbyLaneCreeps(_, enemy)
 			return enemy and { creep } or {}
 		end
@@ -177,7 +183,14 @@ local function printedLine(pattern)
 end
 
 T.test("team roam: a core at a camp picks off a lone hero it beats, over the camp", function()
-	local bot, target = pickOffGame(false)
+	local bot, target = pickOffGame(nil)
+	local orders = {}
+	function bot:Action_AttackUnit(unit)
+		orders[#orders + 1] = { "attack", unit }
+	end
+	function bot:Action_MoveToLocation(location)
+		orders[#orders + 1] = { "move", location }
+	end
 	local desire = GetDesire()
 	T.eq(printedLine("pick%-off error"), nil, "no error: " .. tostring(printedLine("pick%-off error")))
 	local line = printedLine("%[SHy%-ROAM%] t=900 juggernaut pick%-off target=crystal_maiden")
@@ -188,6 +201,16 @@ T.test("team roam: a core at a camp picks off a lone hero it beats, over the cam
 	)
 	T.ok(desire > 0.7, "over farm's camp desire: " .. tostring(desire))
 	T.eq(bot._pickOffRun and bot._pickOffRun.pid, target:GetPlayerID(), "running on her")
+	-- Think walks to her or hits her: the sticky-engage abort does not clear a pick-off's target.
+	Think()
+	local last = orders[#orders]
+	T.ok(
+		last ~= nil and (last[1] == "attack" and last[2] == target or last[1] == "move"),
+		"an order towards her: " .. tostring(last and last[1])
+	)
+	if last ~= nil and last[1] == "move" then
+		T.ok((last[2] - target:GetLocation()):Length2D() < 1000, "the move goes to her")
+	end
 	-- She dies: the next think ends it with result=kill.
 	target._alive = false
 	T.stub.time = 905
@@ -200,8 +223,15 @@ T.test("team roam: a core at a camp picks off a lone hero it beats, over the cam
 end)
 
 T.test("team roam: the lane wave on our half first, then the pick-off", function()
-	local bot = pickOffGame(true)
+	local bot = pickOffGame("away")
 	GetDesire()
 	T.eq(bot._pickOffRun, nil, "no pick-off while the wave is there")
 	T.ok(printedLine("pick%-off%-skip why=wave target=crystal_maiden") ~= nil, "[SHy-ROAM] pick-off-skip why=wave")
+end)
+
+T.test("team roam: a hero standing at the wave is fought there", function()
+	local bot = pickOffGame("at")
+	GetDesire()
+	T.ok(bot._pickOffRun ~= nil, "pick-off: farm would not take a wave with her by it")
+	T.ok(printedLine("pick%-off target=crystal_maiden .* wave=1") ~= nil, "[SHy-ROAM] pick-off with wave=1")
 end)

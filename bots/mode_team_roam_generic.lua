@@ -1032,7 +1032,13 @@ function Think()
 		isIdle = Fu.CheckBotIdleState()
 	end
 	if Fu.Utils.IsValidUnit(engageTarget) and (isHelpingAlly or isCore or isSupport) then
-		if Fu.IsValidHero(engageTarget) and ShouldAbortStickyEngage(bot, engageTarget) then
+		-- A running pick-off (#350) has its own backup / tower / read ends (PickOffRules.KeepWhy): the sticky abort
+		-- here would clear the target every think while GetDesire set it again, and the bot would stand still.
+		if
+			Fu.IsValidHero(engageTarget)
+			and not TeamRoam.PickOffOn(engageTarget)
+			and ShouldAbortStickyEngage(bot, engageTarget)
+		then
 			ClearEngageTarget()
 			return
 		end
@@ -1794,10 +1800,21 @@ end
 -- after it cleared an enemy wave on our half next to it. Maintainer (2026-12-03): "clear lane wave before 1v1, but
 -- prioritize 1v1 over jungle farm". It runs as a hero hunt of team roam (engageTarget, Think's engage step; roamWhy
 -- "hunt-pickoff/hero") at PickOffRules.DESIRE, until PickOffRules.KeepWhy ends it. State: bot._pickOffRun. Lines:
---   [SHy-ROAM] t= <hero> pick-off target= toKill= toDie= from=farm|lane why=wins dist= hp= targetHp=
---   [SHy-ROAM] t= <hero> pick-off-skip why=wave target= toKill= toDie= creeps= from=      (every 10s per bot)
+--   [SHy-ROAM] t= <hero> pick-off target= toKill= toDie= from=farm|lane why=wins dist= hp= targetHp= wave= waveDist=
+--   [SHy-ROAM] t= <hero> pick-off-skip why=wave target= toKill= toDie= creeps= from= dist= waveDist=   (10s per bot)
 --   [SHy-ROAM] t= <hero> pick-off-end result=kill|leave|lost why= target= lasted= hp= toKill= toDie= dist= died=
 TeamRoam.PickOffRules = require(GetScriptDirectory() .. "/lib/systems/pick_off_rules")
+-- A pick-off is running on this hero (Think skips its sticky-engage abort for it).
+function TeamRoam.PickOffOn(target)
+	local run = bot._pickOffRun
+	if run == nil or target == nil then
+		return false
+	end
+	local ok, same = pcall(function()
+		return target:GetPlayerID() == run.pid
+	end)
+	return ok and same == true
+end
 -- The hero of player pid among the visible enemy heroes (a kept handle can read IsNull while the hero lives:
 -- docs/BOT_API_RUNTIME.md), or nil.
 function TeamRoam.PickOffFind(enemies, pid)
@@ -1862,13 +1879,15 @@ function TeamRoam.PickOffDuel(target)
 	end
 	return TeamRoam.PickOffRules.Read(bot:GetHealth(), target:GetHealth(), dps(bot, target), dps(target, bot))
 end
--- Enemy lane creeps within PickOffRules.WAVE_RADIUS of the bot on our half of the map (closer to our Ancient).
-function TeamRoam.PickOffWave()
+-- Enemy lane creeps within PickOffRules.WAVE_RADIUS of the bot on our half of the map (closer to our Ancient), and
+-- the target's distance to the nearest of them (math.huge when none). The farm mode does not take a wave with an
+-- enemy hero within 1600 of it, so a hero standing at the wave is fought there (PickOffRules.WaveFirst).
+function TeamRoam.PickOffWave(target)
 	local ourAncient, theirAncient = GetAncient(GetTeam()), GetAncient(GetOpposingTeam())
 	if ourAncient == nil or theirAncient == nil then
-		return 0
+		return 0, math.huge
 	end
-	local count = 0
+	local count, targetDist = 0, math.huge
 	for _, creep in ipairs(bot:GetNearbyLaneCreeps(TeamRoam.PickOffRules.WAVE_RADIUS, true) or {}) do
 		if
 			creep ~= nil
@@ -1877,9 +1896,10 @@ function TeamRoam.PickOffWave()
 			and GetUnitToUnitDistance(creep, ourAncient) < GetUnitToUnitDistance(creep, theirAncient)
 		then
 			count = count + 1
+			targetDist = math.min(targetDist, GetUnitToUnitDistance(creep, target))
 		end
 	end
-	return count
+	return count, targetDist
 end
 function TeamRoam.PickOffShort(unitName)
 	return (string.gsub(unitName or "?", "npc_dota_hero_", ""))
@@ -1928,16 +1948,18 @@ function TeamRoam.PickOffKeep(run, hpRatio, now)
 	local targetDead = not IsHeroAlive(run.pid)
 	local enemies = Fu.GetRealEnemyHeroes()
 	local target = (not botDied and not targetDead) and TeamRoam.PickOffFind(enemies, run.pid) or nil
-	local visible = target ~= nil and target:CanBeSeen() and TeamRoam.CanBeAttacked(target)
-	local place = visible and TeamRoam.PickOffPlace(target, enemies) or {}
+	local visible = target ~= nil and target:CanBeSeen()
+	local attackable = visible and TeamRoam.CanBeAttacked(target)
+	local place = attackable and TeamRoam.PickOffPlace(target, enemies) or {}
 	local toKill, toDie
-	if visible then
+	if attackable then
 		toKill, toDie = TeamRoam.PickOffDuel(target)
 	end
 	local why = Rules.KeepWhy({
 		botDied = botDied,
 		targetDead = targetDead,
 		visible = visible,
+		attackable = attackable,
 		dist = place.dist,
 		othersNearTarget = place.othersNearTarget,
 		othersNearBot = place.othersNearBot,
@@ -1966,9 +1988,11 @@ function TeamRoam.PickOffStep(hpRatio)
 	if run ~= nil then
 		return TeamRoam.PickOffKeep(run, hpRatio, now)
 	end
-	if not isCore or now < 0 then
+	-- The start scan at most every SCAN_SECONDS per bot (two damage estimates per lone hero; CourierHunt does the same).
+	if not isCore or now < 0 or now < (bot._pickOffScanAt or -99) then
 		return nil
 	end
+	bot._pickOffScanAt = now + Rules.SCAN_SECONDS
 	local activeMode = bot:GetActiveMode()
 	local modeName = (activeMode == BOT_MODE_FARM and "farm") or (activeMode == BOT_MODE_LANING and "laning") or nil
 	if modeName == nil then
@@ -2011,14 +2035,14 @@ function TeamRoam.PickOffStep(hpRatio)
 		return nil
 	end
 	local target = best.target
-	local creeps = TeamRoam.PickOffWave()
-	if Rules.WaveFirst(creeps) then
+	local creeps, waveDist = TeamRoam.PickOffWave(target)
+	if Rules.WaveFirst(creeps, waveDist) then
 		if now >= (bot._pickOffWaveLogAt or -999) then
 			bot._pickOffWaveLogAt = now + 10
 			pcall(
 				print,
 				string.format(
-					"[SHy-ROAM] t=%.0f %s pick-off-skip why=wave target=%s toKill=%.1f toDie=%.1f creeps=%d from=%s dist=%d",
+					"[SHy-ROAM] t=%.0f %s pick-off-skip why=wave target=%s toKill=%.1f toDie=%.1f creeps=%d from=%s dist=%d waveDist=%d",
 					now,
 					TeamRoam.PickOffShort(botName),
 					TeamRoam.PickOffShort(target:GetUnitName()),
@@ -2026,7 +2050,8 @@ function TeamRoam.PickOffStep(hpRatio)
 					best.toDie,
 					creeps,
 					from,
-					best.dist
+					best.dist,
+					math.min(waveDist, 99999)
 				)
 			)
 		end
@@ -2042,7 +2067,7 @@ function TeamRoam.PickOffStep(hpRatio)
 	pcall(
 		print,
 		string.format(
-			"[SHy-ROAM] t=%.0f %s pick-off target=%s toKill=%.1f toDie=%.1f from=%s why=wins dist=%d hp=%.2f targetHp=%.2f",
+			"[SHy-ROAM] t=%.0f %s pick-off target=%s toKill=%.1f toDie=%.1f from=%s why=wins dist=%d hp=%.2f targetHp=%.2f wave=%d waveDist=%d",
 			now,
 			TeamRoam.PickOffShort(botName),
 			TeamRoam.PickOffShort(target:GetUnitName()),
@@ -2051,7 +2076,9 @@ function TeamRoam.PickOffStep(hpRatio)
 			from,
 			best.dist,
 			hpRatio,
-			target:GetHealth() / math.max(1, target:GetMaxHealth())
+			target:GetHealth() / math.max(1, target:GetMaxHealth()),
+			creeps,
+			math.min(waveDist, 99999)
 		)
 	)
 	engageTarget = target
