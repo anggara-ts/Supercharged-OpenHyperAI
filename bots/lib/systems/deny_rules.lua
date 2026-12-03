@@ -143,22 +143,46 @@ end
 -- other hitter, enemy heroes included; ourHit: our hit after armour; sure: the pick already reads our hit as killing
 -- it when it lands (that read and DeathTime count the creeps' swings apart, so then only a hero hit landing first
 -- skips it). Returns
---   "hero-first"  an enemy hero's hit kills it before ours can: it lands first (death <= delay), or the creep's HP
---                 just before it is still at or above our hit (no moment when ours kills): skip the creep;
---   "beat"        its killing hit lands after ours can, with a moment before it when our hit kills: an early swing
---                 is allowed (the per-frame timing, which now counts the hero's coming hits, releases it then);
+--   "hero-first"  an enemy hero's hit kills it before ours can: it lands first (death <= delay), or within
+--                 BEAT_MARGIN after ours (game 108: thin beat races lost, e.g. huskar expect=0.60 death=0.68
+--                 launch=-1; TA expect=0.34 death=0.42), or the creep's HP just before it is still at or above our
+--                 hit (no moment when ours kills): skip the creep;
+--   "beat"        its killing hit lands after ours by more than BEAT_MARGIN, with a moment before it when our hit
+--                 kills: an early swing is allowed (the per-frame timing, which now counts the hero's coming hits,
+--                 releases it then);
 --   nil           no enemy hero's hit kills it (as before).
+-- BEAT_MARGIN: a beat needs the hero's killing hit this many seconds after ours; below that the prediction noise
+-- (anim, projectile) loses the race (game 108: walk=0 killer=hero miss/cancel 25, above game 106's 21).
+DenyRules.BEAT_MARGIN = 0.15
 function DenyRules.InRangeHero(delay, death, kind, hpBefore, ourHit, sure)
 	if kind ~= "hero" or type(death) ~= "number" or death == math.huge or type(delay) ~= "number" then
 		return nil
 	end
-	if death <= delay then
+	if death <= delay + DenyRules.BEAT_MARGIN then
 		return "hero-first"
 	end
 	if not sure and type(hpBefore) == "number" and type(ourHit) == "number" and hpBefore >= ourHit then
 		return "hero-first"
 	end
 	return "beat"
+end
+
+-- A deny wind-up against a counted enemy-hero hit that would "survive" by a sliver (#71 game 108: among walk=0
+-- hero-hit>0, got 2 vs miss/cancel 4; huskar t=51 cancel predicted=46 hit=45 hero-hit=46, then the hero took it on
+-- the restart). At the last look, release instead of cancelling when the creep is within HERO_CLOSE of our hit after
+-- the hero damage (absolute floor 8 HP): a restart loses the race. heroDamage: the hero hits counted this look (or
+-- the attempt's hero-hit so far).
+DenyRules.HERO_CLOSE = 0.15
+DenyRules.HERO_CLOSE_FLOOR = 8
+function DenyRules.HeroCloseRelease(predictedHp, ourHit, heroDamage)
+	if (heroDamage or 0) <= 0 or type(predictedHp) ~= "number" or type(ourHit) ~= "number" or ourHit <= 0 then
+		return false
+	end
+	if predictedHp <= ourHit then
+		return false
+	end
+	local slack = math.max(DenyRules.HERO_CLOSE_FLOOR, ourHit * DenyRules.HERO_CLOSE)
+	return predictedHp - ourHit <= slack
 end
 
 -- A walk-in already under way (#71 game 105: 63 of the 87 walk-in misses with no attack came within 3 s after a

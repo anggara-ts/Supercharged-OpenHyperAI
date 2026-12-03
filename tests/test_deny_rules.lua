@@ -441,12 +441,18 @@ T.test("deny rules: an enemy hero's killing hit on an in-range deny, skip or bea
 	T.eq(select(3, R.DeathTime(50, {})), nil, "nothing kills it: no HP before")
 	T.eq(R.InRangeHero(0.5, 0.4, "hero", 60, 60), "hero-first", "its hit lands before ours")
 	T.eq(R.InRangeHero(0.5, 0.5, "hero", 40, 60), "hero-first", "both land together: not ours")
+	T.eq(R.InRangeHero(0.5, 0.6, "hero", 40, 60), "hero-first", "within BEAT_MARGIN (0.15): thin race skipped")
 	T.eq(R.InRangeHero(0.5, 1.5, "hero", 50, 60), "beat", "ours can land first, and 50 HP before its hit")
 	T.eq(R.InRangeHero(0.5, 1.5, "hero", 70, 60), "hero-first", "70 HP until its hit: ours never kills first")
 	T.eq(R.InRangeHero(0.5, 1.5, "hero", 70, 60, true), "beat", "a sure read is kept unless its hit lands first")
 	T.eq(R.InRangeHero(0.5, 0.4, "hero", 70, 60, true), "hero-first", "sure, but its hit lands first")
 	T.eq(R.InRangeHero(0.5, 0.4, "creep", 10, 60), nil, "a creep kills it: as before")
 	T.eq(R.InRangeHero(0.5, math.huge, nil, nil, 60), nil, "nothing kills it")
+	T.eq(R.HeroCloseRelease(46, 45, 46), true, "1 HP short after hero chip: release (game 108 huskar)")
+	T.eq(R.HeroCloseRelease(61, 53, 52), true, "8 HP short: at the floor")
+	T.eq(R.HeroCloseRelease(70, 53, 52), false, "too far above our hit: still cancel")
+	T.eq(R.HeroCloseRelease(46, 45, 0), false, "no hero damage counted: no close release")
+	T.eq(R.HeroCloseRelease(40, 45, 46), false, "already kills: WindupDecision releases as kills")
 end)
 
 -- An enemy hero in range of the creep (100 away) attacking it: 0.4 s wind-up, 1.7 s per attack (stub).

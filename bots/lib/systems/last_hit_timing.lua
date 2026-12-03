@@ -17,6 +17,7 @@
 -- its hands off while a last hit is being timed.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rules")
+local DenyRules = require(GetScriptDirectory() .. "/lib/systems/deny_rules")
 
 local X = {}
 
@@ -904,9 +905,17 @@ local function watchWindup(bot, st, now, recheck)
 	local delay = math.max(0, remaining) + X.TravelTime(bot, st.creep)
 	local predictedHp, ourHit, incomingKills, swingKill, swings =
 		X.Predict(st.creep, st.damage, delay, X.TowerShotBefore(bot, st.creep, delay))
-	-- A deny's enemy-hero hits only at the last look: an earlier look releases on "kills" at once and reads st.early,
-	-- so a hero hit that does not come (it was only targeting the creep) cannot make the swing a sure one.
-	if Rules.LastLook(remaining, X.FrameGap(bot)) then
+	-- A deny's enemy-hero hits: at the last look always (so a hero only targeting the creep cannot make an early look
+	-- a sure one that is never cancelled). On a beat pick (game 108 fix: the hero's killing hit is known) also on
+	-- earlier looks, so the swing releases as soon as their chip brings it within our hit instead of cancelling at
+	-- the last look and losing the restart to the hero.
+	local lastLook = Rules.LastLook(remaining, X.FrameGap(bot))
+	local denyAttempt = bot._denyAttempt
+	local heroBeat = st.heroHits ~= nil
+		and denyAttempt ~= nil
+		and denyAttempt.heroBeat
+		and denyAttempt.creep == st.creep
+	if lastLook or heroBeat then
 		predictedHp, incomingKills = withHeroHits(bot, st, delay, predictedHp, incomingKills)
 	end
 	-- An ally winding up on it that the bot leaves it to (#71, LastHitRules.WindupYield): stopped at the last look.
@@ -921,7 +930,8 @@ local function watchWindup(bot, st, now, recheck)
 		nextWhy = Rules.BackupNextWhy(facts)
 	end
 	if st.early == nil then
-		-- Sure when the swing started: never cancelled.
+		-- Sure when the swing started: never cancelled. Beat denies already counted hero hits above; others have not,
+		-- so a hero that never hits cannot lock a sure swing.
 		st.early = Rules.Classify(predictedHp, ourHit, incomingKills, false) ~= "sure"
 	end
 	local decision, why = Rules.WindupDecision({
@@ -936,6 +946,13 @@ local function watchWindup(bot, st, now, recheck)
 		coreNextWhy = nextWhy,
 		yield = yieldWhy,
 	})
+	-- Game 108: a last-look cancel that was within a sliver of killing after hero damage lost the restart to the hero
+	-- (hero-hit>0 got 2 vs miss/cancel 4). Release instead (DenyRules.HeroCloseRelease).
+	if decision == "cancel" and why == "survives" and lastLook and st.heroHits ~= nil then
+		if DenyRules.HeroCloseRelease(predictedHp, ourHit, st.heroHitCounted) then
+			decision, why = "release", "hero-close"
+		end
+	end
 	if recheck and not (decision == "cancel" and Rules.RECHECK_CANCEL[why]) then
 		return
 	end

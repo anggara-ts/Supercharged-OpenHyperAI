@@ -454,20 +454,19 @@ function X.Pick(bot, creeps, damage, attackRange)
 			local death, dps, killKind, inFlight, hpBefore = X.DeathEta(bot, creep, heroes, not walk)
 			local earlyDps = dps
 			-- In range, an enemy hero's hit that kills the creep (DenyRules.InRangeHero, game 106 fix): "beat" (ours can
-			-- land first, with a moment when it kills): its hits before ours count, and an early swing is allowed with
-			-- no creep or tower on it; "hero-first": skipped below.
+			-- land first, with a moment when it kills): an early swing is allowed with no creep or tower on it;
+			-- "hero-first": skipped below. Enemy-hero damage before ours always lowers predictedHp (game 108: only
+			-- subtracting on beat left chip damage out when a creep/tower was the killing kind).
 			local heroCase = nil
 			if not walk then
-				heroCase = DenyRules.InRangeHero(
-					delay,
-					death,
-					killKind,
-					hpBefore,
-					ourHit,
-					not incomingKills and ourHit > predictedHp
-				)
+				-- sureHit: Predict without the hero chip (InRangeHero keeps a sure read unless the hero lands first).
+				local sureHit = not incomingKills and ourHit > predictedHp
+				local heroDmg = X.HeroHitsBefore(bot, creep, delay)
+				if heroDmg > 0 then
+					predictedHp = predictedHp - heroDmg
+				end
+				heroCase = DenyRules.InRangeHero(delay, death, killKind, hpBefore, ourHit, sureHit)
 				if heroCase == "beat" then
-					predictedHp = predictedHp - X.HeroHitsBefore(bot, creep, delay)
 					earlyDps = math.max(dps, 1)
 				end
 			end
