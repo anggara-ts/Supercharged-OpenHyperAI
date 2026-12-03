@@ -434,6 +434,14 @@ function Push.AdvantageWindow(team)
 	end
 	return advantage.why, advantage.minLeft, advantage.dead, baseTarget, groupLoc
 end
+-- Seconds until our Aegis expires, from Roshan's last kill (PushRules.AegisLeft; game 107 fix A.3), or nil (no kill,
+-- expired, or our team holds no Aegis).
+function Push.AegisLeft()
+	if not Fu.DoesTeamHaveAegis() then
+		return nil
+	end
+	return PushRules.AegisLeft(Fu.GetRoshanKillTime(), DotaTime(), Fu.IsModeTurbo())
+end
 -- Evidence for a wipe / dead3 window that meets a Roshan call or take (#12, game 106 33:55: the wiped-out enemy left a
 -- 16% T4, and the team finished a 0.66 Roshan instead). The maintainer, 2026-12-03: "let's collect more evidence. i
 -- lean to finish the ancient after wipe and retreat when more enemy hero respawn or bot is unhealthy". Logging only:

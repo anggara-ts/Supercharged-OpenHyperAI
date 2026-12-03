@@ -1283,6 +1283,13 @@ end
 --   lowHp, hp    (game 104 fix 3) the trip's HP reason and the bot's HP ratio. A trip for mana only (lowHp false) in a
 --                wipe, dead3 or base window is held while hp is HEAL_TRIP_MANA_HP or more, wherever the allies are
 --                ("mana"; game 104 31:05: Sniper TP'd home at hp=0.60 mana=0.19 from a dead3 window). nil: as before.
+--   aegisLeft    (game 107 fix A.3) seconds until our Aegis expires (PushRules.AegisLeft; nil: the window's why has no
+--                Aegis, or unknown). A base or Aegis window does not end on one enemy's respawn (25:45: Death Prophet's
+--                trip went `window-short` on a 9s respawn in an Aegis window on their T4, 194s of Aegis left): for
+--                kind base / aegis the window's end is the Aegis's, when given.
+--   retreatTpHeld (game 107 fix A.3) the low-HP retreat TP of this bot is held now (bot._retreatTpHeldUntil,
+--                PushRules.RetreatTpHold): the heal trip is held too while no enemy hero is near ("retreat-held"; the
+--                same second, at 25:45, `retreat-tp-hold` stayed and the heal-trip TP went home).
 -- Returns hold (true: no heal trip, the bot walks out of tower range instead) and why (the release reason when false).
 -- HEAL_TRIP_HOLD_LEFT: under this many seconds of window the trip goes (a choice: about a TP channel and a walk back).
 PushRules.HEAL_TRIP_HOLD_LEFT = 10
@@ -1309,6 +1316,9 @@ function PushRules.HealTripHold(s)
 	if (s.enemiesNear or 0) > 0 then
 		return false, "enemy-near"
 	end
+	if s.retreatTpHeld then
+		return true, "retreat-held"
+	end
 	local allies = s.alliesNear or 0
 	if kind ~= "aegis" and s.groupNear ~= nil then
 		allies = math.max(allies, s.groupNear)
@@ -1316,10 +1326,30 @@ function PushRules.HealTripHold(s)
 	if allies < 1 then
 		return false, "alone"
 	end
-	if s.left ~= nil and s.left < PushRules.HEAL_TRIP_HOLD_LEFT then
+	local left = s.left
+	if (kind == "base" or kind == "aegis") and s.aegisLeft ~= nil then
+		left = s.aegisLeft
+	end
+	if left ~= nil and left < PushRules.HEAL_TRIP_HOLD_LEFT then
 		return false, "window-short"
 	end
 	return true, kind
+end
+
+-- Seconds until an Aegis taken at Roshan's kill expires (game 107 fix A.3). Valve datafeed itemdata item_id=117
+-- (item_aegis): disappear_time 300, disappear_time_turbo 240. killAt: Roshan's last kill on the DotaTime() clock
+-- (Fu.GetRoshanKillTime, 0: never); now: DotaTime(). nil when there was no kill or the Aegis is gone.
+PushRules.AEGIS_SECONDS = 300
+PushRules.AEGIS_SECONDS_TURBO = 240
+function PushRules.AegisLeft(killAt, now, turbo)
+	if killAt == nil or killAt <= 0 then
+		return nil
+	end
+	local left = (turbo and PushRules.AEGIS_SECONDS_TURBO or PushRules.AEGIS_SECONDS) - (now - killAt)
+	if left <= 0 then
+		return nil
+	end
+	return left
 end
 
 -- The own-HP floor of a bot whose heal trip was held in a wipe window (PushRules.HealTripHold): its push is not capped

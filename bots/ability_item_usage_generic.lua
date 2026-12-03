@@ -1887,14 +1887,19 @@ function Usage.HealTripHeld(unit, enemiesNear, hpRatio, lowHp)
 		aegisHolder = why ~= nil and Fu.IsHaveAegis(unit),
 		lowHp = lowHp,
 		hp = hpRatio,
+		-- Game 107 fix A.3: an Aegis window ends on the Aegis, not on one respawn; a held retreat TP holds the trip.
+		aegisLeft = why ~= nil and string.find(why, "aegis", 1, true) ~= nil and Push.AegisLeft() or nil,
+		retreatTpHeld = DotaTime() < (unit._retreatTpHeldUntil or -999),
 	})
 	local now = DotaTime()
 	-- A held trip that goes now says why (game 103 t=1927: the hold ended on the window's why, not its dead count).
 	-- Game 104 30:43: Earth Spirit's trip went in a T4 window with no line; a trip in a window now says why too
 	-- (was=go: it was not held before; once per 10s per bot).
 	-- Line (on the change): [SHy-TP] heal-trip-release why= window= dead= left= hp= group= was=held|go.
+	-- A window-short release prints too (game 107 fix A.3: Death Prophet's 25:45 trip went with no line).
 	if not hold then
-		local inWindow = why ~= nil and string.find(tostring(holdWhy), "window-", 1, true) ~= 1
+		local inWindow = why ~= nil
+			and (holdWhy == "window-short" or string.find(tostring(holdWhy), "window-", 1, true) ~= 1)
 		if unit._healTripHolding or inWindow and now >= (unit._healTripGoLogAt or -999) then
 			unit._healTripGoLogAt = now + 10
 			pcall(

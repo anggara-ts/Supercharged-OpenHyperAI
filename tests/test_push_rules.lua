@@ -1393,3 +1393,35 @@ T.test("gather act: a no-target step-out holds one spot, then blocks (game 106 f
 	T.eq(pair(R.GatherSpotHold({ age = 0.5, creepsNearSpot = 0 })), "true/hold", "the first second: no wave read yet")
 	T.eq(pair(R.GatherSpotHold({ age = R.GATHER_SPOT_MAX, creepsNearSpot = 2 })), "false/timeout", "6s at most")
 end)
+
+T.test(
+	"heal-trip hold: an Aegis window ends on the Aegis, a held retreat TP holds the trip (game 107 25:45)",
+	function()
+		local R = rules()
+		-- 25:45: Death Prophet in an Aegis window on their T4 (base), one enemy dead with 9s to respawn, hp 0.29.
+		local s = { why = "aegis", left = 9, dead = 1, baseTarget = true, enemiesNear = 0, alliesNear = 1, hp = 0.29 }
+		T.eq(select(2, R.HealTripHold(s)), "window-short", "before: the respawn ended the window")
+		s.aegisLeft = 194
+		T.eq(pair(R.HealTripHold(s)), "true/base", "the Aegis's 194s: held")
+		s.aegisLeft = 6
+		T.eq(select(2, R.HealTripHold(s)), "window-short", "the Aegis about to expire: the trip goes")
+		s.aegisLeft = nil
+		s.retreatTpHeld = true
+		T.eq(pair(R.HealTripHold(s)), "true/retreat-held", "the retreat TP held this second: the trip waits too")
+		s.enemiesNear = 1
+		T.eq(select(2, R.HealTripHold(s)), "enemy-near", "an enemy near still releases")
+		-- A kept window (no base, no dead3, no Aegis holder) is not changed by either.
+		T.eq(
+			select(2, R.HealTripHold({ why = "keep", left = 5, enemiesNear = 0, alliesNear = 2, retreatTpHeld = true })),
+			"window-keep"
+		)
+	end
+)
+
+T.test("Aegis left: 300s from the kill, 240s in turbo (datafeed item 117)", function()
+	local R = rules()
+	T.eq(R.AegisLeft(1439, 1545, false), 194)
+	T.eq(R.AegisLeft(1439, 1545, true), 134)
+	T.eq(R.AegisLeft(1439, 1745, false), nil, "expired")
+	T.eq(R.AegisLeft(0, 100, false), nil, "never killed")
+end)
