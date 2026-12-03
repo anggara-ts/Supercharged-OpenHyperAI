@@ -3,20 +3,16 @@
 -- LanePhaseRules.LogZero is the one function that prints: it decides through ZeroLogDue.
 local LanePhaseRules = {}
 
--- The laning phase ends at 10:00, or at 12:00 for a hero still at level 11 or lower (the thresholds of
--- mode_laning_generic.lua's desire). It is a fact about the game clock and the hero's level, not about which branch
--- the laning desire took: game 107 (0:31-1:16) an early return (laning desire 0) also cleared the flag for all five
--- Dire bots, and the farm mode's idle fallback walked them away from their lanes. Before the horn it stays false, as
--- it always was (the laning desire returned before setting it).
+-- The laning phase ends at 10:00: the flag's old end (mode_laning_generic.lua set it only in its branches up to
+-- 10:00; its 10:00-12:00 branch for level 11 or lower ran the desire at 0.2 with the flag off). It is a fact about the
+-- game clock, not about which branch the laning desire took: game 107 (0:20-1:16) an early return (laning desire 0)
+-- also cleared the flag for all five Dire bots, and the farm mode's idle fallback walked them away from their lanes.
+-- Not extended to 12:00 at level 11 or lower: in game 106 all ten bots were level 4-8 at 10:00-11:00, so that would
+-- keep every reader's laning rules (push, defend, farm, spells) two minutes longer for everyone. Before the horn it
+-- stays false, as it always was (the laning desire returned before setting it).
 LanePhaseRules.PHASE_END = 10 * 60
-LanePhaseRules.LOW_LEVEL_END = 12 * 60
-LanePhaseRules.LOW_LEVEL_MAX = 11
-function LanePhaseRules.InLanePhase(time, level)
-	if time < 0 then
-		return false
-	end
-	return time <= LanePhaseRules.PHASE_END
-		or time <= LanePhaseRules.LOW_LEVEL_END and level <= LanePhaseRules.LOW_LEVEL_MAX
+function LanePhaseRules.InLanePhase(time)
+	return time >= 0 and time <= LanePhaseRules.PHASE_END
 end
 
 -- The heroes on the override laning list (Utils.BuggyHeroesDueToValveTooLazy, override_generic/mode_laning_generic.lua)
