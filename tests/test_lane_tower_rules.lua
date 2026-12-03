@@ -55,6 +55,23 @@ T.test("tower-deflect result: every attempt ends in one of four results", functi
 	T.eq(R.DeflectResult(false, true, 600, 868, false), "switched", "the tower changed target")
 end)
 
+T.test("tower-deflect creep pick: siege then lower HP then nearer (#12 game 108)", function()
+	local R = rules()
+	T.eq(R.DeflectCreepKind("npc_dota_goodguys_siege"), "siege")
+	T.eq(R.DeflectCreepKind("npc_dota_creep_badguys_ranged"), "ranged")
+	T.eq(R.DeflectCreepKind("npc_dota_creep_badguys_melee"), "melee")
+	-- Full-HP siege beats a nearer low-HP melee (Viper's game 108 pick).
+	T.eq(R.BetterDeflectCreep("siege", 1.0, 400, "melee", 0.2, 100), true, "siege over melee")
+	T.eq(R.BetterDeflectCreep("melee", 0.2, 100, "siege", 1.0, 400), false, "melee loses to siege")
+	T.eq(R.BetterDeflectCreep("melee", 0.3, 200, "melee", 0.5, 100), true, "lower HP")
+	T.eq(R.BetterDeflectCreep("ranged", 0.5, 150, "ranged", 0.5, 300), true, "nearer on a tie")
+	T.eq(R.BetterDeflectCreep("siege", 1.0, 500, nil, nil, nil), true, "first candidate")
+	T.eq(R.DeflectExitDistance(868), 868 + R.EXIT_MARGIN + R.EXIT_STEP, "stand-off past the zone")
+	T.eq(R.DeflectWalkHold(900, 868, 10, 13), true, "still in zone: keep walking")
+	T.eq(R.DeflectWalkHold(969, 868, 10, 13), false, "past the margin: done")
+	T.eq(R.DeflectWalkHold(500, 868, 14, 13), false, "hold timed out")
+end)
+
 T.test("pull bait: the nearest hero within 1000, else the first one", function()
 	local R = rules()
 	-- Game 071: Undying's bait (Puck) was 7800-8200 away in every pull.

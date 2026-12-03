@@ -10907,6 +10907,51 @@ function Usage.WatchDeflectResult(force)
 			math.floor(dist)
 		)
 	)
+	-- Game 108 ~22:50 Viper: result=switched but he kept attacking the T3 rim (hp 0.43→0.30). Walk fully
+	-- outside the tower zone toward the fountain; Usage.WalkAfterDeflect holds the order for a few seconds.
+	if result == "switched" and towerValid then
+		bot._deaggroWalk = { tower = tower, reach = reach, untilAt = now + 3 }
+		Usage.WalkAfterDeflect(true)
+	end
+end
+-- After a successful tower-deflect switch: keep stepping past reach + margin + EXIT_STEP toward the fountain
+-- (#12 game 108). force: issue the move even on the first think that starts the hold (WatchDeflectResult).
+function Usage.WalkAfterDeflect(force)
+	local walk = bot._deaggroWalk
+	if walk == nil then
+		return false
+	end
+	local now = DotaTime()
+	local tower = walk.tower
+	if not bot:IsAlive() or not Fu.IsValidBuilding(tower) or not tower:IsAlive() then
+		bot._deaggroWalk = nil
+		return false
+	end
+	local dist = GetUnitToUnitDistance(bot, tower)
+	local reach = walk.reach or LaneTowerRules.Reach(nil, tower:GetBoundingRadius(), bot:GetBoundingRadius())
+	if not LaneTowerRules.DeflectWalkHold(dist, reach, now, walk.untilAt or now) then
+		bot._deaggroWalk = nil
+		return false
+	end
+	local safe = LaneTowerRules.DeflectExitDistance(reach)
+	local goal = Fu.AdjustLocationWithOffsetTowardsFountain(tower:GetLocation(), safe)
+	if force or now - (bot._deaggroWalkLogAt or -99) >= 1 then
+		bot._deaggroWalkLogAt = now
+		pcall(
+			print,
+			string.format(
+				"[SHy-AGGRO] t=%.0f %s tower-deflect-walk dist=%d reach=%d exit=%d hp=%.2f",
+				now,
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				math.floor(dist),
+				math.floor(reach),
+				math.floor(safe),
+				Fu.GetHP(bot)
+			)
+		)
+	end
+	bot:Action_MoveToLocation(goal)
+	return true
 end
 function Usage.DeflectTowerAggro()
 	local now = DotaTime()
@@ -10915,6 +10960,10 @@ function Usage.DeflectTowerAggro()
 	end
 	-- The laning mode is walking the bot out of the tower's range (#71 tower-exit): an attack order would stop it.
 	if bot._towerExitUntil ~= nil and now < bot._towerExitUntil then
+		return false
+	end
+	-- A post-switch walk-out is in progress (#12): do not cancel it with another attack order.
+	if bot._deaggroWalk ~= nil and now <= (bot._deaggroWalk.untilAt or -99) then
 		return false
 	end
 	-- Walk out instead (game 034, 26:47-26:59: Phoenix kept getting a deflect order every 2s after
@@ -10928,16 +10977,18 @@ function Usage.DeflectTowerAggro()
 		if Fu.IsValidBuilding(tower) and tower:GetAttackTarget() == bot then
 			local reach = bot:GetAttackRange() + 50
 			local towerReach = tower:GetAttackRange() or 700
-			local best, bestScore = nil, math.huge
+			local best, bestKind, bestHp, bestDist = nil, nil, nil, nil
 			for _, creep in pairs(bot:GetNearbyLaneCreeps(reach + 200, false) or {}) do
 				if
 					Fu.IsValid(creep)
 					and GetUnitToUnitDistance(bot, creep) <= reach
 					and GetUnitToUnitDistance(tower, creep) <= towerReach
 				then
-					local score = GetUnitToUnitDistance(bot, creep)
-					if score < bestScore then
-						best, bestScore = creep, score
+					local kind = LaneTowerRules.DeflectCreepKind(creep:GetUnitName())
+					local hp = Fu.GetHP(creep)
+					local dist = GetUnitToUnitDistance(bot, creep)
+					if LaneTowerRules.BetterDeflectCreep(kind, hp, dist, bestKind, bestHp, bestDist) then
+						best, bestKind, bestHp, bestDist = creep, kind, hp, dist
 					end
 				end
 			end
@@ -10951,11 +11002,12 @@ function Usage.DeflectTowerAggro()
 				pcall(
 					print,
 					string.format(
-						"[SHy-AGGRO] t=%.0f %s tower-deflect creepHp=%.2f dist=%d mode=%s",
+						"[SHy-AGGRO] t=%.0f %s tower-deflect creepHp=%.2f dist=%d kind=%s mode=%s",
 						now,
 						(string.gsub(botName, "npc_dota_hero_", "")),
-						Fu.GetHP(best),
-						GetUnitToUnitDistance(bot, best),
+						bestHp or Fu.GetHP(best),
+						math.floor(bestDist or GetUnitToUnitDistance(bot, best)),
+						bestKind or "melee",
 						StuckModeName(bot:GetActiveMode())
 					)
 				)
@@ -11871,6 +11923,14 @@ function ItemUsageThink()
 	pcall(Usage.WatchDodgeResults)
 	pcall(Usage.WatchDeflectResult)
 	PartEnd("watchers", tWatch)
+	-- After a successful deflect switch, keep walking out of the tower zone (#12 game 108).
+	do
+		local okWalk, walking = pcall(Usage.WalkAfterDeflect)
+		if okWalk and walking then
+			_perfDone()
+			return
+		end
+	end
 	local okQ, cleared = pcall(Usage.WatchStuckQueue)
 	if okQ and cleared then
 		return

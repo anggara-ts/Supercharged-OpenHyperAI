@@ -98,6 +98,59 @@ function LaneTowerRules.DeflectResult(died, towerValid, dist, reach, towerOnMe)
 	return "switched"
 end
 
+-- Allied creep kind for tower-deflect scoring (#12 game 108: Viper used a full-HP melee while a siege was there).
+-- Same name rules as LastHitRules.CreepKind; kept here so ability_item_usage_generic needs no new require.
+function LaneTowerRules.DeflectCreepKind(unitName)
+	unitName = unitName or ""
+	if string.find(unitName, "siege", 1, true) then
+		return "siege"
+	end
+	if string.find(unitName, "flagbearer", 1, true) then
+		return "flag"
+	end
+	if string.find(unitName, "ranged", 1, true) then
+		return "ranged"
+	end
+	return "melee"
+end
+
+-- Siege first, then lower HP, then nearer. Rank 0 = siege; other lane kinds share rank 1.
+LaneTowerRules.DEFLECT_KIND_RANK = { siege = 0, flag = 1, ranged = 1, melee = 1 }
+
+-- True when (kind, hp, dist) beats the best so far (bestKind nil: take the first).
+function LaneTowerRules.BetterDeflectCreep(kind, hp, dist, bestKind, bestHp, bestDist)
+	if bestKind == nil then
+		return true
+	end
+	local rank = LaneTowerRules.DEFLECT_KIND_RANK[kind] or 1
+	local bestRank = LaneTowerRules.DEFLECT_KIND_RANK[bestKind] or 1
+	if rank ~= bestRank then
+		return rank < bestRank
+	end
+	hp = hp or 1
+	bestHp = bestHp or 1
+	if hp ~= bestHp then
+		return hp < bestHp
+	end
+	return (dist or math.huge) < (bestDist or math.huge)
+end
+
+-- Centre-to-centre stand-off after a successful deflect: past reach + EXIT_MARGIN + EXIT_STEP toward fountain.
+function LaneTowerRules.DeflectExitDistance(reach)
+	return (reach or LaneTowerRules.TOWER_RANGE) + LaneTowerRules.EXIT_MARGIN + LaneTowerRules.EXIT_STEP
+end
+
+-- Keep walking out while still inside the tower zone (reach + EXIT_MARGIN).
+function LaneTowerRules.DeflectWalkHold(dist, reach, now, untilTime)
+	if type(now) ~= "number" or type(untilTime) ~= "number" or now > untilTime then
+		return false
+	end
+	if type(dist) ~= "number" or type(reach) ~= "number" then
+		return false
+	end
+	return LaneTowerRules.InZone(dist, reach)
+end
+
 -- The aggro pull's bait: the nearest enemy hero within BAIT_NEAR of the bot, else the first one (any distance; the
 -- pull-result line shows whether a far bait still turns the creeps). dists: distances in list order. Returns the
 -- index, or nil for an empty list.
