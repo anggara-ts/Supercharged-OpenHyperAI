@@ -129,7 +129,8 @@ KiteRules.FIT_MARGIN = 0.1
 function KiteRules.FitEarlyStep(step, moveSpeed, timeLeft, turnSeconds)
 	local walk = (timeLeft - (turnSeconds or 0) - KiteRules.FIT_MARGIN) / 2
 	local reach = math.max(0, walk) * math.max(100, moveSpeed)
-	if reach < KiteRules.MIN_STEP then
+	-- 1e-6: float noise on timeLeft - FIT_MARGIN (e.g. 0.3 - 0.1) can put a MIN_STEP walk a hair under.
+	if reach + 1e-6 < KiteRules.MIN_STEP then
 		return nil
 	end
 	return math.min(step, reach)
@@ -153,7 +154,8 @@ end
 -- no-step=no-time).
 function KiteRules.FitStep(step, moveSpeed, timeLeft)
 	local reach = math.max(0, timeLeft) * math.max(100, moveSpeed)
-	if reach < KiteRules.MIN_STEP then
+	-- 1e-6: float noise on timeLeft - FIT_MARGIN (e.g. 0.3 - 0.1) can put a MIN_STEP walk a hair under.
+	if reach + 1e-6 < KiteRules.MIN_STEP then
 		return nil
 	end
 	return math.min(step, reach)

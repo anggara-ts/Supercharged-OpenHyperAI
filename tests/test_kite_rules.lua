@@ -111,8 +111,10 @@ local function kiteScene(attackerName, attackerTeam, heroName)
 	bot.GetAttackSpeed = function()
 		return 1.0
 	end
+	-- 0.7 after the release (window 0.1 .. 1.1): enough of the step's window left after FIT_MARGIN for a
+	-- MIN_STEP walk at 300 speed. 0.8 leaves only ~0.2 s and is used by tests that check the late-window cut.
 	bot.GetLastAttackTime = function()
-		return GameTime() - 0.8
+		return GameTime() - 0.7
 	end
 	bot.Action_MoveToLocation = function(_, location)
 		moves[#moves + 1] = location
