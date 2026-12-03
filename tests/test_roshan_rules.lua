@@ -118,7 +118,10 @@ T.test("full-HP groups at 31:00: 5 carries' worth of right-click fit, 4 supports
 	T.ok(ok, "5 at 31:00 " .. why)
 	T.near(numbers.tank, 5500 / 205, 1e-9, "tank")
 	T.near(numbers.half, 5015 / (800 / 2.8 * 0.7 - 20), 1e-6, "half")
-	T.ok(string.find(why, "dps=800,hit=180)", 1, true) ~= nil, "the line names the right-click and what lands: " .. why)
+	T.ok(
+		string.find(why, "dps=800,hit=180,spellDps=0)", 1, true) ~= nil,
+		"the line names the right-click and what lands: " .. why
+	)
 	-- 4 x 1500 HP, 4 x 130: tank 3300 / 198 = 16.7s; half 5015 / (520 / 2.8 * 0.7 - 20) = 45.6s.
 	ok, why = group(4, 1500, 130, 31)
 	T.ok(not ok, "4 at 31:00 " .. why)
@@ -244,4 +247,203 @@ T.test("a human who has not pinged is not in the take, and the walk has to fit t
 	T.ok(R.WalkFitsWindow(40, 20, nil), "no kill window")
 	T.near(R.WalkSeconds(900, 300), 3, 1e-9, "900 at 300")
 	T.near(R.WalkSeconds(900, 0), 3, 1e-9, "missing speed uses 300")
+end)
+
+T.test("team drop hold: one bot's drop holds the team's calls (game 099 43:16-44:05)", function()
+	local R = rules()
+	-- Game 099: Templar Assassin dropped nobody-acked at 2596 (30s), Zeus and Spirit Breaker at 2604, Keeper of the
+	-- Light at 2612; the calls at 2614, 2628-2629 and 2634 came in between.
+	local untilAt = R.TeamDropUntil(nil, 2596, 30)
+	T.eq(untilAt, 2626, "first drop")
+	T.ok(2614 < untilAt, "the 2614 window call is held")
+	untilAt = R.TeamDropUntil(untilAt, 2604, 30)
+	T.eq(untilAt, 2634, "a later drop moves the end")
+	T.eq(R.TeamDropUntil(untilAt, 2610, 20), 2634, "a shorter commit-fit hold does not cut it")
+end)
+
+T.test("team drop hold ends a commit unless 2+ hit Roshan; a kill-window call yields to a window (game 100)", function()
+	local R = rules()
+	-- Game 100 t=2264: Death Prophet and Dark Willow committed, nobody hitting, under Lina's hold.
+	T.ok(not R.TeamDropKeepsCommit(true, 0), "committed, nobody hitting: held")
+	T.ok(not R.TeamDropKeepsCommit(true, 1), "one hitter: held")
+	T.ok(R.TeamDropKeepsCommit(true, 2), "two hitting: the take goes on")
+	T.ok(not R.TeamDropKeepsCommit(false, 3), "not committed: held")
+	-- t=2265-2272: 4 Dire dead, advantage window running, 2 of ours near the pit.
+	T.ok(R.KillWindowYieldsToAdvantage(true, 2), "window running, 2 at the pit: stay on the push")
+	T.ok(not R.KillWindowYieldsToAdvantage(true, 3), "3 already at the pit: take him")
+	T.ok(not R.KillWindowYieldsToAdvantage(false, 0), "no window: the call goes")
+end)
+
+T.test("pit held: their team seen at the pit lately makes the gather unsafe", function()
+	local R = rules()
+	T.ok(R.PitHeld(5, 0), "all five there, none of ours")
+	T.ok(R.PitHeld(3, 3), "three against three")
+	T.ok(not R.PitHeld(3, 4), "we have more there")
+	T.ok(not R.PitHeld(2, 0), "two are not their team")
+	T.ok(not R.PitHeld(nil, nil), "nothing known")
+end)
+
+-- #12, game 103 fix 6 (maintainer: "for roshan, count spell damage too"). npc_units "npc_dota_roshan"
+-- MagicalResistance 55, ArmorPhysical 30.
+T.test("spell damage on Roshan: resistances and cooldowns (game 103 fix 6)", function()
+	local R = rules()
+	T.eq(R.MAGIC_RESIST, 0.55)
+	-- 300 magical every 10s: 300 * 0.45 / 10 = 13.5 per second.
+	T.near(R.SpellDps({ { damage = 300, cooldown = 10, damageType = "magical" } }), 13.5, 1e-9, "magical")
+	T.near(R.SpellDps({ { damage = 200, cooldown = 8, damageType = "pure" } }), 25, 1e-9, "pure stays as is")
+	T.near(
+		R.SpellDps({ { damage = 280, cooldown = 4, damageType = "physical" } }),
+		70 / 2.8,
+		1e-9,
+		"physical: his armor"
+	)
+	T.near(
+		R.SpellDps({ { damage = 100, cooldown = 0.5, damageType = "pure" } }),
+		100,
+		1e-9,
+		"a cooldown under 1s counts 1s"
+	)
+	T.eq(R.SpellDps({ { damage = 0, cooldown = 5 } }), 0, "no damage value")
+	T.eq(R.SpellDps(nil), 0, "no spells")
+	-- Added after the right-click: 1000 right-click (230 after regeneration) and 100 spell damage.
+	T.near(R.HitDps(1000, 100), 330, 1e-6, "right-click and spells")
+	T.near(R.HitDps(1000), 230, 1e-6, "no spells: as before")
+	T.near(R.HalfTime(10000, 10000, 1000, 100), 5000 / 330, 1e-6, "spells shorten the time to half")
+end)
+
+T.test("the group fit counts spell damage and logs it (game 103 25:00 tank=22 half=31)", function()
+	local R = rules()
+	local members = {}
+	for _ = 1, 5 do
+		members[#members + 1] = { hp = 2000, maxHp = 2000, roshDps = 170 }
+	end
+	local s = { members = members, groupDps = 1000, roshHp = 9000, roshMax = 9000 }
+	local _, _, plain = R.GroupFit(s)
+	s.spellDps = 150
+	local _, why, withSpells = R.GroupFit(s)
+	T.ok(withSpells.half < plain.half, "spells shorten the half")
+	T.eq(withSpells.spellDps, 150)
+	T.ok(string.find(why, "spellDps=150", 1, true) ~= nil, why)
+end)
+
+-- #12, game 103 fix 7 (maintainer: "can bot cast cheap single unit target spell first for roshan to break the spell
+-- block?"). npc_abilities "roshan_spell_block": passive, AbilityCooldown 15.
+T.test("spell block: the cheapest ready short-cooldown spell pops it (game 103 fix 7)", function()
+	local R = rules()
+	local pick = R.SpellBlockPopper({
+		{ id = 3, mana = 120, cooldown = 12, ready = true },
+		{ id = 1, mana = 90, cooldown = 8, ready = true },
+		{ id = 2, mana = 50, cooldown = 100, ready = true, ultimate = true },
+		{ id = 4, mana = 40, cooldown = 30, ready = true },
+		{ id = 5, mana = 30, cooldown = 10, ready = true, channel = true },
+		{ id = 6, mana = 20, cooldown = 10, ready = false },
+	})
+	T.eq(pick.id, 1, "90 mana, 8s: no ultimate, no 30s cooldown, no channel, not one on cooldown")
+	T.eq(
+		R.SpellBlockPopper({
+			{ id = 4, mana = 90, ready = true, cooldown = 5 },
+			{ id = 2, mana = 90, ready = true, cooldown = 5 },
+		}).id,
+		2,
+		"a tie: the lower id"
+	)
+	T.eq(R.SpellBlockPopper({}), nil, "nobody")
+end)
+
+-- #12, game 104 fix 1: the block always read mod=yes abilityCd=-1.0, so the pop's time is the only clock.
+-- npc_abilities.txt "roshan_spell_block" AbilityCooldown 15.0.
+T.test("spell block timer: hold after the pop, then free until the block is back (game 104 fix 1)", function()
+	local R = rules()
+	T.eq(R.SPELL_BLOCK_CD, 15)
+	local backAt = R.SpellBlockBackAt(100, 0.3)
+	T.near(backAt, 114.3, 1e-9, "15s after the spell lands, less the margin")
+	T.eq(R.SpellBlockCast({ now = 99 }), false, "no pop: the block is up")
+	local cast, why = R.SpellBlockCast({ now = 100.2, popAt = 100, backAt = backAt })
+	T.eq(cast, false, "right after the pop order: held")
+	T.eq(why, "held")
+	cast, why = R.SpellBlockCast({ now = 100.6, popAt = 100, backAt = backAt })
+	T.eq(cast, true, "0.5s after the pop: free")
+	T.eq(why, "down")
+	T.eq(R.SpellBlockCast({ now = 114, popAt = 100, backAt = backAt }), true, "still down at 14s")
+	T.eq(R.SpellBlockCast({ now = 114.3, popAt = 100, backAt = backAt }), false, "back up")
+end)
+
+T.test("spell block pop: the cast seen from the mana spent (game 104: Spirit Siphon cd=0)", function()
+	local R = rules()
+	T.eq(R.PopCast(500, 441, 60), "yes", "60 spent, a little regeneration")
+	T.eq(R.PopCast(500, 503, 60), "no", "nothing spent")
+	T.eq(R.PopCast(500, 500, 0), "unknown", "a free spell")
+	T.eq(R.PopCast(500, nil, 60), "unknown", "no read")
+end)
+
+T.test("spell damage keys: Lina's nukes (game 104 fix 2)", function()
+	local R = rules()
+	local function has(keys, key)
+		for _, k in ipairs(keys) do
+			if k == key then
+				return true
+			end
+		end
+		return false
+	end
+	local slave = R.DamageKeys("lina_dragon_slave")
+	T.eq(slave[1], "damage", "the plain name first")
+	T.eq(slave[2], "dragon_slave_damage", "npc_dota_hero_lina.txt")
+	T.ok(has(R.DamageKeys("lina_light_strike_array"), "light_strike_array_damage"), "npc_dota_hero_lina.txt")
+	T.ok(has(R.DamageKeys("vengefulspirit_magic_missile"), "magic_missile_damage"), "a one-word hero prefix")
+	T.ok(has(R.DamageKeys("crystal_maiden_crystal_nova"), "crystal_nova_damage"), "a two-word hero prefix")
+	T.ok(not has(R.DamageKeys("lina_dragon_slave"), "bonus_damage"), "no buff values")
+	T.ok(not has(R.DamageKeys("lina_dragon_slave"), "damage_per_second"), "no damage over time")
+end)
+
+-- #12, game 105 fix A.1: at t=1200 the clock pit flipped to the other side under a group hitting Roshan at 60%.
+T.test("Roshan take location: seen Roshan, then the commit's pit, then the clock pit", function()
+	local R = rules()
+	local loc, src = R.TakeLocation("roshan", 0, "commit", "clock")
+	T.eq(loc, "roshan", "seen now: his own location")
+	T.eq(src, "seen", "src")
+	loc, src = R.TakeLocation("roshan", 3, "commit", "clock")
+	T.eq(src, "seen", "seen 3s ago still counts")
+	loc, src = R.TakeLocation("roshan", 3.5, "commit", "clock")
+	T.eq(loc, "commit", "not seen for 3.5s: the commit's pit")
+	T.eq(src, "commit", "src")
+	loc, src = R.TakeLocation(nil, nil, nil, "clock")
+	T.eq(loc, "clock", "no sighting, no commit: the clock pit")
+	T.eq(src, "pit", "src")
+end)
+
+T.test("Roshan pit switch: seconds to the change and the take gate (game 105 t=1171 and t=1184)", function()
+	local R = rules()
+	T.eq(R.PitSwitchLeft(600), 300, "before 15:00 the first change is at 15:00")
+	T.eq(R.PitSwitchLeft(1171), 29, "29s to 20:00")
+	T.eq(R.PitSwitchLeft(1184), 16, "16s to 20:00")
+	T.eq(R.PitSwitchLeft(1200), 300, "just changed")
+	T.ok(R.PitSwitchBlocks(35, 29, nil), "t=1171 call: need 35 with 29 left, Roshan unseen")
+	T.ok(R.PitSwitchBlocks(30, 16, 1.0), "t=1184 commit: kill 30 with 16 left")
+	T.ok(not R.PitSwitchBlocks(30, 16, 0.35), "Roshan under 40%: goes")
+	T.ok(not R.PitSwitchBlocks(20, 29, 1.0), "fits before the change")
+	T.ok(not R.PitSwitchBlocks(999, 29, 1.0), "nobody counted (999): the other checks decide")
+end)
+
+T.test("spell block pop: only for a follow-up caster (game 105: four pops, no single-target cast)", function()
+	local R = rules()
+	T.ok(not R.PopHasFollowUp({}, 3, 100), "nobody asked")
+	T.ok(not R.PopHasFollowUp({ [3] = 100 }, 3, 100), "only the popper asked")
+	T.ok(R.PopHasFollowUp({ [3] = 100, [4] = 98 }, 3, 100), "another bot asked 2s ago")
+	T.ok(not R.PopHasFollowUp({ [4] = 96 }, 3, 100), "the ask is 4s old")
+end)
+
+T.test("spell block pop: the popper's own ask counts with a second spell (game 106 fix A.7)", function()
+	local R = rules()
+	T.ok(not R.PopHasFollowUp({ [3] = 100 }, 3, 100, false), "only the pop spell: its ask is about the pop")
+	T.ok(R.PopHasFollowUp({ [3] = 100 }, 3, 100, true), "a second single-target spell: its own ask counts")
+	T.ok(not R.PopHasFollowUp({ [3] = 96 }, 3, 100, true), "the ask is 4s old")
+end)
+
+T.test("rosh peek: not alone into enemies unseen for 10s (game 106 fix A.6, 30:10)", function()
+	local R = rules()
+	T.ok(R.PeekUnseenBlocks(4, false), "Dark Willow alone, 4 Dire unseen")
+	T.ok(not R.PeekUnseenBlocks(4, true), "an ally within 1200: goes")
+	T.ok(not R.PeekUnseenBlocks(2, false), "two unseen: goes")
+	T.eq(R.PEEK_UNSEEN_SECONDS, 10, "unseen for 10s")
 end)

@@ -63,14 +63,133 @@ end
 RoshanRules.ARMOR_THROUGH = RoshanRules.ArmorThrough(RoshanRules.BASE_ARMOR)
 
 -- HP per second the group's right-click (groupDps, before armor) takes off Roshan, after his regeneration (0 or more).
-function RoshanRules.HitDps(groupDps)
-	return math.max(0, (groupDps or 0) * RoshanRules.ARMOR_THROUGH * RoshanRules.HIT_SHARE - RoshanRules.REGEN)
+-- spellDps: the group's spell damage per second after his resistances (RoshanRules.SpellDps; nil: none), added as is.
+function RoshanRules.HitDps(groupDps, spellDps)
+	return math.max(
+		0,
+		(groupDps or 0) * RoshanRules.ARMOR_THROUGH * RoshanRules.HIT_SHARE + (spellDps or 0) - RoshanRules.REGEN
+	)
 end
 
 -- Seconds until Roshan is down to STAY_BELOW of his HP (0 when he is there already).
-function RoshanRules.HalfTime(roshHp, roshMax, groupDps)
+function RoshanRules.HalfTime(roshHp, roshMax, groupDps, spellDps)
 	local max = math.max(1, roshMax or roshHp or 1)
-	return math.max(0, (roshHp or max) - RoshanRules.STAY_BELOW * max) / math.max(1, RoshanRules.HitDps(groupDps))
+	return math.max(0, (roshHp or max) - RoshanRules.STAY_BELOW * max)
+		/ math.max(1, RoshanRules.HitDps(groupDps, spellDps))
+end
+
+-- Spell damage on Roshan (#12, maintainer 2026-12-02: "for roshan, count spell damage too"; game 103 25:00 and 30:16:
+-- `drop why=commit-fit tank-short(tank=22,half=31,n=5)` with five at full HP, and the fit counted right-clicks only).
+-- Roshan's resistances: 7.42 npc_units "npc_dota_roshan" MagicalResistance 55 and ArmorPhysical 30 (pak01_dir.vpk,
+-- read 2026-12-02). spells: { { damage = one cast's damage, cooldown = seconds, damageType = "magical" | "pure" |
+-- "physical" }, ... }, the casters' learned damaging spells that can hit him (bots/lib/systems/roshan_spells.lua picks
+-- them: no ultimates, no self buffs or heals). Each counts once per max(cooldown, 1) seconds: an upper bound (a bot
+-- does not cast every spell on cooldown), so the fit line logs it apart (spellDps=) to be measured. Returns the HP per
+-- second the spells take off him.
+RoshanRules.MAGIC_RESIST = 0.55
+function RoshanRules.SpellDps(spells)
+	local total = 0
+	for _, spell in ipairs(spells or {}) do
+		local damage = spell.damage or 0
+		if damage > 0 then
+			local through = 1
+			if spell.damageType == "magical" then
+				through = 1 - RoshanRules.MAGIC_RESIST
+			elseif spell.damageType == "physical" then
+				through = RoshanRules.ARMOR_THROUGH
+			end
+			total = total + damage * through / math.max(1, spell.cooldown or 1)
+		end
+	end
+	return total
+end
+
+-- Roshan's Spell Block (#12, maintainer 2026-12-02: "can bot cast cheap single unit target spell first for roshan to
+-- break the spell block?"). 7.42 npc_abilities "roshan_spell_block": DOTA_ABILITY_BEHAVIOR_PASSIVE, AbilityCooldown
+-- 15.0 (pak01_dir.vpk, read 2026-12-02). Our cast check (Fu.CanCastOnTargetAdvanced) refuses a target holding
+-- modifier_roshan_spell_block unless a pop's timer reads it down (RoshanRules.SpellBlockCast). One bot pops it with its
+-- cheapest spell. candidates: { { id = player id, mana = the spell's mana cost, cooldown = its full cooldown,
+-- ready = castable now, ultimate = true/false, channel = true/false }, ... }. Not an ultimate, not a channelled spell,
+-- cooldown SPELL_BLOCK_POP_CD or less (a choice: the block is back in 15s, so a long-cooldown spell is wasted on it).
+-- Returns the chosen candidate (lowest mana, then lowest player id) or nil.
+RoshanRules.SPELL_BLOCK_POP_CD = 20
+function RoshanRules.SpellBlockPopper(candidates)
+	local best = nil
+	for _, c in ipairs(candidates or {}) do
+		if
+			c.ready
+			and not c.ultimate
+			and not c.channel
+			and (c.cooldown or math.huge) <= RoshanRules.SPELL_BLOCK_POP_CD
+		then
+			if
+				best == nil
+				or (c.mana or 0) < (best.mana or 0)
+				or (c.mana or 0) == (best.mana or 0) and (c.id or 0) < (best.id or 0)
+			then
+				best = c
+			end
+		end
+	end
+	return best
+end
+
+-- The spell block's timer (#12, game 104 fix 1). Game 104 read the block 16 times during two takes: the modifier
+-- always showed and Roshan's roshan_spell_block cooldown always read -1.0 (`spellblock-read mod=yes abilityCd=-1.0`,
+-- also 1s after each pop), so neither read tells whether it is up. The pop's time is the only clock: the block is
+-- down from the pop until SPELL_BLOCK_CD (npc_abilities.txt "roshan_spell_block" AbilityCooldown 15.0, d2vpkr) after
+-- the spell lands, less SPELL_BLOCK_MARGIN for the other casters' cast points. From the pop order the others hold
+-- SPELL_BLOCK_HOLD seconds (the popper's cast point and its projectile, a choice), then cast freely until the block is
+-- back. s: now, popAt (the pop order's time; nil: no pop), backAt (when the block is back; nil: up). Returns cast (true:
+-- a single-target spell may go on him now) and why: down | held | up.
+RoshanRules.SPELL_BLOCK_CD = 15
+RoshanRules.SPELL_BLOCK_MARGIN = 1
+RoshanRules.SPELL_BLOCK_HOLD = 0.5
+function RoshanRules.SpellBlockBackAt(popAt, castPoint)
+	return popAt + (castPoint or 0) + RoshanRules.SPELL_BLOCK_CD - RoshanRules.SPELL_BLOCK_MARGIN
+end
+function RoshanRules.SpellBlockCast(s)
+	if s.backAt == nil or s.now >= s.backAt then
+		return false, "up"
+	end
+	if s.popAt ~= nil and s.now < s.popAt + RoshanRules.SPELL_BLOCK_HOLD and s.now >= s.popAt then
+		return false, "held"
+	end
+	return true, "down"
+end
+-- Did the pop's cast go off (1s after the order)? The popper's mana before the order and now, and the spell's mana
+-- cost. Spirit Siphon read cd=0 when it was cast (charges), so the cooldown can't tell; the mana spent can.
+-- Returns "yes", "no" or "unknown" (no cost, or no read).
+function RoshanRules.PopCast(manaBefore, manaNow, cost)
+	if manaBefore == nil or manaNow == nil or (cost or 0) <= 0 then
+		return "unknown"
+	end
+	if manaBefore - manaNow >= 0.5 * cost then
+		return "yes"
+	end
+	return "no"
+end
+
+-- Spell damage keys (#12, game 104 fix 2: spellDps stayed 66 with or without Lina, because Dragon Slave keeps its damage in
+-- "dragon_slave_damage" and Light Strike Array in "light_strike_array_damage", npc_dota_hero_lina.txt, d2vpkr).
+-- The names to try with GetSpecialValueInt, in order, for an ability: "damage", then the ability's name without its
+-- first word, then without each further word, each with "_damage" ("lina_dragon_slave": "dragon_slave_damage",
+-- "slave_damage"), then a few common per-cast names (from the hero files' reads). Not "bonus_damage",
+-- "damage_per_second", tick or min / max values: they are not one cast's damage.
+RoshanRules.COMMON_DAMAGE_KEYS = { "impact_damage", "damage_impact", "base_damage", "initial_damage", "total_damage" }
+function RoshanRules.DamageKeys(abilityName)
+	local keys = { "damage" }
+	local words = {}
+	for word in string.gmatch(abilityName or "", "[^_]+") do
+		words[#words + 1] = word
+	end
+	for first = 2, #words do
+		keys[#keys + 1] = table.concat(words, "_", first) .. "_damage"
+	end
+	for _, key in ipairs(RoshanRules.COMMON_DAMAGE_KEYS) do
+		keys[#keys + 1] = key
+	end
+	return keys
 end
 -- Finishing a low Roshan with nobody contesting (#12, game 088: Dire had him at 18-20% and Radiant at 34-35% with
 -- foes=0 near the pit; heroes he had focused stepped out a little, the few-hitters and finish-unsafe checks dropped
@@ -96,6 +215,44 @@ RoshanRules.HUMAN_AT_PIT_RANGE = 1800
 -- within 1600 of the pit.
 function RoshanRules.FinishClear(roshRatio, foesNearPit)
 	return type(roshRatio) == "number" and roshRatio < RoshanRules.FINISH_CLEAR_BELOW and (foesNearPit or 0) == 0
+end
+
+-- A team drop holds the team's Roshan calls (#12, game 099 43:16-44:05: Dire's call restarted about six times,
+-- nobody-acked, weak-group, timer, commit-fit, each from another bot or the Roshan window, while the whole Radiant team
+-- took Roshan at 2607-2648; Dire then lost all five near the pit at 2658-2682). A bot's drop (nobody-acked, weak-group:
+-- 30s; commit-fit: 20s) used to hold only that bot. Now it holds every new call of the team until the hold ends: the
+-- window's raise, a team-call and a fresh call. A committed take, a finish (Roshan under 80%) and a human's order
+-- still go. Returns the hold's end: the later of the one held and the new one.
+function RoshanRules.TeamDropUntil(heldUntil, now, holdSeconds)
+	return math.max(heldUntil or -math.huge, (now or 0) + (holdSeconds or 0))
+end
+
+-- Does a committed bot's take go on under the team's drop hold? Only while TEAM_DROP_KEEP_HITTERS+ allies already hit
+-- Roshan (#12 game 100 t=2258-2282: Lina's team-drop-hold, but Death Prophet and Dark Willow, committed since 2257 and
+-- with nobody hitting, called why=kill-window at 2264 and left the advantage window for a take that dropped
+-- few-hitters at roshHp 0.75). A bot that is not committed is always held.
+RoshanRules.TEAM_DROP_KEEP_HITTERS = 2
+function RoshanRules.TeamDropKeepsCommit(committed, hitting)
+	return committed == true and (hitting or 0) >= RoshanRules.TEAM_DROP_KEEP_HITTERS
+end
+
+-- A kill-window Roshan call does not pull bots out of a running advantage window (the dead enemies are the window's
+-- push time) unless KILL_WINDOW_PIT_GROUP+ allies are already at the pit (#12 game 100 37:38-38:02: up to 4 Dire dead
+-- for 67s, Death Prophet and Dark Willow went to Roshan (`push-gate why=roshan`), only Lina and Dark Willow reached the
+-- bot T3, no building fell). Returns true when the call yields to the window.
+RoshanRules.KILL_WINDOW_PIT_GROUP = 3
+function RoshanRules.KillWindowYieldsToAdvantage(advantageRunning, alliesAtPit)
+	return advantageRunning == true and (alliesAtPit or 0) < RoshanRules.KILL_WINDOW_PIT_GROUP
+end
+
+-- The pit is held when 3+ enemy heroes (most of their team) were last seen near it within PIT_HELD_MEMORY seconds and
+-- at least as many as ours there (game 099: every Dire gather read `safe=ok` while all five Radiant stood at the pit;
+-- the contested check reads only heroes seen in the last 5s).
+RoshanRules.PIT_HELD_MIN = 3
+RoshanRules.PIT_HELD_MEMORY = 20
+function RoshanRules.PitHeld(foesRemembered, alliesInPit)
+	local foes = foesRemembered or 0
+	return foes >= RoshanRules.PIT_HELD_MIN and foes >= (alliesInPit or 0)
 end
 
 -- Seconds to walk `distance` at `moveSpeed` (#12, game 092: kill-window calls used the travel estimate, which can be a
@@ -140,7 +297,8 @@ end
 --   s.members: { { hp = HP, maxHp = max HP, roshDps = Roshan's damage per second on this hero }, ... } (the heroes
 --     the take time counts)
 --   s.roshHp, s.roshMax: Roshan's HP; s.groupDps: the members' right-click damage per second before his armor
---     (RoshanRules.HitDps turns it into the HP he loses)
+--     (RoshanRules.HitDps turns it into the HP he loses); s.spellDps: their spell damage per second after his
+--     resistances (RoshanRules.SpellDps; nil: none)
 -- The members' HP above the leave line is the group's tanking pool: Roshan hits one hero at a time (the average of
 -- roshDps) and his Slam hits everyone. The pool must last until Roshan is at half HP, after which nobody leaves.
 -- Returns ok, why, numbers { avg, tank, half, low, hit }.
@@ -171,38 +329,120 @@ function RoshanRules.GroupFit(s)
 	local avg = ratioSum / n
 	local drain = dpsSum / n + RoshanRules.SLAM_DPS * n
 	local tank = pool / math.max(1, drain)
-	local toHalf = RoshanRules.HalfTime(s.roshHp, s.roshMax, s.groupDps)
-	local hit = RoshanRules.HitDps(s.groupDps)
-	local numbers = { avg = avg, tank = tank, half = toHalf, low = low or 0, hit = hit }
+	local toHalf = RoshanRules.HalfTime(s.roshHp, s.roshMax, s.groupDps, s.spellDps)
+	local hit = RoshanRules.HitDps(s.groupDps, s.spellDps)
+	local numbers = { avg = avg, tank = tank, half = toHalf, low = low or 0, hit = hit, spellDps = s.spellDps or 0 }
 	if avg < (s.minAvg or RoshanRules.MIN_AVG_HP) then
 		return false, string.format("group-hurt(avg=%.2f,n=%d)", avg, n), numbers
 	end
 	if not RoshanRules.TankCovers(tank, toHalf) then
 		return false,
 			string.format(
-				"tank-short(tank=%.0f,half=%.0f,avg=%.2f,n=%d,low=%.0f,dps=%.0f,hit=%.0f)",
+				"tank-short(tank=%.0f,half=%.0f,avg=%.2f,n=%d,low=%.0f,dps=%.0f,hit=%.0f,spellDps=%.0f)",
 				tank,
 				toHalf,
 				avg,
 				n,
 				low or 0,
 				s.groupDps or 0,
-				hit
+				hit,
+				s.spellDps or 0
 			),
 			numbers
 	end
 	return true,
 		string.format(
-			"group(tank=%.0f,half=%.0f,avg=%.2f,n=%d,low=%.0f,dps=%.0f,hit=%.0f)",
+			"group(tank=%.0f,half=%.0f,avg=%.2f,n=%d,low=%.0f,dps=%.0f,hit=%.0f,spellDps=%.0f)",
 			tank,
 			toHalf,
 			avg,
 			n,
 			low or 0,
 			s.groupDps or 0,
-			hit
+			hit,
+			s.spellDps or 0
 		),
 		numbers
+end
+
+-- Where a Roshan take goes (#12, game 105 fix A.1, 19:44-20:00: Radiant committed five at Dire's pit at t=1184; at
+-- t=1200 the clock pit (Fu.GetCurrentRoshanLocation: Radiant's pit by day, Dire's by night, Radiant's before 15:00)
+-- flipped to the other side, the bots read dist=7531-7687 and dropped `finish-no-dps` with Roshan at 60% and two of
+-- them still hitting him). In this order: Roshan himself while he is seen, or was seen within SEEN_MEMORY seconds (he
+-- walks to the other pit at the day / night change since 7.38, and can be fought on the way); a committed take's pit
+-- (the pit it committed at) until the commit ends; else the clock pit. Returns the location and its source:
+-- "seen" | "commit" | "pit".
+RoshanRules.SEEN_MEMORY = 3
+function RoshanRules.TakeLocation(seenLoc, seenAge, commitPit, clockPit)
+	if seenLoc ~= nil and seenAge ~= nil and seenAge <= RoshanRules.SEEN_MEMORY then
+		return seenLoc, "seen"
+	end
+	if commitPit ~= nil then
+		return commitPit, "commit"
+	end
+	return clockPit, "pit"
+end
+
+-- Seconds until the clock pit changes sides (Fu.GetCurrentRoshanLocation: day / night every 300s of DotaTime, Dire's
+-- pit from 15:00 on; before 15:00 it does not change, so the first change is at 15:00).
+RoshanRules.PIT_SWITCH_PERIOD = 300
+RoshanRules.PIT_SWITCH_FIRST = 900
+function RoshanRules.PitSwitchLeft(now)
+	local t = now or 0
+	if t < RoshanRules.PIT_SWITCH_FIRST then
+		return RoshanRules.PIT_SWITCH_FIRST - t
+	end
+	return RoshanRules.PIT_SWITCH_PERIOD - (t % RoshanRules.PIT_SWITCH_PERIOD)
+end
+
+-- A new take (a call, or a commit at the rally) is not started when it would still run at the pit change: its seconds
+-- (`need`: the walk and the kill for a call, the kill for a commit) are more than the seconds left to the change,
+-- unless Roshan is already under SWITCH_FINISH_BELOW of his HP (game 105 t=1171: `fit=window(need=35 left=50)` with
+-- 29s to the 20:00 change). Whether a fight delays his walk to the other pit is unverified. Returns true when blocked.
+-- A need of 999 or more is the take-time estimate's "nobody counted" answer: not this rule's call.
+RoshanRules.SWITCH_FINISH_BELOW = 0.4
+function RoshanRules.PitSwitchBlocks(need, switchLeft, roshRatio)
+	if type(roshRatio) == "number" and roshRatio < RoshanRules.SWITCH_FINISH_BELOW then
+		return false
+	end
+	if need == nil or need >= 999 then
+		return false
+	end
+	return (need or 0) > (switchLeft or math.huge)
+end
+
+-- Pop Roshan's spell block only for a follow-up (#12, game 105: Death Prophet spent 60 mana on Spirit Siphon every 15s
+-- at t=1190, 1579, 1594 and 1608, and no Radiant hero cast a single-target spell on Roshan after any of them). A hero
+-- file that would cast a single-target spell on him asks Fu.CanCastOnTargetAdvanced / Fu.IsSpellBlockUp about him
+-- (RoshanSpells.BlockOpen notes the ask). asks: { [playerId] = time of the last ask }. True when a bot other than the
+-- popper asked within FOLLOW_ASK_SECONDS.
+-- ownCounts (game 106 fix A.7: Viper was the lineup's only single-target caster, `spellblock-skip why=no-follow asks=0`
+-- at 21:44 and 31:53): the popper's own ask counts too when it has a second single-target spell ready besides the pop
+-- spell (the ask names no spell, so an ask from a popper with only the pop spell is about that spell: game 105's Death
+-- Prophet). Whether a given spell pops the block is unverified; the spellblock-result read stays.
+RoshanRules.FOLLOW_ASK_SECONDS = 3
+function RoshanRules.PopHasFollowUp(asks, popperId, now, ownCounts)
+	for id, at in pairs(asks or {}) do
+		if
+			(id ~= popperId or ownCounts == true)
+			and type(at) == "number"
+			and (now or 0) - at <= RoshanRules.FOLLOW_ASK_SECONDS
+		then
+			return true
+		end
+	end
+	return false
+end
+
+-- No lone Roshan peek into enemies unseen for a while (game 106 fix A.6, 30:10: `rosh-peek who=dark_willow ...
+-- step=start dist=6228` with 4 Dire alive and unseen; the trip ended why=danger at 30:22 and she died at 30:26).
+-- unseen: living enemy heroes not seen for PEEK_UNSEEN_SECONDS or more; escorted: another of our heroes within
+-- PEEK_ESCORT_RANGE of the peeker. True when this bot does not peek. Choices from the plan, not game data.
+RoshanRules.PEEK_UNSEEN_COUNT = 3
+RoshanRules.PEEK_UNSEEN_SECONDS = 10
+RoshanRules.PEEK_ESCORT_RANGE = 1200
+function RoshanRules.PeekUnseenBlocks(unseen, escorted)
+	return (unseen or 0) >= RoshanRules.PEEK_UNSEEN_COUNT and not escorted
 end
 
 return RoshanRules

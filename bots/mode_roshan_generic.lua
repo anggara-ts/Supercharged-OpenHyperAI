@@ -124,7 +124,8 @@ local function LogDesireChange(final)
 		return
 	end
 	bot._roshOn = on
-	local roshanLocation = Fu.GetCurrentRoshanLocation()
+	-- The take's location and its source (src=seen|commit|pit, RoshanWindow.TakeLocation, #12 game 105 fix A.1).
+	local roshanLocation, roshanLocSrc = require(GetScriptDirectory() .. "/lib/systems/roshan_window").TakeLocation(bot)
 	-- Game 036, 19:56-21:06: four bots stood ~65s at the pit and dropped as even(5v5); the log had
 	-- no Roshan HP. roshHp=-1 means no valid handle; hitting = allies whose attack target is Roshan.
 	local roshHp, hitting = -1, 0
@@ -137,12 +138,13 @@ local function LogDesireChange(final)
 		end
 	end
 	RoshLog(
-		"%s desire=%.2f why=%s mode=%s dist=%d allies=%d enemies=%d held=%d fit=%s roshHp=%.2f hitting=%d",
+		"%s desire=%.2f why=%s mode=%s dist=%d src=%s allies=%d enemies=%d held=%d fit=%s roshHp=%.2f hitting=%d",
 		on and "call" or "drop",
 		final,
 		tostring(bot._roshWhy) .. (bot._roshCutWhy ~= nil and (">" .. bot._roshCutWhy) or ""),
 		tostring(bot:GetActiveMode()),
 		roshanLocation ~= nil and math.floor(GetUnitToLocationDistance(bot, roshanLocation)) or -1,
+		tostring(roshanLocSrc),
 		Fu.GetNumOfAliveHeroes(false),
 		Fu.GetNumOfAliveHeroes(true),
 		bot._roshHeld or 0,
@@ -456,6 +458,20 @@ local function IsRoshanEngageSafe(roshanLocation, finishing)
 		end
 		return false, string.format("finish-unsafe(pit=%d foes=%d)", alliesInPit, enemiesInPit)
 	end
+	-- Their team was at the pit lately, though out of sight now (RoshanRules.PitHeld, #12 game 099 43:16-44:05). Read
+	-- once a second per bot.
+	if DotaTime() - (bot._roshPitFoesAt or -999) >= 1 or DotaTime() < (bot._roshPitFoesAt or -999) then
+		bot._roshPitFoesAt = DotaTime()
+		bot._roshPitFoes = require(GetScriptDirectory() .. "/lib/systems/roshan_window").EnemiesRememberedNear(
+			roshanLocation,
+			1600,
+			RoshanRules.PIT_HELD_MEMORY
+		)
+	end
+	local remembered = bot._roshPitFoes or 0
+	if RoshanRules.PitHeld(remembered, alliesInPit) then
+		return false, string.format("pit-held(%d)", remembered)
+	end
 	-- Fresh take: need a real numbers edge or missing enemies — never full 5v5.
 	return FreshTakeNumbers(alliesAlive, enemiesAlive, missing)
 end
@@ -536,6 +552,8 @@ local function TakeTimeNeeded(roshanLocation)
 					eta = eta,
 					walk = RoshanRules.WalkSeconds(GetUnitToLocationDistance(ally, rally), MoveSpeed(ally)),
 					dps = hit,
+					-- Spell damage on Roshan (#12, game 103 fix 6; RoshanRules.SpellDps).
+					spellDps = require(GetScriptDirectory() .. "/lib/systems/roshan_spells").SpellDps(ally),
 					hp = ally:GetHealth(),
 					maxHp = ally:GetMaxHealth(),
 					roshDps = RoshanDpsOn(ally),
@@ -544,7 +562,7 @@ local function TakeTimeNeeded(roshanLocation)
 		end
 	end
 	if #etas == 0 then
-		return 999, 999, 999, {}, 0, 1, 1
+		return 999, 999, 999, {}, 0, 1, 1, 0
 	end
 	table.sort(etas, function(first, second)
 		return first.eta < second.eta
@@ -554,11 +572,12 @@ local function TakeTimeNeeded(roshanLocation)
 	-- the first n. With only the first two, the estimate jumped as soon as the walk started and
 	-- the closest heroes changed (game 014: called at need=31, dropped 5s later at need=55;
 	-- 19 calls, 19 drops, no Roshan all game).
-	local groupDps = 0
+	local groupDps, spellDps = 0, 0
 	local members = {}
 	for wasRoshanAlive = 1, #etas do
 		if wasRoshanAlive <= gatherCount or etas[wasRoshanAlive].eta <= etas[gatherCount].eta + 15 then
 			groupDps = groupDps + etas[wasRoshanAlive].dps
+			spellDps = spellDps + (etas[wasRoshanAlive].spellDps or 0)
 			members[#members + 1] = etas[wasRoshanAlive]
 		end
 	end
@@ -572,12 +591,25 @@ local function TakeTimeNeeded(roshanLocation)
 	-- (RoshanRules.GroupFit) uses RoshanRules.HitDps, which game 091 measured at about a quarter (#12): left as it is
 	-- until a game shows the call windows with the fit's new numbers.
 	local killTime = math.max(8, math.min(60, roshHp / math.max(1, groupDps * 0.5)))
-	return etas[gatherCount].eta + killTime, etas[gatherCount].eta, killTime, members, groupDps, roshHp, roshMax
+	return etas[gatherCount].eta + killTime,
+		etas[gatherCount].eta,
+		killTime,
+		members,
+		groupDps,
+		roshHp,
+		roshMax,
+		spellDps
 end
 -- The group coming can tank Roshan to half HP (RoshanRules.GroupFit, #12 game 068). Returns ok, why.
 local function GroupFitsTake(roshanLocation)
-	local _, _, _, members, groupDps, roshHp, roshMax = TakeTimeNeeded(roshanLocation)
-	local ok, why = RoshanRules.GroupFit({ members = members, groupDps = groupDps, roshHp = roshHp, roshMax = roshMax })
+	local _, _, _, members, groupDps, roshHp, roshMax, spellDps = TakeTimeNeeded(roshanLocation)
+	local ok, why = RoshanRules.GroupFit({
+		members = members,
+		groupDps = groupDps,
+		spellDps = spellDps,
+		roshHp = roshHp,
+		roshMax = roshMax,
+	})
 	return ok, why, #members
 end
 -- The same fit with the allies in Roshan mode within COMMIT_RANGE at the commit (#12, game 069 20:17-21:14: the call
@@ -585,6 +617,7 @@ end
 -- left out a fifth hero 2150-2240 away, so the tank read 15-16 against a half of 25-29). Returns ok, why, count.
 local function GroupFitAt(roshanLocation)
 	local members, groupDps, names = {}, 0, {}
+	local spellDps = 0
 	local players = GetTeamPlayers(GetTeam())
 	local asked = HumanAskedRoshan()
 	local left = KillWindow.WindowLeft()
@@ -605,6 +638,7 @@ local function GroupFitAt(roshanLocation)
 			local hit = (secondsPerAttack ~= nil and secondsPerAttack > 0) and ally:GetAttackDamage() / secondsPerAttack
 				or 0
 			groupDps = groupDps + hit
+			spellDps = spellDps + require(GetScriptDirectory() .. "/lib/systems/roshan_spells").SpellDps(ally)
 			members[#members + 1] = { hp = ally:GetHealth(), maxHp = ally:GetMaxHealth(), roshDps = RoshanDpsOn(ally) }
 			names[#names + 1] = string.format(
 				"%s:%.2f",
@@ -627,7 +661,13 @@ local function GroupFitAt(roshanLocation)
 			armor = string.format("%.1f", value)
 		end
 	end
-	local ok, why = RoshanRules.GroupFit({ members = members, groupDps = groupDps, roshHp = roshHp, roshMax = roshMax })
+	local ok, why = RoshanRules.GroupFit({
+		members = members,
+		groupDps = groupDps,
+		spellDps = spellDps,
+		roshHp = roshHp,
+		roshMax = roshMax,
+	})
 	return ok, why .. " armor=" .. armor .. " members=" .. (#names > 0 and table.concat(names, ",") or "-"), #members
 end
 -- Roshan's HP ratio: seen now (remembered per team), or last seen within 10s while he is alive (#12, game 069 24:18:
@@ -680,6 +720,11 @@ local function TakeFitsWindow(roshanLocation)
 	-- live count alone flipped to "window-short" a second later when two of them were back
 	-- (15:12: called with 2 alive, 4 alive next think).
 	local need0 = TakeTimeNeeded(roshanLocation)
+	-- No new take that would still run at the pit change (RoshanRules.PitSwitchBlocks, #12 game 105 fix A.1).
+	local switchLeft = RoshanRules.PitSwitchLeft(DotaTime())
+	if RoshanRules.PitSwitchBlocks(need0, switchLeft, roshRatioNow) then
+		return false, string.format("pit-switch(need=%.0f switch=%.0f)", need0, switchLeft)
+	end
 	local back = KillWindow.RespawningWithin and KillWindow.RespawningWithin(need0) or 0
 	local everyone = math.max(0, Fu.GetNumOfAliveHeroes(true) - EnemiesHeldAtBase())
 		+ (killWindowState.fresh or 0)
@@ -785,7 +830,9 @@ function GetDesireHelper()
 	-- Roshan first (#12, Push.RoshanFirstState): read before the numbers rule, which it relaxes.
 	local okFirst, firstOn = pcall(Push.RoshanFirstState, bot)
 	aegisFirstNow = okFirst and firstOn == true
-	local roshanLocation = Fu.GetCurrentRoshanLocation()
+	-- Roshan while seen, else a live commit's pit, else the clock pit (RoshanWindow.TakeLocation, #12 game 105 fix A.1:
+	-- the clock pit flipped at 20:00 under a group hitting him at 60% and every bot dropped `finish-no-dps`).
+	local roshanLocation = require(GetScriptDirectory() .. "/lib/systems/roshan_window").TakeLocation(bot)
 	local alliesAlive = Fu.GetNumOfAliveHeroes(false)
 	local contestingEnemies = ContestingEnemies(roshanLocation)
 	local aliveAllies = {}
@@ -942,6 +989,28 @@ function GetDesireHelper()
 			end
 		end
 	end
+	-- Another bot's drop holds the team's new calls (RoshanRules.TeamDropUntil, #12 game 099): no team-call, no fresh
+	-- call. A finish and a human's order were answered above. A committed take goes on only while 2+ allies already
+	-- hit Roshan (RoshanRules.TeamDropKeepsCommit); else the drop ends this bot's commit too (#12 game 100 t=2258-2282:
+	-- Lina's team-drop-hold until=2278, but Death Prophet and Dark Willow, still committed, called why=kill-window at
+	-- 2264 and walked out of the push window to a take that dropped few-hitters at roshHp 0.75).
+	if require(GetScriptDirectory() .. "/lib/systems/roshan_window").TeamDropLeft(GetTeam()) > 0 then
+		local hitting = 0
+		if committedNow and Fu.Utils.IsValidUnit(roshan) then
+			for _, allyHero in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
+				if allyHero ~= nil and allyHero:IsAlive() and allyHero:GetAttackTarget() == roshan then
+					hitting = hitting + 1
+				end
+			end
+		end
+		if not RoshanRules.TeamDropKeepsCommit(committedNow, hitting) then
+			if committedNow then
+				bot._roshCommitUntil = nil
+				RoshLog("commit-end why=team-drop hitting=%d inPit=%d", hitting, alliesInPit)
+			end
+			return Ret(BOT_MODE_DESIRE_NONE, "team-drop")
+		end
+	end
 	local safeTake, takeWhy = IsRoshanEngageSafe(roshanLocation, committedNow and alliesInPit >= 3)
 	if not safeTake then
 		return Ret(BOT_MODE_DESIRE_NONE, takeWhy)
@@ -982,7 +1051,7 @@ function GetDesireHelper()
 			bot._roshFitWhy = fitWhy
 			if not fits then
 				if
-					string.find(fitWhy, "walk-long", 1, true)
+					(string.find(fitWhy, "walk-long", 1, true) or string.find(fitWhy, "pit-switch", 1, true))
 					and DotaTime() >= (bot._roshWalkLogAt or -999)
 					and not Fu.IsMeepoClone(bot)
 				then
@@ -997,6 +1066,17 @@ function GetDesireHelper()
 	end
 	if teamCall and not bot:WasRecentlyDamagedByAnyHero(2.0) then
 		local enemiesHere = bot:GetNearbyHeroes(1000, true, BOT_MODE_NONE) or {}
+		-- The team-call answers an ally already in Roshan mode; in a running advantage window it carried the
+		-- kill-window pull on to the next bot (game 100 t=2278: Lina's team-call, push-gate why=roshan). Same rule as
+		-- the kill-window call below.
+		local atPit = #(Fu.GetAlliesNearLoc(roshanLocation, 1600) or {})
+		if RoshanRules.KillWindowYieldsToAdvantage(Push.AdvantageActive(GetTeam()), atPit) then
+			if DotaTime() >= (bot._roshAdvSkipLogAt or -999) and not Fu.IsMeepoClone(bot) then
+				bot._roshAdvSkipLogAt = DotaTime() + 10
+				RoshLog("call-skip why=advantage-window src=team-call atPit=%d", atPit)
+			end
+			return Ret(BOT_MODE_DESIRE_NONE, "advantage-window")
+		end
 		if #enemiesHere == 0 then
 			return Ret(0.96, "team-call", true)
 		end
@@ -1105,6 +1185,15 @@ function GetDesireHelper()
 		then
 			return Ret(0.92, "aegis-first", true)
 		end
+		-- A running advantage window keeps the team on its push (RoshanRules.KillWindowYieldsToAdvantage, #12 game
+		-- 100 t=2265-2332) unless 3+ of ours are already at the pit. Line (every 10s at most): call-skip why=advantage-window.
+		if killRosh and RoshanRules.KillWindowYieldsToAdvantage(Push.AdvantageActive(GetTeam()), #alliesNearPit) then
+			if DotaTime() >= (bot._roshAdvSkipLogAt or -999) and not Fu.IsMeepoClone(bot) then
+				bot._roshAdvSkipLogAt = DotaTime() + 10
+				RoshLog("call-skip why=advantage-window atPit=%d desire=%.2f", #alliesNearPit, desire)
+			end
+			return Ret(BOT_MODE_DESIRE_NONE, "advantage-window")
+		end
 		if killRosh then
 			local floor = BOT_MODE_DESIRE_VERYHIGH
 			if desire < floor then
@@ -1144,7 +1233,8 @@ function Think()
 	if Fu.Item.TryPickupRoshanDrop(bot) then
 		return
 	end
-	local roshanLocation = Fu.GetCurrentRoshanLocation()
+	-- RoshanWindow.TakeLocation (#12 game 105 fix A.1); src= on the gather-out line.
+	local roshanLocation, roshanLocSrc = require(GetScriptDirectory() .. "/lib/systems/roshan_window").TakeLocation(bot)
 	if roshanLocation == nil then
 		return
 	end
@@ -1170,6 +1260,9 @@ function Think()
 	end
 	local function AttackRoshanOrMove()
 		if isInPit and Fu.Utils.IsValidUnit(roshan) and Fu.CanBeAttacked(roshan) then
+			if require(GetScriptDirectory() .. "/lib/systems/roshan_spells").Think(bot, roshan) then
+				return
+			end
 			bot:Action_AttackUnit(roshan, true)
 		else
 			MoveToPit()
@@ -1376,6 +1469,13 @@ function Think()
 			RoshLog("drop why=nobody-acked declined=%s", #declined > 0 and table.concat(declined, ",") or "-")
 		end
 		bot._roshNoAckUntil = now + 30
+		-- The whole team holds its calls as long (RoshanRules.TeamDropUntil, #12 game 099). Same for the two drops below.
+		require(GetScriptDirectory() .. "/lib/systems/roshan_window").NoteTeamDrop(
+			GetTeam(),
+			"nobody-acked",
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			30
+		)
 		-- Stop hitting Roshan alone: the last order (attack) would keep running.
 		bot:Action_MoveToLocation(Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 400))
 		return
@@ -1388,6 +1488,12 @@ function Think()
 		and not Fu.HasEnoughDPSForRoshan(coming)
 	then
 		bot._roshNoAckUntil = now + 30
+		require(GetScriptDirectory() .. "/lib/systems/roshan_window").NoteTeamDrop(
+			GetTeam(),
+			"weak-group",
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			30
+		)
 		RoshLog(
 			"drop why=weak-group coming=%d declined=%s",
 			#coming,
@@ -1427,11 +1533,23 @@ function Think()
 	if safe and not committed and not finishing and (full or arrived or windowTight or capped) then
 		local fitOk, fitWhy, atPit = GroupFitAt(roshanLocation)
 		commitFit = fitWhy
+		local dropWhy, dropKind = "commit-fit " .. tostring(fitWhy), "commit-fit"
+		-- No commit whose kill would still run at the pit change (RoshanRules.PitSwitchBlocks, #12 game 105 fix A.1: the
+		-- t=1184 commit had 16s to the 20:00 change). A human's order goes anyway.
+		if fitOk and not humanOrder then
+			local _, _, killTime = TakeTimeNeeded(roshanLocation)
+			local switchLeft = RoshanRules.PitSwitchLeft(now)
+			if RoshanRules.PitSwitchBlocks(killTime, switchLeft, roshRatioNow) then
+				fitOk = false
+				dropKind = "pit-switch"
+				dropWhy = string.format("pit-switch(kill=%.0f switch=%.0f)", killTime, switchLeft)
+			end
+		end
 		if not fitOk then
 			local key = bot._roshGatherAt or now
 			if bot._roshDropKey ~= key then
 				bot._roshDropKey = key
-				RoshLog("drop why=commit-fit %s atPit=%d grouped=%d/%d", fitWhy, atPit, grouped, required)
+				RoshLog("drop why=%s atPit=%d grouped=%d/%d", dropWhy, atPit, grouped, required)
 				-- The bot that still has the human's order ends it and answers. The lowest player id
 				-- used to answer from across the map.
 				if humanOrder and HumanOrders.RoshCalled(bot) then
@@ -1446,6 +1564,12 @@ function Think()
 				end
 			end
 			bot._roshNoAckUntil = now + 20
+			require(GetScriptDirectory() .. "/lib/systems/roshan_window").NoteTeamDrop(
+				GetTeam(),
+				dropKind,
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				20
+			)
 			bot._roshCommitFitHold = now + 20
 			bot._roshCommitFitHoldFrom = now
 			bot._roshArmorPending = false
@@ -1458,6 +1582,9 @@ function Think()
 		bot._roshCommitUntil = now + 25
 		committed = true
 		if fresh then
+			-- The pit this commit was made at (RoshanWindow.TakeLocation, #12 game 105 fix A.1): the take keeps it while
+			-- Roshan is not seen, until the commit ends.
+			bot._roshCommitPit = roshanLocation
 			bot._roshArmorPending = true
 			RoshLog(
 				"commit grouped=%d/%d min=%d pending=%d elapsed=%.0f by=%s fit=%s",
@@ -1566,10 +1693,11 @@ function Think()
 			if now >= (bot._roshOutLogAt or -999) then
 				bot._roshOutLogAt = now + 5
 				RoshLog(
-					"gather-out grouped=%d/%d dist=%d",
+					"gather-out grouped=%d/%d dist=%d src=%s",
 					grouped,
 					minimum,
-					math.floor(GetUnitToLocationDistance(bot, roshanLocation))
+					math.floor(GetUnitToLocationDistance(bot, roshanLocation)),
+					tostring(roshanLocSrc)
 				)
 			end
 		end
@@ -1607,6 +1735,11 @@ function Think()
 		return
 	end
 	if Fu.Utils.IsValidUnit(roshan) and Fu.CanBeAttacked(roshan) then
+		-- Roshan's spell block: the probe, and one bot pops it with its cheapest unit-target spell (#12, game 103 fix 7;
+		-- bots/lib/systems/roshan_spells.lua).
+		if require(GetScriptDirectory() .. "/lib/systems/roshan_spells").Think(bot, roshan) then
+			return
+		end
 		bot:Action_AttackUnit(roshan, true)
 	else
 		bot:Action_MoveToLocation(roshanLocation + RandomVector(50))

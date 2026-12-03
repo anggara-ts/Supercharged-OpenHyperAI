@@ -1,6 +1,7 @@
 -- Shared helper: combat.
 local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rules")
 local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
+local RoshanSpells = require(GetScriptDirectory() .. "/lib/systems/roshan_spells")
 local function installCombat(Fu)
 	function Fu.IsOtherAllyCanKillTarget(bot, target)
 		if not Fu.IsValid(target) then
@@ -154,8 +155,15 @@ local function installCombat(Fu)
 			and not unit:HasModifier("modifier_brewmaster_earth_spell_immunity")
 			and not unit:HasModifier("modifier_item_lotus_orb_active")
 			and not unit:HasModifier("modifier_item_aeon_disk_buff")
-			and not unit:HasModifier("modifier_roshan_spell_block")
+			-- Roshan's spell block shows all the time (game 104): after one bot's pop its timer lets the others' spells
+			-- through (#12, game 104 fix 1; RoshanSpells.BlockOpen).
+			and (not unit:HasModifier("modifier_roshan_spell_block") or RoshanSpells.BlockOpen(GetBot(), unit))
 			and (not unit:HasModifier("modifier_dazzle_shallow_grave") or unit:GetHealth() > 300)
+	end
+	-- Roshan's spell block is up for a single-target cast: the modifier shows and no pop's timer says it is down (#12,
+	-- game 104 fix 1). For the hero files' own Roshan casts.
+	function Fu.IsSpellBlockUp(unit)
+		return unit:HasModifier("modifier_roshan_spell_block") and not RoshanSpells.BlockOpen(GetBot(), unit)
 	end
 	function Fu.CanKillTarget(unit, damage, damageType)
 		if damageType == DAMAGE_TYPE_PURE then
