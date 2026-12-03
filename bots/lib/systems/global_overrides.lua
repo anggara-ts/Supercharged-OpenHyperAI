@@ -8,7 +8,9 @@ local OHA_MUTED = {
 	-- #356: melee/short-range creep-aggro pull (72 lines in game 109; effect: SB/Huskar CS not zero-stuck).
 	"^%[SHy%-AGGRO%] t=%S+ %S+ pull",
 	"^%[SHy%-LANE%] t=%S+ %S+ aggro%-pull why=",
-	-- #357: stack start while push alone no longer skips (22 starts in game 109). Keep skip why=group-up (rare defend/fight).
+	-- #361: Grip silence in fights (15 silence lines in game 109; effect verified). Keep grip why=kill / skip.
+	"^%[SHy%-EARTHSPIRIT%] t=%S+ grip why=silence",
+	-- #357: stack starts (22 in game 109). Keep skip why=group-up (rare defend/fight).
 	"^%[SHy%-STACK%] t=%S+ %S+ start",
 	-- Only the 20s laning summary (standoff / last hits). lasthit-skip, harass-step, summons-step-back and
 	-- go-home print again: the whole tag was muted, so game 037 could not show them working.
