@@ -198,6 +198,9 @@ T.test("tower-deflect creep pick: siege then lower HP then nearer (#12 game 108)
 	T.eq(R.DeflectWalkHold(900, 868, 10, 13), true, "still in zone: keep walking")
 	T.eq(R.DeflectWalkHold(969, 868, 10, 13), false, "past the margin: done")
 	T.eq(R.DeflectWalkHold(500, 868, 14, 13), false, "hold timed out")
+	-- Game 109: sniper/DW dipped after result=switched; keep the hold while under the peak.
+	T.eq(R.DeflectWalkHold(940, 868, 10, 13, 980), true, "dipped under peak: keep walking")
+	T.eq(R.DeflectWalkHold(970, 868, 10, 13, 980), false, "past margin, not dipped enough")
 end)
 
 T.test("pull bait: the nearest hero within 1000, else the first one", function()

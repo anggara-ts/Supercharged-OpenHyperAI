@@ -140,15 +140,20 @@ function LaneTowerRules.DeflectExitDistance(reach)
 	return (reach or LaneTowerRules.TOWER_RANGE) + LaneTowerRules.EXIT_MARGIN + LaneTowerRules.EXIT_STEP
 end
 
--- Keep walking out while still inside the tower zone (reach + EXIT_MARGIN).
-function LaneTowerRules.DeflectWalkHold(dist, reach, now, untilTime)
+-- Keep walking out while still inside the tower zone (reach + EXIT_MARGIN), or while dist has
+-- dipped GLYPH_DIP under the hold's farthest point (#12 game 109: sniper after result=switched
+-- walked 290→205 into the tower; same class as glyph-leave dip).
+function LaneTowerRules.DeflectWalkHold(dist, reach, now, untilTime, maxDist)
 	if type(now) ~= "number" or type(untilTime) ~= "number" or now > untilTime then
 		return false
 	end
 	if type(dist) ~= "number" or type(reach) ~= "number" then
 		return false
 	end
-	return LaneTowerRules.InZone(dist, reach)
+	if LaneTowerRules.InZone(dist, reach) then
+		return true
+	end
+	return LaneTowerRules.GlyphHoldDipped(maxDist, dist)
 end
 
 -- Seconds until health reaches 0 at this damage per second. nil when health or the damage is unknown.
