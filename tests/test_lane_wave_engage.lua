@@ -1,7 +1,10 @@
 -- bots/lib/systems/lane_wave_engage.lua: the API side of the wave-won engage (#71, maintainer game 103). The gates are
--- tested in test_lane_harass_rules.lua; this runs the module against the stub: start, keep, end and the log lines.
+-- tested in test_lane_harass_rules.lua; this runs the module against the stub: start, hold, end and the log lines.
+-- Maintainer, 2026-12-03 (after game 106): "yes hold engage until it kill a hero or retreat (when chasing under tower or
+-- enemy got backup)"; "collect more evidence. i'm leaning towards near enemy hero" (nearBot= / nearTarget=).
 local T = ...
 
+-- lists.ours / lists.theirs: what bot:GetNearbyLaneCreeps(1600, enemy) returns (the reads' lists).
 local function setup()
 	local bot = T.stub.reset({ hero = "npc_dota_hero_zuus", time = 200 })
 	local Engage = require(GetScriptDirectory() .. "/lib/systems/lane_wave_engage")
@@ -17,7 +20,11 @@ local function setup()
 			hero = false,
 		})
 	end
-	return bot, Engage, enemy, creeps
+	local lists = { ours = { creeps[1], creeps[2], creeps[3] }, theirs = {} }
+	bot.GetNearbyLaneCreeps = function(_, _, enemy_)
+		return enemy_ and lists.theirs or lists.ours
+	end
+	return bot, Engage, enemy, creeps, lists
 end
 
 local function printed(word)
@@ -29,45 +36,127 @@ local function printed(word)
 	return nil
 end
 
+local function has(line, text)
+	return line ~= nil and string.find(line, text, 1, true) ~= nil
+end
+
 local function safe()
 	return true
 end
 
-T.test("wave-won engage: starts on a hero by 3 of our creeps, ends when they are gone", function()
+local function laning(bot)
+	bot.GetActiveMode = function()
+		return BOT_MODE_LANING
+	end
+end
+
+T.test("wave-won engage: starts on a hero by 3 of our creeps and logs both sides' creeps", function()
 	local bot, Engage, enemy, creeps = setup()
 	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "engages")
 	local line = printed("engage why=wave-won")
-	T.ok(line ~= nil, "engage line")
-	T.ok(string.find(line, "allyCreeps=3 enemyCreeps=0", 1, true) ~= nil, line)
+	T.ok(has(line, "allyCreeps=3 enemyCreeps=0"), tostring(line))
+	T.ok(has(line, "nearBot=3/0 nearTarget=3/0 enemiesNear=1"), tostring(line))
 	T.eq(bot._waveEngage.target, enemy, "the target is kept")
-	-- Still engaged with 2 creeps left.
-	T.eq(Engage.Think(bot, { creeps[1], creeps[2] }, {}, { enemy }, 600, safe), true, "goes on with 2 creeps")
-	T.eq(printed("engage-end"), nil, "no end yet")
-	-- One creep left before a hit and 2 s: goes on (game 106 fix).
-	T.eq(Engage.Think(bot, { creeps[1] }, {}, { enemy }, 600, safe), true, "1 creep, no hit, 0 s: goes on")
-	T.eq(printed("engage-end"), nil, "no end yet")
-	-- 2 s later: ends, with the cooldown.
-	T.stub.time = 202
-	T.eq(Engage.Think(bot, { creeps[1] }, {}, { enemy }, 600, safe), false, "stops")
-	local endLine = printed("engage-end why=creeps")
-	T.ok(endLine ~= nil, "engage-end why=creeps")
-	T.ok(string.find(endLine, "ownCreeps=1 src=none", 1, true) ~= nil, tostring(endLine))
+end)
+
+T.test("wave-won engage: our creeps dying no longer end it; his death does (why=kill)", function()
+	local bot, Engage, enemy, creeps, lists = setup()
+	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "engages")
+	lists.ours = {}
+	T.eq(Engage.Think(bot, {}, {}, { enemy }, 600, safe), true, "no creep left, 0 s: goes on")
+	T.stub.time = 203
+	T.eq(Engage.Think(bot, {}, {}, { enemy }, 600, safe), true, "3 s later: still goes on")
+	T.eq(printed("engage-end"), nil, "no end")
+	enemy._alive = false
+	T.stub.time = 204
+	T.eq(Engage.Think(bot, {}, {}, { enemy }, 600, safe), false, "he died: ends")
+	local endLine = printed("engage-end why=kill")
+	T.ok(has(endLine, "targetHp=0.00"), tostring(endLine))
+	T.ok(has(endLine, "would=creeps@3.0"), tostring(endLine))
+	T.ok(has(endLine, "nearBot=0/0 nearTarget=0/0 nearBot0=3/0 nearTarget0=3/0"), tostring(endLine))
 	T.eq(bot._waveEngage, nil, "state cleared")
-	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), false, "no new engage within the cooldown")
+end)
+
+T.test("wave-won engage: another enemy hero by the target ends it why=backup", function()
+	local bot, Engage, enemy, creeps = setup()
+	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "engages")
+	-- Their support walks up behind him, out of the bot's 1600 list but by the target.
+	local support = T.stub.teams[TEAM_DIRE][4]
+	support._loc = enemy:GetLocation() + T.stub.Vector(900, 0, 0)
+	T.stub.time = 201
+	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), false, "backup came: ends")
+	local endLine = printed("engage-end why=backup")
+	T.ok(has(endLine, "enemiesNear=2 enemiesStart=1"), tostring(endLine))
+end)
+
+T.test("wave-won engage: the chase stops at the enemy tower (why=tower)", function()
+	local bot, Engage, enemy, creeps = setup()
+	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "engages")
+	T.eq(
+		Engage.Think(bot, creeps, {}, { enemy }, 600, function()
+			return false
+		end),
+		false,
+		"he reached the enemy tower"
+	)
+	T.ok(printed("engage-end why=tower") ~= nil, "engage-end why=tower")
+end)
+
+T.test("wave-won engage: low HP or the retreat mode ends it why=retreat", function()
+	local bot, Engage, enemy, creeps = setup()
+	laning(bot)
+	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "engages")
+	bot._hp = 440
+	Engage.Watch(bot)
+	T.ok(has(printed("engage-end why=retreat"), "hp=0.44"), "HP under 45%")
+	T.eq(bot._waveEngage, nil, "state cleared")
+	-- The retreat mode winning (the duel leave's 0.75 lift is above the hold).
+	local bot2, Engage2, enemy2, creeps2 = setup()
+	T.eq(Engage2.Think(bot2, creeps2, {}, { enemy2 }, 600, safe), true, "engages")
+	bot2.GetActiveMode = function()
+		return BOT_MODE_RETREAT
+	end
+	Engage2.Watch(bot2)
+	T.ok(printed("engage-end why=retreat") ~= nil, "retreat mode")
+end)
+
+T.test("wave-won engage: a death ends it, so the hold does not outlive the respawn", function()
+	local bot, Engage, enemy, creeps = setup()
+	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "engages")
+	bot._alive = false
+	Engage.Watch(bot)
+	T.ok(printed("engage-end why=death") ~= nil, "engage-end why=death")
+	T.eq(Engage.HoldDesire(bot, 0.3), nil, "no hold after it")
+end)
+
+T.test("wave-won engage: the laning desire is held while it runs, logged once", function()
+	local bot, Engage, enemy, creeps = setup()
+	T.eq(Engage.HoldDesire(bot, 0.3), nil, "no engage: no hold")
+	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "engages")
+	T.eq(Engage.HoldDesire(bot, 0.3), 0.7, "held")
+	T.ok(has(printed("engage-hold"), "raw=0.30 held=0.70"), tostring(printed("engage-hold")))
+	local lines = #T.stub.printed
+	T.eq(Engage.HoldDesire(bot, 0.1), 0.7, "held again")
+	T.eq(#T.stub.printed, lines, "one engage-hold line per engage")
+	T.eq(Engage.HoldDesire(bot, 0), nil, "the laning mode gave up: not held")
+	Engage.Watch(bot)
+	T.ok(has(printed("engage-end why=mode"), "mode=0"), "another mode won anyway: mode= names it")
+	T.ok(has(printed("engage-end why=mode"), "hold=yes"), "hold=yes")
 end)
 
 -- Game 106: the target stepped back out of our creeps' 700 and the engage ended why=creeps, though they stood by the bot.
-T.test("wave-won engage: our creeps by the bot keep it going when the target steps back (game 106)", function()
+T.test("wave-won engage: the creeps read counts our creeps by the bot (src=bot)", function()
 	local bot, Engage, enemy, creeps = setup()
 	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "engages")
-	-- He steps back to 1300 from the bot: the creeps (500 from the bot) are about 800 from him.
+	-- He steps back to 1300 from the bot: the creeps (500 from the bot) are about 800 from him. With a 400 attack range
+	-- he is 900 past it: the old far stop is only read.
 	enemy._loc = bot:GetLocation() + T.stub.Vector(1300, 0, 0)
 	T.stub.time = 203
-	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "goes on: 3 creeps by the bot")
+	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 400, safe), true, "goes on")
 	T.eq(printed("engage-end"), nil, "no end")
 	Engage.Watch(bot)
 	local endLine = printed("engage-end why=mode")
-	T.ok(endLine ~= nil and string.find(endLine, "ownCreeps=3 src=bot", 1, true) ~= nil, tostring(endLine))
+	T.ok(has(endLine, "ownCreeps=3 src=bot") and has(endLine, "would=far@3.0"), tostring(endLine))
 end)
 
 T.test("wave-won engage: no start by the enemy tower, nor before 0:30", function()
@@ -94,18 +183,19 @@ T.test("wave-won engage: GetDesire ends an engage when laning is not the mode", 
 	T.eq(bot._waveEngage, nil, "state cleared")
 end)
 
-T.test("wave-won engage: the 10s cap starts again at once, and a fogged target keeps its last HP", function()
+T.test("wave-won engage: the 20 s guard starts again at once, and a fogged target keeps its last HP", function()
 	local bot, Engage, enemy, creeps = setup()
 	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "engages")
 	enemy._hp = 500
 	T.stub.time = 201
 	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "goes on; his HP is read")
-	T.stub.time = 211
-	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), false, "10s cap")
+	T.stub.time = 215
+	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "15 s: goes on (the old 10 s cap is gone)")
+	T.stub.time = 221
+	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), false, "20 s guard")
 	local endLine = printed("engage-end why=time")
-	T.ok(endLine ~= nil, "engage-end why=time")
-	T.ok(string.find(endLine, "targetHp=0.50 traded=0.50", 1, true) ~= nil, endLine)
-	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "no cooldown after the cap")
+	T.ok(has(endLine, "targetHp=0.50 traded=0.50"), tostring(endLine))
+	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "no cooldown after the guard")
 end)
 
 T.test("wave-won engage: the attack mode taking over ends it with why=attack", function()
@@ -130,9 +220,7 @@ T.test("wave-won engage: hit= counts only attacks released on the target", funct
 		return attackTarget
 	end
 	-- Laning stays the mode, so Watch keeps the engage.
-	bot.GetActiveMode = function()
-		return BOT_MODE_LANING
-	end
+	laning(bot)
 	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "engages")
 	-- An attack released on a creep during the engage: not a hit on him.
 	lastAttack = 200.4
@@ -145,17 +233,16 @@ T.test("wave-won engage: hit= counts only attacks released on the target", funct
 	Engage.Watch(bot)
 	Engage.Watch(bot)
 	lastAttack = 202.4
-	T.eq(Engage.Think(bot, { creeps[1] }, {}, { enemy }, 600, safe), false, "stops")
-	local endLine = printed("engage-end why=creeps")
-	T.ok(endLine ~= nil and string.find(endLine, "hit=yes hits=2", 1, true) ~= nil, tostring(endLine))
+	enemy._alive = false
+	T.eq(Engage.Think(bot, { creeps[1] }, {}, { enemy }, 600, safe), false, "he died: stops")
+	local endLine = printed("engage-end why=kill")
+	T.ok(has(endLine, "hit=yes hits=2"), tostring(endLine))
 end)
 
--- Game 105: the walk to a hero behind his creeps brought 3 of them within 800 of the bot and ended the engage.
-T.test("wave-won engage: the creeps by the target at the start do not end it, a new wave does (game 105)", function()
-	local bot, Engage, enemy, creeps = setup()
-	bot.GetActiveMode = function()
-		return BOT_MODE_LANING
-	end
+-- Game 105: the walk to a hero behind his creeps brought 3 of them within 800 of the bot and ended the engage. Since the
+-- maintainer's decision a new wave is only read (would=wave@).
+T.test("wave-won engage: a new enemy wave by the target is read, not an end", function()
+	local bot, Engage, enemy, creeps, lists = setup()
 	local enemyCreeps = {}
 	for i = 1, 3 do
 		enemyCreeps[i] = T.stub.newUnit({
@@ -165,31 +252,28 @@ T.test("wave-won engage: the creeps by the target at the start do not end it, a 
 			hero = false,
 		})
 	end
-	local nearTarget = { enemyCreeps[1], enemyCreeps[2], enemyCreeps[3] }
-	bot.GetNearbyLaneCreeps = function(_, _, enemy_)
-		return enemy_ and nearTarget or {}
-	end
+	lists.theirs = { enemyCreeps[1], enemyCreeps[2], enemyCreeps[3] }
 	-- The laning mode's list (800 from the bot) holds none of them: the start gate passes.
 	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "engages")
 	local line = printed("engage why=wave-won")
-	T.ok(line ~= nil and string.find(line, "targetCreeps=3", 1, true) ~= nil, tostring(line))
-	-- The bot walked in: the 3 creeps by him are now within 800 of the bot too.
-	T.eq(Engage.Think(bot, creeps, nearTarget, { enemy }, 600, safe), true, "goes on")
-	T.eq(printed("engage-end"), nil, "no why=wave end")
+	T.ok(has(line, "targetCreeps=3") and has(line, "nearTarget=3/3"), tostring(line))
 	-- Two of them die, then a new wave of 3 comes: 1 to 4.
-	nearTarget = { enemyCreeps[1] }
-	T.eq(Engage.Think(bot, creeps, nearTarget, { enemy }, 600, safe), true, "goes on")
+	lists.theirs = { enemyCreeps[1] }
+	T.eq(Engage.Think(bot, creeps, lists.theirs, { enemy }, 600, safe), true, "goes on")
 	for i = 1, 3 do
-		nearTarget[#nearTarget + 1] = T.stub.newUnit({
+		lists.theirs[#lists.theirs + 1] = T.stub.newUnit({
 			name = "npc_dota_creep_badguys_melee",
 			team = TEAM_DIRE,
 			loc = enemy:GetLocation() + T.stub.Vector(300, i * 50, 0),
 			hero = false,
 		})
 	end
-	T.eq(Engage.Think(bot, creeps, nearTarget, { enemy }, 600, safe), false, "a new wave: stops")
-	local endLine = printed("engage-end why=wave")
-	T.ok(endLine ~= nil and string.find(endLine, "enemyCreeps=4 start=3 low=1", 1, true) ~= nil, tostring(endLine))
+	T.stub.time = 201
+	T.eq(Engage.Think(bot, creeps, lists.theirs, { enemy }, 600, safe), true, "a new wave: still goes on")
+	Engage.Watch(bot)
+	local endLine = printed("engage-end why=mode")
+	T.ok(has(endLine, "enemyCreeps=4 start=3 low=1"), tostring(endLine))
+	T.ok(has(endLine, "would=wave@1.0"), tostring(endLine))
 end)
 
 T.test("wave-won engage: no release on the target reads hit=no", function()
@@ -200,5 +284,5 @@ T.test("wave-won engage: no release on the target reads hit=no", function()
 	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "engages")
 	Engage.Watch(bot)
 	local endLine = printed("engage-end why=mode")
-	T.ok(endLine ~= nil and string.find(endLine, "hit=no hits=0", 1, true) ~= nil, tostring(endLine))
+	T.ok(has(endLine, "hit=no hits=0"), tostring(endLine))
 end)

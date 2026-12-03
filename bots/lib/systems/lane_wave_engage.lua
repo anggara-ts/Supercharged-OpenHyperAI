@@ -1,23 +1,33 @@
 -- Laning: engage an enemy laner when our wave has won (#71, maintainer game 103: "when laning, can bot engage when ally
 -- creeps won the wave and many remaining near enemy heroes?"). Before, the laning harass only hit a hero already in
 -- attack range, and nothing walked in because our creeps had killed theirs.
--- The API side only; the gates are LaneHarassRules.WaveWonBlock / EngageBlock / EngageStop (lane_harass_rules.lua,
--- tests/test_lane_harass_rules.lua). The laning Think calls X.Think after its last hit, deny and tower-punish orders,
--- so a pending last hit always goes first; GetDesire calls X.Watch, which ends an engage the laning Think no longer
--- runs (another mode took over, or the last hits kept it busy past the time limit).
+-- The API side only; the gates are LaneHarassRules.WaveWonBlock / EngageBlock / EngageStop / EngageOldStops /
+-- HoldDesire (lane_harass_rules.lua, tests/test_lane_harass_rules.lua). The laning Think calls X.Think after its last
+-- hit, deny and tower-punish orders, so a pending last hit always goes first; GetDesire calls X.Watch (before its dead
+-- return), which ends an engage the laning Think no longer runs, and X.HoldDesire, which holds the laning desire while
+-- an engage runs (maintainer 2026-12-03: "hold engage until it kill a hero or retreat (when chasing under tower or
+-- enemy got backup)").
 -- [SHy-HARASS] engage why=wave-won allyCreeps= enemyCreeps= target= hp= targetHp= dist= allies= enemies= targetCreeps=
+--   nearBot= nearTarget= enemiesNear=
 --   once per start; enemyCreeps= within 800 of the bot (the start gate), targetCreeps= within 800 of the target (the
---   wave stop's start count, game 105 fix)
+--   wave read's start count); nearBot=a/b nearTarget=c/d: our / their lane creeps within 800 of the bot and of the
+--   target (maintainer 2026-12-03: which count predicts a won trade); enemiesNear= the enemy heroes near the bot or
+--   the target (the backup end's start count)
+-- [SHy-HARASS] engage-hold target= raw= held=
+--   once per engage, the first time the hold lifts the laning desire (raw: the laning mode's own desire)
 -- [SHy-HARASS] engage-end why= target= dur= hp= targetHp= traded= hit= hits= enemyCreeps= start= low= ownCreeps= src=
---   once per end
---   enemyCreeps= the enemy lane creeps within 800 of the target at the last look, start= at the start, low= the
---   fewest since (why=wave: enemyCreeps - low reached LaneHarassRules.ENGAGE_WAVE_RISE)
---   ownCreeps= our lane creeps within 700 of the target or of the bot at the last look (why=creeps: under 2, after our
---   first attack on him or 2 s; game 106 fix), src= where they stood: target / bot / split / none (- before a look)
+--   mode= enemiesNear= enemiesStart= hold= would= nearBot= nearTarget= nearBot0= nearTarget0=
+--   once per end. why= is one of the maintainer's ends: kill (the target died), retreat (HP under 45%, or the retreat
+--   mode won), tower (the chase reached the enemy tower), backup (another enemy hero came, or theirs outnumber ours);
+--   else attack (the attack mode took over: a duel-take, the fight goes on there, so traded= is only its start),
+--   target (alive but out of sight), death (the bot died), mode (another mode won over the hold: mode= names it),
+--   time (the 20 s guard).
+--   enemyCreeps= start= low=: the enemy lane creeps within 800 of the target at the last look / the start / the fewest
+--   since; ownCreeps= src=: our lane creeps within 700 of the target or of the bot at the last look and where they
+--   stood (target / bot / split / none). would=: the old stops that would have ended it and when (creeps@1.2,wave@3.0;
+--   - for none): only read since the maintainer's decision. nearBot0= nearTarget0=: the counts at the start.
 --   traded= the target's HP ratio lost (from his last seen HP; all of it when he died) minus ours (above 0: we won the
 --   trade); hits= our attacks released on the target (GetAttackTarget() was him), hit= yes when 1 or more.
---   why=attack: the attack mode took over (a duel-take); a hand-off, not an engage that failed, so traded= there is
---   only the start of a longer fight.
 -- [SHy-HARASS] engage-skip why= target= allyCreeps= enemyCreeps= hp=
 --   our wave won next to a hero but a gate stopped the engage; every 10s at most
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
@@ -30,9 +40,15 @@ local X = {}
 -- (its nearbyEnemies radius).
 local ENEMY_CREEP_RADIUS = 800
 local HERO_RADIUS = 1600
+-- The lane creep lists the reads take, so a target 1000+ from the bot still has his creeps counted (the API's largest
+-- nearby radius).
+local READ_LIST_RADIUS = 1600
+-- An enemy hero this close to the target counts as near for the backup end, even when he is out of the bot's 1600.
+local BACKUP_TARGET_RADIUS = 1200
 -- A hero this close to one of our towers counts as under it (the tower's attack range plus this margin).
 local OWN_TOWER_MARGIN = 100
 local SKIP_LOG_GAP = 10
+local OLD_STOP_NAMES = { "creeps", "wave", "far" }
 
 local function shortName(unit)
 	return (string.gsub(unit:GetUnitName() or "-", "npc_dota_hero_", ""))
@@ -48,16 +64,9 @@ local function countNear(units, unit, radius)
 	return count
 end
 
--- Enemy lane creeps around the engage target (the wave stop, game 105 fix). The laning mode's list reaches only 800
--- from the bot and the target can stand 1300 away, so this reads its own 1600 list.
-local function enemyCreepsNearTarget(bot, target)
-	return countNear(bot:GetNearbyLaneCreeps(1600, true), target, LaneHarassRules.ENGAGE_WAVE_RADIUS)
-end
-
--- Our lane creeps that keep a running engage going (game 106 fix): within ENGAGE_CREEP_RADIUS of the target or of the
--- bot, each creep once. Before, only those by the target counted, so his step back out of their reach ended it. Returns
--- that count and src= (LaneHarassRules.EngageCreepSource: which side holds it).
-local function ownCreepsForStop(allyLaneCreeps, bot, target)
+-- Our lane creeps for the creeps read (game 106 fix): within ENGAGE_CREEP_RADIUS of the target or of the bot, each
+-- creep once. Returns that count and src= (LaneHarassRules.EngageCreepSource: which side holds it).
+local function ownCreepsForRead(allyLaneCreeps, bot, target)
 	local radius = LaneHarassRules.ENGAGE_CREEP_RADIUS
 	local nearTarget, nearBot, either = 0, 0, 0
 	for _, creep in pairs(allyLaneCreeps or {}) do
@@ -78,6 +87,18 @@ local function ownCreepsForStop(allyLaneCreeps, bot, target)
 	return either, LaneHarassRules.EngageCreepSource(nearTarget, nearBot, either)
 end
 
+-- The creep reads around the bot and the target, from the 1600 lists: our / their lane creeps within
+-- ENGAGE_READ_RADIUS of each ("a/b" strings for nearBot= / nearTarget=), and their creeps within ENGAGE_WAVE_RADIUS of
+-- the target (the wave read).
+local function creepReads(bot, target)
+	local ours = bot:GetNearbyLaneCreeps(READ_LIST_RADIUS, false)
+	local theirs = bot:GetNearbyLaneCreeps(READ_LIST_RADIUS, true)
+	local radius = LaneHarassRules.ENGAGE_READ_RADIUS
+	local nearBot = string.format("%d/%d", countNear(ours, bot, radius), countNear(theirs, bot, radius))
+	local nearTarget = string.format("%d/%d", countNear(ours, target, radius), countNear(theirs, target, radius))
+	return nearBot, nearTarget, countNear(theirs, target, LaneHarassRules.ENGAGE_WAVE_RADIUS)
+end
+
 local function realEnemies(nearbyEnemies)
 	local count = 0
 	for _, enemyHero in pairs(nearbyEnemies or {}) do
@@ -86,6 +107,43 @@ local function realEnemies(nearbyEnemies)
 		end
 	end
 	return count
+end
+
+-- The enemy heroes near the bot (its 1600 list) or within BACKUP_TARGET_RADIUS of the target, each once (by player
+-- ID; illusions are left out by both lists). The backup end compares it with the count at the start.
+local function enemiesNear(nearbyEnemies, target)
+	local seen, count = {}, 0
+	local function add(enemyHero)
+		if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) then
+			local key = enemyHero:GetPlayerID()
+			if not seen[key] then
+				seen[key] = true
+				count = count + 1
+			end
+		end
+	end
+	for _, enemyHero in pairs(nearbyEnemies or {}) do
+		add(enemyHero)
+	end
+	if Fu.IsValidHero(target) then
+		for _, enemyHero in pairs(Fu.GetEnemiesNearLoc(target:GetLocation(), BACKUP_TARGET_RADIUS)) do
+			add(enemyHero)
+		end
+	end
+	return count
+end
+
+-- The target died: IsHeroAlive on his player ID (an enemy handle can read null out of vision while he lives,
+-- docs/BOT_API_RUNTIME.md), else a live handle that reads dead.
+local function targetDead(engage)
+	if engage.targetPid ~= nil and engage.targetPid >= 0 then
+		local ok, alive = pcall(IsHeroAlive, engage.targetPid)
+		if ok and alive ~= nil then
+			return not alive
+		end
+	end
+	local target = engage.target
+	return target ~= nil and not target:IsNull() and not target:IsAlive()
 end
 
 local function underOurTower(bot, hero)
@@ -114,28 +172,46 @@ local function noteHit(bot, engage)
 	end
 end
 
+-- The first time each old stop would have ended the engage (seconds since the start), for would=.
+local function noteOldStops(engage, reads, elapsed)
+	for _, name in ipairs(reads) do
+		if engage.wouldAt[name] == nil then
+			engage.wouldAt[name] = elapsed
+		end
+	end
+end
+
+local function wouldText(engage)
+	local parts = {}
+	for _, name in ipairs(OLD_STOP_NAMES) do
+		if engage.wouldAt[name] ~= nil then
+			parts[#parts + 1] = string.format("%s@%.1f", name, engage.wouldAt[name])
+		end
+	end
+	return #parts > 0 and table.concat(parts, ",") or "-"
+end
+
 -- One engage ends: the line with its effect, and the cooldown before the next.
 local function finish(bot, why)
 	local engage = bot._waveEngage
-	if engage ~= nil then
+	if engage ~= nil and bot:IsAlive() then
 		noteHit(bot, engage)
 	end
 	bot._waveEngage = nil
-	-- The 10s cap is only a re-check: an engage that is still good may start again at once.
+	-- The 20s guard is only a re-check: an engage that is still good may start again at once.
 	bot._waveEngageNextAt = DotaTime() + (why == "time" and 0 or LaneHarassRules.ENGAGE_COOLDOWN)
 	if engage == nil then
 		return
 	end
 	-- The target's HP as last seen (an enemy handle reads null out of vision while he lives), 0 once he died.
-	local target = engage.target
 	local targetHp = engage.targetHpLast
-	if target ~= nil and not target:IsNull() and not target:IsAlive() then
+	if why == "kill" or targetDead(engage) then
 		targetHp = 0
 	end
 	local hp = Fu.GetHP(bot)
 	print(
 		string.format(
-			"[SHy-HARASS] t=%.0f %s engage-end why=%s target=%s dur=%.1f hp=%.2f targetHp=%.2f traded=%.2f hit=%s hits=%d enemyCreeps=%d start=%d low=%d ownCreeps=%d src=%s",
+			"[SHy-HARASS] t=%.0f %s engage-end why=%s target=%s dur=%.1f hp=%.2f targetHp=%.2f traded=%.2f hit=%s hits=%d enemyCreeps=%d start=%d low=%d ownCreeps=%d src=%s mode=%d enemiesNear=%d enemiesStart=%d hold=%s would=%s nearBot=%s nearTarget=%s nearBot0=%s nearTarget0=%s",
 			DotaTime(),
 			shortName(bot),
 			why,
@@ -150,7 +226,16 @@ local function finish(bot, why)
 			engage.targetCreepsStart or -1,
 			engage.targetCreepsLow or -1,
 			engage.ownCreeps or -1,
-			engage.ownCreepsSrc or "-"
+			engage.ownCreepsSrc or "-",
+			bot:GetActiveMode() or -1,
+			engage.enemiesNow or -1,
+			engage.enemiesStart or -1,
+			engage.holdLogged and "yes" or "no",
+			wouldText(engage),
+			engage.nearBot or "-",
+			engage.nearTarget or "-",
+			engage.nearBot0 or "-",
+			engage.nearTarget0 or "-"
 		)
 	)
 end
@@ -167,24 +252,35 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 		noteHit(bot, engage)
 		local target = engage.target
 		local targetOk = Fu.IsValidHero(target) and Fu.CanBeAttacked(target)
-		-- The wave stop counts around the target, against the fewest seen since the start (game 105 fix).
+		local elapsed = now - engage.at
 		if targetOk then
-			engage.targetCreepsNow = enemyCreepsNearTarget(bot, target)
+			engage.nearBot, engage.nearTarget, engage.targetCreepsNow = creepReads(bot, target)
 			engage.targetCreepsLow = math.min(engage.targetCreepsLow, engage.targetCreepsNow)
-			engage.ownCreeps, engage.ownCreepsSrc = ownCreepsForStop(allyLaneCreeps, bot, target)
+			engage.ownCreeps, engage.ownCreepsSrc = ownCreepsForRead(allyLaneCreeps, bot, target)
+			engage.enemiesNow = enemiesNear(nearbyEnemies, target)
+			noteOldStops(
+				engage,
+				LaneHarassRules.EngageOldStops({
+					allyCreeps = engage.ownCreeps,
+					hits = engage.hits,
+					elapsed = elapsed,
+					enemyCreeps = engage.targetCreepsNow,
+					enemyCreepsLow = engage.targetCreepsLow,
+					walk = math.max(0, GetUnitToUnitDistance(bot, target) - attackRange),
+				}),
+				elapsed
+			)
 		end
 		local why = LaneHarassRules.EngageStop({
+			targetDead = targetDead(engage),
 			targetOk = targetOk,
 			hp = Fu.GetHP(bot),
-			allyCreeps = targetOk and engage.ownCreeps or 0,
-			hits = engage.hits,
-			enemyCreeps = engage.targetCreepsNow,
-			enemyCreepsLow = engage.targetCreepsLow,
-			enemies = enemies,
-			allies = allies,
 			safeTarget = targetOk and safeToHarass(target),
-			walk = targetOk and math.max(0, GetUnitToUnitDistance(bot, target) - attackRange) or 0,
-			elapsed = now - engage.at,
+			enemies = engage.enemiesNow or engage.enemiesStart,
+			enemiesStart = engage.enemiesStart,
+			enemiesByBot = enemies,
+			allies = allies,
+			elapsed = elapsed,
 		})
 		if why ~= nil then
 			finish(bot, why)
@@ -245,10 +341,12 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 		end
 		return false
 	end
-	local targetCreeps = enemyCreepsNearTarget(bot, best)
+	local nearBot, nearTarget, targetCreeps = creepReads(bot, best)
+	local enemiesStart = enemiesNear(nearbyEnemies, best)
 	bot._waveEngage = {
 		target = best,
 		targetName = shortName(best),
+		targetPid = best:GetPlayerID(),
 		at = now,
 		-- Attacks released before the engage (a creep hit) do not count.
 		lastAttack = bot:GetLastAttackTime() or 0,
@@ -259,10 +357,17 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 		targetCreepsStart = targetCreeps,
 		targetCreepsLow = targetCreeps,
 		targetCreepsNow = targetCreeps,
+		enemiesStart = enemiesStart,
+		enemiesNow = enemiesStart,
+		nearBot0 = nearBot,
+		nearTarget0 = nearTarget,
+		nearBot = nearBot,
+		nearTarget = nearTarget,
+		wouldAt = {},
 	}
 	print(
 		string.format(
-			"[SHy-HARASS] t=%.0f %s engage why=wave-won allyCreeps=%d enemyCreeps=%d target=%s hp=%.2f targetHp=%.2f dist=%d allies=%d enemies=%d targetCreeps=%d",
+			"[SHy-HARASS] t=%.0f %s engage why=wave-won allyCreeps=%d enemyCreeps=%d target=%s hp=%.2f targetHp=%.2f dist=%d allies=%d enemies=%d targetCreeps=%d nearBot=%s nearTarget=%s enemiesNear=%d",
 			now,
 			shortName(bot),
 			bestState.allyCreeps,
@@ -273,30 +378,66 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 			GetUnitToUnitDistance(bot, best),
 			bestState.allies,
 			bestState.enemies,
-			targetCreeps
+			targetCreeps,
+			nearBot,
+			nearTarget,
+			enemiesStart
 		)
 	)
 	bot:Action_AttackUnit(best, true)
 	return true
 end
 
--- From GetDesire (every mode): an engage the laning Think no longer runs ends here, with why=attack when the attack
--- mode took over (a duel-take: the fight goes on there), why=mode when another mode is active, why=time past the time
--- limit (last hits kept the Think busy), why=target when the target is gone.
+-- From GetDesire (every mode), before its dead return: an engage the laning Think no longer runs ends here. why=death
+-- when the bot died, why=attack when the attack mode took over (a duel-take: the fight goes on there), why=retreat when
+-- the retreat mode won or HP fell under ENGAGE_END_HP, why=mode when another mode won over the hold (mode= on the
+-- line), why=time past the guard (last hits kept the Think busy), why=kill / why=target when the target died / is gone.
 function X.Watch(bot)
 	local engage = bot._waveEngage
 	if engage == nil then
 		return
 	end
+	if not bot:IsAlive() then
+		finish(bot, "death")
+		return
+	end
 	noteHit(bot, engage)
 	local mode = bot:GetActiveMode()
 	if mode ~= BOT_MODE_LANING then
-		finish(bot, mode == BOT_MODE_ATTACK and "attack" or "mode")
+		finish(bot, mode == BOT_MODE_ATTACK and "attack" or mode == BOT_MODE_RETREAT and "retreat" or "mode")
+	elseif Fu.GetHP(bot) < LaneHarassRules.ENGAGE_END_HP then
+		finish(bot, "retreat")
 	elseif DotaTime() - engage.at > LaneHarassRules.ENGAGE_MAX_TIME + 1 then
 		finish(bot, "time")
+	elseif targetDead(engage) then
+		finish(bot, "kill")
 	elseif not Fu.IsValidHero(engage.target) then
 		finish(bot, "target")
 	end
+end
+
+-- From GetDesire, after the laning mode's own desire (raw): the desire to return while an engage runs, or nil to keep
+-- raw (LaneHarassRules.HoldDesire). The first lift of an engage prints engage-hold.
+function X.HoldDesire(bot, raw)
+	local engage = bot._waveEngage
+	if engage == nil then
+		return nil
+	end
+	local held = LaneHarassRules.HoldDesire(raw, DotaTime(), Fu.GetHP(bot))
+	if held ~= nil and not engage.holdLogged then
+		engage.holdLogged = true
+		print(
+			string.format(
+				"[SHy-HARASS] t=%.0f %s engage-hold target=%s raw=%.2f held=%.2f",
+				DotaTime(),
+				shortName(bot),
+				engage.targetName,
+				raw,
+				held
+			)
+		)
+	end
+	return held
 end
 
 return X

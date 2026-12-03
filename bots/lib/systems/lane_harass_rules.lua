@@ -45,24 +45,39 @@ end
 -- proposal on the card; none of them is a game-data value.
 LaneHarassRules.ENGAGE_MIN_TIME = 30 -- not in the first 0:30 (creeps meet at about 0:20)
 LaneHarassRules.ENGAGE_HP = 0.6 -- start at this HP ratio or more
-LaneHarassRules.ENGAGE_END_HP = 0.45 -- stop under this
+LaneHarassRules.ENGAGE_END_HP = 0.45 -- the engage ends why=retreat under this
 LaneHarassRules.ENGAGE_CREEPS = 3 -- our lane creeps within ENGAGE_CREEP_RADIUS of the target to start
-LaneHarassRules.ENGAGE_END_CREEPS = 2 -- stop when fewer stay near him or the bot
 LaneHarassRules.ENGAGE_CREEP_RADIUS = 700
--- The creeps stop waits for our first attack on the target or this many seconds (game 106 fix): the start needs 3
--- creeps by him, so one creep death or his step back ended 11 of 28 engages why=creeps in 0.7-4.6 s, most before a hit.
-LaneHarassRules.ENGAGE_CREEPS_GRACE = 2
 LaneHarassRules.ENGAGE_ENEMY_CREEPS = 1 -- at most this many enemy lane creeps within 800 of the bot to start
--- A new enemy wave ends the engage (game 105 fix): the enemy lane creeps within ENGAGE_WAVE_RADIUS of the target rose
--- by ENGAGE_WAVE_RISE or more over the fewest seen since the start. Before: 3 within 800 of the bot, so the walk to a
--- target behind his creeps counted them (game 105: 19 why=wave ends 0.2-2.7 s after the start, 1 hit=yes in 28 ends).
--- A wave is 3 or more creeps, so a rise of 2 is half of it in and one straggler does not end it.
+LaneHarassRules.ENGAGE_MAX_WALK = 500 -- start only on a hero at most this far past our attack range
+LaneHarassRules.ENGAGE_COOLDOWN = 5 -- seconds after an engage ends before the next may start
+-- The engage holds until a kill or a retreat (maintainer, 2026-12-03, after game 106: "yes hold engage until it kill a
+-- hero or retreat (when chasing under tower or enemy got backup)"). Ends: kill, retreat (HP under ENGAGE_END_HP or the
+-- retreat mode won), tower (he reached the enemy tower), backup (another enemy hero came); EngageStop. The old stops
+-- on our creeps, a new enemy wave and his walk away are only read now (would= on engage-end, EngageOldStops):
+LaneHarassRules.ENGAGE_END_CREEPS = 2 -- read: fewer of our creeps stay near him or the bot
+-- The creeps read waits for our first attack on the target or this many seconds (game 106: the start needs 3 creeps by
+-- him, so one creep death or his step back ended 11 of 28 engages why=creeps in 0.7-4.6 s, most before a hit).
+LaneHarassRules.ENGAGE_CREEPS_GRACE = 2
+-- Read: the enemy lane creeps within ENGAGE_WAVE_RADIUS of the target rose by ENGAGE_WAVE_RISE or more over the fewest
+-- seen since the start (game 105: counted by the bot, the walk to a target behind his creeps ended 19 engages). A wave
+-- is 3 or more creeps, so a rise of 2 is half of it in and one straggler does not count.
 LaneHarassRules.ENGAGE_WAVE_RADIUS = 800
 LaneHarassRules.ENGAGE_WAVE_RISE = 2
-LaneHarassRules.ENGAGE_MAX_WALK = 500 -- start only on a hero at most this far past our attack range
-LaneHarassRules.ENGAGE_END_WALK = 800 -- stop when he got this far past it (ran away)
-LaneHarassRules.ENGAGE_MAX_TIME = 10 -- one engage lasts at most this long; a new one may start after the cooldown
-LaneHarassRules.ENGAGE_COOLDOWN = 5 -- seconds after an engage ends before the next may start
+LaneHarassRules.ENGAGE_END_WALK = 800 -- read: he got this far past our attack range (ran away)
+-- Not one of the maintainer's ends: a guard so a held engage can never stick (a target that stays just out of reach, or
+-- last hits that keep the laning Think from stepping it). Game 106's engages lasted at most 4.6 s. It ends why=time with
+-- no cooldown, so an engage whose start gates still pass starts again at once.
+LaneHarassRules.ENGAGE_MAX_TIME = 20
+-- While an engage runs, the laning desire is held at this or more (game 106: 8 of 28 engages ended why=mode; the
+-- outpost mode's 0.60 took at least 3 of them). Under Valve's attack mode at a duel-take (0.95: the fight goes on there,
+-- why=attack) and the duel leave's retreat lift (0.75, duel_rules.lua LEAVE_DESIRE), so a retreat still ends it. Only
+-- in the laning phase (the laning mode's own 10:00).
+LaneHarassRules.ENGAGE_HOLD_DESIRE = 0.7
+LaneHarassRules.ENGAGE_HOLD_UNTIL = 600
+-- The creep counts on engage / engage-end (nearBot=ours/theirs nearTarget=ours/theirs; maintainer 2026-12-03: "collect
+-- more evidence. i'm leaning towards near enemy hero"): one radius for both sides, the start gate's enemy-creep radius.
+LaneHarassRules.ENGAGE_READ_RADIUS = 800
 
 -- The wave part of the engage gate alone (cheap: the laning mode checks it first for each enemy hero, before the tower
 -- reads). nil when our wave has won next to this hero, else early / creeps / enemy-creeps.
@@ -122,7 +137,7 @@ function LaneHarassRules.EngageBlock(s)
 	return nil
 end
 
--- Where the creeps that keep an engage going stand (src= on [SHy-HARASS] engage-end, game 106 fix). nearTarget and
+-- Where the creeps of the creeps read stand (src= on [SHy-HARASS] engage-end, game 106 fix). nearTarget and
 -- nearBot: our lane creeps within ENGAGE_CREEP_RADIUS of the target / of the bot; either: within it of one or the other
 -- (each creep once). target: enough by him alone (the old count); bot: only by the bot; split: only the two together;
 -- none: too few either way.
@@ -140,46 +155,88 @@ function LaneHarassRules.EngageCreepSource(nearTarget, nearBot, either)
 	return "none"
 end
 
--- Whether a running wave-won engage stops now. Returns nil to go on, else why= for [SHy-HARASS] engage-end. s fields as
--- EngageBlock, except:
---   allyCreeps      our lane creeps within ENGAGE_CREEP_RADIUS of the target or of the bot (game 106 fix: before, of
---                   the target only)
---   hits            our attacks released on the target since the start
---   enemyCreeps     enemy lane creeps within ENGAGE_WAVE_RADIUS of the target now (game 105 fix: not of the bot)
---   enemyCreepsLow  the fewest of them seen since the start (the start count at first)
---   targetOk        the target is still a valid, visible, attackable hero
---   elapsed         seconds since the engage started
--- Gates: target, hp, creeps, wave, outnumbered, tower, far, time. The creeps gate waits for our first attack on the
--- target or ENGAGE_CREEPS_GRACE seconds (game 106 fix).
+-- Whether a running wave-won engage stops now (maintainer, 2026-12-03: only on a kill or a retreat). Returns nil to go
+-- on, else why= for [SHy-HARASS] engage-end. s fields:
+--   targetDead    the target died (IsHeroAlive on his player ID)
+--   targetOk      the target is still a valid, visible, attackable hero
+--   hp            the bot's HP ratio
+--   safeTarget    false when the bot or the target is by the enemy T1 or a deep tower (the harass's SafeToHarassHero)
+--   enemies       enemy heroes near the bot or the target now; enemiesStart: the same count at the start
+--   enemiesByBot  enemy heroes within 1600 of the bot (the start gate's count); allies: ours, the bot included
+--   elapsed       seconds since the engage started
+-- Ends, in this order:
+--   kill     the target died
+--   target   he is alive but out of sight or not attackable (fog, invulnerable): nothing left to hit
+--   retreat  HP under ENGAGE_END_HP (the retreat mode winning is read by lane_wave_engage.Watch)
+--   tower    the chase reached the enemy tower
+--   backup   another enemy hero came (more near than at the start), or theirs now outnumber ours
+--   time     the ENGAGE_MAX_TIME guard
 function LaneHarassRules.EngageStop(s)
+	if s.targetDead then
+		return "kill"
+	end
 	if not s.targetOk then
 		return "target"
 	end
 	if s.hp < LaneHarassRules.ENGAGE_END_HP then
-		return "hp"
-	end
-	if
-		s.allyCreeps < LaneHarassRules.ENGAGE_END_CREEPS
-		and ((s.hits or 0) >= 1 or s.elapsed >= LaneHarassRules.ENGAGE_CREEPS_GRACE)
-	then
-		return "creeps"
-	end
-	if (s.enemyCreeps or 0) - (s.enemyCreepsLow or 0) >= LaneHarassRules.ENGAGE_WAVE_RISE then
-		return "wave"
-	end
-	if s.enemies > s.allies then
-		return "outnumbered"
+		return "retreat"
 	end
 	if not s.safeTarget then
 		return "tower"
 	end
-	if s.walk > LaneHarassRules.ENGAGE_END_WALK then
-		return "far"
+	if s.enemies > (s.enemiesStart or s.enemies) or (s.enemiesByBot or 0) > s.allies then
+		return "backup"
 	end
 	if s.elapsed > LaneHarassRules.ENGAGE_MAX_TIME then
 		return "time"
 	end
 	return nil
+end
+
+-- The stops from before the maintainer's 2026-12-03 decision, now only read: would= on engage-end names which of them
+-- would have ended the engage, and when. Returns a list of names, in this order. s fields:
+--   allyCreeps      our lane creeps within ENGAGE_CREEP_RADIUS of the target or of the bot
+--   hits            our attacks released on the target since the start
+--   elapsed         seconds since the start
+--   enemyCreeps     enemy lane creeps within ENGAGE_WAVE_RADIUS of the target now; enemyCreepsLow: the fewest since
+--   walk            how far the target is past the bot's attack range
+-- Reads:
+--   creeps  under ENGAGE_END_CREEPS of our creeps, after our first attack on him or ENGAGE_CREEPS_GRACE seconds
+--   wave    the enemy creeps by him rose by ENGAGE_WAVE_RISE or more over the fewest
+--   far     he got more than ENGAGE_END_WALK past our attack range
+function LaneHarassRules.EngageOldStops(s)
+	local reads = {}
+	if
+		(s.allyCreeps or 0) < LaneHarassRules.ENGAGE_END_CREEPS
+		and ((s.hits or 0) >= 1 or (s.elapsed or 0) >= LaneHarassRules.ENGAGE_CREEPS_GRACE)
+	then
+		reads[#reads + 1] = "creeps"
+	end
+	if (s.enemyCreeps or 0) - (s.enemyCreepsLow or 0) >= LaneHarassRules.ENGAGE_WAVE_RISE then
+		reads[#reads + 1] = "wave"
+	end
+	if (s.walk or 0) > LaneHarassRules.ENGAGE_END_WALK then
+		reads[#reads + 1] = "far"
+	end
+	return reads
+end
+
+-- The laning desire while an engage runs: the held value, or nil to keep the mode's own desire. Not held when the
+-- laning mode itself gave up (0: the enemy at our Ancient, the team pushing tier 2 or the high ground, the lane's enemy
+-- T2 gone, past 12:00), after the laning phase (ENGAGE_HOLD_UNTIL), under ENGAGE_END_HP (the engage ends why=retreat)
+-- or when the mode already wants more. The laning mode's 0.1 "hurt enemy near" yield is held over on purpose: the
+-- engage is hitting that hero, and the yield would hand him to the retreat mode as often as to the attack mode.
+function LaneHarassRules.HoldDesire(raw, time, hp)
+	if raw == nil or raw <= 0 then
+		return nil
+	end
+	if time > LaneHarassRules.ENGAGE_HOLD_UNTIL or hp < LaneHarassRules.ENGAGE_END_HP then
+		return nil
+	end
+	if raw >= LaneHarassRules.ENGAGE_HOLD_DESIRE then
+		return nil
+	end
+	return LaneHarassRules.ENGAGE_HOLD_DESIRE
 end
 
 return LaneHarassRules

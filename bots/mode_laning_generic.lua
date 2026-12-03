@@ -408,6 +408,9 @@ end
 function GetDesire()
 	-- Before the dead / invulnerable return, so a pull that ends in a death still prints its result.
 	pcall(WatchAggroPull)
+	-- A wave-won engage ends here when laning is not the mode or the bot died (lane_wave_engage.lua); before the dead
+	-- return, so a death ends it and its laning hold does not outlive the respawn.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/lane_wave_engage").Watch, bot)
 	if ShouldSkipBotThink(GetBot()) then
 		return 0
 	end
@@ -419,9 +422,15 @@ function GetDesire()
 	if bot._harassReset ~= nil and DotaTime() > bot._harassReset.untilTime then
 		pcall(FinishHarassReset)
 	end
-	-- A wave-won engage ends here when laning is not the mode (lane_wave_engage.lua).
-	pcall(require(GetScriptDirectory() .. "/lib/systems/lane_wave_engage").Watch, bot)
-	return GetDesireRaw()
+	-- A running wave-won engage holds the laning desire until a kill or a retreat (maintainer 2026-12-03; game 106: 8 of
+	-- 28 engages ended when another mode, the outpost's 0.60 among them, took the bot): LaneHarassRules.HoldDesire.
+	local desire = GetDesireRaw()
+	local okHold, heldDesire =
+		pcall(require(GetScriptDirectory() .. "/lib/systems/lane_wave_engage").HoldDesire, bot, desire)
+	if okHold and heldDesire ~= nil then
+		return heldDesire
+	end
+	return desire
 end
 function GetDesireRaw()
 	PickOneAnnouncer()
@@ -1398,7 +1407,8 @@ do
 		-- Wave-won engage (#71, maintainer game 103): our lane creeps killed the enemy wave and stand by an enemy laner,
 		-- so walk in and hit him and they join. After the last hit, deny and tower punish above, so a pending last hit
 		-- goes first; not by the enemy T1 or a deep tower (SafeToHarassHero). lane_wave_engage.lua, gates in
-		-- lane_harass_rules.lua; [SHy-HARASS] engage / engage-end / engage-skip.
+		-- lane_harass_rules.lua; it goes on until a kill or a retreat (maintainer 2026-12-03). [SHy-HARASS] engage /
+		-- engage-hold / engage-end / engage-skip.
 		do
 			local WaveEngage = require(GetScriptDirectory() .. "/lib/systems/lane_wave_engage")
 			local okEngage, engaged = pcall(

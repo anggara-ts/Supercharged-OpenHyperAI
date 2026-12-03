@@ -79,15 +79,14 @@ end)
 
 local function stopState(over)
 	local s = {
+		targetDead = false,
 		targetOk = true,
 		hp = 0.7,
-		allyCreeps = 2,
-		enemyCreeps = 2,
-		enemyCreepsLow = 1,
-		enemies = 1,
-		allies = 1,
 		safeTarget = true,
-		walk = 300,
+		enemies = 2,
+		enemiesStart = 2,
+		enemiesByBot = 2,
+		allies = 2,
 		elapsed = 4,
 	}
 	for key, value in pairs(over or {}) do
@@ -96,54 +95,77 @@ local function stopState(over)
 	return s
 end
 
-T.test("wave-won engage: goes on with 2 creeps and 45% HP, stops past them", function()
+-- Maintainer, 2026-12-03 (after game 106): "yes hold engage until it kill a hero or retreat (when chasing under tower or
+-- enemy got backup)".
+T.test("wave-won engage: holds until a kill or a retreat (maintainer 2026-12-03)", function()
 	local R = rules()
-	T.eq(R.EngageStop(stopState()), nil, "2 creeps, 2 enemy creeps, 70% HP")
-	T.eq(R.EngageStop(stopState({ hp = 0.45, walk = 800, elapsed = 10 })), nil, "the stop limits themselves still go")
-	T.eq(R.EngageStop(stopState({ targetOk = false })), "target", "target dead or gone")
-	T.eq(R.EngageStop(stopState({ hp = 0.44 })), "hp", "under 45% HP")
-	T.eq(R.EngageStop(stopState({ allyCreeps = 1 })), "creeps", "our creeps dropped under 2")
-	T.eq(R.EngageStop(stopState({ enemyCreeps = 3 })), "wave", "a new enemy wave arrived: 1 to 3 by the target")
-	T.eq(R.EngageStop(stopState({ enemies = 2 })), "outnumbered", "a second enemy came")
-	T.eq(R.EngageStop(stopState({ safeTarget = false })), "tower", "walked to the enemy tower")
-	T.eq(R.EngageStop(stopState({ walk = 801 })), "far", "he ran away")
-	T.eq(R.EngageStop(stopState({ elapsed = 10.1 })), "time", "10s limit")
+	T.eq(R.EngageStop(stopState()), nil, "2v2, 70% HP, 4 s: goes on")
+	T.eq(R.EngageStop(stopState({ hp = 0.45, elapsed = 20 })), nil, "the limits themselves still go")
+	T.eq(R.EngageStop(stopState({ targetDead = true, targetOk = false })), "kill", "he died")
+	T.eq(R.EngageStop(stopState({ targetOk = false })), "target", "alive but out of sight")
+	T.eq(R.EngageStop(stopState({ hp = 0.44 })), "retreat", "under 45% HP")
+	T.eq(R.EngageStop(stopState({ safeTarget = false })), "tower", "the chase reached the enemy tower")
+	T.eq(R.EngageStop(stopState({ enemies = 3 })), "backup", "a third enemy hero came")
+	T.eq(R.EngageStop(stopState({ enemiesByBot = 3 })), "backup", "theirs outnumber ours by the bot")
+	T.eq(R.EngageStop(stopState({ elapsed = 20.1 })), "time", "the 20 s guard")
+	T.eq(R.ENGAGE_MAX_TIME, 20, "guard")
+	-- The enemy support who was already there at the start is not backup.
+	T.eq(R.EngageStop(stopState({ enemies = 2, enemiesStart = 2 })), nil, "same heroes as at the start")
+	T.eq(R.EngageStop(stopState({ enemies = 1, enemiesStart = 2 })), nil, "one left")
 end)
 
--- Game 105: 19 engages ended why=wave 0.2-2.7 s after the start, by the creeps the target stood behind.
-T.test("wave-won engage: the wave stop is a rise by the target, not the creeps already there (game 105)", function()
+T.test("wave-won engage: creeps, a new wave and his walk away no longer end it", function()
 	local R = rules()
-	T.eq(R.ENGAGE_WAVE_RISE, 2, "half a wave")
-	T.eq(R.EngageStop(stopState({ enemyCreeps = 3, enemyCreepsLow = 3 })), nil, "3 by him from the start: goes on")
-	T.eq(R.EngageStop(stopState({ enemyCreeps = 4, enemyCreepsLow = 3 })), nil, "one more: a straggler")
-	T.eq(R.EngageStop(stopState({ enemyCreeps = 5, enemyCreepsLow = 3 })), "wave", "two more")
-	T.eq(R.EngageStop(stopState({ enemyCreeps = 2, enemyCreepsLow = 0 })), "wave", "his creeps died, a new wave came")
+	T.eq(R.EngageStop(stopState({ allyCreeps = 0, hits = 3 })), nil, "no creep of ours left")
+	T.eq(R.EngageStop(stopState({ enemyCreeps = 5, enemyCreepsLow = 0 })), nil, "a new enemy wave")
+	T.eq(R.EngageStop(stopState({ walk = 1500 })), nil, "he ran 1500 past our range")
 end)
 
--- Game 106: 11 of 28 engages ended why=creeps in 0.7-4.6 s (the start needs 3 by him, one creep death or his step back
--- was enough), most before a hit.
-T.test(
-	"wave-won engage: the creeps stop waits for a hit or 2 s, and counts the creeps by the bot (game 106)",
-	function()
-		local R = rules()
-		T.eq(R.ENGAGE_CREEPS_GRACE, 2, "2 s")
-		T.eq(R.EngageStop(stopState({ allyCreeps = 1, elapsed = 1.9, hits = 0 })), nil, "under 2 s and no hit: goes on")
-		T.eq(R.EngageStop(stopState({ allyCreeps = 1, elapsed = 2, hits = 0 })), "creeps", "2 s passed")
-		T.eq(R.EngageStop(stopState({ allyCreeps = 1, elapsed = 0.5, hits = 1 })), "creeps", "our first hit went out")
-		T.eq(R.EngageStop(stopState({ allyCreeps = 0, elapsed = 0.5 })), nil, "hits not given: 0")
-		-- The other stops do not wait.
-		T.eq(R.EngageStop(stopState({ allyCreeps = 1, elapsed = 0.5, hp = 0.44 })), "hp", "HP still ends it at once")
-		T.eq(
-			R.EngageStop(stopState({ allyCreeps = 1, elapsed = 0.5, enemies = 2 })),
-			"outnumbered",
-			"so does a 2nd hero"
-		)
-		-- src=: which side holds the count.
-		T.eq(R.EngageCreepSource(2, 0, 2), "target", "2 by him")
-		T.eq(R.EngageCreepSource(3, 3, 3), "target", "by both: his side first (the old count)")
-		T.eq(R.EngageCreepSource(1, 2, 2), "bot", "he stepped back, 2 by the bot")
-		T.eq(R.EngageCreepSource(1, 1, 2), "split", "one by each")
-		T.eq(R.EngageCreepSource(1, 1, 1), "none", "one creep by both")
-		T.eq(R.EngageCreepSource(0, 0, 0), "none", "none")
+local function readState(over)
+	local s = { allyCreeps = 2, hits = 0, elapsed = 1, enemyCreeps = 2, enemyCreepsLow = 1, walk = 300 }
+	for key, value in pairs(over or {}) do
+		s[key] = value
 	end
-)
+	return s
+end
+
+local function joined(list)
+	return table.concat(list, ",")
+end
+
+-- The old stops are read for would= (game 105 / 106 numbers in lane_harass_rules.lua).
+T.test("wave-won engage: the old stops are only read", function()
+	local R = rules()
+	T.eq(joined(R.EngageOldStops(readState())), "", "none")
+	T.eq(joined(R.EngageOldStops(readState({ allyCreeps = 1, elapsed = 1.9 }))), "", "creeps: under 2 s, no hit")
+	T.eq(joined(R.EngageOldStops(readState({ allyCreeps = 1, elapsed = 2 }))), "creeps", "creeps after 2 s")
+	T.eq(joined(R.EngageOldStops(readState({ allyCreeps = 1, hits = 1 }))), "creeps", "creeps after a hit")
+	T.eq(joined(R.EngageOldStops(readState({ enemyCreeps = 3 }))), "wave", "1 to 3 by the target")
+	T.eq(joined(R.EngageOldStops(readState({ enemyCreeps = 4, enemyCreepsLow = 3 }))), "", "a straggler")
+	T.eq(joined(R.EngageOldStops(readState({ walk = 801 }))), "far", "he ran away")
+	T.eq(
+		joined(R.EngageOldStops(readState({ allyCreeps = 0, elapsed = 3, enemyCreeps = 3, walk = 900 }))),
+		"creeps,wave,far",
+		"all three, in order"
+	)
+	-- src=: which side holds the creeps read.
+	T.eq(R.EngageCreepSource(2, 0, 2), "target", "2 by him")
+	T.eq(R.EngageCreepSource(3, 3, 3), "target", "by both: his side first (the old count)")
+	T.eq(R.EngageCreepSource(1, 2, 2), "bot", "he stepped back, 2 by the bot")
+	T.eq(R.EngageCreepSource(1, 1, 2), "split", "one by each")
+	T.eq(R.EngageCreepSource(1, 1, 1), "none", "one creep by both")
+	T.eq(R.EngageCreepSource(0, 0, 0), "none", "none")
+end)
+
+-- Game 106: 8 of 28 engages ended why=mode (the outpost mode's 0.60 among them).
+T.test("wave-won engage: the laning desire is held while it runs", function()
+	local R = rules()
+	T.eq(R.HoldDesire(0.45, 200, 0.8), 0.7, "the laning mode's 0.45 lifted over the outpost's 0.60")
+	T.eq(R.HoldDesire(0.1, 200, 0.8), 0.7, "the hurt-enemy yield is held over")
+	T.eq(R.HoldDesire(0.79, 200, 0.8), nil, "the mode already wants more")
+	T.eq(R.HoldDesire(0, 200, 0.8), nil, "the laning mode gave up (Ancient, tier-2 push, T2 gone)")
+	T.eq(R.HoldDesire(nil, 200, 0.8), nil, "no desire")
+	T.eq(R.HoldDesire(0.45, 601, 0.8), nil, "after the laning phase")
+	T.eq(R.HoldDesire(0.45, 200, 0.44), nil, "under 45% HP: the engage ends why=retreat")
+	T.ok(R.ENGAGE_HOLD_DESIRE < 0.75, "under the duel leave's retreat lift, so a retreat still wins")
+end)
