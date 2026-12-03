@@ -292,6 +292,10 @@ T.test("wave-won engage: no start on a healthy pair, skip line why=pair with the
 	local bot, Engage, enemy, creeps = setup()
 	local support = T.stub.teams[TEAM_DIRE][4]
 	support._loc = enemy:GetLocation() + T.stub.Vector(300, 0, 0)
+	-- The stub starts all five of ours within 500 of each other: slots 3-5 go home, 2600+ away.
+	for slot = 3, 5 do
+		T.stub.teams[TEAM_RADIANT][slot]._loc = T.stub.Vector(-7000, -6500, 0)
+	end
 	local partner = T.stub.teams[TEAM_RADIANT][2]
 	partner._loc = bot:GetLocation() + T.stub.Vector(0, 100, 0)
 	T.eq(Engage.Think(bot, creeps, {}, { enemy, support }, 600, safe), false, "no engage")
