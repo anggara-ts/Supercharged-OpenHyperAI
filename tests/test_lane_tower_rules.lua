@@ -79,6 +79,22 @@ T.test("glyph leave: the walk-out never crosses the tower, and holds for the Gly
 	T.eq(R.GlyphLeaveHold(true, 2500, 868), nil, "far away: the hold ends")
 end)
 
+T.test("glyph leave: a HasModifier flicker keeps the hold until untilAt (game 108 t=1074-1076)", function()
+	local R = rules()
+	-- Dark Willow: glyph-leave-end why=glyph-ended while Glyph was still up, then a new leave at lower dist.
+	T.ok(R.GlyphStillActive(true, nil, nil), "modifier on")
+	T.ok(not R.GlyphStillActive(false, nil, nil), "modifier off, no until")
+	T.ok(R.GlyphStillActive(false, 1080, 1076), "modifier off, until still ahead")
+	T.ok(not R.GlyphStillActive(false, 1076, 1076), "until reached")
+	T.eq(R.GlyphLeaveHold(false, 928, 868, 1080, 1076), "walk", "flicker: keep walking")
+	T.eq(R.GlyphLeaveHold(false, 928, 868, 1076, 1076), nil, "until reached: end")
+	T.ok(R.GlyphHoldDipped(968, 815), "DW 968 -> 815")
+	T.ok(R.GlyphHoldDipped(968, 943), "25 past the peak")
+	T.ok(not R.GlyphHoldDipped(968, 944), "under the dip threshold")
+	T.ok(not R.GlyphHoldDipped(968, 980), "farther is not a dip")
+	T.ok(not R.GlyphHoldDipped(nil, 815), "no peak yet")
+end)
+
 T.test("glyph leave: the walk-out goes back down the lane, not into their jungle (game 106 t=992-996)", function()
 	local R = rules()
 	-- Earth Spirit south-west of the Dire top T2 (-129,6016) at -303,5769; the lane point toward Radiant lies west,

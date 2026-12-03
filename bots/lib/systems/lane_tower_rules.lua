@@ -192,15 +192,38 @@ end
 -- think). Returns "walk" (inside reach + EXIT_MARGIN: keep walking to the same stand-off spot, whatever the mode),
 -- "out" (outside: the mode acts, the hold stays for a walk back in) or nil (the Glyph ended, or the bot is
 -- GLYPH_HOLD_FAR away: the hold ends).
+-- Structures stay Glyphed for 7s (tooltip DOTA_Tooltip_ability_fountain_glyph_duration_structures, 7.42).
+LaneTowerRules.GLYPH_STRUCTURE_SECONDS = 7
 LaneTowerRules.GLYPH_HOLD_FAR = 2000
-function LaneTowerRules.GlyphLeaveHold(glyphed, dist, reach)
-	if glyphed ~= true or type(dist) ~= "number" or dist > LaneTowerRules.GLYPH_HOLD_FAR then
+-- A dip of this many units toward the tower during a hold counts as walking back in (game 108 t=1075-1076: DW
+-- glyph-leave dist 968 -> 959 -> 928, then a new leave at 811 after a premature glyph-ended).
+LaneTowerRules.GLYPH_DIP = 25
+-- HasModifier can flicker false while the Glyph is still up (game 108 t=1074: push glyph-end why=lost-sight in the
+-- same second as glyph-leave-end why=glyph-ended, then a new leave closer in). untilAt is DotaTime when the hold
+-- expects the Glyph to end (modifier remaining, or start + GLYPH_STRUCTURE_SECONDS).
+function LaneTowerRules.GlyphStillActive(glyphed, untilAt, now)
+	if glyphed == true then
+		return true
+	end
+	return type(untilAt) == "number" and type(now) == "number" and now < untilAt
+end
+function LaneTowerRules.GlyphLeaveHold(glyphed, dist, reach, untilAt, now)
+	if not LaneTowerRules.GlyphStillActive(glyphed, untilAt, now) then
+		return nil
+	end
+	if type(dist) ~= "number" or dist > LaneTowerRules.GLYPH_HOLD_FAR then
 		return nil
 	end
 	if dist <= (reach or 0) + LaneTowerRules.EXIT_MARGIN then
 		return "walk"
 	end
 	return "out"
+end
+-- Outside the zone the mode may act, but a walk back toward the tower must be stopped (#12 game 108: DW's hold
+-- reached "out" near 968, then dist fell before glyph-leave-end). True when dist has dropped GLYPH_DIP under the
+-- hold's farthest point.
+function LaneTowerRules.GlyphHoldDipped(maxDist, dist)
+	return type(maxDist) == "number" and type(dist) == "number" and maxDist - dist >= LaneTowerRules.GLYPH_DIP
 end
 
 -- A walk-out that gains nothing (#12 game 104 t=949-952, Death Prophet: glyph-leave hold at 725 of 868 for 3 s in
