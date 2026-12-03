@@ -928,12 +928,12 @@ function Think()
 			#declined > 0 and table.concat(declined, ",") or "-"
 		)
 	end
+	-- While the gather waits, clear a nearby camp (Think-side only; do not raise farm desire).
+	-- #229 game 108 ~20:30: Radiant idled at the pit with gather 3/4. Shared GatherCamp helpers
+	-- (same radius / empty marks push GatherAct can reuse). Log: [SHy-ROSH] wait-camp.
+	-- Own block above the move-to-rally path so that path stays as on main and merges with other Roshan PRs.
 	if not ready then
 		bot._roshCommitUntil = nil
-		-- While the gather waits, clear a nearby camp (Think-side only; do not raise farm desire).
-		-- #229 game 108 ~20:30: Radiant idled at the pit with gather 3/4. Shared GatherCamp helpers
-		-- (same radius / empty marks push GatherAct can reuse). Log: [SHy-ROSH] wait-camp.
-		local waitCamped = false
 		do
 			local GatherCampRules = require(GetScriptDirectory() .. "/lib/systems/gather_camp_rules")
 			local GatherCamp = require(GetScriptDirectory() .. "/lib/systems/gather_camp")
@@ -947,7 +947,6 @@ function Think()
 			if clear then
 				local camp = GatherCamp.Pick(bot, rally)
 				if camp ~= nil and GatherCamp.Think(bot, camp) then
-					waitCamped = true
 					if now >= (bot._roshWaitCampLogAt or -999) then
 						bot._roshWaitCampLogAt = now + 5
 						RoshLog(
@@ -959,10 +958,36 @@ function Think()
 							clearWhy
 						)
 					end
+					if elapsed < 2 then
+						local myId = bot:GetPlayerID()
+						local caller = true
+						local players = GetTeamPlayers(GetTeam())
+						for wasRoshanAlive = 1, #players do
+							local ally = GetTeamMember(wasRoshanAlive)
+							if
+								ally ~= nil
+								and ally ~= bot
+								and ally:IsAlive()
+								and not ally:IsIllusion()
+								and AllyActiveMode(ally) == BOT_MODE_ROSHAN
+								and ally:GetPlayerID() < myId
+							then
+								caller = false
+								break
+							end
+						end
+						if caller then
+							Fu.ModeAnnounce(bot, "say_roshan", 20, true)
+						end
+					end
+					return
 				end
 			end
 		end
-		if not waitCamped and GetUnitToLocationDistance(bot, rally) > 50 then
+	end
+	if not ready then
+		bot._roshCommitUntil = nil
+		if GetUnitToLocationDistance(bot, rally) > 50 then
 			if not ObjectiveTravel.Go(bot, rally, "roshan") then
 				bot:Action_MoveToLocation(rally + RandomVector(80))
 			end
