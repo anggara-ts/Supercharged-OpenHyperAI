@@ -70,9 +70,9 @@ LaneHarassRules.ENGAGE_HIT_GRACE = 3
 LaneHarassRules.ENGAGE_WAVE_RADIUS = 800
 LaneHarassRules.ENGAGE_WAVE_RISE = 2
 LaneHarassRules.ENGAGE_END_WALK = 800 -- read: he got this far past our attack range (ran away)
--- Not one of the maintainer's ends: a guard so a held engage can never stick (a target that stays just out of reach, or
--- last hits that keep the laning Think from stepping it). Game 106's engages lasted at most 4.6 s. It ends why=time with
--- no cooldown, so an engage whose start gates still pass starts again at once.
+-- Not one of the maintainer's ends: a guard so a held engage can never stick (a target that stays just out of reach).
+-- Game 106's engages lasted at most 4.6 s. Game 109: a running engage continues before last hits, so those no longer
+-- starve it. It ends why=time with no cooldown, so an engage whose start gates still pass starts again at once.
 LaneHarassRules.ENGAGE_MAX_TIME = 20
 -- While an engage runs, the laning desire is held at this or more (game 106: 8 of 28 engages ended why=mode; the
 -- outpost mode's 0.60 took at least 3 of them). Game 106's [SHy-FLIP] lines before 10:00: outpost 0.60 (22), rune 0.60,

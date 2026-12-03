@@ -2,11 +2,13 @@
 -- creeps won the wave and many remaining near enemy heroes?"). Before, the laning harass only hit a hero already in
 -- attack range, and nothing walked in because our creeps had killed theirs.
 -- The API side only; the gates are LaneHarassRules.WaveWonBlock / EngageBlock / EngageStop / EngageOldStops /
--- HoldDesire (lane_harass_rules.lua, tests/test_lane_harass_rules.lua). The laning Think calls X.Think after its last
--- hit, deny and tower-punish orders, so a pending last hit always goes first; GetDesire calls X.Watch (before its dead
--- return), which ends an engage the laning Think no longer runs, and X.HoldDesire, which holds the laning desire while
--- an engage runs (maintainer 2026-12-03: "hold engage until it kill a hero or retreat (when chasing under tower or
--- enemy got backup)").
+-- HoldDesire (lane_harass_rules.lua, tests/test_lane_harass_rules.lua). The laning Think calls X.Think in two places:
+-- early when bot._waveEngage is set (game 109: otherwise last-hit / deny / creep-aggro / tower-exit stole every
+-- Action_AttackUnit and engages ended hit=no, e.g. SB 6.4s at dist=378), and later after last hit / deny / tower
+-- punish to *start* a new engage (a pending last hit still goes first on the start). GetDesire calls X.Watch (before
+-- its dead return), which ends an engage the laning Think no longer runs, and X.HoldDesire, which holds the laning
+-- desire while an engage runs (maintainer 2026-12-03: "hold engage until it kill a hero or retreat (when chasing under
+-- tower or enemy got backup)").
 -- [SHy-HARASS] engage why=wave-won allyCreeps= enemyCreeps= target= hp= targetHp= dist= allies= enemies= targetCreeps=
 --   nearBot= nearTarget= enemiesNear=
 --   once per start; enemyCreeps= within 800 of the bot (the start gate), targetCreeps= within 800 of the target (the
