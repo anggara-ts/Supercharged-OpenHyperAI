@@ -260,8 +260,75 @@ T.test("charge rules: the start margin of a save or peel charge (#136 game 106)"
 		"game 106 t=1485 with the attackers' estimate under eta + 1"
 	)
 	T.eq(R.ChargeSkipWhy(save({ eta = 6, lossRate = 900 / 6.5 })), "thin-margin", "a save: 0.5s to spare")
+	-- #136 game 107: in a team fight (3+ v 3+ around the ally) the game 106 t=1738 peel is skipped too
+	t1738.teamFight = true
+	T.eq(R.ChargeSkipWhy(peel(t1738)), "fight-margin", "game 106 t=1738 in its 4 v 4: 3.5 < 2 x 2.2")
 	T.eq(R.BurstTtd(900, 0), nil, "no damage estimate")
 	T.near(R.BurstTtd(900, 900), 3, 0.001, "900 HP, 900 damage in 3s")
+end)
+
+T.test("charge rules: a save or peel in a team fight around the ally (#136 game 107)", function()
+	local R = rules()
+	T.ok(R.IsTeamFight(3, 3), "3 v 3 is a team fight")
+	T.ok(R.IsTeamFight(5, 5), "5 v 5")
+	T.ok(not R.IsTeamFight(2, 4), "2 of ours: no")
+	T.ok(not R.IsTeamFight(4, 2), "2 enemies: no")
+	T.ok(not R.IsTeamFight(nil, nil), "not counted: no")
+	-- game 107 t=1510: Templar Assassin ttd=4.4 eta=2.2 burst=3.9 hitBy=3 in a 5 v 5, dead 1-2s after the cast. The
+	-- ttd read alone is on the edge (4.4 = 2 x 2.2); the burst read (3.9 < 4.4) stops it.
+	local t1510 = { eta = 2.2, lossRate = 532 / 4.4, hitBy = 3, allies = 4, enemies = 5, burstTtd = 3.9 }
+	T.eq(R.ChargeSkipWhy(peel(t1510)), nil, "game 107 t=1510 without the team-fight read: the old rules passed it")
+	t1510.teamFight = true
+	T.eq(R.ChargeSkipWhy(peel(t1510)), "fight-margin", "game 107 t=1510: burst 3.9 < 2 x 2.2")
+	-- game 107 t=1721: ttd=3.8 eta=2.2 burst=4.0 hitBy=3 in a 4 v 4
+	local t1721 = { eta = 2.2, lossRate = 532 / 3.8, hitBy = 3, allies = 3, enemies = 4, burstTtd = 4.0 }
+	T.eq(R.ChargeSkipWhy(peel(t1721)), nil, "game 107 t=1721 without the team-fight read")
+	t1721.teamFight = true
+	T.eq(R.ChargeSkipWhy(peel(t1721)), "fight-margin", "game 107 t=1721: ttd 3.8 < 2 x 2.2")
+	-- room enough in a fight: both reads at 2 x eta or more
+	T.eq(
+		R.ChargeSkipWhy(
+			peel({ eta = 2, lossRate = 532 / 4.5, hitBy = 3, allies = 3, enemies = 4, burstTtd = 4.2, teamFight = true })
+		),
+		nil,
+		"ttd 4.5 and burst 4.2 against 4: go"
+	)
+	-- the burst read counts in a fight whatever the number of hitters
+	T.eq(R.MarginWhy(5, 2, 1, 3, true), "fight-margin", "1 hitter, but the fight's burst says 3s against 4")
+	T.eq(R.MarginWhy(5, 2, 1, 3, false), nil, "no fight: the burst read only with 3+ on the ally")
+	T.eq(R.MarginWhy(math.huge, 2, 2, 1, true), nil, "not losing HP: the danger test decides (no-danger)")
+	-- a save in a fight too
+	T.eq(
+		R.ChargeSkipWhy(
+			save({ dist = 2400, eta = 3, lossRate = 900 / 5, hitBy = 3, allies = 3, enemies = 3, teamFight = true })
+		),
+		"fight-margin",
+		"a save: dies in 5s, lands in 3s, 3 v 3 there"
+	)
+end)
+
+T.test("charge rules: no save or peel under 0.65 HP while hit and not outnumbering (#136 game 107 t=375)", function()
+	local R = rules()
+	-- game 107 t=375: peel for Huskar, ttd=4.3 eta=2.1, 2 v 2 with him, hit=yes hp=0.45; rooted where he landed, dead
+	local t375 = { eta = 2.1, lossRate = 532 / 4.3, allyHpRatio = 0.58, selfHp = 0.45, hit = true, hitRecent = true }
+	T.eq(R.ChargeSkipWhy(peel(t375)), "hit-low", "game 107 t=375")
+	t375.hitRecent = false
+	T.eq(R.ChargeSkipWhy(peel(t375)), nil, "not hit: the old rules")
+	t375.hitRecent = true
+	t375.allies = 2
+	T.eq(R.ChargeSkipWhy(peel(t375)), nil, "3 v 2 with him: his side outnumbers them")
+	t375.allies = 1
+	t375.selfHp = 0.66
+	T.eq(R.ChargeSkipWhy(peel(t375)), nil, "hit at 0.66: go")
+	-- #208: a charge away from his attackers still goes
+	T.eq(R.ChargeSkipWhy(save({ selfHp = 0.5, hit = true, hitRecent = true, away = true })), nil, "save as his escape")
+	T.eq(R.ChargeSkipWhy(save({ selfHp = 0.5, hit = true, hitRecent = true })), "hit-low", "a save into them, 2 v 2")
+	T.eq(
+		R.ChargeSkipWhy(save({ selfHp = 0.5, hitRecent = true, allies = 2 })),
+		nil,
+		"a save into a 3 v 2: being hit does not block it (#208)"
+	)
+	T.eq(R.ChargeSkipWhy(save({ hit = true, selfHp = 0.3, away = true, hitRecent = true })), nil, "low, escape")
 end)
 
 T.test("charge rules: the time left of a running charge (#136 game 106)", function()

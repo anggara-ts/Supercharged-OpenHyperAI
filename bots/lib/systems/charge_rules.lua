@@ -68,6 +68,15 @@ Rules.BURST_RATIO = 1.5
 -- so this one is the try for those. Unverified: how close the engine's estimate comes to the real burst (the lines
 -- print burst=).
 Rules.BURST_WINDOW = 3.0
+-- A team fight around the ally (#136 game 107; judgement values from the game 107 review, not game data): FIGHT_MIN or
+-- more of our heroes (him included) and FIGHT_MIN or more enemy heroes near the ally. Game 107 t=1510 (5 v 5) and
+-- t=1721 (4 v 4): peels for Templar Assassin at ttd=4.4 eta=2.2 burst=3.9 and ttd=3.8 eta=2.2 burst=4.0 (hitBy=3)
+-- passed the rules above, and she died 1-2s after the cast. In a fight the HP-loss rate and the attackers' estimate
+-- both run behind: the burst then counts every visible enemy hero within FIGHT_BURST_RADIUS of the ally (not only
+-- those that hit it already), and both the ttd and that burst read need FIGHT_RATIO x eta (why=fight-margin).
+Rules.FIGHT_MIN = 3
+Rules.FIGHT_RATIO = 2.0
+Rules.FIGHT_BURST_RADIUS = 900
 -- An ally-dying cancel waits this long after the charge started (game 106: all 5 ally-dying cancels came 0.2-0.3s
 -- after the cast, read with the windup's slow speed). Judgement value.
 Rules.DYING_GRACE = 0.5
@@ -128,10 +137,17 @@ end
 
 -- Why a save or peel charge is skipped for its start margin, or nil (see START_MARGIN). ttd: the ally's time to die
 -- from its HP loss, eta: the charge's, hitBy: enemy heroes hitting the ally, burstTtd: the ally's HP over the
--- attackers' estimated damage per second (nil: not read).
-function Rules.MarginWhy(ttd, eta, hitBy, burstTtd)
+-- attackers' estimated damage per second (nil: not read), teamFight: a team fight around the ally (IsTeamFight; then
+-- burstTtd counts every visible enemy hero within FIGHT_BURST_RADIUS of it).
+function Rules.MarginWhy(ttd, eta, hitBy, burstTtd, teamFight)
 	if ttd < eta + Rules.START_MARGIN then
 		return "thin-margin"
+	end
+	-- #136 game 107: in a team fight both reads of the ally's time to die must leave FIGHT_RATIO x eta
+	if teamFight and ttd ~= math.huge then
+		if ttd < Rules.FIGHT_RATIO * eta or burstTtd ~= nil and burstTtd < Rules.FIGHT_RATIO * eta then
+			return "fight-margin"
+		end
 	end
 	if (hitBy or 0) >= Rules.BURST_HIT_BY then
 		if ttd < Rules.BURST_RATIO * eta then
@@ -151,6 +167,12 @@ function Rules.BurstTtd(allyHp, damage)
 		return nil
 	end
 	return allyHp / (damage / Rules.BURST_WINDOW)
+end
+
+-- A team fight around the ganked ally: ours (our heroes there, him included) and enemies (enemy heroes there) both
+-- FIGHT_MIN or more.
+function Rules.IsTeamFight(ours, enemies)
+	return (ours or 0) >= Rules.FIGHT_MIN and (enemies or 0) >= Rules.FIGHT_MIN
 end
 
 -- HP history of one hero: an array of { t = seconds, hp = health }, oldest first.
@@ -187,6 +209,7 @@ end
 --               next to him, the save's gank and danger tests without the travel time, PEEL_MIN_DIST..FAR_DIST)
 --   selfHp      his HP ratio; retreating: his mode is retreat
 --   hitRecent   (engage) an enemy hero hit him in the last ENGAGE_HIT_WINDOW seconds: under ENGAGE_HIT_HP, no engage
+--               (save, peel: the same, when his side does not outnumber the enemies at the landing; see below)
 --   hit         an enemy hero hit him in the last ~1.5s; away: the charge heads away from those attackers (IsAway)
 --               Being hit does not block a long charge (maintainer, #208: the charge's speed carries him out too);
 --               under 40% HP or retreating it goes only when it doubles as his escape (hit and away).
@@ -198,7 +221,9 @@ end
 --   allyHp, lossRate   (save, peel) the ally's health and HP lost per second (LossRate; nil = no sample yet)
 --   allyHpRatio (save, peel) the ally's HP ratio
 --   burstTtd    (save, peel) the ally's HP over its attackers' estimated damage per second (BurstTtd; nil: not read),
---               read by MarginWhy with BURST_HIT_BY or more on the ally
+--               read by MarginWhy with BURST_HIT_BY or more on the ally, or in a team fight
+--   teamFight   (save, peel) a team fight around the ally (IsTeamFight): burstTtd then counts every visible enemy
+--               hero within FIGHT_BURST_RADIUS of the ally, and MarginWhy asks FIGHT_RATIO x eta (why=fight-margin)
 --   tower       the target stands in a standing enemy tower's range
 function Rules.ChargeSkipWhy(s)
 	-- first: not a gank at all (the caller doesn't log this one: lane harass on any ally would flood the log)
@@ -220,6 +245,19 @@ function Rules.ChargeSkipWhy(s)
 	-- engage only: hurt and being hit, his own fight is not worth the charge (hitRecent: hit in the last
 	-- ENGAGE_HIT_WINDOW seconds; the 1.5s `hit` drives the escape test above)
 	if s.kind == "engage" and s.hitRecent and s.selfHp < Rules.ENGAGE_HIT_HP then
+		return "hit-low"
+	end
+	-- #136 game 107 t=375: `charge why=peel ally=huskar ... ours=2 enemies=2 hit=yes hp=0.45`, rooted by Bramble Maze
+	-- where he landed and dead at t=381. A save or peel under ENGAGE_HIT_HP while hit, into a landing his side does not
+	-- outnumber (him + the allies there <= the enemies), is skipped too; a charge away from his attackers (escape)
+	-- still goes (#208).
+	if
+		(s.kind == "save" or s.kind == "peel")
+		and s.hitRecent
+		and not escape
+		and s.selfHp < Rules.ENGAGE_HIT_HP
+		and s.allies + 1 <= s.enemies
+	then
 		return "hit-low"
 	end
 	local near = Rules.NEAR_KINDS[s.kind] == true
@@ -245,7 +283,7 @@ function Rules.ChargeSkipWhy(s)
 			return "too-late"
 		end
 		-- #136 game 106: the start margin (START_MARGIN; the rate lags a burst)
-		local marginWhy = Rules.MarginWhy(ttd, s.eta, s.hitBy, s.burstTtd)
+		local marginWhy = Rules.MarginWhy(ttd, s.eta, s.hitBy, s.burstTtd, s.teamFight)
 		if marginWhy ~= nil then
 			return marginWhy
 		end
@@ -265,7 +303,7 @@ function Rules.ChargeSkipWhy(s)
 			return "too-late"
 		end
 		-- #136 game 106: the start margin (START_MARGIN; the rate lags a burst)
-		local marginWhy = Rules.MarginWhy(ttd, s.eta, s.hitBy, s.burstTtd)
+		local marginWhy = Rules.MarginWhy(ttd, s.eta, s.hitBy, s.burstTtd, s.teamFight)
 		if marginWhy ~= nil then
 			return marginWhy
 		end

@@ -838,6 +838,32 @@ local function landingCounts(location)
 	end
 	return allies, enemyCountNear(location, Fu.GetEnemiesNearLoc(location, 1200))
 end
+-- #136 game 107 (t=1510, t=1721: peels for Templar Assassin in a 5 v 5 and a 4 v 4, she died 1-2s after the cast): a
+-- save or peel in a team fight around the ally (ChargeRules.IsTeamFight: him + our heroes within 1600 of the ally, the
+-- enemy heroes within 1200, as landingCounts counts) adds to the burst every visible enemy hero within
+-- FIGHT_BURST_RADIUS of the ally that is not hitting it yet (others: the enemy heroes near the ally that did not hit it).
+-- Sets s.teamFight, s.fightOurs, s.fightEnemies, s.burstFrom and returns the burst damage to use.
+local function fightBurst(s, ally, others, burstDamage)
+	local allyLoc = ally:GetLocation()
+	local fightAllies, fightEnemies = landingCounts(allyLoc)
+	s.fightOurs, s.fightEnemies = fightAllies + 1, fightEnemies
+	s.teamFight = ChargeRules.IsTeamFight(s.fightOurs, s.fightEnemies)
+	s.burstFrom = s.hitBy or 0
+	if not s.teamFight then
+		return burstDamage
+	end
+	for _, enemyHero in ipairs(others) do
+		if
+			enemyHero:CanBeSeen()
+			and GetUnitToLocationDistance(enemyHero, allyLoc) <= ChargeRules.FIGHT_BURST_RADIUS
+		then
+			burstDamage = burstDamage
+				+ (enemyHero:GetEstimatedDamageToTarget(true, ally, ChargeRules.BURST_WINDOW, DAMAGE_TYPE_ALL) or 0)
+			s.burstFrom = s.burstFrom + 1
+		end
+	end
+	return burstDamage
+end
 -- the travel-time limit the skip line prints: the save's, the fight's, none (0) for a near charge
 local function etaLimit(kind)
 	if kind == "save" then
@@ -871,7 +897,7 @@ local function logFarSkip(why, kind, ally, target, s)
 		lastFarSkipWhy, lastFarSkipLog = key, DotaTime()
 	end
 	print(string.format(
-		"[SHy-SB] t=%.0f spirit_breaker charge-skip why=%s kind=%s ally=%s target=%s eta=%.1f limit=%d dist=%d ours=%d enemies=%d hit=%s hitBy=%d allyHp=%.2f hp=%.2f ttd=%.1f burst=%.1f",
+		"[SHy-SB] t=%.0f spirit_breaker charge-skip why=%s kind=%s ally=%s target=%s eta=%.1f limit=%d dist=%d ours=%d enemies=%d hit=%s hitBy=%d allyHp=%.2f hp=%.2f ttd=%.1f burst=%.1f fight=%d/%d burstFrom=%d",
 		DotaTime(),
 		why,
 		kind,
@@ -888,7 +914,11 @@ local function logFarSkip(why, kind, ally, target, s)
 		s.selfHp or -1,
 		-- #136 game 106: the start margin's inputs (-1: not read)
 		(s.allyHp ~= nil and s.lossRate ~= nil) and math.min(ChargeRules.TimeToDie(s.allyHp, s.lossRate), 99) or -1,
-		s.burstTtd ~= nil and math.min(s.burstTtd, 99) or -1
+		s.burstTtd ~= nil and math.min(s.burstTtd, 99) or -1,
+		-- #136 game 107: the team fight around the ally (ours/enemies there) and the heroes in the burst read
+		s.fightOurs or -1,
+		s.fightEnemies or -1,
+		s.burstFrom or -1
 	))
 end
 local function logFarCharge(kind, ally, target, s, ttd)
@@ -907,29 +937,31 @@ local function logFarCharge(kind, ally, target, s, ttd)
 		ms = s.ms,
 		bonus = s.bonus,
 	}
-	print(
-		string.format(
-			"[SHy-SB] t=%.0f spirit_breaker charge why=%s ally=%s target=%s eta=%.1f ours=%d enemies=%d down=%d dist=%d ttd=%.1f hitBy=%d hit=%s away=%s hp=%.2f ms=%d bonus=%d allyHp=%.2f burst=%.1f",
-			DotaTime(),
-			kind,
-			shortName(ally),
-			shortName(target),
-			s.eta,
-			s.allies + 1,
-			s.enemies,
-			s.enemies - s.allies - 1,
-			s.dist,
-			math.min(ttd or 99, 99),
-			s.hitBy or 0,
-			s.hit and "yes" or "no",
-			s.away and "yes" or "no",
-			s.selfHp,
-			s.ms or 0,
-			s.bonus or 0,
-			s.allyHpRatio or -1,
-			s.burstTtd ~= nil and math.min(s.burstTtd, 99) or -1
-		)
-	)
+	print(string.format(
+		"[SHy-SB] t=%.0f spirit_breaker charge why=%s ally=%s target=%s eta=%.1f ours=%d enemies=%d down=%d dist=%d ttd=%.1f hitBy=%d hit=%s away=%s hp=%.2f ms=%d bonus=%d allyHp=%.2f burst=%.1f fight=%d/%d burstFrom=%d",
+		DotaTime(),
+		kind,
+		shortName(ally),
+		shortName(target),
+		s.eta,
+		s.allies + 1,
+		s.enemies,
+		s.enemies - s.allies - 1,
+		s.dist,
+		math.min(ttd or 99, 99),
+		s.hitBy or 0,
+		s.hit and "yes" or "no",
+		s.away and "yes" or "no",
+		s.selfHp,
+		s.ms or 0,
+		s.bonus or 0,
+		s.allyHpRatio or -1,
+		s.burstTtd ~= nil and math.min(s.burstTtd, 99) or -1,
+		-- #136 game 107: the team fight around the ally (ours/enemies there) and the heroes in the burst read
+		s.fightOurs or -1,
+		s.fightEnemies or -1,
+		s.burstFrom or -1
+	))
 end
 -- Is he being hit, and does a charge onto target head away from the enemy heroes hitting him (ChargeRules.IsAway)?
 -- Attackers: the enemy heroes near him that damaged him in the last 1.5s (unseen ones can't be placed: not away).
@@ -1068,6 +1100,8 @@ function X.ConsiderFarCharge()
 			local hitBy, target, targetScore = 0, nil, nil
 			-- #136 game 106: the attackers' estimated damage (ChargeRules.BurstTtd, read with 3+ on the ally)
 			local burstDamage = 0
+			-- #136 game 107: the enemy heroes there not hitting the ally (fightBurst counts them in a team fight)
+			local others = {}
 			for _, enemyHero in pairs(enemiesThere) do
 				local hits = enemyHero:GetAttackTarget() == ally or ally:WasRecentlyDamagedByHero(enemyHero, 1.5)
 				if hits then
@@ -1083,6 +1117,8 @@ function X.ConsiderFarCharge()
 								) or 0
 							)
 					end
+				else
+					others[#others + 1] = enemyHero
 				end
 				if canChargeHero(enemyHero) then
 					local score = ChargeRules.TargetScore({
@@ -1112,8 +1148,10 @@ function X.ConsiderFarCharge()
 					allyHp = ally:GetHealth(),
 					allyHpRatio = Fu.GetHP(ally),
 					lossRate = ChargeRules.LossRate(samples, now, ally:GetHealth()),
-					burstTtd = ChargeRules.BurstTtd(ally:GetHealth(), burstDamage),
+					-- #136 game 107 t=375: hit while under 0.65 HP (ChargeRules why=hit-low)
+					hitRecent = bot:WasRecentlyDamagedByAnyHero(ChargeRules.ENGAGE_HIT_WINDOW),
 				}
+				s.burstTtd = ChargeRules.BurstTtd(ally:GetHealth(), fightBurst(s, ally, others, burstDamage))
 				s.eta, s.ms, s.bonus = chargeEta(s.dist)
 				local why
 				if target == nil then
@@ -1233,6 +1271,8 @@ function X.ConsiderPeelCharge()
 			local candidates, hitBy = {}, 0
 			-- #136 game 106: the attackers' estimated damage (ChargeRules.BurstTtd, read with 3+ on the ally)
 			local burstDamage = 0
+			-- #136 game 107: the enemy heroes near the ally not hitting it (fightBurst counts them in a team fight)
+			local others = {}
 			for _, enemyHero in pairs(Fu.GetEnemiesNearLoc(ally:GetLocation(), 1200)) do
 				local hits = enemyHero:GetAttackTarget() == ally or ally:WasRecentlyDamagedByHero(enemyHero, 1.5)
 				local damage = 0
@@ -1247,6 +1287,8 @@ function X.ConsiderPeelCharge()
 						) or 0
 						burstDamage = burstDamage + damage
 					end
+				else
+					others[#others + 1] = enemyHero
 				end
 				if canChargeHero(enemyHero) then
 					candidates[#candidates + 1] = {
@@ -1282,8 +1324,10 @@ function X.ConsiderPeelCharge()
 						allyHp = ally:GetHealth(),
 						allyHpRatio = Fu.GetHP(ally),
 						lossRate = ChargeRules.LossRate(allyHpSamples[ally:GetPlayerID()] or {}, now, ally:GetHealth()),
-						burstTtd = ChargeRules.BurstTtd(ally:GetHealth(), burstDamage),
+						-- #136 game 107 t=375: hit while under 0.65 HP (ChargeRules why=hit-low)
+						hitRecent = bot:WasRecentlyDamagedByAnyHero(ChargeRules.ENGAGE_HIT_WINDOW),
 					}
+					s.burstTtd = ChargeRules.BurstTtd(ally:GetHealth(), fightBurst(s, ally, others, burstDamage))
 					s.allies, s.enemies = landingCounts(probe:GetLocation())
 					s.eta, s.ms, s.bonus = chargeEta(s.dist)
 					s.tower = standingEnemyTowerAt(probe:GetLocation()) ~= nil
