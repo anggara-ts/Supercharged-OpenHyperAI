@@ -374,7 +374,9 @@ local function installTeamInfo(Fu)
 		local enemies = Fu.GetEnemyList(bot, radius)
 		return #enemies
 	end
-	function Fu.GetLastSeenEnemiesNearLoc(location, radius)
+	-- maxAge: seconds since the hero was last seen (default 5).
+	function Fu.GetLastSeenEnemiesNearLoc(location, radius, maxAge)
+		maxAge = maxAge or 5.0
 		local enemies = {}
 		for _, playerId in pairs(GetTeamPlayers(GetOpposingTeam())) do
 			if IsHeroAlive(playerId) then
@@ -384,7 +386,7 @@ local function installTeamInfo(Fu)
 					if
 						lastSeen ~= nil
 						and Fu.GetLocationToLocationDistance(location, lastSeen.location) <= radius
-						and lastSeen.time_since_seen < 5.0
+						and lastSeen.time_since_seen < maxAge
 					then
 						table.insert(enemies, playerId)
 					end

@@ -2021,6 +2021,8 @@ local function ConsiderItems()
 						-- #53: the last defend TP (lane, time) for DefendLaneRules.DefendTpBlock, stamped at the cast.
 						if string.find(tostring(castReason), "前往守塔", 1, true) ~= nil then
 							bot._defendTpLane, bot._defendTpAt = bot._defendTpCandidateLane, DotaTime()
+							-- #328: where the defend TP lands, once per TP.
+							Usage.LogDefendTpAim()
 						end
 					end
 					Usage.SetUseItem(item, target, castType)
@@ -6739,14 +6741,56 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		end
 		if fountainTpLocation ~= nil and GetUnitToLocationDistance(bot, fountainTpLocation) > 3500 then
 			local laneLabels = { [LANE_TOP] = "top", [LANE_MID] = "mid", [LANE_BOT] = "bot" }
-			local enemiesAtFront = Fu.GetLastSeenEnemiesNearLoc(fountainTpLocation, 1600)
+			-- #328, game 101 (Lina t=1145, a fountain TP out into 4): heroes last seen up to 10s ago count.
+			local seenAge = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules").LAST_SEEN_AGE
+			local enemiesAtFront = Fu.GetLastSeenEnemiesNearLoc(fountainTpLocation, 1600, seenAge)
 			local alliesAtFront = Fu.GetAlliesNearLoc(fountainTpLocation, 1600)
 			if #enemiesAtFront <= 1 or #alliesAtFront >= #enemiesAtFront then
 				return BOT_ACTION_DESIRE_HIGH, fountainTpLocation, castType, "fountain TP out"
 			end
 			local saferLaneFront = GetLaneFrontLocation(GetTeam(), lane, -1500)
 			if GetUnitToLocationDistance(bot, saferLaneFront) > 3500 then
-				return BOT_ACTION_DESIRE_HIGH, saferLaneFront, castType, "fountain TP safe"
+				-- #317, game 100 t=2902: the safe spot is counted too (TpHoldRules.FountainSafeHold); Lina landed there
+				-- alone against 4 in the Dire base. A hold falls through to the TP reasons below, as a skipped spot
+				-- did before.
+				-- #328 item 6 (game 101 t=1406, Earth Spirit): an outnumbered front holds the safe spot too.
+				local enemiesAtSafe = #Fu.GetLastSeenEnemiesNearLoc(saferLaneFront, 1600, seenAge)
+				local alliesAtSafe = #Fu.GetAlliesNearLoc(saferLaneFront, 1600)
+				local holdSafe = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules").FountainSafeHold(
+					enemiesAtSafe,
+					alliesAtSafe,
+					#enemiesAtFront,
+					#alliesAtFront
+				)
+				if
+					DotaTime() >= (bot._fountainSafeLogAt or -999)
+					or holdSafe ~= bot._fountainSafeLast and DotaTime() >= (bot._fountainSafeChangeLogAt or -999)
+				then
+					bot._fountainSafeLogAt = DotaTime() + 5
+					bot._fountainSafeChangeLogAt = DotaTime() + 1
+					bot._fountainSafeLast = holdSafe
+					pcall(
+						print,
+						string.format(
+							"[SHy-TP] t=%.0f %s fountain-tp-safe %s lane=%s land=%.0f,%.0f enemies=%d allies=%d front=%.0f,%.0f frontEnemies=%d frontAllies=%d",
+							DotaTime(),
+							(string.gsub(botName, "npc_dota_hero_", "")),
+							holdSafe and "hold" or "go",
+							tostring(laneLabels[lane] or lane),
+							saferLaneFront.x,
+							saferLaneFront.y,
+							enemiesAtSafe,
+							alliesAtSafe,
+							fountainTpLocation.x,
+							fountainTpLocation.y,
+							#enemiesAtFront,
+							#alliesAtFront
+						)
+					)
+				end
+				if not holdSafe then
+					return BOT_ACTION_DESIRE_HIGH, saferLaneFront, castType, "fountain TP safe"
+				end
 			end
 		end
 	end
@@ -7307,6 +7351,8 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			#enemyHeroes == 0
 			and teamFightLocation ~= nil
 			and GetUnitToLocationDistance(bot, teamFightLocation) > tpDistance - 1200
+			-- #328 (game 105 fix), 29:33: no TP into a fight of fewer of ours than enemy heroes (Usage.TpFightLost).
+			and not Usage.TpFightLost(teamFightLocation, hasTravelBoots)
 		then
 			if hasTravelBoots then
 				castReason = "飞鞋支援团战距离:" .. GetUnitToLocationDistance(bot, teamFightLocation)
@@ -7491,7 +7537,274 @@ end
 -- - a lone TP into 3+ enemy heroes waits until 2 allies are there or teleporting there (Night
 --   Stalker t=1449 "go to the teamfight", the moment Meepo died there).
 -- TPs to the fountain (retreat) are never held.
-local function TpHoldReason(target)
+-- The lone-TP count at a TP target: enemy heroes last seen within 1800 (radius: a wider count, see
+-- TpHoldRules.BASE_COUNT_RADIUS), and our heroes there or teleporting there (within 2500, or the wider radius), the bot
+-- not counted.
+function Usage.TpHoldCount(target, radius)
+	radius = radius or 1800
+	-- #328, game 101 t=1744: heroes last seen up to TpHoldRules.LAST_SEEN_AGE (10s) ago count too.
+	local enemies = #Fu.GetLastSeenEnemiesNearLoc(
+		target,
+		radius,
+		require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules").LAST_SEEN_AGE
+	)
+	local allies = 0
+	if enemies < 3 then
+		return enemies, allies
+	end
+	for _, ally in ipairs(Fu.GetAlliesNearLoc(target, radius)) do
+		if ally ~= bot then
+			allies = allies + 1
+		end
+	end
+	for _, playerId in ipairs(Fu.Utils.GetAllyIdsInTpToLocation(target, math.max(2500, radius))) do
+		if playerId ~= bot:GetPlayerID() then
+			allies = allies + 1
+		end
+	end
+	return enemies, allies
+end
+-- #328 (game 105 fix): the count at a team fight. Our living heroes within TpHoldRules.FIGHT_RADIUS and those
+-- teleporting to within FIGHT_TP_RADIUS (the bot not counted), and enemy heroes seen within FIGHT_RADIUS in the last
+-- TpHoldRules.LAST_SEEN_AGE seconds. Returns allies, enemies. (Not Usage.TpHoldCount: it counts no allies under 3
+-- enemies.)
+function Usage.TpFightCount(location)
+	local TpHoldRules = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules")
+	local enemies = #Fu.GetLastSeenEnemiesNearLoc(location, TpHoldRules.FIGHT_RADIUS, TpHoldRules.LAST_SEEN_AGE)
+	local allies = 0
+	for _, ally in ipairs(Fu.GetAlliesNearLoc(location, TpHoldRules.FIGHT_RADIUS)) do
+		if ally ~= bot then
+			allies = allies + 1
+		end
+	end
+	for _, playerId in ipairs(Fu.Utils.GetAllyIdsInTpToLocation(location, TpHoldRules.FIGHT_TP_RADIUS)) do
+		if playerId ~= bot:GetPlayerID() then
+			allies = allies + 1
+		end
+	end
+	return allies, enemies
+end
+-- #328 (game 105 fix), 29:33: Spirit Breaker TP'd about 11200 to a fight of 2 of ours against 5 and landed into the
+-- five. The team-fight TP (支援团战) does not go while fewer of ours are at the fight than enemy heroes there
+-- (TpHoldRules.FightTpSkip). One that goes is stamped (bot._fightTpAt, _fightTpX/Y) for the channel watcher
+-- (Usage.WatchFightTp). [SHy-TP] tp-skip why=fight-lost / tp-fight-go, at most every 3s.
+function Usage.TpFightLost(location, boots)
+	local TpHoldRules = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules")
+	local allies, enemies = Usage.TpFightCount(location)
+	local lost = TpHoldRules.FightTpSkip(allies, enemies)
+	local now = DotaTime()
+	if now >= (bot._fightTpLogAt or -999) then
+		bot._fightTpLogAt = now + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-TP] t=%.0f %s %s allies=%d enemies=%d dist=%d fight=%.0f,%.0f boots=%s",
+				now,
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				lost and "tp-skip why=fight-lost" or "tp-fight-go",
+				allies,
+				enemies,
+				math.floor(GetUnitToLocationDistance(bot, location)),
+				location.x,
+				location.y,
+				tostring(boots)
+			)
+		)
+	end
+	if not lost then
+		bot._fightTpAt, bot._fightTpX, bot._fightTpY = now, location.x, location.y
+	end
+	return lost
+end
+-- #328 (game 105 fix): the team-fight TP's channel. Spirit Breaker's channel ran on while Templar Assassin (29:34) and
+-- Huskar (29:36) died at the fight. While the bot channels its TP to the stamped fight (its own incoming teleport lands
+-- within TpHoldRules.FIGHT_TP_RADIUS of it), the fight is counted every 0.2s, and a lost fight (TpHoldRules.FightTpCancel)
+-- cancels the TP with a move order toward our fountain. Runs from ItemUsageThink before its gates (the item rules are
+-- off while channelling) and returns at once without a live stamp. [SHy-TP] tp-cancel why=fight-lost once per TP, then
+-- tp-cancel-result stopped=yes|no 0.5s later (whether the order ended the channel: unverified for a bot's TP;
+-- fightDist= tells a cancel, far from the fight, from a channel that ended by landing there). A
+-- channel to the fight without the bot's own incoming teleport prints tp-watch why=no-incoming once.
+function Usage.WatchFightTp()
+	local stampAt = bot._fightTpAt
+	if stampAt == nil then
+		return
+	end
+	local now = DotaTime()
+	if bot._fightTpCancelAt ~= nil then
+		if now - bot._fightTpCancelAt >= 0.5 or now < bot._fightTpCancelAt then
+			pcall(
+				print,
+				string.format(
+					"[SHy-TP] t=%.0f %s tp-cancel-result stopped=%s after=%.1f fightDist=%d hp=%.2f",
+					now,
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					bot:HasModifier("modifier_teleporting") and "no" or "yes",
+					now - bot._fightTpCancelAt,
+					math.floor(GetUnitToLocationDistance(bot, Vector(bot._fightTpX or 0, bot._fightTpY or 0, 0))),
+					Fu.GetHP(bot)
+				)
+			)
+			bot._fightTpAt, bot._fightTpCancelAt, bot._fightTpNoIncoming = nil, nil, nil
+		end
+		return
+	end
+	local TpHoldRules = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules")
+	if now < stampAt or now - stampAt > TpHoldRules.FIGHT_TP_WATCH or not bot:IsAlive() then
+		bot._fightTpAt, bot._fightTpNoIncoming = nil, nil
+		return
+	end
+	if not bot:HasModifier("modifier_teleporting") or now < (bot._fightTpCheckAt or -999) then
+		return
+	end
+	bot._fightTpCheckAt = now + 0.2
+	local fight = Vector(bot._fightTpX, bot._fightTpY, 0)
+	local landing = nil
+	for _, teleport in ipairs(GetIncomingTeleports() or {}) do
+		if teleport ~= nil and teleport.playerid == bot:GetPlayerID() then
+			landing = teleport.location
+			break
+		end
+	end
+	if landing == nil then
+		if not bot._fightTpNoIncoming then
+			bot._fightTpNoIncoming = true
+			pcall(
+				print,
+				string.format(
+					"[SHy-TP] t=%.0f %s tp-watch why=no-incoming age=%.1f",
+					now,
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					now - stampAt
+				)
+			)
+		end
+		return
+	end
+	if Fu.GetLocationToLocationDistance(landing, fight) > TpHoldRules.FIGHT_TP_RADIUS then
+		-- Another TP (not the one to the fight): nothing to watch.
+		bot._fightTpAt, bot._fightTpNoIncoming = nil, nil
+		return
+	end
+	local allies, enemies = Usage.TpFightCount(fight)
+	if not TpHoldRules.FightTpCancel(allies, enemies) then
+		return
+	end
+	local here = bot:GetLocation()
+	local home = Fu.GetTeamFountain()
+	bot:Action_MoveToLocation(here + (home - here):Normalized() * 300)
+	bot._fightTpCancelAt = now
+	pcall(
+		print,
+		string.format(
+			"[SHy-TP] t=%.0f %s tp-cancel why=fight-lost allies=%d enemies=%d age=%.1f land=%.0f,%.0f hp=%.2f",
+			now,
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			allies,
+			enemies,
+			now - stampAt,
+			landing.x,
+			landing.y,
+			Fu.GetHP(bot)
+		)
+	)
+end
+-- The landing of a defend TP (#328, maintainer decision, game 101): behind the lane's defended tower, away from the
+-- enemy heroes seen near it, or toward our fountain (TpHoldRules.DefendAim). The click is not the lane front any more,
+-- so the TP no longer lands between the tower and the wave. Returns the landing (a Vector) and the pick, or nil when
+-- the lane has no tower left (the click stays). The [SHy-TP] tp-aim why=defend line is kept on the bot and printed
+-- at the cast (Usage.LogDefendTpAim), once per TP.
+function Usage.DefendTpAim(laneLabel, target)
+	local TpHoldRules = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules")
+	local laneIds = { top = LANE_TOP, mid = LANE_MID, bot = LANE_BOT }
+	local towerIds = {
+		top = { TOWER_TOP_1, TOWER_TOP_2, TOWER_TOP_3 },
+		mid = { TOWER_MID_1, TOWER_MID_2, TOWER_MID_3 },
+		bot = { TOWER_BOT_1, TOWER_BOT_2, TOWER_BOT_3 },
+	}
+	local towers = {}
+	for index, towerId in ipairs(towerIds[laneLabel] or {}) do
+		local tower = GetTower(team, towerId)
+		if tower ~= nil and tower:IsAlive() then
+			local location = tower:GetLocation()
+			towers[#towers + 1] = { tier = index, x = location.x, y = location.y }
+		end
+	end
+	-- No lane tower left: the base towers (the T4s) are what the lane defends.
+	if #towers == 0 then
+		for _, towerId in ipairs({ TOWER_BASE_1, TOWER_BASE_2 }) do
+			local tower = GetTower(team, towerId)
+			if tower ~= nil and tower:IsAlive() then
+				local location = tower:GetLocation()
+				towers[#towers + 1] = { tier = 4, x = location.x, y = location.y }
+			end
+		end
+	end
+	if #towers == 0 then
+		return nil, nil
+	end
+	local maxAge = TpHoldRules.LAST_SEEN_AGE
+	local enemies = {}
+	for _, playerId in pairs(GetTeamPlayers(GetOpposingTeam())) do
+		if IsHeroAlive(playerId) then
+			local info = GetHeroLastSeenInfo(playerId)
+			local lastSeen = info ~= nil and info[1] or nil
+			if lastSeen ~= nil and lastSeen.location ~= nil and lastSeen.time_since_seen < maxAge then
+				enemies[#enemies + 1] = { x = lastSeen.location.x, y = lastSeen.location.y }
+			end
+		end
+	end
+	local laneId = laneIds[laneLabel]
+	local enemyFront = laneId ~= nil and GetLaneFrontLocation(GetOpposingTeam(), laneId, 0) or nil
+	local fountainLoc = Fu.GetTeamFountain()
+	local z = target ~= nil and target.z or 0
+	local pick, tried = TpHoldRules.DefendAim(
+		towers,
+		{ x = fountainLoc.x, y = fountainLoc.y },
+		enemyFront ~= nil and { x = enemyFront.x, y = enemyFront.y } or nil,
+		enemies,
+		function(x, y, radius)
+			local spot = Vector(x, y, z)
+			local alliesThere = 0
+			for _, ally in ipairs(Fu.GetAlliesNearLoc(spot, radius)) do
+				if ally ~= bot then
+					alliesThere = alliesThere + 1
+				end
+			end
+			return #Fu.GetLastSeenEnemiesNearLoc(spot, radius, maxAge), alliesThere
+		end
+	)
+	if pick == nil then
+		return nil, nil
+	end
+	-- front= is the landing's distance to the enemy front minus the tower's: above 0 = the landing is on the far side
+	-- of the tower from the wave (the in-game check).
+	bot._defendTpAimLine = string.format(
+		"[SHy-TP] t=%%.0f %s tp-aim why=defend side=%s tower=t%d enemies=%d land=%.0f,%.0f landEnemies=%d landAllies=%d pick=%s front=%.0f tried=%s",
+		(string.gsub(botName, "npc_dota_hero_", "")),
+		pick.side,
+		pick.tier,
+		pick.near,
+		pick.landX,
+		pick.landY,
+		pick.enemies,
+		pick.allies,
+		pick.why,
+		pick.towerFront >= 0 and pick.landFront - pick.towerFront or 0,
+		tostring(tried)
+	)
+	bot._defendTpAimAt = DotaTime()
+	return Vector(pick.landX, pick.landY, z), pick
+end
+-- Prints the defend TP's tp-aim line at the cast (once per TP; ItemUsageThink's TP cast).
+function Usage.LogDefendTpAim()
+	if bot._defendTpAimLine ~= nil and DotaTime() - (bot._defendTpAimAt or -999) <= 2 then
+		pcall(print, string.format(bot._defendTpAimLine, DotaTime()))
+	end
+	bot._defendTpAimLine = nil
+end
+-- countRadius: the lone-into count's radius (nil: 1800; a base defend TP passes TpHoldRules.BASE_COUNT_RADIUS and its
+-- holds read why=base-lone-into-N).
+local function TpHoldReason(target, countRadius)
 	local ok, targetX, targetY = pcall(function()
 		return target.x, target.y
 	end)
@@ -7502,7 +7815,28 @@ local function TpHoldReason(target)
 	if Fu.GetLocationToLocationDistance(target, Fu.GetTeamFountain()) <= 2500 then
 		return nil
 	end
+	-- #317: a lone-into hold is kept for 3s on the same spot (TpHoldRules.Sticky), renewed while a fresh count there
+	-- is still lone (TpHoldRules.StickyNext). The why says which: "+renew" (counted lone again) or "+kept" (not lone
+	-- now, the hold runs out at its old time).
+	local TpHoldRules = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules")
+	local holdPrefix = (countRadius or 1800) > 1800 and "base-lone-into-" or "lone-into-"
 	local ancient = GetAncient(team)
+	local ancientDying = ancient ~= nil
+		and Fu.GetHP(ancient) < 0.4
+		and Fu.GetLocationToLocationDistance(target, ancient:GetLocation()) <= 2500
+	if ancientDying then
+		bot._tpHoldUntil = nil
+	end
+	if TpHoldRules.Sticky(now, bot._tpHoldUntil, bot._tpHoldX, bot._tpHoldY, targetX, targetY) then
+		local enemiesNow, alliesNow = Usage.TpHoldCount(target, countRadius)
+		local renewed
+		bot._tpHoldUntil, renewed =
+			TpHoldRules.StickyNext(now, bot._tpHoldUntil, TpHoldRules.Lone(enemiesNow, alliesNow))
+		if renewed then
+			bot._tpHoldWhy = holdPrefix .. enemiesNow
+		end
+		return (bot._tpHoldWhy or "sticky") .. (renewed and "+renew" or "+kept"), enemiesNow, alliesNow
+	end
 	local states = Fu.Utils.GameStates
 	local siege = states ~= nil and states.baseSiege or nil
 	if
@@ -7517,26 +7851,25 @@ local function TpHoldReason(target)
 		if Fu.GetLocationToLocationDistance(target, bot._defendGroupUpPoint) > 2000 then
 			return "group-up", -1, -1
 		end
-		return nil
-	end
-	local enemies = #Fu.GetLastSeenEnemiesNearLoc(target, 1800)
-	if enemies >= 3 then
-		local allies = 0
-		for _, ally in ipairs(Fu.GetAlliesNearLoc(target, 1800)) do
+		-- #328, game 102 t=1189: a TP near the group point skipped the lone-into count below, and Huskar (grouped=1)
+		-- landed alone next to 3 enemy heroes at the bottom T3. It goes without the count only once 2 of ours stand at
+		-- the point.
+		local alliesAtPoint = 0
+		for _, ally in ipairs(Fu.GetAlliesNearLoc(bot._defendGroupUpPoint, TpHoldRules.GROUP_UP_RADIUS)) do
 			if ally ~= bot then
-				allies = allies + 1
+				alliesAtPoint = alliesAtPoint + 1
 			end
 		end
-		for _, playerId in ipairs(Fu.Utils.GetAllyIdsInTpToLocation(target, 2500)) do
-			if playerId ~= bot:GetPlayerID() then
-				allies = allies + 1
-			end
+		if alliesAtPoint >= TpHoldRules.GROUP_UP_ALLIES then
+			return nil
 		end
-		local ancientDying = ancient ~= nil
-			and Fu.GetHP(ancient) < 0.4
-			and Fu.GetLocationToLocationDistance(target, ancient:GetLocation()) <= 2500
-		if allies < 2 and not ancientDying then
-			return "lone-into-" .. enemies, enemies, allies
+	end
+	local enemies, allies = Usage.TpHoldCount(target, countRadius)
+	if enemies >= 3 then
+		if TpHoldRules.Lone(enemies, allies) and not ancientDying then
+			bot._tpHoldUntil, bot._tpHoldX, bot._tpHoldY = now + TpHoldRules.STICKY_SECONDS, targetX, targetY
+			bot._tpHoldWhy, bot._tpHoldEnemies, bot._tpHoldAllies = holdPrefix .. enemies, enemies, allies
+			return holdPrefix .. enemies, enemies, allies
 		end
 	end
 	return nil
@@ -7548,12 +7881,178 @@ do
 		if desire == nil or desire <= 0 or target == nil then
 			return desire, target, castType, castReason
 		end
-		local why, enemies, allies = Usage.TpTimed("tp:hold", TpHoldReason, target)
+		local TpHoldRules = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules")
+		local defendLane = TpHoldRules.DefendLane(castReason)
+		-- #328 (maintainer decision, game 101): every defend TP lands behind the defended tower, or on its side away
+		-- from the enemy heroes (Usage.DefendTpAim); the holds below count that landing. Backup-ally (支援队友) and
+		-- team-fight (支援团战) TPs keep their click next to the ally. A landing the bot can walk to is no TP.
+		local aimTier = nil
+		if defendLane ~= nil then
+			local landing, aimPick = Usage.DefendTpAim(defendLane, target)
+			if landing ~= nil then
+				if GetUnitToLocationDistance(bot, landing) < TpHoldRules.DEFEND_WALK then
+					bot._defendTpAimLine = nil
+					if DotaTime() >= (bot._defendTpWalkLogAt or -999) then
+						bot._defendTpWalkLogAt = DotaTime() + 5
+						pcall(
+							print,
+							string.format(
+								"[SHy-TP] t=%.0f %s tp-aim-walk why=near lane=%s land=%.0f,%.0f dist=%d",
+								DotaTime(),
+								(string.gsub(botName, "npc_dota_hero_", "")),
+								defendLane,
+								landing.x,
+								landing.y,
+								math.floor(GetUnitToLocationDistance(bot, landing))
+							)
+						)
+					end
+					return BOT_ACTION_DESIRE_NONE
+				end
+				target = landing
+				aimTier = aimPick ~= nil and aimPick.tier or nil
+				-- #328, game 102 t=1189: Huskar at hp 0.59 TP'd to the bottom T3 with 3 enemy heroes at it and none of
+				-- ours, and died 7s later. Below TpHoldRules.DEFEND_LOW_HP the defend TP waits while 3+ enemy heroes are
+				-- counted at the tower and fewer of ours (not when our Ancient under 40% is there).
+				if aimPick ~= nil then
+					local towerLoc = Vector(aimPick.x, aimPick.y, target.z or 0)
+					local towerEnemies, towerAllies = Usage.TpHoldCount(towerLoc)
+					local ancient = GetAncient(team)
+					local ancientDying = ancient ~= nil
+						and Fu.GetHP(ancient) < 0.4
+						and Fu.GetLocationToLocationDistance(towerLoc, ancient:GetLocation()) <= 2500
+					local hpNow = Fu.GetHP(bot)
+					if not ancientDying and TpHoldRules.DefendLowHp(hpNow, towerEnemies, towerAllies) then
+						bot._defendTpAimLine = nil
+						if DotaTime() >= (bot._tpLowHpLogAt or -999) then
+							bot._tpLowHpLogAt = DotaTime() + 3
+							pcall(
+								print,
+								string.format(
+									"[SHy-TP] t=%.0f %s tp-hold why=low-hp-defend lane=%s tower=t%d hp=%.2f enemies=%d allies=%d",
+									DotaTime(),
+									(string.gsub(botName, "npc_dota_hero_", "")),
+									defendLane,
+									aimPick.tier,
+									hpNow,
+									towerEnemies,
+									towerAllies
+								)
+							)
+						end
+						return BOT_ACTION_DESIRE_NONE
+					end
+				end
+			end
+		end
+		-- #328 (game 103 fix), 34:49: Spirit Breaker and Huskar TP'd behind the top T4 reading 0 enemy heroes within 1800;
+		-- the five Radiant heroes stood about 2400 away and reached the landing 4s later (both dead by 34:59). A defend TP
+		-- behind a T3 or a T4 (the base) counts within TpHoldRules.BASE_COUNT_RADIUS: enemy heroes seen in the last 10s,
+		-- and ours there or teleporting there.
+		local countRadius = nil
+		if defendLane ~= nil and (aimTier or 0) >= 3 then
+			countRadius = TpHoldRules.BASE_COUNT_RADIUS
+		end
+		local why, enemies, allies = Usage.TpTimed("tp:hold", TpHoldReason, target, countRadius)
 		if why == nil then
 			return desire, target, castType, castReason
 		end
-		if DotaTime() >= (bot._tpHoldLogAt or -999) then
+		-- #317: a held defend TP aims 700 behind the lane's outermost tower whose landing is clear (TpHoldRules.PickAim),
+		-- the tier 3 last. Logs [SHy-TP] tp-aim, then tp-retarget.
+		-- A base hold (base-lone-into) is not moved to another tower: the lane's T3 landing is the one just counted.
+		if defendLane ~= nil and countRadius == nil and string.find(tostring(why), "lone-into", 1, true) ~= nil then
+			local towerIds = {
+				top = { TOWER_TOP_1, TOWER_TOP_2, TOWER_TOP_3 },
+				mid = { TOWER_MID_1, TOWER_MID_2, TOWER_MID_3 },
+				bot = { TOWER_BOT_1, TOWER_BOT_2, TOWER_BOT_3 },
+			}
+			local fountainLoc = Fu.GetTeamFountain()
+			local towers = {}
+			for index, towerId in ipairs(towerIds[defendLane] or {}) do
+				local tower = GetTower(team, towerId)
+				if tower ~= nil and tower:IsAlive() then
+					local location = tower:GetLocation()
+					towers[#towers + 1] = { tier = index, x = location.x, y = location.y }
+				end
+			end
+			local z = target.z or 0
+			-- #328: the target is already behind a tower (Usage.DefendTpAim), so "farther out" is measured from the enemy
+			-- front, not from the target (which would skip the tower it is behind).
+			local laneIds = { top = LANE_TOP, mid = LANE_MID, bot = LANE_BOT }
+			local enemyFront = laneIds[defendLane] ~= nil
+					and GetLaneFrontLocation(GetOpposingTeam(), laneIds[defendLane], 0)
+				or target
+			local pick, tried = TpHoldRules.PickAim(
+				towers,
+				{ x = fountainLoc.x, y = fountainLoc.y },
+				Fu.GetLocationToLocationDistance(enemyFront, fountainLoc),
+				function(x, y, radius)
+					local spot = Vector(x, y, z)
+					local alliesThere = 0
+					for _, ally in ipairs(Fu.GetAlliesNearLoc(spot, radius)) do
+						if ally ~= bot then
+							alliesThere = alliesThere + 1
+						end
+					end
+					return #Fu.GetLastSeenEnemiesNearLoc(spot, radius, TpHoldRules.LAST_SEEN_AGE), alliesThere
+				end
+			)
+			if DotaTime() >= (bot._tpAimLogAt or -999) then
+				bot._tpAimLogAt = DotaTime() + 3
+				pcall(
+					print,
+					string.format(
+						"[SHy-TP] t=%.0f %s tp-aim tower=%s side=behind land=%s enemies1200=%s allies=%s pick=%s why=%s tried=%s",
+						DotaTime(),
+						(string.gsub(botName, "npc_dota_hero_", "")),
+						pick and ("t" .. pick.tier) or "-",
+						pick and string.format("%.0f,%.0f", pick.landX, pick.landY) or "-",
+						pick and tostring(pick.enemies) or "-",
+						pick and tostring(pick.allies) or "-",
+						pick and ("t" .. pick.tier) or "hold",
+						pick and pick.why or "all-covered",
+						tostring(tried)
+					)
+				)
+			end
+			if pick ~= nil then
+				local landing = Vector(pick.landX, pick.landY, z)
+				-- Once per 3s, or when the tier changes (it printed every think).
+				if DotaTime() >= (bot._tpRetargetLogAt or -999) or pick.tier ~= bot._tpRetargetTier then
+					bot._tpRetargetLogAt = DotaTime() + 3
+					bot._tpRetargetTier = pick.tier
+					pcall(
+						print,
+						string.format(
+							"[SHy-TP] t=%.0f %s tp-retarget why=%s reason=%s tier=%d from=%.0f,%.0f to=%.0f,%.0f enemies=%d allies=%d",
+							DotaTime(),
+							(string.gsub(botName, "npc_dota_hero_", "")),
+							why,
+							tostring(castReason),
+							pick.tier,
+							target.x,
+							target.y,
+							landing.x,
+							landing.y,
+							enemies,
+							allies
+						)
+					)
+				end
+				-- The held aim replaced the defend aim: its tp-aim / tp-retarget lines tell the landing.
+				bot._defendTpAimLine = nil
+				return desire, landing, castType, tostring(castReason) .. ":t" .. pick.tier
+			end
+		end
+		-- Every 5s, or when the why changes (at most once a second): game 100 t=2534-2537, a hold set inside the 5s
+		-- went unlogged.
+		if
+			DotaTime() >= (bot._tpHoldLogAt or -999)
+			or why ~= bot._tpHoldLogWhy and DotaTime() >= (bot._tpHoldWhyLogAt or -999)
+		then
 			bot._tpHoldLogAt = DotaTime() + 5
+			bot._tpHoldWhyLogAt = DotaTime() + 1
+			bot._tpHoldLogWhy = why
 			pcall(
 				print,
 				string.format(
@@ -7582,6 +8081,94 @@ do
 			return BOT_ACTION_DESIRE_NONE
 		end
 		return tpRuleNoTp(item)
+	end
+end
+-- #328, game 102: a retreat TP to the fountain while the bot dies before the channel ends (TpHoldRules.RetreatTpDies).
+-- The bot's own HP is sampled every 0.1s while the TP rule runs (ChargeRules' 0.5-1.5s loss rate; after a gap, the
+-- newest sample up to 4s old). A rooted bot never
+-- gets here: Usage.TpGatesClosed already closes the TP rule while rooted.
+-- [SHy-TP] t= <hero> tp-skip why=dies|burst reason= ttd= hp= rate= channel= [hitting= burst= regen=], at most every 2s.
+do
+	local tpRuleDies = Usage.ConsiderItemDesire["item_tpscroll"]
+	Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
+		local ChargeRules = require(GetScriptDirectory() .. "/lib/systems/charge_rules")
+		local now = DotaTime()
+		local hpNow = bot:GetHealth()
+		bot._tpHpSamples = bot._tpHpSamples or {}
+		local samples = bot._tpHpSamples
+		local last = samples[#samples]
+		-- After a gap in the samples (the item think did not run: a stun, a TP on cooldown), the newest sample up to 4s
+		-- old gives the rate until the 0.5-1.5s window fills again. Read before the push drops it.
+		local gapRate = nil
+		if last ~= nil and now - last.t >= ChargeRules.SAMPLE_MIN_AGE and now - last.t <= 4 then
+			gapRate = math.max(0, (last.hp - hpNow) / (now - last.t))
+		end
+		if last == nil or now - last.t >= 0.1 or now < last.t then
+			if last ~= nil and now < last.t then
+				-- A reloaded game clock: start over.
+				for i = #samples, 1, -1 do
+					samples[i] = nil
+				end
+			end
+			ChargeRules.PushSample(samples, now, hpNow)
+		end
+		local desire, target, castType, castReason = tpRuleDies(item)
+		local TpHoldRules = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules")
+		if desire == nil or desire <= 0 or not TpHoldRules.RETREAT_REASONS[tostring(castReason)] then
+			return desire, target, castType, castReason
+		end
+		-- Always the scroll's channel: travel boots have no rule of their own here, the scroll is what this rule casts.
+		local channel = TpHoldRules.TP_CHANNEL
+		local rate = ChargeRules.LossRate(samples, now, hpNow) or gapRate
+		local dies, ttd = TpHoldRules.RetreatTpDies(hpNow, rate, channel)
+		-- #328 (game 103 fix), 5:36: Huskar's regen hid the loss rate. With 2+ enemy heroes hitting and HP under
+		-- TpHoldRules.BURST_HP (0.6 since game 104), the TP also needs the bot to outlive their estimated damage over the
+		-- channel (TpHoldRules.RetreatTpBurstDies).
+		local skipWhy = "dies"
+		local burstLine = ""
+		if not dies and Fu.GetHP(bot) < TpHoldRules.BURST_HP then
+			local window = channel + TpHoldRules.DIES_MARGIN
+			local hitting, burst = 0, 0
+			for _, enemy in ipairs(bot:GetNearbyHeroes(1600, true, BOT_MODE_NONE) or {}) do
+				if
+					Fu.IsValidHero(enemy)
+					and not Fu.IsSuspiciousIllusion(enemy)
+					and bot:WasRecentlyDamagedByHero(enemy, 2.0)
+				then
+					hitting = hitting + 1
+					burst = burst + (enemy:GetEstimatedDamageToTarget(true, bot, window, DAMAGE_TYPE_ALL) or 0)
+				end
+			end
+			local regen = bot:GetHealthRegen() or 0
+			local burstDies, burstTtd =
+				TpHoldRules.RetreatTpBurstDies(Fu.GetHP(bot), hpNow, hitting, burst, window, regen)
+			if burstDies then
+				dies, ttd, skipWhy = true, burstTtd, "burst"
+				burstLine = string.format(" hitting=%d burst=%.0f regen=%.1f", hitting, burst, regen)
+			end
+		end
+		if not dies then
+			return desire, target, castType, castReason
+		end
+		if now >= (bot._tpDiesLogAt or -999) then
+			bot._tpDiesLogAt = now + 2
+			pcall(
+				print,
+				string.format(
+					"[SHy-TP] t=%.0f %s tp-skip why=%s reason=%s ttd=%.1f hp=%.2f rate=%.0f channel=%.1f%s",
+					now,
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					skipWhy,
+					tostring(castReason),
+					ttd,
+					Fu.GetHP(bot),
+					rate or 0,
+					channel,
+					burstLine
+				)
+			)
+		end
+		return BOT_ACTION_DESIRE_NONE
 	end
 end
 Usage.ConsiderItemDesire["item_urn_of_shadows"] = function(item)
@@ -11864,6 +12451,8 @@ function ItemUsageThink()
 	pcall(Usage.WatchArrivals)
 	pcall(Usage.DumpBotApi)
 	pcall(Usage.DumpHeroAbilities)
+	-- #328 (game 105 fix): a team-fight TP's channel into a lost fight is cancelled.
+	pcall(Usage.WatchFightTp)
 	pcall(Usage.ProbeHiddenItems)
 	-- [SHy-CURSE]: right-clicks on enemies under Winter's Curse (log only).
 	pcall(CurseLog.Watch, bot)
