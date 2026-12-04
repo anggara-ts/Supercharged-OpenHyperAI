@@ -190,8 +190,21 @@ T.test("free wave think: hits the lowest free creep, stops when our creep comes"
 	T.eq(FreeWave.Think(bot, { enemies = {} }), true, "acted")
 	T.eq(attacked, enemyCreeps[2], "the 150 HP creep")
 	T.ok(printed("free%-wave act=hit why=%- creeps=2 ours=0") ~= nil, "start line")
+	-- Thinks a second apart (the mode thinks about 3 times a second): still free, no new line.
+	for _ = 1, 4 do
+		Stub.time = Stub.time + 1
+		T.eq(FreeWave.Think(bot, { enemies = {} }), true, "still free")
+	end
+	local lines = 0
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "free-wave", 1, true) then
+			lines = lines + 1
+		end
+	end
+	T.eq(lines, 1, "one start line for the whole wave")
+	-- 5 s after the start line, one of our creeps comes.
 	allyCreeps = { laneCreep(TEAM_RADIANT, -200, 550) }
-	Stub.time = Stub.time + 6
+	Stub.time = Stub.time + 1
 	attacked = nil
 	T.eq(FreeWave.Think(bot, { enemies = {} }), false, "our creep is with them")
 	T.eq(attacked, nil)
