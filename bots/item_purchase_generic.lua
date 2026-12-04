@@ -2080,11 +2080,10 @@ function ItemPurchaseThink()
 			-- A bought TP is not counted while the courier carries it (charges read the hero and the stash; a 100-gold
 			-- TP on the courier still passes courierValue <= 100). Game 044: Meepo bought 2-3 in a row (t=371/372,
 			-- 1568/1575/1576); game 110: 9 of 54 restocks with the last scroll still on the courier. Wait 30 s after a
-			-- buy, then while the courier carries a TP (BuyRules.TpRestockWhyNot). The fountain shop puts a buy
-			-- straight into the inventory; 400 is a guess at that range (unverified).
+			-- buy, then while the courier carries a TP (BuyRules.TpRestockWhyNot).
 			local courierHasTp = Item.CourierHasItem(bot, "item_tpscroll")
 			local sinceBuy = now - (bot._tpRestockBoughtAt or -math.huge)
-			local holdWhy = BuyRules.TpRestockWhyNot(courierHasTp, courierValue, sinceBuy, fountainDistance <= 400)
+			local holdWhy = BuyRules.TpRestockWhyNot(courierHasTp, courierValue, sinceBuy)
 			if holdWhy ~= nil then
 				-- Once per hold (a new reason, or the first hold after a buy), not per think.
 				if holdWhy ~= "recent-buy" and bot._tpRestockHoldLogged ~= holdWhy then

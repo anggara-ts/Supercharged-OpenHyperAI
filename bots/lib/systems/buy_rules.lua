@@ -90,8 +90,9 @@ function BuyRules.WandSellWhyNot(freeSlots, stashItems, courierValue)
 	return nil
 end
 
--- Seconds after a TP restock in which a busy courier is taken to be carrying that TP (#15, game 110). Dark Willow's
--- courier took her scrolls from the stash at t=1611 (bought at 1592) and handed them over at 1696: 104 s.
+-- Seconds after a TP restock in which a busy courier is taken to be carrying that TP (#15, game 110). Game 110 logs
+-- no TP arrival; Dark Willow's courier took her scrolls from the stash at t=1611 (bought at 1592) and she cast a TP at
+-- 1689, so a delivery took under 80 s there. 120 s is a margin, not a measured value.
 BuyRules.TP_DELIVERY_WAIT = 120
 
 -- nil when a bot with no TP charges on the hero or in the stash may buy one, else why not (#15, game 110: 9 of 54
@@ -99,15 +100,11 @@ BuyRules.TP_DELIVERY_WAIT = 120
 -- bought 2 at 26:32, the courier took them at 26:51 and she bought 2 more at 27:02). The TP charges read the hero and
 -- the stash, not the courier, and the old 30 s hold was shorter than a delivery.
 -- courierHasTp: Item.CourierHasItem's answer (true / false, nil when the courier can't be read). courierValue:
--- GetCourierValue(). sinceBuy: seconds since this bot's last restock. atFountain: a buy there goes straight into the
--- hero's inventory, so a scroll on the courier does not stop it.
-function BuyRules.TpRestockWhyNot(courierHasTp, courierValue, sinceBuy, atFountain)
+-- GetCourierValue(). sinceBuy: seconds since this bot's last restock (nil: none yet).
+function BuyRules.TpRestockWhyNot(courierHasTp, courierValue, sinceBuy)
 	sinceBuy = sinceBuy or math.huge
 	if sinceBuy < 30 then
 		return "recent-buy"
-	end
-	if atFountain then
-		return nil
 	end
 	if courierHasTp == true then
 		return "on-courier"
