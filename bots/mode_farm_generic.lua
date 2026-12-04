@@ -21,6 +21,8 @@ local FarmMode = {}
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 -- #227: the team danger map (no solo farm where 3+ enemies could arrive).
 local DangerMap = require(GetScriptDirectory() .. "/lib/systems/danger_map")
+-- #333: the team's wave watch (one bot goes to an enemy wave walking to our T1/T2), on FarmMode: no new chunk local.
+FarmMode.WaveWatch = require(GetScriptDirectory() .. "/lib/systems/wave_watch")
 local radiantBaseLocation = Vector(-7174.000000, -6671.00000, 0.000000)
 local direBaseLocation = Vector(7023.000000, 6450.000000, 0.000000)
 local botName = bot:GetUnitName()
@@ -1029,6 +1031,8 @@ function GetDesire()
 	if ShouldSkipBotThink(GetBot()) then
 		return 0
 	end
+	-- The team's wave watch (#333): at most once per second per team, whichever bot asks first.
+	pcall(FarmMode.WaveWatch.Update)
 	if bot.isBear or string.find(bot:GetUnitName(), "lone_druid_bear") then
 		local hasScepter = bot:HasModifier("modifier_item_ultimate_scepter_consumed")
 			or bot:FindItemSlot("item_ultimate_scepter") >= 0
@@ -1079,6 +1083,13 @@ function GetDesire()
 	-- The enemy-half withdraw (GetDesireHelper) skips the push/defend/frequency scaling below: it is a
 	-- walk home, not farming. Under 70% HP it fades out (retreat takes it from there).
 	if bot._farmExitReason == "enemy_half_withdraw" and (bot._farmWithdrawUntil or -1) > DotaTime() then
+		bot._farmCommitUntil = nil
+		bot._farmCommitFloor = nil
+		return desire * RemapValClamped(Fu.GetHP(bot), 0.3, 0.7, 0, 1)
+	end
+	-- #333: a support sent out of a push group for a wave (FarmMode.WaveClaimDesire, kind=push) skips the push
+	-- scaling below (a team push would cut it to a third); not in a base siege.
+	if bot._pushSpareClaimAt == DotaTime() and desire > 0 and BaseSiege() == nil then
 		bot._farmCommitUntil = nil
 		bot._farmCommitFloor = nil
 		return desire * RemapValClamped(Fu.GetHP(bot), 0.3, 0.7, 0, 1)
@@ -1308,6 +1319,12 @@ function GetDesireHelper()
 	if DotaTime() < 50 then
 		bot._farmExitReason = "too_early"
 		return 0.0
+	end
+	-- Wave watch (#333): ahead of the enemy-half withdraw and the farm's other exits (game 100: 3 of 6 claims dropped
+	-- as no-ack were bots in the withdraw, t=1028, 1125 and 1348; the claim is on our half, the way the withdraw goes).
+	local waveClaimDesire = FarmMode.WaveClaimDesire()
+	if waveClaimDesire ~= nil then
+		return waveClaimDesire
 	end
 	local withdrawWhy = EnemyHalfWithdrawWhy()
 	if
@@ -1705,6 +1722,9 @@ function GetDesireHelper()
 				end
 				if noAltKeep == nil or not ownCreeps then
 					bot.farmLocation = Fu.GetCenterOfUnits(laneCreeps)
+					if not ownCreeps then
+						FarmMode.LaneOverCamp(0, bot.farmLocation)
+					end
 					return BOT_MODE_DESIRE_VERYHIGH
 				end
 				laneCreeps = {}
@@ -1719,12 +1739,18 @@ function GetDesireHelper()
 			local bestLane = nil
 			local bestScore = 0
 			local laneSkips, laneClear = nil, {}
+			-- #333: a core leaves a lane front another ally already stands on (that ally farms it).
+			local isCoreBot = Fu.IsCore(bot)
 			for _, lane in pairs({ LANE_TOP, LANE_MID, LANE_BOT }) do
 				local laneFront = GetLaneFrontLocation(GetTeam(), lane, 0)
 				local frontDistance = GetUnitToLocationDistance(bot, laneFront)
 				local distanceToOurFountain = Fu.GetDistance(laneFront, teamFountain)
 				local distanceToEnemyFountain = Fu.GetDistance(laneFront, enemyFountain)
-				if distanceToOurFountain < distanceToEnemyFountain and frontDistance < 6000 then
+				if
+					distanceToOurFountain < distanceToEnemyFountain
+					and frontDistance < 6000
+					and not (isCoreBot and FarmMode.AllyOnSpot(laneFront, 1200))
+				then
 					local lastSeenEnemies = Fu.GetLastSeenEnemiesNearLoc(laneFront, 1600)
 					local dangerWhy, dangerInfo, held = nil, nil, false
 					if #lastSeenEnemies == 0 then
@@ -1742,6 +1768,10 @@ function GetDesireHelper()
 							/ math.max(1, frontDistance)
 							* distanceToEnemyFountain
 							/ math.max(1, distanceToOurFountain)
+						-- #333: for a core, a front with a real enemy wave (2+ creeps seen) ranks above an empty one.
+						if isCoreBot and FarmMode.WaveWatch.EnemyCreepsNear(laneFront, 1200) >= 2 then
+							score = score * 100
+						end
 						if score > bestScore then
 							bestScore = score
 							bestLane = lane
@@ -1768,6 +1798,8 @@ function GetDesireHelper()
 					end
 					if noAltKeep == nil then
 						bot.farmLocation = farmLaneLocation
+						-- #333: a core takes a real wave there over its camp (Think follows the lane target).
+						FarmMode.LaneOverCamp(bestLane, farmLaneLocation)
 						return BOT_MODE_DESIRE_VERYHIGH
 					end
 				end
@@ -2075,6 +2107,17 @@ function Think()
 		end
 		return
 	end
+	-- #333: a wave the desire picked over the camp this second (the wave watch's claim, or a lane wave a core takes,
+	-- FarmMode.LaneOverCamp). Walk to it ahead of the camp; next to its creeps the lane code below hits them.
+	local laneTarget = bot._farmLaneTarget
+	local laneTargetNow = laneTarget ~= nil and DotaTime() - (laneTarget.at or -999) <= 1
+	if laneTargetNow then
+		farmState = farmStateNone
+		if #bot:GetNearbyLaneCreeps(900, true) == 0 then
+			bot:Action_MoveToLocation(laneTarget.loc)
+			return
+		end
+	end
 	secondOfMinute = math.floor(DotaTime()) % 60
 	if
 		preferredCamp == nil
@@ -2108,6 +2151,9 @@ function Think()
 	end
 	if isCommitted and bot._farmCommitKind == "camp" or finishingCamp then
 		preferLane = false
+	end
+	if laneTargetNow then
+		preferLane = true
 	end
 	if nearbyLaneCreeps ~= nil and #nearbyLaneCreeps > 0 and farmState ~= farmStateCamp and preferLane then
 		bot._farmCommitKind = "lane"
@@ -2343,6 +2389,132 @@ function Think()
 	end
 	return
 end
+-- Wave watch (#333): this bot was picked for an enemy wave walking to our T1/T2 with nobody on it. It goes there
+-- ahead of any camp (Think follows bot._farmLaneTarget; the item_tpscroll rule reads bot._waveClaimTpTo when the walk
+-- is long). Asking takes the claim and prints [SHy-FARM] wave-claim; a bot that never gets here within
+-- Rules.ACK_SECONDS loses it (wave-claim-drop why=no-ack). Not in a team fight next to the bot (the claim then drops).
+-- Returns the desire, or nil when the bot holds no claim.
+function FarmMode.WaveClaimDesire()
+	bot._waveClaimTpTo = nil
+	if not bot:IsAlive() or FarmMode.WaveWatch.HeldBy(bot) == nil then
+		return nil
+	end
+	local teamFightLocation = Fu.GetTeamFightLocation(bot)
+	if teamFightLocation ~= nil and GetUnitToLocationDistance(bot, teamFightLocation) < 2500 then
+		return nil
+	end
+	local waveClaim = FarmMode.WaveWatch.ClaimFor(bot)
+	if waveClaim == nil then
+		return nil
+	end
+	bot.farmLocation = waveClaim.loc
+	bot._farmLaneTarget = { loc = waveClaim.loc, at = DotaTime(), kind = "claim", lane = waveClaim.lane }
+	bot._waveClaimTpTo = waveClaim.tpTo
+	bot._waveClaimTpAt = DotaTime()
+	-- The withdraw's walk (Think) gives way to the claim.
+	bot._farmWithdrawUntil = nil
+	bot._farmWithdrawTo = nil
+	bot._farmExitReason = "wave_claim"
+	-- A support out of the team's push group (kind=push, #333 game 101 t=773 / t=1755: creep-only waves took our
+	-- bottom T1 while 4-5 bots pushed elsewhere). Its desire beats the push floors, GetDesire skips the push scaling
+	-- for it, and StrengthPush.LaneDesire keeps its push desire under it while bot._pushSpareClaimAt is fresh.
+	if waveClaim.kind == "push" then
+		bot._pushSpareClaimAt = DotaTime()
+		return FarmMode.WaveWatch.Rules.PUSH_SPARE_DESIRE
+	end
+	return BOT_MODE_DESIRE_VERYHIGH
+end
+
+-- Another allied hero within radius of loc that farms there: a human, a bot in farm mode, or a core (pos 1-3). A support
+-- walking past does not count. Not this bot (by name: a handle from the unit list need not be the same object as
+-- GetBot()), not an illusion.
+function FarmMode.AllyOnSpot(loc, radius)
+	local myName = bot:GetUnitName()
+	for _, ally in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
+		if
+			ally ~= nil
+			and ally:IsAlive()
+			and not ally:IsIllusion()
+			and ally:GetUnitName() ~= myName
+			and GetUnitToLocationDistance(ally, loc) <= radius
+			and (not ally:IsBot() or ally:GetActiveMode() == BOT_MODE_FARM or Fu.IsCore(ally))
+		then
+			return true
+		end
+	end
+	return false
+end
+
+-- #333 (maintainer, game 099: "prioritize the task to make lane farm over jungle"): a core takes a lane wave on our half
+-- that no ally farms over its camp when it is in reach (WaveWatch.Rules.PreferLaneOverCamp). Sets bot._farmLaneTarget,
+-- which Think follows ahead of the camp; the choice is held Rules.LANE_HOLD seconds while creeps are left there, so the
+-- bot does not flip between the lane and the camp. lane: 1-3, 0 for the wave next to the bot.
+-- Log: [SHy-FARM] lane-over-camp, on a new choice.
+function FarmMode.LaneOverCamp(lane, loc)
+	if loc == nil or not Fu.IsCore(bot) then
+		return false
+	end
+	local Rules = FarmMode.WaveWatch.Rules
+	local now = DotaTime()
+	local creeps = FarmMode.WaveWatch.EnemyCreepsNear(loc, 1200)
+	local held = bot._farmLaneTarget
+	if
+		held ~= nil
+		and held.kind == "lane"
+		and held.lane == lane
+		and now - (held.at or -999) <= 1.5
+		and now - (held.chosenAt or -999) < Rules.LANE_HOLD
+		and creeps >= 1
+	then
+		held.loc, held.at = loc, now
+		return true
+	end
+	if Fu.GetDistance(loc, Fu.GetTeamFountain()) >= Fu.GetDistance(loc, Fu.GetEnemyFountain()) then
+		return false
+	end
+	local campLoc = CampLoc(preferredCamp)
+	local finishing = farmState == farmStateCamp and campLoc ~= nil and #CampNeutrals(bot, campLoc) > 0
+	local waveDist = GetUnitToLocationDistance(bot, loc)
+	local campDist = campLoc ~= nil and GetUnitToLocationDistance(bot, campLoc) or nil
+	if
+		not Rules.PreferLaneOverCamp({
+			creeps = creeps,
+			allyOn = FarmMode.AllyOnSpot(loc, 1200),
+			waveDist = waveDist,
+			campDist = campDist,
+			finishing = finishing,
+		})
+	then
+		return false
+	end
+	local fresh = held ~= nil and held.kind == "lane" and held.lane == lane and now - (held.at or -999) <= 1.5
+	bot._farmLaneTarget = {
+		loc = loc,
+		at = now,
+		chosenAt = fresh and held.chosenAt or now,
+		kind = "lane",
+		lane = lane,
+	}
+	if not fresh and now >= (bot._laneOverCampLogAt or -999) then
+		bot._laneOverCampLogAt = now + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-FARM] t=%.0f %s lane-over-camp lane=%d creeps=%d wave=%d camp=%s at=%.0f,%.0f",
+				now,
+				ShortName(bot),
+				lane,
+				creeps,
+				math.floor(waveDist),
+				campDist ~= nil and tostring(math.floor(campDist)) or "none",
+				loc.x,
+				loc.y
+			)
+		)
+	end
+	return true
+end
+
 function FarmMode.IsNearLaneFront(bot)
 	local maxDistance = 1600
 	for _, lane in pairs(lanes) do
