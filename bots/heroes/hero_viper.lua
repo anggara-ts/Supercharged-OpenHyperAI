@@ -245,12 +245,21 @@ end
 X.POISON_MANA_ON = 0.35
 X.POISON_MANA_OFF = 0.25
 -- Sets the autocast for an on-reason that drains mana (roshan, tormentor); true when it flipped it.
+-- [SHy-VIPER] poison-autocast hold why=mana-band at=<why> mp= : off and inside the band, so not turned on (once per 10 s).
 function X.SetPoisonAutocastByMana(why, mp)
 	if mp < X.POISON_MANA_OFF then
 		return X.SetPoisonAutocast(false, "low-mana")
 	end
 	if mp > X.POISON_MANA_ON or poisonAttackAbility:GetAutoCastState() then
 		return X.SetPoisonAutocast(true, why)
+	end
+	local now = DotaTime()
+	if now >= (bot._viperPoisonBandLogAt or -999) then
+		bot._viperPoisonBandLogAt = now + 10
+		pcall(
+			print,
+			string.format("[SHy-VIPER] t=%.0f viper poison-autocast hold why=mana-band at=%s mp=%.2f", now, why, mp)
+		)
 	end
 	return false
 end

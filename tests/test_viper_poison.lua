@@ -80,4 +80,5 @@ T.test("viper: Roshan autocast has a mana band, on above 0.35 and off below 0.25
 	T.eq(X.SetPoisonAutocastByMana("roshan", 0.25), false, "0.25 after the off: stays off (the old rule flipped here)")
 	T.eq(X.SetPoisonAutocastByMana("tormentor", 0.34), false, "Tormentor uses the same band")
 	T.ok(not state.on, "still off")
+	T.eq(printed("poison-autocast hold why=mana-band"), 1, "one hold line: 1147, the 10 s throttle mutes 1155")
 end)
