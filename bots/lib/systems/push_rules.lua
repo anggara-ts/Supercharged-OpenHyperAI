@@ -763,6 +763,32 @@ function PushRules.GlyphWait(s)
 	return "edge", "tier1"
 end
 
+-- A hero under a glyphed tier 1 (#322, game 097 11:32, maintainer: "radiant team should have ganked lanaya instead
+-- of back when glyphed. t1 only get invulnerability without projectile buff"). The Glyph makes buildings and creeps
+-- immune, and only tier 2-4 towers get the multishot (+5 targets); a glyphed T1 attacks one target as usual. So
+-- under a T1 the wait is for the tower and creeps only: an enemy hero in reach is taken when we clearly outnumber
+-- the heroes there (allies >= enemies + 2), our HP is fine and the hero is close. s: { tier, hp, allies, enemies,
+-- targetDist (nil: no hero) }. Returns fight (bool), why.
+PushRules.GLYPH_FIGHT_REACH = 900
+function PushRules.GlyphFight(s)
+	if (s.tier or 1) ~= 1 then
+		return false, "multishot"
+	end
+	if s.targetDist == nil then
+		return false, "no-hero"
+	end
+	if (s.hp or 1) < 0.5 then
+		return false, "low-hp"
+	end
+	if (s.allies or 0) < (s.enemies or 0) + 2 then
+		return false, "not-outnumbering"
+	end
+	if s.targetDist > PushRules.GLYPH_FIGHT_REACH then
+		return false, "far"
+	end
+	return true, "outnumber"
+end
+
 -- The edge wait's arc (#12, game 078): the waiting bots stay within this many radians either side of the line from
 -- the tower back along the lane toward our side (no walk around the tower to its far side), and about this far from each other, so one
 -- AoE disable can't catch the group.
