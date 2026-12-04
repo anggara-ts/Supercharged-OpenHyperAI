@@ -71,10 +71,14 @@ function ChatRules.WelcomeGap(lineIndex)
 	return gap
 end
 
+-- The welcome starts at the latest at this DotaTime, so its lines still fit in the pre-game (the welcome is said
+-- only before the horn) when the first position line came late.
+ChatRules.WELCOME_LATEST_START = -10
+
 -- When the version line may start. posSaidAt is the team's first position line (DotaTime), or nil.
 function ChatRules.WelcomeStart(posSaidAt)
 	if type(posSaidAt) == "number" then
-		return posSaidAt + ChatRules.WELCOME_AFTER_POS
+		return math.min(posSaidAt + ChatRules.WELCOME_AFTER_POS, ChatRules.WELCOME_LATEST_START)
 	end
 	return ChatRules.WELCOME_START
 end

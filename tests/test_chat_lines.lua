@@ -159,6 +159,45 @@ T.test("chat: the other team follows a !sp confirmation, and gg without a chosen
 	T.eq(TeamMemory.Get(2, "langReplyAll"), false, "a refusal stays in team chat")
 end)
 
+-- ru and ja have no gg lines of their own: after `!sp ru` the gg is the short neutral one, not Get's fallback to
+-- the long English lines (the game 097 complaint).
+T.test("chat: a chosen language without gg lines says the neutral gg", function()
+	Stub.reset({ hero = "npc_dota_hero_lich" })
+	package.loaded[GetScriptDirectory() .. "/lib/systems/localization"] = nil
+	local Localization = require(GetScriptDirectory() .. "/lib/systems/localization")
+	for _, code in ipairs({ "ru", "ja" }) do
+		T.eq(Localization.TakeLanguageCommand("!sp " .. code, 2), true)
+		T.eq(Localization.GetLocale(), code)
+		T.eq(Localization.GetAllChat("say_gg_win"), Localization.NEUTRAL_GG, code .. ": neutral gg on a win")
+		T.eq(Localization.GetAllChat("say_gg_lose"), Localization.NEUTRAL_GG, code .. ": neutral gg on a loss")
+	end
+	T.eq(Localization.TakeLanguageCommand("!sp zh", 2), true)
+	T.ok(Localization.GetAllChat("say_gg_win") ~= Localization.NEUTRAL_GG, "zh has its own gg lines")
+end)
+
+-- A language set in bots/customize/general.lua counts as chosen; the shipped "en" does not.
+T.test("chat: a language from general.lua is a chosen language", function()
+	Stub.reset({ hero = "npc_dota_hero_lich" })
+	-- The same module name localization.lua uses when GetScriptDirectory() is "bots".
+	local CustomLoader = require("bots.lib.systems.custom_loader")
+	local savedEnable, savedLocale = CustomLoader.Enable, CustomLoader.Localization
+	local src = T.read("bots/customize/general.lua")
+	T.ok(src:find('\nCustomize.Localization = "en"\n', 1, true) ~= nil, "the shipped language is en")
+	CustomLoader.Enable = true
+	CustomLoader.Localization = "en"
+	package.loaded[GetScriptDirectory() .. "/lib/systems/localization"] = nil
+	local Localization = require(GetScriptDirectory() .. "/lib/systems/localization")
+	T.ok(Localization.chosen ~= true, "the shipped en is not a choice")
+	T.eq(Localization.GetAllChat("say_gg_win"), Localization.NEUTRAL_GG, "en default: neutral gg")
+	CustomLoader.Localization = "id"
+	package.loaded[GetScriptDirectory() .. "/lib/systems/localization"] = nil
+	Localization = require(GetScriptDirectory() .. "/lib/systems/localization")
+	T.eq(Localization.chosen, true, "id from general.lua is chosen")
+	T.ok(Localization.GetAllChat("say_gg_win") ~= Localization.NEUTRAL_GG, "id from general.lua: its own gg lines")
+	CustomLoader.Enable, CustomLoader.Localization = savedEnable, savedLocale
+	package.loaded[GetScriptDirectory() .. "/lib/systems/localization"] = nil
+end)
+
 -- Maintainer approved the Indonesian copy (2026-11-30, "i approve the translation"): these exact lines.
 T.test("chat: the approved Indonesian lines", function()
 	Stub.reset({ hero = "npc_dota_hero_lich" })

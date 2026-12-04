@@ -2,7 +2,6 @@
 local Utils = require(GetScriptDirectory() .. "/lib/systems/utils")
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Localization = require(GetScriptDirectory() .. "/lib/systems/localization")
-local HeroDisplayNames = require(GetScriptDirectory() .. "/lib/data/hero_display_names")
 local LaneHarassRules = require(GetScriptDirectory() .. "/lib/systems/lane_harass_rules")
 local LaneTowerRules = require(GetScriptDirectory() .. "/lib/systems/lane_tower_rules")
 local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rules")
@@ -758,6 +757,8 @@ local function AnnounceOffsideHarass(target)
 		return
 	end
 	bot.sOffsideHarassChatTime = now
+	-- Required here, not at the top: this root script is near the engine's chunk-locals limit.
+	local HeroDisplayNames = require(GetScriptDirectory() .. "/lib/data/hero_display_names")
 	local names = HeroDisplayNames[Localization.GetLocale()] or HeroDisplayNames.en
 	local name = names[target:GetUnitName()] or HeroDisplayNames.en[target:GetUnitName()] or PrettyHeroName(target)
 	local line = Localization.Get("say_harass")

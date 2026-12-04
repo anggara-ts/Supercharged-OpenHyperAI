@@ -78,6 +78,13 @@ T.test("chat rules: the welcome line gets the version and the date", function()
 	T.eq(R.WelcomeGap(6), 0.5, "changelog then the Workshop page")
 	T.eq(R.WelcomeStart(-89), -59, "30 seconds after the first position line")
 	T.eq(R.WelcomeStart(nil), R.WELCOME_START, "no position line: the fallback clock")
+	-- A late first position line (t=-25) would put the welcome after the horn, where it is never said.
+	T.eq(R.WelcomeStart(-25), R.WELCOME_LATEST_START, "a late position line: the welcome still starts pre-game")
+	local welcomeTime = 0
+	for i = 1, #R.WELCOME_GAPS do
+		welcomeTime = welcomeTime + R.WelcomeGap(i)
+	end
+	T.ok(R.WELCOME_LATEST_START + welcomeTime < 0, "every welcome line fits before the horn")
 end)
 
 T.test("chat rules: the first position line waits for the welcome's version line, not for ever", function()

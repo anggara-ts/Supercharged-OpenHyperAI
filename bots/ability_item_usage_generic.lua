@@ -1188,8 +1188,9 @@ function Usage.SetReplyHumanTime(chatEvent)
 		)
 		return
 	end
-	-- `!sp ru` and `!speak ru`. One bot confirms in team chat (Usage.SayLanguageReply). A code this script
-	-- has no lines for is refused out loud, so a mistype is not silent. `!sp jp` is Japanese.
+	-- `!sp ru` and `!speak ru`. One bot confirms a set language in all chat (Usage.SayLanguageReply), so the
+	-- other team's scripts follow it. A code this script has no lines for is refused in team chat, so a mistype
+	-- is not silent. `!sp jp` is Japanese.
 	if Localization.TakeLanguageCommand(chatText, GetTeam()) then
 		return
 	end
@@ -12182,6 +12183,17 @@ local function PickChatLine(key)
 	end
 	if localizationLib and localizationLib.Get then
 		local lines = (localizationLib.GetAllChat or localizationLib.Get)(key)
+		-- Once per game per bot (saidGgWin / saidGgLose): which gg list the all-chat line came from.
+		print(
+			string.format(
+				"[SHy-CHAT] t=%.0f %s gg key=%s locale=%s neutral=%s",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				key,
+				tostring(localizationLib.GetLocale and localizationLib.GetLocale()),
+				tostring(lines ~= nil and lines == localizationLib.NEUTRAL_GG)
+			)
+		)
 		if lines and type(lines) == "table" and #lines > 0 then
 			return lines[RandomInt(1, #lines)]
 		end

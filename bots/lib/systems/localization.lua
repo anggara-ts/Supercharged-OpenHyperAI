@@ -1277,8 +1277,6 @@ local strings = {
 		say_chatty_off = { "Obrolan mati.", "Mode obrolan mati." },
 		say_take_lotus = { "Ambil lotus.", "Menuju kolam lotus.", "Lotus untuk saya." },
 		say_take_wisdom = { "Ambil wisdom.", "Menuju shrine.", "Saya jaga shrine." },
-		say_debug_on = { "Debug nyala. Bot akan lebih banyak bicara.", "Mode debug nyala." },
-		say_debug_off = { "Debug mati.", "Mode debug mati." },
 		say_pos_prefix = "Pos",
 		pos_names = { "Carry", "Mid", "Offlane", "Soft support", "Hard support" },
 		say_pos_refused_core = "{hero} tidak bisa main pos {pos}",
@@ -1323,6 +1321,11 @@ local strings = {
 }
 if CustomLoader and CustomLoader.Enable and strings[CustomLoader.Localization] then
 	defaultLocale = CustomLoader.Localization
+	-- A language picked in bots/customize/general.lua counts as chosen, like `!sp`, so its gg lines are said
+	-- (GetAllChat). "en" is the shipped default (Customize.Enable is true out of the box), so it is not a choice.
+	if defaultLocale ~= "en" then
+		Localization.chosen = true
+	end
 else
 	CustomLoader.Localization = defaultLocale
 end
@@ -1341,7 +1344,8 @@ function Localization.LanguageCommand(text)
 	end
 	return rest:match("^(%a+)") or ""
 end
--- Sets the language when the code is one this script speaks, and queues one team-chat line either way.
+-- Sets the language when the code is one this script speaks, and queues one chat line either way (all chat for
+-- a set language, team chat for a refusal).
 -- Returns true when the text was a language command.
 function Localization.TakeLanguageCommand(text, team)
 	local code = Localization.LanguageCommand(text)
@@ -1401,10 +1405,14 @@ end
 Localization.NEUTRAL_GG = { "gg", "gg wp" }
 
 -- An all-chat line list or line. The gg lines follow the chosen language; with none chosen (no `!sp` heard by
--- this team), the short NEUTRAL_GG lines.
+-- this team, no language in general.lua), or a chosen language with no gg lines of its own (ru, ja: Get would
+-- fall back to the long English lines), the short NEUTRAL_GG lines.
 function Localization.GetAllChat(key)
-	if (key == "say_gg_win" or key == "say_gg_lose") and Localization.chosen ~= true then
-		return Localization.NEUTRAL_GG
+	if key == "say_gg_win" or key == "say_gg_lose" then
+		local localeStrings = strings[Localization.GetLocale()]
+		if Localization.chosen ~= true or localeStrings == nil or localeStrings[key] == nil then
+			return Localization.NEUTRAL_GG
+		end
 	end
 	return Localization.Get(key)
 end
