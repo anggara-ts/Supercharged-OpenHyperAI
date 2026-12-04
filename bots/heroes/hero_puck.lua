@@ -554,11 +554,14 @@ end
 -- One line per escape. The same spell and why, still being chosen, extends the window and prints
 -- nothing: a Hard roll can block the cast while the think keeps picking it (game 092, t=887-891,
 -- about 70 `escape-action spell=orb why=retreat` lines). A gap, or a different spell or why, is a new escape.
+-- Only a retreat or an Orb repeat is muted: a second `spell=rift why=tower` (or any other Rift / Jaunt repeat)
+-- within the window means the first order never went out, and stays visible.
 local ESCAPE_ACTION_GAP = 1.5
 function X.LogEscapeAction(spell, why, point)
 	local now = DotaTime()
 	local key = tostring(spell) .. ":" .. tostring(why)
-	if key == bot._escapeActionKey and now < (bot._escapeActionUntil or -999) then
+	local mutable = why == "retreat" or spell == "orb"
+	if mutable and key == bot._escapeActionKey and now < (bot._escapeActionUntil or -999) then
 		bot._escapeActionUntil = now + ESCAPE_ACTION_GAP
 		return
 	end
@@ -996,8 +999,9 @@ function X.CastHoldTick()
 end
 -- No TP while siphoned or next to a hero that is hitting her (EscapeRules.HoldTp, #36 game 067 4:05), while Roshan,
 -- an enemy tower or (under 50% HP) creeps are hitting her, or while her exit Orb is in flight with the Jaunt ready
--- (#191, games 073 t=2379 and 074 t=6323: TPs at 0.09 and 0.14 HP the think after a full shift). Runs first in
--- every think, before the returns for the shift, the cast hold and silence (silence stops spells, not the TP).
+-- (#191, games 073 t=2379 and 074 t=6323: TPs at 0.09 and 0.14 HP the think after a full shift). Runs at the top
+-- of every think, after the escape-low Rift tick (a think whose tick ordered the Rift returns before it) and before
+-- the returns for the shift, the cast hold and silence (silence stops spells, not the TP).
 -- The item think runs the TP rule before this script, so the window rolls 1s ahead of the last check.
 -- [SHy-PUCK] tp-hold why=siphoned|hit-near|exit-orb|roshan|tower|units hitter= dist= hp= unitAge= towerAge=, when
 -- the why changes or at most once per 3s.
@@ -1259,7 +1263,7 @@ function X.LowRiftTick()
 	if okCast and castable == true then
 		canCast = true
 	end
-	if still and EscapeRules.LowRiftIssueFromTick(step, canCast) then
+	if still and EscapeRules.LowRiftIssueFromTick(step, canCast) and not X.LowRiftYieldsToDodge(state) then
 		local point = X.LowRiftPoint()
 		bot:Action_UseAbilityOnLocation(waningRiftAbility, point)
 		X.MarkLowRiftOrdered(state)
@@ -1276,7 +1280,9 @@ function X.LowRiftTick()
 		)
 		return true
 	end
-	if state.orders == 0 and (step == "wait" or step == "order") then
+	-- The outpost hold only while she still wants the Rift: an escape she stopped wanting does not keep her
+	-- standing still until it lapses.
+	if still and state.orders == 0 and (step == "wait" or step == "order") then
 		state.askUntil = math.max(bot._phaseHoldAskUntil or -1, now + 0.3)
 		bot._phaseHoldAskUntil = state.askUntil
 	end
@@ -1284,6 +1290,38 @@ function X.LowRiftTick()
 		X.FinishLowRift("no-cast", step)
 	end
 	return false
+end
+-- A dodge Phase Shift goes before the escape-low Rift (EscapeRules.LowRiftYieldsToDodge): the tick gives no Rift
+-- order while a dodge is wanted, or a skillshot the shift answers reaches her before the Rift's cast point plus a
+-- margin. [SHy-PUCK] rift-low yield=dodge spell= tti= want=yes|no hp=, once per escape.
+function X.LowRiftYieldsToDodge(state)
+	local now = DotaTime()
+	local want = bot._phaseDodgeWant
+	local tti, spell = nil, "-"
+	if want == nil and phaseShiftAbility:IsFullyCastable() then
+		tti, spell = X.PhaseDodgeThreat()
+	end
+	local yield = EscapeRules.LowRiftYieldsToDodge(
+		want ~= nil and now - want.at or nil,
+		tti,
+		phaseShiftAbility:IsFullyCastable(),
+		waningRiftAbility:GetCastPoint()
+	)
+	if yield and not state.dodgeYieldLogged then
+		state.dodgeYieldLogged = true
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUCK] t=%.0f puck rift-low yield=dodge spell=%s tti=%.2f want=%s hp=%.2f",
+				now,
+				want ~= nil and tostring(want.spell) or tostring(spell),
+				want ~= nil and (want.tti or -1) or (tti or -1),
+				want ~= nil and "yes" or "no",
+				Fu.GetHP(bot)
+			)
+		)
+	end
+	return yield
 end
 -- The escape-low Rift wanted this think: true when the Rift order goes out now, false while it waits for the hold.
 function X.LowRiftStep(point)
@@ -1312,6 +1350,9 @@ function X.LowRiftStep(point)
 		state.holdFor,
 		waningRiftAbility:GetCooldownTimeRemaining() > 0
 	)
+	if step == "order" and X.LowRiftYieldsToDodge(state) then
+		step = "wait"
+	end
 	if step == "order" then
 		X.MarkLowRiftOrdered(state)
 		return true
@@ -2675,13 +2716,9 @@ function X.ConsiderWaningRift()
 				and #nearbyAllies >= #targetAllies
 				and not X.OffensiveRiftBlocked("target")
 			then
-				-- Alone against 3+ heroes: keep the Rift for the escape (game 092, 10:36, why=target).
-				local save, crowdEnemies, crowdAllies = X.SaveOneEscapeNow()
-				if EscapeRules.TargetRiftBlocked(save) then
-					X.LogEscapeSave("rift", crowdEnemies, crowdAllies)
-				else
-					return BOT_ACTION_DESIRE_HIGH, botTarget:GetExtrapolatedLocation(castPoint)
-				end
+				-- Alone against 3+ heroes (game 092, 10:36, why=target) is already blocked above: the enemies
+				-- outnumber her side (X.OffensiveRiftBlocked, the same 1200 counts as EscapeRules.SaveOneEscape).
+				return BOT_ACTION_DESIRE_HIGH, botTarget:GetExtrapolatedLocation(castPoint)
 			end
 		end
 	end

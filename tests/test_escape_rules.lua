@@ -356,11 +356,20 @@ T.test("escape rules: an Orb in flight makes the shift an escape, and one escape
 	T.eq(R.SaveOneEscape(2, 1), false, "only 2 enemies")
 	T.eq(R.SaveOneEscape(3, 2), false, "an ally within 1200")
 	T.eq(R.SaveOneEscape(3, nil), false, "ally count unknown: do not block")
+	-- The escape-low Rift waits for a dodge Phase Shift (cursor review of #191).
+	T.eq(R.LowRiftYieldsToDodge(0.1, nil, true, 0.1), true, "a dodge is wanted")
+	T.eq(R.LowRiftYieldsToDodge(0.1, nil, false, 0.1), true, "a dodge wanted even as the shift went out")
+	T.eq(R.LowRiftYieldsToDodge(0.7, nil, true, 0.1), false, "a stale dodge want")
+	T.eq(R.LowRiftYieldsToDodge(nil, 0.3, true, 0.1), true, "a stun lands inside the Rift's cast point and margin")
+	T.eq(R.LowRiftYieldsToDodge(nil, 0.3, false, 0.1), false, "no Phase Shift to dodge with: the Rift goes")
+	T.eq(R.LowRiftYieldsToDodge(nil, 0.8, true, 0.1), false, "a far stun: the Rift goes first")
+	T.eq(R.LowRiftYieldsToDodge(nil, nil, true, 0.1), false, "no threat")
 	T.eq(R.DamageOrbBlocked(true, false), true, "damage Orb, not toward home")
 	T.eq(R.DamageOrbBlocked(true, true), false, "the Orb goes toward home")
 	T.eq(R.DamageOrbBlocked(false, false), false, "not alone")
-	T.eq(R.TargetRiftBlocked(true), true, "no target Rift while alone against 3")
-	T.eq(R.TargetRiftBlocked(false), false, "a target Rift with an ally there")
+	-- Alone against 3 the target Rift is already blocked as outnumbered (the same 1200 counts).
+	T.eq(select(2, R.OffensiveRiftBlocked(nil, false, 0.9, 3, 1)), "outnumbered", "alone against 3: no target Rift")
+	T.eq(R.SaveOneEscape(3, 1) and not R.OffensiveRiftBlocked(nil, false, 0.9, 3, 1), false, "never both")
 end)
 
 T.test("escape rules: out of an enemy tower's range, hop over it on the way home (game 072, 19:56-20:05)", function()

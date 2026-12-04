@@ -529,8 +529,25 @@ end
 -- Keep one escape when she is alone against a crowd (game 092, 10:36-10:41: a target Rift, a Dream Coil
 -- and a damage Orb, then a dodge shift, and nothing left to leave with). 3+ enemy heroes within
 -- SAVE_ESCAPE_RANGE and no ally there (alliesNear includes her, so 1 means she is alone). A damage Orb
--- whose point is closer to home than she is still goes: that Orb is also the way out. A target Rift does
--- not (it jumps onto someone). Escape Orbs are not damage Orbs.
+-- whose point is closer to home than she is still goes: that Orb is also the way out. Escape Orbs are not
+-- damage Orbs. A target Rift needs no rule of its own: OffensiveRiftBlocked already blocks it whenever the enemy
+-- heroes within 1200 outnumber her side, which 3+ against her alone always does.
+-- An open escape-low Rift waits for a dodge Phase Shift (cursor review of #191): Waning Rift has a 0.1s cast point
+-- and moves her at most 350 (datafeed hero 13: AbilityCastPoint 0.1, max_distance 350); whether that teleport
+-- takes her out of a line stun is unverified. Phase Shift (cast point 0.01) makes her immune from harm. So the Rift
+-- waits while a dodge is wanted (dodgeWantAge: seconds since the dodge want started, nil: none; fresh for
+-- DODGE_WANT_FRESH, the dodge's own expiry), or while a skillshot the shift answers lands within the Rift's cast
+-- point plus LOW_RIFT_DODGE_SLACK (a think and the order delay; a judgement value) and Phase Shift is ready.
+EscapeRules.LOW_RIFT_DODGE_SLACK = 0.3
+EscapeRules.DODGE_WANT_FRESH = 0.6
+function EscapeRules.LowRiftYieldsToDodge(dodgeWantAge, threatTti, phaseReady, riftCastPoint)
+	if dodgeWantAge ~= nil and dodgeWantAge >= 0 and dodgeWantAge <= EscapeRules.DODGE_WANT_FRESH then
+		return true
+	end
+	return phaseReady == true
+		and threatTti ~= nil
+		and threatTti <= (riftCastPoint or 0.1) + EscapeRules.LOW_RIFT_DODGE_SLACK
+end
 EscapeRules.SAVE_ESCAPE_ENEMIES = 3
 EscapeRules.SAVE_ESCAPE_RANGE = 1200
 function EscapeRules.SaveOneEscape(enemiesNear, alliesNear)
@@ -538,9 +555,6 @@ function EscapeRules.SaveOneEscape(enemiesNear, alliesNear)
 end
 function EscapeRules.DamageOrbBlocked(saveEscape, towardHome)
 	return saveEscape == true and towardHome ~= true
-end
-function EscapeRules.TargetRiftBlocked(saveEscape)
-	return saveEscape == true
 end
 
 -- How far the Orb must be for an exit Jaunt: what it can have reached. EXIT_PATH_SHARE of the path it has flown
