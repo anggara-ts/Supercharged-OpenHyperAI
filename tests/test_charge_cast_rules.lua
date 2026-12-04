@@ -1,6 +1,7 @@
--- bots/lib/systems/charge_cast_rules.lua (#47): during Charge of Darkness, Spirit Breaker's point-, unit- and
--- tree-targeted casts are refused (live game on build 56070de: a Blood Grenade cast ended a save charge 752 from the
--- target), no-target casts and the charge's own order go out. Also the cast wrappers in hero_spirit_breaker.lua.
+-- bots/lib/systems/charge_cast_rules.lua (#47): during Charge of Darkness only the allowlisted casts go out (the charge
+-- itself, Bulldoze, Shadow Blade, Silver Edge, Magic Wand); every other cast is refused, no-target or not (live game
+-- on build 56070de: a Blood Grenade cast ended a save charge 752 from the target). Also the cast wrappers in
+-- hero_spirit_breaker.lua.
 local T = ...
 local Stub = T.stub
 
@@ -11,20 +12,25 @@ local function rules()
 	return require(GetScriptDirectory() .. "/lib/systems/charge_cast_rules")
 end
 
-T.test("charge cast rules: targeted casts are refused only while the charge lock holds", function()
+T.test("charge cast rules: only the allowlist goes out while the charge lock holds", function()
 	local R = rules()
-	T.eq(R.BlockCast(true, "Action_UseAbilityOnLocation", "item_blood_grenade"), true, "ground item while charging")
-	T.eq(R.BlockCast(true, "Action_UseAbilityOnEntity", "item_orchid"), true, "unit item while charging")
-	T.eq(R.BlockCast(true, "Action_UseAbilityOnEntity", "spirit_breaker_nether_strike"), true, "unit ability")
-	T.eq(R.BlockCast(true, "Action_UseAbilityOnTree", "item_tango"), true, "tree item while charging")
-	T.eq(R.BlockCast(true, "ActionPush_UseAbilityOnLocation", "item_blink"), true, "a pushed ground cast")
-	T.eq(R.BlockCast(true, "ActionQueue_UseAbilityOnEntity", "item_force_staff"), true, "a queued unit cast")
-	T.eq(R.BlockCast(true, "Action_UseAbilityOnEntity", nil), true, "an unreadable ability name is refused too")
-	T.eq(R.BlockCast(true, "Action_UseAbility", "item_magic_wand"), false, "no-target item goes out")
-	T.eq(R.BlockCast(true, "Action_UseAbility", "spirit_breaker_bulldoze"), false, "Bulldoze goes out")
-	T.eq(R.BlockCast(true, "ActionPush_UseAbility", "item_phase_boots"), false, "a pushed no-target cast goes out")
-	T.eq(R.BlockCast(true, "Action_UseAbilityOnEntity", R.CHARGE_ABILITY), false, "the charge's own order goes out")
-	T.eq(R.BlockCast(false, "Action_UseAbilityOnLocation", "item_blood_grenade"), false, "no charge: goes out")
+	for _, name in ipairs({
+		"spirit_breaker_charge_of_darkness",
+		"spirit_breaker_bulldoze",
+		"item_invis_sword",
+		"item_silver_edge",
+		"item_magic_wand",
+	}) do
+		T.eq(R.BlockCast(true, name), false, name .. " goes out during the charge")
+	end
+	T.eq(R.BlockCast(true, "item_blood_grenade"), true, "Blood Grenade (ground) is refused")
+	T.eq(R.BlockCast(true, "item_phase_boots"), true, "Phase Boots (no target, 2 of 3 charges ended far) is refused")
+	T.eq(R.BlockCast(true, "item_orchid"), true, "a unit-targeted item is refused")
+	T.eq(R.BlockCast(true, "spirit_breaker_nether_strike"), true, "Nether Strike is refused")
+	T.eq(R.BlockCast(true, "item_black_king_bar"), true, "a no-target item not on the list is refused")
+	T.eq(R.BlockCast(true, nil), true, "an unreadable ability name is refused")
+	T.eq(R.BlockCast(false, "item_blood_grenade"), false, "no charge: everything goes out")
+	T.eq(R.BlockCast(false, "item_phase_boots"), false, "no charge: Phase Boots go out")
 end)
 
 -- Loads the hero file, counts the class-level cast orders, and runs fn(bot, counts); restores the class methods.
@@ -35,7 +41,12 @@ local function withHero(fn)
 		error(tostring(X), 0)
 	end
 	local bot = GetBot()
-	local methods = { "Action_UseAbility", "Action_UseAbilityOnEntity", "Action_UseAbilityOnLocation" }
+	local methods = {
+		"Action_UseAbility",
+		"Action_UseAbilityOnEntity",
+		"Action_UseAbilityOnLocation",
+		"ActionQueue_UseAbility",
+	}
 	local originals, counts = {}, {}
 	for _, method in ipairs(methods) do
 		originals[method] = CDOTA_Bot_Script[method]
@@ -61,14 +72,16 @@ local function named(name)
 	}
 end
 
-T.test("spirit breaker: no charge, targeted casts go out", function()
+T.test("spirit breaker: no charge, every cast goes out", function()
 	withHero(function(bot, counts)
 		bot:Action_UseAbilityOnLocation(named("item_blood_grenade"), Vector(0, 0, 0))
 		T.eq(counts.Action_UseAbilityOnLocation, 1, "the ground cast reaches the class method")
+		bot:Action_UseAbility(named("item_phase_boots"))
+		T.eq(counts.Action_UseAbility, 1, "Phase Boots reach the class method")
 	end)
 end)
 
-T.test("spirit breaker: charging, a ground or unit cast is refused and a no-target cast goes out", function()
+T.test("spirit breaker: charging, only the allowlisted casts go out", function()
 	withHero(function(bot, counts)
 		bot.HasModifier = function(_, name)
 			return name == CHARGE
@@ -81,14 +94,19 @@ T.test("spirit breaker: charging, a ground or unit cast is refused and a no-targ
 		T.eq(counts.Action_UseAbilityOnLocation, 0, "Blood Grenade during the charge is refused")
 		bot:Action_UseAbilityOnEntity(named("item_orchid"), bot)
 		T.eq(counts.Action_UseAbilityOnEntity, 0, "a unit-targeted item during the charge is refused")
+		bot:Action_UseAbility(named("item_phase_boots"))
+		bot:ActionQueue_UseAbility(named("item_phase_boots"))
+		T.eq(counts.Action_UseAbility + counts.ActionQueue_UseAbility, 0, "Phase Boots during the charge are refused")
 		bot:Action_UseAbility(named("item_magic_wand"))
-		T.eq(counts.Action_UseAbility, 1, "Magic Wand during the charge goes out")
+		bot:Action_UseAbility(named("item_silver_edge"))
+		bot:Action_UseAbility(named("spirit_breaker_bulldoze"))
+		T.eq(counts.Action_UseAbility, 3, "Magic Wand, Silver Edge and Bulldoze during the charge go out")
 		bot:Action_UseAbilityOnEntity(named("spirit_breaker_charge_of_darkness"), bot)
 		T.eq(counts.Action_UseAbilityOnEntity, 1, "the charge's own order goes out")
 	end)
 end)
 
-T.test("spirit breaker: charging in the retreat mode (not the escape), a targeted cast goes out", function()
+T.test("spirit breaker: charging in the retreat mode (not the escape), casts go out", function()
 	withHero(function(bot, counts)
 		bot.HasModifier = function(_, name)
 			return name == CHARGE

@@ -1085,17 +1085,18 @@ function X.ConsiderPlanarPocket()
 	end
 	return BOT_ACTION_DESIRE_NONE, nil
 end
--- #47 (live game, build 56070de, 10:28): a Blood Grenade (ground-targeted) cast from the shared item code during a
--- save charge ended the charge 752 from Dark Willow, and he walked into her and Sniper alone. While the charge lock
--- holds (the charge modifier is on, and not a retreat out of a charge that is not the escape), a point-, unit- or
--- tree-targeted cast order on this bot is refused; no-target casts (Magic Wand, Phase Boots, Shadow Blade, Bulldoze)
--- and the charge's own order still go out. The rule and its game-data notes: bots/lib/systems/charge_cast_rules.lua.
+-- #47 (live game, build 56070de, 10:28): a Blood Grenade cast from the shared item code during a save charge ended the
+-- charge 752 from Dark Willow, and he walked into her and Sniper alone. While the charge lock holds (the charge
+-- modifier is on, and not a retreat out of a charge that is not the escape), only the allowlisted casts go out (the
+-- charge itself, Bulldoze, Shadow Blade, Silver Edge, Magic Wand); every other cast order on this bot is refused,
+-- no-target or not. The list and its evidence (maintainer, match logs, game data): bots/lib/systems/charge_cast_rules.lua.
 -- Installed last in the file and chained to any wrapper set on the same order before it, so another wrapper of these
 -- orders in this file keeps working (a wrapper installed after this one would have to chain the same way).
--- [SHy-SB] charge-cast-block: once per refused ability per charge (a new charge order starts the list again).
+-- [SHy-SB] charge-cast-block rule=allow|block: once per cast ability per charge (a new charge order starts the list
+-- again), whether it went out or was refused.
 do
 	local ChargeCastRules = require(GetScriptDirectory() .. "/lib/systems/charge_cast_rules")
-	local castBlockLogged = {}
+	local castRuleLogged = {}
 	local function castAbilityName(ability)
 		if ability == nil or type(ability) == "number" then
 			return nil
@@ -1106,11 +1107,11 @@ do
 		end
 		return nil
 	end
-	local function noteChargeCastBlock(method, name)
-		if castBlockLogged[name] then
+	local function noteChargeCast(rule, method, name)
+		if castRuleLogged[name] then
 			return
 		end
-		castBlockLogged[name] = true
+		castRuleLogged[name] = true
 		local target = bot._chargeTarget
 		local targetName, dist = "-", -1
 		if target ~= nil and not target:IsNull() then
@@ -1121,8 +1122,9 @@ do
 		end
 		print(
 			string.format(
-				"[SHy-SB] t=%.0f spirit_breaker charge-cast-block ability=%s method=%s target=%s dist=%d mode=%s",
+				"[SHy-SB] t=%.0f spirit_breaker charge-cast-block rule=%s ability=%s method=%s target=%s dist=%d mode=%s",
 				DotaTime(),
+				rule,
 				name,
 				method,
 				targetName,
@@ -1132,7 +1134,7 @@ do
 		)
 	end
 	if CDOTA_Bot_Script ~= nil then
-		for _, method in ipairs(ChargeCastRules.TARGETED_CAST_METHODS) do
+		for _, method in ipairs(ChargeCastRules.CAST_METHODS) do
 			if CDOTA_Bot_Script[method] ~= nil then
 				local previous = bot[method]
 				if previous == CDOTA_Bot_Script[method] then
@@ -1142,12 +1144,15 @@ do
 					if self == bot then
 						local name = castAbilityName(ability)
 						if name == ChargeCastRules.CHARGE_ABILITY then
-							castBlockLogged = {}
+							castRuleLogged = {}
 						else
 							local ok, locked = pcall(chargeLocked)
-							if ok and ChargeCastRules.BlockCast(locked, method, name) then
-								pcall(noteChargeCastBlock, method, name or "?")
-								return nil
+							if ok and locked then
+								if ChargeCastRules.BlockCast(locked, name) then
+									pcall(noteChargeCast, "block", method, name or "?")
+									return nil
+								end
+								pcall(noteChargeCast, "allow", method, name)
 							end
 						end
 					end
