@@ -241,6 +241,17 @@ The bot handle (`GetBot()`) exposes the same 220 functions as `CDOTA_Bot_Script`
 
 - An enemy hero's handle can read `IsNull()` once the hero leaves vision, while the hero is alive: game 065, Clinkz's hunt ended at once with `hunt end why=target-gone target=-` (the name read needs a live handle) right after Zeus' Heavenly Jump (t=2001) and Alchemist's Blink (t=2353); both lived. So a script that keeps an enemy hero should also keep its player ID (`IsHeroAlive`, `GetHeroDeaths`, `GetHeroLastSeenInfo`) and look the hero up again in `GetUnitList` (#97 does this for the hunt; whether the new handle is found has not been confirmed yet, `[SHy-CLINKZ] hunt step=refind`).
 
+## Aggro orders (#12, #71)
+
+- An attack order on any visible enemy hero draws the aggro of nearby enemy lane creeps (the creep-aggro pull).
+- An attack order on any allied creep inside an enemy tower's range moves the tower's target off the hero, even when
+  the creep is outside the hero's attack range: the order itself is what counts, the hero does not need to reach or
+  hit the creep. Source: maintainer, 2026-12-05 (PR #360). `Usage.DeflectTowerAggro` picks from every allied lane
+  creep in the tower's reach (siege first) and `Usage.StopDeflectChase` cancels the walk to the creep 0.15s after the
+  order. Not shown in a game log yet; the lines that will show it: `[SHy-AGGRO] tower-deflect ... inRange=0` and its
+  `result=switched|still-on-me ... inRange=0` line (an order on a creep out of the hero's attack range), and
+  `tower-deflect-stop stopped= target=` (whether `GetAttackTarget()` reads the creep while the hero walks to it).
+
 ## Attack timing (#71)
 
 - `GetAttackPoint()` is the hero's attack point in seconds at 1.0 attack speed (the
@@ -253,14 +264,3 @@ The bot handle (`GetBot()`) exposes the same 220 functions as `CDOTA_Bot_Script`
   heroes' swings), with `GameTime() - GetLastAttackTime()` telling a backswing from a new wind-up.
   `GetAttackTarget`, `GetAnimActivity` and `GetAnimCycle` work on a human ally's handle (`[SHy-HUMAN] state`, game
   074); `GetLastAttackTime` on one is not checked yet.
-
-## Aggro orders (#12, #71)
-
-- An attack order on any visible enemy hero draws the aggro of nearby enemy lane creeps (the creep-aggro pull).
-- An attack order on any allied creep inside an enemy tower's range moves the tower's target off the hero, even when
-  the creep is outside the hero's attack range: the order itself is what counts, the hero does not need to reach or
-  hit the creep. Source: maintainer, 2026-12-05 (PR #360). `Usage.DeflectTowerAggro` picks from every allied lane
-  creep in the tower's reach (siege first) and `Usage.StopDeflectChase` cancels the walk to the creep 0.15s after the
-  order. Not shown in a game log yet; the lines that will show it: `[SHy-AGGRO] tower-deflect ... inRange=0` and its
-  `result=switched|still-on-me ... inRange=0` line (an order on a creep out of the hero's attack range), and
-  `tower-deflect-stop stopped= target=` (whether `GetAttackTarget()` reads the creep while the hero walks to it).
