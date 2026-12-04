@@ -6,6 +6,7 @@ local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
+local CastRules = require(GetScriptDirectory() .. "/lib/systems/hero_cast_rules")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -140,6 +141,13 @@ function X.SkillsComplement()
 	nearbyEnemies = context.enemies
 	nearbyAllies = context.allies
 	hurricanePike = Fu.IsItemAvailable("item_hurricane_pike")
+	X.CheckCauterizeTook()
+	local cauterizeDesire, cauterizeWhy = X.ConsiderCauterize()
+	if cauterizeDesire > 0 then
+		X.LogCauterize(cauterizeWhy)
+		bot:Action_UseAbility(berserkersBloodAbility)
+		return
+	end
 	pikeSpearDesire, pikeSpearTarget = X.ConsiderHW()
 	if pikeSpearDesire > 0 then
 		bot:Action_ClearActions(true)
@@ -163,8 +171,10 @@ function X.SkillsComplement()
 		bot:ActionQueue_UseAbilityOnEntity(lifeBreakAbility, lifeBreakTarget)
 		return
 	end
-	burningSpearDesire, burningSpearTarget = X.ConsiderW()
+	local spearWhy
+	burningSpearDesire, burningSpearTarget, spearWhy = X.ConsiderW()
 	if burningSpearDesire > 0 then
+		X.LogSpear(burningSpearTarget, spearWhy)
 		bot:Action_ClearActions(true)
 		bot:ActionQueue_UseAbilityOnEntity(burningSpearAbility, burningSpearTarget)
 		return
@@ -307,7 +317,104 @@ function X.ConsiderQ()
 	end
 	return BOT_ACTION_DESIRE_NONE
 end
+-- Burning Spear casts by hand (before level 7 and the rules below; autocast attacks are not orders and do not show):
+-- [SHy-HUSKAR] t= huskar spear why=harass|lasthit|fight|retarget|jungle|push|other target= hp= targetHp= dist=, when the
+-- why or the target changes, else at most every 5s (maintainer, game 103: "did huskar do the harass?" - no line
+-- told).
+local SPEAR_WHY = {
+	["W对线进攻"] = "harass",
+	["W对线补刀"] = "lasthit",
+	["W修改目标"] = "retarget",
+	["W打野buff"] = "jungle",
+	["W打野消耗"] = "jungle",
+	["W带线"] = "push",
+}
+function X.LogSpear(target, reason)
+	local why = "fight"
+	if type(reason) == "string" then
+		why = "other"
+		for prefix, name in pairs(SPEAR_WHY) do
+			-- a plain find, not a prefix: the last-hit reason starts with the hit damage ("123W对线补刀:45")
+			if reason:find(prefix, 1, true) ~= nil then
+				why = name
+				break
+			end
+		end
+	end
+	local now = DotaTime()
+	local log = X._spearLog
+	-- One line per cast (game 105: each harass spear also printed why=fight in the same second, at 4:25, 4:28, 6:15
+	-- and 6:19): the same target again within one attack cycle is the same spear ordered on the next think, whatever
+	-- branch gave it; the same why and target is printed at most every 5s.
+	if
+		log ~= nil
+		and log.target == target
+		and (now < log.at + math.max(1, bot:GetSecondsPerAttack()) or log.why == why and now < log.at + 5)
+	then
+		return
+	end
+	X._spearLog = { why = why, target = target, at = now }
+	local name, targetHp, dist = "-", -1, -1
+	if Fu.IsValid(target) then
+		name = string.gsub(target:GetUnitName(), "npc_dota_hero_", "")
+		targetHp = Fu.GetHP(target)
+		dist = GetUnitToUnitDistance(bot, target)
+	end
+	print(
+		string.format(
+			"[SHy-HUSKAR] t=%.0f huskar spear why=%s target=%s hp=%.2f targetHp=%.2f dist=%d",
+			now,
+			why,
+			name,
+			Fu.GetHP(bot),
+			targetHp,
+			dist
+		)
+	)
+end
+-- Lane harass spear held back (game 104: only 3 harass spears in lane, and no line told which gate held them):
+-- [SHy-HUSKAR] t= huskar spear-skip why=hp|tower|creep-hit|no-ally-creep|no-target hp= allyCreeps= enemy= enemyDist=,
+-- when the why changes (at most every 1s), else at most every 8s. Only while laning (level 6 or less) with an enemy
+-- hero near. enemyDist: the nearest enemy hero (-1: none), so a no-target skip shows how far past the harass radius
+-- the enemy stood.
+function X.LogSpearSkip(why, allyCreeps, harassTarget)
+	local now = DotaTime()
+	local log = X._spearSkipLog
+	if log ~= nil and (now < log.at + 1 or (log.why == why and now < log.at + 8)) then
+		return
+	end
+	X._spearSkipLog = { why = why, at = now }
+	local enemyName = "-"
+	if Fu.IsValid(harassTarget) then
+		enemyName = string.gsub(harassTarget:GetUnitName(), "npc_dota_hero_", "")
+	end
+	local enemyDist = -1
+	for _, enemyHero in pairs(nearbyEnemies or {}) do
+		if Fu.IsValidHero(enemyHero) then
+			local dist = GetUnitToUnitDistance(bot, enemyHero)
+			if enemyDist < 0 or dist < enemyDist then
+				enemyDist = dist
+			end
+		end
+	end
+	print(
+		string.format(
+			"[SHy-HUSKAR] t=%.0f huskar spear-skip why=%s hp=%.2f allyCreeps=%d enemy=%s enemyDist=%d",
+			now,
+			why,
+			Fu.GetHP(bot),
+			allyCreeps,
+			enemyName,
+			enemyDist
+		)
+	)
+end
 local lastAutoCastOnTime = 0
+-- Huskar's attack range: 400 (Valve datafeed herodata hero_id=59, attack_range, read 2026-12-03). The lane harass
+-- looks for an enemy hero within his attack range + SPEAR_HARASS_REACH (game 105: 25 of 27 lane harass skips were
+-- no-target with the old fixed 600). SPEAR_HARASS_REACH is a judgement value: he walks up to 300 to land the spear.
+local HUSKAR_ATTACK_RANGE = 400
+local SPEAR_HARASS_REACH = 300
 function X.ConsiderW()
 	if not burningSpearAbility:IsFullyCastable() or bot:IsDisarmed() then
 		return 0
@@ -349,7 +456,18 @@ function X.ConsiderW()
 		and not botTarget:IsMagicImmune()
 		and not botTarget:IsAttackImmune()
 	then
+		-- In the lane this is the harass spear again (the harass branch below set the target): labelled as such, so the
+		-- log shows one reason per cast (game 105: harass and fight lines alternated on the same spear).
+		if Fu.IsLaning(bot) then
+			return BOT_ACTION_DESIRE_HIGH, botTarget, "W对线进攻:" .. Fu.Chat.GetNormName(botTarget)
+		end
 		return BOT_ACTION_DESIRE_HIGH, botTarget
+	end
+	local laneHarassWatch = Fu.IsLaning(bot) and botLevel <= 6 and nearbyEnemies[1] ~= nil
+	if laneHarassWatch and #enemyTowers > 0 then
+		X.LogSpearSkip("tower", #bot:GetNearbyCreeps(500, false), nil)
+	elseif laneHarassWatch and hpRatio <= 0.5 then
+		X.LogSpearSkip("hp", #bot:GetNearbyCreeps(500, false), nil)
 	end
 	if Fu.IsLaning(bot) and #enemyTowers == 0 and hpRatio > 0.5 then
 		if Fu.IsWithoutTarget(bot) and not Fu.IsAttacking(bot) then
@@ -369,7 +487,8 @@ function X.ConsiderW()
 				end
 			end
 		end
-		local harassTarget = Fu.GetAttackableWeakestUnit(bot, 600, true, true)
+		local harassRadius = math.max(bot:GetAttackRange(), HUSKAR_ATTACK_RANGE) + SPEAR_HARASS_REACH
+		local harassTarget = Fu.GetAttackableWeakestUnit(bot, harassRadius, true, true)
 		local allyCreepsNear = bot:GetNearbyCreeps(500, false)
 		local allyCreepsFar = bot:GetNearbyCreeps(800, false)
 		if
@@ -380,6 +499,17 @@ function X.ConsiderW()
 			and not bot:WasRecentlyDamagedByCreep(1.5)
 		then
 			return BOT_ACTION_DESIRE_HIGH, harassTarget, "W对线进攻:" .. Fu.Chat.GetNormName(harassTarget)
+		end
+		if laneHarassWatch then
+			local skipWhy = "no-target"
+			if harassTarget ~= nil and not harassTarget:IsMagicImmune() then
+				if #allyCreepsNear < 1 or #allyCreepsFar - #allyCreepsNear > 4 then
+					skipWhy = "no-ally-creep"
+				else
+					skipWhy = "creep-hit"
+				end
+			end
+			X.LogSpearSkip(skipWhy, #allyCreepsNear, harassTarget)
 		end
 	end
 	if
@@ -508,5 +638,83 @@ function X.ConsiderR()
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE
+end
+-- Berserker's Blood with Aghanim's Shard can be activated (7.42 npc_dota_hero_huskar.txt: activatable +1,
+-- activation_healthcost_pct 30, activation_cooldown 20, activation_delay 3, activation_heal_pct_per_debuff 3;
+-- basic dispel). It was never cast (#47). Cast it in a fight to drop a root or a damage-over-time debuff
+-- (CastRules.HuskarCauterize). The ability is PASSIVE in the game file and becomes castable only with the
+-- Shard, so Fu.CanCastAbility (which rejects IsPassive) is not used; whether the bot API accepts the cast is
+-- unverified, so the next think logs whether the cooldown started (took=).
+function X.ConsiderCauterize()
+	if
+		berserkersBloodAbility == nil
+		or not berserkersBloodAbility:IsTrained()
+		or not Fu.HasAghanimsShard(bot)
+		or not berserkersBloodAbility:IsCooldownReady()
+		or berserkersBloodAbility:IsHidden()
+		-- If the API refuses the cast, retry at most every 3s rather than every think.
+		or DotaTime() < (bot._ohaCauterizeTryAt or -999) + 3
+	then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local rooted = bot:IsRooted()
+	local damageOverTime = X.HasDispellableDot()
+	local enemiesNear = Fu.GetNearbyHeroes(bot, 900, true, BOT_MODE_NONE) or {}
+	if CastRules.HuskarCauterize(hpRatio, rooted, damageOverTime, bot:WasRecentlyDamagedByAnyHero(2), #enemiesNear) then
+		return BOT_ACTION_DESIRE_HIGH, rooted and "root" or "dot"
+	end
+	return BOT_ACTION_DESIRE_NONE
+end
+-- Damage-over-time debuffs a basic dispel removes (7.42 SpellDispellableType YES for viper_poison_attack,
+-- viper_corrosive_skin, venomancer_poison_sting, venomancer_venomous_gale, jakiro_liquid_fire,
+-- queenofpain_shadow_strike, ogre_magi_ignite, batrider_sticky_napalm). The shared Fu.HasDamageOverTimeDebuff
+-- list also holds undispellable ones (Ice Blast, Scorched Earth, Rot, Radiance), which would waste the HP cost.
+local dispellableDots = {
+	"modifier_viper_corrosive_skin_slow",
+	"modifier_viper_poison_attack_slow",
+	"modifier_venomancer_poison_sting_debuff",
+	"modifier_venomancer_venomous_gale",
+	"modifier_jakiro_liquid_fire_burn",
+	"modifier_queenofpain_shadow_strike",
+	"modifier_ogre_magi_ignite",
+	"modifier_batrider_napalm",
+}
+function X.HasDispellableDot()
+	for _, modifierName in ipairs(dispellableDots) do
+		if bot:HasModifier(modifierName) then
+			return true
+		end
+	end
+	return false
+end
+-- One line per cast, then one line ~1s later saying whether the cooldown started.
+function X.LogCauterize(why)
+	pcall(
+		print,
+		string.format(
+			"[SHy-HUSKAR] t=%.0f huskar berserkers-blood cast why=%s hp=%.2f",
+			DotaTime(),
+			tostring(why),
+			hpRatio or -1
+		)
+	)
+	bot._ohaCauterizeCheckAt = DotaTime() + 1
+	bot._ohaCauterizeTryAt = DotaTime()
+end
+function X.CheckCauterizeTook()
+	if bot._ohaCauterizeCheckAt == nil or DotaTime() < bot._ohaCauterizeCheckAt then
+		return
+	end
+	bot._ohaCauterizeCheckAt = nil
+	pcall(
+		print,
+		string.format(
+			"[SHy-HUSKAR] t=%.0f huskar berserkers-blood took=%d passive=%s hp=%.2f",
+			DotaTime(),
+			berserkersBloodAbility:IsCooldownReady() and 0 or 1,
+			tostring(berserkersBloodAbility:IsPassive()),
+			Fu.GetHP(bot)
+		)
+	)
 end
 return X
