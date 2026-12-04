@@ -49,7 +49,10 @@ LaneHarassRules.ENGAGE_END_HP = 0.45 -- the engage ends why=retreat under this
 LaneHarassRules.ENGAGE_CREEPS = 3 -- our lane creeps within ENGAGE_CREEP_RADIUS of the target to start
 LaneHarassRules.ENGAGE_CREEP_RADIUS = 700
 LaneHarassRules.ENGAGE_ENEMY_CREEPS = 1 -- at most this many enemy lane creeps within 800 of the bot to start
-LaneHarassRules.ENGAGE_MAX_WALK = 500 -- start only on a hero at most this far past our attack range
+-- Start only on a hero at most this far past our attack range. Game 110 fix: 500 let a 575-600 range hero start
+-- 1000-1160 away; of the 7 starts from 941 or more, 5 ended hit=no (Sniper 3, KotL, Viper), while 6 of the 8 from 900
+-- or less hit.
+LaneHarassRules.ENGAGE_MAX_WALK = 300
 LaneHarassRules.ENGAGE_COOLDOWN = 5 -- seconds after an engage ends before the next may start
 -- The engage holds until a kill or a retreat (maintainer, 2026-12-03, after game 106: "yes hold engage until it kill a
 -- hero or retreat (when chasing under tower or enemy got backup)"). Ends: kill, retreat (HP under ENGAGE_END_HP or the
@@ -62,8 +65,13 @@ LaneHarassRules.ENGAGE_CREEPS_GRACE = 2
 -- Tower / backup also wait for our first attack on him or this many seconds (game 108: 3 of 6 non-attack ends were
 -- why=tower in 0.8-1.0 s and 1 why=backup at 2.5 s, all hit=no; the bot started 760-1000 away and the walk into the
 -- T1 / deep-tower margin, or a brief outnumber flicker, cut the engage before Action_AttackUnit could release).
--- Kill, retreat, fog and the time guard still end at once. After a hit (or the grace), tower and backup end as before.
+-- Kill, retreat and the time guard still end at once (fog: ENGAGE_FOG_WALK). After a hit (or the grace), tower and
+-- backup end as before.
 LaneHarassRules.ENGAGE_HIT_GRACE = 3
+-- A target out of sight (fog, TA's Meld, a blink) or not attackable: the bot walks to where he was last seen for this
+-- many seconds before the engage ends why=target (game 110 fix: 5 of 10 ends other than why=attack were why=target,
+-- 3 of them after won trades, traded=0.15-0.39). He may step back into sight; tower and backup wait for him.
+LaneHarassRules.ENGAGE_FOG_WALK = 1.0
 -- Read: the enemy lane creeps within ENGAGE_WAVE_RADIUS of the target rose by ENGAGE_WAVE_RISE or more over the fewest
 -- seen since the start (game 105: counted by the bot, the walk to a target behind his creeps ended 19 engages). A wave
 -- is 3 or more creeps, so a rise of 2 is half of it in and one straggler does not count.
@@ -207,9 +215,11 @@ end
 --   enemiesByBot  enemy heroes within 1600 of the bot (the start gate's count); allies: ours, the bot included
 --   elapsed       seconds since the engage started
 --   hits          our attacks released on the target since the start (GetLastAttackTime while GetAttackTarget was him)
+--   lostFor       seconds since the target was last seen and attackable (0 or nil while he is)
 -- Ends, in this order:
 --   kill     the target died
---   target   he is alive but out of sight or not attackable (fog, invulnerable): nothing left to hit
+--   target   he is alive but out of sight or not attackable (fog, invulnerable) for ENGAGE_FOG_WALK seconds; until
+--            then only retreat and time end it (the bot walks to where he was last seen: game 110 fix)
 --   retreat  HP under ENGAGE_END_HP (the retreat mode winning is read by lane_wave_engage.Watch)
 --   tower    the chase reached the enemy tower (after a hit on him, or ENGAGE_HIT_GRACE: game 108 fix)
 --   backup   another enemy hero came (more near than at the start), or theirs now outnumber ours (same grace)
@@ -219,7 +229,17 @@ function LaneHarassRules.EngageStop(s)
 		return "kill"
 	end
 	if not s.targetOk then
-		return "target"
+		-- No lostFor (unknown): at once, as before the game 110 fix.
+		if s.lostFor == nil or s.lostFor >= LaneHarassRules.ENGAGE_FOG_WALK then
+			return "target"
+		end
+		if s.hp < LaneHarassRules.ENGAGE_END_HP then
+			return "retreat"
+		end
+		if s.elapsed > LaneHarassRules.ENGAGE_MAX_TIME then
+			return "time"
+		end
+		return nil
 	end
 	if s.hp < LaneHarassRules.ENGAGE_END_HP then
 		return "retreat"

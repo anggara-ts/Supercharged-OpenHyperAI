@@ -1190,6 +1190,13 @@ do
 				end
 			end
 		end
+		-- A last-hit swing whose release is decided goes on until it launches (#71, game 110 fix: TA 4:21 and Sniper
+		-- 6:03 printed [SHy-LH] release, the pick below then left that creep out (walk-skip why=too-late), nothing
+		-- re-armed it and the wave-won engage's attack replaced the swing: missed launch=-1.00). No order meanwhile;
+		-- counted in the [SHy-LH] minute line's swing-kept=.
+		if LastHitTiming.KeepDecided(bot) then
+			return
+		end
 		-- A support next to its core backs up the creep the core is hitting, else any creep about to die.
 		local backupCore = bSupport and LaneCoreNear() or nil
 		local lastHitCreep = backupCore ~= nil and CoreLastHitCreep(backupCore) or nil

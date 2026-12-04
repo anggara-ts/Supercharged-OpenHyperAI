@@ -54,7 +54,7 @@ end
 T.test("wave-won engage: starts when our wave has won by the hero", function()
 	local R = rules()
 	T.eq(R.EngageBlock(engageState()), nil, "3 of our creeps by him, 1 enemy creep, 80% HP, 1v1")
-	T.eq(R.EngageBlock(engageState({ enemyCreeps = 0, walk = 500 })), nil, "no enemy creep, 500 past our range")
+	T.eq(R.EngageBlock(engageState({ enemyCreeps = 0, walk = 300 })), nil, "no enemy creep, 300 past our range")
 	T.eq(R.EngageBlock(engageState({ hp = 0.6 })), nil, "60% HP is enough")
 	T.eq(R.EngageBlock(engageState({ enemies = 2, allies = 2 })), nil, "2v2")
 	T.eq(R.WaveWonBlock(30, 3, 1), nil, "from 0:30")
@@ -69,7 +69,10 @@ T.test("wave-won engage: the gates that stop the start", function()
 	T.eq(R.EngageBlock(engageState({ enemies = 2, allies = 1 })), "outnumbered", "1v2")
 	T.eq(R.EngageBlock(engageState({ safeTarget = false })), "tower", "by the enemy T1 or a deep tower")
 	T.eq(R.EngageBlock(engageState({ underOurTower = true })), "own-tower", "the tower punish owns that hero")
-	T.eq(R.EngageBlock(engageState({ walk = 501 })), "far", "more than 500 past our range")
+	-- Game 110 fix: of the 7 starts from 941 or more away, 5 ended hit=no (500 let a 575-600 range hero start ~1100 away).
+	T.eq(R.ENGAGE_MAX_WALK, 300, "walk cap")
+	T.eq(R.EngageBlock(engageState({ walk = 301 })), "far", "more than 300 past our range")
+	T.eq(R.EngageBlock(engageState({ walk = 500 })), "far", "game 110's 500 no longer starts")
 	T.eq(R.EngageBlock(engageState({ timedHit = true })), "last-hit", "a last hit is being timed")
 	T.eq(R.EngageBlock(engageState({ cooldownReady = false })), "cooldown", "an engage ended under 5s ago")
 	-- The wave gates come first, so engage-skip only logs a won wave stopped by something else.
@@ -191,7 +194,30 @@ T.test("wave-won engage: tower and backup wait for a hit or ENGAGE_HIT_GRACE (ga
 		"kill at once"
 	)
 	T.eq(R.EngageStop(stopState({ hp = 0.44, elapsed = 0.5, hits = 0 })), "retreat", "retreat at once")
-	T.eq(R.EngageStop(stopState({ targetOk = false, elapsed = 0.5, hits = 0 })), "target", "fog at once")
+	T.eq(
+		R.EngageStop(stopState({ targetOk = false, lostFor = 0, elapsed = 0.5, hits = 0 })),
+		nil,
+		"fog: the walk to his last-seen spot first (game 110 fix)"
+	)
+end)
+
+-- Game 110: 5 of 10 ends other than why=attack were why=target (out of sight), 3 of them after won trades
+-- (traded=0.15-0.39). The bot walks to where he was last seen for ENGAGE_FOG_WALK before it ends.
+T.test("wave-won engage: a target out of sight ends it only after ENGAGE_FOG_WALK (game 110 fix)", function()
+	local R = rules()
+	T.eq(R.ENGAGE_FOG_WALK, 1.0, "fog walk")
+	T.eq(R.EngageStop(stopState({ targetOk = false })), "target", "no lostFor (unknown): at once, as before")
+	T.eq(R.EngageStop(stopState({ targetOk = false, lostFor = 0 })), nil, "just lost: walks to his last-seen spot")
+	T.eq(R.EngageStop(stopState({ targetOk = false, lostFor = 0.9 })), nil, "0.9 s: still walking")
+	T.eq(R.EngageStop(stopState({ targetOk = false, lostFor = 1.0 })), "target", "1 s out of sight: ends")
+	T.eq(R.EngageStop(stopState({ targetOk = false, lostFor = 0.5, hp = 0.44 })), "retreat", "low HP still ends")
+	T.eq(R.EngageStop(stopState({ targetOk = false, lostFor = 0.5, elapsed = 20.1 })), "time", "the guard still ends")
+	T.eq(
+		R.EngageStop(stopState({ targetOk = false, lostFor = 0.5, safeTarget = false, hits = 1 })),
+		nil,
+		"tower waits for him to be seen (his tower read needs him)"
+	)
+	T.eq(R.EngageStop(stopState({ targetOk = false, lostFor = 0.5, targetDead = true })), "kill", "he died in the fog")
 end)
 
 T.test("wave-won engage: creeps, a new wave and his walk away no longer end it", function()

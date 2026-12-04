@@ -11,14 +11,16 @@
 -- tower or enemy got backup)").
 -- [SHy-HARASS] engage why=wave-won allyCreeps= enemyCreeps= target= hp= targetHp= dist= allies= enemies= targetCreeps=
 --   nearBot= nearTarget= enemiesNear=
---   once per start; enemyCreeps= within 800 of the bot (the start gate), targetCreeps= within 800 of the target (the
+--   walk=
+--   once per start; walk= how far the target stood past our attack range (game 110 fix: ENGAGE_MAX_WALK 300);
+--   enemyCreeps= within 800 of the bot (the start gate), targetCreeps= within 800 of the target (the
 --   wave read's start count); nearBot=a/b nearTarget=c/d: our / their lane creeps within 800 of the bot and of the
 --   target (maintainer 2026-12-03: which count predicts a won trade); enemiesNear= the enemy heroes near the bot or
 --   the target (the backup end's start count)
 -- [SHy-HARASS] engage-hold target= raw= held=
 --   once per engage, the first time the hold lifts the laning desire (raw: the laning mode's own desire)
 -- [SHy-HARASS] engage-end why= target= dur= hp= targetHp= traded= hit= hits= enemyCreeps= start= low= ownCreeps= src=
---   mode= enemiesNear= enemiesStart= hold= would= nearBot= nearTarget= nearBot0= nearTarget0=
+--   mode= enemiesNear= enemiesStart= hold= would= nearBot= nearTarget= nearBot0= nearTarget0= lost= back=
 --   once per end. why= is one of the maintainer's ends: kill (the target died), retreat (HP under 45%, or the retreat
 --   mode won), tower (the chase reached the enemy tower), backup (another enemy hero came, or theirs outnumber ours);
 --   tower and backup wait for a hit on him or ENGAGE_HIT_GRACE (game 108: otherwise the walk into the T1 margin ended
@@ -31,6 +33,12 @@
 --   - for none): only read since the maintainer's decision. nearBot0= nearTarget0=: the counts at the start.
 --   traded= the target's HP ratio lost (from his last seen HP; all of it when he died) minus ours (above 0: we won the
 --   trade); hits= our attacks released on the target (GetAttackTarget() was him), hit= yes when 1 or more.
+--   lost= how often the target went out of sight (or not attackable) and the bot walked to his last-seen spot; back=
+--   how often he was seen again within ENGAGE_FOG_WALK (game 110 fix: why=target now comes after that walk).
+-- [SHy-HARASS] engage-fog target= dist= hits=
+--   each time the target goes out of sight: the bot walks to where he was last seen (dist= from there) for
+--   ENGAGE_FOG_WALK seconds, then the engage ends why=target unless he is seen again (game 110 fix: 5 of 10 ends other
+--   than why=attack were why=target, 3 after won trades).
 -- [SHy-HARASS] engage-skip why= target= allyCreeps= enemyCreeps= hp= targetHp= partnerHp= pairTheirs= pairOurs=
 --   targetWave=
 --   our wave won next to a hero but a gate stopped the engage; every 10s at most. why=pair / why=target-wave are the
@@ -183,6 +191,25 @@ local function enemiesNear(nearbyEnemies, target)
 	return count
 end
 
+-- The target out of sight comes back with a new handle (docs/BOT_API_RUNTIME.md: an enemy handle can read null out of
+-- vision while he lives): the visible, attackable hero with his player ID (not an illusion), else nil.
+local function refindTarget(nearbyEnemies, targetPid)
+	if targetPid == nil or targetPid < 0 then
+		return nil
+	end
+	for _, enemyHero in pairs(nearbyEnemies or {}) do
+		if
+			Fu.IsValidHero(enemyHero)
+			and enemyHero:GetPlayerID() == targetPid
+			and not Fu.IsSuspiciousIllusion(enemyHero)
+			and Fu.CanBeAttacked(enemyHero)
+		then
+			return enemyHero
+		end
+	end
+	return nil
+end
+
 -- The target died: IsHeroAlive on his player ID (an enemy handle can read null out of vision while he lives,
 -- docs/BOT_API_RUNTIME.md), else a live handle that reads dead.
 local function targetDead(engage)
@@ -261,7 +288,7 @@ local function finish(bot, why)
 	local hp = Fu.GetHP(bot)
 	print(
 		string.format(
-			"[SHy-HARASS] t=%.0f %s engage-end why=%s target=%s dur=%.1f hp=%.2f targetHp=%.2f traded=%.2f hit=%s hits=%d enemyCreeps=%d start=%d low=%d ownCreeps=%d src=%s mode=%d enemiesNear=%d enemiesStart=%d hold=%s would=%s nearBot=%s nearTarget=%s nearBot0=%s nearTarget0=%s",
+			"[SHy-HARASS] t=%.0f %s engage-end why=%s target=%s dur=%.1f hp=%.2f targetHp=%.2f traded=%.2f hit=%s hits=%d enemyCreeps=%d start=%d low=%d ownCreeps=%d src=%s mode=%d enemiesNear=%d enemiesStart=%d hold=%s would=%s nearBot=%s nearTarget=%s nearBot0=%s nearTarget0=%s lost=%d back=%d",
 			DotaTime(),
 			shortName(bot),
 			why,
@@ -285,7 +312,9 @@ local function finish(bot, why)
 			engage.nearBot or "-",
 			engage.nearTarget or "-",
 			engage.nearBot0 or "-",
-			engage.nearTarget0 or "-"
+			engage.nearTarget0 or "-",
+			engage.lost or 0,
+			engage.back or 0
 		)
 	)
 end
@@ -302,8 +331,24 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 		noteHit(bot, engage)
 		local target = engage.target
 		local targetOk = Fu.IsValidHero(target) and Fu.CanBeAttacked(target)
+		if not targetOk and not targetDead(engage) then
+			local refound = refindTarget(nearbyEnemies, engage.targetPid)
+			if refound ~= nil then
+				engage.target, target, targetOk = refound, refound, true
+			end
+		end
+		if not targetOk and Fu.IsValidHero(target) then
+			-- Seen but not attackable (invulnerable, ethereal): walk to where he stands now.
+			engage.lastLoc = target:GetLocation()
+		end
 		local elapsed = now - engage.at
 		if targetOk then
+			if engage.inFog then
+				engage.back = (engage.back or 0) + 1
+			end
+			engage.inFog = nil
+			engage.lostAt = nil
+			engage.lastLoc = target:GetLocation()
 			engage.nearBot, engage.nearTarget, engage.targetCreepsNow = creepReads(bot, target)
 			engage.targetCreepsLow = math.min(engage.targetCreepsLow, engage.targetCreepsNow)
 			engage.ownCreeps, engage.ownCreepsSrc = ownCreepsForRead(allyLaneCreeps, bot, target)
@@ -321,9 +366,28 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 				elapsed
 			)
 		end
+		local dead = targetDead(engage)
+		if not targetOk and not dead and not engage.inFog then
+			-- Out of sight: walk to where he was last seen for ENGAGE_FOG_WALK (game 110 fix). Watch may have seen it
+			-- first (it runs every frame): its lostAt stays.
+			engage.inFog = true
+			engage.lostAt = engage.lostAt or now
+			engage.lost = (engage.lost or 0) + 1
+			print(
+				string.format(
+					"[SHy-HARASS] t=%.0f %s engage-fog target=%s dist=%d hits=%d",
+					now,
+					shortName(bot),
+					engage.targetName,
+					engage.lastLoc ~= nil and GetUnitToLocationDistance(bot, engage.lastLoc) or -1,
+					engage.hits
+				)
+			)
+		end
 		local why = LaneHarassRules.EngageStop({
-			targetDead = targetDead(engage),
+			targetDead = dead,
 			targetOk = targetOk,
+			lostFor = engage.lostAt ~= nil and now - engage.lostAt or 0,
 			hp = Fu.GetHP(bot),
 			safeTarget = targetOk and safeToHarass(target),
 			enemies = engage.enemiesNow or engage.enemiesStart,
@@ -336,6 +400,12 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 		if why ~= nil then
 			finish(bot, why)
 			return false
+		end
+		if not targetOk then
+			if engage.lastLoc ~= nil then
+				bot:Action_MoveToLocation(engage.lastLoc)
+			end
+			return true
 		end
 		engage.targetHpLast = Fu.GetHP(target)
 		bot:Action_AttackUnit(target, true)
@@ -429,10 +499,13 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 		nearBot = nearBot,
 		nearTarget = nearTarget,
 		wouldAt = {},
+		lastLoc = best:GetLocation(),
+		lost = 0,
+		back = 0,
 	}
 	print(
 		string.format(
-			"[SHy-HARASS] t=%.0f %s engage why=wave-won allyCreeps=%d enemyCreeps=%d target=%s hp=%.2f targetHp=%.2f dist=%d allies=%d enemies=%d targetCreeps=%d nearBot=%s nearTarget=%s enemiesNear=%d targetWave=%d pairTheirs=%d pairOurs=%d",
+			"[SHy-HARASS] t=%.0f %s engage why=wave-won allyCreeps=%d enemyCreeps=%d target=%s hp=%.2f targetHp=%.2f dist=%d allies=%d enemies=%d targetCreeps=%d nearBot=%s nearTarget=%s enemiesNear=%d targetWave=%d pairTheirs=%d pairOurs=%d walk=%d",
 			now,
 			shortName(bot),
 			bestState.allyCreeps,
@@ -449,7 +522,8 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 			enemiesStart,
 			bestState.targetWave,
 			bestState.pairTheirs,
-			bestState.pairOurs
+			bestState.pairOurs,
+			bestState.walk
 		)
 	)
 	bot:Action_AttackUnit(best, true)
@@ -459,7 +533,8 @@ end
 -- From GetDesire (every mode), before its dead return: an engage the laning Think no longer runs ends here. why=death
 -- when the bot died, why=attack when the attack mode took over (a duel-take: the fight goes on there), why=retreat when
 -- the retreat mode won or HP fell under ENGAGE_END_HP, why=mode when another mode won over the hold (mode= on the
--- line), why=time past the guard (last hits kept the Think busy), why=kill / why=target when the target died / is gone.
+-- line), why=time past the guard (last hits kept the Think busy), why=kill when the target died,
+-- why=target when he has been out of sight for ENGAGE_FOG_WALK (game 110 fix).
 function X.Watch(bot)
 	local engage = bot._waveEngage
 	if engage == nil then
@@ -480,7 +555,12 @@ function X.Watch(bot)
 	elseif targetDead(engage) then
 		finish(bot, "kill")
 	elseif not Fu.IsValidHero(engage.target) then
-		finish(bot, "target")
+		-- Out of sight: the Think walks to his last-seen spot and looks him up again (game 110 fix); the end comes
+		-- after ENGAGE_FOG_WALK.
+		engage.lostAt = engage.lostAt or DotaTime()
+		if DotaTime() - engage.lostAt >= LaneHarassRules.ENGAGE_FOG_WALK then
+			finish(bot, "target")
+		end
 	end
 end
 

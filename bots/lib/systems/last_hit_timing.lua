@@ -490,6 +490,7 @@ function X.Stats(bot)
 			backupCore = 0,
 			walkSkip = 0,
 			walkSkipped = {},
+			swingKept = 0,
 		}
 		bot._lhtStats = stats
 	end
@@ -539,7 +540,7 @@ function X.LogMinute(bot)
 	pcall(
 		print,
 		string.format(
-			"[SHy-LH] t=%.0f %s minute got=%d missed=%d late=%d early=%d cancelled=%d cancel-lost=%d released=%d sure-short=%d stop-ok=%d stop-fail=%d backup=%d backupGot=%d backupCore=%d walk-skip=%d deny-cancelled=%d",
+			"[SHy-LH] t=%.0f %s minute got=%d missed=%d late=%d early=%d cancelled=%d cancel-lost=%d released=%d sure-short=%d stop-ok=%d stop-fail=%d backup=%d backupGot=%d backupCore=%d walk-skip=%d deny-cancelled=%d swing-kept=%d",
 			DotaTime(),
 			heroName(bot),
 			stats.got,
@@ -556,7 +557,8 @@ function X.LogMinute(bot)
 			stats.backupGot,
 			stats.backupCore,
 			stats.walkSkip,
-			stats.denyCancelled
+			stats.denyCancelled,
+			stats.swingKept
 		)
 	)
 end
@@ -748,6 +750,41 @@ end
 function X.IsTiming(bot)
 	local st = bot._lhTiming
 	return st ~= nil and (st.phase == "hold" or st.phase == "windup" or st.phase == "decided")
+end
+
+-- A swing whose release is decided ([SHy-LH] release) and has not launched yet (#71, game 110 fix): TA 4:21 and Sniper
+-- 6:03 printed release, then the next laning Think's pick no longer returned that creep (walk-skip why=too-late: the
+-- pick counts a fresh walk and wind-up), so nothing re-armed it, Tick dropped the state and the wave-won engage's
+-- attack order replaced the swing (missed launch=-1.00). The laning Think keeps such a swing (X.KeepTimed) and gives
+-- no order. Until the launch (Tick moves "decided" to "released") or the attack point + SWING_LAUNCH_SLACK seconds,
+-- whichever comes first; a swing that stops moves it back to "attack".
+local SWING_LAUNCH_SLACK = 0.1
+function X.SwingDecided(bot)
+	local st = bot._lhTiming
+	if st == nil or st.phase ~= "decided" then
+		return false
+	end
+	if st.windupAt == nil then
+		return true
+	end
+	local pointTime = bot:GetAttackPoint() / math.max(0.1, bot:GetAttackSpeed())
+	return GameTime() <= st.windupAt + pointTime + SWING_LAUNCH_SLACK
+end
+
+-- The laning Think's step for X.SwingDecided: keeps the swing armed and returns true (the Think then gives no order).
+-- Counted once per swing in the minute line's swing-kept=.
+function X.KeepDecided(bot)
+	if not X.SwingDecided(bot) then
+		return false
+	end
+	local st = bot._lhTiming
+	st.armedAt = GameTime()
+	if not st.keptCounted then
+		st.keptCounted = true
+		local stats = X.Stats(bot)
+		stats.swingKept = stats.swingKept + 1
+	end
+	return true
 end
 
 -- The creep (and backup core) of the hit being timed now (X.IsTiming), else nil.
@@ -1003,6 +1040,7 @@ local function watchWindup(bot, st, now, recheck)
 	end
 	if decision == "release" then
 		st.phase = "decided"
+		st.keptCounted = nil
 		local stats = X.Stats(bot)
 		stats.released = stats.released + 1
 		if why == "sure" then
