@@ -11579,13 +11579,24 @@ end
 -- After a Glyph walk-out move in retreat mode or under 40% HP (GlyphLeave.Moved "escape", cursor review: the leave
 -- returned before these, so a low-HP bot walking out of the multishot used no Force Staff, Blink, BKB, salve or escape
 -- spell for up to 7 s): the items, Last Stand and the hero's spells, as the item think runs them. An order they give
--- replaces the walk-out move for this think; the next think moves again (or yields while a cast runs).
+-- replaces the walk-out move for this think; the next think moves again (or yields while a cast runs). No channelled
+-- item: the walk-out gives no order while the bot channels, so a TP (or Meteor Hammer) started under the multishot
+-- would keep it standing there (the retreat TP rules do not look for an enemy tower).
+GlyphLeave.CHANNEL_ITEMS = { "item_tpscroll", "item_travel_boots", "item_travel_boots_2", "item_meteor_hammer" }
 function Usage.GlyphEscapeOrders()
 	if not bot:IsAlive() or not bot:IsHero() or bot:IsIllusion() or not string.find(botName, "hero") then
 		return
 	end
 	if not Fu.IsNoItemIllution(bot) then
-		ConsiderItems()
+		local saved = {}
+		for _, name in ipairs(GlyphLeave.CHANNEL_ITEMS) do
+			saved[name] = Usage.ConsiderItemDesire[name]
+			Usage.ConsiderItemDesire[name] = nil
+		end
+		pcall(ConsiderItems)
+		for name, rule in pairs(saved) do
+			Usage.ConsiderItemDesire[name] = rule
+		end
 	end
 	if Usage.LastStand() then
 		return
