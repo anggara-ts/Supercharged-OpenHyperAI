@@ -3,7 +3,8 @@
 -- died) used to stand there while the bot waited for last hits that never came: nothing else lowered their HP. With
 -- no enemy hero set to punish, the bot now hits them, lowest HP first (a support next to its core leaves the kills),
 -- and when they hit it from outside our tower's range it first walks to our tower so the tower takes them. It stops
--- once our wave is back with them or they are dead. A last-hit swing going out still wins. The API side only; the
+-- once our wave is back with them, our tower shoots them (the last-hit timing then predicts the tower's shots) or they
+-- are dead. A last-hit swing going out, or team roam's overlay owning a hit, still wins. The API side only; the
 -- rules are in lane_free_wave_rules.lua (tests/test_lane_free_wave_rules.lua).
 -- [SHy-LANE] t= <hero> free-wave act=hit|tower|stop why= creeps= ours= onBot= dist= hp= lh= target=
 --   on a change of act (stop: the wave is no longer free, why= says how), at most every 5 s per bot. lh= the bot's
@@ -32,6 +33,8 @@ local ENEMY_TOWER_PAD = 150
 -- waits after a cancel for the hit to become sure, and with nothing else hitting a free creep it never does (the live
 -- game: cancel why=survives again and again).
 local SWING_PHASES = { windup = true, decided = true }
+-- A free-wave think older than this many seconds starts over (log state, target).
+local STALE_AFTER = 2
 
 local function shortName(name)
 	name = string.gsub(name or "", "npc_dota_hero_", "")
@@ -122,95 +125,136 @@ end
 -- is this location back inside the enemy tower the bot just walked out of) }. Returns true when it gave the order.
 function X.Think(bot, ctx)
 	local now = DotaTime()
+	-- A free-wave think more than STALE_AFTER s ago (the bot left laning or died meanwhile): its log state and target
+	-- are dropped, so the next start prints again.
+	if now - (bot._freeWaveSeenAt or -999) > STALE_AFTER then
+		bot._freeWaveLogged = nil
+		bot._freeWaveTarget = nil
+	end
+	bot._freeWaveSeenAt = now
 	local range = bot:GetAttackRange()
 	local reach = range + Rules.REACH_PAD
-	local nearCreeps = bot:GetNearbyLaneCreeps(math.min(1600, reach + 50), true) or {}
-	-- No enemy creep near (most thinks): the rest is not looked up.
-	local tower, towerRange, spot, enemyTowers, allyCreeps = nil, 700, nil, {}, {}
-	if #nearCreeps > 0 then
-		tower, towerRange, spot = ourTower(bot, ctx.ourT1)
-		enemyTowers = enemyTowerReaches(bot)
-		for _, creep in ipairs(bot:GetNearbyLaneCreeps(OURS_SCAN, false) or {}) do
-			if Fu.IsValid(creep) and creep:IsAlive() then
-				allyCreeps[#allyCreeps + 1] = creep
-			end
-		end
-	end
+	-- First the creeps in reach and our creeps with them: in lane most thinks end here (our wave is with theirs),
+	-- before the towers and heroes are looked up.
 	local units, creeps, prev = {}, {}, nil
-	for _, creep in ipairs(nearCreeps) do
-		if Fu.IsValid(creep) and creep:IsAlive() and Fu.CanBeAttacked(creep) then
-			local loc = creep:GetLocation()
-			local ours = 0
+	local inReach, ours = 0, 0
+	local allyCreeps = nil
+	for _, creep in ipairs(bot:GetNearbyLaneCreeps(math.min(1600, reach + 50), true) or {}) do
+		if Fu.IsValid(creep) and Fu.CanBeAttacked(creep) then
+			if allyCreeps == nil then
+				allyCreeps = {}
+				for _, ally in ipairs(bot:GetNearbyLaneCreeps(OURS_SCAN, false) or {}) do
+					if Fu.IsValid(ally) then
+						allyCreeps[#allyCreeps + 1] = ally
+					end
+				end
+			end
+			local count = 0
 			for _, ally in ipairs(allyCreeps) do
 				if GetUnitToUnitDistance(ally, creep) <= Rules.OURS_RADIUS then
-					ours = ours + 1
+					count = count + 1
 				end
 			end
-			local blocked = false
-			for _, enemyTower in ipairs(enemyTowers) do
-				if GetUnitToUnitDistance(enemyTower.tower, creep) <= enemyTower.reach then
-					blocked = true
-					break
-				end
-			end
-			if not blocked and ctx.inExitZone ~= nil and ctx.inExitZone(loc) then
-				blocked = true
-			end
-			if not blocked and DeepTower.InReach(loc) ~= nil then
-				blocked = true
+			local dist = GetUnitToUnitDistance(bot, creep)
+			if dist <= reach then
+				inReach = inReach + 1
+				ours = ours + count
 			end
 			units[#units + 1] = creep
 			creeps[#creeps + 1] = {
 				hp = creep:GetHealth(),
-				dist = GetUnitToUnitDistance(bot, creep),
+				dist = dist,
 				onBot = creep:GetAttackTarget() == bot,
-				ours = ours,
-				inTower = tower ~= nil and GetUnitToUnitDistance(tower, creep) <= towerRange,
-				blocked = blocked,
+				ours = count,
+				inTower = false,
+				blocked = false,
 			}
 			if creep == bot._freeWaveTarget then
 				prev = #creeps
 			end
 		end
 	end
-	local threat, enemies = false, 0
-	for _, enemyHero in ipairs(ctx.enemies or {}) do
-		if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) then
-			local dist = GetUnitToUnitDistance(bot, enemyHero)
-			if dist <= SIDE_RADIUS then
-				enemies = enemies + 1
-			end
-			if dist <= attackRangeOf(enemyHero, 150) + Rules.HERO_PAD then
-				threat = true
-			end
-		end
-	end
-	local allies = 1
-	if threat then
-		for _, ally in ipairs(Fu.GetNearbyHeroes(bot, SIDE_RADIUS, false, BOT_MODE_NONE) or {}) do
-			if Fu.IsValidHero(ally) and ally ~= bot and not ally:IsIllusion() then
-				allies = allies + 1
-			end
-		end
-	end
-	local timing = bot._lhTiming
-	local result = Rules.Decide({
+	local s = {
 		creeps = creeps,
 		range = range,
 		damage = bot:GetAttackDamage(),
-		threat = threat,
-		allies = allies,
-		enemies = enemies,
-		busy = bot._harassReset ~= nil or (bot._aggroBackUntil ~= nil and now < bot._aggroBackUntil),
-		swingOut = timing ~= nil and SWING_PHASES[timing.phase] == true and Fu.IsValid(timing.creep),
 		leaveKills = ctx.leaveKills == true,
-		towerNear = spot ~= nil and GetUnitToLocationDistance(bot, spot) <= TOWER_WALK,
-		atTower = spot ~= nil and GetUnitToLocationDistance(bot, spot) <= AT_TOWER,
 		prev = prev,
-	})
+	}
+	local tower, spot = nil, nil
+	if inReach > 0 and ours == 0 then
+		local towerRange
+		tower, towerRange, spot = ourTower(bot, ctx.ourT1)
+		local towerTarget = tower ~= nil and tower:GetAttackTarget() or nil
+		local enemyTowers = enemyTowerReaches(bot)
+		for _, enemyTower in ipairs(enemyTowers) do
+			if GetUnitToUnitDistance(enemyTower.tower, bot) <= enemyTower.reach then
+				s.botBlocked = true
+			end
+		end
+		for index, creep in ipairs(creeps) do
+			local unit = units[index]
+			local loc = unit:GetLocation()
+			if tower ~= nil then
+				creep.inTower = GetUnitToUnitDistance(tower, unit) <= towerRange
+				-- Our tower shoots a creep of this wave (or this one): the last-hit timing predicts its shots.
+				if
+					creep.dist <= reach
+					and Fu.IsValid(towerTarget)
+					and towerTarget:IsCreep()
+					and towerTarget:GetTeam() ~= bot:GetTeam()
+					and GetUnitToUnitDistance(towerTarget, unit) <= Rules.OURS_RADIUS
+				then
+					s.towerFights = true
+				end
+			end
+			for _, enemyTower in ipairs(enemyTowers) do
+				if GetUnitToUnitDistance(enemyTower.tower, unit) <= enemyTower.reach then
+					creep.blocked = true
+					break
+				end
+			end
+			if not creep.blocked and ctx.inExitZone ~= nil and ctx.inExitZone(loc) then
+				creep.blocked = true
+			end
+			if not creep.blocked and creep.dist <= reach and DeepTower.InReach(loc) ~= nil then
+				creep.blocked = true
+			end
+		end
+		local threat, enemies = false, 0
+		for _, enemyHero in ipairs(ctx.enemies or {}) do
+			if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) then
+				local dist = GetUnitToUnitDistance(bot, enemyHero)
+				if dist <= SIDE_RADIUS then
+					enemies = enemies + 1
+				end
+				if dist <= attackRangeOf(enemyHero, 150) + Rules.HERO_PAD then
+					threat = true
+				end
+			end
+		end
+		local allies = 1
+		if threat then
+			for _, ally in ipairs(Fu.GetNearbyHeroes(bot, SIDE_RADIUS, false, BOT_MODE_NONE) or {}) do
+				if Fu.IsValidHero(ally) and ally ~= bot and not ally:IsIllusion() then
+					allies = allies + 1
+				end
+			end
+		end
+		local timing = bot._lhTiming
+		s.threat, s.allies, s.enemies = threat, allies, enemies
+		s.busy = bot._harassReset ~= nil or (bot._aggroBackUntil ~= nil and now < bot._aggroBackUntil)
+		-- A last-hit swing going out, or team roam's last-hit overlay owning a hit (bot._lhOwn, last_hit_overlay.lua):
+		-- an order from here would replace that swing.
+		s.swingOut = bot._lhOwn ~= nil
+			or (timing ~= nil and SWING_PHASES[timing.phase] == true and Fu.IsValid(timing.creep))
+		s.towerNear = spot ~= nil and GetUnitToLocationDistance(bot, spot) <= TOWER_WALK
+		s.atTower = spot ~= nil and GetUnitToLocationDistance(bot, spot) <= AT_TOWER
+	end
+	local result = Rules.Decide(s)
 	local onBot = 0
 	for _, creep in ipairs(creeps) do
-		if creep.onBot then
+		if creep.onBot and creep.dist <= reach then
 			onBot = onBot + 1
 		end
 	end

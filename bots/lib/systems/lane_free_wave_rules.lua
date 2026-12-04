@@ -21,10 +21,13 @@ FreeWaveRules.LEAVE_HITS = 2
 --             deep tower: never a target) } for each enemy lane creep near
 --   range     the bot's attack range
 --   damage    the bot's attack damage
+--   towerFights  our tower shoots a creep of this wave: the last-hit timing predicts its shots, so not free
+--   botBlocked  the bot stands in an enemy tower's reach (the laning rules walk it out)
 --   threat    an enemy hero is within his attack range + HERO_PAD of the bot
 --   allies    allied heroes near (the bot included), enemies: enemy heroes near
 --   busy      the bot is on a deliberate aggro (harass-and-reset, aggro pull) that steps back on its own
---   swingOut  a last-hit swing of the per-frame timing is going out now (a wind-up or a decided release)
+--   swingOut  a last-hit swing of the per-frame timing is going out now (a wind-up or a decided release), or team
+--             roam's last-hit overlay owns a hit
 --   leaveKills a support with a core next to it
 --   towerNear our tower stands close enough to walk the creeps under it; atTower: the bot is at the spot by it
 --   prev      the index (in creeps) of the creep hit last think, or nil
@@ -34,8 +37,9 @@ FreeWaveRules.LEAVE_HITS = 2
 --           start / stop follow
 --   act     "hit" (attack creeps[target]), "tower" (walk to the spot by our tower first), or nil (the other laning
 --           rules decide this think)
---   why     why act is nil: none (no enemy creep in reach), ours (our wave is back), hero (an enemy hero set to
---           punish), busy, blocked (every creep by an enemy tower), swing (a last hit going out wins), kills (only
+--   why     why act is nil: none (no enemy creep in reach), ours (our wave is back), tower-fights (our tower shoots
+--           them: the last hits are timed with its shots), enemy-tower (the bot is in an enemy tower's reach), hero (an
+--           enemy hero set to punish), busy, blocked (every creep by an enemy tower), swing (a last hit going out wins), kills (only
 --           kills left, and a support leaves them), no-tower (creeps on the bot and no tower to walk them under)
 --   creeps  enemy creeps in reach, ours: our lane creeps with them (the sum over those creeps)
 function FreeWaveRules.Decide(s)
@@ -54,6 +58,16 @@ function FreeWaveRules.Decide(s)
 	end
 	if ours > 0 then
 		result.why = "ours"
+		return result
+	end
+	-- Our tower shooting them (the live game's lh-tower lines at t=53 and t=99): another source of damage, so the
+	-- last-hit timing's holds end and its tower-shot prediction should time the hits.
+	if s.towerFights then
+		result.why = "tower-fights"
+		return result
+	end
+	if s.botBlocked then
+		result.why = "enemy-tower"
 		return result
 	end
 	if s.threat and (s.allies or 1) <= (s.enemies or 0) then

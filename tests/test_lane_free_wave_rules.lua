@@ -67,6 +67,20 @@ T.test("free wave: stops once one of our creeps is with them", function()
 	T.eq(R.LogState(r), "stop")
 end)
 
+T.test("free wave: not free while our tower shoots them, nor with the bot in an enemy tower's reach", function()
+	local R = rules()
+	-- The live game's lh-tower lines (t=53, t=99): our T1 shooting the Dire creeps. The last-hit timing predicts the
+	-- tower's shots there, so the normal last hits go on.
+	local r = R.Decide(state({ creep(146, 500, { inTower = true }) }, { towerFights = true }))
+	T.eq(r.act, nil)
+	T.eq(r.why, "tower-fights")
+	T.eq(r.free, false)
+	T.eq(R.LogState(r), "stop")
+	local under = R.Decide(state({ creep(300, 500) }, { botBlocked = true }))
+	T.eq(under.act, nil)
+	T.eq(under.why, "enemy-tower")
+end)
+
 T.test("free wave: an enemy hero set to punish holds it unless we outnumber them", function()
 	local R = rules()
 	local r = R.Decide(state({ creep(300, 500) }, { threat = true, allies = 2, enemies = 2 }))
@@ -137,4 +151,49 @@ T.test("free wave: log on a change of act, at most every 5 s, no stop for a wave
 	T.eq(R.ShouldLog("tower", "hit", 15, 15), true, "a change after 5 s")
 	T.eq(R.ShouldLog("stop", "tower", 30, 20), true, "stop")
 	T.eq(R.ShouldLog(nil, "hit", 30, 20), false, "no state this think")
+end)
+
+-- The API side (bots/lib/systems/lane_free_wave.lua) with the stub: a bot with two Dire creeps in front and none of
+-- ours hits the lower one, then stops once one of our creeps comes.
+T.test("free wave think: hits the lowest free creep, stops when our creep comes", function()
+	local Stub = T.stub
+	local bot = Stub.reset({ hero = "npc_dota_hero_dark_willow", time = 60 })
+	local FreeWave = require(GetScriptDirectory() .. "/lib/systems/lane_free_wave")
+	local at = bot:GetLocation()
+	local function laneCreep(team, dx, hp)
+		local name = team == TEAM_DIRE and "npc_dota_creep_badguys_melee" or "npc_dota_creep_goodguys_melee"
+		return Stub.newUnit({ name = name, team = team, loc = Vector(at.x + dx, at.y, 0), hp = hp, maxHp = 550 })
+	end
+	local enemyCreeps = { laneCreep(TEAM_DIRE, 120, 400), laneCreep(TEAM_DIRE, 140, 150) }
+	local allyCreeps = {}
+	bot.GetNearbyLaneCreeps = function(self, radius, enemy)
+		local list = {}
+		for _, unit in ipairs(enemy and enemyCreeps or allyCreeps) do
+			if GetUnitToUnitDistance(self, unit) <= radius then
+				list[#list + 1] = unit
+			end
+		end
+		return list
+	end
+	local attacked = nil
+	bot.Action_AttackUnit = function(_, unit)
+		attacked = unit
+	end
+	local function printed(pattern)
+		for _, line in ipairs(Stub.printed) do
+			if string.find(line, pattern) then
+				return line
+			end
+		end
+		return nil
+	end
+	T.eq(FreeWave.Think(bot, { enemies = {} }), true, "acted")
+	T.eq(attacked, enemyCreeps[2], "the 150 HP creep")
+	T.ok(printed("free%-wave act=hit why=%- creeps=2 ours=0") ~= nil, "start line")
+	allyCreeps = { laneCreep(TEAM_RADIANT, -200, 550) }
+	Stub.time = Stub.time + 6
+	attacked = nil
+	T.eq(FreeWave.Think(bot, { enemies = {} }), false, "our creep is with them")
+	T.eq(attacked, nil)
+	T.ok(printed("free%-wave act=stop why=ours") ~= nil, "stop line")
 end)
