@@ -3558,15 +3558,39 @@ Usage.ConsiderItemDesire["item_faerie_fire"] = function(item)
 	local castType = "none"
 	local hEffectTarget = nil
 	local castReason = nil
+	-- Retreat (#15, game 102, 20:50): Sniper died retreating from 0.49 to 0.09 HP without it. The rule needed under 90
+	-- HP (absolute), one hit from death for any hero past the early game. Faerie Fire restores 85 HP (Valve datafeed
+	-- item 237, hp_restore 85, cooldown 5); used under 30% or under 300 HP while a hero hit us in the last 3s.
+	-- [SHy-ITEM] t= <hero> faerie-fire use|skip why=retreat|hp hp= hpAbs= slot= : at most every 5s per bot, in a
+	-- high-desire retreat when hit and under 50% (shows the item is in the bag; Greater Faerie Fire shares this rule).
 	if
 		botMode == BOT_MODE_RETREAT
 		and bot:GetActiveModeDesire() >= BOT_MODE_DESIRE_HIGH
 		and bot:WasRecentlyDamagedByAnyHero(3.0)
-		and bot:OriginalGetHealth() < 90
 	then
-		hEffectTarget = bot
-		castReason = "撤退"
-		return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
+		local use = Fu.GetHP(bot) < 0.3 or bot:OriginalGetHealth() < 300
+		if (use or Fu.GetHP(bot) < 0.5) and DotaTime() >= (bot._faerieRetreatLogAt or -999) then
+			bot._faerieRetreatLogAt = DotaTime() + 5
+			pcall(
+				print,
+				string.format(
+					"[SHy-ITEM] t=%.0f %s faerie-fire %s why=%s item=%s hp=%.2f hpAbs=%d slot=%d",
+					DotaTime(),
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					use and "use" or "skip",
+					use and "retreat" or "hp",
+					item:GetName(),
+					Fu.GetHP(bot),
+					bot:OriginalGetHealth(),
+					bot:FindItemSlot(item:GetName())
+				)
+			)
+		end
+		if use then
+			hEffectTarget = bot
+			castReason = "撤退"
+			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
+		end
 	end
 	if
 		Fu.IsGoingOnSomeone(bot)
@@ -6527,6 +6551,77 @@ function Usage.TpGatesClosed()
 		or bot._roshDipActive and bot:IsAlive() and GetUnitToLocationDistance(bot, Fu.GetCurrentRoshanLocation()) <= 3000
 		or Fu.IsDoingTormentor(bot) and GetUnitToLocationDistance(bot, Fu.GetTormentorLocation(GetTeam())) <= 2800
 end
+-- The laning TP and the farm TP from the fountain (castReason 出去发育) wait while they would leave a fight (#12, game
+-- 087 11:42-11:50: Zeus TP'd from mid to his bot lane with an enemy and an ally next to him, `foes=1 allies=1`, and
+-- Lion and Puck ganked the maintainer at mid). Counts the visible enemy heroes within TempoRules.TP_DANGER_RADIUS of
+-- the bot or of an allied hero (humans too) within that radius of it, and whether an enemy hero attacks one of our
+-- towers within it; TempoRules.LaneTpBlocked decides. Logs [SHy-TP] tp-skip why=ally-in-danger at most every 5s.
+-- Returns true when the TP waits.
+function Usage.LaneTpBlocked(src)
+	local TempoRules = require(GetScriptDirectory() .. "/lib/systems/tempo_rules")
+	local radius = TempoRules.TP_DANGER_RADIUS
+	local allies = {}
+	for _, ally in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
+		if
+			ally ~= bot
+			and ally ~= nil
+			and not ally:IsNull()
+			and ally:IsAlive()
+			and not ally:IsIllusion()
+			and GetUnitToUnitDistance(bot, ally) <= radius
+		then
+			allies[#allies + 1] = ally
+		end
+	end
+	local enemyHeroes = {}
+	for _, enemy in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}) do
+		if enemy ~= nil and not enemy:IsNull() and enemy:IsAlive() and enemy:CanBeSeen() then
+			enemyHeroes[#enemyHeroes + 1] = enemy
+		end
+	end
+	local enemies, dangerAlly = 0, nil
+	for _, enemy in ipairs(enemyHeroes) do
+		local near = GetUnitToUnitDistance(bot, enemy) <= radius
+		for _, ally in ipairs(allies) do
+			if GetUnitToUnitDistance(ally, enemy) <= radius then
+				near = true
+				dangerAlly = dangerAlly or ally
+			end
+		end
+		if near then
+			enemies = enemies + 1
+		end
+	end
+	local towerHit = false
+	for _, tower in pairs(bot:GetNearbyTowers(radius, false) or {}) do
+		if tower ~= nil and not tower:IsNull() and tower:IsAlive() then
+			for _, enemy in ipairs(enemyHeroes) do
+				if enemy:GetAttackTarget() == tower then
+					towerHit = true
+				end
+			end
+		end
+	end
+	if not TempoRules.LaneTpBlocked(enemies, towerHit) then
+		return false
+	end
+	if DotaTime() >= (bot._laneTpSkipLogAt or -999) then
+		bot._laneTpSkipLogAt = DotaTime() + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-TP] t=%.0f %s tp-skip why=ally-in-danger ally=%s enemies=%d tower=%s src=%s",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				dangerAlly ~= nil and (string.gsub(dangerAlly:GetUnitName(), "npc_dota_hero_", "")) or "-",
+				enemies,
+				towerHit and "yes" or "no",
+				src
+			)
+		)
+	end
+	return true
+end
 Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 	if Usage.TpTimed("tp:gates", Usage.TpGatesClosed) then
 		return BOT_ACTION_DESIRE_NONE
@@ -6659,6 +6754,10 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		local shouldTp
 		hEffectTarget, shouldTp = Usage.TpTimed("tp:laning", Usage.GetLaningTPLocation, bot, tpDistance, botLocation)
 		castReason = "出去发育"
+		-- Not while it would leave a fight (#12, game 087): the TP waits, the rules below still run.
+		if shouldTp and Usage.TpTimed("tp:lane-danger", Usage.LaneTpBlocked, "laning") then
+			shouldTp = false
+		end
 		if shouldTp then
 			if botName == "npc_dota_hero_furion" then
 				local prophetTeleport = bot:GetAbilityByName("furion_teleportation")
@@ -7099,6 +7198,10 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		if tpLocation ~= nil and Usage.JustTeleported() then
 			tpLocation = nil
 		end
+		-- Not while it would leave a fight at the fountain (#12, game 087; Usage.LaneTpBlocked).
+		if tpLocation ~= nil and Usage.TpTimed("tp:lane-danger", Usage.LaneTpBlocked, "farm") then
+			tpLocation = nil
+		end
 		if tpLocation ~= nil then
 			hEffectTarget = tpLocation
 			castReason = "出去发育"
@@ -7507,32 +7610,60 @@ Usage.ConsiderItemDesire["item_urn_of_shadows"] = function(item)
 			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 		end
 	end
+	-- #323: the heal goes to the lowest HP fraction, and waits for an ally under 50% who was just hit
+	-- (bots/lib/systems/urn_rules.lua). [SHy-ITEM] urn-heal / urn-hold.
 	if bot:GetActiveMode() ~= BOT_MODE_ROSHAN then
+		local UrnRules = require(GetScriptDirectory() .. "/lib/systems/urn_rules")
 		local allyHeroes = Fu.GetNearbyHeroes(bot, castRange + 80, false, BOT_MODE_NONE)
-		local healTarget = nil
-		local lowestHealth = 99999
+		local candidates = {}
 		for _, ally in pairs(allyHeroes) do
 			if
 				Fu.IsValid(ally)
 				and not ally:IsIllusion()
 				and ally:DistanceFromFountain() > 800
 				and Fu.CanCastOnNonMagicImmune(ally)
-				and not ally:WasRecentlyDamagedByAnyHero(3.1)
 				and not ally:HasModifier("modifier_item_spirit_vessel_heal")
 				and not ally:HasModifier("modifier_item_urn_heal")
 				and not ally:HasModifier("modifier_fountain_aura")
 				and not ally:HasModifier("modifier_arc_warden_tempest_double")
 				and ally:OriginalGetMaxHealth() - ally:OriginalGetHealth() > 450
-				and #nearbyEnemies == 0
 			then
-				if ally:OriginalGetHealth() < lowestHealth then
-					healTarget = ally
-					lowestHealth = ally:OriginalGetHealth()
+				local why = nil
+				if ally:WasRecentlyDamagedByAnyHero(3.1) then
+					why = "hit"
+				elseif #nearbyEnemies > 0 then
+					why = "enemies"
 				end
+				candidates[#candidates + 1] = {
+					unit = ally,
+					name = (string.gsub(ally:GetUnitName(), "npc_dota_hero_", "")),
+					hp = ally:OriginalGetHealth() / math.max(1, ally:OriginalGetMaxHealth()),
+					ok = why == nil,
+					why = why,
+				}
 			end
 		end
-		if healTarget ~= nil then
-			hEffectTarget = healTarget
+		local pick, pickWhy, skipped = UrnRules.PickHeal(candidates)
+		if #candidates > 0 and DotaTime() >= (bot._urnLogAt or -999) then
+			if pick ~= nil or string.find(pickWhy, "hold:", 1, true) ~= nil then
+				bot._urnLogAt = DotaTime() + 2
+				pcall(
+					print,
+					string.format(
+						"[SHy-ITEM] t=%.0f %s %s why=%s target=%s hp=%.2f skipped=%s",
+						DotaTime(),
+						(string.gsub(botName, "npc_dota_hero_", "")),
+						pick ~= nil and "urn-heal" or "urn-hold",
+						pickWhy,
+						pick ~= nil and pick.name or "-",
+						pick ~= nil and pick.hp or -1,
+						skipped
+					)
+				)
+			end
+		end
+		if pick ~= nil then
+			hEffectTarget = pick.unit
 			castReason = "治疗:" .. Fu.Chat.GetNormName(hEffectTarget)
 			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 		end

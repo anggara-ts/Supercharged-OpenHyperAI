@@ -64,3 +64,219 @@ T.test("pull bait: the nearest hero within 1000, else the first one", function()
 	T.eq(R.PickBait({}), nil, "none visible")
 	T.eq(R.PickBait(nil), nil, "no list")
 end)
+
+T.test("creep-aggro step: acquisition ranges from npc_units.txt", function()
+	local R = rules()
+	T.eq(R.AggroAcquire("melee"), 500, "melee lane creep")
+	T.eq(R.AggroAcquire("flag"), 500, "flagbearer")
+	T.eq(R.AggroAcquire("ranged"), 600, "ranged lane creep")
+	T.eq(R.AggroAcquire("siege"), 800, "siege creep")
+	T.eq(R.AggroAcquire(nil), 600, "unknown: as ranged")
+end)
+
+T.test("creep-aggro step: starts on creep aggro, not on deliberate aggro", function()
+	local R = rules()
+	-- Game 100 t=241-266: Dark Willow hit by Dire's lane creeps, no harass-and-reset or pull running.
+	T.eq(R.AggroStepStart("attackers", false), true, "2+ creeps on the bot")
+	T.eq(R.AggroStepStart("damage", false), true, "one creep taking 15% in 3s")
+	T.eq(R.AggroStepStart(nil, false), false, "no aggro")
+	T.eq(R.AggroStepStart("attackers", true), false, "harass-and-reset / aggro pull steps back on its own")
+end)
+
+-- Our tower to the west; two melee creeps and a ranged creep to the east hit the bot.
+local function willowAttackers()
+	return {
+		{ x = 100, y = 0, acquire = 500 },
+		{ x = 120, y = 50, acquire = 500 },
+		{ x = 450, y = 0, acquire = 600 },
+	}
+end
+
+T.test(
+	"creep-aggro step: game 100 Dark Willow, no enemy hero near: toward our tower, out of acquisition range",
+	function()
+		local R = rules()
+		local spot = R.AggroStepSpot({ x = 0, y = 0 }, { x = -3000, y = 0 }, willowAttackers(), {})
+		T.eq(spot.to, "tower", "toward our tower")
+		-- The melee creep at (100, 0) needs 500 + 50: the spot at x = -450.
+		T.eq(spot.step, 450, "shortest step past every acquisition range")
+		T.near(spot.x, -450, 0.01, "x")
+		T.near(spot.y, 0, 0.01, "y")
+		T.ok(spot.cleared, "cleared")
+		T.ok(spot.safe, "safe")
+		T.eq(spot.gap, nil, "no hazard")
+	end
+)
+
+T.test("creep-aggro step: an enemy hero on the tower-side path: a safer direction", function()
+	local R = rules()
+	-- A melee hero (range 150) at (-450, 200): the tower spot is 200 from him (50 past his range) and the spot straight
+	-- away from the creeps 92 past it; turned 45 degrees it is 411 past it.
+	local spot = R.AggroStepSpot(
+		{ x = 0, y = 0 },
+		{ x = -3000, y = 0 },
+		willowAttackers(),
+		{ { x = -450, y = 200, range = 150 } }
+	)
+	T.eq(spot.to, "tower+45", "the safe direction")
+	T.eq(spot.step, 500, "step")
+	T.ok(spot.safe and spot.cleared, "safe and cleared")
+end)
+
+T.test("creep-aggro step: no safe direction: still steps, farthest past the hazards' ranges", function()
+	local R = rules()
+	local spot = R.AggroStepSpot(
+		{ x = 0, y = 0 },
+		{ x = -3000, y = 0 },
+		willowAttackers(),
+		{ { x = -600, y = -100, range = 2000 } }
+	)
+	-- Gaps past the 2000 range: tower -1820, away -1881, tower+45 -1646, tower-45 -1484, tower+90 -1250, tower-90 -1078.
+	T.eq(spot.to, "tower-90", "the largest gap")
+	T.ok(not spot.safe, "not safe")
+	T.ok(spot.gap < 0, "gap")
+end)
+
+T.test("creep-aggro step: creeps on our side of the bot: no walk through them", function()
+	local R = rules()
+	-- Two melee creeps between the bot and our tower: "tower" would clear at 750 only by walking through them.
+	local spot = R.AggroStepSpot(
+		{ x = 0, y = 0 },
+		{ x = -3000, y = 0 },
+		{ { x = -200, y = 0, acquire = 500 }, { x = -200, y = 0, acquire = 500 } },
+		{}
+	)
+	T.eq(spot.to, "away", "away from the creeps, not through them")
+	T.eq(spot.step, 350, "200 + 350 = 550")
+	T.ok(not spot.closing, "not closing")
+end)
+
+T.test("creep-aggro step: nothing to step from", function()
+	local R = rules()
+	T.eq(R.AggroStepSpot({ x = 0, y = 0 }, { x = -3000, y = 0 }, {}, {}), nil, "no attackers")
+	T.eq(R.AggroStepSpot({ x = 0, y = 0 }, nil, willowAttackers(), {}), nil, "no home")
+	-- Home under the bot: only the "away" direction is left.
+	local spot = R.AggroStepSpot({ x = 0, y = 0 }, { x = 0, y = 0 }, willowAttackers(), {})
+	T.eq(spot.to, "away", "away from the creeps")
+end)
+
+T.test("lane: a core steps out of creep aggro less (game 101, Templar Assassin 18 steps, #223 item 14)", function()
+	local R = rules()
+	-- t=269 hp 0.95, no fast loss: no step.
+	local pass, why = R.AggroStepCoreGate({ pos = 2, hp = 0.95, loss = 0.03 })
+	T.eq(pass, false, "full HP core: no step")
+	T.eq(why, "hp")
+	T.eq((R.AggroStepCoreGate({ pos = 2, hp = 0.95, loss = 0.12 })), true, "12% in 3s: step")
+	-- Game 102 (#223): Sniper at 0.97 with 4 creeps on him, loss 0.03: now a step. 5% in 3s steps at any HP.
+	T.eq((R.AggroStepCoreGate({ pos = 1, hp = 0.97, loss = 0.03, attackers = 4 })), true, "4 creeps: step")
+	T.eq((R.AggroStepCoreGate({ pos = 1, hp = 0.97, loss = 0.03, attackers = 3 })), true, "3 creeps: step")
+	T.eq((R.AggroStepCoreGate({ pos = 1, hp = 0.97, loss = 0.05, attackers = 1 })), true, "5% in 3s: step")
+	pass, why = R.AggroStepCoreGate({ pos = 1, hp = 0.97, loss = 0.04, attackers = 2 })
+	T.eq(pass, false, "2 creeps, 4%: no step")
+	T.eq(why, "hp")
+	pass, why = R.AggroStepCoreGate({ pos = 1, hp = 0.97, loss = 0.03, attackers = 4, sinceStep = 3 })
+	T.eq(pass, false, "the 6s gap still holds")
+	T.eq(why, "gap")
+	T.eq((R.AggroStepCoreGate({ pos = 1, hp = 0.70, loss = 0 })), true, "under 75%: step")
+	-- t=462-473 at 0.70-0.55, one every 2s: one per 6s.
+	pass, why = R.AggroStepCoreGate({ pos = 2, hp = 0.67, sinceStep = 2 })
+	T.eq(pass, false, "2s after the last step")
+	T.eq(why, "gap")
+	T.eq((R.AggroStepCoreGate({ pos = 2, hp = 0.67, sinceStep = 6 })), true, "6s after")
+	pass, why = R.AggroStepCoreGate({ pos = 3, hp = 0.6, lastHitIn = 0.4 })
+	T.eq(pass, false, "a last hit due in 0.4s")
+	T.eq(why, "last-hit")
+	T.eq((R.AggroStepCoreGate({ pos = 3, hp = 0.6, lastHitIn = 2.5 })), true, "a last hit 2.5s away")
+	-- Supports keep the plain rule (Dark Willow, game 100).
+	T.eq((R.AggroStepCoreGate({ pos = 4, hp = 0.98, loss = 0, sinceStep = 1, lastHitIn = 0 })), true, "pos 4")
+	T.eq((R.AggroStepCoreGate({ pos = 5, hp = 0.98 })), true, "pos 5")
+end)
+
+T.test("short-range stand-off and wait-spot: game 101 / 108 Huskar and Spirit Breaker vs Sniper", function()
+	local R = rules()
+	-- Spirit Breaker melee (150), Sniper 550: closer stand-off at 45%+ HP.
+	T.eq(R.CloseStandOff(150, 0.45, 550), true, "SB vs Sniper")
+	T.eq(R.CloseStandOff(150, 0.44, 550), false, "under 45% HP")
+	T.eq(R.CloseStandOff(150, 0.9, 150), false, "not outranged")
+	-- Huskar 400 (datafeed hero_id=59), Sniper 550.
+	T.eq(R.CloseStandOff(400, 0.5, 550), true, "Huskar vs Sniper")
+	T.eq(R.CloseStandOff(550, 0.9, 550), false, "Sniper himself")
+	T.eq(R.CloseStandOff(575, 0.9, 700), false, "Viper: not short-range")
+	T.eq(R.CreepWaitSpot(150, 0.45, false), true, "SB wait-spot")
+	T.eq(R.CreepWaitSpot(400, 0.45, false), true, "Huskar wait-spot")
+	T.eq(R.CreepWaitSpot(150, 0.45, true), false, "creep aggro unsafe")
+	T.eq(R.CreepWaitSpot(550, 0.9, false), false, "long range: no wait-spot")
+end)
+
+T.test("aggro pull who: melee any role, short-range when outranged (#71 games 099 / 108)", function()
+	local R = rules()
+	T.eq(R.AggroPullWhy(150, 0.6, 550), "farm", "melee support / core")
+	T.eq(R.AggroPullWhy(150, 0.59, 550), nil, "under 60% HP")
+	T.eq(R.AggroPullWhy(400, 0.7, 550), "outranged", "Huskar vs Sniper")
+	T.eq(R.AggroPullWhy(400, 0.7, 350), nil, "Huskar not outranged")
+	T.eq(R.AggroPullWhy(550, 0.9, 700), nil, "Sniper: not short-range")
+end)
+
+T.test(
+	"lane: a core that has not attacked for 5s steps out of creep aggro (game 103, Templar Assassin 3:52)",
+	function()
+		local R = rules()
+		-- t=228: 2 creeps on her, full HP, 6.6s after her last step, no attack for 7.7s (skipped why=hp in game 103).
+		local pass, why =
+			R.AggroStepCoreGate({ pos = 1, hp = 1, loss = 0, attackers = 2, sinceStep = 6.6, sinceAttack = 7.7 })
+		T.eq(pass, true, "idle under the wave: step at any HP")
+		T.eq(why, "idle")
+		-- t=232: right after the step ended (a step is itself time without an attack): the gap still holds.
+		pass, why =
+			R.AggroStepCoreGate({ pos = 1, hp = 0.96, loss = 0.04, attackers = 2, sinceStep = 2, sinceAttack = 11.7 })
+		T.eq(pass, false, "2s after the last step")
+		T.eq(why, "gap")
+		pass, why = R.AggroStepCoreGate({ pos = 1, hp = 1, loss = 0, attackers = 2, sinceStep = 6.6, sinceAttack = 3 })
+		T.eq(pass, false, "attacked 3s ago: the old gate")
+		T.eq(why, "hp")
+		pass = R.AggroStepCoreGate({ pos = 2, hp = 1, loss = 0, attackers = 1, sinceAttack = 5 })
+		T.eq(pass, true, "one creep, 5s without an attack")
+		pass, why = R.AggroStepCoreGate({ pos = 2, hp = 1, loss = 0, attackers = 0, sinceAttack = 20 })
+		T.eq(pass, false, "no creep on it: no step")
+		T.eq(why, "hp")
+		pass, why = R.AggroStepCoreGate({ pos = 3, hp = 1, attackers = 2, sinceAttack = 8, lastHitIn = 0 })
+		T.eq(pass, false, "its last-hit swing is going out")
+		T.eq(why, "last-hit")
+	end
+)
+
+T.test("lane: a core's last-hit exemption is one swing per creep (game 102, Sniper 10s under the wave)", function()
+	local R = rules()
+	local exempt, grace = R.AggroLhGrace(nil, nil, nil)
+	T.eq(exempt, false, "no swing going out (a hold after a cancel reads as none)")
+	exempt, grace = R.AggroLhGrace(grace, "creepA", 10.0)
+	T.eq(exempt, true, "the first swing on a creep")
+	exempt, grace = R.AggroLhGrace(grace, "creepA", 10.0)
+	T.eq(exempt, true, "the same swing at the next think (a slow wind-up, a decided release)")
+	exempt, grace = R.AggroLhGrace(grace, "creepA", 11.2)
+	T.eq(exempt, false, "a second swing on the same creep: the step goes")
+	exempt, grace = R.AggroLhGrace(grace, nil, nil)
+	T.eq(exempt, false, "no swing")
+	T.eq(grace.creepA, 10.0, "the memory stays")
+	exempt, grace = R.AggroLhGrace(grace, "creepA", 13.0)
+	T.eq(exempt, false, "still the same creep")
+	exempt, grace = R.AggroLhGrace(grace, "creepB", 14.0)
+	T.eq(exempt, true, "a new creep")
+	exempt, grace = R.AggroLhGrace(grace, "creepA", 15.0)
+	T.eq(exempt, false, "two creeps taking turns: A's next swing is still not exempt")
+	exempt, grace = R.AggroLhGrace(grace, "creepB", 14.0)
+	T.eq(exempt, true, "B's first swing still is")
+	for i = 1, R.AGGRO_GRACE_KEEP do
+		exempt, grace = R.AggroLhGrace(grace, "creep" .. i, i)
+	end
+	T.ok(grace.size <= R.AGGRO_GRACE_KEEP, "the memory starts over, it does not grow all game")
+end)
+
+T.test("lane: the creeps' HP share taken in the last 3s", function()
+	local R = rules()
+	local samples = { { t = 10, hp = 900 }, { t = 11, hp = 860 }, { t = 12.5, hp = 760 }, { t = 13, hp = 750 } }
+	T.near(R.AggroLoss(samples, 13, 1000), 0.15, 1e-6, "900 to 750 of 1000")
+	T.near(R.AggroLoss(samples, 14.2, 1000), 0.01, 1e-6, "900 and 860 are out of the window")
+	T.eq(R.AggroLoss({ { t = 1, hp = 500 }, { t = 2, hp = 600 } }, 2, 1000), 0, "HP rose")
+	T.eq(R.AggroLoss({}, 2, 1000), 0, "no samples")
+end)
