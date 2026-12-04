@@ -307,6 +307,12 @@ function LaneTowerRules.GlyphHoldLatch(state, underPeak, dipped, released)
 	end
 	return state
 end
+-- The retreat's release from a dipped walk-out (GlyphHoldLatch's released): it starts when a retreating bot stands at
+-- the goal and lasts while the bot retreats, so the retreat's first step away from the goal is not walked back to it
+-- (a release read only at the goal would tether the bot to it). Ends when the bot stops retreating.
+function LaneTowerRules.GlyphHoldRelease(wasReleased, atGoal, retreating)
+	return retreating == true and (wasReleased == true or atGoal == true)
+end
 -- A walk-out re-paths (glyph-leave-repath, dip or stalled) at most once per GLYPH_REPATH_SECS (game 110 t=551-552:
 -- Dark Willow why=dip n=2 then why=stalled n=3 a second apart; Death Prophet and Viper several in one second).
 LaneTowerRules.GLYPH_REPATH_SECS = 1.0

@@ -11365,11 +11365,16 @@ function Usage.LeaveGlyphedTower()
 				hold.dipped,
 				hold.directGoal ~= nil and GetUnitToLocationDistance(bot, hold.directGoal) or nil
 			)
-			local released = atGoal and (Fu.IsRetreating(bot) or bot:GetActiveMode() == BOT_MODE_RETREAT)
-			state = LaneTowerRules.GlyphHoldLatch(state, underPeak, hold.dipped == true or newDip, released)
-			if state == "out" and released then
+			local released = LaneTowerRules.GlyphHoldRelease(
+				hold.retreatReleased,
+				atGoal,
+				Fu.IsRetreating(bot) or bot:GetActiveMode() == BOT_MODE_RETREAT
+			)
+			if released and not hold.retreatReleased then
 				GlyphLeave.LogYield("retreat", dist, hold.reach)
 			end
+			hold.retreatReleased = released
+			state = LaneTowerRules.GlyphHoldLatch(state, underPeak, hold.dipped == true or newDip, released)
 			-- refall= on glyph-leave-end: the deepest fall toward the tower after the first dip, from the farthest
 			-- point since it (latchPeak). Under GLYPH_DIP when the latched walk-out kept the bot out.
 			if hold.latchPeak ~= nil then
@@ -11425,6 +11430,11 @@ function Usage.LeaveGlyphedTower()
 					bot:Action_MoveDirectly(hold.directGoal)
 				else
 					bot:Action_MoveToLocation(hold.goal)
+				end
+				-- Standing at the goal, out of the reach: the items and the hero's spells get a look (as on an escape
+				-- think), so a latched walk-out does not leave the hero idle for the rest of the Glyph. No attack.
+				if atGoal and not newDip and not underPeak then
+					return "escape"
 				end
 				return GlyphLeave.Moved(dist, hold.reach, underPeak)
 			elseif state == "out" then

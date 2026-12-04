@@ -172,6 +172,23 @@ T.test("glyph leave: repath once per second, stand at the goal", function()
 	T.ok(not R.GlyphHoldAtGoal(true, nil), "no goal yet")
 end)
 
+T.test("glyph leave: a retreat let go at the goal stays let go while it retreats", function()
+	local R = rules()
+	-- Think by think for a dipped walk-out of a retreating hero: { goal distance, under the peak }.
+	local thinks = { { 80, false }, { 150, false }, { 400, false }, { 600, true }, { 700, false } }
+	local want = { "out", "out", "out", "walk", "out" }
+	local released = false
+	for i, think in ipairs(thinks) do
+		local atGoal = R.GlyphHoldAtGoal(true, think[1])
+		released = R.GlyphHoldRelease(released, atGoal, true)
+		T.eq(R.GlyphHoldLatch("out", think[2], true, released), want[i], "think " .. i)
+	end
+	T.ok(released, "still retreating: still let go")
+	T.ok(not R.GlyphHoldRelease(true, false, false), "retreat over: the hold walks again")
+	T.ok(not R.GlyphHoldRelease(false, false, true), "retreating, not at the goal yet: no release")
+	T.ok(not R.GlyphHoldRelease(false, true, false), "at the goal, not retreating: stands there")
+end)
+
 T.test("glyph leave: the walk-out goes back down the lane, not into their jungle (game 106 t=992-996)", function()
 	local R = rules()
 	-- Earth Spirit south-west of the Dire top T2 (-129,6016) at -303,5769; the lane point toward Radiant lies west,
