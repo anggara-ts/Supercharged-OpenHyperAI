@@ -1085,4 +1085,76 @@ function X.ConsiderPlanarPocket()
 	end
 	return BOT_ACTION_DESIRE_NONE, nil
 end
+-- #47 (live game, build 56070de, 10:28): a Blood Grenade (ground-targeted) cast from the shared item code during a
+-- save charge ended the charge 752 from Dark Willow, and he walked into her and Sniper alone. While the charge lock
+-- holds (the charge modifier is on, and not a retreat out of a charge that is not the escape), a point-, unit- or
+-- tree-targeted cast order on this bot is refused; no-target casts (Magic Wand, Phase Boots, Shadow Blade, Bulldoze)
+-- and the charge's own order still go out. The rule and its game-data notes: bots/lib/systems/charge_cast_rules.lua.
+-- Installed last in the file and chained to any wrapper set on the same order before it, so another wrapper of these
+-- orders in this file keeps working (a wrapper installed after this one would have to chain the same way).
+-- [SHy-SB] charge-cast-block: once per refused ability per charge (a new charge order starts the list again).
+do
+	local ChargeCastRules = require(GetScriptDirectory() .. "/lib/systems/charge_cast_rules")
+	local castBlockLogged = {}
+	local function castAbilityName(ability)
+		if ability == nil or type(ability) == "number" then
+			return nil
+		end
+		local ok, name = pcall(ability.GetName, ability)
+		if ok and type(name) == "string" then
+			return name
+		end
+		return nil
+	end
+	local function noteChargeCastBlock(method, name)
+		if castBlockLogged[name] then
+			return
+		end
+		castBlockLogged[name] = true
+		local target = bot._chargeTarget
+		local targetName, dist = "-", -1
+		if target ~= nil and not target:IsNull() then
+			targetName = target:GetUnitName()
+			if target:CanBeSeen() then
+				dist = GetUnitToUnitDistance(bot, target)
+			end
+		end
+		print(
+			string.format(
+				"[SHy-SB] t=%.0f spirit_breaker charge-cast-block ability=%s method=%s target=%s dist=%d mode=%s",
+				DotaTime(),
+				name,
+				method,
+				targetName,
+				dist,
+				tostring(bot:GetActiveMode())
+			)
+		)
+	end
+	if CDOTA_Bot_Script ~= nil then
+		for _, method in ipairs(ChargeCastRules.TARGETED_CAST_METHODS) do
+			if CDOTA_Bot_Script[method] ~= nil then
+				local previous = bot[method]
+				if previous == CDOTA_Bot_Script[method] then
+					previous = nil
+				end
+				bot[method] = function(self, ability, ...)
+					if self == bot then
+						local name = castAbilityName(ability)
+						if name == ChargeCastRules.CHARGE_ABILITY then
+							castBlockLogged = {}
+						else
+							local ok, locked = pcall(chargeLocked)
+							if ok and ChargeCastRules.BlockCast(locked, method, name) then
+								pcall(noteChargeCastBlock, method, name or "?")
+								return nil
+							end
+						end
+					end
+					return (previous or CDOTA_Bot_Script[method])(self, ability, ...)
+				end
+			end
+		end
+	end
+end
 return X
