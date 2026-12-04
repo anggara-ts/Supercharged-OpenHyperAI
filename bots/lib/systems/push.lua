@@ -1890,6 +1890,55 @@ function Push.GetPushDesireHelper(bot, lane)
 		end
 	end
 	local fiveJoiner = fiveCap ~= nil and fiveCap > 0.41 and laneRank >= 0 and laneRank < fiveJoiners
+	-- No join where the fewer-than-alive cap would cut it (#165, PushRules.JoinBlockedByFewerThanAlive): the lift and
+	-- the cap gave one bot 0.70 and 0.40 on either side of 6000 from their Ancient, with farm (0.50) between. A refusal
+	-- holds 5 s so a lane front moving around the range does not flip it. Line: join-skip.
+	if fiveJoiner and Fu.IsValidBuilding(enemyAncient) then
+		local ancientLoc = enemyAncient:GetLocation()
+		local open, isAhead = AncientOpenAndAhead(gameState)
+		local blocked, group, need = PushRules.JoinBlockedByFewerThanAlive({
+			tier = fiveInputs.tier,
+			botToAncient = GetUnitToLocationDistance(bot, ancientLoc),
+			frontToAncient = getLocationToLocationDistance(laneFrontLocation, ancientLoc),
+			joiners = fiveJoiners,
+			alliesNear = #alliesNearBot,
+			enemiesAlive = gameState.aliveEnemyCount,
+			enemiesNear = #enemiesNearBot,
+			ancientOpen = open,
+			ahead = isAhead,
+		})
+		bot._pushJoinCapBlockUntil = bot._pushJoinCapBlockUntil or {}
+		local skipWhy = nil
+		if blocked then
+			bot._pushJoinCapBlockUntil[lane] = DotaTime() + PushRules.JOIN_CAP_BLOCK_SECONDS
+			skipWhy = "fewer-than-alive"
+		elseif DotaTime() < (bot._pushJoinCapBlockUntil[lane] or -999) then
+			skipWhy = "held"
+		end
+		if skipWhy ~= nil then
+			fiveJoiner = false
+			if DotaTime() >= (bot._pushJoinCapSkipLogAt or -999) and not Fu.IsMeepoClone(bot) then
+				bot._pushJoinCapSkipLogAt = DotaTime() + 8
+				pcall(
+					print,
+					string.format(
+						"[SHy-PUSH] t=%.0f %s join-skip lane=%s why=%s group=%d need=%d tier=%d bot=%d front=%d alive=%d/%d",
+						DotaTime(),
+						ShortHeroName(bot),
+						tostring(lane),
+						skipWhy,
+						group,
+						need,
+						fiveInputs.tier or 0,
+						math.floor(GetUnitToLocationDistance(bot, ancientLoc)),
+						math.floor(getLocationToLocationDistance(laneFrontLocation, ancientLoc)),
+						gameState.aliveAllyCount,
+						gameState.aliveEnemyCount
+					)
+				)
+			end
+		end
+	end
 	-- Alone (no ally within 1600, 3+ enemies alive; PushRules.AloneGate): in an advantage window or as a joiner of an
 	-- all-alive group push the bot comes to the group as before. Otherwise it walks to this lane's push group when there
 	-- is one (2+ allies at the front or walking in, push-gate why=alone-join; PushThink walks it to them) and drops

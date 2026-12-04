@@ -1677,3 +1677,54 @@ T.test("gather act: the step-out block skips no wait under a tower or too hurt (
 	T.ok(R.GatherSpotBlocks("no-target"), "no target: blocked")
 	T.ok(R.GatherSpotBlocks("hold"), "a hold: blocked")
 end)
+
+T.test("join blocked by fewer-than-alive: one verdict for the join lift and the cap (#165)", function()
+	local R = rules()
+	-- Game 110 38:44-39:10: 4 alive against 5, mid T3 next, 3 joiners, the bots around 6000 from the Dire Ancient.
+	local inputs = {
+		tier = 3,
+		botToAncient = 6050,
+		frontToAncient = 5400,
+		joiners = 3,
+		alliesNear = 2,
+		enemiesAlive = 5,
+		enemiesNear = 0,
+	}
+	local blocked, group, need = R.JoinBlockedByFewerThanAlive(inputs)
+	T.ok(blocked, "front inside the range: refused even with the bot outside")
+	T.eq(group, 3, "group: the joiners")
+	T.eq(need, 5, "need: the enemies alive")
+	inputs.frontToAncient = 6500
+	T.ok(not R.JoinBlockedByFewerThanAlive(inputs), "bot and front outside the range: joins")
+	inputs.botToAncient = 5900
+	T.ok(R.JoinBlockedByFewerThanAlive(inputs), "bot inside the range: refused")
+	-- The same count the cap uses: LockDesire caps this joiner at 0.4 at that spot.
+	T.eq(
+		select(
+			2,
+			R.LockDesire({
+				base = 0.55,
+				joinCap = 0.7,
+				maxPush = 0.7,
+				alliesNear = 3,
+				enemiesNear = 0,
+				enemiesAlive = 5,
+				tier = 3,
+				nearAncient = true,
+			})
+		),
+		"fewer-than-alive",
+		"the cap agrees"
+	)
+	-- Their Ancient open and us ahead: the enemies seen near count, so the join goes on.
+	inputs.ancientOpen, inputs.ahead = true, true
+	T.ok(not R.JoinBlockedByFewerThanAlive(inputs), "open Ancient + lead: joins")
+	inputs.ancientOpen, inputs.ahead = false, false
+	-- Enough allies near for the cap: joins.
+	inputs.alliesNear = 5
+	T.ok(not R.JoinBlockedByFewerThanAlive(inputs), "5 near: joins")
+	inputs.alliesNear = 2
+	-- T2 next: the joiner's cap does not apply.
+	inputs.tier = 2
+	T.ok(not R.JoinBlockedByFewerThanAlive(inputs), "T2: joins")
+end)

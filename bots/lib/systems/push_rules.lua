@@ -237,6 +237,32 @@ function PushRules.FewerThanAliveCount(ancientOpen, ahead, enemiesAlive, enemies
 	return enemiesAlive or 5
 end
 
+-- Range from their Ancient inside which the fewer-than-alive cap applies (push.lua, LockDesire's s.nearAncient).
+PushRules.FEWER_THAN_ALIVE_RANGE = 6000
+-- How long a refused join stays refused, so a lane front moving around the range does not flip it (#165).
+PushRules.JOIN_CAP_BLOCK_SECONDS = 5
+
+-- Whether a joiner of an all-alive push (FiveAliveCap) is refused the join desire because the fewer-than-alive cap
+-- would cut it to 0.4 where the push sends it (#165, game 110 38:44-39:10: Earth Spirit, Sniper and Death Prophet,
+-- 4 alive against 5, were lifted to 0.70 outside 6000 of the Dire Ancient and capped to 0.40 inside it; farm at 0.50
+-- sat between and walked them back out, 23-25 mode changes in 10 s each). One verdict for both: the largest group
+-- the join can bring (its joiners, or the allies already near if more) is compared with the cap's count.
+--   s.tier: next target on the lane (the joiner's fewer-than-alive cap starts at 3)
+--   s.botToAncient / s.frontToAncient: distance from the bot / the lane front to their Ancient (nil: unknown, far)
+--   s.joiners: how many bots the join lets in (FiveAliveCap); s.alliesNear: allies near the bot, itself included
+--   s.enemiesAlive, s.enemiesNear, s.ancientOpen, s.ahead: as for FewerThanAliveCount
+-- Returns blocked, group, need.
+function PushRules.JoinBlockedByFewerThanAlive(s)
+	local range = PushRules.FEWER_THAN_ALIVE_RANGE
+	local group = math.max(s.joiners or 0, s.alliesNear or 1)
+	local need = PushRules.FewerThanAliveCount(s.ancientOpen, s.ahead, s.enemiesAlive, s.enemiesNear)
+	if (s.tier or 1) < 3 then
+		return false, group, need
+	end
+	local near = (s.botToAncient or math.huge) < range or (s.frontToAncient or math.huge) < range
+	return near and group < need, group, need
+end
+
 -- HP under which a bot's push is capped at 0.25: 50%, or 30% with every enemy dead (the wipe push's own floor).
 function PushRules.OwnHpCapBelow(wipe)
 	return wipe and 0.3 or 0.5
