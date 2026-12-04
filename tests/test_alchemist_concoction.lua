@@ -1383,3 +1383,16 @@ T.test("alchemist: a real hero in range takes the brew before a nearer illusion"
 	T.eq(state.orders[1].target, realHero, "at the real hero, not the illusion at 300")
 	T.eq(printedLine("illusion=true"), nil, "no throw at an illusion")
 end)
+
+T.test("enemy spells: never asks GetCooldown() of an enemy's ability or item (#348)", function()
+	-- Game 107: the engine refuses it ("called on an ability that is not a teammate!"); the cooldown comes from the
+	-- game data.
+	local src = T.read("bots/lib/systems/enemy_spell_tracker.lua")
+	T.eq(string.find(src, ":GetCooldown%("), nil, "no :GetCooldown( call")
+	T.eq(string.find(src, "%.GetCooldown[,%)]"), nil, "nor a pcall(x.GetCooldown, x)")
+	Stub.reset({ hero = "npc_dota_hero_alchemist" })
+	local E = enemySpells()
+	local cooldown, source = E.CooldownFor("clinkz_wind_walk", 2, nil)
+	T.eq(cooldown, 21, "the data")
+	T.eq(source, "data", "source data")
+end)

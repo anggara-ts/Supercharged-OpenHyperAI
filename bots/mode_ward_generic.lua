@@ -188,11 +188,14 @@ local function DumpWards()
 	end
 	local nearEnd = GetGameState() == GAME_STATE_POST_GAME
 	if not nearEnd then
+		-- The enemy Ancient only while seen: GetMaxHealth on an unseen unit is refused by the engine ("cannot be
+		-- seen!" [Developer] warning on every GetDesire, #348; docs/BOT_API_RUNTIME.md).
 		for _, ancientTeam in ipairs({ TEAM_RADIANT, TEAM_DIRE }) do
 			local ancient = GetAncient(ancientTeam)
 			if
 				ancient ~= nil
 				and not ancient:IsNull()
+				and ancient:CanBeSeen()
 				and ancient:GetHealth() > 0
 				and ancient:GetHealth() / math.max(1, ancient:GetMaxHealth()) < 0.15
 			then

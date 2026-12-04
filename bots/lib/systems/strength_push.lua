@@ -5,17 +5,17 @@
 -- the buildings); farm stays under it (mode_farm_generic.lua, StrengthPush.FarmCap).
 --
 -- What the bot API lets us read (docs/BOT_API_RUNTIME.md): GetHeroLevel(playerId) and IsHeroAlive(playerId) for every
--- player of both teams, humans included. Net worth has no per-player-ID call: unit:GetNetWorth() is used on our own
--- heroes; on an enemy handle (only while it is visible) it is probed once per hero and logged (`strength-nw-probe`)
--- because nobody has confirmed it returns the real value there. Otherwise the compare falls back to the item cost of
--- the six slots + backpack (unit:GetItemInSlot, GetItemCost) for both teams, the highest seen per enemy, and to
--- levels only when an enemy has not been seen for 2 minutes. Enemy ultimates are not readable (no enemy cooldowns).
+-- player of both teams, humans included. Net worth has no per-player-ID call, and unit:GetNetWorth() on an enemy hero is
+-- refused by the engine (it returns -1 and prints a "not a teammate" warning: game 105 `strength-nw-probe ... nw=-1`
+-- for all ten heroes, #348). So the compare uses the item cost of the six slots + backpack (unit:GetItemInSlot,
+-- GetItemCost) for both teams, the highest seen per enemy, and levels only when an enemy has not been seen for 2
+-- minutes. Enemy ultimates are not readable (no enemy cooldowns).
 --
 -- Late-even (#12, StrengthRules.LateEven): after 35:00 an even game with all five alive and 3+ ultimates ready also opens a
 -- window (strength-push why=late-even), for the whole team; it ends on a lost fight and re-arms after 90s.
 --
 -- Logs: [SHy-PUSH] strength-push why=lead|late-even (start), strength-end why= kind=, strength-skip why= / strength-compare (the compare once
--- per 30s per team, always), strength-join (a bot raised by a window), strength-nw-probe; [SHy-FARM]
+-- per 30s per team, always), strength-join (a bot raised by a window); [SHy-FARM]
 -- yield-strength-push.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
@@ -52,11 +52,8 @@ local function TeamState(team)
 			lastTick = -999,
 			cooldownUntil = -999,
 			lastSkipLog = -999,
-			allyNw = {},
 			allyItems = {},
-			enemyNw = {},
 			enemyItems = {},
-			probed = {},
 		}
 		states[team] = state
 	end
@@ -78,15 +75,6 @@ local function ItemCost(hero)
 	end
 	return total
 end
-local function NetWorthOf(hero)
-	local ok, value = pcall(function()
-		return hero:GetNetWorth()
-	end)
-	if ok and type(value) == "number" then
-		return value
-	end
-	return nil
-end
 local function RealHero(unit)
 	return Fu.IsValidHero(unit)
 		and not unit:IsIllusion()
@@ -94,7 +82,8 @@ local function RealHero(unit)
 		and not unit:HasModifier("modifier_arc_warden_tempest_double")
 end
 
--- Reads every player's net worth / item cost into the team state, returns ourNw, theirNw, source.
+-- Reads every player's item cost into the team state, returns ourNw, theirNw, source ("items", "items-staleN" or
+-- "unknown"). Item cost on both sides, like with like: an enemy's real net worth can't be read (header).
 local function ReadNetWorth(state, team, now)
 	local allyIds = GetTeamPlayers(team) or {}
 	local enemyIds = GetTeamPlayers(GetOpposingTeam()) or {}
@@ -103,8 +92,6 @@ local function ReadNetWorth(state, team, now)
 		if member ~= nil and not member:IsNull() then
 			local pid = member:GetPlayerID()
 			state.allyItems[pid] = { value = ItemCost(member), at = now }
-			local nw = NetWorthOf(member)
-			state.allyNw[pid] = nw ~= nil and nw > 0 and { value = nw, at = now } or nil
 		end
 	end
 	for _, enemy in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}) do
@@ -113,33 +100,10 @@ local function ReadNetWorth(state, team, now)
 			local items = ItemCost(enemy)
 			local prev = state.enemyItems[pid]
 			state.enemyItems[pid] = { value = math.max(items, prev and prev.value or 0), at = now }
-			local nw = NetWorthOf(enemy)
-			if not state.probed[pid] then
-				state.probed[pid] = true
-				print(
-					string.format(
-						"[SHy-PUSH] t=%.0f %s strength-nw-probe hero=%s nw=%s items=%d",
-						now,
-						TeamName(team),
-						ShortName(enemy),
-						tostring(nw),
-						items
-					)
-				)
-			end
-			if nw ~= nil and nw > 0 then
-				local prevNw = state.enemyNw[pid]
-				state.enemyNw[pid] = { value = math.max(nw, prevNw and prevNw.value or 0), at = now }
-			end
 		end
 	end
 	local maxAge = Rules.DEFAULTS.maxNwAge
 	local maxStale = Rules.DEFAULTS.maxStaleHeroes
-	local ourNw = Rules.TeamTotal(allyIds, state.allyNw, now, nil)
-	local theirNw, nwStale = Rules.TeamTotal(enemyIds, state.enemyNw, now, maxAge, maxStale)
-	if ourNw ~= nil and theirNw ~= nil then
-		return ourNw, theirNw, nwStale > 0 and ("nw-stale" .. nwStale) or "nw"
-	end
 	-- Like with like: our items against their items seen (an enemy unseen for a while counts with its last items).
 	local ourItems = Rules.TeamTotal(allyIds, state.allyItems, now, nil)
 	local theirItems, itemsStale = Rules.TeamTotal(enemyIds, state.enemyItems, now, maxAge, maxStale)
@@ -213,6 +177,14 @@ local LANE_BARRACKS = {
 local function Alive(unit)
 	return unit ~= nil and not unit:IsNull() and unit:IsAlive()
 end
+-- A building's HP ratio, or nil while we don't see it: GetMaxHealth on an unseen unit is refused by the engine (a
+-- "cannot be seen!" warning; the GetHealth wrapper in global_overrides.lua reads 666 then; #348).
+local function SeenHpRatio(unit)
+	if not unit:CanBeSeen() then
+		return nil
+	end
+	return unit:GetHealth() / math.max(1, unit:GetMaxHealth())
+end
 local function LaneTarget(lane)
 	local enemyTeam = GetOpposingTeam()
 	for tier, towerId in ipairs(LANE_TOWERS[lane] or {}) do
@@ -261,10 +233,14 @@ local function LaneEntries(team)
 	for _, lane in ipairs(LANES) do
 		local target, tier = LaneTarget(lane)
 		if target ~= nil then
+			local hp = SeenHpRatio(target)
 			entries[#entries + 1] = {
 				lane = lane,
 				tier = tier,
-				hp = target:GetHealth() / math.max(1, target:GetMaxHealth()),
+				-- Unseen: counted as full (StrengthRules.LaneCost's default). Game 105 picked badguys_tower3_mid twice
+				-- with targetHp=666.00 (666 / a refused max HP); strength-push targetSeen= shows how often.
+				hp = hp or 1,
+				seen = hp ~= nil,
 				allyDist = CoresAverageDistance(team, GetLaneFrontLocation(team, lane, 0)),
 				target = target,
 			}
@@ -466,9 +442,10 @@ local function TickTeam(bot)
 			state.arrivedAt = now
 		end
 		if i.targetAlive then
-			local hp = state.target:GetHealth() / math.max(1, state.target:GetMaxHealth())
-			i.targetDropping = state.lastTargetHp ~= nil and hp < state.lastTargetHp - 0.005
-			state.lastTargetHp = hp
+			-- Unseen: not dropping, and the last seen HP stays.
+			local hp = SeenHpRatio(state.target)
+			i.targetDropping = hp ~= nil and state.lastTargetHp ~= nil and hp < state.lastTargetHp - 0.005
+			state.lastTargetHp = hp or state.lastTargetHp
 		else
 			state.lastTargetHp = 0
 		end
@@ -527,7 +504,7 @@ local function TickTeam(bot)
 	state.roshanFirstAt = nil
 	print(
 		string.format(
-			"[SHy-PUSH] t=%.0f %s strength-push why=%s lead=%s %s lane=%d target=%s tier=%d targetHp=%.2f allyDist=%.0f after=%s rosh=%s",
+			"[SHy-PUSH] t=%.0f %s strength-push why=%s lead=%s %s lane=%d target=%s tier=%d targetHp=%.2f allyDist=%.0f after=%s rosh=%s targetSeen=%s",
 			now,
 			TeamName(team),
 			state.kind,
@@ -539,7 +516,8 @@ local function TickTeam(bot)
 			pick.hp,
 			pick.allyDist,
 			afterAegis and "aegis" or "-",
-			tostring(state.lastRoshWhy or "-")
+			tostring(state.lastRoshWhy or "-"),
+			tostring(pick.seen)
 		)
 	)
 	return state
