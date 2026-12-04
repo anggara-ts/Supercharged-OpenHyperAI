@@ -238,6 +238,11 @@ T.test("tower-deflect stop-chase: stop walking to an out-of-range creep after th
 	T.eq(R.DeflectStopChase(0.2, true, 180, 150), false, "within range + 50: no walk")
 	T.eq(R.DeflectStopChase(0.2, false, 600, 150), false, "the mode already gave another order")
 	T.eq(R.DeflectStopChase(0.2, true, nil, 150), false, "no distance")
+	T.eq(R.DeflectInRange(180, 150), true, "within range + 50")
+	T.eq(R.DeflectInRange(600, 150), false, "out of range")
+	T.eq(R.DeflectOldGate(0.5, false), "blocked", "under 60% HP")
+	T.eq(R.DeflectOldGate(0.9, true), "blocked", "retreating")
+	T.eq(R.DeflectOldGate(0.9, false), "open", "healthy, not retreating")
 end)
 
 T.test("tower-deflect walk-out: backup walks out whatever the creep count", function()

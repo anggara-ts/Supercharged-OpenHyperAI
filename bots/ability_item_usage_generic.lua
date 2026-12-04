@@ -10919,7 +10919,7 @@ function Usage.WatchDeflectResult(force)
 	pcall(
 		print,
 		string.format(
-			"[SHy-AGGRO] t=%.0f %s tower-deflect result=%s after=%.1f hp=%.2f dist=%d creepDist=%d atkRange=%d",
+			"[SHy-AGGRO] t=%.0f %s tower-deflect result=%s after=%.1f hp=%.2f dist=%d creepDist=%d atkRange=%d inRange=%d",
 			now,
 			(string.gsub(botName, "npc_dota_hero_", "")),
 			result,
@@ -10927,7 +10927,8 @@ function Usage.WatchDeflectResult(force)
 			Fu.GetHP(bot),
 			math.floor(dist),
 			math.floor(bot._deaggroCreepDist or 0),
-			math.floor(bot._deaggroAtkRange or 0)
+			math.floor(bot._deaggroAtkRange or 0),
+			LaneTowerRules.DeflectInRange(bot._deaggroCreepDist, bot._deaggroAtkRange) and 1 or 0
 		)
 	)
 	-- Game 108 ~22:50 Viper: result=switched but he kept attacking the T3 rim (hp 0.43→0.30). Walk fully
@@ -11007,15 +11008,24 @@ function Usage.StopDeflectChase()
 	local okTarget, target = pcall(bot.GetAttackTarget, bot)
 	local creepDist = GetUnitToUnitDistance(bot, creep)
 	local attackRange = bot:GetAttackRange()
-	if not LaneTowerRules.DeflectStopChase(elapsed, okTarget and target == creep, creepDist, attackRange) then
-		return false
+	local targetsCreep = okTarget and target == creep
+	local stop = LaneTowerRules.DeflectStopChase(elapsed, targetsCreep, creepDist, attackRange)
+	-- One line per order, stopped or not: whether GetAttackTarget reads the creep while the bot walks to it is not
+	-- confirmed yet (target=none would mean it does not, and the stop never fires).
+	local targetName = "none"
+	if targetsCreep then
+		targetName = "creep"
+	elseif okTarget and target ~= nil then
+		targetName = "other"
 	end
 	pcall(
 		print,
 		string.format(
-			"[SHy-AGGRO] t=%.0f %s tower-deflect-stop after=%.2f creepDist=%d atkRange=%d hp=%.2f mode=%s",
+			"[SHy-AGGRO] t=%.0f %s tower-deflect-stop stopped=%d target=%s after=%.2f creepDist=%d atkRange=%d hp=%.2f mode=%s",
 			now,
 			(string.gsub(botName, "npc_dota_hero_", "")),
+			stop and 1 or 0,
+			targetName,
 			elapsed,
 			math.floor(creepDist),
 			math.floor(attackRange),
@@ -11023,6 +11033,9 @@ function Usage.StopDeflectChase()
 			StuckModeName(bot:GetActiveMode())
 		)
 	)
+	if not stop then
+		return false
+	end
 	bot:Action_ClearActions(true)
 	return true
 end
@@ -11671,39 +11684,6 @@ function Usage.LeaveGlyphedTower()
 	bot:Action_MoveToLocation(goal)
 	return true
 end
--- [SHy-AGGRO] tower-deflect-skip: the tower shoots the bot and no deflect is ordered. siege= is the nearest of our siege
--- creeps within 1600 of the bot, inside the tower's reach or not (- when none), creeps= the candidates in its reach.
--- At most one line per 3s per bot.
-function Usage.LogDeflectSkip(tower, why, creeps)
-	local now = DotaTime()
-	if now - (bot._deaggroSkipLogAt or -99) < 3 then
-		return
-	end
-	bot._deaggroSkipLogAt = now
-	local siegeDist = nil
-	for _, creep in pairs(bot:GetNearbyLaneCreeps(1600, false) or {}) do
-		if Fu.IsValid(creep) and LaneTowerRules.DeflectCreepKind(creep:GetUnitName()) == "siege" then
-			local creepDist = GetUnitToUnitDistance(bot, creep)
-			if siegeDist == nil or creepDist < siegeDist then
-				siegeDist = creepDist
-			end
-		end
-	end
-	pcall(
-		print,
-		string.format(
-			"[SHy-AGGRO] t=%.0f %s tower-deflect-skip why=%s siege=%s creeps=%d dist=%d hp=%.2f mode=%s",
-			now,
-			(string.gsub(botName, "npc_dota_hero_", "")),
-			why,
-			siegeDist ~= nil and tostring(math.floor(siegeDist)) or "-",
-			#(creeps or Usage.DeflectCreepsInTowerRange(tower)),
-			math.floor(GetUnitToUnitDistance(bot, tower)),
-			Fu.GetHP(bot),
-			StuckModeName(bot:GetActiveMode())
-		)
-	)
-end
 function Usage.DeflectTowerAggro()
 	local now = DotaTime()
 	if not bot:IsAlive() or bot:IsInvulnerable() then
@@ -11774,16 +11754,18 @@ function Usage.DeflectTowerAggro()
 					pcall(
 						print,
 						string.format(
-							"[SHy-AGGRO] t=%.0f %s tower-deflect creepHp=%.2f dist=%d creepDist=%d atkRange=%d kind=%s hp=%.2f mode=%s",
+							"[SHy-AGGRO] t=%.0f %s tower-deflect creepHp=%.2f dist=%d creepDist=%d atkRange=%d inRange=%d kind=%s hp=%.2f mode=%s oldGate=%s",
 							now,
 							(string.gsub(botName, "npc_dota_hero_", "")),
 							bestHp or Fu.GetHP(best),
 							math.floor(bestDist),
 							math.floor(bestDist),
 							math.floor(attackRange),
+							LaneTowerRules.DeflectInRange(bestDist, attackRange) and 1 or 0,
 							bestKind or "melee",
 							Fu.GetHP(bot),
-							StuckModeName(bot:GetActiveMode())
+							StuckModeName(bot:GetActiveMode()),
+							LaneTowerRules.DeflectOldGate(Fu.GetHP(bot), bot:GetActiveMode() == BOT_MODE_RETREAT)
 						)
 					)
 					bot:Action_AttackUnit(best, true)
@@ -11796,6 +11778,39 @@ function Usage.DeflectTowerAggro()
 		end
 	end
 	return false
+end
+-- [SHy-AGGRO] tower-deflect-skip: the tower shoots the bot and no deflect is ordered. siege= is the nearest of our siege
+-- creeps within 1600 of the bot, inside the tower's reach or not (- when none), creeps= the candidates in its reach.
+-- At most one line per 3s per bot.
+function Usage.LogDeflectSkip(tower, why, creeps)
+	local now = DotaTime()
+	if now - (bot._deaggroSkipLogAt or -99) < 3 then
+		return
+	end
+	bot._deaggroSkipLogAt = now
+	local siegeDist = nil
+	for _, creep in pairs(bot:GetNearbyLaneCreeps(1600, false) or {}) do
+		if Fu.IsValid(creep) and LaneTowerRules.DeflectCreepKind(creep:GetUnitName()) == "siege" then
+			local creepDist = GetUnitToUnitDistance(bot, creep)
+			if siegeDist == nil or creepDist < siegeDist then
+				siegeDist = creepDist
+			end
+		end
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-AGGRO] t=%.0f %s tower-deflect-skip why=%s siege=%s creeps=%d dist=%d hp=%.2f mode=%s",
+			now,
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			why,
+			siegeDist ~= nil and tostring(math.floor(siegeDist)) or "-",
+			#(creeps or Usage.DeflectCreepsInTowerRange(tower)),
+			math.floor(GetUnitToUnitDistance(bot, tower)),
+			Fu.GetHP(bot),
+			StuckModeName(bot:GetActiveMode())
+		)
+	)
 end
 -- [SHy-HOMEWALK]: a healthy bot (HP 80%+, mana 40%+) closing on its fountain for 4s+ while
 -- outside it, after 10:00. Shows the mode and action behind walks home nobody asked for (game

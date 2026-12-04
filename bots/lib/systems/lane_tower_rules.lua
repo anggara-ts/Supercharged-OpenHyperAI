@@ -208,13 +208,27 @@ function LaneTowerRules.DeflectCandidate(towerToCreep, towerReach)
 	return type(towerToCreep) == "number" and type(towerReach) == "number" and towerToCreep <= towerReach
 end
 
+-- The deflect creep is within the bot's attack range (+50): the attack order needs no walk. Logged as inRange=1|0.
+function LaneTowerRules.DeflectInRange(creepDist, attackRange)
+	return type(creepDist) == "number" and creepDist <= (attackRange or 0) + 50
+end
+
 -- Stop the walk to the deflect creep: the order is DEFLECT_STOP_AFTER old, the bot still targets that creep and the
--- creep is out of its attack range (+50, the stand-off the attack would otherwise walk to close).
+-- creep is out of its attack range (DeflectInRange false).
 function LaneTowerRules.DeflectStopChase(elapsed, targetsCreep, creepDist, attackRange)
 	if type(elapsed) ~= "number" or elapsed < LaneTowerRules.DEFLECT_STOP_AFTER or not targetsCreep then
 		return false
 	end
-	return type(creepDist) == "number" and creepDist > (attackRange or 0) + 50
+	return type(creepDist) == "number" and not LaneTowerRules.DeflectInRange(creepDist, attackRange)
+end
+
+-- Would the gate before 2026-12-05 (no deflect under 60% HP or in retreat mode) have blocked this deflect? Logged as
+-- oldGate=blocked|open, so a game shows the deflects the decision added.
+function LaneTowerRules.DeflectOldGate(hp, retreating)
+	if retreating or (hp or 1) < 0.6 then
+		return "blocked"
+	end
+	return "open"
 end
 
 -- Enemy heroes near the bot now that were not near at the deflect switch. seenAtStart: set of player IDs (true);
