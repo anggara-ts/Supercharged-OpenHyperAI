@@ -5710,6 +5710,22 @@ function Push.PushThink(bot, lane)
 		::continue::
 	end
 	local pushTarget = pickPushTarget(bot, lane, targetLocation)
+	-- A T4 out of reach in a T4 window: approached from this lane's T3 spot (Push.T4ApproachLocation, live game 56070de
+	-- fix), not from the direction of our fountain (up the mid lane, past a live mid T3).
+	if
+		pushTarget ~= nil
+		and Fu.IsValidBuilding(pushTarget)
+		and PushRules.IsT4Name(pushTarget:GetUnitName())
+		and Push.WindowT4(lane) ~= nil
+		and not Fu.IsInRange(bot, pushTarget, attackRange + 150)
+	then
+		local t4Approach = Push.T4ApproachLocation(lane, pushTarget, attackRange)
+		if t4Approach ~= nil then
+			bot:Action_MoveToLocation(add(t4Approach, RandomVector(50)))
+			Push.NoteStep(bot, lane, "approach-target", "move", pushTarget, t4Approach)
+			return
+		end
+	end
 	if
 		pushTarget
 		and Fu.IsValidBuilding(pushTarget)
@@ -5721,10 +5737,6 @@ function Push.PushThink(bot, lane)
 			Push.NoteStep(bot, lane, "hit-target", "attack", pushTarget, nil)
 		else
 			local approachLocation = Fu.AdjustLocationWithOffsetTowardsFountain(pushTarget:GetLocation(), attackRange)
-			-- A T4 in a T4 window: from this lane's T3 spot (Push.T4ApproachLocation, live game 56070de fix).
-			if PushRules.IsT4Name(pushTarget:GetUnitName()) and Push.WindowT4(lane) ~= nil then
-				approachLocation = Push.T4ApproachLocation(lane, pushTarget, attackRange) or approachLocation
-			end
 			bot:Action_MoveToLocation(add(approachLocation, RandomVector(50)))
 			Push.NoteStep(bot, lane, "approach-target", "move", pushTarget, approachLocation)
 		end
