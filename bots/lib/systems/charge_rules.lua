@@ -42,7 +42,13 @@ Rules.SELF_HP_MIN = 0.4
 -- ENGAGE_HIT_WINDOW seconds (#136 game 102, 12:10: `charge why=engage target=lina hit=yes hp=0.64`, he landed at 0.24
 -- and died 5s later). Judgement values from the game 102 review, not game data.
 Rules.ENGAGE_HIT_HP = 0.65
+-- The one "hit" window (#136 game 110 t=119, 251, 872): the charge line's hit= (and the escape test) read 1.5s while
+-- the hit-low gate read 2s, so a skip with hit=yes and a cast with hit=no came within one second. Both read this now.
 Rules.ENGAGE_HIT_WINDOW = 2
+-- After a hit-low skip the verdict holds this long (the hero file keeps the time): the last hit aging out of the
+-- window flipped skip to cast within a second (game 110 t=872: engage skip hit=yes hp=0.57, then the charge at hp=0.56
+-- with hit=no). A judgement value.
+Rules.HIT_LOW_HOLD = 1.0
 -- A push or farm charge at a creep is skipped while an enemy hero was seen within CREEP_ENEMY_RADIUS of him in the
 -- last CREEP_ENEMY_SEEN seconds (#136 game 102: a kobold charge 10s before the 22:41 death). Judgement values.
 Rules.CREEP_ENEMY_RADIUS = 2000
@@ -226,7 +232,8 @@ end
 --               next to him, the save's gank and danger tests without the travel time, PEEL_MIN_DIST..FAR_DIST)
 --   selfHp      his HP ratio; retreating: his mode is retreat
 --   hitRecent   (engage) an enemy hero hit him in the last ENGAGE_HIT_WINDOW seconds: under ENGAGE_HIT_HP, no engage
---               (save, peel: the same, when his side does not outnumber the enemies at the landing; see below)
+--               (save, peel: not read; under ENGAGE_HIT_HP into a landing his side does not outnumber, hit-low
+--               with or without a hit, game 110; see below)
 --   hit         an enemy hero hit him in the last ~1.5s; away: the charge heads away from those attackers (IsAway)
 --               Being hit does not block a long charge (maintainer, #208: the charge's speed carries him out too);
 --               under 40% HP or retreating it goes only when it doubles as his escape (hit and away).
@@ -266,15 +273,16 @@ function Rules.ChargeSkipWhy(s)
 		return "hit-low"
 	end
 	-- #136 game 107 t=375: `charge why=peel ally=huskar ... ours=2 enemies=2 hit=yes hp=0.45`, rooted by Bramble Maze
-	-- where he landed and dead at t=381. A save or peel under ENGAGE_HIT_HP while hit, into a landing his side does not
-	-- outnumber (him + the allies there <= the enemies), is skipped too; a charge away from his attackers (escape)
-	-- still goes (#208).
+	-- where he landed and dead at t=381. A save or peel under ENGAGE_HIT_HP into a landing his side does not outnumber
+	-- (him + the allies there <= the enemies) is skipped too; a charge away from his attackers (escape) still goes
+	-- (#208). #136 game 110 2:48: `charge why=peel ally=huskar ... ours=2 enemies=2 hit=no hp=0.44`, rooted by Bramble
+	-- Maze on landing and dead at t=172: not hit in the last 2s, so the old "while hit" test let it go. No hit needed
+	-- any more: hurt and not outnumbering is enough.
 	if
 		(s.kind == "save" or s.kind == "peel")
-		and s.hitRecent
 		and not escape
 		and s.selfHp < Rules.ENGAGE_HIT_HP
-		and s.allies + 1 <= s.enemies
+		and (s.allies or 0) + 1 <= (s.enemies or 0)
 	then
 		return "hit-low"
 	end
@@ -362,6 +370,46 @@ function Rules.LandingWhy(ours, enemies, tower)
 	return nil
 end
 
+-- The start gate of a save or peel charge (#136 game 110): his side must outnumber the enemies at the landing by
+-- SAVE_START_MARGIN (ours >= enemies + 1), on top of LandingWhy. Game 110 t=1043 (3 v 3) and t=2149 (2 v 2): peels
+-- cancelled why=outnumbered 0.0-0.6s after the cast, because Charge of Darkness shares the target's vision and one
+-- more enemy hero came into sight there; t=168 a 2 v 2 peel ended in his death 4s after landing. The cancel keeps
+-- ours < enemies (CancelWhy): the margin is the gap between starting and cancelling, so one hero revealed by the
+-- charge's vision no longer cancels it at once. Called by the hero file after ChargeSkipWhy and again at cast time.
+-- Returns LandingWhy's "outnumbered" / "tower", "even" (save / peel without the margin), or nil. Other kinds: LandingWhy.
+Rules.SAVE_START_MARGIN = 1
+function Rules.StartLandingWhy(kind, ours, enemies, tower)
+	ours, enemies = ours or 0, enemies or 0
+	local why = Rules.LandingWhy(ours, enemies, tower)
+	if why ~= nil then
+		return why
+	end
+	if (kind == "save" or kind == "peel") and ours < enemies + Rules.SAVE_START_MARGIN then
+		return "even"
+	end
+	return nil
+end
+
+-- A fresh Bramble Maze at the landing (#136 game 110 2:48: Dark Willow cast it at t=167 around Sniper, the peel
+-- charge onto Sniper went at t=168 and he was rooted where he landed at t=170, castDist=137; dead at t=172).
+-- Datafeed 7.42 (npc_dota_hero_dark_willow.txt, as in bots/lib/systems/bramble_probe.lua): placement_range 500,
+-- latch_range 90, placement_duration 12. The cast spot comes from the enemy cast callback (reported in time in games
+-- 101, 102 and 110). mazes: array of { at, x, y }. True when one cast MAZE_FRESH seconds ago or less lies within
+-- MAZE_RADIUS of (x, y).
+Rules.MAZE_RADIUS = 590
+Rules.MAZE_FRESH = 12
+function Rules.InFreshMaze(mazes, now, x, y)
+	for _, maze in ipairs(mazes or {}) do
+		if now - maze.at <= Rules.MAZE_FRESH then
+			local dx, dy = maze.x - x, maze.y - y
+			if dx * dx + dy * dy <= Rules.MAZE_RADIUS * Rules.MAZE_RADIUS then
+				return true
+			end
+		end
+	end
+	return false
+end
+
 -- The worse of two landing pictures (ours includes him): lower ours - enemies. A save/peel reads the target spot and
 -- the ganked ally's spot (#136 game 109: Charge of Darkness shares the target's vision, so the first cancel often
 -- saw more enemies than the start counted around a lone visible target; the ally was already in that fight).
@@ -399,6 +447,26 @@ Rules.ESCAPE_MAX_ANGLE = 60
 -- at the creep (the plan of the game 103 review; game 103 t=947: about 10s for 5804 against 4-6s to die), and never
 -- with less than this run. A judgement value.
 Rules.ESCAPE_CLEAR_DIST = 1200
+-- #136 game 110: four deaths right after `charge-skip kind=escape why=no-target cands=0` (8:52, 25:50, 32:37) or
+-- why=too-slow (21:57). Candidates had to be over 1600 away and 1000 nearer the escape spot than he is: at the 60
+-- degree edge a creep 1200 away is only ~550 nearer a spot 10000 away. Now ESCAPE_MIN_DIST (the clear run) and
+-- ESCAPE_MIN_GAIN nearer; the angle rule still keeps them toward home. The escape is also asked earlier: retreating
+-- under ESCAPE_HP with an enemy hero within ESCAPE_ENEMY_RANGE (was 0.5 and 500). Judgement values.
+Rules.ESCAPE_MIN_DIST = 1200
+Rules.ESCAPE_MIN_GAIN = 500
+Rules.ESCAPE_HP = 0.6
+Rules.ESCAPE_ENEMY_RANGE = 800
+-- Why a unit dist away from him, escDist from the escape spot (his own: myEscDist) is no escape candidate: "close"
+-- (under ESCAPE_MIN_DIST), "back" (not ESCAPE_MIN_GAIN nearer the escape spot), or nil (a candidate).
+function Rules.EscapeCandidateWhy(dist, escDist, myEscDist)
+	if dist < Rules.ESCAPE_MIN_DIST then
+		return "close"
+	end
+	if escDist > myEscDist - Rules.ESCAPE_MIN_GAIN then
+		return "back"
+	end
+	return nil
+end
 -- Degrees between the direction from me to p and the direction from me to home (tables with x, y); 180 when either
 -- direction has no length.
 function Rules.AngleFrom(me, home, p)

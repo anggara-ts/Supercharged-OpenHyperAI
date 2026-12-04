@@ -385,8 +385,12 @@ T.test("charge rules: no save or peel under 0.65 HP while hit and not outnumberi
 	-- game 107 t=375: peel for Huskar, ttd=4.3 eta=2.1, 2 v 2 with him, hit=yes hp=0.45; rooted where he landed, dead
 	local t375 = { eta = 2.1, lossRate = 532 / 4.3, allyHpRatio = 0.58, selfHp = 0.45, hit = true, hitRecent = true }
 	T.eq(R.ChargeSkipWhy(peel(t375)), "hit-low", "game 107 t=375")
+	-- #136 game 110 2:48: peel at hp=0.44, hit=no, 2 v 2; rooted on landing, dead at t=172. No hit needed any more.
 	t375.hitRecent = false
-	T.eq(R.ChargeSkipWhy(peel(t375)), nil, "not hit: the old rules")
+	t375.hit = false
+	T.eq(R.ChargeSkipWhy(peel(t375)), "hit-low", "game 110 2:48: hurt and even, not hit")
+	T.eq(R.ChargeSkipWhy(peel({ selfHp = 0.44, allies = 1, enemies = 3 })), "hit-low", "hurt and outnumbered")
+	t375.hit = true
 	t375.hitRecent = true
 	t375.allies = 2
 	T.eq(R.ChargeSkipWhy(peel(t375)), nil, "3 v 2 with him: his side outnumbers them")
@@ -536,6 +540,58 @@ T.test("charge rules: Shadow Walk during a charge (#136 game 102)", function()
 	T.eq(R.ChargeItemWhyNot(8, 0), "alone", "a save across the map with no other enemy near: no")
 	T.near(R.DistToPath({ x = 0, y = 0 }, { x = 3000, y = 0 }, { x = 1500, y = 800 }), 800, 0.01, "beside the path")
 	T.near(R.DistToPath({ x = 0, y = 0 }, { x = 3000, y = 0 }, { x = 3600, y = 0 }), 600, 0.01, "past the target")
+end)
+
+T.test(
+	"charge rules: a save or peel starts only when his side outnumbers them at the landing (#136 game 110)",
+	function()
+		local R = rules()
+		T.eq(R.SAVE_START_MARGIN, 1, "one more of ours than theirs")
+		-- game 110 t=1043 (3 v 3) and t=2149 (2 v 2): peels cancelled why=outnumbered 0.0-0.6s after the cast
+		T.eq(R.StartLandingWhy("peel", 3, 3, false), "even", "t=1043: 3 v 3")
+		T.eq(R.StartLandingWhy("peel", 2, 2, false), "even", "t=2149: 2 v 2")
+		T.eq(R.StartLandingWhy("save", 2, 2, false), "even", "a save the same")
+		T.eq(R.StartLandingWhy("peel", 3, 2, false), nil, "3 v 2: go")
+		T.eq(R.StartLandingWhy("peel", 2, 3, false), "outnumbered", "outnumbered first")
+		T.eq(R.StartLandingWhy("save", 3, 2, true), "tower", "3 v 2 under their tower: LandingWhy's tower rule")
+		T.eq(R.StartLandingWhy("save", 4, 2, true), nil, "4 v 2 under their tower: already ours")
+		-- the other kinds keep LandingWhy (even is fine)
+		T.eq(R.StartLandingWhy("engage", 2, 2, false), nil, "engage 2 v 2")
+		T.eq(R.StartLandingWhy("ally-target", 2, 2, false), nil, "ally-target 2 v 2")
+		T.eq(R.StartLandingWhy("fight", 3, 3, false), nil, "fight 3 v 3")
+		-- the cancel stays at ours < enemies: one hero more after the start does not cancel at once
+		T.eq(
+			R.CancelWhy({ kind = "peel", distLeft = 1300, ours = 3, enemies = 3, tower = false }),
+			nil,
+			"3 v 2 -> 3 v 3"
+		)
+		T.eq(
+			R.CancelWhy({ kind = "peel", distLeft = 1300, ours = 3, enemies = 4, tower = false }),
+			"outnumbered",
+			"3 v 4"
+		)
+	end
+)
+
+T.test("charge rules: a fresh Bramble Maze at the landing (#136 game 110 2:48)", function()
+	local R = rules()
+	local mazes = { { at = 167, x = 6377, y = -3430 } }
+	T.ok(R.InFreshMaze(mazes, 168, 6377 + 137, -3430), "1s old, 137 from the cast spot")
+	T.ok(R.InFreshMaze(mazes, 179, 6377 + 589, -3430), "12s old, at the edge (500 + latch 90)")
+	T.ok(not R.InFreshMaze(mazes, 179.5, 6377, -3430), "older than 12s")
+	T.ok(not R.InFreshMaze(mazes, 168, 6377 + 700, -3430), "outside the maze")
+	T.ok(not R.InFreshMaze({}, 168, 0, 0), "no maze")
+	T.ok(not R.InFreshMaze(nil, 168, 0, 0), "no list")
+end)
+
+T.test("charge rules: the escape charge's candidates (#136 game 110)", function()
+	local R = rules()
+	T.eq(R.EscapeCandidateWhy(1100, 5000, 9000), "close", "under the 1200 clear run")
+	T.eq(R.EscapeCandidateWhy(1300, 8600, 9000), "back", "only 400 nearer the escape spot")
+	T.eq(R.EscapeCandidateWhy(1300, 8400, 9000), nil, "600 nearer: a candidate (the old rule needed 1600 and 1000)")
+	T.eq(R.EscapeCandidateWhy(3000, 9500, 9000), "back", "farther from the escape spot")
+	T.eq(R.ESCAPE_HP, 0.6, "asked under 0.6 HP (was 0.5)")
+	T.eq(R.ESCAPE_ENEMY_RANGE, 800, "with an enemy hero within 800 (was 500)")
 end)
 
 T.test(

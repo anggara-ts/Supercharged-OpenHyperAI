@@ -509,9 +509,9 @@ function X.ConsiderChargeOfDarkness()
 	end
 	if
 		isRetreating
-		and Fu.GetHP(bot) < 0.5
+		and Fu.GetHP(bot) < ChargeRules.ESCAPE_HP
 		and Fu.IsValidHero(nearbyEnemies[1])
-		and Fu.IsInRange(bot, nearbyEnemies[1], 500)
+		and Fu.IsInRange(bot, nearbyEnemies[1], ChargeRules.ESCAPE_ENEMY_RANGE)
 	then
 		-- #136 game 103: a creep toward home that he lives to get clear on (X.ConsiderEscapeCharge)
 		local escapeTarget = X.ConsiderEscapeCharge()
@@ -648,6 +648,23 @@ local peelSkipLog = { key = nil, at = -99 }
 -- the last long charge ordered: { kind, ally, target, eta, dist, ordered, started, cancelWhy, cancelAt, moveTried }
 -- until its charge-land line
 local farChargeTrace = nil
+-- #136 game 110: the start gates' own state. mazes: enemy Bramble Maze cast spots { at, x, y } (ChargeRules.InFreshMaze,
+-- filled by the cast listener next to bulldozeState); hitLowUntil: a hit-low skip on a real hit holds until then
+-- (ChargeRules.HIT_LOW_HOLD).
+local chargeGate = { mazes = {}, hitLowUntil = -99 }
+-- An enemy Bramble Maze cast at location (the cast listener next to bulldozeState; tests call it directly). Spots older
+-- than ChargeRules.MAZE_FRESH are dropped.
+function X.NoteEnemyMaze(location)
+	local now = DotaTime()
+	local kept = {}
+	for _, maze in ipairs(chargeGate.mazes) do
+		if now - maze.at <= ChargeRules.MAZE_FRESH then
+			kept[#kept + 1] = maze
+		end
+	end
+	kept[#kept + 1] = { at = now, x = location.x, y = location.y }
+	chargeGate.mazes = kept
+end
 -- [SHy-SB] charge-land: once the charge modifier is gone, eta= (the estimate) against took= (order to end) and
 -- targetDist= (near 0: it reached the target), so the next game measures the speed cap / windup assumptions.
 function X.TraceFarCharge()
@@ -891,10 +908,15 @@ function X.DropChargeIfLandingBad(target)
 	then
 		allyLoc = ally:GetLocation()
 	end
-	local allies, enemies = chargeLandingCounts(target:GetLocation(), allyLoc)
+	local targetLoc = target:GetLocation()
+	local allies, enemies = chargeLandingCounts(targetLoc, allyLoc)
 	local ours = allies + 1
-	local tower = standingEnemyTowerAt(target:GetLocation()) ~= nil
-	local why = ChargeRules.LandingWhy(ours, enemies, tower)
+	local tower = standingEnemyTowerAt(targetLoc) ~= nil
+	-- #136 game 110: the start gate's save / peel margin (why=even) and a fresh Bramble Maze (why=maze) again here
+	local why = ChargeRules.StartLandingWhy(kind, ours, enemies, tower)
+	if why == nil and ChargeRules.InFreshMaze(chargeGate.mazes, DotaTime(), targetLoc.x, targetLoc.y) then
+		why = "maze"
+	end
 	if why == nil then
 		return false
 	end
@@ -968,6 +990,10 @@ local function logFarSkip(why, kind, ally, target, s)
 	if why == "no-gank" then
 		return
 	end
+	-- #136 game 110: a hit-low skip on a real hit holds HIT_LOW_HOLD (readHitRecent), every kind
+	if why == "hit-low" and s.hitRaw then
+		chargeGate.hitLowUntil = DotaTime() + ChargeRules.HIT_LOW_HOLD
+	end
 	local key = why .. kind .. shortName(ally)
 	if kind == "peel" then
 		-- no HP history yet: a fraction of a second after the game starts or an ally respawns, not a decision
@@ -1012,11 +1038,9 @@ local function logFarSkip(why, kind, ally, target, s)
 	))
 end
 local function logFarCharge(kind, ally, target, s, ttd)
-	if DotaTime() - lastFarChargeLog < 3 then
-		return
-	end
-	lastFarChargeLog = DotaTime()
 	-- ms, bonus: his speed before the cast and the charge bonus, for the running re-check's time left (#136 game 106)
+	-- #136 game 110: the trace is set before the line's 3s throttle. A decision inside the throttle had no trace, and
+	-- X.DropChargeIfLandingBad lets a charge with no trace go unchecked (and no cancel re-check ran on the way).
 	farChargeTrace = {
 		kind = kind,
 		ally = ally,
@@ -1027,6 +1051,10 @@ local function logFarCharge(kind, ally, target, s, ttd)
 		ms = s.ms,
 		bonus = s.bonus,
 	}
+	if DotaTime() - lastFarChargeLog < 3 then
+		return
+	end
+	lastFarChargeLog = DotaTime()
 	print(string.format(
 		"[SHy-SB] t=%.0f spirit_breaker charge why=%s ally=%s target=%s eta=%.1f ours=%d enemies=%d down=%d dist=%d ttd=%.1f hitBy=%d hit=%s away=%s hp=%.2f ms=%d bonus=%d allyHp=%.2f burst=%.1f fight=%d/%d burstFrom=%d",
 		DotaTime(),
@@ -1054,21 +1082,45 @@ local function logFarCharge(kind, ally, target, s, ttd)
 	))
 end
 -- Is he being hit, and does a charge onto target head away from the enemy heroes hitting him (ChargeRules.IsAway)?
--- Attackers: the enemy heroes near him that damaged him in the last 1.5s (unseen ones can't be placed: not away).
+-- Attackers: the enemy heroes near him that damaged him in the last ENGAGE_HIT_WINDOW seconds (unseen ones can't be
+-- placed: not away). #136 game 110: the same window as the hit-low gate (was 1.5s against its 2s).
 local function escapeState(target)
-	local hit = bot:WasRecentlyDamagedByAnyHero(1.5)
+	local hit = bot:WasRecentlyDamagedByAnyHero(ChargeRules.ENGAGE_HIT_WINDOW)
 	if not hit or target == nil then
 		return hit, false
 	end
 	local attackers = {}
 	for _, enemyHero in pairs(nearbyEnemies or {}) do
-		if Fu.IsValidHero(enemyHero) and bot:WasRecentlyDamagedByHero(enemyHero, 1.5) then
+		if Fu.IsValidHero(enemyHero) and bot:WasRecentlyDamagedByHero(enemyHero, ChargeRules.ENGAGE_HIT_WINDOW) then
 			local loc = enemyHero:GetLocation()
 			attackers[#attackers + 1] = { x = loc.x, y = loc.y }
 		end
 	end
 	local myLoc, targetLoc = bot:GetLocation(), target:GetLocation()
 	return hit, ChargeRules.IsAway({ x = myLoc.x, y = myLoc.y }, { x = targetLoc.x, y = targetLoc.y }, attackers)
+end
+-- s.hitRaw: an enemy hero hit him in the last ENGAGE_HIT_WINDOW seconds; s.hitRecent: that, or a hit-low skip on a real
+-- hit less than HIT_LOW_HOLD ago (#136 game 110 t=872: skip hit=yes, then the cast a second later with hit=no).
+local function readHitRecent(s)
+	s.hitRaw = bot:WasRecentlyDamagedByAnyHero(ChargeRules.ENGAGE_HIT_WINDOW)
+	s.hitRecent = s.hitRaw or DotaTime() < chargeGate.hitLowUntil
+end
+-- The start gate of a charge that lands next to an enemy hero: ChargeRules.ChargeSkipWhy, then (#136 game 110) the save /
+-- peel landing margin (ChargeRules.StartLandingWhy: why=even) and a fresh Bramble Maze at the landing (why=maze).
+-- loc: the landing (the target's location). The cast-time re-check (X.DropChargeIfLandingBad) asks the last two again.
+local function startGateWhy(s, loc)
+	local why = ChargeRules.ChargeSkipWhy(s)
+	if why ~= nil then
+		return why
+	end
+	why = ChargeRules.StartLandingWhy(s.kind, (s.allies or 0) + 1, s.enemies, s.tower)
+	if why ~= nil then
+		return why
+	end
+	if loc ~= nil and ChargeRules.InFreshMaze(chargeGate.mazes, DotaTime(), loc.x, loc.y) then
+		return "maze"
+	end
+	return nil
 end
 -- #208 (game 072 t=863-883: a save charge ran him into four heroes under Dire's mid tier 1): a running long charge
 -- is re-checked every 0.2s (about 140 units at 700 speed, inside the 300 tower margin) and cancelled when he
@@ -1159,12 +1211,23 @@ function X.CheckFarChargeCancel(trace)
 	if why == nil then
 		return
 	end
+	-- #136 game 110: the enemy heroes in sight at the landing (target and ally spots), so a cancel names who it saw
+	local names, named = {}, {}
+	for _, loc in ipairs({ targetLoc, allyLoc }) do
+		for _, enemyHero in ipairs(Fu.GetEnemiesNearLoc(loc, 1200)) do
+			local name = shortName(enemyHero)
+			if not named[name] then
+				named[name] = true
+				names[#names + 1] = name
+			end
+		end
+	end
 	trace.cancelWhy, trace.cancelAt = why, now
 	-- the class method: this file's own cancel passes the charge lock
 	CDOTA_Bot_Script.Action_ClearActions(bot, true)
 	print(
 		string.format(
-			"[SHy-SB] t=%.0f spirit_breaker charge-cancel why=%s kind=%s ally=%s target=%s etaLeft=%.1f src=%s since=%.1f ours=%d enemies=%d distLeft=%d towerDist=%d allyTtd=%.1f",
+			"[SHy-SB] t=%.0f spirit_breaker charge-cancel why=%s kind=%s ally=%s target=%s etaLeft=%.1f src=%s since=%.1f ours=%d enemies=%d names=%s distLeft=%d towerDist=%d allyTtd=%.1f",
 			now,
 			why,
 			trace.kind,
@@ -1175,6 +1238,7 @@ function X.CheckFarChargeCancel(trace)
 			sinceStart,
 			ours,
 			enemies,
+			#names > 0 and table.concat(names, ",") or "-",
 			c.distLeft,
 			c.towerDist or -1,
 			allyTtd
@@ -1247,9 +1311,9 @@ function X.ConsiderFarCharge()
 					allyHp = ally:GetHealth(),
 					allyHpRatio = Fu.GetHP(ally),
 					lossRate = ChargeRules.LossRate(samples, now, ally:GetHealth()),
-					-- #136 game 107 t=375: hit while under 0.65 HP (ChargeRules why=hit-low)
-					hitRecent = bot:WasRecentlyDamagedByAnyHero(ChargeRules.ENGAGE_HIT_WINDOW),
 				}
+				-- #136 game 107 t=375 / game 110: hit-low (ChargeRules); one hit window with the line's hit=
+				readHitRecent(s)
 				s.burstTtd = ChargeRules.BurstTtd(ally:GetHealth(), fightBurst(s, ally, others, burstDamage))
 				s.eta, s.ms, s.bonus = chargeEta(s.dist)
 				local why
@@ -1258,7 +1322,7 @@ function X.ConsiderFarCharge()
 				else
 					s.tower = standingEnemyTowerAt(target:GetLocation()) ~= nil
 					s.hit, s.away = escapeState(target)
-					why = ChargeRules.ChargeSkipWhy(s)
+					why = startGateWhy(s, target:GetLocation())
 				end
 				if why ~= nil then
 					logFarSkip(why, "save", ally, target, s)
@@ -1316,7 +1380,7 @@ function X.ConsiderFarCharge()
 	else
 		s.tower = standingEnemyTowerAt(target:GetLocation()) ~= nil
 		s.hit, s.away = escapeState(target)
-		why = ChargeRules.ChargeSkipWhy(s)
+		why = startGateWhy(s, target:GetLocation())
 	end
 	if why ~= nil then
 		logFarSkip(why, "fight", nil, target, s)
@@ -1346,8 +1410,8 @@ function X.NearChargeAllowed(kind, target, ally)
 	s.tower = standingEnemyTowerAt(targetLoc) ~= nil
 	s.hit, s.away = escapeState(target)
 	-- #136 game 102 12:10: no engage charge under 0.65 HP while hit in the last 2s (ChargeRules: why=hit-low)
-	s.hitRecent = bot:WasRecentlyDamagedByAnyHero(ChargeRules.ENGAGE_HIT_WINDOW)
-	local why = ChargeRules.ChargeSkipWhy(s)
+	readHitRecent(s)
+	local why = startGateWhy(s, targetLoc)
 	if why ~= nil then
 		logFarSkip(why, kind, ally, target, s)
 		return false
@@ -1425,15 +1489,15 @@ function X.ConsiderPeelCharge()
 						allyHp = ally:GetHealth(),
 						allyHpRatio = Fu.GetHP(ally),
 						lossRate = ChargeRules.LossRate(allyHpSamples[ally:GetPlayerID()] or {}, now, ally:GetHealth()),
-						-- #136 game 107 t=375: hit while under 0.65 HP (ChargeRules why=hit-low)
-						hitRecent = bot:WasRecentlyDamagedByAnyHero(ChargeRules.ENGAGE_HIT_WINDOW),
 					}
+					-- #136 game 107 t=375 / game 110: hit-low (ChargeRules); one hit window with the line's hit=
+					readHitRecent(s)
 					s.burstTtd = ChargeRules.BurstTtd(ally:GetHealth(), fightBurst(s, ally, others, burstDamage))
 					s.allies, s.enemies = chargeLandingCounts(probe:GetLocation(), ally:GetLocation())
 					s.eta, s.ms, s.bonus = chargeEta(s.dist)
 					s.tower = standingEnemyTowerAt(probe:GetLocation()) ~= nil
 					s.hit, s.away = escapeState(probe)
-					local why = ChargeRules.ChargeSkipWhy(s)
+					local why = startGateWhy(s, probe:GetLocation())
 					if why ~= nil then
 						logFarSkip(why, "peel", ally, probe, s)
 					else
@@ -1558,19 +1622,24 @@ function X.ConsiderEscapeCharge()
 	local myEscDist = GetUnitToLocationDistance(bot, escape)
 	local me, home = { x = myLoc.x, y = myLoc.y }, { x = escape.x, y = escape.y }
 	local units, candidates = {}, {}
+	-- #136 game 110: the units dropped by distance (close) and by not leading home (back), for the skip line
+	local dropped = { close = 0, back = 0 }
 	for _, list in ipairs({ UNIT_LIST_ENEMY_CREEPS, UNIT_LIST_NEUTRAL_CREEPS }) do
 		for _, creep in pairs(GetUnitList(list) or {}) do
-			if
-				Fu.IsValid(creep)
-				and GetUnitToUnitDistance(creep, bot) > 1600
-				and GetUnitToLocationDistance(creep, escape) < myEscDist - 1000
-			then
-				local loc = creep:GetLocation()
-				units[#units + 1] = creep
-				candidates[#candidates + 1] = {
-					angle = ChargeRules.AngleFrom(me, home, { x = loc.x, y = loc.y }),
-					eta = chargeEta(GetUnitToUnitDistance(creep, bot)),
-				}
+			if Fu.IsValid(creep) then
+				local dist = GetUnitToUnitDistance(creep, bot)
+				local dropWhy =
+					ChargeRules.EscapeCandidateWhy(dist, GetUnitToLocationDistance(creep, escape), myEscDist)
+				if dropWhy ~= nil then
+					dropped[dropWhy] = dropped[dropWhy] + 1
+				else
+					local loc = creep:GetLocation()
+					units[#units + 1] = creep
+					candidates[#candidates + 1] = {
+						angle = ChargeRules.AngleFrom(me, home, { x = loc.x, y = loc.y }),
+						eta = chargeEta(dist),
+					}
+				end
 			end
 		end
 	end
@@ -1584,10 +1653,12 @@ function X.ConsiderEscapeCharge()
 			escapeSkipLog = now
 			print(
 				string.format(
-					"[SHy-SB] t=%.0f spirit_breaker charge-skip kind=escape why=%s cands=%d clear=%.1f ttd=%.1f hp=%.2f",
+					"[SHy-SB] t=%.0f spirit_breaker charge-skip kind=escape why=%s cands=%d close=%d back=%d clear=%.1f ttd=%.1f hp=%.2f",
 					now,
 					why or "-",
 					#candidates,
+					dropped.close,
+					dropped.back,
 					clear,
 					math.min(ttd or 99, 99),
 					Fu.GetHP(bot)
@@ -2053,13 +2124,14 @@ do
 	local ok, EnemySpells = pcall(require, GetScriptDirectory() .. "/lib/systems/enemy_spell_tracker")
 	if ok and EnemySpells ~= nil and EnemySpells.AddCastListener ~= nil then
 		EnemySpells.AddCastListener(function(cast)
-			if
-				type(cast) ~= "table"
-				or cast.location == nil
-				or cast.team == nil
-				or cast.team == GetTeam()
-				or not BulldozeRules.ZoneReaches(cast.spell, 0, 0)
-			then
+			if type(cast) ~= "table" or cast.location == nil or cast.team == nil or cast.team == GetTeam() then
+				return
+			end
+			-- #136 game 110: an enemy Bramble Maze's spot for the charge's start gates (ChargeRules.InFreshMaze)
+			if cast.spell == "dark_willow_bramble_maze" then
+				X.NoteEnemyMaze(cast.location)
+			end
+			if not BulldozeRules.ZoneReaches(cast.spell, 0, 0) then
 				return
 			end
 			local now = DotaTime()

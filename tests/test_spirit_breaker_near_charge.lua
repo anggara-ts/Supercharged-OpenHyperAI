@@ -96,12 +96,46 @@ T.test("spirit breaker: a peel charge for an ally ganked next to him (#136 game 
 	withHero(function(bot, X)
 		-- 760 -> 600 in 1s: dies in about 3.8s
 		local _, first = peelScene(bot, X, 600)
+		-- #136 game 110: a save / peel needs his side to outnumber them at the landing; a third Radiant hero there (3 v 2)
+		Stub.teams[TEAM_RADIANT][3]._loc = Vector(0, 300, 0)
 		T.eq(X.ConsiderPeelCharge(), first, "the attacker nearest to the ally")
 		local lines = printed("charge why=peel")
 		T.eq(#lines, 1, "the charge line")
 		T.ok(lines[1] ~= nil and string.find(lines[1], "ally=lina", 1, true) ~= nil, tostring(lines[1]))
 		T.ok(lines[1] ~= nil and string.find(lines[1], "hitBy=2", 1, true) ~= nil, tostring(lines[1]))
 		T.ok(lines[1] ~= nil and string.find(lines[1], "allyHp=0.60", 1, true) ~= nil, tostring(lines[1]))
+	end)
+end)
+
+-- #136 game 110 (t=1043 3 v 3, t=2149 2 v 2: peels cancelled why=outnumbered 0.0-0.6s after the cast; t=168 a 2 v 2 peel
+-- and his death 4s after landing): no save / peel start at an even landing (ChargeRules.StartLandingWhy).
+T.test("spirit breaker: no peel charge into an even landing (#136 game 110)", function()
+	withHero(function(bot, X)
+		peelScene(bot, X, 600)
+		T.eq(X.ConsiderPeelCharge(), nil, "2 v 2 at the landing")
+		local lines = printed("charge-skip why=even kind=peel")
+		T.eq(#lines, 1, "the skip line")
+		T.ok(lines[1] ~= nil and string.find(lines[1], "ours=2 enemies=2", 1, true) ~= nil, tostring(lines[1]))
+		T.eq(#printed("charge why=peel"), 0, "no charge line")
+	end)
+end)
+
+-- #136 game 110 2:48: Dark Willow's Bramble Maze at t=167 around Sniper, the peel onto Sniper at t=168, rooted where he
+-- landed at t=170 and dead at t=172. A fresh maze at the landing skips the charge (why=maze); an old one does not.
+T.test("spirit breaker: no charge into a fresh Bramble Maze (#136 game 110)", function()
+	withHero(function(bot, X)
+		local target = dire(1)
+		for slot = 2, 5 do
+			dire(slot)._loc = Vector(-200 * slot, 6000, 0)
+		end
+		bot._loc = Vector(target._loc.x - 1000, target._loc.y - 1000, 0)
+		Stub.time = 300
+		X.NoteEnemyMaze(Vector(target._loc.x + 200, target._loc.y, 0))
+		Stub.time = 301
+		T.eq(X.NearChargeAllowed("engage", target, nil), false, "a maze cast 1s ago around the target")
+		T.eq(#printed("charge-skip why=maze kind=engage"), 1, "the skip line")
+		Stub.time = 313
+		T.eq(X.NearChargeAllowed("engage", target, nil), true, "13s later the maze is gone")
 	end)
 end)
 
@@ -137,11 +171,14 @@ T.test("spirit breaker: no engage charge under 0.65 HP while hit (#136 game 102)
 		local lines = printed("charge-skip why=hit-low kind=engage")
 		T.eq(#lines, 1, "the skip line")
 		T.ok(lines[1] ~= nil and string.find(lines[1], "hp=0.64", 1, true) ~= nil, tostring(lines[1]))
-		-- not hit for 2s: the charge goes
+		-- #136 game 110 t=872: the skip holds HIT_LOW_HOLD (1s) after the last hit ages out of the window
 		bot.WasRecentlyDamagedByAnyHero = function()
 			return false
 		end
-		Stub.time = Stub.time + 1
+		Stub.time = Stub.time + 0.5
+		T.eq(X.NearChargeAllowed("engage", target, nil), false, "0.5s after the skip: still held")
+		-- not hit, and the hold is over: the charge goes
+		Stub.time = Stub.time + 1.5
 		T.eq(X.NearChargeAllowed("engage", target, nil), true, "0.64 HP, not hit")
 	end)
 end)
