@@ -66,6 +66,17 @@ T.test("start: not while the lane core is threatened (lane phase), the lane is b
 	T.eq(select(2, R.CanStart(facts({ wardWanted = true }))), "ward")
 end)
 
+-- Game 108 ~6:00: a deep safe push raised push desire and GroupUp blocked the stack. Push alone is not group-up;
+-- defend or a team fight still is.
+T.test("group-up: defend or team fight, not high push alone", function()
+	local R = rules()
+	T.eq(R.IsGroupUp(false, false), false)
+	T.eq(R.IsGroupUp(true, false), true)
+	T.eq(R.IsGroupUp(false, true), true)
+	T.eq(R.IsGroupUp(true, true), true)
+	T.eq(R.IsGroupUp(nil, nil), false)
+end)
+
 T.test("partner: 5 with 1, 4 with 3; threat when hit, low or facing two", function()
 	local R = rules()
 	T.eq(R.PartnerPosition(5), 1)
