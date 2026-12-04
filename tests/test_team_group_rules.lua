@@ -238,3 +238,84 @@ T.test(
 		T.eq(why, "out-of-range")
 	end
 )
+
+-- The enemy group at a tower at (0, 0), our fountain far along +x: the hold point is on +x, the enemy side on -x.
+local routeEnemies = { { x = 0, y = 0 }, { x = 150, y = 120 }, { x = -120, y = -80 } }
+local routeCenter = { x = 10, y = 13 }
+local routeFountain = { x = 10000, y = 0 }
+
+T.test("walk route: from behind the tower straight to the hold point", function()
+	local R = rules()
+	local route, waypoint, blockedBy = R.WalkRoute(
+		{ x = 3000, y = 0 },
+		{ x = 1500, y = 0 },
+		routeEnemies,
+		routeCenter,
+		routeFountain
+	)
+	T.eq(route, "direct", "from the fountain side, far hold")
+	T.eq(waypoint, nil, "no waypoint")
+	T.eq(blockedBy, 0, "nothing on the way")
+	route = R.WalkRoute({ x = 2500, y = 300 }, { x = 700, y = 0 }, routeEnemies, routeCenter, routeFountain)
+	T.eq(route, "direct", "from the fountain side, near hold: the heroes at the tower do not block the end point")
+end)
+
+T.test("walk route: from the enemy side round the group, never through it", function()
+	local R = rules()
+	-- Live game 56070de: Sniper / Dark Willow at 19:5x and the Dire five at 25:2x came in on the enemy side.
+	local route, waypoint, blockedBy, angle = R.WalkRoute(
+		{ x = -3000, y = 0 },
+		{ x = 1500, y = 0 },
+		routeEnemies,
+		routeCenter,
+		routeFountain
+	)
+	T.eq(route, "behind", "the straight walk passes the group")
+	T.eq(blockedBy, 3, "all three on the straight walk")
+	T.eq(angle, 90, "first to the side of the group")
+	T.ok(math.abs(waypoint.y) > 1600 and math.abs(waypoint.x) < 100, "a flank point")
+	T.eq(R.WalkBlockers({ x = -3000, y = 0 }, waypoint, routeEnemies), 0, "the walk to the waypoint is clear")
+	-- From the flank, the next waypoint is nearer our side; from there the hold point is straight.
+	local flankRoute, nextWaypoint, _, nextAngle = R.WalkRoute(
+		{ x = 0, y = 1700 },
+		{ x = 1500, y = 0 },
+		routeEnemies,
+		routeCenter,
+		routeFountain
+	)
+	T.eq(flankRoute, "behind", "from the flank, still round")
+	T.eq(nextAngle, 45, "the waypoint toward our side")
+	T.ok(nextWaypoint.x > 1000 and nextWaypoint.y > 1000, "on the same side")
+	route = R.WalkRoute(nextWaypoint, { x = 1500, y = 0 }, routeEnemies, routeCenter, routeFountain)
+	T.eq(route, "direct", "from there straight to the hold point")
+	-- The near hold point too: from the enemy side, round.
+	route = R.WalkRoute({ x = -3000, y = 0 }, { x = 700, y = 0 }, routeEnemies, routeCenter, routeFountain)
+	T.eq(route, "behind", "near hold from the enemy side")
+end)
+
+T.test("walk route: inside the group with no clear way, keep off it", function()
+	local R = rules()
+	local route, waypoint = R.WalkRoute(
+		{ x = -500, y = 0 },
+		{ x = 1500, y = 0 },
+		routeEnemies,
+		routeCenter,
+		routeFountain
+	)
+	T.eq(route, "stand-off", "no clear way")
+	T.near(
+		math.sqrt((waypoint.x - routeCenter.x) ^ 2 + (waypoint.y - routeCenter.y) ^ 2),
+		R.ROUTE_SIDE,
+		1,
+		"out to the side distance"
+	)
+	T.ok(waypoint.x < -1000, "on its own side")
+end)
+
+T.test("front of the tower: by more than the margin, from our fountain", function()
+	local R = rules()
+	T.eq(R.IsInFront(6100, 5600), true, "500 further than the tower")
+	T.eq(R.IsInFront(5900, 5600), false, "within the margin")
+	T.eq(R.IsInFront(5000, 5600), false, "behind")
+	T.eq(R.IsInFront(nil, 5600), false, "unknown")
+end)

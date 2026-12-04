@@ -42,6 +42,18 @@ TeamGroupRules.FAR_HOLD_ENEMIES = 4
 TeamGroupRules.FAR_HOLD_BEHIND = 1500
 -- A holding bot right-clicks a chip target only while this close to its hold point (and behind the tower).
 TeamGroupRules.CHIP_LEASH = 300
+-- The walk to a point behind a T1 / T2 with enemy heroes at it (WalkRoute; live game 56070de: Sniper and Dark Willow at
+-- 19:5x, the Dire five at 25:2x-27:0x came in on the enemy side of the tower and died one at a time). A walk is blocked
+-- by an enemy hero it passes closer than ROUTE_RADIUS (about one cast range plus a step, as GROUP_UP_BLOCK_RADIUS in
+-- defend_lane_rules.lua), or closer than the end point itself is to that hero (less ROUTE_SLACK). Waypoints sit
+-- ROUTE_SIDE from the enemy group's centre at ROUTE_ANGLES degrees either side of the direction to our fountain.
+-- A bot further than FRONT_MARGIN in front of the tower (from our fountain) walks to the hold point before the tower.
+-- Map-scale choices, not game data.
+TeamGroupRules.ROUTE_RADIUS = 1200
+TeamGroupRules.ROUTE_SLACK = 100
+TeamGroupRules.ROUTE_SIDE = 1700
+TeamGroupRules.ROUTE_ANGLES = { 45, 90, 135 }
+TeamGroupRules.FRONT_MARGIN = 400
 -- An enemy hero closer than this to a holding bot is a threat: step back instead of chipping.
 TeamGroupRules.DANGER_RADIUS = 600
 -- Chip reach: at least CHIP_REACH, or the bot's attack range plus CHIP_BUFFER (a ranged hero's spells reach about as
@@ -188,6 +200,95 @@ function TeamGroupRules.ChipAct(s)
 		return "attack", "in-range"
 	end
 	return "hold", "out-of-range"
+end
+
+-- Is a bot in front of its tower by more than FRONT_MARGIN (further from our fountain than the tower)?
+function TeamGroupRules.IsInFront(botToFountain, towerToFountain)
+	return botToFountain ~= nil
+		and towerToFountain ~= nil
+		and botToFountain > towerToFountain + TeamGroupRules.FRONT_MARGIN
+end
+
+local function distance2d(a, b)
+	return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
+end
+
+-- Distance from point p to the segment a-b (x / y only).
+local function segmentDistance(a, b, p)
+	local dx, dy = b.x - a.x, b.y - a.y
+	local lengthSq = dx * dx + dy * dy
+	local t = 0
+	if lengthSq > 0 then
+		t = math.max(0, math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lengthSq))
+	end
+	return math.sqrt((a.x + t * dx - p.x) ^ 2 + (a.y + t * dy - p.y) ^ 2)
+end
+
+-- Enemy heroes (positions) that block the walk a-b: it passes one closer than ROUTE_RADIUS and closer than the end
+-- point b is to it (less ROUTE_SLACK). The end point's own closeness does not block: a hold point 700 behind a tower
+-- is 700 from the heroes at the tower, and a walk from the fountain side reaches it without passing nearer.
+function TeamGroupRules.WalkBlockers(a, b, enemies, radius)
+	radius = radius or TeamGroupRules.ROUTE_RADIUS
+	local n = 0
+	for _, enemy in ipairs(enemies or {}) do
+		local limit = math.min(radius, distance2d(b, enemy) - TeamGroupRules.ROUTE_SLACK)
+		if limit > 0 and segmentDistance(a, b, enemy) < limit then
+			n = n + 1
+		end
+	end
+	return n
+end
+
+-- How a bot walks to point to (behind a tower) with enemy heroes at it. Positions are tables with x / y (a Vector
+-- works). enemies = the heroes' positions, center = their centre, fountain = our fountain.
+-- Returns route, waypoint, blockedBy, angle:
+--   "direct"     the straight walk is clear (waypoint nil)
+--   "behind"     through the waypoint ROUTE_SIDE from the centre, the one nearest our fountain side (smallest angle,
+--                then the shortest walk) that the bot reaches without passing an enemy hero; asked again as the bot
+--                walks, so a front-side bot goes round the group in one or two waypoints
+--   "stand-off"  no clear waypoint: keep ROUTE_SIDE from the centre on the bot's own side (stay when already further)
+-- blockedBy = enemy heroes on the straight walk; angle = the waypoint's angle from the fountain direction (degrees).
+function TeamGroupRules.WalkRoute(from, to, enemies, center, fountain, radius)
+	local blockedBy = TeamGroupRules.WalkBlockers(from, to, enemies, radius)
+	if blockedBy == 0 then
+		return "direct", nil, 0, nil
+	end
+	local ux, uy = fountain.x - center.x, fountain.y - center.y
+	local length = math.sqrt(ux * ux + uy * uy)
+	if length > 0 then
+		ux, uy = ux / length, uy / length
+	else
+		ux, uy = 1, 0
+	end
+	local side = TeamGroupRules.ROUTE_SIDE
+	local best, bestAngle, bestLength = nil, nil, nil
+	for _, angle in ipairs(TeamGroupRules.ROUTE_ANGLES) do
+		for _, sign in ipairs({ 1, -1 }) do
+			local r = math.rad(angle * sign)
+			local dx, dy = ux * math.cos(r) - uy * math.sin(r), ux * math.sin(r) + uy * math.cos(r)
+			local waypoint = { x = center.x + dx * side, y = center.y + dy * side }
+			if TeamGroupRules.WalkBlockers(from, waypoint, enemies, radius) == 0 then
+				local walk = distance2d(from, waypoint) + distance2d(waypoint, to)
+				if best == nil or angle < bestAngle or (angle == bestAngle and walk < bestLength) then
+					best, bestAngle, bestLength = waypoint, angle, walk
+				end
+			end
+		end
+	end
+	if best ~= nil then
+		return "behind", best, blockedBy, bestAngle
+	end
+	local away = distance2d(from, center)
+	if away >= side then
+		return "stand-off", { x = from.x, y = from.y }, blockedBy, nil
+	end
+	local ax, ay = from.x - center.x, from.y - center.y
+	if away > 0 then
+		ax, ay = ax / away, ay / away
+	else
+		ax, ay = ux, uy
+	end
+	return "stand-off", { x = center.x + ax * side, y = center.y + ay * side }, blockedBy, nil
 end
 
 -- Is an enemy this far from a holding bot too close to stand and chip?
