@@ -3955,9 +3955,11 @@ local function GlyphWaitThink(bot, lane)
 		end
 	end
 	-- The first spot of this wait on the edge: the bot's team slot (PushRules.GlyphSlotGoal, cursor review fix A.1), once
-	-- per wait, when that spot is walkable and the straight walk there stays out of the reach. Held until the bot is
-	-- there or its walk time + 1s (at most 4s) has passed: the side-step below picks a new goal every 0.5-1s. Not while it
-	-- backs off. Line (once per wait): glyph-wait-slot why=ok|walk-in-reach|blocked.
+	-- per wait, when that spot is walkable. The walk goes along the edge in steps of at most 0.3 rad
+	-- (PushRules.GlyphSlotStep): a straight walk from the lane exit to a slot 0.4-0.8 rad away cuts back into the
+	-- reach. It ends when the bot is at its slot's angle, a step is not walkable or would pass within reach + 25 of the
+	-- tower, or the arc's walk time + 1s (at most 5s) is up; then the side-step below takes over. Not while it backs
+	-- off. Line, once per wait when it ends: glyph-wait-slot why=arrived|timeout|in-reach|blocked|spot-blocked.
 	if wait.slotGoal == nil and now >= (wait.backUntil or -999) then
 		local slotX, slotY = PushRules.GlyphSlotGoal(
 			towerLocation.x,
@@ -3967,47 +3969,85 @@ local function GlyphWaitThink(bot, lane)
 			baseX,
 			baseY,
 			wait.edgeSlot,
-			radius,
-			reach + 50
+			radius
 		)
-		local slotWhy = "ok"
-		if slotX == nil then
-			slotWhy = "walk-in-reach"
-		elseif not IsLocationPassable(Vector(slotX, slotY, botLocation.z)) then
-			slotWhy = "blocked"
+		local _, _, _, arcLeft = PushRules.GlyphSlotStep(
+			towerLocation.x,
+			towerLocation.y,
+			botLocation.x,
+			botLocation.y,
+			baseX,
+			baseY,
+			wait.edgeSlot,
+			radius
+		)
+		local speed = math.max(150, bot:GetCurrentMovementSpeed() or 0)
+		wait.slotGoal = {
+			startAt = now,
+			untilAt = now + math.min(5, arcLeft * radius / speed + 1),
+			arc = arcLeft,
+		}
+		if not IsLocationPassable(Vector(slotX, slotY, botLocation.z)) then
+			wait.slotGoal.endWhy = "spot-blocked"
 		end
-		local slotWalk = 0
-		if slotWhy == "ok" then
-			slotWalk = math.sqrt((slotX - botLocation.x) ^ 2 + (slotY - botLocation.y) ^ 2)
-			local speed = math.max(150, bot:GetCurrentMovementSpeed() or 0)
-			wait.slotGoal = { x = slotX, y = slotY, untilAt = now + math.min(4, slotWalk / speed + 1) }
+	end
+	local slotGoal = wait.slotGoal
+	if slotGoal and slotGoal.endWhy == nil and now >= (wait.backUntil or -999) then
+		local stepX, stepY, arrived = PushRules.GlyphSlotStep(
+			towerLocation.x,
+			towerLocation.y,
+			botLocation.x,
+			botLocation.y,
+			baseX,
+			baseY,
+			wait.edgeSlot,
+			radius
+		)
+		if arrived then
+			slotGoal.endWhy = "arrived"
+		elseif now >= slotGoal.untilAt then
+			slotGoal.endWhy = "timeout"
+		elseif
+			PushRules.PointToSegment(towerLocation.x, towerLocation.y, botLocation.x, botLocation.y, stepX, stepY)
+			< reach + 25
+		then
+			slotGoal.endWhy = "in-reach"
+		elseif not IsLocationPassable(Vector(stepX, stepY, botLocation.z)) then
+			slotGoal.endWhy = "blocked"
 		else
-			wait.slotGoal = false
+			return moveTo(Vector(stepX, stepY, botLocation.z))
 		end
+	end
+	if slotGoal and slotGoal.endWhy ~= nil and not slotGoal.logged then
+		slotGoal.logged = true
 		if not Fu.IsMeepoClone(bot) then
 			pcall(
 				print,
 				string.format(
-					"[SHy-PUSH] t=%.0f %s glyph-wait-slot tower=%s slot=%d why=%s walk=%d dist=%d reach=%d",
+					"[SHy-PUSH] t=%.0f %s glyph-wait-slot tower=%s slot=%d why=%s arc=%.2f left=%.2f took=%.1f dist=%d reach=%d",
 					now,
 					ShortHeroName(bot),
 					wait.name,
 					wait.edgeSlot or 0,
-					slotWhy,
-					math.floor(slotWalk),
+					slotGoal.endWhy,
+					slotGoal.arc or 0,
+					math.abs(
+						PushRules.GlyphSlotAngle(wait.edgeSlot)
+							- PushRules.GlyphBearing(
+								towerLocation.x,
+								towerLocation.y,
+								botLocation.x,
+								botLocation.y,
+								baseX,
+								baseY
+							)
+					),
+					now - (slotGoal.startAt or now),
 					math.floor(distance),
 					math.floor(reach)
 				)
 			)
 		end
-	end
-	local slotGoal = wait.slotGoal
-	if slotGoal and now < slotGoal.untilAt and now >= (wait.backUntil or -999) then
-		local goal = Vector(slotGoal.x, slotGoal.y, botLocation.z)
-		if GetUnitToLocationDistance(bot, goal) > 50 then
-			return moveTo(goal)
-		end
-		slotGoal.untilAt = now
 	end
 	-- Side-step along the edge (at the step-back distance while backing): a new step every 0.5-1s or on arrival,
 	-- alternating, away from the other waiting allies.

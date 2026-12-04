@@ -489,6 +489,34 @@ function PushRules.GlyphSlotGoal(tx, ty, x, y, bx, by, slot, radius, minDist)
 	return gx, gy
 end
 
+-- The walk to the slot's spot goes along the edge in steps of at most GLYPH_SLOT_MAX_STEP radians: a straight walk
+-- from the lane exit (about reach + 50, on the lane) to a slot 0.4-0.8 rad away cuts back into the reach (at a reach
+-- of 868 and an edge of 968, a 0.4 rad chord from 920 comes within 917 of the tower), and the exit branch would pull
+-- the bot out again. A 0.3 rad step from reach + 50 stays about 918 out.
+PushRules.GLYPH_SLOT_MAX_STEP = 0.3
+PushRules.GLYPH_SLOT_DONE = 0.05
+-- The bot's angle off the lane axis (bx, by), radians, + toward the slots 4-5 side.
+function PushRules.GlyphBearing(tx, ty, x, y, bx, by)
+	local ux, uy = x - tx, y - ty
+	if ux * ux + uy * uy < 1 then
+		return 0
+	end
+	return math.atan2(bx * uy - by * ux, bx * ux + by * uy)
+end
+-- The next step toward the slot's spot: a point on the edge (`radius` from the tower) at most GLYPH_SLOT_MAX_STEP from
+-- the bot's bearing toward the slot's angle, inside the arc (GLYPH_EDGE_ARC). Returns x, y, done (the bot's bearing is
+-- within GLYPH_SLOT_DONE of the slot's angle) and the radians left.
+function PushRules.GlyphSlotStep(tx, ty, x, y, bx, by, slot, radius)
+	local bearing = PushRules.GlyphBearing(tx, ty, x, y, bx, by)
+	local left = PushRules.GlyphSlotAngle(slot) - bearing
+	local maxStep = PushRules.GLYPH_SLOT_MAX_STEP
+	local angle = bearing + math.max(-maxStep, math.min(maxStep, left))
+	angle = math.max(-PushRules.GLYPH_EDGE_ARC, math.min(PushRules.GLYPH_EDGE_ARC, angle))
+	local cosine, sine = math.cos(angle), math.sin(angle)
+	local dx, dy = bx * cosine - by * sine, bx * sine + by * cosine
+	return tx + dx * radius, ty + dy * radius, math.abs(left) <= PushRules.GLYPH_SLOT_DONE, math.abs(left)
+end
+
 -- PushThink's walk to the lane front (#12, game 071 47:20-47:41): a bot 2000+ from its lane's front walks there,
 -- unless a hero hit it in the last 3s, or the lane has none of its own buildings left (s.laneTier 4: T3 and both
 -- barracks down) and a target building was found (another lane's barracks or the T4s): then the bot stays on that

@@ -871,6 +871,41 @@ T.test("glyph edge: the slot picks a spot on the lane's arc, it does not turn th
 	-- A short walk to the neighbouring slot stays out: 0.4 rad chord, 968 * cos(0.2) = 949 from the tower.
 	local nearX = R.GlyphSlotGoal(0, 0, fromX, fromY, 1, 0, 2, 968, 868 + 50)
 	T.ok(nearX ~= nil, "walk to the next slot: a spot")
+	-- The real start: the bot leaves the exit branch at reach + 50 (918, reach 868), on a bearing within the exit arc
+	-- (0, +-0.35). A straight walk to slots 1 and 5 from there cuts into the reach, so the walk goes along the edge in
+	-- steps (GlyphSlotStep): each step stays out past reach + 25, inside the arc, and every slot is reached.
+	local reach = 868
+	for _, start in ipairs({ 0, 0.35, -0.35 }) do
+		for slot = 1, 5 do
+			local x, y = (reach + 55) * math.cos(start), (reach + 55) * math.sin(start)
+			local done, steps = false, 0
+			while not done and steps < 10 do
+				local gx, gy, arrived = R.GlyphSlotStep(0, 0, x, y, 1, 0, slot, reach + 100)
+				done = arrived
+				if not arrived then
+					local label = string.format("start %.2f slot %d step %d", start, slot, steps + 1)
+					T.ok(
+						R.PointToSegment(0, 0, x, y, gx, gy) >= reach + 25,
+						label .. ": the walk stays out of the reach"
+					)
+					T.ok(
+						math.abs(R.GlyphBearing(0, 0, gx, gy, 1, 0)) <= R.GLYPH_EDGE_ARC + 1e-9,
+						label .. ": in the arc"
+					)
+					x, y = gx, gy
+				end
+				steps = steps + 1
+			end
+			T.ok(done, string.format("start %.2f slot %d: reached in %d steps", start, slot, steps))
+			T.near(R.GlyphBearing(0, 0, x, y, 1, 0), R.GlyphSlotAngle(slot), 0.05, "at the slot's angle")
+		end
+	end
+	-- The straight walk from the same start to slot 5 would dip into the reach: the reason for the steps.
+	T.eq(
+		R.GlyphSlotGoal(0, 0, reach + 55, 0, 1, 0, 5, reach + 100, reach + 25),
+		nil,
+		"straight to slot 5: in the reach"
+	)
 end)
 
 T.test("glyph edge: each team slot stands on its own angle (game 092 spread=54)", function()

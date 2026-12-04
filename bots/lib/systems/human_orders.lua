@@ -1421,6 +1421,13 @@ function Orders.TeamRoshCall()
 	if order == nil or order.kind ~= "rosh" then
 		return false
 	end
+	-- The order's human is on our team (the module state is the team's own; this guards it anyway).
+	local ok, team = pcall(function()
+		return order.from:GetTeam()
+	end)
+	if ok and team ~= nil and team ~= GetTeam() then
+		return false
+	end
 	return order.tier == "ask" and "ping" or "order"
 end
 
