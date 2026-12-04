@@ -167,6 +167,84 @@ function LaneTowerRules.DeflectWalkHold(dist, reach, now, untilTime, maxDist)
 	return LaneTowerRules.GlyphHoldDipped(maxDist, dist)
 end
 
+-- Tower deflect (#12, maintainer 2026-12-05): "tower deflect also works by issuing attack command to any ally creep
+-- within that tower range, even if the creep is outside hero attack range". The attack ORDER moves the tower's target,
+-- so any HP and any mode may deflect; the bot need not reach or hit the creep.
+-- Seconds between two deflect orders.
+LaneTowerRules.DEFLECT_REPEAT = 2
+-- Seconds without a deflect after one that left the tower on the bot (game 034, 26:47-26:59: Phoenix got a deflect
+-- order every 2s after it failed, each one cancelling the push mode's step out; 85% to 9% HP under the tower).
+LaneTowerRules.DEFLECT_FAIL_WAIT = 6
+-- Seconds after the order before the bot stops walking to an out-of-range deflect creep (it must not walk deeper
+-- under the tower to reach it; the order already moved the aggro).
+LaneTowerRules.DEFLECT_STOP_AFTER = 0.15
+-- Enemy heroes this close to the bot that were not there at the deflect: backup, walk out whatever the creep count.
+LaneTowerRules.DEFLECT_BACKUP_RADIUS = 1200
+
+-- Why no deflect order now although the tower shoots the bot, or nil to look for a creep. The Glyph skip is checked
+-- before this (it has its own line).
+--   now, lastAt, failedAt  game seconds (nil: never)
+--   towerExit             the laning mode's tower-exit walk is running
+--   walking               a post-switch walk-out is running (not the creep wait)
+-- Returns "repeat", "failed", "tower-exit", "walk" or nil.
+function LaneTowerRules.DeflectGate(now, lastAt, failedAt, towerExit, walking)
+	if now < (lastAt or -99) + LaneTowerRules.DEFLECT_REPEAT then
+		return "repeat"
+	end
+	if towerExit then
+		return "tower-exit"
+	end
+	if walking then
+		return "walk"
+	end
+	if now < (failedAt or -99) + LaneTowerRules.DEFLECT_FAIL_WAIT then
+		return "failed"
+	end
+	return nil
+end
+
+-- A deflect candidate: an allied lane creep inside the tower's reach (no limit from the bot's own attack range).
+function LaneTowerRules.DeflectCandidate(towerToCreep, towerReach)
+	return type(towerToCreep) == "number" and type(towerReach) == "number" and towerToCreep <= towerReach
+end
+
+-- Stop the walk to the deflect creep: the order is DEFLECT_STOP_AFTER old, the bot still targets that creep and the
+-- creep is out of its attack range (+50, the stand-off the attack would otherwise walk to close).
+function LaneTowerRules.DeflectStopChase(elapsed, targetsCreep, creepDist, attackRange)
+	if type(elapsed) ~= "number" or elapsed < LaneTowerRules.DEFLECT_STOP_AFTER or not targetsCreep then
+		return false
+	end
+	return type(creepDist) == "number" and creepDist > (attackRange or 0) + 50
+end
+
+-- Enemy heroes near the bot now that were not near at the deflect switch. seenAtStart: set of player IDs (true);
+-- nowIds: list of player IDs near now. Returns the count of new heroes.
+function LaneTowerRules.DeflectBackupCount(seenAtStart, nowIds)
+	local count = 0
+	for _, id in ipairs(nowIds or {}) do
+		if not (seenAtStart or {})[id] then
+			count = count + 1
+		end
+	end
+	return count
+end
+
+-- After a switch: why the walk-out starts now, or nil to keep waiting. backup (new enemy heroes) wins over the creep
+-- count; then 0-1 creeps left in tower range; then the creep wait timing out.
+-- Returns "backup", "creeps", "creeps-timeout" or nil.
+function LaneTowerRules.DeflectWalkWhy(creepCount, waited, backupCount)
+	if (backupCount or 0) > 0 then
+		return "backup"
+	end
+	if LaneTowerRules.DeflectWalkReady(creepCount) then
+		return "creeps"
+	end
+	if (waited or 0) >= LaneTowerRules.DEFLECT_WALK_CREEP_WAIT then
+		return "creeps-timeout"
+	end
+	return nil
+end
+
 -- Seconds until health reaches 0 at this damage per second. nil when health or the damage is unknown.
 -- math.huge when the damage does not reduce health: the unit does not die from it.
 function LaneTowerRules.SecondsUntilDead(health, damagePerSecond)

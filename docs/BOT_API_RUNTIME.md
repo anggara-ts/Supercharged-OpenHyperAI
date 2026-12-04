@@ -253,3 +253,13 @@ The bot handle (`GetBot()`) exposes the same 220 functions as `CDOTA_Bot_Script`
   heroes' swings), with `GameTime() - GetLastAttackTime()` telling a backswing from a new wind-up.
   `GetAttackTarget`, `GetAnimActivity` and `GetAnimCycle` work on a human ally's handle (`[SHy-HUMAN] state`, game
   074); `GetLastAttackTime` on one is not checked yet.
+
+## Aggro orders (#12, #71)
+
+- An attack order on any visible enemy hero draws the aggro of nearby enemy lane creeps (the creep-aggro pull).
+- An attack order on any allied creep inside an enemy tower's range moves the tower's target off the hero, even when
+  the creep is outside the hero's attack range: the order itself is what counts, the hero does not need to reach or
+  hit the creep. Source: maintainer, 2026-12-05 (PR #360). `Usage.DeflectTowerAggro` picks from every allied lane
+  creep in the tower's reach (siege first) and `Usage.StopDeflectChase` cancels the walk to the creep 0.15s after the
+  order. The games show it: `[SHy-AGGRO] tower-deflect ... creepDist= atkRange=` and its `result=switched|still-on-me`
+  line, which carries the same `creepDist=` / `atkRange=`.

@@ -10877,12 +10877,12 @@ function Usage.LogStuck()
 		)
 	end
 end
--- An enemy tower shooting at the bot: an attack order on an allied lane creep that stands inside
--- the tower range makes the tower switch to it. Only a creep already within the bot's attack
--- range (+50) is used, so there is no walk: walking to a creep would keep the hero under the
--- tower longer and break a chase or a run. One order, then 2s before another; the mode's own
--- next order carries on (move, chase). Any HP: the order alone moves the tower's aggro, even on a
--- full-HP creep the hero cannot actually hit.
+-- An enemy tower shooting at the bot: an attack order on an allied lane creep that stands inside the tower range makes
+-- the tower switch to it. Maintainer, 2026-12-05 (PR #360): "tower deflect also works by issuing attack command to any
+-- ally creep within that tower range, even if the creep is outside hero attack range". So any of our lane creeps in
+-- the tower's reach is a candidate (siege first), at any HP and in any mode, and Usage.StopDeflectChase stops the walk
+-- to an out-of-range creep right after the order. One order, then 2s before another; the mode's own next order
+-- carries on (move, chase).
 -- Logs [SHy-AGGRO] tower-deflect, and 0.8s later one result line (Usage.WatchDeflectResult).
 local function DeathCount()
 	local ok, deaths = pcall(GetHeroDeaths, bot:GetPlayerID())
@@ -10919,13 +10919,15 @@ function Usage.WatchDeflectResult(force)
 	pcall(
 		print,
 		string.format(
-			"[SHy-AGGRO] t=%.0f %s tower-deflect result=%s after=%.1f hp=%.2f dist=%d",
+			"[SHy-AGGRO] t=%.0f %s tower-deflect result=%s after=%.1f hp=%.2f dist=%d creepDist=%d atkRange=%d",
 			now,
 			(string.gsub(botName, "npc_dota_hero_", "")),
 			result,
 			now - (bot._deaggroAt or now),
 			Fu.GetHP(bot),
-			math.floor(dist)
+			math.floor(dist),
+			math.floor(bot._deaggroCreepDist or 0),
+			math.floor(bot._deaggroAtkRange or 0)
 		)
 	)
 	-- Game 108 ~22:50 Viper: result=switched but he kept attacking the T3 rim (hp 0.43→0.30). Walk fully
@@ -10940,9 +10942,89 @@ function Usage.WatchDeflectResult(force)
 			lastDist = dist,
 			startedAt = now,
 			waiting = true,
+			-- Enemy heroes already in the fight at the deflect order; a new one near is backup (DeflectBackupCount).
+			enemiesAtStart = bot._deaggroEnemies or {},
 		}
 		Usage.WalkAfterDeflect(true)
 	end
+end
+-- Player IDs of the visible enemy heroes (no illusions) within the backup radius of the bot: a list and a set.
+function Usage.DeflectEnemyIds()
+	local ids, nearest = {}, nil
+	for _, hero in pairs(Fu.GetNearbyHeroes(bot, LaneTowerRules.DEFLECT_BACKUP_RADIUS, true, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(hero) and not Fu.IsSuspiciousIllusion(hero) then
+			local ok, id = pcall(hero.GetPlayerID, hero)
+			if ok and id ~= nil then
+				ids[#ids + 1] = id
+				local heroDist = GetUnitToUnitDistance(bot, hero)
+				if nearest == nil or heroDist < nearest then
+					nearest = heroDist
+				end
+			end
+		end
+	end
+	return ids, nearest
+end
+function Usage.DeflectEnemySet()
+	local set = {}
+	for _, id in ipairs((Usage.DeflectEnemyIds())) do
+		set[id] = true
+	end
+	return set
+end
+-- Our lane creeps inside this tower's reach (its attack range + both radii), the deflect's candidates and the
+-- walk-out's tank count alike. The search is from the bot (1600, the API's limit), never from the enemy tower.
+function Usage.DeflectCreepsInTowerRange(tower)
+	local okRange, rawRange = pcall(tower.GetAttackRange, tower)
+	local towerRadius = tower:GetBoundingRadius()
+	local creeps = {}
+	for _, creep in pairs(bot:GetNearbyLaneCreeps(1600, false) or {}) do
+		if Fu.IsValid(creep) then
+			local towerReach = LaneTowerRules.Reach(okRange and rawRange or nil, towerRadius, creep:GetBoundingRadius())
+			if LaneTowerRules.DeflectCandidate(GetUnitToUnitDistance(tower, creep), towerReach) then
+				creeps[#creeps + 1] = creep
+			end
+		end
+	end
+	return creeps
+end
+-- Right after a deflect order on a creep out of the bot's attack range: stop the walk to it (the order already moved
+-- the tower's aggro, maintainer 2026-12-05), so a melee hero does not walk deeper under the tower. Once per order.
+function Usage.StopDeflectChase()
+	local creep = bot._deaggroCreep
+	if creep == nil then
+		return false
+	end
+	local now = DotaTime()
+	local elapsed = now - (bot._deaggroAt or now)
+	if elapsed < LaneTowerRules.DEFLECT_STOP_AFTER then
+		return false
+	end
+	bot._deaggroCreep = nil
+	if not bot:IsAlive() or not Fu.IsValid(creep) then
+		return false
+	end
+	local okTarget, target = pcall(bot.GetAttackTarget, bot)
+	local creepDist = GetUnitToUnitDistance(bot, creep)
+	local attackRange = bot:GetAttackRange()
+	if not LaneTowerRules.DeflectStopChase(elapsed, okTarget and target == creep, creepDist, attackRange) then
+		return false
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-AGGRO] t=%.0f %s tower-deflect-stop after=%.2f creepDist=%d atkRange=%d hp=%.2f mode=%s",
+			now,
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			elapsed,
+			math.floor(creepDist),
+			math.floor(attackRange),
+			Fu.GetHP(bot),
+			StuckModeName(bot:GetActiveMode())
+		)
+	)
+	bot:Action_ClearActions(true)
+	return true
 end
 -- After a successful tower-deflect switch: keep stepping past reach + margin + EXIT_STEP (#12 game 108).
 -- Walk only when 0–1 ally creeps remain in tower range (maintainer, 2026-12-04); while 2+ still tank,
@@ -10962,15 +11044,18 @@ function Usage.WalkAfterDeflect(force)
 	local dist = GetUnitToUnitDistance(bot, tower)
 	local reach = walk.reach or LaneTowerRules.Reach(nil, tower:GetBoundingRadius(), bot:GetBoundingRadius())
 	-- Allied lane creeps still inside this tower's reach (same tank pool the deflect used).
-	local creeps = 0
-	for _, creep in pairs(bot:GetNearbyLaneCreeps(1600, false) or {}) do
-		if Fu.IsValid(creep) and GetUnitToUnitDistance(tower, creep) <= reach then
-			creeps = creeps + 1
-		end
-	end
-	local waitFor = LaneTowerRules.DEFLECT_WALK_CREEP_WAIT or 6
+	local creeps = #Usage.DeflectCreepsInTowerRange(tower)
 	local waited = now - (walk.startedAt or now)
-	if walk.waiting and not LaneTowerRules.DeflectWalkReady(creeps) and waited < waitFor then
+	-- Enemy heroes that came within DEFLECT_BACKUP_RADIUS since the switch: walk out whatever the creep count
+	-- (maintainer, 2026-12-04: "especially when enemy backups are coming").
+	local why, backup, heroDist = nil, 0, nil
+	if walk.waiting then
+		local ids
+		ids, heroDist = Usage.DeflectEnemyIds()
+		backup = LaneTowerRules.DeflectBackupCount(walk.enemiesAtStart, ids)
+		why = LaneTowerRules.DeflectWalkWhy(creeps, waited, backup)
+	end
+	if walk.waiting and why == nil then
 		-- Wave still tanks: do not walk, keep the pending hold, allow another deflect if aggro returns.
 		walk.untilAt = math.max(walk.untilAt or now, now + 1.5)
 		if force or now - (bot._deaggroWalkLogAt or -99) >= 1 then
@@ -10997,8 +11082,23 @@ function Usage.WalkAfterDeflect(force)
 		walk.maxDist = dist
 		walk.lastDist = dist
 		walk.creepsAtStart = creeps
-		if waited >= waitFor and not LaneTowerRules.DeflectWalkReady(creeps) then
-			walk.creepsTimeout = true
+		walk.why = why
+		if why == "backup" then
+			-- One line on the switch to walking, outside the walk line's 1s throttle.
+			pcall(
+				print,
+				string.format(
+					"[SHy-AGGRO] t=%.0f %s tower-deflect-walk why=backup heroes=%d heroDist=%d dist=%d creeps=%d waited=%.1f hp=%.2f",
+					now,
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					backup,
+					math.floor(heroDist or 0),
+					math.floor(dist),
+					creeps,
+					waited,
+					Fu.GetHP(bot)
+				)
+			)
 		end
 	end
 	local dipped = LaneTowerRules.GlyphHoldDipped(walk.lastDist or dist, dist)
@@ -11049,7 +11149,7 @@ function Usage.WalkAfterDeflect(force)
 				creeps,
 				Fu.GetHP(bot),
 				dipped and " why=dip" or "",
-				walk.creepsTimeout and " why=creeps-timeout" or ""
+				walk.why == "creeps-timeout" and " why=creeps-timeout" or ""
 			)
 		)
 	end
@@ -11571,25 +11671,42 @@ function Usage.LeaveGlyphedTower()
 	bot:Action_MoveToLocation(goal)
 	return true
 end
+-- [SHy-AGGRO] tower-deflect-skip: the tower shoots the bot and no deflect is ordered. siege= is the nearest of our siege
+-- creeps within 1600 of the bot, inside the tower's reach or not (- when none), creeps= the candidates in its reach.
+-- At most one line per 3s per bot.
+function Usage.LogDeflectSkip(tower, why, creeps)
+	local now = DotaTime()
+	if now - (bot._deaggroSkipLogAt or -99) < 3 then
+		return
+	end
+	bot._deaggroSkipLogAt = now
+	local siegeDist = nil
+	for _, creep in pairs(bot:GetNearbyLaneCreeps(1600, false) or {}) do
+		if Fu.IsValid(creep) and LaneTowerRules.DeflectCreepKind(creep:GetUnitName()) == "siege" then
+			local creepDist = GetUnitToUnitDistance(bot, creep)
+			if siegeDist == nil or creepDist < siegeDist then
+				siegeDist = creepDist
+			end
+		end
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-AGGRO] t=%.0f %s tower-deflect-skip why=%s siege=%s creeps=%d dist=%d hp=%.2f mode=%s",
+			now,
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			why,
+			siegeDist ~= nil and tostring(math.floor(siegeDist)) or "-",
+			#(creeps or Usage.DeflectCreepsInTowerRange(tower)),
+			math.floor(GetUnitToUnitDistance(bot, tower)),
+			Fu.GetHP(bot),
+			StuckModeName(bot:GetActiveMode())
+		)
+	)
+end
 function Usage.DeflectTowerAggro()
 	local now = DotaTime()
-	if not bot:IsAlive() or bot:IsInvulnerable() or now < (bot._deaggroAt or -99) + 2 then
-		return false
-	end
-	-- The laning mode is walking the bot out of the tower's range (#71 tower-exit): an attack order would stop it.
-	if bot._towerExitUntil ~= nil and now < bot._towerExitUntil then
-		return false
-	end
-	-- A post-switch walk-out is in progress (#12): do not cancel it with another attack order.
-	-- While waiting for the ally wave to thin, still allow another deflect if the tower returns to us.
-	if bot._deaggroWalk ~= nil and not bot._deaggroWalk.waiting and now <= (bot._deaggroWalk.untilAt or -99) then
-		return false
-	end
-	-- Walk out instead (game 034, 26:47-26:59: Phoenix kept getting a deflect order every 2s after
-	-- it failed, each one cancelling the push mode's step out of range; he went from 85% to 9% HP
-	-- under the tower, logged idle). No deflect below 60% HP or while retreating (the modes walk
-	-- the bot out from there), and none for 6s after one that did not move the tower's aggro.
-	if Fu.GetHP(bot) < 0.6 or bot:GetActiveMode() == BOT_MODE_RETREAT or now < (bot._deaggroFailedAt or -99) + 6 then
+	if not bot:IsAlive() or bot:IsInvulnerable() then
 		return false
 	end
 	for _, tower in pairs(bot:GetNearbyTowers(1000, true) or {}) do
@@ -11616,15 +11733,25 @@ function Usage.DeflectTowerAggro()
 				end
 				return false
 			end
-			local reach = bot:GetAttackRange() + 50
-			local towerReach = tower:GetAttackRange() or 700
-			local best, bestKind, bestHp, bestDist = nil, nil, nil, nil
-			for _, creep in pairs(bot:GetNearbyLaneCreeps(reach + 200, false) or {}) do
-				if
-					Fu.IsValid(creep)
-					and GetUnitToUnitDistance(bot, creep) <= reach
-					and GetUnitToUnitDistance(tower, creep) <= towerReach
-				then
+			-- Every other case deflects (maintainer, 2026-12-05): any HP, any mode, since the order alone moves the
+			-- tower's aggro. Kept guards (LaneTowerRules.DeflectGate): 2s between orders; the laning mode's tower-exit
+			-- walk and a running post-switch walk-out are not cancelled by an attack order; and none for 6s after one
+			-- that left the tower on the bot (game 034 Phoenix, re-ordered every 2s, 85% to 9% HP).
+			local walk = bot._deaggroWalk
+			local why = LaneTowerRules.DeflectGate(
+				now,
+				bot._deaggroAt,
+				bot._deaggroFailedAt,
+				bot._towerExitUntil ~= nil and now < bot._towerExitUntil,
+				walk ~= nil and not walk.waiting and now <= (walk.untilAt or -99)
+			)
+			local creeps = nil
+			if why == nil then
+				-- Candidates: every one of our lane creeps inside the tower's reach, whatever the bot's attack range;
+				-- siege first, then lower HP, then nearer (LaneTowerRules.BetterDeflectCreep).
+				creeps = Usage.DeflectCreepsInTowerRange(tower)
+				local best, bestKind, bestHp, bestDist = nil, nil, nil, nil
+				for _, creep in ipairs(creeps) do
 					local kind = LaneTowerRules.DeflectCreepKind(creep:GetUnitName())
 					local hp = Fu.GetHP(creep)
 					local dist = GetUnitToUnitDistance(bot, creep)
@@ -11632,29 +11759,39 @@ function Usage.DeflectTowerAggro()
 						best, bestKind, bestHp, bestDist = creep, kind, hp, dist
 					end
 				end
-			end
-			if best ~= nil then
-				-- The previous attempt's result first, if nothing printed it yet.
-				Usage.WatchDeflectResult(true)
-				bot._deaggroAt = now
-				bot._deaggroTower = tower
-				bot._deaggroChecked = false
-				bot._deaggroDeaths = DeathCount()
-				pcall(
-					print,
-					string.format(
-						"[SHy-AGGRO] t=%.0f %s tower-deflect creepHp=%.2f dist=%d kind=%s mode=%s",
-						now,
-						(string.gsub(botName, "npc_dota_hero_", "")),
-						bestHp or Fu.GetHP(best),
-						math.floor(bestDist or GetUnitToUnitDistance(bot, best)),
-						bestKind or "melee",
-						StuckModeName(bot:GetActiveMode())
+				if best ~= nil then
+					-- The previous attempt's result first, if nothing printed it yet.
+					Usage.WatchDeflectResult(true)
+					local attackRange = bot:GetAttackRange()
+					bot._deaggroAt = now
+					bot._deaggroTower = tower
+					bot._deaggroChecked = false
+					bot._deaggroDeaths = DeathCount()
+					bot._deaggroCreep = best
+					bot._deaggroCreepDist = bestDist
+					bot._deaggroAtkRange = attackRange
+					bot._deaggroEnemies = Usage.DeflectEnemySet()
+					pcall(
+						print,
+						string.format(
+							"[SHy-AGGRO] t=%.0f %s tower-deflect creepHp=%.2f dist=%d creepDist=%d atkRange=%d kind=%s hp=%.2f mode=%s",
+							now,
+							(string.gsub(botName, "npc_dota_hero_", "")),
+							bestHp or Fu.GetHP(best),
+							math.floor(bestDist),
+							math.floor(bestDist),
+							math.floor(attackRange),
+							bestKind or "melee",
+							Fu.GetHP(bot),
+							StuckModeName(bot:GetActiveMode())
+						)
 					)
-				)
-				bot:Action_AttackUnit(best, true)
-				return true
+					bot:Action_AttackUnit(best, true)
+					return true
+				end
+				why = "no-creep"
 			end
+			Usage.LogDeflectSkip(tower, why, creeps)
 			return false
 		end
 	end
@@ -12564,6 +12701,14 @@ function ItemUsageThink()
 	pcall(Usage.WatchDodgeResults)
 	pcall(Usage.WatchDeflectResult)
 	PartEnd("watchers", tWatch)
+	-- Stop walking to an out-of-range deflect creep right after the order (#12, maintainer 2026-12-05).
+	do
+		local okStop, stopped = pcall(Usage.StopDeflectChase)
+		if okStop and stopped then
+			_perfDone()
+			return
+		end
+	end
 	-- After a successful deflect switch, keep walking out of the tower zone (#12 game 108).
 	do
 		local okWalk, walking = pcall(Usage.WalkAfterDeflect)
@@ -12642,7 +12787,8 @@ function ItemUsageThink()
 		_perfDone()
 		return
 	end
-	-- Tower aggro: one attack order on an allied lane creep under the tower, never a walk.
+	-- Tower aggro: one attack order on an allied lane creep in the tower's range (Usage.StopDeflectChase cancels the walk
+	-- to it), or a throttled tower-deflect-skip line saying why not.
 	local okDeaggro, deaggroed = pcall(Usage.DeflectTowerAggro)
 	if okDeaggro and deaggroed then
 		return
