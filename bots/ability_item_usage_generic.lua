@@ -11531,6 +11531,72 @@ function Usage.LeaveGlyphedTower()
 	bot:Action_MoveToLocation(goal)
 	return GlyphLeave.Moved(focus.dist, focus.reach)
 end
+-- Last stand: a cornered hero casts the big spells its script lists in LastStandSpells
+-- ({ name, kind = "none" | "unit" | "point" }) before anything else. Running stops working
+-- under heavy slows in a crowd; the spell is worth more than one more step.
+-- True when it cast one.
+function Usage.LastStand()
+	if
+		BotBuild ~= nil
+		and BotBuild.LastStandSpells ~= nil
+		and not Fu.IsNoAbilityIllution(bot)
+		and not Fu.CanNotUseAbility(bot)
+	then
+		local cornered, nearest, foes = AbilityContext.IsCornered(bot)
+		if cornered then
+			for _, spec in ipairs(BotBuild.LastStandSpells) do
+				local ability = bot:GetAbilityByName(spec.name)
+				if
+					ability ~= nil
+					and not ability:IsNull()
+					and ability:IsTrained()
+					and not ability:IsHidden()
+					and ability:IsFullyCastable()
+				then
+					pcall(
+						print,
+						string.format(
+							"[SHy-CORNERED] t=%.0f %s last-stand %s",
+							DotaTime(),
+							(string.gsub(botName, "npc_dota_hero_", "")),
+							spec.name
+						)
+					)
+					if spec.kind == "unit" and Fu.IsValidHero(nearest) then
+						bot:Action_UseAbilityOnEntity(ability, nearest)
+					elseif spec.kind == "point" and foes ~= nil and #foes > 0 then
+						bot:Action_UseAbilityOnLocation(ability, Fu.GetCenterOfUnits(foes))
+					else
+						bot:Action_UseAbility(ability)
+					end
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+-- After a Glyph walk-out move in retreat mode or under 40% HP (GlyphLeave.Moved "escape", cursor review: the leave
+-- returned before these, so a low-HP bot walking out of the multishot used no Force Staff, Blink, BKB, salve or escape
+-- spell for up to 7 s): the items, Last Stand and the hero's spells, as the item think runs them. An order they give
+-- replaces the walk-out move for this think; the next think moves again (or yields while a cast runs).
+function Usage.GlyphEscapeOrders()
+	if not bot:IsAlive() or not bot:IsHero() or bot:IsIllusion() or not string.find(botName, "hero") then
+		return
+	end
+	if not Fu.IsNoItemIllution(bot) then
+		ConsiderItems()
+	end
+	if Usage.LastStand() then
+		return
+	end
+	if BotBuild ~= nil and not Fu.IsNoAbilityIllution(bot) then
+		local ok, err = pcall(BotBuild.SkillsComplement)
+		if not ok then
+			MatchTrace.Event(bot, "error", "SkillsComplement: " .. tostring(err))
+		end
+	end
+end
 function Usage.DeflectTowerAggro()
 	local now = DotaTime()
 	if not bot:IsAlive() or bot:IsInvulnerable() or now < (bot._deaggroAt or -99) + 2 then
@@ -12569,42 +12635,38 @@ function ItemUsageThink()
 	end
 	-- A Glyphed tower outside push mode: walk out before a last hit or a deflect attack sticks under it.
 	-- The last-hit return stays above the deflect. Putting the deflect first replaced last hits for every hero.
-	-- "escape": the walk-out move went out in retreat mode or under 40% HP; the items, Last Stand and the hero's spells
-	-- below still run (Force Staff, Blink, BKB, salve, escape spells), but no last hit, deflect, kite or roam last hit
-	-- that would attack back into the tower. "yield": a cast is running; no order this think.
+	-- "escape" (a walk-out move in retreat mode or under 40% HP): the items, Last Stand and the hero's spells get a look
+	-- after the move (Usage.GlyphEscapeOrders), but no last hit, deflect or kite. "yield": a cast is running, no order.
 	local okGlyph, leaving = pcall(Usage.LeaveGlyphedTower)
-	local glyphEscape = okGlyph and leaving == "escape"
-	if okGlyph and leaving and not glyphEscape then
+	if okGlyph and leaving then
+		if leaving == "escape" then
+			pcall(Usage.GlyphEscapeOrders)
+		end
 		_perfDone()
 		return
 	end
-	if not glyphEscape then
-		-- Laning last hits every frame (#71): the attack on the right frame, the wind-up release / cancel. While it
-		-- owns the hit, no kiting step, item or spell order replaces it. It lets go while an enemy tower hits the bot,
-		-- so the tower-aggro step below still runs.
-		local okLastHit, timingLastHit = pcall(LastHitTiming.Tick, bot)
-		if not okLastHit and not bot._lhTimingErr then
-			-- Once per bot: a broken hook would silently drop every timed last hit.
-			bot._lhTimingErr = true
-			pcall(
-				print,
-				string.format("[SHy-LH] t=%.0f %s timing error=%s", DotaTime(), botName, tostring(timingLastHit))
-			)
-		elseif okLastHit and timingLastHit then
-			_perfDone()
-			return
-		end
-		-- Tower aggro: one attack order on an allied lane creep under the tower, never a walk.
-		local okDeaggro, deaggroed = pcall(Usage.DeflectTowerAggro)
-		if okDeaggro and deaggroed then
-			return
-		end
-		-- Kiting for ranged heroes in every mode: a step away from a melee hero, lane creep or neutral hitting them,
-		-- between attacks (#72; the override attack mode kites from its own Think).
-		local okKite, kited = pcall(SpecialUnits.TryKiteInAttack, bot)
-		if okKite and kited then
-			return
-		end
+	-- Laning last hits every frame (#71): the attack on the right frame, the wind-up release / cancel. While it owns
+	-- the hit, no kiting step, item or spell order replaces it. It lets go while an enemy tower hits the bot, so the
+	-- tower-aggro step below still runs.
+	local okLastHit, timingLastHit = pcall(LastHitTiming.Tick, bot)
+	if not okLastHit and not bot._lhTimingErr then
+		-- Once per bot: a broken hook would silently drop every timed last hit.
+		bot._lhTimingErr = true
+		pcall(print, string.format("[SHy-LH] t=%.0f %s timing error=%s", DotaTime(), botName, tostring(timingLastHit)))
+	elseif okLastHit and timingLastHit then
+		_perfDone()
+		return
+	end
+	-- Tower aggro: one attack order on an allied lane creep under the tower, never a walk.
+	local okDeaggro, deaggroed = pcall(Usage.DeflectTowerAggro)
+	if okDeaggro and deaggroed then
+		return
+	end
+	-- Kiting for ranged heroes in every mode: a step away from a melee hero, lane creep or neutral hitting them, between
+	-- attacks (#72; the override attack mode kites from its own Think).
+	local okKite, kited = pcall(SpecialUnits.TryKiteInAttack, bot)
+	if okKite and kited then
+		return
 	end
 	LogHumanPing()
 	pcall(Usage.LogStuck)
@@ -12646,11 +12708,8 @@ function ItemUsageThink()
 		return
 	end
 	-- Team roam's last hit (snipe, or a hunt on a creep) without a mode change (#165). No return: items below may
-	-- still replace the order, as they could while team roam ran as a mode. Not on a Glyph walk-out's escape think.
-	local okLH, errLH = true, nil
-	if not glyphEscape then
-		okLH, errLH = pcall(LastHitOverlay.Think, bot)
-	end
+	-- still replace the order, as they could while team roam ran as a mode.
+	local okLH, errLH = pcall(LastHitOverlay.Think, bot)
 	if not okLH and not bot._lhOverlayErr then
 		-- Once per bot: a broken hook would silently remove every last hit.
 		bot._lhOverlayErr = true
@@ -12670,47 +12729,10 @@ function ItemUsageThink()
 			MatchTrace.PerfSample("ItemUsage.bg", RealTime() - tItem)
 		end
 	end
-	-- Last stand: a cornered hero casts the big spells its script lists in LastStandSpells
-	-- ({ name, kind = "none" | "unit" | "point" }) before anything else. Running stops working
-	-- under heavy slows in a crowd; the spell is worth more than one more step.
-	if
-		BotBuild ~= nil
-		and BotBuild.LastStandSpells ~= nil
-		and not Fu.IsNoAbilityIllution(bot)
-		and not Fu.CanNotUseAbility(bot)
-	then
-		local cornered, nearest, foes = AbilityContext.IsCornered(bot)
-		if cornered then
-			for _, spec in ipairs(BotBuild.LastStandSpells) do
-				local ability = bot:GetAbilityByName(spec.name)
-				if
-					ability ~= nil
-					and not ability:IsNull()
-					and ability:IsTrained()
-					and not ability:IsHidden()
-					and ability:IsFullyCastable()
-				then
-					pcall(
-						print,
-						string.format(
-							"[SHy-CORNERED] t=%.0f %s last-stand %s",
-							DotaTime(),
-							(string.gsub(botName, "npc_dota_hero_", "")),
-							spec.name
-						)
-					)
-					if spec.kind == "unit" and Fu.IsValidHero(nearest) then
-						bot:Action_UseAbilityOnEntity(ability, nearest)
-					elseif spec.kind == "point" and foes ~= nil and #foes > 0 then
-						bot:Action_UseAbilityOnLocation(ability, Fu.GetCenterOfUnits(foes))
-					else
-						bot:Action_UseAbility(ability)
-					end
-					_perfDone()
-					return
-				end
-			end
-		end
+	-- Last stand: a cornered hero casts the big spells its script lists (Usage.LastStand).
+	if Usage.LastStand() then
+		_perfDone()
+		return
 	end
 	if BotBuild ~= nil and not Fu.IsNoAbilityIllution(bot) then
 		local tSkill = _perfT0 and RealTime() or nil
