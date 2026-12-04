@@ -162,10 +162,10 @@ local function LaneBehind(pos)
 	return untilAt ~= nil and untilAt > DotaTime()
 end
 
+-- High push desire alone must not block stacks (game 108: deep safe push -> skip why=group-up). See Rules.IsGroupUp.
 local function GroupUp(bot)
-	local push = math.max(GetPushLaneDesire(LANE_TOP), GetPushLaneDesire(LANE_MID), GetPushLaneDesire(LANE_BOT))
 	local defend = math.max(GetDefendLaneDesire(LANE_TOP), GetDefendLaneDesire(LANE_MID), GetDefendLaneDesire(LANE_BOT))
-	return push > 0.5 or defend > 0.5 or Fu.IsInTeamFight(bot, 1500)
+	return Rules.IsGroupUp(defend > 0.5, Fu.IsInTeamFight(bot, 1500))
 end
 
 local function OtherMode(bot)
