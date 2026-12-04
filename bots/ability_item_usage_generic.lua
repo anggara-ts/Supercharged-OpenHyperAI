@@ -1216,14 +1216,18 @@ function Usage.SetReplyHumanTime(chatEvent)
 		)
 	end
 end
--- [SHy-BUYBACK]: every buyback with its reason, and a support's skipped one (once per 10s).
+-- [SHy-BUYBACK]: every buyback with its reason, and while dead a skipped one with its reason (BuybackSkipLog; game 110:
+-- four Dire heroes were dead as the fort fell and no buyback line said why). cost / cd: the buyback's gold cost and
+-- cooldown; base: enemy heroes seen within 1600 of our Ancient.
 -- Buyback helpers share one chunk local (the 200-local limit).
 local Buyback = {}
 function Buyback.BuybackLog(what, why, ancientHp, remaining)
+	local ancient = GetAncient(GetTeam())
+	ancientHp = ancientHp or (ancient ~= nil and Fu.GetHP(ancient) or 1)
 	pcall(
 		print,
 		string.format(
-			"[SHy-BUYBACK] t=%.0f %s %s why=%s pos=%d anc=%.2f remaining=%.0f gold=%d",
+			"[SHy-BUYBACK] t=%.0f %s %s why=%s pos=%d anc=%.2f remaining=%.0f gold=%d cost=%d cd=%.0f base=%d",
 			DotaTime(),
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 			what,
@@ -1231,7 +1235,10 @@ function Buyback.BuybackLog(what, why, ancientHp, remaining)
 			Fu.GetPosition(bot),
 			ancientHp,
 			remaining,
-			bot:GetGold()
+			bot:GetGold(),
+			bot:GetBuybackCost(),
+			bot:GetBuybackCooldown(),
+			ancient ~= nil and #Fu.GetEnemiesNearLoc(ancient:GetLocation(), 1600) or -1
 		)
 	)
 end
@@ -1240,11 +1247,13 @@ function Buyback.BuybackNow(why, ancientHp, remaining)
 	Buyback.BuybackLog("buyback", why, ancientHp, remaining)
 	bot:ActionImmediate_Buyback()
 end
+-- Once per 20s while the reason stays the same, at once when it changes.
 function Buyback.BuybackSkipLog(why, ancientHp, remaining)
-	if DotaTime() < (bot._buybackSkipLogAt or -99) + 10 then
+	if why == bot._buybackSkipWhy and DotaTime() < (bot._buybackSkipLogAt or -99) + 20 then
 		return
 	end
 	bot._buybackSkipLogAt = DotaTime()
+	bot._buybackSkipWhy = why
 	Buyback.BuybackLog("skip", why, ancientHp, remaining)
 end
 -- `!about` (#215): the team's first bot (GetTeamPlayers order) says the script name, the version (the welcome's
@@ -1453,6 +1462,8 @@ local function ConsiderBuyback()
 		return
 	end
 	if not bot:HasBuyback() then
+		-- No gold for it or on cooldown: the line's gold / cost / cd say which.
+		Buyback.BuybackSkipLog("no-buyback", nil, Usage.GetRemainingRespawnTime())
 		return
 	end
 	local ancient = GetAncient(GetTeam())
@@ -1470,6 +1481,7 @@ local function ConsiderBuyback()
 		end
 	end
 	if respawnTime < 45 then
+		Buyback.BuybackSkipLog("short-respawn", ancientHp, remainingRespawnTime)
 		return
 	end
 	local wantWhy = nil
@@ -1484,6 +1496,8 @@ local function ConsiderBuyback()
 		end
 	end
 	if wantWhy == nil then
+		-- No fight to join and no more enemies at our base than allies alive (base= on the line).
+		Buyback.BuybackSkipLog("no-reason", ancientHp, remainingRespawnTime)
 		return
 	end
 	-- Game 037: Lion (pos 5) bought back with five Dire on our high ground and died again 39s later. A
