@@ -48,15 +48,18 @@ T.test("Meepo: Blink right after Sange and Yasha, before the Shard", function()
 	end
 end)
 
-T.test("Keeper of the Light pos 4/5: Scepter, Urn and Force Staff, no Solar Crest", function()
+-- #15: one Urn per team, the pos 4 bot's (item_strategy.lua TEAM_FAMILIES). In the stub team pos 4 is Rubick, a bot,
+-- so a pos 5 Keeper leaves it to him.
+T.test("Keeper of the Light pos 4/5: Scepter, Urn (pos 4) and Force Staff, no Solar Crest", function()
 	for slot = 4, 5 do
 		local list = buyList("hero_keeper_of_the_light", slot)
 		for _, gone in ipairs({ "item_solar_crest", "item_mekansm", "item_kaya_and_sange" }) do
 			T.eq(indexOf(list, gone), nil, "pos " .. slot .. " " .. gone)
 		end
-		for _, wanted in ipairs({ "item_magic_wand", "item_urn_of_shadows", "item_force_staff" }) do
+		for _, wanted in ipairs({ "item_magic_wand", "item_force_staff" }) do
 			T.ok(indexOf(list, wanted) ~= nil, "pos " .. slot .. " has " .. wanted)
 		end
+		T.eq(indexOf(list, "item_urn_of_shadows") ~= nil, slot == 4, "pos " .. slot .. " Urn of Shadows")
 		T.ok(
 			indexOf(list, "item_ultimate_scepter") < indexOf(list, "item_ultimate_scepter_2"),
 			"pos " .. slot .. " Scepter before the Blessing"
@@ -94,7 +97,12 @@ T.test("Weaver: a support list with Urn, Spirit Vessel and the Scepter; no Scept
 	for slot = 4, 5 do
 		local list = buyList("hero_weaver", slot)
 		local urn, vessel = indexOf(list, "item_urn_of_shadows"), indexOf(list, "item_spirit_vessel")
-		T.ok(urn ~= nil and vessel ~= nil and urn < vessel, "pos " .. slot .. " Urn then Spirit Vessel")
+		if slot == 4 then
+			T.ok(urn ~= nil and vessel ~= nil and urn < vessel, "pos 4 Urn then Spirit Vessel")
+		else
+			-- #15: one Urn per team, the pos 4 bot's.
+			T.ok(urn == nil and vessel == nil, "pos 5 leaves the Urn family to pos 4")
+		end
 		T.ok(indexOf(list, "item_ultimate_scepter") ~= nil, "pos " .. slot .. " buys the Scepter (ally Time Lapse)")
 		for _, carryItem in ipairs({ "item_satanic", "item_greater_crit", "item_falcon_blade" }) do
 			T.eq(indexOf(list, carryItem), nil, "pos " .. slot .. " " .. carryItem)
@@ -155,7 +163,8 @@ T.test("Io has its own buy list in every position", function()
 		[1] = { has = "item_maelstrom", lacks = "item_mekansm" },
 		[2] = { has = "item_wind_waker", lacks = "item_helm_of_the_dominator" },
 		[3] = { has = "item_octarine_core", lacks = "item_maelstrom" },
-		[4] = { has = "item_mekansm", lacks = "item_black_king_bar" },
+		-- #15: one Mekansm per team, the pos 5 bot's (pos 4 Io leaves it to Lion in the stub team).
+		[4] = { has = "item_holy_locket", lacks = "item_mekansm" },
 		[5] = { has = "item_mekansm", lacks = "item_black_king_bar" },
 	}
 	for slot = 1, 5 do
