@@ -415,6 +415,8 @@ function GetDesire()
 	pcall(LogInEnemyTower)
 	pcall(LogCreepScore)
 	pcall(TrackLastHitAttempt)
+	-- The deny attempt's end ([SHy-LH] deny got|missed|cancelled, #71 game 102).
+	pcall(require(GetScriptDirectory() .. "/lib/systems/deny_timing").Track, bot)
 	pcall(LastHitTiming.LogMinute, bot)
 	-- A harass-and-reset ends here too when laning is not the mode (its Think does not run then).
 	if bot._harassReset ~= nil and DotaTime() > bot._harassReset.untilTime then
@@ -675,38 +677,12 @@ function GetBestLastHitCreep(creeps)
 	bot._lhPick = best
 	return best ~= nil and best.creep or nil
 end
+-- The deny pick (#71, game 102): timed like a last hit (deny_timing.lua): every allied creep under half HP is
+-- classified for the moment our hit would land (sure, or early within 1.5 of our hits while enemy creeps or towers hit
+-- it), then the same order as last hits (sure first, creep value less a walk-in penalty, the hit that lands first).
+-- Before: only creeps already within one hit (no prediction), in range first, by value.
 function GetBestDenyCreep(creeps)
-	local bestCreep = nil
-	local bestValue = 0
-	local fallbackCreep = nil
-	local fallbackScore = 0
-	for _, creep in pairs(creeps) do
-		if
-			Fu.IsValid(creep)
-			and Fu.GetHP(creep) < 0.49
-			and Fu.CanBeAttacked(creep)
-			and creep:GetHealth() <= attackDamage
-			and Fu.IsDeniableLaneCreep(creep)
-		then
-			-- Same order as last hits (#71): a denied flagbearer gives the enemy none of its area gold.
-			local value = LastHitRules.KIND_VALUE[GetCreepKind(creep)]
-			-- Prefer a deny that can be executed immediately. Otherwise keep the
-			-- best creep as a fallback so the bot can walk up to it.
-			if GetUnitToUnitDistance(bot, creep) <= attackRange + 100 then
-				if value > bestValue then
-					bestValue = value
-					bestCreep = creep
-				end
-			elseif value > fallbackScore then
-				fallbackScore = value
-				fallbackCreep = creep
-			end
-		end
-	end
-	if bestCreep ~= nil then
-		return bestCreep
-	end
-	return fallbackCreep
+	return require(GetScriptDirectory() .. "/lib/systems/deny_timing").Pick(bot, creeps, attackDamage, attackRange)
 end
 local nextMoveTime = 0
 local function ShiftTowerAggro(allyCreeps)
@@ -1037,6 +1013,7 @@ end
 do
 	function Think()
 		pcall(TrackLastHitAttempt)
+		pcall(require(GetScriptDirectory() .. "/lib/systems/deny_timing").Track, bot)
 		-- A last-hit timing this think does not re-arm is dropped (LastHitTiming.Tick, next frame at the latest).
 		LastHitTiming.BeginThink(bot)
 		LogLaning()
@@ -1120,7 +1097,13 @@ do
 				denyCreep = nil
 			end
 			if Fu.IsValid(denyCreep) then
+				local DenyTiming = require(GetScriptDirectory() .. "/lib/systems/deny_timing")
 				local timedCreep = LastHitTiming.TimedHit(bot)
+				-- This deny is the one being timed (wind-up watched, holding after a cancel): keep it armed.
+				if timedCreep == denyCreep then
+					DenyTiming.Order(bot, denyCreep, attackRange)
+					return
+				end
 				local keepHit = Fu.IsValid(timedCreep)
 					and not LastHitRules.DenyBeatsTimedHit(GetCreepKind(denyCreep), GetCreepKind(timedCreep))
 				if timedCreep ~= nil then
@@ -1130,10 +1113,11 @@ do
 					LastHitTiming.KeepTimed(bot)
 					return
 				end
-				LastHitTiming.Clear(bot)
-				bot:SetTarget(denyCreep)
-				bot:Action_AttackUnit(denyCreep, true)
-				return
+				-- The deny's arm replaces the timed last hit (another creep), as the old Clear did. false: a walk-in to a
+				-- creep given up under harass (deny_timing.lua X.Remember), no order: go on.
+				if DenyTiming.Order(bot, denyCreep, attackRange) ~= false then
+					return
+				end
 			end
 		end
 		-- A support next to its core backs up the creep the core is hitting, else any creep about to die.
@@ -1297,9 +1281,12 @@ do
 		if not bSupport then
 			local coreDenyCreep = GetBestDenyCreep(allyLaneCreeps)
 			if Fu.IsValid(coreDenyCreep) and not InTowerExitZone(coreDenyCreep:GetLocation()) then
-				bot:SetTarget(coreDenyCreep)
-				bot:Action_AttackUnit(coreDenyCreep, true)
-				return
+				if
+					require(GetScriptDirectory() .. "/lib/systems/deny_timing").Order(bot, coreDenyCreep, attackRange)
+					~= false
+				then
+					return
+				end
 			end
 		end
 		-- Offside poke (after LH/deny, before general harass). Stay in attack range.
