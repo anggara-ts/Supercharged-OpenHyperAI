@@ -10,9 +10,11 @@
 --     who farms another lane is not at the tower, and the bots must not count on them.
 --   * A push of GROUP_ENEMIES (3) or more heroes at a T1 / T2 is a grouped push; below that the old lane rules run.
 --   * A bot goes in (initiates) when the allies grouped around it can follow up (FollowersNeeded), or the tower is
---     about to fall (TOWER_FALLING_HP), or the old rules read the fight as ours (stronger / ancient low).
---   * Until then it holds HOLD_BEHIND units behind the tower on the fountain side, and may chip one enemy that is
---     within ChipReach of it. It never walks to reach a target.
+--     about to fall (TOWER_FALLING_HP), or the old rules read the fight as ours (stronger / ancient low) with at least
+--     StrongerNeeded allies grouped (live game 56070de: Dark Willow initiated alone into five on "stronger").
+--   * Until then it holds HOLD_BEHIND units behind the tower on the fountain side (FAR_HOLD_BEHIND against 4+ heroes
+--     with too few of us there), lets its own spell rules cast from there, and right-clicks only a hero already in
+--     attack range while it stands behind the tower at its hold point (ChipAct). It never walks to reach a target.
 local TeamGroupRules = {}
 
 -- A human is present within this distance of the point asked about (units).
@@ -33,6 +35,13 @@ TeamGroupRules.COMMIT_SECONDS = 6
 TeamGroupRules.TOWER_FALLING_HP = 0.35
 -- Where a holding bot waits: this far behind the tower, toward the fountain.
 TeamGroupRules.HOLD_BEHIND = 700
+-- Against FAR_HOLD_ENEMIES or more heroes with fewer of us at the tower than need, it waits FAR_HOLD_BEHIND back:
+-- out of their initiation range (live game 56070de, 19:59: Sniper and Dark Willow at 700 behind the mid T2 were caught
+-- by all five Dire heroes in a second).
+TeamGroupRules.FAR_HOLD_ENEMIES = 4
+TeamGroupRules.FAR_HOLD_BEHIND = 1500
+-- A holding bot right-clicks a chip target only while this close to its hold point (and behind the tower).
+TeamGroupRules.CHIP_LEASH = 300
 -- An enemy hero closer than this to a holding bot is a threat: step back instead of chipping.
 TeamGroupRules.DANGER_RADIUS = 600
 -- Chip reach: at least CHIP_REACH, or the bot's attack range plus CHIP_BUFFER (a ranged hero's spells reach about as
@@ -79,17 +88,26 @@ function TeamGroupRules.FollowersNeeded(enemies, committed)
 	return math.max(TeamGroupRules.MIN_FOLLOWERS, (enemies or 0) - slack)
 end
 
+-- Grouped allies (the bot included) that "stronger" needs to start a fight: one fewer than an even initiate needs, at
+-- least MIN_FOLLOWERS, and always from the uncommitted count, so a committed bot does not chain 2-against-5 initiates.
+-- Fu.WeAreStronger counts only the enemies seen near the bot, so it read 1-against-5 as ours (live game 56070de).
+function TeamGroupRules.StrongerNeeded(enemies)
+	return math.max(TeamGroupRules.MIN_FOLLOWERS, TeamGroupRules.FollowersNeeded(enemies, false) - 1)
+end
+
 -- The lane decision at a T1 / T2 with enemy heroes at it. s = {
 --   enemies    enemy heroes at the tower
 --   present    our heroes at the tower (a human only within PRESENT_RADIUS), the bot included
 --   grouped    our heroes within FOLLOW_RADIUS of the bot, the bot included
 --   towerHp    the tower's HP ratio (nil: unknown)
---   stronger   the old lane rules read the fight as ours (Fu.WeAreStronger, or the Ancient is low)
+--   stronger   the old lane rules read the fight as ours (Fu.WeAreStronger, or the Ancient is low); it initiates only
+--              with StrongerNeeded allies grouped
 --   committed  a fight this bot started is still on
 --   order      a human's defend order is on (#222): it goes in against a grouped push too
 -- }
 -- Returns action, why, need. action is "hold" or "initiate"; nil (why "small") when fewer than GROUP_ENEMIES enemy
--- heroes are at the tower, so the old lane rules decide.
+-- heroes are at the tower, so the old lane rules decide. A hold's why is "far-hold" (FAR_HOLD_ENEMIES or more, too few
+-- of us there: HoldBehind is FAR_HOLD_BEHIND), "outnumbered" or "waiting-for-group" (enough of us there, not grouped).
 function TeamGroupRules.LaneDecision(s)
 	local enemies = s.enemies or 0
 	local need = TeamGroupRules.FollowersNeeded(enemies, s.committed)
@@ -102,13 +120,16 @@ function TeamGroupRules.LaneDecision(s)
 	if s.towerHp ~= nil and s.towerHp <= TeamGroupRules.TOWER_FALLING_HP then
 		return "initiate", "tower-falling", need
 	end
-	if s.stronger then
+	if s.stronger and (s.grouped or 0) >= TeamGroupRules.StrongerNeeded(enemies) then
 		return "initiate", "stronger", need
 	end
 	if (s.grouped or 0) >= need then
 		return "initiate", "allies-grouped", need
 	end
 	if (s.present or 0) < need then
+		if enemies >= TeamGroupRules.FAR_HOLD_ENEMIES then
+			return "hold", "far-hold", need
+		end
 		return "hold", "outnumbered", need
 	end
 	return "hold", "waiting-for-group", need
@@ -129,6 +150,44 @@ function TeamGroupRules.ChipTarget(entries, reach)
 		end
 	end
 	return best
+end
+
+-- How far behind the tower a holding bot waits, for the hold's why.
+function TeamGroupRules.HoldBehind(why)
+	if why == "far-hold" then
+		return TeamGroupRules.FAR_HOLD_BEHIND
+	end
+	return TeamGroupRules.HOLD_BEHIND
+end
+
+-- Is a bot behind its tower (on the fountain side)? Distances to our fountain, of the bot and of the tower.
+function TeamGroupRules.IsBehind(botToFountain, towerToFountain)
+	return botToFountain ~= nil and towerToFountain ~= nil and botToFountain <= towerToFountain
+end
+
+-- What a holding bot does about a chip target (maintainer, 2026-12-05: "chipping when defending must be in safe
+-- distance. he could just cast skill area and walk back waiting other backups"). s = {
+--   behind      the bot is behind the tower (IsBehind)
+--   toHold      the bot's distance to its hold point
+--   targetDist  the bot's distance to the chip target
+--   attackRange the bot's attack range
+-- }
+-- Returns act, why: "back" (in front of the tower, or off its hold point: walk to the hold point; its spell rules may
+-- still cast), "attack" (behind the tower, at the hold point, the target already in attack range: a right-click with no
+-- step toward it), or "hold" (stand at the hold point and let the spell rules cast; the target is out of attack range).
+-- Re-asked every think, so an attack order never turns into a chase: the target leaving attack range, or the bot
+-- leaving its hold point, sends it back.
+function TeamGroupRules.ChipAct(s)
+	if not s.behind then
+		return "back", "front"
+	end
+	if (s.toHold or 0) > TeamGroupRules.CHIP_LEASH then
+		return "back", "off-hold"
+	end
+	if s.targetDist ~= nil and s.attackRange ~= nil and s.targetDist <= s.attackRange then
+		return "attack", "in-range"
+	end
+	return "hold", "out-of-range"
 end
 
 -- Is an enemy this far from a holding bot too close to stand and chip?
@@ -212,15 +271,34 @@ function TeamGroupRules.PresentList(heroes, location)
 	return kept
 end
 
--- Print one decision line for the bot, at most every LOG_SECONDS per kind while its why does not change.
-function TeamGroupRules.Log(bot, kind, why, fields)
+-- Print one decision line for the bot, at most every LOG_SECONDS per kind while its why does not change. stateKey
+-- (default kind) keeps a separate throttle, e.g. one per lane-chip act, so acts that alternate still print once per 5s.
+function TeamGroupRules.Log(bot, kind, why, fields, stateKey)
+	local key = stateKey or kind
 	bot._teamGroupLog = bot._teamGroupLog or {}
-	bot._teamGroupLog[kind] = bot._teamGroupLog[kind] or {}
-	if not TeamGroupRules.ShouldLog(bot._teamGroupLog[kind], why, DotaTime()) then
+	bot._teamGroupLog[key] = bot._teamGroupLog[key] or {}
+	if not TeamGroupRules.ShouldLog(bot._teamGroupLog[key], why, DotaTime()) then
 		return
 	end
 	local hero = string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")
 	pcall(print, TeamGroupRules.Format(DotaTime(), hero, kind, fields))
+end
+
+-- A holding bot's own spell rules cast while it holds (defend.lua's Think returns while the bot casts): log it as
+-- lane-chip act=cast. bot._laneChipState = { untilTime, lane, pos } is set by LaneGroupHold while it holds.
+function TeamGroupRules.LogChipCast(bot)
+	local state = bot._laneChipState
+	if state == nil or DotaTime() > (state.untilTime or -999) or not bot:IsCastingAbility() then
+		return
+	end
+	local ability = bot:GetCurrentActiveAbility()
+	TeamGroupRules.Log(bot, "chip", "cast", {
+		{ "act", "cast" },
+		{ "lane", tostring(state.lane) },
+		{ "ability", ability ~= nil and ability:GetName() or "-" },
+		{ "pos", tostring(state.pos) },
+		{ "why", "spell-rules" },
+	}, "chip:cast")
 end
 
 return TeamGroupRules
