@@ -10524,17 +10524,32 @@ local function GlyphTrySave(kind, building, name, radius, prevLoc, now)
 	return false
 end
 local function UseGlyphIfNeeded()
-	if
-		DotaTime() < 60
-		or bot ~= GetTeamMember(1)
-		or not GetTeamMember(2):IsBot()
-		or not GetTeamMember(3):IsBot()
-		or not GetTeamMember(4):IsBot()
-		or not GetTeamMember(5):IsBot()
-	then
+	-- The team's first bot decides, also on a team with a human (maintainer, 2026-11-30: "allow bots to use glyph
+	-- even with human team"; #303). Before, a human anywhere in the team meant no bot ever cast it. A Glyph the human
+	-- casts shows in GetGlyphCooldown, and GlyphRules.Sync below takes that charge off our count.
+	if DotaTime() < 60 or bot ~= Fu.GetFirstBotInTeam() then
 		return
 	end
 	local now = DotaTime()
+	if GlyphState.casterLogged == nil then
+		GlyphState.casterLogged = true
+		local humans = 0
+		for i = 1, 5 do
+			local member = GetTeamMember(i)
+			if member ~= nil and not member:IsBot() then
+				humans = humans + 1
+			end
+		end
+		print(
+			string.format(
+				"[SHy-GLYPH] t=%.0f %s caster team=%d humans=%d",
+				now,
+				string.gsub(botName, "npc_dota_hero_", ""),
+				team,
+				humans
+			)
+		)
+	end
 	if GlyphState.charges == nil then
 		GlyphState.charges = GlyphRules.NewCharges()
 	end
