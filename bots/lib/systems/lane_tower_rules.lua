@@ -280,6 +280,48 @@ end
 function LaneTowerRules.GlyphHoldDipBegin(wasUnderPeak, maxDist, dist)
 	return LaneTowerRules.GlyphHoldDipped(maxDist, dist) and wasUnderPeak ~= true
 end
+-- A new dip of a walk-out: the first think under the peak (GlyphHoldDipBegin) or a one-think drop of GLYPH_DIP, and
+-- only once per dip episode. dipPeak is maxDist when the last dip was counted (nil: none yet); the next one counts
+-- only after maxDist passed it by GLYPH_DIP. Game 110 t=1955-1956: Death Prophet hovered at 959-977 around
+-- maxDist - 25, every crossing of that edge counted again (glyph-leave-repath why=dip n=2 to n=9 in about a second).
+function LaneTowerRules.GlyphHoldNewDip(wasUnderPeak, lastDist, maxDist, dist, dipPeak)
+	local dipped = LaneTowerRules.GlyphHoldDipBegin(wasUnderPeak, maxDist, dist)
+		or LaneTowerRules.GlyphHoldDipped(lastDist or dist, dist)
+	if not dipped then
+		return false
+	end
+	return type(dipPeak) ~= "number" or (type(maxDist) == "number" and maxDist >= dipPeak + LaneTowerRules.GLYPH_DIP)
+end
+-- The hold's state after the dip check: "out" turns into "walk" while the bot is under the peak, and for the rest
+-- of the Glyph once the walk-out has dipped (dipped). Game 110 t=546-553, Sniper in laning mode: each time dist
+-- recovered to the peak the hold handed him back to the laning mode ("out"), which walked him in again: why=dip
+-- n=2 to n=9 while the peak crept from 1132 to 1387. A mode that walked the bot back toward the Glyphed tower once
+-- gets no second go until the Glyph ends. released: a retreating bot standing at the dipped walk-out's goal gets
+-- its retreat back (the hold would keep it standing there); a walk back under the peak still takes it over.
+function LaneTowerRules.GlyphHoldLatch(state, underPeak, dipped, released)
+	if state ~= "out" then
+		return state
+	end
+	if underPeak == true or (dipped == true and released ~= true) then
+		return "walk"
+	end
+	return state
+end
+-- A walk-out re-paths (glyph-leave-repath, dip or stalled) at most once per GLYPH_REPATH_SECS (game 110 t=551-552:
+-- Dark Willow why=dip n=2 then why=stalled n=3 a second apart; Death Prophet and Viper several in one second).
+LaneTowerRules.GLYPH_REPATH_SECS = 1.0
+function LaneTowerRules.GlyphHoldRepathDue(lastAt, now)
+	if type(now) ~= "number" then
+		return false
+	end
+	return type(lastAt) ~= "number" or now - lastAt >= LaneTowerRules.GLYPH_REPATH_SECS
+end
+-- A walk-out that dipped stands at its fixed goal once it is there (within GLYPH_GOAL_NEAR): no stall check, which
+-- would read standing still as a stall and send the goal 300 farther every second.
+LaneTowerRules.GLYPH_GOAL_NEAR = 100
+function LaneTowerRules.GlyphHoldAtGoal(dipped, goalDist)
+	return dipped == true and type(goalDist) == "number" and goalDist <= LaneTowerRules.GLYPH_GOAL_NEAR
+end
 
 -- A walk-out that gains nothing (#12 game 104 t=949-952, Death Prophet: glyph-leave hold at 725 of 868 for 3 s in
 -- retreat mode, her position unchanged, dead at hp 0.07 with no enemy hero near). progress: one table per hold.

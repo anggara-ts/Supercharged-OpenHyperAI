@@ -102,6 +102,76 @@ T.test("glyph leave: a HasModifier flicker keeps the hold until untilAt (game 10
 	T.ok(R.GlyphHoldDipBegin(false, 1142, 1117), "Sniper 1142 -> 1117: first dip")
 end)
 
+-- The hold's dip bookkeeping as Usage.LeaveGlyphedTower runs it (ability_item_usage_generic.lua): returns the dips
+-- counted and the states, for a list of dists on consecutive thinks (reach 868, the Glyph up throughout).
+local function replayHold(R, startDist, dists)
+	local hold = { maxDist = startDist, lastDist = startDist }
+	local dips, states = 0, {}
+	for _, dist in ipairs(dists) do
+		local state = R.GlyphLeaveHold(true, dist, 868, nil, nil)
+		local underPeak = R.GlyphHoldDipped(hold.maxDist, dist)
+		local newDip = R.GlyphHoldNewDip(hold.underPeak, hold.lastDist, hold.maxDist, dist, hold.dipPeak)
+		hold.underPeak = underPeak
+		state = R.GlyphHoldLatch(state, underPeak, hold.dipped == true or newDip, false)
+		if state == "walk" and newDip then
+			dips = dips + 1
+			hold.dipPeak = hold.maxDist
+			hold.dipped = true
+		elseif state == "out" then
+			hold.underPeak = false
+		end
+		hold.lastDist = dist
+		hold.maxDist = math.max(hold.maxDist, dist)
+		states[#states + 1] = state
+	end
+	return dips, states
+end
+
+T.test("glyph leave: one dip per episode, not one per edge crossing (game 110 t=1955, Death Prophet)", function()
+	local R = rules()
+	-- Peak 995, then dist flaps across 995 - 25 = 970: the old count fired on every crossing (n=2..9 in a second).
+	local dips = replayHold(R, 929, { 960, 980, 995, 962, 977, 960, 977, 959, 967, 963, 977 })
+	T.eq(dips, 1, "one dip for the whole flap")
+	T.ok(R.GlyphHoldNewDip(false, 977, 995, 960, nil), "first dip: no earlier one")
+	T.ok(not R.GlyphHoldNewDip(false, 977, 1009, 960, 995), "peak only 14 past the last dip's: not re-armed")
+	T.ok(R.GlyphHoldNewDip(false, 1020, 1020, 990, 995), "peak 25 past the last dip's: a new dip")
+	T.ok(R.GlyphHoldNewDip(true, 1000, 1000, 970, nil), "a one-think drop of 25 counts while under the peak")
+	T.ok(not R.GlyphHoldNewDip(false, 980, 990, 980, nil), "no drop: no dip")
+end)
+
+T.test(
+	"glyph leave: a walk-out that dipped keeps the walk until the Glyph ends (game 110 t=546-553, Sniper)",
+	function()
+		local R = rules()
+		T.eq(R.GlyphHoldLatch("out", false, false, false), "out", "no dip yet: the mode acts")
+		T.eq(R.GlyphHoldLatch("out", true, false, false), "walk", "under the peak")
+		T.eq(R.GlyphHoldLatch("out", false, true, false), "walk", "dipped once: the hold keeps the walk")
+		T.eq(R.GlyphHoldLatch("out", false, true, true), "out", "retreating at the goal: the retreat acts")
+		T.eq(R.GlyphHoldLatch("out", true, true, true), "walk", "back under the peak: the walk again")
+		T.eq(R.GlyphHoldLatch(nil, true, true, false), nil, "Glyph over: the hold ends")
+		T.eq(R.GlyphHoldLatch("walk", false, false, false), "walk")
+		-- Sniper's laning mode walked him in each time he got out: past the first dip, every later think is a walk.
+		local dips, states = replayHold(R, 867, { 1000, 1160, 1132, 1160, 1190, 1200, 1200, 1200 })
+		T.eq(dips, 1, "one dip")
+		for i = 3, #states do
+			T.eq(states[i], "walk", "think " .. i .. " after the dip")
+		end
+		T.eq(states[2], "out", "before the dip the mode had the bot")
+	end
+)
+
+T.test("glyph leave: repath once per second, stand at the goal", function()
+	local R = rules()
+	T.ok(R.GlyphHoldRepathDue(nil, 1955), "first repath")
+	T.ok(not R.GlyphHoldRepathDue(1955, 1955.5), "half a second later: wait")
+	T.ok(R.GlyphHoldRepathDue(1955, 1956), "a second later")
+	T.ok(not R.GlyphHoldRepathDue(1955, nil))
+	T.ok(R.GlyphHoldAtGoal(true, 80), "dipped, at the goal")
+	T.ok(not R.GlyphHoldAtGoal(true, 150), "dipped, still walking")
+	T.ok(not R.GlyphHoldAtGoal(false, 10), "not dipped: the stall check stays")
+	T.ok(not R.GlyphHoldAtGoal(true, nil), "no goal yet")
+end)
+
 T.test("glyph leave: the walk-out goes back down the lane, not into their jungle (game 106 t=992-996)", function()
 	local R = rules()
 	-- Earth Spirit south-west of the Dire top T2 (-129,6016) at -303,5769; the lane point toward Radiant lies west,
