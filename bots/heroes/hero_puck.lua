@@ -554,13 +554,13 @@ end
 -- One line per escape. The same spell and why, still being chosen, extends the window and prints
 -- nothing: a Hard roll can block the cast while the think keeps picking it (game 092, t=887-891,
 -- about 70 `escape-action spell=orb why=retreat` lines). A gap, or a different spell or why, is a new escape.
--- Only a retreat or an Orb repeat is muted: a second `spell=rift why=tower` (or any other Rift / Jaunt repeat)
--- within the window means the first order never went out, and stays visible.
+-- The tower escapes are not muted: a second `spell=rift why=tower` within the window means the first order never
+-- went out, and stays visible (the tower escape skips a spell that was not cast, so it does not repeat every think).
 local ESCAPE_ACTION_GAP = 1.5
 function X.LogEscapeAction(spell, why, point)
 	local now = DotaTime()
 	local key = tostring(spell) .. ":" .. tostring(why)
-	local mutable = why == "retreat" or spell == "orb"
+	local mutable = string.sub(tostring(why), 1, 5) ~= "tower"
 	if mutable and key == bot._escapeActionKey and now < (bot._escapeActionUntil or -999) then
 		bot._escapeActionUntil = now + ESCAPE_ACTION_GAP
 		return
