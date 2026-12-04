@@ -425,9 +425,18 @@ end
 function GetDesireRaw()
 	PickOneAnnouncer()
 	AnnounceMessages()
-	bot.isInLanePhase = false
 	local botLevel = bot:GetLevel()
 	local gameTime = DotaTime()
+	-- The laning-phase flag (Fu.IsInLaningPhase) comes from the clock (to 10:00), set before any return, so an early
+	-- return below no longer clears it (#352, game 107 0:31: every Dire bot's laning desire was 0 and the farm mode's
+	-- idle fallback, which waits for the laning phase to end, walked them out of their lanes).
+	local LanePhase = require(GetScriptDirectory() .. "/lib/systems/lane_phase_rules")
+	if overrideMode then
+		local phaseTime = GetGameMode() == 23 and gameTime * 1.65 or gameTime
+		bot.isInLanePhase = LanePhase.InOverrideLanePhase(phaseTime, botLevel, Fu.GetCoresAverageNetworth)
+	else
+		bot.isInLanePhase = LanePhase.InLanePhase(gameTime)
+	end
 	attackRange = bot:GetAttackRange()
 	allyLaneCreeps = bot:GetNearbyLaneCreeps(1200, false)
 	enemyLaneCreeps = bot:GetNearbyLaneCreeps(800, true)
@@ -473,12 +482,21 @@ function GetDesireRaw()
 	if gameTime < 0 then
 		return BOT_ACTION_DESIRE_NONE
 	end
-	if Fu.GetEnemiesAroundAncient(bot, 3200) > 0 then
-		return BOT_MODE_DESIRE_NONE
+	-- Each early return below prints [SHy-LANE] desire-zero why=<reason> when the reason changes (LanePhase.LogZero:
+	-- at most every 4s per bot), and desire-back when the normal branches take over again.
+	local ancientThreat = Fu.GetEnemiesAroundAncient(bot, 3200)
+	if ancientThreat > 0 then
+		return LanePhase.LogZero(bot, "ancient", BOT_MODE_DESIRE_NONE, function()
+			local counted = {}
+			Fu.GetEnemiesAroundAncient(bot, 3200, counted)
+			return string.format(" threat=%.1f counted=%s", ancientThreat, table.concat(counted, ","))
+		end)
 	end
 	if bot:WasRecentlyDamagedByAnyHero(3) and #Fu.Utils.GetLastSeenEnemyIdsNearLocation(bot:GetLocation(), 800) > 0 then
 		if Fu.GetHP(bot) < 0.4 and not Fu.WeAreStronger(bot, 1200) then
-			return BOT_MODE_DESIRE_VERYLOW
+			return LanePhase.LogZero(bot, "low-hp", BOT_MODE_DESIRE_VERYLOW, function()
+				return string.format(" hp=%.2f", Fu.GetHP(bot))
+			end)
 		end
 	end
 	if
@@ -489,11 +507,21 @@ function GetDesireRaw()
 		local firstEnemy = nearbyEnemies[1]
 		local distance = Fu.IsValidHero(firstEnemy) and GetUnitToUnitDistance(bot, firstEnemy) or -1
 		if distance >= 0 and distance < 1000 and Fu.GetHP(firstEnemy) < 0.6 then
-			return 0.1
+			return LanePhase.LogZero(bot, "going-on", 0.1, function()
+				return string.format(
+					" enemy=%s dist=%d enemyHp=%.2f hit=%s",
+					string.gsub(firstEnemy:GetUnitName(), "npc_dota_hero_", ""),
+					math.floor(distance),
+					Fu.GetHP(firstEnemy),
+					tostring(bot:WasRecentlyDamagedByAnyHero(2.0))
+				)
+			end)
 		end
 	end
 	if Fu.Utils.IsTeamPushingSecondTierOrHighGround(bot) then
-		return BOT_MODE_DESIRE_NONE
+		return LanePhase.LogZero(bot, "team-push", BOT_MODE_DESIRE_NONE, function()
+			return Fu.Utils.TeamPushWhy[GetTeam()] or ""
+		end)
 	end
 	-- AI cores contest last hits and denies when a human is supporting them.
 	local bHumanSupport = IsHumanSupportOnTeam()
@@ -508,12 +536,15 @@ function GetDesireRaw()
 				-- Supports only get this boost when no core is around.
 				local nCoreRadius = IsSupportRole() and 1000 or 700
 				if Fu.GetPosition(bot) <= 2 or not Fu.IsThereNonSelfCoreNearby(nCoreRadius) then
+					-- A boost (0.6), not a zero: counted as a normal branch by the desire-zero log.
+					LanePhase.LogZero(bot, nil)
 					return 0.6
 				end
 			end
 		end
 	end
 	if overrideMode and overrideMode.GetDesire ~= nil then
+		LanePhase.LogZero(bot, nil)
 		return overrideMode.GetDesire()
 	end
 	if GetGameMode() == GAMEMODE_1V1MID or GetGameMode() == GAMEMODE_MO then
@@ -522,17 +553,22 @@ function GetDesireRaw()
 	local secondTowerByLane = { [LANE_TOP] = TOWER_TOP_2, [LANE_MID] = TOWER_MID_2, [LANE_BOT] = TOWER_BOT_2 }
 	local enemySecondTower = secondTowerByLane[botLane] and GetTower(GetOpposingTeam(), secondTowerByLane[botLane])
 	if enemySecondTower == nil or not enemySecondTower:IsAlive() then
+		LanePhase.LogZero(bot, "t2-gone", 0, function()
+			return string.format(" lane=%s", tostring(botLane))
+		end)
+		-- The lane's enemy T2 is gone: the laning desire stays 0 for good, so the laning phase is over for this bot and
+		-- the farm mode (and its idle fallback) may take it, as before #352.
+		bot.isInLanePhase = false
 		return 0
 	end
 	local hpRatio = Fu.GetHP(bot)
 	local isSafe = #nearbyEnemies == 0 or bot:HasModifier("modifier_tower_aura_bonus")
 	local desireScale = isSafe and 1 or RemapValClamped(hpRatio, 0, 0.7, 0, 1)
+	LanePhase.LogZero(bot, nil)
 	if gameTime <= 10 then
-		bot.isInLanePhase = true
 		return 0.268 * desireScale
 	end
 	if gameTime <= 10 * 60 then
-		bot.isInLanePhase = true
 		if Fu.IsCore(bot) and isSafe and not bot:WasRecentlyDamagedByAnyHero(5.0) and not Fu.IsRetreating(bot) then
 			return BOT_MODE_DESIRE_HIGH + 0.04
 		end
@@ -541,8 +577,9 @@ function GetDesireRaw()
 	if gameTime <= 12 * 60 and botLevel <= 11 then
 		return 0.2 * desireScale
 	end
-	bot.isInLanePhase = false
-	return BOT_MODE_DESIRE_NONE
+	return LanePhase.LogZero(bot, "phase-end", BOT_MODE_DESIRE_NONE, function()
+		return string.format(" level=%d", botLevel)
+	end)
 end
 function GetFurthestEnemyAttackRange(enemies)
 	local furthestRange = 0

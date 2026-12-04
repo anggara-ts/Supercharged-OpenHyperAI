@@ -1638,6 +1638,27 @@ function Utils.IsNearEnemyHighGroundTower(unit, distance)
 	end
 	return false
 end
+-- Why the team counts as pushing, per team: the member and the building it stands near (for log lines such as
+-- [SHy-LANE] desire-zero why=team-push, #352). Written only when the answer is true.
+Utils.TeamPushWhy = {}
+local function TeamPushBuilding(member, enemyAncient)
+	local best, bestDist = nil, math.huge
+	for _, ids in ipairs({ { Utils.SecondTierTowers, 2000 }, { Utils.HighGroundTowers, 3000 } }) do
+		for _, towerId in ipairs(ids[1]) do
+			local tower = GetTower(GetOpposingTeam(), towerId)
+			if tower ~= nil and Utils.IsValidBuilding(tower) then
+				local dist = GetUnitToUnitDistance(member, tower)
+				if dist < ids[2] and dist < bestDist then
+					best, bestDist = tower:GetUnitName(), dist
+				end
+			end
+		end
+	end
+	if best == nil then
+		best, bestDist = "ancient", GetUnitToUnitDistance(member, enemyAncient)
+	end
+	return best, bestDist
+end
 function Utils.IsTeamPushingSecondTierOrHighGround(bot)
 	local cacheKey = 61000 + bot:GetTeam()
 	local cached = Utils.GetCachedVars(cacheKey, 1)
@@ -1649,14 +1670,23 @@ function Utils.IsTeamPushingSecondTierOrHighGround(bot)
 		for slot = 1, #GetTeamPlayers(bot:GetTeam()) do
 			local member = GetTeamMember(slot)
 			if member ~= nil and member:IsAlive() then
+				local alliesNear = #(member:GetNearbyHeroes(2000, false, BotMode.None) or {})
 				if
-					#(member:GetNearbyHeroes(2000, false, BotMode.None) or {}) >= 2
+					alliesNear >= 2
 					and (
 						Utils.IsNearEnemySecondTierTower(member, 2000)
 						or Utils.IsNearEnemyHighGroundTower(member, 3000)
 						or GetUnitToUnitDistance(member, enemyAncient) < 3000
 					)
 				then
+					local building, dist = TeamPushBuilding(member, enemyAncient)
+					Utils.TeamPushWhy[bot:GetTeam()] = string.format(
+						" member=%s near=%s dist=%d heroes=%d",
+						string.gsub(member:GetUnitName(), "npc_dota_hero_", ""),
+						string.gsub(building, "npc_dota_", ""),
+						math.floor(dist),
+						alliesNear
+					)
 					Utils.SetCachedVars(cacheKey, true)
 					return true
 				end
