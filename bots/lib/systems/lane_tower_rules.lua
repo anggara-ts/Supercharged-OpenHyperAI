@@ -259,6 +259,22 @@ function LaneTowerRules.DeflectWalkWhy(creepCount, waited, backupCount)
 	return nil
 end
 
+-- A deflect walk-out returns before the items, Last Stand and the hero's spells. In retreat mode or under this HP it
+-- ends instead (retreat mode walks the bot out on its own), so Force Staff, Blink, BKB, salve and escape spells can
+-- run; same rule and threshold as #297's Glyph walk-out (GlyphLeaveEscape, 0.4).
+LaneTowerRules.DEFLECT_WALK_ESCAPE_HP = 0.4
+
+-- Why the deflect walk-out yields to the escape items and spells, or nil to keep walking: "retreat" or "low-hp".
+function LaneTowerRules.DeflectWalkYield(retreating, hp)
+	if retreating == true then
+		return "retreat"
+	end
+	if type(hp) == "number" and hp < LaneTowerRules.DEFLECT_WALK_ESCAPE_HP then
+		return "low-hp"
+	end
+	return nil
+end
+
 -- Seconds until health reaches 0 at this damage per second. nil when health or the damage is unknown.
 -- math.huge when the damage does not reduce health: the unit does not die from it.
 function LaneTowerRules.SecondsUntilDead(health, damagePerSecond)

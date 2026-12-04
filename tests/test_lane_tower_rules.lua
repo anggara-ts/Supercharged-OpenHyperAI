@@ -258,6 +258,15 @@ T.test("tower-deflect walk-out: backup walks out whatever the creep count", func
 	T.eq(R.DEFLECT_BACKUP_RADIUS, 1200)
 end)
 
+T.test("tower-deflect walk-out yields to escape items in retreat or under 40% HP", function()
+	local R = rules()
+	T.eq(R.DeflectWalkYield(true, 0.9), "retreat", "retreat mode at any HP")
+	T.eq(R.DeflectWalkYield(false, 0.3), "low-hp", "under 40% HP")
+	T.eq(R.DeflectWalkYield(false, 0.4), nil, "40% HP: keep walking")
+	T.eq(R.DeflectWalkYield(false, nil), nil, "no HP read")
+	T.eq(R.DEFLECT_WALK_ESCAPE_HP, 0.4)
+end)
+
 T.test("pull bait: the nearest hero within 1000, else the first one", function()
 	local R = rules()
 	-- Game 071: Undying's bait (Puck) was 7800-8200 away in every pull.

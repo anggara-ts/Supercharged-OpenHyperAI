@@ -10933,7 +10933,11 @@ function Usage.WatchDeflectResult(force)
 	)
 	-- Game 108 ~22:50 Viper: result=switched but he kept attacking the T3 rim (hp 0.43→0.30). Walk fully
 	-- outside the tower zone once the ally wave is gone (0–1 creeps left in range); Usage.WalkAfterDeflect.
-	if result == "switched" and towerValid then
+	-- Not in retreat mode: the retreat mode walks out on its own, and the walk-out's early return would block the escape
+	-- items and spells (the deflect order itself still happens).
+	if result == "switched" and towerValid and Usage.DeflectWalkRetreating() then
+		Usage.EndDeflectWalk("retreat", "start", dist)
+	elseif result == "switched" and towerValid then
 		bot._deaggroWalk = {
 			tower = tower,
 			reach = reach,
@@ -11039,6 +11043,29 @@ function Usage.StopDeflectChase()
 	bot:Action_ClearActions(true)
 	return true
 end
+-- Retreat mode (or Fu.IsRetreating) for the deflect walk-out's yield, as #297's Glyph walk-out reads it.
+function Usage.DeflectWalkRetreating()
+	return Fu.IsRetreating(bot) or bot:GetActiveMode() == BOT_MODE_RETREAT
+end
+-- [SHy-AGGRO] tower-deflect-walk-end why=retreat|low-hp phase=start|walk: the walk-out is not started (start) or ends
+-- (walk) so the items, Last Stand and the hero's spells run on this think (LaneTowerRules.DeflectWalkYield). Once per
+-- walk-out: the hold is gone after it.
+function Usage.EndDeflectWalk(why, phase, dist)
+	bot._deaggroWalk = nil
+	pcall(
+		print,
+		string.format(
+			"[SHy-AGGRO] t=%.0f %s tower-deflect-walk-end why=%s phase=%s dist=%d hp=%.2f mode=%s",
+			DotaTime(),
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			why,
+			phase,
+			math.floor(dist or 0),
+			Fu.GetHP(bot),
+			StuckModeName(bot:GetActiveMode())
+		)
+	)
+end
 -- After a successful tower-deflect switch: keep stepping past reach + margin + EXIT_STEP (#12 game 108).
 -- Walk only when 0–1 ally creeps remain in tower range (maintainer, 2026-12-04); while 2+ still tank,
 -- stay and hit. Game 109: fountain-offset path dipped into the tower — GlyphExitDir + dip hold.
@@ -11055,6 +11082,13 @@ function Usage.WalkAfterDeflect(force)
 		return false
 	end
 	local dist = GetUnitToUnitDistance(bot, tower)
+	-- In retreat mode or under 40% HP the hold ends here and returns false, so the items, Last Stand and the hero's
+	-- spells run on this think (Force Staff, Blink, BKB, salve, escape spells); the retreat mode walks out.
+	local yieldWhy = LaneTowerRules.DeflectWalkYield(Usage.DeflectWalkRetreating(), Fu.GetHP(bot))
+	if yieldWhy ~= nil then
+		Usage.EndDeflectWalk(yieldWhy, "walk", dist)
+		return false
+	end
 	local reach = walk.reach or LaneTowerRules.Reach(nil, tower:GetBoundingRadius(), bot:GetBoundingRadius())
 	-- Allied lane creeps still inside this tower's reach (same tank pool the deflect used).
 	local creeps = #Usage.DeflectCreepsInTowerRange(tower)
