@@ -3397,8 +3397,10 @@ local function GlyphWaitTick(bot)
 	end
 end
 -- The centre of the edge arc: the unit vector from the tower back along the lane toward our side (the lane point 4% of
--- the lane either way that is nearer our fountain), turned by this bot's slot (PushRules.GlyphSlotAngle) so five bots
--- do not share one edge point (game 092 t=1324: spread=54). Falls back to the direction of our fountain.
+-- the lane either way that is nearer our fountain). Falls back to the direction of our fountain. Not turned by the
+-- bot's slot (cursor review fix A.1): the arc, the exits and the back-step all use this axis; the slot only picks the
+-- first spot on the edge (PushRules.GlyphSlotGoal), so five bots do not share one edge point (game 092 t=1324:
+-- spread=54). Returns x, y, slot.
 local function GlyphBotSlot(bot)
 	for i = 1, 5 do
 		if GetTeamMember(i) == bot then
@@ -3430,11 +3432,7 @@ local function GlyphEdgeDirection(tower, lane, bot)
 		x, y = fountain.x - towerLocation.x, fountain.y - towerLocation.y
 		length = math.max(1, math.sqrt(x * x + y * y))
 	end
-	x, y = x / length, y / length
-	local slot = GlyphBotSlot(bot)
-	local angle = PushRules.GlyphSlotAngle(slot)
-	local cosine, sine = math.cos(angle), math.sin(angle)
-	return x * cosine - y * sine, x * sine + y * cosine, slot
+	return x / length, y / length, GlyphBotSlot(bot)
 end
 -- A point on the lane path toward our side at least `radius` from the tower (the lane itself is walkable: an exit the
 -- trees beside the lane can't block), or nil. Steps 1% of the lane at a time, up to 25%. The push can be on another
@@ -3955,6 +3953,61 @@ local function GlyphWaitThink(bot, lane)
 				return moveTo(goal)
 			end
 		end
+	end
+	-- The first spot of this wait on the edge: the bot's team slot (PushRules.GlyphSlotGoal, cursor review fix A.1), once
+	-- per wait, when that spot is walkable and the straight walk there stays out of the reach. Held until the bot is
+	-- there or its walk time + 1s (at most 4s) has passed: the side-step below picks a new goal every 0.5-1s. Not while it
+	-- backs off. Line (once per wait): glyph-wait-slot why=ok|walk-in-reach|blocked.
+	if wait.slotGoal == nil and now >= (wait.backUntil or -999) then
+		local slotX, slotY = PushRules.GlyphSlotGoal(
+			towerLocation.x,
+			towerLocation.y,
+			botLocation.x,
+			botLocation.y,
+			baseX,
+			baseY,
+			wait.edgeSlot,
+			radius,
+			reach + 50
+		)
+		local slotWhy = "ok"
+		if slotX == nil then
+			slotWhy = "walk-in-reach"
+		elseif not IsLocationPassable(Vector(slotX, slotY, botLocation.z)) then
+			slotWhy = "blocked"
+		end
+		local slotWalk = 0
+		if slotWhy == "ok" then
+			slotWalk = math.sqrt((slotX - botLocation.x) ^ 2 + (slotY - botLocation.y) ^ 2)
+			local speed = math.max(150, bot:GetCurrentMovementSpeed() or 0)
+			wait.slotGoal = { x = slotX, y = slotY, untilAt = now + math.min(4, slotWalk / speed + 1) }
+		else
+			wait.slotGoal = false
+		end
+		if not Fu.IsMeepoClone(bot) then
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s glyph-wait-slot tower=%s slot=%d why=%s walk=%d dist=%d reach=%d",
+					now,
+					ShortHeroName(bot),
+					wait.name,
+					wait.edgeSlot or 0,
+					slotWhy,
+					math.floor(slotWalk),
+					math.floor(distance),
+					math.floor(reach)
+				)
+			)
+		end
+	end
+	local slotGoal = wait.slotGoal
+	if slotGoal and now < slotGoal.untilAt and now >= (wait.backUntil or -999) then
+		local goal = Vector(slotGoal.x, slotGoal.y, botLocation.z)
+		if GetUnitToLocationDistance(bot, goal) > 50 then
+			return moveTo(goal)
+		end
+		slotGoal.untilAt = now
 	end
 	-- Side-step along the edge (at the step-back distance while backing): a new step every 0.5-1s or on arrival,
 	-- alternating, away from the other waiting allies.
@@ -5140,10 +5193,31 @@ function Push.PushThink(bot, lane)
 		if hpRatio < 0.6 or DotaTime() < (bot._deaggroFailedAt or -99) + 6 then
 			shouldStepOut = true
 		else
-			local towerDamage = enemyTowers[1]:GetAttackDamage() * enemyTowers[1]:GetAttackSpeed() * 5
+			-- Attacks per second is 1 / GetSecondsPerAttack(); GetAttackSpeed() is a multiplier (about 1), not a rate
+			-- (cursor review fix A.9, the error 892011c1 fixed in the Glyph leave).
+			local towerDamage = enemyTowers[1]:GetAttackDamage()
+					/ math.max(0.5, enemyTowers[1]:GetSecondsPerAttack() or 1)
+					* 5
 				- bot:GetHealthRegen() * 5
-			if bot:GetActualIncomingDamage(towerDamage, DamageType.Physical) / bot:GetHealth() > 0.4 then
+			local towerShare = bot:GetActualIncomingDamage(towerDamage, DamageType.Physical)
+				/ math.max(1, bot:GetHealth())
+			if towerShare > 0.4 then
 				shouldStepOut = true
+				-- Line (at most every 5s per bot): tower-step-out why=damage share= (5s of tower hits over the bot's HP).
+				if DotaTime() >= (bot._towerStepOutLogAt or -999) and not Fu.IsMeepoClone(bot) then
+					bot._towerStepOutLogAt = DotaTime() + 5
+					pcall(
+						print,
+						string.format(
+							"[SHy-PUSH] t=%.0f %s tower-step-out why=damage share=%.2f towerDmg5s=%d hp=%d",
+							DotaTime(),
+							ShortHeroName(bot),
+							towerShare,
+							math.floor(towerDamage),
+							bot:GetHealth()
+						)
+					)
+				end
 			end
 		end
 		if shouldStepOut then
@@ -6468,7 +6542,9 @@ function Push.IsInDangerWithinTower(unit, threshold, seconds)
 		then
 			incomingDamage = incomingDamage
 				+ unit:GetActualIncomingDamage(
-					enemyHero:GetAttackDamage() * enemyHero:GetAttackSpeed() * seconds,
+					-- Attacks per second: 1 / GetSecondsPerAttack() (GetAttackSpeed() is a multiplier; cursor review
+					-- fix A.9). No caller at the moment.
+					enemyHero:GetAttackDamage() / math.max(0.2, enemyHero:GetSecondsPerAttack() or 1) * seconds,
 					DamageType.Physical
 				)
 		end

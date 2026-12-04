@@ -844,6 +844,45 @@ T.test("glyph edge: each team slot stands on its own angle (game 092 spread=54)"
 	T.ok(970 * (R.GlyphSlotAngle(2) - R.GlyphSlotAngle(1)) > R.GLYPH_SPREAD, "further apart than the spread")
 end)
 
+T.test("glyph edge: the slot picks a spot on the lane's arc, it does not turn the arc (cursor review A.1)", function()
+	local R = rules()
+	-- Tower at the origin, our side along +x (the lane axis), edge 970, the bot at the lane exit point.
+	local radius = 970
+	local function angleOf(x, y)
+		return math.atan2(y, x)
+	end
+	for slot = 1, 5 do
+		local x, y = R.GlyphSlotGoal(0, 0, radius, 0, 1, 0, slot, radius, 0)
+		T.ok(x ~= nil, "slot " .. slot .. " has a spot")
+		T.near(math.sqrt(x * x + y * y), radius, 1e-6, "slot " .. slot .. " on the edge")
+		T.near(angleOf(x, y), R.GlyphSlotAngle(slot), 1e-9, "slot " .. slot .. " at its angle off the lane")
+		T.ok(math.abs(angleOf(x, y)) <= R.GLYPH_EDGE_ARC + 1e-9, "slot " .. slot .. " inside the lane's arc")
+		-- The spot is already inside the arc: the edge clamp keeps it, so the side-step starts from it.
+		local ex, ey = R.GlyphEdgePoint(0, 0, x, y, 1, 0, radius, R.GLYPH_EDGE_ARC)
+		T.near(ex, x, 1e-6, "slot " .. slot .. " kept by the edge clamp (x)")
+		T.near(ey, y, 1e-6, "slot " .. slot .. " kept by the edge clamp (y)")
+	end
+	-- The arc around the unturned lane axis: a bot far to one side is clamped at 0.8 rad, never 1.6 (c489a972 turned
+	-- the axis by the slot angle, so slot 5's arc end sat 0.8 + 0.8 rad off the lane, beside the tower).
+	local cx, cy = R.GlyphEdgePoint(0, 0, 0, 970, 1, 0, radius, R.GLYPH_EDGE_ARC)
+	T.near(angleOf(cx, cy), R.GLYPH_EDGE_ARC, 1e-9, "arc end at 0.8 rad off the lane")
+	-- The back exit is straight back along the lane for every slot.
+	local points = R.GlyphExitPoints({ tx = 0, ty = 0, x = 300, y = 0, bx = 1, by = 0, radius = 968, towerHit = true })
+	T.eq(points[1].kind, "back", "tower hit: back first")
+	T.near(points[1].y, 0, 1e-9, "back is on the lane axis")
+	-- Slots 2 and 4 (0.4 rad either side) are further apart than the spread at this edge.
+	local x2, y2 = R.GlyphSlotGoal(0, 0, radius, 0, 1, 0, 2, radius, 0)
+	local x4, y4 = R.GlyphSlotGoal(0, 0, radius, 0, 1, 0, 4, radius, 0)
+	T.ok(math.sqrt((x2 - x4) ^ 2 + (y2 - y4) ^ 2) > R.GLYPH_SPREAD, "slots 2 and 4 spread")
+	-- A walk from one end of the arc to the other dips back into the reach (reach 868: edge 968, chord 1.6 rad comes
+	-- within 968 * cos(0.8) = 674 of the tower): no slot spot then.
+	local fromX, fromY = 968 * math.cos(-0.8), 968 * math.sin(-0.8)
+	T.eq(R.GlyphSlotGoal(0, 0, fromX, fromY, 1, 0, 5, 968, 868 + 50), nil, "walk across the arc: no slot spot")
+	-- A short walk to the neighbouring slot stays out: 0.4 rad chord, 968 * cos(0.2) = 949 from the tower.
+	local nearX = R.GlyphSlotGoal(0, 0, fromX, fromY, 1, 0, 2, 968, 868 + 50)
+	T.ok(nearX ~= nil, "walk to the next slot: a spot")
+end)
+
 T.test("gather act: hit the wave on a waiting bot, farm a camp at the gather, else wait (game 099 21:18)", function()
 	local R = rules()
 	-- Game 099 t=1292-1313: Templar Assassin at 0.90-0.54 HP, 2-3 Radiant creeps on her, no enemy hero, no tower.

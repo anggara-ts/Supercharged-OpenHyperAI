@@ -471,6 +471,24 @@ function PushRules.GlyphSlotAngle(slot)
 	return (index - 3) * PushRules.GLYPH_SLOT_STEP
 end
 
+-- The preferred first spot of team slot `slot` on a Glyph wait's edge (cursor review fix A.1): the lane axis (bx, by:
+-- the unit vector tower -> our side, never turned) turned by PushRules.GlyphSlotAngle, `radius` from the tower (tx,
+-- ty). Only the spot is turned: the arc, the exits and the back-step keep the lane axis, so no slot's arc reaches past
+-- GLYPH_EDGE_ARC off the lane (c489a972 turned the axis itself: slots 1 and 5 got arc ends ~1.6 rad off the lane and a
+-- "straight back along the lane" exit 0.8 rad off it, into the trees beside the lane, the games 089/091 failure).
+-- x, y: the bot. nil when the straight walk there passes within minDist of the tower (a chord across the arc dips
+-- back into the reach: the exit branch would then pull the bot out again). Returns x, y or nil.
+function PushRules.GlyphSlotGoal(tx, ty, x, y, bx, by, slot, radius, minDist)
+	local angle = PushRules.GlyphSlotAngle(slot)
+	local cosine, sine = math.cos(angle), math.sin(angle)
+	local dx, dy = bx * cosine - by * sine, bx * sine + by * cosine
+	local gx, gy = tx + dx * radius, ty + dy * radius
+	if PushRules.PointToSegment(tx, ty, x, y, gx, gy) < (minDist or 0) then
+		return nil
+	end
+	return gx, gy
+end
+
 -- PushThink's walk to the lane front (#12, game 071 47:20-47:41): a bot 2000+ from its lane's front walks there,
 -- unless a hero hit it in the last 3s, or the lane has none of its own buildings left (s.laneTier 4: T3 and both
 -- barracks down) and a target building was found (another lane's barracks or the T4s): then the bot stays on that
