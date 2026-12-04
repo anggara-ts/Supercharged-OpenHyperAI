@@ -732,3 +732,12 @@ T.test("human orders: a single ping takes only bots in the force-near range", fu
 	obey = R.PickResponders("rosh", { { id = 4, dist = 9000, state = "ok" } }, 5, { now = 1500 })
 	T.eq(#obey, 1, "Roshan: from anywhere")
 end)
+
+T.test("human orders: a forced walk stops before enemy heroes on its way (#307, game 095 t=3641)", function()
+	local R = rules()
+	T.eq(R.WalkBlocked(4, 1), true, "Dawnbreaker alone, four Dire heroes ahead")
+	T.eq(R.WalkBlocked(2, 1), false, "two heroes: walk on")
+	T.eq(R.WalkBlocked(3, 3), false, "as many of ours with the bot")
+	T.eq(R.WalkBlocked(4, 3), true, "outnumbered by more than the group")
+	T.eq(R.WalkBlocked(nil, nil), false, "nothing seen")
+end)
