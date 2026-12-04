@@ -525,7 +525,7 @@ function X.ConsiderGeomagneticGrip()
 			end
 		end
 	end
-	local nearbyEnemies = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
+	local nearbyEnemies = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE) or {}
 	local killableEnemy = Fu.GetCanBeKilledUnit(nearbyEnemies, rockDamage, DAMAGE_TYPE_MAGICAL, false)
 	if
 		killableEnemy ~= nil
@@ -535,19 +535,46 @@ function X.ConsiderGeomagneticGrip()
 	then
 		local castLocation = Fu.GetCorrectLoc(killableEnemy, castPoint)
 		local hasStoneNearTarget = IsStoneNearTarget(killableEnemy)
-		if hasStoneNearTarget then
-			return BOT_ACTION_DESIRE_HIGH, castLocation, false
-		elseif stoneCharges >= 1 then
-			return BOT_ACTION_DESIRE_HIGH, castLocation, true
+		if hasStoneNearTarget or stoneCharges >= 1 then
+			-- Remnant pull damage + silence; game data: rock_damage, silence on hit (datafeed hero 107).
+			LogES(
+				"grip",
+				"why=kill target=%s enemies=%d stone=%s",
+				killableEnemy:GetUnitName(),
+				#nearbyEnemies,
+				hasStoneNearTarget and "near" or "place"
+			)
+			return BOT_ACTION_DESIRE_HIGH, castLocation, not hasStoneNearTarget, false
 		end
 	end
+	-- Silence with a remnant: engage target, or a 2+ hero clump in a fight / after contact /
+	-- after Magnetize. Push often leaves isGoingOnSomeone false (game 108 ~25:00 under T2).
+	-- Prefer an unsiled, non-disabled hero so the silence is not wasted. Ally-save pull is above.
+	local silenceTarget = nil
+	local silenceEnemies = 0
+	local anyMagnetized = false
+	for _, enemyHero in pairs(nearbyEnemies) do
+		if
+			Fu.IsValidHero(enemyHero)
+			and Fu.CanCastOnNonMagicImmune(enemyHero)
+			and Fu.IsInRange(bot, enemyHero, castRange)
+			and not Fu.IsSuspiciousIllusion(enemyHero)
+		then
+			silenceEnemies = silenceEnemies + 1
+			if enemyHero:HasModifier("modifier_earth_spirit_magnetize") then
+				anyMagnetized = true
+			end
+		end
+	end
+	local inTeamFight = Fu.IsInTeamFight(bot, 1200)
+	local recentlyHit = bot:WasRecentlyDamagedByAnyHero(3.0)
+	local clumpSilence = silenceEnemies >= 2 and (inTeamFight or recentlyHit or anyMagnetized)
 	if isGoingOnSomeone then
 		botTarget = Fu.GetProperTarget(bot)
 		if
 			Fu.IsValidTarget(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, castRange)
-			-- Also for the silence, not only when it kills (a pulled remnant silences whoever it hits).
 			and (Fu.CanKillTarget(botTarget, rockDamage, DAMAGE_TYPE_MAGICAL) or not botTarget:IsSilenced() and not Fu.IsDisabled(
 				botTarget
 			))
@@ -556,28 +583,88 @@ function X.ConsiderGeomagneticGrip()
 			local enemiesNearTarget = Fu.GetNearbyHeroes(botTarget, castRange, false, BOT_MODE_NONE)
 			local alliesNearTarget = Fu.GetNearbyHeroes(botTarget, castRange, true, BOT_MODE_NONE)
 			if enemiesNearTarget ~= nil and alliesNearTarget ~= nil and #enemiesNearTarget >= #alliesNearTarget then
-				local castLocation = Fu.GetCorrectLoc(botTarget, castPoint)
-				-- Check the stone near the engage target (botTarget); killableEnemy (kill-scan result) can be nil here and crash.
-				local hasStoneNearTarget = IsStoneNearTarget(botTarget)
-				if hasStoneNearTarget then
-					return BOT_ACTION_DESIRE_HIGH, castLocation, false
-				elseif stoneCharges >= 1 then
-					return BOT_ACTION_DESIRE_HIGH, castLocation, true
+				silenceTarget = botTarget
+			end
+		end
+	end
+	if silenceTarget == nil and clumpSilence then
+		local bestScore = -1
+		for _, enemyHero in pairs(nearbyEnemies) do
+			if
+				Fu.IsValidHero(enemyHero)
+				and Fu.CanCastOnNonMagicImmune(enemyHero)
+				and Fu.IsInRange(bot, enemyHero, castRange)
+				and not Fu.IsSuspiciousIllusion(enemyHero)
+			then
+				local score = 0
+				if not enemyHero:IsSilenced() then
+					score = score + 3
+				end
+				if not Fu.IsDisabled(enemyHero) then
+					score = score + 2
+				end
+				if Fu.GetHP(enemyHero) < 0.5 then
+					score = score + 1
+				end
+				if score > bestScore then
+					bestScore = score
+					silenceTarget = enemyHero
 				end
 			end
 		end
+		-- Prefer unsiled; if the best pick is already silenced, the whole clump is.
+		if silenceTarget ~= nil and silenceTarget:IsSilenced() then
+			LogES(
+				"grip",
+				"skip=all-silenced enemies=%d going=%s fight=%s mag=%s",
+				silenceEnemies,
+				tostring(isGoingOnSomeone),
+				tostring(inTeamFight),
+				tostring(anyMagnetized)
+			)
+			silenceTarget = nil
+		end
+	end
+	if silenceTarget ~= nil then
+		local castLocation = Fu.GetCorrectLoc(silenceTarget, castPoint)
+		local hasStoneNearTarget = IsStoneNearTarget(silenceTarget)
+		if hasStoneNearTarget or stoneCharges >= 1 then
+			LogES(
+				"grip",
+				"why=silence target=%s enemies=%d stone=%s going=%s fight=%s mag=%s",
+				silenceTarget:GetUnitName(),
+				silenceEnemies,
+				hasStoneNearTarget and "near" or "place",
+				tostring(isGoingOnSomeone),
+				tostring(inTeamFight),
+				tostring(anyMagnetized)
+			)
+			return BOT_ACTION_DESIRE_HIGH, castLocation, not hasStoneNearTarget, false
+		end
+		LogES("grip", "skip=no-stone target=%s enemies=%d", silenceTarget:GetUnitName(), silenceEnemies)
+	elseif silenceEnemies >= 2 then
+		LogES(
+			"grip",
+			"skip=no-fight enemies=%d going=%s fight=%s hit=%s mag=%s",
+			silenceEnemies,
+			tostring(isGoingOnSomeone),
+			tostring(inTeamFight),
+			tostring(recentlyHit),
+			tostring(anyMagnetized)
+		)
 	end
 	if Fu.IsLaning(bot) then
 		if stoneCharges >= 1 and mpRatio > 0.33 then
 			local nearbyLaneCreeps = bot:GetNearbyLaneCreeps(stoneRemnantAbility:GetCastRange(), true)
 			for _, creep in pairs(nearbyLaneCreeps) do
 				if Fu.IsValid(creep) and Fu.IsKeyWordUnit("ranged", creep) and creep:GetHealth() <= rockDamage then
-					local nearbyEnemies = Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE)
+					local laneEnemies = Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE)
 					if
-						nearbyEnemies ~= nil
-						and #nearbyEnemies >= 1
-						and GetUnitToUnitDistance(creep, nearbyEnemies[1]) <= 600
+						laneEnemies ~= nil
+						and #laneEnemies >= 1
+						and GetUnitToUnitDistance(creep, laneEnemies[1]) <= 600
 					then
+						LogES("grip", "why=lane-creep enemies=%d", #laneEnemies)
 						return BOT_ACTION_DESIRE_HIGH, creep:GetLocation(), true, false
 					end
 				end

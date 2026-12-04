@@ -633,7 +633,7 @@ function GetDesireHelper()
 		end
 	end
 	if observerWard ~= nil and (observerInInventory and Fu.CanCastAbility(observerWard) or not observerInInventory) then
-		local observerSpots = Ward.GetAvailabeObserverWardSpots(bot)
+		local observerSpots = WardMode.DropPreHornSpots(Ward.GetAvailabeObserverWardSpots(bot), "observer")
 		wardSpot = Ward.GetClosestObserverWardSpot(bot, observerSpots)
 		wardSpotKind = "observer"
 		if wardSpot and (not WardMode.IsEnemyCloserToWardLocation(wardSpot.location) or Fu.IsRealInvisible(bot)) then
@@ -648,7 +648,7 @@ function GetDesireHelper()
 		end
 	end
 	if sentryWard ~= nil and (sentryInInventory and Fu.CanCastAbility(sentryWard) or not sentryInInventory) then
-		local sentrySpots = Ward.GetPossibleSentryWardSpots(bot)
+		local sentrySpots = WardMode.DropPreHornSpots(Ward.GetPossibleSentryWardSpots(bot), "sentry")
 		wardSpot = Ward.GetClosestSentryWardSpot(bot, sentrySpots)
 		wardSpotKind = "sentry"
 		if wardSpot and (not WardMode.IsEnemyCloserToWardLocation(wardSpot.location) or Fu.IsRealInvisible(bot)) then
@@ -1179,6 +1179,69 @@ function WardMode.IsEnemyCloserToWardLocation(location)
 		end
 	end
 	return false
+end
+-- Drop the spots whose pre-horn walk passes a river power rune (#15, games 106 and 107; the rule and the evidence are in
+-- bots/lib/systems/ward_goal.lua PreHornRisk). Another spot may still be picked; with none left the bot stays out of
+-- ward mode until 0:30, or until an allied hero walks with it. Logs `ward-skip why=pre-horn` once per 10 s per bot and
+-- dropped spot.
+function WardMode.DropPreHornSpots(spots, kind)
+	local now = DotaTime()
+	if spots == nil or now >= WardGoal.PRE_HORN_UNTIL then
+		return spots
+	end
+	local runes = {}
+	for _, runeId in ipairs({ RUNE_POWERUP_1, RUNE_POWERUP_2 }) do
+		local runeLoc = GetRuneSpawnLocation(runeId)
+		if runeLoc ~= nil then
+			runes[#runes + 1] = { runeLoc.x, runeLoc.y }
+		end
+	end
+	local allies = 0
+	for _, ally in pairs(bot:GetNearbyHeroes(900, false, BOT_MODE_NONE) or {}) do
+		if ally ~= bot and Fu.IsValidHero(ally) and not Fu.IsSuspiciousIllusion(ally) then
+			allies = allies + 1
+		end
+	end
+	local me = bot:GetLocation()
+	local kept = {}
+	for _, spot in pairs(spots) do
+		local why, runeIdx, dist = nil, nil, nil
+		if spot ~= nil and spot.location ~= nil then
+			why, runeIdx, dist = WardGoal.PreHornRisk(now, me.x, me.y, spot.location.x, spot.location.y, runes, allies)
+		end
+		if why == nil then
+			kept[#kept + 1] = spot
+		else
+			local key = kind .. WardGoal.Key(spot.location.x, spot.location.y) .. why
+			local logAt = bot._wardPreHornSkipLogAt
+			if logAt == nil then
+				logAt = {}
+				bot._wardPreHornSkipLogAt = logAt
+			end
+			if now - (logAt[key] or -999) >= 10 then
+				logAt[key] = now
+				pcall(
+					print,
+					string.format(
+						"[SHy-WARD] t=%.0f %s ward-skip why=pre-horn risk=%s kind=%s spot=%s at=%.0f,%.0f rune=%s dist=%d me=%.0f,%.0f allies=%d",
+						now,
+						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+						why,
+						tostring(kind),
+						tostring(spot.label or "-"),
+						spot.location.x,
+						spot.location.y,
+						runes[runeIdx][2] > 0 and "top" or "bottom",
+						math.floor(dist),
+						me.x,
+						me.y,
+						allies
+					)
+				)
+			end
+		end
+	end
+	return kept
 end
 if SafeCall then
 	local originalGetDesire = GetDesire
