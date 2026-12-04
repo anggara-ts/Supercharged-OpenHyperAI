@@ -948,8 +948,10 @@ local function handleChatCommand(text, senderId, teamOnly)
 	end
 end
 function HandleLocaleSetting(locale)
-	CustomLoader.Localization = locale
-	log("Set to speak: %s", locale)
+	-- Same path as the in-game `!sp` (localization.lua): sets the language, or queues a refusal when the code
+	-- is not one this script speaks. `jp` counts as Japanese. The reply is said from the next level-up think.
+	Localization.TakeLanguageCommand("!sp " .. tostring(locale or ""), GetTeam())
+	log("Set to speak: %s", tostring(locale))
 end
 local function initPickTimes()
 	if pickState.initialized then
@@ -1017,6 +1019,16 @@ function GetHumanChatHero(heroQuery)
 	return ""
 end
 function SelectHeroChatCallback(senderId, text, teamOnly)
+	-- The other team's `!sp` confirmation in all chat before the horn (localization.lua FollowLanguageReply).
+	if
+		Localization.FollowLanguageReply(
+			text,
+			senderId ~= nil and IsPlayerBot(senderId) and GetTeamForPlayer(senderId) ~= GetTeam()
+		)
+	then
+		log("[SHy-CHAT] lang-follow locale=%s", Localization.GetLocale())
+		return
+	end
 	local lowerText = string.lower(text)
 	if GetGameState() == GAME_STATE_HERO_SELECTION and string.len(text) == 2 then
 		if Localization.Supported(text) then
