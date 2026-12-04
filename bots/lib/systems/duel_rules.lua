@@ -80,12 +80,22 @@ end
 -- (why=lane-trade; the laning mode's harass / aggro rules keep the trade):
 --   lane-dying  toDie under LANE_DANGER_SECONDS (t=466: hp=0.21 toDie=3.9)
 --   lane-low    our HP under LANE_DANGER_HP (a new read is made only while a hero hit us in the last 2s)
--- Outnumbered needs no rule here: two enemy heroes near is no 1-v-1 read (why=not-1v1, the retreat mode's own rules),
--- and a leave held before the second hero came stays (DuelRules.GapKeep why=outnumbered). Both values are choices
--- ("toDie under about 6 s, or HP under 0.3"), not game data.
+--   lane-outnumbered  our HP under LANE_SECOND_HP and another enemy hero (not the target) within LANE_SECOND_RADIUS
+-- Two enemy heroes within RADIUS is no 1-v-1 read (why=not-1v1, the retreat mode's own rules), and a leave held
+-- before the second hero came stays (DuelRules.GapKeep why=outnumbered). But a second laner just outside RADIUS was
+-- not counted at all (game 110, #330 item 47): Huskar `t=354 duel-lane-stay target=sniper hp=0.40 toKill=15.8
+-- toDie=8.2`, Dark Willow 1549 away (`[SHy-FLIPSRC] t=354 dark_willow ... target=huskar dist=1549`), rooted by her
+-- Bramble Maze and dead at 5:58; `t=495 ... hp=0.49 toKill=18.9 toDie=10.4`, Dark Willow near again (his t=494.5 death
+-- snapshot lists sniper and dark_willow), dead at 8:18. The toDie of both reads counted only the target's damage, and
+-- each death came 3-4 s later. So under half HP a lost lane read with a second enemy hero within 1600 is a leave
+-- (lane-outnumbered).
+-- The values are choices ("toDie under about 6 s, HP under 0.3, or HP under 0.5 with a second enemy hero within
+-- 1600"), not game data; 1600 is the largest GetNearbyHeroes radius.
 DuelRules.LANING_SECONDS = 600
 DuelRules.LANE_DANGER_SECONDS = 6
 DuelRules.LANE_DANGER_HP = 0.3
+DuelRules.LANE_SECOND_HP = 0.5
+DuelRules.LANE_SECOND_RADIUS = 1600
 
 -- In the laning stage: before LANING_SECONDS (10:00), or in the laning mode. Returns "time" | "mode" | nil.
 function DuelRules.InLane(now, mode)
@@ -98,20 +108,25 @@ function DuelRules.InLane(now, mode)
 	return nil
 end
 
--- A lost lane read in real danger: "lane-dying" | "lane-low" | nil.
-function DuelRules.LaneDanger(hp, toDie)
+-- A lost lane read in real danger: "lane-dying" | "lane-low" | "lane-outnumbered" | nil. others: enemy heroes other
+-- than the target within LANE_SECOND_RADIUS (nil: not counted).
+function DuelRules.LaneDanger(hp, toDie, others)
 	if toDie ~= nil and toDie < DuelRules.LANE_DANGER_SECONDS then
 		return "lane-dying"
 	end
 	if (hp or 1) < DuelRules.LANE_DANGER_HP then
 		return "lane-low"
 	end
+	if (others or 0) >= 1 and (hp or 1) < DuelRules.LANE_SECOND_HP then
+		return "lane-outnumbered"
+	end
 	return nil
 end
 
 -- s: { enemiesNear, towerOnUs, myHealth, enemyHealth, myDps, enemyDps, allies (our heroes near the target, the bot
 -- included), teamDps (their damage per second, the bot's included), hp (the bot's HP ratio), laning (in the laning
--- stage, DuelRules.InLane) }. Returns verdict ("take" | "leave" | nil), why, timeToKill, timeToDie.
+-- stage, DuelRules.InLane), laneOthers (in the laning stage: other enemy heroes within LANE_SECOND_RADIUS) }.
+-- Returns verdict ("take" | "leave" | nil), why, timeToKill, timeToDie.
 function DuelRules.Verdict(s)
 	if (s.enemiesNear or 0) ~= 1 then
 		return nil, "not-1v1"
@@ -137,7 +152,7 @@ function DuelRules.Verdict(s)
 			return nil, "team", toKill, toDie
 		end
 		if s.laning then
-			local danger = DuelRules.LaneDanger(s.hp, toDie)
+			local danger = DuelRules.LaneDanger(s.hp, toDie, s.laneOthers)
 			if danger == nil then
 				return nil, "lane-trade", toKill, toDie
 			end
@@ -272,10 +287,11 @@ end
 -- whole LEAVE_KEEP too (game 106, #330 item 1: Huskar t=494 `duel-leave why=loses hp=0.46 toKill=16.8 toDie=7.1`,
 -- then attack 0.95 beat retreat 0.75 twice by t=495; 38 FLIP windows of 6+ changes with one enemy near).
 -- Game 106 decision (#330, the laning stage, DuelRules.LaneDanger): before LANING_SECONDS only a danger leave
--- (why=lane-dying | lane-low) is lifted, to LOW_DESIRE for its whole LEAVE_KEEP like team-dying (at 0.75 it lost to
--- Valve's attack 0.95: the item 1 flip). Any other leave before 10:00 is not lifted at any HP (the old rule skipped it
--- only at 60% HP or more); the duel read gives none, so this is a guard. So the t=494 Huskar leave above
--- (toDie 7.1) is now no leave and no lift in lane; after 10:00 such a read still lifts to 0.96.
+-- (why=lane-dying | lane-low | lane-outnumbered) is lifted, to LOW_DESIRE for its whole LEAVE_KEEP like team-dying
+-- (at 0.75 it lost to Valve's attack 0.95: the item 1 flip). Any other leave before 10:00 is not lifted at any HP (the
+-- old rule skipped it only at 60% HP or more); the duel read gives none, so this is a guard. So the t=494 Huskar leave
+-- above (toDie 7.1) is now no leave and no lift in lane (unless a second enemy hero is within 1600: lane-outnumbered);
+-- after 10:00 such a read still lifts to 0.96.
 -- s: { verdict, why, now, untilAt, highUntil, hp, toKill, toDie (the leave read's; nil when unknown) }. Returns desire
 -- (nil: no lift), the new untilAt, the new highUntil.
 DuelRules.LEAVE_KEEP = 3
@@ -288,7 +304,7 @@ function DuelRules.LeaveLift(s)
 		return nil, nil, nil
 	end
 	if s.verdict == "leave" then
-		if s.why == "team-dying" or s.why == "lane-dying" or s.why == "lane-low" then
+		if s.why == "team-dying" or s.why == "lane-dying" or s.why == "lane-low" or s.why == "lane-outnumbered" then
 			untilAt = s.now + DuelRules.LEAVE_KEEP
 			highUntil = untilAt
 		elseif (s.now or 0) < DuelRules.LANING_SECONDS then
@@ -467,8 +483,26 @@ function DuelRules.Read(bot)
 		return bot:GetActiveMode()
 	end)
 	local laneBy = DuelRules.InLane(now, okMode and botMode or nil)
+	-- In the laning stage: the other enemy heroes within LANE_SECOND_RADIUS (the second laner just outside RADIUS;
+	-- game 110, DuelRules.LaneDanger why=lane-outnumbered). Only seen heroes: an unseen one is not listed.
+	local laneOthers = nil
+	if laneBy ~= nil then
+		laneOthers = 0
+		for _, enemy in ipairs(bot:GetNearbyHeroes(DuelRules.LANE_SECOND_RADIUS, true, BOT_MODE_NONE) or {}) do
+			if
+				enemy ~= nil
+				and not enemy:IsNull()
+				and enemy:IsAlive()
+				and not enemy:IsIllusion()
+				and not SameHero(enemy, target)
+			then
+				laneOthers = laneOthers + 1
+			end
+		end
+	end
 	local verdict, why, toKill, toDie = DuelRules.Verdict({
 		laning = laneBy ~= nil,
+		laneOthers = laneOthers,
 		enemiesNear = #enemies,
 		towerOnUs = towerOnUs,
 		myHealth = bot:GetHealth(),
@@ -529,7 +563,7 @@ function DuelRules.Read(bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-FIGHT] t=%.0f %s duel-lane-stay target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f lane=%s kept=%s",
+				"[SHy-FIGHT] t=%.0f %s duel-lane-stay target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f lane=%s kept=%s others=%d",
 				now,
 				Short(bot),
 				Short(target),
@@ -538,7 +572,8 @@ function DuelRules.Read(bot)
 				toKill or -1,
 				toDie or -1,
 				laneBy or "-",
-				tostring(kept or "-")
+				tostring(kept or "-"),
+				laneOthers or 0
 			)
 		)
 	end
@@ -564,7 +599,7 @@ function DuelRules.Read(bot)
 			pcall(
 				print,
 				string.format(
-					"[SHy-FIGHT] t=%.0f %s duel-%s why=%s target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d prev=%s revisit=%s lift=%s",
+					"[SHy-FIGHT] t=%.0f %s duel-%s why=%s target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d prev=%s revisit=%s lift=%s others=%s",
 					now,
 					Short(bot),
 					kept,
@@ -578,7 +613,8 @@ function DuelRules.Read(bot)
 					idle,
 					prevHeld ~= nil and tostring(prevHeld.verdict) or "-",
 					revisit or "-",
-					leaveLift and string.format("%.2f", leaveLift) or "-"
+					leaveLift and string.format("%.2f", leaveLift) or "-",
+					laneOthers ~= nil and tostring(laneOthers) or "-"
 				)
 			)
 		end

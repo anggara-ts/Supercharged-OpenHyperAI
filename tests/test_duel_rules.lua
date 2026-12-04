@@ -242,6 +242,48 @@ T.test("duel: in the laning stage a lost read is a leave only in real danger (ga
 	T.ok(string.find(src, "laning = laneBy ~= nil", 1, true) ~= nil, "Read passes the laning stage")
 end)
 
+T.test("duel: a lost lane read under half HP with a second enemy hero within 1600 is a leave (game 110)", function()
+	local R = rules()
+	local function laneRead(hp, toKill, toDie, others)
+		return R.Verdict({
+			enemiesNear = 1,
+			myHealth = toDie * 100,
+			enemyHealth = toKill * 100,
+			myDps = 100,
+			enemyDps = 100,
+			hp = hp,
+			laning = true,
+			laneOthers = others,
+		})
+	end
+	-- Game 110 Huskar: t=354 (Dark Willow 1549 away, dead at 5:58) and t=495 (dead at 8:18).
+	for _, read in ipairs({ { 354, 0.40, 15.8, 8.2 }, { 495, 0.49, 18.9, 10.4 } }) do
+		local verdict, why = laneRead(read[2], read[3], read[4], 1)
+		T.eq(verdict, "leave", "t=" .. read[1] .. ": leave with a second enemy hero near")
+		T.eq(why, "lane-outnumbered", "t=" .. read[1])
+		-- The same read with no second hero near stays a lane trade (game 106 decision).
+		T.eq(select(2, laneRead(read[2], read[3], read[4], 0)), "lane-trade", "t=" .. read[1] .. " alone")
+		T.eq(select(2, laneRead(read[2], read[3], read[4], nil)), "lane-trade", "t=" .. read[1] .. " not counted")
+	end
+	-- At half HP or more a second hero near is still a lane trade.
+	T.eq(select(2, laneRead(0.55, 18.9, 10.4, 2)), "lane-trade", "55% HP")
+	-- A won read is not touched.
+	T.eq((laneRead(0.45, 3, 20, 1)), "take", "a won read is a take")
+	-- The older dangers come first.
+	T.eq(R.LaneDanger(0.45, 4, 1), "lane-dying")
+	T.eq(R.LaneDanger(0.25, 9, 1), "lane-low")
+	T.eq(R.LaneDanger(0.45, 9, 1), "lane-outnumbered")
+	T.eq(R.LaneDanger(0.45, 9, 0), nil)
+	-- Lifted over Valve's attack 0.95 for its whole 3s, like the other lane dangers.
+	local d, untilAt, highUntil = R.LeaveLift({ verdict = "leave", why = "lane-outnumbered", now = 354, hp = 0.40 })
+	T.eq(d, 0.96, "lane-outnumbered: over attack")
+	d = R.LeaveLift({ verdict = nil, now = 356, untilAt = untilAt, highUntil = highUntil, hp = 0.45 })
+	T.eq(d, 0.96, "kept two seconds later")
+	local src = T.read("bots/lib/systems/duel_rules.lua")
+	T.ok(string.find(src, "laneOthers = laneOthers", 1, true) ~= nil, "Read passes the count")
+	T.ok(string.find(src, "kept=%s others=%d", 1, true) ~= nil, "lane-stay line logs others=")
+end)
+
 T.test("duel: only fighting allies count (game 101, Sniper last-hitting at t=137)", function()
 	local R = rules()
 	T.eq(R.AllyFights(BOT_MODE_LANING, false), false, "laning, not hitting the target")

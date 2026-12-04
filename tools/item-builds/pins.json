@@ -22,6 +22,7 @@
 		{"hero":"tinker","pos":[2],"next":["item_bottle"],"require":["item_bottle"],"forbid":["item_circlet"],"reason":"#38 (PR #115): mid Tinker starts without Circlets and buys Bottle next"},
 		{"hero":"marci","pos":[2],"forbid":["item_armlet"],"reason":"#38 (PR #246): pos 2 shares her pos 1 sell pairs, where Abyssal Blade sells Armlet (hero_marci.lua sRoleSellList); the 7.42 data buys Armlet after Abyssal Blade (minute 41), so it would be sold at once. generate.js does not read per-role sell tables"},
 		{"hero":"spectre","pos":[1],"require":["item_manta"],"reason":"#9: her sell pair (Manta Style sells the Quelling Blade) is triggered by an item her carry list buys"},
+		{"hero":"huskar","require":["item_boots"],"before":[["item_boots","item_armlet"]],"reason":"#330 (game 110 review): Boots of Speed before the Armlet; with Armlet first Huskar's first boots came at 20-26 min in games 106-110 (every other hero had boots by 16:00)"},
 		{"hero":"lone_druid","keep":true,"reason":"the live list is the hero-and-bear block (two inventories); the data mixes what both carry"}
 	],
 	"comment_inside": ["weaver:1"]
