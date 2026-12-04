@@ -268,13 +268,13 @@ function ShadowRealmRules.EarlyDrop(released, since, duration)
 	return released == nil and since < (duration or ShadowRealmRules.DURATION) - 0.3
 end
 
--- The realm's time is up (since past the duration) and she still reads as alive. Hold this one think before
--- printing release=- (#203, game 092 t=2074: held=5.23 release=- on the tick she died; the death count moves
--- after the think, and her think does not run while dead, so the next think says release=died). An earlier
--- reason (the hit, a mode change) or an early modifier drop ends now. alreadyHeld: this wait already happened.
--- Returns true to keep the record open.
-function ShadowRealmRules.HoldRanOut(released, alreadyHeld, ranOut, earlyDrop)
-	if earlyDrop or not ranOut or released ~= nil or alreadyHeld then
+-- The realm's time is up and she still reads as alive. Hold this one think before printing release=- (#203, game
+-- 092 t=2074: held=5.23 release=- on the tick she died; the death count moves after the think, and her think does
+-- not run while dead, so the next think says release=died). ended: since past the duration, or the modifier gone at
+-- its natural end (not an early drop). An earlier reason (the hit, a mode change) or an early modifier drop ends
+-- now. alreadyHeld: this wait already happened. Returns true to keep the record open.
+function ShadowRealmRules.HoldRanOut(released, alreadyHeld, ended, earlyDrop)
+	if earlyDrop or not ended or released ~= nil or alreadyHeld then
 		return false
 	end
 	return true

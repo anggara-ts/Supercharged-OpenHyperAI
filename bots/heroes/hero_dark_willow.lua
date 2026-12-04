@@ -1400,14 +1400,14 @@ function X.ShadowRealmTick()
 				bot:GetLastAttackTime() ~= realm.lastAttack and "yes" or "no"
 			)
 		end
-		-- The duration elapsed while she still reads as alive. Hold this think: a death on it is
-		-- counted after the think (game 092 t=2074, held=5.23 release=-). The next think, or the
-		-- respawn, says release=died. One line, the existing shadow-realm end line.
-		-- An attack realm runs this tick twice in one frame. The hold counts only on a later frame.
+		-- The realm reached its end (the duration elapsed, or the modifier dropped at its natural end) while she
+		-- still reads as alive. Hold this think: a death on it is counted after the think (game 092 t=2074,
+		-- held=5.23 release=-). The next think, or the respawn, says release=died. One line, the existing
+		-- shadow-realm end line. An attack realm runs this tick twice in one frame. The hold counts only on a
+		-- later frame.
 		local heldAlready = realm.ranOutAt ~= nil and DotaTime() > realm.ranOutAt
-		if ShadowRealmRules.HoldRanOut(realm.released, heldAlready, ranOut, early) then
+		if ShadowRealmRules.HoldRanOut(realm.released, heldAlready, ranOut or modifierGone, early) then
 			realm.ranOutAt = DotaTime()
-			realm.ranOut = true
 			return false
 		end
 		X.EndShadowRealm(realm, since)
@@ -1540,7 +1540,8 @@ bot._attackHold = function()
 		return true
 	end
 	realm = bot._dwRealm
-	return realm ~= nil and realm.released == nil
+	-- The realm's last-tick hold (ShadowRealmRules.HoldRanOut) gave no order: the attack mode gives its own.
+	return realm ~= nil and realm.released == nil and realm.ranOutAt == nil
 end
 -- The escape realm's hold (bot._castHoldUntil): the item think calls this in place of its own steps, so only the
 -- realm tick and her spells run (X.SkillsComplement starts with the tick).

@@ -219,6 +219,54 @@ T.test("dark willow: dying on the realm's last tick says release=died (#203, gam
 	T.ok(string.find(line, "release=-", 1, true) == nil, line)
 end)
 
+-- Cursor review (#203 tracker item 136): the modifier drops at its natural end (5.0s, inside the 0.3s early-drop
+-- margin) a tick before the ran-out time; she dies on that tick. The hold covers this end too.
+T.test("dark willow: the realm modifier ending on the tick she dies says release=died", function()
+	local bot, X = realmBot()
+	local inRealm = true
+	bot.HasModifier = function(_, name)
+		return inRealm and name == "modifier_dark_willow_shadow_realm_buff"
+	end
+	X.StartShadowRealm("retreat", nil, "cornered")
+	T.stub.time = 104.9
+	X.ShadowRealmTick()
+	T.ok(bot._dwRealm ~= nil and bot._dwRealm.modSeen ~= nil, "in the realm")
+	inRealm = false
+	T.stub.time = 105.0
+	X.ShadowRealmTick()
+	T.ok(bot._dwRealm ~= nil, "the natural modifier end does not close the record on this tick")
+	bot._alive = false
+	T.stub.time = 105.05
+	X.ShadowRealmTick()
+	T.eq(bot._dwRealm, nil, "ended once the death is visible")
+	local line = T.stub.printed[#T.stub.printed] or ""
+	T.ok(string.find(line, "release=died", 1, true) ~= nil, line)
+	T.ok(string.find(line, "release=-", 1, true) == nil, line)
+end)
+
+-- f3557b7f: an attack realm runs the tick twice in one frame (the hero think and the attack mode's hold); the
+-- ran-out hold counts only on a later frame, and the held frame gives the attack mode back its own order.
+T.test("dark willow: two realm ticks in one frame keep the ran-out hold", function()
+	local bot, X = realmBot()
+	bot.GetActiveMode = function()
+		return BOT_MODE_ATTACK
+	end
+	local target = T.stub.teams[TEAM_DIRE][1]
+	target._loc = bot._loc + Vector(700, 0, 0)
+	X.StartShadowRealm("attack", target)
+	T.stub.time = 105.23
+	X.ShadowRealmTick()
+	T.ok(bot._dwRealm ~= nil, "the ran-out tick holds the record")
+	T.eq(bot._attackHold(), false, "the held frame gave no order: the attack mode attacks")
+	T.ok(bot._dwRealm ~= nil, "the second tick in the same frame does not end it")
+	T.stub.time = 105.27
+	X.ShadowRealmTick()
+	T.eq(bot._dwRealm, nil, "the next frame ends it")
+	local line = T.stub.printed[#T.stub.printed] or ""
+	T.ok(string.find(line, "shadow-realm why=attack", 1, true) ~= nil, line)
+	T.ok(string.find(line, "release=-", 1, true) ~= nil, line)
+end)
+
 T.test("shadow realm: when to cast (game 069, #48)", function()
 	local R = load()
 	-- Attack realm: under 60% HP or more enemy heroes within 1200 than our heroes (her included).
