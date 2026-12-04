@@ -157,6 +157,12 @@ function BrambleProbe.Tick(bot)
 			end
 		end
 	end
+	-- Where he stood when the latest maze was reported (the first think that sees it, within a frame of the cast
+	-- callback): the rooted line's startDist= tells a bot the maze landed on (under 500) from one that walked in.
+	if latest ~= nil and bot._brambleStartCastAt ~= latest.at then
+		bot._brambleStartCastAt = latest.at
+		bot._brambleStartDist = GetUnitToLocationDistance(bot, latest.location)
+	end
 	if latest ~= nil and now >= (bot._brambleRootLogAt or -999) then
 		local okMod, rooted = pcall(function()
 			return bot:HasModifier(BrambleProbe.MODIFIER)
@@ -166,7 +172,7 @@ function BrambleProbe.Tick(bot)
 			pcall(
 				print,
 				string.format(
-					"[SHy-BRAMBLE] t=%.1f %s rooted caster=%s castDist=%.0f age=%.1f hp=%.2f phase=%s avoided=%s mode=%d",
+					"[SHy-BRAMBLE] t=%.1f %s rooted caster=%s castDist=%.0f age=%.1f hp=%.2f phase=%s startDist=%.0f stepped=%s mode=%d",
 					now,
 					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 					latest.caster,
@@ -175,6 +181,7 @@ function BrambleProbe.Tick(bot)
 					bot:GetHealth() / math.max(1, bot:GetMaxHealth()),
 					-- cast: the maze landed on him (age under 1s); walk-in: he moved onto a grown bramble.
 					MazeAvoidRules.RootPhase(now - latest.at),
+					bot._brambleStartDist or -1,
 					-- maze_avoid.lua stepped him away from this maze before the root.
 					bot._mazeAvoidCastAt == latest.at and "yes" or "no",
 					bot:GetActiveMode()

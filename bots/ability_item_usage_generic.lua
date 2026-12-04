@@ -11922,7 +11922,7 @@ function ItemUsageThink()
 			bot._mazeAvoidErr = true
 			pcall(
 				print,
-				string.format("[SHy-BRAMBLE] t=%.0f %s avoid error=%s", DotaTime(), botName, tostring(mazeStep))
+				string.format("[SHy-BRAMBLE] t=%.0f %s step-out-error err=%s", DotaTime(), botName, tostring(mazeStep))
 			)
 		elseif okM and mazeStep then
 			_perfDone()

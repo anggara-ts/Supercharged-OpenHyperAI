@@ -122,7 +122,7 @@ T.test("maze avoid: a laning bot walking into a maze steps out, once logged", fu
 	local function avoidLines()
 		local n = 0
 		for _, line in ipairs(Stub.printed) do
-			if string.find(line, "[SHy-BRAMBLE]", 1, true) and string.find(line, " avoid ", 1, true) then
+			if string.find(line, "[SHy-BRAMBLE]", 1, true) and string.find(line, " step-out ", 1, true) then
 				n = n + 1
 			end
 		end

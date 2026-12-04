@@ -12,8 +12,8 @@
 --   retreat  out and around, turned toward the fountain side; items still run after it.
 -- A bot that stands still or walks away from the spot is left alone, and so is one deeper inside (the maze landed on
 -- him): where the brambles stand inside the 500 area is not in the game data, so no exit path is guessed.
--- [SHy-BRAMBLE] t= <hero> avoid mode= caster= age= dist= to= hp=, once per maze and bot (the rooted line's
--- avoided=yes/no says whether a stepped-away bot was still caught by that maze).
+-- [SHy-BRAMBLE] t= <hero> step-out kind=laning|retreat caster= age= dist= to= hp=, once per maze and bot (the rooted
+-- line's stepped=yes/no says whether a stepped-out bot was still caught by that maze).
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local BrambleProbe = require(GetScriptDirectory() .. "/lib/systems/bramble_probe")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/maze_avoid_rules")
@@ -40,6 +40,9 @@ local function CanStep(bot)
 		and not bot:IsRooted()
 		and not bot:IsStunned()
 		and not bot:IsChanneling()
+		-- A move order would cancel a spell in its cast point (an escape or a stun on the way home).
+		and not bot:IsUsingAbility()
+		and not bot:IsCastingAbility()
 		and not bot:IsMagicImmune()
 end
 
@@ -47,7 +50,7 @@ local function Log(bot, kind, maze, dist, toX, toY)
 	pcall(
 		print,
 		string.format(
-			"[SHy-BRAMBLE] t=%.1f %s avoid mode=%s caster=%s age=%.1f dist=%.0f to=%.0f,%.0f hp=%.2f",
+			"[SHy-BRAMBLE] t=%.1f %s step-out kind=%s caster=%s age=%.1f dist=%.0f to=%.0f,%.0f hp=%.2f",
 			DotaTime(),
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 			kind,
