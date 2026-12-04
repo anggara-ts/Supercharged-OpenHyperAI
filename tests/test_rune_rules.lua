@@ -197,6 +197,22 @@ T.test("rune rules: a takeover claims the rune for the team", function()
 	T.eq(claim.untilAt, 2424 + R.PASS_TAKE_FOR, "renewed while in the rune mode")
 end)
 
+T.test(
+	"rune rules: a Roshan-call skip hands the claim only to an ally who will take it (cursor review #190)",
+	function()
+		local R = load()
+		-- Game 092, 28:14: Shadow Fiend 139 from the rune in the Roshan call takes it (the near take).
+		T.eq(R.RoshanClaimHandOver(139, false), true, "within ROSHAN_NEAR: the near take")
+		T.eq(R.RoshanClaimHandOver(R.ROSHAN_NEAR, false), true, "at ROSHAN_NEAR")
+		T.eq(R.RoshanClaimHandOver(800, true), true, "in the rune mode: he is going")
+		T.eq(R.RoshanClaimHandOver(800, false), false, "in the call beyond 300: he never takes it, no claim for him")
+		T.eq(R.RoshanClaimHandOver(nil, false), false, "no distance")
+		-- Without the hand-over the old claim lapses and a third bot is free to take the rune.
+		local claim = R.NextClaim(nil, "furion", 1694, false)
+		T.eq(R.ClaimedByOther(claim, "lion", 1694 + R.PASS_TAKE_FOR + 0.1), false, "lapsed: Lion may take it")
+	end
+)
+
 T.test("rune rules: XP gained from the XP still needed and the level", function()
 	local R = load()
 	local gain, leveled = R.XpGain(800, 10, 500, 10)

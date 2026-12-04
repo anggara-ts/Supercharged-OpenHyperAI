@@ -313,6 +313,13 @@ end
 function RuneRules.TakeDuringRoshan(dist, power)
 	return power == true and dist ~= nil and dist <= RuneRules.ROSHAN_NEAR
 end
+-- A bot in the Roshan call that leaves a rune (why=roshan) hands the team's claim to the closer ally only when that
+-- ally will take it: he is in the rune mode, or within ROSHAN_NEAR of it (the near take wins over the call). A closer
+-- ally in the call beyond ROSHAN_NEAR leaves it too; a claim re-made for him every PASS_TAKE_FOR kept a third bot,
+-- not on the call, off the rune as claimed:<ally> (cursor review of #190). closerDist: his distance to the rune.
+function RuneRules.RoshanClaimHandOver(closerDist, closerInRuneMode)
+	return closerInRuneMode == true or (closerDist ~= nil and closerDist <= RuneRules.ROSHAN_NEAR)
+end
 -- What counts as a power rune for the Roshan take (game 099, 30:34: the power rune at the top river spot read type -1
 -- while it was up and in vision, so the typed check said no and nobody within 300 took it; Spirit Breaker took it 16s
 -- later as a leftover). typedPower: GetRuneType names a power rune. riverSpot: the id is RUNE_POWERUP_1/2. available:

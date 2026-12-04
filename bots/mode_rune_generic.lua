@@ -180,7 +180,7 @@ local function ModeTag(mode)
 end
 -- One line per rune spawn when a Roshan call would have kept this bot off a power rune it is about a
 -- second from, and it takes the rune anyway (game 092, [SHy-RUNE] why=near).
-local function LogRoshanNearTake(id, dist)
+function RuneMode.LogRoshanNearTake(id, dist)
 	local logKey = id .. ":" .. math.floor(DotaTime() / RuneCycle(id))
 	if bot._passNearKey == logKey then
 		return
@@ -1717,7 +1717,7 @@ function GetDesireRaw()
 		if nearDesire ~= nil then
 			takeDesire = math.max(takeDesire, nearDesire)
 			bot._roshNearTake = nearLatch
-			LogRoshanNearTake(runeId, runeDist)
+			RuneMode.LogRoshanNearTake(runeId, runeDist)
 		end
 		-- The passing grab's desire carries into the last 400 (RuneRules.GrantTake, game 099 Spirit Breaker), unless
 		-- the bot is low or a hero hits it (the passing grab's own exits).
@@ -1806,6 +1806,7 @@ function GetDesireRaw()
 					local claimKey = GetTeam() .. ":" .. id
 					local claim = RuneRules.passClaims[claimKey]
 					local skipWhy = nil
+					local handOver = "-"
 					if RuneRules.ClaimedByOther(claim, bot, DotaTime()) and claim.holder:IsAlive() then
 						local holderDist = GetUnitToLocationDistance(claim.holder, loc)
 						local holderName = (string.gsub(claim.holder:GetUnitName(), "npc_dota_hero_", ""))
@@ -1842,13 +1843,18 @@ function GetDesireRaw()
 						-- A takeover loses to a running Roshan call (game 069 40:18-40:22: 0.97 never won over the
 						-- Roshan mode), unless the power rune is about a second away. The claim passes to the
 						-- nearest ally: game 092, Furion kept it at 828 and Shadow Fiend left it as claimed:furion.
+						-- Only to an ally that will take it (RuneRules.RoshanClaimHandOver): a closer ally in the
+						-- call beyond ROSHAN_NEAR never does, and a claim renewed for him every 3s kept a third bot
+						-- off the rune (cursor review of #190).
 						skipWhy = "roshan"
-						RuneRules.passClaims[claimKey] = RuneRules.NextClaim(
-							RuneRules.passClaims[claimKey],
-							closer,
-							DotaTime(),
-							closer:GetActiveMode() == BOT_MODE_RUNE
-						)
+						local closerInRune = closer:GetActiveMode() == BOT_MODE_RUNE
+						if RuneRules.RoshanClaimHandOver(closerDist, closerInRune) then
+							handOver = "yes"
+							RuneRules.passClaims[claimKey] =
+								RuneRules.NextClaim(RuneRules.passClaims[claimKey], closer, DotaTime(), closerInRune)
+						else
+							handOver = "no"
+						end
 					end
 					if skipWhy ~= nil and not yield then
 						local skipKey = id .. ":" .. skipWhy .. ":" .. math.floor(DotaTime() / RuneCycle(id))
@@ -1857,7 +1863,7 @@ function GetDesireRaw()
 							pcall(
 								print,
 								string.format(
-									"[SHy-RUNE] t=%.0f %s passing-take-skip spot=%d type=%s dist=%d why=%s closer=%s mode=%s",
+									"[SHy-RUNE] t=%.0f %s passing-take-skip spot=%d type=%s dist=%d why=%s closer=%s mode=%s handover=%s",
 									DotaTime(),
 									(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 									id,
@@ -1865,7 +1871,8 @@ function GetDesireRaw()
 									mine,
 									skipWhy,
 									closer ~= nil and (string.gsub(closer:GetUnitName(), "npc_dota_hero_", "")) or "-",
-									ModeTag(bot:GetActiveMode())
+									ModeTag(bot:GetActiveMode()),
+									handOver
 								)
 							)
 						end
@@ -1908,7 +1915,7 @@ function GetDesireRaw()
 						if nearDesire ~= nil then
 							passDesire = math.max(passDesire, nearDesire)
 							bot._roshNearTake = nearLatch
-							LogRoshanNearTake(id, mine)
+							RuneMode.LogRoshanNearTake(id, mine)
 						end
 						-- Taking it over from a closer ally: the picker rules (IsTheClosestAlly, so PickerSpot and
 						-- BackUpPicker in Think) treat this bot as the picker for a few seconds, or it would hold the
