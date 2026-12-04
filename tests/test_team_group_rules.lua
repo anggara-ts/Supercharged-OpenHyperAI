@@ -1,0 +1,321 @@
+-- bots/lib/systems/team_group_rules.lua: a team that does not walk into a grouped enemy one bot at a time (#303).
+local T = ...
+
+local function rules()
+	T.stub.reset({ hero = "npc_dota_hero_lion" })
+	return require(GetScriptDirectory() .. "/lib/systems/team_group_rules")
+end
+
+T.test("present: a human counts only within the radius, a bot within the radius asked about", function()
+	local R = rules()
+	T.eq(R.IsPresent(true, 1000), true, "human at 1000")
+	T.eq(R.IsPresent(true, 1600), true, "human at the radius")
+	T.eq(R.IsPresent(true, 3000), false, "human at 3000")
+	-- The defend desire asks about 2500: a bot there counts, a human there does not.
+	T.eq(R.IsPresent(false, 2400, 2500), true, "bot at 2400 of 2500")
+	T.eq(R.IsPresent(true, 2400, 2500), false, "human at 2400 of 2500")
+	T.eq(R.IsPresent(false, nil), false, "no distance")
+end)
+
+T.test("present: a human far away is counted out, and counted as far", function()
+	local R = rules()
+	local present, near, far = R.Count({
+		{ human = false, dist = 500 },
+		{ human = false, dist = 2200 },
+		{ human = true, dist = 2800 },
+		{ human = false, dist = 900 },
+	}, 2500)
+	T.eq(present, 3, "three present")
+	T.eq(near, 0, "no human near")
+	T.eq(far, 1, "one human far")
+	present, near, far = R.Count({ { human = true, dist = 800 }, { human = false, dist = 100 } }, 1600)
+	T.eq(present, 2, "both present")
+	T.eq(near, 1, "the human is near")
+	T.eq(far, 0, "none far")
+end)
+
+T.test("followers needed: enemies minus one, at least two, one less once committed", function()
+	local R = rules()
+	T.eq(R.FollowersNeeded(5), 4, "5 enemies")
+	T.eq(R.FollowersNeeded(4), 3, "4 enemies")
+	T.eq(R.FollowersNeeded(3), 2, "3 enemies")
+	T.eq(R.FollowersNeeded(2), 2, "never under the minimum")
+	T.eq(R.FollowersNeeded(5, true), 3, "committed")
+	T.eq(R.FollowersNeeded(3, true), 2, "committed, at the minimum")
+end)
+
+local function decide(R, over)
+	local s = { enemies = 5, present = 2, grouped = 1, towerHp = 0.9, stronger = false, committed = false }
+	for k, v in pairs(over or {}) do
+		s[k] = v
+	end
+	return R.LaneDecision(s)
+end
+
+T.test("lane decision: under three enemy heroes the old lane rules decide", function()
+	local R = rules()
+	local action, why = decide(R, { enemies = 2 })
+	T.eq(action, nil, "no group rule")
+	T.eq(why, "small")
+	action = decide(R, { enemies = 1, present = 1 })
+	T.eq(action, nil, "one enemy")
+end)
+
+T.test("lane decision: game 087 shape, 5 enemies and two of ours at the tower: hold", function()
+	local R = rules()
+	local action, why, need = decide(R, { enemies = 5, present = 2, grouped = 1 })
+	T.eq(action, "hold", "hold")
+	T.eq(why, "far-hold", "five enemies and too few of us: the far hold")
+	T.eq(need, 4, "needs four to follow")
+	action, why = decide(R, { enemies = 3, present = 1, grouped = 1 })
+	T.eq(action, "hold", "hold against three")
+	T.eq(why, "outnumbered", "three enemies: the near hold")
+	-- Five of ours at the tower but spread: wait for them to group.
+	action, why = decide(R, { enemies = 5, present = 5, grouped = 2 })
+	T.eq(action, "hold", "hold while spread")
+	T.eq(why, "waiting-for-group")
+end)
+
+T.test("lane decision: initiate with allies grouped that can follow up", function()
+	local R = rules()
+	local action, why = decide(R, { enemies = 5, present = 4, grouped = 4 })
+	T.eq(action, "initiate", "four grouped against five")
+	T.eq(why, "allies-grouped")
+	action = decide(R, { enemies = 5, present = 4, grouped = 3 })
+	T.eq(action, "hold", "three grouped against five is one short")
+	action = decide(R, { enemies = 3, present = 2, grouped = 2 })
+	T.eq(action, "initiate", "two grouped against three")
+end)
+
+T.test("lane decision: a tower about to fall, a fight that reads as ours, a human's order: go in", function()
+	local R = rules()
+	local action, why = decide(R, { towerHp = 0.3 })
+	T.eq(action, "initiate", "tower under 35%")
+	T.eq(why, "tower-falling")
+	action = decide(R, { towerHp = 0.5 })
+	T.eq(action, "hold", "tower at 50% holds")
+	action, why = decide(R, { stronger = true, grouped = 3 })
+	T.eq(action, "initiate", "stronger with three grouped against five")
+	T.eq(why, "stronger")
+	action, why = decide(R, { order = true })
+	T.eq(action, "initiate", "order")
+	T.eq(why, "order")
+	-- An order does not change the small-fight rules: the old code decides.
+	action = decide(R, { enemies = 2, order = true })
+	T.eq(action, nil, "order against two")
+end)
+
+T.test("lane decision: a fight that started stays started with one ally fewer", function()
+	local R = rules()
+	local action = decide(R, { enemies = 5, present = 3, grouped = 3, committed = false })
+	T.eq(action, "hold", "not committed: three of five holds")
+	action = decide(R, { enemies = 5, present = 3, grouped = 3, committed = true })
+	T.eq(action, "initiate", "committed: three of five stays in")
+end)
+
+T.test("chip: the nearest enemy within reach, never one out of reach", function()
+	local R = rules()
+	T.eq(R.ChipReach(600), 700, "a 600 range reaches the minimum")
+	T.eq(R.ChipReach(150), 700, "melee holds at the minimum")
+	T.eq(R.ChipReach(800), 900, "an 800 range adds the buffer")
+	local near = { unit = "a", dist = 650 }
+	local far = { unit = "b", dist = 720 }
+	T.eq(R.ChipTarget({ far, near }, 700), near, "the nearest within reach")
+	T.eq(R.ChipTarget({ far }, 700), nil, "none within reach: no move to reach one")
+	T.eq(R.ChipTarget({}, 700), nil, "empty")
+	T.eq(R.ChipTarget(nil, 700), nil, "nil list")
+end)
+
+T.test("pressed: an enemy under the danger radius means step back", function()
+	local R = rules()
+	T.eq(R.IsPressed(500), true, "500")
+	T.eq(R.IsPressed(600), false, "at the radius")
+	T.eq(R.IsPressed(nil), false, "no enemy")
+end)
+
+T.test("push lane cost: a human core weighs the same as a bot core; a support still weighs 1.5", function()
+	local R = rules()
+	T.eq(R.LaneCostWeight(true), 1, "core, human or bot")
+	T.eq(R.LaneCostWeight(false), 1.5, "support")
+end)
+
+T.test("cohesion boosts: any team with a bot, a human on either team or not", function()
+	local R = rules()
+	T.eq(R.CohesionBoosts(5), true, "five bots")
+	T.eq(R.CohesionBoosts(4), true, "four bots and a human")
+	T.eq(R.CohesionBoosts(0), false, "no bot")
+	T.eq(R.CohesionBoosts(nil), false, "unknown")
+end)
+
+T.test("log: one structured line, repeated at most every few seconds while the reason holds", function()
+	local R = rules()
+	local line = R.Format(1234.4, "lion", "hold", {
+		{ "lane", "mid" },
+		{ "enemies", 5 },
+		{ "tower_hp", 0.456 },
+		{ "why", "outnumbered" },
+	})
+	T.eq(line, "[SHy-DEFEND] t=1234 lion lane-hold lane=mid enemies=5 tower_hp=0.46 why=outnumbered")
+	local state = {}
+	T.eq(R.ShouldLog(state, "outnumbered", 100), true, "first")
+	T.eq(R.ShouldLog(state, "outnumbered", 102), false, "same reason, 2s later")
+	T.eq(R.ShouldLog(state, "waiting-for-group", 102), true, "the reason changed")
+	T.eq(R.ShouldLog(state, "waiting-for-group", 108), true, "5s later")
+end)
+
+T.test("registered on Fu, and the ability script is untouched", function()
+	local fu = T.read("bots/lib/func_utils.lua")
+	T.ok(string.find(fu, "Fu.TeamGroup = require", 1, true) ~= nil, "Fu.TeamGroup")
+	local ability = T.read("bots/ability_item_usage_generic.lua")
+	T.ok(string.find(ability, "team_group_rules", 1, true) == nil, "ability script untouched")
+end)
+
+T.test("stronger: needs grouped allies, one fewer than an even initiate, never one or two against five", function()
+	local R = rules()
+	T.eq(R.StrongerNeeded(5), 3, "five enemies")
+	T.eq(R.StrongerNeeded(4), 2, "four enemies")
+	T.eq(R.StrongerNeeded(3), 2, "three enemies: at least two")
+	-- Live game 56070de, 20:00: Dark Willow alone (present=1 grouped=1) against five, stronger=true.
+	local action, why = decide(R, { enemies = 5, present = 1, grouped = 1, stronger = true })
+	T.eq(action, "hold", "alone against five holds")
+	T.eq(why, "far-hold")
+	action = decide(R, { enemies = 5, present = 2, grouped = 2, stronger = true })
+	T.eq(action, "hold", "two against five holds")
+	-- 19:54: Sniper alone against three (enemies=3 present=0 grouped=1), stronger=true.
+	action, why = decide(R, { enemies = 3, present = 0, grouped = 1, stronger = true })
+	T.eq(action, "hold", "alone against three holds")
+	T.eq(why, "outnumbered")
+	action, why = decide(R, { enemies = 3, present = 2, grouped = 2, stronger = true })
+	T.eq(action, "initiate", "two against three on stronger")
+	T.eq(why, "stronger", "stronger is asked before allies-grouped")
+	action, why = decide(R, { enemies = 4, present = 2, grouped = 2, stronger = true })
+	T.eq(action, "initiate", "two against four on stronger")
+	T.eq(why, "stronger")
+	-- Committed lowers the even need, not the stronger need: two against five stays out.
+	action = decide(R, { enemies = 5, present = 2, grouped = 2, stronger = true, committed = true })
+	T.eq(action, "hold", "committed, two against five")
+	action, why = decide(R, { enemies = 5, present = 3, grouped = 3, stronger = true, committed = true })
+	T.eq(action, "initiate", "committed, three against five")
+end)
+
+T.test("far hold: 4+ enemies and too few of us there wait 1500 back; otherwise 700", function()
+	local R = rules()
+	local action, why = decide(R, { enemies = 4, present = 2, grouped = 1 })
+	T.eq(action, "hold")
+	T.eq(why, "far-hold", "four enemies, two of three needed")
+	action, why = decide(R, { enemies = 4, present = 3, grouped = 2 })
+	T.eq(action, "hold")
+	T.eq(why, "waiting-for-group", "enough of us there, spread: the near hold")
+	action, why = decide(R, { enemies = 3, present = 1, grouped = 1 })
+	T.eq(why, "outnumbered", "three enemies: the near hold")
+	T.eq(R.HoldBehind("far-hold"), 1500, "far hold distance")
+	T.eq(R.HoldBehind("outnumbered"), 700, "near hold distance")
+	T.eq(R.HoldBehind("waiting-for-group"), 700, "waiting distance")
+	T.ok(R.FAR_HOLD_BEHIND > R.HOLD_BEHIND, "the far hold is further back")
+end)
+
+T.test(
+	"chip act: right-click only from behind the tower at the hold point with the target in range, never a chase",
+	function()
+		local R = rules()
+		T.eq(R.IsBehind(5000, 5600), true, "closer to the fountain than the tower")
+		T.eq(R.IsBehind(5800, 5600), false, "in front of the tower")
+		T.eq(R.IsBehind(nil, 5600), false, "unknown")
+		-- Live game 56070de, 19:59: Sniper in front of the mid T2, Zeus at 765 with a 710 range: walk back, no attack.
+		local act, why = R.ChipAct({ behind = false, toHold = 1414, targetDist = 765, attackRange = 710 })
+		T.eq(act, "back", "in front walks back")
+		T.eq(why, "front")
+		act = R.ChipAct({ behind = false, toHold = 0, targetDist = 300, attackRange = 710 })
+		T.eq(act, "back", "in front walks back even with the target in range")
+		act, why = R.ChipAct({ behind = true, toHold = 500, targetDist = 600, attackRange = 710 })
+		T.eq(act, "back", "off the hold point walks back")
+		T.eq(why, "off-hold")
+		act, why = R.ChipAct({ behind = true, toHold = 100, targetDist = 700, attackRange = 710 })
+		T.eq(act, "attack", "behind, at the hold point, in range")
+		T.eq(why, "in-range")
+		act, why = R.ChipAct({ behind = true, toHold = 100, targetDist = 765, attackRange = 710 })
+		T.eq(act, "hold", "out of attack range: stand, the spell rules cast")
+		T.eq(why, "out-of-range")
+	end
+)
+
+-- The enemy group at a tower at (0, 0), our fountain far along +x: the hold point is on +x, the enemy side on -x.
+local routeEnemies = { { x = 0, y = 0 }, { x = 150, y = 120 }, { x = -120, y = -80 } }
+local routeCenter = { x = 10, y = 13 }
+local routeFountain = { x = 10000, y = 0 }
+
+T.test("walk route: from behind the tower straight to the hold point", function()
+	local R = rules()
+	local route, waypoint, blockedBy = R.WalkRoute(
+		{ x = 3000, y = 0 },
+		{ x = 1500, y = 0 },
+		routeEnemies,
+		routeCenter,
+		routeFountain
+	)
+	T.eq(route, "direct", "from the fountain side, far hold")
+	T.eq(waypoint, nil, "no waypoint")
+	T.eq(blockedBy, 0, "nothing on the way")
+	route = R.WalkRoute({ x = 2500, y = 300 }, { x = 700, y = 0 }, routeEnemies, routeCenter, routeFountain)
+	T.eq(route, "direct", "from the fountain side, near hold: the heroes at the tower do not block the end point")
+end)
+
+T.test("walk route: from the enemy side round the group, never through it", function()
+	local R = rules()
+	-- Live game 56070de: Sniper / Dark Willow at 19:5x and the Dire five at 25:2x came in on the enemy side.
+	local route, waypoint, blockedBy, angle = R.WalkRoute(
+		{ x = -3000, y = 0 },
+		{ x = 1500, y = 0 },
+		routeEnemies,
+		routeCenter,
+		routeFountain
+	)
+	T.eq(route, "behind", "the straight walk passes the group")
+	T.eq(blockedBy, 3, "all three on the straight walk")
+	T.eq(angle, 90, "first to the side of the group")
+	T.ok(math.abs(waypoint.y) > 1600 and math.abs(waypoint.x) < 100, "a flank point")
+	T.eq(R.WalkBlockers({ x = -3000, y = 0 }, waypoint, routeEnemies), 0, "the walk to the waypoint is clear")
+	-- From the flank, the next waypoint is nearer our side; from there the hold point is straight.
+	local flankRoute, nextWaypoint, _, nextAngle = R.WalkRoute(
+		{ x = 0, y = 1700 },
+		{ x = 1500, y = 0 },
+		routeEnemies,
+		routeCenter,
+		routeFountain
+	)
+	T.eq(flankRoute, "behind", "from the flank, still round")
+	T.eq(nextAngle, 45, "the waypoint toward our side")
+	T.ok(nextWaypoint.x > 1000 and nextWaypoint.y > 1000, "on the same side")
+	route = R.WalkRoute(nextWaypoint, { x = 1500, y = 0 }, routeEnemies, routeCenter, routeFountain)
+	T.eq(route, "direct", "from there straight to the hold point")
+	-- The near hold point too: from the enemy side, round.
+	route = R.WalkRoute({ x = -3000, y = 0 }, { x = 700, y = 0 }, routeEnemies, routeCenter, routeFountain)
+	T.eq(route, "behind", "near hold from the enemy side")
+end)
+
+T.test("walk route: inside the group with no clear way, keep off it", function()
+	local R = rules()
+	local route, waypoint = R.WalkRoute(
+		{ x = -500, y = 0 },
+		{ x = 1500, y = 0 },
+		routeEnemies,
+		routeCenter,
+		routeFountain
+	)
+	T.eq(route, "stand-off", "no clear way")
+	T.near(
+		math.sqrt((waypoint.x - routeCenter.x) ^ 2 + (waypoint.y - routeCenter.y) ^ 2),
+		R.ROUTE_SIDE,
+		1,
+		"out to the side distance"
+	)
+	T.ok(waypoint.x < -1000, "on its own side")
+end)
+
+T.test("front of the tower: by more than the margin, from our fountain", function()
+	local R = rules()
+	T.eq(R.IsInFront(6100, 5600), true, "500 further than the tower")
+	T.eq(R.IsInFront(5900, 5600), false, "within the margin")
+	T.eq(R.IsInFront(5000, 5600), false, "behind")
+	T.eq(R.IsInFront(nil, 5600), false, "unknown")
+end)

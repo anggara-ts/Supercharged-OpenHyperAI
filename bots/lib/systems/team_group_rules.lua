@@ -1,0 +1,405 @@
+-- Shared bot system: pure rules for a team that must not walk into a grouped enemy one bot at a time (#303), plus a
+-- few thin readers of the bot API. The rules take plain numbers, so tests/test_team_group_rules.lua can pin them with
+-- game values; the readers at the end (PresentAllies, PresentList, Log) are the only code that calls the bot API.
+--
+-- Registered once on Fu (bots/lib/func_utils.lua) as Fu.TeamGroup, so a mode or hero file adds no top-level local.
+--
+-- What the numbers are: choices of the maintainer's review (2026-11-29), not game data. Every one is a field of the
+-- returned table so a test or a later change can read it.
+--   * A human counts as present only within PRESENT_RADIUS (1600, the radius of defend.lua's defendRadius): a human
+--     who farms another lane is not at the tower, and the bots must not count on them.
+--   * A push of GROUP_ENEMIES (3) or more heroes at a T1 / T2 is a grouped push; below that the old lane rules run.
+--   * A bot goes in (initiates) when the allies grouped around it can follow up (FollowersNeeded), or the tower is
+--     about to fall (TOWER_FALLING_HP), or the old rules read the fight as ours (stronger / ancient low) with at least
+--     StrongerNeeded allies grouped (live game 56070de: Dark Willow initiated alone into five on "stronger").
+--   * Until then it holds HOLD_BEHIND units behind the tower on the fountain side (FAR_HOLD_BEHIND against 4+ heroes
+--     with too few of us there), lets its own spell rules cast from there, and right-clicks only a hero already in
+--     attack range while it stands behind the tower at its hold point (ChipAct). It never walks to reach a target.
+local TeamGroupRules = {}
+
+-- A human is present within this distance of the point asked about (units).
+TeamGroupRules.PRESENT_RADIUS = 1600
+-- Enemy heroes at a tower that make it a grouped push.
+TeamGroupRules.GROUP_ENEMIES = 3
+-- Allies this close to a bot count as grouped with it (they can follow up on an initiate).
+TeamGroupRules.FOLLOW_RADIUS = 900
+-- Fewest grouped allies (the bot included) that can start a fight.
+TeamGroupRules.MIN_FOLLOWERS = 2
+-- Grouped allies needed = enemies - INITIATE_SLACK (at least MIN_FOLLOWERS); one less while committed.
+TeamGroupRules.INITIATE_SLACK = 1
+TeamGroupRules.COMMIT_SLACK = 1
+-- A fight started stays started this long, so one death does not flip the team back to holding (#165).
+TeamGroupRules.COMMIT_SECONDS = 6
+-- A T1 / T2 under this HP ratio with a grouped push at it is about to fall: go in. defend.lua gives the lane up under
+-- 0.25 ("tower-low-or-no-tp"), the Glyph saves under 0.36 (glyph_rules.lua TOWER_SAVE_HP).
+TeamGroupRules.TOWER_FALLING_HP = 0.35
+-- Where a holding bot waits: this far behind the tower, toward the fountain.
+TeamGroupRules.HOLD_BEHIND = 700
+-- Against FAR_HOLD_ENEMIES or more heroes with fewer of us at the tower than need, it waits FAR_HOLD_BEHIND back:
+-- out of their initiation range (live game 56070de, 19:59: Sniper and Dark Willow at 700 behind the mid T2 were caught
+-- by all five Dire heroes in a second).
+TeamGroupRules.FAR_HOLD_ENEMIES = 4
+TeamGroupRules.FAR_HOLD_BEHIND = 1500
+-- A holding bot right-clicks a chip target only while this close to its hold point (and behind the tower).
+TeamGroupRules.CHIP_LEASH = 300
+-- The walk to a point behind a T1 / T2 with enemy heroes at it (WalkRoute; live game 56070de: Sniper and Dark Willow at
+-- 19:5x, the Dire five at 25:2x-27:0x came in on the enemy side of the tower and died one at a time). A walk is blocked
+-- by an enemy hero it passes closer than ROUTE_RADIUS (about one cast range plus a step, as GROUP_UP_BLOCK_RADIUS in
+-- defend_lane_rules.lua), or closer than the end point itself is to that hero (less ROUTE_SLACK). Waypoints sit
+-- ROUTE_SIDE from the enemy group's centre at ROUTE_ANGLES degrees either side of the direction to our fountain.
+-- A bot further than FRONT_MARGIN in front of the tower (from our fountain) walks to the hold point before the tower.
+-- Map-scale choices, not game data.
+TeamGroupRules.ROUTE_RADIUS = 1200
+TeamGroupRules.ROUTE_SLACK = 100
+TeamGroupRules.ROUTE_SIDE = 1700
+TeamGroupRules.ROUTE_ANGLES = { 45, 90, 135 }
+TeamGroupRules.FRONT_MARGIN = 400
+-- An enemy hero closer than this to a holding bot is a threat: step back instead of chipping.
+TeamGroupRules.DANGER_RADIUS = 600
+-- Chip reach: at least CHIP_REACH, or the bot's attack range plus CHIP_BUFFER (a ranged hero's spells reach about as
+-- far as its attack range or a little more). A melee hero's reach is the minimum, so it holds.
+TeamGroupRules.CHIP_REACH = 700
+TeamGroupRules.CHIP_BUFFER = 100
+-- A decision line repeats at most this often while it does not change (seconds).
+TeamGroupRules.LOG_SECONDS = 5
+
+-- Is a unit at dist from the point present? A bot is present within radius; a human only within PRESENT_RADIUS too.
+function TeamGroupRules.IsPresent(isHuman, dist, radius)
+	if dist == nil then
+		return false
+	end
+	local limit = radius or TeamGroupRules.PRESENT_RADIUS
+	if isHuman then
+		limit = math.min(limit, TeamGroupRules.PRESENT_RADIUS)
+	end
+	return dist <= limit
+end
+
+-- Count entries { human = bool, dist = number }: returns present, humans present, humans not present.
+function TeamGroupRules.Count(entries, radius)
+	local present, humansNear, humansFar = 0, 0, 0
+	for _, entry in ipairs(entries or {}) do
+		if TeamGroupRules.IsPresent(entry.human, entry.dist, radius) then
+			present = present + 1
+			if entry.human then
+				humansNear = humansNear + 1
+			end
+		elseif entry.human then
+			humansFar = humansFar + 1
+		end
+	end
+	return present, humansNear, humansFar
+end
+
+-- Allies grouped around the bot that an initiate needs, the bot included. committed = a fight already started.
+function TeamGroupRules.FollowersNeeded(enemies, committed)
+	local slack = TeamGroupRules.INITIATE_SLACK
+	if committed then
+		slack = slack + TeamGroupRules.COMMIT_SLACK
+	end
+	return math.max(TeamGroupRules.MIN_FOLLOWERS, (enemies or 0) - slack)
+end
+
+-- Grouped allies (the bot included) that "stronger" needs to start a fight: one fewer than an even initiate needs, at
+-- least MIN_FOLLOWERS, and always from the uncommitted count, so a committed bot does not chain 2-against-5 initiates.
+-- Fu.WeAreStronger counts only the enemies seen near the bot, so it read 1-against-5 as ours (live game 56070de).
+function TeamGroupRules.StrongerNeeded(enemies)
+	return math.max(TeamGroupRules.MIN_FOLLOWERS, TeamGroupRules.FollowersNeeded(enemies, false) - 1)
+end
+
+-- The lane decision at a T1 / T2 with enemy heroes at it. s = {
+--   enemies    enemy heroes at the tower
+--   present    our heroes at the tower (a human only within PRESENT_RADIUS), the bot included
+--   grouped    our heroes within FOLLOW_RADIUS of the bot, the bot included
+--   towerHp    the tower's HP ratio (nil: unknown)
+--   stronger   the old lane rules read the fight as ours (Fu.WeAreStronger, or the Ancient is low); it initiates only
+--              with StrongerNeeded allies grouped
+--   committed  a fight this bot started is still on
+--   order      a human's defend order is on (#222): it goes in against a grouped push too
+-- }
+-- Returns action, why, need. action is "hold" or "initiate"; nil (why "small") when fewer than GROUP_ENEMIES enemy
+-- heroes are at the tower, so the old lane rules decide. A hold's why is "far-hold" (FAR_HOLD_ENEMIES or more, too few
+-- of us there: HoldBehind is FAR_HOLD_BEHIND), "outnumbered" or "waiting-for-group" (enough of us there, not grouped).
+function TeamGroupRules.LaneDecision(s)
+	local enemies = s.enemies or 0
+	local need = TeamGroupRules.FollowersNeeded(enemies, s.committed)
+	if enemies < TeamGroupRules.GROUP_ENEMIES then
+		return nil, "small", need
+	end
+	if s.order then
+		return "initiate", "order", need
+	end
+	if s.towerHp ~= nil and s.towerHp <= TeamGroupRules.TOWER_FALLING_HP then
+		return "initiate", "tower-falling", need
+	end
+	if s.stronger and (s.grouped or 0) >= TeamGroupRules.StrongerNeeded(enemies) then
+		return "initiate", "stronger", need
+	end
+	if (s.grouped or 0) >= need then
+		return "initiate", "allies-grouped", need
+	end
+	if (s.present or 0) < need then
+		if enemies >= TeamGroupRules.FAR_HOLD_ENEMIES then
+			return "hold", "far-hold", need
+		end
+		return "hold", "outnumbered", need
+	end
+	return "hold", "waiting-for-group", need
+end
+
+-- How far a holding bot may chip from, given its attack range.
+function TeamGroupRules.ChipReach(attackRange)
+	return math.max(TeamGroupRules.CHIP_REACH, (attackRange or 0) + TeamGroupRules.CHIP_BUFFER)
+end
+
+-- The one enemy to chip: the nearest of entries { unit = handle, dist = number } within reach (the one nearest to us
+-- is the one that stands away from its group; the rest stay out of reach). nil when none is within reach.
+function TeamGroupRules.ChipTarget(entries, reach)
+	local best = nil
+	for _, entry in ipairs(entries or {}) do
+		if entry.dist ~= nil and entry.dist <= reach and (best == nil or entry.dist < best.dist) then
+			best = entry
+		end
+	end
+	return best
+end
+
+-- How far behind the tower a holding bot waits, for the hold's why.
+function TeamGroupRules.HoldBehind(why)
+	if why == "far-hold" then
+		return TeamGroupRules.FAR_HOLD_BEHIND
+	end
+	return TeamGroupRules.HOLD_BEHIND
+end
+
+-- Is a bot behind its tower (on the fountain side)? Distances to our fountain, of the bot and of the tower.
+function TeamGroupRules.IsBehind(botToFountain, towerToFountain)
+	return botToFountain ~= nil and towerToFountain ~= nil and botToFountain <= towerToFountain
+end
+
+-- What a holding bot does about a chip target (maintainer, 2026-12-05: "chipping when defending must be in safe
+-- distance. he could just cast skill area and walk back waiting other backups"). s = {
+--   behind      the bot is behind the tower (IsBehind)
+--   toHold      the bot's distance to its hold point
+--   targetDist  the bot's distance to the chip target
+--   attackRange the bot's attack range
+-- }
+-- Returns act, why: "back" (in front of the tower, or off its hold point: walk to the hold point; its spell rules may
+-- still cast), "attack" (behind the tower, at the hold point, the target already in attack range: a right-click with no
+-- step toward it), or "hold" (stand at the hold point and let the spell rules cast; the target is out of attack range).
+-- Re-asked every think, so an attack order never turns into a chase: the target leaving attack range, or the bot
+-- leaving its hold point, sends it back.
+function TeamGroupRules.ChipAct(s)
+	if not s.behind then
+		return "back", "front"
+	end
+	if (s.toHold or 0) > TeamGroupRules.CHIP_LEASH then
+		return "back", "off-hold"
+	end
+	if s.targetDist ~= nil and s.attackRange ~= nil and s.targetDist <= s.attackRange then
+		return "attack", "in-range"
+	end
+	return "hold", "out-of-range"
+end
+
+-- Is a bot in front of its tower by more than FRONT_MARGIN (further from our fountain than the tower)?
+function TeamGroupRules.IsInFront(botToFountain, towerToFountain)
+	return botToFountain ~= nil
+		and towerToFountain ~= nil
+		and botToFountain > towerToFountain + TeamGroupRules.FRONT_MARGIN
+end
+
+local function distance2d(a, b)
+	return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
+end
+
+-- Distance from point p to the segment a-b (x / y only).
+local function segmentDistance(a, b, p)
+	local dx, dy = b.x - a.x, b.y - a.y
+	local lengthSq = dx * dx + dy * dy
+	local t = 0
+	if lengthSq > 0 then
+		t = math.max(0, math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lengthSq))
+	end
+	return math.sqrt((a.x + t * dx - p.x) ^ 2 + (a.y + t * dy - p.y) ^ 2)
+end
+
+-- Enemy heroes (positions) that block the walk a-b: it passes one closer than ROUTE_RADIUS and closer than the end
+-- point b is to it (less ROUTE_SLACK). The end point's own closeness does not block: a hold point 700 behind a tower
+-- is 700 from the heroes at the tower, and a walk from the fountain side reaches it without passing nearer.
+function TeamGroupRules.WalkBlockers(a, b, enemies, radius)
+	radius = radius or TeamGroupRules.ROUTE_RADIUS
+	local n = 0
+	for _, enemy in ipairs(enemies or {}) do
+		local limit = math.min(radius, distance2d(b, enemy) - TeamGroupRules.ROUTE_SLACK)
+		if limit > 0 and segmentDistance(a, b, enemy) < limit then
+			n = n + 1
+		end
+	end
+	return n
+end
+
+-- How a bot walks to point to (behind a tower) with enemy heroes at it. Positions are tables with x / y (a Vector
+-- works). enemies = the heroes' positions, center = their centre, fountain = our fountain.
+-- Returns route, waypoint, blockedBy, angle:
+--   "direct"     the straight walk is clear (waypoint nil)
+--   "behind"     through the waypoint ROUTE_SIDE from the centre, the one nearest our fountain side (smallest angle,
+--                then the shortest walk) that the bot reaches without passing an enemy hero; asked again as the bot
+--                walks, so a front-side bot goes round the group in one or two waypoints
+--   "stand-off"  no clear waypoint: keep ROUTE_SIDE from the centre on the bot's own side (stay when already further)
+-- blockedBy = enemy heroes on the straight walk; angle = the waypoint's angle from the fountain direction (degrees).
+function TeamGroupRules.WalkRoute(from, to, enemies, center, fountain, radius)
+	local blockedBy = TeamGroupRules.WalkBlockers(from, to, enemies, radius)
+	if blockedBy == 0 then
+		return "direct", nil, 0, nil
+	end
+	local ux, uy = fountain.x - center.x, fountain.y - center.y
+	local length = math.sqrt(ux * ux + uy * uy)
+	if length > 0 then
+		ux, uy = ux / length, uy / length
+	else
+		ux, uy = 1, 0
+	end
+	local side = TeamGroupRules.ROUTE_SIDE
+	local best, bestAngle, bestLength = nil, nil, nil
+	for _, angle in ipairs(TeamGroupRules.ROUTE_ANGLES) do
+		for _, sign in ipairs({ 1, -1 }) do
+			local r = math.rad(angle * sign)
+			local dx, dy = ux * math.cos(r) - uy * math.sin(r), ux * math.sin(r) + uy * math.cos(r)
+			local waypoint = { x = center.x + dx * side, y = center.y + dy * side }
+			if TeamGroupRules.WalkBlockers(from, waypoint, enemies, radius) == 0 then
+				local walk = distance2d(from, waypoint) + distance2d(waypoint, to)
+				if best == nil or angle < bestAngle or (angle == bestAngle and walk < bestLength) then
+					best, bestAngle, bestLength = waypoint, angle, walk
+				end
+			end
+		end
+	end
+	if best ~= nil then
+		return "behind", best, blockedBy, bestAngle
+	end
+	local away = distance2d(from, center)
+	if away >= side then
+		return "stand-off", { x = from.x, y = from.y }, blockedBy, nil
+	end
+	local ax, ay = from.x - center.x, from.y - center.y
+	if away > 0 then
+		ax, ay = ax / away, ay / away
+	else
+		ax, ay = ux, uy
+	end
+	return "stand-off", { x = center.x + ax * side, y = center.y + ay * side }, blockedBy, nil
+end
+
+-- Is an enemy this far from a holding bot too close to stand and chip?
+function TeamGroupRules.IsPressed(nearestEnemyDist)
+	return nearestEnemyDist ~= nil and nearestEnemyDist < TeamGroupRules.DANGER_RADIUS
+end
+
+-- The weight of one hero in the team push lane's cost (push.lua WhichLaneToPush). A support's lane counts less (x1.5
+-- cost); a core counts the same for a human and a bot. Before #303 a human core's cost was x0.2, so the team push
+-- lane was wherever the human stood and the bots walked there one by one.
+function TeamGroupRules.LaneCostWeight(isCore)
+	if isCore then
+		return 1
+	end
+	return 1.5
+end
+
+-- Do the cohesion boosts of push.lua (the 8s lane lock, the push floors, the supports following a lane, the push
+-- after a defend) apply to this team? They did only when no human played on either team. Now they apply to every team
+-- with at least one bot, a human or not. botCount = bots on the team.
+function TeamGroupRules.CohesionBoosts(botCount)
+	return (botCount or 0) >= 1
+end
+
+local function formatValue(value)
+	if type(value) == "number" then
+		if value == math.floor(value) then
+			return string.format("%d", value)
+		end
+		return string.format("%.2f", value)
+	end
+	return tostring(value)
+end
+
+-- One decision line: [SHy-DEFEND] t=<s> <hero> lane-<kind> key=value ... (fields = { { key, value }, ... }).
+-- kind: hold, chip, initiate (a decision) or count (a human changed a count).
+function TeamGroupRules.Format(now, hero, kind, fields)
+	local parts = {}
+	for _, field in ipairs(fields or {}) do
+		parts[#parts + 1] = field[1] .. "=" .. formatValue(field[2])
+	end
+	return string.format("[SHy-DEFEND] t=%.0f %s lane-%s %s", now, hero, kind, table.concat(parts, " "))
+end
+
+-- state = { key, at }: print when the key changed or LOG_SECONDS passed. Updates state when it says yes.
+function TeamGroupRules.ShouldLog(state, key, now)
+	if state.key ~= key or now - (state.at or -999) >= TeamGroupRules.LOG_SECONDS then
+		state.key, state.at = key, now
+		return true
+	end
+	return false
+end
+
+-- Bot API readers (not tested with the stub).
+
+-- Our alive heroes (not illusions) near a location: how many are present (a human only within PRESENT_RADIUS of it),
+-- how many of those are humans, and how many humans are alive but not present. radius limits the bots.
+function TeamGroupRules.PresentAllies(location, radius)
+	local entries = {}
+	if location == nil then
+		return 0, 0, 0
+	end
+	for i = 1, #GetTeamPlayers(GetTeam()) do
+		local member = GetTeamMember(i)
+		if member ~= nil and member:IsAlive() and not member:IsIllusion() then
+			entries[#entries + 1] = { human = not member:IsBot(), dist = GetUnitToLocationDistance(member, location) }
+		end
+	end
+	return TeamGroupRules.Count(entries, radius)
+end
+
+-- The heroes of a list (already within some radius of location) without the humans who are not present there.
+function TeamGroupRules.PresentList(heroes, location)
+	local kept = {}
+	for _, hero in ipairs(heroes or {}) do
+		local human = hero.IsBot ~= nil and not hero:IsBot()
+		if not human or TeamGroupRules.IsPresent(true, GetUnitToLocationDistance(hero, location)) then
+			kept[#kept + 1] = hero
+		end
+	end
+	return kept
+end
+
+-- Print one decision line for the bot, at most every LOG_SECONDS per kind while its why does not change. stateKey
+-- (default kind) keeps a separate throttle, e.g. one per lane-chip act, so acts that alternate still print once per 5s.
+function TeamGroupRules.Log(bot, kind, why, fields, stateKey)
+	local key = stateKey or kind
+	bot._teamGroupLog = bot._teamGroupLog or {}
+	bot._teamGroupLog[key] = bot._teamGroupLog[key] or {}
+	if not TeamGroupRules.ShouldLog(bot._teamGroupLog[key], why, DotaTime()) then
+		return
+	end
+	local hero = string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")
+	pcall(print, TeamGroupRules.Format(DotaTime(), hero, kind, fields))
+end
+
+-- A holding bot's own spell rules cast while it holds (defend.lua's Think returns while the bot casts): log it as
+-- lane-chip act=cast. bot._laneChipState = { untilTime, lane, pos } is set by LaneGroupHold while it holds.
+function TeamGroupRules.LogChipCast(bot)
+	local state = bot._laneChipState
+	if state == nil or DotaTime() > (state.untilTime or -999) or not bot:IsCastingAbility() then
+		return
+	end
+	local ability = bot:GetCurrentActiveAbility()
+	TeamGroupRules.Log(bot, "chip", "cast", {
+		{ "act", "cast" },
+		{ "lane", tostring(state.lane) },
+		{ "ability", ability ~= nil and ability:GetName() or "-" },
+		{ "pos", tostring(state.pos) },
+		{ "why", "spell-rules" },
+	}, "chip:cast")
+end
+
+return TeamGroupRules
