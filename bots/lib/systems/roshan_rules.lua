@@ -210,6 +210,13 @@ RoshanRules.HOLD_OUT_OFFSET = 1800
 -- A human standing this close to the pit counts in the take and its fit like a bot that acked (#306): the gather's own
 -- grouped ring (1800 in RoshanGather), so the gather and the fit agree on who is there.
 RoshanRules.HUMAN_AT_PIT_RANGE = 1800
+-- Allies in Roshan mode this close to the pit count in the commit fit (#12, game 092: the fit used 1800, so a fifth
+-- hero 2150-2240 away was left out and the take dropped tank-short).
+RoshanRules.COMMIT_RANGE = 2500
+-- A gather nobody has reached yet waits here: outside the 1600 pit ring, still within the 1800 grouped ring, so
+-- arriving counts toward the group (game 092 36:16: Puck waited in the pit with grouped=0/5 and 4 enemies alive).
+-- Further than 1800 would leave every bot outside the ring and the group would never form.
+RoshanRules.GATHER_OUTSIDE = 1700
 
 -- Is the finish clear? roshRatio: his HP ratio (seen, or last seen; nil when unknown), foesNearPit: enemy heroes seen
 -- within 1600 of the pit.
@@ -278,13 +285,31 @@ function RoshanRules.CountsForTake(s)
 	return s.acked == true or s.onTheWay == true
 end
 
--- The slowest member's walk plus the kill has to fit in the window the call already uses (kill time left plus the
--- transit grace; nil: there is no kill window).
-function RoshanRules.WalkFitsWindow(slowestWalk, killTime, windowLeft)
+-- A walk plus the kill plus WALK_MARGIN seconds has to fit in the window the call already uses (kill time left plus
+-- the transit grace; nil: there is no kill window). The gather's own wait for a straggler (windowTight in
+-- mode_roshan_generic.lua) uses this same budget, distance / 320 + kill + 3, so a call, a gather and a commit fit agree
+-- (cursor review fixes A.2, A.3, A.5).
+RoshanRules.WALK_MARGIN = 3
+function RoshanRules.WalkFitsWindow(walk, killTime, windowLeft)
 	if windowLeft == nil then
 		return true
 	end
-	return (slowestWalk or 0) + (killTime or 0) <= windowLeft
+	return (walk or 0) + (killTime or 0) + RoshanRules.WALK_MARGIN <= windowLeft
+end
+
+-- The walk the gather waits for: the `minimum`-th shortest of the members' walks (seconds), the group the gather goes
+-- in with (GatherMinimum). A far member who would join later (or TP) does not veto the call (cursor review fix A.3: the
+-- longest walk of all members did). members: { { walk = seconds }, ... }. 0 with none.
+function RoshanRules.GatherWalk(members, minimum)
+	local walks = {}
+	for _, member in ipairs(members or {}) do
+		walks[#walks + 1] = member.walk or 0
+	end
+	if #walks == 0 then
+		return 0
+	end
+	table.sort(walks)
+	return walks[math.max(1, math.min(#walks, minimum or #walks))]
 end
 
 -- The tank check alone: does a tanking time of `tank` seconds cover `half` seconds to half HP?
