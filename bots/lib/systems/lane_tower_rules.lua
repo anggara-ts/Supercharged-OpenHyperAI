@@ -124,6 +124,55 @@ function LaneTowerRules.DiesFirst(targetSeconds, botSeconds)
 	return targetSeconds < botSeconds
 end
 
+-- Damage per second of a stream of attacks: one hit every GetSecondsPerAttack seconds. GetAttackSpeed is a multiplier,
+-- not hits per second (docs/BOT_API_RUNTIME.md, Attack timing; #12 game 093: damage times GetAttackSpeed read a tower
+-- that kills the bot first as a finish). minInterval floors the interval so a bad read cannot make a huge number.
+-- nil when the damage or the interval is unknown or not positive.
+LaneTowerRules.TOWER_ATTACK_INTERVAL_MIN = 0.5
+LaneTowerRules.HERO_ATTACK_INTERVAL_MIN = 0.1
+function LaneTowerRules.AttackDamagePerSecond(damage, secondsPerAttack, minInterval)
+	if type(damage) ~= "number" or type(secondsPerAttack) ~= "number" or damage <= 0 or secondsPerAttack <= 0 then
+		return nil
+	end
+	return damage / math.max(minInterval or 0, secondsPerAttack)
+end
+
+-- Under a Glyphed enemy tower the bot keeps attacking a unit inside the reach (LaneTowerRules.GlyphLeave
+-- targetDiesFirst) only when all of these hold:
+--   targetGlyphed  false: a unit with the Glyph is invulnerable (tooltip: structures 7s, lane creeps 3s)
+--   otherHeroes    0: enemy heroes within 1200 of the bot other than the target are damage the tower formula does
+--                  not count (game 092, Clinkz under the tower). The target itself is not counted: a hero target
+--                  always stood in that list, so the bot walked off a 50-HP hero under the Glyph (cursor review).
+--   targetSeconds  the target dies within GLYPH_KILL_WINDOW seconds of the bot's damage (game 093)
+--   botSeconds     and before the bot dies to the tower (DiesFirst)
+LaneTowerRules.GLYPH_KILL_WINDOW = 2
+-- The enemy heroes in a list other than the target (the otherHeroes count above).
+function LaneTowerRules.OtherHeroes(enemies, target)
+	local count = 0
+	for _, enemy in ipairs(enemies or {}) do
+		if enemy ~= target then
+			count = count + 1
+		end
+	end
+	return count
+end
+function LaneTowerRules.GlyphFinish(targetGlyphed, otherHeroes, targetSeconds, botSeconds)
+	if targetGlyphed == true or (otherHeroes or 0) > 0 then
+		return false
+	end
+	if type(targetSeconds) ~= "number" or targetSeconds > LaneTowerRules.GLYPH_KILL_WINDOW then
+		return false
+	end
+	return LaneTowerRules.DiesFirst(targetSeconds, botSeconds)
+end
+
+-- A walk-out move from a Glyphed tower in retreat mode or under GLYPH_HOLD_PUSH_HP lets the items, Last Stand and
+-- the hero's spells run after it (cursor review: the leave returned before them, so a low-HP bot walking out of the
+-- multishot used no Force Staff, Blink, BKB, salve or escape spell for up to 7 s). Otherwise the move stands alone.
+function LaneTowerRules.GlyphLeaveEscape(retreating, hp)
+	return retreating == true or (type(hp) == "number" and hp < LaneTowerRules.GLYPH_HOLD_PUSH_HP)
+end
+
 -- The walk-out direction from a Glyphed tower (#12 game 100 t=700-706, Sniper beyond the Dire mid T1: the old blend
 -- of the raw tower->bot and tower->fountain vectors was almost all fountain, so the stand-off spot lay on our side of
 -- the tower and the walk to it crossed the tower; 621 -> 366, dead at t=706). (ax, ay): tower -> bot, (hx, hy):
