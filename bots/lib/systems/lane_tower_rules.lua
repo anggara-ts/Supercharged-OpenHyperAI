@@ -140,6 +140,17 @@ function LaneTowerRules.DeflectExitDistance(reach)
 	return (reach or LaneTowerRules.TOWER_RANGE) + LaneTowerRules.EXIT_MARGIN + LaneTowerRules.EXIT_STEP
 end
 
+-- Walk out after a switch only when this many allied lane creeps (or fewer) remain inside the tower's
+-- reach. Two or more still tanking: keep hitting; the wave is the deflect. (Maintainer, 2026-12-04.)
+LaneTowerRules.DEFLECT_WALK_MAX_CREEPS = 1
+-- Seconds to wait for the wave to thin before walking out anyway (do not camp under the tower forever).
+LaneTowerRules.DEFLECT_WALK_CREEP_WAIT = 6
+
+-- True when creepCount is 0 or 1 (ready to walk), or nil/bad counts as 0.
+function LaneTowerRules.DeflectWalkReady(creepCount)
+	return (creepCount or 0) <= LaneTowerRules.DEFLECT_WALK_MAX_CREEPS
+end
+
 -- Keep walking out while still inside the tower zone (reach + EXIT_MARGIN), or while dist has
 -- dipped GLYPH_DIP under the hold's farthest point (#12 game 109: sniper after result=switched
 -- walked 290→205 into the tower; same class as glyph-leave dip).

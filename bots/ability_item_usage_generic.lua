@@ -10929,7 +10929,7 @@ function Usage.WatchDeflectResult(force)
 		)
 	)
 	-- Game 108 ~22:50 Viper: result=switched but he kept attacking the T3 rim (hp 0.43→0.30). Walk fully
-	-- outside the tower zone; Usage.WalkAfterDeflect holds the order for a few seconds.
+	-- outside the tower zone once the ally wave is gone (0–1 creeps left in range); Usage.WalkAfterDeflect.
 	if result == "switched" and towerValid then
 		bot._deaggroWalk = {
 			tower = tower,
@@ -10938,14 +10938,16 @@ function Usage.WatchDeflectResult(force)
 			fromDist = dist,
 			maxDist = dist,
 			lastDist = dist,
+			startedAt = now,
+			waiting = true,
 		}
 		Usage.WalkAfterDeflect(true)
 	end
 end
 -- After a successful tower-deflect switch: keep stepping past reach + margin + EXIT_STEP (#12 game 108).
--- Game 109: a fountain-offset goal walked Sniper (t=1303, 290→205) and Dark Willow (t=2933, 473→250)
--- into the tower; exit along GlyphExitDir and resume on a dip (same class as glyph-leave). force: issue
--- the move even on the first think that starts the hold (WatchDeflectResult).
+-- Walk only when 0–1 ally creeps remain in tower range (maintainer, 2026-12-04); while 2+ still tank,
+-- stay and hit. Game 109: fountain-offset path dipped into the tower — GlyphExitDir + dip hold.
+-- force: issue the move on the first think that starts the hold (WatchDeflectResult).
 function Usage.WalkAfterDeflect(force)
 	local walk = bot._deaggroWalk
 	if walk == nil then
@@ -10959,6 +10961,46 @@ function Usage.WalkAfterDeflect(force)
 	end
 	local dist = GetUnitToUnitDistance(bot, tower)
 	local reach = walk.reach or LaneTowerRules.Reach(nil, tower:GetBoundingRadius(), bot:GetBoundingRadius())
+	-- Allied lane creeps still inside this tower's reach (same tank pool the deflect used).
+	local creeps = 0
+	for _, creep in pairs(bot:GetNearbyLaneCreeps(1600, false) or {}) do
+		if Fu.IsValid(creep) and GetUnitToUnitDistance(tower, creep) <= reach then
+			creeps = creeps + 1
+		end
+	end
+	local waitFor = LaneTowerRules.DEFLECT_WALK_CREEP_WAIT or 6
+	local waited = now - (walk.startedAt or now)
+	if walk.waiting and not LaneTowerRules.DeflectWalkReady(creeps) and waited < waitFor then
+		-- Wave still tanks: do not walk, keep the pending hold, allow another deflect if aggro returns.
+		walk.untilAt = math.max(walk.untilAt or now, now + 1.5)
+		if force or now - (bot._deaggroWalkLogAt or -99) >= 1 then
+			bot._deaggroWalkLogAt = now
+			pcall(
+				print,
+				string.format(
+					"[SHy-AGGRO] t=%.0f %s tower-deflect-walk skip why=creeps n=%d dist=%d reach=%d waited=%.1f hp=%.2f",
+					now,
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					creeps,
+					math.floor(dist),
+					math.floor(reach),
+					waited,
+					Fu.GetHP(bot)
+				)
+			)
+		end
+		return false
+	end
+	if walk.waiting then
+		walk.waiting = false
+		walk.untilAt = now + 3
+		walk.maxDist = dist
+		walk.lastDist = dist
+		walk.creepsAtStart = creeps
+		if waited >= waitFor and not LaneTowerRules.DeflectWalkReady(creeps) then
+			walk.creepsTimeout = true
+		end
+	end
 	local dipped = LaneTowerRules.GlyphHoldDipped(walk.lastDist or dist, dist)
 	local underPeak = LaneTowerRules.GlyphHoldDipped(walk.maxDist, dist)
 	walk.lastDist = dist
@@ -10996,7 +11038,7 @@ function Usage.WalkAfterDeflect(force)
 		pcall(
 			print,
 			string.format(
-				"[SHy-AGGRO] t=%.0f %s tower-deflect-walk dist=%d maxDist=%d reach=%d exit=%d dips=%d hp=%.2f%s",
+				"[SHy-AGGRO] t=%.0f %s tower-deflect-walk dist=%d maxDist=%d reach=%d exit=%d dips=%d creeps=%d hp=%.2f%s%s",
 				now,
 				(string.gsub(botName, "npc_dota_hero_", "")),
 				math.floor(dist),
@@ -11004,8 +11046,10 @@ function Usage.WalkAfterDeflect(force)
 				math.floor(reach),
 				math.floor(safe),
 				walk.dips or 0,
+				creeps,
 				Fu.GetHP(bot),
-				dipped and " why=dip" or ""
+				dipped and " why=dip" or "",
+				walk.creepsTimeout and " why=creeps-timeout" or ""
 			)
 		)
 	end
@@ -11537,7 +11581,8 @@ function Usage.DeflectTowerAggro()
 		return false
 	end
 	-- A post-switch walk-out is in progress (#12): do not cancel it with another attack order.
-	if bot._deaggroWalk ~= nil and now <= (bot._deaggroWalk.untilAt or -99) then
+	-- While waiting for the ally wave to thin, still allow another deflect if the tower returns to us.
+	if bot._deaggroWalk ~= nil and not bot._deaggroWalk.waiting and now <= (bot._deaggroWalk.untilAt or -99) then
 		return false
 	end
 	-- Walk out instead (game 034, 26:47-26:59: Phoenix kept getting a deflect order every 2s after

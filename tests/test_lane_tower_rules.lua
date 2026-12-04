@@ -201,6 +201,12 @@ T.test("tower-deflect creep pick: siege then lower HP then nearer (#12 game 108)
 	-- Game 109: sniper/DW dipped after result=switched; keep the hold while under the peak.
 	T.eq(R.DeflectWalkHold(940, 868, 10, 13, 980), true, "dipped under peak: keep walking")
 	T.eq(R.DeflectWalkHold(970, 868, 10, 13, 980), false, "past margin, not dipped enough")
+	-- Walk out only when 0–1 ally creeps remain under the tower (maintainer, 2026-12-04).
+	T.eq(R.DeflectWalkReady(0), true, "no creeps: walk")
+	T.eq(R.DeflectWalkReady(1), true, "one creep: walk")
+	T.eq(R.DeflectWalkReady(2), false, "two creeps: stay")
+	T.eq(R.DeflectWalkReady(5), false, "wave still tanks")
+	T.eq(R.DEFLECT_WALK_MAX_CREEPS, 1)
 end)
 
 T.test("pull bait: the nearest hero within 1000, else the first one", function()
