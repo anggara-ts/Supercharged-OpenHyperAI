@@ -834,16 +834,6 @@ T.test("glyph helpers: tower tier, time left, fight factor", function()
 	T.eq(R.GlyphTowerFactor("npc_dota_badguys_tower2_mid", true, 0), 1, "at least 1")
 end)
 
-T.test("glyph edge: each team slot stands on its own angle (game 092 spread=54)", function()
-	local R = rules()
-	T.near(R.GlyphSlotAngle(1), -0.8, 1e-9, "slot 1")
-	T.near(R.GlyphSlotAngle(3), 0, 1e-9, "slot 3, the lane")
-	T.near(R.GlyphSlotAngle(5), 0.8, 1e-9, "slot 5")
-	T.near(R.GlyphSlotAngle(2) - R.GlyphSlotAngle(1), 0.4, 1e-9, "neighbours differ")
-	-- At an edge of about 970, 0.4 rad is about 380, past the 300 spread.
-	T.ok(970 * (R.GlyphSlotAngle(2) - R.GlyphSlotAngle(1)) > R.GLYPH_SPREAD, "further apart than the spread")
-end)
-
 T.test("glyph edge: the slot picks a spot on the lane's arc, it does not turn the arc (cursor review A.1)", function()
 	local R = rules()
 	-- Tower at the origin, our side along +x (the lane axis), edge 970, the bot at the lane exit point.
@@ -881,6 +871,16 @@ T.test("glyph edge: the slot picks a spot on the lane's arc, it does not turn th
 	-- A short walk to the neighbouring slot stays out: 0.4 rad chord, 968 * cos(0.2) = 949 from the tower.
 	local nearX = R.GlyphSlotGoal(0, 0, fromX, fromY, 1, 0, 2, 968, 868 + 50)
 	T.ok(nearX ~= nil, "walk to the next slot: a spot")
+end)
+
+T.test("glyph edge: each team slot stands on its own angle (game 092 spread=54)", function()
+	local R = rules()
+	T.near(R.GlyphSlotAngle(1), -0.8, 1e-9, "slot 1")
+	T.near(R.GlyphSlotAngle(3), 0, 1e-9, "slot 3, the lane")
+	T.near(R.GlyphSlotAngle(5), 0.8, 1e-9, "slot 5")
+	T.near(R.GlyphSlotAngle(2) - R.GlyphSlotAngle(1), 0.4, 1e-9, "neighbours differ")
+	-- At an edge of about 970, 0.4 rad is about 380, past the 300 spread.
+	T.ok(970 * (R.GlyphSlotAngle(2) - R.GlyphSlotAngle(1)) > R.GLYPH_SPREAD, "further apart than the spread")
 end)
 
 T.test("gather act: hit the wave on a waiting bot, farm a camp at the gather, else wait (game 099 21:18)", function()
