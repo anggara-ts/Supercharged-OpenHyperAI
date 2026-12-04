@@ -238,6 +238,22 @@ function X.SetPoisonAutocast(wanted, why)
 	end
 	return true
 end
+-- Roshan / Tormentor mana band (#118, game 110 19:07-19:17): 0.25 was both the on and the off threshold, so at Roshan
+-- the autocast went on at mp 0.30, off at 0.24, on at 0.25, off at 0.23 within 10 s, a toggle order each time. Now it
+-- turns on only above POISON_MANA_ON and off only below POISON_MANA_OFF; in between it keeps its state (an autocast
+-- that is on renews its on-reason, so "idle" does not turn it off either).
+X.POISON_MANA_ON = 0.35
+X.POISON_MANA_OFF = 0.25
+-- Sets the autocast for an on-reason that drains mana (roshan, tormentor); true when it flipped it.
+function X.SetPoisonAutocastByMana(why, mp)
+	if mp < X.POISON_MANA_OFF then
+		return X.SetPoisonAutocast(false, "low-mana")
+	end
+	if mp > X.POISON_MANA_ON or poisonAttackAbility:GetAutoCastState() then
+		return X.SetPoisonAutocast(true, why)
+	end
+	return false
+end
 function X.ConsiderPoisonAttack()
 	if not poisonAttackAbility:IsFullyCastable() then
 		return BOT_ACTION_DESIRE_NONE, nil
@@ -326,10 +342,7 @@ function X.ConsiderPoisonAttack()
 	-- old 500 was under it, so a hit from full range read as out of range).
 	if Fu.IsDoingRoshan(bot) then
 		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, attackRange + 100) and isAttacking then
-			if mpRatio > 0.25 and X.SetPoisonAutocast(true, "roshan") then
-				return BOT_ACTION_DESIRE_HIGH, nil
-			end
-			if mpRatio < 0.25 and X.SetPoisonAutocast(false, "low-mana") then
+			if X.SetPoisonAutocastByMana("roshan", mpRatio) then
 				return BOT_ACTION_DESIRE_HIGH, nil
 			end
 			return BOT_ACTION_DESIRE_NONE, nil
@@ -337,10 +350,7 @@ function X.ConsiderPoisonAttack()
 	end
 	if Fu.IsDoingTormentor(bot) then
 		if Fu.IsTormentor(botTarget) and Fu.IsInRange(bot, botTarget, attackRange + 100) and isAttacking then
-			if mpRatio > 0.25 and X.SetPoisonAutocast(true, "tormentor") then
-				return BOT_ACTION_DESIRE_HIGH, nil
-			end
-			if mpRatio < 0.25 and X.SetPoisonAutocast(false, "low-mana") then
+			if X.SetPoisonAutocastByMana("tormentor", mpRatio) then
 				return BOT_ACTION_DESIRE_HIGH, nil
 			end
 			return BOT_ACTION_DESIRE_NONE, nil

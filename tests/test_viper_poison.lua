@@ -59,3 +59,25 @@ T.test("viper: low mana turns the autocast off at once, and on / off log on thei
 	T.eq(printed("poison-autocast on why=roshan"), 1, "the on line")
 	T.eq(printed("poison-autocast off why=low-mana"), 1, "the off line, 1 s after the on line")
 end)
+
+T.test("viper: Roshan autocast has a mana band, on above 0.35 and off below 0.25 (game 110, t=1147-1157)", function()
+	local X, state = viper()
+	Stub.time = 1147
+	T.eq(X.SetPoisonAutocastByMana("roshan", 0.30), false, "off at 0.30: not turned on inside the band")
+	T.ok(not state.on, "still off")
+	T.eq(X.SetPoisonAutocastByMana("roshan", 0.36), true, "above 0.35: on")
+	T.ok(state.on, "on")
+	Stub.time = 1149
+	T.eq(X.SetPoisonAutocastByMana("roshan", 0.26), false, "on at 0.26: kept on inside the band")
+	T.ok(state.on, "still on")
+	Stub.time = 1152.5
+	T.eq(X.SetPoisonAutocast(false, "idle"), false, "the band renewed the on-reason at 1149")
+	T.ok(state.on, "still on after idle")
+	Stub.time = 1153
+	T.eq(X.SetPoisonAutocastByMana("roshan", 0.24), true, "below 0.25: off")
+	T.ok(not state.on, "off")
+	Stub.time = 1155
+	T.eq(X.SetPoisonAutocastByMana("roshan", 0.25), false, "0.25 after the off: stays off (the old rule flipped here)")
+	T.eq(X.SetPoisonAutocastByMana("tormentor", 0.34), false, "Tormentor uses the same band")
+	T.ok(not state.on, "still off")
+end)
