@@ -18,7 +18,7 @@ end)
 T.test("maze avoid rules: only a fresh maze counts", function()
 	local R = rules()
 	local mazes = { { at = 100, x = 0, y = 0 }, { at = 90, x = 0, y = 0 } }
-	T.eq(#R.Fresh(mazes, 105), 2)
+	T.eq(#R.Fresh(mazes, 101), 2, "cast 1s and 11s ago")
 	T.eq(#R.Fresh(mazes, 103), 1, "cast 13s ago is gone")
 	T.eq(#R.Fresh(mazes, 113), 0)
 end)
