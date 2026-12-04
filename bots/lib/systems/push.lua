@@ -5257,7 +5257,6 @@ function Push.PushThink(bot, lane)
 		if shouldStepOut then
 			local retreatLocation =
 				Fu.AdjustLocationWithOffsetTowardsFountain(enemyTowers[1]:GetLocation(), safeDistance)
-			Push.NoteStepOutFront(bot, lane, enemyTowers[1], retreatLocation.x, retreatLocation.y)
 			bot:Action_MoveToLocation(add(retreatLocation, RandomVector(80)))
 			return
 		end
@@ -5770,7 +5769,10 @@ function Push.StepOutPick(bot, tower, safe, lane)
 		{ x = botLoc.x, y = botLoc.y },
 		ourFront ~= nil and { x = ourFront.x, y = ourFront.y } or nil,
 		fountainLoc ~= nil and { x = fountainLoc.x, y = fountainLoc.y } or nil,
-		others
+		others,
+		function(px, py)
+			return IsLocationPassable(Vector(px, py, towerLoc.z))
+		end
 	)
 	return x, y, why, others
 end
@@ -5784,13 +5786,15 @@ end
 -- No walk back to the lane front right after a step-out or in a window at its target (#324, game 110 27:02-27:34, 17:16,
 -- 18:14; PushRules.FrontWalkHold). PushThink asks it only when its walk would run (2000+ from the front). No hero hit in
 -- 3s, else nil (the walk's own rule decides). Returns:
---   "push"  a window runs on this lane with 3+ of ours near and its target within 2000: no walk, the push goes on there;
+--   "push"  this bot holds a finish on a tower of this lane within 2000 (FinishTower arms it with 2 of ours, so a pair
+--           in a window does not walk away from the tower it is finishing), or a window runs on this lane with 3+ of
+--           ours near and its target within 2000: no walk, the push goes on there;
 --   "held"  within FRONT_HOLD_SECONDS of this bot's step-out (or the team's, at a tower within 2000): it walks to its own
 --           step-out point, steps out of the tower's reach (Push.StepOutPick), hits a lane creep outside the reach, or
 --           stands; the tower falling, the wave coming back (front under 2000) or the seconds running out end it;
 --   nil     the walk runs.
--- Line (on a change of why, else once per 3s per bot): [SHy-PUSH] front-hold why=window|step-out|group-step-out act=
--- push|to-point|out|creep|hold lane= front= since= tower= towerDist= allies= hp=.
+-- Line (on a change of why, else once per 3s per bot): [SHy-PUSH] front-hold
+-- why=finish|window|step-out|group-step-out act=push|to-point|out|creep|hold lane= front= since= tower= towerDist= allies= hp=.
 function Push.FrontWalkHoldThink(bot, lane, distanceToFront)
 	if bot:WasRecentlyDamagedByAnyHero(3) then
 		return nil
@@ -5807,7 +5811,13 @@ function Push.FrontWalkHoldThink(bot, lane, distanceToFront)
 		group = nil
 	end
 	local alliesNear = #(Fu.GetAlliesNearLoc(botLoc, 1600) or {})
+	local finishHold = bot._finishHold
+	local finishOn = finishHold ~= nil
+		and finishHold.lane == lane
+		and Push.IsBuildingStanding(finishHold.tower)
+		and GetUnitToUnitDistance(bot, finishHold.tower) <= PushRules.FRONT_HOLD_RANGE
 	local why = PushRules.FrontWalkHold({
+		finish = finishOn,
 		window = windowOnLane,
 		windowTargetDist = windowTarget ~= nil and GetUnitToUnitDistance(bot, windowTarget) or nil,
 		alliesNear = alliesNear,
@@ -5819,7 +5829,9 @@ function Push.FrontWalkHoldThink(bot, lane, distanceToFront)
 		return nil
 	end
 	local result, act, tower, since = "push", "push", windowTarget, nil
-	if why ~= "window" then
+	if why == "finish" then
+		tower = finishHold.tower
+	elseif why ~= "window" then
 		result = "held"
 		local note = why == "step-out" and own or group
 		tower, since = note.tower, now - note.at

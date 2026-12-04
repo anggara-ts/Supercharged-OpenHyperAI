@@ -483,12 +483,13 @@ end
 -- nearest the bot wins ("ring"). Then the fountain line, STEP_OUT_WALK_STEP at a time up to STEP_OUT_WALK_MAX past the
 -- safe distance, until clear ("fountain-walk"): with the mid T3 standing it is about 2000 from the T4, past the T3's
 -- reach, which is why the ring goes first. Else the first covered point as before. Choices, not game data.
+-- passable(x, y) (optional, IsLocationPassable in game): ring and fountain-line points must also be walkable ground.
 -- tower/bot/front/fountain: { x =, y = }; others: { { x =, y =, reach = } }. Returns x, y, why.
 PushRules.STEP_OUT_RING_DEGREES = 15
 PushRules.STEP_OUT_RING_STEP = 300
 PushRules.STEP_OUT_WALK_STEP = 100
 PushRules.STEP_OUT_WALK_MAX = 2500
-function PushRules.StepOutPoint(tower, safe, bot, front, fountain, others)
+function PushRules.StepOutPoint(tower, safe, bot, front, fountain, others, passable)
 	local function along(px, py)
 		local dx, dy = px - tower.x, py - tower.y
 		local length = math.sqrt(dx * dx + dy * dy)
@@ -538,7 +539,7 @@ function PushRules.StepOutPoint(tower, safe, bot, front, fountain, others)
 			for degrees = 0, 359, PushRules.STEP_OUT_RING_DEGREES do
 				local angle = math.rad(degrees)
 				local x, y = tower.x + math.cos(angle) * radius, tower.y + math.sin(angle) * radius
-				if ourSide(x, y) and clear(x, y) then
+				if ourSide(x, y) and clear(x, y) and (passable == nil or passable(x, y)) then
 					local dx, dy = x - bot.x, y - bot.y
 					local dist = dx * dx + dy * dy
 					if dist < bestDist then
@@ -555,7 +556,7 @@ function PushRules.StepOutPoint(tower, safe, bot, front, fountain, others)
 		if length >= 1 then
 			for out = safe + PushRules.STEP_OUT_WALK_STEP, safe + PushRules.STEP_OUT_WALK_MAX, PushRules.STEP_OUT_WALK_STEP do
 				local x, y = tower.x + dx / length * out, tower.y + dy / length * out
-				if clear(x, y) then
+				if clear(x, y) and (passable == nil or passable(x, y)) then
 					return x, y, "fountain-walk"
 				end
 			end
@@ -597,15 +598,19 @@ end
 -- Earth Spirit, Death Prophet, Viper and Sniper stepped out of the Dire mid T2 at 805 HP as Radiant's dead2 window opened
 -- and walked 6600-6977 back to our lane front, returning at 27:34 after the window ended; 17:16 and 18:14 the same, also
 -- for bots that had not stepped out themselves but stood next to one that had). Asked only when the walk would run
--- (2000+ from the front, no hero hit in 3s). s: window (a window runs on this lane), windowTargetDist (bot to the
+-- (2000+ from the front, no hero hit in 3s). s: finish (this bot holds a finish on a tower of this lane within 2000),
+-- window (a window runs on this lane), windowTargetDist (bot to the
 -- window's target building, nil: none), alliesNear (ours within 1600, the bot counted), ownSince (seconds since this
 -- bot's step-out on this lane, nil: none), groupSince / groupTowerDist (the team's last step-out on this lane and the bot's
--- distance to its tower). Returns "window" (no walk: the push goes on at the target), "step-out" or "group-step-out"
--- (hold out of the tower's reach), or nil (walk). Choices, not game data.
+-- distance to its tower). Returns "finish" or "window" (no walk: the push goes on at the target), "step-out" or
+-- "group-step-out" (hold out of the tower's reach), or nil (walk). Choices, not game data.
 PushRules.FRONT_HOLD_SECONDS = 8
 PushRules.FRONT_HOLD_RANGE = 2000
 PushRules.FRONT_HOLD_WINDOW_ALLIES = 3
 function PushRules.FrontWalkHold(s)
+	if s.finish then
+		return "finish"
+	end
 	if
 		s.window
 		and s.windowTargetDist ~= nil
@@ -716,14 +721,19 @@ PushRules.FINISH_REAL_MIN_SPAN = 2
 -- the kill within 5s, and the window ended with the T2 standing): s.windowLeft (the window's seconds until the first
 -- respawn) and s.windowReal5s (the measured loss, or the last one read before a Glyph) arm it when that loss kills the
 -- tower FINISH_WINDOW_MARGIN seconds before the respawn ("window"). Otherwise the checks below, as before.
+-- The kill must also fit FINISH_WINDOW_MAX_KILL, the finish hold's own 15s timeout (PushRules.FinishHold "timeout").
 PushRules.FINISH_WINDOW_MARGIN = 3
+PushRules.FINISH_WINDOW_MAX_KILL = 15
 function PushRules.FinishArmDamage(s)
 	if (s.hpRatio or 1) < PushRules.FINISH_REAL_HP then
 		return true, "low"
 	end
 	if s.windowLeft ~= nil and (s.windowReal5s or 0) > 0 then
 		local killSeconds = (s.towerHp or 0) / (s.windowReal5s / 5)
-		if killSeconds <= s.windowLeft - PushRules.FINISH_WINDOW_MARGIN then
+		if
+			killSeconds <= s.windowLeft - PushRules.FINISH_WINDOW_MARGIN
+			and killSeconds <= PushRules.FINISH_WINDOW_MAX_KILL
+		then
 			return true, "window"
 		end
 	end

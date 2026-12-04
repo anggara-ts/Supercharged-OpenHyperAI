@@ -941,6 +941,18 @@ T.test("step-out: a ring point, then the fountain line, when all three are cover
 		{ { x = 0, y = 0, reach = 1500 } }
 	)
 	T.eq(why, "fountain-walk", "the ring is covered")
+	local _, _, blockedWhy = R.StepOutPoint(
+		t4,
+		900,
+		bot,
+		{ x = 2985, y = 2919 },
+		{ x = -7000, y = -6500 },
+		others,
+		function()
+			return false
+		end
+	)
+	T.eq(blockedWhy, "lane-covered", "no walkable ring or line point: the first covered point as before")
 	T.near(x, -1800, 1, "the first clear step past 1700")
 	T.near(y, 0, 1, "on the fountain line")
 end)
@@ -1571,6 +1583,8 @@ T.test("finish arm: a window on the lane arms on a kill before the respawn (#324
 	T.eq(pair(R.FinishArmDamage(s)), "true/window", "about 11s to kill, 29s left")
 	s.windowLeft = 12
 	T.eq(pair(R.FinishArmDamage(s)), "false/real-wait", "11s to kill, 12s left: under the 3s margin, the old checks")
+	s.windowLeft, s.windowReal5s = 60, 200
+	T.eq(pair(R.FinishArmDamage(s)), "false/real-wait", "about 20s to kill: past the finish hold's 15s")
 	s.windowLeft, s.windowReal5s = 29, nil
 	T.eq(pair(R.FinishArmDamage(s)), "false/real-wait", "no measured loss: the old checks")
 	s.windowLeft, s.windowReal5s = nil, 382
@@ -1596,6 +1610,8 @@ T.test("front walk hold: no walk back after a step-out or in a window at its tar
 	T.eq(R.FrontWalkHold(s), nil, "far from that tower: walk")
 	-- Game 110 t=813: Templar Assassin 12815 from the front, no window and no step-out.
 	T.eq(R.FrontWalkHold({ window = false, alliesNear = 1 }), nil, "nothing to hold for: walk")
+	-- A pair holding a finish in a window (FinishTower arms with 2): no walk away from the tower.
+	T.eq(R.FrontWalkHold({ finish = true, window = true, alliesNear = 2 }), "finish", "the finish goes on")
 end)
 
 T.test("finish arm: the measured loss from HP samples over the last 3s", function()
