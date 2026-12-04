@@ -1,0 +1,352 @@
+-- bots/lib/systems/duel_rules.lua (#325, #305): fight or leave one enemy hero, and keep the choice 2s.
+local T = ...
+
+local function rules()
+	T.stub.reset({ hero = "npc_dota_hero_templar_assassin" })
+	package.loaded[GetScriptDirectory() .. "/lib/systems/duel_rules"] = nil
+	return require(GetScriptDirectory() .. "/lib/systems/duel_rules")
+end
+
+T.test("duel: take a hero we kill well first, leave one that kills us first", function()
+	local R = rules()
+	local s = { enemiesNear = 1, myHealth = 1200, enemyHealth = 900, myDps = 300, enemyDps = 120 }
+	T.eq((R.Verdict(s)), "take", "3s to kill, 10s to die")
+	s.myDps, s.enemyDps = 60, 200
+	T.eq((R.Verdict(s)), "leave", "15s to kill, 6s to die")
+	s.myDps, s.enemyDps = 100, 110
+	T.eq(select(2, R.Verdict(s)), "even", "close: no change")
+	s.enemiesNear = 2
+	T.eq(select(2, R.Verdict(s)), "not-1v1", "two heroes: not a duel")
+	s.enemiesNear, s.towerOnUs = 1, true
+	T.eq(select(2, R.Verdict(s)), "tower", "under their tower: not a duel")
+end)
+
+T.test("duel: a verdict is kept 3s unless HP fell 20%", function()
+	local R = rules()
+	local held = { verdict = "take", at = 100, hp = 0.6, target = "dis" }
+	T.eq(R.Keep(held, 101, 0.55, "leave", "dis"), "take", "kept inside 3s")
+	T.eq(R.Keep(held, 102.5, 0.55, "leave", "dis"), "take", "still kept at 2.5s (game 102: was 2s)")
+	T.eq(R.Keep(held, 103.5, 0.55, "leave", "dis"), "leave", "after 3s")
+	T.eq(select(3, R.Keep(held, 103.5, 0.55, "leave", "dis")), "expired")
+	T.eq(R.Keep(held, 101, 0.35, "leave", "dis"), "leave", "HP fell 25%: revisit")
+	T.eq(R.Keep(held, 101, 0.55, nil, "other"), nil, "another hero: new read")
+	-- Game 101: a held take does not mask a team read that dies in under 2s.
+	T.eq(R.Keep(held, 101, 0.55, "leave", "dis", "team-dying"), "leave", "team-dying replaces a held take")
+	local leaveHeld = { verdict = "leave", at = 100, hp = 0.6, target = "dis" }
+	T.eq(select(2, R.Keep(leaveHeld, 101, 0.55, "leave", "dis", "team-dying")), true, "a held leave stays held")
+	T.eq(R.RetreatHold ~= nil and R.HOLD_SECONDS, 2, "the retreat hold keeps its 2s")
+end)
+
+-- Game 102: the reads that flipped. toDie stayed flat and toKill jumped (spells spent, an ally back in its lane mode).
+T.test("duel: a held verdict ignores a toKill jump and gives way when the danger rises 30% (game 102)", function()
+	local R = rules()
+	-- zuus t=137 take (toKill 8.9, toDie 14.0, allies 2) > t=139 read leave (19.1, 13.9, allies 1).
+	local zuus = { verdict = "take", at = 137, hp = 0.71, target = "dp", toKill = 8.9, toDie = 14.0 }
+	local kept, wasHeld = R.Keep(zuus, 139, 0.71, "leave", "dp", "loses", 19.1, 13.9)
+	T.eq(kept, "take", "zuus t=139: the take holds")
+	T.eq(wasHeld, true)
+	-- keeper t=1220 take (2.4, 4.6) > t=1222 read leave (19.9, 5.1) at 96% HP.
+	local keeper = { verdict = "take", at = 1220, hp = 0.86, target = "lina", toKill = 2.4, toDie = 4.6 }
+	T.eq(R.Keep(keeper, 1222, 0.96, "leave", "lina", "loses", 19.9, 5.1), "take", "keeper t=1222: the take holds")
+	-- The same read 3s+ later: the hold is over, the new read stands.
+	T.eq(R.Keep(keeper, 1223.5, 0.96, "leave", "lina", "loses", 19.9, 5.1), "leave", "after 3s")
+	-- A real rise in danger ends a take inside the hold: toDie 4.6 > 3.0 (-35%).
+	local verdict, held, revisit = R.Keep(keeper, 1221, 0.84, "leave", "lina", "loses", 6.0, 3.0)
+	T.eq(verdict, "leave", "danger up 35%")
+	T.eq(held, false)
+	T.eq(revisit, "danger")
+	T.eq(R.Keep(keeper, 1221, 0.84, "leave", "lina", "loses", 6.0, 3.5), "take", "danger up 24%: still held")
+	-- A held leave gives way when the kill came 30% nearer (toKill 19.1 > 4.3, zuus t=144), not on toDie alone.
+	local leave = { verdict = "leave", at = 139, hp = 0.71, target = "dp", toKill = 19.1, toDie = 13.9 }
+	T.eq(select(3, R.Keep(leave, 141, 0.72, "take", "dp", "team-wins", 4.3, 14.2)), "kill-near", "zuus t=144 read")
+	T.eq(R.Keep(leave, 141, 0.72, nil, "dp", "even", 15, 30), "leave", "toDie up only: the leave holds")
+	-- An agreeing read restarts the 3s: a different read must last 3s after the last agreeing one.
+	local fight = { verdict = "take", at = 100, hp = 0.8, target = "lina", toKill = 2.4, toDie = 4.6 }
+	T.eq(R.Keep(fight, 102, 0.8, "take", "lina", "wins", 2.6, 4.6), "take", "agreeing read at 102")
+	T.eq(fight.at, 102, "the hold restarts")
+	T.eq(fight.toKill, 2.4, "the baseline stays the first read's")
+	T.eq(R.Keep(fight, 104.5, 0.8, "leave", "lina", "loses", 19.9, 5.1), "take", "2.5s after the agreeing read")
+	T.eq(R.Keep(fight, 105.5, 0.8, "leave", "lina", "loses", 19.9, 5.1), "leave", "3.5s after it")
+	-- No read (unseen target): a held take is kept, no move check.
+	T.eq(R.Keep(keeper, 1221, 0.9, nil, "lina"), "take", "no read")
+	-- A held verdict from before this change (no toKill / toDie stored) holds as before.
+	T.eq(
+		R.Keep({ verdict = "take", at = 100, hp = 0.6, target = "dis" }, 101, 0.6, "leave", "dis", "loses", 9, 1),
+		"take"
+	)
+end)
+
+T.test("duel: a dropped retreat is kept 2s from the drop, hit or leave to start it (games 097, 100)", function()
+	local R = rules()
+	local held = { d = 1.10, at = 531 }
+	local d, holding = R.RetreatHold(held, 532, 0.2, true)
+	T.eq(holding, true, "anti-dive 1.10 dropped to 0.2 one second later: kept")
+	T.ok(math.abs(d - 1.045) < 1e-6, "95% of the held desire")
+	T.eq(select(2, R.RetreatHold(held, 533, 0.2, false)), true, "started: kept with no hit")
+	T.eq(select(2, R.RetreatHold(held, 534, 0.2, true)), true, "2s after the start")
+	T.eq(select(2, R.RetreatHold(held, 534.1, 0.2, true)), false, "over 2s after the start")
+	T.eq(select(2, R.RetreatHold({ d = 1.10, at = 531 }, 532, 0.2, false)), false, "no hit, no leave: no start")
+	T.eq(select(2, R.RetreatHold({ d = 1.10, at = 531 }, 534, 0.2, true)), false, "a drop 3s after: no start")
+	T.eq(select(2, R.RetreatHold({ d = 1.10, at = 531 }, 532, 1.0, true)), false, "no drop")
+	-- Game 100, death_prophet t=145: duel-leave, hold held=1.04; a second later no hero hit in the last 1.5s and
+	-- attack 0.95 won back. A leave starts the hold with no hit, and it lasts the 2s.
+	held = { d = 1.04, at = 145 }
+	T.eq(select(2, R.RetreatHold(held, 145.2, 0.2, false, true)), true, "leave starts it")
+	d, holding = R.RetreatHold(held, 146.5, 0.2, false, false)
+	T.eq(holding, true, "t=146.5: still held, no hit")
+	T.ok(d > 0.95, "over attack 0.95")
+	-- A desire back over 80% of the held one ends it.
+	T.eq(select(2, R.RetreatHold(held, 146.6, 0.9, false)), false, "back up: no hold")
+	T.eq(held.startedAt, nil, "hold ended")
+end)
+
+T.test("duel: no lift and no hold while rooted (game 100, TA t=2683, KotL t=2117)", function()
+	local src = T.read("bots/lib/systems/duel_rules.lua")
+	T.ok(string.find(src, "if bot:IsRooted() then", 1, true) ~= nil, "rooted guard in WrapRetreat")
+	T.ok(string.find(src, "retreat-hold-skip why=rooted", 1, true) ~= nil, "rooted log")
+end)
+
+T.test("duel: allies near the target make it a team fight, not a duel (game 100, t=1717)", function()
+	local R = rules()
+	-- One bot loses its own read (15s to kill, 6s to die); three of ours near Keeper of the Light.
+	local s = { enemiesNear = 1, myHealth = 1200, enemyHealth = 900, myDps = 60, enemyDps = 200, hp = 0.8 }
+	T.eq((R.Verdict(s)), "leave", "alone: leave")
+	s.allies, s.teamDps = 3, 120
+	local verdict, why = R.Verdict(s)
+	T.eq(verdict, nil, "three of us: no leave")
+	T.eq(why, "team", "why=team")
+	s.teamDps = 600
+	verdict, why = R.Verdict(s)
+	T.eq(verdict, "take", "1.5s to kill with the team: take")
+	T.eq(why, "team-wins")
+	-- Under 20% HP the bot still leaves on its own read.
+	s.hp, s.teamDps = 0.15, 120
+	T.eq((R.Verdict(s)), "leave", "15% HP: leave")
+end)
+
+T.test("duel: a leave lasts 3s, not lifted in the laning stage, over attack under 40% (game 098 flips)", function()
+	local R = rules()
+	local d, untilAt = R.LeaveLift({ verdict = "leave", now = 1100, hp = 0.67 })
+	T.eq(d, 0.75, "death_prophet t=1100: lifted")
+	T.eq(untilAt, 1103)
+	d, untilAt = R.LeaveLift({ verdict = nil, now = 1101.5, untilAt = untilAt, hp = 0.6 })
+	T.eq(d, 0.75, "no read a second later (not hit): still leaving")
+	T.eq(select(1, R.LeaveLift({ verdict = nil, now = 1103.1, untilAt = 1103, hp = 0.6 })), nil, "after 3s")
+	T.eq(select(1, R.LeaveLift({ verdict = "take", now = 1101, untilAt = 1103, hp = 0.6 })), nil, "a take ends it")
+	T.eq(select(1, R.LeaveLift({ verdict = "leave", now = 123, hp = 0.65 })), nil, "earth_spirit t=123 at 65%: laning")
+	-- Game 106 decision: a leave in the laning stage that is no lane danger leave is not lifted at any HP.
+	T.eq(select(1, R.LeaveLift({ verdict = "leave", now = 123, hp = 0.5 })), nil, "laning at 50%: not lifted")
+	T.eq(select(1, R.LeaveLift({ verdict = "leave", now = 1164, hp = 0.2 })), 0.96, "huskar t=1164 at 20%: over 0.95")
+end)
+
+T.test("duel: a team read that dies in under 2s is a leave, lifted over attack (game 101, KotL t=650)", function()
+	local R = rules()
+	-- Keeper of the Light t=650 at 28%: toDie=0.8 with 2 fighting allies (toKill 3.6 here).
+	local s = { enemiesNear = 1, myHealth = 160, enemyHealth = 900, myDps = 60, enemyDps = 200, hp = 0.28 }
+	s.allies, s.teamDps = 2, 250
+	local verdict, why = R.Verdict(s)
+	T.eq(verdict, "leave", "dies first in 0.8s: leave")
+	T.eq(why, "team-dying")
+	-- toDie 3s: still the team's call.
+	s.myHealth = 600
+	T.eq(select(2, R.Verdict(s)), "team", "3s to die: no verdict")
+	-- The lift: 0.96 at any HP and before 10:00, for the whole 3s.
+	local d, untilAt, highUntil = R.LeaveLift({ verdict = "leave", why = "team-dying", now = 300, hp = 0.9 })
+	T.eq(d, 0.96, "over attack 0.95 at 90% in the laning stage")
+	T.eq(untilAt, 303)
+	d = R.LeaveLift({ verdict = nil, now = 302, untilAt = untilAt, highUntil = highUntil, hp = 0.9 })
+	T.eq(d, 0.96, "still 0.96 two seconds later with no read")
+	T.eq((R.LeaveLift({ verdict = "leave", why = "loses", now = 1100, hp = 0.67 })), 0.75, "a plain leave keeps 0.75")
+end)
+
+T.test("duel: a leave under 50% HP that dies first is lifted over attack for 3s (game 106, Huskar t=494)", function()
+	local R = rules()
+	-- Huskar t=494: duel-leave why=loses hp=0.46 toKill=16.8 toDie=7.1; attack 0.95 beat retreat 0.75 twice by t=495.
+	-- That read was in the laning stage: the game 106 decision makes it no leave there (see the laning test below), so
+	-- the same read 10 minutes later (t=1094) shows the lift.
+	local d, untilAt, highUntil =
+		R.LeaveLift({ verdict = "leave", why = "loses", now = 1094, hp = 0.46, toKill = 16.8, toDie = 7.1 })
+	T.eq(d, 0.96, "over attack 0.95")
+	T.eq(untilAt, 1097)
+	T.eq(highUntil, 1097)
+	d = R.LeaveLift({ verdict = nil, now = 1096, untilAt = untilAt, highUntil = highUntil, hp = 0.47 })
+	T.eq(d, 0.96, "kept two seconds later with no read")
+	T.eq((R.LeaveLift({ verdict = nil, now = 1097.1, untilAt = untilAt, highUntil = highUntil, hp = 0.47 })), nil)
+	T.eq(
+		(R.LeaveLift({ verdict = "leave", why = "loses", now = 494, hp = 0.46, toKill = 16.8, toDie = 7.1 })),
+		nil,
+		"the t=494 read itself, in the laning stage: no lift"
+	)
+	-- At 50% or more, or without the read's numbers, it stays 0.75.
+	T.eq(
+		(R.LeaveLift({ verdict = "leave", why = "loses", now = 1100, hp = 0.5, toKill = 16.8, toDie = 7.1 })),
+		0.75,
+		"at 50%"
+	)
+	T.eq((R.LeaveLift({ verdict = "leave", why = "loses", now = 1100, hp = 0.46 })), 0.75, "no toKill / toDie")
+end)
+
+T.test("duel: in the laning stage a lost read is a leave only in real danger (game 106 decision, Huskar)", function()
+	local R = rules()
+	-- A read with toKill and toDie in seconds (both sides 100 damage per second).
+	local function laneRead(hp, toKill, toDie, laning)
+		return R.Verdict({
+			enemiesNear = 1,
+			myHealth = toDie * 100,
+			enemyHealth = toKill * 100,
+			myDps = 100,
+			enemyDps = 100,
+			hp = hp,
+			laning = laning,
+		})
+	end
+	-- Game 106 Huskar leaves before 10:00 that the maintainer called lane trades: no verdict now.
+	for _, read in ipairs({
+		{ 372, 0.90, 32.5, 19.2 },
+		{ 440, 0.91, 32.9, 22.6 },
+		{ 494, 0.46, 16.8, 7.1 },
+		{ 214, 0.42, 16.1, 11.0 },
+	}) do
+		local verdict, why = laneRead(read[2], read[3], read[4], true)
+		T.eq(verdict, nil, "t=" .. read[1] .. ": no leave in lane")
+		T.eq(why, "lane-trade", "t=" .. read[1])
+	end
+	-- t=466: hp=0.21 toKill=12.3 toDie=3.9 still leaves, dies in under 6s.
+	local verdict, why = laneRead(0.21, 12.3, 3.9, true)
+	T.eq(verdict, "leave", "t=466: leave")
+	T.eq(why, "lane-dying")
+	-- Under 30% HP while hit, with a longer toDie: a leave too.
+	verdict, why = laneRead(0.25, 30, 9, true)
+	T.eq(verdict, "leave", "25% HP: leave")
+	T.eq(why, "lane-low")
+	-- Outside the laning stage the t=372 read is a plain leave as before.
+	T.eq(select(2, laneRead(0.90, 32.5, 19.2, false)), "loses", "after the laning stage: why=loses")
+	T.eq(select(2, laneRead(0.90, 32.5, 19.2, nil)), "loses", "no laning flag: as before")
+	-- A take is not touched by the laning stage.
+	T.eq((laneRead(0.9, 3, 20, true)), "take", "a won read is still a take in lane")
+	-- The laning stage: before 10:00, or in the laning mode.
+	T.eq(R.InLane(372, BOT_MODE_ATTACK), "time")
+	T.eq(R.InLane(700, BOT_MODE_LANING), "mode")
+	T.eq(R.InLane(700, BOT_MODE_ATTACK), nil)
+	T.eq(R.InLane(700, nil), nil)
+	-- A lane danger leave is lifted over Valve's attack 0.95 for its whole 3s, at any HP.
+	local d, untilAt, highUntil = R.LeaveLift({ verdict = "leave", why = "lane-dying", now = 466, hp = 0.65 })
+	T.eq(d, 0.96, "lane-dying at 65%: over attack")
+	d = R.LeaveLift({ verdict = nil, now = 468, untilAt = untilAt, highUntil = highUntil, hp = 0.6 })
+	T.eq(d, 0.96, "kept two seconds later")
+	T.eq((R.LeaveLift({ verdict = "leave", why = "lane-low", now = 300, hp = 0.25 })), 0.96, "lane-low")
+	-- Any other leave in the laning stage is not lifted (a guard: the read gives none).
+	T.eq((R.LeaveLift({ verdict = "leave", why = "loses", now = 372, hp = 0.9, toKill = 32.5, toDie = 19.2 })), nil)
+	local src = T.read("bots/lib/systems/duel_rules.lua")
+	T.ok(string.find(src, "duel-lane-stay target=%s", 1, true) ~= nil, "logged")
+	T.ok(string.find(src, "laning = laneBy ~= nil", 1, true) ~= nil, "Read passes the laning stage")
+end)
+
+T.test("duel: a lost lane read under half HP with a second enemy hero within 1600 is a leave (game 110)", function()
+	local R = rules()
+	local function laneRead(hp, toKill, toDie, others)
+		return R.Verdict({
+			enemiesNear = 1,
+			myHealth = toDie * 100,
+			enemyHealth = toKill * 100,
+			myDps = 100,
+			enemyDps = 100,
+			hp = hp,
+			laning = true,
+			laneOthers = others,
+		})
+	end
+	-- Game 110 Huskar: t=354 (Dark Willow 1549 away, dead at 5:58) and t=495 (dead at 8:18).
+	for _, read in ipairs({ { 354, 0.40, 15.8, 8.2 }, { 495, 0.49, 18.9, 10.4 } }) do
+		local verdict, why = laneRead(read[2], read[3], read[4], 1)
+		T.eq(verdict, "leave", "t=" .. read[1] .. ": leave with a second enemy hero near")
+		T.eq(why, "lane-outnumbered", "t=" .. read[1])
+		-- The same read with no second hero near stays a lane trade (game 106 decision).
+		T.eq(select(2, laneRead(read[2], read[3], read[4], 0)), "lane-trade", "t=" .. read[1] .. " alone")
+		T.eq(select(2, laneRead(read[2], read[3], read[4], nil)), "lane-trade", "t=" .. read[1] .. " not counted")
+	end
+	-- At half HP or more a second hero near is still a lane trade.
+	T.eq(select(2, laneRead(0.55, 18.9, 10.4, 2)), "lane-trade", "55% HP")
+	-- A won read is not touched.
+	T.eq((laneRead(0.45, 3, 20, 1)), "take", "a won read is a take")
+	-- The older dangers come first.
+	T.eq(R.LaneDanger(0.45, 4, 1), "lane-dying")
+	T.eq(R.LaneDanger(0.25, 9, 1), "lane-low")
+	T.eq(R.LaneDanger(0.45, 9, 1), "lane-outnumbered")
+	T.eq(R.LaneDanger(0.45, 9, 0), nil)
+	-- Lifted over Valve's attack 0.95 for its whole 3s, like the other lane dangers.
+	local d, untilAt, highUntil = R.LeaveLift({ verdict = "leave", why = "lane-outnumbered", now = 354, hp = 0.40 })
+	T.eq(d, 0.96, "lane-outnumbered: over attack")
+	d = R.LeaveLift({ verdict = nil, now = 356, untilAt = untilAt, highUntil = highUntil, hp = 0.45 })
+	T.eq(d, 0.96, "kept two seconds later")
+	local src = T.read("bots/lib/systems/duel_rules.lua")
+	T.ok(string.find(src, "laneOthers = laneOthers", 1, true) ~= nil, "Read passes the count")
+	T.ok(string.find(src, "kept=%s others=%d", 1, true) ~= nil, "lane-stay line logs others=")
+end)
+
+T.test("duel: only fighting allies count (game 101, Sniper last-hitting at t=137)", function()
+	local R = rules()
+	T.eq(R.AllyFights(BOT_MODE_LANING, false), false, "laning, not hitting the target")
+	T.eq(R.AllyFights(BOT_MODE_FARM, false), false, "farming")
+	T.eq(R.AllyFights(BOT_MODE_ATTACK, false), true, "attack mode")
+	T.eq(R.AllyFights(BOT_MODE_TEAM_ROAM, false), true, "team fight")
+	T.eq(R.AllyFights(BOT_MODE_DEFEND_ALLY, false), true, "defend ally")
+	T.eq(R.AllyFights(BOT_MODE_RETREAT, true), true, "retreat but hitting the target")
+	T.eq(R.AllyFights(nil, true), true, "a human hitting the target")
+	T.eq(R.AllyFights(nil, false), false, "a human not hitting it")
+end)
+
+T.test("duel: no read of an unseen target or max HP of 1 or less (game 101, DW t=139 targetHp=666)", function()
+	local R = rules()
+	T.eq(R.SkipRead(false, 1800), "unseen")
+	T.eq(R.SkipRead(true, 1), "max-hp")
+	T.eq(R.SkipRead(true, 0), "max-hp")
+	T.eq(R.SkipRead(true, 1800), nil)
+	local src = T.read("bots/lib/systems/duel_rules.lua")
+	T.ok(string.find(src, "duel-skip why=%s", 1, true) ~= nil, "skip log")
+end)
+
+T.test("duel: the take order only in reach (game 101, Huskar t=1001-1011)", function()
+	local R = rules()
+	T.eq(R.TakeInReach(600, 400), true, "Huskar 400 range, 600 away")
+	T.eq(R.TakeInReach(800, 400), false, "800 away: walked off")
+	T.eq(R.TakeInReach(nil, 400), false)
+	local src = T.read("bots/lib/systems/defend.lua")
+	T.ok(string.find(src, "duel-take-skip why=range", 1, true) ~= nil, "skip log in the defend Think")
+end)
+
+T.test(
+	"duel: a gap frame keeps the held verdict until it runs out or the target changes (game 103, Keeper 19:48)",
+	function()
+		local R = rules()
+		-- Keeper t=1187 take on Lina; a frame with a second enemy hero near: paused, not cleared.
+		local held = { verdict = "take", at = 1187, hp = 0.97, target = "lina", toKill = 2.6, toDie = 9.5 }
+		local verdict, clear, why = R.GapKeep(held, 1188, 0.94, 2, true)
+		T.eq(verdict, nil, "no take handed back with two enemy heroes near")
+		T.eq(clear, false, "the hold stays")
+		T.eq(why, "outnumbered")
+		-- The next 1-v-1 read (leave, toDie 7.1 against the held 9.5) is then measured against the held take: kept.
+		T.eq(R.Keep(held, 1188.2, 0.94, "leave", "lina", "loses", 23.8, 7.1), "take", "the hold keeps the take")
+		-- No hero hit in 2s, the held hero still the one near: the held verdict.
+		T.eq(R.GapKeep(held, 1189, 0.94, 1, true), "take", "no-hit gap: kept")
+		-- A held leave is returned with two near.
+		local leaveHeld = { verdict = "leave", at = 100, hp = 0.5, target = "lina" }
+		T.eq(R.GapKeep(leaveHeld, 101, 0.5, 2, true), "leave", "leave kept when outnumbered")
+		-- Nobody near: no verdict, the hold stays.
+		local none, noneClear, noneWhy = R.GapKeep(held, 1188, 0.94, 0, false)
+		T.eq(none, nil)
+		T.eq(noneClear, false, "paused")
+		T.eq(noneWhy, "none-near")
+		-- Another hero: cleared.
+		T.eq(select(2, R.GapKeep(held, 1188, 0.94, 1, false)), true, "target changed: cleared")
+		T.eq(select(3, R.GapKeep(held, 1188, 0.94, 1, false)), "target")
+		-- Run out (a gap does not renew held.at) or HP fell 20%: cleared.
+		T.eq(select(3, R.GapKeep(held, 1190.5, 0.94, 1, true)), "expired")
+		T.eq(select(2, R.GapKeep(held, 1190.5, 0.94, 1, true)), true)
+		T.eq(select(3, R.GapKeep(held, 1188, 0.70, 1, true)), "hp")
+		T.eq(R.GapKeep(nil, 1188, 0.9, 1, true), nil, "nothing held")
+		local src = T.read("bots/lib/systems/duel_rules.lua")
+		T.ok(string.find(src, "duel-gap held=%s kept=%s why=%s", 1, true) ~= nil, "logged")
+		T.ok(string.find(src, "DuelRules.GapKeep(held, now, hp, #enemies, heldNear)", 1, true) ~= nil, "Read asks")
+	end
+)
