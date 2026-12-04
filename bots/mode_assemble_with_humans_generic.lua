@@ -35,7 +35,6 @@ local supportsNearTormentor = 0
 local hasHumanAlly = false
 local tormentorStartTime = 0
 local tormentorCooldownUntil = 0
-local tormentorTimeout = 60
 local lastDebugLogTime = 0
 local nextWaitMoveTime = 0
 local lastScoutCheckTime = 0
@@ -209,6 +208,13 @@ function GetDesireHelper()
 			end
 		end
 	end
+	-- No call starts before the team's retry time, so a clock that started before it is stale: a bot dead for the whole
+	-- retry never ran the cooldown branch below (dead bots skip GetDesire), and its old clock would time out at once
+	-- in the next call.
+	if tormentorStartTime > 0 and tormentorStartTime < (bot.tormentor_retry_at or 0) then
+		tormentorStartTime = 0
+		canDoTormentor = false
+	end
 	-- After a give-up (timeout: this bot; declined: the team), no call and no scout until the retry. Checked before the
 	-- scout below, which would otherwise walk the caller back at once.
 	-- The whole attempt ends here for every bot, not only the caller (each bot's clock is its own script's): game 110,
@@ -372,7 +378,7 @@ function GetDesireHelper()
 	if
 		bot.tormentor_state == true
 		and tormentorStartTime > 0
-		and DotaTime() - tormentorStartTime > tormentorTimeout
+		and DotaTime() - tormentorStartTime > X.Rules.TIMEOUT_SECONDS
 	then
 		local tormentor = nil
 		local neutralCreeps = bot:GetNearbyNeutralCreeps(1600)
@@ -720,7 +726,8 @@ function X.GiveUpDeclined(acks)
 	bot.tormentor_retry_at = now + retry
 	bot.tormentor_retry_len = retry
 	-- The give-up is the team's: clear every ally's call now, a dead one's too (its stale state would start the call
-	-- again once the retry is over). Each bot's own clock is cleared in its cooldown branch (GetDesireHelper).
+	-- again once the retry is over). Each bot's own clock is cleared in GetDesireHelper: in the cooldown branch, or
+	-- after the retry when the clock started before it (a bot that was dead throughout).
 	for i = 1, 5 do
 		local member = GetTeamMember(i)
 		if member ~= nil and member ~= bot then

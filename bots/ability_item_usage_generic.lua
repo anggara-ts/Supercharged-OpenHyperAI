@@ -1247,9 +1247,10 @@ function Buyback.BuybackNow(why, ancientHp, remaining)
 	Buyback.BuybackLog("buyback", why, ancientHp, remaining)
 	bot:ActionImmediate_Buyback()
 end
--- Once per 20s while the reason stays the same, at once when it changes.
+-- Once per 20s while the reason stays the same; a changed reason after 5s.
 function Buyback.BuybackSkipLog(why, ancientHp, remaining)
-	if why == bot._buybackSkipWhy and DotaTime() < (bot._buybackSkipLogAt or -99) + 20 then
+	local wait = why == bot._buybackSkipWhy and 20 or 5
+	if DotaTime() < (bot._buybackSkipLogAt or -99) + wait then
 		return
 	end
 	bot._buybackSkipLogAt = DotaTime()
