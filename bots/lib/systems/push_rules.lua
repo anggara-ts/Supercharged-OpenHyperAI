@@ -332,6 +332,118 @@ function PushRules.T4WindowAllows(name, hpRatio)
 	return string.find(name, "rax", 1, true) ~= nil and (hpRatio or 1) < 1
 end
 
+-- The T4 window's route (#12, live game on build 56070de, 32:57-33:45): after the Dire top T3 fell the window went to
+-- mid (`window-lane lane=2 ... target=badguys_tower3_mid`), base-first made its target a T4, and all five Radiant
+-- bots walked up mid past the full-HP mid T3 (`finish-tower-skip why=t4-window tower=badguys_tower3_mid towerHp=2378
+-- dist=229-796`) to hit the T4s under it; Earth Spirit and Dark Willow died. Now the T4 window runs on a lane whose T3
+-- is down, approaching the T4 from that T3's spot, and no push step goes inside a live T3's reach +
+-- T4_ROUTE_MARGIN. T3_REACH: the tower's attack range when it cannot be read (npc_units "npc_dota_badguys_tower3_*"
+-- AttackRange 700; unverified for this patch).
+PushRules.T4_ROUTE_MARGIN = 200
+PushRules.T3_REACH = 700
+-- The enemy T3s' spots when a fallen one was never seen standing (bots/lib/data/site.lua's tower fall spots), per
+-- enemy team: [2] Radiant's, [3] Dire's; lanes 1 top, 2 mid, 3 bot.
+PushRules.T3_FALLBACK_SPOTS = {
+	[2] = { { x = -6600, y = -3072 }, { x = -4314, y = -3887 }, { x = -3586, y = -6131 } },
+	[3] = { { x = 3087, y = 5690 }, { x = 4024, y = 3445 }, { x = 6354, y = 2606 } },
+}
+-- The first live T3 ({ x =, y =, reach = }) whose reach + margin covers (x, y), else nil.
+function PushRules.InTowerReach(x, y, towers, margin)
+	for _, tower in ipairs(towers or {}) do
+		local reach = (tower.reach or PushRules.T3_REACH) + (margin or 0)
+		if (tower.x - x) ^ 2 + (tower.y - y) ^ 2 <= reach * reach then
+			return tower
+		end
+	end
+	return nil
+end
+-- Is the walk from a lane's T3 spot (fromX, fromY) to the T4 (t4X, t4Y) clear of every live T3's reach + margin?
+-- Returns clear, the T3 that covers it (nil when clear).
+function PushRules.T4ApproachClear(fromX, fromY, t4X, t4Y, liveT3s, margin)
+	for _, tower in ipairs(liveT3s or {}) do
+		local reach = (tower.reach or PushRules.T3_REACH) + (margin or 0)
+		if PushRules.PointToSegment(tower.x, tower.y, fromX, fromY, t4X, t4Y) < reach then
+			return false, tower
+		end
+	end
+	return true, nil
+end
+-- The lane a T4 window runs on. s.lane: the window's lane; s.lanes[1..3]: { t3Down = bool, spot = { x =, y = } (the
+-- T3's spot), dist = the bot's distance to that spot (optional) }; s.t4: { x =, y = } (the T4 to take); s.liveT3s:
+-- { { x =, y =, reach = } } (the standing enemy T3s); s.margin (default T4_ROUTE_MARGIN).
+-- Candidates: lanes whose T3 is down, the window's own lane first, then the nearest. The first whose walk from its T3
+-- spot to the T4 is clear of the live T3s (PushRules.T4ApproachClear) wins: why "ok" (the window's lane) or
+-- "broken-lane" (another lane). None clear: the first candidate with why "barracks" (its barracks first, not the T4).
+-- No lane with its T3 down: nil, "live-t3" (no T4 window: a T4 is not attackable before a T3 falls anyway).
+-- Returns lane, why.
+function PushRules.T4WindowRoute(s)
+	local candidates = {}
+	local lanes = s.lanes or {}
+	if lanes[s.lane] ~= nil and lanes[s.lane].t3Down then
+		candidates[1] = s.lane
+	end
+	local others = {}
+	for lane = 1, 3 do
+		if lane ~= s.lane and lanes[lane] ~= nil and lanes[lane].t3Down then
+			others[#others + 1] = lane
+		end
+	end
+	table.sort(others, function(a, b)
+		return (lanes[a].dist or math.huge) < (lanes[b].dist or math.huge)
+	end)
+	for _, lane in ipairs(others) do
+		candidates[#candidates + 1] = lane
+	end
+	if #candidates == 0 then
+		return nil, "live-t3"
+	end
+	local margin = s.margin or PushRules.T4_ROUTE_MARGIN
+	for _, lane in ipairs(candidates) do
+		local spot = lanes[lane].spot
+		if
+			spot ~= nil
+			and s.t4 ~= nil
+			and PushRules.T4ApproachClear(spot.x, spot.y, s.t4.x, s.t4.y, s.liveT3s, margin)
+		then
+			return lane, lane == s.lane and "ok" or "broken-lane"
+		end
+	end
+	return candidates[1], "barracks"
+end
+-- The T4 window ends for every pusher (live game 56070de fix): base-first's last check said it does not fit (why short,
+-- no-window or unmeasured; "raw" is an unknown read and flickers, game 102 t=1574), or the route found no lane with its
+-- T3 down. baseFirst: { fits =, why = } or nil (no base-first in the build, or no fresh check). Returns why or nil.
+PushRules.T4_END_HOLD = 10
+PushRules.T4_BASE_FIRST_FRESH = 2
+PushRules.T4_PULL_SECONDS = 8
+PushRules.T4_PULL_ARRIVED = 400
+function PushRules.T4WindowEnd(baseFirst, routeWhy)
+	if routeWhy == "live-t3" then
+		return "live-t3"
+	end
+	if baseFirst ~= nil and baseFirst.fits == false and baseFirst.why ~= "raw" then
+		return baseFirst.why or "short"
+	end
+	return nil
+end
+-- After the T4 window ended (T4WindowEnd): does this pusher pull out to the route lane's T3 spot? While the end is
+-- younger than T4_PULL_SECONDS, the bot is more than T4_PULL_ARRIVED from the spot and deeper than it (closer to the
+-- nearest T4 than the spot is). s: age, toSpot, toT4, spotToT4. Returns bool.
+function PushRules.T4PullOut(s)
+	return (s.age or math.huge) <= PushRules.T4_PULL_SECONDS
+		and (s.toSpot or 0) > PushRules.T4_PULL_ARRIVED
+		and (s.toT4 or math.huge) < (s.spotToT4 or 0)
+end
+-- The point `distance` from (tx, ty) toward (fx, fy) (the approach to a T4 from the route lane's T3 spot).
+function PushRules.PointToward(tx, ty, fx, fy, distance)
+	local dx, dy = fx - tx, fy - ty
+	local length = math.sqrt(dx * dx + dy * dy)
+	if length < 1 then
+		return tx, ty
+	end
+	return tx + dx / length * distance, ty + dy / length * distance
+end
+
 -- The fort window (#12, game 102 t=1827: `window-lane ... target=badguys_fort`, and in the same second every pusher went
 -- `step=approach-target target=badguys_tower3_top`, a 214 HP T3 about 1700 away, while the Ancient was open with all
 -- five Dire heroes dead or respawning). While the advantage window's target is the Ancient (push.lua Push.WindowFort),

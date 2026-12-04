@@ -834,6 +834,64 @@ T.test("glyph helpers: tower tier, time left, fight factor", function()
 	T.eq(R.GlyphTowerFactor("npc_dota_badguys_tower2_mid", true, 0), 1, "at least 1")
 end)
 
+T.test(
+	"T4 window: through a lane whose T3 is down, ended by base-first's no (live game 56070de 32:57-33:45)",
+	function()
+		local R = rules()
+		-- Dire's top T3 spot, the T4 the bots hit (to=4944,4776) and the live mid T3 (about 229 from Viper at 4150,3883;
+		-- approximate) and bottom T3.
+		local topSpot = { x = 3087, y = 5690 }
+		local t4 = { x = 4944, y = 4776 }
+		local midT3 = { x = 4000, y = 3700, reach = 700, lane = 2 }
+		local botT3 = { x = 6354, y = 2606, reach = 700, lane = 3 }
+		local lanes = {
+			{ t3Down = true, spot = topSpot },
+			{ t3Down = false, spot = { x = midT3.x, y = midT3.y } },
+			{ t3Down = false, spot = { x = botT3.x, y = botT3.y } },
+		}
+		local s = { lane = 2, lanes = lanes, t4 = t4, liveT3s = { midT3, botT3 } }
+		-- The window had picked mid (its T3 at full HP): the route takes top, whose T3 fell.
+		T.eq(pair(R.T4WindowRoute(s)), "1/broken-lane", "mid's T3 stands: through top")
+		s.lane = 1
+		T.eq(pair(R.T4WindowRoute(s)), "1/ok", "the window's lane is the broken one")
+		-- No lane with its T3 down: no T4 window.
+		lanes[1].t3Down = false
+		T.eq(pair(R.T4WindowRoute(s)), "nil/live-t3", "every T3 stands")
+		lanes[1].t3Down = true
+		-- A live T3 covering the walk from the broken lane's spot to the T4: that lane's barracks first.
+		s.liveT3s = { midT3, botT3, { x = 4015, y = 5233, reach = 700 } }
+		T.eq(pair(R.T4WindowRoute(s)), "1/barracks", "the walk is covered: barracks first")
+		-- Two broken lanes: the window's own first, else the nearest.
+		s.liveT3s = { botT3 }
+		lanes[2] = { t3Down = true, spot = { x = midT3.x, y = midT3.y }, dist = 3000 }
+		lanes[1].dist = 500
+		s.lane = 3
+		T.eq(pair(R.T4WindowRoute(s)), "1/broken-lane", "the nearest broken lane")
+		-- Reach: Viper at 4150,3883 stood inside the mid T3's reach + 200; the T4 itself is outside it.
+		T.ok(R.InTowerReach(4150, 3883, { midT3 }, R.T4_ROUTE_MARGIN) ~= nil, "Viper under the mid T3")
+		T.eq(R.InTowerReach(t4.x, t4.y, { midT3 }, R.T4_ROUTE_MARGIN), nil, "the T4 is out of the mid T3's reach")
+		-- The approach 600 from the T4 toward the top T3 spot is clear of the mid T3; the old one toward our fountain is not.
+		local ax, ay = R.PointToward(t4.x, t4.y, topSpot.x, topSpot.y, 600)
+		T.eq(R.InTowerReach(ax, ay, { midT3 }, R.T4_ROUTE_MARGIN), nil, "approach from the top spot: clear")
+		local fx, fy = R.PointToward(t4.x, t4.y, -7000, -6500, 600)
+		T.ok(
+			R.InTowerReach(fx, fy, { midT3 }, R.T4_ROUTE_MARGIN) ~= nil,
+			"approach toward our fountain: under the mid T3"
+		)
+		-- The end: base-first's no (33:18 `fits=false why=short need=24 window=7`), or no broken lane; a raw read does not.
+		T.eq(R.T4WindowEnd({ fits = false, why = "short" }, "broken-lane"), "short", "short ends it")
+		T.eq(R.T4WindowEnd({ fits = false, why = "raw" }, "ok"), nil, "a raw read does not")
+		T.eq(R.T4WindowEnd({ fits = true, why = "fits" }, "ok"), nil, "fits: the window runs")
+		T.eq(R.T4WindowEnd(nil, "live-t3"), "live-t3", "no broken lane")
+		T.eq(R.T4WindowEnd(nil, "ok"), nil, "no base-first in the build")
+		-- The pull-out: deeper than the spot, not there yet, within the pull time.
+		T.ok(R.T4PullOut({ age = 2, toSpot = 1500, toT4 = 300, spotToT4 = 2070 }), "under the T4: pull out")
+		T.ok(not R.T4PullOut({ age = 2, toSpot = 300, toT4 = 1900, spotToT4 = 2070 }), "at the spot")
+		T.ok(not R.T4PullOut({ age = 2, toSpot = 1500, toT4 = 2500, spotToT4 = 2070 }), "not deeper than the spot")
+		T.ok(not R.T4PullOut({ age = 9, toSpot = 1500, toT4 = 300, spotToT4 = 2070 }), "the pull time is over")
+	end
+)
+
 T.test("glyph edge: the slot picks a spot on the lane's arc, it does not turn the arc (cursor review A.1)", function()
 	local R = rules()
 	-- Tower at the origin, our side along +x (the lane axis), edge 970, the bot at the lane exit point.
