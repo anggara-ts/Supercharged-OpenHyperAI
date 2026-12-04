@@ -477,7 +477,17 @@ end
 -- The lane and radial points count only on our side of the tower (toward our fountain): game 098 24:06 (t=1446-1450),
 -- Dire's lane front was at the Radiant bottom T2 itself and Zeus's step-out went to (-370,-7156), then (-1196,-6589),
 -- past the tower toward the Radiant fountain; he died at the tower.
+-- When none of the three is clear (#324, game 110 33:18-33:25 and 36:13: at the Dire T4 pair the lane and radial points
+-- stood in the other T4's or the mid T3's reach, `step-out-pick why=lane-covered` 5 times): a ring around the tower on
+-- our side, at the safe distance and STEP_OUT_RING_STEP further out twice, every STEP_OUT_RING_DEGREES; the clear point
+-- nearest the bot wins ("ring"). Then the fountain line, STEP_OUT_WALK_STEP at a time up to STEP_OUT_WALK_MAX past the
+-- safe distance, until clear ("fountain-walk"): with the mid T3 standing it is about 2000 from the T4, past the T3's
+-- reach, which is why the ring goes first. Else the first covered point as before. Choices, not game data.
 -- tower/bot/front/fountain: { x =, y = }; others: { { x =, y =, reach = } }. Returns x, y, why.
+PushRules.STEP_OUT_RING_DEGREES = 15
+PushRules.STEP_OUT_RING_STEP = 300
+PushRules.STEP_OUT_WALK_STEP = 100
+PushRules.STEP_OUT_WALK_MAX = 2500
 function PushRules.StepOutPoint(tower, safe, bot, front, fountain, others)
 	local function along(px, py)
 		local dx, dy = px - tower.x, py - tower.y
@@ -521,6 +531,36 @@ function PushRules.StepOutPoint(tower, safe, bot, front, fountain, others)
 			end
 		end
 	end
+	if fountain ~= nil and bot ~= nil then
+		local bestX, bestY, bestDist = nil, nil, math.huge
+		for ring = 0, 2 do
+			local radius = safe + ring * PushRules.STEP_OUT_RING_STEP
+			for degrees = 0, 359, PushRules.STEP_OUT_RING_DEGREES do
+				local angle = math.rad(degrees)
+				local x, y = tower.x + math.cos(angle) * radius, tower.y + math.sin(angle) * radius
+				if ourSide(x, y) and clear(x, y) then
+					local dx, dy = x - bot.x, y - bot.y
+					local dist = dx * dx + dy * dy
+					if dist < bestDist then
+						bestX, bestY, bestDist = x, y, dist
+					end
+				end
+			end
+			if bestX ~= nil then
+				return bestX, bestY, "ring"
+			end
+		end
+		local dx, dy = fountain.x - tower.x, fountain.y - tower.y
+		local length = math.sqrt(dx * dx + dy * dy)
+		if length >= 1 then
+			for out = safe + PushRules.STEP_OUT_WALK_STEP, safe + PushRules.STEP_OUT_WALK_MAX, PushRules.STEP_OUT_WALK_STEP do
+				local x, y = tower.x + dx / length * out, tower.y + dy / length * out
+				if clear(x, y) then
+					return x, y, "fountain-walk"
+				end
+			end
+		end
+	end
 	return firstX, firstY, firstWhy
 end
 
@@ -551,6 +591,41 @@ function PushRules.FrontWalk(s)
 		return "lane-done"
 	end
 	return "walk"
+end
+
+-- No walk back to the lane front right after a tower step-out or in a window at its target (#324, game 110: 27:02-27:34
+-- Earth Spirit, Death Prophet, Viper and Sniper stepped out of the Dire mid T2 at 805 HP as Radiant's dead2 window opened
+-- and walked 6600-6977 back to our lane front, returning at 27:34 after the window ended; 17:16 and 18:14 the same, also
+-- for bots that had not stepped out themselves but stood next to one that had). Asked only when the walk would run
+-- (2000+ from the front, no hero hit in 3s). s: window (a window runs on this lane), windowTargetDist (bot to the
+-- window's target building, nil: none), alliesNear (ours within 1600, the bot counted), ownSince (seconds since this
+-- bot's step-out on this lane, nil: none), groupSince / groupTowerDist (the team's last step-out on this lane and the bot's
+-- distance to its tower). Returns "window" (no walk: the push goes on at the target), "step-out" or "group-step-out"
+-- (hold out of the tower's reach), or nil (walk). Choices, not game data.
+PushRules.FRONT_HOLD_SECONDS = 8
+PushRules.FRONT_HOLD_RANGE = 2000
+PushRules.FRONT_HOLD_WINDOW_ALLIES = 3
+function PushRules.FrontWalkHold(s)
+	if
+		s.window
+		and s.windowTargetDist ~= nil
+		and s.windowTargetDist <= PushRules.FRONT_HOLD_RANGE
+		and (s.alliesNear or 0) >= PushRules.FRONT_HOLD_WINDOW_ALLIES
+	then
+		return "window"
+	end
+	if s.ownSince ~= nil and s.ownSince <= PushRules.FRONT_HOLD_SECONDS then
+		return "step-out"
+	end
+	if
+		s.groupSince ~= nil
+		and s.groupSince <= PushRules.FRONT_HOLD_SECONDS
+		and s.groupTowerDist ~= nil
+		and s.groupTowerDist <= PushRules.FRONT_HOLD_RANGE
+	then
+		return "group-step-out"
+	end
+	return nil
 end
 
 -- Finish hold (#12, game 072 10:11-10:38): once a tower can be finished (FinishTower: 2+ allies whose 5s damage beats
@@ -636,9 +711,21 @@ end
 PushRules.FINISH_REAL_HP = 0.25
 PushRules.FINISH_REAL_WINDOW = 3
 PushRules.FINISH_REAL_MIN_SPAN = 2
+-- In an advantage window on the tower's lane (#324, game 110 27:02-27:34: Radiant's dead2 window with respawnLeft=29
+-- opened at the Dire mid T2 at 805 HP; the measured loss had been 382 per 5s, about 11s to kill, but the finish needed
+-- the kill within 5s, and the window ended with the T2 standing): s.windowLeft (the window's seconds until the first
+-- respawn) and s.windowReal5s (the measured loss, or the last one read before a Glyph) arm it when that loss kills the
+-- tower FINISH_WINDOW_MARGIN seconds before the respawn ("window"). Otherwise the checks below, as before.
+PushRules.FINISH_WINDOW_MARGIN = 3
 function PushRules.FinishArmDamage(s)
 	if (s.hpRatio or 1) < PushRules.FINISH_REAL_HP then
 		return true, "low"
+	end
+	if s.windowLeft ~= nil and (s.windowReal5s or 0) > 0 then
+		local killSeconds = (s.towerHp or 0) / (s.windowReal5s / 5)
+		if killSeconds <= s.windowLeft - PushRules.FINISH_WINDOW_MARGIN then
+			return true, "window"
+		end
 	end
 	if (s.estimate5s or 0) < (s.towerHp or 0) then
 		return false, "est"

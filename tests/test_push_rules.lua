@@ -916,6 +916,35 @@ T.test("base push: no chase under a T4 or another lane's T3, and step out toward
 	T.eq(why, "radial", "the bot's own side is ours")
 end)
 
+T.test("step-out: a ring point, then the fountain line, when all three are covered (#324, game 110 33:18)", function()
+	local R = rules()
+	-- Game 110 t=1998: Earth Spirit at 4705,4637 under the Dire T4 at 4944,4776; the lane point 4291,4157 stood in
+	-- another tower's reach. The other T4 and the mid T3 places here are approximate (not read from game data).
+	local t4 = { x = 4944, y = 4776 }
+	local others = { { x = 5280, y = 4432, reach = 700 }, { x = 4262, y = 3779, reach = 700 } }
+	local bot = { x = 4705, y = 4637 }
+	local x, y, why = R.StepOutPoint(t4, 900, bot, { x = 2985, y = 2919 }, { x = -7000, y = -6500 }, others)
+	T.eq(why, "ring", "lane, radial and fountain points covered: the ring")
+	for _, other in ipairs(others) do
+		local dx, dy = x - other.x, y - other.y
+		T.ok(dx * dx + dy * dy > 900 * 900, "the ring point is outside every other tower's reach + 200")
+	end
+	T.near(math.sqrt((x - t4.x) ^ 2 + (y - t4.y) ^ 2), 900, 1, "at the safe distance")
+	T.ok((x - t4.x) * (-7000 - t4.x) + (y - t4.y) * (-6500 - t4.y) > 0, "on our side of the tower")
+	-- Every ring covered: along the fountain line until clear.
+	x, y, why = R.StepOutPoint(
+		{ x = 0, y = 0 },
+		900,
+		{ x = 100, y = 0 },
+		nil,
+		{ x = -10000, y = 0 },
+		{ { x = 0, y = 0, reach = 1500 } }
+	)
+	T.eq(why, "fountain-walk", "the ring is covered")
+	T.near(x, -1800, 1, "the first clear step past 1700")
+	T.near(y, 0, 1, "on the fountain line")
+end)
+
 T.test("gather act: hit the wave on a waiting bot, farm a camp at the gather, else wait (game 099 21:18)", function()
 	local R = rules()
 	-- Game 099 t=1292-1313: Templar Assassin at 0.90-0.54 HP, 2-3 Radiant creeps on her, no enemy hero, no tower.
@@ -1533,6 +1562,40 @@ T.test("finish arm: above 25% HP the measured loss must beat the tower's HP too 
 		"true/low",
 		"under 25%: armed as before"
 	)
+end)
+
+T.test("finish arm: a window on the lane arms on a kill before the respawn (#324, game 110 27:02)", function()
+	local R = rules()
+	-- t=1614 the Dire mid T2 lost 382 per 5s; the dead2 window opened at t=1622 with respawnLeft=29 and the T2 at 805.
+	local s = { hpRatio = 0.32, towerHp = 805, estimate5s = 2134, real5s = nil, windowLeft = 29, windowReal5s = 382 }
+	T.eq(pair(R.FinishArmDamage(s)), "true/window", "about 11s to kill, 29s left")
+	s.windowLeft = 12
+	T.eq(pair(R.FinishArmDamage(s)), "false/real-wait", "11s to kill, 12s left: under the 3s margin, the old checks")
+	s.windowLeft, s.windowReal5s = 29, nil
+	T.eq(pair(R.FinishArmDamage(s)), "false/real-wait", "no measured loss: the old checks")
+	s.windowLeft, s.windowReal5s = nil, 382
+	T.eq(pair(R.FinishArmDamage(s)), "false/real-wait", "no window: as before")
+end)
+
+T.test("front walk hold: no walk back after a step-out or in a window at its target (#324, game 110 27:02)", function()
+	local R = rules()
+	-- t=1623: Earth Spirit stepped out at t=1622, four of ours near, the window's target (mid T2) 400 away.
+	local s = { window = true, windowTargetDist = 400, alliesNear = 4, ownSince = 1 }
+	T.eq(R.FrontWalkHold(s), "window", "the window's push goes on at its target")
+	s.alliesNear = 2
+	T.eq(R.FrontWalkHold(s), "step-out", "too few for the window: hold after the step-out")
+	s.windowTargetDist = 5000
+	s.alliesNear = 4
+	T.eq(R.FrontWalkHold(s), "step-out", "far from the window's target: hold after the step-out")
+	s.ownSince = 9
+	T.eq(R.FrontWalkHold(s), nil, "8s after the step-out: walk")
+	-- t=1096: Sniper and Viper next to Dark Willow's step-out at t=1094.
+	s = { window = false, alliesNear = 4, groupSince = 2, groupTowerDist = 900 }
+	T.eq(R.FrontWalkHold(s), "group-step-out", "a teammate's step-out at this tower")
+	s.groupTowerDist = 2500
+	T.eq(R.FrontWalkHold(s), nil, "far from that tower: walk")
+	-- Game 110 t=813: Templar Assassin 12815 from the front, no window and no step-out.
+	T.eq(R.FrontWalkHold({ window = false, alliesNear = 1 }), nil, "nothing to hold for: walk")
 end)
 
 T.test("finish arm: the measured loss from HP samples over the last 3s", function()

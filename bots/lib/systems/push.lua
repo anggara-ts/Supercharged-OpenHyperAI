@@ -434,6 +434,19 @@ function Push.AdvantageWindow(team)
 	end
 	return advantage.why, advantage.minLeft, advantage.dead, baseTarget, groupLoc
 end
+-- The running advantage window on this lane (#324): true, its seconds until the first respawn (nil: none) and its
+-- target building (nil: none standing); false while no window runs on this lane.
+function Push.AdvantageWindowOnLane(lane)
+	if not Push.AdvantageActive(GetTeam()) then
+		return false
+	end
+	local advantage = advantageByTeam[GetTeam()]
+	if advantage.lane == nil or advantage.lane ~= lane then
+		return false
+	end
+	local target = Push.IsBuildingStanding(advantage.laneTarget) and advantage.laneTarget or nil
+	return true, advantage.minLeft, target
+end
 -- Seconds until our Aegis expires, from Roshan's last kill (PushRules.AegisLeft; game 107 fix A.3), or nil (no kill,
 -- expired, or our team holds no Aegis).
 function Push.AegisLeft()
@@ -2034,7 +2047,13 @@ function Push.GetPushDesireHelper(bot, lane)
 		-- five walked 5000-6500 away from Dire's top T2 at 655 HP). While the tower has the Glyph and no backdoor
 		-- protection, the group at it still counts (the hold waits the Glyph out).
 		local glyphOnly = tower:HasModifier("modifier_fountain_glyph") and not Push.HasBackdoorOnly(tower)
-		if frontDist >= 2500 and not glyphOnly then
+		-- An advantage window on this lane is not refused for the lane front: its damage decides (#324, game 110 t=1625
+		-- `finish-tower-check hp=805 why=lane-front front=7600` with 29s of the window left; PushRules.FinishArmDamage).
+		local windowOnLane, windowLeft = Push.AdvantageWindowOnLane(lane)
+		if not windowOnLane then
+			windowLeft = nil
+		end
+		if frontDist >= 2500 and not glyphOnly and windowLeft == nil then
 			if
 				tower:GetHealth() / math.max(1, tower:GetMaxHealth()) < 0.5
 				and DotaTime() >= ((bot._finishTowerCheckAt or {})[lane] or -999)
@@ -2060,11 +2079,21 @@ function Push.GetPushDesireHelper(bot, lane)
 			local towerHp = tower:GetHealth()
 			-- Above 25% HP the measured loss must beat its HP too (PushRules.FinishArmDamage, game 107 fix A.1).
 			local real5s = Push.TowerRealDamage5s(tower)
+			-- In a window: the measured loss, or the last one read before a Glyph (Push.TowerRealDamageRecent).
+			local windowReal5s = nil
+			if windowLeft ~= nil then
+				windowReal5s = real5s
+				if (windowReal5s or 0) <= 0 then
+					windowReal5s = Push.TowerRealDamageRecent(tower, Push.FINISH_WINDOW_REAL_AGE)
+				end
+			end
 			local armOk, armWhy = PushRules.FinishArmDamage({
 				hpRatio = towerHp / math.max(1, tower:GetMaxHealth()),
 				towerHp = towerHp,
 				estimate5s = damage5s,
 				real5s = real5s,
+				windowLeft = windowLeft,
+				windowReal5s = windowReal5s,
 			})
 			local finish = towerAllies >= 2 and armOk
 			-- The estimate said yes and the measured loss said no (5s per bot and lane).
@@ -2891,6 +2920,7 @@ end
 -- under PushRules.FINISH_REAL_MIN_SPAN seconds of samples. Samples are taken by every call (at most every 0.2s, any
 -- bot of this team); a Glyphed or unseen tower drops its samples.
 local towerHpSamples = {}
+local towerRealLast = {}
 function Push.TowerRealDamage5s(tower)
 	if not Push.IsBuildingStanding(tower) or not tower:CanBeSeen() or tower:HasModifier("modifier_fountain_glyph") then
 		towerHpSamples[tower] = nil
@@ -2906,7 +2936,22 @@ function Push.TowerRealDamage5s(tower)
 	if last == nil or now - last.t >= 0.2 then
 		samples[#samples + 1] = { t = now, hp = tower:GetHealth() }
 	end
-	return PushRules.RealDamage5s(samples, now)
+	local real5s = PushRules.RealDamage5s(samples, now)
+	if real5s ~= nil and real5s > 0 then
+		towerRealLast[tower] = { at = now, real5s = real5s }
+	end
+	return real5s
+end
+-- The last measured loss over 5s above 0 that is at most maxAge seconds old (a Glyph or a step-out in between drops the
+-- samples, #324 game 110 t=1614-1622), else nil. Read by the window finish (PushRules.FinishArmDamage windowReal5s) with
+-- FINISH_WINDOW_REAL_AGE: game 110's last read before the window was 8s old at its start (a choice).
+Push.FINISH_WINDOW_REAL_AGE = 12
+function Push.TowerRealDamageRecent(tower, maxAge)
+	local last = towerRealLast[tower]
+	if last == nil or DotaTime() - last.at > maxAge then
+		return nil
+	end
+	return last.real5s
 end
 -- The enemy likely holds the Aegis (PushRules.EnemyAegisLikely; game 107 fix A.1).
 function Push.EnemyAegisLikely()
@@ -5103,6 +5148,13 @@ function Push.PushThink(bot, lane)
 		local laneFront = GetLaneFrontLocation(GetTeam(), lane, 0)
 		-- 0 while the lane is done and its target is in reach (LaneDoneFrontDistance), so the walk below doesn't run.
 		local distanceToFront = LaneDoneFrontDistance(bot, lane, laneFront)
+		-- #324: no walk back right after a tower step-out or in a window at its target (Push.FrontWalkHoldThink).
+		local frontHold = distanceToFront > 2000 and Push.FrontWalkHoldThink(bot, lane, distanceToFront) or nil
+		if frontHold == "held" then
+			return
+		elseif frontHold == "push" then
+			distanceToFront = 0
+		end
 		if distanceToFront > 2000 and not bot:WasRecentlyDamagedByAnyHero(3) then
 			bot:Action_MoveToLocation(add(laneFront, RandomVector(100)))
 			return
@@ -5175,24 +5227,10 @@ function Push.PushThink(bot, lane)
 		-- #324: step out toward our lane front and away from the other enemy towers (PushRules.StepOutPoint).
 		if shouldStepOut then
 			local towerLoc = enemyTowers[1]:GetLocation()
-			local others = {}
-			for _, other in ipairs(bot:GetNearbyTowers(2500, true) or {}) do
-				if other ~= enemyTowers[1] and Fu.IsValidBuilding(other) and other:IsAlive() then
-					local otherLoc = other:GetLocation()
-					others[#others + 1] = { x = otherLoc.x, y = otherLoc.y, reach = other:GetAttackRange() }
-				end
-			end
-			local ourFront = GetLaneFrontLocation(GetTeam(), lane, 0)
-			local fountainLoc = Fu.GetTeamFountain()
-			local x, y, why = PushRules.StepOutPoint(
-				{ x = towerLoc.x, y = towerLoc.y },
-				safeDistance,
-				{ x = botLocation.x, y = botLocation.y },
-				ourFront ~= nil and { x = ourFront.x, y = ourFront.y } or nil,
-				fountainLoc ~= nil and { x = fountainLoc.x, y = fountainLoc.y } or nil,
-				others
-			)
+			local x, y, why, others = Push.StepOutPick(bot, enemyTowers[1], safeDistance, lane)
 			if x ~= nil then
+				-- The walk back to the lane front holds for a few seconds after this (Push.FrontWalkHoldThink).
+				Push.NoteStepOutFront(bot, lane, enemyTowers[1], x, y)
 				local point = Vector(x, y, towerLoc.z)
 				if DotaTime() >= (bot._stepOutPickLogAt or -999) and not Fu.IsMeepoClone(bot) then
 					bot._stepOutPickLogAt = DotaTime() + 2
@@ -5219,6 +5257,7 @@ function Push.PushThink(bot, lane)
 		if shouldStepOut then
 			local retreatLocation =
 				Fu.AdjustLocationWithOffsetTowardsFountain(enemyTowers[1]:GetLocation(), safeDistance)
+			Push.NoteStepOutFront(bot, lane, enemyTowers[1], retreatLocation.x, retreatLocation.y)
 			bot:Action_MoveToLocation(add(retreatLocation, RandomVector(80)))
 			return
 		end
@@ -5685,6 +5724,167 @@ function Push.HealTripHeldThink(bot, lane)
 		)
 	end
 	return true
+end
+-- The enemy towers around a step-out (#324, game 110): every standing enemy tower within STEP_OUT_OTHERS_RANGE of it,
+-- from the building list (GetNearbyTowers reads around the bot only, and a step-out point further out could land in a
+-- tower it never listed). reach: the attack range (read under pcall, 700 as at the backdoor wait); StepOutPoint adds 200.
+Push.STEP_OUT_OTHERS_RANGE = 3500
+function Push.StepOutOthers(tower)
+	local towerLoc = tower:GetLocation()
+	local others = {}
+	for _, other in pairs(GetUnitList(UnitType.EnemyBuildings) or {}) do
+		if other ~= tower and Push.IsBuildingStanding(other) and other:IsTower() then
+			local otherLoc = other:GetLocation()
+			local dx, dy = otherLoc.x - towerLoc.x, otherLoc.y - towerLoc.y
+			if dx * dx + dy * dy <= Push.STEP_OUT_OTHERS_RANGE * Push.STEP_OUT_OTHERS_RANGE then
+				local okRange, range = pcall(function()
+					return other:GetAttackRange()
+				end)
+				others[#others + 1] = {
+					x = otherLoc.x,
+					y = otherLoc.y,
+					reach = (okRange and type(range) == "number" and range > 0) and range or 700,
+				}
+			end
+		end
+	end
+	return others
+end
+-- Where this bot steps out of the tower (PushRules.StepOutPoint toward our lane front, clear of the other towers).
+-- safe: nil for the tower's attack range + 200, as PushThink's step-out. Returns x, y, why, others (nil x: no point).
+function Push.StepOutPick(bot, tower, safe, lane)
+	if safe == nil then
+		local okRange, range = pcall(function()
+			return tower:GetAttackRange()
+		end)
+		safe = ((okRange and type(range) == "number" and range > 0) and range or 700) + 200
+	end
+	local towerLoc = tower:GetLocation()
+	local botLoc = bot:GetLocation()
+	local others = Push.StepOutOthers(tower)
+	local ourFront = GetLaneFrontLocation(GetTeam(), lane, 0)
+	local fountainLoc = Fu.GetTeamFountain()
+	local x, y, why = PushRules.StepOutPoint(
+		{ x = towerLoc.x, y = towerLoc.y },
+		safe,
+		{ x = botLoc.x, y = botLoc.y },
+		ourFront ~= nil and { x = ourFront.x, y = ourFront.y } or nil,
+		fountainLoc ~= nil and { x = fountainLoc.x, y = fountainLoc.y } or nil,
+		others
+	)
+	return x, y, why, others
+end
+-- The last tower step-out per team (#324): { at =, lane =, tower = }; a bot's own is bot._stepOutFrontHold (with x, y).
+Push.stepOutFrontByTeam = {}
+function Push.NoteStepOutFront(bot, lane, tower, x, y)
+	local now = DotaTime()
+	bot._stepOutFrontHold = { at = now, lane = lane, tower = tower, x = x, y = y }
+	Push.stepOutFrontByTeam[GetTeam()] = { at = now, lane = lane, tower = tower }
+end
+-- No walk back to the lane front right after a step-out or in a window at its target (#324, game 110 27:02-27:34, 17:16,
+-- 18:14; PushRules.FrontWalkHold). PushThink asks it only when its walk would run (2000+ from the front). No hero hit in
+-- 3s, else nil (the walk's own rule decides). Returns:
+--   "push"  a window runs on this lane with 3+ of ours near and its target within 2000: no walk, the push goes on there;
+--   "held"  within FRONT_HOLD_SECONDS of this bot's step-out (or the team's, at a tower within 2000): it walks to its own
+--           step-out point, steps out of the tower's reach (Push.StepOutPick), hits a lane creep outside the reach, or
+--           stands; the tower falling, the wave coming back (front under 2000) or the seconds running out end it;
+--   nil     the walk runs.
+-- Line (on a change of why, else once per 3s per bot): [SHy-PUSH] front-hold why=window|step-out|group-step-out act=
+-- push|to-point|out|creep|hold lane= front= since= tower= towerDist= allies= hp=.
+function Push.FrontWalkHoldThink(bot, lane, distanceToFront)
+	if bot:WasRecentlyDamagedByAnyHero(3) then
+		return nil
+	end
+	local now = DotaTime()
+	local botLoc = bot:GetLocation()
+	local windowOnLane, _, windowTarget = Push.AdvantageWindowOnLane(lane)
+	local own = bot._stepOutFrontHold
+	if own ~= nil and (own.lane ~= lane or not Push.IsBuildingStanding(own.tower)) then
+		own = nil
+	end
+	local group = Push.stepOutFrontByTeam[GetTeam()]
+	if group ~= nil and (group.lane ~= lane or not Push.IsBuildingStanding(group.tower)) then
+		group = nil
+	end
+	local alliesNear = #(Fu.GetAlliesNearLoc(botLoc, 1600) or {})
+	local why = PushRules.FrontWalkHold({
+		window = windowOnLane,
+		windowTargetDist = windowTarget ~= nil and GetUnitToUnitDistance(bot, windowTarget) or nil,
+		alliesNear = alliesNear,
+		ownSince = own ~= nil and now - own.at or nil,
+		groupSince = group ~= nil and now - group.at or nil,
+		groupTowerDist = group ~= nil and GetUnitToUnitDistance(bot, group.tower) or nil,
+	})
+	if why == nil then
+		return nil
+	end
+	local result, act, tower, since = "push", "push", windowTarget, nil
+	if why ~= "window" then
+		result = "held"
+		local note = why == "step-out" and own or group
+		tower, since = note.tower, now - note.at
+		local reach = TowerReach(bot, tower)
+		local towerDist = GetUnitToUnitDistance(bot, tower)
+		local point = why == "step-out" and Vector(own.x, own.y, botLoc.z) or nil
+		if point ~= nil and GetUnitToLocationDistance(bot, point) > 150 then
+			act = "to-point"
+			bot:Action_MoveToLocation(point)
+		elseif towerDist < reach + Push.HELD_TOWER_MARGIN then
+			act = "out"
+			local x, y = Push.StepOutPick(bot, tower, nil, lane)
+			if x ~= nil then
+				bot:Action_MoveToLocation(Vector(x, y, botLoc.z))
+			else
+				bot:Action_MoveToLocation(
+					Fu.AdjustLocationWithOffsetTowardsFountain(
+						tower:GetLocation(),
+						reach + Push.HELD_TOWER_MARGIN + 100
+					)
+				)
+			end
+		else
+			local creepTarget = nil
+			for _, creep in ipairs(bot:GetNearbyLaneCreeps(math.min(bot:GetAttackRange() + 100, 1600), true) or {}) do
+				if
+					Fu.IsValid(creep)
+					and Fu.CanBeAttacked(creep)
+					and GetUnitToUnitDistance(creep, tower) > reach + 50
+				then
+					creepTarget = creep
+					break
+				end
+			end
+			if creepTarget ~= nil then
+				act = "creep"
+				bot:Action_AttackUnit(creepTarget, true)
+			else
+				act = "hold"
+				bot:Action_MoveToLocation(botLoc)
+			end
+		end
+	end
+	local log = bot._frontHoldLog
+	if (log == nil or log.why ~= why or now >= log.at + 3) and not Fu.IsMeepoClone(bot) then
+		bot._frontHoldLog = { at = now, why = why }
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s front-hold why=%s act=%s lane=%s front=%d since=%s tower=%s towerDist=%d allies=%d hp=%.2f",
+				now,
+				ShortHeroName(bot),
+				why,
+				act,
+				tostring(lane),
+				math.floor(distanceToFront),
+				since ~= nil and string.format("%.1f", since) or "-",
+				tower ~= nil and (string.gsub(tower:GetUnitName(), "npc_dota_", "")) or "-",
+				tower ~= nil and math.floor(GetUnitToUnitDistance(bot, tower)) or -1,
+				alliesNear,
+				Fu.GetHP(bot)
+			)
+		)
+	end
+	return result
 end
 -- Hit the push's T4 directly while no enemy hero is near and it is within the bot's attack range + 300
 -- (PushRules.T4DirectHit; #12 items 86 / 93, game 102 t=1803-1812 and t=1745: at the T4 with no enemy alive the steps
