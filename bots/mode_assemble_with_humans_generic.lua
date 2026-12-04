@@ -211,8 +211,13 @@ function GetDesireHelper()
 	end
 	-- After a give-up (timeout: this bot; declined: the team), no call and no scout until the retry. Checked before the
 	-- scout below, which would otherwise walk the caller back at once.
+	-- The whole attempt ends here for every bot, not only the caller (each bot's clock is its own script's): game 110,
+	-- four bots timed out 136-216s after Dark Willow's team give-up on the clock of the declined call.
 	if DotaTime() < math.max(tormentorCooldownUntil, bot.tormentor_retry_at or 0) then
 		bot.tormentor_state = false
+		bot.tormentor_team_healthy = false
+		tormentorStartTime = 0
+		canDoTormentor = false
 		X.RestartAcks()
 		return BOT_MODE_DESIRE_NONE, "tormentor_cooldown"
 	end
@@ -362,7 +367,13 @@ function GetDesireHelper()
 	if bot.tormentor_state == true and tormentorStartTime == 0 then
 		tormentorStartTime = DotaTime()
 	end
-	if tormentorStartTime > 0 and DotaTime() - tormentorStartTime > tormentorTimeout then
+	-- The timeout counts only while this bot's call is on (game 110: a stale clock from a declined call fired 136-216s
+	-- later with the Tormentor never in view). TormentorRules.TimeoutGiveUp.
+	if
+		bot.tormentor_state == true
+		and tormentorStartTime > 0
+		and DotaTime() - tormentorStartTime > tormentorTimeout
+	then
 		local tormentor = nil
 		local neutralCreeps = bot:GetNearbyNeutralCreeps(1600)
 		for _, creep in pairs(neutralCreeps) do
@@ -371,8 +382,13 @@ function GetDesireHelper()
 				break
 			end
 		end
-		if tormentor == nil or Fu.GetHP(tormentor) > 0.3 then
-			bot.tormentor_kill_time = DotaTime()
+		local tormentorHp = tormentor ~= nil and Fu.GetHP(tormentor) or nil
+		local giveUp, writeKillTime =
+			X.Rules.TimeoutGiveUp(bot.tormentor_state == true, tormentorStartTime, DotaTime(), tormentorHp)
+		if giveUp then
+			if writeKillTime then
+				bot.tormentor_kill_time = DotaTime()
+			end
 			bot.tormentor_state = false
 			bot.tormentor_team_healthy = false
 			tormentorStartTime = 0
@@ -383,10 +399,11 @@ function GetDesireHelper()
 			pcall(
 				print,
 				string.format(
-					"[SHy-TORMENTOR] t=%.0f %s give-up why=timeout tormentorHp=%.2f retry-after=90s",
+					"[SHy-TORMENTOR] t=%.0f %s give-up why=timeout tormentorHp=%.2f retry-after=90s killTime=%s",
 					DotaTime(),
 					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
-					tormentor ~= nil and Fu.GetHP(tormentor) or -1
+					tormentorHp or -1,
+					writeKillTime and "written" or "kept"
 				)
 			)
 			return BOT_MODE_DESIRE_NONE, "tormentor_timeout"
@@ -702,6 +719,19 @@ function X.GiveUpDeclined(acks)
 	bot.tormentor_team_healthy = false
 	bot.tormentor_retry_at = now + retry
 	bot.tormentor_retry_len = retry
+	-- The give-up is the team's: clear every ally's call now, a dead one's too (its stale state would start the call
+	-- again once the retry is over). Each bot's own clock is cleared in its cooldown branch (GetDesireHelper).
+	for i = 1, 5 do
+		local member = GetTeamMember(i)
+		if member ~= nil and member ~= bot then
+			member.tormentor_state = false
+			member.tormentor_team_healthy = false
+			if (member.tormentor_retry_at or 0) < bot.tormentor_retry_at then
+				member.tormentor_retry_at = bot.tormentor_retry_at
+				member.tormentor_retry_len = retry
+			end
+		end
+	end
 	tormentorCooldownUntil = bot.tormentor_retry_at
 	tormentorStartTime = 0
 	canDoTormentor = false

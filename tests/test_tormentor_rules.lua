@@ -88,3 +88,31 @@ T.test("tormentor: the not-ready line names the first unmet gate, once per 60s p
 	T.eq(R.LogDue(stamps, 2, 1260), true, "60s later")
 	T.ok(type(R.notReadyLogAt) == "table", "the shared stamps table")
 end)
+
+T.test(
+	"tormentor: the timeout counts only during a call and keeps the kill time when it is not in view (game 110)",
+	function()
+		local R = load()
+		-- state, startTime, now, tormentorHp -> giveUp, writeKillTime
+		-- Game 110 t=2226: Earth Spirit's clock from the call before Dark Willow's give-up (t=2090), its own call off.
+		local giveUp, write = R.TimeoutGiveUp(false, 2063, 2226, nil)
+		T.eq(giveUp, false, "no call on: a stale clock does not fire")
+		T.eq(write, false)
+		giveUp, write = R.TimeoutGiveUp(true, 0, 2226, nil)
+		T.eq(giveUp, false, "no clock")
+		giveUp, write = R.TimeoutGiveUp(true, 2200, 2250, nil)
+		T.eq(giveUp, false, "inside the 60s")
+		-- A call on for over 60s with the Tormentor never in view: give up, the kill time stays.
+		giveUp, write = R.TimeoutGiveUp(true, 2160, 2226, nil)
+		T.eq(giveUp, true, "60s with the Tormentor not in view")
+		T.eq(write, false, "it was not killed: no kill time, so the next call is not blocked for a respawn interval")
+		-- A failed attempt on a live Tormentor blocks a respawn interval, as before.
+		giveUp, write = R.TimeoutGiveUp(true, 2160, 2226, 0.8)
+		T.eq(giveUp, true, "the Tormentor is at 80% after 60s")
+		T.eq(write, true, "a failed attempt writes the kill time")
+		-- Nearly dead: keep hitting.
+		giveUp, write = R.TimeoutGiveUp(true, 2160, 2226, 0.3)
+		T.eq(giveUp, false, "at 30% the attempt goes on")
+		T.eq(write, false)
+	end
+)

@@ -50,6 +50,24 @@ function TormentorRules.RetrySeconds(lastGiveUpAt, lastRetry, now)
 	return TormentorRules.RETRY_SECONDS
 end
 
+-- The 60s timeout of an attempt (game 110, 37:06-38:26): ES, DP, Sniper and Viper gave up `why=timeout
+-- tormentorHp=-1.00` long after Dark Willow's team give-up, and each wrote the kill time as if the Tormentor had died,
+-- which blocked the next call for a respawn interval. The clock was stale: it runs only while the bot's own call is on
+-- (state), and a team give-up clears it. tormentorHp: the Tormentor's HP read by this bot now (nil: not in its view).
+-- Returns giveUp, writeKillTime: the kill time is written only when this bot has the Tormentor in view (a failed
+-- attempt on a live Tormentor blocks a respawn interval, as before); a bot that never got there just retries later.
+TormentorRules.TIMEOUT_SECONDS = 60
+TormentorRules.TIMEOUT_KEEP_HP = 0.3
+function TormentorRules.TimeoutGiveUp(state, startTime, now, tormentorHp)
+	if not state or (startTime or 0) <= 0 or now - startTime <= TormentorRules.TIMEOUT_SECONDS then
+		return false, false
+	end
+	if tormentorHp ~= nil and tormentorHp <= TormentorRules.TIMEOUT_KEEP_HP then
+		return false, false
+	end
+	return true, tormentorHp ~= nil
+end
+
 -- Stay away from the Tormentor (game 101): returns "smoke", "push-window" or nil.
 --   smoke: our smoke is on the bot; it was smoked for a gank or a push, and the Tormentor is the other way.
 --   push-window: enemy heroes are dead (killFresh), no buyback, and more of us alive than them. The same window the
