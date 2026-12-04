@@ -963,23 +963,7 @@ local function CourierHasItemAny(names)
 end
 -- true/false when the courier's slots can be read, nil when there is no courier handle.
 function CourierHasItem(name)
-	local courier = bot.theCourier
-	if courier == nil then
-		return nil
-	end
-	local ok, found = pcall(function()
-		for slot = 0, 8 do
-			local it = courier:GetItemInSlot(slot)
-			if it ~= nil and it:GetName() == name then
-				return true
-			end
-		end
-		return false
-	end)
-	if not ok then
-		return nil
-	end
-	return found
+	return Item.CourierHasItem(bot, name)
 end
 -- How many times one recipe may put its ingredient back in the queue before the
 -- re-queues stop counting as progress.
@@ -2087,23 +2071,43 @@ function ItemPurchaseThink()
 		-- Only the clones are skipped now: the main Meepo buys it like every hero.
 		and not Fu.IsMeepoClone(bot)
 		and botName ~= "npc_dota_hero_lone_druid_bear"
-		-- A bought TP is not counted while the courier carries it (charges read the hero and the stash; a 100-gold
-		-- TP on the courier still passes courierValue <= 100). Game 044: Meepo bought 2-3 in a row (t=371/372,
-		-- 1568/1575/1576). Wait 30s after a buy.
-		and now >= (bot._tpBuyHoldUntil or -999)
 	then
 		local tpCharges = Item.GetItemCharges(bot, "item_tpscroll")
 		if bot:HasModifier("modifier_teleporting") then
 			tpCharges = tpCharges - 1
 		end
 		if tpCharges <= 0 or botLevel >= 18 and tpCharges <= 1 then
-			if gold >= tpCost * 2 and now > 25 * 60 then
+			-- A bought TP is not counted while the courier carries it (charges read the hero and the stash; a 100-gold
+			-- TP on the courier still passes courierValue <= 100). Game 044: Meepo bought 2-3 in a row (t=371/372,
+			-- 1568/1575/1576); game 110: 9 of 54 restocks with the last scroll still on the courier. Wait 30 s after a
+			-- buy, then while the courier carries a TP (BuyRules.TpRestockWhyNot). The fountain shop puts a buy
+			-- straight into the inventory; 400 is a guess at that range (unverified).
+			local courierHasTp = Item.CourierHasItem(bot, "item_tpscroll")
+			local sinceBuy = now - (bot._tpRestockBoughtAt or -math.huge)
+			local holdWhy = BuyRules.TpRestockWhyNot(courierHasTp, courierValue, sinceBuy, fountainDistance <= 400)
+			if holdWhy ~= nil then
+				-- Once per hold (a new reason, or the first hold after a buy), not per think.
+				if holdWhy ~= "recent-buy" and bot._tpRestockHoldLogged ~= holdWhy then
+					bot._tpRestockHoldLogged = holdWhy
+					BuyLog(
+						"tp-restock-hold why=%s courierRead=%s courierValue=%d since=%.0f charges=%d",
+						holdWhy,
+						tostring(courierHasTp),
+						courierValue or 0,
+						math.min(sinceBuy, 9999),
+						tpCharges
+					)
+				end
+			else
+				if gold >= tpCost * 2 and now > 25 * 60 then
+					Purchase(bot, "item_tpscroll", "tp-restock", "item_tpscroll")
+				end
 				Purchase(bot, "item_tpscroll", "tp-restock", "item_tpscroll")
-			end
-			Purchase(bot, "item_tpscroll", "tp-restock", "item_tpscroll")
-			bot._tpBuyHoldUntil = now + 30
-			if botName == "npc_dota_hero_meepo" then
-				pcall(print, string.format("[SHy-MEEPO] t=%.0f tp-buy charges=%d gold=%d", now, tpCharges, gold))
+				bot._tpRestockBoughtAt = now
+				bot._tpRestockHoldLogged = nil
+				if botName == "npc_dota_hero_meepo" then
+					pcall(print, string.format("[SHy-MEEPO] t=%.0f tp-buy charges=%d gold=%d", now, tpCharges, gold))
+				end
 			end
 		end
 	end

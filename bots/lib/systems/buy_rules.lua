@@ -90,4 +90,34 @@ function BuyRules.WandSellWhyNot(freeSlots, stashItems, courierValue)
 	return nil
 end
 
+-- Seconds after a TP restock in which a busy courier is taken to be carrying that TP (#15, game 110). Dark Willow's
+-- courier took her scrolls from the stash at t=1611 (bought at 1592) and handed them over at 1696: 104 s.
+BuyRules.TP_DELIVERY_WAIT = 120
+
+-- nil when a bot with no TP charges on the hero or in the stash may buy one, else why not (#15, game 110: 9 of 54
+-- `tp-restock` buys came 25-35 s after the same bot's last one, with that scroll still on the courier; Dark Willow
+-- bought 2 at 26:32, the courier took them at 26:51 and she bought 2 more at 27:02). The TP charges read the hero and
+-- the stash, not the courier, and the old 30 s hold was shorter than a delivery.
+-- courierHasTp: Item.CourierHasItem's answer (true / false, nil when the courier can't be read). courierValue:
+-- GetCourierValue(). sinceBuy: seconds since this bot's last restock. atFountain: a buy there goes straight into the
+-- hero's inventory, so a scroll on the courier does not stop it.
+function BuyRules.TpRestockWhyNot(courierHasTp, courierValue, sinceBuy, atFountain)
+	sinceBuy = sinceBuy or math.huge
+	if sinceBuy < 30 then
+		return "recent-buy"
+	end
+	if atFountain then
+		return nil
+	end
+	if courierHasTp == true then
+		return "on-courier"
+	end
+	-- The courier's slots could not be read, or read no TP while it carries something soon after a restock: wait for
+	-- the delivery instead of buying a second scroll for one use.
+	if sinceBuy < BuyRules.TP_DELIVERY_WAIT and (courierHasTp == nil or (courierValue or 0) > 0) then
+		return "courier-busy"
+	end
+	return nil
+end
+
 return BuyRules

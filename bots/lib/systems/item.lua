@@ -1254,6 +1254,27 @@ function Item.GetBodyInvLessValItemSlot(hero)
 	end
 	return lowestSlot, lowestCost
 end
+-- true/false when the hero's courier slots can be read, nil when there is no courier handle (hero.theCourier is set
+-- by the courier think in ability_item_usage_generic.lua) or the read fails.
+function Item.CourierHasItem(hero, itemName)
+	local courier = hero.theCourier
+	if courier == nil then
+		return nil
+	end
+	local ok, found = pcall(function()
+		for slot = 0, 8 do
+			local item = courier:GetItemInSlot(slot)
+			if item ~= nil and item:GetName() == itemName then
+				return true
+			end
+		end
+		return false
+	end)
+	if not ok then
+		return nil
+	end
+	return found
+end
 function Item.GetItemCharges(hero, itemName)
 	local charges = 0
 	for slot = 0, 16 do

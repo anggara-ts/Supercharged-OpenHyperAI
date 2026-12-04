@@ -185,3 +185,24 @@ T.test("buy rules: no sell pair sells the Magic Wand (shared and every hero list
 		error(table.concat(problems, "\n      "), 0)
 	end
 end)
+
+-- #15, game 110: 9 of 54 TP restocks came while the last scroll was still on the courier.
+T.test("buy rules: no TP restock while the courier carries one", function()
+	local R = rules()
+	-- Dark Willow: bought 2 at 26:32 (t=1592), the courier took them at 26:51, she bought 2 more at 27:02 (t=1622).
+	T.eq(R.TpRestockWhyNot(true, 100, 30, false), "on-courier", "the 27:02 rebuy waits for the delivery")
+	T.eq(R.TpRestockWhyNot(true, 100, 400, false), "on-courier", "a scroll on the courier holds however long")
+	T.eq(R.TpRestockWhyNot(false, 0, 30, false), nil, "delivered and used: buy again")
+	T.eq(R.TpRestockWhyNot(true, 100, 10, false), "recent-buy", "the old 30 s hold stays")
+	T.eq(R.TpRestockWhyNot(nil, 0, 10, true), "recent-buy", "even at the fountain")
+	T.eq(R.TpRestockWhyNot(true, 100, 60, true), nil, "at the fountain the buy goes straight into the inventory")
+	-- The courier slots can't be read: wait out a delivery after a restock, not forever.
+	T.eq(R.TpRestockWhyNot(nil, 0, 60, false), "courier-busy", "unreadable courier, recent restock")
+	T.eq(R.TpRestockWhyNot(nil, 0, R.TP_DELIVERY_WAIT + 1, false), nil, "unreadable courier, long after the restock")
+	-- Read as no TP, but the courier carries something soon after a restock (in case the slot read misses it).
+	T.eq(R.TpRestockWhyNot(false, 100, 60, false), "courier-busy", "courier busy after a restock")
+	T.eq(R.TpRestockWhyNot(false, 900, R.TP_DELIVERY_WAIT + 1, false), nil, "courier busy, restock long ago")
+	-- No restock yet this game.
+	T.eq(R.TpRestockWhyNot(nil, 300, nil, false), nil, "never bought: buy")
+	T.eq(R.TpRestockWhyNot(false, 0, math.huge, false), nil, "never bought (math.huge): buy")
+end)
