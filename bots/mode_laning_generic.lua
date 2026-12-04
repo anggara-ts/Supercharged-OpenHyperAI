@@ -893,13 +893,13 @@ local function ConsiderOffsideHarass(enemyHeroes)
 	end
 	return best
 end
--- A melee core held back at the enemy's attack range (600 vs a ranged laner) is too
--- far to walk in for a last hit before the creeps finish it. It stands by the wave.
-local MELEE_CORE_STANDOFF = 300
+-- A short-range laner held back at the enemy's attack range (600 vs a ranged laner) is too
+-- far to walk in for a last hit before the creeps finish it. It stands by the wave
+-- (LaneTowerRules.CloseStandOff: melee or short-range, any role, when outranged; #71 games 101 / 108).
 local function LaneStandOff()
 	local standOff = math.max(attackRange, 250, furthestEnemyAttackRange)
-	if IsCoreRole() and attackRange < 326 and Fu.GetHP(bot) >= 0.45 then
-		standOff = math.min(standOff, MELEE_CORE_STANDOFF)
+	if LaneTowerRules.CloseStandOff(attackRange, Fu.GetHP(bot), furthestEnemyAttackRange) then
+		standOff = math.min(standOff, LaneTowerRules.CLOSE_STANDOFF)
 	end
 	return standOff
 end
@@ -1511,17 +1511,16 @@ do
 				end
 			end
 		end
-		-- Melee core aggro pull. Ordering an attack on any visible enemy hero, at any distance,
-		-- makes the enemy creeps near him turn on him (the order is what counts, not walking in).
-		-- He gives the order once, then steps back toward our tower for 1.5s so they follow:
-		-- the wave fight moves off the enemy tower and away from their heroes, easier to farm.
-		-- Only with HP 60%+, 2+ enemy creeps within 500, the wave within 1500 of the enemy T1,
-		-- at most one enemy hero within 800, and once every 8s.
+		-- Creep-aggro pull (#71 games 099 / 101 / 108): A-click a visible enemy hero so nearby lane creeps turn on
+		-- us, then step back toward our tower for 1.5s so they follow. Melee any role (farm), or short-range when
+		-- outranged (LaneTowerRules.AggroPullWhy). HP 60%+, 2+ enemy creeps within 500, wave within 1500 of the
+		-- enemy T1, at most one enemy hero within 800, once every 8s.
 		if bot._aggroBackUntil ~= nil and DotaTime() < bot._aggroBackUntil then
 			bot:Action_MoveToLocation(bot._aggroBackTo)
 			return
 		end
-		if IsCoreRole() and attackRange < 326 and Fu.GetHP(bot) >= 0.6 and DotaTime() >= (bot._aggroNextAt or -999) then
+		local pullWhy = LaneTowerRules.AggroPullWhy(attackRange, Fu.GetHP(bot), furthestEnemyAttackRange)
+		if pullWhy ~= nil and DotaTime() >= (bot._aggroNextAt or -999) then
 			local close = 0
 			for _, creep in pairs(enemyLaneCreeps or {}) do
 				if Fu.IsValid(creep) and GetUnitToUnitDistance(bot, creep) <= 500 then
@@ -1579,13 +1578,25 @@ do
 					pcall(
 						print,
 						string.format(
-							"[SHy-AGGRO] t=%.0f %s pull creeps=%d bait=%s bait-dist=%d near=%s",
+							"[SHy-AGGRO] t=%.0f %s pull why=%s creeps=%d bait=%s bait-dist=%d near=%s",
 							DotaTime(),
 							(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+							pullWhy,
 							close,
 							(string.gsub(bait:GetUnitName(), "npc_dota_hero_", "")),
 							baitDist,
 							tostring(baitDist <= LaneTowerRules.BAIT_NEAR)
+						)
+					)
+					pcall(
+						print,
+						string.format(
+							"[SHy-LANE] t=%.0f %s aggro-pull why=%s creeps=%d bait=%s",
+							DotaTime(),
+							(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+							pullWhy,
+							close,
+							(string.gsub(bait:GetUnitName(), "npc_dota_hero_", ""))
 						)
 					)
 					bot:Action_AttackUnit(bait, true)
@@ -1593,10 +1604,10 @@ do
 				end
 			end
 		end
-		-- Melee core: wait at the edge of attack range of the enemy creep that is about to die
+		-- Short-range laner: wait at the edge of attack range of the enemy creep that is about to die
 		-- (2.5 hits or less), not 300 behind the wave. From there the last hit only needs the
 		-- attack, not a walk, so it lands in time. Not next to the enemy tower.
-		if IsCoreRole() and attackRange < 326 and Fu.GetHP(bot) >= 0.45 and not CreepAggroUnsafe(bot) then
+		if LaneTowerRules.CreepWaitSpot(attackRange, Fu.GetHP(bot), CreepAggroUnsafe(bot)) then
 			local rawAttackDamage = bot:GetAttackDamage()
 			local soon, soonHp = nil, math.huge
 			for _, creep in pairs(enemyLaneCreeps or {}) do

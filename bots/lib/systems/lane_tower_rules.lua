@@ -330,6 +330,63 @@ function LaneTowerRules.PickBait(dists)
 	return nil
 end
 
+-- Short-range laning (#71, games 099 / 101 / 108): Spirit Breaker (melee pos 4) and Huskar (AttackRange 400, datafeed
+-- hero_id=59) stood at Sniper's ~550 range, walked in late for last hits and denies, and never pulled creep aggro
+-- because those tricks were gated to melee cores only (IsCoreRole and attackRange < 326). Melee matches the laning
+-- split (LaneHarassRules.RANGED_ABOVE = 326). Short-range covers Huskar and other sub-Sniper ranges without pulling
+-- true ranged laners (Viper 575, Sniper 550) into the wave.
+LaneTowerRules.MELEE_RANGE = 326
+LaneTowerRules.SHORT_RANGE = 425
+LaneTowerRules.CLOSE_STANDOFF = 300
+LaneTowerRules.STANDOFF_HP = 0.45
+LaneTowerRules.PULL_HP = 0.6
+
+function LaneTowerRules.IsMelee(attackRange)
+	return (attackRange or 0) <= LaneTowerRules.MELEE_RANGE
+end
+
+function LaneTowerRules.IsShortRange(attackRange)
+	return (attackRange or 0) <= LaneTowerRules.SHORT_RANGE
+end
+
+-- Closer stand-off (300 from the front): any short-range laner (core or support) above STANDOFF_HP when an enemy
+-- laner outranges it. Returns true when LaneStandOff should cap at CLOSE_STANDOFF.
+function LaneTowerRules.CloseStandOff(attackRange, hp, furthestEnemyRange)
+	if (hp or 0) < LaneTowerRules.STANDOFF_HP then
+		return false
+	end
+	if not LaneTowerRules.IsShortRange(attackRange) then
+		return false
+	end
+	return (furthestEnemyRange or 0) > (attackRange or 0)
+end
+
+-- Wait at a soon-to-die enemy creep instead of behind the wave. Same short-range set; no creep aggro on the bot.
+function LaneTowerRules.CreepWaitSpot(attackRange, hp, creepAggroUnsafe)
+	if creepAggroUnsafe then
+		return false
+	end
+	if (hp or 0) < LaneTowerRules.STANDOFF_HP then
+		return false
+	end
+	return LaneTowerRules.IsShortRange(attackRange)
+end
+
+-- Intentional creep-aggro pull: A-click a visible enemy hero so nearby lane creeps turn on us, then step back.
+-- Returns "farm" (melee, any role), "outranged" (short-range and an enemy outranges us), or nil (do not pull).
+function LaneTowerRules.AggroPullWhy(attackRange, hp, furthestEnemyRange)
+	if (hp or 0) < LaneTowerRules.PULL_HP then
+		return nil
+	end
+	if LaneTowerRules.IsMelee(attackRange) then
+		return "farm"
+	end
+	if LaneTowerRules.IsShortRange(attackRange) and (furthestEnemyRange or 0) > (attackRange or 0) then
+		return "outranged"
+	end
+	return nil
+end
+
 -- Drop creep aggro (#71, game 100 4:00-4:26: Dark Willow stood in laning mode while Dire's lane creeps took her from
 -- 98% to 25% HP; no laning line printed and retreat came only at 25%). While enemy lane creeps hit the bot
 -- (RoamRules.CreepAggroWhy: 2+ on it, or one taking more than 15% of its HP in 3s), the laning Think steps it out of
