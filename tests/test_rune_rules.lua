@@ -202,11 +202,16 @@ T.test(
 	function()
 		local R = load()
 		-- Game 092, 28:14: Shadow Fiend 139 from the rune in the Roshan call takes it (the near take).
-		T.eq(R.RoshanClaimHandOver(139, false), true, "within ROSHAN_NEAR: the near take")
-		T.eq(R.RoshanClaimHandOver(R.ROSHAN_NEAR, false), true, "at ROSHAN_NEAR")
-		T.eq(R.RoshanClaimHandOver(800, true), true, "in the rune mode: he is going")
-		T.eq(R.RoshanClaimHandOver(800, false), false, "in the call beyond 300: he never takes it, no claim for him")
-		T.eq(R.RoshanClaimHandOver(nil, false), false, "no distance")
+		T.eq(R.RoshanClaimHandOver(139, false, true), true, "within ROSHAN_NEAR: the near take")
+		T.eq(R.RoshanClaimHandOver(R.ROSHAN_NEAR, false, true), true, "at ROSHAN_NEAR")
+		T.eq(R.RoshanClaimHandOver(800, true, false), true, "in the rune mode: he is going")
+		T.eq(
+			R.RoshanClaimHandOver(800, false, true),
+			false,
+			"in the call beyond 300: he never takes it, no claim for him"
+		)
+		T.eq(R.RoshanClaimHandOver(139, false, false), false, "a bounty next to him in the call: he leaves it too")
+		T.eq(R.RoshanClaimHandOver(nil, false, true), false, "no distance")
 		-- Without the hand-over the old claim lapses and a third bot is free to take the rune.
 		local claim = R.NextClaim(nil, "furion", 1694, false)
 		T.eq(R.ClaimedByOther(claim, "lion", 1694 + R.PASS_TAKE_FOR + 0.1), false, "lapsed: Lion may take it")

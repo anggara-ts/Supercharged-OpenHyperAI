@@ -1848,7 +1848,7 @@ function GetDesireRaw()
 						-- off the rune (cursor review of #190).
 						skipWhy = "roshan"
 						local closerInRune = closer:GetActiveMode() == BOT_MODE_RUNE
-						if RuneRules.RoshanClaimHandOver(closerDist, closerInRune) then
+						if RuneRules.RoshanClaimHandOver(closerDist, closerInRune, RuneMode.PowerForRoshan(id)) then
 							handOver = "yes"
 							RuneRules.passClaims[claimKey] =
 								RuneRules.NextClaim(RuneRules.passClaims[claimKey], closer, DotaTime(), closerInRune)
