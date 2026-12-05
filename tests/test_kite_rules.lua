@@ -919,12 +919,12 @@ T.test("kite hook: a later step is cut to its window; none when under MIN_STEP (
 		return { attacker }
 	end
 	local R = require(GetScriptDirectory() .. "/lib/systems/kite_rules")
-	-- 0.55 after the release (window 0.1 .. 1.1, the target ahead: no turn): left = 0.55 - FIT_MARGIN at 300 speed.
-	-- (0.65 leaves only 0.15 s after FIT_MARGIN 0.3, under MIN_STEP.)
+	-- 0.6 after the release (not early: point 0.5 + BUF; window 0.1 .. 1.1, target ahead: no turn):
+	-- left = 0.5 - FIT_MARGIN at 300 speed. (0.65 leaves only 0.15 s after FIT_MARGIN 0.3, under MIN_STEP.)
 	bot.GetLastAttackTime = function()
-		return GameTime() - 0.55
+		return GameTime() - 0.6
 	end
-	local left = 0.55 - R.FIT_MARGIN
+	local left = 0.5 - R.FIT_MARGIN
 	T.eq(SpecialUnits.TryKiteInAttack(bot), true, "stepped")
 	T.near(moves[1].x - bot:GetLocation().x, left * 300, 1e-6, "cut to what fits in left")
 	local line = printedWith("kind=jungle")
