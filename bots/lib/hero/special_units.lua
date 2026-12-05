@@ -1266,16 +1266,16 @@ function X.KiteStep(unit, attacker, target, kind)
 	-- The turn back to the target at the step's end (every step, game 106 fix; before, only the early step read it).
 	-- Cutting the step keeps its heading, so the turn stays the same.
 	local turn = KiteRules.StepTurnSeconds(here.x, here.y, endX, endY, targetAt.x, targetAt.y, unit:GetUnitName())
-	-- The step's window ends the turn back + FIT_MARGIN earlier (#72 game 106 / 108 fix: late-attack 12 of 88 then
-	-- 12 of 41; turn alone was not enough on early steps): no step after that, it counts as no-step=turn (not a
-	-- baseline sample).
+	-- The step's window ends the turn back + FIT_MARGIN earlier (#72 game 106 / 108 / 111 fix: late-attack 12 of 88
+	-- then 12 of 41 then 10 of 38; turn alone was not enough on early steps): no step after that, it counts as
+	-- no-step=turn (not a baseline sample).
 	local windowEnd = KiteRules.StepWindowEnd(to, turn)
 	if since > windowEnd then
 		KiteSample(unit, attacker, kind, false, "turn")
 		return false
 	end
 	-- Every step is cut to what fits before the next wind-up. The early step (in the backswing right after the release)
-	-- fits its walk EARLY_WALK_DIV times, the turn and FIT_MARGIN (KiteRules.FitEarlyStep, game 105 / 108 / 109); else
+	-- fits its walk EARLY_WALK_DIV times, the turn and FIT_MARGIN (KiteRules.FitEarlyStep, game 105 / 108 / 111); else
 	-- no step yet. A later step fits its walk in the step's window (KiteRules.FitStep, #72 game 107 fix: late-due 21 of
 	-- 60 steps, Viper 9 of 11, his 250 steps at since=0.36-0.38 had 0.1-0.15 s left); under MIN_STEP it is no-step=fit
 	-- (not a baseline sample).
@@ -1508,8 +1508,12 @@ function X.KiteWindowAttack(unit)
 	if plan == nil or GameTime() < plan.at then
 		return false
 	end
-	unit._kiteWindowAttack = nil
-	if not KiteRules.WindowAttackDue(GameTime(), plan, unit:GetLastAttackTime()) then
+	local now = GameTime()
+	-- Drop only when stale or an attack of ours already went out since the step (#72 game 111: clearing the plan
+	-- before the guards meant a one-think hold / mode flicker / last-hit overlay lost the re-attack and the step
+	-- counted late-attack). A failed guard leaves the plan for a later think while WindowAttackDue still holds.
+	if not KiteRules.WindowAttackDue(now, plan, unit:GetLastAttackTime()) then
+		unit._kiteWindowAttack = nil
 		return false
 	end
 	local target = plan.target
@@ -1529,6 +1533,7 @@ function X.KiteWindowAttack(unit)
 			return false
 		end
 	end
+	unit._kiteWindowAttack = nil
 	unit:Action_AttackUnit(target, false)
 	local stats = KiteStats(unit).kinds[plan.kind]
 	if stats ~= nil then
@@ -1544,7 +1549,7 @@ function X.KiteWindowAttack(unit)
 				ShortName(unit),
 				plan.kind,
 				ShortName(target),
-				GameTime() - plan.at,
+				now - plan.at,
 				GetUnitToUnitDistance(unit, target)
 			)
 		)

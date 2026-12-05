@@ -112,12 +112,14 @@ function KiteRules.StepTurnSeconds(bx, by, ex, ey, tx, ty, unitName)
 	return LastHitRules.TurnTime(angle, LastHitRules.TurnRate(unitName))
 end
 
--- Extra seconds beyond the turn back (#72 game 108 / 109 fix). LastHitRules.TurnTime is a lower bound (the turn
+-- Extra seconds beyond the turn back (#72 game 108 / 109 / 111 fix). LastHitRules.TurnTime is a lower bound (the turn
 -- ramps up; last_hit_rules.lua), and the move order's start/stop needs room. Game 108: late-attack 12 of 41 (~29%),
--- late-due 14 of 41; FIT_MARGIN 0.1. Game 109: still 15 of 38 late-attack (~39%), late-due 16 of 38; Zeus 9 of 14;
--- tight early steps still step~60-80 with left~0.35-0.45. 0.2s leaves more for the ramp. Used in StepWindowEnd
--- (attack order / cycle end earlier) and FitEarlyStep.
-KiteRules.FIT_MARGIN = 0.2
+-- late-due 14 of 41; FIT_MARGIN 0.1. Game 109: still 15 of 38 late-attack (~39%), late-due 16 of 38; Zeus 9 of 14.
+-- Game 111 (FIT_MARGIN 0.2 / EARLY_WALK_DIV 3): non-chase late-attack 10 of 38 (~26%), late-due 10 of 38; early steps
+-- still step~60-80 with left~0.45-0.65 and several window-attack=0 misses. 0.3s leaves more for the ramp and refuses
+-- the tight early/later steps that cost a full attack cycle. Used in StepWindowEnd (attack order / cycle end earlier)
+-- and FitEarlyStep.
+KiteRules.FIT_MARGIN = 0.3
 -- Early-step walk divisor (#72 game 105 used 2; game 109: x2 + 0.1s margin still late on Zeus / Dark Willow). The
 -- walk is counted EARLY_WALK_DIV times against the time left after turn + FIT_MARGIN (move start/stop + turn ramp).
 KiteRules.EARLY_WALK_DIV = 3
@@ -129,11 +131,11 @@ KiteRules.EARLY_WALK_DIV = 3
 -- ends inside range, so no walk back is needed: the extra walk counts are margin for the move order's start/stop and
 -- the turn ramp). timeLeft: the window's end less the time since the release. Returns the step cut to what fits, or
 -- nil when that is under MIN_STEP. A step later in the window (not early) fits its walk once in the step's window
--- (KiteRules.FitStep, game 107 / 109 fix).
+-- (KiteRules.FitStep, game 107 / 111 fix).
 function KiteRules.FitEarlyStep(step, moveSpeed, timeLeft, turnSeconds)
 	local walk = (timeLeft - (turnSeconds or 0) - KiteRules.FIT_MARGIN) / KiteRules.EARLY_WALK_DIV
 	local reach = math.max(0, walk) * math.max(100, moveSpeed)
-	-- 1e-6: float noise on timeLeft - FIT_MARGIN (e.g. 0.3 - 0.2) can put a MIN_STEP walk a hair under.
+	-- 1e-6: float noise on timeLeft - FIT_MARGIN (e.g. 0.4 - 0.3) can put a MIN_STEP walk a hair under.
 	if reach + 1e-6 < KiteRules.MIN_STEP then
 		return nil
 	end
@@ -143,8 +145,9 @@ end
 -- The window's end for one step (#72 game 106 fix): KiteRules.Window ends when the next wind-up may start, but after
 -- a step the bot faces away and has to turn back to the target before that wind-up (game 106: late-attack 12 of 88
 -- steps, late-due 28 of 88; Viper 9 of 26 with only 3 early steps, so the late ones were the later steps). The window
--- of a step ends turnSeconds (KiteRules.StepTurnSeconds) + FIT_MARGIN earlier (game 108 / 109: turn alone, then 0.1s,
--- still left late-due high): no step starts after it, the cycle's step stops there and the attack order goes there.
+-- of a step ends turnSeconds (KiteRules.StepTurnSeconds) + FIT_MARGIN earlier (game 108 / 109 / 111: turn alone, then
+-- 0.1s, then 0.2s, still left late-due high on game 111): no step starts after it, the cycle's step stops there and
+-- the attack order goes there.
 function KiteRules.StepWindowEnd(to, turnSeconds)
 	return to - math.max(0, turnSeconds or 0) - KiteRules.FIT_MARGIN
 end
@@ -157,10 +160,11 @@ end
 -- the step cut to what the bot walks in that time, or nil when that is under MIN_STEP (no-step=fit; the chase step's
 -- no-step=no-time). The walk uses all of timeLeft (attack order at arrive; turn after the order, covered by
 -- FIT_MARGIN + the turn already taken off StepWindowEnd). Game 109 tried reserving the turn from the walk too, but
--- that refused every later 180-degree step (attacker = target) once FIT_MARGIN was 0.2.
+-- that refused every later 180-degree step (attacker = target) once FIT_MARGIN was 0.2; game 111 raises FIT_MARGIN
+-- instead.
 function KiteRules.FitStep(step, moveSpeed, timeLeft)
 	local reach = math.max(0, timeLeft) * math.max(100, moveSpeed)
-	-- 1e-6: float noise on timeLeft - FIT_MARGIN (e.g. 0.3 - 0.2) can put a MIN_STEP walk a hair under.
+	-- 1e-6: float noise on timeLeft - FIT_MARGIN (e.g. 0.4 - 0.3) can put a MIN_STEP walk a hair under.
 	if reach + 1e-6 < KiteRules.MIN_STEP then
 		return nil
 	end
@@ -178,8 +182,9 @@ end
 -- After a step the attack order is given again when the window ends (#72 game 105: 14 of 74 steps had no attack of
 -- ours before the check): plan.at is the window's end (the release + the window's to), plan.stepAt the step. True
 -- when the order is due now: the window ended no more than WINDOW_ATTACK_STALE ago (else no think came: stale), and
--- no attack of ours was released since the step.
-KiteRules.WINDOW_ATTACK_STALE = 0.5
+-- no attack of ours was released since the step. Game 111: 0.5s was tight when a think missed; 0.8s still drops a
+-- plan that never got a think, without holding a dead plan across a whole attack cycle.
+KiteRules.WINDOW_ATTACK_STALE = 0.8
 function KiteRules.WindowAttackDue(now, plan, lastAttack)
 	if plan == nil or now < plan.at or now > plan.at + KiteRules.WINDOW_ATTACK_STALE then
 		return false
