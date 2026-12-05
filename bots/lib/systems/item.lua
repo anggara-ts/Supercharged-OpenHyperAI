@@ -371,22 +371,15 @@ Item["sCanNotSwitchItems"] = {
 Item["sSellList"] = {
 	"item_black_king_bar",
 	"item_quelling_blade",
-	"item_ultimate_scepter",
-	"item_magic_wand",
-	"item_cyclone",
-	"item_magic_wand",
-	"item_shivas_guard",
-	"item_magic_wand",
 	"item_lotus_orb",
 	"item_quelling_blade",
-	"item_assault",
-	"item_magic_wand",
 	"item_assault",
 	"item_quelling_blade",
 	"item_assault",
 	"item_orb_of_corrosion",
-	"item_travel_boots",
-	"item_magic_wand",
+	-- No pair sells the Magic Wand (maintainer, after game 106: "wand only sold when need a room"; game 104: Keeper's
+	-- wand went the moment his Boots of Travel arrived; game 106 t=1781: Sniper's for his Mjollnir). The
+	-- full-inventory rule sells it, only when no slot is free for an item that arrives (BuyRules.WandSellWhyNot).
 	"item_travel_boots",
 	"item_phase_boots",
 	"item_travel_boots_2",
@@ -395,8 +388,6 @@ Item["sSellList"] = {
 	"item_arcane_boots",
 	"item_assault",
 	"item_ancient_janggo",
-	"item_vladmir",
-	"item_magic_wand",
 	"item_solar_crest",
 	"item_pavise",
 	"item_spirit_vessel",
@@ -1213,6 +1204,20 @@ function Item.GetBasicItems(itemList, owned)
 	end
 	return basicItems
 end
+-- What to buy for one missing part of a held recipe (#15). A built part (Urn of Shadows inside Spirit Vessel) is not
+-- for sale as one item: the shop answers PURCHASE_ITEM_INVALID_ITEM_NAME (33). Game 051, 58:54: Chen held the Spirit
+-- Vessel recipe without an Urn and the rebuild queued item_urn_of_shadows, four failed buys. A built part becomes the
+-- basic parts it is made of that the hero lacks; a basic part is bought as it is.
+function Item.PartsToBuy(part)
+	if type(Item[part]) == "table" then
+		return Item.GetBasicItems({ part })
+	end
+	local ok, sets = pcall(GetItemComponents, part)
+	if ok and type(sets) == "table" and type(sets[1]) == "table" and #sets[1] > 0 then
+		return Item.GetBasicItems(sets[1])
+	end
+	return { part }
+end
 function Item.GetMainInvLessValItemSlot(hero)
 	local lowestCost = 10000
 	local lowestSlot = -1
@@ -1248,6 +1253,27 @@ function Item.GetBodyInvLessValItemSlot(hero)
 		end
 	end
 	return lowestSlot, lowestCost
+end
+-- true/false when the hero's courier slots can be read, nil when there is no courier handle (hero.theCourier is set
+-- by the courier think in ability_item_usage_generic.lua) or the read fails.
+function Item.CourierHasItem(hero, itemName)
+	local courier = hero.theCourier
+	if courier == nil then
+		return nil
+	end
+	local ok, found = pcall(function()
+		for slot = 0, 8 do
+			local item = courier:GetItemInSlot(slot)
+			if item ~= nil and item:GetName() == itemName then
+				return true
+			end
+		end
+		return false
+	end)
+	if not ok then
+		return nil
+	end
+	return found
 end
 function Item.GetItemCharges(hero, itemName)
 	local charges = 0

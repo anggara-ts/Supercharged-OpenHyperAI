@@ -1929,6 +1929,8 @@ local function ConsiderItems()
 	else
 		castRangeBonus = 0
 	end
+	-- #15: a latched Tango give ends (given / dropped) before the slot loop orders it again.
+	Usage.TangoGiveTick()
 	pcall(Usage.BannerFromBackpack)
 	-- Smoke of Deceit is castable from the backpack. Other items stay in the main slots.
 	-- Forage in the main inventory is eaten immediately. A backpack copy is swapped out and eaten.
@@ -2085,10 +2087,9 @@ function Usage.SetUseItem(item, target, castType)
 		bot:Action_UseAbility(item)
 		return
 	elseif castType == "unit" and type(target) == "table" then
+		-- A Tango on a unit is a give to an ally: it does not start this bot's own 16s Tango wait (#15, game 111),
+		-- which also blocked the give's own re-order (Usage.TangoGiveTick).
 		bot:Action_UseAbilityOnEntity(item, target)
-		if string.find(item:GetName(), "tango") then
-			bot._lastTangoUseTime = DotaTime()
-		end
 		return
 	elseif
 		castType == "ground" or target and type(target) ~= "number" and type(target) ~= "table" and target.x ~= nil
@@ -6144,16 +6145,80 @@ Usage.ConsiderItemDesire["item_essence_distiller"] = function(item)
 	end
 	return BOT_ACTION_DESIRE_NONE
 end
+-- The bot's Tango charges (0 when it holds none).
+function Usage.TangoCharges()
+	local slot = bot:FindItemSlot("item_tango")
+	local tango = slot >= 0 and bot:GetItemInSlot(slot) or nil
+	if tango == nil or tango:IsNull() then
+		return 0
+	end
+	return tango:GetCurrentCharges() or 0
+end
+-- #15 (game 111, 1:50): a give to an ally is latched in bot._tangoGiveLatch and ordered again on every item think
+-- (another mode's order used to replace the walk to the ally), until the tango left the bot (result=given, which
+-- starts the team's 40s give cooldown) or the give is dropped (TangoGiveRules.LatchVerdict; this bot waits
+-- RETRY_BACKOFF seconds). [SHy-ITEM] tango-give prints once per latch, when it ends.
+function Usage.TangoGiveTick()
+	local latch = bot._tangoGiveLatch
+	if latch == nil then
+		return
+	end
+	local TangoGiveRules = require(GetScriptDirectory() .. "/lib/systems/tango_give_rules")
+	local ally = latch.target
+	local allyAlive = Fu.IsValid(ally) and ally:IsAlive()
+	local dist = allyAlive and GetUnitToUnitDistance(bot, ally) or math.huge
+	local attackTarget = bot:GetAttackTarget()
+	local verdict, why = TangoGiveRules.LatchVerdict({
+		allyGotTango = allyAlive and Fu.Item.GetItemCount(ally, "item_tango_single") > 0,
+		chargesNow = Usage.TangoCharges(),
+		chargesAtStart = latch.charges,
+		allyAlive = allyAlive,
+		allyHasTango = allyAlive and ally:FindItemSlot("item_tango") ~= -1,
+		retreating = bot:GetActiveMode() == BOT_MODE_RETREAT,
+		fighting = bot:GetActiveMode() == BOT_MODE_ATTACK or Fu.IsValid(attackTarget) and attackTarget:IsHero(),
+		dist = dist,
+		castRange = latch.castRange,
+		elapsed = DotaTime() - latch.startAt,
+	})
+	if verdict == "keep" then
+		return
+	end
+	bot._tangoGiveLatch = nil
+	if verdict == "given" then
+		Fu.Role["fLastGiveTangoTime"] = DotaTime()
+	else
+		bot._tangoGiveRetryAt = DotaTime() + TangoGiveRules.RETRY_BACKOFF
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-ITEM] t=%.0f %s tango-give target=%s dist=%.0f startDist=%.0f range=%.0f result=%s why=%s took=%.1f orders=%d",
+			DotaTime(),
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			(string.gsub(tostring(latch.targetName), "npc_dota_hero_", "")),
+			dist == math.huge and -1 or dist,
+			latch.startDist,
+			latch.castRange,
+			verdict,
+			tostring(why or "-"),
+			DotaTime() - latch.startAt,
+			latch.orders
+		)
+	)
+end
 Usage.ConsiderItemDesire["item_tango"] = function(item)
+	-- A latched give (Usage.TangoGiveTick checked it this think) is ordered again.
+	local latch = bot._tangoGiveLatch
+	if latch ~= nil then
+		latch.orders = latch.orders + 1
+		return BOT_ACTION_DESIRE_HIGH, latch.target, "unit", "分享队友吃树"
+	end
 	if bot:DistanceFromFountain() < 3300 or bot:HasModifier("modifier_tango_heal") then
 		return BOT_ACTION_DESIRE_NONE
 	end
 	if bot._lastTangoUseTime and DotaTime() - bot._lastTangoUseTime < 16 then
 		return BOT_ACTION_DESIRE_NONE
 	end
-	local castType = "unit"
-	local hEffectTarget = nil
-	local castReason = nil
 	local charges = item:GetCurrentCharges()
 	if
 		bot:GetLevel() <= 12
@@ -6161,8 +6226,13 @@ Usage.ConsiderItemDesire["item_tango"] = function(item)
 		and charges >= 1
 		and DotaTime() > 10
 		and DotaTime() > Fu.Role["fLastGiveTangoTime"] + 40.0
+		and DotaTime() >= (bot._tangoGiveRetryAt or -999)
+		and not Fu.IsMeepoClone(bot)
 	then
-		local allyHeroes = Fu.GetNearbyHeroes(bot, 800, false, BOT_MODE_NONE)
+		local TangoGiveRules = require(GetScriptDirectory() .. "/lib/systems/tango_give_rules")
+		-- Only an ally near the give's cast range (game 111: picked from up to 800 away, the walk was replaced).
+		local castRange = item:GetCastRange()
+		local allyHeroes = Fu.GetNearbyHeroes(bot, TangoGiveRules.PickRange(castRange), false, BOT_MODE_NONE)
 		for _, ally in pairs(allyHeroes) do
 			if ally ~= bot then
 				local tangoSlot = ally:FindItemSlot("item_tango")
@@ -6172,15 +6242,21 @@ Usage.ConsiderItemDesire["item_tango"] = function(item)
 					and ally:OriginalGetMaxHealth() - ally:OriginalGetHealth() > 200
 					and not ally:HasModifier("modifier_tango_heal")
 					and not ally:HasModifier("modifier_arc_warden_tempest_double")
-					and not Fu.IsMeepoClone(bot)
 					and not Fu.IsMeepoClone(ally)
 					and Fu.Item.GetItemCount(ally, "item_tango_single") == 0
 					and Fu.Item.GetEmptyInventoryAmount(ally) >= 4
 				then
-					Fu.Role["fLastGiveTangoTime"] = DotaTime()
-					hEffectTarget = ally
-					castReason = "分享队友吃树"
-					return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
+					bot._tangoGiveLatch = {
+						target = ally,
+						targetName = ally:GetUnitName(),
+						charges = charges,
+						castRange = (type(castRange) == "number" and castRange > 0) and castRange
+							or TangoGiveRules.CAST_RANGE,
+						startAt = DotaTime(),
+						startDist = GetUnitToUnitDistance(bot, ally),
+						orders = 1,
+					}
+					return BOT_ACTION_DESIRE_HIGH, ally, "unit", "分享队友吃树"
 				end
 			end
 		end
@@ -11790,7 +11866,33 @@ end
 -- Diagnostic (#15): does a bot in a cyclone (Wind Waker or Eul's, ours or an enemy's) drift? Other modes keep giving
 -- move orders while it lasts, and Wind Waker's cyclone can be moved. One line when it ends: held time, distance moved
 -- and how much closer to the fountain it got.
+-- The start and landing fields show whether a self-cyclone buys anything (#15: are the enemies still there on
+-- landing?). own= is true when the bot's own Eul's or Wind Waker just went on cooldown (a self-cast); the two Wind
+-- Waker lines so far (game 062) were Death Prophet's casts on Leshrac and Medusa. A self-cast Wind Waker cyclone can
+-- travel 750 (7.42 item_wind_waker: tornado_speed 300, cyclone_duration 2.5); steer= counts the move orders toward
+-- the fountain given while a retreating bot is in its own one. moved= well above 100 with steer>0 means it can be
+-- steered; a small moved= means the bot API cannot steer it.
 local CYCLONE_MODIFIERS = { "modifier_wind_waker", "modifier_item_wind_waker", "modifier_eul_cyclone" }
+local CYCLONE_STEER_GAP = 0.3
+-- Steer only inside the cyclone's 2.5s (plus a margin), so a modifier that outlives it never keeps ordering moves.
+local CYCLONE_STEER_WINDOW = 3
+local function CycloneEnemies()
+	return #(bot:GetNearbyHeroes(1200, true, BOT_MODE_NONE) or {})
+end
+-- The bot's own Eul's / Wind Waker went on cooldown just now (7.42: item_cyclone 23s, item_wind_waker 19s). The 0.6
+-- leaves room for cooldown reduction; a cast earlier than that would have ended its cyclone long ago.
+local function CycloneIsOwn(modifierName)
+	local itemName, cooldown = "item_cyclone", 23
+	if modifierName ~= "modifier_eul_cyclone" then
+		itemName, cooldown = "item_wind_waker", 19
+	end
+	local slot = bot:FindItemSlot(itemName)
+	if slot < 0 or slot > 5 then
+		return false
+	end
+	local item = bot:GetItemInSlot(slot)
+	return item ~= nil and not item:IsNull() and (item:GetCooldownTimeRemaining() or 0) > cooldown * 0.6
+end
 local function TrackCyclone()
 	local found = nil
 	for _, name in ipairs(CYCLONE_MODIFIERS) do
@@ -11801,21 +11903,56 @@ local function TrackCyclone()
 	end
 	local cyclone = bot._cycloneTrack
 	if found ~= nil and cyclone == nil then
-		bot._cycloneTrack =
-			{ name = found, at = DotaTime(), loc = bot:GetLocation(), fountain = bot:DistanceFromFountain() }
+		bot._cycloneTrack = {
+			name = found,
+			at = DotaTime(),
+			loc = bot:GetLocation(),
+			fountain = bot:DistanceFromFountain(),
+			mode = bot:GetActiveMode(),
+			hp = Fu.GetHP(bot),
+			enemies = CycloneEnemies(),
+			rooted = bot:IsRooted(),
+			silenced = bot:IsSilenced(),
+			own = CycloneIsOwn(found),
+			steer = 0,
+			steerAt = -999,
+		}
+	elseif found ~= nil and cyclone ~= nil then
+		if
+			found == "modifier_wind_waker"
+			and cyclone.own
+			and DotaTime() - cyclone.at <= CYCLONE_STEER_WINDOW
+			and Fu.IsRetreating(bot)
+			and DotaTime() >= cyclone.steerAt + CYCLONE_STEER_GAP
+			and Fu.GetTeamFountain ~= nil
+		then
+			cyclone.steerAt = DotaTime()
+			cyclone.steer = cyclone.steer + 1
+			bot:Action_MoveToLocation(Fu.GetTeamFountain())
+		end
 	elseif found == nil and cyclone ~= nil then
 		bot._cycloneTrack = nil
 		pcall(
 			print,
 			string.format(
-				"[SHy-ITEM] t=%.0f %s cyclone-end mod=%s held=%.1f moved=%d toFountain=%d mode=%d",
+				"[SHy-ITEM] t=%.0f %s cyclone-end mod=%s held=%.1f moved=%d toFountain=%d mode=%d startMode=%d"
+					.. " startHp=%.2f hp=%.2f startEnemies=%d enemies=%d rooted=%s silenced=%s own=%s steer=%d",
 				DotaTime(),
 				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 				cyclone.name,
 				DotaTime() - cyclone.at,
 				GetUnitToLocationDistance(bot, cyclone.loc),
 				cyclone.fountain - bot:DistanceFromFountain(),
-				bot:GetActiveMode()
+				bot:GetActiveMode(),
+				cyclone.mode,
+				cyclone.hp,
+				Fu.GetHP(bot),
+				cyclone.enemies,
+				CycloneEnemies(),
+				tostring(cyclone.rooted),
+				tostring(cyclone.silenced),
+				tostring(cyclone.own),
+				cyclone.steer
 			)
 		)
 	end
