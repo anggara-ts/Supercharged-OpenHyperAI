@@ -134,7 +134,8 @@ T.test("maze avoid: a laning bot walking into a maze steps out, once logged", fu
 	T.ok(moves[1].x > spot.x, "steps back east, away from the maze")
 	Stub.time = 102.2
 	T.eq(MazeAvoid.Step(bot), true, "held")
-	T.eq(avoidLines(), 1, "one line per maze")
+	-- step-out is in OHA_MUTED (#366, game 111); the move and hold prove it, not the console line.
+	T.eq(avoidLines(), 0, "step-out muted after game 111")
 	-- Retreat: the step is ordered, items still run.
 	mode = BOT_MODE_RETREAT
 	Stub.time = 103
