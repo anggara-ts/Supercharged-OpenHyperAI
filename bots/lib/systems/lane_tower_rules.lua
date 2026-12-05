@@ -98,6 +98,185 @@ function LaneTowerRules.DeflectResult(died, towerValid, dist, reach, towerOnMe)
 	return "switched"
 end
 
+-- Allied creep kind for tower-deflect scoring (#12 game 108: Viper used a full-HP melee while a siege was there).
+-- Same name rules as LastHitRules.CreepKind; kept here so ability_item_usage_generic needs no new require.
+function LaneTowerRules.DeflectCreepKind(unitName)
+	unitName = unitName or ""
+	if string.find(unitName, "siege", 1, true) then
+		return "siege"
+	end
+	if string.find(unitName, "flagbearer", 1, true) then
+		return "flag"
+	end
+	if string.find(unitName, "ranged", 1, true) then
+		return "ranged"
+	end
+	return "melee"
+end
+
+-- Siege first, then lower HP, then nearer. Rank 0 = siege; other lane kinds share rank 1.
+LaneTowerRules.DEFLECT_KIND_RANK = { siege = 0, flag = 1, ranged = 1, melee = 1 }
+
+-- True when (kind, hp, dist) beats the best so far (bestKind nil: take the first).
+function LaneTowerRules.BetterDeflectCreep(kind, hp, dist, bestKind, bestHp, bestDist)
+	if bestKind == nil then
+		return true
+	end
+	local rank = LaneTowerRules.DEFLECT_KIND_RANK[kind] or 1
+	local bestRank = LaneTowerRules.DEFLECT_KIND_RANK[bestKind] or 1
+	if rank ~= bestRank then
+		return rank < bestRank
+	end
+	hp = hp or 1
+	bestHp = bestHp or 1
+	if hp ~= bestHp then
+		return hp < bestHp
+	end
+	return (dist or math.huge) < (bestDist or math.huge)
+end
+
+-- Centre-to-centre stand-off after a successful deflect: past reach + EXIT_MARGIN + EXIT_STEP toward fountain.
+function LaneTowerRules.DeflectExitDistance(reach)
+	return (reach or LaneTowerRules.TOWER_RANGE) + LaneTowerRules.EXIT_MARGIN + LaneTowerRules.EXIT_STEP
+end
+
+-- Walk out after a switch only when this many allied lane creeps (or fewer) remain inside the tower's
+-- reach. Two or more still tanking: keep hitting; the wave is the deflect. (Maintainer, 2026-12-04.)
+LaneTowerRules.DEFLECT_WALK_MAX_CREEPS = 1
+-- Seconds to wait for the wave to thin before walking out anyway (do not camp under the tower forever).
+LaneTowerRules.DEFLECT_WALK_CREEP_WAIT = 6
+
+-- True when creepCount is 0 or 1 (ready to walk), or nil/bad counts as 0.
+function LaneTowerRules.DeflectWalkReady(creepCount)
+	return (creepCount or 0) <= LaneTowerRules.DEFLECT_WALK_MAX_CREEPS
+end
+
+-- Keep walking out while still inside the tower zone (reach + EXIT_MARGIN), or while dist has
+-- dipped GLYPH_DIP under the hold's farthest point (#12 game 109: sniper after result=switched
+-- walked 290→205 into the tower; same class as glyph-leave dip).
+function LaneTowerRules.DeflectWalkHold(dist, reach, now, untilTime, maxDist)
+	if type(now) ~= "number" or type(untilTime) ~= "number" or now > untilTime then
+		return false
+	end
+	if type(dist) ~= "number" or type(reach) ~= "number" then
+		return false
+	end
+	if LaneTowerRules.InZone(dist, reach) then
+		return true
+	end
+	return LaneTowerRules.GlyphHoldDipped(maxDist, dist)
+end
+
+-- Tower deflect (#12, maintainer 2026-12-05): "tower deflect also works by issuing attack command to any ally creep
+-- within that tower range, even if the creep is outside hero attack range". The attack ORDER moves the tower's target,
+-- so any HP and any mode may deflect; the bot need not reach or hit the creep.
+-- Seconds between two deflect orders.
+LaneTowerRules.DEFLECT_REPEAT = 2
+-- Seconds without a deflect after one that left the tower on the bot (game 034, 26:47-26:59: Phoenix got a deflect
+-- order every 2s after it failed, each one cancelling the push mode's step out; 85% to 9% HP under the tower).
+LaneTowerRules.DEFLECT_FAIL_WAIT = 6
+-- Seconds after the order before the bot stops walking to an out-of-range deflect creep (it must not walk deeper
+-- under the tower to reach it; the order already moved the aggro).
+LaneTowerRules.DEFLECT_STOP_AFTER = 0.15
+-- Enemy heroes this close to the bot that were not there at the deflect: backup, walk out whatever the creep count.
+LaneTowerRules.DEFLECT_BACKUP_RADIUS = 1200
+
+-- Why no deflect order now although the tower shoots the bot, or nil to look for a creep. The Glyph skip is checked
+-- before this (it has its own line).
+--   now, lastAt, failedAt  game seconds (nil: never)
+--   towerExit             the laning mode's tower-exit walk is running
+--   walking               a post-switch walk-out is running (not the creep wait)
+-- Returns "repeat", "failed", "tower-exit", "walk" or nil.
+function LaneTowerRules.DeflectGate(now, lastAt, failedAt, towerExit, walking)
+	if now < (lastAt or -99) + LaneTowerRules.DEFLECT_REPEAT then
+		return "repeat"
+	end
+	if towerExit then
+		return "tower-exit"
+	end
+	if walking then
+		return "walk"
+	end
+	if now < (failedAt or -99) + LaneTowerRules.DEFLECT_FAIL_WAIT then
+		return "failed"
+	end
+	return nil
+end
+
+-- A deflect candidate: an allied lane creep inside the tower's reach (no limit from the bot's own attack range).
+function LaneTowerRules.DeflectCandidate(towerToCreep, towerReach)
+	return type(towerToCreep) == "number" and type(towerReach) == "number" and towerToCreep <= towerReach
+end
+
+-- The deflect creep is within the bot's attack range (+50): the attack order needs no walk. Logged as inRange=1|0.
+function LaneTowerRules.DeflectInRange(creepDist, attackRange)
+	return type(creepDist) == "number" and creepDist <= (attackRange or 0) + 50
+end
+
+-- Stop the walk to the deflect creep: the order is DEFLECT_STOP_AFTER old and the creep is still out of attack range
+-- (DeflectInRange false). Game 111: GetAttackTarget never read that creep during the walk (107 tower-deflect-stop
+-- lines, all stopped=0 target=none|other), so the stop does not require targetsCreep — the pending _deaggroCreep
+-- stamp plus the timer is enough; ClearActions keeps the hero from walking deeper under the tower.
+function LaneTowerRules.DeflectStopChase(elapsed, creepDist, attackRange)
+	if type(elapsed) ~= "number" or elapsed < LaneTowerRules.DEFLECT_STOP_AFTER then
+		return false
+	end
+	return type(creepDist) == "number" and not LaneTowerRules.DeflectInRange(creepDist, attackRange)
+end
+
+-- Would the gate before 2026-12-05 (no deflect under 60% HP or in retreat mode) have blocked this deflect? Logged as
+-- oldGate=blocked|open, so a game shows the deflects the decision added.
+function LaneTowerRules.DeflectOldGate(hp, retreating)
+	if retreating or (hp or 1) < 0.6 then
+		return "blocked"
+	end
+	return "open"
+end
+
+-- Enemy heroes near the bot now that were not near at the deflect switch. seenAtStart: set of player IDs (true);
+-- nowIds: list of player IDs near now. Returns the count of new heroes.
+function LaneTowerRules.DeflectBackupCount(seenAtStart, nowIds)
+	local count = 0
+	for _, id in ipairs(nowIds or {}) do
+		if not (seenAtStart or {})[id] then
+			count = count + 1
+		end
+	end
+	return count
+end
+
+-- After a switch: why the walk-out starts now, or nil to keep waiting. backup (new enemy heroes) wins over the creep
+-- count; then 0-1 creeps left in tower range; then the creep wait timing out.
+-- Returns "backup", "creeps", "creeps-timeout" or nil.
+function LaneTowerRules.DeflectWalkWhy(creepCount, waited, backupCount)
+	if (backupCount or 0) > 0 then
+		return "backup"
+	end
+	if LaneTowerRules.DeflectWalkReady(creepCount) then
+		return "creeps"
+	end
+	if (waited or 0) >= LaneTowerRules.DEFLECT_WALK_CREEP_WAIT then
+		return "creeps-timeout"
+	end
+	return nil
+end
+
+-- A deflect walk-out returns before the items, Last Stand and the hero's spells. In retreat mode or under this HP it
+-- ends instead (retreat mode walks the bot out on its own), so Force Staff, Blink, BKB, salve and escape spells can
+-- run; same rule and threshold as #297's Glyph walk-out (GlyphLeaveEscape, 0.4).
+LaneTowerRules.DEFLECT_WALK_ESCAPE_HP = 0.4
+
+-- Why the deflect walk-out yields to the escape items and spells, or nil to keep walking: "retreat" or "low-hp".
+function LaneTowerRules.DeflectWalkYield(retreating, hp)
+	if retreating == true then
+		return "retreat"
+	end
+	if type(hp) == "number" and hp < LaneTowerRules.DEFLECT_WALK_ESCAPE_HP then
+		return "low-hp"
+	end
+	return nil
+end
+
 -- Seconds until health reaches 0 at this damage per second. nil when health or the damage is unknown.
 -- math.huge when the damage does not reduce health: the unit does not die from it.
 function LaneTowerRules.SecondsUntilDead(health, damagePerSecond)
