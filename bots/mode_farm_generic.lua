@@ -1047,6 +1047,60 @@ local function IdleFallback(rawDesire)
 	)
 	return IDLE_FALLBACK_DESIRE
 end
+-- #165: [SHy-FARM] defend-ping-leave / defend-ping-stay, each at most every 10s per bot (own throttle, not FarmLog's).
+-- exit= is farm's own exit this think for another reason than the call (e.g. mode_not_suitable_17): a stay line with
+-- an exit and a low farm= is a bot that kept no real farm desire for that other reason.
+function FarmMode.LogDefendPing(what, why, lane, trigger, defendDesire, defendWhy, farmDesire)
+	local key = what == "leave" and "_farmPingLeaveLogAt" or "_farmPingStayLogAt"
+	if DotaTime() < (bot[key] or -999) then
+		return
+	end
+	bot[key] = DotaTime() + 10
+	local laneName = lane == LANE_TOP and "top" or (lane == LANE_MID and "mid" or (lane == LANE_BOT and "bot" or "-"))
+	pcall(
+		print,
+		string.format(
+			"[SHy-FARM] t=%.0f %s defend-ping-%s why=%s lane=%s trigger=%s defend=%.2f defendWhy=%s farm=%.2f exit=%s hp=%.2f",
+			DotaTime(),
+			ShortName(bot),
+			what,
+			tostring(why),
+			laneName,
+			tostring(trigger),
+			defendDesire or -1,
+			tostring(defendWhy or "-"),
+			farmDesire or -1,
+			tostring(bot._farmExitReason or "-"),
+			Fu.GetHP(bot)
+		)
+	)
+end
+-- #165: farm yields to a defend call this bot answers (the old exit: reason, trace, the team's leave-farm chat).
+function FarmMode.LeaveForDefendPing(why, lane, trigger, defendDesire, defendWhy, farmDesire)
+	bot._farmExitReason = "defend_ping"
+	MatchTrace.Decide(bot, "farm_exit", "defend_ping", "leave farm for defend ping", 8)
+	FarmMode.LogDefendPing("leave", why, lane, trigger, defendDesire, defendWhy, farmDesire)
+	if FarmDefend.ClaimDecisionChat("leave_farm_defend") then
+		local chatLines = Localization.Get("say_leave_farm_defend")
+		if type(chatLines) == "table" and #chatLines > 0 then
+			ChatRules.SayDecision(bot, chatLines[RandomInt(1, #chatLines)], "leave_farm")
+		elseif type(chatLines) == "string" then
+			ChatRules.SayDecision(bot, chatLines, "leave_farm")
+		end
+	end
+end
+-- #165: the second check, with farm's final desire. True = farm yields (the caller returns VERYLOW).
+function FarmMode.DefendPingYield(desire)
+	local trigger = bot._farmPingCheckTrigger
+	local answer, why, lane, defendDesire, defendWhy =
+		FarmDefend.PingAnswer(bot, bot._farmPingCheckLane, trigger, desire)
+	if answer then
+		FarmMode.LeaveForDefendPing(why, lane, trigger, defendDesire, defendWhy, desire)
+		return true
+	end
+	FarmMode.LogDefendPing("stay", why, lane, trigger, defendDesire, defendWhy, desire)
+	return false
+end
 function GetDesire()
 	if ShouldSkipBotThink(GetBot()) then
 		return 0
@@ -1246,6 +1300,13 @@ function GetDesire()
 		bot._farmCommitFloor = nil
 		return BOT_MODE_DESIRE_NONE
 	end
+	-- #165: a defend call this bot's defend mode did not take outright (GetDesireHelper): leave farm only if its
+	-- defend desire beats farm's final desire; otherwise keep farming ([SHy-FARM] defend-ping-stay).
+	if bot._farmPingCheckAt == DotaTime() and FarmMode.DefendPingYield(desire) then
+		bot._farmCommitUntil = nil
+		bot._farmCommitFloor = nil
+		return BOT_MODE_DESIRE_VERYLOW
+	end
 	-- Idle fallback (IdleFallback): past the push-frequency scaling above, like the withdraw.
 	local idleDesire = IdleFallback(desire)
 	if idleDesire ~= nil and idleDesire > desire then
@@ -1268,6 +1329,7 @@ function GetDesire()
 end
 function GetDesireHelper()
 	bot._farmExitReason = nil
+	bot._farmPingCheckAt = nil
 	waveSkippedNow = false
 	-- The no-alternative keep (#227): a camp set by another path (a human's camp, the code below) ends it, and so do
 	-- death and its hard cap; while it holds no camp is picked here or in the farm block below.
@@ -1291,18 +1353,17 @@ function GetDesireHelper()
 	end
 	Fu.Utils["GameStates"] = Fu.Utils["GameStates"] or {}
 	Fu.Utils["GameStates"]["defendPings"] = Fu.Utils["GameStates"]["defendPings"] or { pingedTime = GameTime() }
-	if FarmDefend.ShouldLeaveFarm(bot) then
-		bot._farmExitReason = "defend_ping"
-		MatchTrace.Decide(bot, "farm_exit", "defend_ping", "leave farm for defend ping", 8)
-		if FarmDefend.ClaimDecisionChat("leave_farm_defend") then
-			local chatLines = Localization.Get("say_leave_farm_defend")
-			if type(chatLines) == "table" and #chatLines > 0 then
-				ChatRules.SayDecision(bot, chatLines[RandomInt(1, #chatLines)], "leave_farm")
-			elseif type(chatLines) == "string" then
-				ChatRules.SayDecision(bot, chatLines, "leave_farm")
-			end
+	-- #165: a defend call drops farm only for a bot whose own defend mode answers it (FarmDefend.PingAnswer). The
+	-- reasons that need no farm desire decide here; the rest wait for farm's final desire (FarmMode.DefendPingYield
+	-- in GetDesire). Game 107: Huskar and Templar Assassin left farm for a mid call their defend modes never took.
+	local pingLeave, pingLane, pingTrigger = FarmDefend.ShouldLeaveFarm(bot)
+	if pingLeave then
+		local answer, why, lane, defendDesire, defendWhy = FarmDefend.PingAnswer(bot, pingLane, pingTrigger, nil)
+		if answer then
+			FarmMode.LeaveForDefendPing(why, lane, pingTrigger, defendDesire, defendWhy, nil)
+			return BOT_MODE_DESIRE_VERYLOW
 		end
-		return BOT_MODE_DESIRE_VERYLOW
+		bot._farmPingCheckAt, bot._farmPingCheckLane, bot._farmPingCheckTrigger = DotaTime(), pingLane, pingTrigger
 	end
 	local ancient = GetAncient(GetTeam())
 	if
