@@ -1929,6 +1929,8 @@ local function ConsiderItems()
 	else
 		castRangeBonus = 0
 	end
+	-- #15: a latched Tango give ends (given / dropped) before the slot loop orders it again.
+	Usage.TangoGiveTick()
 	pcall(Usage.BannerFromBackpack)
 	-- Smoke of Deceit is castable from the backpack. Other items stay in the main slots.
 	-- Forage in the main inventory is eaten immediately. A backpack copy is swapped out and eaten.
@@ -2085,10 +2087,9 @@ function Usage.SetUseItem(item, target, castType)
 		bot:Action_UseAbility(item)
 		return
 	elseif castType == "unit" and type(target) == "table" then
+		-- A Tango on a unit is a give to an ally: it does not start this bot's own 16s Tango wait (#15, game 111),
+		-- which also blocked the give's own re-order (Usage.TangoGiveTick).
 		bot:Action_UseAbilityOnEntity(item, target)
-		if string.find(item:GetName(), "tango") then
-			bot._lastTangoUseTime = DotaTime()
-		end
 		return
 	elseif
 		castType == "ground" or target and type(target) ~= "number" and type(target) ~= "table" and target.x ~= nil
@@ -6144,16 +6145,80 @@ Usage.ConsiderItemDesire["item_essence_distiller"] = function(item)
 	end
 	return BOT_ACTION_DESIRE_NONE
 end
+-- The bot's Tango charges (0 when it holds none).
+function Usage.TangoCharges()
+	local slot = bot:FindItemSlot("item_tango")
+	local tango = slot >= 0 and bot:GetItemInSlot(slot) or nil
+	if tango == nil or tango:IsNull() then
+		return 0
+	end
+	return tango:GetCurrentCharges() or 0
+end
+-- #15 (game 111, 1:50): a give to an ally is latched in bot._tangoGiveLatch and ordered again on every item think
+-- (another mode's order used to replace the walk to the ally), until the tango left the bot (result=given, which
+-- starts the team's 40s give cooldown) or the give is dropped (TangoGiveRules.LatchVerdict; this bot waits
+-- RETRY_BACKOFF seconds). [SHy-ITEM] tango-give prints once per latch, when it ends.
+function Usage.TangoGiveTick()
+	local latch = bot._tangoGiveLatch
+	if latch == nil then
+		return
+	end
+	local TangoGiveRules = require(GetScriptDirectory() .. "/lib/systems/tango_give_rules")
+	local ally = latch.target
+	local allyAlive = Fu.IsValid(ally) and ally:IsAlive()
+	local dist = allyAlive and GetUnitToUnitDistance(bot, ally) or math.huge
+	local attackTarget = bot:GetAttackTarget()
+	local verdict, why = TangoGiveRules.LatchVerdict({
+		allyGotTango = allyAlive and Fu.Item.GetItemCount(ally, "item_tango_single") > 0,
+		chargesNow = Usage.TangoCharges(),
+		chargesAtStart = latch.charges,
+		allyAlive = allyAlive,
+		allyHasTango = allyAlive and ally:FindItemSlot("item_tango") ~= -1,
+		retreating = bot:GetActiveMode() == BOT_MODE_RETREAT,
+		fighting = bot:GetActiveMode() == BOT_MODE_ATTACK or Fu.IsValid(attackTarget) and attackTarget:IsHero(),
+		dist = dist,
+		castRange = latch.castRange,
+		elapsed = DotaTime() - latch.startAt,
+	})
+	if verdict == "keep" then
+		return
+	end
+	bot._tangoGiveLatch = nil
+	if verdict == "given" then
+		Fu.Role["fLastGiveTangoTime"] = DotaTime()
+	else
+		bot._tangoGiveRetryAt = DotaTime() + TangoGiveRules.RETRY_BACKOFF
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-ITEM] t=%.0f %s tango-give target=%s dist=%.0f startDist=%.0f range=%.0f result=%s why=%s took=%.1f orders=%d",
+			DotaTime(),
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			(string.gsub(tostring(latch.targetName), "npc_dota_hero_", "")),
+			dist == math.huge and -1 or dist,
+			latch.startDist,
+			latch.castRange,
+			verdict,
+			tostring(why or "-"),
+			DotaTime() - latch.startAt,
+			latch.orders
+		)
+	)
+end
 Usage.ConsiderItemDesire["item_tango"] = function(item)
+	-- A latched give (Usage.TangoGiveTick checked it this think) is ordered again.
+	local latch = bot._tangoGiveLatch
+	if latch ~= nil then
+		latch.orders = latch.orders + 1
+		return BOT_ACTION_DESIRE_HIGH, latch.target, "unit", "分享队友吃树"
+	end
 	if bot:DistanceFromFountain() < 3300 or bot:HasModifier("modifier_tango_heal") then
 		return BOT_ACTION_DESIRE_NONE
 	end
 	if bot._lastTangoUseTime and DotaTime() - bot._lastTangoUseTime < 16 then
 		return BOT_ACTION_DESIRE_NONE
 	end
-	local castType = "unit"
-	local hEffectTarget = nil
-	local castReason = nil
 	local charges = item:GetCurrentCharges()
 	if
 		bot:GetLevel() <= 12
@@ -6161,8 +6226,13 @@ Usage.ConsiderItemDesire["item_tango"] = function(item)
 		and charges >= 1
 		and DotaTime() > 10
 		and DotaTime() > Fu.Role["fLastGiveTangoTime"] + 40.0
+		and DotaTime() >= (bot._tangoGiveRetryAt or -999)
+		and not Fu.IsMeepoClone(bot)
 	then
-		local allyHeroes = Fu.GetNearbyHeroes(bot, 800, false, BOT_MODE_NONE)
+		local TangoGiveRules = require(GetScriptDirectory() .. "/lib/systems/tango_give_rules")
+		-- Only an ally near the give's cast range (game 111: picked from up to 800 away, the walk was replaced).
+		local castRange = item:GetCastRange()
+		local allyHeroes = Fu.GetNearbyHeroes(bot, TangoGiveRules.PickRange(castRange), false, BOT_MODE_NONE)
 		for _, ally in pairs(allyHeroes) do
 			if ally ~= bot then
 				local tangoSlot = ally:FindItemSlot("item_tango")
@@ -6172,15 +6242,21 @@ Usage.ConsiderItemDesire["item_tango"] = function(item)
 					and ally:OriginalGetMaxHealth() - ally:OriginalGetHealth() > 200
 					and not ally:HasModifier("modifier_tango_heal")
 					and not ally:HasModifier("modifier_arc_warden_tempest_double")
-					and not Fu.IsMeepoClone(bot)
 					and not Fu.IsMeepoClone(ally)
 					and Fu.Item.GetItemCount(ally, "item_tango_single") == 0
 					and Fu.Item.GetEmptyInventoryAmount(ally) >= 4
 				then
-					Fu.Role["fLastGiveTangoTime"] = DotaTime()
-					hEffectTarget = ally
-					castReason = "分享队友吃树"
-					return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
+					bot._tangoGiveLatch = {
+						target = ally,
+						targetName = ally:GetUnitName(),
+						charges = charges,
+						castRange = (type(castRange) == "number" and castRange > 0) and castRange
+							or TangoGiveRules.CAST_RANGE,
+						startAt = DotaTime(),
+						startDist = GetUnitToUnitDistance(bot, ally),
+						orders = 1,
+					}
+					return BOT_ACTION_DESIRE_HIGH, ally, "unit", "分享队友吃树"
 				end
 			end
 		end
