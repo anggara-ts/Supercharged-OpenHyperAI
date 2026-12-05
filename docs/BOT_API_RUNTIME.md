@@ -168,6 +168,8 @@ apart. A global written by a `require`d module (`bots/lib/`, `bots/heroes/`) is 
 
 `ActionImmediate_Buyback`, `ActionImmediate_Chat`, `ActionImmediate_Courier`, `ActionImmediate_DisassembleItem`, `ActionImmediate_Glyph`, `ActionImmediate_LevelAbility`, `ActionImmediate_Ping`, `ActionImmediate_PurchaseItem`, `ActionImmediate_SellItem`, `ActionImmediate_SetItemCombineLock`, `ActionImmediate_SwapItems`
 
+- `ActionImmediate_Ping(x, y, bNormal)`: both kinds show on the minimap for the team and a spectator (game 104 probe, -1:15). `true` is a normal ping with no chat; `false` is a danger ping and the game adds its own "caution" chat line naming the nearest building (e.g. "caution bottom tier 1 tower"). The stack ping uses `true`, the defend call `false`.
+
 ### ActionPush
 
 `ActionPush_AttackMove`, `ActionPush_AttackUnit`, `ActionPush_Delay`, `ActionPush_DropItem`, `ActionPush_MoveDirectly`, `ActionPush_MovePath`, `ActionPush_MoveToLocation`, `ActionPush_MoveToUnit`, `ActionPush_PickUpItem`, `ActionPush_PickUpRune`, `ActionPush_UseAbility`, `ActionPush_UseAbilityOnEntity`, `ActionPush_UseAbilityOnLocation`, `ActionPush_UseAbilityOnTree`, `ActionPush_UseShrine`
