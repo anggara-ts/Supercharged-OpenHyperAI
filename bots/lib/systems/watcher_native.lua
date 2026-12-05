@@ -5,8 +5,9 @@
 -- Observe (every item think, ability_item_usage_generic.lua, whatever the mode):
 --   [SHy-WATCHER] native-enter    a visit starts (mode 28 became active): desire, GetTarget(), the watcher it is
 --                                 about (src=target|spot|guess|none), distance, lamp ability, lanterns in the unit list;
---   [SHy-WATCHER] native-channel  a channel (or a cast) starts in mode 28 or within NEAR of a known spot: the active
---                                 ability's name (expected ability_lamp_use), action type, lamp ability;
+--   [SHy-WATCHER] native-channel  a channel starts in mode 28 or within NEAR of a known spot: the active ability's
+--                                 name (expected ability_lamp_use), action type, lamp ability; native-cast: the same
+--                                 for a cast / use start (a spell of the hero's own is not the watcher's answer);
 --   [SHy-WATCHER] native-exit     the visit ended (out of mode 28 for GRACE, a rescue, death): secs, moved, minDist,
 --                                 channel=yes|no, flips, lamp ability read at the closest approach;
 --   [SHy-WATCHER] rescue          a stalled visit is taken over (why=no-progress|channel-done|too-long|skip);
@@ -27,7 +28,8 @@ local RoamStats = require(GetScriptDirectory() .. "/lib/systems/roam_stats")
 local M = {}
 
 local LANTERN = "npc_dota_lantern"
-local VISION_CLEAR = 1600 -- no allied hero this close to a spot when its vision is read
+local VISION_CLEAR = 1600 -- no allied hero this close to a spot when its vision is read (at least) ...
+local VISION_MARGIN = 300 -- ... nor within its own GetCurrentVisionRange() plus this
 local STATE_EVERY = 3 -- lantern-state reads, per team
 local MOVE_EVERY = 0.5 -- rescue walk orders
 
@@ -118,12 +120,14 @@ local function Locate(bot, targetKind, target)
 	return nil, nil, "none"
 end
 
--- Progress is measured against the target or a verified spot; a guessed spot is only named, movement counts.
-local function ProgressDist(bot, visit)
+-- Distance to the visit's watcher: progress only against the watcher GetTarget() named (a verified spot may not be
+-- the one the engine is heading for: movement counts there); near: the target or a verified spot.
+local function VisitDist(bot, visit)
 	if visit.lx == nil or visit.src == "guess" then
-		return nil
+		return nil, nil
 	end
-	return GetUnitToLocationDistance(bot, Vector(visit.lx, visit.ly, 0))
+	local dist = GetUnitToLocationDistance(bot, Vector(visit.lx, visit.ly, 0))
+	return visit.src == "target" and dist or nil, dist
 end
 
 local function Trip(bot, now, targetKind)
@@ -252,29 +256,36 @@ end
 -- A channel / cast that starts in mode 28 or at a known spot (the engine may finish a lamp cast in another mode).
 local function WatchChannel(bot, now, inWatcher, visit)
 	local channeling = bot:IsChanneling()
-	local casting = bot:IsCastingAbility() or bot:IsUsingAbility()
-	local busy = channeling or casting
-	local was = bot._watcherNativeBusy
-	bot._watcherNativeBusy = busy
-	if not busy or was then
-		return channeling
-	end
-	local here = bot:GetLocation()
-	local spot, spotDist = Rules.NearestSpot(here.x, here.y, false)
-	local visitDist = visit ~= nil and visit.lx ~= nil and Rules.Dist(here.x, here.y, visit.lx, visit.ly) or math.huge
-	if not inWatcher and spotDist > Rules.NEAR and visitDist > Rules.NEAR then
+	local casting = not channeling and (bot:IsCastingAbility() or bot:IsUsingAbility())
+	-- Edges: a channel start (or, while channelling, a new ability name) logs native-channel; a cast / use start
+	-- logs native-cast, so a spell of the hero's own never reads as the watcher's answer.
+	local kind = channeling and "channel" or casting and "cast" or nil
+	if kind == nil then
+		bot._watcherNativeBusy = nil
 		return channeling
 	end
 	local okA, name = pcall(function()
 		local active = bot:GetCurrentActiveAbility()
 		return active ~= nil and not active:IsNull() and active:GetName() or "nil"
 	end)
+	name = okA and tostring(name) or "?"
+	local key = kind .. ":" .. name
+	if bot._watcherNativeBusy == key then
+		return channeling
+	end
+	bot._watcherNativeBusy = key
+	local here = bot:GetLocation()
+	local spot, spotDist = Rules.NearestSpot(here.x, here.y, false)
+	local visitDist = visit ~= nil and visit.lx ~= nil and Rules.Dist(here.x, here.y, visit.lx, visit.ly) or math.huge
+	if not inWatcher and spotDist > Rules.NEAR and visitDist > Rules.NEAR then
+		return channeling
+	end
 	Log(
-		"[SHy-WATCHER] t=%.0f %s native-channel ability=%s channeling=%s action=%s mode=%s dist=%d spot=%s lamp=%s",
+		"[SHy-WATCHER] t=%.0f %s native-%s ability=%s action=%s mode=%s dist=%d spot=%s lamp=%s",
 		now,
 		Hero(bot),
-		okA and tostring(name) or "?",
-		tostring(channeling),
+		kind,
+		name,
 		tostring(bot:GetCurrentActionType()),
 		RoamStats.ModeName(bot:GetActiveMode()),
 		math.floor(math.min(spotDist, visitDist)),
@@ -295,7 +306,7 @@ local function LanternState(bot, now)
 		state.signalsLogged = true
 		local okL, listed = pcall(LanternsListed)
 		Log(
-			"[SHy-WATCHER] t=%.0f %s lantern-signals team=%d spots=%d verified=2 vision=IsLocationVisible(no-ally-hero<%d) "
+			"[SHy-WATCHER] t=%.0f %s lantern-signals team=%d spots=%d verified=2 vision=IsLocationVisible(no-ally-hero<max(%d,sight+300)) "
 				.. "handle=GetTarget()-lantern:team,hp,invuln,modifiers listed=%s",
 			now,
 			Hero(bot),
@@ -311,7 +322,10 @@ local function LanternState(bot, now)
 		for _, ally in pairs(allies) do
 			if ally ~= nil and not ally:IsNull() and ally:IsAlive() then
 				local loc = ally:GetLocation()
-				if Rules.Dist(loc.x, loc.y, spot.x, spot.y) < VISION_CLEAR then
+				-- The ally's own sight (day 1800 for most heroes) plus a margin, never less than VISION_CLEAR.
+				local okV, sight = pcall(ally.GetCurrentVisionRange, ally)
+				local clearance = math.max(VISION_CLEAR, (okV and tonumber(sight) or 0) + VISION_MARGIN)
+				if Rules.Dist(loc.x, loc.y, spot.x, spot.y) < clearance then
 					clear = false
 					break
 				end
@@ -378,8 +392,8 @@ local function LanternState(bot, now)
 	end
 end
 
--- Every item think. True while the bot channels or casts in a watcher visit: no item order this frame (it would end
--- the channel).
+-- Every item think. True while the bot channels in a watcher visit: no item order this frame (it would end the
+-- channel).
 function M.Observe(bot)
 	if bot == nil or not bot:IsHero() or bot:IsIllusion() then
 		return false
@@ -429,6 +443,7 @@ function M.Observe(bot)
 		EndVisit(bot, visit, now, "retrip")
 		visit = StartVisit(bot, now)
 		bot._watcherNativeVisit = visit
+		visit.lastIn, visit.inLast = now, true
 	end
 	if targetKind == "lantern" and visit.src ~= "target" then
 		-- GetTarget() named the watcher: measure against it from here on.
@@ -444,15 +459,16 @@ function M.Observe(bot)
 		StartRescue(bot, visit, "skip", now)
 		return false
 	end
-	local dist = ProgressDist(bot, visit)
-	if dist ~= nil and dist <= 700 and dist < (visit.lampReadAt or math.huge) - 100 then
+	local dist, nearDist = VisitDist(bot, visit)
+	if nearDist ~= nil and nearDist <= 700 and nearDist < (visit.lampReadAt or math.huge) - 100 then
 		-- The game 074 human got ability_lamp_use ~500 from the watcher: read it on the way in, every 100 closer.
-		visit.lampReadAt = dist
-		visit.lampNear = string.format("%s@%d", LampState(bot), math.floor(dist))
+		visit.lampReadAt = nearDist
+		visit.lampNear = string.format("%s@%d", LampState(bot), math.floor(nearDist))
 	end
 	local why = Rules.Step(visit, {
 		now = now,
 		dist = dist,
+		nearDist = nearDist,
 		x = here.x,
 		y = here.y,
 		channeling = channeling,
@@ -462,7 +478,7 @@ function M.Observe(bot)
 		StartRescue(bot, visit, why, now)
 		return false
 	end
-	return channeling or bot._watcherNativeBusy == true
+	return channeling
 end
 
 -- mode_team_roam_generic.lua GetDesire: the latched rescue desire while a rescue runs, else 0. Second value: true on

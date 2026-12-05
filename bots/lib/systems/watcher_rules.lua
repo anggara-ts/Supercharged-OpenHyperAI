@@ -107,20 +107,26 @@ function R.Retarget(visit, now)
 	visit.best, visit.bestAt, visit.nearAt = nil, now, nil
 end
 
--- One step of a visit while the bot is in Valve's watcher mode. o = { now, dist (to the watcher, nil when unknown:
--- then progress is plain movement), x, y, channeling, turbo }. Returns the rescue reason or nil:
+-- One step of a visit while the bot is in Valve's watcher mode. o = { now, dist (to the watcher the engine targets,
+-- nil when unknown: then progress is plain movement), nearDist, x, y, channeling, turbo }. Returns the rescue reason
+-- or nil:
 --   channel-done  a channel ran in this visit and has ended;
 --   too-long      the visit passed VISIT_SECS, or NEAR_SECS at the watcher;
 --   no-progress   not closer (or, with no known watcher, not moved) by PROGRESS for STALL_SECS, not channelling.
 -- A channel younger than CHANNEL_TIME + CHANNEL_SLACK is never cut.
 function R.Step(visit, o)
+	-- nearDist (optional): the distance to a watcher that only names "at the watcher" (a verified spot the engine may
+	-- not be heading for), not progress.
+	local nearDist = o.nearDist or o.dist
+	if nearDist ~= nil then
+		visit.minDist = math.min(visit.minDist or math.huge, nearDist)
+		if nearDist <= R.NEAR and visit.nearAt == nil then
+			visit.nearAt = o.now
+		end
+	end
 	if o.dist ~= nil then
 		if visit.best == nil or o.dist < visit.best - R.PROGRESS then
 			visit.best, visit.bestAt = o.dist, o.now
-		end
-		visit.minDist = math.min(visit.minDist or math.huge, o.dist)
-		if o.dist <= R.NEAR and visit.nearAt == nil then
-			visit.nearAt = o.now
 		end
 	elseif visit.ax == nil or Dist(o.x, o.y, visit.ax, visit.ay) > R.PROGRESS then
 		visit.ax, visit.ay, visit.bestAt = o.x, o.y, o.now

@@ -84,6 +84,31 @@ T.test("watcher rules: with no known watcher, progress is movement", function()
 	T.eq(step(R, visit, 7.6, nil, { x = 1220, y = 0 }), "no-progress", "stopped 3.6s")
 end)
 
+T.test("watcher rules: a verified spot only names 'at the watcher', progress is movement", function()
+	local R = load()
+	-- Walking past a verified spot toward another watcher: farther from the spot, but moving, so no rescue.
+	local past = R.NewVisit(0, 0, 0)
+	for i = 0, 6 do
+		T.eq(step(R, past, i, nil, { nearDist = 400 + i * 300, x = i * 300, y = 0 }), nil, "walking on, t=" .. i)
+	end
+	-- Standing at the spot (game 049): no movement for 3.5s.
+	local still = R.NewVisit(0, 0, 0)
+	T.eq(step(R, still, 0, nil, { nearDist = 70 }), nil, "at the spot")
+	T.eq(still.nearAt, 0, "at the watcher from t=0")
+	T.eq(step(R, still, 3.6, nil, { nearDist = 70 }), "no-progress", "stood 3.6s")
+	-- Shuffling at the spot: the 8s cap at the watcher.
+	local shuffle = R.NewVisit(0, 0, 0)
+	local why
+	for i = 0, 10 do
+		why = step(R, shuffle, i, nil, { nearDist = 100, x = (i % 2) * 200, y = 0 })
+		if why ~= nil then
+			T.eq(i, R.NEAR_SECS, "ends at NEAR_SECS")
+			break
+		end
+	end
+	T.eq(why, "too-long", "why=too-long")
+end)
+
 T.test("watcher rules: trip kind (watcher before 20:00, Tormentor after it near a pit)", function()
 	local R = load()
 	T.eq(R.TripKind(300, false, nil, 2000, 99999), "watcher", "before 20:00 mode 28 is the watcher trip")
