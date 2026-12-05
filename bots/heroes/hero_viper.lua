@@ -531,7 +531,7 @@ function X.ConsiderViperStrike()
 			and Fu.IsRoshan(botTarget)
 			and Fu.IsInRange(bot, botTarget, 500)
 			and isAttacking
-			and not botTarget:HasModifier("modifier_roshan_spell_block")
+			and not Fu.IsSpellBlockUp(botTarget)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget
 		end
