@@ -12686,6 +12686,21 @@ function ItemUsageThink()
 			_perfDone()
 			return
 		end
+		-- Laning and retreat stop walking into an enemy Bramble Maze (#310): bots/lib/systems/maze_avoid.lua.
+		local okM, mazeStep = pcall(function()
+			return require(GetScriptDirectory() .. "/lib/systems/maze_avoid").Step(bot)
+		end)
+		if not okM and not bot._mazeAvoidErr then
+			-- Once per bot: a broken step would silently leave every maze unavoided.
+			bot._mazeAvoidErr = true
+			pcall(
+				print,
+				string.format("[SHy-BRAMBLE] t=%.0f %s step-out-error err=%s", DotaTime(), botName, tostring(mazeStep))
+			)
+		elseif okM and mazeStep then
+			_perfDone()
+			return
+		end
 	end
 	-- A hero script holding for a cast it just ordered (Techies' M.A.D. plant): no item order
 	-- that would replace it.
