@@ -14,6 +14,8 @@ local OHA_MUTED = {
 	"^%[SHy%-STACK%] t=%S+ %S+ start",
 	-- #358: wait-camp while Roshan gather waits (proven game 109). Keep other ROSH call/commit lines.
 	"^%[SHy%-ROSH%] t=%S+ %S+ wait%-camp ",
+	-- #364: charge-cast allow during Charge (proven game 111). Keep rule=block (rare refuse).
+	"^%[SHy%-SB%] t=%S+ %S+ charge%-cast%-block rule=allow",
 	-- Only the 20s laning summary (standoff / last hits). lasthit-skip, harass-step, summons-step-back and
 	-- go-home print again: the whole tag was muted, so game 037 could not show them working.
 	"^%[SHy%-LANE%] t=%S+ %S+ pos=%d",
