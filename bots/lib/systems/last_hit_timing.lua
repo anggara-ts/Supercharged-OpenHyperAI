@@ -17,6 +17,7 @@
 -- its hands off while a last hit is being timed.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rules")
+local DenyRules = require(GetScriptDirectory() .. "/lib/systems/deny_rules")
 
 local X = {}
 
@@ -56,13 +57,14 @@ function X.TravelTime(bot, creep)
 end
 
 -- Our tower's next shot on a creep (#71, game 045): when an allied tower is attacking this creep and its next shot
--- lands before our hit (hitDelay seconds from now), the damage it deals, else 0.
+-- lands before our hit (hitDelay seconds from now), the damage it deals, else 0. On a deny (our own creep, #71 game
+-- 102, deny_timing.lua) the enemy tower's shot.
 function X.TowerShotBefore(bot, creep, hitDelay)
 	-- An unreachable hit (delay inf, game 046: a melee bot far from the creep) has no timing to plan.
 	if hitDelay == nil or hitDelay ~= hitDelay or hitDelay > 3 then
 		return 0
 	end
-	for _, tower in pairs(bot:GetNearbyTowers(1000, false) or {}) do
+	for _, tower in pairs(bot:GetNearbyTowers(1000, creep:GetTeam() == bot:GetTeam()) or {}) do
 		if Fu.IsValidBuilding(tower) and tower:GetAttackTarget() == creep then
 			local nextShot = tower:GetLastAttackTime() + tower:GetSecondsPerAttack()
 			local travel = GetUnitToUnitDistance(tower, creep) / math.max(1, tower:GetAttackProjectileSpeed())
@@ -432,11 +434,29 @@ local function backupCoreOf(st)
 	return core
 end
 
+-- A deny's enemy-hero hits not released yet that land before ours (#71 game 106 fix: st.heroHits, deny_timing.lua
+-- X.HeroHitsBefore via Arm's info.heroHits; nil for a last hit): lower the predicted HP, and kill it first when they
+-- take the rest. Hits already in flight are in X.Predict. st.heroHitCounted: the most counted on this creep (the deny
+-- result line's hero-hit=).
+local function withHeroHits(bot, st, delay, predictedHp, incomingKills)
+	if st.heroHits == nil then
+		return predictedHp, incomingKills
+	end
+	local extra = st.heroHits(bot, st.creep, delay)
+	if type(extra) ~= "number" or extra <= 0 then
+		return predictedHp, incomingKills
+	end
+	st.heroHitCounted = math.max(st.heroHitCounted or 0, extra)
+	predictedHp = predictedHp - extra
+	return predictedHp, incomingKills or predictedHp <= 1
+end
+
 -- Classify the hit if the bot attacked now (fresh attack: turn, walk, wind-up, flight).
 local function classifyNow(bot, st)
 	local delay = Fu.GetAttackProDelayTime(bot, st.creep)
 	local predictedHp, ourHit, incomingKills, swingKill, _, skippedKill =
 		X.Predict(st.creep, st.damage, delay, X.TowerShotBefore(bot, st.creep, delay), nil, Fu.GetPosition(bot))
+	predictedHp, incomingKills = withHeroHits(bot, st, delay, predictedHp, incomingKills)
 	local class = X.Yield(
 		bot,
 		st.creep,
@@ -667,7 +687,8 @@ local function overlayOwns(bot)
 end
 X.OverlayOwns = overlayOwns
 
--- The laning Think orders (or keeps) a last hit on creep. info = { damage, allowEarly, walk }. Returns the state.
+-- The laning Think orders (or keeps) a last hit on creep. info = { damage, allowEarly, walk, backupCore, heroHits (a
+-- deny: deny_timing.lua X.HeroHitsBefore) }. Returns the state.
 function X.Arm(bot, creep, info)
 	if overlayOwns(bot) then
 		return nil
@@ -688,6 +709,7 @@ function X.Arm(bot, creep, info)
 	st.damage = info.damage
 	st.allowEarly = info.allowEarly and X.EarlyAllowed(bot)
 	st.backupCore = info.backupCore
+	st.heroHits = info.heroHits
 	-- "decided": the release is decided and the swing still plays; it stays until the release is seen.
 	if
 		st.phase == "hold"
@@ -883,6 +905,19 @@ local function watchWindup(bot, st, now, recheck)
 	local delay = math.max(0, remaining) + X.TravelTime(bot, st.creep)
 	local predictedHp, ourHit, incomingKills, swingKill, swings =
 		X.Predict(st.creep, st.damage, delay, X.TowerShotBefore(bot, st.creep, delay))
+	-- A deny's enemy-hero hits: at the last look always (so a hero only targeting the creep cannot make an early look
+	-- a sure one that is never cancelled). On a beat pick (game 108 fix: the hero's killing hit is known) also on
+	-- earlier looks, so the swing releases as soon as their chip brings it within our hit instead of cancelling at
+	-- the last look and losing the restart to the hero.
+	local lastLook = Rules.LastLook(remaining, X.FrameGap(bot))
+	local denyAttempt = bot._denyAttempt
+	local heroBeat = st.heroHits ~= nil
+		and denyAttempt ~= nil
+		and denyAttempt.heroBeat
+		and denyAttempt.creep == st.creep
+	if lastLook or heroBeat then
+		predictedHp, incomingKills = withHeroHits(bot, st, delay, predictedHp, incomingKills)
+	end
 	-- An ally winding up on it that the bot leaves it to (#71, LastHitRules.WindupYield): stopped at the last look.
 	local yieldWhy, yieldTo = windupYield(bot, swings, swingKill, delay)
 	local core = backupCoreOf(st)
@@ -895,7 +930,8 @@ local function watchWindup(bot, st, now, recheck)
 		nextWhy = Rules.BackupNextWhy(facts)
 	end
 	if st.early == nil then
-		-- Sure when the swing started: never cancelled.
+		-- Sure when the swing started: never cancelled. Beat denies already counted hero hits above; others have not,
+		-- so a hero that never hits cannot lock a sure swing.
 		st.early = Rules.Classify(predictedHp, ourHit, incomingKills, false) ~= "sure"
 	end
 	local decision, why = Rules.WindupDecision({
@@ -910,6 +946,28 @@ local function watchWindup(bot, st, now, recheck)
 		coreNextWhy = nextWhy,
 		yield = yieldWhy,
 	})
+	-- Game 108: a last-look cancel that was within a sliver of killing after hero damage lost the restart to the hero
+	-- (hero-hit>0 got 2 vs miss/cancel 4). Game 109: why=hero-close never fired (hero-hit=0 / hero=-); beat cancels
+	-- lost with launch=-1, and cancels next to an in-range hero left phase=off for that hero. Release instead
+	-- (DenyRules.HeroCloseRelease: chip, beat, or near). Near is inlined here (no require of deny_timing: it requires
+	-- this file). Reach margin matches deny_timing's HERO_REACH_MARGIN (50).
+	if decision == "cancel" and why == "survives" and lastLook and st.heroHits ~= nil then
+		local near = false
+		if not heroBeat and st.creep ~= nil and not st.creep:IsNull() then
+			for _, hero in pairs(Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}) do
+				if Fu.IsValidHero(hero) then
+					local reach = hero:GetAttackRange() + st.creep:GetBoundingRadius() + 50
+					if GetUnitToUnitDistance(hero, st.creep) <= reach then
+						near = true
+						break
+					end
+				end
+			end
+		end
+		if DenyRules.HeroCloseRelease(predictedHp, ourHit, st.heroHitCounted, heroBeat, near) then
+			decision, why = "release", "hero-close"
+		end
+	end
 	if recheck and not (decision == "cancel" and Rules.RECHECK_CANCEL[why]) then
 		return
 	end
