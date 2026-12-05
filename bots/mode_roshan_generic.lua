@@ -1474,17 +1474,37 @@ function Think()
 		and not (bot._roshCommitUntil ~= nil and now < bot._roshCommitUntil)
 		and not Fu.HasEnoughDPSForRoshan(coming)
 	then
+		-- One drop line per call, and one answer to a human's order. Under a human's ping the think-hold above is
+		-- skipped, so the line printed every think: game 112 t=1579-1609 printed `drop why=weak-group` 200 times
+		-- (12/s) and never answered the human who pinged Roshan at t=1575. The key is the gather, as for the
+		-- commit-fit drop below.
+		local weakKey = bot._roshGatherAt or now
+		if bot._roshDropKey ~= weakKey then
+			bot._roshDropKey = weakKey
+			RoshLog(
+				"drop why=weak-group coming=%d declined=%s",
+				#coming,
+				#declined > 0 and table.concat(declined, ",") or "-"
+			)
+			-- A call the team cannot do ends with an answer, as a failed commit-fit does. The first bot to answer
+			-- ends the team order, so the others read it gone and stay quiet.
+			if humanOrder and HumanOrders.RoshCalled(bot) then
+				pcall(HumanOrders.EndOrder, "too-weak")
+				if bot._roshTooWeakKey ~= weakKey then
+					bot._roshTooWeakKey = weakKey
+					pcall(function()
+						bot:ActionImmediate_Chat(HumanOrders.Line("too-weak-roshan"), false)
+					end)
+					RoshLog("too-weak why=weak-group")
+				end
+			end
+		end
 		bot._roshNoAckUntil = now + 30
 		require(GetScriptDirectory() .. "/lib/systems/roshan_window").NoteTeamDrop(
 			GetTeam(),
 			"weak-group",
 			(string.gsub(botName, "npc_dota_hero_", "")),
 			30
-		)
-		RoshLog(
-			"drop why=weak-group coming=%d declined=%s",
-			#coming,
-			#declined > 0 and table.concat(declined, ",") or "-"
 		)
 		bot:Action_MoveToLocation(Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 400))
 		return
