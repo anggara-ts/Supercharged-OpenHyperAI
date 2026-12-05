@@ -1071,6 +1071,27 @@ do
 				return
 			end
 		end
+		-- A free enemy wave (#71, live game 56070de 0:38-2:00): enemy lane creeps in front with none of ours fighting
+		-- them and no enemy hero set to punish: hit them (or walk them under our tower when they hit us) instead of
+		-- waiting for last hits that never come. lane_free_wave.lua; [SHy-LANE] free-wave act=hit|tower|stop.
+		do
+			local FreeWave = require(GetScriptDirectory() .. "/lib/systems/lane_free_wave")
+			local okWave, acted = pcall(FreeWave.Think, bot, {
+				ourT1 = GetLaneT1(GetTeam(), botLane),
+				enemies = nearbyEnemies,
+				leaveKills = IsSupportRole() and LaneCoreNear() ~= nil,
+				inExitZone = InTowerExitZone,
+			})
+			if not okWave and not bot._freeWaveErr then
+				bot._freeWaveErr = true
+				pcall(
+					print,
+					string.format("[SHy-LANE] t=%.0f %s free-wave-error error=%s", DotaTime(), botName, tostring(acted))
+				)
+			elseif okWave and acted then
+				return
+			end
+		end
 		local enemyTowers = bot:GetNearbyTowers(1200, true)
 		if ShiftTowerAggro(allyLaneCreeps) then
 			return
