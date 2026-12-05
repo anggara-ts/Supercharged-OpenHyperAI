@@ -18,6 +18,8 @@ local OHA_MUTED = {
 	"^%[SHy%-LANE%] t=%S+ %S+ free%-wave act=hit",
 	"^%[SHy%-LANE%] t=%S+ %S+ free%-wave act=stop why=ours",
 	"^%[SHy%-LANE%] t=%S+ %S+ free%-wave act=tower",
+	-- #364: charge-cast allow during Charge (proven game 111). Keep rule=block (rare refuse).
+	"^%[SHy%-SB%] t=%S+ %S+ charge%-cast%-block rule=allow",
 	-- Only the 20s laning summary (standoff / last hits). lasthit-skip, harass-step, summons-step-back and
 	-- go-home print again: the whole tag was muted, so game 037 could not show them working.
 	"^%[SHy%-LANE%] t=%S+ %S+ pos=%d",
