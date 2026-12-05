@@ -50,7 +50,7 @@ is never loaded either; don't keep such copies.
 ### Valve default modes we keep on purpose
 
 Adding `mode_<name>_generic.lua` replaces Valve's built-in mode **entirely**: the script cannot call Valve's own
-`GetDesire`/`Think` for that mode. Two modes stay Valve's on purpose; do not add files for them:
+`GetDesire`/`Think` for that mode. Two modes stay Valve's on purpose, and a third is on trial; do not add files for them:
 
 - **Item mode (`mode_item_generic.lua`)** - Valve's item mode is what picks up the river bounty and water runes
   (`mode_rune_generic.lua` walks a bot to the river spot and holds it for the item mode). Our own item mode
@@ -61,6 +61,12 @@ Adding `mode_<name>_generic.lua` replaces Valve's built-in mode **entirely**: th
 - **Evasive maneuvers (`mode_evasive_maneuvers_generic.lua`)** - Valve's projectile/AoE dodging. Overriding
   it would drop the dodging. Where it gets bots killed (low HP, outnumbered), `mode_retreat_generic.lua`
   returns a desire above it instead (`[SHy-RETREAT] over-evasive`).
+- **Watcher (`mode_watcher_generic.lua`), on trial (#111)** - since 7.42 no bot hero has `ability_lamp_use`, so our
+  own watcher mode never lit a watcher; the file was removed to find out whether Valve's mode lights one by itself.
+  `bots/lib/systems/watcher_native.lua` logs each visit (`[SHy-WATCHER] native-enter` / `native-channel` /
+  `native-exit`) and, through team roam, walks a bot back to its lane when a visit stalls (`[SHy-WATCHER] rescue`;
+  game 049: Valve's mode held Lich still at a river watcher for ~35s). Keep or bring the file back after the games
+  answer it.
 
 Prefix a file with `--` only for a short local test, never as a long-term "disabled" copy: delete it instead.
 
