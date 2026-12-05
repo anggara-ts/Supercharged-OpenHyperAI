@@ -11038,13 +11038,14 @@ end
 -- After a walk-out move: "escape" in retreat mode or under 40% HP (LaneTowerRules.GlyphLeaveEscape: the items, Last
 -- Stand and the hero's spells run after the move), else true (the move stands alone). Also true while the bot is back
 -- under the hold's peak (underPeak): a spell or item order after the move walked it toward the tower, so the move
--- stands alone until dist recovers.
+-- stands alone until dist recovers. Escape also needs dist past the reach (game 111 t=2696: escape inside the reach
+-- ended with maxDist still under it).
 function GlyphLeave.Moved(dist, reach, underPeak)
 	if underPeak then
 		return true
 	end
 	local retreating = Fu.IsRetreating(bot) or bot:GetActiveMode() == BOT_MODE_RETREAT
-	if not LaneTowerRules.GlyphLeaveEscape(retreating, Fu.GetHP(bot)) then
+	if not LaneTowerRules.GlyphLeaveEscape(retreating, Fu.GetHP(bot), dist, reach) then
 		return true
 	end
 	GlyphLeave.LogYield("escape", dist, reach)
@@ -11315,10 +11316,33 @@ function Usage.LeaveGlyphedTower()
 	end
 	local pushing = Fu.IsPushing(bot)
 	-- Push walks out on its own. Drop a leave started in another mode so the next one logs. Under 40% HP a walk-out
-	-- that is running keeps going (LaneTowerRules.GlyphHoldKeepInPush, game 104 t=947 Earth Spirit).
-	if pushing and (bot._glyphLeaveHold == nil or not LaneTowerRules.GlyphHoldKeepInPush(Fu.GetHP(bot))) then
-		GlyphLeave.EndHold("push")
-		return false
+	-- that is running keeps going (LaneTowerRules.GlyphHoldKeepInPush, game 104 t=947 Earth Spirit). Game 111: also
+	-- keep until maxDist has been past the reach, and while a latched walk-out is under its peak (refall 76-634).
+	-- underPeak is from this think's dist (not the previous stamp): a fall on the same think as the push would
+	-- otherwise end the hold before the walk resumes (Earth Spirit t=1154 999→813).
+	if pushing then
+		local keepHold = bot._glyphLeaveHold
+		local underNow = false
+		if keepHold ~= nil then
+			local towerNow = keepHold.tower
+			if towerNow ~= nil and not towerNow:IsNull() and towerNow:IsAlive() then
+				underNow = LaneTowerRules.GlyphHoldDipped(keepHold.maxDist, GetUnitToUnitDistance(bot, towerNow))
+			else
+				underNow = keepHold.underPeak == true
+			end
+		end
+		local keep = keepHold ~= nil
+			and LaneTowerRules.GlyphHoldKeepInPush(
+				Fu.GetHP(bot),
+				keepHold.maxDist,
+				keepHold.reach,
+				underNow,
+				keepHold.dipped
+			)
+		if keepHold == nil or not keep then
+			GlyphLeave.EndHold("push")
+			return false
+		end
 	end
 	if not bot:IsAlive() then
 		GlyphLeave.EndHold("death")
@@ -11390,13 +11414,21 @@ function Usage.LeaveGlyphedTower()
 					hold.dipped = true
 					-- The goal moves past the peak at this dip's repath (or now, when the repath waits).
 					hold.directGoal = nil
+				elseif LaneTowerRules.GlyphHoldRefreshDirect(hold.dipped, underPeak, hold.lastDist, dist) then
+					-- Latched and falling again: re-aim ExitDirect from here (game 111 home=away dips).
+					hold.directGoal = nil
 				end
 				hold.lastDist = dist
 				hold.maxDist = math.max(hold.maxDist or 0, dist)
 				-- A cast point that is running gets to finish (no move order to cancel it), unless the bot is back
-				-- under the hold's peak: a cast that walks it toward the tower does not stop the walk-out. The stall
-				-- window starts over, so the cast is not read as a stalled walk.
-				if not underPeak and GlyphLeave.Casting() then
+				-- under the hold's peak or still inside the reach after a latch: a cast that walks it toward the
+				-- tower does not stop the walk-out (game 111 Huskar cast at 1095 → 461). The stall window starts
+				-- over, so the cast is not read as a stalled walk.
+				if
+					LaneTowerRules.GlyphHoldCastYield(hold.dipped, underPeak, dist, hold.reach)
+					and not underPeak
+					and GlyphLeave.Casting()
+				then
 					hold.progress = nil
 					GlyphLeave.LogYield("cast", dist, hold.reach)
 					return "yield"
@@ -11422,7 +11454,8 @@ function Usage.LeaveGlyphedTower()
 				end
 				if hold.dipped or underPeak or LaneTowerRules.GlyphHoldMove(hold.stalls) == "direct" then
 					-- One goal per repath (hold.directGoal), sent again every think so the mode's order does not
-					-- stand; a new one only when there is none (a dip whose repath waits for the 1 s throttle).
+					-- stand; a new one only when there is none (a dip whose repath waits for the 1 s throttle, or a
+					-- latched fall that cleared it above).
 					if hold.directGoal == nil then
 						hold.directGoal = GlyphLeave.ExitDirect(tower, hold.reach, dist, hold.maxDist)
 					end
@@ -11433,7 +11466,9 @@ function Usage.LeaveGlyphedTower()
 				end
 				-- Standing at the goal, out of the reach: the items and the hero's spells get a look (as on an escape
 				-- think), so a latched walk-out does not leave the hero idle for the rest of the Glyph. No attack.
-				if atGoal and not newDip and not underPeak then
+				-- Only once dist is past the reach (game 111: escape inside the reach left maxDist under it).
+				if atGoal and not newDip and not underPeak and dist > hold.reach then
+					GlyphLeave.LogYield("escape", dist, hold.reach)
 					return "escape"
 				end
 				return GlyphLeave.Moved(dist, hold.reach, underPeak)

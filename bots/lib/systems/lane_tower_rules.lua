@@ -169,8 +169,38 @@ end
 -- A walk-out move from a Glyphed tower in retreat mode or under GLYPH_HOLD_PUSH_HP lets the items, Last Stand and
 -- the hero's spells run after it (cursor review: the leave returned before them, so a low-HP bot walking out of the
 -- multishot used no Force Staff, Blink, BKB, salve or escape spell for up to 7 s). Otherwise the move stands alone.
-function LaneTowerRules.GlyphLeaveEscape(retreating, hp)
+-- Game 111 t=2696-2698: Earth Spirit's escape yield at dist=683 (inside reach=868) let orders keep him under the
+-- tower (glyph-leave-end maxDist=706 < reach). Escape items/spells only after the walk-out is already past the reach.
+function LaneTowerRules.GlyphLeaveEscape(retreating, hp, dist, reach)
+	if type(dist) == "number" and type(reach) == "number" and dist <= reach then
+		return false
+	end
 	return retreating == true or (type(hp) == "number" and hp < LaneTowerRules.GLYPH_HOLD_PUSH_HP)
+end
+-- True when the walk-out has been farther from the tower than its attack reach at least once (game 111: keep the
+-- leave until then, even after an escape yield or a push).
+function LaneTowerRules.GlyphHoldClear(maxDist, reach)
+	return type(maxDist) == "number" and type(reach) == "number" and maxDist > reach
+end
+-- After a latch (dipped), a cast yield that skips the exit move can walk the bot back under the tower (game 111
+-- t=1990-1991: Huskar cast at 1095, next think dip at 461, refall=634). No cast yield while latched and either still
+-- inside the reach or already under the peak: the ExitDirect move must keep running.
+function LaneTowerRules.GlyphHoldCastYield(dipped, underPeak, dist, reach)
+	if
+		dipped == true and (underPeak == true or (type(dist) == "number" and type(reach) == "number" and dist <= reach))
+	then
+		return false
+	end
+	return true
+end
+-- After a latch, refresh the ExitDirect goal when the bot is falling toward the tower again (game 111: home=away
+-- walks still dipped 945→813 / 741→461 because a fixed goal from an earlier think was not re-aimed after the fall).
+-- Only while falling: a recovering walk keeps one goal (game 110: a new direct goal every think jittered the path).
+function LaneTowerRules.GlyphHoldRefreshDirect(dipped, underPeak, lastDist, dist)
+	if dipped ~= true or type(lastDist) ~= "number" or type(dist) ~= "number" or dist >= lastDist then
+		return false
+	end
+	return underPeak == true or lastDist - dist >= LaneTowerRules.GLYPH_DIP
 end
 
 -- The walk-out direction from a Glyphed tower (#12 game 100 t=700-706, Sniper beyond the Dire mid T1: the old blend
@@ -382,9 +412,17 @@ end
 
 -- Push mode walks out with its own code, so a push ends the walk-out hold, except under GLYPH_HOLD_PUSH_HP (#12 game
 -- 104 t=947, Earth Spirit: glyph-leave-end why=push at hp 0.29 after 1 s, still at 401 of 868 under the multishot;
--- the push's low-hp wait kept him there and he died at t=950).
+-- the push's low-hp wait kept him there and he died at t=950). Game 111: also keep while the walk-out has never been
+-- past the reach (maxDist <= reach; Earth Spirit t=2698 maxDist=706), and while a latched walk-out is under its peak
+-- (Earth Spirit t=1154 ended why=push at dist=813 after latch, refall=152; Huskar/Zuus/Sniper refall 76-634).
 LaneTowerRules.GLYPH_HOLD_PUSH_HP = 0.4
-function LaneTowerRules.GlyphHoldKeepInPush(hp)
+function LaneTowerRules.GlyphHoldKeepInPush(hp, maxDist, reach, underPeak, dipped)
+	if not LaneTowerRules.GlyphHoldClear(maxDist, reach) then
+		return true
+	end
+	if dipped == true and underPeak == true then
+		return true
+	end
 	return type(hp) == "number" and hp < LaneTowerRules.GLYPH_HOLD_PUSH_HP
 end
 
