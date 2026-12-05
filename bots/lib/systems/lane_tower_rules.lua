@@ -98,7 +98,7 @@ function LaneTowerRules.DeflectResult(died, towerValid, dist, reach, towerOnMe)
 	return "switched"
 end
 
--- Allied creep kind for tower-deflect scoring (#12 game 108: Viper used a full-HP melee while a siege was there).
+-- Allied creep kind for the tower deflect: a siege creep is never the click target (DeflectClickable).
 -- Same name rules as LastHitRules.CreepKind; kept here so ability_item_usage_generic needs no new require.
 function LaneTowerRules.DeflectCreepKind(unitName)
 	unitName = unitName or ""
@@ -114,18 +114,62 @@ function LaneTowerRules.DeflectCreepKind(unitName)
 	return "melee"
 end
 
--- Siege first, then lower HP, then nearer. Rank 0 = siege; other lane kinds share rank 1.
-LaneTowerRules.DEFLECT_KIND_RANK = { siege = 0, flag = 1, ranged = 1, melee = 1 }
+-- [SHy-AGGRO] tower-deflect result= ... newTarget=: what the tower shoots ~0.8s after the deflect order.
+--   unitName  the target's unit name (nil: the tower has no target, or it could not be read)
+--   isHero    the target is a hero (an illusion counts too)
+-- Returns "none", "hero", "siege", "flag", "ranged", "melee" or "other" (a neutral, a summon, a ward, anything else).
+-- Lane creep names: npc_dota_creep_<team>_melee|ranged|flagbearer[_upgraded], npc_dota_<team>_siege[_upgraded]
+-- (as seen in the game logs).
+function LaneTowerRules.DeflectTargetKind(unitName, isHero)
+	if unitName == nil then
+		return "none"
+	end
+	if isHero then
+		return "hero"
+	end
+	if string.find(unitName, "siege", 1, true) then
+		return "siege"
+	end
+	if
+		string.find(unitName, "npc_dota_creep_goodguys", 1, true) == nil
+		and string.find(unitName, "npc_dota_creep_badguys", 1, true) == nil
+	then
+		return "other"
+	end
+	return LaneTowerRules.DeflectCreepKind(unitName)
+end
 
--- True when (kind, hp, dist) beats the best so far (bestKind nil: take the first).
+-- A creep the deflect may click (#12, maintainer 2026-12-05, after #360): "if there is only siege creep and a hero
+-- deflect to siege, the tower still prioritize heroes over siege. unless if there is ally lane creep. so it's better to
+-- back off than tanking the tower". Games 114-115 (#360, siege first) agree: siege 7 switched / 11 still-on-me, against
+-- melee 17 / 26, ranged 16 / 12, flagbearer 11 / 8. The tower's exact re-targeting rule after the aggro drop is
+-- unverified (the result line's newTarget= measures it); a siege creep stands back near its long attack range, so the
+-- tower is likely to take the hero again. Melee, ranged and flagbearer creeps may be clicked; a siege creep never.
+function LaneTowerRules.DeflectClickable(kind)
+	return kind ~= nil and kind ~= "siege"
+end
+
+-- Why no deflect order although the gate is open, or nil to click a creep:
+--   clickable  allied lane creeps in the tower's reach that DeflectClickable allows
+--   siege      allied siege creeps in the tower's reach
+-- Returns nil, "siege-only" (only siege creeps tank there) or "no-creep". Either reason backs the bot off.
+function LaneTowerRules.DeflectSkipWhy(clickable, siege)
+	if (clickable or 0) > 0 then
+		return nil
+	end
+	if (siege or 0) > 0 then
+		return "siege-only"
+	end
+	return "no-creep"
+end
+
+-- Lower HP first, then nearer. A siege creep never wins (DeflectClickable); bestKind nil: take the first other one.
 function LaneTowerRules.BetterDeflectCreep(kind, hp, dist, bestKind, bestHp, bestDist)
+	if not LaneTowerRules.DeflectClickable(kind) then
+		return false
+	end
 	if bestKind == nil then
 		return true
-	end
-	local rank = LaneTowerRules.DEFLECT_KIND_RANK[kind] or 1
-	local bestRank = LaneTowerRules.DEFLECT_KIND_RANK[bestKind] or 1
-	if rank ~= bestRank then
-		return rank < bestRank
 	end
 	hp = hp or 1
 	bestHp = bestHp or 1
@@ -266,10 +310,15 @@ end
 -- run; same rule and threshold as #297's Glyph walk-out (GlyphLeaveEscape, 0.4).
 LaneTowerRules.DEFLECT_WALK_ESCAPE_HP = 0.4
 
--- Why the deflect walk-out yields to the escape items and spells, or nil to keep walking: "retreat" or "low-hp".
-function LaneTowerRules.DeflectWalkYield(retreating, hp)
+-- Why the deflect walk-out yields to the escape items and spells, or nil to keep walking: "retreat", "channel" or
+-- "low-hp". channeling: a move order would end the channel (a TP out, a channelled spell), so the walk never starts
+-- or goes on during one.
+function LaneTowerRules.DeflectWalkYield(retreating, hp, channeling)
 	if retreating == true then
 		return "retreat"
+	end
+	if channeling == true then
+		return "channel"
 	end
 	if type(hp) == "number" and hp < LaneTowerRules.DEFLECT_WALK_ESCAPE_HP then
 		return "low-hp"
