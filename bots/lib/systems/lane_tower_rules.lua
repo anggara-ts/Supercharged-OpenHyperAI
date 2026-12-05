@@ -213,10 +213,12 @@ function LaneTowerRules.DeflectInRange(creepDist, attackRange)
 	return type(creepDist) == "number" and creepDist <= (attackRange or 0) + 50
 end
 
--- Stop the walk to the deflect creep: the order is DEFLECT_STOP_AFTER old, the bot still targets that creep and the
--- creep is out of its attack range (DeflectInRange false).
-function LaneTowerRules.DeflectStopChase(elapsed, targetsCreep, creepDist, attackRange)
-	if type(elapsed) ~= "number" or elapsed < LaneTowerRules.DEFLECT_STOP_AFTER or not targetsCreep then
+-- Stop the walk to the deflect creep: the order is DEFLECT_STOP_AFTER old and the creep is still out of attack range
+-- (DeflectInRange false). Game 111: GetAttackTarget never read that creep during the walk (107 tower-deflect-stop
+-- lines, all stopped=0 target=none|other), so the stop does not require targetsCreep — the pending _deaggroCreep
+-- stamp plus the timer is enough; ClearActions keeps the hero from walking deeper under the tower.
+function LaneTowerRules.DeflectStopChase(elapsed, creepDist, attackRange)
+	if type(elapsed) ~= "number" or elapsed < LaneTowerRules.DEFLECT_STOP_AFTER then
 		return false
 	end
 	return type(creepDist) == "number" and not LaneTowerRules.DeflectInRange(creepDist, attackRange)

@@ -10995,6 +10995,8 @@ function Usage.DeflectCreepsInTowerRange(tower)
 end
 -- Right after a deflect order on a creep out of the bot's attack range: stop the walk to it (the order already moved
 -- the tower's aggro, maintainer 2026-12-05), so a melee hero does not walk deeper under the tower. Once per order.
+-- Game 111: GetAttackTarget never showed the creep during that walk (stopped=0 target=none|other every time), so the
+-- cancel is by timer + creepDist vs atkRange (LaneTowerRules.DeflectStopChase), not by GetAttackTarget.
 function Usage.StopDeflectChase()
 	local creep = bot._deaggroCreep
 	if creep == nil then
@@ -11009,15 +11011,14 @@ function Usage.StopDeflectChase()
 	if not bot:IsAlive() or not Fu.IsValid(creep) then
 		return false
 	end
-	local okTarget, target = pcall(bot.GetAttackTarget, bot)
 	local creepDist = GetUnitToUnitDistance(bot, creep)
 	local attackRange = bot:GetAttackRange()
-	local targetsCreep = okTarget and target == creep
-	local stop = LaneTowerRules.DeflectStopChase(elapsed, targetsCreep, creepDist, attackRange)
-	-- One line per order, stopped or not: whether GetAttackTarget reads the creep while the bot walks to it is not
-	-- confirmed yet (target=none would mean it does not, and the stop never fires).
+	local stop = LaneTowerRules.DeflectStopChase(elapsed, creepDist, attackRange)
+	-- target= is diagnostic only (game 111: usually none|other while the walk is real); stopped= follows the timer
+	-- and distance rule.
+	local okTarget, target = pcall(bot.GetAttackTarget, bot)
 	local targetName = "none"
-	if targetsCreep then
+	if okTarget and target == creep then
 		targetName = "creep"
 	elseif okTarget and target ~= nil then
 		targetName = "other"

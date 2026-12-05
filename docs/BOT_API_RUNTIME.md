@@ -247,10 +247,11 @@ The bot handle (`GetBot()`) exposes the same 220 functions as `CDOTA_Bot_Script`
 - An attack order on any allied creep inside an enemy tower's range moves the tower's target off the hero, even when
   the creep is outside the hero's attack range: the order itself is what counts, the hero does not need to reach or
   hit the creep. Source: maintainer, 2026-12-05 (PR #360). `Usage.DeflectTowerAggro` picks from every allied lane
-  creep in the tower's reach (siege first) and `Usage.StopDeflectChase` cancels the walk to the creep 0.15s after the
-  order. Not shown in a game log yet; the lines that will show it: `[SHy-AGGRO] tower-deflect ... inRange=0` and its
-  `result=switched|still-on-me ... inRange=0` line (an order on a creep out of the hero's attack range), and
-  `tower-deflect-stop stopped= target=` (whether `GetAttackTarget()` reads the creep while the hero walks to it).
+  creep in the tower's reach (siege first) and `Usage.StopDeflectChase` cancels the walk to an out-of-range creep
+  0.15s after the order by timer + `creepDist` vs attack range (`Action_ClearActions`), not by `GetAttackTarget`:
+  game 111 printed 107 `[SHy-AGGRO] tower-deflect-stop` lines, all `stopped=0` with `target=none` or `other` — the
+  API does not expose that creep as the attack target during the brief walk. Lines: `[SHy-AGGRO] tower-deflect ...
+  inRange=0`, `result=... inRange=0`, and `tower-deflect-stop stopped=1` (after the game 111/112 fix).
 
 ## Attack timing (#71)
 
