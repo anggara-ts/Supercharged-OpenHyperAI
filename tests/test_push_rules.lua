@@ -1543,6 +1543,13 @@ T.test("gather act: a no-target step-out holds one spot, then blocks (game 106 f
 		"empty at MAX: wave-left (MIN already passed)"
 	)
 	T.eq(R.GATHER_SPOT_MIN, 2.5, "game 108: min hold 2.5s (was 1; 12 of 17 wave-left at <=1.5)")
+	-- Game 111: after wave-left near a tower the block must keep standing (not release into approach thrash).
+	T.ok(R.GatherBlockHold({ attackers = 0, nearTower = true }), "game 111: near a tower during the block: hold")
+	T.ok(R.GatherBlockHold({ attackers = 1, nearTower = false }), "still pressed during the block: hold")
+	T.ok(
+		not R.GatherBlockHold({ attackers = 0, nearTower = false }),
+		"open ground, wave gone: the push's usual step may run"
+	)
 end)
 
 T.test(

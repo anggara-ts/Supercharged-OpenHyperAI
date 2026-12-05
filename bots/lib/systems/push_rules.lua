@@ -1351,6 +1351,10 @@ end
 -- Game 109 fix: 34 STUCK near gather-act (need <15). gather-spot-end why=timeout with creeps=2-7 (ES t=993 creeps=4)
 -- returned false while the wave was still near; same think PushThink hit-unit then approach-target under the tower.
 -- No timeout into a living wave: while creepsNearSpot > 0 the spot keeps holding; wave-left ends it when they leave.
+-- Game 111 fix: 43 STUCK near gather-act (36 pacing path>=2*moved; need <15 / <6). After gather-spot-end why=wave-left
+-- the block let PushThink resume (act=nil → return false) and thrash approach-target / hit-target / tower-step-out
+-- under the tower (ES/Viper t=999-1005, DW t=1519-1522). While GATHER_SPOT_BLOCK runs near a tower or still pressed,
+-- push.lua keeps standing at the last spot (GatherBlockHold) instead of releasing into that thrash.
 PushRules.GATHER_SPOT_RENEW = 3
 PushRules.GATHER_SPOT_MAX = 6
 PushRules.GATHER_SPOT_BLOCK = 5
@@ -1360,6 +1364,11 @@ PushRules.GATHER_SPOT_MIN = 2.5
 -- which steps out whatever the block (push.lua still reuses the last spot during the block).
 function PushRules.GatherSpotBlocks(why)
 	return why ~= "tower" and why ~= "low"
+end
+-- During GATHER_SPOT_BLOCK, stand at the last spot (game 111) when still pressed or an enemy tower is near.
+-- Open ground with no tower and no creeps: the push's usual step may run. s: attackers, nearTower.
+function PushRules.GatherBlockHold(s)
+	return (s.attackers or 0) > 0 or s.nearTower == true
 end
 function PushRules.GatherSpotHold(s)
 	-- Still pressed: the wave has not left (game 108: wave-left at 1.1s while attackers came from recent damage).

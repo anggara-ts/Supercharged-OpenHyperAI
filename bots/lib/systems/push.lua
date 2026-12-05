@@ -6607,16 +6607,33 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 	-- returning false and letting PushThink walk back into the wave (15 STUCK near gather-act).
 	-- Game 109 fix: timeout with creeps still near, and tower/low bypassing the block into a new 700 spot, both
 	-- thrashed under towers (34 STUCK); reuse the last spot and keep block-hold while the wave or tower presses.
+	-- Game 111 fix: after wave-left, act=nil let PushThink approach the tower and thrash (43 STUCK / 36 pacing).
+	-- While the block runs near a tower or still pressed (PushRules.GatherBlockHold), force wait/block-hold.
+	local nearTower = underTower or #towers > 0
+	local blocked = now < (bot._gatherSpotBlockUntil or -999)
+	-- why=none only: a hero near (why=heroes) still leaves the gather so the push's hero rules run.
+	if
+		act == nil
+		and why == "none"
+		and blocked
+		and bot._gatherSpotLast ~= nil
+		and PushRules.GatherBlockHold({ attackers = attackers, nearTower = nearTower })
+	then
+		act, why = "wait", "block-hold"
+	end
 	local spotLocation = nil
 	if act == "wait" then
 		local spotHold = bot._gatherSpotHold
-		local blocked = now < (bot._gatherSpotBlockUntil or -999)
 		if spotHold == nil and blocked and PushRules.GatherSpotBlocks(why) then
-			-- Still pressed, or finishing the 2s hold: stand at the last spot; do not thrash (game 108).
-			local keepBlockHold = attackers > 0 or why == "hold" or why == "spot"
+			-- Still pressed, finishing the 2s hold, or near a tower during the block: stand at the last spot
+			-- (games 108 / 111). Open ground with nothing pressing may skip (gather-spot-skip).
+			local keepBlockHold = why == "hold"
+				or why == "spot"
+				or why == "block-hold"
+				or PushRules.GatherBlockHold({ attackers = attackers, nearTower = nearTower })
 			if keepBlockHold then
 				spotLocation = bot._gatherSpotLast or Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 700)
-				why = attackers > 0 and "block-hold" or why
+				why = "block-hold"
 				if bot._gatherWaitState == nil then
 					bot._gatherWaitState = { start = now }
 				end
@@ -6713,9 +6730,13 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 						)
 					)
 				end
-				-- Game 109: ending into PushThink while the wave or tower still presses thrashes (ES t=993).
-				-- Stand at the last spot for this think; the block keeps later thinks on block-hold.
-				if creepsNearSpot > 0 or underTower or attackers > 0 then
+				-- Game 109/111: ending into PushThink while the wave presses, or near a tower, thrashes
+				-- (ES t=993; game 111 approach/tower-step-out after wave-left). Stand at the last spot.
+				if
+					creepsNearSpot > 0
+					or attackers > 0
+					or PushRules.GatherBlockHold({ attackers = attackers, nearTower = nearTower })
+				then
 					spotLocation = bot._gatherSpotLast
 					why = "block-hold"
 					if bot._gatherWaitState == nil then
@@ -6775,7 +6796,14 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 		acted = true
 	elseif act == "wait" then
 		-- One spot per wait episode (bot._gatherSpotHold, renewed only when still hit there: game 107 fix A.4).
-		bot:Action_MoveToLocation(spotLocation or Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 700))
+		-- Already at the spot: stand still (game 111: re-issuing a long MoveToLocation while spotDist~50 printed
+		-- pacing STUCK with path>>moved during wait/spot).
+		local waitLoc = spotLocation or Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 700)
+		if GetUnitToLocationDistance(bot, waitLoc) <= 100 then
+			bot:Action_MoveToLocation(bot:GetLocation())
+		else
+			bot:Action_MoveToLocation(waitLoc)
+		end
 		acted = true
 	elseif act == "camp" then
 		acted = Push.GatherCampThink(bot, camp)
