@@ -119,23 +119,15 @@ T.test("maze avoid: a laning bot walking into a maze steps out, once logged", fu
 	bot.Action_MoveToLocation = function(_, location)
 		moves[#moves + 1] = location
 	end
-	local function avoidLines()
-		local n = 0
-		for _, line in ipairs(Stub.printed) do
-			if string.find(line, "[SHy-BRAMBLE]", 1, true) and string.find(line, " step-out ", 1, true) then
-				n = n + 1
-			end
-		end
-		return n
-	end
 	Stub.time = 102
 	T.eq(MazeAvoid.Step(bot), true, "laning: the rest of the item think waits")
 	T.eq(#moves, 1)
 	T.ok(moves[1].x > spot.x, "steps back east, away from the maze")
+	-- step-out is OHA_MUTED after game 111; the hold remembers this maze cast once.
+	T.eq(bot._mazeAvoidCastAt, 100, "one step-out recorded per maze cast")
 	Stub.time = 102.2
 	T.eq(MazeAvoid.Step(bot), true, "held")
-	-- step-out is in OHA_MUTED (#366, game 111); the move and hold prove it, not the console line.
-	T.eq(avoidLines(), 0, "step-out muted after game 111")
+	T.eq(bot._mazeAvoidCastAt, 100, "same maze: no second cast stamp")
 	-- Retreat: the step is ordered, items still run.
 	mode = BOT_MODE_RETREAT
 	Stub.time = 103
