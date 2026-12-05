@@ -181,17 +181,19 @@ T.test("free wave think: hits the lowest free creep, stops when our creep comes"
 	end
 	T.eq(FreeWave.Think(bot, { enemies = {} }), true, "acted")
 	T.eq(attacked, enemyCreeps[2], "the 150 HP creep")
-	-- Thinks a second apart (the mode thinks about 3 times a second): still free, keep hitting.
-	-- Log lines act=hit / act=stop why=ours / act=tower are OHA_MUTED after game 111 (#363); ShouldLog is
-	-- covered above. Do not assert Stub.printed for those acts (main CI went red when the mute landed).
+	T.eq(bot._freeWaveTarget, enemyCreeps[2], "keeps the free-wave target")
+	-- Thinks a second apart (the mode thinks about 3 times a second): still free.
+	-- (free-wave act=hit / stop why=ours are OHA_MUTED after game 111; assert the effect, not the line.)
 	for _ = 1, 4 do
 		Stub.time = Stub.time + 1
 		T.eq(FreeWave.Think(bot, { enemies = {} }), true, "still free")
+		T.eq(bot._freeWaveTarget, enemyCreeps[2], "same target while free")
 	end
-	-- One of our creeps comes: stop hitting.
+	-- One of our creeps comes: the wave is no longer free.
 	allyCreeps = { laneCreep(TEAM_RADIANT, -200, 550) }
 	Stub.time = Stub.time + 1
 	attacked = nil
 	T.eq(FreeWave.Think(bot, { enemies = {} }), false, "our creep is with them")
 	T.eq(attacked, nil)
+	T.eq(bot._freeWaveTarget, nil, "clears the free-wave target")
 end)

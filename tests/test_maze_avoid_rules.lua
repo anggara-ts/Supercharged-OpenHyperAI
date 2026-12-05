@@ -119,14 +119,15 @@ T.test("maze avoid: a laning bot walking into a maze steps out, once logged", fu
 	bot.Action_MoveToLocation = function(_, location)
 		moves[#moves + 1] = location
 	end
-	-- step-out log is OHA_MUTED after game 111 (#366); assert the hold by move count, not Stub.printed.
 	Stub.time = 102
 	T.eq(MazeAvoid.Step(bot), true, "laning: the rest of the item think waits")
 	T.eq(#moves, 1)
 	T.ok(moves[1].x > spot.x, "steps back east, away from the maze")
+	-- step-out is OHA_MUTED after game 111; the hold remembers this maze cast once.
+	T.eq(bot._mazeAvoidCastAt, 100, "one step-out recorded per maze cast")
 	Stub.time = 102.2
 	T.eq(MazeAvoid.Step(bot), true, "held")
-	T.eq(#moves, 2, "held think still steps once (throttled log would be 1; mute hides it)")
+	T.eq(bot._mazeAvoidCastAt, 100, "same maze: no second cast stamp")
 	-- Retreat: the step is ordered, items still run.
 	mode = BOT_MODE_RETREAT
 	Stub.time = 103
