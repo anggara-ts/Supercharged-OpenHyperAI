@@ -93,6 +93,100 @@ T.test("glyph leave: a HasModifier flicker keeps the hold until untilAt (game 10
 	T.ok(not R.GlyphHoldDipped(968, 944), "under the dip threshold")
 	T.ok(not R.GlyphHoldDipped(968, 980), "farther is not a dip")
 	T.ok(not R.GlyphHoldDipped(nil, 815), "no peak yet")
+	-- Game 109: Viper 978↔992 under max~1027 must not re-fire dip every think.
+	T.ok(R.GlyphHoldDipBegin(false, 1027, 978), "first think under the peak")
+	T.ok(R.GlyphHoldDipBegin(nil, 1027, 978), "nil was under: first")
+	T.ok(not R.GlyphHoldDipBegin(true, 1027, 978), "still under: no new dip")
+	T.ok(not R.GlyphHoldDipBegin(true, 1027, 992), "oscillation under peak: no new dip")
+	T.ok(not R.GlyphHoldDipBegin(false, 1027, 1010), "drop under the threshold: not a dip")
+	T.ok(R.GlyphHoldDipBegin(false, 1142, 1117), "Sniper 1142 -> 1117: first dip")
+end)
+
+-- The hold's dip bookkeeping as Usage.LeaveGlyphedTower runs it (ability_item_usage_generic.lua): returns the dips
+-- counted and the states, for a list of dists on consecutive thinks (reach 868, the Glyph up throughout).
+local function replayHold(R, startDist, dists)
+	local hold = { maxDist = startDist, lastDist = startDist }
+	local dips, states = 0, {}
+	for _, dist in ipairs(dists) do
+		local state = R.GlyphLeaveHold(true, dist, 868, nil, nil)
+		local underPeak = R.GlyphHoldDipped(hold.maxDist, dist)
+		local newDip = R.GlyphHoldNewDip(hold.underPeak, hold.lastDist, hold.maxDist, dist, hold.dipPeak)
+		hold.underPeak = underPeak
+		state = R.GlyphHoldLatch(state, underPeak, hold.dipped == true or newDip, false)
+		if state == "walk" and newDip then
+			dips = dips + 1
+			hold.dipPeak = hold.maxDist
+			hold.dipped = true
+		elseif state == "out" then
+			hold.underPeak = false
+		end
+		hold.lastDist = dist
+		hold.maxDist = math.max(hold.maxDist, dist)
+		states[#states + 1] = state
+	end
+	return dips, states
+end
+
+T.test("glyph leave: one dip per episode, not one per edge crossing (game 110 t=1955, Death Prophet)", function()
+	local R = rules()
+	-- Peak 995, then dist flaps across 995 - 25 = 970: the old count fired on every crossing (n=2..9 in a second).
+	local dips = replayHold(R, 929, { 960, 980, 995, 962, 977, 960, 977, 959, 967, 963, 977 })
+	T.eq(dips, 1, "one dip for the whole flap")
+	T.ok(R.GlyphHoldNewDip(false, 977, 995, 960, nil), "first dip: no earlier one")
+	T.ok(not R.GlyphHoldNewDip(false, 977, 1009, 960, 995), "peak only 14 past the last dip's: not re-armed")
+	T.ok(R.GlyphHoldNewDip(false, 1020, 1020, 990, 995), "peak 25 past the last dip's: a new dip")
+	T.ok(R.GlyphHoldNewDip(true, 1000, 1000, 970, nil), "a one-think drop of 25 counts while under the peak")
+	T.ok(not R.GlyphHoldNewDip(false, 980, 990, 980, nil), "no drop: no dip")
+end)
+
+T.test(
+	"glyph leave: a walk-out that dipped keeps the walk until the Glyph ends (game 110 t=546-553, Sniper)",
+	function()
+		local R = rules()
+		T.eq(R.GlyphHoldLatch("out", false, false, false), "out", "no dip yet: the mode acts")
+		T.eq(R.GlyphHoldLatch("out", true, false, false), "walk", "under the peak")
+		T.eq(R.GlyphHoldLatch("out", false, true, false), "walk", "dipped once: the hold keeps the walk")
+		T.eq(R.GlyphHoldLatch("out", false, true, true), "out", "retreating at the goal: the retreat acts")
+		T.eq(R.GlyphHoldLatch("out", true, true, true), "walk", "back under the peak: the walk again")
+		T.eq(R.GlyphHoldLatch(nil, true, true, false), nil, "Glyph over: the hold ends")
+		T.eq(R.GlyphHoldLatch("walk", false, false, false), "walk")
+		-- Sniper's laning mode walked him in each time he got out: past the first dip, every later think is a walk.
+		local dips, states = replayHold(R, 867, { 1000, 1160, 1132, 1160, 1190, 1200, 1200, 1200 })
+		T.eq(dips, 1, "one dip")
+		for i = 3, #states do
+			T.eq(states[i], "walk", "think " .. i .. " after the dip")
+		end
+		T.eq(states[2], "out", "before the dip the mode had the bot")
+	end
+)
+
+T.test("glyph leave: repath once per second, stand at the goal", function()
+	local R = rules()
+	T.ok(R.GlyphHoldRepathDue(nil, 1955), "first repath")
+	T.ok(not R.GlyphHoldRepathDue(1955, 1955.5), "half a second later: wait")
+	T.ok(R.GlyphHoldRepathDue(1955, 1956), "a second later")
+	T.ok(not R.GlyphHoldRepathDue(1955, nil))
+	T.ok(R.GlyphHoldAtGoal(true, 80), "dipped, at the goal")
+	T.ok(not R.GlyphHoldAtGoal(true, 150), "dipped, still walking")
+	T.ok(not R.GlyphHoldAtGoal(false, 10), "not dipped: the stall check stays")
+	T.ok(not R.GlyphHoldAtGoal(true, nil), "no goal yet")
+end)
+
+T.test("glyph leave: a retreat let go at the goal stays let go while it retreats", function()
+	local R = rules()
+	-- Think by think for a dipped walk-out of a retreating hero: { goal distance, under the peak }.
+	local thinks = { { 80, false }, { 150, false }, { 400, false }, { 600, true }, { 700, false } }
+	local want = { "out", "out", "out", "walk", "out" }
+	local released = false
+	for i, think in ipairs(thinks) do
+		local atGoal = R.GlyphHoldAtGoal(true, think[1])
+		released = R.GlyphHoldRelease(released, atGoal, true)
+		T.eq(R.GlyphHoldLatch("out", think[2], true, released), want[i], "think " .. i)
+	end
+	T.ok(released, "still retreating: still let go")
+	T.ok(not R.GlyphHoldRelease(true, false, false), "retreat over: the hold walks again")
+	T.ok(not R.GlyphHoldRelease(false, false, true), "retreating, not at the goal yet: no release")
+	T.ok(not R.GlyphHoldRelease(false, true, false), "at the goal, not retreating: stands there")
 end)
 
 T.test("glyph leave: the walk-out goes back down the lane, not into their jungle (game 106 t=992-996)", function()
@@ -151,10 +245,28 @@ end)
 
 T.test("glyph leave: a push keeps the walk-out only under 40% HP (game 104 t=947, Earth Spirit at 0.29)", function()
 	local R = rules()
-	T.ok(R.GlyphHoldKeepInPush(0.29), "Earth Spirit")
-	T.ok(not R.GlyphHoldKeepInPush(0.4), "40% is not under 40%")
-	T.ok(not R.GlyphHoldKeepInPush(0.76), "healthy: the push walks out itself")
-	T.ok(not R.GlyphHoldKeepInPush(nil), "unknown HP")
+	T.ok(R.GlyphHoldKeepInPush(0.29, 900, 868, false, false), "Earth Spirit under 40%")
+	T.ok(not R.GlyphHoldKeepInPush(0.4, 900, 868, false, false), "40% is not under 40%")
+	T.ok(not R.GlyphHoldKeepInPush(0.76, 900, 868, false, false), "healthy: the push walks out itself")
+	T.ok(not R.GlyphHoldKeepInPush(nil, 900, 868, false, false), "unknown HP")
+	-- Game 111: keep while never past the reach, and while a latched walk-out is under its peak.
+	T.ok(R.GlyphHoldClear(900, 868), "maxDist past reach")
+	T.ok(not R.GlyphHoldClear(706, 868), "Earth Spirit t=2698 maxDist still inside")
+	T.ok(R.GlyphHoldKeepInPush(0.55, 706, 868, false, false), "not clear yet: keep in push")
+	T.ok(R.GlyphHoldKeepInPush(0.93, 999, 868, true, true), "latched under peak: keep (ES t=1154)")
+	T.ok(not R.GlyphHoldKeepInPush(0.93, 999, 868, false, true), "latched but past the peak: push may end")
+end)
+
+T.test("glyph leave: no cast yield after latch while under the peak or inside the reach (game 111)", function()
+	local R = rules()
+	T.ok(not R.GlyphHoldCastYield(true, true, 1095, 868), "latched under peak")
+	T.ok(not R.GlyphHoldCastYield(true, false, 461, 868), "latched inside the reach (Huskar 461)")
+	T.ok(R.GlyphHoldCastYield(true, false, 1095, 868), "latched, outside, not under peak: cast may finish")
+	T.ok(R.GlyphHoldCastYield(false, false, 700, 868), "not latched: cast may finish")
+	T.ok(R.GlyphHoldRefreshDirect(true, true, 999, 813), "latched fall under peak: re-aim (ES 999→813)")
+	T.ok(R.GlyphHoldRefreshDirect(true, false, 741, 461), "latched one-think drop of 25+: re-aim")
+	T.ok(not R.GlyphHoldRefreshDirect(true, true, 813, 850), "recovering under peak: keep the goal")
+	T.ok(not R.GlyphHoldRefreshDirect(false, true, 999, 813), "not latched: no refresh")
 end)
 
 T.test("glyph leave: dies first only when both times are known and the target's is shorter", function()
@@ -172,6 +284,52 @@ T.test("glyph leave: dies first only when both times are known and the target's 
 	T.ok(not R.DiesFirst(1, nil), "unknown bot time")
 	T.ok(R.DiesFirst(1, math.huge), "the bot does not die to the tower")
 	T.ok(not R.DiesFirst(math.huge, math.huge), "neither dies")
+end)
+
+T.test("glyph leave: damage per second divides by seconds per attack, not times attack speed (892011c1)", function()
+	local R = rules()
+	-- GetAttackSpeed is a multiplier (docs/BOT_API_RUNTIME.md): 150 damage, one hit every 0.9 s is 166.7 a second.
+	T.near(R.AttackDamagePerSecond(150, 0.9, R.TOWER_ATTACK_INTERVAL_MIN), 150 / 0.9, 1e-6, "one hit per interval")
+	T.near(R.AttackDamagePerSecond(150, 0.2, R.TOWER_ATTACK_INTERVAL_MIN), 300, 1e-6, "a tower interval floors at 0.5")
+	T.near(R.AttackDamagePerSecond(60, 0.25, R.HERO_ATTACK_INTERVAL_MIN), 240, 1e-6, "a fast hero is not floored")
+	T.eq(R.AttackDamagePerSecond(nil, 1, 0.5), nil, "unknown damage")
+	T.eq(R.AttackDamagePerSecond(150, nil, 0.5), nil, "unknown interval")
+	T.eq(R.AttackDamagePerSecond(150, 0, 0.5), nil, "a zero interval is a bad read")
+	T.eq(R.AttackDamagePerSecond(0, 1, 0.5), nil, "no damage")
+end)
+
+T.test("glyph leave: the target is not its own enemy hero (cursor review)", function()
+	local R = rules()
+	local target, other = { name = "target" }, { name = "other" }
+	T.eq(R.OtherHeroes({ target }, target), 0, "a hero target alone: no other hero")
+	T.eq(R.OtherHeroes({ target, other }, target), 1, "one more hero")
+	T.eq(R.OtherHeroes({ other }, { name = "creep" }), 1, "a creep target: every hero counts")
+	T.eq(R.OtherHeroes(nil, target), 0, "no list")
+	-- A 50-HP hero under the Glyph, the bot's 100 damage a second, the tower kills the bot in 5 s: finish.
+	T.ok(R.GlyphFinish(false, R.OtherHeroes({ target }, target), 0.5, 5), "finish the lone hero")
+	T.ok(not R.GlyphFinish(false, R.OtherHeroes({ target, other }, target), 0.5, 5), "another hero is near: leave")
+end)
+
+T.test("glyph leave: finish only inside the 2 s window and before the bot", function()
+	local R = rules()
+	T.eq(R.GLYPH_KILL_WINDOW, 2, "the window")
+	T.ok(R.GlyphFinish(false, 0, 2, 5), "dead in exactly 2 s")
+	T.ok(not R.GlyphFinish(false, 0, 2.1, 5), "a kill slower than 2 s: the bot eats the shots")
+	T.ok(not R.GlyphFinish(false, 0, 1, 0.8), "the bot dies first")
+	T.ok(not R.GlyphFinish(true, 0, 0.5, 5), "a Glyphed target is invulnerable")
+	T.ok(not R.GlyphFinish(false, 0, nil, 5), "unknown kill time")
+	T.ok(not R.GlyphFinish(false, 0, 1, nil), "unknown bot time")
+	T.ok(R.GlyphFinish(false, nil, 1, math.huge), "no count given, the tower cannot kill the bot")
+end)
+
+T.test("glyph leave: items and escape spells run after the walk-out move in retreat or under 40% HP", function()
+	local R = rules()
+	T.ok(R.GlyphLeaveEscape(true, 0.9, 900, 868), "retreat mode past the reach")
+	T.ok(R.GlyphLeaveEscape(false, 0.39, 900, 868), "low HP in any mode past the reach")
+	T.ok(not R.GlyphLeaveEscape(false, 0.4, 900, 868), "40% is not under 40%")
+	T.ok(not R.GlyphLeaveEscape(false, nil, 900, 868), "unknown HP outside retreat")
+	T.ok(not R.GlyphLeaveEscape(true, 0.56, 683, 868), "inside the reach: no escape yield (ES t=2696)")
+	T.ok(not R.GlyphLeaveEscape(false, 0.3, 700, 868), "low HP still inside: walk first")
 end)
 
 T.test("tower-deflect result: every attempt ends in one of four results", function()

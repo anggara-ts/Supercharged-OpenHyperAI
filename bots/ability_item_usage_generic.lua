@@ -11214,29 +11214,22 @@ end
 -- is treated as taking the shot, and leaves unless the target dies even sooner. nil when the attack cannot be read.
 -- One table, not six top-level locals: this file's main chunk is near Lua's limit of 200 locals (game 093:
 -- "main function has more than 200 local variables", every bot lost its ability script).
-local GlyphLeave = { KILL_WINDOW = 2 }
+local GlyphLeave = {}
 function GlyphLeave.TowerDamagePerSecond(tower)
 	local okDamage, attackDamage = pcall(function()
 		return tower:GetAttackDamage()
 	end)
-	-- GetAttackSpeed is a multiplier, not hits per second (docs/BOT_API_RUNTIME.md, Attack timing).
-	-- The tower's hit rate is GetSecondsPerAttack, the same divisor push.lua uses for survive time.
+	-- GetAttackSpeed is a multiplier, not hits per second (docs/BOT_API_RUNTIME.md, Attack timing): the tower hits
+	-- once every GetSecondsPerAttack seconds (LaneTowerRules.AttackDamagePerSecond).
 	local okInterval, interval = pcall(function()
 		return tower:GetSecondsPerAttack()
 	end)
-	if
-		not (
-			okDamage
-			and okInterval
-			and type(attackDamage) == "number"
-			and type(interval) == "number"
-			and attackDamage > 0
-			and interval > 0
-		)
-	then
+	local raw = okDamage
+		and okInterval
+		and LaneTowerRules.AttackDamagePerSecond(attackDamage, interval, LaneTowerRules.TOWER_ATTACK_INTERVAL_MIN)
+	if type(raw) ~= "number" then
 		return nil
 	end
-	local raw = attackDamage / math.max(0.5, interval)
 	local incoming = raw
 	local okIncoming, reduced = pcall(function()
 		return bot:GetActualIncomingDamage(raw, DAMAGE_TYPE_PHYSICAL)
@@ -11253,15 +11246,30 @@ function GlyphLeave.TowerDamagePerSecond(tower)
 	end
 	return incoming - regen
 end
--- GetEstimatedDamageToTarget's contents are not documented (same note as rubick.lua). Two seconds, then per second.
+-- The bot's damage per second on the target. A hero: GetEstimatedDamageToTarget(true, ...) over the kill window (its
+-- contents are not documented, same note as rubick.lua; true = only what is ready now), since the bot may cast on a
+-- hero. Any other unit: the right-click only, after its armour, one hit per GetSecondsPerAttack (cursor review: the
+-- estimate counted spells and items the bot does not cast on a creep, so "dead within 2 s" kept it under the Glyph).
 function GlyphLeave.DamagePerSecond(attacker, victim)
-	local ok, dealt = pcall(function()
-		return attacker:GetEstimatedDamageToTarget(true, victim, GlyphLeave.KILL_WINDOW, DAMAGE_TYPE_ALL)
-	end)
-	if not ok or type(dealt) ~= "number" or dealt <= 0 then
-		return 0
+	if victim:IsHero() then
+		local ok, dealt = pcall(function()
+			return attacker:GetEstimatedDamageToTarget(true, victim, LaneTowerRules.GLYPH_KILL_WINDOW, DAMAGE_TYPE_ALL)
+		end)
+		if not ok or type(dealt) ~= "number" or dealt <= 0 then
+			return 0
+		end
+		return dealt / LaneTowerRules.GLYPH_KILL_WINDOW
 	end
-	return dealt / GlyphLeave.KILL_WINDOW
+	local okHit, hit = pcall(function()
+		return victim:GetActualIncomingDamage(attacker:GetAttackDamage(), DAMAGE_TYPE_PHYSICAL)
+	end)
+	local okInterval, interval = pcall(function()
+		return attacker:GetSecondsPerAttack()
+	end)
+	local perSecond = okHit
+		and okInterval
+		and LaneTowerRules.AttackDamagePerSecond(hit, interval, LaneTowerRules.HERO_ATTACK_INTERVAL_MIN)
+	return type(perSecond) == "number" and perSecond or 0
 end
 function GlyphLeave.UnitHealth(unit)
 	local ok, health = pcall(function()
@@ -11272,26 +11280,79 @@ function GlyphLeave.UnitHealth(unit)
 	end
 	return health
 end
--- A unit that itself has the Glyph is invulnerable (tooltip: structures 7s, lane creeps 3s): it does not die first.
+-- The rule is LaneTowerRules.GlyphFinish: no Glyph on the target, no enemy hero within 1200 other than the target,
+-- the target dead within the 2 s window and before the bot.
 function GlyphLeave.TargetDiesFirst(tower, target)
 	if target:HasModifier("modifier_fountain_glyph") then
 		return false
 	end
-	-- An enemy hero within 1200 is damage the tower formula does not count. Staying to finish a creep
-	-- while that hero is there is the dive (game 092, Clinkz under the tower).
-	local enemies = Fu.GetNearbyHeroes(bot, 1200, true, BOT_MODE_NONE)
-	if enemies ~= nil and #enemies > 0 then
+	local otherHeroes = LaneTowerRules.OtherHeroes(Fu.GetNearbyHeroes(bot, 1200, true, BOT_MODE_NONE), target)
+	if otherHeroes > 0 then
 		return false
 	end
 	local targetSeconds =
 		LaneTowerRules.SecondsUntilDead(GlyphLeave.UnitHealth(target), GlyphLeave.DamagePerSecond(bot, target))
-	-- A kill slower than the 2s window is not "dies first": the bot would still eat the Glyph shots.
-	if type(targetSeconds) ~= "number" or targetSeconds > GlyphLeave.KILL_WINDOW then
-		return false
-	end
 	local botSeconds =
 		LaneTowerRules.SecondsUntilDead(GlyphLeave.UnitHealth(bot), GlyphLeave.TowerDamagePerSecond(tower))
-	return LaneTowerRules.DiesFirst(targetSeconds, botSeconds)
+	return LaneTowerRules.GlyphFinish(false, otherHeroes, targetSeconds, botSeconds)
+end
+-- What the bot attacks under the Glyph, for the glyph-leave line: hero, creep (any other unit) or none.
+function GlyphLeave.TargetKind(target)
+	if target == nil then
+		return "none"
+	end
+	local ok, isHero = pcall(function()
+		return target:IsHero()
+	end)
+	return ok and isHero and "hero" or "creep"
+end
+-- A cast point or an ability in use: a move order now would cancel it (cursor review: the leave checked only
+-- IsChanneling, so its move every think cancelled a cast already running).
+function GlyphLeave.Casting()
+	local ok, busy = pcall(function()
+		return bot:IsCastingAbility() or bot:IsUsingAbility()
+	end)
+	return ok and busy == true
+end
+-- After a walk-out move: "escape" in retreat mode or under 40% HP (LaneTowerRules.GlyphLeaveEscape: the items, Last
+-- Stand and the hero's spells run after the move), else true (the move stands alone). Also true while the bot is back
+-- under the hold's peak (underPeak): a spell or item order after the move walked it toward the tower, so the move
+-- stands alone until dist recovers. Escape also needs dist past the reach (game 111 t=2696: escape inside the reach
+-- ended with maxDist still under it).
+function GlyphLeave.Moved(dist, reach, underPeak)
+	if underPeak then
+		return true
+	end
+	local retreating = Fu.IsRetreating(bot) or bot:GetActiveMode() == BOT_MODE_RETREAT
+	if not LaneTowerRules.GlyphLeaveEscape(retreating, Fu.GetHP(bot), dist, reach) then
+		return true
+	end
+	GlyphLeave.LogYield("escape", dist, reach)
+	return "escape"
+end
+-- [SHy-AGGRO] glyph-leave-yield why=cast (no move: a cast is running) | escape (the move, then items and spells) |
+-- retreat (a dipped walk-out at its goal hands a retreating bot back to its mode) dist= reach= hp= mode=. Once per
+-- 3 s per bot, or when why changes. Own fields: GlyphLeave.Log's would print on every hold/yield change.
+function GlyphLeave.LogYield(why, dist, reach)
+	local now = DotaTime()
+	if why == bot._glyphLeaveYieldWhy and now - (bot._glyphLeaveYieldLogAt or -99) < 3 then
+		return
+	end
+	bot._glyphLeaveYieldWhy = why
+	bot._glyphLeaveYieldLogAt = now
+	pcall(
+		print,
+		string.format(
+			"[SHy-AGGRO] t=%.0f %s glyph-leave-yield why=%s dist=%d reach=%d hp=%.2f mode=%s",
+			now,
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			why,
+			math.floor(dist or 0),
+			math.floor(reach or 0),
+			Fu.GetHP(bot),
+			StuckModeName(bot:GetActiveMode())
+		)
+	)
 end
 -- The point on the tower's lane toward our base, at least `radius` from the tower (#12 game 106): the lane whose path
 -- passes within 1200 of the tower, stepped along it toward the end nearer our fountain. nil when no lane passes near
@@ -11387,6 +11448,27 @@ function GlyphLeave.AwayPoint(tower, reach, dist)
 	GlyphLeave.goalKind = "away"
 	return Vector(towerLoc.x + ax * radius, towerLoc.y + ay * radius, botLoc.z)
 end
+-- Straight away along GlyphExitDir (never closer to the tower). Used while under the peak after a dip: the lane
+-- AwayPoint can chord back in (game 109 ~32:50 Sniper home=lane MoveDirectly ground dist 1142→1086). minRadius: the
+-- goal is at least that far from the tower (a dip passes the hold's peak, so the goal lies past it).
+function GlyphLeave.ExitDirect(tower, reach, dist, minRadius)
+	local towerLoc = tower:GetLocation()
+	local botLoc = bot:GetLocation()
+	local fountain = Fu.GetTeamFountain()
+	local radius = math.max(
+		dist + 300,
+		(reach or 0) + LaneTowerRules.EXIT_MARGIN + LaneTowerRules.EXIT_STEP,
+		type(minRadius) == "number" and minRadius or 0
+	)
+	local dx, dy = LaneTowerRules.GlyphExitDir(
+		botLoc.x - towerLoc.x,
+		botLoc.y - towerLoc.y,
+		fountain.x - towerLoc.x,
+		fountain.y - towerLoc.y
+	)
+	GlyphLeave.goalKind = "away"
+	return Vector(towerLoc.x + dx * radius, towerLoc.y + dy * radius, botLoc.z)
+end
 -- Seconds of Glyph left on the tower (modifier remaining when the API gives one), else the 7s structure duration.
 -- Used to stamp hold.untilAt so a lost-sight HasModifier flicker does not end the walk-out (game 108 t=1074).
 function GlyphLeave.Remaining(tower)
@@ -11404,16 +11486,19 @@ function GlyphLeave.Remaining(tower)
 	return LaneTowerRules.GLYPH_STRUCTURE_SECONDS
 end
 -- A stalled walk-out (LaneTowerRules.GlyphHoldStalled): the first stall walks a path straight away, from the second
--- the bot moves straight away with no path. Line: [SHy-AGGRO] glyph-leave-repath why=stalled|push-stalled n=
--- move=away|direct dist= reach= hp= mode=, at most once per stalled second (push-stalled: once, at the start of a
--- walk-out after the push's own exit stalled, LaneTowerRules.GlyphHoldSeed).
+-- the bot moves straight away with no path. Line: [SHy-AGGRO] glyph-leave-repath why=stalled|dip|push-stalled n=
+-- move=away|direct dist= reach= hp= mode=, at most once per second (LaneTowerRules.GlyphHoldRepathDue; push-stalled:
+-- once, at the start of a walk-out after the push's own exit stalled, LaneTowerRules.GlyphHoldSeed). The direct goal
+-- is kept on the hold (hold.directGoal) until the next repath: the walk-out re-sends the same goal every think instead
+-- of a new one 300 past wherever the bot stands (game 110: every jittering walk-out was move=direct).
 function GlyphLeave.Repath(hold, tower, dist, why)
 	local move = LaneTowerRules.GlyphHoldMove(hold.stalls)
 	if move == "away" then
 		hold.goal = GlyphLeave.AwayPoint(tower, hold.reach, dist)
 		hold.home = GlyphLeave.goalKind
 	elseif move == "direct" then
-		GlyphLeave.AwayPoint(tower, hold.reach, dist)
+		-- ExitDirect so home= matches the move (lane AwayPoint can chord in, game 109 Sniper).
+		hold.directGoal = GlyphLeave.ExitDirect(tower, hold.reach, dist, hold.maxDist)
 		hold.home = GlyphLeave.goalKind
 	end
 	pcall(
@@ -11433,8 +11518,9 @@ function GlyphLeave.Repath(hold, tower, dist, why)
 		)
 	)
 end
--- why=finish stays on the kill, why=zone walks out of the reach, why=target walks off an attack into it.
-function GlyphLeave.Log(why, dist, reach)
+-- why=finish stays on the kill, why=zone walks out of the reach, why=target walks off an attack into it. target= is
+-- what the bot attacks (GlyphLeave.TargetKind: hero | creep | none; "-" on a hold line).
+function GlyphLeave.Log(why, dist, reach, targetKind)
 	local now = DotaTime()
 	if why == bot._glyphLeaveWhy and now - (bot._glyphLeaveLogAt or -99) < 3 then
 		return
@@ -11444,13 +11530,14 @@ function GlyphLeave.Log(why, dist, reach)
 	pcall(
 		print,
 		string.format(
-			"[SHy-AGGRO] t=%.0f %s glyph-leave why=%s mode=%s dist=%d reach=%d",
+			"[SHy-AGGRO] t=%.0f %s glyph-leave why=%s mode=%s dist=%d reach=%d target=%s",
 			now,
 			(string.gsub(botName, "npc_dota_hero_", "")),
 			why,
 			StuckModeName(bot:GetActiveMode()),
 			math.floor(dist),
-			math.floor(reach)
+			math.floor(reach),
+			targetKind or "-"
 		)
 	)
 end
@@ -11468,7 +11555,7 @@ function GlyphLeave.EndHold(why, dist)
 	pcall(
 		print,
 		string.format(
-			"[SHy-AGGRO] t=%.0f %s glyph-leave-end why=%s held=%.1f fromDist=%d dist=%d maxDist=%d backIn=%d reach=%d mode=%s stalls=%d home=%s hp=%.2f",
+			"[SHy-AGGRO] t=%.0f %s glyph-leave-end why=%s held=%.1f fromDist=%d dist=%d maxDist=%d backIn=%d reach=%d mode=%s stalls=%d home=%s hp=%.2f latch=%s refall=%d",
 			DotaTime(),
 			(string.gsub(botName, "npc_dota_hero_", "")),
 			why,
@@ -11481,7 +11568,9 @@ function GlyphLeave.EndHold(why, dist)
 			tostring(hold.mode),
 			hold.stalls or 0,
 			tostring(hold.home),
-			Fu.GetHP(bot)
+			Fu.GetHP(bot),
+			hold.dipped == true and "yes" or "no",
+			math.floor(hold.refall or 0)
 		)
 	)
 end
@@ -11498,7 +11587,6 @@ function Usage.LeaveGlyphedTower()
 		local okDeaths, deaths = pcall(GetHeroDeaths, bot:GetPlayerID())
 		local startDeaths = bot._glyphLeaveHold.deaths
 		if okDeaths and type(deaths) == "number" and type(startDeaths) == "number" and deaths > startDeaths then
-			bot._glyphLeaveOn = nil
 			GlyphLeave.EndHold("death")
 		end
 	end
@@ -11507,11 +11595,33 @@ function Usage.LeaveGlyphedTower()
 	end
 	local pushing = Fu.IsPushing(bot)
 	-- Push walks out on its own. Drop a leave started in another mode so the next one logs. Under 40% HP a walk-out
-	-- that is running keeps going (LaneTowerRules.GlyphHoldKeepInPush, game 104 t=947 Earth Spirit).
-	if pushing and (bot._glyphLeaveHold == nil or not LaneTowerRules.GlyphHoldKeepInPush(Fu.GetHP(bot))) then
-		bot._glyphLeaveOn = nil
-		GlyphLeave.EndHold("push")
-		return false
+	-- that is running keeps going (LaneTowerRules.GlyphHoldKeepInPush, game 104 t=947 Earth Spirit). Game 111: also
+	-- keep until maxDist has been past the reach, and while a latched walk-out is under its peak (refall 76-634).
+	-- underPeak is from this think's dist (not the previous stamp): a fall on the same think as the push would
+	-- otherwise end the hold before the walk resumes (Earth Spirit t=1154 999→813).
+	if pushing then
+		local keepHold = bot._glyphLeaveHold
+		local underNow = false
+		if keepHold ~= nil then
+			local towerNow = keepHold.tower
+			if towerNow ~= nil and not towerNow:IsNull() and towerNow:IsAlive() then
+				underNow = LaneTowerRules.GlyphHoldDipped(keepHold.maxDist, GetUnitToUnitDistance(bot, towerNow))
+			else
+				underNow = keepHold.underPeak == true
+			end
+		end
+		local keep = keepHold ~= nil
+			and LaneTowerRules.GlyphHoldKeepInPush(
+				Fu.GetHP(bot),
+				keepHold.maxDist,
+				keepHold.reach,
+				underNow,
+				keepHold.dipped
+			)
+		if keepHold == nil or not keep then
+			GlyphLeave.EndHold("push")
+			return false
+		end
 	end
 	if not bot:IsAlive() then
 		GlyphLeave.EndHold("death")
@@ -11545,40 +11655,108 @@ function Usage.LeaveGlyphedTower()
 				hold.untilAt = now + GlyphLeave.Remaining(tower)
 			end
 			local state = LaneTowerRules.GlyphLeaveHold(glyphed, dist, hold.reach, hold.untilAt, now)
-			-- Outside the zone the mode may act, but a dip back toward the tower takes the walk over again.
-			local resumeDip = false
-			if state == "out" and LaneTowerRules.GlyphHoldDipped(hold.maxDist, dist) then
-				state = "walk"
-				resumeDip = true
+			-- Outside the zone the mode may act, but a dip under the peak takes the walk over (game 108), and once a
+			-- walk-out has dipped it keeps the walk until the Glyph ends (LaneTowerRules.GlyphHoldLatch, game 110
+			-- Sniper: the laning mode walked him back in each time dist recovered). A dip counts once per episode
+			-- (LaneTowerRules.GlyphHoldNewDip, game 110 Death Prophet n=2..9 in a second; game 109 Viper n=18).
+			local underPeak = LaneTowerRules.GlyphHoldDipped(hold.maxDist, dist)
+			local newDip =
+				LaneTowerRules.GlyphHoldNewDip(hold.underPeak, hold.lastDist, hold.maxDist, dist, hold.dipPeak)
+			hold.underPeak = underPeak
+			-- Standing at a dipped walk-out's goal (no stall check there), and the retreat let go there.
+			local atGoal = LaneTowerRules.GlyphHoldAtGoal(
+				hold.dipped,
+				hold.directGoal ~= nil and GetUnitToLocationDistance(bot, hold.directGoal) or nil
+			)
+			local released = LaneTowerRules.GlyphHoldRelease(
+				hold.retreatReleased,
+				atGoal,
+				Fu.IsRetreating(bot) or bot:GetActiveMode() == BOT_MODE_RETREAT
+			)
+			if released and not hold.retreatReleased then
+				GlyphLeave.LogYield("retreat", dist, hold.reach)
+			end
+			hold.retreatReleased = released
+			state = LaneTowerRules.GlyphHoldLatch(state, underPeak, hold.dipped == true or newDip, released)
+			-- refall= on glyph-leave-end: the deepest fall toward the tower after the first dip, from the farthest
+			-- point since it (latchPeak). Under GLYPH_DIP when the latched walk-out kept the bot out.
+			if hold.latchPeak ~= nil then
+				hold.refall = math.max(hold.refall or 0, hold.latchPeak - dist)
+				hold.latchPeak = math.max(hold.latchPeak, dist)
+			elseif newDip and state == "walk" then
+				hold.latchPeak = dist
 			end
 			if state == "walk" then
-				local dipped = resumeDip or LaneTowerRules.GlyphHoldDipped(hold.lastDist or dist, dist)
-				if dipped then
+				if newDip then
 					hold.backIn = (hold.backIn or 0) + 1
+					hold.dipPeak = hold.maxDist
+					hold.dipped = true
+					-- The goal moves past the peak at this dip's repath (or now, when the repath waits).
+					hold.directGoal = nil
+				elseif LaneTowerRules.GlyphHoldRefreshDirect(hold.dipped, underPeak, hold.lastDist, dist) then
+					-- Latched and falling again: re-aim ExitDirect from here (game 111 home=away dips).
+					hold.directGoal = nil
 				end
 				hold.lastDist = dist
 				hold.maxDist = math.max(hold.maxDist or 0, dist)
-				GlyphLeave.Log(pushing and "push-hold" or "hold", dist, hold.reach)
-				hold.progress = hold.progress or {}
-				local stalled = LaneTowerRules.GlyphHoldStalled(hold.progress, dist, now)
-				if stalled or dipped then
-					hold.stalls = (hold.stalls or 0) + 1
-					GlyphLeave.Repath(hold, tower, dist, dipped and "dip" or "stalled")
+				-- A cast point that is running gets to finish (no move order to cancel it), unless the bot is back
+				-- under the hold's peak or still inside the reach after a latch: a cast that walks it toward the
+				-- tower does not stop the walk-out (game 111 Huskar cast at 1095 → 461). The stall window starts
+				-- over, so the cast is not read as a stalled walk.
+				if
+					LaneTowerRules.GlyphHoldCastYield(hold.dipped, underPeak, dist, hold.reach)
+					and not underPeak
+					and GlyphLeave.Casting()
+				then
+					hold.progress = nil
+					GlyphLeave.LogYield("cast", dist, hold.reach)
+					return "yield"
 				end
-				if LaneTowerRules.GlyphHoldMove(hold.stalls) == "direct" then
-					bot:Action_MoveDirectly(GlyphLeave.AwayPoint(tower, hold.reach, dist))
+				GlyphLeave.Log(pushing and "push-hold" or "hold", dist, hold.reach)
+				-- A dipped walk-out standing at its goal stays there: no stall check (standing is not a stall). A new
+				-- dip clears the goal, so atGoal is false on that think.
+				local stalled = false
+				if atGoal and not newDip then
+					hold.progress = nil
+				else
+					hold.progress = hold.progress or {}
+					stalled = LaneTowerRules.GlyphHoldStalled(hold.progress, dist, now)
+				end
+				if (stalled or newDip) and LaneTowerRules.GlyphHoldRepathDue(hold.repathAt, now) then
+					hold.repathAt = now
+					hold.stalls = (hold.stalls or 0) + 1
+					-- A dip must leave on ExitDirect at once (lane AwayPoint can chord in, game 109 Sniper).
+					if newDip and hold.stalls < 2 then
+						hold.stalls = 2
+					end
+					GlyphLeave.Repath(hold, tower, dist, newDip and "dip" or "stalled")
+				end
+				if hold.dipped or underPeak or LaneTowerRules.GlyphHoldMove(hold.stalls) == "direct" then
+					-- One goal per repath (hold.directGoal), sent again every think so the mode's order does not
+					-- stand; a new one only when there is none (a dip whose repath waits for the 1 s throttle, or a
+					-- latched fall that cleared it above).
+					if hold.directGoal == nil then
+						hold.directGoal = GlyphLeave.ExitDirect(tower, hold.reach, dist, hold.maxDist)
+					end
+					hold.home = "away"
+					bot:Action_MoveDirectly(hold.directGoal)
 				else
 					bot:Action_MoveToLocation(hold.goal)
 				end
-				return true
+				-- Standing at the goal, out of the reach: the items and the hero's spells get a look (as on an escape
+				-- think), so a latched walk-out does not leave the hero idle for the rest of the Glyph. No attack.
+				-- Only once dist is past the reach (game 111: escape inside the reach left maxDist under it).
+				if atGoal and not newDip and not underPeak and dist > hold.reach then
+					GlyphLeave.LogYield("escape", dist, hold.reach)
+					return "escape"
+				end
+				return GlyphLeave.Moved(dist, hold.reach, underPeak)
 			elseif state == "out" then
 				hold.lastDist = dist
 				hold.maxDist = math.max(hold.maxDist or 0, dist)
+				hold.underPeak = false
 				hold.progress = nil
 				-- Do not fall through into a new leave decision: that restarted DW closer in (game 108).
-				if pushing then
-					bot._glyphLeaveOn = nil
-				end
 				return false
 			else
 				GlyphLeave.EndHold(dist > LaneTowerRules.GLYPH_HOLD_FAR and "far" or "glyph-ended", dist)
@@ -11588,7 +11766,6 @@ function Usage.LeaveGlyphedTower()
 	if pushing then
 		-- The kept walk-out is out of the reach or over: push's own Think acts from here. A kept hold stays (for a
 		-- walk back in) until HP is 0.4 or more, when the check at the top ends it.
-		bot._glyphLeaveOn = nil
 		return false
 	end
 	local towers = {}
@@ -11607,7 +11784,6 @@ function Usage.LeaveGlyphedTower()
 		end
 	end
 	if #towers == 0 then
-		bot._glyphLeaveOn = nil
 		return false
 	end
 	-- The attack target is the unit the shots are for. GetTarget also returns a move goal, so it
@@ -11670,16 +11846,15 @@ function Usage.LeaveGlyphedTower()
 		why = "target"
 	end
 	if why ~= nil and focus ~= nil then
-		GlyphLeave.Log(why, focus.dist, focus.reach)
+		GlyphLeave.Log(why, focus.dist, focus.reach, GlyphLeave.TargetKind(target))
 	end
 	if decision ~= "leave" or focus == nil then
-		bot._glyphLeaveOn = nil
 		return false
 	end
-	if focus.dist <= focus.reach then
-		bot._glyphLeaveOn = focus.tower
-	else
-		bot._glyphLeaveOn = nil
+	-- A cast point that is running gets to finish: the walk-out starts on the next think after it.
+	if GlyphLeave.Casting() then
+		GlyphLeave.LogYield("cast", focus.dist, focus.reach)
+		return "yield"
 	end
 	local goal = GlyphLeave.StandOff(focus.tower, focus.reach, focus.dist)
 	-- Every leave holds for the Glyph's duration (zone or target): a target-only leave with no hold let Sniper's
@@ -11709,15 +11884,94 @@ function Usage.LeaveGlyphedTower()
 	newHold.deaths = okDeaths and type(deaths) == "number" and deaths or nil
 	bot._glyphLeaveHold = newHold
 	if seed > 0 then
+		newHold.repathAt = now
 		GlyphLeave.Repath(newHold, focus.tower, focus.dist, "push-stalled")
 		if LaneTowerRules.GlyphHoldMove(seed) == "direct" then
-			bot:Action_MoveDirectly(GlyphLeave.AwayPoint(focus.tower, focus.reach, focus.dist))
-			return true
+			-- The goal Repath kept (hold.directGoal), the one the next thinks send.
+			bot:Action_MoveDirectly(newHold.directGoal)
+			return GlyphLeave.Moved(focus.dist, focus.reach)
 		end
 		goal = newHold.goal
 	end
 	bot:Action_MoveToLocation(goal)
-	return true
+	return GlyphLeave.Moved(focus.dist, focus.reach)
+end
+-- Last stand: a cornered hero casts the big spells its script lists in LastStandSpells
+-- ({ name, kind = "none" | "unit" | "point" }) before anything else. Running stops working
+-- under heavy slows in a crowd; the spell is worth more than one more step.
+-- True when it cast one.
+function Usage.LastStand()
+	if
+		BotBuild ~= nil
+		and BotBuild.LastStandSpells ~= nil
+		and not Fu.IsNoAbilityIllution(bot)
+		and not Fu.CanNotUseAbility(bot)
+	then
+		local cornered, nearest, foes = AbilityContext.IsCornered(bot)
+		if cornered then
+			for _, spec in ipairs(BotBuild.LastStandSpells) do
+				local ability = bot:GetAbilityByName(spec.name)
+				if
+					ability ~= nil
+					and not ability:IsNull()
+					and ability:IsTrained()
+					and not ability:IsHidden()
+					and ability:IsFullyCastable()
+				then
+					pcall(
+						print,
+						string.format(
+							"[SHy-CORNERED] t=%.0f %s last-stand %s",
+							DotaTime(),
+							(string.gsub(botName, "npc_dota_hero_", "")),
+							spec.name
+						)
+					)
+					if spec.kind == "unit" and Fu.IsValidHero(nearest) then
+						bot:Action_UseAbilityOnEntity(ability, nearest)
+					elseif spec.kind == "point" and foes ~= nil and #foes > 0 then
+						bot:Action_UseAbilityOnLocation(ability, Fu.GetCenterOfUnits(foes))
+					else
+						bot:Action_UseAbility(ability)
+					end
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+-- After a Glyph walk-out move in retreat mode or under 40% HP (GlyphLeave.Moved "escape", cursor review: the leave
+-- returned before these, so a low-HP bot walking out of the multishot used no Force Staff, Blink, BKB, salve or escape
+-- spell for up to 7 s): the items, Last Stand and the hero's spells, as the item think runs them. An order they give
+-- replaces the walk-out move for this think; the next think moves again (or yields while a cast runs). No channelled
+-- item: the walk-out gives no order while the bot channels, so a TP (or Meteor Hammer) started under the multishot
+-- would keep it standing there (the retreat TP rules do not look for an enemy tower).
+GlyphLeave.CHANNEL_ITEMS = { "item_tpscroll", "item_travel_boots", "item_travel_boots_2", "item_meteor_hammer" }
+function Usage.GlyphEscapeOrders()
+	if not bot:IsAlive() or not bot:IsHero() or bot:IsIllusion() or not string.find(botName, "hero") then
+		return
+	end
+	if not Fu.IsNoItemIllution(bot) then
+		local saved = {}
+		for _, name in ipairs(GlyphLeave.CHANNEL_ITEMS) do
+			saved[name] = Usage.ConsiderItemDesire[name]
+			Usage.ConsiderItemDesire[name] = nil
+		end
+		pcall(ConsiderItems)
+		for name, rule in pairs(saved) do
+			Usage.ConsiderItemDesire[name] = rule
+		end
+	end
+	if Usage.LastStand() then
+		return
+	end
+	if BotBuild ~= nil and not Fu.IsNoAbilityIllution(bot) then
+		local ok, err = pcall(BotBuild.SkillsComplement)
+		if not ok then
+			MatchTrace.Event(bot, "error", "SkillsComplement: " .. tostring(err))
+		end
+	end
 end
 function Usage.DeflectTowerAggro()
 	local now = DotaTime()
@@ -12835,8 +13089,13 @@ function ItemUsageThink()
 	end
 	-- A Glyphed tower outside push mode: walk out before a last hit or a deflect attack sticks under it.
 	-- The last-hit return stays above the deflect. Putting the deflect first replaced last hits for every hero.
+	-- "escape" (a walk-out move in retreat mode or under 40% HP): the items, Last Stand and the hero's spells get a look
+	-- after the move (Usage.GlyphEscapeOrders), but no last hit, deflect or kite. "yield": a cast is running, no order.
 	local okGlyph, leaving = pcall(Usage.LeaveGlyphedTower)
 	if okGlyph and leaving then
+		if leaving == "escape" then
+			pcall(Usage.GlyphEscapeOrders)
+		end
 		_perfDone()
 		return
 	end
@@ -12925,47 +13184,10 @@ function ItemUsageThink()
 			MatchTrace.PerfSample("ItemUsage.bg", RealTime() - tItem)
 		end
 	end
-	-- Last stand: a cornered hero casts the big spells its script lists in LastStandSpells
-	-- ({ name, kind = "none" | "unit" | "point" }) before anything else. Running stops working
-	-- under heavy slows in a crowd; the spell is worth more than one more step.
-	if
-		BotBuild ~= nil
-		and BotBuild.LastStandSpells ~= nil
-		and not Fu.IsNoAbilityIllution(bot)
-		and not Fu.CanNotUseAbility(bot)
-	then
-		local cornered, nearest, foes = AbilityContext.IsCornered(bot)
-		if cornered then
-			for _, spec in ipairs(BotBuild.LastStandSpells) do
-				local ability = bot:GetAbilityByName(spec.name)
-				if
-					ability ~= nil
-					and not ability:IsNull()
-					and ability:IsTrained()
-					and not ability:IsHidden()
-					and ability:IsFullyCastable()
-				then
-					pcall(
-						print,
-						string.format(
-							"[SHy-CORNERED] t=%.0f %s last-stand %s",
-							DotaTime(),
-							(string.gsub(botName, "npc_dota_hero_", "")),
-							spec.name
-						)
-					)
-					if spec.kind == "unit" and Fu.IsValidHero(nearest) then
-						bot:Action_UseAbilityOnEntity(ability, nearest)
-					elseif spec.kind == "point" and foes ~= nil and #foes > 0 then
-						bot:Action_UseAbilityOnLocation(ability, Fu.GetCenterOfUnits(foes))
-					else
-						bot:Action_UseAbility(ability)
-					end
-					_perfDone()
-					return
-				end
-			end
-		end
+	-- Last stand: a cornered hero casts the big spells its script lists (Usage.LastStand).
+	if Usage.LastStand() then
+		_perfDone()
+		return
 	end
 	if BotBuild ~= nil and not Fu.IsNoAbilityIllution(bot) then
 		local tSkill = _perfT0 and RealTime() or nil
