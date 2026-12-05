@@ -114,6 +114,15 @@ T.test("wave-won engage: no start on a healthy pair, nor with his wave by him (g
 		nil,
 		"the target at 70%"
 	)
+	-- Game 111: Zeus pairOurs=1 pairTheirs=2 (partner hurt) still started, fog-walked and died.
+	T.eq(
+		R.EngageBlock(
+			engageState({ enemies = 2, allies = 2, targetHp = 0.97, partnerHp = 0.7, pairTheirs = 2, pairOurs = 1 })
+		),
+		"pair",
+		"game 111 Zeus: outnumbered at the target, even when partner is hurt"
+	)
+	T.eq(R.PairBlocks(0.7, 0.7, 2, 1), true, "1v2 always blocks")
 	T.eq(R.EngageBlock(engageState({ targetHp = 1.0 })), nil, "no partner within 900")
 	T.eq(R.PairBlocks(0.9, 0.9, 3, 3), true, "3v3 there: not outnumbered by us")
 	T.eq(R.PairBlocks(0.9, nil, 1, 1), false, "alone")
@@ -196,28 +205,62 @@ T.test("wave-won engage: tower and backup wait for a hit or ENGAGE_HIT_GRACE (ga
 	T.eq(R.EngageStop(stopState({ hp = 0.44, elapsed = 0.5, hits = 0 })), "retreat", "retreat at once")
 	T.eq(
 		R.EngageStop(stopState({ targetOk = false, lostFor = 0, elapsed = 0.5, hits = 0 })),
+		"target",
+		"fog with no hit: end at once (game 111: no blind fog walk)"
+	)
+	T.eq(
+		R.EngageStop(stopState({ targetOk = false, lostFor = 0, elapsed = 0.5, hits = 1 })),
 		nil,
-		"fog: the walk to his last-seen spot first (game 110 fix)"
+		"fog after a hit: walk to his last-seen spot (game 110)"
 	)
 end)
 
 -- Game 110: 5 of 10 ends other than why=attack were why=target (out of sight), 3 of them after won trades
--- (traded=0.15-0.39). The bot walks to where he was last seen for ENGAGE_FOG_WALK before it ends.
-T.test("wave-won engage: a target out of sight ends it only after ENGAGE_FOG_WALK (game 110 fix)", function()
+-- (traded=0.15-0.39). The bot walks to where he was last seen for ENGAGE_FOG_WALK before it ends — but only after a
+-- hit (game 111: Zeus fog-walk hits=0 died). A fog walk also ends why=retreat on ENGAGE_FOG_HP_DROP from hp0.
+T.test("wave-won engage: a target out of sight ends it only after ENGAGE_FOG_WALK (game 110 / 111 fix)", function()
 	local R = rules()
 	T.eq(R.ENGAGE_FOG_WALK, 1.0, "fog walk")
+	T.eq(R.ENGAGE_FOG_HP_DROP, 0.15, "fog HP drop")
+	T.eq(R.EngageStop(stopState({ targetOk = false, hits = 0 })), "target", "hits=0: at once (game 111)")
 	T.eq(R.EngageStop(stopState({ targetOk = false })), "target", "no lostFor (unknown): at once, as before")
-	T.eq(R.EngageStop(stopState({ targetOk = false, lostFor = 0 })), nil, "just lost: walks to his last-seen spot")
-	T.eq(R.EngageStop(stopState({ targetOk = false, lostFor = 0.9 })), nil, "0.9 s: still walking")
-	T.eq(R.EngageStop(stopState({ targetOk = false, lostFor = 1.0 })), "target", "1 s out of sight: ends")
-	T.eq(R.EngageStop(stopState({ targetOk = false, lostFor = 0.5, hp = 0.44 })), "retreat", "low HP still ends")
-	T.eq(R.EngageStop(stopState({ targetOk = false, lostFor = 0.5, elapsed = 20.1 })), "time", "the guard still ends")
+	T.eq(
+		R.EngageStop(stopState({ targetOk = false, lostFor = 0, hits = 1 })),
+		nil,
+		"just lost after a hit: walks to his last-seen spot"
+	)
+	T.eq(R.EngageStop(stopState({ targetOk = false, lostFor = 0.9, hits = 1 })), nil, "0.9 s: still walking")
+	T.eq(R.EngageStop(stopState({ targetOk = false, lostFor = 1.0, hits = 1 })), "target", "1 s out of sight: ends")
+	T.eq(
+		R.EngageStop(stopState({ targetOk = false, lostFor = 0.5, hits = 1, hp = 0.44 })),
+		"retreat",
+		"low HP still ends"
+	)
+	T.eq(
+		R.EngageStop(stopState({ targetOk = false, lostFor = 0.5, hits = 1, hp = 0.80, hp0 = 1.0 })),
+		"retreat",
+		"game 111: HP drop of 0.15+ during fog walk"
+	)
+	T.eq(
+		R.EngageStop(stopState({ targetOk = false, lostFor = 0.5, hits = 1, hp = 0.90, hp0 = 1.0 })),
+		nil,
+		"small HP dip: keep walking"
+	)
+	T.eq(
+		R.EngageStop(stopState({ targetOk = false, lostFor = 0.5, hits = 1, elapsed = 20.1 })),
+		"time",
+		"the guard still ends"
+	)
 	T.eq(
 		R.EngageStop(stopState({ targetOk = false, lostFor = 0.5, safeTarget = false, hits = 1 })),
 		nil,
 		"tower waits for him to be seen (his tower read needs him)"
 	)
-	T.eq(R.EngageStop(stopState({ targetOk = false, lostFor = 0.5, targetDead = true })), "kill", "he died in the fog")
+	T.eq(
+		R.EngageStop(stopState({ targetOk = false, lostFor = 0.5, hits = 1, targetDead = true })),
+		"kill",
+		"he died in the fog"
+	)
 end)
 
 T.test("wave-won engage: creeps, a new wave and his walk away no longer end it", function()

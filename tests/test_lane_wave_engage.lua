@@ -350,12 +350,38 @@ T.test("wave-won engage: no start with his wave by him, counted past the bot's c
 	T.ok(has(printed("engage why=wave-won"), "targetWave=1"), tostring(printed("engage why=wave-won")))
 end)
 
--- Game 110 fix: 5 of 10 ends other than why=attack were why=target (out of sight), 3 of them after won trades. The bot
--- walks to where he was last seen for ENGAGE_FOG_WALK (1 s) before the engage ends.
-T.test("wave-won engage: a target out of sight: walk to his last-seen spot, end after 1 s (game 110 fix)", function()
+-- Game 111 fix: no fog walk without a hit (Zeus t=499 hits=0 → death t=504). Game 110: after a hit, walk to his
+-- last-seen spot for ENGAGE_FOG_WALK (1 s) before the engage ends.
+T.test("wave-won engage: fog with no hit ends at once (game 111 fix)", function()
+	local bot, Engage, enemy, creeps = setup()
+	laning(bot)
+	local moves = 0
+	bot.Action_MoveToLocation = function()
+		moves = moves + 1
+	end
+	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "engages")
+	enemy.CanBeSeen = function()
+		return false
+	end
+	T.stub.time = 200.3
+	T.eq(Engage.Think(bot, creeps, {}, {}, 600, safe), false, "hits=0 fog: ends")
+	T.eq(moves, 0, "no fog walk")
+	T.eq(printed("engage-fog"), nil, "no fog-walk log without a hit")
+	T.ok(has(printed("engage-end why=target"), "hit=no"), tostring(printed("engage-end")))
+	T.eq(bot._waveEngage, nil, "state cleared")
+end)
+
+T.test("wave-won engage: a target out of sight after a hit: walk, end after 1 s (game 110 / 111)", function()
 	local bot, Engage, enemy, creeps = setup()
 	laning(bot)
 	local moves, attacks = {}, 0
+	local lastAttack = 150
+	bot.GetLastAttackTime = function()
+		return lastAttack
+	end
+	bot.GetAttackTarget = function()
+		return enemy
+	end
 	bot.Action_MoveToLocation = function(_, location)
 		moves[#moves + 1] = location
 	end
@@ -364,18 +390,21 @@ T.test("wave-won engage: a target out of sight: walk to his last-seen spot, end 
 	end
 	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "engages")
 	T.ok(has(printed("engage why=wave-won"), "walk=100"), tostring(printed("engage why=wave-won")))
+	lastAttack = 200.2
+	T.stub.time = 200.2
+	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "hit lands")
+	T.eq(bot._waveEngage.hits, 1, "one hit")
 	local seenAt = enemy:GetLocation()
 	enemy.CanBeSeen = function()
 		return false
 	end
 	T.stub.time = 200.3
 	Engage.Watch(bot)
-	T.eq(printed("engage-end"), nil, "Watch: no end at once")
+	T.eq(printed("engage-end"), nil, "Watch: no end at once after a hit")
 	T.eq(Engage.Think(bot, creeps, {}, {}, 600, safe), true, "out of sight: goes on")
 	T.eq(#moves, 1, "walks")
 	T.ok((moves[1] - seenAt):Length2D() < 1, "to where he was last seen")
-	T.eq(attacks, 1, "no attack order on the unseen handle")
-	T.ok(has(printed("engage-fog"), "hits=0"), tostring(printed("engage-fog")))
+	T.ok(has(printed("engage-fog"), "hits=1"), tostring(printed("engage-fog")))
 	T.stub.time = 200.9
 	Engage.Watch(bot)
 	T.eq(printed("engage-end"), nil, "0.6 s: still walking")
@@ -390,10 +419,20 @@ T.test("wave-won engage: a target seen again within the walk is attacked again (
 	local bot, Engage, enemy, creeps = setup()
 	laning(bot)
 	local attacks = 0
+	local lastAttack = 150
+	bot.GetLastAttackTime = function()
+		return lastAttack
+	end
+	bot.GetAttackTarget = function()
+		return enemy
+	end
 	bot.Action_AttackUnit = function()
 		attacks = attacks + 1
 	end
 	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "engages")
+	lastAttack = 200.2
+	T.stub.time = 200.2
+	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "hit lands")
 	local hidden = true
 	enemy.CanBeSeen = function()
 		return not hidden
@@ -403,7 +442,7 @@ T.test("wave-won engage: a target seen again within the walk is attacked again (
 	hidden = false
 	T.stub.time = 200.8
 	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "seen again")
-	T.eq(attacks, 2, "attacks him again")
+	T.eq(attacks, 3, "attacks him again")
 	T.stub.time = 201.6
 	Engage.Watch(bot)
 	T.eq(printed("engage-end"), nil, "no end: he is back")
@@ -413,4 +452,28 @@ T.test("wave-won engage: a target seen again within the walk is attacked again (
 	Engage.Watch(bot)
 	local endLine = printed("engage-end why=attack")
 	T.ok(has(endLine, "lost=1 back=1"), tostring(endLine))
+end)
+
+T.test("wave-won engage: fog walk ends why=retreat on HP drop (game 111)", function()
+	local bot, Engage, enemy, creeps = setup()
+	laning(bot)
+	local lastAttack = 150
+	bot.GetLastAttackTime = function()
+		return lastAttack
+	end
+	bot.GetAttackTarget = function()
+		return enemy
+	end
+	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "engages")
+	lastAttack = 200.2
+	T.stub.time = 200.2
+	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "hit lands")
+	enemy.CanBeSeen = function()
+		return false
+	end
+	bot._hp = 800
+	T.stub.time = 200.5
+	T.eq(Engage.Think(bot, creeps, {}, {}, 600, safe), false, "HP drop in fog: ends")
+	T.ok(printed("engage-end why=retreat") ~= nil, "engage-end why=retreat")
+	T.eq(bot._waveEngage, nil, "state cleared")
 end)

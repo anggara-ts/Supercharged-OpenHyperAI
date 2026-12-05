@@ -71,7 +71,12 @@ LaneHarassRules.ENGAGE_HIT_GRACE = 3
 -- A target out of sight (fog, TA's Meld, a blink) or not attackable: the bot walks to where he was last seen for this
 -- many seconds before the engage ends why=target (game 110 fix: 5 of 10 ends other than why=attack were why=target,
 -- 3 of them after won trades, traded=0.15-0.39). He may step back into sight; tower and backup wait for him.
+-- Game 111 fix: only after a released hit on him (hits>=1). Zeus t=498 walk=96 never hit, fog-walked into ES+DP
+-- (engage-fog t=499 hits=0), retreated at 40% and died t=504. Without a hit the engage ends why=target at once.
 LaneHarassRules.ENGAGE_FOG_WALK = 1.0
+-- During a fog walk (hits>=1), end why=retreat when HP has fallen by this much from the engage start (game 111: Zeus
+-- 1.00→0.40 in 1.4 s while chasing into fog). Under ENGAGE_END_HP still ends at once.
+LaneHarassRules.ENGAGE_FOG_HP_DROP = 0.15
 -- Read: the enemy lane creeps within ENGAGE_WAVE_RADIUS of the target rose by ENGAGE_WAVE_RISE or more over the fewest
 -- seen since the start (game 105: counted by the bot, the walk to a target behind his creeps ended 19 engages). A wave
 -- is 3 or more creeps, so a rise of 2 is half of it in and one straggler does not count.
@@ -108,12 +113,17 @@ LaneHarassRules.ENGAGE_PAIR_ALLY_RADIUS = 1200
 LaneHarassRules.ENGAGE_TARGET_WAVE_RADIUS = 1200
 LaneHarassRules.ENGAGE_TARGET_WAVE_CREEPS = 1
 
--- The pair gate alone (game 107 fix): true when it stops the start. targetHp: the target's HP ratio; partnerHp: the
--- highest HP ratio of the other enemy heroes within ENGAGE_PAIR_RADIUS of him (nil when none; an unseen one reads 1);
--- theirs: the enemy heroes there, the target included; ours: our heroes there, the bot included.
+-- The pair gate alone (game 107 fix; game 111: always stop when outnumbered at the target). targetHp: the target's HP
+-- ratio; partnerHp: the highest HP ratio of the other enemy heroes within ENGAGE_PAIR_RADIUS of him (nil when none; an
+-- unseen one reads 1); theirs: the enemy heroes there, the target included; ours: our heroes there, the bot included.
+-- Game 111: Zeus engaged ES with pairOurs=1 pairTheirs=2 (partner hurt enough that the healthy-pair gate let it
+-- through), fog-walked and died. Outnumbered at the target never starts, even when someone is under ENGAGE_PAIR_HP.
 function LaneHarassRules.PairBlocks(targetHp, partnerHp, theirs, ours)
 	if partnerHp == nil then
 		return false
+	end
+	if ours < theirs then
+		return true
 	end
 	if targetHp <= LaneHarassRules.ENGAGE_PAIR_HP or partnerHp <= LaneHarassRules.ENGAGE_PAIR_HP then
 		return false
@@ -216,11 +226,13 @@ end
 --   elapsed       seconds since the engage started
 --   hits          our attacks released on the target since the start (GetLastAttackTime while GetAttackTarget was him)
 --   lostFor       seconds since the target was last seen and attackable (0 or nil while he is)
+--   hp0           the bot's HP ratio at the engage start (fog walk HP-drop end; game 111)
 -- Ends, in this order:
 --   kill     the target died
---   target   he is alive but out of sight or not attackable (fog, invulnerable) for ENGAGE_FOG_WALK seconds; until
---            then only retreat and time end it (the bot walks to where he was last seen: game 110 fix)
---   retreat  HP under ENGAGE_END_HP (the retreat mode winning is read by lane_wave_engage.Watch)
+--   target   he is alive but out of sight or not attackable (fog, invulnerable): at once when hits=0 (game 111: no
+--            blind fog walk), else after ENGAGE_FOG_WALK seconds; until then retreat / HP-drop / time end it (the bot
+--            walks to where he was last seen when hits>=1: game 110 fix)
+--   retreat  HP under ENGAGE_END_HP, or (in fog after a hit) HP fell by ENGAGE_FOG_HP_DROP from hp0 (game 111)
 --   tower    the chase reached the enemy tower (after a hit on him, or ENGAGE_HIT_GRACE: game 108 fix)
 --   backup   another enemy hero came (more near than at the start), or theirs now outnumber ours (same grace)
 --   time     the ENGAGE_MAX_TIME guard
@@ -229,11 +241,18 @@ function LaneHarassRules.EngageStop(s)
 		return "kill"
 	end
 	if not s.targetOk then
+		-- Never chase into fog without a hit (game 111: Zeus hits=0 fog-walk fed).
+		if (s.hits or 0) < 1 then
+			return "target"
+		end
 		-- No lostFor (unknown): at once, as before the game 110 fix.
 		if s.lostFor == nil or s.lostFor >= LaneHarassRules.ENGAGE_FOG_WALK then
 			return "target"
 		end
 		if s.hp < LaneHarassRules.ENGAGE_END_HP then
+			return "retreat"
+		end
+		if s.hp0 ~= nil and (s.hp0 - s.hp) >= LaneHarassRules.ENGAGE_FOG_HP_DROP then
 			return "retreat"
 		end
 		if s.elapsed > LaneHarassRules.ENGAGE_MAX_TIME then

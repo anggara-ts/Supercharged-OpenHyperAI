@@ -36,9 +36,10 @@
 --   lost= how often the target went out of sight (or not attackable) and the bot walked to his last-seen spot; back=
 --   how often he was seen again within ENGAGE_FOG_WALK (game 110 fix: why=target now comes after that walk).
 -- [SHy-HARASS] engage-fog target= dist= hits=
---   each time the target goes out of sight: the bot walks to where he was last seen (dist= from there) for
---   ENGAGE_FOG_WALK seconds, then the engage ends why=target unless he is seen again (game 110 fix: 5 of 10 ends other
---   than why=attack were why=target, 3 after won trades).
+--   each time the target goes out of sight after a hit on him: the bot walks to where he was last seen (dist= from
+--   there) for ENGAGE_FOG_WALK seconds, then the engage ends why=target unless he is seen again (game 110 fix). Game
+--   111 fix: with hits=0 the engage ends why=target at once (no walk); a fog walk also ends why=retreat when HP has
+--   fallen by ENGAGE_FOG_HP_DROP from the start (Zeus t=499 fog-walk hits=0 → death t=504).
 -- [SHy-HARASS] engage-skip why= target= allyCreeps= enemyCreeps= hp= targetHp= partnerHp= pairTheirs= pairOurs=
 --   targetWave=
 --   our wave won next to a hero but a gate stopped the engage; every 10s at most. why=pair / why=target-wave are the
@@ -367,9 +368,10 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 			)
 		end
 		local dead = targetDead(engage)
-		if not targetOk and not dead and not engage.inFog then
-			-- Out of sight: walk to where he was last seen for ENGAGE_FOG_WALK (game 110 fix). Watch may have seen it
-			-- first (it runs every frame): its lostAt stays.
+		-- Fog walk only after a hit (game 111: Zeus hits=0 fog-walk fed). hits=0 skips the walk log and ends below.
+		if not targetOk and not dead and engage.hits >= 1 and not engage.inFog then
+			-- Out of sight after a hit: walk to where he was last seen for ENGAGE_FOG_WALK (game 110 fix). Watch may
+			-- have seen it first (it runs every frame): its lostAt stays.
 			engage.inFog = true
 			engage.lostAt = engage.lostAt or now
 			engage.lost = (engage.lost or 0) + 1
@@ -389,6 +391,7 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 			targetOk = targetOk,
 			lostFor = engage.lostAt ~= nil and now - engage.lostAt or 0,
 			hp = Fu.GetHP(bot),
+			hp0 = engage.hp0,
 			safeTarget = targetOk and safeToHarass(target),
 			enemies = engage.enemiesNow or engage.enemiesStart,
 			enemiesStart = engage.enemiesStart,
@@ -555,11 +558,20 @@ function X.Watch(bot)
 	elseif targetDead(engage) then
 		finish(bot, "kill")
 	elseif not Fu.IsValidHero(engage.target) then
-		-- Out of sight: the Think walks to his last-seen spot and looks him up again (game 110 fix); the end comes
-		-- after ENGAGE_FOG_WALK.
-		engage.lostAt = engage.lostAt or DotaTime()
-		if DotaTime() - engage.lostAt >= LaneHarassRules.ENGAGE_FOG_WALK then
+		-- Out of sight: no fog walk without a hit (game 111); else Think walks to his last-seen spot and the end
+		-- comes after ENGAGE_FOG_WALK (game 110).
+		if (engage.hits or 0) < 1 then
 			finish(bot, "target")
+		else
+			engage.lostAt = engage.lostAt or DotaTime()
+			local hp = Fu.GetHP(bot)
+			if hp < LaneHarassRules.ENGAGE_END_HP then
+				finish(bot, "retreat")
+			elseif (engage.hp0 - hp) >= LaneHarassRules.ENGAGE_FOG_HP_DROP then
+				finish(bot, "retreat")
+			elseif DotaTime() - engage.lostAt >= LaneHarassRules.ENGAGE_FOG_WALK then
+				finish(bot, "target")
+			end
 		end
 	end
 end
