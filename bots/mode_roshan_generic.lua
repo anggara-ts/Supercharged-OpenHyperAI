@@ -63,16 +63,20 @@ local function AdjustDesireForHealth(desire)
 			local secondsPerAttack = roshan:GetSecondsPerAttack() or 1
 			roshDmg = (roshan:GetAttackDamage() or 0) * 3 / math.max(0.5, secondsPerAttack)
 		end
-		if bot:GetHealth() <= roshDmg and Fu.GetHP(roshan) > 0.08 then
+		-- Step out with margin to walk away (games 114-115, #317): at exactly 1x the 3s damage Pudge had ~2.5s left
+		-- and died at the pit (game 115 t=2300-2302).
+		local stepOutFactor = 1.75
+		if bot:GetHealth() <= roshDmg * stepOutFactor and Fu.GetHP(roshan) > 0.08 then
 			bot._roshStepOutUntil = DotaTime() + 3
 			pcall(
 				print,
 				string.format(
-					"[SHy-ROSH] t=%.0f %s step-out hp=%d roshDmg3s=%d roshHp=%.2f",
+					"[SHy-ROSH] t=%.0f %s step-out hp=%d roshDmg3s=%d factor=%.2f roshHp=%.2f",
 					DotaTime(),
 					(string.gsub(botName, "npc_dota_hero_", "")),
 					bot:GetHealth(),
 					math.floor(roshDmg),
+					stepOutFactor,
 					Fu.GetHP(roshan)
 				)
 			)
