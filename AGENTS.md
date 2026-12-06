@@ -50,7 +50,7 @@ is never loaded either; don't keep such copies.
 ### Valve default modes we keep on purpose
 
 Adding `mode_<name>_generic.lua` replaces Valve's built-in mode **entirely**: the script cannot call Valve's own
-`GetDesire`/`Think` for that mode. Two modes stay Valve's on purpose; do not add files for them:
+`GetDesire`/`Think` for that mode. Three modes stay Valve's on purpose; do not add files for them:
 
 - **Item mode (`mode_item_generic.lua`)** - Valve's item mode is what picks up the river bounty and water runes
   (`mode_rune_generic.lua` walks a bot to the river spot and holds it for the item mode). Our own item mode
@@ -61,6 +61,13 @@ Adding `mode_<name>_generic.lua` replaces Valve's built-in mode **entirely**: th
 - **Evasive maneuvers (`mode_evasive_maneuvers_generic.lua`)** - Valve's projectile/AoE dodging. Overriding
   it would drop the dodging. Where it gets bots killed (low HP, outnumbered), `mode_retreat_generic.lua`
   returns a desire above it instead (`[SHy-RETREAT] over-evasive`).
+- **Watcher (`mode_watcher_generic.lua`, #111)** - Valve's watcher mode lights watchers; ours could not. A script
+  finds `ability_lamp_use` only during Valve's own visit, close to the watcher (game 118: `lamp=nil` on
+  `native-enter` 600-900 away, `lamp=ok` on all 20 `native-channel ability=ability_lamp_use` lines at ~200), so a
+  replacement mode never gets the ability. `bots/lib/systems/watcher_native.lua` logs each visit
+  (`[SHy-WATCHER] native-enter` / `native-channel` / `native-exit`) and, through team roam, walks a bot back to its
+  lane when a visit stalls (`[SHy-WATCHER] rescue`; game 049: Valve's mode held Lich still at a river watcher for
+  ~35s). Do not add the file back.
 
 Prefix a file with `--` only for a short local test, never as a long-term "disabled" copy: delete it instead.
 
@@ -421,8 +428,9 @@ came with (or a small `docs/` PR).
 - **Local test settings.** The maintainer's uncommitted `bots/customize/general.lua` keeps `Weak_Hero_Cap = 5` while
   testing (shipped default 1): remind the maintainer to set it back when a test series ends.
 - **After every Dota patch** run [`/patch-update`](.claude/skills/patch-update/SKILL.md) (sources:
-  `docs/PATCH_UPDATE.md`): it diffs the `[SHy-API]` dump. Also check whether outposts and watchers work for bots
-  again (since 7.42 they can't: `ability_capture` / `ability_lamp_use` are gone, `[SHy-OUTPOST] capture-off`;
+  `docs/PATCH_UPDATE.md`): it diffs the `[SHy-API]` dump. Also check whether outposts work for bots
+  again (since 7.42 our outpost mode never has `ability_capture`, `[SHy-OUTPOST] capture-off`; watchers work through
+  Valve's own watcher mode, see "Valve default modes we keep on purpose";
   #111, discussion #50); remind the maintainer to re-implement them when Valve fixes it.
 
 ## Things not to do
