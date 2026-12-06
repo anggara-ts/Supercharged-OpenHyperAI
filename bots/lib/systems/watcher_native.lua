@@ -177,9 +177,10 @@ local function InDanger(bot)
 end
 
 -- Starts a rescue walk to the lane front (team roam runs it, RescueDesire / RescueThink) away from sx,sy, which is
--- then skipped for SKIP_SECS (not for why=skip). Also used for Valve's outpost mode (outpost_native.lua, tag
--- "OUTPOST": its rescue-end line). Nil when the bot is in danger or has no goal; else the rescue.
-function M.BeginRescue(bot, why, sx, sy, now, tag)
+-- then skipped for SKIP_SECS (not for why=skip) in skips (default: the watcher's list). Also used for Valve's
+-- outpost mode (outpost_native.lua: tag "OUTPOST" for its rescue-end line, its own skip list, because two watchers
+-- stand within SKIP_RADIUS of the outposts). Nil when the bot is in danger or has no goal; else the rescue.
+function M.BeginRescue(bot, why, sx, sy, now, tag, skips)
 	if InDanger(bot) then
 		return nil
 	end
@@ -199,9 +200,12 @@ function M.BeginRescue(bot, why, sx, sy, now, tag)
 		tag = tag or "WATCHER",
 	}
 	bot._watcherNativeRescue = rescue
-	bot._watcherNativeSkips = bot._watcherNativeSkips or {}
+	if skips == nil then
+		bot._watcherNativeSkips = bot._watcherNativeSkips or {}
+		skips = bot._watcherNativeSkips
+	end
 	if why ~= "skip" then
-		Rules.AddSkip(bot._watcherNativeSkips, sx, sy, now)
+		Rules.AddSkip(skips, sx, sy, now)
 	end
 	return rescue
 end

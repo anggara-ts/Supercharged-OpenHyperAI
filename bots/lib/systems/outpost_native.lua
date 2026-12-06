@@ -237,7 +237,8 @@ end
 local function StartRescue(bot, visit, why, now)
 	local here = bot:GetLocation()
 	local sx, sy = visit.lx or here.x, visit.ly or here.y
-	local rescue = WatcherNative.BeginRescue(bot, why, sx, sy, now, "OUTPOST")
+	bot._outpostNativeSkips = bot._outpostNativeSkips or {}
+	local rescue = WatcherNative.BeginRescue(bot, why, sx, sy, now, "OUTPOST", bot._outpostNativeSkips)
 	if rescue == nil then
 		return
 	end
@@ -398,7 +399,7 @@ function M.Observe(bot)
 	end
 	local here = bot:GetLocation()
 	local sx, sy = visit.lx or here.x, visit.ly or here.y
-	if not visit.channelSeen and not channeling and Rules.Skipped(bot._watcherNativeSkips or {}, sx, sy, now) then
+	if not visit.channelSeen and not channeling and Rules.Skipped(bot._outpostNativeSkips or {}, sx, sy, now) then
 		StartRescue(bot, visit, "skip", now)
 		return false
 	end
