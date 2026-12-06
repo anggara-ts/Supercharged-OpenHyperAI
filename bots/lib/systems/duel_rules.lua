@@ -14,6 +14,8 @@
 -- The retreat mode reads "leave" (desire up to LEAVE_DESIRE, above the lane jobs at 0.6-0.7), the defend mode
 -- "take" (attack that hero). After a retreat of 0.5+ drops while a hero hits us or the read says leave, it is kept 2s
 -- (RetreatHold), so the bot does not walk back in every think.
+local RetreatRules = require(GetScriptDirectory() .. "/lib/systems/retreat_rules")
+
 local DuelRules = {}
 
 DuelRules.HOLD_SECONDS = 2
@@ -123,10 +125,70 @@ function DuelRules.LaneDanger(hp, toDie, others)
 	return nil
 end
 
+-- Measured damage (#325, games 114-115, build 100b45d). The estimates (GetEstimatedDamageToTarget over 3s, per bot)
+-- miss what a lone hero does to a team that hits him: game 114 t=2268-2274, five Dire bots read
+-- `duel-take why=team-wins target=bristleback toKill=4.6-7.1 toDie=7.3-15.3`, and Windrunner, Outworld Destroyer,
+-- Spirit Breaker and Ogre Magi died within 6s while he went 0.98 -> 0.46 (11 Dire deaths to him alone in three such
+-- fights). Spirit Breaker t=2272 read toDie=3.3 / toKill=3.8 (no verdict, why=team), while his own HP had gone 0.86 ->
+-- 0.58 in 2s (about 4s to die at that rate) and Bristleback's 0.78 -> 0.67 (about 12s to kill at that rate). Which
+-- part the estimate misses (return damage, damage reduction, area damage) is unverified; the HP the two sides really
+-- lose shows it anyway. So outside the laning stage:
+--   toDieMeas    the bot's HP / its HP loss per second over the last ~2s (RetreatRules.SecondsToDie on the samples the
+--                retreat mode keeps, bot._creepLowHpSamples): toDie is capped by it
+--   teamDpsMeas  the target's HP loss per second over the last ~2s (DuelRules.MeasuredLoss, samples kept per bot while
+--                it reads that target), once the samples span MEAS_TEAM_SPAN: the team's damage is capped by it. Before
+--                that (the team just started to hit) it is not used, so a fight is still taken on the estimate.
+-- and a lost team read (toDie under toKill) is a leave when
+--   meas-dying   toDieMeas is under MEAS_DYING_SECONDS (the team-dying rule's 2s on the estimate came too late: the
+--                Bristleback deaths came 1-2s after reads of 3-4s)
+--   meas-loses   toDieMeas is under MEAS_LOSES_SECONDS and under the measured time to kill (target HP / teamDpsMeas):
+--                both sides measured, so this is not the game 100 case (each bot compared only its own estimate)
+-- In the laning stage the measured values are logged only (game 106 decision: a lane trade with a nuke in it reads a
+-- short toDie for 2s, and the maintainer wants lane trades kept). The values 3s / 5s / 1.5s are choices, not game data.
+-- Not covered: game 115 Riki t=1715 read `duel-team-stay target=axe toDie=11.2` at 99% HP with no HP lost yet, and
+-- was dead 3.5s later (1.00 -> 0.41 -> dead): nothing was measured before the burst.
+DuelRules.MEAS_DYING_SECONDS = 3
+DuelRules.MEAS_LOSES_SECONDS = 5
+DuelRules.MEAS_TEAM_SPAN = 1.5
+
+-- HP lost per second over the samples (RetreatRules.HpSample lists: { t, hp }, oldest first), 0 when none was lost.
+-- nil when the samples span less than minSpan (default RetreatRules.HP_RATE_MIN_SPAN) or more than the window (a gap).
+function DuelRules.MeasuredLoss(samples, now, health, minSpan)
+	local first = samples ~= nil and samples[1] or nil
+	if first == nil or health == nil then
+		return nil
+	end
+	local span = now - first.t
+	if
+		span < (minSpan or RetreatRules.HP_RATE_MIN_SPAN)
+		or span > RetreatRules.HP_RATE_WINDOW + RetreatRules.HP_SAMPLE_STEP
+	then
+		return nil
+	end
+	return math.max(0, (first.hp - health) / span)
+end
+
+-- The leaves that end a held take at once (DuelRules.Keep) and are lifted over Valve's attack 0.95 at any HP for their
+-- whole LEAVE_KEEP (DuelRules.LeaveLift): the bot dies before the hold would run out.
+DuelRules.DYING_LEAVES = { ["team-dying"] = true, ["meas-dying"] = true, ["meas-loses"] = true }
+
+-- A gap frame (no hero hit in 2s, the held hero the only one near) that keeps a held take while the bot's measured
+-- toDie is under MEAS_DYING_SECONDS, outside the laning stage: a leave (why=meas-dying). Game 114 t=2269-2271: Outworld
+-- Destroyer (0.95 -> 0.82), Spirit Breaker (0.97 -> 0.86) and Ogre Magi printed `duel-gap held=take kept=take hit=false`
+-- while Bristleback was killing them. Returns true when the held take should turn into that leave.
+function DuelRules.GapDying(heldVerdict, gapWhy, toDieMeas, laning)
+	return heldVerdict == "take"
+		and gapWhy == "kept"
+		and not laning
+		and toDieMeas ~= nil
+		and toDieMeas < DuelRules.MEAS_DYING_SECONDS
+end
+
 -- s: { enemiesNear, towerOnUs, myHealth, enemyHealth, myDps, enemyDps, allies (our heroes near the target, the bot
 -- included), teamDps (their damage per second, the bot's included), hp (the bot's HP ratio), laning (in the laning
--- stage, DuelRules.InLane), laneOthers (in the laning stage: other enemy heroes within LANE_SECOND_RADIUS) }.
--- Returns verdict ("take" | "leave" | nil), why, timeToKill, timeToDie.
+-- stage, DuelRules.InLane), laneOthers (in the laning stage: other enemy heroes within LANE_SECOND_RADIUS),
+-- toDieMeas / teamDpsMeas (measured, see MEAS_DYING_SECONDS above; nil when unknown) }.
+-- Returns verdict ("take" | "leave" | nil), why, timeToKill, timeToDie (both after the measured caps).
 function DuelRules.Verdict(s)
 	if (s.enemiesNear or 0) ~= 1 then
 		return nil, "not-1v1"
@@ -135,12 +197,21 @@ function DuelRules.Verdict(s)
 		return nil, "tower"
 	end
 	local team = (s.allies or 1) >= 2
+	-- The measured caps (games 114-115): outside the laning stage only.
+	local toDieMeas = not s.laning and s.toDieMeas or nil
+	local teamDpsMeas = not s.laning and s.teamDpsMeas or nil
 	local killDps = s.myDps or 0
 	if team and (s.hp or 1) >= DuelRules.LEAVE_ALONE_HP then
 		killDps = math.max(killDps, s.teamDps or 0)
+		if teamDpsMeas ~= nil then
+			killDps = math.min(killDps, teamDpsMeas)
+		end
 	end
 	local toKill = (s.enemyHealth or 0) / math.max(1, killDps)
 	local toDie = (s.myHealth or 0) / math.max(1, s.enemyDps or 0)
+	if toDieMeas ~= nil and toDieMeas < toDie then
+		toDie = toDieMeas
+	end
 	if toKill <= toDie * DuelRules.TAKE_MARGIN then
 		return "take", team and "team-wins" or "wins", toKill, toDie
 	end
@@ -148,6 +219,17 @@ function DuelRules.Verdict(s)
 		if team and (s.hp or 1) >= DuelRules.LEAVE_ALONE_HP then
 			if toDie < DuelRules.TEAM_DYING_SECONDS then
 				return "leave", "team-dying", toKill, toDie
+			end
+			if toDieMeas ~= nil and toDieMeas < DuelRules.MEAS_DYING_SECONDS then
+				return "leave", "meas-dying", toKill, toDie
+			end
+			if
+				toDieMeas ~= nil
+				and teamDpsMeas ~= nil
+				and toDieMeas < DuelRules.MEAS_LOSES_SECONDS
+				and toDieMeas < (s.enemyHealth or 0) / math.max(1, teamDpsMeas)
+			then
+				return "leave", "meas-loses", toKill, toDie
 			end
 			return nil, "team", toKill, toDie
 		end
@@ -177,14 +259,15 @@ DuelRules.READ_MOVE = 0.3
 
 -- Keep a verdict: held { verdict, at, hp, target, toKill, toDie } from earlier, the new read (verdict, its why, its
 -- toKill and toDie; nil when there is no read). Returns the verdict to use, whether it is the held one, and why the
--- held one was replaced (nil when kept or none was held): team-dying | expired | hp | target | danger | kill-near.
--- A new why=team-dying leave replaces a held take or nil at once: the hold would outlast the time the bot has left.
+-- held one was replaced (nil when kept or none was held): team-dying | meas-dying | meas-loses | expired | hp | target |
+-- danger | kill-near. A new why=team-dying, meas-dying or meas-loses leave (DYING_LEAVES) replaces a held take or nil at
+-- once: the hold would outlast the time the bot has left.
 function DuelRules.Keep(held, now, hp, verdict, target, why, toKill, toDie)
 	if held == nil or held.verdict == nil then
 		return verdict, false, nil
 	end
-	if why == "team-dying" and held.verdict ~= "leave" then
-		return verdict, false, "team-dying"
+	if DuelRules.DYING_LEAVES[why] and held.verdict ~= "leave" then
+		return verdict, false, why
 	end
 	if now - held.at > DuelRules.VERDICT_HOLD_SECONDS then
 		return verdict, false, "expired"
@@ -282,7 +365,8 @@ end
 -- Before LANING_SECONDS a leave at 60%+ HP was not lifted (lane trades: lina t=246 at 96%, death_prophet t=602 at
 -- 93%); the game 106 decision below replaced that rule. Under LOW_HP the lift is LOW_DESIRE, over Valve's attack
 -- mode at 0.95 (huskar t=1155-1165 at 20%: attack 0.95 / retreat 0.75 six times). A why=team-dying leave (the team read, dead
--- in under 2s) is lifted to LOW_DESIRE at any HP and game time, for its whole LEAVE_KEEP (highUntil).
+-- in under 2s) is lifted to LOW_DESIRE at any HP and game time, for its whole LEAVE_KEEP (highUntil); so are the
+-- measured meas-dying and meas-loses leaves (games 114-115, DYING_LEAVES).
 -- A leave read under HIGH_LEAVE_HP whose toDie is under its toKill (it dies first) is lifted to LOW_DESIRE for its
 -- whole LEAVE_KEEP too (game 106, #330 item 1: Huskar t=494 `duel-leave why=loses hp=0.46 toKill=16.8 toDie=7.1`,
 -- then attack 0.95 beat retreat 0.75 twice by t=495; 38 FLIP windows of 6+ changes with one enemy near).
@@ -304,7 +388,12 @@ function DuelRules.LeaveLift(s)
 		return nil, nil, nil
 	end
 	if s.verdict == "leave" then
-		if s.why == "team-dying" or s.why == "lane-dying" or s.why == "lane-low" or s.why == "lane-outnumbered" then
+		if
+			DuelRules.DYING_LEAVES[s.why]
+			or s.why == "lane-dying"
+			or s.why == "lane-low"
+			or s.why == "lane-outnumbered"
+		then
 			untilAt = s.now + DuelRules.LEAVE_KEEP
 			highUntil = untilAt
 		elseif (s.now or 0) < DuelRules.LANING_SECONDS then
@@ -376,6 +465,12 @@ function DuelRules.Read(bot)
 		end
 	end
 	local hp = bot:GetHealth() / math.max(1, bot:GetMaxHealth())
+	local okMode, botMode = pcall(function()
+		return bot:GetActiveMode()
+	end)
+	local laneBy = DuelRules.InLane(now, okMode and botMode or nil)
+	-- The bot's measured time to die (games 114-115): its HP over the last ~2s, sampled by the retreat mode's GetDesire.
+	local toDieMeas = RetreatRules.SecondsToDie(bot._creepLowHpSamples, now, bot:GetHealth())
 	-- A gap frame (game 103 fix): the held verdict stays until it runs out or the target changes (DuelRules.GapKeep).
 	if not heroHit or #enemies ~= 1 then
 		local held = bot._duelHeld
@@ -389,6 +484,43 @@ function DuelRules.Read(bot)
 		local gapVerdict, clear, gapWhy = DuelRules.GapKeep(held, now, hp, #enemies, heldNear)
 		if clear then
 			bot._duelHeld = nil
+		end
+		-- A held take on a hero who is killing us with no hero hit seen (games 114-115): leave (DuelRules.GapDying).
+		if held ~= nil and DuelRules.GapDying(gapVerdict, gapWhy, toDieMeas, laneBy ~= nil) then
+			bot._duelHeld = {
+				verdict = "leave",
+				at = now,
+				hp = hp,
+				target = heldHandle or held.target,
+				why = "meas-dying",
+				toDie = toDieMeas,
+			}
+			local gapTarget = heldHandle or held.target
+			local gapLift = DuelRules.LeaveLift({
+				verdict = "leave",
+				why = "meas-dying",
+				now = now,
+				untilAt = bot._duelLeaveUntil,
+				highUntil = bot._duelLeaveHighUntil,
+				hp = hp,
+				toDie = toDieMeas,
+			})
+			pcall(
+				print,
+				string.format(
+					"[SHy-FIGHT] t=%.0f %s duel-leave why=meas-dying target=%s hp=%.2f targetHp=%.2f toKill=-1.0 toDie=%.1f allies=-1 idle=-1 prev=take revisit=gap lift=%s others=- toDieMeas=%.1f teamDpsMeas=-1",
+					now,
+					Short(bot),
+					Short(gapTarget),
+					hp,
+					gapTarget:GetHealth() / math.max(1, gapTarget:GetMaxHealth()),
+					toDieMeas,
+					gapLift and string.format("%.2f", gapLift) or "-",
+					toDieMeas
+				)
+			)
+			cache.verdict, cache.target, cache.why = "leave", gapTarget, "meas-dying"
+			return cache.verdict, cache.target, cache.why
 		end
 		-- [SHy-FIGHT] duel-gap: every 3s per bot, or when the why changes (at most once a second).
 		if
@@ -479,10 +611,20 @@ function DuelRules.Read(bot)
 			end
 		end
 	end
-	local okMode, botMode = pcall(function()
-		return bot:GetActiveMode()
+	-- The target's measured HP loss (games 114-115): samples kept per bot while it reads this target (a seen hero: the
+	-- unseen ones were skipped above), started over on another target. teamDpsMeas is nil until they span
+	-- MEAS_TEAM_SPAN.
+	local okId, targetId = pcall(function()
+		return target:GetPlayerID()
 	end)
-	local laneBy = DuelRules.InLane(now, okMode and botMode or nil)
+	targetId = okId and targetId or -1
+	if bot._duelMeasTargetId ~= targetId then
+		bot._duelMeasTargetId = targetId
+		bot._duelMeasTargetSamples = nil
+	end
+	local targetHealth = target:GetHealth()
+	bot._duelMeasTargetSamples = RetreatRules.HpSample(bot._duelMeasTargetSamples, now, targetHealth)
+	local teamDpsMeas = DuelRules.MeasuredLoss(bot._duelMeasTargetSamples, now, targetHealth, DuelRules.MEAS_TEAM_SPAN)
 	-- In the laning stage: the other enemy heroes within LANE_SECOND_RADIUS (the second laner just outside RADIUS;
 	-- game 110, DuelRules.LaneDanger why=lane-outnumbered). Only seen heroes: an unseen one is not listed.
 	local laneOthers = nil
@@ -506,12 +648,14 @@ function DuelRules.Read(bot)
 		enemiesNear = #enemies,
 		towerOnUs = towerOnUs,
 		myHealth = bot:GetHealth(),
-		enemyHealth = target:GetHealth(),
+		enemyHealth = targetHealth,
 		myDps = myDps,
 		enemyDps = enemyDps,
 		allies = allies,
 		teamDps = teamDps,
 		hp = hp,
+		toDieMeas = toDieMeas,
+		teamDpsMeas = teamDpsMeas,
 	})
 	local prevHeld = bot._duelHeld
 	local kept, wasHeld, revisit = DuelRules.Keep(prevHeld, now, hp, verdict, target, why, toKill, toDie)
@@ -544,7 +688,7 @@ function DuelRules.Read(bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-FIGHT] t=%.0f %s duel-team-stay target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d",
+				"[SHy-FIGHT] t=%.0f %s duel-team-stay target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d toDieMeas=%.1f teamDpsMeas=%.0f",
 				now,
 				Short(bot),
 				Short(target),
@@ -553,7 +697,9 @@ function DuelRules.Read(bot)
 				toKill or -1,
 				toDie or -1,
 				allies,
-				idle
+				idle,
+				toDieMeas or -1,
+				teamDpsMeas or -1
 			)
 		)
 	end
@@ -563,7 +709,7 @@ function DuelRules.Read(bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-FIGHT] t=%.0f %s duel-lane-stay target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f lane=%s kept=%s others=%d",
+				"[SHy-FIGHT] t=%.0f %s duel-lane-stay target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f lane=%s kept=%s others=%d toDieMeas=%.1f teamDpsMeas=%.0f",
 				now,
 				Short(bot),
 				Short(target),
@@ -573,7 +719,9 @@ function DuelRules.Read(bot)
 				toDie or -1,
 				laneBy or "-",
 				tostring(kept or "-"),
-				laneOthers or 0
+				laneOthers or 0,
+				toDieMeas or -1,
+				teamDpsMeas or -1
 			)
 		)
 	end
@@ -583,8 +731,9 @@ function DuelRules.Read(bot)
 			or nil
 		if kept ~= nil then
 			-- prev= / revisit=: the verdict held before and why it gave way (expired, hp, target, danger, kill-near,
-			-- team-dying; "-" when none was held). lift=: the retreat desire this leave lifts to (DuelRules.LeaveLift;
-			-- "-" for a take; a leave before 10:00 is a lane danger leave, lifted to 0.96).
+			-- team-dying, meas-dying, meas-loses; "-" when none was held). lift=: the retreat desire this leave lifts to
+			-- (DuelRules.LeaveLift; "-" for a take; a leave before 10:00 is a lane danger leave, lifted to 0.96).
+			-- toDieMeas= / teamDpsMeas=: the measured values (games 114-115; -1 when unknown, and only logged in lane).
 			local leaveLift = kept == "leave"
 				and DuelRules.LeaveLift({
 					verdict = kept,
@@ -599,7 +748,7 @@ function DuelRules.Read(bot)
 			pcall(
 				print,
 				string.format(
-					"[SHy-FIGHT] t=%.0f %s duel-%s why=%s target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d prev=%s revisit=%s lift=%s others=%s",
+					"[SHy-FIGHT] t=%.0f %s duel-%s why=%s target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d prev=%s revisit=%s lift=%s others=%s toDieMeas=%.1f teamDpsMeas=%.0f",
 					now,
 					Short(bot),
 					kept,
@@ -614,7 +763,9 @@ function DuelRules.Read(bot)
 					prevHeld ~= nil and tostring(prevHeld.verdict) or "-",
 					revisit or "-",
 					leaveLift and string.format("%.2f", leaveLift) or "-",
-					laneOthers ~= nil and tostring(laneOthers) or "-"
+					laneOthers ~= nil and tostring(laneOthers) or "-",
+					toDieMeas or -1,
+					teamDpsMeas or -1
 				)
 			)
 		end

@@ -350,3 +350,122 @@ T.test(
 		T.ok(string.find(src, "DuelRules.GapKeep(held, now, hp, #enemies, heldNear)", 1, true) ~= nil, "Read asks")
 	end
 )
+
+-- Games 114-115 (build 100b45d): the estimates read team-wins against a lone hero who killed the team.
+T.test("duel: measured HP loss caps toDie and the team's damage (games 114-115, Bristleback t=2268-2274)", function()
+	local R = rules()
+	-- Spirit Breaker t=2272: toKill=3.8 toDie=3.3 allies=4 hp=0.58 printed duel-team-stay; he died at t=2274. His HP went
+	-- 0.86 -> 0.58 in 2s (about 4.1s to die at that rate), Bristleback's 0.78 -> 0.67 (about 12s to kill).
+	local s = {
+		enemiesNear = 1,
+		myHealth = 1276,
+		enemyHealth = 1903,
+		myDps = 120,
+		enemyDps = 387,
+		allies = 4,
+		teamDps = 500,
+		hp = 0.58,
+	}
+	T.eq(select(2, R.Verdict(s)), "team", "the estimate alone: no verdict, as logged")
+	s.toDieMeas, s.teamDpsMeas = 4.1, 156
+	local verdict, why, toKill, toDie = R.Verdict(s)
+	T.eq(verdict, "leave", "measured: he loses")
+	T.eq(why, "meas-loses")
+	T.near(toKill, 1903 / 156, 0.01, "toKill from the measured team damage")
+	T.near(toDie, 1276 / 387, 0.01, "toDie: the shorter of the two")
+	-- Measured under 3s: meas-dying, even without a team measure.
+	s.toDieMeas, s.teamDpsMeas = 2.5, nil
+	T.eq(select(2, R.Verdict(s)), "meas-dying")
+	-- The fight start (Outworld Destroyer t=2268: toKill=4.6 toDie=7.3 allies=5): nothing measured yet, still a take.
+	local start = {
+		enemiesNear = 1,
+		myHealth = 2190,
+		enemyHealth = 2760,
+		myDps = 150,
+		enemyDps = 300,
+		allies = 5,
+		teamDps = 600,
+		hp = 0.95,
+	}
+	T.eq(select(2, R.Verdict(start)), "team-wins", "no samples yet: take on the estimate")
+	-- The team really hitting it (measured close to the estimate): still a take.
+	start.teamDpsMeas, start.toDieMeas = 550, 12
+	T.eq((R.Verdict(start)), "take", "measured agrees: take")
+	-- A slow loss on both sides is still the team's call (no leave over 5s).
+	s.toDieMeas, s.teamDpsMeas, s.enemyDps, s.myHealth = 8, 100, 100, 1600
+	T.eq(select(2, R.Verdict(s)), "team", "8s to die measured: no leave")
+	-- Game 115 Riki t=1715 (toKill=13.0 toDie=11.2 hp=0.99, no HP lost yet): not covered, nothing measured.
+	local riki = {
+		enemiesNear = 1,
+		myHealth = 1120,
+		enemyHealth = 1300,
+		myDps = 50,
+		enemyDps = 100,
+		allies = 2,
+		teamDps = 100,
+		hp = 0.99,
+	}
+	T.eq(select(2, R.Verdict(riki)), "team", "Riki t=1715: no verdict (nothing measured)")
+end)
+
+T.test("duel: the measured values are not used in the laning stage (game 106 decision)", function()
+	local R = rules()
+	-- The Huskar lane trades of game 106, with a nuke in the last 2s (measured toDie 1.5s): still lane trades.
+	for _, read in ipairs({ { 372, 0.90, 32.5, 19.2 }, { 440, 0.91, 32.9, 22.6 }, { 494, 0.46, 16.8, 7.1 } }) do
+		local verdict, why = R.Verdict({
+			enemiesNear = 1,
+			myHealth = read[4] * 100,
+			enemyHealth = read[3] * 100,
+			myDps = 100,
+			enemyDps = 100,
+			hp = read[2],
+			laning = true,
+			toDieMeas = 1.5,
+			teamDpsMeas = 10,
+		})
+		T.eq(verdict, nil, "t=" .. read[1] .. ": no leave in lane")
+		T.eq(why, "lane-trade", "t=" .. read[1])
+	end
+end)
+
+T.test("duel: a measured leave ends a held take and is lifted over attack (games 114-115)", function()
+	local R = rules()
+	local held = { verdict = "take", at = 2268, hp = 0.97, target = "bb", toKill = 5.6, toDie = 9.3 }
+	local verdict, wasHeld, revisit = R.Keep(held, 2269, 0.86, "leave", "bb", "meas-loses", 12.2, 3.3)
+	T.eq(verdict, "leave", "replaces the held take at once")
+	T.eq(wasHeld, false)
+	T.eq(revisit, "meas-loses")
+	T.eq(select(3, R.Keep(held, 2269, 0.86, "leave", "bb", "meas-dying", 12.2, 2.5)), "meas-dying")
+	local d, untilAt, highUntil = R.LeaveLift({ verdict = "leave", why = "meas-loses", now = 2272, hp = 0.58 })
+	T.eq(d, 0.96, "over attack 0.95 at 58%")
+	T.eq(untilAt, 2275)
+	T.eq(highUntil, 2275)
+	T.eq((R.LeaveLift({ verdict = "leave", why = "meas-dying", now = 2273, hp = 0.7 })), 0.96, "meas-dying")
+end)
+
+T.test(
+	"duel: a gap frame that keeps a take while the bot dies fast is a leave (game 114, duel-gap hit=false)",
+	function()
+		local R = rules()
+		T.eq(R.GapDying("take", "kept", 2.5, false), true, "dies in 2.5s: leave")
+		T.eq(R.GapDying("take", "kept", 3.5, false), false, "3.5s: kept")
+		T.eq(R.GapDying("take", "kept", nil, false), false, "nothing measured")
+		T.eq(R.GapDying("take", "kept", 2.5, true), false, "the laning stage")
+		T.eq(R.GapDying("leave", "kept", 2.5, false), false, "already a leave")
+		T.eq(R.GapDying(nil, "outnumbered", 2.5, false), false, "two heroes near: not a duel read")
+		local src = T.read("bots/lib/systems/duel_rules.lua")
+		T.ok(string.find(src, "duel-leave why=meas-dying", 1, true) ~= nil, "the gap leave is logged")
+		T.ok(string.find(src, "toDieMeas=%.1f teamDpsMeas=%.0f", 1, true) ~= nil, "the measured values are logged")
+	end
+)
+
+T.test("duel: the measured HP loss per second (games 114-115)", function()
+	local R = rules()
+	local samples = { { t = 100.0, hp = 2000 }, { t = 100.6, hp = 1900 } }
+	T.eq(R.MeasuredLoss(samples, 100.6, 1900, 1.5), nil, "0.6s of samples: not yet for the team measure")
+	T.near(R.MeasuredLoss(samples, 101.0, 1900), 100, 0.01, "1s: over the default minimum span")
+	T.near(R.MeasuredLoss(samples, 101.6, 1700, 1.5), 300 / 1.6, 0.01, "300 HP in 1.6s")
+	T.eq(R.MeasuredLoss(samples, 101.6, 2100, 1.5), 0, "healed: 0, not negative")
+	T.eq(R.MeasuredLoss(samples, 103.0, 1700, 1.5), nil, "a gap: no rate")
+	T.eq(R.MeasuredLoss(nil, 101, 1700), nil, "no samples")
+end)
