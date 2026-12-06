@@ -56,6 +56,14 @@ R.OUTPOST = {
 	-- at 300-350 move speed takes up to ~25s, and progress (closer to GetTarget(), or moving) is checked on its own.
 	-- Judgement value.
 	VISIT_SECS = 30,
+	-- The rescue's desire (RescueDesire's limits): a fixed 0.97, above every desire Valve's outpost mode showed
+	-- (test/next 89c48ce, [SHy-OUTPOST] native-enter desire= 0.50 / 0.75 / 0.90 / 0.95; 0.95 once the bot stands at
+	-- the outpost). The watcher's cap 0.85 lost to it: `rescue why=skip ... desire=0.85` then `rescue-end why=time
+	-- secs=8.0 away=139`, 66 times, Death Prophet, Techies and Dark Willow ~150s each at 3392,-449. A floor too, not
+	-- only a cap: the desire is latched at the start, and a rescue latched at 0.60 (Death Prophet t=1770, dist=2401)
+	-- was walked back to the outpost (rescue-end why=time away=141) when Valve's desire rose to 0.95.
+	DESIRE_MIN = 0.97,
+	DESIRE_MAX = 0.97,
 }
 
 -- Watcher spots. Watchers are in no unit list in 7.42 ([SHy-WATCHER] lanterns=0, games 051-074), so the spots are
@@ -191,10 +199,12 @@ function R.Step(visit, o)
 	return nil
 end
 
--- The rescue's desire: above the watcher mode's own (game 049: 0.48), latched when the rescue starts.
-function R.RescueDesire(watcherDesire)
-	local d = (tonumber(watcherDesire) or 0) + R.DESIRE_OVER
-	return math.max(R.DESIRE_MIN, math.min(R.DESIRE_MAX, d))
+-- The rescue's desire: above the watcher mode's own (game 049: 0.48), latched when the rescue starts. limits
+-- (optional, e.g. R.OUTPOST): its DESIRE_MIN / DESIRE_MAX / DESIRE_OVER replace this table's where set.
+function R.RescueDesire(watcherDesire, limits)
+	local L = limits or R
+	local d = (tonumber(watcherDesire) or 0) + (L.DESIRE_OVER or R.DESIRE_OVER)
+	return math.max(L.DESIRE_MIN or R.DESIRE_MIN, math.min(L.DESIRE_MAX or R.DESIRE_MAX, d))
 end
 
 -- Why a running rescue ends now, or nil. elapsed: seconds since it started; awayDist: from the watcher it left;

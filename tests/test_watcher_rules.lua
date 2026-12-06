@@ -130,6 +130,13 @@ T.test("watcher rules: rescue desire and end", function()
 	T.near(R.RescueDesire(0.48), 0.58, 1e-9, "game 049's 0.48 plus 0.1")
 	T.eq(R.RescueDesire(0.1), R.DESIRE_MIN, "floor")
 	T.eq(R.RescueDesire(2), R.DESIRE_MAX, "cap: never an override desire")
+	T.near(R.RescueDesire(0.48, nil), 0.58, 1e-9, "no limits: the watcher's rule")
+	-- test/next 89c48ce: Valve's outpost mode held bots at 0.95, above the watcher's cap 0.85; a rescue latched at
+	-- 0.60 lost once that desire rose.
+	T.ok(R.RescueDesire(0.95, R.OUTPOST) > 0.95, "outpost: above Valve's outpost mode at the outpost")
+	T.ok(R.RescueDesire(0.5, R.OUTPOST) > 0.95, "outpost: latched low, still above its later 0.95")
+	T.eq(R.RescueDesire(2, R.OUTPOST), R.OUTPOST.DESIRE_MAX, "outpost: capped")
+	T.ok(R.OUTPOST.DESIRE_MAX < 1, "outpost: never an override desire")
 	T.eq(R.RescueEndWhy(1, 0, 900, false, true), nil, "running")
 	T.eq(R.RescueEndWhy(1, 0, 100, false, true), nil, "at the goal but under RESCUE_SECS")
 	T.eq(R.RescueEndWhy(4.1, 300, 100, false, true), "arrived", "at the goal")

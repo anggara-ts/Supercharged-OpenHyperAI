@@ -238,7 +238,7 @@ local function StartRescue(bot, visit, why, now)
 	local here = bot:GetLocation()
 	local sx, sy = visit.lx or here.x, visit.ly or here.y
 	bot._outpostNativeSkips = bot._outpostNativeSkips or {}
-	local rescue = WatcherNative.BeginRescue(bot, why, sx, sy, now, "OUTPOST", bot._outpostNativeSkips)
+	local rescue = WatcherNative.BeginRescue(bot, why, sx, sy, now, "OUTPOST", bot._outpostNativeSkips, LIMITS)
 	if rescue == nil then
 		return
 	end

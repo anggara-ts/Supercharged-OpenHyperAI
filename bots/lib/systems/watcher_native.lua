@@ -179,8 +179,9 @@ end
 -- Starts a rescue walk to the lane front (team roam runs it, RescueDesire / RescueThink) away from sx,sy, which is
 -- then skipped for SKIP_SECS (not for why=skip) in skips (default: the watcher's list). Also used for Valve's
 -- outpost mode (outpost_native.lua: tag "OUTPOST" for its rescue-end line, its own skip list, because two watchers
--- stand within SKIP_RADIUS of the outposts). Nil when the bot is in danger or has no goal; else the rescue.
-function M.BeginRescue(bot, why, sx, sy, now, tag, skips)
+-- stand within SKIP_RADIUS of the outposts; limits = Rules.OUTPOST for its desire, above Valve's outpost mode). Nil
+-- when the bot is in danger or has no goal; else the rescue.
+function M.BeginRescue(bot, why, sx, sy, now, tag, skips, limits)
 	if InDanger(bot) then
 		return nil
 	end
@@ -193,7 +194,7 @@ function M.BeginRescue(bot, why, sx, sy, now, tag, skips)
 		startAt = now,
 		why = why,
 		goal = goal,
-		desire = Rules.RescueDesire(okD and modeDesire or 0),
+		desire = Rules.RescueDesire(okD and modeDesire or 0, limits),
 		sx = sx,
 		sy = sy,
 		moveAt = -999,
