@@ -1735,3 +1735,79 @@ T.test("join blocked by fewer-than-alive: one verdict for the join lift and the 
 	inputs.tier = 2
 	T.ok(not R.JoinBlockedByFewerThanAlive(inputs), "T2: joins")
 end)
+
+T.test("finish hold: the last hit on a 10 HP tower outweighs an outdamaged drop (game 119 fix V)", function()
+	local R = rules()
+	-- Attacks landing in the window: walk in, wind up, fly, then one every spa.
+	T.eq(R.HitsInWindow(0, 1.5, 0.5, 0.4, 1.4, 0.3), 1, "lands at 1.2s of 1.5s")
+	T.eq(R.HitsInWindow(0, 1.5, 1.3, 0.4, 1.4, 0.3), 0, "still walking in: lands at 2.0s")
+	T.eq(R.HitsInWindow(2, 1.5, 1, 0.3, 0.7, 0), 2, "walks in under the Glyph, hits at 2.3s and 3.0s")
+	-- Game 119 t=2202: Death Prophet, Glyph over, Dire's second T4 at 10 HP:
+	-- `finish-drop why=outdamaged allies=3 enemies=1 dmg5s=732 towerHp=10 hp=0.67 coming=4 nwLead=7815 enemyDmg5s=2748`.
+	-- The log has only the HP ratio: health 1400 is assumed (0.67 of about 2100). Age: held 22s minus the 7s Glyph.
+	local s = {
+		towerAlive = true,
+		allies = 3,
+		enemiesNear = 1,
+		damage5s = 732,
+		towerHp = 10,
+		hp = 0.67,
+		age = 14,
+		enemiesComing = 4,
+		nwLead = 7815,
+		enemyDamage5s = 2748,
+		health = 1400,
+	}
+	T.eq(select(2, R.FinishHold(s)), "outdamaged", "no hit data: dropped as before")
+	s.ourHits, s.glyphLeft = 120, 0
+	local keep, why, overrode = R.FinishHold(s)
+	T.eq(keep, true, "kept")
+	T.eq(why, "last-hit", "one hit kills it")
+	T.eq(overrode, "outdamaged", "the drop it skipped")
+	s.ourHits = 8
+	T.eq(select(2, R.FinishHold(s)), "outdamaged", "our hits fall short of 10 HP")
+	s.ourHits, s.health = 120, 800
+	T.eq(select(2, R.FinishHold(s)), "outdamaged", "2748 * 1.5 / 5 = 824 >= 800: the bot dies first")
+	s.health, s.hp = 1400, 0.25
+	T.eq(select(2, R.FinishHold(s)), "low-hp", "the other drops still apply")
+	-- Game 119 t=2199: Sniper under the Glyph with about 3s left, focused:
+	-- `finish-drop why=outdamaged allies=5 enemies=2 towerHp=10 hp=0.37 coming=3 enemyDmg5s=1624`. Health 850 and the
+	-- tower's 400 on it are assumed.
+	s = {
+		towerAlive = true,
+		glyphed = true,
+		allies = 5,
+		enemiesNear = 2,
+		damage5s = 1252,
+		towerHp = 10,
+		hp = 0.37,
+		age = 11,
+		enemiesComing = 3,
+		nwLead = 7815,
+		enemyDamage5s = 1624,
+		health = 850,
+		focused = true,
+		towerDamage5s = 400,
+		ourHits = 300,
+		glyphLeft = 2.9,
+	}
+	T.eq(select(2, R.FinishHold(s)), "outdamaged", "Glyph 2.9s left: over FINISH_LAST_HIT_GLYPH_LEFT, dropped")
+	-- Game 119 t=2200: Viper, `glyph-wait ... left=2.4`: still over the 2s limit.
+	s.glyphLeft = 2.4
+	T.eq(select(2, R.FinishHold(s)), "outdamaged", "Glyph 2.4s left: dropped")
+	-- With 1.5s left the horizon is 3s: (1624 + 400) * 3 / 5 = 1214 >= 850, Sniper dies first.
+	s.glyphLeft = 1.5
+	T.eq(select(2, R.FinishHold(s)), "outdamaged", "it dies before the tower can be hit")
+	-- With 0.8s left: the focused 2.5s burst (2024 / 2 = 1012) kills 950 HP, the 2.3s horizon (931) does not.
+	s.glyphLeft, s.health = 0.8, 950
+	keep, why, overrode = R.FinishHold(s)
+	T.eq(why, "last-hit", "it outlives the Glyph and the hit: kept under the Glyph")
+	T.eq(overrode, "outdamaged", "the focused drop it skipped")
+	-- A stronger team arriving is skipped the same way; a Glyph-free hold with no drop stays "ok".
+	s.nwLead, s.glyphed = 500, false
+	keep, why, overrode = R.FinishHold(s)
+	T.eq(why, "last-hit", "stronger skipped too")
+	T.eq(overrode, "stronger", "the first drop it skipped")
+	s.enemiesComing, s.focused, s.enemyDamage5s = 0, false, nil
+	T.eq(select(2, R.FinishHold(s)), "ok", "nothing to override")
+end)

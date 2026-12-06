@@ -3149,6 +3149,42 @@ function Push.TowerHitters(tower, radius)
 	end
 	return allies, damage5s, hitting
 end
+-- The damage our heroes' attacks land on a tower from startAt (seconds from now: the Glyph's end, 0 without one) to
+-- startAt + window (PushRules.FinishLastHit, #12 game 119 fix V). Counted as Push.TowerHitters counts (bots, and a
+-- human only while it attacks the tower), within PushRules.FINISH_GLYPH_HITTER_RANGE; each walks into its attack
+-- range, winds up, and a ranged attack flies (PushRules.HitsInWindow). Per hit: the tower's
+-- GetActualIncomingDamage of the hero's attack damage; on a Glyphed (invulnerable) tower that read is unverified and
+-- may be 0, so then the Dota armor formula 1 - 0.06a / (1 + 0.06|a|) on the tower's armor.
+function Push.TowerLastHitDamage(tower, startAt, window)
+	local total = 0
+	for _, ally in pairs(Fu.GetAlliesNearLoc(tower:GetLocation(), PushRules.FINISH_GLYPH_HITTER_RANGE) or {}) do
+		if Fu.IsValidHero(ally) and not ally:IsIllusion() and (ally:IsBot() or ally:GetAttackTarget() == tower) then
+			local ok, damage = pcall(function()
+				local raw = ally:GetAttackDamage() or 0
+				local perHit = tower:GetActualIncomingDamage(raw, DAMAGE_TYPE_PHYSICAL)
+				if type(perHit) ~= "number" or perHit <= 0 then
+					local armor = tower:GetArmor() or 0
+					perHit = raw * (1 - 0.06 * armor / (1 + 0.06 * math.abs(armor)))
+				end
+				local reach = ally:GetAttackRange() + ally:GetBoundingRadius() + tower:GetBoundingRadius()
+				local distance = GetUnitToUnitDistance(ally, tower)
+				local travel = math.max(0, distance - reach) / math.max(100, ally:GetCurrentMovementSpeed() or 0)
+				local windup = (ally:GetAttackPoint() or 0.3) / math.max(0.1, ally:GetAttackSpeed() or 1)
+				local projectile = ally:GetAttackProjectileSpeed() or 0
+				local flight = 0
+				if ally:GetAttackRange() > 300 and projectile > 0 then
+					flight = math.min(distance, reach) / projectile
+				end
+				local hits = PushRules.HitsInWindow(startAt, window, travel, windup, ally:GetSecondsPerAttack(), flight)
+				return hits * perHit
+			end)
+			if ok and type(damage) == "number" then
+				total = total + damage
+			end
+		end
+	end
+	return total
+end
 -- The HP an enemy tower really lost, scaled to 5s (PushRules.RealDamage5s, game 107 fix A.1), or nil while there are
 -- under PushRules.FINISH_REAL_MIN_SPAN seconds of samples. Samples are taken by every call (at most every 0.2s, any
 -- bot of this team); a Glyphed or unseen tower drops its samples.
@@ -3398,12 +3434,25 @@ local function FinishHoldDesire(bot, lane, desire)
 	local behindStop = bot._pushGate == "behind-stop"
 	local real5s = towerSeen and Push.TowerRealDamage5s(tower) or nil
 	local enemyAegis = behindStop and Push.EnemyAegisLikely() or false
+	-- The last hit (PushRules.FinishLastHit, game 119 fix V): the Glyph's time left (the modifier, else 7s from when this
+	-- hold first saw it) and our hits on the tower in the window after it. Read only when a drop it overrides can come
+	-- (enemies coming, or the behind-stop gate) and the Glyph is short enough.
+	local glyphLeft, ourHits1s = 0, nil
+	if glyphed then
+		hold.glyphSeenAt = hold.glyphSeenAt or now
+		glyphLeft = PushRules.GlyphLeft(Push.GlyphRemaining and Push.GlyphRemaining(tower), now - hold.glyphSeenAt)
+	else
+		hold.glyphSeenAt = nil
+	end
+	if towerSeen and (enemiesComing > 0 or behindStop) and glyphLeft <= PushRules.FINISH_LAST_HIT_GLYPH_LEFT then
+		ourHits1s = Push.TowerLastHitDamage(tower, glyphLeft, PushRules.FINISH_LAST_HIT_SECONDS)
+	end
 	-- The Glyph pauses the hold (PushRules.FinishHold): its seconds don't count toward the 15s cap.
 	if glyphed and hold.lastAt ~= nil then
 		hold.paused = (hold.paused or 0) + math.max(0, now - hold.lastAt)
 	end
 	hold.lastAt = now
-	local keep, why = PushRules.FinishHold({
+	local keep, why, overrode = PushRules.FinishHold({
 		towerAlive = towerAlive,
 		towerSeen = towerSeen,
 		glyphed = glyphed,
@@ -3426,6 +3475,8 @@ local function FinishHoldDesire(bot, lane, desire)
 		enemyAegis = enemyAegis,
 		real5s = real5s,
 		towerHpRatio = towerSeen and tower:GetHealth() / math.max(1, tower:GetMaxHealth()) or nil,
+		ourHits = ourHits1s,
+		glyphLeft = glyphLeft,
 	})
 	if not keep then
 		bot._finishHold = nil
@@ -3468,7 +3519,7 @@ local function FinishHoldDesire(bot, lane, desire)
 			pcall(
 				print,
 				string.format(
-					"[SHy-PUSH] t=%.0f %s %s why=%s lane=%s held=%.0f allies=%d enemies=%d dmg5s=%d towerHp=%d hp=%.2f coming=%d nwLead=%d enemyDmg5s=%d real=%s aegisFoe=%s",
+					"[SHy-PUSH] t=%.0f %s %s why=%s lane=%s held=%.0f allies=%d enemies=%d dmg5s=%d towerHp=%d hp=%.2f coming=%d nwLead=%d enemyDmg5s=%d real=%s aegisFoe=%s ourHits1s=%s glyphLeft=%.1f",
 					now,
 					ShortHeroName(bot),
 					why == "fell" and "finish-done" or "finish-drop",
@@ -3484,11 +3535,39 @@ local function FinishHoldDesire(bot, lane, desire)
 					math.floor(nwLead),
 					math.floor(enemyDamage5s),
 					real5s ~= nil and tostring(math.floor(real5s)) or "-",
-					enemyAegis and "likely" or "no"
+					enemyAegis and "likely" or "no",
+					ourHits1s ~= nil and tostring(math.floor(ourHits1s)) or "-",
+					glyphLeft
 				)
 			)
 		end
 		return desire
+	end
+	-- The last hit kept a hold that would have dropped (game 119 fix V). Printed when it starts on this hold or the
+	-- overridden reason changes, at most every 3s.
+	if why == "last-hit" and not Fu.IsMeepoClone(bot) then
+		if hold.lastHitOver ~= overrode or now >= (hold.lastHitLogAt or -999) then
+			hold.lastHitOver = overrode
+			hold.lastHitLogAt = now + 3
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s finish-hold why=last-hit over=%s lane=%s towerHp=%d ourHits1s=%d glyphLeft=%.1f hp=%.2f health=%d enemyDmg5s=%d towerDmg5s=%d coming=%d",
+					now,
+					ShortHeroName(bot),
+					tostring(overrode),
+					tostring(lane),
+					towerSeen and tower:GetHealth() or 0,
+					math.floor(ourHits1s or 0),
+					glyphLeft,
+					Fu.GetHP(bot),
+					bot:GetHealth(),
+					math.floor(enemyDamage5s),
+					math.floor(towerDamage5s),
+					enemiesComing
+				)
+			)
+		end
 	end
 	bot._finishHoldActiveAt = now
 	bot._finishTowerAt = now
@@ -3608,6 +3687,8 @@ local function GlyphRemaining(tower)
 	end
 	return nil
 end
+-- For FinishHoldDesire (defined above this local): the finish hold's last-hit rule reads the Glyph's time left.
+Push.GlyphRemaining = GlyphRemaining
 -- The off= field of the Glyph lines: "-" while the bot stayed in a push mode for the whole wait, else the last other
 -- mode it was in (BOT_MODE_* number) and how many seconds ago, e.g. "4@1.2".
 function Push.GlyphOffText(wait, now)

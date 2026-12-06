@@ -799,6 +799,48 @@ PushRules.FINISH_BEHIND_STRONG_LEAD = 3000
 function PushRules.FinishArmHgBlocked(s)
 	return (s.tier or 0) >= 3 and s.allEnemiesAlive == true and (s.coming or 0) >= (s.allies or 0) - 1
 end
+-- The last hit on a nearly dead tower outweighs a drop for the enemies' damage or a stronger team (#12, game 119
+-- t=2195-2202: all five Radiant bots waited out the Glyph on Dire's second T4 at 10 HP, and at t=2199-2202 every one
+-- dropped `finish-drop why=outdamaged ... towerHp=10 coming=3-4 enemyDmg5s=1624-3678`, then a 5s drop-out and a 5s
+-- finish block; the Glyph ended at about t=2202 and nobody hit the tower until t=2213).
+-- The window our hits must kill it in (FINISH_LAST_HIT_SECONDS, counted from the Glyph's end on a Glyphed tower) and
+-- the most Glyph seconds left for it to count (FINISH_LAST_HIT_GLYPH_LEFT). Choices from the plan ("~1.5s", "~2s"),
+-- not game data.
+PushRules.FINISH_LAST_HIT_SECONDS = 1.5
+PushRules.FINISH_LAST_HIT_GLYPH_LEFT = 2
+-- How many attacks one hero lands in [startAt, startAt + window]: it walks in for `travel` seconds (it may walk while
+-- the Glyph is up), then each attack lands `windup` (+ `flight` for a projectile) after it starts, one every `spa`.
+function PushRules.HitsInWindow(startAt, window, travel, windup, spa, flight)
+	local endAt = (startAt or 0) + (window or 0)
+	local firstLand = math.max(startAt or 0, travel or 0) + (windup or 0) + (flight or 0)
+	if firstLand > endAt then
+		return 0
+	end
+	return 1 + math.floor((endAt - firstLand) / math.max(0.1, spa or 1.7))
+end
+-- s: towerHp, ourHits (the damage our heroes' attacks land on the tower within the window), glyphLeft (seconds of
+-- Glyph left, 0: none), health (this bot's HP), enemyDamage5s and towerDamage5s (on this bot, over 5s). Returns true
+-- and "last-hit" when our hits kill the tower in the window and this bot outlives it (the enemies' and the tower's
+-- damage over glyphLeft + the window stays under its HP); else false and why: no-data | glyph-long | short | dies.
+function PushRules.FinishLastHit(s)
+	if s.ourHits == nil or s.health == nil or (s.towerHp or 0) <= 0 then
+		return false, "no-data"
+	end
+	local glyphLeft = s.glyphLeft or 0
+	if glyphLeft > PushRules.FINISH_LAST_HIT_GLYPH_LEFT then
+		return false, "glyph-long"
+	end
+	if s.ourHits < s.towerHp then
+		return false, "short"
+	end
+	local horizon = glyphLeft + PushRules.FINISH_LAST_HIT_SECONDS
+	if ((s.enemyDamage5s or 0) + (s.towerDamage5s or 0)) * horizon / 5 >= s.health then
+		return false, "dies"
+	end
+	return true, "last-hit"
+end
+-- Returns keep, why and, when the last hit (PushRules.FinishLastHit) kept a hold that would have dropped, the reason
+-- it overrode ("stronger", "behind" or "outdamaged"); then why is "last-hit". s.ourHits nil: never overridden.
 function PushRules.FinishHold(s)
 	if not s.towerAlive then
 		return false, "fell"
@@ -828,8 +870,15 @@ function PushRules.FinishHold(s)
 	-- t=1250-1253 Dire, allies=5, coming=2-3, nwLead=180-380, then TA, Zeus and Spirit Breaker died at 20:50-21:05).
 	-- Now two or more coming with our lead under FINISH_STRONGER_LEAD is "stronger", whatever our count.
 	local coming = s.enemiesComing or 0
+	-- The last hit (PushRules.FinishLastHit, game 119 fix V) skips the stronger / behind / outdamaged drops below;
+	-- `overrode` keeps the first one it skipped. The other drops still apply.
+	local lastHit = PushRules.FinishLastHit(s)
+	local overrode = nil
 	if coming >= 2 and s.nwLead ~= nil and s.nwLead < PushRules.FINISH_STRONGER_LEAD then
-		return false, "stronger"
+		if not lastHit then
+			return false, "stronger"
+		end
+		overrode = overrode or "stronger"
 	end
 	-- The behind-stop gate (we are behind with every enemy alive) is not lifted while we are behind in net worth and
 	-- the enemy likely holds the Aegis or is FINISH_BEHIND_STRONG_LEAD ahead (game 107 fix A.1, 24:00-24:05:
@@ -842,7 +891,10 @@ function PushRules.FinishHold(s)
 			local towerHp = s.towerHp or 0
 			local low = (s.towerHpRatio or 1) < PushRules.FINISH_REAL_HP
 			if not low and not (s.real5s ~= nil and towerHp > 0 and s.real5s >= towerHp) then
-				return false, "behind"
+				if not lastHit then
+					return false, "behind"
+				end
+				overrode = overrode or "behind"
 			end
 		end
 	end
@@ -853,7 +905,10 @@ function PushRules.FinishHold(s)
 	if s.focused and s.enemyDamage5s ~= nil and s.health ~= nil then
 		local burst = (s.enemyDamage5s + (s.towerDamage5s or 0)) * PushRules.FINISH_FOCUS_SECONDS / 5
 		if burst >= s.health then
-			return false, "outdamaged"
+			if not lastHit then
+				return false, "outdamaged"
+			end
+			overrode = overrode or "outdamaged"
 		end
 	end
 	-- s.enemyDamage5s: the enemies' estimated damage on this bot in 5s; s.health: its HP. They kill it first: "outdamaged".
@@ -864,7 +919,10 @@ function PushRules.FinishHold(s)
 	if s.enemyDamage5s ~= nil and s.health ~= nil and s.enemyDamage5s >= s.health then
 		local notAhead = s.nwLead == nil or s.nwLead <= 0 or coming >= (s.allies or 0)
 		if notAhead or s.enemyDamage5s / math.max(1, s.allies or 0) >= s.health then
-			return false, "outdamaged"
+			if not lastHit then
+				return false, "outdamaged"
+			end
+			overrode = overrode or "outdamaged"
 		end
 	end
 	if (s.hp or 1) < 0.3 then
@@ -876,6 +934,9 @@ function PushRules.FinishHold(s)
 		return false, "tanking"
 	end
 	if s.glyphed then
+		if overrode then
+			return true, "last-hit", overrode
+		end
 		return true, "glyph"
 	end
 	if (s.damage5s or 0) < (s.towerHp or 0) then
@@ -883,6 +944,9 @@ function PushRules.FinishHold(s)
 	end
 	if (s.age or 0) > 15 then
 		return false, "timeout"
+	end
+	if overrode then
+		return true, "last-hit", overrode
 	end
 	return true, "ok"
 end
