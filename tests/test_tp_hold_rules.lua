@@ -291,7 +291,9 @@ T.test("tp skip: a retreat TP the bot does not live through (#328, game 102 6:06
 	T.eq(ttdHeal, math.huge, "not losing HP")
 	T.eq(R.RETREAT_REASONS["撤退:2"], true)
 	T.eq(R.RETREAT_REASONS["撤退:3"], true)
-	T.eq(R.RETREAT_REASONS["撤退:1"], nil, "no enemy near: not checked")
+	-- Games 114-115 (#317): the no-enemy fountain TP is checked too (game 115 t=2301 Pudge died in its channel).
+	T.eq(R.RETREAT_REASONS["撤退:1"], true, "no enemy near: checked since games 114-115")
+	T.eq(R.RETREAT_REASONS["支援团战"], nil, "not a retreat")
 	local src = T.read("bots/ability_item_usage_generic.lua")
 	T.ok(string.find(src, "tp-skip why=%s reason=%s ttd=%.1f", 1, true) ~= nil, "logged")
 	T.ok(string.find(src, 'local skipWhy = "dies"', 1, true) ~= nil, "why=dies by default")
@@ -376,4 +378,29 @@ T.test("tp hold: a team-fight TP counts the fight before and during the channel 
 		"the cancel's effect is logged"
 	)
 	T.ok(string.find(src, "pcall(Usage.WatchFightTp)", 1, true) ~= nil, "the watcher runs every item think")
+end)
+
+T.test("tp skip: the no-enemy fountain TP waits under Roshan or a tower (#317, games 114-115)", function()
+	local R = rules()
+	-- Game 115 t=2300-2302: Pudge stepped out at hp=500 with roshDmg3s=588 (196 HP/s), TP'd at t=2301 with Roshan
+	-- next to him (dist 98 on the Roshan line) and died in the channel. The measured loss alone already says dies.
+	local dies = R.RetreatTpDies(500, 588 / 3, R.TP_CHANNEL)
+	T.eq(dies, true, "2.6s to live")
+	-- Roshan on him: held even before a loss rate is measured.
+	T.eq(R.FountainTpHit("撤退:1", 98, true, false, false), "roshan", "Roshan's target")
+	T.eq(R.FountainTpHit("撤退:1", 98, false, true, false), "roshan", "next to Roshan and losing HP")
+	T.eq(R.FountainTpHit("撤退:1", 98, false, false, false), nil, "next to Roshan, not hit: the TP goes")
+	T.eq(R.FountainTpHit("撤退:1", 900, true, true, false), nil, "Roshan farther than ROSHAN_NEAR")
+	T.eq(R.FountainTpHit("撤退:1", nil, false, true, false), nil, "no Roshan seen")
+	T.eq(R.FountainTpHit("撤退:1", nil, false, false, true), "tower", "an enemy tower hit him")
+	-- 撤退:2/3 keep their own checks (enemy heroes near).
+	T.eq(R.FountainTpHit("撤退:2", 98, true, true, true), nil, "not the no-enemy TP")
+	-- Game 114 t=1913 Oracle (hp 0.14, about 250 HP, losing about 27 HP/s, no hero in sight, no Roshan, no tower):
+	-- the TP still goes (she died at t=1914 to heroes chasing in the fog; not held, see PR #328).
+	T.eq((R.RetreatTpDies(250, 27, R.TP_CHANNEL)), false, "9s to live")
+	T.eq(R.FountainTpHit("撤退:1", nil, false, true, false), nil, "nothing on her")
+	local src = T.read("bots/ability_item_usage_generic.lua")
+	T.ok(string.find(src, "TpHoldRules.FountainTpHit(", 1, true) ~= nil, "the wrapper asks")
+	T.ok(string.find(src, "bot:GetNearbyNeutralCreeps(TpHoldRules.ROSHAN_NEAR)", 1, true) ~= nil, "Roshan near")
+	T.ok(string.find(src, " roshanDist=%.0f roshanOnBot=%s", 1, true) ~= nil, "logged on tp-skip")
 end)

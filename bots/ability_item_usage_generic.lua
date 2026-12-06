@@ -8089,7 +8089,8 @@ end
 -- The bot's own HP is sampled every 0.1s while the TP rule runs (ChargeRules' 0.5-1.5s loss rate; after a gap, the
 -- newest sample up to 4s old). A rooted bot never
 -- gets here: Usage.TpGatesClosed already closes the TP rule while rooted.
--- [SHy-TP] t= <hero> tp-skip why=dies|burst reason= ttd= hp= rate= channel= [hitting= burst= regen=], at most every 2s.
+-- [SHy-TP] t= <hero> tp-skip why=dies|burst|roshan|tower reason= ttd= hp= rate= channel= [hitting= burst= regen=]
+-- [roshanDist= roshanOnBot=], at most every 2s.
 do
 	local tpRuleDies = Usage.ConsiderItemDesire["item_tpscroll"]
 	Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
@@ -8128,6 +8129,30 @@ do
 		-- channel (TpHoldRules.RetreatTpBurstDies).
 		local skipWhy = "dies"
 		local burstLine = ""
+		-- #317 (games 114-115): the fountain TP with no enemy hero near (撤退:1) waits while Roshan or an enemy tower is
+		-- on the bot (TpHoldRules.FountainTpHit; game 115 t=2301 Pudge TP'd with Roshan on him and died in the channel).
+		-- Logged on the tp-skip line: why=roshan|tower plus roshanDist= roshanOnBot=.
+		if not dies and tostring(castReason) == "撤退:1" then
+			local roshanDist, roshanOnBot = nil, false
+			for _, creep in ipairs(bot:GetNearbyNeutralCreeps(TpHoldRules.ROSHAN_NEAR) or {}) do
+				if Fu.IsRoshan(creep) then
+					roshanDist = GetUnitToUnitDistance(bot, creep)
+					roshanOnBot = creep:GetAttackTarget() == bot
+					break
+				end
+			end
+			local hitWhy = TpHoldRules.FountainTpHit(
+				tostring(castReason),
+				roshanDist,
+				roshanOnBot,
+				(rate or 0) > 0,
+				bot:WasRecentlyDamagedByTower(1.5)
+			)
+			if hitWhy ~= nil then
+				dies, skipWhy = true, hitWhy
+				burstLine = string.format(" roshanDist=%.0f roshanOnBot=%s", roshanDist or -1, tostring(roshanOnBot))
+			end
+		end
 		if not dies and Fu.GetHP(bot) < TpHoldRules.BURST_HP then
 			local window = channel + TpHoldRules.DIES_MARGIN
 			local hitting, burst = 0, 0

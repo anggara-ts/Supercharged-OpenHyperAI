@@ -253,8 +253,32 @@ end
 TpHoldRules.TP_CHANNEL = 3.0
 -- A retreat TP needs this much life left past its channel (a choice).
 TpHoldRules.DIES_MARGIN = 0.5
--- The retreat TPs to the fountain with enemy heroes near (ability_item_usage_generic.lua's TP rule).
-TpHoldRules.RETREAT_REASONS = { ["撤退:2"] = true, ["撤退:3"] = true }
+-- The retreat TPs to the fountain (ability_item_usage_generic.lua's TP rule): 撤退:2/3 with enemy heroes near, and
+-- 撤退:1 with none seen in the last 2s (the low-HP TP under 19%, and the full-stash TP that shares the reason).
+-- 撤退:1 was not checked until games 114-115 (#317): game 115 t=2301 Pudge's `撤退:1 hp=0.13 foes=0` went out with
+-- Roshan on him and he died in the channel at t=2302.
+TpHoldRules.RETREAT_REASONS = { ["撤退:1"] = true, ["撤退:2"] = true, ["撤退:3"] = true }
+
+-- The fountain TP with no enemy hero near (撤退:1) is not channelled under a non-hero attacker (#317, games 114-115):
+-- Roshan within ROSHAN_NEAR of the bot while he attacks the bot or the bot is losing HP, or an enemy tower that hit the
+-- bot lately. game 115 t=2300-2302: Pudge stepped out of Roshan at hp=500 with roshDmg3s=588, TP'd at t=2301 and died
+-- in the channel at t=2302; the enemy-hero counts read 0. 600 is a choice: Roshan's melee reach and a step.
+TpHoldRules.ROSHAN_NEAR = 600
+-- reason: the TP's cast reason; roshanDist: distance to Roshan (nil: not seen); roshanOnBot: his attack target is the
+-- bot; losing: the bot's HP loss rate is above 0; towerHit: an enemy tower hit the bot lately. Returns "roshan",
+-- "tower" or nil (the TP goes).
+function TpHoldRules.FountainTpHit(reason, roshanDist, roshanOnBot, losing, towerHit)
+	if reason ~= "撤退:1" then
+		return nil
+	end
+	if towerHit then
+		return "tower"
+	end
+	if roshanDist ~= nil and roshanDist <= TpHoldRules.ROSHAN_NEAR and (roshanOnBot or losing) then
+		return "roshan"
+	end
+	return nil
+end
 
 -- A retreat TP the bot does not live through (#328, game 102): at 6:06 Spirit Breaker's 撤退:2 TP went out at hp 0.39
 -- after he lost 0.40 of his HP in the 3s before (0.79 at t=363, dead at t=368, 2s into the 3s channel); at 13:16
