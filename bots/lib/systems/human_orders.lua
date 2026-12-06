@@ -1412,6 +1412,36 @@ function Orders.RoshCalled(bot)
 	return order.tier == "ask" and "ping" or "order", Desire(bot, order)
 end
 
+-- The team's Roshan order, whichever bots it holds: "ping" (a Roshan ping the team agreed with), "order" (a forced
+-- call), else false. mode_roshan_generic.lua counts the human in the take with this, so every bot agrees on it
+-- (cursor review fix A.4: Orders.RoshCalled is nil for a bot that did not obey the order or is backing off a danger
+-- ping, so the bots disagreed whether the human counts). No NoteObey: it reads only.
+function Orders.TeamRoshCall()
+	local order = state.order
+	if order == nil or order.kind ~= "rosh" then
+		return false
+	end
+	-- The order's human is on our team (the module state is the team's own; this guards it anyway).
+	local ok, team = pcall(function()
+		return order.from:GetTeam()
+	end)
+	if ok and team ~= nil and team ~= GetTeam() then
+		return false
+	end
+	return order.tier == "ask" and "ping" or "order"
+end
+
+-- A human hero (IsBot false). nil-safe; a unit with no IsBot (a stub) or one that cannot answer counts as a bot.
+function Orders.IsHumanUnit(unit)
+	if unit == nil or unit.IsBot == nil then
+		return false
+	end
+	local ok, isBot = pcall(function()
+		return unit:IsBot()
+	end)
+	return ok and isBot == false
+end
+
 -- mode_farm_generic.lua GetDesire: the camp this bot was sent to (a farm camp object { idx =, cattr = <spawner> })
 -- and the desire, else nil.
 function Orders.FarmCamp(bot)

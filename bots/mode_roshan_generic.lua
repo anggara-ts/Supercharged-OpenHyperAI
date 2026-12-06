@@ -63,16 +63,20 @@ local function AdjustDesireForHealth(desire)
 			local secondsPerAttack = roshan:GetSecondsPerAttack() or 1
 			roshDmg = (roshan:GetAttackDamage() or 0) * 3 / math.max(0.5, secondsPerAttack)
 		end
-		if bot:GetHealth() <= roshDmg and Fu.GetHP(roshan) > 0.08 then
+		-- Step out with margin to walk away (games 114-115, #317): at exactly 1x the 3s damage Pudge had ~2.5s left
+		-- and died at the pit (game 115 t=2300-2302).
+		local stepOutFactor = 1.75
+		if bot:GetHealth() <= roshDmg * stepOutFactor and Fu.GetHP(roshan) > 0.08 then
 			bot._roshStepOutUntil = DotaTime() + 3
 			pcall(
 				print,
 				string.format(
-					"[SHy-ROSH] t=%.0f %s step-out hp=%d roshDmg3s=%d roshHp=%.2f",
+					"[SHy-ROSH] t=%.0f %s step-out hp=%d roshDmg3s=%d factor=%.2f roshHp=%.2f",
 					DotaTime(),
 					(string.gsub(botName, "npc_dota_hero_", "")),
 					bot:GetHealth(),
 					math.floor(roshDmg),
+					stepOutFactor,
 					Fu.GetHP(roshan)
 				)
 			)
@@ -229,13 +233,8 @@ end
 -- declined: names of allies who did not switch after that, so the call does not wait for them
 -- (a core busy defending or farming used to hold the whole group).
 local ACK_GRACE = 4
--- Allies in Roshan mode this close to the pit count in the commit fit (#12, game 092: the fit used 1800, so a fifth
--- hero 2150-2240 away was left out and the take dropped tank-short).
-local COMMIT_RANGE = 2500
--- A gather nobody has reached yet waits here: outside the 1600 pit ring, still within the 1800 grouped ring, so
--- arriving counts toward the group (game 092 36:16: Puck waited in the pit with grouped=0/5 and 4 enemies alive).
--- Further than 1800 would leave every bot outside the ring and the group would never form.
-local GATHER_OUTSIDE = 1700
+-- The commit fit's range and the gather's wait spot: RoshanRules.COMMIT_RANGE and RoshanRules.GATHER_OUTSIDE (no
+-- top-level locals in a root engine script, cursor review fix A.8).
 -- ackSet: allies who acked inside the grace. A late joiner (decliner whose own mode ended) is
 -- welcome but not waited for: it is neither required nor counted as still walking, so the group
 -- that already gathered does not hold for it (it used to, up to the 40s cap).
@@ -490,31 +489,9 @@ local function RoshanDpsOn(ally)
 	end
 	return states.roshDpsSeen or RoshanRules.FALLBACK_DPS
 end
--- Current move speed, or 300 when the engine gives none (RoshanRules.WalkSeconds).
-local function MoveSpeed(unit)
-	local ok, speed = pcall(function()
-		return unit:GetCurrentMovementSpeed()
-	end)
-	if ok and type(speed) == "number" then
-		return speed
-	end
-	return 0
-end
--- A human hero (IsBot false). A missing IsBot reads as a bot, so a stub or a unit that cannot answer is still counted.
-local function IsHumanUnit(unit)
-	if unit == nil or unit.IsBot == nil then
-		return false
-	end
-	local ok, isBot = pcall(function()
-		return unit:IsBot()
-	end)
-	return ok and isBot == false
-end
--- The human pinged Roshan or said !rosh: HumanOrders.RoshCalled is that order on this bot.
-local function HumanAskedRoshan()
-	local kind = HumanOrders.RoshCalled(bot)
-	return kind == "ping" or kind == "order"
-end
+-- Move speed: ObjectiveTravel.MoveSpeed. A human hero: HumanOrders.IsHumanUnit. The human pinged Roshan or said !rosh:
+-- HumanOrders.TeamRoshCall, the team's order, so every bot agrees whether the human counts (cursor review fix A.4: this
+-- bot's own entry, HumanOrders.RoshCalled, is nil unless it obeyed and is not backing off a danger ping).
 -- Time the group needs: the GatherMinimum-th closest joiner walks to the rally, then the
 -- group kills Roshan. Everyone computes the same number, so the team goes or stays together.
 -- Only heroes that ack or are on the way (RoshanRules.CountsForTake). A human who has not pinged is not on the way.
@@ -523,14 +500,15 @@ local function TakeTimeNeeded(roshanLocation)
 	local etas = {}
 	local dps = {}
 	local players = GetTeamPlayers(GetTeam())
-	local asked = HumanAskedRoshan()
+	local asked = HumanOrders.TeamRoshCall() ~= false
 	for wasRoshanAlive = 1, #players do
 		local ally = GetTeamMember(wasRoshanAlive)
 		if AllyShouldJoin(ally) then
-			local human = IsHumanUnit(ally)
-			local acked = AllyActiveMode(ally) == BOT_MODE_ROSHAN
-			-- A fresh call still asks every bot that can join. A human counts only after a ping or once they are in
-			-- the mode (game 092 36:16: Axe had not pinged, the fit still said n=5), or standing at the pit (#306).
+			local human = HumanOrders.IsHumanUnit(ally)
+			-- A human's active mode is not a join (the same rule as GroupFitAt and RoshanGather, cursor review fix A.6).
+			local acked = not human and AllyActiveMode(ally) == BOT_MODE_ROSHAN
+			-- A fresh call still asks every bot that can join. A human counts only after a ping or standing at the pit
+			-- (#306; game 092 36:16: Axe had not pinged, the fit still said n=5).
 			local coming = RoshanRules.CountsForTake({
 				human = human,
 				pinged = human
@@ -543,6 +521,8 @@ local function TakeTimeNeeded(roshanLocation)
 				-- only made an ally across the map look too slow for every kill window. The call also
 				-- stores the plain walk (distance / move speed): the travel estimate can be a TP, and
 				-- the walk then used the window up (game 092, need=30 left=34, dropped 6s later).
+				-- TakeFitsWindow's walk-long check reads the walk of the GatherMinimum-th member
+				-- (RoshanRules.GatherWalk), not the longest one (cursor review fix A.3).
 				local eta = ObjectiveTravel.Eta(ally, rally)
 				local secondsPerAttack = ally:GetSecondsPerAttack()
 				local hit = (secondsPerAttack ~= nil and secondsPerAttack > 0)
@@ -550,7 +530,10 @@ local function TakeTimeNeeded(roshanLocation)
 					or 0
 				etas[#etas + 1] = {
 					eta = eta,
-					walk = RoshanRules.WalkSeconds(GetUnitToLocationDistance(ally, rally), MoveSpeed(ally)),
+					walk = RoshanRules.WalkSeconds(
+						GetUnitToLocationDistance(ally, rally),
+						ObjectiveTravel.MoveSpeed(ally)
+					),
 					dps = hit,
 					-- Spell damage on Roshan (#12, game 103 fix 6; RoshanRules.SpellDps).
 					spellDps = require(GetScriptDirectory() .. "/lib/systems/roshan_spells").SpellDps(ally),
@@ -612,28 +595,36 @@ local function GroupFitsTake(roshanLocation)
 	})
 	return ok, why, #members
 end
--- The same fit with the allies in Roshan mode within COMMIT_RANGE at the commit (#12, game 069 20:17-21:14: the call
--- fit with five, the commit went with 3/5 and they left one by one, Roshan never under 56%. Game 092: within 1800
--- left out a fifth hero 2150-2240 away, so the tank read 15-16 against a half of 25-29). Returns ok, why, count.
-local function GroupFitAt(roshanLocation)
+-- The same fit with the allies in Roshan mode within RoshanRules.COMMIT_RANGE at the commit (#12, game 069
+-- 20:17-21:14: the call fit with five, the commit went with 3/5 and they left one by one, Roshan never under 56%. Game
+-- 092: within 1800 left out a fifth hero 2150-2240 away, so the tank read 15-16 against a half of 25-29), plus, when
+-- countArrivals, the ones farther out whose walk (distance / 320) + kill + 3 fits the kill window (the gather's own
+-- straggler budget). A windowTight or capped commit goes without the stragglers, so they do not count in its tank fit
+-- (cursor review fix A.2; game 069). Returns ok, why, count.
+local function GroupFitAt(roshanLocation, countArrivals)
 	local members, groupDps, names = {}, 0, {}
 	local spellDps = 0
 	local players = GetTeamPlayers(GetTeam())
-	local asked = HumanAskedRoshan()
+	local asked = HumanOrders.TeamRoshCall() ~= false
 	local left = KillWindow.WindowLeft()
+	local window, killTime = nil, 0
+	if countArrivals and left ~= nil then
+		window = left + KillWindow.TransitGrace(roshanLocation)
+		killTime = select(3, TakeTimeNeeded(roshanLocation))
+	end
 	for i = 1, #players do
 		local ally = GetTeamMember(i)
 		-- A human's mode is not a join (the same rule as the call). A ping counts them, and so does standing at the
 		-- pit (#306, game 095 t=1866: Dark Willow pinged the pit, the ping was refused, and the fit went tank-short
 		-- with the four bots alone, `declined=dark_willow`).
-		local human = IsHumanUnit(ally)
+		local human = HumanOrders.IsHumanUnit(ally)
 		local dist = ally ~= nil and GetUnitToLocationDistance(ally, roshanLocation) or math.huge
 		local joined = human and (asked or dist <= RoshanRules.HUMAN_AT_PIT_RANGE)
 			or (not human and (ally == bot or AllyActiveMode(ally) == BOT_MODE_ROSHAN))
-		-- Already at the pit, or their walk (distance / 320, the gather's own speed) fits the window.
+		-- Already at the pit, or their walk (distance / 320, the gather's own speed) plus the kill fits the window.
 		-- A commit then tanks with the heroes who will arrive, not only the two already standing there.
-		local arrives = left ~= nil and dist / 320 <= left
-		if AllyShouldJoin(ally) and joined and (dist <= COMMIT_RANGE or arrives) then
+		local arrives = window ~= nil and RoshanRules.WalkFitsWindow(dist / 320, killTime, window)
+		if AllyShouldJoin(ally) and joined and (dist <= RoshanRules.COMMIT_RANGE or arrives) then
 			local secondsPerAttack = ally:GetSecondsPerAttack()
 			local hit = (secondsPerAttack ~= nil and secondsPerAttack > 0) and ally:GetAttackDamage() / secondsPerAttack
 				or 0
@@ -751,16 +742,12 @@ local function TakeFitsWindow(roshanLocation)
 	if #members == 0 then
 		return false, "no-members"
 	end
-	-- The slowest counted hero's walk, not the travel estimate (RoshanRules.WalkFitsWindow).
-	local slowest = 0
-	for _, member in ipairs(members) do
-		if (member.walk or 0) > slowest then
-			slowest = member.walk
-		end
-	end
-	-- The gather waits on distance / 320 + kill + 3. The same budget here, so a call the gather
-	-- would still walk is not dropped as walk-long.
-	if window < slowest + kill + 3 then
+	-- The walk of the group the gather goes in with (the GatherMinimum-th shortest walk, RoshanRules.GatherWalk), not
+	-- the travel estimate and not the farthest member's (cursor review fix A.3: one far ally who would TP vetoed it).
+	-- The gather waits on distance / 320 + kill + 3: the same budget here (RoshanRules.WalkFitsWindow), so a call the
+	-- gather would still walk is not dropped as walk-long.
+	local slowest = RoshanRules.GatherWalk(members, GatherMinimum())
+	if not RoshanRules.WalkFitsWindow(slowest, kill, window) then
 		return false, string.format("walk-long(walk=%.0f kill=%.0f left=%.0f n=%d)", slowest, kill, window, #members)
 	end
 	if need + 3 > window then
@@ -1321,7 +1308,11 @@ function Think()
 				"think-hold why=%s last=%s left=%.0f",
 				commitFitHold and "commit-fit" or (dropped and "dropped" or "desire0"),
 				tostring(bot._roshWhy),
-				(commitFitHold and bot._roshCommitFitHold or bot._roshNoAckUntil or now) - now
+				-- Seconds left of the hold that runs; 0 for desire0 (no hold: cursor review fix A.7).
+				math.max(
+					0,
+					commitFitHold and bot._roshCommitFitHold - now or (dropped and bot._roshNoAckUntil - now) or 0
+				)
 			)
 		end
 		-- Out of the pit once, to a fixed spot, then stand (#306, game 095 31:11: a 400-unit step from the bot's own
@@ -1487,17 +1478,37 @@ function Think()
 		and not (bot._roshCommitUntil ~= nil and now < bot._roshCommitUntil)
 		and not Fu.HasEnoughDPSForRoshan(coming)
 	then
+		-- One drop line per call, and one answer to a human's order. Under a human's ping the think-hold above is
+		-- skipped, so the line printed every think: game 112 t=1579-1609 printed `drop why=weak-group` 200 times
+		-- (12/s) and never answered the human who pinged Roshan at t=1575. The key is the gather, as for the
+		-- commit-fit drop below.
+		local weakKey = bot._roshGatherAt or now
+		if bot._roshDropKey ~= weakKey then
+			bot._roshDropKey = weakKey
+			RoshLog(
+				"drop why=weak-group coming=%d declined=%s",
+				#coming,
+				#declined > 0 and table.concat(declined, ",") or "-"
+			)
+			-- A call the team cannot do ends with an answer, as a failed commit-fit does. The first bot to answer
+			-- ends the team order, so the others read it gone and stay quiet.
+			if humanOrder and HumanOrders.RoshCalled(bot) then
+				pcall(HumanOrders.EndOrder, "too-weak")
+				if bot._roshTooWeakKey ~= weakKey then
+					bot._roshTooWeakKey = weakKey
+					pcall(function()
+						bot:ActionImmediate_Chat(HumanOrders.Line("too-weak-roshan"), false)
+					end)
+					RoshLog("too-weak why=weak-group")
+				end
+			end
+		end
 		bot._roshNoAckUntil = now + 30
 		require(GetScriptDirectory() .. "/lib/systems/roshan_window").NoteTeamDrop(
 			GetTeam(),
 			"weak-group",
 			(string.gsub(botName, "npc_dota_hero_", "")),
 			30
-		)
-		RoshLog(
-			"drop why=weak-group coming=%d declined=%s",
-			#coming,
-			#declined > 0 and table.concat(declined, ",") or "-"
 		)
 		bot:Action_MoveToLocation(Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 400))
 		return
@@ -1523,15 +1534,16 @@ function Think()
 	if othersWalking and grouped >= minimum and left ~= nil then
 		local _, _, killTime = TakeTimeNeeded(roshanLocation)
 		local window = left + KillWindow.TransitGrace(roshanLocation)
-		windowTight = window < pending / 320 + killTime + 3
+		windowTight = not RoshanRules.WalkFitsWindow(pending / 320, killTime, window)
 	end
 	local capped = elapsed >= 40 and grouped >= math.min(minimumCap, math.max(required, 1))
 	-- The group at the pit has to tank Roshan to half HP (GroupFitAt). A failed fit drops the call once
-	-- per gather. The old commit-wait (pending beyond COMMIT_RANGE, and not a tight window, and not the
+	-- per gather. The old commit-wait (pending beyond RoshanRules.COMMIT_RANGE, and not a tight window, and not the
 	-- 40s cap) could not run: full and arrived already mean nobody is that far.
 	local commitFit = finishing and "finishing" or "-"
 	if safe and not committed and not finishing and (full or arrived or windowTight or capped) then
-		local fitOk, fitWhy, atPit = GroupFitAt(roshanLocation)
+		-- Stragglers count only when the gather waits for them (not windowTight, not capped: cursor review fix A.2).
+		local fitOk, fitWhy, atPit = GroupFitAt(roshanLocation, not windowTight and not capped)
 		commitFit = fitWhy
 		local dropWhy, dropKind = "commit-fit " .. tostring(fitWhy), "commit-fit"
 		-- No commit whose kill would still run at the pit change (RoshanRules.PitSwitchBlocks, #12 game 105 fix A.1: the
@@ -1689,7 +1701,7 @@ function Think()
 		-- walks it into the pit. Wait outside until the minimum group is there.
 		local waitAt = rally
 		if grouped < minimum then
-			waitAt = Fu.AdjustLocationWithOffsetTowardsFountain(roshanLocation, GATHER_OUTSIDE)
+			waitAt = Fu.AdjustLocationWithOffsetTowardsFountain(roshanLocation, RoshanRules.GATHER_OUTSIDE)
 			if now >= (bot._roshOutLogAt or -999) then
 				bot._roshOutLogAt = now + 5
 				RoshLog(

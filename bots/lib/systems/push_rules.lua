@@ -237,6 +237,32 @@ function PushRules.FewerThanAliveCount(ancientOpen, ahead, enemiesAlive, enemies
 	return enemiesAlive or 5
 end
 
+-- Range from their Ancient inside which the fewer-than-alive cap applies (push.lua, LockDesire's s.nearAncient).
+PushRules.FEWER_THAN_ALIVE_RANGE = 6000
+-- How long a refused join stays refused, so a lane front moving around the range does not flip it (#165).
+PushRules.JOIN_CAP_BLOCK_SECONDS = 5
+
+-- Whether a joiner of an all-alive push (FiveAliveCap) is refused the join desire because the fewer-than-alive cap
+-- would cut it to 0.4 where the push sends it (#165, game 110 38:44-39:10: Earth Spirit, Sniper and Death Prophet,
+-- 4 alive against 5, were lifted to 0.70 outside 6000 of the Dire Ancient and capped to 0.40 inside it; farm at 0.50
+-- sat between and walked them back out, 23-25 mode changes in 10 s each). One verdict for both: the largest group
+-- the join can bring (its joiners, or the allies already near if more) is compared with the cap's count.
+--   s.tier: next target on the lane (the joiner's fewer-than-alive cap starts at 3)
+--   s.botToAncient / s.frontToAncient: distance from the bot / the lane front to their Ancient (nil: unknown, far)
+--   s.joiners: how many bots the join lets in (FiveAliveCap); s.alliesNear: allies near the bot, itself included
+--   s.enemiesAlive, s.enemiesNear, s.ancientOpen, s.ahead: as for FewerThanAliveCount
+-- Returns blocked, group, need.
+function PushRules.JoinBlockedByFewerThanAlive(s)
+	local range = PushRules.FEWER_THAN_ALIVE_RANGE
+	local group = math.max(s.joiners or 0, s.alliesNear or 1)
+	local need = PushRules.FewerThanAliveCount(s.ancientOpen, s.ahead, s.enemiesAlive, s.enemiesNear)
+	if (s.tier or 1) < 3 then
+		return false, group, need
+	end
+	local near = (s.botToAncient or math.huge) < range or (s.frontToAncient or math.huge) < range
+	return near and group < need, group, need
+end
+
 -- HP under which a bot's push is capped at 0.25: 50%, or 30% with every enemy dead (the wipe push's own floor).
 function PushRules.OwnHpCapBelow(wipe)
 	return wipe and 0.3 or 0.5
@@ -330,6 +356,118 @@ function PushRules.T4WindowAllows(name, hpRatio)
 		return true
 	end
 	return string.find(name, "rax", 1, true) ~= nil and (hpRatio or 1) < 1
+end
+
+-- The T4 window's route (#12, live game on build 56070de, 32:57-33:45): after the Dire top T3 fell the window went to
+-- mid (`window-lane lane=2 ... target=badguys_tower3_mid`), base-first made its target a T4, and all five Radiant
+-- bots walked up mid past the full-HP mid T3 (`finish-tower-skip why=t4-window tower=badguys_tower3_mid towerHp=2378
+-- dist=229-796`) to hit the T4s under it; Earth Spirit and Dark Willow died. Now the T4 window runs on a lane whose T3
+-- is down, approaching the T4 from that T3's spot, and no push step goes inside a live T3's reach +
+-- T4_ROUTE_MARGIN. T3_REACH: the tower's attack range when it cannot be read (npc_units "npc_dota_badguys_tower3_*"
+-- AttackRange 700; unverified for this patch).
+PushRules.T4_ROUTE_MARGIN = 200
+PushRules.T3_REACH = 700
+-- The enemy T3s' spots when a fallen one was never seen standing (bots/lib/data/site.lua's tower fall spots), per
+-- enemy team: [2] Radiant's, [3] Dire's; lanes 1 top, 2 mid, 3 bot.
+PushRules.T3_FALLBACK_SPOTS = {
+	[2] = { { x = -6600, y = -3072 }, { x = -4314, y = -3887 }, { x = -3586, y = -6131 } },
+	[3] = { { x = 3087, y = 5690 }, { x = 4024, y = 3445 }, { x = 6354, y = 2606 } },
+}
+-- The first live T3 ({ x =, y =, reach = }) whose reach + margin covers (x, y), else nil.
+function PushRules.InTowerReach(x, y, towers, margin)
+	for _, tower in ipairs(towers or {}) do
+		local reach = (tower.reach or PushRules.T3_REACH) + (margin or 0)
+		if (tower.x - x) ^ 2 + (tower.y - y) ^ 2 <= reach * reach then
+			return tower
+		end
+	end
+	return nil
+end
+-- Is the walk from a lane's T3 spot (fromX, fromY) to the T4 (t4X, t4Y) clear of every live T3's reach + margin?
+-- Returns clear, the T3 that covers it (nil when clear).
+function PushRules.T4ApproachClear(fromX, fromY, t4X, t4Y, liveT3s, margin)
+	for _, tower in ipairs(liveT3s or {}) do
+		local reach = (tower.reach or PushRules.T3_REACH) + (margin or 0)
+		if PushRules.PointToSegment(tower.x, tower.y, fromX, fromY, t4X, t4Y) < reach then
+			return false, tower
+		end
+	end
+	return true, nil
+end
+-- The lane a T4 window runs on. s.lane: the window's lane; s.lanes[1..3]: { t3Down = bool, spot = { x =, y = } (the
+-- T3's spot), dist = the bot's distance to that spot (optional) }; s.t4: { x =, y = } (the T4 to take); s.liveT3s:
+-- { { x =, y =, reach = } } (the standing enemy T3s); s.margin (default T4_ROUTE_MARGIN).
+-- Candidates: lanes whose T3 is down, the window's own lane first, then the nearest. The first whose walk from its T3
+-- spot to the T4 is clear of the live T3s (PushRules.T4ApproachClear) wins: why "ok" (the window's lane) or
+-- "broken-lane" (another lane). None clear: the first candidate with why "barracks" (its barracks first, not the T4).
+-- No lane with its T3 down: nil, "live-t3" (no T4 window: a T4 is not attackable before a T3 falls anyway).
+-- Returns lane, why.
+function PushRules.T4WindowRoute(s)
+	local candidates = {}
+	local lanes = s.lanes or {}
+	if lanes[s.lane] ~= nil and lanes[s.lane].t3Down then
+		candidates[1] = s.lane
+	end
+	local others = {}
+	for lane = 1, 3 do
+		if lane ~= s.lane and lanes[lane] ~= nil and lanes[lane].t3Down then
+			others[#others + 1] = lane
+		end
+	end
+	table.sort(others, function(a, b)
+		return (lanes[a].dist or math.huge) < (lanes[b].dist or math.huge)
+	end)
+	for _, lane in ipairs(others) do
+		candidates[#candidates + 1] = lane
+	end
+	if #candidates == 0 then
+		return nil, "live-t3"
+	end
+	local margin = s.margin or PushRules.T4_ROUTE_MARGIN
+	for _, lane in ipairs(candidates) do
+		local spot = lanes[lane].spot
+		if
+			spot ~= nil
+			and s.t4 ~= nil
+			and PushRules.T4ApproachClear(spot.x, spot.y, s.t4.x, s.t4.y, s.liveT3s, margin)
+		then
+			return lane, lane == s.lane and "ok" or "broken-lane"
+		end
+	end
+	return candidates[1], "barracks"
+end
+-- The T4 window ends for every pusher (live game 56070de fix): base-first's last check said it does not fit (why short,
+-- no-window or unmeasured; "raw" is an unknown read and flickers, game 102 t=1574), or the route found no lane with its
+-- T3 down. baseFirst: { fits =, why = } or nil (no base-first in the build, or no fresh check). Returns why or nil.
+PushRules.T4_END_HOLD = 10
+PushRules.T4_BASE_FIRST_FRESH = 2
+PushRules.T4_PULL_SECONDS = 8
+PushRules.T4_PULL_ARRIVED = 400
+function PushRules.T4WindowEnd(baseFirst, routeWhy)
+	if routeWhy == "live-t3" then
+		return "live-t3"
+	end
+	if baseFirst ~= nil and baseFirst.fits == false and baseFirst.why ~= "raw" then
+		return baseFirst.why or "short"
+	end
+	return nil
+end
+-- After the T4 window ended (T4WindowEnd): does this pusher pull out to the route lane's T3 spot? While the end is
+-- younger than T4_PULL_SECONDS, the bot is more than T4_PULL_ARRIVED from the spot and deeper than it (closer to the
+-- nearest T4 than the spot is). s: age, toSpot, toT4, spotToT4. Returns bool.
+function PushRules.T4PullOut(s)
+	return (s.age or math.huge) <= PushRules.T4_PULL_SECONDS
+		and (s.toSpot or 0) > PushRules.T4_PULL_ARRIVED
+		and (s.toT4 or math.huge) < (s.spotToT4 or 0)
+end
+-- The point `distance` from (tx, ty) toward (fx, fy) (the approach to a T4 from the route lane's T3 spot).
+function PushRules.PointToward(tx, ty, fx, fy, distance)
+	local dx, dy = fx - tx, fy - ty
+	local length = math.sqrt(dx * dx + dy * dy)
+	if length < 1 then
+		return tx, ty
+	end
+	return tx + dx / length * distance, ty + dy / length * distance
 end
 
 -- The fort window (#12, game 102 t=1827: `window-lane ... target=badguys_fort`, and in the same second every pusher went
@@ -579,6 +717,52 @@ function PushRules.GlyphSlotAngle(slot)
 	return (index - 3) * PushRules.GLYPH_SLOT_STEP
 end
 
+-- The preferred first spot of team slot `slot` on a Glyph wait's edge (cursor review fix A.1): the lane axis (bx, by:
+-- the unit vector tower -> our side, never turned) turned by PushRules.GlyphSlotAngle, `radius` from the tower (tx,
+-- ty). Only the spot is turned: the arc, the exits and the back-step keep the lane axis, so no slot's arc reaches past
+-- GLYPH_EDGE_ARC off the lane (c489a972 turned the axis itself: slots 1 and 5 got arc ends ~1.6 rad off the lane and a
+-- "straight back along the lane" exit 0.8 rad off it, into the trees beside the lane, the games 089/091 failure).
+-- x, y: the bot. nil when the straight walk there passes within minDist of the tower (a chord across the arc dips
+-- back into the reach: the exit branch would then pull the bot out again). Returns x, y or nil.
+function PushRules.GlyphSlotGoal(tx, ty, x, y, bx, by, slot, radius, minDist)
+	local angle = PushRules.GlyphSlotAngle(slot)
+	local cosine, sine = math.cos(angle), math.sin(angle)
+	local dx, dy = bx * cosine - by * sine, bx * sine + by * cosine
+	local gx, gy = tx + dx * radius, ty + dy * radius
+	if PushRules.PointToSegment(tx, ty, x, y, gx, gy) < (minDist or 0) then
+		return nil
+	end
+	return gx, gy
+end
+
+-- The walk to the slot's spot goes along the edge in steps of at most GLYPH_SLOT_MAX_STEP radians: a straight walk
+-- from the lane exit (about reach + 50, on the lane) to a slot 0.4-0.8 rad away cuts back into the reach (at a reach
+-- of 868 and an edge of 968, a 0.4 rad chord from 920 comes within 917 of the tower), and the exit branch would pull
+-- the bot out again. A 0.3 rad step from reach + 50 stays about 918 out.
+PushRules.GLYPH_SLOT_MAX_STEP = 0.3
+PushRules.GLYPH_SLOT_DONE = 0.05
+-- The bot's angle off the lane axis (bx, by), radians, + toward the slots 4-5 side.
+function PushRules.GlyphBearing(tx, ty, x, y, bx, by)
+	local ux, uy = x - tx, y - ty
+	if ux * ux + uy * uy < 1 then
+		return 0
+	end
+	return math.atan2(bx * uy - by * ux, bx * ux + by * uy)
+end
+-- The next step toward the slot's spot: a point on the edge (`radius` from the tower) at most GLYPH_SLOT_MAX_STEP from
+-- the bot's bearing toward the slot's angle, inside the arc (GLYPH_EDGE_ARC). Returns x, y, done (the bot's bearing is
+-- within GLYPH_SLOT_DONE of the slot's angle) and the radians left.
+function PushRules.GlyphSlotStep(tx, ty, x, y, bx, by, slot, radius)
+	local bearing = PushRules.GlyphBearing(tx, ty, x, y, bx, by)
+	local left = PushRules.GlyphSlotAngle(slot) - bearing
+	local maxStep = PushRules.GLYPH_SLOT_MAX_STEP
+	local angle = bearing + math.max(-maxStep, math.min(maxStep, left))
+	angle = math.max(-PushRules.GLYPH_EDGE_ARC, math.min(PushRules.GLYPH_EDGE_ARC, angle))
+	local cosine, sine = math.cos(angle), math.sin(angle)
+	local dx, dy = bx * cosine - by * sine, bx * sine + by * cosine
+	return tx + dx * radius, ty + dy * radius, math.abs(left) <= PushRules.GLYPH_SLOT_DONE, math.abs(left)
+end
+
 -- PushThink's walk to the lane front (#12, game 071 47:20-47:41): a bot 2000+ from its lane's front walks there,
 -- unless a hero hit it in the last 3s, or the lane has none of its own buildings left (s.laneTier 4: T3 and both
 -- barracks down) and a target building was found (another lane's barracks or the T4s): then the bot stays on that
@@ -779,6 +963,56 @@ PushRules.FINISH_BEHIND_STRONG_LEAD = 3000
 function PushRules.FinishArmHgBlocked(s)
 	return (s.tier or 0) >= 3 and s.allEnemiesAlive == true and (s.coming or 0) >= (s.allies or 0) - 1
 end
+-- The last hit on a nearly dead tower outweighs a drop for the enemies' damage or a stronger team (#12, game 119
+-- t=2195-2202: all five Radiant bots waited out the Glyph on Dire's second T4 at 10 HP, and at t=2199-2202 every one
+-- dropped `finish-drop why=outdamaged ... towerHp=10 coming=3-4 enemyDmg5s=1624-3678`, then a 5s drop-out and a 5s
+-- finish block; the Glyph ended at about t=2202 and nobody hit the tower until t=2213).
+-- The window our hits must kill it in (FINISH_LAST_HIT_SECONDS, counted from the Glyph's end on a Glyphed tower) and
+-- the most Glyph seconds left for it to count (FINISH_LAST_HIT_GLYPH_LEFT). Choices from the plan ("~1.5s", "~2s"),
+-- not game data.
+PushRules.FINISH_LAST_HIT_SECONDS = 1.5
+PushRules.FINISH_LAST_HIT_GLYPH_LEFT = 2
+-- The override is read again every think with a fresh window, so it could hold a bot whose hits never land while the
+-- enemies wear it down. It expires FINISH_LAST_HIT_SLACK seconds after the window it first fired for (glyphLeft + the
+-- window at that moment; the caller stamps it and passes s.lastHitExpired). A choice.
+PushRules.FINISH_LAST_HIT_SLACK = 0.5
+-- How many attacks one hero lands in [startAt, startAt + window]: it walks in for `travel` seconds (it may walk while
+-- the Glyph is up), then each attack lands `windup` (+ `flight` for a projectile) after it starts, one every `spa`.
+function PushRules.HitsInWindow(startAt, window, travel, windup, spa, flight)
+	local endAt = (startAt or 0) + (window or 0)
+	local firstLand = math.max(startAt or 0, travel or 0) + (windup or 0) + (flight or 0)
+	if firstLand > endAt then
+		return 0
+	end
+	return 1 + math.floor((endAt - firstLand) / math.max(0.1, spa or 1.7))
+end
+-- s: towerHp, ourHits (the damage our heroes' attacks land on the tower within the window), glyphLeft (seconds of
+-- Glyph left, 0: none), health (this bot's HP), enemyDamage5s and towerDamage5s (on this bot, over 5s). Returns true
+-- and "last-hit" when our hits kill the tower in the window and this bot outlives it (the enemies' and the tower's
+-- damage over glyphLeft + the window stays under its HP); else false and why: no-data | expired | glyph-long | short
+-- | dies. s.lastHitExpired: this hold's override ran past its first window (FINISH_LAST_HIT_SLACK).
+function PushRules.FinishLastHit(s)
+	if s.ourHits == nil or s.health == nil or (s.towerHp or 0) <= 0 then
+		return false, "no-data"
+	end
+	if s.lastHitExpired then
+		return false, "expired"
+	end
+	local glyphLeft = s.glyphLeft or 0
+	if glyphLeft > PushRules.FINISH_LAST_HIT_GLYPH_LEFT then
+		return false, "glyph-long"
+	end
+	if s.ourHits < s.towerHp then
+		return false, "short"
+	end
+	local horizon = glyphLeft + PushRules.FINISH_LAST_HIT_SECONDS
+	if ((s.enemyDamage5s or 0) + (s.towerDamage5s or 0)) * horizon / 5 >= s.health then
+		return false, "dies"
+	end
+	return true, "last-hit"
+end
+-- Returns keep, why and, when the last hit (PushRules.FinishLastHit) kept a hold that would have dropped, the reason
+-- it overrode ("stronger", "behind" or "outdamaged"); then why is "last-hit". s.ourHits nil: never overridden.
 function PushRules.FinishHold(s)
 	if not s.towerAlive then
 		return false, "fell"
@@ -808,8 +1042,15 @@ function PushRules.FinishHold(s)
 	-- t=1250-1253 Dire, allies=5, coming=2-3, nwLead=180-380, then TA, Zeus and Spirit Breaker died at 20:50-21:05).
 	-- Now two or more coming with our lead under FINISH_STRONGER_LEAD is "stronger", whatever our count.
 	local coming = s.enemiesComing or 0
+	-- The last hit (PushRules.FinishLastHit, game 119 fix V) skips the stronger / behind / outdamaged drops below;
+	-- `overrode` keeps the first one it skipped. The other drops still apply.
+	local lastHit = PushRules.FinishLastHit(s)
+	local overrode = nil
 	if coming >= 2 and s.nwLead ~= nil and s.nwLead < PushRules.FINISH_STRONGER_LEAD then
-		return false, "stronger"
+		if not lastHit then
+			return false, "stronger"
+		end
+		overrode = overrode or "stronger"
 	end
 	-- The behind-stop gate (we are behind with every enemy alive) is not lifted while we are behind in net worth and
 	-- the enemy likely holds the Aegis or is FINISH_BEHIND_STRONG_LEAD ahead (game 107 fix A.1, 24:00-24:05:
@@ -822,7 +1063,10 @@ function PushRules.FinishHold(s)
 			local towerHp = s.towerHp or 0
 			local low = (s.towerHpRatio or 1) < PushRules.FINISH_REAL_HP
 			if not low and not (s.real5s ~= nil and towerHp > 0 and s.real5s >= towerHp) then
-				return false, "behind"
+				if not lastHit then
+					return false, "behind"
+				end
+				overrode = overrode or "behind"
 			end
 		end
 	end
@@ -833,7 +1077,10 @@ function PushRules.FinishHold(s)
 	if s.focused and s.enemyDamage5s ~= nil and s.health ~= nil then
 		local burst = (s.enemyDamage5s + (s.towerDamage5s or 0)) * PushRules.FINISH_FOCUS_SECONDS / 5
 		if burst >= s.health then
-			return false, "outdamaged"
+			if not lastHit then
+				return false, "outdamaged"
+			end
+			overrode = overrode or "outdamaged"
 		end
 	end
 	-- s.enemyDamage5s: the enemies' estimated damage on this bot in 5s; s.health: its HP. They kill it first: "outdamaged".
@@ -844,7 +1091,10 @@ function PushRules.FinishHold(s)
 	if s.enemyDamage5s ~= nil and s.health ~= nil and s.enemyDamage5s >= s.health then
 		local notAhead = s.nwLead == nil or s.nwLead <= 0 or coming >= (s.allies or 0)
 		if notAhead or s.enemyDamage5s / math.max(1, s.allies or 0) >= s.health then
-			return false, "outdamaged"
+			if not lastHit then
+				return false, "outdamaged"
+			end
+			overrode = overrode or "outdamaged"
 		end
 	end
 	if (s.hp or 1) < 0.3 then
@@ -856,6 +1106,9 @@ function PushRules.FinishHold(s)
 		return false, "tanking"
 	end
 	if s.glyphed then
+		if overrode then
+			return true, "last-hit", overrode
+		end
 		return true, "glyph"
 	end
 	if (s.damage5s or 0) < (s.towerHp or 0) then
@@ -863,6 +1116,9 @@ function PushRules.FinishHold(s)
 	end
 	if (s.age or 0) > 15 then
 		return false, "timeout"
+	end
+	if overrode then
+		return true, "last-hit", overrode
 	end
 	return true, "ok"
 end
@@ -1331,6 +1587,10 @@ end
 -- Game 109 fix: 34 STUCK near gather-act (need <15). gather-spot-end why=timeout with creeps=2-7 (ES t=993 creeps=4)
 -- returned false while the wave was still near; same think PushThink hit-unit then approach-target under the tower.
 -- No timeout into a living wave: while creepsNearSpot > 0 the spot keeps holding; wave-left ends it when they leave.
+-- Game 111 fix: 43 STUCK near gather-act (36 pacing path>=2*moved; need <15 / <6). After gather-spot-end why=wave-left
+-- the block let PushThink resume (act=nil → return false) and thrash approach-target / hit-target / tower-step-out
+-- under the tower (ES/Viper t=999-1005, DW t=1519-1522). While GATHER_SPOT_BLOCK runs near a tower or still pressed,
+-- push.lua keeps standing at the last spot (GatherBlockHold) instead of releasing into that thrash.
 PushRules.GATHER_SPOT_RENEW = 3
 PushRules.GATHER_SPOT_MAX = 6
 PushRules.GATHER_SPOT_BLOCK = 5
@@ -1340,6 +1600,11 @@ PushRules.GATHER_SPOT_MIN = 2.5
 -- which steps out whatever the block (push.lua still reuses the last spot during the block).
 function PushRules.GatherSpotBlocks(why)
 	return why ~= "tower" and why ~= "low"
+end
+-- During GATHER_SPOT_BLOCK, stand at the last spot (game 111) when still pressed or an enemy tower is near.
+-- Open ground with no tower and no creeps: the push's usual step may run. s: attackers, nearTower.
+function PushRules.GatherBlockHold(s)
+	return (s.attackers or 0) > 0 or s.nearTower == true
 end
 function PushRules.GatherSpotHold(s)
 	-- Still pressed: the wave has not left (game 108: wave-left at 1.1s while attackers came from recent damage).

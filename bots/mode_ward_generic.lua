@@ -297,6 +297,10 @@ function GetDesire()
 		end
 		return BOT_MODE_DESIRE_NONE
 	end
+	-- Right after a stack aborted for the lane core (#229, game 103: Zeus warded 3685 away instead): back to the lane.
+	if Stack.AbortHold(bot) then
+		return BOT_MODE_DESIRE_NONE
+	end
 	-- A running stack (#229) keeps the mode; otherwise a stack may start when there is no ward to plant.
 	if Stack.IsActive(bot) then
 		return Stack.Desire(bot, false)
