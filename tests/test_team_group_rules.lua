@@ -359,33 +359,37 @@ T.test("big push: two grouped never go in against four, on stronger or committed
 	T.eq(floor, nil, "three enemies: no floor")
 end)
 
-T.test(
-	"fog: a bot with no other of ours there counts the enemies that could reach the tower (games 114-115)",
-	function()
-		local R = rules()
-		T.eq(R.LaneEnemies(2, 4, 0), 4, "alone: two in sight, four could be there")
-		T.eq(R.LaneEnemies(2, 4, 1), 2, "another of ours there: only the heroes in sight")
-		T.eq(R.LaneEnemies(3, 1, 0), 3, "the heroes in sight when more")
-		T.eq(R.LaneEnemies(1, nil, 0), 1, "no fog count")
-		-- Alone with two in sight and four in the fog: the far hold, not the old two-hero rules.
-		local action, why = decide(R, { enemies = R.LaneEnemies(2, 4, 0), present = 1, grouped = 1 })
-		T.eq(action, "hold")
-		T.eq(why, "far-hold")
-		-- Game 114 t=1513: Spirit Breaker alone, no hero in sight, danger=3 at the wave: the guard is on.
-		T.eq(R.FogGuard(0, 3), true, "alone, three could come")
-		T.eq(R.FogGuard(0, 2), false, "two could come")
-		T.eq(R.FogGuard(1, 5), false, "another of ours there")
-		-- Creeps: at most FOG_CREEP_FRONT in front of the tower (distances to our fountain).
-		T.eq(R.FogCreepOk(5000, 5100), true, "behind the tower")
-		T.eq(R.FogCreepOk(5100 + R.FOG_CREEP_FRONT, 5100), true, "at the tower's front")
-		T.eq(R.FogCreepOk(5100 + R.FOG_CREEP_FRONT + 1, 5100), false, "further in front")
-		T.eq(R.FogCreepOk(nil, 5100), false, "unknown")
-	end
-)
+T.test("fog: a lone bot counts the enemies that could reach the tower (games 114-115)", function()
+	local R = rules()
+	T.eq(R.Lone(0, 1), true, "nobody else at the tower, nobody grouped")
+	T.eq(R.Lone(1, 1), false, "another of ours at the tower")
+	-- Game 115 t=1298: a group walking in reads present=0 grouped=4: not alone.
+	T.eq(R.Lone(0, 4), false, "a group walking in")
+	T.eq(R.Lone(0, nil), true, "no grouped count: the bot alone")
+	T.eq(R.LaneEnemies(2, 4, true), 4, "alone: two in sight, four could be there")
+	T.eq(R.LaneEnemies(2, 4, false), 2, "not alone: only the heroes in sight")
+	T.eq(R.LaneEnemies(3, 1, true), 3, "the heroes in sight when more")
+	T.eq(R.LaneEnemies(1, nil, true), 1, "no fog count")
+	T.ok(R.FOG_COUNT_SEEN <= R.FOG_SEEN, "the count that turns a fight into a hold has the shorter bound")
+	-- Alone with two in sight and four in the fog: the far hold, not the old two-hero rules.
+	local action, why = decide(R, { enemies = R.LaneEnemies(2, 4, true), present = 1, grouped = 1 })
+	T.eq(action, "hold")
+	T.eq(why, "far-hold")
+	-- Game 114 t=1509-1513: Spirit Breaker alone, no hero in sight, danger=3 missing=0 at the wave: the guard is on.
+	T.eq(R.FogGuard(true, 3), true, "alone, three could come")
+	T.eq(R.FogGuard(true, 2), false, "two could come")
+	T.eq(R.FogGuard(false, 5), false, "not alone")
+	-- Creeps: at most FOG_CREEP_FRONT in front of the tower (distances to our fountain).
+	T.eq(R.FogCreepOk(5000, 5100), true, "behind the tower")
+	T.eq(R.FogCreepOk(5100 + R.FOG_CREEP_FRONT, 5100), true, "at the tower's front")
+	T.eq(R.FogCreepOk(5100 + R.FOG_CREEP_FRONT + 1, 5100), false, "further in front")
+	T.eq(R.FogCreepOk(nil, 5100), false, "unknown")
+end)
 
 T.test("defend.lua uses the fog guard and logs it", function()
 	local src = T.read("bots/lib/systems/defend.lua")
-	T.ok(string.find(src, "TeamGroup.FogGuard(othersPresent, fog)", 1, true) ~= nil, "fog guard in the creep step")
+	T.ok(string.find(src, "Fu.TeamGroup.Lone(othersPresent, grouped)", 1, true) ~= nil, "lone check")
+	T.ok(string.find(src, "Fu.TeamGroup.FogGuard(lone, fog)", 1, true) ~= nil, "fog guard in the creep step")
 	T.ok(string.find(src, 'TeamGroup.Log(bot, "fog", act', 1, true) ~= nil, "lane-fog log")
-	T.ok(string.find(src, "Fu.TeamGroup.LaneEnemies(#enemies, fog, othersPresent)", 1, true) ~= nil, "fog count")
+	T.ok(string.find(src, "Fu.TeamGroup.LaneEnemies(#enemies, fog, lone)", 1, true) ~= nil, "fog count")
 end)

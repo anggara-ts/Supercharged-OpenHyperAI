@@ -69,16 +69,19 @@ TeamGroupRules.LOG_SECONDS = 5
 -- the "tower-falling" ones (48 two short, no death) keep their rules. Map-scale choices, not game data.
 TeamGroupRules.BIG_PUSH_ENEMIES = 4
 TeamGroupRules.BIG_PUSH_MIN_GROUPED = 3
--- The fog guard for a bot with no other of ours at the tower (games 114-115: game 114 t=1513 Spirit Breaker answered a
--- defend ping alone, walked to the wave in front of the mid T2 with no enemy hero in sight, four came out of the fog at
--- t=1516 and he died at t=1520; the farm had read danger=3 at that wave at t=1509). FOG_ENEMIES or more enemies seen in
--- the last FOG_SEEN seconds could reach the tower soon (danger_map_rules.lua Danger, its radius and look-ahead):
---   * no enemy hero in sight: clear the wave only from behind the tower, from creeps no more than FOG_CREEP_FRONT in
---     front of it (the melee creeps that hit the tower); the tower takes the rest;
---   * one or two in sight: the group rules count the fog too, so the bot holds behind the tower as against a grouped
---     push, instead of the old lane rules' fight.
+-- The fog guard for a lone bot: no other of ours at the tower and none grouped with it (Lone; games 114-115: game 114
+-- t=1513 Spirit Breaker answered a defend ping alone, walked to the wave in front of the mid T2 with no enemy hero in
+-- sight, four came out of the fog at t=1516 and he died at t=1520; the farm had read danger=3 missing=0 at that wave at
+-- t=1509). The fog count is the enemies seen in the last N seconds that could reach the tower soon
+-- (danger_map_rules.lua Danger, its radius and look-ahead):
+--   * no enemy hero in sight, FOG_ENEMIES or more seen in the last FOG_SEEN seconds (not missing: the danger map's
+--     MISSING_AFTER): clear the wave only from behind the tower, from creeps no more than FOG_CREEP_FRONT in front of it
+--     (the melee creeps that hit the tower); the tower takes the rest;
+--   * one or two in sight: the group rules count the ones seen in the last FOG_COUNT_SEEN seconds too (a shorter bound:
+--     it turns a fight into a hold), so the bot holds behind the tower as against a grouped push.
 TeamGroupRules.FOG_ENEMIES = 3
-TeamGroupRules.FOG_SEEN = 8
+TeamGroupRules.FOG_SEEN = 10
+TeamGroupRules.FOG_COUNT_SEEN = 5
 TeamGroupRules.FOG_CREEP_FRONT = 150
 
 -- Is a unit at dist from the point present? A bot is present within radius; a human only within PRESENT_RADIUS too.
@@ -186,19 +189,24 @@ function TeamGroupRules.LaneDecision(s)
 	return "hold", "waiting-for-group", need, floor
 end
 
--- The enemy count the lane rules use: the heroes in sight, or for a bot with no other of ours at the tower the fog
--- count (FOG_ENEMIES: enemies seen in the last FOG_SEEN seconds that could reach the tower) when it is higher.
-function TeamGroupRules.LaneEnemies(visible, fog, othersPresent)
-	if (othersPresent or 0) == 0 and (fog or 0) > (visible or 0) then
+-- Is the bot alone? No other of ours at the tower (othersPresent) and none grouped with it (grouped counts the bot):
+-- a group walking in reads present=0 grouped=4 (game 115 t=1298) and is not alone.
+function TeamGroupRules.Lone(othersPresent, grouped)
+	return (othersPresent or 0) == 0 and (grouped or 1) <= 1
+end
+
+-- The enemy count the lane rules use: the heroes in sight, or for a lone bot the fog count (enemies seen in the last
+-- FOG_COUNT_SEEN seconds that could reach the tower) when it is higher.
+function TeamGroupRules.LaneEnemies(visible, fog, lone)
+	if lone and (fog or 0) > (visible or 0) then
 		return fog
 	end
 	return visible or 0
 end
 
--- The fog guard (no enemy hero in sight at the tower): on for a bot with no other of ours there while FOG_ENEMIES or
--- more could reach it.
-function TeamGroupRules.FogGuard(othersPresent, fog)
-	return (othersPresent or 0) == 0 and (fog or 0) >= TeamGroupRules.FOG_ENEMIES
+-- The fog guard (no enemy hero in sight at the tower): on for a lone bot while FOG_ENEMIES or more could reach it.
+function TeamGroupRules.FogGuard(lone, fog)
+	return lone == true and (fog or 0) >= TeamGroupRules.FOG_ENEMIES
 end
 
 -- May a fog-guarded bot hit this creep? Only one at most FOG_CREEP_FRONT in front of the tower (distances to our

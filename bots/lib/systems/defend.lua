@@ -2678,6 +2678,8 @@ local function LaneGroupHold(bot, lane, building, enemies, allies, group, info)
 	if group.floor ~= nil then
 		fields[#fields + 1] = { "floor", group.floor }
 	end
+	-- The throttle key: a change of floor or fog prints at once (a far-hold followed by a floored far-hold would not).
+	local logWhy = group.why .. "|" .. tostring(group.floor) .. "|" .. tostring(group.fog)
 	local nearest, nearestDist = NearestAttackableHero(botLocation, defendRadius, bot)
 	if nearest ~= nil and TeamGroup.IsPressed(nearestDist) then
 		fields[#fields + 1] = { "pressed_by", (string.gsub(nearest:GetUnitName() or "?", "^npc_dota_hero_", "")) }
@@ -2705,7 +2707,7 @@ local function LaneGroupHold(bot, lane, building, enemies, allies, group, info)
 			targetDist = chip.dist,
 			attackRange = attackRange,
 		})
-		TeamGroup.Log(bot, "chip", actWhy, {
+		TeamGroup.Log(bot, "chip", actWhy .. "|" .. logWhy, {
 			{ "act", act },
 			{ "lane", tostring(laneNames[lane]) },
 			{ "target", (string.gsub(chip.unit:GetUnitName() or "?", "^npc_dota_hero_", "")) },
@@ -2720,13 +2722,15 @@ local function LaneGroupHold(bot, lane, building, enemies, allies, group, info)
 			{ "grouped", group.grouped },
 			{ "need", group.need },
 			{ "why", actWhy },
+			{ "fog", group.fog or "-" },
+			{ "floor", group.floor or "-" },
 		}, "chip:" .. act)
 		if act == "attack" then
 			bot:SetTarget(chip.unit)
 			return DefendStep(bot, lane, "lane-chip", group.why, "attack", chip.unit, info)
 		end
 	else
-		TeamGroup.Log(bot, "hold", group.why, fields)
+		TeamGroup.Log(bot, "hold", logWhy, fields)
 	end
 	return DefendStep(bot, lane, "lane-hold", group.why, "move", LaneRouteTo(bot, lane, holdSpot, enemies), info)
 end
@@ -2818,15 +2822,15 @@ local function GroupUpWalk(bot, point)
 	end
 	return point
 end
--- Enemies seen in the last TeamGroup.FOG_SEEN seconds that could reach a point soon (the danger map's radius and
--- look-ahead), for the fog guard (#303, games 114-115). 0 before the team's first danger snapshot.
-local function LaneFogCount(location)
+-- Enemies seen in the last maxUnseen seconds that could reach a point soon (the danger map's radius and look-ahead),
+-- for the fog guard (#303, games 114-115). 0 before the team's first danger snapshot.
+local function LaneFogCount(location, maxUnseen)
 	local snap = DangerMap.Snapshot()
 	if snap == nil or snap.enemies == nil or location == nil then
 		return 0
 	end
 	local Rules = DangerMap.Rules
-	return Rules.Danger(snap.enemies, location.x, location.y, Rules.RADIUS, Rules.HORIZON, Fu.TeamGroup.FOG_SEEN)
+	return Rules.Danger(snap.enemies, location.x, location.y, Rules.RADIUS, Rules.HORIZON, maxUnseen)
 end
 -- The fog guard's creep step (#303, games 114-115: game 114 t=1513 Spirit Breaker walked alone to the wave in front of
 -- the mid T2, four heroes came out of the fog at t=1516). Clears the wave only from behind the tower: a bot in front of
@@ -2896,14 +2900,15 @@ local function LaneDefendThink(bot, lane, building, info)
 	local enemies = Fu.GetEnemiesNearLoc(defendLocation, defendRadius)
 	local allies = Fu.TeamGroup.PresentList(Fu.GetAlliesNearLoc(defendLocation, defendRadius), defendLocation)
 	info.heroes, info.allies, info.spotLoc = #enemies, #allies, defendLocation
-	-- Our other heroes at the tower, and the fog count for a bot that has none there (#303, games 114-115).
+	-- A lone bot (no other of ours at the tower, none grouped with it) and its fog count (#303, games 114-115).
 	local othersPresent = 0
 	for _, ally in ipairs(allies) do
 		if ally ~= bot then
 			othersPresent = othersPresent + 1
 		end
 	end
-	local fog = othersPresent == 0 and LaneFogCount(defendLocation) or 0
+	local grouped = Fu.TeamGroup.PresentAllies(bot:GetLocation(), Fu.TeamGroup.FOLLOW_RADIUS)
+	local lone = Fu.TeamGroup.Lone(othersPresent, grouped)
 	if #enemies >= 1 then
 		local ancient = GetAncient(ourTeam)
 		local ancientLow = ancient ~= nil and ancient:IsAlive() and Fu.GetHP(ancient) < 0.5
@@ -2912,9 +2917,9 @@ local function LaneDefendThink(bot, lane, building, info)
 		-- A grouped push (3+ heroes) at the tower: gather first, go in only with allies grouped that can follow up (#303).
 		local group = nil
 		do
-			local grouped = Fu.TeamGroup.PresentAllies(bot:GetLocation(), Fu.TeamGroup.FOLLOW_RADIUS)
 			local towerHp = Fu.GetHP(building)
-			local laneEnemies = Fu.TeamGroup.LaneEnemies(#enemies, fog, othersPresent)
+			local fog = lone and LaneFogCount(defendLocation, Fu.TeamGroup.FOG_COUNT_SEEN) or 0
+			local laneEnemies = Fu.TeamGroup.LaneEnemies(#enemies, fog, lone)
 			local action, why, need, floor = Fu.TeamGroup.LaneDecision({
 				enemies = laneEnemies,
 				present = #allies,
@@ -3027,7 +3032,8 @@ local function LaneDefendThink(bot, lane, building, info)
 			end
 		end
 	end
-	if info.wave > 0 and Fu.TeamGroup.FogGuard(othersPresent, fog) then
+	local fog = (lone and info.wave > 0) and LaneFogCount(defendLocation, Fu.TeamGroup.FOG_SEEN) or 0
+	if Fu.TeamGroup.FogGuard(lone, fog) then
 		return LaneFogCreeps(bot, lane, building, fog, info)
 	end
 	if best ~= nil then
