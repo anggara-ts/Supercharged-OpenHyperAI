@@ -326,6 +326,31 @@ function LaneTowerRules.DeflectWalkYield(retreating, hp, channeling)
 	return nil
 end
 
+-- How the deflect walk-out moves after `stalls` stalled seconds (GlyphHoldStalled) and `dips` walks back in: the same
+-- ladder as the Glyph walk-out (GlyphHoldMove: path, away, direct), and a direct move after two dips as before.
+-- Game 120 t=1477-1480, Sniper: a no-creep walk stood at dist 805 of reach 868 for 3 s (HP 0.79 -> 0.56) with the
+-- pathed move ordered every think, because nothing counted a walk that gained nothing.
+function LaneTowerRules.DeflectWalkMove(stalls, dips)
+	local move = LaneTowerRules.GlyphHoldMove(stalls)
+	if move == "path" and (dips or 0) >= 2 then
+		return "direct"
+	end
+	return move
+end
+
+-- A back-off re-armed on the same tower within this many seconds keeps the last walk's stall count (game 120: the
+-- 3 s walk timed out at t=1480 while Sniper still stood inside the reach, and the next one started from a pathed move).
+LaneTowerRules.DEFLECT_STALL_CARRY = 5
+function LaneTowerRules.DeflectStallSeed(lastStalls, lastAt, now)
+	if type(lastStalls) ~= "number" or type(lastAt) ~= "number" or type(now) ~= "number" then
+		return 0
+	end
+	if now - lastAt > LaneTowerRules.DEFLECT_STALL_CARRY then
+		return 0
+	end
+	return lastStalls
+end
+
 -- Seconds until health reaches 0 at this damage per second. nil when health or the damage is unknown.
 -- math.huge when the damage does not reduce health: the unit does not die from it.
 function LaneTowerRules.SecondsUntilDead(health, damagePerSecond)
