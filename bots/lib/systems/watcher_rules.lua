@@ -34,6 +34,30 @@ R.DESIRE_MIN = 0.55
 R.DESIRE_MAX = 0.85
 R.DESIRE_OVER = 0.1
 
+-- The same visit rules for Valve's own outpost mode, on trial behind Customize.Outpost_Native_Trial (#111,
+-- bots/lib/systems/outpost_native.lua; pass as Step's o.limits). Game files (7.42, scripts/npc/npc_abilities.txt):
+-- ability_capture is a channelled unit-target ability, AbilityCastRange 300, base_capture_time 6.0 (it has no
+-- AbilityChannelTime key). A capture channel is never cut, and its end does not end the visit (a cut channel may be
+-- started again): the rescue only takes a bot that stands still without channelling, or a visit that runs too long.
+R.OUTPOST = {
+	CAST_RANGE = 300, -- game files: ability_capture AbilityCastRange
+	CHANNEL_TIME = 6.0, -- game files: ability_capture base_capture_time
+	CHANNEL_SLACK = 0.5,
+	NEVER_CUT_CHANNEL = true,
+	CHANNEL_DONE = false,
+	PROGRESS = 50,
+	STALL_SECS = 3.5,
+	STALL_SECS_TURBO = 2.5,
+	-- At the outpost: our own capture code (before 7.42) cast the capture from within 600 and gave up after 10s there
+	-- with no capture started (mode_outpost_generic.lua capture-giveup).
+	NEAR = 600,
+	NEAR_SECS = 10,
+	-- Outposts sit in the jungle, farther from the lanes than the river watchers: a walk from the far side of the map
+	-- at 300-350 move speed takes up to ~25s, and progress (closer to GetTarget(), or moving) is checked on its own.
+	-- Judgement value.
+	VISIT_SECS = 30,
+}
+
 -- Watcher spots. Watchers are in no unit list in 7.42 ([SHy-WATCHER] lanterns=0, games 051-074), so the spots are
 -- fixed. Verified: where a human cast ability_lamp_use in game 074 (#220 human trace). Guessed, not verified: the two
 -- mirrors through the map centre, and where Valve's mode held Ringmaster in game 049 (-1564,3953).
@@ -107,49 +131,61 @@ function R.Retarget(visit, now)
 	visit.best, visit.bestAt, visit.nearAt = nil, now, nil
 end
 
--- One step of a visit while the bot is in Valve's watcher mode. o = { now, dist (to the watcher the engine targets,
--- nil when unknown: then progress is plain movement), nearDist, x, y, channeling, turbo }. Returns the rescue reason
--- or nil:
---   channel-done  a channel ran in this visit and has ended;
+-- One step of a visit while the bot is in Valve's watcher mode (or, with o.limits = R.OUTPOST, its outpost mode).
+-- o = { now, dist (to the watcher the engine targets, nil when unknown: then progress is plain movement), nearDist,
+-- x, y, channeling, turbo, limits (default: this table's watcher values) }. Returns the rescue reason or nil:
+--   channel-done  a channel ran in this visit and has ended (not with limits.CHANNEL_DONE == false: there a channel's
+--                 end restarts the stall and near clocks instead);
 --   too-long      the visit passed VISIT_SECS, or NEAR_SECS at the watcher;
 --   no-progress   not closer (or, with no known watcher, not moved) by PROGRESS for STALL_SECS, not channelling.
--- A channel younger than CHANNEL_TIME + CHANNEL_SLACK is never cut.
+-- A channel younger than CHANNEL_TIME + CHANNEL_SLACK is never cut (with limits.NEVER_CUT_CHANNEL, no channel is).
+-- visit.channelSecs adds up the channel time seen.
 function R.Step(visit, o)
+	local L = o.limits or R
 	-- nearDist (optional): the distance to a watcher that only names "at the watcher" (a verified spot the engine may
 	-- not be heading for), not progress.
 	local nearDist = o.nearDist or o.dist
 	if nearDist ~= nil then
 		visit.minDist = math.min(visit.minDist or math.huge, nearDist)
-		if nearDist <= R.NEAR and visit.nearAt == nil then
+		if nearDist <= L.NEAR and visit.nearAt == nil then
 			visit.nearAt = o.now
 		end
 	end
 	if o.dist ~= nil then
-		if visit.best == nil or o.dist < visit.best - R.PROGRESS then
+		if visit.best == nil or o.dist < visit.best - L.PROGRESS then
 			visit.best, visit.bestAt = o.dist, o.now
 		end
-	elseif visit.ax == nil or Dist(o.x, o.y, visit.ax, visit.ay) > R.PROGRESS then
+	elseif visit.ax == nil or Dist(o.x, o.y, visit.ax, visit.ay) > L.PROGRESS then
 		visit.ax, visit.ay, visit.bestAt = o.x, o.y, o.now
 	end
 	if o.channeling then
 		visit.chanAt = visit.chanAt or o.now
 		visit.channelSeen = true
-		if o.now - visit.chanAt < R.CHANNEL_TIME + R.CHANNEL_SLACK then
+		if L.NEVER_CUT_CHANNEL or o.now - visit.chanAt < L.CHANNEL_TIME + L.CHANNEL_SLACK then
 			return nil
 		end
 	else
+		if visit.chanAt ~= nil then
+			visit.channelSecs = (visit.channelSecs or 0) + (o.now - visit.chanAt)
+			if L.CHANNEL_DONE == false then
+				-- The channel ended (a capture, or a cut one): the engine gets a fresh stall and near window to start
+				-- the next one or to leave.
+				visit.bestAt = o.now
+				visit.nearAt = visit.nearAt ~= nil and o.now or nil
+			end
+		end
 		visit.chanAt = nil
-		if visit.channelSeen then
+		if visit.channelSeen and L.CHANNEL_DONE ~= false then
 			return "channel-done"
 		end
 	end
-	if o.now - visit.startAt >= R.VISIT_SECS then
+	if o.now - visit.startAt >= L.VISIT_SECS then
 		return "too-long"
 	end
-	if visit.nearAt ~= nil and o.now - visit.nearAt >= R.NEAR_SECS then
+	if visit.nearAt ~= nil and o.now - visit.nearAt >= L.NEAR_SECS then
 		return "too-long"
 	end
-	if not o.channeling and o.now - visit.bestAt >= (o.turbo and R.STALL_SECS_TURBO or R.STALL_SECS) then
+	if not o.channeling and o.now - visit.bestAt >= (o.turbo and L.STALL_SECS_TURBO or L.STALL_SECS) then
 		return "no-progress"
 	end
 	return nil

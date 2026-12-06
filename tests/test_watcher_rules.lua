@@ -150,3 +150,66 @@ T.test("watcher rules: a rescued watcher is skipped for 120s", function()
 	T.eq(R.Skipped(skips, 1032, -4260, 100 + R.SKIP_SECS), false, "after 120s")
 	T.eq(#skips, 0, "expired skips are dropped")
 end)
+
+-- The outpost limits (R.OUTPOST, Valve's outpost mode on trial, #111): the 6s capture is never cut.
+local function ostep(R, visit, now, dist, over)
+	local o = { now = now, dist = dist, x = 0, y = 0, channeling = false, turbo = false, limits = R.OUTPOST }
+	for k, v in pairs(over or {}) do
+		o[k] = v
+	end
+	return R.Step(visit, o)
+end
+
+T.test("watcher rules (outpost): a 6s capture channel is never cut", function()
+	local R = load()
+	T.eq(R.OUTPOST.CHANNEL_TIME, 6.0, "game files: ability_capture base_capture_time")
+	local visit = R.NewVisit(0, 0, 0)
+	T.eq(ostep(R, visit, 0, 2000), nil, "walking in")
+	T.eq(ostep(R, visit, 5, 250), nil, "at the outpost")
+	-- Channel from 6s to 12.5s, standing still: past STALL_SECS, NEAR_SECS and the watcher's 1.5s channel guard.
+	for t = 6, 12.5, 0.5 do
+		T.eq(ostep(R, visit, t, 250, { channeling = true }), nil, "channelling at " .. t)
+	end
+	-- Even a channel that runs past the whole-visit cap is not cut.
+	T.eq(ostep(R, visit, R.OUTPOST.VISIT_SECS + 1, 250, { channeling = true }), nil, "channelling past VISIT_SECS")
+end)
+
+T.test("watcher rules (outpost): a channel's end restarts the clocks, no channel-done", function()
+	local R = load()
+	local visit = R.NewVisit(0, 0, 0)
+	ostep(R, visit, 0, 250)
+	T.eq(ostep(R, visit, 1, 250, { channeling = true }), nil, "channel starts")
+	T.eq(ostep(R, visit, 3, 250), nil, "cut after 2s: no channel-done")
+	T.near(visit.channelSecs, 2, 1e-9, "channel time added up")
+	T.eq(ostep(R, visit, 6, 250), nil, "3s after the cut: the stall clock restarted at 3s")
+	T.eq(ostep(R, visit, 3 + R.OUTPOST.STALL_SECS, 250), "no-progress", "standing still without a channel")
+end)
+
+T.test("watcher rules (outpost): stalls and long visits are rescued, a long walk that closes in is not", function()
+	local R = load()
+	-- Closing in at 300/s from 7000 away: 23s of walking, no rescue.
+	local walk = R.NewVisit(0, 0, 0)
+	for i = 0, 22 do
+		T.eq(ostep(R, walk, i, 7000 - i * 300), nil, "closing in, t=" .. i)
+	end
+	-- Standing still on the way, not channelling.
+	local still = R.NewVisit(0, 0, 0)
+	T.eq(ostep(R, still, 0, 3000), nil, "start")
+	T.eq(ostep(R, still, R.OUTPOST.STALL_SECS, 3000), "no-progress", "no progress for STALL_SECS")
+	-- Shuffling at the outpost with no channel: NEAR_SECS ends it.
+	local shuffle = R.NewVisit(0, 0, 0)
+	local why
+	for i = 0, 20 do
+		why = ostep(R, shuffle, i, nil, { nearDist = 300, x = (i % 2) * 200, y = 0 })
+		if why ~= nil then
+			T.eq(i, R.OUTPOST.NEAR_SECS, "ends at NEAR_SECS")
+			break
+		end
+	end
+	T.eq(why, "too-long", "why=too-long")
+	-- The watcher defaults are untouched by the outpost limits.
+	local watcher = R.NewVisit(0, 0, 0)
+	step(R, watcher, 0, 150)
+	step(R, watcher, 1, 150, { channeling = true })
+	T.eq(step(R, watcher, 2, 150), "channel-done", "a watcher channel's end still hands over")
+end)

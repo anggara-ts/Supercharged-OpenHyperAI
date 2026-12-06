@@ -89,7 +89,10 @@ since #110. Issue #109.
   watcher's vision. `GetAbilityByName("ability_lamp_use")` returned nil when the visit started (600-900 away) and a
   castable handle during the channel (~200 away). So the ability exists only during Valve's visit, and a
   replacement mode never sees it. Whether the same is true of Valve's outpost mode and `ability_capture` is
-  untested: our `mode_outpost_generic.lua` replaces that mode. Confirmed for Twin Gates: the #226
+  untested: our `mode_outpost_generic.lua` replaces that mode. It is on trial behind
+  `Customize.Outpost_Native_Trial` (#111, off by default; `[SHy-OUTPOST] native-channel ability=` shows the answer).
+  Game files: `ability_capture` is a channelled unit-target ability, cast range 300, `base_capture_time` 6.0.
+  Confirmed for Twin Gates: the #226
   interaction probe walked a bot of each team to a gate (within ~140) and ordered `Action_MoveToUnit`,
   `Action_AttackUnit` and `Action_UseShrine` on it; no order started a channel and the warp ability never came
   (`[SHy-PROBE] interact kind=gate step=summary result=no why=never-came ... channel=false`, 4 tries in games

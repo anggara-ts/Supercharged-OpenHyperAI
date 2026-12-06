@@ -176,24 +176,44 @@ local function InDanger(bot)
 	return #enemies > 0 or bot:WasRecentlyDamagedByAnyHero(1.5)
 end
 
-local function StartRescue(bot, visit, why, now)
+-- Starts a rescue walk to the lane front (team roam runs it, RescueDesire / RescueThink) away from sx,sy, which is
+-- then skipped for SKIP_SECS (not for why=skip). Also used for Valve's outpost mode (outpost_native.lua, tag
+-- "OUTPOST": its rescue-end line). Nil when the bot is in danger or has no goal; else the rescue.
+function M.BeginRescue(bot, why, sx, sy, now, tag)
 	if InDanger(bot) then
-		return
+		return nil
 	end
-	local here = bot:GetLocation()
-	local sx, sy = visit.lx or here.x, visit.ly or here.y
 	local goal = LaneGoal(bot)
 	if goal == nil then
-		return
+		return nil
 	end
 	local okD, modeDesire = pcall(bot.GetActiveModeDesire, bot)
-	local desire = Rules.RescueDesire(okD and modeDesire or 0)
-	bot._watcherNativeRescue =
-		{ startAt = now, why = why, goal = goal, desire = desire, sx = sx, sy = sy, moveAt = -999 }
+	local rescue = {
+		startAt = now,
+		why = why,
+		goal = goal,
+		desire = Rules.RescueDesire(okD and modeDesire or 0),
+		sx = sx,
+		sy = sy,
+		moveAt = -999,
+		tag = tag or "WATCHER",
+	}
+	bot._watcherNativeRescue = rescue
 	bot._watcherNativeSkips = bot._watcherNativeSkips or {}
 	if why ~= "skip" then
 		Rules.AddSkip(bot._watcherNativeSkips, sx, sy, now)
 	end
+	return rescue
+end
+
+local function StartRescue(bot, visit, why, now)
+	local here = bot:GetLocation()
+	local sx, sy = visit.lx or here.x, visit.ly or here.y
+	local rescue = M.BeginRescue(bot, why, sx, sy, now)
+	if rescue == nil then
+		return
+	end
+	local goal, desire = rescue.goal, rescue.desire
 	Log(
 		"[SHy-WATCHER] t=%.0f %s rescue why=%s secs=%.1f near=%s dist=%s channel=%s desire=%.2f watcher=%s src=%s goal=%s",
 		now,
@@ -504,7 +524,8 @@ function M.RescueDesire(bot)
 	end
 	bot._watcherNativeRescue = nil
 	Log(
-		"[SHy-WATCHER] t=%.0f %s rescue-end why=%s secs=%.1f away=%d from=%s",
+		"[SHy-%s] t=%.0f %s rescue-end why=%s secs=%.1f away=%d from=%s",
+		rescue.tag or "WATCHER",
 		now,
 		Hero(bot),
 		why,

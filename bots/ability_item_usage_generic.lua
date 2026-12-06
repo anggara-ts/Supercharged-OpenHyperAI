@@ -12758,6 +12758,14 @@ function ItemUsageThink()
 		_perfDone()
 		return
 	end
+	-- Valve's outpost mode on trial (#111, Customize.Outpost_Native_Trial; nothing while it is off): [SHy-OUTPOST]
+	-- native-* logs and the stalled-visit rescue. No item order while the bot channels a capture.
+	local okOutpost, outpostHold = pcall(require(GetScriptDirectory() .. "/lib/systems/outpost_native").Observe, bot)
+	if okOutpost and outpostHold then
+		PartEnd("watchers", tWatch)
+		_perfDone()
+		return
+	end
 	pcall(Usage.WatchDodgeResults)
 	pcall(Usage.WatchDeflectResult)
 	PartEnd("watchers", tWatch)

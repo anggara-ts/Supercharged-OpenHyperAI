@@ -14,6 +14,27 @@ if
 then
 	return
 end
+-- Valve's outpost mode on trial (#111, Customize.Outpost_Native_Trial, off by default): with the switch on this file
+-- defines no mode callbacks, so the engine runs its own outpost mode (as with Valve's watcher mode, #370). Everything
+-- below is then off for the whole game: the hero holds (Puck, Spirit Breaker, Ringmaster, Alchemist, Clinkz, ...),
+-- the enemy-fountain escape, Chain Frost spread, the ward return, Tinker's heal and the roaming / ganking.
+-- bots/lib/systems/outpost_native.lua logs Valve's visits ([SHy-OUTPOST] native-*).
+if require(GetScriptDirectory() .. "/lib/systems/outpost_native").TrialOn() then
+	pcall(
+		print,
+		string.format(
+			"[SHy-OUTPOST] t=%.0f %s native-trial on",
+			DotaTime(),
+			(string.gsub(botName, "npc_dota_hero_", ""))
+		)
+	)
+	GetDesire, Think, OnStart, OnEnd = nil, nil, nil, nil
+	return
+end
+pcall(
+	print,
+	string.format("[SHy-OUTPOST] t=%.0f %s native-trial off", DotaTime(), (string.gsub(botName, "npc_dota_hero_", "")))
+)
 local highPriorityAbility = nil
 local shouldTinkerWaitInBase = false
 local shouldWaitInBaseToHeal = false
