@@ -771,9 +771,13 @@ local function Rebuild(state, team, now)
 				-- Nobody who arrives within eta + Rules.ARRIVE_SLACK: the wave is left to the defend mode (why=nobody-in-time).
 				local pick, kind, blocked = Rules.PickClaimer(candidates, eta, push)
 				-- A TP claim re-reads the danger at its target first (#333, game 120); refused, the walkers may take it.
+				-- Passed, its read goes on the wave-claim line (tpDanger=, tpMissing=).
+				local tpRead = nil
 				if pick ~= nil and candidates[pick].how == "tp" then
 					local okTp, tpWhy, tpInfo = TpCheck(tier, tower, loc, candidates[pick].unit)
-					if not okTp then
+					if okTp then
+						tpRead = tpInfo
+					else
 						LogTpSkip(state, lane, tier, tpWhy, "pick", ShortName(candidates[pick].unit), kind, tpInfo, now)
 						candidates = Rules.WalkersOnly(candidates)
 						pick, kind, blocked = Rules.PickClaimer(candidates, eta, push)
@@ -836,6 +840,8 @@ local function Rebuild(state, team, now)
 						tpTo = c.how == "tp" and tower:GetLocation() or nil,
 						-- The tower-hit read at the pick (creep | hp | false), for wave-claim (#333, game 102).
 						towerHitHow = towerHitHow or false,
+						-- The TP check's read at the pick (#333, game 120; nil: a walk), for wave-claim.
+						tpRead = c.how == "tp" and tpRead or nil,
 						at = now,
 						acked = false,
 					}
@@ -904,7 +910,7 @@ function WaveWatch.ClaimFor(bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-FARM] t=%.0f %s wave-claim lane=%s tier=%d eta=%.0f by=%s how=%s creeps=%d siege=%s dist=%d kind=%s push=%d fit=%s towerHit=%s",
+				"[SHy-FARM] t=%.0f %s wave-claim lane=%s tier=%d eta=%.0f by=%s how=%s creeps=%d siege=%s dist=%d kind=%s push=%d fit=%s towerHit=%s tpDanger=%d tpMissing=%d",
 				DotaTime(),
 				claim.byName,
 				LaneName(claim.lane),
@@ -918,7 +924,10 @@ function WaveWatch.ClaimFor(bot)
 				claim.kind,
 				claim.pushSize or 0,
 				tostring(claim.fitWhy or "-"),
-				tostring(claim.towerHitHow)
+				tostring(claim.towerHitHow),
+				-- -1: a walk claim (no TP read).
+				claim.tpRead ~= nil and (claim.tpRead.danger or 0) or -1,
+				claim.tpRead ~= nil and (claim.tpRead.missing or 0) or -1
 			)
 		)
 	end

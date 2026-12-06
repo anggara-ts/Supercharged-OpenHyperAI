@@ -391,6 +391,11 @@ T.test("WaveWatch: claim, take and clear a lone wave (stub)", function()
 		T.eq(claim.how, "walk", "a short walk")
 		T.eq(WaveWatch.ClaimFor(claim.unit), claim, "the picked bot takes it")
 		T.ok(printedWith("wave-claim lane=mid tier=1") ~= nil, "wave-claim printed")
+		-- #333, game 120: the TP read on the line; -1 for a walk claim.
+		T.ok(
+			string.find(printedWith("wave-claim lane=mid tier=1"), "tpDanger=-1 tpMissing=-1", 1, true),
+			"walk: no TP read"
+		)
 		creeps = {}
 		T.stub.time = T.stub.time + 1.1
 		WaveWatch.Update()
