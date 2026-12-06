@@ -11511,7 +11511,48 @@ function GlyphLeave.AwayPoint(tower, reach, dist)
 	end
 	local ax, ay = LaneTowerRules.GlyphExitDir(botLoc.x - towerLoc.x, botLoc.y - towerLoc.y, 0, 0)
 	GlyphLeave.goalKind = "away"
+	local clear = GlyphLeave.ClearGoal(tower, reach, dist, radius, ax, ay)
+	if clear ~= nil then
+		return clear
+	end
 	return Vector(towerLoc.x + ax * radius, towerLoc.y + ay * radius, botLoc.z)
+end
+-- The straight walk from `from` to `to` is clear: every GlyphLeave.WALK_SAMPLE units passable and on `level` (the bot's
+-- GetHeightLevel). A goal behind a cliff edge or a building is reached by a way round, which at a base tower runs past
+-- the tower (game 120 t=2417-2418: the Dire mid T3's ramp).
+GlyphLeave.WALK_SAMPLE = 100
+function GlyphLeave.ClearWalk(from, to, level)
+	local dx, dy = to.x - from.x, to.y - from.y
+	local steps = math.max(1, math.ceil(math.sqrt(dx * dx + dy * dy) / GlyphLeave.WALK_SAMPLE))
+	for i = 1, steps do
+		local point = Vector(from.x + dx * i / steps, from.y + dy * i / steps, from.z)
+		if not IsLocationPassable(point) or GetHeightLevel(point) ~= level then
+			return false
+		end
+	end
+	return true
+end
+-- The first goal of LaneTowerRules.GlyphRingGoals (farther out than the bot, a straight walk that never comes closer
+-- to the tower) whose straight walk is clear (GlyphLeave.ClearWalk), or nil. (dx, dy): the preferred direction. Sets
+-- GlyphLeave.goalPick (the goal's kind, "none" when nothing is clear) for the repath line.
+function GlyphLeave.ClearGoal(tower, reach, dist, radius, dx, dy)
+	local towerLoc = tower:GetLocation()
+	local botLoc = bot:GetLocation()
+	local level = GetHeightLevel(botLoc)
+	local nearRadius =
+		math.max(dist + LaneTowerRules.EXIT_STEP, (reach or 0) + LaneTowerRules.EXIT_MARGIN + LaneTowerRules.EXIT_STEP)
+	local goals =
+		LaneTowerRules.GlyphRingGoals(botLoc.x - towerLoc.x, botLoc.y - towerLoc.y, dx, dy, radius, nearRadius)
+	for i = 1, #goals do
+		local offset = goals[i]
+		local goal = Vector(towerLoc.x + offset.x, towerLoc.y + offset.y, botLoc.z)
+		if GlyphLeave.ClearWalk(botLoc, goal, level) then
+			GlyphLeave.goalPick = offset.kind
+			return goal
+		end
+	end
+	GlyphLeave.goalPick = "none"
+	return nil
 end
 -- Straight away along GlyphExitDir (never closer to the tower). Used while under the peak after a dip: the lane
 -- AwayPoint can chord back in (game 109 ~32:50 Sniper home=lane MoveDirectly ground dist 1142→1086). minRadius: the
@@ -11532,6 +11573,12 @@ function GlyphLeave.ExitDirect(tower, reach, dist, minRadius)
 		fountain.y - towerLoc.y
 	)
 	GlyphLeave.goalKind = "away"
+	-- A goal whose straight walk is clear (game 120: the bent goal lay below the Dire mid T3's high ground, and the way
+	-- there ran down the ramp past the tower). None clear: the bent goal, as before.
+	local clear = GlyphLeave.ClearGoal(tower, reach, dist, radius, dx, dy)
+	if clear ~= nil then
+		return clear
+	end
 	return Vector(towerLoc.x + dx * radius, towerLoc.y + dy * radius, botLoc.z)
 end
 -- Seconds of Glyph left on the tower (modifier remaining when the API gives one), else the 7s structure duration.
@@ -11556,20 +11603,39 @@ end
 -- once, at the start of a walk-out after the push's own exit stalled, LaneTowerRules.GlyphHoldSeed). The direct goal
 -- is kept on the hold (hold.directGoal) until the next repath: the walk-out re-sends the same goal every think instead
 -- of a new one 300 past wherever the bot stands (game 110: every jittering walk-out was move=direct).
+-- goal= (the new goal's distance from the tower), pick= (GlyphLeave.ClearGoal's kind: bent, away, rot+N, near-...,
+-- none when no straight walk was clear and the old goal stands; "-" for a lane goal) and h= (the bot's height level /
+-- the goal's) show whether the way out was clear (game 120: Techies and Viper fell 300 on the way to a goal past the
+-- Dire mid T3's high ground).
 function GlyphLeave.Repath(hold, tower, dist, why)
 	local move = LaneTowerRules.GlyphHoldMove(hold.stalls)
+	GlyphLeave.goalPick = nil
+	local goal = nil
 	if move == "away" then
 		hold.goal = GlyphLeave.AwayPoint(tower, hold.reach, dist)
 		hold.home = GlyphLeave.goalKind
+		goal = hold.goal
 	elseif move == "direct" then
 		-- ExitDirect so home= matches the move (lane AwayPoint can chord in, game 109 Sniper).
 		hold.directGoal = GlyphLeave.ExitDirect(tower, hold.reach, dist, hold.maxDist)
 		hold.home = GlyphLeave.goalKind
+		goal = hold.directGoal
+	end
+	hold.pick = GlyphLeave.goalPick
+	local goalDist, heights = 0, "-"
+	if goal ~= nil then
+		goalDist = GetUnitToLocationDistance(tower, goal)
+		local okH, botLevel, goalLevel = pcall(function()
+			return GetHeightLevel(bot:GetLocation()), GetHeightLevel(goal)
+		end)
+		if okH then
+			heights = tostring(botLevel) .. "/" .. tostring(goalLevel)
+		end
 	end
 	pcall(
 		print,
 		string.format(
-			"[SHy-AGGRO] t=%.0f %s glyph-leave-repath why=%s n=%d move=%s home=%s dist=%d reach=%d hp=%.2f mode=%s",
+			"[SHy-AGGRO] t=%.0f %s glyph-leave-repath why=%s n=%d move=%s home=%s dist=%d reach=%d hp=%.2f mode=%s goal=%d pick=%s h=%s",
 			DotaTime(),
 			(string.gsub(botName, "npc_dota_hero_", "")),
 			why or "stalled",
@@ -11579,7 +11645,10 @@ function GlyphLeave.Repath(hold, tower, dist, why)
 			math.floor(dist),
 			math.floor(hold.reach or 0),
 			Fu.GetHP(bot),
-			StuckModeName(bot:GetActiveMode())
+			StuckModeName(bot:GetActiveMode()),
+			math.floor(goalDist),
+			tostring(GlyphLeave.goalPick or "-"),
+			heights
 		)
 	)
 end
@@ -11617,8 +11686,9 @@ end
 -- farthest point since the latching dip (latchPeak), as before. latchMin: the closest dist once the bot has been past
 -- the reach at or after the latch (latchGap= on glyph-leave-end; a latch inside the reach, game 111's dip at 461, is
 -- not a walk back in until the bot got out first). Each fall from a new peak takes its reason and gap= from the think
--- it began on; once it passes GLYPH_REFALL_LOG, one [SHy-AGGRO] glyph-leave-refall line (at most one per second) says
--- who had the bot. Games 114-115: Phantom Lancer 61, Ogre Magi 45, Axe 144 on latch=yes ends, each still 44-300
+-- it began on (renamed while it deepens, LaneTowerRules.GlyphRefallUpdate); once it passes GLYPH_REFALL_LOG, one
+-- [SHy-AGGRO] glyph-leave-refall line (at most one per second) says who had the bot, and one more at every further
+-- GLYPH_REFALL_STEP. Games 114-115: Phantom Lancer 61, Ogre Magi 45, Axe 144 on latch=yes ends, each still 44-300
 -- outside the reach.
 function GlyphLeave.TrackRefall(hold, dist, now, latching)
 	local gap = hold.ranAt ~= nil and now - hold.ranAt or 0
@@ -11642,23 +11712,48 @@ function GlyphLeave.TrackRefall(hold, dist, now, latching)
 		hold.latchMin = math.min(hold.latchMin or dist, dist)
 	end
 	local fall = hold.latchPeak - dist
+	local nowWhy = LaneTowerRules.GlyphRefallWhy(skipWhy, gap, hold.latchRose, hold.lastAct, fall)
 	if fall > 0 and hold.fallFrom ~= hold.latchPeak then
 		hold.fallFrom = hold.latchPeak
-		hold.fallWhy = LaneTowerRules.GlyphRefallWhy(skipWhy, gap, hold.latchRose, hold.lastAct)
+		hold.fallWhy = nowWhy
 		hold.fallGap = gap
 		hold.fallLogged = false
+		hold.fallStep = 0
+		hold.fallDeep = fall
+	elseif fall > 0 and fall > (hold.fallDeep or 0) then
+		-- The same fall going deeper: a return before the hold's think on this think names it, and a "turn" past
+		-- GLYPH_REFALL_TURN takes the hold's last act (game 120: Techies' turn of 36 went on to 311).
+		local skipped = skipWhy ~= nil or gap > LaneTowerRules.GLYPH_REFALL_GAP
+		local why = LaneTowerRules.GlyphRefallUpdate(hold.fallWhy, nowWhy, skipped)
+		if why ~= hold.fallWhy then
+			hold.fallWhy = why
+			hold.fallGap = gap
+		end
+		hold.fallDeep = fall
 	end
 	if fall > (hold.refall or 0) then
 		hold.refall = fall
 		hold.refallWhy = hold.fallWhy
 	end
-	if fall > LaneTowerRules.GLYPH_REFALL_LOG and not hold.fallLogged and now - (hold.refallLogAt or -99) >= 1 then
+	-- The first line once the fall passes GLYPH_REFALL_LOG (at most one per second), then one more each time it passes
+	-- another GLYPH_REFALL_STEP (game 120: the lines said 36 / 33 and stopped, the end lines said 311 / 178). act= is
+	-- the bot's current action type (GetCurrentActionType), pick= the walk-out goal's kind (GlyphLeave.ClearGoal).
+	local step = math.floor(fall / LaneTowerRules.GLYPH_REFALL_STEP)
+	local firstLine = fall > LaneTowerRules.GLYPH_REFALL_LOG
+		and not hold.fallLogged
+		and now - (hold.refallLogAt or -99) >= 1
+	local stepLine = hold.fallLogged == true and step > (hold.fallStep or 0)
+	if firstLine or stepLine then
 		hold.fallLogged = true
+		hold.fallStep = step
 		hold.refallLogAt = now
+		local okAct, actionType = pcall(function()
+			return bot:GetCurrentActionType()
+		end)
 		pcall(
 			print,
 			string.format(
-				"[SHy-AGGRO] t=%.0f %s glyph-leave-refall why=%s fall=%d dist=%d peak=%d reach=%d gap=%.2f hp=%.2f mode=%s released=%s",
+				"[SHy-AGGRO] t=%.0f %s glyph-leave-refall why=%s fall=%d dist=%d peak=%d reach=%d gap=%.2f hp=%.2f mode=%s released=%s act=%s pick=%s",
 				now,
 				(string.gsub(botName, "npc_dota_hero_", "")),
 				tostring(hold.fallWhy),
@@ -11669,7 +11764,9 @@ function GlyphLeave.TrackRefall(hold, dist, now, latching)
 				hold.fallGap or gap,
 				Fu.GetHP(bot),
 				StuckModeName(bot:GetActiveMode()),
-				hold.retreatReleased == true and "yes" or "no"
+				hold.retreatReleased == true and "yes" or "no",
+				okAct and tostring(actionType) or "-",
+				tostring(hold.pick or "-")
 			)
 		)
 	end
@@ -11688,9 +11785,14 @@ function GlyphLeave.EndHold(why, dist)
 	end
 	local endAt = why == "death" and hold.liveAt or DotaTime()
 	local latchGap = LaneTowerRules.GlyphLatchGap(hold.latchMin, hold.reach)
+	-- refallWhy= on every latched end; latchGap= only when the bot got past the reach after the latch (a verify rule
+	-- reads latchGap as a number). Game 120: Viper latched at 713, inside the reach 868, and his end line had neither.
 	local latchTail = ""
-	if hold.dipped == true and latchGap ~= nil then
-		latchTail = string.format(" latchGap=%d refallWhy=%s", math.floor(latchGap), tostring(hold.refallWhy or "-"))
+	if hold.dipped == true then
+		if latchGap ~= nil then
+			latchTail = string.format(" latchGap=%d", math.floor(latchGap))
+		end
+		latchTail = latchTail .. " refallWhy=" .. tostring(hold.refallWhy or "-")
 	end
 	pcall(
 		print,
@@ -11873,7 +11975,9 @@ function Usage.LeaveGlyphedTower()
 					-- stand; a new one only when there is none (a dip whose repath waits for the 1 s throttle, or a
 					-- latched fall that cleared it above).
 					if hold.directGoal == nil then
+						GlyphLeave.goalPick = nil
 						hold.directGoal = GlyphLeave.ExitDirect(tower, hold.reach, dist, hold.maxDist)
+						hold.pick = GlyphLeave.goalPick
 					end
 					hold.home = "away"
 					bot:Action_MoveDirectly(hold.directGoal)

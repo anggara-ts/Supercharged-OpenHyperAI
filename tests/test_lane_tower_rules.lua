@@ -664,3 +664,42 @@ T.test("glyph leave: who had the bot when a latched walk-out fell back (games 11
 	T.ok(R.GlyphLatchGap(700, 868) < 0, "a walk back inside the reach reads under 0")
 	T.eq(R.GlyphLatchGap(nil, 868), nil, "no latch: no gap")
 end)
+
+T.test("glyph leave: a deeper fall is renamed, a long fall is not a turn (game 120, #297 item 27)", function()
+	local R = rules()
+	-- Techies t=2417-2418: latched at 846, "turn" at 36, then down to 538 (311) under the hold's own move.
+	T.eq(R.GlyphRefallWhy(nil, 0.03, false, "walk", 36), "turn", "a short overshoot after the dip")
+	T.eq(R.GlyphRefallWhy(nil, 0.03, false, "walk", 311), "walk", "311 is not a turn: the hold's own move")
+	T.eq(R.GlyphRefallUpdate("turn", "walk", false), "walk", "a turn that went on takes the new reason")
+	T.eq(R.GlyphRefallUpdate("turn", "turn", false), "turn", "still a turn")
+	T.eq(R.GlyphRefallUpdate("walk", "escape", false), "walk", "one fall keeps its first real reason")
+	T.eq(R.GlyphRefallUpdate("walk", "disabled", true), "disabled", "a return before the hold names the fall")
+	T.eq(R.GlyphRefallUpdate(nil, "turn", false), "turn", "a new fall")
+end)
+
+T.test("glyph leave: straight walk-out goals are farther out and never come closer (game 120 Dire mid T3)", function()
+	local R = rules()
+	-- Tower at 0,0, the bot 846 east of it, our fountain to the south-west; goal radius 1146, short ring 1118.
+	local dx, dy = R.GlyphExitDir(846, 0, -7000, -6500)
+	local goals = R.GlyphRingGoals(846, 0, dx, dy, 1146, 1118)
+	T.ok(#goals >= 4, "several goals to try")
+	T.eq(goals[1].kind, "bent", "the bent exit first")
+	T.eq(goals[2].kind, "away", "then straight away")
+	T.eq(goals[3].kind, "rot-25", "then turned toward the bent side first")
+	local kinds = {}
+	for _, goal in ipairs(goals) do
+		kinds[goal.kind] = true
+		local r = math.sqrt(goal.x * goal.x + goal.y * goal.y)
+		T.ok(r > 846, goal.kind .. ": farther out than the bot")
+		T.ok(846 * goal.x >= 846 * 846 - 1e-6, goal.kind .. ": the straight walk never comes closer")
+	end
+	T.ok(kinds["rot+25"], "the other side too")
+	T.ok(not kinds["rot-50"] and not kinds["rot+50"], "50 degrees at 1146 would chord in from 846")
+	T.ok(kinds["near-away"], "the short ring after the full one")
+	T.eq(#R.GlyphRingGoals(0, 0, dx, dy, 1146, 1118), 0, "no bearing on the tower's centre")
+	local short = R.GlyphRingGoals(846, 0, 1, 0, 1146, 800)
+	for _, goal in ipairs(short) do
+		T.ok(string.sub(goal.kind, 1, 5) ~= "near-", "a short ring inside the bot is skipped")
+	end
+	T.eq(short[1].kind, "away", "a preferred direction equal to away is not tried twice")
+end)

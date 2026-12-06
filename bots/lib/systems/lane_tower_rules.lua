@@ -533,20 +533,99 @@ end
 --            finishing that dip, turning round under the new move ("turn"; Phantom Lancer t=1349, 957 -> about 896)
 --   lastAct  what the hold did on its last think: "walk" (its own move stood), "escape" (items and spells ran after
 --            the move), "cast" (a cast point ran, no move), "released" (the retreat had the bot)
+--   fall     how far the bot has fallen from the latch's peak (nil: 0). A turn is a short overshoot: a fall of
+--            GLYPH_REFALL_TURN or more is not a turn any more but the hold's last act (game 120 t=2417-2418: Techies'
+--            "turn" of 36 went on to 311 while the hold's own move walked him down the ramp past the tower).
 -- Returns one of those words.
 LaneTowerRules.GLYPH_REFALL_LOG = 30
 LaneTowerRules.GLYPH_REFALL_GAP = 0.5
-function LaneTowerRules.GlyphRefallWhy(skipWhy, gap, rose, lastAct)
+LaneTowerRules.GLYPH_REFALL_TURN = 100
+-- After the first glyph-leave-refall line of a fall, one more line each time the fall passes another this many units
+-- (game 120: the lines said 36 / 33, the end lines 311 / 178).
+LaneTowerRules.GLYPH_REFALL_STEP = 100
+function LaneTowerRules.GlyphRefallWhy(skipWhy, gap, rose, lastAct, fall)
 	if type(skipWhy) == "string" then
 		return skipWhy
 	end
 	if type(gap) == "number" and gap > LaneTowerRules.GLYPH_REFALL_GAP then
 		return "skipped"
 	end
-	if rose ~= true then
+	if rose ~= true and (type(fall) ~= "number" or fall < LaneTowerRules.GLYPH_REFALL_TURN) then
 		return "turn"
 	end
 	return type(lastAct) == "string" and lastAct or "walk"
+end
+-- The reason a fall keeps while it goes deeper (one fall, one reason, until it is named better). oldWhy: the reason
+-- so far, nowWhy: GlyphRefallWhy on this think, skipped: this think follows a return before the hold's think (a
+-- skipWhy, or a gap over GLYPH_REFALL_GAP). A skip names the fall (that return had the bot), and a "turn" that went
+-- past GLYPH_REFALL_TURN takes the new reason; otherwise the first reason stays.
+function LaneTowerRules.GlyphRefallUpdate(oldWhy, nowWhy, skipped)
+	if oldWhy == nil or skipped == true then
+		return nowWhy
+	end
+	if oldWhy == "turn" and nowWhy ~= "turn" then
+		return nowWhy
+	end
+	return oldWhy
+end
+-- Goals for a walk-out that goes straight out from the tower (the ExitDirect move and the away goal), best first
+-- (#297 items 10 and 27, game 120 t=2416-2420 at the Dire mid T3: Techies fell 846 -> 538 and Viper 739 -> 535 while
+-- walking to a goal 1146 from the tower; the way there ran down the ramp next to the tower, Techies came out at 1171).
+-- Every goal lies farther from the tower than the bot, and the straight walk to it never comes closer to the tower
+-- (a . g >= |a|^2, the rule of GlyphHomeGoal). The caller keeps the first whose straight walk is clear (passable, on
+-- the bot's height level); with none clear it keeps its old goal.
+--   (ax, ay)     tower -> bot
+--   (dx, dy)     the preferred direction (unit vector from the tower, e.g. GlyphExitDir)
+--   radius       the goal's distance from the tower
+--   nearRadius   a shorter ring tried after every full-radius goal (nil or not above the bot's dist: none)
+-- Returns a list of { x =, y =, kind = } offsets from the tower. kind: "bent" (the preferred direction), "away"
+-- (straight away from the tower), "rot+N" / "rot-N" (away turned N degrees, toward the preferred side first), with
+-- a "near-" prefix on the short ring.
+LaneTowerRules.GLYPH_RING_TURNS = { 25, 50 }
+function LaneTowerRules.GlyphRingGoals(ax, ay, dx, dy, radius, nearRadius)
+	local goals = {}
+	ax, ay = ax or 0, ay or 0
+	local length = math.sqrt(ax * ax + ay * ay)
+	if length < 1e-6 or type(radius) ~= "number" then
+		return goals
+	end
+	local awayX, awayY = ax / length, ay / length
+	local side = 1
+	if type(dx) == "number" and type(dy) == "number" and awayX * dy - awayY * dx < 0 then
+		side = -1
+	end
+	local function add(x, y, r, kind)
+		local gx, gy = x * r, y * r
+		if r > length and ax * gx + ay * gy >= length * length then
+			goals[#goals + 1] = { x = gx, y = gy, kind = kind }
+		end
+	end
+	local function ring(r, prefix)
+		if type(dx) == "number" and type(dy) == "number" then
+			local dl = math.sqrt(dx * dx + dy * dy)
+			if dl > 1e-6 and (math.abs(dx / dl - awayX) > 1e-6 or math.abs(dy / dl - awayY) > 1e-6) then
+				add(dx / dl, dy / dl, r, prefix .. "bent")
+			end
+		end
+		add(awayX, awayY, r, prefix .. "away")
+		for _, degrees in ipairs(LaneTowerRules.GLYPH_RING_TURNS) do
+			for _, sign in ipairs({ side, -side }) do
+				local angle = math.rad(degrees * sign)
+				local c, s = math.cos(angle), math.sin(angle)
+				add(
+					awayX * c - awayY * s,
+					awayX * s + awayY * c,
+					r,
+					string.format("%srot%s%d", prefix, sign > 0 and "+" or "-", degrees)
+				)
+			end
+		end
+	end
+	ring(radius, "")
+	if type(nearRadius) == "number" and nearRadius < radius then
+		ring(nearRadius, "near-")
+	end
+	return goals
 end
 -- latchGap= on glyph-leave-end: the closest the bot came to the tower after the latch, minus the reach. Under 0: it
 -- walked back inside the reach after the latch (a real re-entry); refall= alone also counts a fall far outside it.
