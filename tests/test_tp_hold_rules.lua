@@ -1,0 +1,406 @@
+-- bots/lib/systems/tp_hold_rules.lua (#317): the lone-TP hold, its 3s stickiness and the defend TP fallback landing.
+local T = ...
+
+local function rules()
+	T.stub.reset({ hero = "npc_dota_hero_templar_assassin" })
+	package.loaded[GetScriptDirectory() .. "/lib/systems/tp_hold_rules"] = nil
+	return require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules")
+end
+
+T.test("tp hold: lone means fewer than 2 allies, or outnumbered by 2 or more", function()
+	local R = rules()
+	T.eq(R.Lone(5, 1), true, "game 097 11:29: alone with one ally against 5")
+	T.eq(R.Lone(5, 2), true, "3 of us against 5: still held (it went out at this count before)")
+	T.eq(R.Lone(5, 3), false, "4 against 5")
+	T.eq(R.Lone(3, 2), false, "3 against 3")
+	T.eq(R.Lone(3, 1), true, "2 against 3: the old rule")
+	T.eq(R.Lone(2, 0), false, "two enemies: no hold")
+end)
+
+T.test("tp hold: a hold sticks for 3s on the same spot", function()
+	local R = rules()
+	T.eq(R.Sticky(689.2, 692, 6671, -2351, 6671, -2351), true, "same spot, inside 3s")
+	T.eq(R.Sticky(689.2, 692, 6671, -2351, 6000, -2000), true, "a nearby spot")
+	T.eq(R.Sticky(692.1, 692, 6671, -2351, 6671, -2351), false, "after 3s")
+	T.eq(R.Sticky(689.2, 692, 6671, -2351, -3000, 1600), false, "another lane")
+	T.eq(R.Sticky(689.2, nil, nil, nil, 0, 0), false, "no hold")
+end)
+
+T.test("tp hold: the defend lane from the TP reason", function()
+	local R = rules()
+	T.eq(R.DefendLane("前往守塔:tower_bot"), "bot")
+	T.eq(R.DefendLane("出去发育"), nil, "not a defend TP")
+end)
+
+-- Game 098 19:30 (t=1170): Lina's defend TP to the Radiant bottom lane was held (lone-into-5) and the old fallback sent
+-- her to the T3 (-4251,-6137). The T2 at about (-250,-6050) was alive; Dire stood at (369,-6371) (578,-6266)
+-- (737,-6131) (1055,-6131) (1068,-6190).
+local FOUNTAIN = { x = -7172, y = -6652 }
+local DIRE_1930 = { { 369, -6371 }, { 578, -6266 }, { 737, -6131 }, { 1055, -6131 }, { 1068, -6190 } }
+local function counter(enemies, allies)
+	return function(x, y, radius)
+		local e, a = 0, 0
+		for _, p in ipairs(enemies) do
+			if (p[1] - x) ^ 2 + (p[2] - y) ^ 2 <= radius * radius then
+				e = e + 1
+			end
+		end
+		for _, p in ipairs(allies or {}) do
+			if (p[1] - x) ^ 2 + (p[2] - y) ^ 2 <= radius * radius then
+				a = a + 1
+			end
+		end
+		return e, a
+	end
+end
+
+T.test("tp hold: game 098 19:30 aims 700 behind the bot T2, not the T3", function()
+	local R = rules()
+	local towers = { { tier = 3, x = -3951, y = -6100 }, { tier = 2, x = -250, y = -6050 } }
+	local pick, tried = R.PickAim(towers, FOUNTAIN, 8000, counter(DIRE_1930))
+	T.eq(pick.tier, 2, "the T2")
+	T.eq(pick.why, "clear")
+	T.eq(pick.enemies, 0, "none within 1200 of the landing")
+	T.eq(tried, "t2:0/0")
+	T.ok(pick.landX < pick.x - 600 and pick.landX > pick.x - 720, "about 700 toward our fountain: " .. pick.landX)
+	local dx, dy = pick.landX - pick.x, pick.landY - pick.y
+	T.ok(math.abs(math.sqrt(dx * dx + dy * dy) - 700) < 1, "700 behind")
+end)
+
+T.test("tp hold: a covered landing moves inward, the T3 fallback last", function()
+	local R = rules()
+	local towers =
+		{ { tier = 1, x = 1000, y = -6400 }, { tier = 2, x = -250, y = -6050 }, { tier = 3, x = -3951, y = -6100 } }
+	local pick, tried = R.PickAim(towers, FOUNTAIN, 8000, counter(DIRE_1930))
+	T.eq(pick.tier, 2, "behind the T1 has 5 Dire within 1200: the T2")
+	T.eq(tried, "t1:5/0,t2:0/0")
+	local atT2 = { { -900, -6100 }, { -1000, -6200 }, { -800, -6000 } }
+	pick, tried = R.PickAim(towers, FOUNTAIN, 8000, counter(atT2))
+	T.eq(pick.tier, 3, "3 Dire behind the T2: the T3")
+	T.eq(pick.why, "clear", "the T3 landing is clear too")
+	pick = R.PickAim(towers, FOUNTAIN, 8000, counter(atT2, { { -950, -6100 }, { -900, -6150 }, { -1000, -6050 } }))
+	T.eq(pick.tier, 2, "3 allies there too: covered")
+	T.eq(pick.why, "covered")
+	local atT3 = { { -4500, -6200 }, { -4600, -6250 }, { -4400, -6150 } }
+	pick = R.PickAim({ { tier = 3, x = -3951, y = -6100 } }, FOUNTAIN, 8000, counter(atT3))
+	T.eq(pick, nil, "3 Dire at the T3 too: hold")
+	local twoAtT3 = { { -4500, -6200 }, { -4600, -6250 } }
+	pick = R.PickAim({ { tier = 3, x = -3951, y = -6100 } }, FOUNTAIN, 8000, counter(twoAtT3))
+	T.eq(pick.why, "t3-fallback", "2 within 1200 of the landing, fewer than 3 at the T3")
+	T.eq(R.PickAim({}, FOUNTAIN, 8000, counter({})), nil, "no tower left")
+end)
+
+T.test("tp hold: a tower farther out than the held target is skipped", function()
+	local R = rules()
+	local towers = { { tier = 1, x = 5000, y = -6400 }, { tier = 2, x = -250, y = -6050 } }
+	local pick, tried = R.PickAim(towers, FOUNTAIN, 7000, counter({}))
+	T.eq(pick.tier, 2)
+	T.eq(tried, "t2:0/0")
+end)
+
+T.test("tp hold: a sticky hold renews while still lone (game 100, t=2537 Spirit Breaker)", function()
+	local R = rules()
+	-- Set at t=2534 until 2537. A count at 2536.5 that is still lone renews it to 2539.5.
+	local untilAt, renewed = R.StickyNext(2536.5, 2537, R.Lone(5, 1))
+	T.eq(renewed, true, "lone-into-5 again: renewed")
+	T.near(untilAt, 2539.5, 1e-9)
+	-- One count that is not lone does not end it: it runs out at its old time.
+	untilAt, renewed = R.StickyNext(2537, untilAt, R.Lone(5, 3))
+	T.eq(renewed, false, "4 against 5: kept, not renewed")
+	T.near(untilAt, 2539.5, 1e-9, "old time")
+	T.eq(R.Sticky(2538, untilAt, 3831, 5798, 3998, 5838), true, "t=2538 TP 170 away: still held")
+	local src = T.read("bots/ability_item_usage_generic.lua")
+	T.ok(string.find(src, "TpHoldRules.StickyNext(", 1, true) ~= nil, "the TP wrapper renews")
+end)
+
+T.test("tp hold: the fountain TP's safe landing is counted (game 100, 48:22 Lina)", function()
+	local R = rules()
+	T.eq(R.FountainSafeHold(4, 0), true, "alone against 4: hold")
+	T.eq(R.FountainSafeHold(2, 1), true, "1 against 2: hold")
+	T.eq(R.FountainSafeHold(2, 2), false, "2 against 2: go")
+	T.eq(R.FountainSafeHold(1, 0), false, "one enemy: go")
+	local src = T.read("bots/ability_item_usage_generic.lua")
+	T.ok(string.find(src, "fountain-tp-safe %s lane=%s land=", 1, true) ~= nil, "landing logged")
+	-- A hold falls through to the TP reasons below (it does not end the TP rule).
+	T.ok(string.find(src, "if not holdSafe then", 1, true) ~= nil, "hold falls through")
+end)
+
+T.test("tp hold: an outnumbered front holds the safe landing too (#328, game 101 t=1406 Earth Spirit)", function()
+	local R = rules()
+	T.eq(R.FountainSafeHold(0, 1, 5, 0), true, "safe spot empty, but 5 against 0 at the front: hold")
+	T.eq(R.FountainSafeHold(0, 0, 3, 1), true, "3 against 1 at the front: hold")
+	T.eq(R.FountainSafeHold(0, 0, 3, 2), false, "3 against 2: go")
+	T.eq(R.FountainSafeHold(0, 0, 2, 0), false, "2 at the front: the safe spot is fine")
+	local src = T.read("bots/ability_item_usage_generic.lua")
+	T.ok(
+		string.find(src, "FountainSafeHold%(%s*enemiesAtSafe,%s*alliesAtSafe,%s*#enemiesAtFront,%s*#alliesAtFront")
+			~= nil,
+		"the front counts are passed"
+	)
+end)
+
+-- #328, maintainer decision (game 101): every defend TP lands behind the defended tower, or on its side away from the
+-- grouped enemy heroes. Radiant bottom lane: T1 (4900,-6100), T2 (-250,-6050), T3 (-3951,-6100); fountain FOUNTAIN.
+local BOT_TOWERS = {
+	{ tier = 3, x = -3951, y = -6100 },
+	{ tier = 1, x = 4900, y = -6100 },
+	{ tier = 2, x = -250, y = -6050 },
+}
+
+T.test("tp aim: a defend TP lands 700 behind the tower nearest the enemy front", function()
+	local R = rules()
+	local front = { x = 5600, y = -6200 }
+	local pick, tried = R.DefendAim(BOT_TOWERS, FOUNTAIN, front, {}, counter({}))
+	T.eq(pick.tier, 1, "the T1 (nearest the enemy wave)")
+	T.eq(pick.side, "behind", "no enemy hero seen: toward the fountain")
+	T.eq(pick.why, "clear")
+	T.eq(tried, "t1:0/0")
+	local dx, dy = pick.landX - pick.x, pick.landY - pick.y
+	T.ok(math.abs(math.sqrt(dx * dx + dy * dy) - 700) < 1, "700 from the tower")
+	T.ok(pick.landFront > pick.towerFront, "the landing is farther from the wave than the tower")
+	-- The old click (the lane front) was on the wave's side of the tower.
+	T.ok(pick.landX < pick.x, "on our side")
+end)
+
+T.test("tp aim: the landing is on the side away from the grouped enemy heroes", function()
+	local R = rules()
+	-- Three Dire heroes stand south-west of the T2 (diving from our jungle): the landing goes north-east of it.
+	local heroes = { { x = -700, y = -6600 }, { x = -600, y = -6700 }, { x = -800, y = -6500 } }
+	local front = { x = 400, y = -6100 }
+	local pick = R.DefendAim({ { tier = 2, x = -250, y = -6050 } }, FOUNTAIN, front, heroes, counter({}))
+	T.eq(pick.side, "away", "away from their centre")
+	T.eq(pick.near, 3, "three counted")
+	T.ok(pick.landX > pick.x and pick.landY > pick.y, "north-east of the tower: " .. pick.landX .. "," .. pick.landY)
+	-- A hero far from the tower does not count: toward the fountain.
+	local far = R.DefendAim(
+		{ { tier = 2, x = -250, y = -6050 } },
+		FOUNTAIN,
+		front,
+		{ { x = 5000, y = 0 } },
+		counter({})
+	)
+	T.eq(far.side, "behind")
+end)
+
+T.test("tp aim: a covered landing moves one tower in, one enemy hero does not (#328)", function()
+	local R = rules()
+	local front = { x = 5600, y = -6200 }
+	-- 2 Dire heroes behind our T1 (where the landing is): the T2.
+	local behindT1 = { { 4300, -6200 }, { 4100, -6150 } }
+	local pick, tried = R.DefendAim(BOT_TOWERS, FOUNTAIN, front, {}, counter(behindT1))
+	T.eq(pick.tier, 2, "the T2")
+	T.eq(tried, "t1:2/0,t2:0/0")
+	-- 2 heroes there and 2 allies: covered, the T1.
+	pick = R.DefendAim(BOT_TOWERS, FOUNTAIN, front, {}, counter(behindT1, { { 4200, -6100 }, { 4250, -6000 } }))
+	T.eq(pick.tier, 1)
+	T.eq(pick.why, "covered")
+	-- A single enemy hero: the bot and the tower take him on.
+	pick = R.DefendAim(BOT_TOWERS, FOUNTAIN, front, {}, counter({ { 4300, -6200 } }))
+	T.eq(pick.tier, 1)
+	T.eq(pick.why, "one")
+	-- Every landing covered: the innermost tried, the lone-into hold still counts it.
+	local everywhere =
+		{ { 4300, -6200 }, { 4100, -6150 }, { -900, -6100 }, { -1000, -6100 }, { -4600, -6200 }, { -4500, -6150 } }
+	pick, tried = R.DefendAim(BOT_TOWERS, FOUNTAIN, front, {}, counter(everywhere))
+	T.eq(pick.tier, 3)
+	T.eq(pick.why, "deepest")
+	T.eq(tried, "t1:2/0,t2:2/0,t3:2/0")
+	-- The wave at the T2 (the T1 still stands on the far side): the T2 is the defended tower.
+	pick = R.DefendAim(BOT_TOWERS, FOUNTAIN, { x = 300, y = -6100 }, {}, counter({}))
+	T.eq(pick.tier, 2, "nearest the wave")
+	T.eq(R.DefendAim({}, FOUNTAIN, front, {}, counter({})), nil, "no tower")
+end)
+
+T.test("tp aim: the TP wrapper aims every defend TP and logs it at the cast (#328)", function()
+	local R = rules()
+	T.eq(R.LAST_SEEN_AGE, 10, "heroes last seen within 10s count")
+	local src = T.read("bots/ability_item_usage_generic.lua")
+	T.ok(
+		string.find(src, "local landing, aimPick = Usage.DefendTpAim(defendLane, target)", 1, true) ~= nil,
+		"defend TPs aimed"
+	)
+	T.ok(string.find(src, "tp-aim why=defend side=%s tower=t%d", 1, true) ~= nil, "tp-aim why=defend logged")
+	T.ok(string.find(src, "Usage.LogDefendTpAim()", 1, true) ~= nil, "printed at the cast")
+	-- Backup-ally and team-fight TPs are not defend TPs: their click stays.
+	T.eq(R.DefendLane("支援队友:lina"), nil)
+	T.eq(R.DefendLane("支援团战:3000"), nil)
+end)
+
+-- Usage.DefendTpAim under the stub (#328): the bot lane front is (0,-3000) there, our bottom T1 (1000,-3000) and
+-- T2 (-3000,-3000), our fountain (-7000,-6500).
+T.test("tp aim: Usage.DefendTpAim lands behind the T1, or the T2 when Dire heroes stand at the T1 landing", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich", time = 900 })
+	local Usage = dofile("bots/ability_item_usage_generic.lua")
+	local bot = GetBot()
+	T.stub.towers[TEAM_RADIANT][TOWER_BOT_1] = T.stub.newUnit({
+		name = "npc_dota_goodguys_tower1_bot",
+		team = TEAM_RADIANT,
+		loc = Vector(1000, -3000, 0),
+		maxHp = 1800,
+		hero = false,
+	})
+	T.stub.towers[TEAM_RADIANT][TOWER_BOT_2] = T.stub.newUnit({
+		name = "npc_dota_goodguys_tower2_bot",
+		team = TEAM_RADIANT,
+		loc = Vector(-3000, -3000, 0),
+		maxHp = 2500,
+		hero = false,
+	})
+	for i, unit in ipairs(T.stub.teams[TEAM_RADIANT]) do
+		unit._loc = Vector(-6500 + 50 * i, 5000, 0)
+	end
+	for i, unit in ipairs(T.stub.teams[TEAM_DIRE]) do
+		unit._loc = Vector(6000, 5000 + 100 * i, 0)
+	end
+	local landing, pick = Usage.DefendTpAim("bot", Vector(0, -3000, 0))
+	T.ok(landing ~= nil, "a landing")
+	T.eq(pick.tier, 1, "the T1, nearest the wave")
+	T.eq(pick.side, "behind", "no Dire hero near: toward the fountain")
+	T.ok(landing.x < 1000 and landing.y < -3000, "between the T1 and our fountain: " .. landing.x .. "," .. landing.y)
+	T.ok(
+		string.find(bot._defendTpAimLine, "tp-aim why=defend side=behind tower=t1", 1, true) ~= nil,
+		bot._defendTpAimLine
+	)
+	-- Three Dire heroes on the wave's side of the T1: the landing goes the other way, and with them within 1200 of it
+	-- the T2 takes the TP.
+	for i = 1, 3 do
+		T.stub.teams[TEAM_DIRE][i]._loc = Vector(1300 + 50 * i, -3000, 0)
+	end
+	landing, pick = Usage.DefendTpAim("bot", Vector(0, -3000, 0))
+	T.eq(pick.tier, 2, "the T2: " .. bot._defendTpAimLine)
+	T.ok(landing.x < -3000, "behind the T2")
+	Usage.LogDefendTpAim()
+	T.eq(bot._defendTpAimLine, nil, "printed once")
+	-- No lane tower: the click stays.
+	T.eq(Usage.DefendTpAim("top", Vector(0, 3000, 0)), nil, "no top tower in the stub")
+end)
+
+T.test("tp skip: a retreat TP the bot does not live through (#328, game 102 6:06 Spirit Breaker)", function()
+	local R = rules()
+	-- Spirit Breaker: 0.79 at t=362.9, 0.39 at t=366 (HP share; a 1000-HP pool): 129 HP/s, 3.0s to live.
+	local dies, ttd = R.RetreatTpDies(390, (790 - 390) / 3.1, R.TP_CHANNEL)
+	T.eq(dies, true, "dies before the 3s channel and its 0.5s margin ends: " .. ttd)
+	-- The same HP losing half as fast lives 6s: the TP goes.
+	dies = R.RetreatTpDies(390, 65, R.TP_CHANNEL)
+	T.eq(dies, false, "6s to live")
+	-- A shorter channel (2s): 3s to live is enough.
+	T.eq((R.RetreatTpDies(390, 130, 2.0)), false, "2s channel")
+	-- Not measured, or healing: the TP goes.
+	T.eq((R.RetreatTpDies(140, nil, R.TP_CHANNEL)), false, "no rate")
+	local _, ttdHeal = R.RetreatTpDies(140, 0, R.TP_CHANNEL)
+	T.eq(ttdHeal, math.huge, "not losing HP")
+	T.eq(R.RETREAT_REASONS["撤退:2"], true)
+	T.eq(R.RETREAT_REASONS["撤退:3"], true)
+	-- Games 114-115 (#317): the no-enemy fountain TP is checked too (game 115 t=2301 Pudge died in its channel).
+	T.eq(R.RETREAT_REASONS["撤退:1"], true, "no enemy near: checked since games 114-115")
+	T.eq(R.RETREAT_REASONS["支援团战"], nil, "not a retreat")
+	local src = T.read("bots/ability_item_usage_generic.lua")
+	T.ok(string.find(src, "tp-skip why=%s reason=%s ttd=%.1f", 1, true) ~= nil, "logged")
+	T.ok(string.find(src, 'local skipWhy = "dies"', 1, true) ~= nil, "why=dies by default")
+	T.ok(string.find(src, "TpHoldRules.RetreatTpDies(hpNow, rate, channel)", 1, true) ~= nil, "the wrapper asks")
+	-- A rooted bot never gets to the retreat TP: the gates close the TP rule.
+	T.ok(string.find(src, "or bot:IsRooted()", 1, true) ~= nil, "TpGatesClosed checks the root")
+end)
+
+T.test("tp hold: a retreat TP into a burst from 2+ heroes waits (#328, game 103 fix, 5:36 Huskar)", function()
+	local R = rules()
+	-- Huskar at hp 0.27 (about 270 of 1000), Sniper and Dark Willow hitting: their estimate over 3.5s beats his regen.
+	local dies, ttd = R.RetreatTpBurstDies(0.27, 270, 2, 600, 3.5, 8)
+	T.eq(dies, true, "dies inside the channel: " .. ttd)
+	-- The same burst from one hero: the burst rule does not apply.
+	T.eq((R.RetreatTpBurstDies(0.27, 270, 1, 600, 3.5, 8)), false, "one hero hitting")
+	-- Game 104 fix (#328 item 14, 9:51): Huskar at hp 0.35 (about 350 of 1000) into the same burst waits too.
+	T.eq(R.BURST_HP, 0.6)
+	T.eq((R.RetreatTpBurstDies(0.35, 350, 2, 600, 3.5, 8)), true, "hp 0.35 dies inside the channel")
+	-- At 0.6 or more: not this rule.
+	T.eq((R.RetreatTpBurstDies(0.60, 600, 2, 1200, 3.5, 8)), false, "hp 0.60")
+	-- A small burst the regen outpaces: the TP goes.
+	local small, smallTtd = R.RetreatTpBurstDies(0.27, 270, 2, 20, 3.5, 8)
+	T.eq(small, false, "regen beats the burst")
+	T.eq(smallTtd, math.huge)
+	-- Enough HP for the channel and the margin: the TP goes.
+	T.eq((R.RetreatTpBurstDies(0.27, 270, 2, 210, 3.5, 0)), false, "4.5s to live")
+	T.eq((R.RetreatTpBurstDies(0.27, 270, 2, 600, 0, 0)), false, "no window")
+	local src = T.read("bots/ability_item_usage_generic.lua")
+	T.ok(
+		string.find(src, "TpHoldRules.RetreatTpBurstDies(Fu.GetHP(bot), hpNow, hitting, burst, window, regen)", 1, true)
+			~= nil,
+		"the wrapper asks"
+	)
+	T.ok(string.find(src, 'dies, ttd, skipWhy = true, burstTtd, "burst"', 1, true) ~= nil, "why=burst")
+end)
+
+T.test("tp hold: a defend TP behind a T3 or T4 counts within 3000 (#328, game 103 fix, 34:49)", function()
+	local R = rules()
+	T.eq(R.BASE_COUNT_RADIUS, 3000)
+	T.ok(R.BASE_COUNT_RADIUS > 1800, "wider than the lone-into count")
+	local src = T.read("bots/ability_item_usage_generic.lua")
+	T.ok(string.find(src, "if defendLane ~= nil and (aimTier or 0) >= 3 then", 1, true) ~= nil, "T3 / T4 landings")
+	T.ok(string.find(src, 'Usage.TpTimed("tp:hold", TpHoldReason, target, countRadius)', 1, true) ~= nil, "passed on")
+	T.ok(string.find(src, '"base-lone-into-"', 1, true) ~= nil, "its own why")
+end)
+
+T.test(
+	"tp hold: a defend TP below 0.75 HP waits while 3+ enemy heroes are at the tower (#328, game 102 t=1189)",
+	function()
+		local R = rules()
+		T.eq(R.DefendLowHp(0.59, 3, 0), true, "Huskar at 0.59, 3 Dire at the T3, none of ours: hold")
+		T.eq(R.DefendLowHp(0.80, 3, 0), false, "0.80: go")
+		T.eq(R.DefendLowHp(0.59, 2, 0), false, "two enemy heroes: go")
+		T.eq(R.DefendLowHp(0.59, 3, 3), false, "three of ours there: go")
+		T.eq(R.DefendLowHp(0.59, 4, 3), true, "3 of ours against 4: hold")
+		local src = T.read("bots/ability_item_usage_generic.lua")
+		T.ok(string.find(src, "tp-hold why=low-hp-defend lane=%s tower=t%d", 1, true) ~= nil, "logged")
+		-- The group-up point no longer skips the lone-into count until 2 of ours stand there.
+		T.eq(R.GROUP_UP_ALLIES, 2)
+		T.ok(string.find(src, "alliesAtPoint >= TpHoldRules.GROUP_UP_ALLIES", 1, true) ~= nil, "group-up counts")
+	end
+)
+
+T.test("tp hold: a team-fight TP counts the fight before and during the channel (#328, game 105 29:33)", function()
+	local R = rules()
+	T.eq(R.FightTpSkip(2, 5), true, "Spirit Breaker 29:33: 2 of ours against 5, no TP")
+	T.eq(R.FightTpSkip(2, 2), false, "an even fight: TP")
+	T.eq(R.FightTpSkip(3, 2), false, "we outnumber them: TP")
+	T.eq(R.FightTpSkip(1, 2), true, "1 against 2: no TP")
+	T.eq(R.FightTpCancel(1, 5), true, "TA dead during the channel: 1 of ours against 5, cancel")
+	T.eq(R.FightTpCancel(0, 3), true, "none of ours left: cancel")
+	T.eq(R.FightTpCancel(0, 0), false, "no one there at all: not a lost fight")
+	T.eq(R.FightTpCancel(2, 3), false, "one down: keep the TP")
+	T.eq(R.FightTpCancel(2, 4), true, "two down: cancel")
+	T.eq(R.FightTpCancel(3, 3), false, "even: keep")
+	T.ok(R.FIGHT_TP_WATCH > R.TP_CHANNEL, "the watch covers the whole channel")
+	local src = T.read("bots/ability_item_usage_generic.lua")
+	T.ok(string.find(src, "tp-skip why=fight-lost", 1, true) ~= nil, "the skip is logged")
+	T.ok(string.find(src, "tp-cancel why=fight-lost", 1, true) ~= nil, "the cancel is logged")
+	T.ok(
+		string.find(src, "tp-cancel-result stopped=%s after=%.1f fightDist=%d", 1, true) ~= nil,
+		"the cancel's effect is logged"
+	)
+	T.ok(string.find(src, "pcall(Usage.WatchFightTp)", 1, true) ~= nil, "the watcher runs every item think")
+end)
+
+T.test("tp skip: the no-enemy fountain TP waits under Roshan or a tower (#317, games 114-115)", function()
+	local R = rules()
+	-- Game 115 t=2300-2302: Pudge stepped out at hp=500 with roshDmg3s=588 (196 HP/s), TP'd at t=2301 with Roshan
+	-- next to him (dist 98 on the Roshan line) and died in the channel. The measured loss alone already says dies.
+	local dies = R.RetreatTpDies(500, 588 / 3, R.TP_CHANNEL)
+	T.eq(dies, true, "2.6s to live")
+	-- Roshan on him: held even before a loss rate is measured.
+	T.eq(R.FountainTpHit("撤退:1", 98, true, false, false), "roshan", "Roshan's target")
+	T.eq(R.FountainTpHit("撤退:1", 98, false, true, false), "roshan", "next to Roshan and losing HP")
+	T.eq(R.FountainTpHit("撤退:1", 98, false, false, false), nil, "next to Roshan, not hit: the TP goes")
+	T.eq(R.FountainTpHit("撤退:1", 900, true, true, false), nil, "Roshan farther than ROSHAN_NEAR")
+	T.eq(R.FountainTpHit("撤退:1", nil, false, true, false), nil, "no Roshan seen")
+	T.eq(R.FountainTpHit("撤退:1", nil, false, false, true), "tower", "an enemy tower hit him")
+	-- 撤退:2/3 keep their own checks (enemy heroes near).
+	T.eq(R.FountainTpHit("撤退:2", 98, true, true, true), nil, "not the no-enemy TP")
+	-- Game 114 t=1913 Oracle (hp 0.14, about 250 HP, losing about 27 HP/s, no hero in sight, no Roshan, no tower):
+	-- the TP still goes (she died at t=1914 to heroes chasing in the fog; not held, see PR #328).
+	T.eq((R.RetreatTpDies(250, 27, R.TP_CHANNEL)), false, "9s to live")
+	T.eq(R.FountainTpHit("撤退:1", nil, false, true, false), nil, "nothing on her")
+	local src = T.read("bots/ability_item_usage_generic.lua")
+	T.ok(string.find(src, "TpHoldRules.FountainTpHit(", 1, true) ~= nil, "the wrapper asks")
+	T.ok(string.find(src, "bot:GetNearbyNeutralCreeps(TpHoldRules.ROSHAN_NEAR)", 1, true) ~= nil, "Roshan near")
+	T.ok(string.find(src, " roshanDist=%.0f roshanOnBot=%s", 1, true) ~= nil, "logged on tp-skip")
+end)

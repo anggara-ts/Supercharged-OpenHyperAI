@@ -160,7 +160,10 @@ local function installBotMode(Fu)
 				and Fu.GetEnemyCount(member, 1400) >= 2
 			then
 				local allies = Fu.GetSpecialModeAllies(member, 1400, BOT_MODE_ATTACK)
-				fightLocation = Fu.GetCenterOfUnits(allies)
+				-- No ally in the attack mode near the fight: Fu.GetCenterOfUnits({}) is Vector(0,0), the map
+				-- centre, which sent TPs and the fight-lost count to a fight nobody is in (game 106:
+				-- `[SHy-TP] tp-fight-go allies=0 enemies=0 fight=0,0`). Then the fight is where this member is.
+				fightLocation = #allies > 0 and Fu.GetCenterOfUnits(allies) or member:GetLocation()
 				break
 			end
 		end
