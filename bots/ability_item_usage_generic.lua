@@ -6815,6 +6815,8 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 	if
 		(bot:GetActiveMode() == BOT_MODE_SIDE_SHOP or bot:GetActiveMode() == BOT_MODE_WATCHER)
 		and DotaTime() >= (Fu.IsModeTurbo() and 10 or 20) * 60
+		-- Not a trip of Valve's watcher mode to a watcher (#111, bots/lib/systems/watcher_native.lua).
+		and not (bot._watcherNativeVisit ~= nil and bot._watcherNativeVisit.trip == "watcher")
 		and nearbyEnemyCount == 0
 		-- Was "not A or not B or not C", true almost always (game 036: 7 Tormentor TPs, 0 kills).
 		and not Fu.IsInTeamFight(bot, 1200)
@@ -12748,6 +12750,14 @@ function ItemUsageThink()
 	-- [SHy-CURSE]: right-clicks on enemies under Winter's Curse (log only).
 	pcall(CurseLog.Watch, bot)
 	pcall(Usage.LogHomeWalk)
+	-- Valve's watcher mode on trial (#111): [SHy-WATCHER] native-* logs and the stalled-visit rescue. While the bot
+	-- channels in a watcher visit, no item order this frame (it would end the channel).
+	local okWatcher, watcherHold = pcall(require(GetScriptDirectory() .. "/lib/systems/watcher_native").Observe, bot)
+	if okWatcher and watcherHold then
+		PartEnd("watchers", tWatch)
+		_perfDone()
+		return
+	end
 	pcall(Usage.WatchDodgeResults)
 	pcall(Usage.WatchDeflectResult)
 	PartEnd("watchers", tWatch)
