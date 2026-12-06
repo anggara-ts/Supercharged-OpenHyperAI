@@ -54,6 +54,7 @@ unverified secondary source: its claims that matter to us are listed on #243 to 
   - **A move order turns a hero while it charges Hoodwink's Sharpshooter** (rooted and disarmed by `modifier_hoodwink_sharpshooter_windup`), so the bolt can be aimed during the charge without a vector order: games 064-065, `[SHy-HOODWINK] sharpshooter-release ... reaims=62 turned=124` (4.3s of charge) and `reaims=39 turned=80`, about 2 degrees per frame with a move order, which is the ability's `turn_rate` of 60 degrees a second (datafeed hero_id=123). 30 of the 31 releases that had a target were on the bolt line (#7, #125).
   - **`GetNearbyTrees` does not list a tree planted by Hoodwink's Acorn Shot**: 22 of 22 `[SHy-HOODWINK] planted-tree listed=false` in games 064-065, read one second after the acorn left, the nearest listed tree 276-1284 from the spot. A script that needs such a tree remembers it from the cast (`bots/lib/systems/planted_trees.lua`, #7). Not settled yet: whether Sprout's trees are listed (`[SHy-HOODWINK] sprout-trees listed=`); `ability_item_usage_generic.lua` assumes they are (8 trees around a sprouted bot).
   - The cast callback's `location` key holds the cast spot of Nature's Prophet's Sprout: game 082, a human Furion's casts read `location=` 400-760 from the caster (cast range 775 at level 3). Whether it is the target's spot for a unit-targeted bot cast is not confirmed yet (`[SHy-TREES] sprout kept= fromCaster=`, #7).
+  - **An enemy Bramble Maze is visible to the bot API** (#310, `[SHy-BRAMBLE] probe` lines, two games with an enemy Dark Willow): about a second after the cast, `GetUnitList(UNIT_LIST_THINKERS)` holds 6-9 units named `thinker` within 700 of the cast spot (the datafeed says 8 brambles, `placement_count`), and `GetAvoidanceZones()` lists 5-7 zones near it. The enemy lists (`UNIT_LIST_ENEMIES`, `UNIT_LIST_ENEMY_OTHER`) show no bramble unit, and no listed unit near the spot carries `modifier_dark_willow_bramble_maze`. Not checked: that each zone or thinker is one bramble, and whether a zone goes away when its bramble roots someone. Bots still walked onto grown brambles 3-10s after the cast, so whatever moved them did not keep out of these zones (which mode it was is not logged yet; unverified for Valve's retreat). The bots use the cast spot from the cast callback instead (`bots/lib/systems/maze_avoid.lua`).
 - **No respawn time for a dead enemy hero.** `GetRespawnTime()` is a unit method, and asking it on the enemy handle found in `GetUnitList(UNIT_LIST_ENEMY_HEROES)` (or finding no handle) never gave a value: in games 066 and 067 every enemy death (77 of 77) logged `[SHy-FIGHT] ... death <hero> respawn=30s known=false` (the 30s fallback). `IsHeroAlive(pid)` does flip back at the respawn. Own heroes' respawns ran 12-30s early and 70-125s late (`[SHy-DEATH] ... respawned=`). `bots/lib/systems/kill_window.lua` (#12) now learns the respawn time per level from our own deaths (`GetRespawnTime()` on our dead hero, else the observed time) and uses it for an enemy of that level (`GetHeroLevel(pid)`; whether that answers for enemy IDs is not confirmed yet). A game shows it: `[SHy-FIGHT] ... own-respawn <hero> lvl= api= observed=` (is the API value the full timer?) and `death ... src=learned(...)`.
 
 ## 7.42 check (2026-11-19)
@@ -81,8 +82,14 @@ since #110. Issue #109.
   `abyssal_underlord_portal_warp`, `twin_gate_portal_warp` and `ability_lamp_use` (hidden, slots 23-26 in the
   engine's own ability list printed when Rubick steals a spell, game 043). Since 7.42 none of them is in the
   `[SHy-API] abilities` dump (games 049-062, slots 0-35), and `GetAbilityByName("ability_capture")` /
-  `("ability_lamp_use")` return nil. The game files still define all four. So bots can't capture outposts,
-  light watchers, or use Twin Gates or Underlord's Fiend's Gate with an ability. Confirmed for Twin Gates: the #226
+  `("ability_lamp_use")` return nil. The game files still define all four. So a script can't capture outposts,
+  light watchers, or use Twin Gates or Underlord's Fiend's Gate with an ability.
+  **Watchers work through Valve's own watcher mode (#370, game 118).** With no `mode_watcher_generic.lua`, Valve's
+  mode walks a bot to a watcher and channels `ability_lamp_use` itself: 20 channels in one game, each followed by the
+  watcher's vision. `GetAbilityByName("ability_lamp_use")` returned nil when the visit started (600-900 away) and a
+  castable handle during the channel (~200 away). So the ability exists only during Valve's visit, and a
+  replacement mode never sees it. Whether the same is true of Valve's outpost mode and `ability_capture` is
+  untested: our `mode_outpost_generic.lua` replaces that mode. Confirmed for Twin Gates: the #226
   interaction probe walked a bot of each team to a gate (within ~140) and ordered `Action_MoveToUnit`,
   `Action_AttackUnit` and `Action_UseShrine` on it; no order started a channel and the warp ability never came
   (`[SHy-PROBE] interact kind=gate step=summary result=no why=never-came ... channel=false`, 4 tries in games
@@ -167,6 +174,8 @@ apart. A global written by a `require`d module (`bots/lib/`, `bots/heroes/`) is 
 
 `ActionImmediate_Buyback`, `ActionImmediate_Chat`, `ActionImmediate_Courier`, `ActionImmediate_DisassembleItem`, `ActionImmediate_Glyph`, `ActionImmediate_LevelAbility`, `ActionImmediate_Ping`, `ActionImmediate_PurchaseItem`, `ActionImmediate_SellItem`, `ActionImmediate_SetItemCombineLock`, `ActionImmediate_SwapItems`
 
+- `ActionImmediate_Ping(x, y, bNormal)`: both kinds show on the minimap for the team and a spectator (game 104 probe, -1:15). `true` is a normal ping with no chat; `false` is a danger ping and the game adds its own "caution" chat line naming the nearest building (e.g. "caution bottom tier 1 tower"). The stack ping uses `true`, the defend call `false`.
+
 ### ActionPush
 
 `ActionPush_AttackMove`, `ActionPush_AttackUnit`, `ActionPush_Delay`, `ActionPush_DropItem`, `ActionPush_MoveDirectly`, `ActionPush_MovePath`, `ActionPush_MoveToLocation`, `ActionPush_MoveToUnit`, `ActionPush_PickUpItem`, `ActionPush_PickUpRune`, `ActionPush_UseAbility`, `ActionPush_UseAbilityOnEntity`, `ActionPush_UseAbilityOnLocation`, `ActionPush_UseAbilityOnTree`, `ActionPush_UseShrine`
@@ -240,6 +249,18 @@ The bot handle (`GetBot()`) exposes the same 220 functions as `CDOTA_Bot_Script`
 ## Enemy hero handles
 
 - An enemy hero's handle can read `IsNull()` once the hero leaves vision, while the hero is alive: game 065, Clinkz's hunt ended at once with `hunt end why=target-gone target=-` (the name read needs a live handle) right after Zeus' Heavenly Jump (t=2001) and Alchemist's Blink (t=2353); both lived. So a script that keeps an enemy hero should also keep its player ID (`IsHeroAlive`, `GetHeroDeaths`, `GetHeroLastSeenInfo`) and look the hero up again in `GetUnitList` (#97 does this for the hunt; whether the new handle is found has not been confirmed yet, `[SHy-CLINKZ] hunt step=refind`).
+
+## Aggro orders (#12, #71)
+
+- An attack order on any visible enemy hero draws the aggro of nearby enemy lane creeps (the creep-aggro pull).
+- An attack order on any allied creep inside an enemy tower's range moves the tower's target off the hero, even when
+  the creep is outside the hero's attack range: the order itself is what counts, the hero does not need to reach or
+  hit the creep. Source: maintainer, 2026-12-05 (PR #360). `Usage.DeflectTowerAggro` picks from every allied lane
+  creep in the tower's reach (siege first) and `Usage.StopDeflectChase` cancels the walk to an out-of-range creep
+  0.15s after the order by timer + `creepDist` vs attack range (`Action_ClearActions`), not by `GetAttackTarget`:
+  game 111 printed 107 `[SHy-AGGRO] tower-deflect-stop` lines, all `stopped=0` with `target=none` or `other` — the
+  API does not expose that creep as the attack target during the brief walk. Lines: `[SHy-AGGRO] tower-deflect ...
+  inRange=0`, `result=... inRange=0`, and `tower-deflect-stop stopped=1` (after the game 111/112 fix).
 
 ## Attack timing (#71)
 
