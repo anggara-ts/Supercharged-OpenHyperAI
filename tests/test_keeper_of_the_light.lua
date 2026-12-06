@@ -60,3 +60,51 @@ T.test("keeper: Chakra Magic tops up an ally when nobody is low", function()
 	T.eq(target, "medusa", "the ally missing the most")
 	T.eq(why, "ally-top-up", "why")
 end)
+
+-- #378 evidence helpers: enemy heroes in Illuminate's wave path and in Blinding Light's radius. Plain x / y tables.
+-- Illuminate: range 1550, radius 400; Blinding Light rank 1: cast range 500, radius 425 (datafeed hero 90, 7.42).
+T.test("keeper: distance from a point to the wave segment", function()
+	local X = keeper()
+	T.near(X.SegmentDistance(0, 0, 1000, 0, 500, 300), 300, 1e-9, "beside the middle")
+	T.near(X.SegmentDistance(0, 0, 1000, 0, -300, 400), 500, 1e-9, "behind the start: distance to the start")
+	T.near(X.SegmentDistance(0, 0, 1000, 0, 1300, 400), 500, 1e-9, "past the end: distance to the end")
+	T.near(X.SegmentDistance(0, 0, 0, 0, 30, 40), 50, 1e-9, "a zero-length segment is a point")
+end)
+
+T.test("keeper: heroes in one Illuminate wave", function()
+	local X = keeper()
+	local origin = { x = 0, y = 0 }
+	local heroes = { { x = 600, y = 100 }, { x = 1400, y = -350 }, { x = 1700, y = 0 }, { x = 0, y = 900 } }
+	-- Aimed along +x, 1550 long and 400 wide: the first two, and the third 150 past the end.
+	T.eq(X.CountInWave(heroes, origin, { x = 300, y = 0 }, 1550, 400), 3, "aim along +x")
+	T.eq(X.CountInWave(heroes, origin, { x = 0, y = 500 }, 1550, 400), 1, "aim along +y")
+	T.eq(X.CountInWave(heroes, origin, { x = 0, y = 0 }, 1550, 400), 0, "aim on the origin: nobody within 400")
+	-- Aimed at any one hero it takes 2; aimed between the first two (1000, -125) it takes 3.
+	T.eq(X.BestWaveCount(heroes, origin, 1550, 400), 3, "the best aim is between two heroes")
+	T.eq(
+		X.BestWaveCount({ { x = 1600, y = 0 }, { x = 1700, y = 0 } }, origin, 1550, 400),
+		0,
+		"nobody in range to aim at"
+	)
+end)
+
+T.test("keeper: heroes in one Blinding Light", function()
+	local X = keeper()
+	local origin = { x = 0, y = 0 }
+	T.eq(X.CountInCircle({ { x = 100, y = 0 }, { x = 500, y = 0 } }, { x = 0, y = 0 }, 425), 1, "one inside 425")
+	-- Two heroes 300 apart at 800-1100: the first is past the cast range (500), so the centre moves in to 500.
+	local pair = { { x = 800, y = 0 }, { x = 1100, y = 0 } }
+	T.eq(X.BestCircleCount(pair, origin, 500, 425), 1, "centre at 500 reaches 800 only")
+	T.eq(X.BestCircleCount({ { x = 400, y = 0 }, { x = 700, y = 0 } }, origin, 500, 425), 2, "both within one radius")
+	-- 800 apart: a centre on either hero misses the other; their middle (500, 0) is 400 from each.
+	T.eq(X.BestCircleCount({ { x = 500, y = 400 }, { x = 500, y = -400 } }, origin, 500, 425), 2, "centred between")
+	T.eq(X.BestCircleCount({ { x = 2000, y = 0 } }, origin, 500, 425), 0, "out of reach")
+end)
+
+T.test("keeper: the #378 evidence lines run in the stub", function()
+	local X = keeper()
+	X.LogIlluminateCast("test", Stub.Vector(500, 0, 0))
+	X.TrackIlluminate()
+	X.LogGroupSkip("no-branch")
+	X.SkillsComplement()
+end)

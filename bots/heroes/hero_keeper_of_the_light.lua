@@ -185,27 +185,341 @@ local nearbyAllies, nearbyEnemies
 local botTarget
 local isGoingOnSomeone
 local isAttacking
--- [SHy-KOTL] one line per new behaviour, at most once per 3s per kind.
-function X.LogKotl(what)
+-- [SHy-KOTL] one line per new behaviour, at most once per 3s (or period) per kind. key names the kind when the
+-- line carries changing values (counts, names), so those values do not defeat the throttle.
+function X.LogKotl(what, key, period)
+	key = key or what
 	bot._kotlLogAt = bot._kotlLogAt or {}
-	if DotaTime() < (bot._kotlLogAt[what] or -999) then
+	if DotaTime() < (bot._kotlLogAt[key] or -999) then
 		return
 	end
-	bot._kotlLogAt[what] = DotaTime() + 3
-	pcall(print, string.format("[SHy-KOTL] t=%.0f %s", DotaTime(), what))
+	bot._kotlLogAt[key] = DotaTime() + (period or 3)
+	pcall(print, string.format("[SHy-KOTL] t=%.0f keeper_of_the_light %s", DotaTime(), what))
+end
+
+-- #378 evidence: how many enemy heroes Illuminate and Blinding Light reach, at the cast, at the release and when
+-- nothing is cast. Log only: nothing below feeds a cast decision.
+local RoamStats = require(GetScriptDirectory() .. "/lib/systems/roam_stats")
+-- Distance from (px, py) to the segment a-b (x / y only).
+function X.SegmentDistance(ax, ay, bx, by, px, py)
+	local dx, dy = bx - ax, by - ay
+	local lengthSq = dx * dx + dy * dy
+	local t = 0
+	if lengthSq > 0 then
+		t = math.max(0, math.min(1, ((px - ax) * dx + (py - ay) * dy) / lengthSq))
+	end
+	local cx, cy = ax + t * dx - px, ay + t * dy - py
+	return math.sqrt(cx * cx + cy * cy)
+end
+-- Points ({x, y}) a wave from origin toward aim passes over: length long, radius wide. Illuminate's wave goes
+-- "range" (1550) at "radius" (400) from where Keeper channels (datafeed hero 90, 7.42). An aim on the origin itself
+-- has no direction: count what stands within radius of the origin.
+function X.CountInWave(points, origin, aim, length, radius)
+	local dx, dy = aim.x - origin.x, aim.y - origin.y
+	local dist = math.sqrt(dx * dx + dy * dy)
+	local ex, ey = origin.x, origin.y
+	if dist >= 1 then
+		ex, ey = origin.x + dx / dist * length, origin.y + dy / dist * length
+	end
+	local count = 0
+	for _, p in ipairs(points) do
+		if X.SegmentDistance(origin.x, origin.y, ex, ey, p.x, p.y) <= radius then
+			count = count + 1
+		end
+	end
+	return count
+end
+-- Where to aim or centre a spell: each point, and the middle of each pair of points (at most 5 heroes: 15).
+function X.AimCandidates(points)
+	local candidates = {}
+	for i, p in ipairs(points) do
+		candidates[#candidates + 1] = p
+		for j = i + 1, #points do
+			candidates[#candidates + 1] = { x = (p.x + points[j].x) / 2, y = (p.y + points[j].y) / 2 }
+		end
+	end
+	return candidates
+end
+-- The most points one wave can pass over, aimed at each candidate (X.AimCandidates) within length of the origin.
+function X.BestWaveCount(points, origin, length, radius)
+	local best = 0
+	for _, aim in ipairs(X.AimCandidates(points)) do
+		local dx, dy = aim.x - origin.x, aim.y - origin.y
+		if dx * dx + dy * dy <= length * length then
+			best = math.max(best, X.CountInWave(points, origin, aim, length, radius))
+		end
+	end
+	return best
+end
+-- Points within radius of centre.
+function X.CountInCircle(points, centre, radius)
+	local count = 0
+	for _, p in ipairs(points) do
+		local dx, dy = p.x - centre.x, p.y - centre.y
+		if dx * dx + dy * dy <= radius * radius then
+			count = count + 1
+		end
+	end
+	return count
+end
+-- The most points one circle of radius covers, centred on each candidate (X.AimCandidates) within castRange +
+-- radius (a centre past the cast range moves in to castRange, toward the origin).
+function X.BestCircleCount(points, origin, castRange, radius)
+	local best = 0
+	for _, candidate in ipairs(X.AimCandidates(points)) do
+		local dx, dy = candidate.x - origin.x, candidate.y - origin.y
+		local dist = math.sqrt(dx * dx + dy * dy)
+		if dist <= castRange + radius then
+			local centre = candidate
+			if dist > castRange then
+				centre = { x = origin.x + dx / dist * castRange, y = origin.y + dy / dist * castRange }
+			end
+			best = math.max(best, X.CountInCircle(points, centre, radius))
+		end
+	end
+	return best
+end
+-- Locations of the visible real enemy heroes (no illusions).
+function X.EnemyHeroPoints()
+	local points = {}
+	for _, enemyHero in pairs(Fu.GetRealEnemyHeroes()) do
+		if Fu.IsValidHero(enemyHero) and enemyHero:CanBeSeen() then
+			points[#points + 1] = enemyHero:GetLocation()
+		end
+	end
+	return points
+end
+function X.EnemyCreepPoints()
+	local points = {}
+	for _, creep in pairs(bot:GetNearbyCreeps(1600, true)) do
+		if Fu.IsValid(creep) then
+			points[#points + 1] = creep:GetLocation()
+		end
+	end
+	return points
+end
+function X.ShortName(unit)
+	if not Fu.IsValid(unit) then
+		return "none"
+	end
+	return (string.gsub(unit:GetUnitName(), "npc_dota_hero_", ""))
+end
+function X.ModeName()
+	return RoamStats.ModeName(bot:GetActiveMode())
+end
+-- Illuminate cast (#378): `illuminate why=` plus the heroes and creeps in the wave's path, the mode and the target.
+-- Also remembers the wave (origin, aim) for the release line; an order that has not started yet is replaced.
+function X.LogIlluminateCast(why, location)
+	local now = DotaTime()
+	local origin = bot:GetLocation()
+	local spirit = bot:HasModifier("modifier_keeper_of_the_light_spirit_form")
+	if bot._kotlIllum == nil or bot._kotlIllum.castAt == nil then
+		bot._kotlIllum = { orderAt = now, seenAt = now, origin = origin, aim = location, why = why, spirit = spirit }
+	end
+	local length = illuminateAbility:GetSpecialValueInt("range")
+	local radius = illuminateAbility:GetSpecialValueInt("radius")
+	local target = botTarget
+	if bot.illuminate_status ~= nil then
+		target = bot.illuminate_status[2]
+	end
+	X.LogKotl(
+		string.format(
+			"illuminate why=%s heroesPath=%d creepsPath=%d mode=%s target=%s spirit=%s",
+			tostring(why),
+			X.CountInWave(X.EnemyHeroPoints(), origin, location, length, radius),
+			X.CountInWave(X.EnemyCreepPoints(), origin, location, length, radius),
+			X.ModeName(),
+			X.ShortName(target),
+			spirit and "yes" or "no"
+		),
+		"illuminate"
+	)
+end
+-- Illuminate release (#378): when the wave goes, how long it charged and the enemy heroes in its path then.
+-- Keeper channels it himself; in Spirit Form a separate spirit channels it (datafeed hero 90, Spirit Form), so
+-- there the end shows as Illuminate End no longer castable, or max_channel_time after the cast. how= says which
+-- signal fired. SkillsComplement does not run on every think, so a gap over 3s (death) drops the wave unlogged.
+function X.TrackIlluminate()
+	local state = bot._kotlIllum
+	if state == nil or illuminateAbility == nil or illuminateAbility:IsNull() then
+		return
+	end
+	local now = DotaTime()
+	if now - state.seenAt > 3 then
+		bot._kotlIllum = nil
+		return
+	end
+	state.seenAt = now
+	local activeAbility = bot:GetCurrentActiveAbility()
+	local channeling = bot:IsChanneling()
+		and activeAbility ~= nil
+		and not activeAbility:IsNull()
+		and activeAbility:GetName() == "keeper_of_the_light_illuminate"
+	local endReady = illuminateEndAbility ~= nil
+		and not illuminateEndAbility:IsNull()
+		and not illuminateEndAbility:IsHidden()
+		and illuminateEndAbility:IsFullyCastable()
+	if state.castAt == nil then
+		-- Started: on cooldown, channelling it, or Illuminate End offered. An order that never started is dropped.
+		if channeling or endReady or illuminateAbility:GetCooldownTimeRemaining() > 0 then
+			state.castAt = now
+		elseif now - state.orderAt > 2 then
+			bot._kotlIllum = nil
+			return
+		else
+			return
+		end
+	end
+	state.channelSeen = state.channelSeen or channeling
+	state.endSeen = state.endSeen or endReady
+	local maxChannel = illuminateAbility:GetSpecialValueFloat("max_channel_time")
+	local how = nil
+	if not bot:IsAlive() then
+		how = "dead"
+	elseif state.channelSeen and not channeling then
+		how = "channel-end"
+	elseif not state.channelSeen and state.endSeen and not endReady then
+		how = "end-ability"
+	elseif now - state.castAt >= maxChannel + 0.5 then
+		how = "timer"
+	end
+	if how == nil then
+		return
+	end
+	bot._kotlIllum = nil
+	local length = illuminateAbility:GetSpecialValueInt("range")
+	local radius = illuminateAbility:GetSpecialValueInt("radius")
+	pcall(
+		print,
+		string.format(
+			"[SHy-KOTL] t=%.0f keeper_of_the_light illuminate-release secs=%.1f heroesPath=%d creepsPath=%d early=%s how=%s castWhy=%s spirit=%s",
+			now,
+			math.min(now - state.castAt, maxChannel),
+			X.CountInWave(X.EnemyHeroPoints(), state.origin, state.aim, length, radius),
+			X.CountInWave(X.EnemyCreepPoints(), state.origin, state.aim, length, radius),
+			state.early and "yes" or "no",
+			how,
+			tostring(state.why),
+			state.spirit and "yes" or "no"
+		)
+	)
+end
+-- An Illuminate End order: the release line says early=yes.
+function X.MarkIlluminateEarly()
+	if bot._kotlIllum ~= nil then
+		bot._kotlIllum.early = true
+	end
+end
+-- Blinding Light cast (#378): the branch that chose it and the enemy heroes inside its radius at the cast spot.
+function X.LogBlindCast(why, location)
+	X.LogKotl(
+		string.format(
+			"blind-cast why=%s heroesIn=%d mode=%s target=%s",
+			tostring(why),
+			X.CountInCircle(X.EnemyHeroPoints(), location, blindingLightAbility:GetSpecialValueInt("radius")),
+			X.ModeName(),
+			X.ShortName(botTarget)
+		),
+		"blind"
+	)
+end
+-- What keeps Keeper from casting when Fu.CanNotUseAbility(bot) is true.
+function X.BusyReason()
+	if bot:IsChanneling() then
+		return "channel"
+	elseif bot:IsSilenced() then
+		return "silenced"
+	elseif bot:IsStunned() or bot:IsHexed() or bot:IsNightmared() then
+		return "disabled"
+	elseif bot:IsCastingAbility() or bot:IsUsingAbility() then
+		return "casting"
+	elseif Fu.HasQueuedAction(bot) then
+		return "queued"
+	end
+	return "busy"
+end
+-- Off cooldown, trained and shown: castable but for mana or Keeper's own state.
+function X.SpellReady(ability)
+	return ability ~= nil
+		and not ability:IsNull()
+		and ability:IsTrained()
+		and not ability:IsHidden()
+		and ability:IsCooldownReady()
+end
+-- group-skip (#378): 2+ visible enemy heroes in reach of a ready Illuminate (one wave path within range) or
+-- Blinding Light (one radius within cast range) and nothing cast this think. why= is what kept it: Keeper's state
+-- (channel, silenced, ...), mana, or "no-branch" (every Consider* said no). Checked at most twice a second, printed
+-- at most once per 5s per spell.
+function X.LogGroupSkip(why)
+	local now = DotaTime()
+	if now < (bot._kotlGroupCheckAt or -999) or not bot:IsAlive() then
+		return
+	end
+	bot._kotlGroupCheckAt = now + 0.5
+	local points = X.EnemyHeroPoints()
+	if #points < 2 then
+		return
+	end
+	local origin = bot:GetLocation()
+	for _, spell in ipairs({ "illuminate", "blinding_light" }) do
+		local ability = spell == "illuminate" and illuminateAbility or blindingLightAbility
+		if X.SpellReady(ability) then
+			local heroes
+			if spell == "illuminate" then
+				heroes = X.BestWaveCount(
+					points,
+					origin,
+					ability:GetSpecialValueInt("range"),
+					ability:GetSpecialValueInt("radius")
+				)
+			else
+				heroes = X.BestCircleCount(
+					points,
+					origin,
+					Fu.GetProperCastRange(false, bot, ability:GetCastRange()),
+					ability:GetSpecialValueInt("radius")
+				)
+			end
+			if heroes >= 2 then
+				local reason = why
+				if Fu.CanNotUseAbility(bot) then
+					reason = X.BusyReason()
+				elseif not ability:IsFullyCastable() then
+					reason = "mana"
+				end
+				X.LogKotl(
+					string.format(
+						"group-skip spell=%s heroes=%d why=%s mode=%s target=%s mana=%d%% hp=%.2f",
+						spell,
+						heroes,
+						reason,
+						X.ModeName(),
+						X.ShortName(botTarget),
+						math.floor(100 * bot:GetMana() / math.max(1, bot:GetMaxMana())),
+						bot:GetHealth() / math.max(1, bot:GetMaxHealth())
+					),
+					"group-skip:" .. spell,
+					5
+				)
+			end
+		end
+	end
 end
 function X.SkillsComplement()
+	pcall(X.TrackIlluminate)
 	-- Illuminate is channelled, and CanNotUseAbility() is true for the whole channel (IsChanneling), so
 	-- the early release (Illuminate End) further down was never reached outside Spirit Form. Check it
 	-- here, before that early return, while Keeper is channelling.
 	if bot:IsChanneling() and bot.illuminate_status ~= nil and Fu.CanCastAbility(illuminateEndAbility) then
 		if X.ConsiderIlluminateEnd() > 0 then
 			X.LogKotl("illuminate-end why=" .. tostring(bot.illuminate_status[1]))
+			X.MarkIlluminateEarly()
 			bot:Action_UseAbility(illuminateEndAbility)
 			return
 		end
 	end
 	if Fu.CanNotUseAbility(bot) then
+		pcall(X.LogGroupSkip, "busy")
 		return
 	end
 	isGoingOnSomeone = Fu.IsGoingOnSomeone(bot)
@@ -263,20 +577,23 @@ function X.SkillsComplement()
 		bot:Action_UseAbilityOnLocation(willOWispAbility, willOWispLocation)
 		return
 	end
-	blindingLightDesire, blindingLightLocation = X.ConsiderBlindingLight()
+	local blindingLightWhy
+	blindingLightDesire, blindingLightLocation, blindingLightWhy = X.ConsiderBlindingLight()
 	if blindingLightDesire > 0 then
+		pcall(X.LogBlindCast, blindingLightWhy, blindingLightLocation)
 		bot:Action_UseAbilityOnLocation(blindingLightAbility, blindingLightLocation)
 		return
 	end
 	illuminateEndDesire = X.ConsiderIlluminateEnd()
 	if illuminateEndDesire > 0 then
+		X.MarkIlluminateEarly()
 		bot:Action_UseAbility(illuminateEndAbility)
 		return
 	end
 	local illuminateWhy
 	illuminateDesire, illuminateLocation, illuminateWhy = X.ConsiderIlluminate()
 	if illuminateDesire > 0 then
-		X.LogKotl("illuminate why=" .. tostring(illuminateWhy))
+		pcall(X.LogIlluminateCast, illuminateWhy, illuminateLocation)
 		bot:Action_UseAbilityOnLocation(illuminateAbility, illuminateLocation)
 		illuminateCastTime = DotaTime()
 		return
@@ -302,6 +619,7 @@ function X.SkillsComplement()
 		bot:Action_UseAbilityOnEntity(chakraMagicAbility, chakraMagicTarget)
 		return
 	end
+	pcall(X.LogGroupSkip, "no-branch")
 end
 function X.ConsiderIlluminate()
 	if not Fu.CanCastAbility(illuminateAbility) then
@@ -483,13 +801,13 @@ function X.ConsiderBlindingLight()
 				and not enemyHero:HasModifier("modifier_templar_assassin_refraction_absorb")
 				and not enemyHero:HasModifier("modifier_troll_warlord_battle_trance")
 			then
-				return BOT_ACTION_DESIRE_HIGH, enemyHero:GetLocation()
+				return BOT_ACTION_DESIRE_HIGH, enemyHero:GetLocation(), "kill"
 			end
 			if
 				enemyHero:HasModifier("modifier_troll_warlord_battle_trance") and Fu.IsAttacking(enemyHero)
 				or enemyHero:HasModifier("modifier_legion_commander_duel") and Fu.GetHP(enemyHero) > 0.25
 			then
-				return BOT_ACTION_DESIRE_HIGH, enemyHero:GetLocation()
+				return BOT_ACTION_DESIRE_HIGH, enemyHero:GetLocation(), "stop-buff"
 			end
 		end
 	end
@@ -505,7 +823,7 @@ function X.ConsiderBlindingLight()
 		then
 			if Fu.IsChasingTarget(bot, botTarget) then
 				local castLocation = Fu.VectorAway(botTarget:GetLocation(), bot:GetLocation(), castRange * 0.5)
-				return BOT_ACTION_DESIRE_HIGH, castLocation
+				return BOT_ACTION_DESIRE_HIGH, castLocation, "chase"
 			end
 		end
 	end
@@ -523,7 +841,7 @@ function X.ConsiderBlindingLight()
 				and Fu.CanCastOnNonMagicImmune(enemyHero)
 				and not Fu.IsDisabled(enemyHero)
 			then
-				return BOT_ACTION_DESIRE_HIGH, (bot:GetLocation() + enemyHero:GetLocation()) / 2
+				return BOT_ACTION_DESIRE_HIGH, (bot:GetLocation() + enemyHero:GetLocation()) / 2, "retreat"
 			end
 		end
 	end
@@ -552,7 +870,7 @@ function X.ConsiderBlindingLight()
 				X.LogKotl(
 					"blind-save ally=" .. allyHero:GetUnitName() .. " enemy=" .. allyNearbyEnemies[1]:GetUnitName()
 				)
-				return BOT_ACTION_DESIRE_HIGH, castLocation
+				return BOT_ACTION_DESIRE_HIGH, castLocation, "save"
 			end
 		end
 	end
@@ -561,7 +879,7 @@ function X.ConsiderBlindingLight()
 		if #laneCreeps >= 4 then
 			local aoeLocation = bot:FindAoELocation(true, false, bot:GetLocation(), castRange, radius, 0, 0)
 			if aoeLocation.count >= 4 then
-				return BOT_ACTION_DESIRE_HIGH, aoeLocation.targetloc
+				return BOT_ACTION_DESIRE_HIGH, aoeLocation.targetloc, "wave"
 			end
 		end
 	end
