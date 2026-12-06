@@ -676,8 +676,8 @@ local function FastestText(candidates)
 	return string.format("fastest=%s:%.0fs:%s n=%d", ShortName(best.unit), best.secs, best.how, #candidates)
 end
 
--- Is the tower being hit? Its HP lower than at the last scan (the towerHit= field of wave-claim). Updates the stored HP on every
--- scan. WasRecentlyDamagedByCreep can't answer for a tower: the engine refuses it on a unit that is not a bot
+-- Is the tower being hit? Its HP lower than at the last scan (the towerHit= field of wave-claim). Updates the stored
+-- HP on every scan. WasRecentlyDamagedByCreep can't answer for a tower: the engine refuses it on a unit that is not a bot
 -- ("isn't a bot!" warning, #348; docs/BOT_API_RUNTIME.md).
 local function TowerHitNow(state, lane, tower)
 	state.towerHp = state.towerHp or {}
