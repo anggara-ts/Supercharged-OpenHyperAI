@@ -82,8 +82,14 @@ since #110. Issue #109.
   `abyssal_underlord_portal_warp`, `twin_gate_portal_warp` and `ability_lamp_use` (hidden, slots 23-26 in the
   engine's own ability list printed when Rubick steals a spell, game 043). Since 7.42 none of them is in the
   `[SHy-API] abilities` dump (games 049-062, slots 0-35), and `GetAbilityByName("ability_capture")` /
-  `("ability_lamp_use")` return nil. The game files still define all four. So bots can't capture outposts,
-  light watchers, or use Twin Gates or Underlord's Fiend's Gate with an ability. Confirmed for Twin Gates: the #226
+  `("ability_lamp_use")` return nil. The game files still define all four. So a script can't capture outposts,
+  light watchers, or use Twin Gates or Underlord's Fiend's Gate with an ability.
+  **Watchers work through Valve's own watcher mode (#370, game 118).** With no `mode_watcher_generic.lua`, Valve's
+  mode walks a bot to a watcher and channels `ability_lamp_use` itself: 20 channels in one game, each followed by the
+  watcher's vision. `GetAbilityByName("ability_lamp_use")` returned nil when the visit started (600-900 away) and a
+  castable handle during the channel (~200 away). So the ability exists only during Valve's visit, and a
+  replacement mode never sees it. Whether the same is true of Valve's outpost mode and `ability_capture` is
+  untested: our `mode_outpost_generic.lua` replaces that mode. Confirmed for Twin Gates: the #226
   interaction probe walked a bot of each team to a gate (within ~140) and ordered `Action_MoveToUnit`,
   `Action_AttackUnit` and `Action_UseShrine` on it; no order started a channel and the warp ability never came
   (`[SHy-PROBE] interact kind=gate step=summary result=no why=never-came ... channel=false`, 4 tries in games
