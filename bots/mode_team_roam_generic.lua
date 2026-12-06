@@ -1906,29 +1906,26 @@ end
 -- (an unseen hero's GetHealth reads 666 and its damage 0: docs/BOT_API_RUNTIME.md).
 function TeamRoam.PickOffDuel(target)
 	local est = TeamRoam.PickOffEstimate(bot, target, true)
+	local enemyEst = TeamRoam.PickOffEstimate(target, bot, true)
 	local atk = TeamRoam.PickOffAttackDps(target)
-	local toKill, toDie, burst = TeamRoam.PickOffRules.Read(
-		bot:GetHealth(),
-		target:GetHealth(),
-		est,
-		TeamRoam.PickOffEstimate(target, bot, true),
-		atk
-	)
-	return toKill, toDie, { est = est, atk = atk, burst = burst }
+	local toKill, toDie, burst = TeamRoam.PickOffRules.Read(bot:GetHealth(), target:GetHealth(), est, enemyEst, atk)
+	return toKill, toDie, { est = est, enemyEst = enemyEst, atk = atk, burst = burst }
 end
 -- The inputs of the duel read for the start / arrive / end lines: est= (our estimate, ready spells), estAll= (every
--- spell, cooldown and mana ignored), atk= (attack DPS), burst=, targetHpAbs=, mp= (our mana), targetMs= / ms= (move
--- speeds: does it walk away?).
+-- spell, cooldown and mana ignored), atk= (attack DPS), burst=, enemyEst= / enemyEstAll= (the target's on us, for
+-- toDie), targetHpAbs=, mp= (our mana), targetMs= / ms= (move speeds: does it walk away?).
 function TeamRoam.PickOffInputs(target, duel)
 	if target == nil or duel == nil then
 		return "est=-1"
 	end
 	return string.format(
-		"est=%.0f estAll=%.0f atk=%.0f burst=%.0f targetHpAbs=%.0f mp=%.2f ms=%.0f targetMs=%.0f",
+		"est=%.0f estAll=%.0f atk=%.0f burst=%.0f enemyEst=%.0f enemyEstAll=%.0f targetHpAbs=%.0f mp=%.2f ms=%.0f targetMs=%.0f",
 		duel.est or -1,
 		TeamRoam.PickOffEstimate(bot, target, false),
 		duel.atk or -1,
 		duel.burst or -1,
+		duel.enemyEst or -1,
+		TeamRoam.PickOffEstimate(target, bot, false),
 		target:GetHealth(),
 		bot:GetMana() / math.max(1, bot:GetMaxMana()),
 		bot:GetCurrentMovementSpeed(),

@@ -13,9 +13,11 @@
 -- and #330's duel read on the same leshrac 5.0 -> 47.0 within one second (t=631-632). Only our damage term collapsed:
 -- the estimate counts our ready spells (inferred from those lines; docs/BOT_API_RUNTIME.md does not describe it), and
 -- "/ 3" turned that one-off burst into a rate kept up for the whole fight. Rules.ToKill now counts the burst once and
--- the rest at our attack damage per second. toDie keeps the old formula: the enemy's burst read as a rate errs on the
--- safe side. DuelRules takes a fight at toKill <= 0.75 x toDie; a pick-off walks up to WALK_RANGE to the fight, so it
--- asks for a clearer win (START_MARGIN) and a short fight (MAX_TO_KILL).
+-- the rest at our attack damage per second. toDie keeps the old formula: the enemy's ready spells read as a rate
+-- make it shorter (the safe side), but its spells on cooldown at the read are left out, which can make it longer (game
+-- 114 t=605-607: troll_warlord's toDie against bristleback 11.8 -> 7.3 in 2.4s; not changed, the lines log enemyEst=).
+-- DuelRules takes a fight at toKill <= 0.75 x toDie; a pick-off walks up to WALK_RANGE to the fight, so it asks for a
+-- clearer win (START_MARGIN) and a short fight (MAX_TO_KILL).
 --
 -- Judgement values (not game data; tune from the [SHy-ROAM] pick-off lines):
 local Rules = {}
@@ -85,7 +87,7 @@ end
 
 -- toKill, toDie in seconds, and our burst. myEstimate / enemyEstimate: each side's GetEstimatedDamageToTarget over
 -- ESTIMATE_SECONDS; myAttackDps: our attack damage per second against the target. toDie keeps the enemy's estimate
--- read as a rate (its burst counted for the whole fight: the safe side).
+-- read as a rate (its ready spells counted for the whole fight; see the header for the spells on cooldown).
 function Rules.Read(myHealth, enemyHealth, myEstimate, enemyEstimate, myAttackDps)
 	local toKill, burst = Rules.ToKill(enemyHealth, myEstimate, myAttackDps)
 	local toDie = (myHealth or 0) / math.max(1, (enemyEstimate or 0) / Rules.ESTIMATE_SECONDS)

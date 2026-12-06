@@ -59,10 +59,16 @@ end)
 
 T.test("pick-off rules: a target inside our burst starts", function()
 	local R = rules()
-	-- Game 118 t=611 keeper_of_the_light on sniper 1.4 -> 12.2: the estimate is twice sniper's HP.
-	local toKill, starts = replay(R, 700, 1.4, 12.2, 13.4)
-	T.ok(starts, "inside the burst: " .. toKill)
-	T.near(toKill, 1.4, 0.001, "the old read inside the window")
+	-- 500 HP, a 3s estimate of 900 (600 of it spells): killed inside the window.
+	local toKill = R.ToKill(500, 900, 100)
+	T.near(toKill, 500 / 300, 0.001, "the old read inside the window")
+	T.ok(R.Beats(toKill, 10), "starts")
+	-- Game 118 t=611 keeper_of_the_light on sniper 1.4 -> 12.2 (the estimate twice sniper's HP) still starts. That
+	-- pick-off ended why=duel 3.6s later without closing (sniper 0.63 -> 0.67 HP at the next start): it now depends on
+	-- the grace after the cast (KeepWhy's duelBadFor), not on the start read.
+	local starts
+	toKill, starts = replay(R, 700, 1.4, 12.2, 13.4)
+	T.ok(starts, "still starts: " .. toKill)
 end)
 
 T.test("pick-off rules: starts from a camp, or from a lane after the laning phase", function()
@@ -259,7 +265,14 @@ T.test("team roam: a core at a camp picks off a lone hero it beats, over the cam
 		tostring(line)
 	)
 	T.ok(
-		line ~= nil and string.find(line, "est=600 estAll=600 atk=100 burst=300 targetHpAbs=1000", 1, true) ~= nil,
+		line ~= nil
+			and string.find(
+					line,
+					"est=600 estAll=600 atk=100 burst=300 enemyEst=150 enemyEstAll=150 targetHpAbs=1000",
+					1,
+					true
+				)
+				~= nil,
 		"the read's inputs on the start line: " .. tostring(line)
 	)
 	T.ok(desire > 0.7, "over farm's camp desire: " .. tostring(desire))
@@ -283,6 +296,55 @@ T.test("team roam: a core at a camp picks off a lone hero it beats, over the cam
 		printedLine("pick%-off%-end result=kill why=kill target=crystal_maiden") ~= nil,
 		"[SHy-ROAM] pick-off-end kill"
 	)
+end)
+
+T.test("team roam: a cast does not end the pick-off; a read that stays bad does", function()
+	local bot, target = pickOffGame(nil)
+	GetDesire()
+	T.ok(bot._pickOffRun ~= nil, "started")
+	-- At her: our spells left the estimate (cast), her HP not down yet: the read is bad (1000 HP at 0).
+	target._loc = Vector(300, 0, 0)
+	function bot:GetEstimatedDamageToTarget()
+		return 0
+	end
+	local channel = false
+	function bot:IsChanneling()
+		return channel
+	end
+	local function ended()
+		return printedLine("pick%-off%-end")
+	end
+	T.stub.time = 900.5
+	GetDesire()
+	T.eq(ended(), nil, "a bad read just now: kept")
+	local arrive = printedLine("pick%-off%-arrive target=crystal_maiden")
+	T.ok(arrive ~= nil and string.find(arrive, "startToKill=7.0", 1, true) ~= nil, "arrive line: " .. tostring(arrive))
+	T.stub.time = 901
+	channel = true
+	GetDesire()
+	T.stub.time = 902.5
+	GetDesire()
+	T.eq(ended(), nil, "kept while channelling")
+	channel = false
+	T.stub.time = 903
+	GetDesire()
+	T.eq(ended(), nil, "the grace starts at the channel's end")
+	T.stub.time = 904
+	GetDesire()
+	T.eq(ended(), nil, "1s into the grace: kept")
+	T.stub.time = 904.6
+	GetDesire()
+	local line = ended()
+	T.ok(line ~= nil and string.find(line, "why=duel", 1, true) ~= nil, "ends why=duel: " .. tostring(line))
+	T.ok(line ~= nil and string.find(line, "arrived=true badFor=1.6", 1, true) ~= nil, tostring(line))
+	T.eq(bot._pickOffRun, nil, "ended")
+	local arrives = 0
+	for _, printed in ipairs(T.stub.printed) do
+		if string.find(printed, "pick-off-arrive", 1, true) then
+			arrives = arrives + 1
+		end
+	end
+	T.eq(arrives, 1, "one arrive line per pick-off")
 end)
 
 T.test("team roam: the lane wave on our half first, then the pick-off", function()
