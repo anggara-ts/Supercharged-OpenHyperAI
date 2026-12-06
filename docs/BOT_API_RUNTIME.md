@@ -83,8 +83,14 @@ since #110. Issue #109.
   `abyssal_underlord_portal_warp`, `twin_gate_portal_warp` and `ability_lamp_use` (hidden, slots 23-26 in the
   engine's own ability list printed when Rubick steals a spell, game 043). Since 7.42 none of them is in the
   `[SHy-API] abilities` dump (games 049-062, slots 0-35), and `GetAbilityByName("ability_capture")` /
-  `("ability_lamp_use")` return nil. The game files still define all four. So bots can't capture outposts,
-  light watchers, or use Twin Gates or Underlord's Fiend's Gate with an ability. Confirmed for Twin Gates: the #226
+  `("ability_lamp_use")` return nil. The game files still define all four. So a script can't capture outposts,
+  light watchers, or use Twin Gates or Underlord's Fiend's Gate with an ability.
+  **Watchers work through Valve's own watcher mode (#370, game 118).** With no `mode_watcher_generic.lua`, Valve's
+  mode walks a bot to a watcher and channels `ability_lamp_use` itself: 20 channels in one game, each followed by the
+  watcher's vision. `GetAbilityByName("ability_lamp_use")` returned nil when the visit started (600-900 away) and a
+  castable handle during the channel (~200 away). So the ability exists only during Valve's visit, and a
+  replacement mode never sees it. Whether the same is true of Valve's outpost mode and `ability_capture` is
+  untested: our `mode_outpost_generic.lua` replaces that mode. Confirmed for Twin Gates: the #226
   interaction probe walked a bot of each team to a gate (within ~140) and ordered `Action_MoveToUnit`,
   `Action_AttackUnit` and `Action_UseShrine` on it; no order started a channel and the warp ability never came
   (`[SHy-PROBE] interact kind=gate step=summary result=no why=never-came ... channel=false`, 4 tries in games
@@ -169,6 +175,8 @@ apart. A global written by a `require`d module (`bots/lib/`, `bots/heroes/`) is 
 
 `ActionImmediate_Buyback`, `ActionImmediate_Chat`, `ActionImmediate_Courier`, `ActionImmediate_DisassembleItem`, `ActionImmediate_Glyph`, `ActionImmediate_LevelAbility`, `ActionImmediate_Ping`, `ActionImmediate_PurchaseItem`, `ActionImmediate_SellItem`, `ActionImmediate_SetItemCombineLock`, `ActionImmediate_SwapItems`
 
+- `ActionImmediate_Ping(x, y, bNormal)`: both kinds show on the minimap for the team and a spectator (game 104 probe, -1:15). `true` is a normal ping with no chat; `false` is a danger ping and the game adds its own "caution" chat line naming the nearest building (e.g. "caution bottom tier 1 tower"). The stack ping uses `true`, the defend call `false`.
+
 ### ActionPush
 
 `ActionPush_AttackMove`, `ActionPush_AttackUnit`, `ActionPush_Delay`, `ActionPush_DropItem`, `ActionPush_MoveDirectly`, `ActionPush_MovePath`, `ActionPush_MoveToLocation`, `ActionPush_MoveToUnit`, `ActionPush_PickUpItem`, `ActionPush_PickUpRune`, `ActionPush_UseAbility`, `ActionPush_UseAbilityOnEntity`, `ActionPush_UseAbilityOnLocation`, `ActionPush_UseAbilityOnTree`, `ActionPush_UseShrine`
@@ -242,6 +250,18 @@ The bot handle (`GetBot()`) exposes the same 220 functions as `CDOTA_Bot_Script`
 ## Enemy hero handles
 
 - An enemy hero's handle can read `IsNull()` once the hero leaves vision, while the hero is alive: game 065, Clinkz's hunt ended at once with `hunt end why=target-gone target=-` (the name read needs a live handle) right after Zeus' Heavenly Jump (t=2001) and Alchemist's Blink (t=2353); both lived. So a script that keeps an enemy hero should also keep its player ID (`IsHeroAlive`, `GetHeroDeaths`, `GetHeroLastSeenInfo`) and look the hero up again in `GetUnitList` (#97 does this for the hunt; whether the new handle is found has not been confirmed yet, `[SHy-CLINKZ] hunt step=refind`).
+
+## Aggro orders (#12, #71)
+
+- An attack order on any visible enemy hero draws the aggro of nearby enemy lane creeps (the creep-aggro pull).
+- An attack order on any allied creep inside an enemy tower's range moves the tower's target off the hero, even when
+  the creep is outside the hero's attack range: the order itself is what counts, the hero does not need to reach or
+  hit the creep. Source: maintainer, 2026-12-05 (PR #360). `Usage.DeflectTowerAggro` picks from every allied lane
+  creep in the tower's reach (siege first) and `Usage.StopDeflectChase` cancels the walk to an out-of-range creep
+  0.15s after the order by timer + `creepDist` vs attack range (`Action_ClearActions`), not by `GetAttackTarget`:
+  game 111 printed 107 `[SHy-AGGRO] tower-deflect-stop` lines, all `stopped=0` with `target=none` or `other` — the
+  API does not expose that creep as the attack target during the brief walk. Lines: `[SHy-AGGRO] tower-deflect ...
+  inRange=0`, `result=... inRange=0`, and `tower-deflect-stop stopped=1` (after the game 111/112 fix).
 
 ## Attack timing (#71)
 

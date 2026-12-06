@@ -114,13 +114,15 @@ active was changed, another that it was removed. The game file settles such a qu
   `Fu.GetTormentorLocation` with the Tormentor and wait spots, and the fountains (`bots/lib/general_utils/map_info.lua`,
   fountains also in `bots/ability_item_usage_generic.lua`); `Site.top_power_rune` / `bot_power_rune` / `roshan` and
   the outposts found by unit name (`bots/lib/data/site.lua`); `OUTPOST_FALLBACK` in `bots/mode_outpost_generic.lua`
-  (used when the scan finds no outpost unit). Watchers have no coordinates: `bots/mode_watcher_generic.lua` finds the
-  `npc_dota_lantern` units.
+  (used when the scan finds no outpost unit). Watchers are in no unit list since 7.42: their spots are
+  `WatcherRules.SPOTS` (`bots/lib/systems/watcher_rules.lua`, two verified, three guessed), and the mode is Valve's on
+  trial (#111).
 - "Pit preference switched" (Roshan, Tormentor) means swapping which spot day and night return, not new vectors. A
   new day or night length changes `Fu.CheckTimeOfDay`.
 - Check them against the game, not the notes: `GetRuneSpawnLocation` (the `[SHy-RUNE] spots team= b1= b2= p1= p2=`
   line once #190 is merged; until then the `[SHy-RUNE] ... spot rune=` lines), `GetShopLocation`, the Roshan and
-  Tormentor units' positions, `[SHy-OUTPOST] scan` and `[SHy-WATCHER] unit-survey`. Put the log line in the comment
+  Tormentor units' positions, `[SHy-OUTPOST] scan` and `[SHy-WATCHER] lantern-signals` / `native-enter`
+  (`listed=`: watchers in the unit list; `state lamp=`: the lamp ability). Put the log line in the comment
   of a coordinate a game confirmed.
 - Outposts and watchers: the AGENTS "After every Dota patch" check.
 
