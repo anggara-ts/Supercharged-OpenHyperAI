@@ -11245,15 +11245,17 @@ function Usage.WalkAfterDeflect(force)
 	end
 	-- A walk that gains under 50 in a second re-paths (game 120 t=1477-1480: Sniper stood at 805 of 868 for 3 s while
 	-- the tower hit him): a path straight away from the tower, then a move straight away with no path
-	-- (LaneTowerRules.DeflectWalkMove). Still in the zone, the hold does not time out on a stall either.
-	walk.progress = walk.progress or {}
-	local stalled = LaneTowerRules.GlyphHoldStalled(walk.progress, dist, now)
+	-- (LaneTowerRules.DeflectWalkMove). A stun, root or hex is not a stall: the window starts again after it.
+	local stalled = false
+	if bot:IsStunned() or bot:IsRooted() or bot:IsHexed() then
+		walk.progress = nil
+	else
+		walk.progress = walk.progress or {}
+		stalled = LaneTowerRules.GlyphHoldStalled(walk.progress, dist, now)
+	end
 	if stalled then
 		walk.stalls = (walk.stalls or 0) + 1
 		bot._deaggroStall = { tower = tower, stalls = walk.stalls, at = now }
-		if LaneTowerRules.InZone(dist, reach) then
-			walk.untilAt = math.max(walk.untilAt or now, now + 1.5)
-		end
 	end
 	if not LaneTowerRules.DeflectWalkHold(dist, reach, now, walk.untilAt or now, walk.maxDist) then
 		bot._deaggroWalk = nil
@@ -11326,7 +11328,7 @@ function Usage.WalkAfterDeflect(force)
 	return true
 end
 -- [SHy-AGGRO] tower-deflect-walk-repath why=stalled n= move=away|direct goal=away|bent dist= goalDist= reach= target=
--- active= rooted= stunned= hp= mode= from=: once per stalled second of a deflect walk-out. target= (the bot's attack
+-- active= hp= mode= from=: once per stalled second of a deflect walk-out (not counted while stunned, rooted or hexed). target= (the bot's attack
 -- target) and active= (the ability it is using) show whether another order kept the bot in place; the walk lines after
 -- it show whether dist rises.
 function Usage.LogDeflectRepath(walk, tower, dist, reach, move, goal)
@@ -11351,7 +11353,7 @@ function Usage.LogDeflectRepath(walk, tower, dist, reach, move, goal)
 	pcall(
 		print,
 		string.format(
-			"[SHy-AGGRO] t=%.0f %s tower-deflect-walk-repath why=stalled n=%d move=%s goal=%s dist=%d goalDist=%d reach=%d target=%s active=%s rooted=%d stunned=%d hp=%.2f mode=%s from=%s",
+			"[SHy-AGGRO] t=%.0f %s tower-deflect-walk-repath why=stalled n=%d move=%s goal=%s dist=%d goalDist=%d reach=%d target=%s active=%s hp=%.2f mode=%s from=%s",
 			DotaTime(),
 			(string.gsub(botName, "npc_dota_hero_", "")),
 			walk.stalls or 0,
@@ -11362,8 +11364,6 @@ function Usage.LogDeflectRepath(walk, tower, dist, reach, move, goal)
 			math.floor(reach),
 			okTarget and shortName(target) or "none",
 			activeName,
-			bot:IsRooted() and 1 or 0,
-			bot:IsStunned() and 1 or 0,
 			Fu.GetHP(bot),
 			StuckModeName(bot:GetActiveMode()),
 			walk.from or "switch"
