@@ -469,3 +469,107 @@ T.test("duel: the measured HP loss per second (games 114-115)", function()
 	T.eq(R.MeasuredLoss(samples, 103.0, 1700, 1.5), nil, "a gap: no rate")
 	T.eq(R.MeasuredLoss(nil, 101, 1700), nil, "no samples")
 end)
+
+-- The spell burst counts once (#330, games 114-115; the flaw #351 found in its pick-off read). The numbers below are
+-- illustrative: the old lines logged no estimate or attack rate (game 115 Leshrac t=631 toKill=5.0, t=632 47.0).
+T.test("duel: our ready spells count once, the rest goes at attack speed (game 115, Leshrac t=631-632)", function()
+	local R = rules()
+	local toKill, burst = R.ToKill(900, 900, nil)
+	T.near(toKill, 3.0, 0.001, "attack rate unknown: the old read, health / (estimate / 3)")
+	T.eq(burst, nil, "no burst without an attack rate")
+	toKill, burst = R.ToKill(800, 900, 50)
+	T.near(toKill, 800 / 300, 0.001, "the estimate kills inside the 3s: as before")
+	T.near(burst, 750, 0.001)
+	toKill, burst = R.ToKill(1200, 720, 50)
+	T.near(toKill, 12.6, 0.001, "burst 720 - 150 = 570 once, then (1200 - 570) / 50")
+	T.near(burst, 570, 0.001)
+	toKill, burst = R.ToKill(1200, 300, 150)
+	T.near(toKill, 12.0, 0.001, "attack rate above the estimate's: no burst, the estimate's rate")
+	T.eq(burst, 0)
+	-- The verdict: the old read (240 per second) took the fight at toKill 5.0; with the burst counted once it is no
+	-- take (12.6 against toDie 15.0 x 0.75), and a leave when the enemy kills us in 12.
+	local s = { enemiesNear = 1, myHealth = 1200, enemyHealth = 1200, myDps = 240, enemyDps = 80, hp = 1 }
+	local verdict, why, k = R.Verdict(s)
+	T.eq(verdict, "take", "no attack rate: the old read")
+	T.near(k, 5.0, 0.001)
+	s.myAtk = 50
+	local v2, why2, k2, d2, b2, a2 = R.Verdict(s)
+	T.eq(v2, nil, "no take on a burst")
+	T.eq(why2, "even")
+	T.near(k2, 12.6, 0.001)
+	T.near(d2, 15.0, 0.001, "toDie is not split")
+	T.near(b2, 570, 0.001, "the burst is returned for the log")
+	T.eq(a2, 50, "and the attack rate")
+	s.enemyDps = 100
+	T.eq((R.Verdict(s)), "leave", "dies in 12s, kills in 12.6s")
+	T.eq(why, "wins")
+end)
+
+T.test("duel: the team's burst and attack rates, capped by the target's measured HP loss", function()
+	local R = rules()
+	local s = {
+		enemiesNear = 1,
+		myHealth = 1000,
+		enemyHealth = 1500,
+		myDps = 100,
+		enemyDps = 100,
+		allies = 3,
+		teamDps = 400,
+		myAtk = 40,
+		teamAtk = 150,
+		hp = 0.8,
+	}
+	-- Team estimate 1200 over 3s: burst 1200 - 450 = 750, then (1500 - 750) / 150 = 5.0 against toDie 10.
+	local verdict, why, toKill, toDie, burst, atk = R.Verdict(s)
+	T.eq(verdict, "take")
+	T.eq(why, "team-wins")
+	T.near(toKill, 5.0, 0.001)
+	T.near(toDie, 10.0, 0.001)
+	T.near(burst, 750, 0.001)
+	T.eq(atk, 150, "the team's attack rate")
+	-- The target loses 120 HP per second: toKill at least 1500 / 120 = 12.5, a lost team read with no verdict.
+	s.teamDpsMeas = 120
+	verdict, why, toKill = R.Verdict(s)
+	T.eq(verdict, nil)
+	T.eq(why, "team")
+	T.near(toKill, 12.5, 0.001)
+	-- One ally's attack rate unknown: the team reads as before (1500 / 400).
+	s.teamDpsMeas, s.teamAtk = nil, nil
+	verdict, why, toKill, toDie, burst = R.Verdict(s)
+	T.near(toKill, 3.75, 0.001)
+	T.eq(burst, nil)
+	-- Under LEAVE_ALONE_HP the bot reads alone: 300 - 120 = 180 once, then (1500 - 180) / 40 = 33.
+	s.hp, s.teamAtk = 0.15, 150
+	verdict, why, toKill, toDie, burst, atk = R.Verdict(s)
+	T.near(toKill, 33.0, 0.001)
+	T.eq(atk, 40, "the bot's own attack rate")
+	T.eq(verdict, "leave")
+end)
+
+T.test("duel: the attack rate read after armour, nil when it fails", function()
+	local R = rules()
+	local from = {
+		GetAttackDamage = function()
+			return 100
+		end,
+		GetSecondsPerAttack = function()
+			return 1.25
+		end,
+	}
+	local to = {
+		GetActualIncomingDamage = function(_, damage)
+			return damage * 0.8
+		end,
+	}
+	T.near(R.AttackDps(from, to), 64, 0.001, "80 after armour every 1.25s")
+	T.eq(R.AttackDps({}, to), nil, "a failed read")
+	from.GetAttackDamage = function()
+		return 0
+	end
+	T.eq(R.AttackDps(from, to), nil, "0 reads as unknown, not as a fight that never ends")
+	local src = T.read("bots/lib/systems/duel_rules.lua")
+	local _, logged = string.gsub(src, "teamDpsMeas=%%.0f burst=%%.0f atk=%%.0f", "")
+	T.eq(logged, 3, "take / leave, team-stay and lane-stay lines")
+	T.ok(string.find(src, "allies=%d burst=%.0f atk=%.0f", 1, true) ~= nil, "the duel-hold line")
+	T.ok(string.find(src, "teamDpsMeas=-1 burst=-1 atk=-1", 1, true) ~= nil, "the gap leave line")
+end)

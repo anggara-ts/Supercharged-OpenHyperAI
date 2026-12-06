@@ -7,7 +7,8 @@
 -- retreat 15 times at the Dire bottom T1.
 --
 -- Verdict: with exactly one enemy hero near and no enemy tower on us, compare the time to kill it with the time it
--- takes to kill us (each side's estimated damage over 3s). "take": we kill it well first; "leave": it kills us
+-- takes to kill us (each side's estimated damage over 3s; our ready spells count once, DuelRules.ToKill, then our
+-- attacks; the enemy's estimate still reads as a rate). "take": we kill it well first; "leave": it kills us
 -- first; else nil (no change). In the laning stage "leave" needs real danger (DuelRules.LaneDanger, game 106
 -- decision): a long lost fight there is a lane trade (why=lane-trade, no verdict). A verdict is kept
 -- VERDICT_HOLD_SECONDS unless our HP fell REVISIT_DROP since it was made or the read moved against it (DuelRules.Keep).
@@ -168,6 +169,53 @@ function DuelRules.MeasuredLoss(samples, now, health, minSpan)
 	return math.max(0, (first.hp - health) / span)
 end
 
+-- Spell burst read as a rate (#330, games 114-115; the flaw #351 found in its pick-off read, PickOffRules.ToKill on
+-- that PR's branch, written here again because #351 is not on main). toKill was health / (estimate / 3): the estimate
+-- (GetEstimatedDamageToTarget(true, target, 3s)) counts our ready spells, and "/ 3" made that one-off burst a rate
+-- kept up for the whole fight. Game 115 Leshrac on Night Stalker: t=631 `duel-take toKill=5.0 toDie=15.1`, then t=632
+-- `duel-hold read=leave toKill=47.0 toDie=15.1` one second later (the spells cast, HP nearly unchanged); t=743-744 4.2
+-- then 37.2. Now the burst (the estimate less ESTIMATE_SECONDS of attacks) counts once, and the health left after it
+-- goes at the attack damage per second after the target's armour (DuelRules.AttackDps). The team read sums both
+-- over the fighting allies. Unchanged: a target the estimate kills inside the window (health / (estimate / 3)), an
+-- attack rate above the estimate's (no burst), and an unknown attack rate (nil: the old read).
+-- Not split: toDie. The split can only lengthen it (the unsafe side), and the measured deaths of games 110-115 (Huskar
+-- in lane, Bristleback, Riki) all came with a toDie that was already too long; toDieMeas caps it outside the lane.
+-- Not covered (unverified): damage that keeps going after the cast (a toggle such as Leshrac's Pulse Nova, an aura, a
+-- damage over time) counts once in the burst, not at its rate; the lines log teamDpsMeas= (the target's measured
+-- HP loss) next to atk= to show it.
+DuelRules.ESTIMATE_SECONDS = 3
+-- Seconds to take health: estimate over ESTIMATE_SECONDS (attacks plus the ready spells), attackDps the attack damage
+-- per second against the target (nil: unknown). Returns toKill and the burst (nil when attackDps is nil).
+function DuelRules.ToKill(health, estimate, attackDps)
+	local window = DuelRules.ESTIMATE_SECONDS
+	health = health or 0
+	estimate = math.max(0, estimate or 0)
+	local inWindow = health / math.max(1, estimate / window)
+	if attackDps == nil then
+		return inWindow, nil
+	end
+	attackDps = math.max(0, attackDps)
+	local burst = math.max(0, estimate - attackDps * window)
+	if estimate >= health then
+		return inWindow, burst
+	end
+	return math.max(inWindow, (health - burst) / math.max(1, attackDps)), burst
+end
+
+-- from's attack damage per second against to, after to's armour (GetActualIncomingDamage, physical, over
+-- GetSecondsPerAttack: the same read as hero_alchemist.lua's hit count). nil when the read fails or is not positive
+-- (a 0 would read as a fight that never ends: every bot would leave).
+function DuelRules.AttackDps(from, to)
+	local ok, dps = pcall(function()
+		local hit = to:GetActualIncomingDamage(from:GetAttackDamage(), DAMAGE_TYPE_PHYSICAL)
+		return hit / math.max(0.1, from:GetSecondsPerAttack())
+	end)
+	if ok and type(dps) == "number" and dps > 0 then
+		return dps
+	end
+	return nil
+end
+
 -- The leaves that end a held take at once (DuelRules.Keep) and are lifted over Valve's attack 0.95 at any HP for their
 -- whole LEAVE_KEEP (DuelRules.LeaveLift): the bot dies before the hold would run out.
 DuelRules.DYING_LEAVES = { ["team-dying"] = true, ["meas-dying"] = true, ["meas-loses"] = true }
@@ -187,8 +235,11 @@ end
 -- s: { enemiesNear, towerOnUs, myHealth, enemyHealth, myDps, enemyDps, allies (our heroes near the target, the bot
 -- included), teamDps (their damage per second, the bot's included), hp (the bot's HP ratio), laning (in the laning
 -- stage, DuelRules.InLane), laneOthers (in the laning stage: other enemy heroes within LANE_SECOND_RADIUS),
--- toDieMeas / teamDpsMeas (measured, see MEAS_DYING_SECONDS above; nil when unknown) }.
--- Returns verdict ("take" | "leave" | nil), why, timeToKill, timeToDie (both after the measured caps).
+-- toDieMeas / teamDpsMeas (measured, see MEAS_DYING_SECONDS above; nil when unknown), myAtk / teamAtk (attack damage
+-- per second against the target, the bot's and the fighting team's with the bot's; nil when unknown: the old read,
+-- DuelRules.ToKill) }.
+-- Returns verdict ("take" | "leave" | nil), why, timeToKill, timeToDie (both after the measured caps), and the burst
+-- and attack rate the toKill used (nil when the attack rate is unknown).
 function DuelRules.Verdict(s)
 	if (s.enemiesNear or 0) ~= 1 then
 		return nil, "not-1v1"
@@ -200,28 +251,31 @@ function DuelRules.Verdict(s)
 	-- The measured caps (games 114-115): outside the laning stage only.
 	local toDieMeas = not s.laning and s.toDieMeas or nil
 	local teamDpsMeas = not s.laning and s.teamDpsMeas or nil
-	local killDps = s.myDps or 0
-	if team and (s.hp or 1) >= DuelRules.LEAVE_ALONE_HP then
-		killDps = math.max(killDps, s.teamDps or 0)
-		if teamDpsMeas ~= nil then
-			killDps = math.min(killDps, teamDpsMeas)
-		end
+	local teamRead = team and (s.hp or 1) >= DuelRules.LEAVE_ALONE_HP
+	-- Our damage: the bot's, or the team's when that is more (the bot's is part of it).
+	local killDps, killAtk = s.myDps or 0, s.myAtk
+	if teamRead and (s.teamDps or 0) > killDps then
+		killDps, killAtk = s.teamDps, s.teamAtk
 	end
-	local toKill = (s.enemyHealth or 0) / math.max(1, killDps)
+	local toKill, burst = DuelRules.ToKill(s.enemyHealth, killDps * DuelRules.ESTIMATE_SECONDS, killAtk)
+	-- The team's damage is capped by the target's measured HP loss (games 114-115).
+	if teamRead and teamDpsMeas ~= nil then
+		toKill = math.max(toKill, (s.enemyHealth or 0) / math.max(1, teamDpsMeas))
+	end
 	local toDie = (s.myHealth or 0) / math.max(1, s.enemyDps or 0)
 	if toDieMeas ~= nil and toDieMeas < toDie then
 		toDie = toDieMeas
 	end
 	if toKill <= toDie * DuelRules.TAKE_MARGIN then
-		return "take", team and "team-wins" or "wins", toKill, toDie
+		return "take", team and "team-wins" or "wins", toKill, toDie, burst, killAtk
 	end
 	if toDie < toKill then
-		if team and (s.hp or 1) >= DuelRules.LEAVE_ALONE_HP then
+		if teamRead then
 			if toDie < DuelRules.TEAM_DYING_SECONDS then
-				return "leave", "team-dying", toKill, toDie
+				return "leave", "team-dying", toKill, toDie, burst, killAtk
 			end
 			if toDieMeas ~= nil and toDieMeas < DuelRules.MEAS_DYING_SECONDS then
-				return "leave", "meas-dying", toKill, toDie
+				return "leave", "meas-dying", toKill, toDie, burst, killAtk
 			end
 			if
 				toDieMeas ~= nil
@@ -229,20 +283,20 @@ function DuelRules.Verdict(s)
 				and toDieMeas < DuelRules.MEAS_LOSES_SECONDS
 				and toDieMeas < (s.enemyHealth or 0) / math.max(1, teamDpsMeas)
 			then
-				return "leave", "meas-loses", toKill, toDie
+				return "leave", "meas-loses", toKill, toDie, burst, killAtk
 			end
-			return nil, "team", toKill, toDie
+			return nil, "team", toKill, toDie, burst, killAtk
 		end
 		if s.laning then
 			local danger = DuelRules.LaneDanger(s.hp, toDie, s.laneOthers)
 			if danger == nil then
-				return nil, "lane-trade", toKill, toDie
+				return nil, "lane-trade", toKill, toDie, burst, killAtk
 			end
-			return "leave", danger, toKill, toDie
+			return "leave", danger, toKill, toDie, burst, killAtk
 		end
-		return "leave", "loses", toKill, toDie
+		return "leave", "loses", toKill, toDie, burst, killAtk
 	end
-	return nil, "even", toKill, toDie
+	return nil, "even", toKill, toDie, burst, killAtk
 end
 
 -- A verdict is kept VERDICT_HOLD_SECONDS after its last agreeing read (game 102 fix; the retreat hold keeps its own 2s,
@@ -532,7 +586,7 @@ function DuelRules.Read(bot)
 			pcall(
 				print,
 				string.format(
-					"[SHy-FIGHT] t=%.0f %s duel-leave why=meas-dying target=%s hp=%.2f targetHp=%.2f toKill=-1.0 toDie=%.1f allies=-1 idle=-1 prev=take revisit=gap lift=%s others=- toDieMeas=%.1f teamDpsMeas=-1",
+					"[SHy-FIGHT] t=%.0f %s duel-leave why=meas-dying target=%s hp=%.2f targetHp=%.2f toKill=-1.0 toDie=%.1f allies=-1 idle=-1 prev=take revisit=gap lift=%s others=- toDieMeas=%.1f teamDpsMeas=-1 burst=-1 atk=-1",
 					now,
 					Short(bot),
 					Short(gapTarget),
@@ -612,9 +666,12 @@ function DuelRules.Read(bot)
 	end
 	local myDps = EstimatedDps(bot, target)
 	local enemyDps = EstimatedDps(target, bot)
+	-- Our attack damage per second after the target's armour (the burst split, DuelRules.ToKill; nil when unknown).
+	local myAtk = DuelRules.AttackDps(bot, target)
 	-- Our fighting heroes within ALLY_RADIUS of the target (the bot counted once; whether GetNearbyHeroes lists the bot
 	-- itself is not relied on). DuelRules.AllyFights: an ally that only stands near (last-hitting in lane) is left out.
-	local allies, teamDps, idle = 1, myDps, 0
+	-- teamAtk: their attack rates summed with ours (nil when one of them is unknown: then the team reads as before).
+	local allies, teamDps, idle, teamAtk = 1, myDps, 0, myAtk
 	for _, ally in ipairs(bot:GetNearbyHeroes(1600, false, BOT_MODE_NONE) or {}) do
 		if
 			ally ~= nil
@@ -630,6 +687,8 @@ function DuelRules.Read(bot)
 			if DuelRules.AllyFights(okMode and mode or nil, SameHero(ally:GetAttackTarget(), target)) then
 				allies = allies + 1
 				teamDps = teamDps + EstimatedDps(ally, target)
+				local allyAtk = DuelRules.AttackDps(ally, target)
+				teamAtk = teamAtk ~= nil and allyAtk ~= nil and teamAtk + allyAtk or nil
 			else
 				idle = idle + 1
 			end
@@ -654,7 +713,7 @@ function DuelRules.Read(bot)
 			end
 		end
 	end
-	local verdict, why, toKill, toDie = DuelRules.Verdict({
+	local verdict, why, toKill, toDie, burst, atk = DuelRules.Verdict({
 		laning = laneBy ~= nil,
 		laneOthers = laneOthers,
 		enemiesNear = #enemies,
@@ -668,6 +727,8 @@ function DuelRules.Read(bot)
 		hp = hp,
 		toDieMeas = toDieMeas,
 		teamDpsMeas = teamDpsMeas,
+		myAtk = myAtk,
+		teamAtk = teamAtk,
 	})
 	local prevHeld = bot._duelHeld
 	local kept, wasHeld, revisit = DuelRules.Keep(prevHeld, now, hp, verdict, target, why, toKill, toDie)
@@ -677,7 +738,7 @@ function DuelRules.Read(bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-FIGHT] t=%.0f %s duel-hold kept=%s read=%s why=%s target=%s hp=%.2f age=%.1f toKill=%.1f toDie=%.1f heldToKill=%.1f heldToDie=%.1f allies=%d",
+				"[SHy-FIGHT] t=%.0f %s duel-hold kept=%s read=%s why=%s target=%s hp=%.2f age=%.1f toKill=%.1f toDie=%.1f heldToKill=%.1f heldToDie=%.1f allies=%d burst=%.0f atk=%.0f",
 				now,
 				Short(bot),
 				tostring(kept),
@@ -690,7 +751,9 @@ function DuelRules.Read(bot)
 				toDie or -1,
 				prevHeld.toKill or -1,
 				prevHeld.toDie or -1,
-				allies
+				allies,
+				burst or -1,
+				atk or -1
 			)
 		)
 	end
@@ -700,7 +763,7 @@ function DuelRules.Read(bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-FIGHT] t=%.0f %s duel-team-stay target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d toDieMeas=%.1f teamDpsMeas=%.0f",
+				"[SHy-FIGHT] t=%.0f %s duel-team-stay target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d toDieMeas=%.1f teamDpsMeas=%.0f burst=%.0f atk=%.0f",
 				now,
 				Short(bot),
 				Short(target),
@@ -711,7 +774,9 @@ function DuelRules.Read(bot)
 				allies,
 				idle,
 				toDieMeas or -1,
-				teamDpsMeas or -1
+				teamDpsMeas or -1,
+				burst or -1,
+				atk or -1
 			)
 		)
 	end
@@ -721,7 +786,7 @@ function DuelRules.Read(bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-FIGHT] t=%.0f %s duel-lane-stay target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f lane=%s kept=%s others=%d toDieMeas=%.1f teamDpsMeas=%.0f",
+				"[SHy-FIGHT] t=%.0f %s duel-lane-stay target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f lane=%s kept=%s others=%d toDieMeas=%.1f teamDpsMeas=%.0f burst=%.0f atk=%.0f",
 				now,
 				Short(bot),
 				Short(target),
@@ -733,7 +798,9 @@ function DuelRules.Read(bot)
 				tostring(kept or "-"),
 				laneOthers or 0,
 				toDieMeas or -1,
-				teamDpsMeas or -1
+				teamDpsMeas or -1,
+				burst or -1,
+				atk or -1
 			)
 		)
 	end
@@ -746,6 +813,7 @@ function DuelRules.Read(bot)
 			-- team-dying, meas-dying, meas-loses; "-" when none was held). lift=: the retreat desire this leave lifts to
 			-- (DuelRules.LeaveLift; "-" for a take; a leave before 10:00 is a lane danger leave, lifted to 0.96).
 			-- toDieMeas= / teamDpsMeas=: the measured values (games 114-115; -1 when unknown, and only logged in lane).
+			-- burst= / atk=: the spell burst counted once and the attack rate after it (DuelRules.ToKill; -1: unknown).
 			local leaveLift = kept == "leave"
 				and DuelRules.LeaveLift({
 					verdict = kept,
@@ -760,7 +828,7 @@ function DuelRules.Read(bot)
 			pcall(
 				print,
 				string.format(
-					"[SHy-FIGHT] t=%.0f %s duel-%s why=%s target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d prev=%s revisit=%s lift=%s others=%s toDieMeas=%.1f teamDpsMeas=%.0f",
+					"[SHy-FIGHT] t=%.0f %s duel-%s why=%s target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f allies=%d idle=%d prev=%s revisit=%s lift=%s others=%s toDieMeas=%.1f teamDpsMeas=%.0f burst=%.0f atk=%.0f",
 					now,
 					Short(bot),
 					kept,
@@ -777,7 +845,9 @@ function DuelRules.Read(bot)
 					leaveLift and string.format("%.2f", leaveLift) or "-",
 					laneOthers ~= nil and tostring(laneOthers) or "-",
 					toDieMeas or -1,
-					teamDpsMeas or -1
+					teamDpsMeas or -1,
+					burst or -1,
+					atk or -1
 				)
 			)
 		end
