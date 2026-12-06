@@ -36,9 +36,11 @@ T.test("last will: the burst after flat HP reads as dying by 14% (game 112 Muert
 	local _, flat = feed(R, 876.0, 878.0, muertaHp)
 	T.eq(flat, nil, "flat HP: not losing HP")
 	-- 0.14 at 878.5: about 0.8s left at the loss of the last half second.
-	local _, ttd = feed(R, 876.0, 878.5, muertaHp)
+	local samples, ttd = feed(R, 876.0, 878.5, muertaHp)
 	T.ok(ttd ~= nil and ttd < R.DYING_SECONDS, "dying by hp 0.14: ttd=" .. tostring(ttd))
-	T.eq((R.Dying(ttd, 0.14, true)), true, "the trigger fires")
+	local drops = R.Drops(samples, 878.5, 140)
+	T.ok(drops >= R.MIN_DROPS, "hit after hit: drops=" .. drops)
+	T.eq((R.Dying(ttd, 0.14, true, drops)), true, "the trigger fires")
 	-- A sample less than RATE_MIN_SPAN old alone gives no estimate (one tick of noise).
 	local short = R.HpSample(nil, 10.0, 500)
 	short = R.HpSample(short, 10.2, 400)
@@ -47,11 +49,13 @@ end)
 
 T.test("last will: the dying gates", function()
 	local R = rules()
-	T.eq((R.Dying(nil, 0.1, true)), false, "not losing HP")
-	T.eq((R.Dying(2.0, 0.1, true)), false, "dies in 2s: not yet")
-	T.eq((R.Dying(1.0, 0.6, true)), false, "above 50% HP (one big nuke)")
-	T.eq((R.Dying(1.0, 0.3, false)), false, "no enemy hero hit it (creeps, tower: the creep-low rule)")
-	T.eq((R.Dying(1.0, 0.3, true)), true, "dying")
+	T.eq((R.Dying(nil, 0.1, true, 3)), false, "not losing HP")
+	T.eq((R.Dying(2.0, 0.1, true, 3)), false, "dies in 2s: not yet")
+	T.eq((R.Dying(1.0, 0.6, true, 3)), false, "above 50% HP")
+	T.eq((R.Dying(1.0, 0.3, false, 3)), false, "no enemy hero hit it (creeps, tower: the creep-low rule)")
+	T.eq((R.Dying(1.0, 0.3, true, 3)), true, "dying")
+	T.eq((R.Dying(1.0, 0.3, true, 1)), false, "one hit at 30%: not yet")
+	T.eq((R.Dying(1.0, 0.15, true, 1)), true, "one hit under 20%: the next one kills")
 	-- Regeneration is not a loss.
 	local samples = R.HpSample(nil, 5.0, 300)
 	samples = R.HpSample(samples, 5.5, 350)
@@ -62,6 +66,20 @@ T.test("last will: the dying gates", function()
 	-- A clock that went back starts over.
 	samples = R.HpSample(samples, 1.0, 350)
 	T.eq(#samples, 1, "new list")
+end)
+
+T.test("last will: one nuke and then nothing does not arm the trigger", function()
+	local R = rules()
+	-- 750 -> 450 of 1000 HP in one sample at t=10.05, then flat: the fastest loss still reads about 0.6s to live.
+	local hpAt = function(t)
+		return t < 10.05 and 750 or 450
+	end
+	for _, now in ipairs({ 10.4, 10.5, 10.6, 10.8 }) do
+		local samples, ttd = feed(R, 9.0, now, hpAt)
+		local drops = R.Drops(samples, now, 450)
+		T.eq(drops, 1, "one drop at t=" .. now)
+		T.eq((R.Dying(ttd, 0.45, true, drops)), false, "no last will for one nuke at t=" .. now)
+	end
 end)
 
 T.test("last will: a TP is broken only when the bot dies before it lands", function()

@@ -4,7 +4,8 @@
 -- ordered a cast, or that cast is still in its cast point).
 --
 -- The trigger (LastWillRules.Dying): HP gone in DYING_SECONDS (1.5s) at the fastest loss rate of the last second, HP
--- at most 50%, and an enemy hero hit the bot in the last second. It runs in every mode, 1 v 1 too. Spells:
+-- at most 50%, an enemy hero hit the bot in the last second, and two separate HP drops in that second (one nuke is
+-- not a death yet) unless HP is under 20%. It runs in every mode, 1 v 1 too. Spells:
 -- bots/lib/data/last_will_spells.lua (saves first, then disables; never a plain damage spell). The enemy hero has to
 -- be in range only for a disable: a save goes out against an unseen attacker too (Slark in Shadow Dance, game 112).
 --
@@ -12,9 +13,9 @@
 -- (LastWillRules.TpBreak); the cast order itself ends the channel. Other channels are left alone.
 --
 -- Logs ([SHy-CORNERED], next to the cornered last stand):
---   last-will spell= kind=save|disable target= ttd= hp= vs= tp=  the cast (once per order; a spell is not ordered
+--   last-will spell= kind=save|disable target= ttd= hp= drops= vs= the cast (once per order; a spell is not ordered
 --                                                               again within ORDER_GAP)
---   last-will-none why= ttd= hp= spells=                          the trigger fired and nothing went out (once per
+--   last-will-none why= ttd= hp= drops= clickers= enemies=         the trigger fired and nothing went out (once per
 --                                                               dying spell, NONE_GAP)
 --   last-will-result spell= alive=yes|no hp= after=               RESULT_AFTER later, or at the death
 --   [SHy-RETREAT] tp-break why=dying ttd= tpLeft=                 a TP channel ended for the cast
@@ -150,14 +151,14 @@ local function BuildOptions(bot, list, target, targetDist, now)
 				option.targetOk = false
 				if target ~= nil then
 					local reach
-					if spec.cast == "aoe" then
+					if spec.cast == "aoe" or spec.at == "self" then
 						reach = spec.radius or 0
 					else
 						reach = SpellRange(ability, spec) + 50
 					end
 					option.inRange = targetDist <= reach
 					option.targetOk = not target:IsInvulnerable() and (spec.pierces or not target:IsMagicImmune())
-					if spec.speed ~= nil and spec.speed > 0 and spec.cast ~= "aoe" then
+					if spec.speed ~= nil and spec.speed > 0 and spec.cast ~= "aoe" and spec.at ~= "self" then
 						option.delay = option.delay + targetDist / spec.speed
 					end
 				end
@@ -192,7 +193,7 @@ local function Cast(bot, option, target, enemies)
 	elseif spec.cast == "unit" then
 		bot:Action_UseAbilityOnEntity(ability, target)
 	elseif spec.cast == "point" then
-		bot:Action_UseAbilityOnLocation(ability, target:GetLocation())
+		bot:Action_UseAbilityOnLocation(ability, spec.at == "self" and bot:GetLocation() or target:GetLocation())
 	elseif spec.cast == "escape" then
 		bot:Action_UseAbilityOnLocation(ability, EscapePoint(bot, ability, spec, enemies))
 	else
@@ -200,7 +201,8 @@ local function Cast(bot, option, target, enemies)
 	end
 end
 
-local function LogNone(bot, now, why, ttd, hp, list)
+-- state: { ttd, hp, drops, clickers, enemies } (counts; -1 when not read).
+local function LogNone(bot, now, why, state, list)
 	if now < (bot._lastWillNoneAt or -999) then
 		return
 	end
@@ -212,12 +214,15 @@ local function LogNone(bot, now, why, ttd, hp, list)
 	pcall(
 		print,
 		string.format(
-			"[SHy-CORNERED] t=%.0f %s last-will-none why=%s ttd=%.2f hp=%.2f spells=%s",
+			"[SHy-CORNERED] t=%.0f %s last-will-none why=%s ttd=%.2f hp=%.2f drops=%d clickers=%d enemies=%d spells=%s",
 			now,
 			HeroShort(bot),
 			why,
-			ttd or -1,
-			hp,
+			state.ttd or -1,
+			state.hp,
+			state.drops,
+			state.clickers,
+			state.enemies,
 			#names > 0 and table.concat(names, ",") or "-"
 		)
 	)
@@ -258,29 +263,35 @@ function LastWill.Think(bot)
 	end
 	local hp = Fu.GetHP(bot)
 	local ttd = Rules.SecondsToDie(bot._lastWillHp, now, health)
-	local dying = Rules.Dying(ttd, hp, bot:WasRecentlyDamagedByAnyHero(1.0))
+	if ttd == nil then
+		return false
+	end
+	local drops = Rules.Drops(bot._lastWillHp, now, health)
+	local dying = Rules.Dying(ttd, hp, bot:WasRecentlyDamagedByAnyHero(1.0), drops)
 	if not dying then
 		return false
 	end
+	local enemies, clickers, target, targetDist = ReadEnemies(bot)
+	local state = { ttd = ttd, hp = hp, drops = drops, clickers = #clickers, enemies = #enemies }
 	local list = SPELLS[HeroShort(bot)]
 	if list == nil then
-		LogNone(bot, now, "no-list", ttd, hp, nil)
+		LogNone(bot, now, "no-list", state, nil)
 		return false
 	end
 	-- A hero file's own cast hold (Puck's Phase Shift, Ringmaster's whip): its channel comes first.
 	if bot._castHoldUntil ~= nil and now < bot._castHoldUntil then
-		LogNone(bot, now, "cast-hold", ttd, hp, list)
+		LogNone(bot, now, "cast-hold", state, list)
 		return false
 	end
 	local tpLeft = nil
 	if bot:IsChanneling() then
 		tpLeft = TeleportLeft(bot)
 		if tpLeft == nil then
-			LogNone(bot, now, "channel", ttd, hp, list)
+			LogNone(bot, now, "channel", state, list)
 			return false
 		end
 		if not Rules.TpBreak(ttd, tpLeft) then
-			LogNone(bot, now, "tp-lands", ttd, hp, list)
+			LogNone(bot, now, "tp-lands", state, list)
 			return false
 		end
 	elseif bot:IsCastingAbility() or bot:IsUsingAbility() then
@@ -288,17 +299,16 @@ function LastWill.Think(bot)
 		return false
 	end
 	if bot:IsSilenced() or bot:IsStunned() or bot:IsHexed() or bot:IsNightmared() then
-		LogNone(bot, now, "disabled", ttd, hp, list)
+		LogNone(bot, now, "disabled", state, list)
 		return false
 	end
-	local enemies, clickers, target, targetDist = ReadEnemies(bot)
 	-- Physical: an enemy hero right-clicks the bot, or no enemy hero is in sight while one hits it (an invisible
 	-- attacker; game 112's Slark).
 	local physical = #clickers > 0 or #enemies == 0
 	local options = BuildOptions(bot, list, target, targetDist, now)
 	local pick, why = Rules.Pick(options, { ttd = ttd, physical = physical })
 	if pick == nil then
-		LogNone(bot, now, why, ttd, hp, list)
+		LogNone(bot, now, why, state, list)
 		return false
 	end
 	local option = options[pick]
@@ -330,7 +340,7 @@ function LastWill.Think(bot)
 	pcall(
 		print,
 		string.format(
-			"[SHy-CORNERED] t=%.0f %s last-will spell=%s kind=%s target=%s ttd=%.2f hp=%.2f vs=%s clickers=%d enemies=%d tp=%s",
+			"[SHy-CORNERED] t=%.0f %s last-will spell=%s kind=%s target=%s ttd=%.2f hp=%.2f drops=%d vs=%s clickers=%d enemies=%d tp=%s",
 			now,
 			HeroShort(bot),
 			option.spec.name,
@@ -338,6 +348,7 @@ function LastWill.Think(bot)
 			targetName,
 			ttd,
 			hp,
+			drops,
 			physical and "physical" or "magic",
 			#clickers,
 			#enemies,

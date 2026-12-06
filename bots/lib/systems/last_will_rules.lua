@@ -60,9 +60,31 @@ function LastWillRules.SecondsToDie(samples, now, health)
 	return math.max(0, health) / fastest
 end
 
+-- Separate HP drops (a sample lower than the one before it) over the last RATE_MAX_SPAN, the current health against
+-- the newest sample included. One nuke is one drop: SecondsToDie still reads it as a fast loss for up to a second
+-- after the damage stopped, so the trigger wants two drops (a right-clicker's hits, a damage over time) unless HP is
+-- already under ONE_HIT_HP, where the next hit kills anyway.
+LastWillRules.MIN_DROPS = 2
+LastWillRules.ONE_HIT_HP = 0.2
+function LastWillRules.Drops(samples, now, health)
+	local drops, previous = 0, nil
+	for _, sample in ipairs(samples or {}) do
+		if now - sample.t <= LastWillRules.RATE_MAX_SPAN + 1e-6 then
+			if previous ~= nil and sample.hp < previous then
+				drops = drops + 1
+			end
+			previous = sample.hp
+		end
+	end
+	if previous ~= nil and health < previous then
+		drops = drops + 1
+	end
+	return drops
+end
+
 -- Is the bot dying? ttd: SecondsToDie (nil: not losing HP); hp: HP ratio; heroHit: hit by an enemy hero in the last
--- second. Returns dying, why (for the skip reason in tests).
-function LastWillRules.Dying(ttd, hp, heroHit)
+-- second; drops: LastWillRules.Drops. Returns dying, why (for the skip reason in tests).
+function LastWillRules.Dying(ttd, hp, heroHit, drops)
 	if ttd == nil then
 		return false, "no-loss"
 	end
@@ -74,6 +96,9 @@ function LastWillRules.Dying(ttd, hp, heroHit)
 	end
 	if not heroHit then
 		return false, "no-hero"
+	end
+	if (drops or 0) < LastWillRules.MIN_DROPS and hp >= LastWillRules.ONE_HIT_HP then
+		return false, "one-hit"
 	end
 	return true, nil
 end

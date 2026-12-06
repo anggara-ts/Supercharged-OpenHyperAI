@@ -12,6 +12,7 @@
 --   speed   projectile speed: the flight time to the attacker is added to `delay`
 --   vs      "physical" (only while an enemy hero right-clicks the bot, or an unseen hero hits it), "magic" (only
 --           while none does), nil (any damage)
+--   at      "self": a point spell aimed at the bot itself, the attacker within `radius` (Blinding Light)
 --   pierces true when the datafeed says it pierces debuff immunity (immunity 3); otherwise a magic-immune target is
 --           skipped
 --
@@ -69,9 +70,11 @@ return {
 	juggernaut = {
 		{ name = "juggernaut_blade_fury", kind = "save", cast = "none", delay = 0, vs = "magic" },
 	},
-	-- 90: Blinding Light, point, imm 4, cp 0.3, range 500-725, radius 425-500: knockback and 45% miss for 4s.
+	-- 90: Blinding Light, point, imm 4, cp 0.3, range 500-725, radius 425-500: "knocking back units to the edge of the
+	-- area" and 45% miss for 4s. Cast on the bot itself (range 0 is within any cast range), so a right-clicker within
+	-- 425 is pushed to the edge, away from it; centred on him the push direction is unverified.
 	keeper_of_the_light = {
-		{ name = "keeper_of_the_light_blinding_light", kind = "disable", cast = "point", delay = 0.3, vs = "physical" },
+		{ name = "keeper_of_the_light_blinding_light", kind = "disable", cast = "point", at = "self", radius = 425, delay = 0.3, vs = "physical" },
 	},
 	-- 54: Rage, no target, cp 0: debuff immune with 80% magic resistance for 3-6s. No help against attacks.
 	life_stealer = {
