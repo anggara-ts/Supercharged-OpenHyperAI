@@ -8131,8 +8131,9 @@ do
 		local burstLine = ""
 		-- #317 (games 114-115): the fountain TP with no enemy hero near (撤退:1) waits while Roshan or an enemy tower is
 		-- on the bot (TpHoldRules.FountainTpHit; game 115 t=2301 Pudge TP'd with Roshan on him and died in the channel).
-		-- Logged on the tp-skip line: why=roshan|tower plus roshanDist= roshanOnBot=.
-		if not dies and tostring(castReason) == "撤退:1" then
+		-- Logged on the tp-skip line: why=roshan|tower plus roshanDist= roshanOnBot= (named even when the loss rate also
+		-- says dies, so the line tells the attacker).
+		if tostring(castReason) == "撤退:1" then
 			local roshanDist, roshanOnBot = nil, false
 			for _, creep in ipairs(bot:GetNearbyNeutralCreeps(TpHoldRules.ROSHAN_NEAR) or {}) do
 				if Fu.IsRoshan(creep) then
