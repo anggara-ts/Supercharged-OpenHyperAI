@@ -11551,10 +11551,12 @@ function GlyphLeave.MarkSkip(why)
 	end
 end
 -- The fall back toward the tower after a latch (#297 item 25). refall= on glyph-leave-end: the deepest fall from the
--- farthest point since the latching dip (latchPeak), as before. latchMin: the closest dist since then (latchGap= on
--- glyph-leave-end). Each fall from a new peak takes its reason from the think it began on; once it passes
--- GLYPH_REFALL_LOG, one [SHy-AGGRO] glyph-leave-refall line (at most one per second) says who had the bot. Games
--- 114-115: Phantom Lancer 61, Ogre Magi 45, Axe 144 on latch=yes ends, each still 44-300 outside the reach.
+-- farthest point since the latching dip (latchPeak), as before. latchMin: the closest dist once the bot has been past
+-- the reach at or after the latch (latchGap= on glyph-leave-end; a latch inside the reach, game 111's dip at 461, is
+-- not a walk back in until the bot got out first). Each fall from a new peak takes its reason and gap= from the think
+-- it began on; once it passes GLYPH_REFALL_LOG, one [SHy-AGGRO] glyph-leave-refall line (at most one per second) says
+-- who had the bot. Games 114-115: Phantom Lancer 61, Ogre Magi 45, Axe 144 on latch=yes ends, each still 44-300
+-- outside the reach.
 function GlyphLeave.TrackRefall(hold, dist, now, latching)
 	local gap = hold.ranAt ~= nil and now - hold.ranAt or 0
 	hold.ranAt = now
@@ -11564,18 +11566,23 @@ function GlyphLeave.TrackRefall(hold, dist, now, latching)
 		if latching then
 			hold.latchPeak = dist
 			hold.latchSeed = dist
-			hold.latchMin = dist
+			if dist > (hold.reach or 0) then
+				hold.latchMin = dist
+			end
 		end
 		return
 	end
 	if dist > hold.latchSeed then
 		hold.latchRose = true
 	end
-	hold.latchMin = math.min(hold.latchMin or dist, dist)
+	if hold.latchMin ~= nil or dist > (hold.reach or 0) then
+		hold.latchMin = math.min(hold.latchMin or dist, dist)
+	end
 	local fall = hold.latchPeak - dist
 	if fall > 0 and hold.fallFrom ~= hold.latchPeak then
 		hold.fallFrom = hold.latchPeak
 		hold.fallWhy = LaneTowerRules.GlyphRefallWhy(skipWhy, gap, hold.latchRose, hold.lastAct)
+		hold.fallGap = gap
 		hold.fallLogged = false
 	end
 	if fall > (hold.refall or 0) then
@@ -11596,7 +11603,7 @@ function GlyphLeave.TrackRefall(hold, dist, now, latching)
 				math.floor(dist),
 				math.floor(hold.latchPeak),
 				math.floor(hold.reach or 0),
-				gap,
+				hold.fallGap or gap,
 				Fu.GetHP(bot),
 				StuckModeName(bot:GetActiveMode()),
 				hold.retreatReleased == true and "yes" or "no"
