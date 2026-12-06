@@ -224,7 +224,7 @@ local function CheckArdmHeroSwap()
 	end
 	return false
 end
--- "I will play position 1 (Safelane)": the position name from the `!pos` list (#210, maintainer 2026-11-23).
+-- "I play position 1 (Safelane)": the position name from the `!pos` list (#210, maintainer 2026-11-23).
 local function PlayPosLine(position)
 	local PosRules = require(GetScriptDirectory() .. "/lib/systems/pos_command_rules")
 	return Localization.Get("say_play_pos")
@@ -286,6 +286,9 @@ local function LevelUpAbilities()
 			pcall(function()
 				bot:ActionImmediate_Chat(PlayPosLine(position), false)
 				bot.announcedRole = position
+				if TeamMemory.Get(GetTeam(), "posSaidAt") == nil then
+					TeamMemory.Set(GetTeam(), "posSaidAt", DotaTime())
+				end
 			end)
 		end
 	elseif position ~= lastPosition then
@@ -1112,6 +1115,34 @@ do
 		)
 	end
 end
+-- The team's reply bot says the `!sp` result. Queued by Localization.TakeLanguageCommand, because a chat
+-- callback cannot speak (game 078). One line, then the note is cleared, so the other bots stay quiet.
+function Usage.SayLanguageReply()
+	if bot.isBear ~= nil or bot:IsIllusion() or Fu.IsMeepoClone(bot) then
+		return
+	end
+	local line = TeamMemory.Get(GetTeam(), "langReply")
+	if type(line) ~= "string" or line == "" then
+		return
+	end
+	if bot:GetPlayerID() ~= Fu.Role.GetReplyMemberID() then
+		return
+	end
+	TeamMemory.Set(GetTeam(), "langReply", nil)
+	local said = pcall(function()
+		bot:ActionImmediate_Chat(line, TeamMemory.Get(GetTeam(), "langReplyAll") == true)
+	end) and "yes" or "error"
+	print(
+		string.format(
+			"[SHy-CHAT] t=%.0f %s lang said=%s locale=%s all=%s",
+			DotaTime(),
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			said,
+			tostring(Localization.GetLocale()),
+			tostring(TeamMemory.Get(GetTeam(), "langReplyAll") == true)
+		)
+	)
+end
 function Usage.SetReplyHumanTime(chatEvent)
 	pcall(LogHeardAny, chatEvent)
 	local chatText = chatEvent.string
@@ -1140,10 +1171,27 @@ function Usage.SetReplyHumanTime(chatEvent)
 	if require(GetScriptDirectory() .. "/lib/systems/human_orders").OnChat(chatEvent) then
 		return
 	end
-	if string.find(chatText, "!sp") or string.find(chatText, "!speak") then
-		local command, language = Fu.Utils.TrimString(chatText):match("^(%S+)%s+(.*)$")
-		log("Set to speak: %s", language)
-		Fu.Customize.Localization = language
+	-- The other team's `!sp` confirmation (said in all chat): follow its language, silently.
+	if
+		Localization.FollowLanguageReply(
+			chatText,
+			IsPlayerBot(senderPlayerId) and GetTeamForPlayer(senderPlayerId) ~= GetTeam()
+		)
+	then
+		print(
+			string.format(
+				"[SHy-CHAT] t=%.0f %s lang-follow locale=%s",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				tostring(Localization.GetLocale())
+			)
+		)
+		return
+	end
+	-- `!sp ru` and `!speak ru`. One bot confirms a set language in all chat (Usage.SayLanguageReply), so the
+	-- other team's scripts follow it. A code this script has no lines for is refused in team chat, so a mistype
+	-- is not silent. `!sp jp` is Japanese.
+	if Localization.TakeLanguageCommand(chatText, GetTeam()) then
 		return
 	end
 	-- Position commands (#210): `!pos` asks the bots for their positions; none of them gets a chat reply.
@@ -13063,7 +13111,18 @@ local function PickChatLine(key)
 		localizationLib = ok and loadedLib or false
 	end
 	if localizationLib and localizationLib.Get then
-		local lines = localizationLib.Get(key)
+		local lines = (localizationLib.GetAllChat or localizationLib.Get)(key)
+		-- Once per game per bot (saidGgWin / saidGgLose): which gg list the all-chat line came from.
+		print(
+			string.format(
+				"[SHy-CHAT] t=%.0f %s gg key=%s locale=%s neutral=%s",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				key,
+				tostring(localizationLib.GetLocale and localizationLib.GetLocale()),
+				tostring(lines ~= nil and lines == localizationLib.NEUTRAL_GG)
+			)
+		)
 		if lines and type(lines) == "table" and #lines > 0 then
 			return lines[RandomInt(1, #lines)]
 		end
@@ -13150,6 +13209,7 @@ function AbilityLevelUpThink()
 	end
 	Usage.AnswerPosRequest()
 	Usage.AnswerPosSwapReply()
+	Usage.SayLanguageReply()
 	if bot.lastLevelUpFrameProcessTime == nil then
 		bot.lastLevelUpFrameProcessTime = DotaTime()
 	end
