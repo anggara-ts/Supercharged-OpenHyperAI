@@ -433,6 +433,24 @@ local function SameHero(a, b)
 end
 DuelRules.SameHero = SameHero
 
+-- The target's HP samples for the team measure (games 114-115): kept per bot (bot._duelMeasTargetSamples, one every
+-- RetreatRules.HP_SAMPLE_STEP over its HP_RATE_WINDOW), started over on another target. `target` must be seen (an
+-- unseen hero's GetHealth is our wrapper's 666). Returns the target's HP and teamDpsMeas (nil until the samples span
+-- MEAS_TEAM_SPAN).
+local function SampleTarget(bot, target, now)
+	local okId, targetId = pcall(function()
+		return target:GetPlayerID()
+	end)
+	targetId = okId and targetId or -1
+	if bot._duelMeasTargetId ~= targetId then
+		bot._duelMeasTargetId = targetId
+		bot._duelMeasTargetSamples = nil
+	end
+	local targetHealth = target:GetHealth()
+	bot._duelMeasTargetSamples = RetreatRules.HpSample(bot._duelMeasTargetSamples, now, targetHealth)
+	return targetHealth, DuelRules.MeasuredLoss(bot._duelMeasTargetSamples, now, targetHealth, DuelRules.MEAS_TEAM_SPAN)
+end
+
 -- The game read for `bot`, once per think time: returns verdict, target (nil when none), why.
 function DuelRules.Read(bot)
 	local now = DotaTime()
@@ -481,6 +499,12 @@ function DuelRules.Read(bot)
 			end
 		end
 		local heldNear = heldHandle ~= nil
+		-- Keep the held target's HP samples going through the gap (a gap over 2s would start them over, and the team
+		-- measure needs MEAS_TEAM_SPAN of them).
+		local heldSeen = heldNear and heldHandle:CanBeSeen()
+		if heldSeen then
+			SampleTarget(bot, heldHandle, now)
+		end
 		local gapVerdict, clear, gapWhy = DuelRules.GapKeep(held, now, hp, #enemies, heldNear)
 		if clear then
 			bot._duelHeld = nil
@@ -513,7 +537,7 @@ function DuelRules.Read(bot)
 					Short(bot),
 					Short(gapTarget),
 					hp,
-					gapTarget:GetHealth() / math.max(1, gapTarget:GetMaxHealth()),
+					heldSeen and heldHandle:GetHealth() / math.max(1, heldHandle:GetMaxHealth()) or -1,
 					toDieMeas,
 					gapLift and string.format("%.2f", gapLift) or "-",
 					toDieMeas
@@ -611,20 +635,8 @@ function DuelRules.Read(bot)
 			end
 		end
 	end
-	-- The target's measured HP loss (games 114-115): samples kept per bot while it reads this target (a seen hero: the
-	-- unseen ones were skipped above), started over on another target. teamDpsMeas is nil until they span
-	-- MEAS_TEAM_SPAN.
-	local okId, targetId = pcall(function()
-		return target:GetPlayerID()
-	end)
-	targetId = okId and targetId or -1
-	if bot._duelMeasTargetId ~= targetId then
-		bot._duelMeasTargetId = targetId
-		bot._duelMeasTargetSamples = nil
-	end
-	local targetHealth = target:GetHealth()
-	bot._duelMeasTargetSamples = RetreatRules.HpSample(bot._duelMeasTargetSamples, now, targetHealth)
-	local teamDpsMeas = DuelRules.MeasuredLoss(bot._duelMeasTargetSamples, now, targetHealth, DuelRules.MEAS_TEAM_SPAN)
+	-- The target's measured HP loss (games 114-115; a seen hero: the unseen ones were skipped above).
+	local targetHealth, teamDpsMeas = SampleTarget(bot, target, now)
 	-- In the laning stage: the other enemy heroes within LANE_SECOND_RADIUS (the second laner just outside RADIUS;
 	-- game 110, DuelRules.LaneDanger why=lane-outnumbered). Only seen heroes: an unseen one is not listed.
 	local laneOthers = nil
