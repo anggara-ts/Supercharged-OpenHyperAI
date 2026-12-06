@@ -466,6 +466,11 @@ local function TickTeam(bot)
 		return state
 	end
 	local i = ReadInputs(state, team, bot, now)
+	-- The team's lead for other systems' logs (state.lead = { nwPct, lvlLead, at }; #303, game 120: the defend
+	-- lane-initiate line prints it as nwLead= / lvlLead=). Read only, no decision uses it yet.
+	local _, _, _, leadNwPct, leadLvl = Rules.Lead(i)
+	state.lead = state.lead or {}
+	state.lead.nwPct, state.lead.lvlLead, state.lead.at = leadNwPct, leadLvl, now
 	if state.active then
 		i.factor = Rules.DEFAULTS.endFactor
 		i.targetAlive = Alive(state.target)

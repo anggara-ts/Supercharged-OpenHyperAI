@@ -2913,7 +2913,10 @@ local function LaneDefendThink(bot, lane, building, info)
 		local ancient = GetAncient(ourTeam)
 		local ancientLow = ancient ~= nil and ancient:IsAlive() and Fu.GetHP(ancient) < 0.5
 		local now = DotaTime()
-		local even = #allies >= #enemies or ancientLow or Fu.WeAreStronger(bot, 2500)
+		local countEven = #allies >= #enemies
+		local even = countEven or ancientLow or Fu.WeAreStronger(bot, 2500)
+		-- What made "stronger" true, for the lane-initiate line (game 120).
+		local strongerSrc = countEven and "count" or (ancientLow and "ancient" or (even and "power" or "no"))
 		-- A grouped push (3+ heroes) at the tower: gather first, go in only with allies grouped that can follow up (#303).
 		local group = nil
 		do
@@ -2951,16 +2954,30 @@ local function LaneDefendThink(bot, lane, building, info)
 			even = true
 			bot._laneBackUntil = nil
 			bot._teamGroupCommitUntil = now + Fu.TeamGroup.COMMIT_SECONDS
-			Fu.TeamGroup.Log(bot, "initiate", group.why, {
-				{ "lane", tostring(laneNames[lane]) },
-				{ "tier", info.tier or 0 },
-				{ "enemies", group.enemies or #enemies },
-				{ "present", #allies },
-				{ "grouped", group.grouped },
-				{ "need", group.need },
-				{ "tower_hp", group.towerHp or -1 },
-				{ "why", group.why },
-			})
+			-- What made the read (game 120): the source of "stronger", the Fu.WeAreStronger raws (cached 0.5s) and the
+			-- team's lead.
+			Fu.TeamGroup.Log(
+				bot,
+				"initiate",
+				group.why,
+				Fu.TeamGroup.AppendInitiateRead(
+					{
+						{ "lane", tostring(laneNames[lane]) },
+						{ "tier", info.tier or 0 },
+						{ "enemies", group.enemies or #enemies },
+						{ "present", #allies },
+						{ "grouped", group.grouped },
+						{ "need", group.need },
+						{ "tower_hp", group.towerHp or -1 },
+						{ "why", group.why },
+					},
+					group.enemies or #enemies,
+					group.grouped,
+					strongerSrc,
+					Fu.WeAreStronger(bot, 2500),
+					bot._weAreStrongerRead
+				)
+			)
 		end
 		if even then
 			bot._laneEvenSince = bot._laneEvenSince or now

@@ -11,7 +11,8 @@
 --   * A push of GROUP_ENEMIES (3) or more heroes at a T1 / T2 is a grouped push; below that the old lane rules run.
 --   * A bot goes in (initiates) when the allies grouped around it can follow up (FollowersNeeded), or the tower is
 --     about to fall (TOWER_FALLING_HP), or the old rules read the fight as ours (stronger / ancient low) with at least
---     StrongerNeeded allies grouped (live game 56070de: Dark Willow initiated alone into five on "stronger").
+--     StrongerNeeded allies grouped (live game 56070de: Dark Willow initiated alone into five on "stronger"; game 120:
+--     three grouped against five on "stronger", all of them dead).
 --   * Until then it holds HOLD_BEHIND units behind the tower on the fountain side (FAR_HOLD_BEHIND against 4+ heroes
 --     with too few of us there), lets its own spell rules cast from there, and right-clicks only a hero already in
 --     attack range while it stands behind the tower at its hold point (ChipAct). It never walks to reach a target.
@@ -65,8 +66,9 @@ TeamGroupRules.LOG_SECONDS = 5
 -- Against BIG_PUSH_ENEMIES or more heroes no initiate goes in with fewer than BIG_PUSH_MIN_GROUPED grouped, neither on
 -- a "stronger" read nor while a started fight is kept (games 114-115, build 100b45d: of 32 lane initiates of two
 -- grouped against four, three ended in a death within 10s (game 115 t=826 spectre, t=1575 leshrac, t=1711 riki: his
--- "stronger" initiate started the commit and the commit then asked only two). The three-against-five initiates and
--- the "tower-falling" ones (48 two short, no death) keep their rules. Map-scale choices, not game data.
+-- "stronger" initiate started the commit and the commit then asked only two). The "tower-falling" initiates (48 two
+-- short, no death) keep their rule; three against five on "stronger" holds since game 120 (StrongerNeeded), a kept
+-- (committed) three-against-five fight goes on. Map-scale choices, not game data.
 TeamGroupRules.BIG_PUSH_ENEMIES = 4
 TeamGroupRules.BIG_PUSH_MIN_GROUPED = 3
 -- The fog guard for a lone bot: no other of ours at the tower and none grouped with it (Lone; games 114-115: game 114
@@ -130,11 +132,22 @@ function TeamGroupRules.FollowersNeeded(enemies, committed)
 	return math.max(TeamGroupRules.GroupedFloor(enemies), (enemies or 0) - slack)
 end
 
--- Grouped allies (the bot included) that "stronger" needs to start a fight: one fewer than an even initiate needs, at
--- least MIN_FOLLOWERS, and always from the uncommitted count, so a committed bot does not chain 2-against-5 initiates.
--- Fu.WeAreStronger counts only the enemies seen near the bot, so it read 1-against-5 as ours (live game 56070de).
+-- Grouped allies (the bot included) that "stronger" needs to start a fight: as many as an even initiate needs, always
+-- from the uncommitted count, so a committed bot does not chain 2-against-5 initiates. A "stronger" read alone no longer
+-- lets a group one short go in: the read is local (Fu.WeAreStronger counts our heroes within 2500, spread or not, the
+-- tower, and only the enemies in sight; defend.lua also reads a head count at the tower, present >= enemies, as
+-- "stronger"), and it read 1-against-5 as ours (live game 56070de). Game 120 t=1900-1902, Dire top T2: KotL and Huskar
+-- initiated with enemies=5 grouped=3 on "stronger" (one fewer than the 4 an even initiate needs); KotL, Dazzle and
+-- Templar Assassin died at t=1907, Huskar at t=1912, then the T2, T3 and barracks fell. Against 3 or 4 enemies this
+-- equals the old need (GroupedFloor); it changes the five-enemy case only.
 function TeamGroupRules.StrongerNeeded(enemies)
-	return math.max(TeamGroupRules.GroupedFloor(enemies), TeamGroupRules.FollowersNeeded(enemies, false) - 1)
+	return TeamGroupRules.FollowersNeeded(enemies, false)
+end
+
+-- How many grouped allies an initiate is short of the uncommitted need (FollowersNeeded(enemies, false) - grouped; 0 or
+-- less = enough). Logged on every lane-initiate line as short= (game 120 fix).
+function TeamGroupRules.Short(enemies, grouped)
+	return TeamGroupRules.FollowersNeeded(enemies, false) - (grouped or 0)
 end
 
 -- The lane decision at a T1 / T2 with enemy heroes at it. s = {
@@ -151,7 +164,8 @@ end
 -- enemy heroes are at the tower, so the old lane rules decide. A hold's why is "far-hold" (FAR_HOLD_ENEMIES or more, too
 -- few of us there: HoldBehind is FAR_HOLD_BEHIND), "outnumbered" or "waiting-for-group" (enough of us there, not
 -- grouped). floor is "stronger" or "committed" on a hold that only the big-push floor (BIG_PUSH_MIN_GROUPED) made: the
--- rules before games 114-115 would have gone in; nil otherwise.
+-- rules before games 114-115 would have gone in; "stronger-short" on a hold against 5 with the floor met (3 grouped) that
+-- only the game 120 StrongerNeeded made; nil otherwise.
 function TeamGroupRules.LaneDecision(s)
 	local enemies = s.enemies or 0
 	local need = TeamGroupRules.FollowersNeeded(enemies, s.committed)
@@ -175,7 +189,7 @@ function TeamGroupRules.LaneDecision(s)
 		local grouped, minimum = s.grouped or 0, TeamGroupRules.MIN_FOLLOWERS
 		local slack = TeamGroupRules.INITIATE_SLACK + (s.committed and TeamGroupRules.COMMIT_SLACK or 0)
 		if s.stronger and grouped >= math.max(minimum, enemies - TeamGroupRules.INITIATE_SLACK - 1) then
-			floor = "stronger"
+			floor = grouped >= TeamGroupRules.GroupedFloor(enemies) and "stronger-short" or "stronger"
 		elseif s.committed and grouped >= math.max(minimum, enemies - slack) then
 			floor = "committed"
 		end
@@ -470,6 +484,51 @@ function TeamGroupRules.LogChipCast(bot)
 		{ "pos", tostring(state.pos) },
 		{ "why", "spell-rules" },
 	}, "chip:cast")
+end
+
+-- The team's lead from the strength push's last compare (bots/lib/systems/strength_push.lua, State(team).lead): nwPct
+-- (net worth (ours - theirs) / theirs, nil when unknown) and lvlLead (average level difference); nil, nil before the
+-- first compare. Required lazily, as push.lua does, so this module loads without it.
+function TeamGroupRules.TeamLead()
+	local ok, StrengthPush = pcall(require, GetScriptDirectory() .. "/lib/systems/strength_push")
+	if not ok or type(StrengthPush) ~= "table" or StrengthPush.State == nil then
+		return nil, nil
+	end
+	local lead = StrengthPush.State(GetTeam()).lead
+	if lead == nil then
+		return nil, nil
+	end
+	return lead.nwPct, lead.lvlLead
+end
+
+local function rounded(value)
+	if type(value) ~= "number" then
+		return "-"
+	end
+	return math.floor(value + 0.5)
+end
+
+-- The inputs behind a lane initiate, appended to its log fields (#303, game 120: 19 "stronger" initiates, 6-7 ended with
+-- the initiator dead within 15s, and the line did not say what made the read). src is what made "stronger" true in
+-- defend.lua: count (present >= enemies at the tower), ancient (our Ancient under half), power (Fu.WeAreStronger) or no.
+-- power is Fu.WeAreStronger(bot, 2500) and read its raws (bot._weAreStrongerRead): allyRaw / enemyRaw, the heroes it
+-- counted (raw_allies / raw_enemies; enemies only while seen) and raw_r, the radius of that read (the answer is cached for
+-- 0.5s whatever the radius, so a 1600 read can stand in). nwLead / lvlLead: the team's lead (TeamLead). short: grouped
+-- allies missing to the uncommitted need (Short; 0 or less = enough).
+function TeamGroupRules.AppendInitiateRead(fields, enemies, grouped, src, power, read)
+	fields[#fields + 1] = { "short", TeamGroupRules.Short(enemies, grouped) }
+	fields[#fields + 1] = { "stronger_src", src or "no" }
+	fields[#fields + 1] = { "power", power == true and "yes" or "no" }
+	read = read or {}
+	fields[#fields + 1] = { "allyRaw", rounded(read.allyRaw) }
+	fields[#fields + 1] = { "enemyRaw", rounded(read.enemyRaw) }
+	fields[#fields + 1] = { "raw_allies", read.allies or "-" }
+	fields[#fields + 1] = { "raw_enemies", read.enemies or "-" }
+	fields[#fields + 1] = { "raw_r", read.radius or "-" }
+	local nwPct, lvlLead = TeamGroupRules.TeamLead()
+	fields[#fields + 1] = { "nwLead", nwPct ~= nil and string.format("%.2f", nwPct) or "-" }
+	fields[#fields + 1] = { "lvlLead", lvlLead ~= nil and string.format("%.1f", lvlLead) or "-" }
+	return fields
 end
 
 return TeamGroupRules

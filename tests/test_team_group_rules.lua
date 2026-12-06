@@ -94,8 +94,8 @@ T.test("lane decision: a tower about to fall, a fight that reads as ours, a huma
 	T.eq(why, "tower-falling")
 	action = decide(R, { towerHp = 0.5 })
 	T.eq(action, "hold", "tower at 50% holds")
-	action, why = decide(R, { stronger = true, grouped = 3 })
-	T.eq(action, "initiate", "stronger with three grouped against five")
+	action, why = decide(R, { stronger = true, grouped = 4 })
+	T.eq(action, "initiate", "stronger with four grouped against five")
 	T.eq(why, "stronger")
 	action, why = decide(R, { order = true })
 	T.eq(action, "initiate", "order")
@@ -170,36 +170,84 @@ T.test("registered on Fu, and the ability script is untouched", function()
 	T.ok(string.find(ability, "team_group_rules", 1, true) == nil, "ability script untouched")
 end)
 
-T.test(
-	"stronger: needs grouped allies, one fewer than an even initiate, never one or two against four or five",
-	function()
-		local R = rules()
-		T.eq(R.StrongerNeeded(5), 3, "five enemies")
-		T.eq(R.StrongerNeeded(4), 3, "four enemies: the big-push floor (games 114-115)")
-		T.eq(R.StrongerNeeded(3), 2, "three enemies: at least two")
-		-- Live game 56070de, 20:00: Dark Willow alone (present=1 grouped=1) against five, stronger=true.
-		local action, why = decide(R, { enemies = 5, present = 1, grouped = 1, stronger = true })
-		T.eq(action, "hold", "alone against five holds")
-		T.eq(why, "far-hold")
-		action = decide(R, { enemies = 5, present = 2, grouped = 2, stronger = true })
-		T.eq(action, "hold", "two against five holds")
-		-- 19:54: Sniper alone against three (enemies=3 present=0 grouped=1), stronger=true.
-		action, why = decide(R, { enemies = 3, present = 0, grouped = 1, stronger = true })
-		T.eq(action, "hold", "alone against three holds")
-		T.eq(why, "outnumbered")
-		action, why = decide(R, { enemies = 3, present = 2, grouped = 2, stronger = true })
-		T.eq(action, "initiate", "two against three on stronger")
-		T.eq(why, "stronger", "stronger is asked before allies-grouped")
-		action, why = decide(R, { enemies = 4, present = 3, grouped = 3, stronger = true })
-		T.eq(action, "initiate", "three against four on stronger")
-		T.eq(why, "stronger")
-		-- Committed lowers the even need, not the stronger need: two against five stays out.
-		action = decide(R, { enemies = 5, present = 2, grouped = 2, stronger = true, committed = true })
-		T.eq(action, "hold", "committed, two against five")
-		action, why = decide(R, { enemies = 5, present = 3, grouped = 3, stronger = true, committed = true })
-		T.eq(action, "initiate", "committed, three against five")
-	end
-)
+T.test("stronger: needs as many grouped allies as an even initiate, never one or two against four or five", function()
+	local R = rules()
+	T.eq(R.StrongerNeeded(5), 4, "five enemies: as many as an even initiate (game 120)")
+	T.eq(R.StrongerNeeded(4), 3, "four enemies: the big-push floor (games 114-115)")
+	T.eq(R.StrongerNeeded(3), 2, "three enemies: at least two")
+	-- Live game 56070de, 20:00: Dark Willow alone (present=1 grouped=1) against five, stronger=true.
+	local action, why = decide(R, { enemies = 5, present = 1, grouped = 1, stronger = true })
+	T.eq(action, "hold", "alone against five holds")
+	T.eq(why, "far-hold")
+	action = decide(R, { enemies = 5, present = 2, grouped = 2, stronger = true })
+	T.eq(action, "hold", "two against five holds")
+	-- 19:54: Sniper alone against three (enemies=3 present=0 grouped=1), stronger=true.
+	action, why = decide(R, { enemies = 3, present = 0, grouped = 1, stronger = true })
+	T.eq(action, "hold", "alone against three holds")
+	T.eq(why, "outnumbered")
+	action, why = decide(R, { enemies = 3, present = 2, grouped = 2, stronger = true })
+	T.eq(action, "initiate", "two against three on stronger")
+	T.eq(why, "stronger", "stronger is asked before allies-grouped")
+	action, why = decide(R, { enemies = 4, present = 3, grouped = 3, stronger = true })
+	T.eq(action, "initiate", "three against four on stronger")
+	T.eq(why, "stronger")
+	-- Committed lowers the even need, not the stronger need: two against five stays out, three against five is the
+	-- kept fight (allies-grouped, #165).
+	action = decide(R, { enemies = 5, present = 2, grouped = 2, stronger = true, committed = true })
+	T.eq(action, "hold", "committed, two against five")
+	action, why = decide(R, { enemies = 5, present = 3, grouped = 3, stronger = true, committed = true })
+	T.eq(action, "initiate", "committed, three against five")
+	T.eq(why, "allies-grouped", "the kept fight, not the stronger read")
+end)
+
+T.test("stronger: three grouped against five hold on a stronger read (#303, game 120 t=1902)", function()
+	local R = rules()
+	-- Dire top T2: KotL enemies=5 present=4 grouped=3 need=4 why=stronger, Huskar present=5 grouped=3; KotL, Dazzle and
+	-- Templar Assassin died at t=1907, Huskar at t=1912.
+	local action, why, need, floor = decide(R, { enemies = 5, present = 4, grouped = 3, stronger = true })
+	T.eq(action, "hold", "KotL: three grouped against five holds")
+	T.eq(why, "waiting-for-group", "enough of us at the tower, not grouped")
+	T.eq(need, 4)
+	T.eq(floor, "stronger-short", "only the game 120 stronger need made the hold")
+	action, why, need, floor = decide(R, { enemies = 5, present = 5, grouped = 3, stronger = true })
+	T.eq(action, "hold", "Huskar: three grouped against five holds")
+	T.eq(floor, "stronger-short")
+	-- Four grouped against five still go in on stronger; three or four enemies keep their needs.
+	action, why = decide(R, { enemies = 5, present = 4, grouped = 4, stronger = true })
+	T.eq(why, "stronger", "four grouped against five")
+	action, why = decide(R, { enemies = 4, present = 4, grouped = 3, stronger = true })
+	T.eq(why, "stronger", "three grouped against four (Dazzle t=1900)")
+	action, why = decide(R, { enemies = 3, present = 2, grouped = 2, stronger = true })
+	T.eq(why, "stronger", "two grouped against three")
+	-- short= on the initiate line: grouped allies missing to the uncommitted need.
+	T.eq(R.Short(5, 3), 1, "three against five is one short")
+	T.eq(R.Short(5, 4), 0)
+	T.eq(R.Short(4, 3), 0)
+	T.eq(R.Short(3, 2), 0)
+	T.eq(R.Short(5, 5), -1)
+end)
+
+T.test("initiate read: the log fields say what made the read (#303, game 120)", function()
+	local R = rules()
+	local fields = R.AppendInitiateRead(
+		{ { "why", "stronger" } },
+		5,
+		3,
+		"count",
+		false,
+		{ allyRaw = 812.4, enemyRaw = 901.6, allies = 4, enemies = 5, radius = 2500 }
+	)
+	local line = R.Format(1902, "keeper_of_the_light", "initiate", fields)
+	T.ok(string.find(line, "short=1", 1, true) ~= nil, line)
+	T.ok(string.find(line, "stronger_src=count", 1, true) ~= nil, line)
+	T.ok(string.find(line, "power=no", 1, true) ~= nil, line)
+	T.ok(string.find(line, "allyRaw=812 enemyRaw=902", 1, true) ~= nil, line)
+	T.ok(string.find(line, "raw_allies=4 raw_enemies=5 raw_r=2500", 1, true) ~= nil, line)
+	T.ok(string.find(line, "nwLead=", 1, true) ~= nil, line)
+	-- No read yet: dashes, no error.
+	line = R.Format(1, "lion", "initiate", R.AppendInitiateRead({}, 3, 2, nil, nil, nil))
+	T.ok(string.find(line, "stronger_src=no power=no allyRaw=- enemyRaw=-", 1, true) ~= nil, line)
+end)
 
 T.test("far hold: 4+ enemies and too few of us there wait 1500 back; otherwise 700", function()
 	local R = rules()
@@ -343,9 +391,9 @@ T.test("big push: two grouped never go in against four, on stronger or committed
 	-- Game 115 t=1298: a five-man walk-in, present=0 grouped=4: goes in (the floor reads grouped, not present).
 	action, why = decide(R, { enemies = 4, present = 0, grouped = 4, stronger = true })
 	T.eq(action, "initiate", "four grouped walking in")
-	-- Three against five stays as before: stronger and committed go in.
+	-- Three against five: a stronger read holds (game 120), a kept fight (committed) goes in.
 	action = decide(R, { enemies = 5, present = 3, grouped = 3, stronger = true })
-	T.eq(action, "initiate", "three against five on stronger")
+	T.eq(action, "hold", "three against five on stronger holds (game 120)")
 	action = decide(R, { enemies = 5, present = 3, grouped = 3, committed = true })
 	T.eq(action, "initiate", "three against five committed")
 	-- The tower-falling and order rules are not floored (48 such initiates two short in games 114-115, no death).
