@@ -637,6 +637,23 @@ T.test("glyph wait: edge at every tier (game 078: no stay under a T1), back when
 	T.eq(pair(R.GlyphWait(s)), "back/low-hp", "low HP")
 end)
 
+-- #322 (game 097, 11:32): five of ours waited at the edge of a glyphed T1 while Templar Assassin stood alone in reach.
+T.test("glyph fight: a hero under a glyphed T1 is taken when we outnumber them", function()
+	local R = rules()
+	local s = { tier = 1, hp = 0.99, allies = 5, enemies = 2, targetDist = 370 }
+	T.eq(pair(R.GlyphFight(s)), "true/outnumber", "game 097: 5 against 2, Templar Assassin at 370")
+	s.allies = 3
+	T.eq(pair(R.GlyphFight(s)), "false/not-outnumbering", "3 against 2: wait")
+	s.allies, s.tier = 5, 2
+	T.eq(pair(R.GlyphFight(s)), "false/multishot", "T2+: the multishot, wait at the edge")
+	s.tier, s.hp = 1, 0.4
+	T.eq(pair(R.GlyphFight(s)), "false/low-hp", "low HP")
+	s.hp, s.targetDist = 1, 1300
+	T.eq(pair(R.GlyphFight(s)), "false/far", "too far")
+	s.targetDist = nil
+	T.eq(pair(R.GlyphFight(s)), "false/no-hero", "no hero")
+end)
+
 T.test("glyph wait: edge point stays on the arc toward our fountain", function()
 	local R = rules()
 	-- Tower at the origin, our fountain straight down (b = 0,-1), radius 1000, arc 0.8 rad.

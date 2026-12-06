@@ -3962,6 +3962,30 @@ local function GlyphWaitThink(bot, lane)
 		enemies = enemies,
 		creeps = creeps,
 	})
+	-- #322: under a glyphed tier 1, an enemy hero in reach is fought when we outnumber them (PushRules.GlyphFight).
+	local fightTarget, fightWhy = nil, "multishot"
+	if tier == 1 and mode ~= "back" then
+		local targetDist = nil
+		for _, enemy in ipairs(Fu.GetEnemiesNearLoc(towerLocation, 1200) or {}) do
+			if Fu.IsValidHero(enemy) and not enemy:IsIllusion() and Fu.CanBeAttacked(enemy) then
+				local d = GetUnitToUnitDistance(bot, enemy)
+				if fightTarget == nil or Fu.GetHP(enemy) < Fu.GetHP(fightTarget) then
+					fightTarget, targetDist = enemy, d
+				end
+			end
+		end
+		local fight
+		fight, fightWhy = PushRules.GlyphFight({
+			tier = tier,
+			hp = Fu.GetHP(bot),
+			allies = allies,
+			enemies = enemies,
+			targetDist = targetDist,
+		})
+		if not fight then
+			fightTarget = nil
+		end
+	end
 	if wait == nil or wait.tower ~= tower then
 		if wait ~= nil then
 			GlyphWaitEnd(bot, "retarget")
@@ -4008,7 +4032,7 @@ local function GlyphWaitThink(bot, lane)
 			pcall(
 				print,
 				string.format(
-					"[SHy-PUSH] t=%.0f %s glyph-wait lane=%s tower=%s tier=%d mode=%s why=%s left=%.1f src=%s allies=%d enemies=%d creeps=%d dist=%d reach=%d hp=%.2f",
+					"[SHy-PUSH] t=%.0f %s glyph-wait lane=%s tower=%s tier=%d mode=%s why=%s left=%.1f src=%s allies=%d enemies=%d creeps=%d dist=%d reach=%d hp=%.2f fight=%s",
 					now,
 					ShortHeroName(bot),
 					tostring(lane),
@@ -4023,10 +4047,43 @@ local function GlyphWaitThink(bot, lane)
 					creeps,
 					math.floor(distance),
 					math.floor(reach),
-					Fu.GetHP(bot)
+					Fu.GetHP(bot),
+					fightWhy
 				)
 			)
 		end
+	end
+	if fightTarget ~= nil then
+		wait.goal = nil
+		wait.exit = nil
+		if wait.fightTarget ~= fightTarget or now >= (wait.fightLogAt or -999) then
+			wait.fightTarget, wait.fightLogAt = fightTarget, now + 3
+			if not Fu.IsMeepoClone(bot) then
+				pcall(
+					print,
+					string.format(
+						"[SHy-PUSH] t=%.0f %s glyph-fight why=%s tower=%s target=%s targetHp=%.2f allies=%d enemies=%d dist=%d hp=%.2f",
+						now,
+						ShortHeroName(bot),
+						fightWhy,
+						wait.name,
+						ShortHeroName(fightTarget),
+						Fu.GetHP(fightTarget),
+						allies,
+						enemies,
+						math.floor(GetUnitToUnitDistance(bot, fightTarget)),
+						Fu.GetHP(bot)
+					)
+				)
+			end
+		end
+		-- Game 098 t=740-741: Valve's attack mode took over the fight and the glyph leave (#297,
+		-- Usage.LeaveGlyphedTower) walked Phantom Lancer out a second later. The leave skips a bot above 50% HP
+		-- while this stamp is ahead (the Glyph's time left).
+		local fightLeft = PushRules.GlyphLeft(GlyphRemaining(tower), now - wait.start)
+		bot._glyphFightUntil = now + math.max(1, fightLeft or 1)
+		bot:Action_AttackUnit(fightTarget, true)
+		return true
 	end
 	-- Low HP or outnumbered still walks out of the reach first. Game 093, 23:10: mode=back
 	-- returned here, PushThink then attacked a creep under the tower, and Furion and OD stayed
