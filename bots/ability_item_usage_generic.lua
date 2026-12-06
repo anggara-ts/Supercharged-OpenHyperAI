@@ -11534,13 +11534,17 @@ function GlyphLeave.ClearWalk(from, to, level)
 end
 -- The first goal of LaneTowerRules.GlyphRingGoals (farther out than the bot, a straight walk that never comes closer
 -- to the tower) whose straight walk is clear (GlyphLeave.ClearWalk), or nil. (dx, dy): the preferred direction. Sets
--- GlyphLeave.goalPick (the goal's kind, "none" when nothing is clear) for the repath line.
-function GlyphLeave.ClearGoal(tower, reach, dist, radius, dx, dy)
+-- GlyphLeave.goalPick (the goal's kind, "none" when nothing is clear) for the repath line. minRadius (ExitDirect: the
+-- hold's peak): the shorter ring is at least that far, so a goal reached on it is not still under the peak.
+function GlyphLeave.ClearGoal(tower, reach, dist, radius, dx, dy, minRadius)
 	local towerLoc = tower:GetLocation()
 	local botLoc = bot:GetLocation()
 	local level = GetHeightLevel(botLoc)
-	local nearRadius =
-		math.max(dist + LaneTowerRules.EXIT_STEP, (reach or 0) + LaneTowerRules.EXIT_MARGIN + LaneTowerRules.EXIT_STEP)
+	local nearRadius = math.max(
+		dist + LaneTowerRules.EXIT_STEP,
+		(reach or 0) + LaneTowerRules.EXIT_MARGIN + LaneTowerRules.EXIT_STEP,
+		type(minRadius) == "number" and minRadius or 0
+	)
 	local goals =
 		LaneTowerRules.GlyphRingGoals(botLoc.x - towerLoc.x, botLoc.y - towerLoc.y, dx, dy, radius, nearRadius)
 	for i = 1, #goals do
@@ -11575,7 +11579,7 @@ function GlyphLeave.ExitDirect(tower, reach, dist, minRadius)
 	GlyphLeave.goalKind = "away"
 	-- A goal whose straight walk is clear (game 120: the bent goal lay below the Dire mid T3's high ground, and the way
 	-- there ran down the ramp past the tower). None clear: the bent goal, as before.
-	local clear = GlyphLeave.ClearGoal(tower, reach, dist, radius, dx, dy)
+	local clear = GlyphLeave.ClearGoal(tower, reach, dist, radius, dx, dy, minRadius)
 	if clear ~= nil then
 		return clear
 	end
