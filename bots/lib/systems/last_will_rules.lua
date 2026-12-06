@@ -156,4 +156,55 @@ function LastWillRules.Pick(options, ctx)
 	return nil, why
 end
 
+-- The result of a cast (the last-will-result line). Game 120: judged 1.5s after the cast, inside Shallow Grave or
+-- Refraction, alive=yes said nothing (9 of 12 casters died within 6s), and a death was printed only after the
+-- respawn (the dead bot does not think). So:
+--   a spell with a named buff (spec.buff) that the bot was seen with: judged BUFF_GRACE after the buff ends;
+--   otherwise (no buff, or the buff never seen: a wrong name): RESULT_TIMER after the cast;
+--   never later than RESULT_CAP after the cast (False Promise lasts up to 10s);
+--   dead (IsHeroAlive false) before that: alive=no at once, read from any bot of the team;
+--   alive again with the death counter moved (nobody saw the death: the whole team was dead): dropped.
+LastWillRules.RESULT_TIMER = 4
+LastWillRules.BUFF_GRACE = 1
+LastWillRules.RESULT_CAP = 12
+
+-- entry: { at, buff (modifier name or nil), buffSeenAt, buffGoneAt } (the buff fields are written here).
+-- read: { alive, deathsMoved, own (the caster's own think: buffOn is read), buffOn }.
+-- Returns "wait", "alive", "dead" or "drop", and how it was judged ("buff", "timer", "cap", "death", "respawn").
+function LastWillRules.Verdict(entry, now, read)
+	if not read.alive then
+		return "dead", "death"
+	end
+	if read.deathsMoved then
+		return "drop", "respawn"
+	end
+	if not read.own then
+		return "wait", nil
+	end
+	if entry.buff ~= nil then
+		if read.buffOn then
+			entry.buffSeenAt = entry.buffSeenAt or now
+			entry.buffGoneAt = nil
+		elseif entry.buffSeenAt ~= nil and entry.buffGoneAt == nil then
+			entry.buffGoneAt = now
+		end
+	end
+	if now - entry.at >= LastWillRules.RESULT_CAP then
+		return "alive", "cap"
+	end
+	if entry.buffGoneAt ~= nil then
+		if now - entry.buffGoneAt >= LastWillRules.BUFF_GRACE then
+			return "alive", "buff"
+		end
+		return "wait", nil
+	end
+	if entry.buffSeenAt ~= nil then
+		return "wait", nil
+	end
+	if now - entry.at >= LastWillRules.RESULT_TIMER then
+		return "alive", "timer"
+	end
+	return "wait", nil
+end
+
 return LastWillRules

@@ -15,6 +15,10 @@
 --   at      "self": a point spell aimed at the bot itself, the attacker within `radius` (Blinding Light)
 --   pierces true when the datafeed says it pierces debuff immunity (immunity 3); otherwise a magic-immune target is
 --           skipped
+--   buff    a save's modifier on the bot: the result line is judged 1s after it ends (LastWillRules.Verdict). The
+--           names are the ones the hero files already read (not in the datafeed); Ghost Shroud's is the repo's
+--           modifier_necrolyte_sadist_active (unverified for 7.42). A save without one (escapes, Time Lapse,
+--           Martyr: name unknown) is judged 4s after the cast; so is a name never seen on the bot (buffSecs=unseen).
 --
 -- Source for every value: the Valve datafeed, https://www.dota2.com/datafeed/herodata?language=english&hero_id=N
 -- (read 2026-12-06, patch 7.42; N after each hero). target = target team / type, imm = the immunity field
@@ -25,7 +29,7 @@ return {
 	-- 102: Borrowed Time, no target, cp 0, strong dispel, damage heals instead. It also turns itself on under 400 HP
 	-- (hp_threshold); a manual cast covers a burst that starts above that.
 	abaddon = {
-		{ name = "abaddon_borrowed_time", kind = "save", cast = "none", delay = 0 },
+		{ name = "abaddon_borrowed_time", kind = "save", cast = "none", delay = 0, buff = "modifier_abaddon_borrowed_time" },
 	},
 	-- 1: Blink, point, cp 0.4, range 875-1100; "can be used to dodge incoming projectiles".
 	antimage = {
@@ -50,7 +54,7 @@ return {
 	},
 	-- 50: Shallow Grave, unit ally (self), imm 1 (n/a, self), cp 0.3, range 900: "cannot die" for 4-5.5s.
 	dazzle = {
-		{ name = "dazzle_shallow_grave", kind = "save", cast = "self", delay = 0.3 },
+		{ name = "dazzle_shallow_grave", kind = "save", cast = "self", delay = 0.3, buff = "modifier_dazzle_shallow_grave" },
 	},
 	-- 43: Silence, point, imm 4, cp 0.2, range 900, radius 450, projectile 1750: no spells for 3.5-5s (items still work).
 	death_prophet = {
@@ -68,7 +72,7 @@ return {
 	},
 	-- 8: Blade Fury, no target, cp 0: debuff immune with 80% magic resistance for 5s. No help against attacks.
 	juggernaut = {
-		{ name = "juggernaut_blade_fury", kind = "save", cast = "none", delay = 0, vs = "magic" },
+		{ name = "juggernaut_blade_fury", kind = "save", cast = "none", delay = 0, vs = "magic", buff = "modifier_juggernaut_blade_fury" },
 	},
 	-- 90: Blinding Light, point, imm 4, cp 0.3, range 500-725, radius 425-500: "knocking back units to the edge of the
 	-- area" and 45% miss for 4s. Cast on the bot itself (range 0 is within any cast range), so a right-clicker within
@@ -78,7 +82,7 @@ return {
 	},
 	-- 54: Rage, no target, cp 0: debuff immune with 80% magic resistance for 3-6s. No help against attacks.
 	life_stealer = {
-		{ name = "life_stealer_rage", kind = "save", cast = "none", delay = 0, vs = "magic" },
+		{ name = "life_stealer_rage", kind = "save", cast = "none", delay = 0, vs = "magic", buff = "modifier_life_stealer_rage" },
 	},
 	-- 26: Hex, unit enemy, imm 4, cp 0, range 575-650, 2-3.2s.
 	lion = {
@@ -87,7 +91,7 @@ return {
 	-- 138: Pierce the Veil, no target, cp 0, transform 0.35s, ethereal for 8s (Spectral Slug's text: ethereal is
 	-- "immune to physical damage"); "Muerta will dodge projectiles upon transformation". Attacks only.
 	muerta = {
-		{ name = "muerta_pierce_the_veil", kind = "save", cast = "none", delay = 0.35, vs = "physical" },
+		{ name = "muerta_pierce_the_veil", kind = "save", cast = "none", delay = 0.35, vs = "physical", buff = "modifier_muerta_pierce_the_veil_buff" },
 	},
 	-- 89: Song of the Siren, no target, imm 4, cp 1.0, radius 900-1400: enemies in range "cannot act".
 	naga_siren = {
@@ -95,7 +99,7 @@ return {
 	},
 	-- 36: Ghost Shroud, no target, cp 0: "unable to attack or be attacked" for 3-4.5s, takes more magic damage.
 	necrolyte = {
-		{ name = "necrolyte_ghost_shroud", kind = "save", cast = "none", delay = 0, vs = "physical" },
+		{ name = "necrolyte_ghost_shroud", kind = "save", cast = "none", delay = 0, vs = "physical", buff = "modifier_necrolyte_sadist_active" },
 	},
 	-- 76: Astral Imprisonment, unit (enemy or ally), imm 4, cp 0.3, range 650: "invulnerable and disabled" 1.75-4s.
 	obsidian_destroyer = {
@@ -108,13 +112,13 @@ return {
 	-- 57: Guardian Angel, no target, imm 1 (n/a, allies), cp 0.4: immunity from physical damage in 700 for 4-5.5s.
 	-- Martyr, unit ally (self), cp 0.3: debuff immunity and 60% magic resistance for 5s.
 	omniknight = {
-		{ name = "omniknight_guardian_angel", kind = "save", cast = "none", delay = 0.4, vs = "physical" },
+		{ name = "omniknight_guardian_angel", kind = "save", cast = "none", delay = 0.4, vs = "physical", buff = "modifier_omninight_guardian_angel" },
 		{ name = "omniknight_martyr", kind = "save", cast = "self", delay = 0.3, vs = "magic" },
 	},
 	-- 111: False Promise, unit ally (self), cp 0.3, range 800-900: damage taken is delayed for 7-10s, strong dispel.
 	-- Fate's Edict, unit (enemy or ally), imm 2 (unverified: treated as not piercing), cp 0.3, range 700: disarm.
 	oracle = {
-		{ name = "oracle_false_promise", kind = "save", cast = "self", delay = 0.3 },
+		{ name = "oracle_false_promise", kind = "save", cast = "self", delay = 0.3, buff = "modifier_oracle_false_promise_timer" },
 		{ name = "oracle_fates_edict", kind = "disable", cast = "unit", delay = 0.3, vs = "physical" },
 	},
 	-- 45: Decrepify, unit (any), imm 4, cp 0.2, range 550-700: the target is "unable to attack or be attacked" 3.5s.
@@ -152,7 +156,7 @@ return {
 	-- 93: Shadow Dance, no target, cp 0: hidden, "immune to detection", for 4-4.5s (the 0.5s activation_delay is
 	-- read here as the passive's; unverified). Attackers lose him; area spells still hit.
 	slark = {
-		{ name = "slark_shadow_dance", kind = "save", cast = "none", delay = 0, vs = "physical" },
+		{ name = "slark_shadow_dance", kind = "save", cast = "none", delay = 0, vs = "physical", buff = "modifier_slark_shadow_dance" },
 	},
 	-- 18: Storm Hammer, unit enemy, imm 4, cp 0.2, range 600, speed 1000, stun 1-1.75s.
 	sven = {
@@ -160,7 +164,7 @@ return {
 	},
 	-- 46: Refraction, no target, imm 3, cp 0: a barrier that absorbs whole damage instances, 3-6 of them.
 	templar_assassin = {
-		{ name = "templar_assassin_refraction", kind = "save", cast = "none", delay = 0 },
+		{ name = "templar_assassin_refraction", kind = "save", cast = "none", delay = 0, buff = "modifier_templar_assassin_refraction_absorb" },
 	},
 	-- 19: Avalanche, point, imm 4, cp 0, range 600, radius 325-370, projectile 1500: 0.3s stuns over 1.5s.
 	tiny = {
@@ -168,7 +172,7 @@ return {
 	},
 	-- 70: Enrage, no target, imm 3, cp 0: 80% damage reduction for 4-5s, strong dispel.
 	ursa = {
-		{ name = "ursa_enrage", kind = "save", cast = "none", delay = 0 },
+		{ name = "ursa_enrage", kind = "save", cast = "none", delay = 0, buff = "modifier_ursa_enrage" },
 	},
 	-- 20: Magic Missile, unit enemy, imm 4, cp 0.3, range 650, speed 1350, stun 1.2-1.8s.
 	vengefulspirit = {
@@ -178,12 +182,12 @@ return {
 	-- Shukuchi, no target, cp 0, fade_time 0.25: out of sight with max speed for 4s.
 	weaver = {
 		{ name = "weaver_time_lapse", kind = "save", cast = "none", delay = 0.3 },
-		{ name = "weaver_shukuchi", kind = "save", cast = "none", delay = 0.25, vs = "physical" },
+		{ name = "weaver_shukuchi", kind = "save", cast = "none", delay = 0.25, vs = "physical", buff = "modifier_weaver_shukuchi" },
 	},
 	-- 112: Cold Embrace, unit ally (self), cp 0.3: "blocks all physical damage" for 4s and heals.
 	-- Winter's Curse, unit enemy, imm 3 (pierces the primary target), cp 0.3, range 800: the target is frozen.
 	winter_wyvern = {
-		{ name = "winter_wyvern_cold_embrace", kind = "save", cast = "self", delay = 0.3, vs = "physical" },
+		{ name = "winter_wyvern_cold_embrace", kind = "save", cast = "self", delay = 0.3, vs = "physical", buff = "modifier_winter_wyvern_cold_embrace" },
 		{ name = "winter_wyvern_winters_curse", kind = "disable", cast = "unit", delay = 0.3, pierces = true },
 	},
 	-- 30: Paralyzing Cask, unit enemy, imm 4, cp 0.2, range 600, speed 1200, stun 0.8s per bounce.

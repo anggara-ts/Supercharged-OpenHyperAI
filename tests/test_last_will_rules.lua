@@ -134,6 +134,10 @@ T.test("last will: every listed spell is the hero's, with a valid shape", functi
 			T.ok(casts[spec.cast], spec.name .. ": cast")
 			T.ok(type(spec.delay) == "number" and spec.delay >= 0 and spec.delay < 1.5, spec.name .. ": delay")
 			T.ok(spec.vs == nil or spec.vs == "physical" or spec.vs == "magic", spec.name .. ": vs")
+			T.ok(
+				spec.buff == nil or (spec.kind == "save" and string.find(spec.buff, "^modifier_") ~= nil),
+				spec.name .. ": buff"
+			)
 			if spec.kind == "disable" then
 				T.ok(spec.cast == "unit" or spec.cast == "point" or spec.cast == "aoe", spec.name .. ": a disable aims")
 			end
@@ -188,7 +192,7 @@ local function muertaGame(opts)
 	local LastWill = require(GetScriptDirectory() .. "/lib/systems/last_will")
 	local castAt, castHp = nil, nil
 	local t = 876.0
-	while t <= 880.0 + 1e-9 do
+	while t <= (opts.untilT or 880.0) + 1e-9 do
 		Stub.time = t
 		bot._hp = muertaHp(t)
 		local owned = LastWill.Think(bot)
@@ -210,13 +214,85 @@ local function printedWith(text)
 end
 
 T.test("last will: Muerta casts Pierce the Veil on Slark's burst, not before (game 112)", function()
-	local cast, castAt, castHp = muertaGame()
+	local cast, castAt, castHp = muertaGame({ untilT = 883.0 })
 	T.eq(cast, "muerta_pierce_the_veil", "the save went out")
 	T.ok(castAt ~= nil and castAt > 878.0, "only once she was losing HP: t=" .. tostring(castAt))
 	T.ok(castHp ~= nil and castHp >= 0.1, "while she still had HP: " .. tostring(castHp))
 	local line = printedWith("last-will spell=muerta_pierce_the_veil kind=save")
 	T.ok(line ~= nil and string.find(line, "vs=physical", 1, true) ~= nil, "logged: " .. tostring(line))
-	T.ok(printedWith("last-will-result spell=muerta_pierce_the_veil") ~= nil, "the result line")
+	-- The stub never shows her buff: judged on the 4s timer, not at 1.5s (game 120).
+	local result = printedWith("last-will-result spell=muerta_pierce_the_veil")
+	T.ok(result ~= nil, "the result line")
+	T.ok(result ~= nil and string.find(result, "judge=timer buffSecs=unseen", 1, true) ~= nil, tostring(result))
+	T.ok(result ~= nil and string.find(result, "alive=yes", 1, true) ~= nil, "she lived")
+end)
+
+T.test("last will: the result waits for the save's buff to end (game 120 Dazzle)", function()
+	local R = rules()
+	-- Game 120: Shallow Grave at 555, judged alive at 556.5 inside the Grave, dead at 559.
+	local grave = { at = 555.0, buff = "modifier_dazzle_shallow_grave" }
+	local own = function(buffOn)
+		return { alive = true, deathsMoved = false, own = true, buffOn = buffOn }
+	end
+	T.eq((R.Verdict(grave, 555.3, own(true))), "wait", "the Grave is on")
+	T.eq((R.Verdict(grave, 556.5, own(true))), "wait", "no verdict at 1.5s inside the Grave")
+	T.eq((R.Verdict(grave, 558.0, { alive = true, deathsMoved = false, own = false })), "wait", "a teammate waits")
+	local verdict, judge = R.Verdict(grave, 559.0, { alive = false, own = false })
+	T.eq(verdict, "dead", "dead at 559, seen by a teammate")
+	T.eq(judge, "death", "judge=death")
+	-- Lived: judged BUFF_GRACE after the Grave ends.
+	local lived = { at = 555.0, buff = "modifier_dazzle_shallow_grave" }
+	R.Verdict(lived, 555.3, own(true))
+	T.eq((R.Verdict(lived, 559.5, own(true))), "wait", "still in the Grave")
+	T.eq((R.Verdict(lived, 560.3, own(false))), "wait", "the Grave just ended")
+	verdict, judge = R.Verdict(lived, 561.5, own(false))
+	T.eq(verdict, "alive", "alive 1s after the Grave")
+	T.eq(judge, "buff", "judge=buff")
+	T.near(lived.buffGoneAt - lived.buffSeenAt, 5.0, 1e-6, "buff seconds")
+	-- No buff (a disable, an escape) or a name never seen: RESULT_TIMER after the cast.
+	local stun = { at = 100.0 }
+	T.eq((R.Verdict(stun, 103.9, own(false))), "wait", "before the timer")
+	verdict, judge = R.Verdict(stun, 104.0, own(false))
+	T.eq(verdict, "alive", "the timer")
+	T.eq(judge, "timer", "judge=timer")
+	local unseen = { at = 100.0, buff = "modifier_wrong_name" }
+	T.eq((R.Verdict(unseen, 104.0, own(false))), "alive", "a buff never seen falls back to the timer")
+	-- A buff that never ends (False Promise is 10s at most): the cap.
+	local long = { at = 100.0, buff = "modifier_oracle_false_promise_timer" }
+	R.Verdict(long, 100.3, own(true))
+	T.eq((R.Verdict(long, 111.0, own(true))), "wait", "inside the cap")
+	verdict, judge = R.Verdict(long, 112.0, own(true))
+	T.eq(verdict, "alive", "capped")
+	T.eq(judge, "cap", "judge=cap")
+	-- Back alive with more deaths: nobody saw the death (the whole team was dead), no late line.
+	T.eq((R.Verdict({ at = 2174.0 }, 2227.0, { alive = true, deathsMoved = true, own = true })), "drop", "dropped")
+end)
+
+T.test("last will: a dead caster's result is printed by a teammate at once", function()
+	local bot = Stub.reset({ hero = "npc_dota_hero_dazzle", time = 555 })
+	local ally = Stub.teams[bot._team][2]
+	local LastWill = require(GetScriptDirectory() .. "/lib/systems/last_will")
+	LastWill.pending[bot:GetPlayerID()] = {
+		hero = "dazzle",
+		spell = "dazzle_shallow_grave",
+		kind = "save",
+		buff = "modifier_dazzle_shallow_grave",
+		target = "self",
+		at = 555.0,
+		hp = 0.1,
+		deaths = 0,
+	}
+	Stub.time = 557.0
+	LastWill.Think(ally)
+	T.eq(printedWith("last-will-result"), nil, "alive: no line yet")
+	bot._alive = false
+	Stub.time = 559.0
+	LastWill.Think(ally)
+	local line = printedWith("last-will-result spell=dazzle_shallow_grave")
+	T.ok(line ~= nil and string.find(line, "dazzle", 1, true) ~= nil, tostring(line))
+	T.ok(line ~= nil and string.find(line, "alive=no", 1, true) ~= nil, "alive=no")
+	T.ok(line ~= nil and string.find(line, "after=4.0 judge=death", 1, true) ~= nil, "at once: " .. tostring(line))
+	T.eq(LastWill.pending[bot:GetPlayerID()], nil, "no second line at the respawn")
 end)
 
 T.test("last will: a TP that lands first is kept; one that does not is broken", function()

@@ -17,7 +17,10 @@
 --                                                               again within ORDER_GAP)
 --   last-will-none why= ttd= hp= drops= clickers= enemies=         the trigger fired and nothing went out (once per
 --                                                               dying spell, NONE_GAP)
---   last-will-result spell= alive=yes|no hp= after=               RESULT_AFTER later, or at the death
+--   last-will-result spell= alive=yes|no hp= after= judge= buffSecs=
+--                                                               1s after the save's buff ends, else 4s after the
+--                                                               cast (LastWillRules.Verdict); alive=no at the death,
+--                                                               printed by a teammate's think
 --   [SHy-RETREAT] tp-break why=dying ttd= tpLeft=                 a TP channel ended for the cast
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/last_will_rules")
@@ -26,7 +29,8 @@ local SPELLS = require(GetScriptDirectory() .. "/lib/data/last_will_spells")
 
 local LastWill = {}
 
-LastWill.RESULT_AFTER = 1.5
+-- Casts waiting for their result line, by player ID (LastWillRules.Verdict has the timing).
+LastWill.pending = {}
 -- An order that did not start (still castable, not casting) after ORDER_GAP marks the spell failed for FAIL_SECS, so
 -- a refused order cannot hold the bot every frame.
 LastWill.ORDER_GAP = 0.4
@@ -40,8 +44,8 @@ local function HeroShort(unit)
 	return (string.gsub(unit:GetUnitName(), "npc_dota_hero_", ""))
 end
 
-local function Deaths(bot)
-	local ok, deaths = pcall(GetHeroDeaths, bot:GetPlayerID())
+local function Deaths(playerId)
+	local ok, deaths = pcall(GetHeroDeaths, playerId)
 	return ok and deaths or nil
 end
 
@@ -57,34 +61,57 @@ local function TeleportLeft(bot)
 	return bot:GetModifierRemainingDuration(index)
 end
 
--- The result line: RESULT_AFTER after the cast, or as soon as the bot is seen dead (the think may not run while dead,
--- so a death counter that moved also counts).
-local function ResultTick(bot, now)
-	local pending = bot._lastWillPending
-	if pending == nil then
-		return
-	end
-	local deaths = Deaths(bot)
-	local died = not bot:IsAlive() or (deaths ~= nil and pending.deaths ~= nil and deaths > pending.deaths)
-	if not died and now - pending.at < LastWill.RESULT_AFTER then
-		return
-	end
-	bot._lastWillPending = nil
+local function PrintResult(pending, now, alive, hp, judge)
 	pcall(
 		print,
 		string.format(
-			"[SHy-CORNERED] t=%.0f %s last-will-result spell=%s kind=%s target=%s alive=%s hp=%.2f hp0=%.2f after=%.1f",
+			"[SHy-CORNERED] t=%.0f %s last-will-result spell=%s kind=%s target=%s alive=%s hp=%.2f hp0=%.2f after=%.1f judge=%s buffSecs=%s",
 			now,
-			HeroShort(bot),
+			pending.hero,
 			pending.spell,
 			pending.kind,
 			pending.target,
-			died and "no" or "yes",
-			died and 0 or Fu.GetHP(bot),
+			alive and "yes" or "no",
+			hp,
 			pending.hp,
-			now - pending.at
+			now - pending.at,
+			judge,
+			pending.buffSeenAt ~= nil and string.format("%.1f", (pending.buffGoneAt or now) - pending.buffSeenAt)
+				or (pending.buff ~= nil and "unseen" or "-")
 		)
 	)
+end
+
+-- The result lines (LastWillRules.Verdict). The pending casts sit in the module table, which every bot of the team
+-- shares (docs/BOT_API_RUNTIME.md): a dead bot does not think, so its teammates' thinks print its alive=no at once.
+-- Its own think reads the buff and judges alive=yes.
+local function ResultTick(bot, now)
+	local ownId = bot:GetPlayerID()
+	for playerId, pending in pairs(LastWill.pending) do
+		local own = playerId == ownId
+		local okAlive, alive = pcall(IsHeroAlive, playerId)
+		if own then
+			alive = bot:IsAlive()
+		elseif not okAlive then
+			alive = true
+		end
+		local deaths = Deaths(playerId)
+		local read = {
+			alive = alive,
+			deathsMoved = deaths ~= nil and pending.deaths ~= nil and deaths > pending.deaths,
+			own = own,
+			buffOn = own and pending.buff ~= nil and bot:HasModifier(pending.buff) or false,
+		}
+		local verdict, judge = Rules.Verdict(pending, now, read)
+		if verdict ~= "wait" then
+			LastWill.pending[playerId] = nil
+			if verdict == "dead" then
+				PrintResult(pending, now, false, 0, judge)
+			elseif verdict == "alive" then
+				PrintResult(pending, now, true, Fu.GetHP(bot), judge)
+			end
+		end
+	end
 end
 
 -- Enemy heroes near the bot (real ones), the right-clickers among them (attack target = the bot) and the target for a
@@ -329,13 +356,21 @@ function LastWill.Think(bot)
 	end
 	Cast(bot, option, target, enemies)
 	bot._lastWillOrder = { spell = option.spec.name, at = now }
-	bot._lastWillPending = {
+	local playerId = bot:GetPlayerID()
+	-- A second cast while the first still waits (Weaver's Time Lapse, then Shukuchi): the first gets its line now.
+	local previous = LastWill.pending[playerId]
+	if previous ~= nil then
+		PrintResult(previous, now, true, hp, "recast")
+	end
+	LastWill.pending[playerId] = {
+		hero = HeroShort(bot),
 		spell = option.spec.name,
 		kind = option.spec.kind,
+		buff = option.spec.buff,
 		target = targetName,
 		at = now,
 		hp = hp,
-		deaths = Deaths(bot),
+		deaths = Deaths(playerId),
 	}
 	pcall(
 		print,
