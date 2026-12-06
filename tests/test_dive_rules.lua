@@ -601,3 +601,92 @@ T.test("team finish: an allied bot counts only in a push mode, a hero chase is n
 	)
 	T.ok(string.find(src, "tower-hold-latch on=%d why=%s", 1, true) ~= nil, "latch line")
 end)
+
+T.test("tower hold walk: inside the reach or shot at its edge, walk out (game 120, Sniper)", function()
+	local R = rules()
+	-- Dire's top T2: range 700, reach 868 (radii), hold exit 700 + 200 + 150 = 1050.
+	local function walk(dist, targeted, walking)
+		return R.TowerHoldWalk({ dist = dist, reach = 868, exit = 1050, targeted = targeted, walking = walking })
+	end
+	T.eq(walk(812, true, false), true, "t=1481: the hold starts at 812 with the tower on him")
+	T.eq(walk(812, false, false), true, "inside the reach without the tower on him")
+	T.eq(walk(950, true, false), true, "at the edge (reach + 100) with the tower on him")
+	T.eq(walk(950, false, false), false, "at the edge, tower on someone else: Valve's retreat goes on")
+	T.eq(walk(1000, false, true), true, "once walking: on to the hold's exit, no flip at the start line")
+	T.eq(walk(1050, true, true), false, "past the exit: done")
+	T.eq(walk(1140, false, false), false, "outside")
+end)
+
+T.test("tower hold walk: the step walks back down the lane, logs the skip and the end", function()
+	local Stub = T.stub
+	Stub.reset({ hero = "npc_dota_hero_sniper" })
+	local Walk = require(GetScriptDirectory() .. "/lib/systems/tower_hold_walk")
+	local bot = GetBot()
+	local tower = Stub.newUnit({
+		name = "npc_dota_badguys_tower2_top",
+		team = GetOpposingTeam(),
+		loc = Vector(0, 3000, 0),
+	})
+	local towerTarget = bot
+	tower.GetAttackTarget = function()
+		return towerTarget
+	end
+	tower.GetBoundingRadius = function()
+		return 144
+	end
+	local mode = BOT_MODE_RETREAT
+	bot.GetActiveMode = function()
+		return mode
+	end
+	local moves = {}
+	bot.Action_MoveToLocation = function(_, location)
+		moves[#moves + 1] = location
+	end
+	bot.Action_MoveDirectly = function(_, location)
+		moves[#moves + 1] = location
+	end
+	local function printed(pattern)
+		for _, line in ipairs(Stub.printed) do
+			if string.find(line, pattern, 1, true) then
+				return line
+			end
+		end
+		return nil
+	end
+	bot._towerChaseHold = {
+		tower = tower,
+		loc = tower:GetLocation(),
+		name = tower:GetUnitName(),
+		range = 700,
+		margin = 200,
+		why = "no-target",
+	}
+	-- West of the tower on its lane (the stub's top lane runs along y = 3000), 812 away, the tower on him.
+	bot._loc = Vector(-812, 3000, 0)
+	Stub.time = 1481
+	T.eq(Walk.Step(bot), true, "walks out")
+	T.eq(#moves, 1)
+	T.ok(moves[1].x < -812, "away from the tower, down the lane toward our side")
+	T.ok(printed("tower-hold-skip why=enemy-tower") ~= nil, "skip line")
+	-- Out of the reach, short of the exit: still walking.
+	bot._loc = Vector(-1000, 3000, 0)
+	towerTarget = nil
+	Stub.time = 1482
+	T.eq(Walk.Step(bot), true, "on to the exit")
+	-- Past the exit: the walk ends, closer=0.
+	bot._loc = Vector(-1060, 3000, 0)
+	Stub.time = 1483
+	T.eq(Walk.Step(bot), false, "out")
+	local endLine = printed("tower-hold-walk-end why=out")
+	T.ok(endLine ~= nil and string.find(endLine, "closer=0", 1, true) ~= nil, "end line with closer=0")
+	-- Back at the edge with the tower on someone else: Valve's retreat goes on.
+	bot._loc = Vector(-950, 3000, 0)
+	Stub.time = 1484
+	T.eq(Walk.Step(bot), false, "no walk at the edge without the tower on him")
+	-- Inside the reach, but not in retreat: nothing.
+	bot._loc = Vector(-700, 3000, 0)
+	mode = BOT_MODE_ATTACK
+	Stub.time = 1485
+	T.eq(Walk.Step(bot), false, "only retreat's walk is replaced")
+	T.eq(#moves, 2)
+end)

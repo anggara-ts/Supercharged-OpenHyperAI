@@ -283,6 +283,30 @@ function DiveRules.TowerHoldEnd(s)
 	return nil
 end
 
+-- The walk out of the hold tower (bots/lib/systems/tower_hold_walk.lua). The hold only wins the retreat mode, and our
+-- retreat mode has no Think: Valve's own retreat walks the bot, and its path can lead through the tower's reach.
+-- Game 120, t=1481-1488: Sniper's hold on Dire's top T2 (why=no-target) started at dist 812, inside the reach of 868
+-- with the tower on him; Valve's retreat walked him to 487 and 433, past the tower, and he died at t=1488 at 1140 on
+-- the far side with no enemy hero near (tp-block why=tower). While the bot retreats with a hold on, it walks out
+-- itself when it stands inside the tower's reach, or within reach + HOLD_WALK_MARGIN with the tower shooting it; once
+-- started, it walks until it is past the hold's own exit (range + margin + HOLD_RELEASE, where TowerHoldRun lets go),
+-- so Valve's path does not take it straight back in at the start line.
+--   s.dist      the bot's distance to the tower (centres, as the hold measures it)
+--   s.reach     the tower's attack range + both bounding radii (LaneTowerRules.Reach)
+--   s.exit      the hold's exit distance
+--   s.targeted  the tower's attack target is the bot
+--   s.walking   a walk-out is already on
+DiveRules.HOLD_WALK_MARGIN = 100
+function DiveRules.TowerHoldWalk(s)
+	if s.dist >= s.exit then
+		return false
+	end
+	if s.walking then
+		return true
+	end
+	return s.dist <= s.reach or (s.targeted == true and s.dist <= s.reach + DiveRules.HOLD_WALK_MARGIN)
+end
+
 -- The chase into the enemy high ground while their T3 stands (game 069, 22:48-23:11: Alchemist and Axe chased
 -- Undying past Dire's mid T2 up to the T3 at 91-100% HP while the rest of the team went to Roshan; 4 Dire heroes were
 -- alive and near, both died under the T3 at t=1388-1391; no stop fired, the approach rule checks only HP). Before the
