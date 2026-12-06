@@ -224,6 +224,17 @@ function GetDesire()
 		bot._stuckModeTime = nil
 		bot._stuckUnsticking = false
 	end
+	-- A stalled visit of Valve's watcher mode (#111, bots/lib/systems/watcher_native.lua): above the watcher mode for a
+	-- bounded walk back to the lane front, like the item / shrine unstick above (it ends itself on death or danger).
+	do
+		local rescueDesire, rescueEnded =
+			require(GetScriptDirectory() .. "/lib/systems/watcher_native").RescueDesire(bot)
+		if rescueDesire > 0 then
+			roamWhy = "watcher-rescue"
+			return RoamDone(rescueDesire, rescueDesire)
+		end
+		roamNoHold = rescueEnded
+	end
 	if ShouldSkipBotThink(GetBot()) then
 		roamWhy = "skip"
 		return RoamDone(0, 0)
@@ -895,6 +906,10 @@ function OnEnd()
 	itemToPickUp = nil
 end
 function Think()
+	-- The watcher rescue (#111) set this think's desire: walk to the lane front.
+	if require(GetScriptDirectory() .. "/lib/systems/watcher_native").RescueThink(bot) then
+		return
+	end
 	if bot._stuckUnsticking then
 		local enemyHeroes = bot:GetNearbyHeroes(1200, true, BOT_MODE_NONE) or {}
 		if #enemyHeroes > 0 and Fu.IsValidHero(enemyHeroes[1]) and Fu.CanBeAttacked(enemyHeroes[1]) then
