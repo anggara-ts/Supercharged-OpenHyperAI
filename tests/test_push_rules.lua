@@ -1764,6 +1764,9 @@ T.test("finish hold: the last hit on a 10 HP tower outweighs an outdamaged drop 
 	T.eq(keep, true, "kept")
 	T.eq(why, "last-hit", "one hit kills it")
 	T.eq(overrode, "outdamaged", "the drop it skipped")
+	s.lastHitExpired = true
+	T.eq(select(2, R.FinishHold(s)), "outdamaged", "past its first window: the drop comes back")
+	s.lastHitExpired = nil
 	s.ourHits = 8
 	T.eq(select(2, R.FinishHold(s)), "outdamaged", "our hits fall short of 10 HP")
 	s.ourHits, s.health = 120, 800

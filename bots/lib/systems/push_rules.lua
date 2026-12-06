@@ -808,6 +808,10 @@ end
 -- not game data.
 PushRules.FINISH_LAST_HIT_SECONDS = 1.5
 PushRules.FINISH_LAST_HIT_GLYPH_LEFT = 2
+-- The override is read again every think with a fresh window, so it could hold a bot whose hits never land while the
+-- enemies wear it down. It expires FINISH_LAST_HIT_SLACK seconds after the window it first fired for (glyphLeft + the
+-- window at that moment; the caller stamps it and passes s.lastHitExpired). A choice.
+PushRules.FINISH_LAST_HIT_SLACK = 0.5
 -- How many attacks one hero lands in [startAt, startAt + window]: it walks in for `travel` seconds (it may walk while
 -- the Glyph is up), then each attack lands `windup` (+ `flight` for a projectile) after it starts, one every `spa`.
 function PushRules.HitsInWindow(startAt, window, travel, windup, spa, flight)
@@ -821,10 +825,14 @@ end
 -- s: towerHp, ourHits (the damage our heroes' attacks land on the tower within the window), glyphLeft (seconds of
 -- Glyph left, 0: none), health (this bot's HP), enemyDamage5s and towerDamage5s (on this bot, over 5s). Returns true
 -- and "last-hit" when our hits kill the tower in the window and this bot outlives it (the enemies' and the tower's
--- damage over glyphLeft + the window stays under its HP); else false and why: no-data | glyph-long | short | dies.
+-- damage over glyphLeft + the window stays under its HP); else false and why: no-data | expired | glyph-long | short
+-- | dies. s.lastHitExpired: this hold's override ran past its first window (FINISH_LAST_HIT_SLACK).
 function PushRules.FinishLastHit(s)
 	if s.ourHits == nil or s.health == nil or (s.towerHp or 0) <= 0 then
 		return false, "no-data"
+	end
+	if s.lastHitExpired then
+		return false, "expired"
 	end
 	local glyphLeft = s.glyphLeft or 0
 	if glyphLeft > PushRules.FINISH_LAST_HIT_GLYPH_LEFT then

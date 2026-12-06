@@ -3151,14 +3151,20 @@ function Push.TowerHitters(tower, radius)
 end
 -- The damage our heroes' attacks land on a tower from startAt (seconds from now: the Glyph's end, 0 without one) to
 -- startAt + window (PushRules.FinishLastHit, #12 game 119 fix V). Counted as Push.TowerHitters counts (bots, and a
--- human only while it attacks the tower), within PushRules.FINISH_GLYPH_HITTER_RANGE; each walks into its attack
--- range, winds up, and a ranged attack flies (PushRules.HitsInWindow). Per hit: the tower's
+-- human only while it attacks the tower; not a bot in its finish drop-out), within
+-- PushRules.FINISH_GLYPH_HITTER_RANGE; each walks into its attack range, winds up, and a ranged attack flies
+-- (PushRules.HitsInWindow). Per hit: the tower's
 -- GetActualIncomingDamage of the hero's attack damage; on a Glyphed (invulnerable) tower that read is unverified and
 -- may be 0, so then the Dota armor formula 1 - 0.06a / (1 + 0.06|a|) on the tower's armor.
 function Push.TowerLastHitDamage(tower, startAt, window)
 	local total = 0
 	for _, ally in pairs(Fu.GetAlliesNearLoc(tower:GetLocation(), PushRules.FINISH_GLYPH_HITTER_RANGE) or {}) do
-		if Fu.IsValidHero(ally) and not ally:IsIllusion() and (ally:IsBot() or ally:GetAttackTarget() == tower) then
+		if
+			Fu.IsValidHero(ally)
+			and not ally:IsIllusion()
+			and (ally:IsBot() or ally:GetAttackTarget() == tower)
+			and DotaTime() >= (ally._finishDropOutUntil or -999)
+		then
 			local ok, damage = pcall(function()
 				local raw = ally:GetAttackDamage() or 0
 				local perHit = tower:GetActualIncomingDamage(raw, DAMAGE_TYPE_PHYSICAL)
@@ -3477,7 +3483,12 @@ local function FinishHoldDesire(bot, lane, desire)
 		towerHpRatio = towerSeen and tower:GetHealth() / math.max(1, tower:GetMaxHealth()) or nil,
 		ourHits = ourHits1s,
 		glyphLeft = glyphLeft,
+		lastHitExpired = hold.lastHitUntil ~= nil and now > hold.lastHitUntil,
 	})
+	-- The override's deadline: its first window on this hold, plus slack (PushRules.FINISH_LAST_HIT_SLACK).
+	if why == "last-hit" and hold.lastHitUntil == nil then
+		hold.lastHitUntil = now + glyphLeft + PushRules.FINISH_LAST_HIT_SECONDS + PushRules.FINISH_LAST_HIT_SLACK
+	end
 	if not keep then
 		bot._finishHold = nil
 		bot._finishHoldActiveAt = nil
