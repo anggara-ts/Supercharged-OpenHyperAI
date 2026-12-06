@@ -62,6 +62,24 @@ TeamGroupRules.CHIP_REACH = 700
 TeamGroupRules.CHIP_BUFFER = 100
 -- A decision line repeats at most this often while it does not change (seconds).
 TeamGroupRules.LOG_SECONDS = 5
+-- Against BIG_PUSH_ENEMIES or more heroes no initiate goes in with fewer than BIG_PUSH_MIN_GROUPED grouped, neither on
+-- a "stronger" read nor while a started fight is kept (games 114-115, build 100b45d: of 32 lane initiates of two
+-- grouped against four, three ended in a death within 10s (game 115 t=826 spectre, t=1575 leshrac, t=1711 riki: his
+-- "stronger" initiate started the commit and the commit then asked only two). The three-against-five initiates and
+-- the "tower-falling" ones (48 two short, no death) keep their rules. Map-scale choices, not game data.
+TeamGroupRules.BIG_PUSH_ENEMIES = 4
+TeamGroupRules.BIG_PUSH_MIN_GROUPED = 3
+-- The fog guard for a bot with no other of ours at the tower (games 114-115: game 114 t=1513 Spirit Breaker answered a
+-- defend ping alone, walked to the wave in front of the mid T2 with no enemy hero in sight, four came out of the fog at
+-- t=1516 and he died at t=1520; the farm had read danger=3 at that wave at t=1509). FOG_ENEMIES or more enemies seen in
+-- the last FOG_SEEN seconds could reach the tower soon (danger_map_rules.lua Danger, its radius and look-ahead):
+--   * no enemy hero in sight: clear the wave only from behind the tower, from creeps no more than FOG_CREEP_FRONT in
+--     front of it (the melee creeps that hit the tower); the tower takes the rest;
+--   * one or two in sight: the group rules count the fog too, so the bot holds behind the tower as against a grouped
+--     push, instead of the old lane rules' fight.
+TeamGroupRules.FOG_ENEMIES = 3
+TeamGroupRules.FOG_SEEN = 8
+TeamGroupRules.FOG_CREEP_FRONT = 150
 
 -- Is a unit at dist from the point present? A bot is present within radius; a human only within PRESENT_RADIUS too.
 function TeamGroupRules.IsPresent(isHuman, dist, radius)
@@ -91,20 +109,29 @@ function TeamGroupRules.Count(entries, radius)
 	return present, humansNear, humansFar
 end
 
+-- The least grouped allies any "stronger" or "allies-grouped" initiate needs against this many enemies: MIN_FOLLOWERS,
+-- or BIG_PUSH_MIN_GROUPED against a big push.
+function TeamGroupRules.GroupedFloor(enemies)
+	if (enemies or 0) >= TeamGroupRules.BIG_PUSH_ENEMIES then
+		return math.max(TeamGroupRules.MIN_FOLLOWERS, TeamGroupRules.BIG_PUSH_MIN_GROUPED)
+	end
+	return TeamGroupRules.MIN_FOLLOWERS
+end
+
 -- Allies grouped around the bot that an initiate needs, the bot included. committed = a fight already started.
 function TeamGroupRules.FollowersNeeded(enemies, committed)
 	local slack = TeamGroupRules.INITIATE_SLACK
 	if committed then
 		slack = slack + TeamGroupRules.COMMIT_SLACK
 	end
-	return math.max(TeamGroupRules.MIN_FOLLOWERS, (enemies or 0) - slack)
+	return math.max(TeamGroupRules.GroupedFloor(enemies), (enemies or 0) - slack)
 end
 
 -- Grouped allies (the bot included) that "stronger" needs to start a fight: one fewer than an even initiate needs, at
 -- least MIN_FOLLOWERS, and always from the uncommitted count, so a committed bot does not chain 2-against-5 initiates.
 -- Fu.WeAreStronger counts only the enemies seen near the bot, so it read 1-against-5 as ours (live game 56070de).
 function TeamGroupRules.StrongerNeeded(enemies)
-	return math.max(TeamGroupRules.MIN_FOLLOWERS, TeamGroupRules.FollowersNeeded(enemies, false) - 1)
+	return math.max(TeamGroupRules.GroupedFloor(enemies), TeamGroupRules.FollowersNeeded(enemies, false) - 1)
 end
 
 -- The lane decision at a T1 / T2 with enemy heroes at it. s = {
@@ -117,9 +144,11 @@ end
 --   committed  a fight this bot started is still on
 --   order      a human's defend order is on (#222): it goes in against a grouped push too
 -- }
--- Returns action, why, need. action is "hold" or "initiate"; nil (why "small") when fewer than GROUP_ENEMIES enemy
--- heroes are at the tower, so the old lane rules decide. A hold's why is "far-hold" (FAR_HOLD_ENEMIES or more, too few
--- of us there: HoldBehind is FAR_HOLD_BEHIND), "outnumbered" or "waiting-for-group" (enough of us there, not grouped).
+-- Returns action, why, need, floor. action is "hold" or "initiate"; nil (why "small") when fewer than GROUP_ENEMIES
+-- enemy heroes are at the tower, so the old lane rules decide. A hold's why is "far-hold" (FAR_HOLD_ENEMIES or more, too
+-- few of us there: HoldBehind is FAR_HOLD_BEHIND), "outnumbered" or "waiting-for-group" (enough of us there, not
+-- grouped). floor is "stronger" or "committed" on a hold that only the big-push floor (BIG_PUSH_MIN_GROUPED) made: the
+-- rules before games 114-115 would have gone in; nil otherwise.
 function TeamGroupRules.LaneDecision(s)
 	local enemies = s.enemies or 0
 	local need = TeamGroupRules.FollowersNeeded(enemies, s.committed)
@@ -138,13 +167,46 @@ function TeamGroupRules.LaneDecision(s)
 	if (s.grouped or 0) >= need then
 		return "initiate", "allies-grouped", need
 	end
+	local floor = nil
+	if enemies >= TeamGroupRules.BIG_PUSH_ENEMIES then
+		local grouped, minimum = s.grouped or 0, TeamGroupRules.MIN_FOLLOWERS
+		local slack = TeamGroupRules.INITIATE_SLACK + (s.committed and TeamGroupRules.COMMIT_SLACK or 0)
+		if s.stronger and grouped >= math.max(minimum, enemies - TeamGroupRules.INITIATE_SLACK - 1) then
+			floor = "stronger"
+		elseif s.committed and grouped >= math.max(minimum, enemies - slack) then
+			floor = "committed"
+		end
+	end
 	if (s.present or 0) < need then
 		if enemies >= TeamGroupRules.FAR_HOLD_ENEMIES then
-			return "hold", "far-hold", need
+			return "hold", "far-hold", need, floor
 		end
-		return "hold", "outnumbered", need
+		return "hold", "outnumbered", need, floor
 	end
-	return "hold", "waiting-for-group", need
+	return "hold", "waiting-for-group", need, floor
+end
+
+-- The enemy count the lane rules use: the heroes in sight, or for a bot with no other of ours at the tower the fog
+-- count (FOG_ENEMIES: enemies seen in the last FOG_SEEN seconds that could reach the tower) when it is higher.
+function TeamGroupRules.LaneEnemies(visible, fog, othersPresent)
+	if (othersPresent or 0) == 0 and (fog or 0) > (visible or 0) then
+		return fog
+	end
+	return visible or 0
+end
+
+-- The fog guard (no enemy hero in sight at the tower): on for a bot with no other of ours there while FOG_ENEMIES or
+-- more could reach it.
+function TeamGroupRules.FogGuard(othersPresent, fog)
+	return (othersPresent or 0) == 0 and (fog or 0) >= TeamGroupRules.FOG_ENEMIES
+end
+
+-- May a fog-guarded bot hit this creep? Only one at most FOG_CREEP_FRONT in front of the tower (distances to our
+-- fountain).
+function TeamGroupRules.FogCreepOk(creepToFountain, towerToFountain)
+	return creepToFountain ~= nil
+		and towerToFountain ~= nil
+		and creepToFountain <= towerToFountain + TeamGroupRules.FOG_CREEP_FRONT
 end
 
 -- How far a holding bot may chip from, given its attack range.

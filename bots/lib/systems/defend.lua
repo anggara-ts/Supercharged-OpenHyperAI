@@ -1917,6 +1917,7 @@ end
 local CustomLoader = require(GetScriptDirectory() .. "/lib/systems/custom_loader")
 local FarmDefend = require(GetScriptDirectory() .. "/lib/systems/farm_defend")
 local HumanOrders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+local DangerMap = require(GetScriptDirectory() .. "/lib/systems/danger_map")
 CustomLoader.ThinkLess = CustomLoader.Enable and CustomLoader.ThinkLess or 1
 local defendRadius = 1600
 maxDefendDesire = 0.6
@@ -2657,7 +2658,7 @@ local function LaneGroupHold(bot, lane, building, enemies, allies, group, info)
 	local fields = {
 		{ "lane", tostring(laneNames[lane]) },
 		{ "tier", info.tier or 0 },
-		{ "enemies", #enemies },
+		{ "enemies", group.enemies or #enemies },
 		{ "present", #allies },
 		{ "grouped", group.grouped },
 		{ "need", group.need },
@@ -2668,6 +2669,15 @@ local function LaneGroupHold(bot, lane, building, enemies, allies, group, info)
 		{ "pos", pos },
 		{ "why", group.why },
 	}
+	-- The fog count when it raised the enemies (seen = the heroes in sight), and the big-push floor when it alone made
+	-- this a hold (#303, games 114-115).
+	if group.fog ~= nil then
+		fields[#fields + 1] = { "fog", group.fog }
+		fields[#fields + 1] = { "seen", #enemies }
+	end
+	if group.floor ~= nil then
+		fields[#fields + 1] = { "floor", group.floor }
+	end
 	local nearest, nearestDist = NearestAttackableHero(botLocation, defendRadius, bot)
 	if nearest ~= nil and TeamGroup.IsPressed(nearestDist) then
 		fields[#fields + 1] = { "pressed_by", (string.gsub(nearest:GetUnitName() or "?", "^npc_dota_hero_", "")) }
@@ -2705,7 +2715,7 @@ local function LaneGroupHold(bot, lane, building, enemies, allies, group, info)
 			{ "pos", pos },
 			{ "to_hold", toHold },
 			{ "hold_behind", holdBehind },
-			{ "enemies", #enemies },
+			{ "enemies", group.enemies or #enemies },
 			{ "present", #allies },
 			{ "grouped", group.grouped },
 			{ "need", group.need },
@@ -2808,6 +2818,77 @@ local function GroupUpWalk(bot, point)
 	end
 	return point
 end
+-- Enemies seen in the last TeamGroup.FOG_SEEN seconds that could reach a point soon (the danger map's radius and
+-- look-ahead), for the fog guard (#303, games 114-115). 0 before the team's first danger snapshot.
+local function LaneFogCount(location)
+	local snap = DangerMap.Snapshot()
+	if snap == nil or snap.enemies == nil or location == nil then
+		return 0
+	end
+	local Rules = DangerMap.Rules
+	return Rules.Danger(snap.enemies, location.x, location.y, Rules.RADIUS, Rules.HORIZON, Fu.TeamGroup.FOG_SEEN)
+end
+-- The fog guard's creep step (#303, games 114-115: game 114 t=1513 Spirit Breaker walked alone to the wave in front of
+-- the mid T2, four heroes came out of the fog at t=1516). Clears the wave only from behind the tower: a bot in front of
+-- it, or beside it and far, walks to the hold point first; then it hits only the creeps at most FOG_CREEP_FRONT in
+-- front of the tower and otherwise waits at the hold point. Logs [SHy-DEFEND] lane-fog act=back|clear|hold.
+local function LaneFogCreeps(bot, lane, building, fog, info)
+	local TeamGroup = Fu.TeamGroup
+	local defendLocation = building:GetLocation()
+	local towerToFountain = GetUnitToLocationDistance(building, Fu.GetTeamFountain())
+	local botToFountain = bot:DistanceFromFountain()
+	local holdSpot =
+		vectorAdd(Fu.AdjustLocationWithOffsetTowardsFountain(defendLocation, TeamGroup.HOLD_BEHIND), StableOffset(bot))
+	local fountain = Fu.GetTeamFountain()
+	local away = TeamGroup.IsInFront(botToFountain, towerToFountain)
+		or (
+			not TeamGroup.IsBehind(botToFountain, towerToFountain)
+			and GetUnitToLocationDistance(bot, defendLocation) > TeamGroup.HOLD_BEHIND + 400
+		)
+	local best, bestScore, nearest, nearestDist, front = nil, -1, nil, math.huge, 0
+	if not away then
+		for _, entry in ipairs(EnemyCreepLanes()) do
+			local creep = entry.unit
+			if
+				Fu.IsValid(creep)
+				and GetUnitToLocationDistance(creep, defendLocation) <= DefendLaneRules.TOWER_RADIUS
+				and Fu.CanBeAttacked(creep)
+			then
+				if TeamGroup.FogCreepOk(GetUnitToLocationDistance(creep, fountain), towerToFountain) then
+					local d = GetUnitToUnitDistance(bot, creep)
+					if d <= 900 then
+						local score = CreepScore(creep)
+						if score > bestScore then
+							best, bestScore = creep, score
+						end
+					end
+					if d < nearestDist then
+						nearest, nearestDist = creep, d
+					end
+				else
+					front = front + 1
+				end
+			end
+		end
+	end
+	local target = best or nearest
+	local act = away and "back" or (target ~= nil and "clear" or "hold")
+	TeamGroup.Log(bot, "fog", act, {
+		{ "act", act },
+		{ "lane", tostring(laneNames[lane]) },
+		{ "tier", info.tier or 0 },
+		{ "fog", fog },
+		{ "present", info.allies or 0 },
+		{ "pos", TeamGroup.IsBehind(botToFountain, towerToFountain) and "behind" or "front" },
+		{ "creeps_front", front },
+		{ "to_hold", GetUnitToLocationDistance(bot, holdSpot) },
+	})
+	info.spotLoc = holdSpot
+	if target ~= nil then
+		return DefendStep(bot, lane, "lane-fog", "fog-" .. act, "attack", target, info)
+	end
+	return DefendStep(bot, lane, "lane-fog", "fog-" .. act, "move", LaneRouteTo(bot, lane, holdSpot, {}), info)
+end
 -- T1 / T2 still standing: hold the building, take on heroes there when we can, clear its creeps.
 local function LaneDefendThink(bot, lane, building, info)
 	local defendLocation = building:GetLocation()
@@ -2815,6 +2896,14 @@ local function LaneDefendThink(bot, lane, building, info)
 	local enemies = Fu.GetEnemiesNearLoc(defendLocation, defendRadius)
 	local allies = Fu.TeamGroup.PresentList(Fu.GetAlliesNearLoc(defendLocation, defendRadius), defendLocation)
 	info.heroes, info.allies, info.spotLoc = #enemies, #allies, defendLocation
+	-- Our other heroes at the tower, and the fog count for a bot that has none there (#303, games 114-115).
+	local othersPresent = 0
+	for _, ally in ipairs(allies) do
+		if ally ~= bot then
+			othersPresent = othersPresent + 1
+		end
+	end
+	local fog = othersPresent == 0 and LaneFogCount(defendLocation) or 0
 	if #enemies >= 1 then
 		local ancient = GetAncient(ourTeam)
 		local ancientLow = ancient ~= nil and ancient:IsAlive() and Fu.GetHP(ancient) < 0.5
@@ -2825,8 +2914,9 @@ local function LaneDefendThink(bot, lane, building, info)
 		do
 			local grouped = Fu.TeamGroup.PresentAllies(bot:GetLocation(), Fu.TeamGroup.FOLLOW_RADIUS)
 			local towerHp = Fu.GetHP(building)
-			local action, why, need = Fu.TeamGroup.LaneDecision({
-				enemies = #enemies,
+			local laneEnemies = Fu.TeamGroup.LaneEnemies(#enemies, fog, othersPresent)
+			local action, why, need, floor = Fu.TeamGroup.LaneDecision({
+				enemies = laneEnemies,
 				present = #allies,
 				grouped = grouped,
 				towerHp = towerHp,
@@ -2835,7 +2925,16 @@ local function LaneDefendThink(bot, lane, building, info)
 				order = bot._defendWhy == "order",
 			})
 			if action ~= nil then
-				group = { action = action, why = why, need = need, grouped = grouped, towerHp = towerHp }
+				group = {
+					action = action,
+					why = why,
+					need = need,
+					grouped = grouped,
+					towerHp = towerHp,
+					enemies = laneEnemies,
+					fog = laneEnemies > #enemies and laneEnemies or nil,
+					floor = floor,
+				}
 			end
 		end
 		if group ~= nil and group.action == "hold" then
@@ -2850,7 +2949,7 @@ local function LaneDefendThink(bot, lane, building, info)
 			Fu.TeamGroup.Log(bot, "initiate", group.why, {
 				{ "lane", tostring(laneNames[lane]) },
 				{ "tier", info.tier or 0 },
-				{ "enemies", #enemies },
+				{ "enemies", group.enemies or #enemies },
 				{ "present", #allies },
 				{ "grouped", group.grouped },
 				{ "need", group.need },
@@ -2927,6 +3026,9 @@ local function LaneDefendThink(bot, lane, building, info)
 				nearest, nearestDist = creep, d
 			end
 		end
+	end
+	if info.wave > 0 and Fu.TeamGroup.FogGuard(othersPresent, fog) then
+		return LaneFogCreeps(bot, lane, building, fog, info)
 	end
 	if best ~= nil then
 		return DefendStep(bot, lane, "lane-creep", "creeps-near", "attack", best, info)

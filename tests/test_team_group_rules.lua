@@ -170,33 +170,36 @@ T.test("registered on Fu, and the ability script is untouched", function()
 	T.ok(string.find(ability, "team_group_rules", 1, true) == nil, "ability script untouched")
 end)
 
-T.test("stronger: needs grouped allies, one fewer than an even initiate, never one or two against five", function()
-	local R = rules()
-	T.eq(R.StrongerNeeded(5), 3, "five enemies")
-	T.eq(R.StrongerNeeded(4), 2, "four enemies")
-	T.eq(R.StrongerNeeded(3), 2, "three enemies: at least two")
-	-- Live game 56070de, 20:00: Dark Willow alone (present=1 grouped=1) against five, stronger=true.
-	local action, why = decide(R, { enemies = 5, present = 1, grouped = 1, stronger = true })
-	T.eq(action, "hold", "alone against five holds")
-	T.eq(why, "far-hold")
-	action = decide(R, { enemies = 5, present = 2, grouped = 2, stronger = true })
-	T.eq(action, "hold", "two against five holds")
-	-- 19:54: Sniper alone against three (enemies=3 present=0 grouped=1), stronger=true.
-	action, why = decide(R, { enemies = 3, present = 0, grouped = 1, stronger = true })
-	T.eq(action, "hold", "alone against three holds")
-	T.eq(why, "outnumbered")
-	action, why = decide(R, { enemies = 3, present = 2, grouped = 2, stronger = true })
-	T.eq(action, "initiate", "two against three on stronger")
-	T.eq(why, "stronger", "stronger is asked before allies-grouped")
-	action, why = decide(R, { enemies = 4, present = 2, grouped = 2, stronger = true })
-	T.eq(action, "initiate", "two against four on stronger")
-	T.eq(why, "stronger")
-	-- Committed lowers the even need, not the stronger need: two against five stays out.
-	action = decide(R, { enemies = 5, present = 2, grouped = 2, stronger = true, committed = true })
-	T.eq(action, "hold", "committed, two against five")
-	action, why = decide(R, { enemies = 5, present = 3, grouped = 3, stronger = true, committed = true })
-	T.eq(action, "initiate", "committed, three against five")
-end)
+T.test(
+	"stronger: needs grouped allies, one fewer than an even initiate, never one or two against four or five",
+	function()
+		local R = rules()
+		T.eq(R.StrongerNeeded(5), 3, "five enemies")
+		T.eq(R.StrongerNeeded(4), 3, "four enemies: the big-push floor (games 114-115)")
+		T.eq(R.StrongerNeeded(3), 2, "three enemies: at least two")
+		-- Live game 56070de, 20:00: Dark Willow alone (present=1 grouped=1) against five, stronger=true.
+		local action, why = decide(R, { enemies = 5, present = 1, grouped = 1, stronger = true })
+		T.eq(action, "hold", "alone against five holds")
+		T.eq(why, "far-hold")
+		action = decide(R, { enemies = 5, present = 2, grouped = 2, stronger = true })
+		T.eq(action, "hold", "two against five holds")
+		-- 19:54: Sniper alone against three (enemies=3 present=0 grouped=1), stronger=true.
+		action, why = decide(R, { enemies = 3, present = 0, grouped = 1, stronger = true })
+		T.eq(action, "hold", "alone against three holds")
+		T.eq(why, "outnumbered")
+		action, why = decide(R, { enemies = 3, present = 2, grouped = 2, stronger = true })
+		T.eq(action, "initiate", "two against three on stronger")
+		T.eq(why, "stronger", "stronger is asked before allies-grouped")
+		action, why = decide(R, { enemies = 4, present = 3, grouped = 3, stronger = true })
+		T.eq(action, "initiate", "three against four on stronger")
+		T.eq(why, "stronger")
+		-- Committed lowers the even need, not the stronger need: two against five stays out.
+		action = decide(R, { enemies = 5, present = 2, grouped = 2, stronger = true, committed = true })
+		T.eq(action, "hold", "committed, two against five")
+		action, why = decide(R, { enemies = 5, present = 3, grouped = 3, stronger = true, committed = true })
+		T.eq(action, "initiate", "committed, three against five")
+	end
+)
 
 T.test("far hold: 4+ enemies and too few of us there wait 1500 back; otherwise 700", function()
 	local R = rules()
@@ -318,4 +321,71 @@ T.test("front of the tower: by more than the margin, from our fountain", functio
 	T.eq(R.IsInFront(5900, 5600), false, "within the margin")
 	T.eq(R.IsInFront(5000, 5600), false, "behind")
 	T.eq(R.IsInFront(nil, 5600), false, "unknown")
+end)
+
+T.test("big push: two grouped never go in against four, on stronger or committed (games 114-115)", function()
+	local R = rules()
+	T.eq(R.GroupedFloor(3), 2, "three enemies: the minimum")
+	T.eq(R.GroupedFloor(4), 3, "four enemies")
+	T.eq(R.GroupedFloor(5), 3, "five enemies")
+	T.eq(R.FollowersNeeded(4, true), 3, "committed against four")
+	T.eq(R.FollowersNeeded(5, true), 3, "committed against five keeps the #165 slack")
+	-- Game 115 t=1711 riki: enemies=4 present=2 grouped=2, stronger -> initiate, dead at t=1718.
+	local action, why, need, floor = decide(R, { enemies = 4, present = 2, grouped = 2, stronger = true })
+	T.eq(action, "hold", "two against four on stronger holds")
+	T.eq(why, "far-hold", "too few of us there: the far hold")
+	T.eq(need, 3)
+	T.eq(floor, "stronger", "the floor made the hold")
+	-- t=1712 / t=1717: the same with the fight kept (committed), allies-grouped need=2 before.
+	action, why, need, floor = decide(R, { enemies = 4, present = 2, grouped = 2, committed = true })
+	T.eq(action, "hold", "two against four, committed, holds")
+	T.eq(floor, "committed")
+	-- Game 115 t=1298: a five-man walk-in, present=0 grouped=4: goes in (the floor reads grouped, not present).
+	action, why = decide(R, { enemies = 4, present = 0, grouped = 4, stronger = true })
+	T.eq(action, "initiate", "four grouped walking in")
+	-- Three against five stays as before: stronger and committed go in.
+	action = decide(R, { enemies = 5, present = 3, grouped = 3, stronger = true })
+	T.eq(action, "initiate", "three against five on stronger")
+	action = decide(R, { enemies = 5, present = 3, grouped = 3, committed = true })
+	T.eq(action, "initiate", "three against five committed")
+	-- The tower-falling and order rules are not floored (48 such initiates two short in games 114-115, no death).
+	action, why = decide(R, { enemies = 4, present = 1, grouped = 1, towerHp = 0.3 })
+	T.eq(why, "tower-falling")
+	-- No floor on a hold the old rules held too.
+	action, why, need, floor = decide(R, { enemies = 4, present = 1, grouped = 1, stronger = true })
+	T.eq(action, "hold")
+	T.eq(floor, nil, "alone against four held before too")
+	action, why, need, floor = decide(R, { enemies = 3, present = 1, grouped = 1, stronger = true })
+	T.eq(floor, nil, "three enemies: no floor")
+end)
+
+T.test(
+	"fog: a bot with no other of ours there counts the enemies that could reach the tower (games 114-115)",
+	function()
+		local R = rules()
+		T.eq(R.LaneEnemies(2, 4, 0), 4, "alone: two in sight, four could be there")
+		T.eq(R.LaneEnemies(2, 4, 1), 2, "another of ours there: only the heroes in sight")
+		T.eq(R.LaneEnemies(3, 1, 0), 3, "the heroes in sight when more")
+		T.eq(R.LaneEnemies(1, nil, 0), 1, "no fog count")
+		-- Alone with two in sight and four in the fog: the far hold, not the old two-hero rules.
+		local action, why = decide(R, { enemies = R.LaneEnemies(2, 4, 0), present = 1, grouped = 1 })
+		T.eq(action, "hold")
+		T.eq(why, "far-hold")
+		-- Game 114 t=1513: Spirit Breaker alone, no hero in sight, danger=3 at the wave: the guard is on.
+		T.eq(R.FogGuard(0, 3), true, "alone, three could come")
+		T.eq(R.FogGuard(0, 2), false, "two could come")
+		T.eq(R.FogGuard(1, 5), false, "another of ours there")
+		-- Creeps: at most FOG_CREEP_FRONT in front of the tower (distances to our fountain).
+		T.eq(R.FogCreepOk(5000, 5100), true, "behind the tower")
+		T.eq(R.FogCreepOk(5100 + R.FOG_CREEP_FRONT, 5100), true, "at the tower's front")
+		T.eq(R.FogCreepOk(5100 + R.FOG_CREEP_FRONT + 1, 5100), false, "further in front")
+		T.eq(R.FogCreepOk(nil, 5100), false, "unknown")
+	end
+)
+
+T.test("defend.lua uses the fog guard and logs it", function()
+	local src = T.read("bots/lib/systems/defend.lua")
+	T.ok(string.find(src, "TeamGroup.FogGuard(othersPresent, fog)", 1, true) ~= nil, "fog guard in the creep step")
+	T.ok(string.find(src, 'TeamGroup.Log(bot, "fog", act', 1, true) ~= nil, "lane-fog log")
+	T.ok(string.find(src, "Fu.TeamGroup.LaneEnemies(#enemies, fog, othersPresent)", 1, true) ~= nil, "fog count")
 end)
