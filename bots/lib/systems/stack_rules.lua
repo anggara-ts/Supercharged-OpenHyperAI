@@ -68,7 +68,7 @@ end
 --   f.hp             HP ratio
 --   f.partnerThreat  the lane core this support plays with is under threat (lane phase only)
 --   f.laneBehind     our side is behind on the bot's lane (push.lua's enemy-half flag)
---   f.groupUp        the team wants to push or defend (high push/defend desire, team fight)
+--   f.groupUp        the team must group (high defend desire or a team fight; see IsGroupUp)
 --   f.enemyNear      a visible enemy hero within ENEMY_RADIUS of the bot
 --   f.otherMode      a mode that must not be cut (retreat, fight, rune, ...)
 --   f.wardWanted     the ward mode has a ward to plant
@@ -118,6 +118,16 @@ function StackRules.CanStart(f)
 	return true, "ok"
 end
 
+-- Whether stacking must yield to a real group-up. Defend desire high or a team fight: yes. High push desire
+-- alone is not: game 108 ~6:00 Dark Willow skipped with why=group-up while Radiant bot was pushed deep and she
+-- was idle (a free deep push raised GetPushLaneDesire above 0.5). Push is left out on purpose; OtherMode still
+-- covers Fu.IsDefending / going-on / retreat when the bot is already in those modes.
+--   defendHigh   max GetDefendLaneDesire > 0.5
+--   inTeamFight  Fu.IsInTeamFight near the bot
+function StackRules.IsGroupUp(defendHigh, inTeamFight)
+	return defendHigh == true or inTeamFight == true
+end
+
 -- The lane core a support plays with (by position, as the laning mode assigns lanes): 5 with 1, 4 with 3.
 function StackRules.PartnerPosition(pos)
 	if pos == 5 then
@@ -129,13 +139,35 @@ function StackRules.PartnerPosition(pos)
 end
 
 -- The lane core is under threat when he was hit by a hero in the last seconds, is low, or faces two or more
--- enemy heroes (the support leaving makes it a 1v2).
+-- enemy heroes (the support leaving makes it a 1v2). Low is under ABORT_PARTNER_HP (0.6, was 0.5), the HP at which a
+-- running stack aborts: a stack started at 0.50-0.59 would abort on its first check (game 103 fix).
 --   hp, recentlyHit, enemiesNear (visible enemy heroes within 1600 of him), alive
+StackRules.ABORT_PARTNER_HP = 0.6
+StackRules.ABORT_ENEMIES = 2
 function StackRules.PartnerThreat(alive, hp, recentlyHit, enemiesNear)
 	if not alive then
 		return false
 	end
-	return recentlyHit or (hp or 1) < 0.5 or (enemiesNear or 0) >= 2
+	return recentlyHit or (hp or 1) < StackRules.ABORT_PARTNER_HP or (enemiesNear or 0) >= StackRules.ABORT_ENEMIES
+end
+
+-- A running stack ends in the lane phase when the lane core is in real danger (#293, game 102 8:31-9:04: Huskar left
+-- in a 1v2 while Spirit Breaker stacked 4400 away): under ABORT_PARTNER_HP, or ABORT_ENEMIES or more enemy heroes near
+-- him. Not for a plain lane trade: game 103 6:08, Zeus aborted on Templar Assassin at 0.85 HP, one enemy, hit (the
+-- start rule's PartnerThreat counts any hero hit), then walked 3685 away to ward instead of going back to her.
+--   alive, hp (ratio), enemiesNear (visible enemy heroes within 1600 of him)
+function StackRules.AbortForPartner(time, alive, hp, enemiesNear)
+	if time >= StackRules.LANE_PHASE_END or not alive then
+		return false
+	end
+	return (hp or 1) < StackRules.ABORT_PARTNER_HP or (enemiesNear or 0) >= StackRules.ABORT_ENEMIES
+end
+
+-- After a partner abort the support stays in the laning mode for ABORT_HOLD s: no ward trip and no new stack (game 103:
+-- Zeus's ward trip right after the abort). abortAt: DotaTime() of the abort (nil: none).
+StackRules.ABORT_HOLD = 10
+function StackRules.AbortHold(time, abortAt)
+	return abortAt ~= nil and time >= abortAt and time - abortAt < StackRules.ABORT_HOLD
 end
 
 -- Whether a camp can be stacked by this bot this minute.

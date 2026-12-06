@@ -2368,6 +2368,16 @@ local function NoteLaneRead(bot, lane, desire, why)
 	laneReads[id] = laneReads[id] or {}
 	laneReads[id][lane] = { desire = desire, why = why, at = DotaTime() }
 end
+-- #165: this bot's last final defend desire for a lane (after the base assignment and the lane hold) and the rule
+-- that gave it, when read within maxAge seconds; nil, nil otherwise. Farm reads it (FarmDefend.PingAnswer) to see
+-- whether this bot's defend mode answers a defend call.
+function Defend.LaneRead(bot, lane, maxAge)
+	local read = (laneReads[bot:GetPlayerID()] or {})[lane]
+	if read == nil or DotaTime() - read.at > (maxAge or 1) then
+		return nil, nil
+	end
+	return read.desire, read.why
+end
 local function CheckUndefended()
 	local now = DotaTime()
 	if now < undefended.checkAt then
