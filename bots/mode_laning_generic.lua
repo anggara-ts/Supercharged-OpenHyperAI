@@ -409,6 +409,9 @@ end
 function GetDesire()
 	-- Before the dead / invulnerable return, so a pull that ends in a death still prints its result.
 	pcall(WatchAggroPull)
+	-- A wave-won engage ends here when laning is not the mode or the bot died (lane_wave_engage.lua); before the dead
+	-- return, so a death ends it and its laning hold does not outlive the respawn.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/lane_wave_engage").Watch, bot)
 	if ShouldSkipBotThink(GetBot()) then
 		return 0
 	end
@@ -422,7 +425,15 @@ function GetDesire()
 	if bot._harassReset ~= nil and DotaTime() > bot._harassReset.untilTime then
 		pcall(FinishHarassReset)
 	end
-	return GetDesireRaw()
+	-- A running wave-won engage holds the laning desire until a kill or a retreat (maintainer 2026-12-03; game 106: 8 of
+	-- 28 engages ended when another mode, the outpost's 0.60 among them, took the bot): LaneHarassRules.HoldDesire.
+	local desire = GetDesireRaw()
+	local okHold, heldDesire =
+		pcall(require(GetScriptDirectory() .. "/lib/systems/lane_wave_engage").HoldDesire, bot, desire)
+	if okHold and heldDesire ~= nil then
+		return heldDesire
+	end
+	return desire
 end
 function GetDesireRaw()
 	PickOneAnnouncer()
@@ -1037,6 +1048,65 @@ do
 			bot:Action_MoveToLocation(Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 500))
 			return
 		end
+		-- Safe for harass / wave-won engage: not by the enemy T1 or a deep tower. Defined here so a running engage
+		-- can keep AttackUnit on its target before last-hit / deny / creep-aggro / tower-exit (game 109 fix below).
+		local enemyT1Harass = GetLaneT1(GetOpposingTeam(), botLane)
+		local function SafeToHarassHero(hero)
+			if not Fu.IsValidHero(hero) or not Fu.CanBeAttacked(hero) or Fu.IsSuspiciousIllusion(hero) then
+				return false
+			end
+			if
+				enemyT1Harass ~= nil
+				and enemyT1Harass:IsAlive()
+				and (
+					GetUnitToUnitDistance(bot, enemyT1Harass) < (enemyT1Harass:GetAttackRange() or 700) + 180
+					or GetUnitToUnitDistance(hero, enemyT1Harass) < (enemyT1Harass:GetAttackRange() or 700) + 250
+				)
+			then
+				return false
+			end
+			-- Early game: not from or into a tier-2+ enemy tower's range (#12, game 087 0:26: Puck harassed Marci
+			-- past Dire's mid T1 into the T2's range and died there; the T1 test above never saw the T2).
+			local deepTower, deepDist = DeepTower.InReach(bot:GetLocation(), hero:GetLocation())
+			if deepTower ~= nil then
+				DeepTower.LogSkip(bot, "harass", deepTower, deepDist, hero)
+				return false
+			end
+			return true
+		end
+		-- A running wave-won engage keeps AttackUnit on the target ahead of last-hit / deny / creep-aggro / tower-exit
+		-- (game 109: SB engage 6.4s at dist=378 with hit=no while deny + LH + creep-aggro-step stole every order; KotL
+		-- 8.3s hit=no with would=far). New engages still start after last hits further down. EngageStop still ends on
+		-- tower / backup after a hit or ENGAGE_HIT_GRACE.
+		if bot._waveEngage ~= nil then
+			LastHitTiming.Clear(bot)
+			do
+				local WaveEngage = require(GetScriptDirectory() .. "/lib/systems/lane_wave_engage")
+				local okEngage, engaged = pcall(
+					WaveEngage.Think,
+					bot,
+					allyLaneCreeps,
+					enemyLaneCreeps,
+					nearbyEnemies,
+					attackRange,
+					SafeToHarassHero
+				)
+				if not okEngage and not bot._waveEngageErr then
+					bot._waveEngageErr = true
+					pcall(
+						print,
+						string.format(
+							"[SHy-HARASS] t=%.0f %s engage-error error=%s",
+							DotaTime(),
+							botName,
+							tostring(engaged)
+						)
+					)
+				elseif okEngage and engaged then
+					return
+				end
+			end
+		end
 		-- Inside an enemy tower's range with an enemy hero near: out first (#71, game 071), before the creep-attack below
 		-- that would keep a hurt bot under the tower.
 		local okExit, exited = pcall(TowerExit)
@@ -1140,6 +1210,13 @@ do
 					return
 				end
 			end
+		end
+		-- A last-hit swing whose release is decided goes on until it launches (#71, game 110 fix: TA 4:21 and Sniper
+		-- 6:03 printed [SHy-LH] release, the pick below then left that creep out (walk-skip why=too-late), nothing
+		-- re-armed it and the wave-won engage's attack replaced the swing: missed launch=-1.00). No order meanwhile;
+		-- counted in the [SHy-LH] minute line's swing-kept=.
+		if LastHitTiming.KeepDecided(bot) then
+			return
 		end
 		-- A support next to its core backs up the creep the core is hitting, else any creep about to die.
 		local backupCore = bSupport and LaneCoreNear() or nil
@@ -1336,30 +1413,6 @@ do
 				return
 			end
 		end
-		local enemyT1Harass = GetLaneT1(GetOpposingTeam(), botLane)
-		local function SafeToHarassHero(hero)
-			if not Fu.IsValidHero(hero) or not Fu.CanBeAttacked(hero) or Fu.IsSuspiciousIllusion(hero) then
-				return false
-			end
-			if
-				enemyT1Harass ~= nil
-				and enemyT1Harass:IsAlive()
-				and (
-					GetUnitToUnitDistance(bot, enemyT1Harass) < (enemyT1Harass:GetAttackRange() or 700) + 180
-					or GetUnitToUnitDistance(hero, enemyT1Harass) < (enemyT1Harass:GetAttackRange() or 700) + 250
-				)
-			then
-				return false
-			end
-			-- Early game: not from or into a tier-2+ enemy tower's range (#12, game 087 0:26: Puck harassed Marci
-			-- past Dire's mid T1 into the T2's range and died there; the T1 test above never saw the T2).
-			local deepTower, deepDist = DeepTower.InReach(bot:GetLocation(), hero:GetLocation())
-			if deepTower ~= nil then
-				DeepTower.LogSkip(bot, "harass", deepTower, deepDist, hero)
-				return false
-			end
-			return true
-		end
 		do
 			local reset = bot._harassReset
 			if reset ~= nil then
@@ -1423,6 +1476,39 @@ do
 						return
 					end
 				end
+			end
+		end
+		-- Wave-won engage start (#71, maintainer game 103): our lane creeps killed the enemy wave and stand by an enemy
+		-- laner, so walk in and hit him and they join. After the last hit, deny and tower punish above, so a pending
+		-- last hit still goes first on the *start*; a *running* engage continues earlier in Think (game 109: otherwise
+		-- LH / deny / creep-aggro stole Action_AttackUnit). Not by the enemy T1 or a deep tower (SafeToHarassHero).
+		-- lane_wave_engage.lua, gates in lane_harass_rules.lua; holds until a kill or a retreat (maintainer 2026-12-03).
+		-- [SHy-HARASS] engage / engage-hold / engage-end / engage-skip.
+		do
+			local WaveEngage = require(GetScriptDirectory() .. "/lib/systems/lane_wave_engage")
+			local okEngage, engaged = pcall(
+				WaveEngage.Think,
+				bot,
+				allyLaneCreeps,
+				enemyLaneCreeps,
+				nearbyEnemies,
+				attackRange,
+				SafeToHarassHero
+			)
+			if not okEngage and not bot._waveEngageErr then
+				-- Once per bot: a broken engage would silently skip the harass below too.
+				bot._waveEngageErr = true
+				pcall(
+					print,
+					string.format(
+						"[SHy-HARASS] t=%.0f %s engage-error error=%s",
+						DotaTime(),
+						botName,
+						tostring(engaged)
+					)
+				)
+			elseif okEngage and engaged then
+				return
 			end
 		end
 		-- Harass a hero in attack range: supports above 50% HP, cores above 45%, no fresh creep aggro, not by
