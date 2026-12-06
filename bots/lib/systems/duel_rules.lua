@@ -130,7 +130,7 @@ end
 -- `duel-take why=team-wins target=bristleback toKill=4.6-7.1 toDie=7.3-15.3`, and Windrunner, Outworld Destroyer,
 -- Spirit Breaker and Ogre Magi died within 6s while he went 0.98 -> 0.46 (11 Dire deaths to him alone in three such
 -- fights). Spirit Breaker t=2272 read toDie=3.3 / toKill=3.8 (no verdict, why=team), while his own HP had gone 0.86 ->
--- 0.58 in 2s (about 4s to die at that rate) and Bristleback's 0.78 -> 0.67 (about 12s to kill at that rate). Which
+-- 0.58 in 2s (about 4s to die at that rate) and Bristleback's 0.94 -> 0.67 in 4s (about 10s to kill). Which
 -- part the estimate misses (return damage, damage reduction, area damage) is unverified; the HP the two sides really
 -- lose shows it anyway. So outside the laning stage:
 --   toDieMeas    the bot's HP / its HP loss per second over the last ~2s (RetreatRules.SecondsToDie on the samples the

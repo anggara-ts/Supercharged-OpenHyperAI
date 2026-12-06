@@ -355,7 +355,7 @@ T.test(
 T.test("duel: measured HP loss caps toDie and the team's damage (games 114-115, Bristleback t=2268-2274)", function()
 	local R = rules()
 	-- Spirit Breaker t=2272: toKill=3.8 toDie=3.3 allies=4 hp=0.58 printed duel-team-stay; he died at t=2274. His HP went
-	-- 0.86 -> 0.58 in 2s (about 4.1s to die at that rate), Bristleback's 0.78 -> 0.67 (about 12s to kill).
+	-- 0.86 -> 0.58 in 2s (about 4.1s to die at that rate), Bristleback's 0.94 -> 0.67 in 4s (about 10s to kill, 193 HP/s).
 	local s = {
 		enemiesNear = 1,
 		myHealth = 1276,
@@ -367,11 +367,11 @@ T.test("duel: measured HP loss caps toDie and the team's damage (games 114-115, 
 		hp = 0.58,
 	}
 	T.eq(select(2, R.Verdict(s)), "team", "the estimate alone: no verdict, as logged")
-	s.toDieMeas, s.teamDpsMeas = 4.1, 156
+	s.toDieMeas, s.teamDpsMeas = 4.1, 193
 	local verdict, why, toKill, toDie = R.Verdict(s)
 	T.eq(verdict, "leave", "measured: he loses")
 	T.eq(why, "meas-loses")
-	T.near(toKill, 1903 / 156, 0.01, "toKill from the measured team damage")
+	T.near(toKill, 1903 / 193, 0.01, "toKill from the measured team damage")
 	T.near(toDie, 1276 / 387, 0.01, "toDie: the shorter of the two")
 	-- Measured under 3s: meas-dying, even without a team measure.
 	s.toDieMeas, s.teamDpsMeas = 2.5, nil
