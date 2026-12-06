@@ -101,6 +101,50 @@ function Rules.Travel(walkDist, speed, tpReady, towerDist, limit)
 	return walk, "walk"
 end
 
+-- The danger read before a TP claim (#333, game 120). WaveThreat counts only the enemies seen in the last 2s near a
+-- wave under our tower (the tower cover), which is right for a walk from nearby but not for a lone TP from across the
+-- map: Techies t=819 TP'd to our bottom T1 while four Dire stood in the fog and died at t=834; Dazzle t=1355 TP'd to
+-- his top T2 and died at t=1381 to three (`danger=4 missing=2`). Checked at the pick and again at the TP cast. t = {
+--   missing     enemy heroes unseen for 10s+ (DangerMap.Missing)
+--   riverSide   the TP's target is on or past the river (Rules.RiverSide)
+--   danger      enemies that could reach the TP spot or the wave within 5s (DangerMap.Danger, the larger of the two)
+--   strength    the bot's own side there: 1 (the bot) + allied heroes near the TP spot
+--   strictness  DangerMap.Strictness (0: a difficulty that turns the danger map off)
+-- }
+-- Returns true, or false and "fog" (2+ missing, target at the river) | "danger" (danger >= strength). Choices, not
+-- game data.
+Rules.FOG_MISSING = 2
+function Rules.TpClaimCheck(t)
+	if t == nil or (t.strictness or 1) <= 0 then
+		return true, nil
+	end
+	if (t.missing or 0) >= Rules.FOG_MISSING and t.riverSide then
+		return false, "fog"
+	end
+	if (t.danger or 0) >= math.max(1, t.strength or 1) then
+		return false, "danger"
+	end
+	return true, nil
+end
+
+-- Is a claim's target on or past the river? Our T1s stand at the river's edge on every lane (the river runs between
+-- the two teams' T1s), so a T1 wave comes up out of the river; a T2 stands a lane's length inside our half. farSide:
+-- the wave is nearer an enemy tower than ours (DangerMap.FarSide).
+function Rules.RiverSide(tier, farSide)
+	return tier == 1 or farSide == true
+end
+
+-- The candidates that walk (how ~= "tp"): a refused TP leaves the wave to them.
+function Rules.WalkersOnly(candidates)
+	local list = {}
+	for _, c in ipairs(candidates or {}) do
+		if c.how ~= "tp" then
+			list[#list + 1] = c
+		end
+	end
+	return list
+end
+
 -- A team push (#333, game 101): this many allied bots in the push group (a push mode, or raised into a group push)
 -- make the team's push one the wave watch must not break up. The group keeps at least this many when one support
 -- leaves it for a wave (the "push" pick). Choices, not game data.

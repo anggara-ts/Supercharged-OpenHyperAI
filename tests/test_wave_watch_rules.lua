@@ -490,3 +490,94 @@ T.test("WaveWatch: a base window keeps the push group's support, and ends a clai
 		error(err, 0)
 	end
 end)
+
+-- #333, game 120: a TP claim reads the danger at its target first (Techies t=819 to our bottom T1 with four Dire in
+-- the fog, dead t=834; Dazzle t=1355 to his top T2, dead t=1381 to three: `danger=4 missing=2`).
+T.test("TpClaimCheck: no lone TP into missing or nearby enemies (#333, game 120)", function()
+	local R = rules()
+	T.eq(R.RiverSide(1, false), true, "a T1 stands at the river")
+	T.eq(R.RiverSide(2, false), false, "a T2 is inside our half")
+	T.eq(R.RiverSide(2, true), true, "a wave past the river")
+	local ok, why = R.TpClaimCheck({ missing = 4, riverSide = true, danger = 0, strength = 1 })
+	T.eq(ok, false, "t=819: four missing, our T1")
+	T.eq(why, "fog")
+	T.eq(R.TpClaimCheck({ missing = 4, riverSide = false, danger = 0, strength = 1 }), true, "a T2 with nobody near")
+	ok, why = R.TpClaimCheck({ missing = 2, riverSide = false, danger = 4, strength = 1 })
+	T.eq(ok, false, "t=1355: four could reach the T2")
+	T.eq(why, "danger")
+	T.eq(select(2, R.TpClaimCheck({ missing = 0, riverSide = false, danger = 1, strength = 1 })), "danger", "one")
+	T.eq(R.TpClaimCheck({ missing = 0, riverSide = false, danger = 1, strength = 2 }), true, "an ally is there too")
+	T.eq(R.TpClaimCheck({ missing = 1, riverSide = true, danger = 0, strength = 1 }), true, "one missing only")
+	T.eq(R.TpClaimCheck({ missing = 5, riverSide = true, danger = 5, strictness = 0 }), true, "danger map off")
+	local walkers = R.WalkersOnly({ { how = "tp", secs = 6 }, { how = "walk", secs = 9 }, { secs = 4 } })
+	T.eq(#walkers, 2, "the TP candidate is left out")
+	T.eq(walkers[1].secs, 9)
+	local src = T.read("bots/lib/systems/wave_watch.lua")
+	T.ok(string.find(src, "Rules.WalkersOnly(candidates)", 1, true) ~= nil, "the pick refuses a TP claim")
+	T.ok(string.find(T.read("bots/mode_farm_generic.lua"), "FarmMode.WaveWatch.TpStillSafe(bot, waveClaim)", 1, true))
+end)
+
+T.test("WaveWatch.TpStillSafe: a held TP claim ends when enemies could reach its tower (stub)", function()
+	T.stub.reset({ hero = "npc_dota_hero_dazzle", time = 1355 })
+	local WaveWatch = require(GetScriptDirectory() .. "/lib/systems/wave_watch")
+	WaveWatch.byTeam = {}
+	local tower = T.stub.newUnit({
+		name = "npc_dota_goodguys_tower2_top",
+		team = TEAM_RADIANT,
+		loc = Vector(-6000, -900, 0),
+		maxHp = 1800,
+		hero = false,
+	})
+	T.stub.towers[TEAM_RADIANT][TOWER_TOP_2] = tower
+	for i, unit in ipairs(T.stub.teams[TEAM_RADIANT]) do
+		unit._loc = Vector(2000 + 100 * i, -2000, 0)
+	end
+	-- The enemies far away first: the TP goes.
+	for i, unit in ipairs(T.stub.teams[TEAM_DIRE]) do
+		unit._loc = Vector(6000, 5000 + 100 * i, 0)
+	end
+	local bot = T.stub.teams[TEAM_RADIANT][1]
+	local function newClaim()
+		return {
+			lane = LANE_TOP,
+			tier = 2,
+			tower = tower,
+			towerHp = 1800,
+			loc = Vector(-6000, 1000, 0),
+			unit = bot,
+			unitName = bot:GetUnitName(),
+			byName = "dazzle",
+			kind = "support",
+			how = "tp",
+			secs = 8,
+			tpTo = tower:GetLocation(),
+			at = DotaTime(),
+			acked = true,
+		}
+	end
+	local state = { claims = {}, skip = {}, skipLogAt = {}, enemyCreeps = {}, at = DotaTime() }
+	WaveWatch.byTeam[GetTeam()] = state
+	local claim = newClaim()
+	state.claims[LANE_TOP] = claim
+	T.eq(WaveWatch.TpStillSafe(bot, claim), true, "nobody near: the TP goes")
+	T.eq(state.claims[LANE_TOP], claim, "the claim stays")
+	-- Three Dire walk up next to the tower (seen now): the claim ends at the cast.
+	for i = 1, 3 do
+		T.stub.teams[TEAM_DIRE][i]._loc = Vector(-5600 + 100 * i, -400, 0)
+	end
+	T.stub.time = T.stub.time + 1
+	T.eq(WaveWatch.TpStillSafe(bot, claim), false, "three could reach the tower")
+	T.eq(state.claims[LANE_TOP], nil, "the claim ended")
+	local skipLine, resultLine = nil, nil
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, "wave-claim-skip why=danger", 1, true) then
+			skipLine = line
+		elseif string.find(line, "wave-result", 1, true) then
+			resultLine = line
+		end
+	end
+	T.ok(skipLine ~= nil and string.find(skipLine, "at=cast", 1, true), "skip printed: " .. tostring(skipLine))
+	T.ok(string.find(skipLine, "danger=3", 1, true) ~= nil, skipLine)
+	T.ok(resultLine ~= nil and string.find(resultLine, "why=danger", 1, true), "result: " .. tostring(resultLine))
+	T.ok(state.skip[LANE_TOP][bot:GetUnitName()] ~= nil, "not picked for that lane again at once")
+end)

@@ -8,7 +8,8 @@
 --   WaveWatch.ClaimFor(bot)     the claim this bot holds (it takes it by asking): { lane, tier, loc, how, tpTo, ... }
 --   WaveWatch.EnemyCreepsNear(loc, radius)   enemy lane creeps seen near loc in the last scan
 -- Logs: [SHy-FARM] wave-claim (the claimer took it), wave-result (the claim ended), wave-skip (a threat nobody takes),
--- wave-claim-resume (the claimer is back after another mode), wave-gather-keep (a Roshan gather bot kept: the fit).
+-- wave-claim-resume (the claimer is back after another mode), wave-gather-keep (a Roshan gather bot kept: the fit),
+-- wave-claim-skip why=fog|danger (a TP claim refused by the danger read at its target).
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local DangerMap = require(GetScriptDirectory() .. "/lib/systems/danger_map")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/wave_watch_rules")
@@ -318,7 +319,7 @@ end
 
 local function EndClaim(state, lane, claim, why, now)
 	state.claims[lane] = nil
-	if why == "no-ack" or why == "busy" or why == "heroes" or why == "late" then
+	if why == "no-ack" or why == "busy" or why == "heroes" or why == "late" or why == "fog" or why == "danger" then
 		state.skip[lane] = state.skip[lane] or {}
 		state.skip[lane][claim.unitName] = now + Rules.SKIP_SECONDS
 	end
@@ -615,6 +616,52 @@ local function LogSkip(state, lane, tier, eta, why, now, extra)
 	)
 end
 
+-- The danger read before a TP claim (Rules.TpClaimCheck; #333, game 120): at the TP spot (our tower) and at the wave.
+-- Returns ok, why ("fog" | "danger") and the numbers for the log.
+local function TpCheck(tier, tower, waveLoc, bot)
+	local towerLoc = tower:GetLocation()
+	local info = {
+		missing = DangerMap.Missing(),
+		riverSide = Rules.RiverSide(tier, DangerMap.FarSide(waveLoc)),
+		dangerTower = DangerMap.Danger(towerLoc),
+		dangerWave = DangerMap.Danger(waveLoc),
+		strength = 1 + DangerMap.AlliesNear(towerLoc, DangerMap.Rules.ALLY_RADIUS, bot),
+		strictness = DangerMap.Strictness,
+	}
+	info.danger = math.max(info.dangerTower, info.dangerWave)
+	local ok, why = Rules.TpClaimCheck(info)
+	return ok, why, info
+end
+
+-- [SHy-FARM] wave-claim-skip why=fog|danger (#333, game 120): a TP claim refused at the pick (at=pick, once per lane
+-- and reason per 20s) or at the TP cast (at=cast, the claim ends with it).
+local function LogTpSkip(state, lane, tier, why, at, byName, kind, info, now)
+	local key = lane .. "tp-" .. why .. at
+	if now < (state.skipLogAt[key] or -999) then
+		return
+	end
+	state.skipLogAt[key] = now + 20
+	pcall(
+		print,
+		string.format(
+			"[SHy-FARM] t=%.0f %s wave-claim-skip why=%s lane=%s tier=%d how=tp at=%s kind=%s missing=%d riverSide=%s danger=%d dangerTower=%d dangerWave=%d strength=%d",
+			now,
+			tostring(byName),
+			why,
+			LaneName(lane),
+			tier or 0,
+			at,
+			tostring(kind),
+			info.missing or 0,
+			tostring(info.riverSide == true),
+			info.danger or 0,
+			info.dangerTower or 0,
+			info.dangerWave or 0,
+			info.strength or 0
+		)
+	)
+end
+
 -- The fastest candidate's travel for the wave-skip line: "fastest=<name>:<secs>s:<how> n=<candidates>".
 local function FastestText(candidates)
 	local best = nil
@@ -723,6 +770,15 @@ local function Rebuild(state, team, now)
 				local candidates = Candidates(state, team, lane, wave.x, wave.y, tower, now, eta, push)
 				-- Nobody who arrives within eta + Rules.ARRIVE_SLACK: the wave is left to the defend mode (why=nobody-in-time).
 				local pick, kind, blocked = Rules.PickClaimer(candidates, eta, push)
+				-- A TP claim re-reads the danger at its target first (#333, game 120); refused, the walkers may take it.
+				if pick ~= nil and candidates[pick].how == "tp" then
+					local okTp, tpWhy, tpInfo = TpCheck(tier, tower, loc, candidates[pick].unit)
+					if not okTp then
+						LogTpSkip(state, lane, tier, tpWhy, "pick", ShortName(candidates[pick].unit), kind, tpInfo, now)
+						candidates = Rules.WalkersOnly(candidates)
+						pick, kind, blocked = Rules.PickClaimer(candidates, eta, push)
+					end
+				end
 				if pick == nil and kind == "base-window" then
 					-- The push support stays in the base window (#333, game 103); the defend mode has the tower. Logged
 					-- only where the push pick would have gone (Rules.PushPickWorth), so the line means a kept pusher.
@@ -867,6 +923,26 @@ function WaveWatch.ClaimFor(bot)
 		)
 	end
 	return claim
+end
+
+-- The TP-cast re-read of a held TP claim (#333, game 120): false when the danger at its target says no; the claim
+-- then ends (wave-claim-skip at=cast, wave-result why=fog|danger). mode_farm_generic.lua asks it every desire while
+-- the bot is still far from the TP spot and not channelling, so the TP rule never casts on a refused claim.
+function WaveWatch.TpStillSafe(bot, claim)
+	local state = WaveWatch.byTeam[GetTeam()]
+	if state == nil or claim == nil or claim.tower == nil or claim.tower:IsNull() or not claim.tower:IsAlive() then
+		return true
+	end
+	local ok, why, info = TpCheck(claim.tier, claim.tower, claim.loc, bot)
+	if ok then
+		return true
+	end
+	local now = DotaTime()
+	LogTpSkip(state, claim.lane, claim.tier, why, "cast", claim.byName, claim.kind, info, now)
+	if state.claims[claim.lane] == claim then
+		EndClaim(state, claim.lane, claim, why, now)
+	end
+	return false
 end
 
 -- Enemy lane creeps seen within radius of loc in the team's last scan.

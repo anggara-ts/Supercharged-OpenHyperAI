@@ -2468,6 +2468,15 @@ function FarmMode.WaveClaimDesire()
 	if waveClaim == nil then
 		return nil
 	end
+	-- #333, game 120: the danger at the TP's target is read again until the TP goes out; refused, the claim ends.
+	if
+		waveClaim.tpTo ~= nil
+		and not bot:IsChanneling()
+		and GetUnitToLocationDistance(bot, waveClaim.tpTo) > 3000
+		and not FarmMode.WaveWatch.TpStillSafe(bot, waveClaim)
+	then
+		return nil
+	end
 	bot.farmLocation = waveClaim.loc
 	bot._farmLaneTarget = { loc = waveClaim.loc, at = DotaTime(), kind = "claim", lane = waveClaim.lane }
 	bot._waveClaimTpTo = waveClaim.tpTo
