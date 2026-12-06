@@ -18,7 +18,8 @@
 --   buff    a save's modifier on the bot: the result line is judged 1s after it ends (LastWillRules.Verdict). The
 --           names are the ones the hero files already read (not in the datafeed); Ghost Shroud's is the repo's
 --           modifier_necrolyte_sadist_active (unverified for 7.42). A save without one (escapes, Time Lapse,
---           Martyr: name unknown) is judged 4s after the cast; so is a name never seen on the bot (buffSecs=unseen).
+--           Martyr: name unknown) is judged 4s after the cast; so is a buff never seen on the bot (buffSecs=unseen:
+--           a wrong name, or a cast that did not go off, e.g. the caster was stunned in the cast point).
 --
 -- Source for every value: the Valve datafeed, https://www.dota2.com/datafeed/herodata?language=english&hero_id=N
 -- (read 2026-12-06, patch 7.42; N after each hero). target = target team / type, imm = the immunity field
