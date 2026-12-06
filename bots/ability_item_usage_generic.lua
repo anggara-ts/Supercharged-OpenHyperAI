@@ -12761,6 +12761,22 @@ function ItemUsageThink()
 	pcall(Usage.WatchDodgeResults)
 	pcall(Usage.WatchDeflectResult)
 	PartEnd("watchers", tWatch)
+	-- Last will (#48): a bot about to die casts its self-save or a disable on the attacker, before the last-hit,
+	-- deflect and kite steps below can take the frame (bots/lib/systems/last_will.lua).
+	do
+		local okWill, willCast = pcall(require(GetScriptDirectory() .. "/lib/systems/last_will").Think, bot)
+		if not okWill and not bot._lastWillErr then
+			-- Once per bot: a broken hook would silently drop every last-will cast.
+			bot._lastWillErr = true
+			pcall(
+				print,
+				string.format("[SHy-CORNERED] t=%.0f %s last-will error=%s", DotaTime(), botName, tostring(willCast))
+			)
+		elseif okWill and willCast then
+			_perfDone()
+			return
+		end
+	end
 	-- Stop walking to an out-of-range deflect creep right after the order (#12, maintainer 2026-12-05).
 	do
 		local okStop, stopped = pcall(Usage.StopDeflectChase)
