@@ -1817,7 +1817,9 @@ end
 -- "hunt-pickoff/hero") at PickOffRules.DESIRE, until PickOffRules.KeepWhy ends it. State: bot._pickOffRun. Lines:
 --   [SHy-ROAM] t= <hero> pick-off target= toKill= toDie= from=farm|lane why=wins dist= hp= targetHp= wave= waveDist=
 --   [SHy-ROAM] t= <hero> pick-off-skip why=wave target= toKill= toDie= creeps= from= dist= waveDist=   (10s per bot)
+--   [SHy-ROAM] t= <hero> pick-off-arrive target= after= dist= toKill= toDie= startToKill= startToDie= ... (once per run)
 --   [SHy-ROAM] t= <hero> pick-off-end result=kill|leave|lost why= target= lasted= hp= toKill= toDie= dist= died=
+--   The start, arrive and end lines end with the duel read's inputs (TeamRoam.PickOffInputs).
 TeamRoam.PickOffRules = require(GetScriptDirectory() .. "/lib/systems/pick_off_rules")
 -- A pick-off is running on this hero (Think skips its sticky-engage abort for it).
 function TeamRoam.PickOffOn(target)
@@ -1883,16 +1885,55 @@ function TeamRoam.PickOffPlace(target, enemies)
 	end
 	return read
 end
--- The duel read (DuelRules.Verdict's formula, #330): toKill, toDie. The target must be seen (an unseen hero's
--- GetHealth reads 666 and its damage 0: docs/BOT_API_RUNTIME.md).
+-- GetEstimatedDamageToTarget(available, to, ESTIMATE_SECONDS, DAMAGE_TYPE_ALL) of from, or 0. available = true counts
+-- only the spells it can cast now (inferred from games 114-115: the read drops while a spell is cast).
+function TeamRoam.PickOffEstimate(from, to, available)
+	local ok, damage = pcall(function()
+		return from:GetEstimatedDamageToTarget(available, to, TeamRoam.PickOffRules.ESTIMATE_SECONDS, DAMAGE_TYPE_ALL)
+	end)
+	return ok and type(damage) == "number" and damage or 0
+end
+-- Our attack damage per second against target, after its armour (GetActualIncomingDamage, physical), or 0.
+function TeamRoam.PickOffAttackDps(target)
+	local ok, dps = pcall(function()
+		local hit = target:GetActualIncomingDamage(bot:GetAttackDamage(), DAMAGE_TYPE_PHYSICAL)
+		return hit / math.max(0.1, bot:GetSecondsPerAttack())
+	end)
+	return ok and type(dps) == "number" and dps or 0
+end
+-- The duel read (PickOffRules.Read, #350 games 114-115): toKill, toDie and its inputs { est, atk, burst }. Our
+-- ready spells count once (the burst), the rest of the target's HP goes at our attack DPS. The target must be seen
+-- (an unseen hero's GetHealth reads 666 and its damage 0: docs/BOT_API_RUNTIME.md).
 function TeamRoam.PickOffDuel(target)
-	local function dps(from, to)
-		local ok, damage = pcall(function()
-			return from:GetEstimatedDamageToTarget(true, to, 3.0, DAMAGE_TYPE_ALL)
-		end)
-		return ok and type(damage) == "number" and damage / 3 or 0
+	local est = TeamRoam.PickOffEstimate(bot, target, true)
+	local atk = TeamRoam.PickOffAttackDps(target)
+	local toKill, toDie, burst = TeamRoam.PickOffRules.Read(
+		bot:GetHealth(),
+		target:GetHealth(),
+		est,
+		TeamRoam.PickOffEstimate(target, bot, true),
+		atk
+	)
+	return toKill, toDie, { est = est, atk = atk, burst = burst }
+end
+-- The inputs of the duel read for the start / arrive / end lines: est= (our estimate, ready spells), estAll= (every
+-- spell, cooldown and mana ignored), atk= (attack DPS), burst=, targetHpAbs=, mp= (our mana), targetMs= / ms= (move
+-- speeds: does it walk away?).
+function TeamRoam.PickOffInputs(target, duel)
+	if target == nil or duel == nil then
+		return "est=-1"
 	end
-	return TeamRoam.PickOffRules.Read(bot:GetHealth(), target:GetHealth(), dps(bot, target), dps(target, bot))
+	return string.format(
+		"est=%.0f estAll=%.0f atk=%.0f burst=%.0f targetHpAbs=%.0f mp=%.2f ms=%.0f targetMs=%.0f",
+		duel.est or -1,
+		TeamRoam.PickOffEstimate(bot, target, false),
+		duel.atk or -1,
+		duel.burst or -1,
+		target:GetHealth(),
+		bot:GetMana() / math.max(1, bot:GetMaxMana()),
+		bot:GetCurrentMovementSpeed(),
+		target:GetCurrentMovementSpeed()
+	)
 end
 -- Enemy lane creeps within PickOffRules.WAVE_RADIUS of the bot on our half of the map (closer to our Ancient), and
 -- the target's distance to the nearest of them (math.huge when none). The farm mode does not take a wave with an
@@ -1920,7 +1961,7 @@ function TeamRoam.PickOffShort(unitName)
 	return (string.gsub(unitName or "?", "npc_dota_hero_", ""))
 end
 -- Ends the running pick-off with its [SHy-ROAM] pick-off-end line (once per pick-off).
-function TeamRoam.EndPickOff(run, why, now, dist, toKill, toDie, botDied)
+function TeamRoam.EndPickOff(run, why, now, dist, toKill, toDie, botDied, target, duel)
 	local Rules = TeamRoam.PickOffRules
 	bot._pickOffRun = nil
 	local result = Rules.Result(why)
@@ -1940,7 +1981,7 @@ function TeamRoam.EndPickOff(run, why, now, dist, toKill, toDie, botDied)
 	pcall(
 		print,
 		string.format(
-			"[SHy-ROAM] t=%.0f %s pick-off-end result=%s why=%s target=%s lasted=%.1f hp=%.2f toKill=%.1f toDie=%.1f dist=%d died=%s from=%s",
+			"[SHy-ROAM] t=%.0f %s pick-off-end result=%s why=%s target=%s lasted=%.1f hp=%.2f toKill=%.1f toDie=%.1f dist=%d died=%s from=%s arrived=%s badFor=%.1f startToKill=%.1f targetHp=%.2f %s",
 			now,
 			TeamRoam.PickOffShort(botName),
 			result,
@@ -1952,7 +1993,35 @@ function TeamRoam.EndPickOff(run, why, now, dist, toKill, toDie, botDied)
 			toDie or -1,
 			dist or -1,
 			tostring(botDied == true),
-			run.from
+			run.from,
+			tostring(run.arrivedAt ~= nil),
+			run.duelBadAt ~= nil and now - run.duelBadAt or 0,
+			run.startToKill or -1,
+			duel ~= nil and target:GetHealth() / math.max(1, target:GetMaxHealth()) or -1,
+			TeamRoam.PickOffInputs(duel ~= nil and target or nil, duel)
+		)
+	)
+end
+-- [SHy-ROAM] pick-off-arrive: once per pick-off, the first think within attack range + PickOffRules.ARRIVE_MARGIN of
+-- the target, with the read there next to the start's (games 114-115: the start read was far better than this one).
+function TeamRoam.PickOffArriveLog(run, target, now, dist, toKill, toDie, duel)
+	pcall(
+		print,
+		string.format(
+			"[SHy-ROAM] t=%.0f %s pick-off-arrive target=%s after=%.1f dist=%d toKill=%.1f toDie=%.1f startToKill=%.1f startToDie=%.1f hp=%.2f targetHp=%.2f casting=%s %s",
+			now,
+			TeamRoam.PickOffShort(botName),
+			TeamRoam.PickOffShort(run.name),
+			now - run.at,
+			dist,
+			toKill or -1,
+			toDie or -1,
+			run.startToKill or -1,
+			run.startToDie or -1,
+			bot:GetHealth() / math.max(1, bot:GetMaxHealth()),
+			target:GetHealth() / math.max(1, target:GetMaxHealth()),
+			tostring(bot:IsCastingAbility() or bot:IsChanneling()),
+			TeamRoam.PickOffInputs(target, duel)
 		)
 	)
 end
@@ -1966,9 +2035,25 @@ function TeamRoam.PickOffKeep(run, hpRatio, now)
 	local visible = target ~= nil and target:CanBeSeen()
 	local attackable = visible and TeamRoam.CanBeAttacked(target)
 	local place = attackable and TeamRoam.PickOffPlace(target, enemies) or {}
-	local toKill, toDie
+	local toKill, toDie, duel
 	if attackable then
-		toKill, toDie = TeamRoam.PickOffDuel(target)
+		toKill, toDie, duel = TeamRoam.PickOffDuel(target)
+	end
+	-- A read past the keep margin ends the pick-off only after PickOffRules.DUEL_GRACE, counted from the end of our cast
+	-- or channel: a spell leaves the estimate before its damage lands (game 115 t=724: leshrac's pick-off on chen ended
+	-- why=duel at dist 554 with chen at 0.90 HP; chen was at 0.69 at t=726).
+	if
+		duel ~= nil
+		and Rules.KeepReadBad(toKill, toDie)
+		and not (bot:IsCastingAbility() or bot:IsChanneling() or bot:IsUsingAbility())
+	then
+		run.duelBadAt = run.duelBadAt or now
+	else
+		run.duelBadAt = nil
+	end
+	if duel ~= nil and run.arrivedAt == nil and place.dist <= bot:GetAttackRange() + Rules.ARRIVE_MARGIN then
+		run.arrivedAt = now
+		TeamRoam.PickOffArriveLog(run, target, now, place.dist, toKill, toDie, duel)
 	end
 	local why = Rules.KeepWhy({
 		botDied = botDied,
@@ -1982,12 +2067,13 @@ function TeamRoam.PickOffKeep(run, hpRatio, now)
 		underTower = place.underTower,
 		toKill = toKill,
 		toDie = toDie,
+		duelBadFor = run.duelBadAt ~= nil and now - run.duelBadAt or 0,
 		hp = hpRatio,
 		retreating = bot:GetActiveMode() == BOT_MODE_RETREAT,
 		age = now - run.at,
 	})
 	if why ~= nil then
-		TeamRoam.EndPickOff(run, why, now, place.dist, toKill, toDie, botDied)
+		TeamRoam.EndPickOff(run, why, now, place.dist, toKill, toDie, botDied, target, duel)
 		return nil
 	end
 	engageTarget = target
@@ -2037,7 +2123,7 @@ function TeamRoam.PickOffStep(hpRatio)
 		then
 			local read = TeamRoam.PickOffPlace(enemy, enemies)
 			if Rules.PlaceSkipWhy(read) == nil then
-				read.toKill, read.toDie = TeamRoam.PickOffDuel(enemy)
+				read.toKill, read.toDie, read.duel = TeamRoam.PickOffDuel(enemy)
 				read.ratio = read.toKill / math.max(0.1, read.toDie)
 				read.target = enemy
 				if Rules.Beats(read.toKill, read.toDie) and (best == nil or read.ratio < best.ratio) then
@@ -2078,11 +2164,13 @@ function TeamRoam.PickOffStep(hpRatio)
 		at = now,
 		from = from,
 		deaths = GetHeroDeaths(bot:GetPlayerID()),
+		startToKill = best.toKill,
+		startToDie = best.toDie,
 	}
 	pcall(
 		print,
 		string.format(
-			"[SHy-ROAM] t=%.0f %s pick-off target=%s toKill=%.1f toDie=%.1f from=%s why=wins dist=%d hp=%.2f targetHp=%.2f wave=%d waveDist=%d",
+			"[SHy-ROAM] t=%.0f %s pick-off target=%s toKill=%.1f toDie=%.1f from=%s why=wins dist=%d hp=%.2f targetHp=%.2f wave=%d waveDist=%d %s",
 			now,
 			TeamRoam.PickOffShort(botName),
 			TeamRoam.PickOffShort(target:GetUnitName()),
@@ -2093,7 +2181,8 @@ function TeamRoam.PickOffStep(hpRatio)
 			hpRatio,
 			target:GetHealth() / math.max(1, target:GetMaxHealth()),
 			creeps,
-			math.min(waveDist, 99999)
+			math.min(waveDist, 99999),
+			TeamRoam.PickOffInputs(target, best.duel)
 		)
 	)
 	engageTarget = target

@@ -8,14 +8,61 @@ local function rules()
 	return require(GetScriptDirectory() .. "/lib/systems/pick_off_rules")
 end
 
-T.test("pick-off rules: the duel read is DuelRules' toKill / toDie", function()
+T.test("pick-off rules: the duel read counts our spells once, the rest at attack speed", function()
 	local R = rules()
-	local toKill, toDie = R.Read(1000, 600, 150, 50)
-	T.near(toKill, 4, 0.001, "600 HP at 150 per second")
-	T.near(toDie, 20, 0.001, "1000 HP at 50 per second")
-	toKill, toDie = R.Read(1000, 600, 0, nil)
+	T.eq(R.ESTIMATE_SECONDS, 3, "the estimate window")
+	-- 600 HP; our 3s estimate 450 = 150 of attacks (50 per second) + a 300 burst: 300 HP left at 50 per second.
+	local toKill, toDie, burst = R.Read(1000, 600, 450, 150, 50)
+	T.near(burst, 300, 0.001, "the burst: the estimate less 3s of attacks")
+	T.near(toKill, 6, 0.001, "(600 - 300) / 50, not 600 / (450 / 3) = 4")
+	T.near(toDie, 20, 0.001, "toDie keeps the estimate as a rate: 1000 / (150 / 3)")
+	-- Attacks only (no burst): the old read.
+	toKill = R.Read(1000, 600, 450, 150, 150)
+	T.near(toKill, 4, 0.001, "no burst: 600 / 150")
+	-- An attack DPS above the estimate's share: no burst, the estimate's rate is the slower read.
+	toKill, toDie, burst = R.Read(1000, 600, 300, 150, 150)
+	T.eq(burst, 0, "no burst")
+	T.near(toKill, 6, 0.001, "600 / (300 / 3)")
+	-- The estimate kills inside its window: the old read (the spells land in it).
+	toKill = R.Read(1000, 400, 900, 150, 50)
+	T.near(toKill, 400 / 300, 0.001, "400 / (900 / 3)")
+	toKill, toDie = R.Read(1000, 600, 0, nil, nil)
 	T.near(toKill, 600, 0.001, "no damage reads as 1 per second, not a division by zero")
 	T.near(toDie, 1000, 0.001, "nil damage too")
+end)
+
+-- Games 114-115 (#351 item 2): the start read was far better than the read a few seconds later, with toDie and our HP
+-- unchanged. Rebuilt from the two lines: the start estimate is 3 x HP / startToKill, the later (spells gone) read is
+-- attacks only, HP / arriveToKill.
+local function replay(R, health, startToKill, arriveToKill, toDie)
+	local toKill = R.ToKill(health, 3 * health / startToKill, health / arriveToKill)
+	return toKill, R.Beats(toKill, toDie)
+end
+
+T.test("pick-off rules: the game 115 leshrac starts that fell apart do not start", function()
+	local R = rules()
+	-- t=627 night_stalker 5.2 -> 33.0, toDie 15.1; t=738 night_stalker 4.8 -> 28.5, toDie 12.5.
+	local toKill, starts = replay(R, 1400, 5.2, 33.0, 15.1)
+	T.ok(not starts, "t=627: toKill " .. toKill)
+	T.ok(toKill > R.MAX_TO_KILL, "t=627 reads past 8s: " .. toKill)
+	toKill, starts = replay(R, 1300, 4.8, 28.5, 12.5)
+	T.ok(not starts, "t=738: toKill " .. toKill)
+	-- Game 115 t=635 pudge on spectre 7.8 -> 14.2, toDie 15.1.
+	toKill, starts = replay(R, 1500, 7.8, 14.2, 15.1)
+	T.ok(not starts, "pudge t=635: toKill " .. toKill)
+	-- t=720 chen 3.4 -> 15.9, toDie 26.5: the burst takes most of chen; the rest at attack speed is about 4.9s. It still
+	-- starts, and the read there matches the start once the burst landed (chen 0.90 -> 0.69 at t=724-726).
+	toKill, starts = replay(R, 1200, 3.4, 15.9, 26.5)
+	T.ok(starts, "t=720 chen still starts: " .. toKill)
+	T.near(toKill, 15.9 * (1 - 3 / 3.4 + 3 / 15.9), 0.01, "the HP left after the burst at attack speed")
+end)
+
+T.test("pick-off rules: a target inside our burst starts", function()
+	local R = rules()
+	-- Game 118 t=611 keeper_of_the_light on sniper 1.4 -> 12.2: the estimate is twice sniper's HP.
+	local toKill, starts = replay(R, 700, 1.4, 12.2, 13.4)
+	T.ok(starts, "inside the burst: " .. toKill)
+	T.near(toKill, 1.4, 0.001, "the old read inside the window")
 end)
 
 T.test("pick-off rules: starts from a camp, or from a lane after the laning phase", function()
@@ -102,6 +149,11 @@ T.test("pick-off rules: a running pick-off keeps a looser read and ends on its r
 	T.eq(keep(), nil, "5s vs 8s: kept (the start would have asked for 4.8)")
 	T.eq(keep({ toKill = 7, toDie = 8 }), nil, "inside the keep margin")
 	T.eq(keep({ toKill = 7.5, toDie = 8 }), "duel", "the read turned")
+	T.eq(keep({ toKill = 7.5, toDie = 8, duelBadFor = 0 }), nil, "the read just turned: a cast's damage may land yet")
+	T.eq(keep({ toKill = 7.5, toDie = 8, duelBadFor = R.DUEL_GRACE - 0.1 }), nil, "inside the grace")
+	T.eq(keep({ toKill = 7.5, toDie = 8, duelBadFor = R.DUEL_GRACE }), "duel", "still bad after the grace")
+	T.eq(keep({ toKill = 5, toDie = 8, duelBadFor = 3 }), nil, "a good read is kept whatever the counter")
+	T.ok(R.KeepReadBad(7.5, 8) and not R.KeepReadBad(5, 8), "KeepReadBad")
 	T.eq(keep({ toKill = R.KEEP_MAX_TO_KILL + 1, toDie = 100 }), "duel", "too long a fight")
 	T.eq(keep({ targetDead = true }), "kill", "the target died")
 	T.eq(keep({ targetDead = true, botDied = true }), "kill", "a trade still counts as the kill")
@@ -139,7 +191,8 @@ T.test("pick-off rules: the desire beats a farm camp and stays under Valve's att
 end)
 
 -- Team roam with the stub API: Juggernaut (a core) at a camp in his farm mode, Crystal Maiden alone 2000 away (past
--- the help-ally reads' 1600). His estimated damage kills her in 5s (1000 HP at 200 per second); hers kills him in 20s.
+-- the help-ally reads' 1600). His 3s estimate on her is 600: 300 of attacks (170 damage every 1.7s, no armour) and a
+-- 300 burst, so her 1000 HP take 7s ((1000 - 300) / 100); hers on him is 150 (50 per second): 20s.
 -- wave: nil, "away" (an enemy creep on our half 400 from the bot, 2300 from her) or "at" (on our half, 1500 from
 -- both).
 local function pickOffGame(wave)
@@ -153,6 +206,12 @@ local function pickOffGame(wave)
 	target._loc = Vector(2000, 0, 0)
 	function bot:GetEstimatedDamageToTarget(_, unit)
 		return unit == target and 600 or 0
+	end
+	function bot:GetAttackDamage()
+		return 170
+	end
+	function target:GetActualIncomingDamage(damage)
+		return damage
 	end
 	function target:GetEstimatedDamageToTarget()
 		return 150
@@ -196,8 +255,12 @@ T.test("team roam: a core at a camp picks off a lone hero it beats, over the cam
 	local line = printedLine("%[SHy%-ROAM%] t=900 juggernaut pick%-off target=crystal_maiden")
 	T.ok(line ~= nil, "[SHy-ROAM] pick-off line")
 	T.ok(
-		line ~= nil and string.find(line, "toKill=5.0 toDie=20.0 from=farm why=wins dist=2000", 1, true) ~= nil,
+		line ~= nil and string.find(line, "toKill=7.0 toDie=20.0 from=farm why=wins dist=2000", 1, true) ~= nil,
 		tostring(line)
+	)
+	T.ok(
+		line ~= nil and string.find(line, "est=600 estAll=600 atk=100 burst=300 targetHpAbs=1000", 1, true) ~= nil,
+		"the read's inputs on the start line: " .. tostring(line)
 	)
 	T.ok(desire > 0.7, "over farm's camp desire: " .. tostring(desire))
 	T.eq(bot._pickOffRun and bot._pickOffRun.pid, target:GetPlayerID(), "running on her")
