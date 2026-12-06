@@ -159,6 +159,12 @@ Customize.Push_Frequency = 1
 -- Valve mode GetDesire() still runs every frame for all modes — that part cannot be sampled away.
 Customize.ThinkLess = 1
 
+-- Test only (#111): true hands the outpost mode to Valve's own for the whole game, to see whether it still captures
+-- outposts on 7.42 (bots have no capture ability of their own). It also turns off everything else our outpost mode
+-- does: hero holds (Puck, Spirit Breaker, Ringmaster, Alchemist, Clinkz, ...), Chain Frost spread, Tinker's heal,
+-- the enemy-fountain escape and roaming ganks. Keep false for normal games.
+Customize.Outpost_Native_Trial = false
+
 return Customize
 
 --[[
