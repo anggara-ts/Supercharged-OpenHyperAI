@@ -101,10 +101,81 @@ T.test("keeper: heroes in one Blinding Light", function()
 	T.eq(X.BestCircleCount({ { x = 2000, y = 0 } }, origin, 500, 425), 0, "out of reach")
 end)
 
-T.test("keeper: the #378 evidence lines run in the stub", function()
+-- The first [SHy-KOTL] line the stub printed that holds text, or nil.
+local function printedWith(text)
+	for _, line in ipairs(Stub.printed) do
+		if string.find(tostring(line), text, 1, true) then
+			return line
+		end
+	end
+	return nil
+end
+
+-- Keeper with Illuminate and Blinding Light trained and ready, two enemy heroes 400-510 in front, the rest far away.
+local function keeperWithGroup()
 	local X = keeper()
-	X.LogIlluminateCast("test", Stub.Vector(500, 0, 0))
-	X.TrackIlluminate()
+	local bot = GetBot()
+	for _, enemy in ipairs(Stub.teams[GetOpposingTeam()]) do
+		enemy._loc = bot._loc + Vector(9000, 0, 0)
+	end
+	local enemies = Stub.teams[GetOpposingTeam()]
+	enemies[1]._loc = bot._loc + Vector(400, 0, 0)
+	enemies[2]._loc = bot._loc + Vector(500, 100, 0)
+	local values = { range = 1550, radius = 400, max_channel_time = 3 }
+	local illuminate = bot:GetAbilityByName("keeper_of_the_light_illuminate")
+	for _, ability in ipairs({ illuminate, bot:GetAbilityByName("keeper_of_the_light_blinding_light") }) do
+		ability.GetSpecialValueInt = function(_, key)
+			return values[key] or 0
+		end
+		ability.GetSpecialValueFloat = ability.GetSpecialValueInt
+		ability.IsTrained = function()
+			return true
+		end
+		ability.IsFullyCastable = function()
+			return true
+		end
+		ability.GetCastRange = function()
+			return 500
+		end
+	end
+	return X, bot, enemies, illuminate
+end
+
+T.test("keeper: the #378 cast, release and group-skip lines print", function()
+	local X, _, enemies, illuminate = keeperWithGroup()
+	Stub.time = 0
+	X.LogIlluminateCast("engage", enemies[1]._loc)
+	T.ok(printedWith("illuminate why=engage heroesPath=2"), "the cast line counts both heroes in the wave")
+	X.LogBlindCast("save", enemies[1]._loc)
+	T.ok(printedWith("blind-cast why=save heroesIn=2"), "the Blinding Light line counts both heroes in the radius")
+	-- Both spells were just ordered: no group-skip for them while Keeper winds them up.
+	Stub.time = 0.5
 	X.LogGroupSkip("no-branch")
+	T.eq(printedWith("group-skip"), nil, "no group-skip for a spell ordered 0.5s ago")
+	-- The wave starts (Illuminate on cooldown); Keeper is not seen channelling, so the timer ends it.
+	illuminate.GetCooldownTimeRemaining = function()
+		return 10
+	end
+	for _, time in ipairs({ 1, 2, 3, 4 }) do
+		Stub.time = time
+		X.TrackIlluminate()
+	end
+	T.eq(printedWith("illuminate-release"), nil, "still charging 3s after the start")
+	Stub.time = 4.6
+	X.TrackIlluminate()
+	T.ok(
+		printedWith("illuminate-release secs=3.0 heroesPath=2 creepsPath=0 early=no how=timer castWhy=engage"),
+		"the release line"
+	)
+	-- Ready again (the stub's IsCooldownReady), 4.6s after the orders: both spells skipped with 2 heroes in reach.
+	X.LogGroupSkip("no-branch")
+	T.ok(printedWith("group-skip spell=illuminate heroes=2 why=no-branch"), "Illuminate group-skip")
+	T.ok(printedWith("group-skip spell=blinding_light heroes=2 why=no-branch"), "Blinding Light group-skip")
+	T.eq(printedWith("log-error"), nil, "no evidence function failed")
+end)
+
+T.test("keeper: SkillsComplement runs with the #378 lines", function()
+	local X = keeperWithGroup()
 	X.SkillsComplement()
+	T.eq(printedWith("log-error"), nil, "no evidence function failed")
 end)

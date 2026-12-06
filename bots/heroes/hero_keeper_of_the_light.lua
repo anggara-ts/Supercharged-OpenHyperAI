@@ -197,6 +197,14 @@ function X.LogKotl(what, key, period)
 	pcall(print, string.format("[SHy-KOTL] t=%.0f keeper_of_the_light %s", DotaTime(), what))
 end
 
+-- Runs one #378 evidence function: an error prints (at most every 30s) instead of vanishing in a pcall.
+function X.Evidence(fn, ...)
+	local ok, err = pcall(fn, ...)
+	if not ok then
+		X.LogKotl("log-error err=" .. tostring(err), "log-error", 30)
+	end
+end
+
 -- #378 evidence: how many enemy heroes Illuminate and Blinding Light reach, at the cast, at the release and when
 -- nothing is cast. Log only: nothing below feeds a cast decision.
 local RoamStats = require(GetScriptDirectory() .. "/lib/systems/roam_stats")
@@ -313,6 +321,7 @@ function X.LogIlluminateCast(why, location)
 	local now = DotaTime()
 	local origin = bot:GetLocation()
 	local spirit = bot:HasModifier("modifier_keeper_of_the_light_spirit_form")
+	X.MarkOrder("illuminate")
 	if bot._kotlIllum == nil or bot._kotlIllum.castAt == nil then
 		bot._kotlIllum = { orderAt = now, seenAt = now, origin = origin, aim = location, why = why, spirit = spirit }
 	end
@@ -404,6 +413,11 @@ function X.TrackIlluminate()
 		)
 	)
 end
+-- A cast order for spell: group-skip leaves that spell alone for 1.5s, while Keeper turns, walks or winds it up.
+function X.MarkOrder(spell)
+	bot._kotlOrderAt = bot._kotlOrderAt or {}
+	bot._kotlOrderAt[spell] = DotaTime()
+end
 -- An Illuminate End order: the release line says early=yes.
 function X.MarkIlluminateEarly()
 	if bot._kotlIllum ~= nil then
@@ -412,6 +426,7 @@ function X.MarkIlluminateEarly()
 end
 -- Blinding Light cast (#378): the branch that chose it and the enemy heroes inside its radius at the cast spot.
 function X.LogBlindCast(why, location)
+	X.MarkOrder("blinding_light")
 	X.LogKotl(
 		string.format(
 			"blind-cast why=%s heroesIn=%d mode=%s target=%s",
@@ -422,6 +437,14 @@ function X.LogBlindCast(why, location)
 		),
 		"blind"
 	)
+end
+-- The ability Keeper is casting or channelling, for why=casting / channel.
+function X.ActiveAbilityName()
+	local activeAbility = bot:GetCurrentActiveAbility()
+	if activeAbility == nil or activeAbility:IsNull() then
+		return "none"
+	end
+	return activeAbility:GetName()
 end
 -- What keeps Keeper from casting when Fu.CanNotUseAbility(bot) is true.
 function X.BusyReason()
@@ -463,7 +486,7 @@ function X.LogGroupSkip(why)
 	local origin = bot:GetLocation()
 	for _, spell in ipairs({ "illuminate", "blinding_light" }) do
 		local ability = spell == "illuminate" and illuminateAbility or blindingLightAbility
-		if X.SpellReady(ability) then
+		if X.SpellReady(ability) and now - ((bot._kotlOrderAt or {})[spell] or -999) >= 1.5 then
 			local heroes
 			if spell == "illuminate" then
 				heroes = X.BestWaveCount(
@@ -489,12 +512,13 @@ function X.LogGroupSkip(why)
 				end
 				X.LogKotl(
 					string.format(
-						"group-skip spell=%s heroes=%d why=%s mode=%s target=%s mana=%d%% hp=%.2f",
+						"group-skip spell=%s heroes=%d why=%s mode=%s target=%s active=%s mana=%d%% hp=%.2f",
 						spell,
 						heroes,
 						reason,
 						X.ModeName(),
 						X.ShortName(botTarget),
+						X.ActiveAbilityName(),
 						math.floor(100 * bot:GetMana() / math.max(1, bot:GetMaxMana())),
 						bot:GetHealth() / math.max(1, bot:GetMaxHealth())
 					),
@@ -506,7 +530,7 @@ function X.LogGroupSkip(why)
 	end
 end
 function X.SkillsComplement()
-	pcall(X.TrackIlluminate)
+	X.Evidence(X.TrackIlluminate)
 	-- Illuminate is channelled, and CanNotUseAbility() is true for the whole channel (IsChanneling), so
 	-- the early release (Illuminate End) further down was never reached outside Spirit Form. Check it
 	-- here, before that early return, while Keeper is channelling.
@@ -519,7 +543,7 @@ function X.SkillsComplement()
 		end
 	end
 	if Fu.CanNotUseAbility(bot) then
-		pcall(X.LogGroupSkip, "busy")
+		X.Evidence(X.LogGroupSkip, "busy")
 		return
 	end
 	isGoingOnSomeone = Fu.IsGoingOnSomeone(bot)
@@ -580,7 +604,7 @@ function X.SkillsComplement()
 	local blindingLightWhy
 	blindingLightDesire, blindingLightLocation, blindingLightWhy = X.ConsiderBlindingLight()
 	if blindingLightDesire > 0 then
-		pcall(X.LogBlindCast, blindingLightWhy, blindingLightLocation)
+		X.Evidence(X.LogBlindCast, blindingLightWhy, blindingLightLocation)
 		bot:Action_UseAbilityOnLocation(blindingLightAbility, blindingLightLocation)
 		return
 	end
@@ -593,7 +617,7 @@ function X.SkillsComplement()
 	local illuminateWhy
 	illuminateDesire, illuminateLocation, illuminateWhy = X.ConsiderIlluminate()
 	if illuminateDesire > 0 then
-		pcall(X.LogIlluminateCast, illuminateWhy, illuminateLocation)
+		X.Evidence(X.LogIlluminateCast, illuminateWhy, illuminateLocation)
 		bot:Action_UseAbilityOnLocation(illuminateAbility, illuminateLocation)
 		illuminateCastTime = DotaTime()
 		return
@@ -619,7 +643,7 @@ function X.SkillsComplement()
 		bot:Action_UseAbilityOnEntity(chakraMagicAbility, chakraMagicTarget)
 		return
 	end
-	pcall(X.LogGroupSkip, "no-branch")
+	X.Evidence(X.LogGroupSkip, "no-branch")
 end
 function X.ConsiderIlluminate()
 	if not Fu.CanCastAbility(illuminateAbility) then
