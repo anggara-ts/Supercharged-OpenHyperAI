@@ -138,7 +138,7 @@ end)
 -- Game 101: t=773 radiant `tower-undefended lane=bot tier=1 creeps=5 heroes=0 why=cut-push-group:4` (all five in
 -- push_tower_mid); t=1755 the bottom T1 at hp 0.10 with all five in push_tower_top. Lina t=965 (advantage push) and
 -- Death Prophet t=1128 (in farm mode, 3s before the strength push) were taken out of the push for a top T1 wave.
-T.test("PickClaimer: no core out of a team push, one support may go (#333, game 101)", function()
+T.test("PickClaimer: no bot out of a team push (#333, games 101 and 120)", function()
 	local R = rules()
 	local push = { active = true, size = 5 }
 	-- t=965: Lina farming but raised into the advantage push (inPush); a far support outside the push is late.
@@ -157,27 +157,24 @@ T.test("PickClaimer: no core out of a team push, one support may go (#333, game 
 		1,
 		"no team push: the farming core"
 	)
-	-- t=773: all five push mid; a support of the group goes, never a core.
+	-- Game 120 t=1355: Dazzle, a support of a 4-bot push, left it for a TP to his top T2 and died alone; t=819 Techies
+	-- left a 5-bot push the same way. No bot of the group goes, a support neither, whatever the group's size.
 	local five = {
-		{ core = true, inPush = true, secs = 6 }, -- lina
-		{ core = true, inPush = true, secs = 5 }, -- sniper
-		{ core = false, inPush = true, secs = 9 }, -- dark willow
-		{ core = true, inPush = true, secs = 4 }, -- death prophet
-		{ core = false, inPush = true, secs = 7 }, -- earth spirit
+		{ core = true, inPush = true, secs = 6 },
+		{ core = true, inPush = true, secs = 5 },
+		{ core = false, free = true, inPush = true, secs = 9 },
+		{ core = true, farming = true, inPush = true, secs = 4 },
+		{ core = false, free = true, inPush = true, secs = 7 },
 	}
-	i, kind = R.PickClaimer(five, 5, push)
-	T.eq(i, 5, "the nearer support of the group")
-	T.eq(kind, "push")
-	-- A group of 3 cannot spare one.
-	T.eq(select(2, R.PickClaimer(five, 5, { active = true, size = 3 })), "nobody", "3 pushing: nobody leaves")
-	-- 4 pushing (t=773: 4 in the push group, Lina cut no-heroes): still one support.
-	T.eq(select(2, R.PickClaimer(five, 5, { active = true, size = 4 })), "push", "4 pushing: one support goes")
-	-- A support too far is not picked either.
-	T.eq(select(2, R.PickClaimer({ { core = false, inPush = true, secs = 30 } }, 5, push)), "nobody-in-time")
-	-- The spare leaves: its farm desire skips the push scaling and the push yields under it.
-	T.ok(R.PUSH_SPARE_YIELD < R.PUSH_SPARE_DESIRE - 0.1, "the push yields under the claim")
-	T.ok(string.find(T.read("bots/mode_farm_generic.lua"), "bot._pushSpareClaimAt = DotaTime()", 1, true) ~= nil)
-	T.ok(string.find(T.read("bots/lib/systems/strength_push.lua"), "push-yield why=wave-claim", 1, true) ~= nil)
+	T.eq(select(2, R.PickClaimer(five, 5, push)), "nobody", "5 pushing: nobody leaves")
+	T.eq(select(2, R.PickClaimer(five, 5, { active = true, size = 4 })), "nobody", "4 pushing: nobody leaves")
+	-- Without a team push (under Rules.PUSH_GROUP) the free support is picked as usual.
+	i, kind = R.PickClaimer(five, 5, { active = false, size = 2 })
+	T.eq(kind, "core", "no team push: the farming core")
+	T.eq(i, 4)
+	T.eq(R.PUSH_SPARE_DESIRE, nil, "no push-spare desire left")
+	T.eq(string.find(T.read("bots/mode_farm_generic.lua"), "_pushSpareClaimAt", 1, true), nil, "no spare stamp")
+	T.eq(string.find(T.read("bots/lib/systems/strength_push.lua"), "why=wave-claim", 1, true), nil, "no push yield")
 end)
 
 T.test("BaseWindow: no push-group bot leaves a window at the enemy base for a wave (#333, game 103)", function()
@@ -197,25 +194,18 @@ T.test("BaseWindow: no push-group bot leaves a window at the enemy base for a wa
 		{ core = true, inPush = true, secs = 5 },
 		{ core = false, inPush = true, secs = 4 }, -- earth spirit
 	}
-	local i, kind = R.PickClaimer(four, 2, { active = true, size = 4 })
-	T.eq(kind, "push", "outside a base window a support still goes")
-	T.eq(i, 2)
-	local why, blocked
-	i, why, blocked = R.PickClaimer(four, 2, { active = true, size = 4, base = true })
-	T.eq(i, nil, "in the base window nobody of the group goes")
-	T.eq(why, "base-window")
-	T.eq(blocked, 2, "the support the push tier would have sent")
+	T.eq(R.PickClaimer(four, 2, { active = true, size = 4 }), nil, "outside a base window nobody of the group goes")
+	T.eq(R.PickClaimer(four, 2, { active = true, size = 4, base = true }), nil, "in the base window neither")
 	-- A farming core outside the group may still take it.
 	local withFarmer = { four[1], four[2], { core = true, farming = true, inPush = false, secs = 5 } }
-	i, kind = R.PickClaimer(withFarmer, 2, { active = true, size = 4, base = true })
+	local i, kind = R.PickClaimer(withFarmer, 2, { active = true, size = 4, base = true })
 	T.eq(i, 3, "the core outside the push group")
 	T.eq(kind, "core")
-	-- A held claim from the group ends; one by a bot outside it, or at our own T3, stays.
-	T.eq(R.BaseWindowDrops({ base = true, kind = "push", inGroup = false, towerTier = 2 }), true, "kind=push")
-	T.eq(R.BaseWindowDrops({ base = true, kind = "core", inGroup = true, towerTier = 1 }), true, "joined the group")
-	T.eq(R.BaseWindowDrops({ base = true, kind = "core", inGroup = false, towerTier = 2 }), false, "a farmer outside")
-	T.eq(R.BaseWindowDrops({ base = true, kind = "push", inGroup = true, towerTier = 3 }), false, "our own T3")
-	T.eq(R.BaseWindowDrops({ base = false, kind = "push", inGroup = true, towerTier = 2 }), false, "no base window")
+	-- A held claim whose bot joined the group ends; one by a bot outside it, or at our own T3, stays.
+	T.eq(R.BaseWindowDrops({ base = true, inGroup = true, towerTier = 1 }), true, "joined the group")
+	T.eq(R.BaseWindowDrops({ base = true, inGroup = false, towerTier = 2 }), false, "a farmer outside")
+	T.eq(R.BaseWindowDrops({ base = true, inGroup = true, towerTier = 3 }), false, "our own T3")
+	T.eq(R.BaseWindowDrops({ base = false, inGroup = true, towerTier = 2 }), false, "no base window")
 end)
 
 T.test("NearPushGroup: a bot standing with 2+ of the push group is in it (#333, game 101 t=2000)", function()
@@ -310,17 +300,6 @@ end)
 
 -- Game 102: a support left the push for 8 waves; only the one at eta=0 (Spirit Breaker t=1084, top T2) cost the
 -- tower HP (661). The 7 at eta 3-12 cost nothing, and the timeouts (t=929, 1173, 1355) never reached the tower.
-T.test("PushPickWorth: a push support only for a wave that hurts the tower now (#333, game 102)", function()
-	local R = rules()
-	T.eq(R.PushPickWorth(0, false), true, "t=1084: at the tower")
-	T.eq(R.PushPickWorth(2, false), true, "in range within 2s")
-	T.eq(R.PushPickWorth(10, false), false, "t=929: 10s away, the tower not hit")
-	T.eq(R.PushPickWorth(12, true), true, "the tower is being hit already")
-	T.eq(R.PushPickWorth(nil, false), false, "no eta")
-	local src = T.read("bots/lib/systems/wave_watch.lua")
-	T.ok(string.find(src, '"push-no-hit"', 1, true) ~= nil, "the wave-skip reason")
-end)
-
 T.test("PreferLaneOverCamp: a real wave nobody farms, within reach", function()
 	local R = rules()
 	T.eq(R.PreferLaneOverCamp({ creeps = 4, waveDist = 3000, campDist = 1000 }), true, "near wave")
@@ -403,8 +382,9 @@ T.test("WaveWatch: claim, take and clear a lone wave (stub)", function()
 	end
 end)
 
--- #333, game 103: the base-window wiring in WaveWatch.Update (the window read, the pick skip, the held claim's end).
-T.test("WaveWatch: a base window keeps the push group's support, and ends a claim it held (stub)", function()
+-- #333, games 103 and 120: no bot of an active push group is picked, and in a base window a claim whose bot joined the
+-- group ends (the window read, the held claim's end).
+T.test("WaveWatch: no claim from the push group, and a base window ends a claim it joined with (stub)", function()
 	T.stub.reset({ hero = "npc_dota_hero_lich", time = 1900 })
 	local WaveWatch = require(GetScriptDirectory() .. "/lib/systems/wave_watch")
 	WaveWatch.byTeam = {}
@@ -420,11 +400,12 @@ T.test("WaveWatch: a base window keeps the push group's support, and ends a clai
 	})
 	-- All five push mid (the enemy mid towers are gone in the stub: the push is at the base, pushTier 4). They stand
 	-- 2300-2700 from the wave: outside the ally radius, a walk inside the eta plus the slack.
+	local teamMode = BOT_MODE_PUSH_TOWER_MID
 	for i, unit in ipairs(T.stub.teams[TEAM_RADIANT]) do
 		unit._loc = Vector(-1700 - 100 * i, -1300, 0)
 		unit.assignedRole = i
 		unit.GetActiveMode = function()
-			return BOT_MODE_PUSH_TOWER_MID
+			return teamMode
 		end
 	end
 	for i, unit in ipairs(T.stub.teams[TEAM_DIRE]) do
@@ -467,17 +448,21 @@ T.test("WaveWatch: a base window keeps the push group's support, and ends a clai
 		T.eq(printedWith("wave-watch-error"), nil, "no error: " .. tostring(printedWith("wave-watch-error")))
 		local state = WaveWatch.byTeam[GetTeam()]
 		T.eq(state.claims[LANE_MID], nil, "in the window nobody of the group goes")
-		local line = printedWith("wave-claim-skip why=base-window")
-		T.ok(line ~= nil, "skip printed: " .. table.concat(T.stub.printed, " | "))
-		T.ok(string.find(line, "held=0", 1, true) and string.find(line, "window=adv:dead3", 1, true), line)
-		-- The window ends: a support of the group takes the wave (kind=push).
+		-- The window ends, the push goes on: still nobody of the group (game 120: no kind=push pick).
 		window = nil
 		T.stub.time = T.stub.time + 1.1
 		WaveWatch.Update()
+		T.eq(state.claims[LANE_MID], nil, "no window: nobody of the group goes either")
+		T.eq(printedWith("kind=push"), nil, "no push pick printed")
+		-- The push ends and the bots farm: a farming core takes the wave.
+		teamMode = BOT_MODE_FARM
+		T.stub.time = T.stub.time + 1.1
+		WaveWatch.Update()
 		local claim = state.claims[LANE_MID]
-		T.ok(claim ~= nil, "claimed without the window: " .. table.concat(T.stub.printed, " | "))
-		T.eq(claim.kind, "push")
-		-- A new window: the claim ends.
+		T.ok(claim ~= nil, "claimed by a farmer: " .. table.concat(T.stub.printed, " | "))
+		T.eq(claim.kind, "core")
+		-- Everyone (the claimer too) joins a push again and a base window opens: the claim ends.
+		teamMode = BOT_MODE_PUSH_TOWER_MID
 		window = "aegis"
 		T.stub.time = T.stub.time + 1.1
 		WaveWatch.Update()

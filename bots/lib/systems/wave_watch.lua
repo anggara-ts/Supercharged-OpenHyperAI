@@ -268,8 +268,8 @@ local function TeamWindow(team)
 	return nil, false
 end
 
--- [SHy-FARM] wave-claim-skip why=base-window (#333, game 103): a push-group bot kept in a base window, at the pick
--- (held=0, by= the support the push tier would have sent) or on a claim it held (held=1). Once per lane per 20s.
+-- [SHy-FARM] wave-claim-skip why=base-window (#333, game 103): a claim held by a bot that joined the push group ends in
+-- a base window (held=1; held=0 was the pick-time skip of the push tier, gone since game 120). Once per lane per 20s.
 local function LogBaseWindowSkip(state, lane, tier, eta, now, push, byName, held)
 	local key = lane .. "base-window" .. (held and "held" or "")
 	if now < (state.skipLogAt[key] or -999) then
@@ -676,7 +676,7 @@ local function FastestText(candidates)
 	return string.format("fastest=%s:%.0fs:%s n=%d", ShortName(best.unit), best.secs, best.how, #candidates)
 end
 
--- Is the tower being hit? Its HP lower than at the last scan (Rules.PushPickWorth). Updates the stored HP on every
+-- Is the tower being hit? Its HP lower than at the last scan (the towerHit= field of wave-claim). Updates the stored HP on every
 -- scan. WasRecentlyDamagedByCreep can't answer for a tower: the engine refuses it on a unit that is not a bot
 -- ("isn't a bot!" warning, #348; docs/BOT_API_RUNTIME.md).
 local function TowerHitNow(state, lane, tower)
@@ -723,7 +723,6 @@ local function Rebuild(state, team, now)
 			if
 				Rules.BaseWindowDrops({
 					base = true,
-					kind = claim.kind,
 					inGroup = push.names[claim.unitName] == true,
 					towerTier = claim.tier,
 				})
@@ -736,9 +735,9 @@ local function Rebuild(state, team, now)
 	for _, lane in ipairs({ LANE_TOP, LANE_MID, LANE_BOT }) do
 		local wave = waves[lane]
 		local tower, tier = OuterTower(team, lane)
-		local towerHit, towerHitHow = false, nil
+		local towerHitHow = nil
 		if tower ~= nil then
-			towerHit, towerHitHow = TowerHitNow(state, lane, tower)
+			towerHitHow = select(2, TowerHitNow(state, lane, tower))
 		end
 		if wave ~= nil and tower ~= nil and state.claims[lane] == nil then
 			local loc = Vector(wave.x, wave.y, 0)
@@ -769,40 +768,17 @@ local function Rebuild(state, team, now)
 			elseif threat then
 				local candidates = Candidates(state, team, lane, wave.x, wave.y, tower, now, eta, push)
 				-- Nobody who arrives within eta + Rules.ARRIVE_SLACK: the wave is left to the defend mode (why=nobody-in-time).
-				local pick, kind, blocked = Rules.PickClaimer(candidates, eta, push)
+				local pick, kind = Rules.PickClaimer(candidates, eta, push)
 				-- A TP claim re-reads the danger at its target first (#333, game 120); refused, the walkers may take it.
 				if pick ~= nil and candidates[pick].how == "tp" then
 					local okTp, tpWhy, tpInfo = TpCheck(tier, tower, loc, candidates[pick].unit)
 					if not okTp then
 						LogTpSkip(state, lane, tier, tpWhy, "pick", ShortName(candidates[pick].unit), kind, tpInfo, now)
 						candidates = Rules.WalkersOnly(candidates)
-						pick, kind, blocked = Rules.PickClaimer(candidates, eta, push)
+						pick, kind = Rules.PickClaimer(candidates, eta, push)
 					end
 				end
-				if pick == nil and kind == "base-window" then
-					-- The push support stays in the base window (#333, game 103); the defend mode has the tower. Logged
-					-- only where the push pick would have gone (Rules.PushPickWorth), so the line means a kept pusher.
-					if Rules.PushPickWorth(eta, towerHit) then
-						LogBaseWindowSkip(state, lane, tier, eta, now, push, ShortName(candidates[blocked].unit), false)
-					end
-				-- A support out of the push group only for a wave that hurts the tower now (#333, game 102).
-				elseif kind == "push" and not Rules.PushPickWorth(eta, towerHit) then
-					LogSkip(
-						state,
-						lane,
-						tier,
-						eta,
-						"push-no-hit",
-						now,
-						string.format(
-							"towerHit=%s pickEta<=%d push=%d by=%s",
-							tostring(towerHitHow or false),
-							Rules.PUSH_PICK_ETA,
-							push.size,
-							ShortName(candidates[pick].unit)
-						)
-					)
-				elseif pick == nil then
+				if pick == nil then
 					LogSkip(
 						state,
 						lane,
@@ -827,8 +803,7 @@ local function Rebuild(state, team, now)
 						unitName = c.unit:GetUnitName(),
 						byName = ShortName(c.unit),
 						kind = kind,
-						-- A support out of a push group (kind=push): its farm desire beats the push, and the push yields
-						-- (mode_farm_generic.lua FarmMode.WaveClaimDesire, StrengthPush.LaneDesire).
+						-- The push group's size at the pick (no bot of an active group is picked), for wave-claim.
 						pushSize = push.active and push.size or 0,
 						fitWhy = c.fitWhy,
 						how = c.how,

@@ -146,15 +146,9 @@ function Rules.WalkersOnly(candidates)
 end
 
 -- A team push (#333, game 101): this many allied bots in the push group (a push mode, or raised into a group push)
--- make the team's push one the wave watch must not break up. The group keeps at least this many when one support
--- leaves it for a wave (the "push" pick). Choices, not game data.
+-- make the team's push one the wave watch must not break up: no bot of the group is picked (Rules.PickClaimer). A
+-- choice, not game data.
 Rules.PUSH_GROUP = 3
--- The farm desire of a bot that left a push group for a wave: above the push floors it beats (strength 0.78,
--- advantage window 0.8) after the push side yields (StrengthPush.LaneDesire), under a real retreat.
-Rules.PUSH_SPARE_DESIRE = 0.85
--- The push desire a bot holding such a claim keeps (StrengthPush.LaneDesire), under the farm cap of a group push
--- (#87's yield-group-push: the push desire minus 0.1) and FARM_CAP 0.7.
-Rules.PUSH_SPARE_YIELD = 0.3
 -- A bot within this distance of 2+ bots of the push group stands with it (game 101 t=2000: Lina in farm mode at the
 -- bottom push with Sniper and Dark Willow in push_tower_bot took a top T1 wave). A choice.
 Rules.PUSH_NEAR = 1600
@@ -183,17 +177,19 @@ Rules.PUSH_DEEP_T1_HP = 0.5
 -- cannot arrive within eta + Rules.ARRIVE_SLACK is not picked either.
 -- push = { active = bool, size = bots in the push group } (nil: no team push). During a team push no bot of the push
 -- group is picked as a core, support or gather bot (#333, game 101: Lina t=965 left an advantage push for a top T1
--- wave; Death Prophet t=1128 left 3s before the strength push on the T4s). Only a support of the group may go, last,
--- while the group keeps Rules.PUSH_GROUP without it (game 101 t=773 and t=1755: our bottom T1 took creep-only waves
--- while 4-5 bots pushed elsewhere, `cut-push-group`).
--- Returns the index and "core" | "support" | "gather" | "push", or nil and "nobody" (no candidate had the role) |
+-- wave; Death Prophet t=1128 left 3s before the strength push on the T4s), and no support either (#333, game 120:
+-- Dazzle t=1355 left a 4-bot push for a TP to his top T2 and died alone at t=1381; Techies t=819 left a 5-bot push and
+-- died at t=834). From game 101 to game 119 a support of a group of 4+ went (kind=push); the defend mode keeps such a
+-- wave now (`tower-undefended ... cut-push-group`).
+-- Returns the index and "core" | "support" | "gather", or nil and "nobody" (no candidate had the role) |
 -- "nobody-in-time" (some had, none arrives in time).
-local PICK_TIERS = { "core", "support", "gather", "push" }
+local PICK_TIERS = { "core", "support", "gather" }
 
 -- A base window (#333, game 103): an advantage, wipe or Aegis window whose push is at the enemy's T3 or deeper (a T3,
 -- barracks, a T4 or the Ancient). Game 103: Dark Willow TP'd out of the dead3+Aegis window at the enemy T4 for a wave
 -- at our mid T2 (t=2109, kind=push), and Earth Spirit held `push-yield why=wave-claim` at t=2330-2351 in the dead3
--- window. Each base window lost 1-3 of its 5 pushers. w = {
+-- window. Each base window lost 1-3 of its 5 pushers. Since game 120 no bot of the push group is picked at all
+-- (Rules.PickClaimer); a claim held by a bot that joins the group in a base window still ends. w = {
 --   active      the team's push group has Rules.PUSH_GROUP bots
 --   window      the window's name (nil: none)
 --   pushTier    the enemy's outermost living tower tier on the push lane (4: none left)
@@ -206,54 +202,33 @@ function Rules.BaseWindow(w)
 	end
 	return w.baseTarget == true or (w.pushTier ~= nil and w.pushTier >= Rules.BASE_TIER)
 end
--- Does a held claim end for a base window? c = { base = Rules.BaseWindow, kind = the claim's pick kind, inGroup = its
--- bot is in the push group now, towerTier = our tower the wave walks to }. A claim from the push group (kind=push, or a
--- bot that has joined the group since) ends. The only exception is a wave at our own T3 or T4 (the wave watch claims
--- only T1/T2 waves today, so it does not come up yet).
+-- Does a held claim end for a base window? c = { base = Rules.BaseWindow, inGroup = its bot is in the push group now,
+-- towerTier = our tower the wave walks to }. A claim whose bot has joined the group since the pick ends. The only
+-- exception is a wave at our own T3 or T4 (the wave watch claims only T1/T2 waves today, so it does not come up yet).
 function Rules.BaseWindowDrops(c)
 	if c == nil or not c.base or (c.towerTier or 1) >= Rules.BASE_TIER then
 		return false
 	end
-	return c.kind == "push" or c.inGroup == true
+	return c.inGroup == true
 end
 
 local function InTier(tier, c, push)
-	local pushing = push ~= nil and push.active
-	if pushing and c.inPush and tier ~= "push" then
-		return false
-	end
-	-- No support out of the push group in a base window (Rules.BaseWindow; push.base set by the caller).
-	if tier == "push" and push ~= nil and push.base then
+	if push ~= nil and push.active and c.inPush then
 		return false
 	end
 	if tier == "core" then
 		return c.core and c.farming
 	elseif tier == "support" then
 		return not c.core and c.free
-	elseif tier == "gather" then
-		return c.gather == true
 	end
-	return pushing and c.inPush == true and not c.core and (push.size or 0) - 1 >= Rules.PUSH_GROUP
+	return c.gather == true
 end
--- In a base window (push.base) a support the "push" tier would have sent in time is not picked: nil, "base-window" and
--- its index come back when nobody else was picked.
 function Rules.PickClaimer(candidates, eta, push)
 	local limit = eta ~= nil and eta + Rules.ARRIVE_SLACK or math.huge
 	local late = false
-	local blocked = nil
-	local unblocked = push ~= nil and push.base and { active = push.active, size = push.size } or nil
 	for _, tier in ipairs(PICK_TIERS) do
 		local best, bestSecs = nil, math.huge
 		for i, c in ipairs(candidates or {}) do
-			if
-				tier == "push"
-				and unblocked ~= nil
-				and blocked == nil
-				and (c.secs or math.huge) <= limit
-				and InTier(tier, c, unblocked)
-			then
-				blocked = i
-			end
 			if InTier(tier, c, push) then
 				local secs = c.secs or math.huge
 				if secs > limit then
@@ -266,9 +241,6 @@ function Rules.PickClaimer(candidates, eta, push)
 		if best ~= nil then
 			return best, tier
 		end
-	end
-	if blocked ~= nil then
-		return nil, "base-window", blocked
 	end
 	return nil, late and "nobody-in-time" or "nobody"
 end
@@ -308,18 +280,6 @@ end
 -- The travel limit of a claim: the claimer's travel seconds (Rules.Travel) plus Rules.TRAVEL_SLACK.
 function Rules.TravelLimit(secs)
 	return (secs or 0) + Rules.TRAVEL_SLACK
-end
-
--- A support out of the team's push group (kind=push) is pulled only for a wave that hurts the tower now (#333, game
--- 102): the tower was hit by creeps in the last scan (towerHit), or the wave reaches its range within PUSH_PICK_ETA
--- seconds. Of game 102's eight push picks, the one at eta=0 (Spirit Breaker t=1084, top T2) saw the tower lose 661
--- HP; the seven at eta 3-12 saw it lose nothing, and in the three that timed out (t=929, 1173, 1355) the tower lost
--- nothing in 40s with the wave not cleared, so the wave never reached it (the eta assumes it walks on; our next wave
--- meets it first, likely, not traced). It applies to the
--- claimed tower, T1 or T2. A choice, not game data.
-Rules.PUSH_PICK_ETA = 2
-function Rules.PushPickWorth(eta, towerHit)
-	return towerHit == true or (eta or math.huge) <= Rules.PUSH_PICK_ETA
 end
 
 -- Why a claim ends now (nil: it goes on). s = {
