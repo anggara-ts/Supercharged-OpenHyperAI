@@ -11543,10 +11543,73 @@ function GlyphLeave.Log(why, dist, reach, targetKind)
 		)
 	)
 end
+-- A return of Usage.LeaveGlyphedTower before the hold's think (invulnerable, glyph-fight, disabled): the next hold
+-- think names it as the reason of a fall (LaneTowerRules.GlyphRefallWhy).
+function GlyphLeave.MarkSkip(why)
+	if bot._glyphLeaveHold ~= nil then
+		bot._glyphLeaveHold.skipWhy = why
+	end
+end
+-- The fall back toward the tower after a latch (#297 item 25). refall= on glyph-leave-end: the deepest fall from the
+-- farthest point since the latching dip (latchPeak), as before. latchMin: the closest dist since then (latchGap= on
+-- glyph-leave-end). Each fall from a new peak takes its reason from the think it began on; once it passes
+-- GLYPH_REFALL_LOG, one [SHy-AGGRO] glyph-leave-refall line (at most one per second) says who had the bot. Games
+-- 114-115: Phantom Lancer 61, Ogre Magi 45, Axe 144 on latch=yes ends, each still 44-300 outside the reach.
+function GlyphLeave.TrackRefall(hold, dist, now, latching)
+	local gap = hold.ranAt ~= nil and now - hold.ranAt or 0
+	hold.ranAt = now
+	local skipWhy = hold.skipWhy
+	hold.skipWhy = nil
+	if hold.latchPeak == nil then
+		if latching then
+			hold.latchPeak = dist
+			hold.latchSeed = dist
+			hold.latchMin = dist
+		end
+		return
+	end
+	if dist > hold.latchSeed then
+		hold.latchRose = true
+	end
+	hold.latchMin = math.min(hold.latchMin or dist, dist)
+	local fall = hold.latchPeak - dist
+	if fall > 0 and hold.fallFrom ~= hold.latchPeak then
+		hold.fallFrom = hold.latchPeak
+		hold.fallWhy = LaneTowerRules.GlyphRefallWhy(skipWhy, gap, hold.latchRose, hold.lastAct)
+		hold.fallLogged = false
+	end
+	if fall > (hold.refall or 0) then
+		hold.refall = fall
+		hold.refallWhy = hold.fallWhy
+	end
+	if fall > LaneTowerRules.GLYPH_REFALL_LOG and not hold.fallLogged and now - (hold.refallLogAt or -99) >= 1 then
+		hold.fallLogged = true
+		hold.refallLogAt = now
+		pcall(
+			print,
+			string.format(
+				"[SHy-AGGRO] t=%.0f %s glyph-leave-refall why=%s fall=%d dist=%d peak=%d reach=%d gap=%.2f hp=%.2f mode=%s released=%s",
+				now,
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				tostring(hold.fallWhy),
+				math.floor(fall),
+				math.floor(dist),
+				math.floor(hold.latchPeak),
+				math.floor(hold.reach or 0),
+				gap,
+				Fu.GetHP(bot),
+				StuckModeName(bot:GetActiveMode()),
+				hold.retreatReleased == true and "yes" or "no"
+			)
+		)
+	end
+	hold.latchPeak = math.max(hold.latchPeak, dist)
+end
 -- Ends the walk-out hold (bot._glyphLeaveHold). Line: [SHy-AGGRO] glyph-leave-end why=glyph-ended|fell|far|push|death
 -- held= fromDist= maxDist= backIn= (walks back inside the reach during the hold) reach= mode= (where it started)
 -- home= (the last goal's kind: lane | fountain | away). On why=death, held= runs to the hold's last live think
--- (hold.liveAt), not to the respawn.
+-- (hold.liveAt), not to the respawn. A latched hold adds latchGap= (closest dist after the latch minus the reach: under
+-- 0 is a walk back inside the reach) and refallWhy= (the reason of the deepest refall, LaneTowerRules.GlyphRefallWhy).
 function GlyphLeave.EndHold(why, dist)
 	local hold = bot._glyphLeaveHold
 	bot._glyphLeaveHold = nil
@@ -11554,6 +11617,11 @@ function GlyphLeave.EndHold(why, dist)
 		return
 	end
 	local endAt = why == "death" and hold.liveAt or DotaTime()
+	local latchGap = LaneTowerRules.GlyphLatchGap(hold.latchMin, hold.reach)
+	local latchTail = ""
+	if hold.dipped == true and latchGap ~= nil then
+		latchTail = string.format(" latchGap=%d refallWhy=%s", math.floor(latchGap), tostring(hold.refallWhy or "-"))
+	end
 	pcall(
 		print,
 		string.format(
@@ -11573,7 +11641,7 @@ function GlyphLeave.EndHold(why, dist)
 			Fu.GetHP(bot),
 			hold.dipped == true and "yes" or "no",
 			math.floor(hold.refall or 0)
-		)
+		) .. latchTail
 	)
 end
 -- Outside push mode, walk out of a Glyphed enemy tower (#12, game 092: tower-deflect-skip why=glyph ran in attack
@@ -11630,13 +11698,16 @@ function Usage.LeaveGlyphedTower()
 		return false
 	end
 	if bot:IsInvulnerable() then
+		GlyphLeave.MarkSkip("invulnerable")
 		return false
 	end
 	-- #322 (push.lua GlyphWaitThink glyph-fight) stamps the Glyph's time left while it fights under a tier 1.
 	if (bot._glyphFightUntil or -1) > DotaTime() and Fu.GetHP(bot) >= 0.5 then
+		GlyphLeave.MarkSkip("glyph-fight")
 		return false
 	end
 	if bot:IsStunned() or bot:IsRooted() or bot:IsHexed() or bot:IsChanneling() then
+		GlyphLeave.MarkSkip("disabled")
 		return false
 	end
 	-- A walk-out that started holds for the Glyph's duration in every mode (LaneTowerRules.GlyphLeaveHold, game 100
@@ -11680,14 +11751,7 @@ function Usage.LeaveGlyphedTower()
 			end
 			hold.retreatReleased = released
 			state = LaneTowerRules.GlyphHoldLatch(state, underPeak, hold.dipped == true or newDip, released)
-			-- refall= on glyph-leave-end: the deepest fall toward the tower after the first dip, from the farthest
-			-- point since it (latchPeak). Under GLYPH_DIP when the latched walk-out kept the bot out.
-			if hold.latchPeak ~= nil then
-				hold.refall = math.max(hold.refall or 0, hold.latchPeak - dist)
-				hold.latchPeak = math.max(hold.latchPeak, dist)
-			elseif newDip and state == "walk" then
-				hold.latchPeak = dist
-			end
+			GlyphLeave.TrackRefall(hold, dist, now, newDip and state == "walk")
 			if state == "walk" then
 				if newDip then
 					hold.backIn = (hold.backIn or 0) + 1
@@ -11711,6 +11775,7 @@ function Usage.LeaveGlyphedTower()
 					and GlyphLeave.Casting()
 				then
 					hold.progress = nil
+					hold.lastAct = "cast"
 					GlyphLeave.LogYield("cast", dist, hold.reach)
 					return "yield"
 				end
@@ -11749,15 +11814,19 @@ function Usage.LeaveGlyphedTower()
 				-- think), so a latched walk-out does not leave the hero idle for the rest of the Glyph. No attack.
 				-- Only once dist is past the reach (game 111: escape inside the reach left maxDist under it).
 				if atGoal and not newDip and not underPeak and dist > hold.reach then
+					hold.lastAct = "escape"
 					GlyphLeave.LogYield("escape", dist, hold.reach)
 					return "escape"
 				end
-				return GlyphLeave.Moved(dist, hold.reach, underPeak)
+				local moved = GlyphLeave.Moved(dist, hold.reach, underPeak)
+				hold.lastAct = moved == "escape" and "escape" or "walk"
+				return moved
 			elseif state == "out" then
 				hold.lastDist = dist
 				hold.maxDist = math.max(hold.maxDist or 0, dist)
 				hold.underPeak = false
 				hold.progress = nil
+				hold.lastAct = released and "released" or "out"
 				-- Do not fall through into a new leave decision: that restarted DW closer in (game 108).
 				return false
 			else

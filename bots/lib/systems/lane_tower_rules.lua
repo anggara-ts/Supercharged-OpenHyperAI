@@ -522,6 +522,40 @@ end
 function LaneTowerRules.GlyphHoldRelease(wasReleased, atGoal, retreating)
 	return retreating == true and (wasReleased == true or atGoal == true)
 end
+-- Who had the bot when a latched walk-out started to fall back toward the tower (#297 item 25, games 114-115: refall
+-- 61 / 45 / 144 on latch=yes ends, while the bot stayed 44 to 300 outside the reach). The [SHy-AGGRO]
+-- glyph-leave-refall line prints it once a fall from the latch's peak passes GLYPH_REFALL_LOG.
+--   skipWhy  set by Usage.LeaveGlyphedTower's own early returns since the last hold think (stunned, glyph-fight,
+--            invulnerable): that return had the bot
+--   gap      seconds since the last hold think: over GLYPH_REFALL_GAP, another item-think step returned first
+--            ("skipped")
+--   rose     dist has been above the latch's first dist (the dip that latched it): false means the bot is still
+--            finishing that dip, turning round under the new move ("turn"; Phantom Lancer t=1349, 957 -> about 896)
+--   lastAct  what the hold did on its last think: "walk" (its own move stood), "escape" (items and spells ran after
+--            the move), "cast" (a cast point ran, no move), "released" (the retreat had the bot)
+-- Returns one of those words.
+LaneTowerRules.GLYPH_REFALL_LOG = 30
+LaneTowerRules.GLYPH_REFALL_GAP = 0.5
+function LaneTowerRules.GlyphRefallWhy(skipWhy, gap, rose, lastAct)
+	if type(skipWhy) == "string" then
+		return skipWhy
+	end
+	if type(gap) == "number" and gap > LaneTowerRules.GLYPH_REFALL_GAP then
+		return "skipped"
+	end
+	if rose ~= true then
+		return "turn"
+	end
+	return type(lastAct) == "string" and lastAct or "walk"
+end
+-- latchGap= on glyph-leave-end: the closest the bot came to the tower after the latch, minus the reach. Under 0: it
+-- walked back inside the reach after the latch (a real re-entry); refall= alone also counts a fall far outside it.
+function LaneTowerRules.GlyphLatchGap(latchMin, reach)
+	if type(latchMin) ~= "number" or type(reach) ~= "number" then
+		return nil
+	end
+	return latchMin - reach
+end
 -- A walk-out re-paths (glyph-leave-repath, dip or stalled) at most once per GLYPH_REPATH_SECS (game 110 t=551-552:
 -- Dark Willow why=dip n=2 then why=stalled n=3 a second apart; Death Prophet and Viper several in one second).
 LaneTowerRules.GLYPH_REPATH_SECS = 1.0
