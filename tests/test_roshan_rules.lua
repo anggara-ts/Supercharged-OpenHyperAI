@@ -249,6 +249,24 @@ T.test("a human who has not pinged is not in the take, and the walk has to fit t
 	T.near(R.WalkSeconds(900, 0), 3, 1e-9, "missing speed uses 300")
 end)
 
+T.test("walk budget: walk + kill + 3 like the gather's straggler wait (cursor review A.2, A.3, A.5)", function()
+	local R = rules()
+	-- The gather's windowTight is window < walk + kill + 3: 15 + 16 + 3 = 34 still fits a window of 34, 35 does not.
+	T.ok(R.WalkFitsWindow(15, 16, 34), "15 + 16 + 3 fits 34")
+	T.ok(not R.WalkFitsWindow(16, 16, 34), "16 + 16 + 3 is over 34")
+	T.ok(not R.WalkFitsWindow(17, 16, 34), "fits without the margin (33), not with it")
+	-- The walk the gather waits for is the GatherMinimum-th shortest, not the farthest member's (who may TP).
+	local members = { { walk = 40 }, { walk = 8 }, { walk = 12 }, { walk = 10 } }
+	T.eq(R.GatherWalk(members, 3), 12, "third shortest")
+	T.eq(R.GatherWalk(members, 2), 10, "second shortest")
+	T.eq(R.GatherWalk(members, 9), 40, "more than the members: the longest")
+	T.eq(R.GatherWalk({}, 3), 0, "no members")
+	T.eq(members[1].walk, 40, "members are not re-sorted")
+	-- A late kill window: the farthest walk (40) would drop the call as walk-long; the gather's group (12) fits.
+	T.ok(not R.WalkFitsWindow(40, 16, 34) and R.WalkFitsWindow(R.GatherWalk(members, 3), 16, 34), "far ally no veto")
+	T.ok(R.COMMIT_RANGE > R.GATHER_OUTSIDE, "the commit range reaches past the gather spot")
+end)
+
 T.test("team drop hold: one bot's drop holds the team's calls (game 099 43:16-44:05)", function()
 	local R = rules()
 	-- Game 099: Templar Assassin dropped nobody-acked at 2596 (30s), Zeus and Spirit Breaker at 2604, Keeper of the

@@ -115,6 +115,17 @@ function ObjectiveTravel.Best(unit, loc)
 	return best, how, extra, spot
 end
 
+-- The unit's current move speed, or 0 when the engine gives none (RoshanRules.WalkSeconds then uses its fallback).
+function ObjectiveTravel.MoveSpeed(unit)
+	local ok, speed = pcall(function()
+		return unit:GetCurrentMovementSpeed()
+	end)
+	if ok and type(speed) == "number" then
+		return speed
+	end
+	return 0
+end
+
 -- Seconds for unit to reach loc the fastest way (for timing estimates).
 function ObjectiveTravel.Eta(unit, loc)
 	local ok, seconds = pcall(ObjectiveTravel.Best, unit, loc)

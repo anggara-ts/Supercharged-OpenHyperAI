@@ -834,6 +834,138 @@ T.test("glyph helpers: tower tier, time left, fight factor", function()
 	T.eq(R.GlyphTowerFactor("npc_dota_badguys_tower2_mid", true, 0), 1, "at least 1")
 end)
 
+T.test(
+	"T4 window: through a lane whose T3 is down, ended by base-first's no (live game 56070de 32:57-33:45)",
+	function()
+		local R = rules()
+		-- Dire's top T3 spot, the T4 the bots hit (to=4944,4776) and the live mid T3 (about 229 from Viper at 4150,3883;
+		-- approximate) and bottom T3.
+		local topSpot = { x = 3087, y = 5690 }
+		local t4 = { x = 4944, y = 4776 }
+		local midT3 = { x = 4000, y = 3700, reach = 700, lane = 2 }
+		local botT3 = { x = 6354, y = 2606, reach = 700, lane = 3 }
+		local lanes = {
+			{ t3Down = true, spot = topSpot },
+			{ t3Down = false, spot = { x = midT3.x, y = midT3.y } },
+			{ t3Down = false, spot = { x = botT3.x, y = botT3.y } },
+		}
+		local s = { lane = 2, lanes = lanes, t4 = t4, liveT3s = { midT3, botT3 } }
+		-- The window had picked mid (its T3 at full HP): the route takes top, whose T3 fell.
+		T.eq(pair(R.T4WindowRoute(s)), "1/broken-lane", "mid's T3 stands: through top")
+		s.lane = 1
+		T.eq(pair(R.T4WindowRoute(s)), "1/ok", "the window's lane is the broken one")
+		-- No lane with its T3 down: no T4 window.
+		lanes[1].t3Down = false
+		T.eq(pair(R.T4WindowRoute(s)), "nil/live-t3", "every T3 stands")
+		lanes[1].t3Down = true
+		-- A live T3 covering the walk from the broken lane's spot to the T4: that lane's barracks first.
+		s.liveT3s = { midT3, botT3, { x = 4015, y = 5233, reach = 700 } }
+		T.eq(pair(R.T4WindowRoute(s)), "1/barracks", "the walk is covered: barracks first")
+		-- Two broken lanes: the window's own first, else the nearest.
+		s.liveT3s = { botT3 }
+		lanes[2] = { t3Down = true, spot = { x = midT3.x, y = midT3.y }, dist = 3000 }
+		lanes[1].dist = 500
+		s.lane = 3
+		T.eq(pair(R.T4WindowRoute(s)), "1/broken-lane", "the nearest broken lane")
+		-- Reach: Viper at 4150,3883 stood inside the mid T3's reach + 200; the T4 itself is outside it.
+		T.ok(R.InTowerReach(4150, 3883, { midT3 }, R.T4_ROUTE_MARGIN) ~= nil, "Viper under the mid T3")
+		T.eq(R.InTowerReach(t4.x, t4.y, { midT3 }, R.T4_ROUTE_MARGIN), nil, "the T4 is out of the mid T3's reach")
+		-- The approach 600 from the T4 toward the top T3 spot is clear of the mid T3; the old one toward our fountain is not.
+		local ax, ay = R.PointToward(t4.x, t4.y, topSpot.x, topSpot.y, 600)
+		T.eq(R.InTowerReach(ax, ay, { midT3 }, R.T4_ROUTE_MARGIN), nil, "approach from the top spot: clear")
+		local fx, fy = R.PointToward(t4.x, t4.y, -7000, -6500, 600)
+		T.ok(
+			R.InTowerReach(fx, fy, { midT3 }, R.T4_ROUTE_MARGIN) ~= nil,
+			"approach toward our fountain: under the mid T3"
+		)
+		-- The end: base-first's no (33:18 `fits=false why=short need=24 window=7`), or no broken lane; a raw read does not.
+		T.eq(R.T4WindowEnd({ fits = false, why = "short" }, "broken-lane"), "short", "short ends it")
+		T.eq(R.T4WindowEnd({ fits = false, why = "raw" }, "ok"), nil, "a raw read does not")
+		T.eq(R.T4WindowEnd({ fits = true, why = "fits" }, "ok"), nil, "fits: the window runs")
+		T.eq(R.T4WindowEnd(nil, "live-t3"), "live-t3", "no broken lane")
+		T.eq(R.T4WindowEnd(nil, "ok"), nil, "no base-first in the build")
+		-- The pull-out: deeper than the spot, not there yet, within the pull time.
+		T.ok(R.T4PullOut({ age = 2, toSpot = 1500, toT4 = 300, spotToT4 = 2070 }), "under the T4: pull out")
+		T.ok(not R.T4PullOut({ age = 2, toSpot = 300, toT4 = 1900, spotToT4 = 2070 }), "at the spot")
+		T.ok(not R.T4PullOut({ age = 2, toSpot = 1500, toT4 = 2500, spotToT4 = 2070 }), "not deeper than the spot")
+		T.ok(not R.T4PullOut({ age = 9, toSpot = 1500, toT4 = 300, spotToT4 = 2070 }), "the pull time is over")
+	end
+)
+
+T.test("glyph edge: the slot picks a spot on the lane's arc, it does not turn the arc (cursor review A.1)", function()
+	local R = rules()
+	-- Tower at the origin, our side along +x (the lane axis), edge 970, the bot at the lane exit point.
+	local radius = 970
+	local function angleOf(x, y)
+		return math.atan2(y, x)
+	end
+	for slot = 1, 5 do
+		local x, y = R.GlyphSlotGoal(0, 0, radius, 0, 1, 0, slot, radius, 0)
+		T.ok(x ~= nil, "slot " .. slot .. " has a spot")
+		T.near(math.sqrt(x * x + y * y), radius, 1e-6, "slot " .. slot .. " on the edge")
+		T.near(angleOf(x, y), R.GlyphSlotAngle(slot), 1e-9, "slot " .. slot .. " at its angle off the lane")
+		T.ok(math.abs(angleOf(x, y)) <= R.GLYPH_EDGE_ARC + 1e-9, "slot " .. slot .. " inside the lane's arc")
+		-- The spot is already inside the arc: the edge clamp keeps it, so the side-step starts from it.
+		local ex, ey = R.GlyphEdgePoint(0, 0, x, y, 1, 0, radius, R.GLYPH_EDGE_ARC)
+		T.near(ex, x, 1e-6, "slot " .. slot .. " kept by the edge clamp (x)")
+		T.near(ey, y, 1e-6, "slot " .. slot .. " kept by the edge clamp (y)")
+	end
+	-- The arc around the unturned lane axis: a bot far to one side is clamped at 0.8 rad, never 1.6 (c489a972 turned
+	-- the axis by the slot angle, so slot 5's arc end sat 0.8 + 0.8 rad off the lane, beside the tower).
+	local cx, cy = R.GlyphEdgePoint(0, 0, 0, 970, 1, 0, radius, R.GLYPH_EDGE_ARC)
+	T.near(angleOf(cx, cy), R.GLYPH_EDGE_ARC, 1e-9, "arc end at 0.8 rad off the lane")
+	-- The back exit is straight back along the lane for every slot.
+	local points = R.GlyphExitPoints({ tx = 0, ty = 0, x = 300, y = 0, bx = 1, by = 0, radius = 968, towerHit = true })
+	T.eq(points[1].kind, "back", "tower hit: back first")
+	T.near(points[1].y, 0, 1e-9, "back is on the lane axis")
+	-- Slots 2 and 4 (0.4 rad either side) are further apart than the spread at this edge.
+	local x2, y2 = R.GlyphSlotGoal(0, 0, radius, 0, 1, 0, 2, radius, 0)
+	local x4, y4 = R.GlyphSlotGoal(0, 0, radius, 0, 1, 0, 4, radius, 0)
+	T.ok(math.sqrt((x2 - x4) ^ 2 + (y2 - y4) ^ 2) > R.GLYPH_SPREAD, "slots 2 and 4 spread")
+	-- A walk from one end of the arc to the other dips back into the reach (reach 868: edge 968, chord 1.6 rad comes
+	-- within 968 * cos(0.8) = 674 of the tower): no slot spot then.
+	local fromX, fromY = 968 * math.cos(-0.8), 968 * math.sin(-0.8)
+	T.eq(R.GlyphSlotGoal(0, 0, fromX, fromY, 1, 0, 5, 968, 868 + 50), nil, "walk across the arc: no slot spot")
+	-- A short walk to the neighbouring slot stays out: 0.4 rad chord, 968 * cos(0.2) = 949 from the tower.
+	local nearX = R.GlyphSlotGoal(0, 0, fromX, fromY, 1, 0, 2, 968, 868 + 50)
+	T.ok(nearX ~= nil, "walk to the next slot: a spot")
+	-- The real start: the bot leaves the exit branch at reach + 50 (918, reach 868), on a bearing within the exit arc
+	-- (0, +-0.35). A straight walk to slots 1 and 5 from there cuts into the reach, so the walk goes along the edge in
+	-- steps (GlyphSlotStep): each step stays out past reach + 25, inside the arc, and every slot is reached.
+	local reach = 868
+	for _, start in ipairs({ 0, 0.35, -0.35 }) do
+		for slot = 1, 5 do
+			local x, y = (reach + 55) * math.cos(start), (reach + 55) * math.sin(start)
+			local done, steps = false, 0
+			while not done and steps < 10 do
+				local gx, gy, arrived = R.GlyphSlotStep(0, 0, x, y, 1, 0, slot, reach + 100)
+				done = arrived
+				if not arrived then
+					local label = string.format("start %.2f slot %d step %d", start, slot, steps + 1)
+					T.ok(
+						R.PointToSegment(0, 0, x, y, gx, gy) >= reach + 25,
+						label .. ": the walk stays out of the reach"
+					)
+					T.ok(
+						math.abs(R.GlyphBearing(0, 0, gx, gy, 1, 0)) <= R.GLYPH_EDGE_ARC + 1e-9,
+						label .. ": in the arc"
+					)
+					x, y = gx, gy
+				end
+				steps = steps + 1
+			end
+			T.ok(done, string.format("start %.2f slot %d: reached in %d steps", start, slot, steps))
+			T.near(R.GlyphBearing(0, 0, x, y, 1, 0), R.GlyphSlotAngle(slot), 0.05, "at the slot's angle")
+		end
+	end
+	-- The straight walk from the same start to slot 5 would dip into the reach: the reason for the steps.
+	T.eq(
+		R.GlyphSlotGoal(0, 0, reach + 55, 0, 1, 0, 5, reach + 100, reach + 25),
+		nil,
+		"straight to slot 5: in the reach"
+	)
+end)
+
 T.test("glyph edge: each team slot stands on its own angle (game 092 spread=54)", function()
 	local R = rules()
 	T.near(R.GlyphSlotAngle(1), -0.8, 1e-9, "slot 1")
@@ -1411,6 +1543,13 @@ T.test("gather act: a no-target step-out holds one spot, then blocks (game 106 f
 		"empty at MAX: wave-left (MIN already passed)"
 	)
 	T.eq(R.GATHER_SPOT_MIN, 2.5, "game 108: min hold 2.5s (was 1; 12 of 17 wave-left at <=1.5)")
+	-- Game 111: after wave-left near a tower the block must keep standing (not release into approach thrash).
+	T.ok(R.GatherBlockHold({ attackers = 0, nearTower = true }), "game 111: near a tower during the block: hold")
+	T.ok(R.GatherBlockHold({ attackers = 1, nearTower = false }), "still pressed during the block: hold")
+	T.ok(
+		not R.GatherBlockHold({ attackers = 0, nearTower = false }),
+		"open ground, wave gone: the push's usual step may run"
+	)
 end)
 
 T.test(
@@ -1544,4 +1683,134 @@ T.test("gather act: the step-out block skips no wait under a tower or too hurt (
 	T.ok(not R.GatherSpotBlocks("low"), "too hurt: steps out")
 	T.ok(R.GatherSpotBlocks("no-target"), "no target: blocked")
 	T.ok(R.GatherSpotBlocks("hold"), "a hold: blocked")
+end)
+
+T.test("join blocked by fewer-than-alive: one verdict for the join lift and the cap (#165)", function()
+	local R = rules()
+	-- Game 110 38:44-39:10: 4 alive against 5, mid T3 next, 3 joiners, the bots around 6000 from the Dire Ancient.
+	local inputs = {
+		tier = 3,
+		botToAncient = 6050,
+		frontToAncient = 5400,
+		joiners = 3,
+		alliesNear = 2,
+		enemiesAlive = 5,
+		enemiesNear = 0,
+	}
+	local blocked, group, need = R.JoinBlockedByFewerThanAlive(inputs)
+	T.ok(blocked, "front inside the range: refused even with the bot outside")
+	T.eq(group, 3, "group: the joiners")
+	T.eq(need, 5, "need: the enemies alive")
+	inputs.frontToAncient = 6500
+	T.ok(not R.JoinBlockedByFewerThanAlive(inputs), "bot and front outside the range: joins")
+	inputs.botToAncient = 5900
+	T.ok(R.JoinBlockedByFewerThanAlive(inputs), "bot inside the range: refused")
+	-- The same count the cap uses: LockDesire caps this joiner at 0.4 at that spot.
+	T.eq(
+		select(
+			2,
+			R.LockDesire({
+				base = 0.55,
+				joinCap = 0.7,
+				maxPush = 0.7,
+				alliesNear = 3,
+				enemiesNear = 0,
+				enemiesAlive = 5,
+				tier = 3,
+				nearAncient = true,
+			})
+		),
+		"fewer-than-alive",
+		"the cap agrees"
+	)
+	-- Their Ancient open and us ahead: the enemies seen near count, so the join goes on.
+	inputs.ancientOpen, inputs.ahead = true, true
+	T.ok(not R.JoinBlockedByFewerThanAlive(inputs), "open Ancient + lead: joins")
+	inputs.ancientOpen, inputs.ahead = false, false
+	-- Enough allies near for the cap: joins.
+	inputs.alliesNear = 5
+	T.ok(not R.JoinBlockedByFewerThanAlive(inputs), "5 near: joins")
+	inputs.alliesNear = 2
+	-- T2 next: the joiner's cap does not apply.
+	inputs.tier = 2
+	T.ok(not R.JoinBlockedByFewerThanAlive(inputs), "T2: joins")
+end)
+
+T.test("finish hold: the last hit on a 10 HP tower outweighs an outdamaged drop (game 119 fix V)", function()
+	local R = rules()
+	-- Attacks landing in the window: walk in, wind up, fly, then one every spa.
+	T.eq(R.HitsInWindow(0, 1.5, 0.5, 0.4, 1.4, 0.3), 1, "lands at 1.2s of 1.5s")
+	T.eq(R.HitsInWindow(0, 1.5, 1.3, 0.4, 1.4, 0.3), 0, "still walking in: lands at 2.0s")
+	T.eq(R.HitsInWindow(2, 1.5, 1, 0.3, 0.7, 0), 2, "walks in under the Glyph, hits at 2.3s and 3.0s")
+	-- Game 119 t=2202: Death Prophet, Glyph over, Dire's second T4 at 10 HP:
+	-- `finish-drop why=outdamaged allies=3 enemies=1 dmg5s=732 towerHp=10 hp=0.67 coming=4 nwLead=7815 enemyDmg5s=2748`.
+	-- The log has only the HP ratio: health 1400 is assumed (0.67 of about 2100). Age: held 22s minus the 7s Glyph.
+	local s = {
+		towerAlive = true,
+		allies = 3,
+		enemiesNear = 1,
+		damage5s = 732,
+		towerHp = 10,
+		hp = 0.67,
+		age = 14,
+		enemiesComing = 4,
+		nwLead = 7815,
+		enemyDamage5s = 2748,
+		health = 1400,
+	}
+	T.eq(select(2, R.FinishHold(s)), "outdamaged", "no hit data: dropped as before")
+	s.ourHits, s.glyphLeft = 120, 0
+	local keep, why, overrode = R.FinishHold(s)
+	T.eq(keep, true, "kept")
+	T.eq(why, "last-hit", "one hit kills it")
+	T.eq(overrode, "outdamaged", "the drop it skipped")
+	s.lastHitExpired = true
+	T.eq(select(2, R.FinishHold(s)), "outdamaged", "past its first window: the drop comes back")
+	s.lastHitExpired = nil
+	s.ourHits = 8
+	T.eq(select(2, R.FinishHold(s)), "outdamaged", "our hits fall short of 10 HP")
+	s.ourHits, s.health = 120, 800
+	T.eq(select(2, R.FinishHold(s)), "outdamaged", "2748 * 1.5 / 5 = 824 >= 800: the bot dies first")
+	s.health, s.hp = 1400, 0.25
+	T.eq(select(2, R.FinishHold(s)), "low-hp", "the other drops still apply")
+	-- Game 119 t=2199: Sniper under the Glyph with about 3s left, focused:
+	-- `finish-drop why=outdamaged allies=5 enemies=2 towerHp=10 hp=0.37 coming=3 enemyDmg5s=1624`. Health 850 and the
+	-- tower's 400 on it are assumed.
+	s = {
+		towerAlive = true,
+		glyphed = true,
+		allies = 5,
+		enemiesNear = 2,
+		damage5s = 1252,
+		towerHp = 10,
+		hp = 0.37,
+		age = 11,
+		enemiesComing = 3,
+		nwLead = 7815,
+		enemyDamage5s = 1624,
+		health = 850,
+		focused = true,
+		towerDamage5s = 400,
+		ourHits = 300,
+		glyphLeft = 2.9,
+	}
+	T.eq(select(2, R.FinishHold(s)), "outdamaged", "Glyph 2.9s left: over FINISH_LAST_HIT_GLYPH_LEFT, dropped")
+	-- Game 119 t=2200: Viper, `glyph-wait ... left=2.4`: still over the 2s limit.
+	s.glyphLeft = 2.4
+	T.eq(select(2, R.FinishHold(s)), "outdamaged", "Glyph 2.4s left: dropped")
+	-- With 1.5s left the horizon is 3s: (1624 + 400) * 3 / 5 = 1214 >= 850, Sniper dies first.
+	s.glyphLeft = 1.5
+	T.eq(select(2, R.FinishHold(s)), "outdamaged", "it dies before the tower can be hit")
+	-- With 0.8s left: the focused 2.5s burst (2024 / 2 = 1012) kills 950 HP, the 2.3s horizon (931) does not.
+	s.glyphLeft, s.health = 0.8, 950
+	keep, why, overrode = R.FinishHold(s)
+	T.eq(why, "last-hit", "it outlives the Glyph and the hit: kept under the Glyph")
+	T.eq(overrode, "outdamaged", "the focused drop it skipped")
+	-- A stronger team arriving is skipped the same way; a Glyph-free hold with no drop stays "ok".
+	s.nwLead, s.glyphed = 500, false
+	keep, why, overrode = R.FinishHold(s)
+	T.eq(why, "last-hit", "stronger skipped too")
+	T.eq(overrode, "stronger", "the first drop it skipped")
+	s.enemiesComing, s.focused, s.enemyDamage5s = 0, false, nil
+	T.eq(select(2, R.FinishHold(s)), "ok", "nothing to override")
 end)
