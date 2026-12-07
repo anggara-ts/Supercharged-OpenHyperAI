@@ -1374,8 +1374,10 @@ function Utils.IsUnitWithName(unit, name)
 	local matches = { string.find(unit:GetUnitName(), name) }
 	return matches ~= nil
 end
+-- Not through IsUnitWithName: its { string.find(...) } table is never nil, so it said true for every unit, and the
+-- bear's hand-off pickup in item_purchase_generic.lua ran for Lone Druid too and took his drop back (#341, game 121).
 function Utils.IsBear(unit)
-	return Utils.IsUnitWithName(unit, "lone_druid_bear")
+	return string.find(unit:GetUnitName(), "lone_druid_bear", 1, true) ~= nil
 end
 function Utils.GetOffsetLocationTowardsTargetLocation(fromLocation, towardLocation, distance)
 	local direction = sub(towardLocation, fromLocation):Normalized()

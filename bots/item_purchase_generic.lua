@@ -1699,6 +1699,8 @@ function ItemPurchaseThink()
 			and drop.item:GetName() ~= "item_famango"
 			and drop.item:GetName() ~= "item_great_famango"
 			and drop.item:GetName() ~= "item_greater_famango"
+			-- Lone Druid's hand-off to the bear (#341, game 121: Phase Boots went back to him four times).
+			and not Item.LdHandoff().LeaveForBear(bot, drop, "own-drop")
 			-- Never re-pick wards we just handed to supports (breaks drop↔pickup loops).
 			and drop.item:GetName() ~= "item_ward_observer"
 			and drop.item:GetName() ~= "item_ward_sentry"
