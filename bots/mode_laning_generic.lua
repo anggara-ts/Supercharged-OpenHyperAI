@@ -793,7 +793,9 @@ end
 -- stepped back; the kite lines right after said attack mode). One line per reset, from the laning Think or GetDesire
 -- (which runs in every mode):
 --   hit=    our harass hit went out; steps= laning Thinks that ordered the step back (0: laning was not the mode);
---   moved=  how far the bot is from where it hit; aggro= enemy lane creeps within 500 still on us; mode= active mode.
+--   moved=  how far the bot is from where it hit; aggro= enemy lane creeps within 500 still on us; mode= active mode;
+--   kind= side= goal= walked= (#386): which harass it was, the side of our creep front the bot ended on, where the walk
+--   back went and whether the laning Think walked it (lane_harass_reset.lua).
 FinishHarassReset = function()
 	local reset = bot._harassReset
 	bot._harassReset = nil
@@ -806,9 +808,11 @@ FinishHarassReset = function()
 			aggro = aggro + 1
 		end
 	end
+	local okSide, side =
+		pcall(require(GetScriptDirectory() .. "/lib/systems/lane_harass_reset").Side, bot, reset.lane or botLane)
 	print(
 		string.format(
-			"[SHy-HARASS] t=%.0f %s reset-end target=%s hit=%s steps=%d moved=%d aggro=%d mode=%d hp=%.2f",
+			"[SHy-HARASS] t=%.0f %s reset-end target=%s hit=%s steps=%d moved=%d aggro=%d mode=%d hp=%.2f kind=%s side=%s goal=%s walked=%s",
 			DotaTime(),
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 			Fu.IsValid(reset.target) and (string.gsub(reset.target:GetUnitName(), "npc_dota_hero_", "")) or "-",
@@ -817,7 +821,11 @@ FinishHarassReset = function()
 			reset.from ~= nil and math.floor(Fu.GetLocationToLocationDistance(reset.from, bot:GetLocation())) or -1,
 			aggro,
 			bot:GetActiveMode(),
-			Fu.GetHP(bot)
+			Fu.GetHP(bot),
+			reset.kind or "aggro",
+			okSide and side or "-",
+			reset.goalKind or "-",
+			(reset.steps or 0) > 0 and "yes" or "no"
 		)
 	)
 end
@@ -1345,10 +1353,18 @@ do
 		end
 		-- Offside poke (after LH/deny, before general harass). Stay in attack range.
 		-- Walking closer is what pulls the wave onto her.
+		-- #386: not while a harass reset walks back; a ranged poke from their side of our creep front is one hit and the
+		-- walk back (lane_harass_reset.lua kind=offside), a melee one walks back once it stops (kind=after).
 		do
-			local offside = ConsiderOffsideHarass(nearbyEnemies)
+			local offside = bot._harassReset == nil and ConsiderOffsideHarass(nearbyEnemies) or nil
 			if offside ~= nil and GetUnitToUnitDistance(bot, offside) <= attackRange then
 				AnnounceOffsideHarass(offside)
+				local HarassReset = require(GetScriptDirectory() .. "/lib/systems/lane_harass_reset")
+				HarassReset.Harassed(bot, offside)
+				if attackRange > LaneHarassRules.RANGED_ABOVE then
+					local okNew, reset = pcall(HarassReset.New, bot, offside, "offside", botLane)
+					bot._harassReset = okNew and reset or nil
+				end
 				bot:Action_AttackUnit(offside, true)
 				return
 			end
@@ -1396,14 +1412,39 @@ do
 		do
 			local reset = bot._harassReset
 			if reset ~= nil then
-				if DotaTime() > reset.untilTime or not Fu.IsValidHero(reset.target) then
+				-- Once the hit is out the walk back goes on without the target (#386: it may die or vanish meanwhile).
+				local walking = reset.steps > 0 or bot:GetLastAttackTime() >= reset.at
+				if DotaTime() > reset.untilTime or (not walking and not Fu.IsValidHero(reset.target)) then
 					pcall(FinishHarassReset)
-				elseif bot:GetLastAttackTime() >= reset.at or GameTime() - reset.at > 1 then
+				elseif walking or GameTime() - reset.at > 1 then
 					reset.steps = reset.steps + 1
 					if reset.steps == 1 then
 						reset.hit = bot:GetLastAttackTime() >= reset.at
 					end
-					bot:Action_MoveToLocation(Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 350))
+					-- The walk back to our side of the wave (#386, lane_harass_reset.lua); the old step on an error.
+					local okStep, done = pcall(
+						require(GetScriptDirectory() .. "/lib/systems/lane_harass_reset").Step,
+						bot,
+						reset,
+						LaneStandOff()
+					)
+					if not okStep then
+						if not bot._harassResetErr then
+							bot._harassResetErr = true
+							pcall(
+								print,
+								string.format(
+									"[SHy-HARASS] t=%.0f %s reset-error error=%s",
+									DotaTime(),
+									botName,
+									tostring(done)
+								)
+							)
+						end
+						bot:Action_MoveToLocation(Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 350))
+					elseif done then
+						pcall(FinishHarassReset)
+					end
 					return
 				else
 					-- The reset's hit, re-ordered every think for up to 2.5s: dropped once it would be under a deep
@@ -1514,15 +1555,44 @@ do
 							untilTime = DotaTime() + 2.5,
 							from = bot:GetLocation(),
 							steps = 0,
+							kind = "aggro",
+							lane = botLane,
 						}
 						bot._harassResetNextAt = DotaTime() + 6
 					end
 				end
 				LogHarass(inRange, target, why, fresh, hitting, noReset)
 				if target ~= nil then
+					-- #386: a ranged plain harass from their side of our creep front is one hit and the walk back
+					-- (lane_harass_reset.lua kind=plain); a melee one walks back once it stops (kind=after, below).
+					if why == nil then
+						local HarassReset = require(GetScriptDirectory() .. "/lib/systems/lane_harass_reset")
+						HarassReset.Harassed(bot, target)
+						if attackRange > LaneHarassRules.RANGED_ABOVE and bot._harassReset == nil then
+							local okNew, reset = pcall(HarassReset.New, bot, target, "plain", botLane)
+							bot._harassReset = okNew and reset or nil
+						end
+					end
 					bot:Action_AttackUnit(target, true)
 					return
 				end
+			end
+		end
+		-- A harass that just stopped with the bot on their side of our creep front: walk back now (#386 kind=after).
+		if bot._harassLast ~= nil and bot._harassReset == nil then
+			local okAfter, reset =
+				pcall(require(GetScriptDirectory() .. "/lib/systems/lane_harass_reset").After, bot, botLane)
+			if okAfter and reset ~= nil then
+				bot._harassReset = reset
+				reset.steps = 1
+				reset.hit = true
+				pcall(
+					require(GetScriptDirectory() .. "/lib/systems/lane_harass_reset").Step,
+					bot,
+					reset,
+					LaneStandOff()
+				)
+				return
 			end
 		end
 		-- Harassed with no last hit to take and no trade above: step out of the harasser's attack
