@@ -400,16 +400,22 @@ end
 -- clock moves). A human's push order (why=ping) is not gated. Lines: advantage-skip (above), and once per window
 -- [SHy-PUSH] advantage-hg-go target= window= left= eta= need= alive= avgHp= minHp= far=.
 function Push.DeadHgWindowCheck(adv)
-	if adv.desire == nil or adv.deadHgPass or not PushRules.IsDeadWindow(adv.why) then
+	if adv.desire == nil or adv.deadHgPass then
 		return
 	end
 	local target = adv.laneTarget
+	-- A target taken while the window was not a dead one (a wipe, the Aegis) keeps going when its why turns dead2 /
+	-- dead3 (a respawn after a wipe, two kills in an Aegis push): only a fresh dead window or its re-pick is gated.
+	if not PushRules.IsDeadWindow(adv.why) then
+		adv.deadHgChecked = target
+		return
+	end
 	if not Push.IsBuildingStanding(target) or adv.deadHgChecked == target then
 		return
 	end
 	adv.deadHgChecked = target
 	local group = Push.DeadHgGroup()
-	local go, gateWhy, eta = Push.DeadHgTarget(group, target, adv.why, adv.minLeft)
+	local go, gateWhy, eta = Push.DeadHgTarget(group, target, adv.why, adv.deadHgLeft)
 	if go then
 		if gateWhy == "ready" then
 			adv.deadHgPass = true
@@ -421,7 +427,7 @@ function Push.DeadHgWindowCheck(adv)
 					GetTeam() == TEAM_DIRE and "dire" or "radiant",
 					(string.gsub(target:GetUnitName(), "npc_dota_", "")),
 					tostring(adv.why),
-					adv.minLeft ~= nil and string.format("%.0f", adv.minLeft) or "-",
+					adv.deadHgLeft ~= nil and string.format("%.0f", adv.deadHgLeft) or "-",
 					eta,
 					eta + PushRules.DEAD_HG_TOWER_TIME,
 					group.alive,
@@ -433,10 +439,10 @@ function Push.DeadHgWindowCheck(adv)
 		end
 		return
 	end
-	local lanes = Push.DeadHgLanes(group, adv.why, adv.minLeft, target)
+	local lanes = Push.DeadHgLanes(group, adv.why, adv.deadHgLeft, target)
 	local pick = PushRules.DeadWindowLane(lanes)
 	local to = pick ~= nil and lanes[pick].target or nil
-	Push.LogDeadHgSkip(gateWhy, target, to, pick or adv.lane, adv.why, adv.minLeft, eta, group)
+	Push.LogDeadHgSkip(gateWhy, target, to, pick or adv.lane, adv.why, adv.deadHgLeft, eta, group)
 	if pick == nil then
 		adv.deadHgEnd = gateWhy
 		return
@@ -449,7 +455,7 @@ function Push.DeadHgRefuses(adv, target)
 	if adv == nil or adv.deadHgPass or not PushRules.IsDeadWindow(adv.why) or not Push.IsBuildingStanding(target) then
 		return false
 	end
-	local go = Push.DeadHgTarget(Push.DeadHgGroup(), target, adv.why, adv.minLeft)
+	local go = Push.DeadHgTarget(Push.DeadHgGroup(), target, adv.why, adv.deadHgLeft)
 	return not go
 end
 local function ReadAdvantage(gameState, bot)
@@ -497,8 +503,10 @@ local function ReadAdvantage(gameState, bot)
 	else
 		advantage.aegisHgHeld, advantage.aegisHgPass = nil, nil
 	end
-	-- A dead2 / dead3 window up their high ground needs a ready team and the time (Push.DeadHgRead, game 122 fix).
-	desire, why = Push.DeadHgRead(advantage, desire, why, minLeft)
+	-- A dead2 / dead3 window up their high ground needs a ready team and the time (Push.DeadHgRead, game 122 fix): the
+	-- time while 2+ of theirs stay dead (KillWindow.NthLongestLeft), not the first respawn.
+	advantage.deadHgLeft = KillWindow.NthLongestLeft(2)
+	desire, why = Push.DeadHgRead(advantage, desire, why, advantage.deadHgLeft)
 	if desire ~= nil then
 		advantage.keeping = nil
 	elseif advantage.desire ~= nil and why ~= "aegis-hg" and not Push.IsDeadHgSkip(why) then

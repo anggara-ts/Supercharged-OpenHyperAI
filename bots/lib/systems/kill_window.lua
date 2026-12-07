@@ -369,6 +369,29 @@ function KillWindow.DeadCounts()
 	end
 	return dead, deadLong, minLeft, table.concat(names, ",")
 end
+-- Seconds until fewer than `n` enemies are dead (the n-th longest respawn left, counting those with more than 5s left
+-- as DeadCounts does), or nil when fewer than `n` are dead. A dead window's time (push.lua Push.DeadHgRead, game 122
+-- fix): with 7 / 40 / 40s left the team is still two up for 40s, not 7.
+function KillWindow.NthLongestLeft(n)
+	local now = Now()
+	local enemyTeam = GetOpposingTeam()
+	local rests = {}
+	for _, slot in pairs(enemies) do
+		if slot.team == enemyTeam and not slot.alive and slot.deathAt ~= nil then
+			local rest = slot.deathAt + (slot.respawnFor or DEFAULT_RESPAWN) - now
+			if rest > 5 then
+				rests[#rests + 1] = rest
+			end
+		end
+	end
+	if #rests < n then
+		return nil
+	end
+	table.sort(rests, function(a, b)
+		return a > b
+	end)
+	return rests[n]
+end
 
 -- Seconds until the first dead enemy respawns, or nil when none is dead.
 -- Dead enemies that will be back within `seconds` (respawn timer only).

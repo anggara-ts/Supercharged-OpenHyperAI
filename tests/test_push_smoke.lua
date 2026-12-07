@@ -374,11 +374,48 @@ T.test("push: a dead2 window stays off their high ground with a hurt team (#12, 
 	T.stub.time = 1510
 	desire, why = Push.DeadHgRead(advantage, 0.8, "dead2", 22)
 	T.eq(desire, 0.8, "ready: the window opens")
-	advantage.desire, advantage.why, advantage.minLeft, advantage.lane, advantage.laneTarget = 0.8, "dead2", 21, 2, t4
+	advantage.desire, advantage.why, advantage.deadHgLeft, advantage.lane, advantage.laneTarget =
+		0.8, "dead2", 21, 2, t4
 	ok, err = pcall(function()
 		Push.DeadHgWindowCheck(advantage)
 	end)
 	T.ok(ok, tostring(err))
 	T.ok(advantage.deadHgPass, "the pass is kept for the window")
 	T.ok(printed("advantage-hg-go target=badguys_tower4 window=dead2 left=21"), "advantage-hg-go line")
+end)
+
+T.test("push: a wipe window's target keeps going when its why turns dead3 (#12, game 122 fix)", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich" })
+	T.stub.time = 1800
+	local KillWindow = require(GetScriptDirectory() .. "/lib/systems/kill_window")
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local enemy = GetOpposingTeam()
+	local t4 =
+		T.stub.newUnit({ name = "npc_dota_badguys_tower4", team = enemy, hero = false, loc = Vector(5300, 4800, 0) })
+	T.stub.towers[enemy][TOWER_BASE_1] = t4
+	local ourTeam = T.stub.teams[GetTeam()]
+	for i = 1, #ourTeam do
+		ourTeam[i]._loc = Vector(4300, 3800, 0)
+	end
+	ourTeam[1]._hp = ourTeam[1]._maxHp * 0.27
+	-- The wipe window took the T4; then the first enemy respawned and the why turned dead3 with a short clock.
+	local adv = { desire = 0.9, why = "wipe", at = DotaTime(), lane = 2, laneTarget = t4 }
+	Push.DeadHgWindowCheck(adv)
+	adv.why, adv.deadHgLeft = "dead3", 4
+	T.stub.time = 1801
+	Push.DeadHgWindowCheck(adv)
+	T.eq(adv.laneTarget, t4, "the T4 stays the target")
+	T.eq(adv.deadHgEnd, nil, "no end asked")
+	-- The window's time: the 2nd longest respawn left of the dead enemies.
+	KillWindow.Tick()
+	local enemyTeam = T.stub.teams[enemy]
+	for i = 1, 3 do
+		enemyTeam[i]._level = 20
+		enemyTeam[i]._alive = false
+	end
+	T.stub.time = 1802
+	KillWindow.Tick()
+	local left = KillWindow.NthLongestLeft(2)
+	T.ok(type(left) == "number" and left > 5, "two dead: a time")
+	T.eq(KillWindow.NthLongestLeft(4), nil, "three dead: no 4th")
 end)

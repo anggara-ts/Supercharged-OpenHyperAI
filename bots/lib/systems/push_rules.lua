@@ -109,7 +109,7 @@ end
 --   s.avgHp        their average HP ratio; s.minHp the lowest one
 --   s.far          how many of them stand more than AEGIS_HG_GROUP from the group's centre
 --   s.eta          the group's walk to the target (PushRules.GroupEta), seconds
---   s.respawnLeft  seconds until the first dead enemy respawns (nil: unknown, not checked)
+--   s.respawnLeft  seconds while 2+ of theirs stay dead (push.lua: KillWindow.NthLongestLeft(2); nil: not checked)
 -- Returns go, why: true "not-dead" | "outer" | "ready"; false "hg-not-ready" (average under DEAD_HG_AVG_HP, anyone
 -- under DEAD_HG_MIN_HP, or not grouped) | "short-window" (respawnLeft < eta + DEAD_HG_TOWER_TIME). The 0.5 average is
 -- the Aegis gate's 50%; 0.3, the 10s of tower time and the grouping are choices (the plan's numbers), not game data.
