@@ -26,8 +26,35 @@ local function shortName(unit)
 	return (string.gsub(unit:GetUnitName(), "npc_dota_hero_", ""))
 end
 
+-- The walk modes' names (WalkHitRules.MODES) from the BOT_MODE_* constants, listed by hand: RoamStats.ModeName scans
+-- _G, which misses constants a stub serves through a metatable. Any other mode: RoamStats.ModeName (for the logs).
+local WALK_MODE_NAMES = nil
 local function modeName(bot)
-	return RoamStats.ModeName(bot:GetActiveMode())
+	if WALK_MODE_NAMES == nil then
+		WALK_MODE_NAMES = {}
+		for _, pair in ipairs({
+			{ BOT_MODE_RUNE, "rune" },
+			{ BOT_MODE_WISDOM_SHRINE, "wisdom_shrine" },
+			{ BOT_MODE_LOTUS_POOL, "lotus_pool" },
+			{ BOT_MODE_WARD, "ward" },
+			{ BOT_MODE_ASSEMBLE, "assemble" },
+			{ BOT_MODE_SECRET_SHOP, "secret_shop" },
+			{ BOT_MODE_FARM, "farm" },
+			{ BOT_MODE_TEAM_ROAM, "team_roam" },
+			{ BOT_MODE_DEFEND_TOWER_TOP, "defend_tower_top" },
+			{ BOT_MODE_DEFEND_TOWER_MID, "defend_tower_mid" },
+			{ BOT_MODE_DEFEND_TOWER_BOT, "defend_tower_bot" },
+			{ BOT_MODE_PUSH_TOWER_TOP, "push_tower_top" },
+			{ BOT_MODE_PUSH_TOWER_MID, "push_tower_mid" },
+			{ BOT_MODE_PUSH_TOWER_BOT, "push_tower_bot" },
+		}) do
+			if pair[1] ~= nil then
+				WALK_MODE_NAMES[pair[1]] = pair[2]
+			end
+		end
+	end
+	local mode = bot:GetActiveMode()
+	return WALK_MODE_NAMES[mode] or RoamStats.ModeName(mode)
 end
 
 local function stats(bot)
