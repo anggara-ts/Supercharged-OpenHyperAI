@@ -5,15 +5,16 @@
 -- pad) before the hits, and holds there until our wave is back with theirs. Inside our tower's reach it stops (the tower
 -- takes the wave) and the wait spot keeps it there (X.TowerHold). Not while the bot took the aggro on purpose
 -- (harass-and-reset, aggro pull), while its own last-hit swing goes out, or while the last creep of ours is its deny
--- pick. The API side only; the rules are in lane_no_wave_rules.lua (tests/test_lane_no_wave_rules.lua).
+-- pick. Not with no visible enemy hero near: the free wave (lane_free_wave.lua) hits that wave instead. The API side only; the rules are in lane_no_wave_rules.lua (tests/test_lane_no_wave_rules.lua).
 -- [SHy-LANE] t= <hero> no-wave-back wave=none|dying ours= lastHp= enemies= dist= to= hp=      once per back-off start
 --   (ours: our creeps with their wave, lastHp: the last one's HP or -1, enemies: their creeps near, dist: the nearest
 --   one, to: the step's direction or hold); a start within 3 s of the last printed one is quiet, and so is its end
--- [SHy-LANE] t= <hero> no-wave-end why=wave-back|tower|no-enemy secs= hits= lost= hp=          once per back-off end
+-- [SHy-LANE] t= <hero> no-wave-end why=wave-back|tower|no-enemy|free secs= hits= lost= hp=          once per back-off end
 --   (hits: creep hits taken while backing, counted as HP drops seen with a creep hit in the last 0.5 s and none from a
 --   hero or tower, so two hits between thinks count once; lost: share of max HP lost that way)
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rules")
+local LastHitTiming = require(GetScriptDirectory() .. "/lib/systems/last_hit_timing")
 local LaneTowerRules = require(GetScriptDirectory() .. "/lib/systems/lane_tower_rules")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/lane_no_wave_rules")
 
@@ -168,7 +169,14 @@ function X.Think(bot, ctx)
 				end
 			end
 		end
-		s.underTower = underOurTower(bot)
+		-- A visible enemy hero near (the free wave hits an unguarded wave); our towers only once the wave is gone.
+		for _, enemyHero in ipairs(bot:GetNearbyHeroes(HAZARD_RADIUS, true, BOT_MODE_NONE) or {}) do
+			if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) then
+				s.guarded = true
+				break
+			end
+		end
+		s.underTower = s.guarded and Rules.WaveGone(s.ours, enemyHit) and underOurTower(bot)
 		s.deliberate = bot._harassReset ~= nil or (bot._aggroBackUntil ~= nil and now < bot._aggroBackUntil)
 		local timing = bot._lhTiming
 		s.swingOut = bot._lhOwn ~= nil
@@ -253,9 +261,11 @@ function X.Think(bot, ctx)
 	-- back orders the move every think (the enemy wave marches).
 	if result.act == "back" then
 		record.stopped = false
+		LastHitTiming.Clear(bot)
 		bot:Action_MoveToLocation(spot)
 	elseif not record.stopped then
 		record.stopped = true
+		LastHitTiming.Clear(bot)
 		bot:Action_MoveToLocation(spot)
 	end
 	return true

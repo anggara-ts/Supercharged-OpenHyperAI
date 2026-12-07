@@ -14,6 +14,7 @@ local function state(extra)
 		ours = {},
 		enemyHit = 21,
 		active = false,
+		guarded = true,
 		underTower = false,
 		deliberate = false,
 		swingOut = false,
@@ -98,6 +99,16 @@ T.test("no wave: starts within 900, holds within 1500, ends when no enemy creep 
 	r = R.Decide(state({ enemies = {} }))
 	T.eq(r.why, "no-enemy")
 	T.eq(r.gone, false)
+end)
+
+T.test("no wave: no enemy hero near: no back-off, the free wave hits that wave (a melee laner must walk in)", function()
+	local R = rules()
+	local r = R.Decide(state({ guarded = false }))
+	T.eq(r.act, nil)
+	T.eq(r.why, "free")
+	T.eq(r.gone, false, "no tower hold either")
+	r = R.Decide(state({ guarded = false, active = true }))
+	T.eq(r.why, "free", "ends a running back-off")
 end)
 
 T.test("no wave: our wave back with theirs ends a running back-off", function()

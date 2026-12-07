@@ -14,13 +14,17 @@ StillRules.ARRIVE = 100
 StillRules.SPOT_SHIFT = 150
 StillRules.PUSHED = 150
 
--- s: { meld (the bot has modifier_templar_assassin_meld), holding (it stands still at a held spot), shift (held spot to
--- the new spot), moved (the bot to where it stopped), toDest (the bot to where its last move was going, or to the spot)
--- }. Returns act ("still" | "move" | "meld": no order, Meld keeps her invisible only while still) and why for a move
--- ("shift" | "pushed" | "walk").
+-- s: { meld (the bot has modifier_templar_assassin_meld), attacking (its current order is an attack another laning rule
+-- gave, e.g. a harass hit: the old wait move replaced it within 0.9 s, so does this one), holding (it stands still at a
+-- held spot), shift (held spot to the new spot), moved (the bot to where it stopped), toDest (the bot to where its last
+-- move was going, or to the spot) }. Returns act ("still" | "move" | "meld": no order, Meld keeps her invisible only
+-- while still) and why for a move ("attack" | "shift" | "pushed" | "walk").
 function StillRules.Decide(s)
 	if s.meld then
 		return "meld"
+	end
+	if s.attacking then
+		return "move", "attack"
 	end
 	if s.holding then
 		if (s.shift or 0) > StillRules.SPOT_SHIFT then

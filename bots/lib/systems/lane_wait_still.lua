@@ -5,7 +5,7 @@
 -- order until the spot moves more than 150 or the bot is pushed 150 off. While Templar Assassin is melded these two give
 -- no move at all (her last hit, a creep-aggro step, the no-wave back-off and retreat still move her). The API side only;
 -- the rules are in lane_wait_still_rules.lua (tests/test_lane_wait_still_rules.lua).
--- [SHy-LANE] t= <hero> wait-still secs= kind=wait|prep why=shift|pushed|left hp= enemy=
+-- [SHy-LANE] t= <hero> wait-still secs= kind=wait|prep why=attack|shift|pushed|left hp= enemy=
 --   when a still wait of 1 s or more ends, at most every 5 s per bot (why=left: another laning rule gave an order, or the
 --   bot left laning; enemy: the nearest visible enemy hero's distance then, -1: none)
 -- [SHy-LANE] t= <hero> meld-hold kind= hp=      once per Meld: the wait / lh-prep move held so Meld stays on
@@ -79,8 +79,10 @@ function X.Wait(bot, spot, kind, offset, direct)
 	if last ~= nil and distance(last.spot, spot) <= Rules.SPOT_SHIFT then
 		toDest = distance(botLoc, last.dest)
 	end
+	local action = bot:GetCurrentActionType()
 	local act, why = Rules.Decide({
 		meld = meld,
+		attacking = action == BOT_ACTION_TYPE_ATTACK or action == BOT_ACTION_TYPE_ATTACKMOVE,
 		holding = still ~= nil,
 		shift = still ~= nil and distance(still.spot, spot) or 0,
 		moved = still ~= nil and distance(botLoc, still.at) or 0,

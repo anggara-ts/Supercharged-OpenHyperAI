@@ -1692,13 +1692,17 @@ do
 		-- Stand still once there (#386 item 3: Inner Peace, Meld); a new move only when the spot moves or the bot is
 		-- pushed off it. lane_wait_still.lua; [SHy-LANE] wait-still / meld-hold.
 		if DotaTime() >= nextMoveTime then
-			require(GetScriptDirectory() .. "/lib/systems/lane_wait_still").Wait(
+			local okStill = pcall(
+				require(GetScriptDirectory() .. "/lib/systems/lane_wait_still").Wait,
 				bot,
 				waitLocation,
 				"wait",
 				RandomVector(100),
 				false
 			)
+			if not okStill then
+				bot:Action_MoveToLocation(waitLocation + RandomVector(100))
+			end
 			nextMoveTime = DotaTime() + RandomFloat(0.3, 0.9)
 		end
 	end

@@ -27,6 +27,14 @@ T.test("wait still: while still, a new move only when the spot moved 150+ or the
 	T.eq(why, "pushed")
 end)
 
+T.test("wait still: a leftover attack order (harass hit) is replaced by the wait move, as before", function()
+	local R = rules()
+	local act, why = R.Decide({ attacking = true, holding = true, shift = 0, moved = 0 })
+	T.eq(act, "move")
+	T.eq(why, "attack")
+	T.eq(R.Decide({ attacking = true, meld = true }), "meld", "a melded attack is her Meld strike: left alone")
+end)
+
 T.test("wait still: a melded Templar Assassin gets no wait move at all", function()
 	local R = rules()
 	T.eq(R.Decide({ meld = true, holding = false, toDest = 900 }), "meld")

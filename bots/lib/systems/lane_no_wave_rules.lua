@@ -47,6 +47,7 @@ end
 --   ours        { hp } for each of our lane creeps within OURS_RADIUS of one of those enemy creeps
 --   enemyHit    the strongest enemy creep's attack damage
 --   active      the bot is already backing off (wider radius)
+--   guarded     a visible enemy hero is near the bot (without one the free wave hits the creeps instead)
 --   underTower  the bot is inside one of our towers' reach (the tower takes the wave)
 --   deliberate  the bot took creep aggro on purpose (harass-and-reset, aggro pull): it steps back on its own
 --   swingOut    its own last-hit swing is going out (a wind-up or a decided release), or team roam's overlay owns a hit
@@ -55,7 +56,8 @@ end
 -- Returns { act, why, gone, near, lastHp, nearest }:
 --   act   "back" (walk out of the creeps' acquisition range toward our tower), "hold" (already out: stay), "pause"
 --         (another rule has this think; a running back-off goes on after it), or nil (not now; why= ends a running one)
---   why   nil act: "no-enemy" (no enemy creep near), "wave-back" (our wave is with theirs), "tower" (under our tower);
+--   why   nil act: "no-enemy" (no enemy creep near), "wave-back" (our wave is with theirs), "free" (no enemy hero
+--         near: the free wave), "tower" (under our tower);
 --         "pause": "busy" | "swing" | "deny"
 --   gone  our wave is gone and enemy creeps are near (the wait spot under our tower holds then too)
 --   near  enemy creeps counted, nearest: the nearest one's distance (nil: none)
@@ -87,6 +89,13 @@ function NoWaveRules.Decide(s)
 		return result
 	end
 	result.gone = true
+	-- No enemy hero near to punish: the free wave (lane_free_wave.lua) hits these creeps, and a melee laner has to walk
+	-- into their acquisition range to reach them, so no back-off.
+	if not s.guarded then
+		result.gone = false
+		result.why = "free"
+		return result
+	end
 	if s.underTower then
 		result.why = "tower"
 		return result
