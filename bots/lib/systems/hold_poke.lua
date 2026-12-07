@@ -24,6 +24,8 @@ local HoldPoke = {}
 HoldPoke.SCAN_SECONDS = 0.2
 HoldPoke.SKIP_LOG_SECONDS = 5
 HoldPoke.RESULT_SECONDS = 2
+-- A channelled poke that has not begun channelling this long after the order (turn + cast point) never will.
+HoldPoke.CHANNEL_START_SECONDS = 1.5
 -- Our towers this close to the bot are checked (700 behind a tower plus the tower's zone fits).
 HoldPoke.TOWER_SEARCH = 1600
 
@@ -254,12 +256,19 @@ function HoldPoke.Watch(bot)
 	if not HoldPoke.BotSpells(bot) then
 		return false
 	end
-	CheckResult(bot, DotaTime())
-	if bot._pokeChannel ~= nil then
+	local now = DotaTime()
+	CheckResult(bot, now)
+	local channel = bot._pokeChannel
+	if channel ~= nil then
 		if bot:IsAlive() and bot:IsChanneling() then
+			channel.started = true
 			return CheckChannel(bot)
 		end
-		bot._pokeChannel = nil
+		-- Not channelling: the channel ended, or it has not begun yet (the bot still turns or is in the cast point;
+		-- dropping the record then would leave the channel with no release at all).
+		if channel.started or not bot:IsAlive() or now > channel.t + HoldPoke.CHANNEL_START_SECONDS then
+			bot._pokeChannel = nil
+		end
 	end
 	return false
 end
@@ -366,7 +375,7 @@ function HoldPoke.Think(bot)
 	bot:Action_UseAbilityOnLocation(pick.ability, aimLoc)
 	bot._pokeLast[pick.name] = { t = now, x = pick.aim.x, y = pick.aim.y }
 	if pick.spell.channel then
-		bot._pokeChannel = { name = pick.name, release = pick.spell.release }
+		bot._pokeChannel = { name = pick.name, release = pick.spell.release, t = now, started = false }
 	end
 	local towerDist = Rules.Dist(botLoc, towerLoc)
 	local heroes = {}
