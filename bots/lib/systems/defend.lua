@@ -2526,6 +2526,26 @@ local function CreepScore(creep)
 end
 -- A lone TP into 3+ enemy heroes waits until 2 allies are there or teleporting there (game 037: Kez, Meepo, Night Stalker
 -- and Hoodwink TP'd into the bottom siege one after another). Holds the TP rule through bot._noTpUntil.
+-- Live game 122 (14:51-15:22): four Dire bots held for each other (`defend-tp hold ... allies=0` each) and walked 7400 to
+-- the bottom T2, which fell. So a held bot that could TP now notes itself in tpGroupNotes (the team's script state,
+-- keyed by team as well), and bots noted for the same spot count as coming: with 2 others (there, teleporting or noted,
+-- each player once; DefendLaneRules.DefendTpGroup) they all go in the same think window. A released bot keeps noting
+-- until it TPs, so the others don't drop back to a hold. bot._defendTpGroupUntil / _defendTpGroupSpot let the TP rule's
+-- own lone-into check (ability_item_usage_generic.lua TpHoldReason) pass for that spot.
+-- [SHy-TP] defend-tp hold ... noted= (every 5s while held), defend-tp group n= (on each release).
+local tpGroupNotes = {}
+local function DefendTpCanGo(bot, lane, now)
+	if bot:IsChanneling() or bot:IsUsingAbility() or bot:HasModifier("modifier_teleporting") then
+		return false
+	end
+	-- The TP rule refuses a second defend TP to the same lane within 20s (DefendLaneRules.DefendTpBlock "recent").
+	if DefendLaneRules.DefendTpBlock(now, bot._defendTpLane, bot._defendTpAt, lane, false, 0, 0) ~= nil then
+		return false
+	end
+	return Fu.CanCastAbility(Fu.Utils.GetItemFromFullInventory(bot, "item_tpscroll"))
+		or Fu.CanCastAbility(Fu.GetItem2(bot, "item_travel_boots"))
+		or Fu.CanCastAbility(Fu.GetItem2(bot, "item_travel_boots_2"))
+end
 local function DefendTpHold(bot, lane, spot)
 	if spot == nil or GetUnitToLocationDistance(bot, spot) <= 4000 then
 		return
@@ -2534,29 +2554,69 @@ local function DefendTpHold(bot, lane, spot)
 	if enemiesThere < 3 then
 		return
 	end
-	local alliesThere = #Fu.Utils.GetAllyIdsInTpToLocation(spot, 2500)
+	local now = DotaTime()
+	local selfId = bot:GetPlayerID()
+	local team = GetTeam()
+	tpGroupNotes[team] = tpGroupNotes[team] or {}
+	local notes = tpGroupNotes[team]
+	-- No note when it can't TP now; an old note runs out after TP_GROUP_WINDOW (not cleared here: the Spirit Bear shares
+	-- Lone Druid's player ID).
+	if DefendTpCanGo(bot, lane, now) then
+		notes[selfId] = { x = spot.x, y = spot.y, at = now }
+	end
+	local thereIds = {}
 	for _, ally in ipairs(Fu.GetAlliesNearLoc(spot, 2000)) do
-		if ally ~= bot then
-			alliesThere = alliesThere + 1
+		if ally ~= bot and not ally:IsIllusion() then
+			thereIds[#thereIds + 1] = ally:GetPlayerID()
 		end
 	end
-	if alliesThere >= 2 then
+	local release, why, others, noted =
+		DefendLaneRules.DefendTpGroup(notes, selfId, spot, now, thereIds, Fu.Utils.GetAllyIdsInTpToLocation(spot, 2500))
+	if release then
+		-- Lift this rule's own hold from the last think at once (a hero script's longer hold stays).
+		if bot._defendTpHoldUntil ~= nil and bot._noTpUntil == bot._defendTpHoldUntil then
+			bot._noTpUntil = now
+		end
+		bot._defendTpHoldUntil = nil
+		if why == "group" then
+			local wasHeld = (bot._defendTpGroupUntil or -999) < now
+			bot._defendTpGroupUntil, bot._defendTpGroupSpot = now + 1, spot
+			if wasHeld or now >= (bot._defendTpGroupLogAt or -999) then
+				bot._defendTpGroupLogAt = now + 5
+				pcall(
+					print,
+					string.format(
+						"[SHy-TP] t=%.0f %s defend-tp group n=%d lane=%s enemies=%d noted=%d to=%.0f,%.0f",
+						now,
+						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+						others + 1,
+						tostring(laneNames[lane]),
+						enemiesThere,
+						noted,
+						spot.x,
+						spot.y
+					)
+				)
+			end
+		end
 		return
 	end
-	bot._noTpUntil = math.max(bot._noTpUntil or -999, DotaTime() + 1)
-	if DotaTime() >= (bot._defendTpHoldLogAt or -999) then
-		bot._defendTpHoldLogAt = DotaTime() + 5
+	bot._noTpUntil = math.max(bot._noTpUntil or -999, now + 1)
+	bot._defendTpHoldUntil = now + 1
+	if now >= (bot._defendTpHoldLogAt or -999) then
+		bot._defendTpHoldLogAt = now + 5
 		pcall(
 			print,
 			string.format(
-				"[SHy-TP] t=%.0f %s defend-tp hold lane=%s enemies=%d allies=%d to=%.0f,%.0f",
-				DotaTime(),
+				"[SHy-TP] t=%.0f %s defend-tp hold lane=%s enemies=%d allies=%d to=%.0f,%.0f noted=%d",
+				now,
 				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 				tostring(laneNames[lane]),
 				enemiesThere,
-				alliesThere,
+				others - noted,
 				spot.x,
-				spot.y
+				spot.y,
+				noted
 			)
 		)
 	end

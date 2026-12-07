@@ -8015,7 +8015,12 @@ local function TpHoldReason(target)
 		local ancientDying = ancient ~= nil
 			and Fu.GetHP(ancient) < 0.4
 			and Fu.GetLocationToLocationDistance(target, ancient:GetLocation()) <= 2500
-		if allies < 2 and not ancientDying then
+		-- Live game 122: a group defend TP (defend.lua DefendTpHold, `defend-tp group`) goes in together; only its
+		-- own spot (the tower; this target is the enemy lane front at it), and only while defend.lua keeps it fresh.
+		local groupTp = (bot._defendTpGroupUntil or -999) >= now
+			and bot._defendTpGroupSpot ~= nil
+			and Fu.GetLocationToLocationDistance(target, bot._defendTpGroupSpot) <= 3000
+		if allies < 2 and not ancientDying and not groupTp then
 			return "lone-into-" .. enemies, enemies, allies
 		end
 	end
