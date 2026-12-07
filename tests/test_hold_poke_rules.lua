@@ -257,19 +257,26 @@ T.test("result: a channelled Illuminate is read after the channel and the wave (
 	T.eq(R.TravelSeconds(nil, 900), 0, "no travel")
 end)
 
-T.test("stepIn: measured only while the bot holds (game 121: retreat, Roshan and attack moves counted)", function()
+T.test("stepIn: only the poke's own order is measured (game 121: later mode moves were counted)", function()
 	local R = rules()
-	local DEFEND_MID, DEFEND_BOT, RETREAT, LANING = 5, 6, 2, 1
+	-- The order runs while the bot turns, is in the cast point or channels; then its mode moves it again.
+	T.eq(R.PokeOrderDone(10.03, 10, false), false, "the frame after the order: not yet")
+	T.eq(R.PokeOrderDone(10.4, 10, true), false, "still in the cast point")
+	T.eq(R.PokeOrderDone(10.4, 10, false), true, "the spell is out")
+	local DEFEND_MID, DEFEND_BOT, ATTACK, LANING = 12, 13, 2, 1
 	T.eq(R.LeftHold(DEFEND_MID, DEFEND_MID, true), false, "same defend mode")
 	T.eq(R.LeftHold(DEFEND_MID, DEFEND_BOT, true), false, "another defend mode still holds")
-	T.eq(R.LeftHold(DEFEND_MID, RETREAT, false), true, "retreat left the hold")
+	T.eq(R.LeftHold(DEFEND_MID, ATTACK, false), true, "attack left the hold")
 	T.eq(R.LeftHold(LANING, LANING, false), false, "cast at a hit tower from laning, still laning")
-	T.eq(R.LeftHold(LANING, RETREAT, false), true, "laning to retreat")
-	local step, why = R.StepIn(746, 630, false, false)
-	T.eq(step, 116, "held: the step counts")
+	T.eq(R.LeftHold(LANING, ATTACK, false), true, "laning to attack")
+	-- Sniper t=1385 (towerDist 1535): his aim was inside the cast range; the 281 he walked came from his defend hold.
+	local step, why = R.StepIn(1535, 1535, false, false)
+	T.eq(step, 0, "held: the order did not walk")
 	T.eq(why, "hold", "held: why")
+	step = R.StepIn(1535, 1255, false, false)
+	T.eq(step, 280, "an order that walked 280 toward the tower counts")
 	step, why = R.StepIn(746, 630, true, false)
-	T.eq(step, -1, "Dark Willow t=1104: retreat after the cast, not measured")
+	T.eq(step, -1, "left the hold during the order: not measured")
 	T.eq(why, "mode-changed", "left: why")
 	step, why = R.StepIn(746, 900, false, true)
 	T.eq(step, -1, "dead: no step")

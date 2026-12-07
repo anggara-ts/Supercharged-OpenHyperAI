@@ -272,23 +272,33 @@ function Rules.ResultAt(p)
 	return endAt + (p.travelSeconds or 0) + Rules.WAVE_SLACK_SECONDS
 end
 
--- Did the bot leave its hold since the cast? It holds while it stays in the mode it cast from, or in a defend mode.
+-- The poke's own order runs at least this long (the order may not show as an action in the very next frame).
+Rules.ORDER_MIN_SECONDS = 0.1
+
+-- Is the poke's own order over (turn, cast point and channel done)? busy: the bot still casts, channels or has a spell
+-- order. What the bot does after that belongs to its mode, not to the poke.
+function Rules.PokeOrderDone(now, castAt, busy)
+	return now >= castAt + Rules.ORDER_MIN_SECONDS and not busy
+end
+
+-- Did the bot leave its hold? It holds while it stays in the mode it cast from, or in a defend mode.
 function Rules.LeftHold(castMode, mode, defending)
 	return mode ~= castMode and not defending
 end
 
--- How far the bot stepped toward the tower between the cast and the result: towerDist - towerDistNow, only while it
--- held. Game 121: each of the 3 step-ins (116, 281, 356) came with the bot leaving its hold for another mode
--- (retreat, Roshan, attack) before the result.
+-- How far the poke's own order moved the bot toward the tower: towerDist (at the cast) - towerDistAfter (when the
+-- order was over), only while the bot held. Game 121: the 3 step-ins (116, 281, 356) were moves after the cast, from
+-- the defend mode's own steps (Dark Willow's hg-step attack, Sniper walking to his hold spot) and Keeper's attack-mode
+-- Pogo Stick; every aim was inside the cast range.
 -- Returns the step (-1 when not measured) and why: "hold", "mode-changed" or "died".
-function Rules.StepIn(towerDist, towerDistNow, left, died)
+function Rules.StepIn(towerDist, towerDistAfter, left, died)
 	if died then
 		return -1, "died"
 	end
 	if left then
 		return -1, "mode-changed"
 	end
-	return towerDist - towerDistNow, "hold"
+	return towerDist - towerDistAfter, "hold"
 end
 
 return Rules

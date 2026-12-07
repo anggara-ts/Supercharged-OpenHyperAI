@@ -9,9 +9,10 @@
 --
 -- Logs:
 --   [SHy-POKE] t= <hero> cast spell= heroes= need= aim= dist= towerDist= enemies= allies= mode= mana=
---   [SHy-POKE] t= <hero> result spell= hit= hpTaken= wait= towerDist= towerDistNow= stepIn= why=hold|mode-changed|died
---              mode= left= died=   (2s after an instant cast; a channelled one after its channel and wave, #381 game
---              121; stepIn -1 when the bot left its hold for another mode, `left` names that mode)
+--   [SHy-POKE] t= <hero> result spell= hit= hpTaken= wait= order= towerDist= towerDistAfter= stepIn=
+--              why=hold|mode-changed|died mode= left= died=   (2s after an instant cast; a channelled one after its
+--              channel and wave, #381 game 121. stepIn: the move during the poke's own order (`order` seconds: turn,
+--              cast point, channel; -1 when it still ran); -1 when the bot left its hold then, `left` names that mode)
 --   [SHy-POKE] t= <hero> release spell= why=close|hit dist=   (a channelled poke stopped)
 --   [SHy-POKE] t= <hero> skip why= enemies= allies= spells=   (5s throttle per bot; only with 2+ enemy heroes at
 --                                                               a tower and a listed spell ready)
@@ -226,24 +227,49 @@ local function CheckResult(bot, now)
 			end
 		end
 	end
-	local towerDistNow = Rules.Dist(bot:GetLocation(), pending.towerLoc)
-	local stepIn, why = Rules.StepIn(pending.towerDist, towerDistNow, pending.left ~= nil, died)
+	-- The order still ran at the result (it walked, or the bot died): the distance now.
+	local towerDistAfter = pending.towerDistAfter or Rules.Dist(bot:GetLocation(), pending.towerLoc)
+	local stepIn, why = Rules.StepIn(pending.towerDist, towerDistAfter, pending.left ~= nil, died)
 	Say(
 		bot,
-		"result spell=%s hit=%d hpTaken=%d wait=%.1f towerDist=%.0f towerDistNow=%.0f stepIn=%.0f why=%s mode=%s"
-			.. " left=%s died=%s",
+		"result spell=%s hit=%d hpTaken=%d wait=%.1f order=%.1f towerDist=%.0f towerDistAfter=%.0f stepIn=%.0f why=%s"
+			.. " mode=%s left=%s died=%s",
 		pending.spell,
 		hit,
 		hpTaken,
 		now - pending.t,
+		pending.orderSeconds or -1,
 		pending.towerDist,
-		towerDistNow,
+		towerDistAfter,
 		stepIn,
 		why,
 		ModeName(bot:GetActiveMode()),
 		pending.left ~= nil and ModeName(pending.left) or "-",
 		died and "yes" or "no"
 	)
+end
+
+-- While the poke's own order runs (turn, cast point, channel): did the bot leave its hold? When the order is over, the
+-- bot's distance to the tower is kept for the step-in; later moves belong to its mode.
+local function WatchOrder(bot, pending, now)
+	local channeling = bot:IsChanneling()
+	local busy = channeling
+		or bot:IsCastingAbility()
+		or bot:IsUsingAbility()
+		or bot:GetCurrentActionType() == BOT_ACTION_TYPE_USE_ABILITY
+	if Rules.PokeOrderDone(now, pending.t, busy) then
+		pending.towerDistAfter = Rules.Dist(bot:GetLocation(), pending.towerLoc)
+		pending.orderSeconds = now - pending.t
+		return
+	end
+	-- A channelling bot cannot move; its mode may read another name then (game 121: Keeper's Illuminate showed
+	-- mode=outpost, the mode that carries the hero holds).
+	if pending.left == nil and not channeling then
+		local mode = bot:GetActiveMode()
+		if Rules.LeftHold(pending.mode, mode, Fu.IsDefending(bot)) then
+			pending.left = mode
+		end
+	end
 end
 
 -- The channelled poke ended (or was released) now: its wave leaves, so its result waits for the wave from here.
@@ -291,11 +317,8 @@ function HoldPoke.Watch(bot)
 	end
 	local now = DotaTime()
 	local pending = bot._pokePending
-	if pending ~= nil and pending.left == nil and bot:IsAlive() then
-		local mode = bot:GetActiveMode()
-		if Rules.LeftHold(pending.mode, mode, Fu.IsDefending(bot)) then
-			pending.left = mode
-		end
+	if pending ~= nil and pending.towerDistAfter == nil and bot:IsAlive() then
+		WatchOrder(bot, pending, now)
 	end
 	local ordered = false
 	local channel = bot._pokeChannel
