@@ -184,6 +184,54 @@ function IlluminateRules.SpiritFormWhy(s)
 	return nil
 end
 
+-- Base defend (#378 game 122, 36:16-36:54: Radiant's five at our top high ground, Keeper at full mana cast nothing
+-- for 38s, group-skip why=no-branch mode=retreat): a defend, or a retreat near our high ground, with enemy heroes in
+-- one wave path and none close to Keeper.
+IlluminateRules.BASE_DEFEND_HEROES = 2
+-- No enemy hero this close to Keeper while he channels it himself (not in Spirit Form).
+IlluminateRules.BASE_DEFEND_SAFE = 700
+-- A retreat counts as a base defend this close to our Ancient or a tier-3 tower.
+IlluminateRules.BASE_DEFEND_NEAR_BASE = 2500
+
+-- Is this a base-defend spot? s: defending, retreating, baseDist (to our Ancient or nearest tier-3 tower), closest
+-- (distance of the nearest visible enemy hero to Keeper), spirit (in Spirit Form: the spirit channels, he can walk).
+function IlluminateRules.BaseDefendOn(s)
+	if not s.defending and not (s.retreating and s.baseDist <= IlluminateRules.BASE_DEFEND_NEAR_BASE) then
+		return false
+	end
+	return s.spirit or s.closest > IlluminateRules.BASE_DEFEND_SAFE
+end
+
+-- The aim through the most enemy heroes, creeps as the tie-break: aim, heroes and creeps covered; nil when fewer
+-- than minHeroes are covered. Candidates are each hero and the middle of each pair within length.
+function IlluminateRules.BestHeroAim(heroes, creeps, origin, length, radius, minHeroes)
+	local bestAim, bestHeroes, bestCreeps = nil, 0, 0
+	for _, aim in ipairs(IlluminateRules.AimCandidates(heroes)) do
+		local dx, dy = aim.x - origin.x, aim.y - origin.y
+		if dx * dx + dy * dy <= length * length and dx * dx + dy * dy >= 1 then
+			local inHeroes = IlluminateRules.CountInWave(heroes, origin, aim, length, radius)
+			local inCreeps = IlluminateRules.CountInWave(creeps, origin, aim, length, radius)
+			if inHeroes > bestHeroes or inHeroes == bestHeroes and inCreeps > bestCreeps then
+				bestAim, bestHeroes, bestCreeps = aim, inHeroes, inCreeps
+			end
+		end
+	end
+	if bestAim == nil or bestHeroes < minHeroes then
+		return nil, bestHeroes, bestCreeps
+	end
+	return bestAim, bestHeroes, bestCreeps
+end
+
+-- Why a base-defend wave releases early: as a wave clear (WaveReleaseWhy on the heroes), but only "kills" before
+-- ENGAGE_MIN_SECS, so it is not sent with almost no damage.
+function IlluminateRules.GroupReleaseWhy(s)
+	local why = IlluminateRules.WaveReleaseWhy(s)
+	if why ~= "kills" and s.elapsed < IlluminateRules.ENGAGE_MIN_SECS then
+		return nil
+	end
+	return why
+end
+
 -- A held Illuminate's step: ourMode = the active mode's Think is ours (the outpost hold is on, or another of our
 -- modes, which give no order while he channels); age = seconds since the ask. "wait", "cast" (the hold is on, or
 -- maxWait is over: cast anyway) or "drop" (too old).

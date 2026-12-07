@@ -132,6 +132,52 @@ T.test("illuminate: an engage wave charges at least a second unless it kills", f
 	T.eq(R.EngageReleaseWhy(s), "gone", "the target died or vanished")
 end)
 
+T.test("illuminate: base defend only near our base and with no enemy hero close", function()
+	local R = rules()
+	local s = { defending = true, retreating = false, baseDist = 9000, closest = 900, spirit = false }
+	T.ok(R.BaseDefendOn(s), "a defend anywhere")
+	s.closest = 500
+	T.ok(not R.BaseDefendOn(s), "an enemy hero 500 from Keeper: no channel")
+	s.spirit = true
+	T.ok(R.BaseDefendOn(s), "in Spirit Form the spirit channels")
+	s = { defending = false, retreating = true, baseDist = 2000, closest = 1000, spirit = false }
+	T.ok(R.BaseDefendOn(s), "a retreat at our high ground")
+	s.baseDist = 4000
+	T.ok(not R.BaseDefendOn(s), "a retreat far from our base")
+	s.retreating = false
+	s.baseDist = 1000
+	T.ok(not R.BaseDefendOn(s), "neither defending nor retreating")
+end)
+
+T.test("illuminate: base defend aims through the most heroes, creeps break the tie", function()
+	local R = rules()
+	local origin = { x = 0, y = 0 }
+	local heroes = { { x = 1000, y = 0 }, { x = 1200, y = 200 }, { x = 0, y = 1000 } }
+	local aim, inHeroes = R.BestHeroAim(heroes, {}, origin, 1550, 400, 2)
+	T.ok(aim ~= nil and aim.x > 900, "aimed along +x")
+	T.eq(inHeroes, 2, "two heroes in one path")
+	T.eq(
+		R.BestHeroAim({ { x = 1000, y = 0 }, { x = 0, y = 1000 } }, {}, origin, 1550, 400, 2),
+		nil,
+		"no two in one path"
+	)
+	-- One hero on each side; three creeps behind the one along -x.
+	local creeps = { { x = -900, y = 0 }, { x = -1000, y = 50 }, { x = -1100, y = 0 } }
+	local tieAim = R.BestHeroAim({ { x = 800, y = 0 }, { x = -800, y = 0 } }, creeps, origin, 1550, 400, 1)
+	T.ok(tieAim.x < 0, "the creeps break the tie")
+	T.eq(R.GroupReleaseWhy({ elapsed = 0.5, maxChannel = 3, inPath = 2, kills = 0, leavingSoon = 2 }), nil, "too soon")
+	T.eq(
+		R.GroupReleaseWhy({ elapsed = 1.2, maxChannel = 3, inPath = 2, kills = 0, leavingSoon = 2 }),
+		"leaving",
+		"leaving"
+	)
+	T.eq(
+		R.GroupReleaseWhy({ elapsed = 0.5, maxChannel = 3, inPath = 2, kills = 1, leavingSoon = 0 }),
+		"kills",
+		"a kill"
+	)
+end)
+
 T.test("illuminate: a held cast waits for the hold, then goes", function()
 	local R = rules()
 	T.eq(R.HoldStep(false, 0.1, 0.4), "wait", "Valve's mode, just asked")

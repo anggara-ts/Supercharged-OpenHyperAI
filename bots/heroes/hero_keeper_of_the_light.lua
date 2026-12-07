@@ -880,6 +880,13 @@ function X.ConsiderIlluminate()
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation(), "engage"
 		end
 	end
+	-- Base defend (#378 game 122, 36:16-36:54): a defend, or a retreat near our high ground, with 2+ enemy heroes in
+	-- one wave path and none close to Keeper: through the most heroes (X.BaseDefendAim).
+	local baseDefendAim, baseDefendHeroes = X.BaseDefendAim()
+	if baseDefendAim ~= nil then
+		bot.illuminate_status = { "base-defend", nil, units = baseDefendHeroes }
+		return BOT_ACTION_DESIRE_HIGH, baseDefendAim, "base-defend"
+	end
 	if Fu.IsFarming(bot) and manaAfterCast > 0.25 then
 		local nearbyCreeps = bot:GetNearbyCreeps(800, true)
 		if
@@ -967,6 +974,79 @@ function X.ConsiderIlluminate()
 	end
 	return BOT_ACTION_DESIRE_NONE, 0
 end
+-- Distance to our Ancient or the nearest of our standing tier-3 towers (the high ground).
+function X.OurBaseDistance()
+	local team = GetTeam()
+	local best = math.huge
+	local ancient = GetAncient(team)
+	if ancient ~= nil then
+		best = GetUnitToUnitDistance(bot, ancient)
+	end
+	for _, towerId in ipairs({ TOWER_TOP_3, TOWER_MID_3, TOWER_BOT_3 }) do
+		local tower = GetTower(team, towerId)
+		if tower ~= nil and Fu.IsValidBuilding(tower) then
+			best = math.min(best, GetUnitToUnitDistance(bot, tower))
+		end
+	end
+	return best
+end
+-- Base-defend Illuminate (IlluminateRules.BaseDefendOn, BestHeroAim): aim and the enemy heroes in the path, or nil.
+-- The wave goes range 1550 at radius 400 (datafeed hero 90); the heroes are where they are now, creeps break a tie.
+function X.BaseDefendAim()
+	local defending = Fu.IsDefending(bot)
+	local retreating = Fu.IsRetreating(bot)
+	if not defending and not retreating then
+		return nil
+	end
+	local origin = bot:GetLocation()
+	local heroUnits, heroPoints, closest = {}, {}, math.huge
+	for _, enemyHero in pairs(nearbyEnemies or {}) do
+		if
+			Fu.IsValidHero(enemyHero)
+			and enemyHero:CanBeSeen()
+			and not Fu.IsSuspiciousIllusion(enemyHero)
+			and Fu.CanCastOnNonMagicImmune(enemyHero)
+		then
+			heroUnits[#heroUnits + 1] = enemyHero
+			heroPoints[#heroPoints + 1] = enemyHero:GetLocation()
+			closest = math.min(closest, GetUnitToUnitDistance(bot, enemyHero))
+		end
+	end
+	if #heroPoints < IlluminateRules.BASE_DEFEND_HEROES then
+		return nil
+	end
+	if
+		not IlluminateRules.BaseDefendOn({
+			defending = defending,
+			retreating = retreating,
+			baseDist = retreating and not defending and X.OurBaseDistance() or 0,
+			closest = closest,
+			spirit = bot:HasModifier("modifier_keeper_of_the_light_spirit_form"),
+		})
+	then
+		return nil
+	end
+	local length = illuminateAbility:GetSpecialValueInt("range")
+	local radius = illuminateAbility:GetSpecialValueInt("radius")
+	local aim = IlluminateRules.BestHeroAim(
+		heroPoints,
+		X.EnemyCreepPoints(),
+		origin,
+		length,
+		radius,
+		IlluminateRules.BASE_DEFEND_HEROES
+	)
+	if aim == nil then
+		return nil
+	end
+	local inPath = {}
+	for i, point in ipairs(heroPoints) do
+		if IlluminateRules.InWave(point, origin, aim, length, radius) then
+			inPath[#inPath + 1] = heroUnits[i]
+		end
+	end
+	return Vector(aim.x, aim.y, origin.z), inPath
+end
 -- Visible real enemy heroes within 1600 (nearbyEnemies).
 function X.VisibleEnemyHeroCount()
 	local count = 0
@@ -1050,7 +1130,7 @@ function X.ConsiderIlluminateEnd()
 			reason = "kill"
 			X.lastRelease.kills = 1
 		end
-	elseif kind == "wave" and status.origin ~= nil and status.aim ~= nil then
+	elseif (kind == "wave" or kind == "base-defend") and status.origin ~= nil and status.aim ~= nil then
 		reason = X.WaveReleaseWhy(status, elapsed, maxChannelTime, currentDamage)
 	elseif kind == "engage" and status.origin ~= nil and status.aim ~= nil then
 		reason = X.EngageReleaseWhy(status, elapsed, maxChannelTime, currentDamage)
@@ -1094,7 +1174,9 @@ function X.WaveReleaseWhy(status, elapsed, maxChannelTime, currentDamage)
 		end
 	end
 	X.lastRelease.kills = kills
-	local why = IlluminateRules.WaveReleaseWhy({
+	-- A base-defend wave (heroes) keeps the engage's 1s floor except for kills (IlluminateRules.GroupReleaseWhy).
+	local releaseRule = status[1] == "base-defend" and IlluminateRules.GroupReleaseWhy or IlluminateRules.WaveReleaseWhy
+	local why = releaseRule({
 		elapsed = elapsed,
 		maxChannel = maxChannelTime,
 		inPath = inPath,
