@@ -199,3 +199,27 @@ T.test("last-hit overlay: no deny hold in a push mode (live game t=614, Death Pr
 	T.eq(printed("overlay-skip why=push rule=hunt-carry/deny"), 1, "skip line")
 	T.eq(printed("detail=deny"), 1, "with the detail")
 end)
+
+T.test("push: WaveCreep hits the lowest-HP enemy creep in attack range, none in range leaves the old walk", function()
+	local bot = T.stub.reset({ hero = "npc_dota_hero_sniper", time = 659 })
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local function at(dx, hp)
+		local unit = T.stub.newUnit({ name = "npc_dota_creep_badguys_melee", hp = hp })
+		unit._loc = bot:GetLocation() + Vector(dx, 0, 0)
+		return unit
+	end
+	local full, low, far = at(100, 500), at(120, 90), at(1000, 10)
+	local function keepAll()
+		return true
+	end
+	T.eq(Push.WaveCreep(bot, { full, low, far }, 550, keepAll), low, "the lowest HP of the two in range")
+	T.eq(printed("wave-hit target=creep_badguys_melee hp=90 pick=lowest inRange=2"), 1, "wave-hit line")
+	T.eq(Push.WaveCreep(bot, { far }, 550, keepAll), nil, "1000 away: the Think's old walk")
+	T.eq(
+		Push.WaveCreep(bot, { full, low }, 550, function(unit)
+			return unit ~= low
+		end),
+		full,
+		"the Think's filters still apply"
+	)
+end)
