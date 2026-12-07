@@ -679,6 +679,35 @@ end
 local DefendLaneRules = require(GetScriptDirectory() .. "/lib/systems/defend_lane_rules")
 -- #388: the defend forecast (pre-defend the next pushed tower, the base-race trade, the defender value).
 local DefendForecast = require(GetScriptDirectory() .. "/lib/systems/defend_forecast")
+-- #388: the print for a base-assign line; it adds pick= value= eta=, how this second's new bots for that rim were
+-- picked: "clear" when a wave clearer went instead of the nearest bot (value= its spell, eta= its arrival), "nearest"
+-- otherwise, "kept" when nobody new was picked. AssignRims sets .pick on each bot entry it picks.
+local function BasePickPrint(assign, bots, names, lane)
+	return function(line)
+		local pick, values, etas = "kept", {}, {}
+		for _, b in ipairs(bots) do
+			local entry = b.pick
+			if entry ~= nil and assign[b.id] == lane then
+				if pick ~= "clear" then
+					pick = entry.pick
+				end
+				if entry.pick ~= "nearest" then
+					values[#values + 1] = (names[b.id] or tostring(b.id)) .. ":" .. tostring(entry.spell)
+				end
+				etas[#etas + 1] = string.format("%.0f", entry.eta or -1)
+			end
+		end
+		print(
+			string.format(
+				"%s pick=%s value=%s eta=%s",
+				line,
+				pick,
+				#values > 0 and table.concat(values, ",") or "-",
+				#etas > 0 and table.concat(etas, ",") or "-"
+			)
+		)
+	end
+end
 -- #53: every enemy creep with its lane (DefendLaneRules.CreepLane: "base" by our Ancient, else the lane whose path is
 -- nearest), read once a second for the team. Game 068, 41:40: with mid and bottom both down to the T4s, the old count
 -- (creeps within 1600 of each enemy lane front) counted the same creeps for both lanes.
@@ -927,8 +956,7 @@ local function BaseAssignment()
 			names[member:GetPlayerID()] = string.gsub(member:GetUnitName(), "npc_dota_hero_", "")
 		end
 	end
-	local assign, count, keep, held, switchWhy, picks =
-		DefendLaneRules.AssignRims(rimList, bots, previous, heldHero, now)
+	local assign, count, keep, held, switchWhy = DefendLaneRules.AssignRims(rimList, bots, previous, heldHero, now)
 	baseAssign.assign, baseAssign.rims, baseAssign.count, baseAssign.keep, baseAssign.heldHero =
 		assign, byLane, count, keep, held
 	if held ~= nil and heldHero ~= nil and held.lane ~= heldHero.lane then
@@ -953,28 +981,13 @@ local function BaseAssignment()
 		end
 		table.sort(who)
 		local assigned = #who > 0 and table.concat(who, ",") or "-"
-		-- #388: how this second's new bots were picked: "clear" when a wave clearer went instead of the nearest bot
-		-- (value= its spell, eta= its arrival), "nearest" otherwise, "kept" when nobody new was picked.
-		local pick, values, etas = "kept", {}, {}
-		for id, lane in pairs(assign) do
-			local entry = picks ~= nil and picks[id] or nil
-			if lane == rim.lane and entry ~= nil then
-				if pick ~= "clear" then
-					pick = entry.pick
-				end
-				if entry.pick ~= "nearest" then
-					values[#values + 1] = (names[id] or tostring(id)) .. ":" .. tostring(entry.spell)
-				end
-				etas[#etas + 1] = string.format("%.0f", entry.eta or -1)
-			end
-		end
 		local key = string.format("%s|%d|%s", tostring(rim.why), rim.need, assigned)
 		if key ~= logKey[rim.lane] then
 			logKey[rim.lane] = key
 			pcall(
-				print,
+				BasePickPrint(assign, bots, names, rim.lane),
 				string.format(
-					"[SHy-DEFEND] t=%.0f %s base-assign lane=%s rim=%.0f,%.0f wave=%d atRim=%d ours=%d heroes=%d next=%d nextOurs=%d nextEta=%.0f need=%d assigned=%s why=%s pick=%s value=%s eta=%s",
+					"[SHy-DEFEND] t=%.0f %s base-assign lane=%s rim=%.0f,%.0f wave=%d atRim=%d ours=%d heroes=%d next=%d nextOurs=%d nextEta=%.0f need=%d assigned=%s why=%s",
 					now,
 					ourTeam == TEAM_DIRE and "dire" or "radiant",
 					tostring(laneNames[rim.lane] or rim.lane),
@@ -989,10 +1002,7 @@ local function BaseAssignment()
 					rim.waveEta or -1,
 					rim.need,
 					assigned,
-					tostring(rim.why or "none"),
-					pick,
-					#values > 0 and table.concat(values, ",") or "-",
-					#etas > 0 and table.concat(etas, ",") or "-"
+					tostring(rim.why or "none")
 				)
 			)
 		end

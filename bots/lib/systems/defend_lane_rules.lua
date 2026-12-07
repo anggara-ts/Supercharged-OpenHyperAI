@@ -384,7 +384,7 @@ end
 -- Returns { [bot id] = lane }, { [lane] = assigned count }, the map to pass as previous next time (empty after a
 -- hero pull: once the heroes leave, the bots are reassigned by need, not kept where the heroes were), the hero-rim
 -- hold { lane, at, heroes } (nil when no hero rim), why the hero rim was picked, and the new picks
--- { [bot id] = { pick = "nearest" | "clear", eta, spell } } (#388).
+-- { [bot id] = { pick = "nearest" | "clear", eta, spell } } (#388; each picked bot entry also gets it as .pick).
 --   held   the previous hold (nil: none)
 --   now    game time, for the 5s hold (#295)
 -- How long a hero rim is kept, and how many more heroes another rim needs before it takes over now (#295). Choices,
@@ -447,6 +447,7 @@ function DefendLaneRules.AssignRims(rims, bots, previous, held, now)
 			eta = type(b.eta) == "table" and b.eta[bestRim.lane] or nil,
 			spell = b.value ~= nil and b.value.clearSpell or nil,
 		}
+		b.pick = picks[b.id]
 		if pick == "clear" and (bestRim.need or 0) <= 2 then
 			cleared[bestRim.lane] = true
 		end
