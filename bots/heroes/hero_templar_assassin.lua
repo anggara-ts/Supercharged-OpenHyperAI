@@ -343,13 +343,20 @@ function X.TrapCast(kind, lane, spot)
 	pendingTrapCast = { x = location.x, y = location.y, kind = kind, lane = lane, t = DotaTime() }
 	return BOT_ACTION_DESIRE_HIGH, location
 end
-function X.LogSpare(live, maxTraps)
+-- trap-spare: n = lane and vision traps (the budget's own, never above max - 1), live = every live trap.
+function X.LogSpare(traps, live, maxTraps)
 	local now = DotaTime()
 	if live == lastSpareLog.n and now - lastSpareLog.t < 20 then
 		return
 	end
 	lastSpareLog.n, lastSpareLog.t = live, now
-	X.TrapLog(nil, 0, "trap-spare n=%d max=%d spare=%d", live, maxTraps, maxTraps - live)
+	local placed = 0
+	for _, trap in ipairs(traps) do
+		if trap.kind ~= "fight" then
+			placed = placed + 1
+		end
+	end
+	X.TrapLog(nil, 0, "trap-spare n=%d live=%d max=%d spare=%d", placed, live, maxTraps, maxTraps - live)
 end
 function X.SkillsComplement()
 	X.TAConsiderTarget()
@@ -700,22 +707,31 @@ function X.ConsiderR()
 		and #enemyHeroes == 0
 		and not bot:WasRecentlyDamagedByAnyHero(3.0)
 		and bot:GetActiveMode() ~= BOT_MODE_RETREAT
+		and (pendingTrapCast == nil or DotaTime() - pendingTrapCast.t > 3)
 	then
 		-- #390: lane and vision traps only while one trap stays spare (live + 1 <= max_traps - 1), and only with no
 		-- enemy hero within 1600 (the condition above), so a fight trap is always ready. Fight traps (retreat, an
-		-- ally's chase above) may use the spare.
+		-- ally's chase above) may use the spare; with no enemy near, the oldest fight trap then goes off so one is
+		-- free again. No new order while the last one has not shown up yet (up to 3 s), so it keeps its kind.
 		local now = DotaTime()
+		pendingTrapCast = nil
 		local traps = X.LiveTraps(now)
 		local live = #traps
-		if pendingTrapCast ~= nil then
-			if now - pendingTrapCast.t <= 3 then
-				live = live + 1
-				traps[#traps + 1] = pendingTrapCast
-			else
-				pendingTrapCast = nil
-			end
-		end
 		local maxTraps = X.MaxTraps()
+		local restoreKey = TrapRules.RestoreSpare(traps, live, maxTraps)
+		if restoreKey ~= nil and trapRecords[restoreKey] ~= nil then
+			local record = trapRecords[restoreKey]
+			record.retire = true
+			X.TrapLog(
+				nil,
+				0,
+				"trap-retire why=spare kind=%s age=%.0f live=%d max=%d",
+				record.kind,
+				now - record.first,
+				live,
+				maxTraps
+			)
+		end
 		-- Lane mines first: the vision spots below would fill the budget otherwise.
 		local mine = TrapRules.ChooseMine({
 			ta = bot:GetLocation(),
@@ -735,7 +751,7 @@ function X.ConsiderR()
 				X.TrapLog(
 					nil,
 					0,
-					"trap-retire lane=%s age=%.0f n=%d max=%d",
+					"trap-retire why=stale lane=%s age=%.0f live=%d max=%d",
 					laneNames[mine.lane] or "?",
 					now - record.first,
 					live,
@@ -744,7 +760,7 @@ function X.ConsiderR()
 			end
 		end
 		if not TrapRules.CanPlace(live, maxTraps) then
-			X.LogSpare(live, maxTraps)
+			X.LogSpare(traps, live, maxTraps)
 			lastTrapScanTime = DotaTime()
 			return BOT_ACTION_DESIRE_NONE, 0
 		end

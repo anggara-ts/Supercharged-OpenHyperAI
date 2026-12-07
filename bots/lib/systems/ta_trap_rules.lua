@@ -116,16 +116,49 @@ function Rules.ChooseMine(s)
 	return { why = "spare" }
 end
 
+-- A fight trap took the spare (live >= max_traps). With no enemy hero near (the caller's condition), the trap to spring
+-- so one is free again: the oldest fight trap, else the oldest trap. traps: { { key, kind, first, retire } }. Returns
+-- its key, or nil when a trap is spare already or one is already on its way out.
+function Rules.RestoreSpare(traps, live, maxTraps)
+	local retiring = 0
+	for _, trap in ipairs(traps or {}) do
+		if trap.retire then
+			retiring = retiring + 1
+		end
+	end
+	if (maxTraps or 0) <= 0 or (live or 0) - retiring < maxTraps then
+		return nil
+	end
+	local function rank(trap)
+		return trap.kind == "fight" and 0 or 1
+	end
+	local best
+	for _, trap in ipairs(traps or {}) do
+		if trap.key ~= nil then
+			if
+				best == nil
+				or rank(trap) < rank(best)
+				or rank(trap) == rank(best) and (trap.first or 0) < (best.first or 0)
+			then
+				best = trap
+			end
+		end
+	end
+	return best ~= nil and best.key or nil
+end
+
 -- s: {
 --   age        seconds since the trap was put down, chargeTime (CHARGE_TIME when nil)
 --   kind       "mine" | "vision" | "fight"
 --   enemies    { { dist, distSoon (to the trap now and in the look-ahead), ourDist, ourDistSoon (to the nearest of our
 --              heroes now and in the look-ahead, nil when none), chased (an ally attacks or chases it), low (low HP or
 --              regenerating) } } enemy heroes near the trap
---   taNear     Templar Assassin within 1200 of the trap, allyNear another of our heroes within 800
+--   taNear     Templar Assassin within 1200 of the trap, allyNear another of our heroes within 800. A lane mine ignores
+--              both: Templar laning stands within 1200 of her lane's mine, and an enemy laner stepping back onto it is
+--              not running away. Only a fleeing, chased or low enemy sets a mine off.
 --   dying      the trap is hurt or under attack (trap_health 2: one more hit kills it)
 --   creepWave  4+ enemy lane creeps with a ranged one on the trap and none of our heroes near
---   retire     the lane-mine rule asked to spring this stale mine
+--   retire     spring this trap (a stale lane mine, or the oldest trap to free the spare)
 -- }
 -- Returns spring (bool), why, enemy (index in enemies or nil), charged (bool). why when spring: dying, flee, chase, low,
 -- near, leaving (an uncharged trap whose enemy is about to walk out), kill (uncharged, a low enemy with us there), stale,
@@ -137,6 +170,7 @@ function Rules.Spring(s)
 		return true, "dying", nil, charged
 	end
 	local inside = Rules.TRAP_RADIUS - Rules.INSIDE_PAD
+	local near = (s.taNear or s.allyNear) and s.kind ~= "mine"
 	local waitWhy, waitIndex
 	for index, enemy in ipairs(s.enemies or {}) do
 		if (enemy.dist or math.huge) <= inside then
@@ -144,7 +178,7 @@ function Rules.Spring(s)
 				and enemy.ourDist <= Rules.FLEE_RANGE
 				and (enemy.ourDistSoon or 0) > enemy.ourDist + Rules.FLEE_MIN
 			local leaving = (enemy.distSoon or 0) > Rules.TRAP_RADIUS
-			local follow = s.taNear or s.allyNear or enemy.chased
+			local follow = near or enemy.chased
 			if charged then
 				if flee then
 					return true, "flee", index, charged
@@ -152,7 +186,7 @@ function Rules.Spring(s)
 					return true, "chase", index, charged
 				elseif enemy.low then
 					return true, "low", index, charged
-				elseif s.taNear or s.allyNear then
+				elseif near then
 					return true, "near", index, charged
 				end
 				waitWhy, waitIndex = waitWhy or "hold", waitIndex or index

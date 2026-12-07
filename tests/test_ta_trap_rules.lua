@@ -217,3 +217,38 @@ T.test("ta traps: dying, stale and creep springs", function()
 	T.eq(spring, false, "not before full charge")
 	T.eq(why, "none")
 end)
+
+T.test("ta traps: a lane mine ignores Templar or an ally standing near", function()
+	local R = rules()
+	local spring, why = R.Spring({ age = 40, kind = "mine", enemies = { enemy() }, taNear = true, allyNear = true })
+	T.eq(spring, false, "an enemy laner stepping back onto the mine is not running away")
+	T.eq(why, "hold")
+	spring, why = R.Spring({ age = 40, kind = "fight", enemies = { enemy() }, taNear = true })
+	T.eq(spring, true, "a fight trap still goes off with Templar there")
+	T.eq(why, "near")
+	spring, why = R.Spring({ age = 1, kind = "mine", enemies = { enemy({ distSoon = 450 }) }, taNear = true })
+	T.eq(spring, false, "a fresh mine: walking out with only Templar near is no reason")
+	T.eq(why, "charging")
+	spring, why = R.Spring({ age = 1, kind = "mine", enemies = { enemy({ distSoon = 450, chased = true }) } })
+	T.eq(spring, true, "walking out while chased")
+	T.eq(why, "leaving")
+end)
+
+T.test("ta traps: a used spare comes back from the oldest fight trap", function()
+	local R = rules()
+	local traps = {
+		{ key = "v", kind = "vision", first = 10 },
+		{ key = "f2", kind = "fight", first = 300 },
+		{ key = "m", kind = "mine", first = 20 },
+		{ key = "f1", kind = "fight", first = 200 },
+		{ key = "v2", kind = "vision", first = 30 },
+	}
+	T.eq(R.RestoreSpare(traps, 5, 5), "f1", "5 of 5: the oldest fight trap")
+	T.eq(R.RestoreSpare(traps, 4, 5), nil, "4 of 5: one is spare")
+	T.eq(R.RestoreSpare(traps, 5, 0), nil, "no trap learned")
+	traps[4].retire = true
+	T.eq(R.RestoreSpare(traps, 5, 5), nil, "one is on its way out already")
+	traps[4].retire = nil
+	traps[2].kind, traps[4].kind = "mine", "vision"
+	T.eq(R.RestoreSpare(traps, 5, 5), "v", "no fight trap: the oldest trap")
+end)
