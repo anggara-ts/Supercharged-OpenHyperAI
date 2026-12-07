@@ -1,0 +1,200 @@
+-- Pure rules for Keeper of the Light's Illuminate and Spirit Form (#378): plain numbers and { x, y } points in, so
+-- tests/test_illuminate_rules.lua checks them without the bot API. The API side is bots/heroes/hero_keeper_of_the_light.lua.
+--
+-- Game data (Valve datafeed, herodata hero_id=90, 7.42):
+--   Illuminate: channel up to max_channel_time 3s, then a wave goes range 1550 at speed 900, radius 400 wide; it deals
+--     total_damage 185/290/395/500 scaled by the time charged; cast point 0, mana 100/125/150/175, cooldown 13.
+--   Spirit Form: duration 40/45/50s, cooldown 85/80/75, mana 75/125/175, +100/150/200 cast range; "allows Illuminate
+--     to be channeled by a separate spirit and heal allies" (illuminate_heal 60), so Keeper moves and casts freely.
+local IlluminateRules = {}
+
+-- Spirit Form for a fight: this many visible enemy heroes within SPIRIT_FIGHT_RANGE and a fight, defend or push on.
+IlluminateRules.SPIRIT_FIGHT_ENEMIES = 2
+IlluminateRules.SPIRIT_FIGHT_RANGE = 1600
+-- Spirit Form for a wave clear: a push or defend with this many enemy lane creeps near, and this share of mana left
+-- after the cast.
+IlluminateRules.SPIRIT_WAVE_CREEPS = 4
+IlluminateRules.SPIRIT_WAVE_MANA = 0.4
+-- Hold first, cast a moment later (the Puck / Ringmaster pattern): the outpost hold is read about 3 times a second.
+IlluminateRules.HOLD_WAIT = 0.4
+-- An engage wave charges at least this long before a "leaving" release: a release at ~0s does almost no damage
+-- (game 121: 19 of 30 engage waves went out in 0.3s or less).
+IlluminateRules.ENGAGE_MIN_SECS = 1.0
+-- A wave cast releases once the damage so far kills this share of the creeps in the path.
+IlluminateRules.WAVE_KILL_SHARE = 0.5
+-- A wave or engage release only before this point: past it the channel ends by itself anyway.
+IlluminateRules.RELEASE_EDGE = 50
+
+-- Distance from (px, py) to the segment a-b (x / y only).
+function IlluminateRules.SegmentDistance(ax, ay, bx, by, px, py)
+	local dx, dy = bx - ax, by - ay
+	local lengthSq = dx * dx + dy * dy
+	local t = 0
+	if lengthSq > 0 then
+		t = math.max(0, math.min(1, ((px - ax) * dx + (py - ay) * dy) / lengthSq))
+	end
+	local cx, cy = ax + t * dx - px, ay + t * dy - py
+	return math.sqrt(cx * cx + cy * cy)
+end
+
+-- The far end of a wave from origin toward aim, length long (an aim on the origin: the origin itself).
+function IlluminateRules.WaveEnd(origin, aim, length)
+	local dx, dy = aim.x - origin.x, aim.y - origin.y
+	local dist = math.sqrt(dx * dx + dy * dy)
+	if dist < 1 then
+		return { x = origin.x, y = origin.y }
+	end
+	return { x = origin.x + dx / dist * length, y = origin.y + dy / dist * length }
+end
+
+-- Is the point p in the path of a wave from origin toward aim, length long and radius wide?
+function IlluminateRules.InWave(p, origin, aim, length, radius)
+	local e = IlluminateRules.WaveEnd(origin, aim, length)
+	return IlluminateRules.SegmentDistance(origin.x, origin.y, e.x, e.y, p.x, p.y) <= radius
+end
+
+-- Points a wave from origin toward aim passes over.
+function IlluminateRules.CountInWave(points, origin, aim, length, radius)
+	local count = 0
+	for _, p in ipairs(points) do
+		if IlluminateRules.InWave(p, origin, aim, length, radius) then
+			count = count + 1
+		end
+	end
+	return count
+end
+
+-- Where to aim or centre a spell: each point, and the middle of each pair of points.
+function IlluminateRules.AimCandidates(points)
+	local candidates = {}
+	for i, p in ipairs(points) do
+		candidates[#candidates + 1] = p
+		for j = i + 1, #points do
+			candidates[#candidates + 1] = { x = (p.x + points[j].x) / 2, y = (p.y + points[j].y) / 2 }
+		end
+	end
+	return candidates
+end
+
+-- The aim for a wave clear (#378 game 122: a marching wave never got one, the old rule wanted a creep standing
+-- still). units: list of { now = {x, y}, later = {x, y} }, where later is the creep's predicted spot when the wave
+-- reaches it. Each candidate aim (every point and pair middle, now and later, within length) scores the creeps it
+-- covers now plus those it covers later, so a wave that stops to fight and one that marches on both stay in the path.
+-- Returns aim, the creeps covered later (the ones the wave should hit) and the score; nil when nothing is in reach.
+function IlluminateRules.BestWaveAim(units, origin, length, radius)
+	local nowPoints, laterPoints, all = {}, {}, {}
+	for _, unit in ipairs(units) do
+		nowPoints[#nowPoints + 1] = unit.now
+		laterPoints[#laterPoints + 1] = unit.later
+		all[#all + 1] = unit.now
+		all[#all + 1] = unit.later
+	end
+	local bestAim, bestLater, bestScore = nil, 0, 0
+	for _, aim in ipairs(IlluminateRules.AimCandidates(all)) do
+		local dx, dy = aim.x - origin.x, aim.y - origin.y
+		if dx * dx + dy * dy <= length * length and dx * dx + dy * dy >= 1 then
+			local inNow = IlluminateRules.CountInWave(nowPoints, origin, aim, length, radius)
+			local inLater = IlluminateRules.CountInWave(laterPoints, origin, aim, length, radius)
+			if inNow + inLater > bestScore or inNow + inLater == bestScore and inLater > bestLater then
+				bestAim, bestLater, bestScore = aim, inLater, inNow + inLater
+			end
+		end
+	end
+	return bestAim, bestLater, bestScore
+end
+
+-- Damage the wave would deal if released now: total_damage scaled by the share of the channel done.
+function IlluminateRules.DamageSoFar(elapsed, maxChannel, totalDamage)
+	if maxChannel <= 0 then
+		return totalDamage
+	end
+	return totalDamage * math.max(0, math.min(1, elapsed / maxChannel))
+end
+
+-- Why a wave clear releases early, or nil to keep charging. s: elapsed, maxChannel, inPath (creeps in the path now),
+-- kills (of those, killed by the damage so far), leavingSoon (creeps in the path now that will be out of it when a
+-- wave released now reaches them).
+--   kills: the damage so far kills at least WAVE_KILL_SHARE of the creeps in the path.
+--   leaving: most of the creeps in the path are about to walk out of it.
+--   empty: nothing is left in the path (killed by others, or walked off) after half a second.
+function IlluminateRules.WaveReleaseWhy(s)
+	if s.elapsed >= s.maxChannel - 0.1 then
+		return nil
+	end
+	if s.inPath == 0 then
+		if s.elapsed >= 0.5 then
+			return "empty"
+		end
+		return nil
+	end
+	if s.kills >= 1 and s.kills >= math.ceil(s.inPath * IlluminateRules.WAVE_KILL_SHARE) then
+		return "kills"
+	end
+	if s.leavingSoon >= 1 and s.leavingSoon * 2 > s.inPath then
+		return "leaving"
+	end
+	return nil
+end
+
+-- Why an engage wave releases early, or nil. s: elapsed, maxChannel, valid (the target is alive and seen), killable
+-- (the damage so far kills it), sideSoon (its predicted distance from the path line when a wave released now reaches
+-- it), alongSoon (its predicted distance from the origin then), radius, length.
+--   kill: the damage so far kills the target (at once, no minimum).
+--   gone: the target died or vanished (after ENGAGE_MIN_SECS).
+--   leaving: the target is about to step out of the path or past its end (after ENGAGE_MIN_SECS).
+function IlluminateRules.EngageReleaseWhy(s)
+	if s.elapsed >= s.maxChannel - 0.1 then
+		return nil
+	end
+	if s.valid and s.killable then
+		return "kill"
+	end
+	if s.elapsed < IlluminateRules.ENGAGE_MIN_SECS then
+		return nil
+	end
+	if not s.valid then
+		return "gone"
+	end
+	if s.sideSoon > s.radius - IlluminateRules.RELEASE_EDGE or s.alongSoon > s.length then
+		return "leaving"
+	end
+	return nil
+end
+
+-- Spirit Form, or nil. s: enemies (visible enemy heroes within SPIRIT_FIGHT_RANGE), fight (a fight, defend or push
+-- with them), pushDefend (a push or defend), laneCreeps (enemy lane creeps near), mana, maxMana, spiritCost,
+-- illuminateCost. Mana for one Illuminate is always kept after the cast.
+--   fight: SPIRIT_FIGHT_ENEMIES+ enemy heroes near and a fight on.
+--   wave: a push or defend with SPIRIT_WAVE_CREEPS+ lane creeps and SPIRIT_WAVE_MANA of mana left after the cast.
+function IlluminateRules.SpiritFormWhy(s)
+	local manaAfter = s.mana - s.spiritCost
+	if manaAfter < s.illuminateCost then
+		return nil
+	end
+	if s.enemies >= IlluminateRules.SPIRIT_FIGHT_ENEMIES and s.fight then
+		return "fight"
+	end
+	if
+		s.pushDefend
+		and s.laneCreeps >= IlluminateRules.SPIRIT_WAVE_CREEPS
+		and manaAfter / math.max(1, s.maxMana) > IlluminateRules.SPIRIT_WAVE_MANA
+	then
+		return "wave"
+	end
+	return nil
+end
+
+-- A held Illuminate's step: ourMode = the active mode's Think is ours (the outpost hold is on, or another of our
+-- modes, which give no order while he channels); age = seconds since the ask. "wait", "cast" (the hold is on, or
+-- maxWait is over: cast anyway) or "drop" (too old).
+function IlluminateRules.HoldStep(ourMode, age, maxWait)
+	if age > maxWait + 0.3 then
+		return "drop"
+	end
+	if ourMode or age >= maxWait then
+		return "cast"
+	end
+	return "wait"
+end
+
+return IlluminateRules

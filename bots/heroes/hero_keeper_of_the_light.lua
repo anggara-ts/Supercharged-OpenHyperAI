@@ -208,46 +208,16 @@ end
 -- #378 evidence: how many enemy heroes Illuminate and Blinding Light reach, at the cast, at the release and when
 -- nothing is cast. Log only: nothing below feeds a cast decision.
 local RoamStats = require(GetScriptDirectory() .. "/lib/systems/roam_stats")
+local IlluminateRules = require(GetScriptDirectory() .. "/lib/systems/illuminate_rules")
+-- The wave geometry lives in bots/lib/systems/illuminate_rules.lua (pure, tested there and here).
 -- Distance from (px, py) to the segment a-b (x / y only).
-function X.SegmentDistance(ax, ay, bx, by, px, py)
-	local dx, dy = bx - ax, by - ay
-	local lengthSq = dx * dx + dy * dy
-	local t = 0
-	if lengthSq > 0 then
-		t = math.max(0, math.min(1, ((px - ax) * dx + (py - ay) * dy) / lengthSq))
-	end
-	local cx, cy = ax + t * dx - px, ay + t * dy - py
-	return math.sqrt(cx * cx + cy * cy)
-end
+X.SegmentDistance = IlluminateRules.SegmentDistance
 -- Points ({x, y}) a wave from origin toward aim passes over: length long, radius wide. Illuminate's wave goes
 -- "range" (1550) at "radius" (400) from where Keeper channels (datafeed hero 90, 7.42). An aim on the origin itself
 -- has no direction: count what stands within radius of the origin.
-function X.CountInWave(points, origin, aim, length, radius)
-	local dx, dy = aim.x - origin.x, aim.y - origin.y
-	local dist = math.sqrt(dx * dx + dy * dy)
-	local ex, ey = origin.x, origin.y
-	if dist >= 1 then
-		ex, ey = origin.x + dx / dist * length, origin.y + dy / dist * length
-	end
-	local count = 0
-	for _, p in ipairs(points) do
-		if X.SegmentDistance(origin.x, origin.y, ex, ey, p.x, p.y) <= radius then
-			count = count + 1
-		end
-	end
-	return count
-end
+X.CountInWave = IlluminateRules.CountInWave
 -- Where to aim or centre a spell: each point, and the middle of each pair of points (at most 5 heroes: 15).
-function X.AimCandidates(points)
-	local candidates = {}
-	for i, p in ipairs(points) do
-		candidates[#candidates + 1] = p
-		for j = i + 1, #points do
-			candidates[#candidates + 1] = { x = (p.x + points[j].x) / 2, y = (p.y + points[j].y) / 2 }
-		end
-	end
-	return candidates
-end
+X.AimCandidates = IlluminateRules.AimCandidates
 -- The most points one wave can pass over, aimed at each candidate (X.AimCandidates) within length of the origin.
 function X.BestWaveCount(points, origin, length, radius)
 	local best = 0
@@ -436,6 +406,20 @@ function X.LogBlindCast(why, location)
 			X.ShortName(botTarget)
 		),
 		"blind"
+	)
+end
+-- Spirit Form cast (#378): why (IlluminateRules.SpiritFormWhy, or kill for the old target rule), the enemy heroes
+-- near, the mode and the mana share. One cast per 75s+ cooldown, so no throttle beyond LogKotl's.
+function X.LogSpiritForm(why, enemies)
+	X.LogKotl(
+		string.format(
+			"spirit-form why=%s enemies=%d mode=%s mp=%.2f",
+			tostring(why),
+			enemies or 0,
+			X.ModeName(),
+			bot:GetMana() / math.max(1, bot:GetMaxMana())
+		),
+		"spirit-form"
 	)
 end
 -- The ability Keeper is casting or channelling, for why=casting / channel.
@@ -1093,9 +1077,45 @@ function X.ConsiderWillOWisp()
 	end
 	return BOT_ACTION_DESIRE_NONE, 0
 end
+-- Spirit Form (#378, game 122: never cast in 22 minutes; the only rule wanted a target within 1200 and a won fight).
+-- Datafeed hero 90 (7.42): duration 40/45/50s, cooldown 85/80/75, mana 75/125/175, +100/150/200 cast range, and a
+-- separate spirit channels Illuminate (Keeper moves and casts freely; the wave heals allies 60). So it goes on at
+-- the start of any fight, defend or push with 2+ enemy heroes near, and for a push / defend wave clear when mana
+-- allows (IlluminateRules.SpiritFormWhy). Mana for one Illuminate is kept.
 function X.ConsiderSpiritForm()
 	if not Fu.CanCastAbility(spiritFormAbility) then
 		return BOT_ACTION_DESIRE_NONE
+	end
+	local enemies = 0
+	for _, enemyHero in pairs(nearbyEnemies or {}) do
+		if
+			Fu.IsValidHero(enemyHero)
+			and not Fu.IsSuspiciousIllusion(enemyHero)
+			and Fu.IsInRange(bot, enemyHero, IlluminateRules.SPIRIT_FIGHT_RANGE)
+		then
+			enemies = enemies + 1
+		end
+	end
+	local mode = bot:GetActiveMode()
+	local pushDefend = Fu.IsPushing(bot) or Fu.IsDefending(bot)
+	local fight = isGoingOnSomeone or pushDefend or mode == BOT_MODE_ATTACK or Fu.IsInTeamFight(bot, 1200)
+	local laneCreeps = 0
+	if pushDefend then
+		laneCreeps = #bot:GetNearbyLaneCreeps(1200, true)
+	end
+	local spiritWhy = IlluminateRules.SpiritFormWhy({
+		enemies = enemies,
+		fight = fight,
+		pushDefend = pushDefend,
+		laneCreeps = laneCreeps,
+		mana = bot:GetMana(),
+		maxMana = bot:GetMaxMana(),
+		spiritCost = spiritFormAbility:GetManaCost(),
+		illuminateCost = illuminateAbility:IsTrained() and illuminateAbility:GetManaCost() or 0,
+	})
+	if spiritWhy ~= nil then
+		X.LogSpiritForm(spiritWhy, enemies)
+		return BOT_ACTION_DESIRE_HIGH
 	end
 	if isGoingOnSomeone then
 		if
@@ -1111,6 +1131,7 @@ function X.ConsiderSpiritForm()
 				Fu.WeAreStronger(bot, 1600)
 				or bot:GetEstimatedDamageToTarget(true, botTarget, 10.0, DAMAGE_TYPE_ALL) > botTarget:GetHealth()
 			then
+				X.LogSpiritForm("kill", enemies)
 				return BOT_ACTION_DESIRE_HIGH
 			end
 		end
