@@ -218,6 +218,64 @@ T.test("channel: stops when a hero comes within 500 or hits the bot", function()
 	T.eq((R.ChannelStop(nil, false)), false, "nobody seen")
 end)
 
+T.test("data: a wave speed key only on a channelled line (#381, game 121)", function()
+	local data = spells()
+	for _, list in pairs(data) do
+		for _, spell in ipairs(list) do
+			if spell.speed ~= nil then
+				T.ok(type(spell.speed) == "string", spell.name .. ": speed is a special-value key")
+				T.ok(spell.channel == true and spell.aim == "line", spell.name .. ": speed on a channelled line only")
+			end
+		end
+	end
+	local illuminate = data.keeper_of_the_light[1]
+	T.eq(illuminate.speed, "speed", "Illuminate's wave speed key (900 in the 7.42 hero file)")
+end)
+
+T.test("result: an instant poke is read 2s after the cast", function()
+	local R = rules()
+	T.eq(R.ResultAt({ t = 10 }), 12, "Shrapnel, Nethertoxin, Bramble Maze")
+	T.eq(R.ResultAt({ t = 10, channel = false, travelSeconds = 5 }), 12, "travel counts only for a channel")
+end)
+
+T.test("result: a channelled Illuminate is read after the channel and the wave (game 121)", function()
+	local R = rules()
+	-- 7.42 hero file: AbilityChannelTime 3, range 1550, speed 900.
+	local wave = R.TravelSeconds(1550, 900)
+	T.near(wave, 1550 / 900, 0.001, "1.7s of travel")
+	-- No end seen yet: the latest end (turn + full channel) plus the wave.
+	local open = { t = 10, channel = true, maxChannel = 3, travelSeconds = wave }
+	T.near(R.ResultAt(open), 10 + R.CHANNEL_START_SECONDS + 3 + wave + R.WAVE_SLACK_SECONDS, 0.001, "full channel")
+	T.ok(R.ResultAt(open) > 10 + R.RESULT_SECONDS, "later than the old 2s read")
+	-- Released at 11.2 (an enemy came close): the wave leaves then.
+	local released = { t = 10, channel = true, maxChannel = 3, travelSeconds = wave, endAt = 11.2 }
+	T.near(R.ResultAt(released), 11.2 + wave + R.WAVE_SLACK_SECONDS, 0.001, "early release")
+	-- Upheaval: a channel with no wave.
+	local upheaval = { t = 10, channel = true, maxChannel = 16, travelSeconds = 0, endAt = 18 }
+	T.near(R.ResultAt(upheaval), 18 + R.WAVE_SLACK_SECONDS, 0.001, "no wave: at the channel end")
+	T.eq(R.TravelSeconds(1550, 0), 0, "no speed read")
+	T.eq(R.TravelSeconds(nil, 900), 0, "no travel")
+end)
+
+T.test("stepIn: measured only while the bot holds (game 121: retreat, Roshan and attack moves counted)", function()
+	local R = rules()
+	local DEFEND_MID, DEFEND_BOT, RETREAT, LANING = 5, 6, 2, 1
+	T.eq(R.LeftHold(DEFEND_MID, DEFEND_MID, true), false, "same defend mode")
+	T.eq(R.LeftHold(DEFEND_MID, DEFEND_BOT, true), false, "another defend mode still holds")
+	T.eq(R.LeftHold(DEFEND_MID, RETREAT, false), true, "retreat left the hold")
+	T.eq(R.LeftHold(LANING, LANING, false), false, "cast at a hit tower from laning, still laning")
+	T.eq(R.LeftHold(LANING, RETREAT, false), true, "laning to retreat")
+	local step, why = R.StepIn(746, 630, false, false)
+	T.eq(step, 116, "held: the step counts")
+	T.eq(why, "hold", "held: why")
+	step, why = R.StepIn(746, 630, true, false)
+	T.eq(step, -1, "Dark Willow t=1104: retreat after the cast, not measured")
+	T.eq(why, "mode-changed", "left: why")
+	step, why = R.StepIn(746, 900, false, true)
+	T.eq(step, -1, "dead: no step")
+	T.eq(why, "died", "dead: why")
+end)
+
 T.test("module: hold_poke loads and a hero without a listed spell gives no order", function()
 	Stub.reset({ hero = "npc_dota_hero_axe" })
 	local HoldPoke = require(GetScriptDirectory() .. "/lib/systems/hold_poke")

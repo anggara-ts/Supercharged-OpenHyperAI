@@ -26,6 +26,8 @@
 --   channel  channelled (AbilityBehavior DOTA_ABILITY_BEHAVIOR_CHANNELLED): released when an enemy hero comes close
 --   release  the sub-ability that ends the channel early (nil: the channel is stopped)
 --   zone     special-value key of how long the area stays: no second cast on the same spot while it stands
+--   speed    special-value key of a channelled line's wave speed: its result is read after the channel plus the
+--            wave's travel (travel / speed; #381, game 121)
 --
 -- Checked and left out (game file numbers):
 --   keeper_of_the_light_blinding_light  725 + 500: in reach, but its knockback throws the group out of Illuminate's
@@ -49,8 +51,8 @@
 return {
 	-- Maintainer's examples (#380) ---------------------------------------------------------------------------------
 	keeper_of_the_light = {
-		-- Cast range 1800, the wave travels range 1550, radius 400, channel up to max_channel_time 3; release with
-		-- keeper_of_the_light_illuminate_end.
+		-- Cast range 1800, the wave travels range 1550 at speed 900 (1.7s) after the channel, radius 400, channel up to
+		-- max_channel_time 3 (AbilityChannelTime 3); release with keeper_of_the_light_illuminate_end.
 		{
 			name = "keeper_of_the_light_illuminate",
 			aim = "line",
@@ -58,6 +60,7 @@ return {
 			width = "radius",
 			channel = true,
 			release = "keeper_of_the_light_illuminate_end",
+			speed = "speed",
 		},
 	},
 	earthshaker = {
@@ -143,7 +146,8 @@ return {
 		{ name = "beastmaster_wild_axes", aim = "point-line", width = "radius" },
 	},
 	windrunner = {
-		-- Cast range 3000, travels arrow_range 3000, arrow_width 125, channel 1.0 (stopping it early fires the arrow).
+		-- Cast range 3000, travels arrow_range 3000 at arrow_speed 3000 (1s), arrow_width 125, channel 1.0 (stopping it
+		-- early fires the arrow).
 		{
 			name = "windrunner_powershot",
 			aim = "line",
@@ -151,6 +155,7 @@ return {
 			width = "arrow_width",
 			half = true,
 			channel = true,
+			speed = "arrow_speed",
 		},
 	},
 	kunkka = {

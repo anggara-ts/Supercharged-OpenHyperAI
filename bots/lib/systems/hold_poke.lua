@@ -9,7 +9,9 @@
 --
 -- Logs:
 --   [SHy-POKE] t= <hero> cast spell= heroes= need= aim= dist= towerDist= enemies= allies= mode= mana=
---   [SHy-POKE] t= <hero> result spell= hit= hpTaken= towerDist= towerDist2s= stepIn= died=   (2s after the cast)
+--   [SHy-POKE] t= <hero> result spell= hit= hpTaken= wait= towerDist= towerDistNow= stepIn= why=hold|mode-changed|died
+--              mode= left= died=   (2s after an instant cast; a channelled one after its channel and wave, #381 game
+--              121; stepIn -1 when the bot left its hold for another mode, `left` names that mode)
 --   [SHy-POKE] t= <hero> release spell= why=close|hit dist=   (a channelled poke stopped)
 --   [SHy-POKE] t= <hero> skip why= enemies= allies= spells=   (5s throttle per bot; only with 2+ enemy heroes at
 --                                                               a tower and a listed spell ready)
@@ -23,9 +25,6 @@ local HoldPoke = {}
 -- Looks at most this often per bot (the casts are seconds apart; a look reads towers and every enemy hero).
 HoldPoke.SCAN_SECONDS = 0.2
 HoldPoke.SKIP_LOG_SECONDS = 5
-HoldPoke.RESULT_SECONDS = 2
--- A channelled poke that has not begun channelling this long after the order (turn + cast point) never will.
-HoldPoke.CHANNEL_START_SECONDS = 1.5
 -- Our towers this close to the bot are checked (700 behind a tower plus the tower's zone fits).
 HoldPoke.TOWER_SEARCH = 1600
 
@@ -129,6 +128,24 @@ local function OtherSpellCost(bot, ability)
 	return most
 end
 
+-- The spell's channel time (0 when the API gives none).
+local function ChannelTime(ability)
+	local ok, value = pcall(ability.GetChannelTime, ability)
+	if ok and type(value) == "number" and value > 0 then
+		return value
+	end
+	return 0
+end
+
+-- Seconds the spell's wave travels after the cast or the channel (0: no `speed` key in the list).
+local function WaveSeconds(bot, ability, spell, geo)
+	if spell.speed == nil then
+		return 0
+	end
+	local travel = (geo.travel or 0) > 0 and geo.travel or geo.castRange
+	return Rules.TravelSeconds(travel, Special(bot, ability, spell, spell.speed))
+end
+
 local function IsHero(unit)
 	return Fu.IsValidHero(unit) and not unit:IsIllusion()
 end
@@ -187,14 +204,14 @@ local function LogSkip(bot, now, why, enemies, allies, ready)
 	Say(bot, "skip why=%s enemies=%d allies=%d spells=%s", why, enemies, allies, table.concat(names, ","))
 end
 
--- The 2s result of the last poke ([SHy-POKE] result), or at once when the bot died.
+-- The result of the last poke ([SHy-POKE] result) when Rules.ResultAt says, or at once when the bot died.
 local function CheckResult(bot, now)
 	local pending = bot._pokePending
 	if pending == nil then
 		return
 	end
 	local died = not bot:IsAlive()
-	if not died and now < pending.t + HoldPoke.RESULT_SECONDS then
+	if not died and now < Rules.ResultAt(pending) then
 		return
 	end
 	bot._pokePending = nil
@@ -209,22 +226,38 @@ local function CheckResult(bot, now)
 			end
 		end
 	end
-	local towerDist2s = Rules.Dist(bot:GetLocation(), pending.towerLoc)
+	local towerDistNow = Rules.Dist(bot:GetLocation(), pending.towerLoc)
+	local stepIn, why = Rules.StepIn(pending.towerDist, towerDistNow, pending.left ~= nil, died)
 	Say(
 		bot,
-		"result spell=%s hit=%d hpTaken=%d towerDist=%.0f towerDist2s=%.0f stepIn=%.0f died=%s",
+		"result spell=%s hit=%d hpTaken=%d wait=%.1f towerDist=%.0f towerDistNow=%.0f stepIn=%.0f why=%s mode=%s"
+			.. " left=%s died=%s",
 		pending.spell,
 		hit,
 		hpTaken,
+		now - pending.t,
 		pending.towerDist,
-		towerDist2s,
-		pending.towerDist - towerDist2s,
+		towerDistNow,
+		stepIn,
+		why,
+		ModeName(bot:GetActiveMode()),
+		pending.left ~= nil and ModeName(pending.left) or "-",
 		died and "yes" or "no"
 	)
 end
 
+-- The channelled poke ended (or was released) now: its wave leaves, so its result waits for the wave from here.
+local function EndChannel(bot, now)
+	local channel = bot._pokeChannel
+	bot._pokeChannel = nil
+	local pending = bot._pokePending
+	if channel ~= nil and pending ~= nil and pending.spell == channel.name and pending.endAt == nil then
+		pending.endAt = now
+	end
+end
+
 -- A channelled poke: stop it when an enemy hero comes close or hits the bot. true: an order went out.
-local function CheckChannel(bot)
+local function CheckChannel(bot, now)
 	local channel = bot._pokeChannel
 	local nearest = nil
 	for _, hero in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}) do
@@ -239,7 +272,7 @@ local function CheckChannel(bot)
 	if not stop then
 		return false
 	end
-	bot._pokeChannel = nil
+	EndChannel(bot, now)
 	Say(bot, "release spell=%s why=%s dist=%.0f", channel.name, why, nearest or -1)
 	local release = channel.release and bot:GetAbilityByName(channel.release) or nil
 	if Fu.CanCastAbility(release) then
@@ -250,27 +283,34 @@ local function CheckChannel(bot)
 	return true
 end
 
--- Every frame, dead or alive, from the top of the item think: the 2s result of the last poke (at once when the bot
--- died) and the release of a channelled poke. true: it gave an order (a release).
+-- Every frame, dead or alive, from the top of the item think: whether the bot left its hold since the last poke, the
+-- release of a channelled poke, and the poke's result (at once when the bot died). true: it gave an order (a release).
 function HoldPoke.Watch(bot)
 	if not HoldPoke.BotSpells(bot) then
 		return false
 	end
 	local now = DotaTime()
-	CheckResult(bot, now)
+	local pending = bot._pokePending
+	if pending ~= nil and pending.left == nil and bot:IsAlive() then
+		local mode = bot:GetActiveMode()
+		if Rules.LeftHold(pending.mode, mode, Fu.IsDefending(bot)) then
+			pending.left = mode
+		end
+	end
+	local ordered = false
 	local channel = bot._pokeChannel
 	if channel ~= nil then
 		if bot:IsAlive() and bot:IsChanneling() then
 			channel.started = true
-			return CheckChannel(bot)
-		end
-		-- Not channelling: the channel ended, or it has not begun yet (the bot still turns or is in the cast point;
-		-- dropping the record then would leave the channel with no release at all).
-		if channel.started or not bot:IsAlive() or now > channel.t + HoldPoke.CHANNEL_START_SECONDS then
-			bot._pokeChannel = nil
+			ordered = CheckChannel(bot, now)
+		elseif channel.started or not bot:IsAlive() or now > channel.t + Rules.CHANNEL_START_SECONDS then
+			-- Not channelling: the channel ended, or it has not begun yet (the bot still turns or is in the cast point;
+			-- dropping the record then would leave the channel with no release at all).
+			EndChannel(bot, now)
 		end
 	end
-	return false
+	CheckResult(bot, now)
+	return ordered
 end
 
 -- One look; true when it gave an order this frame (the caller then gives none). One poke at a time: no new one while
@@ -356,6 +396,7 @@ function HoldPoke.Think(bot)
 						needed = needed,
 						ult = spell.ult == true,
 						cost = cost,
+						geo = geo,
 					}
 				end
 			end
@@ -382,7 +423,17 @@ function HoldPoke.Think(bot)
 	for _, hero in ipairs(enemies) do
 		heroes[#heroes + 1] = { unit = hero, hp = hero:GetHealth() }
 	end
-	bot._pokePending = { t = now, spell = pick.name, heroes = heroes, towerLoc = towerLoc, towerDist = towerDist }
+	bot._pokePending = {
+		t = now,
+		spell = pick.name,
+		heroes = heroes,
+		towerLoc = towerLoc,
+		towerDist = towerDist,
+		mode = mode,
+		channel = pick.spell.channel == true,
+		maxChannel = pick.spell.channel and ChannelTime(pick.ability) or 0,
+		travelSeconds = WaveSeconds(bot, pick.ability, pick.spell, pick.geo),
+	}
 	Say(
 		bot,
 		"cast spell=%s heroes=%d need=%d aim=%.0f,%.0f dist=%.0f towerDist=%.0f enemies=%d allies=%d mode=%s mana=%.0f",

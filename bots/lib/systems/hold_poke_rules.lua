@@ -30,6 +30,12 @@ Rules.CAST_MARGIN = 25
 -- The same spell is not poked again for this long (a spell with charges, such as Shrapnel, could go three times in a
 -- second otherwise).
 Rules.RECAST_SECONDS = 3
+-- The result of an instant poke is read this long after the cast.
+Rules.RESULT_SECONDS = 2
+-- A channelled poke that has not begun channelling this long after the order (turn + cast point) never will.
+Rules.CHANNEL_START_SECONDS = 1.5
+-- A channelled poke's result is read this long after its wave reached the end of its travel.
+Rules.WAVE_SLACK_SECONDS = 0.5
 
 local function dist(a, b)
 	local dx, dy = a.x - b.x, a.y - b.y
@@ -240,6 +246,49 @@ function Rules.ChannelStop(nearestEnemy, hitByHero)
 		return true, "hit"
 	end
 	return false, nil
+end
+
+-- Seconds a wave needs for `travel` at `speed` (0 when either is unknown).
+function Rules.TravelSeconds(travel, speed)
+	if travel == nil or speed == nil or travel <= 0 or speed <= 0 then
+		return 0
+	end
+	return travel / speed
+end
+
+-- When to read a poke's result. p:
+--   t              the cast
+--   channel        a channelled spell (its damage leaves when the channel ends)
+--   endAt          when the channel was seen to end or was released (nil: not yet)
+--   maxChannel     the spell's channel time (the latest end when no end was seen)
+--   travelSeconds  the wave's travel time after the channel (TravelSeconds)
+-- An instant spell: RESULT_SECONDS after the cast. Game 121: 3 of 4 Illuminates read hit=0 at +2s, while Keeper still
+-- channelled (up to 3s) and before the wave (1550 at 900/s) left him.
+function Rules.ResultAt(p)
+	if not p.channel then
+		return p.t + Rules.RESULT_SECONDS
+	end
+	local endAt = p.endAt or (p.t + Rules.CHANNEL_START_SECONDS + (p.maxChannel or 0))
+	return endAt + (p.travelSeconds or 0) + Rules.WAVE_SLACK_SECONDS
+end
+
+-- Did the bot leave its hold since the cast? It holds while it stays in the mode it cast from, or in a defend mode.
+function Rules.LeftHold(castMode, mode, defending)
+	return mode ~= castMode and not defending
+end
+
+-- How far the bot stepped toward the tower between the cast and the result: towerDist - towerDistNow, only while it
+-- held. Game 121: each of the 3 step-ins (116, 281, 356) came with the bot leaving its hold for another mode
+-- (retreat, Roshan, attack) before the result.
+-- Returns the step (-1 when not measured) and why: "hold", "mode-changed" or "died".
+function Rules.StepIn(towerDist, towerDistNow, left, died)
+	if died then
+		return -1, "died"
+	end
+	if left then
+		return -1, "mode-changed"
+	end
+	return towerDist - towerDistNow, "hold"
 end
 
 return Rules
