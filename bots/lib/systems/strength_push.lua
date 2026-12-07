@@ -576,7 +576,14 @@ end
 
 -- The lane push desire with the strength push: baseDesire (Push.GetPushDesire) raised to FLOOR on the window's lane
 -- for a bot that joins, kept under the bot's own retreat desire (mode_retreat_generic.lua bot._retreatFinalDesire).
+local DefendForecast = require(GetScriptDirectory() .. "/lib/systems/defend_forecast")
 function StrengthPush.LaneDesire(bot, lane, baseDesire)
+	-- #388: a bot the defend forecast sends to a tower leaves the push (its desire capped, a kill push excepted), and
+	-- the strength floor below does not pull it back.
+	local forecastCap = DefendForecast.PushDesire(bot, baseDesire)
+	if forecastCap ~= baseDesire then
+		return forecastCap
+	end
 	local base = type(baseDesire) == "number" and baseDesire or 0
 	local okTick, state = pcall(TickTeam, bot)
 	if not okTick then

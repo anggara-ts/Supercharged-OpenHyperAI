@@ -677,6 +677,37 @@ function getHighGroundWaitPoint(team, lane)
 	return Fu.AdjustLocationWithOffsetTowardsFountain(GetLaneFrontLocation(team, lane, 0), 600)
 end
 local DefendLaneRules = require(GetScriptDirectory() .. "/lib/systems/defend_lane_rules")
+-- #388: the defend forecast (pre-defend the next pushed tower, the base-race trade, the defender value).
+local DefendForecast = require(GetScriptDirectory() .. "/lib/systems/defend_forecast")
+-- #388: the print for a base-assign line; it adds pick= value= eta=, how this second's new bots for that rim were
+-- picked: "clear" when a wave clearer went instead of the nearest bot (value= its spell, eta= its arrival), "nearest"
+-- otherwise, "kept" when nobody new was picked. AssignRims sets .pick on each bot entry it picks.
+local function BasePickPrint(assign, bots, names, lane)
+	return function(line)
+		local pick, values, etas = "kept", {}, {}
+		for _, b in ipairs(bots) do
+			local entry = b.pick
+			if entry ~= nil and assign[b.id] == lane then
+				if pick ~= "clear" then
+					pick = entry.pick
+				end
+				if entry.pick ~= "nearest" then
+					values[#values + 1] = (names[b.id] or tostring(b.id)) .. ":" .. tostring(entry.spell)
+				end
+				etas[#etas + 1] = string.format("%.0f", entry.eta or -1)
+			end
+		end
+		print(
+			string.format(
+				"%s pick=%s value=%s eta=%s",
+				line,
+				pick,
+				#values > 0 and table.concat(values, ",") or "-",
+				#etas > 0 and table.concat(etas, ",") or "-"
+			)
+		)
+	end
+end
 -- #53: every enemy creep with its lane (DefendLaneRules.CreepLane: "base" by our Ancient, else the lane whose path is
 -- nearest), read once a second for the team. Game 068, 41:40: with mid and bottom both down to the T4s, the old count
 -- (creeps within 1600 of each enemy lane front) counted the same creeps for both lanes.
@@ -912,11 +943,16 @@ local function BaseAssignment()
 			and IsPlayerBot(member:GetPlayerID())
 			and Fu.GetHP(member) >= 0.3
 		then
-			local dist = {}
+			local dist, eta = {}, {}
+			local tpReady = Fu.CanCastAbility(Fu.Utils.GetItemFromFullInventory(member, "item_tpscroll"))
 			for _, rim in ipairs(rimList) do
 				dist[rim.lane] = GetUnitToLocationDistance(member, rim.loc)
+				-- #388: arrival time for the defender value tie-break (DefendForecastRules.ValuePick in AssignRims).
+				eta[rim.lane] =
+					DefendLaneRules.DefenderEta(dist[rim.lane], member:GetCurrentMovementSpeed(), tpReady, rim.tpWalk)
 			end
-			bots[#bots + 1] = { id = member:GetPlayerID(), dist = dist }
+			bots[#bots + 1] =
+				{ id = member:GetPlayerID(), dist = dist, eta = eta, value = DefendForecast.BotValue(member) }
 			names[member:GetPlayerID()] = string.gsub(member:GetUnitName(), "npc_dota_hero_", "")
 		end
 	end
@@ -949,7 +985,7 @@ local function BaseAssignment()
 		if key ~= logKey[rim.lane] then
 			logKey[rim.lane] = key
 			pcall(
-				print,
+				BasePickPrint(assign, bots, names, rim.lane),
 				string.format(
 					"[SHy-DEFEND] t=%.0f %s base-assign lane=%s rim=%.0f,%.0f wave=%d atRim=%d ours=%d heroes=%d next=%d nextOurs=%d nextEta=%.0f need=%d assigned=%s why=%s",
 					now,
@@ -1480,7 +1516,8 @@ function Defend.GetDefendDesireHelper(bot, lane)
 			local secondB = getClosestPosition(rest, ourAncient:GetLocation())
 			if
 				selfAtBase
-				or others <= 0 and position == closestPosition
+				-- #388: the closest support by arrival time, or a wave clearer within a few seconds of it.
+				or others <= 0 and DefendForecast.LonePick(bot, ourAncient:GetLocation(), { 4, 5, 3 }, "ancient-creeps")
 				or bigWave and others <= 1 and position == secondB
 			then
 				baseFloor = {
@@ -1693,7 +1730,8 @@ function Defend.GetDefendDesireHelper(bot, lane)
 			local desire = severe and 0.85 or 0.5
 			if
 				myDist <= 2500
-				or others == 0 and (Fu.GetPosition(bot) == getClosestPosition({ 4, 5, 3 }, hgLoc) or myDist <= 4000 or rank == 1)
+				-- #388: the closest support by arrival time, or a wave clearer within a few seconds of it (LonePick).
+				or others == 0 and (DefendForecast.LonePick(bot, hgLoc, { 4, 5, 3 }, "hg-creeps") or myDist <= 4000 or rank == 1)
 				or hgCreeps >= 8 and others <= 1 and rank <= 2
 			then
 				bot._defendWhy = severe and "hg-creeps-big" or "hg-creeps"
@@ -2430,6 +2468,8 @@ do
 			return desire
 		end
 		desire = BaseAssignDesire(bot, lane, desire, bot._defendWhy)
+		-- #388: a bot the forecast sends reads the pre-defend desire on the forecast lane (why=pre-defend).
+		desire = DefendForecast.DefendDesire(bot, lane, desire, bot._defendWhy)
 		desire = HoldDefendLane(bot, lane, desire, bot._defendWhy)
 		NoteLaneRead(bot, lane, desire, bot._defendWhy)
 		CheckUndefended()
@@ -2837,6 +2877,16 @@ function Defend.DefendThink(bot, lane)
 	local baseDefence = building == nil or tier >= 4
 	if not baseDefence and tier <= 2 then
 		DefendTpHold(bot, lane, building:GetLocation())
+		-- #388: a forecast pre-defender waits behind the tower before the hits; a hold-only one (1-2 of ours against 3+
+		-- heroes) stays there while they are at it.
+		local holdSpot, holdWhy = DefendForecast.HoldSpot(bot, lane, building)
+		if holdSpot ~= nil then
+			info.spotLoc = holdSpot
+			if holdWhy == "hold-only" or GetUnitToLocationDistance(bot, holdSpot) > 300 then
+				return DefendStep(bot, lane, "forecast-hold", holdWhy, "move", holdSpot, info)
+			end
+			return DefendStep(bot, lane, "forecast-hold", holdWhy, "attack-move", vectorAdd(holdSpot, offset), info)
+		end
 		return LaneDefendThink(bot, lane, building, info)
 	end
 	-- High ground: the T3 is the furthest building, or it is down. Hold the rim and meet the wave there.

@@ -1,0 +1,720 @@
+-- Shared bot system: the defend forecast (#388). Reads which of our outer towers (T1 / T2) the enemy will hit next
+-- and sends bots there before the first hit, or keeps our push when it wins the race (a base-race trade). The rules are
+-- in bots/lib/systems/defend_forecast_rules.lua; this file reads the game for them once a second for the team.
+--
+-- Game 122: Radiant's five took Dire's bottom T1 at t=855 and stayed in that lane; Dire's bottom T2 was first hit at
+-- ~t=865-870 while Dire's five finished the Radiant mid T1 (fell t=891). The defence started from ~7400 away when the
+-- T2 was already being hit (`tower-undefended lane=bot tier=2 heroes=5`), and the T2 fell at t=922.
+--
+-- Hooks (small, so other work on the defend and push files stays apart):
+--   DefendForecast.DefendDesire  bots/lib/systems/defend.lua, the Defend.GetDefendDesire wrapper: a sent bot reads
+--                                Rules.SENT_DESIRE on the forecast lane (only over the cuts in Rules.LIFT).
+--   DefendForecast.PushDesire    bots/lib/systems/strength_push.lua, StrengthPush.LaneDesire: a sent bot's push is
+--                                capped and the strength floor does not pull it back.
+--   DefendForecast.HoldSpot      Defend.DefendThink for a T1 / T2: a sent bot waits behind the tower before the hits,
+--                                and a hold-only bot (1-2 of ours against 3+) stays there.
+--   DefendForecast.BotValue      the defender value (bots/lib/data/defend_value_spells.lua), read live.
+--   DefendForecast.LonePick      the bot that answers creeps alone at our high ground / Ancient.
+-- The TP to a far tower is the defend mode's own TP rule (ability_item_usage_generic.lua), as for any defence.
+--
+-- Logs ([SHy-DEFEND], once per change, each at most every few seconds):
+--   forecast-lane lane= tier= enemies= seenAge= why=tower-fell|group-near|wave trade=keep-push|pre-defend ...
+--   forecast-act act=pre-defend|split|keep-push|keep-farm (per bot, on change)
+--   forecast-check lane= tier= ours= enemies= (once per forecast, when its tower first loses HP: ours = our heroes
+--                  there; the forecast worked when ours>=1)
+--   forecast-end, forecast-skip (a sent bot whose defend reason the forecast may not lift), lone-pick
+local DefendForecast = {}
+local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
+local Rules = require(GetScriptDirectory() .. "/lib/systems/defend_forecast_rules")
+local DefendLaneRules = require(GetScriptDirectory() .. "/lib/systems/defend_lane_rules")
+local ValueSpells = require(GetScriptDirectory() .. "/lib/data/defend_value_spells")
+local BotMode, Lane, Tower, Barracks = Dota.BotMode, Dota.Lane, Dota.Tower, Dota.Barracks
+
+local LANES = { Lane.Top, Lane.Mid, Lane.Bot }
+local LANE_NAMES = { [Lane.Top] = "top", [Lane.Mid] = "mid", [Lane.Bot] = "bot" }
+local OUTER_TOWERS = {
+	[Lane.Top] = { Tower.Top1, Tower.Top2 },
+	[Lane.Mid] = { Tower.Mid1, Tower.Mid2 },
+	[Lane.Bot] = { Tower.Bot1, Tower.Bot2 },
+}
+local LANE_TOWERS = {
+	[Lane.Top] = { Tower.Top1, Tower.Top2, Tower.Top3 },
+	[Lane.Mid] = { Tower.Mid1, Tower.Mid2, Tower.Mid3 },
+	[Lane.Bot] = { Tower.Bot1, Tower.Bot2, Tower.Bot3 },
+}
+local LANE_BARRACKS = {
+	[Lane.Top] = { Barracks.TopRanged, Barracks.TopMelee },
+	[Lane.Mid] = { Barracks.MidRanged, Barracks.MidMelee },
+	[Lane.Bot] = { Barracks.BotRanged, Barracks.BotMelee },
+}
+local PUSH_MODES = {
+	[BotMode.PushTowerTop] = Lane.Top,
+	[BotMode.PushTowerMid] = Lane.Mid,
+	[BotMode.PushTowerBot] = Lane.Bot,
+}
+local DEFEND_MODES = {
+	[BotMode.DefendTowerTop] = Lane.Top,
+	[BotMode.DefendTowerMid] = Lane.Mid,
+	[BotMode.DefendTowerBot] = Lane.Bot,
+}
+-- Modes a bot is not pulled out of: retreat, Roshan, a fight, saving an ally, dodging.
+local BUSY_MODES = {
+	[BotMode.Retreat] = true,
+	[BotMode.Roshan] = true,
+	[BotMode.Attack] = true,
+	[BotMode.DefendAlly] = true,
+	[BotMode.EvasiveManeuvers] = true,
+}
+-- Map-scale choices: enemy heroes this close to our Ancient (seen within 5s) are the base defence's job (no forecast);
+-- an enemy hero this close to a bot (seen within 3s) keeps it where it is; a building under this HP ratio with our
+-- pusher this close is about to fall (the pusher stays); the enemy group hits the tower from this far.
+local BASE_RADIUS = 4000
+local ENEMY_NEAR_BOT = 1200
+local FINISH_HP = 0.25
+local FINISH_DIST = 1200
+local ENEMY_REACH = 700
+local OUR_REACH = 600
+-- A sent bot waits this far behind its tower (toward our fountain) before the hits.
+local HOLD_BEHIND = 350
+-- No bot is pulled out of its lane before 10:00. Not the bots' own laning flag (bot.isInLanePhase, the laning mode): it
+-- stays on until 15:00 for a bot under level 16 with low net worth, and game 122's forecast case was at 14:15.
+local LANING_END = 600
+-- A sent bot whose defend reason the forecast may not lift (forecast-skip) is not free for this long, so its slot
+-- goes to another bot; its push is capped only while its lift is fresh (LIFT_FRESH seconds).
+local SKIP_HOLD = 10
+local LIFT_FRESH = 2
+
+local teams = {}
+local function TeamState()
+	local team = GetTeam()
+	local st = teams[team]
+	if st == nil then
+		st = { at = -999, acts = {}, spots = {}, alive = {}, fell = {}, lone = {}, actLog = {}, creeps = {} }
+		teams[team] = st
+	end
+	return st
+end
+
+local function ShortName(unit)
+	return (string.gsub(unit:GetUnitName() or "?", "npc_dota_hero_", ""))
+end
+local function TeamName()
+	return GetTeam() == TEAM_DIRE and "dire" or "radiant"
+end
+local function Dist(a, b)
+	return Fu.GetLocationToLocationDistance(a, b)
+end
+
+-- Enemy heroes alive and seen within the last SEEN_AGE seconds: { loc, age }.
+local function EnemySightings(enemyTeam)
+	local list = {}
+	for _, playerId in ipairs(GetTeamPlayers(enemyTeam)) do
+		if IsHeroAlive(playerId) then
+			local info = GetHeroLastSeenInfo(playerId)
+			local seen = info ~= nil and info[1] or nil
+			if seen ~= nil and seen.location ~= nil and seen.time_since_seen <= Rules.SEEN_AGE then
+				list[#list + 1] = { loc = seen.location, age = seen.time_since_seen }
+			end
+		end
+	end
+	return list
+end
+-- Sightings within radius of loc (and of loc2 when given), seen within maxAge: count, youngest age, nearest distance
+-- to loc.
+local function CountNear(sightings, loc, radius, maxAge, loc2)
+	local count, minAge, minDist = 0, nil, math.huge
+	for _, s in ipairs(sightings) do
+		if s.age <= (maxAge or Rules.SEEN_AGE) then
+			local d = Dist(s.loc, loc)
+			if d <= radius or (loc2 ~= nil and Dist(s.loc, loc2) <= radius) then
+				count = count + 1
+				minAge = minAge == nil and s.age or math.min(minAge, s.age)
+				minDist = math.min(minDist, d)
+			end
+		end
+	end
+	return count, minAge, minDist
+end
+
+local function IsUp(unit)
+	return unit ~= nil and unit:IsAlive()
+end
+-- Our next standing outer tower of a lane and its tier (1 or 2), or nil.
+local function NextOuterTower(team, lane)
+	for tier, id in ipairs(OUTER_TOWERS[lane]) do
+		local tower = GetTower(team, id)
+		if IsUp(tower) then
+			return tower, tier
+		end
+	end
+	return nil, nil
+end
+-- The enemy's next building on a lane (towers, barracks, T4s, Ancient), or nil.
+local function EnemyLaneTarget(enemyTeam, lane)
+	for _, id in ipairs(LANE_TOWERS[lane]) do
+		local tower = GetTower(enemyTeam, id)
+		if IsUp(tower) then
+			return tower
+		end
+	end
+	for _, id in ipairs(LANE_BARRACKS[lane]) do
+		local barracks = GetBarracks(enemyTeam, id)
+		if IsUp(barracks) then
+			return barracks
+		end
+	end
+	for _, id in ipairs({ Tower.Base1, Tower.Base2 }) do
+		local tower = GetTower(enemyTeam, id)
+		if IsUp(tower) then
+			return tower
+		end
+	end
+	local ancient = GetAncient(enemyTeam)
+	return IsUp(ancient) and ancient or nil
+end
+
+-- Where our outer towers stand and when they fell (a tower's spot is remembered while it stands).
+local function UpdateTowers(st, team, now)
+	for _, lane in ipairs(LANES) do
+		for tier, id in ipairs(OUTER_TOWERS[lane]) do
+			local key = lane * 10 + tier
+			local tower = GetTower(team, id)
+			if IsUp(tower) then
+				st.alive[key] = true
+				st.spots[key] = tower:GetLocation()
+			elseif st.alive[key] then
+				st.alive[key] = false
+				st.fell[key] = now
+			end
+		end
+	end
+end
+
+local function ReadLane(st, team, enemyTeam, lane, sightings, now)
+	local tower, tier = NextOuterTower(team, lane)
+	if tower == nil then
+		return nil
+	end
+	local towerLoc = tower:GetLocation()
+	local previousSpot = tier == 2 and st.spots[lane * 10 + 1] or nil
+	local enemies, seenAge, enemyDist = CountNear(sightings, towerLoc, Rules.NEAR_RADIUS, nil, previousSpot)
+	local fellAt = tier == 2 and st.fell[lane * 10 + 1] or nil
+	local front = GetLaneFrontLocation(enemyTeam, lane, 0)
+	local theirs = EnemyLaneTarget(enemyTeam, lane)
+	local frontPast = front ~= nil and theirs ~= nil and Dist(front, towerLoc) < Dist(front, theirs:GetLocation())
+	local frontHeroes, frontAge = 0, nil
+	if front ~= nil then
+		frontHeroes, frontAge = CountNear(sightings, front, Rules.FRONT_RADIUS)
+	end
+	local why = Rules.LaneWhy({
+		enemies = enemies,
+		fellAgo = fellAt ~= nil and now - fellAt or nil,
+		frontPast = frontPast,
+		frontHeroes = frontHeroes,
+	})
+	if why == "wave" then
+		enemies, seenAge = math.max(enemies, frontHeroes), frontAge
+		enemyDist = front ~= nil and Dist(front, towerLoc) or enemyDist
+	end
+	return {
+		lane = lane,
+		tier = tier,
+		why = why,
+		enemies = enemies,
+		seenAge = seenAge,
+		enemyDist = enemyDist,
+		tower = tower,
+	}
+end
+
+-- Our push: the lane most of our bots push, its target, and the time to take it; nil when no bot pushes.
+local function ReadPush(team, enemyTeam, members)
+	local perLane = {}
+	for _, member in ipairs(members) do
+		local lane = PUSH_MODES[member:GetActiveMode()]
+		if lane ~= nil then
+			perLane[lane] = (perLane[lane] or 0) + 1
+		end
+	end
+	local pushLane, best = nil, 0
+	for _, lane in ipairs(LANES) do
+		if (perLane[lane] or 0) > best then
+			pushLane, best = lane, perLane[lane]
+		end
+	end
+	if pushLane == nil then
+		return nil
+	end
+	local target = EnemyLaneTarget(enemyTeam, pushLane)
+	if target == nil then
+		return nil
+	end
+	local push = { lane = pushLane, target = target, pushers = {}, finishing = {}, n = 0 }
+	local distSum, speedSum = 0, 0
+	local hpRatio = target:GetHealth() / math.max(1, target:GetMaxHealth())
+	for _, member in ipairs(members) do
+		if PUSH_MODES[member:GetActiveMode()] == pushLane then
+			local d = GetUnitToUnitDistance(member, target)
+			push.pushers[member:GetPlayerID()] = true
+			push.finishing[member:GetPlayerID()] = hpRatio < FINISH_HP and d <= FINISH_DIST
+			push.n = push.n + 1
+			distSum = distSum + d
+			speedSum = speedSum + member:GetCurrentMovementSpeed()
+		end
+	end
+	push.take = Rules.TakeTime(target:GetHealth(), push.n, distSum / push.n - OUR_REACH, speedSum / push.n)
+	return push
+end
+
+-- The defender value of a hero now: a wave-clear / area-disable spell it has learned, off cooldown, with the mana.
+-- Cached a second per hero. Returns { clear, disable, clearSpell, disableSpell }.
+function DefendForecast.BotValue(unit)
+	if unit == nil then
+		return nil
+	end
+	local now = DotaTime()
+	local cached = unit._defendValue
+	if cached ~= nil and now - cached.at < 1 then
+		return cached
+	end
+	local value = { at = now, clear = false, disable = false }
+	for _, spec in ipairs(ValueSpells[ShortName(unit)] or {}) do
+		local ability = unit:GetAbilityByName(spec.name)
+		if Fu.CanCastAbility(ability) and unit:GetMana() >= (ability:GetManaCost() or 0) then
+			if spec.kind == "clear" or spec.kind == "both" then
+				value.clear = true
+				value.clearSpell = value.clearSpell or spec.name
+			end
+			if spec.kind == "disable" or spec.kind == "both" then
+				value.disable = true
+				value.disableSpell = value.disableSpell or spec.name
+			end
+		end
+	end
+	unit._defendValue = value
+	return value
+end
+
+local function TpReady(unit)
+	return Fu.CanCastAbility(Fu.Utils.GetItemFromFullInventory(unit, "item_tpscroll"))
+end
+
+local function OurBots(team)
+	local list = {}
+	for i = 1, #GetTeamPlayers(team) do
+		local member = GetTeamMember(i)
+		if member ~= nil and member:IsAlive() and not member:IsIllusion() and IsPlayerBot(member:GetPlayerID()) then
+			list[#list + 1] = member
+		end
+	end
+	return list
+end
+
+local function SentNames(acts, names)
+	local list = {}
+	for id, act in pairs(acts) do
+		if act.act == "pre-defend" or act.act == "split" then
+			list[#list + 1] = names[id] or tostring(id)
+		end
+	end
+	table.sort(list)
+	return #list > 0 and table.concat(list, ",") or "-"
+end
+
+local function EndForecast(st, previous, now, why)
+	pcall(
+		print,
+		string.format(
+			"[SHy-DEFEND] t=%.0f %s forecast-end lane=%s tier=%s why=%s dur=%.0f hit=%s",
+			now,
+			TeamName(),
+			tostring(LANE_NAMES[previous.lane]),
+			tostring(previous.tier),
+			why,
+			now - (previous.since or now),
+			tostring(st.checked == true)
+		)
+	)
+	st.checked, st.checkHp, st.logKey, st.actLog = nil, nil, nil, {}
+end
+
+-- forecast-check: once per forecast, when its tower first loses HP.
+local function CheckFirstHit(st, forecast, tower, now)
+	local hp = tower:GetHealth()
+	if st.checkHp ~= nil and hp < st.checkHp and not st.checked then
+		st.checked = true
+		local towerLoc = tower:GetLocation()
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEFEND] t=%.0f %s forecast-check lane=%s tier=%d ours=%d enemies=%d hp=%.2f since=%.0f trade=%s",
+				now,
+				TeamName(),
+				tostring(LANE_NAMES[forecast.lane]),
+				forecast.tier or 0,
+				#Fu.GetAlliesNearLoc(towerLoc, 1600),
+				#Fu.GetLastSeenEnemiesNearLoc(towerLoc, 1600),
+				hp / math.max(1, tower:GetMaxHealth()),
+				now - (forecast.since or now),
+				tostring(st.decision)
+			)
+		)
+	end
+	st.checkHp = hp
+end
+
+local function Tick()
+	local st = TeamState()
+	local now = DotaTime()
+	if now - st.at < 1 then
+		return st
+	end
+	st.at = now
+	local team, enemyTeam = GetTeam(), GetOpposingTeam()
+	UpdateTowers(st, team, now)
+	local sightings = EnemySightings(enemyTeam)
+	local ancient = GetAncient(team)
+	local baseThreat = ancient ~= nil and CountNear(sightings, ancient:GetLocation(), BASE_RADIUS, 5) > 0
+	local lanes, byLane = {}, {}
+	if not baseThreat then
+		for _, lane in ipairs(LANES) do
+			local entry = ReadLane(st, team, enemyTeam, lane, sightings, now)
+			if entry ~= nil then
+				lanes[#lanes + 1] = entry
+				byLane[lane] = entry
+			end
+		end
+	end
+	local previous = st.forecast
+	local forecast = not baseThreat and Rules.PickLane(lanes, previous, now) or nil
+	local tower = nil
+	if forecast ~= nil then
+		local entry = byLane[forecast.lane]
+		tower = entry ~= nil and entry.tower or nil
+		local tier = entry ~= nil and entry.tier or nil
+		if tower == nil then
+			tower, tier = NextOuterTower(team, forecast.lane)
+		end
+		-- A held forecast ends when its tower fell (the next one is a new forecast).
+		if tower == nil or tier ~= forecast.tier then
+			forecast = nil
+		elseif entry ~= nil and entry.why ~= nil then
+			forecast.enemyDist = entry.enemyDist
+		elseif previous ~= nil then
+			forecast.enemyDist = previous.enemyDist
+		end
+	end
+	if forecast == nil then
+		if previous ~= nil then
+			EndForecast(st, previous, now, baseThreat and "base-threat" or "gone")
+		end
+		st.forecast, st.acts, st.decision = nil, {}, nil
+		return st
+	end
+	if previous ~= nil and (previous.lane ~= forecast.lane or previous.tier ~= forecast.tier) then
+		st.acts, st.checked, st.checkHp, st.actLog = {}, nil, nil, {}
+	end
+	local members = OurBots(team)
+	local push = ReadPush(team, enemyTeam, members)
+	local theirTake = Rules.TakeTime(tower:GetHealth(), forecast.enemies, (forecast.enemyDist or 0) - ENEMY_REACH)
+	local decision = Rules.Trade(push ~= nil and push.take or nil, theirTake, st.decision)
+	-- A push on the threatened lane meets that group: no trade.
+	if push ~= nil and push.lane == forecast.lane then
+		decision = "pre-defend"
+	end
+	local towerLoc = tower:GetLocation()
+	local bots, names, units = {}, {}, {}
+	for _, member in ipairs(members) do
+		local id = member:GetPlayerID()
+		local mode = member:GetActiveMode()
+		local defendLane = DEFEND_MODES[mode]
+		local eta = DefendLaneRules.DefenderEta(
+			GetUnitToLocationDistance(member, towerLoc),
+			member:GetCurrentMovementSpeed(),
+			TpReady(member),
+			0
+		)
+		local free = Rules.Free({
+			alive = true,
+			hp = Fu.GetHP(member),
+			level = member:GetLevel(),
+			channeling = member:IsChanneling(),
+			laning = now < LANING_END,
+			busy = BUSY_MODES[mode] == true or (defendLane ~= nil and defendLane ~= forecast.lane),
+			enemyNear = (CountNear(sightings, member:GetLocation(), ENEMY_NEAR_BOT, 3)),
+			finishing = push ~= nil and push.finishing[id] == true,
+		}) and now - (member._forecastSkipAt or -999) > SKIP_HOLD
+		bots[#bots + 1] = {
+			id = id,
+			eta = eta,
+			free = free,
+			pusher = push ~= nil and push.pushers[id] == true,
+			value = DefendForecast.BotValue(member),
+		}
+		names[id], units[id] = ShortName(member), member
+	end
+	local previousActs = {}
+	for id, act in pairs(st.acts) do
+		previousActs[id] = act.act
+	end
+	local acts = Rules.Plan({ enemies = forecast.enemies, decision = decision, bots = bots, previous = previousActs })
+	for _, act in pairs(acts) do
+		act.lane = forecast.lane
+	end
+	st.forecast, st.acts, st.decision = forecast, acts, decision
+	local key = string.format("%s|%s|%s|%s", forecast.lane, forecast.tier, forecast.why, decision)
+	if key ~= st.logKey or now >= (st.logAt or -999) then
+		st.logKey, st.logAt = key, now + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEFEND] t=%.0f %s forecast-lane lane=%s tier=%d enemies=%d seenAge=%.0f why=%s held=%s trade=%s ourTake=%s theirTake=%.0f push=%s pushers=%d sent=%s",
+				now,
+				TeamName(),
+				tostring(LANE_NAMES[forecast.lane]),
+				forecast.tier or 0,
+				forecast.enemies or 0,
+				forecast.seenAge or -1,
+				tostring(forecast.why),
+				tostring(forecast.held == true),
+				decision,
+				(push ~= nil and push.take ~= math.huge) and string.format("%.0f", push.take) or "-",
+				theirTake ~= math.huge and theirTake or -1,
+				push ~= nil and tostring(LANE_NAMES[push.lane]) or "-",
+				push ~= nil and push.n or 0,
+				SentNames(acts, names)
+			)
+		)
+	end
+	for id, act in pairs(acts) do
+		local actKey = string.format("%s|%s|%s", act.act, forecast.lane, tostring(act.holdOnly))
+		local last = st.actLog[id]
+		if last == nil or last.key ~= actKey then
+			st.actLog[id] = { key = actKey }
+			local unit = units[id]
+			local value = unit ~= nil and unit._defendValue or nil
+			pcall(
+				print,
+				string.format(
+					"[SHy-DEFEND] t=%.0f %s forecast-act act=%s lane=%s tier=%d eta=%.0f pick=%s hold=%s value=%s trade=%s",
+					now,
+					names[id] or tostring(id),
+					act.act,
+					tostring(LANE_NAMES[forecast.lane]),
+					forecast.tier or 0,
+					act.eta or -1,
+					tostring(act.pick or "-"),
+					act.holdOnly and "only" or "-",
+					value ~= nil and tostring(value.disableSpell or value.clearSpell or "-") or "-",
+					decision
+				)
+			)
+		end
+	end
+	CheckFirstHit(st, forecast, tower, now)
+	return st
+end
+
+local function SafeTick()
+	local ok, result = pcall(Tick)
+	if ok then
+		return result
+	end
+	if not DefendForecast._errorLogged then
+		DefendForecast._errorLogged = true
+		print(string.format("[SHy-ERROR] t=%.0f defend-forecast tick: %s", DotaTime(), tostring(result)))
+	end
+	local st = TeamState()
+	st.at, st.forecast, st.acts = DotaTime(), nil, {}
+	return st
+end
+
+-- The bot's act when the plan is current (read within 2s), else nil.
+local function CurrentAct(bot)
+	local st = teams[GetTeam()]
+	if st == nil or st.forecast == nil or DotaTime() - st.at > 2 then
+		return nil
+	end
+	return st.acts[bot:GetPlayerID()]
+end
+
+-- Defend.GetDefendDesire hook: a bot the forecast sends reads Rules.SENT_DESIRE on the forecast lane, over the cuts
+-- in Rules.LIFT only. Sets bot._defendWhy = "pre-defend" when it lifts.
+function DefendForecast.DefendDesire(bot, lane, desire, why)
+	SafeTick()
+	local act = CurrentAct(bot)
+	if act == nil or act.lane ~= lane then
+		return desire
+	end
+	local result, lifted = Rules.SentDesire(act, desire, why)
+	local sent = act.act == "pre-defend" or act.act == "split"
+	if lifted then
+		bot._defendWhy = "pre-defend"
+	end
+	-- The push cap follows a lift that took (or a defend desire already at the pre-defend level).
+	if sent and (lifted or (desire or 0) >= Rules.SENT_DESIRE) then
+		bot._forecastLiftAt = DotaTime()
+	elseif sent and not Rules.LIFT[why or ""] then
+		bot._forecastSkipAt = DotaTime()
+	end
+	if
+		sent
+		and not lifted
+		and not Rules.LIFT[why or ""]
+		and (desire or 0) < Rules.SENT_DESIRE
+		and DotaTime() >= (bot._forecastSkipLogAt or -999)
+		and not Fu.IsMeepoClone(bot)
+	then
+		bot._forecastSkipLogAt = DotaTime() + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEFEND] t=%.0f %s forecast-skip lane=%s act=%s desire=%.2f why=%s",
+				DotaTime(),
+				ShortName(bot),
+				tostring(LANE_NAMES[lane]),
+				act.act,
+				desire or 0,
+				tostring(why)
+			)
+		)
+	end
+	return result
+end
+
+-- StrengthPush.LaneDesire hook: a sent bot's push desire is capped (Rules.PushCap) while its defend lift is fresh;
+-- a sent bot whose lift was refused (forecast-skip) keeps its push. Others unchanged.
+function DefendForecast.PushDesire(bot, desire)
+	if DotaTime() - (bot._forecastLiftAt or -999) > LIFT_FRESH then
+		return desire
+	end
+	return Rules.PushCap(CurrentAct(bot), desire)
+end
+
+-- Enemy creeps within DefendLaneRules.TOWER_RADIUS of a tower, counted twice a second per spot.
+local function CreepsAt(st, loc)
+	local key = math.floor(loc.x) .. ":" .. math.floor(loc.y)
+	local now = DotaTime()
+	local cached = st.creeps[key]
+	if cached ~= nil and now - cached.at < 0.5 then
+		return cached.n
+	end
+	local n = 0
+	for _, unit in pairs(GetUnitList(UNIT_LIST_ENEMY_CREEPS) or {}) do
+		if Fu.IsValid(unit) and GetUnitToLocationDistance(unit, loc) <= DefendLaneRules.TOWER_RADIUS then
+			n = n + 1
+		end
+	end
+	st.creeps[key] = { at = now, n = n }
+	return n
+end
+
+-- Defend.DefendThink hook for a T1 / T2: where a sent bot waits, or nil (the lane-defence rules play it). Before the
+-- hits (no enemy hero or creep at the tower) it waits HOLD_BEHIND behind the tower; a hold-only bot (1-2 of ours against
+-- 3+) stays there while their heroes are at the tower. Returns the spot and why ("wait" | "hold-only").
+function DefendForecast.HoldSpot(bot, lane, building)
+	local act = CurrentAct(bot)
+	if act == nil or act.lane ~= lane or (act.act ~= "pre-defend" and act.act ~= "split") or building == nil then
+		return nil
+	end
+	local towerLoc = building:GetLocation()
+	local heroes = #Fu.GetLastSeenEnemiesNearLoc(towerLoc, 1600)
+	if heroes > 0 and not act.holdOnly then
+		return nil
+	end
+	if heroes == 0 and CreepsAt(teams[GetTeam()], towerLoc) > 0 then
+		return nil
+	end
+	return Fu.AdjustLocationWithOffsetTowardsFountain(towerLoc, HOLD_BEHIND), heroes > 0 and "hold-only" or "wait"
+end
+
+-- Who answers creeps alone at our high ground or Ancient (bots/lib/systems/defend.lua hg-creeps / ancient creeps): the
+-- nearest bot of the given positions by arrival time (walk, or TP when ready and faster), or a bot with wave clear that
+-- arrives within Rules.VALUE_ETA_WINDOW seconds of it (Rules.ValuePick). Computed once a second per spot for the team.
+-- Returns true when that is this bot. Log: [SHy-DEFEND] lone-pick on change.
+local LonePickRead
+function DefendForecast.LonePick(bot, loc, positions, tag)
+	local ok, picked = pcall(LonePickRead, bot, loc, positions, tag)
+	if ok then
+		return picked
+	end
+	if not DefendForecast._loneErrorLogged then
+		DefendForecast._loneErrorLogged = true
+		print(string.format("[SHy-ERROR] t=%.0f defend-forecast lone-pick: %s", DotaTime(), tostring(picked)))
+	end
+	return false
+end
+function LonePickRead(bot, loc, positions, tag)
+	local st = TeamState()
+	local now = DotaTime()
+	local key = tostring(tag) .. ":" .. math.floor(loc.x / 400) .. ":" .. math.floor(loc.y / 400)
+	local cached = st.lone[key]
+	if cached == nil or now - cached.at >= 1 then
+		local inPositions = {}
+		for _, position in ipairs(positions or {}) do
+			inPositions[position] = true
+		end
+		local tpLoc = Fu.GetNearbyLocationToTp(loc)
+		local tpWalk = tpLoc ~= nil and Dist(tpLoc, loc) or nil
+		local list = {}
+		for _, member in ipairs(OurBots(GetTeam())) do
+			list[#list + 1] = {
+				id = member:GetPlayerID(),
+				eta = DefendLaneRules.DefenderEta(
+					GetUnitToLocationDistance(member, loc),
+					member:GetCurrentMovementSpeed(),
+					TpReady(member),
+					tpWalk
+				),
+				value = DefendForecast.BotValue(member),
+				name = ShortName(member),
+				listed = inPositions[Fu.GetPosition(member)] == true,
+			}
+		end
+		local nearestIndex = nil
+		for _, listedOnly in ipairs({ true, false }) do
+			if nearestIndex == nil then
+				for i, entry in ipairs(list) do
+					if
+						(entry.listed or not listedOnly) and (nearestIndex == nil or entry.eta < list[nearestIndex].eta)
+					then
+						nearestIndex = i
+					end
+				end
+			end
+		end
+		local pickId, pick = nil, "nearest"
+		if nearestIndex ~= nil then
+			local index
+			index, pick = Rules.ValuePick(list, nearestIndex, "clear")
+			local chosen, nearest = list[index], list[nearestIndex]
+			pickId = chosen.id
+			local logKey = tostring(pickId) .. "|" .. pick
+			if cached == nil or cached.logKey ~= logKey then
+				pcall(
+					print,
+					string.format(
+						"[SHy-DEFEND] t=%.0f %s lone-pick at=%s pick=%s who=%s value=%s eta=%.0f nearest=%s nearestEta=%.0f",
+						now,
+						TeamName(),
+						tostring(tag),
+						pick,
+						chosen.name,
+						tostring(chosen.value ~= nil and chosen.value.clearSpell or "-"),
+						chosen.eta,
+						nearest.name,
+						nearest.eta
+					)
+				)
+			end
+			cached = { at = now, id = pickId, logKey = logKey }
+		else
+			cached = { at = now, id = nil, logKey = cached ~= nil and cached.logKey or nil }
+		end
+		st.lone[key] = cached
+	end
+	return cached.id ~= nil and cached.id == bot:GetPlayerID()
+end
+
+return DefendForecast
