@@ -80,6 +80,10 @@ local HOLD_BEHIND = 350
 -- No bot is pulled out of its lane before 10:00. Not the bots' own laning flag (bot.isInLanePhase, the laning mode): it
 -- stays on until 15:00 for a bot under level 16 with low net worth, and game 122's forecast case was at 14:15.
 local LANING_END = 600
+-- A sent bot whose defend reason the forecast may not lift (forecast-skip) is not free for this long, so its slot
+-- goes to another bot; its push is capped only while its lift is fresh (LIFT_FRESH seconds).
+local SKIP_HOLD = 10
+local LIFT_FRESH = 2
 
 local teams = {}
 local function TeamState()
@@ -332,7 +336,7 @@ local function EndForecast(st, previous, now, why)
 			tostring(st.checked == true)
 		)
 	)
-	st.checked, st.checkHp, st.logKey = nil, nil, nil
+	st.checked, st.checkHp, st.logKey, st.actLog = nil, nil, nil, {}
 end
 
 -- forecast-check: once per forecast, when its tower first loses HP.
@@ -409,7 +413,7 @@ local function Tick()
 		return st
 	end
 	if previous ~= nil and (previous.lane ~= forecast.lane or previous.tier ~= forecast.tier) then
-		st.acts, st.checked, st.checkHp = {}, nil, nil
+		st.acts, st.checked, st.checkHp, st.actLog = {}, nil, nil, {}
 	end
 	local members = OurBots(team)
 	local push = ReadPush(team, enemyTeam, members)
@@ -440,7 +444,7 @@ local function Tick()
 			busy = BUSY_MODES[mode] == true or (defendLane ~= nil and defendLane ~= forecast.lane),
 			enemyNear = (CountNear(sightings, member:GetLocation(), ENEMY_NEAR_BOT, 3)),
 			finishing = push ~= nil and push.finishing[id] == true,
-		})
+		}) and now - (member._forecastSkipAt or -999) > SKIP_HOLD
 		bots[#bots + 1] = {
 			id = id,
 			eta = eta,
@@ -544,10 +548,19 @@ function DefendForecast.DefendDesire(bot, lane, desire, why)
 		return desire
 	end
 	local result, lifted = Rules.SentDesire(act, desire, why)
+	local sent = act.act == "pre-defend" or act.act == "split"
 	if lifted then
 		bot._defendWhy = "pre-defend"
-	elseif
-		(act.act == "pre-defend" or act.act == "split")
+	end
+	-- The push cap follows a lift that took (or a defend desire already at the pre-defend level).
+	if sent and (lifted or (desire or 0) >= Rules.SENT_DESIRE) then
+		bot._forecastLiftAt = DotaTime()
+	elseif sent and not Rules.LIFT[why or ""] then
+		bot._forecastSkipAt = DotaTime()
+	end
+	if
+		sent
+		and not lifted
 		and not Rules.LIFT[why or ""]
 		and (desire or 0) < Rules.SENT_DESIRE
 		and DotaTime() >= (bot._forecastSkipLogAt or -999)
@@ -570,8 +583,12 @@ function DefendForecast.DefendDesire(bot, lane, desire, why)
 	return result
 end
 
--- StrengthPush.LaneDesire hook: a sent bot's push desire is capped (Rules.PushCap); others unchanged.
+-- StrengthPush.LaneDesire hook: a sent bot's push desire is capped (Rules.PushCap) while its defend lift is fresh;
+-- a sent bot whose lift was refused (forecast-skip) keeps its push. Others unchanged.
 function DefendForecast.PushDesire(bot, desire)
+	if DotaTime() - (bot._forecastLiftAt or -999) > LIFT_FRESH then
+		return desire
+	end
 	return Rules.PushCap(CurrentAct(bot), desire)
 end
 
@@ -616,7 +633,19 @@ end
 -- nearest bot of the given positions by arrival time (walk, or TP when ready and faster), or a bot with wave clear that
 -- arrives within Rules.VALUE_ETA_WINDOW seconds of it (Rules.ValuePick). Computed once a second per spot for the team.
 -- Returns true when that is this bot. Log: [SHy-DEFEND] lone-pick on change.
+local LonePickRead
 function DefendForecast.LonePick(bot, loc, positions, tag)
+	local ok, picked = pcall(LonePickRead, bot, loc, positions, tag)
+	if ok then
+		return picked
+	end
+	if not DefendForecast._loneErrorLogged then
+		DefendForecast._loneErrorLogged = true
+		print(string.format("[SHy-ERROR] t=%.0f defend-forecast lone-pick: %s", DotaTime(), tostring(picked)))
+	end
+	return false
+end
+function LonePickRead(bot, loc, positions, tag)
 	local st = TeamState()
 	local now = DotaTime()
 	local key = tostring(tag) .. ":" .. math.floor(loc.x / 400) .. ":" .. math.floor(loc.y / 400)

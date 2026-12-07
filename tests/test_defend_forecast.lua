@@ -71,7 +71,11 @@ T.test("defend forecast: keep the push while it wins the race, then pre-defend t
 	T.eq(F.DefendDesire(bot, LANE_BOT, 0.1, "no-heroes"), 0.75, "sent to the bottom T2")
 	T.eq(bot._defendWhy, "pre-defend")
 	T.eq(F.DefendDesire(bot, LANE_MID, 0.1, "no-heroes"), 0.1, "other lanes unchanged")
-	T.eq(F.DefendDesire(bot, LANE_BOT, 0.1, "order"), 0.1, "an order is never lifted")
+	-- A sent bot whose defend reason may not be lifted (here the level cut) keeps its push and gives up its slot.
+	local zuus = Stub.teams[TEAM_DIRE][2]
+	T.eq(F.DefendDesire(zuus, LANE_BOT, 0.1, "level"), 0.1, "the level cut is never lifted")
+	T.eq(F.PushDesire(zuus, 0.65), 0.65, "no lift, no push cap")
+	T.ok(#lines("forecast-skip") >= 1, "a forecast-skip line")
 	T.eq(F.PushDesire(bot, 0.65), 0.3, "its push is capped")
 	T.ok(#lines("forecast-act act=pre-defend") >= 1, "forecast-act lines")
 	-- Before the hits it waits behind the tower.
@@ -86,6 +90,7 @@ T.test("defend forecast: keep the push while it wins the race, then pre-defend t
 	g.t2._hp = 2300
 	Stub.time = 862
 	F.DefendDesire(bot, LANE_BOT, 0.1, "no-heroes")
+	T.ok(#lines("zuus forecast-act act=keep-push") >= 1, "zuus's slot went to another bot")
 	local check = lines("forecast-check")
 	T.eq(#check, 1, "once per forecast")
 	T.ok(string.find(check[1], "ours=0", 1, true), check[1])
@@ -108,6 +113,22 @@ T.test("defend forecast: no forecast while enemies are at our base, nor for two 
 	Stub.time = 902
 	T.eq(F.DefendDesire(bot, LANE_BOT, 0.1, "no-heroes"), 0.1)
 	T.eq(#lines("forecast-lane"), 0, "a hero at our Ancient: the base defence's job")
+	T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
+end)
+
+T.test("lone pick: one bot answers creeps alone at our Ancient", function()
+	local g = setup()
+	local at = Stub.ancients[TEAM_DIRE]:GetLocation()
+	local picked = 0
+	for _, unit in ipairs(Stub.teams[TEAM_DIRE]) do
+		local mine = g.Forecast.LonePick(unit, at, { 4, 5, 3 }, "ancient-creeps")
+		T.eq(type(mine), "boolean")
+		if mine then
+			picked = picked + 1
+		end
+	end
+	T.eq(picked, 1, "exactly one bot")
+	T.eq(#lines("lone-pick at=ancient-creeps"), 1, "one line until the pick changes")
 	T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
 end)
 
