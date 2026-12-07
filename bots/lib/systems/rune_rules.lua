@@ -682,28 +682,32 @@ end
 -- while being hit by many creeps"). The walk was a bare move order: creeps hit the bot all the way and it fought only
 -- on the shrine (StandFight). A single hit in passing is the last-hit overlay's (#393); this is the stop-and-fight part:
 --   clear: 3+ enemy lane creeps (PATH_FIGHT_CLEAR_MIN) ahead of the bot (between it and the objective, within
---     PATH_FIGHT_CORRIDOR of the line) on our half of the map: fight them first when the time to kill them all fits;
---   hit-me: else a creep attacking the bot, when the time to kill it fits.
--- Never for the fight's sake: no enemy hero within PATH_FIGHT_HERO_RADIUS (the caller counts them), no enemy tower near,
--- HP at least PATH_FIGHT_MIN_HP, and the trip's own window must still hold after the fight (PathFightSlack).
+--     PATH_FIGHT_CORRIDOR of the line) on our half of the map: fight them first;
+--   hit-me: else a creep attacking the bot.
+-- The fight comes before the objective (maintainer, 2026-12-07, PR #190: "prioritize fight over taking shrine. it's
+-- just another side objective. dying when taking shrine is not good"): the window does not gate it. When the fight
+-- costs the window (PathFightSlack minus the fight under PATH_FIGHT_SPARE), the pick says so (misses) and the trip ends
+-- after the fight instead of walking on late. Safety gates stay: no enemy hero within PATH_FIGHT_HERO_RADIUS (the
+-- caller counts them), no enemy tower near. A bot losing to the creeps on it (PathFightLosing) leaves the trip.
 RuneRules.PATH_FIGHT_HERO_RADIUS = 1200
 RuneRules.PATH_FIGHT_CREEP_RADIUS = 1200
 RuneRules.PATH_FIGHT_CORRIDOR = 600
 RuneRules.PATH_FIGHT_CLEAR_MIN = 3
-RuneRules.PATH_FIGHT_MIN_HP = 0.4
+-- The HP floor: the shrine trip's own gate (map_objectives.lua: noWhy "hp" under 0.45).
+RuneRules.PATH_FIGHT_MIN_HP = 0.45
 -- Seconds the window must still hold after the fight: the trip gate reads "window" at 1s left (WisdomTrip), plus 1s.
 RuneRules.PATH_FIGHT_SPARE = 2
 -- The lotus walk window: the trip's InMarkWindow stayAfter (6s after the mark, map_objectives.lua).
 RuneRules.LOTUS_PATH_STAY = 6
 -- A lotus trip outside that window (the 45s beside hold, a resumed hold, a pass-by) reads the eta to the next spawn
 -- (InMarkWindow: more than the 32s walk-in, LOTUS_PATH_EARLY). The lotus waits in the pool, but an enemy may take it, so
--- such a trip gets a flat LOTUS_PATH_LATE_SLACK: enough to hit back one creep, not to clear a wave.
+-- such a trip counts a flat LOTUS_PATH_LATE_SLACK as its window.
 RuneRules.LOTUS_PATH_EARLY = 32
 RuneRules.LOTUS_PATH_LATE_SLACK = 8
 
--- Seconds the trip can spend on a fight: the time left in its window (eta to the mark, negative after it, + the stay
--- after the mark) minus the walk. Wisdom uses the trip gate's own numbers (WisdomTrip: travel > eta + WISDOM_STAY ends
--- the trip), the lotus its walk window. nil eta: no budget.
+-- Seconds the trip can spend on a fight and still make its window: the time left (eta to the mark, negative after it,
+-- + the stay after the mark) minus the walk. Wisdom uses the trip gate's own numbers (WisdomTrip: travel > eta +
+-- WISDOM_STAY ends the trip), the lotus its walk window. nil eta: unknown.
 function RuneRules.PathFightSlack(kind, eta, travel)
 	if type(eta) ~= "number" or type(travel) ~= "number" then
 		return nil
@@ -736,11 +740,26 @@ local function PathKillSecs(c, s)
 	return walk + (c.hp or 0) / math.max(1, s.dps or 1)
 end
 
--- s.foes: enemy heroes within PATH_FIGHT_HERO_RADIUS; s.enemyTower: an enemy tower near the bot; s.hp: HP ratio;
--- s.slack: PathFightSlack; s.dps, s.range, s.speed: the bot's; s.prev: the creep index fought last think (kept while it
--- still qualifies); s.creeps: { hp, toMe, toPath, ahead, onMe, home } (home: on our half of the map).
--- Returns the creep index, why ("clear" | "hit-me") and the seconds the fight costs; or nil and the reason
--- ("foes" | "tower" | "hp" | "window" | "none").
+-- Is the bot losing to the creeps hitting it? hpNow / maxHp: its HP; incoming: the creeps' damage per second on it
+-- (armor ignored, so on the safe side); killSecs: seconds to kill those creeps. Losing when it is under the HP floor, or
+-- when they would take it under the floor before it kills them ("hits faster than it kills").
+function RuneRules.PathFightLosing(hpNow, maxHp, incoming, killSecs)
+	local margin = (hpNow or 0) - RuneRules.PATH_FIGHT_MIN_HP * math.max(1, maxHp or 1)
+	if margin <= 0 then
+		return true
+	end
+	if (incoming or 0) <= 0 then
+		return false
+	end
+	return margin / incoming < (killSecs or 0)
+end
+
+-- s.foes: enemy heroes within PATH_FIGHT_HERO_RADIUS; s.enemyTower: an enemy tower near the bot; s.hpNow, s.maxHp: the
+-- bot's HP; s.incoming: damage per second from the creeps attacking it; s.slack: PathFightSlack (nil: unknown);
+-- s.dps, s.range, s.speed: the bot's; s.prev: the creep index fought last think (kept while it still qualifies);
+-- s.creeps: { hp, toMe, toPath, ahead, onMe, home } (home: on our half of the map).
+-- Returns the creep index, why ("clear" | "hit-me"), the seconds the fight costs and misses (true when the fight costs
+-- the trip its window); or nil and the reason ("foes" | "tower" | "losing" | "hp" | "none").
 function RuneRules.PathFightPick(s)
 	if (s.foes or 0) > 0 then
 		return nil, "foes"
@@ -748,46 +767,48 @@ function RuneRules.PathFightPick(s)
 	if s.enemyTower then
 		return nil, "tower"
 	end
-	if (s.hp or 0) < RuneRules.PATH_FIGHT_MIN_HP then
+	local creeps = s.creeps or {}
+	-- The creeps on the bot: if it loses to them, it leaves the trip (the caller ends it, retreat takes over).
+	local onMeHp, onMeCount = 0, 0
+	for _, c in ipairs(creeps) do
+		if c.onMe then
+			onMeHp = onMeHp + (c.hp or 0)
+			onMeCount = onMeCount + 1
+		end
+	end
+	local maxHp = math.max(1, s.maxHp or 1)
+	if onMeCount > 0 and RuneRules.PathFightLosing(s.hpNow, maxHp, s.incoming, onMeHp / math.max(1, s.dps or 1)) then
+		return nil, "losing"
+	end
+	if (s.hpNow or 0) / maxHp < RuneRules.PATH_FIGHT_MIN_HP then
 		return nil, "hp"
 	end
 	local slack = s.slack
-	if type(slack) ~= "number" or slack < RuneRules.PATH_FIGHT_SPARE then
-		return nil, "window"
+	local function misses(cost)
+		return type(slack) ~= "number" or slack - cost < RuneRules.PATH_FIGHT_SPARE
 	end
-	local creeps = s.creeps or {}
 	-- Clear a wave on our side between the bot and the objective.
-	local wave, waveHp, nearest = {}, 0, nil
+	local wave, waveHp, nearest, waveCount = {}, 0, nil, 0
 	for i, c in ipairs(creeps) do
 		if c.ahead and c.home and (c.toPath or math.huge) <= RuneRules.PATH_FIGHT_CORRIDOR then
 			wave[i] = true
+			waveCount = waveCount + 1
 			waveHp = waveHp + (c.hp or 0)
 			if nearest == nil or (c.toMe or 0) < (creeps[nearest].toMe or 0) then
 				nearest = i
 			end
 		end
 	end
-	local waveCount = 0
-	for _ in pairs(wave) do
-		waveCount = waveCount + 1
-	end
-	-- Something to fight that the window did not allow: the reason is "window", not "none".
-	local wantedMore = false
 	if waveCount >= RuneRules.PATH_FIGHT_CLEAR_MIN then
-		wantedMore = true
 		local cost = waveHp / math.max(1, s.dps or 1)
-		if nearest ~= nil then
-			cost = cost + math.max(0, (creeps[nearest].toMe or 0) - (s.range or 0)) / math.max(250, s.speed or 300)
-		end
-		if slack - cost >= RuneRules.PATH_FIGHT_SPARE then
-			local pick = (s.prev ~= nil and wave[s.prev]) and s.prev or nearest
-			return pick, "clear", cost
-		end
+			+ math.max(0, (creeps[nearest].toMe or 0) - (s.range or 0)) / math.max(250, s.speed or 300)
+		local pick = (s.prev ~= nil and wave[s.prev]) and s.prev or nearest
+		return pick, "clear", cost, misses(cost)
 	end
 	-- A creep hitting the bot: the one fought last think, else the lowest HP.
 	local best = nil
 	for i, c in ipairs(creeps) do
-		if c.onMe and slack - PathKillSecs(c, s) >= RuneRules.PATH_FIGHT_SPARE then
+		if c.onMe then
 			if i == s.prev then
 				best = i
 				break
@@ -798,14 +819,10 @@ function RuneRules.PathFightPick(s)
 		end
 	end
 	if best ~= nil then
-		return best, "hit-me", PathKillSecs(creeps[best], s)
+		local cost = PathKillSecs(creeps[best], s)
+		return best, "hit-me", cost, misses(cost)
 	end
-	for _, c in ipairs(creeps) do
-		if c.onMe then
-			wantedMore = true
-		end
-	end
-	return nil, wantedMore and "window" or "none"
+	return nil, "none"
 end
 
 return RuneRules

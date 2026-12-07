@@ -735,11 +735,17 @@ end
 -- Fight creeps on the walk to the shrine / pool (#32, game 122 27:58-28:10: Templar Assassin walked through a wave at
 -- our bottom high ground to the shrine, hit by creeps on the way). RuneRules.PathFightPick decides: clear 3+ enemy lane
 -- creeps on our half between the bot and the objective, else hit a creep that attacks the bot; only with no enemy hero
--- within 1200, no enemy tower near, and while the trip's window still holds after the fight. A single hit in passing is
--- the last-hit overlay's (#393). While this owns an attack, bot._standFightTarget is the creep and bot._pathFightAt the
--- time, so the overlay's walk-hit leaves that frame alone. Returns true when it gave the attack order.
--- [SHy-WISDOM] / [SHy-LOTUS] path-fight target= why=clear|hit-me creeps= late= slack= cost= on a new target;
--- path-fight-skip why=foes|tower|hp|window while a creep hits the bot (on a change of reason, at most every 5s).
+-- within 1200 and no enemy tower near. The fight comes before the objective (maintainer, 2026-12-07: "prioritize fight
+-- over taking shrine. it's just another side objective. dying when taking shrine is not good"): a fight that costs the
+-- window keeps the trip until it ends, and then the trip gives up (`give-up why=fight`, ConsiderObjectiveDesireRaw)
+-- instead of walking on late. A bot losing to the creeps on it (RuneRules.PathFightLosing) marks _pathFightLosingAt:
+-- the trip ends (`give-up why=hp`, the lotus `why=low-hp`) and retreat or the other modes take over.
+-- A single hit in passing is the last-hit overlay's (#393). While this owns an attack, bot._standFightTarget is the creep
+-- and bot._pathFightAt the time, so the overlay's walk-hit leaves that frame alone. Returns true when it gave the attack
+-- order (or, losing, when the trip is about to end: no walk-on for that think).
+-- [SHy-WISDOM] / [SHy-LOTUS] path-fight target= why=clear|hit-me creeps= late= slack= cost= misses= on a new target;
+-- path-fight-skip why=foes|tower|losing|hp while a creep hits the bot (on a change of reason at least 1s apart, else
+-- every 5s).
 function MapObjectives.PathFight(bot, loc, kind, dist)
 	local function stop()
 		bot._pathFightTarget = nil
@@ -769,6 +775,7 @@ function MapObjectives.PathFight(bot, loc, kind, dist)
 	local ourAncient = GetAncient(GetTeam())
 	local theirAncient = GetAncient(GetOpposingTeam())
 	local units, creeps, prev = {}, {}, nil
+	local incoming, hitting = 0, 0
 	for _, creep in ipairs(laneCreeps) do
 		if creep ~= nil and creep:IsAlive() then
 			local cpos = creep:GetLocation()
@@ -776,13 +783,18 @@ function MapObjectives.PathFight(bot, loc, kind, dist)
 			local home = ourAncient ~= nil
 				and theirAncient ~= nil
 				and GetUnitToUnitDistance(creep, ourAncient) < GetUnitToUnitDistance(creep, theirAncient)
+			local onMe = creep:GetAttackTarget() == bot
+			if onMe then
+				hitting = hitting + 1
+				incoming = incoming + creep:GetAttackDamage() / math.max(0.2, creep:GetSecondsPerAttack())
+			end
 			units[#units + 1] = creep
 			creeps[#creeps + 1] = {
 				hp = creep:GetHealth(),
 				toMe = GetUnitToUnitDistance(bot, creep),
 				toPath = toPath,
 				ahead = ahead,
-				onMe = creep:GetAttackTarget() == bot,
+				onMe = onMe,
 				home = home,
 			}
 			if creep == bot._pathFightTarget then
@@ -793,7 +805,9 @@ function MapObjectives.PathFight(bot, loc, kind, dist)
 	local s = {
 		foes = foes,
 		enemyTower = #(bot:GetNearbyTowers(1000, true) or {}) > 0,
-		hp = bot:GetHealth() / math.max(1, bot:GetMaxHealth()),
+		hpNow = bot:GetHealth(),
+		maxHp = bot:GetMaxHealth(),
+		incoming = incoming,
 		slack = RuneRules.PathFightSlack(kind, eta, travel),
 		dps = bot:GetAttackDamage() / math.max(0.2, bot:GetSecondsPerAttack()),
 		range = bot:GetAttackRange(),
@@ -801,7 +815,8 @@ function MapObjectives.PathFight(bot, loc, kind, dist)
 		prev = prev,
 		creeps = creeps,
 	}
-	local index, why, cost = RuneRules.PathFightPick(s)
+	local hp = s.hpNow / math.max(1, s.maxHp)
+	local index, why, cost, misses = RuneRules.PathFightPick(s)
 	local tag = kind == "wisdom" and "WISDOM" or "LOTUS"
 	local hero = (string.gsub(bot:GetUnitName(), "npc_dota_hero_", ""))
 	-- Seconds since the mark (negative before it); a lotus trip past its walk window reads the eta to the next spawn.
@@ -811,32 +826,36 @@ function MapObjectives.PathFight(bot, loc, kind, dist)
 	end
 	if index == nil then
 		local lastSkip = bot._pathFightSkipAt or -999
-		if why ~= "none" and (why ~= bot._pathFightSkipWhy and now >= lastSkip + 1 or now >= lastSkip + 5) then
-			local hitting = 0
-			for _, c in ipairs(creeps) do
-				if c.onMe then
-					hitting = hitting + 1
-				end
-			end
-			if hitting > 0 then
-				bot._pathFightSkipWhy = why
-				bot._pathFightSkipAt = now
-				pcall(
-					print,
-					string.format(
-						"[SHy-%s] t=%.0f %s path-fight-skip why=%s hitting=%d creeps=%d foes=%d late=%.0f slack=%.1f",
-						tag,
-						now,
-						hero,
-						why,
-						hitting,
-						#creeps,
-						foes,
-						late,
-						s.slack or -99
-					)
+		if
+			why ~= "none"
+			and hitting > 0
+			and (why ~= bot._pathFightSkipWhy and now >= lastSkip + 1 or now >= lastSkip + 5)
+		then
+			bot._pathFightSkipWhy = why
+			bot._pathFightSkipAt = now
+			pcall(
+				print,
+				string.format(
+					"[SHy-%s] t=%.0f %s path-fight-skip why=%s hitting=%d incoming=%.0f creeps=%d foes=%d late=%.0f hp=%.2f",
+					tag,
+					now,
+					hero,
+					why,
+					hitting,
+					incoming,
+					#creeps,
+					foes,
+					late,
+					hp
 				)
-			end
+			)
+		end
+		if why == "losing" then
+			-- The trip ends on the next desire (give-up why=hp): no walk-on into the creeps meanwhile.
+			bot._pathFightLosingAt = now
+			bot._pathFightLosingKind = kind
+			stop()
+			return true
 		end
 		return stop()
 	end
@@ -846,12 +865,13 @@ function MapObjectives.PathFight(bot, loc, kind, dist)
 	end
 	bot._standFightTarget = target
 	bot._pathFightAt = now
+	bot._pathFightKind = kind
 	if bot._pathFightTarget ~= target then
 		bot._pathFightTarget = target
 		pcall(
 			print,
 			string.format(
-				"[SHy-%s] t=%.0f %s path-fight target=%s why=%s creeps=%d late=%.0f slack=%.1f cost=%.1f dist=%d hp=%.2f",
+				"[SHy-%s] t=%.0f %s path-fight target=%s why=%s creeps=%d late=%.0f slack=%.1f cost=%.1f misses=%s dist=%d hp=%.2f",
 				tag,
 				now,
 				hero,
@@ -861,8 +881,9 @@ function MapObjectives.PathFight(bot, loc, kind, dist)
 				late,
 				s.slack or -99,
 				cost or 0,
+				misses and "yes" or "no",
 				GetUnitToUnitDistance(bot, target),
-				s.hp
+				hp
 			)
 		)
 	end
@@ -1318,9 +1339,27 @@ function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 			end
 		end
 		local hp = bot:GetHealth() / math.max(1, bot:GetMaxHealth())
+		-- A path fight (MapObjectives.PathFight) comes before the shrine (maintainer, 2026-12-07): while it runs (an attack
+		-- order in the last 0.5s) the trip stays past its window, so the bot finishes the fight in this mode; once it ends
+		-- with the window gone the trip gives up as why=fight, with no late walk-on (ThinkObjective holds meanwhile). A bot
+		-- losing to the creeps (_pathFightLosingAt, last 3s) gives up as why=hp.
+		local now = DotaTime()
+		local fought = bot._pathFightKind == "wisdom" and bot._pathFightAt ~= nil and now - bot._pathFightAt or nil
+		local losing = bot._pathFightLosingKind == "wisdom"
+			and bot._pathFightLosingAt ~= nil
+			and now - bot._pathFightLosingAt <= 3
+		local windowGone = cantArrive or windowEnd or not inWisdom
+		bot._wisdomOvertime = nil
+		if windowGone and fought ~= nil and fought <= 0.5 and loc ~= nil then
+			bot._wisdomOvertime = true
+			cantArrive, windowEnd, inWisdom = false, false, true
+			etaW = wisdomMark - now
+		end
 		-- Why there is no shrine trip now, for the give-up line (MapObjectives.NoteWisdomTrip).
 		local noWhy = nil
-		if cantArrive then
+		if windowGone and not bot._wisdomOvertime and fought ~= nil and fought <= 3 then
+			noWhy = "fight"
+		elseif cantArrive then
 			noWhy = "cant-arrive"
 		elseif windowEnd or not inWisdom then
 			noWhy = "window"
@@ -1328,7 +1367,7 @@ function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 			noWhy = "no-shrine"
 		elseif dist > maxWalk then
 			noWhy = "far"
-		elseif hp < 0.45 or bot:WasRecentlyDamagedByAnyHero(3.0) and hp < 0.65 then
+		elseif hp < 0.45 or losing or bot:WasRecentlyDamagedByAnyHero(3.0) and hp < 0.65 then
 			noWhy = "hp"
 		elseif MapObjectives.DangerousObjective(bot, loc, 1500) and dist > 700 then
 			noWhy = "danger"
@@ -1347,6 +1386,11 @@ function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 			if type(etaW) == "number" and math.abs(etaW) <= 8 then
 				desire = math.max(desire, BOT_MODE_DESIRE_VERYHIGH + 0.05)
 			end
+			-- Overtime: keep the trip's last desire, so the fight is finished in this mode.
+			if bot._wisdomOvertime then
+				desire = math.max(desire, bot._wisdomLastDesire or 0)
+			end
+			bot._wisdomLastDesire = desire
 			bot._lotusWhy = "wisdom"
 			return desire, loc, "wisdom", etaW
 		end
@@ -1639,13 +1683,30 @@ function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 			if yieldNow then
 				inLotus = false
 			end
+			-- A path fight (MapObjectives.PathFight) comes before the lotus (maintainer, 2026-12-07): while it runs (an
+			-- attack order in the last 0.5s) the trip stays past its window; once it ends with the window gone the trip
+			-- ends as why=path-fight, with no late walk-on. A bot losing to the creeps ends it as why=low-hp.
+			local lotusFought = bot._pathFightKind == "lotus"
+					and bot._pathFightAt ~= nil
+					and DotaTime() - bot._pathFightAt
+				or nil
+			local lotusLosing = bot._pathFightLosingKind == "lotus"
+				and bot._pathFightLosingAt ~= nil
+				and DotaTime() - bot._pathFightLosingAt <= 3
+			bot._lotusOvertime = nil
+			if not inLotus and not yieldNow and tripBlock == nil and lotusFought ~= nil and lotusFought <= 0.5 then
+				inLotus = true
+				bot._lotusOvertime = true
+			end
 			local failWhy = "blocked"
 			if yieldNow then
 				failWhy = "retreat-yield"
 			elseif tripBlock ~= nil then
 				failWhy = tripBlock
 			elseif not inLotus then
-				if count == 0 and type(etaL) == "number" and etaL < -1.5 then
+				if lotusFought ~= nil and lotusFought <= 3 then
+					failWhy = "path-fight"
+				elseif count == 0 and type(etaL) == "number" and etaL < -1.5 then
 					failWhy = "empty"
 				elseif bot._lotusSkipMark == mark and mark >= lInterval then
 					failWhy = "skip"
@@ -1679,7 +1740,7 @@ function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 				failWhy = "no-pool"
 			elseif dist > maxWalk then
 				failWhy = "too-far"
-			elseif hp < 0.28 then
+			elseif hp < 0.28 or lotusLosing then
 				failWhy = "low-hp"
 			elseif danger and dist > 700 then
 				failWhy = "danger"
@@ -1694,6 +1755,7 @@ function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 				and loc ~= nil
 				and dist <= maxWalk
 				and hp >= 0.28
+				and not lotusLosing
 				and not (danger and dist > 700)
 				-- A hit ends a walk; at the pool only retreat ends the hold (LotusHoldYields).
 				and not (fightNow and not beside)
@@ -1725,6 +1787,11 @@ function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 				if passBy then
 					desire = math.min(desire, 0.7)
 				end
+				-- Overtime (a path fight past the window): keep the trip's last desire, so the fight ends in this mode.
+				if bot._lotusOvertime then
+					desire = math.max(desire, bot._lotusLastDesire or 0)
+				end
+				bot._lotusLastDesire = desire
 				return desire, loc, "lotus", etaL
 			end
 			note(failWhy)
@@ -1789,8 +1856,12 @@ function MapObjectives.ThinkObjective(bot, loc, kind)
 			if onShrine ~= nil and #enemies > #allies then
 				return true
 			end
-			-- Creeps on the way: clear a wave ahead or hit back while the window allows (MapObjectives.PathFight).
+			-- Creeps on the way: clear a wave ahead or hit back, before the shrine (MapObjectives.PathFight).
 			if onShrine == nil and MapObjectives.PathFight(bot, loc, kind, dist) then
+				return true
+			end
+			-- The fight ran past the window (overtime): no late walk-on; the trip gives up on the next desire (why=fight).
+			if bot._wisdomOvertime then
 				return true
 			end
 			bot:Action_MoveToLocation(loc)
@@ -1919,9 +1990,14 @@ function MapObjectives.ThinkObjective(bot, loc, kind)
 	-- No hero fights from this mode on the way (game 048 38:58: it attacked Phoenix 1v1 on the way). A hit ends the
 	-- trip (fightNow) and the attack / retreat modes take the fight.
 	if dist > RuneRules.LOTUS_AREA then
-		-- Creeps on the way: clear a wave ahead or hit back while the walk window allows (MapObjectives.PathFight).
+		-- Creeps on the way: clear a wave ahead or hit back, before the lotus (MapObjectives.PathFight).
 		if MapObjectives.PathFight(bot, loc, kind, dist) then
 			MarkLotusDo(bot, "path-fight")
+			return true
+		end
+		-- The fight ran past the window (overtime): no late walk-on; the trip ends on the next desire (why=path-fight).
+		if bot._lotusOvertime then
+			MarkLotusDo(bot, "path-fight-end")
 			return true
 		end
 		bot:Action_MoveToLocation(loc)
