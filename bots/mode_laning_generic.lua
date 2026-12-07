@@ -1690,9 +1690,11 @@ do
 			waitLocation = bot._towerExitZone.spot
 		end
 		-- Stand still once there (#386 item 3: Inner Peace, Meld); a new move only when the spot moves or the bot is
-		-- pushed off it. lane_wait_still.lua; [SHy-LANE] wait-still / meld-hold.
-		if DotaTime() >= nextMoveTime then
-			local okStill = pcall(
+		-- pushed off it. lane_wait_still.lua; [SHy-LANE] wait-still / meld-hold. X.Wait gives the move itself (or none);
+		-- the plain move below runs only when it fails.
+		if
+			DotaTime() >= nextMoveTime
+			and pcall(
 				require(GetScriptDirectory() .. "/lib/systems/lane_wait_still").Wait,
 				bot,
 				waitLocation,
@@ -1700,9 +1702,11 @@ do
 				RandomVector(100),
 				false
 			)
-			if not okStill then
-				bot:Action_MoveToLocation(waitLocation + RandomVector(100))
-			end
+		then
+			nextMoveTime = DotaTime() + RandomFloat(0.3, 0.9)
+		end
+		if DotaTime() >= nextMoveTime then
+			bot:Action_MoveToLocation(waitLocation + RandomVector(100))
 			nextMoveTime = DotaTime() + RandomFloat(0.3, 0.9)
 		end
 	end
