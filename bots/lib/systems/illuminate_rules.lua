@@ -236,6 +236,45 @@ function IlluminateRules.GroupReleaseWhy(s)
 	return why
 end
 
+-- Danger while Keeper channels it himself (#378 game 122, 15:33-15:38 and 32:58-33:02, 2 of his 5 deaths): the
+-- outpost hold kept him in place at 1.5 while three heroes took him from 0.99 to 0.07 HP. The channel is released
+-- (Illuminate End), the hold dropped and a new self-channel not started when an enemy hero hit him in the last second
+-- and either
+--   ttd: he dies (LastWillRules.SecondsToDie, the fastest loss over the last second) before the channel ends, with
+--        DANGER_MARGIN to spare, after 2+ HP drops (one nuke at high HP reads as a fast loss for a second), or
+--   hp:  he is under DANGER_HP.
+IlluminateRules.DANGER_HP = 0.5
+IlluminateRules.DANGER_MARGIN = 0.5
+IlluminateRules.DANGER_DROPS = 2
+
+-- Seconds of the channel left: maxChannel minus the time since castAt (nil: not started, the whole channel).
+function IlluminateRules.ChannelLeft(castAt, now, maxChannel)
+	if castAt == nil then
+		return maxChannel
+	end
+	return math.max(0, maxChannel - (now - castAt))
+end
+
+-- Why the channel (or a cast about to start one) is too dangerous, or nil. s: heroHit (an enemy hero hit him in the
+-- last second), hp (HP ratio), ttd (seconds to die; nil when not losing HP or not sampled), drops (HP drops over the
+-- last second), remaining (seconds of channel left).
+function IlluminateRules.DangerWhy(s)
+	if not s.heroHit then
+		return nil
+	end
+	if s.hp < IlluminateRules.DANGER_HP then
+		return "hp"
+	end
+	if
+		s.ttd ~= nil
+		and (s.drops or 0) >= IlluminateRules.DANGER_DROPS
+		and s.ttd < s.remaining + IlluminateRules.DANGER_MARGIN
+	then
+		return "ttd"
+	end
+	return nil
+end
+
 -- A held Illuminate's step: ourMode = the active mode's Think is ours (the outpost hold is on, or another of our
 -- modes, which give no order while he channels); age = seconds since the ask. "wait", "cast" (the hold is on, or
 -- maxWait is over: cast anyway) or "drop" (too old).

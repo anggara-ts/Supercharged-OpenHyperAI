@@ -209,6 +209,7 @@ end
 -- nothing is cast. Log only: nothing below feeds a cast decision.
 local RoamStats = require(GetScriptDirectory() .. "/lib/systems/roam_stats")
 local IlluminateRules = require(GetScriptDirectory() .. "/lib/systems/illuminate_rules")
+local LastWillRules = require(GetScriptDirectory() .. "/lib/systems/last_will_rules")
 -- The wave geometry lives in bots/lib/systems/illuminate_rules.lua (pure, tested there and here).
 -- Distance from (px, py) to the segment a-b (x / y only).
 X.SegmentDistance = IlluminateRules.SegmentDistance
@@ -542,10 +543,14 @@ function X.SkillsComplement()
 	if bot:IsChanneling() and Fu.CanCastAbility(illuminateEndAbility) then
 		-- The outpost hold keeps every other mode off him while he channels (X.HeldIlluminateStep); a retreat or a
 		-- beating ends the channel here instead, with the wave released.
-		local abortWhy = X.ChannelAbortWhy()
+		local abortWhy, abortExtra = X.ChannelAbortWhy()
 		if abortWhy ~= nil then
 			X.lastRelease = X.ChannelNumbers()
-			X.ReleaseIlluminate(bot.illuminate_status ~= nil and bot.illuminate_status[1] or "other", abortWhy)
+			X.ReleaseIlluminate(
+				bot.illuminate_status ~= nil and bot.illuminate_status[1] or "other",
+				abortWhy,
+				abortExtra
+			)
 			return
 		end
 		local releaseDesire, releaseWhy, releaseReason = X.ConsiderIlluminateEnd()
@@ -641,6 +646,26 @@ function X.SkillsComplement()
 	end
 	local illuminateWhy
 	illuminateDesire, illuminateLocation, illuminateWhy = X.ConsiderIlluminate()
+	-- #378 game 122: no channel of his own while heroes are killing him (it would be released at once).
+	if illuminateDesire > 0 and not bot:HasModifier("modifier_keeper_of_the_light_spirit_form") then
+		local dangerWhy, dangerTtd, dangerHp = X.Danger(X.MaxChannel())
+		if dangerWhy ~= nil then
+			X.LogKotl(
+				string.format(
+					"illuminate-skip why=danger danger=%s castWhy=%s ttd=%.1f hp=%.2f mode=%s",
+					dangerWhy,
+					tostring(illuminateWhy),
+					dangerTtd or 99,
+					dangerHp,
+					X.ModeName()
+				),
+				"illuminate-skip-danger",
+				2
+			)
+			bot.illuminate_status = nil
+			illuminateDesire = 0
+		end
+	end
 	if illuminateDesire > 0 then
 		if X.NeedsCastHold() then
 			X.AskCastHold(illuminateWhy, illuminateLocation)
@@ -757,6 +782,9 @@ function X.HeldIlluminateStep()
 	local kind = held.status ~= nil and held.status[1] or nil
 	if reason == nil and not Fu.CanCastAbility(illuminateAbility) then
 		reason = "not-castable"
+	elseif reason == nil and (now - (bot._kotlDangerAt or -99) < 1.0 or X.Danger(X.MaxChannel()) ~= nil) then
+		-- Heroes are killing him (#378 game 122); the outpost hold drops on the same rule (bot._kotlDangerAt).
+		reason = "danger"
 	elseif reason == nil and not held.retreat0 and X.RetreatWanted() then
 		reason = "retreat"
 	elseif reason == nil and kind == "base-defend" and X.EnemyHeroTooClose() then
@@ -804,12 +832,27 @@ function X.HeldIlluminateStep()
 	end
 	return step
 end
--- Ends Keeper's own channel early (the wave goes out with the damage so far): the retreat mode started wanting him
--- out after the cast, he is low and an enemy hero hits him, or an enemy hero walks up to a base-defend channel. Whether a channel cut by an order also sends the wave
--- is unverified; Illuminate End does send it.
+-- Ends Keeper's own channel early (the wave goes out with the damage so far), as why and an extra log text:
+-- heroes are killing him (danger: IlluminateRules.DangerWhy, any cast), the retreat mode started wanting him out
+-- after the cast, he is low and an enemy hero hits him, or an enemy hero walks up to a base-defend channel. Whether a
+-- channel cut by an order also sends the wave is unverified; Illuminate End does send it.
 function X.ChannelAbortWhy()
+	if X.ActiveAbilityName() ~= "keeper_of_the_light_illuminate" then
+		return nil
+	end
+	-- Danger first, for any cast (the cast state below comes from the evidence log and may be missing).
 	local state = bot._kotlIllum
-	if state == nil or state.castAt == nil or X.ActiveAbilityName() ~= "keeper_of_the_light_illuminate" then
+	local now = DotaTime()
+	local maxChannel = X.MaxChannel()
+	local castAt = state ~= nil and state.castAt or nil
+	if castAt == nil and now - illuminateCastTime <= maxChannel + 0.5 then
+		castAt = illuminateCastTime
+	end
+	local dangerWhy, dangerTtd, dangerHp = X.Danger(IlluminateRules.ChannelLeft(castAt, now, maxChannel))
+	if dangerWhy ~= nil then
+		return "danger", string.format("danger=%s ttd=%.1f hp=%.2f", dangerWhy, dangerTtd or 99, dangerHp)
+	end
+	if state == nil or state.castAt == nil then
 		return nil
 	end
 	if X.RetreatWanted() and not bot._kotlRetreatAtCast then
@@ -825,6 +868,30 @@ function X.ChannelAbortWhy()
 		return "close"
 	end
 	return nil
+end
+-- Illuminate's full channel (datafeed hero 90: max_channel_time 3).
+function X.MaxChannel()
+	if illuminateAbility == nil or illuminateAbility:IsNull() then
+		return 3
+	end
+	return illuminateAbility:GetSpecialValueFloat("max_channel_time")
+end
+-- #378 game 122: is his own channel too dangerous (IlluminateRules.DangerWhy), with remaining seconds of it left?
+-- The HP samples are last_will.lua's (bot._lastWillHp, taken every think for every bot). Returns why (nil: safe),
+-- ttd (nil: not losing HP) and the HP ratio.
+function X.Danger(remaining)
+	local now = DotaTime()
+	local health = bot:GetHealth()
+	local hp = health / math.max(1, bot:GetMaxHealth())
+	local ttd = LastWillRules.SecondsToDie(bot._lastWillHp, now, health)
+	local why = IlluminateRules.DangerWhy({
+		heroHit = bot:WasRecentlyDamagedByAnyHero(1.0),
+		hp = hp,
+		ttd = ttd,
+		drops = LastWillRules.Drops(bot._lastWillHp, now, health),
+		remaining = remaining,
+	})
+	return why, ttd, hp
 end
 -- A visible real enemy hero within IlluminateRules.BASE_DEFEND_SAFE of Keeper himself (not the spirit's spot).
 function X.EnemyHeroTooClose()
@@ -1246,17 +1313,18 @@ function X.EngageReleaseWhy(status, elapsed, maxChannelTime, currentDamage)
 	return why
 end
 -- Illuminate End now, and [SHy-KOTL] illuminate-end why=<kind> reason= secs= dmg= kills= (both End paths).
-function X.ReleaseIlluminate(why, reason)
+function X.ReleaseIlluminate(why, reason, extra)
 	local release = X.lastRelease or {}
 	X.LogKotl(
 		string.format(
-			"illuminate-end why=%s reason=%s secs=%.1f dmg=%d kills=%d mode=%s",
+			"illuminate-end why=%s reason=%s secs=%.1f dmg=%d kills=%d mode=%s%s",
 			tostring(why),
 			tostring(reason),
 			release.secs or -1,
 			math.floor(release.dmg or 0),
 			release.kills or 0,
-			X.ModeName()
+			X.ModeName(),
+			extra ~= nil and " " .. extra or ""
 		),
 		"illuminate-end"
 	)

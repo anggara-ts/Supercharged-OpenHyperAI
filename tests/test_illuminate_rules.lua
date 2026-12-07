@@ -187,6 +187,29 @@ T.test("illuminate: base defend aims through the most heroes, creeps break the t
 	)
 end)
 
+T.test("illuminate: danger releases the channel and drops the hold", function()
+	local R = rules()
+	-- Game 122 t=933-938: cast at 0.99 HP, three heroes on him, 0.07 at t=938 (about 0.23 HP ratio a second).
+	T.eq(R.ChannelLeft(nil, 934, 3), 3, "not started: the whole channel")
+	T.near(R.ChannelLeft(933.5, 935, 3), 1.5, 1e-6, "1.5s of the channel left")
+	T.eq(R.ChannelLeft(930, 935, 3), 0, "over")
+	local s = { heroHit = true, hp = 0.75, ttd = 3.3, drops = 3, remaining = 2.0 }
+	T.eq(R.DangerWhy(s), nil, "0.75 HP, dies in 3.3s, 2s left: keep charging")
+	s.hp, s.ttd, s.remaining = 0.45, 2.0, 0.5
+	T.eq(R.DangerWhy(s), "hp", "under half HP with heroes on him")
+	-- A burst: 0.9 -> 0.6 in half a second, about 1s to die with 2.5s of channel left.
+	s.hp, s.ttd, s.remaining = 0.6, 1.0, 2.5
+	T.eq(R.DangerWhy(s), "ttd", "dies before the channel ends")
+	s.drops = 1
+	T.eq(R.DangerWhy(s), nil, "one nuke at 0.6 HP is not yet a death")
+	s.drops, s.heroHit = 3, false
+	T.eq(R.DangerWhy(s), nil, "no enemy hero hit him (creeps, a tower)")
+	s.heroHit, s.hp, s.ttd = true, 0.8, nil
+	T.eq(R.DangerWhy(s), nil, "not losing HP")
+	s.hp = 0.3
+	T.eq(R.DangerWhy(s), "hp", "under half HP and hit: no HP sample needed")
+end)
+
 T.test("illuminate: a held cast waits for the hold, then goes", function()
 	local R = rules()
 	T.eq(R.HoldStep(false, 0.1, 0.4), "wait", "Valve's mode, just asked")
