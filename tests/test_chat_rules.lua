@@ -76,15 +76,44 @@ T.test("chat rules: the welcome line gets the version and the date", function()
 	T.eq(R.WelcomeGap(4), 0.5, "version then the update date")
 	T.eq(R.WelcomeGap(5), 5, "pause before the Workshop lines")
 	T.eq(R.WelcomeGap(6), 0.5, "changelog then the Workshop page")
-	T.eq(R.WelcomeStart(-89), -59, "30 seconds after the first position line")
+	-- #382 (maintainer 2026-12-07, game 121 position lines at -1:30): "move [1] and [2] to -1:25".
+	T.eq(R.WELCOME_LANG_AFTER_POS, 5, "the language pair 5 seconds after the position line")
+	T.eq(R.WelcomeStart(-90), -85, "the language hint at -1:25")
+	T.eq(R.WelcomeLineAt(1, -90), -85)
+	T.eq(R.WelcomeLineAt(2, -90), nil, "the !sp line only waits its gap after the hint")
+	T.eq(R.WelcomeLineAt(3, -90), -60, "the version stays 30 seconds after the position line (-1:00)")
+	T.eq(R.WelcomeLineAt(4, -90), nil)
 	T.eq(R.WelcomeStart(nil), R.WELCOME_START, "no position line: the fallback clock")
-	-- A late first position line (t=-25) would put the welcome after the horn, where it is never said.
-	T.eq(R.WelcomeStart(-25), R.WELCOME_LATEST_START, "a late position line: the welcome still starts pre-game")
-	local welcomeTime = 0
-	for i = 1, #R.WELCOME_GAPS do
-		welcomeTime = welcomeTime + R.WelcomeGap(i)
+	T.eq(R.WelcomeLineAt(3, nil), nil, "no position line: the version only waits its gap")
+	-- A late first position line would put the welcome after the horn, where it is never said.
+	T.eq(R.WelcomeLineAt(3, -25), R.WELCOME_LATEST_START, "a late position line: the version still pre-game")
+	T.eq(R.WelcomeStart(-12), R.WELCOME_LATEST_START, "a very late position line: the hint still pre-game")
+	-- Every line of the welcome, run as SayWelcome runs it: each waits its gap and its clock.
+	local function WelcomeTimes(posSaidAt)
+		local times, t = {}, nil
+		for i = 1, #R.WELCOME_GAPS do
+			local at = R.WelcomeLineAt(i, posSaidAt)
+			if at == nil and i == 1 then
+				at = R.WELCOME_START
+			end
+			local after = t and (t + R.WelcomeGap(i)) or at
+			t = math.max(after, at or after)
+			times[i] = t
+		end
+		return times
 	end
-	T.ok(R.WELCOME_LATEST_START + welcomeTime < 0, "every welcome line fits before the horn")
+	local times = WelcomeTimes(-90)
+	T.eq(times[1], -85)
+	T.eq(times[2], -84.5)
+	T.eq(times[3], -60)
+	T.eq(times[4], -59.5)
+	T.eq(times[5], -54.5)
+	T.eq(times[6], -54)
+	for _, posSaidAt in ipairs({ -90, -40, -25, -12, -10 }) do
+		local last = WelcomeTimes(posSaidAt)[#R.WELCOME_GAPS]
+		T.ok(last < 0, "every welcome line fits before the horn (position line at " .. tostring(posSaidAt) .. ")")
+	end
+	T.ok(WelcomeTimes(nil)[#R.WELCOME_GAPS] < 0, "every welcome line fits before the horn (no position line)")
 end)
 
 T.test("chat rules: the first position line waits for the welcome's version line, not for ever", function()

@@ -473,6 +473,8 @@ function GetDesireHelper()
 		return BOT_MODE_DESIRE_NONE
 	end
 	if botName == "npc_dota_hero_lone_druid" or bot.isBear and botName == "npc_dota_hero_lone_druid_bear" then
+		-- [SHy-LD] handoff step=pickup|repick|gone: what became of each item Lone Druid dropped for the bear (#341).
+		Item.LdHandoff().Watch(bot)
 		local loneDruid = Utils.GetLoneDruid(bot)
 		local bearItemsMap = loneDruid and loneDruid.bearItemsMap
 		if
@@ -500,12 +502,14 @@ function GetDesireHelper()
 					end
 				end
 				if not hasItemToTransfer then
+					-- Only a bear item waits for the bear (#341: any other drop of Lone Druid's held both here).
 					for _, droppedItem in pairs(GetDroppedItemList()) do
 						if
 							droppedItem
 							and droppedItem.item
 							and droppedItem.owner == loneDruid.hero
-							and not string.find(droppedItem.item:GetName(), "token")
+							and bearItemsMap[droppedItem.item:GetName()]
+							and loneDruid.bear:FindItemSlot(droppedItem.item:GetName()) < 0
 						then
 							hasItemToTransfer = true
 							break
@@ -985,22 +989,10 @@ function Think()
 			and Fu.IsValidHero(loneDruid.bear)
 		then
 			if bot.isBear then
-				for _, droppedItem in pairs(GetDroppedItemList()) do
-					if
-						droppedItem
-						and droppedItem.item
-						and droppedItem.owner == loneDruid.hero
-						and not string.find(droppedItem.item:GetName(), "token")
-					then
-						local distance = GetUnitToLocationDistance(bot, droppedItem.location)
-						if distance <= 100 then
-							bot:Action_PickUpItem(droppedItem.item)
-							return
-						elseif distance < 800 then
-							bot:Action_MoveToLocation(droppedItem.location)
-							return
-						end
-					end
+				local handoffDrop, handoffDist = Item.LdHandoff().BearTarget(bot, Fu.GetHP(bot))
+				if handoffDrop ~= nil then
+					Item.LdHandoff().BearFetch(bot, handoffDrop, handoffDist, "team_roam")
+					return
 				end
 				local heroDistance = GetUnitToUnitDistance(bot, loneDruid.hero)
 				if heroDistance > 250 then
@@ -1008,11 +1000,7 @@ function Think()
 					return
 				end
 			else
-				local bearDistance = GetUnitToUnitDistance(bot, loneDruid.bear)
-				if bearDistance > 400 then
-					bot:Action_MoveToLocation(loneDruid.bear:GetLocation())
-					return
-				end
+				local itemToDrop = nil
 				for slot = 0, 8 do
 					local item = bot:GetItemInSlot(slot)
 					if
@@ -1020,9 +1008,24 @@ function Think()
 						and bearItemsMap[item:GetName()]
 						and loneDruid.bear:FindItemSlot(item:GetName()) < 0
 					then
-						bot:Action_DropItem(item, loneDruid.bear:GetLocation())
+						itemToDrop = item
+						break
+					end
+				end
+				if itemToDrop ~= nil then
+					if GetUnitToUnitDistance(bot, loneDruid.bear) > 400 then
+						bot:Action_MoveToLocation(loneDruid.bear:GetLocation())
 						return
 					end
+					Item.LdHandoff().NoteDrop(bot, itemToDrop:GetName())
+					bot:Action_DropItem(itemToDrop, loneDruid.bear:GetLocation())
+					return
+				end
+				-- Dropped: step off the item so no pickup of his own takes it back (#341, game 121).
+				local stepOff = Item.LdHandoff().StepOffPoint(bot)
+				if stepOff ~= nil then
+					bot:Action_MoveToLocation(stepOff)
+					return
 				end
 			end
 		end
@@ -2293,6 +2296,8 @@ function ItemOpsDesire()
 						and itemName ~= "item_ward_sentry"
 						and itemName ~= "item_ward_dispenser"
 						and Item.RoshanClaimKind(itemName) == nil
+						-- Lone Druid's hand-off to the bear (#341).
+						and not Item.LdHandoff().LeaveForBear(bot, droppedItem, "item-ops")
 					then
 						itemToPickUp = droppedItem
 					end
@@ -2318,6 +2323,14 @@ function ItemOpsDesire()
 	TrySwapInvItemForMoonshard()
 end
 function ItemOpsThink()
+	-- Picked before the hand-off began (#341): Lone Druid leaves it for the bear.
+	if
+		itemToPickUp ~= nil
+		and not itemToPickUp.item:IsNull()
+		and Item.LdHandoff().LeaveForBear(bot, itemToPickUp, "item-ops")
+	then
+		itemToPickUp = nil
+	end
 	if itemToPickUp ~= nil then
 		if Fu.Item.GetEmptyInventoryAmount(bot) > 0 and not itemToPickUp.item:IsNull() then
 			local itemName = itemToPickUp.item:GetName()

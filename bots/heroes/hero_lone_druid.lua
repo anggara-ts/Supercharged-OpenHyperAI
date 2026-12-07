@@ -14,7 +14,6 @@ local tTalentTreeList = { ["t25"] = { 0, 10 }, ["t20"] = { 0, 10 }, ["t15"] = { 
 -- Spirit Link maxed first, Entangle second, Savage Roar last (Dotabuff most picked order).
 -- True Form at entries 6/11/15 (levels 6/12/18).
 local tAllAbilityBuildList = { { 1, 2, 2, 1, 2, 6, 2, 1, 1, 3, 6, 3, 3, 3, 6 } }
-local nBearAbilityBuildList = { 1, 2, 2, 1, 2, 6, 2, 1, 1, 3, 6, 3, 3, 3, 6 }
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 -- One list for every position: the hero-and-bear block (two inventories). It was the only list ever used:
@@ -46,17 +45,9 @@ sRoleItemsBuyList["pos_4"] = sRoleItemsBuyList["pos_1"]
 sRoleItemsBuyList["pos_5"] = sRoleItemsBuyList["pos_1"]
 X["sBuyList"] = sRoleItemsBuyList["pos_1"]
 X["sSellList"] = {}
-if Utils.GetLoneDruid(bot).roleType == nil then
-	if RandomInt(1, 5) >= 0 then
-		Utils.GetLoneDruid(bot).roleType = "pos_1_w_bear"
-	else
-		Utils.GetLoneDruid(bot).roleType = "pos_1"
-	end
-else
-	if Utils.GetLoneDruid(bot).roleType == "pos_1_w_bear" then
-		nAbilityBuildList = nBearAbilityBuildList
-	end
-end
+-- Always the hero-and-bear build: the old `RandomInt(1, 5) >= 0` branch was always true, and the
+-- `pos_1` list behind it was never reached (#341).
+Utils.GetLoneDruid(bot).roleType = "pos_1_w_bear"
 if Fu.Role.IsPvNMode() or Fu.Role.IsAllShadow() then
 	X["sBuyList"], X["sSellList"] = { "PvN_antimage" }, {}
 end
@@ -74,6 +65,15 @@ local savageRoarAbility =
 local trueFormAbility = SafeAbility(bot:GetAbilityByName("lone_druid_true_form"), "lone_druid_true_form", "lone_druid")
 -- datafeed: Entangle is an active point/AoE spell (behavior 48) and was never cast
 local entangle = SafeAbility(bot:GetAbilityByName("lone_druid_entangle"), "lone_druid_entangle", "lone_druid")
+local function logCast(what, detail)
+	-- A cast decision can repeat for the few frames between the order and the cooldown starting.
+	if DotaTime() < (bot.ldCastLogAt or -999) then
+		return
+	end
+	bot.ldCastLogAt = DotaTime() + 3
+	local name = (string.gsub(bot:GetUnitName(), "npc_dota_", ""))
+	print(string.format("[SHy-LD] t=%.0f %s %s %s", DotaTime(), name, what, detail or ""))
+end
 local summonSpiritBearDesire
 local savageRoarDesire
 local trueFormDesire
@@ -107,17 +107,23 @@ function X.SkillsComplement()
 		return
 	end
 end
--- datafeed: Entangle, cast range 700, active_radius 350; the cast adds stacks to enemy heroes in the
--- area and empowers Lone Druid's attacks.
+-- Datafeed `lone_druid_entangle`: cast range 700, active_radius 350 (+100 with Scepter). The cast applies
+-- hits_incremented_on_active 2 stacks to each enemy hero in the area (5 with Scepter) and hits_required 5
+-- to enemy creeps, and empowers Lone Druid for lone_druid_buff_duration 10s (1 stack per attack on heroes).
 function X.ConsiderEntangle()
 	if not entangle:IsFullyCastable() then
 		return BOT_ACTION_DESIRE_NONE, nil
 	end
 	local range = Fu.GetProperCastRange(false, bot, entangle:GetCastRange())
 	local radius = entangle:GetSpecialValueInt("active_radius")
+	local hasScepter = bot:HasScepter()
+	-- Two enemy heroes in the area; creeps alone are not worth the cooldown. Entangle pierces debuff
+	-- immunity (datafeed immunity 3, game file SpellImmunityType ENEMIES_YES), so a magic-immune hero still
+	-- counts and is still rooted; only the 90 damage per second is magical.
 	if Fu.IsInTeamFight(bot, 1200) then
 		local aoe = bot:FindAoELocation(true, true, bot:GetLocation(), range, radius, 0, 0)
 		if aoe.count >= 2 then
+			logCast("entangle", string.format("why=team-fight heroes=%d scepter=%s", aoe.count, tostring(hasScepter)))
 			return BOT_ACTION_DESIRE_HIGH, aoe.targetloc
 		end
 	end
@@ -125,23 +131,31 @@ function X.ConsiderEntangle()
 		if
 			Fu.IsValidHero(botTarget)
 			and Fu.IsInRange(bot, botTarget, range)
-			and Fu.CanCastOnNonMagicImmune(botTarget)
+			and Fu.CanCastOnMagicImmune(botTarget)
 			and not Fu.IsSuspiciousIllusion(botTarget)
 		then
+			logCast(
+				"entangle",
+				string.format("why=engage target=%s scepter=%s", botTarget:GetUnitName(), tostring(hasScepter))
+			)
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
 		end
 	end
-	-- Data: root_heroes_on_cast is 0 without Scepter (the cast only adds 2 stacks, 5 are needed to
-	-- root), so a retreat cast without Scepter wasted the spell and did not stop the chaser.
-	if Fu.IsRetreating(bot) and bot:HasScepter() then
+	-- Without Scepter the cast only adds 2 stacks (5 are needed to root), so a retreat cast without
+	-- Scepter wasted the spell. With Scepter it roots at once (root_heroes_on_cast 1).
+	if Fu.IsRetreating(bot) and hasScepter then
+		local bear = Utils.GetLoneDruid(bot).bear
 		for _, enemyHero in pairs(Fu.GetNearbyHeroes(bot, range, true, BOT_MODE_NONE) or {}) do
+			local onUs = Fu.IsValidHero(enemyHero)
+				and (enemyHero:GetAttackTarget() == bot or (bear ~= nil and enemyHero:GetAttackTarget() == bear))
 			if
 				Fu.IsValidHero(enemyHero)
-				and Fu.IsChasingTarget(enemyHero, bot)
-				and Fu.CanCastOnNonMagicImmune(enemyHero)
+				and (onUs or Fu.IsChasingTarget(enemyHero, bot) or (bear ~= nil and Fu.IsChasingTarget(enemyHero, bear)))
+				and Fu.CanCastOnMagicImmune(enemyHero)
 				and not Fu.IsSuspiciousIllusion(enemyHero)
 				and not Fu.IsDisabled(enemyHero)
 			then
+				logCast("entangle", string.format("why=retreat target=%s scepter=yes", enemyHero:GetUnitName()))
 				return BOT_ACTION_DESIRE_HIGH, enemyHero:GetLocation()
 			end
 		end
@@ -165,19 +179,24 @@ function X.ConsiderSavageRoar()
 	local nearbyEnemies = Fu.GetNearbyHeroes(bot, radius, true, BOT_MODE_NONE)
 	-- Was: any enemy hero in radius that was moving or attacking anything, i.e. nearly always, so the
 	-- roar feared Lone Druid's own chase target away from him and the bear. Now only an enemy on Lone
-	-- Druid or the bear, chasing him, channeling or casting.
+	-- Druid or the bear, chasing either, channeling or casting.
 	local bear = Utils.GetLoneDruid(bot).bear
 	for _, enemyHero in pairs(nearbyEnemies) do
 		local onUs = Fu.IsValidHero(enemyHero)
 			and (enemyHero:GetAttackTarget() == bot or (bear ~= nil and enemyHero:GetAttackTarget() == bear))
+		-- Safe on an invalid handle: IsChasingTarget checks the unit itself.
+		local attackingUs = onUs
+			or Fu.IsChasingTarget(enemyHero, bot)
+			or (bear ~= nil and Fu.IsChasingTarget(enemyHero, bear))
 		if
 			Fu.IsValidTarget(enemyHero)
-			and (Fu.IsChasingTarget(enemyHero, bot) or onUs or enemyHero:IsChanneling() or enemyHero:IsUsingAbility())
+			and (attackingUs or enemyHero:IsChanneling() or enemyHero:IsUsingAbility())
 			and not Fu.IsSuspiciousIllusion(enemyHero)
 			and not Fu.IsDisabled(enemyHero)
 			and Fu.CanCastOnNonMagicImmune(enemyHero)
 			and Fu.CanCastOnTargetAdvanced(enemyHero)
 		then
+			logCast("roar", string.format("why=fear target=%s hp=%.2f", enemyHero:GetUnitName(), hpRatio))
 			return BOT_ACTION_DESIRE_HIGH
 		end
 	end
@@ -199,6 +218,10 @@ function X.ConsiderSavageRoar()
 	end
 	return BOT_ACTION_DESIRE_NONE
 end
+-- Game file `lone_druid_true_form`: duration 25, cooldown 60/55/50, +10/15/20 armor, +500/1000/1500 max HP,
+-- +50/90/130 damage, transformation_time 1.933. It is a fight steroid, so cast it when the fight starts:
+-- the old hpRatio < 0.85 gate fought the first seconds of every fight without it, then still paid the
+-- transformation later (#341).
 function X.ConsiderTrueForm()
 	if trueFormAbility:IsHidden() or not trueFormAbility:IsFullyCastable() then
 		return BOT_ACTION_DESIRE_NONE
@@ -213,17 +236,22 @@ function X.ConsiderTrueForm()
 		then
 			local alliesNearTarget = Fu.GetNearbyHeroes(botTarget, 1200, true, BOT_MODE_NONE)
 			local enemiesNearTarget = Fu.GetNearbyHeroes(botTarget, 1200, false, BOT_MODE_NONE)
-			if
-				alliesNearTarget ~= nil
-				and enemiesNearTarget ~= nil
-				and #alliesNearTarget >= #enemiesNearTarget
-				and hpRatio < 0.85
-			then
+			if alliesNearTarget ~= nil and enemiesNearTarget ~= nil and #alliesNearTarget >= #enemiesNearTarget then
+				logCast(
+					"true-form",
+					string.format(
+						"why=engage allies=%d enemies=%d hp=%.2f",
+						#alliesNearTarget,
+						#enemiesNearTarget,
+						hpRatio
+					)
+				)
 				return BOT_ACTION_DESIRE_HIGH
 			end
 		end
 	end
-	if Fu.IsInTeamFight(bot, 1200) and hpRatio < 0.85 then
+	if Fu.IsInTeamFight(bot, 1200) then
+		logCast("true-form", string.format("why=team-fight hp=%.2f", hpRatio))
 		return BOT_ACTION_DESIRE_HIGH
 	end
 	if Fu.IsRetreating(bot) then
