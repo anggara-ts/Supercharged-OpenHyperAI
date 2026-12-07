@@ -9,6 +9,7 @@ local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_con
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
 local Techies = require(GetScriptDirectory() .. "/lib/hero/techies")
 local TazerRules = require(GetScriptDirectory() .. "/lib/systems/techies_tazer_rules")
+local MineRules = require(GetScriptDirectory() .. "/lib/systems/techies_mine_rules")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -475,7 +476,7 @@ function X.SkillsComplement()
 	end
 	local postMine = X.ConsiderPostBlastMines()
 	if postMine ~= nil then
-		X.OrderMine(postMine, "post-blast")
+		X.OrderMine(postMine, "post-blast", "post-blast")
 		return
 	end
 	local madPlant, madLoc = X.ConsiderPostBlastMad()
@@ -610,9 +611,10 @@ function X.SkillsComplement()
 		X.PlantMad(X.MadPlant(), plantLocation)
 		return
 	end
+	bot._mineFrom = nil
 	plantDesire, plantLocation = X.ConsiderProximityMines()
-	if plantDesire > 0 then
-		X.OrderMine(plantLocation, X._mineKind or "mine")
+	if plantDesire > 0 and X.MineReachOk(plantLocation, bot._mineFrom) then
+		X.OrderMine(plantLocation, X._mineKind or "mine", bot._mineFrom)
 		return
 	end
 	minefieldSignDesire, minefieldSignLocation = X.ConsiderMineFieldSign()
@@ -1682,11 +1684,16 @@ function X.MineSpotOk(spot, chosen)
 	end
 	return true
 end
+-- The first vertex faces Techies (MineRules.StartAngle) and the spots come back nearest-first, so
+-- spots[1] is the mine he can plant without walking past the center (it used to start at map
+-- north whatever side he stood on).
 function X.MineTriangle(center, radius)
 	local spots = {}
 	if center == nil then
 		return spots
 	end
+	local here = bot:GetLocation()
+	local start = MineRules.StartAngle(center.x, center.y, here.x, here.y)
 	-- Blocked spot (tree, building, cliff): try a slightly turned or shorter/longer spot first.
 	local turns = { 0, 20, -20 }
 	local radii = { radius, radius - 50, radius + 40 }
@@ -1694,7 +1701,7 @@ function X.MineTriangle(center, radius)
 		local placed = false
 		for _, ringRadius in ipairs(radii) do
 			for _, turn in ipairs(turns) do
-				local angle = math.rad(90 + 120 * i + turn)
+				local angle = math.rad(start + 120 * i + turn)
 				local spot = center + Vector(math.cos(angle) * ringRadius, math.sin(angle) * ringRadius, 0)
 				if X.MineSpotOk(spot, spots) then
 					spots[#spots + 1] = spot
@@ -1707,7 +1714,43 @@ function X.MineTriangle(center, radius)
 			end
 		end
 	end
-	return spots
+	return MineRules.SortNearest(spots, here.x, here.y)
+end
+-- The spot of a triangle to plant now (MineRules.PickTriangleSpot): the nearest one; with fewer
+-- charges than spots (or one charge) only when it is within cast range + 150. Returns the spot or nil.
+function X.PickTriangleSpot(spots, from)
+	local range = proximityMinesAbility:GetCastRange()
+	if range == nil or range < 100 then
+		range = 450
+	end
+	local dists = {}
+	for i, spot in ipairs(spots) do
+		dists[i] = GetUnitToLocationDistance(bot, spot)
+	end
+	local index, why = MineRules.PickTriangleSpot({ dists = dists, charges = X.MineCharges(), range = range })
+	if index == nil then
+		X.LogMineSkip(from, why, dists[1] or 0)
+		return nil
+	end
+	return spots[index]
+end
+-- [SHy-TECHIES] mine-skip: a mine spot too far for the charges left (every 5s at most).
+function X.LogMineSkip(from, why, dist)
+	if DotaTime() < (bot._mineSkipLogAt or -999) then
+		return
+	end
+	bot._mineSkipLogAt = DotaTime() + 5
+	pcall(
+		print,
+		string.format(
+			"[SHy-TECHIES] t=%.0f techies mine-skip from=%s why=%s dist=%d charges=%d",
+			DotaTime(),
+			from or "?",
+			why or "?",
+			math.floor(dist or 0),
+			X.MineCharges()
+		)
+	)
 end
 -- [SHy-TECHIES]: mine combos and triangles, at most once per 5s per kind.
 function X.LogTechies(kind, mines, center)
@@ -1736,25 +1779,59 @@ end
 -- Every mine order, with the exact spot and its distance from Techies. The engine rejects some
 -- with "Cast failed, but not sure why! (techies_land_mines, target loc ..., result: 24)"; matching
 -- those coordinates against these lines shows whether the distance is the problem.
-function X.OrderMine(loc, kind)
+-- from= is the branch that picked the spot, walk= how far he walks before the cast (dist - range).
+function X.OrderMine(loc, kind, from)
 	if loc == nil then
 		return
 	end
+	local dist = GetUnitToLocationDistance(bot, loc)
+	local range = proximityMinesAbility:GetCastRange()
 	pcall(
 		print,
 		string.format(
-			"[SHy-TECHIES] t=%.0f mine-order kind=%s at=%.2f,%.2f dist=%d range=%d charges=%d",
+			"[SHy-TECHIES] t=%.0f mine-order kind=%s from=%s at=%.2f,%.2f dist=%d range=%d walk=%d charges=%d",
 			DotaTime(),
 			kind,
+			from or kind,
 			loc.x,
 			loc.y,
-			math.floor(GetUnitToLocationDistance(bot, loc)),
-			proximityMinesAbility:GetCastRange(),
+			math.floor(dist),
+			range,
+			math.max(0, math.floor(dist - range)),
 			X.MineCharges()
 		)
 	)
 	pcall(ChargeTracker.Issued, bot, proximityMinesAbility)
 	bot:Action_UseAbilityOnLocation(proximityMinesAbility, loc)
+end
+-- The engage branch's spot: within the mine's cast range + 200 (MineRules.EngageSpotOk).
+function X.EngageSpotOk(loc)
+	local range = proximityMinesAbility:GetCastRange()
+	if range == nil or range < 100 then
+		range = 450
+	end
+	local dist = GetUnitToLocationDistance(bot, loc)
+	if MineRules.EngageSpotOk(dist, range) then
+		return true
+	end
+	X.LogMineSkip("engage", "far", dist)
+	return false
+end
+-- Any mine with one charge left: within cast range + 150, or no order (MineRules.LastChargeOk).
+function X.MineReachOk(loc, from)
+	if loc == nil then
+		return false
+	end
+	local range = proximityMinesAbility:GetCastRange()
+	if range == nil or range < 100 then
+		range = 450
+	end
+	local dist = GetUnitToLocationDistance(bot, loc)
+	if MineRules.LastChargeOk(dist, X.MineCharges(), range) then
+		return true
+	end
+	X.LogMineSkip(from, "last-charge-far", dist)
+	return false
 end
 -- When Blast Off lands: its cast point plus the flight.
 local function BlastLandAt()
@@ -1917,9 +1994,11 @@ function X.ConsiderProximityMines()
 		and not botTarget:HasModifier("modifier_necrolyte_reapers_scythe")
 	then
 		local spots = X.MineTriangle(botTarget:GetLocation(), 210)
-		if spots[1] ~= nil and GetUnitToLocationDistance(bot, spots[1]) <= castRange + 100 then
+		local spot = X.PickTriangleSpot(spots, "triangle")
+		if spot ~= nil and GetUnitToLocationDistance(bot, spot) <= castRange + 100 then
 			X.LogTechies("triangle", #spots, botTarget:GetLocation())
-			return BOT_ACTION_DESIRE_HIGH, spots[1]
+			bot._mineFrom = "triangle"
+			return BOT_ACTION_DESIRE_HIGH, spot
 		end
 	end
 	if isEngaging then
@@ -1942,12 +2021,14 @@ function X.ConsiderProximityMines()
 				if enemiesNearTarget ~= nil and #enemiesNearTarget >= 1 then
 					local placeScore, placeLocation =
 						Techies.GetGoodPlaceForMiningNear(Fu.GetCenterOfUnits(enemiesNearTarget))
-					if placeScore > 0 then
+					if placeScore > 0 and X.EngageSpotOk(placeLocation) then
+						bot._mineFrom = "engage"
 						return BOT_ACTION_DESIRE_HIGH, placeLocation
 					end
 				else
 					local placeScore, placeLocation = Techies.GetGoodPlaceForMiningNear(botTarget:GetLocation())
-					if placeScore > 0 then
+					if placeScore > 0 and X.EngageSpotOk(placeLocation) then
+						bot._mineFrom = "engage"
 						return BOT_ACTION_DESIRE_HIGH, placeLocation
 					end
 				end
@@ -1973,6 +2054,7 @@ function X.ConsiderProximityMines()
 			if alliesNearEnemy ~= nil and enemiesNearEnemy ~= nil and #alliesNearEnemy >= #enemiesNearEnemy then
 				local mineSpot = enemyHero:GetExtrapolatedLocation(0.5)
 				if GetUnitToLocationDistance(bot, mineSpot) < castRange + 100 then
+					bot._mineFrom = "fight"
 					return BOT_ACTION_DESIRE_HIGH, mineSpot
 				end
 				mineSpot = Fu.Utils.GetOffsetLocationTowardsTargetLocation(
@@ -1981,6 +2063,7 @@ function X.ConsiderProximityMines()
 					castRange
 				)
 				if GetUnitToLocationDistance(bot, mineSpot) < castRange + 100 then
+					bot._mineFrom = "fight"
 					return BOT_ACTION_DESIRE_HIGH, mineSpot
 				end
 			end
@@ -2005,6 +2088,7 @@ function X.ConsiderProximityMines()
 					and Fu.CanKillTarget(enemyHero, mineDamage, DAMAGE_TYPE_MAGICAL)
 				then
 					local mineSpot = (bot:GetLocation() + enemyHero:GetLocation()) / 2
+					bot._mineFrom = "retreat"
 					if GetUnitToLocationDistance(bot, mineSpot) <= castRange then
 						return BOT_ACTION_DESIRE_HIGH, mineSpot
 					else
@@ -2033,9 +2117,11 @@ function X.ConsiderProximityMines()
 				-- Mines deal 30% to buildings. Ring the tower with the 350-spaced triangle
 				-- instead of one random spot that blocks the next mine.
 				local spots = X.MineTriangle(enemyTowers[1]:GetLocation(), 250)
-				if spots[1] ~= nil then
+				local spot = X.PickTriangleSpot(spots, "tower")
+				if spot ~= nil then
 					X.LogTechies("tower", #spots, enemyTowers[1]:GetLocation())
-					return BOT_ACTION_DESIRE_HIGH, spots[1]
+					bot._mineFrom = "tower"
+					return BOT_ACTION_DESIRE_HIGH, spot
 				end
 			end
 		end
@@ -2048,6 +2134,7 @@ function X.ConsiderProximityMines()
 			and isAttacking
 			and not Techies.IsOtherMinesClose(botTarget:GetLocation())
 		then
+			bot._mineFrom = "roshan"
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
 		end
 	end
@@ -2058,6 +2145,7 @@ function X.ConsiderProximityMines()
 			and isAttacking
 			and not Techies.IsOtherMinesClose(botTarget:GetLocation())
 		then
+			bot._mineFrom = "tormentor"
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
 		end
 	end
@@ -2065,12 +2153,14 @@ function X.ConsiderProximityMines()
 		local neutralCreeps = bot:GetNearbyNeutralCreeps(searchRadius)
 		if neutralCreeps ~= nil then
 			if #neutralCreeps > 1 then
+				bot._mineFrom = "farm"
 				return BOT_ACTION_DESIRE_HIGH, neutralCreeps[1]:GetLocation()
 			end
 		end
 		local laneCreeps = bot:GetNearbyLaneCreeps(searchRadius, true)
 		if laneCreeps ~= nil then
 			if #laneCreeps > 1 then
+				bot._mineFrom = "lane"
 				return BOT_ACTION_DESIRE_HIGH, laneCreeps[1]:GetLocation()
 			end
 		end
