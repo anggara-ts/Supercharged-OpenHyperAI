@@ -914,15 +914,21 @@ local function BaseAssignment()
 			and IsPlayerBot(member:GetPlayerID())
 			and Fu.GetHP(member) >= 0.3
 		then
-			local dist = {}
+			local dist, eta = {}, {}
+			local tpReady = Fu.CanCastAbility(Fu.Utils.GetItemFromFullInventory(member, "item_tpscroll"))
 			for _, rim in ipairs(rimList) do
 				dist[rim.lane] = GetUnitToLocationDistance(member, rim.loc)
+				-- #388: arrival time for the defender value tie-break (DefendForecastRules.ValuePick in AssignRims).
+				eta[rim.lane] =
+					DefendLaneRules.DefenderEta(dist[rim.lane], member:GetCurrentMovementSpeed(), tpReady, rim.tpWalk)
 			end
-			bots[#bots + 1] = { id = member:GetPlayerID(), dist = dist }
+			bots[#bots + 1] =
+				{ id = member:GetPlayerID(), dist = dist, eta = eta, value = DefendForecast.BotValue(member) }
 			names[member:GetPlayerID()] = string.gsub(member:GetUnitName(), "npc_dota_hero_", "")
 		end
 	end
-	local assign, count, keep, held, switchWhy = DefendLaneRules.AssignRims(rimList, bots, previous, heldHero, now)
+	local assign, count, keep, held, switchWhy, picks =
+		DefendLaneRules.AssignRims(rimList, bots, previous, heldHero, now)
 	baseAssign.assign, baseAssign.rims, baseAssign.count, baseAssign.keep, baseAssign.heldHero =
 		assign, byLane, count, keep, held
 	if held ~= nil and heldHero ~= nil and held.lane ~= heldHero.lane then
@@ -947,13 +953,28 @@ local function BaseAssignment()
 		end
 		table.sort(who)
 		local assigned = #who > 0 and table.concat(who, ",") or "-"
+		-- #388: how this second's new bots were picked: "clear" when a wave clearer went instead of the nearest bot
+		-- (value= its spell, eta= its arrival), "nearest" otherwise, "kept" when nobody new was picked.
+		local pick, values, etas = "kept", {}, {}
+		for id, lane in pairs(assign) do
+			local entry = picks ~= nil and picks[id] or nil
+			if lane == rim.lane and entry ~= nil then
+				if pick ~= "clear" then
+					pick = entry.pick
+				end
+				if entry.pick ~= "nearest" then
+					values[#values + 1] = (names[id] or tostring(id)) .. ":" .. tostring(entry.spell)
+				end
+				etas[#etas + 1] = string.format("%.0f", entry.eta or -1)
+			end
+		end
 		local key = string.format("%s|%d|%s", tostring(rim.why), rim.need, assigned)
 		if key ~= logKey[rim.lane] then
 			logKey[rim.lane] = key
 			pcall(
 				print,
 				string.format(
-					"[SHy-DEFEND] t=%.0f %s base-assign lane=%s rim=%.0f,%.0f wave=%d atRim=%d ours=%d heroes=%d next=%d nextOurs=%d nextEta=%.0f need=%d assigned=%s why=%s",
+					"[SHy-DEFEND] t=%.0f %s base-assign lane=%s rim=%.0f,%.0f wave=%d atRim=%d ours=%d heroes=%d next=%d nextOurs=%d nextEta=%.0f need=%d assigned=%s why=%s pick=%s value=%s eta=%s",
 					now,
 					ourTeam == TEAM_DIRE and "dire" or "radiant",
 					tostring(laneNames[rim.lane] or rim.lane),
@@ -968,7 +989,10 @@ local function BaseAssignment()
 					rim.waveEta or -1,
 					rim.need,
 					assigned,
-					tostring(rim.why or "none")
+					tostring(rim.why or "none"),
+					pick,
+					#values > 0 and table.concat(values, ",") or "-",
+					#etas > 0 and table.concat(etas, ",") or "-"
 				)
 			)
 		end
@@ -1482,7 +1506,8 @@ function Defend.GetDefendDesireHelper(bot, lane)
 			local secondB = getClosestPosition(rest, ourAncient:GetLocation())
 			if
 				selfAtBase
-				or others <= 0 and position == closestPosition
+				-- #388: the closest support by arrival time, or a wave clearer within a few seconds of it.
+				or others <= 0 and DefendForecast.LonePick(bot, ourAncient:GetLocation(), { 4, 5, 3 }, "ancient-creeps")
 				or bigWave and others <= 1 and position == secondB
 			then
 				baseFloor = {
@@ -1695,7 +1720,8 @@ function Defend.GetDefendDesireHelper(bot, lane)
 			local desire = severe and 0.85 or 0.5
 			if
 				myDist <= 2500
-				or others == 0 and (Fu.GetPosition(bot) == getClosestPosition({ 4, 5, 3 }, hgLoc) or myDist <= 4000 or rank == 1)
+				-- #388: the closest support by arrival time, or a wave clearer within a few seconds of it (LonePick).
+				or others == 0 and (DefendForecast.LonePick(bot, hgLoc, { 4, 5, 3 }, "hg-creeps") or myDist <= 4000 or rank == 1)
 				or hgCreeps >= 8 and others <= 1 and rank <= 2
 			then
 				bot._defendWhy = severe and "hg-creeps-big" or "hg-creeps"

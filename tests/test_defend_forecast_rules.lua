@@ -196,3 +196,45 @@ T.test("desire: a sent bot is lifted only over the 'nobody there yet' cuts; push
 	T.eq(R.PushCap({ act = "keep-push" }, 0.65), 0.65)
 	T.eq(R.PushCap(nil, 0.65), 0.65)
 end)
+
+T.test("base split (#388): a wave clearer within 6s goes instead of the nearest and fills a small rim alone", function()
+	T.stub.reset({ hero = "npc_dota_hero_lina" })
+	local L = require(GetScriptDirectory() .. "/lib/systems/defend_lane_rules")
+	local bots = {
+		{ id = "cm", dist = { top = 1000 }, eta = { top = 4 } },
+		{ id = "jugg", dist = { top = 1500 }, eta = { top = 5 } },
+		{
+			id = "lina",
+			dist = { top = 2500 },
+			eta = { top = 8 },
+			value = { clear = true, clearSpell = "lina_dragon_slave" },
+		},
+	}
+	local rims = { { lane = "top", why = "wave", need = 2, alive = true } }
+	local assign, count, keep, _, _, picks = L.AssignRims(rims, bots, {})
+	T.eq(assign.lina, "top")
+	T.eq(picks.lina.pick, "clear")
+	T.eq(picks.lina.eta, 8)
+	T.eq(picks.lina.spell, "lina_dragon_slave")
+	T.eq(count.top, 1, "one clearer instead of two right-clickers")
+	T.eq(assign.cm, nil)
+	-- Next second the kept clearer still fills the rim.
+	assign, count = L.AssignRims(rims, bots, keep)
+	T.eq(count.top, 1)
+	T.eq(assign.lina, "top")
+	-- A bigger wave (need 3): the clearer and the two nearest.
+	rims[1].need = 3
+	assign, count = L.AssignRims(rims, bots, {})
+	T.eq(count.top, 3)
+	-- The clearer 8s behind the nearest: the nearest goes.
+	rims[1].need = 1
+	bots[3].eta.top = 12
+	assign, count, _, _, _, picks = L.AssignRims(rims, bots, {})
+	T.eq(assign.cm, "top")
+	T.eq(picks.cm.pick, "nearest")
+	T.eq(count.top, 1)
+	-- Old callers (no eta / value): the nearest, as before.
+	assign = L.AssignRims(rims, { { id = "a", dist = { top = 900 } }, { id = "b", dist = { top = 300 } } }, {})
+	T.eq(assign.b, "top")
+	T.eq(assign.a, nil)
+end)
