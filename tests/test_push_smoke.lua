@@ -1,0 +1,463 @@
+-- bots/lib/systems/push.lua: GetPushDesire and PushThink run on the stub API without a script error (#12: the
+-- high-ground gather, the cap sources and the open-Ancient count run on every push think).
+local T = ...
+
+T.test("push: GetPushDesire and PushThink run for every lane", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich" })
+	T.stub.time = 1800
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local bot = GetBot()
+	bot._level = 20
+	for lane = 1, 3 do
+		local desire = Push.GetPushDesire(bot, lane)
+		T.ok(type(desire) == "number", "desire is a number for lane " .. lane)
+		Push.PushThink(bot, lane)
+	end
+end)
+
+T.test("push: a dead-enemies window near their fountain gathers below the high ground", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich" })
+	T.stub.time = 1800
+	local KillWindow = require(GetScriptDirectory() .. "/lib/systems/kill_window")
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local bot = GetBot()
+	bot._level = 20
+	-- Our lane front stands at their high ground (3500 from the Dire fountain); -delta walks back toward our base.
+	local frontFn = _G.GetLaneFrontLocation
+	_G.GetLaneFrontLocation = function(_, _, delta)
+		local back = -(delta or 0)
+		local sign = GetTeam() == TEAM_RADIANT and 1 or -1
+		return Vector(sign * (4500 - back * 0.7), sign * (4000 - back * 0.7), 0)
+	end
+	local enemyTeam = T.stub.teams[GetOpposingTeam()]
+	KillWindow.Tick()
+	for i = 1, 3 do
+		enemyTeam[i]._level = 20
+		enemyTeam[i]._alive = false
+	end
+	-- The two alive ones far from the lane front.
+	enemyTeam[4]._loc = Vector(-6000, 6000, 0)
+	enemyTeam[5]._loc = Vector(-6000, 6000, 0)
+	-- Our other four far away: this bot is alone near their high ground.
+	local ourTeam = T.stub.teams[GetTeam()]
+	for i = 1, #ourTeam do
+		if ourTeam[i] ~= bot then
+			ourTeam[i]._loc = Vector(-6000, -6000, 0)
+		end
+	end
+	bot._loc = Vector(3000, 2500, 0)
+	T.stub.time = 1801
+	KillWindow.Tick()
+	T.stub.time = 1802
+	local ok, err = pcall(function()
+		for lane = 1, 3 do
+			Push.GetPushDesire(bot, lane)
+		end
+		Push.PushThink(bot, 1)
+	end)
+	_G.GetLaneFrontLocation = frontFn
+	T.ok(ok, tostring(err))
+	local seen = false
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(tostring(line), "hg-gather lane=1 need=2", 1, true) then
+			seen = true
+		end
+	end
+	T.ok(seen, "a lone bot in a dead-enemies window gathers (need=2)")
+	T.ok(bot._hgGatherActive ~= nil and bot._hgGatherActive.spot ~= nil, "gather spot kept for PushThink")
+	T.ok(bot._hgGather ~= nil and bot._hgGather[1] ~= nil and bot._hgGather[1].since ~= nil, "lane 1 state kept")
+	-- The Roshan-first state and the creep pressure read on the same stub.
+	local count = Push.CreepPressureLanes()
+	T.ok(type(count) == "number", "pressure lanes")
+	local on, why = Push.RoshanFirstState(bot)
+	T.eq(on, false, "3 enemies dead: no Roshan first")
+	T.ok(type(why) == "string", "why")
+end)
+
+T.test("push: a glyphed enemy tower keeps the bot at it (glyph-wait), the end prints glyph-end", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich" })
+	T.stub.time = 1300
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local bot = GetBot()
+	bot._level = 20
+	-- Game 074 t=1308: Dire's bottom T1 glyphed, this bot 500 from it, no creeps of ours, nobody else near.
+	local enemyTeam = GetOpposingTeam()
+	local ourTeam = T.stub.teams[GetTeam()]
+	for i = 1, #ourTeam do
+		if ourTeam[i] ~= bot then
+			ourTeam[i]._loc = Vector(-6000, -6000, 0)
+		end
+	end
+	for _, enemy in ipairs(T.stub.teams[enemyTeam]) do
+		enemy._loc = Vector(-6000, 6000, 0)
+	end
+	bot._loc = Vector(6000, -2700, 0)
+	local towerName = enemyTeam == TEAM_DIRE and "npc_dota_badguys_tower1_bot" or "npc_dota_goodguys_tower1_bot"
+	local tower = T.stub.newUnit({ name = towerName, team = enemyTeam, loc = Vector(6100, -2200, 0), hero = false })
+	local glyphed = true
+	tower.HasModifier = function(_, name)
+		return glyphed and name == "modifier_fountain_glyph"
+	end
+	tower.CanBeSeen = function()
+		return true
+	end
+	tower.IsTower = function()
+		return true
+	end
+	tower.GetAttackRange = function()
+		return 700
+	end
+	tower.IsBuilding = function()
+		return true
+	end
+	bot.GetNearbyTowers = function(_, _, enemy)
+		return enemy and { tower } or {}
+	end
+	local moved, attacked = nil, nil
+	bot.Action_MoveToLocation = function(_, location)
+		moved = location
+	end
+	bot.Action_AttackUnit = function(_, unit)
+		attacked = unit
+	end
+	local ok, err = pcall(function()
+		Push.PushThink(bot, 3)
+	end)
+	T.ok(ok, tostring(err))
+	T.ok(attacked == nil, "the glyphed tower is not attacked")
+	T.ok(moved ~= nil, "the bot got a move order")
+	T.ok(bot._glyphWait ~= nil and bot._glyphWait.mode == "edge", "no creeps of ours: waits at the edge")
+	local function printed(pattern)
+		for _, line in ipairs(T.stub.printed) do
+			if string.find(tostring(line), pattern, 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+	T.ok(printed("glyph-wait lane=3"), "glyph-wait line")
+	T.ok(printed("why=no-creeps"), "why")
+	-- Game 078 (maintainer: "standing still is bad"): at the edge with nothing to hit, the bot side-steps along it
+	-- instead of a move to its own spot, and stays out of the tower's reach.
+	bot._loc = moved
+	moved = nil
+	T.stub.time = 1303
+	ok, err = pcall(function()
+		Push.PushThink(bot, 3)
+	end)
+	T.ok(ok, tostring(err))
+	T.ok(moved ~= nil, "a move order at the edge")
+	local stepped = moved ~= nil and math.sqrt((moved.x - bot._loc.x) ^ 2 + (moved.y - bot._loc.y) ^ 2) or 0
+	T.ok(stepped >= 100, "a side-step, not a stand-still: " .. stepped)
+	local fromTower = moved ~= nil and math.sqrt((moved.x - 6100) ^ 2 + (moved.y + 2200) ^ 2) or 0
+	T.ok(fromTower > 750, "the step stays outside the tower's reach: " .. fromTower)
+	-- The Glyph ends: the next desire think closes the episode.
+	glyphed = false
+	T.stub.time = 1307
+	ok, err = pcall(function()
+		Push.GetPushDesire(bot, 3)
+	end)
+	T.ok(ok, tostring(err))
+	T.ok(bot._glyphWait == nil, "episode closed")
+	T.ok(printed("glyph-end why=ended lane=3"), "glyph-end line")
+	T.ok(printed("moves=2 backs=0 spread=-1"), "glyph-end counts the moves (out of range, one side-step), no ally")
+end)
+
+T.test("push: a lone bot walks to this lane's push group instead of dropping (alone-join, game 085 35:17)", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich" })
+	T.stub.time = 1800
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local bot = GetBot()
+	bot._level = 20
+	-- Every lane front in the middle of the map, far from both fountains (no high-ground rules).
+	local frontFn = _G.GetLaneFrontLocation
+	local function middleFront(_, _, delta)
+		return Vector(-(delta or 0) * 0.1, 0, 0)
+	end
+	-- Four enemies alive (game 085 t=2147: alive 5/4, no window), far away; one dead.
+	local enemies = T.stub.teams[GetOpposingTeam()]
+	for _, enemy in ipairs(enemies) do
+		enemy._level = 20
+		enemy._loc = Vector(6500, 6500, 0)
+	end
+	enemies[5]._alive = false
+	-- Two allies at the lane front (the group), two far off, this bot alone 5000 away.
+	local ourTeam = T.stub.teams[GetTeam()]
+	local slots = {}
+	for i = 1, #ourTeam do
+		if ourTeam[i] ~= bot then
+			slots[#slots + 1] = i
+		end
+	end
+	ourTeam[slots[1]]._loc = Vector(400, 300, 0)
+	ourTeam[slots[2]]._loc = Vector(600, 500, 0)
+	ourTeam[slots[3]]._loc = Vector(-7000, 6000, 0)
+	ourTeam[slots[4]]._loc = Vector(-7200, 6200, 0)
+	bot._loc = Vector(-5000, -1000, 0)
+	local moved = nil
+	bot.Action_MoveToLocation = function(_, location)
+		moved = location
+	end
+	-- The engine's lane desire and the team's push lane (top), which the stub doesn't model.
+	local laneDesireFn, whichLane = _G.GetPushLaneDesire, Push.WhichLaneToPush
+	_G.GetPushLaneDesire = function()
+		return 0.8
+	end
+	Push.WhichLaneToPush = function()
+		return 1
+	end
+	local desire, gate = nil, nil
+	_G.GetLaneFrontLocation = middleFront
+	local ok, err = pcall(function()
+		for lane = 1, 3 do
+			local laneDesire = Push.GetPushDesire(bot, lane)
+			if lane == 1 then
+				desire, gate = laneDesire, bot._pushGate
+			end
+		end
+		Push.PushThink(bot, 1)
+	end)
+	_G.GetLaneFrontLocation = frontFn
+	_G.GetPushLaneDesire, Push.WhichLaneToPush = laneDesireFn, whichLane
+	T.ok(ok, tostring(err))
+	local function printed(pattern)
+		for _, line in ipairs(T.stub.printed) do
+			if string.find(tostring(line), pattern, 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+	T.ok(bot._pushJoin ~= nil and bot._pushJoin[1] ~= nil, "lane 1: joining the group")
+	T.eq(gate, nil, "lane 1: no gate dropped the push")
+	T.ok(type(desire) == "number" and desire >= 0.5, "lane 1 keeps a push desire: " .. tostring(desire))
+	T.ok(moved ~= nil and math.abs(moved.x - 500) < 1 and math.abs(moved.y - 400) < 1, "walks to the group")
+	T.ok(printed("push-gate lane=1 why=alone-join group=2 atFront=2"), "alone-join line while walking")
+	-- Nobody on the lane: the old drop.
+	ourTeam[slots[1]]._loc = Vector(-7000, 6000, 0)
+	ourTeam[slots[2]]._loc = Vector(-7000, 6000, 0)
+	T.stub.time = 1801
+	_G.GetLaneFrontLocation = middleFront
+	ok, err = pcall(function()
+		Push.GetPushDesire(bot, 1)
+	end)
+	_G.GetLaneFrontLocation = frontFn
+	T.ok(ok, tostring(err))
+	T.eq(bot._pushGate, "alone", "no group: dropped as alone")
+end)
+
+T.test("push: the fort window and the kept window run on the stub (game 102 t=1827-1835)", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich" })
+	T.stub.time = 1835
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local bot = GetBot()
+	local ancient = GetAncient(GetOpposingTeam())
+	local at = ancient:GetLocation()
+	T.ok(Push.FortOpen(ancient), "the Ancient is open")
+	-- A T3 on the walk from the top lane, and one 2000 off it.
+	bot._loc = Vector(at.x - 3500, at.y + 900, 0)
+	local function tower(x, y)
+		local unit = T.stub.newUnit({
+			name = "npc_dota_badguys_tower3_top",
+			team = GetOpposingTeam(),
+			loc = Vector(x, y, 0),
+			hero = false,
+		})
+		unit.GetAttackRange = function()
+			return 700
+		end
+		return unit
+	end
+	local ok, err = pcall(function()
+		T.eq(select(2, Push.FortWindowAllowsUnit(bot, ancient, ancient, true)), "fort", "the Ancient")
+		local onPath = tower(at.x - 2500, at.y + 800)
+		T.eq(select(2, Push.FortWindowAllowsUnit(bot, ancient, onPath, true)), "blocks", "a tower on the walk")
+		local offPath = tower(at.x - 2500, at.y - 1500)
+		T.eq(select(2, Push.FortWindowAllowsUnit(bot, ancient, offPath, true)), "skip", "a tower off the walk")
+		T.eq(select(2, Push.FortWindowAllowsUnit(bot, ancient, offPath, false)), "backdoor", "Ancient protected")
+		Push.LogFortWindow(bot, "skip", offPath, ancient)
+		Push.LogFortWindow(bot, "blocks", onPath, ancient)
+		Push.WindowFort()
+	end)
+	T.ok(ok, tostring(err))
+	-- The keep: three of ours at their Ancient, 5 alive against 2.
+	local ourTeam = T.stub.teams[GetTeam()]
+	for i = 1, 3 do
+		ourTeam[i]._loc = Vector(at.x - 300 * i, at.y, 0)
+	end
+	local advantage = { desire = 0.9, why = "wipe" }
+	local input = { alliesAlive = 5, enemiesAlive = 2, now = 1835 }
+	local desire, why
+	ok, err = pcall(function()
+		desire, why = Push.AdvantageKeep(advantage, input, "none")
+	end)
+	T.ok(ok, tostring(err))
+	T.eq(desire, 0.8, "kept")
+	T.eq(why, "keep", "why=keep")
+	input.enemiesAlive = 4
+	advantage.desire, advantage.why = desire, why
+	desire, why = Push.AdvantageKeep(advantage, input, "none")
+	T.eq(desire, nil, "5/4: ends")
+	T.eq(why, "none", "why unchanged")
+	local function printed(pattern)
+		for _, line in ipairs(T.stub.printed) do
+			if string.find(tostring(line), pattern, 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+	T.ok(printed("fort-window-skip skipped=badguys_tower3_top"), "fort-window-skip line")
+	T.ok(printed("fort-window-pass why=blocks target=badguys_tower3_top"), "fort-window-pass line")
+	T.ok(printed("advantage-keep why=ancient was=wipe alive=5/2"), "advantage-keep line")
+end)
+
+T.test("push: with no enemy T4 standing the window's target is their Ancient at once (game 104 fix 4)", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich" })
+	T.stub.time = 2235
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local ancient = GetAncient(GetOpposingTeam())
+	-- The last T4 just fell: the window still holds its handle.
+	local deadT4 =
+		T.stub.newUnit({ name = "npc_dota_badguys_tower4", team = GetOpposingTeam(), hero = false, alive = false })
+	local adv = { desire = 0.9, why = "dead3", at = DotaTime(), lane = 2, laneTarget = deadT4 }
+	local fort
+	local ok, err = pcall(function()
+		fort = Push.WindowFortNoT4(adv)
+	end)
+	T.ok(ok, tostring(err))
+	T.eq(fort, ancient, "the Ancient")
+	T.eq(adv.laneTarget, ancient, "the window's target moved to it")
+	-- A T4 still standing: no change.
+	local t4 = T.stub.newUnit({ name = "npc_dota_badguys_tower4", team = GetOpposingTeam(), hero = false })
+	T.stub.towers[GetOpposingTeam()][TOWER_BASE_1] = t4
+	adv.laneTarget = deadT4
+	T.eq(Push.WindowFortNoT4(adv), nil, "a T4 stands")
+	T.eq(Push.WindowFortNoT4({ desire = nil, at = DotaTime() }), nil, "no window")
+end)
+
+T.test("push: a dead2 window stays off their high ground with a hurt team (#12, game 122 fix)", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich" })
+	T.stub.time = 1509
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local enemy = GetOpposingTeam()
+	-- Only a T4 stands: every lane's next building is on their high ground.
+	local t4 =
+		T.stub.newUnit({ name = "npc_dota_badguys_tower4", team = enemy, hero = false, loc = Vector(5300, 4800, 0) })
+	T.stub.towers[enemy][TOWER_BASE_1] = t4
+	local ourTeam = T.stub.teams[GetTeam()]
+	for i = 1, #ourTeam do
+		ourTeam[i]._loc = Vector(4300, 3800, 0)
+		ourTeam[i]._hp = ourTeam[i]._maxHp * 0.8
+	end
+	-- Game 122 t=1509: Huskar at 0.27.
+	ourTeam[1]._hp = ourTeam[1]._maxHp * 0.27
+	local function printed(pattern)
+		for _, line in ipairs(T.stub.printed) do
+			if string.find(tostring(line), pattern, 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+	local advantage = { desire = nil, why = "none" }
+	local desire, why
+	local ok, err = pcall(function()
+		desire, why = Push.DeadHgRead(advantage, 0.8, "dead2", 22)
+	end)
+	T.ok(ok, tostring(err))
+	T.eq(desire, nil, "no window")
+	T.eq(why, "hg-not-ready", "why")
+	T.ok(printed("advantage-skip why=hg-not-ready target=badguys_tower4 to=-"), "advantage-skip line")
+	-- Healed: the window opens, and its T4 passes the check once (latched).
+	ourTeam[1]._hp = ourTeam[1]._maxHp * 0.8
+	T.stub.time = 1510
+	desire, why = Push.DeadHgRead(advantage, 0.8, "dead2", 22)
+	T.eq(desire, 0.8, "ready: the window opens")
+	advantage.desire, advantage.why, advantage.deadHgLeft, advantage.lane, advantage.laneTarget =
+		0.8, "dead2", 21, 2, t4
+	ok, err = pcall(function()
+		Push.DeadHgWindowCheck(advantage)
+	end)
+	T.ok(ok, tostring(err))
+	T.ok(advantage.deadHgPass, "the pass is kept for the window")
+	T.ok(printed("advantage-hg-go target=badguys_tower4 window=dead2 left=21"), "advantage-hg-go line")
+end)
+
+T.test("push: a wipe window's target keeps going when its why turns dead3 (#12, game 122 fix)", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich" })
+	T.stub.time = 1800
+	local KillWindow = require(GetScriptDirectory() .. "/lib/systems/kill_window")
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local enemy = GetOpposingTeam()
+	local t4 =
+		T.stub.newUnit({ name = "npc_dota_badguys_tower4", team = enemy, hero = false, loc = Vector(5300, 4800, 0) })
+	T.stub.towers[enemy][TOWER_BASE_1] = t4
+	local ourTeam = T.stub.teams[GetTeam()]
+	for i = 1, #ourTeam do
+		ourTeam[i]._loc = Vector(4300, 3800, 0)
+	end
+	ourTeam[1]._hp = ourTeam[1]._maxHp * 0.27
+	-- The wipe window took the T4; then the first enemy respawned and the why turned dead3 with a short clock.
+	local adv = { desire = 0.9, why = "wipe", at = DotaTime(), lane = 2, laneTarget = t4 }
+	Push.DeadHgWindowCheck(adv)
+	adv.why, adv.deadHgLeft = "dead3", 4
+	T.stub.time = 1801
+	Push.DeadHgWindowCheck(adv)
+	T.eq(adv.laneTarget, t4, "the T4 stays the target")
+	T.eq(adv.deadHgEnd, nil, "no end asked")
+	-- The window's time: the 2nd longest respawn left of the dead enemies.
+	KillWindow.Tick()
+	local enemyTeam = T.stub.teams[enemy]
+	for i = 1, 3 do
+		enemyTeam[i]._level = 20
+		enemyTeam[i]._alive = false
+	end
+	T.stub.time = 1802
+	KillWindow.Tick()
+	local left = KillWindow.NthLongestLeft(2)
+	T.ok(type(left) == "number" and left > 5, "two dead: a time")
+	T.eq(KillWindow.NthLongestLeft(4), nil, "three dead: no 4th")
+end)
+
+T.test("push: the ordinary push's high-ground go holds while the group is hurt (#12, game 122 second task)", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich" })
+	T.stub.time = 1507
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local bot = GetBot()
+	local front = Vector(4300, 3800, 0)
+	local ourTeam = T.stub.teams[GetTeam()]
+	for i = 1, #ourTeam do
+		ourTeam[i]._loc = Vector(4300 + i * 100, 3800, 0)
+		ourTeam[i]._hp = ourTeam[i]._maxHp * 0.8
+	end
+	ourTeam[1]._hp = ourTeam[1]._maxHp * 0.23
+	local function printed(pattern)
+		for _, line in ipairs(T.stub.printed) do
+			if string.find(tostring(line), pattern, 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+	local read
+	local ok, err = pcall(function()
+		read = Push.HgReadyRead(bot, 2, front)
+	end)
+	T.ok(ok, tostring(err))
+	T.eq(read.ok, false, "one under 0.3: hold")
+	T.eq(read.n, 5, "the five at the front")
+	T.ok(printed("hg-ready-hold why=hg-not-ready lane=2 n=5"), "hg-ready-hold line")
+	-- Healed a second later: the hold lasts PushRules.HG_READY_HOLD seconds.
+	ourTeam[1]._hp = ourTeam[1]._maxHp * 0.8
+	T.stub.time = 1508
+	T.eq(Push.HgReadyRead(bot, 2, front).ok, false, "held")
+	T.stub.time = 1513
+	T.eq(Push.HgReadyRead(bot, 2, front).ok, true, "after the hold: goes")
+	-- Nobody at the front: not judged.
+	for i = 1, #ourTeam do
+		ourTeam[i]._loc = Vector(-6000, -6000, 0)
+	end
+	T.stub.time = 1514
+	T.eq(Push.HgReadyRead(bot, 2, front).ok, true, "nobody there yet")
+end)

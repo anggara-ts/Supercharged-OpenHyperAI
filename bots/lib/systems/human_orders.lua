@@ -231,7 +231,9 @@ end
 -- The mode that keeps `member` from a request (its active mode's desire above the request's, Rules.IsBusy), or nil.
 -- A bot is not busy with the mode that carries out the human's current order for it; a bot still listed for that
 -- order but held by another mode (game 078: Largo, obeying a camp ping, taken by the Roshan gather) is.
-local function BusyMode(member)
+-- wantMode: the mode of the order being asked for; a bot already in it is not busy (#306, game 095 t=1866: a Roshan
+-- ping during the bots' own Roshan gather was refused `reply=busy-roshan`), it joins.
+local function BusyMode(member, wantMode)
 	local order = state.order
 	local entry = order ~= nil and order.bots[member:GetPlayerID()] or nil
 	local orderMode = nil
@@ -239,13 +241,16 @@ local function BusyMode(member)
 		orderMode = BUSY_MODE_NAMES[OrderMode(order) or -1]
 	end
 	local name = BUSY_MODE_NAMES[member:GetActiveMode()]
+	if wantMode ~= nil and name ~= nil and name == BUSY_MODE_NAMES[wantMode] then
+		return nil
+	end
 	if not Rules.IsBusy(name, member:GetActiveModeDesire(), Orders.DESIRE, orderMode) then
 		return nil
 	end
 	return name
 end
 
-local function BotState(member)
+local function BotState(member, wantMode)
 	local alive = member:IsAlive()
 	local inFight, losing = false, false
 	if alive then
@@ -266,7 +271,7 @@ local function BotState(member)
 		inFight = inFight,
 		losing = losing,
 		holdingBase = holdingBase,
-		busy = alive and BusyMode(member) or nil,
+		busy = alive and BusyMode(member, wantMode) or nil,
 	})
 end
 
@@ -275,7 +280,7 @@ end
 local ON_LANE_DISTANCE = 1200
 local ON_LANE_MIN_AMOUNT, ON_LANE_MAX_AMOUNT = 0.15, 0.85
 
-local function Candidates(loc, laneName)
+local function Candidates(loc, laneName, wantMode)
 	local list = {}
 	for _, member in ipairs(Members(true)) do
 		local alive = member:IsAlive()
@@ -292,7 +297,7 @@ local function Candidates(loc, laneName)
 			id = member:GetPlayerID(),
 			unit = member,
 			dist = alive and GetUnitToLocationDistance(member, loc) or math.huge,
-			state = BotState(member),
+			state = BotState(member, wantMode),
 			core = Fu.IsCore(member),
 			lane = LANE_NAME[member:GetAssignedLane()],
 			hp = alive and Fu.GetHP(member) or 0,
@@ -505,6 +510,12 @@ local function ReplyText(key, human, seconds, extra)
 	return Lines.Get(Localization.GetLocale(), key, DisplayName(human), seconds, extra)
 end
 
+-- A reply line in the team's chat language (`!sp`), for a mode file that answers by itself (Roshan's too-weak: #306,
+-- game 095 32:05 printed the English line under `!sp id`).
+function Orders.Line(key)
+	return Lines.Get(Localization.GetLocale(), key, "", 0, nil)
+end
+
 -- `delay`: seconds to hold the line (a refusal waits for a repeated ping that would force the order). `extra`: the
 -- fill-ins of a "what I do" line (AckLine), or nil.
 local function QueueReply(orderId, kind, speakerId, key, human, seconds, delay, extra)
@@ -677,7 +688,7 @@ function Orders.Start(kind, via, human, loc, found, tickBot, tier, count, acked)
 		lane = lane or found.ourLane or found.waveLane
 		building, buildingTier = building or found.ourBuilding, buildingTier or found.ourTier
 	end
-	local cands = Candidates(loc, lane)
+	local cands = Candidates(loc, lane, OrderMode({ kind = kind, lane = lane }))
 	local aliveAllies = 0
 	for slot = 1, #GetTeamPlayers(GetTeam()) do
 		local member = GetTeamMember(slot)
@@ -1399,6 +1410,36 @@ function Orders.RoshCalled(bot)
 		NoteObey(bot, order, entry)
 	end
 	return order.tier == "ask" and "ping" or "order", Desire(bot, order)
+end
+
+-- The team's Roshan order, whichever bots it holds: "ping" (a Roshan ping the team agreed with), "order" (a forced
+-- call), else false. mode_roshan_generic.lua counts the human in the take with this, so every bot agrees on it
+-- (cursor review fix A.4: Orders.RoshCalled is nil for a bot that did not obey the order or is backing off a danger
+-- ping, so the bots disagreed whether the human counts). No NoteObey: it reads only.
+function Orders.TeamRoshCall()
+	local order = state.order
+	if order == nil or order.kind ~= "rosh" then
+		return false
+	end
+	-- The order's human is on our team (the module state is the team's own; this guards it anyway).
+	local ok, team = pcall(function()
+		return order.from:GetTeam()
+	end)
+	if ok and team ~= nil and team ~= GetTeam() then
+		return false
+	end
+	return order.tier == "ask" and "ping" or "order"
+end
+
+-- A human hero (IsBot false). nil-safe; a unit with no IsBot (a stub) or one that cannot answer counts as a bot.
+function Orders.IsHumanUnit(unit)
+	if unit == nil or unit.IsBot == nil then
+		return false
+	end
+	local ok, isBot = pcall(function()
+		return unit:IsBot()
+	end)
+	return ok and isBot == false
 end
 
 -- mode_farm_generic.lua GetDesire: the camp this bot was sent to (a farm camp object { idx =, cattr = <spawner> })
