@@ -194,6 +194,10 @@ function X.Think(bot, ctx)
 		return false
 	end
 	if result.act == "pause" then
+		-- Another rule orders this think: the next hold stops the bot again.
+		if record ~= nil then
+			record.stopped = false
+		end
 		return false
 	end
 	local botLoc = bot:GetLocation()
@@ -245,7 +249,15 @@ function X.Think(bot, ctx)
 			)
 		end
 	end
-	bot:Action_MoveToLocation(spot)
+	-- A hold stops the bot once and then gives no order (#386 item 3: standing still keeps Inner Peace and Meld); a step
+	-- back orders the move every think (the enemy wave marches).
+	if result.act == "back" then
+		record.stopped = false
+		bot:Action_MoveToLocation(spot)
+	elseif not record.stopped then
+		record.stopped = true
+		bot:Action_MoveToLocation(spot)
+	end
 	return true
 end
 

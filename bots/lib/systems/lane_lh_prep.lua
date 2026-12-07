@@ -13,6 +13,7 @@ local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local DeepTower = require(GetScriptDirectory() .. "/lib/systems/deep_tower")
 local LaneTowerRules = require(GetScriptDirectory() .. "/lib/systems/lane_tower_rules")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/lane_lh_prep_rules")
+local WaitStill = require(GetScriptDirectory() .. "/lib/systems/lane_wait_still")
 
 local X = {}
 
@@ -119,9 +120,8 @@ function X.Think(bot, ctx)
 			)
 		)
 	end
-	if GetUnitToLocationDistance(bot, spot) > 60 then
-		bot:Action_MoveDirectly(spot)
-	end
+	-- Stand still once there, no move while melded (#386 item 3, lane_wait_still.lua).
+	WaitStill.Wait(bot, spot, "prep", nil, true)
 	return true
 end
 
