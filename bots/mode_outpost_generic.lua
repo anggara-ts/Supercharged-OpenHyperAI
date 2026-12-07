@@ -243,6 +243,7 @@ end
 function GetDesire()
 	-- Before the invulnerable gate (game 064: the gate returned 0 as soon as the shift made Puck invulnerable, so the
 	-- hold never ran inside the shift; 6 of 10 shifts broke at 0.1-1.2s, and hold-left age= equalled after=).
+	bot._ldHandoffDrop = nil -- the bear's hand-off fetch (#341): set again below on every frame it applies
 	if bot:IsInvulnerable() then
 		local holdDesire = InvulnerableHoldDesire()
 		if holdDesire ~= nil then
@@ -383,6 +384,16 @@ function Think()
 	if chainFrostSpread then
 		Fu.Utils.SmartSpreadOut(bot, 650, 600, {}, false)
 		return
+	end
+	-- The bear fetches Lone Druid's hand-off item before its leash (#341; set by the bear's heroSpecificDesire).
+	if bot._ldHandoffDrop ~= nil then
+		local handoffDrop = bot._ldHandoffDrop
+		if handoffDrop.item ~= nil and not handoffDrop.item:IsNull() then
+			Fu.Item
+				.LdHandoff()
+				.BearFetch(bot, handoffDrop, GetUnitToLocationDistance(bot, handoffDrop.location), "outpost")
+			return
+		end
 	end
 	if isCapturingOutpost then
 		if bot:IsChanneling() or bot:HasModifier("modifier_watch_tower_capturing") then
@@ -2076,6 +2087,17 @@ end
 heroSpecificDesire["npc_dota_hero_pugna"] = function()
 	return CheckHighPriorityChannelAbility("pugna_life_drain")
 end
+-- Dark Willow's escape Shadow Realm (#48 / PR #203 item 1, game 073: 4 escape realms in push / defend ended by her own
+-- attack, drop-act=4 attacked=yes). hero_dark_willow.lua sets bot._dwEscapeHoldUntil at the cast (realm duration +
+-- 0.3s) and clears it when the realm ends; this mode takes her meanwhile and gives no order, and the realm tick walks
+-- her home (move orders only). 1.5: above retreat too, whose fight-back would end the realm as well.
+heroSpecificDesire["npc_dota_hero_dark_willow"] = function()
+	if bot._dwEscapeHoldUntil ~= nil and DotaTime() < bot._dwEscapeHoldUntil then
+		bot._outpostHoldUntil = DotaTime() + 0.15
+		return BOT_DESIRE_OVERRIDE * 1.5
+	end
+	return BOT_MODE_DESIRE_NONE
+end
 heroSpecificDesire["npc_dota_hero_drow_ranger"] = function()
 	return CheckHighPriorityChannelAbility("drow_ranger_multishot")
 end
@@ -2416,6 +2438,14 @@ end
 heroSpecificDesire["npc_dota_hero_lone_druid_bear"] = function()
 	if Fu.IsTryingtoUseAbility(bot) then
 		return BOT_MODE_DESIRE_NONE
+	end
+	-- Lone Druid's hand-off item on the ground (#341): the bear takes it before the leash below, which beat the
+	-- pickup in team roam (0.6) in game 121 (Phase Boots back to Lone Druid four times, Diffusal Blade 4:20 late).
+	-- In a fight only when it lies at hand.
+	local handoffDrop, handoffDist = Fu.Item.LdHandoff().BearTarget(bot, hpRatio)
+	if handoffDrop ~= nil and (nearbyEnemies == nil or #nearbyEnemies == 0 or handoffDist <= 300) then
+		bot._ldHandoffDrop = handoffDrop
+		return BOT_DESIRE_OVERRIDE * 1.2
 	end
 	local loneDruid = Fu.Utils.GetLoneDruid(bot).hero
 	local druidTarget = loneDruid:GetAttackTarget()
