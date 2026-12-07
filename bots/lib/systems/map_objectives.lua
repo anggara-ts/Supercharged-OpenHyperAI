@@ -732,6 +732,137 @@ function MapObjectives.StandFight(bot, loc, standDist, kind)
 	end
 	return true
 end
+-- Fight creeps on the walk to the shrine / pool (#32, game 122 27:58-28:10: Templar Assassin walked through a wave at
+-- our bottom high ground to the shrine, hit by creeps on the way). RuneRules.PathFightPick decides: clear 3+ enemy lane
+-- creeps on our half between the bot and the objective, else hit a creep that attacks the bot; only with no enemy hero
+-- within 1200, no enemy tower near, and while the trip's window still holds after the fight. A single hit in passing is
+-- the last-hit overlay's (#393). While this owns an attack, bot._standFightTarget is the creep and bot._pathFightAt the
+-- time, so the overlay's walk-hit leaves that frame alone. Returns true when it gave the attack order.
+-- [SHy-WISDOM] / [SHy-LOTUS] path-fight target= why=clear|hit-me creeps= late= slack= cost= on a new target;
+-- path-fight-skip why=foes|tower|hp|window while a creep hits the bot (on a change of reason, at most every 5s).
+function MapObjectives.PathFight(bot, loc, kind, dist)
+	local function stop()
+		bot._pathFightTarget = nil
+		return false
+	end
+	if bot:IsCastingAbility() or bot:IsChanneling() then
+		return stop()
+	end
+	local laneCreeps = bot:GetNearbyLaneCreeps(RuneRules.PATH_FIGHT_CREEP_RADIUS, true) or {}
+	if #laneCreeps == 0 then
+		return stop()
+	end
+	local now = DotaTime()
+	local stash = bot._mapObjEta
+	local eta = nil
+	if stash ~= nil and stash.kind == kind and now - stash.at <= 1 then
+		eta = stash.eta - (now - stash.at)
+	end
+	local travel = (dist or GetUnitToLocationDistance(bot, loc)) / math.max(250, bot:GetCurrentMovementSpeed())
+	local foes = 0
+	for _, hero in ipairs(bot:GetNearbyHeroes(RuneRules.PATH_FIGHT_HERO_RADIUS, true, BOT_MODE_NONE) or {}) do
+		if hero ~= nil and hero:IsAlive() and not hero:IsIllusion() then
+			foes = foes + 1
+		end
+	end
+	local pos = bot:GetLocation()
+	local ourAncient = GetAncient(GetTeam())
+	local theirAncient = GetAncient(GetOpposingTeam())
+	local units, creeps, prev = {}, {}, nil
+	for _, creep in ipairs(laneCreeps) do
+		if creep ~= nil and creep:IsAlive() then
+			local cpos = creep:GetLocation()
+			local toPath, ahead = RuneRules.PathPlace(pos.x, pos.y, loc.x, loc.y, cpos.x, cpos.y)
+			local home = ourAncient ~= nil
+				and theirAncient ~= nil
+				and GetUnitToUnitDistance(creep, ourAncient) < GetUnitToUnitDistance(creep, theirAncient)
+			units[#units + 1] = creep
+			creeps[#creeps + 1] = {
+				hp = creep:GetHealth(),
+				toMe = GetUnitToUnitDistance(bot, creep),
+				toPath = toPath,
+				ahead = ahead,
+				onMe = creep:GetAttackTarget() == bot,
+				home = home,
+			}
+			if creep == bot._pathFightTarget then
+				prev = #creeps
+			end
+		end
+	end
+	local s = {
+		foes = foes,
+		enemyTower = #(bot:GetNearbyTowers(1000, true) or {}) > 0,
+		hp = bot:GetHealth() / math.max(1, bot:GetMaxHealth()),
+		slack = RuneRules.PathFightSlack(kind, eta, travel),
+		dps = bot:GetAttackDamage() / math.max(0.2, bot:GetSecondsPerAttack()),
+		range = bot:GetAttackRange(),
+		speed = bot:GetCurrentMovementSpeed(),
+		prev = prev,
+		creeps = creeps,
+	}
+	local index, why, cost = RuneRules.PathFightPick(s)
+	local tag = kind == "wisdom" and "WISDOM" or "LOTUS"
+	local hero = (string.gsub(bot:GetUnitName(), "npc_dota_hero_", ""))
+	local late = type(eta) == "number" and -eta or 0
+	if index == nil then
+		if why ~= "none" and (why ~= bot._pathFightSkipWhy or now >= (bot._pathFightSkipAt or -999) + 5) then
+			local hitting = 0
+			for _, c in ipairs(creeps) do
+				if c.onMe then
+					hitting = hitting + 1
+				end
+			end
+			if hitting > 0 then
+				bot._pathFightSkipWhy = why
+				bot._pathFightSkipAt = now
+				pcall(
+					print,
+					string.format(
+						"[SHy-%s] t=%.0f %s path-fight-skip why=%s hitting=%d creeps=%d foes=%d late=%.0f slack=%.1f",
+						tag,
+						now,
+						hero,
+						why,
+						hitting,
+						#creeps,
+						foes,
+						late,
+						s.slack or -99
+					)
+				)
+			end
+		end
+		return stop()
+	end
+	local target = units[index]
+	if bot:GetAttackTarget() ~= target then
+		bot:Action_AttackUnit(target, true)
+	end
+	bot._standFightTarget = target
+	bot._pathFightAt = now
+	if bot._pathFightTarget ~= target then
+		bot._pathFightTarget = target
+		pcall(
+			print,
+			string.format(
+				"[SHy-%s] t=%.0f %s path-fight target=%s why=%s creeps=%d late=%.0f slack=%.1f cost=%.1f dist=%d hp=%.2f",
+				tag,
+				now,
+				hero,
+				target:GetUnitName(),
+				why,
+				#creeps,
+				late,
+				s.slack or -99,
+				cost or 0,
+				GetUnitToUnitDistance(bot, target),
+				s.hp
+			)
+		)
+	end
+	return true
+end
 -- [SHy-LOTUS] hold-act: the bot attacked or cast while holding the pool (#32, maintainer 2026-11-23: "make sure they can
 -- still cast ability/attack creep or hero in the area"). At most every 3s per bot.
 local function NoteHoldAct(bot, loc, act, what)
@@ -1653,6 +1784,10 @@ function MapObjectives.ThinkObjective(bot, loc, kind)
 			if onShrine ~= nil and #enemies > #allies then
 				return true
 			end
+			-- Creeps on the way: clear a wave ahead or hit back while the window allows (MapObjectives.PathFight).
+			if onShrine == nil and MapObjectives.PathFight(bot, loc, kind, dist) then
+				return true
+			end
 			bot:Action_MoveToLocation(loc)
 			return true
 		end
@@ -1779,6 +1914,11 @@ function MapObjectives.ThinkObjective(bot, loc, kind)
 	-- No hero fights from this mode on the way (game 048 38:58: it attacked Phoenix 1v1 on the way). A hit ends the
 	-- trip (fightNow) and the attack / retreat modes take the fight.
 	if dist > RuneRules.LOTUS_AREA then
+		-- Creeps on the way: clear a wave ahead or hit back while the walk window allows (MapObjectives.PathFight).
+		if MapObjectives.PathFight(bot, loc, kind, dist) then
+			MarkLotusDo(bot, "path-fight")
+			return true
+		end
 		bot:Action_MoveToLocation(loc)
 		MarkLotusDo(bot, "move")
 		return true
@@ -1943,6 +2083,12 @@ function MapObjectives.ConsiderObjectiveDesire(bot)
 	local desire, loc, kind, eta = MapObjectives.ConsiderObjectiveDesireRaw(bot)
 	if bot ~= nil then
 		pcall(MapObjectives.NoteWisdomTrip, bot, desire ~= nil and desire > 0 and kind or nil, loc)
+		-- The trip's eta to its mark, for the path-fight budget (MapObjectives.PathFight): the same number its gate read.
+		if desire ~= nil and desire > 0 and type(eta) == "number" then
+			bot._mapObjEta = { kind = kind, eta = eta, at = DotaTime() }
+		else
+			bot._mapObjEta = nil
+		end
 	end
 	return desire, loc, kind, eta
 end

@@ -632,3 +632,68 @@ T.test("lotus route (game 095, #32): no long walk into the enemy half, past enem
 	T.eq(R.LotusRouteBlock({ dist = 1500, withdrawAgo = 4, withBot = 1 }), "withdraw", "within 5s of the last one")
 	T.eq(R.LotusRouteBlock({ dist = 1500, withdrawAgo = 6, withBot = 1 }), nil)
 end)
+
+T.test("rune rules: path-fight on the walk to the shrine or the pool", function()
+	local R = load()
+	-- The segment helper: a creep beside the middle of the walk is ahead, one behind the bot is not.
+	local toPath, ahead = R.PathPlace(0, 0, 1000, 0, 500, 300)
+	T.near(toPath, 300, 0.01, "300 off the line")
+	T.eq(ahead, true, "between the bot and the objective")
+	toPath, ahead = R.PathPlace(0, 0, 1000, 0, -400, 0)
+	T.near(toPath, 400, 0.01, "behind: distance to the bot")
+	T.eq(ahead, false, "behind the bot")
+	-- The budget is the trip gate's (WisdomTrip: travel > eta + WISDOM_STAY ends it).
+	T.eq(R.PathFightSlack("wisdom", 20, 10), 20 + R.WISDOM_STAY - 10)
+	T.eq(R.PathFightSlack("lotus", 20, 10), 20 + R.LOTUS_PATH_STAY - 10)
+	T.eq(R.PathFightSlack("wisdom", nil, 10), nil, "no eta: no budget")
+	local function wave(n, hp, onMe)
+		local creeps = {}
+		for i = 1, n do
+			creeps[i] =
+				{ hp = hp, toMe = 300 + 50 * i, toPath = 100, ahead = true, home = true, onMe = onMe and i == 1 }
+		end
+		return creeps
+	end
+	local function state(slack, creeps)
+		return { foes = 0, hp = 0.95, slack = slack, dps = 150, range = 150, speed = 320, creeps = creeps }
+	end
+	-- Early trip, 4 creeps (550 HP) ahead on our side: 2200 / 150 = 14.7s + the walk-in fits 18s - 2.
+	local index, why = R.PathFightPick(state(18, wave(4, 550, false)))
+	T.eq(why, "clear", "a wave ahead with time to spare: clear it")
+	T.eq(index, 1, "nearest first")
+	-- The same wave with no time for all of it: only the creep hitting the bot.
+	index, why = R.PathFightPick(state(8, wave(4, 550, true)))
+	T.eq(why, "hit-me", "no time for the wave: hit back the one on the bot")
+	T.eq(index, 1)
+	-- Only 2 creeps ahead and none on the bot: nothing (a passing hit is the last-hit overlay's, #393).
+	T.eq(select(2, R.PathFightPick(state(18, wave(2, 550, false)))), "none")
+	-- The wave in the enemy half: no clear.
+	local theirs = wave(4, 550, false)
+	for _, c in ipairs(theirs) do
+		c.home = false
+	end
+	T.eq(select(2, R.PathFightPick(state(18, theirs))), "none", "not on our side")
+	-- Game 122, 27:58: Templar Assassin rune-mode trip at t=1678, dist=4142 (~13s at 320), mark t=1680 (eta 2):
+	-- slack 2 + 8 - 13 = -3. Creeps on her: the shrine wins, she walks on.
+	local slack = R.PathFightSlack("wisdom", 2, 4142 / 320)
+	T.ok(slack < R.PATH_FIGHT_SPARE, "game 122: no window to spare")
+	T.eq(select(2, R.PathFightPick(state(slack, wave(4, 550, true)))), "window", "game 122: declines, walks on")
+	-- Never into heroes or a tower, never at low HP.
+	local s = state(18, wave(4, 550, true))
+	s.foes = 1
+	T.eq(select(2, R.PathFightPick(s)), "foes")
+	s.foes, s.enemyTower = 0, true
+	T.eq(select(2, R.PathFightPick(s)), "tower")
+	s.enemyTower, s.hp = false, 0.3
+	T.eq(select(2, R.PathFightPick(s)), "hp")
+	-- The creep fought last think is kept while it still qualifies.
+	s = state(18, wave(4, 550, false))
+	s.prev = 3
+	T.eq(R.PathFightPick(s), 3, "keeps its target")
+	s = state(8, wave(4, 550, true))
+	s.creeps[2].onMe = true
+	s.creeps[2].hp = 100
+	T.eq(R.PathFightPick(s), 2, "hit-me: the lowest HP on the bot")
+	s.prev = 1
+	T.eq(R.PathFightPick(s), 1, "hit-me: keeps its target")
+end)
