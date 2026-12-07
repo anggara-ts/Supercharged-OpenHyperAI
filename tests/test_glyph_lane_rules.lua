@@ -37,23 +37,31 @@ end)
 T.test("glyph lane: slot spots stand on the lane, out of reach, inside the cap (t=1616 numbers)", function()
 	local R = load()
 	local cap = REACH + 500
-	local previous = nil
+	local wantAlong = { 150, 150, 270, 390, 390 }
+	local wantLat = { 150, -150, 0, 150, -150 }
+	local spots = {}
 	for slot = 1, 5 do
 		local along, lat = R.SlotSpot(slot, REACH)
-		T.eq(along, REACH + 150 + (slot - 1) * 60, "slot " .. slot .. " along")
-		T.eq(math.abs(lat), 120, "slot " .. slot .. " beside the path")
+		T.near(along, REACH + wantAlong[slot], 1e-6, "slot " .. slot .. " along")
+		T.eq(lat, wantLat[slot], "slot " .. slot .. " side of the path")
 		local x, y = R.Spot(PATH, TX, TY, along, lat)
 		local d = dist(x, y)
-		T.ok(d >= REACH + 150, "slot " .. slot .. " outside the reach + 150: " .. d)
+		T.ok(d >= REACH + 140, "slot " .. slot .. " about reach + 150 or more out: " .. d)
 		-- The wait turns a bot back from cap - 50 on (glyph-wait-clamp).
 		T.ok(d < cap - 50, "slot " .. slot .. " inside the clamp line: " .. d)
 		T.ok(x < TX - 800, "slot " .. slot .. " back along the lane toward Radiant (west)")
 		T.near(R.Lateral(PATH, x, y), lat, 1, "slot " .. slot .. " lateral")
-		if previous ~= nil then
-			local gap = math.sqrt((x - previous.x) ^ 2 + (y - previous.y) ^ 2)
-			T.ok(gap >= 200, "slot " .. slot .. " about 250 from the slot before: " .. gap)
+		spots[slot] = { x = x, y = y }
+	end
+	-- Spread: every pair of slots 180+ apart; the four of the game (slots 1, 2, 4, 5) 230+.
+	for i = 1, 5 do
+		for j = i + 1, 5 do
+			local gap = math.sqrt((spots[i].x - spots[j].x) ^ 2 + (spots[i].y - spots[j].y) ^ 2)
+			T.ok(gap >= 180, "slots " .. i .. " and " .. j .. " apart: " .. gap)
+			if i ~= 3 and j ~= 3 then
+				T.ok(gap >= 230, "corner slots " .. i .. " and " .. j .. " apart: " .. gap)
+			end
 		end
-		previous = { x = x, y = y }
 	end
 	-- The old arc: slot 5 at +0.8 rad off the lane on the edge (968) stood about 700 to the side, south of the lane into
 	-- the trees (the maintainer's "southwest into the trees").
@@ -62,7 +70,8 @@ T.test("glyph lane: slot spots stand on the lane, out of reach, inside the cap (
 	local ax = TX + (bx * math.cos(angle) - by * math.sin(angle)) * 968
 	local ay = TY + (bx * math.sin(angle) + by * math.cos(angle)) * 968
 	T.ok(math.abs(R.Lateral(PATH, ax, ay)) > 600, "the old slot 5 spot was 600+ off the lane")
-	T.eq(R.SlotSpot(9, REACH), REACH + 150 + 4 * 60, "slots past 5 count as 5")
+	T.eq(R.SlotSpot(9, REACH), REACH + 390, "slots past 5 count as 5")
+	T.eq(R.SlotSpot(nil, REACH), REACH + 270, "no slot counts as 3")
 end)
 
 T.test("glyph lane: lateral of the bots in the game (t=1621-1623 [SHy-STUCK] spots)", function()
