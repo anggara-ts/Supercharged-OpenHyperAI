@@ -134,6 +134,8 @@ local function MustStayForBase(bot)
 	return closer < keep
 end
 local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
+-- The Glyph wait's spots on the lane (#402).
+local GlyphLaneRules = require(GetScriptDirectory() .. "/lib/systems/glyph_lane_rules")
 -- Advantage window (#12, PushRules.Advantage): one state for the team (all its bots share this module), read at
 -- most every 0.5s, kept per team (both teams' bots may share this module). A start and an end line once per change.
 local advantageByTeam = {}
@@ -3992,11 +3994,20 @@ end
 -- the last second. Inside the reach it walks out to passable exit points (PushRules.GlyphExitPoints: its own bearing
 -- near the lane, straight back along the lane, the lane path; lane-back first once the tower hits it) and takes the
 -- next one when it gains nothing for 1s (games 089 and 091: one order into the trees beside the lane).
+-- On the lane (#402, maintainer, sparring game 27:00 at Dire's top T2: "they should back off to the left (according to
+-- lane direction, away from dire base and the tower line) instead of southwest into the trees"): when the tower stands
+-- on the pushed lane (GlyphLanePath), every spot of the wait is on the lane path back toward our side, at most
+-- GlyphLaneRules.LATERAL_MAX (150) to its side: the slot spots line up along the lane (GlyphLaneRules.SlotSpot,
+-- reach + 150 to + 390), the side-steps go out and in along it (GlyphLaneRules.Step), the step-backs and the clamp
+-- go to the lane spot at their distance, the exits drop points outside the corridor (own, the arc's sides), and the
+-- tower's hit sends the bot to the lane point first (GlyphLaneRules.CorridorExits). Without a lane path (a lane-done
+-- push on another lane's tower) the arc stays.
 -- Lines (on change): [SHy-PUSH] glyph-wait lane= tower= mode= why= left= src= allies= enemies= creeps= dist= reach=,
 -- glyph-wait-repath why=stalled|tower-hit from= to=, and glyph-end why= held= maxDist= holdMaxDist= (the farthest
 -- from the tower after the first 2s, step-backs included) moves= (move goals given: out of range, side-steps,
 -- step-backs) backs= (step-backs started) spread= (closest waiting ally on the thinks with nothing to hit after 2s;
--- -1 when nobody waited with it) reach= repaths=.
+-- -1 when nobody waited with it) reach= repaths= inReach= (seconds inside the tower's reach while the wait ran)
+-- spot=lane|arc.
 local GLYPH_MODIFIER = "modifier_fountain_glyph"
 local GLYPH_THREAT_RADIUS = 800
 local GLYPH_BACK_STEP = 300
@@ -4049,7 +4060,7 @@ local function GlyphWaitEnd(bot, why)
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUSH] t=%.0f %s glyph-end why=%s lane=%s tower=%s held=%.1f mode=%s allies=%d enemies=%d creeps=%d maxDist=%d holdMaxDist=%d moves=%d backs=%d spread=%d reach=%d repaths=%d edge=%d gaps=%d off=%s",
+			"[SHy-PUSH] t=%.0f %s glyph-end why=%s lane=%s tower=%s held=%.1f mode=%s allies=%d enemies=%d creeps=%d maxDist=%d holdMaxDist=%d moves=%d backs=%d spread=%d reach=%d repaths=%d edge=%d gaps=%d off=%s inReach=%.1f spot=%s",
 			DotaTime(),
 			ShortHeroName(bot),
 			why,
@@ -4069,7 +4080,9 @@ local function GlyphWaitEnd(bot, why)
 			wait.repaths or 0,
 			wait.edgeSlot or 0,
 			wait.gaps or 0,
-			Push.GlyphOffText(wait, DotaTime())
+			Push.GlyphOffText(wait, DotaTime()),
+			wait.inReach or 0,
+			wait.lanePath ~= nil and "lane" or "arc"
 		)
 	)
 end
@@ -4178,6 +4191,60 @@ local function GlyphLanePoint(tower, lane, radius, bx, by)
 		end
 	end
 	return nil
+end
+-- The lane path from the tower's own spot on the lane back toward our side (#402), 1% of the lane per point, until a
+-- point is `far` from the tower (at most 30 points): the frame of the wait's spots (GlyphLaneRules). nil when the tower
+-- is not on this lane, by GlyphLanePoint's rule: the path's first point past reach + 100 must be within reach + 600
+-- and on our side of the tower (bx, by).
+local function GlyphLanePath(tower, lane, reach, far, bx, by)
+	if GlyphLanePoint(tower, lane, reach + 100, bx, by) == nil then
+		return nil
+	end
+	local towerLocation = tower:GetLocation()
+	local ok, amount = pcall(function()
+		return GetAmountAlongLane(lane, towerLocation).amount
+	end)
+	if not ok or type(amount) ~= "number" then
+		return nil
+	end
+	local fountain = Fu.GetTeamFountain()
+	local before = GetLocationAlongLane(lane, math.max(0, amount - 0.04))
+	local after = GetLocationAlongLane(lane, math.min(1, amount + 0.04))
+	local start = GetLocationAlongLane(lane, amount)
+	if before == nil or after == nil or start == nil then
+		return nil
+	end
+	local way = Fu.GetLocationToLocationDistance(before, fountain) <= Fu.GetLocationToLocationDistance(after, fountain)
+			and -1
+		or 1
+	local path = { { x = start.x, y = start.y } }
+	for i = 1, 30 do
+		local along = amount + way * 0.01 * i
+		if along < 0 or along > 1 then
+			break
+		end
+		local point = GetLocationAlongLane(lane, along)
+		if point == nil then
+			break
+		end
+		path[#path + 1] = { x = point.x, y = point.y }
+		if GetUnitToLocationDistance(tower, point) >= far then
+			break
+		end
+	end
+	if #path < 2 then
+		return nil
+	end
+	return path
+end
+-- A spot `along` from the tower on the wait's lane path, `lat` to its side, as a Vector at the bot's height; nil past
+-- the path's end.
+local function GlyphLaneSpot(wait, towerLocation, along, lat, z)
+	local x, y = GlyphLaneRules.Spot(wait.lanePath, towerLocation.x, towerLocation.y, along, lat)
+	if x == nil then
+		return nil
+	end
+	return Vector(x, y, z)
 end
 -- Where the other bots waiting at the same tower stand, or walk to (their move goal): { x =, y = } each.
 local function GlyphWaitingAllies(bot, tower, now)
@@ -4347,6 +4414,11 @@ local function GlyphWaitThink(bot, lane)
 	wait.lane, wait.seenAt, wait.reach = lane, now, reach
 	wait.allies, wait.enemies, wait.creeps = allies, enemies, creeps
 	wait.maxDist = math.max(wait.maxDist, distance)
+	-- Seconds inside the tower's reach while this wait ran (glyph-end inReach=, #402): the time since the last think,
+	-- not across a gap.
+	if gap > 0 and gap <= Push.GLYPH_GAP and distance < reach then
+		wait.inReach = (wait.inReach or 0) + gap
+	end
 	if gap > Push.GLYPH_GAP then
 		wait.gaps = (wait.gaps or 0) + 1
 		wait.regain = true
@@ -4428,9 +4500,21 @@ local function GlyphWaitThink(bot, lane)
 	end
 	if wait.baseX == nil then
 		wait.baseX, wait.baseY, wait.edgeSlot = GlyphEdgeDirection(tower, lane, bot)
+		-- #402: the lane frame, out past the cap (nil: the tower is not on this lane, the arc stays).
+		wait.lanePath = GlyphLanePath(tower, lane, reach, reach + GLYPH_BACK_MAX + 200, wait.baseX, wait.baseY)
 	end
 	local baseX, baseY = wait.baseX, wait.baseY
 	local botLocation = bot:GetLocation()
+	-- #402: the bot's signed distance from the lane path (nil without one), and the lane spot `radius` from the tower on
+	-- the bot's side of the path, inside the corridor.
+	local botLat = wait.lanePath ~= nil and GlyphLaneRules.Lateral(wait.lanePath, botLocation.x, botLocation.y) or nil
+	local function laneAt(radius)
+		if botLat == nil then
+			return nil
+		end
+		local maxLat = GlyphLaneRules.LATERAL_MAX
+		return GlyphLaneSpot(wait, towerLocation, radius, math.max(-maxLat, math.min(maxLat, botLat)), botLocation.z)
+	end
 	local function edgeAt(radius)
 		local x, y = PushRules.GlyphEdgePoint(
 			towerLocation.x,
@@ -4511,6 +4595,15 @@ local function GlyphWaitThink(bot, lane)
 					return IsLocationPassable(Vector(x, y, botLocation.z))
 				end,
 			})
+			-- #402: on the lane, only exits inside the corridor, and the lane point first while the tower hits.
+			if wait.lanePath ~= nil then
+				points = GlyphLaneRules.CorridorExits(points, {
+					towerHit = towerHit,
+					lateralOf = function(x, y)
+						return GlyphLaneRules.Lateral(wait.lanePath, x, y)
+					end,
+				})
+			end
 			local from = exit ~= nil and exit.points[exit.index].kind or nil
 			-- Hit after a stall in this exit (game 100 t=1389-1392, Keeper of the Light: stalled at 726 toward the
 			-- lane, the tower-hit repath at 728 sent him back to the lane-back point he had stalled on, HP 0.48 to
@@ -4610,7 +4703,7 @@ local function GlyphWaitThink(bot, lane)
 	-- tower's reach and within 300 of it (no chase away from it). Glyphed creeps (3s) and the tower itself fail
 	-- Fu.CanBeAttacked.
 	local attackRange = bot:GetAttackRange()
-	local function canHit(unit)
+	local function canHit(unit, isCreep)
 		if not Fu.IsValid(unit) or not Fu.CanBeAttacked(unit) then
 			return false
 		end
@@ -4618,6 +4711,12 @@ local function GlyphWaitThink(bot, lane)
 		-- follow a unit out past it.
 		local toTower = GetUnitToUnitDistance(unit, tower)
 		if toTower > cap - 150 then
+			return false
+		end
+		-- A creep inside the tower's reach is no target (#402, sparring game t=1617-1622: Viper got out to 918 of a 868
+		-- reach, then stood at 817-848 under the multishot from t=1619, when the Glyph's 3s on the creeps ran out, until
+		-- the Glyph ended). The attack order follows the creep, and the walk out and the attack took turns at the reach.
+		if isCreep and toTower <= reach then
 			return false
 		end
 		if GetUnitToUnitDistance(bot, unit) <= attackRange + 50 then
@@ -4649,7 +4748,8 @@ local function GlyphWaitThink(bot, lane)
 				)
 			)
 		end
-		return moveTo(edgeAt(cap - 100))
+		-- #402: on the lane, back to the lane spot at cap - 100 on the bot's side of the path.
+		return moveTo(laneAt(cap - 100) or edgeAt(cap - 100))
 	end
 	local target, lowestHealth = nil, math.huge
 	local threatHero = false
@@ -4668,7 +4768,7 @@ local function GlyphWaitThink(bot, lane)
 	end
 	if target == nil then
 		for _, creep in ipairs(bot:GetNearbyLaneCreeps(math.min(attackRange + 200, 1600), true) or {}) do
-			if canHit(creep) then
+			if canHit(creep, true) then
 				target = creep
 				break
 			end
@@ -4708,7 +4808,17 @@ local function GlyphWaitThink(bot, lane)
 		radius = wait.backRadius or radius
 		-- On walkable ground (#12): the bot's own bearing, else straight back along the lane, else the side-step below
 		-- (it checks passability too).
-		if distance < radius - 100 then
+		if distance < radius - 100 and wait.lanePath ~= nil then
+			-- #402: on the lane, the lane spot at that distance on the bot's side of the path, else the path itself,
+			-- else the side-step below (along the lane too). Never the arc.
+			local laneGoal = laneAt(radius)
+			if laneGoal ~= nil and not IsLocationPassable(laneGoal) then
+				laneGoal = GlyphLaneSpot(wait, towerLocation, radius, 0, botLocation.z)
+			end
+			if laneGoal ~= nil and IsLocationPassable(laneGoal) then
+				return moveTo(laneGoal)
+			end
+		elseif distance < radius - 100 then
 			local goal = edgeAt(radius)
 			if not IsLocationPassable(goal) then
 				goal = Vector(towerLocation.x + baseX * radius, towerLocation.y + baseY * radius, botLocation.z)
@@ -4724,7 +4834,47 @@ local function GlyphWaitThink(bot, lane)
 	-- reach. It ends when the bot is at its slot's angle, a step is not walkable or would pass within reach + 25 of the
 	-- tower, or the arc's walk time + 1s (at most 5s) is up; then the side-step below takes over. Not while it backs
 	-- off. Line, once per wait when it ends: glyph-wait-slot why=arrived|timeout|in-reach|blocked|spot-blocked.
-	if wait.slotGoal == nil and now >= (wait.backUntil or -999) then
+	-- On the lane (#402) the slot's spot is on the lane (GlyphLaneRules.SlotSpot: a box from reach + 150 to + 390,
+	-- 150 either side of the path, slot 3 in its centre; the path itself when that spot is not walkable), one straight
+	-- walk along the lane; the same ends, and the line adds spot=lane along= lat= (the bot's distance from the lane
+	-- path when it ended).
+	if wait.lanePath ~= nil and wait.slotGoal == nil and now >= (wait.backUntil or -999) then
+		local along, lat = GlyphLaneRules.SlotSpot(wait.edgeSlot, reach)
+		local spot = GlyphLaneSpot(wait, towerLocation, along, lat, botLocation.z)
+		if spot ~= nil and not IsLocationPassable(spot) then
+			spot = GlyphLaneSpot(wait, towerLocation, along, 0, botLocation.z)
+		end
+		local speed = math.max(150, bot:GetCurrentMovementSpeed() or 0)
+		local walk = spot ~= nil and GetUnitToLocationDistance(bot, spot) or 0
+		wait.slotGoal = {
+			startAt = now,
+			untilAt = now + math.min(5, walk / speed + 1),
+			arc = 0,
+			spot = spot,
+			along = along,
+		}
+		if spot == nil or not IsLocationPassable(spot) then
+			wait.slotGoal.endWhy = "spot-blocked"
+		end
+	end
+	if wait.lanePath ~= nil then
+		local laneSlot = wait.slotGoal
+		if laneSlot and laneSlot.endWhy == nil and now >= (wait.backUntil or -999) then
+			local spot = laneSlot.spot
+			if GetUnitToLocationDistance(bot, spot) <= GlyphLaneRules.ARRIVE then
+				laneSlot.endWhy = "arrived"
+			elseif now >= laneSlot.untilAt then
+				laneSlot.endWhy = "timeout"
+			elseif
+				PushRules.PointToSegment(towerLocation.x, towerLocation.y, botLocation.x, botLocation.y, spot.x, spot.y)
+				< reach + 25
+			then
+				laneSlot.endWhy = "in-reach"
+			else
+				return moveTo(spot)
+			end
+		end
+	elseif wait.slotGoal == nil and now >= (wait.backUntil or -999) then
 		local slotX, slotY = PushRules.GlyphSlotGoal(
 			towerLocation.x,
 			towerLocation.y,
@@ -4756,7 +4906,7 @@ local function GlyphWaitThink(bot, lane)
 		end
 	end
 	local slotGoal = wait.slotGoal
-	if slotGoal and slotGoal.endWhy == nil and now >= (wait.backUntil or -999) then
+	if wait.lanePath == nil and slotGoal and slotGoal.endWhy == nil and now >= (wait.backUntil or -999) then
 		local stepX, stepY, arrived = PushRules.GlyphSlotStep(
 			towerLocation.x,
 			towerLocation.y,
@@ -4788,7 +4938,7 @@ local function GlyphWaitThink(bot, lane)
 			pcall(
 				print,
 				string.format(
-					"[SHy-PUSH] t=%.0f %s glyph-wait-slot tower=%s slot=%d why=%s arc=%.2f left=%.2f took=%.1f dist=%d reach=%d",
+					"[SHy-PUSH] t=%.0f %s glyph-wait-slot tower=%s slot=%d why=%s arc=%.2f left=%.2f took=%.1f dist=%d reach=%d spot=%s along=%d lat=%s",
 					now,
 					ShortHeroName(bot),
 					wait.name,
@@ -4808,7 +4958,10 @@ local function GlyphWaitThink(bot, lane)
 					),
 					now - (slotGoal.startAt or now),
 					math.floor(distance),
-					math.floor(reach)
+					math.floor(reach),
+					wait.lanePath ~= nil and "lane" or "arc",
+					math.floor(slotGoal.along or 0),
+					botLat ~= nil and tostring(math.floor(math.abs(botLat))) or "-"
 				)
 			)
 		end
@@ -4818,6 +4971,37 @@ local function GlyphWaitThink(bot, lane)
 	if wait.goal == nil or now >= (wait.stepAt or -999) or GetUnitToLocationDistance(bot, wait.goal) < 50 then
 		local interval = RandomFloat(0.5, 1.0)
 		local step = math.min(350, math.max(150, bot:GetCurrentMovementSpeed() * interval))
+		-- #402: on the lane, out and in along the lane path (side 1: away from the tower), from reach + 150 (the
+		-- step-back distance while backing) to cap - 100, at most 150 to the side of the path.
+		if wait.lanePath ~= nil then
+			local minAlong = math.min(math.max(reach + GlyphLaneRules.SLOT_FIRST, radius), cap - 100)
+			local maxAlong = cap - 100
+			if wait.laneSide == nil then
+				wait.laneSide = distance < (minAlong + maxAlong) / 2 and 1 or -1
+			end
+			local x, y, side = GlyphLaneRules.Step({
+				along = distance,
+				lat = botLat or 0,
+				x = botLocation.x,
+				y = botLocation.y,
+				step = math.min(step, 250),
+				side = wait.laneSide,
+				minAlong = minAlong,
+				maxAlong = maxAlong,
+				spot = function(along, lat)
+					return GlyphLaneRules.Spot(wait.lanePath, towerLocation.x, towerLocation.y, along, lat)
+				end,
+				allies = allyGoals,
+				minGap = PushRules.GLYPH_SPREAD,
+				passable = function(x, y)
+					return IsLocationPassable(Vector(x, y, botLocation.z))
+				end,
+			})
+			if x ~= nil then
+				wait.laneSide, wait.stepAt = -side, now + interval
+				return moveTo(Vector(x, y, botLocation.z))
+			end
+		end
 		if wait.side == nil then
 			-- Start toward the side of the tower -> fountain line the bot is on (away from the middle), so bots that
 			-- start on the same think don't slide as a clump.
