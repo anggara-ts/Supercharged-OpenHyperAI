@@ -2441,8 +2441,6 @@ end
 -- had no caller). Every path issues one order through DefendStep, which logs
 -- [SHy-DEFEND] hg-step step= lane= why= dist= ancDist= (each step at most every 5s). Teleports stay with the TP rule
 -- (ability_item_usage_generic.lua: DefendLaneRules.DefendTpBlock and the bot._defendTpAt stamp); this only holds it.
--- How far out from the rim a bot walks to meet a wave (map-scale choice: the ramp below the T3, not the T2 area).
-local STEP_DOWN = 1600
 local function StableOffset(bot)
 	local now = DotaTime()
 	if bot._defendOffset == nil or now >= (bot._defendOffsetUntil or -999) then
@@ -2464,7 +2462,7 @@ local function DefendStep(bot, lane, step, why, order, target, info)
 		pcall(
 			print,
 			string.format(
-				"[SHy-DEFEND] t=%.0f %s hg-step step=%s last=%s since=%.1f lane=%s why=%s dist=%d ancDist=%d spot=%s toSpot=%d tier=%d wave=%d heroes=%d allies=%d order=%s target=%s",
+				"[SHy-DEFEND] t=%.0f %s hg-step step=%s last=%s since=%.1f lane=%s why=%s dist=%d ancDist=%d spot=%s toSpot=%d tier=%d wave=%d heroes=%d allies=%d order=%s target=%s%s",
 				now,
 				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 				step,
@@ -2481,7 +2479,14 @@ local function DefendStep(bot, lane, step, why, order, target, info)
 				info.heroes or 0,
 				info.allies or 0,
 				order,
-				order == "attack" and (string.gsub(target:GetUnitName() or "?", "^npc_dota_", "")) or "-"
+				order == "attack" and (string.gsub(target:GetUnitName() or "?", "^npc_dota_", "")) or "-",
+				info.allyFight ~= nil
+						and string.format(
+							" ally=%s rimDist=%d",
+							info.allyFight,
+							math.floor(info.allyFightRimDist or -1)
+						)
+					or ""
 			)
 		)
 	end
@@ -2762,6 +2767,18 @@ local function LaneDefendThink(bot, lane, building, info)
 	end
 	return DefendStep(bot, lane, "lane-defend", "hold", "attack-move", vectorAdd(defendLocation, offset), info)
 end
+-- Does an enemy lane creep fight one of our heroes: its attack target is one of them, or one of them attacks it (#294,
+-- game 122)? Both ways, since a hero's own attack target can read nil between swings and during a cast. allies: our
+-- real heroes (Fu.GetAlliesNearLoc, humans included). Returns that hero or nil.
+local function RimCreepFightsAlly(creep, allies)
+	local target = creep:GetAttackTarget()
+	for _, ally in ipairs(allies) do
+		if target == ally or ally:GetAttackTarget() == creep then
+			return ally
+		end
+	end
+	return nil
+end
 function Defend.DefendThink(bot, lane)
 	if Fu.CanNotUseAction(bot) then
 		return
@@ -2891,26 +2908,57 @@ function Defend.DefendThink(bot, lane)
 	DefendTpHold(bot, lane, rim)
 	-- The wave: an assigned bot meets only its own rim's wave (no walking to another rim); otherwise the lane's wave and
 	-- the base creeps.
-	local best, bestScore, nearest, nearestDist = nil, -1, nil, math.huge
-	for _, entry in ipairs(EnemyCreepLanes()) do
-		local creep = entry.unit
-		local mine = entry.lane == spotLane or rimLane == nil and entry.lane == "base"
-		if
-			mine
-			and Fu.IsValid(creep)
-			and (entry.lane == "base" or GetUnitToLocationDistance(creep, rim) <= STEP_DOWN)
-			and Fu.CanBeAttacked(creep)
-		then
-			info.wave = info.wave + 1
-			local d = GetUnitToUnitDistance(bot, creep)
-			if d <= 1200 then
-				local score = CreepScore(creep)
-				if score > bestScore then
-					best, bestScore = creep, score
+	-- A creep of the rim's lane fighting one of our heroes up to DefendLaneRules.ALLY_FIGHT_RADIUS out widens the wave
+	-- to that radius for ALLY_FIGHT_HOLD seconds (#294, game 122 39:42: Huskar fought the mega wave ~1200 out alone
+	-- while Templar Assassin, Lone Druid and the bear stood on the rim with `hg-spot wave=0`).
+	local creepLanes = EnemyCreepLanes()
+	local engagedAlly, rimFightAllies = nil, nil
+	if spotLane ~= "base" then
+		for _, entry in ipairs(creepLanes) do
+			local creep = entry.unit
+			if
+				entry.lane == spotLane
+				and Fu.IsValid(creep)
+				and DefendLaneRules.InAllyFightBand(GetUnitToLocationDistance(creep, rim))
+			then
+				rimFightAllies = rimFightAllies or Fu.GetAlliesNearLoc(rim, DefendLaneRules.ALLY_FIGHT_RADIUS + 1000)
+				engagedAlly = RimCreepFightsAlly(creep, rimFightAllies)
+				if engagedAlly ~= nil then
+					break
 				end
 			end
-			if d < nearestDist then
-				nearest, nearestDist = creep, d
+		end
+	end
+	if bot._rimFightLane ~= spotLane then
+		bot._rimFightLane, bot._rimFightAt, bot._rimFightAlly = spotLane, nil, nil
+	end
+	if engagedAlly ~= nil then
+		bot._rimFightAt = now
+		bot._rimFightAlly = string.gsub(engagedAlly:GetUnitName() or "?", "npc_dota_hero_", "")
+	end
+	local waveRadius = DefendLaneRules.RimWaveRadius(engagedAlly ~= nil, bot._rimFightAt, now)
+	local best, bestScore, nearest, nearestDist = nil, -1, nil, math.huge
+	-- The best / nearest creep's distance to the rim when only the widened radius counts it (nil: inside the step-down).
+	local bestOut, nearestOut = nil, nil
+	for _, entry in ipairs(creepLanes) do
+		local creep = entry.unit
+		local mine = entry.lane == spotLane or rimLane == nil and entry.lane == "base"
+		if mine and Fu.IsValid(creep) and Fu.CanBeAttacked(creep) then
+			local isBase = entry.lane == "base"
+			local rimDist = not isBase and GetUnitToLocationDistance(creep, rim) or nil
+			local inWave, widened = DefendLaneRules.InRimWave(isBase, rimDist, waveRadius)
+			if inWave then
+				info.wave = info.wave + 1
+				local d = GetUnitToUnitDistance(bot, creep)
+				if d <= 1200 then
+					local score = CreepScore(creep)
+					if score > bestScore then
+						best, bestScore, bestOut = creep, score, widened and rimDist or nil
+					end
+				end
+				if d < nearestDist then
+					nearest, nearestDist, nearestOut = creep, d, widened and rimDist or nil
+				end
 			end
 		end
 	end
@@ -2978,6 +3026,17 @@ function Defend.DefendThink(bot, lane)
 			return DefendStep(bot, lane, "hg-wait", "lone-wave", "attack-move", vectorAdd(backSpot, offset), info)
 		end
 	end
+	-- The wave creep it walks to is out past the step-down, counted only because an ally fights that wave (#294, game
+	-- 122): why=ally-fighting ally= rimDist=, printed at once on entry (the 5s per-step throttle would hide it).
+	local allyFightOut = step == "hg-near" and best ~= nil and bestOut
+		or step == "hg-wave" and nearest ~= nil and nearestOut
+		or nil
+	if allyFightOut ~= nil then
+		why = "ally-fighting"
+		info.allyFight, info.allyFightRimDist = bot._rimFightAlly or "?", allyFightOut
+		info.forceLog = info.forceLog or not bot._hgAllyFightOn
+	end
+	bot._hgAllyFightOn = allyFightOut ~= nil
 	if step == "hg-fight" then
 		-- Only a hero within reach of the bot: no chase down the ramp, out of the T3's range.
 		local attackRange = bot:GetAttackRange()

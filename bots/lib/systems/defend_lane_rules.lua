@@ -282,6 +282,46 @@ function DefendLaneRules.LoneWaveBackOff(wave, helpers, isSupport, hp)
 	return isSupport or (hp or 1) < DefendLaneRules.LONE_WAVE_CORE_HP
 end
 
+-- The rim's wave reaches further out while one of our heroes fights that lane's creeps (#294, game 122 39:42-39:55:
+-- Huskar met the mega wave ~1200 out from the top rim and fought it alone, his creeps ~1600-1750 from the rim, while
+-- Templar Assassin, Lone Druid and the bear stood on the rim spot with `hg-spot wave=0`: only creeps within
+-- RIM_STEP_DOWN of the rim counted). Map-scale choices, not game data:
+--   RIM_STEP_DOWN      how far out from the rim a defender walks to meet a wave (the ramp below the T3, not the T2 area)
+--   ALLY_FIGHT_RADIUS  a creep of the rim's lane this close to the rim that fights one of our heroes (its attack target
+--                      is our hero, or our hero attacks it) widens the rim's wave to this radius
+--   ALLY_FIGHT_HOLD    seconds the wider radius stays after the last such creep was seen (attack targets drop between
+--                      swings and casts)
+DefendLaneRules.RIM_STEP_DOWN = 1600
+DefendLaneRules.ALLY_FIGHT_RADIUS = 2000
+DefendLaneRules.ALLY_FIGHT_HOLD = 2
+-- Is a creep rimDist from the rim in the band where a fight with our hero widens the wave (beyond the step-down, within
+-- ALLY_FIGHT_RADIUS)? Only those are checked for a fight: inside the step-down the creep counts anyway.
+function DefendLaneRules.InAllyFightBand(rimDist)
+	return rimDist ~= nil and rimDist > DefendLaneRules.RIM_STEP_DOWN and rimDist <= DefendLaneRules.ALLY_FIGHT_RADIUS
+end
+-- The radius within which a creep of the rim's lane is the rim's wave.
+--   engagedNow     a creep in the fight band fights one of our heroes this think
+--   lastEngagedAt  when this bot last saw that for this rim (nil: never); now: game time
+-- Returns ALLY_FIGHT_RADIUS and true while widened, else RIM_STEP_DOWN and false.
+function DefendLaneRules.RimWaveRadius(engagedNow, lastEngagedAt, now)
+	if engagedNow or (lastEngagedAt ~= nil and now - lastEngagedAt < DefendLaneRules.ALLY_FIGHT_HOLD) then
+		return DefendLaneRules.ALLY_FIGHT_RADIUS, true
+	end
+	return DefendLaneRules.RIM_STEP_DOWN, false
+end
+-- Is a creep the rim's wave? isBase: a base creep (counted for a bot without a rim of its own), rimDist: its distance to
+-- the rim, radius: RimWaveRadius's answer. The second value is true when only the widened radius counts it (the bot's
+-- step then logs why=ally-fighting).
+function DefendLaneRules.InRimWave(isBase, rimDist, radius)
+	if isBase then
+		return true, false
+	end
+	if rimDist == nil or rimDist > radius then
+		return false, false
+	end
+	return true, rimDist > DefendLaneRules.RIM_STEP_DOWN
+end
+
 -- Base defence split over the rims (#53, maintainer 2026-11-22: "walking back and forth between pushed top and bottom
 -- wouldn't be efficient"; an enemy wave near the high ground is a threat when our creeps are pushed hard). A rim is a
 -- lane whose T3 is down (its spot remembered), or "base": the T4s / the Ancient. Map-scale choices, not game data:
