@@ -21,6 +21,11 @@ local tAllAbilityBuildList = { { 1, 2, 3, 1, 1, 6, 1, 3, 3, 3, 6, 2, 2, 2, 6 } }
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
+-- Maintainer override of the Stratz data (#376, 2026-12-07: "techies item build is not suitable for our aggressive
+-- techies"): every position buys Magic Wand -> Soul Ring -> Arcane Boots, no Tranquil Boots (any 20+ damage breaks
+-- their regen for 13 s, and he is in fights most of the time). Datafeed: Soul Ring (id 178) 170 mana for 170 HP,
+-- Arcane Boots (id 180) +150 mana and a 150-mana replenish for allies. tools/item-builds/pins.json pins it, so
+-- generate.js does not put Tranquil Boots back.
 -- Stratz 7.42, week of 19 Nov 2026: pos 4, 104,791 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
@@ -29,8 +34,8 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_magic_stick",
 	"item_faerie_fire",
 	"item_magic_wand",
-	"item_tranquil_boots",
 	"item_soul_ring",
+	"item_arcane_boots",
 	"item_aether_lens",
 	"item_ultimate_scepter",
 	"item_octarine_core",
@@ -45,16 +50,14 @@ sRoleItemsBuyList["pos_4"] = {
 }
 -- Stratz 7.42, week of 19 Nov 2026: pos 5, 81,263 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
-	-- 600 starting gold: Soul Ring parts (455) + Tango (90) + Blood Grenade (50) = 595.
-	-- The recipe (350) finishes Soul Ring after Boots, in place of Magic Wand.
 	"item_tango",
 	"item_blood_grenade",
 	"item_double_branches",
 	"item_magic_stick",
 	"item_faerie_fire",
 	"item_magic_wand",
-	"item_tranquil_boots",
 	"item_soul_ring",
+	"item_arcane_boots",
 	"item_aether_lens",
 	"item_ultimate_scepter",
 	"item_sheepstick",
@@ -67,15 +70,14 @@ sRoleItemsBuyList["pos_5"] = {
 }
 -- Stratz 7.42, week of 19 Nov 2026: pos 3, 2,798 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
-	-- 600 starting gold: Soul Ring parts (455) + Tango (90) + Branches (55) = 600.
 	"item_tango",
 	"item_blood_grenade",
 	"item_double_branches",
 	"item_faerie_fire",
 	"item_magic_stick",
 	"item_magic_wand",
-	"item_tranquil_boots",
 	"item_soul_ring",
+	"item_arcane_boots",
 	"item_aether_lens",
 	"item_ultimate_scepter",
 	"item_octarine_core",
@@ -94,7 +96,10 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_double_branches",
 	"item_faerie_fire",
 	"item_mantle",
-	"item_tranquil_boots",
+	"item_magic_stick",
+	"item_magic_wand",
+	"item_soul_ring",
+	"item_arcane_boots",
 	"item_aether_lens",
 	"item_ultimate_scepter",
 	"item_sheepstick",
@@ -114,7 +119,10 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_double_branches",
 	"item_faerie_fire",
 	"item_mantle",
-	"item_tranquil_boots",
+	"item_magic_stick",
+	"item_magic_wand",
+	"item_soul_ring",
+	"item_arcane_boots",
 	"item_aether_lens",
 	"item_ultimate_scepter",
 	"item_sheepstick",
