@@ -1,0 +1,201 @@
+-- #400 (maintainer 2026-12-07: "make bots wait for last hit only for early game when laning. when pushing or defending,
+-- always hit enemy creeps or use skills to clear wave"): the pure rules in wave_clear_rules.lua (which creep a pushing
+-- bot hits, which defend steps hit a creep instead of moving), team_roam_rules.lua (the last-hit overlay in a push mode)
+-- and mana_rules.lua (the defend-wave mana gate), plus the push / defend / overlay hooks on the stub.
+local T = ...
+
+local function load(name)
+	T.stub.reset({ hero = "npc_dota_hero_death_prophet", time = 614 })
+	return require(GetScriptDirectory() .. "/lib/systems/" .. name)
+end
+
+local function printed(what)
+	local n = 0
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, what, 1, true) then
+			n = n + 1
+		end
+	end
+	return n
+end
+
+T.test("wave clear: a pushing bot hits the lowest-HP creep in range, keeps a swing on its current target", function()
+	local R = load("wave_clear_rules")
+	local asked = {}
+	local function never(i)
+		asked[#asked + 1] = i
+		return false
+	end
+	T.eq(R.PickCreep({}, never), nil, "no creep")
+	T.eq(R.PickCreep({ { hp = 100, inRange = false } }, never), nil, "none in range: the old walk runs")
+	local index, pick = R.PickCreep({
+		{ hp = 550, inRange = true },
+		{ hp = 120, inRange = true },
+		{ hp = 40, inRange = false },
+	}, never)
+	T.eq(index, 2, "the lowest HP of the creeps in range")
+	T.eq(pick, "lowest")
+	T.eq(#asked, 0, "no damage read without a current target")
+	-- Mid-swing on a full-HP creep while a low one is in range too: kept, unless the low one dies to our hit.
+	local cands = { { hp = 550, inRange = true, current = true }, { hp = 30, inRange = true } }
+	index, pick = R.PickCreep(cands, never)
+	T.eq(index, 1, "keep the current swing when the low creep does not die to it")
+	T.eq(pick, "current")
+	index = R.PickCreep(cands, function(i)
+		return i == 2
+	end)
+	T.eq(index, 2, "the low creep dies to our hit: switch for the last hit")
+	index = R.PickCreep(cands, function()
+		return true
+	end)
+	T.eq(index, 1, "both die: no cancelled swing")
+	index = R.PickCreep({ { hp = 550, inRange = false, current = true }, { hp = 300, inRange = true } }, never)
+	T.eq(index, 2, "a current target out of range is not kept")
+end)
+
+T.test("wave clear: which defend move steps hit a creep instead, and how far", function()
+	local R = load("wave_clear_rules")
+	T.eq(R.DefendHitReach("lane-defend", "heroes-at-building", "move"), R.WALK_SLACK, "walk to the building")
+	T.eq(R.DefendHitReach("lane-defend", "walk", "move"), R.WALK_SLACK)
+	T.eq(R.DefendHitReach("forecast-hold", "pre-defend", "move"), R.WALK_SLACK, "#394's pre-defend walk")
+	T.eq(R.DefendHitReach("forecast-hold", "hold-only", "move"), 0, "1-2 of ours vs 3+ heroes: in range only")
+	T.eq(R.DefendHitReach("lane-back", "outnumbered", "move"), 0, "backing off: in range only, no walk in")
+	T.eq(R.DefendHitReach("lane-defend", "hold", "attack-move"), nil, "an attack-move hits by itself")
+	T.eq(R.DefendHitReach("lane-creep", "creeps-near", "attack"), nil, "already an attack")
+	for _, step in ipairs({ "group-up", "back-off", "ancient-heroes", "hg-back", "hg-wait", "hg-spot", "ancient-hit" }) do
+		T.eq(R.DefendHitReach(step, "walk", "move"), nil, step .. " keeps its move")
+	end
+end)
+
+T.test("team roam rules: in a push mode the overlay takes only a hit that lands now (live game, t=614-659)", function()
+	local R = load("team_roam_rules")
+	local function yes()
+		return true
+	end
+	local function no()
+		return false
+	end
+	-- t=614 Death Prophet: hunt-carry/deny on our melee creep in push_tower_mid, gap 29.
+	local why, detail = R.PushHitSkipWhy("push_tower_mid", true, 29, yes)
+	T.eq(why, "push")
+	T.eq(detail, "deny", "never a deny while pushing")
+	-- t=618: hunt-carry/lane 297 out of range, held 1.3 s and missed.
+	why, detail = R.PushHitSkipWhy("push_tower_mid", false, 297, yes)
+	T.eq(detail, "walk", "no walk to a last hit")
+	why, detail = R.PushHitSkipWhy("push_tower_bot", false, -50, no)
+	T.eq(detail, "wait", "in range but our hit does not kill: no wait for the HP")
+	T.eq(R.PushHitSkipWhy("push_tower_top", false, -50, yes), nil, "in range and our hit kills: take it")
+	T.eq(R.PushHitSkipWhy("farm", true, 300, no), nil, "other modes: unchanged")
+	T.eq(R.PushHitSkipWhy("laning", true, 300, no), nil, "laning keeps its last-hit waits")
+end)
+
+T.test("mana rules: a defender at our building with a wave keeps one fight spell, not 39% of the pool", function()
+	local M = load("mana_rules")
+	T.eq(M.FightReserve({ 0, 90, 130, 0 }), 130, "the dearest trained spell")
+	T.eq(M.FightReserve({}), 0)
+	local s = { defending = true, atBuilding = true, creeps = 4, mana = 300, cost = 110, reserve = 175 }
+	T.ok(M.DefendWaveSpam(s), "300 - 110 = 190 left, 175 kept for the ultimate")
+	s.mana = 250
+	T.ok(not M.DefendWaveSpam(s), "140 left: under the reserve")
+	s.mana = 300
+	s.creeps = 2
+	T.ok(not M.DefendWaveSpam(s), "two creeps are no wave")
+	s.creeps = 4
+	s.atBuilding = false
+	T.ok(not M.DefendWaveSpam(s), "away from our buildings")
+	s.atBuilding = true
+	s.defending = false
+	T.ok(not M.DefendWaveSpam(s), "not defending: the 39% rule only")
+end)
+
+T.test("IsAllowedToSpam: the defend-wave rule only adds a yes, and logs it", function()
+	local bot = T.stub.reset({ hero = "npc_dota_hero_lina", time = 900, team = TEAM_RADIANT })
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	bot._maxMana = 1000
+	bot._mana = 400
+	-- Laguna Blade trained at 175 mana (the stub's abilities are untrained, cost 0): the fight spell kept.
+	local ult = bot:GetAbilityInSlot(5)
+	function ult:GetLevel()
+		return 1
+	end
+	function ult:GetManaCost()
+		return 175
+	end
+	T.ok(not Fu.IsAllowedToSpam(bot, 100), "300/1000 left: under 39%, not defending")
+	function bot:GetActiveMode()
+		return BOT_MODE_DEFEND_TOWER_MID
+	end
+	local creeps = {}
+	for i = 1, 4 do
+		creeps[i] = T.stub.newUnit({ name = "npc_dota_creep_badguys_melee", loc = bot:GetLocation() })
+	end
+	function bot:GetNearbyLaneCreeps()
+		return creeps
+	end
+	function bot:GetNearbyTowers(_, enemy)
+		return enemy and {} or { T.stub.newUnit({ name = "npc_dota_goodguys_tower1_mid", team = TEAM_RADIANT }) }
+	end
+	T.stub.time = 901
+	T.ok(Fu.IsAllowedToSpam(bot, 100), "defending a 4-creep wave at our tower, 300 left over the dearest spell")
+	T.eq(printed("wave-spam-ok"), 1, "the yes the 39% rule did not give is logged")
+	bot._mana = 150
+	T.stub.time = 902
+	T.ok(not Fu.IsAllowedToSpam(bot, 100), "50 left: under the dearest spell")
+	bot._mana = 900
+	T.ok(Fu.IsAllowedToSpam(bot, 100), "the 39% rule still says yes")
+end)
+
+T.test("defend think: a walk to the T1 hits an enemy creep in reach instead (wave-hit)", function()
+	local bot = T.stub.reset({ hero = "npc_dota_hero_juggernaut", team = TEAM_RADIANT, time = 2500 })
+	local Defend = require(GetScriptDirectory() .. "/lib/systems/defend")
+	local creep = T.stub.newUnit({ name = "npc_dota_creep_badguys_melee", team = TEAM_DIRE, hp = 200 })
+	creep._loc = bot:GetLocation() + Vector(250, 0, 0)
+	function bot:GetNearbyLaneCreeps()
+		return { creep }
+	end
+	T.eq(Defend.WaveHitInstead(bot, "lane-defend", "walk", "move"), creep, "150 range + 300: in reach")
+	T.eq(Defend.WaveHitInstead(bot, "lane-back", "outnumbered", "move"), nil, "backing off: only in attack range")
+	T.eq(Defend.WaveHitInstead(bot, "hg-back", "t3", "move"), nil, "not a listed step")
+	creep._loc = bot:GetLocation() + Vector(100, 0, 0)
+	T.eq(
+		Defend.WaveHitInstead(bot, "lane-back", "outnumbered", "move"),
+		creep,
+		"in attack range: hit while backing off"
+	)
+	-- An enemy hero within 1200 of the bot: the move stands.
+	local enemy = nil
+	for _, unit in ipairs(T.stub.heroes) do
+		if unit._team == TEAM_DIRE then
+			enemy = unit
+		end
+	end
+	enemy._loc = bot:GetLocation() + Vector(900, 0, 0)
+	T.eq(Defend.WaveHitInstead(bot, "lane-defend", "walk", "move"), nil, "an enemy hero near the bot")
+end)
+
+T.test("last-hit overlay: no deny hold in a push mode (live game t=614, Death Prophet in push_tower_mid)", function()
+	local bot = T.stub.reset({ hero = "npc_dota_hero_death_prophet", time = 614 })
+	local O = require(GetScriptDirectory() .. "/lib/systems/last_hit_overlay")
+	local ownCreep = T.stub.newUnit({
+		name = "npc_dota_creep_goodguys_melee",
+		team = bot:GetTeam(),
+		hp = 20,
+		loc = bot:GetLocation(),
+	})
+	local orders = 0
+	function bot:Action_AttackUnit()
+		orders = orders + 1
+	end
+	function bot:GetActiveModeDesire()
+		return 0.22
+	end
+	function bot:GetActiveMode()
+		return BOT_MODE_PUSH_TOWER_MID
+	end
+	O.Offer(bot, ownCreep, 0.52, "hunt-carry/deny")
+	T.eq(O.Think(bot), false, "no hit")
+	T.eq(orders, 0, "no attack order")
+	T.eq(bot._lhOwn, nil, "no hold")
+	T.eq(printed("overlay-skip why=push rule=hunt-carry/deny"), 1, "skip line")
+	T.eq(printed("detail=deny"), 1, "with the detail")
+end)

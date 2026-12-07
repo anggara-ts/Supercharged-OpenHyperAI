@@ -1136,6 +1136,7 @@ if not hasLocalization then
 end
 local FarmDefend = require(GetScriptDirectory() .. "/lib/systems/farm_defend")
 local ChatRules = require(GetScriptDirectory() .. "/lib/systems/chat_rules")
+local WaveClearRules = require(GetScriptDirectory() .. "/lib/systems/wave_clear_rules")
 local function getLocalizedLine(key)
 	local lines = Localization.Get(key)
 	if type(lines) == "table" and #lines > 0 then
@@ -1657,6 +1658,62 @@ local function getAllyLaneTower(team, lane)
 	end
 	return nil
 end
+-- The enemy creep in attack range to hit while pushing (#400, maintainer 2026-12-07: "when pushing or defending,
+-- always hit enemy creeps"): the lowest-HP one, or the current target while its swing may be on the way
+-- (WaveClearRules.PickCreep). units: the push Think's list (enemy creeps and summons within 1600); keep(unit): the
+-- Think's own filters (no Roshan / Tormentor, no neutral that is not hitting us, nothing past the enemy tower). nil
+-- when none is in range: the Think's old walk to the nearest one runs. The overlay no longer holds a pushing bot for a
+-- last hit (RoamRules.PushHitSkipWhy), so the last hits come from here.
+-- [SHy-PUSH] wave-hit target= hp= pick=lowest|current inRange= : at most every 5 s per bot.
+function Push.WaveCreep(bot, units, attackRange, keep)
+	local cands, list = {}, {}
+	local current = bot:GetAttackTarget()
+	for _, unit in ipairs(units or {}) do
+		if Fu.IsValid(unit) and not unit:IsHero() and Fu.CanBeAttacked(unit) and keep(unit) then
+			list[#list + 1] = unit
+			cands[#cands + 1] = {
+				hp = unit:GetHealth(),
+				inRange = GetUnitToUnitDistance(bot, unit) <= attackRange + 50,
+				current = unit == current,
+			}
+		end
+	end
+	local index, pick = WaveClearRules.PickCreep(cands, function(i)
+		local unit = list[i]
+		return Fu.WillKillTarget(
+			unit,
+			bot:GetAttackDamage() - 1,
+			DAMAGE_TYPE_PHYSICAL,
+			Fu.GetAttackProDelayTime(bot, unit)
+		)
+	end)
+	if index == nil then
+		return nil
+	end
+	local target = list[index]
+	if DotaTime() >= (bot._pushWaveHitLogAt or -999) then
+		bot._pushWaveHitLogAt = DotaTime() + 5
+		local inRange = 0
+		for _, c in ipairs(cands) do
+			if c.inRange then
+				inRange = inRange + 1
+			end
+		end
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s wave-hit target=%s hp=%d pick=%s inRange=%d",
+				DotaTime(),
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				(string.gsub(target:GetUnitName() or "?", "^npc_dota_", "")),
+				target:GetHealth(),
+				pick,
+				inRange
+			)
+		)
+	end
+	return target
+end
 function Push.PushThink(bot, lane)
 	if Fu.CanNotUseAction(bot) then
 		return
@@ -1939,6 +1996,22 @@ function Push.PushThink(bot, lane)
 				bot:Action_AttackUnit(weakestEnemy, true)
 				return
 			end
+		end
+	end
+	-- A creep in attack range first, the lowest-HP one (#400, Push.WaveCreep), with the filters of the loop below.
+	do
+		local waveCreep = Push.WaveCreep(bot, specialUnits, attackRange, function(unit)
+			if Fu.IsTormentor(unit) or Fu.IsRoshan(unit) then
+				return false
+			end
+			if unit:GetTeam() == TEAM_NEUTRAL and unit:GetAttackTarget() ~= bot then
+				return false
+			end
+			return not hasEnemyTower or GetUnitToLocationDistance(unit, teamFountain) < towerDistanceToFountain + 500
+		end)
+		if waveCreep ~= nil then
+			bot:Action_AttackUnit(waveCreep, true)
+			return
 		end
 	end
 	-- Attack the first special unit that qualifies; skip the rest (was a repeat/break "continue").

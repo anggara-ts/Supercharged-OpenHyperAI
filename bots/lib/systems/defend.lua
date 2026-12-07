@@ -2451,7 +2451,61 @@ local function StableOffset(bot)
 	end
 	return bot._defendOffset
 end
+-- A move step that hits an enemy lane creep in reach instead (#400, maintainer 2026-12-07: "when pushing or defending,
+-- always hit enemy creeps"). Only the steps WaveClearRules.DefendHitReach lists (lane-defend, forecast-hold: attack
+-- range + 300; lane-back, forecast-hold hold-only: in attack range only, no walk toward the heroes it backs off from),
+-- with no enemy hero within WaveClearRules.HERO_RADIUS of the bot, no hero hit on it in the last HERO_HIT_SECS and the
+-- creep out of enemy tower range. The lowest-HP creep, or the current target while its swing may be on the way
+-- (WaveClearRules.PickCreep). DefendStep then logs step=wave-hit why=<step>/<why>.
+local WaveClearRules = require(GetScriptDirectory() .. "/lib/systems/wave_clear_rules")
+function Defend.WaveHitInstead(bot, step, why, order)
+	local reach = WaveClearRules.DefendHitReach(step, why, order)
+	if reach == nil or bot:WasRecentlyDamagedByAnyHero(WaveClearRules.HERO_HIT_SECS) then
+		return nil
+	end
+	for _, enemy in ipairs(bot:GetNearbyHeroes(WaveClearRules.HERO_RADIUS, true, BotMode.None) or {}) do
+		if Fu.IsValidHero(enemy) then
+			return nil
+		end
+	end
+	local range = bot:GetAttackRange() + reach
+	local enemyTowers = bot:GetNearbyTowers(1600, true) or {}
+	local current = bot:GetAttackTarget()
+	local cands, list = {}, {}
+	for _, creep in ipairs(bot:GetNearbyLaneCreeps(math.min(range + 100, 1600), true) or {}) do
+		local underTower = false
+		for _, tower in ipairs(enemyTowers) do
+			if Fu.IsValidBuilding(tower) and GetUnitToUnitDistance(creep, tower) <= 850 then
+				underTower = true
+			end
+		end
+		if Fu.IsValid(creep) and Fu.CanBeAttacked(creep) and not underTower then
+			list[#list + 1] = creep
+			cands[#cands + 1] = {
+				hp = creep:GetHealth(),
+				inRange = GetUnitToUnitDistance(bot, creep) <= range,
+				current = creep == current,
+			}
+		end
+	end
+	local index = WaveClearRules.PickCreep(cands, function(i)
+		local creep = list[i]
+		return Fu.WillKillTarget(
+			creep,
+			bot:GetAttackDamage() - 1,
+			DAMAGE_TYPE_PHYSICAL,
+			Fu.GetAttackProDelayTime(bot, creep)
+		)
+	end)
+	return index ~= nil and list[index] or nil
+end
 local function DefendStep(bot, lane, step, why, order, target, info)
+	do
+		local creep = Defend.WaveHitInstead(bot, step, why, order)
+		if creep ~= nil then
+			step, why, order, target = "wave-hit", step .. "/" .. tostring(why), "attack", creep
+		end
+	end
 	local now = DotaTime()
 	local targetLoc = order == "attack" and target:GetLocation() or target
 	-- The step this think took, for DefendLaneRules.HighGroundPairEntered on the next think (#294, game 100).
