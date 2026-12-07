@@ -229,17 +229,15 @@ LaneTowerRules.DEFLECT_BACKUP_RADIUS = 1200
 -- before this (it has its own line).
 --   now, lastAt, failedAt  game seconds (nil: never)
 --   towerExit             the laning mode's tower-exit walk is running
---   walking               a post-switch walk-out is running (not the creep wait)
--- Returns "repeat", "failed", "tower-exit", "walk" or nil.
-function LaneTowerRules.DeflectGate(now, lastAt, failedAt, towerExit, walking)
+-- Returns "repeat", "failed", "tower-exit" or nil. A running walk-out (post-switch or back-off) no longer blocks a
+-- deflect (game 122 t=2016-2018, Techies: the no-creep walk-out ran for 3 s with 2-4 of our creeps in the tower's
+-- reach and no deflect went out): the walk-out orders the deflect itself and walks on (Usage.DeflectDuringWalk).
+function LaneTowerRules.DeflectGate(now, lastAt, failedAt, towerExit)
 	if now < (lastAt or -99) + LaneTowerRules.DEFLECT_REPEAT then
 		return "repeat"
 	end
 	if towerExit then
 		return "tower-exit"
-	end
-	if walking then
-		return "walk"
 	end
 	if now < (failedAt or -99) + LaneTowerRules.DEFLECT_FAIL_WAIT then
 		return "failed"
@@ -330,8 +328,20 @@ end
 -- ladder as the Glyph walk-out (GlyphHoldMove: path, away, direct), and a direct move after two dips as before.
 -- Game 120 t=1477-1480, Sniper: a no-creep walk stood at dist 805 of reach 868 for 3 s (HP 0.79 -> 0.56) with the
 -- pathed move ordered every think, because nothing counted a walk that gained nothing.
-function LaneTowerRules.DeflectWalkMove(stalls, dips)
+-- towerOnMe: the tower shoots the bot now. Then no walk back toward it is allowed (game 122 t=2016-2017, Techies:
+-- dist 621 -> 595 -> 570 -> 413 under fire, two why=dip lines; probably his own Blast Off leap cast at t=2015, which
+-- no move order can stop: cast point 1 s, leap 0.75 s, 20% HP cost, datafeed hero_id=105; unverified): the walk skips the bent pathed spot and goes straight
+-- away ("away"), and after one dip it moves straight away with no path ("direct").
+function LaneTowerRules.DeflectWalkMove(stalls, dips, towerOnMe)
 	local move = LaneTowerRules.GlyphHoldMove(stalls)
+	if towerOnMe == true then
+		if (dips or 0) >= 1 then
+			return "direct"
+		end
+		if move == "path" then
+			return "away"
+		end
+	end
 	if move == "path" and (dips or 0) >= 2 then
 		return "direct"
 	end

@@ -27,3 +27,25 @@ T.test("deflect walk: a walk-out that gains nothing re-paths away, then direct (
 	T.eq(R.DeflectStallSeed(2, 1470.0, 1480.0), 0, "10 s later: a new walk")
 	T.eq(R.DeflectStallSeed(nil, nil, 1480.0), 0, "no earlier walk")
 end)
+
+T.test("deflect walk: a running walk-out no longer blocks a deflect (game 122 t=2016-2018)", function()
+	local R = rules()
+	-- Techies' no-creep walk-out under the Dire top T3 ran 3 s with 2-4 of our creeps in the tower's reach and no
+	-- deflect. The gate has no walk-out reason any more; its other guards still hold during a walk-out.
+	T.eq(R.DeflectGate(2016, nil, nil, false), nil, "walk-out running, never deflected: deflect")
+	T.eq(R.DeflectGate(2017, 2016, nil, false), "repeat", "1 s after the walk-out's deflect")
+	T.eq(R.DeflectGate(2020, 2018, 2019, false), "failed", "a still-on-me 1 s ago")
+	T.eq(R.DeflectGate(2016, nil, nil, true), "tower-exit", "the laning tower-exit walk still wins")
+end)
+
+T.test("deflect walk: no pathed walk back toward a tower that shoots the bot (game 122 t=2016-2017)", function()
+	local R = rules()
+	-- Techies: dist 621 -> 595 -> 570 -> 413 while the tower shot him (dips=1, then 2).
+	T.eq(R.DeflectWalkMove(0, 0, true), "away", "tower on the bot: straight away, no bent spot")
+	T.eq(R.DeflectWalkMove(0, 1, true), "direct", "one dip under fire: straight away, no path")
+	T.eq(R.DeflectWalkMove(1, 0, true), "away", "a stall under fire: away, as before")
+	T.eq(R.DeflectWalkMove(2, 0, true), "direct", "two stalls: direct, as before")
+	T.eq(R.DeflectWalkMove(0, 1, false), "path", "tower off the bot: one dip keeps the pathed walk")
+	T.eq(R.DeflectWalkMove(0, 2, false), "direct", "tower off the bot: two dips, direct as before")
+	T.eq(R.DeflectWalkMove(0, 0, nil), "path", "unknown target: as before")
+end)
