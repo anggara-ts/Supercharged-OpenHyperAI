@@ -17,15 +17,24 @@ local GlyphLaneRules = {}
 
 -- The corridor: a waiting bot stays at most this far either side of the lane path.
 GlyphLaneRules.LATERAL_MAX = 150
--- Slots alternate sides of the lane path by this much.
-GlyphLaneRules.SLOT_LATERAL = 120
--- Slot 1 stands reach + SLOT_FIRST from the tower, each further team slot SLOT_STEP farther: reach + 150 to + 390 for
--- slots 1-5, inside the wait's cap (reach + 500; it turns a bot back from reach + 450 on) with the side-steps' room.
--- The issue asked for steps of 150 (reach + 150, + 300, ...): slot 5 would then stand at reach + 750, past the cap and
--- close to the 1600 at which the wait drops the tower, so the steps are 60 and the sides alternate (neighbours about
--- 250 apart).
+-- The slot spots stand this far to the side of the lane path (the corners) or on it (the centre).
+GlyphLaneRules.SLOT_LATERAL = 150
+-- The slots fill a box on the lane: from reach + SLOT_FIRST to reach + SLOT_LAST from the tower, inside the wait's cap
+-- (reach + 500; it turns a bot back from reach + 450 on). Team slots 1 and 2 take the near corners, 4 and 5 the far
+-- ones, 3 the centre: four bots stand 240+ apart, five at least about 190 (the arc spread them about 380, games 078 /
+-- 092; a 300-wide corridor can't hold five bots that far apart). The issue asked for one slot per 150 along the lane
+-- (reach + 150, + 300, ...): slot 5 would then stand at reach + 750, past the cap and close to the 1600 at which the
+-- wait drops the tower.
 GlyphLaneRules.SLOT_FIRST = 150
-GlyphLaneRules.SLOT_STEP = 60
+GlyphLaneRules.SLOT_LAST = 390
+-- Per team slot: the share of the box's depth (0 near, 1 far) and the side (+1 left of the path, -1 right, 0 on it).
+GlyphLaneRules.SLOT_LAYOUT = {
+	{ 0, 1 },
+	{ 0, -1 },
+	{ 0.5, 0 },
+	{ 1, 1 },
+	{ 1, -1 },
+}
 -- A bot this close to its slot spot has arrived.
 GlyphLaneRules.ARRIVE = 75
 
@@ -109,13 +118,14 @@ function GlyphLaneRules.Lateral(path, x, y)
 	return bestLat
 end
 
--- Team slot 1..5 (others count as 3) -> the slot's along (from the tower) and lat: reach + 150, + 210, ... + 390,
--- the odd slots left of the path, the even ones right.
+-- Team slot 1..5 (others count as 3) -> the slot's along (from the tower) and lat (SLOT_LAYOUT): slots 1 and 2 at
+-- reach + 150, 3 at reach + 270 on the path, 4 and 5 at reach + 390; 1 and 4 left of the path, 2 and 5 right.
 function GlyphLaneRules.SlotSpot(slot, reach)
 	local index = Clamp(math.floor(slot or 3), 1, 5)
-	local along = (reach or 0) + GlyphLaneRules.SLOT_FIRST + (index - 1) * GlyphLaneRules.SLOT_STEP
-	local lat = index % 2 == 1 and GlyphLaneRules.SLOT_LATERAL or -GlyphLaneRules.SLOT_LATERAL
-	return along, lat
+	local layout = GlyphLaneRules.SLOT_LAYOUT[index]
+	local depth = GlyphLaneRules.SLOT_LAST - GlyphLaneRules.SLOT_FIRST
+	local along = (reach or 0) + GlyphLaneRules.SLOT_FIRST + layout[1] * depth
+	return along, layout[2] * GlyphLaneRules.SLOT_LATERAL
 end
 
 -- The exits out of the tower's reach on the lane (push.lua's PushRules.GlyphExitPoints list, { x =, y =, kind = }
@@ -184,6 +194,7 @@ function GlyphLaneRules.Step(s)
 	if math.abs(otherLat) < GlyphLaneRules.SLOT_LATERAL / 3 then
 		otherLat = lat >= 0 and -GlyphLaneRules.SLOT_LATERAL or GlyphLaneRules.SLOT_LATERAL
 	end
+	otherLat = Clamp(otherLat, -maxLat, maxLat)
 	local tries = {
 		{ band(along + side * step), lat, side },
 		{ band(along - side * step), lat, -side },
