@@ -707,6 +707,7 @@ function X.ConsiderStickyBomb()
 			and Fu.CanCastOnNonMagicImmune(enemyHero)
 			and Fu.CanKillTarget(enemyHero, damage, DAMAGE_TYPE_MAGICAL)
 			and not Fu.IsSuspiciousIllusion(enemyHero)
+			and not X.IsCursedByWyvern(enemyHero)
 			and not enemyHero:HasModifier("modifier_abaddon_borrowed_time")
 			and not enemyHero:HasModifier("modifier_dazzle_shallow_grave")
 			and not enemyHero:HasModifier("modifier_necrolyte_reapers_scythe")
@@ -734,6 +735,7 @@ function X.ConsiderStickyBomb()
 					and not Fu.IsDisabled(enemyHero)
 					and not Fu.IsTaunted(enemyHero)
 					and not Fu.IsSuspiciousIllusion(enemyHero)
+					and not X.IsCursedByWyvern(enemyHero)
 					and not enemyHero:HasModifier("modifier_necrolyte_reapers_scythe")
 				then
 					return BOT_ACTION_DESIRE_HIGH, StickyHeroSpot(enemyHero, castRange, speed, acceleration)
@@ -747,6 +749,7 @@ function X.ConsiderStickyBomb()
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, castRange)
 			and not Fu.IsSuspiciousIllusion(botTarget)
+			and not X.IsCursedByWyvern(botTarget)
 			and not botTarget:HasModifier("modifier_necrolyte_reapers_scythe")
 		then
 			local alliesNearTarget = Fu.GetNearbyHeroes(botTarget, 1200, true, BOT_MODE_NONE)
@@ -765,6 +768,7 @@ function X.ConsiderStickyBomb()
 				and Fu.IsChasingTarget(enemyHero, bot)
 				and not Fu.IsSuspiciousIllusion(enemyHero)
 				and not Fu.IsDisabled(enemyHero)
+				and not X.IsCursedByWyvern(enemyHero)
 			then
 				local alliesNearEnemy = Fu.GetNearbyHeroes(enemyHero, 1200, true, BOT_MODE_NONE)
 				local enemiesNearEnemy = Fu.GetNearbyHeroes(enemyHero, 1200, false, BOT_MODE_NONE)
@@ -806,6 +810,7 @@ function X.ConsiderStickyBomb()
 				Fu.IsValidHero(enemyHero)
 				and Fu.CanCastOnNonMagicImmune(enemyHero)
 				and not Fu.IsSuspiciousIllusion(enemyHero)
+				and not X.IsCursedByWyvern(enemyHero)
 			then
 				local enemyTowers = enemyHero:GetNearbyTowers(600, true)
 				if
@@ -826,6 +831,7 @@ function X.ConsiderStickyBomb()
 					and Fu.CanCastOnNonMagicImmune(enemyHero)
 					and Fu.IsInRange(bot, enemyHero, castRange)
 					and not Fu.IsSuspiciousIllusion(enemyHero)
+					and not X.IsCursedByWyvern(enemyHero)
 					and not enemyHero:HasModifier("modifier_abaddon_borrowed_time")
 					and not enemyHero:HasModifier("modifier_dazzle_shallow_grave")
 					and not enemyHero:HasModifier("modifier_oracle_false_promise_timer")
@@ -1467,6 +1473,30 @@ function X.ComboKills(target)
 	local followUp = X.FollowUpAllies(target) * FOLLOW_UP_SHARE * target:GetMaxHealth()
 	return dealt + followUp >= target:GetHealth()
 end
+-- Enemies under our Winter Wyvern's Winter's Curse take no damage from us. Valve datafeed hero_id=112
+-- (winter_wyvern_winters_curse): "The frozen ally and those cursed to attack their ally are immune to all damage
+-- from their enemies with the exception of damage from Winter Wyvern". Live game t=2806: Techies blasted onto the
+-- cursed enemies for nothing.
+function X.IsCursedByWyvern(unit)
+	return unit ~= nil
+		and (
+			unit:HasModifier("modifier_winter_wyvern_winters_curse")
+			or unit:HasModifier("modifier_winter_wyvern_winters_curse_aura")
+		)
+end
+-- A hero list split into the ones a blast or bomb can damage and the first one under Winter's Curse (for the
+-- skip log).
+function X.SplitCursedHeroes(units)
+	local usable, cursed = {}, nil
+	for _, unit in pairs(units or {}) do
+		if X.IsCursedByWyvern(unit) then
+			cursed = cursed or unit
+		else
+			usable[#usable + 1] = unit
+		end
+	end
+	return usable, cursed
+end
 function X.LogBlastSkip(target, why)
 	if DotaTime() < (bot._blastSkipLogAt or -99) + 10 or target == nil then
 		return
@@ -1511,6 +1541,7 @@ function X.ConsiderBlastSave(castRange, radius)
 	for _, ally in pairs(Fu.GetNearbyHeroes(bot, 1600, false, BOT_MODE_NONE) or {}) do
 		if ally ~= bot and Fu.IsValidHero(ally) and not ally:IsIllusion() then
 			local hitters = {}
+			local cursedHitter = nil
 			for _, foe in pairs(Fu.GetNearbyHeroes(ally, 900, true, BOT_MODE_NONE) or {}) do
 				if
 					Fu.IsValidHero(foe)
@@ -1522,8 +1553,16 @@ function X.ConsiderBlastSave(castRange, radius)
 						or ally:WasRecentlyDamagedByAnyHero(1.5) and GetUnitToUnitDistance(foe, ally) <= 600
 					)
 				then
-					hitters[#hitters + 1] = foe
+					-- A cursed foe cannot damage the ally and takes no damage from the blast: no save.
+					if X.IsCursedByWyvern(foe) then
+						cursedHitter = cursedHitter or foe
+					else
+						hitters[#hitters + 1] = foe
+					end
 				end
+			end
+			if #hitters == 0 and cursedHitter ~= nil then
+				X.LogBlastSkip(cursedHitter, "cursed")
 			end
 			if #hitters >= 1 then
 				-- Two hitters close together: their center; else the nearest one in range.
@@ -1587,27 +1626,40 @@ function X.ConsiderBlastInitiate2(castRange, radius)
 	if aoe == nil or aoe.targetloc == nil or (aoe.count or 0) < 2 then
 		return nil
 	end
-	local inRadius = 0
-	for _, enemy in pairs(Fu.GetEnemiesNearLoc(aoe.targetloc, radius * 0.8) or {}) do
+	local landing = aoe.targetloc
+	local usable, cursed = X.SplitCursedHeroes(Fu.GetEnemiesNearLoc(landing, radius * 0.8))
+	local hittable = {}
+	for _, enemy in pairs(usable) do
 		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) and Fu.CanCastOnNonMagicImmune(enemy) then
-			inRadius = inRadius + 1
+			hittable[#hittable + 1] = enemy
 		end
 	end
-	if inRadius < 2 or Fu.IsLocationInChrono(aoe.targetloc) then
+	if #hittable < 2 then
+		if cursed ~= nil and (aoe.count or 0) >= 2 then
+			X.LogBlastSkip(cursed, "cursed")
+		end
 		return nil
 	end
-	local allies, enemies = X.BlastSideCounts(aoe.targetloc)
+	if Fu.IsLocationInChrono(landing) then
+		return nil
+	end
+	-- Aim at the center of the heroes the blast can damage: the AoE center may sit on cursed ones.
+	local center = Fu.GetCenterOfUnits(hittable)
+	if GetUnitToLocationDistance(bot, center) <= castRange then
+		landing = center
+	end
+	local allies, enemies = X.BlastSideCounts(landing)
 	local ok = BlastRules.Initiate2({
 		techiesHp = hpRatio or Fu.GetHP(bot),
-		enemiesIn = inRadius,
+		enemiesIn = #hittable,
 		allies = allies,
 		enemies = enemies,
 	})
 	if not ok then
 		return nil
 	end
-	bot._blastNote = string.format(" ally=- enemiesIn=%d allies=%d enemies=%d", inRadius, allies, enemies)
-	return aoe.targetloc
+	bot._blastNote = string.format(" ally=- enemiesIn=%d allies=%d enemies=%d", #hittable, allies, enemies)
+	return landing
 end
 function X.ConsiderBlastOff(ignoreMana)
 	local ready = ignoreMana and blastOffAbility:IsTrained() and blastOffAbility:GetCooldownTimeRemaining() <= 0
@@ -1635,13 +1687,19 @@ function X.ConsiderBlastOff(ignoreMana)
 			-- Stop a channel (TP, ult) even when outnumbered. Only a low Techies checks numbers,
 			-- since the landing costs him a share of his current HP.
 			if enemyHero:IsChanneling() then
-				local alliesNearEnemy = Fu.GetNearbyHeroes(enemyHero, 1200, true, BOT_MODE_NONE)
-				local enemiesNearEnemy = Fu.GetNearbyHeroes(enemyHero, 1200, false, BOT_MODE_NONE)
-				if
-					(hpRatio or 1) >= 0.3
-					or alliesNearEnemy ~= nil and enemiesNearEnemy ~= nil and #alliesNearEnemy >= #enemiesNearEnemy
-				then
-					return BOT_ACTION_DESIRE_HIGH, enemyHero:GetLocation(), "channel"
+				if X.IsCursedByWyvern(enemyHero) then
+					X.LogBlastSkip(enemyHero, "cursed")
+				else
+					local alliesNearEnemy = Fu.GetNearbyHeroes(enemyHero, 1200, true, BOT_MODE_NONE)
+					local enemiesNearEnemy = Fu.GetNearbyHeroes(enemyHero, 1200, false, BOT_MODE_NONE)
+					if
+						(hpRatio or 1) >= 0.3
+						or alliesNearEnemy ~= nil
+							and enemiesNearEnemy ~= nil
+							and #alliesNearEnemy >= #enemiesNearEnemy
+					then
+						return BOT_ACTION_DESIRE_HIGH, enemyHero:GetLocation(), "channel"
+					end
 				end
 			end
 		end
@@ -1659,12 +1717,12 @@ function X.ConsiderBlastOff(ignoreMana)
 	end
 	if Fu.IsInTeamFight(bot, 1200) then
 		local aoeLocation = bot:FindAoELocation(true, true, bot:GetLocation(), castRange, radius, 0, 0)
-		local enemiesInRadius = Fu.GetEnemiesNearLoc(aoeLocation.targetloc, radius * 0.8)
-		if
-			enemiesInRadius ~= nil
-			and #enemiesInRadius >= 2
-			and not Fu.IsLocationInChrono(Fu.GetCenterOfUnits(enemiesInRadius))
-		then
+		local rawEnemies = Fu.GetEnemiesNearLoc(aoeLocation.targetloc, radius * 0.8)
+		local enemiesInRadius, cursedEnemy = X.SplitCursedHeroes(rawEnemies)
+		if rawEnemies ~= nil and #rawEnemies >= 2 and #enemiesInRadius < 2 and cursedEnemy ~= nil then
+			X.LogBlastSkip(cursedEnemy, "cursed")
+		end
+		if #enemiesInRadius >= 2 and not Fu.IsLocationInChrono(Fu.GetCenterOfUnits(enemiesInRadius)) then
 			local kills = false
 			for _, enemy in pairs(enemiesInRadius) do
 				if X.ComboKills(enemy) then
@@ -1685,13 +1743,12 @@ function X.ConsiderBlastOff(ignoreMana)
 			return BOT_ACTION_DESIRE_HIGH, initiateAt, "initiate-2"
 		end
 	end
-	if
-		isEngaging
-		and Fu.IsValidHero(botTarget)
-		and Fu.IsInRange(bot, botTarget, castRange)
-		and not X.ComboKills(botTarget)
-	then
-		X.LogBlastSkip(botTarget, "no-kill")
+	if isEngaging and Fu.IsValidHero(botTarget) and Fu.IsInRange(bot, botTarget, castRange) then
+		if X.IsCursedByWyvern(botTarget) then
+			X.LogBlastSkip(botTarget, "cursed")
+		elseif not X.ComboKills(botTarget) then
+			X.LogBlastSkip(botTarget, "no-kill")
+		end
 	end
 	if isEngaging then
 		if
@@ -1699,6 +1756,7 @@ function X.ConsiderBlastOff(ignoreMana)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, castRange)
 			and not Fu.IsSuspiciousIllusion(botTarget)
+			and not X.IsCursedByWyvern(botTarget)
 			and not botTarget:HasModifier("modifier_faceless_void_chronosphere_freeze")
 			and not botTarget:HasModifier("modifier_necrolyte_reapers_scythe")
 			and X.ComboKills(botTarget)
@@ -1725,9 +1783,9 @@ function X.ConsiderBlastOff(ignoreMana)
 						end
 					end
 					if not targetUnderTower then
-						enemiesNearTarget = Fu.GetEnemiesNearLoc(botTarget:GetLocation(), radius)
-						if enemiesNearTarget ~= nil and #enemiesNearTarget >= 1 then
-							return BOT_ACTION_DESIRE_HIGH, Fu.GetCenterOfUnits(enemiesNearTarget), "initiate"
+						local nearby = X.SplitCursedHeroes(Fu.GetEnemiesNearLoc(botTarget:GetLocation(), radius))
+						if #nearby >= 1 then
+							return BOT_ACTION_DESIRE_HIGH, Fu.GetCenterOfUnits(nearby), "initiate"
 						else
 							return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation(), "initiate"
 						end
@@ -1737,8 +1795,8 @@ function X.ConsiderBlastOff(ignoreMana)
 		end
 	end
 	if isRetreating then
-		local enemiesInRange = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
-		for _, enemyHero in pairs(enemiesInRange) do
+		local chasers, cursedChaser = X.SplitCursedHeroes(Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE))
+		for _, enemyHero in pairs(chasers) do
 			if
 				Fu.IsValidHero(enemyHero)
 				and Fu.IsChasingTarget(enemyHero, bot)
@@ -1769,6 +1827,9 @@ function X.ConsiderBlastOff(ignoreMana)
 					end
 				end
 			end
+		end
+		if #chasers == 0 and cursedChaser ~= nil then
+			X.LogBlastSkip(cursedChaser, "cursed")
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE, 0
@@ -2105,7 +2166,12 @@ function X.ConsiderPostBlastSticky()
 	local range = stickyBombAbility:GetCastRange() + 100
 	local best, bestDist = nil, math.huge
 	for _, enemy in pairs(Fu.GetNearbyHeroes(bot, range, true, BOT_MODE_NONE) or {}) do
-		if Fu.IsValidHero(enemy) and Fu.CanCastOnNonMagicImmune(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+		if
+			Fu.IsValidHero(enemy)
+			and Fu.CanCastOnNonMagicImmune(enemy)
+			and not Fu.IsSuspiciousIllusion(enemy)
+			and not X.IsCursedByWyvern(enemy)
+		then
 			local dist = GetUnitToUnitDistance(bot, enemy)
 			if dist < bestDist then
 				best, bestDist = enemy, dist
