@@ -1,0 +1,115 @@
+-- bots/lib/systems/lane_no_wave_rules.lua: a laning bot whose own wave is gone backs off out of the enemy creeps'
+-- acquisition range before the hits (#386, maintainer live game 122).
+local T = ...
+
+local function rules()
+	T.stub.reset({ hero = "npc_dota_hero_templar_assassin" })
+	return require(GetScriptDirectory() .. "/lib/systems/lane_no_wave_rules")
+end
+
+-- Enemy lane creeps: melee acquire 500, ranged 600 (scripts/npc/npc_units.txt, LaneTowerRules.AGGRO_ACQUIRE).
+local function state(extra)
+	local s = {
+		enemies = { { dist = 450, acquire = 500 }, { dist = 650, acquire = 600 } },
+		ours = {},
+		enemyHit = 21,
+		active = false,
+		underTower = false,
+		deliberate = false,
+		swingOut = false,
+		denyLast = false,
+	}
+	for key, value in pairs(extra or {}) do
+		s[key] = value
+	end
+	return s
+end
+
+T.test("no wave: no creep of ours with the enemy wave, inside a creep's acquisition range: back off", function()
+	local R = rules()
+	local r = R.Decide(state())
+	T.eq(r.act, "back")
+	T.eq(r.gone, true)
+	T.eq(r.wave, "none")
+	T.eq(r.near, 2)
+	T.eq(r.nearest, 450)
+	T.eq(r.lastHp, nil)
+end)
+
+T.test("no wave: already past every creep's acquisition range: hold there (no wait spot walk-in)", function()
+	local R = rules()
+	local r = R.Decide(state({ enemies = { { dist = 560, acquire = 500 }, { dist = 700, acquire = 600 } } }))
+	T.eq(r.act, "hold")
+	T.eq(r.gone, true)
+end)
+
+T.test("no wave: our last creep within two enemy creep hits counts as gone, above that it does not", function()
+	local R = rules()
+	local r = R.Decide(state({ ours = { { hp = 42 } } }))
+	T.eq(r.act, "back", "42 <= 2 x 21")
+	T.eq(r.wave, "dying")
+	T.eq(r.lastHp, 42)
+	r = R.Decide(state({ ours = { { hp = 43 } } }))
+	T.eq(r.act, nil, "43 > 2 x 21")
+	T.eq(r.why, "wave-back")
+	T.eq(r.gone, false)
+	r = R.Decide(state({ ours = { { hp = 10 }, { hp = 10 } } }))
+	T.eq(r.act, nil, "two creeps of ours: the wave is there")
+	T.eq(r.why, "wave-back")
+	r = R.Decide(state({ ours = { { hp = 10 } }, enemyHit = 0 }))
+	T.eq(r.act, nil, "no enemy damage read: not dying")
+end)
+
+T.test("no wave: the deny of our last creep goes first, then the back-off", function()
+	local R = rules()
+	local r = R.Decide(state({ ours = { { hp = 30 } }, denyLast = true }))
+	T.eq(r.act, "pause")
+	T.eq(r.why, "deny")
+	T.eq(r.gone, true)
+	T.eq(R.Decide(state({ ours = { { hp = 30 } } })).act, "back", "no deny pick: back off")
+end)
+
+T.test("no wave: a swing going out and a deliberate aggro pause it; under our tower it ends", function()
+	local R = rules()
+	local r = R.Decide(state({ swingOut = true }))
+	T.eq(r.act, "pause")
+	T.eq(r.why, "swing")
+	r = R.Decide(state({ deliberate = true }))
+	T.eq(r.act, "pause")
+	T.eq(r.why, "busy")
+	r = R.Decide(state({ underTower = true }))
+	T.eq(r.act, nil)
+	T.eq(r.why, "tower")
+	T.eq(r.gone, true, "the wait spot holds it under the tower")
+end)
+
+T.test("no wave: starts within 900, holds within 1500, ends when no enemy creep is near", function()
+	local R = rules()
+	local far = { enemies = { { dist = 1000, acquire = 500 } } }
+	local r = R.Decide(state(far))
+	T.eq(r.act, nil, "1000 away: no start")
+	T.eq(r.why, "no-enemy")
+	far.active = true
+	r = R.Decide(state(far))
+	T.eq(r.act, "hold", "already backing: 1000 still holds")
+	r = R.Decide(state({ active = true, enemies = { { dist = 1501, acquire = 800 } } }))
+	T.eq(r.act, nil)
+	T.eq(r.why, "no-enemy")
+	r = R.Decide(state({ enemies = {} }))
+	T.eq(r.why, "no-enemy")
+	T.eq(r.gone, false)
+end)
+
+T.test("no wave: our wave back with theirs ends a running back-off", function()
+	local R = rules()
+	local r = R.Decide(state({ active = true, ours = { { hp = 550 }, { hp = 300 } } }))
+	T.eq(r.act, nil)
+	T.eq(r.why, "wave-back")
+end)
+
+T.test("no wave: start lines at most every 3 s", function()
+	local R = rules()
+	T.eq(R.ShouldLogStart(100, nil), true)
+	T.eq(R.ShouldLogStart(102.9, 100), false)
+	T.eq(R.ShouldLogStart(103, 100), true)
+end)

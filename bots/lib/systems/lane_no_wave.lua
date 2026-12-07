@@ -1,0 +1,261 @@
+-- Laning: our wave is gone (#386, maintainer live game 122). With no lane creep of ours left with the enemy wave in
+-- front of the bot (or only one about to die: at most 2 enemy creep hits left), the bot used to stand at the lane front
+-- and tank the enemy creeps until creep-aggro-step reacted, and the wait spot then walked it back in. Now it walks out of
+-- their acquisition range toward our lane T1 (LaneTowerRules.AggroStepSpot, the creep-aggro step's spot with a wider
+-- pad) before the hits, and holds there until our wave is back with theirs. Inside our tower's reach it stops (the tower
+-- takes the wave) and the wait spot keeps it there (X.TowerHold). Not while the bot took the aggro on purpose
+-- (harass-and-reset, aggro pull), while its own last-hit swing goes out, or while the last creep of ours is its deny
+-- pick. The API side only; the rules are in lane_no_wave_rules.lua (tests/test_lane_no_wave_rules.lua).
+-- [SHy-LANE] t= <hero> no-wave-back wave=none|dying ours= lastHp= enemies= dist= to= hp=      once per back-off start
+--   (ours: our creeps with their wave, lastHp: the last one's HP or -1, enemies: their creeps near, dist: the nearest
+--   one, to: the step's direction or hold); a start within 3 s of the last printed one is quiet, and so is its end
+-- [SHy-LANE] t= <hero> no-wave-end why=wave-back|tower|no-enemy secs= hits= lost= hp=          once per back-off end
+--   (hits: creep hits taken while backing, counted as HP drops seen with a creep hit in the last 0.5 s and none from a
+--   hero or tower, so two hits between thinks count once; lost: share of max HP lost that way)
+local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rules")
+local LaneTowerRules = require(GetScriptDirectory() .. "/lib/systems/lane_tower_rules")
+local Rules = require(GetScriptDirectory() .. "/lib/systems/lane_no_wave_rules")
+
+local X = {}
+
+-- Our lane creeps are looked for this far from the bot: one within OURS_RADIUS of an enemy creep up to HOLD_RADIUS away.
+local OURS_SCAN = 1600
+-- Enemy heroes and towers whose range the back spot avoids (lane_aggro_step.lua's HAZARD_RADIUS).
+local HAZARD_RADIUS = 1600
+-- Our towers within this are checked for "the bot is inside its reach".
+local TOWER_SCAN = 1200
+-- A back-off not seen for this many seconds (the bot left laning mode or died) is dropped without an end line.
+local STALE_AFTER = 2
+-- LastHitTiming phases in which the bot's own last-hit swing is going out (lane_aggro_step.lua's SWING_PHASES).
+local SWING_PHASES = { windup = true, decided = true }
+
+local function shortName(bot)
+	return (string.gsub(bot:GetUnitName(), "npc_dota_hero_", ""))
+end
+
+local function attackRangeOf(unit)
+	local ok, range = pcall(function()
+		return unit:GetAttackRange()
+	end)
+	if ok and type(range) == "number" and range > 0 then
+		return range
+	end
+	return nil
+end
+
+-- "Back": our lane T1 while it is still between the bot and our fountain, else our fountain (lane_aggro_step.lua).
+local function homeOf(bot, ourT1)
+	local fountain = Fu.GetTeamFountain()
+	if
+		ourT1 ~= nil
+		and Fu.IsValidBuilding(ourT1)
+		and ourT1:IsAlive()
+		and GetUnitToLocationDistance(bot, fountain) > GetUnitToLocationDistance(ourT1, fountain) + 300
+	then
+		return ourT1:GetLocation()
+	end
+	return fountain
+end
+
+local function underOurTower(bot)
+	for _, tower in ipairs(bot:GetNearbyTowers(TOWER_SCAN, false) or {}) do
+		if Fu.IsValidBuilding(tower) and tower:IsAlive() then
+			local reach = LaneTowerRules.Reach(attackRangeOf(tower), tower:GetBoundingRadius(), bot:GetBoundingRadius())
+			if GetUnitToUnitDistance(bot, tower) <= reach then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local function hazardsOf(bot)
+	local hazards = {}
+	for _, enemyHero in ipairs(bot:GetNearbyHeroes(HAZARD_RADIUS, true, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) then
+			local loc = enemyHero:GetLocation()
+			hazards[#hazards + 1] = { x = loc.x, y = loc.y, range = enemyHero:GetAttackRange() }
+		end
+	end
+	for _, tower in ipairs(bot:GetNearbyTowers(HAZARD_RADIUS, true) or {}) do
+		if Fu.IsValidBuilding(tower) and tower:IsAlive() then
+			local loc = tower:GetLocation()
+			hazards[#hazards + 1] = {
+				x = loc.x,
+				y = loc.y,
+				range = LaneTowerRules.Reach(attackRangeOf(tower), tower:GetBoundingRadius(), bot:GetBoundingRadius()),
+			}
+		end
+	end
+	return hazards
+end
+
+-- Creep hits taken while backing (see the header): HP drops with a creep hit and no hero / tower hit.
+local function countHits(bot, record)
+	local health = bot:GetHealth()
+	if
+		health < record.health
+		and bot:WasRecentlyDamagedByCreep(0.5)
+		and not bot:WasRecentlyDamagedByAnyHero(0.5)
+		and not bot:WasRecentlyDamagedByTower(0.5)
+	then
+		record.hits = record.hits + 1
+		record.lost = record.lost + (record.health - health)
+	end
+	record.health = health
+end
+
+local function finish(bot, now, why)
+	local record = bot._noWave
+	bot._noWave = nil
+	if record == nil or record.quiet then
+		return
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-LANE] t=%.0f %s no-wave-end why=%s secs=%.1f hits=%d lost=%.2f hp=%.2f",
+			now,
+			shortName(bot),
+			why,
+			now - record.at,
+			record.hits,
+			record.lost / math.max(1, bot:GetMaxHealth()),
+			Fu.GetHP(bot)
+		)
+	)
+end
+
+-- From the laning Think, right after the free wave (which hits an enemy wave no enemy hero guards) and before the deny
+-- and last hits. ctx: { ourT1 (our lane T1, may be nil), inExitZone (function: is this location back inside the enemy
+-- tower the bot just walked out of), exitSpot (function: that zone's exit spot), denyPick (function: the deny pick or
+-- nil) }. Returns true when it gave the order this think (the Think returns).
+function X.Think(bot, ctx)
+	local now = DotaTime()
+	if bot._noWave ~= nil and now - (bot._noWaveSeenAt or -999) > STALE_AFTER then
+		bot._noWave = nil
+	end
+	bot._noWaveSeenAt = now
+	local record = bot._noWave
+	if record ~= nil then
+		countHits(bot, record)
+	end
+	-- Enemy creeps first: with none near, nothing else is looked up.
+	local enemyUnits, enemies, enemyHit = {}, {}, 0
+	for _, creep in ipairs(bot:GetNearbyLaneCreeps(Rules.HOLD_RADIUS, true) or {}) do
+		if Fu.IsValid(creep) and creep:IsAlive() then
+			enemyUnits[#enemyUnits + 1] = creep
+			enemies[#enemies + 1] = {
+				dist = GetUnitToUnitDistance(bot, creep),
+				acquire = LaneTowerRules.AggroAcquire(LastHitRules.CreepKind(creep:GetUnitName())),
+			}
+			enemyHit = math.max(enemyHit, creep:GetAttackDamage() or 0)
+		end
+	end
+	local s = { enemies = enemies, ours = {}, enemyHit = enemyHit, active = record ~= nil }
+	if #enemyUnits > 0 then
+		local radius = s.active and Rules.HOLD_RADIUS or Rules.START_RADIUS
+		local lastOurs = nil
+		for _, ally in ipairs(bot:GetNearbyLaneCreeps(OURS_SCAN, false) or {}) do
+			if Fu.IsValid(ally) and ally:IsAlive() then
+				for index, creep in ipairs(enemyUnits) do
+					if enemies[index].dist <= radius and GetUnitToUnitDistance(ally, creep) <= Rules.OURS_RADIUS then
+						s.ours[#s.ours + 1] = { hp = ally:GetHealth() }
+						lastOurs = ally
+						break
+					end
+				end
+			end
+		end
+		s.underTower = underOurTower(bot)
+		s.deliberate = bot._harassReset ~= nil or (bot._aggroBackUntil ~= nil and now < bot._aggroBackUntil)
+		local timing = bot._lhTiming
+		s.swingOut = bot._lhOwn ~= nil
+			or (timing ~= nil and SWING_PHASES[timing.phase] == true and Fu.IsValid(timing.creep))
+		-- The deny pick only for a last creep that counts as dying (the pick times the deny and logs: not every think).
+		if #s.ours == 1 and ctx.denyPick ~= nil and Rules.WaveGone(s.ours, enemyHit) then
+			local pick = ctx.denyPick()
+			s.denyLast = pick ~= nil
+				and pick == lastOurs
+				and not (ctx.inExitZone ~= nil and ctx.inExitZone(pick:GetLocation()))
+		end
+	end
+	local result = Rules.Decide(s)
+	bot._noWaveTowerAt = nil
+	if result.act == nil then
+		if result.gone and result.why == "tower" then
+			-- Under our tower with no wave of ours: the wait spot holds the bot here (X.TowerHold).
+			bot._noWaveTowerAt = now
+		end
+		if record ~= nil then
+			finish(bot, now, result.why or "-")
+		end
+		return false
+	end
+	if result.act == "pause" then
+		return false
+	end
+	local botLoc = bot:GetLocation()
+	local to, spot = "hold", botLoc
+	if result.act == "back" then
+		local attackers = {}
+		for index, creep in ipairs(enemyUnits) do
+			if enemies[index].dist <= Rules.HOLD_RADIUS then
+				local loc = creep:GetLocation()
+				attackers[#attackers + 1] = { x = loc.x, y = loc.y, acquire = enemies[index].acquire + Rules.BACK_PAD }
+			end
+		end
+		local home = homeOf(bot, ctx.ourT1)
+		local option = LaneTowerRules.AggroStepSpot(
+			{ x = botLoc.x, y = botLoc.y },
+			{ x = home.x, y = home.y },
+			attackers,
+			hazardsOf(bot)
+		)
+		if option ~= nil then
+			to, spot = option.to, Vector(option.x, option.y, botLoc.z)
+		else
+			to, spot = "home", home
+		end
+		if ctx.inExitZone ~= nil and ctx.inExitZone(spot) and ctx.exitSpot ~= nil then
+			to, spot = "tower-exit", ctx.exitSpot()
+		end
+	end
+	if record == nil then
+		local quiet = not Rules.ShouldLogStart(now, bot._noWaveLogAt)
+		record = { at = now, health = bot:GetHealth(), hits = 0, lost = 0, quiet = quiet }
+		bot._noWave = record
+		if not quiet then
+			bot._noWaveLogAt = now
+			pcall(
+				print,
+				string.format(
+					"[SHy-LANE] t=%.0f %s no-wave-back wave=%s ours=%d lastHp=%d enemies=%d dist=%d to=%s hp=%.2f",
+					now,
+					shortName(bot),
+					tostring(result.wave),
+					#s.ours,
+					result.lastHp ~= nil and math.floor(result.lastHp) or -1,
+					result.near,
+					math.floor(result.nearest or -1),
+					to,
+					Fu.GetHP(bot)
+				)
+			)
+		end
+	end
+	bot:Action_MoveToLocation(spot)
+	return true
+end
+
+-- The wait spot at the end of the laning Think while our wave is gone and the bot stands under our tower: its own
+-- place (else the lane front walks it back out to the enemy wave, and the back-off starts again). nil otherwise.
+function X.TowerHold(bot)
+	if bot._noWaveTowerAt ~= nil and bot._noWaveTowerAt == DotaTime() then
+		return bot:GetLocation()
+	end
+	return nil
+end
+
+return X

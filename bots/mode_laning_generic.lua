@@ -1100,6 +1100,31 @@ do
 				return
 			end
 		end
+		-- Our wave gone (#386, maintainer live game 122): no creep of ours with the enemy wave in front (or one left
+		-- within two enemy creep hits, after its deny): out of the enemy creeps' acquisition range toward our T1 before
+		-- they hit, and hold there until our wave is back. lane_no_wave.lua; [SHy-LANE] no-wave-back / no-wave-end.
+		do
+			local NoWave = require(GetScriptDirectory() .. "/lib/systems/lane_no_wave")
+			local okBack, backed = pcall(NoWave.Think, bot, {
+				ourT1 = GetLaneT1(GetTeam(), botLane),
+				inExitZone = InTowerExitZone,
+				exitSpot = function()
+					return bot._towerExitZone.spot
+				end,
+				denyPick = function()
+					return GetBestDenyCreep(allyLaneCreeps)
+				end,
+			})
+			if not okBack and not bot._noWaveErr then
+				bot._noWaveErr = true
+				pcall(
+					print,
+					string.format("[SHy-LANE] t=%.0f %s no-wave-error error=%s", DotaTime(), botName, tostring(backed))
+				)
+			elseif okBack and backed then
+				return
+			end
+		end
 		local enemyTowers = bot:GetNearbyTowers(1200, true)
 		if ShiftTowerAggro(allyLaneCreeps) then
 			return
@@ -1657,6 +1682,13 @@ do
 		local waitLocation = GetLaneFrontLocation(GetTeam(), botLane, -standOff)
 		if enemyFrontAmount < allyFrontAmount then
 			waitLocation = GetLaneFrontLocation(GetOpposingTeam(), botLane, -standOff)
+		end
+		-- Our wave gone and the bot under our tower (#386): wait there, not at the lane front by the enemy wave.
+		do
+			local towerHold = require(GetScriptDirectory() .. "/lib/systems/lane_no_wave").TowerHold(bot)
+			if towerHold ~= nil then
+				waitLocation = towerHold
+			end
 		end
 		if InTowerExitZone(waitLocation) then
 			waitLocation = bot._towerExitZone.spot

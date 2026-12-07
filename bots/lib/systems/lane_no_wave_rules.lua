@@ -1,0 +1,117 @@
+-- Pure rules for a laning bot whose own wave is gone (#386, maintainer live game 122: "when laning bots should walk
+-- back if there is no ally creep nearby. currently they still offside and being hit by enemy lane creep. probably back
+-- off when the last ally creep nearby almost die, after trying to deny it"). No API calls: the API side
+-- (lane_no_wave.lua) passes plain tables, so tests/test_lane_no_wave_rules.lua can check them.
+-- Game 122 (to t=400): laning only reacted after the hits. creep-aggro-step stepped out once 2+ creeps were on the bot,
+-- then the wait spot at the end of the laning Think (the lane front less the stand-off) walked it back into the enemy
+-- wave: 28 step / end pairs for Templar Assassin alone.
+local NoWaveRules = {}
+
+-- Our wave is "with" the enemy wave when one of our lane creeps is within this of one of the enemy creeps near the bot
+-- (lane_free_wave_rules.lua's OURS_RADIUS): measured from their wave, not from the bot, so a ranged hero standing back
+-- still sees its wave, and a bot that backed off sees our next wave reach theirs.
+NoWaveRules.OURS_RADIUS = 700
+-- Enemy lane creeps within this of the bot start a back-off; once backing, creeps within HOLD_RADIUS keep it (the bot
+-- stands just past their acquisition range, up to 800 + pad for a siege creep, so a narrower radius would end it at once
+-- and the wait spot would walk it back in).
+NoWaveRules.START_RADIUS = 900
+NoWaveRules.HOLD_RADIUS = 1500
+-- Our last creep there counts as gone when its HP is at most this many hits of the strongest enemy creep near (armour
+-- ignored: the creeps' attack damage is read from the units, GetAttackDamage).
+NoWaveRules.LAST_HITS = 2
+-- The back spot lies this far past every enemy creep's acquisition range (LaneTowerRules.AggroAcquire, game data);
+-- the bot holds while it is past their ranges at all, so a creep marching at 325 needs about half a second to close
+-- the gap before the next step.
+NoWaveRules.BACK_PAD = 150
+
+-- Is our wave gone? ours: { hp } of our lane creeps with the enemy wave; enemyHit: the strongest enemy creep's attack
+-- damage. Returns gone, why ("none": no creep of ours there, "dying": one left within LAST_HITS hits, "ours": our wave
+-- is there), and the last creep's HP (nil when there is not exactly one).
+function NoWaveRules.WaveGone(ours, enemyHit)
+	local count = #(ours or {})
+	if count == 0 then
+		return true, "none", nil
+	end
+	if count == 1 then
+		local hp = ours[1].hp or 0
+		if (enemyHit or 0) > 0 and hp <= NoWaveRules.LAST_HITS * enemyHit then
+			return true, "dying", hp
+		end
+		return false, "ours", hp
+	end
+	return false, "ours", nil
+end
+
+-- s: {
+--   enemies     { dist (to the bot), acquire (its acquisition range) } for each enemy lane creep within HOLD_RADIUS
+--   ours        { hp } for each of our lane creeps within OURS_RADIUS of one of those enemy creeps
+--   enemyHit    the strongest enemy creep's attack damage
+--   active      the bot is already backing off (wider radius)
+--   underTower  the bot is inside one of our towers' reach (the tower takes the wave)
+--   deliberate  the bot took creep aggro on purpose (harass-and-reset, aggro pull): it steps back on its own
+--   swingOut    its own last-hit swing is going out (a wind-up or a decided release), or team roam's overlay owns a hit
+--   denyLast    the last creep of ours is the deny pick: the deny goes first
+-- }
+-- Returns { act, why, gone, near, lastHp, nearest }:
+--   act   "back" (walk out of the creeps' acquisition range toward our tower), "hold" (already out: stay), "pause"
+--         (another rule has this think; a running back-off goes on after it), or nil (not now; why= ends a running one)
+--   why   nil act: "no-enemy" (no enemy creep near), "wave-back" (our wave is with theirs), "tower" (under our tower);
+--         "pause": "busy" | "swing" | "deny"
+--   gone  our wave is gone and enemy creeps are near (the wait spot under our tower holds then too)
+--   near  enemy creeps counted, nearest: the nearest one's distance (nil: none)
+function NoWaveRules.Decide(s)
+	local radius = s.active and NoWaveRules.HOLD_RADIUS or NoWaveRules.START_RADIUS
+	local near, nearest, clear = 0, nil, true
+	for _, creep in ipairs(s.enemies or {}) do
+		local dist = creep.dist or math.huge
+		if dist <= radius then
+			near = near + 1
+			if nearest == nil or dist < nearest then
+				nearest = dist
+			end
+			if dist < (creep.acquire or 600) then
+				clear = false
+			end
+		end
+	end
+	local result = { gone = false, near = near, nearest = nearest }
+	if near == 0 then
+		result.why = "no-enemy"
+		return result
+	end
+	local gone, goneWhy, lastHp = NoWaveRules.WaveGone(s.ours, s.enemyHit)
+	result.lastHp = lastHp
+	result.wave = goneWhy
+	if not gone then
+		result.why = "wave-back"
+		return result
+	end
+	result.gone = true
+	if s.underTower then
+		result.why = "tower"
+		return result
+	end
+	if s.deliberate then
+		result.act, result.why = "pause", "busy"
+		return result
+	end
+	if s.swingOut then
+		result.act, result.why = "pause", "swing"
+		return result
+	end
+	if s.denyLast then
+		result.act, result.why = "pause", "deny"
+		return result
+	end
+	result.act = clear and "hold" or "back"
+	return result
+end
+
+-- Print the start line? A start within LOG_GAP s of the last printed start is quiet, and so is its end line (a bot
+-- that flips between backing and its last hits must not flood the console).
+NoWaveRules.LOG_GAP = 3
+function NoWaveRules.ShouldLogStart(now, lastStartAt)
+	return lastStartAt == nil or now - lastStartAt >= NoWaveRules.LOG_GAP
+end
+
+return NoWaveRules
