@@ -1632,6 +1632,81 @@ local function TeamGatherLane(bot, team, enemyFountain)
 	end
 	return pick
 end
+-- The ordinary push's high-ground go needs a ready group (#12, game 122 second task; PushRules.HgReady, the dead
+-- window's readiness). The group: our heroes alive within GATHER_FRONT_RADIUS of this lane's front (those going up).
+-- A refusal holds for PushRules.HG_READY_HOLD seconds. Read once per frame per team and lane. Returns { ok =, why =,
+-- n =, avgHp =, minHp =, far = }. Line (per team and lane, when a hold starts):
+-- [SHy-PUSH] hg-ready-hold why=hg-not-ready lane= n= avgHp= minHp= far= from=.
+Push.hgReadyByTeam = {}
+function Push.HgReadyRead(bot, lane, front)
+	local team = GetTeam()
+	local now = DotaTime()
+	Push.hgReadyByTeam[team] = Push.hgReadyByTeam[team] or {}
+	local state = Push.hgReadyByTeam[team][lane]
+	if state ~= nil and state.at == now then
+		return state
+	end
+	local hps, xs, ys = {}, {}, {}
+	for slot = 1, #(GetTeamPlayers(team) or {}) do
+		local member = GetTeamMember(slot)
+		if
+			member ~= nil
+			and not member:IsNull()
+			and member:IsAlive()
+			and not member:IsIllusion()
+			and GetUnitToLocationDistance(member, front) <= GATHER_FRONT_RADIUS
+		then
+			local loc = member:GetLocation()
+			hps[#hps + 1], xs[#xs + 1], ys[#ys + 1] = Fu.GetHP(member), loc.x, loc.y
+		end
+	end
+	local n, hpSum, minHp, cx, cy, far = #hps, 0, 1, 0, 0, 0
+	for i = 1, n do
+		hpSum, minHp, cx, cy = hpSum + hps[i], math.min(minHp, hps[i]), cx + xs[i], cy + ys[i]
+	end
+	if n > 0 then
+		cx, cy = cx / n, cy / n
+		for i = 1, n do
+			if math.sqrt((xs[i] - cx) ^ 2 + (ys[i] - cy) ^ 2) > PushRules.AEGIS_HG_GROUP then
+				far = far + 1
+			end
+		end
+	end
+	local read = { at = now, n = n, avgHp = n > 0 and hpSum / n or 0, minHp = n > 0 and minHp or 0, far = far }
+	-- Nobody at the front yet: nothing to judge (the bot is still walking there).
+	local ok, why = true, "ready"
+	if n > 0 then
+		ok, why = PushRules.HgReady({ alive = n, avgHp = read.avgHp, minHp = read.minHp, far = far })
+	end
+	local holdUntil = state ~= nil and state.holdUntil or nil
+	if not ok then
+		if holdUntil == nil or now >= holdUntil then
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s hg-ready-hold why=%s lane=%s n=%d avgHp=%.2f minHp=%.2f far=%d from=%s",
+					now,
+					team == TEAM_DIRE and "dire" or "radiant",
+					why,
+					tostring(lane),
+					n,
+					read.avgHp,
+					read.minHp,
+					far,
+					ShortHeroName(bot)
+				)
+			)
+		end
+		holdUntil = now + PushRules.HG_READY_HOLD
+	elseif holdUntil ~= nil and now < holdUntil then
+		ok, why = false, "hg-not-ready"
+	else
+		holdUntil = nil
+	end
+	read.ok, read.why, read.holdUntil = ok, why, holdUntil
+	Push.hgReadyByTeam[team][lane] = read
+	return read
+end
 local function ReadHgGather(bot, lane, s)
 	local now = DotaTime()
 	local active = bot._hgGatherActive
@@ -2256,6 +2331,7 @@ function Push.GetPushDesireHelper(bot, lane)
 	-- A kept window (Push.AdvantageKeep: 2+ more of ours alive, at their open Ancient) counts as such a window.
 	local hgAllies = (advDesire ~= nil and ((adv.dead or 0) >= 2 or adv.why == "keep")) and 2 or 3
 	local hgMode = "none"
+	local hgReadyRead = nil
 	if isNearEnemyFountain and gameState.aliveEnemyCount > 0 then
 		hgMode = ReadHgGather(bot, lane, {
 			team = team,
@@ -2275,9 +2351,19 @@ function Push.GetPushDesireHelper(bot, lane)
 		if hgMode == "cap" then
 			CapPush(0.15, "hg")
 		end
+		-- The ordinary push (no advantage window) goes up only with a ready group at the front (Push.HgReadyRead, game
+		-- 122 second task: Dire went on at Radiant's mid T3 and chased into the base while Huskar fell under 0.3);
+		-- else the push is capped as for "cap" and the bots farm or back off below their high ground.
+		if hgMode == "go" and advDesire == nil then
+			hgReadyRead = Push.HgReadyRead(bot, lane, laneFrontLocation)
+			if not hgReadyRead.ok then
+				hgMode = "hold"
+				CapPush(0.15, "hg-not-ready")
+			end
+		end
 	end
 	-- The high ground may be taken on this lane: the strength push's hold clock starts (game 104 fix 6).
-	if isNearEnemyFountain and hgMode ~= "cap" and hgMode ~= "gather" then
+	if isNearEnemyFountain and hgMode ~= "cap" and hgMode ~= "gather" and hgMode ~= "hold" then
 		Push.NoteStrengthHgGo(lane)
 	end
 	-- With every enemy dead (wipe) the own-HP cap starts at 30% (game 067 t=1376: `lock-capped why=cap desire=0.25
@@ -2705,7 +2791,7 @@ function Push.GetPushDesireHelper(bot, lane)
 					pcall(
 						print,
 						string.format(
-							"[SHy-PUSH] t=%.0f %s lock-capped lane=%s why=%s desire=%.2f allies=%d enemies=%d alive=%d/%d hg=%s five=%s cap=%s joiners=%d rank=%d nwLead=%d lvlLead=%.1f tier=%d adv=%s hp=%.2f src=%s hgMode=%s",
+							"[SHy-PUSH] t=%.0f %s lock-capped lane=%s why=%s desire=%.2f allies=%d enemies=%d alive=%d/%d hg=%s five=%s cap=%s joiners=%d rank=%d nwLead=%d lvlLead=%.1f tier=%d adv=%s hp=%.2f src=%s hgMode=%s%s",
 							DotaTime(),
 							(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 							tostring(lane),
@@ -2726,7 +2812,17 @@ function Push.GetPushDesireHelper(bot, lane)
 							advDesire ~= nil and tostring(adv.why) or "-",
 							Fu.GetHP(bot),
 							pushCapSrc == "" and "-" or pushCapSrc,
-							hgMode
+							hgMode,
+							-- The readiness of the group going up (Push.HgReadyRead), when it was read.
+							hgReadyRead ~= nil
+									and string.format(
+										" avgHp=%.2f minHp=%.2f far=%d n=%d",
+										hgReadyRead.avgHp,
+										hgReadyRead.minHp,
+										hgReadyRead.far,
+										hgReadyRead.n
+									)
+								or ""
 						)
 					)
 				end

@@ -1909,3 +1909,29 @@ T.test("hit-hero: every enemy tower that covers the chase, invulnerable T4 inclu
 	local nearT3 = { x = -6000, y = -5600, range = 700, tier = 3 }
 	T.eq(R.CoveringTower({ nearT3, t4 }, -5244, -5279, -6275, -5254), 2, "the T4 over a T3")
 end)
+
+T.test("high ground: the ordinary push's go reads the same readiness (#12, game 122 second task)", function()
+	local R = rules()
+	local function read(hps)
+		local sum, low = 0, 1
+		for _, hp in ipairs(hps) do
+			sum, low = sum + hp, math.min(low, hp)
+		end
+		return { alive = #hps, avgHp = sum / #hps, minHp = low, far = 0 }
+	end
+	-- t=1486-1487 (`lock-capped ... hgMode=go` at Radiant's mid T3): Huskar, TA, Keeper 1.00, Dazzle 0.96, Lone Druid
+	-- not logged (taken as 1.00). The group was healthy when it went up: the rule lets it go.
+	T.eq(select(2, R.HgReady(read({ 1, 1, 1, 0.96, 1 }))), "ready", "t=1486: a healthy group goes")
+	-- t=1502: TA 0.98, Lone Druid 0.81, Dazzle 0.72, Keeper 0.82, Huskar 0.31.
+	T.eq(select(2, R.HgReady(read({ 0.98, 0.81, 0.72, 0.82, 0.31 }))), "ready", "t=1502: Huskar still at 0.31")
+	-- t=1507: Huskar 0.23 (bb-rewrite / lock-capped hp=0.23): the group holds.
+	T.eq(select(2, R.HgReady(read({ 0.98, 0.81, 0.72, 0.82, 0.23 }))), "hg-not-ready", "t=1507: one under 0.3")
+	local spread = read({ 1, 1, 1 })
+	spread.far = 1
+	T.ok(not R.HgReady(spread), "one far from the group")
+	T.ok(not R.HgReady({ alive = 0 }), "nobody counted")
+	-- The dead window reads the same rule.
+	local s = read({ 0.98, 0.81, 0.72, 0.82, 0.23 })
+	s.why, s.targetHg = "dead2", true
+	T.eq(select(2, R.DeadWindowTarget(s)), "hg-not-ready", "same answer in a dead window")
+end)

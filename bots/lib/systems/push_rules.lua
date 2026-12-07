@@ -118,6 +118,24 @@ PushRules.DEAD_HG_MIN_HP = 0.3
 PushRules.DEAD_HG_TOWER_TIME = 10
 -- After the gate ended a running window, no new one for this many seconds (push.lua Push.DeadHgRead).
 PushRules.DEAD_HG_RECHECK = 5
+-- Is a group ready for their high ground? s.alive (heroes counted, at least 1), s.avgHp at least DEAD_HG_AVG_HP,
+-- s.minHp at least DEAD_HG_MIN_HP, s.far 0 (nobody more than AEGIS_HG_GROUP from the group's centre). Shared by the dead
+-- window (DeadWindowTarget) and the ordinary push's high-ground go (push.lua Push.HgReadyRead, game 122 second task).
+-- Returns ready, why ("ready" | "hg-not-ready").
+function PushRules.HgReady(s)
+	if
+		(s.alive or 0) < 1
+		or (s.avgHp or 0) < PushRules.DEAD_HG_AVG_HP
+		or (s.minHp or 0) < PushRules.DEAD_HG_MIN_HP
+		or (s.far or 0) > 0
+	then
+		return false, "hg-not-ready"
+	end
+	return true, "ready"
+end
+-- After the ordinary push's go was refused, the hold lasts at least this many seconds (no go / hold flip as HP regens
+-- around a limit; push.lua Push.HgReadyRead).
+PushRules.HG_READY_HOLD = 5
 function PushRules.IsDeadWindow(why)
 	local head = string.sub(tostring(why or ""), 1, 5)
 	return head == "dead2" or head == "dead3"
@@ -129,12 +147,7 @@ function PushRules.DeadWindowTarget(s)
 	if not s.targetHg then
 		return true, "outer"
 	end
-	if
-		(s.alive or 0) < 1
-		or (s.avgHp or 0) < PushRules.DEAD_HG_AVG_HP
-		or (s.minHp or 0) < PushRules.DEAD_HG_MIN_HP
-		or (s.far or 0) > 0
-	then
+	if not PushRules.HgReady(s) then
 		return false, "hg-not-ready"
 	end
 	if s.respawnLeft ~= nil and s.respawnLeft < (s.eta or 0) + PushRules.DEAD_HG_TOWER_TIME then

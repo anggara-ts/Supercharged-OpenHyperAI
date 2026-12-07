@@ -419,3 +419,45 @@ T.test("push: a wipe window's target keeps going when its why turns dead3 (#12, 
 	T.ok(type(left) == "number" and left > 5, "two dead: a time")
 	T.eq(KillWindow.NthLongestLeft(4), nil, "three dead: no 4th")
 end)
+
+T.test("push: the ordinary push's high-ground go holds while the group is hurt (#12, game 122 second task)", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich" })
+	T.stub.time = 1507
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local bot = GetBot()
+	local front = Vector(4300, 3800, 0)
+	local ourTeam = T.stub.teams[GetTeam()]
+	for i = 1, #ourTeam do
+		ourTeam[i]._loc = Vector(4300 + i * 100, 3800, 0)
+		ourTeam[i]._hp = ourTeam[i]._maxHp * 0.8
+	end
+	ourTeam[1]._hp = ourTeam[1]._maxHp * 0.23
+	local function printed(pattern)
+		for _, line in ipairs(T.stub.printed) do
+			if string.find(tostring(line), pattern, 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+	local read
+	local ok, err = pcall(function()
+		read = Push.HgReadyRead(bot, 2, front)
+	end)
+	T.ok(ok, tostring(err))
+	T.eq(read.ok, false, "one under 0.3: hold")
+	T.eq(read.n, 5, "the five at the front")
+	T.ok(printed("hg-ready-hold why=hg-not-ready lane=2 n=5"), "hg-ready-hold line")
+	-- Healed a second later: the hold lasts PushRules.HG_READY_HOLD seconds.
+	ourTeam[1]._hp = ourTeam[1]._maxHp * 0.8
+	T.stub.time = 1508
+	T.eq(Push.HgReadyRead(bot, 2, front).ok, false, "held")
+	T.stub.time = 1513
+	T.eq(Push.HgReadyRead(bot, 2, front).ok, true, "after the hold: goes")
+	-- Nobody at the front: not judged.
+	for i = 1, #ourTeam do
+		ourTeam[i]._loc = Vector(-6000, -6000, 0)
+	end
+	T.stub.time = 1514
+	T.eq(Push.HgReadyRead(bot, 2, front).ok, true, "nobody there yet")
+end)
