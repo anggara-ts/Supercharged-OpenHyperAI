@@ -2522,4 +2522,11 @@ function Item.WantsLowManaClarity(bot)
 	ManaRules = ManaRules or require(GetScriptDirectory() .. "/lib/systems/mana_rules")
 	return ManaRules.LowManaClarity(bot)
 end
+-- The Lone Druid -> bear item hand-off (#341, bots/lib/systems/ld_handoff.lua), loaded on first use: the root
+-- scripts reach it through Item / Fu.Item without a new chunk local.
+local LdHandoffModule = nil
+function Item.LdHandoff()
+	LdHandoffModule = LdHandoffModule or require(GetScriptDirectory() .. "/lib/systems/ld_handoff")
+	return LdHandoffModule
+end
 return Item

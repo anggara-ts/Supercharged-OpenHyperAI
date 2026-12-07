@@ -8,6 +8,7 @@ local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rule
 local LastHitTiming = require(GetScriptDirectory() .. "/lib/systems/last_hit_timing")
 local TeamMemory = require(GetScriptDirectory() .. "/lib/systems/team_memory")
 local ChatRules = require(GetScriptDirectory() .. "/lib/systems/chat_rules")
+local DeepTower = require(GetScriptDirectory() .. "/lib/systems/deep_tower")
 local bot = GetBot()
 local botName = bot:GetUnitName()
 if
@@ -414,6 +415,8 @@ function GetDesire()
 	pcall(LogInEnemyTower)
 	pcall(LogCreepScore)
 	pcall(TrackLastHitAttempt)
+	-- The deny attempt's end ([SHy-LH] deny got|missed|cancelled, #71 game 102).
+	pcall(require(GetScriptDirectory() .. "/lib/systems/deny_timing").Track, bot)
 	pcall(LastHitTiming.LogMinute, bot)
 	-- A harass-and-reset ends here too when laning is not the mode (its Think does not run then).
 	if bot._harassReset ~= nil and DotaTime() > bot._harassReset.untilTime then
@@ -674,38 +677,12 @@ function GetBestLastHitCreep(creeps)
 	bot._lhPick = best
 	return best ~= nil and best.creep or nil
 end
+-- The deny pick (#71, game 102): timed like a last hit (deny_timing.lua): every allied creep under half HP is
+-- classified for the moment our hit would land (sure, or early within 1.5 of our hits while enemy creeps or towers hit
+-- it), then the same order as last hits (sure first, creep value less a walk-in penalty, the hit that lands first).
+-- Before: only creeps already within one hit (no prediction), in range first, by value.
 function GetBestDenyCreep(creeps)
-	local bestCreep = nil
-	local bestValue = 0
-	local fallbackCreep = nil
-	local fallbackScore = 0
-	for _, creep in pairs(creeps) do
-		if
-			Fu.IsValid(creep)
-			and Fu.GetHP(creep) < 0.49
-			and Fu.CanBeAttacked(creep)
-			and creep:GetHealth() <= attackDamage
-			and Fu.IsDeniableLaneCreep(creep)
-		then
-			-- Same order as last hits (#71): a denied flagbearer gives the enemy none of its area gold.
-			local value = LastHitRules.KIND_VALUE[GetCreepKind(creep)]
-			-- Prefer a deny that can be executed immediately. Otherwise keep the
-			-- best creep as a fallback so the bot can walk up to it.
-			if GetUnitToUnitDistance(bot, creep) <= attackRange + 100 then
-				if value > bestValue then
-					bestValue = value
-					bestCreep = creep
-				end
-			elseif value > fallbackScore then
-				fallbackScore = value
-				fallbackCreep = creep
-			end
-		end
-	end
-	if bestCreep ~= nil then
-		return bestCreep
-	end
-	return fallbackCreep
+	return require(GetScriptDirectory() .. "/lib/systems/deny_timing").Pick(bot, creeps, attackDamage, attackRange)
 end
 local nextMoveTime = 0
 local function ShiftTowerAggro(allyCreeps)
@@ -756,7 +733,15 @@ local function AnnounceOffsideHarass(target)
 		return
 	end
 	bot.sOffsideHarassChatTime = now
-	ChatRules.SayDecision(bot, "Harassing " .. PrettyHeroName(target), "harass")
+	-- Required here, not at the top: this root script is near the engine's chunk-locals limit.
+	local HeroDisplayNames = require(GetScriptDirectory() .. "/lib/data/hero_display_names")
+	local names = HeroDisplayNames[Localization.GetLocale()] or HeroDisplayNames.en
+	local name = names[target:GetUnitName()] or HeroDisplayNames.en[target:GetUnitName()] or PrettyHeroName(target)
+	local line = Localization.Get("say_harass")
+	if type(line) ~= "string" or line == "" then
+		line = "Harassing {target}"
+	end
+	ChatRules.SayDecision(bot, (string.gsub(line, "{target}", name)), "harass")
 end
 -- Right-clicking a hero pulls every enemy lane creep within 500 that is not already on us.
 local function CreepAggroCounts(hero)
@@ -892,13 +877,13 @@ local function ConsiderOffsideHarass(enemyHeroes)
 	end
 	return best
 end
--- A melee core held back at the enemy's attack range (600 vs a ranged laner) is too
--- far to walk in for a last hit before the creeps finish it. It stands by the wave.
-local MELEE_CORE_STANDOFF = 300
+-- A short-range laner held back at the enemy's attack range (600 vs a ranged laner) is too
+-- far to walk in for a last hit before the creeps finish it. It stands by the wave
+-- (LaneTowerRules.CloseStandOff: melee or short-range, any role, when outranged; #71 games 101 / 108).
 local function LaneStandOff()
 	local standOff = math.max(attackRange, 250, furthestEnemyAttackRange)
-	if IsCoreRole() and attackRange < 326 and Fu.GetHP(bot) >= 0.45 then
-		standOff = math.min(standOff, MELEE_CORE_STANDOFF)
+	if LaneTowerRules.CloseStandOff(attackRange, Fu.GetHP(bot), furthestEnemyAttackRange) then
+		standOff = math.min(standOff, LaneTowerRules.CLOSE_STANDOFF)
 	end
 	return standOff
 end
@@ -1036,6 +1021,7 @@ end
 do
 	function Think()
 		pcall(TrackLastHitAttempt)
+		pcall(require(GetScriptDirectory() .. "/lib/systems/deny_timing").Track, bot)
 		-- A last-hit timing this think does not re-arm is dropped (LastHitTiming.Tick, next frame at the latest).
 		LastHitTiming.BeginThink(bot)
 		LogLaning()
@@ -1093,6 +1079,27 @@ do
 				return
 			end
 		end
+		-- A free enemy wave (#71, live game 56070de 0:38-2:00): enemy lane creeps in front with none of ours fighting
+		-- them and no enemy hero set to punish: hit them (or walk them under our tower when they hit us) instead of
+		-- waiting for last hits that never come. lane_free_wave.lua; [SHy-LANE] free-wave act=hit|tower|stop.
+		do
+			local FreeWave = require(GetScriptDirectory() .. "/lib/systems/lane_free_wave")
+			local okWave, acted = pcall(FreeWave.Think, bot, {
+				ourT1 = GetLaneT1(GetTeam(), botLane),
+				enemies = nearbyEnemies,
+				leaveKills = IsSupportRole() and LaneCoreNear() ~= nil,
+				inExitZone = InTowerExitZone,
+			})
+			if not okWave and not bot._freeWaveErr then
+				bot._freeWaveErr = true
+				pcall(
+					print,
+					string.format("[SHy-LANE] t=%.0f %s free-wave-error error=%s", DotaTime(), botName, tostring(acted))
+				)
+			elseif okWave and acted then
+				return
+			end
+		end
 		local enemyTowers = bot:GetNearbyTowers(1200, true)
 		if ShiftTowerAggro(allyLaneCreeps) then
 			return
@@ -1119,7 +1126,13 @@ do
 				denyCreep = nil
 			end
 			if Fu.IsValid(denyCreep) then
+				local DenyTiming = require(GetScriptDirectory() .. "/lib/systems/deny_timing")
 				local timedCreep = LastHitTiming.TimedHit(bot)
+				-- This deny is the one being timed (wind-up watched, holding after a cancel): keep it armed.
+				if timedCreep == denyCreep then
+					DenyTiming.Order(bot, denyCreep, attackRange)
+					return
+				end
 				local keepHit = Fu.IsValid(timedCreep)
 					and not LastHitRules.DenyBeatsTimedHit(GetCreepKind(denyCreep), GetCreepKind(timedCreep))
 				if timedCreep ~= nil then
@@ -1129,10 +1142,11 @@ do
 					LastHitTiming.KeepTimed(bot)
 					return
 				end
-				LastHitTiming.Clear(bot)
-				bot:SetTarget(denyCreep)
-				bot:Action_AttackUnit(denyCreep, true)
-				return
+				-- The deny's arm replaces the timed last hit (another creep), as the old Clear did. false: a walk-in to a
+				-- creep given up under harass (deny_timing.lua X.Remember), no order: go on.
+				if DenyTiming.Order(bot, denyCreep, attackRange) ~= false then
+					return
+				end
 			end
 		end
 		-- A support next to its core backs up the creep the core is hitting, else any creep about to die.
@@ -1216,6 +1230,15 @@ do
 							end
 						end
 					end
+					-- Early game: never from inside a tier-2+ enemy tower's range (#12, game 087). The tower list above
+					-- misses a T2 while its T1 stands (invulnerable), and the core exception is for a T1 only.
+					if why == nil then
+						local deepTower, deepDist = DeepTower.InReach(spot)
+						if deepTower ~= nil then
+							why, harasser = "deep-tower", deepTower
+							DeepTower.LogSkip(bot, "lasthit", deepTower, deepDist, lastHitCreep)
+						end
+					end
 					-- Just walked out of an enemy tower's range (TowerExit): no walk back in for a last hit.
 					if why == nil and InTowerExitZone(spot) then
 						why, harasser = "tower-exit", bot._towerExitZone.tower
@@ -1287,9 +1310,12 @@ do
 		if not bSupport then
 			local coreDenyCreep = GetBestDenyCreep(allyLaneCreeps)
 			if Fu.IsValid(coreDenyCreep) and not InTowerExitZone(coreDenyCreep:GetLocation()) then
-				bot:SetTarget(coreDenyCreep)
-				bot:Action_AttackUnit(coreDenyCreep, true)
-				return
+				if
+					require(GetScriptDirectory() .. "/lib/systems/deny_timing").Order(bot, coreDenyCreep, attackRange)
+					~= false
+				then
+					return
+				end
 			end
 		end
 		-- Offside poke (after LH/deny, before general harass). Stay in attack range.
@@ -1333,6 +1359,13 @@ do
 			then
 				return false
 			end
+			-- Early game: not from or into a tier-2+ enemy tower's range (#12, game 087 0:26: Puck harassed Marci
+			-- past Dire's mid T1 into the T2's range and died there; the T1 test above never saw the T2).
+			local deepTower, deepDist = DeepTower.InReach(bot:GetLocation(), hero:GetLocation())
+			if deepTower ~= nil then
+				DeepTower.LogSkip(bot, "harass", deepTower, deepDist, hero)
+				return false
+			end
 			return true
 		end
 		do
@@ -1348,8 +1381,15 @@ do
 					bot:Action_MoveToLocation(Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 350))
 					return
 				else
-					bot:Action_AttackUnit(reset.target, true)
-					return
+					-- The reset's hit, re-ordered every think for up to 2.5s: dropped once it would be under a deep
+					-- tower (#12, game 087).
+					local deepTower, deepDist = DeepTower.InReach(bot:GetLocation(), reset.target:GetLocation())
+					if deepTower == nil then
+						bot:Action_AttackUnit(reset.target, true)
+						return
+					end
+					DeepTower.LogSkip(bot, "reset", deepTower, deepDist, reset.target)
+					pcall(FinishHarassReset)
 				end
 			end
 		end
@@ -1487,17 +1527,16 @@ do
 				end
 			end
 		end
-		-- Melee core aggro pull. Ordering an attack on any visible enemy hero, at any distance,
-		-- makes the enemy creeps near him turn on him (the order is what counts, not walking in).
-		-- He gives the order once, then steps back toward our tower for 1.5s so they follow:
-		-- the wave fight moves off the enemy tower and away from their heroes, easier to farm.
-		-- Only with HP 60%+, 2+ enemy creeps within 500, the wave within 1500 of the enemy T1,
-		-- at most one enemy hero within 800, and once every 8s.
+		-- Creep-aggro pull (#71 games 099 / 101 / 108): A-click a visible enemy hero so nearby lane creeps turn on
+		-- us, then step back toward our tower for 1.5s so they follow. Melee any role (farm), or short-range when
+		-- outranged (LaneTowerRules.AggroPullWhy). HP 60%+, 2+ enemy creeps within 500, wave within 1500 of the
+		-- enemy T1, at most one enemy hero within 800, once every 8s.
 		if bot._aggroBackUntil ~= nil and DotaTime() < bot._aggroBackUntil then
 			bot:Action_MoveToLocation(bot._aggroBackTo)
 			return
 		end
-		if IsCoreRole() and attackRange < 326 and Fu.GetHP(bot) >= 0.6 and DotaTime() >= (bot._aggroNextAt or -999) then
+		local pullWhy = LaneTowerRules.AggroPullWhy(attackRange, Fu.GetHP(bot), furthestEnemyAttackRange)
+		if pullWhy ~= nil and DotaTime() >= (bot._aggroNextAt or -999) then
 			local close = 0
 			for _, creep in pairs(enemyLaneCreeps or {}) do
 				if Fu.IsValid(creep) and GetUnitToUnitDistance(bot, creep) <= 500 then
@@ -1555,13 +1594,25 @@ do
 					pcall(
 						print,
 						string.format(
-							"[SHy-AGGRO] t=%.0f %s pull creeps=%d bait=%s bait-dist=%d near=%s",
+							"[SHy-AGGRO] t=%.0f %s pull why=%s creeps=%d bait=%s bait-dist=%d near=%s",
 							DotaTime(),
 							(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+							pullWhy,
 							close,
 							(string.gsub(bait:GetUnitName(), "npc_dota_hero_", "")),
 							baitDist,
 							tostring(baitDist <= LaneTowerRules.BAIT_NEAR)
+						)
+					)
+					pcall(
+						print,
+						string.format(
+							"[SHy-LANE] t=%.0f %s aggro-pull why=%s creeps=%d bait=%s",
+							DotaTime(),
+							(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+							pullWhy,
+							close,
+							(string.gsub(bait:GetUnitName(), "npc_dota_hero_", ""))
 						)
 					)
 					bot:Action_AttackUnit(bait, true)
@@ -1569,10 +1620,10 @@ do
 				end
 			end
 		end
-		-- Melee core: wait at the edge of attack range of the enemy creep that is about to die
+		-- Short-range laner: wait at the edge of attack range of the enemy creep that is about to die
 		-- (2.5 hits or less), not 300 behind the wave. From there the last hit only needs the
 		-- attack, not a walk, so it lands in time. Not next to the enemy tower.
-		if IsCoreRole() and attackRange < 326 and Fu.GetHP(bot) >= 0.45 and not CreepAggroUnsafe(bot) then
+		if LaneTowerRules.CreepWaitSpot(attackRange, Fu.GetHP(bot), CreepAggroUnsafe(bot)) then
 			local rawAttackDamage = bot:GetAttackDamage()
 			local soon, soonHp = nil, math.huge
 			for _, creep in pairs(enemyLaneCreeps or {}) do
@@ -1635,17 +1686,16 @@ function PickOneAnnouncer()
 	bot.isAnnouncer = playerId == lowestBotId
 	hasPickedAnnouncer = true
 end
--- One bot per team (the announcer) posts the welcome lines in team chat early in the pre-game, one line every
--- WELCOME_GAP seconds. The first line names the version and its date ("Supercharged OpenHyperAI v0.4 (22 Nov
--- 2026)", maintainer 2026-11-23), the second points to the Workshop page. No command hints ("no need to hint !pos and
--- !Xpos Y, or language change in welcome message", no !debug hint; maintainer 2026-11-23). No URL: chat links are not
--- clickable (maintainer, 2026-11-22). TeamMemory keeps the progress per team, so Meepo clones (same player ID as the
--- announcer) don't repeat it; welcomeNext > 1 means the version line was said. It starts at -1:00
--- (ChatRules.WELCOME_START), after the position lines, which no longer wait for it (ChatRules.POSITION_WAITS_FOR_WELCOME).
+-- One bot per team (the announcer) posts the welcome in team chat. The position lines go first. The language pair
+-- follows ChatRules.WELCOME_LANG_AFTER_POS seconds after the team's first one (maintainer 2026-12-07, #382), the
+-- version line WELCOME_AFTER_POS seconds after it (or WELCOME_START when none was said). Then
+-- the update date, a longer pause, and the two Workshop lines (ChatRules.WELCOME_GAPS). The first two lines say
+-- how to switch language with !sp (maintainer 2026-11-28). No !pos hint (2026-11-23). No URL: chat links are not
+-- clickable (maintainer, 2026-11-22). TeamMemory keeps the progress per team,
+-- so Meepo clones (same player ID as the announcer) don't repeat it; welcomeNext > 1 means the version line was said.
 local WELCOME_START = ChatRules.WELCOME_START
-local WELCOME_GAP = 2
 local function SayWelcome()
-	if not bot.isAnnouncer or GetGameState() ~= GAME_STATE_PRE_GAME or DotaTime() < WELCOME_START then
+	if not bot.isAnnouncer or GetGameState() ~= GAME_STATE_PRE_GAME then
 		return
 	end
 	local lines = Localization.Get("welcome")
@@ -1654,7 +1704,19 @@ local function SayWelcome()
 	if type(lines) ~= "table" or nextLine > #lines then
 		return
 	end
-	if DotaTime() < (TeamMemory.Get(team, "welcomeAt") or -999) + WELCOME_GAP then
+	-- Line 1 (the language pair) waits ChatRules.WELCOME_LANG_AFTER_POS after the position lines, line 3 (the
+	-- version) WELCOME_AFTER_POS; the others only their gap (ChatRules.WelcomeLineAt).
+	local posSaidAt = TeamMemory.Get(team, "posSaidAt")
+	local startAt = ChatRules.WelcomeLineAt(nextLine, posSaidAt)
+	if startAt == nil and nextLine == 1 then
+		startAt = WELCOME_START
+	end
+	if startAt ~= nil and DotaTime() < startAt then
+		return
+	end
+	local gap = ChatRules.WelcomeGap(nextLine)
+	local saidAt = TeamMemory.Get(team, "welcomeAt")
+	if nextLine > 1 and (saidAt == nil or DotaTime() < saidAt + gap) then
 		return
 	end
 	TeamMemory.Set(team, "welcomeNext", nextLine + 1)
@@ -1662,6 +1724,16 @@ local function SayWelcome()
 	local versionOk, versionModule = pcall(require, GetScriptDirectory() .. "/customize/version")
 	local versionText, dateText = ChatRules.WelcomeVersion(versionOk and versionModule or nil)
 	bot:ActionImmediate_Chat(ChatRules.FillWelcomeLine(lines[nextLine], versionText, dateText), false)
+	-- One line per welcome line and team (#382): afterPos is the time since the team's first position line.
+	print(
+		string.format(
+			"[SHy-CHAT] t=%.1f %s welcome-line n=%d afterPos=%.1f",
+			DotaTime(),
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			nextLine,
+			type(posSaidAt) == "number" and DotaTime() - posSaidAt or -1
+		)
+	)
 	if nextLine == #lines then
 		print(
 			string.format(

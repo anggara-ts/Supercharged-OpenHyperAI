@@ -3,6 +3,25 @@
 -- [SHy-*] diagnostics for behaviour already confirmed working in test games. Muted so the
 -- console log shows what still needs work. Delete a line here to bring that log back.
 local OHA_MUTED = {
+	-- #355: pre-horn river ward skip (830 lines in game 108; effect: no lone pre-horn death).
+	"^%[SHy%-WARD%] t=%S+ %S+ ward%-skip why=pre%-horn",
+	-- #356: melee/short-range creep-aggro pull (72 lines in game 109; effect: SB/Huskar CS not zero-stuck).
+	"^%[SHy%-AGGRO%] t=%S+ %S+ pull",
+	"^%[SHy%-LANE%] t=%S+ %S+ aggro%-pull why=",
+	-- #361: Grip silence in fights (15 silence lines in game 109; effect verified). Keep grip why=kill / skip.
+	"^%[SHy%-EARTHSPIRIT%] t=%S+ grip why=silence",
+	-- #357: stack starts (22 in game 109). Keep skip why=group-up (rare defend/fight).
+	"^%[SHy%-STACK%] t=%S+ %S+ start",
+	-- #358: wait-camp while Roshan gather waits (proven game 109). Keep other ROSH call/commit lines.
+	"^%[SHy%-ROSH%] t=%S+ %S+ wait%-camp ",
+	-- #363: free-wave hit/stop/tower (43+ hits in game 111). Keep free-wave-error.
+	"^%[SHy%-LANE%] t=%S+ %S+ free%-wave act=hit",
+	"^%[SHy%-LANE%] t=%S+ %S+ free%-wave act=stop why=ours",
+	"^%[SHy%-LANE%] t=%S+ %S+ free%-wave act=tower",
+	-- #364: charge-cast allow during Charge (proven game 111). Keep rule=block (rare refuse).
+	"^%[SHy%-SB%] t=%S+ %S+ charge%-cast%-block rule=allow",
+	-- #366: bramble step-out (18 in game 111). Keep rooted / step-out-error.
+	"^%[SHy%-BRAMBLE%] t=%S+ %S+ step%-out ",
 	-- Only the 20s laning summary (standoff / last hits). lasthit-skip, harass-step, summons-step-back and
 	-- go-home print again: the whole tag was muted, so game 037 could not show them working.
 	"^%[SHy%-LANE%] t=%S+ %S+ pos=%d",
@@ -683,6 +702,8 @@ function CDOTA_Bot_Script:Action_UseAbility(ability)
 		CastRefusedEarly(self, ability, "Action_UseAbility")
 		return nil
 	end
+	-- The last cast order, for [SHy-STUCK] last= (#203, game 101 t=1660: action=6 using=true active=-).
+	self._lastCastAbility, self._lastCastAt = ability, DotaTime()
 	return originalActionUseAbility(self, ability)
 end
 local originalActionPushUseAbility = CDOTA_Bot_Script.ActionPush_UseAbility
@@ -691,6 +712,7 @@ function CDOTA_Bot_Script:ActionPush_UseAbility(ability)
 		CastRefusedEarly(self, ability, "ActionPush_UseAbility")
 		return nil
 	end
+	self._lastCastAbility, self._lastCastAt = ability, DotaTime()
 	return originalActionPushUseAbility(self, ability)
 end
 -- Every targeted or queued cast refuses a hidden ability or a missing/wrong target before it
@@ -766,6 +788,7 @@ local function GuardCast(method, targetKind)
 			CastRefused(self, ability, method, "nil-tree")
 			return nil
 		end
+		self._lastCastAbility, self._lastCastAt = ability, DotaTime()
 		if targetKind == "entity" then
 			LogCurseCast(self, ability, target)
 		end

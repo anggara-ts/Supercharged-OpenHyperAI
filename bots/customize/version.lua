@@ -6,8 +6,8 @@
 -- welcome shows "<release> (<date of the number>)" in a Workshop copy, "dev <number>" in a git build
 -- (bots/lib/systems/chat_rules.lua WelcomeVersion).
 local Version = {
-	number = "2026.11.28-271",
-	release = "v0.9",
+	number = "2026.12.05-310",
+	release = "v0.11",
 }
 Version.releaseNumber = Version.number
 
