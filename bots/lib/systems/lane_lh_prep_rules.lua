@@ -1,0 +1,107 @@
+-- Pure rules for the laning "step up to a dying creep" (#386 item 2, maintainer live game 122: "when laning, bot detect
+-- nearby ally/enemy creeps with HP <50% and move near it until attack range to prepare for last hit. but keep in mind to
+-- keep safe distance with enemy heroes"). No API calls: the API side (lane_lh_prep.lua) passes plain tables, so
+-- tests/test_lane_lh_prep_rules.lua can check them.
+-- Game 122: 178 of 216 [SHy-LH] missed lines had walk=1 and 90 walk-skip why=too-late at 595-842 from the creep: the
+-- bots waited at the stand-off spot (the lane front less max(attack range, enemy range)) and the walk-in came too late.
+-- The old wait spot (LaneTowerRules.CreepWaitSpot) only moved short-range heroes (range 425 or less) to enemy creeps
+-- within 2.5 hits; it stays a subset of this rule.
+local PrepRules = {}
+
+-- A creep under this share of its max HP is worth standing by: an enemy creep for the last hit, one of ours for the
+-- deny (a lane creep can be denied under 50% HP).
+PrepRules.PREP_HP = 0.5
+-- The old short-range wait spot: an enemy creep within this many of the bot's hits.
+PrepRules.SHORT_HITS = 2.5
+-- Not a creep this close to an enemy tower (the old wait spot's 750).
+PrepRules.TOWER_DIST = 750
+-- The spot is the attack-range edge on the bot's side: attack range + the creep's bounding radius + this.
+PrepRules.EDGE_PAD = 40
+-- An enemy hero is kept this much farther from the spot than his attack range. A melee hero counts as range MELEE_REACH:
+-- one step of his toward the spot (a plain margin for his move speed, not a computed chase).
+PrepRules.SAFE_PAD = 150
+PrepRules.MELEE_REACH = 350
+-- When the spot is not safe, points on the line from it back to the bot are tried every LINE_STEP; a point within
+-- LINE_STEP of the bot gains nothing over the stand-off spot.
+PrepRules.LINE_STEP = 50
+
+-- Step up at all? hp: the bot's HP share (the old rule's LaneTowerRules.STANDOFF_HP gate, passed in); onBot: enemy lane
+-- creeps hitting the bot now (2+ is creep aggro: lane_aggro_step.lua's business). Returns ok, why.
+function PrepRules.Gate(hp, minHp, onBot)
+	if (hp or 0) < (minHp or 0) then
+		return false, "hp"
+	end
+	if (onBot or 0) >= 2 then
+		return false, "aggro"
+	end
+	return true
+end
+
+-- creeps: { kind ("lh" | "deny"), hp, hpShare, dist (bot to creep), nearTower (within TOWER_DIST of an enemy tower),
+-- blocked (its spot is in the tower-exit zone or a deep tower's reach) }; s: { shortRange (the bot's attack range is
+-- 425 or less), damage (the bot's attack damage) }. Returns the index of the nearest creep worth standing by, or nil.
+function PrepRules.Pick(creeps, s)
+	local best = nil
+	for index, creep in ipairs(creeps or {}) do
+		local low = (creep.hpShare or 1) < PrepRules.PREP_HP
+		if not low and s ~= nil and s.shortRange and creep.kind == "lh" then
+			low = (creep.hp or math.huge) <= (s.damage or 0) * PrepRules.SHORT_HITS
+		end
+		if low and (creep.hp or 0) > 0 and not creep.nearTower and not creep.blocked then
+			if best == nil or (creep.dist or math.huge) < (creeps[best].dist or math.huge) then
+				best = index
+			end
+		end
+	end
+	return best
+end
+
+-- How far an enemy hero with this attack range must stay from the spot.
+function PrepRules.HeroNeed(range)
+	return math.max(range or 0, PrepRules.MELEE_REACH) + PrepRules.SAFE_PAD
+end
+
+local function dist2(ax, ay, bx, by)
+	local dx, dy = ax - bx, ay - by
+	return math.sqrt(dx * dx + dy * dy)
+end
+
+local function safeAt(x, y, heroes)
+	for _, hero in ipairs(heroes or {}) do
+		if dist2(x, y, hero.x, hero.y) <= PrepRules.HeroNeed(hero.range) then
+			return false
+		end
+	end
+	return true
+end
+
+-- Where to stand. bot, spot: { x, y }; heroes: { x, y, range } for each visible enemy hero near. Returns
+-- { x, y, safe = "yes" } for the spot itself, { x, y, safe = "part" } for the safe point on the line from the spot back
+-- to the bot nearest the spot, or nil (no safe point that gains ground: keep the stand-off spot).
+function PrepRules.SafeSpot(bot, spot, heroes)
+	if safeAt(spot.x, spot.y, heroes) then
+		return { x = spot.x, y = spot.y, safe = "yes" }
+	end
+	local total = dist2(bot.x, bot.y, spot.x, spot.y)
+	if total <= PrepRules.LINE_STEP then
+		return nil
+	end
+	local ux, uy = (bot.x - spot.x) / total, (bot.y - spot.y) / total
+	local back = PrepRules.LINE_STEP
+	while back < total - PrepRules.LINE_STEP do
+		local x, y = spot.x + ux * back, spot.y + uy * back
+		if safeAt(x, y, heroes) then
+			return { x = x, y = y, safe = "part" }
+		end
+		back = back + PrepRules.LINE_STEP
+	end
+	return nil
+end
+
+-- Print a line? On a change of creep (or of safe), at most every LOG_GAP s.
+PrepRules.LOG_GAP = 3
+function PrepRules.ShouldLog(changed, now, nextAt)
+	return changed and now >= (nextAt or -math.huge)
+end
+
+return PrepRules

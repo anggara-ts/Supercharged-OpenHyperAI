@@ -1645,35 +1645,31 @@ do
 				end
 			end
 		end
-		-- Short-range laner: wait at the edge of attack range of the enemy creep that is about to die
-		-- (2.5 hits or less), not 300 behind the wave. From there the last hit only needs the
-		-- attack, not a walk, so it lands in time. Not next to the enemy tower.
-		if LaneTowerRules.CreepWaitSpot(attackRange, Fu.GetHP(bot), CreepAggroUnsafe(bot)) then
-			local rawAttackDamage = bot:GetAttackDamage()
-			local soon, soonHp = nil, math.huge
-			for _, creep in pairs(enemyLaneCreeps or {}) do
-				if
-					Fu.IsValid(creep)
-					and Fu.CanBeAttacked(creep)
-					and creep:GetHealth() <= rawAttackDamage * 2.5
-					and creep:GetHealth() < soonHp
-					and not (Fu.IsValidBuilding(enemyTowers[1]) and GetUnitToUnitDistance(creep, enemyTowers[1]) < 750)
-				then
-					soon, soonHp = creep, creep:GetHealth()
-				end
-			end
-			if soon ~= nil then
-				local spot = Fu.GetXUnitsTowardsLocation2(
-					soon:GetLocation(),
-					bot:GetLocation(),
-					attackRange + soon:GetBoundingRadius() + 40
+		-- Step up to a dying creep (#386 item 2, maintainer live game 122; before: only short-range laners, enemy creeps
+		-- within 2.5 hits): stand at the attack-range edge of the nearest lane creep under 50% HP (last hit or deny),
+		-- not 300 behind the wave, so the hit needs no walk-in; kept out of every visible enemy hero's attack range +
+		-- 150. Not next to the enemy tower. lane_lh_prep.lua; [SHy-LANE] lh-prep.
+		do
+			local _, onBot = CreepAggroCounts(bot)
+			local LhPrep = require(GetScriptDirectory() .. "/lib/systems/lane_lh_prep")
+			local okPrep, prepped = pcall(LhPrep.Think, bot, {
+				attackRange = attackRange,
+				damage = bot:GetAttackDamage(),
+				enemyCreeps = enemyLaneCreeps,
+				allyCreeps = allyLaneCreeps,
+				enemyTower = enemyTowers[1],
+				enemies = nearbyEnemies,
+				inExitZone = InTowerExitZone,
+				onBot = onBot,
+			})
+			if not okPrep and not bot._lhPrepErr then
+				bot._lhPrepErr = true
+				pcall(
+					print,
+					string.format("[SHy-LANE] t=%.0f %s lh-prep-error error=%s", DotaTime(), botName, tostring(prepped))
 				)
-				if not InTowerExitZone(spot) then
-					if GetUnitToLocationDistance(bot, spot) > 60 then
-						bot:Action_MoveDirectly(spot)
-					end
-					return
-				end
+			elseif okPrep and prepped then
+				return
 			end
 		end
 		local allyFrontAmount = GetLaneFrontAmount(GetTeam(), botLane, false)
