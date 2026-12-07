@@ -691,17 +691,12 @@ function X.ConsiderIlluminate()
 		end
 	end
 	local laneCreeps = bot:GetNearbyLaneCreeps(800, true)
+	-- Wave clear in a push or defend (#378, game 122: 13 in 22 minutes). The old rule wanted the first creep
+	-- standing still, and a marching wave never is; it now aims where the wave will be (X.WaveClearAim).
 	if Fu.IsPushing(bot) or Fu.IsDefending(bot) then
-		if
-			#laneCreeps >= 3
-			and Fu.IsValid(laneCreeps[1])
-			and Fu.CanBeAttacked(laneCreeps[1])
-			and not Fu.IsRunning(laneCreeps[1])
-		then
-			local aoeLocation = bot:FindAoELocation(true, false, laneCreeps[1]:GetLocation(), 0, radius, 0, 0)
-			if aoeLocation.count >= 3 then
-				return BOT_ACTION_DESIRE_HIGH, aoeLocation.targetloc, "wave"
-			end
+		local waveAim, waveCreeps = X.WaveClearAim(3)
+		if waveAim ~= nil then
+			return BOT_ACTION_DESIRE_HIGH, waveAim, "wave"
 		end
 	end
 	if
@@ -739,6 +734,15 @@ function X.ConsiderIlluminate()
 		if #killableCreeps >= 2 then
 			return BOT_ACTION_DESIRE_HIGH, Fu.GetCenterOfUnits(killableCreeps), "laning-creeps"
 		end
+		-- Push the wave in lane when no enemy hero is there to punish it (#378, maintainer game 122: "he seems to
+		-- not spam his skills enough to push/defend, even with full mana"): 3+ creeps in one path, half his mana
+		-- left after the cast, and not into an enemy tower (it would only feed the enemy farm under it).
+		if X.VisibleEnemyHeroCount() == 0 and manaAfterCast > 0.5 then
+			local waveAim = X.WaveClearAim(3)
+			if waveAim ~= nil and not X.NearEnemyTower(waveAim, 1000) then
+				return BOT_ACTION_DESIRE_HIGH, waveAim, "wave"
+			end
+		end
 	end
 	if Fu.IsDoingRoshan(bot) then
 		if
@@ -756,6 +760,63 @@ function X.ConsiderIlluminate()
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE, 0
+end
+-- Visible real enemy heroes within 1600 (nearbyEnemies).
+function X.VisibleEnemyHeroCount()
+	local count = 0
+	for _, enemyHero in pairs(nearbyEnemies or {}) do
+		if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) and enemyHero:CanBeSeen() then
+			count = count + 1
+		end
+	end
+	return count
+end
+function X.NearEnemyTower(location, range)
+	for _, tower in pairs(bot:GetNearbyTowers(1600, true)) do
+		if Fu.IsValidBuilding(tower) and GetUnitToLocationDistance(tower, location) <= range then
+			return true
+		end
+	end
+	return false
+end
+-- Where a creep will be when a fully charged wave reaches it: max_channel_time (3s) plus the travel at speed 900
+-- (datafeed hero 90). IlluminateRules.BestWaveAim scores both this spot and where it is now, so a wave that stops to
+-- fight stays in the path too.
+function X.CreepWavePoints(creeps, origin)
+	local maxChannel = illuminateAbility:GetSpecialValueFloat("max_channel_time")
+	local speed = math.max(1, illuminateAbility:GetSpecialValueInt("speed"))
+	local units = {}
+	for _, creep in pairs(creeps) do
+		if Fu.IsValid(creep) and Fu.CanBeAttacked(creep) then
+			local now = creep:GetLocation()
+			local delay = maxChannel + GetUnitToLocationDistance(bot, now) / speed
+			units[#units + 1] = { now = now, later = creep:GetExtrapolatedLocation(delay), unit = creep }
+		end
+	end
+	return units
+end
+-- A wave clear's aim through the most enemy lane creeps within 1200 (the wave reaches 1550), now and where they
+-- will be: aim and the creeps it covers, or nil when fewer than minCount are covered.
+function X.WaveClearAim(minCount)
+	local creeps = bot:GetNearbyLaneCreeps(1200, true)
+	if #creeps < minCount then
+		return nil
+	end
+	local origin = bot:GetLocation()
+	local length = illuminateAbility:GetSpecialValueInt("range")
+	local radius = illuminateAbility:GetSpecialValueInt("radius")
+	local units = X.CreepWavePoints(creeps, origin)
+	local aim, covered = IlluminateRules.BestWaveAim(units, origin, length, radius)
+	if aim == nil or covered < minCount then
+		return nil
+	end
+	local inPath = {}
+	for _, unit in ipairs(units) do
+		if IlluminateRules.InWave(unit.later, origin, aim, length, radius) then
+			inPath[#inPath + 1] = unit.unit
+		end
+	end
+	return Vector(aim.x, aim.y, origin.z), inPath
 end
 function X.ConsiderIlluminateEnd()
 	if not Fu.CanCastAbility(illuminateEndAbility) then
