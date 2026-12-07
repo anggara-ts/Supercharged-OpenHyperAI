@@ -13004,7 +13004,7 @@ function ItemUsageThink()
 		if not okPoke and not bot._holdPokeErr then
 			-- Once per bot: a broken hook would silently drop every poke.
 			bot._holdPokeErr = true
-			pcall(print, string.format("[SHy-POKE] t=%.0f %s error=%s", DotaTime(), botName, tostring(poked)))
+			pcall(print, string.format("[SHy-POKE] t=%.0f %s hook-error err=%s", DotaTime(), botName, tostring(poked)))
 		elseif okPoke and poked then
 			_perfDone()
 			return
