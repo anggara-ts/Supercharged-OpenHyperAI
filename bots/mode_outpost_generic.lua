@@ -220,9 +220,9 @@ local function InvulnerableHoldDesire()
 	return nil
 end
 function GetDesire()
-	bot._ldHandoffDrop = nil
 	-- Before the invulnerable gate (game 064: the gate returned 0 as soon as the shift made Puck invulnerable, so the
 	-- hold never ran inside the shift; 6 of 10 shifts broke at 0.1-1.2s, and hold-left age= equalled after=).
+	bot._ldHandoffDrop = nil -- the bear's hand-off fetch (#341): set again below on every frame it applies
 	if bot:IsInvulnerable() then
 		local holdDesire = InvulnerableHoldDesire()
 		if holdDesire ~= nil then
