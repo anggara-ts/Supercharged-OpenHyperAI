@@ -8067,16 +8067,30 @@ local function TpHoldReason(target)
 		local ancientDying = ancient ~= nil
 			and Fu.GetHP(ancient) < 0.4
 			and Fu.GetLocationToLocationDistance(target, ancient:GetLocation()) <= 2500
-		-- Live game 122: a group defend TP (defend.lua DefendTpHold, `defend-tp group`) goes in together; only its
-		-- own spot (the tower; this target is the enemy lane front at it), and only while defend.lua keeps it fresh.
-		local groupTp = (bot._defendTpGroupUntil or -999) >= now
-			and bot._defendTpGroupSpot ~= nil
-			and Fu.GetLocationToLocationDistance(target, bot._defendTpGroupSpot) <= 3000
-		if allies < 2 and not ancientDying and not groupTp then
+		if allies < 2 and not ancientDying then
 			return "lone-into-" .. enemies, enemies, allies
 		end
 	end
 	return nil
+end
+-- Live game 122: a group defend TP (defend.lua DefendTpHold, `defend-tp group`) goes in together, so it gets no
+-- lone-into hold; only its own spot (the tower; this target is the enemy lane front at it), and only while defend.lua
+-- keeps it fresh. A filter on TpHoldReason's answer, so the count above stays as it is.
+do
+	local countHold = TpHoldReason
+	TpHoldReason = function(target, ...)
+		local why, enemies, allies = countHold(target, ...)
+		if
+			why ~= nil
+			and string.find(why, "lone-into-", 1, true) ~= nil
+			and (bot._defendTpGroupUntil or -999) >= DotaTime()
+			and bot._defendTpGroupSpot ~= nil
+			and Fu.GetLocationToLocationDistance(target, bot._defendTpGroupSpot) <= 3000
+		then
+			return nil
+		end
+		return why, enemies, allies
+	end
 end
 do
 	local tpRule = Usage.ConsiderItemDesire["item_tpscroll"]
