@@ -58,8 +58,9 @@ T.test("wave clear: which defend move steps hit a creep instead, and how far", f
 	T.eq(R.DefendHitReach("lane-defend", "heroes-at-building", "move"), R.WALK_SLACK, "walk to the building")
 	T.eq(R.DefendHitReach("lane-defend", "walk", "move"), R.WALK_SLACK)
 	T.eq(R.DefendHitReach("forecast-hold", "pre-defend", "move"), R.WALK_SLACK, "#394's pre-defend walk")
-	T.eq(R.DefendHitReach("forecast-hold", "hold-only", "move"), 0, "1-2 of ours vs 3+ heroes: in range only")
-	T.eq(R.DefendHitReach("lane-back", "outnumbered", "move"), 0, "backing off: in range only, no walk in")
+	T.eq(R.DefendHitReach("forecast-hold", "hold-only", "move"), nil, "1-2 of ours vs 3+ heroes: keeps its move")
+	T.eq(R.DefendHitReach("lane-back", "outnumbered", "move"), nil, "backing off from heroes: keeps its move")
+	T.eq(R.DefendHitReach("lane-back", "pressed", "move"), nil, "#304's pressed step-away keeps its move")
 	T.eq(R.DefendHitReach("lane-defend", "hold", "attack-move"), nil, "an attack-move hits by itself")
 	T.eq(R.DefendHitReach("lane-creep", "creeps-near", "attack"), nil, "already an attack")
 	for _, step in ipairs({ "group-up", "back-off", "ancient-heroes", "hg-back", "hg-wait", "hg-spot", "ancient-hit" }) do
@@ -154,15 +155,12 @@ T.test("defend think: a walk to the T1 hits an enemy creep in reach instead (wav
 		return { creep }
 	end
 	T.eq(Defend.WaveHitInstead(bot, "lane-defend", "walk", "move"), creep, "150 range + 300: in reach")
-	T.eq(Defend.WaveHitInstead(bot, "lane-back", "outnumbered", "move"), nil, "backing off: only in attack range")
+	T.eq(Defend.WaveHitInstead(bot, "lane-back", "outnumbered", "move"), nil, "backing off: keeps its move")
 	T.eq(Defend.WaveHitInstead(bot, "hg-back", "t3", "move"), nil, "not a listed step")
-	creep._loc = bot:GetLocation() + Vector(100, 0, 0)
-	T.eq(
-		Defend.WaveHitInstead(bot, "lane-back", "outnumbered", "move"),
-		creep,
-		"in attack range: hit while backing off"
-	)
-	-- An enemy hero within 1200 of the bot: the move stands.
+	creep._loc = bot:GetLocation() + Vector(600, 0, 0)
+	T.eq(Defend.WaveHitInstead(bot, "lane-defend", "walk", "move"), nil, "600 away: out of reach")
+	creep._loc = bot:GetLocation() + Vector(250, 0, 0)
+	-- An enemy hero seen within 1200 of the bot (the stub's last-seen spot is its location): the move stands.
 	for _, unit in ipairs(T.stub.heroes) do
 		if unit._team == TEAM_DIRE then
 			unit._loc = bot:GetLocation() + Vector(900, 0, 0)

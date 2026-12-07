@@ -36,28 +36,25 @@ function WaveClearRules.PickCreep(cands, killsOf)
 end
 
 -- Defend steps whose move order gives way to a hit on an enemy creep in reach (DefendStep), and how far the creep may
--- be beyond the bot's attack range. A walk to the building (lane-defend) or to the forecast spot may close in by
--- WALK_SLACK; a step that backs the bot off from enemy heroes (lane-back, forecast-hold hold-only) only takes a creep
--- already in range, so repeated attack orders never walk it forward into those heroes. Other steps (group-up, back-off,
--- ancient-heroes, the high-ground steps) keep their move: they gather the team, flee or guard the Ancient.
+-- be beyond the bot's attack range: a walk to the building (lane-defend) or to #394's forecast spot (forecast-hold)
+-- may close in by WALK_SLACK. Steps that back the bot off from enemy heroes keep their move: lane-back (outnumbered,
+-- hold-back, #304's "pressed"), forecast-hold hold-only (1-2 of ours against 3+ heroes), back-off. So do group-up,
+-- ancient-heroes / ancient-hit (home to the Ancient) and the high-ground steps.
 WaveClearRules.WALK_SLACK = 300
 local DEFEND_WALK_STEPS = {
 	["lane-defend"] = WaveClearRules.WALK_SLACK,
 	["forecast-hold"] = WaveClearRules.WALK_SLACK,
-	["lane-back"] = 0,
 }
--- Returns the reach beyond attack range (0 or WALK_SLACK), or nil when this step keeps its move.
+-- Returns the reach beyond attack range, or nil when this step keeps its move.
 function WaveClearRules.DefendHitReach(step, why, order)
-	if order ~= "move" then
+	if order ~= "move" or step == "forecast-hold" and why == "hold-only" then
 		return nil
-	end
-	if step == "forecast-hold" and why == "hold-only" then
-		return 0
 	end
 	return DEFEND_WALK_STEPS[step]
 end
 
--- No creep hit instead of the move while an enemy hero is this close to the bot, or hit it in the last HERO_HIT_SECS.
+-- No creep hit instead of the move while an enemy hero is seen (or was, in the last 5 s: Fu.GetLastSeenEnemiesNearLoc)
+-- this close to the bot, or hit the bot in the last HERO_HIT_SECS.
 WaveClearRules.HERO_RADIUS = 1200
 WaveClearRules.HERO_HIT_SECS = 2
 

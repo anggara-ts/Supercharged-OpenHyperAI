@@ -2452,21 +2452,19 @@ local function StableOffset(bot)
 	return bot._defendOffset
 end
 -- A move step that hits an enemy lane creep in reach instead (#400, maintainer 2026-12-07: "when pushing or defending,
--- always hit enemy creeps"). Only the steps WaveClearRules.DefendHitReach lists (lane-defend, forecast-hold: attack
--- range + 300; lane-back, forecast-hold hold-only: in attack range only, no walk toward the heroes it backs off from),
--- with no enemy hero within WaveClearRules.HERO_RADIUS of the bot, no hero hit on it in the last HERO_HIT_SECS and the
--- creep out of enemy tower range. The lowest-HP creep, or the current target while its swing may be on the way
--- (WaveClearRules.PickCreep). DefendStep then logs step=wave-hit why=<step>/<why>.
+-- always hit enemy creeps"). Only the walks WaveClearRules.DefendHitReach lists (lane-defend, forecast-hold: a creep
+-- within attack range + 300), with no enemy hero seen within WaveClearRules.HERO_RADIUS of the bot in the last 5 s
+-- (fog included), no hero hit on it in the last HERO_HIT_SECS and the creep out of enemy tower range. The lowest-HP
+-- creep, or the current target while its swing may be on the way (WaveClearRules.PickCreep). DefendStep then logs
+-- step=wave-hit why=<step>/<why>.
 local WaveClearRules = require(GetScriptDirectory() .. "/lib/systems/wave_clear_rules")
 function Defend.WaveHitInstead(bot, step, why, order)
 	local reach = WaveClearRules.DefendHitReach(step, why, order)
 	if reach == nil or bot:WasRecentlyDamagedByAnyHero(WaveClearRules.HERO_HIT_SECS) then
 		return nil
 	end
-	for _, enemy in ipairs(bot:GetNearbyHeroes(WaveClearRules.HERO_RADIUS, true, BotMode.None) or {}) do
-		if Fu.IsValidHero(enemy) then
-			return nil
-		end
+	if #Fu.GetLastSeenEnemiesNearLoc(bot:GetLocation(), WaveClearRules.HERO_RADIUS) > 0 then
+		return nil
 	end
 	local range = bot:GetAttackRange() + reach
 	local enemyTowers = bot:GetNearbyTowers(1600, true) or {}
@@ -2475,6 +2473,7 @@ function Defend.WaveHitInstead(bot, step, why, order)
 	for _, creep in ipairs(bot:GetNearbyLaneCreeps(math.min(range + 100, 1600), true) or {}) do
 		local underTower = false
 		for _, tower in ipairs(enemyTowers) do
+			-- 700 attack range + ~150 of hull and margin, as the push Think's "700 + 150" (unverified for every tier).
 			if Fu.IsValidBuilding(tower) and GetUnitToUnitDistance(creep, tower) <= 850 then
 				underTower = true
 			end
