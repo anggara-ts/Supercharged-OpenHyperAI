@@ -23,10 +23,11 @@ local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
 -- Maintainer override of the Stratz data (#376, 2026-12-07: "techies item build is not suitable for our aggressive
--- techies"): every position buys Magic Wand -> Soul Ring -> Arcane Boots, no Tranquil Boots (any 20+ damage breaks
--- their regen for 13 s, and he is in fights most of the time). Datafeed: Soul Ring (id 178) 170 mana for 170 HP,
--- Arcane Boots (id 180) +150 mana and a 150-mana replenish for allies. tools/item-builds/pins.json pins it, so
--- generate.js does not put Tranquil Boots back.
+-- techies"): every position buys Magic Wand -> Boots of Speed -> Soul Ring -> Arcane Boots (the Arcane Boots finish
+-- the Boots already bought, so he is not bootless while saving for Soul Ring), no Tranquil Boots (any 20+ damage
+-- breaks their regen for 13 s, and he is in fights most of the time). Datafeed: Soul Ring (id 178) 170 mana for
+-- 170 HP, Arcane Boots (id 180) +150 mana and a 150-mana replenish for allies. tools/item-builds/pins.json keeps
+-- these lists (keep: true), so generate.js does not rewrite them or put Tranquil Boots back.
 -- Stratz 7.42, week of 19 Nov 2026: pos 4, 104,791 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
@@ -35,6 +36,7 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_magic_stick",
 	"item_faerie_fire",
 	"item_magic_wand",
+	"item_boots",
 	"item_soul_ring",
 	"item_arcane_boots",
 	"item_aether_lens",
@@ -57,6 +59,7 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_magic_stick",
 	"item_faerie_fire",
 	"item_magic_wand",
+	"item_boots",
 	"item_soul_ring",
 	"item_arcane_boots",
 	"item_aether_lens",
@@ -77,6 +80,7 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_faerie_fire",
 	"item_magic_stick",
 	"item_magic_wand",
+	"item_boots",
 	"item_soul_ring",
 	"item_arcane_boots",
 	"item_aether_lens",
@@ -99,6 +103,7 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_mantle",
 	"item_magic_stick",
 	"item_magic_wand",
+	"item_boots",
 	"item_soul_ring",
 	"item_arcane_boots",
 	"item_aether_lens",
@@ -122,6 +127,7 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_mantle",
 	"item_magic_stick",
 	"item_magic_wand",
+	"item_boots",
 	"item_soul_ring",
 	"item_arcane_boots",
 	"item_aether_lens",

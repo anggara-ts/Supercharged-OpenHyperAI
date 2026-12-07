@@ -214,15 +214,18 @@ T.test("Clinkz: Aghanim's Shard before the Scepter and the Blessing in every pos
 	end
 end)
 
--- #376 (maintainer, 2026-12-07): Techies buys Magic Wand, Soul Ring, then Arcane Boots in every position; no Tranquil
--- Boots (pins.json keeps it).
-T.test("Techies: Magic Wand, Soul Ring, then Arcane Boots in every position, no Tranquil Boots", function()
+-- #376 (maintainer, 2026-12-07): Techies buys Magic Wand, Boots of Speed, Soul Ring, then Arcane Boots in every
+-- position; no Tranquil Boots (pins.json keeps the lists).
+T.test("Techies: Magic Wand, Boots, Soul Ring, then Arcane Boots in every position, no Tranquil Boots", function()
+	local order = { "item_magic_wand", "item_boots", "item_soul_ring", "item_arcane_boots" }
 	for slot = 1, 5 do
 		local list = buyList("hero_techies", slot)
-		local wand, ring, arcane =
-			indexOf(list, "item_magic_wand"), indexOf(list, "item_soul_ring"), indexOf(list, "item_arcane_boots")
-		T.ok(wand ~= nil and ring ~= nil and arcane ~= nil, "pos " .. slot .. " has Wand, Soul Ring and Arcane Boots")
-		T.ok(wand < ring and ring < arcane, "pos " .. slot .. " Wand, then Soul Ring, then Arcane Boots")
+		local last = 0
+		for _, name in ipairs(order) do
+			local at = indexOf(list, name)
+			T.ok(at ~= nil and at > last, "pos " .. slot .. " " .. name .. " in order")
+			last = at
+		end
 		T.eq(indexOf(list, "item_tranquil_boots"), nil, "pos " .. slot .. " no Tranquil Boots")
 	end
 end)
