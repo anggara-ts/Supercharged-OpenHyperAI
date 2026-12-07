@@ -1934,10 +1934,29 @@ end
 -- with "Cast failed, but not sure why! (techies_land_mines, target loc ..., result: 24)"; matching
 -- those coordinates against these lines shows whether the distance is the problem.
 -- from= is the branch that picked the spot, walk= how far he walks before the cast (dist - range).
+-- One order and one line per spot (MineRules.OrderStep): the same spot within 1 s is held while the
+-- order runs and re-sent silently when another order replaced it.
 function X.OrderMine(loc, kind, from)
 	if loc == nil then
 		return
 	end
+	local now = DotaTime()
+	local prev = bot._mineOrder
+	local step = MineRules.OrderStep({
+		sameSpot = prev ~= nil
+			and (prev.loc.x - loc.x) ^ 2 + (prev.loc.y - loc.y) ^ 2 < MineRules.SAME_SPOT * MineRules.SAME_SPOT,
+		age = prev ~= nil and now - prev.at or nil,
+		underWay = bot:IsCastingAbility() or bot:GetCurrentActionType() == BOT_ACTION_TYPE_USE_ABILITY,
+	})
+	if step == "hold" then
+		-- Walking to the spot or in the cast: a new order would restart it.
+		return
+	end
+	if step == "resend" then
+		bot:Action_UseAbilityOnLocation(proximityMinesAbility, loc)
+		return
+	end
+	bot._mineOrder = { loc = loc, at = now }
 	local dist = GetUnitToLocationDistance(bot, loc)
 	local range = proximityMinesAbility:GetCastRange()
 	pcall(

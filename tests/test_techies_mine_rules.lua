@@ -50,3 +50,13 @@ T.test("techies mines: a lone charge is not walked to a far spot", function()
 	T.eq(R.EngageSpotOk(650, 450), true, "engage spot 650 away")
 	T.eq(R.EngageSpotOk(651, 450), false, "engage spot past range + 200")
 end)
+
+T.test("techies mines: one order per spot", function()
+	local R = load()
+	T.eq(R.OrderStep({ sameSpot = false, age = nil, underWay = false }), "new", "first order")
+	-- Sparring game t=2022-2025: the same spot (-3991,978, dist 328) every think.
+	T.eq(R.OrderStep({ sameSpot = true, age = 0.1, underWay = true }), "hold", "the cast is running")
+	T.eq(R.OrderStep({ sameSpot = true, age = 0.4, underWay = false }), "resend", "replaced: order again, no line")
+	T.eq(R.OrderStep({ sameSpot = true, age = 1.2, underWay = true }), "new", "a second later it is a new order")
+	T.eq(R.OrderStep({ sameSpot = false, age = 0.2, underWay = true }), "new", "another spot")
+end)

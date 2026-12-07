@@ -68,4 +68,23 @@ function TechiesMineRules.EngageSpotOk(dist, range)
 	return dist <= range + TechiesMineRules.ENGAGE_SLACK
 end
 
+-- The same spot ordered again within this many seconds is one order (game 119 t=1776-1779 and the sparring game
+-- t=2022-2025: ~35 identical mine-order lines for one spot in 3 s).
+TechiesMineRules.REORDER_WINDOW = 1.0
+-- Spots closer than this are the same spot.
+TechiesMineRules.SAME_SPOT = 50
+
+-- One mine order per spot. o: sameSpot (the last order went within SAME_SPOT of this one), age (seconds since it),
+-- underWay (he is still on that cast order: walking to it or in its cast). Returns "hold" (do nothing, the order is
+-- running), "resend" (order again, no log: it was replaced by another order) or "new" (log and order).
+function TechiesMineRules.OrderStep(o)
+	if not o.sameSpot or o.age == nil or o.age >= TechiesMineRules.REORDER_WINDOW then
+		return "new"
+	end
+	if o.underWay then
+		return "hold"
+	end
+	return "resend"
+end
+
 return TechiesMineRules
