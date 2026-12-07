@@ -19,7 +19,8 @@
 --   [SHy-OUTPOST] owner               per team: an outpost unit's team changed (first read: was=-);
 --   [SHy-OUTPOST] owner-signals       per team, when the number of outpost units found changes: what is read;
 --   [SHy-OUTPOST] state capture=      once per bot after the horn: does the bot have ability_capture.
--- The rescue reuses the watcher's (watcher_native.lua BeginRescue: team roam walks the bot to its lane front, and
+-- The rescue reuses the watcher's (watcher_native.lua BeginRescue: team roam walks the bot to its lane front, or to
+-- our nearest safe tower of that lane when enemy heroes were seen near the front, and
 -- the outpost is skipped for SKIP_SECS) with the outpost limits of watcher_rules.lua (R.OUTPOST: a capture channel
 -- is never cut).
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
@@ -243,7 +244,8 @@ local function StartRescue(bot, visit, why, now)
 		return
 	end
 	Log(
-		"[SHy-OUTPOST] t=%.0f %s rescue why=%s secs=%.1f near=%s dist=%s channel=%s desire=%.2f outpost=%s src=%s goal=%s",
+		"[SHy-OUTPOST] t=%.0f %s rescue why=%s secs=%.1f near=%s dist=%s channel=%s desire=%.2f outpost=%s src=%s goal=%s "
+			.. "goalKind=%s goalWhy=%s enemiesSeen=%d",
 		now,
 		Hero(bot),
 		why,
@@ -254,7 +256,10 @@ local function StartRescue(bot, visit, why, now)
 		rescue.desire,
 		Xy(sx, sy),
 		visit.src,
-		Xy(rescue.goal.x, rescue.goal.y)
+		Xy(rescue.goal.x, rescue.goal.y),
+		rescue.goalKind,
+		rescue.goalWhy,
+		rescue.enemiesSeen
 	)
 	EndVisit(bot, visit, now, "rescue")
 end

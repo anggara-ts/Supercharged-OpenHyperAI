@@ -220,3 +220,90 @@ T.test("watcher rules (outpost): stalls and long visits are rescued, a long walk
 	step(R, watcher, 1, 150, { channeling = true })
 	T.eq(step(R, watcher, 2, 150), "channel-done", "a watcher channel's end still hands over")
 end)
+
+-- Game 122, t=1887: Dazzle (Dire) left the watcher at -671,7129 from -597,6234 toward Dire's top lane front
+-- -2903,5556 while Radiant's five pushed top; at t=1880 Dire's lane-front gate read 2 visible enemies within 2200 of
+-- that front, Techies at -4028,5520. Dire's top T2 at -129,6016 (lane_tower_rules.lua, game 106) still stood; the
+-- top T3 and the ancient positions below are illustrative.
+local G122 = {
+	bot = { x = -597, y = 6234 },
+	front = { x = -2903, y = 5556 },
+	t2 = { x = -129, y = 6016 },
+	t3 = { x = 3500, y = 5800 },
+	ancient = { x = 5500, y = 5000 },
+}
+
+T.test("watcher rules: the game 122 rescue walks to our top T2, not into the five at the lane front", function()
+	local R = load()
+	local enemies = {
+		{ x = -4028, y = 5520, ago = 2 }, -- Techies, seen near the ward spot
+		{ x = -3600, y = 4700, ago = 7 }, -- the second enemy of the t=1880 gate (within 2200 of the front)
+		{ x = -5500, y = 2000, ago = 30 }, -- seen long ago: not counted
+	}
+	T.eq(R.CountSeen(enemies, G122.front.x, G122.front.y), 2, "two seen recently near the front")
+	local x, y, kind, frontSeen = R.RescueGoal({
+		bx = G122.bot.x,
+		by = G122.bot.y,
+		front = G122.front,
+		towers = { G122.t2, G122.t3 },
+		base = G122.ancient,
+		enemies = enemies,
+	})
+	T.eq(kind, "tower", "goal kind")
+	T.eq(frontSeen, 2, "frontSeen")
+	T.near(R.Dist(x, y, G122.t2.x, G122.t2.y), R.TOWER_BACK, 1, "behind the T2, the nearest tower")
+	T.ok(
+		R.Dist(x, y, G122.ancient.x, G122.ancient.y) < R.Dist(G122.t2.x, G122.t2.y, G122.ancient.x, G122.ancient.y),
+		"on our side of it"
+	)
+end)
+
+T.test("watcher rules: rescue goal stays the lane front with fewer than two enemies seen there", function()
+	local R = load()
+	local opts = {
+		bx = G122.bot.x,
+		by = G122.bot.y,
+		front = G122.front,
+		towers = { G122.t2, G122.t3 },
+		base = G122.ancient,
+		enemies = { { x = -4028, y = 5520, ago = 2 }, { x = -3600, y = 4700, ago = 9 } },
+	}
+	local x, y, kind, frontSeen = R.RescueGoal(opts)
+	T.eq(kind, "front", "one seen within SEEN_SECS: the front")
+	T.eq(frontSeen, 1, "frontSeen")
+	T.eq(x, G122.front.x, "x")
+	T.eq(y, G122.front.y, "y")
+	opts.enemies = {}
+	T.eq(select(3, R.RescueGoal(opts)), "front", "none seen: the front")
+end)
+
+T.test("watcher rules: rescue goal skips a tower with enemies near it, then the ancient", function()
+	local R = load()
+	local opts = {
+		bx = G122.bot.x,
+		by = G122.bot.y,
+		front = G122.front,
+		towers = { G122.t2, G122.t3 },
+		base = G122.ancient,
+		enemies = {
+			{ x = -2000, y = 5600, ago = 1 },
+			{ x = -1000, y = 5800, ago = 1 },
+		},
+	}
+	-- Both within 2200 of the front and of the T2: the T3.
+	local x, y, kind = R.RescueGoal(opts)
+	T.eq(kind, "tower", "kind")
+	T.near(R.Dist(x, y, G122.t3.x, G122.t3.y), R.TOWER_BACK, 1, "behind the T3")
+	-- No tower left (or none safe): the ancient.
+	opts.towers = {}
+	x, y, kind = R.RescueGoal(opts)
+	T.eq(kind, "ancient", "no towers")
+	T.eq(x, G122.ancient.x, "ancient x")
+	T.eq(y, G122.ancient.y, "ancient y")
+	-- No lane front: the ancient, as before the change.
+	opts.front = nil
+	opts.towers = { G122.t2 }
+	T.eq(select(3, R.RescueGoal(opts)), "ancient", "no front")
+	opts.base = nil
+	T.eq(R.RescueGoal(opts), nil, "no goal at all")
+end)

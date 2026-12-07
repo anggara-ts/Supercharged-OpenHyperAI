@@ -23,7 +23,7 @@ R.GRACE = 2 -- a visit survives a flip to another mode this short (Valve's mode 
 R.RESCUE_SECS = 4 -- a rescue runs at least this long ...
 R.RESCUE_AWAY = 1000 -- ... and until the bot is this far from the watcher it left
 R.RESCUE_MAX = 8 -- never longer than this
-R.RESCUE_ARRIVED = 200 -- at the walk's goal (the lane front)
+R.RESCUE_ARRIVED = 200 -- at the walk's goal (RescueGoal: the lane front, a tower or the ancient)
 R.SKIP_SECS = 120 -- a rescued watcher is left alone this long
 R.SKIP_RADIUS = 800 -- the same watcher: a visit this close to a skipped one
 R.SPOT_RADIUS = 1500 -- a known spot this close is the watcher the visit is about
@@ -231,6 +231,80 @@ function R.RescueEndWhy(elapsed, awayDist, goalDist, danger, alive)
 		return "time"
 	end
 	return nil
+end
+
+-- The rescue's goal (#111, game 122 t=1887-1893): the lane front, unless enemy heroes were seen near it. Dazzle's
+-- watcher rescue (why=channel-done, goal=-2903,5556, Dire's top lane front) walked him from the watcher at
+-- -671,7129 into Radiant's five pushing top: rescue-end why=away at t=1891 with 4 enemies within 1200, dead at
+-- t=1893, the first death of a 0-for-6 fight. Seven seconds before the rescue, at t=1880, Dire's lane-front gate
+-- read 2 visible enemies within 2200 of the top lane front (`[SHy-PUSH] push-gate why=lane-front-enemies ...
+-- lane=1 enemies=2 visible=2`), and Techies was seen ~1100 from the goal (`[SHy-WARD] lane-obs ... at=-4028,5520
+-- enemy=techies`). SEEN_RADIUS is the lane-front gate's radius (push.lua LANE_FRONT_RADIUS 2200), not the ~1500 of
+-- the plan: no line puts the second enemy closer than 2200. SEEN_SECS: judgement value (an enemy seen this recently
+-- is still about there).
+R.SEEN_SECS = 8
+R.SEEN_RADIUS = 2200
+R.SEEN_MIN = 2 -- this many seen near the front: no rescue walks there
+R.TOWER_BACK = 300 -- a tower goal stands this far behind the tower, toward our ancient
+
+-- enemies: list of { x, y, ago } (ago: seconds since GetHeroLastSeenInfo saw that hero). How many were seen within
+-- SEEN_SECS and SEEN_RADIUS of x,y.
+function R.CountSeen(enemies, x, y)
+	local n = 0
+	for _, enemy in ipairs(enemies or {}) do
+		if enemy.ago ~= nil and enemy.ago <= R.SEEN_SECS and Dist(enemy.x, enemy.y, x, y) <= R.SEEN_RADIUS then
+			n = n + 1
+		end
+	end
+	return n
+end
+
+-- The point d from x,y toward tx,ty (the target itself when closer).
+function R.Toward(x, y, tx, ty, d)
+	local len = Dist(x, y, tx, ty)
+	if len <= d or len == 0 then
+		return tx, ty
+	end
+	return x + (tx - x) * d / len, y + (ty - y) * d / len
+end
+
+-- Where a rescue walks. o: bx, by (the bot); front ({ x, y } or nil: the lane front); towers (our standing towers of
+-- the bot's lane, { x, y }); base ({ x, y } or nil: our ancient); enemies (CountSeen's list). Returns x, y, kind and
+-- frontSeen (enemies seen near the front). kind: "front" (fewer than SEEN_MIN seen there), else "tower" (the
+-- standing lane tower nearest the bot with fewer than SEEN_MIN seen near it, TOWER_BACK behind it), else "ancient";
+-- no front: the ancient, as before. Nil x when there is no goal at all.
+function R.RescueGoal(o)
+	local front, base, enemies = o.front, o.base, o.enemies
+	if front == nil then
+		if base ~= nil then
+			return base.x, base.y, "ancient", 0
+		end
+		return nil, nil, nil, 0
+	end
+	local frontSeen = R.CountSeen(enemies, front.x, front.y)
+	if frontSeen < R.SEEN_MIN then
+		return front.x, front.y, "front", frontSeen
+	end
+	local best, bestDist = nil, math.huge
+	for _, tower in ipairs(o.towers or {}) do
+		if R.CountSeen(enemies, tower.x, tower.y) < R.SEEN_MIN then
+			local d = Dist(o.bx, o.by, tower.x, tower.y)
+			if d < bestDist then
+				best, bestDist = tower, d
+			end
+		end
+	end
+	if best ~= nil then
+		if base ~= nil then
+			local x, y = R.Toward(best.x, best.y, base.x, base.y, R.TOWER_BACK)
+			return x, y, "tower", frontSeen
+		end
+		return best.x, best.y, "tower", frontSeen
+	end
+	if base ~= nil then
+		return base.x, base.y, "ancient", frontSeen
+	end
+	return front.x, front.y, "front", frontSeen
 end
 
 -- skips: list of { x, y, untilAt }. Drops the expired ones; true when x,y is within SKIP_RADIUS of a live one.
