@@ -46,3 +46,20 @@ T.test("ld handoff: outcome of a marked hand-off", function()
 	T.eq(R.Outcome(false, false, false, true, 5), nil, "drop order not done yet")
 	T.eq(R.Outcome(false, false, false, true, R.UNDROPPED_SECS), "forget", "the drop never happened")
 end)
+
+T.test("ld handoff: Utils.IsBear is true for the bear only", function()
+	T.stub.reset({ hero = "npc_dota_hero_lone_druid" })
+	local Utils = require(GetScriptDirectory() .. "/lib/systems/utils")
+	local function unit(name)
+		return {
+			GetUnitName = function()
+				return name
+			end,
+		}
+	end
+	-- Game 121: it was true for every unit, so the bear's pickup ran for Lone Druid and took his drop back.
+	T.eq(Utils.IsBear(unit("npc_dota_hero_lone_druid")), false, "Lone Druid")
+	T.eq(Utils.IsBear(unit("npc_dota_hero_lion")), false, "another hero")
+	T.eq(Utils.IsBear(unit("npc_dota_hero_lone_druid_bear")), true, "the bear (script name)")
+	T.eq(Utils.IsBear(unit("npc_dota_lone_druid_bear1")), true, "the bear (engine name)")
+end)
