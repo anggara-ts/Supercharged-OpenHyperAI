@@ -883,9 +883,21 @@ local function BaseAssignment()
 		end
 	end
 	local ancientHit = AncientBeingHit(ancient)
+	-- The enemy heroes' last sightings, for the heroes walking up each lane (DefendLaneRules.RimHeroesOnWay, #294).
+	local enemySeen = {}
+	for _, playerId in ipairs(GetTeamPlayers(GetOpposingTeam())) do
+		if IsHeroAlive(playerId) then
+			local info = GetHeroLastSeenInfo(playerId)
+			local last = info ~= nil and info[1] or nil
+			if last ~= nil and last.location ~= nil then
+				enemySeen[#enemySeen + 1] = { x = last.location.x, y = last.location.y, age = last.time_since_seen }
+			end
+		end
+	end
 	for _, rim in ipairs(rimList) do
 		local radius = rim == baseRim and DefendLaneRules.BASE_RADIUS or 1600
 		rim.heroes = #Fu.GetLastSeenEnemiesNearLoc(rim == baseRim and ancientLoc or rim.loc, radius)
+		rim.heroesOnWay = rim ~= baseRim and DefendLaneRules.RimHeroesOnWay(enemySeen, rim.front, rim.loc) or 0
 		rim.why = DefendLaneRules.RimThreat({
 			heroes = rim.heroes,
 			enemyAtRim = rim.enemyAtRim,
@@ -896,7 +908,11 @@ local function BaseAssignment()
 			waveCreeps = rim.waveCreeps,
 			waveAllied = rim.waveAllied,
 		})
-		rim.need = DefendLaneRules.RimNeed(rim.why, rim.why == "early" and rim.waveCreeps or rim.enemyNear, rim.siege)
+		rim.need = DefendLaneRules.RimNeedWithHeroes(
+			rim.why,
+			DefendLaneRules.RimNeed(rim.why, rim.why == "early" and rim.waveCreeps or rim.enemyNear, rim.siege),
+			rim.heroesOnWay
+		)
 		if rim.why ~= nil then
 			lastThreat[rim.lane] = now
 		end
@@ -921,8 +937,11 @@ local function BaseAssignment()
 		end
 	end
 	local assign, count, keep, held, switchWhy = DefendLaneRules.AssignRims(rimList, bots, previous, heldHero, now)
+	-- Nobody goes alone to a rim 3+ enemy heroes walk to: that bot holds at the T4s (#294, game 122).
+	local loneHold = DefendLaneRules.LoneRimHold(rimList, assign, count)
 	baseAssign.assign, baseAssign.rims, baseAssign.count, baseAssign.keep, baseAssign.heldHero =
 		assign, byLane, count, keep, held
+	baseAssign.loneHold = loneHold
 	if held ~= nil and heldHero ~= nil and held.lane ~= heldHero.lane then
 		pcall(
 			print,
@@ -945,13 +964,21 @@ local function BaseAssignment()
 		end
 		table.sort(who)
 		local assigned = #who > 0 and table.concat(who, ",") or "-"
-		local key = string.format("%s|%d|%s", tostring(rim.why), rim.need, assigned)
+		local lone, heldName = "-", "-"
+		for id, lane in pairs(loneHold) do
+			if lane == rim.lane then
+				lone, heldName = "hold", names[id] or tostring(id)
+			end
+		end
+		local group = (rim.heroesOnWay or 0) >= DefendLaneRules.RIM_GROUP_HEROES
+		local key =
+			string.format("%s|%d|%s|%s|%s", tostring(rim.why), rim.need, assigned, lone .. heldName, tostring(group))
 		if key ~= logKey[rim.lane] then
 			logKey[rim.lane] = key
 			pcall(
 				print,
 				string.format(
-					"[SHy-DEFEND] t=%.0f %s base-assign lane=%s rim=%.0f,%.0f wave=%d atRim=%d ours=%d heroes=%d next=%d nextOurs=%d nextEta=%.0f need=%d assigned=%s why=%s",
+					"[SHy-DEFEND] t=%.0f %s base-assign lane=%s rim=%.0f,%.0f wave=%d atRim=%d ours=%d heroes=%d next=%d nextOurs=%d nextEta=%.0f need=%d assigned=%s why=%s heroesSeen=%d lone=%s held=%s",
 					now,
 					ourTeam == TEAM_DIRE and "dire" or "radiant",
 					tostring(laneNames[rim.lane] or rim.lane),
@@ -966,7 +993,10 @@ local function BaseAssignment()
 					rim.waveEta or -1,
 					rim.need,
 					assigned,
-					tostring(rim.why or "none")
+					tostring(rim.why or "none"),
+					rim.heroesOnWay or 0,
+					lone,
+					heldName
 				)
 			)
 		end
@@ -2295,6 +2325,15 @@ local function BaseAssignDesire(bot, lane, desire, why)
 			if floor > desire then
 				result, reason = floor, "base-assign"
 			end
+		elseif
+			rimLane == "base"
+			and assignment.loneHold ~= nil
+			and assignment.loneHold[bot:GetPlayerID()] ~= nil
+			and not BASE_ASSIGN_NO_RAISE[why or ""]
+			and desire < 0.7
+		then
+			-- Held off a rim 3+ enemy heroes walk to (#294): wait at the T4s for the others, not farm into them.
+			result, reason = 0.7, "lone-hold"
 		end
 	end
 	bot._defendWhy = reason

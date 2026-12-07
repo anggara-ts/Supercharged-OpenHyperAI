@@ -484,6 +484,85 @@ function DefendLaneRules.RimAlive(why, enemyNear, sinceThreat)
 	return (enemyNear or 0) >= 1 and (sinceThreat or math.huge) <= DefendLaneRules.RELEASE_SECONDS
 end
 
+-- Enemy heroes walking up a lane behind their wave (#294, game 122): `rim.heroes` counts only heroes seen in the last
+-- 5s within 1600 of the rim, so a group behind its wave read 0 and one bot was sent alone. Keeper of the Light at the
+-- bot rim (t=923-938: the Radiant five had just taken the bot T2 at ~6300,-400, dead vs 3), Huskar at the top rim
+-- (t=2009-2018: the aegis push walking up the top lane from ~1300,5700), Templar Assassin at the bot rim
+-- (t=2311-2322, the five on the bot lane). A hero counts for a lane rim when its last sighting (GetHeroLastSeenInfo
+-- gives only the latest one, so "seen lately" and "missing, last seen there" are one test) is within
+-- RIM_HEROES_SECONDS and within RIM_PATH_RADIUS of the lane from the rim to its enemy lane front, continued
+-- RIM_BEHIND_FRONT past the front (the heroes walk behind their creeps). Map-scale choices, not game data:
+-- 15s is about the walk from a fallen T2 to the T3 rim (~4000 at ~300 move speed).
+DefendLaneRules.RIM_HEROES_SECONDS = 15
+DefendLaneRules.RIM_PATH_RADIUS = 1600
+DefendLaneRules.RIM_BEHIND_FRONT = 2500
+-- With this many on the way the rim needs everyone, and a bot that would be there alone holds at the T4s instead.
+DefendLaneRules.RIM_GROUP_HEROES = 3
+--   seen   list of { x, y, age } (the enemy heroes' last sightings, alive heroes only)
+--   front  the lane's enemy front ({ x, y }; nil: only the rim itself counts)
+--   rim    the rim spot ({ x, y })
+-- Returns the number of heroes on the way.
+function DefendLaneRules.RimHeroesOnWay(seen, front, rim)
+	local far = rim
+	if front ~= nil then
+		local dx, dy = front.x - rim.x, front.y - rim.y
+		local length = math.sqrt(dx * dx + dy * dy)
+		if length > 0 then
+			local scale = (length + DefendLaneRules.RIM_BEHIND_FRONT) / length
+			far = { x = rim.x + dx * scale, y = rim.y + dy * scale }
+		else
+			far = front
+		end
+	end
+	local n = 0
+	for _, s in ipairs(seen or {}) do
+		if
+			(s.age or math.huge) <= DefendLaneRules.RIM_HEROES_SECONDS
+			and DefendLaneRules.SegmentDistance(rim, far, s) <= DefendLaneRules.RIM_PATH_RADIUS
+		then
+			n = n + 1
+		end
+	end
+	return n
+end
+-- Defenders a lane rim needs with heroes on the way: everyone when RIM_GROUP_HEROES or more come (the rim is threatened
+-- at all), else RimNeed's count.
+function DefendLaneRules.RimNeedWithHeroes(why, need, heroesOnWay)
+	if why ~= nil and (heroesOnWay or 0) >= DefendLaneRules.RIM_GROUP_HEROES then
+		return 5
+	end
+	return need
+end
+-- Nobody goes alone to a lane rim RIM_GROUP_HEROES or more enemy heroes walk to (#294, game 122): a rim that got only
+-- one bot from AssignRims gives it up; that bot holds at the T4s ("base") until more can go. The base rim (the T4s /
+-- the Ancient) is the last stand and keeps whoever it has.
+--   rims    list of { lane, heroesOnWay }
+--   assign  { [bot id] = lane } from AssignRims (changed in place)
+--   count   { [lane] = assigned count } (changed in place)
+-- Returns { [bot id] = the lane it was taken off }.
+function DefendLaneRules.LoneRimHold(rims, assign, count)
+	local held = {}
+	for _, rim in ipairs(rims or {}) do
+		if
+			rim.lane ~= "base"
+			and (rim.heroesOnWay or 0) >= DefendLaneRules.RIM_GROUP_HEROES
+			and (count[rim.lane] or 0) == 1
+		then
+			for id, lane in pairs(assign) do
+				if lane == rim.lane then
+					held[id] = lane
+				end
+			end
+		end
+	end
+	for id in pairs(held) do
+		assign[id] = "base"
+		count[held[id]] = 0
+		count.base = (count.base or 0) + 1
+	end
+	return held
+end
+
 -- T1 / T2 lane defence: after a lane-back (outnumbered at the tower) the bot stays back LANE_BACK_SECONDS, unless the
 -- numbers have been even or better for LANE_EVEN_SECONDS (game 069, 11:12-12:40: Nyx flipped lane-defend / lane-back
 -- 13 times at the Dire mid T1, Io 8). Choices, not game data.
