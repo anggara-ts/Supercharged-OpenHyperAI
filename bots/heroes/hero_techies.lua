@@ -10,6 +10,7 @@ local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
 local Techies = require(GetScriptDirectory() .. "/lib/hero/techies")
 local TazerRules = require(GetScriptDirectory() .. "/lib/systems/techies_tazer_rules")
 local MineRules = require(GetScriptDirectory() .. "/lib/systems/techies_mine_rules")
+local BlastRules = require(GetScriptDirectory() .. "/lib/systems/techies_blast_rules")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -580,7 +581,7 @@ function X.SkillsComplement()
 			end
 		end
 		X.LogTechies(
-			string.format("blast why=%s tazer=%s", blastOffWhy or "?", tostring(tazer)),
+			string.format("blast why=%s tazer=%s%s", blastOffWhy or "?", tostring(tazer), bot._blastNote or ""),
 			planted,
 			blastOffLocation
 		)
@@ -1486,6 +1487,128 @@ function X.LogBlastSkip(target, why)
 		)
 	)
 end
+-- Our heroes near a landing spot, Techies counted (he lands there), and the enemy heroes near it.
+function X.BlastSideCounts(landing)
+	local allies = 1
+	for _, ally in pairs(Fu.GetAlliesNearLoc(landing, 1200) or {}) do
+		if ally ~= bot and Fu.IsValidHero(ally) and not ally:IsIllusion() then
+			allies = allies + 1
+		end
+	end
+	local enemies = 0
+	for _, enemy in pairs(Fu.GetEnemiesNearLoc(landing, 1200) or {}) do
+		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+			enemies = enemies + 1
+		end
+	end
+	return allies, enemies
+end
+-- Blast Off to save an ally (BlastRules.Save): an allied hero under 60% HP or disabled, hit by enemy
+-- heroes, and a landing that stuns 1+ of them (2 when they stand close). Returns the landing or nil.
+-- Sparring game t=2065-2071: Viper rooted at 0.65, hit by Beastmaster and Earthshaker; the blast was
+-- skipped (no kill) and Viper died 2v2.
+function X.ConsiderBlastSave(castRange, radius)
+	for _, ally in pairs(Fu.GetNearbyHeroes(bot, 1600, false, BOT_MODE_NONE) or {}) do
+		if ally ~= bot and Fu.IsValidHero(ally) and not ally:IsIllusion() then
+			local hitters = {}
+			for _, foe in pairs(Fu.GetNearbyHeroes(ally, 900, true, BOT_MODE_NONE) or {}) do
+				if
+					Fu.IsValidHero(foe)
+					and not Fu.IsSuspiciousIllusion(foe)
+					and Fu.CanCastOnNonMagicImmune(foe)
+					and (
+						foe:GetAttackTarget() == ally
+						or Fu.IsChasingTarget(foe, ally)
+						or ally:WasRecentlyDamagedByAnyHero(1.5) and GetUnitToUnitDistance(foe, ally) <= 600
+					)
+				then
+					hitters[#hitters + 1] = foe
+				end
+			end
+			if #hitters >= 1 then
+				-- Two hitters close together: their center; else the nearest one in range.
+				local landing = nil
+				if #hitters >= 2 then
+					local center = Fu.GetCenterOfUnits(hitters)
+					if GetUnitToLocationDistance(bot, center) <= castRange then
+						landing = center
+					end
+				end
+				if landing == nil then
+					local best = nil
+					for _, foe in ipairs(hitters) do
+						if
+							GetUnitToUnitDistance(bot, foe) <= castRange
+							and (best == nil or GetUnitToUnitDistance(bot, foe) < GetUnitToUnitDistance(bot, best))
+						then
+							best = foe
+						end
+					end
+					landing = best ~= nil and best:GetLocation() or nil
+				end
+				if landing ~= nil then
+					local caught = 0
+					for _, foe in ipairs(hitters) do
+						if GetUnitToLocationDistance(foe, landing) <= radius * 0.8 then
+							caught = caught + 1
+						end
+					end
+					local allies, enemies = X.BlastSideCounts(landing)
+					local ok = BlastRules.Save({
+						techiesHp = hpRatio or Fu.GetHP(bot),
+						allyHp = Fu.GetHP(ally),
+						allyDisabled = Fu.IsDisabled(ally) or ally:IsRooted(),
+						hitters = #hitters,
+						caught = caught,
+						allyDist = GetUnitToLocationDistance(ally, landing),
+						allies = allies,
+						enemies = enemies,
+					})
+					if ok then
+						bot._blastNote = string.format(
+							" ally=%s enemiesIn=%d allies=%d enemies=%d",
+							(string.gsub(ally:GetUnitName(), "npc_dota_hero_", "")),
+							caught,
+							allies,
+							enemies
+						)
+						return landing
+					end
+				end
+			end
+		end
+	end
+	return nil
+end
+-- Blast Off onto two enemy heroes without a kill (BlastRules.Initiate2) when our heroes near them,
+-- Techies counted, are at least as many as theirs. Returns the landing or nil.
+function X.ConsiderBlastInitiate2(castRange, radius)
+	local aoe = bot:FindAoELocation(true, true, bot:GetLocation(), castRange, radius, 0, 0)
+	if aoe == nil or aoe.targetloc == nil or (aoe.count or 0) < 2 then
+		return nil
+	end
+	local inRadius = 0
+	for _, enemy in pairs(Fu.GetEnemiesNearLoc(aoe.targetloc, radius * 0.8) or {}) do
+		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) and Fu.CanCastOnNonMagicImmune(enemy) then
+			inRadius = inRadius + 1
+		end
+	end
+	if inRadius < 2 or Fu.IsLocationInChrono(aoe.targetloc) then
+		return nil
+	end
+	local allies, enemies = X.BlastSideCounts(aoe.targetloc)
+	local ok = BlastRules.Initiate2({
+		techiesHp = hpRatio or Fu.GetHP(bot),
+		enemiesIn = inRadius,
+		allies = allies,
+		enemies = enemies,
+	})
+	if not ok then
+		return nil
+	end
+	bot._blastNote = string.format(" ally=- enemiesIn=%d allies=%d enemies=%d", inRadius, allies, enemies)
+	return aoe.targetloc
+end
 function X.ConsiderBlastOff(ignoreMana)
 	local ready = ignoreMana and blastOffAbility:IsTrained() and blastOffAbility:GetCooldownTimeRemaining() <= 0
 		or blastOffAbility:IsFullyCastable()
@@ -1523,6 +1646,17 @@ function X.ConsiderBlastOff(ignoreMana)
 			end
 		end
 	end
+	bot._blastNote = nil
+	-- The real cast range and radius (datafeed: 1000 and 400) for the two no-kill branches: no walk-in.
+	local exactRange = blastOffAbility:GetCastRange()
+	if exactRange == nil or exactRange < 100 then
+		exactRange = 1000
+	end
+	local blastRadius = (radius ~= nil and radius >= 100) and radius or 400
+	local saveAt = X.ConsiderBlastSave(exactRange, blastRadius)
+	if saveAt ~= nil then
+		return BOT_ACTION_DESIRE_HIGH, saveAt, "save"
+	end
 	if Fu.IsInTeamFight(bot, 1200) then
 		local aoeLocation = bot:FindAoELocation(true, true, bot:GetLocation(), castRange, radius, 0, 0)
 		local enemiesInRadius = Fu.GetEnemiesNearLoc(aoeLocation.targetloc, radius * 0.8)
@@ -1542,6 +1676,13 @@ function X.ConsiderBlastOff(ignoreMana)
 				return BOT_ACTION_DESIRE_HIGH, Fu.GetCenterOfUnits(enemiesInRadius), "fight"
 			end
 			X.LogBlastSkip(enemiesInRadius[1], "fight-no-kill")
+		end
+	end
+	-- Two heroes in the radius and our side not outnumbered: blast even without a kill.
+	if not isRetreating then
+		local initiateAt = X.ConsiderBlastInitiate2(exactRange, blastRadius)
+		if initiateAt ~= nil then
+			return BOT_ACTION_DESIRE_HIGH, initiateAt, "initiate-2"
 		end
 	end
 	if
