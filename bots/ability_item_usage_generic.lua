@@ -12813,6 +12813,11 @@ function ItemUsageThink()
 	-- [SHy-CURSE]: right-clicks on enemies under Winter's Curse (log only).
 	pcall(CurseLog.Watch, bot)
 	pcall(Usage.LogHomeWalk)
+	-- Hold-and-poke (#380): the [SHy-POKE] result 2s after a poke (at once when the bot died) and the release of a
+	-- channelled poke when an enemy hero closes in (bots/lib/systems/hold_poke.lua). Every frame, dead or alive.
+	pcall(function()
+		return require(GetScriptDirectory() .. "/lib/systems/hold_poke").Watch(bot)
+	end)
 	-- Valve's watcher mode on trial (#111): [SHy-WATCHER] native-* logs and the stalled-visit rescue. While the bot
 	-- channels in a watcher visit, no item order this frame (it would end the channel).
 	local okWatcher, watcherHold = pcall(require(GetScriptDirectory() .. "/lib/systems/watcher_native").Observe, bot)
@@ -12988,6 +12993,22 @@ function ItemUsageThink()
 	if ShouldThrottleHeavyThink() then
 		_perfDone()
 		return
+	end
+	-- Hold-and-poke (#380): holding behind our tower against a bigger pushing group, a long-range area spell at the
+	-- group from where the bot stands (bots/lib/systems/hold_poke.lua). A poke is this frame's one order: no item or
+	-- hero spell after it.
+	do
+		local okPoke, poked = pcall(function()
+			return require(GetScriptDirectory() .. "/lib/systems/hold_poke").Think(bot)
+		end)
+		if not okPoke and not bot._holdPokeErr then
+			-- Once per bot: a broken hook would silently drop every poke.
+			bot._holdPokeErr = true
+			pcall(print, string.format("[SHy-POKE] t=%.0f %s error=%s", DotaTime(), botName, tostring(poked)))
+		elseif okPoke and poked then
+			_perfDone()
+			return
+		end
 	end
 	if not Fu.IsNoItemIllution(bot) then
 		local tItem = _perfT0 and RealTime() or nil
