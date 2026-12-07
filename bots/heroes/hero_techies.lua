@@ -28,6 +28,9 @@ local sRoleItemsBuyList = {}
 -- breaks their regen for 13 s, and he is in fights most of the time). Datafeed: Soul Ring (id 178) 170 mana for
 -- 170 HP, Arcane Boots (id 180) +150 mana and a 150-mana replenish for allies. tools/item-builds/pins.json keeps
 -- these lists (keep: true), so generate.js does not rewrite them or put Tranquil Boots back.
+-- Second maintainer call (2026-12-07): "replace aether lens with kaya -> yasha and kaya. buy shard before scepter":
+-- Kaya (datafeed item id 259), then Yasha and Kaya (277) built from it, then Aghanim's Shard (609) before the first
+-- Aghanim's Scepter (108); no Aether Lens.
 -- Stratz 7.42, week of 19 Nov 2026: pos 4, 104,791 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
@@ -39,7 +42,9 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_boots",
 	"item_soul_ring",
 	"item_arcane_boots",
-	"item_aether_lens",
+	"item_kaya",
+	"item_yasha_and_kaya",
+	"item_aghanims_shard",
 	"item_ultimate_scepter",
 	"item_octarine_core",
 	"item_travel_boots",
@@ -47,8 +52,6 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_glimmer_cape",
 	"item_wind_waker",
 	"item_meteor_hammer",
-	-- Shard, then Aghanim's Scepter, then Guardian Greaves (user call).
-	"item_aghanims_shard",
 	"item_moon_shard",
 }
 -- Stratz 7.42, week of 19 Nov 2026: pos 5, 81,263 matches (tools/item-builds/generate.js).
@@ -62,14 +65,15 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_boots",
 	"item_soul_ring",
 	"item_arcane_boots",
-	"item_aether_lens",
+	"item_kaya",
+	"item_yasha_and_kaya",
+	"item_aghanims_shard",
 	"item_ultimate_scepter",
 	"item_sheepstick",
 	"item_travel_boots",
 	"item_ultimate_scepter_2",
 	"item_wind_waker",
 	"item_ethereal_blade",
-	"item_aghanims_shard",
 	"item_moon_shard",
 }
 -- Stratz 7.42, week of 19 Nov 2026: pos 3, 2,798 matches (tools/item-builds/generate.js).
@@ -83,7 +87,9 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_boots",
 	"item_soul_ring",
 	"item_arcane_boots",
-	"item_aether_lens",
+	"item_kaya",
+	"item_yasha_and_kaya",
+	"item_aghanims_shard",
 	"item_ultimate_scepter",
 	"item_octarine_core",
 	"item_travel_boots",
@@ -91,7 +97,6 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_force_staff",
 	"item_wind_waker",
 	"item_meteor_hammer",
-	"item_aghanims_shard",
 	"item_moon_shard",
 }
 -- Stratz 7.42, week of 19 Nov 2026: pos 1 has 851 matches, built from pos 2 (11,112) (tools/item-builds/generate.js).
@@ -106,7 +111,9 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_boots",
 	"item_soul_ring",
 	"item_arcane_boots",
-	"item_aether_lens",
+	"item_kaya",
+	"item_yasha_and_kaya",
+	"item_aghanims_shard",
 	"item_ultimate_scepter",
 	"item_sheepstick",
 	"item_travel_boots",
@@ -114,7 +121,6 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_black_king_bar",
 	"item_wind_waker",
 	"item_force_staff",
-	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_travel_boots_2",
 }
@@ -130,7 +136,9 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_boots",
 	"item_soul_ring",
 	"item_arcane_boots",
-	"item_aether_lens",
+	"item_kaya",
+	"item_yasha_and_kaya",
+	"item_aghanims_shard",
 	"item_ultimate_scepter",
 	"item_sheepstick",
 	"item_travel_boots",
@@ -138,7 +146,6 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_black_king_bar",
 	"item_wind_waker",
 	"item_force_staff",
-	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_travel_boots_2",
 }

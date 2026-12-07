@@ -229,3 +229,15 @@ T.test("Techies: Magic Wand, Boots, Soul Ring, then Arcane Boots in every positi
 		T.eq(indexOf(list, "item_tranquil_boots"), nil, "pos " .. slot .. " no Tranquil Boots")
 	end
 end)
+
+-- #376 (maintainer, 2026-12-07): "replace aether lens with kaya -> yasha and kaya. buy shard before scepter".
+T.test("Techies: Kaya then Yasha and Kaya instead of Aether Lens, the Shard before the Scepter", function()
+	for slot = 1, 5 do
+		local list = buyList("hero_techies", slot)
+		local kaya, yk = indexOf(list, "item_kaya"), indexOf(list, "item_yasha_and_kaya")
+		T.ok(kaya ~= nil and yk ~= nil and kaya < yk, "pos " .. slot .. " Kaya, then Yasha and Kaya")
+		local shard, scepter = indexOf(list, "item_aghanims_shard"), indexOf(list, "item_ultimate_scepter")
+		T.ok(shard ~= nil and scepter ~= nil and shard < scepter, "pos " .. slot .. " Shard before the Scepter")
+		T.eq(indexOf(list, "item_aether_lens"), nil, "pos " .. slot .. " no Aether Lens")
+	end
+end)
