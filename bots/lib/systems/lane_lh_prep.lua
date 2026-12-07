@@ -66,25 +66,32 @@ local function addCreeps(list, units, bot, creeps, kind, attackRange, enemyTower
 	end
 end
 
--- From the laning Think, where the old short-range wait spot was (after the last hits, denies, harass and aggro pull,
--- before the wait spot). ctx: { attackRange, damage (the bot's attack damage), enemyCreeps, allyCreeps (lane creeps near
--- the bot), enemyTower (the nearest enemy tower within 1200, may be nil), enemies (enemy heroes near), inExitZone
--- (function), onBot (enemy lane creeps hitting the bot) }. Returns true when it handled the think (moving to the spot
--- or standing on it).
--- Enemy lane creeps that would target the bot at the spot: { x, y, acquire } (not the creep it goes for).
-local function creepThreats(bot, goFor)
-	local threats = {}
+-- Enemy lane creeps near the bot, once per think: { creep, x, y, acquire, target (its attack target now) }.
+local function scanCreeps(bot)
+	local scan = {}
 	for _, creep in ipairs(bot:GetNearbyLaneCreeps(CREEP_SCAN, true) or {}) do
-		if Fu.IsValid(creep) and creep ~= goFor then
-			local target = creep:GetAttackTarget()
-			if target == nil or target == bot or target == goFor or not Fu.IsValid(target) then
-				local loc = creep:GetLocation()
-				threats[#threats + 1] = {
-					x = loc.x,
-					y = loc.y,
-					acquire = LaneTowerRules.AggroAcquire(LastHitRules.CreepKind(creep:GetUnitName())),
-				}
-			end
+		if Fu.IsValid(creep) then
+			local loc = creep:GetLocation()
+			scan[#scan + 1] = {
+				creep = creep,
+				x = loc.x,
+				y = loc.y,
+				acquire = LaneTowerRules.AggroAcquire(LastHitRules.CreepKind(creep:GetUnitName())),
+				target = creep:GetAttackTarget(),
+			}
+		end
+	end
+	return scan
+end
+
+-- Of those, the ones that would target the bot at the spot (not the creep it goes for): no target now, the bot, or
+-- the creep it goes for (when that one dies they take a new target; that they take the nearest unit is unverified).
+local function creepThreats(bot, scan, goFor)
+	local threats = {}
+	for _, entry in ipairs(scan) do
+		local target = entry.target
+		if entry.creep ~= goFor and (target == nil or target == bot or target == goFor or not Fu.IsValid(target)) then
+			threats[#threats + 1] = entry
 		end
 	end
 	return threats
@@ -100,6 +107,11 @@ local function creepsOnBot(bot)
 	return count
 end
 
+-- From the laning Think, where the old short-range wait spot was (after the last hits, denies, harass and aggro pull,
+-- before the wait spot). ctx: { attackRange, damage (the bot's attack damage), enemyCreeps, allyCreeps (lane creeps near
+-- the bot), enemyTower (the nearest enemy tower within 1200, may be nil), enemies (enemy heroes near), inExitZone
+-- (function), onBot (enemy lane creeps hitting the bot) }. Returns true when it handled the think (moving to the spot
+-- or standing on it).
 function X.Think(bot, ctx)
 	local okGate = Rules.Gate(Fu.GetHP(bot), LaneTowerRules.STANDOFF_HP, math.max(ctx.onBot or 0, creepsOnBot(bot)))
 	if not okGate then
@@ -114,19 +126,8 @@ function X.Think(bot, ctx)
 	addCreeps(list, units, bot, ctx.enemyCreeps, "lh", ctx.attackRange, enemyTower, ctx.inExitZone)
 	addCreeps(list, units, bot, ctx.allyCreeps, "deny", ctx.attackRange, enemyTower, ctx.inExitZone)
 	local s = { shortRange = LaneTowerRules.IsShortRange(ctx.attackRange), damage = ctx.damage }
-	local index = Rules.Pick(list, s)
-	-- A pick whose spot is blocked is dropped and the next one tried (a few creeps at most).
-	while index ~= nil and list[index].spotFn() do
-		list[index].blocked = true
-		index = Rules.Pick(list, s)
-	end
-	if index == nil then
-		bot._lhPrepCreep = nil
-		return false
-	end
 	local heroes = {}
 	local nearest = nil
-	local target = units[index]
 	for _, enemyHero in pairs(ctx.enemies or {}) do
 		if Fu.IsValidHero(enemyHero) and enemyHero:CanBeSeen() and not Fu.IsSuspiciousIllusion(enemyHero) then
 			local loc = enemyHero:GetLocation()
@@ -134,12 +135,28 @@ function X.Think(bot, ctx)
 		end
 	end
 	local botLoc = bot:GetLocation()
-	local creeps = creepThreats(bot, target.creep)
-	local edge = { x = target.spot.x, y = target.spot.y }
-	local place = Rules.SafeSpot({ x = botLoc.x, y = botLoc.y }, edge, heroes, creeps)
-	if place == nil then
-		bot._lhPrepCreep = nil
-		return false
+	local botPoint = { x = botLoc.x, y = botLoc.y }
+	-- A pick whose spot is blocked, or has no safe point (enemy heroes or creeps, #386), is dropped and the next one
+	-- tried (a few creeps at most): a deny next to the creep fight must not cancel the step-up to a last hit.
+	local scan = nil
+	local index, target, creeps, edge, place = nil, nil, nil, nil, nil
+	while true do
+		index = Rules.Pick(list, s)
+		if index == nil then
+			bot._lhPrepCreep = nil
+			return false
+		end
+		if not list[index].spotFn() then
+			target = units[index]
+			scan = scan or scanCreeps(bot)
+			creeps = creepThreats(bot, scan, target.creep)
+			edge = { x = target.spot.x, y = target.spot.y }
+			place = Rules.SafeSpot(botPoint, edge, heroes, creeps)
+			if place ~= nil then
+				break
+			end
+		end
+		list[index].blocked = true
 	end
 	local spot = Vector(place.x, place.y, botLoc.z)
 	for _, hero in ipairs(heroes) do

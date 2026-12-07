@@ -141,7 +141,7 @@ local function stepSpot(bot, ourT1)
 		end
 	end
 	if #attackers == 0 then
-		return false
+		return nil, 0
 	end
 	local hazards = {}
 	for _, enemyHero in ipairs(bot:GetNearbyHeroes(HAZARD_RADIUS, true, BOT_MODE_NONE) or {}) do
@@ -349,7 +349,10 @@ function X.Think(bot, ourT1)
 			spot = stepSpot(bot, ourT1)
 		end
 		if spot ~= nil then
-			step.untilTime = now + LaneTowerRules.AGGRO_STEP_TIME
+			step.untilTime = math.min(
+				now + LaneTowerRules.AGGRO_STEP_TIME,
+				(step.startAt or now) + LaneTowerRules.AGGRO_STEP_MAX_TIME
+			)
 			step.spot = Vector(spot.x, spot.y, bot:GetLocation().z)
 			step.to = spot.to
 			step.ext = (step.ext or 0) + 1

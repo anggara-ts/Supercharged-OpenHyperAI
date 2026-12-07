@@ -814,11 +814,13 @@ end
 
 -- Keep stepping while the creeps still hit (#386, sparring game: 6 of Sniper's step ends had attackers=1-3). A step
 -- whose AGGRO_STEP_TIME is up goes on, from a spot worked out again, while a creep's attack target is still the bot, up
--- to AGGRO_STEP_MAX_TIME s in all (then it ends; the gate above lets the next one start at once while he stays idle).
+-- to AGGRO_STEP_MAX_TIME s in all (the API side cuts the last part at that; then it ends, and the gate above lets the
+-- next one start at once while he stays idle). No part shorter than AGGRO_STEP_MIN_PART s is added.
 -- onBot: enemy lane creeps whose attack target is the bot; secs: seconds since this step started.
 LaneTowerRules.AGGRO_STEP_MAX_TIME = 6
+LaneTowerRules.AGGRO_STEP_MIN_PART = 0.5
 function LaneTowerRules.AggroStepExtend(onBot, secs)
-	return (onBot or 0) > 0 and (secs or 0) + LaneTowerRules.AGGRO_STEP_TIME <= LaneTowerRules.AGGRO_STEP_MAX_TIME
+	return (onBot or 0) > 0 and (secs or 0) + LaneTowerRules.AGGRO_STEP_MIN_PART <= LaneTowerRules.AGGRO_STEP_MAX_TIME
 end
 
 -- Hit back (#386, maintainer in the sparring game: Sniper stood "being hit by enemy creeps ... no hitting or kiting"):

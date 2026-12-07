@@ -486,9 +486,10 @@ T.test("lane: no gap while creeps still hit an idle core (#386 sparring game, Sn
 	})
 	T.eq(pass, true, "hit back since the step: no gap")
 	-- The step goes on while a creep still hits him, up to 6 s in all.
-	T.eq(R.AggroStepExtend(1, 2), true, "t=388: 1 creep on him after 2 s")
-	T.eq(R.AggroStepExtend(3, 4), true, "t=400 case: 3 creeps after 4 s")
-	T.eq(R.AggroStepExtend(2, 4.1), false, "past 6 s: ends")
+	T.eq(R.AggroStepExtend(1, 2.03), true, "t=388: 1 creep on him after 2 s")
+	T.eq(R.AggroStepExtend(3, 4.06), true, "3 creeps after 4 s: once more (cut at 6 s)")
+	T.eq(R.AggroStepExtend(2, 5.6), false, "under 0.5 s left: ends")
+	T.eq(R.AggroStepExtend(2, 6.0), false, "6 s: ends")
 	T.eq(R.AggroStepExtend(0, 2), false, "creeps let go: ends")
 end)
 
