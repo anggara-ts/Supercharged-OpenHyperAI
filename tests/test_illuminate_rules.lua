@@ -65,6 +65,15 @@ T.test("illuminate: a wave clear aims where a marching wave will be", function()
 	T.ok(aim ~= nil, "an aim")
 	T.eq(later, 4, "all four covered where they will be")
 	T.eq(score, 8, "and where they are now")
+	-- A wave walking straight at Keeper, predicted past him: aimed at the creeps where they are, never behind him.
+	local coming = {}
+	for i = 0, 3 do
+		local x = 600 + i * 40
+		coming[#coming + 1] = { now = { x = x, y = 0 }, later = { x = x - 1300, y = 0 } }
+	end
+	local comingAim, _, _, comingNow = R.BestWaveAim(coming, origin, 1550, 400)
+	T.ok(comingAim.x > 0, "aimed forward, at the wave")
+	T.eq(comingNow, 4, "all four covered where they are now")
 	-- Standing creeps: now and later are the same point.
 	local still = { { now = { x = 500, y = 0 }, later = { x = 500, y = 0 } } }
 	local _, laterStill = R.BestWaveAim(still, origin, 1550, 400)

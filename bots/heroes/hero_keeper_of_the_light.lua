@@ -759,6 +759,8 @@ function X.HeldIlluminateStep()
 		reason = "not-castable"
 	elseif reason == nil and not held.retreat0 and X.RetreatWanted() then
 		reason = "retreat"
+	elseif reason == nil and kind == "base-defend" and X.EnemyHeroTooClose() then
+		reason = "close"
 	elseif reason == nil and (kind == "engage" or kind == "kill") then
 		local target = held.status[2]
 		if
@@ -803,7 +805,7 @@ function X.HeldIlluminateStep()
 	return step
 end
 -- Ends Keeper's own channel early (the wave goes out with the damage so far): the retreat mode started wanting him
--- out after the cast, or he is low and an enemy hero hits him. Whether a channel cut by an order also sends the wave
+-- out after the cast, he is low and an enemy hero hits him, or an enemy hero walks up to a base-defend channel. Whether a channel cut by an order also sends the wave
 -- is unverified; Illuminate End does send it.
 function X.ChannelAbortWhy()
 	local state = bot._kotlIllum
@@ -816,7 +818,25 @@ function X.ChannelAbortWhy()
 	if Fu.GetHP(bot) < 0.3 and bot:WasRecentlyDamagedByAnyHero(1.0) then
 		return "hurt"
 	end
+	-- A base-defend wave is cast from a retreat too (the retreat rule above can't fire then): it was only safe while
+	-- no enemy hero was within 700 of him.
+	local status = bot.illuminate_status
+	if status ~= nil and status[1] == "base-defend" and X.EnemyHeroTooClose() then
+		return "close"
+	end
 	return nil
+end
+-- A visible real enemy hero within IlluminateRules.BASE_DEFEND_SAFE of Keeper himself (not the spirit's spot).
+function X.EnemyHeroTooClose()
+	if bot:HasModifier("modifier_keeper_of_the_light_spirit_form") then
+		return false
+	end
+	for _, enemyHero in pairs(bot:GetNearbyHeroes(IlluminateRules.BASE_DEFEND_SAFE, true, BOT_MODE_NONE)) do
+		if Fu.IsValidHero(enemyHero) and enemyHero:CanBeSeen() and not Fu.IsSuspiciousIllusion(enemyHero) then
+			return true
+		end
+	end
+	return false
 end
 -- secs, dmg and kills of the channel so far, for the illuminate-end line.
 function X.ChannelNumbers()
@@ -1065,9 +1085,9 @@ function X.NearEnemyTower(location, range)
 	end
 	return false
 end
--- Where a creep will be when a fully charged wave reaches it: max_channel_time (3s) plus the travel at speed 900
--- (datafeed hero 90). IlluminateRules.BestWaveAim scores both this spot and where it is now, so a wave that stops to
--- fight stays in the path too.
+-- Where a creep will be when the wave reaches it: the channel (max_channel_time 3s) plus the travel at speed 900
+-- (datafeed hero 90), at most IlluminateRules.WAVE_PREDICT_SECS ahead (a marching wave meets his creeps or him and
+-- stops). IlluminateRules.BestWaveAim scores both this spot and where it is now.
 function X.CreepWavePoints(creeps, origin)
 	local maxChannel = illuminateAbility:GetSpecialValueFloat("max_channel_time")
 	local speed = math.max(1, illuminateAbility:GetSpecialValueInt("speed"))
@@ -1075,7 +1095,8 @@ function X.CreepWavePoints(creeps, origin)
 	for _, creep in pairs(creeps) do
 		if Fu.IsValid(creep) and Fu.CanBeAttacked(creep) then
 			local now = creep:GetLocation()
-			local delay = maxChannel + GetUnitToLocationDistance(bot, now) / speed
+			local delay =
+				math.min(IlluminateRules.WAVE_PREDICT_SECS, maxChannel + GetUnitToLocationDistance(bot, now) / speed)
 			units[#units + 1] = { now = now, later = creep:GetExtrapolatedLocation(delay), unit = creep }
 		end
 	end
@@ -1092,13 +1113,16 @@ function X.WaveClearAim(minCount)
 	local length = illuminateAbility:GetSpecialValueInt("range")
 	local radius = illuminateAbility:GetSpecialValueInt("radius")
 	local units = X.CreepWavePoints(creeps, origin)
-	local aim, covered = IlluminateRules.BestWaveAim(units, origin, length, radius)
-	if aim == nil or covered < minCount then
+	local aim, covered, _, coveredNow = IlluminateRules.BestWaveAim(units, origin, length, radius)
+	if aim == nil or covered < minCount or coveredNow < minCount then
 		return nil
 	end
 	local inPath = {}
 	for _, unit in ipairs(units) do
-		if IlluminateRules.InWave(unit.later, origin, aim, length, radius) then
+		if
+			IlluminateRules.InWave(unit.now, origin, aim, length, radius)
+			or IlluminateRules.InWave(unit.later, origin, aim, length, radius)
+		then
 			inPath[#inPath + 1] = unit.unit
 		end
 	end
@@ -1162,7 +1186,9 @@ function X.WaveReleaseWhy(status, elapsed, maxChannelTime, currentDamage)
 				end
 			elseif
 				IlluminateRules.InWave(
-					creep:GetExtrapolatedLocation(math.max(0, maxChannelTime - elapsed) + travel),
+					creep:GetExtrapolatedLocation(
+						math.min(IlluminateRules.WAVE_PREDICT_SECS, math.max(0, maxChannelTime - elapsed) + travel)
+					),
 					origin,
 					aim,
 					length,

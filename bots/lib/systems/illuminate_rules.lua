@@ -15,6 +15,9 @@ IlluminateRules.SPIRIT_FIGHT_RANGE = 1600
 -- after the cast.
 IlluminateRules.SPIRIT_WAVE_CREEPS = 4
 IlluminateRules.SPIRIT_WAVE_MANA = 0.4
+-- How far ahead a wave clear predicts a creep: a creep walking 3s (the full channel) covers ~1000, and a wave walking
+-- at Keeper would be predicted behind him; within 1.5s it meets his creeps or him and stops.
+IlluminateRules.WAVE_PREDICT_SECS = 1.5
 -- Hold first, cast a moment later (the Puck / Ringmaster pattern): the outpost hold is read about 3 times a second.
 IlluminateRules.HOLD_WAIT = 0.4
 -- An engage wave charges at least this long before a "leaving" release: a release at ~0s does almost no damage
@@ -80,7 +83,8 @@ end
 -- still). units: list of { now = {x, y}, later = {x, y} }, where later is the creep's predicted spot when the wave
 -- reaches it. Each candidate aim (every point and pair middle, now and later, within length) scores the creeps it
 -- covers now plus those it covers later, so a wave that stops to fight and one that marches on both stay in the path.
--- Returns aim, the creeps covered later (the ones the wave should hit) and the score; nil when nothing is in reach.
+-- A tie goes to the aim covering more creeps now (a wave walking at Keeper must not be aimed behind him).
+-- Returns aim, the creeps covered later, the score and the creeps covered now; nil when nothing is in reach.
 function IlluminateRules.BestWaveAim(units, origin, length, radius)
 	local nowPoints, laterPoints, all = {}, {}, {}
 	for _, unit in ipairs(units) do
@@ -89,18 +93,18 @@ function IlluminateRules.BestWaveAim(units, origin, length, radius)
 		all[#all + 1] = unit.now
 		all[#all + 1] = unit.later
 	end
-	local bestAim, bestLater, bestScore = nil, 0, 0
+	local bestAim, bestLater, bestScore, bestNow = nil, 0, 0, 0
 	for _, aim in ipairs(IlluminateRules.AimCandidates(all)) do
 		local dx, dy = aim.x - origin.x, aim.y - origin.y
 		if dx * dx + dy * dy <= length * length and dx * dx + dy * dy >= 1 then
 			local inNow = IlluminateRules.CountInWave(nowPoints, origin, aim, length, radius)
 			local inLater = IlluminateRules.CountInWave(laterPoints, origin, aim, length, radius)
-			if inNow + inLater > bestScore or inNow + inLater == bestScore and inLater > bestLater then
-				bestAim, bestLater, bestScore = aim, inLater, inNow + inLater
+			if inNow + inLater > bestScore or inNow + inLater == bestScore and inNow > bestNow then
+				bestAim, bestLater, bestScore, bestNow = aim, inLater, inNow + inLater, inNow
 			end
 		end
 	end
-	return bestAim, bestLater, bestScore
+	return bestAim, bestLater, bestScore, bestNow
 end
 
 -- Damage the wave would deal if released now: total_damage scaled by the share of the channel done.
