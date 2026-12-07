@@ -21,6 +21,7 @@ local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/strength_rules")
 local Utils = require(GetScriptDirectory() .. "/lib/systems/utils")
+local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
 local Barracks = Dota.Barracks
 local Tower = Dota.Tower
 
@@ -293,7 +294,12 @@ local function ReadInputs(state, team, bot, now)
 		ultsReadyAll = ultsReadyAll,
 		ultsTotalAll = ultsTotalAll,
 		laning = Fu.IsInLaningPhase(),
-		baseThreat = baseHeroes >= 1 or Utils.BaseUnderCreeps(bot),
+		-- Creeps alone don't end a running window while our Ancient is healthy (game 104 fix 5: `strength-end why=base`
+		-- at 37:34 with our Ancient at 1.00; PushRules.BaseCreepsEnd).
+		baseThreat = baseHeroes >= 1 or Utils.BaseUnderCreeps(bot) and PushRules.BaseCreepsEnd({
+			running = state.active == true,
+			ancientHp = ourAncient ~= nil and ourAncient:GetHealth() / math.max(1, ourAncient:GetMaxHealth()) or 0,
+		}),
 		defendPing = DefendPinged(),
 		defendDesire = defendDesire,
 		aliveUs = AliveCount(team),
@@ -342,10 +348,14 @@ local function TargetName(target)
 end
 local function EndWindow(state, team, now, why, i)
 	state.active = false
+	-- A window ended for the Aegis keeps its lane and target for the Aegis window after it (StrengthPush.LaneHint).
+	if why == "roshan-first" then
+		state.roshanLane, state.roshanTarget, state.roshanEndAt = state.lane, state.target, now
+	end
 	state.cooldownUntil = now + Rules.Cooldown(why, state.kind)
 	print(
 		string.format(
-			"[SHy-PUSH] t=%.0f %s strength-end why=%s kind=%s lane=%s target=%s targetHp=%.2f held=%.0f gathered=%s front=%d/%d alive=%d/%d",
+			"[SHy-PUSH] t=%.0f %s strength-end why=%s kind=%s lane=%s target=%s targetHp=%.2f held=%.0f gathered=%s front=%d/%d alive=%d/%d hgGo=%s",
 			now,
 			TeamName(team),
 			why,
@@ -358,7 +368,8 @@ local function EndWindow(state, team, now, why, i)
 			i.alliesAtFront or 0,
 			i.enemiesAtFront or 0,
 			i.aliveUs or 0,
-			i.aliveThem or 0
+			i.aliveThem or 0,
+			state.hgGoAt ~= nil and string.format("%.0f", now - state.hgGoAt) or "-"
 		)
 	)
 end
@@ -455,6 +466,11 @@ local function TickTeam(bot)
 		return state
 	end
 	local i = ReadInputs(state, team, bot, now)
+	-- The team's lead for other systems' logs (state.lead = { nwPct, lvlLead, at }; #303, game 120: the defend
+	-- lane-initiate line prints it as nwLead= / lvlLead=). Read only, no decision uses it yet.
+	local _, _, _, leadNwPct, leadLvl = Rules.Lead(i)
+	state.lead = state.lead or {}
+	state.lead.nwPct, state.lead.lvlLead, state.lead.at = leadNwPct, leadLvl, now
 	if state.active then
 		i.factor = Rules.DEFAULTS.endFactor
 		i.targetAlive = Alive(state.target)
@@ -523,6 +539,10 @@ local function TickTeam(bot)
 	state.startedAt = now
 	state.aliveAtStart = i.aliveUs
 	state.arrivedAt = nil
+	-- A target at or inside their base (tier 3, or tier 4: barracks, T4, Ancient): the hold clock waits for the
+	-- high-ground go (StrengthRules.EndWhy, StrengthPush.NoteHgGo; StrengthRules.HighGroundTier, game 105 fix A.3).
+	state.highGround = Rules.HighGroundTier(pick.tier)
+	state.hgGoAt = nil
 	state.lastTargetHp = pick.hp
 	state.roshanFirstAt = nil
 	print(
@@ -689,11 +709,61 @@ function StrengthPush.RoshanDesire(bot, desire)
 	return boost
 end
 
+-- The high-ground go on the window's lane (game 104 fix 6: from 29:45 to 30:31 the five waited at the lane front,
+-- `lock-capped ... five=ahead`, hgMode=go came at 30:29 and `strength-end why=timeout` at 30:31, 46s after the
+-- arrival). Called by bots/lib/systems/push.lua when a bot's push on a lane near their fountain may go up (hgMode go,
+-- or no enemy alive). The first one after the start starts a high-ground target's hold clock (StrengthRules.EndWhy).
+-- Line (once per window): [SHy-PUSH] strength-hg-go lane= target= after= arrivedAgo=.
+function StrengthPush.NoteHgGo(team, lane, now)
+	local state = states[team]
+	if state == nil or not state.active or state.lane ~= lane or state.hgGoAt ~= nil then
+		return
+	end
+	state.hgGoAt = now
+	print(
+		string.format(
+			"[SHy-PUSH] t=%.0f %s strength-hg-go lane=%s target=%s after=%.0f arrivedAgo=%s",
+			now,
+			TeamName(team),
+			tostring(lane),
+			state.targetName or "-",
+			now - (state.startedAt or now),
+			state.arrivedAt ~= nil and string.format("%.0f", now - state.arrivedAt) or "-"
+		)
+	)
+end
+
 -- For tests: the team tick.
 StrengthPush._Tick = TickTeam
 -- For tests and other systems: the team's window (active, lane, targetName, startedAt).
 function StrengthPush.State(team)
 	return TeamState(team or GetTeam())
+end
+
+-- The lane and target an advantage window should take from the strength push (#12, game 101 t=1633-1680: the strength
+-- push on lane 2 / badguys_tower4 ended `why=roshan-first`; after the Aegis the strength push went back to lane 2, but
+-- the Aegis window picked lane 1 / badguys_tower2_top from where the bots stood, and the team split). A running window:
+-- its lane and target ("strength"). For an Aegis window (aegisWindow): the lane and target of a window that ended for
+-- the Aegis less than ROSH_HINT_SECONDS ago, while that target stands ("aegis-strength"). Returns lane, target, why, or
+-- nil.
+StrengthPush.ROSH_HINT_SECONDS = 180
+function StrengthPush.LaneHint(team, aegisWindow)
+	local state = states[team or GetTeam()]
+	if state == nil then
+		return nil
+	end
+	if state.active and state.lane ~= nil and Alive(state.target) then
+		return state.lane, state.target, "strength"
+	end
+	if
+		aegisWindow
+		and state.roshanLane ~= nil
+		and DotaTime() - (state.roshanEndAt or -999) <= StrengthPush.ROSH_HINT_SECONDS
+		and Alive(state.roshanTarget)
+	then
+		return state.roshanLane, state.roshanTarget, "aegis-strength"
+	end
+	return nil
 end
 
 return StrengthPush

@@ -36,6 +36,7 @@ local Lines = {
 		["busy-roshan"] = "Going Roshan",
 		["busy-push"] = "Pushing {lane}",
 		["busy-defend"] = "Defending {lane}",
+		["too-weak-roshan"] = "Too weak for Roshan",
 	},
 	zh = {
 		which_lane = "{name}，哪一路？{cmd} top / mid / bot",
@@ -64,6 +65,7 @@ local Lines = {
 		["busy-roshan"] = "去打肉山",
 		["busy-push"] = "去推{lane}",
 		["busy-defend"] = "去守{lane}",
+		["too-weak-roshan"] = "我们打不过肉山",
 	},
 	ru = {
 		which_lane = "{name}, какая линия? {cmd} top / mid / bot",
@@ -92,6 +94,7 @@ local Lines = {
 		["busy-roshan"] = "Иду на Рошана",
 		["busy-push"] = "Пушу {lane}",
 		["busy-defend"] = "Защищаю {lane}",
+		["too-weak-roshan"] = "Слишком слабы для Рошана",
 	},
 	ja = {
 		which_lane = "{name}、どのレーン？ {cmd} top / mid / bot",
@@ -120,6 +123,7 @@ local Lines = {
 		["busy-roshan"] = "ロシャンに行く",
 		["busy-push"] = "{lane}をプッシュ",
 		["busy-defend"] = "{lane}を防衛",
+		["too-weak-roshan"] = "ロシャンにはまだ弱い",
 	},
 	id = {
 		which_lane = "{name}, jalur mana? {cmd} top / mid / bot",

@@ -1713,7 +1713,19 @@ function Defend.GetDefendDesireHelper(bot, lane)
 	local defendLocation = isAliveBuilding(building) and building:GetLocation()
 		or GetLaneFrontLocation(ourTeam, lane, 0)
 	local enemiesNearDefendLoc = Fu.GetLastSeenEnemiesNearLoc(defendLocation, 2500)
-	local alliesNearDefendLoc = Fu.GetAlliesNearLoc(defendLocation, 2500)
+	local rawAlliesNearDefendLoc = Fu.GetAlliesNearLoc(defendLocation, 2500)
+	-- A human who is not within PRESENT_RADIUS of the tower is not a defender here (#303): the bots must not count on them.
+	local alliesNearDefendLoc = Fu.TeamGroup.PresentList(rawAlliesNearDefendLoc, defendLocation)
+	if #alliesNearDefendLoc ~= #rawAlliesNearDefendLoc then
+		Fu.TeamGroup.Log(bot, "count", "far-human", {
+			{ "lane", tostring(laneNames[lane]) },
+			{ "tier", tier },
+			{ "raw_allies", #rawAlliesNearDefendLoc },
+			{ "present_allies", #alliesNearDefendLoc },
+			{ "humans_far", #rawAlliesNearDefendLoc - #alliesNearDefendLoc },
+			{ "why", "far-human" },
+		})
+	end
 	local alliesComing = #alliesNearDefendLoc + #Fu.Utils.GetAllyIdsInTpToLocation(defendLocation, 2500)
 	local position = Fu.GetPosition(bot)
 	local distanceToDefendLoc = GetUnitToLocationDistance(bot, defendLocation)
@@ -1758,7 +1770,13 @@ function Defend.GetDefendDesireHelper(bot, lane)
 				local i = 1
 				while i <= #GetTeamPlayers(ourTeam) do
 					local member = GetTeamMember(i)
-					if member ~= nil and member:IsAlive() and member ~= bot and not member:IsIllusion() then
+					if
+						member ~= nil
+						and member:IsAlive()
+						and member ~= bot
+						and member:IsBot()
+						and not member:IsIllusion()
+					then
 						local distance = GetUnitToLocationDistance(member, defendLocation)
 						if distance > 2500 and distance < distanceToDefendLoc - 500 then
 							closerAllies = closerAllies + 1
@@ -1899,6 +1917,7 @@ end
 local CustomLoader = require(GetScriptDirectory() .. "/lib/systems/custom_loader")
 local FarmDefend = require(GetScriptDirectory() .. "/lib/systems/farm_defend")
 local HumanOrders = require(GetScriptDirectory() .. "/lib/systems/human_orders")
+local DangerMap = require(GetScriptDirectory() .. "/lib/systems/danger_map")
 CustomLoader.ThinkLess = CustomLoader.Enable and CustomLoader.ThinkLess or 1
 local defendRadius = 1600
 maxDefendDesire = 0.6
@@ -2507,6 +2526,26 @@ local function CreepScore(creep)
 end
 -- A lone TP into 3+ enemy heroes waits until 2 allies are there or teleporting there (game 037: Kez, Meepo, Night Stalker
 -- and Hoodwink TP'd into the bottom siege one after another). Holds the TP rule through bot._noTpUntil.
+-- Live game 122 (14:51-15:22): four Dire bots held for each other (`defend-tp hold ... allies=0` each) and walked 7400 to
+-- the bottom T2, which fell. So a held bot that could TP now notes itself in tpGroupNotes (the team's script state,
+-- keyed by team as well), and bots noted for the same spot count as coming: with 2 others (there, teleporting or noted,
+-- each player once; DefendLaneRules.DefendTpGroup) they all go in the same think window. A released bot keeps noting
+-- until it TPs, so the others don't drop back to a hold. bot._defendTpGroupUntil / _defendTpGroupSpot let the TP rule's
+-- own lone-into check (ability_item_usage_generic.lua TpHoldReason) pass for that spot.
+-- [SHy-TP] defend-tp hold ... noted= (every 5s while held), defend-tp group n= (on each release).
+local tpGroupNotes = {}
+local function DefendTpCanGo(bot, lane, now)
+	if bot:IsChanneling() or bot:IsUsingAbility() or bot:HasModifier("modifier_teleporting") then
+		return false
+	end
+	-- The TP rule refuses a second defend TP to the same lane within 20s (DefendLaneRules.DefendTpBlock "recent").
+	if DefendLaneRules.DefendTpBlock(now, bot._defendTpLane, bot._defendTpAt, lane, false, 0, 0) ~= nil then
+		return false
+	end
+	return Fu.CanCastAbility(Fu.Utils.GetItemFromFullInventory(bot, "item_tpscroll"))
+		or Fu.CanCastAbility(Fu.GetItem2(bot, "item_travel_boots"))
+		or Fu.CanCastAbility(Fu.GetItem2(bot, "item_travel_boots_2"))
+end
 local function DefendTpHold(bot, lane, spot)
 	if spot == nil or GetUnitToLocationDistance(bot, spot) <= 4000 then
 		return
@@ -2515,29 +2554,69 @@ local function DefendTpHold(bot, lane, spot)
 	if enemiesThere < 3 then
 		return
 	end
-	local alliesThere = #Fu.Utils.GetAllyIdsInTpToLocation(spot, 2500)
+	local now = DotaTime()
+	local selfId = bot:GetPlayerID()
+	local team = GetTeam()
+	tpGroupNotes[team] = tpGroupNotes[team] or {}
+	local notes = tpGroupNotes[team]
+	-- No note when it can't TP now; an old note runs out after TP_GROUP_WINDOW (not cleared here: the Spirit Bear shares
+	-- Lone Druid's player ID).
+	if DefendTpCanGo(bot, lane, now) then
+		notes[selfId] = { x = spot.x, y = spot.y, at = now }
+	end
+	local thereIds = {}
 	for _, ally in ipairs(Fu.GetAlliesNearLoc(spot, 2000)) do
-		if ally ~= bot then
-			alliesThere = alliesThere + 1
+		if ally ~= bot and not ally:IsIllusion() then
+			thereIds[#thereIds + 1] = ally:GetPlayerID()
 		end
 	end
-	if alliesThere >= 2 then
+	local release, why, others, noted =
+		DefendLaneRules.DefendTpGroup(notes, selfId, spot, now, thereIds, Fu.Utils.GetAllyIdsInTpToLocation(spot, 2500))
+	if release then
+		-- Lift this rule's own hold from the last think at once (a hero script's longer hold stays).
+		if bot._defendTpHoldUntil ~= nil and bot._noTpUntil == bot._defendTpHoldUntil then
+			bot._noTpUntil = now
+		end
+		bot._defendTpHoldUntil = nil
+		if why == "group" then
+			local wasHeld = (bot._defendTpGroupUntil or -999) < now
+			bot._defendTpGroupUntil, bot._defendTpGroupSpot = now + 1, spot
+			if wasHeld or now >= (bot._defendTpGroupLogAt or -999) then
+				bot._defendTpGroupLogAt = now + 5
+				pcall(
+					print,
+					string.format(
+						"[SHy-TP] t=%.0f %s defend-tp group n=%d lane=%s enemies=%d noted=%d to=%.0f,%.0f",
+						now,
+						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+						others + 1,
+						tostring(laneNames[lane]),
+						enemiesThere,
+						noted,
+						spot.x,
+						spot.y
+					)
+				)
+			end
+		end
 		return
 	end
-	bot._noTpUntil = math.max(bot._noTpUntil or -999, DotaTime() + 1)
-	if DotaTime() >= (bot._defendTpHoldLogAt or -999) then
-		bot._defendTpHoldLogAt = DotaTime() + 5
+	bot._noTpUntil = math.max(bot._noTpUntil or -999, now + 1)
+	bot._defendTpHoldUntil = now + 1
+	if now >= (bot._defendTpHoldLogAt or -999) then
+		bot._defendTpHoldLogAt = now + 5
 		pcall(
 			print,
 			string.format(
-				"[SHy-TP] t=%.0f %s defend-tp hold lane=%s enemies=%d allies=%d to=%.0f,%.0f",
-				DotaTime(),
+				"[SHy-TP] t=%.0f %s defend-tp hold lane=%s enemies=%d allies=%d to=%.0f,%.0f noted=%d",
+				now,
 				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 				tostring(laneNames[lane]),
 				enemiesThere,
-				alliesThere,
+				others - noted,
 				spot.x,
-				spot.y
+				spot.y,
+				noted
 			)
 		)
 	end
@@ -2563,6 +2642,158 @@ local function NearestAttackableHero(location, radius, bot)
 		end
 	end
 	return best, bestDist
+end
+-- The walk to a point behind a T1 / T2 with enemy heroes at it (#303, live game 56070de: Sniper and Dark Willow at
+-- 19:5x, the Dire five at 25:2x-27:0x walked in on the enemy side of the tower and died one at a time): straight when
+-- the walk passes no enemy hero (TeamGroup.WalkRoute), else round the group through a waypoint on our side, else keep
+-- off the group. Asked once a second per bot. Logs [SHy-DEFEND] lane-defend route=direct|behind|stand-off when the
+-- route changes (a walk after 10s without one starts afresh).
+local function LaneRouteTo(bot, lane, to, enemies)
+	local TeamGroup = Fu.TeamGroup
+	local now = DotaTime()
+	local route = bot._laneDefendRoute
+	if route ~= nil and now - route.at < 1 and getLocationToLocationDistance(route.to, to) <= 300 then
+		return route.wp or to
+	end
+	local positions, cx, cy = {}, 0, 0
+	for _, enemy in ipairs(enemies) do
+		if Fu.IsValidHero(enemy) then
+			local loc = enemy:GetLocation()
+			positions[#positions + 1] = loc
+			cx, cy = cx + loc.x, cy + loc.y
+		end
+	end
+	local via, waypoint, blockedBy, angle = "direct", nil, 0, nil
+	if #positions > 0 then
+		local center = { x = cx / #positions, y = cy / #positions }
+		via, waypoint, blockedBy, angle =
+			TeamGroup.WalkRoute(bot:GetLocation(), to, positions, center, Fu.GetTeamFountain())
+	end
+	if route == nil or now - route.at > 10 then
+		route = { lastVia = nil }
+	end
+	route.at, route.to = now, to
+	route.wp = waypoint ~= nil and Vector(waypoint.x, waypoint.y, to.z) or nil
+	if via ~= route.lastVia then
+		route.lastVia = via
+		pcall(
+			print,
+			TeamGroup.Format(now, (string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")), "defend", {
+				{ "route", via },
+				{ "lane", tostring(laneNames[lane]) },
+				{ "blocked_by", blockedBy },
+				{ "angle", angle or -1 },
+				{ "dist", GetUnitToLocationDistance(bot, to) },
+				{ "enemies", #positions },
+			})
+		)
+	end
+	bot._laneDefendRoute = route
+	return route.wp or to
+end
+-- A grouped push at a T1 / T2 and not enough of us grouped to follow up (#303): hold behind the tower, never walk in.
+-- A bot that is pressed steps straight away from the nearest hero. Otherwise it waits at the hold point (HoldBehind:
+-- 1500 back against 4+ heroes with too few of us, else 700; reached through LaneRouteTo) and its own spell rules cast
+-- from there; it right-clicks the nearest enemy only while it stands behind the tower at its hold point with that enemy
+-- already in attack range (TeamGroup.ChipAct), and walks back to the hold point otherwise (live game 56070de, 19:59:
+-- Sniper came in on the enemy side of the mid T2, 1414 from the tower and 1941 from the hold point, right-clicked
+-- Keeper of the Light there and died to five heroes). Logs lane-hold / lane-chip act=attack|hold|back|cast
+-- pos=behind|front.
+local function LaneGroupHold(bot, lane, building, enemies, allies, group, info)
+	local TeamGroup = Fu.TeamGroup
+	local offset = StableOffset(bot)
+	local botLocation = bot:GetLocation()
+	local holdBehind = TeamGroup.HoldBehind(group.why)
+	local holdPoint = Fu.AdjustLocationWithOffsetTowardsFountain(building:GetLocation(), holdBehind)
+	local holdSpot = vectorAdd(holdPoint, offset)
+	local towerToFountain = GetUnitToLocationDistance(building, Fu.GetTeamFountain())
+	local behind = TeamGroup.IsBehind(bot:DistanceFromFountain(), towerToFountain)
+	local pos = behind and "behind" or "front"
+	info.spotLoc = holdPoint
+	-- Read by TeamGroup.LogChipCast while the bot casts; one table per bot, updated in place.
+	local chipState = bot._laneChipState or {}
+	chipState.untilTime, chipState.lane, chipState.pos = DotaTime() + 1, laneNames[lane], pos
+	bot._laneChipState = chipState
+	local _, humansNear, humansFar = TeamGroup.PresentAllies(building:GetLocation(), defendRadius)
+	local fields = {
+		{ "lane", tostring(laneNames[lane]) },
+		{ "tier", info.tier or 0 },
+		{ "enemies", group.enemies or #enemies },
+		{ "present", #allies },
+		{ "grouped", group.grouped },
+		{ "need", group.need },
+		{ "humans_near", humansNear },
+		{ "humans_far", humansFar },
+		{ "tower_hp", group.towerHp or -1 },
+		{ "hold_behind", holdBehind },
+		{ "pos", pos },
+		{ "why", group.why },
+	}
+	-- The fog count when it raised the enemies (seen = the heroes in sight), and the big-push floor when it alone made
+	-- this a hold (#303, games 114-115).
+	if group.fog ~= nil then
+		fields[#fields + 1] = { "fog", group.fog }
+		fields[#fields + 1] = { "seen", #enemies }
+		fields[#fields + 1] = { "src", "fog" }
+	end
+	if group.floor ~= nil then
+		fields[#fields + 1] = { "floor", group.floor }
+	end
+	-- The throttle key: a change of floor or fog prints at once (a far-hold followed by a floored far-hold would not).
+	local logWhy = group.why .. "|" .. tostring(group.floor) .. "|" .. tostring(group.fog)
+	local nearest, nearestDist = NearestAttackableHero(botLocation, defendRadius, bot)
+	if nearest ~= nil and TeamGroup.IsPressed(nearestDist) then
+		fields[#fields + 1] = { "pressed_by", (string.gsub(nearest:GetUnitName() or "?", "^npc_dota_hero_", "")) }
+		TeamGroup.Log(bot, "hold", "pressed", fields)
+		-- Straight away from that hero (from the front of the tower, "toward the fountain" walked into the group).
+		local away = nearestDist >= 1
+				and Fu.GetXUnitsTowardsLocation2(nearest:GetLocation(), botLocation, nearestDist + 500)
+			or Fu.AdjustLocationWithOffsetTowardsFountain(botLocation, 500)
+		return DefendStep(bot, lane, "lane-back", "pressed", "move", away, info)
+	end
+	local entries = {}
+	for _, enemy in ipairs(enemies) do
+		if Fu.IsValidHero(enemy) and Fu.CanBeAttacked(enemy) then
+			entries[#entries + 1] = { unit = enemy, dist = GetUnitToUnitDistance(bot, enemy) }
+		end
+	end
+	local attackRange = bot:GetAttackRange()
+	local reach = TeamGroup.ChipReach(attackRange)
+	local chip = TeamGroup.ChipTarget(entries, reach)
+	if chip ~= nil then
+		local toHold = GetUnitToLocationDistance(bot, holdSpot)
+		local act, actWhy = TeamGroup.ChipAct({
+			behind = behind,
+			toHold = toHold,
+			targetDist = chip.dist,
+			attackRange = attackRange,
+		})
+		TeamGroup.Log(bot, "chip", actWhy .. "|" .. logWhy, {
+			{ "act", act },
+			{ "lane", tostring(laneNames[lane]) },
+			{ "target", (string.gsub(chip.unit:GetUnitName() or "?", "^npc_dota_hero_", "")) },
+			{ "dist", chip.dist },
+			{ "range", attackRange },
+			{ "reach", reach },
+			{ "pos", pos },
+			{ "to_hold", toHold },
+			{ "hold_behind", holdBehind },
+			{ "enemies", group.enemies or #enemies },
+			{ "present", #allies },
+			{ "grouped", group.grouped },
+			{ "need", group.need },
+			{ "why", actWhy },
+			{ "fog", group.fog or "-" },
+			{ "floor", group.floor or "-" },
+		}, "chip:" .. act)
+		if act == "attack" then
+			bot:SetTarget(chip.unit)
+			return DefendStep(bot, lane, "lane-chip", group.why, "attack", chip.unit, info)
+		end
+	else
+		TeamGroup.Log(bot, "hold", logWhy, fields)
+	end
+	return DefendStep(bot, lane, "lane-hold", group.why, "move", LaneRouteTo(bot, lane, holdSpot, enemies), info)
 end
 -- The group-up walk around a siege (#294, game 099 35:46: Keeper of the Light walked up the top lane behind the five
 -- heroes sieging our T3 and died 5s later). The siege heroes (seen or last seen within 10s, near the siege) block a
@@ -2652,18 +2883,166 @@ local function GroupUpWalk(bot, point)
 	end
 	return point
 end
+-- Enemies seen in the last maxUnseen seconds that could reach a point soon (the danger map's radius and look-ahead),
+-- for the fog guard (#303, games 114-115). 0 before the team's first danger snapshot.
+local function LaneFogCount(location, maxUnseen)
+	local snap = DangerMap.Snapshot()
+	if snap == nil or snap.enemies == nil or location == nil then
+		return 0
+	end
+	local Rules = DangerMap.Rules
+	return Rules.Danger(snap.enemies, location.x, location.y, Rules.RADIUS, Rules.HORIZON, maxUnseen)
+end
+-- The fog guard's creep step (#303, games 114-115: game 114 t=1513 Spirit Breaker walked alone to the wave in front of
+-- the mid T2, four heroes came out of the fog at t=1516). Clears the wave only from behind the tower: a bot in front of
+-- it, or beside it and far, walks to the hold point first; then it hits only the creeps at most FOG_CREEP_FRONT in
+-- front of the tower and otherwise waits at the hold point. Logs [SHy-DEFEND] lane-fog act=back|clear|hold.
+local function LaneFogCreeps(bot, lane, building, fog, info)
+	local TeamGroup = Fu.TeamGroup
+	local defendLocation = building:GetLocation()
+	local towerToFountain = GetUnitToLocationDistance(building, Fu.GetTeamFountain())
+	local botToFountain = bot:DistanceFromFountain()
+	local holdSpot =
+		vectorAdd(Fu.AdjustLocationWithOffsetTowardsFountain(defendLocation, TeamGroup.HOLD_BEHIND), StableOffset(bot))
+	local fountain = Fu.GetTeamFountain()
+	local away = TeamGroup.IsInFront(botToFountain, towerToFountain)
+		or (
+			not TeamGroup.IsBehind(botToFountain, towerToFountain)
+			and GetUnitToLocationDistance(bot, defendLocation) > TeamGroup.HOLD_BEHIND + 400
+		)
+	local best, bestScore, nearest, nearestDist, front = nil, -1, nil, math.huge, 0
+	if not away then
+		for _, entry in ipairs(EnemyCreepLanes()) do
+			local creep = entry.unit
+			if
+				Fu.IsValid(creep)
+				and GetUnitToLocationDistance(creep, defendLocation) <= DefendLaneRules.TOWER_RADIUS
+				and Fu.CanBeAttacked(creep)
+			then
+				if TeamGroup.FogCreepOk(GetUnitToLocationDistance(creep, fountain), towerToFountain) then
+					local d = GetUnitToUnitDistance(bot, creep)
+					if d <= 900 then
+						local score = CreepScore(creep)
+						if score > bestScore then
+							best, bestScore = creep, score
+						end
+					end
+					if d < nearestDist then
+						nearest, nearestDist = creep, d
+					end
+				else
+					front = front + 1
+				end
+			end
+		end
+	end
+	local target = best or nearest
+	local act = away and "back" or (target ~= nil and "clear" or "hold")
+	TeamGroup.Log(bot, "fog", act, {
+		{ "act", act },
+		{ "lane", tostring(laneNames[lane]) },
+		{ "tier", info.tier or 0 },
+		{ "fog", fog },
+		{ "present", info.allies or 0 },
+		{ "pos", TeamGroup.IsBehind(botToFountain, towerToFountain) and "behind" or "front" },
+		{ "creeps_front", front },
+		{ "to_hold", GetUnitToLocationDistance(bot, holdSpot) },
+	})
+	info.spotLoc = holdSpot
+	if target ~= nil then
+		return DefendStep(bot, lane, "lane-fog", "fog-" .. act, "attack", target, info)
+	end
+	return DefendStep(bot, lane, "lane-fog", "fog-" .. act, "move", LaneRouteTo(bot, lane, holdSpot, {}), info)
+end
 -- T1 / T2 still standing: hold the building, take on heroes there when we can, clear its creeps.
 local function LaneDefendThink(bot, lane, building, info)
 	local defendLocation = building:GetLocation()
 	local offset = StableOffset(bot)
 	local enemies = Fu.GetEnemiesNearLoc(defendLocation, defendRadius)
-	local allies = Fu.GetAlliesNearLoc(defendLocation, defendRadius)
+	local allies = Fu.TeamGroup.PresentList(Fu.GetAlliesNearLoc(defendLocation, defendRadius), defendLocation)
 	info.heroes, info.allies, info.spotLoc = #enemies, #allies, defendLocation
+	-- A lone bot (no other of ours at the tower, none grouped with it) and its fog count (#303, games 114-115).
+	local othersPresent = 0
+	for _, ally in ipairs(allies) do
+		if ally ~= bot then
+			othersPresent = othersPresent + 1
+		end
+	end
+	local grouped = Fu.TeamGroup.PresentAllies(bot:GetLocation(), Fu.TeamGroup.FOLLOW_RADIUS)
+	local lone = Fu.TeamGroup.Lone(othersPresent, grouped)
 	if #enemies >= 1 then
 		local ancient = GetAncient(ourTeam)
 		local ancientLow = ancient ~= nil and ancient:IsAlive() and Fu.GetHP(ancient) < 0.5
 		local now = DotaTime()
-		local even = #allies >= #enemies or ancientLow or Fu.WeAreStronger(bot, 2500)
+		-- The enemies at the tower: the heroes in sight, or those seen there in the last FOG_COUNT_SEEN seconds when
+		-- more, for every bot, not only a lone one (#303, game 122 t=1897).
+		local fog = LaneFogCount(defendLocation, Fu.TeamGroup.FOG_COUNT_SEEN)
+		local laneEnemies = Fu.TeamGroup.LaneEnemies(#enemies, fog)
+		-- What made "stronger" true, for the lane-initiate line (game 120). A power read that counted no enemy hero
+		-- while enemies are at the tower does not count (power=blind, game 122).
+		local even, strongerSrc, powerTag = Fu.TeamGroup.LaneStronger({
+			present = #allies,
+			enemies = laneEnemies,
+			ancientLow = ancientLow,
+			power = Fu.WeAreStronger(bot, 2500),
+			read = bot._weAreStrongerRead,
+		})
+		-- A grouped push (3+ heroes) at the tower: gather first, go in only with allies grouped that can follow up (#303).
+		local group = nil
+		do
+			local towerHp = Fu.GetHP(building)
+			local action, why, need, floor = Fu.TeamGroup.LaneDecision({
+				enemies = laneEnemies,
+				present = #allies,
+				grouped = grouped,
+				towerHp = towerHp,
+				stronger = even,
+				committed = now < (bot._teamGroupCommitUntil or -999),
+				order = bot._defendWhy == "order",
+			})
+			if action ~= nil then
+				group = {
+					action = action,
+					why = why,
+					need = need,
+					grouped = grouped,
+					towerHp = towerHp,
+					enemies = laneEnemies,
+					fog = laneEnemies > #enemies and laneEnemies or nil,
+					floor = floor,
+				}
+			end
+		end
+		if group ~= nil and group.action == "hold" then
+			bot._teamGroupCommitUntil = nil
+			bot._laneEvenSince = nil
+			return LaneGroupHold(bot, lane, building, enemies, allies, group, info)
+		end
+		if group ~= nil then
+			even = true
+			bot._laneBackUntil = nil
+			bot._teamGroupCommitUntil = now + Fu.TeamGroup.COMMIT_SECONDS
+			-- What made the read (game 120): the source of "stronger", the Fu.WeAreStronger raws (cached 0.5s) and the
+			-- team's lead.
+			Fu.TeamGroup.Log(
+				bot,
+				"initiate",
+				group.why,
+				Fu.TeamGroup.AppendInitiateRead({
+					{ "lane", tostring(laneNames[lane]) },
+					{ "tier", info.tier or 0 },
+					{ "enemies", group.enemies or #enemies },
+					{ "present", #allies },
+					{ "grouped", group.grouped },
+					{ "need", group.need },
+					{ "tower_hp", group.towerHp or -1 },
+					{ "why", group.why },
+					{ "seen", #enemies },
+					{ "fog", fog },
+					{ "src", laneEnemies > #enemies and "fog" or "seen" },
+				}, group.enemies or #enemies, group.grouped, strongerSrc, powerTag, bot._weAreStrongerRead)
+			)
+		end
 		if even then
 			bot._laneEvenSince = bot._laneEvenSince or now
 		else
@@ -2677,15 +3056,25 @@ local function LaneDefendThink(bot, lane, building, info)
 			if target ~= nil and targetDist <= engageRange then
 				return DefendStep(bot, lane, "lane-fight", "heroes-at-building", "attack", target, info)
 			end
-			return DefendStep(
-				bot,
-				lane,
-				"lane-defend",
-				"heroes-at-building",
-				"move",
-				vectorAdd(defendLocation, offset),
-				info
-			)
+			-- From the enemy side of the tower, or from the side and far: to the hold point behind it first, round the
+			-- enemy heroes (#303). From behind the tower the walk goes straight to it as before.
+			local walkTo = vectorAdd(defendLocation, offset)
+			local towerToFountain = GetUnitToLocationDistance(building, Fu.GetTeamFountain())
+			local botToFountain = bot:DistanceFromFountain()
+			if
+				Fu.TeamGroup.IsInFront(botToFountain, towerToFountain)
+				or (
+					not Fu.TeamGroup.IsBehind(botToFountain, towerToFountain)
+					and GetUnitToLocationDistance(bot, defendLocation) > Fu.TeamGroup.HOLD_BEHIND + 400
+				)
+			then
+				local holdSpot = vectorAdd(
+					Fu.AdjustLocationWithOffsetTowardsFountain(defendLocation, Fu.TeamGroup.HOLD_BEHIND),
+					offset
+				)
+				walkTo = LaneRouteTo(bot, lane, holdSpot, enemies)
+			end
+			return DefendStep(bot, lane, "lane-defend", "heroes-at-building", "move", walkTo, info)
 		end
 		-- Outnumbered: back, and hold there (DefendLaneRules.LaneStayBack) instead of flipping back in each think.
 		if not even then
@@ -2698,7 +3087,7 @@ local function LaneDefendThink(bot, lane, building, info)
 			"lane-back",
 			even and "hold-back" or "outnumbered",
 			"move",
-			vectorAdd(fallback, offset),
+			LaneRouteTo(bot, lane, vectorAdd(fallback, offset), enemies),
 			info
 		)
 	end
@@ -2724,6 +3113,10 @@ local function LaneDefendThink(bot, lane, building, info)
 			end
 		end
 	end
+	local fog = (lone and info.wave > 0) and LaneFogCount(defendLocation, Fu.TeamGroup.FOG_SEEN) or 0
+	if Fu.TeamGroup.FogGuard(lone, fog) then
+		return LaneFogCreeps(bot, lane, building, fog, info)
+	end
 	if best ~= nil then
 		return DefendStep(bot, lane, "lane-creep", "creeps-near", "attack", best, info)
 	end
@@ -2737,6 +3130,8 @@ local function LaneDefendThink(bot, lane, building, info)
 end
 function Defend.DefendThink(bot, lane)
 	if Fu.CanNotUseAction(bot) then
+		-- A bot holding behind a tower that casts (its own spell rules): lane-chip act=cast (#303).
+		Fu.TeamGroup.LogChipCast(bot)
 		return
 	end
 	-- A forced defend order (#222): a far bot TPs first when that is clearly faster (game 077: they walked).

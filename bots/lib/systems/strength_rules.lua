@@ -25,6 +25,7 @@ StrengthRules.DEFAULTS = {
 	holdSeconds = 40, -- window length from the arrival at the lane front (the card asks ~30-45s)
 	gatherSeconds = 45, -- no 2+ allies at the lane front this long after the start: end
 	extendSeconds = 20, -- extra hold while the target is still losing HP
+	hgGoSeconds = 45, -- a target inside their base: no high-ground go this long after the arrival ends it (a choice)
 	cooldown = 20, -- seconds after an end before a new window
 	cooldownAfterFall = 5, -- after the target fell (chain to the next building)
 	maxNwAge = 120, -- an enemy net worth read older than this is stale
@@ -202,6 +203,13 @@ end
 -- The hold clock runs from the arrival, so the walk does not eat the window; gatherSeconds without an arrival ends
 -- it, and a target still losing HP at the end of the hold gets up to extendSeconds more. Our ultimates are not
 -- checked here: they are cast in the fight the push starts. Returns the end reason or nil.
+-- A strength-push target whose hold clock runs from the high-ground go (StrengthRules.EndWhy state.highGround): a tier 3
+-- tower, or tier 4 (barracks, T4, Ancient; strength_push.lua LaneTarget). Game 105 fix A.3: at t=1613 a strength push
+-- on badguys_tower3_mid got its go at t=1637 and ended why=timeout at t=1658 (hgGo=21: the clock had run from the
+-- arrival); Earth Spirit and Death Prophet died at that T3 at t=1675-1682.
+function StrengthRules.HighGroundTier(tier)
+	return (tier or 0) >= 3
+end
 function StrengthRules.EndWhy(state, now, i)
 	if not i.targetAlive then
 		return "building-down"
@@ -211,8 +219,25 @@ function StrengthRules.EndWhy(state, now, i)
 			return "no-gather"
 		end
 	else
-		local held = now - state.arrivedAt
-		if held >= D.holdSeconds and not (i.targetDropping and held < D.holdSeconds + D.extendSeconds) then
+		-- A target inside their base (state.highGround): the hold clock starts at the high-ground go (state.hgGoAt, game
+		-- 104 fix 6), not at the arrival below it; without a go hgGoSeconds after the arrival: "no-hg-go".
+		local clockAt = state.arrivedAt
+		if state.highGround then
+			if state.hgGoAt == nil then
+				if now - state.arrivedAt >= D.hgGoSeconds then
+					return "no-hg-go"
+				end
+				clockAt = nil
+			else
+				clockAt = math.max(state.arrivedAt, state.hgGoAt)
+			end
+		end
+		local held = clockAt ~= nil and now - clockAt or 0
+		if
+			clockAt ~= nil
+			and held >= D.holdSeconds
+			and not (i.targetDropping and held < D.holdSeconds + D.extendSeconds)
+		then
 			return "timeout"
 		end
 	end
