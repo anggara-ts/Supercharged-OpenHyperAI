@@ -186,6 +186,28 @@ T.test("duel: a leave under 50% HP that dies first is lifted over attack for 3s 
 	T.eq((R.LeaveLift({ verdict = "leave", why = "loses", now = 1100, hp = 0.46 })), 0.75, "no toKill / toDie")
 end)
 
+T.test("duel: a leave that dies first in under 4s is lifted at any HP (game 122, TA t=2695)", function()
+	local R = rules()
+	-- Templar Assassin t=2695: duel-leave why=loses hp=1.00 toKill=9.5 toDie=2.5 lift=0.75; attack 0.88 kept her in
+	-- the fight to 14% HP and she died at t=2704.
+	local function lift(now, hp, toKill, toDie)
+		return (R.LeaveLift({ verdict = "leave", why = "loses", now = now, hp = hp, toKill = toKill, toDie = toDie }))
+	end
+	local d, untilAt, highUntil =
+		R.LeaveLift({ verdict = "leave", why = "loses", now = 2695, hp = 1.00, toKill = 9.5, toDie = 2.5 })
+	T.eq(d, 0.96, "over attack 0.88 / 0.95 at full HP")
+	T.eq(untilAt, 2698)
+	T.eq(highUntil, 2698)
+	d = R.LeaveLift({ verdict = nil, now = 2697, untilAt = untilAt, highUntil = highUntil, hp = 0.94 })
+	T.eq(d, 0.96, "kept two seconds later with no read")
+	T.eq(lift(2697, 0.94, 20.0, 2.3), 0.96, "t=2697: hp=0.94 toKill=20.0 toDie=2.3")
+	-- toDie 4s or more at high HP, or toDie not under toKill: still 0.75.
+	T.eq(lift(2695, 1.00, 9.5, 4.0), 0.75, "toDie 4s")
+	T.eq(lift(2695, 1.00, 2.0, 2.5), 0.75, "kills first")
+	-- In the laning stage a plain leave is still not lifted (game 106 decision).
+	T.eq(lift(300, 1.00, 9.5, 2.5), nil, "laning")
+end)
+
 T.test("duel: in the laning stage a lost read is a leave only in real danger (game 106 decision, Huskar)", function()
 	local R = rules()
 	-- A read with toKill and toDie in seconds (both sides 100 damage per second).

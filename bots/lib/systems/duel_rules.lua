@@ -430,12 +430,17 @@ end
 -- old rule skipped it only at 60% HP or more); the duel read gives none, so this is a guard. So the t=494 Huskar leave
 -- above (toDie 7.1) is now no leave and no lift in lane (unless a second enemy hero is within 1600: lane-outnumbered);
 -- after 10:00 such a read still lifts to 0.96.
+-- A leave read that dies first in under FAST_DIE_SECONDS (toDie < toKill and toDie < 4) is lifted to LOW_DESIRE for its
+-- whole LEAVE_KEEP at any HP after 10:00 (game 122, #330: Templar Assassin t=2695 `duel-leave why=loses hp=1.00
+-- toKill=9.5 toDie=2.5 lift=0.75` stayed in attack 0.88 to 14% HP and died at t=2704 to Death Prophet; 25 reads of that
+-- game with toDie <= 3 s under toKill got only 0.75). 4 s is a choice, not game data.
 -- s: { verdict, why, now, untilAt, highUntil, hp, toKill, toDie (the leave read's; nil when unknown) }. Returns desire
 -- (nil: no lift), the new untilAt, the new highUntil.
 DuelRules.LEAVE_KEEP = 3
 DuelRules.LOW_HP = 0.4
 DuelRules.LOW_DESIRE = 0.96
 DuelRules.HIGH_LEAVE_HP = 0.5
+DuelRules.FAST_DIE_SECONDS = 4
 function DuelRules.LeaveLift(s)
 	local untilAt, highUntil = s.untilAt, s.highUntil
 	if s.verdict == "take" then
@@ -454,7 +459,12 @@ function DuelRules.LeaveLift(s)
 			return nil, nil, nil
 		else
 			untilAt = s.now + DuelRules.LEAVE_KEEP
-			if (s.hp or 1) < DuelRules.HIGH_LEAVE_HP and s.toDie ~= nil and s.toKill ~= nil and s.toDie < s.toKill then
+			if
+				s.toDie ~= nil
+				and s.toKill ~= nil
+				and s.toDie < s.toKill
+				and ((s.hp or 1) < DuelRules.HIGH_LEAVE_HP or s.toDie < DuelRules.FAST_DIE_SECONDS)
+			then
 				highUntil = untilAt
 			end
 		end
