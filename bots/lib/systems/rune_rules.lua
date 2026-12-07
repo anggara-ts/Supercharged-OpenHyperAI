@@ -695,6 +695,11 @@ RuneRules.PATH_FIGHT_MIN_HP = 0.4
 RuneRules.PATH_FIGHT_SPARE = 2
 -- The lotus walk window: the trip's InMarkWindow stayAfter (6s after the mark, map_objectives.lua).
 RuneRules.LOTUS_PATH_STAY = 6
+-- A lotus trip outside that window (the 45s beside hold, a resumed hold, a pass-by) reads the eta to the next spawn
+-- (InMarkWindow: more than the 32s walk-in, LOTUS_PATH_EARLY). The lotus waits in the pool, but an enemy may take it, so
+-- such a trip gets a flat LOTUS_PATH_LATE_SLACK: enough to hit back one creep, not to clear a wave.
+RuneRules.LOTUS_PATH_EARLY = 32
+RuneRules.LOTUS_PATH_LATE_SLACK = 8
 
 -- Seconds the trip can spend on a fight: the time left in its window (eta to the mark, negative after it, + the stay
 -- after the mark) minus the walk. Wisdom uses the trip gate's own numbers (WisdomTrip: travel > eta + WISDOM_STAY ends
@@ -702,6 +707,9 @@ RuneRules.LOTUS_PATH_STAY = 6
 function RuneRules.PathFightSlack(kind, eta, travel)
 	if type(eta) ~= "number" or type(travel) ~= "number" then
 		return nil
+	end
+	if kind ~= "wisdom" and eta > RuneRules.LOTUS_PATH_EARLY then
+		return RuneRules.LOTUS_PATH_LATE_SLACK
 	end
 	local stay = kind == "wisdom" and RuneRules.WISDOM_STAY or RuneRules.LOTUS_PATH_STAY
 	return eta + stay - travel

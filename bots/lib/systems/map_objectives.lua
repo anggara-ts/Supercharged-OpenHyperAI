@@ -804,9 +804,14 @@ function MapObjectives.PathFight(bot, loc, kind, dist)
 	local index, why, cost = RuneRules.PathFightPick(s)
 	local tag = kind == "wisdom" and "WISDOM" or "LOTUS"
 	local hero = (string.gsub(bot:GetUnitName(), "npc_dota_hero_", ""))
+	-- Seconds since the mark (negative before it); a lotus trip past its walk window reads the eta to the next spawn.
 	local late = type(eta) == "number" and -eta or 0
+	if kind == "lotus" and type(eta) == "number" and eta > RuneRules.LOTUS_PATH_EARLY then
+		late = MapObjectives.LotusInterval() - eta
+	end
 	if index == nil then
-		if why ~= "none" and (why ~= bot._pathFightSkipWhy or now >= (bot._pathFightSkipAt or -999) + 5) then
+		local lastSkip = bot._pathFightSkipAt or -999
+		if why ~= "none" and (why ~= bot._pathFightSkipWhy and now >= lastSkip + 1 or now >= lastSkip + 5) then
 			local hitting = 0
 			for _, c in ipairs(creeps) do
 				if c.onMe then

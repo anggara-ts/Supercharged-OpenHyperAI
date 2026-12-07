@@ -646,6 +646,9 @@ T.test("rune rules: path-fight on the walk to the shrine or the pool", function(
 	T.eq(R.PathFightSlack("wisdom", 20, 10), 20 + R.WISDOM_STAY - 10)
 	T.eq(R.PathFightSlack("lotus", 20, 10), 20 + R.LOTUS_PATH_STAY - 10)
 	T.eq(R.PathFightSlack("wisdom", nil, 10), nil, "no eta: no budget")
+	-- A lotus trip past its walk window (beside hold, pass-by) reads the next spawn's eta: a flat budget, not 150s.
+	T.eq(R.PathFightSlack("lotus", 150, 10), R.LOTUS_PATH_LATE_SLACK, "late lotus trip: flat budget")
+	T.eq(R.PathFightSlack("lotus", 30, 10), 30 + R.LOTUS_PATH_STAY - 10, "walk-in window: the mark's budget")
 	local function wave(n, hp, onMe)
 		local creeps = {}
 		for i = 1, n do
@@ -696,4 +699,8 @@ T.test("rune rules: path-fight on the walk to the shrine or the pool", function(
 	T.eq(R.PathFightPick(s), 2, "hit-me: the lowest HP on the bot")
 	s.prev = 1
 	T.eq(R.PathFightPick(s), 1, "hit-me: keeps its target")
+	-- The late lotus budget hits back one creep but does not clear a wave.
+	index, why = R.PathFightPick(state(R.LOTUS_PATH_LATE_SLACK, wave(4, 550, true)))
+	T.eq(why, "hit-me", "late lotus: no clear, one hit back")
+	T.eq(index, 1)
 end)
