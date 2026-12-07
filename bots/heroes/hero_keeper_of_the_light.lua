@@ -366,6 +366,27 @@ function X.TrackIlluminate()
 		return
 	end
 	bot._kotlIllum = nil
+	bot._kotlHoldWantAt = nil
+	local secs = math.min(now - state.castAt, maxChannel)
+	-- #378: what cut the channel. An order ended it before the full charge with no release of ours: the mode then,
+	-- the action Keeper is on (GetCurrentActionType, a BOT_ACTION_TYPE_* number), whether the cast went out under
+	-- the outpost hold, and whether he is disabled.
+	if how == "channel-end" and not state.early and secs < maxChannel - 0.3 then
+		X.LogKotl(
+			string.format(
+				"illuminate-cut secs=%.1f castWhy=%s castMode=%s mode=%s action=%s held=%s disabled=%s",
+				secs,
+				tostring(state.why),
+				tostring(state.castMode),
+				X.ModeName(),
+				tostring(bot:GetCurrentActionType()),
+				state.held and "yes" or "no",
+				(bot:IsStunned() or bot:IsSilenced() or bot:IsHexed()) and "yes" or "no"
+			),
+			"illuminate-cut",
+			1
+		)
+	end
 	local length = illuminateAbility:GetSpecialValueInt("range")
 	local radius = illuminateAbility:GetSpecialValueInt("radius")
 	pcall(
@@ -373,7 +394,7 @@ function X.TrackIlluminate()
 		string.format(
 			"[SHy-KOTL] t=%.0f keeper_of_the_light illuminate-release secs=%.1f heroesPath=%d creepsPath=%d early=%s how=%s castWhy=%s spirit=%s",
 			now,
-			math.min(now - state.castAt, maxChannel),
+			secs,
 			X.CountInWave(X.EnemyHeroPoints(), state.origin, state.aim, length, radius),
 			X.CountInWave(X.EnemyCreepPoints(), state.origin, state.aim, length, radius),
 			state.early and "yes" or "no",
@@ -518,7 +539,15 @@ function X.SkillsComplement()
 	-- Illuminate is channelled, and CanNotUseAbility() is true for the whole channel (IsChanneling), so
 	-- the early release (Illuminate End) further down was never reached outside Spirit Form. Check it
 	-- here, before that early return, while Keeper is channelling.
-	if bot:IsChanneling() and bot.illuminate_status ~= nil and Fu.CanCastAbility(illuminateEndAbility) then
+	if bot:IsChanneling() and Fu.CanCastAbility(illuminateEndAbility) then
+		-- The outpost hold keeps every other mode off him while he channels (X.HeldIlluminateStep); a retreat or a
+		-- beating ends the channel here instead, with the wave released.
+		local abortWhy = X.ChannelAbortWhy()
+		if abortWhy ~= nil then
+			X.lastRelease = X.ChannelNumbers()
+			X.ReleaseIlluminate(bot.illuminate_status ~= nil and bot.illuminate_status[1] or "other", abortWhy)
+			return
+		end
 		local releaseDesire, releaseWhy, releaseReason = X.ConsiderIlluminateEnd()
 		if releaseDesire > 0 then
 			X.ReleaseIlluminate(releaseWhy, releaseReason)
@@ -597,17 +626,27 @@ function X.SkillsComplement()
 		X.ReleaseIlluminate(illuminateEndWhy, illuminateEndReason)
 		return
 	end
+	-- An Illuminate decided earlier and waiting for the outpost hold (X.HeldIlluminateStep).
+	if bot._kotlHeld ~= nil then
+		local heldStep = X.HeldIlluminateStep()
+		if heldStep == "wait" then
+			return
+		elseif heldStep == "cast" then
+			local held = bot._kotlHeld
+			bot._kotlHeld = nil
+			bot.illuminate_status = held.status
+			X.CastIlluminate(held.why, held.location, true)
+			return
+		end
+	end
 	local illuminateWhy
 	illuminateDesire, illuminateLocation, illuminateWhy = X.ConsiderIlluminate()
 	if illuminateDesire > 0 then
-		X.Evidence(X.LogIlluminateCast, illuminateWhy, illuminateLocation)
-		-- The early release reads the wave's line: from here (in Spirit Form the spirit stays here) to the aim.
-		if bot.illuminate_status ~= nil then
-			bot.illuminate_status.origin = bot:GetLocation()
-			bot.illuminate_status.aim = illuminateLocation
+		if X.NeedsCastHold() then
+			X.AskCastHold(illuminateWhy, illuminateLocation)
+			return
 		end
-		bot:Action_UseAbilityOnLocation(illuminateAbility, illuminateLocation)
-		illuminateCastTime = DotaTime()
+		X.CastIlluminate(illuminateWhy, illuminateLocation, false)
 		return
 	end
 	local chakraMagicWhy
@@ -632,6 +671,166 @@ function X.SkillsComplement()
 		return
 	end
 	X.Evidence(X.LogGroupSkip, "no-branch")
+end
+-- The Illuminate order: the #378 cast line, the wave's line for the early release (from here: in Spirit Form the
+-- spirit stays here), and whether it went out under the outpost hold (the illuminate-cut line).
+function X.CastIlluminate(why, location, held)
+	X.Evidence(X.LogIlluminateCast, why, location)
+	if bot.illuminate_status ~= nil then
+		bot.illuminate_status.origin = bot:GetLocation()
+		bot.illuminate_status.aim = location
+	end
+	if bot._kotlIllum ~= nil then
+		bot._kotlIllum.held = held
+		bot._kotlIllum.castMode = X.ModeName()
+	end
+	bot._kotlRetreatAtCast = X.RetreatWanted()
+	bot:Action_UseAbilityOnLocation(illuminateAbility, location)
+	illuminateCastTime = DotaTime()
+end
+-- Modes whose Think is ours for Keeper: they give no order while he channels (OhaCastGuard in SafeCall). Valve's
+-- attack, roam and defend-ally modes are not, and their next order cuts the channel (#378 game 121: 19 of 30 engage
+-- waves cut in 0.3s or less, all in attack, defend_ally or roam; the engages in team_roam ran 1.7s and 3.0s, and the
+-- waves in push and defend ran the full 3s).
+local ourThinkModes = nil
+function X.OurThinkMode(mode)
+	if ourThinkModes == nil then
+		ourThinkModes = {}
+		for _, name in ipairs({
+			"LANING",
+			"FARM",
+			"PUSH_TOWER_TOP",
+			"PUSH_TOWER_MID",
+			"PUSH_TOWER_BOT",
+			"DEFEND_TOWER_TOP",
+			"DEFEND_TOWER_MID",
+			"DEFEND_TOWER_BOT",
+			"ASSEMBLE",
+			"RUNE",
+			"SECRET_SHOP",
+			"WARD",
+			"ROSHAN",
+			"TEAM_ROAM",
+		}) do
+			local id = _G["BOT_MODE_" .. name]
+			if id ~= nil then
+				ourThinkModes[id] = true
+			end
+		end
+		ourThinkModes[BOT_MODE_OUTPOST or 26] = true
+	end
+	return ourThinkModes[mode] == true or mode == BOT_MODE_ATTACK and bot._ohaAttackOverride == true
+end
+-- Keeper channels it himself (not in Spirit Form, where a spirit does) under one of Valve's modes: hold first.
+function X.NeedsCastHold()
+	return not bot:HasModifier("modifier_keeper_of_the_light_spirit_form") and not X.OurThinkMode(bot:GetActiveMode())
+end
+-- The retreat mode wants him out (mode_retreat_generic.lua's bot._retreatDesireNow, fresh within 1s; as Ringmaster).
+function X.RetreatWanted()
+	return (bot._retreatDesireNow or 0) >= 0.5 and DotaTime() - (bot._retreatDesireAt or -99) < 1.0
+end
+-- Hold first, cast a moment later (the Puck / Ringmaster pattern, hero_puck.lua, hero_ringmaster.lua): the decision
+-- is kept (bot._kotlHeld) and the outpost mode asked to hold him (bot._kotlHoldWantAt, mode_outpost_generic.lua), so
+-- no mode gives an order once the channel starts. Mode desires are read about 3 times a second.
+function X.AskCastHold(why, location)
+	local now = DotaTime()
+	bot._kotlHeld = {
+		at = now,
+		why = why,
+		location = location,
+		status = bot.illuminate_status,
+		mode = X.ModeName(),
+		retreat0 = X.RetreatWanted(),
+	}
+	bot._kotlHoldWantAt = now
+	X.LogKotl(string.format("illuminate-hold ask why=%s mode=%s", tostring(why), X.ModeName()), "illuminate-hold", 2)
+end
+-- A held Illuminate: "wait", "cast" (the hold is on, or HOLD_WAIT is over: the order goes anyway, as without the
+-- outpost mode) or "drop" (too old, Illuminate not castable, the target left, or the retreat mode started wanting him
+-- after the ask).
+function X.HeldIlluminateStep()
+	local held = bot._kotlHeld
+	local now = DotaTime()
+	local age = now - held.at
+	local step = IlluminateRules.HoldStep(X.OurThinkMode(bot:GetActiveMode()), age, IlluminateRules.HOLD_WAIT)
+	local reason = step == "drop" and "old" or nil
+	local kind = held.status ~= nil and held.status[1] or nil
+	if reason == nil and not Fu.CanCastAbility(illuminateAbility) then
+		reason = "not-castable"
+	elseif reason == nil and not held.retreat0 and X.RetreatWanted() then
+		reason = "retreat"
+	elseif reason == nil and (kind == "engage" or kind == "kill") then
+		local target = held.status[2]
+		if
+			Fu.IsValidHero(target)
+			and target:CanBeSeen()
+			and Fu.IsInRange(bot, target, illuminateAbility:GetSpecialValueInt("range"))
+		then
+			held.location = target:GetLocation()
+		else
+			reason = "target"
+		end
+	end
+	if reason ~= nil then
+		X.LogKotl(
+			string.format(
+				"illuminate-hold drop why=%s reason=%s age=%.2f mode=%s",
+				tostring(held.why),
+				reason,
+				age,
+				X.ModeName()
+			),
+			"illuminate-hold-drop",
+			2
+		)
+		bot._kotlHeld = nil
+		bot._kotlHoldWantAt = nil
+		return "drop"
+	end
+	if step == "cast" then
+		X.LogKotl(
+			string.format(
+				"illuminate-hold cast why=%s waited=%.2f from=%s mode=%s",
+				tostring(held.why),
+				age,
+				tostring(held.mode),
+				X.ModeName()
+			),
+			"illuminate-hold-cast",
+			2
+		)
+	end
+	return step
+end
+-- Ends Keeper's own channel early (the wave goes out with the damage so far): the retreat mode started wanting him
+-- out after the cast, or he is low and an enemy hero hits him. Whether a channel cut by an order also sends the wave
+-- is unverified; Illuminate End does send it.
+function X.ChannelAbortWhy()
+	local state = bot._kotlIllum
+	if state == nil or state.castAt == nil or X.ActiveAbilityName() ~= "keeper_of_the_light_illuminate" then
+		return nil
+	end
+	if X.RetreatWanted() and not bot._kotlRetreatAtCast then
+		return "retreat"
+	end
+	if Fu.GetHP(bot) < 0.3 and bot:WasRecentlyDamagedByAnyHero(1.0) then
+		return "hurt"
+	end
+	return nil
+end
+-- secs, dmg and kills of the channel so far, for the illuminate-end line.
+function X.ChannelNumbers()
+	local state = bot._kotlIllum
+	local elapsed = DotaTime() - (state ~= nil and state.castAt or illuminateCastTime)
+	return {
+		secs = elapsed,
+		dmg = IlluminateRules.DamageSoFar(
+			elapsed,
+			illuminateAbility:GetSpecialValueFloat("max_channel_time"),
+			illuminateAbility:GetSpecialValueInt("total_damage")
+		),
+		kills = 0,
+	}
 end
 function X.ConsiderIlluminate()
 	if not Fu.CanCastAbility(illuminateAbility) then

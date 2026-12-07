@@ -2177,6 +2177,14 @@ heroSpecificDesire["npc_dota_hero_enigma"] = function()
 	return CheckHighPriorityChannelAbility("enigma_black_hole")
 end
 heroSpecificDesire["npc_dota_hero_keeper_of_the_light"] = function()
+	-- hero_keeper_of_the_light.lua asks for this hold before an Illuminate it channels itself under one of Valve's
+	-- modes (bot._kotlHoldWantAt, the Puck pattern) and casts once this mode is active (#378 game 121: 19 of 30
+	-- engage waves were cut in 0.3s or less in attack, defend_ally or roam, before this desire was read again). No
+	-- order from Think meanwhile; the channel check below keeps the hold while he channels.
+	if DotaTime() - (bot._kotlHoldWantAt or -99) < 0.6 then
+		bot._outpostHoldUntil = DotaTime() + 0.3
+		return BOT_DESIRE_OVERRIDE * 1.5
+	end
 	if highPriorityAbility == nil then
 		highPriorityAbility = bot:GetAbilityByName("keeper_of_the_light_illuminate")
 	end
