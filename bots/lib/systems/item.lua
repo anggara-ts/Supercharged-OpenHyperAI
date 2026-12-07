@@ -2191,13 +2191,36 @@ local function RoshanRestoreDue(bot)
 		return nil
 	end
 	local slot = bot:FindItemSlot(aside.name)
-	if
-		slot < 0
-		or slot <= 5
-		or DotaTime() - aside.at > ROSH_KEEP_SECONDS
-		or (not aside.hadAegis and DotaTime() - aside.at > ROSHAN_RETURN_SECONDS)
-	then
-		-- Gone, already back in a main slot, too old, or the Aegis never came: nothing to restore.
+	local age = DotaTime() - aside.at
+	local endWhy = nil
+	if slot < 0 then
+		endWhy = "gone"
+	elseif slot <= 5 then
+		endWhy = "already-main"
+	elseif age > ROSH_KEEP_SECONDS then
+		endWhy = "too-old"
+	elseif not aside.hadAegis and age > ROSHAN_RETURN_SECONDS then
+		endWhy = "no-aegis"
+	end
+	if endWhy ~= nil then
+		-- Gone, already back in a main slot, too old, or the Aegis never came: nothing to restore. Each end prints
+		-- one line (game 122, 42:04: Viper's wand was back in a main slot and nothing said so). Back in a main slot
+		-- is the restore done (aegis-restore); the others are an end without it (aegis-aside-clear).
+		pcall(
+			print,
+			string.format(
+				"[SHy-ROSH] t=%.0f %s %s item=%s pickedBack=%s why=%s hadAegis=%s age=%.0f slot=%d",
+				DotaTime(),
+				HeroShort(bot),
+				endWhy == "already-main" and "aegis-restore" or "aegis-aside-clear",
+				ItemShort(aside.name),
+				endWhy == "already-main" and "yes" or "no",
+				endWhy,
+				aside.hadAegis and "yes" or "no",
+				age,
+				slot
+			)
+		)
 		bot._roshAside = nil
 		if bot._roshKeep ~= nil then
 			bot._roshKeep[aside.name] = nil
