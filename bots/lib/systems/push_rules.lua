@@ -98,6 +98,92 @@ function PushRules.AegisHighGroundSkip(s)
 	return s.held == true or s.targetHg == true
 end
 
+-- A dead2 / dead3 window up their high ground needs a ready team and the time to get there (#12, game 122 25:09:
+-- `dire advantage-start why=dead2 respawnLeft=22` on Radiant's mid T3 with Huskar at 0.27 and Keeper at 0.34 HP; TA and
+-- Dazzle chased Viper and Sniper to the Ancient and Dire lost 5 for 2; every Dire window that game took the mid T3).
+-- Only the Aegis-only window had a high-ground check (AegisHighGroundSkip). Used for each target the window may take.
+--   s.why          PushRules.Advantage's why (dead2 / dead3, also with +aegis; wipe, aegis and keep are not checked)
+--   s.targetHg     the target is a tier 3+ tower, a barracks or the Ancient
+--   s.alive        our heroes alive (the dead window's own numbers rule already asks 4+ for dead2, more than theirs for
+--                  dead3, so the dead are not counted against readiness)
+--   s.avgHp        their average HP ratio; s.minHp the lowest one
+--   s.far          how many of them stand more than AEGIS_HG_GROUP from the group's centre
+--   s.eta          the group's walk to the target (PushRules.GroupEta), seconds
+--   s.respawnLeft  seconds while 2+ of theirs stay dead (push.lua: KillWindow.NthLongestLeft(2); nil: not checked)
+-- Returns go, why: true "not-dead" | "outer" | "ready"; false "hg-not-ready" (average under DEAD_HG_AVG_HP, anyone
+-- under DEAD_HG_MIN_HP, or not grouped) | "short-window" (respawnLeft < eta + DEAD_HG_TOWER_TIME). The 0.5 average is
+-- the Aegis gate's 50%; 0.3, the 10s of tower time and the grouping are choices (the plan's numbers), not game data.
+PushRules.DEAD_HG_AVG_HP = 0.5
+PushRules.DEAD_HG_MIN_HP = 0.3
+PushRules.DEAD_HG_TOWER_TIME = 10
+-- After the gate ended a running window, no new one for this many seconds (push.lua Push.DeadHgRead).
+PushRules.DEAD_HG_RECHECK = 5
+-- Is a group ready for their high ground? s.alive (heroes counted, at least 1), s.avgHp at least DEAD_HG_AVG_HP,
+-- s.minHp at least DEAD_HG_MIN_HP, s.far 0 (nobody more than AEGIS_HG_GROUP from the group's centre). Shared by the dead
+-- window (DeadWindowTarget) and the ordinary push's high-ground go (push.lua Push.HgReadyRead, game 122 second task).
+-- Returns ready, why ("ready" | "hg-not-ready").
+function PushRules.HgReady(s)
+	if
+		(s.alive or 0) < 1
+		or (s.avgHp or 0) < PushRules.DEAD_HG_AVG_HP
+		or (s.minHp or 0) < PushRules.DEAD_HG_MIN_HP
+		or (s.far or 0) > 0
+	then
+		return false, "hg-not-ready"
+	end
+	return true, "ready"
+end
+-- After the ordinary push's go was refused, the hold lasts at least this many seconds (no go / hold flip as HP regens
+-- around a limit; push.lua Push.HgReadyRead).
+PushRules.HG_READY_HOLD = 5
+function PushRules.IsDeadWindow(why)
+	local head = string.sub(tostring(why or ""), 1, 5)
+	return head == "dead2" or head == "dead3"
+end
+function PushRules.DeadWindowTarget(s)
+	if not PushRules.IsDeadWindow(s.why) then
+		return true, "not-dead"
+	end
+	if not s.targetHg then
+		return true, "outer"
+	end
+	if not PushRules.HgReady(s) then
+		return false, "hg-not-ready"
+	end
+	if s.respawnLeft ~= nil and s.respawnLeft < (s.eta or 0) + PushRules.DEAD_HG_TOWER_TIME then
+		return false, "short-window"
+	end
+	return true, "ready"
+end
+
+-- The group's walk to a target: the mean over `members` ({ x =, y =, speed = }) of the distance past GROUP_ETA_REACH
+-- (about a tower's attack range: the hitting distance) over the hero's move speed (at least 200). Seconds; 0 with no
+-- member.
+PushRules.GROUP_ETA_REACH = 700
+function PushRules.GroupEta(members, x, y)
+	local total, n = 0, 0
+	for _, member in ipairs(members or {}) do
+		local distance = math.sqrt((member.x - x) ^ 2 + (member.y - y) ^ 2)
+		total = total + math.max(0, distance - PushRules.GROUP_ETA_REACH) / math.max(200, member.speed or 0)
+		n = n + 1
+	end
+	return n > 0 and total / n or 0
+end
+
+-- The dead window's lane when its high-ground target does not go (game 122 fix): among `lanes` ({ [lane] = { go =,
+-- dist = } }, dist from the group's centre to that lane's target), the nearest one that goes. nil when none goes (no
+-- window).
+function PushRules.DeadWindowLane(lanes)
+	local best, bestDist = nil, math.huge
+	for lane = 1, 3 do
+		local info = lanes ~= nil and lanes[lane] or nil
+		if info ~= nil and info.go and (best == nil or (info.dist or math.huge) < bestDist) then
+			best, bestDist = lane, info.dist or math.huge
+		end
+	end
+	return best
+end
+
 -- Do enemy creeps on our high ground (no enemy hero there) count as a base threat (game 104 fix 5)? Game 104 37:28 and
 -- 37:32: `advantage-end why=base-threat baseHeroes=0 baseCreeps=true` with our Ancient at 1.00 and theirs at 0.49; the
 -- team scattered and their fort fell only at 38:14. A running window (s.running: the advantage window, or a strength
@@ -548,6 +634,44 @@ end
 -- Returns skip, why.
 function PushRules.KillBeforeTower(killTime, surviveTime)
 	return type(killTime) == "number" and type(surviveTime) == "number" and killTime < surviveTime
+end
+
+-- Which enemy tower covers a chase (#12, game 122 fix, 25:02-25:09: TA, Keeper and Lone Druid chased Viper and Sniper
+-- from the mid T3 toward the Radiant Ancient with no hit-hero-take / hit-hero-skip line). push.lua's HeroCoveredByTower
+-- read only the nearest tower of bot:GetNearbyTowers(1600) and returned silently when it was not a valid building;
+-- Fu.IsValidBuilding refuses an invulnerable tower (Utils.IsValidUnit), and a T4 is invulnerable until a T3 falls,
+-- so a chase under the T4s was never checked. Now every standing tower: towers = { { x =, y =, range =, tier = } }
+-- (range: the tower's attack range, nil: T3_REACH), the bot at (bx, by), the target at (tx, ty). A tower covers the
+-- chase when its range + 150 reaches the target or the straight walk to it, and the target is beyond it (bot to target
+-- longer than bot to tower), as HitHeroBehindTower reads it. Returns the covering tower's index (the highest tier, then
+-- the nearest to the target) and "covered"; else nil, why ("no-tower" | "clear" | "in-front", from the tower nearest to
+-- the target or its walk) and that tower's index.
+function PushRules.CoveringTower(towers, bx, by, tx, ty)
+	local botToTarget = math.sqrt((tx - bx) ^ 2 + (ty - by) ^ 2)
+	local best, bestTier, bestDist = nil, -1, math.huge
+	local nearest, nearestDist, nearestWhy = nil, math.huge, "no-tower"
+	for i, tower in ipairs(towers or {}) do
+		local reach = (tower.range or PushRules.T3_REACH) + 150
+		local targetToTower = math.sqrt((tower.x - tx) ^ 2 + (tower.y - ty) ^ 2)
+		local pathToTower = PushRules.PointToSegment(tower.x, tower.y, bx, by, tx, ty)
+		local botToTower = math.sqrt((tower.x - bx) ^ 2 + (tower.y - by) ^ 2)
+		if (targetToTower <= reach or pathToTower <= reach) and botToTarget > botToTower then
+			local tier = tower.tier or 0
+			if tier > bestTier or tier == bestTier and targetToTower < bestDist then
+				best, bestTier, bestDist = i, tier, targetToTower
+			end
+		else
+			local near = math.min(targetToTower, pathToTower)
+			if near < nearestDist then
+				nearest, nearestDist = i, near
+				nearestWhy = (targetToTower <= reach or pathToTower <= reach) and "in-front" or "clear"
+			end
+		end
+	end
+	if best ~= nil then
+		return best, "covered"
+	end
+	return nil, nearestWhy, nearest
 end
 
 function PushRules.HitHeroBehindTower(s)
@@ -1017,6 +1141,32 @@ function PushRules.GlyphWait(s)
 		return "edge", "no-creeps"
 	end
 	return "edge", "tier1"
+end
+
+-- A hero under a glyphed tier 1 (#322, game 097 11:32, maintainer: "radiant team should have ganked lanaya instead
+-- of back when glyphed. t1 only get invulnerability without projectile buff"). The Glyph makes buildings and creeps
+-- immune, and only tier 2-4 towers get the multishot (+5 targets); a glyphed T1 attacks one target as usual. So
+-- under a T1 the wait is for the tower and creeps only: an enemy hero in reach is taken when we clearly outnumber
+-- the heroes there (allies >= enemies + 2), our HP is fine and the hero is close. s: { tier, hp, allies, enemies,
+-- targetDist (nil: no hero) }. Returns fight (bool), why.
+PushRules.GLYPH_FIGHT_REACH = 900
+function PushRules.GlyphFight(s)
+	if (s.tier or 1) ~= 1 then
+		return false, "multishot"
+	end
+	if s.targetDist == nil then
+		return false, "no-hero"
+	end
+	if (s.hp or 1) < 0.5 then
+		return false, "low-hp"
+	end
+	if (s.allies or 0) < (s.enemies or 0) + 2 then
+		return false, "not-outnumbering"
+	end
+	if s.targetDist > PushRules.GLYPH_FIGHT_REACH then
+		return false, "far"
+	end
+	return true, "outnumber"
 end
 
 -- The edge wait's arc (#12, game 078): the waiting bots stay within this many radians either side of the line from

@@ -1459,6 +1459,18 @@ function Think()
 		if now >= (bot._roshNoAckUntil or -999) then
 			RoshLog("drop why=nobody-acked declined=%s", #declined > 0 and table.concat(declined, ",") or "-")
 		end
+		-- A human's call nobody else can join ends with the same answer as the weak-group and commit-fit drops below.
+		-- Game 120 t=349-375: an insisted ping at 5:49 sent Dazzle and Templar Assassin, Dazzle left on low HP, Templar
+		-- dropped as nobody-acked at t=356, and the human heard nothing until the order timed out at t=375.
+		local noAckKey = bot._roshGatherAt or now
+		if humanOrder and HumanOrders.RoshCalled(bot) and bot._roshTooWeakKey ~= noAckKey then
+			bot._roshTooWeakKey = noAckKey
+			pcall(HumanOrders.EndOrder, "too-weak")
+			pcall(function()
+				bot:ActionImmediate_Chat(HumanOrders.Line("too-weak-roshan"), false)
+			end)
+			RoshLog("too-weak why=nobody-acked")
+		end
 		bot._roshNoAckUntil = now + 30
 		-- The whole team holds its calls as long (RoshanRules.TeamDropUntil, #12 game 099). Same for the two drops below.
 		require(GetScriptDirectory() .. "/lib/systems/roshan_window").NoteTeamDrop(

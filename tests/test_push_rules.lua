@@ -637,6 +637,23 @@ T.test("glyph wait: edge at every tier (game 078: no stay under a T1), back when
 	T.eq(pair(R.GlyphWait(s)), "back/low-hp", "low HP")
 end)
 
+-- #322 (game 097, 11:32): five of ours waited at the edge of a glyphed T1 while Templar Assassin stood alone in reach.
+T.test("glyph fight: a hero under a glyphed T1 is taken when we outnumber them", function()
+	local R = rules()
+	local s = { tier = 1, hp = 0.99, allies = 5, enemies = 2, targetDist = 370 }
+	T.eq(pair(R.GlyphFight(s)), "true/outnumber", "game 097: 5 against 2, Templar Assassin at 370")
+	s.allies = 3
+	T.eq(pair(R.GlyphFight(s)), "false/not-outnumbering", "3 against 2: wait")
+	s.allies, s.tier = 5, 2
+	T.eq(pair(R.GlyphFight(s)), "false/multishot", "T2+: the multishot, wait at the edge")
+	s.tier, s.hp = 1, 0.4
+	T.eq(pair(R.GlyphFight(s)), "false/low-hp", "low HP")
+	s.hp, s.targetDist = 1, 1300
+	T.eq(pair(R.GlyphFight(s)), "false/far", "too far")
+	s.targetDist = nil
+	T.eq(pair(R.GlyphFight(s)), "false/no-hero", "no hero")
+end)
+
 T.test("glyph wait: edge point stays on the arc toward our fountain", function()
 	local R = rules()
 	-- Tower at the origin, our fountain straight down (b = 0,-1), radius 1000, arc 0.8 rad.
@@ -1813,4 +1830,108 @@ T.test("finish hold: the last hit on a 10 HP tower outweighs an outdamaged drop 
 	T.eq(overrode, "stronger", "the first drop it skipped")
 	s.enemiesComing, s.focused, s.enemyDamage5s = 0, false, nil
 	T.eq(select(2, R.FinishHold(s)), "ok", "nothing to override")
+end)
+
+T.test("dead window: high ground needs a ready team and the time (#12, game 122 25:09)", function()
+	local R = rules()
+	-- t=1509: `dire advantage-start why=dead2 respawnLeft=22` on goodguys_tower3_mid. Dire at TA 0.83, Lone Druid 0.56,
+	-- Dazzle 0.57, Keeper 0.34, Huskar 0.27: the average (0.51) passes, Huskar under 0.3 does not.
+	local s = {
+		why = "dead2",
+		targetHg = true,
+		alive = 5,
+		avgHp = (0.83 + 0.56 + 0.57 + 0.34 + 0.27) / 5,
+		minHp = 0.27,
+		far = 0,
+		eta = 3,
+		respawnLeft = 22,
+	}
+	local go, why = R.DeadWindowTarget(s)
+	T.ok(not go, "one hero under 0.3: no high ground")
+	T.eq(why, "hg-not-ready", "the lowest HP clause")
+	s.minHp = 0.34
+	T.eq(select(2, R.DeadWindowTarget(s)), "ready", "everyone at 0.3+, average 0.5+, grouped, 22s for 3 + 10: goes")
+	s.avgHp = 0.45
+	T.eq(select(2, R.DeadWindowTarget(s)), "hg-not-ready", "average under half")
+	s.avgHp, s.far = 0.6, 1
+	T.eq(select(2, R.DeadWindowTarget(s)), "hg-not-ready", "one hero away from the group")
+	-- t=1612: `advantage-start why=dead2 respawnLeft=15`; a 6s walk leaves under 10s at the tower.
+	s.far, s.eta, s.respawnLeft = 0, 6, 15
+	T.eq(select(2, R.DeadWindowTarget(s)), "short-window", "15s left for a 6s walk + 10s at the tower")
+	s.respawnLeft = nil
+	T.ok(R.DeadWindowTarget(s), "no respawn read: only the readiness")
+	s.minHp, s.respawnLeft, s.eta = 0.27, 22, 3
+	s.targetHg = false
+	T.eq(select(2, R.DeadWindowTarget(s)), "outer", "a T1 / T2 is not gated")
+	s.targetHg = true
+	s.why = "dead3+aegis"
+	T.eq(select(2, R.DeadWindowTarget(s)), "hg-not-ready", "dead3 with the Aegis is gated too")
+	for _, other in ipairs({ "wipe", "aegis", "keep" }) do
+		s.why = other
+		T.eq(select(2, R.DeadWindowTarget(s)), "not-dead", other .. " is not gated here")
+	end
+end)
+
+T.test("dead window: group walk time and the outer-lane pick (#12, game 122 fix)", function()
+	local R = rules()
+	T.eq(R.GroupEta({}, 0, 0), 0, "no member")
+	-- One at hitting distance, one 1600 away at 300 speed: (0 + 3) / 2.
+	T.near(R.GroupEta({ { x = 700, y = 0, speed = 300 }, { x = 0, y = 1600, speed = 300 } }, 0, 0), 1.5, 0.01, "mean")
+	local lanes = {
+		[1] = { go = true, dist = 9000 },
+		[2] = { go = false, dist = 1500 },
+		[3] = { go = true, dist = 7000 },
+	}
+	T.eq(R.DeadWindowLane(lanes), 3, "the nearest lane that goes")
+	lanes[1].go, lanes[3].go = false, false
+	T.eq(R.DeadWindowLane(lanes), nil, "none goes: no window")
+	T.eq(R.DeadWindowLane({}), nil, "no lane building")
+end)
+
+T.test("hit-hero: every enemy tower that covers the chase, invulnerable T4 included (#12, game 122 25:02)", function()
+	local R = rules()
+	-- t=1502: TA at -5244,-5279 hitting toward Viper at -6275,-5254 (step=hit-hero ... to=-6275,-5254). The mid T3 is
+	-- at its T3_FALLBACK_SPOTS point; the T4 spot is approximate (the log has no Radiant T4 location).
+	local t3 = { x = -4314, y = -3887, range = 700, tier = 3 }
+	local t4 = { x = -5600, y = -5000, range = 700, tier = 4 }
+	local index, why = R.CoveringTower({ t3, t4 }, -5244, -5279, -6275, -5254)
+	T.eq(index, 2, "the T4 covers Viper")
+	T.eq(why, "covered", "why")
+	local nearest
+	index, why, nearest = R.CoveringTower({ t3 }, -5244, -5279, -6275, -5254)
+	T.eq(index, nil, "the T3 alone does not")
+	T.eq(why, "clear", "out of its reach")
+	T.eq(nearest, 1, "the nearest tower is named")
+	-- The target between the bot and the T4: in front.
+	T.eq(select(2, R.CoveringTower({ t4 }, -5244, -5279, -5400, -5100)), "in-front", "target in front of the tower")
+	T.eq(select(2, R.CoveringTower({}, 0, 0, 100, 0)), "no-tower", "no tower")
+	-- Two towers cover: the higher tier is the one read.
+	local nearT3 = { x = -6000, y = -5600, range = 700, tier = 3 }
+	T.eq(R.CoveringTower({ nearT3, t4 }, -5244, -5279, -6275, -5254), 2, "the T4 over a T3")
+end)
+
+T.test("high ground: the ordinary push's go reads the same readiness (#12, game 122 second task)", function()
+	local R = rules()
+	local function read(hps)
+		local sum, low = 0, 1
+		for _, hp in ipairs(hps) do
+			sum, low = sum + hp, math.min(low, hp)
+		end
+		return { alive = #hps, avgHp = sum / #hps, minHp = low, far = 0 }
+	end
+	-- t=1486-1487 (`lock-capped ... hgMode=go` at Radiant's mid T3): Huskar, TA, Keeper 1.00, Dazzle 0.96, Lone Druid
+	-- not logged (taken as 1.00). The group was healthy when it went up: the rule lets it go.
+	T.eq(select(2, R.HgReady(read({ 1, 1, 1, 0.96, 1 }))), "ready", "t=1486: a healthy group goes")
+	-- t=1502: TA 0.98, Lone Druid 0.81, Dazzle 0.72, Keeper 0.82, Huskar 0.31.
+	T.eq(select(2, R.HgReady(read({ 0.98, 0.81, 0.72, 0.82, 0.31 }))), "ready", "t=1502: Huskar still at 0.31")
+	-- t=1507: Huskar 0.23 (bb-rewrite / lock-capped hp=0.23): the group holds.
+	T.eq(select(2, R.HgReady(read({ 0.98, 0.81, 0.72, 0.82, 0.23 }))), "hg-not-ready", "t=1507: one under 0.3")
+	local spread = read({ 1, 1, 1 })
+	spread.far = 1
+	T.ok(not R.HgReady(spread), "one far from the group")
+	T.ok(not R.HgReady({ alive = 0 }), "nobody counted")
+	-- The dead window reads the same rule.
+	local s = read({ 0.98, 0.81, 0.72, 0.82, 0.23 })
+	s.why, s.targetHg = "dead2", true
+	T.eq(select(2, R.DeadWindowTarget(s)), "hg-not-ready", "same answer in a dead window")
 end)

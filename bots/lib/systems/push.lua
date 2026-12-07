@@ -231,6 +231,233 @@ function Push.AegisHighGroundRead(advantage, desire, why, dead)
 	end
 	return nil, "aegis-hg"
 end
+-- A dead2 / dead3 window's high-ground gate (#12, game 122 fix; PushRules.DeadWindowTarget). The group: every hero of
+-- ours alive (location, move speed), their average and lowest HP and how many stand more than
+-- PushRules.AEGIS_HG_GROUP from their centre. Once per frame per team.
+Push.deadHgGroupCache = {}
+function Push.DeadHgGroup()
+	local team = GetTeam()
+	local now = DotaTime()
+	local cache = Push.deadHgGroupCache[team]
+	if cache ~= nil and cache.at == now then
+		return cache
+	end
+	local members, hpSum, minHp, cx, cy = {}, 0, 1, 0, 0
+	for slot = 1, #(GetTeamPlayers(team) or {}) do
+		local member = GetTeamMember(slot)
+		if member ~= nil and not member:IsNull() and member:IsAlive() then
+			local loc = member:GetLocation()
+			local hp = Fu.GetHP(member)
+			members[#members + 1] = { x = loc.x, y = loc.y, speed = member:GetCurrentMovementSpeed() }
+			hpSum, minHp = hpSum + hp, math.min(minHp, hp)
+			cx, cy = cx + loc.x, cy + loc.y
+		end
+	end
+	local alive, far = #members, 0
+	if alive > 0 then
+		cx, cy = cx / alive, cy / alive
+		for _, member in ipairs(members) do
+			if math.sqrt((member.x - cx) ^ 2 + (member.y - cy) ^ 2) > PushRules.AEGIS_HG_GROUP then
+				far = far + 1
+			end
+		end
+	end
+	cache = {
+		at = now,
+		members = members,
+		alive = alive,
+		avgHp = alive > 0 and hpSum / alive or 0,
+		minHp = alive > 0 and minHp or 0,
+		far = far,
+		x = cx,
+		y = cy,
+	}
+	Push.deadHgGroupCache[team] = cache
+	return cache
+end
+-- One target through the gate: go, why, eta. With no enemy T4 standing the Ancient is open and the window closes the
+-- game (game 104 fix 4, Push.WindowFortNoT4): not gated.
+function Push.DeadHgTarget(group, target, why, respawnLeft)
+	local location = target:GetLocation()
+	local eta = PushRules.GroupEta(group.members, location.x, location.y)
+	local go, gateWhy = PushRules.DeadWindowTarget({
+		why = why,
+		targetHg = Push.IsHighGroundTarget(target) and Push.EnemyT4Standing(),
+		alive = group.alive,
+		avgHp = group.avgHp,
+		minHp = group.minHp,
+		far = group.far,
+		eta = eta,
+		respawnLeft = respawnLeft,
+	})
+	return go, gateWhy, eta
+end
+-- Every lane's next building through the gate: { [lane] = { go =, why =, target =, eta =, dist = } } (dist: from the
+-- group's centre). `skip`: a building left out (the target that just failed).
+function Push.DeadHgLanes(group, why, respawnLeft, skip)
+	local lanes = {}
+	for _, lane in ipairs({ Lane.Top, Lane.Mid, Lane.Bot }) do
+		local building = getLaneTargetBuilding(lane)
+		if Push.IsBuildingStanding(building) and building ~= skip then
+			local go, gateWhy, eta = Push.DeadHgTarget(group, building, why, respawnLeft)
+			local location = building:GetLocation()
+			lanes[lane] = {
+				go = go,
+				why = gateWhy,
+				target = building,
+				eta = eta,
+				dist = math.sqrt((location.x - group.x) ^ 2 + (location.y - group.y) ^ 2),
+			}
+		end
+	end
+	return lanes
+end
+-- Line (per team): [SHy-PUSH] advantage-skip why=hg-not-ready|short-window target= to= lane= window= left= eta= need=
+-- alive= avgHp= minHp= far=. to=-: no window; to=<building>: the window runs on that (outer) building instead.
+function Push.LogDeadHgSkip(skipWhy, target, to, lane, window, respawnLeft, eta, group)
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s advantage-skip why=%s target=%s to=%s lane=%s window=%s left=%s eta=%.0f need=%.0f alive=%d avgHp=%.2f minHp=%.2f far=%d",
+			DotaTime(),
+			GetTeam() == TEAM_DIRE and "dire" or "radiant",
+			skipWhy,
+			target ~= nil and not target:IsNull() and (string.gsub(target:GetUnitName(), "npc_dota_", "")) or "-",
+			to ~= nil and not to:IsNull() and (string.gsub(to:GetUnitName(), "npc_dota_", "")) or "-",
+			tostring(lane or "-"),
+			tostring(window),
+			respawnLeft ~= nil and string.format("%.0f", respawnLeft) or "-",
+			eta or 0,
+			(eta or 0) + PushRules.DEAD_HG_TOWER_TIME,
+			group.alive,
+			group.avgHp,
+			group.minHp,
+			group.far
+		)
+	)
+end
+-- Before a dead2 / dead3 window opens (ReadAdvantage): no window when no lane's next building goes (a high-ground
+-- target not ready or too short, and no standing outer tower). A running window is checked per target in WindowLane
+-- (Push.DeadHgWindowCheck), which asks here for its end (advantage.deadHgEnd) when nothing goes. A skip is held for
+-- PushRules.DEAD_HG_RECHECK seconds after such an end (no start / end every read), and logged once per reason.
+-- Returns the window's desire and why: unchanged, or nil and "hg-not-ready" / "short-window".
+function Push.DeadHgRead(advantage, desire, why, respawnLeft)
+	if desire == nil or not PushRules.IsDeadWindow(why) then
+		advantage.deadHgHeld, advantage.deadHgEnd = nil, nil
+		return desire, why
+	end
+	local now = DotaTime()
+	if advantage.desire ~= nil then
+		local endWhy = advantage.deadHgEnd
+		if endWhy == nil then
+			return desire, why
+		end
+		advantage.deadHgEnd = nil
+		advantage.deadHgHeld = { why = endWhy, at = now, ended = true }
+		return nil, endWhy
+	end
+	local held = advantage.deadHgHeld
+	if held ~= nil and held.ended and now - held.at < PushRules.DEAD_HG_RECHECK then
+		return nil, held.why
+	end
+	local group = Push.DeadHgGroup()
+	local lanes = Push.DeadHgLanes(group, why, respawnLeft, nil)
+	if PushRules.DeadWindowLane(lanes) ~= nil then
+		advantage.deadHgHeld = nil
+		return desire, why
+	end
+	-- Nothing goes: the reason (and target) of the nearest lane.
+	local first = nil
+	for lane = 1, 3 do
+		local info = lanes[lane]
+		if info ~= nil and (first == nil or info.dist < first.dist) then
+			first = info
+			first.lane = lane
+		end
+	end
+	local skipWhy = first ~= nil and first.why or "hg-not-ready"
+	if held == nil or held.why ~= skipWhy then
+		Push.LogDeadHgSkip(
+			skipWhy,
+			first ~= nil and first.target or nil,
+			nil,
+			first ~= nil and first.lane or nil,
+			why,
+			respawnLeft,
+			first ~= nil and first.eta or 0,
+			group
+		)
+	end
+	advantage.deadHgHeld = { why = skipWhy, at = now, ended = held ~= nil and held.ended or nil }
+	return nil, skipWhy
+end
+function Push.IsDeadHgSkip(why)
+	return why == "hg-not-ready" or why == "short-window"
+end
+-- A running dead2 / dead3 window's target (WindowLane, after every pick and target change): a tier 3+ target the gate
+-- does not pass is swapped for the nearest lane building that goes (an outer tower), or the window ends at the next read
+-- (advantage.deadHgEnd). A pass on a high-ground target is kept for the rest of the window (no end as HP or the respawn
+-- clock moves). A human's push order (why=ping) is not gated. Lines: advantage-skip (above), and once per window
+-- [SHy-PUSH] advantage-hg-go target= window= left= eta= need= alive= avgHp= minHp= far=.
+function Push.DeadHgWindowCheck(adv)
+	if adv.desire == nil or adv.deadHgPass then
+		return
+	end
+	local target = adv.laneTarget
+	-- A target taken while the window was not a dead one (a wipe, the Aegis) keeps going when its why turns dead2 /
+	-- dead3 (a respawn after a wipe, two kills in an Aegis push): only a fresh dead window or its re-pick is gated.
+	if not PushRules.IsDeadWindow(adv.why) then
+		adv.deadHgChecked = target
+		return
+	end
+	if not Push.IsBuildingStanding(target) or adv.deadHgChecked == target then
+		return
+	end
+	adv.deadHgChecked = target
+	local group = Push.DeadHgGroup()
+	local go, gateWhy, eta = Push.DeadHgTarget(group, target, adv.why, adv.deadHgLeft)
+	if go then
+		if gateWhy == "ready" then
+			adv.deadHgPass = true
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s advantage-hg-go target=%s window=%s left=%s eta=%.0f need=%.0f alive=%d avgHp=%.2f minHp=%.2f far=%d",
+					DotaTime(),
+					GetTeam() == TEAM_DIRE and "dire" or "radiant",
+					(string.gsub(target:GetUnitName(), "npc_dota_", "")),
+					tostring(adv.why),
+					adv.deadHgLeft ~= nil and string.format("%.0f", adv.deadHgLeft) or "-",
+					eta,
+					eta + PushRules.DEAD_HG_TOWER_TIME,
+					group.alive,
+					group.avgHp,
+					group.minHp,
+					group.far
+				)
+			)
+		end
+		return
+	end
+	local lanes = Push.DeadHgLanes(group, adv.why, adv.deadHgLeft, target)
+	local pick = PushRules.DeadWindowLane(lanes)
+	local to = pick ~= nil and lanes[pick].target or nil
+	Push.LogDeadHgSkip(gateWhy, target, to, pick or adv.lane, adv.why, adv.deadHgLeft, eta, group)
+	if pick == nil then
+		adv.deadHgEnd = gateWhy
+		return
+	end
+	adv.lane, adv.laneTarget, adv.baseFirstTarget = pick, to, nil
+	adv.deadHgChecked = to
+end
+-- Would the gate refuse this target for the running window (base-first's T4, Push.WindowBaseFirstT4)?
+function Push.DeadHgRefuses(adv, target)
+	if adv == nil or adv.deadHgPass or not PushRules.IsDeadWindow(adv.why) or not Push.IsBuildingStanding(target) then
+		return false
+	end
+	local go = Push.DeadHgTarget(Push.DeadHgGroup(), target, adv.why, adv.deadHgLeft)
+	return not go
+end
 local function ReadAdvantage(gameState, bot)
 	local now = DotaTime()
 	local team = GetTeam()
@@ -276,9 +503,13 @@ local function ReadAdvantage(gameState, bot)
 	else
 		advantage.aegisHgHeld, advantage.aegisHgPass = nil, nil
 	end
+	-- A dead2 / dead3 window up their high ground needs a ready team and the time (Push.DeadHgRead, game 122 fix): the
+	-- time while 2+ of theirs stay dead (KillWindow.NthLongestLeft), not the first respawn.
+	advantage.deadHgLeft = KillWindow.NthLongestLeft(2)
+	desire, why = Push.DeadHgRead(advantage, desire, why, advantage.deadHgLeft)
 	if desire ~= nil then
 		advantage.keeping = nil
-	elseif advantage.desire ~= nil and why ~= "aegis-hg" then
+	elseif advantage.desire ~= nil and why ~= "aegis-hg" and not Push.IsDeadHgSkip(why) then
 		-- A running window stays after a respawn while we are 2+ up next to their open Ancient (Push.AdvantageKeep).
 		desire, why = Push.AdvantageKeep(advantage, input, why)
 	end
@@ -292,12 +523,13 @@ local function ReadAdvantage(gameState, bot)
 		advantage.startAt = desire ~= nil and now or nil
 		advantage.lane, advantage.laneTarget, advantage.baseFirstTarget = nil, nil, nil
 		advantage.t4End = nil
+		advantage.deadHgChecked, advantage.deadHgPass = nil, nil
 		local endWhy = why
 		if desire == nil then
 			if baseHit then
 				endWhy = "base-threat"
-			elseif why == "aegis-hg" then
-				endWhy = "aegis-hg"
+			elseif why == "aegis-hg" or Push.IsDeadHgSkip(why) then
+				endWhy = why
 			elseif string.find(advantage.why or "", "aegis", 1, true) and not aegisHeld then
 				endWhy = "aegis-gone"
 			elseif PushRules.AdvantageLostToOurDeaths(input, #(GetTeamPlayers(GetTeam()) or {})) then
@@ -857,7 +1089,8 @@ function Push.WindowBaseFirstT4(bot, adv)
 		return
 	end
 	local t4 = Push.BaseFirstT4(bot)
-	if t4 == nil then
+	-- Not a T4 the dead window's high-ground gate refuses (game 122 fix; Push.DeadHgWindowCheck would swap it back).
+	if t4 == nil or Push.DeadHgRefuses(adv, t4) then
 		return
 	end
 	adv.laneTarget, adv.baseFirstTarget = t4, t4
@@ -1113,6 +1346,8 @@ local function WindowLane(bot, lane, adv)
 	local hintTarget = nil
 	if orderLane ~= nil and orderLane ~= was then
 		adv.lane, why = orderLane, "ping"
+		-- A human's push order is not gated (Push.DeadHgWindowCheck).
+		adv.deadHgPass = true
 	elseif
 		was == nil
 		and adv.lastLane ~= nil
@@ -1159,6 +1394,7 @@ local function WindowLane(bot, lane, adv)
 	end
 	Push.WindowBaseFirstT4(bot, adv)
 	Push.T4WindowGuard(bot, adv)
+	Push.DeadHgWindowCheck(adv)
 	return adv.lane
 end
 -- How many living allies are closer to `location` than this bot (0 = the closest).
@@ -1395,6 +1631,81 @@ local function TeamGatherLane(bot, team, enemyFountain)
 		)
 	end
 	return pick
+end
+-- The ordinary push's high-ground go needs a ready group (#12, game 122 second task; PushRules.HgReady, the dead
+-- window's readiness). The group: our heroes alive within GATHER_FRONT_RADIUS of this lane's front (those going up).
+-- A refusal holds for PushRules.HG_READY_HOLD seconds. Read once per frame per team and lane. Returns { ok =, why =,
+-- n =, avgHp =, minHp =, far = }. Line (per team and lane, when a hold starts):
+-- [SHy-PUSH] hg-ready-hold why=hg-not-ready lane= n= avgHp= minHp= far= from=.
+Push.hgReadyByTeam = {}
+function Push.HgReadyRead(bot, lane, front)
+	local team = GetTeam()
+	local now = DotaTime()
+	Push.hgReadyByTeam[team] = Push.hgReadyByTeam[team] or {}
+	local state = Push.hgReadyByTeam[team][lane]
+	if state ~= nil and state.at == now then
+		return state
+	end
+	local hps, xs, ys = {}, {}, {}
+	for slot = 1, #(GetTeamPlayers(team) or {}) do
+		local member = GetTeamMember(slot)
+		if
+			member ~= nil
+			and not member:IsNull()
+			and member:IsAlive()
+			and not member:IsIllusion()
+			and GetUnitToLocationDistance(member, front) <= GATHER_FRONT_RADIUS
+		then
+			local loc = member:GetLocation()
+			hps[#hps + 1], xs[#xs + 1], ys[#ys + 1] = Fu.GetHP(member), loc.x, loc.y
+		end
+	end
+	local n, hpSum, minHp, cx, cy, far = #hps, 0, 1, 0, 0, 0
+	for i = 1, n do
+		hpSum, minHp, cx, cy = hpSum + hps[i], math.min(minHp, hps[i]), cx + xs[i], cy + ys[i]
+	end
+	if n > 0 then
+		cx, cy = cx / n, cy / n
+		for i = 1, n do
+			if math.sqrt((xs[i] - cx) ^ 2 + (ys[i] - cy) ^ 2) > PushRules.AEGIS_HG_GROUP then
+				far = far + 1
+			end
+		end
+	end
+	local read = { at = now, n = n, avgHp = n > 0 and hpSum / n or 0, minHp = n > 0 and minHp or 0, far = far }
+	-- Nobody at the front yet: nothing to judge (the bot is still walking there).
+	local ok, why = true, "ready"
+	if n > 0 then
+		ok, why = PushRules.HgReady({ alive = n, avgHp = read.avgHp, minHp = read.minHp, far = far })
+	end
+	local holdUntil = state ~= nil and state.holdUntil or nil
+	if not ok then
+		if holdUntil == nil or now >= holdUntil then
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s hg-ready-hold why=%s lane=%s n=%d avgHp=%.2f minHp=%.2f far=%d from=%s",
+					now,
+					team == TEAM_DIRE and "dire" or "radiant",
+					why,
+					tostring(lane),
+					n,
+					read.avgHp,
+					read.minHp,
+					far,
+					ShortHeroName(bot)
+				)
+			)
+		end
+		holdUntil = now + PushRules.HG_READY_HOLD
+	elseif holdUntil ~= nil and now < holdUntil then
+		ok, why = false, "hg-not-ready"
+	else
+		holdUntil = nil
+	end
+	read.ok, read.why, read.holdUntil = ok, why, holdUntil
+	Push.hgReadyByTeam[team][lane] = read
+	return read
 end
 local function ReadHgGather(bot, lane, s)
 	local now = DotaTime()
@@ -2020,6 +2331,7 @@ function Push.GetPushDesireHelper(bot, lane)
 	-- A kept window (Push.AdvantageKeep: 2+ more of ours alive, at their open Ancient) counts as such a window.
 	local hgAllies = (advDesire ~= nil and ((adv.dead or 0) >= 2 or adv.why == "keep")) and 2 or 3
 	local hgMode = "none"
+	local hgReadyRead = nil
 	if isNearEnemyFountain and gameState.aliveEnemyCount > 0 then
 		hgMode = ReadHgGather(bot, lane, {
 			team = team,
@@ -2039,9 +2351,19 @@ function Push.GetPushDesireHelper(bot, lane)
 		if hgMode == "cap" then
 			CapPush(0.15, "hg")
 		end
+		-- The ordinary push (no advantage window) goes up only with a ready group at the front (Push.HgReadyRead, game
+		-- 122 second task: Dire went on at Radiant's mid T3 and chased into the base while Huskar fell under 0.3);
+		-- else the push is capped as for "cap" and the bots farm or back off below their high ground.
+		if hgMode == "go" and advDesire == nil then
+			hgReadyRead = Push.HgReadyRead(bot, lane, laneFrontLocation)
+			if not hgReadyRead.ok then
+				hgMode = "hold"
+				CapPush(0.15, "hg-not-ready")
+			end
+		end
 	end
 	-- The high ground may be taken on this lane: the strength push's hold clock starts (game 104 fix 6).
-	if isNearEnemyFountain and hgMode ~= "cap" and hgMode ~= "gather" then
+	if isNearEnemyFountain and hgMode ~= "cap" and hgMode ~= "gather" and hgMode ~= "hold" then
 		Push.NoteStrengthHgGo(lane)
 	end
 	-- With every enemy dead (wipe) the own-HP cap starts at 30% (game 067 t=1376: `lock-capped why=cap desire=0.25
@@ -2489,7 +2811,7 @@ function Push.GetPushDesireHelper(bot, lane)
 					pcall(
 						print,
 						string.format(
-							"[SHy-PUSH] t=%.0f %s lock-capped lane=%s why=%s desire=%.2f allies=%d enemies=%d alive=%d/%d hg=%s five=%s cap=%s joiners=%d rank=%d nwLead=%d lvlLead=%.1f tier=%d adv=%s hp=%.2f src=%s hgMode=%s",
+							"[SHy-PUSH] t=%.0f %s lock-capped lane=%s why=%s desire=%.2f allies=%d enemies=%d alive=%d/%d hg=%s five=%s cap=%s joiners=%d rank=%d nwLead=%d lvlLead=%.1f tier=%d adv=%s hp=%.2f src=%s hgMode=%s%s",
 							DotaTime(),
 							(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 							tostring(lane),
@@ -2510,7 +2832,17 @@ function Push.GetPushDesireHelper(bot, lane)
 							advDesire ~= nil and tostring(adv.why) or "-",
 							Fu.GetHP(bot),
 							pushCapSrc == "" and "-" or pushCapSrc,
-							hgMode
+							hgMode,
+							-- The readiness of the group going up (Push.HgReadyRead), when it was read.
+							hgReadyRead ~= nil
+									and string.format(
+										" avgHp=%.2f minHp=%.2f far=%d n=%d",
+										hgReadyRead.avgHp,
+										hgReadyRead.minHp,
+										hgReadyRead.far,
+										hgReadyRead.n
+									)
+								or ""
 						)
 					)
 				end
@@ -3979,6 +4311,30 @@ local function GlyphWaitThink(bot, lane)
 		enemies = enemies,
 		creeps = creeps,
 	})
+	-- #322: under a glyphed tier 1, an enemy hero in reach is fought when we outnumber them (PushRules.GlyphFight).
+	local fightTarget, fightWhy = nil, "multishot"
+	if tier == 1 and mode ~= "back" then
+		local targetDist = nil
+		for _, enemy in ipairs(Fu.GetEnemiesNearLoc(towerLocation, 1200) or {}) do
+			if Fu.IsValidHero(enemy) and not enemy:IsIllusion() and Fu.CanBeAttacked(enemy) then
+				local d = GetUnitToUnitDistance(bot, enemy)
+				if fightTarget == nil or Fu.GetHP(enemy) < Fu.GetHP(fightTarget) then
+					fightTarget, targetDist = enemy, d
+				end
+			end
+		end
+		local fight
+		fight, fightWhy = PushRules.GlyphFight({
+			tier = tier,
+			hp = Fu.GetHP(bot),
+			allies = allies,
+			enemies = enemies,
+			targetDist = targetDist,
+		})
+		if not fight then
+			fightTarget = nil
+		end
+	end
 	if wait == nil or wait.tower ~= tower then
 		if wait ~= nil then
 			GlyphWaitEnd(bot, "retarget")
@@ -4025,7 +4381,7 @@ local function GlyphWaitThink(bot, lane)
 			pcall(
 				print,
 				string.format(
-					"[SHy-PUSH] t=%.0f %s glyph-wait lane=%s tower=%s tier=%d mode=%s why=%s left=%.1f src=%s allies=%d enemies=%d creeps=%d dist=%d reach=%d hp=%.2f",
+					"[SHy-PUSH] t=%.0f %s glyph-wait lane=%s tower=%s tier=%d mode=%s why=%s left=%.1f src=%s allies=%d enemies=%d creeps=%d dist=%d reach=%d hp=%.2f fight=%s",
 					now,
 					ShortHeroName(bot),
 					tostring(lane),
@@ -4040,10 +4396,43 @@ local function GlyphWaitThink(bot, lane)
 					creeps,
 					math.floor(distance),
 					math.floor(reach),
-					Fu.GetHP(bot)
+					Fu.GetHP(bot),
+					fightWhy
 				)
 			)
 		end
+	end
+	if fightTarget ~= nil then
+		wait.goal = nil
+		wait.exit = nil
+		if wait.fightTarget ~= fightTarget or now >= (wait.fightLogAt or -999) then
+			wait.fightTarget, wait.fightLogAt = fightTarget, now + 3
+			if not Fu.IsMeepoClone(bot) then
+				pcall(
+					print,
+					string.format(
+						"[SHy-PUSH] t=%.0f %s glyph-fight why=%s tower=%s target=%s targetHp=%.2f allies=%d enemies=%d dist=%d hp=%.2f",
+						now,
+						ShortHeroName(bot),
+						fightWhy,
+						wait.name,
+						ShortHeroName(fightTarget),
+						Fu.GetHP(fightTarget),
+						allies,
+						enemies,
+						math.floor(GetUnitToUnitDistance(bot, fightTarget)),
+						Fu.GetHP(bot)
+					)
+				)
+			end
+		end
+		-- Game 098 t=740-741: Valve's attack mode took over the fight and the glyph leave (#297,
+		-- Usage.LeaveGlyphedTower) walked Phantom Lancer out a second later. The leave skips a bot above 50% HP
+		-- while this stamp is ahead (the Glyph's time left).
+		local fightLeft = PushRules.GlyphLeft(GlyphRemaining(tower), now - wait.start)
+		bot._glyphFightUntil = now + math.max(1, fightLeft or 1)
+		bot:Action_AttackUnit(fightTarget, true)
+		return true
 	end
 	-- Low HP or outnumbered still walks out of the reach first. Game 093, 23:10: mode=back
 	-- returned here, PushThink then attacked a creep under the tower, and Furion and OD stayed
@@ -5563,9 +5952,78 @@ end
 -- A hero the enemy tower covers is not the push's hero target (#12, game 068 16:52-16:58: `step=hit-hero` walked
 -- Clinkz past Radiant's mid T2 toward Alchemist behind it; push is exempt from the tower stop rules, so only attack
 -- mode stopped him at 29% HP next to the tower and he died). PushRules.HitHeroBehindTower; [SHy-PUSH] hit-hero-skip.
+-- Every enemy tower that we see, standing (invulnerable ones too: a T4 shoots while protected), with its location, attack
+-- range and tier, once per frame per team (Push.CoveringTower).
+Push.enemyTowersCache = {}
+function Push.EnemyTowersSeen()
+	local team = GetTeam()
+	local now = DotaTime()
+	local cache = Push.enemyTowersCache[team]
+	if cache ~= nil and cache.at == now then
+		return cache.list
+	end
+	local list = {}
+	local enemy = GetOpposingTeam()
+	for towerId = Tower.Top1, Tower.Base2 do
+		local tower = GetTower(enemy, towerId)
+		if Push.IsBuildingStanding(tower) and tower:CanBeSeen() then
+			local location = tower:GetLocation()
+			local okRange, range = pcall(function()
+				return tower:GetAttackRange()
+			end)
+			list[#list + 1] = {
+				unit = tower,
+				x = location.x,
+				y = location.y,
+				range = okRange and type(range) == "number" and range > 0 and range or nil,
+				tier = PushRules.TowerTier(tower:GetUnitName()),
+			}
+		end
+	end
+	Push.enemyTowersCache[team] = { at = now, list = list }
+	return list
+end
+-- The enemy tower that covers this chase (PushRules.CoveringTower, game 122 fix), or nil. No tower: one line per bot
+-- every 5s while a tower stands within HIT_HERO_CLEAR_LOG of the target or its walk:
+-- [SHy-PUSH] hit-hero-clear why=clear|in-front target= tower= near= towers=.
+Push.HIT_HERO_CLEAR_LOG = 2000
+function Push.CoveringTower(bot, enemyHero)
+	local towers = Push.EnemyTowersSeen()
+	local botLoc, targetLoc = bot:GetLocation(), enemyHero:GetLocation()
+	local index, why, nearest = PushRules.CoveringTower(towers, botLoc.x, botLoc.y, targetLoc.x, targetLoc.y)
+	if index ~= nil then
+		return towers[index].unit
+	end
+	local info = nearest ~= nil and towers[nearest] or nil
+	if info ~= nil and DotaTime() >= (bot._hitHeroClearLogAt or -999) and not Fu.IsMeepoClone(bot) then
+		local targetToTower = math.sqrt((info.x - targetLoc.x) ^ 2 + (info.y - targetLoc.y) ^ 2)
+		local pathToTower = PushRules.PointToSegment(info.x, info.y, botLoc.x, botLoc.y, targetLoc.x, targetLoc.y)
+		local near = math.min(targetToTower, pathToTower)
+		if near <= Push.HIT_HERO_CLEAR_LOG then
+			bot._hitHeroClearLogAt = DotaTime() + 5
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s hit-hero-clear why=%s target=%s tower=%s near=%d reach=%d towers=%d",
+					DotaTime(),
+					ShortHeroName(bot),
+					why,
+					ShortHeroName(enemyHero),
+					(string.gsub(info.unit:GetUnitName(), "npc_dota_", "")),
+					math.floor(near),
+					math.floor((info.range or PushRules.T3_REACH) + 150),
+					#towers
+				)
+			)
+		end
+	end
+	return nil
+end
 local function HeroCoveredByTower(bot, enemyHero, alliesNear, enemiesNear, lane)
-	local tower = (bot:GetNearbyTowers(1600, true) or {})[1]
-	if not Fu.IsValidBuilding(tower) or not tower:IsAlive() then
+	-- Every enemy tower in reach of the target or the walk, not only the nearest one; an invulnerable T4 counts (game
+	-- 122 fix: Fu.IsValidBuilding refused it, so a chase under the T4s returned here with no line).
+	local tower = Push.CoveringTower(bot, enemyHero)
+	if tower == nil then
 		return false
 	end
 	local botLoc, targetLoc, towerLoc = bot:GetLocation(), enemyHero:GetLocation(), tower:GetLocation()

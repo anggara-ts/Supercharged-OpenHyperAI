@@ -2079,6 +2079,43 @@ function Usage.FarmTpWindowSkip(unit, reason)
 	end
 	return true
 end
+-- The hp<0.2 heal-state TP home (`回复状态`) waits like the retreat TPs (#12, game 121 t=1755: Viper, the Aegis holder,
+-- at 0.14 HP in a dead3+aegis window, `tp-skip why=window reason=boots-lane` then `tpscroll why=回复状态` to the top
+-- lane in the same second and out of the push for ~45s). why=aegis: the bot holds the Aegis while a window runs
+-- (Usage.AegisStay's rule); why=window: the retreat TP hold (Usage.RetreatTpHeld, under 0.15 HP it lets the TP go).
+-- Called last in the TP's condition, so it logs only a TP it stops. The window hold also sets _retreatTpHeldUntil (the
+-- push keeps the bot out of the towers' reach) and prints its own retreat-tp-hold line, as for `撤退:3`.
+-- Line (once per 10s per bot): [SHy-TP] tp-skip why=aegis|window reason=heal-state window= hp= foes=.
+-- The stale lane target it used to take: [SHy-TP] tp-skip why=stale-target reason=heal-state (at the TP block).
+function Usage.HealStateTpSkip(unit, enemiesNear, hpRatio)
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local why = nil
+	if Fu.IsHaveAegis(unit) and Push.AdvantageActive(GetTeam()) then
+		why = "aegis"
+	elseif Usage.RetreatTpHeld(unit, enemiesNear, hpRatio) then
+		why = "window"
+	end
+	if why == nil then
+		return false
+	end
+	local now = DotaTime()
+	if now >= (unit._healStateTpSkipLogAt or -999) then
+		unit._healStateTpSkipLogAt = now + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-TP] t=%.0f %s tp-skip why=%s reason=heal-state window=%s hp=%.2f foes=%d",
+				now,
+				(string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
+				why,
+				tostring((Push.AdvantageWindow(GetTeam()))),
+				hpRatio,
+				enemiesNear or 0
+			)
+		)
+	end
+	return true
+end
 -- Main slots, backpack and stash (a Salve bought in lane lands in the stash first), plus a Salve or Tango the
 -- emergency buy just ordered (item_purchase_generic.lua, bot._emergencyHealAt / _emergencyHealName) that is not in
 -- any slot yet. Game 053, 7:05: Alchemist TP'd home on a heal trip (bag=15, his Magic Wand) with a Salve he had
@@ -7890,11 +7927,12 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			and not bot:HasModifier("modifier_juggernaut_healing_ward_heal")
 			and not bot:HasModifier("modifier_bottle_regeneration")
 			and not bot:HasModifier("modifier_tango_heal")
+			and not Usage.HealStateTpSkip(bot, nearbyEnemyCount, hpRatio)
 		then
-			tpLocation = Fu.GetTeamFountain()
-		end
-		if tpLocation ~= nil then
-			hEffectTarget = tpLocation
+			-- Only to the fountain (#12, game 121 t=1755): `tpLocation` could still hold a lane point from a farm, push
+			-- or defend TP above that was not taken (here `tp-skip why=window reason=boots-lane`), and this TP went
+			-- there instead of home.
+			hEffectTarget = Fu.GetTeamFountain()
 			castReason = "回复状态"
 			if botName == "npc_dota_hero_furion" then
 				local prophetTeleport = bot:GetAbilityByName("furion_teleportation")
@@ -7906,6 +7944,22 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			end
 			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 		end
+		-- The TP this used to take (game 121 t=1755): a lane point left by a TP above that was not taken.
+		if tpLocation ~= nil and DotaTime() >= (bot._healStateStaleLogAt or -999) then
+			bot._healStateStaleLogAt = DotaTime() + 10
+			pcall(
+				print,
+				string.format(
+					"[SHy-TP] t=%.0f %s tp-skip why=stale-target reason=heal-state to=%.0f,%.0f hp=%.2f foes=%d",
+					DotaTime(),
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					tpLocation.x,
+					tpLocation.y,
+					hpRatio,
+					nearbyEnemyCount
+				)
+			)
+		end
 	end
 	if
 		bot:HasModifier("modifier_bloodseeker_rupture")
@@ -7913,11 +7967,9 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		and Fu.GetModifierTime(bot, "modifier_bloodseeker_rupture") >= 3.1
 	then
 		local nearbyAllyHeroes = Fu.GetNearbyHeroes(bot, 1000, false, BOT_MODE_NONE)
+		-- Only to the fountain, like the heal-state TP above (a stale lane point in `tpLocation`, #12 game 121).
 		if #nearbyAllyHeroes <= 1 and Usage.CanJuke() then
-			tpLocation = Fu.GetTeamFountain()
-		end
-		if tpLocation ~= nil then
-			hEffectTarget = tpLocation
+			hEffectTarget = Fu.GetTeamFountain()
 			castReason = "躲血魔大"
 			if botName == "npc_dota_hero_furion" then
 				local prophetTeleport = bot:GetAbilityByName("furion_teleportation")

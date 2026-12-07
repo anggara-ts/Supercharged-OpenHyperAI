@@ -335,3 +335,129 @@ T.test("push: with no enemy T4 standing the window's target is their Ancient at 
 	T.eq(Push.WindowFortNoT4(adv), nil, "a T4 stands")
 	T.eq(Push.WindowFortNoT4({ desire = nil, at = DotaTime() }), nil, "no window")
 end)
+
+T.test("push: a dead2 window stays off their high ground with a hurt team (#12, game 122 fix)", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich" })
+	T.stub.time = 1509
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local enemy = GetOpposingTeam()
+	-- Only a T4 stands: every lane's next building is on their high ground.
+	local t4 =
+		T.stub.newUnit({ name = "npc_dota_badguys_tower4", team = enemy, hero = false, loc = Vector(5300, 4800, 0) })
+	T.stub.towers[enemy][TOWER_BASE_1] = t4
+	local ourTeam = T.stub.teams[GetTeam()]
+	for i = 1, #ourTeam do
+		ourTeam[i]._loc = Vector(4300, 3800, 0)
+		ourTeam[i]._hp = ourTeam[i]._maxHp * 0.8
+	end
+	-- Game 122 t=1509: Huskar at 0.27.
+	ourTeam[1]._hp = ourTeam[1]._maxHp * 0.27
+	local function printed(pattern)
+		for _, line in ipairs(T.stub.printed) do
+			if string.find(tostring(line), pattern, 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+	local advantage = { desire = nil, why = "none" }
+	local desire, why
+	local ok, err = pcall(function()
+		desire, why = Push.DeadHgRead(advantage, 0.8, "dead2", 22)
+	end)
+	T.ok(ok, tostring(err))
+	T.eq(desire, nil, "no window")
+	T.eq(why, "hg-not-ready", "why")
+	T.ok(printed("advantage-skip why=hg-not-ready target=badguys_tower4 to=-"), "advantage-skip line")
+	-- Healed: the window opens, and its T4 passes the check once (latched).
+	ourTeam[1]._hp = ourTeam[1]._maxHp * 0.8
+	T.stub.time = 1510
+	desire, why = Push.DeadHgRead(advantage, 0.8, "dead2", 22)
+	T.eq(desire, 0.8, "ready: the window opens")
+	advantage.desire, advantage.why, advantage.deadHgLeft, advantage.lane, advantage.laneTarget =
+		0.8, "dead2", 21, 2, t4
+	ok, err = pcall(function()
+		Push.DeadHgWindowCheck(advantage)
+	end)
+	T.ok(ok, tostring(err))
+	T.ok(advantage.deadHgPass, "the pass is kept for the window")
+	T.ok(printed("advantage-hg-go target=badguys_tower4 window=dead2 left=21"), "advantage-hg-go line")
+end)
+
+T.test("push: a wipe window's target keeps going when its why turns dead3 (#12, game 122 fix)", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich" })
+	T.stub.time = 1800
+	local KillWindow = require(GetScriptDirectory() .. "/lib/systems/kill_window")
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local enemy = GetOpposingTeam()
+	local t4 =
+		T.stub.newUnit({ name = "npc_dota_badguys_tower4", team = enemy, hero = false, loc = Vector(5300, 4800, 0) })
+	T.stub.towers[enemy][TOWER_BASE_1] = t4
+	local ourTeam = T.stub.teams[GetTeam()]
+	for i = 1, #ourTeam do
+		ourTeam[i]._loc = Vector(4300, 3800, 0)
+	end
+	ourTeam[1]._hp = ourTeam[1]._maxHp * 0.27
+	-- The wipe window took the T4; then the first enemy respawned and the why turned dead3 with a short clock.
+	local adv = { desire = 0.9, why = "wipe", at = DotaTime(), lane = 2, laneTarget = t4 }
+	Push.DeadHgWindowCheck(adv)
+	adv.why, adv.deadHgLeft = "dead3", 4
+	T.stub.time = 1801
+	Push.DeadHgWindowCheck(adv)
+	T.eq(adv.laneTarget, t4, "the T4 stays the target")
+	T.eq(adv.deadHgEnd, nil, "no end asked")
+	-- The window's time: the 2nd longest respawn left of the dead enemies.
+	KillWindow.Tick()
+	local enemyTeam = T.stub.teams[enemy]
+	for i = 1, 3 do
+		enemyTeam[i]._level = 20
+		enemyTeam[i]._alive = false
+	end
+	T.stub.time = 1802
+	KillWindow.Tick()
+	local left = KillWindow.NthLongestLeft(2)
+	T.ok(type(left) == "number" and left > 5, "two dead: a time")
+	T.eq(KillWindow.NthLongestLeft(4), nil, "three dead: no 4th")
+end)
+
+T.test("push: the ordinary push's high-ground go holds while the group is hurt (#12, game 122 second task)", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich" })
+	T.stub.time = 1507
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local bot = GetBot()
+	local front = Vector(4300, 3800, 0)
+	local ourTeam = T.stub.teams[GetTeam()]
+	for i = 1, #ourTeam do
+		ourTeam[i]._loc = Vector(4300 + i * 100, 3800, 0)
+		ourTeam[i]._hp = ourTeam[i]._maxHp * 0.8
+	end
+	ourTeam[1]._hp = ourTeam[1]._maxHp * 0.23
+	local function printed(pattern)
+		for _, line in ipairs(T.stub.printed) do
+			if string.find(tostring(line), pattern, 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+	local read
+	local ok, err = pcall(function()
+		read = Push.HgReadyRead(bot, 2, front)
+	end)
+	T.ok(ok, tostring(err))
+	T.eq(read.ok, false, "one under 0.3: hold")
+	T.eq(read.n, 5, "the five at the front")
+	T.ok(printed("hg-ready-hold why=hg-not-ready lane=2 n=5"), "hg-ready-hold line")
+	-- Healed a second later: the hold lasts PushRules.HG_READY_HOLD seconds.
+	ourTeam[1]._hp = ourTeam[1]._maxHp * 0.8
+	T.stub.time = 1508
+	T.eq(Push.HgReadyRead(bot, 2, front).ok, false, "held")
+	T.stub.time = 1513
+	T.eq(Push.HgReadyRead(bot, 2, front).ok, true, "after the hold: goes")
+	-- Nobody at the front: not judged.
+	for i = 1, #ourTeam do
+		ourTeam[i]._loc = Vector(-6000, -6000, 0)
+	end
+	T.stub.time = 1514
+	T.eq(Push.HgReadyRead(bot, 2, front).ok, true, "nobody there yet")
+end)
