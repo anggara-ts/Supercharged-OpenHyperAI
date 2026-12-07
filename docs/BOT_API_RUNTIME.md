@@ -275,3 +275,10 @@ The bot handle (`GetBot()`) exposes the same 220 functions as `CDOTA_Bot_Script`
   heroes' swings), with `GameTime() - GetLastAttackTime()` telling a backswing from a new wind-up.
   `GetAttackTarget`, `GetAnimActivity` and `GetAnimCycle` work on a human ally's handle (`[SHy-HUMAN] state`, game
   074); `GetLastAttackTime` on one is not checked yet.
+- `GetLastAttackTime()` marks the **release** of the bot's own attack (the projectile launch for a ranged hero), not
+  the start of the wind-up. Game 104 timed it for 7 ranged bots (Sniper, Keeper of the Light, Death Prophet, Lina,
+  Dark Willow, Huskar, Zeus; 20 and 60 attacks each): the value changed 1.02-1.12 wind-ups
+  (`GetAttackPoint() / GetAttackSpeed()`) after the first frame of attack activity 1503, and the new value itself was
+  1.01-1.08 wind-ups after that start. So `GameTime() - GetLastAttackTime()` is the time since the attack went out, and
+  the next wind-up may start `GetSecondsPerAttack()` less the wind-up after it (`KiteRules.Window`, #72). Melee heroes
+  were not timed.
