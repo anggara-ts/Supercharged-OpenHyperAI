@@ -519,10 +519,9 @@ function X.SkillsComplement()
 	-- the early release (Illuminate End) further down was never reached outside Spirit Form. Check it
 	-- here, before that early return, while Keeper is channelling.
 	if bot:IsChanneling() and bot.illuminate_status ~= nil and Fu.CanCastAbility(illuminateEndAbility) then
-		if X.ConsiderIlluminateEnd() > 0 then
-			X.LogKotl("illuminate-end why=" .. tostring(bot.illuminate_status[1]))
-			X.MarkIlluminateEarly()
-			bot:Action_UseAbility(illuminateEndAbility)
+		local releaseDesire, releaseWhy, releaseReason = X.ConsiderIlluminateEnd()
+		if releaseDesire > 0 then
+			X.ReleaseIlluminate(releaseWhy, releaseReason)
 			return
 		end
 	end
@@ -592,16 +591,21 @@ function X.SkillsComplement()
 		bot:Action_UseAbilityOnLocation(blindingLightAbility, blindingLightLocation)
 		return
 	end
-	illuminateEndDesire = X.ConsiderIlluminateEnd()
+	local illuminateEndWhy, illuminateEndReason
+	illuminateEndDesire, illuminateEndWhy, illuminateEndReason = X.ConsiderIlluminateEnd()
 	if illuminateEndDesire > 0 then
-		X.MarkIlluminateEarly()
-		bot:Action_UseAbility(illuminateEndAbility)
+		X.ReleaseIlluminate(illuminateEndWhy, illuminateEndReason)
 		return
 	end
 	local illuminateWhy
 	illuminateDesire, illuminateLocation, illuminateWhy = X.ConsiderIlluminate()
 	if illuminateDesire > 0 then
 		X.Evidence(X.LogIlluminateCast, illuminateWhy, illuminateLocation)
+		-- The early release reads the wave's line: from here (in Spirit Form the spirit stays here) to the aim.
+		if bot.illuminate_status ~= nil then
+			bot.illuminate_status.origin = bot:GetLocation()
+			bot.illuminate_status.aim = illuminateLocation
+		end
 		bot:Action_UseAbilityOnLocation(illuminateAbility, illuminateLocation)
 		illuminateCastTime = DotaTime()
 		return
@@ -673,6 +677,7 @@ function X.ConsiderIlluminate()
 			and not botTarget:HasModifier("modifier_necrolyte_reapers_scythe")
 			and not botTarget:HasModifier("modifier_templar_assassin_refraction_absorb")
 		then
+			bot.illuminate_status = { "engage", botTarget }
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation(), "engage"
 		end
 	end
@@ -696,6 +701,7 @@ function X.ConsiderIlluminate()
 	if Fu.IsPushing(bot) or Fu.IsDefending(bot) then
 		local waveAim, waveCreeps = X.WaveClearAim(3)
 		if waveAim ~= nil then
+			bot.illuminate_status = { "wave", nil, units = waveCreeps }
 			return BOT_ACTION_DESIRE_HIGH, waveAim, "wave"
 		end
 	end
@@ -738,8 +744,9 @@ function X.ConsiderIlluminate()
 		-- not spam his skills enough to push/defend, even with full mana"): 3+ creeps in one path, half his mana
 		-- left after the cast, and not into an enemy tower (it would only feed the enemy farm under it).
 		if X.VisibleEnemyHeroCount() == 0 and manaAfterCast > 0.5 then
-			local waveAim = X.WaveClearAim(3)
+			local waveAim, waveCreeps = X.WaveClearAim(3)
 			if waveAim ~= nil and not X.NearEnemyTower(waveAim, 1000) then
+				bot.illuminate_status = { "wave", nil, units = waveCreeps }
 				return BOT_ACTION_DESIRE_HIGH, waveAim, "wave"
 			end
 		end
@@ -818,32 +825,136 @@ function X.WaveClearAim(minCount)
 	end
 	return Vector(aim.x, aim.y, origin.z), inPath
 end
+-- Early release (Illuminate End): desire, why (the cast's kind) and reason. kill / laning: the damage so far kills
+-- the status target (a hero, a ranged creep in lane). wave: IlluminateRules.WaveReleaseWhy on the creeps the wave was aimed at. engage:
+-- IlluminateRules.EngageReleaseWhy on the target (#378, game 122: only kill and laning ever released early, so a
+-- wave clear always charged 3s and an engage wave charged on after its target walked out of the path). The damage so
+-- far counts from the channel start (TrackIlluminate's castAt), not the order. X.lastRelease keeps the numbers for
+-- the illuminate-end line.
 function X.ConsiderIlluminateEnd()
-	if not Fu.CanCastAbility(illuminateEndAbility) then
-		return BOT_ACTION_DESIRE_NONE
+	local status = bot.illuminate_status
+	if status == nil or not Fu.CanCastAbility(illuminateEndAbility) then
+		return BOT_ACTION_DESIRE_NONE, nil
 	end
-	local maxChannelTime = illuminateAbility:GetSpecialValueInt("max_channel_time")
+	local maxChannelTime = illuminateAbility:GetSpecialValueFloat("max_channel_time")
 	local totalDamage = illuminateAbility:GetSpecialValueInt("total_damage")
-	local currentDamage =
-		RemapValClamped(DotaTime(), illuminateCastTime, illuminateCastTime + maxChannelTime, 0, totalDamage)
-	if bot.illuminate_status ~= nil then
-		if bot.illuminate_status[1] == "kill" then
-			if
-				Fu.IsValidHero(bot.illuminate_status[2])
-				and Fu.CanKillTarget(bot.illuminate_status[2], currentDamage, DAMAGE_TYPE_MAGICAL)
+	local state = bot._kotlIllum
+	local startAt = state ~= nil and state.castAt or illuminateCastTime
+	local elapsed = DotaTime() - startAt
+	local currentDamage = IlluminateRules.DamageSoFar(elapsed, maxChannelTime, totalDamage)
+	X.lastRelease = { secs = elapsed, dmg = currentDamage, kills = 0 }
+	local kind = status[1]
+	local reason = nil
+	if kind == "kill" or kind == "laning" then
+		local valid = kind == "kill" and Fu.IsValidHero(status[2]) or kind == "laning" and Fu.IsValid(status[2])
+		if valid and Fu.CanKillTarget(status[2], currentDamage, DAMAGE_TYPE_MAGICAL) then
+			reason = "kill"
+			X.lastRelease.kills = 1
+		end
+	elseif kind == "wave" and status.origin ~= nil and status.aim ~= nil then
+		reason = X.WaveReleaseWhy(status, elapsed, maxChannelTime, currentDamage)
+	elseif kind == "engage" and status.origin ~= nil and status.aim ~= nil then
+		reason = X.EngageReleaseWhy(status, elapsed, maxChannelTime, currentDamage)
+	end
+	if reason ~= nil then
+		return BOT_ACTION_DESIRE_HIGH, kind, reason
+	end
+	return BOT_ACTION_DESIRE_NONE, nil, nil
+end
+-- The wave's numbers now: creeps of the cast in the path, killed by the damage so far, about to leave it (out of the
+-- path when a wave released now reaches them), and not in it yet but walking in before a full release.
+function X.WaveReleaseWhy(status, elapsed, maxChannelTime, currentDamage)
+	local length = illuminateAbility:GetSpecialValueInt("range")
+	local radius = illuminateAbility:GetSpecialValueInt("radius")
+	local speed = math.max(1, illuminateAbility:GetSpecialValueInt("speed"))
+	local origin, aim = status.origin, status.aim
+	local inPath, kills, leaving, coming = 0, 0, 0, 0
+	for _, creep in ipairs(status.units or {}) do
+		if Fu.IsValid(creep) and creep:IsAlive() then
+			local location = creep:GetLocation()
+			local travel = GetUnitToLocationDistance(creep, origin) / speed
+			if IlluminateRules.InWave(location, origin, aim, length, radius) then
+				inPath = inPath + 1
+				if Fu.CanKillTarget(creep, currentDamage, DAMAGE_TYPE_MAGICAL) then
+					kills = kills + 1
+				end
+				if not IlluminateRules.InWave(creep:GetExtrapolatedLocation(travel), origin, aim, length, radius) then
+					leaving = leaving + 1
+				end
+			elseif
+				IlluminateRules.InWave(
+					creep:GetExtrapolatedLocation(math.max(0, maxChannelTime - elapsed) + travel),
+					origin,
+					aim,
+					length,
+					radius
+				)
 			then
-				return BOT_ACTION_DESIRE_HIGH
-			end
-		elseif bot.illuminate_status[1] == "laning" then
-			if
-				Fu.IsValid(bot.illuminate_status[2])
-				and Fu.CanKillTarget(bot.illuminate_status[2], currentDamage, DAMAGE_TYPE_MAGICAL)
-			then
-				return BOT_ACTION_DESIRE_HIGH
+				coming = coming + 1
 			end
 		end
 	end
-	return BOT_ACTION_DESIRE_NONE
+	X.lastRelease.kills = kills
+	local why = IlluminateRules.WaveReleaseWhy({
+		elapsed = elapsed,
+		maxChannel = maxChannelTime,
+		inPath = inPath,
+		kills = kills,
+		leavingSoon = leaving,
+		coming = coming,
+	})
+	return why
+end
+-- The engage target now: killed by the damage so far, or where it will be when a wave released now reaches it
+-- (0.3s to react plus the travel at speed 900), off the side of the path or past its end.
+function X.EngageReleaseWhy(status, elapsed, maxChannelTime, currentDamage)
+	local length = illuminateAbility:GetSpecialValueInt("range")
+	local radius = illuminateAbility:GetSpecialValueInt("radius")
+	local speed = math.max(1, illuminateAbility:GetSpecialValueInt("speed"))
+	local origin, aim = status.origin, status.aim
+	local target = status[2]
+	local valid = Fu.IsValidHero(target) and target:CanBeSeen()
+	local sideSoon, alongSoon = 0, 0
+	local killable = false
+	if valid then
+		killable = Fu.CanKillTarget(target, currentDamage, DAMAGE_TYPE_MAGICAL)
+		local soon = target:GetExtrapolatedLocation(0.3 + GetUnitToLocationDistance(target, origin) / speed)
+		local waveEnd = IlluminateRules.WaveEnd(origin, aim, length)
+		sideSoon = IlluminateRules.SegmentDistance(origin.x, origin.y, waveEnd.x, waveEnd.y, soon.x, soon.y)
+		alongSoon = math.sqrt((soon.x - origin.x) ^ 2 + (soon.y - origin.y) ^ 2)
+	end
+	local why = IlluminateRules.EngageReleaseWhy({
+		elapsed = elapsed,
+		maxChannel = maxChannelTime,
+		valid = valid,
+		killable = killable,
+		sideSoon = sideSoon,
+		alongSoon = alongSoon,
+		radius = radius,
+		length = length,
+	})
+	if why == "kill" then
+		X.lastRelease.kills = 1
+	end
+	return why
+end
+-- Illuminate End now, and [SHy-KOTL] illuminate-end why=<kind> reason= secs= dmg= kills= (both End paths).
+function X.ReleaseIlluminate(why, reason)
+	local release = X.lastRelease or {}
+	X.LogKotl(
+		string.format(
+			"illuminate-end why=%s reason=%s secs=%.1f dmg=%d kills=%d mode=%s",
+			tostring(why),
+			tostring(reason),
+			release.secs or -1,
+			math.floor(release.dmg or 0),
+			release.kills or 0,
+			X.ModeName()
+		),
+		"illuminate-end"
+	)
+	X.MarkIlluminateEarly()
+	bot:Action_UseAbility(illuminateEndAbility)
 end
 function X.ConsiderBlindingLight()
 	if not Fu.CanCastAbility(blindingLightAbility) then

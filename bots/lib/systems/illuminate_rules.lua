@@ -113,16 +113,16 @@ end
 
 -- Why a wave clear releases early, or nil to keep charging. s: elapsed, maxChannel, inPath (creeps in the path now),
 -- kills (of those, killed by the damage so far), leavingSoon (creeps in the path now that will be out of it when a
--- wave released now reaches them).
+-- wave released now reaches them), coming (creeps not in the path yet that walk into it before a full release).
 --   kills: the damage so far kills at least WAVE_KILL_SHARE of the creeps in the path.
 --   leaving: most of the creeps in the path are about to walk out of it.
---   empty: nothing is left in the path (killed by others, or walked off) after half a second.
+--   empty: nothing is left in the path or coming into it (killed by others, or walked off) after half a second.
 function IlluminateRules.WaveReleaseWhy(s)
 	if s.elapsed >= s.maxChannel - 0.1 then
 		return nil
 	end
 	if s.inPath == 0 then
-		if s.elapsed >= 0.5 then
+		if (s.coming or 0) == 0 and s.elapsed >= 0.5 then
 			return "empty"
 		end
 		return nil

@@ -96,6 +96,11 @@ T.test("illuminate: a wave clear releases once half the creeps die to it", funct
 	T.eq(R.WaveReleaseWhy({ elapsed = 0.6, maxChannel = 3, inPath = 0, kills = 0, leavingSoon = 0 }), "empty", "empty")
 	T.eq(R.WaveReleaseWhy({ elapsed = 0.2, maxChannel = 3, inPath = 0, kills = 0, leavingSoon = 0 }), nil, "too soon")
 	T.eq(
+		R.WaveReleaseWhy({ elapsed = 1, maxChannel = 3, inPath = 0, kills = 0, leavingSoon = 0, coming = 3 }),
+		nil,
+		"a marching wave still walking into the path"
+	)
+	T.eq(
 		R.WaveReleaseWhy({ elapsed = 2.95, maxChannel = 3, inPath = 4, kills = 4, leavingSoon = 0 }),
 		nil,
 		"ends anyway"
