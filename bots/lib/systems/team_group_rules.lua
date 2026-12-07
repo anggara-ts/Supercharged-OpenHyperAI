@@ -87,7 +87,8 @@ TeamGroupRules.BIG_PUSH_MIN_GROUPED = 3
 --     MISSING_AFTER): clear the wave only from behind the tower, from creeps no more than FOG_CREEP_FRONT in front of it
 --     (the melee creeps that hit the tower); the tower takes the rest;
 --   * one or two in sight: the group rules count the ones seen in the last FOG_COUNT_SEEN seconds too (a shorter bound:
---     it turns a fight into a hold), so the bot holds behind the tower as against a grouped push.
+--     it turns a fight into a hold), so the bot holds behind the tower as against a grouped push. Since game 122 this
+--     count (LaneEnemies) is used by every bot at the tower, not only a lone one.
 TeamGroupRules.FOG_ENEMIES = 3
 TeamGroupRules.FOG_SEEN = 10
 TeamGroupRules.FOG_COUNT_SEEN = 5
@@ -223,13 +224,48 @@ function TeamGroupRules.Lone(othersPresent, grouped)
 	return (othersPresent or 0) == 0 and (grouped or 1) <= 1
 end
 
--- The enemy count the lane rules use: the heroes in sight, or for a lone bot the fog count (enemies seen in the last
--- FOG_COUNT_SEEN seconds that could reach the tower) when it is higher.
-function TeamGroupRules.LaneEnemies(visible, fog, lone)
-	if lone and (fog or 0) > (visible or 0) then
+-- The enemy count the lane rules use: the heroes in sight, or the fog count (enemies seen in the last FOG_COUNT_SEEN
+-- seconds that could reach the tower) when it is higher. For every bot since game 122, not only a lone one: at t=1897
+-- five Radiant heroes had just killed Dazzle at the Dire top T2 (t=1893, `death ... enemies=5`), three were in sight,
+-- and Huskar, Keeper of the Light and Templar Assassin (present=3 grouped=3) read 3 against 3 as even and went in;
+-- Dire lost six heroes for none and the T2.
+function TeamGroupRules.LaneEnemies(visible, fog)
+	if (fog or 0) > (visible or 0) then
 		return fog
 	end
 	return visible or 0
+end
+
+-- Does the lane read the fight at the tower as ours? s = {
+--   present     our heroes at the tower (the bot included)
+--   enemies     the enemy heroes at the tower (LaneEnemies: in sight, or seen there in the last FOG_COUNT_SEEN s)
+--   ancientLow  our Ancient is under half
+--   power       Fu.WeAreStronger(bot, 2500)
+--   read        its raws (bot._weAreStrongerRead): enemies = enemy heroes it counted, enemyRaw = their power
+-- }
+-- Returns stronger, src and the power read as used: src is count (present >= enemies), ancient, power, power-blind (a
+-- power read that counted no enemy hero while enemies are at the tower: Fu.WeAreStronger counts only the enemies in
+-- sight around the bot, not the tower; game 122: 41 of 64 lane-initiate lines had enemyRaw=0 with 3+ enemies at the
+-- tower) or no; power is "yes", "no" or "blind".
+function TeamGroupRules.LaneStronger(s)
+	local enemies = s.enemies or 0
+	local power = s.power == true
+	local blind = false
+	if power and enemies >= 1 then
+		local read = s.read or {}
+		blind = (read.enemies or 0) < 1 or (read.enemyRaw or 0) <= 0
+	end
+	local powerTag = blind and "blind" or (power and "yes" or "no")
+	if (s.present or 0) >= enemies then
+		return true, "count", powerTag
+	end
+	if s.ancientLow then
+		return true, "ancient", powerTag
+	end
+	if power and not blind then
+		return true, "power", powerTag
+	end
+	return false, blind and "power-blind" or "no", powerTag
 end
 
 -- The fog guard (no enemy hero in sight at the tower): on for a lone bot while FOG_ENEMIES or more could reach it.
@@ -524,15 +560,16 @@ end
 
 -- The inputs behind a lane initiate, appended to its log fields (#303, game 120: 19 "stronger" initiates, 6-7 ended with
 -- the initiator dead within 15s, and the line did not say what made the read). src is what made "stronger" true in
--- defend.lua: count (present >= enemies at the tower), ancient (our Ancient under half), power (Fu.WeAreStronger) or no.
--- power is Fu.WeAreStronger(bot, 2500) and read its raws (bot._weAreStrongerRead): allyRaw / enemyRaw, the heroes it
--- counted (raw_allies / raw_enemies; enemies only while seen) and raw_r, the radius of that read (the answer is cached for
--- 0.5s whatever the radius, so a 1600 read can stand in). nwLead / lvlLead: the team's lead (TeamLead). short: grouped
+-- defend.lua (LaneStronger): count (present >= enemies at the tower), ancient (our Ancient under half), power
+-- (Fu.WeAreStronger), power-blind or no. power is the Fu.WeAreStronger(bot, 2500) read as used (yes, no or blind) and
+-- read its raws (bot._weAreStrongerRead): allyRaw / enemyRaw, the heroes it counted (raw_allies / raw_enemies; enemies
+-- only while seen) and raw_r, the radius of that read (the answer is cached for 0.5s whatever the radius, so a 1600
+-- read can stand in). nwLead / lvlLead: the team's lead (TeamLead). short: grouped
 -- allies missing to the uncommitted need (Short; 0 or less = enough).
 function TeamGroupRules.AppendInitiateRead(fields, enemies, grouped, src, power, read)
 	fields[#fields + 1] = { "short", TeamGroupRules.Short(enemies, grouped) }
 	fields[#fields + 1] = { "stronger_src", src or "no" }
-	fields[#fields + 1] = { "power", power == true and "yes" or "no" }
+	fields[#fields + 1] = { "power", type(power) == "string" and power or (power == true and "yes" or "no") }
 	read = read or {}
 	fields[#fields + 1] = { "allyRaw", rounded(read.allyRaw) }
 	fields[#fields + 1] = { "enemyRaw", rounded(read.enemyRaw) }

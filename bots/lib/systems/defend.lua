@@ -2734,6 +2734,7 @@ local function LaneGroupHold(bot, lane, building, enemies, allies, group, info)
 	if group.fog ~= nil then
 		fields[#fields + 1] = { "fog", group.fog }
 		fields[#fields + 1] = { "seen", #enemies }
+		fields[#fields + 1] = { "src", "fog" }
 	end
 	if group.floor ~= nil then
 		fields[#fields + 1] = { "floor", group.floor }
@@ -2973,16 +2974,23 @@ local function LaneDefendThink(bot, lane, building, info)
 		local ancient = GetAncient(ourTeam)
 		local ancientLow = ancient ~= nil and ancient:IsAlive() and Fu.GetHP(ancient) < 0.5
 		local now = DotaTime()
-		local countEven = #allies >= #enemies
-		local even = countEven or ancientLow or Fu.WeAreStronger(bot, 2500)
-		-- What made "stronger" true, for the lane-initiate line (game 120).
-		local strongerSrc = countEven and "count" or (ancientLow and "ancient" or (even and "power" or "no"))
+		-- The enemies at the tower: the heroes in sight, or those seen there in the last FOG_COUNT_SEEN seconds when
+		-- more, for every bot, not only a lone one (game 122 t=1897: three in sight, five there; #303).
+		local fog = LaneFogCount(defendLocation, Fu.TeamGroup.FOG_COUNT_SEEN)
+		local laneEnemies = Fu.TeamGroup.LaneEnemies(#enemies, fog)
+		-- What made "stronger" true, for the lane-initiate line (game 120). A power read that counted no enemy hero
+		-- while enemies are at the tower does not count (power=blind, game 122).
+		local even, strongerSrc, powerTag = Fu.TeamGroup.LaneStronger({
+			present = #allies,
+			enemies = laneEnemies,
+			ancientLow = ancientLow,
+			power = Fu.WeAreStronger(bot, 2500),
+			read = bot._weAreStrongerRead,
+		})
 		-- A grouped push (3+ heroes) at the tower: gather first, go in only with allies grouped that can follow up (#303).
 		local group = nil
 		do
 			local towerHp = Fu.GetHP(building)
-			local fog = lone and LaneFogCount(defendLocation, Fu.TeamGroup.FOG_COUNT_SEEN) or 0
-			local laneEnemies = Fu.TeamGroup.LaneEnemies(#enemies, fog, lone)
 			local action, why, need, floor = Fu.TeamGroup.LaneDecision({
 				enemies = laneEnemies,
 				present = #allies,
@@ -3020,23 +3028,19 @@ local function LaneDefendThink(bot, lane, building, info)
 				bot,
 				"initiate",
 				group.why,
-				Fu.TeamGroup.AppendInitiateRead(
-					{
-						{ "lane", tostring(laneNames[lane]) },
-						{ "tier", info.tier or 0 },
-						{ "enemies", group.enemies or #enemies },
-						{ "present", #allies },
-						{ "grouped", group.grouped },
-						{ "need", group.need },
-						{ "tower_hp", group.towerHp or -1 },
-						{ "why", group.why },
-					},
-					group.enemies or #enemies,
-					group.grouped,
-					strongerSrc,
-					Fu.WeAreStronger(bot, 2500),
-					bot._weAreStrongerRead
-				)
+				Fu.TeamGroup.AppendInitiateRead({
+					{ "lane", tostring(laneNames[lane]) },
+					{ "tier", info.tier or 0 },
+					{ "enemies", group.enemies or #enemies },
+					{ "present", #allies },
+					{ "grouped", group.grouped },
+					{ "need", group.need },
+					{ "tower_hp", group.towerHp or -1 },
+					{ "why", group.why },
+					{ "seen", #enemies },
+					{ "fog", fog },
+					{ "src", laneEnemies > #enemies and "fog" or "seen" },
+				}, group.enemies or #enemies, group.grouped, strongerSrc, powerTag, bot._weAreStrongerRead)
 			)
 		end
 		if even then

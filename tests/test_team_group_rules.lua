@@ -452,13 +452,12 @@ T.test("fog: a lone bot counts the enemies that could reach the tower (games 114
 	-- Game 115 t=1298: a group walking in reads present=0 grouped=4: not alone.
 	T.eq(R.Lone(0, 4), false, "a group walking in")
 	T.eq(R.Lone(0, nil), true, "no grouped count: the bot alone")
-	T.eq(R.LaneEnemies(2, 4, true), 4, "alone: two in sight, four could be there")
-	T.eq(R.LaneEnemies(2, 4, false), 2, "not alone: only the heroes in sight")
-	T.eq(R.LaneEnemies(3, 1, true), 3, "the heroes in sight when more")
-	T.eq(R.LaneEnemies(1, nil, true), 1, "no fog count")
+	T.eq(R.LaneEnemies(2, 4), 4, "two in sight, four could be there")
+	T.eq(R.LaneEnemies(3, 1), 3, "the heroes in sight when more")
+	T.eq(R.LaneEnemies(1, nil), 1, "no fog count")
 	T.ok(R.FOG_COUNT_SEEN <= R.FOG_SEEN, "the count that turns a fight into a hold has the shorter bound")
 	-- Alone with two in sight and four in the fog: the far hold, not the old two-hero rules.
-	local action, why = decide(R, { enemies = R.LaneEnemies(2, 4, true), present = 1, grouped = 1 })
+	local action, why = decide(R, { enemies = R.LaneEnemies(2, 4), present = 1, grouped = 1 })
 	T.eq(action, "hold")
 	T.eq(why, "far-hold")
 	-- Game 114 t=1509-1513: Spirit Breaker alone, no hero in sight, danger=3 missing=0 at the wave: the guard is on.
@@ -477,5 +476,73 @@ T.test("defend.lua uses the fog guard and logs it", function()
 	T.ok(string.find(src, "Fu.TeamGroup.Lone(othersPresent, grouped)", 1, true) ~= nil, "lone check")
 	T.ok(string.find(src, "Fu.TeamGroup.FogGuard(lone, fog)", 1, true) ~= nil, "fog guard in the creep step")
 	T.ok(string.find(src, 'TeamGroup.Log(bot, "fog", act', 1, true) ~= nil, "lane-fog log")
-	T.ok(string.find(src, "Fu.TeamGroup.LaneEnemies(#enemies, fog, lone)", 1, true) ~= nil, "fog count")
+	T.ok(string.find(src, "Fu.TeamGroup.LaneEnemies(#enemies, fog)", 1, true) ~= nil, "fog count")
+	-- Game 122: the fog count is read for every bot at the tower, not only a lone one.
+	T.ok(
+		string.find(src, "local fog = LaneFogCount(defendLocation, Fu.TeamGroup.FOG_COUNT_SEEN)", 1, true) ~= nil,
+		"fog count read"
+	)
+	T.ok(
+		string.find(src, "lone and LaneFogCount(defendLocation, Fu.TeamGroup.FOG_COUNT_SEEN)", 1, true) == nil,
+		"fog count for every bot, not only a lone one"
+	)
+	T.ok(string.find(src, "Fu.TeamGroup.LaneStronger({", 1, true) ~= nil, "stronger read from the tower count")
+	T.ok(string.find(src, '{ "src", laneEnemies > #enemies and "fog" or "seen" }', 1, true) ~= nil, "src= logged")
+end)
+
+-- Game 122 t=1897, Dire top T2: five Radiant heroes killed Dazzle there at t=1893 (death enemies=5); three were in sight
+-- when Huskar, Keeper of the Light and Templar Assassin got there (present=3 grouped=3 tower_hp=0.56) and went in on
+-- "stronger" (stronger_src=count power=yes enemyRaw=0 raw_enemies=0). Dire lost six heroes for none and the T2.
+T.test("lane: a group counts the enemies seen at the tower in the fog too (#303, game 122 t=1897)", function()
+	local R = rules()
+	local read = { allyRaw = 695, enemyRaw = 0, allies = 3, enemies = 0, radius = 1600 }
+	-- The old inputs: three in sight, 3 present against 3 read as even, and the group went in.
+	local stronger, src, power = R.LaneStronger({ present = 3, enemies = 3, power = true, read = read })
+	T.eq(stronger, true)
+	T.eq(src, "count")
+	local action, why = decide(R, { enemies = 3, present = 3, grouped = 3, towerHp = 0.56, stronger = stronger })
+	T.eq(action, "initiate", "the visible count alone goes in")
+	T.eq(why, "stronger")
+	-- Now: five seen there in the last FOG_COUNT_SEEN seconds, for every group (not only a lone bot).
+	local enemies = R.LaneEnemies(3, 5)
+	T.eq(enemies, 5)
+	stronger, src, power = R.LaneStronger({ present = 3, enemies = enemies, power = true, read = read })
+	T.eq(stronger, false, "3 present against 5, and a power read that saw no enemy")
+	T.eq(src, "power-blind")
+	T.eq(power, "blind")
+	action, why = decide(R, { enemies = enemies, present = 3, grouped = 3, towerHp = 0.56, stronger = stronger })
+	T.eq(action, "hold", "three hold against five")
+	T.eq(why, "far-hold")
+	-- The line prints the power read as used.
+	local line = R.Format(1897, "huskar", "initiate", R.AppendInitiateRead({}, 5, 3, src, power, read))
+	T.ok(string.find(line, "stronger_src=power-blind power=blind allyRaw=695 enemyRaw=0", 1, true) ~= nil, line)
+end)
+
+T.test("lane: a power read counts only when it saw the enemies at the tower (#303, game 122)", function()
+	local R = rules()
+	local seen = { allyRaw = 900, enemyRaw = 600, allies = 3, enemies = 2 }
+	local stronger, src, power = R.LaneStronger({ present = 1, enemies = 2, power = true, read = seen })
+	T.eq(stronger, true)
+	T.eq(src, "power")
+	T.eq(power, "yes")
+	stronger, src, power =
+		R.LaneStronger({ present = 1, enemies = 2, power = true, read = { enemyRaw = 0, enemies = 0 } })
+	T.eq(stronger, false, "a read that saw nobody")
+	T.eq(src, "power-blind")
+	T.eq(power, "blind")
+	stronger, src = R.LaneStronger({ present = 1, enemies = 2, power = true, read = nil })
+	T.eq(stronger, false, "no read at all")
+	T.eq(src, "power-blind")
+	stronger, src, power = R.LaneStronger({ present = 1, enemies = 2, power = false, read = seen })
+	T.eq(stronger, false)
+	T.eq(src, "no")
+	T.eq(power, "no")
+	-- The head count and a low Ancient still read as ours.
+	T.eq(select(2, R.LaneStronger({ present = 2, enemies = 2, power = false })), "count")
+	T.eq(select(2, R.LaneStronger({ present = 1, enemies = 3, ancientLow = true, power = true })), "ancient")
+	-- No enemy at the tower: the power read stands as it is.
+	T.eq(select(3, R.LaneStronger({ present = 0, enemies = 0, power = true, read = {} })), "yes")
+	-- An initiate line given a bool still prints yes / no.
+	local line = R.Format(1, "lion", "initiate", R.AppendInitiateRead({}, 3, 2, "count", true, seen))
+	T.ok(string.find(line, "power=yes", 1, true) ~= nil, line)
 end)
