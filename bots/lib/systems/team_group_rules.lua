@@ -10,9 +10,9 @@
 --     who farms another lane is not at the tower, and the bots must not count on them.
 --   * A push of GROUP_ENEMIES (3) or more heroes at a T1 / T2 is a grouped push; below that the old lane rules run.
 --   * A bot goes in (initiates) when the allies grouped around it can follow up (FollowersNeeded), or the tower is
---     about to fall (TOWER_FALLING_HP), or the old rules read the fight as ours (stronger / ancient low) with at least
---     StrongerNeeded allies grouped (live game 56070de: Dark Willow initiated alone into five on "stronger"; game 120:
---     three grouped against five on "stronger", all of them dead).
+--     about to fall (TOWER_FALLING_HP; alone against 4+ it holds, game 121), or the old rules read the fight as ours
+--     (stronger / ancient low) with at least StrongerNeeded allies grouped (live game 56070de: Dark Willow initiated
+--     alone into five on "stronger"; game 120: three grouped against five on "stronger", all of them dead).
 --   * Until then it holds HOLD_BEHIND units behind the tower on the fountain side (FAR_HOLD_BEHIND against 4+ heroes
 --     with too few of us there), lets its own spell rules cast from there, and right-clicks only a hero already in
 --     attack range while it stands behind the tower at its hold point (ChipAct). It never walks to reach a target.
@@ -34,6 +34,12 @@ TeamGroupRules.COMMIT_SECONDS = 6
 -- A T1 / T2 under this HP ratio with a grouped push at it is about to fall: go in. defend.lua gives the lane up under
 -- 0.25 ("tower-low-or-no-tp"), the Glyph saves under 0.36 (glyph_rules.lua TOWER_SAVE_HP).
 TeamGroupRules.TOWER_FALLING_HP = 0.35
+-- A tower about to fall sends a bot in only with at least this many grouped (the bot included) against
+-- BIG_PUSH_ENEMIES or more (game 121, build e305f34: 16 of 32 tower-falling initiates went in alone against 4-6 heroes,
+-- e.g. Dark Willow t=1103 enemies=6 grouped=1, Dazzle t=1228 / t=1233 enemies=5 / 4 grouped=1, rooted in the lane fight
+-- and dead at t=1243). Alone, it holds instead (floor=tower-falling); its spell rules still cast from the hold point.
+-- Map-scale choice, not game data.
+TeamGroupRules.TOWER_FALLING_MIN_GROUPED = 2
 -- Where a holding bot waits: this far behind the tower, toward the fountain.
 TeamGroupRules.HOLD_BEHIND = 700
 -- Against FAR_HOLD_ENEMIES or more heroes with fewer of us at the tower than need, it waits FAR_HOLD_BEHIND back:
@@ -67,8 +73,9 @@ TeamGroupRules.LOG_SECONDS = 5
 -- a "stronger" read nor while a started fight is kept (games 114-115, build 100b45d: of 32 lane initiates of two
 -- grouped against four, three ended in a death within 10s (game 115 t=826 spectre, t=1575 leshrac, t=1711 riki: his
 -- "stronger" initiate started the commit and the commit then asked only two). The "tower-falling" initiates (48 two
--- short, no death) keep their rule; three against five on "stronger" holds since game 120 (StrongerNeeded), a kept
--- (committed) three-against-five fight goes on. Map-scale choices, not game data.
+-- short, no death) keep their rule, except a bot alone against 4+ (TOWER_FALLING_MIN_GROUPED, game 121); three
+-- against five on "stronger" holds since game 120 (StrongerNeeded), a kept (committed) three-against-five fight goes
+-- on. Map-scale choices, not game data.
 TeamGroupRules.BIG_PUSH_ENEMIES = 4
 TeamGroupRules.BIG_PUSH_MIN_GROUPED = 3
 -- The fog guard for a lone bot: no other of ours at the tower and none grouped with it (Lone; games 114-115: game 114
@@ -165,7 +172,8 @@ end
 -- few of us there: HoldBehind is FAR_HOLD_BEHIND), "outnumbered" or "waiting-for-group" (enough of us there, not
 -- grouped). floor is "stronger" or "committed" on a hold that only the big-push floor (BIG_PUSH_MIN_GROUPED) made: the
 -- rules before games 114-115 would have gone in; "stronger-short" on a hold against 5 with the floor met (3 grouped) that
--- only the game 120 StrongerNeeded made; nil otherwise.
+-- only the game 120 StrongerNeeded made; "tower-falling" on a hold of a bot alone (fewer than TOWER_FALLING_MIN_GROUPED
+-- grouped) against BIG_PUSH_ENEMIES or more at a tower about to fall (game 121); nil otherwise.
 function TeamGroupRules.LaneDecision(s)
 	local enemies = s.enemies or 0
 	local need = TeamGroupRules.FollowersNeeded(enemies, s.committed)
@@ -175,8 +183,15 @@ function TeamGroupRules.LaneDecision(s)
 	if s.order then
 		return "initiate", "order", need
 	end
+	local floor = nil
 	if s.towerHp ~= nil and s.towerHp <= TeamGroupRules.TOWER_FALLING_HP then
-		return "initiate", "tower-falling", need
+		if
+			enemies < TeamGroupRules.BIG_PUSH_ENEMIES
+			or (s.grouped or 0) >= TeamGroupRules.TOWER_FALLING_MIN_GROUPED
+		then
+			return "initiate", "tower-falling", need
+		end
+		floor = "tower-falling"
 	end
 	if s.stronger and (s.grouped or 0) >= TeamGroupRules.StrongerNeeded(enemies) then
 		return "initiate", "stronger", need
@@ -184,8 +199,7 @@ function TeamGroupRules.LaneDecision(s)
 	if (s.grouped or 0) >= need then
 		return "initiate", "allies-grouped", need
 	end
-	local floor = nil
-	if enemies >= TeamGroupRules.BIG_PUSH_ENEMIES then
+	if floor == nil and enemies >= TeamGroupRules.BIG_PUSH_ENEMIES then
 		local grouped, minimum = s.grouped or 0, TeamGroupRules.MIN_FOLLOWERS
 		local slack = TeamGroupRules.INITIATE_SLACK + (s.committed and TeamGroupRules.COMMIT_SLACK or 0)
 		if s.stronger and grouped >= math.max(minimum, enemies - TeamGroupRules.INITIATE_SLACK - 1) then

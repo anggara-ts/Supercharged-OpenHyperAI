@@ -89,8 +89,8 @@ end)
 
 T.test("lane decision: a tower about to fall, a fight that reads as ours, a human's order: go in", function()
 	local R = rules()
-	local action, why = decide(R, { towerHp = 0.3 })
-	T.eq(action, "initiate", "tower under 35%")
+	local action, why = decide(R, { towerHp = 0.3, grouped = 2 })
+	T.eq(action, "initiate", "tower under 35%, two grouped")
 	T.eq(why, "tower-falling")
 	action = decide(R, { towerHp = 0.5 })
 	T.eq(action, "hold", "tower at 50% holds")
@@ -396,8 +396,9 @@ T.test("big push: two grouped never go in against four, on stronger or committed
 	T.eq(action, "hold", "three against five on stronger holds (game 120)")
 	action = decide(R, { enemies = 5, present = 3, grouped = 3, committed = true })
 	T.eq(action, "initiate", "three against five committed")
-	-- The tower-falling and order rules are not floored (48 such initiates two short in games 114-115, no death).
-	action, why = decide(R, { enemies = 4, present = 1, grouped = 1, towerHp = 0.3 })
+	-- The tower-falling rule is not floored for two grouped (48 such initiates two short in games 114-115, no death).
+	action, why = decide(R, { enemies = 4, present = 2, grouped = 2, towerHp = 0.3 })
+	T.eq(action, "initiate", "two grouped at a falling tower against four")
 	T.eq(why, "tower-falling")
 	-- No floor on a hold the old rules held too.
 	action, why, need, floor = decide(R, { enemies = 4, present = 1, grouped = 1, stronger = true })
@@ -405,6 +406,43 @@ T.test("big push: two grouped never go in against four, on stronger or committed
 	T.eq(floor, nil, "alone against four held before too")
 	action, why, need, floor = decide(R, { enemies = 3, present = 1, grouped = 1, stronger = true })
 	T.eq(floor, nil, "three enemies: no floor")
+end)
+
+T.test("tower falling: a bot alone holds against four or more (#303, game 121)", function()
+	local R = rules()
+	T.eq(R.TOWER_FALLING_MIN_GROUPED, 2)
+	-- Game 121 t=1103 Dark Willow enemies=6 grouped=1; t=1228 / t=1233 Dazzle enemies=5 / 4 grouped=1 (dead t=1243).
+	for _, enemies in ipairs({ 4, 5, 6 }) do
+		local action, why, need, floor = decide(R, { enemies = enemies, present = 1, grouped = 1, towerHp = 0.3 })
+		T.eq(action, "hold", "alone against " .. enemies .. " at a falling tower")
+		T.eq(why, "far-hold", "too few of us there: the far hold")
+		T.eq(need, R.FollowersNeeded(enemies, false))
+		T.eq(floor, "tower-falling", "the lane-hold line names the floor")
+	end
+	-- Alone with others at the tower but not grouped: holds too (waiting for the group), still floored.
+	local action, why, _, floor = decide(R, { enemies = 4, present = 3, grouped = 1, towerHp = 0.2 })
+	T.eq(action, "hold")
+	T.eq(why, "waiting-for-group")
+	T.eq(floor, "tower-falling")
+	-- A stronger read or a kept fight does not send a lone bot in either.
+	action, _, _, floor = decide(R, { enemies = 4, present = 1, grouped = 1, towerHp = 0.3, stronger = true })
+	T.eq(action, "hold", "stronger, alone")
+	T.eq(floor, "tower-falling")
+	action = decide(R, { enemies = 4, present = 1, grouped = 1, towerHp = 0.3, committed = true })
+	T.eq(action, "hold", "committed, alone")
+	-- Unchanged: alone against three still goes in, so does a human's order, and a tower above 35% has no floor.
+	action, why = decide(R, { enemies = 3, present = 1, grouped = 1, towerHp = 0.3 })
+	T.eq(action, "initiate", "alone against three")
+	T.eq(why, "tower-falling")
+	action, why = decide(R, { enemies = 5, present = 1, grouped = 1, towerHp = 0.3, order = true })
+	T.eq(why, "order")
+	action, _, _, floor = decide(R, { enemies = 4, present = 1, grouped = 1, towerHp = 0.5 })
+	T.eq(action, "hold")
+	T.eq(floor, nil, "tower not falling: no floor")
+	-- Five grouped walk in at a falling tower: goes in on the tower rule.
+	action, why = decide(R, { enemies = 5, present = 0, grouped = 5, towerHp = 0.3 })
+	T.eq(action, "initiate")
+	T.eq(why, "tower-falling")
 end)
 
 T.test("fog: a lone bot counts the enemies that could reach the tower (games 114-115)", function()
