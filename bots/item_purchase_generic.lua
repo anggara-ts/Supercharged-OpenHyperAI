@@ -1600,6 +1600,23 @@ function ItemPurchaseThink()
 					end
 				end
 			end
+			-- #15 (game 103): plain Boots of Speed alone are a part of the upgrade still to come, not a pair: the Phase
+			-- / Tranquil / Arcane entry stays in the rebuilt list.
+			local ownsOnlySpeed = bot:FindItemSlot("item_boots") >= 0
+			for _, other in ipairs({
+				"item_phase_boots",
+				"item_power_treads",
+				"item_tranquil_boots",
+				"item_arcane_boots",
+				"item_guardian_greaves",
+				"item_travel_boots",
+				"item_travel_boots_2",
+				"item_boots_of_bearing",
+			}) do
+				if bot:FindItemSlot(other) >= 0 then
+					ownsOnlySpeed = false
+				end
+			end
 			bot.purchaseListInReverseOrder = {}
 			local count = 0
 			for i = #buyList, 1, -1 do
@@ -1607,7 +1624,7 @@ function ItemPurchaseThink()
 				local skip = false
 				if Item.IsItemInHero(itemName) then
 					skip = true
-				elseif ownsBoots and earlyBootsSet[itemName] then
+				elseif ownsBoots and earlyBootsSet[itemName] and not (ownsOnlySpeed and itemName ~= "item_boots") then
 					skip = true
 				elseif DotaTime() > 10 * 60 and tEarlyGameItems[itemName] then
 					skip = true
@@ -1734,7 +1751,7 @@ function ItemPurchaseThink()
 		lastBootsCheckTime = now
 	end
 	if
-		Fu.GetMP(bot) < 0.3
+		Item.WantsLowManaClarity(bot)
 		and fountainDistance > 2000
 		and courierValue == 0
 		and GetItemStockCount("item_clarity") > 1
@@ -2581,8 +2598,14 @@ function ItemPurchaseThink()
 		item_arcane_boots = true,
 	}
 	local function OwnsOtherBoots(item)
+		-- Plain Boots of Speed that the next boots build from are a part, not a second pair (#15, game 103: a list
+		-- with Boots of Speed then Tranquil or Arcane Boots, Kez pos 4/5, sold the Boots of Speed and bought them again).
+		local partOf = {}
+		for _, part in pairs(Item[item] or {}) do
+			partOf[part] = true
+		end
 		for _, boot in pairs(Item["tEarlyBoots"]) do
-			if boot ~= item and bot:FindItemSlot(boot) >= 0 then
+			if boot ~= item and not partOf[boot] and bot:FindItemSlot(boot) >= 0 then
 				return boot
 			end
 		end

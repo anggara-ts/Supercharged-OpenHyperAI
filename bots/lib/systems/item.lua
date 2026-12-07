@@ -307,6 +307,9 @@ Item["tSupportSellWhenFull"] = {
 	"item_blood_grenade",
 	"item_ring_of_basilius",
 	"item_urn_of_shadows",
+	-- The team's one Mekansm, added after a support's boots by the team-item plan (#15, item_strategy.lua): sold for
+	-- room late, like the Urn.
+	"item_mekansm",
 }
 Item["tEarlyConsumableItem"] = {
 	"item_clarity",
@@ -1788,5 +1791,12 @@ function Item.TryPickupRoshanDrop(bot)
 		bot:Action_PickUpItem(best.item)
 	end
 	return true
+end
+-- The low-mana Clarity rule (#15, bots/lib/systems/mana_rules.lua): the real mana pool, and only for a hero with a
+-- trained ability that costs mana (Huskar bought ten Clarities in game 101).
+local ManaRules = nil
+function Item.WantsLowManaClarity(bot)
+	ManaRules = ManaRules or require(GetScriptDirectory() .. "/lib/systems/mana_rules")
+	return ManaRules.LowManaClarity(bot)
 end
 return Item
