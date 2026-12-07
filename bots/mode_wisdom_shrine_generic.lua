@@ -45,6 +45,11 @@ function Think()
 	if not bot:IsAlive() or Fu.CanNotUseAction and Fu.CanNotUseAction(bot) then
 		return
 	end
+	-- A passing hit on the walk (#392, bots/lib/systems/walk_hit.lua) owns the bot until its attack point: no move
+	-- order that would cancel the wind-up. Only this hold, not the whole OhaCastGuard.
+	if bot._walkHit ~= nil and require(GetScriptDirectory() .. "/lib/systems/walk_hit").HoldModeThink(bot) then
+		return
+	end
 	local loc = targetLoc
 	if loc == nil then
 		local _, found = MapObj.ConsiderObjectiveDesire(bot)

@@ -334,9 +334,25 @@ local function LastHitHold(bot)
 	end
 	return LastHitOverlay ~= false and LastHitOverlay.HoldModeThink(bot)
 end
+-- A passing hit while walking (#392, bots/lib/systems/walk_hit.lua) holds the mode's Think until its attack point, so
+-- the mode's move order does not cancel the wind-up. Loaded on first use.
+local WalkHit = nil
+local function WalkHitHold(bot)
+	if bot._walkHit == nil then
+		return false
+	end
+	if WalkHit == nil then
+		local ok, walkHit = pcall(require, GetScriptDirectory() .. "/lib/systems/walk_hit")
+		WalkHit = ok and walkHit or false
+	end
+	return WalkHit ~= false and WalkHit.HoldModeThink(bot)
+end
 function OhaCastGuard(bot)
 	-- The last-hit overlay holds its hit (#165); checked first so it sits apart from other guard edits (#36).
 	if bot ~= nil and bot:IsAlive() and LastHitHold(bot) then
+		return true
+	end
+	if bot ~= nil and bot:IsAlive() and WalkHitHold(bot) then
 		return true
 	end
 	if bot == nil or not bot:IsAlive() then

@@ -13154,6 +13154,18 @@ function ItemUsageThink()
 		bot._lhOverlayErr = true
 		pcall(print, string.format("[SHy-ROAM] t=%.0f %s overlay error=%s", DotaTime(), botName, tostring(errLH)))
 	end
+	-- A passing hit while a walk mode moves the bot (#392): attack, walk on from the attack point, attack again. No
+	-- return, as the overlay above.
+	do
+		local okWH, errWH = pcall(function()
+			return require(GetScriptDirectory() .. "/lib/systems/walk_hit").Think(bot, okLH and errLH == true)
+		end)
+		if not okWH and not bot._walkHitErr then
+			-- Once per bot: a broken hook would silently drop every passing hit.
+			bot._walkHitErr = true
+			pcall(print, string.format("[SHy-ROAM] t=%.0f %s walk-hit error=%s", DotaTime(), botName, tostring(errWH)))
+		end
+	end
 	-- Keep attack orders; only throttle expensive item/ability rescans when target is locked.
 	if ShouldThrottleHeavyThink() then
 		_perfDone()
