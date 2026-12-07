@@ -137,7 +137,8 @@ local function walkSetup()
 		return BOT_MODE_WARD
 	end
 	function bot:GetCurrentActionType()
-		return 2
+		-- The stub fabricates BOT_ACTION_TYPE_* values; the game has MOVE_TO = 2.
+		return BOT_ACTION_TYPE_MOVE_TO
 	end
 	function bot:GetAttackTarget()
 		return nil

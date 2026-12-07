@@ -216,7 +216,7 @@ local function busy(bot)
 end
 
 local function moving(bot)
-	-- BOT_ACTION_TYPE_MOVE_TO = 2, MOVE_TO_DIRECTLY = 3 (docs/BOT_API_RUNTIME.md; the stub has no action constants).
+	-- BOT_ACTION_TYPE_MOVE_TO = 2, MOVE_TO_DIRECTLY = 3 (docs/BOT_API_RUNTIME.md) when a constant is missing.
 	local action = bot:GetCurrentActionType()
 	if action ~= (BOT_ACTION_TYPE_MOVE_TO or 2) and action ~= (BOT_ACTION_TYPE_MOVE_TO_DIRECTLY or 3) then
 		return false
