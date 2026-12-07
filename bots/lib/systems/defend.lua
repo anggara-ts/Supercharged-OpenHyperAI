@@ -3027,14 +3027,17 @@ function Defend.DefendThink(bot, lane)
 		end
 	end
 	-- The wave creep it walks to is out past the step-down, counted only because an ally fights that wave (#294, game
-	-- 122): why=ally-fighting ally= rimDist=, printed at once on entry (the 5s per-step throttle would hide it).
+	-- 122): why=ally-fighting ally= rimDist=, printed at once on entry (the 5s per-step throttle would hide it), at most
+	-- once per 5s (best / nearest can swap between a creep inside and one outside the step-down as they take damage).
 	local allyFightOut = step == "hg-near" and best ~= nil and bestOut
 		or step == "hg-wave" and nearest ~= nil and nearestOut
 		or nil
 	if allyFightOut ~= nil then
 		why = "ally-fighting"
 		info.allyFight, info.allyFightRimDist = bot._rimFightAlly or "?", allyFightOut
-		info.forceLog = info.forceLog or not bot._hgAllyFightOn
+		if not bot._hgAllyFightOn and now - (bot._hgAllyFightLogAt or -999) >= 5 then
+			info.forceLog, bot._hgAllyFightLogAt = true, now
+		end
 	end
 	bot._hgAllyFightOn = allyFightOut ~= nil
 	if step == "hg-fight" then
