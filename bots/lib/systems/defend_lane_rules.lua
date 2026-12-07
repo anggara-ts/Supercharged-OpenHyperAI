@@ -212,13 +212,21 @@ function DefendLaneRules.SegmentDistance(a, b, p)
 	return math.sqrt(cx * cx + cy * cy)
 end
 
--- Siege heroes within radius of the walk a-b. A hero this close to the end point does not count: every route ends
--- there, so going round would not help.
+-- Siege heroes within radius of the walk a-b. A hero at the end point (within GROUP_UP_END_RADIUS) does not count:
+-- every route ends there, so going round would not help. Nor does one past the end point (within radius of it, on the
+-- far side): the walk stops before it. Until #294 game 122 every hero within radius of the end was skipped; with the
+-- group-up point at the T4s, siege heroes at a mid T3 / barracks ~1080 from it were skipped on a walk in through them.
+-- GROUP_UP_END_RADIUS is a choice.
+DefendLaneRules.GROUP_UP_END_RADIUS = 600
 local function Blockers(a, b, blockers, radius)
 	local n = 0
+	local dx, dy = b.x - a.x, b.y - a.y
+	local lengthSq = dx * dx + dy * dy
 	for _, p in ipairs(blockers or {}) do
 		local toEnd = math.sqrt((p.x - b.x) ^ 2 + (p.y - b.y) ^ 2)
-		if toEnd > radius and DefendLaneRules.SegmentDistance(a, b, p) <= radius then
+		local past = lengthSq > 0 and ((p.x - a.x) * dx + (p.y - a.y) * dy) / lengthSq >= 1
+		local atEnd = toEnd <= DefendLaneRules.GROUP_UP_END_RADIUS or (past and toEnd <= radius)
+		if not atEnd and DefendLaneRules.SegmentDistance(a, b, p) <= radius then
 			n = n + 1
 		end
 	end
@@ -533,31 +541,49 @@ function DefendLaneRules.RimNeedWithHeroes(why, need, heroesOnWay)
 	end
 	return need
 end
--- Nobody goes alone to a lane rim RIM_GROUP_HEROES or more enemy heroes walk to (#294, game 122): a rim that got only
--- one bot from AssignRims gives it up; that bot holds at the T4s ("base") until more can go. The base rim (the T4s /
--- the Ancient) is the last stand and keeps whoever it has.
+-- Nobody goes alone to a lane rim RIM_GROUP_HEROES or more enemy heroes walk to (#294, game 122). Counting the bots
+-- assigned is not enough: at t=932 all five Dire bots were assigned to the bottom rim, Keeper of the Light 544 from it
+-- and the others 2900-5400 out (`hg-step toSpot=`), and he fought the three heroes there alone. A rim's bots go only
+-- when RIM_GO_TOGETHER of them are within RIM_PRESENT_REACH of it; until then every bot of that rim holds at the T4s
+-- ("base"). The reach covers the T4 hold point (DefendLaneRules.T4HoldPoint: ~1140-1780 from the Dire rims), so the
+-- bots that gathered there go together. The base rim (the T4s / the Ancient) is the last stand and keeps whoever it
+-- has. RIM_GO_TOGETHER and RIM_PRESENT_REACH are choices.
+DefendLaneRules.RIM_GO_TOGETHER = 2
+DefendLaneRules.RIM_PRESENT_REACH = 2200
 --   rims    list of { lane, heroesOnWay }
 --   assign  { [bot id] = lane } from AssignRims (changed in place)
 --   count   { [lane] = assigned count } (changed in place)
+--   bots    list of { id, dist = { [lane] = distance to that rim } }
 -- Returns { [bot id] = the lane it was taken off }.
-function DefendLaneRules.LoneRimHold(rims, assign, count)
+function DefendLaneRules.LoneRimHold(rims, assign, count, bots)
+	local distOf = {}
+	for _, b in ipairs(bots or {}) do
+		distOf[b.id] = b.dist or {}
+	end
 	local held = {}
 	for _, rim in ipairs(rims or {}) do
-		if
-			rim.lane ~= "base"
-			and (rim.heroesOnWay or 0) >= DefendLaneRules.RIM_GROUP_HEROES
-			and (count[rim.lane] or 0) == 1
-		then
+		if rim.lane ~= "base" and (rim.heroesOnWay or 0) >= DefendLaneRules.RIM_GROUP_HEROES then
+			local present = 0
 			for id, lane in pairs(assign) do
-				if lane == rim.lane then
-					held[id] = lane
+				if
+					lane == rim.lane
+					and ((distOf[id] or {})[rim.lane] or math.huge) <= DefendLaneRules.RIM_PRESENT_REACH
+				then
+					present = present + 1
+				end
+			end
+			if present < DefendLaneRules.RIM_GO_TOGETHER then
+				for id, lane in pairs(assign) do
+					if lane == rim.lane then
+						held[id] = lane
+					end
 				end
 			end
 		end
 	end
-	for id in pairs(held) do
+	for id, lane in pairs(held) do
 		assign[id] = "base"
-		count[held[id]] = 0
+		count[lane] = (count[lane] or 1) - 1
 		count.base = (count.base or 0) + 1
 	end
 	return held

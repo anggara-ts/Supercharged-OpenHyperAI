@@ -72,54 +72,89 @@ local function bots(list)
 	return out
 end
 
-T.test("rim heroes: everyone free goes together (t=923)", function()
+T.test("rim heroes: five assigned, one at the rim: all wait at the T4s, then go together (t=932)", function()
 	local R = rules()
+	-- `hg-step ... toSpot=` at t=932-934: Keeper 544, Templar Assassin 2888, Huskar 4576, Lone Druid 5128, Dazzle 5439.
 	local five = bots({
-		{ "keeper", 6000, 1800, 3000 },
-		{ "huskar", 9000, 8000, 8600 },
-		{ "lone_druid", 9000, 7500, 8000 },
-		{ "templar", 7000, 6000, 5000 },
-		{ "dazzle", 9500, 9000, 9000 },
+		{ "keeper", 6000, 544, 3000 },
+		{ "templar", 7000, 2888, 3000 },
+		{ "huskar", 9000, 4576, 4500 },
+		{ "lone_druid", 9000, 5128, 4600 },
+		{ "dazzle", 9500, 5439, 5000 },
 	})
 	local rims = {
-		{ lane = "bot", why = "early", need = R.RimNeedWithHeroes("early", 1, 4), alive = true, heroesOnWay = 4 },
+		{ lane = "bot", why = "heroes", need = 5, alive = true, heroes = 1, heroesOnWay = 4 },
 		{ lane = "base", why = nil, need = 0, alive = false, heroesOnWay = 0 },
 	}
 	local assign, count = R.AssignRims(rims, five, {})
-	T.eq(count.bot, 5)
-	local held = R.LoneRimHold(rims, assign, count)
-	T.eq(next(held), nil, "five together: nobody held")
+	T.eq(count.bot, 5, "before: all five assigned, Keeper there alone")
+	local held = R.LoneRimHold(rims, assign, count, five)
+	T.eq(held.keeper, "bot", "Keeper steps back")
+	T.eq(held.dazzle, "bot")
+	T.eq(assign.keeper, "base")
+	T.eq(count.bot, 0)
+	T.eq(count.base, 5)
+	-- Keeper and Templar Assassin reach the T4 point (~1774 from the bottom rim): both within reach, they go.
+	five[1].dist.bot, five[2].dist.bot = 1774, 1774
+	assign, count = R.AssignRims(rims, five, {})
+	held = R.LoneRimHold(rims, assign, count, five)
+	T.eq(next(held), nil, "two together: nobody held")
 	T.eq(assign.keeper, "bot")
+	T.eq(count.bot, 5)
 end)
 
-T.test("rim heroes: the only free bot holds at the T4s instead of going alone (t=2311)", function()
+T.test("rim heroes: the bots sent to a rim the five walk to wait until two are near (t=2311)", function()
 	local R = rules()
-	-- Huskar and Lone Druid kept on the top rim (its early wave), Templar Assassin the only free bot.
-	local three = bots({
+	-- Huskar kept on the top rim (`need=1 assigned=huskar` t=2308); Templar Assassin 3694 from the bottom rim
+	-- (t=2312), Keeper of the Light 7371 (t=2304); Dazzle and Lone Druid further (not logged, assumed).
+	local four = bots({
 		{ "templar", 6000, 3694, 5000 },
+		{ "keeper", 9000, 7371, 7800 },
+		{ "dazzle", 7000, 6000, 5500 },
+		{ "lone_druid", 7500, 8000, 6000 },
 		{ "huskar", 1000, 7000, 3000 },
-		{ "lone_druid", 1200, 7000, 3000 },
 	})
 	local rims = {
-		{ lane = "top", why = "early", need = 2, alive = true, heroesOnWay = 0 },
+		{ lane = "top", why = "early", need = 1, alive = true, heroesOnWay = 0 },
 		{ lane = "bot", why = "early", need = R.RimNeedWithHeroes("early", 1, 5), alive = true, heroesOnWay = 5 },
 		{ lane = "base", why = nil, need = 0, alive = false, heroesOnWay = 0 },
 	}
-	local assign, count = R.AssignRims(rims, three, { huskar = "top", lone_druid = "top" })
-	T.eq(assign.templar, "bot", "before: sent alone")
-	local held = R.LoneRimHold(rims, assign, count)
-	T.eq(held.templar, "bot", "taken off the bot rim")
-	T.eq(assign.templar, "base", "holds at the T4s")
+	local assign, count = R.AssignRims(rims, four, { huskar = "top" })
+	T.eq(assign.templar, "bot", "before: Templar Assassin walked in first, alone")
+	local held = R.LoneRimHold(rims, assign, count, four)
+	T.eq(held.templar, "bot", "holds at the T4s")
+	T.eq(assign.templar, "base")
+	T.eq(assign.keeper, "base")
 	T.eq(count.bot, 0)
-	T.eq(count.base, 1)
-	T.eq(assign.huskar, "top", "the top rim keeps its two")
-	-- Two together still go: the hold is for a lone bot only.
-	rims[1].need = 0
-	rims[1].alive = false
-	assign, count = R.AssignRims(rims, three, {})
-	T.eq(count.bot, 3)
-	held = R.LoneRimHold(rims, assign, count)
+	T.eq(assign.huskar, "top", "the top rim keeps its bot")
+	-- Two near the bottom rim: they go.
+	four[1].dist.bot, four[3].dist.bot = 1000, 1500
+	assign, count = R.AssignRims(rims, four, { huskar = "top" })
+	held = R.LoneRimHold(rims, assign, count, four)
 	T.eq(next(held), nil)
+	T.eq(assign.templar, "bot")
+end)
+
+T.test("rim heroes: heroes at the rim pull everyone, but the one already there waits for them (t=2012)", function()
+	local R = rules()
+	-- `base-assign lane=top ... heroes=1 need=5 assigned=dazzle,huskar,lone_druid,templar_assassin why=heroes`;
+	-- Huskar `hg-step ... toSpot=619`, the others coming from the bottom rim.
+	local four = bots({
+		{ "huskar", 619, 6000, 3000 },
+		{ "dazzle", 5000, 1500, 3500 },
+		{ "lone_druid", 5200, 1200, 3600 },
+		{ "templar", 5100, 1400, 3500 },
+	})
+	local rims = {
+		{ lane = "top", why = "heroes", need = 5, alive = true, heroes = 1, heroesOnWay = 4 },
+		{ lane = "bot", why = nil, need = 0, alive = false, heroesOnWay = 0 },
+		{ lane = "base", why = nil, need = 0, alive = false, heroesOnWay = 0 },
+	}
+	local assign, count = R.AssignRims(rims, four, {})
+	T.eq(count.top, 4)
+	local held = R.LoneRimHold(rims, assign, count, four)
+	T.eq(held.huskar, "top", "Huskar steps back to the T4s")
+	T.eq(count.top, 0)
 end)
 
 T.test("rim heroes: a lone bot on a rim with fewer than 3 on the way still goes", function()
@@ -130,7 +165,7 @@ T.test("rim heroes: a lone bot on a rim with fewer than 3 on the way still goes"
 		{ lane = "base", why = nil, need = 0, alive = false, heroesOnWay = 0 },
 	}
 	local assign, count = R.AssignRims(rims, one, {})
-	local held = R.LoneRimHold(rims, assign, count)
+	local held = R.LoneRimHold(rims, assign, count, one)
 	T.eq(next(held), nil)
 	T.eq(assign.keeper, "bot")
 end)
@@ -163,4 +198,18 @@ T.test("hold point: a bot holding at the T4s is grouping, not at the siege", fun
 	T.eq(R.AtSiege(toSiege, 1100), false, "stepped out to hit a hero in the group-up's reach")
 	T.eq(R.AtSiege(900, 1500), true, "by the barracks, away from the point: at the siege")
 	T.eq(R.AtSiege(2500, 3000), false, "far from both: walks to the point")
+end)
+
+T.test("hold point: the walk to the T4s goes round siege heroes before it, not past it", function()
+	local R = rules()
+	local point = { x = 5258, y = 4740 }
+	-- Siege heroes at the mid barracks / T3, ~1060-1150 from the T4 point.
+	local siege = { { x = 4336, y = 4183 }, { x = 4500, y = 4000 }, { x = 4200, y = 4300 } }
+	local rims = { { x = 3785, y = 5685 }, { x = 6241, y = 3263 } }
+	-- From the mid lane, through them: they block (before #294 game 122 the 1200 end skip let this walk go direct).
+	local via, _, blockedBy = R.GroupUpRoute({ x = 2600, y = 2000 }, point, siege, rims, false)
+	T.eq(blockedBy, 3)
+	T.ok(via ~= "direct", "not straight through the siege: " .. tostring(via))
+	-- From behind the Ancient (after a respawn): the siege is past the point, the walk is direct.
+	T.eq((R.GroupUpRoute({ x = 6600, y = 6000 }, point, siege, rims, false)), "direct")
 end)

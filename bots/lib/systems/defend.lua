@@ -959,8 +959,8 @@ local function BaseAssignment()
 		end
 	end
 	local assign, count, keep, held, switchWhy = DefendLaneRules.AssignRims(rimList, bots, previous, heldHero, now)
-	-- Nobody goes alone to a rim 3+ enemy heroes walk to: that bot holds at the T4s (#294, game 122).
-	local loneHold = DefendLaneRules.LoneRimHold(rimList, assign, count)
+	-- Nobody goes alone to a rim 3+ enemy heroes walk to: its bots hold at the T4s until 2 can go (#294, game 122).
+	local loneHold = DefendLaneRules.LoneRimHold(rimList, assign, count, bots)
 	baseAssign.assign, baseAssign.rims, baseAssign.count, baseAssign.keep, baseAssign.heldHero =
 		assign, byLane, count, keep, held
 	baseAssign.loneHold = loneHold
@@ -2341,8 +2341,14 @@ local function BaseAssignDesire(bot, lane, desire, why)
 	else
 		local rim = assignment.rims[rimLane]
 		-- An early rim (the next wave still on its way): raise only once this bot would reach the rim with or just
-		-- after the wave (DefendLaneRules.StartEarly), not as soon as the wave is seen.
-		local start = rim ~= nil and (rim.why ~= "early" or EarlyStart(bot, rimLane, rim))
+		-- after the wave (DefendLaneRules.StartEarly), not as soon as the wave is seen. With 3+ enemy heroes walking up
+		-- behind it (#294) the rim's bots go now, together, instead of each timing its own walk to the wave.
+		local start = rim ~= nil
+			and (
+				rim.why ~= "early"
+				or (rim.heroesOnWay or 0) >= DefendLaneRules.RIM_GROUP_HEROES
+				or EarlyStart(bot, rimLane, rim)
+			)
 		if start and rim.alive and rim.why ~= "heroes" and not BASE_ASSIGN_NO_RAISE[why or ""] then
 			local floor = (rim.enemyNear >= 6 or rim.siege) and 0.85 or 0.7
 			if floor > desire then
