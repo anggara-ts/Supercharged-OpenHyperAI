@@ -1691,18 +1691,21 @@ do
 		end
 		-- Stand still once there (#386 item 3: Inner Peace, Meld); a new move only when the spot moves or the bot is
 		-- pushed off it. lane_wait_still.lua; [SHy-LANE] wait-still / meld-hold. X.Wait gives the move itself (or none);
-		-- the plain move below runs only when it fails.
-		if
-			DotaTime() >= nextMoveTime
-			and pcall(
+		-- the plain move below runs when it fails or for a walk of 800+ (act "far"; with #159 that move takes the
+		-- tower detour, which only long walks get).
+		local waitOk, waitAct = false, nil
+		if nextMoveTime <= DotaTime() then
+			waitOk, waitAct = pcall(
 				require(GetScriptDirectory() .. "/lib/systems/lane_wait_still").Wait,
 				bot,
 				waitLocation,
 				"wait",
 				RandomVector(100),
-				false
+				false,
+				800
 			)
-		then
+		end
+		if waitOk and waitAct ~= "far" then
 			nextMoveTime = DotaTime() + RandomFloat(0.3, 0.9)
 		end
 		if DotaTime() >= nextMoveTime then

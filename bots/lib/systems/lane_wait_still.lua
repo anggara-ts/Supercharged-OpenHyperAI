@@ -63,9 +63,11 @@ local function finish(bot, now, why, endAt)
 end
 
 -- Go to spot or stand still there. kind: "wait" (the wait spot) or "prep" (lh-prep); offset: added to the spot of a move
--- order (the wait spot's random 100), nil: none; direct: Action_MoveDirectly instead of Action_MoveToLocation. Returns
--- "move", "still" or "meld".
-function X.Wait(bot, spot, kind, offset, direct)
+-- order (the wait spot's random 100), nil: none; direct: Action_MoveDirectly instead of Action_MoveToLocation; farWalk:
+-- a plain walk to a spot this far or more gives no order and returns "far", so the caller orders it (the wait spot's
+-- own move, with #159's tower detour for a long walk), nil: Wait always orders it. Returns "move", "still", "meld"
+-- or "far".
+function X.Wait(bot, spot, kind, offset, direct, farWalk)
 	local now = DotaTime()
 	local still = bot._waitStill
 	if still ~= nil and now - still.seenAt > STALE_AFTER then
@@ -114,6 +116,10 @@ function X.Wait(bot, spot, kind, offset, direct)
 			still.seenAt = now
 		end
 		return act
+	end
+	if farWalk ~= nil and why == "walk" and distance(botLoc, spot) >= farWalk then
+		bot._waitMove = nil
+		return "far"
 	end
 	if still ~= nil then
 		finish(bot, now, why)
