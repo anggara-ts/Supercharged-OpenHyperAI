@@ -2213,6 +2213,15 @@ heroSpecificDesire["npc_dota_hero_keeper_of_the_light"] = function()
 	elseif highPriorityAbility:IsInAbilityPhase() then
 		holdBy = "phase"
 	elseif bot:IsChanneling() then
+		local activeAbility = bot:GetCurrentActiveAbility()
+		if
+			activeAbility ~= nil
+			and not activeAbility:IsNull()
+			and activeAbility:GetName() ~= "keeper_of_the_light_illuminate"
+		then
+			-- Another channel (a TP scroll out): held as before; the danger drop below would let a move cut it.
+			return BOT_DESIRE_OVERRIDE * 1.5
+		end
 		holdBy = "channel"
 	elseif bot:HasModifier("modifier_keeper_of_the_light_illuminate") then
 		holdBy = "modifier"
