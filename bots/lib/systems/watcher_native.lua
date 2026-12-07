@@ -197,7 +197,8 @@ local function SeenEnemies(team)
 end
 
 -- The rescue's goal (watcher_rules.lua RescueGoal): the lane front, or, with enemies seen near it, our nearest
--- standing tower of that lane, else the ancient. Goal vector (nil: none), kind, enemies seen near the front.
+-- standing tower of that lane, else the ancient. Goal vector (nil: none), kind, enemies seen near the front (-1: the
+-- last-seen read failed, so the goal is the lane front unchecked).
 local function RescueGoal(bot)
 	local team = bot:GetTeam()
 	local lane = bot:GetAssignedLane()
@@ -218,6 +219,9 @@ local function RescueGoal(bot)
 		base = ancientLoc ~= nil and { x = ancientLoc.x, y = ancientLoc.y } or nil,
 		enemies = okE and enemies or {},
 	})
+	if not okE then
+		frontSeen = -1 -- the last-seen read failed: logged as enemiesSeen=-1
+	end
 	if x == nil then
 		return nil, nil, frontSeen
 	end
