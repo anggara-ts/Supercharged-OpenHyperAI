@@ -487,11 +487,49 @@ local function SameHero(a, b)
 end
 DuelRules.SameHero = SameHero
 
+-- An invulnerable target pauses the read (#330 item 54, game 121): Huskar t=1812 `duel-leave why=meas-loses
+-- target=death_prophet targetHp=1.00 toKill=1915.0 teamDpsMeas=0` in the same second as Death Prophet's
+-- `cyclone-end mod=modifier_eul_cyclone held=2.5` (her self-Eul's against Life Break): no damage lands on a cycloned
+-- hero and her HP rose 0.82 -> 1.00 inside it (MeasuredLoss clamps a gain to 0), so the team "lost" a fight it won:
+-- the four allies who stayed killed her at t=1815. While the target is invulnerable (IsInvulnerable) or cycloned
+-- (modifier_eul_cyclone: seen in the game 121 line above; modifier_wind_waker: the name hero_state.lua uses, not yet
+-- seen in a game log), its HP samples are dropped (a sample from before the pause would read the heal as 0 again)
+-- and the read gives no new verdict (a held one is kept or runs out as usual, DuelRules.Keep); after the pause the
+-- measure starts over and is unused until MEAS_TEAM_SPAN, so the first reads go on the estimate.
+DuelRules.MEAS_PAUSE_MODIFIERS = { "modifier_eul_cyclone", "modifier_wind_waker" }
+-- invulnerable: the target's IsInvulnerable(); modifier: the first MEAS_PAUSE_MODIFIERS name it has (nil: none).
+-- Returns "invuln" when the read pauses, else nil.
+function DuelRules.MeasPause(invulnerable, modifier)
+	if invulnerable == true or modifier ~= nil then
+		return "invuln"
+	end
+	return nil
+end
+
+-- The pause read of a target: returns why (nil: no pause) and the modifier name ("-" when only IsInvulnerable).
+function DuelRules.TargetMeasPause(target)
+	local modifier = nil
+	for _, name in ipairs(DuelRules.MEAS_PAUSE_MODIFIERS) do
+		local ok, has = pcall(function()
+			return target:HasModifier(name)
+		end)
+		if ok and has == true then
+			modifier = name
+			break
+		end
+	end
+	local okInv, invulnerable = pcall(function()
+		return target:IsInvulnerable()
+	end)
+	local why = DuelRules.MeasPause(okInv and invulnerable == true, modifier)
+	return why, why ~= nil and (modifier or "-") or nil
+end
+
 -- The target's HP samples for the team measure (games 114-115): kept per bot (bot._duelMeasTargetSamples, one every
 -- RetreatRules.HP_SAMPLE_STEP over its HP_RATE_WINDOW), started over on another target. `target` must be seen (an
--- unseen hero's GetHealth is our wrapper's 666). Returns the target's HP and teamDpsMeas (nil until the samples span
--- MEAS_TEAM_SPAN).
-local function SampleTarget(bot, target, now)
+-- unseen hero's GetHealth is our wrapper's 666). paused (DuelRules.MeasPause): drop the samples and measure nothing.
+-- Returns the target's HP and teamDpsMeas (nil until the samples span MEAS_TEAM_SPAN, and while paused).
+local function SampleTarget(bot, target, now, paused)
 	local okId, targetId = pcall(function()
 		return target:GetPlayerID()
 	end)
@@ -501,8 +539,38 @@ local function SampleTarget(bot, target, now)
 		bot._duelMeasTargetSamples = nil
 	end
 	local targetHealth = target:GetHealth()
+	if paused then
+		bot._duelMeasTargetSamples = nil
+		return targetHealth, nil
+	end
+	bot._duelMeasPauseKey = nil
 	bot._duelMeasTargetSamples = RetreatRules.HpSample(bot._duelMeasTargetSamples, now, targetHealth)
 	return targetHealth, DuelRules.MeasuredLoss(bot._duelMeasTargetSamples, now, targetHealth, DuelRules.MEAS_TEAM_SPAN)
+end
+DuelRules.SampleTarget = SampleTarget
+
+-- [SHy-DUEL] meas-pause: when a pause starts (target or why changed) and at most every 3s per bot while it lasts.
+local function LogMeasPause(bot, now, target, why, modifier, hp, kept)
+	local key = tostring(why) .. ":" .. tostring(bot._duelMeasTargetId)
+	if key == bot._duelMeasPauseKey and now < (bot._duelMeasPauseLogAt or -999) then
+		return
+	end
+	bot._duelMeasPauseKey = key
+	bot._duelMeasPauseLogAt = now + 3
+	pcall(
+		print,
+		string.format(
+			"[SHy-DUEL] t=%.0f %s meas-pause why=%s target=%s mod=%s hp=%.2f targetHp=%.2f kept=%s",
+			now,
+			Short(bot),
+			why,
+			Short(target),
+			modifier or "-",
+			hp,
+			target:GetHealth() / math.max(1, target:GetMaxHealth()),
+			tostring(kept or "-")
+		)
+	)
 end
 
 -- The game read for `bot`, once per think time: returns verdict, target (nil when none), why.
@@ -557,7 +625,7 @@ function DuelRules.Read(bot)
 		-- measure needs MEAS_TEAM_SPAN of them).
 		local heldSeen = heldNear and heldHandle:CanBeSeen()
 		if heldSeen then
-			SampleTarget(bot, heldHandle, now)
+			SampleTarget(bot, heldHandle, now, DuelRules.TargetMeasPause(heldHandle) ~= nil)
 		end
 		local gapVerdict, clear, gapWhy = DuelRules.GapKeep(held, now, hp, #enemies, heldNear)
 		if clear then
@@ -653,6 +721,19 @@ function DuelRules.Read(bot)
 				)
 			)
 		end
+		cache.verdict = kept
+		cache.target = kept ~= nil and held.target or nil
+		cache.why = kept ~= nil and held.why or nil
+		return cache.verdict, cache.target, cache.why
+	end
+	-- An invulnerable or cycloned target (game 121, DuelRules.MeasPause): no samples and no new verdict; a held one is
+	-- kept or runs out as usual.
+	local pauseWhy, pauseModifier = DuelRules.TargetMeasPause(target)
+	if pauseWhy ~= nil then
+		SampleTarget(bot, target, now, true)
+		local held = bot._duelHeld
+		local kept = DuelRules.Keep(held, now, hp, nil, target)
+		LogMeasPause(bot, now, target, pauseWhy, pauseModifier, hp, kept)
 		cache.verdict = kept
 		cache.target = kept ~= nil and held.target or nil
 		cache.why = kept ~= nil and held.why or nil

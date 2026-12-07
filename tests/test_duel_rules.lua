@@ -573,3 +573,93 @@ T.test("duel: the attack rate read after armour, nil when it fails", function()
 	T.ok(string.find(src, "allies=%d burst=%.0f atk=%.0f", 1, true) ~= nil, "the duel-hold line")
 	T.ok(string.find(src, "teamDpsMeas=-1 burst=-1 atk=-1", 1, true) ~= nil, "the gap leave line")
 end)
+
+-- #330 item 54 (game 121): Huskar t=1812 `duel-leave why=meas-loses targetHp=1.00 teamDpsMeas=0` as Death Prophet's
+-- self-Eul's ended (her HP rose 0.82 -> 1.00 inside the cyclone). An invulnerable or cycloned target pauses the read.
+T.test(
+	"duel: an invulnerable or cycloned target pauses the measure and the verdict (game 121, Huskar t=1812)",
+	function()
+		local R = rules()
+		T.eq(R.MeasPause(false, nil), nil, "a normal target")
+		T.eq(R.MeasPause(true, nil), "invuln", "IsInvulnerable")
+		T.eq(R.MeasPause(false, "modifier_eul_cyclone"), "invuln", "cycloned")
+
+		local state = { hp = 2000, invulnerable = false, modifiers = {} }
+		local target = {
+			GetPlayerID = function()
+				return 7
+			end,
+			GetHealth = function()
+				return state.hp
+			end,
+			IsInvulnerable = function()
+				return state.invulnerable
+			end,
+			HasModifier = function(_, name)
+				return state.modifiers[name] == true
+			end,
+		}
+		T.eq(R.TargetMeasPause(target), nil, "no pause")
+		state.modifiers.modifier_eul_cyclone = true
+		local why, modifier = R.TargetMeasPause(target)
+		T.eq(why, "invuln")
+		T.eq(modifier, "modifier_eul_cyclone")
+		state.modifiers.modifier_eul_cyclone = nil
+		state.invulnerable = true
+		why, modifier = R.TargetMeasPause(target)
+		T.eq(why, "invuln")
+		T.eq(modifier, "-", "IsInvulnerable only")
+		T.eq(R.TargetMeasPause({}), nil, "a failed read does not pause")
+		state.invulnerable = false
+
+		-- Before the cyclone the team hits her: a rate once the samples span MEAS_TEAM_SPAN.
+		local bot = {}
+		local now = 100
+		local meas
+		local function Measure()
+			return select(2, R.SampleTarget(bot, target, now, R.TargetMeasPause(target) ~= nil))
+		end
+		for _ = 1, 9 do
+			meas = Measure()
+			now = now + 0.2
+			state.hp = state.hp - 40
+		end
+		T.ok(meas ~= nil and meas > 150, "the hits are measured: " .. tostring(meas))
+		-- Cycloned: she heals and no damage lands. No sample, no rate, the samples dropped.
+		state.modifiers.modifier_eul_cyclone = true
+		for _ = 1, 12 do
+			state.hp = state.hp + 30
+			meas = Measure()
+			T.eq(meas, nil, "no measure while cycloned")
+			now = now + 0.2
+		end
+		T.eq(bot._duelMeasTargetSamples, nil, "samples dropped")
+		-- After it: nothing until MEAS_TEAM_SPAN, and never the 0 the heal inside the cyclone read in game 121.
+		state.modifiers.modifier_eul_cyclone = nil
+		local start = now
+		while now - start < R.MEAS_TEAM_SPAN - 0.05 do
+			meas = Measure()
+			T.eq(meas, nil, "too soon after the cyclone")
+			now = now + 0.2
+			state.hp = state.hp - 60
+		end
+		meas = Measure()
+		T.ok(meas ~= nil and meas > 0, "measured again after the span: " .. tostring(meas))
+
+		local src = T.read("bots/lib/systems/duel_rules.lua")
+		T.ok(string.find(src, "[SHy-DUEL] t=%.0f %s meas-pause why=%s target=%s", 1, true) ~= nil, "logged")
+		T.ok(
+			string.find(src, "local pauseWhy, pauseModifier = DuelRules.TargetMeasPause(target)", 1, true) ~= nil,
+			"Read"
+		)
+		T.ok(
+			string.find(
+				src,
+				"SampleTarget(bot, heldHandle, now, DuelRules.TargetMeasPause(heldHandle) ~= nil)",
+				1,
+				true
+			) ~= nil,
+			"the gap samples pause too"
+		)
+	end
+)
