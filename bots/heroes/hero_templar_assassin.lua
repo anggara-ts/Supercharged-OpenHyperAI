@@ -78,7 +78,14 @@ function X.MinionThink(minion)
 			Minion.IllusionThink(minion)
 			return
 		else
-			X.TrapThink(minion)
+			-- Safe proxy: the datafeed does not list templar_assassin_self_trap (a trap-unit ability), so if
+			-- it is gone a nil here would error on p:IsFullyCastable() every MinionThink.
+			local selfTrapAbility = SafeAbility(
+				minion:GetAbilityByName("templar_assassin_self_trap"),
+				"templar_assassin_self_trap",
+				"templar_assassin"
+			)
+			X.TrapThink(minion, selfTrapAbility)
 		end
 	end
 end
@@ -118,246 +125,6 @@ local runeLocations = {}
 local neutralCamps = {}
 local mpRatio, hpRatio, botLevel
 local botTarget
--- Psionic Trap bookkeeping (#390). Every live trap runs X.TrapThink through MinionThink, which bot_generic.lua throttles
--- to one call per 0.3 s per minion (and skips the very first call). A trap is keyed by its spot (traps do not move);
--- its age is the time since it was first seen plus that skipped 0.3 s, about its placement time; a trap not seen for
--- TRAP_GONE seconds was sprung or killed. pendingTrapCast is the last lane or vision trap ordered, so the trap that
--- appears there gets its kind ("mine", "vision"; anything else is a "fight" trap) and lane.
-local trapRecords = {}
-local pendingTrapCast = nil
-local trapLogTimes = {}
-local lastSpareLog = { n = -1, t = -999 }
-local TRAP_GONE = 1.5
-local TRAP_FIRST_SKIP = 0.3
--- The trap think runs every 0.3 s, so "about to leave the radius" looks 0.5 s ahead.
-local TRAP_LOOK_AHEAD = 0.5
-local laneNames = { [LANE_TOP] = "top", [LANE_MID] = "mid", [LANE_BOT] = "bot" }
-local laneTowers = {
-	[LANE_TOP] = { TOWER_TOP_1, TOWER_TOP_2, TOWER_TOP_3 },
-	[LANE_MID] = { TOWER_MID_1, TOWER_MID_2, TOWER_MID_3 },
-	[LANE_BOT] = { TOWER_BOT_1, TOWER_BOT_2, TOWER_BOT_3 },
-}
--- [SHy-TA] lines: key throttles one line to once per `every` seconds (nil: no throttle).
-function X.TrapLog(key, every, fmt, ...)
-	local now = DotaTime()
-	if key ~= nil then
-		if now - (trapLogTimes[key] or -999) < every then
-			return
-		end
-		trapLogTimes[key] = now
-	end
-	print(string.format("[SHy-TA] t=%.0f templar_assassin " .. fmt, now, ...))
-end
--- max_traps 5/8/11 and trap_max_charge_duration 3.5 (datafeed hero_id=46), read from the ability when it gives them.
-function X.MaxTraps()
-	return TrapRules.MaxTraps(psionicTrapAbility:GetLevel(), psionicTrapAbility:GetSpecialValueInt("max_traps"))
-end
-function X.TrapChargeTime()
-	local chargeTime = psionicTrapAbility:GetSpecialValueFloat("trap_max_charge_duration")
-	if chargeTime == nil or chargeTime <= 0 then
-		return TrapRules.CHARGE_TIME
-	end
-	return chargeTime
-end
--- The live traps (records), dropping those not seen for TRAP_GONE seconds.
-function X.LiveTraps(now)
-	local list = {}
-	for key, record in pairs(trapRecords) do
-		if now - record.last > TRAP_GONE then
-			trapRecords[key] = nil
-			trapLogTimes["spring" .. key] = nil
-		else
-			list[#list + 1] = record
-		end
-	end
-	return list
-end
-function X.NoteTrap(minion, now)
-	local location = minion:GetLocation()
-	local key = string.format("%d:%d", math.floor(location.x / 25 + 0.5), math.floor(location.y / 25 + 0.5))
-	local record = trapRecords[key]
-	if record == nil then
-		record =
-			{ key = key, x = location.x, y = location.y, first = now - TRAP_FIRST_SKIP, last = now, kind = "fight" }
-		if
-			pendingTrapCast ~= nil
-			and now - pendingTrapCast.t <= 3
-			and TrapRules.Dist(pendingTrapCast, record) <= 200
-		then
-			record.kind, record.lane = pendingTrapCast.kind, pendingTrapCast.lane
-			pendingTrapCast = nil
-		end
-		trapRecords[key] = record
-		if record.kind == "mine" then
-			local live = #X.LiveTraps(now)
-			local maxTraps = X.MaxTraps()
-			X.TrapLog(
-				nil,
-				0,
-				"trap-mine lane=%s spot=%.0f,%.0f n=%d max=%d spare=%d",
-				laneNames[record.lane] or "?",
-				record.x,
-				record.y,
-				live,
-				maxTraps,
-				maxTraps - live
-			)
-		end
-	end
-	record.last = now
-	return record
-end
--- One trap's think: spring it with its own ability (templar_assassin_self_trap) when TrapRules.Spring says so.
-function X.TrapThink(minion)
-	local now = DotaTime()
-	local record = X.NoteTrap(minion, now)
-	-- Safe proxy: the datafeed does not list templar_assassin_self_trap (a trap-unit ability), so if
-	-- it is gone a nil here would error on p:IsFullyCastable() every MinionThink.
-	local selfTrapAbility = SafeAbility(
-		minion:GetAbilityByName("templar_assassin_self_trap"),
-		"templar_assassin_self_trap",
-		"templar_assassin"
-	)
-	if not selfTrapAbility:IsFullyCastable() then
-		return
-	end
-	local trapRadius = TrapRules.TRAP_RADIUS
-	local nearbyEnemies = minion:GetNearbyHeroes(trapRadius, true, BOT_MODE_NONE)
-	local enemyCreeps = minion:GetNearbyLaneCreeps(trapRadius - 28, true)
-	local nearbyAllies = minion:GetNearbyHeroes(800, false, BOT_MODE_NONE)
-	local ourHeroes = minion:GetNearbyHeroes(1600, false, BOT_MODE_NONE)
-	local farEnemies = minion:GetNearbyHeroes(1200, true, BOT_MODE_NONE)
-	local taNear = bot:IsAlive() and GetUnitToUnitDistance(bot, minion) < 1200
-	local allyNear = false
-	for _, ally in pairs(nearbyAllies) do
-		if ally ~= bot and Fu.IsValidHero(ally) then
-			allyNear = true
-			break
-		end
-	end
-	local enemies, enemyHandles = {}, {}
-	for _, enemy in pairs(nearbyEnemies) do
-		if Fu.IsValidHero(enemy) then
-			local soon = enemy:GetExtrapolatedLocation(TRAP_LOOK_AHEAD)
-			local entry = {
-				dist = GetUnitToUnitDistance(minion, enemy),
-				distSoon = GetUnitToLocationDistance(minion, soon),
-				low = X.IsEnemyRegenning({ enemy }),
-				chased = false,
-			}
-			for _, ally in pairs(ourHeroes) do
-				if Fu.IsValidHero(ally) then
-					local allyDist = GetUnitToUnitDistance(ally, enemy)
-					if entry.ourDist == nil or allyDist < entry.ourDist then
-						entry.ourDist, entry.ourDistSoon = allyDist, GetUnitToLocationDistance(ally, soon)
-					end
-					if allyDist <= 1000 and (ally:GetAttackTarget() == enemy or Fu.IsChasingTarget(ally, enemy)) then
-						entry.chased = true
-					end
-				end
-			end
-			enemies[#enemies + 1] = entry
-			enemyHandles[#enemies] = enemy
-		end
-	end
-	local dying = minion:GetHealth() / minion:GetMaxHealth() < 0.6
-		or farEnemies[1] ~= nil and farEnemies[1]:IsAlive() and farEnemies[1]:GetAttackTarget() == minion
-	if not dying then
-		for _, projectile in pairs(minion:GetIncomingTrackingProjectiles()) do
-			if projectile.is_attack and GetUnitToLocationDistance(minion, projectile.location) < trapRadius then
-				dying = true
-				break
-			end
-		end
-	end
-	local creepWave = false
-	if #enemyCreeps >= 4 and #nearbyAllies == 0 then
-		for _, creep in pairs(enemyCreeps) do
-			if creep:IsAlive() and string.find(creep:GetUnitName(), "ranged") ~= nil then
-				creepWave = true
-				break
-			end
-		end
-	end
-	local age = now - record.first
-	local spring, why, index, charged = TrapRules.Spring({
-		age = age,
-		chargeTime = X.TrapChargeTime(),
-		kind = record.kind,
-		enemies = enemies,
-		taNear = taNear,
-		allyNear = allyNear,
-		dying = dying,
-		creepWave = creepWave,
-		retire = record.retire,
-	})
-	local enemyName = "-"
-	if index ~= nil and enemyHandles[index] ~= nil then
-		enemyName = string.gsub(enemyHandles[index]:GetUnitName(), "npc_dota_hero_", "")
-	end
-	if spring then
-		minion:Action_UseAbility(selfTrapAbility)
-		X.TrapLog(
-			"spring" .. record.key,
-			3,
-			"trap-spring age=%.1f why=%s enemy=%s charged=%s kind=%s",
-			age,
-			why,
-			enemyName,
-			charged and "yes" or "no",
-			record.kind
-		)
-	elseif (why == "charging" or why == "hold") and record.waitWhy ~= why then
-		record.waitWhy = why
-		X.TrapLog(nil, 0, "trap-wait age=%.1f why=%s enemy=%s kind=%s", age, why, enemyName, record.kind)
-	end
-end
--- Lane mines (#390): per lane, the lane front and the enemy's next living tower on that lane.
-function X.NextEnemyTower(lane)
-	for _, towerId in ipairs(laneTowers[lane] or {}) do
-		local tower = GetTower(GetOpposingTeam(), towerId)
-		if tower ~= nil and not tower:IsNull() and tower:IsAlive() then
-			return tower
-		end
-	end
-	return nil
-end
-function X.MineLanes()
-	local lanes = {}
-	for _, lane in ipairs({ LANE_TOP, LANE_MID, LANE_BOT }) do
-		local tower = X.NextEnemyTower(lane)
-		lanes[#lanes + 1] = {
-			lane = lane,
-			front = GetLaneFrontLocation(GetTeam(), lane, 0),
-			tower = tower ~= nil and tower:GetLocation() or nil,
-		}
-	end
-	return lanes
-end
-function X.IsSpotPassable(spot)
-	return IsLocationPassable(Vector(spot.x, spot.y, 0))
-end
--- A lane or vision trap order: remember it, so the trap that appears there gets its kind.
-function X.TrapCast(kind, lane, spot)
-	local location = Vector(spot.x, spot.y, spot.z or bot:GetLocation().z)
-	pendingTrapCast = { x = location.x, y = location.y, kind = kind, lane = lane, t = DotaTime() }
-	return BOT_ACTION_DESIRE_HIGH, location
-end
--- trap-spare: n = lane and vision traps (the budget's own, never above max - 1), live = every live trap.
-function X.LogSpare(traps, live, maxTraps)
-	local now = DotaTime()
-	if live == lastSpareLog.n and now - lastSpareLog.t < 20 then
-		return
-	end
-	lastSpareLog.n, lastSpareLog.t = live, now
-	local placed = 0
-	for _, trap in ipairs(traps) do
-		if trap.kind ~= "fight" then
-			placed = placed + 1
-		end
-	end
-	X.TrapLog(nil, 0, "trap-spare n=%d live=%d max=%d spare=%d", placed, live, maxTraps, maxTraps - live)
-end
 function X.SkillsComplement()
 	X.TAConsiderTarget()
 	if Fu.CanNotUseAbility(bot) or bot:HasModifier("modifier_templar_assassin_meld") then
@@ -633,6 +400,240 @@ function X.ConsiderW()
 	end
 	return BOT_ACTION_DESIRE_NONE
 end
+-- Psionic Trap bookkeeping (#390). Every live trap runs X.TrapThink through MinionThink, which bot_generic.lua throttles
+-- to one call per 0.3 s per minion (and skips the very first call). A trap is keyed by its spot (traps do not move);
+-- its age is the time since it was first seen plus that skipped 0.3 s, about its placement time; a trap not seen for
+-- TRAP_GONE seconds was sprung or killed. pendingTrapCast is the last lane or vision trap ordered, so the trap that
+-- appears there gets its kind ("mine", "vision"; anything else is a "fight" trap) and lane.
+local trapRecords = {}
+local pendingTrapCast = nil
+local trapLogTimes = {}
+local lastSpareLog = { n = -1, t = -999 }
+local TRAP_GONE = 1.5
+local TRAP_FIRST_SKIP = 0.3
+-- The trap think runs every 0.3 s, so "about to leave the radius" looks 0.5 s ahead.
+local TRAP_LOOK_AHEAD = 0.5
+local laneNames = { [LANE_TOP] = "top", [LANE_MID] = "mid", [LANE_BOT] = "bot" }
+local laneTowers = {
+	[LANE_TOP] = { TOWER_TOP_1, TOWER_TOP_2, TOWER_TOP_3 },
+	[LANE_MID] = { TOWER_MID_1, TOWER_MID_2, TOWER_MID_3 },
+	[LANE_BOT] = { TOWER_BOT_1, TOWER_BOT_2, TOWER_BOT_3 },
+}
+-- [SHy-TA] lines: key throttles one line to once per `every` seconds (nil: no throttle).
+function X.TrapLog(key, every, fmt, ...)
+	local now = DotaTime()
+	if key ~= nil then
+		if now - (trapLogTimes[key] or -999) < every then
+			return
+		end
+		trapLogTimes[key] = now
+	end
+	print(string.format("[SHy-TA] t=%.0f templar_assassin " .. fmt, now, ...))
+end
+-- max_traps 5/8/11 and trap_max_charge_duration 3.5 (datafeed hero_id=46), read from the ability when it gives them.
+function X.MaxTraps()
+	return TrapRules.MaxTraps(psionicTrapAbility:GetLevel(), psionicTrapAbility:GetSpecialValueInt("max_traps"))
+end
+function X.TrapChargeTime()
+	local chargeTime = psionicTrapAbility:GetSpecialValueFloat("trap_max_charge_duration")
+	if chargeTime == nil or chargeTime <= 0 then
+		return TrapRules.CHARGE_TIME
+	end
+	return chargeTime
+end
+-- The live traps (records), dropping those not seen for TRAP_GONE seconds.
+function X.LiveTrapRecords(now)
+	local list = {}
+	for key, record in pairs(trapRecords) do
+		if now - record.last > TRAP_GONE then
+			trapRecords[key] = nil
+			trapLogTimes["spring" .. key] = nil
+		else
+			list[#list + 1] = record
+		end
+	end
+	return list
+end
+function X.NoteTrap(minion, now)
+	local location = minion:GetLocation()
+	local key = string.format("%d:%d", math.floor(location.x / 25 + 0.5), math.floor(location.y / 25 + 0.5))
+	local record = trapRecords[key]
+	if record == nil then
+		record =
+			{ key = key, x = location.x, y = location.y, first = now - TRAP_FIRST_SKIP, last = now, kind = "fight" }
+		if
+			pendingTrapCast ~= nil
+			and now - pendingTrapCast.t <= 3
+			and TrapRules.Dist(pendingTrapCast, record) <= 200
+		then
+			record.kind, record.lane = pendingTrapCast.kind, pendingTrapCast.lane
+			pendingTrapCast = nil
+		end
+		trapRecords[key] = record
+		if record.kind == "mine" then
+			local live = #X.LiveTrapRecords(now)
+			local maxTraps = X.MaxTraps()
+			X.TrapLog(
+				nil,
+				0,
+				"trap-mine lane=%s spot=%.0f,%.0f n=%d max=%d spare=%d",
+				laneNames[record.lane] or "?",
+				record.x,
+				record.y,
+				live,
+				maxTraps,
+				maxTraps - live
+			)
+		end
+	end
+	record.last = now
+	return record
+end
+-- One trap's think: spring it with its own ability (templar_assassin_self_trap) when TrapRules.Spring says so.
+-- selfTrapAbility: the trap's templar_assassin_self_trap (MinionThink's safe proxy).
+function X.TrapThink(minion, selfTrapAbility)
+	local now = DotaTime()
+	local record = X.NoteTrap(minion, now)
+	if not selfTrapAbility:IsFullyCastable() then
+		return
+	end
+	local trapRadius = TrapRules.TRAP_RADIUS
+	local nearbyEnemies = minion:GetNearbyHeroes(trapRadius, true, BOT_MODE_NONE)
+	local enemyCreeps = minion:GetNearbyLaneCreeps(trapRadius - 28, true)
+	local nearbyAllies = minion:GetNearbyHeroes(800, false, BOT_MODE_NONE)
+	local ourHeroes = minion:GetNearbyHeroes(1600, false, BOT_MODE_NONE)
+	local farEnemies = minion:GetNearbyHeroes(1200, true, BOT_MODE_NONE)
+	local taNear = bot:IsAlive() and GetUnitToUnitDistance(bot, minion) < 1200
+	local allyNear = false
+	for _, ally in pairs(nearbyAllies) do
+		if ally ~= bot and Fu.IsValidHero(ally) then
+			allyNear = true
+			break
+		end
+	end
+	local enemies, enemyHandles = {}, {}
+	for _, enemy in pairs(nearbyEnemies) do
+		if Fu.IsValidHero(enemy) then
+			local soon = enemy:GetExtrapolatedLocation(TRAP_LOOK_AHEAD)
+			local entry = {
+				dist = GetUnitToUnitDistance(minion, enemy),
+				distSoon = GetUnitToLocationDistance(minion, soon),
+				low = X.IsEnemyRegenning({ enemy }),
+				chased = false,
+			}
+			for _, ally in pairs(ourHeroes) do
+				if Fu.IsValidHero(ally) then
+					local allyDist = GetUnitToUnitDistance(ally, enemy)
+					if entry.ourDist == nil or allyDist < entry.ourDist then
+						entry.ourDist, entry.ourDistSoon = allyDist, GetUnitToLocationDistance(ally, soon)
+					end
+					if allyDist <= 1000 and (ally:GetAttackTarget() == enemy or Fu.IsChasingTarget(ally, enemy)) then
+						entry.chased = true
+					end
+				end
+			end
+			enemies[#enemies + 1] = entry
+			enemyHandles[#enemies] = enemy
+		end
+	end
+	local dying = minion:GetHealth() / minion:GetMaxHealth() < 0.6
+		or farEnemies[1] ~= nil and farEnemies[1]:IsAlive() and farEnemies[1]:GetAttackTarget() == minion
+	if not dying then
+		for _, projectile in pairs(minion:GetIncomingTrackingProjectiles()) do
+			if projectile.is_attack and GetUnitToLocationDistance(minion, projectile.location) < trapRadius then
+				dying = true
+				break
+			end
+		end
+	end
+	local creepWave = false
+	if #enemyCreeps >= 4 and #nearbyAllies == 0 then
+		for _, creep in pairs(enemyCreeps) do
+			if creep:IsAlive() and string.find(creep:GetUnitName(), "ranged") ~= nil then
+				creepWave = true
+				break
+			end
+		end
+	end
+	local age = now - record.first
+	local spring, why, index, charged = TrapRules.Spring({
+		age = age,
+		chargeTime = X.TrapChargeTime(),
+		kind = record.kind,
+		enemies = enemies,
+		taNear = taNear,
+		allyNear = allyNear,
+		dying = dying,
+		creepWave = creepWave,
+		retire = record.retire,
+	})
+	local enemyName = "-"
+	if index ~= nil and enemyHandles[index] ~= nil then
+		enemyName = string.gsub(enemyHandles[index]:GetUnitName(), "npc_dota_hero_", "")
+	end
+	if spring then
+		minion:Action_UseAbility(selfTrapAbility)
+		X.TrapLog(
+			"spring" .. record.key,
+			3,
+			"trap-spring age=%.1f why=%s enemy=%s charged=%s kind=%s",
+			age,
+			why,
+			enemyName,
+			charged and "yes" or "no",
+			record.kind
+		)
+	elseif (why == "charging" or why == "hold") and record.waitWhy ~= why then
+		record.waitWhy = why
+		X.TrapLog(nil, 0, "trap-wait age=%.1f why=%s enemy=%s kind=%s", age, why, enemyName, record.kind)
+	end
+end
+-- Lane mines (#390): per lane, the lane front and the enemy's next living tower on that lane.
+function X.NextEnemyTower(lane)
+	for _, towerId in ipairs(laneTowers[lane] or {}) do
+		local tower = GetTower(GetOpposingTeam(), towerId)
+		if tower ~= nil and not tower:IsNull() and tower:IsAlive() then
+			return tower
+		end
+	end
+	return nil
+end
+function X.MineLanes()
+	local lanes = {}
+	for _, lane in ipairs({ LANE_TOP, LANE_MID, LANE_BOT }) do
+		local tower = X.NextEnemyTower(lane)
+		lanes[#lanes + 1] = {
+			lane = lane,
+			front = GetLaneFrontLocation(GetTeam(), lane, 0),
+			tower = tower ~= nil and tower:GetLocation() or nil,
+		}
+	end
+	return lanes
+end
+function X.IsSpotPassable(spot)
+	return IsLocationPassable(Vector(spot.x, spot.y, 0))
+end
+-- A lane or vision trap order: remember it, so the trap that appears there gets its kind.
+function X.TrapCast(kind, lane, spot)
+	local location = Vector(spot.x, spot.y, spot.z or bot:GetLocation().z)
+	pendingTrapCast = { x = location.x, y = location.y, kind = kind, lane = lane, t = DotaTime() }
+	return BOT_ACTION_DESIRE_HIGH, location
+end
+-- trap-spare: n = lane and vision traps (the budget's own, never above max - 1), live = every live trap.
+function X.LogSpare(traps, live, maxTraps)
+	local now = DotaTime()
+	if live == lastSpareLog.n and now - lastSpareLog.t < 20 then
+		return
+	end
+	lastSpareLog.n, lastSpareLog.t = live, now
+	local placed = 0
+	for _, trap in ipairs(traps) do
+		if trap.kind ~= "fight" then
+			placed = placed + 1
+		end
+	end
+	X.TrapLog(nil, 0, "trap-spare n=%d live=%d max=%d spare=%d", placed, live, maxTraps, maxTraps - live)
+end
 function X.ConsiderR()
 	if not psionicTrapAbility:IsFullyCastable() then
 		return BOT_ACTION_DESIRE_NONE, 0
@@ -715,7 +716,7 @@ function X.ConsiderR()
 		-- free again. No new order while the last one has not shown up yet (up to 3 s), so it keeps its kind.
 		local now = DotaTime()
 		pendingTrapCast = nil
-		local traps = X.LiveTraps(now)
+		local traps = X.LiveTrapRecords(now)
 		local live = #traps
 		local maxTraps = X.MaxTraps()
 		local restoreKey = TrapRules.RestoreSpare(traps, live, maxTraps)
