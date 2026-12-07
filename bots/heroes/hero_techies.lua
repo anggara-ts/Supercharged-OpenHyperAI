@@ -8,6 +8,7 @@ local ChargeTracker = require(GetScriptDirectory() .. "/lib/systems/charge_track
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
 local Techies = require(GetScriptDirectory() .. "/lib/hero/techies")
+local TazerRules = require(GetScriptDirectory() .. "/lib/systems/techies_tazer_rules")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -576,8 +577,10 @@ function X.SkillsComplement()
 		end
 		return
 	end
-	tazerDesire, tazerTarget = X.ConsiderReactiveTazer()
+	local tazerWhy
+	tazerDesire, tazerTarget, tazerWhy = X.ConsiderReactiveTazer()
 	if tazerDesire > 0 then
+		X.NoteTazerOrder(tazerTarget or bot, tazerWhy)
 		-- Unit-target only in a version where it can go on an ally. Otherwise it is a self cast.
 		if X.TazerIsUnitTarget() then
 			bot:Action_UseAbilityOnEntity(reactiveTazerAbility, tazerTarget or bot)
@@ -866,12 +869,15 @@ local function HeroIsBeingHit(hero)
 	end
 	return false
 end
+-- The real cast range (datafeed hero_id=105: 600), not the padded one. Techies' attack range is also 600, so the
+-- padded range read 800: an ally 600-800 away made the order a walk first, and while he was rooted it was re-sent
+-- every think (game 122 t=1294-1295, three tazer lines on Sniper, `retreat-hold-skip why=rooted`).
 local function TazerCastRange()
 	local range = reactiveTazerAbility:GetCastRange()
 	if range == nil or range < 100 then
 		range = 600
 	end
-	return Fu.GetProperCastRange(false, bot, range)
+	return range
 end
 local function AllyCanTakeTazer(ally, range)
 	return ally ~= nil
@@ -882,30 +888,71 @@ local function AllyCanTakeTazer(ally, range)
 		and not ally:HasModifier("modifier_techies_reactive_tazer")
 		and Fu.CanCastOnNonMagicImmune(ally)
 end
--- Why an ally needs the Tazer to get away, or nil. Being hit only counts when it is a real
--- threat (below 70% HP, or two enemy heroes on her): one lane harass hit used to make a
--- full-HP Medusa "fleeing" (5:50).
-local function AllyIsFleeing(ally)
-	if Fu.IsRetreating(ally) and ally:WasRecentlyDamagedByAnyHero(3.0) then
-		return "flee-retreat"
-	end
-	local near = Fu.GetNearbyHeroes(ally, 800, true, BOT_MODE_NONE) or {}
-	if HeroIsBeingHit(ally) and (Fu.GetHP(ally) < 0.7 or #near >= 2) then
-		return "flee-hit"
-	end
-	-- Chased: below 50% HP, or by two enemy heroes. At 80% a lane trade counted (game 014:
-	-- Lich at 62-78% HP, 3 of 13 casts).
-	local foes = Fu.GetNearbyHeroes(ally, 1000, true, BOT_MODE_NONE)
-	local chasers = 0
-	for _, foe in pairs(foes or {}) do
-		if Fu.IsValidHero(foe) and not Fu.IsSuspiciousIllusion(foe) and Fu.IsChasingTarget(foe, ally) then
-			chasers = chasers + 1
+-- Enemy heroes chasing or attacking the ally (each counted once).
+local function AllyThreats(ally)
+	local threats = 0
+	for _, foe in pairs(Fu.GetNearbyHeroes(ally, 1000, true, BOT_MODE_NONE) or {}) do
+		if
+			Fu.IsValidHero(foe)
+			and not Fu.IsSuspiciousIllusion(foe)
+			and (foe:GetAttackTarget() == ally or Fu.IsChasingTarget(foe, ally))
+		then
+			threats = threats + 1
 		end
 	end
-	if chasers >= 1 and (Fu.GetHP(ally) < 0.5 or chasers >= 2) then
-		return "flee-chased"
+	return threats
+end
+-- Why an ally needs the Tazer to get away, or nil (TazerRules.AllyFleeWhy): HP < 0.5, or HP < 0.7
+-- with two enemy heroes chasing or hitting her. Game 122: 13 ally casts, some at 0.78-1.00 HP
+-- (evasive maneuvers counted as retreating; two enemies merely near counted as hitting).
+local function AllyIsFleeing(ally)
+	local hp = Fu.GetHP(ally)
+	if hp >= TazerRules.PRESSED_HP then
+		return nil
 	end
-	return nil
+	return TazerRules.AllyFleeWhy({
+		hp = hp,
+		retreating = Fu.IsRetreating(ally) and ally:WasRecentlyDamagedByAnyHero(3.0),
+		beingHit = HeroIsBeingHit(ally),
+		threats = AllyThreats(ally),
+	})
+end
+-- Mana check for an ally cast (TazerRules.AllyCastGate): keep Blast Off + his own Tazer, and none
+-- while an enemy hero is within 900 of Techies. Returns ok, why, spare, reserve.
+function X.TazerAllyGate()
+	local enemiesNear = 0
+	for _, foe in pairs(Fu.GetNearbyHeroes(bot, TazerRules.SELF_THREAT_RADIUS, true, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(foe) and not Fu.IsSuspiciousIllusion(foe) then
+			enemiesNear = enemiesNear + 1
+		end
+	end
+	return TazerRules.AllyCastGate({
+		mana = bot:GetMana(),
+		tazerCost = reactiveTazerAbility:GetManaCost(),
+		blastCost = blastOffAbility:IsTrained() and blastOffAbility:GetManaCost() or 0,
+		enemiesNearSelf = enemiesNear,
+	})
+end
+-- [SHy-TECHIES] tazer-skip: an ally needed the Tazer but the gate kept it (every 8s at most).
+function X.LogTazerSkip(ally, why, gateWhy, spare, reserve)
+	if DotaTime() < (bot._tazerSkipLogAt or -999) then
+		return
+	end
+	bot._tazerSkipLogAt = DotaTime() + 8
+	pcall(
+		print,
+		string.format(
+			"[SHy-TECHIES] t=%.0f techies tazer-skip target=%s why=%s gate=%s targetHp=%.2f mp=%d reserve=%d spare=%d",
+			DotaTime(),
+			(string.gsub(ally:GetUnitName(), "npc_dota_hero_", "")),
+			why,
+			gateWhy,
+			Fu.GetHP(ally),
+			math.floor(bot:GetMana()),
+			reserve,
+			math.floor(spare)
+		)
+	)
 end
 -- Why an ally is going in (worth the Tazer), or nil. Attack mode alone is not enough: an
 -- enemy hero has to be close to her.
@@ -926,23 +973,74 @@ local function AllyIsInitiating(ally)
 	end
 	return nil
 end
--- [SHy-TECHIES] tazer target=... why=..., every cast.
+-- [SHy-TECHIES] tazer target=... why=..., once per cast decision (X.NoteTazerOrder). ally=yes|no and
+-- cast=flee|initiate|self let a check pick the ally lines; mp is his mana before the cast, spare the mana
+-- left after it beyond the reserve (Blast Off + his own Tazer).
 function X.LogTazer(target, why)
+	local reserve = TazerRules.Reserve(
+		reactiveTazerAbility:GetManaCost(),
+		blastOffAbility:IsTrained() and blastOffAbility:GetManaCost() or 0
+	)
+	local mana = bot:GetMana()
+	local cast = "self"
+	if target ~= bot then
+		cast = string.find(why or "", "^flee") and "flee" or "initiate"
+	end
 	pcall(
 		print,
 		string.format(
-			"[SHy-TECHIES] t=%.0f tazer target=%s why=%s targetHp=%.2f mode=%d",
+			"[SHy-TECHIES] t=%.0f techies tazer target=%s why=%s ally=%s cast=%s targetHp=%.2f mode=%d mp=%d reserve=%d spare=%d",
 			DotaTime(),
 			target == bot and "self" or (string.gsub(target:GetUnitName(), "npc_dota_hero_", "")),
-			why,
+			why or "?",
+			target == bot and "no" or "yes",
+			cast,
 			Fu.GetHP(target),
-			target:GetActiveMode()
+			target:GetActiveMode(),
+			math.floor(mana),
+			reserve,
+			math.floor(mana - reactiveTazerAbility:GetManaCost() - reserve)
 		)
 	)
 end
+-- One log line per cast decision. The same target ordered again within 2s is a re-send of that
+-- decision (the order was replaced by another step, or he could not reach the target): no new line,
+-- and one tazer-not-cast line after 5 re-sends (game 122 t=1294-1295: three tazer lines on Sniper).
+function X.NoteTazerOrder(target, why)
+	local order = bot._tazerOrder
+	local now = DotaTime()
+	local step = TazerRules.OrderStep({
+		sameTarget = order ~= nil and order.target == target,
+		age = order ~= nil and now - order.at or nil,
+		resends = order ~= nil and order.resends or 0,
+	})
+	if step == "new" then
+		bot._tazerOrder = { target = target, at = now, resends = 0 }
+		X.LogTazer(target, why)
+		return
+	end
+	order.resends = order.resends + 1
+	if step == "report" then
+		pcall(
+			print,
+			string.format(
+				"[SHy-TECHIES] t=%.0f techies tazer-not-cast target=%s why=%s resends=%d age=%.1f dist=%d rooted=%s act=%d",
+				now,
+				target == bot and "self" or (string.gsub(target:GetUnitName(), "npc_dota_hero_", "")),
+				why or "?",
+				order.resends,
+				now - order.at,
+				math.floor(GetUnitToUnitDistance(bot, target)),
+				tostring(bot:IsRooted()),
+				bot:GetCurrentActionType()
+			)
+		)
+	end
+end
+-- Returns desire, target, why (the caller logs it once per cast decision).
 function X.ConsiderReactiveTazer()
 	if not X.TazerUsable() then
-		return BOT_ACTION_DESIRE_NONE, nil
+		return BOT_ACTION_DESIRE_NONE, nil, nil
 	end
 	local range = TazerCastRange()
 	-- Self first when he is the one being hit or chased. The buff is speed plus a disarm on attackers.
@@ -952,8 +1050,7 @@ function X.ConsiderReactiveTazer()
 			HeroIsBeingHit(bot)
 			and (Fu.GetHP(bot) < 0.7 or #(Fu.GetNearbyHeroes(bot, 800, true, BOT_MODE_NONE) or {}) >= 2)
 		then
-			X.LogTazer(bot, "self-hit")
-			return BOT_ACTION_DESIRE_HIGH, bot
+			return BOT_ACTION_DESIRE_HIGH, bot, "self-hit"
 		end
 		if isRetreating then
 			-- Below 50% HP or two chasers (game 014: 4 casts at 78-79% HP).
@@ -965,19 +1062,21 @@ function X.ConsiderReactiveTazer()
 				end
 			end
 			if chasers >= 1 and (Fu.GetHP(bot) < 0.5 or chasers >= 2) then
-				X.LogTazer(bot, "self-chased")
-				return BOT_ACTION_DESIRE_HIGH, bot
+				return BOT_ACTION_DESIRE_HIGH, bot, "self-chased"
 			end
 		end
 	end
-	-- Same cast works on an ally with no shard. Help the one who is fleeing, then the one going in.
+	-- Same cast works on an ally with no shard. Help the one who is fleeing (the lowest HP), then the
+	-- one going in.
 	local flee, initiate, fleeWhy, initiateWhy = nil, nil, nil, nil
 	local allies = X.TazerIsUnitTarget() and Fu.GetNearbyHeroes(bot, range, false, BOT_MODE_NONE) or {}
 	for _, ally in pairs(allies or {}) do
 		if AllyCanTakeTazer(ally, range) then
 			local why = AllyIsFleeing(ally)
 			if why ~= nil then
-				flee, fleeWhy = ally, why
+				if flee == nil or Fu.GetHP(ally) < Fu.GetHP(flee) then
+					flee, fleeWhy = ally, why
+				end
 			elseif initiate == nil then
 				initiateWhy = AllyIsInitiating(ally)
 				if initiateWhy ~= nil then
@@ -986,13 +1085,25 @@ function X.ConsiderReactiveTazer()
 			end
 		end
 	end
+	-- Every ally cast keeps mana for Blast Off and his own Tazer, and none while an enemy hero is
+	-- near Techies (game 122: 13 ally casts; 5 of his 7 deaths came 5-11s after a Tazer cast).
+	if flee ~= nil or initiate ~= nil then
+		local ok, gateWhy, spare, reserve = X.TazerAllyGate()
+		if not ok then
+			if flee ~= nil then
+				X.LogTazerSkip(flee, fleeWhy, gateWhy, spare, reserve)
+			else
+				X.LogTazerSkip(initiate, initiateWhy, gateWhy, spare, reserve)
+			end
+			flee, initiate = nil, nil
+		end
+	end
 	if flee ~= nil then
-		X.LogTazer(flee, fleeWhy)
-		return BOT_ACTION_DESIRE_HIGH, flee
+		return BOT_ACTION_DESIRE_HIGH, flee, fleeWhy
 	end
 	-- Going in: keep 25% mana for mines and Blast Off.
 	if Fu.GetManaAfter(reactiveTazerAbility:GetManaCost()) < 0.25 then
-		return BOT_ACTION_DESIRE_NONE, nil
+		return BOT_ACTION_DESIRE_NONE, nil, nil
 	end
 	-- With Blast Off up, keep the Tazer for the combo. Spent on an ally going in or on our own
 	-- approach, it was on cooldown by the time a target came into Blast Off range.
@@ -1016,17 +1127,15 @@ function X.ConsiderReactiveTazer()
 				)
 			)
 		end
-		return BOT_ACTION_DESIRE_NONE, nil
+		return BOT_ACTION_DESIRE_NONE, nil, nil
 	end
 	if initiate ~= nil then
-		X.LogTazer(initiate, initiateWhy)
-		return BOT_ACTION_DESIRE_HIGH, initiate
+		return BOT_ACTION_DESIRE_HIGH, initiate, initiateWhy
 	end
 	if selfEngage then
-		X.LogTazer(bot, "self-engage")
-		return BOT_ACTION_DESIRE_HIGH, bot
+		return BOT_ACTION_DESIRE_HIGH, bot, "self-engage"
 	end
-	return BOT_ACTION_DESIRE_NONE, nil
+	return BOT_ACTION_DESIRE_NONE, nil, nil
 end
 local function TazerHost()
 	if bot:HasModifier("modifier_techies_reactive_tazer") then
