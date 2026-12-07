@@ -438,11 +438,12 @@ T.test(
 			R.AggroStepCoreGate({ pos = 1, hp = 1, loss = 0, attackers = 2, sinceStep = 6.6, sinceAttack = 7.7 })
 		T.eq(pass, true, "idle under the wave: step at any HP")
 		T.eq(why, "idle")
-		-- t=232: right after the step ended (a step is itself time without an attack): the gap still holds.
+		-- t=232: right after the step ended, still idle (no attack since the step started): since #386's sparring game
+		-- the gap no longer holds a core that has not attacked since its last step.
 		pass, why =
 			R.AggroStepCoreGate({ pos = 1, hp = 0.96, loss = 0.04, attackers = 2, sinceStep = 2, sinceAttack = 11.7 })
-		T.eq(pass, false, "2s after the last step")
-		T.eq(why, "gap")
+		T.eq(pass, true, "2s after the last step, idle since: step again")
+		T.eq(why, "idle")
 		pass, why = R.AggroStepCoreGate({ pos = 1, hp = 1, loss = 0, attackers = 2, sinceStep = 6.6, sinceAttack = 3 })
 		T.eq(pass, false, "attacked 3s ago: the old gate")
 		T.eq(why, "hp")
@@ -456,6 +457,73 @@ T.test(
 		T.eq(why, "last-hit")
 	end
 )
+
+T.test("lane: no gap while creeps still hit an idle core (#386 sparring game, Sniper 6:25-6:59)", function()
+	local R = rules()
+	-- t=388: the step ended with 1 creep still on him, 5% lost in 3 s, no attack since the step (idle=2.6 since=2.1):
+	-- skipped why=gap in the game; now it steps again.
+	local pass, why =
+		R.AggroStepCoreGate({ pos = 1, hp = 0.93, loss = 0.06, attackers = 1, sinceStep = 2.1, sinceAttack = 2.6 })
+	T.eq(pass, true, "t=388: idle since the step, still hit")
+	T.eq(why, nil)
+	-- t=400: 3 creeps on him after the step (since=2.0 idle=3.7).
+	pass = R.AggroStepCoreGate({ pos = 1, hp = 0.77, loss = 0.05, attackers = 3, sinceStep = 2.0, sinceAttack = 3.7 })
+	T.eq(pass, true, "t=400: 3 creeps, idle since the step")
+	-- A core that got a last hit after its step (t=397: idle=0.7, since=5.3) keeps the gap (game 101's farm).
+	pass, why =
+		R.AggroStepCoreGate({ pos = 1, hp = 0.83, loss = 0.06, attackers = 3, sinceStep = 5.3, sinceAttack = 0.7 })
+	T.eq(pass, false, "attacked since the step: the gap holds")
+	T.eq(why, "gap")
+	-- ... unless that attack was a hit-back at the creeps.
+	pass = R.AggroStepCoreGate({
+		pos = 1,
+		hp = 0.58,
+		loss = 0.06,
+		attackers = 3,
+		sinceStep = 5.3,
+		sinceAttack = 0.7,
+		hitBack = true,
+	})
+	T.eq(pass, true, "hit back since the step: no gap")
+	-- The step goes on while a creep still hits him, up to 6 s in all.
+	T.eq(R.AggroStepExtend(1, 2), true, "t=388: 1 creep on him after 2 s")
+	T.eq(R.AggroStepExtend(3, 4), true, "t=400 case: 3 creeps after 4 s")
+	T.eq(R.AggroStepExtend(2, 4.1), false, "past 6 s: ends")
+	T.eq(R.AggroStepExtend(0, 2), false, "creeps let go: ends")
+end)
+
+T.test("lane: a core hit by 2+ creeps with no enemy hero near hits back (#386 sparring game)", function()
+	local R = rules()
+	-- t=392: 2 creeps on Sniper (pos 1), 0.89 HP, no enemy hero near (gap=-), lowest creep 3.5 of his hits.
+	local ok, why = R.AggroHitBack({ pos = 1, hp = 0.89, attackers = 2, heroNear = false, lowestHits = 3.5 })
+	T.eq(ok, true, "t=392: hit back")
+	T.eq(why, nil)
+	-- t=398: 3 creeps on him: only a creep within 2 hits.
+	ok, why = R.AggroHitBack({ pos = 1, hp = 0.82, attackers = 3, heroNear = false, lowestHits = 4 })
+	T.eq(ok, false, "3 creeps, none dying: step")
+	T.eq(why, "many")
+	T.eq(
+		(R.AggroHitBack({ pos = 1, hp = 0.82, attackers = 3, heroNear = false, lowestHits = 1.5 })),
+		true,
+		"3, one dying"
+	)
+	-- t=410: 0.56 HP: step, not hit back.
+	ok, why = R.AggroHitBack({ pos = 1, hp = 0.56, attackers = 2, heroNear = false, lowestHits = 1 })
+	T.eq(ok, false, "under 60%")
+	T.eq(why, "hp")
+	ok, why = R.AggroHitBack({ pos = 1, hp = 0.98, attackers = 3, heroNear = true, lowestHits = 1 })
+	T.eq(ok, false, "an enemy hero set to punish")
+	T.eq(why, "hero")
+	ok, why = R.AggroHitBack({ pos = 1, hp = 0.98, attackers = 1, heroNear = false, lowestHits = 1 })
+	T.eq(ok, false, "one creep: the normal last hits")
+	T.eq(why, "few")
+	ok, why = R.AggroHitBack({ pos = 4, hp = 0.98, attackers = 2, heroNear = false, lowestHits = 1 })
+	T.eq(ok, false, "supports step")
+	T.eq(why, "support")
+	ok, why = R.AggroHitBack({ pos = 2, hp = 0.98, attackers = 2, heroNear = false, lowestHits = nil })
+	T.eq(ok, false, "no creep on him in reach")
+	T.eq(why, "reach")
+end)
 
 T.test("lane: a core's last-hit exemption is one swing per creep (game 102, Sniper 10s under the wave)", function()
 	local R = rules()

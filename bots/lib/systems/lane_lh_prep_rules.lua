@@ -24,6 +24,11 @@ PrepRules.MELEE_REACH = 350
 -- When the spot is not safe, points on the line from it back to the bot are tried every LINE_STEP; a point within
 -- LINE_STEP of the bot gains nothing over the stand-off spot.
 PrepRules.LINE_STEP = 50
+-- Enemy lane creeps (#386, sparring game vs mudbot: t=397 and t=408 Sniper walked to deny our siege creep among the
+-- enemy wave, dist=876 / 686 safe=yes, and 1-3 creeps hit him): a creep that would take the bot as its target at the
+-- spot (no target now, the bot already, or the creep the bot goes for, which dies) keeps the spot this far past its
+-- acquisition range (LaneTowerRules.AggroAcquire: 500 melee, 600 ranged, 800 siege; the creep-aggro step's pad).
+PrepRules.CREEP_PAD = 50
 
 -- Step up at all? hp: the bot's HP share (the old rule's LaneTowerRules.STANDOFF_HP gate, passed in); onBot: enemy lane
 -- creeps hitting the bot now (2+ is creep aggro: lane_aggro_step.lua's business). Returns ok, why.
@@ -66,20 +71,52 @@ local function dist2(ax, ay, bx, by)
 	return math.sqrt(dx * dx + dy * dy)
 end
 
-local function safeAt(x, y, heroes)
+-- How far an enemy lane creep that would target the bot must stay from the spot (acquire: its acquisition range).
+function PrepRules.CreepNeed(acquire)
+	return (acquire or 600) + PrepRules.CREEP_PAD
+end
+
+local function safeAt(x, y, heroes, creeps)
 	for _, hero in ipairs(heroes or {}) do
 		if dist2(x, y, hero.x, hero.y) <= PrepRules.HeroNeed(hero.range) then
+			return false
+		end
+	end
+	for _, creep in ipairs(creeps or {}) do
+		if dist2(x, y, creep.x, creep.y) <= PrepRules.CreepNeed(creep.acquire) then
 			return false
 		end
 	end
 	return true
 end
 
--- Where to stand. bot, spot: { x, y }; heroes: { x, y, range } for each visible enemy hero near. Returns
--- { x, y, safe = "yes" } for the spot itself, { x, y, safe = "part" } for the safe point on the line from the spot back
--- to the bot nearest the spot, or nil (no safe point that gains ground: keep the stand-off spot).
-function PrepRules.SafeSpot(bot, spot, heroes)
-	if safeAt(spot.x, spot.y, heroes) then
+-- Enemy lane creeps (creeps: { x, y, acquire }) that would target the bot at this point.
+function PrepRules.CreepsAt(point, creeps)
+	local count = 0
+	for _, creep in ipairs(creeps or {}) do
+		if dist2(point.x, point.y, creep.x, creep.y) <= PrepRules.CreepNeed(creep.acquire) then
+			count = count + 1
+		end
+	end
+	return count
+end
+
+-- Which way the spot lies from the creep: toward the bot ("bot"), or toward our fountain ("fountain") when the bot
+-- stands farther from our fountain than the creep (#386 sparring game: a bot left on the enemy side of the wave after a
+-- harass got its spot on that side too). Fountain distances of the bot and the creep.
+function PrepRules.Anchor(botFountainDist, creepFountainDist)
+	if (botFountainDist or 0) > (creepFountainDist or 0) then
+		return "fountain"
+	end
+	return "bot"
+end
+
+-- Where to stand. bot, spot: { x, y }; heroes: { x, y, range } for each visible enemy hero near; creeps (optional):
+-- { x, y, acquire } for each enemy lane creep that would target the bot (see CREEP_PAD). Returns { x, y, safe = "yes" }
+-- for the spot itself, { x, y, safe = "part" } for the safe point on the line from the spot back to the bot nearest
+-- the spot, or nil (no safe point that gains ground: keep the stand-off spot).
+function PrepRules.SafeSpot(bot, spot, heroes, creeps)
+	if safeAt(spot.x, spot.y, heroes, creeps) then
 		return { x = spot.x, y = spot.y, safe = "yes" }
 	end
 	local total = dist2(bot.x, bot.y, spot.x, spot.y)
@@ -90,7 +127,7 @@ function PrepRules.SafeSpot(bot, spot, heroes)
 	local back = PrepRules.LINE_STEP
 	while back < total - PrepRules.LINE_STEP do
 		local x, y = spot.x + ux * back, spot.y + uy * back
-		if safeAt(x, y, heroes) then
+		if safeAt(x, y, heroes, creeps) then
 			return { x = x, y = y, safe = "part" }
 		end
 		back = back + PrepRules.LINE_STEP

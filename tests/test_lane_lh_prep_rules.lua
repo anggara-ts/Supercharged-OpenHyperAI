@@ -73,6 +73,40 @@ T.test("lh prep: an unsafe spot falls back to the safe point on the line toward 
 	T.eq(R.SafeSpot(bot, { x = 40, y = 0 }, { { x = 100, y = 0, range = 150 } }), nil)
 end)
 
+T.test(
+	"lh prep: enemy creeps that would target the bot keep the spot out of their reach (#386 sparring game)",
+	function()
+		local R = rules()
+		T.eq(R.CreepNeed(500), 550, "melee: 500 + 50")
+		T.eq(R.CreepNeed(800), 850, "siege")
+		-- t=397: Sniper (range 550) goes to deny our siege creep 876 away: the edge spot is 270 in front of him. An enemy
+		-- ranged creep already on him stands at (450, 100): 206 from the spot, 461 from him: no point on the way is out of
+		-- its 600 + 50, so no step-up (the wait spot keeps him back). Before: safe=yes, nearest=-1.
+		local bot, spot = { x = 0, y = 0 }, { x = 270, y = 0 }
+		local onHim = { { x = 450, y = 100, acquire = 600 } }
+		T.eq(R.CreepsAt(spot, onHim), 1)
+		T.eq(R.SafeSpot(bot, spot, {}, onHim), nil, "t=397: no step-up into the creep on him")
+		-- The same deny with the enemy creeps busy on other targets (not passed in): the spot stands.
+		T.eq(R.SafeSpot(bot, spot, {}, {}).safe, "yes")
+		-- A melee creep with no target 800 ahead of the bot: the spot at 400 is 400 from it (needs more than 550): the safe
+		-- point on the line back is at 200 (250 is exactly 550 from it, not past it).
+		local idle = { { x = 800, y = 0, acquire = 500 } }
+		local place = R.SafeSpot(bot, { x = 400, y = 0 }, {}, idle)
+		T.eq(place.safe, "part")
+		T.near(place.x, 200, 0.01, "600 from the idle creep")
+		T.eq(R.CreepsAt({ x = 400, y = 0 }, idle), 1)
+		-- Heroes and creeps together: both must be clear.
+		T.eq(R.SafeSpot(bot, { x = 400, y = 0 }, { { x = 1101, y = 0, range = 550 } }, idle).safe, "part")
+	end
+)
+
+T.test("lh prep: a bot past the creep gets its spot on our side (toward our fountain)", function()
+	local R = rules()
+	T.eq(R.Anchor(5000, 5400), "bot", "the bot nearer our fountain than the creep")
+	T.eq(R.Anchor(5600, 5400), "fountain", "the bot past the creep (after a harass)")
+	T.eq(R.Anchor(5400, 5400), "bot")
+end)
+
 T.test("lh prep: a line on a change of creep, at most every 3 s", function()
 	local R = rules()
 	T.eq(R.ShouldLog(true, 10, nil), true)
