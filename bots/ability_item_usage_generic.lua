@@ -7030,6 +7030,32 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			end
 		end
 	end
+	-- Wave watch (#333): the farm mode holds a claimed enemy wave that is a long walk away (the claim chose the TP, its
+	-- spot is our tower on that lane; mode_farm_generic.lua sets it every desire of the claim).
+	if
+		activeMode == BOT_MODE_FARM
+		and nearbyEnemyCount == 0
+		and bot._waveClaimTpTo ~= nil
+		and DotaTime() - (bot._waveClaimTpAt or -999) <= 1
+		and GetUnitToLocationDistance(bot, bot._waveClaimTpTo) > 3000
+		and not Usage.JustTeleported()
+	then
+		if DotaTime() >= (bot._waveTpLogAt or -999) then
+			bot._waveTpLogAt = DotaTime() + 10
+			pcall(
+				print,
+				string.format(
+					"[SHy-TP] t=%.0f %s wave-claim-tp to=%.0f,%.0f dist=%d",
+					DotaTime(),
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					bot._waveClaimTpTo.x,
+					bot._waveClaimTpTo.y,
+					math.floor(GetUnitToLocationDistance(bot, bot._waveClaimTpTo))
+				)
+			)
+		end
+		return BOT_ACTION_DESIRE_ABSOLUTE, bot._waveClaimTpTo, castType, "wave-claim"
+	end
 	if Fu.IsDefending(bot) and modeDesire > BOT_MODE_DESIRE_LOW and nearbyEnemyCount == 0 then
 		local defendLane, towerLabel = LANE_MID, "tower_mid"
 		if activeMode == BOT_MODE_DEFEND_TOWER_TOP then
