@@ -11160,7 +11160,7 @@ function Usage.WatchDeflectResult(force)
 	-- items and spells (the deflect order itself still happens).
 	-- A deflect ordered from a running walk-out (during=walk, Usage.DeflectDuringWalk) keeps that walk: the bot was
 	-- already leaving, so a switch does not turn it into the post-switch creep wait (game 122).
-	local walking = bot._deaggroDuring == "walk" and bot._deaggroWalk ~= nil and not bot._deaggroWalk.waiting
+	local walking = bot._deaggroDuring == "walk" and Usage.DeflectWalkRunning(now)
 	if walking then
 		return
 	end
@@ -11279,19 +11279,24 @@ function Usage.StopDeflectChase()
 			math.floor(attackRange),
 			Fu.GetHP(bot),
 			StuckModeName(bot:GetActiveMode()),
-			(bot._deaggroWalk ~= nil and not bot._deaggroWalk.waiting) and " resume=walk" or ""
+			Usage.DeflectWalkRunning(now) and " resume=walk" or ""
 		)
 	)
 	if not stop then
 		return false
 	end
 	-- A deflect ordered from a running walk-out (game 122): the walk-out's move goes out on this think instead of a
-	-- stop (Usage.WalkAfterDeflect runs right after this).
-	if bot._deaggroWalk ~= nil and not bot._deaggroWalk.waiting then
+	-- stop (Usage.WalkAfterDeflect runs right after this). A walk-out whose 3 s ran out during the hold still stops.
+	if Usage.DeflectWalkRunning(now) then
 		return false
 	end
 	bot:Action_ClearActions(true)
 	return true
+end
+-- A walk-out is moving the bot now (not the post-switch creep wait, and within its time).
+function Usage.DeflectWalkRunning(now)
+	local walk = bot._deaggroWalk
+	return walk ~= nil and not walk.waiting and now <= (walk.untilAt or -99)
 end
 -- Retreat mode (or Fu.IsRetreating) for the deflect walk-out's yield, as #297's Glyph walk-out reads it.
 function Usage.DeflectWalkRetreating()
@@ -11412,6 +11417,9 @@ function Usage.WalkAfterDeflect(force)
 	local okOnMe, towerTarget = pcall(tower.GetAttackTarget, tower)
 	local towerOnMe = okOnMe and towerTarget == bot
 	local dipped = LaneTowerRules.GlyphHoldDipped(walk.lastDist or dist, dist)
+	-- How far the bot came toward the tower since the last think: a dip is 25+ in one think (~750/s at 30 thinks/s),
+	-- more than any walk, so a big step= is a leap, blink or knockback (game 122: Techies' Blast Off).
+	local dipStep = (walk.lastDist or dist) - dist
 	local underPeak = LaneTowerRules.GlyphHoldDipped(walk.maxDist, dist)
 	walk.lastDist = dist
 	walk.maxDist = math.max(walk.maxDist or 0, dist)
@@ -11492,12 +11500,16 @@ function Usage.WalkAfterDeflect(force)
 				Fu.GetHP(bot),
 				towerOnMe and 1 or 0,
 				-- A dip: the ability in use shows a leap or blink (game 122: Techies' Blast Off) apart from a walk.
-				dipped and (" why=dip active=" .. Usage.DeflectActiveName()) or "",
+				dipped and string.format(" why=dip step=%d active=%s", math.floor(dipStep), Usage.DeflectActiveName())
+					or "",
 				walk.why == "creeps-timeout" and " why=creeps-timeout" or "",
 				-- A back-off with no deflect (Usage.BackOffTower): from=siege-only|no-creep.
 				walk.from ~= nil and (" from=" .. walk.from) or "",
 				-- After a stalled second (Usage.LogDeflectRepath): the move in use, and how many stalls.
-				(walk.stalls or 0) >= 1 and string.format(" move=%s stalls=%d", move, walk.stalls) or ""
+				-- Or the straight-away move under fire (DeflectWalkMove towerOnMe).
+				((walk.stalls or 0) >= 1 or move ~= "path")
+						and string.format(" move=%s stalls=%d", move, walk.stalls or 0)
+					or ""
 			)
 		)
 	end
