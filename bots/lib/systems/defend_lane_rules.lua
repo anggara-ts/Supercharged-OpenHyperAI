@@ -212,13 +212,21 @@ function DefendLaneRules.SegmentDistance(a, b, p)
 	return math.sqrt(cx * cx + cy * cy)
 end
 
--- Siege heroes within radius of the walk a-b. A hero this close to the end point does not count: every route ends
--- there, so going round would not help.
+-- Siege heroes within radius of the walk a-b. A hero at the end point (within GROUP_UP_END_RADIUS) does not count:
+-- every route ends there, so going round would not help. Nor does one past the end point (within radius of it, on the
+-- far side): the walk stops before it. Until #294 game 122 every hero within radius of the end was skipped; with the
+-- group-up point at the T4s, siege heroes at a mid T3 / barracks ~1080 from it were skipped on a walk in through them.
+-- GROUP_UP_END_RADIUS is a choice.
+DefendLaneRules.GROUP_UP_END_RADIUS = 600
 local function Blockers(a, b, blockers, radius)
 	local n = 0
+	local dx, dy = b.x - a.x, b.y - a.y
+	local lengthSq = dx * dx + dy * dy
 	for _, p in ipairs(blockers or {}) do
 		local toEnd = math.sqrt((p.x - b.x) ^ 2 + (p.y - b.y) ^ 2)
-		if toEnd > radius and DefendLaneRules.SegmentDistance(a, b, p) <= radius then
+		local past = lengthSq > 0 and ((p.x - a.x) * dx + (p.y - a.y) * dy) / lengthSq >= 1
+		local atEnd = toEnd <= DefendLaneRules.GROUP_UP_END_RADIUS or (past and toEnd <= radius)
+		if not atEnd and DefendLaneRules.SegmentDistance(a, b, p) <= radius then
 			n = n + 1
 		end
 	end
@@ -280,6 +288,46 @@ function DefendLaneRules.LoneWaveBackOff(wave, helpers, isSupport, hp)
 		return false
 	end
 	return isSupport or (hp or 1) < DefendLaneRules.LONE_WAVE_CORE_HP
+end
+
+-- The rim's wave reaches further out while one of our heroes fights that lane's creeps (#294, game 122 39:42-39:55:
+-- Huskar met the mega wave ~1200 out from the top rim and fought it alone, his creeps ~1600-1750 from the rim, while
+-- Templar Assassin, Lone Druid and the bear stood on the rim spot with `hg-spot wave=0`: only creeps within
+-- RIM_STEP_DOWN of the rim counted). Map-scale choices, not game data:
+--   RIM_STEP_DOWN      how far out from the rim a defender walks to meet a wave (the ramp below the T3, not the T2 area)
+--   ALLY_FIGHT_RADIUS  a creep of the rim's lane this close to the rim that fights one of our heroes (its attack target
+--                      is our hero, or our hero attacks it) widens the rim's wave to this radius
+--   ALLY_FIGHT_HOLD    seconds the wider radius stays after the last such creep was seen (attack targets drop between
+--                      swings and casts)
+DefendLaneRules.RIM_STEP_DOWN = 1600
+DefendLaneRules.ALLY_FIGHT_RADIUS = 2000
+DefendLaneRules.ALLY_FIGHT_HOLD = 2
+-- Is a creep rimDist from the rim in the band where a fight with our hero widens the wave (beyond the step-down, within
+-- ALLY_FIGHT_RADIUS)? Only those are checked for a fight: inside the step-down the creep counts anyway.
+function DefendLaneRules.InAllyFightBand(rimDist)
+	return rimDist ~= nil and rimDist > DefendLaneRules.RIM_STEP_DOWN and rimDist <= DefendLaneRules.ALLY_FIGHT_RADIUS
+end
+-- The radius within which a creep of the rim's lane is the rim's wave.
+--   engagedNow     a creep in the fight band fights one of our heroes this think
+--   lastEngagedAt  when this bot last saw that for this rim (nil: never); now: game time
+-- Returns ALLY_FIGHT_RADIUS and true while widened, else RIM_STEP_DOWN and false.
+function DefendLaneRules.RimWaveRadius(engagedNow, lastEngagedAt, now)
+	if engagedNow or (lastEngagedAt ~= nil and now - lastEngagedAt < DefendLaneRules.ALLY_FIGHT_HOLD) then
+		return DefendLaneRules.ALLY_FIGHT_RADIUS, true
+	end
+	return DefendLaneRules.RIM_STEP_DOWN, false
+end
+-- Is a creep the rim's wave? isBase: a base creep (counted for a bot without a rim of its own), rimDist: its distance to
+-- the rim, radius: RimWaveRadius's answer. The second value is true when only the widened radius counts it (the bot's
+-- step then logs why=ally-fighting).
+function DefendLaneRules.InRimWave(isBase, rimDist, radius)
+	if isBase then
+		return true, false
+	end
+	if rimDist == nil or rimDist > radius then
+		return false, false
+	end
+	return true, rimDist > DefendLaneRules.RIM_STEP_DOWN
 end
 
 -- Base defence split over the rims (#53, maintainer 2026-11-22: "walking back and forth between pushed top and bottom
@@ -442,6 +490,144 @@ function DefendLaneRules.RimAlive(why, enemyNear, sinceThreat)
 		return true
 	end
 	return (enemyNear or 0) >= 1 and (sinceThreat or math.huge) <= DefendLaneRules.RELEASE_SECONDS
+end
+
+-- Enemy heroes walking up a lane behind their wave (#294, game 122): `rim.heroes` counts only heroes seen in the last
+-- 5s within 1600 of the rim, so a group behind its wave read 0 and one bot was sent alone. Keeper of the Light at the
+-- bot rim (t=923-938: the Radiant five had just taken the bot T2 at ~6300,-400, dead vs 3), Huskar at the top rim
+-- (t=2009-2018: the aegis push walking up the top lane from ~1300,5700), Templar Assassin at the bot rim
+-- (t=2311-2322, the five on the bot lane). A hero counts for a lane rim when its last sighting (GetHeroLastSeenInfo
+-- gives only the latest one, so "seen lately" and "missing, last seen there" are one test) is within
+-- RIM_HEROES_SECONDS and within RIM_PATH_RADIUS of the lane from the rim to its enemy lane front, continued
+-- RIM_BEHIND_FRONT past the front (the heroes walk behind their creeps). Map-scale choices, not game data:
+-- 15s is about the walk from a fallen T2 to the T3 rim (~4000 at ~300 move speed).
+DefendLaneRules.RIM_HEROES_SECONDS = 15
+DefendLaneRules.RIM_PATH_RADIUS = 1600
+DefendLaneRules.RIM_BEHIND_FRONT = 2500
+-- With this many on the way the rim needs everyone, and a bot that would be there alone holds at the T4s instead.
+DefendLaneRules.RIM_GROUP_HEROES = 3
+--   seen   list of { x, y, age } (the enemy heroes' last sightings, alive heroes only)
+--   front  the lane's enemy front ({ x, y }; nil: only the rim itself counts)
+--   rim    the rim spot ({ x, y })
+-- Returns the number of heroes on the way.
+function DefendLaneRules.RimHeroesOnWay(seen, front, rim)
+	local far = rim
+	if front ~= nil then
+		local dx, dy = front.x - rim.x, front.y - rim.y
+		local length = math.sqrt(dx * dx + dy * dy)
+		if length > 0 then
+			local scale = (length + DefendLaneRules.RIM_BEHIND_FRONT) / length
+			far = { x = rim.x + dx * scale, y = rim.y + dy * scale }
+		else
+			far = front
+		end
+	end
+	local n = 0
+	for _, s in ipairs(seen or {}) do
+		if
+			(s.age or math.huge) <= DefendLaneRules.RIM_HEROES_SECONDS
+			and DefendLaneRules.SegmentDistance(rim, far, s) <= DefendLaneRules.RIM_PATH_RADIUS
+		then
+			n = n + 1
+		end
+	end
+	return n
+end
+-- Defenders a lane rim needs with heroes on the way: everyone when RIM_GROUP_HEROES or more come (the rim is threatened
+-- at all), else RimNeed's count.
+function DefendLaneRules.RimNeedWithHeroes(why, need, heroesOnWay)
+	if why ~= nil and (heroesOnWay or 0) >= DefendLaneRules.RIM_GROUP_HEROES then
+		return 5
+	end
+	return need
+end
+-- Nobody goes alone to a lane rim RIM_GROUP_HEROES or more enemy heroes walk to (#294, game 122). Counting the bots
+-- assigned is not enough: at t=932 all five Dire bots were assigned to the bottom rim, Keeper of the Light 544 from it
+-- and the others 2900-5400 out (`hg-step toSpot=`), and he fought the three heroes there alone. A rim's bots go only
+-- when RIM_GO_TOGETHER of them are within RIM_PRESENT_REACH of it; until then every bot of that rim holds at the T4s
+-- ("base"). The reach covers the T4 hold point (DefendLaneRules.T4HoldPoint: ~1140-1780 from the Dire rims), so the
+-- bots that gathered there go together. The base rim (the T4s / the Ancient) is the last stand and keeps whoever it
+-- has. RIM_GO_TOGETHER and RIM_PRESENT_REACH are choices.
+DefendLaneRules.RIM_GO_TOGETHER = 2
+DefendLaneRules.RIM_PRESENT_REACH = 2200
+--   rims    list of { lane, heroesOnWay }
+--   assign  { [bot id] = lane } from AssignRims (changed in place)
+--   count   { [lane] = assigned count } (changed in place)
+--   bots    list of { id, dist = { [lane] = distance to that rim } }
+-- Returns { [bot id] = the lane it was taken off }.
+function DefendLaneRules.LoneRimHold(rims, assign, count, bots)
+	local distOf = {}
+	for _, b in ipairs(bots or {}) do
+		distOf[b.id] = b.dist or {}
+	end
+	local held = {}
+	for _, rim in ipairs(rims or {}) do
+		if rim.lane ~= "base" and (rim.heroesOnWay or 0) >= DefendLaneRules.RIM_GROUP_HEROES then
+			local present = 0
+			for id, lane in pairs(assign) do
+				if
+					lane == rim.lane
+					and ((distOf[id] or {})[rim.lane] or math.huge) <= DefendLaneRules.RIM_PRESENT_REACH
+				then
+					present = present + 1
+				end
+			end
+			if present < DefendLaneRules.RIM_GO_TOGETHER then
+				for id, lane in pairs(assign) do
+					if lane == rim.lane then
+						held[id] = lane
+					end
+				end
+			end
+		end
+	end
+	for id, lane in pairs(held) do
+		assign[id] = "base"
+		count[lane] = (count[lane] or 1) - 1
+		count.base = (count.base or 0) + 1
+	end
+	return held
+end
+
+-- Where the team holds while it waits for respawns or for more defenders (#294, game 122 49:04-50:20: Lone Druid and
+-- Keeper of the Light held the siege group-up point 900 behind the Ancient, ~350 from the fountain, while the
+-- tier-4 towers fell). At the standing T4s: their middle, HOLD_TO_ANCIENT closer to the Ancient (behind the towers).
+-- nil when both T4s are down (the caller keeps its old point). HOLD_TO_ANCIENT is a choice.
+DefendLaneRules.HOLD_TO_ANCIENT = 200
+--   t4s      list of { x, y } (the standing T4s)
+--   ancient  { x, y }
+-- Returns x, y or nil.
+function DefendLaneRules.T4HoldPoint(t4s, ancient)
+	if t4s == nil or #t4s == 0 then
+		return nil
+	end
+	local x, y = 0, 0
+	for _, t in ipairs(t4s) do
+		x, y = x + t.x, y + t.y
+	end
+	x, y = x / #t4s, y / #t4s
+	if ancient ~= nil then
+		local dx, dy = ancient.x - x, ancient.y - y
+		local length = math.sqrt(dx * dx + dy * dy)
+		if length > 0 then
+			local step = math.min(DefendLaneRules.HOLD_TO_ANCIENT, length)
+			x, y = x + dx / length * step, y + dy / length * step
+		end
+	end
+	return x, y
+end
+-- Is a bot already at the siege (it fights there instead of grouping up)? Within SIEGE_REACH of the siege building
+-- and not at the group point: a group point at the T4s can be within that reach of a T3 or barracks siege
+-- (game 122: the siege at 4336,4183 and 4702,3824), and a bot holding there is grouping, not fighting.
+-- AT_GROUP_POINT is the group-up's own reach (it hits an enemy hero within 1200 of the point), so a bot that steps
+-- out to hit one does not drop the group-up.
+DefendLaneRules.SIEGE_REACH = 1800
+DefendLaneRules.AT_GROUP_POINT = 1200
+function DefendLaneRules.AtSiege(botToSiege, botToPoint)
+	if (botToSiege or math.huge) > DefendLaneRules.SIEGE_REACH then
+		return false
+	end
+	return botToPoint == nil or botToPoint > DefendLaneRules.AT_GROUP_POINT
 end
 
 -- T1 / T2 lane defence: after a lane-back (outnumbered at the tower) the bot stays back LANE_BACK_SECONDS, unless the

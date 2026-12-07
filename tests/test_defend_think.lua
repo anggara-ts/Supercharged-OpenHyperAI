@@ -151,7 +151,7 @@ T.test("defend think: meet the wave at the rim, not further than the step-down",
 end)
 
 T.test(
-	"defend think: heroes at the rim: back alone, fight with the team; heroes at the Ancient call everyone home",
+	"defend think: heroes at the rim: wait at the T4s alone, fight with the team; heroes at the Ancient call everyone home",
 	function()
 		local g = setup()
 		local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
@@ -165,14 +165,23 @@ T.test(
 		for i = 1, 3 do
 			dire[i]._loc = Vector(MID_T3.x - 180 + 60 * i, MID_T3.y - 180, 0)
 		end
-		-- Our other four far away (top lane): alone against three, back to the Ancient (the T3 is down).
+		-- Our other four far away (top lane): alone against three, the rim's bots wait at the T4s by the Ancient
+		-- (DefendLaneRules.LoneRimHold, #294 game 122; before: hg-back to the Ancient).
 		local radiant = Stub.teams[TEAM_RADIANT]
 		for i = 2, 5 do
 			radiant[i]._loc = Vector(-6000, 3000, 0)
 		end
 		local order = think(g)
-		T.eq(lastStep(), "hg-back")
-		T.ok(dist(order[2], ANCIENT) <= 800, "back at the Ancient")
+		T.eq(lastStep(), "ancient-heroes")
+		local lastLine = ""
+		for i = #Stub.printed, 1, -1 do
+			if string.find(Stub.printed[i], "hg-step step=", 1, true) then
+				lastLine = Stub.printed[i]
+				break
+			end
+		end
+		T.ok(string.find(lastLine, "why=lone-hold", 1, true) ~= nil, "held: " .. lastLine)
+		T.ok(dist(order[2], ANCIENT) <= 800, "back at the T4s by the Ancient")
 		-- Three allies by the Ancient, within reach of the rim (2500): four against three, fight at the rim.
 		for i = 2, 4 do
 			radiant[i]._loc = Vector(ANCIENT.x + 300, ANCIENT.y + 300 * i, 0)
@@ -194,6 +203,11 @@ T.test(
 		Fu.WeAreStronger = function()
 			return false
 		end
+		-- This test is about the hg-fight / hg-back hold; the lone-bot hold at the T4s (#294 game 122) would take the
+		-- lone bot off the rim first, so it is switched off here.
+		local Rules = require(GetScriptDirectory() .. "/lib/systems/defend_lane_rules")
+		local groupHeroes = Rules.RIM_GROUP_HEROES
+		Rules.RIM_GROUP_HEROES = 99
 		think(g) -- the T3 seen standing
 		g.towers[g.Dota.Tower.Mid3]._alive = false
 		local dire = Stub.teams[TEAM_DIRE]
@@ -242,6 +256,7 @@ T.test(
 				or tonumber(string.match(Stub.printed[i], "hg%-step step=hg%-back last=hg%-fight since=(%S+)"))
 		end
 		T.ok(since ~= nil and since >= 3 and since < 4, "since= counts from the re-entry: " .. tostring(since))
+		Rules.RIM_GROUP_HEROES = groupHeroes
 	end
 )
 
