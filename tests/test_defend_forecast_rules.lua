@@ -1,0 +1,198 @@
+-- bots/lib/systems/defend_forecast_rules.lua (#388): forecast the next pushed tower, the base-race trade, who goes.
+local T = ...
+
+local function rules()
+	T.stub.reset({ hero = "npc_dota_hero_lina" })
+	return require(GetScriptDirectory() .. "/lib/systems/defend_forecast_rules")
+end
+
+T.test("forecast: a lane's next tower after its T1 fell with the group still there", function()
+	local R = rules()
+	-- Game 122, Dire's side: Radiant's five took the bottom T1 at t=855 and stayed; the T2 is next.
+	T.eq(R.LaneWhy({ enemies = 5, fellAgo = 0 }), "tower-fell")
+	T.eq(R.LaneWhy({ enemies = 5, fellAgo = 60 }), "tower-fell")
+	T.eq(R.LaneWhy({ enemies = 5, fellAgo = 61 }), "group-near", "an old fall: still a group near")
+	T.eq(R.LaneWhy({ enemies = 3 }), "group-near", "a T1 has no tower before it")
+	T.eq(R.LaneWhy({ enemies = 2, fellAgo = 5 }), nil, "two heroes are not a push group")
+	T.eq(R.LaneWhy({ enemies = 0, frontPast = true, frontHeroes = 2 }), "wave")
+	T.eq(R.LaneWhy({ enemies = 0, frontPast = false, frontHeroes = 4 }), nil, "their wave on their half")
+	T.eq(R.LaneWhy({ enemies = 1, frontPast = true, frontHeroes = 1 }), nil, "one hero with the wave")
+end)
+
+T.test("forecast: the lane with the most heroes, kept a few seconds when they drop out of sight", function()
+	local R = rules()
+	local lanes = {
+		{ lane = 1, why = "group-near", enemies = 3, tier = 1 },
+		{ lane = 3, why = "tower-fell", enemies = 5, tier = 2 },
+		{ lane = 2, why = nil, enemies = 1, tier = 1 },
+	}
+	local forecast = R.PickLane(lanes, nil, 855)
+	T.eq(forecast.lane, 3)
+	T.eq(forecast.since, 855)
+	forecast = R.PickLane(lanes, forecast, 860)
+	T.eq(forecast.since, 855, "same lane: the start is kept")
+	-- Out of sight: held for HOLD seconds, then gone.
+	local held = R.PickLane({}, forecast, 860 + R.HOLD)
+	T.eq(held.lane, 3)
+	T.eq(held.held, true)
+	T.eq(R.PickLane({}, forecast, 860 + R.HOLD + 1), nil)
+	-- Equal heroes: the fallen tower's lane wins.
+	local tie = R.PickLane({
+		{ lane = 1, why = "group-near", enemies = 3, tier = 2 },
+		{ lane = 2, why = "tower-fell", enemies = 3, tier = 2 },
+	}, nil, 0)
+	T.eq(tie.lane, 2)
+end)
+
+T.test("trade: game 122, our five finish the mid T1 first, then defend the bottom T2", function()
+	local R = rules()
+	-- Tower HP here are test inputs (the hero datafeed has no building HP). Dire's five at the Radiant mid T1 with 900
+	-- HP left, at the tower; Radiant's five 2500 from Dire's full bottom T2 (2500 HP).
+	local ours = R.TakeTime(900, 5, 0, 300)
+	local theirs = R.TakeTime(2500, 5, 2500 - 700)
+	T.near(ours, 3, 1e-6)
+	T.near(theirs, 6 + 2500 / 300, 1e-6)
+	T.eq(R.Trade(ours, theirs, nil), "keep-push", "our tower falls first: a base-race trade")
+	-- t=891 the mid T1 fell: no push target, the next read is pre-defend (no latch keeps keep-push).
+	T.eq(R.Trade(nil, theirs, "keep-push"), "pre-defend")
+	T.eq(R.Trade(math.huge, theirs, "keep-push"), "pre-defend", "no pusher left")
+	-- A close race: TRADE_MARGIN to start trading, then kept while ours is still faster.
+	T.eq(R.Trade(9, 10, nil), "pre-defend")
+	T.eq(R.Trade(9, 10, "keep-push"), "keep-push")
+	T.eq(R.Trade(10, 10, "keep-push"), "pre-defend")
+	T.eq(R.TakeTime(1000, 0, 0), math.huge, "no heroes never take it")
+end)
+
+T.test("free bots: not hurt, not channelling, not busy, not in a fight, not finishing a push", function()
+	local R = rules()
+	local base = { alive = true, hp = 0.8, level = 12, enemyNear = 0 }
+	local function with(k, v)
+		local s = {}
+		for key, value in pairs(base) do
+			s[key] = value
+		end
+		s[k] = v
+		return s
+	end
+	T.eq(R.Free(base), true)
+	T.eq(R.Free(with("hp", 0.3)), false)
+	T.eq(R.Free(with("level", 5)), false)
+	T.eq(R.Free(with("channeling", true)), false)
+	T.eq(R.Free(with("laning", true)), false)
+	T.eq(R.Free(with("busy", true)), false)
+	T.eq(R.Free(with("enemyNear", 1)), false)
+	T.eq(R.Free(with("finishing", true)), false)
+	T.eq(R.Free(with("alive", false)), false)
+end)
+
+T.test("defender value: a clearer within 6s of the nearest goes instead; without arrival times the nearest", function()
+	local R = rules()
+	local free = {
+		{ id = "cm", eta = 5 },
+		{ id = "lina", eta = 9, value = { clear = true } },
+		{ id = "sven", eta = 12, value = { disable = true } },
+	}
+	local index, pick = R.ValuePick(free, 1, "clear")
+	T.eq(free[index].id, "lina")
+	T.eq(pick, "clear")
+	index, pick = R.ValuePick(free, 1, "disable")
+	T.eq(free[index].id, "cm", "sven is 7s behind")
+	T.eq(pick, "nearest")
+	-- The nearest has the value itself.
+	free[1].value = { clear = true }
+	index, pick = R.ValuePick(free, 1, "clear")
+	T.eq(free[index].id, "cm")
+	T.eq(pick, "clear")
+	-- Old callers (no eta / value): the nearest, unchanged.
+	index, pick = R.ValuePick({ { id = "a" }, { id = "b" } }, 2, "clear")
+	T.eq(index, 2)
+	T.eq(pick, "nearest")
+	-- Per-rim arrival times.
+	index = R.ValuePick(
+		{ { id = "a", eta = { top = 4 } }, { id = "b", eta = { top = 8 }, value = { clear = true } } },
+		1,
+		"clear",
+		"top"
+	)
+	T.eq(index, 2)
+	local picked = R.PickDefenders({
+		{ id = "a", eta = 3 },
+		{ id = "b", eta = 6, value = { disable = true } },
+		{ id = "c", eta = 4 },
+	}, 2, "disable")
+	T.eq(picked[1].id, "b", "the disabler first: 3s behind the nearest")
+	T.eq(picked[1].pick, "disable")
+	T.eq(picked[2].id, "a")
+	T.eq(picked[2].pick, "nearest")
+end)
+
+T.test("plan: trade lost, the nearest enemies+1 free bots pre-defend, the rest keep on", function()
+	-- (a pusher that is not picked keeps pushing; a free bot not picked keeps farming)
+	local R = rules()
+	local bots = {
+		{ id = "a", eta = 20, free = true, pusher = true },
+		{ id = "b", eta = 22, free = true, pusher = true },
+		{ id = "c", eta = 8, free = true },
+		{ id = "d", eta = 40, free = true },
+		{ id = "e", eta = 5, free = false },
+	}
+	-- Two heroes with their wave ("wave"): three of ours, nearest first; the pushers count (the trade is lost).
+	local acts = R.Plan({ enemies = 2, decision = "pre-defend", bots = bots })
+	T.eq(acts.c.act, "pre-defend")
+	T.eq(acts.c.pick, "nearest")
+	T.eq(acts.a.act, "pre-defend")
+	T.eq(acts.b.act, "pre-defend")
+	T.eq(acts.d.act, "keep-farm", "the fourth free bot is not needed")
+	T.eq(acts.e.act, "keep-farm", "busy")
+	T.eq(acts.c.holdOnly, false)
+	-- Five heroes: everyone free goes (need 5, four free).
+	acts = R.Plan({ enemies = 5, decision = "pre-defend", bots = bots })
+	T.eq(acts.d.act, "pre-defend")
+	T.eq(acts.e.act, "keep-farm")
+end)
+
+T.test("plan: trade won, pushers keep pushing and the two nearest others split to hold", function()
+	local R = rules()
+	local bots = {
+		{ id = "a", eta = 20, free = true, pusher = true },
+		{ id = "b", eta = 22, free = true, pusher = true },
+		{ id = "c", eta = 8, free = true },
+		{ id = "d", eta = 40, free = true },
+		{ id = "e", eta = 12, free = true },
+	}
+	local acts = R.Plan({ enemies = 5, decision = "keep-push", bots = bots })
+	T.eq(acts.a.act, "keep-push")
+	T.eq(acts.b.act, "keep-push")
+	T.eq(acts.c.act, "split")
+	T.eq(acts.e.act, "split")
+	T.eq(acts.d.act, "keep-farm")
+	T.eq(acts.c.holdOnly, true, "two of ours against five: hold and poke only")
+	-- Next second d is nearer, but c and e stay picked (no flip between bots).
+	bots[4].eta = 1
+	local again = R.Plan({ enemies = 5, decision = "keep-push", bots = bots, previous = { c = "split", e = "split" } })
+	T.eq(again.c.act, "split")
+	T.eq(again.e.act, "split")
+	T.eq(again.d.act, "keep-farm")
+	-- Two enemies only: the split pair may fight (lane-defence rules).
+	T.eq(R.Plan({ enemies = 2, decision = "keep-push", bots = bots }).c.holdOnly, false)
+end)
+
+T.test("desire: a sent bot is lifted only over the 'nobody there yet' cuts; push capped except a kill push", function()
+	local R = rules()
+	local sent = { act = "pre-defend" }
+	local d, lifted = R.SentDesire(sent, 0, "no-heroes")
+	T.eq(d, R.SENT_DESIRE)
+	T.eq(lifted, true)
+	T.eq((R.SentDesire(sent, 0, "push-group")), R.SENT_DESIRE, "the trade decides the push-group cut")
+	for _, why in ipairs({ "order", "level", "laning", "roshan-tormentor", "tower-low-or-no-tp", "outnumbered" }) do
+		T.eq((R.SentDesire(sent, 0.1, why)), 0.1, why .. " is not lifted")
+	end
+	T.eq((R.SentDesire(sent, 0.85, "lane")), 0.85, "never lowered")
+	T.eq((R.SentDesire({ act = "keep-farm" }, 0, "no-heroes")), 0)
+	T.eq((R.SentDesire(nil, 0.2, "lane")), 0.2)
+	T.eq(R.PushCap(sent, 0.65), R.PUSH_CAP)
+	T.eq(R.PushCap({ act = "split" }, 0.78), R.PUSH_CAP)
+	T.eq(R.PushCap(sent, 0.99), 0.99, "a kill push is left alone")
+	T.eq(R.PushCap({ act = "keep-push" }, 0.65), 0.65)
+	T.eq(R.PushCap(nil, 0.65), 0.65)
+end)
