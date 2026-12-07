@@ -677,6 +677,8 @@ function getHighGroundWaitPoint(team, lane)
 	return Fu.AdjustLocationWithOffsetTowardsFountain(GetLaneFrontLocation(team, lane, 0), 600)
 end
 local DefendLaneRules = require(GetScriptDirectory() .. "/lib/systems/defend_lane_rules")
+-- #388: the defend forecast (pre-defend the next pushed tower, the base-race trade, the defender value).
+local DefendForecast = require(GetScriptDirectory() .. "/lib/systems/defend_forecast")
 -- #53: every enemy creep with its lane (DefendLaneRules.CreepLane: "base" by our Ancient, else the lane whose path is
 -- nearest), read once a second for the team. Game 068, 41:40: with mid and bottom both down to the T4s, the old count
 -- (creeps within 1600 of each enemy lane front) counted the same creeps for both lanes.
@@ -2430,6 +2432,8 @@ do
 			return desire
 		end
 		desire = BaseAssignDesire(bot, lane, desire, bot._defendWhy)
+		-- #388: a bot the forecast sends reads the pre-defend desire on the forecast lane (why=pre-defend).
+		desire = DefendForecast.DefendDesire(bot, lane, desire, bot._defendWhy)
 		desire = HoldDefendLane(bot, lane, desire, bot._defendWhy)
 		NoteLaneRead(bot, lane, desire, bot._defendWhy)
 		CheckUndefended()
@@ -2837,6 +2841,16 @@ function Defend.DefendThink(bot, lane)
 	local baseDefence = building == nil or tier >= 4
 	if not baseDefence and tier <= 2 then
 		DefendTpHold(bot, lane, building:GetLocation())
+		-- #388: a forecast pre-defender waits behind the tower before the hits; a hold-only one (1-2 of ours against 3+
+		-- heroes) stays there while they are at it.
+		local holdSpot, holdWhy = DefendForecast.HoldSpot(bot, lane, building)
+		if holdSpot ~= nil then
+			info.spotLoc = holdSpot
+			if holdWhy == "hold-only" or GetUnitToLocationDistance(bot, holdSpot) > 300 then
+				return DefendStep(bot, lane, "forecast-hold", holdWhy, "move", holdSpot, info)
+			end
+			return DefendStep(bot, lane, "forecast-hold", holdWhy, "attack-move", vectorAdd(holdSpot, offset), info)
+		end
 		return LaneDefendThink(bot, lane, building, info)
 	end
 	-- High ground: the T3 is the furthest building, or it is down. Hold the rim and meet the wave there.
