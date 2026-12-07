@@ -794,8 +794,9 @@ end
 -- (which runs in every mode):
 --   hit=    our harass hit went out; steps= laning Thinks that ordered the step back (0: laning was not the mode);
 --   moved=  how far the bot is from where it hit; aggro= enemy lane creeps within 500 still on us; mode= active mode;
---   kind= side= goal= walked= (#386): which harass it was, the side of our creep front the bot ended on, where the walk
---   back went and whether the laning Think walked it (lane_harass_reset.lua).
+--   kind= side= goal= walked= laning= (#386): which harass it was, the side of our creep front the bot ended on,
+--   where the walk back went, whether the laning Think walked it and whether laning is the mode at the end
+--   (lane_harass_reset.lua).
 FinishHarassReset = function()
 	local reset = bot._harassReset
 	bot._harassReset = nil
@@ -812,7 +813,7 @@ FinishHarassReset = function()
 		pcall(require(GetScriptDirectory() .. "/lib/systems/lane_harass_reset").Side, bot, reset.lane or botLane)
 	print(
 		string.format(
-			"[SHy-HARASS] t=%.0f %s reset-end target=%s hit=%s steps=%d moved=%d aggro=%d mode=%d hp=%.2f kind=%s side=%s goal=%s walked=%s",
+			"[SHy-HARASS] t=%.0f %s reset-end target=%s hit=%s steps=%d moved=%d aggro=%d mode=%d hp=%.2f kind=%s side=%s goal=%s walked=%s laning=%s",
 			DotaTime(),
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 			Fu.IsValid(reset.target) and (string.gsub(reset.target:GetUnitName(), "npc_dota_hero_", "")) or "-",
@@ -825,7 +826,8 @@ FinishHarassReset = function()
 			reset.kind or "aggro",
 			okSide and side or "-",
 			reset.goalKind or "-",
-			(reset.steps or 0) > 0 and "yes" or "no"
+			(reset.steps or 0) > 0 and "yes" or "no",
+			bot:GetActiveMode() == BOT_MODE_LANING and "yes" or "no"
 		)
 	)
 end

@@ -9,8 +9,9 @@
 -- The walk goes behind our creep front by 200, or to the laning wait spot when that lies farther back, and ends there or
 -- once the bot is on our side (at most 4 s). When the bot is already on our side (an aggro reset there), it keeps the old
 -- 350 step toward the fountain. Pure rules: lane_harass_rules.lua (tests/test_lane_harass_rules.lua).
--- [SHy-HARASS] reset-end ... kind=aggro|plain|offside|after side=ours|theirs goal=wait|line|back walked=yes|no
---   (appended to the old reset-end line; side: where the bot is at the end, walked: the laning Think ordered a step)
+-- [SHy-HARASS] reset-end ... kind=aggro|plain|offside|after side=ours|theirs goal=wait|line|back walked=yes|no laning=yes|no
+--   (appended to the old reset-end line; side: where the bot is at the end, walked: the laning Think ordered a step,
+--   laning: laning is the active mode at the end; a reset that ends in another mode, e.g. retreat, may end on theirs)
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/lane_harass_rules")
 
