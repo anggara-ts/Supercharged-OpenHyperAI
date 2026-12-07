@@ -225,10 +225,12 @@ function TeamGroupRules.Lone(othersPresent, grouped)
 end
 
 -- The enemy count the lane rules use: the heroes in sight, or the fog count (enemies seen in the last FOG_COUNT_SEEN
--- seconds that could reach the tower) when it is higher. For every bot since game 122, not only a lone one: at t=1897
--- five Radiant heroes had just killed Dazzle at the Dire top T2 (t=1893, `death ... enemies=5`), three were in sight,
--- and Huskar, Keeper of the Light and Templar Assassin (present=3 grouped=3) read 3 against 3 as even and went in;
--- Dire lost six heroes for none and the T2.
+-- seconds that could reach the tower) when it is higher. For every bot since game 122, not only a lone one (game 122
+-- t=1897: Huskar, Keeper of the Light and Templar Assassin, present=3 grouped=3, went in at the Dire top T2 on three
+-- heroes in sight, 4s after five killed Dazzle there, t=1893 `death ... enemies=5`). Caveat from that case: two of the
+-- five (Techies, Viper) had teleported home by then, so it was 3 against 3, lost to a team ahead on net worth. The count
+-- keeps an enemy where it was last seen for up to FOG_COUNT_SEEN seconds, so it holds a group a few seconds too long
+-- against an enemy that left (a teleport) and protects it against one that stepped into the fog.
 function TeamGroupRules.LaneEnemies(visible, fog)
 	if (fog or 0) > (visible or 0) then
 		return fog
@@ -245,8 +247,9 @@ end
 -- }
 -- Returns stronger, src and the power read as used: src is count (present >= enemies), ancient, power, power-blind (a
 -- power read that counted no enemy hero while enemies are at the tower: Fu.WeAreStronger counts only the enemies in
--- sight around the bot, not the tower; game 122: 41 of 64 lane-initiate lines had enemyRaw=0 with 3+ enemies at the
--- tower) or no; power is "yes", "no" or "blind".
+-- sight around the bot, not the tower; game 122: 40 of 64 lane-initiate lines had stronger_src=power raw_enemies=0) or
+-- no; power is "yes", "no" or "blind". With 3+ enemies at the tower this changes only labels (LaneDecision's "stronger"
+-- needs as many grouped as "allies-grouped" does); it decides with 1-2 there (the old rules: walk in or step back).
 function TeamGroupRules.LaneStronger(s)
 	local enemies = s.enemies or 0
 	local power = s.power == true

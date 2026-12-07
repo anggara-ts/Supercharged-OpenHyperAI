@@ -2975,7 +2975,7 @@ local function LaneDefendThink(bot, lane, building, info)
 		local ancientLow = ancient ~= nil and ancient:IsAlive() and Fu.GetHP(ancient) < 0.5
 		local now = DotaTime()
 		-- The enemies at the tower: the heroes in sight, or those seen there in the last FOG_COUNT_SEEN seconds when
-		-- more, for every bot, not only a lone one (game 122 t=1897: three in sight, five there; #303).
+		-- more, for every bot, not only a lone one (#303, game 122 t=1897).
 		local fog = LaneFogCount(defendLocation, Fu.TeamGroup.FOG_COUNT_SEEN)
 		local laneEnemies = Fu.TeamGroup.LaneEnemies(#enemies, fog)
 		-- What made "stronger" true, for the lane-initiate line (game 120). A power read that counted no enemy hero

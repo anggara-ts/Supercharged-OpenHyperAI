@@ -492,7 +492,8 @@ end)
 
 -- Game 122 t=1897, Dire top T2: five Radiant heroes killed Dazzle there at t=1893 (death enemies=5); three were in sight
 -- when Huskar, Keeper of the Light and Templar Assassin got there (present=3 grouped=3 tower_hp=0.56) and went in on
--- "stronger" (stronger_src=count power=yes enemyRaw=0 raw_enemies=0). Dire lost six heroes for none and the T2.
+-- "stronger" (stronger_src=count power=yes enemyRaw=0 raw_enemies=0). (Two of the five had teleported home by then; the
+-- danger map still had them at the tower, seen 4s before, which is what the count reads.)
 T.test("lane: a group counts the enemies seen at the tower in the fog too (#303, game 122 t=1897)", function()
 	local R = rules()
 	local read = { allyRaw = 695, enemyRaw = 0, allies = 3, enemies = 0, radius = 1600 }
