@@ -438,21 +438,43 @@ function Defend.GetBaseSiege()
 	end
 	return nil
 end
--- Where heroes gather before taking on a siege: 900 from our Ancient toward the fountain (the T4s).
+-- The defend lane rules for GroupUpPoint / SiegeGroupUp: the module-wide DefendLaneRules local is declared further
+-- down, after these functions (same module, require returns the loaded one).
+local HoldRules = require(GetScriptDirectory() .. "/lib/systems/defend_lane_rules")
+-- Where heroes gather before taking on a siege: at the standing T4s, just behind them (DefendLaneRules.T4HoldPoint,
+-- #294 game 122 49:04-50:20: the old point, 900 from our Ancient toward the fountain, was ~350 from the fountain, and
+-- Lone Druid and Keeper of the Light waited there while the T4s fell). With both T4s down: the old point.
+-- Returns the point and "t4" | "fountain".
 local function GroupUpPoint(team)
 	local ancient = GetAncient(team)
 	if ancient == nil then
 		return nil
 	end
-	return Fu.AdjustLocationWithOffsetTowardsFountain(ancient:GetLocation(), 900)
+	local ancientLoc = ancient:GetLocation()
+	local t4s = {}
+	for _, tower in ipairs({ GetTower(team, Tower.Base1), GetTower(team, Tower.Base2) }) do
+		if isAliveBuilding(tower) then
+			local loc = tower:GetLocation()
+			t4s[#t4s + 1] = { x = loc.x, y = loc.y }
+		end
+	end
+	local x, y = HoldRules.T4HoldPoint(t4s, { x = ancientLoc.x, y = ancientLoc.y })
+	if x ~= nil then
+		return Vector(x, y, ancientLoc.z), "t4"
+	end
+	return Fu.AdjustLocationWithOffsetTowardsFountain(ancientLoc, 900), "fountain"
 end
 -- Game 037, 24:09-27:28 (15-2): heroes went into the siege one at a time, by TP, by walking from
--- the fountain after respawn, and from the jungle. A bot away from the siege (over 1800 from it)
+-- the fountain after respawn, and from the jungle. A bot away from the siege (over 1800 from it, or at the group point:
+-- HoldRules.AtSiege)
 -- waits at the group point until 3 allies are with him (him included, within 1600 of him or of the
 -- point), or 2 allies are already at the siege or teleporting to it.
 local function SiegeGroupUp(bot, siege)
-	local point = GroupUpPoint(GetTeam())
-	if point == nil or GetUnitToLocationDistance(bot, siege.loc) <= 1800 then
+	local point, spot = GroupUpPoint(GetTeam())
+	if
+		point == nil
+		or HoldRules.AtSiege(GetUnitToLocationDistance(bot, siege.loc), GetUnitToLocationDistance(bot, point))
+	then
 		return nil
 	end
 	local grouped, engaged = 1, 0
@@ -474,7 +496,7 @@ local function SiegeGroupUp(bot, siege)
 	if grouped >= 3 or engaged >= 2 then
 		return nil
 	end
-	return { point = point, grouped = grouped, engaged = engaged }
+	return { point = point, grouped = grouped, engaged = engaged, spot = spot }
 end
 local GROUP_UP_DESIRE = 0.7
 function getClosestPosition(positions, location)
@@ -1423,7 +1445,7 @@ function Defend.GetDefendDesireHelper(bot, lane)
 					pcall(
 						print,
 						string.format(
-							"[SHy-DEFEND] t=%.0f %s group-up lane=%s siege=%d at=%.0f,%.0f grouped=%d engaged=%d dist=%d fountainDist=%d",
+							"[SHy-DEFEND] t=%.0f %s group-up lane=%s siege=%d at=%.0f,%.0f grouped=%d engaged=%d dist=%d fountainDist=%d spot=%s",
 							DotaTime(),
 							(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 							tostring(laneNames[siegeLane]),
@@ -1433,7 +1455,8 @@ function Defend.GetDefendDesireHelper(bot, lane)
 							group.grouped,
 							group.engaged,
 							math.floor(GetUnitToLocationDistance(bot, group.point)),
-							math.floor(bot:DistanceFromFountain())
+							math.floor(bot:DistanceFromFountain()),
+							tostring(group.spot)
 						)
 					)
 				end
@@ -2856,20 +2879,25 @@ function Defend.DefendThink(bot, lane)
 		if baseRim ~= nil then
 			heroesAtAncient = math.max(heroesAtAncient, baseRim.heroes or 0)
 		end
-		info.heroes, info.spotLoc, info.spotLane = heroesAtAncient, homeSpot, "base"
+		-- A bot held off a lane rim 3+ enemy heroes walk to (DefendLaneRules.LoneRimHold, #294) waits at the T4s.
+		local loneHeld = assignment.loneHold ~= nil and assignment.loneHold[bot:GetPlayerID()] ~= nil
+		local baseSpot = loneHeld and GroupUpPoint(ourTeam) or homeSpot
+		local baseWhy = loneHeld and "lone-hold" or "base-rim"
+		info.heroes, info.spotLoc, info.spotLane = heroesAtAncient, baseSpot, "base"
 		local target, targetDist = NearestAttackableHero(ancientLoc, DefendLaneRules.BASE_RADIUS + 400, bot)
 		if target ~= nil and targetDist <= 1600 then
-			return DefendStep(bot, lane, "ancient-heroes", "base-rim", "attack", target, info)
+			return DefendStep(bot, lane, "ancient-heroes", baseWhy, "attack", target, info)
 		end
 		local creep, creepCount = BaseCreepTarget(ancient)
 		if creep ~= nil then
 			info.wave = creepCount
-			return DefendStep(bot, lane, "ancient-creeps", "base-rim", "attack", creep, info)
+			return DefendStep(bot, lane, "ancient-creeps", baseWhy, "attack", creep, info)
 		end
-		if GetUnitToLocationDistance(bot, homeSpot) > 600 then
-			return DefendStep(bot, lane, "ancient-heroes", "base-rim", "move", homeSpot, info)
+		if GetUnitToLocationDistance(bot, baseSpot) > 600 then
+			return DefendStep(bot, lane, "ancient-heroes", baseWhy, "move", baseSpot, info)
 		end
-		return DefendStep(bot, lane, "ancient-heroes", "base-rim", "attack-move", vectorAdd(ancientLoc, offset), info)
+		local holdAt = loneHeld and baseSpot or ancientLoc
+		return DefendStep(bot, lane, "ancient-heroes", baseWhy, "attack-move", vectorAdd(holdAt, offset), info)
 	end
 	-- Group-up (GetDefendDesireHelper): go to the group point and hold there; hit an enemy hero that comes within reach.
 	if

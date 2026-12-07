@@ -563,6 +563,47 @@ function DefendLaneRules.LoneRimHold(rims, assign, count)
 	return held
 end
 
+-- Where the team holds while it waits for respawns or for more defenders (#294, game 122 49:04-50:20: Lone Druid and
+-- Keeper of the Light held the siege group-up point 900 behind the Ancient, ~350 from the fountain, while the
+-- tier-4 towers fell). At the standing T4s: their middle, HOLD_TO_ANCIENT closer to the Ancient (behind the towers).
+-- nil when both T4s are down (the caller keeps its old point). HOLD_TO_ANCIENT is a choice.
+DefendLaneRules.HOLD_TO_ANCIENT = 200
+--   t4s      list of { x, y } (the standing T4s)
+--   ancient  { x, y }
+-- Returns x, y or nil.
+function DefendLaneRules.T4HoldPoint(t4s, ancient)
+	if t4s == nil or #t4s == 0 then
+		return nil
+	end
+	local x, y = 0, 0
+	for _, t in ipairs(t4s) do
+		x, y = x + t.x, y + t.y
+	end
+	x, y = x / #t4s, y / #t4s
+	if ancient ~= nil then
+		local dx, dy = ancient.x - x, ancient.y - y
+		local length = math.sqrt(dx * dx + dy * dy)
+		if length > 0 then
+			local step = math.min(DefendLaneRules.HOLD_TO_ANCIENT, length)
+			x, y = x + dx / length * step, y + dy / length * step
+		end
+	end
+	return x, y
+end
+-- Is a bot already at the siege (it fights there instead of grouping up)? Within SIEGE_REACH of the siege building
+-- and not at the group point: a group point at the T4s can be within that reach of a T3 or barracks siege
+-- (game 122: the siege at 4336,4183 and 4702,3824), and a bot holding there is grouping, not fighting.
+-- AT_GROUP_POINT is the group-up's own reach (it hits an enemy hero within 1200 of the point), so a bot that steps
+-- out to hit one does not drop the group-up.
+DefendLaneRules.SIEGE_REACH = 1800
+DefendLaneRules.AT_GROUP_POINT = 1200
+function DefendLaneRules.AtSiege(botToSiege, botToPoint)
+	if (botToSiege or math.huge) > DefendLaneRules.SIEGE_REACH then
+		return false
+	end
+	return botToPoint == nil or botToPoint > DefendLaneRules.AT_GROUP_POINT
+end
+
 -- T1 / T2 lane defence: after a lane-back (outnumbered at the tower) the bot stays back LANE_BACK_SECONDS, unless the
 -- numbers have been even or better for LANE_EVEN_SECONDS (game 069, 11:12-12:40: Nyx flipped lane-defend / lane-back
 -- 13 times at the Dire mid T1, Io 8). Choices, not game data.

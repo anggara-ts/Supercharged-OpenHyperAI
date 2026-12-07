@@ -134,3 +134,33 @@ T.test("rim heroes: a lone bot on a rim with fewer than 3 on the way still goes"
 	T.eq(next(held), nil)
 	T.eq(assign.keeper, "bot")
 end)
+
+-- 49:04-50:20: Lone Druid and Keeper of the Light waited for respawns at the siege group-up point, 900 behind the
+-- Ancient (`hg-step step=group-up why=hold ... fountainDist=339-375`), while the T4s fell. The point is now at the
+-- standing T4s. Dire T4s from the Radiant push lines (`target=badguys_tower4 ... to=4944,4776` / `to=5279,4432`), the
+-- Dire Ancient from bots/lib/data/site.lua (5517,4981).
+local T4_A = { x = 4944, y = 4776 }
+local T4_B = { x = 5279, y = 4432 }
+local ANCIENT = { x = 5517, y = 4981 }
+
+T.test("hold point: at the standing T4s, just behind them", function()
+	local R = rules()
+	local x, y = R.T4HoldPoint({ T4_A, T4_B }, ANCIENT)
+	-- Their middle (5111.5,4604) moved 200 toward the Ancient.
+	T.near(x, 5258, 2, "x")
+	T.near(y, 4740, 2, "y")
+	x, y = R.T4HoldPoint({ T4_B }, ANCIENT)
+	T.near(math.sqrt((x - T4_B.x) ^ 2 + (y - T4_B.y) ^ 2), 200, 1, "one T4: 200 behind it")
+	T.eq(R.T4HoldPoint({}, ANCIENT), nil, "both down: the caller keeps the old point")
+end)
+
+T.test("hold point: a bot holding at the T4s is grouping, not at the siege", function()
+	local R = rules()
+	-- The siege at the mid barracks (4336,4183) is ~1080 from the T4 point: inside the 1800 siege reach.
+	local toSiege = math.sqrt((5258 - 4336) ^ 2 + (4740 - 4183) ^ 2)
+	T.ok(toSiege < 1800, "the T4 point is within the siege reach")
+	T.eq(R.AtSiege(toSiege, 0), false, "at the point: group up")
+	T.eq(R.AtSiege(toSiege, 1100), false, "stepped out to hit a hero in the group-up's reach")
+	T.eq(R.AtSiege(900, 1500), true, "by the barracks, away from the point: at the siege")
+	T.eq(R.AtSiege(2500, 3000), false, "far from both: walks to the point")
+end)
