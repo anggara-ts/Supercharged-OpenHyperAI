@@ -162,15 +162,16 @@ end
 --   inRange     the target is still within attack range (else the attack order would chase it)
 --   now, since  GameTime now and at the order; cap: HoldCap
 -- "hit" is the attack point: the projectile or the melee hit is out, the mode's move goes on during the backswing.
+-- The release is checked first: a melee hit that kills lands on the frame GetLastAttackTime moves, and is a hit.
 function Rules.HoldWhy(o)
+	if o.lastAttack ~= nil and o.ownAttack ~= nil and o.lastAttack > o.ownAttack then
+		return "hit"
+	end
 	if not o.alive then
 		return "dead"
 	end
 	if not o.modeOk then
 		return "mode"
-	end
-	if o.lastAttack ~= nil and o.ownAttack ~= nil and o.lastAttack > o.ownAttack then
-		return "hit"
 	end
 	if not o.inRange then
 		return "chase"
@@ -179,6 +180,11 @@ function Rules.HoldWhy(o)
 		return "cap"
 	end
 	return nil
+end
+
+-- A hold older than this when it ends was left over (the bot died during it, a think that did not run): no stats.
+function Rules.Stale(lost)
+	return lost > Rules.HOLD_MAX + 0.5
 end
 
 -- A hold that ended without a swing starts the retry cooldown.

@@ -93,6 +93,10 @@ T.test("walk-hit: hold ends at the attack point", function()
 	T.eq(R.HoldWhy(o), "chase", "target walked out of range")
 	o.alive = false
 	T.eq(R.HoldWhy(o), "dead", "target died")
+	o.lastAttack = 10.2
+	T.eq(R.HoldWhy(o), "hit", "a melee kill lands on the release frame: a hit, not dead")
+	T.eq(R.Stale(0.6), false, "a normal hold")
+	T.eq(R.Stale(30), true, "a hold left over through a death")
 	T.eq(R.HoldCap(2.0), R.HOLD_MAX, "capped at HOLD_MAX")
 	T.eq(R.NeedsCooldown("cap"), true, "cap: retry cooldown")
 	T.eq(R.NeedsCooldown("hit"), false, "hit: none")

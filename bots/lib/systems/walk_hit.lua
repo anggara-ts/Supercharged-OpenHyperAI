@@ -97,8 +97,9 @@ local function reachOf(bot, unit)
 	return bot:GetAttackRange() + unit:GetBoundingRadius()
 end
 
--- [SHy-ROAM] walk-hit: one line per finished hold (every HIT_LOG_GAP per bot; the counts are in walk-hit-stat).
--- why= hit (the swing went out), dead, mode, chase, cap, other-hold (the last-hit overlay or #190 path-fight took it).
+-- [SHy-ROAM] walk-hit: a hit that went out (every HIT_LOG_GAP per bot; the counts are in walk-hit-stat).
+-- [SHy-ROAM] walk-hit-end: a hold that ended without a swing, why= dead, mode, chase, cap, other-hold (the last-hit
+-- overlay or #190's path-fight took the bot), with its own throttle.
 local function finish(bot, why)
 	local own = bot._walkHit
 	bot._walkHit = nil
@@ -107,6 +108,10 @@ local function finish(bot, why)
 	end
 	local now = GameTime()
 	local lost = now - own.t
+	if Rules.Stale(lost) then
+		-- Left over (the bot died during the hold): no stats, no line.
+		return
+	end
 	local s = stats(bot)
 	s.lost = s.lost + lost
 	if why == "hit" then
@@ -116,14 +121,17 @@ local function finish(bot, why)
 	if Rules.NeedsCooldown(why) then
 		bot._walkHitRetryAt = now + Rules.RETRY_COOLDOWN
 	end
-	if DotaTime() >= (bot._walkHitLogAt or -99) then
-		bot._walkHitLogAt = DotaTime() + HIT_LOG_GAP
+	local key = why == "hit" and "hit" or "end"
+	bot._walkHitLogAt = bot._walkHitLogAt or {}
+	if DotaTime() >= (bot._walkHitLogAt[key] or -99) then
+		bot._walkHitLogAt[key] = DotaTime() + HIT_LOG_GAP
 		pcall(
 			print,
 			string.format(
-				"[SHy-ROAM] t=%.0f %s walk-hit mode=%s target=%s kill=%s turn=%.0f lost=%.2f why=%s hp=%d",
+				"[SHy-ROAM] t=%.0f %s %s mode=%s target=%s kill=%s turn=%.0f lost=%.2f why=%s hp=%d",
 				DotaTime(),
 				shortName(bot),
+				key == "hit" and "walk-hit" or "walk-hit-end",
 				own.mode,
 				own.name,
 				own.kill and "yes" or "no",
@@ -353,16 +361,23 @@ function X.Think(bot, overlayOrdered)
 	if not Rules.MODES[mode] then
 		return false
 	end
+	-- The cheapest gates first (this runs every frame for every walking bot): no walk direction, the attack not ready.
 	local ux, uy = walkDir(bot)
-	local attackPoint, attackSpeed = bot:GetAttackPoint(), bot:GetAttackSpeed()
-	local windup = Rules.Windup(attackPoint, attackSpeed)
+	if ux == nil then
+		return false
+	end
+	local windup = Rules.Windup(bot:GetAttackPoint(), bot:GetAttackSpeed())
+	local ready = Rules.AttackReady(now, bot:GetLastAttackTime(), bot:GetSecondsPerAttack(), windup)
+	if not ready then
+		return false
+	end
 	local skip = Rules.SkipWhy({
 		mode = mode,
 		hold = bot._castHoldUntil ~= nil and DotaTime() < bot._castHoldUntil or pathFighting(bot),
 		busy = busy(bot),
 		invisible = bot:IsInvisible(),
-		moving = ux ~= nil and moving(bot),
-		ready = Rules.AttackReady(now, bot:GetLastAttackTime(), bot:GetSecondsPerAttack(), windup),
+		moving = moving(bot),
+		ready = ready,
 		cooldownUntil = bot._walkHitRetryAt,
 		now = now,
 	})

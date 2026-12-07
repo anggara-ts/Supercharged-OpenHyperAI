@@ -1154,8 +1154,10 @@ end
 -- unit._lhOwn is set: from its attack order until the attack is released, the unit dies or 1s passes. It runs after
 -- this hook in ItemUsageThink, so a kite or chase step would replace its swing: none meanwhile. A plain field read,
 -- so this works with or without #171. [SHy-KITE] kite-skip why=overlay-owns once per hold (and at most every 3s).
+-- A passing hit while walking (#392, bots/lib/systems/walk_hit.lua, unit._walkHit) holds the same way until its
+-- attack point.
 local function OverlayOwns(unit, kind)
-	local own = unit._lhOwn
+	local own = unit._lhOwn or unit._walkHit
 	if own == nil then
 		return false
 	end
@@ -1344,7 +1346,7 @@ function X.ChaseReattack(unit, pending)
 	if pending.reattack ~= nil or not Fu.IsValidHero(target) or not target:IsAlive() then
 		return false
 	end
-	if unit:GetAttackTarget() == target or unit._lhOwn ~= nil or KiteHeld(unit) then
+	if unit:GetAttackTarget() == target or unit._lhOwn ~= nil or unit._walkHit ~= nil or KiteHeld(unit) then
 		return false
 	end
 	if NO_KITE_MODES[unit:GetActiveMode()] or unit:IsInvisible() or Fu.CanNotUseAction(unit) then
