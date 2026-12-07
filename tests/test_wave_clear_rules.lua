@@ -163,13 +163,12 @@ T.test("defend think: a walk to the T1 hits an enemy creep in reach instead (wav
 		"in attack range: hit while backing off"
 	)
 	-- An enemy hero within 1200 of the bot: the move stands.
-	local enemy = nil
 	for _, unit in ipairs(T.stub.heroes) do
 		if unit._team == TEAM_DIRE then
-			enemy = unit
+			unit._loc = bot:GetLocation() + Vector(900, 0, 0)
+			break
 		end
 	end
-	enemy._loc = bot:GetLocation() + Vector(900, 0, 0)
 	T.eq(Defend.WaveHitInstead(bot, "lane-defend", "walk", "move"), nil, "an enemy hero near the bot")
 end)
 
