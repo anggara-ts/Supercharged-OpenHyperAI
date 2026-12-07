@@ -220,6 +220,7 @@ local function InvulnerableHoldDesire()
 	return nil
 end
 function GetDesire()
+	bot._ldHandoffDrop = nil
 	-- Before the invulnerable gate (game 064: the gate returned 0 as soon as the shift made Puck invulnerable, so the
 	-- hold never ran inside the shift; 6 of 10 shifts broke at 0.1-1.2s, and hold-left age= equalled after=).
 	if bot:IsInvulnerable() then
@@ -362,6 +363,16 @@ function Think()
 	if chainFrostSpread then
 		Fu.Utils.SmartSpreadOut(bot, 650, 600, {}, false)
 		return
+	end
+	-- The bear fetches Lone Druid's hand-off item before its leash (#341; set by the bear's heroSpecificDesire).
+	if bot._ldHandoffDrop ~= nil then
+		local handoffDrop = bot._ldHandoffDrop
+		if handoffDrop.item ~= nil and not handoffDrop.item:IsNull() then
+			Fu.Item
+				.LdHandoff()
+				.BearFetch(bot, handoffDrop, GetUnitToLocationDistance(bot, handoffDrop.location), "outpost")
+			return
+		end
 	end
 	if isCapturingOutpost then
 		if bot:IsChanneling() or bot:HasModifier("modifier_watch_tower_capturing") then
@@ -2395,6 +2406,14 @@ end
 heroSpecificDesire["npc_dota_hero_lone_druid_bear"] = function()
 	if Fu.IsTryingtoUseAbility(bot) then
 		return BOT_MODE_DESIRE_NONE
+	end
+	-- Lone Druid's hand-off item on the ground (#341): the bear takes it before the leash below, which beat the
+	-- pickup in team roam (0.6) in game 121 (Phase Boots back to Lone Druid four times, Diffusal Blade 4:20 late).
+	-- In a fight only when it lies at hand.
+	local handoffDrop, handoffDist = Fu.Item.LdHandoff().BearTarget(bot, hpRatio)
+	if handoffDrop ~= nil and (nearbyEnemies == nil or #nearbyEnemies == 0 or handoffDist <= 300) then
+		bot._ldHandoffDrop = handoffDrop
+		return BOT_DESIRE_OVERRIDE * 1.2
 	end
 	local loneDruid = Fu.Utils.GetLoneDruid(bot).hero
 	local druidTarget = loneDruid:GetAttackTarget()

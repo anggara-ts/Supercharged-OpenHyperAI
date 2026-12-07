@@ -1707,6 +1707,8 @@ function ItemPurchaseThink()
 			-- Not another player's item this bot dropped (#141): whether drop.owner names the buyer or whoever
 			-- dropped it is unverified, and the second would walk the bot straight back to it.
 			and not ForeignItems.WasDropped(bot, drop.item:GetName())
+			-- Lone Druid's hand-off to the bear (#341, game 121: Phase Boots went back to him four times).
+			and not Item.LdHandoff().LeaveForBear(bot, drop, "own-drop")
 		then
 			local distance = GetUnitToLocationDistance(bot, drop.location)
 			if distance > 200 and distance < 1000 then
