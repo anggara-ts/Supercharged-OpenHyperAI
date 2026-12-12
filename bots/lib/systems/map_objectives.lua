@@ -2035,11 +2035,9 @@ function MapObjectives.ThinkObjective(bot, loc, kind)
 	local interval = MapObjectives.LotusInterval()
 	local mark = math.floor(math.max(0, DotaTime()) / interval) * interval
 	local have = LotusValueOf(bot)
-	local take = bot._lotusTake
-	if take == nil or take.mark ~= mark or take.pool ~= loc then
-		take = { mark = mark, pool = loc, base = have }
-		bot._lotusTake = take
-	end
+	-- Keyed to the spawn the trip is for, not to the last mark (RuneRules.LotusTakeFor, game 128 t=536).
+	local take = RuneRules.LotusTakeFor(bot._lotusTake, RuneRules.LotusSpawnKey(DotaTime(), interval), loc, have)
+	bot._lotusTake = take
 	local step, after, gap = RuneRules.LotusTakeStep(take, have, DotaTime())
 	if step == "leave" then
 		bot._lotusSkipMark = mark
@@ -2071,7 +2069,7 @@ function MapObjectives.LotusStandThink(bot, loc, dist)
 	local now = DotaTime()
 	local interval = MapObjectives.LotusInterval()
 	-- The spawn this stand is for: the next one while walking in before it (the walk window opens 32s before).
-	local key = math.floor((math.max(0, now) + 32) / interval) * interval
+	local key = RuneRules.LotusSpawnKey(now, interval)
 	if key < interval then
 		return false
 	end

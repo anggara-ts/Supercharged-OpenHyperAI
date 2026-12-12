@@ -476,6 +476,25 @@ function RuneRules.LotusTakeStep(state, have, now)
 	return "wait", nil
 end
 
+-- The spawn a lotus trip is for: the next one while walking in before it (the walk window opens 32s before), the same
+-- key the stand uses (MapObjectives.LotusStandThink).
+function RuneRules.LotusSpawnKey(now, interval)
+	return math.floor((math.max(0, now) + 32) / interval) * interval
+end
+-- The take state (LotusTakeStep) for the spawn `key` at `pool`: the bot's own if it is for that spawn and pool, else a
+-- new one from the lotuses it has now. Game 128, t=536.0: Keeper's take from his 6:00 lotus (taken at 366.8; the trip
+-- ended on the desire side at 367, why=room, before the take step's second ran out) was still keyed to the 6:00 mark
+-- (floor(now / interval) is 360 until 9:00), so on the walk-in for the 9:00 spawn it read the old lotus as just taken:
+-- `taken-leave after=169.2 gap=169.2 value=0` 4 s before the spawn. Keyed to the spawn (+32 s, as the stand), a state
+-- from an earlier spawn is never reused, and a hold resumed in the same spawn (retreat pause) still leaves on time.
+-- Returns the state and true when it is new.
+function RuneRules.LotusTakeFor(take, key, pool, have)
+	if take ~= nil and take.key == key and take.pool == pool then
+		return take, false
+	end
+	return { key = key, pool = pool, base = have }, true
+end
+
 -- Healing Lotus tiers (7.42 items_all.txt): item_famango (stacks to 3), item_great_famango (recipe: 3 item_famango,
 -- stacks to 2), item_greater_famango (recipe: 2 item_great_famango, stacks to 3). The recipes consume the charges
 -- (ItemRecipeConsumesCharges 1), so a third lotus picked up next to two turns into one Great Healing Lotus and the charge

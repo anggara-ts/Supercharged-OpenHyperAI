@@ -274,6 +274,34 @@ T.test("rune rules: the lotus stand ends a second after the lotus is taken", fun
 	T.eq(eaten.base, 1, "the base follows it down")
 end)
 
+T.test("rune rules: a lotus taken in an earlier spawn is not read as just taken", function()
+	-- Game 128: Keeper took the 6:00 lotus at 366.8 and his trip ended at 367 (why=room) before the take step's second
+	-- ran out; on the walk-in for the 9:00 spawn (t=536) the old state read `taken-leave gap=169.2 value=0`.
+	local R = load()
+	local pool = { x = 7504, y = -4405 }
+	T.eq(R.LotusSpawnKey(366.8, 180), 360, "the 6:00 spawn")
+	T.eq(R.LotusSpawnKey(536, 180), 540, "the walk-in at 8:56 is for the 9:00 spawn")
+	local take, new = R.LotusTakeFor(nil, R.LotusSpawnKey(365, 180), pool, 0)
+	T.ok(new, "a new state at the first think")
+	R.LotusTakeStep(take, 0, 365)
+	T.eq(R.LotusTakeStep(take, 1, 366.8), "wait", "the 6:00 lotus taken")
+	-- the trip ends here (why=room); the state is left behind
+	take, new = R.LotusTakeFor(take, R.LotusSpawnKey(536, 180), pool, 0)
+	T.ok(new, "the 9:00 walk-in starts a new state")
+	T.eq(R.LotusTakeStep(take, 0, 536), "wait", "no leave before the spawn")
+	T.eq(R.LotusTakeStep(take, 0, 540), "wait", "still none at the spawn")
+	T.eq(R.LotusTakeStep(take, 1, 544.1), "wait", "the 9:00 lotus taken")
+	local step, _, gap = R.LotusTakeStep(take, 1, 545.1)
+	T.eq(step, "leave", "leaves a second later")
+	T.near(gap, 1, 1e-6, "gap=1")
+	-- A hold paused for retreat and resumed in the same spawn keeps its state: it still leaves on time.
+	local same, again = R.LotusTakeFor(take, R.LotusSpawnKey(546, 180), pool, 1)
+	T.ok(same == take and not again, "same spawn and pool: the same state")
+	-- Another pool is a new state.
+	local other, fresh = R.LotusTakeFor(take, R.LotusSpawnKey(546, 180), { x = -7548, y = 4209 }, 1)
+	T.ok(other ~= take and fresh, "another pool: a new state")
+end)
+
 T.test("rune rules: lotus value counts the tiers, so a merging pickup still rises", function()
 	local R = load()
 	T.eq(R.LotusValue({}), 0, "no lotus")
