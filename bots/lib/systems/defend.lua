@@ -2743,6 +2743,40 @@ function Defend.DefendThink(bot, lane)
 	if HumanOrders.TravelThink(bot, "defend", lane) then
 		return
 	end
+	-- #325 (game 097, 27:00): one enemy hero on us that we beat (bots/lib/systems/duel_rules.lua): hit it.
+	do
+		local DuelRules = require(GetScriptDirectory() .. "/lib/systems/duel_rules")
+		local verdict, duelTarget = DuelRules.Read(bot)
+		if verdict == "take" and duelTarget ~= nil and Fu.CanBeAttacked(duelTarget) then
+			-- Game 101 (Huskar t=1001-1011): only while the target is in reach (DuelRules.TakeInReach), not a chase
+			-- of a hero walking off from the defend mode.
+			local distance = GetUnitToUnitDistance(bot, duelTarget)
+			if DuelRules.TakeInReach(distance, bot:GetAttackRange()) then
+				bot:Action_AttackUnit(duelTarget, true)
+				return
+			end
+			local now = DotaTime()
+			if now >= (bot._duelTakeSkipLogAt or -999) then
+				bot._duelTakeSkipLogAt = now + 3
+				local botTarget = bot:GetTarget()
+				pcall(
+					print,
+					string.format(
+						"[SHy-FIGHT] t=%.0f %s duel-take-skip why=range target=%s dist=%.0f reach=%.0f botTarget=%s",
+						now,
+						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+						(string.gsub(duelTarget:GetUnitName(), "npc_dota_hero_", "")),
+						distance,
+						(bot:GetAttackRange() or 150) + DuelRules.TAKE_REACH_EXTRA,
+						botTarget ~= nil
+								and not botTarget:IsNull()
+								and (string.gsub(botTarget:GetUnitName() or "?", "npc_dota_", ""))
+							or "none"
+					)
+				)
+			end
+		end
+	end
 	local now = DotaTime()
 	local offset = StableOffset(bot)
 	local ancient = GetAncient(ourTeam)

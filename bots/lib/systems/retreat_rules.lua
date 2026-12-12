@@ -23,24 +23,169 @@ local RetreatRules = {}
 --   channeling  the bot is channeling; teleporting: the channel is a TP (modifier_teleporting)
 --   holding     the rule fired and its window has not run out
 --   creepsNear  enemy creeps or an enemy tower still in reach
--- Returns: retreat now, renew the window.
+--   opts        optional, game 099 (#294, #12):
+--     secondsToDie  HP / the HP lost per second over the last ~2s (RetreatRules.SecondsToDie), nil when no loss
+--     heroHit       damaged by an enemy hero in the last 2s: then the loss rate is a fight's, and the hero rules
+--                   (hard retreat, duel) decide; the rate start applies only to creep / tower damage
+--     releaseHp     the hold's release line when it started above the usual one (CreepLowReleaseHp)
+--     towerNear     an enemy tower within 900 (the log's tower=)
+--     tpLeft        seconds left on the TP channel
+--     tpDropWhy     the why of a TP drop made earlier in this channel: the drop is kept
+--     chipSeconds   seconds of the creep chip window (CreepLossTrack); chipLost: HP ratio lost in it
+-- Game 099, 32:30-32:38 (#294): Dark Willow lost ~10% HP per second to 9 creeps on Radiant's bottom T3
+-- (0.96 -> 0.71 -> 0.47 -> 0.30 in 7s, no enemy hero) and the rule only fires under 25%, about 2.5s from death at
+-- that rate. Now it also starts when the creeps / tower kill the bot within CREEP_LOW_DIE_SECONDS; 25% stays the
+-- floor. Game 099, 23:16 (#12): Dark Willow at 13% kept a TP home under 4 creeps with a tower on her
+-- (creep-low tp-keep ... tower=true) and died 1s into the 3s channel: the TP is now dropped (walk out) when a
+-- tower is on the bot or the HP loss rate kills it before the channel ends (RetreatRules.TpBreak).
+-- Returns: retreat now, renew the window, why ("low", "fast", "chip", "hold", "tp-keep", "tp-drop-tower",
+-- "tp-drop-dies", or nil when it does not fire).
 RetreatRules.CREEP_LOW_HP = 0.25
 RetreatRules.CREEP_LOW_RELEASE_HP = 0.35
-function RetreatRules.CreepLowRetreat(hp, creepHit, towerHit, canFinish, channeling, holding, creepsNear, teleporting)
+-- 4.5s: game 062's Weaver wave (3% of HP per second) started the rule at 25% with ~8s to live, enough to walk out
+-- of creep reach; game 099's base wave (~10%/s) left 2.5s at 25%. 4.5s is about a 700-range walk-out (creeps' own
+-- reach, GetNearbyCreeps(700) in the caller) at 300 move speed with a turn, plus a hit or two on the way.
+RetreatRules.CREEP_LOW_DIE_SECONDS = 4.5
+-- A hold that started on the rate keeps until this much HP above where it started (or the window runs out, 3s
+-- after the creeps are out of reach): otherwise it let go at the next think once the loss stopped and the defend
+-- mode (0.94) walked the bot straight back into the wave.
+RetreatRules.CREEP_LOW_RELEASE_GAIN = 0.1
+RetreatRules.CREEP_LOW_RELEASE_MAX = 0.6
+function RetreatRules.CreepLowReleaseHp(startHp)
+	return math.min(
+		RetreatRules.CREEP_LOW_RELEASE_MAX,
+		math.max(RetreatRules.CREEP_LOW_RELEASE_HP, (startHp or 0) + RetreatRules.CREEP_LOW_RELEASE_GAIN)
+	)
+end
+-- Steady creep chip (game 100, 4:00-4:26, #325 comment): Dark Willow lost HP to the Dire lane creeps from 98% to
+-- 25% in 25s (about 3% per second, 14-28s to die at each read, far above the 4.5s "fast" line) and the rule only
+-- started at 25%. Now it also starts under CREEP_CHIP_HP when the creeps / tower took at least CREEP_CHIP_LOST of
+-- max HP over the last CREEP_CHIP_SECONDS or more of creep hits with no hero hit (RetreatRules.CreepLossTrack;
+-- the caller passes it only with enemy lane creeps near, so a jungle camp does not start it). opts.chipSeconds,
+-- opts.chipLost.
+RetreatRules.CREEP_CHIP_HP = 0.5
+RetreatRules.CREEP_CHIP_SECONDS = 5
+RetreatRules.CREEP_CHIP_LOST = 0.1
+-- The chip window: stamp { t, hp, seen } (hp a ratio) started at the first creep hit with no hero hit; restarted after
+-- a hero hit, a gap of over a second between reads, or HP back over the start (a heal: counted from the new top).
+-- Returns the new stamp (nil: no window), seconds in it, HP lost in it.
+function RetreatRules.CreepLossTrack(stamp, now, creepHit, heroHit, hp)
+	if not creepHit or heroHit then
+		return nil, 0, 0
+	end
+	if stamp == nil or now < stamp.t or now - stamp.seen > 1 or hp > stamp.hp then
+		return { t = now, hp = hp, seen = now }, 0, 0
+	end
+	stamp.seen = now
+	return stamp, now - stamp.t, stamp.hp - hp
+end
+function RetreatRules.CreepLowRetreat(
+	hp,
+	creepHit,
+	towerHit,
+	canFinish,
+	channeling,
+	holding,
+	creepsNear,
+	teleporting,
+	opts
+)
+	opts = opts or {}
 	if channeling then
-		local keepTp = holding and teleporting == true
-		return keepTp, keepTp
+		if not (holding and teleporting == true) then
+			return false, false, nil
+		end
+		-- A drop is kept for the rest of the channel (game 100, death_prophet t=2558 tp-drop why=dies, t=2559
+		-- tp-keep at a slightly slower loss rate, and the TP went through): opts.tpDropWhy is the earlier drop's why.
+		if opts.tpDropWhy ~= nil then
+			return true, true, "tp-drop-" .. opts.tpDropWhy
+		end
+		local breakWhy = RetreatRules.TpBreak(towerHit or opts.towerNear, opts.secondsToDie, opts.tpLeft)
+		return true, true, breakWhy ~= nil and "tp-drop-" .. breakWhy or "tp-keep"
 	end
 	if canFinish then
-		return false, false
+		return false, false, nil
 	end
-	if hp < RetreatRules.CREEP_LOW_HP and (creepHit or towerHit) then
-		return true, true
+	if creepHit or towerHit then
+		if hp < RetreatRules.CREEP_LOW_HP then
+			return true, true, "low"
+		end
+		if not opts.heroHit and opts.secondsToDie ~= nil and opts.secondsToDie < RetreatRules.CREEP_LOW_DIE_SECONDS then
+			return true, true, "fast"
+		end
+		if
+			not opts.heroHit
+			and hp < RetreatRules.CREEP_CHIP_HP
+			and (opts.chipSeconds or 0) >= RetreatRules.CREEP_CHIP_SECONDS
+			and (opts.chipLost or 0) >= RetreatRules.CREEP_CHIP_LOST
+		then
+			return true, true, "chip"
+		end
 	end
-	if holding and hp < RetreatRules.CREEP_LOW_RELEASE_HP then
-		return true, creepHit or towerHit or creepsNear
+	local release = math.max(RetreatRules.CREEP_LOW_RELEASE_HP, opts.releaseHp or 0)
+	if holding and hp < release then
+		return true, creepHit or towerHit or creepsNear, "hold"
 	end
-	return false, false
+	return false, false, nil
+end
+
+-- Should a bot in the creep-low rule drop (or not start) a TP home and walk out instead (game 099, 23:16, #12)?
+--   towerOn       an enemy tower hit it in the last 2s or stands within 900: a tower shot or two ends a low-HP
+--                 channel (Dark Willow, 13%, tower=true, dead 1s into the channel)
+--   secondsToDie  RetreatRules.SecondsToDie (nil: no HP loss)
+--   tpLeft        seconds left on the channel (nil: a full one, TP_CHANNEL)
+-- Returns why ("tower", "dies") or nil (the TP is fine).
+-- 3.0s: item_tpscroll's channel (game data, cited on #12 for the TP-worth rule); the caller reads the real time
+-- left from modifier_teleporting when it can. The margin covers the hit that lands as the channel ends.
+RetreatRules.TP_CHANNEL = 3.0
+RetreatRules.TP_DIE_MARGIN = 0.5
+function RetreatRules.TpBreak(towerOn, secondsToDie, tpLeft)
+	if towerOn then
+		return "tower"
+	end
+	if secondsToDie ~= nil and secondsToDie < (tpLeft or RetreatRules.TP_CHANNEL) + RetreatRules.TP_DIE_MARGIN then
+		return "dies"
+	end
+	return nil
+end
+
+-- HP samples for the loss rate (game 099, #294): samples is a list of { t, hp } (oldest first) the caller keeps on
+-- the bot; one sample every HP_SAMPLE_STEP, kept for HP_RATE_WINDOW. Returns the list.
+RetreatRules.HP_RATE_WINDOW = 2.0
+RetreatRules.HP_RATE_MIN_SPAN = 0.6
+RetreatRules.HP_SAMPLE_STEP = 0.2
+function RetreatRules.HpSample(samples, now, health)
+	samples = samples or {}
+	local last = samples[#samples]
+	if last ~= nil and now < last.t then
+		samples = {}
+		last = nil
+	end
+	if last == nil or now - last.t >= RetreatRules.HP_SAMPLE_STEP then
+		samples[#samples + 1] = { t = now, hp = health }
+	end
+	while #samples > 1 and now - samples[1].t > RetreatRules.HP_RATE_WINDOW do
+		table.remove(samples, 1)
+	end
+	return samples
+end
+
+-- Seconds until death at the HP loss rate of the samples (HP / HP lost per second since the oldest one). nil when
+-- the span is under HP_RATE_MIN_SPAN (too few samples, or a gap left only the new one) or no HP was lost.
+function RetreatRules.SecondsToDie(samples, now, health)
+	local first = samples ~= nil and samples[1] or nil
+	if first == nil then
+		return nil
+	end
+	local span = now - first.t
+	if span < RetreatRules.HP_RATE_MIN_SPAN or span > RetreatRules.HP_RATE_WINDOW + RetreatRules.HP_SAMPLE_STEP then
+		return nil
+	end
+	local lost = first.hp - health
+	if lost <= 0 then
+		return nil
+	end
+	return health / (lost / span)
 end
 
 -- Does the Roshan pit-leave rule (mode_retreat_generic.lua, tag 217: 0.70 within 2500 of the pit while
@@ -88,6 +233,224 @@ function RetreatRules.DiesBeforeFinish(hp, health, hitting, incoming)
 		return true, "burst"
 	end
 	return false, nil
+end
+
+-- A healthy bot that HardRetreatOutnumbered says is outnumbered: break off above the attack mode, or stay for a kill?
+-- Game 099, 34:01-34:08 (#159 item 5): Templar Assassin, full HP, 2 allies against 5 visible enemy heroes in
+-- Radiant's jungle with Dire 2 of 5 alive, printed hard-retreat healthy-outnumbered (0.70); Valve's attack mode
+-- (0.95) kept her in the fight and she died 7s later. In that game 14 of the 39 healthy-outnumbered lines were
+-- followed by the bot's death within 10s, almost all in retreat (too late).
+--   toKill  seconds for the bot and its allies near to kill its hero target (target HP / their estimated damage
+--           per second over 3s); nil when it has no hero target in reach
+--   toDie   seconds for the visible enemy heroes near to kill the bot (same estimate)
+-- Stay (the old 0.70, under attack) only for a kill in reach: the target dies within OUTNUMBERED_KILL_SECONDS and
+-- before the bot does. Otherwise leave at 0.98, over attack.
+-- Returns: leave, why ("kill-in-reach", "no-target", "dies-first", "slow-kill").
+RetreatRules.OUTNUMBERED_KILL_SECONDS = 2.5
+RetreatRules.OUTNUMBERED_LEAVE_DESIRE = 0.98
+function RetreatRules.OutnumberedLeave(toKill, toDie)
+	if toKill == nil then
+		return true, "no-target"
+	end
+	if toDie ~= nil and toKill >= toDie then
+		return true, "dies-first"
+	end
+	if toKill > RetreatRules.OUTNUMBERED_KILL_SECONDS then
+		return true, "slow-kill"
+	end
+	return false, "kill-in-reach"
+end
+
+-- Leave before the first hit (game 103 fix, PR #330 item 5): of game 103's 15 healthy-outnumbered leave=true lines, 5
+-- ended in the bot's death within 10s, with toDie 1.3-2.3s at the leave: the healthy rule waits for a hero hit, and by
+-- then the bot is in reach of all of them. A bot that attacks (the caller's gate) at PRE_HIT_HP or more also leaves when
+-- it sees enemy heroes >= allies + PRE_HIT_MORE within PRE_HIT_RADIUS before any hero hit, unless our side is
+-- stronger (Fu.WeAreStronger); the caller then asks OutnumberedLeave, so a kill in reach still stays.
+--   hp        the bot's HP ratio
+--   hit       damaged by a hero in the last 2s (then the healthy rule decides)
+--   visible   enemy heroes seen within PRE_HIT_RADIUS
+--   allies    our heroes near, the bot counted (as HardRetreatOutnumbered)
+--   stronger  Fu.WeAreStronger
+-- Game 104 fix (#330 item 30): PRE_HIT_RADIUS 1200 -> 1600. Of game 104's 21 leave=true lines, 8 ended in the bot's
+-- death within 10s, the pre-hit ones at toDie 1.4-2.2s: 1200 is inside the reach of Sniper and Lina, who hit from
+-- outside the count. 1600 is the radius the code base uses as the largest for GetNearbyHeroes (the engine caps the
+-- search there; unverified); the line is a choice.
+RetreatRules.PRE_HIT_HP = 0.6
+RetreatRules.PRE_HIT_RADIUS = 1600
+RetreatRules.PRE_HIT_MORE = 2
+function RetreatRules.PreHitLeave(hp, hit, visible, allies, stronger)
+	return (hp or 0) >= RetreatRules.PRE_HIT_HP
+		and not hit
+		and not stronger
+		and (visible or 0) >= (allies or 1) + RetreatRules.PRE_HIT_MORE
+end
+
+-- Leave on the time to die (game 104 fix, PR #330 items 5 and 30): the healthy rule and the pre-hit rule both wait for
+-- two more enemy heroes than ours, and in game 104 the bot read toDie 0.8-2.2s by then (8 of 21 leave=true lines dead
+-- within 10s). An attacking bot at PRE_HIT_HP or more, hit or not, now also leaves when the visible enemy heroes
+-- within 1400 (the radius ours are counted in) outnumber ours by FAST_DEATH_MORE and their estimated damage
+-- (GetEstimatedDamageToTarget over 3s, the same estimate as OutnumberedLeave's toDie) kills it in under
+-- FAST_DEATH_SECONDS, unless our side is stronger. The caller then asks OutnumberedLeave, so a kill in reach still
+-- stays. 4s is the plan's line, a choice.
+--   toDie     seconds for those enemy heroes to kill the bot
+RetreatRules.FAST_DEATH_SECONDS = 4
+RetreatRules.FAST_DEATH_MORE = 1
+-- The counts alone, before the caller pays for the damage estimate.
+function RetreatRules.FastDeathCounts(hp, visible, allies, stronger)
+	return (hp or 0) >= RetreatRules.PRE_HIT_HP
+		and not stronger
+		and (visible or 0) >= (allies or 1) + RetreatRules.FAST_DEATH_MORE
+end
+function RetreatRules.FastDeathLeave(hp, toDie, visible, allies, stronger)
+	return RetreatRules.FastDeathCounts(hp, visible, allies, stronger)
+		and toDie ~= nil
+		and toDie < RetreatRules.FAST_DEATH_SECONDS
+end
+
+-- The outnumbered leave's hold (mode_retreat_generic.lua: OUTNUMBERED_LEAVE_DESIRE for 3s, a hero hit renews it).
+-- Game 104, 18:36: Spirit Breaker left (why=pre-hit, 3 of ours against 5), the 3s ran out with the five still there,
+-- and at 18:39 he attacked again (attack 0.95). Now, once the 3s are over, the hold goes on in LEAVE_RENEW steps while
+-- the enemy heroes (seen, or last seen: vision flickers) still outnumber ours and our side is not stronger, up to
+-- LEAVE_HOLD_MAX seconds from the leave, so a 2 v 3 at our own tower does not pin a bot in retreat. Choices.
+--   untilAt   the hold's end; startedAt: when the leave started (nil: unknown, no extension)
+--   freeKill  the finish exemption; pressure: max(seen, last seen) enemy heroes; allies: ours, the bot counted
+--   hit       damaged by a hero in the last 2s
+-- Returns keep, the new untilAt, and why ("held", "extended"; nil when dropped).
+RetreatRules.LEAVE_HOLD = 3
+RetreatRules.LEAVE_RENEW = 1
+RetreatRules.LEAVE_HOLD_MAX = 9
+-- Game 105 fix (#330): inside the first 3s an even count keeps the hold too (Huskar 30:35 left with 3 of ours against
+-- 4, backed into a fourth ally, and the hold dropped at 4 against 4 about 2s in: defend 0.60 at 30:37, attack 0.95 at
+-- 30:38, a new leave at 30:39 against 5). Only our side ahead ends it early; a hit renews it only while outnumbered.
+-- A drop returns its why: "free-kill", "ahead" (inside the 3s), "even" / "stronger" / "cap" (past them), "no-start".
+function RetreatRules.LeaveHoldKeep(now, untilAt, startedAt, freeKill, stronger, pressure, allies, hit)
+	if untilAt == nil then
+		return false, nil, nil
+	end
+	if freeKill then
+		return false, nil, "free-kill"
+	end
+	pressure, allies = pressure or 0, allies or 1
+	if now < untilAt then
+		if pressure < allies then
+			return false, nil, "ahead"
+		end
+		if hit and pressure > allies then
+			untilAt = math.max(untilAt, now + RetreatRules.LEAVE_HOLD)
+		end
+		return true, untilAt, "held"
+	end
+	if pressure <= allies then
+		return false, nil, "even"
+	end
+	if stronger then
+		return false, nil, "stronger"
+	end
+	if startedAt == nil then
+		return false, nil, "no-start"
+	end
+	if now - startedAt >= RetreatRules.LEAVE_HOLD_MAX then
+		return false, nil, "cap"
+	end
+	return true, now + RetreatRules.LEAVE_RENEW, "extended"
+end
+
+-- The laning creep-aggro retreat (mode_retreat_generic.lua tag 369: in the laning phase, going on a hero with 4+ enemy
+-- creeps within 600 and a creep hit in 3s, retreat 0.6) cancels itself: once retreat is active the bot is no longer
+-- "going on someone", so the next think drops it and attack wins back. Game 103, 8:39-8:57: Dark Willow swapped attack
+-- 0.65 / retreat 0.60 (tag 369) 14 times (#330 item 1; the review called it a low-mana retreat, her mana was 0.02, but
+-- the tag is this rule). Now it is kept CREEP_AGGRO_HOLD seconds from its start, whatever the mode.
+-- holdUntil: the hold's end (nil: none). start: the rule's own conditions this think. Returns fire, the new holdUntil,
+-- and whether it started now.
+RetreatRules.CREEP_AGGRO_HOLD = 2
+function RetreatRules.CreepAggroHold(now, holdUntil, start)
+	if holdUntil ~= nil and now < holdUntil and now >= holdUntil - RetreatRules.CREEP_AGGRO_HOLD then
+		return true, holdUntil, false
+	end
+	if start then
+		return true, now + RetreatRules.CREEP_AGGRO_HOLD, true
+	end
+	return false, nil, false
+end
+
+-- Huskar's HP rewrite (mode_retreat_generic.lua, Berserker's Blood level 3+): HP above 0.2 with HP regen above 30 reads
+-- as full HP ("regen"), and HP under 0.3 with an Armlet and no enemy hero within 1600 too ("armlet"). Game 105, 22:49-
+-- 22:54: Huskar's retreat read desire 0.00 at hp 0.25 (the full-HP formula's answer) right after a duel leave and a
+-- retreat hold, he went back to push mid at hp 0.27 and 0.09 with no enemy hero within 1600, and Sniper's Assassinate
+-- killed him from 1877 away. Now no rewrite for HUSKAR_REWRITE_WAIT seconds after a retreat or a leave, nor while an
+-- enemy hero was seen within HUSKAR_REWRITE_SEEN in the last HUSKAR_REWRITE_WAIT seconds. Both numbers are the game
+-- 105 review's choice. The enemy-seen block applies only outside the attack mode (the lead's choice, pending the
+-- maintainer): low HP is when Berserker's Blood is strongest, so a fight Huskar is in keeps the full-HP read, while the
+-- game 105 death (push mode) is still covered. The after-retreat wait applies in every mode.
+--   hp, regen      the HP ratio and HP regen per second; armlet: he holds item_armlet
+--   enemiesNear    enemy heroes within 1600 (the retreat mode's count)
+--   sinceRetreat   seconds since the last retreat or leave (nil: none); seenNear: enemy heroes seen within 2000 in 5s
+--   attacking      the bot's active mode is BOT_MODE_ATTACK (no enemy-seen block then)
+-- Returns rewrite (true: read as full HP), why ("regen", "armlet"; nil: the rule does not apply), block (nil, or
+-- "recent-retreat", "enemy-seen").
+RetreatRules.HUSKAR_REWRITE_WAIT = 5
+RetreatRules.HUSKAR_REWRITE_SEEN = 2000
+function RetreatRules.HuskarHpRewrite(hp, regen, armlet, enemiesNear, sinceRetreat, seenNear, attacking)
+	local why = nil
+	if (hp or 0) > 0.2 and (regen or 0) > 30 then
+		why = "regen"
+	elseif (hp or 1) < 0.3 and (enemiesNear or 0) == 0 and armlet then
+		why = "armlet"
+	end
+	if why == nil then
+		return false, nil, nil
+	end
+	if sinceRetreat ~= nil and sinceRetreat < RetreatRules.HUSKAR_REWRITE_WAIT then
+		return false, why, "recent-retreat"
+	end
+	if (seenNear or 0) > 0 and not attacking then
+		return false, why, "enemy-seen"
+	end
+	return true, why, nil
+end
+
+-- The Aegis carrier stays (game 103 fix, #330): at 35:12-35:18 Death Prophet held the Aegis in a window with three
+-- Radiant heroes dead and the creep-low retreat walked her out from under our T4's hits; the Aegis expired unused at
+-- about 39:09. While the bot holds item_aegis and its HP ratio is above AEGIS_STAY_HP, the creep / tower low retreat
+-- does not fire (a death costs the Aegis, not the hero). 0.15 is the lead's line, a choice. No window check: the
+-- Aegis alone is the reason, and #87's window is not on main.
+RetreatRules.AEGIS_STAY_HP = 0.15
+function RetreatRules.AegisStay(hasAegis, hp)
+	return hasAegis == true and (hp or 0) > RetreatRules.AEGIS_STAY_HP
+end
+
+-- The high-ground bonus (mode_retreat_generic.lua: +0.15, and +0.05 per enemy hero on our high ground over our alive
+-- count, while enemy heroes stand on our high ground and we are not stronger) is skipped for a healthy defender with
+-- an ally beside it. Game 102: Keeper of the Light, 84-94% HP with allies near, read retreat 0.54-0.55 (that bonus
+-- on top) against defend 0.55, and swapped defend / retreat / attack 11 times in t=1209-1225; at t=1366-1376 Keeper
+-- (69-73% HP) and Huskar (86-88%) swapped defend 0.60 with retreat 0.41-0.52 at our top T3, 13 and 11 changes.
+--   hp           the bot's own HP ratio (GetHealth / GetMaxHealth, not the retreat's regen-padded hpRatio)
+--   defendAgo    seconds since the bot was last in a defend-tower mode (nil: never): the skip holds HG_DEFEND_MEMORY
+--                seconds after defend lost a frame, so one retreat frame does not bring the bonus back at once
+--   alliesNear   allied heroes within HG_DEFEND_ALLY_RADIUS, the bot itself not counted
+--   hgEnemies    enemy heroes on our high ground (nil: not counted, the skip as before)
+-- Game 103 fix (PR #330 item 24): 36 skips, all with one ally; Keeper of the Light died at 31:43 (skip at 31:33, 5 on
+-- our high ground), Templar Assassin at 31:50 (skip at 31:48, 3) and Keeper at 35:07 (skip at 35:03, 3). No skip when
+-- they outnumber us, the bot counted: hgEnemies >= alliesNear + 2 (2 of ours against 3). The plan's +3 (3 against 2
+-- still skipped) would have kept two of those three skips.
+-- HG_DEFEND_HP is 0.65, under the plan's 0.7: Keeper read 0.69 at t=1372 in that window. Choices, not game data.
+RetreatRules.HG_DEFEND_HP = 0.65
+RetreatRules.HG_DEFEND_MEMORY = 2
+RetreatRules.HG_DEFEND_ALLY_RADIUS = 1200
+-- The skip also drops the duel retreat hold (duel_rules.lua RetreatHold), but only a held desire under this: the duel
+-- leave lift (DuelRules.LEAVE_DESIRE 0.75), the team-dying and lane danger lifts (0.96) and the outnumbered leave
+-- (0.98) keep theirs.
+-- Keeper's game 102 holds were 0.52-0.63.
+RetreatRules.HG_DEFEND_HOLD_MAX = 0.75
+RetreatRules.HG_OUTNUMBERED_BY = 2
+function RetreatRules.SkipHighGroundBonus(hp, defendAgo, alliesNear, hgEnemies)
+	if hgEnemies ~= nil and hgEnemies >= (alliesNear or 0) + RetreatRules.HG_OUTNUMBERED_BY then
+		return false, "outnumbered"
+	end
+	return (hp or 0) >= RetreatRules.HG_DEFEND_HP
+		and defendAgo ~= nil
+		and defendAgo <= RetreatRules.HG_DEFEND_MEMORY
+		and (alliesNear or 0) >= 1
 end
 
 -- Is a bot that is attacking outnumbered enough to break off (mode_retreat_generic.lua, hard retreat)?
