@@ -1965,3 +1965,52 @@ T.test("finish hold: the last hit on a 10 HP tower outweighs an outdamaged drop 
 	s.enemiesComing, s.focused, s.enemyDamage5s = 0, false, nil
 	T.eq(select(2, R.FinishHold(s)), "ok", "nothing to override")
 end)
+
+T.test("step-out safe distance is at least the tower's reach + 200 (live game df7ed7d 13:55)", function()
+	local R = rules()
+	-- Safe = attack range 700 + 200 = 900; the tower's reach for the bot was 868: step-outs ended at 903-909.
+	T.eq(R.StepOutSafe(900, 868), 1068, "reach + 200 beats 900")
+	T.eq(R.StepOutSafe(1200, 868), 1200, "a larger safe distance is kept")
+	local x, y = R.StepOutPoint(
+		{ x = 0, y = 0 },
+		R.StepOutSafe(900, 868),
+		{ x = 300, y = 0 },
+		{ x = 3000, y = 0 },
+		nil,
+		{}
+	)
+	T.ok(math.sqrt(x * x + y * y) >= 868 + 150, "the picked point is at least reach + 150 from the tower")
+end)
+
+T.test("tower with no creeps: hold unless it falls in 5s and the bot survives (live game df7ed7d 13:55)", function()
+	local R = rules()
+	-- Dire mid T1: 4 heroes, no creeps, front 2017+ away; tower 1300 HP at 250 dps of ours = 5.2 s: hold.
+	local s = {
+		creepsNear = 0,
+		frontToTower = 2030,
+		towerHp = 1300,
+		groupDps = 250,
+		towerDps = 100,
+		health = 600,
+	}
+	local verdict, fall = R.TowerNoCreepHold(s)
+	T.eq(verdict, "hold", "falls in 5.2 s: hold out of reach")
+	T.near(fall, 5.2, 0.01, "fallSecs")
+	s.groupDps = 400
+	T.eq((R.TowerNoCreepHold(s)), "go", "3.25 s and 325 damage on 600 HP: go in")
+	s.health = 400
+	T.eq((R.TowerNoCreepHold(s)), "hold", "325 damage is over 60% of 400 HP: hold")
+	s.health, s.groupDps = 600, 0
+	local v, f = R.TowerNoCreepHold(s)
+	T.eq(v, "hold", "no damage: hold")
+	T.eq(f, nil, "no fallSecs without damage")
+	s.groupDps = 400
+	s.creepsNear = 3
+	T.eq((R.TowerNoCreepHold(s)), "go", "allied creeps at the tower take the aggro: go")
+	s.creepsNear, s.frontToTower = 0, 550
+	T.eq((R.TowerNoCreepHold(s)), "go", "the wave is within 600 of the tower: go")
+	s.frontToTower, s.stepOutSince = 2030, 3
+	T.eq((R.TowerNoCreepHold(s)), "hold", "a step-out 3 s ago keeps the hold though the numbers look good")
+	s.stepOutSince = 9
+	T.eq((R.TowerNoCreepHold(s)), "go", "past FRONT_HOLD_SECONDS the numbers decide")
+end)

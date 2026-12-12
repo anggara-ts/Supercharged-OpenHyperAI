@@ -6280,6 +6280,9 @@ function Push.PushThink(bot, lane)
 			bot:Action_AttackUnit(pushTarget, true)
 			Push.NoteStep(bot, lane, "hit-target", "attack", pushTarget, nil)
 		else
+			if Push.TowerNoCreepHoldThink(bot, lane, pushTarget) then
+				return
+			end
 			local approachLocation = Fu.AdjustLocationWithOffsetTowardsFountain(pushTarget:GetLocation(), attackRange)
 			bot:Action_MoveToLocation(add(approachLocation, RandomVector(50)))
 			Push.NoteStep(bot, lane, "approach-target", "move", pushTarget, approachLocation)
@@ -6568,6 +6571,8 @@ function Push.StepOutPick(bot, tower, safe, lane)
 		end)
 		safe = ((okRange and type(range) == "number" and range > 0) and range or 700) + 200
 	end
+	-- At least the tower's reach + 200 (live game df7ed7d 13:55: step-outs ended 903-909 from a tower of reach 868).
+	safe = PushRules.StepOutSafe(safe, TowerReach(bot, tower))
 	local towerLoc = tower:GetLocation()
 	local botLoc = bot:GetLocation()
 	local others = Push.StepOutOthers(tower)
@@ -6585,6 +6590,95 @@ function Push.StepOutPick(bot, tower, safe, lane)
 		end
 	)
 	return x, y, why, others
+end
+-- A push with no lane creep at the tower holds out of its reach unless the tower falls fast (PushRules.TowerNoCreepHold;
+-- live game df7ed7d 13:55: four heroes walked in and out of the Dire mid T1 with no creeps, 13 approaches, 8 step-outs).
+-- Called where the push would approach a tower (not in attack range yet). Returns true when it gave an order: a bot
+-- inside the reach + HELD_TOWER_MARGIN walks out (Push.StepOutPick), else it stands. Resumes when allied creeps are
+-- within TOWER_NO_CREEP_CREEP_RANGE of the tower or our lane front is within TOWER_NO_CREEP_FRONT_RANGE of it.
+-- Line (once per 3s per bot): [SHy-PUSH] tower-no-creep-hold tower= towerHp= groupDps= fallSecs= front= act=out|hold.
+function Push.TowerNoCreepHoldThink(bot, lane, tower)
+	if not Push.IsBuildingStanding(tower) or not tower:IsTower() or Fu.IsMeepoClone(bot) then
+		return false
+	end
+	local towerLoc = tower:GetLocation()
+	local creepsNear = 0
+	for _, creep in ipairs(GetUnitList(UnitType.AlliedCreeps) or {}) do
+		if
+			creep ~= nil
+			and not creep:IsNull()
+			and creep:IsAlive()
+			and creep:IsCreep()
+			and GetUnitToLocationDistance(creep, towerLoc) <= PushRules.TOWER_NO_CREEP_CREEP_RANGE
+		then
+			creepsNear = creepsNear + 1
+			break
+		end
+	end
+	if creepsNear > 0 then
+		return false
+	end
+	-- An enemy hero in the fight is the fight logic's, not this hold's.
+	for _, enemy in pairs(Fu.GetNearbyHeroes(bot, 1200, true, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+			return false
+		end
+	end
+	local laneFront = GetLaneFrontLocation(GetTeam(), lane, 0)
+	local frontToTower = laneFront ~= nil and GetUnitToLocationDistance(tower, laneFront) or math.huge
+	local groupDps = (Push.TowerLastHitDamage(tower, 0, PushRules.TOWER_NO_CREEP_FALL_SECONDS) or 0)
+		/ PushRules.TOWER_NO_CREEP_FALL_SECONDS
+	local okDps, towerDps = pcall(function()
+		return bot:GetActualIncomingDamage(tower:GetAttackDamage(), DamageType.Physical)
+			/ math.max(0.5, tower:GetSecondsPerAttack() or 1)
+	end)
+	local now = DotaTime()
+	local own = bot._stepOutFrontHold
+	local verdict, fallSecs = PushRules.TowerNoCreepHold({
+		creepsNear = creepsNear,
+		frontToTower = frontToTower,
+		towerHp = tower:GetHealth(),
+		groupDps = groupDps,
+		towerDps = okDps and towerDps or 0,
+		health = bot:GetHealth(),
+		stepOutSince = (own ~= nil and own.tower == tower) and now - own.at or nil,
+	})
+	if verdict ~= "hold" then
+		return false
+	end
+	local reach = TowerReach(bot, tower)
+	local act = "hold"
+	if GetUnitToUnitDistance(bot, tower) < reach + PushRules.STEP_OUT_PAST_REACH - 50 then
+		act = "out"
+		local x, y = Push.StepOutPick(bot, tower, nil, lane)
+		if x ~= nil then
+			bot:Action_MoveToLocation(Vector(x, y, towerLoc.z))
+		else
+			bot:Action_MoveToLocation(
+				Fu.AdjustLocationWithOffsetTowardsFountain(towerLoc, reach + PushRules.STEP_OUT_PAST_REACH)
+			)
+		end
+	else
+		bot:Action_MoveToLocation(bot:GetLocation())
+	end
+	if now >= (bot._noCreepHoldLogAt or -999) then
+		bot._noCreepHoldLogAt = now + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s tower-no-creep-hold tower=%s towerHp=%d groupDps=%d fallSecs=%s front=%d act=%s",
+				now,
+				ShortHeroName(bot),
+				(string.gsub(tower:GetUnitName(), "npc_dota_", "")),
+				tower:GetHealth(),
+				groupDps,
+				fallSecs ~= nil and string.format("%.1f", fallSecs) or "-",
+				frontToTower == math.huge and -1 or math.floor(frontToTower),
+				act
+			)
+		)
+	end
+	return true
 end
 -- The last tower step-out per team (#324): { at =, lane =, tower = }; a bot's own is bot._stepOutFrontHold (with x, y).
 Push.stepOutFrontByTeam = {}

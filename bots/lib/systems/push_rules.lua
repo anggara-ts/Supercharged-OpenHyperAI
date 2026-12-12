@@ -817,6 +817,50 @@ function PushRules.FrontWalkHold(s)
 	return nil
 end
 
+-- A step-out goes to the tower's reach + STEP_OUT_PAST_REACH at least (live game df7ed7d 13:55, Radiant mid push: the
+-- step-outs ended at 903-909 from the Dire mid T1, just past its 868 reach, and the next approach walked back in; 8
+-- step-outs in 25 s). safe is the caller's distance (attack range + 200); reach the tower's reach for this bot (attack
+-- range plus both hulls). Choices, not game data.
+PushRules.STEP_OUT_PAST_REACH = 200
+function PushRules.StepOutSafe(safe, reach)
+	return math.max(safe or 0, (reach or 0) + PushRules.STEP_OUT_PAST_REACH)
+end
+
+-- A push with no lane creep at the tower does not walk into its reach unless the tower falls fast (live game df7ed7d
+-- 13:55: Sniper, Viper, Death Prophet and Winter Wyvern at the Dire mid T1 with no creeps, 13 approaches and 8 damage
+-- step-outs in 25 s, Viper died): with no allied lane creep within TOWER_NO_CREEP_CREEP_RANGE of the tower and our lane
+-- front further than TOWER_NO_CREEP_FRONT_RANGE from it, the group goes in only when its attacks bring the tower down
+-- in TOWER_NO_CREEP_FALL_SECONDS and the tower's damage on this bot over that time stays under
+-- TOWER_NO_CREEP_HP_SHARE of its HP; else it holds out of the reach for the next wave. After a step-out of this bot
+-- it keeps holding for FRONT_HOLD_SECONDS even if the numbers look good again (they flip as heroes walk in).
+-- s: creepsNear (allied lane creeps within the range of the tower), frontToTower (our lane front to the tower),
+-- towerHp, groupDps (our attack damage on the tower per second), towerDps (the tower's damage per second on this bot),
+-- health (this bot's HP), stepOutSince (seconds since this bot's step-out on this tower, nil: none).
+-- Returns "go" or "hold", and fallSecs (nil when the group does no damage). Choices, not game data.
+PushRules.TOWER_NO_CREEP_CREEP_RANGE = 700
+PushRules.TOWER_NO_CREEP_FRONT_RANGE = 600
+PushRules.TOWER_NO_CREEP_FALL_SECONDS = 5
+PushRules.TOWER_NO_CREEP_HP_SHARE = 0.6
+function PushRules.TowerNoCreepHold(s)
+	local fallSecs = nil
+	if (s.groupDps or 0) > 0 then
+		fallSecs = (s.towerHp or 0) / s.groupDps
+	end
+	if (s.creepsNear or 0) > 0 or (s.frontToTower or math.huge) <= PushRules.TOWER_NO_CREEP_FRONT_RANGE then
+		return "go", fallSecs
+	end
+	if s.stepOutSince ~= nil and s.stepOutSince <= PushRules.FRONT_HOLD_SECONDS then
+		return "hold", fallSecs
+	end
+	if fallSecs ~= nil and fallSecs <= PushRules.TOWER_NO_CREEP_FALL_SECONDS then
+		local taken = (s.towerDps or 0) * fallSecs
+		if taken <= PushRules.TOWER_NO_CREEP_HP_SHARE * (s.health or 0) then
+			return "go", fallSecs
+		end
+	end
+	return "hold", fallSecs
+end
+
 -- Finish hold (#12, game 072 10:11-10:38): once a tower can be finished (FinishTower: 2+ allies whose 5s damage beats
 -- its HP), the push stays on it through the other gates while: the tower stands, our base is not hit, 2+ of ours are
 -- at it, fewer enemy heroes than ours are near it, the bot is above 30% HP, our 5s damage still beats its HP, and for
