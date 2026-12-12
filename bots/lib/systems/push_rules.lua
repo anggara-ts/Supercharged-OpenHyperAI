@@ -234,24 +234,38 @@ function PushRules.IsLongWindow(enemiesAlive, firstLeft)
 		and firstLeft >= PushRules.LONG_WINDOW_LEFT
 end
 -- Our heroes "here" at a target: within HERE_RADIUS of it (TA stood 1649 from Radiant's T4 and next to the mid
--- barracks). `members` { x =, y =, speed =, hp = }. Returns { n =, avgHp =, minHp =, eta = } (eta: PushRules.GroupEta of
--- those heroes; 0 with nobody).
+-- barracks). `members` { x =, y =, speed =, hp = }. HereGroup returns { n =, avgHp =, minHp =, eta =, ready = } (eta:
+-- PushRules.GroupEta of those heroes; 0 with nobody).
 PushRules.HERE_RADIUS = 2000
-function PushRules.HereGroup(members, x, y)
-	local here, hpSum, minHp = {}, 0, 1
-	for _, member in ipairs(members or {}) do
-		if math.sqrt((member.x - x) ^ 2 + (member.y - y) ^ 2) <= PushRules.HERE_RADIUS then
-			here[#here + 1] = member
-			hpSum, minHp = hpSum + (member.hp or 0), math.min(minHp, member.hp or 0)
-		end
+-- One group's numbers (HereGroup): n, avgHp, minHp, eta (PushRules.GroupEta).
+function PushRules.GroupStats(members, x, y)
+	local hpSum, minHp = 0, 1
+	for _, member in ipairs(members) do
+		hpSum, minHp = hpSum + (member.hp or 0), math.min(minHp, member.hp or 0)
 	end
-	local n = #here
+	local n = #members
 	return {
 		n = n,
 		avgHp = n > 0 and hpSum / n or 0,
 		minHp = n > 0 and minHp or 0,
-		eta = PushRules.GroupEta(here, x, y),
+		eta = PushRules.GroupEta(members, x, y),
 	}
+end
+-- Returns PushRules.GroupStats of every hero there, with .ready: the same for those of them at DEAD_HG_MIN_HP or more
+-- (live game 7132d75 t=3862: Dazzle at 0.00-0.15 stood next to TA; a hurt hero leaves, he does not hold the others).
+function PushRules.HereGroup(members, x, y)
+	local here, ready = {}, {}
+	for _, member in ipairs(members or {}) do
+		if math.sqrt((member.x - x) ^ 2 + (member.y - y) ^ 2) <= PushRules.HERE_RADIUS then
+			here[#here + 1] = member
+			if (member.hp or 0) >= PushRules.DEAD_HG_MIN_HP then
+				ready[#ready + 1] = member
+			end
+		end
+	end
+	local stats = PushRules.GroupStats(here, x, y)
+	stats.ready = PushRules.GroupStats(ready, x, y)
+	return stats
 end
 -- Seconds a building of `hp` takes to fall at `dmg5s` (the team's damage over 5s, push.lua's base-first estimate). nil
 -- when unknown.
@@ -261,10 +275,12 @@ function PushRules.FallSeconds(hp, dmg5s)
 	end
 	return hp * 5 / dmg5s
 end
--- The high-ground gate for the heroes already at the target (PushRules.DeadWindowTarget). In a long window, or a window
--- that restarted on its lane (s.restartKept, push.lua WindowLane why=restart-kept), it judges them instead of the
--- whole team: ready by PushRules.HgReady (they are next to the target, so not "far"), and their walk plus the target's
--- fall (s.need, else DEAD_HG_TOWER_TIME) within the clock (s.firstLeft in a long window, else s.respawnLeft).
+-- The high-ground gate for the heroes already at the target (PushRules.DeadWindowTarget), instead of the whole team:
+--   - in a long window, the ready heroes there (HereGroup .ready: a hurt one beside them goes home, one enemy is alive);
+--   - in a window that restarted on its lane (s.restartKept, push.lua WindowLane why=restart-kept) with at least as
+--     many of ours there as enemy heroes alive, every hero there.
+-- They pass PushRules.HgReady (next to the target, so not "far"), and their walk plus the target's fall (s.need, else
+-- DEAD_HG_TOWER_TIME) fits the clock (s.firstLeft in a long window, else s.respawnLeft).
 --   s.here: PushRules.HereGroup; s.need: PushRules.FallSeconds; s.enemiesAlive, s.firstLeft; s.restartKept;
 --   s.respawnLeft: the gate's own clock (2+ of theirs dead).
 function PushRules.HereGoes(s)
@@ -273,14 +289,19 @@ function PushRules.HereGoes(s)
 		return false
 	end
 	local long = PushRules.IsLongWindow(s.enemiesAlive, s.firstLeft)
-	if not long and not s.restartKept then
+	local restart = s.restartKept and here.n >= (s.enemiesAlive or 5)
+	if not long and not restart then
 		return false
 	end
-	if not PushRules.HgReady({ alive = here.n, avgHp = here.avgHp, minHp = here.minHp, far = 0 }) then
+	local judged = long and here.ready or here
+	if judged == nil or (judged.n or 0) < 1 then
+		return false
+	end
+	if not PushRules.HgReady({ alive = judged.n, avgHp = judged.avgHp, minHp = judged.minHp, far = 0 }) then
 		return false
 	end
 	local left = long and s.firstLeft or s.respawnLeft
-	return left == nil or (here.eta or 0) + (s.need or PushRules.DEAD_HG_TOWER_TIME) <= left
+	return left == nil or (judged.eta or 0) + (s.need or PushRules.DEAD_HG_TOWER_TIME) <= left
 end
 -- A long window's lane: the lane whose target the gate passed for the heroes there (lanes[lane].why == "here"), most
 -- heroes there first, then the shortest walk. It beats another lane's outer tower (the bot T2 at 22% cost a 23-39s
@@ -290,6 +311,9 @@ end
 --   s.current: the window's lane.
 -- Returns lane, why ("here": stay; "group-there": stay; "long-window": switch) or nil when no lane has heroes there.
 PushRules.LONG_WINDOW_WALK = 15
+-- Seconds between two looks in a long window without a pass (push.lua Push.DeadHgWindowCheck; t=3866 the hurt heroes
+-- were still beside TA, by t=3869 they had gone).
+PushRules.LONG_WINDOW_RECHECK = 2
 function PushRules.LongWindowLane(s)
 	local lanes = s.lanes or {}
 	local best = nil

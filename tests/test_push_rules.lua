@@ -1068,19 +1068,20 @@ T.test("long window: the heroes on their high ground keep the lane (#324, live g
 	T.ok(not R.IsLongWindow(2, 76), "two alive: not long")
 	T.ok(not R.IsLongWindow(1, 30), "30s left: not long")
 	T.ok(not R.IsLongWindow(nil, 76), "no read")
-	-- t=3870: Templar Assassin 1649 from Radiant's T4 (`base-first ... dist=1649 need=31 window=76`), alive 5/1; the
-	-- rest of Dire across the map, Dazzle at 0.01.
+	-- t=3870: Templar Assassin 1649 from Radiant's T4 (`base-first ... dist=1649 need=31 window=76`), alive 5/1; Dazzle
+	-- dying beside her (t=3862 `dazzle ... at=-4056,-3881 hp=0.00`), the rest of Dire across the map.
 	local members = {
 		{ x = 1649, y = 0, speed = 400, hp = 1.0 },
-		{ x = 11000, y = 0, speed = 300, hp = 0.01 },
+		{ x = 1500, y = 300, speed = 300, hp = 0.01 },
 		{ x = 9000, y = 3000, speed = 300, hp = 0.4 },
 		{ x = 9500, y = 2500, speed = 300, hp = 0.9 },
 		{ x = 9200, y = 2800, speed = 300, hp = 0.8 },
 	}
 	local here = R.HereGroup(members, 0, 0)
-	T.eq(here.n, 1, "only TA is there")
-	T.near(here.avgHp, 1.0, 1e-9, "her HP")
-	T.near(here.eta, (1649 - 700) / 400, 1e-6, "her walk")
+	T.eq(here.n, 2, "TA and Dazzle are there")
+	T.eq(here.ready.n, 1, "only TA is ready")
+	T.near(here.ready.avgHp, 1.0, 1e-9, "her HP")
+	T.near(here.ready.eta, (1649 - 700) / 400, 1e-6, "her walk")
 	T.eq(R.HereGroup({}, 0, 0).n, 0, "nobody")
 	local gate = {
 		why = "dead3",
@@ -1096,19 +1097,26 @@ T.test("long window: the heroes on their high ground keep the lane (#324, live g
 		enemiesAlive = 1,
 		firstLeft = 76,
 	}
-	T.eq(select(2, R.DeadWindowTarget(gate)), "here", "long window: judged by TA, 2s walk + 31s fit 76s")
+	T.eq(select(2, R.DeadWindowTarget(gate)), "here", "long window: judged by TA (Dazzle goes home), 2s + 31s fit 76s")
 	-- t=3865: the same gate at alive 5/2 (dead2, not long): the whole team is judged, as before (the swap to bot).
 	gate.why, gate.enemiesAlive = "dead2", 2
 	T.eq(select(2, R.DeadWindowTarget(gate)), "hg-not-ready", "not long, no restart: the team-wide gate")
+	-- A restart on her lane, not long: every hero there is judged (Dazzle too), and only with as many there as alive.
 	gate.restartKept = true
-	T.eq(select(2, R.DeadWindowTarget(gate)), "here", "the window restarted on her lane: judged by her")
-	gate.restartKept, gate.why, gate.enemiesAlive = nil, "dead3", 1
+	T.eq(select(2, R.DeadWindowTarget(gate)), "hg-not-ready", "restart: Dazzle at 0.01 there holds it")
+	local alone = R.HereGroup({ members[1] }, 0, 0)
+	gate.here = alone
+	T.eq(select(2, R.DeadWindowTarget(gate)), "hg-not-ready", "restart: one of ours there, two of theirs alive")
+	gate.enemiesAlive, gate.firstLeft = 1, 30
+	T.eq(select(2, R.DeadWindowTarget(gate)), "here", "restart: TA there, one alive, 2s + 31s fit the 98s")
+	gate.here, gate.restartKept, gate.why, gate.firstLeft = here, nil, "dead3", 76
 	gate.need = 75
 	T.eq(select(2, R.DeadWindowTarget(gate)), "hg-not-ready", "75s to fall + her 2s walk do not fit 76s")
 	gate.need = nil
 	T.eq(select(2, R.DeadWindowTarget(gate)), "here", "unknown fall time: the 10s tower time")
-	here.avgHp, here.minHp = 0.2, 0.2
-	T.eq(select(2, R.DeadWindowTarget(gate)), "hg-not-ready", "a hurt hero there is not ready")
+	members[1].hp = 0.2
+	gate.here = R.HereGroup(members, 0, 0)
+	T.eq(select(2, R.DeadWindowTarget(gate)), "hg-not-ready", "nobody ready there: the team-wide gate")
 	gate.targetHg = false
 	T.eq(select(2, R.DeadWindowTarget(gate)), "outer", "an outer tower is not gated")
 	-- The lane: mid (TA there, its target passed "here") over the bot T2 at 22% with a 36s walk.

@@ -384,15 +384,30 @@ T.test("push: a dead2 window stays off their high ground with a hurt team (#12, 
 	T.ok(printed("advantage-hg-go target=badguys_tower4 window=dead2 left=21"), "advantage-hg-go line")
 end)
 
-T.test("push: a long window is judged by the heroes on their high ground (#324, live game 7132d75)", function()
+T.test("push: a long window goes back to the lane our heroes stand on (#324, live game 7132d75)", function()
 	T.stub.reset({ hero = "npc_dota_hero_lich" })
 	T.stub.time = 3865
 	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
 	local enemy = GetOpposingTeam()
+	-- Mid's next building is the T4 (no mid tower or barracks in the stub); top has a T1 far away, bot the T2.
 	local t4 =
 		T.stub.newUnit({ name = "npc_dota_badguys_tower4", team = enemy, hero = false, loc = Vector(5300, 4800, 0) })
+	local t2 = T.stub.newUnit({
+		name = "npc_dota_badguys_tower2_bot",
+		team = enemy,
+		hero = false,
+		loc = Vector(6300, -1000, 0),
+	})
+	local t1 = T.stub.newUnit({
+		name = "npc_dota_badguys_tower1_top",
+		team = enemy,
+		hero = false,
+		loc = Vector(-6500, 6500, 0),
+	})
 	T.stub.towers[enemy][TOWER_BASE_1] = t4
-	-- Templar Assassin 1649 from the T4; the rest across the map, one at 0.01 (t=3865: minHp=0.01 far=5).
+	T.stub.towers[enemy][TOWER_BOT_2] = t2
+	T.stub.towers[enemy][TOWER_TOP_1] = t1
+	-- Templar Assassin 1649 from the T4 with Dazzle dying beside her (t=3862 `hp=0.00`); the rest across the map.
 	local ourTeam = T.stub.teams[GetTeam()]
 	for i = 1, #ourTeam do
 		ourTeam[i]._loc = Vector(-5000, -5000, 0)
@@ -400,6 +415,7 @@ T.test("push: a long window is judged by the heroes on their high ground (#324, 
 	end
 	ourTeam[1]._loc = Vector(5300 - 1649, 4800, 0)
 	ourTeam[1]._hp = ourTeam[1]._maxHp
+	ourTeam[2]._loc = Vector(5300 - 1500, 4600, 0)
 	ourTeam[2]._hp = ourTeam[2]._maxHp * 0.01
 	local function printed(pattern)
 		for _, line in ipairs(T.stub.printed) do
@@ -409,7 +425,7 @@ T.test("push: a long window is judged by the heroes on their high ground (#324, 
 		end
 		return false
 	end
-	-- Two of theirs alive: the team-wide gate, as before (no other lane goes here: the window would end).
+	-- t=3865, two of theirs alive: the team-wide gate refuses the T4 and swaps the window to the bot T2.
 	local adv = {
 		desire = 0.8,
 		why = "dead2",
@@ -423,19 +439,30 @@ T.test("push: a long window is judged by the heroes on their high ground (#324, 
 		Push.DeadHgWindowCheck(adv)
 	end)
 	T.ok(ok, tostring(err))
-	T.eq(adv.deadHgEnd, "hg-not-ready", "two alive: the team is judged")
-	-- t=3867: dead3, one alive, 76s to the first respawn. The same target is checked again and passes for TA.
-	adv.deadHgEnd, adv.why, adv.enemiesAlive, adv.firstLeft = nil, "dead3", 1, 76
+	T.eq(adv.lane, 3, "swapped to bot")
+	T.eq(adv.laneTarget, t2, "the T2")
+	T.ok(printed("window-lane lane=3 why=hg-gate was=2"), "the swap prints a window-lane line")
+	-- t=3867: dead3, one alive, 76s to the first respawn, TA hurt for a moment: no ready hero at mid yet.
+	adv.why, adv.enemiesAlive, adv.firstLeft = "dead3", 1, 76
+	ourTeam[1]._hp = ourTeam[1]._maxHp * 0.2
 	T.stub.time = 3867
+	Push.DeadHgWindowCheck(adv)
+	T.eq(adv.lane, 3, "nobody ready at mid: still bot")
+	-- One second later: no new look yet (every 2s).
+	ourTeam[1]._hp = ourTeam[1]._maxHp
+	T.stub.time = 3868
+	Push.DeadHgWindowCheck(adv)
+	T.eq(adv.lane, 3, "within the 2s: no new look")
+	-- t=3869: TA healed (Dazzle still beside her at 0.01): the window goes back to mid.
+	T.stub.time = 3869
 	ok, err = pcall(function()
 		Push.DeadHgWindowCheck(adv)
 	end)
 	T.ok(ok, tostring(err))
-	T.eq(adv.deadHgEnd, nil, "no end")
-	T.ok(adv.deadHgPass, "passed")
-	T.eq(adv.lane, 2, "the lane stays")
-	T.ok(printed("advantage-hg-go target=badguys_tower4 window=dead3"), "advantage-hg-go line")
-	T.ok(printed("why=here here=1"), "judged by the one hero there")
+	T.eq(adv.lane, 2, "back to mid")
+	T.eq(adv.laneTarget, t4, "the T4")
+	T.ok(adv.deadHgPass, "passed: no swap back")
+	T.ok(printed("window-lane lane=2 why=long-window was=3"), "window-lane why=long-window")
 end)
 
 T.test("push: a wipe window's target keeps going when its why turns dead3 (#12, game 122 fix)", function()

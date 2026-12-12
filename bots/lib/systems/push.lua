@@ -285,10 +285,12 @@ function Push.DeadHgTarget(group, target, why, respawnLeft, adv)
 	local location = target:GetLocation()
 	local eta = PushRules.GroupEta(group.members, location.x, location.y)
 	local here = PushRules.HereGroup(group.members, location.x, location.y)
-	-- The team's damage over 5s from the base-first estimate when it is fresh (Push.BaseFirstFit), else unknown.
+	-- The team's damage over 5s from the base-first estimate when it is fresh and not a raw read (Push.BaseFirstFit), else
+	-- unknown.
 	local baseFirst = Push.baseFirstCache ~= nil and Push.baseFirstCache[GetTeam()] or nil
 	local dmg5s = baseFirst ~= nil
 			and DotaTime() - (baseFirst.at or -999) <= Push.BASE_FIRST_T4_FRESH
+			and baseFirst.src ~= "estimate-raw"
 			and baseFirst.dmg5s
 		or nil
 	local go, gateWhy = PushRules.DeadWindowTarget({
@@ -419,9 +421,10 @@ end
 -- on a swap (Push.LogWindowLane), and once per window
 -- [SHy-PUSH] advantage-hg-go target= window= left= eta= need= alive= avgHp= minHp= far= why=ready|here here= firstLeft=
 -- (eta through far: the group the gate judged, the team or for why=here the heroes at the target).
--- A long window (PushRules.IsLongWindow, #324 live game 7132d75) checks again when it starts, also a target that was
--- checked or swapped before: the lane whose target the heroes already there can take (PushRules.LongWindowLane) wins
--- over another lane's outer tower (window-lane why=long-window). `bot` (optional) names the line's from=.
+-- A long window (PushRules.IsLongWindow, #324 live game 7132d75) looks for the lane whose target the heroes already
+-- there can take (PushRules.LongWindowLane) every PushRules.LONG_WINDOW_RECHECK seconds until the window has a pass,
+-- also when its target was checked or swapped before; that lane wins over another lane's outer tower (window-lane
+-- why=long-window). `bot` (optional) names the line's from=.
 function Push.DeadHgWindowCheck(adv, bot)
 	if adv.desire == nil or adv.deadHgPass then
 		return
@@ -435,29 +438,44 @@ function Push.DeadHgWindowCheck(adv, bot)
 		adv.deadHgChecked, adv.deadHgKey = target, key
 		return
 	end
-	if not Push.IsBuildingStanding(target) or adv.deadHgChecked == target and adv.deadHgKey == key then
+	if not Push.IsBuildingStanding(target) then
 		return
 	end
-	adv.deadHgChecked, adv.deadHgKey = target, key
-	local group = Push.DeadHgGroup()
-	if long then
+	local group = nil
+	local now = DotaTime()
+	if long and now >= (adv.longLaneAt or -999) then
+		adv.longLaneAt = now + PushRules.LONG_WINDOW_RECHECK
+		group = Push.DeadHgGroup()
 		local lanes = Push.DeadHgLanes(group, adv.why, adv.deadHgLeft, nil, adv)
 		local pick, pickWhy = PushRules.LongWindowLane({ lanes = lanes, current = adv.lane })
 		if pick ~= nil and pick ~= adv.lane then
 			local was = adv.lane
 			adv.lane, adv.laneTarget, adv.baseFirstTarget = pick, lanes[pick].target, nil
-			adv.deadHgChecked, adv.deadHgPass = adv.laneTarget, true
+			adv.deadHgChecked, adv.deadHgKey, adv.deadHgPass = adv.laneTarget, key, true
 			Push.LogWindowLane(adv, was, pickWhy, bot)
 			return
 		end
 	end
+	if adv.deadHgChecked == target and adv.deadHgKey == key then
+		return
+	end
+	adv.deadHgChecked, adv.deadHgKey = target, key
+	group = group or Push.DeadHgGroup()
 	local go, gateWhy, eta, here = Push.DeadHgTarget(group, target, adv.why, adv.deadHgLeft, adv)
 	if go then
 		if gateWhy == "ready" or gateWhy == "here" then
 			adv.deadHgPass = true
-			-- The group the gate judged: the team, or for why=here the heroes at the target.
+			-- The group the gate judged: the team, or for why=here the heroes at the target (PushRules.HereGoes: the
+			-- ready ones in a long window).
+			local hereJudged = long and here.ready or here
 			local judged = gateWhy == "here"
-					and { alive = here.n, avgHp = here.avgHp, minHp = here.minHp, far = 0, eta = here.eta }
+					and {
+						alive = hereJudged.n,
+						avgHp = hereJudged.avgHp,
+						minHp = hereJudged.minHp,
+						far = 0,
+						eta = hereJudged.eta,
+					}
 				or { alive = group.alive, avgHp = group.avgHp, minHp = group.minHp, far = group.far, eta = eta }
 			pcall(
 				print,
@@ -598,7 +616,7 @@ local function ReadAdvantage(gameState, bot)
 		advantage.lane, advantage.laneTarget, advantage.baseFirstTarget = nil, nil, nil
 		advantage.t4End = nil
 		advantage.deadHgChecked, advantage.deadHgPass, advantage.deadHgKey = nil, nil, nil
-		advantage.restartTarget = nil
+		advantage.restartTarget, advantage.longLaneAt = nil, nil
 		local endWhy = why
 		if desire == nil then
 			if baseHit then
