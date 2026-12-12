@@ -230,4 +230,44 @@ function RoshanDropRules.AsideItem(items)
 	return best
 end
 
+-- Which items put down for a Roshan item come back, once the bot fetches them (#15, game 128, 44:09-44:49: Sniper
+-- took the Aegis with all nine slots full, the refill chain put four items down, three came back and the Magic Wand
+-- could not fit; he sent a pick-up order every think for 29 s, "Can't pick up item, no room", and stood still until
+-- the 30 s timeout). A bag that is full when the chain starts always leaves one item behind: it has to be the
+-- cheapest, and it is let go at once instead of after 30 s.
+-- waiting: the items on the ground, { cost = } each (other fields kept); free: empty slots 0-8; spares: the costs of
+-- the backpack items that may be left on the ground to make room (Item's RoshanFetchRoom). Room is free + #spares:
+-- the dearest items of both sets fit (a spare before a waiting item of the same cost), the rest stay down.
+-- Returns fetch (the waiting items that fit, dearest first) and leave (the waiting items that don't).
+function RoshanDropRules.FetchPlan(waiting, free, spares)
+	local pool = {}
+	for index, it in ipairs(waiting or {}) do
+		pool[#pool + 1] = { cost = it.cost or 0, waiting = it, order = index }
+	end
+	for index, cost in ipairs(spares or {}) do
+		pool[#pool + 1] = { cost = cost or 0, order = index }
+	end
+	table.sort(pool, function(a, b)
+		if a.cost ~= b.cost then
+			return a.cost > b.cost
+		end
+		if (a.waiting == nil) ~= (b.waiting == nil) then
+			return a.waiting == nil
+		end
+		return a.order < b.order
+	end)
+	local room = math.max(0, free or 0) + #(spares or {})
+	local fetch, leave = {}, {}
+	for rank, it in ipairs(pool) do
+		if it.waiting ~= nil then
+			if rank <= room then
+				fetch[#fetch + 1] = it.waiting
+			else
+				leave[#leave + 1] = it.waiting
+			end
+		end
+	end
+	return fetch, leave
+end
+
 return RoshanDropRules

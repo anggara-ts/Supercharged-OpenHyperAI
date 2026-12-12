@@ -1997,8 +1997,23 @@ local function RoshanReturnDone(bot, entry, back, why)
 		bot._roshKeep[entry.name] = nil
 	end
 end
+-- Backpack items that may be left on the ground to make room for an item coming back (RoshanFetchRoom):
+-- { item, cost } each.
+local function RoshanRoomSpares(bot)
+	local spares = {}
+	for slot = 6, 8 do
+		local item = bot:GetItemInSlot(slot)
+		if item ~= nil then
+			local name = item:GetName()
+			if not RoshanDropRules.UNDROPPABLE[name] and not Item.IsCanNotSwitchItem(name) then
+				spares[#spares + 1] = { item = item, cost = GetItemCost(name) or 0 }
+			end
+		end
+	end
+	return spares
+end
 -- The dropped item to fetch next, as an entry of GetDroppedItemList, or nil. Entries that are done leave the
--- list here: back in the bag (picked-up), gone from the ground, or out of time.
+-- list here: back in the bag (picked-up), gone from the ground, out of time, or no room for it (why=no-room).
 local function RoshanReturnTarget(bot)
 	local pending = bot._roshReturn
 	if pending == nil then
@@ -2048,16 +2063,34 @@ local function RoshanReturnTarget(bot)
 			entry.drop = nil
 		end
 	end
+	-- What fits back (RoshanDropRules.FetchPlan, game 128): the dearest first, and an item that can't fit (every slot
+	-- full and no cheaper backpack item to leave for it) ends now instead of a pick-up order every think until the
+	-- timeout. Only items on the ground count, so nothing is let go before it is down.
+	local waiting = {}
+	for _, entry in ipairs(pending) do
+		if entry.drop ~= nil then
+			waiting[#waiting + 1] = { entry = entry, cost = GetItemCost(entry.name) or 0 }
+		end
+	end
+	local spareCosts = {}
+	for _, spare in ipairs(RoshanRoomSpares(bot)) do
+		spareCosts[#spareCosts + 1] = spare.cost
+	end
+	local fetch, leave = RoshanDropRules.FetchPlan(waiting, CountEmptySlots(bot, 0, 8), spareCosts)
+	for _, left in ipairs(leave) do
+		RoshanReturnDone(bot, left.entry, false, "no-room")
+		for index = #pending, 1, -1 do
+			if pending[index] == left.entry then
+				table.remove(pending, index)
+			end
+		end
+	end
 	if #pending == 0 then
+		-- Nothing left to fetch: the desire and the TP hold (room-return) end with the list.
 		bot._roshReturn = nil
 		return nil
 	end
-	for _, entry in ipairs(pending) do
-		if entry.drop ~= nil then
-			return entry.drop
-		end
-	end
-	return nil
+	return fetch[1] ~= nil and fetch[1].entry.drop or nil
 end
 local function EnemyHeroesNear(bot, radius)
 	return #(bot:GetNearbyHeroes(radius, true, BOT_MODE_NONE) or {}) > 0
@@ -2295,33 +2328,29 @@ function Item.RoshanDropDesire(bot, maxRange)
 	return 0
 end
 -- The bag is full (0-8) and the dropped item is to come back: leave the cheapest backpack item that costs less
--- on the ground instead (it is the real cost of the Aegis then). Returns true when a drop order went out.
+-- on the ground instead (it is the real cost of the Aegis then). Returns "pick" (a slot is free), "wait" (a drop
+-- order went out or is on its way) or "none" (full, and nothing cheaper to leave: no room can be made).
 local function RoshanFetchRoom(bot, itemName)
 	if CountEmptySlots(bot, 0, 8) > 0 then
-		return false
+		return "pick"
 	end
 	if DotaTime() < (bot._roshLeftAt or -99) + 1.5 then
 		-- The last drop order is on its way.
-		return true
+		return "wait"
 	end
 	local cheapest, cheapestCost = nil, GetItemCost(itemName) or 0
-	for slot = 6, 8 do
-		local item = bot:GetItemInSlot(slot)
-		if item ~= nil then
-			local name = item:GetName()
-			local cost = GetItemCost(name) or 0
-			if cost < cheapestCost and not RoshanDropRules.UNDROPPABLE[name] and not Item.IsCanNotSwitchItem(name) then
-				cheapest, cheapestCost = item, cost
-			end
+	for _, spare in ipairs(RoshanRoomSpares(bot)) do
+		if spare.cost < cheapestCost then
+			cheapest, cheapestCost = spare.item, spare.cost
 		end
 	end
 	if cheapest == nil then
-		return false
+		return "none"
 	end
 	RoshanRoomLog(bot, "left", cheapest:GetName(), string.format(" for=%s cost=%d", ItemShort(itemName), cheapestCost))
 	bot._roshLeftAt = DotaTime()
 	bot:Action_DropItem(cheapest, bot:GetLocation())
-	return true
+	return "wait"
 end
 local function RoshanRemember(bot, item, fields)
 	local entry = { name = item:GetName(), at = DotaTime(), location = bot:GetLocation() }
@@ -2387,8 +2416,24 @@ function Item.TryPickupRoshanDrop(bot)
 		end
 		if GetUnitToLocationDistance(bot, back.location) > 120 then
 			bot:Action_MoveToLocation(back.location)
-		elseif not RoshanFetchRoom(bot, back.item:GetName()) then
-			bot:Action_PickUpItem(back.item)
+		else
+			local room = RoshanFetchRoom(bot, back.item:GetName())
+			if room == "pick" then
+				bot:Action_PickUpItem(back.item)
+			elseif room == "none" then
+				-- No room can be made (RoshanReturnTarget's plan normally ends it first): no pick-up order the engine
+				-- refuses every think (game 128: 193 of them, "no room"), the entry ends now.
+				for index = #(bot._roshReturn or {}), 1, -1 do
+					local entry = bot._roshReturn[index]
+					if entry.drop == back then
+						RoshanReturnDone(bot, entry, false, "no-room")
+						table.remove(bot._roshReturn, index)
+					end
+				end
+				if bot._roshReturn ~= nil and #bot._roshReturn == 0 then
+					bot._roshReturn = nil
+				end
+			end
 		end
 		return true
 	end

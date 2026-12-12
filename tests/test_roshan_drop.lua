@@ -14,6 +14,8 @@ local COSTS = {
 	item_ward_observer = 0,
 	item_ward_sentry = 0,
 	item_clarity = 50,
+	item_wraith_band = 505,
+	item_quarterstaff = 900,
 }
 
 -- A hero with a bag, and a ground the drop / pick-up orders act on only when the test says so (land()).
@@ -262,6 +264,55 @@ T.test("roshan drop: with the whole bag full a cheaper backpack item is left for
 	Item.TryPickupRoshanDrop(unit)
 	T.eq(world.printed("aegis%-room item=magic_wand how=drop pickedBack=yes"), 1, "it came back")
 	T.eq(world.printed("room dropped"), 1, "one item dropped for the Aegis itself")
+end)
+
+T.test("roshan drop: a full bag leaves its cheapest item behind at once, not a pick-up order every think", function()
+	-- Game 128, 44:09-44:49: Sniper took the Aegis with all nine slots full; the refill chain put four items down,
+	-- three came back, and for the Magic Wand he sent 193 pick-up orders ("no room") and stood still until the
+	-- 30 s timeout. Here the cheapest one (Clarity) goes down second, so fetching in drop order would leave the
+	-- Quarterstaff instead.
+	local unit, Item, world = scene(FULL_MAIN, { "item_clarity", "item_wraith_band", "item_quarterstaff" })
+	world.putOnGround("item_aegis")
+	Stub.time = 2649
+	Item.TryPickupRoshanDrop(unit)
+	T.eq(world.orders[#world.orders], "drop item_magic_wand", "the item put aside for the Aegis")
+	world.land()
+	-- the engine moves each backpack item into the freed slot 1, and each goes down in turn
+	for backpackSlot = 6, 8 do
+		world.bag[1], world.bag[backpackSlot] = world.bag[backpackSlot], nil
+		Stub.time = Stub.time + 3.5
+		Item.TryPickupRoshanDrop(unit)
+		world.land()
+	end
+	T.eq(world.printed("room drop%-again .* why=refilled"), 3, "the refill chain put the backpack down")
+	Stub.time = Stub.time + 3.5
+	Item.TryPickupRoshanDrop(unit)
+	T.eq(world.orders[#world.orders], "pick item_aegis", "the Aegis into the freed slot")
+	world.land()
+	T.ok(Item.TryPickupRoshanDrop(unit), "fetches what fits")
+	T.eq(world.printed("room lost clarity why=no%-room"), 1, "the cheapest is let go at once")
+	T.eq(world.printed("aegis%-room item=clarity how=drop pickedBack=no why=no%-room"), 1, "with its result line")
+	T.eq(world.orders[#world.orders], "pick item_quarterstaff", "the dearest first")
+	world.land()
+	Item.TryPickupRoshanDrop(unit)
+	T.eq(world.orders[#world.orders], "pick item_wraith_band", "then the next")
+	world.land()
+	Item.TryPickupRoshanDrop(unit)
+	T.eq(world.orders[#world.orders], "pick item_magic_wand", "then the Magic Wand")
+	world.land()
+	Stub.time = Stub.time + 1.5
+	T.ok(not Item.TryPickupRoshanDrop(unit), "done")
+	local clarityPicks = 0
+	for _, order in ipairs(world.orders) do
+		if order == "pick item_clarity" then
+			clarityPicks = clarityPicks + 1
+		end
+	end
+	T.eq(clarityPicks, 0, "no pick-up order for an item with no room")
+	T.eq(world.printed("room lost"), 1, "one item left behind")
+	T.eq(Item.RoshanDropDesire(unit), 0, "nothing left to stand there for")
+	Stub.time = Stub.time + 1.1
+	T.ok((unit._noTpUntil or -999) < Stub.time, "and the TP hold has lapsed")
 end)
 
 T.test("roshan drop: nothing is put down for the Aegis until the bot stands at it", function()

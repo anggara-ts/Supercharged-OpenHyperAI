@@ -176,6 +176,29 @@ T.test("aegis rules: a human near gets the first go, then the bots", function()
 	T.eq(pick.id, 11, "the wait is over: a bot takes it, the human claim is not kept")
 end)
 
+T.test("roshan room rules: the dearest items come back, what can't fit is let go", function()
+	local R = rules()
+	local wand, clarity = { name = "wand", cost = 460 }, { name = "clarity", cost = 50 }
+	local wraith, staff = { name = "wraith", cost = 505 }, { name = "staff", cost = 900 }
+	-- game 128: four items down, three backpack slots free
+	local fetch, leave = R.FetchPlan({ wand, clarity, wraith, staff }, 3, {})
+	T.eq(#fetch, 3, "three fit")
+	T.eq(fetch[1].name .. "," .. fetch[2].name .. "," .. fetch[3].name, "staff,wraith,wand", "dearest first")
+	T.eq(#leave, 1, "one is left")
+	T.eq(leave[1].name, "clarity", "the cheapest")
+	-- every slot full: a cheaper backpack item makes room (it is left instead), a dearer one does not
+	fetch, leave = R.FetchPlan({ wand }, 0, { 50 })
+	T.eq(#fetch, 1, "the Clarity in the backpack goes down for the wand")
+	T.eq(#leave, 0, "nothing let go")
+	fetch, leave = R.FetchPlan({ wand }, 0, { 900 })
+	T.eq(#fetch, 0, "no room can be made")
+	T.eq(leave[1].name, "wand", "the wand is let go")
+	fetch, leave = R.FetchPlan({ wand }, 0, { 460 })
+	T.eq(#leave, 1, "an equal cost keeps what is in the bag")
+	fetch, leave = R.FetchPlan({}, 0, {})
+	T.eq(#fetch + #leave, 0, "nothing waiting")
+end)
+
 T.test("aegis rules: the item put aside is the cheapest it can spare, a keep item only if it must", function()
 	local R = rules()
 	local function bag(list)
