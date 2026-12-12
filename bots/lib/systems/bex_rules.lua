@@ -357,20 +357,37 @@ function BexRules.MassSteer(o)
 	return nil
 end
 
--- Engorge (bex_engorge, only during The Howling Mass): swallows every enemy within radius 350 for engorge_duration 2.0,
--- "disabled and invulnerable", then ejects them for engorge_damage 150 / 225 / 300. The 2 s of invulnerability can
--- save a hero our team is about to kill, so: two or more heroes, or one hero with no ally hero of ours near him (alone
--- with Bex, nothing of ours is lost). o: heroesIn (enemy heroes within the radius), alliesNearThem (allied heroes,
--- Bex not counted, within 800 of the nearest swallowed hero). Returns cast (bool), why ("group" / "alone").
+-- Engorge (bex_engorge, only during The Howling Mass; client 7029 npc_dota_hero_bex.txt): NO_TARGET, AbilityCastPoint
+-- 0.3, radius 350, engorge_duration 2.0 (swallowed enemies "disabled and invulnerable"), engorge_damage 150/225/300
+-- magical + engorge_madness 25 at the ejection, thrown in a cone the way the Mass moves (knockback_enemy_distance 250),
+-- break_distance 425. Only with a purpose (maintainer, 2026-12-12: "be aware that engorge make enemies invulnerable for
+-- 2 seconds before dealing damage. this would prevent shriek to build up the mouth of madness, so please use it wisely.
+-- for example to engorge enemies and puke them under ally tower. then use shriek afterwards, not during
+-- invulnerabilities."), never while her Shriek runs:
+--   "finish": the ejection damage kills a swallowed hero (o.killable >= 1);
+--   "save": a swallowed hero is about to kill an ally hero next to him (o.allyDying);
+--   "tower": our tower within ENGORGE_AHEAD (o.towerDist; dir "tower") or ENGORGE_ALLIES allied heroes within it
+--   (o.alliesAhead; dir "allies"): she rolls there during the 2s, so they are thrown under it.
+-- o.heroesIn: enemy heroes within the radius; o.shrieking. Returns cast, why, dir ("tower" / "allies" / nil).
+BexRules.ENGORGE_AHEAD = 900
+BexRules.ENGORGE_ALLIES = 2
 function BexRules.Engorge(o)
-	local heroes = o.heroesIn or 0
-	if heroes >= 2 then
-		return true, "group"
+	if (o.heroesIn or 0) < 1 or o.shrieking then
+		return false, nil, nil
 	end
-	if heroes == 1 and (o.alliesNearThem or 0) == 0 then
-		return true, "alone"
+	if (o.killable or 0) >= 1 then
+		return true, "finish", nil
 	end
-	return false, nil
+	if o.allyDying then
+		return true, "save", nil
+	end
+	if o.towerDist ~= nil and o.towerDist <= BexRules.ENGORGE_AHEAD then
+		return true, "tower", "tower"
+	end
+	if (o.alliesAhead or 0) >= BexRules.ENGORGE_ALLIES then
+		return true, "tower", "allies"
+	end
+	return false, nil, nil
 end
 
 -- Where the Scepter Tendril (bex_tendril, cast range 900, attack_range 800) goes: on the way from Bex to the enemy,

@@ -200,15 +200,24 @@ T.test("bex rules: The Howling Mass from outside the fight, rolled at the cores 
 	T.eq(R.MassSteer({ hp = 0.6, hasSpot = false }), nil, "nothing to steer at")
 end)
 
-T.test("bex rules: Engorge", function()
+T.test("bex rules: Engorge only to finish, save or throw them under our tower (maintainer, 2026-12-12)", function()
 	local R = rules()
-	T.eq(R.Engorge({ heroesIn = 0 }), false, "nobody in reach")
-	local cast, why = R.Engorge({ heroesIn = 2, alliesNearThem = 3 })
-	T.eq(why, "group", "two heroes")
-	cast, why = R.Engorge({ heroesIn = 1, alliesNearThem = 0 })
-	T.eq(why, "alone", "one hero, nobody of ours near")
-	T.eq(R.Engorge({ heroesIn = 1, alliesNearThem = 1 }), false, "not when an ally would lose the kill")
-	T.eq(cast, true, "cast")
+	T.eq(R.Engorge({ heroesIn = 0, killable = 1 }), false, "nobody in reach")
+	T.eq(
+		R.Engorge({ heroesIn = 2 }),
+		false,
+		"two heroes and no purpose: no Engorge (it would hide them from the Shriek)"
+	)
+	T.eq(select(2, R.Engorge({ heroesIn = 1, killable = 1 })), "finish", "the ejection kills")
+	T.eq(select(2, R.Engorge({ heroesIn = 1, allyDying = true })), "save", "off a dying ally")
+	local cast, why, dir = R.Engorge({ heroesIn = 2, towerDist = 700 })
+	T.eq(cast, true, "our tower 700 away")
+	T.eq(why, "tower", "why")
+	T.eq(dir, "tower", "dir")
+	T.eq(R.Engorge({ heroesIn = 2, towerDist = 1200 }), false, "the tower too far")
+	T.eq(select(3, R.Engorge({ heroesIn = 2, alliesAhead = 2 })), "allies", "into two of our heroes")
+	T.eq(R.Engorge({ heroesIn = 2, alliesAhead = 1 }), false, "one ally is no reason")
+	T.eq(R.Engorge({ heroesIn = 2, killable = 2, shrieking = true }), false, "never while her Shriek runs")
 end)
 
 T.test("bex rules: the Tendril goes between Bex and the fight", function()
@@ -1102,4 +1111,82 @@ T.test("bex: a death in The Howling Mass ends it with how=died, stamped with her
 	X.SkillsComplement()
 	T.ok(printed("%[SHy%-BEX%] t=105 bex howling%-mass%-end how=died secs=5%.0"), "the end line at the death time")
 	T.eq(bot._bexMass, nil, "state cleared")
+end)
+
+local function massBex(names)
+	local bot, orders = ready(names)
+	bot.HasModifier = function(_, name)
+		return name == "modifier_bex_howling_mass"
+	end
+	for _, ally in ipairs(Stub.teams[GetTeam()]) do
+		if ally ~= bot then
+			ally._loc = bot._loc + Vector(-6000, 0, 0)
+		end
+	end
+	return bot, orders
+end
+
+T.test("bex: in the Mass the Shriek goes first, and no Engorge without a purpose", function()
+	local X = loadBex()
+	local bot, orders = massBex({ "bex_shriek", "bex_engorge" })
+	local enemies = Stub.teams[GetOpposingTeam()]
+	enemies[1]._loc = bot._loc + Vector(200, 0, 0)
+	enemies[2]._loc = bot._loc + Vector(250, 50, 0)
+	Stub.time = 10
+	X.SkillsComplement()
+	T.eq(orders[1], "bex_shriek", "the radial Shriek while they are hittable")
+	Stub.time = 11
+	X.SkillsComplement()
+	for _, name in ipairs(orders) do
+		T.ok(name ~= "bex_engorge", "no Engorge: no tower, no allies, nobody to finish")
+	end
+end)
+
+T.test("bex: Engorge near our tower, rolled there for 2s, then the ejection line", function()
+	local X = loadBex()
+	local bot, orders = massBex({ "bex_engorge" })
+	local enemies = Stub.teams[GetOpposingTeam()]
+	enemies[1]._loc = bot._loc + Vector(200, 0, 0)
+	enemies[2]._loc = bot._loc + Vector(250, 50, 0)
+	local tower = Stub.newUnit({ name = "npc_dota_goodguys_tower1_mid", team = GetTeam(), hero = false })
+	tower._loc = bot._loc + Vector(-700, 0, 0)
+	tower.IsBuilding = function()
+		return true
+	end
+	bot.GetNearbyTowers = function(_, _, enemy)
+		return enemy and {} or { tower }
+	end
+	local moves = {}
+	bot.Action_MoveToLocation = function(_, loc)
+		moves[#moves + 1] = loc
+	end
+	Stub.time = 10
+	X.SkillsComplement()
+	T.eq(orders[1], "bex_engorge", "Engorge")
+	T.ok(printed("engorge why=tower heroes=2 towerDist=700"), "the [SHy-BEX] engorge line")
+	Stub.time = 10.5
+	X.SkillsComplement()
+	T.ok(#moves >= 1 and moves[#moves].x < bot._loc.x, "she rolls to the tower while they are swallowed")
+	T.ok(printed("howling%-mass%-steer target=engorge%-tower"), "the steer line names the tower")
+	T.ok(printed("engorge%-probe secs="), "the probe line")
+	Stub.time = 12.4
+	X.SkillsComplement()
+	T.ok(printed("engorge%-end why=tower ejected=2 dir=tower towerDist=700"), "the end line")
+end)
+
+T.test("bex: Engorge finishes a hero the ejection kills", function()
+	local X = loadBex()
+	local bot, orders = massBex({ "bex_engorge" })
+	local enemy = Stub.teams[GetOpposingTeam()][1]
+	enemy._loc = bot._loc + Vector(200, 0, 0)
+	enemy._hp = 100
+	enemy.GetActualIncomingDamage = function(_, damage)
+		return damage
+	end
+	bot:GetAbilityByName("bex_engorge").GetSpecialValueInt = function(_, key)
+		return ({ radius = 350, engorge_damage = 150 })[key] or 0
+	end
+	X.SkillsComplement()
+	T.eq(orders[1], "bex_engorge", "Engorge")
+	T.ok(printed("engorge why=finish heroes=1"), "the finish line")
 end)

@@ -147,7 +147,6 @@ local cosmicHorrorsDesire, cosmicHorrorsLocation, cosmicHorrorsWhy
 local eldritchGraspDesire, eldritchGraspTarget
 local shriekDesire, shriekLocation, shriekWhy
 local howlingMassDesire, howlingMassWhy
-local engorgeDesire, engorgeWhy
 local tendrilDesire, tendrilLocation
 local context
 local hpRatio
@@ -234,7 +233,7 @@ function X.SkillsComplement()
 		X.MassTick()
 		return
 	end
-	bot._bexMassCasts = nil
+	bot._bexMassCasts, bot._bexEngorge = nil, nil
 	if Fu.CanNotUseAbility(bot) or bot:IsInvisible() or X.OrderLocked() then
 		return
 	end
@@ -250,13 +249,7 @@ function X.SkillsComplement()
 		X.Request("mass", nil, howlingMassWhy)
 		return
 	end
-	engorgeDesire, engorgeWhy = X.ConsiderEngorge()
-	if engorgeDesire > 0 then
-		X.Log("engorge", 3, "engorge why=%s", engorgeWhy)
-		bot:Action_UseAbility(engorgeAbility)
-		X.Lock(engorgeAbility, 0)
-		return
-	end
+	-- Engorge is a sub-ability of The Howling Mass (hidden outside it): X.MassTick.
 	if X.RunCombo() then
 		return
 	end
@@ -1141,47 +1134,81 @@ end
 -- at, the mode hold stays on (the outpost hold, 0.6s at a time), so only these move orders steer her. Game 126 showed
 -- the Mass moves (moved=943 and 2181); howling-mass-steer shows whether these orders steer it.
 function X.MassTick()
-	if not bot:HasModifier(MASS_MODIFIER) or X.OrderLocked() then
+	if not bot:HasModifier(MASS_MODIFIER) then
+		return
+	end
+	X.TrackEngorge()
+	if X.OrderLocked() then
 		return
 	end
 	local now = DotaTime()
-	local engorge, engorgeWhyNow = X.ConsiderEngorge()
-	if engorge > 0 then
-		X.Log("engorge", 3, "engorge why=%s", engorgeWhyNow)
-		bot:Action_UseAbility(engorgeAbility)
-		X.Lock(engorgeAbility, 0)
-		return
-	end
-	if bot._bexShriek == nil and bot._bexPending == nil and Fu.CanCastAbility(shriekAbility) then
+	-- Swallowed heroes are invulnerable for engorge_duration: no Shriek, Horrors or Grasp at them until the ejection.
+	local swallowing = X.Swallowing()
+	-- The Shriek first, while the enemies are hittable (Engorge would hide them for 2s).
+	if not swallowing and bot._bexShriek == nil and bot._bexPending == nil and Fu.CanCastAbility(shriekAbility) then
 		local radius = shriekAbility:GetSpecialValueInt("radial_blast_radius")
 		if radius <= 0 then
 			radius = 550
 		end
 		if #HittableHeroesNear(bot:GetLocation(), radius - 50) >= 1 then
+			X.EngorgeAfter("shriek")
 			X.Request("shriek", nil, "mass")
 			return
 		end
 	end
-	if X.MassCasts() then
-		return
+	if not swallowing then
+		local engorge, engorgeWhyNow, engorgeGoal, engorgeDir, engorgeHeroes = X.ConsiderEngorge()
+		if engorge > 0 then
+			X.Log(
+				"engorge",
+				3,
+				"engorge why=%s heroes=%d towerDist=%.0f",
+				engorgeWhyNow,
+				engorgeHeroes,
+				engorgeDir == "tower" and GetUnitToLocationDistance(bot, engorgeGoal) or -1
+			)
+			bot._bexEngorge = {
+				at = now,
+				why = engorgeWhyNow,
+				goal = engorgeGoal,
+				dir = engorgeDir or "none",
+				heroes = engorgeHeroes,
+			}
+			bot:Action_UseAbility(engorgeAbility)
+			X.Lock(engorgeAbility, 0)
+			return
+		end
+		if X.MassCasts() then
+			return
+		end
 	end
 	local x, y, _, heroes, cores = BexRules.WeightedSpot(X.EnemyPoints(2500), 300)
 	local goal = BexRules.MassSteer({
 		hp = Fu.GetHP(bot),
 		hurt = bot:WasRecentlyDamagedByAnyHero(1.5),
-		hasSpot = x ~= nil,
+		hasSpot = x ~= nil or (swallowing and bot._bexEngorge.goal ~= nil),
 	})
 	if goal == nil then
 		return
 	end
-	local target = goal == "fountain" and Fu.GetTeamFountain() or Vector(x, y, bot:GetLocation().z)
+	-- While they are swallowed she rolls to the tower or our heroes: the ejection cone goes the way the Mass moves.
+	local target
+	if goal == "fountain" then
+		target = Fu.GetTeamFountain()
+	elseif swallowing and bot._bexEngorge.goal ~= nil then
+		target = bot._bexEngorge.goal
+	else
+		target = Vector(x, y, bot:GetLocation().z)
+	end
 	bot._castHoldUntil, bot._bexHoldWantAt = now + 0.6, now
 	if now >= (bot._bexSteerAt or -1) then
 		bot._bexSteerAt = now + 0.25
 		bot:Action_MoveToLocation(target)
 	end
 	local name = "fountain"
-	if goal == "cluster" then
+	if swallowing and target == bot._bexEngorge.goal then
+		name = "engorge-" .. bot._bexEngorge.dir
+	elseif goal == "cluster" then
 		local nearest, nearestDist = nil, math.huge
 		for _, point in ipairs(X.EnemyPoints(2500)) do
 			local dx, dy = point.x - x, point.y - y
@@ -1270,6 +1297,7 @@ function X.MassCasts()
 				bestCount,
 				GetUnitToLocationDistance(bot, location)
 			)
+			X.EngorgeAfter("horrors")
 			X.MassOrder(casts, "horrors", cosmicHorrorsAbility)
 			bot:Action_UseAbilityOnLocation(cosmicHorrorsAbility, location)
 			return true
@@ -1296,7 +1324,8 @@ function X.MassOrder(casts, name, ability)
 end
 
 -- Engorge (bex_engorge, only in The Howling Mass): NO_TARGET, radius 350, enemies swallowed for engorge_duration 2.0
--- and invulnerable meanwhile. Rules in BexRules.Engorge.
+-- and invulnerable meanwhile. Rules in BexRules.Engorge (finish / save / tower). Returns desire, why, goal (where to
+-- roll while they are swallowed: the tower, or the middle of our heroes), dir, heroes.
 function X.ConsiderEngorge()
 	if not Fu.CanCastAbility(engorgeAbility) then
 		return BOT_ACTION_DESIRE_NONE, nil
@@ -1305,20 +1334,133 @@ function X.ConsiderEngorge()
 	if radius <= 0 then
 		radius = 350
 	end
+	local damage = engorgeAbility:GetSpecialValueInt("engorge_damage")
+	if damage <= 0 then
+		damage = 150
+	end
 	local heroes = HittableHeroesNear(bot:GetLocation(), radius - 25)
-	local alliesNearThem = 0
-	if #heroes == 1 then
-		for _, ally in pairs(Fu.GetAlliesNearLoc(heroes[1]:GetLocation(), 800) or {}) do
-			if ally ~= bot and Fu.IsValidHero(ally) and not ally:IsIllusion() then
-				alliesNearThem = alliesNearThem + 1
+	local killable, allyDying = 0, false
+	for _, enemy in ipairs(heroes) do
+		if Fu.CanKillTarget(enemy, damage, DAMAGE_TYPE_MAGICAL) then
+			killable = killable + 1
+		end
+		for _, ally in pairs(Fu.GetAlliesNearLoc(enemy:GetLocation(), 400) or {}) do
+			if
+				ally ~= bot
+				and Fu.IsValidHero(ally)
+				and not ally:IsIllusion()
+				and Fu.GetHP(ally) < 0.3
+				and ally:WasRecentlyDamagedByAnyHero(1.0)
+			then
+				allyDying = true
 			end
 		end
 	end
-	local cast, why = BexRules.Engorge({ heroesIn = #heroes, alliesNearThem = alliesNearThem })
-	if cast then
-		return BOT_ACTION_DESIRE_HIGH, why
+	-- Our nearest tower within reach, else the middle of our heroes there.
+	local goal, towerDist = nil, nil
+	for _, tower in pairs(bot:GetNearbyTowers(BexRules.ENGORGE_AHEAD, false) or {}) do
+		if Fu.IsValidBuilding(tower) then
+			local dist = GetUnitToUnitDistance(bot, tower)
+			if towerDist == nil or dist < towerDist then
+				goal, towerDist = tower:GetLocation(), dist
+			end
+		end
 	end
-	return BOT_ACTION_DESIRE_NONE, nil
+	local alliesAhead, sumX, sumY = 0, 0, 0
+	for _, ally in pairs(Fu.GetAlliesNearLoc(bot:GetLocation(), BexRules.ENGORGE_AHEAD) or {}) do
+		if ally ~= bot and Fu.IsValidHero(ally) and not ally:IsIllusion() then
+			local loc = ally:GetLocation()
+			alliesAhead, sumX, sumY = alliesAhead + 1, sumX + loc.x, sumY + loc.y
+		end
+	end
+	local cast, why, dir = BexRules.Engorge({
+		heroesIn = #heroes,
+		shrieking = bot._bexShriek ~= nil,
+		killable = killable,
+		allyDying = allyDying,
+		towerDist = towerDist,
+		alliesAhead = alliesAhead,
+	})
+	if not cast then
+		return BOT_ACTION_DESIRE_NONE, nil
+	end
+	if dir == "allies" then
+		goal = Vector(sumX / alliesAhead, sumY / alliesAhead, bot:GetLocation().z)
+	elseif dir ~= "tower" then
+		goal = nil
+	end
+	return BOT_ACTION_DESIRE_HIGH, why, goal, dir, #heroes
+end
+
+-- Inside the engorge_duration (2.0s, + 0.3 for the cast point) after an Engorge order.
+function X.Swallowing()
+	local engorge = bot._bexEngorge
+	return engorge ~= nil and engorge.endAt == nil and DotaTime() - engorge.at < 2.3
+end
+
+-- Engorge after the order: one probe 0.5s in (the swallowed heroes' state and modifier names, for the skip rule), and
+-- the end line at the ejection (engorge-end ejected= dir= towerDist=). The 3s after it, a Shriek or Horrors says
+-- engorge-after spell= (X.EngorgeAfter).
+function X.TrackEngorge()
+	local engorge = bot._bexEngorge
+	if engorge == nil then
+		return
+	end
+	local now = DotaTime()
+	local age = now - engorge.at
+	if not engorge.probed and age >= 0.5 then
+		engorge.probed = true
+		local names, invulnerable, seen = {}, 0, 0
+		for _, enemy in pairs(Fu.GetEnemiesNearLoc(bot:GetLocation(), 600) or {}) do
+			if Fu.IsValidHero(enemy) then
+				seen = seen + 1
+				if enemy:IsInvulnerable() then
+					invulnerable = invulnerable + 1
+				end
+				for i = 0, (enemy:NumModifiers() or 0) - 1 do
+					local name = enemy:GetModifierName(i)
+					if type(name) == "string" and string.find(name, "bex", 1, true) then
+						names[#names + 1] = name
+					end
+				end
+			end
+		end
+		X.Log(
+			"engorge-probe",
+			0,
+			"engorge-probe secs=%.1f seen=%d invulnerable=%d mods=%s",
+			age,
+			seen,
+			invulnerable,
+			#names > 0 and table.concat(names, ",") or "-"
+		)
+	end
+	if engorge.endAt == nil and age >= 2.3 then
+		engorge.endAt = now
+		X.Log(
+			"engorge-end",
+			0,
+			"engorge-end why=%s ejected=%d dir=%s towerDist=%.0f",
+			engorge.why,
+			#HittableHeroesNear(bot:GetLocation(), 700),
+			engorge.dir,
+			engorge.dir == "tower" and engorge.goal ~= nil and GetUnitToLocationDistance(bot, engorge.goal) or -1
+		)
+	end
+end
+
+-- A Shriek or Horrors in the 3s after an ejection.
+function X.EngorgeAfter(spell)
+	local engorge = bot._bexEngorge
+	if engorge ~= nil and engorge.endAt ~= nil and DotaTime() - engorge.endAt <= 3 then
+		X.Log(
+			"engorge-after",
+			3,
+			"engorge-after spell=%s heroes=%d",
+			spell,
+			#HittableHeroesNear(bot:GetLocation(), 700)
+		)
+	end
 end
 
 -- Tendril from Beyond (bex_tendril, Scepter, IsGrantedByScepter, hidden until then): POINT | AOE, AbilityCastRange 900,
