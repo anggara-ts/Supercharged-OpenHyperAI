@@ -461,6 +461,11 @@ function X.CheckGraspSelfProbe()
 		return
 	end
 	bot._bexGraspSelfAt = nil
+	-- Read more than 3s late (she died, no think ran: game 128, a stale grasp-self-refused at 686): no answer.
+	if DotaTime() - at > 3 then
+		X.Log("grasp-self", 60, "grasp-self-dropped late=%.1f", DotaTime() - at)
+		return
+	end
 	local cooldown = eldritchGraspAbility:GetCooldownTimeRemaining()
 	if cooldown > 0 then
 		bot._bexGraspSelfOk = true
@@ -644,6 +649,7 @@ end
 -- The enemy group she would roll at, once per think (SkillsComplement): the spot (BexRules.WeightedSpot, cores weigh
 -- more), its distance, our heroes within 1200 of it, the summed HP fraction of the heroes there, whether a core there is
 -- under BexRules.ROLL_CORE_HP, and the roll gate's answer (nil, "alone", "healthy").
+local GROUP_AROUND = 1200
 function X.UpdateGroup()
 	local points = X.EnemyPoints(BexRules.MASS_REACH + 300)
 	local x, y, _, heroes, cores = BexRules.WeightedSpot(points, 300)
@@ -655,13 +661,17 @@ function X.UpdateGroup()
 	local spot = Vector(x, y, bot:GetLocation().z)
 	group.x, group.y, group.heroes, group.cores = x, y, heroes, cores
 	group.dist = GetUnitToLocationDistance(bot, spot)
+	-- Every enemy hero within GROUP_AROUND of the spot counts for "alone" and the group HP, not only the ones inside the
+	-- 300 spot (game 128, 3104: the gate saw enemies=2 where the retreat saw 5; three skip-then-roll casts, all died).
 	local health, maxHealth = 0, 0
-	for _, point in ipairs(points) do
-		local dx, dy = point.x - x, point.y - y
-		if dx * dx + dy * dy <= 300 * 300 then
-			health = health + point.unit:GetHealth()
-			maxHealth = maxHealth + point.unit:GetMaxHealth()
-			if point.core and Fu.GetHP(point.unit) < BexRules.ROLL_CORE_HP then
+	group.around = 0
+	for _, enemy in pairs(Fu.GetEnemiesNearLoc(spot, GROUP_AROUND) or {}) do
+		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+			group.around = group.around + 1
+			health = health + enemy:GetHealth()
+			maxHealth = maxHealth + enemy:GetMaxHealth()
+			local okCore, core = pcall(Fu.IsCore, enemy)
+			if okCore and core == true and Fu.GetHP(enemy) < BexRules.ROLL_CORE_HP then
 				group.coreLow = true
 			end
 		end
@@ -675,7 +685,7 @@ function X.UpdateGroup()
 		end
 	end
 	group.gate = BexRules.RollGate({
-		heroes = heroes,
+		heroes = math.max(heroes, group.around),
 		alliesAtGroup = group.allies,
 		groupHp = group.hp,
 		coreLow = group.coreLow,
@@ -798,6 +808,14 @@ end
 -- second, each order replacing the one before.
 function X.Lock(ability, castPoint)
 	bot._bexLock = { ability = ability, untilAt = DotaTime() + (castPoint or 0) + 0.35 }
+end
+
+-- Inside The Howling Mass the lock lasts until the spell's cooldown starts, at most castPoint + MASS_LOCK (game 128:
+-- with castPoint + 0.35 a second order went out in the same second at 1546, 2391, 2930 and 3106 - Horrors, Shriek and
+-- Grasp, or Horrors and a steer move - and the first was refused; OrderLocked frees it once the cooldown shows).
+local MASS_LOCK = 1.0
+function X.MassLock(ability)
+	bot._bexLock = { ability = ability, untilAt = DotaTime() + ability:GetCastPoint() + MASS_LOCK }
 end
 
 function X.OrderLocked()
@@ -1052,6 +1070,10 @@ function X.ConsiderShriekStop()
 		end
 		return
 	end
+	-- Only a Shriek the API shows running, past its cast point (game 128: a Stop judged before the channel existed).
+	if not state.seenOn or now - state.start < 0.4 then
+		return
+	end
 	state.stopWhy, state.stopAt = why, now
 	bot:Action_UseAbility(shriekStopAbility)
 end
@@ -1201,7 +1223,7 @@ function X.ConsiderHowlingMass()
 			skip,
 			group.hp,
 			group.allies,
-			group.heroes,
+			math.max(group.heroes, group.around or 0),
 			tostring(group.coreLow),
 			group.dist
 		)
@@ -1252,8 +1274,16 @@ function X.MassTick()
 		if radius <= 0 then
 			radius = 550
 		end
-		if #HittableHeroesNear(bot:GetLocation(), radius - 50) >= 1 then
+		-- Not when the stop rule would cut it at once (game 128, 1045 and 1357: started at 0.25 HP, stopped as low-hp).
+		local stopNow = BexRules.ShriekStop({
+			emptyFor = 0,
+			hp = Fu.GetHP(bot),
+			hurtByHero = bot:WasRecentlyDamagedByAnyHero(1.0),
+			inMass = true,
+		})
+		if not stopNow and #HittableHeroesNear(bot:GetLocation(), radius - 50) >= 1 then
 			X.EngorgeAfter("shriek")
+			X.MassLock(shriekAbility)
 			X.Request("shriek", nil, "mass")
 			return
 		end
@@ -1280,7 +1310,7 @@ function X.MassTick()
 				heroes = engorgeHeroes,
 			}
 			bot:Action_UseAbility(engorgeAbility)
-			X.Lock(engorgeAbility, 0)
+			X.MassLock(engorgeAbility)
 			return
 		end
 		if X.MassCasts() then
@@ -1351,7 +1381,7 @@ function X.MassCasts()
 		bot._bexMassCasts = casts
 	end
 	for name, sent in pairs(casts.sent) do
-		if now - sent.at >= sent.ability:GetCastPoint() + 0.5 then
+		if now - sent.at >= sent.ability:GetCastPoint() + MASS_LOCK then
 			casts.sent[name] = nil
 			if sent.ability:GetCooldownTimeRemaining() > 0 then
 				casts.list[#casts.list + 1] = name
@@ -1423,8 +1453,8 @@ end
 function X.MassOrder(casts, name, ability)
 	local now = DotaTime()
 	casts.sent[name] = { at = now, ability = ability }
-	X.Lock(ability, ability:GetCastPoint())
-	bot._castHoldUntil = math.max(bot._castHoldUntil or now, now + ability:GetCastPoint() + 0.6)
+	X.MassLock(ability)
+	bot._castHoldUntil = math.max(bot._castHoldUntil or now, now + ability:GetCastPoint() + MASS_LOCK + 0.1)
 	bot._bexHoldWantAt = now
 end
 

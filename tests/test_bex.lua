@@ -116,11 +116,18 @@ end)
 T.test("bex rules: The Howling Mass", function()
 	local R = rules()
 	T.eq(R.HowlingMass({ heroesNear = 0, hp = 0.2, hurtByHero = true }), false, "no enemy hero near")
-	local cast, why = R.HowlingMass({ heroesNear = 1, hp = 0.3, hurtByHero = true })
-	T.eq(cast, true, "low and hit: the barrier")
+	local cast, why = R.HowlingMass({ heroesNear = 1, hp = 0.3, hurtByHero = true, alliesNear = 1 })
+	T.eq(cast, true, "low and hit, an ally near: the barrier")
 	T.eq(why, "save", "why")
-	cast, why = R.HowlingMass({ heroesNear = 2, hp = 0.8, teamFight = true })
+	T.eq(R.HowlingMass({ heroesNear = 1, hp = 0.3, hurtByHero = true }), false, "no save alone (game 128: 5 of 5 died)")
+	cast, why = R.HowlingMass({ heroesNear = 2, hp = 0.8, teamFight = true, alliesNear = 1 })
 	T.eq(why, "teamfight", "two heroes in a team fight")
+	T.eq(R.HowlingMass({ heroesNear = 2, hp = 0.45, teamFight = true, alliesNear = 2 }), false, "team fight under 50%")
+	T.eq(
+		R.HowlingMass({ heroesNear = 3, hp = 0.9, teamFight = true, alliesNear = 1 }),
+		false,
+		"team fight 3 against 1+1"
+	)
 	T.eq(R.HowlingMass({ heroesNear = 1, hp = 0.8, teamFight = true }), false, "one hero is no team fight cast")
 	cast, why = R.HowlingMass({ heroesNear = 1, hp = 0.8, engaging = true, targetNear = true, alliesNear = 1 })
 	T.eq(why, "engage", "engage with an ally")
@@ -985,8 +992,11 @@ T.test(
 		T.eq(orders[1], "bex_cosmic_horrors", "the root goes out between steer orders")
 		T.ok(printed("cosmic%-horrors why=mass heroes=1"), "the [SHy-BEX] line")
 		T.ok(bot._castHoldUntil ~= nil and bot._castHoldUntil >= 10.9, "the hold covers the cast point")
-		-- No cooldown after the cast point: the game did not take it.
 		Stub.time = 11
+		X.SkillsComplement()
+		T.eq(moves, 0, "held until the cooldown shows (game 128: a second order in the same second)")
+		-- No cooldown castPoint + 1.0s after the order: the game did not take it.
+		Stub.time = 11.4
 		X.SkillsComplement()
 		T.ok(printed("mass%-cast%-refused spell=horrors"), "the refusal is logged")
 		T.eq(#orders, 1, "and not tried again in this Mass")
@@ -1033,7 +1043,7 @@ T.test("bex rules: roll only with our side at the group and the enemies hurt (li
 	T.eq(R.RollGate({ heroes = 2, alliesAtGroup = 0, groupHp = 0.9 }), "alone", "never alone into 2 healthy heroes")
 	T.eq(R.RollGate({ heroes = 2, alliesAtGroup = 1, groupHp = 0.59 }), nil, "one ally, two hurt heroes")
 	-- The save does not care about the gate.
-	T.eq(select(2, R.HowlingMass({ heroesNear = 2, hp = 0.3, hurtByHero = true })), "save", "the save")
+	T.eq(select(2, R.HowlingMass({ heroesNear = 2, hp = 0.3, hurtByHero = true, alliesNear = 1 })), "save", "the save")
 end)
 
 T.test("bex: a healthy enemy group out of a fight gets a root and a skip line, not a roll", function()
@@ -1164,6 +1174,10 @@ T.test("bex: Engorge near our tower, rolled there for 2s, then the ejection line
 	X.SkillsComplement()
 	T.eq(orders[1], "bex_engorge", "Engorge")
 	T.ok(printed("engorge why=tower heroes=2 towerDist=700"), "the [SHy-BEX] engorge line")
+	-- The game took it: the cooldown shows and frees the lock.
+	bot:GetAbilityByName("bex_engorge").GetCooldownTimeRemaining = function()
+		return 29
+	end
 	Stub.time = 10.5
 	X.SkillsComplement()
 	T.ok(#moves >= 1 and moves[#moves].x < bot._loc.x, "she rolls to the tower while they are swallowed")
@@ -1280,4 +1294,47 @@ T.test("bex: with no spell for the save she does not step into the diver's reach
 	T.eq(#orders, 0, "nothing to cast")
 	T.ok(bot._yieldFrom ~= nil and bot._yieldUntil > DotaTime(), "the defend steps yield to the diver")
 	T.ok(printed("save%-yield ally=%S+ attacker=%S+ dist=%d+"), "the yield line")
+end)
+
+-- 12. Game 128 ------------------------------------------------------------------------------------------------------
+
+T.test(
+	"bex: no Shriek Stop inside the Shriek's cast point (game 128: a Stop judged before the channel existed)",
+	function()
+		local X = loadBex()
+		local bot, orders = ready({ "bex_shriek", "bex_shriek_stop" })
+		bot.WasRecentlyDamagedByAnyHero = function()
+			return true
+		end
+		bot._hp = 200
+		bot._bexShriek = { start = 0, lastHit = 0, why = "test", seen = {}, coneHp = {}, running = true }
+		Stub.time = 0.2
+		X.SkillsComplement()
+		T.eq(#orders, 0, "0.2s in: no Stop")
+	end
+)
+
+T.test("bex: no in-Mass Shriek when the stop rule would cut it at once (game 128: 0.25 HP)", function()
+	local X = loadBex()
+	local bot, orders = ready({ "bex_shriek" })
+	bot.HasModifier = function(_, name)
+		return name == "modifier_bex_howling_mass"
+	end
+	bot.WasRecentlyDamagedByAnyHero = function()
+		return true
+	end
+	bot._hp = 250
+	Stub.teams[GetOpposingTeam()][1]._loc = bot._loc + Vector(200, 0, 0)
+	X.SkillsComplement()
+	T.eq(#orders, 0, "no Shriek at 0.25 HP while hit")
+end)
+
+T.test("bex: a Grasp self probe read more than 3s late is dropped (game 128: after her death)", function()
+	local X = loadBex()
+	local bot = ready({})
+	bot._bexGraspSelfAt = 0
+	Stub.time = 30
+	X.CheckGraspSelfProbe()
+	T.eq(bot._bexGraspSelfRefused, nil, "no refusal recorded")
+	T.ok(printed("grasp%-self%-dropped late=30%.0"), "the dropped line")
 end)

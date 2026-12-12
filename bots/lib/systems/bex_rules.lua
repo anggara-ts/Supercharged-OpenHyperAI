@@ -284,12 +284,15 @@ function BexRules.RollGate(o)
 	return nil
 end
 
+-- The save and team-fight casts need our heroes near too (game 128: 5 of 5 cast at HP 0.27-0.61 ended in her death):
+-- a save with an ally of ours within 1200, a team fight at HP 50%+ with at least the enemy heroes near minus one.
 function BexRules.HowlingMass(o)
+	local allies = o.alliesNear or 0
 	if (o.heroesNear or 0) >= 1 then
-		if o.hp < 0.4 and o.hurtByHero then
+		if o.hp < 0.4 and o.hurtByHero and allies >= 1 then
 			return true, "save"
 		end
-		if o.teamFight and o.heroesNear >= 2 and o.hp >= 0.3 then
+		if o.teamFight and o.heroesNear >= 2 and o.hp >= 0.5 and allies >= o.heroesNear - 1 then
 			return true, "teamfight"
 		end
 		if o.engaging and o.targetNear and (o.alliesNear or 0) >= 1 and o.hp >= 0.5 then
