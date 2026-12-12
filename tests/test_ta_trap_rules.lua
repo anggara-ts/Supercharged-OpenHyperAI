@@ -292,6 +292,98 @@ local function enemy(extra)
 	return e
 end
 
+-- Live game 7132d75, 74:30 (maintainer: "TA walk back to defend so far instead of TP or use psionic projection to
+-- teleport to her trap"): assigned our top rim from 11,384 away, she walked.
+T.test("ta traps: game 7132d75 74:30 - defending far from the rim, Psionic Projection to a trap by it", function()
+	local R = rules()
+	local function decide(over)
+		local s = {
+			ta = { x = 11384, y = 0 },
+			points = { { x = 0, y = 0, name = "rim" } },
+			traps = { { x = 0, y = 800, key = "a", kind = "anchor", enemies = 0, allies = 0 } },
+			enemyNear = 0,
+		}
+		for key, value in pairs(over or {}) do
+			s[key] = value
+		end
+		return R.DefendProjection(s)
+	end
+	local d = decide()
+	T.eq(d.act, "cast", "11,384 from the rim, a trap 800 from it, no enemy within 900")
+	T.eq(d.why, "defend")
+	T.eq(d.trap.key, "a")
+	T.near(d.dist, 11384, 1e-6)
+	T.near(d.trapDist, 800, 1e-6)
+	T.eq(d.point.name, "rim")
+	d = decide({ traps = { { x = 0, y = 1300, key = "b", kind = "mine" } } })
+	T.eq(d.act, nil, "the only trap is 1300 from the rim")
+	T.eq(d.why, "no-trap")
+	d = decide({ ta = { x = 2500, y = 0 } })
+	T.eq(d.why, "close", "2500 from the rim: she walks")
+	d = decide({ enemyNear = 1 })
+	T.eq(d.why, "enemy-near", "an enemy hero 800 from her would cut the 2 s channel")
+	d = decide({ traps = { { x = 0, y = 800, key = "a", kind = "anchor", enemies = 2, allies = 0 } } })
+	T.eq(d.why, "outnumbered", "two enemy heroes at the trap, none of ours")
+	d = decide({ traps = { { x = 0, y = 800, key = "a", kind = "anchor", enemies = 1, allies = 0 } } })
+	T.eq(d.act, "cast", "one enemy hero there: she may land")
+	d = decide({
+		traps = {
+			{ x = 0, y = 1100, key = "far", kind = "mine" },
+			{ x = 0, y = 400, key = "near", kind = "anchor" },
+		},
+	})
+	T.eq(d.trap.key, "near", "the trap nearest the rim")
+	d = decide({ points = { { x = 0, y = 0, name = "rim", tpLand = { x = 0, y = 100 } } } })
+	T.eq(d.why, "tp-closer", "a ready TP lands 100 from the rim, the trap 800")
+	d = decide({ points = { { x = 0, y = 0, name = "rim", tpLand = { x = 0, y = 600 } } } })
+	T.eq(d.act, "cast", "the TP lands 600 away, the trap 800: not 300 nearer, so the projection")
+end)
+
+T.test("ta traps: an anchor trap behind each of our T3s, inside the budget", function()
+	local R = rules()
+	local spot = R.AnchorSpot({ x = 0, y = 0 }, { x = 3000, y = 0 })
+	T.near(spot.x, 500, 1e-9, "500 toward our Ancient")
+	T.near(spot.y, 0, 1e-9)
+	spot = R.AnchorSpot({ x = 10, y = 20 }, nil)
+	T.eq(spot.x, 10, "no Ancient: the rim itself")
+	local function choose(over)
+		local s = {
+			ta = { x = 0, y = 1000 },
+			castRange = 1800,
+			rims = { { lane = 1, x = 0, y = 0 }, { lane = 3, x = 10000, y = 0 } },
+			ancient = { x = 3000, y = 0 },
+			traps = {},
+			live = 0,
+			maxTraps = 8,
+		}
+		for key, value in pairs(over or {}) do
+			s[key] = value
+		end
+		return R.ChooseAnchor(s)
+	end
+	local a = choose()
+	T.eq(a.act, "place", "the top rim's anchor spot is in cast range")
+	T.eq(a.lane, 1)
+	T.near(a.spot.x, 500, 1e-9)
+	a = choose({ traps = { { x = 600, y = 0, kind = "anchor" } }, live = 1 })
+	T.eq(a.why, "none", "the top rim has its anchor; bottom is out of range")
+	a = choose({ traps = { { x = 900, y = 300, kind = "mine" } }, live = 1 })
+	T.eq(a.why, "too-close", "a lane mine 500 from the spot")
+	a = choose({ live = 3, maxTraps = 5 })
+	T.eq(a.why, "spare", "3 of 5 live: the two reserve traps stay free")
+	a = choose({ creeps = { { x = 500, y = 400 } } })
+	T.eq(a.why, "creep-near", "an enemy creep would see it fade in")
+	a = choose({ ta = { x = 0, y = 5000 } })
+	T.eq(a.why, "none", "out of cast range")
+	-- The budget's spare comes back from any other trap first; an anchor is not a stale mine.
+	local traps = { { key = "anchor", kind = "anchor", first = 1 }, { key = "v", kind = "vision", first = 50 } }
+	T.eq(R.RestoreSpare(traps, 5, 5), "v", "the anchor is retired last")
+	local spring, why =
+		R.Spring({ age = 60, kind = "anchor", enemies = { { dist = 100, distSoon = 100 } }, taNear = true })
+	T.eq(spring, false, "an anchor does not go off just because Templar stands near")
+	T.eq(why, "hold")
+end)
+
 T.test("ta traps: a fresh trap waits for its charge", function()
 	local R = rules()
 	local spring, why, index, charged = R.Spring({ age = 1.0, kind = "fight", enemies = { enemy() }, taNear = true })

@@ -149,6 +149,10 @@ function X.SkillsComplement()
 		bot:ActionQueue_UseAbilityOnLocation(psionicTrapAbility, psionicTrapLocation)
 		return
 	end
+	-- #390: Psionic Projection to a trap by the lane she defends (X.ConsiderDefendProjection).
+	if X.DefendProjectionThink() then
+		return
+	end
 	refractionDesire = X.ConsiderQ()
 	if refractionDesire > 0 then
 		Fu.SetQueuePtToINT(bot, false)
@@ -479,8 +483,15 @@ function X.NoteTrap(minion, now)
 	local key = string.format("%d:%d", math.floor(location.x / 25 + 0.5), math.floor(location.y / 25 + 0.5))
 	local record = trapState.records[key]
 	if record == nil then
-		record =
-			{ key = key, x = location.x, y = location.y, first = now - TRAP_FIRST_SKIP, last = now, kind = "fight" }
+		record = {
+			key = key,
+			x = location.x,
+			y = location.y,
+			z = location.z,
+			first = now - TRAP_FIRST_SKIP,
+			last = now,
+			kind = "fight",
+		}
 		if
 			trapState.pending ~= nil
 			and now - trapState.pending.t <= 3
@@ -507,6 +518,18 @@ function X.NoteTrap(minion, now)
 				live,
 				maxTraps,
 				maxTraps - live
+			)
+		elseif record.kind == "anchor" then
+			-- An anchor behind our T3 (rim = its lane): a Psionic Projection landing for the base defence.
+			X.TrapLog(
+				nil,
+				0,
+				"trap-mine kind=anchor rim=%s spot=%.0f,%.0f n=%d max=%d",
+				laneNames[record.lane] or "?",
+				record.x,
+				record.y,
+				#X.LiveTrapRecords(now),
+				X.MaxTraps()
 			)
 		end
 	end
@@ -809,6 +832,223 @@ function X.LogSpare(traps, live, maxTraps)
 	end
 	X.TrapLog(nil, 0, "trap-spare n=%d live=%d max=%d spare=%d", placed, live, maxTraps, maxTraps - live)
 end
+-- Psionic Projection to defend (#390, maintainer, live game 7132d75, 74:30: "TA walk back to defend so far instead of
+-- TP or use psionic projection to teleport to her trap"). Scepter, templar_assassin_trap_teleport (game files
+-- 2026-12-11, npc_dota_hero_templar_assassin.txt): point order, cast point 0.2, channel 2 s, cooldown 10, mana 50.
+-- In a defend mode she channels to a live trap within 1200 of a point of that lane (TrapRules.DefendProjection), and
+-- keeps one anchor trap behind each of our T3s (TrapRules.ChooseAnchor, in ConsiderR) as a landing. Its own pending
+-- (trapState.projection) and result line, so it works with or without #192's escape / engage projection.
+local defendModeLanes = {
+	[BOT_MODE_DEFEND_TOWER_TOP] = LANE_TOP,
+	[BOT_MODE_DEFEND_TOWER_MID] = LANE_MID,
+	[BOT_MODE_DEFEND_TOWER_BOT] = LANE_BOT,
+}
+local projectionAbility = nil
+function X.ProjectionAbility()
+	if projectionAbility == nil or projectionAbility:IsNull() then
+		projectionAbility = bot:GetAbilityByName("templar_assassin_trap_teleport")
+	end
+	return projectionAbility
+end
+-- Our T3 spots by lane (trapState.t3, remembered once a T3 falls), and our Ancient's spot.
+function X.OurRims()
+	local team = GetTeam()
+	local rims = {}
+	for _, lane in ipairs({ LANE_TOP, LANE_MID, LANE_BOT }) do
+		local tower = GetTower(team, laneTowers[lane][3])
+		if tower ~= nil and not tower:IsNull() and tower:IsAlive() then
+			local location = tower:GetLocation()
+			trapState.t3[lane] = { x = location.x, y = location.y }
+		end
+		local spot = trapState.t3[lane]
+		if spot ~= nil then
+			rims[#rims + 1] = { lane = lane, x = spot.x, y = spot.y }
+		end
+	end
+	local ancient = GetAncient(team)
+	local ancientSpot = nil
+	if ancient ~= nil and not ancient:IsNull() then
+		local location = ancient:GetLocation()
+		ancientSpot = { x = location.x, y = location.y }
+	end
+	return rims, ancientSpot
+end
+-- A ready TP (the TP slot 15, or Boots of Travel in the main slots).
+function X.TeleportReady()
+	for _, name in ipairs({ "item_tpscroll", "item_travel_boots", "item_travel_boots_2" }) do
+		local slot = bot:FindItemSlot(name)
+		if slot == 15 or slot >= 0 and slot <= 5 then
+			local item = bot:GetItemInSlot(slot)
+			if item ~= nil and not item:IsNull() and item:IsFullyCastable() then
+				return true
+			end
+		end
+	end
+	return false
+end
+-- The points she defends on a lane: the enemy's lane front, and the rim (our T3 spot) once our T1 and T2 there are
+-- down, else our outermost living tower there. tpLand: where a ready TP toward the point lands.
+function X.DefendPoints(lane)
+	local points = {}
+	local front = GetLaneFrontLocation(GetOpposingTeam(), lane, 0)
+	if front ~= nil then
+		points[#points + 1] = { x = front.x, y = front.y, name = "front" }
+	end
+	local outer = nil
+	for i = 1, 2 do
+		local tower = GetTower(GetTeam(), laneTowers[lane][i])
+		if outer == nil and tower ~= nil and not tower:IsNull() and tower:IsAlive() then
+			outer = tower:GetLocation()
+		end
+	end
+	if outer ~= nil then
+		points[#points + 1] = { x = outer.x, y = outer.y, name = "tower" }
+	else
+		X.OurRims()
+		local rim = trapState.t3[lane]
+		if rim ~= nil then
+			points[#points + 1] = { x = rim.x, y = rim.y, name = "rim" }
+		end
+	end
+	if X.TeleportReady() then
+		for _, point in ipairs(points) do
+			local ok, landing = pcall(Fu.GetNearbyLocationToTp, Vector(point.x, point.y, 0))
+			if ok and landing ~= nil then
+				point.tpLand = { x = landing.x, y = landing.y }
+			end
+		end
+	end
+	return points
+end
+-- [SHy-TA] projection-skip, once per reason every 10 s, only while she is PROJECTION_MIN_DIST or more from every point.
+function X.LogProjectionSkip(lane, points, decision)
+	local far = math.huge
+	for _, point in ipairs(points) do
+		far = math.min(far, TrapRules.Dist(bot:GetLocation(), point))
+	end
+	if far <= TrapRules.PROJECTION_MIN_DIST then
+		return
+	end
+	X.TrapLog(
+		"projskip" .. decision.why,
+		10,
+		"projection-skip why=%s lane=%s dist=%.0f trapDist=%.0f point=%s",
+		decision.why,
+		laneNames[lane] or "?",
+		far,
+		decision.trapDist or -1,
+		decision.point ~= nil and decision.point.name or "-"
+	)
+end
+function X.ConsiderDefendProjection()
+	local lane = defendModeLanes[bot:GetActiveMode()]
+	local now = DotaTime()
+	if
+		lane == nil
+		or not bot:HasScepter()
+		or trapState.projection ~= nil
+		or bot._trapTeleport ~= nil
+		or now < (trapState.projectionRetryAt or -999)
+		or now < (trapState.projectionCheckAt or -999)
+		or bot:IsRooted()
+		or not Fu.CanCastAbility(X.ProjectionAbility())
+	then
+		return BOT_ACTION_DESIRE_NONE, nil, nil
+	end
+	trapState.projectionCheckAt = now + 0.5
+	local points = X.DefendPoints(lane)
+	local traps = {}
+	for _, record in ipairs(X.LiveTrapRecords(now)) do
+		for _, point in ipairs(points) do
+			if TrapRules.Dist(record, point) <= TrapRules.PROJECTION_TRAP_RADIUS then
+				local location = Vector(record.x, record.y, record.z or 0)
+				traps[#traps + 1] = {
+					x = record.x,
+					y = record.y,
+					z = record.z,
+					key = record.key,
+					kind = record.kind,
+					enemies = #Fu.GetLastSeenEnemiesNearLoc(location, TrapRules.PROJECTION_TRAP_RADIUS),
+					allies = #Fu.GetAlliesNearLoc(location, TrapRules.PROJECTION_TRAP_RADIUS),
+				}
+				break
+			end
+		end
+	end
+	local location = bot:GetLocation()
+	local decision = TrapRules.DefendProjection({
+		ta = { x = location.x, y = location.y },
+		points = points,
+		traps = traps,
+		enemyNear = #Fu.GetNearbyHeroes(bot, TrapRules.PROJECTION_SAFE_RADIUS, true, BOT_MODE_NONE),
+	})
+	if decision.act ~= "cast" then
+		X.LogProjectionSkip(lane, points, decision)
+		return BOT_ACTION_DESIRE_NONE, nil, nil
+	end
+	local trap = decision.trap
+	return BOT_ACTION_DESIRE_HIGH, Vector(trap.x, trap.y, trap.z or location.z), decision, lane
+end
+-- Casts the defend projection when X.ConsiderDefendProjection says so; true when an order went out.
+function X.DefendProjectionThink()
+	local desire, target, decision, lane = X.ConsiderDefendProjection()
+	if desire <= 0 then
+		return false
+	end
+	trapState.projection = { at = DotaTime(), to = target, from = bot:GetLocation(), lane = lane }
+	pcall(
+		print,
+		string.format(
+			"[SHy-GRANTED] t=%.0f templar_assassin cast=templar_assassin_trap_teleport why=defend dist=%d hp=%.2f lane=%s point=%s pointDist=%d trapDist=%d",
+			DotaTime(),
+			math.floor(GetUnitToLocationDistance(bot, target)),
+			hpRatio or 0,
+			laneNames[lane] or "?",
+			tostring(decision.point.name),
+			math.floor(decision.dist),
+			math.floor(decision.trapDist)
+		)
+	)
+	bot:Action_ClearActions(false)
+	bot:ActionQueue_UseAbilityOnLocation(X.ProjectionAbility(), target)
+	return true
+end
+-- The defend projection's result (#192's line format): channelled= (seen channelling) and arrived= (channelled and
+-- within 800 of the trap spot: #192's escape projection in game 7132d75, t=4249, moved 3048 and ended 523 from the trap
+-- spot, so its 500 called a real teleport "not arrived"). Not arrived: no new defend projection for 15 s. Runs from
+-- TAConsiderTarget, before the cast gate, so it sees the channel.
+function X.WatchProjection()
+	local pending = trapState.projection
+	if pending == nil then
+		return
+	end
+	local now = DotaTime()
+	if bot:IsChanneling() then
+		pending.channelled = true
+		return
+	end
+	if not pending.channelled and now - pending.at < 3 then
+		return
+	end
+	trapState.projection = nil
+	local distance = GetUnitToLocationDistance(bot, pending.to)
+	local arrived = pending.channelled == true and distance <= 800
+	if not arrived then
+		trapState.projectionRetryAt = now + 15
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-GRANTED] t=%.0f templar_assassin trap-teleport-result why=defend channelled=%s arrived=%s dist=%d moved=%d lane=%s",
+			now,
+			tostring(pending.channelled == true),
+			tostring(arrived),
+			math.floor(distance),
+			math.floor(GetUnitToLocationDistance(bot, pending.from)),
+			laneNames[pending.lane] or "?"
+		)
+	)
+end
 function X.ConsiderR()
 	if not psionicTrapAbility:IsFullyCastable() then
 		return BOT_ACTION_DESIRE_NONE, 0
@@ -923,7 +1163,37 @@ function X.ConsiderR()
 				maxTraps
 			)
 		end
-		-- Lane mines first: the vision spots below would fill the budget otherwise.
+		local creeps = X.MineCreeps(castRange)
+		-- Anchors first (#390; with the Scepter only, since without Psionic Projection they would only take the lane
+		-- mines' budget): one trap behind each of our T3s, placed when she passes it with no enemy hero near.
+		if bot:HasScepter() then
+			local rims, ancient = X.OurRims()
+			local anchor = TrapRules.ChooseAnchor({
+				ta = bot:GetLocation(),
+				castRange = castRange,
+				rims = rims,
+				ancient = ancient,
+				traps = traps,
+				live = live,
+				maxTraps = maxTraps,
+				passable = X.IsSpotPassable,
+				creeps = creeps,
+			})
+			if anchor.act == "place" then
+				return X.TrapCast("anchor", anchor.lane, anchor.spot)
+			elseif anchor.why ~= "none" then
+				X.TrapLog(
+					"anchorskip" .. anchor.why,
+					10,
+					"trap-skip why=%s kind=anchor rim=%s live=%d max=%d",
+					anchor.why,
+					laneNames[anchor.lane] or "?",
+					live,
+					maxTraps
+				)
+			end
+		end
+		-- Lane mines next: the vision spots below would fill the budget otherwise.
 		local mine = TrapRules.ChooseMine({
 			ta = bot:GetLocation(),
 			castRange = castRange,
@@ -932,7 +1202,7 @@ function X.ConsiderR()
 			live = live,
 			maxTraps = maxTraps,
 			passable = X.IsSpotPassable,
-			creeps = X.MineCreeps(castRange),
+			creeps = creeps,
 			lost = trapState.lost,
 			now = now,
 		})
@@ -1012,6 +1282,8 @@ function X.ConsiderR()
 	return BOT_ACTION_DESIRE_NONE, 0
 end
 function X.TAConsiderTarget()
+	-- The defend projection's result line (#390): here, because the cast gate in SkillsComplement skips the channel.
+	X.WatchProjection()
 	local bot = GetBot()
 	if not Fu.IsRunning(bot) or bot:HasModifier("modifier_item_hurricane_pike_range") then
 		return

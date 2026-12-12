@@ -315,7 +315,11 @@ function Rules.RestoreSpare(traps, live, maxTraps)
 	if (maxTraps or 0) <= 0 or (live or 0) - retiring < maxTraps then
 		return nil
 	end
+	-- An anchor (a Psionic Projection landing by our base, AnchorSpot) goes last: it is the way back to defend.
 	local function rank(trap)
+		if trap.kind == "anchor" then
+			return 2
+		end
 		return trap.kind == "fight" and 0 or 1
 	end
 	local best
@@ -353,7 +357,7 @@ end
 -- in or walking into the radius), push-creeps (a dying trap among PUSH_CREEPS+ creeps while Templar pushes with spare
 -- traps), flee, chase, low, near, leaving (an uncharged trap whose enemy is about to walk out), kill (uncharged, a low
 -- enemy with us there), stale, creeps (charged, not a lane mine, PUSH_CREEPS+ creeps while she pushes with spare traps).
--- A hurt trap (one more hit kills it) with an enemy hero in reach goes off at once, whatever its kind; one marked retire
+-- An anchor springs like a lane mine. A hurt trap (one more hit kills it) with an enemy hero in reach goes off at once, whatever its kind; one marked retire
 -- still goes off as stale. why when not: creeps-only (dying, no enemy hero in reach, live game 121: both lane mines
 -- went off on creeps alone), hero-out (dying from a hero outside the radius: the slow would catch nobody), charging (an
 -- enemy inside, wait for full charge), hold (an enemy inside, nobody to follow up), none.
@@ -377,7 +381,9 @@ function Rules.Spring(s)
 		return false, s.heroHit and "hero-out" or "creeps-only", nil, charged
 	end
 	local inside = Rules.TRAP_RADIUS - Rules.INSIDE_PAD
-	local near = (s.taNear or s.allyNear) and s.kind ~= "mine"
+	-- A lane mine or an anchor ignores our heroes standing near (an anchor is kept as a Psionic Projection landing).
+	local still = s.kind == "mine" or s.kind == "anchor"
+	local near = (s.taNear or s.allyNear) and not still
 	local waitWhy, waitIndex
 	for index, enemy in ipairs(s.enemies or {}) do
 		if (enemy.dist or math.huge) <= inside then
@@ -413,10 +419,136 @@ function Rules.Spring(s)
 	if s.retire then
 		return true, "stale", nil, charged
 	end
-	if charged and pushCreeps and s.kind ~= "mine" then
+	if charged and pushCreeps and not still then
 		return true, "creeps", nil, charged
 	end
 	return false, "none", nil, charged
+end
+
+-- Psionic Projection (Scepter, templar_assassin_trap_teleport; game files 2026-12-11,
+-- scripts/npc/heroes/npc_dota_hero_templar_assassin.txt): a point order, AbilityCastPoint 0.2, AbilityChannelTime 2,
+-- AbilityCooldown 10, AbilityManaCost 50; she lands on a Psionic Trap and it detonates "as if fully charged".
+-- Defend travel (#390, maintainer, live game 7132d75, 74:30: "TA walk back to defend so far instead of TP or use psionic
+-- projection to teleport to her trap"): defending a lane, a live trap within PROJECTION_TRAP_RADIUS of a point she
+-- defends, she farther than PROJECTION_MIN_DIST from that point (the landing saves at least 1800 of walking, about 4 s,
+-- against the 2.2 s cast), and no enemy hero within PROJECTION_SAFE_RADIUS of her (a stun or silence cuts the 2 s
+-- channel; #192's escape projection uses the same 900).
+Rules.PROJECTION_TRAP_RADIUS = 1200
+Rules.PROJECTION_MIN_DIST = 3000
+Rules.PROJECTION_SAFE_RADIUS = 900
+-- A ready TP wins only when its landing is this much nearer the point than the trap (map-scale choice: a TP's 3 s
+-- channel against the projection's 2.2 s is about 300 of walking).
+Rules.PROJECTION_TP_MARGIN = 300
+-- Anchors: one trap ANCHOR_BACK behind each of our T3 spots toward our Ancient (the high-ground side, away from the
+-- creeps that attack the T3), as a Psionic Projection landing for the base defence.
+Rules.ANCHOR_BACK = 500
+
+-- s: {
+--   ta         { x, y } Templar Assassin
+--   points     { { x, y, name, tpLand = { x, y } or nil } } the spots she defends (the lane's rim, its enemy front, our
+--              outer tower); tpLand: where a ready TP toward that point would land (nil: no TP ready)
+--   traps      { { x, y, key, kind, enemies, allies } } live traps; enemies / allies: enemy heroes seen and our heroes
+--              within PROJECTION_TRAP_RADIUS of the trap
+--   enemyNear  enemy heroes within PROJECTION_SAFE_RADIUS of her
+-- }
+-- Returns { act = "cast", why = "defend", trap, point, dist (her distance to the point), trapDist (trap to point) } for
+-- the trap nearest its point, or { why } with why: enemy-near, no-trap (no live trap near any point), close (she is
+-- within PROJECTION_MIN_DIST of the point already), outnumbered (at every such trap the enemy heroes outnumber ours by
+-- two or more: she would land alone into them), tp-closer (a ready TP lands PROJECTION_TP_MARGIN nearer the point).
+function Rules.DefendProjection(s)
+	if (s.enemyNear or 0) > 0 then
+		return { why = "enemy-near" }
+	end
+	local best
+	local why = "no-trap"
+	for _, point in ipairs(s.points or {}) do
+		local far = dist(s.ta, point)
+		for _, trap in ipairs(s.traps or {}) do
+			local trapDist = dist(trap, point)
+			if trapDist <= Rules.PROJECTION_TRAP_RADIUS then
+				if far <= Rules.PROJECTION_MIN_DIST then
+					why = "close"
+				elseif (trap.enemies or 0) > (trap.allies or 0) + 1 then
+					why = why == "close" and why or "outnumbered"
+				elseif best == nil or trapDist < best.trapDist then
+					best = { trap = trap, point = point, dist = far, trapDist = trapDist }
+				end
+			end
+		end
+	end
+	if best == nil then
+		return { why = why }
+	end
+	local tpLand = best.point.tpLand
+	if tpLand ~= nil and dist(tpLand, best.point) + Rules.PROJECTION_TP_MARGIN < best.trapDist then
+		return { why = "tp-closer", trap = best.trap, point = best.point, dist = best.dist, trapDist = best.trapDist }
+	end
+	best.act, best.why = "cast", "defend"
+	return best
+end
+
+-- The anchor spot of a rim (our T3 spot, { x, y }): ANCHOR_BACK from it toward our Ancient ({ x, y }); the rim itself
+-- when the Ancient is unknown.
+function Rules.AnchorSpot(rim, ancient)
+	local d = ancient ~= nil and dist(rim, ancient) or 0
+	if d < 1 then
+		return { x = rim.x, y = rim.y }
+	end
+	local back = math.min(Rules.ANCHOR_BACK, d)
+	return { x = rim.x + (ancient.x - rim.x) / d * back, y = rim.y + (ancient.y - rim.y) / d * back }
+end
+
+-- s: {
+--   ta, castRange   Templar Assassin and her trap's cast range
+--   rims            { { lane, x, y } } our T3 spots (remembered after a T3 falls); ancient { x, y }
+--   traps           { { x, y, kind } } every live trap (and a trap just ordered)
+--   live, maxTraps  as for CanPlace (an anchor counts in the budget and keeps the RESERVE spare)
+--   passable        optional function(spot) -> bool; creeps for WaveClear (no anchor where a creep sees it fade in)
+-- }
+-- A rim is covered while an anchor trap stands within PROJECTION_TRAP_RADIUS of it. For an uncovered rim whose anchor
+-- spot is in cast range: { act = "place", spot, lane } (the nearest such spot), else { why, lane } with why: none (every
+-- rim covered or out of range), spare (the budget is full), too-close (another trap within SPACING of the spot; it is
+-- the landing meanwhile), blocked (not passable), creep-near / creep-coming / creep-path (WaveClear).
+function Rules.ChooseAnchor(s)
+	local best, bestDist, skip
+	for _, rim in ipairs(s.rims or {}) do
+		local covered = false
+		for _, trap in ipairs(s.traps or {}) do
+			if trap.kind == "anchor" and dist(trap, rim) <= Rules.PROJECTION_TRAP_RADIUS then
+				covered = true
+				break
+			end
+		end
+		local spot = not covered and Rules.AnchorSpot(rim, s.ancient) or nil
+		local d = spot ~= nil and dist(s.ta, spot) or math.huge
+		if d <= (s.castRange or 0) then
+			local why
+			if Rules.NearestTrap(spot, s.traps) < Rules.SPACING then
+				why = "too-close"
+			elseif s.passable ~= nil and not s.passable(spot) then
+				why = "blocked"
+			else
+				local clear, waveWhy = Rules.WaveClear(spot, s.creeps)
+				if not clear then
+					why = waveWhy
+				end
+			end
+			if why == nil then
+				if bestDist == nil or d < bestDist then
+					best, bestDist = { spot = spot, lane = rim.lane }, d
+				end
+			else
+				skip = skip or { why = why, lane = rim.lane }
+			end
+		end
+	end
+	if best == nil then
+		return skip or { why = "none" }
+	end
+	if not Rules.CanPlace(s.live, s.maxTraps) then
+		return { why = "spare", lane = best.lane }
+	end
+	return { act = "place", spot = best.spot, lane = best.lane }
 end
 
 return Rules
