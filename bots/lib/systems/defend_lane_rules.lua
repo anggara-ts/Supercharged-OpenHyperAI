@@ -326,15 +326,21 @@ end
 -- choice), and hits it. s:
 --   waveRimDist  the rim distance of the lane's nearest enemy creep past the step-down (nil: none)
 --   waveAtRim    a creep of the lane is within the step-down (the existing steps meet it)
+--   botRimDist   the bot's distance to the rim: a walk out from the rim, not from a walk in (a bot further than
+--                MEET_LEASH + MEET_BOT_SLACK goes to the rim first, so it does not path to the wave through the jungle)
 --   hp           the bot's HP ratio
 --   laneHero     LaneHero found a hero
--- Returns true, or false and why ("no-wave", "lane-hero", "low-hp").
+-- Returns true, or false and why ("no-wave", "far", "lane-hero", "low-hp").
 DefendLaneRules.MEET_REACH = DefendLaneRules.HIGH_GROUND_RADIUS
 DefendLaneRules.MEET_LEASH = 2000
 DefendLaneRules.MEET_MIN_HP = 0.5
+DefendLaneRules.MEET_BOT_SLACK = 600
 function DefendLaneRules.HighGroundMeet(s)
 	if s.waveAtRim or s.waveRimDist == nil or s.waveRimDist > DefendLaneRules.MEET_REACH then
 		return false, "no-wave"
+	end
+	if (s.botRimDist or math.huge) > DefendLaneRules.MEET_LEASH + DefendLaneRules.MEET_BOT_SLACK then
+		return false, "far"
 	end
 	if s.laneHero then
 		return false, "lane-hero"
@@ -356,8 +362,11 @@ end
 --   cands        { { hitsBuilding =, botDist =, clearance = <the least of (distance from the hit spot to a creep not
 --                hitting a building - that creep's attack range); nil when there is none> }, ... }
 -- Returns the index to hit, or nil and why ("lane-hero", "melee", "no-creep", "too-close").
+-- LONE_HIT_HOLD: after a switch between hitting and waiting, a "too-close" or "no-creep" read keeps hitting the same creep
+-- (while it lives) for this long, so the order does not flip every think (a choice, like HG_STEP_HOLD).
 DefendLaneRules.RANGED_MIN = 300
 DefendLaneRules.LONE_HIT_MARGIN = 150
+DefendLaneRules.LONE_HIT_HOLD = 2
 function DefendLaneRules.LoneWaveHit(s)
 	if s.laneHero then
 		return nil, "lane-hero"

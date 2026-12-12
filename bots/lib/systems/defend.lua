@@ -2602,11 +2602,16 @@ function Defend.HighGroundMeet(bot, lane, rim, meetCreep, meetDist, info, why)
 	if meetCreep == nil or info.wave > 0 or info.spotLane == "base" then
 		return false
 	end
+	local botRimDist = GetUnitToLocationDistance(bot, rim)
+	if botRimDist > DefendLaneRules.MEET_LEASH + DefendLaneRules.MEET_BOT_SLACK then
+		return false
+	end
 	local name, where, heroDist = Defend.LaneHeroNear(info.spotLane, meetCreep:GetLocation())
 	local hp = Fu.GetHP(bot)
 	local ok, skip = DefendLaneRules.HighGroundMeet({
 		waveRimDist = meetDist,
 		waveAtRim = info.wave > 0,
+		botRimDist = botRimDist,
 		hp = hp,
 		laneHero = name ~= nil,
 	})
@@ -2615,7 +2620,11 @@ function Defend.HighGroundMeet(bot, lane, rim, meetCreep, meetDist, info, why)
 	local now = DotaTime()
 	if not ok then
 		local key = tostring(skip) .. "|" .. tostring(name)
-		if skip ~= "no-wave" and (key ~= bot._hgMeetSkipKey or now >= (bot._hgMeetSkipLogAt or -999)) then
+		if
+			skip ~= "no-wave"
+			and skip ~= "far"
+			and (key ~= bot._hgMeetSkipKey or now >= (bot._hgMeetSkipLogAt or -999))
+		then
 			bot._hgMeetSkipKey, bot._hgMeetSkipLogAt = key, now + 5
 			pcall(
 				print,
@@ -3154,9 +3163,27 @@ function Defend.DefendThink(bot, lane)
 			info.allies = helpers
 			-- A ranged bot still hits the creeps on our building when no enemy hero is on the lane (#400).
 			local hitCreep, hitSkip = Defend.LoneWaveHitCreep(bot, spotLane ~= "base" and spotLane or lane, waveCreeps)
+			-- A creep that turned off the building or a spot near the margin: keep hitting the same creep for
+			-- DefendLaneRules.LONE_HIT_HOLD after the switch (no attack / walk-back flip every think).
+			local held = bot._loneHitCreep
+			if
+				hitCreep == nil
+				and (hitSkip == "too-close" or hitSkip == "no-creep")
+				and bot._loneWaveWhy == "lone-wave-hit"
+				and now - (bot._loneWaveWhyAt or -999) < DefendLaneRules.LONE_HIT_HOLD
+				and Fu.IsValid(held)
+				and Fu.CanBeAttacked(held)
+			then
+				hitCreep = held
+			end
 			local hitWhy = hitCreep ~= nil and "lone-wave-hit" or "lone-wave"
-			info.forceLog = info.forceLog or hitWhy ~= bot._loneWaveWhy
-			bot._loneWaveWhy = hitWhy
+			if hitWhy ~= bot._loneWaveWhy then
+				-- A switch prints at once, at most every LONE_HIT_HOLD seconds.
+				info.forceLog = info.forceLog or now >= (bot._loneWaveLogAt or -999)
+				bot._loneWaveLogAt = now + DefendLaneRules.LONE_HIT_HOLD
+				bot._loneWaveWhy, bot._loneWaveWhyAt = hitWhy, now
+			end
+			bot._loneHitCreep = hitCreep
 			if hitCreep ~= nil then
 				info.extra = string.format(" creepDist=%d", math.floor(GetUnitToUnitDistance(bot, hitCreep)))
 				return DefendStep(bot, lane, "hg-wait", hitWhy, "attack", hitCreep, info)

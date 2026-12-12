@@ -349,6 +349,12 @@ T.test("defend think: hg-meet walks out to a wave below the step-down, not with 
 		skipped = skipped or string.find(line, "hg-meet-skip why=lane-hero", 1, true) ~= nil
 	end
 	T.ok(skipped, "hg-meet-skip why=lane-hero")
+	-- The hero gone, but the bot still far from the rim (walking in): to the rim first.
+	Stub.teams[TEAM_DIRE][1]._loc = Vector(6000, 6000, 0)
+	g.bot._loc = Vector(-6500, 1500, 0)
+	order = think(g)
+	T.eq(lastStep(), "hg-spot", "far from the rim: no meet")
+	T.eq(order[1], "move", "walks to the rim")
 end)
 
 T.test("defend think: a lone ranged support hits the creeps on the barracks, a melee one waits (#400)", function()
