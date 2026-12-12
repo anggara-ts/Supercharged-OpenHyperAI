@@ -140,8 +140,10 @@ T.test("bex rules: The Howling Mass from outside the fight, rolled at the cores 
 		clusterHeroes = 2,
 		clusterCores = 1,
 		clusterDist = 1200,
+		alliesAtGroup = 1,
+		groupHp = 0.5,
 	})
-	T.eq(cast, true, "two heroes 1200 away with an ally: roll in")
+	T.eq(cast, true, "two hurt heroes 1200 away with an ally at them: roll in")
 	T.eq(why, "roll", "why")
 	T.eq(
 		R.HowlingMass({ heroesNear = 0, hp = 0.9, alliesNear = 1, clusterHeroes = 2, clusterDist = 2000 }),
@@ -175,10 +177,11 @@ T.test("bex rules: The Howling Mass from outside the fight, rolled at the cores 
 				clusterHeroes = 1,
 				clusterCores = 1,
 				clusterDist = 900,
+				groupHp = 0.4,
 			})
 		),
 		"roll",
-		"one core while engaging"
+		"one hurt core while engaging"
 	)
 	-- The roll spot: two supports together against a core with one support: the core side weighs more.
 	local points = {
@@ -994,4 +997,99 @@ T.test("bex: rolling in The Howling Mass she pulls the enemies with Eldritch Gra
 	X.SkillsComplement()
 	T.eq(orders[1], "bex_eldritch_grasp", "the Grasp goes out")
 	T.ok(printed("eldritch%-grasp anchor=%S+ kind=hero heroes=1 score=%d+ why=mass"), "the [SHy-BEX] line")
+end)
+
+T.test("bex rules: roll only with our side at the group and the enemies hurt (live game ~24:00)", function()
+	local R = rules()
+	local base = { heroesNear = 0, hp = 0.9, clusterHeroes = 3, clusterCores = 1, clusterDist = 1000 }
+	local function with(extra)
+		local o = {}
+		for k, v in pairs(base) do
+			o[k] = v
+		end
+		for k, v in pairs(extra) do
+			o[k] = v
+		end
+		return o
+	end
+	local cast, why, skip = R.HowlingMass(with({ alliesAtGroup = 0, groupHp = 0.3 }))
+	T.eq(cast, false, "alone into three heroes: no roll")
+	T.eq(why, nil, "no why")
+	T.eq(skip, "alone", "skip alone")
+	cast, _, skip = R.HowlingMass(with({ alliesAtGroup = 2, groupHp = 0.9 }))
+	T.eq(cast, false, "three healthy heroes: no roll")
+	T.eq(skip, "healthy", "skip healthy")
+	T.eq(R.HowlingMass(with({ alliesAtGroup = 2, groupHp = 0.5 })), true, "allies there, enemies hurt: roll")
+	T.eq(R.HowlingMass(with({ alliesAtGroup = 2, groupHp = 0.8, coreLow = true })), true, "a core under half: roll")
+	T.eq(R.RollGate({ heroes = 2, alliesAtGroup = 0, groupHp = 0.9 }), "alone", "never alone into 2 healthy heroes")
+	T.eq(R.RollGate({ heroes = 2, alliesAtGroup = 1, groupHp = 0.59 }), nil, "one ally, two hurt heroes")
+	-- The save does not care about the gate.
+	T.eq(select(2, R.HowlingMass({ heroesNear = 2, hp = 0.3, hurtByHero = true })), "save", "the save")
+end)
+
+T.test("bex: a healthy enemy group out of a fight gets a root and a skip line, not a roll", function()
+	local X = loadBex()
+	local bot, orders = ready({ "bex_cosmic_horrors", "bex_howling_mass" })
+	for _, ally in ipairs(Stub.teams[GetTeam()]) do
+		if ally ~= bot then
+			ally._loc = bot._loc + Vector(-6000, 0, 0)
+		end
+	end
+	local enemies = Stub.teams[GetOpposingTeam()]
+	enemies[1]._loc = bot._loc + Vector(800, 0, 0)
+	enemies[2]._loc = bot._loc + Vector(850, 100, 0)
+	enemies[3]._loc = bot._loc + Vector(900, -100, 0)
+	X.SkillsComplement()
+	T.eq(bot._bexPending, nil, "no Mass order")
+	T.ok(printed("howling%-mass%-skip why=alone enemiesHp=1%.00 allies=0 enemies=3"), "the skip line")
+	T.eq(orders[1], "bex_cosmic_horrors", "the root instead")
+	T.ok(printed("poke why=chip spell=horrors heroes=3"), "the poke line")
+	T.ok(printed("cosmic%-horrors why=chip"), "the Horrors line")
+end)
+
+T.test("bex: the Shriek chips the group only from outside their attack range", function()
+	local X = loadBex()
+	local bot = ready({ "bex_shriek" })
+	local enemies = Stub.teams[GetOpposingTeam()]
+	enemies[1]._loc = bot._loc + Vector(850, 0, 0)
+	enemies[2]._loc = bot._loc + Vector(900, 60, 0)
+	for _, enemy in ipairs(enemies) do
+		enemy.GetAttackRange = function()
+			return 600
+		end
+	end
+	Stub.time = 0
+	X.SkillsComplement()
+	T.ok(bot._bexPending ~= nil and bot._bexPending.why == "chip", "a chip Shriek from 850 against range 600")
+	T.ok(printed("poke why=chip spell=shriek"), "the poke line")
+	local X2 = loadBex()
+	local bot2 = ready({ "bex_shriek" })
+	local enemies2 = Stub.teams[GetOpposingTeam()]
+	enemies2[1]._loc = bot2._loc + Vector(850, 0, 0)
+	enemies2[2]._loc = bot2._loc + Vector(900, 60, 0)
+	for _, enemy in ipairs(enemies2) do
+		enemy.GetAttackRange = function()
+			return 750
+		end
+	end
+	X2.SkillsComplement()
+	T.eq(bot2._bexPending, nil, "in reach of range 750: no chip Shriek")
+end)
+
+T.test("bex: a death in The Howling Mass ends it with how=died, stamped with her last think alive", function()
+	local X = loadBex()
+	local bot = ready({})
+	local inMass = true
+	bot.HasModifier = function(_, name)
+		return inMass and name == "modifier_bex_howling_mass"
+	end
+	bot._bexMass = { start = 100, loc = bot._loc, why = "roll", castHp = 1, up = true }
+	Stub.time = 105
+	X.SkillsComplement()
+	-- Dead: no think until the respawn 40s later, with the Mass gone.
+	inMass = false
+	Stub.time = 145
+	X.SkillsComplement()
+	T.ok(printed("%[SHy%-BEX%] t=105 bex howling%-mass%-end how=died secs=5%.0"), "the end line at the death time")
+	T.eq(bot._bexMass, nil, "state cleared")
 end)

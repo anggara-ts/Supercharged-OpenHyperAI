@@ -244,6 +244,7 @@ function X.SkillsComplement()
 	botTarget = context.target
 	nearbyEnemies = context.enemies
 	nearbyAllies = context.allies
+	X.UpdateGroup()
 	howlingMassDesire, howlingMassWhy = X.ConsiderHowlingMass()
 	if howlingMassDesire > 0 then
 		X.Request("mass", nil, howlingMassWhy)
@@ -261,6 +262,9 @@ function X.SkillsComplement()
 	end
 	cosmicHorrorsDesire, cosmicHorrorsLocation, cosmicHorrorsWhy = X.ConsiderCosmicHorrors()
 	if cosmicHorrorsDesire > 0 then
+		if cosmicHorrorsWhy == "chip" then
+			X.Log("poke", 3, "poke why=chip spell=horrors heroes=%d", #HittableHeroesNear(cosmicHorrorsLocation, 275))
+		end
 		X.Log(
 			"horrors",
 			3,
@@ -300,6 +304,9 @@ function X.SkillsComplement()
 	local shriekCreeps
 	shriekDesire, shriekLocation, shriekWhy, shriekCreeps = X.ConsiderShriek()
 	if shriekDesire > 0 then
+		if shriekWhy == "chip" then
+			X.Log("poke", 3, "poke why=chip spell=shriek")
+		end
 		X.CastShriek(shriekLocation, shriekWhy, shriekCreeps)
 		return
 	end
@@ -334,6 +341,14 @@ function X.ConsiderCosmicHorrors()
 			if Hittable(enemy) and Fu.IsInRange(bot, enemy, math.min(castRange, 700)) and not Fu.IsDisabled(enemy) then
 				return BOT_ACTION_DESIRE_HIGH, Fu.GetCorrectLoc(enemy, delay), "retreat"
 			end
+		end
+	end
+	-- Poke instead of a roll (BexRules.RollGate said no): root the hero with the most heroes around him, from as far
+	-- as the cast range lets her, so the Shriek can follow from outside their reach.
+	if X.Poking() then
+		local best = X.BestRootTarget(castRange - 50, radius)
+		if best ~= nil then
+			return BOT_ACTION_DESIRE_HIGH, Fu.GetCorrectLoc(best, delay), "chip"
 		end
 	end
 	-- Lane harass (maintainer, 2026-12-12, live game: "she's also not harassing enemy hero"; the old rule wanted 65% mana
@@ -524,7 +539,91 @@ function X.ConsiderShriek()
 			return BOT_ACTION_DESIRE_MODERATE, best, "close"
 		end
 	end
+	-- Poke: the rooted or densest group, only while no enemy can hit her where she stands (Shriek range 1100).
+	if X.Poking() and X.OutsideReach() then
+		return BOT_ACTION_DESIRE_HIGH, best, "chip"
+	end
 	return X.ConsiderShriekFarm(length)
+end
+
+-- The enemy group she would roll at, once per think (SkillsComplement): the spot (BexRules.WeightedSpot, cores weigh
+-- more), its distance, our heroes within 1200 of it, the summed HP fraction of the heroes there, whether a core there is
+-- under BexRules.ROLL_CORE_HP, and the roll gate's answer (nil, "alone", "healthy").
+function X.UpdateGroup()
+	local points = X.EnemyPoints(BexRules.MASS_REACH + 300)
+	local x, y, _, heroes, cores = BexRules.WeightedSpot(points, 300)
+	local group = { heroes = 0, cores = 0, dist = math.huge, allies = 0, hp = 1, coreLow = false }
+	bot._bexGroup = group
+	if x == nil then
+		return group
+	end
+	local spot = Vector(x, y, bot:GetLocation().z)
+	group.x, group.y, group.heroes, group.cores = x, y, heroes, cores
+	group.dist = GetUnitToLocationDistance(bot, spot)
+	local health, maxHealth = 0, 0
+	for _, point in ipairs(points) do
+		local dx, dy = point.x - x, point.y - y
+		if dx * dx + dy * dy <= 300 * 300 then
+			health = health + point.unit:GetHealth()
+			maxHealth = maxHealth + point.unit:GetMaxHealth()
+			if point.core and Fu.GetHP(point.unit) < BexRules.ROLL_CORE_HP then
+				group.coreLow = true
+			end
+		end
+	end
+	if maxHealth > 0 then
+		group.hp = health / maxHealth
+	end
+	for _, ally in pairs(Fu.GetAlliesNearLoc(spot, 1200) or {}) do
+		if ally ~= bot and Fu.IsValidHero(ally) and not ally:IsIllusion() then
+			group.allies = group.allies + 1
+		end
+	end
+	group.gate = BexRules.RollGate({
+		heroes = heroes,
+		alliesAtGroup = group.allies,
+		groupHp = group.hp,
+		coreLow = group.coreLow,
+	})
+	return group
+end
+
+-- Poke instead of rolling: an enemy group within reach that the roll gate turns down, and she is not running.
+function X.Poking()
+	local group = bot._bexGroup
+	return group ~= nil
+		and group.gate ~= nil
+		and group.dist <= BexRules.MASS_REACH + 300
+		and not context.isRetreating
+		and hpRatio >= 0.4
+end
+
+-- The hittable enemy hero within range with the most enemy heroes within radius of him.
+function X.BestRootTarget(range, radius)
+	local best, bestCount = nil, 0
+	for _, enemy in pairs(nearbyEnemies) do
+		if Hittable(enemy) and Fu.IsInRange(bot, enemy, range) then
+			local count = #HittableHeroesNear(enemy:GetLocation(), radius)
+			if count > bestCount then
+				best, bestCount = enemy, count
+			end
+		end
+	end
+	return best, bestCount
+end
+
+-- No enemy hero can hit her where she stands: each is farther than his attack range + 150 (+ 50 when rooted or
+-- disabled, as he cannot walk in).
+function X.OutsideReach()
+	for _, enemy in pairs(nearbyEnemies) do
+		if Fu.IsValidHero(enemy) and not enemy:IsIllusion() then
+			local margin = Fu.IsDisabled(enemy) and 50 or 150
+			if GetUnitToUnitDistance(bot, enemy) <= enemy:GetAttackRange() + margin then
+				return false
+			end
+		end
+	end
+	return true
 end
 
 -- Within 850 of an enemy tower (attack range 700 + room): no 4s channel or lane harass there. A failed lookup counts
@@ -694,7 +793,14 @@ function X.FireMass(pending, held, waited)
 		tostring(held),
 		waited
 	)
-	bot._bexMass = { start = now, loc = bot:GetLocation(), why = pending.why, castHp = Fu.GetHP(bot) }
+	local okDeaths, deaths = pcall(GetHeroDeaths, bot:GetPlayerID())
+	bot._bexMass = {
+		start = now,
+		loc = bot:GetLocation(),
+		why = pending.why,
+		castHp = Fu.GetHP(bot),
+		deaths = okDeaths and deaths or nil,
+	}
 	bot._castHoldUntil = now + MASS_HOLD
 	bot:Action_UseAbility(howlingMassAbility)
 end
@@ -969,10 +1075,9 @@ function X.ConsiderHowlingMass()
 			alliesNear = alliesNear + 1
 		end
 	end
-	-- The best group to roll at within reach (cores weigh more), for the cast from outside the fight.
-	local x, y, _, clusterHeroes, clusterCores = BexRules.WeightedSpot(X.EnemyPoints(BexRules.MASS_REACH + 300), 300)
-	local clusterDist = x ~= nil and GetUnitToLocationDistance(bot, Vector(x, y, 0)) or math.huge
-	local cast, why = BexRules.HowlingMass({
+	-- The best group to roll at within reach (cores weigh more), for the cast from outside the fight (X.UpdateGroup).
+	local group = bot._bexGroup or X.UpdateGroup()
+	local cast, why, skip = BexRules.HowlingMass({
 		heroesNear = heroesNear,
 		alliesNear = alliesNear,
 		hp = hpRatio,
@@ -981,12 +1086,28 @@ function X.ConsiderHowlingMass()
 		engaging = context.isEngaging,
 		targetNear = Hittable(botTarget) and Fu.IsInRange(bot, botTarget, 400),
 		retreating = context.isRetreating,
-		clusterHeroes = clusterHeroes,
-		clusterCores = clusterCores,
-		clusterDist = clusterDist,
+		clusterHeroes = group.heroes,
+		clusterCores = group.cores,
+		clusterDist = group.dist,
+		alliesAtGroup = group.allies,
+		groupHp = group.hp,
+		coreLow = group.coreLow,
 	})
 	if cast then
 		return BOT_ACTION_DESIRE_HIGH, why
+	end
+	if skip ~= nil then
+		X.Log(
+			"mass-skip",
+			10,
+			"howling-mass-skip why=%s enemiesHp=%.2f allies=%d enemies=%d coreLow=%s dist=%.0f",
+			skip,
+			group.hp,
+			group.allies,
+			group.heroes,
+			tostring(group.coreLow),
+			group.dist
+		)
 	end
 	return BOT_ACTION_DESIRE_NONE, nil
 end
@@ -1643,6 +1764,15 @@ function X.MassCastList()
 	return table.concat(casts.list, ",")
 end
 
+-- A death since the Mass order: the death count went up, or no think ran for 3s or more while it was up.
+function X.DiedSince(state)
+	local okDeaths, deaths = pcall(GetHeroDeaths, bot:GetPlayerID())
+	if okDeaths and deaths ~= nil and state.deaths ~= nil and deaths > state.deaths then
+		return true
+	end
+	return state.aliveAt ~= nil and DotaTime() - state.aliveAt >= 3
+end
+
 function X.TrackMass()
 	local state = bot._bexMass
 	if state == nil then
@@ -1656,6 +1786,28 @@ function X.TrackMass()
 				X.ReleaseHold()
 			end
 		end
+		state.aliveAt, state.lastLoc, state.lastHp = now, bot:GetLocation(), Fu.GetHP(bot)
+		return
+	end
+	-- She died in the Mass: no think of hers runs while she is dead, so this prints at the respawn, stamped with the
+	-- last think she was alive in (as [SHy-DEATH] is). Live game 2026-12-12: howling-mass-end secs=44.5 and 43.2 at
+	-- the respawns after deaths at t=1057 and t=1350.
+	if state.up and X.DiedSince(state) then
+		bot._bexMass = nil
+		X.ReleaseHold()
+		pcall(
+			print,
+			string.format(
+				"[SHy-BEX] t=%.0f bex howling-mass-end how=died secs=%.1f moved=%.0f why=%s hp=%.2f casts=%s respawned=%.0f",
+				state.aliveAt or state.start,
+				(state.aliveAt or state.start) - state.start,
+				state.lastLoc and Fu.GetLocationToLocationDistance(state.lastLoc, state.loc) or 0,
+				state.why,
+				state.lastHp or -1,
+				X.MassCastList(),
+				now
+			)
+		)
 		return
 	end
 	if not state.up then
@@ -1697,7 +1849,7 @@ function X.TrackMass()
 	X.Log(
 		"mass-end",
 		1,
-		"howling-mass-end secs=%.1f moved=%.0f why=%s hp=%.2f casts=%s",
+		"howling-mass-end how=ended secs=%.1f moved=%.0f why=%s hp=%.2f casts=%s",
 		now - state.start,
 		GetUnitToLocationDistance(bot, state.loc),
 		state.why,

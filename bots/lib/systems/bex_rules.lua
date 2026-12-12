@@ -264,6 +264,26 @@ end
 -- MASS_REACH: game 126 rolled 943 and 2181 in 13.5s (howling-mass-end moved=); 1400 leaves most of the 12-14s
 -- (duration) for the fight itself.
 BexRules.MASS_REACH = 1400
+
+-- Roll only into a fight our side can win (maintainer, 2026-12-12, live game ~24:00: "bex to root and shriek to chip
+-- enemy group instead of rolling into full health enemy team"; 4 roll casts with no hero near, 2 of them ended in her
+-- death, at 0.08 HP with one ally and at 0.17 HP alone). o: heroes (enemy heroes at the roll spot), alliesAtGroup (our
+-- heroes within 1200 of it, Bex not counted), groupHp (their summed HP / summed max HP), coreLow (a core there under
+-- ROLL_CORE_HP). Returns nil (roll) or why not: "alone" (fewer allies than their heroes minus one) or "healthy" (their
+-- HP at ROLL_GROUP_HP or more and no core low).
+BexRules.ROLL_GROUP_HP = 0.6
+BexRules.ROLL_CORE_HP = 0.5
+function BexRules.RollGate(o)
+	local heroes = o.heroes or 0
+	if (o.alliesAtGroup or 0) < heroes - 1 then
+		return "alone"
+	end
+	if (o.groupHp or 1) >= BexRules.ROLL_GROUP_HP and not o.coreLow then
+		return "healthy"
+	end
+	return nil
+end
+
 function BexRules.HowlingMass(o)
 	if (o.heroesNear or 0) >= 1 then
 		if o.hp < 0.4 and o.hurtByHero then
@@ -282,8 +302,17 @@ function BexRules.HowlingMass(o)
 		and o.hp >= 0.5
 		and (o.clusterDist or math.huge) <= BexRules.MASS_REACH
 		and (heroes >= 2 or cores >= 1 and o.engaging)
-		and (o.teamFight or o.engaging or (o.alliesNear or 0) >= 1)
 	then
+		-- The third return: why the roll was skipped (BexRules.RollGate), for the poke and its log.
+		local gate = BexRules.RollGate({
+			heroes = heroes,
+			alliesAtGroup = o.alliesAtGroup,
+			groupHp = o.groupHp,
+			coreLow = o.coreLow,
+		})
+		if gate ~= nil then
+			return false, nil, gate
+		end
 		return true, "roll"
 	end
 	return false, nil
