@@ -1,0 +1,208 @@
+-- Pure rules for Valve's own watcher mode, on trial (#111): plain values in, so tests/test_watcher_rules.lua can check
+-- them without the bot API. bots/lib/systems/watcher_native.lua reads the game and calls these.
+--
+-- Since 7.42 no bot hero has ability_lamp_use (docs/BOT_API_RUNTIME.md, "No map abilities on heroes"), so our own
+-- watcher mode could never light a watcher. The mode is Valve's again for one experiment: does the engine channel
+-- its hidden lamp ability by itself? The rescue below keeps the game 049 river freeze from coming back (Valve's mode
+-- held Lich still at the watcher at 1091,-4300 for ~35s at desire 0.48).
+--
+-- Game files (7.42, scripts/npc): a watcher is the neutral unit npc_dota_lantern; ability_lamp_use is a unit-target
+-- ability with AbilityCastRange 200 and AbilityChannelTime 1.0.
+local R = {}
+
+R.CAST_RANGE = 200 -- game files: ability_lamp_use AbilityCastRange
+R.CHANNEL_TIME = 1.0 -- game files: ability_lamp_use AbilityChannelTime
+R.CHANNEL_SLACK = 0.5 -- a channel is never cut before CHANNEL_TIME + this
+R.PROGRESS = 50 -- "got closer" (or, with no known watcher, "moved") by at least this much
+R.STALL_SECS = 3.5 -- no progress this long, not channelling: the visit stalled
+R.STALL_SECS_TURBO = 2.5
+R.NEAR = 300 -- at the watcher
+R.NEAR_SECS = 8 -- at the watcher this long: the visit is over
+R.VISIT_SECS = 15 -- the whole visit, the walk included
+R.GRACE = 2 -- a visit survives a flip to another mode this short (Valve's mode alternates with laning)
+R.RESCUE_SECS = 4 -- a rescue runs at least this long ...
+R.RESCUE_AWAY = 1000 -- ... and until the bot is this far from the watcher it left
+R.RESCUE_MAX = 8 -- never longer than this
+R.RESCUE_ARRIVED = 200 -- at the walk's goal (the lane front)
+R.SKIP_SECS = 120 -- a rescued watcher is left alone this long
+R.SKIP_RADIUS = 800 -- the same watcher: a visit this close to a skipped one
+R.SPOT_RADIUS = 1500 -- a known spot this close is the watcher the visit is about
+R.TORMENTOR_FROM = 20 * 60 -- before this (Turbo: TORMENTOR_FROM_TURBO) mode 28 is the engine's watcher trip
+R.TORMENTOR_FROM_TURBO = 10 * 60
+R.TORMENTOR_RADIUS = 3000 -- after it, mode 28 this close to a Tormentor pit counts as a Tormentor trip
+R.DESIRE_MIN = 0.55
+R.DESIRE_MAX = 0.85
+R.DESIRE_OVER = 0.1
+
+-- Watcher spots. Watchers are in no unit list in 7.42 ([SHy-WATCHER] lanterns=0, games 051-074), so the spots are
+-- fixed. Verified: where a human cast ability_lamp_use in game 074 (#220 human trace). Guessed, not verified: the two
+-- mirrors through the map centre, and where Valve's mode held Ringmaster in game 049 (-1564,3953).
+R.SPOTS = {
+	{ x = 1032, y = -4260, verified = true },
+	{ x = 2718, y = -657, verified = true },
+	{ x = -1032, y = 4260, verified = false },
+	{ x = -2718, y = 657, verified = false },
+	{ x = -1564, y = 3953, verified = false },
+}
+-- Tormentor pits, both (bots/lib/general_utils/map_info.lua tormentorDayLocation / tormentorNightLocation).
+R.TORMENTORS = { { x = 7714, y = -6016 }, { x = -7678, y = 6337 } }
+
+local function Dist(ax, ay, bx, by)
+	local dx, dy = ax - bx, ay - by
+	return math.sqrt(dx * dx + dy * dy)
+end
+R.Dist = Dist
+
+-- The known spot nearest to x,y: spot, distance. verifiedOnly: only the verified spots.
+function R.NearestSpot(x, y, verifiedOnly)
+	local best, bestDist = nil, math.huge
+	for _, spot in ipairs(R.SPOTS) do
+		if spot.verified or not verifiedOnly then
+			local d = Dist(x, y, spot.x, spot.y)
+			if d < bestDist then
+				best, bestDist = spot, d
+			end
+		end
+	end
+	return best, bestDist
+end
+
+function R.TormentorDist(x, y)
+	local best = math.huge
+	for _, pit in ipairs(R.TORMENTORS) do
+		best = math.min(best, Dist(x, y, pit.x, pit.y))
+	end
+	return best
+end
+
+-- What a mode-28 trip is: "watcher", "tormentor" or "unknown". targetKind: "lantern" / "tormentor" / nil (what
+-- GetTarget() holds). spotDist: distance to the nearest known spot (verified or guessed). Before 20:00 (10:00 Turbo)
+-- it is always the watcher trip (ability_item_usage_generic.lua only reads it as Tormentor from then on).
+function R.TripKind(now, turbo, targetKind, tormentorDist, spotDist)
+	if targetKind == "lantern" then
+		return "watcher"
+	end
+	if targetKind == "tormentor" then
+		return "tormentor"
+	end
+	if now < (turbo and R.TORMENTOR_FROM_TURBO or R.TORMENTOR_FROM) then
+		return "watcher"
+	end
+	if tormentorDist <= R.TORMENTOR_RADIUS then
+		return "tormentor"
+	end
+	if spotDist <= R.SPOT_RADIUS then
+		return "watcher"
+	end
+	return "unknown"
+end
+
+-- A new visit at time now, the bot at x,y.
+function R.NewVisit(now, x, y)
+	return { startAt = now, bestAt = now, ax = x, ay = y, minDist = math.huge, flips = 0 }
+end
+
+-- The watcher this visit is about changed (another source or spot): progress counts from here.
+function R.Retarget(visit, now)
+	visit.best, visit.bestAt, visit.nearAt = nil, now, nil
+end
+
+-- One step of a visit while the bot is in Valve's watcher mode. o = { now, dist (to the watcher the engine targets,
+-- nil when unknown: then progress is plain movement), nearDist, x, y, channeling, turbo }. Returns the rescue reason
+-- or nil:
+--   channel-done  a channel ran in this visit and has ended;
+--   too-long      the visit passed VISIT_SECS, or NEAR_SECS at the watcher;
+--   no-progress   not closer (or, with no known watcher, not moved) by PROGRESS for STALL_SECS, not channelling.
+-- A channel younger than CHANNEL_TIME + CHANNEL_SLACK is never cut.
+function R.Step(visit, o)
+	-- nearDist (optional): the distance to a watcher that only names "at the watcher" (a verified spot the engine may
+	-- not be heading for), not progress.
+	local nearDist = o.nearDist or o.dist
+	if nearDist ~= nil then
+		visit.minDist = math.min(visit.minDist or math.huge, nearDist)
+		if nearDist <= R.NEAR and visit.nearAt == nil then
+			visit.nearAt = o.now
+		end
+	end
+	if o.dist ~= nil then
+		if visit.best == nil or o.dist < visit.best - R.PROGRESS then
+			visit.best, visit.bestAt = o.dist, o.now
+		end
+	elseif visit.ax == nil or Dist(o.x, o.y, visit.ax, visit.ay) > R.PROGRESS then
+		visit.ax, visit.ay, visit.bestAt = o.x, o.y, o.now
+	end
+	if o.channeling then
+		visit.chanAt = visit.chanAt or o.now
+		visit.channelSeen = true
+		if o.now - visit.chanAt < R.CHANNEL_TIME + R.CHANNEL_SLACK then
+			return nil
+		end
+	else
+		visit.chanAt = nil
+		if visit.channelSeen then
+			return "channel-done"
+		end
+	end
+	if o.now - visit.startAt >= R.VISIT_SECS then
+		return "too-long"
+	end
+	if visit.nearAt ~= nil and o.now - visit.nearAt >= R.NEAR_SECS then
+		return "too-long"
+	end
+	if not o.channeling and o.now - visit.bestAt >= (o.turbo and R.STALL_SECS_TURBO or R.STALL_SECS) then
+		return "no-progress"
+	end
+	return nil
+end
+
+-- The rescue's desire: above the watcher mode's own (game 049: 0.48), latched when the rescue starts.
+function R.RescueDesire(watcherDesire)
+	local d = (tonumber(watcherDesire) or 0) + R.DESIRE_OVER
+	return math.max(R.DESIRE_MIN, math.min(R.DESIRE_MAX, d))
+end
+
+-- Why a running rescue ends now, or nil. elapsed: seconds since it started; awayDist: from the watcher it left;
+-- goalDist: from the lane-front goal; danger: an enemy hero close or a hit from one.
+function R.RescueEndWhy(elapsed, awayDist, goalDist, danger, alive)
+	if not alive then
+		return "dead"
+	end
+	if danger then
+		return "danger"
+	end
+	-- Never shorter than RESCUE_SECS otherwise: a goal next to the watcher would end it at once, and the next visit
+	-- would start the next rescue on the following frame.
+	if elapsed < R.RESCUE_SECS then
+		return nil
+	end
+	if goalDist ~= nil and goalDist <= R.RESCUE_ARRIVED then
+		return "arrived"
+	end
+	if awayDist >= R.RESCUE_AWAY then
+		return "away"
+	end
+	if elapsed >= R.RESCUE_MAX then
+		return "time"
+	end
+	return nil
+end
+
+-- skips: list of { x, y, untilAt }. Drops the expired ones; true when x,y is within SKIP_RADIUS of a live one.
+function R.Skipped(skips, x, y, now)
+	local hit = false
+	for i = #skips, 1, -1 do
+		local skip = skips[i]
+		if now >= skip.untilAt then
+			table.remove(skips, i)
+		elseif Dist(x, y, skip.x, skip.y) <= R.SKIP_RADIUS then
+			hit = true
+		end
+	end
+	return hit
+end
+
+function R.AddSkip(skips, x, y, now)
+	skips[#skips + 1] = { x = x, y = y, untilAt = now + R.SKIP_SECS }
+end
+
+return R

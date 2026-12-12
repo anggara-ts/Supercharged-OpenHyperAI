@@ -733,7 +733,15 @@ local function AnnounceOffsideHarass(target)
 		return
 	end
 	bot.sOffsideHarassChatTime = now
-	ChatRules.SayDecision(bot, "Harassing " .. PrettyHeroName(target), "harass")
+	-- Required here, not at the top: this root script is near the engine's chunk-locals limit.
+	local HeroDisplayNames = require(GetScriptDirectory() .. "/lib/data/hero_display_names")
+	local names = HeroDisplayNames[Localization.GetLocale()] or HeroDisplayNames.en
+	local name = names[target:GetUnitName()] or HeroDisplayNames.en[target:GetUnitName()] or PrettyHeroName(target)
+	local line = Localization.Get("say_harass")
+	if type(line) ~= "string" or line == "" then
+		line = "Harassing {target}"
+	end
+	ChatRules.SayDecision(bot, (string.gsub(line, "{target}", name)), "harass")
 end
 -- Right-clicking a hero pulls every enemy lane creep within 500 that is not already on us.
 local function CreepAggroCounts(hero)
@@ -1678,17 +1686,16 @@ function PickOneAnnouncer()
 	bot.isAnnouncer = playerId == lowestBotId
 	hasPickedAnnouncer = true
 end
--- One bot per team (the announcer) posts the welcome lines in team chat early in the pre-game, one line every
--- WELCOME_GAP seconds. The first line names the version and its date ("Supercharged OpenHyperAI v0.4 (22 Nov
--- 2026)", maintainer 2026-11-23), the second points to the Workshop page. No command hints ("no need to hint !pos and
--- !Xpos Y, or language change in welcome message", no !debug hint; maintainer 2026-11-23). No URL: chat links are not
--- clickable (maintainer, 2026-11-22). TeamMemory keeps the progress per team, so Meepo clones (same player ID as the
--- announcer) don't repeat it; welcomeNext > 1 means the version line was said. It starts at -1:00
--- (ChatRules.WELCOME_START), after the position lines, which no longer wait for it (ChatRules.POSITION_WAITS_FOR_WELCOME).
+-- One bot per team (the announcer) posts the welcome in team chat. The position lines go first. The language pair
+-- follows ChatRules.WELCOME_LANG_AFTER_POS seconds after the team's first one (maintainer 2026-12-07, #382), the
+-- version line WELCOME_AFTER_POS seconds after it (or WELCOME_START when none was said). Then
+-- the update date, a longer pause, and the two Workshop lines (ChatRules.WELCOME_GAPS). The first two lines say
+-- how to switch language with !sp (maintainer 2026-11-28). No !pos hint (2026-11-23). No URL: chat links are not
+-- clickable (maintainer, 2026-11-22). TeamMemory keeps the progress per team,
+-- so Meepo clones (same player ID as the announcer) don't repeat it; welcomeNext > 1 means the version line was said.
 local WELCOME_START = ChatRules.WELCOME_START
-local WELCOME_GAP = 2
 local function SayWelcome()
-	if not bot.isAnnouncer or GetGameState() ~= GAME_STATE_PRE_GAME or DotaTime() < WELCOME_START then
+	if not bot.isAnnouncer or GetGameState() ~= GAME_STATE_PRE_GAME then
 		return
 	end
 	local lines = Localization.Get("welcome")
@@ -1697,7 +1704,19 @@ local function SayWelcome()
 	if type(lines) ~= "table" or nextLine > #lines then
 		return
 	end
-	if DotaTime() < (TeamMemory.Get(team, "welcomeAt") or -999) + WELCOME_GAP then
+	-- Line 1 (the language pair) waits ChatRules.WELCOME_LANG_AFTER_POS after the position lines, line 3 (the
+	-- version) WELCOME_AFTER_POS; the others only their gap (ChatRules.WelcomeLineAt).
+	local posSaidAt = TeamMemory.Get(team, "posSaidAt")
+	local startAt = ChatRules.WelcomeLineAt(nextLine, posSaidAt)
+	if startAt == nil and nextLine == 1 then
+		startAt = WELCOME_START
+	end
+	if startAt ~= nil and DotaTime() < startAt then
+		return
+	end
+	local gap = ChatRules.WelcomeGap(nextLine)
+	local saidAt = TeamMemory.Get(team, "welcomeAt")
+	if nextLine > 1 and (saidAt == nil or DotaTime() < saidAt + gap) then
 		return
 	end
 	TeamMemory.Set(team, "welcomeNext", nextLine + 1)
@@ -1705,6 +1724,16 @@ local function SayWelcome()
 	local versionOk, versionModule = pcall(require, GetScriptDirectory() .. "/customize/version")
 	local versionText, dateText = ChatRules.WelcomeVersion(versionOk and versionModule or nil)
 	bot:ActionImmediate_Chat(ChatRules.FillWelcomeLine(lines[nextLine], versionText, dateText), false)
+	-- One line per welcome line and team (#382): afterPos is the time since the team's first position line.
+	print(
+		string.format(
+			"[SHy-CHAT] t=%.1f %s welcome-line n=%d afterPos=%.1f",
+			DotaTime(),
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			nextLine,
+			type(posSaidAt) == "number" and DotaTime() - posSaidAt or -1
+		)
+	)
 	if nextLine == #lines then
 		print(
 			string.format(
