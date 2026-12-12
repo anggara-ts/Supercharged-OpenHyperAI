@@ -1,0 +1,269 @@
+-- The walk out of an enemy tower during retreat's tower hold (#12, game 120). The hold (mode_retreat_generic.lua,
+-- TowerHoldCheck) only makes retreat win; our retreat mode has no Think, so Valve's own retreat walks the bot, and its
+-- path can lead through the hold tower's reach. Game 120, t=1481-1488: Sniper's hold on Dire's top T2 started at 812
+-- (reach 868, the tower on him); Valve's retreat walked him to 487 and 433, past the tower, and he died at 1140 on the
+-- far side with no enemy hero near. The rule is DiveRules.TowerHoldWalk (tested).
+--
+-- Runs from the item think (ability_item_usage_generic.lua, next to the Serpent Ward and Bramble Maze walk-outs), which
+-- acts after the mode thinks, so its move replaces Valve's retreat order on that frame. Items and spells still run
+-- after it (Force Staff, Blink, a salve): the caller does not return.
+-- The goal (as the Glyph walk-out's, #12 game 106): the point on the tower's lane toward our base when the straight
+-- walk there never comes closer to the tower, else away from the tower bent toward our fountain
+-- (LaneTowerRules.GlyphHomeGoal). Game 106: at this same tower the fountain bend led south-east into the Dire jungle.
+-- When the distance does not rise by STALL_GAIN in STALL_SECS, it moves directly (no path) to a point straight away.
+-- Lines ([SHy-RETREAT]):
+--   tower-hold-skip why=enemy-tower   once per walk-out: Valve's retreat path is not used inside the reach
+--   tower-hold-walk-stall             when the walk switches to the direct move
+--   tower-hold-walk-end why=out|hold-end|mode|fell|death|replaced   closer= is how far the bot got closer to the
+--                                     tower after the start (startDist - minDist): near 0 when the walk-out works
+local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+local DiveRules = require(GetScriptDirectory() .. "/lib/systems/dive_rules")
+local LaneTowerRules = require(GetScriptDirectory() .. "/lib/systems/lane_tower_rules")
+
+local TowerHoldWalk = {}
+
+-- Judgement values, as the Glyph walk-out's stall check (LaneTowerRules.GLYPH_STALL_SECS / GLYPH_STALL_GAIN).
+TowerHoldWalk.STALL_SECS = 1.0
+TowerHoldWalk.STALL_GAIN = 50
+-- How far past the hold's exit the goal lies (an order to the exact edge stops short of it).
+TowerHoldWalk.GOAL_PAST = 150
+
+local function HeroName(bot)
+	return (string.gsub(bot:GetUnitName(), "npc_dota_hero_", ""))
+end
+
+-- No order while it would cancel something: a TP or another channel, a spell in its cast point, or a disable.
+local function CanMove(bot)
+	return not bot:IsRooted()
+		and not bot:IsStunned()
+		and not bot:IsChanneling()
+		and not bot:IsUsingAbility()
+		and not bot:IsCastingAbility()
+end
+
+-- The point on the tower's lane toward our base, at least `radius` from the tower (the lane passing within 1200 of
+-- it); nil when no lane passes near or the lane ends first. The same as the Glyph walk-out's
+-- (ability_item_usage_generic.lua, GlyphLeave.LanePoint), kept here so this file needs nothing from that one.
+function TowerHoldWalk.LanePoint(towerLoc, radius)
+	local lane, laneDist = nil, 1200
+	for _, candidate in ipairs({ LANE_TOP, LANE_MID, LANE_BOT }) do
+		local along = GetAmountAlongLane(candidate, towerLoc)
+		if along ~= nil and along.distance < laneDist then
+			lane, laneDist = candidate, along.distance
+		end
+	end
+	if lane == nil then
+		return nil
+	end
+	local amount = GetAmountAlongLane(lane, towerLoc).amount
+	local fountain = Fu.GetTeamFountain()
+	local function Dist(a, b)
+		return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
+	end
+	local lower = GetLocationAlongLane(lane, math.max(0, amount - 0.05))
+	local upper = GetLocationAlongLane(lane, math.min(1, amount + 0.05))
+	local sign = Dist(lower, fountain) <= Dist(upper, fountain) and -1 or 1
+	for step = 0.025, 0.5, 0.025 do
+		local at = amount + sign * step
+		if at < 0 or at > 1 then
+			return nil
+		end
+		local point = GetLocationAlongLane(lane, at)
+		if Dist(point, towerLoc) >= radius then
+			return point
+		end
+	end
+	return nil
+end
+
+-- The walk-out goal at `radius` from the tower and its kind (lane | fountain | away). direct: no fountain bend (the
+-- stalled walk goes straight away unless the lane point is on the bot's side).
+function TowerHoldWalk.Goal(bot, towerLoc, radius, direct)
+	local botLoc = bot:GetLocation()
+	local lanePoint = TowerHoldWalk.LanePoint(towerLoc, radius)
+	local fountain = Fu.GetTeamFountain()
+	local gx, gy, kind = LaneTowerRules.GlyphHomeGoal(
+		botLoc.x - towerLoc.x,
+		botLoc.y - towerLoc.y,
+		lanePoint ~= nil and lanePoint.x - towerLoc.x or nil,
+		lanePoint ~= nil and lanePoint.y - towerLoc.y or nil,
+		direct and 0 or fountain.x - towerLoc.x,
+		direct and 0 or fountain.y - towerLoc.y,
+		radius
+	)
+	if direct and kind ~= "lane" then
+		kind = "away"
+	end
+	local goal = Vector(towerLoc.x + gx, towerLoc.y + gy, botLoc.z)
+	if kind ~= "lane" and not IsLocationPassable(goal) then
+		local ax, ay = LaneTowerRules.GlyphExitDir(botLoc.x - towerLoc.x, botLoc.y - towerLoc.y, 0, 0)
+		goal = Vector(towerLoc.x + ax * radius, towerLoc.y + ay * radius, botLoc.z)
+		kind = "away"
+	end
+	return goal, kind
+end
+
+function TowerHoldWalk.End(bot, why, dist)
+	local walk = bot._towerHoldWalk
+	bot._towerHoldWalk = nil
+	if walk == nil then
+		return
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-RETREAT] t=%.0f %s tower-hold-walk-end why=%s tower=%s dist=%d startDist=%d minDist=%d closer=%d held=%.1f stalls=%d hp=%.2f",
+			DotaTime(),
+			HeroName(bot),
+			why,
+			tostring(walk.name),
+			math.floor(dist or walk.lastDist or 0),
+			math.floor(walk.startDist),
+			math.floor(walk.minDist),
+			math.floor(math.max(0, walk.startDist - walk.minDist)),
+			DotaTime() - walk.startAt,
+			walk.stalls or 0,
+			bot:GetHealth() / math.max(1, bot:GetMaxHealth())
+		)
+	)
+end
+
+-- One call per item think. Returns true when it ordered the walk-out this frame.
+function TowerHoldWalk.Step(bot)
+	local walk = bot._towerHoldWalk
+	local hold = bot._towerChaseHold
+	if walk ~= nil then
+		local deaths = walk.deaths
+		pcall(function()
+			deaths = GetHeroDeaths(bot:GetPlayerID())
+		end)
+		if not bot:IsAlive() or (deaths ~= nil and walk.deaths ~= nil and deaths > walk.deaths) then
+			TowerHoldWalk.End(bot, "death")
+			return false
+		end
+	end
+	if hold == nil or hold.loc == nil then
+		TowerHoldWalk.End(bot, "hold-end")
+		return false
+	end
+	if bot:GetActiveMode() ~= BOT_MODE_RETREAT then
+		TowerHoldWalk.End(bot, "mode")
+		return false
+	end
+	local tower = hold.tower
+	local okTower, standing = pcall(function()
+		return tower ~= nil and not tower:IsNull() and tower:IsAlive()
+	end)
+	if not (okTower and standing) then
+		TowerHoldWalk.End(bot, "fell")
+		return false
+	end
+	if walk ~= nil and walk.name ~= hold.name then
+		TowerHoldWalk.End(bot, "replaced")
+		walk = nil
+	end
+	local dist = GetUnitToLocationDistance(bot, hold.loc)
+	local okRadius, towerRadius = pcall(function()
+		return tower:GetBoundingRadius()
+	end)
+	local reach = LaneTowerRules.Reach(hold.range, okRadius and towerRadius or 0, bot:GetBoundingRadius())
+	local exit = hold.range + (hold.margin or DiveRules.HOLD_MARGIN) + DiveRules.HOLD_RELEASE
+	local okTarget, targeted = pcall(function()
+		return tower:GetAttackTarget() == bot
+	end)
+	targeted = okTarget and targeted == true
+	if
+		not DiveRules.TowerHoldWalk({
+			dist = dist,
+			reach = reach,
+			exit = exit,
+			targeted = targeted,
+			walking = walk ~= nil,
+		})
+	then
+		if walk ~= nil then
+			TowerHoldWalk.End(bot, "out", dist)
+		end
+		return false
+	end
+	local now = DotaTime()
+	local towerLoc = hold.loc
+	local started = false
+	if walk == nil then
+		local deaths = nil
+		pcall(function()
+			deaths = GetHeroDeaths(bot:GetPlayerID())
+		end)
+		walk = {
+			name = hold.name,
+			startAt = now,
+			startDist = dist,
+			minDist = dist,
+			best = dist,
+			riseAt = now,
+			deaths = deaths,
+			stalls = 0,
+		}
+		bot._towerHoldWalk = walk
+		started = true
+	end
+	walk.lastDist = dist
+	walk.minDist = math.min(walk.minDist, dist)
+	if dist >= walk.best + TowerHoldWalk.STALL_GAIN then
+		walk.best, walk.riseAt = dist, now
+	end
+	local stalled = now - walk.riseAt > TowerHoldWalk.STALL_SECS
+	local radius = math.max(exit + TowerHoldWalk.GOAL_PAST, stalled and dist + 300 or dist)
+	local goal, kind = TowerHoldWalk.Goal(bot, towerLoc, radius, stalled)
+	if started then
+		local botLoc = bot:GetLocation()
+		pcall(
+			print,
+			string.format(
+				"[SHy-RETREAT] t=%.0f %s tower-hold-skip why=enemy-tower tower=%s stop=%s dist=%d reach=%d exit=%d targeted=%d goal=%s at=%.0f,%.0f to=%.0f,%.0f hp=%.2f",
+				now,
+				HeroName(bot),
+				tostring(hold.name),
+				tostring(hold.why),
+				math.floor(dist),
+				math.floor(reach),
+				math.floor(exit),
+				targeted and 1 or 0,
+				kind,
+				botLoc.x,
+				botLoc.y,
+				goal.x,
+				goal.y,
+				bot:GetHealth() / math.max(1, bot:GetMaxHealth())
+			)
+		)
+	end
+	if stalled and not walk.direct then
+		walk.stalls = walk.stalls + 1
+		pcall(
+			print,
+			string.format(
+				"[SHy-RETREAT] t=%.0f %s tower-hold-walk-stall n=%d dist=%d best=%d reach=%d goal=%s",
+				now,
+				HeroName(bot),
+				walk.stalls,
+				math.floor(dist),
+				math.floor(walk.best),
+				math.floor(reach),
+				kind
+			)
+		)
+	end
+	walk.direct = stalled
+	if not CanMove(bot) then
+		return false
+	end
+	if stalled then
+		bot:Action_MoveDirectly(goal)
+	else
+		bot:Action_MoveToLocation(goal)
+	end
+	return true
+end
+
+return TowerHoldWalk

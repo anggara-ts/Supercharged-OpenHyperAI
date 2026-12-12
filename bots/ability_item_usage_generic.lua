@@ -13063,6 +13063,24 @@ function ItemUsageThink()
 			_perfDone()
 			return
 		end
+		-- Retreat's tower hold (#12, game 120): Valve's retreat path must not lead through the hold tower's reach; the
+		-- bot walks out first (bots/lib/systems/tower_hold_walk.lua). Items and spells still run after it.
+		local okH, holdErr = pcall(function()
+			return require(GetScriptDirectory() .. "/lib/systems/tower_hold_walk").Step(bot)
+		end)
+		if not okH and not bot._towerHoldWalkErr then
+			-- Once per bot: a broken step would silently leave Valve's retreat path through the tower.
+			bot._towerHoldWalkErr = true
+			pcall(
+				print,
+				string.format(
+					"[SHy-RETREAT] t=%.0f %s tower-hold-walk-error err=%s",
+					DotaTime(),
+					botName,
+					tostring(holdErr)
+				)
+			)
+		end
 		-- Laning and retreat stop walking into an enemy Bramble Maze (#310): bots/lib/systems/maze_avoid.lua.
 		local okM, mazeStep = pcall(function()
 			return require(GetScriptDirectory() .. "/lib/systems/maze_avoid").Step(bot)
