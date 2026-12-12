@@ -202,20 +202,76 @@ end
 -- wind-up, so it is a fight or a save, never a chase. o: heroesNear (enemy heroes within 600), alliesNear (allied
 -- heroes within 1200, Bex not counted), hp (0..1), hurtByHero (a hero damaged her in the last 2 s), teamFight,
 -- engaging, targetNear (the fight target within 400). Returns cast (bool), why ("save" / "teamfight" / "engage").
+--
+-- Roll (maintainer, 2026-12-12: "bex can cast ultimate outside team fight area and then roll towards group of enemies
+-- as much as possible, prioritizing enemy cores"): also from outside the fight, when an enemy group is within
+-- MASS_REACH of Bex: two or more heroes, or a core while she is engaging. o.clusterHeroes / o.clusterCores: heroes and
+-- cores at the best roll spot (BexRules.WeightedSpot), o.clusterDist: how far it is, o.retreating.
+-- MASS_REACH: game 126 rolled 943 and 2181 in 13.5s (howling-mass-end moved=); 1400 leaves most of the 12-14s
+-- (duration) for the fight itself.
+BexRules.MASS_REACH = 1400
 function BexRules.HowlingMass(o)
-	if (o.heroesNear or 0) < 1 then
-		return false, nil
+	if (o.heroesNear or 0) >= 1 then
+		if o.hp < 0.4 and o.hurtByHero then
+			return true, "save"
+		end
+		if o.teamFight and o.heroesNear >= 2 and o.hp >= 0.3 then
+			return true, "teamfight"
+		end
+		if o.engaging and o.targetNear and (o.alliesNear or 0) >= 1 and o.hp >= 0.5 then
+			return true, "engage"
+		end
 	end
-	if o.hp < 0.4 and o.hurtByHero then
-		return true, "save"
-	end
-	if o.teamFight and o.heroesNear >= 2 and o.hp >= 0.3 then
-		return true, "teamfight"
-	end
-	if o.engaging and o.targetNear and (o.alliesNear or 0) >= 1 and o.hp >= 0.5 then
-		return true, "engage"
+	local heroes, cores = o.clusterHeroes or 0, o.clusterCores or 0
+	if
+		not o.retreating
+		and o.hp >= 0.5
+		and (o.clusterDist or math.huge) <= BexRules.MASS_REACH
+		and (heroes >= 2 or cores >= 1 and o.engaging)
+		and (o.teamFight or o.engaging or (o.alliesNear or 0) >= 1)
+	then
+		return true, "roll"
 	end
 	return false, nil
+end
+
+-- Enemy weights for the roll: a core (pos 1-3) counts MASS_CORE_WEIGHT, a support 1 (maintainer: "prioritizing enemy
+-- cores").
+BexRules.MASS_CORE_WEIGHT = 2
+
+-- The spot of a circle of `radius` with the most weight. points: { {x=, y=, w= (default 1), core= (bool)} }. Each point
+-- and the middle of each pair are tried. Returns x, y, score, heroes, cores (nil, nil, 0, 0, 0 for no points).
+function BexRules.WeightedSpot(points, radius)
+	local bestX, bestY, bestScore, bestHeroes, bestCores = nil, nil, 0, 0, 0
+	for _, spot in ipairs(Candidates(points)) do
+		local score, heroes, cores = 0, 0, 0
+		for _, point in ipairs(points) do
+			local dx, dy = point.x - spot.x, point.y - spot.y
+			if dx * dx + dy * dy <= radius * radius then
+				score = score + (point.w or 1)
+				heroes = heroes + 1
+				if point.core then
+					cores = cores + 1
+				end
+			end
+		end
+		if score > bestScore then
+			bestX, bestY, bestScore, bestHeroes, bestCores = spot.x, spot.y, score, heroes, cores
+		end
+	end
+	return bestX, bestY, bestScore, bestHeroes, bestCores
+end
+
+-- Where the rolling Mass goes, each think. o: hp (0..1), hurt (a hero hit her lately), hasSpot (an enemy group to roll
+-- at). Returns "fountain" (under 30% and hit: the barrier is gone, roll home), "cluster", or nil (nothing to steer at).
+function BexRules.MassSteer(o)
+	if o.hp < 0.3 and o.hurt then
+		return "fountain"
+	end
+	if o.hasSpot then
+		return "cluster"
+	end
+	return nil
 end
 
 -- Engorge (bex_engorge, only during The Howling Mass): swallows every enemy within radius 350 for engorge_duration 2.0,

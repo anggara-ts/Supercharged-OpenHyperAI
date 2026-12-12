@@ -190,6 +190,11 @@ function X.CastHoldTick()
 	if bot._bexShriek ~= nil and bot._bexShriek.running then
 		X.ConsiderShriekStop()
 	end
+	if bot._bexPending ~= nil then
+		X.RunPending()
+	elseif bot._bexShriek == nil or bot._bexShriek.mass then
+		X.MassTick()
+	end
 end
 
 function X.SkillsComplement()
@@ -213,6 +218,10 @@ function X.SkillsComplement()
 	end
 	if bot._bexPending ~= nil then
 		X.RunPending()
+		return
+	end
+	if bot:HasModifier(MASS_MODIFIER) then
+		X.MassTick()
 		return
 	end
 	if Fu.CanNotUseAbility(bot) or bot:IsInvisible() or X.OrderLocked() then
@@ -846,6 +855,9 @@ function X.ConsiderHowlingMass()
 			alliesNear = alliesNear + 1
 		end
 	end
+	-- The best group to roll at within reach (cores weigh more), for the cast from outside the fight.
+	local x, y, _, clusterHeroes, clusterCores = BexRules.WeightedSpot(X.EnemyPoints(BexRules.MASS_REACH + 300), 300)
+	local clusterDist = x ~= nil and GetUnitToLocationDistance(bot, Vector(x, y, 0)) or math.huge
 	local cast, why = BexRules.HowlingMass({
 		heroesNear = heroesNear,
 		alliesNear = alliesNear,
@@ -854,11 +866,101 @@ function X.ConsiderHowlingMass()
 		teamFight = context.isTeamFight,
 		engaging = context.isEngaging,
 		targetNear = Hittable(botTarget) and Fu.IsInRange(bot, botTarget, 400),
+		retreating = context.isRetreating,
+		clusterHeroes = clusterHeroes,
+		clusterCores = clusterCores,
+		clusterDist = clusterDist,
 	})
 	if cast then
 		return BOT_ACTION_DESIRE_HIGH, why
 	end
 	return BOT_ACTION_DESIRE_NONE, nil
+end
+
+-- Enemy heroes Bex can hit within `range` as weighted points: a core (pos 1-3 by Fu.IsCore) weighs
+-- BexRules.MASS_CORE_WEIGHT. Fu.IsCore reads the team roles; an answer it cannot give counts as a support.
+function X.EnemyPoints(range)
+	local points = {}
+	for _, enemy in pairs(Fu.GetEnemiesNearLoc(bot:GetLocation(), range) or {}) do
+		if Hittable(enemy) then
+			local okCore, core = pcall(Fu.IsCore, enemy)
+			core = okCore and core == true
+			local loc = enemy:GetLocation()
+			points[#points + 1] = {
+				x = loc.x,
+				y = loc.y,
+				w = core and BexRules.MASS_CORE_WEIGHT or 1,
+				core = core,
+				unit = enemy,
+			}
+		end
+	end
+	return points
+end
+
+-- Inside The Howling Mass, every think (from SkillsComplement, or CastHoldTick while the hold is on): Engorge, the
+-- radial Shriek, then roll at the best enemy group (maintainer, 2026-12-12: "roll towards group of enemies as much as
+-- possible, prioritizing enemy cores"), or home when the barrier is gone and she is hit. While there is a group to roll
+-- at, the mode hold stays on (the outpost hold, 0.6s at a time), so only these move orders steer her. Game 126 showed
+-- the Mass moves (moved=943 and 2181); howling-mass-steer shows whether these orders steer it.
+function X.MassTick()
+	if not bot:HasModifier(MASS_MODIFIER) or X.OrderLocked() then
+		return
+	end
+	local now = DotaTime()
+	local engorge, engorgeWhyNow = X.ConsiderEngorge()
+	if engorge > 0 then
+		X.Log("engorge", 3, "engorge why=%s", engorgeWhyNow)
+		bot:Action_UseAbility(engorgeAbility)
+		X.Lock(engorgeAbility, 0)
+		return
+	end
+	if bot._bexShriek == nil and bot._bexPending == nil and Fu.CanCastAbility(shriekAbility) then
+		local radius = shriekAbility:GetSpecialValueInt("radial_blast_radius")
+		if radius <= 0 then
+			radius = 550
+		end
+		if #HittableHeroesNear(bot:GetLocation(), radius - 50) >= 1 then
+			X.Request("shriek", nil, "mass")
+			return
+		end
+	end
+	local x, y, _, heroes, cores = BexRules.WeightedSpot(X.EnemyPoints(2500), 300)
+	local goal = BexRules.MassSteer({
+		hp = Fu.GetHP(bot),
+		hurt = bot:WasRecentlyDamagedByAnyHero(1.5),
+		hasSpot = x ~= nil,
+	})
+	if goal == nil then
+		return
+	end
+	local target = goal == "fountain" and Fu.GetTeamFountain() or Vector(x, y, bot:GetLocation().z)
+	bot._castHoldUntil, bot._bexHoldWantAt = now + 0.6, now
+	if now >= (bot._bexSteerAt or -1) then
+		bot._bexSteerAt = now + 0.25
+		bot:Action_MoveToLocation(target)
+	end
+	local name = "fountain"
+	if goal == "cluster" then
+		local nearest, nearestDist = nil, math.huge
+		for _, point in ipairs(X.EnemyPoints(2500)) do
+			local dx, dy = point.x - x, point.y - y
+			if dx * dx + dy * dy < nearestDist then
+				nearest, nearestDist = point.unit, dx * dx + dy * dy
+			end
+		end
+		name = Short(nearest)
+	end
+	X.Log(
+		"mass-steer",
+		2,
+		"howling-mass-steer target=%s cores=%d heroes=%d dist=%.0f hp=%.2f",
+		name,
+		goal == "cluster" and cores or 0,
+		goal == "cluster" and heroes or 0,
+		GetUnitToLocationDistance(bot, target),
+		Fu.GetHP(bot)
+	)
 end
 
 -- Engorge (bex_engorge, only in The Howling Mass): NO_TARGET, radius 350, enemies swallowed for engorge_duration 2.0

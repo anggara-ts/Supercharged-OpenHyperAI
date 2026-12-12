@@ -131,6 +131,72 @@ T.test("bex rules: The Howling Mass", function()
 	)
 end)
 
+T.test("bex rules: The Howling Mass from outside the fight, rolled at the cores (maintainer, 2026-12-12)", function()
+	local R = rules()
+	local cast, why = R.HowlingMass({
+		heroesNear = 0,
+		hp = 0.9,
+		alliesNear = 1,
+		clusterHeroes = 2,
+		clusterCores = 1,
+		clusterDist = 1200,
+	})
+	T.eq(cast, true, "two heroes 1200 away with an ally: roll in")
+	T.eq(why, "roll", "why")
+	T.eq(
+		R.HowlingMass({ heroesNear = 0, hp = 0.9, alliesNear = 1, clusterHeroes = 2, clusterDist = 2000 }),
+		false,
+		"too far"
+	)
+	T.eq(
+		R.HowlingMass({
+			heroesNear = 0,
+			hp = 0.9,
+			alliesNear = 1,
+			clusterHeroes = 2,
+			clusterDist = 900,
+			retreating = true,
+		}),
+		false,
+		"not while retreating"
+	)
+	T.eq(
+		R.HowlingMass({ heroesNear = 0, hp = 0.9, clusterHeroes = 1, clusterCores = 1, clusterDist = 900 }),
+		false,
+		"one core, not engaging"
+	)
+	T.eq(
+		select(
+			2,
+			R.HowlingMass({
+				heroesNear = 0,
+				hp = 0.9,
+				engaging = true,
+				clusterHeroes = 1,
+				clusterCores = 1,
+				clusterDist = 900,
+			})
+		),
+		"roll",
+		"one core while engaging"
+	)
+	-- The roll spot: two supports together against a core with one support: the core side weighs more.
+	local points = {
+		{ x = 0, y = 0, w = 1 },
+		{ x = 100, y = 0, w = 1 },
+		{ x = 2000, y = 0, w = 2, core = true },
+		{ x = 2150, y = 0, w = 1 },
+	}
+	local x, _, score, heroes, cores = R.WeightedSpot(points, 300)
+	T.ok(x > 1900, "rolls at the core's group")
+	T.eq(score, 3, "core 2 + support 1")
+	T.eq(heroes, 2, "two heroes")
+	T.eq(cores, 1, "one core")
+	T.eq(R.MassSteer({ hp = 0.2, hurt = true, hasSpot = true }), "fountain", "low and hit: home")
+	T.eq(R.MassSteer({ hp = 0.6, hurt = true, hasSpot = true }), "cluster", "at the group")
+	T.eq(R.MassSteer({ hp = 0.6, hasSpot = false }), nil, "nothing to steer at")
+end)
+
 T.test("bex rules: Engorge", function()
 	local R = rules()
 	T.eq(R.Engorge({ heroesIn = 0 }), false, "nobody in reach")
@@ -685,4 +751,25 @@ T.test("bex: a wanted stop with Shriek Stop hidden ends a Shriek seen only by it
 	X.CastHoldTick()
 	T.ok(printed("shriek%-end secs=0%.8 heroesMax=0 how=stop%-unavailable"), "ended, not held for 4s")
 	T.eq(bot._castHoldUntil, nil, "hold released")
+end)
+
+T.test("bex: inside The Howling Mass she rolls at the enemy group and holds the modes off", function()
+	local X = loadBex()
+	local bot = ready({})
+	bot.HasModifier = function(_, name)
+		return name == "modifier_bex_howling_mass"
+	end
+	local moves = {}
+	bot.Action_MoveToLocation = function(_, loc)
+		moves[#moves + 1] = loc
+	end
+	local enemies = Stub.teams[GetOpposingTeam()]
+	enemies[1]._loc = bot._loc + Vector(1000, 0, 0)
+	enemies[2]._loc = bot._loc + Vector(1100, 100, 0)
+	Stub.time = 10
+	X.SkillsComplement()
+	T.eq(#moves, 1, "one move order")
+	T.ok(moves[1].x - bot._loc.x > 900, "toward the two heroes")
+	T.ok(printed("howling%-mass%-steer target=%S+ cores=%d+ heroes=2 dist=%d+"), "the steer line")
+	T.ok(bot._castHoldUntil ~= nil and bot._castHoldUntil > 10, "the mode hold is on while she rolls")
 end)
