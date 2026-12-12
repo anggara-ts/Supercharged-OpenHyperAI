@@ -1107,15 +1107,24 @@ T.test("huskar_rules: build 77ed2d5, the commit after a solo Life Break and the 
 		}
 		return R.CommitEnd(with(input, extra))
 	end
-	T.eq(commit(), nil, "t=2659: it runs (14.5 s to die by the measured loss, 4.9 s to kill)")
-	T.eq(commit({ others = 1 }), "second-hero", "a second enemy hero arrives")
-	T.eq(commit({ measured = 400 }), "dies-first", "measured 400 a second: 3.6 s to die against 4.9 s to kill")
+	local why, toDie = commit()
+	T.eq(why, nil, "t=2659: it runs (4.9 s to kill)")
+	T.near(toDie, (1452 - 150) / 100, 1e-9, "13.0 s to die above a 150 HP floor (1.5 s of 100 a second)")
+	-- Live game 7132d75 (maintainer, 2026-12-13: "don't consider commit based on enemy hit"): a second hero near is
+	-- no end by itself; the damage he takes is.
+	T.eq(commit({ others = 1 }), nil, "a second enemy hero arrives: it runs")
+	why, toDie = commit({ measured = 400 })
+	T.eq(why, "damage", "measured 400 a second: 2.1 s to his floor against 4.9 + 1 s to kill")
+	T.near(toDie, (1452 - 600) / 400, 1e-9, "toDie above the 600 HP floor")
+	T.eq(commit({ measured = 180 }), nil, "180 a second: 6.6 s to his floor, more than 4.9 + 1")
+	T.eq(commit({ measured = 210 }), "damage", "210 a second: 5.4 s, under 4.9 + 1")
 	T.eq(commit({ measured = NONE }), nil, "no measurement is no reason to end it")
 	T.eq(commit({ measured = 400, toKill = NONE }), nil, "no time to kill either")
+	T.eq(commit({ outnumbered = true }), "outnumbered", "three enemy heroes on him alone")
 	T.eq(commit({ targetAlive = false }), "target-dead", "the target died")
 	T.eq(commit({ targetDist = NONE }), "out-of-reach", "the target is out of sight")
 	T.eq(commit({ targetDist = 950 }), "out-of-reach", "the target is 950 away")
-	T.eq(commit({ broken = true, others = 1 }), "break", "Break first")
+	T.eq(commit({ broken = true, measured = 400 }), "break", "Break first")
 	T.eq(commit({ now = 2665 }), "timeout", "over 10 s")
 	-- The measured loss: kept 2 s while none can be made, less the Armlet's 45 a second (datafeed item_id=151).
 	local loss, last, lastAt = R.Measured(100, 10, nil, nil, false)
@@ -1222,26 +1231,215 @@ T.test("huskar_fight: a solo Life Break, its commit and its result line (build 7
 	end)
 	T.eq(wrapped(), 0, "the commit overrules the hard retreat")
 	T.eq(Fight.InnerFireGate(bot, 125, 500), true, "Inner Fire is paid in the commit")
-	-- A second enemy hero arrives: the commit is over, and the read decides again (the slow has worn off: at move
-	-- speed 100 with a hero in range it would be a stand, game 129).
+	-- A second enemy hero arrives (two against his two). Live game 7132d75 (maintainer, 2026-12-13: "don't consider
+	-- commit based on enemy hit. i think huskar can solo or 1v2"): the commit runs on while the damage allows it,
+	-- 100 a second measured (1552 -> 1352 in 2 s): 12.0 s to his floor against 4.9 s to kill.
 	Stub.time, bot._hp = 2660, 1352
 	bot.GetCurrentMovementSpeed = function()
 		return 300
 	end
 	enemies[2]._loc = bot._loc
 	read = Fight.Read(bot)
-	T.ok(printed("huskar commit-end why=second-hero target="), "the commit-end line")
-	T.eq(read.verdict, "leave", "two heroes: the read leaves")
+	T.eq(read.verdict, "kill", "a second hero: the commit runs")
+	T.eq(read.why, "commit", "why")
+	T.ok(not printed("huskar commit-end"), "no commit-end line")
+	T.eq(wrapped(), 0, "and no hard retreat")
+	-- A burst: 1502 -> 700 HP in 2 s, 401 a second. 0.25 s to his 601 HP floor against 4.9 s to kill: the damage
+	-- ends the commit, and the read decides again (the slow has worn off: at move speed 100 with a hero in range it
+	-- would be a stand, game 129).
+	Stub.time, bot._hp = 2660.5, 700
+	read = Fight.Read(bot)
+	T.ok(printed("huskar commit-end why=damage target="), "the commit-end line")
+	T.ok(printed("toDie=0.2 dmgTaken=401 window=2.0"), "its damage read")
+	T.eq(read.verdict, "leave", "the read leaves")
 	T.eq(wrapped(), 0.98, "and the retreat runs")
 	-- She dies: the result line.
 	Stub.time = 2662
 	enemy._alive = false
 	Fight.Read(bot)
 	T.ok(printed("huskar life-break-result why=solo target="), "the result line")
-	T.ok(printed("killed=yes died=no secs=7.8 aegis=no armlet=none commit=second-hero"), "its fields")
+	T.ok(printed("killed=yes died=no secs=7.8 aegis=no armlet=none commit=damage"), "its fields")
 	T.eq(bot._huskarBreak, nil, "the cast is closed")
 	T.eq(bot._huskarBreakErr, nil, "no tracker error")
 	T.eq(bot._huskarReadErr, nil, "no read error at the end")
+end)
+
+T.test("huskar_rules: live game 7132d75 40:00, a Life Break into two commits and the damage read decides", function()
+	local R = rules()
+	-- Maintainer: "huskar ulti on earthspirit and silenced ES. but huskar did not commit to hit him continuously". t=2397
+	-- `life-break cast why=above-floor target=earth_spirit hp=1731 hpAfter=1073 floor=742 entryDps=211 toKill=4.7
+	-- verdict=clear ours=1 enemies=2 tower=0 others=0 solo=enemies`: no commit then (solo only).
+	local ok, why = R.GroupCommit({ why = "above-floor", enemies = 2, others = 0, toKill = 4.7, slow = 5 })
+	T.eq(ok, true, "t=2397: two enemy heroes, 4.7 s to kill inside the 5 s slow + 2: the commit starts")
+	T.eq(why, "yes", "why")
+	T.eq(R.LifeBreakSlow(0, 1), 3, "slow_duration_tooltip 3 / 4 / 5 (datafeed hero_id=59): level 1")
+	T.eq(R.LifeBreakSlow(0, 2), 4, "level 2")
+	T.eq(R.LifeBreakSlow(0, 3), 5, "level 3")
+	T.eq(R.LifeBreakSlow(4.5, 3), 4.5, "the special value when it reads")
+	T.eq(R.GroupCommit({ why = "above-floor", enemies = 2, toKill = 4.7, slow = 3 }), true, "level 1: 4.7 < 3 + 2")
+	ok, why = R.GroupCommit({ why = "above-floor", enemies = 2, toKill = 7.5, slow = 5 })
+	T.eq(ok, false, "7.5 s to kill is past the slow + 2")
+	T.eq(why, "slow", "why")
+	T.eq(select(2, R.GroupCommit({ why = "above-floor", enemies = 2, slow = 5 })), "slow", "no time to kill: none")
+	ok, why = R.GroupCommit({ why = "above-floor", enemies = 1, others = 0, toKill = 4.7, slow = 5 })
+	T.eq(ok, false, "one enemy hero: that is the solo rule's commit")
+	T.eq(why, "alone", "why")
+	T.eq(R.GroupCommit({ why = "kill", enemies = 1, others = 1, toKill = 2, slow = 5 }), true, "a second one near him")
+	T.eq(select(2, R.GroupCommit({ why = "stand", enemies = 3, toKill = 1, slow = 5 })), "gate", "a stand: no")
+	T.eq(select(2, R.GroupCommit({ why = "floor", enemies = 2, toKill = 1, slow = 5 })), "gate", "no cast: no")
+	-- t=2398 `fight-read verdict=trade hp=1507 toKill=5.9 dpsMeas=0 inRange=true`: nothing measured, so 99 s to die.
+	local outTrades, toDie = R.OutTrades({ health = 1507, measured = 0, toKill = 5.9, inRange = true })
+	T.eq(outTrades, true, "t=2398: he out-trades Earth Spirit")
+	T.eq(toDie, 99, "no measured loss")
+	local desire, rule = R.RetreatDesire("trade", 201, 0.98, false, outTrades)
+	T.eq(desire, 0, "t=2398 / 2399: no hard-retreat over-attack in that trade")
+	T.eq(rule, "hard-retreat", "its name")
+	-- t=2399 `fight-read verdict=kill why=wins hp=1441 toKill=5.3` with `hard-retreat over-attack hp=0.60`.
+	outTrades = R.OutTrades({ health = 1441, measured = 0, toKill = 5.3, inRange = true })
+	T.eq(R.RetreatDesire("kill", 201, 0.98, false, outTrades), 0, "t=2399: the kill read skips it")
+	-- t=2400 `verdict=trade hp=1320 toKill=-1.0 inRange=false mode=4`: Earth Spirit out of his reach, so without a
+	-- commit the hard retreat runs (it did: retreat mode at t=2400). The commit's read is a kill.
+	outTrades = R.OutTrades({ health = 1320, measured = 3, inRange = false })
+	T.eq(outTrades, false, "t=2400: nobody in his attack range")
+	T.eq(R.RetreatDesire("trade", 202, 0.98, false, outTrades), 0.98, "without a commit the hard retreat runs")
+	outTrades = R.OutTrades({ health = 1320, measured = 3, inRange = false, commit = true })
+	T.eq(R.RetreatDesire("kill", 202, 0.98, false, outTrades), 0, "in the commit it gives no retreat")
+	-- Maintainer, 2026-12-13: "don't consider commit based on enemy hit. i think huskar can solo or 1v2. maybe retreat
+	-- commitment based on the damage dealt to huskar?" One against two, Earth Spirit hitting him lightly (40 a second
+	-- measured): 31.5 s to his 60 HP floor against 4.2 s to kill. The commit runs.
+	local function commit(extra)
+		return R.CommitEnd(with({
+			now = 2400,
+			start = 2397.2,
+			targetAlive = true,
+			targetDist = 400,
+			health = 1320,
+			measured = 40,
+			toKill = 4.2,
+		}, extra))
+	end
+	why, toDie = commit()
+	T.eq(why, nil, "1v2, one hero hitting him lightly: the commit runs")
+	T.near(toDie, (1320 - 60) / 40, 1e-9, "toDie 31.5")
+	-- A burst: 450 a second measured is 1.4 s to his 675 HP floor against 4.2 + 1 s to kill. He leaves.
+	why, toDie = commit({ measured = 450 })
+	T.eq(why, "damage", "the burst outpaces the kill: the commit ends")
+	T.near(toDie, (1320 - 675) / 450, 1e-9, "toDie 1.4")
+	outTrades = R.OutTrades({ health = 1320, measured = 450, toKill = 4.2, inRange = true })
+	T.eq(outTrades, false, "the damage read says he loses the trade")
+	T.eq(R.RetreatDesire("trade", 201, 0.98, false, outTrades), 0.98, "the hard retreat runs")
+	T.eq(R.RetreatDesire("kill", 201, 0.98, false, outTrades), 0.98, "under a kill read too")
+	T.eq(R.RetreatDesire("stand", 201, 0.98, false, outTrades), 0, "a stand still overrules it")
+	-- Outnumbered (three on him alone) the damage read gives no out-trade.
+	outTrades = R.OutTrades({ health = 1320, measured = 40, toKill = 4.2, inRange = true, outnumbered = true })
+	T.eq(outTrades, false, "outnumbered: no out-trade")
+	-- Laning stage: the floor is at least 250 HP.
+	T.eq(R.DamageRead(400, 50, true), 3, "lane: 150 HP above the 250 floor at 50 a second")
+	-- The duel rules' leave lift (`duel-leave why=loses ... lift=0.96`, PR #330) on a tag that is no HP rule: it
+	-- defers like the hard retreat.
+	desire, rule = R.RetreatDesire("trade", 338, 0.96, false, true, 0)
+	T.eq(desire, 0, "a lift over the rules' 0, he out-trades: no retreat")
+	T.eq(rule, "lift", "its name")
+	T.eq(R.RetreatDesire("trade", 338, 0.96, false, false, 0), 0.96, "he loses the trade: the lift runs")
+	T.eq(R.RetreatDesire("trade", 338, 0.96, false, nil, 0), 0.96, "no damage read: the lift runs")
+	T.eq(R.RetreatDesire("kill", 145, 1.25, false, true, 1.25), 1.25, "no lift: the tower escape runs")
+	T.eq(R.RetreatDesire("kill", 145, 1.25, false, true, 0.9), 0.9, "only the lift over it is dropped")
+	-- Game 129 t=2124 (`verdict=trade ... toKill=3.6 inRange=false`, dead at 2127): the target out of his attack range,
+	-- so no out-trade, and the hard retreat keeps its say.
+	outTrades = R.OutTrades({ health = 1590, measured = 232.67, toKill = 3.6, inRange = false })
+	T.eq(R.RetreatDesire("trade", 202, 0.98, false, outTrades), 0.98, "game 129 t=2124: the hard retreat runs")
+end)
+
+T.test("huskar_fight: a Life Break into two commits, a burst ends it (live game 7132d75 t=2397-2400)", function()
+	local bot = Stub.reset({ hero = "npc_dota_hero_huskar", time = 2397 })
+	local Fight = require(GetScriptDirectory() .. "/lib/systems/huskar_fight")
+	local function printed(text)
+		for _, line in ipairs(Stub.printed) do
+			if string.find(line, text, 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+	bot._maxHp, bot._hp = 2600, 1731
+	bot.GetHealthRegen = function()
+		return 13
+	end
+	-- Earth Spirit at him (211 a second by the engine's estimate, not on him yet) and a second enemy hero 800 away. He
+	-- kills Earth Spirit in 4.7 s.
+	local enemies = Stub.teams[GetOpposingTeam()]
+	local target, second = enemies[1], enemies[2]
+	local far = target._loc
+	target._loc = bot._loc
+	second._loc = Stub.Vector(bot._loc.x + 800, bot._loc.y, 0)
+	target.GetEstimatedDamageToTarget = function()
+		return 211 * 3
+	end
+	bot.GetEstimatedDamageToTarget = function()
+		return 3 * 1000 / 4.7
+	end
+	-- No hero of ours near (ours=1 on the live line).
+	local allies = Stub.teams[GetTeam()]
+	for slot = 2, 5 do
+		allies[slot]._loc = far
+	end
+	-- Life Break at level 2 (38% of 1731: 1073 left), ready.
+	local cooldown = 0
+	local lifeBreak = bot:GetAbilityByName("huskar_life_break")
+	lifeBreak.IsTrained = function()
+		return true
+	end
+	lifeBreak.GetLevel = function()
+		return 2
+	end
+	lifeBreak.GetCooldownTimeRemaining = function()
+		return cooldown
+	end
+	T.eq(Fight.LifeBreakGate(bot, target, lifeBreak), true, "t=2397: the jump goes")
+	T.ok(printed("huskar life-break cast why=above-floor target="), "the cast line")
+	T.ok(printed("hp=1731 hpAfter=1073 floor=742 entryDps=211 toKill=4.7 "), "the live line's numbers")
+	T.ok(printed("verdict=clear ours=1 enemies=2 tower=0 others=0 solo=enemies"), "its counts")
+	-- The cooldown starts: the cast, and the commit (4.7 s to kill inside the level-2 slow of 4 s + 2).
+	Stub.time = 2397.2
+	cooldown = 11
+	T.eq(Fight.Read(bot).verdict, "kill", "the commit after a jump into two")
+	T.eq(Fight.Read(bot).why, "commit", "why")
+	T.ok(printed("huskar commit-start why=lb-group target="), "the commit-start line")
+	T.ok(printed("others=1 othersDist=800 toKill=4.7 slow=4.0"), "its fields")
+	T.eq(bot._huskarHookErr, nil, "no hook error")
+	-- The cost lands (his own HP, not damage), then the second hero hits him lightly: 1073 -> 1013 in 1.8 s.
+	Stub.time, bot._hp = 2397.6, 1073
+	T.eq(Fight.Read(bot).why, "commit", "his own cost does not end it")
+	second.GetAttackTarget = function()
+		return bot
+	end
+	bot.WasRecentlyDamagedByAnyHero = function()
+		return true
+	end
+	bot.WasRecentlyDamagedByHero = function(_, unit)
+		return unit == second
+	end
+	for _, step in ipairs({ { 2398.2, 1060 }, { 2398.8, 1040 }, { 2399.4, 1013 } }) do
+		Stub.time, bot._hp = step[1], step[2]
+		T.eq(Fight.Read(bot).why, "commit", "1v2, the second hero hitting him lightly: the commit at t=" .. step[1])
+	end
+	T.near(Fight.Read(bot).measured, 60 / 1.8, 1e-6, "33 a second measured")
+	local wrapped = Fight.WrapRetreat(function()
+		bot._retreatLineNow = 201
+		return 0.98
+	end)
+	T.eq(wrapped(), 0, "t=2399: no hard-retreat over-attack in the commit")
+	T.ok(printed("huskar hard-retreat-skip why=huskar-read verdict=kill read=commit"), "the skip line")
+	-- A burst: 1060 -> 500 in 1.8 s, 311 a second. 0.1 s to his 467 HP floor against 4.7 s to kill: he leaves.
+	Stub.time, bot._hp = 2400, 500
+	local read = Fight.Read(bot)
+	T.ok(printed("huskar commit-end why=damage target="), "the commit-end line")
+	T.ok(printed("toKill=4.7 toDie=0.1 dmgTaken=311 window=2.0"), "its damage read")
+	T.eq(read.verdict, "trade", "above his floor: a trade")
+	T.eq(wrapped(), 0.98, "the damage read says he loses it: the hard retreat runs")
+	T.ok(printed("huskar hard-retreat-keep why=huskar-read verdict=trade"), "the keep line")
+	T.eq(bot._huskarReadErr, nil, "no read error")
+	T.eq(bot._huskarBreakErr, nil, "no tracker error")
 end)
 
 T.test("huskar_rules: game 129, a kill needs range and even numbers", function()

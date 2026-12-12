@@ -48,8 +48,15 @@
 --                ... others= solo= aegis=    (build 77ed2d5) enemy heroes near him that are not at the target, the
 --                solo rule's answer (yes, or what is missing: enemies|others|tower|early|break|dies-first), and
 --                whether the target holds the Aegis
---   [SHy-HUSKAR] t= huskar commit-end why=break|target-dead|out-of-reach|second-hero|dies-first|timeout target=
---                secs= hp= dpsMeas= toKill= others= dist=      a solo Life Break's commit is over
+--   [SHy-HUSKAR] t= huskar commit-start why=solo|lb-group target= others= othersDist= toKill= slow=      a Life Break
+--                that went out starts a commit (lb-group: two or more enemy heroes there, live game 7132d75 40:00)
+--   [SHy-HUSKAR] t= huskar commit-end why=break|target-dead|out-of-reach|outnumbered|damage|timeout target=
+--                secs= hp= dpsMeas= toKill= toDie= dmgTaken= window= others= dist=      a commit is over; why=damage:
+--                his time to die above his floor on the HP he measured losing over `window` seconds (dmgTaken a
+--                second) is not longer than toKill + 1 s (HuskarRules.CommitEnd)
+--   [SHy-RETREAT] t= huskar hard-retreat-skip|hard-retreat-keep why=huskar-read verdict= read= toKill= toDie=
+--                dmgTaken= hp= tag=      the hard retreat deferred to the damage read (HuskarRules.OutTrades), at most
+--                every 3 s each
 --   [SHy-HUSKAR] t= huskar life-break-result why= target= killed=yes|no died=yes|no secs= aegis=yes|no armlet=
 --                commit=      one per Life Break the gate let through: the target died, he died, or 10 s passed
 --   [SHy-HUSKAR] t= huskar life-break-armlet state=off after= why= target=      he holds an Armlet and it was not
@@ -224,6 +231,7 @@ local function StartBreak(bot, now)
 		return
 	end
 	EndBreak(bot, now, false, false)
+	local kind = gate.why == "solo" and "solo" or gate.group and "lb-group" or nil
 	bot._huskarBreak = {
 		why = gate.why,
 		target = gate.target,
@@ -231,14 +239,28 @@ local function StartBreak(bot, now)
 		playerId = gate.playerId,
 		aegis = gate.aegis,
 		start = now,
-		commit = gate.why == "solo",
+		commit = kind ~= nil,
 		deaths = Deaths(gate.playerId),
 	}
+	if kind ~= nil then
+		Say(
+			string.format(
+				"[SHy-HUSKAR] t=%.0f huskar commit-start why=%s target=%s others=%d othersDist=%d toKill=%.1f slow=%.1f",
+				now,
+				kind,
+				tostring(gate.name),
+				gate.others or 0,
+				Int(gate.othersDist or -1),
+				gate.toKill or -1,
+				gate.slow or -1
+			)
+		)
+	end
 end
 
 -- Every think while a cast is open: the Armlet check, the commit's end (HuskarRules.CommitEnd) and the result
 -- line. enemies: the read's enemy list; unseen: UnseenSpots. Returns true while the commit runs.
-local function UpdateBreak(bot, now, enemies, unseen, health, measuredLoss, broken)
+local function UpdateBreak(bot, now, enemies, unseen, health, measuredLoss, broken, outnumbered, laning)
 	local cast = bot._huskarBreak
 	if cast.armlet == nil and now - cast.start >= ARMLET_CHECK_SECONDS then
 		-- The Armlet rule (ability_item_usage_generic.lua) turns it on for an enemy hero target within attack
@@ -296,23 +318,25 @@ local function UpdateBreak(bot, now, enemies, unseen, health, measuredLoss, brok
 			end
 		end
 		local toKill = seen and HuskarFight.KillSeconds(bot, target, 0) or nil
-		local why = Rules.CommitEnd({
+		-- Ended by the damage he takes, not by who hits him (maintainer, 2026-12-13): `others` is on the line only.
+		local why, toDie = Rules.CommitEnd({
 			now = now,
 			start = cast.start,
 			broken = broken,
 			targetAlive = not killed,
 			targetDist = dist,
-			others = others,
+			outnumbered = outnumbered,
 			health = health,
 			measured = measuredLoss,
 			toKill = toKill,
+			laning = laning,
 		})
 		if why ~= nil then
 			cast.commit = false
 			cast.commitEnd = why
 			Say(
 				string.format(
-					"[SHy-HUSKAR] t=%.0f huskar commit-end why=%s target=%s secs=%.1f hp=%d dpsMeas=%d toKill=%.1f others=%d dist=%d",
+					"[SHy-HUSKAR] t=%.0f huskar commit-end why=%s target=%s secs=%.1f hp=%d dpsMeas=%d toKill=%.1f toDie=%.1f dmgTaken=%d window=%.1f others=%d dist=%d",
 					now,
 					why,
 					tostring(cast.name),
@@ -320,6 +344,9 @@ local function UpdateBreak(bot, now, enemies, unseen, health, measuredLoss, brok
 					Int(health),
 					Int(measuredLoss or 0),
 					toKill or -1,
+					toDie or 99,
+					Int(measuredLoss or 0),
+					Rules.HP_WINDOW,
 					others,
 					Int(dist or -1)
 				)
@@ -674,7 +701,9 @@ local function Compute(bot, frame)
 	local solo = near == 1 and unseenNear == 0 and (now >= Rules.SOLO_TIME or HoldsArmlet(bot))
 	local commit = false
 	if bot._huskarBreak ~= nil then
-		local ok, running = pcall(UpdateBreak, bot, now, enemies, unseen, health, measuredLoss, broken)
+		local outnumbered = nearHeroes + unseenNear >= ours + Rules.OUTNUMBER
+		local ok, running =
+			pcall(UpdateBreak, bot, now, enemies, unseen, health, measuredLoss, broken, outnumbered, laning)
 		if ok then
 			commit = running == true
 		else
@@ -840,8 +869,51 @@ local function RetreatDesire(bot, desire)
 		end
 		return desire
 	end
-	local out, rule = Rules.RetreatDesire(read.verdict, tag, desire, read.noTarget)
-	if rule ~= nil and now >= (bot._huskarSkipLogAt or -999) then
+	-- The damage read (live game 7132d75, maintainer 2026-12-13): the hard retreat and a lift outside the rules defer
+	-- to it. measured: only a loss he really measured (never the engine's estimate).
+	local measured = read.measuredKnown and read.measured or nil
+	local outTrades, toDie = Rules.OutTrades({
+		health = read.health,
+		measured = measured,
+		toKill = read.toKill,
+		inRange = read.targetInRange,
+		outnumbered = read.outnumbered,
+		laning = read.laning,
+		commit = read.why == "commit",
+	})
+	-- The retreat rules' own desire this think (mode_retreat_generic.lua sets it before the wraps around it).
+	local inner = bot._retreatDesireAt == now and bot._retreatDesireNow or nil
+	local out, rule = Rules.RetreatDesire(read.verdict, tag, desire, read.noTarget, outTrades, inner)
+	local hardRetreat = Rules.HP_RULES[tag] == "hard-retreat"
+	if
+		hardRetreat
+		and desire > 0
+		and (read.verdict == "trade" or read.verdict == "kill" or read.verdict == "stand")
+		and not (read.verdict == "trade" and read.noTarget)
+	then
+		local skipped = rule ~= nil
+		local logKey = skipped and "_huskarHardSkipLogAt" or "_huskarHardKeepLogAt"
+		if now >= (bot[logKey] or -999) then
+			bot[logKey] = now + 3
+			Say(
+				string.format(
+					"[SHy-RETREAT] t=%.0f huskar %s why=huskar-read verdict=%s read=%s toKill=%.1f toDie=%.1f dmgTaken=%d hp=%d tag=%d",
+					now,
+					skipped and "hard-retreat-skip" or "hard-retreat-keep",
+					read.verdict,
+					tostring(read.why),
+					read.toKill or -1,
+					toDie or 99,
+					Int(measured or 0),
+					Int(read.health),
+					Int(tag)
+				)
+			)
+		end
+	end
+	-- A hard retreat skipped in a trade prints only the line above (game 128's check: no `rule-skip
+	-- rule=hard-retreat verdict=trade`, the skip of the old rule).
+	if rule ~= nil and not (hardRetreat and read.verdict == "trade") and now >= (bot._huskarSkipLogAt or -999) then
 		bot._huskarSkipLogAt = now + 3
 		Say(
 			string.format(
@@ -860,8 +932,11 @@ end
 
 -- Wraps the retreat mode's GetDesire (mode_retreat_generic.lua), outside its holds: a leave is LEAVE_DESIRE, and in
 -- a stand / trade / kill the percentage rules (over-evasive, creep-low, creep-aggro, the fountain line, the HP
--- formula, a held or lifted desire) give no retreat. The hard retreat is overruled only by a stand or a kill; in a
--- trade it keeps its say (game 128). Every other hero passes through.
+-- formula, a held or lifted desire) give no retreat. The hard retreat, and a lift added outside the retreat rules on a
+-- tag that is no HP rule (the duel rules' leave lift of PR #330), defer to the damage read (HuskarRules.OutTrades,
+-- live game 7132d75): a stand or a commit overrules them, a kill unless the damage he measured says he loses, a trade
+-- only while it says he out-trades the hero in his attack range (game 128: in a trade by the estimate alone it keeps
+-- its say). Every other hero passes through.
 function HuskarFight.WrapRetreat(getDesire)
 	if getDesire == nil then
 		return getDesire
@@ -1114,6 +1189,13 @@ function HuskarFight.LifeBreakGate(bot, target, ability)
 	-- already on him did, and the sum was shared with our heroes: entryDps=24 for a jump into five). One that is
 	-- hitting a building or a creep counts with its plain attacks (game 77ed2d5).
 	local potential, onUs, enemiesThere, others = 0, 0, 0, 0
+	-- The nearest enemy hero to him other than the target, among those counted (the group commit's line).
+	local othersDist = nil
+	local function NoteOther(dist)
+		if othersDist == nil or dist < othersDist then
+			othersDist = dist
+		end
+	end
 	for _, enemy in ipairs(read.enemies or {}) do
 		if Fu.IsValidHero(enemy.unit) then
 			if enemy.onUs then
@@ -1125,8 +1207,12 @@ function HuskarFight.LifeBreakGate(bot, target, ability)
 			end
 			if toTarget <= Rules.ENTRY_COUNT_RADIUS then
 				enemiesThere = enemiesThere + 1
+				if enemy.unit ~= target then
+					NoteOther(enemy.dist)
+				end
 			elseif enemy.dist <= Rules.COMMIT_OTHERS_RADIUS then
 				others = others + 1
+				NoteOther(enemy.dist)
 			end
 		end
 	end
@@ -1134,8 +1220,10 @@ function HuskarFight.LifeBreakGate(bot, target, ability)
 	for _, spot in ipairs(read.unseen or {}) do
 		if GetUnitToLocationDistance(target, spot.loc) <= Rules.ENTRY_COUNT_RADIUS then
 			enemiesThere = enemiesThere + 1
+			NoteOther(GetUnitToLocationDistance(bot, spot.loc))
 		elseif GetUnitToLocationDistance(bot, spot.loc) <= Rules.COMMIT_OTHERS_RADIUS then
 			others = others + 1
+			NoteOther(GetUnitToLocationDistance(bot, spot.loc))
 		end
 	end
 	local ours = 1
@@ -1185,6 +1273,16 @@ function HuskarFight.LifeBreakGate(bot, target, ability)
 		toKill = toKill,
 	})
 	if ok then
+		-- A jump into two or more enemy heroes commits too when the target dies within the slow plus 2 s, whoever
+		-- hits him (live game 7132d75 40:00; maintainer, 2026-12-13: "i think huskar can solo or 1v2").
+		local slow = Rules.LifeBreakSlow(ability:GetSpecialValueFloat("slow_duration_tooltip"), level)
+		local group = Rules.GroupCommit({
+			why = why,
+			enemies = enemiesThere,
+			others = others,
+			toKill = toKill,
+			slow = slow,
+		})
 		-- The cast itself is seen by its cooldown (NoteCosts): this yes becomes the cast then.
 		bot._huskarGate = {
 			at = now,
@@ -1193,6 +1291,11 @@ function HuskarFight.LifeBreakGate(bot, target, ability)
 			name = Short(target),
 			playerId = target:GetPlayerID(),
 			aegis = aegis,
+			group = group,
+			others = math.max(0, enemiesThere - 1) + others,
+			othersDist = othersDist,
+			toKill = toKill,
+			slow = slow,
 		}
 	end
 	local logAt = ok and "_huskarBreakCastLogAt" or "_huskarBreakSkipLogAt"

@@ -25,7 +25,7 @@
 --            shared rules apply
 --   generic  his passives are broken (Viper Strike, Silver Edge): Berserker's Blood is off, the shared rules apply
 --   kill     his target, inside his attack range, dies well before he does, counting the damage of every enemy hero
---            within NEAR_RADIUS, and he is not outnumbered (OUTNUMBER): stay. Also while a solo Life Break's commit
+--            within NEAR_RADIUS, and he is not outnumbered (OUTNUMBER): stay. Also while a Life Break's commit
 --            runs ("commit": see CommitEnd)
 --   stand    hp <= runDmg AND an enemy hero inside his attack range AND either that hero dies before he does
 --            ("takes-one"), or his measured loss kills him within LAST_SECONDS ("last-will"), or he is rooted
@@ -34,8 +34,9 @@
 --   leave    hp <= runDmg without that ("no-exit": he runs anyway), hp <= floor, or in the laning stage with two
 --            enemy heroes within NEAR_RADIUS: the trial line EARLY_LEAVE_HP ("early-two"), or enemy creeps on him
 --            with no wave of ours ("lane-wave"): retreat at LEAVE_DESIRE
---   trade    hp > floor: stay at any percentage. The hard retreat keeps its say, and with no enemy hero in his reach
---            and no creep on him (noTarget: he is hit and hits nothing) every shared rule does
+--   trade    hp > floor: stay at any percentage. The hard retreat keeps its say unless the damage read says he
+--            out-trades the hero in his attack range (OutTrades, live game 7132d75), and with no enemy hero in his
+--            reach and no creep on him (noTarget: he is hit and hits nothing) every shared rule does
 --
 -- Game 128 (3/18/10, this file's first game): hp <= runDmg alone was the stand's test, and it is true at 69% HP when
 -- three heroes' 3 s estimate is on him (t=3101: 2020 HP against runDmg 3292), so a trade jumped straight to a stand
@@ -156,8 +157,24 @@ HuskarRules.SOLO_TIME = 900
 -- target COMMIT_REACH away has got out. COMMIT_MAX is a safety net under the 15 / 13 / 11 s cooldown.
 HuskarRules.COMMIT_REACH = 900
 HuskarRules.COMMIT_MAX = 10
--- A second enemy hero within this distance of him or of the target ends the commit (the gate's count radius).
+-- Enemy heroes within this distance of him or of the target are the "others" of a commit (the gate's count radius).
+-- Until the live game on 7132d75 a second one there ended a solo commit; now only the damage he takes ends it.
 HuskarRules.COMMIT_OTHERS_RADIUS = 1200
+-- Live game 7132d75, 40:00 (maintainer, 2026-12-13): "huskar ulti on earthspirit and silenced ES. but huskar did not
+-- commit to hit him continuously" (t=2397 `life-break cast why=above-floor target=earth_spirit hp=1731 hpAfter=1073
+-- floor=742 toKill=4.7 enemies=2 solo=enemies`: no commit, and `hard-retreat over-attack hp=0.60` two seconds later).
+-- Then: "don't consider commit based on enemy hit. i think huskar can solo or 1v2. maybe retreat commitment based on
+-- the damage dealt to huskar?" So a Life Break into two or more enemy heroes starts the commit too ("lb-group")
+-- when the target dies within the slow plus GROUP_KILL_SLACK seconds, whoever hits him; a commit ends on the damage
+-- he takes (DamageRead), not on who or how many hit him. Life Break slows the target for slow_duration_tooltip
+-- 3 / 4 / 5 s (Valve datafeed herodata hero_id=59; +2 s with the talent special_bonus_unique_huskar_4, not counted).
+HuskarRules.LIFE_BREAK_SLOW = { 3, 4, 5 }
+HuskarRules.GROUP_KILL_SLACK = 2
+-- The damage read (DamageRead, OutTrades): he out-trades while his time to kill is shorter than his time to die by
+-- COMMIT_MARGIN seconds. His time to die is his HP above his floor (FLOOR_BURST_SECONDS of the damage he takes, and
+-- LANE_FLOOR_HP in the laning stage: absolute HP, so Berserker's Blood at low HP is not read as a reason to go)
+-- over the HP he measured losing per second (every source, regen inside it, his own costs out). A choice.
+HuskarRules.COMMIT_MARGIN = 1.0
 -- Armlet of Mordiggian drains 45 HP a second while Unholy Strength is on, and that drain cannot kill (datafeed
 -- itemdata item_id=151: unholy_health_drain_per_second 45): it is taken out of his measured loss.
 HuskarRules.ARMLET_DRAIN = 45
@@ -296,7 +313,7 @@ end
 --   solo          exactly one enemy hero is near (seen or seen a moment ago), SOLO_TIME into the game or he holds
 --                 an Armlet: with a measured loss, that loss replaces the engine's estimate (its 3 s estimate of
 --                 one hero was six times the measured loss in game 77ed2d5)
---   commit        a solo Life Break's commit is running (CommitEnd): the verdict is kill
+--   commit        a Life Break's commit (solo or lb-group) is running (CommitEnd): the verdict is kill
 --   safetySecs    see RunSeconds
 --   toKill        seconds for him and the allies hitting it to kill the hero he kills fastest in reach (nil: none)
 -- Returns { verdict, why, health, hpRatio, floor, runDmg, runSecs, dps, net, measured, toDie, toDieAll, toKill, onUs,
@@ -523,8 +540,25 @@ end
 -- (outnumbered while attacking) keeps its say: game 128 skipped it 13 times and he was dead within 5 s in 7 of them.
 -- In a trade with nothing to hit every rule keeps its say (game 129: about half of the 108 skipped HP-formula
 -- retreats).
+--   outTrades the damage read (OutTrades: true, false, or nil when the caller has none). Live game 7132d75 (maintainer,
+--             2026-12-13, quoted at COMMIT_MARGIN): the hard retreat (outnumbered while attacking) and a lift added
+--             outside the rules defer to it. In a trade they give no retreat only while it says he out-trades; in a
+--             kill only while it does not say he loses (a commit is ended by the same read, CommitEnd); in a stand
+--             never. With nil the rules of game 128 / 129 stand: a trade keeps the hard retreat, a kill skips it.
+--   inner     the desire the retreat rules gave (bot._retreatDesireNow) before a lift outside them: the duel rules'
+--             leave lift and retreat hold (PR #330) and the mode hold. A desire above it on a tag that is no HP rule
+--             is a lift ("lift"), and it defers like the hard retreat. nil: none known.
 -- Returns the desire, and the name of the HP rule that was skipped (nil: none).
-function HuskarRules.RetreatDesire(verdict, tag, desire, noTarget)
+local function DefersToRead(verdict, outTrades)
+	if verdict == "stand" then
+		return true
+	end
+	if verdict == "kill" then
+		return outTrades ~= false
+	end
+	return verdict == "trade" and outTrades == true
+end
+function HuskarRules.RetreatDesire(verdict, tag, desire, noTarget, outTrades, inner)
 	if verdict == "leave" then
 		return math.max(desire, HuskarRules.LEAVE_DESIRE), nil
 	end
@@ -539,16 +573,74 @@ function HuskarRules.RetreatDesire(verdict, tag, desire, noTarget)
 		rule = "hold"
 	end
 	if rule == nil then
+		if inner ~= nil and desire > inner + 0.01 and DefersToRead(verdict, outTrades) then
+			return math.max(0, inner), "lift"
+		end
 		return desire, nil
 	end
-	if rule == "hard-retreat" and verdict == "trade" then
+	if rule == "hard-retreat" and not DefersToRead(verdict, outTrades) then
 		return desire, nil
 	end
 	return 0, rule
 end
 
+-- The damage read: his floor and his time to die on the HP he measured losing per second (every source, regen inside
+-- it, his own costs out). health: his HP; measured: that loss (nil or 0: none measured); laning: the laning stage.
+-- Returns toDie (99 with no loss), floor.
+function HuskarRules.DamageRead(health, measured, laning)
+	measured = math.max(0, measured or 0)
+	local floor = math.max(HuskarRules.FLOOR_BURST_SECONDS * measured, laning and HuskarRules.LANE_FLOOR_HP or 0)
+	if measured <= 0 then
+		return 99, floor
+	end
+	return math.max(0, (health or 0) - floor) / measured, floor
+end
+
+-- Does he out-trade the fight he is in? s: { health, measured (nil: none), toKill (the hero he kills fastest in reach;
+-- nil: none), inRange (that hero is inside his attack range), outnumbered (the read's two-hero deficit), laning,
+-- commit (a Life Break's commit runs: CommitEnd already asked the same question this think) }.
+-- Outnumbered never; with nobody to kill, or nobody inside his attack range, no. Else yes while toKill +
+-- COMMIT_MARGIN is under the damage read's toDie. Returns ok, toDie.
+function HuskarRules.OutTrades(s)
+	local toDie = HuskarRules.DamageRead(s.health, s.measured, s.laning)
+	if s.commit then
+		return true, toDie
+	end
+	if s.outnumbered or s.toKill == nil or not s.inRange then
+		return false, toDie
+	end
+	return s.toKill + HuskarRules.COMMIT_MARGIN < toDie, toDie
+end
+
+-- Life Break's slow on the target in seconds, per level (the special value when it reads, else the datafeed table).
+function HuskarRules.LifeBreakSlow(special, level)
+	if special ~= nil and special > 0 then
+		return special
+	end
+	local slow = HuskarRules.LIFE_BREAK_SLOW
+	return slow[math.max(1, math.min(#slow, level or 1))]
+end
+
+-- Does a Life Break the gate let through start a group commit ("lb-group")? s: { why (the gate's), enemies (enemy
+-- heroes at the target, it included), others (enemy heroes near him not at the target), toKill (seconds to kill the
+-- target after the jump's damage; nil: unknown), slow (LifeBreakSlow) }. Not after a solo cast (that commit is the
+-- solo rule's) nor in a stand (a fight to the death already). Who hits him does not count (maintainer, 2026-12-13).
+-- Returns ok, why ("yes", or what is missing: "gate", "alone", "slow").
+function HuskarRules.GroupCommit(s)
+	if s.why ~= "above-floor" and s.why ~= "kill" then
+		return false, "gate"
+	end
+	if (s.enemies or 0) + (s.others or 0) < 2 then
+		return false, "alone"
+	end
+	if s.toKill == nil or s.toKill >= (s.slow or 0) + HuskarRules.GROUP_KILL_SLACK then
+		return false, "slow"
+	end
+	return true, "yes"
+end
+
 -- May he pay an HP cost now (Inner Fire)? s: { verdict, health, cost, floor, runDmg, commit }.
---   commit  yes while the cost does not kill him (a solo Life Break's commit: the disarm and the spears are the
+--   commit  yes while the cost does not kill him (a Life Break's commit: the disarm and the spears are the
 --           fight he jumped into, and the floor may still come from the engine's estimate)
 --   stand   yes while the cost does not kill him (the disarm is his time to die)
 --   leave   yes while he still outlives the walk out after it (the disarm and knockback help the leave), and yes
@@ -686,37 +778,39 @@ function HuskarRules.EntryGate(s)
 	return false, "floor", floor, hpAfter, entryDps, solo
 end
 
--- Does a solo Life Break's commit end now? c:
+-- Does a Life Break's commit (solo or lb-group) end now? c:
 --   now, start     DotaTime, and when the cast went out
 --   broken         his passives are broken
 --   targetAlive    the target is alive
 --   targetDist     its distance (nil: it has not been seen for a moment)
---   others         enemy heroes other than the target within COMMIT_OTHERS_RADIUS of him or of the target
---   health, measured, toKill   his HP, his measured loss per second (nil: none; never the engine's estimate), the
---                  seconds to kill the target (nil: unknown)
--- Returns nil while it runs, else why it ends: "break", "target-dead", "out-of-reach", "second-hero", "dies-first"
--- (by the measured loss he is dead before the target is), "timeout".
+--   outnumbered    the read's two-hero deficit (three enemy heroes on him alone): no commit verdict either (FightRead)
+--   health, measured, toKill, laning   his HP, his measured loss per second (nil: none; never the engine's
+--                  estimate), the seconds to kill the target (nil: unknown), the laning stage
+-- Returns nil while it runs, else why it ends: "break", "target-dead", "out-of-reach", "outnumbered", "damage" (the
+-- damage read: toKill + COMMIT_MARGIN is not under his time to die above his floor), "timeout"; and the damage read's
+-- toDie. Who hits him, and how many, is no end by itself (maintainer, 2026-12-13, quoted at COMMIT_MARGIN; until then a
+-- second enemy hero near ended a solo commit, "second-hero", and "dies-first" had no floor and no margin).
 function HuskarRules.CommitEnd(c)
+	local toDie = HuskarRules.DamageRead(c.health, c.measured, c.laning)
 	if c.broken then
-		return "break"
+		return "break", toDie
 	end
 	if not c.targetAlive then
-		return "target-dead"
+		return "target-dead", toDie
 	end
 	if c.targetDist == nil or c.targetDist > HuskarRules.COMMIT_REACH then
-		return "out-of-reach"
+		return "out-of-reach", toDie
 	end
-	if (c.others or 0) > 0 then
-		return "second-hero"
+	if c.outnumbered then
+		return "outnumbered", toDie
 	end
-	local measured = math.max(0, c.measured or 0)
-	if measured > 0 and c.toKill ~= nil and (c.health or 0) / measured < c.toKill then
-		return "dies-first"
+	if (c.measured or 0) > 0 and c.toKill ~= nil and c.toKill + HuskarRules.COMMIT_MARGIN >= toDie then
+		return "damage", toDie
 	end
 	if c.now - c.start >= HuskarRules.COMMIT_MAX then
-		return "timeout"
+		return "timeout", toDie
 	end
-	return nil
+	return nil, toDie
 end
 
 -- His measured loss with what the fight read may use of it: the last one for MEASURE_KEEP seconds while a new one
