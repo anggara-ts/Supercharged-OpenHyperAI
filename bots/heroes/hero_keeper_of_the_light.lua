@@ -211,6 +211,7 @@ end
 local RoamStats = require(GetScriptDirectory() .. "/lib/systems/roam_stats")
 local IlluminateRules = require(GetScriptDirectory() .. "/lib/systems/illuminate_rules")
 local LastWillRules = require(GetScriptDirectory() .. "/lib/systems/last_will_rules")
+local HeroRoles = require(GetScriptDirectory() .. "/lib/data/hero_roles_map")
 -- The wave geometry lives in bots/lib/systems/illuminate_rules.lua (pure, tested there and here).
 -- Distance from (px, py) to the segment a-b (x / y only).
 X.SegmentDistance = IlluminateRules.SegmentDistance
@@ -220,6 +221,8 @@ X.SegmentDistance = IlluminateRules.SegmentDistance
 X.CountInWave = IlluminateRules.CountInWave
 -- Where to aim or centre a spell: each point, and the middle of each pair of points (at most 5 heroes: 15).
 X.AimCandidates = IlluminateRules.AimCandidates
+-- Where a fight Blinding Light goes (IlluminateRules.FightBlindChoice; tests/test_keeper_of_the_light.lua).
+X.FightBlindChoice = IlluminateRules.FightBlindChoice
 -- The most points one wave can pass over, aimed at each candidate (X.AimCandidates) within length of the origin.
 function X.BestWaveCount(points, origin, length, radius)
 	local best = 0
@@ -431,6 +434,99 @@ function X.LogBlindCast(why, location)
 		),
 		"blind"
 	)
+end
+-- Blinded already: the debuff is modifier_keeper_of_the_light_blinding_light (its tooltip key
+-- DOTA_Tooltip_modifier_keeper_of_the_light_blinding_light in the game's resource/localization/abilities_english.txt).
+X.BLIND_MODIFIER = "modifier_keeper_of_the_light_blinding_light"
+-- Fight-blind (#378, maintainer 2026-12-13: "do kotl use blinding light on team fights?"): in a fight his team takes,
+-- the centre that blinds 2+ attacking enemy heroes, or an enemy core hitting our hero, and knocks them away from our
+-- heroes (IlluminateRules.FightBlindChoice). Logs [SHy-KOTL] blind-fight; returns a Vector or nil.
+function X.FightBlindAim(castRange, radius)
+	if Fu.IsRetreating(bot) then
+		return nil
+	end
+	local origin = bot:GetLocation()
+	local allies = { { x = origin.x, y = origin.y } }
+	for _, allyHero in pairs(nearbyAllies) do
+		if
+			Fu.IsValidHero(allyHero)
+			and allyHero ~= bot
+			and not allyHero:IsIllusion()
+			and Fu.IsInRange(bot, allyHero, 1200)
+		then
+			local location = allyHero:GetLocation()
+			allies[#allies + 1] = { x = location.x, y = location.y }
+		end
+	end
+	local fight = isGoingOnSomeone or (#allies >= 2 and (Fu.IsInTeamFight(bot, 1200) or Fu.IsDefending(bot)))
+	if not fight then
+		return nil
+	end
+	local team = bot:GetTeam()
+	local enemies = {}
+	for _, enemyHero in pairs(nearbyEnemies) do
+		if
+			Fu.IsValidHero(enemyHero)
+			and enemyHero:CanBeSeen()
+			and not Fu.IsSuspiciousIllusion(enemyHero)
+			and Fu.IsInRange(bot, enemyHero, castRange + radius)
+			and Fu.CanCastOnNonMagicImmune(enemyHero)
+			and not Fu.IsDisabled(enemyHero)
+			and not enemyHero:HasModifier(X.BLIND_MODIFIER)
+		then
+			local attackTarget = enemyHero:GetAttackTarget()
+			local hitsAlly = Fu.IsValidHero(attackTarget)
+				and attackTarget:GetTeam() == team
+				and not attackTarget:IsIllusion()
+			local location = enemyHero:GetLocation()
+			local target = nil
+			if hitsAlly then
+				local targetLocation = attackTarget:GetLocation()
+				target = { x = targetLocation.x, y = targetLocation.y }
+			end
+			enemies[#enemies + 1] = {
+				x = location.x,
+				y = location.y,
+				attacking = hitsAlly or Fu.IsAttacking(enemyHero),
+				hitsAlly = hitsAlly,
+				-- A right-clicking core: an estimated position 1-3 and a carry role (hero_roles_map).
+				core = hitsAlly and Fu.IsCore(enemyHero) and HeroRoles.IsCarry(enemyHero:GetUnitName()),
+				name = X.ShortName(enemyHero),
+				target = target,
+			}
+		end
+	end
+	if #enemies == 0 then
+		return nil
+	end
+	local choice = X.FightBlindChoice({
+		fight = true,
+		origin = { x = origin.x, y = origin.y },
+		castRange = castRange,
+		radius = radius,
+		mana = bot:GetMana(),
+		cost = blindingLightAbility:GetManaCost(),
+		illuminateCost = illuminateAbility:IsTrained() and illuminateAbility:GetManaCost() or 0,
+		enemies = enemies,
+		allies = allies,
+	})
+	if choice == nil then
+		return nil
+	end
+	X.LogKotl(
+		string.format(
+			"blind-fight heroesIn=%d attackers=%d core=%s rule=%s allies=%d mode=%s",
+			choice.heroesIn,
+			choice.attackers,
+			choice.core or "none",
+			choice.rule,
+			#allies - 1,
+			X.ModeName()
+		),
+		"blind-fight",
+		5
+	)
+	return Vector(choice.x, choice.y, origin.z)
 end
 -- Spirit Form cast (#378): why (IlluminateRules.SpiritFormWhy, or kill for the old target rule), the enemy heroes
 -- near, the mode and the mana share. One cast per 75s+ cooldown, so no throttle beyond LogKotl's.
@@ -1527,6 +1623,13 @@ function X.ConsiderBlindingLight()
 				return BOT_ACTION_DESIRE_HIGH, enemyHero:GetLocation(), "stop-buff"
 			end
 		end
+	end
+	-- Fight-blind (#378): 2+ attacking enemy heroes in one radius, or an enemy core hitting our hero, in a fight his
+	-- team takes. Blinding Light (Valve datafeed hero_id=90): miss 45% for 4s, radius 425/450/475/500 (read above),
+	-- knockback 175 to the edge, damage 90/140/190/240, cast range 500/575/650/725, cooldown 24/21/18/15.
+	local fightBlindLocation = X.FightBlindAim(castRange, radius)
+	if fightBlindLocation ~= nil then
+		return BOT_ACTION_DESIRE_HIGH, fightBlindLocation, "fight-blind"
 	end
 	if isGoingOnSomeone then
 		if

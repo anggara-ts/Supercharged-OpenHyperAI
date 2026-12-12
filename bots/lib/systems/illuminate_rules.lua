@@ -1,5 +1,6 @@
--- Pure rules for Keeper of the Light's Illuminate and Spirit Form (#378): plain numbers and { x, y } points in, so
--- tests/test_illuminate_rules.lua checks them without the bot API. The API side is bots/heroes/hero_keeper_of_the_light.lua.
+-- Pure rules for Keeper of the Light's Illuminate, Spirit Form and fight Blinding Light (#378): plain numbers and
+-- { x, y } points in, so tests/test_illuminate_rules.lua and tests/test_keeper_of_the_light.lua check them without
+-- the bot API. The API side is bots/heroes/hero_keeper_of_the_light.lua.
 --
 -- Game data (Valve datafeed, herodata hero_id=90, 7.42):
 --   Illuminate: channel up to max_channel_time 3s, then a wave goes range 1550 at speed 900, radius 400 wide; it deals
@@ -339,6 +340,137 @@ function IlluminateRules.HoldStep(ourMode, age, maxWait)
 		return "cast"
 	end
 	return "wait"
+end
+
+-- Fight Blinding Light (#378, maintainer 2026-12-13: "do kotl use blinding light on team fights?", then "start
+-- now"). Game data (Valve datafeed, herodata hero_id=90, keeper_of_the_light_blinding_light): miss_rate 45% (talent
+-- +40) for 4s, radius 425/450/475/500, knockback_distance 175 to the area's edge over 0.6s, damage 90/140/190/240
+-- (talent +90), cast range 500/575/650/725, cast point 0.3, cooldown 24/21/18/15, mana 120/130/140/150. The knockback
+-- pushes each enemy away from the centre, so the centre goes between the attackers and our heroes: their centroid
+-- moved FIGHT_BLIND_SHIFT of the radius toward our heroes, and they are knocked away from us, not into us.
+IlluminateRules.FIGHT_BLIND_ATTACKERS = 2
+-- Shares of the radius tried in turn: the first that keeps every attacker of the group inside wins.
+IlluminateRules.FIGHT_BLIND_SHIFTS = { 0.4, 0.2, 0 }
+
+-- Centroid of a list of { x, y } points.
+function IlluminateRules.Centroid(points)
+	local x, y = 0, 0
+	for _, p in ipairs(points) do
+		x, y = x + p.x, y + p.y
+	end
+	return { x = x / #points, y = y / #points }
+end
+
+local function withinRadius(p, centre, radius)
+	local dx, dy = p.x - centre.x, p.y - centre.y
+	return dx * dx + dy * dy <= radius * radius
+end
+
+-- The fight-blind centre for group (enemy { x, y } points), moved toward the centroid of toward ({ x, y } points of
+-- our heroes): the largest FIGHT_BLIND_SHIFTS step (never past that centroid) that keeps every group point inside
+-- radius and the centre within castRange of origin. nil when no step does.
+function IlluminateRules.FightBlindCentre(group, toward, origin, castRange, radius)
+	local base = IlluminateRules.Centroid(group)
+	local goal = #toward > 0 and IlluminateRules.Centroid(toward) or origin
+	local dx, dy = goal.x - base.x, goal.y - base.y
+	local dist = math.sqrt(dx * dx + dy * dy)
+	for _, shift in ipairs(IlluminateRules.FIGHT_BLIND_SHIFTS) do
+		local centre = base
+		if dist >= 1 then
+			local step = math.min(shift * radius, dist)
+			centre = { x = base.x + dx / dist * step, y = base.y + dy / dist * step }
+		end
+		local fits = withinRadius(centre, origin, castRange)
+		for _, p in ipairs(group) do
+			fits = fits and withinRadius(p, centre, radius)
+		end
+		if fits then
+			return centre
+		end
+	end
+	return nil
+end
+
+-- Where to cast Blinding Light in a fight, or nil and why not. s:
+--   fight (a fight Keeper's team takes), origin (Keeper), castRange, radius, mana, cost (Blinding Light),
+--   illuminateCost (0 when Illuminate is not trained: mana for one Illuminate is kept, as Spirit Form does),
+--   enemies: { x, y, attacking, hitsAlly, core, name, target = { x, y } of the ally it hits } for the enemy heroes
+--     that can be blinded (visible, not magic immune, not disabled, not blinded already),
+--   allies: { x, y } of our heroes near (Keeper included).
+-- Rules, the first that holds:
+--   group: FIGHT_BLIND_ATTACKERS+ attacking enemies inside one radius (the most attackers, then the most heroes);
+--   core: an enemy core attacking our hero within cast range, the centre moved toward that hero.
+-- Returns { x, y, heroesIn, attackers, core (name or nil), rule }.
+function IlluminateRules.FightBlindChoice(s)
+	if not s.fight then
+		return nil, "no-fight"
+	end
+	if s.mana - s.cost < (s.illuminateCost or 0) then
+		return nil, "mana"
+	end
+	local attackers = {}
+	for _, enemy in ipairs(s.enemies) do
+		if enemy.attacking then
+			attackers[#attackers + 1] = enemy
+		end
+	end
+	local function choice(centre, rule)
+		local heroesIn, attackersIn, core = 0, 0, nil
+		for _, enemy in ipairs(s.enemies) do
+			if withinRadius(enemy, centre, s.radius) then
+				heroesIn = heroesIn + 1
+				if enemy.attacking then
+					attackersIn = attackersIn + 1
+				end
+				if core == nil and enemy.core and enemy.hitsAlly then
+					core = enemy.name
+				end
+			end
+		end
+		return { x = centre.x, y = centre.y, heroesIn = heroesIn, attackers = attackersIn, core = core, rule = rule }
+	end
+	local best = nil
+	for _, candidate in ipairs(IlluminateRules.AimCandidates(attackers)) do
+		local group = {}
+		for _, enemy in ipairs(attackers) do
+			if withinRadius(enemy, candidate, s.radius) then
+				group[#group + 1] = enemy
+			end
+		end
+		if #group >= IlluminateRules.FIGHT_BLIND_ATTACKERS then
+			local centre = IlluminateRules.FightBlindCentre(group, s.allies, s.origin, s.castRange, s.radius)
+			if centre ~= nil then
+				local option = choice(centre, "group")
+				if
+					best == nil
+					or option.attackers > best.attackers
+					or option.attackers == best.attackers and option.heroesIn > best.heroesIn
+				then
+					best = option
+				end
+			end
+		end
+	end
+	if best ~= nil then
+		return best
+	end
+	for _, enemy in ipairs(s.enemies) do
+		if enemy.core and enemy.hitsAlly and withinRadius(enemy, s.origin, s.castRange) then
+			local toward = enemy.target ~= nil and { enemy.target } or s.allies
+			local centre = IlluminateRules.FightBlindCentre({ enemy }, toward, s.origin, s.castRange, s.radius)
+			if centre ~= nil then
+				local option = choice(centre, "core")
+				option.core = enemy.name
+				if best == nil or option.heroesIn > best.heroesIn then
+					best = option
+				end
+			end
+		end
+	end
+	if best ~= nil then
+		return best
+	end
+	return nil, "no-group"
 end
 
 return IlluminateRules

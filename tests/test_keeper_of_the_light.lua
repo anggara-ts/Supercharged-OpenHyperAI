@@ -101,6 +101,85 @@ T.test("keeper: heroes in one Blinding Light", function()
 	T.eq(X.BestCircleCount({ { x = 2000, y = 0 } }, origin, 500, 425), 0, "out of reach")
 end)
 
+-- Fight-blind (#378, maintainer 2026-12-13): Blinding Light rank 1, cast range 500, radius 425, mana 120 (datafeed
+-- hero 90). Keeper at (0, 0); allies lists our heroes near, Keeper first.
+local function fightBlindInput(enemies, allies)
+	return {
+		fight = true,
+		origin = { x = 0, y = 0 },
+		castRange = 500,
+		radius = 425,
+		mana = 600,
+		cost = 120,
+		illuminateCost = 100,
+		enemies = enemies,
+		allies = allies or { { x = 0, y = 0 }, { x = 300, y = 0 } },
+	}
+end
+local function attacker(x, y)
+	return { x = x, y = y, attacking = true, hitsAlly = false, core = false, name = "enemy" }
+end
+local function within(p, centre, radius)
+	return (p.x - centre.x) ^ 2 + (p.y - centre.y) ^ 2 <= radius * radius
+end
+
+T.test("keeper: fight-blind centres 3 clustered attackers toward our heroes", function()
+	local X = keeper()
+	-- Three attackers within 300 of each other (centroid 550, 0); an ally at 300 (250 from the centroid).
+	local enemies = { attacker(450, 0), attacker(600, 150), attacker(600, -150) }
+	local choice = X.FightBlindChoice(fightBlindInput(enemies))
+	T.ok(choice ~= nil, "a cast")
+	T.eq(choice.rule, "group", "rule")
+	T.eq(choice.attackers, 3, "attackers in the radius")
+	T.eq(choice.heroesIn, 3, "heroes in the radius")
+	-- The centroid moved 0.4 * 425 = 170 toward our heroes' centroid (150, 0): (380, 0), within the cast range.
+	T.near(choice.x, 380, 1e-6, "centre x")
+	T.near(choice.y, 0, 1e-6, "centre y")
+	T.ok(math.abs(choice.x - 300) < 250, "the centre is closer to the ally than the attackers are")
+	for _, enemy in ipairs(enemies) do
+		T.ok(within(enemy, choice, 425), "every attacker stays inside the radius")
+		T.ok(enemy.x > choice.x, "knocked away from our heroes (the centre is on our side)")
+	end
+end)
+
+T.test("keeper: fight-blind leaves an out-of-range attacker out", function()
+	local X = keeper()
+	local far = attacker(1400, 0)
+	local choice = X.FightBlindChoice(fightBlindInput({ attacker(450, 0), attacker(600, 150), far }))
+	T.ok(choice ~= nil, "the two near attackers")
+	T.eq(choice.attackers, 2, "attackers")
+	T.eq(choice.heroesIn, 2, "the far one is not counted")
+	T.ok(not within(far, choice, 425), "the far one is outside")
+	T.ok(choice.x * choice.x + choice.y * choice.y <= 500 * 500, "centre within the cast range")
+	-- One attacker in reach and one far away: no group, and no core on our hero.
+	local none, why = X.FightBlindChoice(fightBlindInput({ attacker(450, 0), far }))
+	T.eq(none, nil, "one attacker in reach is not a group")
+	T.eq(why, "no-group", "why")
+	-- The same, but the near one is an enemy core hitting our hero at (300, 0): blind it, centred toward that hero.
+	local core = attacker(450, 0)
+	core.core, core.hitsAlly, core.name, core.target = true, true, "troll_warlord", { x = 300, y = 0 }
+	local coreChoice = X.FightBlindChoice(fightBlindInput({ core, far }))
+	T.ok(coreChoice ~= nil, "a core on our hero")
+	T.eq(coreChoice.rule, "core", "rule")
+	T.eq(coreChoice.core, "troll_warlord", "core name")
+	T.ok(coreChoice.x < 450 and within(core, coreChoice, 425), "centre between the core and our hero, core inside")
+end)
+
+T.test("keeper: fight-blind needs a fight and keeps mana for Illuminate", function()
+	local X = keeper()
+	local enemies = { attacker(450, 0), attacker(600, 150) }
+	local input = fightBlindInput(enemies)
+	input.fight = false
+	local none, why = X.FightBlindChoice(input)
+	T.eq(none, nil, "no fight")
+	T.eq(why, "no-fight", "why")
+	input = fightBlindInput(enemies)
+	input.mana = 200
+	none, why = X.FightBlindChoice(input)
+	T.eq(none, nil, "200 - 120 leaves less than Illuminate's 100")
+	T.eq(why, "mana", "why")
+end)
+
 -- The first [SHy-KOTL] line the stub printed that holds text, or nil.
 local function printedWith(text)
 	for _, line in ipairs(Stub.printed) do
