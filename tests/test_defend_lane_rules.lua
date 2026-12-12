@@ -367,6 +367,57 @@ T.test("base split (#295): a hero rim holds for 5s unless another has 2 more her
 	T.eq(held.at, 100)
 end)
 
+T.test("kill window (#400, 7132d75 t=2788): Dazzle defends the top rim, far pushers stay in the push", function()
+	local R = rules()
+	-- The enemy five dead; top rim: 13 creeps (9 at the rim), no enemy hero; mid rim: a wave (t=2796).
+	T.eq(R.PushWindowOpen(5), true, "wipe")
+	T.eq(R.PushWindowOpen(1), false, "one dead is no window")
+	local function rimsAt(topDist, midDist)
+		return {
+			{ lane = "top", why = "wave", dist = topDist },
+			{ lane = "mid", why = "wave", dist = midDist },
+			{ lane = "base", why = nil, dist = 1000 },
+		}
+	end
+	-- Dazzle in push_tower_bot at 0.90, ~1,400 from the top rim: walks there in ~4.5s, so he is a defender.
+	local skip = R.PushWindowSkip({ window = true, pushing = true, speed = 310, rims = rimsAt(1376, 2200) })
+	T.eq(skip, false, "Dazzle stays in the assignment")
+	-- Templar Assassin pushing bot ~11,900 away (36s walking; the window holds her TP): left out, mid stays short.
+	local taSkip, taRim, taEta =
+		R.PushWindowSkip({ window = true, pushing = true, speed = 330, rims = rimsAt(12400, 11900) })
+	T.eq(taSkip, true, "TA is no defender")
+	T.eq(taRim, "mid")
+	T.near(taEta, 11900 / 330, 0.01)
+	-- Not without a window, not outside a push mode, not with enemy heroes at a rim.
+	T.eq((R.PushWindowSkip({ window = false, pushing = true, speed = 330, rims = rimsAt(12400, 11900) })), false)
+	T.eq((R.PushWindowSkip({ window = true, pushing = false, speed = 330, rims = rimsAt(12400, 11900) })), false)
+	local heroRims = rimsAt(12400, 11900)
+	heroRims[3].why = "heroes"
+	T.eq((R.PushWindowSkip({ window = true, pushing = true, speed = 330, rims = heroRims })), false)
+	-- An early rim: its wave's ETA counts (25s away + 10s grace covers a 30s walk).
+	local early = { { lane = "top", why = "early", waveEta = 25, dist = 9300 } }
+	T.eq((R.PushWindowSkip({ window = true, pushing = true, speed = 310, rims = early })), false)
+	-- The assignment without the skipped pushers: Dazzle gets top, nobody is sent to mid.
+	local rims = {
+		{ lane = "top", why = "wave", need = 4, alive = true },
+		{ lane = "mid", why = "wave", need = 1, alive = true },
+	}
+	local assign = R.AssignRims(rims, { { id = "dazzle", dist = { top = 1376, mid = 2200 } } }, {
+		bex = "top",
+		huskar = "top",
+		templar_assassin = "mid",
+	})
+	T.eq(assign.dazzle, "top")
+	T.eq(assign.templar_assassin, nil, "TA is not kept on mid")
+	-- His rim floor: 0.85 for 13 creeps, raised over the window's 0.90 push while the window is open.
+	local floor, raised = R.WindowBaseFloor(0.85, true)
+	T.eq(floor, 0.92)
+	T.eq(raised, true)
+	T.ok(floor > 0.9, "beats the advantage push")
+	T.eq((R.WindowBaseFloor(0.85, false)), 0.85, "no window: unchanged")
+	T.eq((R.WindowBaseFloor(0.95, true)), 0.95, "never lowered")
+end)
+
 T.test("lane hero (#400): a hero on the lane, at its front or by the wave keeps the defender back", function()
 	local R = rules()
 	-- Our T3 at amount 0.8 of the lane, their T1 at 0.3 (either order works).

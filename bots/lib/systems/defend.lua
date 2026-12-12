@@ -779,6 +779,104 @@ local function IsBigCreep(unit)
 	local name = unit:GetUnitName() or ""
 	return stringIncludes(name, "siege") or stringIncludes(name, "upgraded_mega")
 end
+-- #400: base defence in a kill window (DefendLaneRules.PushWindowSkip / WindowBaseFloor). The window: enemy heroes
+-- dead now (IsHeroAlive), read once per game time for the team.
+local basePushWindow = {
+	at = -999,
+	dead = 0,
+	open = false,
+	pushModes = {
+		[BotMode.PushTowerTop] = true,
+		[BotMode.PushTowerMid] = true,
+		[BotMode.PushTowerBot] = true,
+	},
+}
+function basePushWindow.Read()
+	local now = DotaTime()
+	if basePushWindow.at ~= now then
+		local dead = 0
+		for _, pid in ipairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+			if not IsHeroAlive(pid) then
+				dead = dead + 1
+			end
+		end
+		basePushWindow.at, basePushWindow.dead = now, dead
+		basePushWindow.open = DefendLaneRules.PushWindowOpen(dead)
+	end
+	return basePushWindow
+end
+-- A pushing bot left out of the base assignment (DefendLaneRules.PushWindowSkip). Line on change, per bot:
+-- [SHy-DEFEND] base-assign-skip why=far-push eta= rim= wave= dead=.
+function basePushWindow.Skip(member, rimList)
+	if not basePushWindow.pushModes[member:GetActiveMode()] then
+		member._basePushSkip = nil
+		return false
+	end
+	local window = basePushWindow.Read()
+	local rims = {}
+	for _, rim in ipairs(rimList) do
+		rims[#rims + 1] = {
+			lane = rim.lane,
+			why = rim.why,
+			waveEta = rim.waveEta,
+			dist = GetUnitToLocationDistance(member, rim.loc),
+			wave = rim.enemyNear,
+		}
+	end
+	local skip, rimLane, eta = DefendLaneRules.PushWindowSkip({
+		window = window.open,
+		pushing = true,
+		speed = member:GetCurrentMovementSpeed(),
+		rims = rims,
+	})
+	local key = skip and tostring(rimLane) or nil
+	if key ~= nil and key ~= member._basePushSkip then
+		local wave = 0
+		for _, rim in ipairs(rims) do
+			if rim.lane == rimLane then
+				wave = rim.wave or 0
+			end
+		end
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEFEND] t=%.0f %s base-assign-skip why=far-push eta=%.0f rim=%s wave=%d dead=%d",
+				DotaTime(),
+				(string.gsub(member:GetUnitName(), "npc_dota_hero_", "")),
+				eta or -1,
+				tostring(laneNames[rimLane] or rimLane),
+				wave,
+				window.dead
+			)
+		)
+	end
+	member._basePushSkip = key
+	return skip
+end
+-- An assigned bot's rim floor in a kill window (DefendLaneRules.WindowBaseFloor): above the advantage push. Line on
+-- change, per bot: [SHy-PUSH] advantage-push-skip why=base-assigned rim= wave= floor= dead=.
+function basePushWindow.Floor(bot, rimLane, rim, floor)
+	local window = basePushWindow.Read()
+	local raised, up = DefendLaneRules.WindowBaseFloor(floor, window.open)
+	local key = up and tostring(rimLane) or nil
+	if key ~= nil and key ~= bot._basePushFloor then
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s advantage-push-skip why=base-assigned rim=%s wave=%d floor=%.2f was=%.2f dead=%d",
+				DotaTime(),
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				tostring(laneNames[rimLane] or rimLane),
+				rim.enemyNear or 0,
+				raised,
+				floor,
+				window.dead
+			)
+		)
+	end
+	bot._basePushFloor = key
+	return raised
+end
 -- Enemy creeps this close to their lane front are its wave (map-scale choice: one lane wave's spread).
 local WAVE_FRONT_RADIUS = 1200
 local baseAssign = { at = -999, active = false, assign = {}, rims = {}, logKey = {} }
@@ -911,6 +1009,7 @@ local function BaseAssignment()
 			and not member:IsIllusion()
 			and IsPlayerBot(member:GetPlayerID())
 			and Fu.GetHP(member) >= 0.3
+			and not basePushWindow.Skip(member, rimList)
 		then
 			local dist = {}
 			for _, rim in ipairs(rimList) do
@@ -2291,7 +2390,7 @@ local function BaseAssignDesire(bot, lane, desire, why)
 		-- after the wave (DefendLaneRules.StartEarly), not as soon as the wave is seen.
 		local start = rim ~= nil and (rim.why ~= "early" or EarlyStart(bot, rimLane, rim))
 		if start and rim.alive and rim.why ~= "heroes" and not BASE_ASSIGN_NO_RAISE[why or ""] then
-			local floor = (rim.enemyNear >= 6 or rim.siege) and 0.85 or 0.7
+			local floor = basePushWindow.Floor(bot, rimLane, rim, (rim.enemyNear >= 6 or rim.siege) and 0.85 or 0.7)
 			if floor > desire then
 				result, reason = floor, "base-assign"
 			end

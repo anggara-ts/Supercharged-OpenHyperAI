@@ -352,6 +352,59 @@ end
 function DefendLaneRules.StartEarly(waveEta, myEta)
 	return waveEta ~= nil and myEta ~= nil and myEta >= waveEta - DefendLaneRules.EARLY_MARGIN
 end
+-- Base defence in a kill window (#400, live game on 7132d75, 46:33; maintainer: "dazzle did not defend top t3" and
+-- "didn't someone has to be assigned to defend the high ground? 2 lanes were pushed and i thought dazzle meant to be
+-- assigned to defend"). At t=2788 the enemy five were dead (`advantage-push why=wipe ... desire=0.90`), the top rim had
+-- 13 creeps and no enemy hero, and the base assignment gave it bex, dazzle, huskar and templar_assassin. Three of them
+-- pushed bot ~11,500 away, held there at 0.99 (`wipe-tp-hold`), so they never came; Dazzle, ~1,000 from our Ancient,
+-- read top at 0.85 under the window's 0.90 and walked across the map. In a kill window (WINDOW_DEAD+ enemy heroes
+-- dead):
+--   PushWindowSkip   a bot in a push mode that would walk longer than a threatened rim's wave needs to get there plus
+--                    FAR_PUSH_GRACE, for every threatened rim, is no defender: the rim goes to the next nearest bot
+--                    or stays short. Walking, not the TP: the window holds a pusher's TP (`wipe-tp-hold`), so a ready
+--                    TP does not bring it (game above: bex / huskar read `rim-early ... myEta=4 via=tp` and stayed).
+--   WindowBaseFloor  an assigned bot's rim floor rises to WINDOW_BASE_FLOOR, above the window's push desire (0.90,
+--                    PushRules.Advantage), so it defends its rim instead of joining the window.
+-- Not while enemy heroes are at a rim (everyone is pulled there). Choices, not game data.
+DefendLaneRules.WINDOW_DEAD = 2
+DefendLaneRules.WINDOW_BASE_FLOOR = 0.92
+DefendLaneRules.FAR_PUSH_GRACE = 10
+function DefendLaneRules.PushWindowOpen(enemiesDead)
+	return (enemiesDead or 0) >= DefendLaneRules.WINDOW_DEAD
+end
+-- s.window (PushWindowOpen), s.pushing (the bot's active mode is a push mode), s.speed (its move speed), s.rims: list
+-- of { lane, why (RimThreat), waveEta (the next wave's ETA, read for an "early" rim; a wave already there is 0), dist
+-- (the bot's distance to the rim) }. Returns skip, the nearest threatened rim's lane and the bot's walk ETA to it.
+function DefendLaneRules.PushWindowSkip(s)
+	if not s.window or not s.pushing then
+		return false
+	end
+	local bestLane, bestEta = nil, nil
+	for _, rim in ipairs(s.rims or {}) do
+		if rim.why == "heroes" then
+			return false
+		end
+		if rim.why ~= nil and rim.dist ~= nil then
+			local eta = DefendLaneRules.DefenderEta(rim.dist, s.speed, false)
+			local threat = rim.why == "early" and (rim.waveEta or 0) or 0
+			if eta <= threat + DefendLaneRules.FAR_PUSH_GRACE then
+				return false, rim.lane, eta
+			end
+			if bestEta == nil or eta < bestEta then
+				bestLane, bestEta = rim.lane, eta
+			end
+		end
+	end
+	return bestLane ~= nil, bestLane, bestEta
+end
+-- The rim floor of an assigned bot (0.85 or 0.7) in a kill window: WINDOW_BASE_FLOOR. Returns the floor and whether
+-- it was raised.
+function DefendLaneRules.WindowBaseFloor(floor, window)
+	if window and floor < DefendLaneRules.WINDOW_BASE_FLOOR then
+		return DefendLaneRules.WINDOW_BASE_FLOOR, true
+	end
+	return floor, false
+end
 -- Defenders a rim needs: everyone for enemy heroes there (the high-ground fight rules decide fight or fall back), else
 -- 1 per CREEPS_PER_HERO creeps (at least 1), +1 for a siege or mega creep, at most 5.
 function DefendLaneRules.RimNeed(why, creeps, siege)
