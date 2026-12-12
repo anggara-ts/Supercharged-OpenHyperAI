@@ -267,3 +267,23 @@ T.test("bex: an empty Shriek cone is stopped, and the end is logged", function()
 	T.ok(printed("shriek%-end secs=0%.9 heroesMax=0 how=empty why=test"), "the end line")
 	T.eq(bot._bexShriek, nil, "state cleared")
 end)
+
+-- 4. Rubick ---------------------------------------------------------------------------------------------------------
+
+T.test("bex: Rubick's steal values and his Bex handler", function()
+	Stub.reset({ hero = "npc_dota_hero_rubick", slot = 4 })
+	local Steal = require(GetScriptDirectory() .. "/lib/systems/spell_steal_rules")
+	T.eq(select(2, Steal.Value("bex_cosmic_horrors")), "area_disable", "Cosmic Horrors roots an area")
+	T.eq(select(2, Steal.Value("bex_howling_mass")), "big", "The Howling Mass is an ultimate")
+	local ok, Handler = Stub.load("bots/lib/hero/rubick_hero/bex")
+	if not ok then
+		error(tostring(Handler), 0)
+	end
+	local bot = GetBot()
+	local shriek = bot:GetAbilityByName("bex_shriek")
+	shriek.IsFullyCastable = function()
+		return true
+	end
+	T.eq(Handler.ConsiderStolenSpell(shriek), true, "a stolen Shriek is held, not cast")
+	T.eq(Handler.ConsiderStolenSpell(bot:GetAbilityByName("lion_impale")), nil, "not Bex's spell")
+end)
