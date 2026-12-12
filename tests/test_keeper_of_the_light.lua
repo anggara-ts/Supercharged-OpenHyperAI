@@ -151,6 +151,12 @@ T.test("keeper: fight-blind leaves an out-of-range attacker out", function()
 	T.eq(choice.heroesIn, 2, "the far one is not counted")
 	T.ok(not within(far, choice, 425), "the far one is outside")
 	T.ok(choice.x * choice.x + choice.y * choice.y <= 500 * 500, "centre within the cast range")
+	-- A pair just past the cast range (centroid 850, 50): the centre is pulled in to 500 and both still fit.
+	local pair = { attacker(800, 0), attacker(900, 100) }
+	local pulled = X.FightBlindChoice(fightBlindInput(pair, { { x = 0, y = 0 } }))
+	T.ok(pulled ~= nil, "a pair past the cast range")
+	T.near(math.sqrt(pulled.x * pulled.x + pulled.y * pulled.y), 500, 1e-6, "centre pulled in to the cast range")
+	T.ok(within(pair[1], pulled, 425) and within(pair[2], pulled, 425), "both inside")
 	-- One attacker in reach and one far away: no group, and no core on our hero.
 	local none, why = X.FightBlindChoice(fightBlindInput({ attacker(450, 0), far }))
 	T.eq(none, nil, "one attacker in reach is not a group")
@@ -257,6 +263,30 @@ T.test("keeper: SkillsComplement runs with the #378 lines", function()
 	local X = keeperWithGroup()
 	X.SkillsComplement()
 	T.eq(printedWith("log-error"), nil, "no evidence function failed")
+end)
+
+-- #378 fight-blind through the bot API: Keeper in attack mode, both near enemy heroes hitting him.
+T.test("keeper: SkillsComplement casts the fight Blinding Light on two attackers", function()
+	local X, bot, enemies, illuminate = keeperWithGroup()
+	bot.GetActiveMode = function()
+		return BOT_MODE_ATTACK
+	end
+	bot._mana, bot._maxMana = 600, 600
+	bot:GetAbilityByName("keeper_of_the_light_blinding_light").GetManaCost = function()
+		return 120
+	end
+	illuminate.GetManaCost = function()
+		return 100
+	end
+	for i = 1, 2 do
+		enemies[i].GetAttackTarget = function()
+			return bot
+		end
+	end
+	X.SkillsComplement()
+	T.eq(printedWith("log-error"), nil, "no evidence function failed")
+	T.ok(printedWith("blind-fight heroesIn=2 attackers=2"), "the blind-fight line")
+	T.ok(printedWith("blind-cast why=fight-blind heroesIn=2"), "the cast line")
 end)
 
 -- #378 channel cut: under one of Valve's modes (attack) Keeper asks the outpost hold first and casts once it is on.

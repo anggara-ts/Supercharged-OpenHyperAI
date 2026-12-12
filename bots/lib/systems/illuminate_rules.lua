@@ -368,7 +368,7 @@ end
 
 -- The fight-blind centre for group (enemy { x, y } points), moved toward the centroid of toward ({ x, y } points of
 -- our heroes): the largest FIGHT_BLIND_SHIFTS step (never past that centroid) that keeps every group point inside
--- radius and the centre within castRange of origin. nil when no step does.
+-- radius, with the centre pulled in to castRange of origin when it lands past it. nil when no step does.
 function IlluminateRules.FightBlindCentre(group, toward, origin, castRange, radius)
 	local base = IlluminateRules.Centroid(group)
 	local goal = #toward > 0 and IlluminateRules.Centroid(toward) or origin
@@ -380,7 +380,13 @@ function IlluminateRules.FightBlindCentre(group, toward, origin, castRange, radi
 			local step = math.min(shift * radius, dist)
 			centre = { x = base.x + dx / dist * step, y = base.y + dy / dist * step }
 		end
-		local fits = withinRadius(centre, origin, castRange)
+		-- Past the cast range: pulled in to it, toward Keeper (who stands with our heroes), if they all still fit.
+		local ox, oy = centre.x - origin.x, centre.y - origin.y
+		local originDist = math.sqrt(ox * ox + oy * oy)
+		if originDist > castRange then
+			centre = { x = origin.x + ox / originDist * castRange, y = origin.y + oy / originDist * castRange }
+		end
+		local fits = true
 		for _, p in ipairs(group) do
 			fits = fits and withinRadius(p, centre, radius)
 		end
