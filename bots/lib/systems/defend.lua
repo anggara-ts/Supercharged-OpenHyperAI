@@ -2880,6 +2880,10 @@ function Defend.DefendThink(bot, lane)
 		-- #388: a forecast pre-defender waits behind the tower before the hits; a hold-only one (1-2 of ours against 3+
 		-- heroes) stays there while they are at it.
 		local holdSpot, holdWhy = DefendForecast.HoldSpot(bot, lane, building)
+		-- The wait before the hits: a sent bot may farm a camp near the hold spot instead (forecast-farm).
+		if DefendForecast.FarmThink(bot, lane, building, holdSpot, holdWhy) then
+			return
+		end
 		if holdSpot ~= nil then
 			info.spotLoc = holdSpot
 			if holdWhy == "hold-only" or GetUnitToLocationDistance(bot, holdSpot) > 300 then

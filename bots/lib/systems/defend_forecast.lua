@@ -23,12 +23,15 @@
 --   forecast-check lane= tier= ours= enemies= (once per forecast, when its tower first loses HP: ours = our heroes
 --                  there; the forecast worked when ours>=1)
 --   forecast-end, forecast-skip (a sent bot whose defend reason the forecast may not lift), lone-pick
+--   forecast-farm camp= dist= theirTake= back= hp= (a sent bot farms a camp near the hold spot instead of standing)
+--   forecast-farm-end why=recall|enemy|ended|cleared|hp|stayer secs= back=
 local DefendForecast = {}
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/defend_forecast_rules")
 local DefendLaneRules = require(GetScriptDirectory() .. "/lib/systems/defend_lane_rules")
 local ValueSpells = require(GetScriptDirectory() .. "/lib/data/defend_value_spells")
+local GatherCamp = require(GetScriptDirectory() .. "/lib/systems/gather_camp")
 local BotMode, Lane, Tower, Barracks = Dota.BotMode, Dota.Lane, Dota.Tower, Dota.Barracks
 
 local LANES = { Lane.Top, Lane.Mid, Lane.Bot }
@@ -121,20 +124,22 @@ local function EnemySightings(enemyTeam)
 	return list
 end
 -- Sightings within radius of loc (and of loc2 when given), seen within maxAge: count, youngest age, nearest distance
--- to loc.
+-- to loc, and that nearest one's spot.
 local function CountNear(sightings, loc, radius, maxAge, loc2)
-	local count, minAge, minDist = 0, nil, math.huge
+	local count, minAge, minDist, nearestLoc = 0, nil, math.huge, nil
 	for _, s in ipairs(sightings) do
 		if s.age <= (maxAge or Rules.SEEN_AGE) then
 			local d = Dist(s.loc, loc)
 			if d <= radius or (loc2 ~= nil and Dist(s.loc, loc2) <= radius) then
 				count = count + 1
 				minAge = minAge == nil and s.age or math.min(minAge, s.age)
-				minDist = math.min(minDist, d)
+				if d < minDist then
+					minDist, nearestLoc = d, s.loc
+				end
 			end
 		end
 	end
-	return count, minAge, minDist
+	return count, minAge, minDist, nearestLoc
 end
 
 local function IsUp(unit)
@@ -198,7 +203,7 @@ local function ReadLane(st, team, enemyTeam, lane, sightings, now)
 	end
 	local towerLoc = tower:GetLocation()
 	local previousSpot = tier == 2 and st.spots[lane * 10 + 1] or nil
-	local enemies, seenAge, enemyDist = CountNear(sightings, towerLoc, Rules.NEAR_RADIUS, nil, previousSpot)
+	local enemies, seenAge, enemyDist, enemyLoc = CountNear(sightings, towerLoc, Rules.NEAR_RADIUS, nil, previousSpot)
 	local fellAt = tier == 2 and st.fell[lane * 10 + 1] or nil
 	local front = GetLaneFrontLocation(enemyTeam, lane, 0)
 	local theirs = EnemyLaneTarget(enemyTeam, lane)
@@ -216,6 +221,7 @@ local function ReadLane(st, team, enemyTeam, lane, sightings, now)
 	if why == "wave" then
 		enemies, seenAge = math.max(enemies, frontHeroes), frontAge
 		enemyDist = front ~= nil and Dist(front, towerLoc) or enemyDist
+		enemyLoc = front or enemyLoc
 	end
 	return {
 		lane = lane,
@@ -224,6 +230,7 @@ local function ReadLane(st, team, enemyTeam, lane, sightings, now)
 		enemies = enemies,
 		seenAge = seenAge,
 		enemyDist = enemyDist,
+		enemyLoc = enemyLoc,
 		tower = tower,
 	}
 end
@@ -400,16 +407,16 @@ local function Tick()
 		if tower == nil or tier ~= forecast.tier then
 			forecast = nil
 		elseif entry ~= nil and entry.why ~= nil then
-			forecast.enemyDist = entry.enemyDist
+			forecast.enemyDist, forecast.enemyLoc = entry.enemyDist, entry.enemyLoc
 		elseif previous ~= nil then
-			forecast.enemyDist = previous.enemyDist
+			forecast.enemyDist, forecast.enemyLoc = previous.enemyDist, previous.enemyLoc
 		end
 	end
 	if forecast == nil then
 		if previous ~= nil then
 			EndForecast(st, previous, now, baseThreat and "base-threat" or "gone")
 		end
-		st.forecast, st.acts, st.decision = nil, {}, nil
+		st.forecast, st.acts, st.decision, st.theirTake, st.stayer = nil, {}, nil, nil, nil
 		return st
 	end
 	if previous ~= nil and (previous.lane ~= forecast.lane or previous.tier ~= forecast.tier) then
@@ -463,13 +470,29 @@ local function Tick()
 		act.lane = forecast.lane
 	end
 	st.forecast, st.acts, st.decision = forecast, acts, decision
+	-- The camp farm during the hold: theirTake (the recall), the stayer (3+ sent: one stays at the hold spot).
+	local sentList = {}
+	for id, act in pairs(acts) do
+		if (act.act == "pre-defend" or act.act == "split") and units[id] ~= nil then
+			local okPosition, position = pcall(Fu.GetPosition, units[id])
+			sentList[#sentList + 1] = {
+				id = id,
+				position = okPosition and position or 0,
+				towerDist = GetUnitToLocationDistance(units[id], towerLoc),
+			}
+		end
+	end
+	table.sort(sentList, function(a, b)
+		return a.id < b.id
+	end)
+	st.theirTake, st.stayer = theirTake, Rules.FarmStayer(sentList, st.stayer)
 	local key = string.format("%s|%s|%s|%s", forecast.lane, forecast.tier, forecast.why, decision)
 	if key ~= st.logKey or now >= (st.logAt or -999) then
 		st.logKey, st.logAt = key, now + 10
 		pcall(
 			print,
 			string.format(
-				"[SHy-DEFEND] t=%.0f %s forecast-lane lane=%s tier=%d enemies=%d seenAge=%.0f why=%s held=%s trade=%s ourTake=%s theirTake=%.0f push=%s pushers=%d sent=%s",
+				"[SHy-DEFEND] t=%.0f %s forecast-lane lane=%s tier=%d enemies=%d seenAge=%.0f why=%s held=%s trade=%s ourTake=%s theirTake=%.0f push=%s pushers=%d sent=%s stay=%s",
 				now,
 				TeamName(),
 				tostring(LANE_NAMES[forecast.lane]),
@@ -483,7 +506,8 @@ local function Tick()
 				theirTake ~= math.huge and theirTake or -1,
 				push ~= nil and tostring(LANE_NAMES[push.lane]) or "-",
 				push ~= nil and push.n or 0,
-				SentNames(acts, names)
+				SentNames(acts, names),
+				st.stayer ~= nil and tostring(names[st.stayer] or st.stayer) or "-"
 			)
 		)
 	end
@@ -526,7 +550,7 @@ local function SafeTick()
 		print(string.format("[SHy-ERROR] t=%.0f defend-forecast tick: %s", DotaTime(), tostring(result)))
 	end
 	local st = TeamState()
-	st.at, st.forecast, st.acts = DotaTime(), nil, {}
+	st.at, st.forecast, st.acts, st.theirTake, st.stayer = DotaTime(), nil, {}, nil, nil
 	return st
 end
 
@@ -543,6 +567,11 @@ end
 -- in Rules.LIFT only. Sets bot._defendWhy = "pre-defend" when it lifts.
 function DefendForecast.DefendDesire(bot, lane, desire, why)
 	SafeTick()
+	-- A camp farm whose Think stopped running (the bot left the defend mode, or the hold ended): log its end.
+	local farm = bot._forecastFarm
+	if farm ~= nil and DotaTime() - (farm.thinkAt or -999) > 1 then
+		DefendForecast.FarmEnd(bot, "ended")
+	end
 	local act = CurrentAct(bot)
 	if act == nil or act.lane ~= lane then
 		return desire
@@ -627,6 +656,121 @@ function DefendForecast.HoldSpot(bot, lane, building)
 		return nil
 	end
 	return Fu.AdjustLocationWithOffsetTowardsFountain(towerLoc, HOLD_BEHIND), heroes > 0 and "hold-only" or "wait"
+end
+
+-- The end of a camp farm during a hold: forecast-farm-end (once per farm), and the time it ended for Rules.FARM_RETRY.
+function DefendForecast.FarmEnd(bot, why, back)
+	local farm = bot._forecastFarm
+	if farm == nil then
+		return
+	end
+	local now = DotaTime()
+	bot._forecastFarm, bot._forecastFarmEnd = nil, { at = now, why = why }
+	pcall(
+		print,
+		string.format(
+			"[SHy-DEFEND] t=%.0f %s forecast-farm-end why=%s secs=%.0f back=%s camp=%.0f,%.0f lane=%s",
+			now,
+			ShortName(bot),
+			why,
+			now - (farm.since or now),
+			back ~= nil and string.format("%.1f", back) or "-",
+			farm.camp.location.x,
+			farm.camp.location.y,
+			tostring(LANE_NAMES[farm.lane])
+		)
+	)
+end
+
+-- Defend.DefendThink hook for a T1 / T2, before the hold: a sent bot farms a camp near the hold spot during the
+-- pre-defend wait instead of standing (Rules.Farm; the camp is GatherCamp.Pick's nearest safe one, kept only when it is
+-- within Rules.FARM_RADIUS, on our side and not toward the enemy group). Returns true when it farmed this think (the
+-- order is given). A farming bot is recalled (forecast-farm-end) when the rules say so.
+local FarmRead
+function DefendForecast.FarmThink(bot, lane, building, holdSpot, holdWhy)
+	if bot._forecastFarm == nil and holdWhy ~= "wait" then
+		return false
+	end
+	local ok, farmed = pcall(FarmRead, bot, lane, building, holdSpot, holdWhy)
+	if ok then
+		return farmed
+	end
+	if not DefendForecast._farmErrorLogged then
+		DefendForecast._farmErrorLogged = true
+		print(string.format("[SHy-ERROR] t=%.0f defend-forecast farm: %s", DotaTime(), tostring(farmed)))
+	end
+	bot._forecastFarm = nil
+	return false
+end
+function FarmRead(bot, lane, building, holdSpot, holdWhy)
+	local st = teams[GetTeam()] or TeamState()
+	local now = DotaTime()
+	local farm = bot._forecastFarm
+	local spot = holdSpot or (farm ~= nil and farm.spot or nil)
+	local speed = math.max(100, bot:GetCurrentMovementSpeed())
+	local enemyNear = #Fu.GetLastSeenEnemiesNearLoc(bot:GetLocation(), Rules.FARM_ENEMY_RADIUS)
+	if building ~= nil then
+		enemyNear = enemyNear + #Fu.GetLastSeenEnemiesNearLoc(building:GetLocation(), Rules.FARM_ENEMY_RADIUS)
+	end
+	local camp, campInfo = farm ~= nil and farm.camp or nil, nil
+	if farm == nil and holdSpot ~= nil then
+		camp = GatherCamp.Pick(bot, holdSpot)
+		if camp ~= nil then
+			local enemyLoc = st.forecast ~= nil and st.forecast.enemyLoc or nil
+			campInfo = {
+				dist = Dist(camp.location, holdSpot),
+				ours = not Fu.Site.IsEnemyCamp(camp),
+				towardEnemy = enemyLoc ~= nil
+					and Rules.CampTowardEnemy(Dist(camp.location, enemyLoc), Dist(holdSpot, enemyLoc)),
+			}
+		end
+	end
+	local back = spot ~= nil and GetUnitToLocationDistance(bot, spot) / speed or 0
+	local lastEnd = bot._forecastFarmEnd
+	local farmOk, why = Rules.Farm({
+		farming = farm ~= nil,
+		wait = holdWhy == "wait" and (farm == nil or farm.lane == lane),
+		enemyNear = enemyNear,
+		stayer = st.stayer ~= nil and st.stayer == bot:GetPlayerID(),
+		hp = Fu.GetHP(bot),
+		theirTake = st.theirTake,
+		back = back,
+		campBack = campInfo ~= nil and campInfo.dist / speed or nil,
+		camp = campInfo,
+		atHold = spot ~= nil and GetUnitToLocationDistance(bot, spot) <= Rules.FARM_AT_HOLD,
+		sinceEnd = (lastEnd ~= nil and lastEnd.why ~= "cleared") and now - lastEnd.at or nil,
+	})
+	if not farmOk then
+		if farm ~= nil then
+			DefendForecast.FarmEnd(bot, why, back)
+		end
+		return false
+	end
+	if farm == nil then
+		farm = { since = now, camp = camp, spot = holdSpot, lane = lane }
+		bot._forecastFarm = farm
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEFEND] t=%.0f %s forecast-farm camp=%.0f,%.0f dist=%.0f theirTake=%.0f back=%.1f hp=%.2f lane=%s",
+				now,
+				ShortName(bot),
+				camp.location.x,
+				camp.location.y,
+				campInfo.dist,
+				st.theirTake ~= math.huge and st.theirTake or -1,
+				campInfo.dist / speed,
+				Fu.GetHP(bot),
+				tostring(LANE_NAMES[lane])
+			)
+		)
+	end
+	farm.thinkAt = now
+	if not GatherCamp.Think(bot, farm.camp) then
+		DefendForecast.FarmEnd(bot, "cleared", back)
+		return false
+	end
+	return true
 end
 
 -- Who answers creeps alone at our high ground or Ancient (bots/lib/systems/defend.lua hg-creeps / ancient creeps): the

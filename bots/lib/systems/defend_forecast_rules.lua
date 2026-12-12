@@ -267,4 +267,104 @@ function DefendForecastRules.PushCap(act, desire)
 	return math.min(desire or 0, DefendForecastRules.PUSH_CAP)
 end
 
+-- Farm a camp during a forecast hold. Maintainer (live game on build 77ed2d5, 2026-12-13): "yes farm nearby camp is
+-- better than idle waiting". That game, t=1973-2002: Dire's Templar Assassin, Huskar, Keeper and Bex stood ~20s at the
+-- mid T2 (`forecast-hold why=wait wave=0 heroes=0`) until `forecast-end why=gone`. Map-scale choices, not game data:
+-- the camp within FARM_RADIUS of the hold spot; the bot is back at the spot FARM_BACK_MARGIN seconds before the
+-- forecast's theirTake; recalled when an enemy hero is seen within FARM_ENEMY_RADIUS of it or of the tower.
+DefendForecastRules.FARM_RADIUS = 900
+DefendForecastRules.FARM_MIN_HP = 0.5
+DefendForecastRules.FARM_BACK_MARGIN = 2
+DefendForecastRules.FARM_ENEMY_RADIUS = 1600
+-- A bot starts a camp only from the hold spot (still walking there: it goes to the spot first).
+DefendForecastRules.FARM_AT_HOLD = 400
+-- With this many sent, one stays at the hold spot.
+DefendForecastRules.FARM_STAY_FROM = 3
+-- After a farm ends (not "cleared"), no new one for this long (seconds), so a theirTake near the limit does not flip it.
+DefendForecastRules.FARM_RETRY = 5
+
+-- Who stays at the hold spot when FARM_STAY_FROM or more are sent: the previous one while still sent, else the lowest
+-- farm priority (the highest position number; cores go to the camp), the nearest to the tower on a tie. sent: list of
+-- { id, position, towerDist }. Returns the id, or nil (1-2 sent: both may farm).
+function DefendForecastRules.FarmStayer(sent, previous)
+	sent = sent or {}
+	if #sent < DefendForecastRules.FARM_STAY_FROM then
+		return nil
+	end
+	local best = nil
+	for _, b in ipairs(sent) do
+		if b.id == previous then
+			return previous
+		end
+		local position, dist = b.position or 0, b.towerDist or math.huge
+		if
+			best == nil
+			or position > (best.position or 0)
+			or position == (best.position or 0) and dist < (best.towerDist or math.huge)
+		then
+			best = b
+		end
+	end
+	return best.id
+end
+
+-- Whether a camp lies toward the last-seen enemy group: nearer to it than the hold spot is. Unknown: no.
+function DefendForecastRules.CampTowardEnemy(campToEnemy, holdToEnemy)
+	return campToEnemy ~= nil and holdToEnemy ~= nil and campToEnemy < holdToEnemy
+end
+
+-- Does a sent bot farm a camp now instead of standing at the hold spot? s:
+--   farming     it farms now
+--   wait        the hold is the pre-defend wait (no enemy hero or creep at the tower; the forecast holds)
+--   enemyNear   enemy heroes seen within FARM_ENEMY_RADIUS of the bot or the tower
+--   stayer      this bot is the one that stays (FarmStayer)
+--   hp          its HP ratio
+--   theirTake   the forecast's time for the enemy to take the tower (seconds; nil: unknown)
+--   back        seconds to walk back to the hold spot from where it stands (checked while farming)
+--   campBack    seconds from the camp to the hold spot (checked to start, so it does not turn back halfway out)
+--   camp        the nearest camp: { dist (to the hold spot), ours, towardEnemy }, nil: none
+--   cleared     the farmed camp has nothing left
+--   atHold      it stands at the hold spot
+--   sinceEnd    seconds since its last farm ended (nil: never, or that one was cleared)
+-- Returns farm, why. A false why while farming is the forecast-farm-end reason: enemy | ended | stayer | hp | recall |
+-- cleared.
+function DefendForecastRules.Farm(s)
+	if (s.enemyNear or 0) > 0 then
+		return false, "enemy"
+	end
+	if not s.wait then
+		return false, "ended"
+	end
+	if s.stayer then
+		return false, "stayer"
+	end
+	if (s.hp or 0) < DefendForecastRules.FARM_MIN_HP then
+		return false, "hp"
+	end
+	local back = s.farming and (s.back or 0) or (s.campBack or math.huge)
+	if s.theirTake == nil or back + DefendForecastRules.FARM_BACK_MARGIN >= s.theirTake then
+		return false, "recall"
+	end
+	if s.farming then
+		if s.cleared then
+			return false, "cleared"
+		end
+		return true, "farm"
+	end
+	if s.sinceEnd ~= nil and s.sinceEnd < DefendForecastRules.FARM_RETRY then
+		return false, "retry"
+	end
+	if not s.atHold then
+		return false, "walking"
+	end
+	local camp = s.camp
+	if camp == nil then
+		return false, "no-camp"
+	end
+	if (camp.dist or math.huge) > DefendForecastRules.FARM_RADIUS or not camp.ours or camp.towardEnemy then
+		return false, "camp"
+	end
+	return true, "farm"
+end
+
 return DefendForecastRules

@@ -197,6 +197,88 @@ T.test("desire: a sent bot is lifted only over the 'nobody there yet' cuts; push
 	T.eq(R.PushCap(nil, 0.65), 0.65)
 end)
 
+T.test("forecast farm: a sent bot farms a camp near the hold spot while the enemy is far, recalled in time", function()
+	local R = rules()
+	-- Live game on build 77ed2d5, t=1973-2002: 3-4 Radiant heroes at mid (theirTake=6..19), Dire's four stood at the mid
+	-- T2 (forecast-hold why=wait) for ~20s. A camp 900 from the hold spot at speed 300: 3s back.
+	local camp = { dist = 900, ours = true, towardEnemy = false }
+	local function start(over)
+		local s = {
+			wait = true,
+			enemyNear = 0,
+			hp = 0.8,
+			atHold = true,
+			camp = camp,
+			campBack = 900 / 300,
+			back = 0,
+		}
+		for k, v in pairs(over or {}) do
+			s[k] = v
+		end
+		return R.Farm(s)
+	end
+	for _, theirTake in ipairs({ 6, 9, 19 }) do
+		T.eq((start({ theirTake = theirTake })), true, "theirTake=" .. theirTake .. ": 3s back + 2 fits")
+	end
+	T.eq(select(2, start({ theirTake = 5 })), "recall", "3s back + 2 does not fit in 5")
+	T.eq(select(2, start({ theirTake = nil })), "recall", "no forecast time: no farm")
+	T.eq(select(2, start({ theirTake = 19, hp = 0.49 })), "hp")
+	T.eq(select(2, start({ theirTake = 19, enemyNear = 1 })), "enemy")
+	T.eq(select(2, start({ theirTake = 19, wait = false })), "ended", "a hero or creep at the tower: a real defend")
+	T.eq(select(2, start({ theirTake = 19, stayer = true })), "stayer")
+	T.eq(select(2, start({ theirTake = 19, atHold = false })), "walking", "it reaches the hold spot first")
+	T.eq(select(2, start({ theirTake = 19, sinceEnd = 3 })), "retry")
+	T.eq((start({ theirTake = 19, sinceEnd = 5 })), true)
+	local noCamp = select(2, R.Farm({ wait = true, enemyNear = 0, hp = 0.8, atHold = true, theirTake = 19, back = 0 }))
+	T.eq(noCamp, "recall", "no camp: no walk time to check, no farm")
+	T.eq(select(2, start({ theirTake = 19, camp = { dist = 950, ours = true }, campBack = 1 })), "camp", "too far")
+	T.eq(select(2, start({ theirTake = 19, camp = { dist = 600, ours = false }, campBack = 2 })), "camp", "their camp")
+	T.eq(
+		select(2, start({ theirTake = 19, camp = { dist = 600, ours = true, towardEnemy = true }, campBack = 2 })),
+		"camp",
+		"toward the enemy group"
+	)
+	-- Farming: checked on the walk back from where it stands, so it does not turn back halfway out.
+	local function farming(over)
+		local s = { farming = true, wait = true, enemyNear = 0, hp = 0.8, theirTake = 9, back = 3 }
+		for k, v in pairs(over or {}) do
+			s[k] = v
+		end
+		return R.Farm(s)
+	end
+	T.eq((farming()), true)
+	T.eq(select(2, farming({ theirTake = 5 })), "recall", "t=1993 theirTake=9 drops to 5: back in time")
+	T.eq(select(2, farming({ enemyNear = 1 })), "enemy", "an enemy within 1600 of the bot or the tower")
+	T.eq(select(2, farming({ wait = false })), "ended")
+	T.eq(select(2, farming({ cleared = true })), "cleared")
+	T.eq(select(2, farming({ hp = 0.3 })), "hp")
+	-- Toward the enemy: the camp nearer to the last-seen group than the hold spot.
+	T.eq(R.CampTowardEnemy(1500, 2000), true)
+	T.eq(R.CampTowardEnemy(2500, 2000), false)
+	T.eq(R.CampTowardEnemy(nil, 2000), false, "no sighting: any side")
+end)
+
+T.test("forecast farm: with 3+ sent the lowest farm priority stays at the hold spot", function()
+	local R = rules()
+	-- t=1993: four sent (bex, huskar, keeper_of_the_light, templar_assassin). Positions are test inputs.
+	local sent = {
+		{ id = "ta", position = 1, towerDist = 64 },
+		{ id = "huskar", position = 3, towerDist = 59 },
+		{ id = "keeper", position = 4, towerDist = 0 },
+		{ id = "bex", position = 5, towerDist = 0 },
+	}
+	T.eq(R.FarmStayer(sent, nil), "bex", "the position 5 stays, the cores farm")
+	T.eq(R.FarmStayer(sent, "keeper"), "keeper", "the previous stayer is kept while still sent")
+	T.eq(R.FarmStayer({ sent[1], sent[2], sent[3] }, "bex"), "keeper", "bex no longer sent: the next stays")
+	T.eq(R.FarmStayer({ sent[1], sent[2] }, nil), nil, "two sent: both may farm")
+	local tie = {
+		{ id = "a", position = 5, towerDist = 800 },
+		{ id = "b", position = 5, towerDist = 200 },
+		{ id = "c", position = 1, towerDist = 0 },
+	}
+	T.eq(R.FarmStayer(tie, nil), "b", "same position: the nearer to the tower")
+end)
+
 T.test("base split (#388): a wave clearer within 6s goes instead of the nearest and fills a small rim alone", function()
 	T.stub.reset({ hero = "npc_dota_hero_lina" })
 	local L = require(GetScriptDirectory() .. "/lib/systems/defend_lane_rules")
