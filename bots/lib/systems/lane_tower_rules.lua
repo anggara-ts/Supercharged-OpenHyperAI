@@ -445,6 +445,97 @@ function LaneTowerRules.GlyphHomeGoal(ax, ay, lx, ly, fx, fy, radius)
 	return dx * radius, dy * radius, "fountain"
 end
 
+-- The straight walk from the bot to a goal, seen from the tower. (ax, ay): tower -> bot, (gx, gy): tower -> goal.
+-- Returns exitLen and minDist:
+--   exitLen  units walked until the walk is past `reach` for good (0 when it is never inside it), nil when the goal
+--            itself is inside the reach (or no reach is given)
+--   minDist  the walk's closest point to the tower
+-- The distance from the tower along a straight line is convex, so the part inside the reach is one stretch and the
+-- walk is out for good after its far end.
+function LaneTowerRules.GlyphWalkExit(ax, ay, gx, gy, reach)
+	ax, ay, gx, gy = ax or 0, ay or 0, gx or 0, gy or 0
+	local dx, dy = gx - ax, gy - ay
+	local dd = dx * dx + dy * dy
+	local ad = ax * dx + ay * dy
+	local aa = ax * ax + ay * ay
+	local minDist = math.sqrt(aa)
+	if dd > 1e-9 then
+		local t = math.max(0, math.min(1, -ad / dd))
+		local px, py = ax + t * dx, ay + t * dy
+		minDist = math.sqrt(px * px + py * py)
+	end
+	if type(reach) ~= "number" or gx * gx + gy * gy <= reach * reach then
+		return nil, minDist
+	end
+	if minDist > reach then
+		return 0, minDist
+	end
+	-- The far root of |a + t d| = reach (dd > 0 here: the goal is outside the reach and the walk is not).
+	local disc = ad * ad - dd * (aa - reach * reach)
+	local t = (-ad + math.sqrt(math.max(0, disc))) / dd
+	return math.max(0, t) * math.sqrt(dd), minDist
+end
+
+-- No clear straight walk-out goal (GlyphRingGoals all blocked, pick=none): walk toward our side along the lane, not
+-- straight away into the trees (#12, test game on 63eb5ea 39:45, Dire bottom T2 at about 6400,384: Viper, Death
+-- Prophet and Winter Wyvern stood west of it; the straight-away goal led into the jungle trees, they stalled 3-4
+-- times, and Wyvern never got out: maxDist 509 of reach 868, 0.83 -> 0.03 HP).
+--   (ax, ay)     tower -> bot
+--   candidates   { x =, y =, kind =, clear = } offsets from the tower: points on the lane toward our base; clear: the
+--                straight walk there is passable (the caller samples it)
+--   reach        the tower's reach
+-- A walk counts when its goal is past the reach and it never comes nearer the tower than GLYPH_FALLBACK_NEAR (or the
+-- bot's own distance, when the bot is nearer already). Inside the reach the tower hits as hard at 300 as at 800, so a
+-- chord along the lane may dip (that game: Wyvern 384 -> 348, Death Prophet 519 -> 309); a walk through the tower or
+-- round its body may not. A bot already past the reach takes only a walk that stays past it. Clear walks first, then
+-- the one that leaves the reach soonest (exitLen, GlyphWalkExit).
+-- Returns the chosen candidate as a new table with exitLen and minDist added, or nil and why: "stay" (past the reach
+-- and no walk stays past it: hold the spot) or "none" (nothing usable: the caller keeps its old goal).
+-- Tower reach 868 = attack range 700 + 168 of bounding radii (LaneTowerRules.Reach), so 250 is about 80 past the
+-- tower's body (a tuning value, unverified in game).
+LaneTowerRules.GLYPH_FALLBACK_NEAR = 250
+function LaneTowerRules.GlyphLaneFallback(ax, ay, candidates, reach)
+	ax, ay = ax or 0, ay or 0
+	local dist = math.sqrt(ax * ax + ay * ay)
+	local outside = type(reach) == "number" and dist > reach
+	local best = nil
+	for _, candidate in ipairs(candidates or {}) do
+		if type(candidate) == "table" and type(candidate.x) == "number" and type(candidate.y) == "number" then
+			local exitLen, minDist = LaneTowerRules.GlyphWalkExit(ax, ay, candidate.x, candidate.y, reach)
+			local usable = exitLen ~= nil
+				and minDist >= math.min(dist, LaneTowerRules.GLYPH_FALLBACK_NEAR)
+				and (not outside or minDist > reach)
+			if usable then
+				local clear = candidate.clear == true
+				local better = best == nil
+					or (clear and not best.clear)
+					or (clear == best.clear and exitLen < best.exitLen)
+				if better then
+					best = {
+						x = candidate.x,
+						y = candidate.y,
+						kind = candidate.kind,
+						clear = clear,
+						exitLen = exitLen,
+						minDist = minDist,
+					}
+				end
+			end
+		end
+	end
+	if best ~= nil then
+		return best
+	end
+	return nil, outside and "stay" or "none"
+end
+
+-- A dip on a lane walk-out (GlyphLaneFallback) that goes no deeper than the walk's own closest point (minDist, less
+-- GLYPH_DIP) is the walk along the lane, not a walk back in: it does not count as a new dip (which would throw the goal
+-- away and aim straight out again, into the trees).
+function LaneTowerRules.GlyphFallbackDip(fallbackMin, dist)
+	return type(fallbackMin) == "number" and type(dist) == "number" and dist >= fallbackMin - LaneTowerRules.GLYPH_DIP
+end
+
 -- A walk-out that started holds for the Glyph's duration (#12 game 100 t=703-706: Sniper's glyph-leave in farm mode,
 -- then the farm withdraw and evasive mode walked him back inside; the leave was re-decided from scratch on every
 -- think). Returns "walk" (inside reach + EXIT_MARGIN: keep walking to the same stand-off spot, whatever the mode),

@@ -218,6 +218,71 @@ T.test("glyph leave: the walk-out goes back down the lane, not into their jungle
 	T.near(math.sqrt(gx * gx + gy * gy), 1118, 1e-6, "at the radius")
 end)
 
+T.test(
+	"glyph leave: no clear way straight out: along the lane, not into the trees (test game on 63eb5ea 39:45)",
+	function()
+		local R = rules()
+		-- Dire bottom T2 at about 6400,384, reach 868. Winter Wyvern at 6019,431 (west of it, the jungle trees behind her);
+		-- the lane toward Radiant runs south.
+		local exitLen, minDist = R.GlyphWalkExit(-381, 47, 0, -1118, 868)
+		T.near(exitLen, 958.5, 1, "Wyvern: the lane walk leaves the reach after about 958")
+		T.near(minDist, 347.5, 1, "the chord dips from 384 to about 348")
+		exitLen, minDist = R.GlyphWalkExit(-381, 47, -1118, 0, 868)
+		T.near(exitLen, 487.8, 1, "straight away: 488 to the edge (but into the trees)")
+		T.near(minDist, 383.9, 1, "never nearer than she is")
+		exitLen = R.GlyphWalkExit(-381, 47, -500, 0, 868)
+		T.eq(exitLen, nil, "a goal inside the reach never leaves it")
+		exitLen, minDist = R.GlyphWalkExit(-1000, 0, -1200, 0, 868)
+		T.eq(exitLen, 0, "a walk never inside the reach")
+		T.near(minDist, 1000, 1e-6)
+
+		local pick = R.GlyphLaneFallback(-381, 47, { { x = 0, y = -1118, kind = "lane", clear = true } }, 868)
+		T.ok(pick ~= nil, "Wyvern: the lane point")
+		T.eq(pick.kind, "lane")
+		T.near(pick.exitLen, 958.5, 1)
+		T.near(pick.minDist, 347.5, 1)
+		pick = R.GlyphLaneFallback(-381, 47, {
+			{ x = -200, y = -1100, kind = "lane", clear = false },
+			{ x = 0, y = -1118, kind = "lane", clear = true },
+		}, 868)
+		T.eq(pick.x, 0, "a clear straight walk beats a shorter one that needs a path")
+		T.ok(pick.clear)
+		pick = R.GlyphLaneFallback(-381, 47, {
+			{ x = 0, y = -1118, kind = "lane", clear = true },
+			{ x = 0, y = -1518, kind = "lane", clear = true },
+		}, 868)
+		T.eq(pick.y, -1518, "both clear: the one out of the reach sooner (926 against 958)")
+		pick = R.GlyphLaneFallback(-381, 47, { { x = -200, y = -1100, kind = "lane", clear = false } }, 868)
+		T.ok(pick ~= nil and pick.clear == false, "nothing clear: the lane point by a pathed move")
+		-- Death Prophet at 5988,699 (519 out): the chord dips to about 309, still well clear of the tower's body.
+		pick = R.GlyphLaneFallback(-412, 315, { { x = 0, y = -1118, kind = "lane", clear = true } }, 868)
+		T.ok(pick ~= nil, "Death Prophet: the lane point")
+		T.near(pick.minDist, 308.9, 1)
+		-- Viper at 928, already past the reach: the lane chord would take him back in to about 714. He stays.
+		local why
+		pick, why = R.GlyphLaneFallback(-928, 0, { { x = 0, y = -1118, kind = "lane", clear = true } }, 868)
+		T.eq(pick, nil, "Viper: no walk back into the reach")
+		T.eq(why, "stay")
+		pick = R.GlyphLaneFallback(-1000, 0, { { x = -1200, y = 0, kind = "lane", clear = true } }, 868)
+		T.ok(pick ~= nil and pick.exitLen == 0, "past the reach: a walk that stays past it")
+		-- Beyond the tower (on their side): the lane point lies across the tower.
+		pick, why = R.GlyphLaneFallback(0, 500, { { x = 0, y = -1118, kind = "lane", clear = true } }, 868)
+		T.eq(pick, nil, "no walk through the tower")
+		T.eq(why, "none", "inside the reach: the caller keeps its old goal")
+		pick, why = R.GlyphLaneFallback(-381, 47, { { x = -500, y = 0, kind = "lane", clear = true } }, 868)
+		T.eq(pick, nil, "a goal inside the reach")
+		T.eq(why, "none")
+		pick, why = R.GlyphLaneFallback(-381, 47, nil, 868)
+		T.eq(pick, nil, "no lane point (a base tower)")
+		T.eq(why, "none")
+
+		-- On the lane walk, a dip no deeper than the chord's own closest point is the walk, not a walk back in.
+		T.ok(R.GlyphFallbackDip(347.5, 330), "Wyvern on the chord at 330")
+		T.ok(not R.GlyphFallbackDip(347.5, 300), "deeper than the chord: a real dip")
+		T.ok(not R.GlyphFallbackDip(nil, 300), "no lane walk")
+	end
+)
+
 T.test("glyph leave: a stalled walk-out goes straight away, then with no path (game 104 t=949-952)", function()
 	local R = rules()
 	-- Death Prophet held at 725 of 868 for 3 s without moving.

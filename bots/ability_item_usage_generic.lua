@@ -11586,12 +11586,14 @@ function GlyphLeave.LogYield(why, dist, reach)
 end
 -- The point on the tower's lane toward our base, at least `radius` from the tower (#12 game 106): the lane whose path
 -- passes within 1200 of the tower, stepped along it toward the end nearer our fountain. nil when no lane passes near
--- (the base towers) or the lane ends first.
-function GlyphLeave.LanePoint(tower, radius)
+-- (the base towers) or the lane ends first. from (optional, default the tower): the lane and the start point are
+-- read from there instead (the bot's own spot on the lane, GlyphLeave.LaneFallback).
+function GlyphLeave.LanePoint(tower, radius, from)
 	local towerLoc = tower:GetLocation()
+	local origin = from or towerLoc
 	local lane, laneDist = nil, 1200
 	for _, candidate in ipairs({ LANE_TOP, LANE_MID, LANE_BOT }) do
-		local along = GetAmountAlongLane(candidate, towerLoc)
+		local along = GetAmountAlongLane(candidate, origin)
 		if along ~= nil and along.distance < laneDist then
 			lane, laneDist = candidate, along.distance
 		end
@@ -11599,7 +11601,7 @@ function GlyphLeave.LanePoint(tower, radius)
 	if lane == nil then
 		return nil
 	end
-	local amount = GetAmountAlongLane(lane, towerLoc).amount
+	local amount = GetAmountAlongLane(lane, origin).amount
 	local fountain = Fu.GetTeamFountain()
 	local function Dist(a, b)
 		return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
@@ -11680,22 +11682,110 @@ function GlyphLeave.AwayPoint(tower, reach, dist)
 	if clear ~= nil then
 		return clear
 	end
+	-- Nothing clear straight out: along the lane (test game on 63eb5ea 39:45, Viper into the Dire jungle trees).
+	local laneGoal = GlyphLeave.LaneFallback(tower, reach, radius)
+	if laneGoal ~= nil then
+		return laneGoal
+	end
 	return Vector(towerLoc.x + ax * radius, towerLoc.y + ay * radius, botLoc.z)
 end
--- The straight walk from `from` to `to` is clear: every GlyphLeave.WALK_SAMPLE units passable and on `level` (the bot's
--- GetHeightLevel). A goal behind a cliff edge or a building is reached by a way round, which at a base tower runs past
--- the tower (game 120 t=2417-2418: the Dire mid T3's ramp).
+-- The straight walk from `from` to `to` is clear: every `sample` units (default GlyphLeave.WALK_SAMPLE) passable and,
+-- when `level` is given, on that height level (the bot's GetHeightLevel). A goal behind a cliff edge or a building is
+-- reached by a way round, which at a base tower runs past the tower (game 120 t=2417-2418: the Dire mid T3's ramp).
 GlyphLeave.WALK_SAMPLE = 100
-function GlyphLeave.ClearWalk(from, to, level)
+function GlyphLeave.ClearWalk(from, to, level, sample)
 	local dx, dy = to.x - from.x, to.y - from.y
-	local steps = math.max(1, math.ceil(math.sqrt(dx * dx + dy * dy) / GlyphLeave.WALK_SAMPLE))
+	local steps = math.max(1, math.ceil(math.sqrt(dx * dx + dy * dy) / (sample or GlyphLeave.WALK_SAMPLE)))
 	for i = 1, steps do
 		local point = Vector(from.x + dx * i / steps, from.y + dy * i / steps, from.z)
-		if not IsLocationPassable(point) or GetHeightLevel(point) ~= level then
+		if not IsLocationPassable(point) or (level ~= nil and GetHeightLevel(point) ~= level) then
 			return false
 		end
 	end
 	return true
+end
+-- What the last goal pick adds for the hold (GlyphLeave.NoteGoal): goalPathed (move with a path), goalMinDist (the lane
+-- walk's closest point to the tower) and goalExit (units walked until out of the reach), set by LaneFallback only.
+GlyphLeave.goalPathed = false
+GlyphLeave.goalMinDist = nil
+GlyphLeave.goalExit = nil
+function GlyphLeave.ResetPick()
+	GlyphLeave.goalPick = nil
+	GlyphLeave.goalPathed = false
+	GlyphLeave.goalMinDist = nil
+	GlyphLeave.goalExit = nil
+end
+-- The lane walk is sampled every 50: a tree line is narrower than the ring check's 100.
+GlyphLeave.LANE_SAMPLE = 50
+-- No ring goal has a clear straight walk (pick=none): walk toward our base along the lane, not straight away into the
+-- trees (#12, test game on 63eb5ea 39:45 at the Dire bottom T2: Viper, Death Prophet and Winter Wyvern west of it
+-- stalled 3-4 times walking into the jungle; Wyvern never got out, 0.83 -> 0.03 HP). The candidates are the points
+-- on the tower's lane toward our base at `radius` and 400 farther, and the one from the bot's own spot on the lane;
+-- their straight walks are checked for passable ground only (no height level: every pick=none line there was h=3/2,
+-- the tower's patch is higher than the lane around it). LaneTowerRules.GlyphLaneFallback picks. Sets goalPick and
+-- goalKind: "lane-fallback" (a clear straight walk: moved directly), "lane-path" (none clear: a pathed move to the lane
+-- point) or "stay" (already past the reach and no walk stays past it: the bot holds its spot). nil: nothing usable,
+-- the caller keeps its old goal. Retreating bots take the same walk: the retreat mode has no script Think (Valve's
+-- own), so its goal cannot be read.
+function GlyphLeave.LaneFallback(tower, reach, radius)
+	local towerLoc = tower:GetLocation()
+	local botLoc = bot:GetLocation()
+	local candidates, seen = {}, {}
+	local function Add(point)
+		if point == nil then
+			return
+		end
+		local key = math.floor(point.x) .. ":" .. math.floor(point.y)
+		if seen[key] then
+			return
+		end
+		seen[key] = true
+		candidates[#candidates + 1] = {
+			x = point.x - towerLoc.x,
+			y = point.y - towerLoc.y,
+			kind = "lane",
+			clear = GlyphLeave.ClearWalk(botLoc, point, nil, GlyphLeave.LANE_SAMPLE),
+		}
+	end
+	Add(GlyphLeave.LanePoint(tower, radius))
+	Add(GlyphLeave.LanePoint(tower, radius + 400))
+	Add(GlyphLeave.LanePoint(tower, radius, botLoc))
+	local ax, ay = botLoc.x - towerLoc.x, botLoc.y - towerLoc.y
+	local pick, why = LaneTowerRules.GlyphLaneFallback(ax, ay, candidates, reach)
+	if pick == nil then
+		if why ~= "stay" then
+			return nil
+		end
+		GlyphLeave.goalPick = "stay"
+		GlyphLeave.goalKind = "stay"
+		GlyphLeave.goalPathed = false
+		GlyphLeave.goalMinDist = math.sqrt(ax * ax + ay * ay)
+		GlyphLeave.goalExit = 0
+		return Vector(botLoc.x, botLoc.y, botLoc.z)
+	end
+	GlyphLeave.goalPick = pick.clear and "lane-fallback" or "lane-path"
+	GlyphLeave.goalKind = GlyphLeave.goalPick
+	GlyphLeave.goalPathed = not pick.clear
+	GlyphLeave.goalMinDist = pick.minDist
+	GlyphLeave.goalExit = pick.exitLen
+	return Vector(towerLoc.x + pick.x, towerLoc.y + pick.y, botLoc.z)
+end
+-- Copies the last pick onto the hold. A lane walk (lane-fallback, lane-path, stay) keeps its goal (hold.fallbackGoal)
+-- until the next repath: it is not re-aimed on every think while dist falls on the chord.
+function GlyphLeave.NoteGoal(hold, goal)
+	local pick = GlyphLeave.goalPick
+	hold.pick = pick
+	if pick == "lane-fallback" or pick == "lane-path" or pick == "stay" then
+		hold.fallback = pick
+		hold.fallbackGoal = goal
+		hold.fallbackMin = GlyphLeave.goalMinDist
+		hold.fallbackPathed = GlyphLeave.goalPathed == true
+	else
+		hold.fallback = nil
+		hold.fallbackGoal = nil
+		hold.fallbackMin = nil
+		hold.fallbackPathed = false
+	end
 end
 -- The first goal of LaneTowerRules.GlyphRingGoals (farther out than the bot, a straight walk that never comes closer
 -- to the tower) whose straight walk is clear (GlyphLeave.ClearWalk), or nil. (dx, dy): the preferred direction. Sets
@@ -11748,6 +11838,12 @@ function GlyphLeave.ExitDirect(tower, reach, dist, minRadius)
 	if clear ~= nil then
 		return clear
 	end
+	-- Nothing clear straight out: along the lane, not the bent goal into the trees (test game on 63eb5ea 39:45: every
+	-- pick=none line was move=direct, and the bent goal lay in the Dire jungle west of their bottom T2).
+	local laneGoal = GlyphLeave.LaneFallback(tower, reach, radius)
+	if laneGoal ~= nil then
+		return laneGoal
+	end
 	return Vector(towerLoc.x + dx * radius, towerLoc.y + dy * radius, botLoc.z)
 end
 -- Seconds of Glyph left on the tower (modifier remaining when the API gives one), else the 7s structure duration.
@@ -11775,10 +11871,11 @@ end
 -- goal= (the new goal's distance from the tower), pick= (GlyphLeave.ClearGoal's kind: bent, away, rot+N, near-...,
 -- none when no straight walk was clear and the old goal stands; "-" for a lane goal) and h= (the bot's height level /
 -- the goal's) show whether the way out was clear (game 120: Techies and Viper fell 300 on the way to a goal past the
--- Dire mid T3's high ground).
+-- Dire mid T3's high ground). A lane walk (GlyphLeave.LaneFallback: pick=lane-fallback | lane-path | stay) adds
+-- exitSecs= (seconds at the bot's move speed until the walk is out of the reach) and path=direct|pathed.
 function GlyphLeave.Repath(hold, tower, dist, why)
 	local move = LaneTowerRules.GlyphHoldMove(hold.stalls)
-	GlyphLeave.goalPick = nil
+	GlyphLeave.ResetPick()
 	local goal = nil
 	if move == "away" then
 		hold.goal = GlyphLeave.AwayPoint(tower, hold.reach, dist)
@@ -11790,7 +11887,18 @@ function GlyphLeave.Repath(hold, tower, dist, why)
 		hold.home = GlyphLeave.goalKind
 		goal = hold.directGoal
 	end
-	hold.pick = GlyphLeave.goalPick
+	GlyphLeave.NoteGoal(hold, goal)
+	local laneTail = ""
+	if hold.fallback ~= nil then
+		local okSpeed, speed = pcall(function()
+			return bot:GetCurrentMovementSpeed()
+		end)
+		local exitSecs = -1
+		if okSpeed and type(speed) == "number" and speed > 0 then
+			exitSecs = (GlyphLeave.goalExit or 0) / speed
+		end
+		laneTail = string.format(" exitSecs=%.1f path=%s", exitSecs, hold.fallbackPathed and "pathed" or "direct")
+	end
 	local goalDist, heights = 0, "-"
 	if goal ~= nil then
 		goalDist = GetUnitToLocationDistance(tower, goal)
@@ -11818,7 +11926,7 @@ function GlyphLeave.Repath(hold, tower, dist, why)
 			math.floor(goalDist),
 			tostring(GlyphLeave.goalPick or "-"),
 			heights
-		)
+		) .. laneTail
 	)
 end
 -- why=finish stays on the kill, why=zone walks out of the reach, why=target walks off an attack into it. target= is
@@ -12076,11 +12184,17 @@ function Usage.LeaveGlyphedTower()
 			local underPeak = LaneTowerRules.GlyphHoldDipped(hold.maxDist, dist)
 			local newDip =
 				LaneTowerRules.GlyphHoldNewDip(hold.underPeak, hold.lastDist, hold.maxDist, dist, hold.dipPeak)
+			-- A lane walk's own chord (GlyphLeave.LaneFallback) dips toward the tower at first: that is the walk, not a
+			-- walk back in (LaneTowerRules.GlyphFallbackDip). A deeper dip still counts.
+			if newDip and hold.fallback ~= nil and LaneTowerRules.GlyphFallbackDip(hold.fallbackMin, dist) then
+				newDip = false
+			end
 			hold.underPeak = underPeak
 			-- Standing at a dipped walk-out's goal (no stall check there), and the retreat let go there.
+			local goalNow = hold.fallbackGoal or hold.directGoal
 			local atGoal = LaneTowerRules.GlyphHoldAtGoal(
 				hold.dipped,
-				hold.directGoal ~= nil and GetUnitToLocationDistance(bot, hold.directGoal) or nil
+				goalNow ~= nil and GetUnitToLocationDistance(bot, goalNow) or nil
 			)
 			local released = LaneTowerRules.GlyphHoldRelease(
 				hold.retreatReleased,
@@ -12100,7 +12214,11 @@ function Usage.LeaveGlyphedTower()
 					hold.dipped = true
 					-- The goal moves past the peak at this dip's repath (or now, when the repath waits).
 					hold.directGoal = nil
-				elseif LaneTowerRules.GlyphHoldRefreshDirect(hold.dipped, underPeak, hold.lastDist, dist) then
+					hold.fallback, hold.fallbackGoal, hold.fallbackMin = nil, nil, nil
+				elseif
+					hold.fallback == nil
+					and LaneTowerRules.GlyphHoldRefreshDirect(hold.dipped, underPeak, hold.lastDist, dist)
+				then
 					-- Latched and falling again: re-aim ExitDirect from here (game 111 home=away dips).
 					hold.directGoal = nil
 				end
@@ -12123,12 +12241,22 @@ function Usage.LeaveGlyphedTower()
 				GlyphLeave.Log(pushing and "push-hold" or "hold", dist, hold.reach)
 				-- A dipped walk-out standing at its goal stays there: no stall check (standing is not a stall). A new
 				-- dip clears the goal, so atGoal is false on that think.
+				-- A lane walk that holds its spot (stay) has no stall check either, and a lane walk counts its progress as
+				-- the distance to its goal shrinking: along the chord the distance to the tower barely moves at first.
 				local stalled = false
-				if atGoal and not newDip then
+				if (atGoal and not newDip) or hold.fallback == "stay" then
 					hold.progress = nil
 				else
+					local metric, metricKind = dist, "tower"
+					if hold.fallbackGoal ~= nil then
+						metric, metricKind = -GetUnitToLocationDistance(bot, hold.fallbackGoal), "goal"
+					end
+					if hold.progressKind ~= metricKind then
+						hold.progress = nil
+					end
+					hold.progressKind = metricKind
 					hold.progress = hold.progress or {}
-					stalled = LaneTowerRules.GlyphHoldStalled(hold.progress, dist, now)
+					stalled = LaneTowerRules.GlyphHoldStalled(hold.progress, metric, now)
 				end
 				if (stalled or newDip) and LaneTowerRules.GlyphHoldRepathDue(hold.repathAt, now) then
 					hold.repathAt = now
@@ -12139,15 +12267,25 @@ function Usage.LeaveGlyphedTower()
 					end
 					GlyphLeave.Repath(hold, tower, dist, newDip and "dip" or "stalled")
 				end
-				if hold.dipped or underPeak or LaneTowerRules.GlyphHoldMove(hold.stalls) == "direct" then
-					-- One goal per repath (hold.directGoal), sent again every think so the mode's order does not
-					-- stand; a new one only when there is none (a dip whose repath waits for the 1 s throttle, or a
-					-- latched fall that cleared it above).
-					if hold.directGoal == nil then
-						GlyphLeave.goalPick = nil
-						hold.directGoal = GlyphLeave.ExitDirect(tower, hold.reach, dist, hold.maxDist)
-						hold.pick = GlyphLeave.goalPick
+				local direct = hold.dipped or underPeak or LaneTowerRules.GlyphHoldMove(hold.stalls) == "direct"
+				-- One goal per repath (hold.directGoal), sent again every think so the mode's order does not stand; a
+				-- new one only when there is none (a dip whose repath waits for the 1 s throttle, or a latched fall
+				-- that cleared it above).
+				if direct and hold.fallbackGoal == nil and hold.directGoal == nil then
+					GlyphLeave.ResetPick()
+					hold.directGoal = GlyphLeave.ExitDirect(tower, hold.reach, dist, hold.maxDist)
+					GlyphLeave.NoteGoal(hold, hold.directGoal)
+				end
+				if hold.fallbackGoal ~= nil then
+					-- A lane walk (lane-fallback | lane-path | stay) keeps its goal until the next repath: straight
+					-- there when that walk is passable, else by the engine's path.
+					hold.home = hold.fallback
+					if hold.fallbackPathed then
+						bot:Action_MoveToLocation(hold.fallbackGoal)
+					else
+						bot:Action_MoveDirectly(hold.fallbackGoal)
 					end
+				elseif direct then
 					hold.home = "away"
 					bot:Action_MoveDirectly(hold.directGoal)
 				else
