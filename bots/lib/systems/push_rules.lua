@@ -147,6 +147,10 @@ function PushRules.DeadWindowTarget(s)
 	if not s.targetHg then
 		return true, "outer"
 	end
+	-- Our heroes already at the target, in a long or restarted window (PushRules.HereGoes).
+	if PushRules.HereGoes(s) then
+		return true, "here"
+	end
 	if not PushRules.HgReady(s) then
 		return false, "hg-not-ready"
 	end
@@ -210,6 +214,146 @@ end
 
 -- A window that starts again within this many seconds of its end keeps the ended window's lane (push.lua WindowLane).
 PushRules.WINDOW_LANE_KEEP = 5
+
+-- A long window and the heroes already at their high ground (#324, live game 7132d75 64:25-64:55, maintainer: "TA went
+-- home instead of getting barracks. 4 radiant heroes down only lina left"). Dire's dead2 window restarted on the mid
+-- lane (`window-lane lane=2 why=kept target=goodguys_range_rax_mid`) with Templar Assassin next to Radiant's mid
+-- barracks, and in the same second the high-ground gate swapped it to the bot T2 (`advantage-skip why=hg-not-ready
+-- target=goodguys_range_rax_mid to=goodguys_tower2_bot ... minHp=0.01 far=5`): the gate judged the whole team, so a
+-- 1% Dazzle across the map kept TA off a barracks she stood next to. The gate checked each target once, so when the
+-- window grew to dead3 with one enemy alive and 74s to the first respawn nothing looked again, and every bot walked
+-- 23-39s to the bot T2 (22%). Numbers here are choices (the plan's), not game data.
+-- A long window: at most LONG_WINDOW_ALIVE enemy heroes alive and LONG_WINDOW_LEFT seconds or more to the first
+-- respawn (`firstLeft`: KillWindow.DeadCounts' shortest respawn left, the window's respawnLeft).
+PushRules.LONG_WINDOW_ALIVE = 1
+PushRules.LONG_WINDOW_LEFT = 40
+function PushRules.IsLongWindow(enemiesAlive, firstLeft)
+	return enemiesAlive ~= nil
+		and enemiesAlive <= PushRules.LONG_WINDOW_ALIVE
+		and firstLeft ~= nil
+		and firstLeft >= PushRules.LONG_WINDOW_LEFT
+end
+-- Our heroes "here" at a target: within HERE_RADIUS of it (TA stood 1649 from Radiant's T4 and next to the mid
+-- barracks). `members` { x =, y =, speed =, hp = }. Returns { n =, avgHp =, minHp =, eta = } (eta: PushRules.GroupEta of
+-- those heroes; 0 with nobody).
+PushRules.HERE_RADIUS = 2000
+function PushRules.HereGroup(members, x, y)
+	local here, hpSum, minHp = {}, 0, 1
+	for _, member in ipairs(members or {}) do
+		if math.sqrt((member.x - x) ^ 2 + (member.y - y) ^ 2) <= PushRules.HERE_RADIUS then
+			here[#here + 1] = member
+			hpSum, minHp = hpSum + (member.hp or 0), math.min(minHp, member.hp or 0)
+		end
+	end
+	local n = #here
+	return {
+		n = n,
+		avgHp = n > 0 and hpSum / n or 0,
+		minHp = n > 0 and minHp or 0,
+		eta = PushRules.GroupEta(here, x, y),
+	}
+end
+-- Seconds a building of `hp` takes to fall at `dmg5s` (the team's damage over 5s, push.lua's base-first estimate). nil
+-- when unknown.
+function PushRules.FallSeconds(hp, dmg5s)
+	if hp == nil or hp <= 0 or dmg5s == nil or dmg5s <= 0 then
+		return nil
+	end
+	return hp * 5 / dmg5s
+end
+-- The high-ground gate for the heroes already at the target (PushRules.DeadWindowTarget). In a long window, or a window
+-- that restarted on its lane (s.restartKept, push.lua WindowLane why=restart-kept), it judges them instead of the
+-- whole team: ready by PushRules.HgReady (they are next to the target, so not "far"), and their walk plus the target's
+-- fall (s.need, else DEAD_HG_TOWER_TIME) within the clock (s.firstLeft in a long window, else s.respawnLeft).
+--   s.here: PushRules.HereGroup; s.need: PushRules.FallSeconds; s.enemiesAlive, s.firstLeft; s.restartKept;
+--   s.respawnLeft: the gate's own clock (2+ of theirs dead).
+function PushRules.HereGoes(s)
+	local here = s.here
+	if here == nil or (here.n or 0) < 1 then
+		return false
+	end
+	local long = PushRules.IsLongWindow(s.enemiesAlive, s.firstLeft)
+	if not long and not s.restartKept then
+		return false
+	end
+	if not PushRules.HgReady({ alive = here.n, avgHp = here.avgHp, minHp = here.minHp, far = 0 }) then
+		return false
+	end
+	local left = long and s.firstLeft or s.respawnLeft
+	return left == nil or (here.eta or 0) + (s.need or PushRules.DEAD_HG_TOWER_TIME) <= left
+end
+-- A long window's lane: the lane whose target the gate passed for the heroes there (lanes[lane].why == "here"), most
+-- heroes there first, then the shortest walk. It beats another lane's outer tower (the bot T2 at 22% cost a 23-39s
+-- walk); the current lane stays when it is a "here" lane too, or when more of ours are already at its target
+-- (HereGroup n) and the group's walk there is under LONG_WINDOW_WALK seconds.
+--   s.lanes: { [lane] = { why = (the gate's why), here = (heroes there), eta = (the whole group's walk, seconds) } }
+--   s.current: the window's lane.
+-- Returns lane, why ("here": stay; "group-there": stay; "long-window": switch) or nil when no lane has heroes there.
+PushRules.LONG_WINDOW_WALK = 15
+function PushRules.LongWindowLane(s)
+	local lanes = s.lanes or {}
+	local best = nil
+	for lane = 1, 3 do
+		local info = lanes[lane]
+		if info ~= nil and info.why == "here" then
+			local bestInfo = best ~= nil and lanes[best] or nil
+			if
+				bestInfo == nil
+				or (info.here or 0) > (bestInfo.here or 0)
+				or (info.here or 0) == (bestInfo.here or 0)
+					and (info.eta or math.huge) < (bestInfo.eta or math.huge)
+			then
+				best = lane
+			end
+		end
+	end
+	if best == nil then
+		return nil
+	end
+	local current = s.current ~= nil and lanes[s.current] or nil
+	if best == s.current or current ~= nil and current.why == "here" then
+		return s.current, "here"
+	end
+	if
+		current ~= nil
+		and (current.here or 0) > (lanes[best].here or 0)
+		and (current.eta or math.huge) < PushRules.LONG_WINDOW_WALK
+	then
+		return s.current, "group-there"
+	end
+	return best, "long-window"
+end
+-- A window that starts again (push.lua WindowLane, a new window after an end): within WINDOW_RESTART_SPAN seconds of
+-- the end it keeps the ended window's lane while that lane's target stands and either the end was under
+-- WINDOW_LANE_KEEP seconds ago or our heroes are at the target (s.here: HereGroup n). Otherwise it picks again.
+--   s.lastLane, s.ago (seconds since the end), s.standing (the old target), s.here.
+-- Returns "restart-kept", "restart-repick", or nil (no restart: no old lane, or the end is too old).
+PushRules.WINDOW_RESTART_SPAN = 15
+function PushRules.WindowRestart(s)
+	if s.lastLane == nil or s.ago == nil or s.ago > PushRules.WINDOW_RESTART_SPAN then
+		return nil
+	end
+	if s.standing and (s.ago <= PushRules.WINDOW_LANE_KEEP or (s.here or 0) >= 1) then
+		return "restart-kept"
+	end
+	return "restart-repick"
+end
+-- Allies the high-ground gather needs before it goes up (push.lua, PushRules.HgGather's s.need): 3; 2 in a window of 2+
+-- dead or a kept window; 1 in a long window (PushRules.IsLongWindow: one hero may take the high ground with at most
+-- one enemy alive and 40s+ to the first respawn). s.window (an advantage window runs), s.dead, s.why, s.enemiesAlive,
+-- s.firstLeft.
+function PushRules.HgGatherNeed(s)
+	if not s.window then
+		return 3
+	end
+	if PushRules.IsLongWindow(s.enemiesAlive, s.firstLeft) then
+		return 1
+	end
+	if (s.dead or 0) >= 2 or s.why == "keep" then
+		return 2
+	end
+	return 3
+end
 
 -- Did our own deaths end the window (s: the PushRules.Advantage input of the think that ended it)? True when the same
 -- enemy dead would still open a window with all `players` of ours alive (#324 game 100 t=1732: the Aegis window ended

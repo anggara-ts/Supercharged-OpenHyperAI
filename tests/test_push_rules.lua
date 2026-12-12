@@ -1062,6 +1062,91 @@ T.test("window lane: a barracks lane costs half; Aegis grace; our-deaths end lab
 	T.ok(not R.AdvantageLostToOurDeaths(s, 5), "base threat is its own label")
 end)
 
+T.test("long window: the heroes on their high ground keep the lane (#324, live game 7132d75 64:25-64:55)", function()
+	local R = rules()
+	T.ok(R.IsLongWindow(1, 76), "one alive, 76s to the first respawn: long")
+	T.ok(not R.IsLongWindow(2, 76), "two alive: not long")
+	T.ok(not R.IsLongWindow(1, 30), "30s left: not long")
+	T.ok(not R.IsLongWindow(nil, 76), "no read")
+	-- t=3870: Templar Assassin 1649 from Radiant's T4 (`base-first ... dist=1649 need=31 window=76`), alive 5/1; the
+	-- rest of Dire across the map, Dazzle at 0.01.
+	local members = {
+		{ x = 1649, y = 0, speed = 400, hp = 1.0 },
+		{ x = 11000, y = 0, speed = 300, hp = 0.01 },
+		{ x = 9000, y = 3000, speed = 300, hp = 0.4 },
+		{ x = 9500, y = 2500, speed = 300, hp = 0.9 },
+		{ x = 9200, y = 2800, speed = 300, hp = 0.8 },
+	}
+	local here = R.HereGroup(members, 0, 0)
+	T.eq(here.n, 1, "only TA is there")
+	T.near(here.avgHp, 1.0, 1e-9, "her HP")
+	T.near(here.eta, (1649 - 700) / 400, 1e-6, "her walk")
+	T.eq(R.HereGroup({}, 0, 0).n, 0, "nobody")
+	local gate = {
+		why = "dead3",
+		targetHg = true,
+		alive = 5,
+		avgHp = 0.62,
+		minHp = 0.01,
+		far = 5,
+		eta = 30,
+		respawnLeft = 98,
+		here = here,
+		need = 31,
+		enemiesAlive = 1,
+		firstLeft = 76,
+	}
+	T.eq(select(2, R.DeadWindowTarget(gate)), "here", "long window: judged by TA, 2s walk + 31s fit 76s")
+	-- t=3865: the same gate at alive 5/2 (dead2, not long): the whole team is judged, as before (the swap to bot).
+	gate.why, gate.enemiesAlive = "dead2", 2
+	T.eq(select(2, R.DeadWindowTarget(gate)), "hg-not-ready", "not long, no restart: the team-wide gate")
+	gate.restartKept = true
+	T.eq(select(2, R.DeadWindowTarget(gate)), "here", "the window restarted on her lane: judged by her")
+	gate.restartKept, gate.why, gate.enemiesAlive = nil, "dead3", 1
+	gate.need = 75
+	T.eq(select(2, R.DeadWindowTarget(gate)), "hg-not-ready", "75s to fall + her 2s walk do not fit 76s")
+	gate.need = nil
+	T.eq(select(2, R.DeadWindowTarget(gate)), "here", "unknown fall time: the 10s tower time")
+	here.avgHp, here.minHp = 0.2, 0.2
+	T.eq(select(2, R.DeadWindowTarget(gate)), "hg-not-ready", "a hurt hero there is not ready")
+	gate.targetHg = false
+	T.eq(select(2, R.DeadWindowTarget(gate)), "outer", "an outer tower is not gated")
+	-- The lane: mid (TA there, its target passed "here") over the bot T2 at 22% with a 36s walk.
+	local lanes = {
+		[2] = { why = "here", here = 1, eta = 30 },
+		[3] = { why = "outer", here = 0, eta = 36 },
+	}
+	T.eq(R.LongWindowLane({ lanes = lanes, current = 2 }), 2, "mid kept")
+	local lane, why = R.LongWindowLane({ lanes = lanes, current = 3 })
+	T.eq(lane, 2, "the window swapped to bot goes back to mid")
+	T.eq(why, "long-window", "why")
+	lanes[3].here, lanes[3].eta = 3, 5
+	T.eq(select(2, R.LongWindowLane({ lanes = lanes, current = 3 })), "group-there", "three of ours at the T2, 5s")
+	lanes[3].eta = 20
+	T.eq(R.LongWindowLane({ lanes = lanes, current = 3 }), 2, "the same three 20s away: mid")
+	T.eq(R.LongWindowLane({ lanes = { [3] = lanes[3] }, current = 3 }), nil, "no lane with heroes on the high ground")
+	-- The restart at t=3863-3865 (end, start 2s later) and the game 100 Aegis flicker.
+	T.eq(R.WindowRestart({ lastLane = 2, ago = 2, standing = true, here = 1 }), "restart-kept", "2s, TA there")
+	T.eq(R.WindowRestart({ lastLane = 2, ago = 10, standing = true, here = 1 }), "restart-kept", "10s, TA there")
+	T.eq(R.WindowRestart({ lastLane = 2, ago = 10, standing = true, here = 0 }), "restart-repick", "10s, nobody")
+	T.eq(R.WindowRestart({ lastLane = 2, ago = 3, standing = true, here = 0 }), "restart-kept", "within 5s")
+	T.eq(R.WindowRestart({ lastLane = 2, ago = 3, standing = false, here = 1 }), "restart-repick", "target fell")
+	T.eq(R.WindowRestart({ lastLane = 2, ago = 20, standing = true, here = 1 }), nil, "too old: a new window")
+	T.eq(R.WindowRestart({ ago = 2, standing = true }), nil, "no old lane")
+	-- hg-gather's need: one in a long window.
+	local need = { window = true, dead = 3, why = "dead3", enemiesAlive = 1, firstLeft = 74 }
+	T.eq(R.HgGatherNeed(need), 1, "long window: one hero goes up")
+	need.enemiesAlive = 2
+	T.eq(R.HgGatherNeed(need), 2, "two alive: two")
+	need.enemiesAlive, need.firstLeft = 1, 30
+	T.eq(R.HgGatherNeed(need), 2, "30s left: two")
+	T.eq(R.HgGatherNeed({ window = true, dead = 0, why = "keep", enemiesAlive = 3 }), 2, "a kept window: two")
+	T.eq(R.HgGatherNeed({ window = true, dead = 0, why = "aegis", enemiesAlive = 5 }), 3, "Aegis only: three")
+	T.eq(R.HgGatherNeed({ window = false, enemiesAlive = 1, firstLeft = 74 }), 3, "no window: three")
+	T.near(R.FallSeconds(1029, 1029), 5, 1e-9, "its own HP in 5s")
+	T.eq(R.FallSeconds(2600, 0), nil, "no damage read")
+end)
+
 T.test("glyph stall: straight away only inside the reach while hit (game 100 t=1389)", function()
 	local R = rules()
 	T.ok(R.GlyphStallAway(726, 868, true), "Keeper of the Light: stalled at 726, hit")

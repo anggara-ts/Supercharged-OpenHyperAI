@@ -250,7 +250,7 @@ function Push.DeadHgGroup()
 		if member ~= nil and not member:IsNull() and member:IsAlive() then
 			local loc = member:GetLocation()
 			local hp = Fu.GetHP(member)
-			members[#members + 1] = { x = loc.x, y = loc.y, speed = member:GetCurrentMovementSpeed() }
+			members[#members + 1] = { x = loc.x, y = loc.y, speed = member:GetCurrentMovementSpeed(), hp = hp }
 			hpSum, minHp = hpSum + hp, math.min(minHp, hp)
 			cx, cy = cx + loc.x, cy + loc.y
 		end
@@ -277,11 +277,20 @@ function Push.DeadHgGroup()
 	Push.deadHgGroupCache[team] = cache
 	return cache
 end
--- One target through the gate: go, why, eta. With no enemy T4 standing the Ancient is open and the window closes the
--- game (game 104 fix 4, Push.WindowFortNoT4): not gated.
-function Push.DeadHgTarget(group, target, why, respawnLeft)
+-- One target through the gate: go, why, eta, here. With no enemy T4 standing the Ancient is open and the window closes
+-- the game (game 104 fix 4, Push.WindowFortNoT4): not gated. `adv` (the team's window, optional): its enemy heroes
+-- alive, first respawn and restart, for the heroes already at the target (PushRules.HereGoes, #324 live game 7132d75);
+-- here: PushRules.HereGroup of the target.
+function Push.DeadHgTarget(group, target, why, respawnLeft, adv)
 	local location = target:GetLocation()
 	local eta = PushRules.GroupEta(group.members, location.x, location.y)
+	local here = PushRules.HereGroup(group.members, location.x, location.y)
+	-- The team's damage over 5s from the base-first estimate when it is fresh (Push.BaseFirstFit), else unknown.
+	local baseFirst = Push.baseFirstCache ~= nil and Push.baseFirstCache[GetTeam()] or nil
+	local dmg5s = baseFirst ~= nil
+			and DotaTime() - (baseFirst.at or -999) <= Push.BASE_FIRST_T4_FRESH
+			and baseFirst.dmg5s
+		or nil
 	local go, gateWhy = PushRules.DeadWindowTarget({
 		why = why,
 		targetHg = Push.IsHighGroundTarget(target) and Push.EnemyT4Standing(),
@@ -291,17 +300,23 @@ function Push.DeadHgTarget(group, target, why, respawnLeft)
 		far = group.far,
 		eta = eta,
 		respawnLeft = respawnLeft,
+		here = here,
+		need = PushRules.FallSeconds(target:GetHealth(), dmg5s),
+		enemiesAlive = adv ~= nil and adv.enemiesAlive or nil,
+		firstLeft = adv ~= nil and adv.firstLeft or nil,
+		restartKept = adv ~= nil and adv.restartTarget ~= nil and adv.restartTarget == target,
 	})
-	return go, gateWhy, eta
+	return go, gateWhy, eta, here
 end
--- Every lane's next building through the gate: { [lane] = { go =, why =, target =, eta =, dist = } } (dist: from the
--- group's centre). `skip`: a building left out (the target that just failed).
-function Push.DeadHgLanes(group, why, respawnLeft, skip)
+-- Every lane's next building through the gate: { [lane] = { go =, why =, target =, eta =, dist =, here = } } (dist: from
+-- the group's centre; here: our heroes at it). `skip`: a building left out (the target that just failed). `adv`: as for
+-- Push.DeadHgTarget.
+function Push.DeadHgLanes(group, why, respawnLeft, skip, adv)
 	local lanes = {}
 	for _, lane in ipairs({ Lane.Top, Lane.Mid, Lane.Bot }) do
 		local building = getLaneTargetBuilding(lane)
 		if Push.IsBuildingStanding(building) and building ~= skip then
-			local go, gateWhy, eta = Push.DeadHgTarget(group, building, why, respawnLeft)
+			local go, gateWhy, eta, here = Push.DeadHgTarget(group, building, why, respawnLeft, adv)
 			local location = building:GetLocation()
 			lanes[lane] = {
 				go = go,
@@ -309,6 +324,7 @@ function Push.DeadHgLanes(group, why, respawnLeft, skip)
 				target = building,
 				eta = eta,
 				dist = math.sqrt((location.x - group.x) ^ 2 + (location.y - group.y) ^ 2),
+				here = here.n,
 			}
 		end
 	end
@@ -363,7 +379,7 @@ function Push.DeadHgRead(advantage, desire, why, respawnLeft)
 		return nil, held.why
 	end
 	local group = Push.DeadHgGroup()
-	local lanes = Push.DeadHgLanes(group, why, respawnLeft, nil)
+	local lanes = Push.DeadHgLanes(group, why, respawnLeft, nil, advantage)
 	if PushRules.DeadWindowLane(lanes) ~= nil then
 		advantage.deadHgHeld = nil
 		return desire, why
@@ -399,32 +415,49 @@ end
 -- A running dead2 / dead3 window's target (WindowLane, after every pick and target change): a tier 3+ target the gate
 -- does not pass is swapped for the nearest lane building that goes (an outer tower), or the window ends at the next read
 -- (advantage.deadHgEnd). A pass on a high-ground target is kept for the rest of the window (no end as HP or the respawn
--- clock moves). A human's push order (why=ping) is not gated. Lines: advantage-skip (above), and once per window
--- [SHy-PUSH] advantage-hg-go target= window= left= eta= need= alive= avgHp= minHp= far=.
-function Push.DeadHgWindowCheck(adv)
+-- clock moves). A human's push order (why=ping) is not gated. Lines: advantage-skip (above), window-lane why=hg-gate
+-- on a swap (Push.LogWindowLane), and once per window
+-- [SHy-PUSH] advantage-hg-go target= window= left= eta= need= alive= avgHp= minHp= far= why=ready|here here=.
+-- A long window (PushRules.IsLongWindow, #324 live game 7132d75) checks again when it starts, also a target that was
+-- checked or swapped before: the lane whose target the heroes already there can take (PushRules.LongWindowLane) wins
+-- over another lane's outer tower (window-lane why=long-window). `bot` (optional) names the line's from=.
+function Push.DeadHgWindowCheck(adv, bot)
 	if adv.desire == nil or adv.deadHgPass then
 		return
 	end
 	local target = adv.laneTarget
+	local long = PushRules.IsLongWindow(adv.enemiesAlive, adv.firstLeft)
+	local key = long and "long" or "-"
 	-- A target taken while the window was not a dead one (a wipe, the Aegis) keeps going when its why turns dead2 /
 	-- dead3 (a respawn after a wipe, two kills in an Aegis push): only a fresh dead window or its re-pick is gated.
 	if not PushRules.IsDeadWindow(adv.why) then
-		adv.deadHgChecked = target
+		adv.deadHgChecked, adv.deadHgKey = target, key
 		return
 	end
-	if not Push.IsBuildingStanding(target) or adv.deadHgChecked == target then
+	if not Push.IsBuildingStanding(target) or adv.deadHgChecked == target and adv.deadHgKey == key then
 		return
 	end
-	adv.deadHgChecked = target
+	adv.deadHgChecked, adv.deadHgKey = target, key
 	local group = Push.DeadHgGroup()
-	local go, gateWhy, eta = Push.DeadHgTarget(group, target, adv.why, adv.deadHgLeft)
+	if long then
+		local lanes = Push.DeadHgLanes(group, adv.why, adv.deadHgLeft, nil, adv)
+		local pick, pickWhy = PushRules.LongWindowLane({ lanes = lanes, current = adv.lane })
+		if pick ~= nil and pick ~= adv.lane then
+			local was = adv.lane
+			adv.lane, adv.laneTarget, adv.baseFirstTarget = pick, lanes[pick].target, nil
+			adv.deadHgChecked, adv.deadHgPass = adv.laneTarget, true
+			Push.LogWindowLane(adv, was, pickWhy, bot)
+			return
+		end
+	end
+	local go, gateWhy, eta, here = Push.DeadHgTarget(group, target, adv.why, adv.deadHgLeft, adv)
 	if go then
-		if gateWhy == "ready" then
+		if gateWhy == "ready" or gateWhy == "here" then
 			adv.deadHgPass = true
 			pcall(
 				print,
 				string.format(
-					"[SHy-PUSH] t=%.0f %s advantage-hg-go target=%s window=%s left=%s eta=%.0f need=%.0f alive=%d avgHp=%.2f minHp=%.2f far=%d",
+					"[SHy-PUSH] t=%.0f %s advantage-hg-go target=%s window=%s left=%s eta=%.0f need=%.0f alive=%d avgHp=%.2f minHp=%.2f far=%d why=%s here=%d firstLeft=%s",
 					DotaTime(),
 					GetTeam() == TEAM_DIRE and "dire" or "radiant",
 					(string.gsub(target:GetUnitName(), "npc_dota_", "")),
@@ -435,13 +468,16 @@ function Push.DeadHgWindowCheck(adv)
 					group.alive,
 					group.avgHp,
 					group.minHp,
-					group.far
+					group.far,
+					gateWhy,
+					here.n,
+					adv.firstLeft ~= nil and string.format("%.0f", adv.firstLeft) or "-"
 				)
 			)
 		end
 		return
 	end
-	local lanes = Push.DeadHgLanes(group, adv.why, adv.deadHgLeft, target)
+	local lanes = Push.DeadHgLanes(group, adv.why, adv.deadHgLeft, target, adv)
 	local pick = PushRules.DeadWindowLane(lanes)
 	local to = pick ~= nil and lanes[pick].target or nil
 	Push.LogDeadHgSkip(gateWhy, target, to, pick or adv.lane, adv.why, adv.deadHgLeft, eta, group)
@@ -449,16 +485,45 @@ function Push.DeadHgWindowCheck(adv)
 		adv.deadHgEnd = gateWhy
 		return
 	end
+	local was = adv.lane
 	adv.lane, adv.laneTarget, adv.baseFirstTarget = pick, to, nil
 	adv.deadHgChecked = to
+	Push.LogWindowLane(adv, was, "hg-gate", bot)
 end
 -- Would the gate refuse this target for the running window (base-first's T4, Push.WindowBaseFirstT4)?
 function Push.DeadHgRefuses(adv, target)
 	if adv == nil or adv.deadHgPass or not PushRules.IsDeadWindow(adv.why) or not Push.IsBuildingStanding(target) then
 		return false
 	end
-	local go = Push.DeadHgTarget(Push.DeadHgGroup(), target, adv.why, adv.deadHgLeft)
+	local go = Push.DeadHgTarget(Push.DeadHgGroup(), target, adv.why, adv.deadHgLeft, adv)
 	return not go
+end
+-- The window's lane changed (#324 live game 7132d75: the gate's swap at t=3865 printed no window-lane line). One line
+-- per change, from WindowLane and everything it calls. why: pick|ping|target-down|strength|aegis-strength (the pick),
+-- restart-kept|restart-repick (a window that started again, PushRules.WindowRestart), hg-gate (the high-ground gate's
+-- swap), long-window (PushRules.LongWindowLane), t4-end:<why> / t4-route:<why> (the T4 window). Line:
+-- [SHy-PUSH] window-lane lane= why= was= window= target= alive= firstLeft= from=.
+function Push.LogWindowLane(adv, was, why, bot)
+	if adv.lane == was or bot ~= nil and Fu.IsMeepoClone(bot) then
+		return
+	end
+	local target = adv.laneTarget
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s window-lane lane=%s why=%s was=%s window=%s target=%s alive=%s firstLeft=%s from=%s",
+			DotaTime(),
+			GetTeam() == TEAM_DIRE and "dire" or "radiant",
+			tostring(adv.lane),
+			tostring(why),
+			tostring(was or "-"),
+			tostring(adv.why),
+			target ~= nil and not target:IsNull() and (string.gsub(target:GetUnitName(), "npc_dota_", "")) or "-",
+			tostring(adv.enemiesAlive or "-"),
+			adv.firstLeft ~= nil and string.format("%.0f", adv.firstLeft) or "-",
+			bot ~= nil and ShortHeroName(bot) or "-"
+		)
+	)
 end
 local function ReadAdvantage(gameState, bot)
 	local now = DotaTime()
@@ -508,6 +573,8 @@ local function ReadAdvantage(gameState, bot)
 	-- A dead2 / dead3 window up their high ground needs a ready team and the time (Push.DeadHgRead, game 122 fix): the
 	-- time while 2+ of theirs stay dead (KillWindow.NthLongestLeft), not the first respawn.
 	advantage.deadHgLeft = KillWindow.NthLongestLeft(2)
+	-- The long-window read (PushRules.IsLongWindow, #324 live game 7132d75): enemy heroes alive and the first respawn.
+	advantage.enemiesAlive, advantage.firstLeft = input.enemiesAlive, minLeft
 	desire, why = Push.DeadHgRead(advantage, desire, why, advantage.deadHgLeft)
 	if desire ~= nil then
 		advantage.keeping = nil
@@ -517,15 +584,16 @@ local function ReadAdvantage(gameState, bot)
 	end
 	local was = advantage.desire
 	if (desire ~= nil) ~= (was ~= nil) then
-		-- A new window (or its end) frees the window's lane lock (WindowLane). An end keeps the lane for
-		-- PushRules.WINDOW_LANE_KEEP seconds, for a window that starts again (WindowLane why=kept).
+		-- A new window (or its end) frees the window's lane lock (WindowLane). An end keeps the lane for a window that
+		-- starts again (PushRules.WindowRestart, WindowLane why=restart-kept).
 		if desire == nil and advantage.lane ~= nil then
 			advantage.lastLane, advantage.lastLaneTarget, advantage.endedAt = advantage.lane, advantage.laneTarget, now
 		end
 		advantage.startAt = desire ~= nil and now or nil
 		advantage.lane, advantage.laneTarget, advantage.baseFirstTarget = nil, nil, nil
 		advantage.t4End = nil
-		advantage.deadHgChecked, advantage.deadHgPass = nil, nil
+		advantage.deadHgChecked, advantage.deadHgPass, advantage.deadHgKey = nil, nil, nil
+		advantage.restartTarget = nil
 		local endWhy = why
 		if desire == nil then
 			if baseHit then
@@ -1067,8 +1135,9 @@ end
 -- 1684, about 30 of its 54s spent walking; the human had pinged mid at 1658-1660). teamPushLane is worked out again
 -- every 0.1s (Push.WhichLaneToPush, from where the bots stand), so it hopped as they walked. Now the first pick in a
 -- window is kept until the window ends, a human's push order takes its lane at once, and the lane is picked again
--- only when the building it was locked on falls. Line (per team, on a change): window-lane lane= why=pick|ping|
--- target-down|kept|strength|aegis-strength was= window= (the last two: Push.StrengthLaneHint, game 101).
+-- only when the building it was locked on falls. Line (per team, on a change, Push.LogWindowLane): window-lane lane=
+-- why=pick|ping|target-down|restart-kept|restart-repick|strength|aegis-strength|t4-window|hg-gate|long-window was=
+-- window= (strength / aegis-strength: Push.StrengthLaneHint, game 101; restart-*: PushRules.WindowRestart, #324).
 -- The window's lane target becomes a T4 while base-first fits (#335, game 102 t=1735: `base-first
 -- target=badguys_tower4 need=16 window=42`, but the window's target stayed `badguys_range_rax_mid` and the bots walked
 -- to the mid barracks for 15s). Push.BaseFirstT4 comes from #335's base-first check (nil without it: nothing happens).
@@ -1344,23 +1413,36 @@ local function WindowLane(bot, lane, adv)
 	local orderLane = adv.orderLane ~= nil and now - (adv.orderAt or -999) <= 2 and adv.orderLane or nil
 	local was = adv.lane
 	local why = nil
-	local lastTarget = adv.lastLaneTarget
 	local hintTarget = nil
+	-- A window that starts again after an end (PushRules.WindowRestart; #324 game 100 t=3112-3115, live game 7132d75
+	-- t=3863-3865): it keeps the old lane while the old target stands and our heroes are at it (or the end was a few
+	-- seconds ago), else it picks again. The kept target is judged by the heroes there (PushRules.HereGoes).
+	local restart = nil
+	local lastLane = adv.lastLane
+	if was == nil and lastLane ~= nil then
+		local lastTarget = adv.lastLaneTarget
+		local standing = Push.IsBuildingStanding(lastTarget)
+		local here = 0
+		if standing then
+			local location = lastTarget:GetLocation()
+			here = PushRules.HereGroup(Push.DeadHgGroup().members, location.x, location.y).n
+		end
+		restart = PushRules.WindowRestart({
+			lastLane = lastLane,
+			ago = now - (adv.endedAt or -999),
+			standing = standing,
+			here = here,
+		})
+		if restart ~= nil then
+			adv.lastLane = nil
+		end
+	end
 	if orderLane ~= nil and orderLane ~= was then
 		adv.lane, why = orderLane, "ping"
 		-- A human's push order is not gated (Push.DeadHgWindowCheck).
 		adv.deadHgPass = true
-	elseif
-		was == nil
-		and adv.lastLane ~= nil
-		and now - (adv.endedAt or -999) <= PushRules.WINDOW_LANE_KEEP
-		and lastTarget ~= nil
-		and not lastTarget:IsNull()
-		and lastTarget:IsAlive()
-	then
-		-- A window that starts again within a few seconds of its end keeps the lane (#324 game 100 t=3112-3115).
-		adv.lane, why = adv.lastLane, "kept"
-		adv.lastLane = nil
+	elseif restart == "restart-kept" then
+		adv.lane, why = lastLane, restart
 	elseif was == nil or adv.laneTarget ~= nil and (adv.laneTarget:IsNull() or not adv.laneTarget:IsAlive()) then
 		-- The strength push's lane and target first (Push.StrengthLaneHint: a running strength window, or for an Aegis
 		-- window the one that ended for the Aegis), else from where the bots stand.
@@ -1371,32 +1453,25 @@ local function WindowLane(bot, lane, adv)
 		else
 			adv.lane, why = Push.WhichLaneToPush(bot, lane), was == nil and "pick" or "target-down"
 		end
+		if restart == "restart-repick" then
+			why = restart
+		end
 	end
 	if why ~= nil then
 		local prevTarget = adv.laneTarget
 		adv.laneTarget, adv.baseFirstTarget = hintTarget or getLaneTargetBuilding(adv.lane), nil
-		if adv.lane ~= was and not Fu.IsMeepoClone(bot) then
-			pcall(
-				print,
-				string.format(
-					"[SHy-PUSH] t=%.0f %s window-lane lane=%s why=%s was=%s window=%s target=%s from=%s",
-					now,
-					GetTeam() == TEAM_DIRE and "dire" or "radiant",
-					tostring(adv.lane),
-					why,
-					tostring(was or "-"),
-					tostring(adv.why),
-					adv.laneTarget ~= nil and (string.gsub(adv.laneTarget:GetUnitName(), "npc_dota_", "")) or "-",
-					ShortHeroName(bot)
-				)
-			)
-		end
+		-- The kept lane's target is judged by the heroes at it (Push.DeadHgTarget's restartKept).
+		adv.restartTarget = restart == "restart-kept" and adv.laneTarget or nil
+		Push.LogWindowLane(adv, was, why, bot)
 		-- No enemy T4 standing: the Ancient at once, with its line (Push.WindowPickNoT4, game 105 fix A.7).
 		Push.WindowPickNoT4(adv, prevTarget)
 	end
+	local beforeT4 = adv.lane
 	Push.WindowBaseFirstT4(bot, adv)
 	Push.T4WindowGuard(bot, adv)
-	Push.DeadHgWindowCheck(adv)
+	-- The T4 window's own lines (t4-window-end / t4-window-route) name its why; window-lane says the lane moved.
+	Push.LogWindowLane(adv, beforeT4, "t4-window", bot)
+	Push.DeadHgWindowCheck(adv, bot)
 	return adv.lane
 end
 -- How many living allies are closer to `location` than this bot (0 = the closest).
@@ -2331,7 +2406,15 @@ function Push.GetPushDesireHelper(bot, lane)
 	-- game 068 52:33-54:00): an advantage window, or a joiner of an all-alive push whose group the fewer-than-alive cap
 	-- would let up (their Ancient open and us ahead).
 	-- A kept window (Push.AdvantageKeep: 2+ more of ours alive, at their open Ancient) counts as such a window.
-	local hgAllies = (advDesire ~= nil and ((adv.dead or 0) >= 2 or adv.why == "keep")) and 2 or 3
+	-- A long window (at most one of theirs alive, 40s+ to the first respawn) needs one (PushRules.HgGatherNeed, #324 live
+	-- game 7132d75: `hg-gather lane=2 need=2 atSpot=0 allies=1` held Templar Assassin below Radiant's mid high ground).
+	local hgAllies = PushRules.HgGatherNeed({
+		window = advDesire ~= nil,
+		dead = adv ~= nil and adv.dead or nil,
+		why = adv ~= nil and adv.why or nil,
+		enemiesAlive = gameState.aliveEnemyCount,
+		firstLeft = adv ~= nil and adv.minLeft or nil,
+	})
 	local hgMode = "none"
 	local hgReadyRead = nil
 	if isNearEnemyFountain and gameState.aliveEnemyCount > 0 then
