@@ -20,8 +20,10 @@
 --                                     in that window, the skip included, so Valve's mode gets time to capture): secs,
 --                                     dist, capture= / lamp= (nil | hidden | ok, human_objective_probe.lua
 --                                     AbilityState), active=, channel=, owner=, held= (the rescue it holds, or -);
---   [SHy-OUTPOST] native-wait-end     that window closed: why=time | left | enemy | low-hp (enemy / low-hp: a safety
---                                     exit, the held rescue goes at once), secs, dist, captureMax, held;
+--   [SHy-OUTPOST] native-wait-end     that window closed: why=time | left | low-hp (a safety exit: the held rescue
+--                                     goes at once), secs, dist, captureMax, held; why=enemy (an enemy hero within
+--                                     WAIT_ENEMY, once per approach) only pauses it: no hold while the enemy is near,
+--                                     then the window holds again on its own clock;
 --   [SHy-OUTPOST] rescue              a stalled visit is taken over (why=no-progress|too-long|skip|low-hp); the
 --                                     walk's end is [SHy-OUTPOST] rescue-end (watcher_native.lua RescueDesire);
 --   [SHy-OUTPOST] owner               per team: an outpost unit's team changed (first read: was=-);
@@ -291,9 +293,8 @@ local function StartRescue(bot, visit, why, now)
 	EndVisit(bot, visit, now, "rescue")
 end
 
--- The wait (watcher_rules.lua R.OUTPOST WAIT_*): once per second while the window is open.
-local function WaitLine(bot, visit, now, secs, nearDist, channeling, held)
-	local capture = ReadCapture(bot, visit)
+-- The wait (watcher_rules.lua R.OUTPOST WAIT_*): once per second while the window is open. capture: this think's read.
+local function WaitLine(bot, visit, now, secs, nearDist, channeling, held, capture)
 	if now - (visit.waitLogAt or -999) < 1 then
 		return
 	end
@@ -304,7 +305,7 @@ local function WaitLine(bot, visit, now, secs, nearDist, channeling, held)
 		Hero(bot),
 		secs,
 		math.floor(nearDist),
-		capture,
+		capture or ReadCapture(bot, visit),
 		Probe.AbilityState(bot, "ability_lamp_use"),
 		Probe.ActiveName(bot),
 		channeling and "yes" or "no",
@@ -501,15 +502,30 @@ function M.Observe(bot)
 	why = why or stepWhy
 	-- The wait (R.OUTPOST WAIT_*; maintainer 2026-12-13 "go"): standing within WAIT_RADIUS, no rescue for WAIT_SECS
 	-- unless a safety exit says so.
+	-- The capture ability may show only while Valve's mode has the bot at the outpost (as the lamp at a watcher): read
+	-- it on every think there or while channelling, in the wait and after it, for native-exit's captureMax.
+	local capture = nil
+	if channeling or nearDist ~= nil and nearDist <= LIMITS.WAIT_RADIUS then
+		capture = ReadCapture(bot, visit)
+	end
 	local waitSecs, waitEnd = Rules.WaitWindow(visit, now, nearDist, LIMITS)
 	local held = why or visit.waitHeld
 	if waitSecs ~= nil and why ~= nil then
 		local safety = WaitSafety(bot)
-		if safety ~= nil then
-			visit.waitDone, waitEnd, waitSecs = safety, safety, nil
-			-- enemy: watcher_native.lua BeginRescue starts no rescue near an enemy hero (retreat / fights own it), so
-			-- the held rule decides as without the wait; low-hp: the rescue goes now, named after the exit.
-			why = safety == "low-hp" and safety or why
+		if safety == "low-hp" then
+			-- The rescue goes now, named after the exit; the wait is over for this visit.
+			visit.waitDone, waitEnd, waitSecs, why = safety, safety, nil, safety
+		elseif safety == "enemy" then
+			-- Not held while an enemy hero is near (logged once per approach). watcher_native.lua BeginRescue starts
+			-- no rescue next to an enemy hero either (retreat / fights own it); once it is gone, the wait holds again
+			-- on its own clock.
+			if not visit.waitEnemy then
+				visit.waitEnemy = true
+				WaitEndLine(bot, visit, now, safety, nearDist, held)
+			end
+			waitSecs = nil
+		else
+			visit.waitEnemy = nil
 		end
 	end
 	if waitEnd ~= nil then
@@ -518,7 +534,7 @@ function M.Observe(bot)
 	end
 	if waitSecs ~= nil then
 		visit.waitSecs, visit.waitHeld = waitSecs, held
-		WaitLine(bot, visit, now, waitSecs, nearDist, channeling, why)
+		WaitLine(bot, visit, now, waitSecs, nearDist, channeling, why, capture)
 		return hold
 	end
 	if why ~= nil then

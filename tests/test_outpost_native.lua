@@ -194,7 +194,7 @@ T.test("outpost trial wait: a skipped outpost 1000 away is rescued at once (no w
 	end)
 end)
 
-T.test("outpost trial wait: safety exits (HP under 50%, an enemy hero within 1200) end the wait", function()
+T.test("outpost trial wait: HP under 50% ends the wait, an enemy hero within 1200 pauses it", function()
 	withWaitingBot(nil, function(Native, bot)
 		Stub.time = 1500
 		Native.Observe(bot)
@@ -221,7 +221,18 @@ T.test("outpost trial wait: safety exits (HP under 50%, an enemy hero within 120
 				break
 			end
 		end
+		local enemy = nil
+		for _, hero in ipairs(Stub.heroes) do
+			if hero:GetTeam() ~= bot:GetTeam() then
+				enemy = hero
+				break
+			end
+		end
+		local enemyWas = enemy._loc
+		enemy._loc = Vector(3392 + 139 + 800, -449, 0)
 		Stub.time = 1505
+		Native.Observe(bot)
+		Stub.time = 1505.5
 		Native.Observe(bot)
 		local waitEnd = printedLine("native-wait-end")
 		T.ok(waitEnd ~= nil and string.find(waitEnd, "why=enemy", 1, true) ~= nil, "enemy: " .. tostring(waitEnd))
@@ -229,6 +240,17 @@ T.test("outpost trial wait: safety exits (HP under 50%, an enemy hero within 120
 			waitEnd ~= nil and string.find(waitEnd, "held=no-progress", 1, true) ~= nil,
 			"names the rescue it held: " .. tostring(waitEnd)
 		)
+		T.eq(countPrinted("native-wait-end"), 1, "once per approach")
+		-- The enemy leaves: the wait holds again on its own clock, then lets the rescue go after 8s at the outpost.
+		enemy._loc = enemyWas
+		for _, t in ipairs({ 1506, 1507, 1507.9 }) do
+			Stub.time = t
+			Native.Observe(bot)
+			T.eq(printedLine("rescue why="), nil, "held again at t=" .. t)
+		end
+		Stub.time = 1508.2
+		Native.Observe(bot)
+		T.ok(printedLine("rescue why=no-progress") ~= nil, "the held rescue after 8s")
 	end)
 end)
 

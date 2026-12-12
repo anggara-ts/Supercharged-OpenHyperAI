@@ -69,8 +69,8 @@ R.OUTPOST = {
 	-- ability_capture and channel it, as its watcher mode does with ability_lamp_use. Game 120: Valve's mode stood the
 	-- bots at 139-140 from the outpost, and the rescue cut every visit after 3.5s (no-progress) or at once (skip,
 	-- secs=0.0). A human's capture channel ran ~7s ([SHy-HUMAN] objective-end channelSecs=7.0, test/next 77ed2d5).
-	-- Safety exits end the wait at once: an enemy hero within WAIT_ENEMY, or HP under WAIT_HP. Judgement values; the
-	-- radius sits inside the 300 cast range, where Valve's mode stood.
+	-- Safety exits: HP under WAIT_HP ends the wait at once; an enemy hero within WAIT_ENEMY pauses it while the enemy
+	-- is near. Judgement values; the radius sits inside the 300 cast range, where Valve's mode stood.
 	WAIT_RADIUS = 200,
 	WAIT_SECS = 8,
 	WAIT_ENEMY = 1200,
