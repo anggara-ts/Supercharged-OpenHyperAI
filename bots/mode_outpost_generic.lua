@@ -2308,7 +2308,9 @@ heroSpecificDesire["npc_dota_hero_ringmaster"] = function()
 	-- toward the fountain).
 	local now = DotaTime()
 	local wantAt = bot._ringmasterHoldWantAt
-	if (wantAt ~= nil and now - wantAt < 0.6) or now < (bot._castHoldUntil or -1) then
+	-- Nil-safe: (bot._castHoldUntil or -1) is a hold in the pre-game, where DotaTime() is negative (#406).
+	local holdUntil = bot._castHoldUntil
+	if (wantAt ~= nil and now - wantAt < 0.6) or (holdUntil ~= nil and now < holdUntil) then
 		bot._outpostHoldUntil = now + 0.5
 		return BOT_DESIRE_OVERRIDE * 1.5
 	end
@@ -2329,7 +2331,10 @@ heroSpecificDesire["npc_dota_hero_bex"] = function()
 	-- (bot._castHoldUntil); this Think gives no order meanwhile.
 	local now = DotaTime()
 	local wantAt = bot._bexHoldWantAt
-	if (wantAt ~= nil and now - wantAt < 0.6) or now < (bot._castHoldUntil or -1) then
+	-- No hold without a cast: (bot._castHoldUntil or -1) held her through the whole pre-game, where DotaTime() is
+	-- negative (live game 2026-12-12: [SHy-STUCK] t=-49 bex mode=outpost/1.50).
+	local holdUntil = bot._castHoldUntil
+	if (wantAt ~= nil and now - wantAt < 0.6) or (holdUntil ~= nil and now < holdUntil) then
 		-- 0.5s past this read, as Ringmaster's: desires are read about 0.3s apart, and an idle Think walks off.
 		bot._outpostHoldUntil = now + 0.5
 		return BOT_DESIRE_OVERRIDE * 1.5

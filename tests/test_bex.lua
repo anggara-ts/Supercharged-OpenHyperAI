@@ -809,3 +809,17 @@ T.test("bex: Tendril from Beyond in a fight, with the [SHy-BEX] tendril line", f
 	T.eq(orders[1], "bex_tendril", "the Tendril goes out")
 	T.ok(printed("tendril why=group heroes=2 dist=%d+"), "the tendril line")
 end)
+
+-- 10. Live game 2026-12-12 -------------------------------------------------------------------------------------------
+
+T.test("bex: no outpost hold in the pre-game without a cast (live game: t=-49 bex mode=outpost/1.50)", function()
+	local bot = Stub.reset({ hero = BEX, slot = 4, time = -49 })
+	local ok, err = Stub.load("mode_outpost_generic")
+	if not ok then
+		error(tostring(err), 0)
+	end
+	T.ok(GetDesire() < BOT_DESIRE_OVERRIDE * 1.5, "no hold with no cast")
+	bot._castHoldUntil = -45
+	T.eq(GetDesire(), BOT_DESIRE_OVERRIDE * 1.5, "a running cast hold still holds")
+	T.ok(bot._outpostHoldUntil ~= nil, "and stops the outpost Think")
+end)
