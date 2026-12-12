@@ -253,14 +253,17 @@ end
 
 -- The Howling Mass (bex_howling_mass, ultimate): barrier shield_base 600 / 1200 / 1800, duration 12 / 13 / 14,
 -- damage_radius 250 at 100 / 140 / 180 per second, slow_resistance 100, free pathing. AbilityCastPoint 1.0: a long
--- wind-up, so it is a fight or a save, never a chase. o: heroesNear (enemy heroes within 600), alliesNear (allied
--- heroes within 1200, Bex not counted), hp (0..1), hurtByHero (a hero damaged her in the last 2 s), teamFight,
--- engaging, targetNear (the fight target within 400). Returns cast (bool), why ("save" / "teamfight" / "engage").
+-- wind-up. An engage and team-fight ultimate, never an escape (maintainer, 2026-12-13, live game ~61:00: "she also used
+-- ulti to run away previously, the ulti is not meant for that"; that game 7 of 18 casts were the old save cast at HP
+-- 0.10-0.46, and 3 of them died in the cast point). o: heroesNear (enemy heroes within 600), alliesNear (allied heroes
+-- within 1200, Bex not counted), hp (0..1), teamFight, engaging, targetNear (the fight target within 400). Returns cast
+-- (bool), why ("teamfight" / "engage" / "roll").
 --
 -- Roll (maintainer, 2026-12-12: "bex can cast ultimate outside team fight area and then roll towards group of enemies
 -- as much as possible, prioritizing enemy cores"): also from outside the fight, when an enemy group is within
--- MASS_REACH of Bex: two or more heroes, or a core while she is engaging. o.clusterHeroes / o.clusterCores: heroes and
--- cores at the best roll spot (BexRules.WeightedSpot), o.clusterDist: how far it is, o.retreating.
+-- MASS_REACH of Bex: two or more heroes, or a core while she is engaging; never at a spot with no enemy hero.
+-- o.clusterHeroes / o.clusterCores: heroes and cores at the best roll spot (BexRules.WeightedSpot), o.clusterDist: how
+-- far it is, o.retreating.
 -- MASS_REACH: game 126 rolled 943 and 2181 in 13.5s (howling-mass-end moved=); 1400 leaves most of the 12-14s
 -- (duration) for the fight itself.
 BexRules.MASS_REACH = 1400
@@ -284,54 +287,31 @@ function BexRules.RollGate(o)
 	return nil
 end
 
--- The save and team-fight casts need our heroes near too (game 128: 5 of 5 cast at HP 0.27-0.61 ended in her death):
--- a save with an ally of ours within 1200, a team fight at HP 50%+ with at least the enemy heroes near minus one.
--- Game 129 (Bex 4/15):
---   the save died in its 1.0s cast point 3 of 3 (2168 at 0.29 HP, 3091 at 0.03): it needs o.ttd (seconds to die at
---   the current loss) of SAVE_TTD or more, and may go earlier, under SAVE_EARLY_HP with two heroes on her;
+-- The team-fight cast needs our heroes near too (game 128: 5 of 5 cast at HP 0.27-0.61 ended in her death): HP 50%+
+-- with at least the enemy heroes near minus one. Game 129 (Bex 4/15):
 --   no team-fight, engage or roll cast in a hard retreat (o.hardRetreat; 2755: cast in the second the retreat fired);
 --   the engage cast takes the full gate around her (o.hereGate, BexRules.RollGate; 1779: after a blink, 5 enemies
 --   near, one ally, dead 7s later), and the team fight its "alone" answer;
 --   the roll gate counts every enemy hero around the spot (o.groupAround), not only the ones inside it (2838: rolled
 --   while the retreat read 5 enemies within 1200 to 2 allies).
-BexRules.SAVE_TTD = 1.3
-BexRules.SAVE_EARLY_HP = 0.55
 function BexRules.HowlingMass(o)
-	local allies = o.alliesNear or 0
-	local ttdOk = (o.ttd or math.huge) >= BexRules.SAVE_TTD
-	if (o.heroesNear or 0) >= 1 then
-		if
-			o.hurtByHero
-			and allies >= 1
-			and ttdOk
-			and (o.hp < 0.4 or o.hp < BexRules.SAVE_EARLY_HP and o.heroesNear >= 2)
-		then
-			return true, "save"
-		end
-		if o.hardRetreat then
-			return false, nil
-		end
-		if
-			o.teamFight
-			and o.heroesNear >= 2
-			and o.hp >= 0.5
-			and allies >= o.heroesNear - 1
-			and o.hereGate ~= "alone"
-		then
-			return true, "teamfight"
-		end
-		if o.engaging and o.targetNear and allies >= 1 and o.hp >= 0.5 and o.hereGate == nil then
-			return true, "engage"
-		end
-	end
 	if o.hardRetreat then
 		return false, nil
+	end
+	local allies = o.alliesNear or 0
+	local near = o.heroesNear or 0
+	if near >= 2 and o.teamFight and o.hp >= 0.5 and allies >= near - 1 and o.hereGate ~= "alone" then
+		return true, "teamfight"
+	end
+	if near >= 1 and o.engaging and o.targetNear and allies >= 1 and o.hp >= 0.5 and o.hereGate == nil then
+		return true, "engage"
 	end
 	local heroes, cores = o.clusterHeroes or 0, o.clusterCores or 0
 	if
 		not o.retreating
 		and o.hp >= 0.5
 		and (o.clusterDist or math.huge) <= BexRules.MASS_REACH
+		and heroes >= 1
 		and (heroes >= 2 or cores >= 1 and o.engaging)
 	then
 		-- The third return: why the roll was skipped (BexRules.RollGate), for the poke and its log.
@@ -347,6 +327,12 @@ function BexRules.HowlingMass(o)
 		return true, "roll"
 	end
 	return false, nil
+end
+
+-- The roll order goes out up to 0.4s after the decision (the cast hold): it still needs an enemy hero at the roll spot
+-- (o.heroes) within MASS_REACH (o.dist) then, or it is dropped.
+function BexRules.RollStillOn(o)
+	return (o.heroes or 0) >= 1 and (o.dist or math.huge) <= BexRules.MASS_REACH
 end
 
 -- Enemy weights for the roll: a core (pos 1-3) counts MASS_CORE_WEIGHT, a support 1 (maintainer: "prioritizing enemy
@@ -376,19 +362,97 @@ function BexRules.WeightedSpot(points, radius)
 	return bestX, bestY, bestScore, bestHeroes, bestCores
 end
 
--- Where the rolling Mass goes, each think. o: hp (0..1), hurt (a hero hit her lately), hasSpot (an enemy group to roll
--- at). Returns "fountain" (under 30% and hit: the barrier is gone, roll home), "cluster", or nil (nothing to steer at).
--- Game 129: she steered into the group at 0.62, 0.32 and 0.63 HP while hit, and at 0.15 not hit, and died each time.
--- Home under STEER_HOME_HP when hit, under 0.3 always, or when the gate at the steer spot says "alone" (o.gate).
+-- Where the rolling Mass goes (maintainer, 2026-12-13, live game ~61:00: "bex cast ulti and just back and forth outside
+-- the team fight area looks like [a coward] while the HP is relatively high"; t=3652-3666 the steer went shadow_demon,
+-- lina, lina, fountain, muerta, fountain, muerta, lina at HP 0.95-1.00: the best spot hopped between groups of equal
+-- weight, and the roll gate re-read at each new spot sent her home whenever it said "alone"). A target, once picked,
+-- is kept for the roll:
+--   home ("fountain") only on her own HP: under 0.3, or under STEER_HOME_HP while a hero hit her (o.hurt). Game 129: she
+--   steered into the group at 0.62, 0.32 and 0.63 HP while hit, and at 0.15 not hit, and died each time. Home stays
+--   home for the rest of this Mass (o.hurt runs out 1.5s after a hit: going back in hurt is how game 129 died);
+--   the first pick: the best group (most heroes, then a core under ROLL_CORE_HP, then the nearest) whose roll gate is
+--   not "alone". The gate is read only for this pick. When every group says "alone" nothing is picked (no steer, the
+--   modes move her) and the pick is tried again next think;
+--   a kept target that died or left vision (no longer in o.groups): the nearest group, gate or not; none in reach: no
+--   steer. Never home at high HP;
+--   otherwise the kept target, unless a clearly better group is within MASS_REACH: more heroes, or a low core where the
+--   kept group has none.
+-- s: the state of this Mass from the last think (nil before the first pick): { target, picked, since }. o: hp (0..1),
+-- hurt, now, groups: { { id, heroes, lowCore, dist, gate } } (one per enemy hero in reach: the enemy heroes within 300
+-- of him, a core among them under ROLL_CORE_HP, his distance, the roll gate there). Returns the new state (target: an
+-- id, "fountain" or nil) and why ("first" / "better" / "gone" / "home") when the target changed, else nil.
 BexRules.STEER_HOME_HP = 0.5
-function BexRules.MassSteer(o)
-	if o.hp < 0.3 or o.hp < BexRules.STEER_HOME_HP and o.hurt or o.gate == "alone" then
-		return "fountain"
+
+-- Her own HP rule for the way home in the Mass: under 0.3, or under STEER_HOME_HP while a hero hit her. o: hp, hurt.
+function BexRules.SteerHome(o)
+	return o.hp < 0.3 or o.hp < BexRules.STEER_HOME_HP and o.hurt == true
+end
+
+-- Is group a better than group b: more heroes, then a low core, then nearer.
+local function BetterGroup(a, b)
+	if a.heroes ~= b.heroes then
+		return a.heroes > b.heroes
 	end
-	if o.hasSpot then
-		return "cluster"
+	if (a.lowCore == true) ~= (b.lowCore == true) then
+		return a.lowCore == true
 	end
-	return nil
+	return (a.dist or math.huge) < (b.dist or math.huge)
+end
+
+function BexRules.MassSteer(s, o)
+	s = s or { picked = false }
+	local function changeTo(target, why)
+		if target == s.target then
+			return s, nil
+		end
+		return { target = target, picked = s.picked or target ~= nil, since = o.now }, why
+	end
+	if s.target == "fountain" then
+		return s, nil
+	end
+	if BexRules.SteerHome(o) then
+		return changeTo("fountain", "home")
+	end
+	local groups = o.groups or {}
+	if not s.picked then
+		local best = nil
+		for _, group in ipairs(groups) do
+			if group.gate ~= "alone" and (best == nil or BetterGroup(group, best)) then
+				best = group
+			end
+		end
+		return changeTo(best and best.id, "first")
+	end
+	local kept = nil
+	for _, group in ipairs(groups) do
+		if group.id == s.target then
+			kept = group
+		end
+	end
+	if kept == nil then
+		local nearest = nil
+		for _, group in ipairs(groups) do
+			if nearest == nil or (group.dist or math.huge) < (nearest.dist or math.huge) then
+				nearest = group
+			end
+		end
+		return changeTo(nearest and nearest.id, "gone")
+	end
+	local best = nil
+	for _, group in ipairs(groups) do
+		if
+			group ~= kept
+			and (group.dist or math.huge) <= BexRules.MASS_REACH
+			and (group.heroes > kept.heroes or group.lowCore == true and kept.lowCore ~= true)
+			and (best == nil or BetterGroup(group, best))
+		then
+			best = group
+		end
+	end
+	if best ~= nil then
+		return changeTo(best.id, "better")
+	end
+	return s, nil
 end
 
 -- Engorge (bex_engorge, only during The Howling Mass; client 7029 npc_dota_hero_bex.txt): NO_TARGET, AbilityCastPoint

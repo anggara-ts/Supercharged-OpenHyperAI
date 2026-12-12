@@ -150,7 +150,7 @@ function X.ConsiderEldritchGrasp(ability)
 	return best
 end
 
--- The Howling Mass: BexRules.HowlingMass (save, team fight, engage with an ally).
+-- The Howling Mass: BexRules.HowlingMass (team fight, engage with an ally; no escape cast, maintainer 2026-12-13).
 function X.ConsiderHowlingMass()
 	local alliesNear = 0
 	for _, ally in pairs(nearbyAllies) do
@@ -163,7 +163,6 @@ function X.ConsiderHowlingMass()
 			heroesNear = #HittableHeroesNear(bot:GetLocation(), 600),
 			alliesNear = alliesNear,
 			hp = hpRatio,
-			hurtByHero = bot:WasRecentlyDamagedByAnyHero(2.0),
 			teamFight = Fu.IsInTeamFight(bot, 1200),
 			engaging = Fu.IsGoingOnSomeone(bot),
 			targetNear = Hittable(botTarget) and Fu.IsInRange(bot, botTarget, 400),

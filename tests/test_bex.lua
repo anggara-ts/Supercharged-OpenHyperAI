@@ -116,11 +116,13 @@ end)
 T.test("bex rules: The Howling Mass", function()
 	local R = rules()
 	T.eq(R.HowlingMass({ heroesNear = 0, hp = 0.2, hurtByHero = true }), false, "no enemy hero near")
-	local cast, why = R.HowlingMass({ heroesNear = 1, hp = 0.3, hurtByHero = true, alliesNear = 1 })
-	T.eq(cast, true, "low and hit, an ally near: the barrier")
-	T.eq(why, "save", "why")
-	T.eq(R.HowlingMass({ heroesNear = 1, hp = 0.3, hurtByHero = true }), false, "no save alone (game 128: 5 of 5 died)")
-	cast, why = R.HowlingMass({ heroesNear = 2, hp = 0.8, teamFight = true, alliesNear = 1 })
+	T.eq(
+		R.HowlingMass({ heroesNear = 1, hp = 0.3, hurtByHero = true, alliesNear = 1 }),
+		false,
+		"low and hit: no escape cast (maintainer, 2026-12-13)"
+	)
+	local cast, why = R.HowlingMass({ heroesNear = 2, hp = 0.8, teamFight = true, alliesNear = 1 })
+	T.eq(cast, true, "two heroes in a team fight: cast")
 	T.eq(why, "teamfight", "two heroes in a team fight")
 	T.eq(R.HowlingMass({ heroesNear = 2, hp = 0.45, teamFight = true, alliesNear = 2 }), false, "team fight under 50%")
 	T.eq(
@@ -202,14 +204,150 @@ T.test("bex rules: The Howling Mass from outside the fight, rolled at the cores 
 	T.eq(score, 3, "core 2 + support 1")
 	T.eq(heroes, 2, "two heroes")
 	T.eq(cores, 1, "one core")
-	T.eq(R.MassSteer({ hp = 0.2, hurt = true, hasSpot = true }), "fountain", "low and hit: home")
-	T.eq(R.MassSteer({ hp = 0.45, hurt = true, hasSpot = true }), "fountain", "under half and hit: home (game 129)")
-	T.eq(R.MassSteer({ hp = 0.25, hasSpot = true }), "fountain", "under 0.3 even unhit (game 129: 0.15)")
-	T.eq(R.MassSteer({ hp = 0.9, hasSpot = true, gate = "alone" }), "fountain", "the group has more than our side")
-	T.eq(R.MassSteer({ hp = 0.9, hasSpot = true, gate = "healthy" }), "cluster", "healthy but our side is there")
-	T.eq(R.MassSteer({ hp = 0.6, hurt = true, hasSpot = true }), "cluster", "at the group")
-	T.eq(R.MassSteer({ hp = 0.6, hasSpot = false }), nil, "nothing to steer at")
 end)
+
+-- Live game 7132d75 (2026-12-13, ~61:00), maintainer: "bex cast ulti and just back and forth outside the team fight
+-- area looks like [a coward] while the HP is relatively high. she also used ulti to run away previously, the ulti is not
+-- meant for that".
+
+T.test("bex rules: the rolling Mass keeps one target at high HP (live game 7132d75, t=3652-3666)", function()
+	local R = rules()
+	-- The eight steer thinks of that roll: HP 0.95-1.00, the best spot hopping between shadow_demon, lina and muerta,
+	-- and the roll gate there reading ok, alone and healthy.
+	local thinks = {
+		{ t = 3652, hp = 0.99, gate = nil, first = "shadow_demon" },
+		{ t = 3654, hp = 0.97, gate = nil, first = "lina" },
+		{ t = 3656, hp = 0.96, gate = nil, first = "lina" },
+		{ t = 3658, hp = 1.00, gate = "alone", first = "lina" },
+		{ t = 3660, hp = 0.95, gate = nil, first = "muerta" },
+		{ t = 3662, hp = 0.98, gate = "alone", first = "muerta" },
+		{ t = 3664, hp = 1.00, gate = "healthy", first = "muerta" },
+		{ t = 3666, hp = 0.97, gate = nil, first = "lina" },
+	}
+	local state, whys = nil, {}
+	for i, think in ipairs(thinks) do
+		-- Two heroes in each group; the one the old steer picked is listed first and nearest.
+		local groups = {}
+		for _, name in ipairs({ "shadow_demon", "lina", "muerta" }) do
+			local dist = name == think.first and 900 or 1000 + #groups * 50
+			groups[#groups + 1] = { id = name, heroes = 2, lowCore = false, dist = dist, gate = think.gate }
+		end
+		local why
+		state, why = R.MassSteer(state, { hp = think.hp, hurt = i % 2 == 0, now = think.t, groups = groups })
+		whys[#whys + 1] = why
+		T.ok(state.target ~= "fountain", "never home at HP " .. think.hp .. " (t=" .. think.t .. ")")
+		T.eq(state.target, "shadow_demon", "kept at t=" .. think.t)
+	end
+	T.eq(#whys, 1, "one steer change for the whole roll")
+	T.eq(whys[1], "first", "the first pick")
+	T.eq(state.since, 3652, "kept since the first think")
+end)
+
+T.test("bex rules: the rolling Mass goes home only on her HP, switches only to a clearly better group", function()
+	local R = rules()
+	local function group(id, heroes, dist, extra)
+		local g = { id = id, heroes = heroes, dist = dist, lowCore = false }
+		for k, v in pairs(extra or {}) do
+			g[k] = v
+		end
+		return g
+	end
+	-- The first pick skips a group whose gate says alone, and picks nothing when every group does.
+	local state, why = R.MassSteer(nil, {
+		hp = 0.9,
+		now = 1,
+		groups = { group("a", 3, 800, { gate = "alone" }), group("b", 2, 1200) },
+	})
+	T.eq(state.target, "b", "the group our side can take")
+	T.eq(why, "first", "why=first")
+	state, why = R.MassSteer(nil, { hp = 0.9, now = 1, groups = { group("a", 3, 800, { gate = "alone" }) } })
+	T.eq(state.target, nil, "every group alone: no steer, not home")
+	T.eq(why, nil, "no change")
+	T.eq(state.picked, false, "the pick is tried again next think")
+	-- Kept: an equal group nearer does not take it; one more hero or a low core does.
+	state = R.MassSteer(nil, { hp = 0.9, now = 1, groups = { group("a", 2, 900), group("b", 2, 1000) } })
+	T.eq(state.target, "a", "first: the nearer of two equal groups")
+	state, why = R.MassSteer(state, { hp = 0.9, now = 2, groups = { group("a", 2, 1000), group("b", 2, 500) } })
+	T.eq(why, nil, "a nearer equal group: kept")
+	state, why = R.MassSteer(state, {
+		hp = 0.9,
+		now = 3,
+		groups = { group("a", 2, 900), group("b", 2, 1000, { lowCore = true }) },
+	})
+	T.eq(state.target, "b", "a low core")
+	T.eq(why, "better", "why=better")
+	state, why = R.MassSteer(state, { hp = 0.9, now = 4, groups = { group("b", 2, 900), group("c", 3, 1500) } })
+	T.eq(why, nil, "three heroes beyond MASS_REACH: kept")
+	state, why = R.MassSteer(state, { hp = 0.9, now = 5, groups = { group("b", 2, 900), group("c", 3, 1300) } })
+	T.eq(state.target, "c", "three heroes within reach")
+	T.eq(why, "better", "why=better")
+	-- Gone: the nearest group, whatever its gate; none: no steer, never home at high HP.
+	state, why = R.MassSteer(state, {
+		hp = 0.9,
+		now = 6,
+		groups = { group("d", 1, 700, { gate = "alone" }), group("e", 2, 1100) },
+	})
+	T.eq(state.target, "d", "the kept hero died: the nearest group")
+	T.eq(why, "gone", "why=gone")
+	state, why = R.MassSteer(state, { hp = 0.9, now = 7, groups = {} })
+	T.eq(state.target, nil, "nobody left in reach: no steer")
+	T.eq(why, "gone", "why=gone")
+	state, why = R.MassSteer(state, { hp = 0.9, now = 8, groups = { group("e", 2, 1100) } })
+	T.eq(state.target, "e", "a group back in reach")
+	T.eq(why, "gone", "picked without the gate")
+	-- Home: under 0.3, or under STEER_HOME_HP while hit; then home stays home when the hit runs out.
+	T.eq(
+		R.MassSteer(state, { hp = 0.6, hurt = true, now = 9, groups = { group("e", 2, 1100) } }).target,
+		"e",
+		"0.6 hit"
+	)
+	state, why = R.MassSteer(state, { hp = 0.45, hurt = true, now = 9, groups = { group("e", 2, 1100) } })
+	T.eq(state.target, "fountain", "under half and hit: home")
+	T.eq(why, "home", "why=home")
+	state, why = R.MassSteer(state, { hp = 0.45, hurt = false, now = 10, groups = { group("e", 2, 1100) } })
+	T.eq(state.target, "fountain", "the hit ran out: still home")
+	T.eq(why, nil, "no change")
+	T.eq(R.MassSteer(nil, { hp = 0.25, now = 1, groups = { group("e", 2, 1100) } }).target, "fountain", "under 0.3")
+	T.eq(R.SteerHome({ hp = 0.45 }), false, "under half, not hit: not home")
+end)
+
+T.test(
+	"bex rules: no Howling Mass to run away, no roll at a spot with no enemy hero (maintainer, 2026-12-13)",
+	function()
+		local R = rules()
+		-- The save casts of that game: HP 0.10-0.46, a hero on her, allies near.
+		for _, hp in ipairs({ 0.10, 0.26, 0.28, 0.34, 0.35, 0.39, 0.46 }) do
+			T.eq(
+				R.HowlingMass({ heroesNear = 1, hp = hp, hurtByHero = true, alliesNear = 3, ttd = 3.2 }),
+				false,
+				"no save cast at HP " .. hp
+			)
+		end
+		T.eq(
+			R.HowlingMass({ heroesNear = 2, hp = 0.26, hurtByHero = true, alliesNear = 1, teamFight = true }),
+			false,
+			"a team fight at 0.26 HP is no cast either"
+		)
+		-- A roll needs an enemy hero at the spot.
+		T.eq(
+			R.HowlingMass({
+				heroesNear = 0,
+				hp = 0.99,
+				engaging = true,
+				clusterHeroes = 0,
+				clusterCores = 1,
+				clusterDist = 1249,
+				alliesAtGroup = 3,
+				groupHp = 0.4,
+			}),
+			false,
+			"heroes=0 at the roll spot: no roll"
+		)
+		T.eq(R.RollStillOn({ heroes = 0, dist = 1249 }), false, "the spot emptied in the hold: dropped")
+		T.eq(R.RollStillOn({ heroes = 2, dist = 1600 }), false, "the group moved out of reach: dropped")
+		T.eq(R.RollStillOn({ heroes = 2, dist = 1249 }), true, "still there: the roll goes out")
+	end
+)
 
 T.test("bex rules: Engorge only to finish, save or throw them under our tower (maintainer, 2026-12-12)", function()
 	local R = rules()
@@ -710,23 +848,68 @@ T.test(
 			return mode
 		end
 		Stub.time = 0
-		X.Request("mass", nil, "save")
+		X.Request("mass", nil, "teamfight")
 		T.eq(#orders, 0, "attack mode active: the order waits for the hold")
 		mode = BOT_MODE_OUTPOST or 26
 		Stub.time = 0.2
 		X.SkillsComplement()
 		T.eq(orders[1], "bex_howling_mass", "the hold is on: the Mass goes out")
-		T.ok(printed("howling%-mass why=save heroes=%d+ hp=%S+ held=true waited=0%.20"), "the cast line")
+		T.ok(printed("howling%-mass why=teamfight heroes=%d+ hp=%S+ held=true waited=0%.20"), "the cast line")
 		T.ok(bot._castHoldUntil ~= nil, "the cast point is held")
 		Stub.time = 1.8
 		X.SkillsComplement()
 		T.ok(
-			printed("howling%-mass%-missed why=save castHp=%S+ secs=1%.6 disabled=false"),
+			printed("howling%-mass%-missed why=teamfight castHp=%S+ secs=1%.6 disabled=false"),
 			"missed, with the HP at the order"
 		)
 		T.eq(bot._castHoldUntil, nil, "hold released")
 	end
 )
+
+T.test("bex: a roll whose spot emptied during the hold is dropped, not cast (live game 7132d75)", function()
+	local X = loadBex()
+	local bot, orders = ready({ "bex_howling_mass" })
+	bot.GetActiveMode = function()
+		return BOT_MODE_OUTPOST or 26
+	end
+	Stub.time = 0
+	X.Request("mass", nil, "roll")
+	T.eq(#orders, 0, "no enemy hero in reach: no Mass")
+	T.ok(printed("hold%-drop cause=no%-group kind=mass why=roll heroes=0"), "the drop line")
+	T.eq(bot._bexMass, nil, "no Mass tracked")
+end)
+
+T.test("bex: in The Howling Mass the items are probed once, and the first item used is logged", function()
+	local X = loadBex()
+	local bot = ready({})
+	bot.HasModifier = function(_, name)
+		return name == "modifier_bex_howling_mass"
+	end
+	local bkbCd = 0
+	local bkb = Stub.newAbility("item_black_king_bar", bot)
+	bkb.IsFullyCastable = function()
+		return bkbCd <= 0
+	end
+	bkb.GetCooldownTimeRemaining = function()
+		return bkbCd
+	end
+	local boots = Stub.newAbility("item_arcane_boots", bot)
+	boots.GetCooldownTimeRemaining = function()
+		return 20
+	end
+	bot._items[0], bot._items[1] = bkb, boots
+	bot._bexMass = { start = 9, loc = bot._loc, why = "teamfight", castHp = 1 }
+	Stub.time = 10
+	X.SkillsComplement()
+	T.eq(printed("mass%-items"), nil, "not before 1s in the Mass")
+	Stub.time = 11.1
+	X.SkillsComplement()
+	T.ok(printed("mass%-items black_king_bar=castable,arcane_boots=cd muted=false why=teamfight"), "the probe line")
+	bkbCd = 75
+	Stub.time = 11.5
+	X.SkillsComplement()
+	T.ok(printed("mass%-item%-used item=black_king_bar secs=1%.5"), "the first item used in the Mass")
+end)
 
 T.test("bex: one spell order at a time (game 126: Shriek, Grasp and Mass in one second)", function()
 	local X = loadBex()
@@ -1046,8 +1229,6 @@ T.test("bex rules: roll only with our side at the group and the enemies hurt (li
 	T.eq(R.HowlingMass(with({ alliesAtGroup = 2, groupHp = 0.8, coreLow = true })), true, "a core under half: roll")
 	T.eq(R.RollGate({ heroes = 2, alliesAtGroup = 0, groupHp = 0.9 }), "alone", "never alone into 2 healthy heroes")
 	T.eq(R.RollGate({ heroes = 2, alliesAtGroup = 1, groupHp = 0.59 }), nil, "one ally, two hurt heroes")
-	-- The save does not care about the gate.
-	T.eq(select(2, R.HowlingMass({ heroesNear = 2, hp = 0.3, hurtByHero = true, alliesNear = 1 })), "save", "the save")
 end)
 
 T.test("bex: a healthy enemy group out of a fight gets a root and a skip line, not a roll", function()
@@ -1355,53 +1536,35 @@ end)
 
 -- 13. Game 129 (Bex 4/15) -------------------------------------------------------------------------------------------
 
-T.test(
-	"bex rules: game 129 - the save needs time to finish its cast, no cast in a hard retreat, gates everywhere",
-	function()
-		local R = rules()
-		T.eq(
-			R.HowlingMass({ heroesNear = 1, hp = 0.29, hurtByHero = true, alliesNear = 1, ttd = 1.22 }),
-			false,
-			"1.22s to die"
-		)
-		T.eq(
-			select(2, R.HowlingMass({ heroesNear = 1, hp = 0.3, hurtByHero = true, alliesNear = 1, ttd = 3 })),
-			"save",
-			"3s"
-		)
-		T.eq(
-			select(2, R.HowlingMass({ heroesNear = 2, hp = 0.5, hurtByHero = true, alliesNear = 1, ttd = 4 })),
-			"save",
-			"earlier, at half HP with two heroes on her"
-		)
-		T.eq(
-			R.HowlingMass({ heroesNear = 2, hp = 0.8, teamFight = true, alliesNear = 2, hardRetreat = true }),
-			false,
-			"retreat"
-		)
-		T.eq(
-			R.HowlingMass({ heroesNear = 2, hp = 0.8, teamFight = true, alliesNear = 2, hereGate = "alone" }),
-			false,
-			"alone"
-		)
-		local engage = { heroesNear = 1, hp = 0.9, engaging = true, targetNear = true, alliesNear = 1 }
-		T.eq(select(2, R.HowlingMass(engage)), "engage", "engage, gate open")
-		engage.hereGate = "alone"
-		T.eq(R.HowlingMass(engage), false, "engage into 5 with one ally (1779)")
-		engage.hereGate, engage.hardRetreat = nil, true
-		T.eq(R.HowlingMass(engage), false, "engage in a hard retreat (2755)")
-		local _, _, skip = R.HowlingMass({
-			heroesNear = 0,
-			hp = 0.92,
-			clusterHeroes = 2,
-			clusterDist = 1000,
-			groupAround = 5,
-			alliesAtGroup = 2,
-			groupHp = 0.4,
-		})
-		T.eq(skip, "alone", "2 in the spot, 5 around, 2 allies: no roll (2838)")
-	end
-)
+T.test("bex rules: game 129 - no cast in a hard retreat, gates everywhere", function()
+	local R = rules()
+	T.eq(
+		R.HowlingMass({ heroesNear = 2, hp = 0.8, teamFight = true, alliesNear = 2, hardRetreat = true }),
+		false,
+		"retreat"
+	)
+	T.eq(
+		R.HowlingMass({ heroesNear = 2, hp = 0.8, teamFight = true, alliesNear = 2, hereGate = "alone" }),
+		false,
+		"alone"
+	)
+	local engage = { heroesNear = 1, hp = 0.9, engaging = true, targetNear = true, alliesNear = 1 }
+	T.eq(select(2, R.HowlingMass(engage)), "engage", "engage, gate open")
+	engage.hereGate = "alone"
+	T.eq(R.HowlingMass(engage), false, "engage into 5 with one ally (1779)")
+	engage.hereGate, engage.hardRetreat = nil, true
+	T.eq(R.HowlingMass(engage), false, "engage in a hard retreat (2755)")
+	local _, _, skip = R.HowlingMass({
+		heroesNear = 0,
+		hp = 0.92,
+		clusterHeroes = 2,
+		clusterDist = 1000,
+		groupAround = 5,
+		alliesAtGroup = 2,
+		groupHp = 0.4,
+	})
+	T.eq(skip, "alone", "2 in the spot, 5 around, 2 allies: no roll (2838)")
+end)
 
 T.test("bex: a refused Horrors in the Mass is tried once more after 1s", function()
 	local X = loadBex()

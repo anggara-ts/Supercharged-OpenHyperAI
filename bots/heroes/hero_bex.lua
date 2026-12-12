@@ -233,7 +233,7 @@ function X.SkillsComplement()
 		X.MassTick()
 		return
 	end
-	bot._bexMassCasts, bot._bexEngorge = nil, nil
+	bot._bexMassCasts, bot._bexEngorge, bot._bexSteer = nil, nil, nil
 	if Fu.CanNotUseAbility(bot) or bot:IsInvisible() or X.OrderLocked() then
 		return
 	end
@@ -716,32 +716,6 @@ function X.AlliesNear(range)
 	return count
 end
 
--- Seconds to die at her HP loss over the last 1-2s (math.huge when she is not losing HP). Sampled every 0.25s.
-function X.SecondsToDie()
-	local now = DotaTime()
-	local samples = bot._bexHpSamples
-	if samples == nil then
-		samples = {}
-		bot._bexHpSamples = samples
-	end
-	local last = samples[#samples]
-	if last == nil or now - last.at >= 0.25 then
-		samples[#samples + 1] = { at = now, hp = bot:GetHealth() }
-		while #samples > 1 and now - samples[1].at > 2.0 do
-			table.remove(samples, 1)
-		end
-	end
-	local first = samples[1]
-	if first == nil or now - first.at < 0.5 then
-		return math.huge
-	end
-	local rate = (first.hp - bot:GetHealth()) / (now - first.at)
-	if rate <= 0 then
-		return math.huge
-	end
-	return bot:GetHealth() / rate
-end
-
 -- Poke instead of rolling: an enemy group (two heroes or more) within reach that the roll gate turns down, and she
 -- is not running. One hero is the lane harass or the fight rules.
 function X.Poking()
@@ -950,20 +924,42 @@ function X.FireMass(pending, held, waited)
 	local now = DotaTime()
 	local ctx = bot._bexMassCtx or {}
 	bot._bexMassCtx = nil
+	local near = #HittableHeroesNear(bot:GetLocation(), 600)
+	-- heroes=: for a roll the enemy heroes at the roll spot, read again now (BexRules.RollStillOn; live game 7132d75,
+	-- t=3651: why=roll heroes=0 printed the heroes within 600 of her, which a roll from 1249 away never has); for a
+	-- team-fight or engage cast the heroes within 600 (near=).
+	local heroes = near
+	if pending.why == "roll" then
+		local group = X.UpdateGroup()
+		if not BexRules.RollStillOn({ heroes = group.heroes, dist = group.dist }) then
+			bot._bexHoldWantAt = nil
+			X.Log(
+				"hold-drop",
+				5,
+				"hold-drop cause=no-group kind=mass why=roll heroes=%d dist=%.0f waited=%.2f",
+				group.heroes,
+				math.min(group.dist, 99999),
+				waited
+			)
+			return
+		end
+		heroes = group.heroes
+	end
 	X.Log(
 		"mass",
 		1,
-		"howling-mass why=%s heroes=%d hp=%.2f held=%s waited=%.2f allies=%d around=%d gate=%s ttd=%.1f",
+		"howling-mass why=%s heroes=%d hp=%.2f held=%s waited=%.2f allies=%d around=%d gate=%s near=%d",
 		pending.why,
-		#HittableHeroesNear(bot:GetLocation(), 600),
+		heroes,
 		Fu.GetHP(bot),
 		tostring(held),
 		waited,
 		ctx.allies or -1,
 		ctx.around or -1,
 		tostring(ctx.gate or "-"),
-		math.min(ctx.ttd or 99, 99)
+		near
 	)
+	bot._bexSteer = nil
 	local okDeaths, deaths = pcall(GetHeroDeaths, bot:GetPlayerID())
 	bot._bexMass = {
 		start = now,
@@ -1262,17 +1258,14 @@ function X.ConsiderHowlingMass()
 	-- The best group to roll at within reach (cores weigh more), for the cast from outside the fight (X.UpdateGroup).
 	local group = bot._bexGroup or X.UpdateGroup()
 	local here = X.GateAt(bot:GetLocation(), heroesNear)
-	local ttd = X.SecondsToDie()
 	local hardRetreat = DotaTime() < (bot._hardRetreatUntil or -1)
 	local cast, why, skip = BexRules.HowlingMass({
-		ttd = ttd,
 		hardRetreat = hardRetreat,
 		hereGate = here.gate,
 		groupAround = group.around,
 		heroesNear = heroesNear,
 		alliesNear = alliesNear,
 		hp = hpRatio,
-		hurtByHero = bot:WasRecentlyDamagedByAnyHero(2.0),
 		teamFight = context.isTeamFight,
 		engaging = context.isEngaging,
 		targetNear = Hittable(botTarget) and Fu.IsInRange(bot, botTarget, 400),
@@ -1290,7 +1283,6 @@ function X.ConsiderHowlingMass()
 			allies = roll and group.allies or here.allies,
 			around = roll and math.max(group.heroes, group.around) or here.around,
 			gate = (roll and group.gate or here.gate) or "ok",
-			ttd = ttd,
 		}
 		return BOT_ACTION_DESIRE_HIGH, why
 	end
@@ -1398,62 +1390,95 @@ function X.MassTick()
 			return
 		end
 	end
-	-- The steer looks at the same reach as the cast (game 129, 1916: cast, then steered at 3 heroes 2066 away), and
-	-- re-runs the gate at its spot every think (allies within 1200 of it against the enemy heroes around it).
-	local points = X.EnemyPoints(BexRules.MASS_REACH + 300)
-	local x, y, _, heroes, cores = BexRules.WeightedSpot(points, 300)
-	-- Not while she has heroes swallowed: they are inside her (and invisible to the API, game 128).
-	local steerGate = nil
-	if x ~= nil and not swallowing then
-		steerGate = X.GateAt(Vector(x, y, bot:GetLocation().z), heroes).gate
-	end
-	local goal = BexRules.MassSteer({
-		hp = Fu.GetHP(bot),
-		hurt = bot:WasRecentlyDamagedByAnyHero(1.5),
-		hasSpot = x ~= nil or (swallowing and bot._bexEngorge.goal ~= nil),
-		gate = steerGate,
-	})
-	if goal == nil then
-		return
-	end
-	-- While they are swallowed she rolls to the tower or our heroes: the ejection cone goes the way the Mass moves.
-	local target
-	if goal == "fountain" then
-		target = Fu.GetTeamFountain()
-	elseif swallowing and bot._bexEngorge.goal ~= nil then
-		target = bot._bexEngorge.goal
+	-- The steer (BexRules.MassSteer): one target for the roll, kept until it dies or leaves vision, a clearly better
+	-- group shows up, or her HP sends her home. The groups look at the same reach as the cast (game 129, 1916: cast,
+	-- then steered at 3 heroes 2066 away).
+	local hp, hurt = Fu.GetHP(bot), bot:WasRecentlyDamagedByAnyHero(1.5)
+	local state = bot._bexSteer
+	local why, groups = nil, nil
+	if swallowing then
+		-- Heroes swallowed are inside her (and invisible to the API, game 128): the kept target is frozen, and she rolls
+		-- to the tower or our heroes (the ejection cone goes the way the Mass moves), or home on her HP.
+		if (state == nil or state.target ~= "fountain") and BexRules.SteerHome({ hp = hp, hurt = hurt }) then
+			state, why = { target = "fountain", picked = true, since = now }, "home"
+		end
 	else
-		target = Vector(x, y, bot:GetLocation().z)
+		groups = X.SteerGroups(state == nil or not state.picked)
+		state, why = BexRules.MassSteer(state, { hp = hp, hurt = hurt, now = now, groups = groups })
+	end
+	local old = bot._bexSteer
+	bot._bexSteer = state
+	local group = nil
+	local target
+	if state ~= nil and state.target == "fountain" then
+		target = Fu.GetTeamFountain()
+	elseif swallowing then
+		target = bot._bexEngorge.goal
+	elseif state ~= nil and state.target ~= nil then
+		for _, candidate in ipairs(groups) do
+			if candidate.id == state.target then
+				group = candidate
+			end
+		end
+		if group ~= nil then
+			target = Vector(group.x, group.y, bot:GetLocation().z)
+		end
+	end
+	if why ~= nil then
+		X.Log(
+			"mass-steer",
+			0,
+			"howling-mass-steer target=%s cores=%d heroes=%d dist=%.0f hp=%.2f gate=%s kept=%.1f why=%s hurt=%s",
+			state.target == "fountain" and "fountain" or (group ~= nil and Short(group.id) or "none"),
+			group ~= nil and group.cores or 0,
+			group ~= nil and group.heroes or 0,
+			target ~= nil and GetUnitToLocationDistance(bot, target) or -1,
+			hp,
+			tostring(group ~= nil and group.gate or "-"),
+			old ~= nil and old.since ~= nil and now - old.since or 0,
+			why,
+			tostring(hurt)
+		)
+	end
+	if target == nil then
+		return
 	end
 	bot._castHoldUntil, bot._bexHoldWantAt = now + 0.6, now
 	if now >= (bot._bexSteerAt or -1) then
 		bot._bexSteerAt = now + 0.25
 		bot:Action_MoveToLocation(target)
 	end
-	local name = "fountain"
-	if swallowing and target == bot._bexEngorge.goal then
-		name = "engorge-" .. bot._bexEngorge.dir
-	elseif goal == "cluster" then
-		local nearest, nearestDist = nil, math.huge
-		for _, point in ipairs(points) do
-			local dx, dy = point.x - x, point.y - y
-			if dx * dx + dy * dy < nearestDist then
-				nearest, nearestDist = point.unit, dx * dx + dy * dy
+end
+
+-- The steer groups for BexRules.MassSteer: one per hittable enemy hero within MASS_REACH + 300, with the enemy heroes
+-- within 300 of him (their middle is where she rolls), the cores among them, whether one is under ROLL_CORE_HP, his
+-- distance, and, only for the first pick (withGate), the roll gate there (X.GateAt).
+function X.SteerGroups(withGate)
+	local points = X.EnemyPoints(BexRules.MASS_REACH + 300)
+	local groups = {}
+	for _, point in ipairs(points) do
+		local group = { id = point.unit, heroes = 0, cores = 0, lowCore = false, x = 0, y = 0 }
+		for _, other in ipairs(points) do
+			local dx, dy = other.x - point.x, other.y - point.y
+			if dx * dx + dy * dy <= 300 * 300 then
+				group.heroes = group.heroes + 1
+				group.x, group.y = group.x + other.x, group.y + other.y
+				if other.core then
+					group.cores = group.cores + 1
+					if Fu.GetHP(other.unit) < BexRules.ROLL_CORE_HP then
+						group.lowCore = true
+					end
+				end
 			end
 		end
-		name = Short(nearest)
+		group.x, group.y = group.x / group.heroes, group.y / group.heroes
+		group.dist = GetUnitToUnitDistance(bot, point.unit)
+		if withGate then
+			group.gate = X.GateAt(Vector(group.x, group.y, bot:GetLocation().z), group.heroes).gate
+		end
+		groups[#groups + 1] = group
 	end
-	X.Log(
-		"mass-steer",
-		2,
-		"howling-mass-steer target=%s cores=%d heroes=%d dist=%.0f hp=%.2f gate=%s",
-		name,
-		goal == "cluster" and cores or 0,
-		goal == "cluster" and heroes or 0,
-		GetUnitToLocationDistance(bot, target),
-		Fu.GetHP(bot),
-		tostring(steerGate or "ok")
-	)
+	return groups
 end
 
 -- Cosmic Horrors and Eldritch Grasp while she rolls (maintainer, 2026-12-12, live game: "bex can cast another skills
@@ -2231,12 +2256,13 @@ function X.TrackMass()
 	local now = DotaTime()
 	if bot:HasModifier(MASS_MODIFIER) then
 		if not state.up then
-			state.up = true
+			state.up, state.upAt = true, now
 			if bot._bexShriek == nil then
 				X.ReleaseHold()
 			end
 		end
 		state.aliveAt, state.lastLoc, state.lastHp = now, bot:GetLocation(), Fu.GetHP(bot)
+		pcall(X.MassItemsProbe, state, now)
 		return
 	end
 	-- She died in the Mass: no think of hers runs while she is dead, so this prints at the respawn, stamped with the
@@ -2306,6 +2332,58 @@ function X.TrackMass()
 		Fu.GetHP(bot),
 		X.MassCastList()
 	)
+end
+
+-- Items in The Howling Mass (diagnostic; the maintainer asked 2026-12-13: "do bex use items and skills when in ulti
+-- form?"). The tooltip says her abilities can be cast in the Mass; nothing in the game files says whether items can.
+-- Once per Mass, 1s after the modifier shows: mass-items <item>=castable|cd|no for the active items in slots 0-5 and
+-- the neutral slot (16), and muted=. Then the first item whose cooldown starts inside the Mass (a real use, from any
+-- item rule) prints mass-item-used item= once.
+local MASS_ITEM_SLOTS = { 0, 1, 2, 3, 4, 5, 16 }
+function X.MassItemsProbe(state, now)
+	local cds = {}
+	local list = {}
+	for _, slot in ipairs(MASS_ITEM_SLOTS) do
+		local item = bot:GetItemInSlot(slot)
+		if item ~= nil and not item:IsNull() and not item:IsPassive() then
+			local name = string.gsub(item:GetName(), "^item_", "")
+			local cd = item:GetCooldownTimeRemaining()
+			cds[name] = cd
+			local status = "no"
+			if item:IsFullyCastable() then
+				status = "castable"
+			elseif cd > 0 then
+				status = "cd"
+			end
+			list[#list + 1] = name .. "=" .. status
+		end
+	end
+	if state.itemCds ~= nil and not state.itemUsed then
+		for name, cd in pairs(cds) do
+			local before = state.itemCds[name]
+			if before ~= nil and before <= 0 and cd > 0 then
+				state.itemUsed = true
+				X.Log("mass-item-used", 0, "mass-item-used item=%s secs=%.1f", name, now - (state.upAt or now))
+				break
+			end
+		end
+	end
+	state.itemCds = cds
+	if not state.itemsLogged and now - (state.upAt or now) >= 1.0 then
+		state.itemsLogged = true
+		local muted = "unknown"
+		if bot.IsMuted ~= nil then
+			muted = tostring(bot:IsMuted())
+		end
+		X.Log(
+			"mass-items",
+			0,
+			"mass-items %s muted=%s why=%s",
+			#list > 0 and table.concat(list, ",") or "-",
+			muted,
+			tostring(state.why)
+		)
+	end
 end
 
 -- The item think's blink-initiate (ability_item_usage_generic.lua) asks this first (game 129: it blinked Bex in with
