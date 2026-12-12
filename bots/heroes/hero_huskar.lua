@@ -127,7 +127,15 @@ local pikeSpearDesire, pikeSpearTarget
 local aetherRange = 0
 local bonusCastRange = 0
 local botLevel, hpRatio, nearbyEnemies, nearbyAllies
+-- #410: stay or leave on absolute HP (bots/lib/systems/huskar_rules.lua). The retreat mode asks the same read, so a
+-- Life Break or an Inner Fire and the stay / leave decision no longer disagree about his HP.
+local HuskarFight = require(GetScriptDirectory() .. "/lib/systems/huskar_fight")
+local innerFireCost = 0
 function X.SkillsComplement()
+	-- #410 (maintainer, 2026-12-12: "make huskar's last will is to fight to death instead of running"): in a stand
+	-- he hits the hero he kills fastest in reach, and in a trade he hits the enemy creeps back when no creep of ours
+	-- is near. Before the ability guard below: the order is an attack. [SHy-HUSKAR] hit-back.
+	HuskarFight.HitBack(bot)
 	if Fu.CanNotUseAbility(bot) or bot:IsInvisible() then
 		return
 	end
@@ -151,8 +159,10 @@ function X.SkillsComplement()
 		bot:SetTarget(pikeSpearTarget)
 		return
 	end
-	innerFireDesire = X.ConsiderQ()
+	local innerFireReason
+	innerFireDesire, innerFireReason = X.ConsiderQ()
 	if innerFireDesire > 0 then
+		HuskarFight.LogInnerFire(bot, innerFireCost, innerFireReason)
 		Fu.SetQueuePtToINT(bot, true)
 		bot:ActionQueue_UseAbility(innerFireAbility)
 		return
@@ -203,6 +213,17 @@ function X.ConsiderQ()
 	local damage = innerFireAbility:GetSpecialValueInt("damage")
 	local radius = innerFireAbility:GetSpecialValueInt("radius")
 	local damageType = DAMAGE_TYPE_MAGICAL
+	-- #410: Inner Fire costs HP, not mana (datafeed hero_id=59: health_cost 75 / 100 / 125 / 150, mana cost 0). It is
+	-- cast only when his HP after the cost stays above the fight read's floor (maintainer, 2026-12-12: "make mana
+	-- always full but we must gate low HP rule"); in a stand it goes on a hero that is hitting him (the disarm).
+	innerFireCost = innerFireAbility:GetSpecialValueInt("health_cost") or 0
+	local canPay, standCast = HuskarFight.InnerFireGate(bot, innerFireCost, radius)
+	if not canPay then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	if standCast then
+		return BOT_ACTION_DESIRE_HIGH, "stand"
+	end
 	local enemyHeroes = Fu.GetNearbyHeroes(bot, radius - 32, true, BOT_MODE_NONE)
 	local enemyCount = 0
 	for _, enemyHero in pairs(enemyHeroes) do
@@ -247,7 +268,9 @@ function X.ConsiderQ()
 			return BOT_ACTION_DESIRE_HIGH, "Q对线补刀:" .. killableCount
 		end
 	end
-	if Fu.IsFarming(bot) and botLevel >= 8 and Fu.IsAllowedToSpam(bot, manaCost) then
+	-- #410: the creep casts below asked the mana spam rule, which never passed for a hero without a mana pool
+	-- (0 / 0); they ask for the HP share left after the cost instead (HuskarRules.SpamGate).
+	if Fu.IsFarming(bot) and botLevel >= 8 and HuskarFight.CanSpam(bot, innerFireCost) then
 		local neutralCreeps = bot:GetNearbyNeutralCreeps(radius)
 		local firstNeutral = neutralCreeps[1]
 		if
@@ -263,7 +286,7 @@ function X.ConsiderQ()
 		and #nearbyAllies <= 2
 		and abilityLevel >= 3
 		and botLevel >= 8
-		and Fu.IsAllowedToSpam(bot, manaCost)
+		and HuskarFight.CanSpam(bot, innerFireCost)
 		and (Fu.IsPushing(bot) or Fu.IsDefending(bot) or Fu.IsFarming(bot))
 	then
 		local laneCreeps = bot:GetNearbyLaneCreeps(radius, true)
@@ -482,9 +505,12 @@ function X.ConsiderR()
 			-- Life Break pierces spell immunity (game files: SPELL_IMMUNITY_ENEMIES_YES and
 			-- FLAG_MAGIC_IMMUNE_ENEMIES); it was held whenever the target popped BKB.
 			and Fu.CanCastOnMagicImmune(botTarget)
-			and (
-				Fu.IsInRange(bot, botTarget, castRange + 88) or Fu.IsInRange(bot, botTarget, bot:GetAttackRange() + 99)
-			)
+			and (Fu.IsInRange(bot, botTarget, castRange + 88) or Fu.IsInRange(bot, botTarget, bot:GetAttackRange() + 99))
+			-- #410: Life Break costs 32 / 38 / 44% of his current HP (datafeed hero_id=59). It had no fight read:
+			-- from full HP it left him on or under the 60% line of the hard retreat, which then sent him out of the
+			-- fight he had just jumped into. Now it goes only when his HP after the cost stays above the floor he
+			-- will have at the target, or when it kills ([SHy-HUSKAR] life-break cast|skip).
+			and HuskarFight.LifeBreakGate(bot, botTarget, lifeBreakAbility)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget, "R进攻" .. Fu.Chat.GetNormName(botTarget)
 		end

@@ -430,7 +430,8 @@ function MapObjectives.LotusNeedy(hero)
 		return false
 	end
 	local hp = hero:GetHealth() / math.max(1, hero:GetMaxHealth())
-	local mp = hero:GetMana() / math.max(1, hero:GetMaxMana())
+	-- #410: a hero without a mana pool (Huskar: GetMaxMana() is 0) read as 0 mana, so it always "needed" the lotus.
+	local mp = hero:GetMaxMana() > 0 and hero:GetMana() / hero:GetMaxMana() or 1
 	return hp < 0.5 or mp < 0.35
 end
 function MapObjectives.LotusScore(hero, loc)
@@ -458,7 +459,7 @@ function MapObjectives.LotusScore(hero, loc)
 		score = score - 400
 	end
 	local hp = hero:GetHealth() / math.max(1, hero:GetMaxHealth())
-	local mp = hero:GetMana() / math.max(1, hero:GetMaxMana())
+	local mp = hero:GetMaxMana() > 0 and hero:GetMana() / hero:GetMaxMana() or 1
 	if MapObjectives.LotusNeedy(hero) then
 		-- Needs it now (a lotus restores HP and mana): ahead of a support's +1200.
 		score = score + 1500

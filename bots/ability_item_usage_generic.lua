@@ -2383,7 +2383,7 @@ Usage.ConsiderItemDesire["item_arcane_boots"] = function(item)
 			return BOT_ACTION_DESIRE_HIGH, allyHeroes[2], castType, castReason
 		end
 	end
-	if bot:GetMana() / bot:GetMaxMana() < 0.65 then
+	if Fu.GetMP(bot) < 0.65 then
 		castReason = "自己补蓝"
 		return BOT_ACTION_DESIRE_HIGH, bot, castType, castReason
 	end
@@ -3136,7 +3136,7 @@ Usage.ConsiderItemDesire["item_cheese"] = function(item)
 	local missingHealth = bot:GetMaxHealth() - bot:GetHealth()
 	local hpRatio = bot:GetHealth() / bot:GetMaxHealth()
 	local missingMana = bot:GetMaxMana() - bot:GetMana()
-	local mpRatio = bot:GetMana() / bot:GetMaxMana()
+	local mpRatio = Fu.GetMP(bot)
 	if
 		missingHealth > 2500 and missingMana > 1500
 		or missingHealth > 2000 and missingHealth + missingMana > 3000
@@ -3670,6 +3670,11 @@ Usage.ConsiderItemDesire["item_diffusal_blade"] = function(item)
 	return BOT_ACTION_DESIRE_NONE
 end
 Usage.ConsiderItemDesire["item_enchanted_mango"] = function(item)
+	-- #410: a hero without a mana pool (Huskar: GetMaxMana() is 0) has 0 mana, under the 150 below on every think, and
+	-- ate each Mango at once for nothing.
+	if Fu.HasNoManaPool(bot) then
+		return BOT_ACTION_DESIRE_NONE
+	end
 	local castType = "none"
 	local hEffectTarget = nil
 	local castReason = nil
@@ -4699,7 +4704,7 @@ Usage.ConsiderItemDesire["item_guardian_greaves"] = function(item)
 		if ally ~= nil and ally:GetMaxMana() - ally:GetMana() > 400 then
 			manaLackingAllyCount = manaLackingAllyCount + 1
 		end
-		if manaLackingAllyCount >= 2 and bot:GetMana() / bot:GetMaxMana() < 0.2 then
+		if manaLackingAllyCount >= 2 and Fu.GetMP(bot) < 0.2 then
 			hEffectTarget = ally
 			castReason = "回蓝二队友:" .. Fu.Chat.GetNormName(hEffectTarget)
 			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
@@ -8458,7 +8463,7 @@ Usage.ConsiderItemDesire["item_soul_ring"] = function(item)
 	local hEffectTarget = bot
 	local castReason = nil
 	local activeMode = bot:GetActiveMode()
-	local mpRatio = bot:GetMana() / bot:GetMaxMana()
+	local mpRatio = Fu.GetMP(bot)
 	local hpRatio = bot:OriginalGetHealth() / bot:OriginalGetMaxHealth()
 	-- Techies uses it in his own script, only right before a Blast Off he cannot afford.
 	if botName == "npc_dota_hero_techies" then
@@ -9620,6 +9625,8 @@ Usage.ConsiderItemDesire["item_doubloon"] = function(item)
 			and bot:WasRecentlyDamagedByAnyHero(1.5)
 			and Fu.GetHP(bot) < 0.5
 			and Fu.GetMP(bot) > 0.75
+			-- #410: no mana pool, no mana to swap for health (Fu.GetMP reads 1 for such a hero).
+			and not Fu.HasNoManaPool(bot)
 			and doubloonNextSwap == "health"
 		then
 			doubloonNextSwap = "mana"

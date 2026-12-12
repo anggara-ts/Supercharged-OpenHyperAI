@@ -1304,7 +1304,7 @@ function GetDesireHelper()
 		end
 	end
 	hpRatio = Clamp(hpRatio + healthRegen * 5.0 / bot:GetMaxHealth(), 0, 1)
-	mpRatio = Clamp(mpRatio + manaRegen * 5.0 / bot:GetMaxMana(), 0, 1)
+	mpRatio = Clamp(mpRatio + manaRegen * 5.0 / math.max(1, bot:GetMaxMana()), 0, 1)
 	local healthScore = 0
 	if botName == "npc_dota_hero_medusa" then
 		local effectiveHealth = botHealth - bot:GetMana() * 0.98 * (2 + 0.1 * botLevel)
@@ -1799,6 +1799,10 @@ if SafeCall then
 		GetDesire = SafeCall(originalGetDesire, 0, "RETREAT_GetDesire")
 	end
 end
+-- #410: Huskar stays or leaves on absolute HP (bots/lib/systems/huskar_rules.lua), outside the holds above: a leave
+-- is 0.98, and in a stand / trade / kill the percentage rules (hard retreat under 60%, over-evasive, creep-low, the
+-- fountain line, the HP formula, a held desire) give no retreat. [SHy-HUSKAR] fight-read, [SHy-RETREAT] rule-skip.
+GetDesire = require(GetScriptDirectory() .. "/lib/systems/huskar_fight").WrapRetreat(GetDesire)
 -- [SHy-PERF] timing (#52): bots/lib/systems/perf.lua
 do
 	local Perf = require(GetScriptDirectory() .. "/lib/systems/perf")
