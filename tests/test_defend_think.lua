@@ -307,3 +307,89 @@ T.test("defend think: group-up holds the point", function()
 	order = think(g)
 	T.eq(order[1], "attack-move", "at the point")
 end)
+
+-- Creeps and heroes on our half (x < 0) walk the mid lane; the Dire heroes wait in their base, off every lane.
+local function laneByHalf()
+	_G.GetAmountAlongLane = function(lane, loc)
+		local onMid = loc ~= nil and loc.x < 0 and lane == LANE_MID
+		return { amount = 0.3, distance = onMid and 100 or 3000 }
+	end
+	for _, unit in ipairs(Stub.teams[TEAM_DIRE]) do
+		unit._loc = Vector(6000, 6000, 0)
+	end
+end
+
+T.test("defend think: hg-meet walks out to a wave below the step-down, not with a hero on the lane (#400)", function()
+	local g = setup()
+	laneByHalf()
+	think(g) -- the T3 seen standing
+	g.towers[g.Dota.Tower.Mid3]._alive = false
+	-- Ranged, at the rim; the wave ~2000 out from the T3 (~2250 from the rim), past the 1600 step-down.
+	g.bot.GetAttackRange = function()
+		return 600
+	end
+	g.bot._loc = Vector(MID_T3.x - 150, MID_T3.y - 150, 0)
+	local waveCreep = creep(g, MID_T3.x + 1400, MID_T3.y + 1400)
+	local order = think(g)
+	T.eq(lastStep(), "hg-meet")
+	T.eq(order[1], "attack")
+	T.eq(order[3], waveCreep, "hits the wave")
+	local meetLine
+	for _, line in ipairs(Stub.printed) do
+		meetLine = string.find(line, "step=hg-meet", 1, true) ~= nil and line or meetLine
+	end
+	T.ok(meetLine ~= nil and string.find(meetLine, "waveTowerDist=", 1, true) ~= nil, "logs waveTowerDist=")
+	-- A Dire hero seen on the lane: the bot holds the rim and says why.
+	Stub.teams[TEAM_DIRE][1]._loc = Vector(-1500, -1300, 0)
+	order = think(g)
+	T.eq(lastStep(), "hg-spot")
+	T.ok(dist(order[2], MID_T3) <= 1200, "holds the rim")
+	local skipped = false
+	for _, line in ipairs(Stub.printed) do
+		skipped = skipped or string.find(line, "hg-meet-skip why=lane-hero", 1, true) ~= nil
+	end
+	T.ok(skipped, "hg-meet-skip why=lane-hero")
+end)
+
+T.test("defend think: a lone ranged support hits the creeps on the barracks, a melee one waits (#400)", function()
+	local g = setup()
+	laneByHalf()
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	Fu.GetPosition = function()
+		return 5
+	end
+	think(g) -- the T3 seen standing
+	g.towers[g.Dota.Tower.Mid3]._alive = false
+	local rax = building("npc_dota_goodguys_melee_rax_mid", { x = -4400, y = -3900 })
+	g.barracks[g.Dota.Barracks.MidMelee] = rax
+	-- Our other four far away: alone against six creeps, so LoneWaveBackOff sends the bot behind the Ancient.
+	for i = 2, 5 do
+		Stub.teams[TEAM_RADIANT][i]._loc = Vector(-6000, 3000, 0)
+	end
+	g.bot._loc = Vector(ANCIENT.x - 200, ANCIENT.y - 200, 0)
+	g.bot.GetAttackRange = function()
+		return 600
+	end
+	local wave = {}
+	for i = 1, 6 do
+		wave[i] = creep(g, -4300 + 30 * i, -3800)
+		wave[i].GetAttackTarget = function()
+			return rax
+		end
+	end
+	local order = think(g)
+	T.eq(lastStep(), "hg-wait")
+	T.eq(order[1], "attack", "hits a creep on the barracks")
+	local hitLine = false
+	for _, line in ipairs(Stub.printed) do
+		hitLine = hitLine or string.find(line, "why=lone-wave-hit", 1, true) ~= nil
+	end
+	T.ok(hitLine, "hg-step step=hg-wait why=lone-wave-hit")
+	-- Melee: back to the back spot.
+	g.bot.GetAttackRange = function()
+		return 150
+	end
+	order = think(g)
+	T.eq(lastStep(), "hg-wait")
+	T.ok(order[1] ~= "attack", "melee keeps the back-off")
+end)

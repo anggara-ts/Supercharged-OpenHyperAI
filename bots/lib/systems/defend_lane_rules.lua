@@ -282,6 +282,105 @@ function DefendLaneRules.LoneWaveBackOff(wave, helpers, isSupport, hp)
 	return isSupport or (hp or 1) < DefendLaneRules.LONE_WAVE_CORE_HP
 end
 
+-- An enemy hero on the lane we defend (#400, maintainer 2026-12-12: "if enemy were visible on top lane, waiting behind
+-- tower is better"). A hero counts while it is visible or was seen in the last LANE_HERO_SECS, and stands
+--   on the lane (LANE_WIDTH from the lane's path) between our T3 spot and the enemy's T1 (the enemy end of the lane once
+--   their T1 is down), or within LANE_FRONT_RADIUS of the enemy's lane front, or within LANE_WAVE_RADIUS of the wave.
+-- Map-scale choices, not game data. heroes: { { seenAgo =, laneDist =, amount =, frontDist =, waveDist = }, ... };
+-- laneFrom / laneTo: GetAmountAlongLane amounts of the two ends (either order). Returns the index of the first such
+-- hero and where it stands ("wave", "front", "lane"), or nil.
+DefendLaneRules.LANE_HERO_SECS = 4
+DefendLaneRules.LANE_WIDTH = 1200
+DefendLaneRules.LANE_FRONT_RADIUS = 2000
+DefendLaneRules.LANE_WAVE_RADIUS = 1600
+function DefendLaneRules.LaneHero(heroes, laneFrom, laneTo)
+	local low = math.min(laneFrom or 0, laneTo or 1)
+	local high = math.max(laneFrom or 0, laneTo or 1)
+	for i, h in ipairs(heroes or {}) do
+		if (h.seenAgo or math.huge) <= DefendLaneRules.LANE_HERO_SECS then
+			if (h.waveDist or math.huge) <= DefendLaneRules.LANE_WAVE_RADIUS then
+				return i, "wave"
+			end
+			if (h.frontDist or math.huge) <= DefendLaneRules.LANE_FRONT_RADIUS then
+				return i, "front"
+			end
+			if
+				(h.laneDist or math.huge) <= DefendLaneRules.LANE_WIDTH
+				and h.amount ~= nil
+				and h.amount >= low
+				and h.amount <= high
+			then
+				return i, "lane"
+			end
+		end
+	end
+	return nil
+end
+
+-- Meet a wave below the rim (#400, maintainer at 37:00 of the test game on df7ed7d: "kotl dropped farming and tp top t3
+-- to defend, but just waiting behind tower not clearing creep wave a few range outside the tower"). The high-ground
+-- steps meet only creeps within 1600 of the rim (the step-down, #294: no chase down the ramp into heroes); the wave
+-- that fought our creeps there stood 1600-2600 from the rim (the base-assign wave radius), so the bot held the rim.
+-- With no enemy hero on the lane (LaneHero) and the bot above MEET_MIN_HP it walks out to the wave, at most MEET_LEASH
+-- from the rim (about 1750 from the T3: its 700 attack range, unverified for every tier, plus ~1050; a map-scale
+-- choice), and hits it. s:
+--   waveRimDist  the rim distance of the lane's nearest enemy creep past the step-down (nil: none)
+--   waveAtRim    a creep of the lane is within the step-down (the existing steps meet it)
+--   hp           the bot's HP ratio
+--   laneHero     LaneHero found a hero
+-- Returns true, or false and why ("no-wave", "lane-hero", "low-hp").
+DefendLaneRules.MEET_REACH = DefendLaneRules.HIGH_GROUND_RADIUS
+DefendLaneRules.MEET_LEASH = 2000
+DefendLaneRules.MEET_MIN_HP = 0.5
+function DefendLaneRules.HighGroundMeet(s)
+	if s.waveAtRim or s.waveRimDist == nil or s.waveRimDist > DefendLaneRules.MEET_REACH then
+		return false, "no-wave"
+	end
+	if s.laneHero then
+		return false, "lane-hero"
+	end
+	if (s.hp or 0) <= DefendLaneRules.MEET_MIN_HP then
+		return false, "low-hp"
+	end
+	return true
+end
+
+-- A ranged defender sent back by LoneWaveBackOff still hits the creeps on our building (#400, maintainer at 42:00 of the
+-- test game on df7ed7d: "kotl stand still behind ancient when barracks are being hit by creeps. no enemy heroes visible
+-- nearby"). Only with no enemy hero on the lane (LaneHero) and an attack range of RANGED_MIN or more (melee keeps the
+-- back-off). The creep hitting a building nearest to the bot, when the spot the bot hits it from (where it stands, or
+-- its attack range from the creep) stays LONE_HIT_MARGIN outside the attack range of every creep not hitting a
+-- building. Choices, not game data. s:
+--   attackRange  the bot's attack range
+--   laneHero     LaneHero found a hero
+--   cands        { { hitsBuilding =, botDist =, clearance = <the least of (distance from the hit spot to a creep not
+--                hitting a building - that creep's attack range); nil when there is none> }, ... }
+-- Returns the index to hit, or nil and why ("lane-hero", "melee", "no-creep", "too-close").
+DefendLaneRules.RANGED_MIN = 300
+DefendLaneRules.LONE_HIT_MARGIN = 150
+function DefendLaneRules.LoneWaveHit(s)
+	if s.laneHero then
+		return nil, "lane-hero"
+	end
+	if (s.attackRange or 0) < DefendLaneRules.RANGED_MIN then
+		return nil, "melee"
+	end
+	local best, bestDist, any = nil, math.huge, false
+	for i, c in ipairs(s.cands or {}) do
+		if c.hitsBuilding then
+			any = true
+			local safe = c.clearance == nil or c.clearance >= DefendLaneRules.LONE_HIT_MARGIN
+			if safe and (c.botDist or math.huge) < bestDist then
+				best, bestDist = i, c.botDist or math.huge
+			end
+		end
+	end
+	if best ~= nil then
+		return best
+	end
+	return nil, any and "too-close" or "no-creep"
+end
+
 -- Base defence split over the rims (#53, maintainer 2026-11-22: "walking back and forth between pushed top and bottom
 -- wouldn't be efficient"; an enemy wave near the high ground is a threat when our creeps are pushed hard). A rim is a
 -- lane whose T3 is down (its spot remembered), or "base": the T4s / the Ancient. Map-scale choices, not game data:

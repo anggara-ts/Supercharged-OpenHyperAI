@@ -2439,9 +2439,11 @@ end
 -- #53: the defend modes' Think (mode_defend_tower_*_generic.lua). It replaces Valve's defend Think, which walked the bot
 -- to the lane's furthest building (game 068: the T4s, then the Ancient; 0 hg-step lines in games 064-068 because this
 -- had no caller). Every path issues one order through DefendStep, which logs
--- [SHy-DEFEND] hg-step step= lane= why= dist= ancDist= (each step at most every 5s). Teleports stay with the TP rule
--- (ability_item_usage_generic.lua: DefendLaneRules.DefendTpBlock and the bot._defendTpAt stamp); this only holds it.
--- How far out from the rim a bot walks to meet a wave (map-scale choice: the ramp below the T3, not the T2 area).
+-- [SHy-DEFEND] hg-step step= lane= why= dist= ancDist= (each step at most every 5s; then info.extra when a step sets it).
+-- Teleports stay with the TP rule (ability_item_usage_generic.lua: DefendLaneRules.DefendTpBlock and the
+-- bot._defendTpAt stamp); this only holds it.
+-- How far out from the rim a bot walks to meet a wave (map-scale choice: the ramp below the T3, not the T2 area). Past
+-- it, hg-meet (#400, Defend.HighGroundMeet) walks out only with no enemy hero on the lane.
 local STEP_DOWN = 1600
 local function StableOffset(bot)
 	local now = DotaTime()
@@ -2517,7 +2519,7 @@ local function DefendStep(bot, lane, step, why, order, target, info)
 		pcall(
 			print,
 			string.format(
-				"[SHy-DEFEND] t=%.0f %s hg-step step=%s last=%s since=%.1f lane=%s why=%s dist=%d ancDist=%d spot=%s toSpot=%d tier=%d wave=%d heroes=%d allies=%d order=%s target=%s",
+				"[SHy-DEFEND] t=%.0f %s hg-step step=%s last=%s since=%.1f lane=%s why=%s dist=%d ancDist=%d spot=%s toSpot=%d tier=%d wave=%d heroes=%d allies=%d order=%s target=%s%s",
 				now,
 				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 				step,
@@ -2534,7 +2536,8 @@ local function DefendStep(bot, lane, step, why, order, target, info)
 				info.heroes or 0,
 				info.allies or 0,
 				order,
-				order == "attack" and (string.gsub(target:GetUnitName() or "?", "^npc_dota_", "")) or "-"
+				order == "attack" and (string.gsub(target:GetUnitName() or "?", "^npc_dota_", "")) or "-",
+				info.extra or ""
 			)
 		)
 	end
@@ -2545,6 +2548,161 @@ local function DefendStep(bot, lane, step, why, order, target, info)
 	else
 		bot:Action_AttackMove(target)
 	end
+end
+-- The enemy hero on a lane we defend, for DefendLaneRules.LaneHero (#400): every enemy hero's last-seen spot against the
+-- lane between our T3 spot and their T1 (their Ancient once the T1 is down), their lane front and waveLoc. Returns the
+-- hero's name, where it stands and its distance to waveLoc, or nil.
+function Defend.LaneHeroNear(lane, waveLoc)
+	local enemyTeam = GetOpposingTeam()
+	local tier1Ids = { [Lane.Top] = Tower.Top1, [Lane.Mid] = Tower.Mid1, [Lane.Bot] = Tower.Bot1 }
+	local fromSpot = Tier3Spot(ourTeam, lane) or getHighGroundWaitPoint(ourTeam, lane)
+	local enemyT1 = tier1Ids[lane] ~= nil and GetTower(enemyTeam, tier1Ids[lane]) or nil
+	local enemyAncient = GetAncient(enemyTeam)
+	local toSpot = isAliveBuilding(enemyT1) and enemyT1:GetLocation()
+		or (enemyAncient ~= nil and enemyAncient:GetLocation() or nil)
+	local fromAlong = fromSpot ~= nil and GetAmountAlongLane(lane, fromSpot) or nil
+	local toAlong = toSpot ~= nil and GetAmountAlongLane(lane, toSpot) or nil
+	local front = GetLaneFrontLocation(enemyTeam, lane, 0)
+	local heroes, ids = {}, {}
+	for _, playerId in ipairs(GetTeamPlayers(enemyTeam)) do
+		if IsHeroAlive(playerId) then
+			local seenInfo = GetHeroLastSeenInfo(playerId)
+			local seen = seenInfo ~= nil and seenInfo[1] or nil
+			if seen ~= nil and seen.location ~= nil then
+				local along = GetAmountAlongLane(lane, seen.location)
+				heroes[#heroes + 1] = {
+					seenAgo = seen.time_since_seen,
+					laneDist = along ~= nil and along.distance or nil,
+					amount = along ~= nil and along.amount or nil,
+					frontDist = front ~= nil and getLocationToLocationDistance(front, seen.location) or nil,
+					waveDist = waveLoc ~= nil and getLocationToLocationDistance(waveLoc, seen.location) or nil,
+				}
+				ids[#heroes] = playerId
+			end
+		end
+	end
+	local index, where = DefendLaneRules.LaneHero(
+		heroes,
+		fromAlong ~= nil and fromAlong.amount or nil,
+		toAlong ~= nil and toAlong.amount or nil
+	)
+	if index == nil then
+		return nil
+	end
+	local name = string.gsub(GetSelectedHeroName(ids[index]) or "?", "npc_dota_hero_", "")
+	return name, where, heroes[index].waveDist
+end
+-- hg-meet (#400, DefendLaneRules.HighGroundMeet): the rim's step when its wave fights below the step-down. Walks out to
+-- the lane's nearest enemy creep past the step-down (meetCreep, meetDist from the rim) and hits it, or, when it is beyond
+-- the leash plus the bot's attack range, moves to the leash point toward it (its spells reach further: the #400
+-- wave-clear rules). Returns true when it gave the order. Log: hg-step step=hg-meet ... waveTowerDist= heroesNear= hp=;
+-- a meet skipped for a hero or low HP prints [SHy-DEFEND] hg-meet-skip why= hero= where= dist= on change, at most every
+-- 5s.
+function Defend.HighGroundMeet(bot, lane, rim, meetCreep, meetDist, info, why)
+	if meetCreep == nil or info.wave > 0 or info.spotLane == "base" then
+		return false
+	end
+	local name, where, heroDist = Defend.LaneHeroNear(info.spotLane, meetCreep:GetLocation())
+	local hp = Fu.GetHP(bot)
+	local ok, skip = DefendLaneRules.HighGroundMeet({
+		waveRimDist = meetDist,
+		waveAtRim = info.wave > 0,
+		hp = hp,
+		laneHero = name ~= nil,
+	})
+	local towerSpot = Tier3Spot(ourTeam, info.spotLane) or rim
+	local waveTowerDist = math.floor(GetUnitToLocationDistance(meetCreep, towerSpot))
+	local now = DotaTime()
+	if not ok then
+		local key = tostring(skip) .. "|" .. tostring(name)
+		if skip ~= "no-wave" and (key ~= bot._hgMeetSkipKey or now >= (bot._hgMeetSkipLogAt or -999)) then
+			bot._hgMeetSkipKey, bot._hgMeetSkipLogAt = key, now + 5
+			pcall(
+				print,
+				string.format(
+					"[SHy-DEFEND] t=%.0f %s hg-meet-skip why=%s hero=%s where=%s dist=%d lane=%s waveTowerDist=%d hp=%.2f",
+					now,
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					tostring(skip),
+					tostring(name or "-"),
+					tostring(where or "-"),
+					heroDist ~= nil and math.floor(heroDist) or -1,
+					tostring(laneNames[info.spotLane] or info.spotLane),
+					waveTowerDist,
+					hp
+				)
+			)
+		end
+		return false
+	end
+	bot._hgMeetSkipKey = nil
+	info.extra = string.format(
+		" waveTowerDist=%d heroesNear=%d hp=%.2f",
+		waveTowerDist,
+		#Fu.GetLastSeenEnemiesNearLoc(meetCreep:GetLocation(), DefendLaneRules.LANE_WAVE_RADIUS),
+		hp
+	)
+	if meetDist <= DefendLaneRules.MEET_LEASH + bot:GetAttackRange() then
+		DefendStep(bot, lane, "hg-meet", why, "attack", meetCreep, info)
+		return true
+	end
+	local creepLoc = meetCreep:GetLocation()
+	local dx, dy = creepLoc.x - rim.x, creepLoc.y - rim.y
+	local length = math.max(1, math.sqrt(dx * dx + dy * dy))
+	local spot =
+		Vector(rim.x + dx / length * DefendLaneRules.MEET_LEASH, rim.y + dy / length * DefendLaneRules.MEET_LEASH, 0)
+	DefendStep(bot, lane, "hg-meet", why, "move", spot, info)
+	return true
+end
+-- hg-wait why=lone-wave-hit (#400, DefendLaneRules.LoneWaveHit): a ranged bot that LoneWaveBackOff sent back hits the
+-- creep on our building nearest to it, from a spot out of reach of the creeps not hitting a building. waveCreeps: the
+-- rim's wave. Returns the creep, or nil and why the bot keeps the back spot.
+function Defend.LoneWaveHitCreep(bot, laneId, waveCreeps)
+	local range = bot:GetAttackRange()
+	if range < DefendLaneRules.RANGED_MIN then
+		return nil, "melee"
+	end
+	local onBuilding, others = {}, {}
+	for _, creep in ipairs(waveCreeps) do
+		if Fu.IsValid(creep) and Fu.CanBeAttacked(creep) then
+			local target = creep:GetAttackTarget()
+			-- Not Fu.IsValid: it rejects buildings.
+			if target ~= nil and not target:IsNull() and target:IsAlive() and target:IsBuilding() then
+				onBuilding[#onBuilding + 1] = creep
+			else
+				others[#others + 1] = creep
+			end
+		end
+	end
+	if #onBuilding == 0 then
+		return nil, "no-creep"
+	end
+	local botLoc = bot:GetLocation()
+	local cands = {}
+	for i, creep in ipairs(onBuilding) do
+		local creepLoc = creep:GetLocation()
+		local botDist = GetUnitToUnitDistance(bot, creep)
+		local stand = botLoc
+		if botDist > range then
+			local scale = range / math.max(1, botDist)
+			stand =
+				Vector(creepLoc.x + (botLoc.x - creepLoc.x) * scale, creepLoc.y + (botLoc.y - creepLoc.y) * scale, 0)
+		end
+		local clearance = nil
+		for _, other in ipairs(others) do
+			local margin = GetUnitToLocationDistance(other, stand) - other:GetAttackRange()
+			if clearance == nil or margin < clearance then
+				clearance = margin
+			end
+		end
+		cands[i] = { hitsBuilding = true, botDist = botDist, clearance = clearance }
+	end
+	local name = Defend.LaneHeroNear(laneId, onBuilding[1]:GetLocation())
+	local index, why = DefendLaneRules.LoneWaveHit({ attackRange = range, laneHero = name ~= nil, cands = cands })
+	if index == nil then
+		return nil, why
+	end
+	return onBuilding[index]
 end
 local function CreepScore(creep)
 	local score = creep:GetAttackDamage() * creep:GetAttackSpeed() * (1 - Fu.GetHP(creep))
@@ -2905,18 +3063,25 @@ function Defend.DefendThink(bot, lane)
 	local rim = spotLane == "base" and homeSpot or getHighGroundWaitPoint(ourTeam, spotLane)
 	DefendTpHold(bot, lane, rim)
 	-- The wave: an assigned bot meets only its own rim's wave (no walking to another rim); otherwise the lane's wave and
-	-- the base creeps.
+	-- the base creeps. The lane's nearest creep past the step-down, up to DefendLaneRules.MEET_REACH, is kept for hg-meet
+	-- (meetCreep; not part of the wave count).
 	local best, bestScore, nearest, nearestDist = nil, -1, nil, math.huge
+	local meetCreep, meetDist, waveCreeps = nil, math.huge, {}
 	for _, entry in ipairs(EnemyCreepLanes()) do
 		local creep = entry.unit
 		local mine = entry.lane == spotLane or rimLane == nil and entry.lane == "base"
-		if
-			mine
-			and Fu.IsValid(creep)
-			and (entry.lane == "base" or GetUnitToLocationDistance(creep, rim) <= STEP_DOWN)
-			and Fu.CanBeAttacked(creep)
-		then
+		local rimDist = mine
+				and Fu.IsValid(creep)
+				and Fu.CanBeAttacked(creep)
+				and (entry.lane == "base" and 0 or GetUnitToLocationDistance(creep, rim))
+			or nil
+		if rimDist ~= nil and rimDist > STEP_DOWN then
+			if rimDist <= DefendLaneRules.MEET_REACH and rimDist < meetDist then
+				meetCreep, meetDist = creep, rimDist
+			end
+		elseif rimDist ~= nil then
 			info.wave = info.wave + 1
+			waveCreeps[#waveCreeps + 1] = creep
 			local d = GetUnitToUnitDistance(bot, creep)
 			if d <= 1200 then
 				local score = CreepScore(creep)
@@ -2987,6 +3152,16 @@ function Defend.DefendThink(bot, lane)
 		local isSupport = Fu.GetPosition(bot) >= 4
 		if DefendLaneRules.LoneWaveBackOff(info.wave, helpers, isSupport, Fu.GetHP(bot)) then
 			info.allies = helpers
+			-- A ranged bot still hits the creeps on our building when no enemy hero is on the lane (#400).
+			local hitCreep, hitSkip = Defend.LoneWaveHitCreep(bot, spotLane ~= "base" and spotLane or lane, waveCreeps)
+			local hitWhy = hitCreep ~= nil and "lone-wave-hit" or "lone-wave"
+			info.forceLog = info.forceLog or hitWhy ~= bot._loneWaveWhy
+			bot._loneWaveWhy = hitWhy
+			if hitCreep ~= nil then
+				info.extra = string.format(" creepDist=%d", math.floor(GetUnitToUnitDistance(bot, hitCreep)))
+				return DefendStep(bot, lane, "hg-wait", hitWhy, "attack", hitCreep, info)
+			end
+			info.extra = " hitSkip=" .. tostring(hitSkip)
 			if GetUnitToLocationDistance(bot, backSpot) > 400 then
 				return DefendStep(bot, lane, "hg-wait", "lone-wave", "move", backSpot, info)
 			end
@@ -3016,6 +3191,10 @@ function Defend.DefendThink(bot, lane)
 			return DefendStep(bot, lane, step, why, "move", homeSpot, info)
 		end
 		return DefendStep(bot, lane, step, why, "attack-move", vectorAdd(ancientLoc, offset), info)
+	end
+	-- The wave fights below the step-down with no enemy hero on the lane: walk out and hit it (#400).
+	if step == "hg-spot" and Defend.HighGroundMeet(bot, lane, rim, meetCreep, meetDist, info, why) then
+		return
 	end
 	if info.wave > 0 then
 		why = why .. "+wave-unsafe"
