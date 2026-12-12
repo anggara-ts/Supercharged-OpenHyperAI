@@ -284,6 +284,102 @@ T.test(
 	end
 )
 
+T.test(
+	"glyph leave: away from the enemy fountain, never nearer it (maintainer 2026-12-12, games 106 and 128)",
+	function()
+		local R = rules()
+		-- Game 128: Dire bottom T2 at about 6400,384; Dire fountain 6928,6372 (map_info.lua), so 528,5988 from the tower.
+		local ex, ey = 528, 5988
+		local fx, fy = R.GlyphFountainAwayGoal(-381, 47, ex, ey, 1118)
+		T.near(fx, -538.1, 1, "Wyvern: the ray away from their fountain runs south, down the lane")
+		T.near(fy, -980.0, 1)
+		local fx2, fy2 = R.GlyphFountainAwayGoal(-381, 47, ex, ey, 1518)
+		T.near(fx2, -601.4, 1)
+		T.near(fy2, -1393.8, 1)
+		T.eq(R.GlyphFountainAwayGoal(-381, 47, nil, nil, 1118), nil, "no fountain")
+		T.eq(R.GlyphFountainAwayGoal(1500, 0, -10000, 0, 1118), nil, "already past that radius, moving away")
+
+		local function check(name, ax, ay, pick)
+			T.ok(pick ~= nil, name .. ": a pick")
+			local gain = R.GlyphFountainGain(ax, ay, pick.x, pick.y, ex, ey)
+			T.ok(gain >= -R.GLYPH_FOUNTAIN_SLACK, name .. ": not nearer their fountain")
+		end
+		-- Wyvern: both rays leave the reach after about 767 (the lane point 958); the farther ray gains more.
+		local pick = R.GlyphLaneFallback(-381, 47, {
+			{ x = 0, y = -1118, kind = "lane", clear = true },
+			{ x = fx, y = fy, kind = "fountain-away", clear = true },
+			{ x = fx2, y = fy2, kind = "fountain-away", clear = true },
+		}, 868, ex, ey)
+		T.eq(pick.kind, "fountain-away", "Wyvern: away from their fountain")
+		T.near(pick.exitLen, 767.4, 1)
+		T.near(pick.y, -1393.8, 1, "the tie goes to the larger gain")
+		T.near(pick.gain, 1457.5, 1)
+		check("Wyvern", -381, 47, pick)
+		-- Death Prophet: the ray leaves after about 981, the lane point after 1228.
+		local dx, dy = R.GlyphFountainAwayGoal(-412, 315, ex, ey, 1118)
+		pick = R.GlyphLaneFallback(-412, 315, {
+			{ x = 0, y = -1118, kind = "lane", clear = true },
+			{ x = dx, y = dy, kind = "fountain-away", clear = true },
+		}, 868, ex, ey)
+		T.eq(pick.kind, "fountain-away", "Death Prophet")
+		T.near(pick.exitLen, 980.8, 1)
+		check("Death Prophet", -412, 315, pick)
+		-- Viper at 5548,353 (853 out): the ray is out of the reach after about 54.
+		local vx, vy = R.GlyphFountainAwayGoal(-852, -31, ex, ey, 1118)
+		pick = R.GlyphLaneFallback(-852, -31, {
+			{ x = 0, y = -1118, kind = "lane", clear = true },
+			{ x = vx, y = vy, kind = "fountain-away", clear = true },
+		}, 868, ex, ey)
+		T.eq(pick.kind, "fountain-away", "Viper")
+		T.near(pick.exitLen, 53.7, 1)
+		check("Viper", -852, -31, pick)
+		-- A clear walk toward their fountain (north of the tower) fails the guard; nothing else: the caller's fallback.
+		local why
+		pick, why = R.GlyphLaneFallback(-381, 47, { { x = 0, y = 1118, kind = "lane", clear = true } }, 868, ex, ey)
+		T.eq(pick, nil, "no goal nearer their fountain")
+		T.eq(why, "none")
+		-- clearOnly: a walk that needs a path does not count, and nothing is no stay.
+		pick, why =
+			R.GlyphLaneFallback(-928, 0, { { x = -200, y = -1100, kind = "lane", clear = false } }, 868, ex, ey, true)
+		T.eq(pick, nil, "clear walks only")
+		-- Beyond the tower (their side, 566 out): the ray toward our side passes the tower at about 391, a dip of 175.
+		local bx, by = R.GlyphFountainAwayGoal(400, 400, ex, ey, 1118)
+		pick = R.GlyphLaneFallback(
+			400,
+			400,
+			{ { x = bx, y = by, kind = "fountain-away", clear = true } },
+			868,
+			ex,
+			ey,
+			true
+		)
+		T.eq(pick, nil, "first pass: not walked back past the tower (game 100)")
+		pick = R.GlyphLaneFallback(400, 400, { { x = bx, y = by, kind = "fountain-away", clear = true } }, 868, ex, ey)
+		T.ok(pick ~= nil and pick.minDist > 250, "after the ring goals: allowed, clear of the tower's body")
+
+		-- Game 106: Dire top T2 at about -129,6016, Dire fountain 7057,356 from it. Earth Spirit at -303,5769 walked to
+		-- 163,5238 (move=away) and died there, about 397 nearer their fountain.
+		local tx, ty = 7057, 356
+		local ok, gain = R.GlyphFountainOk(-174, -247, 292, -778, tx, ty)
+		T.ok(not ok, "Earth Spirit's away goal is refused")
+		T.near(gain, -396.7, 1)
+		local rx, ry = R.GlyphFountainAwayGoal(-174, -247, tx, ty, 1118)
+		T.near(rx, -1070.7, 1, "the ray runs west, down the top lane")
+		T.near(ry, -321.8, 1)
+		pick = R.GlyphLaneFallback(-174, -247, {
+			{ x = 292, y = -778, kind = "lane", clear = true },
+			{ x = -1171, y = 34, kind = "lane", clear = true },
+			{ x = rx, y = ry, kind = "fountain-away", clear = true },
+		}, 868, tx, ty)
+		T.eq(pick.kind, "fountain-away", "out of the reach after 643 against the lane point's 719")
+		T.ok(R.GlyphFountainGain(-174, -247, pick.x, pick.y, tx, ty) > 0, "farther from their fountain")
+		-- The slack: a lane that runs sideways near the tower may lose up to 100.
+		T.ok(R.GlyphFountainOk(0, 0, 0, 50, 0, 1000), "50 nearer: allowed")
+		T.ok(not R.GlyphFountainOk(0, 0, 0, 150, 0, 1000), "150 nearer: refused")
+		T.ok(R.GlyphFountainOk(0, 0, 0, 150, nil, nil), "no fountain: no guard")
+	end
+)
+
 T.test("glyph leave: a stalled walk-out goes straight away, then with no path (game 104 t=949-952)", function()
 	local R = rules()
 	-- Death Prophet held at 725 of 868 for 3 s without moving.

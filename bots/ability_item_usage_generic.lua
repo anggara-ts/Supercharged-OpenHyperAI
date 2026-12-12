@@ -11628,8 +11628,11 @@ GlyphLeave.goalKind = nil
 -- (LaneTowerRules.GlyphHomeGoal): the lane point toward our base when the straight walk there never comes closer to
 -- the tower (game 106: the fountain direction led into the enemy jungle); otherwise away from the tower bent toward our
 -- fountain (a bot beyond the tower is not sent back across it, game 100 t=700-706). Straight away from the tower when
--- that spot is not walkable.
+-- that spot is not walkable. Before that bend: a clear walk away from the enemy fountain or down the lane
+-- (GlyphLeave.LaneFallback, clear walks only), and the goal kept never ends nearer the enemy fountain
+-- (GlyphLeave.FountainGuard; maintainer 2026-12-12).
 function GlyphLeave.StandOff(tower, reach, dist)
+	GlyphLeave.ResetPick()
 	local towerLoc = tower:GetLocation()
 	local botLoc = bot:GetLocation()
 	local radius = math.max(dist, reach + LaneTowerRules.EXIT_MARGIN + LaneTowerRules.EXIT_STEP)
@@ -11644,6 +11647,12 @@ function GlyphLeave.StandOff(tower, reach, dist)
 		fountain.y - towerLoc.y,
 		radius
 	)
+	if kind ~= "lane" then
+		local clearGoal = GlyphLeave.LaneFallback(tower, reach, radius, true)
+		if clearGoal ~= nil then
+			return clearGoal
+		end
+	end
 	local goal = Vector(towerLoc.x + gx, towerLoc.y + gy, botLoc.z)
 	if not IsLocationPassable(goal) then
 		local ax, ay = LaneTowerRules.GlyphExitDir(botLoc.x - towerLoc.x, botLoc.y - towerLoc.y, 0, 0)
@@ -11651,7 +11660,7 @@ function GlyphLeave.StandOff(tower, reach, dist)
 		kind = "away"
 	end
 	GlyphLeave.goalKind = kind
-	return goal
+	return GlyphLeave.FountainGuard(tower, goal, radius)
 end
 -- The goal of a stalled walk-out (LaneTowerRules.GlyphHoldMove "away" and "direct"), 300 past where the bot stands
 -- and at least past the reach: the lane point toward our base when the straight walk there never comes closer to the
@@ -11673,8 +11682,14 @@ function GlyphLeave.AwayPoint(tower, reach, dist)
 		)
 		if kind == "lane" then
 			GlyphLeave.goalKind = kind
-			return Vector(towerLoc.x + gx, towerLoc.y + gy, botLoc.z)
+			return GlyphLeave.FountainGuard(tower, Vector(towerLoc.x + gx, towerLoc.y + gy, botLoc.z), radius)
 		end
+	end
+	-- First a clear walk away from the enemy fountain or down the lane (maintainer 2026-12-12: away from the tower may
+	-- lead sideways, away from the enemy fountain follows the lane).
+	local clearGoal = GlyphLeave.LaneFallback(tower, reach, radius, true)
+	if clearGoal ~= nil then
+		return clearGoal
 	end
 	local ax, ay = LaneTowerRules.GlyphExitDir(botLoc.x - towerLoc.x, botLoc.y - towerLoc.y, 0, 0)
 	GlyphLeave.goalKind = "away"
@@ -11687,7 +11702,7 @@ function GlyphLeave.AwayPoint(tower, reach, dist)
 	if laneGoal ~= nil then
 		return laneGoal
 	end
-	return Vector(towerLoc.x + ax * radius, towerLoc.y + ay * radius, botLoc.z)
+	return GlyphLeave.FountainGuard(tower, Vector(towerLoc.x + ax * radius, towerLoc.y + ay * radius, botLoc.z), radius)
 end
 -- The straight walk from `from` to `to` is clear: every `sample` units (default GlyphLeave.WALK_SAMPLE) passable and,
 -- when `level` is given, on that height level (the bot's GetHeightLevel). A goal behind a cliff edge or a building is
@@ -11715,6 +11730,45 @@ function GlyphLeave.ResetPick()
 	GlyphLeave.goalMinDist = nil
 	GlyphLeave.goalExit = nil
 end
+-- The enemy fountain's offset from the tower (Fu.GetEnemyFountain), for LaneTowerRules.GlyphFountainOk.
+function GlyphLeave.EnemyFountainOffset(towerLoc)
+	local enemy = Fu.GetEnemyFountain()
+	return enemy.x - towerLoc.x, enemy.y - towerLoc.y
+end
+-- A goal kept from the old rules (the first stand-off spot, the lane goal of a stalled walk, the straight-away goal when
+-- nothing was clear) never ends nearer the enemy fountain than the bot (LaneTowerRules.GlyphFountainOk, maintainer
+-- 2026-12-12; game 106 t=993: Earth Spirit's away goal from the Dire top T2 took him nearer their fountain, dead at
+-- 163,5238). When it would: the lane point toward our base by a pathed move (pick=lane-path), else the bot holds its
+-- spot (pick=stay).
+function GlyphLeave.FountainGuard(tower, goal, radius)
+	local towerLoc = tower:GetLocation()
+	local botLoc = bot:GetLocation()
+	local ax, ay = botLoc.x - towerLoc.x, botLoc.y - towerLoc.y
+	local ex, ey = GlyphLeave.EnemyFountainOffset(towerLoc)
+	if LaneTowerRules.GlyphFountainOk(ax, ay, goal.x - towerLoc.x, goal.y - towerLoc.y, ex, ey) then
+		return goal
+	end
+	local lanePoint = GlyphLeave.LanePoint(tower, radius)
+	if
+		lanePoint ~= nil
+		and LaneTowerRules.GlyphFountainOk(ax, ay, lanePoint.x - towerLoc.x, lanePoint.y - towerLoc.y, ex, ey)
+	then
+		local exitLen, minDist =
+			LaneTowerRules.GlyphWalkExit(ax, ay, lanePoint.x - towerLoc.x, lanePoint.y - towerLoc.y, nil)
+		GlyphLeave.goalPick = "lane-path"
+		GlyphLeave.goalKind = "lane-path"
+		GlyphLeave.goalPathed = true
+		GlyphLeave.goalMinDist = minDist
+		GlyphLeave.goalExit = exitLen
+		return lanePoint
+	end
+	GlyphLeave.goalPick = "stay"
+	GlyphLeave.goalKind = "stay"
+	GlyphLeave.goalPathed = false
+	GlyphLeave.goalMinDist = math.sqrt(ax * ax + ay * ay)
+	GlyphLeave.goalExit = 0
+	return Vector(botLoc.x, botLoc.y, botLoc.z)
+end
 -- The lane walk is sampled every 50: a tree line is narrower than the ring check's 100.
 GlyphLeave.LANE_SAMPLE = 50
 -- No ring goal has a clear straight walk (pick=none): walk toward our base along the lane, not straight away into the
@@ -11728,15 +11782,25 @@ GlyphLeave.LANE_SAMPLE = 50
 -- the caller keeps its old goal (and the lane is not asked again for GLYPH_REPATH_SECS: the re-aim of a falling
 -- walk-out runs every think). Retreating bots take the same walk: the retreat mode has no script Think (Valve's own),
 -- so its goal cannot be read; a retreating bot told to stay is let go instead (Usage.LeaveGlyphedTower).
+-- First candidates (maintainer 2026-12-12): the ray straight away from the enemy fountain from the bot's spot at
+-- `radius` and 400 farther (LaneTowerRules.GlyphFountainAwayGoal), kept only when its straight walk is clear (into the
+-- trees it loses to the lane points): pick=fountain-away, moved directly. Every candidate must not end nearer the enemy
+-- fountain (LaneTowerRules.GlyphFountainOk). clearOnly: only a clear walk, and no stay or "none" (the callers' first
+-- pass, before the straight ring goals). The candidates are built once per frame and radius.
 GlyphLeave.laneNoneUntil = nil
-function GlyphLeave.LaneFallback(tower, reach, radius)
-	if DotaTime() < (GlyphLeave.laneNoneUntil or -1) then
-		return nil
+GlyphLeave.laneCache = nil
+function GlyphLeave.LaneCandidates(tower, radius)
+	local now = GameTime()
+	local cache = GlyphLeave.laneCache
+	if cache ~= nil and cache.at == now and cache.tower == tower and cache.radius == radius then
+		return cache.list
 	end
 	local towerLoc = tower:GetLocation()
 	local botLoc = bot:GetLocation()
+	local ax, ay = botLoc.x - towerLoc.x, botLoc.y - towerLoc.y
+	local ex, ey = GlyphLeave.EnemyFountainOffset(towerLoc)
 	local candidates, seen = {}, {}
-	local function Add(point)
+	local function Add(point, kind)
 		if point == nil then
 			return
 		end
@@ -11744,20 +11808,44 @@ function GlyphLeave.LaneFallback(tower, reach, radius)
 		if seen[key] then
 			return
 		end
+		local clear = GlyphLeave.ClearWalk(botLoc, point, nil, GlyphLeave.LANE_SAMPLE)
+		if kind == "fountain-away" and not clear then
+			return
+		end
 		seen[key] = true
 		candidates[#candidates + 1] = {
 			x = point.x - towerLoc.x,
 			y = point.y - towerLoc.y,
-			kind = "lane",
-			clear = GlyphLeave.ClearWalk(botLoc, point, nil, GlyphLeave.LANE_SAMPLE),
+			kind = kind,
+			clear = clear,
 		}
 	end
-	Add(GlyphLeave.LanePoint(tower, radius))
-	Add(GlyphLeave.LanePoint(tower, radius + 400))
-	Add(GlyphLeave.LanePoint(tower, radius, botLoc))
+	for _, r in ipairs({ radius, radius + 400 }) do
+		local fx, fy = LaneTowerRules.GlyphFountainAwayGoal(ax, ay, ex, ey, r)
+		if fx ~= nil then
+			Add(Vector(towerLoc.x + fx, towerLoc.y + fy, botLoc.z), "fountain-away")
+		end
+	end
+	Add(GlyphLeave.LanePoint(tower, radius), "lane")
+	Add(GlyphLeave.LanePoint(tower, radius + 400), "lane")
+	Add(GlyphLeave.LanePoint(tower, radius, botLoc), "lane")
+	GlyphLeave.laneCache = { at = now, tower = tower, radius = radius, list = candidates }
+	return candidates
+end
+function GlyphLeave.LaneFallback(tower, reach, radius, clearOnly)
+	if clearOnly ~= true and DotaTime() < (GlyphLeave.laneNoneUntil or -1) then
+		return nil
+	end
+	local towerLoc = tower:GetLocation()
+	local botLoc = bot:GetLocation()
+	local candidates = GlyphLeave.LaneCandidates(tower, radius)
 	local ax, ay = botLoc.x - towerLoc.x, botLoc.y - towerLoc.y
-	local pick, why = LaneTowerRules.GlyphLaneFallback(ax, ay, candidates, reach)
+	local ex, ey = GlyphLeave.EnemyFountainOffset(towerLoc)
+	local pick, why = LaneTowerRules.GlyphLaneFallback(ax, ay, candidates, reach, ex, ey, clearOnly)
 	if pick == nil then
+		if clearOnly == true then
+			return nil
+		end
 		if why ~= "stay" then
 			GlyphLeave.laneNoneUntil = DotaTime() + LaneTowerRules.GLYPH_REPATH_SECS
 			return nil
@@ -11769,7 +11857,11 @@ function GlyphLeave.LaneFallback(tower, reach, radius)
 		GlyphLeave.goalExit = 0
 		return Vector(botLoc.x, botLoc.y, botLoc.z)
 	end
-	GlyphLeave.goalPick = pick.clear and "lane-fallback" or "lane-path"
+	if pick.kind == "fountain-away" then
+		GlyphLeave.goalPick = "fountain-away"
+	else
+		GlyphLeave.goalPick = pick.clear and "lane-fallback" or "lane-path"
+	end
 	GlyphLeave.goalKind = GlyphLeave.goalPick
 	GlyphLeave.goalPathed = not pick.clear
 	GlyphLeave.goalMinDist = pick.minDist
@@ -11781,7 +11873,7 @@ end
 function GlyphLeave.NoteGoal(hold, goal)
 	local pick = GlyphLeave.goalPick
 	hold.pick = pick
-	if pick == "lane-fallback" or pick == "lane-path" or pick == "stay" then
+	if pick == "lane-fallback" or pick == "lane-path" or pick == "stay" or pick == "fountain-away" then
 		hold.fallback = pick
 		hold.fallbackGoal = goal
 		hold.fallbackMin = GlyphLeave.goalMinDist
@@ -11807,12 +11899,17 @@ function GlyphLeave.ClearGoal(tower, reach, dist, radius, dx, dy, minRadius)
 		(reach or 0) + LaneTowerRules.EXIT_MARGIN + LaneTowerRules.EXIT_STEP,
 		type(minRadius) == "number" and minRadius or 0
 	)
-	local goals =
-		LaneTowerRules.GlyphRingGoals(botLoc.x - towerLoc.x, botLoc.y - towerLoc.y, dx, dy, radius, nearRadius)
+	local ax, ay = botLoc.x - towerLoc.x, botLoc.y - towerLoc.y
+	local ex, ey = GlyphLeave.EnemyFountainOffset(towerLoc)
+	local goals = LaneTowerRules.GlyphRingGoals(ax, ay, dx, dy, radius, nearRadius)
 	for i = 1, #goals do
 		local offset = goals[i]
 		local goal = Vector(towerLoc.x + offset.x, towerLoc.y + offset.y, botLoc.z)
-		if GlyphLeave.ClearWalk(botLoc, goal, level) then
+		-- Not nearer the enemy fountain (LaneTowerRules.GlyphFountainOk, maintainer 2026-12-12).
+		if
+			LaneTowerRules.GlyphFountainOk(ax, ay, offset.x, offset.y, ex, ey)
+			and GlyphLeave.ClearWalk(botLoc, goal, level)
+		then
 			GlyphLeave.goalPick = offset.kind
 			return goal
 		end
@@ -11838,6 +11935,11 @@ function GlyphLeave.ExitDirect(tower, reach, dist, minRadius)
 		fountain.x - towerLoc.x,
 		fountain.y - towerLoc.y
 	)
+	-- First a clear walk away from the enemy fountain or down the lane (maintainer 2026-12-12).
+	local clearGoal = GlyphLeave.LaneFallback(tower, reach, radius, true)
+	if clearGoal ~= nil then
+		return clearGoal
+	end
 	GlyphLeave.goalKind = "away"
 	-- A goal whose straight walk is clear (game 120: the bent goal lay below the Dire mid T3's high ground, and the way
 	-- there ran down the ramp past the tower). None clear: the bent goal, as before.
@@ -11851,7 +11953,7 @@ function GlyphLeave.ExitDirect(tower, reach, dist, minRadius)
 	if laneGoal ~= nil then
 		return laneGoal
 	end
-	return Vector(towerLoc.x + dx * radius, towerLoc.y + dy * radius, botLoc.z)
+	return GlyphLeave.FountainGuard(tower, Vector(towerLoc.x + dx * radius, towerLoc.y + dy * radius, botLoc.z), radius)
 end
 -- Seconds of Glyph left on the tower (modifier remaining when the API gives one), else the 7s structure duration.
 -- Used to stamp hold.untilAt so a lost-sight HasModifier flicker does not end the walk-out (game 108 t=1074).
@@ -11882,7 +11984,7 @@ end
 -- exitSecs= (seconds at the bot's move speed until the walk is out of the reach) and path=direct|pathed.
 function GlyphLeave.Repath(hold, tower, dist, why)
 	local move = LaneTowerRules.GlyphHoldMove(hold.stalls)
-	local stalledLane = why == "stalled" and hold.fallback == "lane-fallback"
+	local stalledKind = why == "stalled" and not hold.fallbackPathed and hold.fallback or nil
 	GlyphLeave.ResetPick()
 	local goal = nil
 	if move == "away" then
@@ -11898,12 +12000,14 @@ function GlyphLeave.Repath(hold, tower, dist, why)
 	GlyphLeave.NoteGoal(hold, goal)
 	-- A straight lane walk that stalled (the passable check missed a tree line or a cliff edge) goes by the engine's
 	-- path next time, not straight at the same goal again.
-	if stalledLane and hold.fallback == "lane-fallback" then
+	if stalledKind == "lane-fallback" and hold.fallback == "lane-fallback" then
 		hold.fallback = "lane-path"
 		hold.fallbackPathed = true
 		hold.pick = "lane-path"
 		hold.home = "lane-path"
 		GlyphLeave.goalPick = "lane-path"
+	elseif stalledKind == "fountain-away" and hold.fallback == "fountain-away" then
+		hold.fallbackPathed = true
 	end
 	local laneTail = ""
 	if hold.fallback ~= nil then
@@ -11915,6 +12019,21 @@ function GlyphLeave.Repath(hold, tower, dist, why)
 			exitSecs = (GlyphLeave.goalExit or 0) / speed
 		end
 		laneTail = string.format(" exitSecs=%.1f path=%s", exitSecs, hold.fallbackPathed and "pathed" or "direct")
+	end
+	-- fountainGain=: how much farther from the enemy fountain the goal is than the bot (maintainer 2026-12-12).
+	if goal ~= nil then
+		local towerLoc = tower:GetLocation()
+		local botLoc = bot:GetLocation()
+		local ex, ey = GlyphLeave.EnemyFountainOffset(towerLoc)
+		local gain = LaneTowerRules.GlyphFountainGain(
+			botLoc.x - towerLoc.x,
+			botLoc.y - towerLoc.y,
+			goal.x - towerLoc.x,
+			goal.y - towerLoc.y,
+			ex,
+			ey
+		)
+		laneTail = laneTail .. string.format(" fountainGain=%d", math.floor(gain or 0))
 	end
 	local goalDist, heights = 0, "-"
 	if goal ~= nil then
@@ -12477,13 +12596,19 @@ function Usage.LeaveGlyphedTower()
 	}
 	local okDeaths, deaths = pcall(GetHeroDeaths, bot:GetPlayerID())
 	newHold.deaths = okDeaths and type(deaths) == "number" and deaths or nil
+	-- A first goal that is a lane walk (fountain-away, lane-path, stay) is kept like one (GlyphLeave.NoteGoal).
+	GlyphLeave.NoteGoal(newHold, goal)
 	bot._glyphLeaveHold = newHold
 	if seed > 0 then
 		newHold.repathAt = now
 		GlyphLeave.Repath(newHold, focus.tower, focus.dist, "push-stalled")
 		if LaneTowerRules.GlyphHoldMove(seed) == "direct" then
-			-- The goal Repath kept (hold.directGoal), the one the next thinks send.
-			bot:Action_MoveDirectly(newHold.directGoal)
+			-- The goal Repath kept (hold.directGoal or a lane walk's hold.fallbackGoal), the one the next thinks send.
+			if newHold.fallbackGoal ~= nil and newHold.fallbackPathed then
+				bot:Action_MoveToLocation(newHold.fallbackGoal)
+			else
+				bot:Action_MoveDirectly(newHold.fallbackGoal or newHold.directGoal)
+			end
 			return GlyphLeave.Moved(focus.dist, focus.reach)
 		end
 		goal = newHold.goal
