@@ -959,7 +959,8 @@ function Think()
 				minimum = minimum,
 			})
 			local alreadyClearing = GatherCamp.AlreadyClearing(bot)
-			-- The camp is picked around where the bot waits (kept per gather) or the pit, never past the group ring.
+			-- The camp is picked around where the bot waits or the pit, never past the group ring. The wait spot belongs to
+			-- this gather and moves to wherever the bot stands still without a camp (bounded by the ring).
 			if atWait and not alreadyClearing then
 				bot._roshWaitSpot = waitWhy == "rally" and rally or bot:GetLocation()
 				bot._roshWaitSpotKey = bot._roshGatherAt
