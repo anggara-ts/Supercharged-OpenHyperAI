@@ -524,6 +524,11 @@ function HuskarFight.HitBack(bot)
 	if read == nil or not Rules.HitsBack(read.verdict, read.creeps, read.allyCreeps) then
 		return false
 	end
+	-- Outside a stand the order gives way to a tower that shoots him and to a retreat that is already running (the
+	-- tower escape, the enemy-base run, a leave): those walk him out, and an attack order would stop the walk.
+	if read.verdict ~= "stand" and (read.tower or bot:GetActiveMode() == BOT_MODE_RETREAT) then
+		return false
+	end
 	local target, kind = HitBackTarget(bot, read)
 	if target == nil then
 		return false

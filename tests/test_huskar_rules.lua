@@ -574,6 +574,15 @@ T.test("huskar_fight: he hits the creeps back, the last will is a stand", functi
 	T.ok(printed("huskar hit-back verdict=trade target=creep_lane kind=creep"), "the hit-back line")
 	T.ok(printed("huskar fight-read verdict=trade"), "the fight-read line")
 	T.ok(printed("creeps=1 allyCreeps=0"), "creeps= in the fight-read line")
+	-- A retreat that is already running (a tower escape, the enemy-base run) is not stopped by the order.
+	Stub.time = 300.5
+	bot.GetActiveMode = function()
+		return BOT_MODE_RETREAT
+	end
+	ordered = nil
+	T.eq(Fight.HitBack(bot), false, "in retreat mode a trade gives no order")
+	T.eq(ordered, nil, "no order while retreating")
+	bot.GetActiveMode = nil
 	-- A wave of ours is there: the laning mode keeps the frame.
 	Stub.time = 301
 	ours = { creepAt(GetTeam()) }
