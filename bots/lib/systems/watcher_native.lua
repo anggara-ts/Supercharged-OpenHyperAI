@@ -18,7 +18,9 @@
 --   [SHy-WATCHER] state lamp=     once per bot after the horn: does the bot have ability_lamp_use (the patch check);
 --   [SHy-WATCHER] other-trip      mode 28 read as a Tormentor (or unknown) trip after 20:00: no rescue, no visit logs.
 -- The rescue: mode_team_roam_generic.lua returns RescueDesire (above the watcher mode's latched desire) and its Think
--- walks the bot to its lane front, for RESCUE_SECS and until it is RESCUE_AWAY from the watcher (at most
+-- walks the bot to its lane front (with 2+ enemy heroes seen near the front in the last 8s: our nearest standing tower
+-- of that lane with none there, else the ancient; game 122), for RESCUE_SECS and until it is RESCUE_AWAY from the
+-- watcher (at most
 -- RESCUE_MAX). That watcher is then skipped for SKIP_SECS: a new visit to it is rescued at once (why=skip).
 -- The rules are pure in watcher_rules.lua (tests/test_watcher_rules.lua).
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
@@ -157,17 +159,73 @@ local function EndVisit(bot, visit, now, why)
 	)
 end
 
-local function LaneGoal(bot)
+-- Our standing towers of a lane, { x, y } (the guard of danger_map.lua LivingTowers).
+local function LaneTowers(team, lane)
+	local ids
+	if lane == LANE_TOP then
+		ids = { TOWER_TOP_1, TOWER_TOP_2, TOWER_TOP_3 }
+	elseif lane == LANE_BOT then
+		ids = { TOWER_BOT_1, TOWER_BOT_2, TOWER_BOT_3 }
+	else
+		ids = { TOWER_MID_1, TOWER_MID_2, TOWER_MID_3 }
+	end
+	local list = {}
+	for _, id in ipairs(ids) do
+		local tower = id ~= nil and GetTower(team, id) or nil
+		if tower ~= nil and tower:IsAlive() then
+			local loc = tower:GetLocation()
+			list[#list + 1] = { x = loc.x, y = loc.y }
+		end
+	end
+	return list
+end
+
+-- Every living enemy hero's last-seen spot, { x, y, ago } (the guard of danger_map.lua Rebuild). The enemy team is
+-- read from the bot (this module may serve both teams' bots).
+local function SeenEnemies(team)
+	local list = {}
+	for _, pid in ipairs(GetTeamPlayers(team == TEAM_RADIANT and TEAM_DIRE or TEAM_RADIANT) or {}) do
+		if IsHeroAlive(pid) then
+			local info = GetHeroLastSeenInfo(pid)
+			local seen = info ~= nil and info[1] or nil
+			if seen ~= nil and seen.location ~= nil and seen.time_since_seen ~= nil then
+				list[#list + 1] = { x = seen.location.x, y = seen.location.y, ago = seen.time_since_seen }
+			end
+		end
+	end
+	return list
+end
+
+-- The rescue's goal (watcher_rules.lua RescueGoal): the lane front, or, with enemies seen near it, our nearest
+-- standing tower of that lane, else the ancient. Goal vector (nil: none), kind, enemies seen near the front (-1: the
+-- last-seen read failed, so the goal is the lane front unchecked).
+local function RescueGoal(bot)
+	local team = bot:GetTeam()
 	local lane = bot:GetAssignedLane()
 	if lane ~= LANE_TOP and lane ~= LANE_MID and lane ~= LANE_BOT then
 		lane = LANE_MID
 	end
-	local goal = GetLaneFrontLocation(bot:GetTeam(), lane, -300)
-	if goal == nil then
-		local ancient = GetAncient(bot:GetTeam())
-		goal = ancient ~= nil and ancient:GetLocation() or nil
+	local frontLoc = GetLaneFrontLocation(team, lane, -300)
+	local ancient = GetAncient(team)
+	local ancientLoc = ancient ~= nil and ancient:GetLocation() or nil
+	local okE, enemies = pcall(SeenEnemies, team)
+	local okT, towers = pcall(LaneTowers, team, lane)
+	local here = bot:GetLocation()
+	local x, y, kind, frontSeen = Rules.RescueGoal({
+		bx = here.x,
+		by = here.y,
+		front = frontLoc ~= nil and { x = frontLoc.x, y = frontLoc.y } or nil,
+		towers = okT and towers or {},
+		base = ancientLoc ~= nil and { x = ancientLoc.x, y = ancientLoc.y } or nil,
+		enemies = okE and enemies or {},
+	})
+	if not okE then
+		frontSeen = -1 -- the last-seen read failed: logged as enemiesSeen=-1
 	end
-	return goal
+	if x == nil then
+		return nil, nil, frontSeen
+	end
+	return Vector(x, y, 0), kind, frontSeen
 end
 
 -- An enemy hero close, or a hit from one: no rescue starts, and a running one lets go (retreat / fights own it).
@@ -176,26 +234,57 @@ local function InDanger(bot)
 	return #enemies > 0 or bot:WasRecentlyDamagedByAnyHero(1.5)
 end
 
-local function StartRescue(bot, visit, why, now)
+-- Starts a rescue walk to RescueGoal (the lane front, or our nearest safe tower of that lane when enemy heroes were
+-- seen near the front; team roam runs it, RescueDesire / RescueThink) away from sx,sy, which is
+-- then skipped for SKIP_SECS (not for why=skip) in skips (default: the watcher's list). Also used for Valve's
+-- outpost mode (outpost_native.lua: tag "OUTPOST" for its rescue-end line, its own skip list, because two watchers
+-- stand within SKIP_RADIUS of the outposts; limits = Rules.OUTPOST for its desire, above Valve's outpost mode). Nil
+-- when the bot is in danger or has no goal; else the rescue.
+function M.BeginRescue(bot, why, sx, sy, now, tag, skips, limits)
 	if InDanger(bot) then
-		return
+		return nil
 	end
-	local here = bot:GetLocation()
-	local sx, sy = visit.lx or here.x, visit.ly or here.y
-	local goal = LaneGoal(bot)
+	local goal, goalKind, enemiesSeen = RescueGoal(bot)
 	if goal == nil then
-		return
+		return nil
 	end
 	local okD, modeDesire = pcall(bot.GetActiveModeDesire, bot)
-	local desire = Rules.RescueDesire(okD and modeDesire or 0)
-	bot._watcherNativeRescue =
-		{ startAt = now, why = why, goal = goal, desire = desire, sx = sx, sy = sy, moveAt = -999 }
-	bot._watcherNativeSkips = bot._watcherNativeSkips or {}
-	if why ~= "skip" then
-		Rules.AddSkip(bot._watcherNativeSkips, sx, sy, now)
+	local rescue = {
+		startAt = now,
+		why = why,
+		goal = goal,
+		goalKind = goalKind,
+		-- goalWhy: why the goal is not the lane front ("-": it is).
+		goalWhy = goalKind == "front" and "-" or enemiesSeen >= Rules.SEEN_MIN and "enemies-seen" or "no-front",
+		enemiesSeen = enemiesSeen,
+		desire = Rules.RescueDesire(okD and modeDesire or 0, limits),
+		sx = sx,
+		sy = sy,
+		moveAt = -999,
+		tag = tag or "WATCHER",
+	}
+	bot._watcherNativeRescue = rescue
+	if skips == nil then
+		bot._watcherNativeSkips = bot._watcherNativeSkips or {}
+		skips = bot._watcherNativeSkips
 	end
+	if why ~= "skip" then
+		Rules.AddSkip(skips, sx, sy, now)
+	end
+	return rescue
+end
+
+local function StartRescue(bot, visit, why, now)
+	local here = bot:GetLocation()
+	local sx, sy = visit.lx or here.x, visit.ly or here.y
+	local rescue = M.BeginRescue(bot, why, sx, sy, now)
+	if rescue == nil then
+		return
+	end
+	local goal, desire = rescue.goal, rescue.desire
 	Log(
-		"[SHy-WATCHER] t=%.0f %s rescue why=%s secs=%.1f near=%s dist=%s channel=%s desire=%.2f watcher=%s src=%s goal=%s",
+		"[SHy-WATCHER] t=%.0f %s rescue why=%s secs=%.1f near=%s dist=%s channel=%s desire=%.2f watcher=%s src=%s goal=%s "
+			.. "goalKind=%s goalWhy=%s enemiesSeen=%d",
 		now,
 		Hero(bot),
 		why,
@@ -206,7 +295,10 @@ local function StartRescue(bot, visit, why, now)
 		desire,
 		Xy(sx, sy),
 		visit.src,
-		Xy(goal.x, goal.y)
+		Xy(goal.x, goal.y),
+		rescue.goalKind,
+		rescue.goalWhy,
+		rescue.enemiesSeen
 	)
 	EndVisit(bot, visit, now, "rescue")
 end
@@ -504,7 +596,8 @@ function M.RescueDesire(bot)
 	end
 	bot._watcherNativeRescue = nil
 	Log(
-		"[SHy-WATCHER] t=%.0f %s rescue-end why=%s secs=%.1f away=%d from=%s",
+		"[SHy-%s] t=%.0f %s rescue-end why=%s secs=%.1f away=%d from=%s",
+		rescue.tag or "WATCHER",
 		now,
 		Hero(bot),
 		why,
@@ -515,7 +608,7 @@ function M.RescueDesire(bot)
 	return 0, true
 end
 
--- mode_team_roam_generic.lua Think: walk to the lane front while a rescue runs. True when it gave the order.
+-- mode_team_roam_generic.lua Think: walk to the rescue's goal while a rescue runs. True when it gave the order.
 function M.RescueThink(bot)
 	local rescue = bot._watcherNativeRescue
 	if rescue == nil then

@@ -23,7 +23,7 @@ R.GRACE = 2 -- a visit survives a flip to another mode this short (Valve's mode 
 R.RESCUE_SECS = 4 -- a rescue runs at least this long ...
 R.RESCUE_AWAY = 1000 -- ... and until the bot is this far from the watcher it left
 R.RESCUE_MAX = 8 -- never longer than this
-R.RESCUE_ARRIVED = 200 -- at the walk's goal (the lane front)
+R.RESCUE_ARRIVED = 200 -- at the walk's goal (RescueGoal: the lane front, a tower or the ancient)
 R.SKIP_SECS = 120 -- a rescued watcher is left alone this long
 R.SKIP_RADIUS = 800 -- the same watcher: a visit this close to a skipped one
 R.SPOT_RADIUS = 1500 -- a known spot this close is the watcher the visit is about
@@ -33,6 +33,38 @@ R.TORMENTOR_RADIUS = 3000 -- after it, mode 28 this close to a Tormentor pit cou
 R.DESIRE_MIN = 0.55
 R.DESIRE_MAX = 0.85
 R.DESIRE_OVER = 0.1
+
+-- The same visit rules for Valve's own outpost mode, on trial behind Customize.Outpost_Native_Trial (#111,
+-- bots/lib/systems/outpost_native.lua; pass as Step's o.limits). Game files (7.42, scripts/npc/npc_abilities.txt):
+-- ability_capture is a channelled unit-target ability, AbilityCastRange 300, base_capture_time 6.0 (it has no
+-- AbilityChannelTime key). A capture channel is never cut, and its end does not end the visit (a cut channel may be
+-- started again): the rescue only takes a bot that stands still without channelling, or a visit that runs too long.
+R.OUTPOST = {
+	CAST_RANGE = 300, -- game files: ability_capture AbilityCastRange
+	CHANNEL_TIME = 6.0, -- game files: ability_capture base_capture_time
+	CHANNEL_SLACK = 0.5,
+	NEVER_CUT_CHANNEL = true,
+	CHANNEL_DONE = false,
+	PROGRESS = 50,
+	STALL_SECS = 3.5,
+	STALL_SECS_TURBO = 2.5,
+	-- At the outpost: our own capture code (before 7.42) cast the capture from within 600 and gave up after 10s there
+	-- with no capture started (mode_outpost_generic.lua capture-giveup).
+	NEAR = 600,
+	NEAR_SECS = 10,
+	-- Outposts sit in the jungle, farther from the lanes than the river watchers: a walk from the far side of the map
+	-- at 300-350 move speed takes up to ~25s, and progress (closer to GetTarget(), or moving) is checked on its own.
+	-- Judgement value.
+	VISIT_SECS = 30,
+	-- The rescue's desire (RescueDesire's limits): a fixed 0.97, above every desire Valve's outpost mode showed
+	-- (test/next 89c48ce, [SHy-OUTPOST] native-enter desire= 0.50 / 0.75 / 0.90 / 0.95; 0.95 once the bot stands at
+	-- the outpost). The watcher's cap 0.85 lost to it: `rescue why=skip ... desire=0.85` then `rescue-end why=time
+	-- secs=8.0 away=139`, 66 times, Death Prophet, Techies and Dark Willow ~150s each at 3392,-449. A floor too, not
+	-- only a cap: the desire is latched at the start, and a rescue latched at 0.60 (Death Prophet t=1770, dist=2401)
+	-- was walked back to the outpost (rescue-end why=time away=141) when Valve's desire rose to 0.95.
+	DESIRE_MIN = 0.97,
+	DESIRE_MAX = 0.97,
+}
 
 -- Watcher spots. Watchers are in no unit list in 7.42 ([SHy-WATCHER] lanterns=0, games 051-074), so the spots are
 -- fixed. Verified: where a human cast ability_lamp_use in game 074 (#220 human trace). Guessed, not verified: the two
@@ -107,58 +139,72 @@ function R.Retarget(visit, now)
 	visit.best, visit.bestAt, visit.nearAt = nil, now, nil
 end
 
--- One step of a visit while the bot is in Valve's watcher mode. o = { now, dist (to the watcher the engine targets,
--- nil when unknown: then progress is plain movement), nearDist, x, y, channeling, turbo }. Returns the rescue reason
--- or nil:
---   channel-done  a channel ran in this visit and has ended;
+-- One step of a visit while the bot is in Valve's watcher mode (or, with o.limits = R.OUTPOST, its outpost mode).
+-- o = { now, dist (to the watcher the engine targets, nil when unknown: then progress is plain movement), nearDist,
+-- x, y, channeling, turbo, limits (default: this table's watcher values) }. Returns the rescue reason or nil:
+--   channel-done  a channel ran in this visit and has ended (not with limits.CHANNEL_DONE == false: there a channel's
+--                 end restarts the stall and near clocks instead);
 --   too-long      the visit passed VISIT_SECS, or NEAR_SECS at the watcher;
 --   no-progress   not closer (or, with no known watcher, not moved) by PROGRESS for STALL_SECS, not channelling.
--- A channel younger than CHANNEL_TIME + CHANNEL_SLACK is never cut.
+-- A channel younger than CHANNEL_TIME + CHANNEL_SLACK is never cut (with limits.NEVER_CUT_CHANNEL, no channel is).
+-- visit.channelSecs adds up the channel time seen.
 function R.Step(visit, o)
+	local L = o.limits or R
 	-- nearDist (optional): the distance to a watcher that only names "at the watcher" (a verified spot the engine may
 	-- not be heading for), not progress.
 	local nearDist = o.nearDist or o.dist
 	if nearDist ~= nil then
 		visit.minDist = math.min(visit.minDist or math.huge, nearDist)
-		if nearDist <= R.NEAR and visit.nearAt == nil then
+		if nearDist <= L.NEAR and visit.nearAt == nil then
 			visit.nearAt = o.now
 		end
 	end
 	if o.dist ~= nil then
-		if visit.best == nil or o.dist < visit.best - R.PROGRESS then
+		if visit.best == nil or o.dist < visit.best - L.PROGRESS then
 			visit.best, visit.bestAt = o.dist, o.now
 		end
-	elseif visit.ax == nil or Dist(o.x, o.y, visit.ax, visit.ay) > R.PROGRESS then
+	elseif visit.ax == nil or Dist(o.x, o.y, visit.ax, visit.ay) > L.PROGRESS then
 		visit.ax, visit.ay, visit.bestAt = o.x, o.y, o.now
 	end
 	if o.channeling then
 		visit.chanAt = visit.chanAt or o.now
 		visit.channelSeen = true
-		if o.now - visit.chanAt < R.CHANNEL_TIME + R.CHANNEL_SLACK then
+		if L.NEVER_CUT_CHANNEL or o.now - visit.chanAt < L.CHANNEL_TIME + L.CHANNEL_SLACK then
 			return nil
 		end
 	else
+		if visit.chanAt ~= nil then
+			visit.channelSecs = (visit.channelSecs or 0) + (o.now - visit.chanAt)
+			if L.CHANNEL_DONE == false then
+				-- The channel ended (a capture, or a cut one): the engine gets a fresh stall and near window to start
+				-- the next one or to leave.
+				visit.bestAt = o.now
+				visit.nearAt = visit.nearAt ~= nil and o.now or nil
+			end
+		end
 		visit.chanAt = nil
-		if visit.channelSeen then
+		if visit.channelSeen and L.CHANNEL_DONE ~= false then
 			return "channel-done"
 		end
 	end
-	if o.now - visit.startAt >= R.VISIT_SECS then
+	if o.now - visit.startAt >= L.VISIT_SECS then
 		return "too-long"
 	end
-	if visit.nearAt ~= nil and o.now - visit.nearAt >= R.NEAR_SECS then
+	if visit.nearAt ~= nil and o.now - visit.nearAt >= L.NEAR_SECS then
 		return "too-long"
 	end
-	if not o.channeling and o.now - visit.bestAt >= (o.turbo and R.STALL_SECS_TURBO or R.STALL_SECS) then
+	if not o.channeling and o.now - visit.bestAt >= (o.turbo and L.STALL_SECS_TURBO or L.STALL_SECS) then
 		return "no-progress"
 	end
 	return nil
 end
 
--- The rescue's desire: above the watcher mode's own (game 049: 0.48), latched when the rescue starts.
-function R.RescueDesire(watcherDesire)
-	local d = (tonumber(watcherDesire) or 0) + R.DESIRE_OVER
-	return math.max(R.DESIRE_MIN, math.min(R.DESIRE_MAX, d))
+-- The rescue's desire: above the watcher mode's own (game 049: 0.48), latched when the rescue starts. limits
+-- (optional, e.g. R.OUTPOST): its DESIRE_MIN / DESIRE_MAX / DESIRE_OVER replace this table's where set.
+function R.RescueDesire(watcherDesire, limits)
+	local L = limits or R
+	local d = (tonumber(watcherDesire) or 0) + (L.DESIRE_OVER or R.DESIRE_OVER)
+	return math.max(L.DESIRE_MIN or R.DESIRE_MIN, math.min(L.DESIRE_MAX or R.DESIRE_MAX, d))
 end
 
 -- Why a running rescue ends now, or nil. elapsed: seconds since it started; awayDist: from the watcher it left;
@@ -185,6 +231,80 @@ function R.RescueEndWhy(elapsed, awayDist, goalDist, danger, alive)
 		return "time"
 	end
 	return nil
+end
+
+-- The rescue's goal (#111, game 122 t=1887-1893): the lane front, unless enemy heroes were seen near it. Dazzle's
+-- watcher rescue (why=channel-done, goal=-2903,5556, Dire's top lane front) walked him from the watcher at
+-- -671,7129 into Radiant's five pushing top: rescue-end why=away at t=1891 with 4 enemies within 1200, dead at
+-- t=1893, the first death of a 0-for-6 fight. Seven seconds before the rescue, at t=1880, Dire's lane-front gate
+-- read 2 visible enemies within 2200 of the top lane front (`[SHy-PUSH] push-gate why=lane-front-enemies ...
+-- lane=1 enemies=2 visible=2`), and Techies was seen ~1100 from the goal (`[SHy-WARD] lane-obs ... at=-4028,5520
+-- enemy=techies`). SEEN_RADIUS is the lane-front gate's radius (push.lua LANE_FRONT_RADIUS 2200), not the ~1500 of
+-- the plan: no line puts the second enemy closer than 2200. SEEN_SECS: judgement value (an enemy seen this recently
+-- is still about there).
+R.SEEN_SECS = 8
+R.SEEN_RADIUS = 2200
+R.SEEN_MIN = 2 -- this many seen near the front: no rescue walks there
+R.TOWER_BACK = 300 -- a tower goal stands this far behind the tower, toward our ancient
+
+-- enemies: list of { x, y, ago } (ago: seconds since GetHeroLastSeenInfo saw that hero). How many were seen within
+-- SEEN_SECS and SEEN_RADIUS of x,y.
+function R.CountSeen(enemies, x, y)
+	local n = 0
+	for _, enemy in ipairs(enemies or {}) do
+		if enemy.ago ~= nil and enemy.ago <= R.SEEN_SECS and Dist(enemy.x, enemy.y, x, y) <= R.SEEN_RADIUS then
+			n = n + 1
+		end
+	end
+	return n
+end
+
+-- The point d from x,y toward tx,ty (the target itself when closer).
+function R.Toward(x, y, tx, ty, d)
+	local len = Dist(x, y, tx, ty)
+	if len <= d or len == 0 then
+		return tx, ty
+	end
+	return x + (tx - x) * d / len, y + (ty - y) * d / len
+end
+
+-- Where a rescue walks. o: bx, by (the bot); front ({ x, y } or nil: the lane front); towers (our standing towers of
+-- the bot's lane, { x, y }); base ({ x, y } or nil: our ancient); enemies (CountSeen's list). Returns x, y, kind and
+-- frontSeen (enemies seen near the front). kind: "front" (fewer than SEEN_MIN seen there), else "tower" (the
+-- standing lane tower nearest the bot with fewer than SEEN_MIN seen near it, TOWER_BACK behind it), else "ancient";
+-- no front: the ancient, as before. Nil x when there is no goal at all.
+function R.RescueGoal(o)
+	local front, base, enemies = o.front, o.base, o.enemies
+	if front == nil then
+		if base ~= nil then
+			return base.x, base.y, "ancient", 0
+		end
+		return nil, nil, nil, 0
+	end
+	local frontSeen = R.CountSeen(enemies, front.x, front.y)
+	if frontSeen < R.SEEN_MIN then
+		return front.x, front.y, "front", frontSeen
+	end
+	local best, bestDist = nil, math.huge
+	for _, tower in ipairs(o.towers or {}) do
+		if R.CountSeen(enemies, tower.x, tower.y) < R.SEEN_MIN then
+			local d = Dist(o.bx, o.by, tower.x, tower.y)
+			if d < bestDist then
+				best, bestDist = tower, d
+			end
+		end
+	end
+	if best ~= nil then
+		if base ~= nil then
+			local x, y = R.Toward(best.x, best.y, base.x, base.y, R.TOWER_BACK)
+			return x, y, "tower", frontSeen
+		end
+		return best.x, best.y, "tower", frontSeen
+	end
+	if base ~= nil then
+		return base.x, base.y, "ancient", frontSeen
+	end
+	return front.x, front.y, "front", frontSeen
 end
 
 -- skips: list of { x, y, untilAt }. Drops the expired ones; true when x,y is within SKIP_RADIUS of a live one.
