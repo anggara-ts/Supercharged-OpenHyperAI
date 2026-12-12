@@ -275,6 +275,7 @@ T.test("bex: Rubick's steal values and his Bex handler", function()
 	local Steal = require(GetScriptDirectory() .. "/lib/systems/spell_steal_rules")
 	T.eq(select(2, Steal.Value("bex_cosmic_horrors")), "area_disable", "Cosmic Horrors roots an area")
 	T.eq(select(2, Steal.Value("bex_howling_mass")), "big", "The Howling Mass is an ultimate")
+	T.eq(select(2, Steal.Value("bex_shriek")), "weak", "a Shriek he never casts is replaced by any steal")
 	local ok, Handler = Stub.load("bots/lib/hero/rubick_hero/bex")
 	if not ok then
 		error(tostring(Handler), 0)
@@ -296,4 +297,63 @@ T.test("bex: in the drafting pool as a support, below the always-candidate weigh
 	T.ok(weights ~= nil, "Bex has position weights (the pool and forced test picks need them)")
 	T.eq(table.concat(weights, ","), "5,5,5,45,45", "hand weights: pos 4 and 5")
 	T.ok(string.find(T.read("bots/hero_selection.lua"), '"npc_dota_hero_bex",', 1, true), "on the weak-hero list")
+end)
+
+-- 6. The skill list and the Eldritch Grasp self-cast probe --------------------------------------------------------
+
+-- Bex's real ability slots from tests/data/hero_abilities.lua (the client 7029 game files).
+local function bexSlots()
+	local fixture = assert(loadstring(T.read("tests/data/hero_abilities.lua"), "hero_abilities"))()
+	local entries = {}
+	for _, entry in ipairs(fixture.bex) do
+		local name, flags = string.match(entry .. "|", "^([^|]*)|([^|]*)")
+		entries[#entries + 1] = {
+			name = name,
+			ultimate = string.find(flags, "u") ~= nil,
+			hidden = string.find(flags, "h") ~= nil,
+			behavior = string.find(flags, "n") ~= nil and DOTA_ABILITY_BEHAVIOR_NOT_LEARNABLE or 0,
+		}
+	end
+	return entries
+end
+
+T.test("bex: the skill list takes the talents the file names", function()
+	Stub.reset({ hero = BEX, slot = 4 })
+	Stub.setSlots(GetBot(), bexSlots())
+	local ok, X = Stub.load("bots/heroes/hero_bex")
+	if not ok then
+		error(tostring(X), 0)
+	end
+	local list = X.sSkillList
+	T.eq(list[1], "bex_cosmic_horrors", "point 1")
+	T.eq(list[6], "bex_howling_mass", "point 6")
+	T.eq(list[10], "special_bonus_unique_bex_cosmic_horrors_cooldown", "level 10 talent")
+	T.eq(list[15], "special_bonus_unique_bex_howling_mass_cooldown", "level 15 talent")
+	T.eq(list[18], "special_bonus_unique_bex_madness_magic_resist_debuff_per_stack", "level 20 talent")
+	T.eq(list[19], "special_bonus_unique_bex_madness_debuff_duration", "level 25 talent")
+end)
+
+T.test("bex: the self-cast probe of Eldritch Grasp reads refused, or ok, 1.5s later", function()
+	local X = loadBex()
+	local bot = ready({ "bex_eldritch_grasp" })
+	bot._bexGraspSelfAt = 0
+	Stub.time = 1.0
+	T.eq(X.ConsiderEldritchGrasp(), BOT_ACTION_DESIRE_NONE, "no Grasp while the probe is open")
+	Stub.time = 1.6
+	X.SkillsComplement()
+	T.ok(printed("grasp%-self%-refused cd=0"), "no cooldown: refused")
+	T.eq(bot._bexGraspSelfRefused, true, "no more self casts")
+	T.eq(bot._bexGraspSelfAt, nil, "probe closed")
+
+	X = loadBex()
+	bot = ready({ "bex_eldritch_grasp" })
+	bot:GetAbilityByName("bex_eldritch_grasp").GetCooldownTimeRemaining = function()
+		return 12
+	end
+	bot._bexGraspSelfAt = 0
+	Stub.time = 1.6
+	X.SkillsComplement()
+	T.ok(printed("grasp%-self%-ok cd=12%.0"), "a cooldown: the game took it")
+	T.eq(bot._bexGraspSelfOk, true, "self casts allowed without a probe")
+	T.eq(bot._bexGraspSelfRefused, nil, "not refused")
 end)

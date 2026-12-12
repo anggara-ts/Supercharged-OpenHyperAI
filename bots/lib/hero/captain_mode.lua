@@ -321,7 +321,8 @@ local pickDelay = 28
 local minPickDelay = 15
 local maxPickDelay = 20
 local useFixedPickDelay = true
-excludedHeroes = { "npc_dota_hero_techies" }
+-- Bex & Bogg: "CMEnabled" "0" in client 7029 npc_dota_hero_bex.txt (#406), the only hero Captains Mode does not offer.
+excludedHeroes = { "npc_dota_hero_techies", "npc_dota_hero_bex" }
 laneAssignments = {
 	TEAM_RADIANT = { [1] = Lane.Bot, [2] = Lane.Mid, [3] = Lane.Top, [4] = Lane.Top, [5] = Lane.Bot },
 	TEAM_DIRE = { [1] = Lane.Top, [2] = Lane.Mid, [3] = Lane.Bot, [4] = Lane.Bot, [5] = Lane.Top },

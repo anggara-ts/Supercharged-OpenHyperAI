@@ -146,6 +146,11 @@ Rules.KIND = {
 	skywrath_mage_mystic_flare = "big",
 	zuus_lightning_bolt = "big",
 	zuus_thundergods_wrath = "big",
+	-- Weak: spells Rubick holds but never casts (bots/lib/hero/rubick_hero/bex.lua says why), so any steal replaces them.
+	bex_engorge = "weak",
+	bex_shriek = "weak",
+	bex_shriek_stop = "weak",
+	bex_tendril = "weak",
 }
 
 -- Is this a stolen-spell slot with nothing in it?

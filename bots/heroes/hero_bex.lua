@@ -15,8 +15,9 @@ local sRole = Fu.Item.GetRoleItemsBuyList(bot)
 -- Talents (Ability10-17 of the game file, two per tier): level 10 Cosmic Horrors cooldown -2 over Eldritch Grasp radius
 -- +50; level 15 The Howling Mass cooldown -15 over Cosmic Horror health +175; level 20 Madness magic resistance -0.2%
 -- per stack over Engorge barrier per hero; level 25 Madness duration +1s over Cosmic Horror haste. No match data for
--- the hero yet: a first guess for a support that wants its spells more often.
-local tTalentTreeList = { ["t25"] = { 0, 10 }, ["t20"] = { 10, 0 }, ["t15"] = { 0, 10 }, ["t10"] = { 10, 0 } }
+-- the hero yet: a first guess for a support that wants its spells more often. Fu.Skill.GetTalentBuild takes a tier's
+-- first talent (in slot order) for { 0, 10 } and its second for { 10, 0 }.
+local tTalentTreeList = { ["t25"] = { 10, 0 }, ["t20"] = { 0, 10 }, ["t15"] = { 10, 0 }, ["t10"] = { 0, 10 } }
 -- Cosmic Horrors first (root_duration 1.0 / 1.5 / 2.0 / 2.5 and impact_damage 50-125 grow, AbilityCooldown 16 flat),
 -- Eldritch Grasp second (AbilityCooldown 26 / 22 / 18 / 14), one point of Shriek early, the ultimate at 6 / 12 / 18.
 local tAllAbilityBuildList = { { 1, 2, 1, 3, 1, 6, 1, 2, 2, 2, 6, 3, 3, 3, 6 } }
@@ -139,6 +140,7 @@ end
 function X.SkillsComplement()
 	X.TrackShriek()
 	X.TrackMass()
+	X.CheckGraspSelfProbe()
 	if bot:IsChanneling() then
 		-- Fu.CanNotUseAbility is true for the whole channel, so the stop is checked first (as Keeper's Illuminate End).
 		X.ConsiderShriekStop()
@@ -251,12 +253,12 @@ end
 -- Eldritch Grasp (bex_eldritch_grasp): UNIT_TARGET | AOE on an ALLIED unit or building (AbilityUnitTargetTeam
 -- DOTA_UNIT_TARGET_TEAM_FRIENDLY), AbilityCastRange 700, AbilityCastPoint 0.0; enemies within tentacle_range 425-575 of
 -- that ally are slowed (slow_pct 25-40) and after duration 3.0 pulled to it (pull_damage 60-150). Whether Bex can cast
--- it on herself is unverified: a self cast that the game refuses is noted and not tried again.
+-- it on herself is unverified: the first self cast is a probe (X.CheckGraspSelfProbe), and no Grasp goes out while it
+-- is open, so the cooldown 1.5s later belongs to that cast.
 function X.ConsiderEldritchGrasp()
-	if not Fu.CanCastAbility(eldritchGraspAbility) then
+	if not Fu.CanCastAbility(eldritchGraspAbility) or bot._bexGraspSelfAt ~= nil then
 		return BOT_ACTION_DESIRE_NONE, nil
 	end
-	X.CheckGraspSelfRefused()
 	local castRange = eldritchGraspAbility:GetCastRange() + aetherRange
 	local tentacleRange = eldritchGraspAbility:GetSpecialValueInt("tentacle_range")
 	if tentacleRange <= 0 then
@@ -321,7 +323,7 @@ function X.ConsiderEldritchGrasp()
 			bestHeroes,
 			bestScore
 		)
-		if bestKind == "self" then
+		if bestKind == "self" and not bot._bexGraspSelfOk then
 			bot._bexGraspSelfAt = DotaTime()
 		end
 		return BOT_ACTION_DESIRE_HIGH, best
@@ -329,19 +331,22 @@ function X.ConsiderEldritchGrasp()
 	return BOT_ACTION_DESIRE_NONE, nil
 end
 
--- A self cast of Eldritch Grasp that left the spell ready 1.5s later: the game refused it (or something cancelled it).
--- Noted once, so the bot stops trying, and logged as evidence for the open question.
-function X.CheckGraspSelfRefused()
+-- The self-cast probe, every think: 1.5s after the first self cast of Eldritch Grasp, a cooldown means the game took
+-- it (self casts go on without a probe); no cooldown means it was refused (or something cancelled the order), and
+-- Bex stops trying. Either answer is logged once as evidence for the open question.
+function X.CheckGraspSelfProbe()
 	local at = bot._bexGraspSelfAt
 	if at == nil or DotaTime() - at < 1.5 then
 		return
 	end
 	bot._bexGraspSelfAt = nil
-	if eldritchGraspAbility:GetCooldownTimeRemaining() <= 0 then
-		bot._bexGraspSelfRefused = true
-		X.Log("grasp-self", 60, "grasp-self-refused (no cooldown 1.5s after a self cast)")
+	local cooldown = eldritchGraspAbility:GetCooldownTimeRemaining()
+	if cooldown > 0 then
+		bot._bexGraspSelfOk = true
+		X.Log("grasp-self", 60, "grasp-self-ok cd=%.1f", cooldown)
 	else
-		X.Log("grasp-self", 60, "grasp-self-ok cd=%.1f", eldritchGraspAbility:GetCooldownTimeRemaining())
+		bot._bexGraspSelfRefused = true
+		X.Log("grasp-self", 60, "grasp-self-refused cd=0 (1.5s after a self cast)")
 	end
 end
 
@@ -583,20 +588,24 @@ function X.TrackMass()
 		return
 	end
 	if bot:HasModifier(MASS_MODIFIER) then
-		state.seen = true
+		state.up = true
 		return
 	end
-	if not state.seen and DotaTime() - state.start < 2.0 then
+	if not state.up and DotaTime() - state.start < 2.0 then
 		return
 	end
 	bot._bexMass = nil
+	if not state.up then
+		-- The order went out but the Mass never came up (stunned in the 1.0s cast point, or the order was replaced).
+		X.Log("mass-end", 1, "howling-mass-missed why=%s hp=%.2f", state.why, Fu.GetHP(bot))
+		return
+	end
 	X.Log(
 		"mass-end",
 		1,
-		"howling-mass-end secs=%.1f moved=%.0f seen=%s why=%s hp=%.2f",
+		"howling-mass-end secs=%.1f moved=%.0f why=%s hp=%.2f",
 		DotaTime() - state.start,
 		GetUnitToLocationDistance(bot, state.loc),
-		tostring(state.seen == true),
 		state.why,
 		Fu.GetHP(bot)
 	)
