@@ -4,6 +4,10 @@
 -- HUMAN hero carry ability_capture / ability_lamp_use (always, only near the objective, only during the channel), and
 -- what does its channel look like from the bot API? Log only, no decision reads it.
 --
+-- Who is human: the player IDs of GetTeamPlayers(GetTeam()) whose IsPlayerBot reads false (role.lua's read, which the
+-- human's chat commands rely on), each matched to its hero by GetPlayerID (a team slot, else the allied hero list;
+-- docs/BOT_API_RUNTIME.md: on Dire with a human the GetTeamPlayers order is not the slot order); a slot whose IsBot()
+-- reads false is the fallback. The prober is told apart by its player ID, not by its handle.
 -- One bot per team (the first living bot slot) checks the team's human heroes every EVERY seconds. A human within
 -- NEAR of an outpost (unit list, name like outpost_native.lua's) or a watcher (a lantern unit, else
 -- watcher_rules.lua SPOTS) opens a window; it closes past EXIT, on death, or when another objective is nearer:
@@ -17,6 +21,10 @@
 --   [SHy-HUMAN] t= <human> objective-cast spell= loc= kind= dist=   a human ally's cast whose name holds "capture" or
 --               "lamp" (the shared cast callback, enemy_spell_tracker.lua AddCastListener)
 --   [SHy-HUMAN] t= <bot> objective-probe by= humans= outposts= watchers=   when the prober or the humans change
+--   [SHy-HUMAN] t= <bot> objective-probe-scan team= players=<pid:IsPlayerBot,...> members=<slot:name:IsBot:pid,...>
+--               humans=<n> found= prober= readError= extraArg=   once per team after the horn, also with no human:
+--               what each read returned (? = the read failed). extraArg: IsBot() called with one extra nil argument,
+--               as the first version of Try did (ok | error:<message>).
 -- Every read on a handle is pcall'd and prints ? on failure; an error in the probe itself prints
 -- `objective-probe error=` once and stops the probe.
 local Rules = require(GetScriptDirectory() .. "/lib/systems/watcher_rules")
@@ -37,6 +45,7 @@ P.OUTPOST_SPOTS = { { x = -4096, y = -448 }, { x = 3392, y = -448 } }
 local teams = {} -- per team: humans, prober, objectives, windows
 local stopped = false
 local formatErrorLogged = false
+local firstReadError = nil -- the first failed handle read, for the scan line
 
 local function Short(name)
 	return (string.gsub(tostring(name or "?"), "npc_dota_hero_", ""))
@@ -52,15 +61,39 @@ local function Print(fmt, ...)
 	end
 end
 
--- A method call on a handle (one optional argument): value, or nil and false when it errors.
-local function Try(unit, method, arg)
-	local ok, value = pcall(function()
-		return unit[method](unit, arg)
+-- An error message as one key=value token.
+local function Clip(text)
+	return (string.gsub(string.sub(tostring(text), 1, 80), "%s", "_"))
+end
+
+-- A method call on a handle with exactly the arguments given: value, true; or nil, false, the error. The first
+-- version always passed one argument more (an explicit nil); in the test game on 63eb5ea (a human Ogre Magi on Dire)
+-- it found no human at all, while a direct GetTeamMember(i):IsBot() read the human in the same game
+-- ([SHy-GLYPH] humans=1, [SHy-LH] ally=ogre_magi human=1). Whether the engine refuses the extra argument is
+-- unverified: objective-probe-scan prints extraArg=.
+local function Try(unit, method, ...)
+	if unit == nil then
+		return nil, false, "nil handle"
+	end
+	local okGet, fn = pcall(function()
+		return unit[method]
 	end)
+	local ok, value
+	if okGet and fn ~= nil then
+		ok, value = pcall(fn, unit, ...)
+	else
+		ok, value = false, okGet and ("no " .. tostring(method)) or fn
+	end
 	if not ok then
-		return nil, false
+		firstReadError = firstReadError or (tostring(method) .. ":" .. Clip(value))
+		return nil, false, value
 	end
 	return value, true
+end
+
+local function PidOf(unit)
+	local pid, ok = Try(unit, "GetPlayerID")
+	return ok and type(pid) == "number" and pid or nil
 end
 
 local function NameOf(unit)
@@ -138,7 +171,9 @@ local function State(team)
 			checkAt = -999,
 			scanAt = -999,
 			humans = {},
+			humanPids = {},
 			prober = nil,
+			proberPid = nil,
 			outposts = {},
 			lanterns = {},
 			windows = {},
@@ -160,6 +195,43 @@ local function IsHuman(member)
 	local playerId = Try(member, "GetPlayerID")
 	local okPlayer, playerBot = pcall(IsPlayerBot, playerId)
 	return okPlayer and playerBot == false
+end
+
+-- The team's player IDs whose IsPlayerBot reads false.
+local function HumanPids(team)
+	local okList, ids = pcall(GetTeamPlayers, team)
+	local pids = {}
+	for _, pid in ipairs(okList and type(ids) == "table" and ids or {}) do
+		local okBot, isBot = pcall(IsPlayerBot, pid)
+		if okBot and isBot == false then
+			pids[#pids + 1] = pid
+		end
+	end
+	return pids
+end
+
+-- The hero of a player ID: the team slot whose hero has that GetPlayerID, else an allied hero (not an illusion) with
+-- it. Slots first: a Meepo clone or a Tempest Double in the hero list shares the player ID. unit, slot (nil when found
+-- in the list); nil when neither has it.
+local function HeroOf(pid)
+	for slot = 1, 5 do
+		local okMember, member = pcall(GetTeamMember, slot)
+		if okMember and member ~= nil and Try(member, "IsNull") ~= true and PidOf(member) == pid then
+			return member, slot
+		end
+	end
+	local okList, units = pcall(GetUnitList, UNIT_LIST_ALLIED_HEROES)
+	for _, unit in ipairs(okList and type(units) == "table" and units or {}) do
+		if
+			Try(unit, "IsNull") ~= true
+			and Try(unit, "IsHero") == true
+			and Try(unit, "IsIllusion") ~= true
+			and PidOf(unit) == pid
+		then
+			return unit, nil
+		end
+	end
+	return nil, nil
 end
 
 local function Scan(state, now)
@@ -237,18 +309,90 @@ local function OwnerText(objective)
 	return ok and team ~= nil and tostring(team) or "?"
 end
 
-local function Refresh(state, now)
+-- Once per team after the horn, also with no human found: what each read returned.
+local function ScanLine(state, bot, now, names)
+	local players = {}
+	local okList, ids = pcall(GetTeamPlayers, GetTeam())
+	for _, pid in ipairs(okList and type(ids) == "table" and ids or {}) do
+		local okBot, isBot = pcall(IsPlayerBot, pid)
+		players[#players + 1] = tostring(pid) .. ":" .. (okBot and tostring(isBot) or "?")
+	end
+	local members, extraArg = {}, "-"
+	for slot = 1, 5 do
+		local okMember, member = pcall(GetTeamMember, slot)
+		if not okMember then
+			members[#members + 1] = slot .. ":?"
+		elseif member == nil then
+			members[#members + 1] = slot .. ":nil"
+		else
+			local isBot, okIsBot = Try(member, "IsBot")
+			local pid, okPid = Try(member, "GetPlayerID")
+			members[#members + 1] = slot
+				.. ":"
+				.. NameOf(member)
+				.. ":"
+				.. (okIsBot and tostring(isBot) or "?")
+				.. ":"
+				.. (okPid and tostring(pid) or "?")
+			if extraArg == "-" then
+				-- The first version's read: IsBot with one explicit nil argument more.
+				local okExtra, errExtra = pcall(function()
+					return member.IsBot(member, nil)
+				end)
+				extraArg = okExtra and "ok" or ("error:" .. Clip(errExtra))
+			end
+		end
+	end
+	Print(
+		"[SHy-HUMAN] t=%.0f %s objective-probe-scan team=%s players=%s members=%s humans=%d found=%s prober=%s "
+			.. "readError=%s extraArg=%s",
+		now,
+		NameOf(bot),
+		tostring(GetTeam()),
+		#players > 0 and table.concat(players, ",") or (okList and "-" or "?"),
+		table.concat(members, ","),
+		#state.humans,
+		#names > 0 and table.concat(names, ",") or "-",
+		tostring(state.proberPid),
+		firstReadError or "-",
+		extraArg
+	)
+end
+
+local function Refresh(state, bot, now)
 	state.refreshAt = now
-	local humans, names, prober, proberSlot, firstBot, firstBotSlot = {}, {}, nil, nil, nil, nil
+	local humans, names, humanPids = {}, {}, {}
+	local prober, proberSlot, firstBot, firstBotSlot = nil, nil, nil, nil
+	local function AddHuman(unit, pid, slot, via)
+		if pid ~= nil and humanPids[pid] then
+			return
+		end
+		local key = pid ~= nil and ("pid" .. pid) or ("slot" .. tostring(slot))
+		if pid ~= nil then
+			humanPids[pid] = true
+		end
+		humans[#humans + 1] = { unit = unit, pid = pid, slot = slot, key = key }
+		names[#names + 1] = key .. (slot ~= nil and "@slot" .. slot or "") .. ":" .. NameOf(unit) .. ":" .. via
+	end
+	-- By player ID (IsPlayerBot false), each matched to its hero by GetPlayerID.
+	for _, pid in ipairs(HumanPids(GetTeam())) do
+		local unit, slot = HeroOf(pid)
+		if unit ~= nil then
+			AddHuman(unit, pid, slot, "pid")
+		end
+	end
+	-- The team slots: the IsBot() fallback, and the prober (the first living bot slot).
 	for slot = 1, 5 do
 		local okMember, member = pcall(GetTeamMember, slot)
 		member = okMember and member or nil
-		local isNull = member ~= nil and Try(member, "IsNull")
-		if member ~= nil and isNull ~= true then
-			if IsHuman(member) then
-				humans[#humans + 1] = { unit = member, slot = slot }
-				names[#names + 1] = "slot" .. slot .. ":" .. NameOf(member)
-			else
+		if member ~= nil and Try(member, "IsNull") ~= true then
+			local pid = PidOf(member)
+			local human = pid ~= nil and humanPids[pid] == true
+			if not human and IsHuman(member) then
+				AddHuman(member, pid, slot, "isbot")
+				human = true
+			end
+			if not human then
 				if firstBot == nil then
 					firstBot, firstBotSlot = member, slot
 				end
@@ -259,8 +403,14 @@ local function Refresh(state, now)
 		end
 	end
 	state.humans = humans
+	state.humanPids = humanPids
 	state.prober = prober or firstBot
+	state.proberPid = state.prober ~= nil and PidOf(state.prober) or nil
 	proberSlot = proberSlot or firstBotSlot
+	if now >= 0 and not state.scanLogged then
+		state.scanLogged = true
+		ScanLine(state, bot, now, names)
+	end
 	if #humans > 0 and not state.listening then
 		state.listening = true
 		local ok, EnemySpells = pcall(require, GetScriptDirectory() .. "/lib/systems/enemy_spell_tracker")
@@ -311,8 +461,8 @@ local function SeenList(set)
 	return #names > 0 and table.concat(names, ",") or "-"
 end
 
-local function EndWindow(state, slot, window, now, why)
-	state.windows[slot] = nil
+local function EndWindow(state, key, window, now, why)
+	state.windows[key] = nil
 	local channelSecs = window.channelSecs + (window.chanAt ~= nil and now - window.chanAt or 0)
 	Print(
 		"[SHy-HUMAN] t=%.0f %s objective-end kind=%s at=%s why=%s secs=%.1f channelSecs=%.1f maxActive=%s "
@@ -333,13 +483,13 @@ local function EndWindow(state, slot, window, now, why)
 end
 
 local function Sample(state, bot, human, now)
-	local unit, slot = human.unit, human.slot
-	local window = state.windows[slot]
+	local unit, key = human.unit, human.key
+	local window = state.windows[key]
 	local alive = Try(unit, "IsAlive")
 	local loc = alive and Try(unit, "GetLocation") or nil
 	if loc == nil then
 		if window ~= nil then
-			EndWindow(state, slot, window, now, alive == false and "dead" or "no-read")
+			EndWindow(state, key, window, now, alive == false and "dead" or "no-read")
 		end
 		return
 	end
@@ -347,10 +497,10 @@ local function Sample(state, bot, human, now)
 	if window ~= nil then
 		local current = Dist(loc.x, loc.y, window.objective.x, window.objective.y)
 		if current > P.EXIT then
-			EndWindow(state, slot, window, now, "left")
+			EndWindow(state, key, window, now, "left")
 			window = nil
 		elseif objective ~= nil and objective.key ~= window.objective.key and dist <= P.NEAR then
-			EndWindow(state, slot, window, now, "other")
+			EndWindow(state, key, window, now, "other")
 			window = nil
 		else
 			objective, dist = window.objective, current
@@ -371,7 +521,7 @@ local function Sample(state, bot, human, now)
 			lampSeen = {},
 			loggedAt = -999,
 		}
-		state.windows[slot] = window
+		state.windows[key] = window
 	end
 	local active = ActiveName(unit)
 	local channel = BoolText(unit, "IsChanneling")
@@ -389,12 +539,12 @@ local function Sample(state, bot, human, now)
 		window.channelSecs = window.channelSecs + now - window.chanAt
 		window.chanAt = nil
 	end
-	local key = table.concat({ active, channel, casting, capture, lamp }, "|")
-	if key == window.lastKey or now - window.loggedAt < P.LOG_GAP then
+	local readKey = table.concat({ active, channel, casting, capture, lamp }, "|")
+	if readKey == window.lastKey or now - window.loggedAt < P.LOG_GAP then
 		return
 	end
 	local edge = window.lastKey == nil and "enter" or "change"
-	window.lastKey, window.loggedAt = key, now
+	window.lastKey, window.loggedAt = readKey, now
 	local botLoc = Try(bot, "GetLocation")
 	Print(
 		"[SHy-HUMAN] t=%.0f %s objective kind=%s at=%s edge=%s dist=%d active=%s channel=%s casting=%s capture=%s "
@@ -420,10 +570,18 @@ end
 local function Tick(bot)
 	local now = DotaTime()
 	local state = State(GetTeam())
-	if now - state.refreshAt >= P.REFRESH then
-		Refresh(state, now)
+	if now - state.refreshAt >= P.REFRESH or (now >= 0 and not state.scanLogged) then
+		Refresh(state, bot, now)
 	end
-	if bot ~= state.prober or #state.humans == 0 or now - state.checkAt < P.EVERY then
+	-- The prober by player ID: GetBot() and GetTeamMember() may hand out different handles for one hero.
+	if #state.humans == 0 or now - state.checkAt < P.EVERY then
+		return
+	end
+	if state.proberPid ~= nil then
+		if PidOf(bot) ~= state.proberPid then
+			return
+		end
+	elseif bot ~= state.prober then
 		return
 	end
 	state.checkAt = now
@@ -454,10 +612,15 @@ function P.OnCast(cast)
 		return
 	end
 	local team = GetTeam()
-	if cast.team ~= team or cast.caster == nil or not IsHuman(cast.caster) then
+	if cast.team ~= team or cast.caster == nil then
 		return
 	end
 	local state = State(team)
+	local casterPid = PidOf(cast.caster)
+	local human = casterPid ~= nil and state.humanPids[casterPid] == true or IsHuman(cast.caster)
+	if not human then
+		return
+	end
 	local now = DotaTime()
 	local hero = Short(cast.heroName or NameOf(cast.caster))
 	local throttleKey = hero .. "|" .. cast.spell
@@ -490,6 +653,7 @@ function P.Reset()
 	teams = {}
 	stopped = false
 	formatErrorLogged = false
+	firstReadError = nil
 end
 
 return P

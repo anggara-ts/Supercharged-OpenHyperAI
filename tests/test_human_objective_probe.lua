@@ -125,5 +125,134 @@ T.test("human objective probe: a team of bots logs nothing", function()
 	P.Tick(bot)
 	Stub.time = 601
 	P.Tick(bot)
-	T.eq(#lines("[SHy-HUMAN]"), 0)
+	-- Only the one-time scan line after the horn, which says what each read returned.
+	local all = lines("[SHy-HUMAN]")
+	T.eq(#all, 1, table.concat(all, " | "))
+	T.ok(has(all[1], "objective-probe-scan") and has(all[1], "humans=0 found=-"), all[1])
+	T.ok(has(all[1], "players=10:true,11:true,12:true,13:true,14:true"), all[1])
+	T.ok(has(all[1], "members=1:lich:true:10,2:lina:true:11,"), all[1])
+	T.ok(has(all[1], "extraArg=ok"), all[1])
+end)
+
+-- The test game on 63eb5ea: a human on Dire in team slot 1 whose player ID GetTeamPlayers lists last (the bots
+-- first), and whose own IsBot() is not relied on (it reads true here). Templar Assassin (slot 2) probes.
+local function setupDire()
+	local bot = Stub.reset({ team = TEAM_DIRE, slot = 2, hero = "npc_dota_hero_templar_assassin", time = 600 })
+	local P = require(GetScriptDirectory() .. "/lib/systems/human_objective_probe")
+	P.Reset()
+	local outpost = Stub.newUnit({
+		name = "#DOTA_OutpostName_North",
+		team = TEAM_NEUTRAL or 4,
+		loc = Vector(3392, -448, 0),
+		hero = false,
+	})
+	local team = GetTeam()
+	local allies = {}
+	for slot = 1, 5 do
+		allies[slot] = GetTeamMember(slot)
+	end
+	local human = allies[1]
+	local humanPid = human:GetPlayerID()
+	local ids = {}
+	for slot = 2, 5 do
+		ids[#ids + 1] = allies[slot]:GetPlayerID()
+	end
+	ids[#ids + 1] = humanPid
+	local stubTeamPlayers = GetTeamPlayers
+	GetTeamPlayers = function(t)
+		if t == team then
+			return ids
+		end
+		return stubTeamPlayers(t)
+	end
+	IsPlayerBot = function(pid)
+		return pid ~= humanPid
+	end
+	GetUnitList = function(listType)
+		if listType == UNIT_LIST_ALLIED_HEROES then
+			return allies
+		end
+		return { outpost }
+	end
+	human.IsBot = function()
+		return true
+	end
+	human.GetAbilityByName = function()
+		return nil
+	end
+	human.GetCurrentActiveAbility = function()
+		return nil
+	end
+	bot.GetAbilityByName = function()
+		return nil
+	end
+	human._loc = Vector(3592, -448, 0)
+	Stub.printed = {}
+	local name = (string.gsub(human:GetUnitName(), "npc_dota_hero_", ""))
+	return P, bot, human, humanPid, ids, name, allies
+end
+
+T.test("human objective probe: a Dire human is found by player ID, the prober by player ID", function()
+	local P, bot, human, humanPid, ids, name, allies = setupDire()
+	-- GetBot() and GetTeamMember() may give different handles for one hero: same player ID, another table.
+	local proxy = setmetatable({}, { __index = bot })
+	P.Tick(proxy)
+	local scan = lines("objective-probe-scan")
+	T.eq(#scan, 1, "one scan line after the horn")
+	local players = {}
+	for i, pid in ipairs(ids) do
+		players[i] = pid .. ":" .. tostring(pid ~= humanPid)
+	end
+	T.ok(has(scan[1], "team=" .. tostring(GetTeam()) .. " players=" .. table.concat(players, ",")), scan[1])
+	T.ok(has(scan[1], "members=1:" .. name .. ":true:" .. humanPid .. ","), scan[1])
+	T.ok(has(scan[1], "humans=1 found=pid" .. humanPid .. "@slot1:" .. name .. ":pid"), scan[1])
+	T.ok(has(scan[1], "prober=" .. bot:GetPlayerID()), scan[1])
+	T.eq(#lines("objective-probe by=slot2 humans=pid" .. humanPid .. "@slot1:" .. name), 1, "the probe line")
+	local entry = lines(name .. " objective kind=outpost")
+	T.eq(#entry, 1, "the prober's other handle samples the human")
+	T.ok(has(entry[1], "edge=enter dist=200") and has(entry[1], "by=templar_assassin"), entry[1])
+	-- Another bot does not sample; the prober's own handle does.
+	human.IsChanneling = function()
+		return true
+	end
+	Stub.time = 601
+	P.Tick(allies[3])
+	T.eq(#lines("edge=change"), 0, "a bot that is not the prober samples nothing")
+	Stub.time = 601.5
+	P.Tick(bot)
+	local change = lines("edge=change")
+	T.eq(#change, 1, "the prober's handle samples")
+	T.ok(has(change[1], "channel=true"), change[1])
+end)
+
+T.test("human objective probe: a human no team slot returns is found in the allied hero list", function()
+	local P, bot, _, humanPid, _, name = setupDire()
+	local stubMember = GetTeamMember
+	GetTeamMember = function(slot)
+		if slot == 1 then
+			return nil
+		end
+		return stubMember(slot)
+	end
+	P.Tick(bot)
+	local scan = lines("objective-probe-scan")
+	T.eq(#scan, 1)
+	T.ok(has(scan[1], "members=1:nil,"), scan[1])
+	T.ok(has(scan[1], "humans=1 found=pid" .. humanPid .. ":" .. name .. ":pid"), scan[1])
+	T.eq(#lines(name .. " objective kind=outpost"), 1, "sampled through the hero list handle")
+end)
+
+T.test("human objective probe: a read passes no extra argument (IsBot fails on one)", function()
+	local P, bot, human = setup()
+	human.IsBot = function(_, ...)
+		if select("#", ...) > 0 then
+			error("wrong number of arguments")
+		end
+		return false
+	end
+	P.Tick(bot)
+	T.eq(#lines("objective-probe by=slot1 humans=pid11@slot2:lina:isbot"), 1, "the human is found by IsBot()")
+	T.eq(#lines("[SHy-HUMAN] t=600 lina objective kind=outpost"), 1, "and sampled")
+	local scan = lines("objective-probe-scan")
+	T.ok(has(scan[1], "members=1:lich:true:10,2:lina:false:11,"), tostring(scan[1]))
 end)
