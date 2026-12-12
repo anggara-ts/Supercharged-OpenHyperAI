@@ -99,4 +99,53 @@ function WardGoal.PreHornRisk(now, botX, botY, spotX, spotY, runes, allies)
 	return nil
 end
 
+-- Goal hysteresis (#15, game 150, 6:30: Winter Wyvern's sentry goal flipped between two contest spots every 2-4s as
+-- "the closest spot" changed while she walked, and the walk led under the Dire bottom tower). A picked spot is kept
+-- until it is invalid (planted, warded, taken off the list), or HOLD_MIN seconds have passed and a new spot is at least
+-- SWITCH_GAIN closer. The 8s and 25% are this rule's own choice (not game data).
+WardGoal.HOLD_MIN = 8
+WardGoal.SWITCH_GAIN = 0.25
+
+-- heldValid: the held spot is still on the list; heldSince / now: DotaTime(); heldDist / newDist: bot to each spot.
+-- Returns true plus why ("invalid" or "better") when the goal switches to the new pick, false when the held one stays.
+function WardGoal.ShouldSwitch(heldValid, heldSince, now, heldDist, newDist)
+	if not heldValid then
+		return true, "invalid"
+	end
+	if now - heldSince < WardGoal.HOLD_MIN then
+		return false
+	end
+	if newDist <= heldDist * (1 - WardGoal.SWITCH_GAIN) then
+		return true, "better"
+	end
+	return false
+end
+
+-- No ward trip through an enemy tower's reach: a spot is dropped when the straight line from the bot to it passes
+-- within the tower's reach (centre to centre, attack range + both radii) + TOWER_PATH_PAD of an alive enemy tower.
+-- towers: { { x, y, reach }, ... }. Returns the tower's index and the distance, or nil when the trip is clear.
+WardGoal.TOWER_PATH_PAD = 150
+function WardGoal.TowerPathRisk(botX, botY, spotX, spotY, towers)
+	for i = 1, #(towers or {}) do
+		local tower = towers[i]
+		local dist = WardGoal.SegmentDistance(botX, botY, spotX, spotY, tower[1], tower[2])
+		if dist <= tower[3] + WardGoal.TOWER_PATH_PAD then
+			return i, dist
+		end
+	end
+	return nil
+end
+
+-- Is the bot inside an enemy tower's reach? Returns the tower's index and the distance, or nil.
+function WardGoal.InTowerReach(botX, botY, towers)
+	for i = 1, #(towers or {}) do
+		local tower = towers[i]
+		local dist = math.sqrt((botX - tower[1]) ^ 2 + (botY - tower[2]) ^ 2)
+		if dist <= tower[3] then
+			return i, dist
+		end
+	end
+	return nil
+end
+
 return WardGoal

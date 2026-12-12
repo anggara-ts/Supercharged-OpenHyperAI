@@ -121,8 +121,6 @@ sRoleItemsBuyList["pos_3"] = {
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = {
-	"item_satanic",
-	"item_magic_wand",
 	-- Sold once the item before it is owned, to keep six slots (tools/item-builds/generate.js):
 	"item_satanic",
 	"item_falcon_blade",

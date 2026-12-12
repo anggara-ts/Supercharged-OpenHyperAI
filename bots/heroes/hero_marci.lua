@@ -126,11 +126,11 @@ sRoleItemsBuyList["pos_5"] = {
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 local sRoleSellList = {}
--- Pairs are { owned, sold }: the old order sold Daedalus once she held a Wand, Abyssal once she held
--- Armlet, and Nullifier once she held a Wand. Swapped so the late item replaces the early one.
-sRoleSellList["pos_1"] = { "item_greater_crit", "item_magic_wand", "item_abyssal_blade", "item_armlet" }
+-- Pairs are { owned, sold }: the old order sold Abyssal once she held Armlet. Swapped so the late item replaces the
+-- early one. No pair sells the Magic Wand (#15, maintainer after game 106: "wand only sold when need a room").
+sRoleSellList["pos_1"] = { "item_abyssal_blade", "item_armlet" }
 sRoleSellList["pos_2"] = sRoleSellList["pos_1"]
-sRoleSellList["pos_3"] = { "item_nullifier", "item_magic_wand" }
+sRoleSellList["pos_3"] = {}
 sRoleSellList["pos_4"] = { "item_quelling_blade" }
 sRoleSellList["pos_5"] = { "item_quelling_blade" }
 X["sSellList"] = sRoleSellList[sRole] or {}
