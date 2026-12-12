@@ -224,7 +224,7 @@ local function CheckArdmHeroSwap()
 	end
 	return false
 end
--- "I will play position 1 (Safelane)": the position name from the `!pos` list (#210, maintainer 2026-11-23).
+-- "I play position 1 (Safelane)": the position name from the `!pos` list (#210, maintainer 2026-11-23).
 local function PlayPosLine(position)
 	local PosRules = require(GetScriptDirectory() .. "/lib/systems/pos_command_rules")
 	return Localization.Get("say_play_pos")
@@ -286,6 +286,9 @@ local function LevelUpAbilities()
 			pcall(function()
 				bot:ActionImmediate_Chat(PlayPosLine(position), false)
 				bot.announcedRole = position
+				if TeamMemory.Get(GetTeam(), "posSaidAt") == nil then
+					TeamMemory.Set(GetTeam(), "posSaidAt", DotaTime())
+				end
 			end)
 		end
 	elseif position ~= lastPosition then
@@ -1112,6 +1115,34 @@ do
 		)
 	end
 end
+-- The team's reply bot says the `!sp` result. Queued by Localization.TakeLanguageCommand, because a chat
+-- callback cannot speak (game 078). One line, then the note is cleared, so the other bots stay quiet.
+function Usage.SayLanguageReply()
+	if bot.isBear ~= nil or bot:IsIllusion() or Fu.IsMeepoClone(bot) then
+		return
+	end
+	local line = TeamMemory.Get(GetTeam(), "langReply")
+	if type(line) ~= "string" or line == "" then
+		return
+	end
+	if bot:GetPlayerID() ~= Fu.Role.GetReplyMemberID() then
+		return
+	end
+	TeamMemory.Set(GetTeam(), "langReply", nil)
+	local said = pcall(function()
+		bot:ActionImmediate_Chat(line, TeamMemory.Get(GetTeam(), "langReplyAll") == true)
+	end) and "yes" or "error"
+	print(
+		string.format(
+			"[SHy-CHAT] t=%.0f %s lang said=%s locale=%s all=%s",
+			DotaTime(),
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			said,
+			tostring(Localization.GetLocale()),
+			tostring(TeamMemory.Get(GetTeam(), "langReplyAll") == true)
+		)
+	)
+end
 function Usage.SetReplyHumanTime(chatEvent)
 	pcall(LogHeardAny, chatEvent)
 	local chatText = chatEvent.string
@@ -1140,10 +1171,27 @@ function Usage.SetReplyHumanTime(chatEvent)
 	if require(GetScriptDirectory() .. "/lib/systems/human_orders").OnChat(chatEvent) then
 		return
 	end
-	if string.find(chatText, "!sp") or string.find(chatText, "!speak") then
-		local command, language = Fu.Utils.TrimString(chatText):match("^(%S+)%s+(.*)$")
-		log("Set to speak: %s", language)
-		Fu.Customize.Localization = language
+	-- The other team's `!sp` confirmation (said in all chat): follow its language, silently.
+	if
+		Localization.FollowLanguageReply(
+			chatText,
+			IsPlayerBot(senderPlayerId) and GetTeamForPlayer(senderPlayerId) ~= GetTeam()
+		)
+	then
+		print(
+			string.format(
+				"[SHy-CHAT] t=%.0f %s lang-follow locale=%s",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				tostring(Localization.GetLocale())
+			)
+		)
+		return
+	end
+	-- `!sp ru` and `!speak ru`. One bot confirms a set language in all chat (Usage.SayLanguageReply), so the
+	-- other team's scripts follow it. A code this script has no lines for is refused in team chat, so a mistype
+	-- is not silent. `!sp jp` is Japanese.
+	if Localization.TakeLanguageCommand(chatText, GetTeam()) then
 		return
 	end
 	-- Position commands (#210): `!pos` asks the bots for their positions; none of them gets a chat reply.
@@ -2715,6 +2763,11 @@ function Usage.LogDodge(item, target, why, projectile, caster, ability, timing)
 	-- (#134) One dodge per target per think: the items after this one in the same think see it and keep their
 	-- charge (each item's order would replace the previous one anyway).
 	bot._dodgeChosen = { t = now, target = target }
+	-- (#343, game 104 fix) one dodge per Spirit Breaker charge, whichever path answered it (Usage.ChargeDodged)
+	if why == "charge" or Fu.IsChargeTrackingProjectile(projectile) then
+		bot._chargeDodgedAt = bot._chargeDodgedAt or {}
+		bot._chargeDodgedAt[Usage.ChargeDodgeKey(target)] = now
+	end
 	bot._dodgeLogAt = bot._dodgeLogAt or {}
 	if now < (bot._dodgeLogAt[itemName] or -99) then
 		return
@@ -2815,6 +2868,11 @@ function Usage.TimedTrackingProjectile(item, target, finder, searchRange)
 	local timing, late = nil, nil
 	local ok, found = pcall(finder, target, searchRange, function(projectile)
 		Fu.LogTrackingProjectileFields(projectile)
+		-- (#343, game 104 fix) a charge another item answered already: not again
+		if Fu.IsChargeTrackingProjectile(projectile) and Usage.ChargeDodged(target) then
+			pcall(Usage.LogChargeSkip, item, target, "dodged")
+			return false
+		end
 		local window, tti, src, first = Fu.TrackingProjectileWindow(target, projectile, castPoint)
 		if window == "now" then
 			timing = { kind = "tracking", tti = tti, src = src }
@@ -2860,6 +2918,80 @@ function Usage.LinearThreat(item, target, tool)
 		return nil
 	end
 	return threat, { kind = "linear", tti = threat.tti, src = threat.src }
+end
+-- #343: an enemy Spirit Breaker's charge at `target` (Fu.IncomingCharge) that this item should answer now: it lands
+-- within the item's reaction time plus DodgeRules.SLACK (DodgeRules.Window on the charge's ETA), the same timing as a
+-- stun projectile. Returns the breaker, his charge ability (LogDodge's spell=; nil when he has none by that name) and
+-- the timing (kind=charge, src= the verdict: heading | closing), or nil. A charge landing before the item can work
+-- prints too-late (at most every 3s per item) and keeps the item.
+-- Game 104 fix: the charge is also listed in the target's incoming tracking projectiles (t=1295, Death Prophet's
+-- Eul's: why=projectile kind=tracking tti=0.38). Eul's and Linken's read that path first in the same think; BKB's
+-- projectile read comes after this one under narrower gates (an enemy within 600, going on someone or retreating), so
+-- a listed charge is not skipped here: one item per charge comes from Usage.ChargeDodged, whichever read answered.
+-- A listed charge shows as src=<verdict>+listed on the dodge line.
+-- [SHy-DODGE] t= <hero> charge-skip item= target= why=dodged (at most every 3s per item).
+function Usage.ChargeThreat(item, target)
+	if DodgeChosenThisThink(target) then
+		return nil
+	end
+	local ok, breaker, eta, verdict = pcall(Fu.IncomingCharge, target)
+	if not ok then
+		LogDodgeError("charge", breaker)
+		return nil
+	end
+	if breaker == nil or eta == nil then
+		return nil
+	end
+	if Usage.ChargeDodged(target) then
+		pcall(Usage.LogChargeSkip, item, target, "dodged")
+		return nil
+	end
+	local window = Fu.DodgeRules.Window(eta, DodgeCastPoint(item))
+	if window == "late" then
+		pcall(LogDodgeTooLate, item, target, "spirit_breaker_charge_of_darkness", eta, verdict)
+		return nil
+	end
+	if window ~= "now" then
+		return nil
+	end
+	local okAbility, ability = pcall(breaker.GetAbilityByName, breaker, "spirit_breaker_charge_of_darkness")
+	local src = verdict
+	if Fu.IsChargeInTrackingProjectiles(target) then
+		src = tostring(verdict) .. "+listed"
+	end
+	return breaker, okAbility and ability or nil, { kind = "charge", tti = eta, src = src }
+end
+-- Did an item answer a Spirit Breaker charge at `target` within IncomingChargeRules.DODGED_HOLD? (stamped by LogDodge)
+function Usage.ChargeDodged(target)
+	local stamps = bot._chargeDodgedAt
+	return stamps ~= nil and Fu.IncomingChargeRules.DodgedRecently(stamps[Usage.ChargeDodgeKey(target)], DotaTime())
+end
+-- The stamp's key: the player ID, else the unit name (as Fu.IncomingCharge keys its state), not the handle.
+function Usage.ChargeDodgeKey(target)
+	local okId, playerId = pcall(target.GetPlayerID, target)
+	if okId and playerId ~= nil and playerId >= 0 then
+		return playerId
+	end
+	return target:GetUnitName()
+end
+function Usage.LogChargeSkip(item, target, why)
+	local itemName = item:GetName()
+	local now = DotaTime()
+	bot._chargeSkipLogAt = bot._chargeSkipLogAt or {}
+	if now < (bot._chargeSkipLogAt[itemName] or -99) then
+		return
+	end
+	bot._chargeSkipLogAt[itemName] = now + 3
+	print(
+		string.format(
+			"[SHy-DODGE] t=%.0f %s charge-skip item=%s target=%s why=%s",
+			now,
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			(string.gsub(itemName, "^item_", "")),
+			target == bot and "self" or (string.gsub(target:GetUnitName(), "npc_dota_hero_", "")),
+			why
+		)
+	)
 end
 function Usage.WatchDodgeResults()
 	local pending = bot._dodgePending
@@ -2918,6 +3050,14 @@ Usage.ConsiderItemDesire["item_black_king_bar"] = function(item)
 		if threat ~= nil then
 			pcall(Usage.LogDodge, item, bot, threat.spec.why, threat.projectile, nil, nil, timing)
 			castReason = "防御弹道"
+			return BOT_ACTION_DESIRE_HIGH, bot, castType, castReason
+		end
+		-- #343: Spirit Breaker's charge about to land: the charge does not pierce debuff immunity (datafeed hero 71,
+		-- spirit_breaker_charge_of_darkness immunity 4), so BKB keeps the bash's stun off.
+		local breaker, chargeAbility, chargeTiming = Usage.ChargeThreat(item, bot)
+		if breaker ~= nil then
+			pcall(Usage.LogDodge, item, bot, "charge", nil, breaker, chargeAbility, chargeTiming)
+			castReason = "防御冲锋"
 			return BOT_ACTION_DESIRE_HIGH, bot, castType, castReason
 		end
 	end
@@ -3644,6 +3784,16 @@ Usage.ConsiderItemDesire["item_cyclone"] = function(item)
 			pcall(Usage.LogDodge, item, bot, threat.spec.why, threat.projectile, nil, nil, timing)
 			hEffectTarget = bot
 			castReason = "防御弹道:" .. Fu.Chat.GetNormName(hEffectTarget)
+			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
+		end
+		-- #343: Spirit Breaker's charge about to land: the self-cyclone is invulnerable when he arrives. One sample
+		-- (game 104 t=1295, on the projectile path above): the charge ended at the cyclone (his charge-end-read
+		-- took=0.7 targetDist=192, targetState=invulnerable) and the bash missed (result hit=false).
+		local breaker, chargeAbility, chargeTiming = Usage.ChargeThreat(item, bot)
+		if breaker ~= nil then
+			pcall(Usage.LogDodge, item, bot, "charge", nil, breaker, chargeAbility, chargeTiming)
+			hEffectTarget = bot
+			castReason = "防御冲锋:" .. Fu.Chat.GetNormName(hEffectTarget)
 			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 		end
 	end
@@ -6102,6 +6252,15 @@ Usage.ConsiderItemDesire["item_sphere"] = function(item)
 			if projectile == nil then
 				caster, ability = Fu.FindWillBeCastUnitTargetSpell(ally, 1200)
 			end
+			-- #343: Spirit Breaker's charge at the ally about to land. Charge of Darkness is a unit-target spell
+			-- (datafeed hero 71, behavior unit target); that Linken's blocks it on contact is unverified (no game data).
+			if projectile == nil and caster == nil then
+				local breaker, chargeAbility, chargeTiming = Usage.ChargeThreat(item, ally)
+				if breaker ~= nil then
+					pcall(Usage.LogDodge, item, ally, "charge", nil, breaker, chargeAbility, chargeTiming)
+					return BOT_ACTION_DESIRE_HIGH, ally, castType, "帮助队友"
+				end
+			end
 			if projectile ~= nil or caster ~= nil or bot:GetHealth() < 150 then
 				if projectile ~= nil or caster ~= nil then
 					local why = projectile ~= nil and "projectile" or "will-cast"
@@ -7926,6 +8085,49 @@ do
 					target.y
 				)
 			)
+		end
+		return BOT_ACTION_DESIRE_NONE
+	end
+end
+function Usage.ChargeBlocksTp(item, castReason)
+	local ok, breaker, eta, verdict = pcall(Fu.IncomingCharge, bot)
+	if not ok or breaker == nil then
+		return false
+	end
+	local okChannel, channel = pcall(item.GetChannelTime, item)
+	if not okChannel or type(channel) ~= "number" or channel <= 0 then
+		channel = nil
+	end
+	if not Fu.IncomingChargeRules.TpBlocked(eta, channel) then
+		return false
+	end
+	if DotaTime() >= (bot._tpChargeLogAt or -999) then
+		bot._tpChargeLogAt = DotaTime() + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-TP] t=%.0f %s tp-skip why=charge eta=%.1f dist=%d verdict=%s reason=%s",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				eta or -1,
+				GetUnitToUnitDistance(bot, breaker),
+				tostring(verdict),
+				tostring(castReason)
+			)
+		)
+	end
+	return true
+end
+-- #343: no TP channel that an enemy Spirit Breaker's charge lands in (Fu.IncomingCharge: his charge heading at the
+-- bot within 2500; IncomingChargeRules.TpBlocked: the ETA within the channel, 3s from the handle or the datafeed, plus
+-- 0.3s). Every TP reason goes through here (heal trip, defend, push, retreat). Before game 103 only Dark Willow had
+-- this (#203). [SHy-TP] t= <hero> tp-skip why=charge eta= dist= verdict= reason= (at most every 3s).
+do
+	local tpRuleCharge = Usage.ConsiderItemDesire["item_tpscroll"]
+	Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
+		local desire, target, castType, castReason = tpRuleCharge(item)
+		if desire == nil or desire <= 0 or not Usage.ChargeBlocksTp(item, castReason) then
+			return desire, target, castType, castReason
 		end
 		return BOT_ACTION_DESIRE_NONE
 	end
@@ -10902,17 +11104,32 @@ local function GlyphTrySave(kind, building, name, radius, prevLoc, now, tier)
 	return false
 end
 local function UseGlyphIfNeeded()
-	if
-		DotaTime() < 60
-		or bot ~= GetTeamMember(1)
-		or not GetTeamMember(2):IsBot()
-		or not GetTeamMember(3):IsBot()
-		or not GetTeamMember(4):IsBot()
-		or not GetTeamMember(5):IsBot()
-	then
+	-- The team's first bot decides, also on a team with a human (maintainer, 2026-11-30: "allow bots to use glyph
+	-- even with human team"; #303). Before, a human anywhere in the team meant no bot ever cast it. A Glyph the human
+	-- casts shows in GetGlyphCooldown, and GlyphRules.Sync below takes that charge off our count.
+	if DotaTime() < 60 or bot ~= Fu.GetFirstBotInTeam() then
 		return
 	end
 	local now = DotaTime()
+	if GlyphState.casterLogged == nil then
+		GlyphState.casterLogged = true
+		local humans = 0
+		for i = 1, 5 do
+			local member = GetTeamMember(i)
+			if member ~= nil and not member:IsBot() then
+				humans = humans + 1
+			end
+		end
+		print(
+			string.format(
+				"[SHy-GLYPH] t=%.0f %s caster team=%d humans=%d",
+				now,
+				string.gsub(botName, "npc_dota_hero_", ""),
+				team,
+				humans
+			)
+		)
+	end
 	if GlyphState.charges == nil then
 		GlyphState.charges = GlyphRules.NewCharges()
 	end
@@ -11207,11 +11424,21 @@ function Usage.LogStuck()
 		-- casting/channel are always false here (the check above returns first); kept so the line is complete.
 		local activeAbility = bot:GetCurrentActiveAbility()
 		local activeName = activeAbility ~= nil and not activeAbility:IsNull() and activeAbility:GetName() or "-"
+		-- The last ability or item ordered (global_overrides.lua cast wrappers): GetCurrentActiveAbility read nil in a
+		-- use-ability stall (#203, game 101 t=1660 Dark Willow: action=6 using=true active=-).
+		local lastCast = "-"
+		local lastAbility = bot._lastCastAbility
+		if lastAbility ~= nil and bot._lastCastAt ~= nil then
+			local okName, lastName = pcall(function()
+				return lastAbility:GetName()
+			end)
+			lastCast = string.format("%s@%.1f", okName and tostring(lastName) or "?", now - bot._lastCastAt)
+		end
 		pcall(
 			print,
 			string.format(
 				"[SHy-STUCK] t=%.0f %s mode=%s/%.2f action=%s moved=%d path=%d at=%.0f,%.0f hp=%.2f enemies=%d"
-					.. " queued=%d using=%s casting=%s channel=%s active=%s%s",
+					.. " queued=%d using=%s casting=%s channel=%s active=%s last=%s%s",
 				now,
 				(string.gsub(botName, "npc_dota_hero_", "")),
 				StuckModeName(bot:GetActiveMode()),
@@ -11228,6 +11455,7 @@ function Usage.LogStuck()
 				tostring(bot:IsCastingAbility()),
 				tostring(bot:IsChanneling()),
 				activeName,
+				lastCast,
 				-- A camp stack (#229) runs inside the ward mode and stands still while it waits: say so.
 				bot._stack ~= nil and (" stack=" .. tostring(bot._stack.phase)) or ""
 			)
@@ -13116,6 +13344,22 @@ function ItemUsageThink()
 	pcall(Usage.WatchDodgeResults)
 	pcall(Usage.WatchDeflectResult)
 	PartEnd("watchers", tWatch)
+	-- Last will (#48): a bot about to die casts its self-save or a disable on the attacker, before the last-hit,
+	-- deflect and kite steps below can take the frame (bots/lib/systems/last_will.lua).
+	do
+		local okWill, willCast = pcall(require(GetScriptDirectory() .. "/lib/systems/last_will").Think, bot)
+		if not okWill and not bot._lastWillErr then
+			-- Once per bot: a broken hook would silently drop every last-will cast.
+			bot._lastWillErr = true
+			pcall(
+				print,
+				string.format("[SHy-CORNERED] t=%.0f %s last-will error=%s", DotaTime(), botName, tostring(willCast))
+			)
+		elseif okWill and willCast then
+			_perfDone()
+			return
+		end
+	end
 	-- Stop walking to an out-of-range deflect creep right after the order (#12, maintainer 2026-12-05).
 	do
 		local okStop, stopped = pcall(Usage.StopDeflectChase)
@@ -13418,7 +13662,18 @@ local function PickChatLine(key)
 		localizationLib = ok and loadedLib or false
 	end
 	if localizationLib and localizationLib.Get then
-		local lines = localizationLib.Get(key)
+		local lines = (localizationLib.GetAllChat or localizationLib.Get)(key)
+		-- Once per game per bot (saidGgWin / saidGgLose): which gg list the all-chat line came from.
+		print(
+			string.format(
+				"[SHy-CHAT] t=%.0f %s gg key=%s locale=%s neutral=%s",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				key,
+				tostring(localizationLib.GetLocale and localizationLib.GetLocale()),
+				tostring(lines ~= nil and lines == localizationLib.NEUTRAL_GG)
+			)
+		)
 		if lines and type(lines) == "table" and #lines > 0 then
 			return lines[RandomInt(1, #lines)]
 		end
@@ -13505,6 +13760,7 @@ function AbilityLevelUpThink()
 	end
 	Usage.AnswerPosRequest()
 	Usage.AnswerPosSwapReply()
+	Usage.SayLanguageReply()
 	if bot.lastLevelUpFrameProcessTime == nil then
 		bot.lastLevelUpFrameProcessTime = DotaTime()
 	end
