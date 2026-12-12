@@ -25,6 +25,7 @@
 --   forecast-end, forecast-skip (a sent bot whose defend reason the forecast may not lift), lone-pick
 --   forecast-farm camp= dist= theirTake= back= hp= (a sent bot farms a camp near the hold spot instead of standing)
 --   forecast-farm-end why=recall|enemy|ended|cleared|hp|stayer secs= back=
+--   forecast-farm-skip why=recall|camp|stayer|hp|enemy camp= dist= theirTake= (a waiting bot that does not farm)
 local DefendForecast = {}
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
@@ -743,6 +744,29 @@ function FarmRead(bot, lane, building, holdSpot, holdWhy)
 	if not farmOk then
 		if farm ~= nil then
 			DefendForecast.FarmEnd(bot, why, back)
+		elseif holdWhy == "wait" and why ~= "walking" and why ~= "retry" then
+			-- Why a waiting bot at the hold spot does not farm: on change, at most every 10s per bot (a game with no
+			-- forecast-farm line tells no camp near / their camp / too little time apart).
+			local skip = bot._forecastFarmSkip
+			if (skip == nil or skip.why ~= why) and now >= (skip ~= nil and skip.at + 10 or -999) then
+				bot._forecastFarmSkip = { why = why, at = now }
+				pcall(
+					print,
+					string.format(
+						"[SHy-DEFEND] t=%.0f %s forecast-farm-skip why=%s camp=%s dist=%s theirTake=%s back=%s stayer=%s lane=%s",
+						now,
+						ShortName(bot),
+						why,
+						camp ~= nil and string.format("%.0f,%.0f", camp.location.x, camp.location.y) or "-",
+						campInfo ~= nil and string.format("%.0f", campInfo.dist) or "-",
+						(st.theirTake ~= nil and st.theirTake ~= math.huge) and string.format("%.0f", st.theirTake)
+							or "-",
+						campInfo ~= nil and string.format("%.1f", campInfo.dist / speed) or "-",
+						tostring(st.stayer ~= nil and st.stayer == bot:GetPlayerID()),
+						tostring(LANE_NAMES[lane])
+					)
+				)
+			end
 		end
 		return false
 	end

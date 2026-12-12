@@ -283,9 +283,12 @@ DefendForecastRules.FARM_STAY_FROM = 3
 -- After a farm ends (not "cleared"), no new one for this long (seconds), so a theirTake near the limit does not flip it.
 DefendForecastRules.FARM_RETRY = 5
 
--- Who stays at the hold spot when FARM_STAY_FROM or more are sent: the previous one while still sent, else the lowest
--- farm priority (the highest position number; cores go to the camp), the nearest to the tower on a tie. sent: list of
--- { id, position, towerDist }. Returns the id, or nil (1-2 sent: both may farm).
+-- Who stays at the hold spot when FARM_STAY_FROM or more are sent: among those already at the tower (within
+-- FARM_STAY_NEAR of it: the hold spot is 350 behind it), the lowest farm priority (the highest position number; cores go
+-- to the camp); on a tie the previous one, then the nearest to the tower. A bot still on its way is never the stayer, so
+-- the ones already there do not all leave. sent: list of { id, position, towerDist }. Returns the id, or nil (1-2 sent:
+-- both may farm; nobody there yet: nobody farms either, a camp starts only from the hold spot).
+DefendForecastRules.FARM_STAY_NEAR = 800
 function DefendForecastRules.FarmStayer(sent, previous)
 	sent = sent or {}
 	if #sent < DefendForecastRules.FARM_STAY_FROM then
@@ -293,19 +296,21 @@ function DefendForecastRules.FarmStayer(sent, previous)
 	end
 	local best = nil
 	for _, b in ipairs(sent) do
-		if b.id == previous then
-			return previous
-		end
 		local position, dist = b.position or 0, b.towerDist or math.huge
-		if
-			best == nil
-			or position > (best.position or 0)
-			or position == (best.position or 0) and dist < (best.towerDist or math.huge)
-		then
-			best = b
+		if dist <= DefendForecastRules.FARM_STAY_NEAR then
+			local bestPosition = best ~= nil and (best.position or 0) or nil
+			if
+				best == nil
+				or position > bestPosition
+				or position == bestPosition
+					and best.id ~= previous
+					and (b.id == previous or dist < (best.towerDist or math.huge))
+			then
+				best = b
+			end
 		end
 	end
-	return best.id
+	return best ~= nil and best.id or nil
 end
 
 -- Whether a camp lies toward the last-seen enemy group: nearer to it than the hold spot is. Unknown: no.

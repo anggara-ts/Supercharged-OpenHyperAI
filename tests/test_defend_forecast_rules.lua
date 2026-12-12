@@ -258,7 +258,7 @@ T.test("forecast farm: a sent bot farms a camp near the hold spot while the enem
 	T.eq(R.CampTowardEnemy(nil, 2000), false, "no sighting: any side")
 end)
 
-T.test("forecast farm: with 3+ sent the lowest farm priority stays at the hold spot", function()
+T.test("forecast farm: with 3+ sent the lowest farm priority already at the tower stays there", function()
 	local R = rules()
 	-- t=1993: four sent (bex, huskar, keeper_of_the_light, templar_assassin). Positions are test inputs.
 	local sent = {
@@ -268,15 +268,25 @@ T.test("forecast farm: with 3+ sent the lowest farm priority stays at the hold s
 		{ id = "bex", position = 5, towerDist = 0 },
 	}
 	T.eq(R.FarmStayer(sent, nil), "bex", "the position 5 stays, the cores farm")
-	T.eq(R.FarmStayer(sent, "keeper"), "keeper", "the previous stayer is kept while still sent")
+	T.eq(R.FarmStayer(sent, "keeper"), "bex", "a lower farm priority at the tower takes over (keeper may farm)")
 	T.eq(R.FarmStayer({ sent[1], sent[2], sent[3] }, "bex"), "keeper", "bex no longer sent: the next stays")
 	T.eq(R.FarmStayer({ sent[1], sent[2] }, nil), nil, "two sent: both may farm")
+	-- t=1973: templar_assassin was sent from eta=18. A far pos 5 is never the stayer, or the ones there all leave.
+	local far = {
+		{ id = "ta", position = 1, towerDist = 64 },
+		{ id = "huskar", position = 3, towerDist = 59 },
+		{ id = "bex", position = 5, towerDist = 6000 },
+	}
+	T.eq(R.FarmStayer(far, nil), "huskar", "bex is 6000 away: huskar, the lowest priority at the tower, stays")
+	T.eq(R.FarmStayer(far, "bex"), "huskar")
+	T.eq(R.FarmStayer({ { id = "a", position = 5, towerDist = 5000 }, far[3], { id = "c", towerDist = 900 } }), nil)
 	local tie = {
 		{ id = "a", position = 5, towerDist = 800 },
 		{ id = "b", position = 5, towerDist = 200 },
 		{ id = "c", position = 1, towerDist = 0 },
 	}
 	T.eq(R.FarmStayer(tie, nil), "b", "same position: the nearer to the tower")
+	T.eq(R.FarmStayer(tie, "a"), "a", "same position: the previous one is kept")
 end)
 
 T.test("base split (#388): a wave clearer within 6s goes instead of the nearest and fills a small rim alone", function()
