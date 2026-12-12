@@ -699,6 +699,18 @@ SpellList["spells"] = {
 		["largo_song_double_time"] = { weight = 1 },
 		["largo_song_good_vibrations"] = { weight = 1 },
 	},
+	-- #406 (client 7029): the spell -> hero map Morphling's replicate reads (it loads hero_bex.lua). The weights follow
+	-- the other lists (1 for a passive, a hidden or a stop ability; lower for the disables and the ultimate).
+	["npc_dota_hero_bex"] = {
+		["bex_cosmic_horrors"] = { weight = 0.3 },
+		["bex_eldritch_grasp"] = { weight = 0.5 },
+		["bex_shriek"] = { weight = 1 },
+		["bex_shriek_stop"] = { weight = 1 },
+		["bex_howling_mass"] = { weight = 0.4 },
+		["bex_engorge"] = { weight = 1 },
+		["bex_tendril"] = { weight = 1 },
+		["bex_madness"] = { weight = 1 },
+	},
 	["npc_dota_hero_storm_spirit"] = {
 		["storm_spirit_static_remnant"] = { weight = 0.8 },
 		["storm_spirit_electric_vortex"] = { weight = 0.2 },
