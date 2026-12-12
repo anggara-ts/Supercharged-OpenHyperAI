@@ -69,7 +69,8 @@ function BexRules.GraspScore(c)
 	if c.kind == "hero" and (c.allyRetreating or (c.allyHp or 1) < 0.35) then
 		return 0
 	end
-	local score = c.heroes * 10
+	-- Each grabbed hero counts more than the anchor: two heroes into a creep wave beat one under a tower.
+	local score = c.heroes * 15
 	if c.targetIn then
 		score = score + 15
 	end
