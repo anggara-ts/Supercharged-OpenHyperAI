@@ -1050,6 +1050,11 @@ end)
 T.test("bex: the Shriek chips the group only from outside their attack range", function()
 	local X = loadBex()
 	local bot = ready({ "bex_shriek" })
+	for _, ally in ipairs(Stub.teams[GetTeam()]) do
+		if ally ~= bot then
+			ally._loc = bot._loc + Vector(-6000, 0, 0)
+		end
+	end
 	local enemies = Stub.teams[GetOpposingTeam()]
 	enemies[1]._loc = bot._loc + Vector(850, 0, 0)
 	enemies[2]._loc = bot._loc + Vector(900, 60, 0)
@@ -1064,6 +1069,11 @@ T.test("bex: the Shriek chips the group only from outside their attack range", f
 	T.ok(printed("poke why=chip spell=shriek"), "the poke line")
 	local X2 = loadBex()
 	local bot2 = ready({ "bex_shriek" })
+	for _, ally in ipairs(Stub.teams[GetTeam()]) do
+		if ally ~= bot2 then
+			ally._loc = bot2._loc + Vector(-6000, 0, 0)
+		end
+	end
 	local enemies2 = Stub.teams[GetOpposingTeam()]
 	enemies2[1]._loc = bot2._loc + Vector(850, 0, 0)
 	enemies2[2]._loc = bot2._loc + Vector(900, 60, 0)

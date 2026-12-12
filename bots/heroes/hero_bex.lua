@@ -588,10 +588,12 @@ function X.UpdateGroup()
 	return group
 end
 
--- Poke instead of rolling: an enemy group within reach that the roll gate turns down, and she is not running.
+-- Poke instead of rolling: an enemy group (two heroes or more) within reach that the roll gate turns down, and she
+-- is not running. One hero is the lane harass or the fight rules.
 function X.Poking()
 	local group = bot._bexGroup
 	return group ~= nil
+		and group.heroes >= 2
 		and group.gate ~= nil
 		and group.dist <= BexRules.MASS_REACH + 300
 		and not context.isRetreating
