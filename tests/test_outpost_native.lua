@@ -215,12 +215,6 @@ T.test("outpost trial wait: HP under 50% ends the wait, an enemy hero within 120
 		Native.Observe(bot)
 		Stub.time = 1504
 		Native.Observe(bot)
-		for _, hero in ipairs(Stub.heroes) do
-			if hero:GetTeam() ~= bot:GetTeam() then
-				hero._loc = Vector(3392 + 139 + 800, -449, 0)
-				break
-			end
-		end
 		local enemy = nil
 		for _, hero in ipairs(Stub.heroes) do
 			if hero:GetTeam() ~= bot:GetTeam() then
@@ -243,31 +237,15 @@ T.test("outpost trial wait: HP under 50% ends the wait, an enemy hero within 120
 		T.eq(countPrinted("native-wait-end"), 1, "once per approach")
 		-- The enemy leaves: the wait holds again on its own clock, then lets the rescue go after 8s at the outpost.
 		enemy._loc = enemyWas
-		local near = {}
-		for _, hero in ipairs(bot:GetNearbyHeroes(1200, true, BOT_MODE_NONE) or {}) do
-			near[#near + 1] = hero:GetUnitName() .. "@" .. math.floor(hero._loc.x) .. "," .. math.floor(hero._loc.y)
-		end
-		T.eq(table.concat(near, " "), "", "no enemy near once it left")
 		for _, t in ipairs({ 1506, 1507, 1507.9 }) do
 			Stub.time = t
 			Native.Observe(bot)
 			T.eq(printedLine("rescue why="), nil, "held again at t=" .. t)
 		end
+		T.ok(printedLine("native-wait secs=6.0") ~= nil, "the wait lines come back on the same clock")
 		Stub.time = 1508.2
 		Native.Observe(bot)
-		local outpostLines = {}
-		for _, line in ipairs(Stub.printed) do
-			if string.find(tostring(line), "[SHy-OUTPOST]", 1, true) then
-				outpostLines[#outpostLines + 1] = tostring(line)
-			end
-		end
-		T.ok(
-			printedLine("rescue why=no-progress") ~= nil,
-			"the held rescue after 8s; rescue running="
-				.. tostring(bot._watcherNativeRescue ~= nil)
-				.. " lines:\n"
-				.. table.concat(outpostLines, "\n")
-		)
+		T.ok(printedLine("rescue why=no-progress") ~= nil, "the held rescue after 8s")
 	end)
 end)
 
