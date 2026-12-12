@@ -276,3 +276,20 @@ The bot handle (`GetBot()`) exposes the same 220 functions as `CDOTA_Bot_Script`
   heroes' swings), with `GameTime() - GetLastAttackTime()` telling a backswing from a new wind-up.
   `GetAttackTarget`, `GetAnimActivity` and `GetAnimCycle` work on a human ally's handle (`[SHy-HUMAN] state`, game
   074); `GetLastAttackTime` on one is not checked yet.
+
+## Bex & Bogg (client 7029, #406)
+
+- **Shriek of Shuggoth is no engine channel.** It has `AbilityChannelTime 4.0` but no `DOTA_ABILITY_BEHAVIOR_CHANNELLED`,
+  so `bot:IsChanneling()` stays false while it runs; Shriek Stop shows (`IsHidden()` false) and the Shriek's cooldown
+  starts (`[SHy-BEX] shriek-probe channel=false stop=true cd=true`, 2026-12-12 games). Inside The Howling Mass the radial
+  Shriek is cast and deals damage (`shriek-end why=mass coneDmg=311`).
+- **Move orders steer The Howling Mass** (`howling-mass-steer` distance to the target 1424, then 12;
+  `howling-mass-end moved=1530`).
+- **Spell orders during The Howling Mass are taken only sometimes** (game 128): Cosmic Horrors 3 of 8, Eldritch Grasp
+  4 of 6 (`[SHy-BEX] mass-cast-refused` 7 lines, `howling-mass-end casts=`). The refusals came with a second order in
+  the same second (Horrors then Shriek / Grasp, or Horrors then a steer move), so the script now holds each spell order
+  in the Mass until its cooldown shows (at most cast point + 1.0 s). Whether a lone order is ever refused is not known yet.
+- **Swallowed heroes are not visible to the API during Engorge** (game 128): 0.5 s after the cast
+  `[SHy-BEX] engorge-probe seen=0 invulnerable=0 mods=-`, so the swallowed heroes are not in
+  `GetNearbyHeroes` / the enemy list at all. The engine console names the victim modifier `modifier_bex_engorge_victim`.
+  At 2392 two heroes were swallowed while the script counted one in the radius (`engorge why=finish heroes=1`).
