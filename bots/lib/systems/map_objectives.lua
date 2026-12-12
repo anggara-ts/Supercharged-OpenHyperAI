@@ -1833,6 +1833,12 @@ end
 -- Cover the gather/pluck ring. kind: "lotus" | "wisdom"
 -- An attack or a spell inside the ring does not cancel either one.
 -- Wisdom fails only when an enemy hero is standing on the shrine.
+-- A Healing Lotus (item_famango, stacks to 3) in a main slot (0-5): the next lotus stacks onto it and needs no free slot.
+function MapObjectives.HasLotusStackInMain(bot)
+	local slot = bot:FindItemSlot("item_famango")
+	return slot ~= nil and slot >= 0 and slot <= 5
+end
+
 function MapObjectives.ThinkObjective(bot, loc, kind)
 	if bot == nil or loc == nil then
 		return false
@@ -2005,8 +2011,11 @@ function MapObjectives.ThinkObjective(bot, loc, kind)
 		return true
 	end
 	local Item = require(GetScriptDirectory() .. "/lib/systems/item")
-	-- A full main inventory puts the lotus in the backpack, where it sits unused.
-	if Item.GetEmptyNonBackpackInventoryAmount(bot) <= 0 then
+	-- A full main inventory puts the lotus in the backpack, where it sits unused. A Healing Lotus already in a main slot
+	-- takes the next one as a charge (items.txt item_famango: ItemStackable 1, ItemStackableMax 3; the recipe turns three
+	-- into a Great Healing Lotus in that slot), so it is room too. Test game on 9bc4e25, t=1735: Huskar's first lotus
+	-- filled his last slot, he read "full" and left a pool with more lotuses in it.
+	if Item.GetEmptyNonBackpackInventoryAmount(bot) <= 0 and not MapObjectives.HasLotusStackInMain(bot) then
 		local interval = MapObjectives.LotusInterval()
 		bot._lotusSkipMark = math.floor(math.max(0, DotaTime()) / interval) * interval
 		bot._lotusSkipPool = loc
