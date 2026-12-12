@@ -280,9 +280,17 @@ function X.SkillsComplement()
 		X.Lock(eldritchGraspAbility, 0)
 		return
 	end
-	tendrilDesire, tendrilLocation = X.ConsiderTendril()
+	local tendrilWhy, tendrilHeroes
+	tendrilDesire, tendrilLocation, tendrilWhy, tendrilHeroes = X.ConsiderTendril()
 	if tendrilDesire > 0 then
-		X.Log("tendril", 5, "tendril dist=%.0f", GetUnitToLocationDistance(bot, tendrilLocation))
+		X.Log(
+			"tendril",
+			5,
+			"tendril why=%s heroes=%d dist=%.0f",
+			tendrilWhy,
+			tendrilHeroes,
+			GetUnitToLocationDistance(bot, tendrilLocation)
+		)
 		Fu.SetQueuePtToINT(bot, true)
 		bot:ActionQueue_UseAbilityOnLocation(tendrilAbility, tendrilLocation)
 		X.Lock(tendrilAbility, tendrilAbility:GetCastPoint())
@@ -999,22 +1007,49 @@ function X.ConsiderEngorge()
 	return BOT_ACTION_DESIRE_NONE, nil
 end
 
--- Tendril from Beyond (bex_tendril, Scepter): POINT, AbilityCastRange 900, AbilityDuration 22, attack_range 800, damage
--- 350 per slam on the enemy with the most Madness. Put between Bex and the fight.
+-- Tendril from Beyond (bex_tendril, Scepter, IsGrantedByScepter, hidden until then): POINT | AOE, AbilityCastRange 900,
+-- AbilityCastPoint 0.3, AbilityCooldown 60, AbilityManaCost 250, AbilityDuration 22; attack_range 800, damage 350
+-- magical slam in a line, madness_on_hit 15, slow_pct -100 for slow_duration 0.25. In a fight: on the line to the
+-- enemy group (BexRules.TendrilSpot), with two heroes in its reach ("group"), or the fight target ("target").
+-- Returns desire, location, why, heroes.
 function X.ConsiderTendril()
 	if not Fu.CanCastAbility(tendrilAbility) then
-		return BOT_ACTION_DESIRE_NONE, nil
+		return BOT_ACTION_DESIRE_NONE, nil, nil, 0
 	end
-	if not (context.isEngaging or context.isTeamFight) or not Hittable(botTarget) then
-		return BOT_ACTION_DESIRE_NONE, nil
+	if not (context.isEngaging or context.isTeamFight) then
+		return BOT_ACTION_DESIRE_NONE, nil, nil, 0
 	end
 	local castRange = tendrilAbility:GetCastRange() + aetherRange
-	if not Fu.IsInRange(bot, botTarget, castRange + 500) then
-		return BOT_ACTION_DESIRE_NONE, nil
+	local attackRange = tendrilAbility:GetSpecialValueInt("attack_range")
+	if attackRange <= 0 then
+		attackRange = 800
 	end
-	local from, to = bot:GetLocation(), botTarget:GetLocation()
-	local x, y = BexRules.TendrilPoint(from.x, from.y, to.x, to.y, castRange, 0.6)
-	return BOT_ACTION_DESIRE_HIGH, Vector(x, y, from.z)
+	local points, targetPoint = {}, nil
+	for _, enemy in pairs(nearbyEnemies) do
+		if Hittable(enemy) and Fu.IsInRange(bot, enemy, castRange + attackRange - 100) then
+			local loc = enemy:GetLocation()
+			points[#points + 1] = { x = loc.x, y = loc.y }
+			if enemy == botTarget then
+				targetPoint = points[#points]
+			end
+		end
+	end
+	local origin = bot:GetLocation()
+	local x, y, heroes = BexRules.TendrilSpot(origin.x, origin.y, points, castRange, attackRange, 400)
+	if x == nil then
+		return BOT_ACTION_DESIRE_NONE, nil, nil, 0
+	end
+	local spot = Vector(x, y, origin.z)
+	if heroes >= 2 then
+		return BOT_ACTION_DESIRE_HIGH, spot, "group", heroes
+	end
+	if context.isEngaging and targetPoint ~= nil then
+		local dx, dy = targetPoint.x - x, targetPoint.y - y
+		if dx * dx + dy * dy <= attackRange * attackRange then
+			return BOT_ACTION_DESIRE_HIGH, spot, "target", heroes
+		end
+	end
+	return BOT_ACTION_DESIRE_NONE, nil, nil, 0
 end
 
 -- The combo (maintainer trial, 2026-12-12, #406): "cast 2nd skill to an ally unit/building near many enemies and

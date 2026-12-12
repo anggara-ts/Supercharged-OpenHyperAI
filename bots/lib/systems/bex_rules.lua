@@ -303,4 +303,31 @@ function BexRules.TendrilPoint(bx, by, ex, ey, castRange, share)
 	return bx + dx / dist * step, by + dy / dist * step
 end
 
+-- Where the Scepter Tendril goes (maintainer, 2026-12-12; bex_tendril: AbilityCastRange 900, attack_range 800, damage
+-- 350 "slams down in a line", one slam per attack_rate_tooltip 1.5 on the enemy with the most Madness): on the line from
+-- Bex to the densest enemy group (400 circle), standOff short of its middle (the group then lies along the slam line,
+-- and the tentacle, hits_to_destroy_tooltip 15, stays on Bex's side), at most castRange away. Returns x, y and the
+-- heroes within attackRange of it (nil, nil, 0 for no points).
+function BexRules.TendrilSpot(bx, by, points, castRange, attackRange, standOff)
+	local cx, cy = BexRules.DensestPoint(points, 400)
+	if cx == nil then
+		return nil, nil, 0
+	end
+	local dx, dy = cx - bx, cy - by
+	local dist = math.sqrt(dx * dx + dy * dy)
+	local x, y = bx, by
+	if dist >= 1 then
+		local step = math.max(0, math.min(dist - (standOff or 400), castRange or 900))
+		x, y = bx + dx / dist * step, by + dy / dist * step
+	end
+	local heroes = 0
+	for _, point in ipairs(points) do
+		local px, py = point.x - x, point.y - y
+		if px * px + py * py <= (attackRange or 800) * (attackRange or 800) then
+			heroes = heroes + 1
+		end
+	end
+	return x, y, heroes
+end
+
 return BexRules

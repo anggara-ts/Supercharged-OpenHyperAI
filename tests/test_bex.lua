@@ -773,3 +773,37 @@ T.test("bex: inside The Howling Mass she rolls at the enemy group and holds the 
 	T.ok(printed("howling%-mass%-steer target=%S+ cores=%d+ heroes=2 dist=%d+"), "the steer line")
 	T.ok(bot._castHoldUntil ~= nil and bot._castHoldUntil > 10, "the mode hold is on while she rolls")
 end)
+
+-- 9. Tendril from Beyond (Scepter) -----------------------------------------------------------------------------------
+
+T.test("bex rules: the Tendril goes on the line to the enemy group, short of it", function()
+	local R = require(GetScriptDirectory() .. "/lib/systems/bex_rules")
+	local points = { { x = 1200, y = 0 }, { x = 1300, y = 100 }, { x = 0, y = 3000 } }
+	local x, y, heroes = R.TendrilSpot(0, 0, points, 900, 800, 400)
+	T.near(x, 850, 1e-6, "400 short of the group's middle (1250)")
+	T.near(y, 50 * 850 / 1250, 1e-6, "on the line")
+	T.eq(heroes, 2, "both heroes in its reach, not the far one")
+	x = R.TendrilSpot(0, 0, { { x = 3000, y = 0 } }, 900, 800, 400)
+	T.near(x, 900, 1e-6, "at most the cast range")
+	T.eq(R.TendrilSpot(0, 0, {}, 900, 800, 400), nil, "no heroes")
+end)
+
+T.test("bex: Tendril from Beyond in a fight, with the [SHy-BEX] tendril line", function()
+	local X = loadBex()
+	local bot, orders = ready({ "bex_tendril" })
+	bot:GetAbilityByName("bex_tendril").GetSpecialValueInt = function(_, key)
+		return key == "attack_range" and 800 or 0
+	end
+	local enemies = Stub.teams[GetOpposingTeam()]
+	enemies[1]._loc = bot._loc + Vector(1200, 0, 0)
+	enemies[2]._loc = bot._loc + Vector(1300, 100, 0)
+	bot.GetActiveMode = function()
+		return BOT_MODE_ATTACK
+	end
+	bot.GetTarget = function()
+		return enemies[1]
+	end
+	X.SkillsComplement()
+	T.eq(orders[1], "bex_tendril", "the Tendril goes out")
+	T.ok(printed("tendril why=group heroes=2 dist=%d+"), "the tendril line")
+end)
