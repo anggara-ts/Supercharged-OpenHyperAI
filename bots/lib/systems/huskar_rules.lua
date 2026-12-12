@@ -59,7 +59,8 @@
 --     Life Break gate read `ours=3 enemies=5` at 2122; dead at 2127). A kill now needs the target inside his attack
 --     range and no two-hero deficit (enemy heroes within NEAR_RADIUS, seen or just seen, against him and our
 --     heroes within ALLY_RADIUS); the same deficit ends a commit.
---   - `trade` skipped the HP formula 108 times, 87 of them with no enemy hero in his reach (`toKill=-1.0`): t=608-611
+--   - `trade` skipped the HP formula 108 times; by the last read printed before each, 87 had no enemy hero in his
+--     reach (`toKill=-1.0`) and 53 of those no creep on him either: t=608-611
 --     at 49-37% with `idle=13.8`..`17.4` (desire 0.96, dead at 614), t=1805 at 42% with `enemies=5 on=1 floor=142`
 --     (dead at 1808). Being hit by a hero he cannot hit is no trade: the shared rules decide then. Outnumbered, the
 --     floor counts every hero within NEAR_RADIUS, not only the ones already on him.
@@ -93,6 +94,8 @@ HuskarRules.OUTNUMBER = 2
 -- After an early leave ("early-two", "lane-wave") he stays out under this HP share while two enemy heroes are still
 -- near (game 129 t=173: back in at 63%, at 40% a second later).
 HuskarRules.EARLY_RETURN_HP = 0.75
+-- ... for at most this many seconds after it began (a later read under the 60% line starts a new leave).
+HuskarRules.EARLY_HOLD_MAX = 20
 -- At or under this move speed a walk out is no walk (100 is the game's minimum): with a hero in his attack range a
 -- no-exit read is a stand ("slowed").
 HuskarRules.CORNERED_SPEED = 150
@@ -424,7 +427,9 @@ function HuskarRules.FightRead(s)
 	else
 		read.verdict, read.why = "trade", "above-floor"
 		-- A hero hits him and he has nobody in his reach, nor a creep on him to hit: no trade (game 129 t=608-611).
-		read.noTarget = s.toKill == nil and (s.creeps or 0) == 0
+		-- Not the solo read: against one hero his measured loss already decided to stay, and the shared rules would
+		-- send him off on the estimate again (build 77ed2d5 t=2656: the lone target in Eul's, nobody to hit).
+		read.noTarget = s.toKill == nil and (s.creeps or 0) == 0 and not soloMeasured
 	end
 	return read
 end
@@ -482,6 +487,7 @@ function HuskarRules.Settle(state, now, read, enemiesNear)
 				now - leave.at < HuskarRules.LEAVE_HOLD
 				or now - leave.start < HuskarRules.LEAVE_MAX and (read.health or 0) <= HuskarRules.REENGAGE * leave.floor
 				or leave.early
+					and now - leave.start < HuskarRules.EARLY_HOLD_MAX
 					and read.laning
 					and math.max(read.nearHeroes or 0, read.foes or 0) >= HuskarRules.EARLY_LEAVE_ENEMIES
 					and (read.hpRatio or 1) < HuskarRules.EARLY_RETURN_HP
@@ -515,7 +521,8 @@ end
 --   noTarget  the read's flag: a trade with no enemy hero in his reach and no creep on him
 -- A leave is LEAVE_DESIRE. In a stand or a kill every HP rule gives no retreat. In a trade the hard retreat
 -- (outnumbered while attacking) keeps its say: game 128 skipped it 13 times and he was dead within 5 s in 7 of them.
--- In a trade with nothing to hit every rule keeps its say (game 129: 87 of the 108 skipped HP-formula retreats).
+-- In a trade with nothing to hit every rule keeps its say (game 129: about half of the 108 skipped HP-formula
+-- retreats).
 -- Returns the desire, and the name of the HP rule that was skipped (nil: none).
 function HuskarRules.RetreatDesire(verdict, tag, desire, noTarget)
 	if verdict == "leave" then

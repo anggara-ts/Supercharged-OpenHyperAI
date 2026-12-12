@@ -1054,7 +1054,17 @@ T.test("huskar_rules: build 77ed2d5, the commit after a solo Life Break and the 
 	T.near(read.floor, 600, 1e-9, "floor on the measured loss")
 	T.near(read.toDieAll, 14.52, 1e-9, "toDieAll on the measured loss")
 	T.near(read.dps, 595, 1e-9, "dps= still shows the estimate")
-	T.eq(at2659({ solo = true, toKill = NONE }).verdict, "trade", "nobody in reach: a trade, not a leave")
+	read = at2659({ solo = true, toKill = NONE })
+	T.eq(read.verdict, "trade", "nobody in reach: a trade, not a leave")
+	-- t=2656: she was in Eul's (nobody to hit). The solo read is no "nothing to hit" trade: the duel rules' 0.96
+	-- leave, built on the same estimate, stays overruled.
+	T.eq(read.noTarget, false, "the solo read is not handed to the shared rules")
+	T.eq(R.RetreatDesire(read.verdict, 533, 0.96, read.noTarget), 0, "t=2656: no retreat from a lone hero")
+	-- Without the solo rule the estimate's floor is 3052 (1.5 x the 2035 the walk out costs): above it, a trade.
+	read = at2659({ toKill = NONE, moveSpeed = 300, health = 3100, maxHealth = 3200 })
+	T.eq(read.verdict, "trade", "without the solo rule, above the estimate's floor")
+	T.eq(read.noTarget, true, "nothing to hit: the shared rules decide")
+	T.eq(R.RetreatDesire(read.verdict, 533, 0.96, read.noTarget), 0.96, "and the 0.96 retreat runs")
 	-- Measured damage can still send him out: 500 a second is 2.9 s to live (at a speed he can walk at).
 	read = at2659({ solo = true, measuredLoss = 500, moveSpeed = 300 })
 	T.eq(read.verdict, "leave", "a measured 500 a second: he leaves")
@@ -1470,6 +1480,10 @@ T.test("huskar_rules: game 129, the lane against two heroes", function()
 	local verdict, why = R.Settle(state, 173, at173(527), 2)
 	T.eq(verdict, "leave", "t=173: 63% with both still near, he stays out")
 	T.eq(why, "held", "held")
+	-- For 20 s at most.
+	state = {}
+	R.Settle(state, 167, at167(2), 2)
+	T.eq(R.Settle(state, 187, at173(527), 2), "trade", "20 s after the early leave began it is over")
 	-- A leave on the floor has no such bar: 6 s later, above twice its floor, it is over.
 	T.eq(R.Settle({ leave = { start = 167, at = 167, floor = 250 } }, 173, at173(527), 2), "trade", "a floor leave")
 	-- At 80%, or with one of the two gone, the early leave is over.
