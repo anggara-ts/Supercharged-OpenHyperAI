@@ -466,6 +466,22 @@ local function installHeroState(Fu)
 		return Fu.GetModifierTime(unit, "modifier_dazzle_shallow_grave") > 0.6
 			or Fu.GetModifierTime(unit, "modifier_oracle_false_promise_timer") > 0.6
 	end
+	-- #375: a bot that casts Shallow Grave or False Promise on itself notes when it ends (bot._graveUntil: now + cast
+	-- point + the ability's duration), for the TP home under it (ability_item_usage_generic.lua, Usage.GraveTp). An
+	-- ally's cast is read from the modifier there.
+	function Fu.NoteSaveCast(bot, ability, target)
+		if bot == nil or ability == nil or target ~= bot then
+			return
+		end
+		local name = ability:GetName()
+		if name ~= "dazzle_shallow_grave" and name ~= "oracle_false_promise" then
+			return
+		end
+		local duration = ability:GetSpecialValueFloat("duration") or 0
+		if duration > 0 then
+			bot._graveUntil = DotaTime() + (ability:GetCastPoint() or 0) + duration
+		end
+	end
 	function Fu.DoesSomeoneHaveModifier(units, modifierName)
 		-- Was `not Fu.IsUnitValid(units)`: a list is not a unit, so this always returned false.
 		if units == nil then

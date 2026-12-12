@@ -217,6 +217,8 @@ local function Cast(bot, option, target, enemies)
 	local ability, spec = option.ability, option.spec
 	if spec.cast == "self" then
 		bot:Action_UseAbilityOnEntity(ability, bot)
+		-- #375: a self Shallow Grave / False Promise notes its end for the TP home under it.
+		pcall(Fu.NoteSaveCast, bot, ability, bot)
 	elseif spec.cast == "unit" then
 		bot:Action_UseAbilityOnEntity(ability, target)
 	elseif spec.cast == "point" then
