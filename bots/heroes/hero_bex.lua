@@ -253,6 +253,9 @@ function X.SkillsComplement()
 	if X.RunCombo() then
 		return
 	end
+	if X.ConsiderSave() then
+		return
+	end
 	cosmicHorrorsDesire, cosmicHorrorsLocation, cosmicHorrorsWhy = X.ConsiderCosmicHorrors()
 	if cosmicHorrorsDesire > 0 then
 		if cosmicHorrorsWhy == "chip" then
@@ -537,6 +540,105 @@ function X.ConsiderShriek()
 		return BOT_ACTION_DESIRE_HIGH, best, "chip"
 	end
 	return X.ConsiderShriekFarm(length)
+end
+
+-- Save an ally (maintainer, 2026-12-12, live game 33:00: "bex just walk past DP on top lane behind dire top t2. DP was
+-- diving to kill kotl"; no spell at Death Prophet, then she died to him alone): an allied hero within SAVE_RANGE, hit
+-- by a hero in the last 2s and under SAVE_HP, and the enemy hero on him (his attack target, else the nearest to him).
+-- Cosmic Horrors roots the attacker (cast range 900), Eldritch Grasp goes on the ally when 2+ enemy heroes are near
+-- him (the tentacles grab them), Shriek at the attacker when he is in the cone. Logs save ally= attacker= spell=. With
+-- no spell to give, she keeps out of the attacker's reach: bot._yieldFrom makes the defend steps yield (defend.lua).
+-- Returns true when an order went out.
+local SAVE_RANGE, SAVE_HP = 1100, 0.6
+function X.ConsiderSave()
+	if context.isRetreating then
+		return false
+	end
+	local now = DotaTime()
+	local ally, attacker = nil, nil
+	for _, unit in pairs(nearbyAllies) do
+		if
+			unit ~= bot
+			and Fu.IsValidHero(unit)
+			and not unit:IsIllusion()
+			and Fu.IsInRange(bot, unit, SAVE_RANGE)
+			and Fu.GetHP(unit) < SAVE_HP
+			and unit:WasRecentlyDamagedByAnyHero(2.0)
+		then
+			local best, bestDist = nil, math.huge
+			for _, enemy in pairs(Fu.GetEnemiesNearLoc(unit:GetLocation(), 900) or {}) do
+				if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+					local dist = GetUnitToUnitDistance(enemy, unit)
+					if enemy:GetAttackTarget() == unit then
+						dist = 0
+					end
+					if dist < bestDist then
+						best, bestDist = enemy, dist
+					end
+				end
+			end
+			if best ~= nil and (ally == nil or Fu.GetHP(unit) < Fu.GetHP(ally)) then
+				ally, attacker = unit, best
+			end
+		end
+	end
+	if ally == nil then
+		return false
+	end
+	local function logSave(spell)
+		X.Log(
+			"save",
+			2,
+			"save ally=%s attacker=%s spell=%s allyHp=%.2f",
+			Short(ally),
+			Short(attacker),
+			spell,
+			Fu.GetHP(ally)
+		)
+	end
+	if Hittable(attacker) then
+		if Fu.CanCastAbility(cosmicHorrorsAbility) then
+			local castRange = cosmicHorrorsAbility:GetCastRange() + aetherRange
+			if Fu.IsInRange(bot, attacker, castRange - 50) and not Fu.IsDisabled(attacker) then
+				logSave("horrors")
+				local location = Fu.GetCorrectLoc(attacker, cosmicHorrorsAbility:GetCastPoint() + 0.75)
+				Fu.SetQueuePtToINT(bot, true)
+				bot:ActionQueue_UseAbilityOnLocation(cosmicHorrorsAbility, location)
+				X.Lock(cosmicHorrorsAbility, cosmicHorrorsAbility:GetCastPoint())
+				return true
+			end
+		end
+		if Fu.CanCastAbility(eldritchGraspAbility) then
+			local castRange = eldritchGraspAbility:GetCastRange() + aetherRange
+			local tentacleRange = eldritchGraspAbility:GetSpecialValueInt("tentacle_range")
+			if tentacleRange <= 0 then
+				tentacleRange = 425
+			end
+			if Fu.IsInRange(bot, ally, castRange) and #HittableHeroesNear(ally:GetLocation(), tentacleRange) >= 2 then
+				logSave("grasp")
+				Fu.SetQueuePtToINT(bot, true)
+				bot:ActionQueue_UseAbilityOnEntity(eldritchGraspAbility, ally)
+				X.Lock(eldritchGraspAbility, 0)
+				return true
+			end
+		end
+		if Fu.CanCastAbility(shriekAbility) and Fu.IsInRange(bot, attacker, BexRules.SHRIEK_LENGTH - 150) then
+			logSave("shriek")
+			X.CastShriek(Fu.GetCorrectLoc(attacker, 0.5), "save")
+			return true
+		end
+	end
+	-- Nothing to give: stay out of his reach for the next second.
+	bot._yieldFrom, bot._yieldUntil = attacker, now + 1.0
+	X.Log(
+		"save-yield",
+		3,
+		"save-yield ally=%s attacker=%s dist=%.0f",
+		Short(ally),
+		Short(attacker),
+		GetUnitToUnitDistance(bot, attacker)
+	)
+	return false
 end
 
 -- The enemy group she would roll at, once per think (SkillsComplement): the spot (BexRules.WeightedSpot, cores weigh

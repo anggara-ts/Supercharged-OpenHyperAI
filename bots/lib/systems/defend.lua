@@ -2451,9 +2451,49 @@ local function StableOffset(bot)
 	end
 	return bot._defendOffset
 end
+-- A hero that cannot help an ally against an attacker (bot._yieldFrom, until bot._yieldUntil; set by hero_bex.lua's
+-- save rule, #406) does not step into that attacker's attack range + 250: the step becomes a move to that distance on
+-- the line from him to the bot (maintainer, 2026-12-12, live game 33:00: "bex just walk past DP on top lane behind dire
+-- top t2"; she died to Death Prophet alone 3s after the defend walk took her in). Returns order, target or nil.
+local function YieldStep(bot, now, targetLoc)
+	local from = bot._yieldFrom
+	if from == nil or now >= (bot._yieldUntil or -1) or not Fu.IsValidHero(from) then
+		return nil
+	end
+	local keep = from:GetAttackRange() + 250
+	if GetUnitToLocationDistance(from, targetLoc) > keep then
+		return nil
+	end
+	local fromLoc, botLoc = from:GetLocation(), bot:GetLocation()
+	local dx, dy = botLoc.x - fromLoc.x, botLoc.y - fromLoc.y
+	local len = math.sqrt(dx * dx + dy * dy)
+	if len < 1 then
+		dx, dy, len = 1, 0, 1
+	end
+	return "move", Vector(fromLoc.x + dx / len * keep, fromLoc.y + dy / len * keep, botLoc.z)
+end
+
 local function DefendStep(bot, lane, step, why, order, target, info)
 	local now = DotaTime()
 	local targetLoc = order == "attack" and target:GetLocation() or target
+	local yieldOrder, yieldTarget = YieldStep(bot, now, targetLoc)
+	if yieldOrder ~= nil then
+		if now >= (bot._yieldLogAt or -999) then
+			bot._yieldLogAt = now + 3
+			pcall(
+				print,
+				string.format(
+					"[SHy-DEFEND] t=%.0f %s yield step=%s from=%s dist=%d",
+					now,
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					step,
+					(string.gsub(bot._yieldFrom:GetUnitName(), "npc_dota_hero_", "")),
+					math.floor(GetUnitToUnitDistance(bot, bot._yieldFrom))
+				)
+			)
+		end
+		order, target, targetLoc = yieldOrder, yieldTarget, yieldTarget
+	end
 	-- The step this think took, for DefendLaneRules.HighGroundPairEntered on the next think (#294, game 100).
 	bot._hgPrevStep, bot._hgPrevStepAt = step, now
 	-- Throttled per step name, so two steps that alternate print at most twice per 5s.

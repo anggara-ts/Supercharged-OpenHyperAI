@@ -1239,3 +1239,45 @@ T.test("bex: in the Mass with every spell down and one back soon, Engorge stalls
 		"the stall line"
 	)
 end)
+
+-- 11. Live game 2026-12-12, 33:00: save an ally from a diver ---------------------------------------------------------
+
+local function saveScene(names)
+	local X = loadBex()
+	local bot, orders = ready(names)
+	local ally = Stub.teams[GetTeam()][1]
+	for _, other in ipairs(Stub.teams[GetTeam()]) do
+		if other ~= bot and other ~= ally then
+			other._loc = bot._loc + Vector(-6000, 0, 0)
+		end
+	end
+	ally._loc = bot._loc + Vector(700, 0, 0)
+	ally._hp = 300
+	ally.WasRecentlyDamagedByAnyHero = function()
+		return true
+	end
+	local diver = Stub.teams[GetOpposingTeam()][1]
+	diver._loc = ally._loc + Vector(100, 0, 0)
+	diver.GetAttackTarget = function()
+		return ally
+	end
+	diver.GetAttackRange = function()
+		return 600
+	end
+	return X, bot, orders, ally, diver
+end
+
+T.test("bex: an ally under 60% hit by a diver gets Cosmic Horrors on the diver", function()
+	local X, _, orders = saveScene({ "bex_cosmic_horrors" })
+	X.SkillsComplement()
+	T.eq(orders[1], "bex_cosmic_horrors", "the root on the diver")
+	T.ok(printed("save ally=%S+ attacker=%S+ spell=horrors"), "the save line")
+end)
+
+T.test("bex: with no spell for the save she does not step into the diver's reach", function()
+	local X, bot, orders = saveScene({})
+	X.SkillsComplement()
+	T.eq(#orders, 0, "nothing to cast")
+	T.ok(bot._yieldFrom ~= nil and bot._yieldUntil > DotaTime(), "the defend steps yield to the diver")
+	T.ok(printed("save%-yield ally=%S+ attacker=%S+ dist=%d+"), "the yield line")
+end)
