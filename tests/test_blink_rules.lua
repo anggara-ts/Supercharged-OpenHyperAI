@@ -230,7 +230,7 @@ T.test("blink: retreat-home at 3% HP, nobody near, 4751 from the fountain", func
 end)
 
 T.test("blink: travel blink walking home inside the base", function()
-	local bot, Usage, blink = usage(function(unit)
+	local _, Usage, blink = usage(function(unit)
 		unit._loc = Vector(-4000, -3500, 0)
 		unit._hp = math.floor(unit._maxHp * 0.5)
 		unit.DistanceFromFountain = function()
@@ -244,7 +244,7 @@ T.test("blink: travel blink walking home inside the base", function()
 	T.eq(desire, BOT_ACTION_DESIRE_HIGH, "travel blink")
 	T.ok(printedWith("blink-travel dist=1199") ~= nil, tostring(T.stub.printed[1]))
 	-- Outside the base (far from our Ancient): no travel blink.
-	bot, Usage, blink = usage(function(unit)
+	_, Usage, blink = usage(function(unit)
 		unit._hp = math.floor(unit._maxHp * 0.5)
 		unit.GetVelocity = function()
 			return Vector(-200, -200, 0)
