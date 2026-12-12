@@ -1646,7 +1646,13 @@ function GetDesireHelper()
 		creepAggro, bot._creepAggroUntil, started = RetreatRules.CreepAggroHold(
 			DotaTime(),
 			bot._creepAggroUntil,
-			Fu.IsGoingOnSomeone(bot) and #nearbyCreeps >= 4 and bot:WasRecentlyDamagedByCreep(3.0)
+			Fu.IsGoingOnSomeone(bot)
+				and #nearbyCreeps >= 4
+				and bot:WasRecentlyDamagedByCreep(3.0)
+				-- One owner for a creep wave on the bot (PR #387, lane_creep_wave_rules.lua): its held act=fight keeps the
+				-- bot hitting the wave, so this hold does not start against it (test game on df7ed7d, Templar Assassin
+				-- t=265-272: creep-aggro-hold and the lane rules flipped her 6 times in 15s). Nil until #387 merges.
+				and not (bot._creepWave ~= nil and bot._creepWave.act == "fight")
 		)
 		creepAggroHeld = creepAggro and not started
 		if creepAggro and started then
