@@ -56,4 +56,29 @@ function TechiesBlastRules.Initiate2(o)
 	return true, "initiate-2"
 end
 
+-- A landing this close to a healthy enemy tower is a lost fight (live game 2:52: "initiate-2" onto two heroes under
+-- their own tower in the laning stage), unless the tower is already low or our side is big enough to take it.
+TechiesBlastRules.TOWER_RADIUS = 900
+TechiesBlastRules.TOWER_LOW_HP = 0.25
+TechiesBlastRules.TOWER_ALLIES = 3
+
+-- The save and initiate-2 branches skip a landing under an enemy tower. o: towerDist (landing to the nearest alive
+-- enemy tower, nil when none), towerHp (that tower's HP ratio), allies (our heroes within 1200 of the landing,
+-- Techies counted). Returns true when the blast must be skipped.
+function TechiesBlastRules.TowerBlocks(o)
+	if o.towerDist == nil or o.towerDist > TechiesBlastRules.TOWER_RADIUS then
+		return false
+	end
+	if (o.towerHp or 1) < TechiesBlastRules.TOWER_LOW_HP then
+		return false
+	end
+	return (o.allies or 0) < TechiesBlastRules.TOWER_ALLIES
+end
+
+-- Post-blast mine triangle around Techies himself only when an enemy hero near him is stunned or disabled right now
+-- (maintainer 2026-12-12). Returns true to plant, false to back off.
+function TechiesBlastRules.PostBlastPlant(o)
+	return (o.stunnedNear or 0) >= 1
+end
+
 return TechiesBlastRules

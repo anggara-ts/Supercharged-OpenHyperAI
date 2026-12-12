@@ -493,6 +493,9 @@ function X.SkillsComplement()
 		X.OrderMine(postMine, "post-blast")
 		return
 	end
+	if X.RunPostBlastBackoff() then
+		return
+	end
 	local madPlant, madLoc = X.ConsiderPostBlastMad()
 	if madPlant ~= nil then
 		bot._madBlastAt = bot._blastAt
@@ -1532,6 +1535,44 @@ function X.BlastSideCounts(landing)
 	end
 	return allies, enemies
 end
+-- True when a landing is within 900 of a healthy enemy tower (BlastRules.TowerBlocks): the save and initiate-2
+-- branches skip it. The tower below 25% HP or 3+ of our heroes within 1200 of the landing lift the block.
+-- Logs [SHy-TECHIES] blast-skip why=enemy-tower branch=... towerDist=... (throttled like the other blast-skip lines).
+function X.BlastUnderEnemyTower(landing, allies, branch)
+	local nearest, nearestDist = nil, math.huge
+	for _, towerId in ipairs(Fu.Site.nTowerList or {}) do
+		local tower = GetTower(GetOpposingTeam(), towerId)
+		if tower ~= nil and Fu.IsValidBuilding(tower) then
+			local dist = GetUnitToLocationDistance(tower, landing)
+			if dist < nearestDist then
+				nearest, nearestDist = tower, dist
+			end
+		end
+	end
+	if nearest == nil then
+		return false
+	end
+	local blocked = BlastRules.TowerBlocks({
+		towerDist = nearestDist,
+		towerHp = Fu.GetHP(nearest),
+		allies = allies,
+	})
+	if blocked and DotaTime() >= (bot._blastTowerLogAt or -99) + 10 then
+		bot._blastTowerLogAt = DotaTime()
+		pcall(
+			print,
+			string.format(
+				"[SHy-TECHIES] t=%.0f techies blast-skip why=enemy-tower branch=%s towerDist=%.0f towerHp=%.2f allies=%d",
+				DotaTime(),
+				branch,
+				nearestDist,
+				Fu.GetHP(nearest),
+				allies
+			)
+		)
+	end
+	return blocked
+end
 -- Blast Off to save an ally (BlastRules.Save): an allied hero under 60% HP or disabled, hit by enemy
 -- heroes, and a landing that stuns 1+ of them (2 when they stand close). Returns the landing or nil.
 -- Sparring game t=2065-2071: Viper rooted at 0.65, hit by Beastmaster and Earthshaker; the blast was
@@ -1592,16 +1633,18 @@ function X.ConsiderBlastSave(castRange, radius)
 						end
 					end
 					local allies, enemies = X.BlastSideCounts(landing)
-					local ok = BlastRules.Save({
-						techiesHp = hpRatio or Fu.GetHP(bot),
-						allyHp = Fu.GetHP(ally),
-						allyDisabled = Fu.IsDisabled(ally) or ally:IsRooted(),
-						hitters = #hitters,
-						caught = caught,
-						allyDist = GetUnitToLocationDistance(ally, landing),
-						allies = allies,
-						enemies = enemies,
-					})
+					local ok = not X.BlastUnderEnemyTower(landing, allies, "save")
+					ok = ok
+						and BlastRules.Save({
+							techiesHp = hpRatio or Fu.GetHP(bot),
+							allyHp = Fu.GetHP(ally),
+							allyDisabled = Fu.IsDisabled(ally) or ally:IsRooted(),
+							hitters = #hitters,
+							caught = caught,
+							allyDist = GetUnitToLocationDistance(ally, landing),
+							allies = allies,
+							enemies = enemies,
+						})
 					if ok then
 						bot._blastNote = string.format(
 							" ally=%s enemiesIn=%d allies=%d enemies=%d",
@@ -1648,6 +1691,9 @@ function X.ConsiderBlastInitiate2(castRange, radius)
 		landing = center
 	end
 	local allies, enemies = X.BlastSideCounts(landing)
+	if X.BlastUnderEnemyTower(landing, allies, "initiate-2") then
+		return nil
+	end
 	local ok = BlastRules.Initiate2({
 		techiesHp = hpRatio or Fu.GetHP(bot),
 		enemiesIn = #hittable,
@@ -2220,8 +2266,70 @@ function X.ConsiderPostBlastMines()
 	then
 		return nil
 	end
-	-- Around Techies himself: he has just landed among the stunned enemies, so no walking.
-	return X.MineTriangle(bot:GetLocation(), 210)[1]
+	-- Around Techies himself, so no walking, but only while an enemy hero within 500 of him is stunned or disabled
+	-- right now (maintainer 2026-12-12: "keep put mine triangle around himself if the enemy is successfully stunned.
+	-- that will make him cast fast without having to move to plant. if there is no enemy in mine blast, back off
+	-- using tazer"). Game: t=1350 blast at 6330,-2612, then three post-blast mines 209-210 around him where only
+	-- creeps stood (heroes ~500 away), and he retreated outnumbered at 1355. Mine radius 500, delay 1 (Valve data).
+	-- Otherwise: no mines, once per blast a mine-skip line, and X.RunPostBlastBackoff (Tazer on himself, 2s toward
+	-- the fountain).
+	local heroesNear, stunnedNear = 0, 0
+	for _, enemy in pairs(Fu.GetNearbyHeroes(bot, 500, true, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(enemy) and not enemy:IsIllusion() and not X.IsCursedByWyvern(enemy) then
+			heroesNear = heroesNear + 1
+			if Fu.IsDisabled(enemy) or enemy:IsStunned() then
+				stunnedNear = stunnedNear + 1
+			end
+		end
+	end
+	if BlastRules.PostBlastPlant({ stunnedNear = stunnedNear }) then
+		return X.MineTriangle(bot:GetLocation(), 210)[1]
+	end
+	if bot._backoffBlastAt ~= bot._blastAt then
+		bot._backoffBlastAt = bot._blastAt
+		bot._postBlastBackoffUntil = DotaTime() + 2
+		pcall(
+			print,
+			string.format(
+				"[SHy-TECHIES] t=%.0f techies mine-skip from=post-blast why=no-stunned-hero heroesNear=%d",
+				DotaTime(),
+				heroesNear
+			)
+		)
+	end
+	return nil
+end
+-- Backoff after a blast that stunned nobody near him: Reactive Tazer on himself (speed), then 2s toward our fountain
+-- instead of planting or attacking. Returns true while it holds the think.
+function X.RunPostBlastBackoff()
+	local now = DotaTime()
+	if now >= (bot._postBlastBackoffUntil or 0) then
+		return false
+	end
+	if bot._backoffTazerBlastAt ~= bot._backoffBlastAt then
+		bot._backoffTazerBlastAt = bot._backoffBlastAt
+		local tazer = X.TazerUsable() and reactiveTazerAbility:GetManaCost() <= bot:GetMana()
+		pcall(
+			print,
+			string.format("[SHy-TECHIES] t=%.0f techies post-blast-backoff tazer=%s", now, tazer and "yes" or "no")
+		)
+		if tazer then
+			X.NoteTazerOrder(bot, "post-blast-backoff")
+			if X.TazerIsUnitTarget() then
+				bot:Action_UseAbilityOnEntity(reactiveTazerAbility, bot)
+			else
+				bot:Action_UseAbility(reactiveTazerAbility)
+			end
+			bot._tazerCastAt = now
+			bot._backoffHoldUntil = now + 0.35
+			return true
+		end
+	end
+	if now < (bot._backoffHoldUntil or 0) then
+		return true
+	end
+	bot:Action_MoveToLocation(Fu.Site.GetXUnitsTowardsLocation(bot, Fu.GetTeamFountain(), 600))
+	return true
 end
 -- The spot ConsiderProximityMines checks; sets bot._mineFrom to the branch that picked it.
 function X.PickProximityMine()
