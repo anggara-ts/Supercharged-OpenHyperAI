@@ -68,6 +68,47 @@ T.test("wave clear: which defend move steps hit a creep instead, and how far", f
 	end
 end)
 
+T.test(
+	"wave clear: an enemy Roshan's Banner is hit first, its creeps are skipped (live game 63eb5ea ~46:00)",
+	function()
+		local R = load("wave_clear_rules")
+		-- Winter Wyvern's banner at the Dire top T3 (2968,5710), radius 600 (level 1; the level cannot be read).
+		local banners = { { x = 2968, y = 5710 } }
+		T.eq(R.InBanner({ x = 3300, y = 5900 }, banners), true, "a creep ~380 from it is immune")
+		T.eq(R.InBanner({ x = 3700, y = 5710 }, banners), false, "732 away: free")
+		T.eq(R.InBanner({ x = 3700, y = 5710 }, banners, 900), true, "a level-2 radius when known")
+		T.eq(R.InBanner({ x = 0, y = 0 }, {}), false, "no banner")
+		-- Hit it first: within attack range + 400, no enemy hero by it, or more of us than of them there.
+		T.eq(R.BannerHit({ dist = 900, attackRange = 600, heroesNear = 0, allies = 1, enemies = 0 }), true)
+		T.eq(select(2, R.BannerHit({ dist = 1100, attackRange = 600 })), "far", "beyond range + 400")
+		local ok, why = R.BannerHit({ dist = 500, attackRange = 600, heroesNear = 1, allies = 2, enemies = 2 })
+		T.eq(ok, false)
+		T.eq(why, "heroes", "a hero by it and no more of us than of them")
+		T.eq(
+			R.BannerHit({ dist = 500, attackRange = 600, heroesNear = 1, allies = 3, enemies = 2 }),
+			true,
+			"we outnumber"
+		)
+		-- Which defend steps it may replace: the wave steps, not the hero fights, the backs or the group-up.
+		for _, step in ipairs({ "hg-near", "hg-wave", "hg-meet", "hg-spot", "wave-hit", "lane-creep", "lane-wave" }) do
+			T.eq(R.BannerStep(step, "attack"), true, step)
+		end
+		T.eq(R.BannerStep("hg-wait", "attack"), true, "lone-wave-hit")
+		T.eq(R.BannerStep("hg-wait", "move"), false, "lone-wave back spot")
+		for _, step in ipairs({
+			"hg-fight",
+			"hg-back",
+			"lane-fight",
+			"lane-back",
+			"group-up",
+			"back-off",
+			"ancient-heroes",
+		}) do
+			T.eq(R.BannerStep(step, "attack"), false, step .. " keeps its order")
+		end
+	end
+)
+
 T.test("team roam rules: in a push mode the overlay takes only a hit that lands now (live game, t=614-659)", function()
 	local R = load("team_roam_rules")
 	local function yes()

@@ -58,4 +58,64 @@ end
 WaveClearRules.HERO_RADIUS = 1200
 WaveClearRules.HERO_HIT_SECS = 2
 
+-- An enemy Roshan's Banner (#400, maintainer, live game on 63eb5ea ~46:00: "do bots prioritize roshan banner after
+-- heroes? they seems to try to clear creep wave under banner protection"). Game data, 7.42 items.txt
+-- item_roshans_banner and its tooltip: "Lane creeps in the area of effect become damage immune while the Banner is up",
+-- duration 120, radius 600/900/1200 by level, health 6/8/10, "Creeps and illusions deal 25% damage to the banner", so
+-- hero hits kill it like a ward. The enemy's banner level cannot be read, so BANNER_RADIUS is the level-1 600 (a bigger
+-- banner protects creeps further out than this counts). BANNER_REACH (beyond the bot's attack range), BANNER_HERO_RADIUS
+-- and BANNER_SIDE_RADIUS (the heroes counted on each side) are choices, not game data.
+WaveClearRules.BANNER_RADIUS = 600
+WaveClearRules.BANNER_REACH = 400
+WaveClearRules.BANNER_HERO_RADIUS = 600
+WaveClearRules.BANNER_SIDE_RADIUS = 1200
+-- Is loc ({ x, y }) inside one of the banners ({ { x, y }, ... }) radius (default BANNER_RADIUS)?
+function WaveClearRules.InBanner(loc, banners, radius)
+	if loc == nil then
+		return false
+	end
+	local r = radius or WaveClearRules.BANNER_RADIUS
+	for _, b in ipairs(banners or {}) do
+		local dx, dy = loc.x - b.x, loc.y - b.y
+		if dx * dx + dy * dy <= r * r then
+			return true
+		end
+	end
+	return false
+end
+-- Does the bot hit the banner first? s:
+--   dist         the bot's distance to the banner
+--   attackRange  the bot's attack range
+--   heroesNear   enemy heroes seen within BANNER_HERO_RADIUS of the banner (last 5 s)
+--   allies       our heroes within BANNER_SIDE_RADIUS of the banner (the bot included)
+--   enemies      enemy heroes seen within BANNER_SIDE_RADIUS of the banner
+-- Returns true, or false and why ("far", "heroes").
+function WaveClearRules.BannerHit(s)
+	if (s.dist or math.huge) > (s.attackRange or 0) + WaveClearRules.BANNER_REACH then
+		return false, "far"
+	end
+	if (s.heroesNear or 0) > 0 and (s.allies or 0) <= (s.enemies or 0) then
+		return false, "heroes"
+	end
+	return true
+end
+-- The defend steps a banner hit may replace: the wave steps and the walks / holds to the wave or the building, and
+-- hg-wait only while it hits (lone-wave-hit). The fights with heroes, the backs and the group-up keep their order.
+local BANNER_STEPS = {
+	["hg-near"] = true,
+	["hg-wave"] = true,
+	["hg-meet"] = true,
+	["hg-spot"] = true,
+	["wave-hit"] = true,
+	["lane-creep"] = true,
+	["lane-wave"] = true,
+	["lane-defend"] = true,
+}
+function WaveClearRules.BannerStep(step, order)
+	if step == "hg-wait" then
+		return order == "attack"
+	end
+	return BANNER_STEPS[step] == true
+end
+
 return WaveClearRules

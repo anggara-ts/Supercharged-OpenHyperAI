@@ -400,3 +400,57 @@ T.test("defend think: a lone ranged support hits the creeps on the barracks, a m
 	T.eq(lastStep(), "hg-wait")
 	T.ok(order[1] ~= "attack", "melee keeps the back-off")
 end)
+
+T.test(
+	"defend think: an enemy Roshan's Banner is hit first, a creep it protects is not (#400, live game 63eb5ea)",
+	function()
+		local g = setup({ t1 = true })
+		-- The bot by the T1, a creep at the tower and the enemy banner just behind it.
+		g.bot._loc = Vector(MID_T1.x, MID_T1.y - 300, 0)
+		local protectedCreep = creep(g, MID_T1.x + 200, MID_T1.y + 200)
+		local banner = Stub.newUnit({
+			name = "npc_dota_roshans_banner",
+			team = TEAM_DIRE,
+			loc = Vector(MID_T1.x + 300, MID_T1.y + 300, 0),
+			hero = false,
+		})
+		local listBefore = GetUnitList
+		_G.GetUnitList = function(listType)
+			if listType == UNIT_LIST_ENEMIES then
+				local units = { banner }
+				for _, unit in ipairs(listBefore(listType) or {}) do
+					units[#units + 1] = unit
+				end
+				return units
+			end
+			return listBefore(listType)
+		end
+		g.bot.GetNearbyLaneCreeps = function()
+			return { protectedCreep }
+		end
+		g.bot.GetAttackRange = function()
+			return 600
+		end
+		local order = think(g)
+		T.eq(order[1], "attack")
+		T.eq(order[3], banner, "hits the banner first")
+		local function seen(text)
+			for _, line in ipairs(Stub.printed) do
+				if string.find(line, text, 1, true) then
+					return true
+				end
+			end
+			return false
+		end
+		T.ok(seen("[SHy-BANNER]") and seen("seen-enemy"), "the one-time probe")
+		T.ok(seen("banner-hit dist="), "banner-hit logged")
+		-- Melee: the banner is out of reach (range + 400); the creep it protects is not hit, the bot holds.
+		g.bot.GetAttackRange = function()
+			return 150
+		end
+		order = think(g)
+		T.ok(order[3] ~= protectedCreep, "no hit on the immune creep")
+		T.eq(order[1], "move", "holds where it stands")
+		T.ok(seen("banner-skip-creep n=1"), "banner-skip-creep logged")
+	end
+)

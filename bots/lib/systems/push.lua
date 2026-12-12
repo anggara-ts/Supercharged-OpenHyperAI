@@ -980,11 +980,20 @@ end
 -- last hit (RoamRules.PushHitSkipWhy), so the last hits come from here.
 -- [SHy-PUSH] wave-hit target= hp= pick=lowest|current inRange= : at most every 5 s per bot.
 local WaveClearRules = require(GetScriptDirectory() .. "/lib/systems/wave_clear_rules")
+-- Creeps an enemy Roshan's Banner makes damage immune are skipped (#400, BannerGuard; live game on 63eb5ea ~46:00).
+local BannerGuard = require(GetScriptDirectory() .. "/lib/systems/banner_guard")
 function Push.WaveCreep(bot, units, attackRange, keep)
 	local cands, list = {}, {}
 	local current = bot:GetAttackTarget()
+	local _, bannerLocs = BannerGuard.EnemyBanners(bot)
 	for _, unit in ipairs(units or {}) do
-		if Fu.IsValid(unit) and not unit:IsHero() and Fu.CanBeAttacked(unit) and keep(unit) then
+		if
+			Fu.IsValid(unit)
+			and not unit:IsHero()
+			and Fu.CanBeAttacked(unit)
+			and keep(unit)
+			and not BannerGuard.Protected(unit, bannerLocs)
+		then
 			list[#list + 1] = unit
 			cands[#cands + 1] = {
 				hp = unit:GetHealth(),

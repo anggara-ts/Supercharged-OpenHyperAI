@@ -2457,6 +2457,8 @@ local function DefendStep(bot, lane, step, why, order, target, info)
 		if creep ~= nil then
 			step, why, order, target = "wave-hit", step .. "/" .. tostring(why), "attack", creep
 		end
+		-- An enemy Roshan's Banner: hit it first, never a creep it protects (#400, Defend.BannerStep).
+		step, why, order, target = Defend.BannerStep(bot, step, why, order, target)
 	end
 	local now = DotaTime()
 	local targetLoc = order == "attack" and target:GetLocation() or target
@@ -2506,6 +2508,7 @@ end
 -- creep, or the current target while its swing may be on the way (WaveClearRules.PickCreep). DefendStep then logs
 -- step=wave-hit why=<step>/<why>.
 local WaveClearRules = require(GetScriptDirectory() .. "/lib/systems/wave_clear_rules")
+local BannerGuard = require(GetScriptDirectory() .. "/lib/systems/banner_guard")
 function Defend.WaveHitInstead(bot, step, why, order)
 	local reach = WaveClearRules.DefendHitReach(step, why, order)
 	if reach == nil or bot:WasRecentlyDamagedByAnyHero(WaveClearRules.HERO_HIT_SECS) then
@@ -2518,6 +2521,7 @@ function Defend.WaveHitInstead(bot, step, why, order)
 	local enemyTowers = bot:GetNearbyTowers(1600, true) or {}
 	local current = bot:GetAttackTarget()
 	local cands, list = {}, {}
+	local _, bannerLocs = BannerGuard.EnemyBanners(bot)
 	for _, creep in ipairs(bot:GetNearbyLaneCreeps(math.min(range + 100, 1600), true) or {}) do
 		local underTower = false
 		for _, tower in ipairs(enemyTowers) do
@@ -2526,7 +2530,12 @@ function Defend.WaveHitInstead(bot, step, why, order)
 				underTower = true
 			end
 		end
-		if Fu.IsValid(creep) and Fu.CanBeAttacked(creep) and not underTower then
+		if
+			Fu.IsValid(creep)
+			and Fu.CanBeAttacked(creep)
+			and not underTower
+			and not BannerGuard.Protected(creep, bannerLocs)
+		then
 			list[#list + 1] = creep
 			cands[#cands + 1] = {
 				hp = creep:GetHealth(),
@@ -2545,6 +2554,63 @@ function Defend.WaveHitInstead(bot, step, why, order)
 		)
 	end)
 	return index ~= nil and list[index] or nil
+end
+-- An enemy Roshan's Banner on a defend step (#400, maintainer, live game on 63eb5ea ~46:00: "do bots prioritize roshan
+-- banner after heroes? they seems to try to clear creep wave under banner protection"; the game data is in
+-- wave_clear_rules.lua). On the steps WaveClearRules.BannerStep lists, a banner within attack range + BANNER_REACH with
+-- no enemy hero by it (or more of us than of them there) is hit first: step=banner-hit why=<step>/<why>. An attack on a
+-- creep the banner makes damage immune goes to the nearest free creep within 1200 instead, or the bot holds where it
+-- stands. Logs: [SHy-DEFEND] banner-hit dist= hp= step= and banner-skip-creep n= step= alt=, each at most every 5 s per
+-- bot. Returns the step, why, order and target to use.
+function Defend.BannerStep(bot, step, why, order, target)
+	local banners, locs = BannerGuard.EnemyBanners(bot)
+	if #banners == 0 then
+		return step, why, order, target
+	end
+	local now = DotaTime()
+	local name = string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")
+	if WaveClearRules.BannerStep(step, order) then
+		local banner, dist = BannerGuard.BannerToHit(bot, banners)
+		if banner ~= nil then
+			if now >= (bot._bannerHitLogAt or -999) then
+				bot._bannerHitLogAt = now + 5
+				pcall(
+					print,
+					string.format(
+						"[SHy-DEFEND] t=%.0f %s banner-hit dist=%d hp=%d step=%s",
+						now,
+						name,
+						math.floor(dist),
+						banner:GetHealth(),
+						step
+					)
+				)
+			end
+			return "banner-hit", step .. "/" .. tostring(why), "attack", banner
+		end
+	end
+	if order == "attack" and BannerGuard.Protected(target, locs) then
+		local free, protected = BannerGuard.FreeCreep(bot, locs, 1200)
+		if now >= (bot._bannerSkipLogAt or -999) then
+			bot._bannerSkipLogAt = now + 5
+			pcall(
+				print,
+				string.format(
+					"[SHy-DEFEND] t=%.0f %s banner-skip-creep n=%d step=%s alt=%s",
+					now,
+					name,
+					math.max(1, protected),
+					step,
+					free ~= nil and "creep" or "hold"
+				)
+			)
+		end
+		if free ~= nil then
+			return step, tostring(why) .. "/banner-skip", "attack", free
+		end
+		return step, tostring(why) .. "/banner-skip", "move", bot:GetLocation()
+	end
+	return step, why, order, target
 end
 -- The enemy hero on a lane we defend, for DefendLaneRules.LaneHero (#400): every enemy hero's last-seen spot against the
 -- lane between our T3 spot and their T1 (their Ancient once the T1 is down), their lane front and waveLoc. Returns the
@@ -2604,9 +2670,15 @@ function Defend.HighGroundMeet(bot, lane, rim, info, why)
 		return false
 	end
 	local meetCreep, meetDist = nil, math.huge
+	local _, bannerLocs = BannerGuard.EnemyBanners(bot)
 	for _, entry in ipairs(EnemyCreepLanes()) do
 		local creep = entry.unit
-		if entry.lane == info.spotLane and Fu.IsValid(creep) and Fu.CanBeAttacked(creep) then
+		if
+			entry.lane == info.spotLane
+			and Fu.IsValid(creep)
+			and Fu.CanBeAttacked(creep)
+			and not BannerGuard.Protected(creep, bannerLocs)
+		then
 			local rimDist = GetUnitToLocationDistance(creep, rim)
 			if rimDist > DefendLaneRules.MEET_FROM and rimDist <= DefendLaneRules.MEET_REACH and rimDist < meetDist then
 				meetCreep, meetDist = creep, rimDist
@@ -2684,6 +2756,7 @@ function Defend.LoneWaveHitCreep(bot, laneId, spotLane, rim, includeBase)
 		return nil, "melee"
 	end
 	local onBuilding, others = {}, {}
+	local _, bannerLocs = BannerGuard.EnemyBanners(bot)
 	for _, entry in ipairs(EnemyCreepLanes()) do
 		local creep = entry.unit
 		local inWave = entry.lane == "base" and includeBase
@@ -2692,7 +2765,10 @@ function Defend.LoneWaveHitCreep(bot, laneId, spotLane, rim, includeBase)
 			local target = creep:GetAttackTarget()
 			-- Not Fu.IsValid: it rejects buildings.
 			if target ~= nil and not target:IsNull() and target:IsAlive() and target:IsBuilding() then
-				onBuilding[#onBuilding + 1] = creep
+				-- One a banner makes damage immune is no target (#400, Defend.BannerStep).
+				if not BannerGuard.Protected(creep, bannerLocs) then
+					onBuilding[#onBuilding + 1] = creep
+				end
 			else
 				others[#others + 1] = creep
 			end
