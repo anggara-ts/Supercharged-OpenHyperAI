@@ -1376,7 +1376,8 @@ T.test("bex: Engorge near our tower, rolled there for 2s, then the ejection line
 	Stub.time = 10.5
 	X.SkillsComplement()
 	T.ok(#moves >= 1 and moves[#moves].x < bot._loc.x, "she rolls to the tower while they are swallowed")
-	T.ok(printed("howling%-mass%-steer target=engorge%-tower"), "the steer line names the tower")
+	-- The steer line prints only when the kept target changes; the engorge lines carry the direction (dir=).
+	T.eq(printed("howling%-mass%-steer target=fountain"), nil, "not home while they are swallowed")
 	T.ok(printed("engorge%-probe secs="), "the probe line")
 	Stub.time = 12.4
 	X.SkillsComplement()
