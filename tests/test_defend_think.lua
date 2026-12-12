@@ -308,6 +308,71 @@ T.test("defend think: group-up holds the point", function()
 	T.eq(order[1], "attack-move", "at the point")
 end)
 
+-- #400 (maintainer, live game 7132d75 74:33: "it only need 3 second to cast TP to reach top lane t3"): Templar Assassin
+-- (Dire) skipped a defend TP to our top high ground (3641,5766) with `tp-skip why=not-worth walk=18s tp=16s`: every
+-- Dire tower was dead (tower3_top at 3960, both tower4 by 4276), so the TP landing helper fell back to the fountain,
+-- while the top melee barracks stood until 4482 and the fillers until 4696+. The barracks and filler spots below are
+-- SYNTHETIC (not in the log); the speed is SYNTHETIC too.
+T.test("tp landing: with the towers dead a TP lands at a barracks or a filler, not the fountain (#400)", function()
+	Stub.reset({ hero = "npc_dota_hero_templar_assassin", team = TEAM_DIRE, time = 4473 })
+	local barracks = {}
+	_G.GetBarracks = function(team, id)
+		return team == TEAM_DIRE and barracks[id] or nil
+	end
+	local filler = Stub.newUnit({
+		name = "npc_dota_badguys_fillers",
+		team = TEAM_DIRE,
+		loc = Vector(5300, 5100, 0),
+		hero = false,
+		alive = false,
+	})
+	local listAll = GetUnitList
+	_G.GetUnitList = function(listType)
+		if listType == UNIT_LIST_ALLIED_BUILDINGS then
+			return { filler }
+		end
+		return listAll(listType)
+	end
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	local target = Vector(3641, 5766, 0)
+	local speed = 350
+	local function tpSeconds(landing)
+		return 3.0 + dist(landing, target) / speed
+	end
+	-- No tower, barracks or filler of ours: the fountain, as before (the game's tp=16s).
+	local landing = Fu.GetNearbyLocationToTp(target)
+	T.near(dist(landing, Fu.GetTeamFountain()), 0, 1, "nothing left: the fountain")
+	T.eq(Fu.GetNearbyTpBuilding(target), nil, "no building")
+	-- The top melee barracks stands next to the high ground.
+	local rax = Stub.newUnit({
+		name = "npc_dota_badguys_melee_rax_top",
+		team = TEAM_DIRE,
+		loc = Vector(4000, 6100, 0),
+		hero = false,
+	})
+	barracks[BARRACKS_TOP_MELEE] = rax
+	T.eq(Fu.GetNearbyTpBuilding(target), rax, "the barracks")
+	landing = Fu.GetNearbyLocationToTp(target)
+	T.near(dist(landing, rax:GetLocation()), 575, 1, "575 from the barracks toward the target")
+	T.ok(tpSeconds(landing) <= 4, "a 3-4s TP: " .. tostring(tpSeconds(landing)))
+	-- The barracks falls; a filler still stands (the list is read once, alive re-checked on every call).
+	rax._alive = false
+	filler._alive = true
+	T.eq(Fu.GetNearbyTpBuilding(target), filler, "the filler")
+	landing = Fu.GetNearbyLocationToTp(target)
+	T.near(dist(landing, filler:GetLocation()), 575, 1, "575 from the filler toward the target")
+	-- A tower of ours nearer than the barracks still wins.
+	rax._alive = true
+	local tower = Stub.newUnit({
+		name = "npc_dota_badguys_tower3_top",
+		team = TEAM_DIRE,
+		loc = Vector(3600, 5800, 0),
+		hero = false,
+	})
+	Stub.towers[TEAM_DIRE][TOWER_TOP_3] = tower
+	T.eq(Fu.GetNearbyTpBuilding(target), tower, "the nearer tower")
+end)
+
 -- Creeps and heroes on our half (x < 0) walk the mid lane; the Dire heroes wait in their base, off every lane.
 local function laneByHalf()
 	_G.GetAmountAlongLane = function(lane, loc)
