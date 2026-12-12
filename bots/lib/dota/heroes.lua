@@ -129,4 +129,6 @@ Heroes.HeroName.WitchDoctor = "npc_dota_hero_witch_doctor"
 Heroes.HeroName.Zeus = "npc_dota_hero_zuus"
 Heroes.HeroName.Kez = "npc_dota_hero_kez"
 Heroes.HeroName.Largo = "npc_dota_hero_largo"
+-- Client 7029 (2026-12-11, #406): Bex & Bogg, datafeed hero_id 150.
+Heroes.HeroName.Bex = "npc_dota_hero_bex"
 return Heroes
