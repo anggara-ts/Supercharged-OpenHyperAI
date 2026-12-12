@@ -234,6 +234,7 @@ function X.SkillsComplement()
 		X.MassTick()
 		return
 	end
+	bot._bexMassCasts = nil
 	if Fu.CanNotUseAbility(bot) or bot:IsInvisible() or X.OrderLocked() then
 		return
 	end
@@ -362,7 +363,7 @@ end
 -- that ally are slowed (slow_pct 25-40) and after duration 3.0 pulled to it (pull_damage 60-150). Whether Bex can cast
 -- it on herself is unverified: the first self cast is a probe (X.CheckGraspSelfProbe), and no Grasp goes out while it
 -- is open, so the cooldown 1.5s later belongs to that cast.
-function X.ConsiderEldritchGrasp()
+function X.ConsiderEldritchGrasp(inMass)
 	if not Fu.CanCastAbility(eldritchGraspAbility) or bot._bexGraspSelfAt ~= nil then
 		return BOT_ACTION_DESIRE_NONE, nil
 	end
@@ -371,7 +372,8 @@ function X.ConsiderEldritchGrasp()
 	if tentacleRange <= 0 then
 		tentacleRange = 425
 	end
-	local fighting = context.isEngaging or context.isTeamFight
+	-- Inside The Howling Mass every anchor counts, as in a fight: the pull brings them under the roll.
+	local fighting = inMass or context.isEngaging or context.isTeamFight
 	local best, bestScore, bestKind, bestHeroes = nil, 0, nil, 0
 	local function consider(unit, kind)
 		local heroes = HittableHeroesNear(unit:GetLocation(), tentacleRange)
@@ -424,7 +426,8 @@ function X.ConsiderEldritchGrasp()
 		X.Log(
 			"grasp",
 			3,
-			"eldritch-grasp anchor=%s kind=%s heroes=%d score=%d",
+			"eldritch-grasp why=%s anchor=%s kind=%s heroes=%d score=%d",
+			inMass and "mass" or (fighting and "fight" or "tower"),
 			Short(best),
 			bestKind,
 			bestHeroes,
@@ -1036,6 +1039,9 @@ function X.MassTick()
 			return
 		end
 	end
+	if X.MassCasts() then
+		return
+	end
 	local x, y, _, heroes, cores = BexRules.WeightedSpot(X.EnemyPoints(2500), 300)
 	local goal = BexRules.MassSteer({
 		hp = Fu.GetHP(bot),
@@ -1072,6 +1078,98 @@ function X.MassTick()
 		GetUnitToLocationDistance(bot, target),
 		Fu.GetHP(bot)
 	)
+end
+
+-- Cosmic Horrors and Eldritch Grasp while she rolls (maintainer, 2026-12-12, live game: "bex can cast another skills
+-- when rolling. she did use ulti and killed viper around minute 8 but seems to not using any of 1st/2nd skill"; t=505-521:
+-- 15.5s of Mass, no Horrors or Grasp, HP 1.00 to 0.31). Between steer orders, one at a time (X.Lock): the root on the
+-- enemy hero with the most heroes around him in cast range (it keeps them under the Mass), the Grasp on an allied anchor
+-- near the enemies (X.ConsiderEldritchGrasp in its fight form). The hold is renewed over the cast point, and the steer
+-- goes on when the lock ends. Whether the game takes a spell order during the Mass is unverified: no cooldown
+-- castPoint + 0.5s after the order logs mass-cast-refused spell= once, and that spell is not tried again in this Mass.
+-- Returns true when an order went out.
+function X.MassCasts()
+	local now = DotaTime()
+	local casts = bot._bexMassCasts
+	if casts == nil then
+		casts = { refused = {}, sent = {}, list = {} }
+		bot._bexMassCasts = casts
+	end
+	for name, sent in pairs(casts.sent) do
+		if now - sent.at >= sent.ability:GetCastPoint() + 0.5 then
+			casts.sent[name] = nil
+			if sent.ability:GetCooldownTimeRemaining() > 0 then
+				casts.list[#casts.list + 1] = name
+			else
+				casts.refused[name] = true
+				X.Log("mass-refused", 0, "mass-cast-refused spell=%s secs=%.1f", name, now - sent.at)
+			end
+		end
+	end
+	local horrorsOk = casts.refused.horrors == nil
+		and casts.sent.horrors == nil
+		and Fu.CanCastAbility(cosmicHorrorsAbility)
+	local graspOk = casts.refused.grasp == nil
+		and casts.sent.grasp == nil
+		and bot._bexGraspSelfAt == nil
+		and Fu.CanCastAbility(eldritchGraspAbility)
+	if not (horrorsOk or graspOk) then
+		return false
+	end
+	context = AbilityContext.Build(bot)
+	aetherRange = context.aetherRange
+	hpRatio = context.hp
+	botTarget = context.target
+	nearbyEnemies = context.enemies
+	nearbyAllies = context.allies
+	if horrorsOk then
+		local castRange = cosmicHorrorsAbility:GetCastRange() + aetherRange
+		local radius = cosmicHorrorsAbility:GetSpecialValueInt("impact_radius")
+		if radius <= 0 then
+			radius = 275
+		end
+		local delay = cosmicHorrorsAbility:GetCastPoint() + 0.75
+		local best, bestCount = nil, 0
+		for _, enemy in pairs(nearbyEnemies) do
+			if Hittable(enemy) and Fu.IsInRange(bot, enemy, castRange - 50) then
+				local count = #HittableHeroesNear(enemy:GetLocation(), radius)
+				if count > bestCount then
+					best, bestCount = enemy, count
+				end
+			end
+		end
+		if best ~= nil then
+			local location = Fu.GetCorrectLoc(best, delay)
+			X.Log(
+				"horrors",
+				3,
+				"cosmic-horrors why=mass heroes=%d dist=%.0f",
+				bestCount,
+				GetUnitToLocationDistance(bot, location)
+			)
+			X.MassOrder(casts, "horrors", cosmicHorrorsAbility)
+			bot:Action_UseAbilityOnLocation(cosmicHorrorsAbility, location)
+			return true
+		end
+	end
+	if graspOk then
+		local graspDesire, anchor = X.ConsiderEldritchGrasp(true)
+		if graspDesire > 0 and anchor ~= nil then
+			X.MassOrder(casts, "grasp", eldritchGraspAbility)
+			bot:Action_UseAbilityOnEntity(eldritchGraspAbility, anchor)
+			return true
+		end
+	end
+	return false
+end
+
+-- A spell order inside the Mass: the lock, the hold over its cast point, and the refusal check (X.MassCasts).
+function X.MassOrder(casts, name, ability)
+	local now = DotaTime()
+	casts.sent[name] = { at = now, ability = ability }
+	X.Lock(ability, ability:GetCastPoint())
+	bot._castHoldUntil = math.max(bot._castHoldUntil or now, now + ability:GetCastPoint() + 0.6)
+	bot._bexHoldWantAt = now
 end
 
 -- Engorge (bex_engorge, only in The Howling Mass): NO_TARGET, radius 350, enemies swallowed for engorge_duration 2.0
@@ -1536,6 +1634,15 @@ end
 -- A Mass that never came up 1.5s after the order (AbilityCastPoint 1.0) is howling-mass-missed with the HP at the
 -- order (castHp), whether she was stunned, silenced or hexed in the cast point, and secs (game 126: a Mass ordered
 -- just before she died was logged at her respawn 33s later, with her full respawn HP; secs shows such a late line).
+-- The spells the game took in this Mass (howling-mass-end casts=), "-" for none.
+function X.MassCastList()
+	local casts = bot._bexMassCasts
+	if casts == nil or #casts.list == 0 then
+		return "-"
+	end
+	return table.concat(casts.list, ",")
+end
+
 function X.TrackMass()
 	local state = bot._bexMass
 	if state == nil then
@@ -1590,11 +1697,12 @@ function X.TrackMass()
 	X.Log(
 		"mass-end",
 		1,
-		"howling-mass-end secs=%.1f moved=%.0f why=%s hp=%.2f",
+		"howling-mass-end secs=%.1f moved=%.0f why=%s hp=%.2f casts=%s",
 		now - state.start,
 		GetUnitToLocationDistance(bot, state.loc),
 		state.why,
-		Fu.GetHP(bot)
+		Fu.GetHP(bot),
+		X.MassCastList()
 	)
 end
 

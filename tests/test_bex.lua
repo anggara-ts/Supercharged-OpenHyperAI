@@ -954,3 +954,44 @@ T.test("bex: no outpost hold in the pre-game without a cast (live game: t=-49 be
 	T.eq(GetDesire(), BOT_DESIRE_OVERRIDE * 1.5, "a running cast hold still holds")
 	T.ok(bot._outpostHoldUntil ~= nil, "and stops the outpost Think")
 end)
+
+T.test(
+	"bex: rolling in The Howling Mass she roots the enemy she rolls at, and a refused cast is not tried again",
+	function()
+		local X = loadBex()
+		local bot, orders = ready({ "bex_cosmic_horrors" })
+		bot.HasModifier = function(_, name)
+			return name == "modifier_bex_howling_mass"
+		end
+		local moves = 0
+		bot.Action_MoveToLocation = function()
+			moves = moves + 1
+		end
+		Stub.teams[GetOpposingTeam()][1]._loc = bot._loc + Vector(600, 0, 0)
+		Stub.time = 10
+		X.SkillsComplement()
+		T.eq(orders[1], "bex_cosmic_horrors", "the root goes out between steer orders")
+		T.ok(printed("cosmic%-horrors why=mass heroes=1"), "the [SHy-BEX] line")
+		T.ok(bot._castHoldUntil ~= nil and bot._castHoldUntil >= 10.9, "the hold covers the cast point")
+		-- No cooldown after the cast point: the game did not take it.
+		Stub.time = 11
+		X.SkillsComplement()
+		T.ok(printed("mass%-cast%-refused spell=horrors"), "the refusal is logged")
+		T.eq(#orders, 1, "and not tried again in this Mass")
+		T.eq(moves, 1, "the steer goes on")
+	end
+)
+
+T.test("bex: rolling in The Howling Mass she pulls the enemies with Eldritch Grasp on an ally next to them", function()
+	local X = loadBex()
+	local bot, orders = ready({ "bex_eldritch_grasp" })
+	bot.HasModifier = function(_, name)
+		return name == "modifier_bex_howling_mass"
+	end
+	Stub.teams[GetTeam()][1]._loc = bot._loc + Vector(500, 0, 0)
+	Stub.teams[GetOpposingTeam()][1]._loc = bot._loc + Vector(700, 0, 0)
+	Stub.time = 10
+	X.SkillsComplement()
+	T.eq(orders[1], "bex_eldritch_grasp", "the Grasp goes out")
+	T.ok(printed("eldritch%-grasp why=mass anchor=%S+ kind=hero heroes=1"), "the [SHy-BEX] line")
+end)
