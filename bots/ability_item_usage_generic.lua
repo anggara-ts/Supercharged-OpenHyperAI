@@ -8918,7 +8918,13 @@ local function SmokeDesireRaw(item)
 					allyFarming = true
 				end
 			end
-			local roamTarget = activeMode == BOT_MODE_TEAM_ROAM and bot._roamHeroTarget or bot:GetTarget()
+			-- Not an and/or: in team roam a nil target must stay nil (the engine target can be a stale hero).
+			local roamTarget = nil
+			if activeMode == BOT_MODE_TEAM_ROAM then
+				roamTarget = bot._roamHeroTarget
+			else
+				roamTarget = bot:GetTarget()
+			end
 			local heroTarget = Fu.IsValidHero(roamTarget) and roamTarget:GetTeam() ~= GetTeam()
 			local roamOk, roamWhy = require(GetScriptDirectory() .. "/lib/systems/smoke_rules").RoamSmokeOk(
 				bot._watcherNativeRescue ~= nil,
