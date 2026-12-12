@@ -487,14 +487,17 @@ function Rules.DefendProjection(s)
 	return best
 end
 
--- The anchor spot of a rim (our T3 spot, { x, y }): ANCHOR_BACK from it toward our Ancient ({ x, y }); the rim itself
--- when the Ancient is unknown.
-function Rules.AnchorSpot(rim, ancient)
+-- When the spot ANCHOR_BACK behind a T3 is not passable (a barracks, a tree), these other distances behind it are tried.
+Rules.ANCHOR_BACKS = { Rules.ANCHOR_BACK, 800, 250 }
+
+-- The anchor spot of a rim (our T3 spot, { x, y }): back (ANCHOR_BACK when nil) from it toward our Ancient
+-- ({ x, y }); the rim itself when the Ancient is unknown.
+function Rules.AnchorSpot(rim, ancient, back)
 	local d = ancient ~= nil and dist(rim, ancient) or 0
 	if d < 1 then
 		return { x = rim.x, y = rim.y }
 	end
-	local back = math.min(Rules.ANCHOR_BACK, d)
+	back = math.min(back or Rules.ANCHOR_BACK, d)
 	return { x = rim.x + (ancient.x - rim.x) / d * back, y = rim.y + (ancient.y - rim.y) / d * back }
 end
 
@@ -505,10 +508,11 @@ end
 --   live, maxTraps  as for CanPlace (an anchor counts in the budget and keeps the RESERVE spare)
 --   passable        optional function(spot) -> bool; creeps for WaveClear (no anchor where a creep sees it fade in)
 -- }
--- A rim is covered while an anchor trap stands within PROJECTION_TRAP_RADIUS of it. For an uncovered rim whose anchor
--- spot is in cast range: { act = "place", spot, lane } (the nearest such spot), else { why, lane } with why: none (every
--- rim covered or out of range), spare (the budget is full), too-close (another trap within SPACING of the spot; it is
--- the landing meanwhile), blocked (not passable), creep-near / creep-coming / creep-path (WaveClear).
+-- A rim is covered while an anchor trap stands within PROJECTION_TRAP_RADIUS of it. An uncovered rim tries its spots
+-- ANCHOR_BACKS behind the T3 in turn, the first passable one: { act = "place", spot, lane } (the nearest such spot in
+-- cast range), else { why, lane } with why: none (every rim covered or out of range), spare (the budget is full),
+-- too-close (another trap within SPACING of the spot; it is the landing meanwhile), blocked (no spot passable),
+-- creep-near / creep-coming / creep-path (WaveClear).
 function Rules.ChooseAnchor(s)
 	local best, bestDist, skip
 	for _, rim in ipairs(s.rims or {}) do
@@ -519,7 +523,18 @@ function Rules.ChooseAnchor(s)
 				break
 			end
 		end
-		local spot = not covered and Rules.AnchorSpot(rim, s.ancient) or nil
+		local spot = nil
+		if not covered then
+			for _, back in ipairs(Rules.ANCHOR_BACKS) do
+				local candidate = Rules.AnchorSpot(rim, s.ancient, back)
+				if spot == nil or s.passable == nil or s.passable(candidate) then
+					spot = candidate
+					if s.passable == nil or s.passable(candidate) then
+						break
+					end
+				end
+			end
+		end
 		local d = spot ~= nil and dist(s.ta, spot) or math.huge
 		if d <= (s.castRange or 0) then
 			local why

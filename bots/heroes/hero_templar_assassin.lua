@@ -886,14 +886,12 @@ function X.TeleportReady()
 	end
 	return false
 end
--- The points she defends on a lane: the enemy's lane front, and the rim (our T3 spot) once our T1 and T2 there are
--- down, else our outermost living tower there. tpLand: where a ready TP toward the point lands.
+-- The points she defends on a lane: the rim (our T3 spot) once our T1 and T2 there are down, else our outermost living
+-- tower there; and the enemy's lane front only when it is within DEFEND_FRONT_NEAR of that point, so a lane mine far up
+-- the lane never becomes the landing. tpLand: where a ready TP toward the point lands.
+local DEFEND_FRONT_NEAR = 2000
 function X.DefendPoints(lane)
 	local points = {}
-	local front = GetLaneFrontLocation(GetOpposingTeam(), lane, 0)
-	if front ~= nil then
-		points[#points + 1] = { x = front.x, y = front.y, name = "front" }
-	end
 	local outer = nil
 	for i = 1, 2 do
 		local tower = GetTower(GetTeam(), laneTowers[lane][i])
@@ -909,6 +907,10 @@ function X.DefendPoints(lane)
 		if rim ~= nil then
 			points[#points + 1] = { x = rim.x, y = rim.y, name = "rim" }
 		end
+	end
+	local front = GetLaneFrontLocation(GetOpposingTeam(), lane, 0)
+	if front ~= nil and points[1] ~= nil and TrapRules.Dist(front, points[1]) <= DEFEND_FRONT_NEAR then
+		points[#points + 1] = { x = front.x, y = front.y, name = "front" }
 	end
 	if X.TeleportReady() then
 		for _, point in ipairs(points) do
@@ -1015,8 +1017,9 @@ function X.DefendProjectionThink()
 end
 -- The defend projection's result (#192's line format): channelled= (seen channelling) and arrived= (channelled and
 -- within 800 of the trap spot: #192's escape projection in game 7132d75, t=4249, moved 3048 and ended 523 from the trap
--- spot, so its 500 called a real teleport "not arrived"). Not arrived: no new defend projection for 15 s. Runs from
--- TAConsiderTarget, before the cast gate, so it sees the channel.
+-- spot, so its 500 called a real teleport "not arrived"), measured 0.5 s after the last channelling frame so the move
+-- has landed. Not arrived: no new defend projection for 15 s. Runs from TAConsiderTarget, before the cast gate, so it
+-- sees the channel.
 function X.WatchProjection()
 	local pending = trapState.projection
 	if pending == nil then
@@ -1024,10 +1027,10 @@ function X.WatchProjection()
 	end
 	local now = DotaTime()
 	if bot:IsChanneling() then
-		pending.channelled = true
+		pending.channelled, pending.lastChannel = true, now
 		return
 	end
-	if not pending.channelled and now - pending.at < 3 then
+	if pending.channelled and now - pending.lastChannel < 0.5 or not pending.channelled and now - pending.at < 3 then
 		return
 	end
 	trapState.projection = nil

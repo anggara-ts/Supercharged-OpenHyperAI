@@ -15,7 +15,7 @@ local byPlayer = {}
 --   spareLog  the last trap-spare line ({ n, t })
 --   lost      lane mines lost to creeps ({ x, y, t }), for TrapRules.LostBlocked
 --   t3        our T3 spots by lane ({ x, y }), remembered after a T3 falls (the anchor and defend rims)
---   projection the Psionic Projection just ordered to defend ({ at, to, from, dist, lane, channelled }) or nil, and
+--   projection the Psionic Projection just ordered to defend ({ at, to, from, lane, channelled, lastChannel }) or nil, and
 --              projectionRetryAt: no new defend projection before this time after one that did not arrive
 function State.Get(playerId)
 	local state = byPlayer[playerId or -1]

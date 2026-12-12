@@ -373,6 +373,19 @@ T.test("ta traps: an anchor trap behind each of our T3s, inside the budget", fun
 	T.eq(a.why, "spare", "3 of 5 live: the two reserve traps stay free")
 	a = choose({ creeps = { { x = 500, y = 400 } } })
 	T.eq(a.why, "creep-near", "an enemy creep would see it fade in")
+	a = choose({
+		passable = function(p)
+			return p.x > 600
+		end,
+	})
+	T.eq(a.act, "place", "500 behind is blocked: 800 behind")
+	T.near(a.spot.x, 800, 1e-9)
+	a = choose({
+		passable = function()
+			return false
+		end,
+	})
+	T.eq(a.why, "blocked", "no spot behind the T3 is passable")
 	a = choose({ ta = { x = 0, y = 5000 } })
 	T.eq(a.why, "none", "out of cast range")
 	-- The budget's spare comes back from any other trap first; an anchor is not a stale mine.
