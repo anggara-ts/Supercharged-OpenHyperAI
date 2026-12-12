@@ -407,6 +407,8 @@ local function OrderLastHit(creep, walk, backupCore)
 	}
 end
 function GetDesire()
+	-- A support's camp pull into our lane (#408): its aborts and its [SHy-PULL] result line, also when another mode runs.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/lane_pull").Track, bot)
 	-- Before the dead / invulnerable return, so a pull that ends in a death still prints its result.
 	pcall(WatchAggroPull)
 	if ShouldSkipBotThink(GetBot()) then
@@ -545,6 +547,19 @@ function GetDesireRaw()
 	end
 	bot.isInLanePhase = false
 	return BOT_MODE_DESIRE_NONE
+end
+-- While a camp pull runs the laning mode keeps the bot (lane_pull_rules.lua PULL_DESIRE), unless it stands down (#408).
+-- Wraps GetDesireRaw here (a block local, no new chunk local or global) so GetDesire keeps main's lines.
+do
+	local LaneDesireRaw = GetDesireRaw
+	function GetDesireRaw()
+		local desire = LaneDesireRaw()
+		local okPull, pullDesire = pcall(require(GetScriptDirectory() .. "/lib/systems/lane_pull").Desire, bot, desire)
+		if okPull and type(pullDesire) == "number" then
+			return pullDesire
+		end
+		return desire
+	end
 end
 function GetFurthestEnemyAttackRange(enemies)
 	local furthestRange = 0
@@ -1008,6 +1023,7 @@ local function SummonsOnMe()
 			Fu.IsValid(unit)
 			and not unit:IsHero()
 			and not unit:IsBuilding()
+			and unit:GetTeam() ~= TEAM_NEUTRAL
 			and not string.find(unit:GetUnitName() or "", "npc_dota_creep_", 1, true)
 			and unit:GetAttackTarget() == bot
 			and GetUnitToUnitDistance(unit, bot) <= 800
@@ -1057,6 +1073,20 @@ do
 			)
 		elseif okExit and exited then
 			return
+		end
+		-- Our wave pushes into the enemy T1: a support pulls a camp of ours into the next wave (#408, maintainer
+		-- 2026-12-12). lane_pull.lua; [SHy-PULL] start / hit / result / skip.
+		do
+			local okPull, pulled = pcall(require(GetScriptDirectory() .. "/lib/systems/lane_pull").Think, bot, botLane)
+			if not okPull and not bot._lanePullErr then
+				bot._lanePullErr = true
+				pcall(
+					print,
+					string.format("[SHy-PULL] t=%.0f %s error error=%s", DotaTime(), botName, tostring(pulled))
+				)
+			elseif okPull and pulled then
+				return
+			end
 		end
 		-- Enemy lane creeps hitting the bot: out of their acquisition range for 2s, then the wait spot below (#71, game
 		-- 100 4:00-4:26: Dark Willow went from 98% to 25% HP in laning mode with no reply). Before the deny / last hit,
