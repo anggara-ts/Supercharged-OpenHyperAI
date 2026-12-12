@@ -247,7 +247,7 @@ T.test("illuminate: lane harass needs a safe spot, HP and mana", function()
 	T.eq(R.LaneHarassOn(s), true, "mana after 0.4 of max, enough for the others")
 	s.mana = 250
 	T.eq(R.LaneHarassOn(s), false, "mana after under 0.35")
-	s.mana, s.keepCost = 600, 450
+	s.mana, s.keepCost = 600, 550
 	s.maxMana = 800
 	T.eq(R.LaneHarassOn(s), false, "not enough left for Blinding Light and Chakra")
 end)
