@@ -243,6 +243,11 @@ T.test("outpost trial wait: HP under 50% ends the wait, an enemy hero within 120
 		T.eq(countPrinted("native-wait-end"), 1, "once per approach")
 		-- The enemy leaves: the wait holds again on its own clock, then lets the rescue go after 8s at the outpost.
 		enemy._loc = enemyWas
+		local near = {}
+		for _, hero in ipairs(bot:GetNearbyHeroes(1200, true, BOT_MODE_NONE) or {}) do
+			near[#near + 1] = hero:GetUnitName() .. "@" .. math.floor(hero._loc.x) .. "," .. math.floor(hero._loc.y)
+		end
+		T.eq(table.concat(near, " "), "", "no enemy near once it left")
 		for _, t in ipairs({ 1506, 1507, 1507.9 }) do
 			Stub.time = t
 			Native.Observe(bot)
