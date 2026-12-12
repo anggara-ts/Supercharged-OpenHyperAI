@@ -367,6 +367,70 @@ T.test("base split (#295): a hero rim holds for 5s unless another has 2 more her
 	T.eq(held.at, 100)
 end)
 
+T.test("lane hero (#400): a hero on the lane, at its front or by the wave keeps the defender back", function()
+	local R = rules()
+	-- Our T3 at amount 0.8 of the lane, their T1 at 0.3 (either order works).
+	local function hero(fields)
+		local h = { seenAgo = 0, laneDist = 3000, amount = 0.5, frontDist = 6000, waveDist = 5000 }
+		for k, v in pairs(fields) do
+			h[k] = v
+		end
+		return h
+	end
+	T.eq(R.LaneHero({}, 0.8, 0.3), nil, "no heroes")
+	T.eq(R.LaneHero({ hero({}) }, 0.8, 0.3), nil, "in the jungle, away from the front and the wave")
+	local index, where = R.LaneHero({ hero({}), hero({ laneDist = 300, amount = 0.55 }) }, 0.8, 0.3)
+	T.eq(index, 2, "visible on the lane between our T3 and their T1")
+	T.eq(where, "lane")
+	T.eq(select(1, R.LaneHero({ hero({ laneDist = 300, amount = 0.55 }) }, 0.3, 0.8)), 1, "ends in either order")
+	T.eq(R.LaneHero({ hero({ laneDist = 300, amount = 0.2 }) }, 0.8, 0.3), nil, "behind their T1")
+	T.eq(select(2, R.LaneHero({ hero({ frontDist = 1800 }) }, 0.8, 0.3)), "front", "by the lane front")
+	T.eq(select(2, R.LaneHero({ hero({ waveDist = 1500 }) }, 0.8, 0.3)), "wave", "by the wave")
+	-- Fog memory: seen 3 s ago counts, 6 s ago does not.
+	T.eq(select(1, R.LaneHero({ hero({ seenAgo = 3, waveDist = 1500 }) }, 0.8, 0.3)), 1, "seen 3 s ago")
+	T.eq(R.LaneHero({ hero({ seenAgo = 6, waveDist = 1500 }) }, 0.8, 0.3), nil, "seen 6 s ago")
+	-- No lane ends known: the whole lane.
+	T.eq(select(1, R.LaneHero({ hero({ laneDist = 300, amount = 0.05 }) })), 1, "the whole lane")
+end)
+
+T.test("high ground meet (#400, test game df7ed7d 37:00): walk out to a wave below the step-down", function()
+	local R = rules()
+	-- Keeper of the Light at the top rim, the wave ~2200 out fighting our creeps, no enemy hero, 82% HP.
+	T.eq(R.HighGroundMeet({ waveRimDist = 2200, hp = 0.82, botRimDist = 60 }), true, "meets the wave")
+	local ok, why = R.HighGroundMeet({ waveRimDist = 2200, hp = 0.82, botRimDist = 60, waveAtRim = true })
+	T.eq(ok, false)
+	T.eq(why, "no-wave", "a wave at the rim: the existing steps")
+	T.eq(select(2, R.HighGroundMeet({ waveRimDist = 2700, hp = 0.82, botRimDist = 60 })), "no-wave", "past the reach")
+	T.eq(select(2, R.HighGroundMeet({ hp = 0.82, botRimDist = 60 })), "no-wave", "no creep")
+	-- "if enemy were visible on top lane, waiting behind tower is better" (maintainer, 2026-12-12).
+	T.eq(select(2, R.HighGroundMeet({ waveRimDist = 2200, hp = 0.82, botRimDist = 60, laneHero = true })), "lane-hero")
+	T.eq(select(2, R.HighGroundMeet({ waveRimDist = 2200, hp = 0.45, botRimDist = 60 })), "low-hp")
+	-- Still walking in (t=2242: 5100 from the rim): to the rim first, not through the jungle to the wave.
+	T.eq(select(2, R.HighGroundMeet({ waveRimDist = 2200, hp = 1, botRimDist = 5100 })), "far")
+	T.eq(R.HighGroundMeet({ waveRimDist = 2200, hp = 1, botRimDist = 2400 }), true, "walked out with the wave: kept")
+end)
+
+T.test("lone wave hit (#400, test game df7ed7d 42:00): a ranged defender hits the creeps on our building", function()
+	local R = rules()
+	-- Keeper of the Light behind the Ancient, six creeps hitting the mid barracks, no enemy hero, no other creep.
+	local onRax = {}
+	for i = 1, 6 do
+		onRax[i] = { hitsBuilding = true, botDist = 1500 + 20 * i }
+	end
+	T.eq(R.LoneWaveHit({ attackRange = 600, cands = onRax }), 1, "the nearest creep on the barracks")
+	T.eq(select(2, R.LoneWaveHit({ attackRange = 150, cands = onRax })), "melee", "melee keeps the back-off")
+	T.eq(select(2, R.LoneWaveHit({ attackRange = 600, laneHero = true, cands = onRax })), "lane-hero")
+	T.eq(select(2, R.LoneWaveHit({ attackRange = 600, cands = {} })), "no-creep")
+	-- The nearest one's hit spot is 100 outside a free creep's reach, the next one's 400: the next one.
+	local mixed = {
+		{ hitsBuilding = true, botDist = 900, clearance = 100 },
+		{ hitsBuilding = true, botDist = 1100, clearance = 400 },
+	}
+	T.eq(R.LoneWaveHit({ attackRange = 600, cands = mixed }), 2, "keeps 150 outside the free creeps' reach")
+	mixed[2].clearance = 149
+	T.eq(select(2, R.LoneWaveHit({ attackRange = 600, cands = mixed })), "too-close")
+end)
+
 T.test("high ground: hg-fight and hg-back do not flip inside the hold (#294, game 095 t=4043)", function()
 	local R = rules()
 	T.eq(R.HoldHighGroundStep("hg-back", "hg-fight", 0.5), "hg-fight", "keeps the fight a second in")
@@ -451,68 +515,4 @@ T.test("lone wave: a lone support leaves a big wave to the next building (#294, 
 	T.eq(R.LoneWaveBackOff(5, 1, true, 0.96), false, "one hero's wave")
 	T.eq(R.LoneWaveBackOff(9, 1, false, 0.9), false, "a healthy core stays")
 	T.eq(R.LoneWaveBackOff(9, 1, false, 0.4), true, "a hurt core steps back")
-end)
-
-T.test("lane hero (#400): a hero on the lane, at its front or by the wave keeps the defender back", function()
-	local R = rules()
-	-- Our T3 at amount 0.8 of the lane, their T1 at 0.3 (either order works).
-	local function hero(fields)
-		local h = { seenAgo = 0, laneDist = 3000, amount = 0.5, frontDist = 6000, waveDist = 5000 }
-		for k, v in pairs(fields) do
-			h[k] = v
-		end
-		return h
-	end
-	T.eq(R.LaneHero({}, 0.8, 0.3), nil, "no heroes")
-	T.eq(R.LaneHero({ hero({}) }, 0.8, 0.3), nil, "in the jungle, away from the front and the wave")
-	local index, where = R.LaneHero({ hero({}), hero({ laneDist = 300, amount = 0.55 }) }, 0.8, 0.3)
-	T.eq(index, 2, "visible on the lane between our T3 and their T1")
-	T.eq(where, "lane")
-	T.eq(select(1, R.LaneHero({ hero({ laneDist = 300, amount = 0.55 }) }, 0.3, 0.8)), 1, "ends in either order")
-	T.eq(R.LaneHero({ hero({ laneDist = 300, amount = 0.2 }) }, 0.8, 0.3), nil, "behind their T1")
-	T.eq(select(2, R.LaneHero({ hero({ frontDist = 1800 }) }, 0.8, 0.3)), "front", "by the lane front")
-	T.eq(select(2, R.LaneHero({ hero({ waveDist = 1500 }) }, 0.8, 0.3)), "wave", "by the wave")
-	-- Fog memory: seen 3 s ago counts, 6 s ago does not.
-	T.eq(select(1, R.LaneHero({ hero({ seenAgo = 3, waveDist = 1500 }) }, 0.8, 0.3)), 1, "seen 3 s ago")
-	T.eq(R.LaneHero({ hero({ seenAgo = 6, waveDist = 1500 }) }, 0.8, 0.3), nil, "seen 6 s ago")
-	-- No lane ends known: the whole lane.
-	T.eq(select(1, R.LaneHero({ hero({ laneDist = 300, amount = 0.05 }) })), 1, "the whole lane")
-end)
-
-T.test("high ground meet (#400, test game df7ed7d 37:00): walk out to a wave below the step-down", function()
-	local R = rules()
-	-- Keeper of the Light at the top rim, the wave ~2200 out fighting our creeps, no enemy hero, 82% HP.
-	T.eq(R.HighGroundMeet({ waveRimDist = 2200, hp = 0.82, botRimDist = 60 }), true, "meets the wave")
-	local ok, why = R.HighGroundMeet({ waveRimDist = 2200, hp = 0.82, botRimDist = 60, waveAtRim = true })
-	T.eq(ok, false)
-	T.eq(why, "no-wave", "a wave at the rim: the existing steps")
-	T.eq(select(2, R.HighGroundMeet({ waveRimDist = 2700, hp = 0.82, botRimDist = 60 })), "no-wave", "past the reach")
-	T.eq(select(2, R.HighGroundMeet({ hp = 0.82, botRimDist = 60 })), "no-wave", "no creep")
-	-- "if enemy were visible on top lane, waiting behind tower is better" (maintainer, 2026-12-12).
-	T.eq(select(2, R.HighGroundMeet({ waveRimDist = 2200, hp = 0.82, botRimDist = 60, laneHero = true })), "lane-hero")
-	T.eq(select(2, R.HighGroundMeet({ waveRimDist = 2200, hp = 0.45, botRimDist = 60 })), "low-hp")
-	-- Still walking in (t=2242: 5100 from the rim): to the rim first, not through the jungle to the wave.
-	T.eq(select(2, R.HighGroundMeet({ waveRimDist = 2200, hp = 1, botRimDist = 5100 })), "far")
-	T.eq(R.HighGroundMeet({ waveRimDist = 2200, hp = 1, botRimDist = 2400 }), true, "walked out with the wave: kept")
-end)
-
-T.test("lone wave hit (#400, test game df7ed7d 42:00): a ranged defender hits the creeps on our building", function()
-	local R = rules()
-	-- Keeper of the Light behind the Ancient, six creeps hitting the mid barracks, no enemy hero, no other creep.
-	local onRax = {}
-	for i = 1, 6 do
-		onRax[i] = { hitsBuilding = true, botDist = 1500 + 20 * i }
-	end
-	T.eq(R.LoneWaveHit({ attackRange = 600, cands = onRax }), 1, "the nearest creep on the barracks")
-	T.eq(select(2, R.LoneWaveHit({ attackRange = 150, cands = onRax })), "melee", "melee keeps the back-off")
-	T.eq(select(2, R.LoneWaveHit({ attackRange = 600, laneHero = true, cands = onRax })), "lane-hero")
-	T.eq(select(2, R.LoneWaveHit({ attackRange = 600, cands = {} })), "no-creep")
-	-- The nearest one's hit spot is 100 outside a free creep's reach, the next one's 400: the next one.
-	local mixed = {
-		{ hitsBuilding = true, botDist = 900, clearance = 100 },
-		{ hitsBuilding = true, botDist = 1100, clearance = 400 },
-	}
-	T.eq(R.LoneWaveHit({ attackRange = 600, cands = mixed }), 2, "keeps 150 outside the free creeps' reach")
-	mixed[2].clearance = 149
-	T.eq(select(2, R.LoneWaveHit({ attackRange = 600, cands = mixed })), "too-close")
 end)

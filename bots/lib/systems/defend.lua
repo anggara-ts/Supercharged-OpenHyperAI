@@ -2439,11 +2439,9 @@ end
 -- #53: the defend modes' Think (mode_defend_tower_*_generic.lua). It replaces Valve's defend Think, which walked the bot
 -- to the lane's furthest building (game 068: the T4s, then the Ancient; 0 hg-step lines in games 064-068 because this
 -- had no caller). Every path issues one order through DefendStep, which logs
--- [SHy-DEFEND] hg-step step= lane= why= dist= ancDist= (each step at most every 5s; then info.extra when a step sets it).
--- Teleports stay with the TP rule (ability_item_usage_generic.lua: DefendLaneRules.DefendTpBlock and the
--- bot._defendTpAt stamp); this only holds it.
--- How far out from the rim a bot walks to meet a wave (map-scale choice: the ramp below the T3, not the T2 area). Past
--- it, hg-meet (#400, Defend.HighGroundMeet) walks out only with no enemy hero on the lane.
+-- [SHy-DEFEND] hg-step step= lane= why= dist= ancDist= (each step at most every 5s). Teleports stay with the TP rule
+-- (ability_item_usage_generic.lua: DefendLaneRules.DefendTpBlock and the bot._defendTpAt stamp); this only holds it.
+-- How far out from the rim a bot walks to meet a wave (map-scale choice: the ramp below the T3, not the T2 area).
 local STEP_DOWN = 1600
 local function StableOffset(bot)
 	local now = DotaTime()
@@ -2452,6 +2450,54 @@ local function StableOffset(bot)
 		bot._defendOffsetUntil = now + 4
 	end
 	return bot._defendOffset
+end
+local function DefendStep(bot, lane, step, why, order, target, info)
+	do
+		local creep = Defend.WaveHitInstead(bot, step, why, order)
+		if creep ~= nil then
+			step, why, order, target = "wave-hit", step .. "/" .. tostring(why), "attack", creep
+		end
+	end
+	local now = DotaTime()
+	local targetLoc = order == "attack" and target:GetLocation() or target
+	-- The step this think took, for DefendLaneRules.HighGroundPairEntered on the next think (#294, game 100).
+	bot._hgPrevStep, bot._hgPrevStepAt = step, now
+	-- Throttled per step name, so two steps that alternate print at most twice per 5s.
+	bot._defendStepLogAt = bot._defendStepLogAt or {}
+	if info.forceLog or now >= (bot._defendStepLogAt[step] or -999) then
+		bot._defendStepLogAt[step] = now + 5
+		local ancient = GetAncient(ourTeam)
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEFEND] t=%.0f %s hg-step step=%s last=%s since=%.1f lane=%s why=%s dist=%d ancDist=%d spot=%s toSpot=%d tier=%d wave=%d heroes=%d allies=%d order=%s target=%s",
+				now,
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				step,
+				tostring(info.hgLast or "-"),
+				info.hgSince or -1,
+				tostring(laneNames[lane]),
+				tostring(why),
+				math.floor(GetUnitToLocationDistance(bot, targetLoc)),
+				ancient ~= nil and math.floor(GetUnitToUnitDistance(bot, ancient)) or -1,
+				tostring(laneNames[info.spotLane] or info.spotLane),
+				info.spotLoc ~= nil and math.floor(GetUnitToLocationDistance(bot, info.spotLoc)) or -1,
+				info.tier or 0,
+				info.wave or 0,
+				info.heroes or 0,
+				info.allies or 0,
+				order,
+				order == "attack" and (string.gsub(target:GetUnitName() or "?", "^npc_dota_", "")) or "-"
+			)
+		)
+	end
+	if order == "attack" then
+		bot:Action_AttackUnit(target, true)
+	elseif order == "move" then
+		bot:Action_MoveToLocation(target)
+	else
+		bot:Action_AttackMove(target)
+	end
 end
 -- A move step that hits an enemy lane creep in reach instead (#400, maintainer 2026-12-07: "when pushing or defending,
 -- always hit enemy creeps"). Only the walks WaveClearRules.DefendHitReach lists (lane-defend, forecast-hold: a creep
@@ -2500,55 +2546,6 @@ function Defend.WaveHitInstead(bot, step, why, order)
 	end)
 	return index ~= nil and list[index] or nil
 end
-local function DefendStep(bot, lane, step, why, order, target, info)
-	do
-		local creep = Defend.WaveHitInstead(bot, step, why, order)
-		if creep ~= nil then
-			step, why, order, target = "wave-hit", step .. "/" .. tostring(why), "attack", creep
-		end
-	end
-	local now = DotaTime()
-	local targetLoc = order == "attack" and target:GetLocation() or target
-	-- The step this think took, for DefendLaneRules.HighGroundPairEntered on the next think (#294, game 100).
-	bot._hgPrevStep, bot._hgPrevStepAt = step, now
-	-- Throttled per step name, so two steps that alternate print at most twice per 5s.
-	bot._defendStepLogAt = bot._defendStepLogAt or {}
-	if info.forceLog or now >= (bot._defendStepLogAt[step] or -999) then
-		bot._defendStepLogAt[step] = now + 5
-		local ancient = GetAncient(ourTeam)
-		pcall(
-			print,
-			string.format(
-				"[SHy-DEFEND] t=%.0f %s hg-step step=%s last=%s since=%.1f lane=%s why=%s dist=%d ancDist=%d spot=%s toSpot=%d tier=%d wave=%d heroes=%d allies=%d order=%s target=%s%s",
-				now,
-				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
-				step,
-				tostring(info.hgLast or "-"),
-				info.hgSince or -1,
-				tostring(laneNames[lane]),
-				tostring(why),
-				math.floor(GetUnitToLocationDistance(bot, targetLoc)),
-				ancient ~= nil and math.floor(GetUnitToUnitDistance(bot, ancient)) or -1,
-				tostring(laneNames[info.spotLane] or info.spotLane),
-				info.spotLoc ~= nil and math.floor(GetUnitToLocationDistance(bot, info.spotLoc)) or -1,
-				info.tier or 0,
-				info.wave or 0,
-				info.heroes or 0,
-				info.allies or 0,
-				order,
-				order == "attack" and (string.gsub(target:GetUnitName() or "?", "^npc_dota_", "")) or "-",
-				info.extra or ""
-			)
-		)
-	end
-	if order == "attack" then
-		bot:Action_AttackUnit(target, true)
-	elseif order == "move" then
-		bot:Action_MoveToLocation(target)
-	else
-		bot:Action_AttackMove(target)
-	end
-end
 -- The enemy hero on a lane we defend, for DefendLaneRules.LaneHero (#400): every enemy hero's last-seen spot against the
 -- lane between our T3 spot and their T1 (their Ancient once the T1 is down), their lane front and waveLoc. Returns the
 -- hero's name, where it stands and its distance to waveLoc, or nil.
@@ -2593,17 +2590,30 @@ function Defend.LaneHeroNear(lane, waveLoc)
 	return name, where, heroes[index].waveDist
 end
 -- hg-meet (#400, DefendLaneRules.HighGroundMeet): the rim's step when its wave fights below the step-down. Walks out to
--- the lane's nearest enemy creep past the step-down (meetCreep, meetDist from the rim) and hits it, or, when it is beyond
--- the leash plus the bot's attack range, moves to the leash point toward it (its spells reach further: the #400
--- wave-clear rules). Returns true when it gave the order. Log: hg-step step=hg-meet ... waveTowerDist= heroesNear= hp=;
--- a meet skipped for a hero or low HP prints [SHy-DEFEND] hg-meet-skip why= hero= where= dist= on change, at most every
--- 5s.
-function Defend.HighGroundMeet(bot, lane, rim, meetCreep, meetDist, info, why)
-	if meetCreep == nil or info.wave > 0 or info.spotLane == "base" then
+-- the lane's nearest enemy creep between DefendLaneRules.MEET_FROM and MEET_REACH from the rim and hits it, or, when it
+-- is beyond the leash plus the bot's attack range, moves to the leash point toward it. Returns true when it gave the
+-- order. Log: hg-step step=hg-meet why=<why> waveTowerDist= heroesNear= hp= (the fields ride on why=, so the hg-step
+-- format stays as it is); a meet skipped for a hero or low HP prints [SHy-DEFEND] hg-meet-skip why= hero= where= dist=
+-- on change, at most every 5s.
+function Defend.HighGroundMeet(bot, lane, rim, info, why)
+	if info.wave > 0 or info.spotLane == "base" then
 		return false
 	end
 	local botRimDist = GetUnitToLocationDistance(bot, rim)
 	if botRimDist > DefendLaneRules.MEET_LEASH + DefendLaneRules.MEET_BOT_SLACK then
+		return false
+	end
+	local meetCreep, meetDist = nil, math.huge
+	for _, entry in ipairs(EnemyCreepLanes()) do
+		local creep = entry.unit
+		if entry.lane == info.spotLane and Fu.IsValid(creep) and Fu.CanBeAttacked(creep) then
+			local rimDist = GetUnitToLocationDistance(creep, rim)
+			if rimDist > DefendLaneRules.MEET_FROM and rimDist <= DefendLaneRules.MEET_REACH and rimDist < meetDist then
+				meetCreep, meetDist = creep, rimDist
+			end
+		end
+	end
+	if meetCreep == nil then
 		return false
 	end
 	local name, where, heroDist = Defend.LaneHeroNear(info.spotLane, meetCreep:GetLocation())
@@ -2645,8 +2655,9 @@ function Defend.HighGroundMeet(bot, lane, rim, meetCreep, meetDist, info, why)
 		return false
 	end
 	bot._hgMeetSkipKey = nil
-	info.extra = string.format(
-		" waveTowerDist=%d heroesNear=%d hp=%.2f",
+	why = string.format(
+		"%s waveTowerDist=%d heroesNear=%d hp=%.2f",
+		tostring(why),
 		waveTowerDist,
 		#Fu.GetLastSeenEnemiesNearLoc(meetCreep:GetLocation(), DefendLaneRules.LANE_WAVE_RADIUS),
 		hp
@@ -2664,16 +2675,20 @@ function Defend.HighGroundMeet(bot, lane, rim, meetCreep, meetDist, info, why)
 	return true
 end
 -- hg-wait why=lone-wave-hit (#400, DefendLaneRules.LoneWaveHit): a ranged bot that LoneWaveBackOff sent back hits the
--- creep on our building nearest to it, from a spot out of reach of the creeps not hitting a building. waveCreeps: the
--- rim's wave. Returns the creep, or nil and why the bot keeps the back spot.
-function Defend.LoneWaveHitCreep(bot, laneId, waveCreeps)
+-- creep on our building nearest to it, from a spot out of reach of the creeps not hitting a building. The rim's wave:
+-- spotLane's enemy creeps within DefendLaneRules.MEET_FROM of the rim, and the base creeps when includeBase. laneId: the
+-- lane for the hero check. Returns the creep, or nil and why the bot keeps the back spot.
+function Defend.LoneWaveHitCreep(bot, laneId, spotLane, rim, includeBase)
 	local range = bot:GetAttackRange()
 	if range < DefendLaneRules.RANGED_MIN then
 		return nil, "melee"
 	end
 	local onBuilding, others = {}, {}
-	for _, creep in ipairs(waveCreeps) do
-		if Fu.IsValid(creep) and Fu.CanBeAttacked(creep) then
+	for _, entry in ipairs(EnemyCreepLanes()) do
+		local creep = entry.unit
+		local inWave = entry.lane == "base" and includeBase
+			or entry.lane == spotLane and GetUnitToLocationDistance(creep, rim) <= DefendLaneRules.MEET_FROM
+		if inWave and Fu.IsValid(creep) and Fu.CanBeAttacked(creep) then
 			local target = creep:GetAttackTarget()
 			-- Not Fu.IsValid: it rejects buildings.
 			if target ~= nil and not target:IsNull() and target:IsAlive() and target:IsBuilding() then
@@ -2712,6 +2727,25 @@ function Defend.LoneWaveHitCreep(bot, laneId, waveCreeps)
 		return nil, why
 	end
 	return onBuilding[index]
+end
+-- [SHy-DEFEND] lone-wave-skip why=melee|lane-hero|no-creep|too-close wave=: why a lone defender kept its back spot (#400),
+-- on change, at most every 5s. no-creep with creeps on our building would mean GetAttackTarget() did not name it.
+function Defend.LoneWaveSkipLog(bot, why, wave)
+	local now = DotaTime()
+	if why == bot._loneWaveSkipWhy and now < (bot._loneWaveSkipLogAt or -999) then
+		return
+	end
+	bot._loneWaveSkipWhy, bot._loneWaveSkipLogAt = why, now + 5
+	pcall(
+		print,
+		string.format(
+			"[SHy-DEFEND] t=%.0f %s lone-wave-skip why=%s wave=%d",
+			now,
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			tostring(why),
+			wave or 0
+		)
+	)
 end
 local function CreepScore(creep)
 	local score = creep:GetAttackDamage() * creep:GetAttackSpeed() * (1 - Fu.GetHP(creep))
@@ -3072,25 +3106,18 @@ function Defend.DefendThink(bot, lane)
 	local rim = spotLane == "base" and homeSpot or getHighGroundWaitPoint(ourTeam, spotLane)
 	DefendTpHold(bot, lane, rim)
 	-- The wave: an assigned bot meets only its own rim's wave (no walking to another rim); otherwise the lane's wave and
-	-- the base creeps. The lane's nearest creep past the step-down, up to DefendLaneRules.MEET_REACH, is kept for hg-meet
-	-- (meetCreep; not part of the wave count).
+	-- the base creeps.
 	local best, bestScore, nearest, nearestDist = nil, -1, nil, math.huge
-	local meetCreep, meetDist, waveCreeps = nil, math.huge, {}
 	for _, entry in ipairs(EnemyCreepLanes()) do
 		local creep = entry.unit
 		local mine = entry.lane == spotLane or rimLane == nil and entry.lane == "base"
-		local rimDist = mine
-				and Fu.IsValid(creep)
-				and Fu.CanBeAttacked(creep)
-				and (entry.lane == "base" and 0 or GetUnitToLocationDistance(creep, rim))
-			or nil
-		if rimDist ~= nil and rimDist > STEP_DOWN then
-			if rimDist <= DefendLaneRules.MEET_REACH and rimDist < meetDist then
-				meetCreep, meetDist = creep, rimDist
-			end
-		elseif rimDist ~= nil then
+		if
+			mine
+			and Fu.IsValid(creep)
+			and (entry.lane == "base" or GetUnitToLocationDistance(creep, rim) <= STEP_DOWN)
+			and Fu.CanBeAttacked(creep)
+		then
 			info.wave = info.wave + 1
-			waveCreeps[#waveCreeps + 1] = creep
 			local d = GetUnitToUnitDistance(bot, creep)
 			if d <= 1200 then
 				local score = CreepScore(creep)
@@ -3162,7 +3189,13 @@ function Defend.DefendThink(bot, lane)
 		if DefendLaneRules.LoneWaveBackOff(info.wave, helpers, isSupport, Fu.GetHP(bot)) then
 			info.allies = helpers
 			-- A ranged bot still hits the creeps on our building when no enemy hero is on the lane (#400).
-			local hitCreep, hitSkip = Defend.LoneWaveHitCreep(bot, spotLane ~= "base" and spotLane or lane, waveCreeps)
+			local hitCreep, hitSkip = Defend.LoneWaveHitCreep(
+				bot,
+				spotLane ~= "base" and spotLane or lane,
+				spotLane,
+				rim,
+				rimLane == nil or spotLane == "base"
+			)
 			-- A creep that turned off the building or a spot near the margin: keep hitting the same creep for
 			-- DefendLaneRules.LONE_HIT_HOLD after the switch (no attack / walk-back flip every think).
 			local held = bot._loneHitCreep
@@ -3185,10 +3218,11 @@ function Defend.DefendThink(bot, lane)
 			end
 			bot._loneHitCreep = hitCreep
 			if hitCreep ~= nil then
-				info.extra = string.format(" creepDist=%d", math.floor(GetUnitToUnitDistance(bot, hitCreep)))
-				return DefendStep(bot, lane, "hg-wait", hitWhy, "attack", hitCreep, info)
+				local hitLog =
+					string.format("%s creepDist=%d", hitWhy, math.floor(GetUnitToUnitDistance(bot, hitCreep)))
+				return DefendStep(bot, lane, "hg-wait", hitLog, "attack", hitCreep, info)
 			end
-			info.extra = " hitSkip=" .. tostring(hitSkip)
+			Defend.LoneWaveSkipLog(bot, hitSkip, info.wave)
 			if GetUnitToLocationDistance(bot, backSpot) > 400 then
 				return DefendStep(bot, lane, "hg-wait", "lone-wave", "move", backSpot, info)
 			end
@@ -3220,7 +3254,7 @@ function Defend.DefendThink(bot, lane)
 		return DefendStep(bot, lane, step, why, "attack-move", vectorAdd(ancientLoc, offset), info)
 	end
 	-- The wave fights below the step-down with no enemy hero on the lane: walk out and hit it (#400).
-	if step == "hg-spot" and Defend.HighGroundMeet(bot, lane, rim, meetCreep, meetDist, info, why) then
+	if step == "hg-spot" and Defend.HighGroundMeet(bot, lane, rim, info, why) then
 		return
 	end
 	if info.wave > 0 then
