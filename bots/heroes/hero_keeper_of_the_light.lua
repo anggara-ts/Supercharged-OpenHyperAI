@@ -868,8 +868,13 @@ function X.ChannelAbortWhy()
 		return "close"
 	end
 	-- A lane-harass wave was only safe while no enemy hero could reach him (attack range + 300).
-	if status ~= nil and status[1] == "lane-harass" and X.EnemyReachMargin() <= 0 then
-		return "close"
+	if status ~= nil and status[1] == "lane-harass" then
+		if X.EnemyReachMargin() <= 0 then
+			return "close"
+		end
+		if bot:WasRecentlyDamagedByAnyHero(1.0) then
+			return "hit"
+		end
 	end
 	return nil
 end
@@ -981,9 +986,9 @@ function X.ConsiderIlluminate()
 	-- Lane harass (#378, maintainer game 124): an enemy hero in reach, Keeper out of everyone's reach. Core or
 	-- support; the no-core-nearby rule below is for the creep branches only (the core's last hits).
 	if Fu.IsLaning(bot) then
-		local harassAim, harassHero, harassDist = X.LaneHarassAim()
+		local harassAim, harassHero = X.LaneHarassAim()
 		if harassAim ~= nil then
-			bot.illuminate_status = { "lane-harass", harassHero, reach = harassDist }
+			bot.illuminate_status = { "lane-harass", harassHero }
 			return BOT_ACTION_DESIRE_HIGH, harassAim, "lane-harass"
 		end
 	end
@@ -1101,7 +1106,7 @@ function X.EnemyReachMargin()
 	return margin
 end
 -- Lane harass (IlluminateRules.LaneHarassOn): aim at the nearest visible enemy hero within 1450 whose wave path
--- reaches him, when Keeper is safe and has the mana. Returns aim, hero, distance; or nil.
+-- reaches him, when Keeper is safe and has the mana. Returns aim, hero; or nil.
 function X.LaneHarassAim()
 	local origin = bot:GetLocation()
 	local length = illuminateAbility:GetSpecialValueInt("range")
@@ -1158,7 +1163,7 @@ function X.LaneHarassAim()
 		"lane-harass",
 		2
 	)
-	return target:GetLocation(), target, targetDist
+	return target:GetLocation(), target
 end
 -- Base-defend Illuminate (IlluminateRules.BaseDefendOn, BestHeroAim): aim and the enemy heroes in the path, or nil.
 -- The wave goes range 1550 at radius 400 (datafeed hero 90); the heroes are where they are now, creeps break a tie.
@@ -1309,15 +1314,13 @@ function X.ConsiderIlluminateEnd()
 	elseif kind == "engage" and status.origin ~= nil and status.aim ~= nil then
 		reason = X.EngageReleaseWhy(status, elapsed, maxChannelTime, currentDamage)
 	elseif kind == "lane-harass" and status.origin ~= nil and status.aim ~= nil then
-		-- The engage rules (kill, gone, leaving) first, then "reach": the wave's travel time plus a margin.
+		-- Full channel while Keeper is safe (the damage grows with it; the wave only travels once released). Kill, or
+		-- after 1s the target out of the path when a wave released now arrives (EngageReleaseWhy); a hit on Keeper or
+		-- an enemy hero in reach releases in ChannelAbortWhy.
 		reason = IlluminateRules.LaneHarassReleaseWhy({
 			elapsed = elapsed,
 			maxChannel = maxChannelTime,
 			engageWhy = X.EngageReleaseWhy(status, elapsed, maxChannelTime, currentDamage),
-			reachSecs = IlluminateRules.LaneHarassReachSecs(
-				status.reach or 1000,
-				illuminateAbility:GetSpecialValueInt("speed")
-			),
 		})
 	end
 	if reason ~= nil then

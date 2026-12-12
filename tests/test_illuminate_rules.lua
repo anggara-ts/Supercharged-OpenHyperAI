@@ -252,17 +252,16 @@ T.test("illuminate: lane harass needs a safe spot, HP and mana", function()
 	T.eq(R.LaneHarassOn(s), false, "not enough left for Blinding Light and Chakra")
 end)
 
-T.test("illuminate: lane harass releases once the wave would reach the hero", function()
+T.test("illuminate: lane harass charges the full channel unless the target leaves or dies", function()
 	local R = rules()
-	T.near(R.LaneHarassReachSecs(1350, 900), 1.8, 0.001, "1350 / 900 + 0.3")
-	local s = { elapsed = 1.0, maxChannel = 3, engageWhy = nil, reachSecs = 1.8 }
-	T.eq(R.LaneHarassReleaseWhy(s), nil, "still charging")
-	s.elapsed = 1.9
-	T.eq(R.LaneHarassReleaseWhy(s), "reach", "the wave would be there")
-	s.elapsed, s.reachSecs = 1.1, 0.5
-	T.eq(R.LaneHarassReleaseWhy(s), "reach", "floor of 1s only")
+	local s = { elapsed = 1.0, maxChannel = 3, engageWhy = nil }
+	T.eq(R.LaneHarassReleaseWhy(s), nil, "safe: keep charging, the damage grows")
+	s.elapsed = 2.5
+	T.eq(R.LaneHarassReleaseWhy(s), nil, "still no early release")
 	s.elapsed, s.engageWhy = 0.4, "kill"
-	T.eq(R.LaneHarassReleaseWhy(s), "kill", "the engage rule wins")
-	s.elapsed, s.engageWhy = 2.95, nil
+	T.eq(R.LaneHarassReleaseWhy(s), "kill", "the damage so far kills him")
+	s.elapsed, s.engageWhy = 1.5, "leaving"
+	T.eq(R.LaneHarassReleaseWhy(s), "leaving", "out of the path when the wave arrives")
+	s.elapsed = 2.95
 	T.eq(R.LaneHarassReleaseWhy(s), nil, "the channel ends by itself")
 end)

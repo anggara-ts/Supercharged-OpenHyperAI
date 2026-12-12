@@ -234,9 +234,6 @@ IlluminateRules.LANE_HARASS_HP = 0.5
 -- High mana casts freely; below it the mana after the cast must stay this share of the maximum.
 IlluminateRules.LANE_HARASS_MANA_HIGH = 0.7
 IlluminateRules.LANE_HARASS_MANA_AFTER = 0.35
--- Extra seconds after the wave's travel time before the channel is released.
-IlluminateRules.LANE_HARASS_MARGIN = 0.3
-
 -- Lane harass allowed? s: targetDist (to the enemy hero), hp (Keeper's HP ratio), margin (the smallest of
 -- distance - (attack range + 300) over the visible enemy heroes; <= 0 means one can reach him), underTower, mana,
 -- maxMana, cost (Illuminate), keepCost (Blinding Light + Chakra Magic he has, 0 when none).
@@ -256,25 +253,16 @@ function IlluminateRules.LaneHarassOn(s)
 		or left / maxMana >= IlluminateRules.LANE_HARASS_MANA_AFTER
 end
 
--- Seconds a lane-harass wave charges before it goes: the wave's travel time to the hero plus a margin.
-function IlluminateRules.LaneHarassReachSecs(dist, speed)
-	return dist / math.max(1, speed) + IlluminateRules.LANE_HARASS_MARGIN
-end
-
--- Why a lane-harass wave releases early, or nil. s: elapsed, maxChannel, engageWhy (EngageReleaseWhy: kill / gone /
--- leaving), reachSecs. "reach": the wave would have reached the hero by now (floor ENGAGE_MIN_SECS, or it does almost
--- no damage).
+-- Why a lane-harass wave releases early, or nil. The wave is launched when the channel ends and only then travels at
+-- speed 900 (nothing is in flight while he channels), and its damage grows with the channel (datafeed hero 90:
+-- 185-500 over max_channel_time 3), so it charges the full channel while Keeper is safe. s: elapsed, maxChannel,
+-- engageWhy (EngageReleaseWhy: kill, or after 1s gone / leaving = the target is out of the 1550 x 400 path when a wave
+-- released now arrives). Keeper being hit or reachable is a release in the hero file (ChannelAbortWhy).
 function IlluminateRules.LaneHarassReleaseWhy(s)
 	if s.elapsed >= s.maxChannel - 0.1 then
 		return nil
 	end
-	if s.engageWhy ~= nil then
-		return s.engageWhy
-	end
-	if s.elapsed >= math.max(IlluminateRules.ENGAGE_MIN_SECS, s.reachSecs) then
-		return "reach"
-	end
-	return nil
+	return s.engageWhy
 end
 
 -- Why a base-defend wave releases early: as a wave clear (WaveReleaseWhy on the heroes), but only "kills" before
