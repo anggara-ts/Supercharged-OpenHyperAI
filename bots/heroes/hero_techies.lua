@@ -8,6 +8,9 @@ local ChargeTracker = require(GetScriptDirectory() .. "/lib/systems/charge_track
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
 local Techies = require(GetScriptDirectory() .. "/lib/hero/techies")
+local TazerRules = require(GetScriptDirectory() .. "/lib/systems/techies_tazer_rules")
+local MineRules = require(GetScriptDirectory() .. "/lib/systems/techies_mine_rules")
+local BlastRules = require(GetScriptDirectory() .. "/lib/systems/techies_blast_rules")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -20,6 +23,15 @@ local tAllAbilityBuildList = { { 1, 2, 3, 1, 1, 6, 1, 3, 3, 3, 6, 2, 2, 2, 6 } }
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
+-- Maintainer override of the Stratz data (#376, 2026-12-07: "techies item build is not suitable for our aggressive
+-- techies"): every position buys Magic Wand -> Boots of Speed -> Soul Ring -> Arcane Boots (the Arcane Boots finish
+-- the Boots already bought, so he is not bootless while saving for Soul Ring), no Tranquil Boots (any 20+ damage
+-- breaks their regen for 13 s, and he is in fights most of the time). Datafeed: Soul Ring (id 178) 170 mana for
+-- 170 HP, Arcane Boots (id 180) +150 mana and a 150-mana replenish for allies. tools/item-builds/pins.json keeps
+-- these lists (keep: true), so generate.js does not rewrite them or put Tranquil Boots back.
+-- Second maintainer call (2026-12-07): "replace aether lens with kaya -> yasha and kaya. buy shard before scepter":
+-- Kaya (datafeed item id 259), then Yasha and Kaya (277) built from it, then Aghanim's Shard (609) before the first
+-- Aghanim's Scepter (108); no Aether Lens.
 -- Stratz 7.42, week of 19 Nov 2026: pos 4, 104,791 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
@@ -28,9 +40,12 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_magic_stick",
 	"item_faerie_fire",
 	"item_magic_wand",
-	"item_tranquil_boots",
+	"item_boots",
 	"item_soul_ring",
-	"item_aether_lens",
+	"item_arcane_boots",
+	"item_kaya",
+	"item_yasha_and_kaya",
+	"item_aghanims_shard",
 	"item_ultimate_scepter",
 	"item_octarine_core",
 	"item_travel_boots",
@@ -38,44 +53,44 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_glimmer_cape",
 	"item_wind_waker",
 	"item_meteor_hammer",
-	-- Shard, then Aghanim's Scepter, then Guardian Greaves (user call).
-	"item_aghanims_shard",
 	"item_moon_shard",
 }
 -- Stratz 7.42, week of 19 Nov 2026: pos 5, 81,263 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
-	-- 600 starting gold: Soul Ring parts (455) + Tango (90) + Blood Grenade (50) = 595.
-	-- The recipe (350) finishes Soul Ring after Boots, in place of Magic Wand.
 	"item_tango",
 	"item_blood_grenade",
 	"item_double_branches",
 	"item_magic_stick",
 	"item_faerie_fire",
 	"item_magic_wand",
-	"item_tranquil_boots",
+	"item_boots",
 	"item_soul_ring",
-	"item_aether_lens",
+	"item_arcane_boots",
+	"item_kaya",
+	"item_yasha_and_kaya",
+	"item_aghanims_shard",
 	"item_ultimate_scepter",
 	"item_sheepstick",
 	"item_travel_boots",
 	"item_ultimate_scepter_2",
 	"item_wind_waker",
 	"item_ethereal_blade",
-	"item_aghanims_shard",
 	"item_moon_shard",
 }
 -- Stratz 7.42, week of 19 Nov 2026: pos 3, 2,798 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
-	-- 600 starting gold: Soul Ring parts (455) + Tango (90) + Branches (55) = 600.
 	"item_tango",
 	"item_blood_grenade",
 	"item_double_branches",
 	"item_faerie_fire",
 	"item_magic_stick",
 	"item_magic_wand",
-	"item_tranquil_boots",
+	"item_boots",
 	"item_soul_ring",
-	"item_aether_lens",
+	"item_arcane_boots",
+	"item_kaya",
+	"item_yasha_and_kaya",
+	"item_aghanims_shard",
 	"item_ultimate_scepter",
 	"item_octarine_core",
 	"item_travel_boots",
@@ -83,7 +98,6 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_force_staff",
 	"item_wind_waker",
 	"item_meteor_hammer",
-	"item_aghanims_shard",
 	"item_moon_shard",
 }
 -- Stratz 7.42, week of 19 Nov 2026: pos 1 has 851 matches, built from pos 2 (11,112) (tools/item-builds/generate.js).
@@ -93,8 +107,14 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_double_branches",
 	"item_faerie_fire",
 	"item_mantle",
-	"item_tranquil_boots",
-	"item_aether_lens",
+	"item_magic_stick",
+	"item_magic_wand",
+	"item_boots",
+	"item_soul_ring",
+	"item_arcane_boots",
+	"item_kaya",
+	"item_yasha_and_kaya",
+	"item_aghanims_shard",
 	"item_ultimate_scepter",
 	"item_sheepstick",
 	"item_travel_boots",
@@ -102,7 +122,6 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_black_king_bar",
 	"item_wind_waker",
 	"item_force_staff",
-	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_travel_boots_2",
 }
@@ -113,8 +132,14 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_double_branches",
 	"item_faerie_fire",
 	"item_mantle",
-	"item_tranquil_boots",
-	"item_aether_lens",
+	"item_magic_stick",
+	"item_magic_wand",
+	"item_boots",
+	"item_soul_ring",
+	"item_arcane_boots",
+	"item_kaya",
+	"item_yasha_and_kaya",
+	"item_aghanims_shard",
 	"item_ultimate_scepter",
 	"item_sheepstick",
 	"item_travel_boots",
@@ -122,7 +147,6 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_black_king_bar",
 	"item_wind_waker",
 	"item_force_staff",
-	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_travel_boots_2",
 }
@@ -468,6 +492,8 @@ function X.SkillsComplement()
 	if postMine ~= nil then
 		X.OrderMine(postMine, "post-blast")
 		return
+	elseif X.RunPostBlastBackoff() then
+		return
 	end
 	local madPlant, madLoc = X.ConsiderPostBlastMad()
 	if madPlant ~= nil then
@@ -557,7 +583,7 @@ function X.SkillsComplement()
 			end
 		end
 		X.LogTechies(
-			string.format("blast why=%s tazer=%s", blastOffWhy or "?", tostring(tazer)),
+			string.format("blast why=%s tazer=%s%s", blastOffWhy or "?", tostring(tazer), bot._blastNote or ""),
 			planted,
 			blastOffLocation
 		)
@@ -576,8 +602,10 @@ function X.SkillsComplement()
 		end
 		return
 	end
-	tazerDesire, tazerTarget = X.ConsiderReactiveTazer()
+	local tazerWhy
+	tazerDesire, tazerTarget, tazerWhy = X.ConsiderReactiveTazer()
 	if tazerDesire > 0 then
+		X.NoteTazerOrder(tazerTarget or bot, tazerWhy)
 		-- Unit-target only in a version where it can go on an ally. Otherwise it is a self cast.
 		if X.TazerIsUnitTarget() then
 			bot:Action_UseAbilityOnEntity(reactiveTazerAbility, tazerTarget or bot)
@@ -680,6 +708,7 @@ function X.ConsiderStickyBomb()
 			and Fu.CanCastOnNonMagicImmune(enemyHero)
 			and Fu.CanKillTarget(enemyHero, damage, DAMAGE_TYPE_MAGICAL)
 			and not Fu.IsSuspiciousIllusion(enemyHero)
+			and not X.IsCursedByWyvern(enemyHero)
 			and not enemyHero:HasModifier("modifier_abaddon_borrowed_time")
 			and not enemyHero:HasModifier("modifier_dazzle_shallow_grave")
 			and not enemyHero:HasModifier("modifier_necrolyte_reapers_scythe")
@@ -707,6 +736,7 @@ function X.ConsiderStickyBomb()
 					and not Fu.IsDisabled(enemyHero)
 					and not Fu.IsTaunted(enemyHero)
 					and not Fu.IsSuspiciousIllusion(enemyHero)
+					and not X.IsCursedByWyvern(enemyHero)
 					and not enemyHero:HasModifier("modifier_necrolyte_reapers_scythe")
 				then
 					return BOT_ACTION_DESIRE_HIGH, StickyHeroSpot(enemyHero, castRange, speed, acceleration)
@@ -720,6 +750,7 @@ function X.ConsiderStickyBomb()
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, castRange)
 			and not Fu.IsSuspiciousIllusion(botTarget)
+			and not X.IsCursedByWyvern(botTarget)
 			and not botTarget:HasModifier("modifier_necrolyte_reapers_scythe")
 		then
 			local alliesNearTarget = Fu.GetNearbyHeroes(botTarget, 1200, true, BOT_MODE_NONE)
@@ -738,6 +769,7 @@ function X.ConsiderStickyBomb()
 				and Fu.IsChasingTarget(enemyHero, bot)
 				and not Fu.IsSuspiciousIllusion(enemyHero)
 				and not Fu.IsDisabled(enemyHero)
+				and not X.IsCursedByWyvern(enemyHero)
 			then
 				local alliesNearEnemy = Fu.GetNearbyHeroes(enemyHero, 1200, true, BOT_MODE_NONE)
 				local enemiesNearEnemy = Fu.GetNearbyHeroes(enemyHero, 1200, false, BOT_MODE_NONE)
@@ -779,6 +811,7 @@ function X.ConsiderStickyBomb()
 				Fu.IsValidHero(enemyHero)
 				and Fu.CanCastOnNonMagicImmune(enemyHero)
 				and not Fu.IsSuspiciousIllusion(enemyHero)
+				and not X.IsCursedByWyvern(enemyHero)
 			then
 				local enemyTowers = enemyHero:GetNearbyTowers(600, true)
 				if
@@ -799,6 +832,7 @@ function X.ConsiderStickyBomb()
 					and Fu.CanCastOnNonMagicImmune(enemyHero)
 					and Fu.IsInRange(bot, enemyHero, castRange)
 					and not Fu.IsSuspiciousIllusion(enemyHero)
+					and not X.IsCursedByWyvern(enemyHero)
 					and not enemyHero:HasModifier("modifier_abaddon_borrowed_time")
 					and not enemyHero:HasModifier("modifier_dazzle_shallow_grave")
 					and not enemyHero:HasModifier("modifier_oracle_false_promise_timer")
@@ -866,12 +900,15 @@ local function HeroIsBeingHit(hero)
 	end
 	return false
 end
+-- The real cast range (datafeed hero_id=105: 600), not the padded one. Techies' attack range is also 600, so the
+-- padded range read 800: an ally 600-800 away made the order a walk first, and while he was rooted it was re-sent
+-- every think (game 122 t=1294-1295, three tazer lines on Sniper, `retreat-hold-skip why=rooted`).
 local function TazerCastRange()
 	local range = reactiveTazerAbility:GetCastRange()
 	if range == nil or range < 100 then
 		range = 600
 	end
-	return Fu.GetProperCastRange(false, bot, range)
+	return range
 end
 local function AllyCanTakeTazer(ally, range)
 	return ally ~= nil
@@ -882,30 +919,71 @@ local function AllyCanTakeTazer(ally, range)
 		and not ally:HasModifier("modifier_techies_reactive_tazer")
 		and Fu.CanCastOnNonMagicImmune(ally)
 end
--- Why an ally needs the Tazer to get away, or nil. Being hit only counts when it is a real
--- threat (below 70% HP, or two enemy heroes on her): one lane harass hit used to make a
--- full-HP Medusa "fleeing" (5:50).
-local function AllyIsFleeing(ally)
-	if Fu.IsRetreating(ally) and ally:WasRecentlyDamagedByAnyHero(3.0) then
-		return "flee-retreat"
-	end
-	local near = Fu.GetNearbyHeroes(ally, 800, true, BOT_MODE_NONE) or {}
-	if HeroIsBeingHit(ally) and (Fu.GetHP(ally) < 0.7 or #near >= 2) then
-		return "flee-hit"
-	end
-	-- Chased: below 50% HP, or by two enemy heroes. At 80% a lane trade counted (game 014:
-	-- Lich at 62-78% HP, 3 of 13 casts).
-	local foes = Fu.GetNearbyHeroes(ally, 1000, true, BOT_MODE_NONE)
-	local chasers = 0
-	for _, foe in pairs(foes or {}) do
-		if Fu.IsValidHero(foe) and not Fu.IsSuspiciousIllusion(foe) and Fu.IsChasingTarget(foe, ally) then
-			chasers = chasers + 1
+-- Enemy heroes chasing or attacking the ally (each counted once).
+local function AllyThreats(ally)
+	local threats = 0
+	for _, foe in pairs(Fu.GetNearbyHeroes(ally, 1000, true, BOT_MODE_NONE) or {}) do
+		if
+			Fu.IsValidHero(foe)
+			and not Fu.IsSuspiciousIllusion(foe)
+			and (foe:GetAttackTarget() == ally or Fu.IsChasingTarget(foe, ally))
+		then
+			threats = threats + 1
 		end
 	end
-	if chasers >= 1 and (Fu.GetHP(ally) < 0.5 or chasers >= 2) then
-		return "flee-chased"
+	return threats
+end
+-- Why an ally needs the Tazer to get away, or nil (TazerRules.AllyFleeWhy): HP < 0.5, or HP < 0.7
+-- with two enemy heroes chasing or hitting her. Game 122: 13 ally casts, some at 0.78-1.00 HP
+-- (evasive maneuvers counted as retreating; two enemies merely near counted as hitting).
+local function AllyIsFleeing(ally)
+	local hp = Fu.GetHP(ally)
+	if hp >= TazerRules.PRESSED_HP then
+		return nil
 	end
-	return nil
+	return TazerRules.AllyFleeWhy({
+		hp = hp,
+		retreating = Fu.IsRetreating(ally) and ally:WasRecentlyDamagedByAnyHero(3.0),
+		beingHit = HeroIsBeingHit(ally),
+		threats = AllyThreats(ally),
+	})
+end
+-- Mana check for an ally cast (TazerRules.AllyCastGate): keep Blast Off + his own Tazer, and none
+-- while an enemy hero is within 900 of Techies. Returns ok, why, spare, reserve.
+function X.TazerAllyGate()
+	local enemiesNear = 0
+	for _, foe in pairs(Fu.GetNearbyHeroes(bot, TazerRules.SELF_THREAT_RADIUS, true, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(foe) and not Fu.IsSuspiciousIllusion(foe) then
+			enemiesNear = enemiesNear + 1
+		end
+	end
+	return TazerRules.AllyCastGate({
+		mana = bot:GetMana(),
+		tazerCost = reactiveTazerAbility:GetManaCost(),
+		blastCost = blastOffAbility:IsTrained() and blastOffAbility:GetManaCost() or 0,
+		enemiesNearSelf = enemiesNear,
+	})
+end
+-- [SHy-TECHIES] tazer-skip: an ally needed the Tazer but the gate kept it (every 8s at most).
+function X.LogTazerSkip(ally, why, gateWhy, spare, reserve)
+	if DotaTime() < (bot._tazerSkipLogAt or -999) then
+		return
+	end
+	bot._tazerSkipLogAt = DotaTime() + 8
+	pcall(
+		print,
+		string.format(
+			"[SHy-TECHIES] t=%.0f techies tazer-skip target=%s why=%s gate=%s targetHp=%.2f mp=%d reserve=%d spare=%d",
+			DotaTime(),
+			(string.gsub(ally:GetUnitName(), "npc_dota_hero_", "")),
+			why,
+			gateWhy,
+			Fu.GetHP(ally),
+			math.floor(bot:GetMana()),
+			reserve,
+			math.floor(spare)
+		)
+	)
 end
 -- Why an ally is going in (worth the Tazer), or nil. Attack mode alone is not enough: an
 -- enemy hero has to be close to her.
@@ -926,23 +1004,74 @@ local function AllyIsInitiating(ally)
 	end
 	return nil
 end
--- [SHy-TECHIES] tazer target=... why=..., every cast.
+-- [SHy-TECHIES] tazer target=... why=..., once per cast decision (X.NoteTazerOrder). ally=yes|no and
+-- cast=flee|initiate|self let a check pick the ally lines; mp is his mana before the cast, spare the mana
+-- left after it beyond the reserve (Blast Off + his own Tazer).
 function X.LogTazer(target, why)
+	local reserve = TazerRules.Reserve(
+		reactiveTazerAbility:GetManaCost(),
+		blastOffAbility:IsTrained() and blastOffAbility:GetManaCost() or 0
+	)
+	local mana = bot:GetMana()
+	local cast = "self"
+	if target ~= bot then
+		cast = string.find(why or "", "^flee") and "flee" or "initiate"
+	end
 	pcall(
 		print,
 		string.format(
-			"[SHy-TECHIES] t=%.0f tazer target=%s why=%s targetHp=%.2f mode=%d",
+			"[SHy-TECHIES] t=%.0f techies tazer target=%s why=%s ally=%s cast=%s targetHp=%.2f mode=%d mp=%d reserve=%d spare=%d",
 			DotaTime(),
 			target == bot and "self" or (string.gsub(target:GetUnitName(), "npc_dota_hero_", "")),
-			why,
+			why or "?",
+			target == bot and "no" or "yes",
+			cast,
 			Fu.GetHP(target),
-			target:GetActiveMode()
+			target:GetActiveMode(),
+			math.floor(mana),
+			reserve,
+			math.floor(mana - reactiveTazerAbility:GetManaCost() - reserve)
 		)
 	)
 end
+-- One log line per cast decision. The same target ordered again within 2s is a re-send of that
+-- decision (the order was replaced by another step, or he could not reach the target): no new line,
+-- and one tazer-not-cast line after 5 re-sends (game 122 t=1294-1295: three tazer lines on Sniper).
+function X.NoteTazerOrder(target, why)
+	local order = bot._tazerOrder
+	local now = DotaTime()
+	local step = TazerRules.OrderStep({
+		sameTarget = order ~= nil and order.target == target,
+		age = order ~= nil and now - order.at or nil,
+		resends = order ~= nil and order.resends or 0,
+	})
+	if step == "new" then
+		bot._tazerOrder = { target = target, at = now, resends = 0 }
+		X.LogTazer(target, why)
+		return
+	end
+	order.resends = order.resends + 1
+	if step == "report" then
+		pcall(
+			print,
+			string.format(
+				"[SHy-TECHIES] t=%.0f techies tazer-not-cast target=%s why=%s resends=%d age=%.1f dist=%d rooted=%s act=%d",
+				now,
+				target == bot and "self" or (string.gsub(target:GetUnitName(), "npc_dota_hero_", "")),
+				why or "?",
+				order.resends,
+				now - order.at,
+				math.floor(GetUnitToUnitDistance(bot, target)),
+				tostring(bot:IsRooted()),
+				bot:GetCurrentActionType()
+			)
+		)
+	end
+end
+-- Returns desire, target, why (the caller logs it once per cast decision).
 function X.ConsiderReactiveTazer()
 	if not X.TazerUsable() then
-		return BOT_ACTION_DESIRE_NONE, nil
+		return BOT_ACTION_DESIRE_NONE, nil, nil
 	end
 	local range = TazerCastRange()
 	-- Self first when he is the one being hit or chased. The buff is speed plus a disarm on attackers.
@@ -952,8 +1081,7 @@ function X.ConsiderReactiveTazer()
 			HeroIsBeingHit(bot)
 			and (Fu.GetHP(bot) < 0.7 or #(Fu.GetNearbyHeroes(bot, 800, true, BOT_MODE_NONE) or {}) >= 2)
 		then
-			X.LogTazer(bot, "self-hit")
-			return BOT_ACTION_DESIRE_HIGH, bot
+			return BOT_ACTION_DESIRE_HIGH, bot, "self-hit"
 		end
 		if isRetreating then
 			-- Below 50% HP or two chasers (game 014: 4 casts at 78-79% HP).
@@ -965,19 +1093,21 @@ function X.ConsiderReactiveTazer()
 				end
 			end
 			if chasers >= 1 and (Fu.GetHP(bot) < 0.5 or chasers >= 2) then
-				X.LogTazer(bot, "self-chased")
-				return BOT_ACTION_DESIRE_HIGH, bot
+				return BOT_ACTION_DESIRE_HIGH, bot, "self-chased"
 			end
 		end
 	end
-	-- Same cast works on an ally with no shard. Help the one who is fleeing, then the one going in.
+	-- Same cast works on an ally with no shard. Help the one who is fleeing (the lowest HP), then the
+	-- one going in.
 	local flee, initiate, fleeWhy, initiateWhy = nil, nil, nil, nil
 	local allies = X.TazerIsUnitTarget() and Fu.GetNearbyHeroes(bot, range, false, BOT_MODE_NONE) or {}
 	for _, ally in pairs(allies or {}) do
 		if AllyCanTakeTazer(ally, range) then
 			local why = AllyIsFleeing(ally)
 			if why ~= nil then
-				flee, fleeWhy = ally, why
+				if flee == nil or Fu.GetHP(ally) < Fu.GetHP(flee) then
+					flee, fleeWhy = ally, why
+				end
 			elseif initiate == nil then
 				initiateWhy = AllyIsInitiating(ally)
 				if initiateWhy ~= nil then
@@ -986,13 +1116,25 @@ function X.ConsiderReactiveTazer()
 			end
 		end
 	end
+	-- Every ally cast keeps mana for Blast Off and his own Tazer, and none while an enemy hero is
+	-- near Techies (game 122: 13 ally casts; 5 of his 7 deaths came 5-11s after a Tazer cast).
+	if flee ~= nil or initiate ~= nil then
+		local ok, gateWhy, spare, reserve = X.TazerAllyGate()
+		if not ok then
+			if flee ~= nil then
+				X.LogTazerSkip(flee, fleeWhy, gateWhy, spare, reserve)
+			else
+				X.LogTazerSkip(initiate, initiateWhy, gateWhy, spare, reserve)
+			end
+			flee, initiate = nil, nil
+		end
+	end
 	if flee ~= nil then
-		X.LogTazer(flee, fleeWhy)
-		return BOT_ACTION_DESIRE_HIGH, flee
+		return BOT_ACTION_DESIRE_HIGH, flee, fleeWhy
 	end
 	-- Going in: keep 25% mana for mines and Blast Off.
 	if Fu.GetManaAfter(reactiveTazerAbility:GetManaCost()) < 0.25 then
-		return BOT_ACTION_DESIRE_NONE, nil
+		return BOT_ACTION_DESIRE_NONE, nil, nil
 	end
 	-- With Blast Off up, keep the Tazer for the combo. Spent on an ally going in or on our own
 	-- approach, it was on cooldown by the time a target came into Blast Off range.
@@ -1016,17 +1158,15 @@ function X.ConsiderReactiveTazer()
 				)
 			)
 		end
-		return BOT_ACTION_DESIRE_NONE, nil
+		return BOT_ACTION_DESIRE_NONE, nil, nil
 	end
 	if initiate ~= nil then
-		X.LogTazer(initiate, initiateWhy)
-		return BOT_ACTION_DESIRE_HIGH, initiate
+		return BOT_ACTION_DESIRE_HIGH, initiate, initiateWhy
 	end
 	if selfEngage then
-		X.LogTazer(bot, "self-engage")
-		return BOT_ACTION_DESIRE_HIGH, bot
+		return BOT_ACTION_DESIRE_HIGH, bot, "self-engage"
 	end
-	return BOT_ACTION_DESIRE_NONE, nil
+	return BOT_ACTION_DESIRE_NONE, nil, nil
 end
 local function TazerHost()
 	if bot:HasModifier("modifier_techies_reactive_tazer") then
@@ -1334,6 +1474,30 @@ function X.ComboKills(target)
 	local followUp = X.FollowUpAllies(target) * FOLLOW_UP_SHARE * target:GetMaxHealth()
 	return dealt + followUp >= target:GetHealth()
 end
+-- Enemies under our Winter Wyvern's Winter's Curse take no damage from us. Valve datafeed hero_id=112
+-- (winter_wyvern_winters_curse): "The frozen ally and those cursed to attack their ally are immune to all damage
+-- from their enemies with the exception of damage from Winter Wyvern". Live game t=2806: Techies blasted onto the
+-- cursed enemies for nothing.
+function X.IsCursedByWyvern(unit)
+	return unit ~= nil
+		and (
+			unit:HasModifier("modifier_winter_wyvern_winters_curse")
+			or unit:HasModifier("modifier_winter_wyvern_winters_curse_aura")
+		)
+end
+-- A hero list split into the ones a blast or bomb can damage and the first one under Winter's Curse (for the
+-- skip log).
+function X.SplitCursedHeroes(units)
+	local usable, cursed = {}, nil
+	for _, unit in pairs(units or {}) do
+		if X.IsCursedByWyvern(unit) then
+			cursed = cursed or unit
+		else
+			usable[#usable + 1] = unit
+		end
+	end
+	return usable, cursed
+end
 function X.LogBlastSkip(target, why)
 	if DotaTime() < (bot._blastSkipLogAt or -99) + 10 or target == nil then
 		return
@@ -1353,6 +1517,193 @@ function X.LogBlastSkip(target, why)
 			target:GetMaxHealth()
 		)
 	)
+end
+-- Our heroes near a landing spot, Techies counted (he lands there), and the enemy heroes near it.
+function X.BlastSideCounts(landing)
+	local allies = 1
+	for _, ally in pairs(Fu.GetAlliesNearLoc(landing, 1200) or {}) do
+		if ally ~= bot and Fu.IsValidHero(ally) and not ally:IsIllusion() then
+			allies = allies + 1
+		end
+	end
+	local enemies = 0
+	for _, enemy in pairs(Fu.GetEnemiesNearLoc(landing, 1200) or {}) do
+		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+			enemies = enemies + 1
+		end
+	end
+	return allies, enemies
+end
+-- True when a landing is within 900 of a healthy enemy tower (BlastRules.TowerBlocks): the save and initiate-2
+-- branches skip it. The tower below 25% HP or 3+ of our heroes within 1200 of the landing lift the block.
+-- Logs [SHy-TECHIES] blast-skip why=enemy-tower branch=... towerDist=... (throttled like the other blast-skip lines).
+function X.BlastUnderEnemyTower(landing, allies, branch)
+	local nearest, nearestDist = nil, math.huge
+	for _, towerId in ipairs(Fu.Site.nTowerList or {}) do
+		local tower = GetTower(GetOpposingTeam(), towerId)
+		if tower ~= nil and Fu.IsValidBuilding(tower) then
+			local dist = GetUnitToLocationDistance(tower, landing)
+			if dist < nearestDist then
+				nearest, nearestDist = tower, dist
+			end
+		end
+	end
+	if nearest == nil then
+		return false
+	end
+	local blocked = BlastRules.TowerBlocks({
+		towerDist = nearestDist,
+		towerHp = Fu.GetHP(nearest),
+		allies = allies,
+	})
+	if blocked and DotaTime() >= (bot._blastTowerLogAt or -99) + 10 then
+		bot._blastTowerLogAt = DotaTime()
+		pcall(
+			print,
+			string.format(
+				"[SHy-TECHIES] t=%.0f techies blast-skip why=enemy-tower branch=%s towerDist=%.0f towerHp=%.2f allies=%d",
+				DotaTime(),
+				branch,
+				nearestDist,
+				Fu.GetHP(nearest),
+				allies
+			)
+		)
+	end
+	return blocked
+end
+-- Blast Off to save an ally (BlastRules.Save): an allied hero under 60% HP or disabled, hit by enemy
+-- heroes, and a landing that stuns 1+ of them (2 when they stand close). Returns the landing or nil.
+-- Sparring game t=2065-2071: Viper rooted at 0.65, hit by Beastmaster and Earthshaker; the blast was
+-- skipped (no kill) and Viper died 2v2.
+function X.ConsiderBlastSave(castRange, radius)
+	for _, ally in pairs(Fu.GetNearbyHeroes(bot, 1600, false, BOT_MODE_NONE) or {}) do
+		if ally ~= bot and Fu.IsValidHero(ally) and not ally:IsIllusion() then
+			local hitters = {}
+			local cursedHitter = nil
+			for _, foe in pairs(Fu.GetNearbyHeroes(ally, 900, true, BOT_MODE_NONE) or {}) do
+				if
+					Fu.IsValidHero(foe)
+					and not Fu.IsSuspiciousIllusion(foe)
+					and Fu.CanCastOnNonMagicImmune(foe)
+					and (
+						foe:GetAttackTarget() == ally
+						or Fu.IsChasingTarget(foe, ally)
+						or ally:WasRecentlyDamagedByAnyHero(1.5) and GetUnitToUnitDistance(foe, ally) <= 600
+					)
+				then
+					-- A cursed foe cannot damage the ally and takes no damage from the blast: no save.
+					if X.IsCursedByWyvern(foe) then
+						cursedHitter = cursedHitter or foe
+					else
+						hitters[#hitters + 1] = foe
+					end
+				end
+			end
+			if #hitters == 0 and cursedHitter ~= nil then
+				X.LogBlastSkip(cursedHitter, "cursed")
+			end
+			if #hitters >= 1 then
+				-- Two hitters close together: their center; else the nearest one in range.
+				local landing = nil
+				if #hitters >= 2 then
+					local center = Fu.GetCenterOfUnits(hitters)
+					if GetUnitToLocationDistance(bot, center) <= castRange then
+						landing = center
+					end
+				end
+				if landing == nil then
+					local best = nil
+					for _, foe in ipairs(hitters) do
+						if
+							GetUnitToUnitDistance(bot, foe) <= castRange
+							and (best == nil or GetUnitToUnitDistance(bot, foe) < GetUnitToUnitDistance(bot, best))
+						then
+							best = foe
+						end
+					end
+					landing = best ~= nil and best:GetLocation() or nil
+				end
+				if landing ~= nil then
+					local caught = 0
+					for _, foe in ipairs(hitters) do
+						if GetUnitToLocationDistance(foe, landing) <= radius * 0.8 then
+							caught = caught + 1
+						end
+					end
+					local allies, enemies = X.BlastSideCounts(landing)
+					local ok = not X.BlastUnderEnemyTower(landing, allies, "save")
+					ok = ok
+						and BlastRules.Save({
+							techiesHp = hpRatio or Fu.GetHP(bot),
+							allyHp = Fu.GetHP(ally),
+							allyDisabled = Fu.IsDisabled(ally) or ally:IsRooted(),
+							hitters = #hitters,
+							caught = caught,
+							allyDist = GetUnitToLocationDistance(ally, landing),
+							allies = allies,
+							enemies = enemies,
+						})
+					if ok then
+						bot._blastNote = string.format(
+							" ally=%s enemiesIn=%d allies=%d enemies=%d",
+							(string.gsub(ally:GetUnitName(), "npc_dota_hero_", "")),
+							caught,
+							allies,
+							enemies
+						)
+						return landing
+					end
+				end
+			end
+		end
+	end
+	return nil
+end
+-- Blast Off onto two enemy heroes without a kill (BlastRules.Initiate2) when our heroes near them,
+-- Techies counted, are at least as many as theirs. Returns the landing or nil.
+function X.ConsiderBlastInitiate2(castRange, radius)
+	local aoe = bot:FindAoELocation(true, true, bot:GetLocation(), castRange, radius, 0, 0)
+	if aoe == nil or aoe.targetloc == nil or (aoe.count or 0) < 2 then
+		return nil
+	end
+	local landing = aoe.targetloc
+	local usable, cursed = X.SplitCursedHeroes(Fu.GetEnemiesNearLoc(landing, radius * 0.8))
+	local hittable = {}
+	for _, enemy in pairs(usable) do
+		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) and Fu.CanCastOnNonMagicImmune(enemy) then
+			hittable[#hittable + 1] = enemy
+		end
+	end
+	if #hittable < 2 then
+		if cursed ~= nil and (aoe.count or 0) >= 2 then
+			X.LogBlastSkip(cursed, "cursed")
+		end
+		return nil
+	end
+	if Fu.IsLocationInChrono(landing) then
+		return nil
+	end
+	-- Aim at the center of the heroes the blast can damage: the AoE center may sit on cursed ones.
+	local center = Fu.GetCenterOfUnits(hittable)
+	if GetUnitToLocationDistance(bot, center) <= castRange then
+		landing = center
+	end
+	local allies, enemies = X.BlastSideCounts(landing)
+	if X.BlastUnderEnemyTower(landing, allies, "initiate-2") then
+		return nil
+	end
+	local ok = BlastRules.Initiate2({
+		techiesHp = hpRatio or Fu.GetHP(bot),
+		enemiesIn = #hittable,
+		allies = allies,
+		enemies = enemies,
+	})
+	if not ok then
+		return nil
+	end
+	bot._blastNote = string.format(" ally=- enemiesIn=%d allies=%d enemies=%d", #hittable, allies, enemies)
+	return landing
 end
 function X.ConsiderBlastOff(ignoreMana)
 	local ready = ignoreMana and blastOffAbility:IsTrained() and blastOffAbility:GetCooldownTimeRemaining() <= 0
@@ -1380,25 +1731,42 @@ function X.ConsiderBlastOff(ignoreMana)
 			-- Stop a channel (TP, ult) even when outnumbered. Only a low Techies checks numbers,
 			-- since the landing costs him a share of his current HP.
 			if enemyHero:IsChanneling() then
-				local alliesNearEnemy = Fu.GetNearbyHeroes(enemyHero, 1200, true, BOT_MODE_NONE)
-				local enemiesNearEnemy = Fu.GetNearbyHeroes(enemyHero, 1200, false, BOT_MODE_NONE)
-				if
-					(hpRatio or 1) >= 0.3
-					or alliesNearEnemy ~= nil and enemiesNearEnemy ~= nil and #alliesNearEnemy >= #enemiesNearEnemy
-				then
-					return BOT_ACTION_DESIRE_HIGH, enemyHero:GetLocation(), "channel"
+				if X.IsCursedByWyvern(enemyHero) then
+					X.LogBlastSkip(enemyHero, "cursed")
+				else
+					local alliesNearEnemy = Fu.GetNearbyHeroes(enemyHero, 1200, true, BOT_MODE_NONE)
+					local enemiesNearEnemy = Fu.GetNearbyHeroes(enemyHero, 1200, false, BOT_MODE_NONE)
+					if
+						(hpRatio or 1) >= 0.3
+						or alliesNearEnemy ~= nil
+							and enemiesNearEnemy ~= nil
+							and #alliesNearEnemy >= #enemiesNearEnemy
+					then
+						return BOT_ACTION_DESIRE_HIGH, enemyHero:GetLocation(), "channel"
+					end
 				end
 			end
 		end
 	end
+	bot._blastNote = nil
+	-- The real cast range and radius (datafeed: 1000 and 400) for the two no-kill branches: no walk-in.
+	local exactRange = blastOffAbility:GetCastRange()
+	if exactRange == nil or exactRange < 100 then
+		exactRange = 1000
+	end
+	local blastRadius = (radius ~= nil and radius >= 100) and radius or 400
+	local saveAt = X.ConsiderBlastSave(exactRange, blastRadius)
+	if saveAt ~= nil then
+		return BOT_ACTION_DESIRE_HIGH, saveAt, "save"
+	end
 	if Fu.IsInTeamFight(bot, 1200) then
 		local aoeLocation = bot:FindAoELocation(true, true, bot:GetLocation(), castRange, radius, 0, 0)
-		local enemiesInRadius = Fu.GetEnemiesNearLoc(aoeLocation.targetloc, radius * 0.8)
-		if
-			enemiesInRadius ~= nil
-			and #enemiesInRadius >= 2
-			and not Fu.IsLocationInChrono(Fu.GetCenterOfUnits(enemiesInRadius))
-		then
+		local rawEnemies = Fu.GetEnemiesNearLoc(aoeLocation.targetloc, radius * 0.8)
+		local enemiesInRadius, cursedEnemy = X.SplitCursedHeroes(rawEnemies)
+		if rawEnemies ~= nil and #rawEnemies >= 2 and #enemiesInRadius < 2 and cursedEnemy ~= nil then
+			X.LogBlastSkip(cursedEnemy, "cursed")
+		end
+		if #enemiesInRadius >= 2 and not Fu.IsLocationInChrono(Fu.GetCenterOfUnits(enemiesInRadius)) then
 			local kills = false
 			for _, enemy in pairs(enemiesInRadius) do
 				if X.ComboKills(enemy) then
@@ -1412,13 +1780,19 @@ function X.ConsiderBlastOff(ignoreMana)
 			X.LogBlastSkip(enemiesInRadius[1], "fight-no-kill")
 		end
 	end
-	if
-		isEngaging
-		and Fu.IsValidHero(botTarget)
-		and Fu.IsInRange(bot, botTarget, castRange)
-		and not X.ComboKills(botTarget)
-	then
-		X.LogBlastSkip(botTarget, "no-kill")
+	-- Two heroes in the radius and our side not outnumbered: blast even without a kill.
+	if not isRetreating then
+		local initiateAt = X.ConsiderBlastInitiate2(exactRange, blastRadius)
+		if initiateAt ~= nil then
+			return BOT_ACTION_DESIRE_HIGH, initiateAt, "initiate-2"
+		end
+	end
+	if isEngaging and Fu.IsValidHero(botTarget) and Fu.IsInRange(bot, botTarget, castRange) then
+		if X.IsCursedByWyvern(botTarget) then
+			X.LogBlastSkip(botTarget, "cursed")
+		elseif not X.ComboKills(botTarget) then
+			X.LogBlastSkip(botTarget, "no-kill")
+		end
 	end
 	if isEngaging then
 		if
@@ -1426,6 +1800,7 @@ function X.ConsiderBlastOff(ignoreMana)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, castRange)
 			and not Fu.IsSuspiciousIllusion(botTarget)
+			and not X.IsCursedByWyvern(botTarget)
 			and not botTarget:HasModifier("modifier_faceless_void_chronosphere_freeze")
 			and not botTarget:HasModifier("modifier_necrolyte_reapers_scythe")
 			and X.ComboKills(botTarget)
@@ -1452,9 +1827,9 @@ function X.ConsiderBlastOff(ignoreMana)
 						end
 					end
 					if not targetUnderTower then
-						enemiesNearTarget = Fu.GetEnemiesNearLoc(botTarget:GetLocation(), radius)
-						if enemiesNearTarget ~= nil and #enemiesNearTarget >= 1 then
-							return BOT_ACTION_DESIRE_HIGH, Fu.GetCenterOfUnits(enemiesNearTarget), "initiate"
+						local nearby = X.SplitCursedHeroes(Fu.GetEnemiesNearLoc(botTarget:GetLocation(), radius))
+						if #nearby >= 1 then
+							return BOT_ACTION_DESIRE_HIGH, Fu.GetCenterOfUnits(nearby), "initiate"
 						else
 							return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation(), "initiate"
 						end
@@ -1464,8 +1839,8 @@ function X.ConsiderBlastOff(ignoreMana)
 		end
 	end
 	if isRetreating then
-		local enemiesInRange = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
-		for _, enemyHero in pairs(enemiesInRange) do
+		local chasers, cursedChaser = X.SplitCursedHeroes(Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE))
+		for _, enemyHero in pairs(chasers) do
 			if
 				Fu.IsValidHero(enemyHero)
 				and Fu.IsChasingTarget(enemyHero, bot)
@@ -1496,6 +1871,9 @@ function X.ConsiderBlastOff(ignoreMana)
 					end
 				end
 			end
+		end
+		if #chasers == 0 and cursedChaser ~= nil then
+			X.LogBlastSkip(cursedChaser, "cursed")
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE, 0
@@ -1565,11 +1943,16 @@ function X.MineSpotOk(spot, chosen)
 	end
 	return true
 end
+-- The first vertex faces Techies (MineRules.StartAngle) and the spots come back nearest-first, so
+-- spots[1] is the mine he can plant without walking past the center (it used to start at map
+-- north whatever side he stood on).
 function X.MineTriangle(center, radius)
 	local spots = {}
 	if center == nil then
 		return spots
 	end
+	local here = bot:GetLocation()
+	local start = MineRules.StartAngle(center.x, center.y, here.x, here.y)
 	-- Blocked spot (tree, building, cliff): try a slightly turned or shorter/longer spot first.
 	local turns = { 0, 20, -20 }
 	local radii = { radius, radius - 50, radius + 40 }
@@ -1577,7 +1960,7 @@ function X.MineTriangle(center, radius)
 		local placed = false
 		for _, ringRadius in ipairs(radii) do
 			for _, turn in ipairs(turns) do
-				local angle = math.rad(90 + 120 * i + turn)
+				local angle = math.rad(start + 120 * i + turn)
 				local spot = center + Vector(math.cos(angle) * ringRadius, math.sin(angle) * ringRadius, 0)
 				if X.MineSpotOk(spot, spots) then
 					spots[#spots + 1] = spot
@@ -1590,7 +1973,46 @@ function X.MineTriangle(center, radius)
 			end
 		end
 	end
-	return spots
+	return MineRules.SortNearest(spots, here.x, here.y)
+end
+-- The spot of a triangle to plant now (MineRules.PickTriangleSpot): the nearest one; with fewer
+-- charges than spots (or one charge) only when it is within cast range + 150. Returns the spot or nil; the spot is
+-- always spots[1] (MineRules.PickTriangleSpot returns index 1 or nil), so a caller may return spots[1]. Sets
+-- bot._mineFrom = from (the mine-order line's from=) when it picks one.
+function X.PickTriangleSpot(spots, from)
+	local range = proximityMinesAbility:GetCastRange()
+	if range == nil or range < 100 then
+		range = 450
+	end
+	local dists = {}
+	for i, spot in ipairs(spots) do
+		dists[i] = GetUnitToLocationDistance(bot, spot)
+	end
+	local index, why = MineRules.PickTriangleSpot({ dists = dists, charges = X.MineCharges(), range = range })
+	if index == nil then
+		X.LogMineSkip(from, why, dists[1] or 0)
+		return nil
+	end
+	bot._mineFrom = from
+	return spots[index]
+end
+-- [SHy-TECHIES] mine-skip: a mine spot too far for the charges left (every 5s at most).
+function X.LogMineSkip(from, why, dist)
+	if DotaTime() < (bot._mineSkipLogAt or -999) then
+		return
+	end
+	bot._mineSkipLogAt = DotaTime() + 5
+	pcall(
+		print,
+		string.format(
+			"[SHy-TECHIES] t=%.0f techies mine-skip from=%s why=%s dist=%d charges=%d",
+			DotaTime(),
+			from or "?",
+			why or "?",
+			math.floor(dist or 0),
+			X.MineCharges()
+		)
+	)
 end
 -- [SHy-TECHIES]: mine combos and triangles, at most once per 5s per kind.
 function X.LogTechies(kind, mines, center)
@@ -1619,25 +2041,83 @@ end
 -- Every mine order, with the exact spot and its distance from Techies. The engine rejects some
 -- with "Cast failed, but not sure why! (techies_land_mines, target loc ..., result: 24)"; matching
 -- those coordinates against these lines shows whether the distance is the problem.
-function X.OrderMine(loc, kind)
+-- from= is the branch that picked the spot, walk= how far he walks before the cast (dist - range).
+-- One order and one line per spot (MineRules.OrderStep): the same spot within 1 s is held while the
+-- order runs and re-sent silently when another order replaced it.
+function X.OrderMine(loc, kind, from)
+	-- from= defaults to the branch ConsiderProximityMines picked (bot._mineFrom); a post-blast mine is its own branch.
+	if from == nil and kind ~= "post-blast" then
+		from = bot._mineFrom
+	end
+	bot._mineFrom = nil
 	if loc == nil then
 		return
 	end
+	local now = DotaTime()
+	local prev = bot._mineOrder
+	local step = MineRules.OrderStep({
+		sameSpot = prev ~= nil
+			and (prev.loc.x - loc.x) ^ 2 + (prev.loc.y - loc.y) ^ 2 < MineRules.SAME_SPOT * MineRules.SAME_SPOT,
+		age = prev ~= nil and now - prev.at or nil,
+		underWay = bot:IsCastingAbility() or bot:GetCurrentActionType() == BOT_ACTION_TYPE_USE_ABILITY,
+	})
+	if step == "hold" then
+		-- Walking to the spot or in the cast: a new order would restart it.
+		return
+	end
+	if step == "resend" then
+		bot:Action_UseAbilityOnLocation(proximityMinesAbility, loc)
+		return
+	end
+	bot._mineOrder = { loc = loc, at = now }
+	local dist = GetUnitToLocationDistance(bot, loc)
+	local range = proximityMinesAbility:GetCastRange()
 	pcall(
 		print,
 		string.format(
-			"[SHy-TECHIES] t=%.0f mine-order kind=%s at=%.2f,%.2f dist=%d range=%d charges=%d",
+			"[SHy-TECHIES] t=%.0f mine-order kind=%s from=%s at=%.2f,%.2f dist=%d range=%d walk=%d charges=%d",
 			DotaTime(),
 			kind,
+			from or kind,
 			loc.x,
 			loc.y,
-			math.floor(GetUnitToLocationDistance(bot, loc)),
-			proximityMinesAbility:GetCastRange(),
+			math.floor(dist),
+			range,
+			math.max(0, math.floor(dist - range)),
 			X.MineCharges()
 		)
 	)
 	pcall(ChargeTracker.Issued, bot, proximityMinesAbility)
 	bot:Action_UseAbilityOnLocation(proximityMinesAbility, loc)
+end
+-- The engage branch's spot: within the mine's cast range + 200 (MineRules.EngageSpotOk).
+function X.EngageSpotOk(loc)
+	local range = proximityMinesAbility:GetCastRange()
+	if range == nil or range < 100 then
+		range = 450
+	end
+	local dist = GetUnitToLocationDistance(bot, loc)
+	if MineRules.EngageSpotOk(dist, range) then
+		return true
+	end
+	X.LogMineSkip("engage", "far", dist)
+	return false
+end
+-- Any mine with one charge left: within cast range + 150, or no order (MineRules.LastChargeOk).
+function X.MineReachOk(loc, from)
+	if loc == nil then
+		return false
+	end
+	local range = proximityMinesAbility:GetCastRange()
+	if range == nil or range < 100 then
+		range = 450
+	end
+	local dist = GetUnitToLocationDistance(bot, loc)
+	if MineRules.LastChargeOk(dist, X.MineCharges(), range) then
+		return true
+	end
+	X.LogMineSkip(from, "last-charge-far", dist)
+	return false
 end
 -- When Blast Off lands: its cast point plus the flight.
 local function BlastLandAt()
@@ -1738,7 +2218,12 @@ function X.ConsiderPostBlastSticky()
 	local range = stickyBombAbility:GetCastRange() + 100
 	local best, bestDist = nil, math.huge
 	for _, enemy in pairs(Fu.GetNearbyHeroes(bot, range, true, BOT_MODE_NONE) or {}) do
-		if Fu.IsValidHero(enemy) and Fu.CanCastOnNonMagicImmune(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+		if
+			Fu.IsValidHero(enemy)
+			and Fu.CanCastOnNonMagicImmune(enemy)
+			and not Fu.IsSuspiciousIllusion(enemy)
+			and not X.IsCursedByWyvern(enemy)
+		then
 			local dist = GetUnitToUnitDistance(bot, enemy)
 			if dist < bestDist then
 				best, bestDist = enemy, dist
@@ -1780,10 +2265,73 @@ function X.ConsiderPostBlastMines()
 	then
 		return nil
 	end
-	-- Around Techies himself: he has just landed among the stunned enemies, so no walking.
-	return X.MineTriangle(bot:GetLocation(), 210)[1]
+	-- Around Techies himself, so no walking, but only while an enemy hero within 500 of him is stunned or disabled
+	-- right now (maintainer 2026-12-12: "keep put mine triangle around himself if the enemy is successfully stunned.
+	-- that will make him cast fast without having to move to plant. if there is no enemy in mine blast, back off
+	-- using tazer"). Game: t=1350 blast at 6330,-2612, then three post-blast mines 209-210 around him where only
+	-- creeps stood (heroes ~500 away), and he retreated outnumbered at 1355. Mine radius 500, delay 1 (Valve data).
+	-- Otherwise: no mines, once per blast a mine-skip line, and X.RunPostBlastBackoff (Tazer on himself, 2s toward
+	-- the fountain).
+	local heroesNear, stunnedNear = 0, 0
+	for _, enemy in pairs(Fu.GetNearbyHeroes(bot, 500, true, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(enemy) and not enemy:IsIllusion() and not X.IsCursedByWyvern(enemy) then
+			heroesNear = heroesNear + 1
+			if Fu.IsDisabled(enemy) or enemy:IsStunned() then
+				stunnedNear = stunnedNear + 1
+			end
+		end
+	end
+	if BlastRules.PostBlastPlant({ stunnedNear = stunnedNear }) then
+		return X.MineTriangle(bot:GetLocation(), 210)[1]
+	end
+	if bot._backoffBlastAt ~= bot._blastAt then
+		bot._backoffBlastAt = bot._blastAt
+		bot._postBlastBackoffUntil = DotaTime() + 2
+		pcall(
+			print,
+			string.format(
+				"[SHy-TECHIES] t=%.0f techies mine-skip from=post-blast why=no-stunned-hero heroesNear=%d",
+				DotaTime(),
+				heroesNear
+			)
+		)
+	end
+	return nil
 end
-function X.ConsiderProximityMines()
+-- Backoff after a blast that stunned nobody near him: Reactive Tazer on himself (speed), then 2s toward our fountain
+-- instead of planting or attacking. Returns true while it holds the think.
+function X.RunPostBlastBackoff()
+	local now = DotaTime()
+	if now >= (bot._postBlastBackoffUntil or 0) then
+		return false
+	end
+	if bot._backoffTazerBlastAt ~= bot._backoffBlastAt then
+		bot._backoffTazerBlastAt = bot._backoffBlastAt
+		local tazer = X.TazerUsable() and reactiveTazerAbility:GetManaCost() <= bot:GetMana()
+		pcall(
+			print,
+			string.format("[SHy-TECHIES] t=%.0f techies post-blast-backoff tazer=%s", now, tazer and "yes" or "no")
+		)
+		if tazer then
+			X.NoteTazerOrder(bot, "post-blast-backoff")
+			if X.TazerIsUnitTarget() then
+				bot:Action_UseAbilityOnEntity(reactiveTazerAbility, bot)
+			else
+				bot:Action_UseAbility(reactiveTazerAbility)
+			end
+			bot._tazerCastAt = now
+			bot._backoffHoldUntil = now + 0.35
+			return true
+		end
+	end
+	if now < (bot._backoffHoldUntil or 0) then
+		return true
+	end
+	bot:Action_MoveToLocation(Fu.Site.GetXUnitsTowardsLocation(bot, Fu.GetTeamFountain(), 600))
+	return true
+end
+-- The spot ConsiderProximityMines checks; sets bot._mineFrom to the branch that picked it.
+function X.PickProximityMine()
 	if not proximityMinesAbility:IsFullyCastable() then
 		return BOT_ACTION_DESIRE_NONE, 0
 	end
@@ -1800,7 +2348,8 @@ function X.ConsiderProximityMines()
 		and not botTarget:HasModifier("modifier_necrolyte_reapers_scythe")
 	then
 		local spots = X.MineTriangle(botTarget:GetLocation(), 210)
-		if spots[1] ~= nil and GetUnitToLocationDistance(bot, spots[1]) <= castRange + 100 then
+		local spot = X.PickTriangleSpot(spots, "triangle")
+		if spot ~= nil and GetUnitToLocationDistance(bot, spot) <= castRange + 100 then
 			X.LogTechies("triangle", #spots, botTarget:GetLocation())
 			return BOT_ACTION_DESIRE_HIGH, spots[1]
 		end
@@ -1825,12 +2374,14 @@ function X.ConsiderProximityMines()
 				if enemiesNearTarget ~= nil and #enemiesNearTarget >= 1 then
 					local placeScore, placeLocation =
 						Techies.GetGoodPlaceForMiningNear(Fu.GetCenterOfUnits(enemiesNearTarget))
-					if placeScore > 0 then
+					if placeScore > 0 and X.EngageSpotOk(placeLocation) then
+						bot._mineFrom = "engage"
 						return BOT_ACTION_DESIRE_HIGH, placeLocation
 					end
 				else
 					local placeScore, placeLocation = Techies.GetGoodPlaceForMiningNear(botTarget:GetLocation())
-					if placeScore > 0 then
+					if placeScore > 0 and X.EngageSpotOk(placeLocation) then
+						bot._mineFrom = "engage"
 						return BOT_ACTION_DESIRE_HIGH, placeLocation
 					end
 				end
@@ -1856,6 +2407,7 @@ function X.ConsiderProximityMines()
 			if alliesNearEnemy ~= nil and enemiesNearEnemy ~= nil and #alliesNearEnemy >= #enemiesNearEnemy then
 				local mineSpot = enemyHero:GetExtrapolatedLocation(0.5)
 				if GetUnitToLocationDistance(bot, mineSpot) < castRange + 100 then
+					bot._mineFrom = "fight"
 					return BOT_ACTION_DESIRE_HIGH, mineSpot
 				end
 				mineSpot = Fu.Utils.GetOffsetLocationTowardsTargetLocation(
@@ -1864,6 +2416,7 @@ function X.ConsiderProximityMines()
 					castRange
 				)
 				if GetUnitToLocationDistance(bot, mineSpot) < castRange + 100 then
+					bot._mineFrom = "fight"
 					return BOT_ACTION_DESIRE_HIGH, mineSpot
 				end
 			end
@@ -1888,6 +2441,7 @@ function X.ConsiderProximityMines()
 					and Fu.CanKillTarget(enemyHero, mineDamage, DAMAGE_TYPE_MAGICAL)
 				then
 					local mineSpot = (bot:GetLocation() + enemyHero:GetLocation()) / 2
+					bot._mineFrom = "retreat"
 					if GetUnitToLocationDistance(bot, mineSpot) <= castRange then
 						return BOT_ACTION_DESIRE_HIGH, mineSpot
 					else
@@ -1916,9 +2470,11 @@ function X.ConsiderProximityMines()
 				-- Mines deal 30% to buildings. Ring the tower with the 350-spaced triangle
 				-- instead of one random spot that blocks the next mine.
 				local spots = X.MineTriangle(enemyTowers[1]:GetLocation(), 250)
-				if spots[1] ~= nil then
+				local spot = X.PickTriangleSpot(spots, "tower")
+				if spot ~= nil then
 					X.LogTechies("tower", #spots, enemyTowers[1]:GetLocation())
-					return BOT_ACTION_DESIRE_HIGH, spots[1]
+					bot._mineFrom = "tower"
+					return BOT_ACTION_DESIRE_HIGH, spot
 				end
 			end
 		end
@@ -1931,6 +2487,7 @@ function X.ConsiderProximityMines()
 			and isAttacking
 			and not Techies.IsOtherMinesClose(botTarget:GetLocation())
 		then
+			bot._mineFrom = "roshan"
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
 		end
 	end
@@ -1941,6 +2498,7 @@ function X.ConsiderProximityMines()
 			and isAttacking
 			and not Techies.IsOtherMinesClose(botTarget:GetLocation())
 		then
+			bot._mineFrom = "tormentor"
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
 		end
 	end
@@ -1948,17 +2506,30 @@ function X.ConsiderProximityMines()
 		local neutralCreeps = bot:GetNearbyNeutralCreeps(searchRadius)
 		if neutralCreeps ~= nil then
 			if #neutralCreeps > 1 then
+				bot._mineFrom = "farm"
 				return BOT_ACTION_DESIRE_HIGH, neutralCreeps[1]:GetLocation()
 			end
 		end
 		local laneCreeps = bot:GetNearbyLaneCreeps(searchRadius, true)
 		if laneCreeps ~= nil then
 			if #laneCreeps > 1 then
+				bot._mineFrom = "lane"
 				return BOT_ACTION_DESIRE_HIGH, laneCreeps[1]:GetLocation()
 			end
 		end
 	end
 	-- No idle mining at random map spots: it spent mana on mines nobody walked into.
+	return BOT_ACTION_DESIRE_NONE, 0
+end
+-- A Proximity Mine spot (X.PickProximityMine), only when MineReachOk passes (with one charge left: within cast
+-- range + 150). bot._mineFrom names the branch for X.OrderMine's from= and is cleared when there is no mine.
+function X.ConsiderProximityMines()
+	bot._mineFrom = nil
+	local desire, loc = X.PickProximityMine()
+	if desire > 0 and X.MineReachOk(loc, bot._mineFrom) then
+		return desire, loc
+	end
+	bot._mineFrom = nil
 	return BOT_ACTION_DESIRE_NONE, 0
 end
 function X.IsSuitableToPlaceMine()

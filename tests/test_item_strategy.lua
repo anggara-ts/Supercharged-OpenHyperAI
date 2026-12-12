@@ -77,6 +77,17 @@ T.test("team items: a hero whose pin forbids Mekansm passes it on", function()
 	T.eq(S.PlanOwners(members, {}).mek, 104, "Night Stalker pos 5: Mekansm to pos 4")
 end)
 
+-- #376 (maintainer, 2026-12-07): Techies buys Soul Ring and Arcane Boots first, so the team Urn goes to the next support.
+T.test("team items: Techies passes the Urn on", function()
+	local S = load("item_strategy")
+	local members = team()
+	members[4].name = "npc_dota_hero_techies"
+	T.eq(S.PlanOwners(members, {}).urn, 105, "Techies pos 4: the Urn to pos 5")
+	members[5].name = "npc_dota_hero_techies"
+	members[4].name = "npc_dota_hero_ally4"
+	T.eq(S.PlanOwners(members, {}).urn, 104, "Techies pos 5: the pos 4 bot keeps it")
+end)
+
 T.test("team items: the flexible slot's Pipe or Crimson Guard wins over the position", function()
 	local S = load("item_strategy")
 	local members = team()
