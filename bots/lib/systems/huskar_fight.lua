@@ -334,6 +334,9 @@ local function UpdateBreak(bot, now, enemies, unseen, health, measuredLoss, brok
 		if why ~= nil then
 			cast.commit = false
 			cast.commitEnd = why
+			-- The span his measured loss was taken over (HuskarRules.LossRate: up to HP_WINDOW).
+			local first = bot._huskarHp ~= nil and bot._huskarHp[1] or nil
+			local window = first ~= nil and math.max(0, now - first.t) or 0
 			Say(
 				string.format(
 					"[SHy-HUSKAR] t=%.0f huskar commit-end why=%s target=%s secs=%.1f hp=%d dpsMeas=%d toKill=%.1f toDie=%.1f dmgTaken=%d window=%.1f others=%d dist=%d",
@@ -346,7 +349,7 @@ local function UpdateBreak(bot, now, enemies, unseen, health, measuredLoss, brok
 					toKill or -1,
 					toDie or 99,
 					Int(measuredLoss or 0),
-					Rules.HP_WINDOW,
+					window,
 					others,
 					Int(dist or -1)
 				)
@@ -878,6 +881,7 @@ local function RetreatDesire(bot, desire)
 		toKill = read.toKill,
 		inRange = read.targetInRange,
 		outnumbered = read.outnumbered,
+		foes = read.foes,
 		laning = read.laning,
 		commit = read.why == "commit",
 	})
@@ -1282,6 +1286,9 @@ function HuskarFight.LifeBreakGate(bot, target, ability)
 			others = others,
 			toKill = toKill,
 			slow = slow,
+			late = now >= Rules.SOLO_TIME,
+			armlet = HoldsArmlet(bot),
+			laning = read.laning,
 		})
 		-- The cast itself is seen by its cooldown (NoteCosts): this yes becomes the cast then.
 		bot._huskarGate = {

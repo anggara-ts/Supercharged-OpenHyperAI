@@ -597,17 +597,25 @@ function HuskarRules.DamageRead(health, measured, laning)
 end
 
 -- Does he out-trade the fight he is in? s: { health, measured (nil: none), toKill (the hero he kills fastest in reach;
--- nil: none), inRange (that hero is inside his attack range), outnumbered (the read's two-hero deficit), laning,
--- commit (a Life Break's commit runs: CommitEnd already asked the same question this think) }.
--- Outnumbered never; with nobody to kill, or nobody inside his attack range, no. Else yes while toKill +
--- COMMIT_MARGIN is under the damage read's toDie. Returns ok, toDie.
+-- nil: none), inRange (that hero is inside his attack range), outnumbered (the read's two-hero deficit), foes (enemy
+-- heroes within NEAR_RADIUS, seen or just seen), laning, commit (a Life Break's commit runs: CommitEnd already asked
+-- the same question this think) }.
+-- Returns true (he out-trades: toKill + COMMIT_MARGIN is under the damage read's toDie), false (he does not, or he is
+-- outnumbered), or nil when the read has no answer: more than TRADE_MAX_FOES enemy heroes near (maintainer: "huskar
+-- can solo or 1v2"; games 128 / 129: the hard retreat with four or five in sight), nobody inside his attack range, or
+-- no measured loss yet (game 129 t=2122-2125 read dpsMeas=0 while he went from 2090 to 996 HP). RetreatDesire: in a
+-- trade only true defers, in a kill everything but false. Also toDie.
+HuskarRules.TRADE_MAX_FOES = 2
 function HuskarRules.OutTrades(s)
 	local toDie = HuskarRules.DamageRead(s.health, s.measured, s.laning)
 	if s.commit then
 		return true, toDie
 	end
-	if s.outnumbered or s.toKill == nil or not s.inRange then
+	if s.outnumbered then
 		return false, toDie
+	end
+	if (s.foes or 0) > HuskarRules.TRADE_MAX_FOES or s.toKill == nil or not s.inRange or (s.measured or 0) <= 0 then
+		return nil, toDie
 	end
 	return s.toKill + HuskarRules.COMMIT_MARGIN < toDie, toDie
 end
@@ -623,15 +631,23 @@ end
 
 -- Does a Life Break the gate let through start a group commit ("lb-group")? s: { why (the gate's), enemies (enemy
 -- heroes at the target, it included), others (enemy heroes near him not at the target), toKill (seconds to kill the
--- target after the jump's damage; nil: unknown), slow (LifeBreakSlow) }. Not after a solo cast (that commit is the
--- solo rule's) nor in a stand (a fight to the death already). Who hits him does not count (maintainer, 2026-12-13).
--- Returns ok, why ("yes", or what is missing: "gate", "alone", "slow").
+-- target after the jump's damage; nil: unknown), slow (LifeBreakSlow), late (DotaTime >= SOLO_TIME), armlet (he
+-- holds one), laning }. Not after a solo cast (that commit is the solo rule's) nor in a stand (a fight to the death
+-- already). Who hits him does not count (maintainer, 2026-12-13). Like the solo rule only from SOLO_TIME or with an
+-- Armlet ("mid/late game"), and never in the laning stage, where two heroes are an early leave (EARLY_LEAVE_HP).
+-- Returns ok, why ("yes", or what is missing: "gate", "alone", "lane", "early", "slow").
 function HuskarRules.GroupCommit(s)
 	if s.why ~= "above-floor" and s.why ~= "kill" then
 		return false, "gate"
 	end
 	if (s.enemies or 0) + (s.others or 0) < 2 then
 		return false, "alone"
+	end
+	if s.laning then
+		return false, "lane"
+	end
+	if not (s.late or s.armlet) then
+		return false, "early"
 	end
 	if s.toKill == nil or s.toKill >= (s.slow or 0) + HuskarRules.GROUP_KILL_SLACK then
 		return false, "slow"
