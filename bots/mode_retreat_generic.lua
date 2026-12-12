@@ -1800,8 +1800,9 @@ if SafeCall then
 	end
 end
 -- #410: Huskar stays or leaves on absolute HP (bots/lib/systems/huskar_rules.lua), outside the holds above: a leave
--- is 0.98, and in a stand / trade / kill the percentage rules (hard retreat under 60%, over-evasive, creep-low, the
--- fountain line, the HP formula, a held desire) give no retreat. [SHy-HUSKAR] fight-read, [SHy-RETREAT] rule-skip.
+-- is 0.98, and in a stand / trade / kill the percentage rules (over-evasive, creep-low, the fountain line, the HP
+-- formula, a held desire) give no retreat; the hard retreat is overruled only by a stand or a kill (game 128).
+-- [SHy-HUSKAR] fight-read, [SHy-RETREAT] rule-skip.
 GetDesire = require(GetScriptDirectory() .. "/lib/systems/huskar_fight").WrapRetreat(GetDesire)
 -- [SHy-PERF] timing (#52): bots/lib/systems/perf.lua
 do

@@ -61,23 +61,35 @@ T.test("huskar_rules: the lane reads of game 126 (t=414): trade against one, lea
 	read = two(470, true)
 	T.eq(read.verdict, "leave", "59.5% with two on him in the laning stage")
 	T.eq(read.why, "early-two", "why at 59.5%")
+	-- Game 128: the walk-out estimate alone is no reason to stop walking.
 	read = two(400, true)
-	T.eq(read.verdict, "stand", "400 HP is under the 423 the walk out costs")
+	T.eq(read.verdict, "leave", "400 HP is under the 423 the walk out costs: he walks anyway")
 	T.eq(read.why, "no-exit", "why at 400 HP")
 	-- The 60% line is a laning-stage trial: later only the absolute floor decides.
 	T.eq(two(1500, true, 3000).why, "early-two", "50% of 3000 in the laning stage")
 	T.eq(two(1500, false, 3000).verdict, "trade", "50% of 3000 after the laning stage")
-	-- One of the two is not on him: he is not counted.
-	read = R.FightRead({
-		health = 470,
-		maxHealth = 790,
-		regen = 5,
-		moveSpeed = 300,
-		laning = true,
-		enemies = { laner(75), laner(75, false) },
-	})
-	T.eq(read.verdict, "trade", "59.5% with one on him")
+	-- One of the two is not on him and not within 900: he is not counted.
+	local function oneOn(nearHeroes)
+		return R.FightRead({
+			health = 470,
+			maxHealth = 790,
+			regen = 5,
+			moveSpeed = 300,
+			laning = true,
+			enemies = { laner(75), laner(75, false) },
+			nearHeroes = nearHeroes,
+		})
+	end
+	read = oneOn(1)
+	T.eq(read.verdict, "trade", "59.5% with one hero near")
 	T.eq(read.onUs, 1, "onUs")
+	-- Game 128: the line asked for two heroes already hitting him and fired 3 times (at 50%, 24% and 54%). Two
+	-- heroes within 900 are enough, on him or not.
+	read = oneOn(2)
+	T.eq(read.verdict, "leave", "59.5% with one on him and a second within 900")
+	T.eq(read.why, "early-two", "why")
+	T.eq(read.nearHeroes, 2, "nearHeroes")
+	T.near(read.floor, 306.25, 1e-4, "the floor still counts only the one on him")
 end)
 
 T.test("huskar_rules: the laning-stage floor and his own tower", function()
@@ -98,26 +110,35 @@ T.test("huskar_rules: the laning-stage floor and his own tower", function()
 	T.eq(one(300, true).verdict, "trade", "300 HP, lane floor 250")
 	T.eq(one(240, true).verdict, "leave", "240 HP is under the lane floor")
 	T.eq(one(240, false).verdict, "trade", "no lane floor later: 240 > 112.5")
-	T.eq(one(60, true).verdict, "stand", "60 HP is under the 70 the walk costs")
+	T.eq(one(60, true).verdict, "leave", "60 HP is under the 70 the walk costs: still a leave")
+	T.eq(one(60, true).why, "no-exit", "why")
 end)
 
 T.test("huskar_rules: measured loss, a slow enemy, Break, a kill, a tower", function()
 	local R = rules()
 	-- Game 126 t=1283: 44% of about 1300 HP, losing 0.56 of his max HP in one second.
-	local read = R.FightRead({
-		health = 572,
-		maxHealth = 1300,
-		regen = 32,
-		moveSpeed = 300,
-		enemies = {
-			{ dps = 70, dist = 300, reach = 550, moveSpeed = 300, onUs = true },
-			{ dps = 70, dist = 300, reach = 550, moveSpeed = 300, onUs = true },
-		},
-		measuredLoss = 730,
-	})
-	T.eq(read.verdict, "stand", "t=1283: he cannot get out")
+	local function burst(targetInRange)
+		return R.FightRead({
+			health = 572,
+			maxHealth = 1300,
+			regen = 32,
+			moveSpeed = 300,
+			enemies = {
+				{ dps = 70, dist = 300, reach = 550, moveSpeed = 300, onUs = true },
+				{ dps = 70, dist = 300, reach = 550, moveSpeed = 300, onUs = true },
+			},
+			measuredLoss = 730,
+			targetInRange = targetInRange,
+		})
+	end
+	local read = burst(true)
+	T.eq(read.verdict, "stand", "t=1283: dead in 0.8 s with a hero in range, he fights")
+	T.eq(read.why, "last-will", "why")
 	T.near(read.net, 730, 1e-9, "the measured loss is the net damage")
 	T.near(read.runDmg, 730 * 400 / 120, 1e-6, "runDmg on the measured loss")
+	read = burst(false)
+	T.eq(read.verdict, "leave", "nobody in range: he keeps walking")
+	T.eq(read.why, "no-exit", "why")
 	-- 30% of 3000 against one slower melee hero: a percentage rule left, the floor does not.
 	read = R.FightRead({
 		health = 900,
@@ -135,8 +156,29 @@ T.test("huskar_rules: measured loss, a slow enemy, Break, a kill, a tower", func
 	-- A kill well before his death stays, even under the walk-out damage (slowed: 4 s of 100).
 	read = R.FightRead({ health = 300, maxHealth = 1300, moveSpeed = 100, enemies = { laner(100) }, toKill = 2 })
 	T.eq(read.verdict, "kill", "toKill 2 against toDie 3")
-	read = R.FightRead({ health = 300, maxHealth = 1300, moveSpeed = 100, enemies = { laner(100) }, toKill = 2.5 })
-	T.eq(read.verdict, "stand", "toKill 2.5 is over 0.75 x toDie 3")
+	local function slowed(toKill, targetInRange, rooted)
+		return R.FightRead({
+			health = 300,
+			maxHealth = 1300,
+			moveSpeed = 100,
+			enemies = { laner(100) },
+			toKill = toKill,
+			targetInRange = targetInRange,
+			rooted = rooted,
+		})
+	end
+	read = slowed(2.5, true)
+	T.eq(read.verdict, "stand", "toKill 2.5 is over 0.75 x toDie 3, but he takes that hero with him")
+	T.eq(read.why, "takes-one", "why")
+	read = slowed(2.5, false)
+	T.eq(read.verdict, "leave", "the same read with that hero out of range")
+	T.eq(read.why, "no-exit", "why")
+	read = slowed(5, true)
+	T.eq(read.verdict, "leave", "toKill 5 against toDie 3, 3 s left: no stand")
+	read = slowed(5, true, true)
+	T.eq(read.verdict, "stand", "rooted with a hero in range")
+	T.eq(read.why, "cornered", "why")
+	T.eq(slowed(5, false, true).verdict, "leave", "rooted with nobody in range: no stand")
 	-- Nobody on him.
 	T.eq(
 		R.FightRead({ health = 300, maxHealth = 1300, enemies = { laner(500, false) } }).verdict,
@@ -151,7 +193,7 @@ T.test("huskar_rules: measured loss, a slow enemy, Break, a kill, a tower", func
 	T.near(read.floor, 300, 1e-9, "floor: 1.5 x the 200 the walk out costs")
 end)
 
-T.test("huskar_rules: a leave is kept until he is healthy, alone or 8 s in; a stand for 2 s", function()
+T.test("huskar_rules: a leave is kept until he is healthy, alone or 8 s in; a stand only under the walk-out", function()
 	local R = rules()
 	local function leaveState()
 		local state = {}
@@ -179,67 +221,83 @@ T.test("huskar_rules: a leave is kept until he is healthy, alone or 8 s in; a st
 	local function standState()
 		local standing = {}
 		T.eq(
-			R.Settle(standing, 20, { verdict = "stand", why = "no-exit", floor = 900, health = 200 }, 2),
+			R.Settle(standing, 20, { verdict = "stand", why = "takes-one", floor = 900, health = 200 }, 2),
 			"stand",
 			"stand"
 		)
 		return standing
 	end
-	local leave = { verdict = "leave", why = "floor", floor = 300, health = 280 }
-	verdict, why = R.Settle(standState(), 21, leave, 2)
+	-- Kept against a read that still has him under the walk-out damage (the target one step out of range).
+	local noExit = { verdict = "leave", why = "no-exit", floor = 900, health = 200 }
+	verdict, why = R.Settle(standState(), 21, noExit, 2)
 	T.eq(verdict, "stand", "a stand is not turned around 1 s later")
 	T.eq(why, "held", "kept")
-	T.eq(R.Settle(standState(), 22.5, leave, 2), "leave", "2.5 s later the leave read counts")
+	verdict, why = R.Settle(standState(), 22.5, noExit, 2)
+	T.eq(verdict, "leave", "2.5 s later the leave read counts")
+	T.eq(why, "no-exit", "its why")
+	-- Any read that lets him walk out ends it at once (game 128 t=1718: a held stand at 59% HP with runDmg 249
+	-- turned a hard retreat off, dead at 1720).
+	local leave = { verdict = "leave", why = "floor", floor = 300, health = 280 }
+	state = standState()
+	T.eq(R.Settle(state, 21, leave, 2), "leave", "a leave on the floor ends the stand")
+	T.eq(state.standAt, nil, "the stand is over")
+	T.eq(state.leave.start, 21, "the leave began")
+	state = standState()
+	verdict, why = R.Settle(state, 21, { verdict = "trade", why = "above-floor", floor = 373, health = 1161 }, 4)
+	T.eq(verdict, "trade", "t=1718: a trade read ends the stand")
+	T.eq(why, "above-floor", "not held")
+	T.eq(R.RetreatDesire(verdict, 201, 0.98), 0.98, "t=1718: and the hard retreat keeps its say")
 	T.eq(R.Settle(standState(), 21, { verdict = "clear", why = "nobody", health = 200 }, 0), "clear", "nobody left")
 	T.eq(R.Settle(standState(), 21, { verdict = "kill", why = "wins", health = 200 }, 1), "kill", "a kill read")
 	state = standState()
 	T.eq(R.Settle(state, 21, { verdict = "generic", why = "break", health = 200 }, 1), "generic", "Break")
 	T.eq(state.standAt, nil, "Break ends the stand")
-	-- The last will starts a stand from outside the read.
-	state = {}
-	R.Stand(state, 30, "last-will")
-	verdict, why = R.Settle(state, 30.5, leave, 2)
-	T.eq(verdict, "stand", "the last will's stand")
-	T.eq(why, "last-will", "its why")
-	T.eq(R.Settle(state, 33, leave, 2), "leave", "3 s later the read decides again")
-	T.eq(state.standWhy, nil, "the why is gone with the stand")
+	T.eq(R.Stand, nil, "no stand is started from outside the read (the last will)")
 end)
 
 T.test("huskar_rules: which retreat rules the read overrules", function()
 	local R = rules()
-	local desire, rule = R.RetreatDesire("leave", 533, 0.3, 0.5)
+	local desire, rule = R.RetreatDesire("leave", 533, 0.3)
 	T.eq(desire, R.LEAVE_DESIRE, "a leave is 0.98")
 	T.eq(rule, nil, "no rule skipped")
-	T.eq(R.RetreatDesire("leave", 383, 1.1, 0.5), 1.1, "a higher desire stays")
+	T.eq(R.RetreatDesire("leave", 383, 1.1), 1.1, "a higher desire stays")
 	for tag, name in pairs({
 		[144] = "over-evasive",
 		[201] = "hard-retreat",
 		[202] = "hard-retreat",
 		[340] = "creep-low",
 	}) do
-		desire, rule = R.RetreatDesire("stand", tag, 0.98, 0.3)
+		desire, rule = R.RetreatDesire("stand", tag, 0.98)
 		T.eq(desire, 0, "stand: tag " .. tag)
 		T.eq(rule, name, "stand: rule of tag " .. tag)
 	end
-	T.eq(R.RetreatDesire("stand", 201, 0.98, 0.9), 0, "stand: the healthy hard retreat too")
-	T.eq(R.RetreatDesire("stand", 383, 1.1, 0.3), 1.1, "stand: the enemy-base run rule is no HP rule")
-	T.eq(R.RetreatDesire("stand", 145, 1.25, 0.3), 1.25, "stand: the tower escape is no HP rule")
-	desire, rule = R.RetreatDesire("stand", 142, 0.96, 0.3)
+	T.eq(R.RetreatDesire("stand", 383, 1.1), 1.1, "stand: the enemy-base run rule is no HP rule")
+	T.eq(R.RetreatDesire("stand", 145, 1.25), 1.25, "stand: the tower escape is no HP rule")
+	desire, rule = R.RetreatDesire("stand", 142, 0.96)
 	T.eq(desire, 0, "stand: a desire lifted over 'none'")
 	T.eq(rule, "hold", "its name")
-	T.eq(R.RetreatDesire("trade", 201, 0.98, 0.45), 0, "trade: the under-60% hard retreat")
-	T.eq(R.RetreatDesire("trade", 201, 0.98, 0.7), 0.98, "trade: the healthy hard retreat stays")
-	desire, rule = R.RetreatDesire("trade", 350, 0.75, 0.3)
+	-- Game 128: a trade turned the hard retreat off 3 times (t=948 at 57% HP, tag 202, dead at 953). In a trade it
+	-- keeps its say at any HP; only a stand or a kill (every hero near counted) overrules it.
+	desire, rule = R.RetreatDesire("trade", 202, 0.98)
+	T.eq(desire, 0.98, "t=948: trade, the hard retreat stays")
+	T.eq(rule, nil, "nothing skipped")
+	T.eq(R.RetreatDesire("trade", 201, 0.98), 0.98, "trade: the healthy-outnumbered arm too")
+	desire, rule = R.RetreatDesire("kill", 202, 0.98)
+	T.eq(desire, 0, "kill: the hard retreat gives no retreat")
+	T.eq(rule, "hard-retreat", "its name")
+	desire, rule = R.RetreatDesire("trade", 350, 0.75)
 	T.eq(desire, 0, "trade: the fountain line")
 	T.eq(rule, "fountain-low", "its name")
-	T.eq(R.RetreatDesire("kill", 533, 0.6, 0.3), 0, "kill: the HP formula")
-	desire, rule = R.RetreatDesire("trade", 369, 0.75, 0.45)
+	T.eq(R.RetreatDesire("kill", 533, 0.6), 0, "kill: the HP formula")
+	T.eq(R.RetreatDesire("trade", 533, 0.6), 0, "trade: the HP formula")
+	T.eq(R.RetreatDesire("trade", 144, 1.25), 0, "trade: over-evasive")
+	desire, rule = R.RetreatDesire("trade", 369, 0.75)
 	T.eq(desire, 0, "trade: the creep-aggro run (the creeps are in the read)")
 	T.eq(rule, "creep-aggro", "its name")
-	T.eq(R.RetreatDesire("trade", 184, 0.9, 0.45), 0.9, "trade: the summons rule is no HP rule")
-	T.eq(R.RetreatDesire("clear", 201, 0.98, 0.3), 0.98, "clear: no opinion")
-	T.eq(R.RetreatDesire("generic", 144, 1.25, 0.3), 1.25, "Break: the shared rules")
-	T.eq(R.RetreatDesire("stand", 201, 0, 0.3), 0, "no desire, nothing skipped")
+	T.eq(R.RetreatDesire("trade", 184, 0.9), 0.9, "trade: the summons rule is no HP rule")
+	T.eq(R.RetreatDesire("clear", 201, 0.98), 0.98, "clear: no opinion")
+	T.eq(R.RetreatDesire("generic", 144, 1.25), 1.25, "Break: the shared rules")
+	T.eq(R.RetreatDesire("stand", 201, 0), 0, "no desire, nothing skipped")
 end)
 
 T.test("huskar_rules: HP-cost gates (Inner Fire, Life Break)", function()
@@ -284,6 +342,46 @@ T.test("huskar_rules: HP-cost gates (Inner Fire, Life Break)", function()
 	ok, why = R.EntryGate({ verdict = "leave", health = 3000, cost = 96, entryDps = 10, toKill = 5 })
 	T.eq(ok, false, "leaving: no jump back in")
 	T.eq(why, "leaving", "why")
+	-- Game 128 t=2798: a jump from 2200 HP on Techies with five enemy heroes there and three of ours. The gate read
+	-- entryDps=24 (only the hero on him, shared by three) and cast; he was dead at 2800.
+	ok, why = R.EntryGate({ verdict = "clear", health = 2200, cost = 968, entryDps = 24, enemies = 5, ours = 3 })
+	T.eq(ok, false, "t=2798: five against three is no jump")
+	T.eq(why, "outnumbered", "why")
+	ok, why = R.EntryGate({ health = 2200, cost = 968, entryDps = 24, enemies = 5, ours = 3, toKill = 2 })
+	T.eq(ok, false, "outnumbered: not for a fast kill either")
+	T.eq(why, "outnumbered", "why")
+	T.eq(R.EntryGate({ health = 2200, cost = 968, entryDps = 24, enemies = 4, ours = 3 }), true, "four against three")
+	-- Four heroes there at the 215 a second of the one that was on him, his regen 160: floor 1.5 x 2.5 x 700.
+	local entryDps
+	ok, why, floor, hpAfter, entryDps =
+		R.EntryGate({ health = 2200, cost = 968, entryDps = 860, regen = 160, enemies = 4, ours = 3, toKill = 3.7 })
+	T.eq(ok, false, "four heroes' damage in full: 1232 after the cost is under the floor")
+	T.eq(why, "floor", "why")
+	T.near(floor, 2625, 1e-9, "floor")
+	T.near(entryDps, 860, 1e-9, "not shared with our heroes")
+	-- Game 128 t=800: Life Break on Sniper under his tier-1 tower from 864 HP. The gate read entryDps=74 (floor 235)
+	-- and cast; a second later 181 a second was on him (two heroes' 107, the tower's 74: shot=61 every=0.82), dead
+	-- at 807.
+	ok, why, floor =
+		R.EntryGate({ verdict = "trade", health = 864, cost = 277, entryDps = 74, regen = 10, enemies = 2, ours = 2 })
+	T.eq(ok, true, "t=800 as the game read it: a cast")
+	T.near(floor, 240, 1e-9, "its floor")
+	ok, why, floor, hpAfter, entryDps = R.EntryGate({
+		verdict = "trade",
+		health = 864,
+		cost = 277,
+		entryDps = 107,
+		towerDps = 74,
+		regen = 10,
+		enemies = 2,
+		ours = 2,
+		toKill = 7.1,
+	})
+	T.eq(ok, false, "t=800 with both heroes and the tower: no jump")
+	T.eq(why, "floor", "why")
+	T.near(entryDps, 181, 1e-9, "the tower is in the entry damage")
+	T.near(floor, 641.25, 1e-9, "floor: 1.5 x 2.5 s of 171")
+	T.near(hpAfter, 587, 1e-9, "HP after the cost")
 	T.eq(R.EntryGate({ health = 700, cost = 224, entryDps = 0, laning = true }), true, "lane, nobody there: 476 > 250")
 	T.eq(R.EntryGate({ health = 350, cost = 112, entryDps = 0, laning = true }), false, "lane: 238 is under 250")
 	T.eq(
@@ -334,9 +432,11 @@ T.test("huskar_rules: enemy lane creeps on him count (live game df7ed7d t=301-30
 	T.near(both.floor, 1.5 * (36 * 319 / 121 + 108), 1e-6, "floor")
 	T.eq(read(327, true).verdict, "trade", "t=305: 43% is still above the floor")
 	T.eq(read(300, true).verdict, "leave", "300 HP is under it: the leave he never got")
-	-- t=306: 43% to 25% in a second (the log's rate=123). The walk out costs more than he has left: he stands.
+	-- t=306: 43% to 25% in a second (the log's rate=123). The walk out costs more than he has left; with no hero in
+	-- his attack range he walks anyway (game 128: that estimate alone made 251 stands of under a second).
 	local dying = read(190, true, 123)
-	T.eq(dying.verdict, "stand", "t=306: no way out, he fights")
+	T.eq(dying.verdict, "leave", "t=306: no hero in range, he walks")
+	T.eq(dying.why, "no-exit", "why")
 	T.near(dying.runDmg, 123 * 319 / 121, 1e-6, "runDmg on the measured loss")
 	-- Creeps alone under the floor: a leave, not "clear".
 	T.eq(read(200, false).verdict, "leave", "creeps alone, under the lane floor")
@@ -366,7 +466,8 @@ T.test("huskar_rules: his own HP costs are not enemy damage", function()
 			measuredLoss = measuredLoss,
 		})
 	end
-	T.eq(after(430).verdict, "stand", "the bug: his own Life Break read as a burst he cannot walk out of")
+	T.eq(after(430).verdict, "leave", "the bug: his own Life Break read as a burst he has to run from")
+	T.eq(after(430).why, "no-exit", "why")
 	T.eq(after(14).verdict, "trade", "after Life Break he stays in the fight he jumped into")
 	-- A cost before the first sample is not taken out; old costs are dropped.
 	T.near(R.LossRate(samples, 1.0, 870, { { t = -1, hp = 400 } }), 430, 1e-9, "a cost before the samples")
@@ -442,7 +543,202 @@ T.test("huskar_rules: the measured HP loss", function()
 	T.eq(R.LossRate(nil, 1, 500), nil, "no samples")
 end)
 
-T.test("huskar_fight: the wrap around the retreat desire (stand, leave, healthy hard retreat, other heroes)", function()
+T.test("huskar_rules: game 128, a burst read is a leave and a stand needs a hero in range", function()
+	local R = rules()
+	-- Enemy heroes on him with `total` damage a second between them, all inside their reach.
+	local function onHim(count, total, enemySpeed)
+		local list = {}
+		for i = 1, count do
+			list[i] = { dps = total / count, dist = 250, reach = 600, moveSpeed = enemySpeed or 300, onUs = true }
+		end
+		return list
+	end
+	-- t=3101: 69% HP (2020 of 2927), three heroes' estimate 1097 a second, measured 646, toKill 4.7. The old read:
+	-- `stand why=no-exit` (hp 2020 against runDmg 3292), the hard retreat skipped, no attack for 2.4 s, dead at 3103.
+	local read = R.FightRead({
+		health = 2020,
+		maxHealth = 2927,
+		regen = 36,
+		moveSpeed = 314,
+		enemies = onHim(3, 1097),
+		measuredLoss = 646,
+		toKill = 4.7,
+		heroHit = true,
+		nearHeroes = 4,
+		nearDps = 1097,
+		targetInRange = true,
+	})
+	T.ok(read.health <= read.runDmg, "t=3101: under the walk-out estimate at 69% HP (runDmg " .. read.runDmg .. ")")
+	T.eq(read.verdict, "leave", "t=3101: a leave, not a stand")
+	T.eq(read.why, "no-exit", "why")
+	T.eq(R.RetreatDesire(read.verdict, 202, 0.98), 0.98, "t=3101: the retreat runs at 0.98")
+	T.eq(R.HitsBack(read.verdict, 0, 0), false, "t=3101: no attack order of his own while he leaves")
+	-- t=3103: 565 HP left, losing 739 a second: under a second to live with a hero in range. That is the last will.
+	local function last(targetInRange)
+		return R.FightRead({
+			health = 565,
+			maxHealth = 2927,
+			regen = 36,
+			moveSpeed = 100,
+			enemies = onHim(3, 1215),
+			measuredLoss = 739,
+			toKill = 3,
+			heroHit = true,
+			targetInRange = targetInRange,
+		})
+	end
+	T.eq(last(true).verdict, "stand", "t=3103: 0.76 s to live with a hero in range")
+	T.eq(last(true).why, "last-will", "why")
+	T.eq(last(false).verdict, "leave", "t=3103: nobody in range, he keeps running")
+	-- t=1509: a trade at 68% a second before; now 37% (707 of 1911), slowed to 150, five heroes' 838 a second on
+	-- him, measured 330, toKill 3.7. Old read: stand. 2.1 s to live by the measured loss: no stand yet.
+	read = R.FightRead({
+		health = 707,
+		maxHealth = 1911,
+		regen = 47,
+		moveSpeed = 150,
+		enemies = onHim(5, 838),
+		measuredLoss = 330,
+		toKill = 3.7,
+		heroHit = true,
+		nearHeroes = 5,
+		nearDps = 838,
+		targetInRange = true,
+	})
+	T.near(read.runSecs, R.RUN_CAP, 1e-9, "t=1509: slowed, the 4 s cap")
+	T.eq(read.verdict, "leave", "t=1509: a leave")
+	T.eq(read.why, "no-exit", "why")
+	-- t=173 (lane): 182 HP of 910, slowed to 116, two heroes' 83 a second, measured 68, toKill 11.
+	local function lane173(health, measuredLoss, estimate)
+		return R.FightRead({
+			health = health,
+			maxHealth = 910,
+			regen = 10,
+			moveSpeed = 116,
+			laning = true,
+			enemies = onHim(2, estimate),
+			measuredLoss = measuredLoss,
+			toKill = 11,
+			heroHit = true,
+			nearHeroes = 2,
+			nearDps = estimate,
+			targetInRange = true,
+		})
+	end
+	read = lane173(182, 68, 83)
+	T.near(read.runDmg, 292, 1e-9, "t=173: runDmg (the log's 288)")
+	T.eq(read.verdict, "leave", "t=173: 2.7 s to live, no stand")
+	T.eq(read.why, "no-exit", "why")
+	-- t=175: 46 HP, losing 88 a second: half a second to live.
+	read = lane173(46, 88, 111)
+	T.eq(read.verdict, "stand", "t=175: the last half second is a stand")
+	T.eq(read.why, "last-will", "why")
+	-- t=173-174: the verdict went stand / leave / clear five times a second, because a think that saw no attacker
+	-- read "clear". A hero that hit him in the last 2 s keeps the read and the leave.
+	local state = {}
+	T.eq(R.Settle(state, 173.0, lane173(182, 68, 83), 2), "leave", "t=173.0: the leave")
+	local function unseen(health, heroHit)
+		return R.FightRead({
+			health = health,
+			maxHealth = 910,
+			regen = 10,
+			moveSpeed = 116,
+			laning = true,
+			enemies = {},
+			heroHit = heroHit,
+		})
+	end
+	T.eq(unseen(400, false).verdict, "clear", "nobody seen and no hero hit him: clear")
+	read = unseen(400, true)
+	T.eq(read.verdict, "trade", "nobody seen, but a hero hit him in the last 2 s: not clear")
+	local verdict, why = R.Settle(state, 173.2, read, 1)
+	T.eq(verdict, "leave", "t=173.2: the leave is kept")
+	T.eq(why, "held", "held")
+	T.eq(unseen(145, true).verdict, "leave", "t=174: 145 HP under the lane floor is a leave of its own")
+	T.eq(R.Settle({}, 173.2, read, 1), "trade", "without a leave before it: a trade")
+end)
+
+T.test("huskar_rules: game 128, kill counts every hero within 900, idle time is clipped to the episode", function()
+	local R = rules()
+	-- t=2799: full HP (2695), one hero's 215 a second on him from outside its reach, regen 160: toDie=49.1 against
+	-- toKill=9.5 read `kill why=wins` with five enemy heroes near, and the hard retreat was skipped at 45% HP.
+	local function jumpedIn(nearHeroes, nearDps)
+		return R.FightRead({
+			health = 2695,
+			maxHealth = 2695,
+			regen = 160,
+			moveSpeed = 300,
+			enemies = { { dps = 215, dist = 900, reach = 150, moveSpeed = 300, onUs = true } },
+			toKill = 9.5,
+			heroHit = true,
+			nearHeroes = nearHeroes,
+			nearDps = nearDps,
+			targetInRange = true,
+		})
+	end
+	local read = jumpedIn(nil, nil)
+	T.eq(read.verdict, "kill", "t=2799 as the game read it: only the hero on him")
+	T.near(read.toDie, 49, 1e-9, "toDie=49")
+	T.near(read.floor, 322.5, 1e-9, "the log's floor=322")
+	-- Five heroes at that hero's 215 a second each.
+	read = jumpedIn(5, 1075)
+	T.near(read.toDieAll, 2695 / 915, 1e-9, "toDieAll counts the five")
+	T.near(read.toDie, 49, 1e-9, "toDie still counts the one on him")
+	T.eq(read.verdict, "trade", "t=2799: no kill verdict against five")
+	T.near(read.floor, 322.5, 1e-9, "the floor does not count heroes that are not on him")
+	T.eq(R.RetreatDesire(read.verdict, 202, 0.98), 0.98, "t=2799: the hard retreat is kept")
+	-- t=950: 624 HP, toKill 4.6 against toDie 21.2 from the one on him (35 a second) read "kill"; three heroes'
+	-- 511 a second were on him a second later.
+	local function chased(nearDps)
+		return R.FightRead({
+			health = 624,
+			maxHealth = 1486,
+			regen = 6,
+			moveSpeed = 300,
+			enemies = { { dps = 35, dist = 500, reach = 600, moveSpeed = 300, onUs = true } },
+			toKill = 4.6,
+			heroHit = true,
+			nearHeroes = 3,
+			nearDps = nearDps,
+		})
+	end
+	T.eq(chased(nil).verdict, "kill", "t=950 as the game read it")
+	T.eq(chased(511).verdict, "trade", "t=950 with the three counted: no kill verdict")
+	-- A real kill stays a kill: one hero near, his target dies in 2 s.
+	read = R.FightRead({
+		health = 900,
+		maxHealth = 1500,
+		moveSpeed = 300,
+		enemies = { laner(150) },
+		toKill = 2,
+		nearHeroes = 1,
+		nearDps = 150,
+	})
+	T.eq(read.verdict, "kill", "one against one, toKill 2 against toDie 6")
+	-- The wider count is not in the floor: at full HP with three heroes within 900 and one on him he does not
+	-- leave, in the laning stage or after it.
+	for _, laning in ipairs({ true, false }) do
+		read = R.FightRead({
+			health = 2000,
+			maxHealth = 2000,
+			regen = 20,
+			moveSpeed = 300,
+			laning = laning,
+			enemies = { laner(150), laner(150, false), laner(150, false) },
+			toKill = 8,
+			nearHeroes = 3,
+			nearDps = 450,
+		})
+		T.eq(read.verdict, "trade", "full HP, three heroes near, laning=" .. tostring(laning))
+	end
+	-- t=259: a 2.4 s stand reported idleMax=89.9 (his last attack was long before the stand).
+	T.near(R.IdleIn(89.9, 261.4, 259), 2.4, 1e-9, "t=259: no longer than the stand itself")
+	T.near(R.IdleIn(0.4, 261.4, 259), 0.4, 1e-9, "a shorter idle time is kept")
+	T.eq(R.IdleIn(nil, 5, 3), 0, "no idle time")
+	T.eq(R.IdleIn(3, 2, 5), 0, "never negative")
+end)
+
+T.test("huskar_fight: the wrap around the retreat desire (leave, stand, trade, other heroes)", function()
 	local bot = Stub.reset({ hero = "npc_dota_hero_huskar", time = 700 })
 	local Fight = require(GetScriptDirectory() .. "/lib/systems/huskar_fight")
 	local enemy = Stub.teams[GetOpposingTeam()][1]
@@ -458,40 +754,70 @@ T.test("huskar_fight: the wrap around the retreat desire (stand, leave, healthy 
 	enemy.GetEstimatedDamageToTarget = function()
 		return estimate
 	end
+	-- His own 3 s estimate on the enemy (1000 HP): 30 is 100 s to kill it.
+	local own = 30
 	bot.GetEstimatedDamageToTarget = function()
-		return 30
+		return own
 	end
 	local inner = 0.98
 	local wrapped = Fight.WrapRetreat(function()
 		return inner
 	end)
+	-- Game 128: 300 HP against runDmg 1200 was a stand that turned the hard retreat off. It is a leave.
 	bot._hp = 300
 	bot._retreatLineNow = 201
-	T.eq(wrapped(), 0, "stand: the hard retreat gives no retreat")
+	T.eq(wrapped(), 0.98, "under the walk-out estimate: the hard retreat stays")
 	T.eq(bot._huskarReadErr, nil, "the read ran without an error")
-	T.eq(bot._huskarRead.verdict, "stand", "verdict at 300 HP against 300 a second")
+	T.eq(bot._huskarRead.verdict, "leave", "verdict at 300 HP against 300 a second")
+	T.eq(bot._huskarRead.why, "no-exit", "why")
+	T.eq(bot._huskarRead.targetInRange, true, "the enemy stands in his attack range")
+	T.eq(bot._huskarRead.nearHeroes, 1, "one enemy hero within 900")
+	T.eq(Fight.Stays(bot), false, "Stays")
+	-- He kills the hero in range before he dies (1100 a second on 1000 HP against 1 s to live): a stand.
+	Stub.time = 700.5
+	own = 3300
+	T.eq(wrapped(), 0, "stand: the hard retreat gives no retreat")
+	T.eq(bot._huskarRead.verdict, "stand", "verdict")
+	T.eq(bot._huskarRead.why, "takes-one", "why")
 	bot._retreatLineNow = 383
 	inner = 1.1
 	T.eq(wrapped(), 1.1, "stand: the enemy-base run rule stays")
-	-- 100 a second: runDmg 400, floor 600. 500 HP is a leave once the stand's 2 s are over.
-	Stub.time = 703
+	-- The next read is the leave again: the stand is kept for its 2 s.
+	Stub.time = 701
+	own = 30
+	bot._retreatLineNow = 201
+	inner = 0.98
+	T.eq(wrapped(), 0, "the stand is kept against the same leave read")
+	T.eq(bot._huskarRead.verdict, "stand", "verdict")
+	T.eq(bot._huskarRead.why, "held", "held")
+	-- 100 a second: runDmg 400, floor 600. 500 HP is a leave on the floor, which ends the stand at once.
+	Stub.time = 702
 	estimate = 300
 	bot._hp = 500
 	bot._retreatLineNow = 533
 	inner = 0.3
 	T.eq(wrapped(), 0.98, "leave: lifted to 0.98")
 	T.eq(bot._huskarRead.verdict, "leave", "verdict at 500 HP against 100 a second")
-	-- Full HP 9 s after the leave began: a trade. The healthy hard retreat stays, over-evasive does not.
+	T.eq(bot._huskarRead.why, "floor", "why")
+	-- Full HP 9 s after the leave began: a trade. The hard retreat stays, over-evasive does not.
 	Stub.time = 712
 	bot._hp = 1000
 	bot._retreatLineNow = 201
 	inner = 0.98
-	T.eq(wrapped(), 0.98, "trade at full HP: the healthy hard retreat stays")
+	T.eq(wrapped(), 0.98, "trade at full HP: the hard retreat stays")
 	T.eq(bot._huskarRead.verdict, "trade", "verdict at 1000 HP")
 	bot._retreatLineNow = 144
 	inner = 1.25
 	T.eq(wrapped(), 0, "trade: over-evasive gives no retreat")
 	T.eq(Fight.Stays(bot), true, "Stays")
+	-- Game 128 t=948: a trade at 57% HP (50 a second on him: floor 300) and the under-60% hard retreat, tag 202.
+	Stub.time = 713
+	estimate = 150
+	bot._hp = 570
+	bot._retreatLineNow = 202
+	inner = 0.98
+	T.eq(wrapped(), 0.98, "t=948: a trade at 57% keeps the hard retreat")
+	T.eq(bot._huskarRead.verdict, "trade", "verdict at 570 HP")
 	T.eq(bot._huskarReadErr, nil, "no read error at the end")
 	-- Another hero passes through.
 	local lich = Stub.reset({ hero = "npc_dota_hero_lich", time = 700 })
@@ -529,7 +855,7 @@ T.test("math_helper: a hero without a mana pool never lacks mana (#410)", functi
 	T.eq(Fu.GetMP(ally), 1, "any unit without a pool, not Huskar by name")
 end)
 
-T.test("huskar_fight: he hits the creeps back, the last will is a stand", function()
+T.test("huskar_fight: he hits the creeps back, the last will reports the read's stand", function()
 	local bot = Stub.reset({ hero = "npc_dota_hero_huskar", time = 300 })
 	local Fight = require(GetScriptDirectory() .. "/lib/systems/huskar_fight")
 	bot._hp = 600
@@ -589,19 +915,51 @@ T.test("huskar_fight: he hits the creeps back, the last will is a stand", functi
 	ordered = nil
 	T.eq(Fight.HitBack(bot), false, "with a creep of ours near: no order of his own")
 	T.eq(ordered, nil, "no order")
-	-- The last will: a stand, also with a wave of ours.
+	-- The last will does not start a stand (game 128 t=891, 1441, 2799: it fired at 44-49% HP in a trade or a
+	-- kill read, on raw HP samples that hold his Life Break cost, and the stand it forced turned retreats off).
 	Stub.time = 302
-	T.eq(Fight.LastWill(bot, { ttd = 0.9 }), true, "the last will starts a stand")
-	T.eq(bot._huskarRead.verdict, "stand", "this frame's read is a stand")
-	T.ok(printed("[SHy-CORNERED] t=302 huskar last-will-stand ttd=0.90"), "the last-will-stand line")
-	T.eq(Fight.HitBack(bot), true, "he hits back in the stand")
-	T.eq(ordered, creep, "the creep that hits him")
-	Stub.time = 303
-	T.eq(Fight.Read(bot).verdict, "stand", "kept the next second")
-	T.eq(Fight.Read(bot).why, "last-will", "its why")
+	T.eq(Fight.LastWill(bot, { ttd = 1.02 }), true, "the last will is still his own line")
+	T.eq(bot._huskarRead.verdict, "trade", "the read is not changed")
+	T.ok(printed("[SHy-CORNERED] t=302 huskar last-will-skip why=trade ttd=1.02"), "the last-will-skip line")
+	T.eq(Fight.HitBack(bot), false, "no stand: no order of his own with a wave of ours")
+	T.eq(ordered, nil, "no order")
+	-- A stand comes from the read: a hero in his attack range that dies before he does (2000 a second on its
+	-- 1000 HP against 600 HP under 1000 a second).
 	Stub.time = 306
-	T.eq(Fight.Read(bot).verdict, "trade", "over after the hold")
-	T.ok(printed("huskar fight-read-result verdict=stand"), "the stand's result line")
+	local enemy = Stub.teams[GetOpposingTeam()][1]
+	local far = enemy._loc
+	enemy._loc = bot._loc
+	enemy.GetAttackTarget = function()
+		return bot
+	end
+	enemy.GetEstimatedDamageToTarget = function()
+		return 3000
+	end
+	bot.GetEstimatedDamageToTarget = function()
+		return 6000
+	end
+	-- His last attack was 56 s ago.
+	bot.GetLastAttackTime = function()
+		return 340
+	end
+	T.eq(Fight.LastWill(bot, { ttd = 0.4 }), true, "the last will in a stand")
+	T.eq(bot._huskarRead.verdict, "stand", "the read's stand")
+	T.eq(bot._huskarRead.why, "takes-one", "its why")
+	T.ok(printed("[SHy-CORNERED] t=306 huskar last-will-stand why=takes-one ttd=0.40"), "the last-will-stand line")
+	T.eq(Fight.HitBack(bot), true, "he hits back in the stand")
+	T.eq(ordered, enemy, "the hero he kills, not the creep")
+	T.ok(printed("huskar hit-back verdict=stand"), "the stand's hit-back line")
+	Stub.time = 307.5
+	T.eq(Fight.Read(bot).verdict, "stand", "still a stand")
+	-- The hero is gone: the stand is over at once, and its result line has the idle time inside the stand (game
+	-- 128 t=259: idleMax=89.9 for a 2.4 s stand).
+	Stub.time = 308
+	enemy._loc = far
+	T.eq(Fight.Read(bot).verdict, "trade", "over when nobody is in range")
+	T.ok(
+		printed("huskar fight-read-result verdict=stand secs=2.0 hpStart=600 hpEnd=600 died=no kills=0 idleMax=1.5"),
+		"the stand's result line, idleMax clipped to the stand"
+	)
 	T.eq(bot._huskarReadErr, nil, "no read error at the end")
 	-- Under Break his passive is off: no stand, and a line of its own (the shared rules run him).
 	Stub.time = 310
@@ -610,7 +968,7 @@ T.test("huskar_fight: he hits the creeps back, the last will is a stand", functi
 	end
 	T.eq(Fight.LastWill(bot, { ttd = 0.9 }), true, "under Break the last will is still his own line")
 	T.eq(bot._huskarRead.verdict, "generic", "no stand under Break")
-	T.ok(printed("huskar last-will-skip why=break"), "the last-will-skip line")
+	T.ok(printed("t=310 huskar last-will-skip why=break"), "the last-will-skip line")
 	T.eq(Fight.HitBack(bot), false, "no hit-back order under Break")
 	T.eq(bot._huskarHookErr, nil, "no hook error")
 	-- A broken hook prints once and gives its fallback.
@@ -625,4 +983,51 @@ T.test("huskar_fight: he hits the creeps back, the last will is a stand", functi
 	Fight = require(GetScriptDirectory() .. "/lib/systems/huskar_fight")
 	T.eq(Fight.LastWill(lich, { ttd = 0.9 }), false, "another hero: no stand")
 	T.eq(Fight.HitBack(lich), false, "another hero: no hit-back")
+end)
+
+T.test("huskar_fight: the Life Break gate counts every hero at the target (game 128 t=2798)", function()
+	local bot = Stub.reset({ hero = "npc_dota_hero_huskar", time = 2798 })
+	local Fight = require(GetScriptDirectory() .. "/lib/systems/huskar_fight")
+	local function printed(text)
+		for _, line in ipairs(Stub.printed) do
+			if string.find(line, text, 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+	local enemies = Stub.teams[GetOpposingTeam()]
+	local far = enemies[1]._loc
+	local estimate = 0
+	for _, enemy in ipairs(enemies) do
+		enemy._loc = bot._loc
+		enemy.GetEstimatedDamageToTarget = function()
+			return estimate
+		end
+	end
+	-- Two of ours are elsewhere: he and two allies against five.
+	local allies = Stub.teams[GetTeam()]
+	allies[4]._loc = far
+	allies[5]._loc = far
+	local lifeBreak = Stub.newAbility("huskar_life_break", bot, true)
+	T.eq(Fight.LifeBreakGate(bot, enemies[1], lifeBreak), false, "five enemy heroes at the target, three of ours")
+	T.eq(bot._huskarHookErr, nil, "no hook error")
+	T.eq(bot._huskarReadErr, nil, "no read error")
+	T.ok(printed("huskar life-break skip why=outnumbered"), "the skip line")
+	T.ok(printed("verdict=clear ours=3 enemies=5 tower=0"), "its counts: nobody was on him yet")
+	-- Three against three, each enemy hero worth 100 a second: 300 in full is a floor of 1125, and 680 HP after
+	-- the cost is under it (shared by three as before, the floor was 375 and he jumped).
+	Stub.time = 2802
+	enemies[4]._loc = far
+	enemies[5]._loc = far
+	estimate = 300
+	T.eq(Fight.LifeBreakGate(bot, enemies[1], lifeBreak), false, "three heroes' damage in full")
+	T.ok(printed("huskar life-break skip why=floor"), "the skip line")
+	T.ok(printed("hpAfter=680 floor=1125 entryDps=300"), "the full entry damage")
+	-- Nothing to fear from them: the jump goes.
+	Stub.time = 2806
+	estimate = 0
+	T.eq(Fight.LifeBreakGate(bot, enemies[1], lifeBreak), true, "three against three with no damage waiting")
+	T.ok(printed("huskar life-break cast why=above-floor"), "the cast line")
+	T.eq(bot._huskarHookErr, nil, "no hook error at the end")
 end)

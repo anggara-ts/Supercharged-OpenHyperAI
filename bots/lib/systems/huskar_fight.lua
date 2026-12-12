@@ -8,16 +8,19 @@
 --   "make mana always full but we must gate low HP rule"  -> Fu.GetMP reads 1 for a hero without a mana pool; the
 --    low-HP gate is on Life Break, Inner Fire and the hit-back spear (LifeBreakGate / InnerFireGate / HitBack)
 --   "make huskar's last will is to fight to death instead of running"  -> verdict=stand: no HP retreat
---    (`[SHy-RETREAT] huskar rule-skip`), he hits the hero he kills fastest in reach (HuskarFight.HitBack); the last
---    will (bots/lib/systems/last_will.lua) starts a stand for him (`[SHy-CORNERED] huskar last-will-stand`)
+--    (`[SHy-RETREAT] huskar rule-skip`), he hits the hero he kills fastest in reach (HuskarFight.HitBack). Since
+--    game 128 a stand needs a hero inside his attack range and a reason (HuskarRules.FightRead); the last will
+--    (bots/lib/systems/last_will.lua) only reports the read (`[SHy-CORNERED] huskar last-will-stand | -skip`)
 --   live game (build df7ed7d, about 5:00): "huskar and TA don't fight creep wave back when being chased and hit by
 --    them. only running from them but sometimes stopped moving and stand still being hit"  -> the enemy lane creeps
 --    on him are in the read (creeps=), and in a trade with no creep of ours near he hits back (`hit-back`)
 --
 -- Log lines:
 --   [SHy-HUSKAR] t= huskar fight-read verdict=kill|stand|leave|trade|generic why= hp= hpr= floor= runDmg= runSecs=
---                dps= dpsMeas= regen= toDie= toKill= on= enemies= creeps= allyCreeps= idle= ms= lane= mode=
---                on a change, at most once a second (a trade at most every 5 s); idle= seconds since his last attack
+--                dps= dpsMeas= regen= toDie= toKill= on= enemies= creeps= allyCreeps= idle= ms= lane= mode= near=
+--                toDieAll= inRange=
+--                on a change, at most once a second (a trade at most every 5 s); idle= seconds since his last attack;
+--                near= / toDieAll= every enemy hero within 900, on him or not; inRange= a hero inside attack range
 --   [SHy-HUSKAR] t= huskar fight-read-result verdict=leave|stand secs= hpStart= hpEnd= died= kills= idleMax=
 --                when a leave or a stand ends: did the leave get him out, did the stand get a kill, and the longest
 --                time without an attack of his (a stand that stands still is the bug)
@@ -27,7 +30,9 @@
 --                idle= mode=      his own attack order, on a new target and at most every 3 s
 --   [SHy-HUSKAR] t= huskar life-break cast|skip why= target= hp= hpAfter= floor= entryDps= toKill= verdict=
 --   [SHy-HUSKAR] t= huskar inner-fire cast|skip why= hp= cost= floor= verdict=
---   [SHy-CORNERED] t= huskar last-will-stand ttd= hp= verdict= target=       instead of `last-will-none why=no-list`
+--   [SHy-HUSKAR] t= huskar life-break ... enemies= tower=      (game 128) the heroes near the target, a tower on it
+--   [SHy-CORNERED] t= huskar last-will-stand | last-will-skip why=<verdict>|break ttd= hp= lastSecs= target=
+--                instead of `last-will-none why=no-list`: the read alone decides whether it is a stand (game 128)
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/huskar_rules")
 
@@ -204,8 +209,9 @@ local function TrackEpisode(bot, now, read)
 		bot._huskarEpisode = episode
 	elseif episode ~= nil and now - episode.start >= 1 and read.canHit and (read.idle or 0) < 99 then
 		-- From the second second on (the first may still be the walk the stand replaced), and only while he has
-		-- somebody in reach and may attack: a stand with nobody to hit is left to the shared rules.
-		episode.idleMax = math.max(episode.idleMax or 0, read.idle or 0)
+		-- somebody in reach and may attack: a stand with nobody to hit is left to the shared rules. Never longer
+		-- than the episode itself (HuskarRules.IdleIn).
+		episode.idleMax = math.max(episode.idleMax or 0, Rules.IdleIn(read.idle, now, episode.start))
 	end
 end
 
@@ -229,7 +235,7 @@ local function LogRead(bot, now, read)
 	bot._huskarTradeLogAt = now + 5
 	Say(
 		string.format(
-			"[SHy-HUSKAR] t=%.0f huskar fight-read verdict=%s why=%s hp=%d hpr=%.2f floor=%d runDmg=%d runSecs=%.1f dps=%d dpsMeas=%d regen=%.0f toDie=%.1f toKill=%.1f on=%d enemies=%d creeps=%d allyCreeps=%d idle=%.1f ms=%d lane=%s mode=%d",
+			"[SHy-HUSKAR] t=%.0f huskar fight-read verdict=%s why=%s hp=%d hpr=%.2f floor=%d runDmg=%d runSecs=%.1f dps=%d dpsMeas=%d regen=%.0f toDie=%.1f toKill=%.1f on=%d enemies=%d creeps=%d allyCreeps=%d idle=%.1f ms=%d lane=%s mode=%d near=%d toDieAll=%.1f inRange=%s",
 			now,
 			read.verdict,
 			tostring(read.why),
@@ -250,9 +256,21 @@ local function LogRead(bot, now, read)
 			read.idle or 0,
 			Int(read.moveSpeed),
 			tostring(read.laning),
-			Int(bot:GetActiveMode() or -1)
+			Int(bot:GetActiveMode() or -1),
+			read.nearHeroes or 0,
+			read.toDieAll or 99,
+			tostring(read.targetInRange == true)
 		)
 	)
+end
+
+-- What one enemy hero can do to him per second: the engine's 3 s estimate, or its plain attacks when that is more
+-- (game 128 t=2798: five heroes near a Life Break target read as 24 damage a second in all; the estimate of a hero
+-- that is not fighting him yet is close to nothing).
+local function PotentialDps(bot, enemy, estimate)
+	local attack = bot:GetActualIncomingDamage(enemy:GetAttackDamage() or 0, DAMAGE_TYPE_PHYSICAL)
+		/ math.max(0.1, enemy:GetSecondsPerAttack() or 1.7)
+	return math.max(estimate or 0, attack or 0)
 end
 
 local function Compute(bot, frame)
@@ -273,29 +291,47 @@ local function Compute(bot, frame)
 	local heroHit = bot:WasRecentlyDamagedByAnyHero(2.0)
 	local towerHit = bot:WasRecentlyDamagedByTower(2.0)
 	local creepHit = bot:WasRecentlyDamagedByCreep(2.0)
-	local attackReach = (bot:GetAttackRange() or 400) + Rules.REACH_BUFFER
+	local attackRange = bot:GetAttackRange() or 400
+	local attackReach = attackRange + Rules.REACH_BUFFER
 	local enemies, near = {}, 0
+	local nearHeroes, nearDps = 0, 0
+	-- The hero he kills fastest: one inside his attack range first (a stand needs it), else one within his reach.
 	local target, targetKill = nil, nil
+	local rangeTarget, rangeKill = nil, nil
 	for _, enemy in pairs(bot:GetNearbyHeroes(READ_RADIUS, true, BOT_MODE_NONE) or {}) do
 		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
 			near = near + 1
 			local dist = GetUnitToUnitDistance(bot, enemy)
 			local onUs = enemy:GetAttackTarget() == bot or heroHit and bot:WasRecentlyDamagedByHero(enemy, 2.0) == true
+			local estimate = EstimateDps(enemy, bot)
+			local potential = PotentialDps(bot, enemy, estimate)
 			enemies[#enemies + 1] = {
 				unit = enemy,
 				dist = dist,
 				reach = enemy:GetAttackRange() or 150,
 				moveSpeed = enemy:GetCurrentMovementSpeed() or 300,
 				onUs = onUs,
-				dps = EstimateDps(enemy, bot),
+				dps = estimate,
+				potential = potential,
 			}
+			if dist <= Rules.NEAR_RADIUS then
+				nearHeroes = nearHeroes + 1
+				nearDps = nearDps + potential
+			end
 			if dist <= attackReach and not enemy:IsAttackImmune() and not enemy:IsInvulnerable() then
 				local kill = enemy:GetHealth() / math.max(1, EstimateDps(bot, enemy))
 				if targetKill == nil or kill < targetKill then
 					target, targetKill = enemy, kill
 				end
+				if dist <= attackRange + Rules.STAND_SLACK and (rangeKill == nil or kill < rangeKill) then
+					rangeTarget, rangeKill = enemy, kill
+				end
 			end
 		end
+	end
+	local targetInRange = rangeTarget ~= nil
+	if targetInRange then
+		target = rangeTarget
 	end
 	-- Enemy lane creeps whose attack target he is (also one that chases and has not hit yet), and the weakest of them
 	-- in his reach: the creep he hits back.
@@ -364,7 +400,13 @@ local function Compute(bot, frame)
 		creeps = creeps,
 		safetySecs = safetySecs,
 		toKill = toKill,
+		heroHit = heroHit,
+		nearHeroes = nearHeroes,
+		nearDps = nearDps,
+		targetInRange = targetInRange,
+		rooted = bot:IsRooted(),
 	})
+	read.targetInRange = targetInRange
 	read.frame = frame
 	read.maxHealth = maxHealth
 	read.regen = regen
@@ -385,7 +427,9 @@ local function Compute(bot, frame)
 		bot._huskarState = state
 	end
 	read.raw = read.verdict
-	read.verdict, read.why = Rules.Settle(state, now, read, near)
+	-- A hero that hit him in the last 2 s counts as near, seen or not: a think without a visible attacker must not
+	-- drop a leave.
+	read.verdict, read.why = Rules.Settle(state, now, read, math.max(near, heroHit and 1 or 0))
 	LogRead(bot, now, read)
 	TrackEpisode(bot, now, read)
 	return read
@@ -468,7 +512,7 @@ local function RetreatDesire(bot, desire)
 		end
 		return desire
 	end
-	local out, rule = Rules.RetreatDesire(read.verdict, tag, desire, read.hpRatio)
+	local out, rule = Rules.RetreatDesire(read.verdict, tag, desire)
 	if rule ~= nil and now >= (bot._huskarSkipLogAt or -999) then
 		bot._huskarSkipLogAt = now + 3
 		Say(
@@ -487,8 +531,9 @@ local function RetreatDesire(bot, desire)
 end
 
 -- Wraps the retreat mode's GetDesire (mode_retreat_generic.lua), outside its holds: a leave is LEAVE_DESIRE, and in
--- a stand / trade / kill the percentage rules (hard retreat under 60%, over-evasive, creep-low, creep-aggro, the
--- fountain line, the HP formula, a held or lifted desire) give no retreat. Every other hero passes through.
+-- a stand / trade / kill the percentage rules (over-evasive, creep-low, creep-aggro, the fountain line, the HP
+-- formula, a held or lifted desire) give no retreat. The hard retreat is overruled only by a stand or a kill; in a
+-- trade it keeps its say (game 128). Every other hero passes through.
 function HuskarFight.WrapRetreat(getDesire)
 	if getDesire == nil then
 		return getDesire
@@ -519,6 +564,9 @@ end
 -- step and the wait spot would walk him off again). Burning Spear goes on the target when his HP pays for it
 -- (HuskarRules.CostGate, the floor: this replaces a fixed HP share and a "no creep of ours" rule for that state).
 -- Returns true while he has a target: the caller gives no other order this frame.
+-- Open (game 128 t=3100-3103): the order is given from his ability think, and the active mode's own Think can
+-- still take the frame (retreat is Valve's Think, which no script can wrap; defend mid gave its own orders): three
+-- hit-back orders, no attack for 2.4 s. The `hit-back ... idle= mode=` line shows it.
 function HuskarFight.HitBack(bot)
 	local read = HuskarFight.Read(bot)
 	if read == nil or not Rules.HitsBack(read.verdict, read.creeps, read.allyCreeps) then
@@ -592,56 +640,44 @@ function HuskarFight.HitBack(bot)
 	return true
 end
 
--- The last will of a hero with no last-will spell (bots/lib/systems/last_will.lua, `why=no-list`): Huskar is about
--- to die, so he dies fighting (maintainer, 2026-12-12). Starts a stand, kept HuskarRules.STAND_HOLD seconds; not
--- under Break (`last-will-skip why=break`: the shared rules run him). will: the last will's state ({ ttd, hp, ... }).
--- Returns true for Huskar (the line is printed here), false for every other hero.
+-- The last will of a hero with no last-will spell (bots/lib/systems/last_will.lua, `why=no-list`). His last will
+-- is a stand (maintainer, 2026-12-12), but the read alone decides whether this is one: the last will's own "about to
+-- die" comes from raw HP samples that hold his Life Break cost, and in game 128 it started stands at 44-49% HP right
+-- after a jump (t=891, 1441, 2799) and replaced a leave (t=1354). So this only prints what the read says:
+-- `last-will-stand` when the verdict is a stand, `last-will-skip why=<verdict>|break` otherwise. will: the last
+-- will's state ({ ttd, hp, ... }), printed only. Returns true for Huskar, false for every other hero.
 function HuskarFight.LastWill(bot, will)
 	local read = HuskarFight.Read(bot)
 	if read == nil then
 		return false
 	end
 	local now = DotaTime()
-	if read.verdict == "generic" or read.why == "error" then
-		if now >= (bot._huskarWillLogAt or -999) then
-			bot._huskarWillLogAt = now + 3
-			Say(
-				string.format(
-					"[SHy-CORNERED] t=%.0f huskar last-will-skip why=%s ttd=%.2f hp=%.2f",
-					now,
-					read.verdict == "generic" and "break" or "read-error",
-					will ~= nil and will.ttd or -1,
-					read.hpRatio or 0
-				)
-			)
-		end
+	if now < (bot._huskarWillLogAt or -999) then
 		return true
 	end
-	local state = bot._huskarState
-	if state == nil then
-		state = {}
-		bot._huskarState = state
+	bot._huskarWillLogAt = now + 3
+	local stands = read.verdict == "stand"
+	local why = read.verdict
+	if read.verdict == "generic" then
+		why = "break"
+	elseif read.why == "error" then
+		why = "read-error"
 	end
-	Rules.Stand(state, now, "last-will")
-	local was = read.verdict
-	if was ~= "kill" then
-		read.verdict, read.why = "stand", "last-will"
-		TrackEpisode(bot, now, read)
-	end
-	if now >= (bot._huskarWillLogAt or -999) then
-		bot._huskarWillLogAt = now + 3
-		Say(
-			string.format(
-				"[SHy-CORNERED] t=%.0f huskar last-will-stand ttd=%.2f hp=%.2f verdict=%s target=%s creeps=%d",
-				now,
-				will ~= nil and will.ttd or -1,
-				read.hpRatio or 0,
-				was,
-				Short(read.target or read.creepTarget),
-				read.creeps or 0
-			)
+	local lastSecs = (read.measured or 0) > 0 and (read.health or 0) / read.measured or 99
+	Say(
+		string.format(
+			"[SHy-CORNERED] t=%.0f huskar %s why=%s ttd=%.2f hp=%.2f lastSecs=%.1f runDmg=%d target=%s inRange=%s",
+			now,
+			stands and "last-will-stand" or "last-will-skip",
+			stands and tostring(read.why) or why,
+			will ~= nil and will.ttd or -1,
+			read.hpRatio or 0,
+			lastSecs,
+			Int(read.runDmg),
+			Short(read.target),
+			tostring(read.targetInRange == true)
 		)
-	end
+	)
 	return true
 end
 
@@ -737,14 +773,20 @@ function HuskarFight.LifeBreakGate(bot, target, ability)
 	-- Life Break deals its share of the target's current HP as magical damage (datafeed: damage 2).
 	local upfront = target:GetActualIncomingDamage(target:GetHealth() * damageShare, DAMAGE_TYPE_MAGICAL)
 	local toKill = HuskarFight.KillSeconds(bot, target, upfront)
-	local potential, onUs = 0, 0
+	-- Every visible enemy hero near the target counts in full, on him or not (game 128 t=2798: only the heroes
+	-- already on him did, and the sum was shared with our heroes: entryDps=24 for a jump into five).
+	local potential, onUs, enemiesThere = 0, 0, 0
 	for _, enemy in ipairs(read.enemies or {}) do
 		if Fu.IsValidHero(enemy.unit) then
 			if enemy.onUs then
 				onUs = onUs + enemy.dps
 			end
-			if enemy.unit == target or GetUnitToUnitDistance(enemy.unit, target) <= Rules.ENTRY_RADIUS then
-				potential = potential + enemy.dps
+			local toTarget = enemy.unit == target and 0 or GetUnitToUnitDistance(enemy.unit, target)
+			if toTarget <= Rules.ENTRY_RADIUS then
+				potential = potential + (enemy.potential or enemy.dps)
+			end
+			if toTarget <= Rules.ENTRY_COUNT_RADIUS then
+				enemiesThere = enemiesThere + 1
 			end
 		end
 	end
@@ -754,19 +796,33 @@ function HuskarFight.LifeBreakGate(bot, target, ability)
 			ally ~= bot
 			and Fu.IsValidHero(ally)
 			and not ally:IsIllusion()
-			and GetUnitToUnitDistance(ally, target) <= Rules.ENTRY_RADIUS + 200
+			and GetUnitToUnitDistance(ally, target) <= Rules.ENTRY_ALLY_RADIUS
 		then
 			ours = ours + 1
 		end
 	end
-	local entryDps = math.max(onUs, potential / ours)
-	local ok, why, floor, hpAfter = Rules.EntryGate({
+	-- An enemy tower that covers the target shoots him after the jump (game 128 t=807).
+	local towerDps = 0
+	for _, tower in pairs(bot:GetNearbyTowers(READ_RADIUS, true) or {}) do
+		if
+			Fu.IsValidBuilding(tower)
+			and GetUnitToUnitDistance(tower, target) <= (tower:GetAttackRange() or 700) + 100
+		then
+			towerDps = towerDps
+				+ bot:GetActualIncomingDamage(tower:GetAttackDamage() or 0, DAMAGE_TYPE_PHYSICAL)
+					/ math.max(0.1, tower:GetSecondsPerAttack() or 1)
+		end
+	end
+	local ok, why, floor, hpAfter, entryDps = Rules.EntryGate({
 		verdict = read.verdict,
 		health = read.health,
 		cost = cost,
 		regen = read.regen,
 		laning = read.laning,
-		entryDps = entryDps,
+		entryDps = math.max(onUs, potential),
+		towerDps = towerDps,
+		enemies = enemiesThere,
+		ours = ours,
 		toKill = toKill,
 	})
 	local now = DotaTime()
@@ -775,7 +831,7 @@ function HuskarFight.LifeBreakGate(bot, target, ability)
 		bot[logAt] = now + (ok and 1 or 3)
 		Say(
 			string.format(
-				"[SHy-HUSKAR] t=%.0f huskar life-break %s why=%s target=%s hp=%d hpAfter=%d floor=%d entryDps=%d toKill=%.1f verdict=%s ours=%d",
+				"[SHy-HUSKAR] t=%.0f huskar life-break %s why=%s target=%s hp=%d hpAfter=%d floor=%d entryDps=%d toKill=%.1f verdict=%s ours=%d enemies=%d tower=%d",
 				now,
 				ok and "cast" or "skip",
 				why,
@@ -786,7 +842,9 @@ function HuskarFight.LifeBreakGate(bot, target, ability)
 				Int(entryDps),
 				toKill,
 				read.verdict,
-				ours
+				ours,
+				enemiesThere,
+				Int(towerDps)
 			)
 		)
 	end
