@@ -53,6 +53,8 @@ Rules.KIND = {
 	-- Area disables: stun, root, taunt, sleep, fear or silence on every enemy in an area or a line.
 	abyssal_underlord_pit_of_malice = "area_disable",
 	axe_berserkers_call = "area_disable",
+	-- #406 (client 7029 npc_dota_hero_bex.txt): the glob roots every enemy within impact_radius 275 (root_duration).
+	bex_cosmic_horrors = "area_disable",
 	bloodseeker_blood_bath = "area_disable",
 	centaur_hoof_stomp = "area_disable",
 	dark_willow_bramble_maze = "area_disable",
@@ -132,6 +134,8 @@ Rules.KIND = {
 	-- Big: damage ultimates and big nukes (datafeed: ultimate, damage 475-1450 at max level; the ministuns 300-380).
 	antimage_mana_void = "big",
 	axe_culling_blade = "big",
+	-- #406: The Howling Mass, an ultimate (barrier 600-1800, 100-180 damage per second around him).
+	bex_howling_mass = "big",
 	earthshaker_echo_slam = "big",
 	lich_chain_frost = "big",
 	lina_laguna_blade = "big",
@@ -142,6 +146,11 @@ Rules.KIND = {
 	skywrath_mage_mystic_flare = "big",
 	zuus_lightning_bolt = "big",
 	zuus_thundergods_wrath = "big",
+	-- Weak: spells Rubick holds but never casts (bots/lib/hero/rubick_hero/bex.lua says why), so any steal replaces them.
+	bex_engorge = "weak",
+	bex_shriek = "weak",
+	bex_shriek_stop = "weak",
+	bex_tendril = "weak",
 }
 
 -- Is this a stolen-spell slot with nothing in it?

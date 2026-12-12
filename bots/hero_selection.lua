@@ -55,6 +55,8 @@ local weakHeroes = {
 	"npc_dota_hero_dark_willow",
 	"npc_dota_hero_hoodwink",
 	"npc_dota_hero_wisp",
+	-- #406: new in client 7029; the hero file is not proven in a game yet.
+	"npc_dota_hero_bex",
 }
 if CustomLoader and not CustomLoader.Enable then
 	CustomLoader = nil
@@ -1004,7 +1006,8 @@ function GetHumanChatHero(heroQuery)
 	end
 	heroQuery = heroQuery:lower()
 	for _, heroName in pairs(allHeroNames) do
-		if HeroDisplayNames["en"][heroName]:lower() == heroQuery then
+		-- A pool hero without an English display name (a new hero, #406) must not stop the search.
+		if (HeroDisplayNames["en"][heroName] or ""):lower() == heroQuery then
 			log("Found hero %s for %s", heroName, heroQuery)
 			return heroName
 		end

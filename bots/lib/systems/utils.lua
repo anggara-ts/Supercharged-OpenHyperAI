@@ -679,6 +679,8 @@ Utils.BuggyHeroesDueToValveTooLazy = {
 	[HeroName.Hoodwink] = true,
 	[HeroName.IO] = true,
 	[HeroName.Kez] = true,
+	-- #406: "BotImplemented" "0" in client 7029 npc_dota_hero_bex.txt, like Kez, Hoodwink, Marci and Muerta.
+	[HeroName.Bex] = true,
 }
 Utils.HighGroundTowers = { Tower.Top3, Tower.Mid3, Tower.Bot3, Tower.Base1, Tower.Base2 }
 Utils.FirstTierTowers = { Tower.Top1, Tower.Mid1, Tower.Bot1 }

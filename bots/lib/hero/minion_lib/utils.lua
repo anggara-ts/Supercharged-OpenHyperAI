@@ -218,6 +218,10 @@ function X.CantBeControlled(unit)
 		or unitName == "npc_dota_clinkz_skeleton_archer"
 		or unitName == "dota_death_prophet_exorcism_spirit"
 		or unitName == "npc_dota_dark_willow_creature"
+		-- Bex's Cosmic Horrors (and the Shard's lesser ones) and Scepter Tendril: "uncontrollable" (client 7029
+		-- abilities_english.txt, bex_cosmic_horrors / bex_tendril descriptions; units in npc_units.txt, #406).
+		or string.find(unitName, "npc_dota_bex_cosmic_horror")
+		or unitName == "npc_dota_bex_tendril"
 		or unitName == "npc_dota_hero_hoodwink" and unit:HasModifier("modifier_hoodwink_sharpshooter_windup")
 end
 function X.IsMinionWithNoSkill(unit)

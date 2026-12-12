@@ -1,0 +1,1283 @@
+-- Bex & Bogg (#406, client 7029, 2026-12-11): a new hero must break nothing when a human (or a bot) plays it. Every
+-- per-hero table read with the unit name either knows npc_dota_hero_bex or answers with its default.
+local T = ...
+local Stub = T.stub
+
+local BEX = "npc_dota_hero_bex"
+
+local function data(name)
+	return require(GetScriptDirectory() .. "/lib/data/" .. name)
+end
+
+T.test("bex: hero name constant, names and display name", function()
+	Stub.reset({ hero = "npc_dota_hero_lion", slot = 5, enemies = { BEX } })
+	local Heroes = require(GetScriptDirectory() .. "/lib/dota/heroes")
+	T.eq(Heroes.HeroName.Bex, BEX, "HeroName.Bex")
+	local names = data("hero_names")
+	T.ok(names[BEX] ~= nil, "hero_names has Bex")
+	T.eq(names[BEX].sShortName, "bex", "short name")
+	local display = data("hero_display_names")
+	T.eq(display.en[BEX], "Bex & Bogg", "English display name (abilities_english.txt)")
+end)
+
+T.test("bex: roles from the game file (Support, Disabler, Initiator 2; Pusher, Durable 1; ranged)", function()
+	Stub.reset({ hero = "npc_dota_hero_lion", slot = 5, enemies = { BEX } })
+	local Roles = data("hero_roles_map")
+	T.eq(Roles.IsSupport(BEX), true, "support")
+	T.eq(Roles.IsDisabler(BEX), true, "disabler")
+	T.eq(Roles.IsInitiator(BEX), true, "initiator")
+	T.eq(Roles.IsRanged(BEX), true, "ranged")
+	T.eq(Roles.IsCarry(BEX), false, "not a carry")
+	T.eq(Roles.IsNuker(BEX), false, "not a nuker")
+	T.eq(Roles.InvisHeroes[BEX], nil, "not an invisibility hero")
+end)
+
+T.test("bex: an enemy Bex in the team item plan (EnemyDamage, EnemyHeavyPhysical)", function()
+	Stub.reset({ hero = "npc_dota_hero_lion", slot = 5, enemies = { BEX, BEX, BEX, BEX, BEX } })
+	local Strategy = require(GetScriptDirectory() .. "/lib/systems/item_strategy")
+	local magic, physical = Strategy.EnemyDamage()
+	T.near(magic, 5 * 0.25 * 2, 1e-9, "magic weight: disabler 2 x 0.25 each")
+	T.near(physical, 5 * 0.25 * 1, 1e-9, "physical weight: pusher 1 x 0.25 each")
+	local heavy = Strategy.EnemyHeavyPhysical()
+	T.eq(heavy, false, "no Halberd against Bex")
+end)
+
+T.test("bex: chat names, matchups and turn rate answer with their defaults", function()
+	Stub.reset({ hero = "npc_dota_hero_lion", slot = 5, enemies = { BEX } })
+	local Chat = require(GetScriptDirectory() .. "/lib/systems/chat")
+	local enemy = Stub.teams[TEAM_DIRE][1]
+	T.eq(enemy:GetUnitName(), BEX, "stub enemy is Bex")
+	T.eq(Chat.GetNormName(enemy), "Bex & Bogg", "norm name")
+	local Matchups = data("matchups_data")
+	T.eq(Matchups.GetAdvantage(BEX, "npc_dota_hero_axe"), 0, "no matchup data: 0")
+	T.eq(Matchups.GetAdvantage("npc_dota_hero_axe", BEX), 0, "no matchup data the other way: 0")
+	T.eq(Matchups.IsSynergy(BEX, "npc_dota_hero_axe"), false, "no synergy data")
+	T.eq(Matchups.IsCounter("npc_dota_hero_axe", BEX), false, "no counter data")
+	local LastHit = require(GetScriptDirectory() .. "/lib/systems/last_hit_rules")
+	-- Datafeed hero_id 150: turn_rate 0.6, the base rate.
+	T.eq(LastHit.TurnRate(BEX), LastHit.BASE_TURN_RATE, "turn rate")
+end)
+
+T.test("bex: Cosmic Horrors and the Tendril are not controlled as minions", function()
+	Stub.reset({ hero = "npc_dota_hero_lion", slot = 5 })
+	local MinionUtils = require(GetScriptDirectory() .. "/lib/hero/minion_lib/utils")
+	for _, name in ipairs({ "npc_dota_bex_cosmic_horror", "npc_dota_bex_cosmic_horror_lesser", "npc_dota_bex_tendril" }) do
+		local unit = Stub.newUnit({ name = name, team = TEAM_RADIANT, hero = false })
+		T.ok(MinionUtils.CantBeControlled(unit), name)
+	end
+end)
+
+-- 2. bots/lib/systems/bex_rules.lua ---------------------------------------------------------------------------------
+
+local function rules()
+	Stub.reset({ hero = BEX, slot = 4 })
+	return require(GetScriptDirectory() .. "/lib/systems/bex_rules")
+end
+
+T.test("bex rules: the Shriek cone (80 wide at Bex, 300 at 1100)", function()
+	local R = rules()
+	-- Aimed along +x from the origin.
+	T.eq(R.InCone(0, 0, 500, 0, 600, 0), true, "on the axis")
+	T.eq(R.InCone(0, 0, 500, 0, 1000, 140), true, "near the end, on the edge (half width 140 at 1000)")
+	T.eq(R.InCone(0, 0, 500, 0, 100, 140), false, "near Bex the cone is narrow")
+	T.eq(R.InCone(0, 0, 500, 0, 100, 140, nil, nil, nil, 100), true, "a wide margin takes it in")
+	T.eq(R.InCone(0, 0, 500, 0, -50, 0), false, "behind her")
+	T.eq(R.InCone(0, 0, 500, 0, 1300, 0), false, "past the length")
+	T.eq(R.InCone(0, 0, 0, 0, 100, 0), false, "no aim")
+end)
+
+T.test("bex rules: stop the Shriek when the cone is empty or she is low and hit", function()
+	local R = rules()
+	T.eq(R.ShriekStop({ emptyFor = 0.2, hp = 0.9, hurtByHero = true }), false, "a hero left a moment ago")
+	local stop, why = R.ShriekStop({ emptyFor = 0.7, hp = 0.9, hurtByHero = false })
+	T.eq(stop, true, "empty for 0.7s")
+	T.eq(why, "empty", "why")
+	stop, why = R.ShriekStop({ emptyFor = 0, hp = 0.2, hurtByHero = true })
+	T.eq(stop, true, "low and hit")
+	T.eq(why, "low-hp", "why")
+	T.eq(R.ShriekStop({ emptyFor = 0, hp = 0.2, hurtByHero = false }), false, "low but nobody hits her")
+	T.eq(R.ShriekStop({ emptyFor = 3, hp = 0.9, inMass = true }), false, "in The Howling Mass the shriek is radial")
+end)
+
+T.test("bex rules: Eldritch Grasp anchor", function()
+	local R = rules()
+	T.eq(R.GraspScore({ kind = "tower", heroes = 0 }), 0, "nobody to grab")
+	T.ok(R.GraspScore({ kind = "tower", heroes = 1 }) > R.GraspScore({ kind = "hero", heroes = 1 }), "tower first")
+	T.ok(R.GraspScore({ kind = "hero", heroes = 1 }) > R.GraspScore({ kind = "self", heroes = 1 }), "ally over self")
+	T.ok(R.GraspScore({ kind = "creep", heroes = 2 }) > R.GraspScore({ kind = "tower", heroes = 1 }), "two heroes win")
+	T.ok(
+		R.GraspScore({ kind = "self", heroes = 1, targetIn = true }) > R.GraspScore({ kind = "hero", heroes = 1 }),
+		"the fight target counts"
+	)
+	T.eq(R.GraspScore({ kind = "hero", heroes = 2, allyRetreating = true }), 0, "never onto a fleeing ally")
+	T.eq(R.GraspScore({ kind = "hero", heroes = 2, allyHp = 0.2 }), 0, "never onto a low ally")
+end)
+
+T.test("bex rules: The Howling Mass", function()
+	local R = rules()
+	T.eq(R.HowlingMass({ heroesNear = 0, hp = 0.2, hurtByHero = true }), false, "no enemy hero near")
+	local cast, why = R.HowlingMass({ heroesNear = 1, hp = 0.3, hurtByHero = true })
+	T.eq(cast, true, "low and hit: the barrier")
+	T.eq(why, "save", "why")
+	cast, why = R.HowlingMass({ heroesNear = 2, hp = 0.8, teamFight = true })
+	T.eq(why, "teamfight", "two heroes in a team fight")
+	T.eq(R.HowlingMass({ heroesNear = 1, hp = 0.8, teamFight = true }), false, "one hero is no team fight cast")
+	cast, why = R.HowlingMass({ heroesNear = 1, hp = 0.8, engaging = true, targetNear = true, alliesNear = 1 })
+	T.eq(why, "engage", "engage with an ally")
+	T.eq(
+		R.HowlingMass({ heroesNear = 1, hp = 0.8, engaging = true, targetNear = true, alliesNear = 0 }),
+		false,
+		"never alone into one hero"
+	)
+end)
+
+T.test("bex rules: The Howling Mass from outside the fight, rolled at the cores (maintainer, 2026-12-12)", function()
+	local R = rules()
+	local cast, why = R.HowlingMass({
+		heroesNear = 0,
+		hp = 0.9,
+		alliesNear = 1,
+		clusterHeroes = 2,
+		clusterCores = 1,
+		clusterDist = 1200,
+		alliesAtGroup = 1,
+		groupHp = 0.5,
+	})
+	T.eq(cast, true, "two hurt heroes 1200 away with an ally at them: roll in")
+	T.eq(why, "roll", "why")
+	T.eq(
+		R.HowlingMass({ heroesNear = 0, hp = 0.9, alliesNear = 1, clusterHeroes = 2, clusterDist = 2000 }),
+		false,
+		"too far"
+	)
+	T.eq(
+		R.HowlingMass({
+			heroesNear = 0,
+			hp = 0.9,
+			alliesNear = 1,
+			clusterHeroes = 2,
+			clusterDist = 900,
+			retreating = true,
+		}),
+		false,
+		"not while retreating"
+	)
+	T.eq(
+		R.HowlingMass({ heroesNear = 0, hp = 0.9, clusterHeroes = 1, clusterCores = 1, clusterDist = 900 }),
+		false,
+		"one core, not engaging"
+	)
+	T.eq(
+		select(
+			2,
+			R.HowlingMass({
+				heroesNear = 0,
+				hp = 0.9,
+				engaging = true,
+				clusterHeroes = 1,
+				clusterCores = 1,
+				clusterDist = 900,
+				groupHp = 0.4,
+			})
+		),
+		"roll",
+		"one hurt core while engaging"
+	)
+	-- The roll spot: two supports together against a core with one support: the core side weighs more.
+	local points = {
+		{ x = 0, y = 0, w = 1 },
+		{ x = 100, y = 0, w = 1 },
+		{ x = 2000, y = 0, w = 2, core = true },
+		{ x = 2150, y = 0, w = 1 },
+	}
+	local x, _, score, heroes, cores = R.WeightedSpot(points, 300)
+	T.ok(x > 1900, "rolls at the core's group")
+	T.eq(score, 3, "core 2 + support 1")
+	T.eq(heroes, 2, "two heroes")
+	T.eq(cores, 1, "one core")
+	T.eq(R.MassSteer({ hp = 0.2, hurt = true, hasSpot = true }), "fountain", "low and hit: home")
+	T.eq(R.MassSteer({ hp = 0.6, hurt = true, hasSpot = true }), "cluster", "at the group")
+	T.eq(R.MassSteer({ hp = 0.6, hasSpot = false }), nil, "nothing to steer at")
+end)
+
+T.test("bex rules: Engorge only to finish, save or throw them under our tower (maintainer, 2026-12-12)", function()
+	local R = rules()
+	T.eq(R.Engorge({ heroesIn = 0, killable = 1 }), false, "nobody in reach")
+	T.eq(
+		R.Engorge({ heroesIn = 2 }),
+		false,
+		"two heroes and no purpose: no Engorge (it would hide them from the Shriek)"
+	)
+	T.eq(select(2, R.Engorge({ heroesIn = 1, killable = 1 })), "finish", "the ejection kills")
+	T.eq(select(2, R.Engorge({ heroesIn = 1, allyDying = true })), "save", "off a dying ally")
+	local cast, why, dir = R.Engorge({ heroesIn = 2, towerDist = 700 })
+	T.eq(cast, true, "our tower 700 away")
+	T.eq(why, "tower", "why")
+	T.eq(dir, "tower", "dir")
+	T.eq(R.Engorge({ heroesIn = 2, towerDist = 1200 }), false, "the tower too far")
+	T.eq(select(3, R.Engorge({ heroesIn = 2, alliesAhead = 2 })), "allies", "into two of our heroes")
+	T.eq(R.Engorge({ heroesIn = 2, alliesAhead = 1 }), false, "one ally is no reason")
+	T.eq(R.Engorge({ heroesIn = 2, killable = 2, shrieking = true }), false, "never while her Shriek runs")
+end)
+
+T.test("bex rules: the Tendril goes between Bex and the fight", function()
+	local R = rules()
+	local x, y = R.TendrilPoint(0, 0, 1000, 0, 900, 0.6)
+	T.near(x, 600, 1e-9, "60% of the way")
+	T.near(y, 0, 1e-9, "on the line")
+	x = R.TendrilPoint(0, 0, 2000, 0, 900, 0.6)
+	T.near(x, 900, 1e-9, "no further than the cast range")
+	x, y = R.TendrilPoint(5, 5, 5, 5, 900)
+	T.eq(x, 5, "same spot")
+end)
+
+T.test("bex rules: stop the Shriek when the HP loss would kill her within a second", function()
+	local R = rules()
+	T.eq(
+		select(2, R.ShriekStop({ emptyFor = 0, hp = 0.5, hurtByHero = true, hpLossPerSec = 0.5 })),
+		"dying",
+		"50% left, 50%/s"
+	)
+	T.eq(
+		R.ShriekStop({ emptyFor = 0, hp = 0.5, hurtByHero = true, hpLossPerSec = 0.2 }),
+		false,
+		"50% left, 20%/s: keep on"
+	)
+	T.eq(R.ShriekStop({ emptyFor = 0, hp = 0.5, hurtByHero = false }), false, "no loss")
+end)
+
+T.test("bex rules: the densest spot for Cosmic Horrors", function()
+	local R = rules()
+	local x, y, count = R.DensestPoint({ { x = 0, y = 0 }, { x = 300, y = 0 }, { x = 2000, y = 0 } }, 275)
+	T.eq(count, 2, "two heroes 300 apart fit one 275 circle through their middle")
+	T.near(x, 150, 1e-9, "the middle")
+	T.near(y, 0, 1e-9, "on the line")
+	x, y, count = R.DensestPoint({}, 275)
+	T.eq(x, nil, "no heroes: no spot")
+	T.eq(count, 0, "count 0")
+end)
+
+T.test("bex rules: the densest Shriek aim", function()
+	local R = rules()
+	-- Three heroes along +x, one off to the side: the aim through the line takes all three.
+	local points = { { x = 400, y = 0 }, { x = 700, y = 60 }, { x = 1000, y = -60 }, { x = 0, y = 800 } }
+	local ax, ay, count = R.ShriekAim(0, 0, points, 1100, 30)
+	T.eq(count, 3, "three in the cone")
+	T.ok(ax > 0 and math.abs(ay) < 100, "aimed along the line")
+	T.eq(select(3, R.ShriekAim(0, 0, {}, 1100, 30)), 0, "no heroes")
+end)
+
+T.test("bex rules: the combo needs all three spells and their mana", function()
+	local R = rules()
+	local all = { graspReady = true, horrorsReady = true, shriekReady = true, mana = 400, cost = 330 }
+	T.eq(R.ComboReady(all), true, "ready")
+	all.mana = 300
+	T.eq(R.ComboReady(all), false, "not the mana for all three")
+	T.eq(
+		R.ComboReady({ graspReady = true, horrorsReady = false, shriekReady = true, mana = 900, cost = 330 }),
+		false,
+		"Horrors down"
+	)
+end)
+
+T.test("bex rules: the combo order that catches more", function()
+	local R = rules()
+	local variant, caught, rooted =
+		R.ComboPlan({ graspFirst = { caught = 3, rooted = 2 }, horrorFirst = { caught = 2, rooted = 2 } })
+	T.eq(variant, "grasp-first", "Grasp first catches more")
+	T.eq(caught, 3, "caught")
+	T.eq(rooted, 2, "rooted")
+	variant = R.ComboPlan({ graspFirst = { caught = 1, rooted = 1 }, horrorFirst = { caught = 3, rooted = 1 } })
+	T.eq(variant, "horror-first", "Horror first catches more")
+	variant = R.ComboPlan({ graspFirst = { caught = 2, rooted = 1 }, horrorFirst = { caught = 2, rooted = 2 } })
+	T.eq(variant, "horror-first", "equal catch: the one that roots more")
+	variant = R.ComboPlan({ graspFirst = { caught = 2, rooted = 2 }, horrorFirst = { caught = 2, rooted = 2 } })
+	T.eq(variant, "grasp-first", "a full tie: Grasp first")
+	T.eq(
+		R.ComboPlan({ graspFirst = { caught = 1, rooted = 1 }, horrorFirst = { caught = 1, rooted = 1 } }),
+		nil,
+		"one hero: no combo"
+	)
+	T.eq(
+		R.ComboPlan({ horrorFirst = { caught = 3, rooted = 0 } }),
+		nil,
+		"Horror first with nobody rooted spawns no horror"
+	)
+	T.eq(R.ComboPlan({ graspFirst = { caught = 2, rooted = 0 } }), "grasp-first", "Grasp first alone")
+end)
+
+-- 3. bots/heroes/hero_bex.lua ---------------------------------------------------------------------------------------
+
+local CAST_RANGE = { bex_cosmic_horrors = 900, bex_eldritch_grasp = 700, bex_shriek = 1100, bex_tendril = 900 }
+local VALUES = { impact_radius = 275, tentacle_range = 425, radial_blast_radius = 550, radius = 350 }
+
+local function loadBex()
+	Stub.reset({ hero = BEX, slot = 4 })
+	local ok, X = Stub.load("bots/heroes/hero_bex")
+	if not ok then
+		error(tostring(X), 0)
+	end
+	return X
+end
+
+-- Makes the named Bex abilities ready and records every order.
+local function ready(names)
+	local bot = GetBot()
+	for _, name in ipairs(names) do
+		local ability = bot:GetAbilityByName(name)
+		ability.IsFullyCastable = function()
+			return true
+		end
+		ability.IsTrained = function()
+			return true
+		end
+		ability.GetCastRange = function()
+			return CAST_RANGE[name] or 0
+		end
+		ability.GetCastPoint = function()
+			return 0.3
+		end
+		ability.GetSpecialValueInt = function(_, key)
+			return VALUES[key] or 0
+		end
+	end
+	local orders = {}
+	local function record(_, ability)
+		orders[#orders + 1] = ability:GetName()
+	end
+	bot.Action_UseAbility = record
+	bot.Action_UseAbilityOnLocation = record
+	bot.Action_UseAbilityOnEntity = record
+	bot.ActionQueue_UseAbilityOnLocation = record
+	bot.ActionQueue_UseAbilityOnEntity = record
+	for _, enemy in ipairs(Stub.teams[GetOpposingTeam()]) do
+		enemy._loc = bot._loc + Vector(9000, 0, 0)
+	end
+	return bot, orders
+end
+
+local function printed(pattern)
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, pattern) then
+			return line
+		end
+	end
+	return nil
+end
+
+T.test("bex: SkillsComplement runs with nothing ready, and with everything ready and nobody near", function()
+	local X = loadBex()
+	X.SkillsComplement()
+	local _, orders = ready({
+		"bex_cosmic_horrors",
+		"bex_eldritch_grasp",
+		"bex_shriek",
+		"bex_howling_mass",
+		"bex_engorge",
+		"bex_tendril",
+	})
+	X.SkillsComplement()
+	T.eq(#orders, 0, "no enemy near: no cast")
+end)
+
+T.test("bex: Cosmic Horrors on the fight target", function()
+	local X = loadBex()
+	local bot, orders = ready({ "bex_cosmic_horrors" })
+	local enemy = Stub.teams[GetOpposingTeam()][1]
+	enemy._loc = bot._loc + Vector(500, 0, 0)
+	bot.GetActiveMode = function()
+		return BOT_MODE_ATTACK
+	end
+	bot.GetTarget = function()
+		return enemy
+	end
+	X.SkillsComplement()
+	T.eq(orders[1], "bex_cosmic_horrors", "the root goes out")
+	T.ok(printed("%[SHy%-BEX%] t=%d+ bex cosmic%-horrors why=engage"), "the [SHy-BEX] line names the rule")
+end)
+
+T.test("bex: an empty Shriek cone is stopped, and the end is logged", function()
+	local X = loadBex()
+	local bot, orders = ready({ "bex_shriek", "bex_shriek_stop" })
+	local shriek = bot:GetAbilityByName("bex_shriek")
+	local channeling = true
+	bot.IsChanneling = function()
+		return channeling
+	end
+	bot.GetCurrentActiveAbility = function()
+		return channeling and shriek or nil
+	end
+	-- Shriek Stop shows only while she shrieks (the [SHy-API] dump: bex_shriek_stop(h)).
+	bot:GetAbilityByName("bex_shriek_stop").IsHidden = function()
+		return not channeling
+	end
+	bot._bexShriek = { start = 0, lastHit = 0, why = "test", seen = {} }
+	Stub.time = 0.3
+	X.SkillsComplement()
+	T.eq(#orders, 0, "0.3s without a hero in the cone: keep channelling")
+	Stub.time = 0.8
+	X.SkillsComplement()
+	T.eq(orders[1], "bex_shriek_stop", "0.8s empty: stop")
+	channeling = false
+	Stub.time = 0.9
+	X.SkillsComplement()
+	T.ok(printed("shriek%-end secs=0%.9 heroesMax=0 how=empty why=test"), "the end line")
+	T.eq(bot._bexShriek, nil, "state cleared")
+end)
+
+-- 4. Rubick ---------------------------------------------------------------------------------------------------------
+
+T.test("bex: Rubick's steal values and his Bex handler", function()
+	Stub.reset({ hero = "npc_dota_hero_rubick", slot = 4 })
+	local Steal = require(GetScriptDirectory() .. "/lib/systems/spell_steal_rules")
+	T.eq(select(2, Steal.Value("bex_cosmic_horrors")), "area_disable", "Cosmic Horrors roots an area")
+	T.eq(select(2, Steal.Value("bex_howling_mass")), "big", "The Howling Mass is an ultimate")
+	T.eq(select(2, Steal.Value("bex_shriek")), "weak", "a Shriek he never casts is replaced by any steal")
+	local ok, Handler = Stub.load("bots/lib/hero/rubick_hero/bex")
+	if not ok then
+		error(tostring(Handler), 0)
+	end
+	local bot = GetBot()
+	local shriek = bot:GetAbilityByName("bex_shriek")
+	shriek.IsFullyCastable = function()
+		return true
+	end
+	T.eq(Handler.ConsiderStolenSpell(shriek), true, "a stolen Shriek is held, not cast")
+	T.eq(Handler.ConsiderStolenSpell(bot:GetAbilityByName("lion_impale")), nil, "not Bex's spell")
+end)
+
+-- 5. Drafting -------------------------------------------------------------------------------------------------------
+
+T.test("bex: in the drafting pool, mid first (maintainer trial), below the always-candidate weight", function()
+	Stub.reset({ hero = "npc_dota_hero_lion", slot = 5 })
+	local weights = data("hero_pos_weights").GetHeroPositions()[BEX]
+	T.ok(weights ~= nil, "Bex has position weights (the pool and forced test picks need them)")
+	T.eq(table.concat(weights, ","), "5,45,5,25,20", "hand weights: pos 2, then pos 4 and 5")
+	T.ok(string.find(T.read("bots/hero_selection.lua"), '"npc_dota_hero_bex",', 1, true), "on the weak-hero list")
+end)
+
+-- 6. The skill list and the Eldritch Grasp self-cast probe --------------------------------------------------------
+
+-- Bex's real ability slots from tests/data/hero_abilities.lua (the client 7029 game files).
+local function bexSlots()
+	local fixture = assert(loadstring(T.read("tests/data/hero_abilities.lua"), "hero_abilities"))()
+	local entries = {}
+	for _, entry in ipairs(fixture.bex) do
+		local name, flags = string.match(entry .. "|", "^([^|]*)|([^|]*)")
+		entries[#entries + 1] = {
+			name = name,
+			ultimate = string.find(flags, "u") ~= nil,
+			hidden = string.find(flags, "h") ~= nil,
+			behavior = string.find(flags, "n") ~= nil and DOTA_ABILITY_BEHAVIOR_NOT_LEARNABLE or 0,
+		}
+	end
+	return entries
+end
+
+T.test("bex: the skill list takes the talents the file names", function()
+	Stub.reset({ hero = BEX, slot = 4 })
+	Stub.setSlots(GetBot(), bexSlots())
+	local ok, X = Stub.load("bots/heroes/hero_bex")
+	if not ok then
+		error(tostring(X), 0)
+	end
+	local list = X.sSkillList
+	T.eq(list[1], "bex_cosmic_horrors", "point 1")
+	T.eq(list[6], "bex_howling_mass", "point 6")
+	T.eq(list[10], "special_bonus_unique_bex_cosmic_horrors_cooldown", "level 10 talent")
+	T.eq(list[15], "special_bonus_unique_bex_howling_mass_cooldown", "level 15 talent")
+	T.eq(list[18], "special_bonus_unique_bex_madness_magic_resist_debuff_per_stack", "level 20 talent")
+	T.eq(list[19], "special_bonus_unique_bex_madness_debuff_duration", "level 25 talent")
+end)
+
+T.test("bex: mid (maintainer trial) maxes Shriek first and takes the Grasp radius talent", function()
+	Stub.reset({ hero = BEX, slot = 2 })
+	Stub.setSlots(GetBot(), bexSlots())
+	local ok, X = Stub.load("bots/heroes/hero_bex")
+	if not ok then
+		error(tostring(X), 0)
+	end
+	local list = X.sSkillList
+	local shriekRanks = 0
+	for point = 1, 7 do
+		if list[point] == "bex_shriek" then
+			shriekRanks = shriekRanks + 1
+		end
+	end
+	T.eq(shriekRanks, 4, "Shriek maxed by level 7")
+	T.eq(list[1], "bex_cosmic_horrors", "a point of Cosmic Horrors at level 1")
+	T.eq(list[3], "bex_eldritch_grasp", "Eldritch Grasp at level 3: the combo is up")
+	T.eq(list[10], "special_bonus_unique_bex_eldritch_grasp_radius", "level 10 talent")
+	T.ok(X.sBuyList ~= nil and #X.sBuyList > 0, "a pos 2 item list")
+end)
+
+T.test("bex: the self-cast probe of Eldritch Grasp reads refused, or ok, 1.5s later", function()
+	local X = loadBex()
+	local bot = ready({ "bex_eldritch_grasp" })
+	bot._bexGraspSelfAt = 0
+	Stub.time = 1.0
+	T.eq(X.ConsiderEldritchGrasp(), BOT_ACTION_DESIRE_NONE, "no Grasp while the probe is open")
+	Stub.time = 1.6
+	X.SkillsComplement()
+	T.ok(printed("grasp%-self%-refused cd=0"), "no cooldown: refused")
+	T.eq(bot._bexGraspSelfRefused, true, "no more self casts")
+	T.eq(bot._bexGraspSelfAt, nil, "probe closed")
+
+	X = loadBex()
+	bot = ready({ "bex_eldritch_grasp" })
+	bot:GetAbilityByName("bex_eldritch_grasp").GetCooldownTimeRemaining = function()
+		return 12
+	end
+	bot._bexGraspSelfAt = 0
+	Stub.time = 1.6
+	X.SkillsComplement()
+	T.ok(printed("grasp%-self%-ok cd=12%.0"), "a cooldown: the game took it")
+	T.eq(bot._bexGraspSelfOk, true, "self casts allowed without a probe")
+	T.eq(bot._bexGraspSelfRefused, nil, "not refused")
+end)
+
+-- 7. The combo (maintainer trial, 2026-12-12) ------------------------------------------------------------------------
+
+T.test("bex: the combo, Grasp first: Grasp on the ally, Cosmic Horrors at once, Shriek at the rooted heroes", function()
+	local X = loadBex()
+	local bot, orders = ready({ "bex_eldritch_grasp", "bex_cosmic_horrors", "bex_shriek", "bex_shriek_stop" })
+	local ally
+	for _, unit in ipairs(Stub.teams[GetTeam()]) do
+		if unit ~= bot and ally == nil then
+			ally = unit
+		end
+	end
+	ally._loc = bot._loc + Vector(600, 0, 0)
+	local enemies = Stub.teams[GetOpposingTeam()]
+	enemies[1]._loc = ally._loc + Vector(200, 0, 0)
+	enemies[2]._loc = ally._loc + Vector(0, 150, 0)
+	local held = {}
+	for i = 1, 2 do
+		enemies[i].HasModifier = function(_, name)
+			return held[name] == true
+		end
+	end
+	bot.GetActiveMode = function()
+		return BOT_MODE_ATTACK
+	end
+	bot.GetTarget = function()
+		return enemies[1]
+	end
+	local grasp, horrors, shriek =
+		bot:GetAbilityByName("bex_eldritch_grasp"),
+		bot:GetAbilityByName("bex_cosmic_horrors"),
+		bot:GetAbilityByName("bex_shriek")
+
+	Stub.time = 0
+	X.SkillsComplement()
+	T.eq(orders[1], "bex_eldritch_grasp", "step 1: Eldritch Grasp")
+	T.ok(printed("combo variant=grasp%-first target=%S+ enemies=2 step=grasp"), "the grasp step line")
+	T.ok(bot._bexCombo ~= nil and bot._bexCombo.anchor == ally, "on the ally near both heroes")
+
+	grasp.GetCooldownTimeRemaining = function()
+		return 20
+	end
+	grasp.IsFullyCastable = function()
+		return false
+	end
+	held["modifier_bex_eldritch_grasp_latch"] = true
+	Stub.time = 0.1
+	X.SkillsComplement()
+	T.eq(orders[2], "bex_cosmic_horrors", "step 2: Cosmic Horrors right after")
+	T.ok(printed("combo variant=grasp%-first target=%S+ enemies=2 step=horrors"), "both heroes under the glob")
+
+	horrors.GetCooldownTimeRemaining = function()
+		return 16
+	end
+	horrors.IsFullyCastable = function()
+		return false
+	end
+	Stub.time = 0.2
+	X.SkillsComplement()
+	T.eq(#orders, 2, "waits for the glob to land")
+	held["modifier_bex_cosmic_horrors_rooted"] = true
+	Stub.time = 1.0
+	X.SkillsComplement()
+	T.eq(#orders, 2, "step 3 asks for the cast hold first")
+	T.ok(bot._bexHoldWantAt ~= nil, "the hold is asked for")
+	Stub.time = 1.5
+	X.SkillsComplement()
+	T.eq(orders[3], "bex_shriek", "step 3: Shriek at the rooted heroes, once the hold wait is over")
+	T.ok(bot._castHoldUntil ~= nil and bot._castHoldUntil > 5, "the cast hold covers the 4s channel")
+	T.ok(printed("combo variant=grasp%-first target=%S+ enemies=2 step=shriek"), "both in the cone")
+
+	local channeling = true
+	bot.IsChanneling = function()
+		return channeling
+	end
+	bot.GetCurrentActiveAbility = function()
+		return channeling and shriek or nil
+	end
+	bot:GetAbilityByName("bex_shriek_stop").IsHidden = function()
+		return not channeling
+	end
+	shriek.IsFullyCastable = function()
+		return false
+	end
+	Stub.time = 2.0
+	X.SkillsComplement()
+	channeling = false
+	Stub.time = 5.0
+	X.SkillsComplement()
+	Stub.time = 5.1
+	X.SkillsComplement()
+	T.ok(
+		printed("combo%-end variant=grasp%-first caught=2 rooted=2 shriekHits=%d+ pulled=2 planned=2 how=shriek"),
+		"the end line"
+	)
+	T.eq(bot._bexCombo, nil, "combo state cleared")
+	T.eq(bot._castHoldUntil, nil, "the hold is released when the Shriek ends")
+end)
+
+-- 8. Game 126: Shriek is no engine channel, and the Mass has a 1.0s cast point ---------------------------------------
+
+T.test("bex: a Shriek whose cooldown shows counts as started even when IsChanneling stays false", function()
+	local X = loadBex()
+	local bot, orders = ready({ "bex_shriek", "bex_shriek_stop" })
+	local shriek = bot:GetAbilityByName("bex_shriek")
+	bot:GetAbilityByName("bex_shriek_stop").IsHidden = function()
+		return true
+	end
+	bot.GetActiveMode = function()
+		return BOT_MODE_OUTPOST or 26
+	end
+	-- A hero in the cone (facing 0 is +x), so the empty-cone stop does not end it.
+	Stub.teams[GetOpposingTeam()][1]._loc = bot._loc + Vector(500, 0, 0)
+	Stub.time = 0
+	X.CastShriek(bot._loc + Vector(500, 0, 0), "test")
+	T.eq(orders[1], "bex_shriek", "the outpost hold is on: the order goes out at once")
+	T.ok(bot._castHoldUntil ~= nil, "cast hold on")
+	shriek.GetCooldownTimeRemaining = function()
+		return 20
+	end
+	Stub.time = 0.7
+	X.CastHoldTick()
+	T.ok(
+		printed("shriek%-probe secs=0%.7 channel=false ability=false active=false stop=false cd=true"),
+		"the probe line"
+	)
+	T.eq(bot._bexShriek ~= nil and bot._bexShriek.running, true, "running on the cooldown signal")
+	Stub.time = 4.1
+	X.CastHoldTick()
+	T.ok(bot._bexShriek ~= nil, "still on before the 4.0s channel time")
+	Stub.time = 4.8
+	X.CastHoldTick()
+	T.ok(printed("shriek%-end secs=4%.8 heroesMax=1 how=ended%-timer why=test seen=cd coneDmg=0"), "the end line")
+	T.eq(bot._castHoldUntil, nil, "hold released")
+end)
+
+T.test("bex: a Shriek that never shows is never-started, with the mode and the hold released", function()
+	local X = loadBex()
+	local bot = ready({ "bex_shriek", "bex_shriek_stop" })
+	bot:GetAbilityByName("bex_shriek_stop").IsHidden = function()
+		return true
+	end
+	bot.GetActiveMode = function()
+		return BOT_MODE_OUTPOST or 26
+	end
+	Stub.time = 0
+	X.CastShriek(bot._loc + Vector(500, 0, 0), "test")
+	Stub.time = 1.3
+	X.SkillsComplement()
+	T.ok(printed("shriek%-end secs=0 how=never%-started why=test mode=%d+ disabled=false"), "never-started kept")
+	T.eq(bot._bexShriek, nil, "state cleared")
+	T.eq(bot._castHoldUntil, nil, "hold released")
+end)
+
+T.test(
+	"bex: The Howling Mass waits for the hold, then holds its cast point; a miss logs the HP at the order",
+	function()
+		local X = loadBex()
+		local bot, orders = ready({ "bex_howling_mass" })
+		local mode = BOT_MODE_ATTACK
+		bot.GetActiveMode = function()
+			return mode
+		end
+		Stub.time = 0
+		X.Request("mass", nil, "save")
+		T.eq(#orders, 0, "attack mode active: the order waits for the hold")
+		mode = BOT_MODE_OUTPOST or 26
+		Stub.time = 0.2
+		X.SkillsComplement()
+		T.eq(orders[1], "bex_howling_mass", "the hold is on: the Mass goes out")
+		T.ok(printed("howling%-mass why=save heroes=%d+ hp=%S+ held=true waited=0%.20"), "the cast line")
+		T.ok(bot._castHoldUntil ~= nil, "the cast point is held")
+		Stub.time = 1.8
+		X.SkillsComplement()
+		T.ok(
+			printed("howling%-mass%-missed why=save castHp=%S+ secs=1%.6 disabled=false"),
+			"missed, with the HP at the order"
+		)
+		T.eq(bot._castHoldUntil, nil, "hold released")
+	end
+)
+
+T.test("bex: one spell order at a time (game 126: Shriek, Grasp and Mass in one second)", function()
+	local X = loadBex()
+	local bot = ready({ "bex_eldritch_grasp" })
+	local grasp = bot:GetAbilityByName("bex_eldritch_grasp")
+	Stub.time = 0
+	X.Lock(grasp, 0)
+	T.eq(X.OrderLocked(), true, "locked right after the order")
+	grasp.GetCooldownTimeRemaining = function()
+		return 14
+	end
+	T.eq(X.OrderLocked(), false, "free once the cooldown shows")
+	X.Lock(grasp, 0)
+	grasp.GetCooldownTimeRemaining = function()
+		return 0
+	end
+	Stub.time = 0.4
+	T.eq(X.OrderLocked(), false, "free after 0.35s past the cast point")
+end)
+
+T.test("bex: the outpost mode holds Bex while she asks for it or casts", function()
+	T.ok(
+		string.find(T.read("bots/mode_outpost_generic.lua"), 'heroSpecificDesire["npc_dota_hero_bex"]', 1, true),
+		"a Bex hold desire"
+	)
+end)
+
+T.test("bex: a wanted stop with Shriek Stop hidden ends a Shriek seen only by its cooldown", function()
+	local X = loadBex()
+	local bot = ready({ "bex_shriek", "bex_shriek_stop" })
+	bot:GetAbilityByName("bex_shriek_stop").IsHidden = function()
+		return true
+	end
+	bot.GetActiveMode = function()
+		return BOT_MODE_OUTPOST or 26
+	end
+	Stub.time = 0
+	X.CastShriek(bot._loc + Vector(500, 0, 0), "test")
+	bot:GetAbilityByName("bex_shriek").GetCooldownTimeRemaining = function()
+		return 20
+	end
+	Stub.time = 0.7
+	X.CastHoldTick()
+	Stub.time = 0.8
+	X.CastHoldTick()
+	T.ok(printed("shriek%-end secs=0%.8 heroesMax=0 how=stop%-unavailable"), "ended, not held for 4s")
+	T.eq(bot._castHoldUntil, nil, "hold released")
+end)
+
+T.test("bex: inside The Howling Mass she rolls at the enemy group and holds the modes off", function()
+	local X = loadBex()
+	local bot = ready({})
+	bot.HasModifier = function(_, name)
+		return name == "modifier_bex_howling_mass"
+	end
+	local moves = {}
+	bot.Action_MoveToLocation = function(_, loc)
+		moves[#moves + 1] = loc
+	end
+	local enemies = Stub.teams[GetOpposingTeam()]
+	enemies[1]._loc = bot._loc + Vector(1000, 0, 0)
+	enemies[2]._loc = bot._loc + Vector(1100, 100, 0)
+	Stub.time = 10
+	X.SkillsComplement()
+	T.eq(#moves, 1, "one move order")
+	T.ok(moves[1].x - bot._loc.x > 900, "toward the two heroes")
+	T.ok(printed("howling%-mass%-steer target=%S+ cores=%d+ heroes=2 dist=%d+"), "the steer line")
+	T.ok(bot._castHoldUntil ~= nil and bot._castHoldUntil > 10, "the mode hold is on while she rolls")
+end)
+
+-- 9. Tendril from Beyond (Scepter) -----------------------------------------------------------------------------------
+
+T.test("bex rules: the Tendril goes on the line to the enemy group, short of it", function()
+	local R = require(GetScriptDirectory() .. "/lib/systems/bex_rules")
+	local points = { { x = 1200, y = 0 }, { x = 1300, y = 100 }, { x = 0, y = 3000 } }
+	local x, y, heroes = R.TendrilSpot(0, 0, points, 900, 800, 400)
+	-- The group's middle is (1250, 50); the spot is 400 short of it on the line from Bex.
+	local dist = math.sqrt(1250 * 1250 + 50 * 50)
+	T.near(x, 1250 / dist * (dist - 400), 1e-6, "400 short of the group's middle")
+	T.near(y, 50 / dist * (dist - 400), 1e-6, "on the line")
+	T.eq(heroes, 2, "both heroes in its reach, not the far one")
+	x = R.TendrilSpot(0, 0, { { x = 3000, y = 0 } }, 900, 800, 400)
+	T.near(x, 900, 1e-6, "at most the cast range")
+	T.eq(R.TendrilSpot(0, 0, {}, 900, 800, 400), nil, "no heroes")
+end)
+
+T.test("bex: Tendril from Beyond in a fight, with the [SHy-BEX] tendril line", function()
+	local X = loadBex()
+	local bot, orders = ready({ "bex_tendril" })
+	bot:GetAbilityByName("bex_tendril").GetSpecialValueInt = function(_, key)
+		return key == "attack_range" and 800 or 0
+	end
+	local enemies = Stub.teams[GetOpposingTeam()]
+	enemies[1]._loc = bot._loc + Vector(1200, 0, 0)
+	enemies[2]._loc = bot._loc + Vector(1300, 100, 0)
+	bot.GetActiveMode = function()
+		return BOT_MODE_ATTACK
+	end
+	bot.GetTarget = function()
+		return enemies[1]
+	end
+	X.SkillsComplement()
+	T.eq(orders[1], "bex_tendril", "the Tendril goes out")
+	T.ok(printed("tendril why=group heroes=2 dist=%d+"), "the tendril line")
+end)
+
+-- 10. Live game 2026-12-12 -------------------------------------------------------------------------------------------
+
+T.test("bex rules: mana to spend is 80% or more, or the combo still paid for after the cast", function()
+	local BexRules = rules()
+	T.eq(BexRules.CanSpend({ mana = 400, maxMana = 500, cost = 100, reserve = 1000 }), true, "80%")
+	T.eq(BexRules.CanSpend({ mana = 390, maxMana = 500, cost = 100, reserve = 300 }), false, "290 left < 300")
+	T.eq(BexRules.CanSpend({ mana = 420, maxMana = 1000, cost = 100, reserve = 300 }), true, "320 left >= 300")
+	T.eq(BexRules.CanSpend({ mana = 90, maxMana = 100, cost = 100, reserve = 0 }), false, "cannot pay the cast")
+end)
+
+T.test("bex rules: the weighted Shriek aim takes the hero and his wave together", function()
+	local BexRules = rules()
+	-- Three creeps east, a hero and one creep north-east: the hero counts as 3.
+	local points = {
+		{ x = 600, y = -400, w = 1 },
+		{ x = 650, y = -450, w = 1 },
+		{ x = 700, y = -420, w = 1 },
+		{ x = 600, y = 400, w = 3, hero = true },
+		{ x = 650, y = 420, w = 1 },
+	}
+	local _, _, score, creeps, heroes = BexRules.WeightedShriekAim(0, 0, points, 1100, 30)
+	T.eq(heroes, 1, "the hero is in the cone")
+	T.eq(creeps, 1, "with his creep")
+	T.eq(score, 4, "3 + 1 beats the 3 creeps")
+	local ax = BexRules.WeightedShriekAim(0, 0, {}, 1100, 30)
+	T.eq(ax, nil, "no points: no aim")
+end)
+
+T.test("bex rules: a farm Shriek wants 3 creeps, a harass Shriek a laner, both mana to spend", function()
+	local BexRules = rules()
+	T.eq(BexRules.ShriekFarmWhy({ canSpend = true, creeps = 3, heroes = 0 }), "farm", "a wave")
+	T.eq(BexRules.ShriekFarmWhy({ canSpend = true, creeps = 2, heroes = 0 }), nil, "2 creeps")
+	T.eq(BexRules.ShriekFarmWhy({ canSpend = true, creeps = 0, heroes = 1, laning = true }), "harass", "the laner")
+	T.eq(BexRules.ShriekFarmWhy({ canSpend = true, creeps = 0, heroes = 1 }), nil, "a hero outside laning")
+	T.eq(BexRules.ShriekFarmWhy({ canSpend = false, creeps = 5, heroes = 1, laning = true }), nil, "no mana")
+end)
+
+local function manaBex(bot, mana, maxMana)
+	bot.GetMana = function()
+		return mana
+	end
+	bot.GetMaxMana = function()
+		return maxMana
+	end
+	for _, name in ipairs({ "bex_cosmic_horrors", "bex_eldritch_grasp", "bex_shriek" }) do
+		bot:GetAbilityByName(name).GetManaCost = function()
+			return 100
+		end
+	end
+end
+
+T.test(
+	"bex: with mana full she Shrieks the wave in lane, and the farm Shriek is not cut for an empty hero cone",
+	function()
+		local X = loadBex()
+		local bot, orders = ready({ "bex_shriek", "bex_shriek_stop" })
+		manaBex(bot, 450, 500)
+		bot.GetActiveMode = function()
+			return BOT_MODE_LANING
+		end
+		local creeps = {}
+		for i = 1, 4 do
+			local creep = Stub.newUnit({ name = "npc_dota_creep_goodguys_melee", team = GetOpposingTeam() })
+			creep._loc = bot._loc + Vector(600 + 30 * i, 20 * i, 0)
+			creeps[#creeps + 1] = creep
+		end
+		bot.GetNearbyLaneCreeps = function()
+			return creeps
+		end
+		bot.GetNearbyCreeps = function()
+			return creeps
+		end
+		Stub.time = 0
+		X.SkillsComplement()
+		-- Not in the outpost mode here: the order waits HOLD_WAIT (0.4s) for the hold, then goes out.
+		Stub.time = 0.45
+		X.SkillsComplement()
+		local line = printed("shriek%-cast why=farm creeps=4")
+		T.ok(line ~= nil, "the [SHy-BEX] farm line")
+		T.eq(orders[#orders], "bex_shriek", "the Shriek goes out")
+		T.ok(bot._bexShriek ~= nil and bot._bexShriek.onCreeps, "the farm Shriek counts creeps in its cone")
+		local shriek = bot:GetAbilityByName("bex_shriek")
+		bot.IsChanneling = function()
+			return true
+		end
+		bot.GetCurrentActiveAbility = function()
+			return shriek
+		end
+		Stub.time = 1.65
+		X.SkillsComplement()
+		T.eq(orders[#orders], "bex_shriek", "creeps in the cone 1.2s in, no hero: no Shriek Stop")
+		bot.GetNearbyCreeps = function()
+			return {}
+		end
+		Stub.time = 2.6
+		X.SkillsComplement()
+		T.eq(orders[#orders], "bex_shriek_stop", "the wave gone: stop")
+	end
+)
+
+T.test("bex: with low mana she keeps the Shriek for the combo", function()
+	local X = loadBex()
+	local bot, orders = ready({ "bex_shriek" })
+	manaBex(bot, 320, 500)
+	bot.GetActiveMode = function()
+		return BOT_MODE_LANING
+	end
+	local creeps = {}
+	for i = 1, 4 do
+		local creep = Stub.newUnit({ name = "npc_dota_creep_goodguys_melee", team = GetOpposingTeam() })
+		creep._loc = bot._loc + Vector(600 + 30 * i, 20 * i, 0)
+		creeps[#creeps + 1] = creep
+	end
+	bot.GetNearbyLaneCreeps = function()
+		return creeps
+	end
+	X.SkillsComplement()
+	T.eq(#orders, 0, "220 left after the Shriek < 300 for the combo, and below 80%: no farm Shriek")
+end)
+
+T.test("bex: in lane she roots the enemy laner with Cosmic Horrors (why=harass)", function()
+	local X = loadBex()
+	local bot, orders = ready({ "bex_cosmic_horrors" })
+	manaBex(bot, 300, 500)
+	bot.GetActiveMode = function()
+		return BOT_MODE_LANING
+	end
+	Stub.teams[GetOpposingTeam()][1]._loc = bot._loc + Vector(600, 0, 0)
+	X.SkillsComplement()
+	T.eq(orders[1], "bex_cosmic_horrors", "the root goes out")
+	T.ok(printed("cosmic%-horrors why=harass heroes=1"), "the [SHy-BEX] harass line")
+end)
+
+T.test("bex: no outpost hold in the pre-game without a cast (live game: t=-49 bex mode=outpost/1.50)", function()
+	local bot = Stub.reset({ hero = BEX, slot = 4, time = -49 })
+	local ok, err = Stub.load("mode_outpost_generic")
+	if not ok then
+		error(tostring(err), 0)
+	end
+	T.ok(GetDesire() < BOT_DESIRE_OVERRIDE * 1.5, "no hold with no cast")
+	bot._castHoldUntil = -45
+	T.eq(GetDesire(), BOT_DESIRE_OVERRIDE * 1.5, "a running cast hold still holds")
+	T.ok(bot._outpostHoldUntil ~= nil, "and stops the outpost Think")
+end)
+
+T.test(
+	"bex: rolling in The Howling Mass she roots the enemy she rolls at, and a refused cast is not tried again",
+	function()
+		local X = loadBex()
+		local bot, orders = ready({ "bex_cosmic_horrors" })
+		bot.HasModifier = function(_, name)
+			return name == "modifier_bex_howling_mass"
+		end
+		local moves = 0
+		bot.Action_MoveToLocation = function()
+			moves = moves + 1
+		end
+		Stub.teams[GetOpposingTeam()][1]._loc = bot._loc + Vector(600, 0, 0)
+		Stub.time = 10
+		X.SkillsComplement()
+		T.eq(orders[1], "bex_cosmic_horrors", "the root goes out between steer orders")
+		T.ok(printed("cosmic%-horrors why=mass heroes=1"), "the [SHy-BEX] line")
+		T.ok(bot._castHoldUntil ~= nil and bot._castHoldUntil >= 10.9, "the hold covers the cast point")
+		-- No cooldown after the cast point: the game did not take it.
+		Stub.time = 11
+		X.SkillsComplement()
+		T.ok(printed("mass%-cast%-refused spell=horrors"), "the refusal is logged")
+		T.eq(#orders, 1, "and not tried again in this Mass")
+		T.eq(moves, 1, "the steer goes on")
+	end
+)
+
+T.test("bex: rolling in The Howling Mass she pulls the enemies with Eldritch Grasp on an ally next to them", function()
+	local X = loadBex()
+	local bot, orders = ready({ "bex_eldritch_grasp" })
+	bot.HasModifier = function(_, name)
+		return name == "modifier_bex_howling_mass"
+	end
+	Stub.teams[GetTeam()][1]._loc = bot._loc + Vector(500, 0, 0)
+	Stub.teams[GetOpposingTeam()][1]._loc = bot._loc + Vector(700, 0, 0)
+	Stub.time = 10
+	X.SkillsComplement()
+	T.eq(orders[1], "bex_eldritch_grasp", "the Grasp goes out")
+	T.ok(printed("eldritch%-grasp anchor=%S+ kind=hero heroes=1 score=%d+ why=mass"), "the [SHy-BEX] line")
+end)
+
+T.test("bex rules: roll only with our side at the group and the enemies hurt (live game ~24:00)", function()
+	local R = rules()
+	local base = { heroesNear = 0, hp = 0.9, clusterHeroes = 3, clusterCores = 1, clusterDist = 1000 }
+	local function with(extra)
+		local o = {}
+		for k, v in pairs(base) do
+			o[k] = v
+		end
+		for k, v in pairs(extra) do
+			o[k] = v
+		end
+		return o
+	end
+	local cast, why, skip = R.HowlingMass(with({ alliesAtGroup = 0, groupHp = 0.3 }))
+	T.eq(cast, false, "alone into three heroes: no roll")
+	T.eq(why, nil, "no why")
+	T.eq(skip, "alone", "skip alone")
+	cast, _, skip = R.HowlingMass(with({ alliesAtGroup = 2, groupHp = 0.9 }))
+	T.eq(cast, false, "three healthy heroes: no roll")
+	T.eq(skip, "healthy", "skip healthy")
+	T.eq(R.HowlingMass(with({ alliesAtGroup = 2, groupHp = 0.5 })), true, "allies there, enemies hurt: roll")
+	T.eq(R.HowlingMass(with({ alliesAtGroup = 2, groupHp = 0.8, coreLow = true })), true, "a core under half: roll")
+	T.eq(R.RollGate({ heroes = 2, alliesAtGroup = 0, groupHp = 0.9 }), "alone", "never alone into 2 healthy heroes")
+	T.eq(R.RollGate({ heroes = 2, alliesAtGroup = 1, groupHp = 0.59 }), nil, "one ally, two hurt heroes")
+	-- The save does not care about the gate.
+	T.eq(select(2, R.HowlingMass({ heroesNear = 2, hp = 0.3, hurtByHero = true })), "save", "the save")
+end)
+
+T.test("bex: a healthy enemy group out of a fight gets a root and a skip line, not a roll", function()
+	local X = loadBex()
+	local bot, orders = ready({ "bex_cosmic_horrors", "bex_howling_mass" })
+	for _, ally in ipairs(Stub.teams[GetTeam()]) do
+		if ally ~= bot then
+			ally._loc = bot._loc + Vector(-6000, 0, 0)
+		end
+	end
+	local enemies = Stub.teams[GetOpposingTeam()]
+	enemies[1]._loc = bot._loc + Vector(800, 0, 0)
+	enemies[2]._loc = bot._loc + Vector(850, 100, 0)
+	enemies[3]._loc = bot._loc + Vector(900, -100, 0)
+	X.SkillsComplement()
+	T.eq(bot._bexPending, nil, "no Mass order")
+	T.ok(printed("howling%-mass%-skip why=alone enemiesHp=1%.00 allies=0 enemies=3"), "the skip line")
+	T.eq(orders[1], "bex_cosmic_horrors", "the root instead")
+	T.ok(printed("poke why=chip spell=horrors heroes=3"), "the poke line")
+	T.ok(printed("cosmic%-horrors why=chip"), "the Horrors line")
+end)
+
+T.test("bex: the Shriek chips the group only from outside their attack range", function()
+	local X = loadBex()
+	local bot = ready({ "bex_shriek" })
+	for _, ally in ipairs(Stub.teams[GetTeam()]) do
+		if ally ~= bot then
+			ally._loc = bot._loc + Vector(-6000, 0, 0)
+		end
+	end
+	local enemies = Stub.teams[GetOpposingTeam()]
+	enemies[1]._loc = bot._loc + Vector(850, 0, 0)
+	enemies[2]._loc = bot._loc + Vector(900, 60, 0)
+	for _, enemy in ipairs(enemies) do
+		enemy.GetAttackRange = function()
+			return 600
+		end
+	end
+	Stub.time = 0
+	X.SkillsComplement()
+	T.ok(bot._bexPending ~= nil and bot._bexPending.why == "chip", "a chip Shriek from 850 against range 600")
+	T.ok(printed("poke why=chip spell=shriek"), "the poke line")
+	local X2 = loadBex()
+	local bot2 = ready({ "bex_shriek" })
+	for _, ally in ipairs(Stub.teams[GetTeam()]) do
+		if ally ~= bot2 then
+			ally._loc = bot2._loc + Vector(-6000, 0, 0)
+		end
+	end
+	local enemies2 = Stub.teams[GetOpposingTeam()]
+	enemies2[1]._loc = bot2._loc + Vector(850, 0, 0)
+	enemies2[2]._loc = bot2._loc + Vector(900, 60, 0)
+	for _, enemy in ipairs(enemies2) do
+		enemy.GetAttackRange = function()
+			return 750
+		end
+	end
+	X2.SkillsComplement()
+	T.eq(bot2._bexPending, nil, "in reach of range 750: no chip Shriek")
+end)
+
+T.test("bex: a death in The Howling Mass ends it with how=died, stamped with her last think alive", function()
+	local X = loadBex()
+	local bot = ready({})
+	local inMass = true
+	bot.HasModifier = function(_, name)
+		return inMass and name == "modifier_bex_howling_mass"
+	end
+	bot._bexMass = { start = 100, loc = bot._loc, why = "roll", castHp = 1, up = true }
+	Stub.time = 105
+	X.SkillsComplement()
+	-- Dead: no think until the respawn 40s later, with the Mass gone.
+	inMass = false
+	Stub.time = 145
+	X.SkillsComplement()
+	T.ok(printed("%[SHy%-BEX%] t=105 bex howling%-mass%-end how=died secs=5%.0"), "the end line at the death time")
+	T.eq(bot._bexMass, nil, "state cleared")
+end)
+
+local function massBex(names)
+	local bot, orders = ready(names)
+	bot.HasModifier = function(_, name)
+		return name == "modifier_bex_howling_mass"
+	end
+	for _, ally in ipairs(Stub.teams[GetTeam()]) do
+		if ally ~= bot then
+			ally._loc = bot._loc + Vector(-6000, 0, 0)
+		end
+	end
+	return bot, orders
+end
+
+T.test("bex: in the Mass the Shriek goes first, and no Engorge without a purpose", function()
+	local X = loadBex()
+	local bot, orders = massBex({ "bex_shriek", "bex_engorge" })
+	local enemies = Stub.teams[GetOpposingTeam()]
+	enemies[1]._loc = bot._loc + Vector(200, 0, 0)
+	enemies[2]._loc = bot._loc + Vector(250, 50, 0)
+	Stub.time = 10
+	X.SkillsComplement()
+	T.eq(orders[1], "bex_shriek", "the radial Shriek while they are hittable")
+	Stub.time = 11
+	X.SkillsComplement()
+	for _, name in ipairs(orders) do
+		T.ok(name ~= "bex_engorge", "no Engorge: no tower, no allies, nobody to finish")
+	end
+end)
+
+T.test("bex: Engorge near our tower, rolled there for 2s, then the ejection line", function()
+	local X = loadBex()
+	local bot, orders = massBex({ "bex_engorge" })
+	local enemies = Stub.teams[GetOpposingTeam()]
+	enemies[1]._loc = bot._loc + Vector(200, 0, 0)
+	enemies[2]._loc = bot._loc + Vector(250, 50, 0)
+	local tower = Stub.newUnit({ name = "npc_dota_goodguys_tower1_mid", team = GetTeam(), hero = false })
+	tower._loc = bot._loc + Vector(-700, 0, 0)
+	tower.IsBuilding = function()
+		return true
+	end
+	bot.GetNearbyTowers = function(_, _, enemy)
+		return enemy and {} or { tower }
+	end
+	local moves = {}
+	bot.Action_MoveToLocation = function(_, loc)
+		moves[#moves + 1] = loc
+	end
+	Stub.time = 10
+	X.SkillsComplement()
+	T.eq(orders[1], "bex_engorge", "Engorge")
+	T.ok(printed("engorge why=tower heroes=2 towerDist=700"), "the [SHy-BEX] engorge line")
+	Stub.time = 10.5
+	X.SkillsComplement()
+	T.ok(#moves >= 1 and moves[#moves].x < bot._loc.x, "she rolls to the tower while they are swallowed")
+	T.ok(printed("howling%-mass%-steer target=engorge%-tower"), "the steer line names the tower")
+	T.ok(printed("engorge%-probe secs="), "the probe line")
+	Stub.time = 12.4
+	X.SkillsComplement()
+	T.ok(printed("engorge%-end why=tower ejected=2 dir=tower towerDist=700"), "the end line")
+end)
+
+T.test("bex: Engorge finishes a hero the ejection kills", function()
+	local X = loadBex()
+	local bot, orders = massBex({ "bex_engorge" })
+	local enemy = Stub.teams[GetOpposingTeam()][1]
+	enemy._loc = bot._loc + Vector(200, 0, 0)
+	enemy._hp = 100
+	enemy.GetActualIncomingDamage = function(_, damage)
+		return damage
+	end
+	bot:GetAbilityByName("bex_engorge").GetSpecialValueInt = function(_, key)
+		return ({ radius = 350, engorge_damage = 150 })[key] or 0
+	end
+	X.SkillsComplement()
+	T.eq(orders[1], "bex_engorge", "Engorge")
+	T.ok(printed("engorge why=finish heroes=1"), "the finish line")
+end)
+
+T.test("bex rules: Engorge to stall while her spells come back (maintainer, 2026-12-12)", function()
+	local R = rules()
+	local down = {
+		{ trained = true, ready = false, cd = 2.0, affordable = true },
+		{ trained = true, ready = false, cd = 6, affordable = true },
+		{ trained = true, ready = false, cd = 9, affordable = true },
+	}
+	T.eq(R.StallReady(down), true, "all down, Shriek back in 2s")
+	down[1].cd = 4
+	T.eq(R.StallReady(down), false, "nothing back within 2.5s")
+	down[1].cd, down[1].affordable = 1, false
+	T.eq(R.StallReady(down), false, "back but no mana for it")
+	T.eq(
+		R.StallReady({ { trained = true, ready = true }, { trained = true, ready = false, cd = 1, affordable = true } }),
+		false,
+		"a spell is ready: use it"
+	)
+	T.eq(
+		R.StallReady({ { trained = false }, { trained = true, ready = false, cd = 1, affordable = true } }),
+		true,
+		"untrained skipped"
+	)
+	T.eq(select(2, R.Engorge({ heroesIn = 2, stall = true })), "stall", "stall")
+	T.eq(R.Engorge({ heroesIn = 2, stall = true, killSoon = true }), false, "not when our team is about to kill one")
+	T.eq(select(2, R.Engorge({ heroesIn = 2, stall = true, towerDist = 600 })), "tower", "the tower first")
+end)
+
+T.test("bex: in the Mass with every spell down and one back soon, Engorge stalls (why=stall)", function()
+	local X = loadBex()
+	local bot, orders = massBex({ "bex_engorge", "bex_shriek", "bex_cosmic_horrors", "bex_eldritch_grasp" })
+	for name, cd in pairs({ bex_shriek = 1.5, bex_cosmic_horrors = 7, bex_eldritch_grasp = 9 }) do
+		local ability = bot:GetAbilityByName(name)
+		ability.IsFullyCastable = function()
+			return false
+		end
+		ability.GetCooldownTimeRemaining = function()
+			return cd
+		end
+	end
+	Stub.teams[GetOpposingTeam()][1]._loc = bot._loc + Vector(200, 0, 0)
+	Stub.teams[GetOpposingTeam()][2]._loc = bot._loc + Vector(250, 50, 0)
+	X.SkillsComplement()
+	T.eq(orders[1], "bex_engorge", "Engorge")
+	T.ok(
+		printed("engorge why=stall heroes=2 towerDist=%-1 cdShriek=1%.5 cdHorrors=7%.0 cdGrasp=9%.0"),
+		"the stall line"
+	)
+end)
+
+-- 11. Live game 2026-12-12, 33:00: save an ally from a diver ---------------------------------------------------------
+
+local function saveScene(names)
+	local X = loadBex()
+	local bot, orders = ready(names)
+	local ally = Stub.teams[GetTeam()][1]
+	for _, other in ipairs(Stub.teams[GetTeam()]) do
+		if other ~= bot and other ~= ally then
+			other._loc = bot._loc + Vector(-6000, 0, 0)
+		end
+	end
+	ally._loc = bot._loc + Vector(700, 0, 0)
+	ally._hp = 300
+	ally.WasRecentlyDamagedByAnyHero = function()
+		return true
+	end
+	local diver = Stub.teams[GetOpposingTeam()][1]
+	diver._loc = ally._loc + Vector(100, 0, 0)
+	diver.GetAttackTarget = function()
+		return ally
+	end
+	diver.GetAttackRange = function()
+		return 600
+	end
+	return X, bot, orders, ally, diver
+end
+
+T.test("bex: an ally under 60% hit by a diver gets Cosmic Horrors on the diver", function()
+	local X, _, orders = saveScene({ "bex_cosmic_horrors" })
+	X.SkillsComplement()
+	T.eq(orders[1], "bex_cosmic_horrors", "the root on the diver")
+	T.ok(printed("save ally=%S+ attacker=%S+ spell=horrors"), "the save line")
+end)
+
+T.test("bex: with no spell for the save she does not step into the diver's reach", function()
+	local X, bot, orders = saveScene({})
+	X.SkillsComplement()
+	T.eq(#orders, 0, "nothing to cast")
+	T.ok(bot._yieldFrom ~= nil and bot._yieldUntil > DotaTime(), "the defend steps yield to the diver")
+	T.ok(printed("save%-yield ally=%S+ attacker=%S+ dist=%d+"), "the yield line")
+end)
