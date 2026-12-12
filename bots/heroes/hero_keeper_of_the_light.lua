@@ -304,14 +304,14 @@ function X.LogIlluminateCast(why, location)
 	end
 	X.LogKotl(
 		string.format(
-			"illuminate why=%s waveDist=%.0f heroesPath=%d creepsPath=%d mode=%s target=%s spirit=%s",
+			"illuminate why=%s heroesPath=%d creepsPath=%d mode=%s target=%s spirit=%s waveDist=%.0f",
 			tostring(why),
-			GetUnitToLocationDistance(bot, location),
 			X.CountInWave(X.EnemyHeroPoints(), origin, location, length, radius),
 			X.CountInWave(X.EnemyCreepPoints(), origin, location, length, radius),
 			X.ModeName(),
 			X.ShortName(target),
-			spirit and "yes" or "no"
+			spirit and "yes" or "no",
+			GetUnitToLocationDistance(bot, location)
 		),
 		"illuminate"
 	)
