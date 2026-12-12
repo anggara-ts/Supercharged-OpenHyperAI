@@ -2946,7 +2946,7 @@ function Defend.LonePokeStep(bot, heldLane, info)
 	end
 	local ancient = GetAncient(ourTeam)
 	if ancient == nil or reach <= 0 then
-		report("idle", "no-data")
+		report("skip", "no-data", nil, nil)
 		return false
 	end
 	local rimLoc = getHighGroundWaitPoint(ourTeam, heldLane)
