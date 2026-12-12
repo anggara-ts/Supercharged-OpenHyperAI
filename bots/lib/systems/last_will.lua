@@ -319,7 +319,9 @@ function LastWill.Think(bot)
 			LogNone(bot, now, "channel", state, list)
 			return false
 		end
-		if not Rules.TpBreak(ttd, tpLeft) then
+		-- #375: under Shallow Grave / False Promise the bot lives at least as long as the buff (the TP home under it,
+		-- Usage.GraveTp, is not broken for a disable such as Oracle's Fate's Edict).
+		if not Rules.TpBreak(math.max(ttd, Fu.SaveBuffLeft(bot)), tpLeft) then
 			LogNone(bot, now, "tp-lands", state, list)
 			return false
 		end

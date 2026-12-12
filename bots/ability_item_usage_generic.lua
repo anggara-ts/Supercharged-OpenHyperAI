@@ -13472,17 +13472,7 @@ Usage.ItemUsageThink = ItemUsageThink
 -- [SHy-TP] t= <hero> tp-skip why=grave-short|grave-disabled|grave-home|grave-kill|grave-safe left= channel= ttd= hp=
 -- (one of them at most every 2s, only under the buff).
 function Usage.SaveBuffLeft()
-	local modName = nil
-	if bot:HasModifier("modifier_dazzle_shallow_grave") then
-		modName = "modifier_dazzle_shallow_grave"
-	elseif bot:HasModifier("modifier_oracle_false_promise_timer") then
-		modName = "modifier_oracle_false_promise_timer"
-	end
-	if modName == nil then
-		return 0
-	end
-	local RetreatRules = require(GetScriptDirectory() .. "/lib/systems/retreat_rules")
-	return RetreatRules.SaveBuffLeft(DotaTime(), bot._graveUntil, Fu.GetModifierTime(bot, modName))
+	return Fu.SaveBuffLeft(bot)
 end
 function Usage.SaveBuffCoversTp(channel)
 	local RetreatRules = require(GetScriptDirectory() .. "/lib/systems/retreat_rules")
@@ -13581,7 +13571,7 @@ do
 				bot._graveTpErr = true
 				pcall(
 					print,
-					string.format("[SHy-TP] t=%.0f %s tp-grave error=%s", DotaTime(), botName, tostring(desire))
+					string.format("[SHy-TP] t=%.0f %s grave-tp-error err=%s", DotaTime(), botName, tostring(desire))
 				)
 			elseif ok and desire ~= nil then
 				return desire, target, castType, castReason

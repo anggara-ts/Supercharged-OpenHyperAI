@@ -482,6 +482,21 @@ local function installHeroState(Fu)
 			bot._graveUntil = DotaTime() + (ability:GetCastPoint() or 0) + duration
 		end
 	end
+	-- Seconds of Shallow Grave / False Promise left on the unit (0 without one): the modifier's time and the caster's
+	-- note (RetreatRules.SaveBuffLeft).
+	function Fu.SaveBuffLeft(unit)
+		local modName = nil
+		if unit:HasModifier("modifier_dazzle_shallow_grave") then
+			modName = "modifier_dazzle_shallow_grave"
+		elseif unit:HasModifier("modifier_oracle_false_promise_timer") then
+			modName = "modifier_oracle_false_promise_timer"
+		end
+		if modName == nil then
+			return 0
+		end
+		local RetreatRules = require(GetScriptDirectory() .. "/lib/systems/retreat_rules")
+		return RetreatRules.SaveBuffLeft(DotaTime(), unit._graveUntil, Fu.GetModifierTime(unit, modName))
+	end
 	function Fu.DoesSomeoneHaveModifier(units, modifierName)
 		-- Was `not Fu.IsUnitValid(units)`: a list is not a unit, so this always returned false.
 		if units == nil then
