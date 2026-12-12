@@ -561,7 +561,7 @@ function GetDesire()
 	return RemapValClamped(Fu.GetHP(bot) * desire, 0, 1, BOT_MODE_DESIRE_NONE, desire)
 end
 function GetDesireHelper()
-	if not WardMode.IsSuitableToWard() then
+	if not WardMode.IsSuitableToWard() or WardMode.YieldInEnemyTower() then
 		return BOT_MODE_DESIRE_NONE
 	end
 	-- One early ward (user call). Game 030, -0:17: right after Techies planted the Dire mid ward,
@@ -637,8 +637,11 @@ function GetDesireHelper()
 		end
 	end
 	if observerWard ~= nil and (observerInInventory and Fu.CanCastAbility(observerWard) or not observerInInventory) then
-		local observerSpots = WardMode.DropPreHornSpots(Ward.GetAvailabeObserverWardSpots(bot), "observer")
-		wardSpot = Ward.GetClosestObserverWardSpot(bot, observerSpots)
+		local observerSpots = WardMode.DropTowerPathSpots(
+			WardMode.DropPreHornSpots(Ward.GetAvailabeObserverWardSpots(bot), "observer"),
+			"observer"
+		)
+		wardSpot = WardMode.StickySpot("observer", observerSpots, Ward.GetClosestObserverWardSpot(bot, observerSpots))
 		wardSpotKind = "observer"
 		if wardSpot and (not WardMode.IsEnemyCloserToWardLocation(wardSpot.location) or Fu.IsRealInvisible(bot)) then
 			local skipSpot = isHighGroundThreatened and not WardMode.IsWardSpotDefensiveOrNearby(wardSpot.location)
@@ -652,8 +655,11 @@ function GetDesireHelper()
 		end
 	end
 	if sentryWard ~= nil and (sentryInInventory and Fu.CanCastAbility(sentryWard) or not sentryInInventory) then
-		local sentrySpots = WardMode.DropPreHornSpots(Ward.GetPossibleSentryWardSpots(bot), "sentry")
-		wardSpot = Ward.GetClosestSentryWardSpot(bot, sentrySpots)
+		local sentrySpots = WardMode.DropTowerPathSpots(
+			WardMode.DropPreHornSpots(Ward.GetPossibleSentryWardSpots(bot), "sentry"),
+			"sentry"
+		)
+		wardSpot = WardMode.StickySpot("sentry", sentrySpots, Ward.GetClosestSentryWardSpot(bot, sentrySpots))
 		wardSpotKind = "sentry"
 		if wardSpot and (not WardMode.IsEnemyCloserToWardLocation(wardSpot.location) or Fu.IsRealInvisible(bot)) then
 			local skipSpot = isHighGroundThreatened and not WardMode.IsWardSpotDefensiveOrNearby(wardSpot.location)
@@ -749,7 +755,7 @@ local function LogWardGoal()
 	pcall(
 		print,
 		string.format(
-			"[SHy-WARD] t=%.0f %s goal spot=%s kind=%s role=%s at=%.0f,%.0f me=%.0f,%.0f dist=%d changed=%d",
+			"[SHy-WARD] t=%.0f %s goal spot=%s kind=%s role=%s at=%.0f,%.0f me=%.0f,%.0f dist=%d changed=%d switch=%s",
 			DotaTime(),
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 			wardSpot.label ~= nil and tostring(wardSpot.label) or WardGoal.Key(loc.x, loc.y),
@@ -760,7 +766,8 @@ local function LogWardGoal()
 			myLocation.x,
 			myLocation.y,
 			math.floor(GetUnitToLocationDistance(bot, loc)),
-			changed
+			changed,
+			tostring(bot._wardSwitch or "none")
 		)
 	)
 end
@@ -1183,6 +1190,162 @@ function WardMode.IsEnemyCloserToWardLocation(location)
 		end
 	end
 	return false
+end
+-- Enemy towers as { x, y, reach } (reach: attack range + both radii, as bots/lib/systems/lane_free_wave.lua);
+-- refreshed once a second.
+function WardMode.EnemyTowers()
+	local now = DotaTime()
+	local cache = bot._wardTowers
+	if cache ~= nil and now - cache.at < 1 then
+		return cache.list
+	end
+	local LaneTowerRules = require(GetScriptDirectory() .. "/lib/systems/lane_tower_rules")
+	local list = {}
+	for _, building in pairs(GetUnitList(UNIT_LIST_ENEMY_BUILDINGS) or {}) do
+		if Fu.IsValidBuilding(building) and building:IsAlive() and building:IsTower() then
+			local okRange, range = pcall(building.GetAttackRange, building)
+			local loc = building:GetLocation()
+			list[#list + 1] = {
+				loc.x,
+				loc.y,
+				LaneTowerRules.Reach(okRange and range or nil, building:GetBoundingRadius(), bot:GetBoundingRadius()),
+			}
+		end
+	end
+	bot._wardTowers = { at = now, list = list }
+	return list
+end
+-- Drop the spots whose walk passes an enemy tower's reach (#15, game 150: Winter Wyvern's contest-spot trip led under
+-- the Dire bottom tower). Logs `[SHy-WARD] skip why=tower-path` once per 10s per spot.
+function WardMode.DropTowerPathSpots(spots, kind)
+	if spots == nil then
+		return spots
+	end
+	local towers = WardMode.EnemyTowers()
+	if #towers == 0 then
+		return spots
+	end
+	local now = DotaTime()
+	local me = bot:GetLocation()
+	local kept = {}
+	for _, spot in pairs(spots) do
+		local towerIdx, dist = nil, nil
+		if spot ~= nil and spot.location ~= nil then
+			towerIdx, dist = WardGoal.TowerPathRisk(me.x, me.y, spot.location.x, spot.location.y, towers)
+		end
+		if towerIdx == nil then
+			kept[#kept + 1] = spot
+		else
+			local key = kind .. WardGoal.Key(spot.location.x, spot.location.y)
+			local logAt = bot._wardTowerSkipLogAt
+			if logAt == nil then
+				logAt = {}
+				bot._wardTowerSkipLogAt = logAt
+			end
+			if now - (logAt[key] or -999) >= 10 then
+				logAt[key] = now
+				pcall(
+					print,
+					string.format(
+						"[SHy-WARD] t=%.0f %s skip why=tower-path kind=%s spot=%s at=%.0f,%.0f tower=%.0f,%.0f dist=%d reach=%d me=%.0f,%.0f",
+						now,
+						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+						tostring(kind),
+						tostring(spot.label or "-"),
+						spot.location.x,
+						spot.location.y,
+						towers[towerIdx][1],
+						towers[towerIdx][2],
+						math.floor(dist),
+						math.floor(towers[towerIdx][3]),
+						me.x,
+						me.y
+					)
+				)
+			end
+		end
+	end
+	return kept
+end
+-- Inside an enemy tower's reach with no allied lane creep near to take the shots: the ward mode gives way (desire 0)
+-- so retreat and the tower exit decide alone.
+function WardMode.YieldInEnemyTower()
+	local me = bot:GetLocation()
+	local towers = WardMode.EnemyTowers()
+	local towerIdx, dist = WardGoal.InTowerReach(me.x, me.y, towers)
+	if towerIdx == nil then
+		return false
+	end
+	if #(bot:GetNearbyLaneCreeps(700, false) or {}) >= 1 then
+		return false
+	end
+	local now = DotaTime()
+	if now >= (bot._wardTowerYieldLogAt or -999) + 5 then
+		bot._wardTowerYieldLogAt = now
+		pcall(
+			print,
+			string.format(
+				"[SHy-WARD] t=%.0f %s yield why=enemy-tower dist=%d reach=%d",
+				now,
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				math.floor(dist),
+				math.floor(towers[towerIdx][3])
+			)
+		)
+	end
+	return true
+end
+-- Goal hysteresis (lib/systems/ward_goal.lua ShouldSwitch): keep the spot picked earlier while it is on the list, until
+-- a new pick is clearly closer after the minimum hold. Sets bot._wardSwitch (the goal line's `switch=`).
+function WardMode.StickySpot(kind, spots, picked)
+	local now = DotaTime()
+	local hold = bot._wardHold
+	if picked == nil or picked.location == nil then
+		bot._wardHold = nil
+		return picked
+	end
+	if hold ~= nil and (hold.kind ~= kind or now - hold.seen > 5) then
+		hold = nil
+	end
+	local pickedKey = WardGoal.Key(picked.location.x, picked.location.y)
+	local held = nil
+	if hold ~= nil then
+		for _, spot in pairs(spots or {}) do
+			if spot ~= nil and spot.location ~= nil and WardGoal.Key(spot.location.x, spot.location.y) == hold.key then
+				held = spot
+				break
+			end
+		end
+	end
+	local use = picked
+	local why = nil
+	if hold == nil then
+		why = "new"
+	elseif held == nil then
+		why = "invalid"
+	elseif hold.key ~= pickedKey then
+		local switch, reason = WardGoal.ShouldSwitch(
+			true,
+			hold.since,
+			now,
+			GetUnitToLocationDistance(bot, held.location),
+			GetUnitToLocationDistance(bot, picked.location)
+		)
+		if switch then
+			why = reason
+		else
+			use = held
+		end
+	else
+		use = held
+	end
+	if why ~= nil then
+		bot._wardHold = { kind = kind, key = pickedKey, since = now, seen = now }
+		bot._wardSwitch = why
+	else
+		hold.seen = now
+	end
+	return use
 end
 -- Drop the spots whose pre-horn walk passes a river power rune (#15, games 106 and 107; the rule and the evidence are in
 -- bots/lib/systems/ward_goal.lua PreHornRisk). Another spot may still be picked; with none left the bot stays out of

@@ -145,3 +145,30 @@ T.test("ward goal pre-horn: segment distance", function()
 	T.near(Goal.SegmentDistance(0, 0, 10, 0, -4, 3), 5, 1e-9, "past the start: to the end point")
 	T.near(Goal.SegmentDistance(0, 0, 0, 0, 3, 4), 5, 1e-9, "a point segment")
 end)
+
+T.test("ward goal: a held spot stays through the minimum hold, then only a clearly closer spot wins", function()
+	local Goal = Load()
+	local sw = Goal.ShouldSwitch
+	T.eq(select(2, sw(false, 0, 1, 500, 100)), "invalid", "gone from the list")
+	T.eq(sw(true, 0, 3, 1000, 100), false, "closer but inside the 8s hold")
+	T.eq(sw(true, 0, 9, 1000, 900), false, "after the hold, only 10% closer")
+	T.eq(sw(true, 0, 9, 1000, 750), true, "25% closer wins")
+	T.eq(select(2, sw(true, 0, 9, 1000, 700)), "better", "reason")
+end)
+
+T.test("ward goal: a path through an enemy tower's reach is refused", function()
+	local Goal = Load()
+	local towers = { { 5000, -3000, 868 } }
+	local idx = Goal.TowerPathRisk(6500, -3800, 2588, -1248, towers)
+	T.eq(idx, 1, "walk past the tower")
+	T.eq(Goal.TowerPathRisk(6500, -3800, 7309, -4419, towers), nil, "spot away from the tower")
+	T.eq(Goal.TowerPathRisk(0, 0, 100, 100, towers), nil, "far away")
+	T.eq(Goal.TowerPathRisk(0, 0, 100, 100, nil), nil, "no towers")
+end)
+
+T.test("ward goal: inside an enemy tower's reach", function()
+	local Goal = Load()
+	local towers = { { 5000, -3000, 868 } }
+	T.eq(Goal.InTowerReach(5500, -3300, towers), 1, "inside")
+	T.eq(Goal.InTowerReach(6500, -3800, towers), nil, "outside")
+end)
