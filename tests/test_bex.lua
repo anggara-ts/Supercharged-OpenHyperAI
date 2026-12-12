@@ -780,8 +780,10 @@ T.test("bex rules: the Tendril goes on the line to the enemy group, short of it"
 	local R = require(GetScriptDirectory() .. "/lib/systems/bex_rules")
 	local points = { { x = 1200, y = 0 }, { x = 1300, y = 100 }, { x = 0, y = 3000 } }
 	local x, y, heroes = R.TendrilSpot(0, 0, points, 900, 800, 400)
-	T.near(x, 850, 1e-6, "400 short of the group's middle (1250)")
-	T.near(y, 50 * 850 / 1250, 1e-6, "on the line")
+	-- The group's middle is (1250, 50); the spot is 400 short of it on the line from Bex.
+	local dist = math.sqrt(1250 * 1250 + 50 * 50)
+	T.near(x, 1250 / dist * (dist - 400), 1e-6, "400 short of the group's middle")
+	T.near(y, 50 / dist * (dist - 400), 1e-6, "on the line")
 	T.eq(heroes, 2, "both heroes in its reach, not the far one")
 	x = R.TendrilSpot(0, 0, { { x = 3000, y = 0 } }, 900, 800, 400)
 	T.near(x, 900, 1e-6, "at most the cast range")
