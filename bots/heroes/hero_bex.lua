@@ -12,15 +12,30 @@ local BexRules = require(GetScriptDirectory() .. "/lib/systems/bex_rules")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
--- Talents (Ability10-17 of the game file, two per tier): level 10 Cosmic Horrors cooldown -2 over Eldritch Grasp radius
--- +50; level 15 The Howling Mass cooldown -15 over Cosmic Horror health +175; level 20 Madness magic resistance -0.2%
--- per stack over Engorge barrier per hero; level 25 Madness duration +1s over Cosmic Horror haste. No match data for
--- the hero yet: a first guess for a support that wants its spells more often. Fu.Skill.GetTalentBuild takes a tier's
--- first talent (in slot order) for { 0, 10 } and its second for { 10, 0 }.
+-- Maintainer trial (2026-12-12, #406): mid is her main role. "bex is more suitable for mid i think. 3rd skill is
+-- channeling and damaging area in her direction ... it is the main damage dealer." The draft gives her pos 2 first
+-- (hero_pos_weights.lua); pos 4 and 5 keep the support builds below.
+local isCore = sRole == "pos_1" or sRole == "pos_2" or sRole == "pos_3"
+-- Talents (Ability10-17 of the game file, two per tier): level 10 Cosmic Horrors cooldown -2 or Eldritch Grasp radius
+-- +50; level 15 Cosmic Horror health +175 or The Howling Mass cooldown -15; level 20 Madness magic resistance -0.2%
+-- per stack or Engorge barrier per hero; level 25 Cosmic Horror haste or Madness duration +1s. Fu.Skill.GetTalentBuild
+-- takes a tier's first talent (in slot order) for { 0, 10 } and its second for { 10, 0 }. No match data for the hero
+-- yet. Support: Horrors cooldown, Mass cooldown, Madness resistance, Madness duration. Mid (trial): Grasp radius at 10
+-- instead (tentacle_range and latch_range +50: the Grasp-Horrors-Shriek combo catches more heroes), the rest the same
+-- (the Madness magic-resistance talent feeds Shriek's magic damage).
 local tTalentTreeList = { ["t25"] = { 10, 0 }, ["t20"] = { 0, 10 }, ["t15"] = { 10, 0 }, ["t10"] = { 0, 10 } }
--- Cosmic Horrors first (root_duration 1.0 / 1.5 / 2.0 / 2.5 and impact_damage 50-125 grow, AbilityCooldown 16 flat),
--- Eldritch Grasp second (AbilityCooldown 26 / 22 / 18 / 14), one point of Shriek early, the ultimate at 6 / 12 / 18.
+if isCore then
+	tTalentTreeList["t10"] = { 10, 0 }
+end
+-- Support: Cosmic Horrors first (root_duration 1.0 / 1.5 / 2.0 / 2.5 and impact_damage 50-125 grow, AbilityCooldown 16
+-- flat), Eldritch Grasp second (AbilityCooldown 26 / 22 / 18 / 14), one point of Shriek early, the ultimate at 6 / 12 /
+-- 18. Mid (trial): Shriek maxed first (damage_per_second_tooltip 50 / 100 / 150 / 200 for AbilityChannelTime 4.0, the
+-- damage dealer), one point each of Cosmic Horrors (level 1) and Eldritch Grasp (level 3) for the combo, then Horrors
+-- (the root grows), then Grasp.
 local tAllAbilityBuildList = { { 1, 2, 1, 3, 1, 6, 1, 2, 2, 2, 6, 3, 3, 3, 6 } }
+if isCore then
+	tAllAbilityBuildList = { { 1, 3, 2, 3, 3, 6, 3, 1, 1, 1, 6, 2, 2, 2, 6 } }
+end
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
@@ -61,10 +76,33 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_lotus_orb",
 	"item_moon_shard",
 }
--- The draft gives Bex the support positions; a core slot (a forced test pick) gets the pos 4 list.
-sRoleItemsBuyList["pos_1"] = sRoleItemsBuyList["pos_4"]
-sRoleItemsBuyList["pos_2"] = sRoleItemsBuyList["pos_4"]
-sRoleItemsBuyList["pos_3"] = sRoleItemsBuyList["pos_4"]
+-- Mid (maintainer trial, 2026-12-12): a channel caster that stands still and disarmed for 4s (Shriek), built like the
+-- pos 2 casters Lina and Pugna. Stratz and Dotabuff had no Bex data on 2026-12-12, so this is a hand list. Null
+-- Talisman and Bottle for the lane; Arcane Boots and Kaya for the mana of three spells in a row (the combo costs 270 to
+-- 390); Black King Bar so a stun does not break the channel; Blink to start the combo from the fog; Shard and Scepter as for the supports;
+-- Octarine Core for the cooldowns of the three spells.
+sRoleItemsBuyList["pos_2"] = {
+	"item_tango",
+	"item_double_branches",
+	"item_faerie_fire",
+	"item_circlet",
+	"item_mantle",
+	"item_null_talisman",
+	"item_bottle",
+	"item_magic_wand",
+	"item_arcane_boots",
+	"item_kaya",
+	"item_black_king_bar",
+	"item_blink",
+	"item_aghanims_shard",
+	"item_ultimate_scepter",
+	"item_octarine_core",
+	"item_ultimate_scepter_2",
+	"item_moon_shard",
+}
+-- A safe or off lane slot (a forced test pick) gets the mid list.
+sRoleItemsBuyList["pos_1"] = sRoleItemsBuyList["pos_2"]
+sRoleItemsBuyList["pos_3"] = sRoleItemsBuyList["pos_2"]
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = { "item_black_king_bar", "item_quelling_blade" }
 if Fu.Role.IsPvNMode() or Fu.Role.IsAllShadow() then

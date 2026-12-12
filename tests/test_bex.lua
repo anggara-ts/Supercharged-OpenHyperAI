@@ -291,11 +291,11 @@ end)
 
 -- 5. Drafting -------------------------------------------------------------------------------------------------------
 
-T.test("bex: in the drafting pool as a support, below the always-candidate weight", function()
+T.test("bex: in the drafting pool, mid first (maintainer trial), below the always-candidate weight", function()
 	Stub.reset({ hero = "npc_dota_hero_lion", slot = 5 })
 	local weights = data("hero_pos_weights").GetHeroPositions()[BEX]
 	T.ok(weights ~= nil, "Bex has position weights (the pool and forced test picks need them)")
-	T.eq(table.concat(weights, ","), "5,5,5,45,45", "hand weights: pos 4 and 5")
+	T.eq(table.concat(weights, ","), "5,45,5,25,20", "hand weights: pos 2, then pos 4 and 5")
 	T.ok(string.find(T.read("bots/hero_selection.lua"), '"npc_dota_hero_bex",', 1, true), "on the weak-hero list")
 end)
 
@@ -331,6 +331,27 @@ T.test("bex: the skill list takes the talents the file names", function()
 	T.eq(list[15], "special_bonus_unique_bex_howling_mass_cooldown", "level 15 talent")
 	T.eq(list[18], "special_bonus_unique_bex_madness_magic_resist_debuff_per_stack", "level 20 talent")
 	T.eq(list[19], "special_bonus_unique_bex_madness_debuff_duration", "level 25 talent")
+end)
+
+T.test("bex: mid (maintainer trial) maxes Shriek first and takes the Grasp radius talent", function()
+	Stub.reset({ hero = BEX, slot = 2 })
+	Stub.setSlots(GetBot(), bexSlots())
+	local ok, X = Stub.load("bots/heroes/hero_bex")
+	if not ok then
+		error(tostring(X), 0)
+	end
+	local list = X.sSkillList
+	local shriekRanks = 0
+	for point = 1, 7 do
+		if list[point] == "bex_shriek" then
+			shriekRanks = shriekRanks + 1
+		end
+	end
+	T.eq(shriekRanks, 4, "Shriek maxed by level 7")
+	T.eq(list[1], "bex_cosmic_horrors", "a point of Cosmic Horrors at level 1")
+	T.eq(list[3], "bex_eldritch_grasp", "Eldritch Grasp at level 3: the combo is up")
+	T.eq(list[10], "special_bonus_unique_bex_eldritch_grasp_radius", "level 10 talent")
+	T.ok(X.sBuyList ~= nil and #X.sBuyList > 0, "a pos 2 item list")
 end)
 
 T.test("bex: the self-cast probe of Eldritch Grasp reads refused, or ok, 1.5s later", function()
