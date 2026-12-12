@@ -81,6 +81,10 @@ HuskarRules.SPAM_HP = 0.39
 HuskarRules.HP_WINDOW = 2.0
 HuskarRules.HP_MIN_SPAN = 0.6
 HuskarRules.HP_STEP = 0.2
+-- A cost that lands after its cast (Life Break pays at the end of the leap): it is noted on the think his HP drops
+-- by COST_SEEN of it, for up to COST_WAIT seconds after the cast.
+HuskarRules.COST_SEEN = 0.6
+HuskarRules.COST_WAIT = 3
 -- Life Break's cost and damage, share of current HP per level (Valve datafeed herodata hero_id=59:
 -- health_cost_percent / health_damage 0.32 / 0.38 / 0.44), used when the ability's special value reads 0.
 HuskarRules.LIFE_BREAK_SHARE = { 0.32, 0.38, 0.44 }
@@ -132,8 +136,23 @@ function HuskarRules.CostNote(costs, now, hp)
 	return costs
 end
 
--- HP lost per second over the samples (regen is inside it: this is the net loss), without his own costs since the
--- first sample. nil until the samples span HP_MIN_SPAN; 0 when he gained HP.
+-- A cost that may land later than its cast. pending: { at =, share = } (the cast's time, the cost as a share of his
+-- HP); prevHealth, health: his HP on the last think and now. Returns the HP to note now (nil: it has not landed),
+-- and whether it is still awaited.
+function HuskarRules.LandedCost(pending, now, prevHealth, health)
+	if pending == nil then
+		return nil, false
+	end
+	local expected = (pending.share or 0) * (prevHealth or 0)
+	if expected > 0 and (prevHealth or 0) - (health or 0) >= HuskarRules.COST_SEEN * expected then
+		return expected, false
+	end
+	return nil, now - pending.at < HuskarRules.COST_WAIT
+end
+
+-- HP lost per second over the samples (regen is inside it: this is the net loss), without his own costs after the
+-- first sample (a cost noted on the first sample's think is already in that sample). nil until the samples span
+-- HP_MIN_SPAN; 0 when he gained HP.
 function HuskarRules.LossRate(samples, now, health, costs)
 	local first = samples ~= nil and samples[1] or nil
 	if first == nil then
@@ -145,7 +164,7 @@ function HuskarRules.LossRate(samples, now, health, costs)
 	end
 	local own = 0
 	for _, cost in ipairs(costs or {}) do
-		if cost.t >= first.t and cost.t <= now then
+		if cost.t > first.t and cost.t <= now then
 			own = own + cost.hp
 		end
 	end

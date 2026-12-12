@@ -376,6 +376,43 @@ T.test("huskar_rules: his own HP costs are not enemy damage", function()
 	T.eq(#costs, 1, "the cost of t=0.4 is older than the window")
 	T.eq(#R.CostNote(costs, 0.5, nil), 0, "the clock went back")
 	T.eq(R.LossRate(samples, 1.0, 870, { { t = 0.5, hp = 2000 } }), 0, "never negative")
+	-- Life Break pays at the end of the leap: cast at t=0, the 416 HP gone at t=0.5, then 10 HP a second of damage.
+	-- The cost is noted on the think his HP drops, so no read up to 2.4 s later takes it for damage.
+	local pending = { at = 0, share = 0.32 }
+	local prev = 1300
+	local noted = nil
+	samples, costs = nil, nil
+	for step = 0, 24 do
+		local t = step * 0.1
+		local hp = step < 5 and 1300 or 884 - (step - 5)
+		samples = R.HpSample(samples, t, hp)
+		local landed, awaited = R.LandedCost(pending, t, prev, hp)
+		if landed ~= nil then
+			costs = R.CostNote(costs, t, landed)
+			noted = t
+		end
+		if not awaited then
+			pending = nil
+		end
+		costs = R.CostNote(costs, t, nil)
+		prev = hp
+		if step >= 8 then
+			local loss = R.LossRate(samples, t, hp, costs)
+			T.ok(
+				loss ~= nil and loss <= 15,
+				"t=" .. t .. ": the late cost is not damage (loss " .. tostring(loss) .. ")"
+			)
+		end
+	end
+	T.near(noted, 0.5, 1e-9, "noted when it landed")
+	T.eq(pending, nil, "no longer awaited")
+	-- A cost that never lands is dropped after COST_WAIT.
+	local landed, awaited = R.LandedCost({ at = 0, share = 0.32 }, 1, 1300, 1290)
+	T.eq(landed, nil, "a small loss is not the cost")
+	T.eq(awaited, true, "still awaited after 1 s")
+	landed, awaited = R.LandedCost({ at = 0, share = 0.32 }, 3.5, 1300, 1290)
+	T.eq(awaited, false, "given up after 3 s")
+	T.eq(R.LandedCost(nil, 1, 1300, 800), nil, "nothing pending")
 end)
 
 T.test("huskar_rules: the measured HP loss", function()
@@ -557,7 +594,24 @@ T.test("huskar_fight: he hits the creeps back, the last will is a stand", functi
 	T.eq(Fight.Read(bot).verdict, "trade", "over after the hold")
 	T.ok(printed("huskar fight-read-result verdict=stand"), "the stand's result line")
 	T.eq(bot._huskarReadErr, nil, "no read error at the end")
-	-- The last will module: Huskar has no spell list, and no last-will-none line any more.
+	-- Under Break his passive is off: no stand, and a line of its own (the shared rules run him).
+	Stub.time = 310
+	bot.HasModifier = function(_, name)
+		return name == "modifier_viper_viper_strike_slow"
+	end
+	T.eq(Fight.LastWill(bot, { ttd = 0.9 }), true, "under Break the last will is still his own line")
+	T.eq(bot._huskarRead.verdict, "generic", "no stand under Break")
+	T.ok(printed("huskar last-will-skip why=break"), "the last-will-skip line")
+	T.eq(Fight.HitBack(bot), false, "no hit-back order under Break")
+	T.eq(bot._huskarHookErr, nil, "no hook error")
+	-- A broken hook prints once and gives its fallback.
+	bot.GetUnitName = function()
+		error("boom")
+	end
+	T.eq(Fight.HitBack(bot), false, "a broken hit-back gives no order")
+	T.eq(Fight.LifeBreakGate(bot, nil, nil), true, "a broken Life Break gate does not hold the cast")
+	T.ok(printed("huskar hit-back error="), "the hook error line")
+	-- Another hero: no stand, no order.
 	local lich = Stub.reset({ hero = "npc_dota_hero_lich", time = 300 })
 	Fight = require(GetScriptDirectory() .. "/lib/systems/huskar_fight")
 	T.eq(Fight.LastWill(lich, { ttd = 0.9 }), false, "another hero: no stand")

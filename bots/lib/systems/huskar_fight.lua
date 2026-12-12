@@ -122,15 +122,31 @@ local function NoteCosts(bot, now, health, maxHealth)
 		seen = {}
 		bot._huskarCostSeen = seen
 	end
+	-- Life Break pays at the end of the leap, not when its cooldown starts: the cost is noted on the think his HP
+	-- drops (HuskarRules.LandedCost). Noted at the cast, a late drop read as about 200 HP a second of damage two
+	-- seconds later.
 	local lifeBreak = Ability(bot, "huskar_life_break")
 	if lifeBreak ~= nil then
 		local onCooldown = (lifeBreak:GetCooldownTimeRemaining() or 0) > 0
 		if onCooldown and seen.lifeBreak == false then
-			local share =
-				Rules.LifeBreakShare(lifeBreak:GetSpecialValueFloat("health_cost_percent"), lifeBreak:GetLevel())
-			costs = Rules.CostNote(costs, now, (seen.health or health) * share)
+			seen.pending = {
+				at = now,
+				share = Rules.LifeBreakShare(
+					lifeBreak:GetSpecialValueFloat("health_cost_percent"),
+					lifeBreak:GetLevel()
+				),
+			}
 		end
 		seen.lifeBreak = onCooldown
+	end
+	if seen.pending ~= nil then
+		local landed, awaited = Rules.LandedCost(seen.pending, now, seen.health or health, health)
+		if landed ~= nil then
+			costs = Rules.CostNote(costs, now, landed)
+		end
+		if not awaited then
+			seen.pending = nil
+		end
 	end
 	local innerFire = Ability(bot, "huskar_inner_fire")
 	if innerFire ~= nil then
@@ -186,8 +202,9 @@ local function TrackEpisode(bot, now, read)
 	if episode == nil and live then
 		episode = { verdict = read.verdict, start = now, hp = read.health, kills = Kills(bot), idleMax = 0 }
 		bot._huskarEpisode = episode
-	elseif episode ~= nil and now - episode.start >= 1 and (read.idle or 0) < 99 then
-		-- From the second second on: the first one may still be the walk the stand replaced.
+	elseif episode ~= nil and now - episode.start >= 1 and read.canHit and (read.idle or 0) < 99 then
+		-- From the second second on (the first may still be the walk the stand replaced), and only while he has
+		-- somebody in reach and may attack: a stand with nobody to hit is left to the shared rules.
 		episode.idleMax = math.max(episode.idleMax or 0, read.idle or 0)
 	end
 end
@@ -359,6 +376,8 @@ local function Compute(bot, frame)
 	read.creepTarget = creepTarget
 	read.allyCreeps = allyCreeps
 	read.tower = towerDps > 0
+	read.canHit = (target ~= nil or creepTarget ~= nil)
+		and not (bot:IsStunned() or bot:IsDisarmed() or bot:IsHexed() or bot:IsNightmared())
 	read.idle = Idle(bot)
 	local state = bot._huskarState
 	if state == nil then
@@ -570,13 +589,29 @@ end
 
 -- The last will of a hero with no last-will spell (bots/lib/systems/last_will.lua, `why=no-list`): Huskar is about
 -- to die, so he dies fighting (maintainer, 2026-12-12). Starts a stand, kept HuskarRules.STAND_HOLD seconds; not
--- under Break. will: the last will's state ({ ttd, hp, ... }). Returns true when the stand is on.
+-- under Break (`last-will-skip why=break`: the shared rules run him). will: the last will's state ({ ttd, hp, ... }).
+-- Returns true for Huskar (the line is printed here), false for every other hero.
 function HuskarFight.LastWill(bot, will)
 	local read = HuskarFight.Read(bot)
-	if read == nil or read.verdict == "generic" or read.why == "error" then
+	if read == nil then
 		return false
 	end
 	local now = DotaTime()
+	if read.verdict == "generic" or read.why == "error" then
+		if now >= (bot._huskarWillLogAt or -999) then
+			bot._huskarWillLogAt = now + 3
+			Say(
+				string.format(
+					"[SHy-CORNERED] t=%.0f huskar last-will-skip why=%s ttd=%.2f hp=%.2f",
+					now,
+					read.verdict == "generic" and "break" or "read-error",
+					will ~= nil and will.ttd or -1,
+					read.hpRatio or 0
+				)
+			)
+		end
+		return true
+	end
 	local state = bot._huskarState
 	if state == nil then
 		state = {}
@@ -752,5 +787,34 @@ function HuskarFight.LifeBreakGate(bot, target, ability)
 	end
 	return ok
 end
+
+-- Every hook is guarded: an error in one must not take his casts, the laning think or the last will with it. One
+-- line per bot and hook: [SHy-HUSKAR] t= huskar <hook> error=.
+local function Guarded(name, fn, fallback, fallback2)
+	return function(bot, ...)
+		local ok, first, second = pcall(fn, bot, ...)
+		if ok then
+			return first, second
+		end
+		if bot ~= nil then
+			local seen = bot._huskarHookErr
+			if seen == nil then
+				seen = {}
+				bot._huskarHookErr = seen
+			end
+			if not seen[name] then
+				seen[name] = true
+				Say(string.format("[SHy-HUSKAR] t=%.0f huskar %s error=%s", DotaTime(), name, tostring(first)))
+			end
+		end
+		return fallback, fallback2
+	end
+end
+HuskarFight.HitBack = Guarded("hit-back", HuskarFight.HitBack, false)
+HuskarFight.LastWill = Guarded("last-will", HuskarFight.LastWill, false)
+HuskarFight.InnerFireGate = Guarded("inner-fire-gate", HuskarFight.InnerFireGate, true, false)
+HuskarFight.LogInnerFire = Guarded("inner-fire-log", HuskarFight.LogInnerFire)
+HuskarFight.CanSpam = Guarded("spam-gate", HuskarFight.CanSpam, false)
+HuskarFight.LifeBreakGate = Guarded("life-break-gate", HuskarFight.LifeBreakGate, true)
 
 return HuskarFight
