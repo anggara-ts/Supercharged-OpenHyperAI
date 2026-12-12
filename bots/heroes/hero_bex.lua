@@ -1162,10 +1162,13 @@ function X.MassTick()
 			X.Log(
 				"engorge",
 				3,
-				"engorge why=%s heroes=%d towerDist=%.0f",
+				"engorge why=%s heroes=%d towerDist=%.0f cdShriek=%.1f cdHorrors=%.1f cdGrasp=%.1f",
 				engorgeWhyNow,
 				engorgeHeroes,
-				engorgeDir == "tower" and GetUnitToLocationDistance(bot, engorgeGoal) or -1
+				engorgeDir == "tower" and GetUnitToLocationDistance(bot, engorgeGoal) or -1,
+				shriekAbility:GetCooldownTimeRemaining(),
+				cosmicHorrorsAbility:GetCooldownTimeRemaining(),
+				eldritchGraspAbility:GetCooldownTimeRemaining()
 			)
 			bot._bexEngorge = {
 				at = now,
@@ -1339,10 +1342,18 @@ function X.ConsiderEngorge()
 		damage = 150
 	end
 	local heroes = HittableHeroesNear(bot:GetLocation(), radius - 25)
-	local killable, allyDying = 0, false
+	local killable, allyDying, killSoon = 0, false, false
 	for _, enemy in ipairs(heroes) do
 		if Fu.CanKillTarget(enemy, damage, DAMAGE_TYPE_MAGICAL) then
 			killable = killable + 1
+		end
+		-- A hero under 40% with one of our heroes within 800: a kill our team is about to make.
+		if Fu.GetHP(enemy) < 0.4 then
+			for _, ally in pairs(Fu.GetAlliesNearLoc(enemy:GetLocation(), 800) or {}) do
+				if ally ~= bot and Fu.IsValidHero(ally) and not ally:IsIllusion() then
+					killSoon = true
+				end
+			end
 		end
 		for _, ally in pairs(Fu.GetAlliesNearLoc(enemy:GetLocation(), 400) or {}) do
 			if
@@ -1380,6 +1391,8 @@ function X.ConsiderEngorge()
 		allyDying = allyDying,
 		towerDist = towerDist,
 		alliesAhead = alliesAhead,
+		stall = BexRules.StallReady(X.StallSpells()),
+		killSoon = killSoon,
 	})
 	if not cast then
 		return BOT_ACTION_DESIRE_NONE, nil
@@ -1390,6 +1403,20 @@ function X.ConsiderEngorge()
 		goal = nil
 	end
 	return BOT_ACTION_DESIRE_HIGH, why, goal, dir, #heroes
+end
+
+-- Shriek, Cosmic Horrors and Eldritch Grasp for BexRules.StallReady.
+function X.StallSpells()
+	local spells = {}
+	for _, ability in ipairs({ shriekAbility, cosmicHorrorsAbility, eldritchGraspAbility }) do
+		spells[#spells + 1] = {
+			trained = ability:IsTrained(),
+			ready = Fu.CanCastAbility(ability),
+			cd = ability:GetCooldownTimeRemaining(),
+			affordable = bot:GetMana() >= ability:GetManaCost(),
+		}
+	end
+	return spells
 end
 
 -- Inside the engorge_duration (2.0s, + 0.3 for the cast point) after an Engorge order.

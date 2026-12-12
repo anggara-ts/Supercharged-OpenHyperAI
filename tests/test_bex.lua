@@ -1190,3 +1190,52 @@ T.test("bex: Engorge finishes a hero the ejection kills", function()
 	T.eq(orders[1], "bex_engorge", "Engorge")
 	T.ok(printed("engorge why=finish heroes=1"), "the finish line")
 end)
+
+T.test("bex rules: Engorge to stall while her spells come back (maintainer, 2026-12-12)", function()
+	local R = rules()
+	local down = {
+		{ trained = true, ready = false, cd = 2.0, affordable = true },
+		{ trained = true, ready = false, cd = 6, affordable = true },
+		{ trained = true, ready = false, cd = 9, affordable = true },
+	}
+	T.eq(R.StallReady(down), true, "all down, Shriek back in 2s")
+	down[1].cd = 4
+	T.eq(R.StallReady(down), false, "nothing back within 2.5s")
+	down[1].cd, down[1].affordable = 1, false
+	T.eq(R.StallReady(down), false, "back but no mana for it")
+	T.eq(
+		R.StallReady({ { trained = true, ready = true }, { trained = true, ready = false, cd = 1, affordable = true } }),
+		false,
+		"a spell is ready: use it"
+	)
+	T.eq(
+		R.StallReady({ { trained = false }, { trained = true, ready = false, cd = 1, affordable = true } }),
+		true,
+		"untrained skipped"
+	)
+	T.eq(select(2, R.Engorge({ heroesIn = 2, stall = true })), "stall", "stall")
+	T.eq(R.Engorge({ heroesIn = 2, stall = true, killSoon = true }), false, "not when our team is about to kill one")
+	T.eq(select(2, R.Engorge({ heroesIn = 2, stall = true, towerDist = 600 })), "tower", "the tower first")
+end)
+
+T.test("bex: in the Mass with every spell down and one back soon, Engorge stalls (why=stall)", function()
+	local X = loadBex()
+	local bot, orders = massBex({ "bex_engorge", "bex_shriek", "bex_cosmic_horrors", "bex_eldritch_grasp" })
+	for name, cd in pairs({ bex_shriek = 1.5, bex_cosmic_horrors = 7, bex_eldritch_grasp = 9 }) do
+		local ability = bot:GetAbilityByName(name)
+		ability.IsFullyCastable = function()
+			return false
+		end
+		ability.GetCooldownTimeRemaining = function()
+			return cd
+		end
+	end
+	Stub.teams[GetOpposingTeam()][1]._loc = bot._loc + Vector(200, 0, 0)
+	Stub.teams[GetOpposingTeam()][2]._loc = bot._loc + Vector(250, 50, 0)
+	X.SkillsComplement()
+	T.eq(orders[1], "bex_engorge", "Engorge")
+	T.ok(
+		printed("engorge why=stall heroes=2 towerDist=%-1 cdShriek=1%.5 cdHorrors=7%.0 cdGrasp=9%.0"),
+		"the stall line"
+	)
+end)

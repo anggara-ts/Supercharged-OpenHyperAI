@@ -367,8 +367,13 @@ end
 --   "finish": the ejection damage kills a swallowed hero (o.killable >= 1);
 --   "save": a swallowed hero is about to kill an ally hero next to him (o.allyDying);
 --   "tower": our tower within ENGORGE_AHEAD (o.towerDist; dir "tower") or ENGORGE_ALLIES allied heroes within it
---   (o.alliesAhead; dir "allies"): she rolls there during the 2s, so they are thrown under it.
+--   (o.alliesAhead; dir "allies"): she rolls there during the 2s, so they are thrown under it;
+--   "stall" (maintainer, 2026-12-12: "engorge can also be used to wait for skills cooldown when all already used"):
+--   Shriek, Cosmic Horrors and Eldritch Grasp are all down and one comes back within STALL_BACK (o.stall), and no
+--   swallowed hero is one our team is about to kill (o.killSoon: the ejection could throw him out of it).
 -- o.heroesIn: enemy heroes within the radius; o.shrieking. Returns cast, why, dir ("tower" / "allies" / nil).
+-- STALL_BACK: engorge_duration 2.0 + AbilityCastPoint 0.3 + 0.2.
+BexRules.STALL_BACK = 2.5
 BexRules.ENGORGE_AHEAD = 900
 BexRules.ENGORGE_ALLIES = 2
 function BexRules.Engorge(o)
@@ -387,7 +392,27 @@ function BexRules.Engorge(o)
 	if (o.alliesAhead or 0) >= BexRules.ENGORGE_ALLIES then
 		return true, "tower", "allies"
 	end
+	if o.stall and not o.killSoon then
+		return true, "stall", nil
+	end
 	return false, nil, nil
+end
+
+-- The stall check: spells = { {trained=, ready=, cd=, affordable=} } for Shriek, Cosmic Horrors and Eldritch Grasp. True
+-- when none of the trained ones is ready and one is affordable and back within STALL_BACK.
+function BexRules.StallReady(spells)
+	local back = false
+	for _, spell in ipairs(spells) do
+		if spell.trained then
+			if spell.ready then
+				return false
+			end
+			if spell.affordable and (spell.cd or math.huge) <= BexRules.STALL_BACK then
+				back = true
+			end
+		end
+	end
+	return back
 end
 
 -- Where the Scepter Tendril (bex_tendril, cast range 900, attack_range 800) goes: on the way from Bex to the enemy,
