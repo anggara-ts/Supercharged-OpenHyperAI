@@ -1,0 +1,264 @@
+-- Shared bot system: pure rules for a laning support pulling a neutral camp into our next lane wave (#408). No bot
+-- API calls, so they are tested with plain numbers (tests/test_lane_pull_rules.lua). The runtime part is
+-- bots/lib/systems/lane_pull.lua.
+--
+-- Why: when our wave pushes into the enemy T1 (maintainer, test game on 9bc4e25, 3:00), the enemy laners are safe
+-- under their tower and our supports fight there for nothing. A support hits a small or medium camp of ours by the
+-- lane and walks to our next wave; the neutrals follow it, our creeps fight them off the lane, the wave does not
+-- reach the front, and the lane comes back toward our tower ("ally supports should pull camps instead to pull creeps
+-- towards camp and holding push", maintainer decision 2026-12-12).
+--
+-- The hit is timed from the live wave, not from a clock second: the bot hits when our wave's time to the lane point
+-- next to the camp is about the neutrals' time to get there. The numbers marked UNVERIFIED are first guesses; the
+-- [SHy-PULL] camp-candidate / start / hit / result lines log what is needed to tune them.
+local LanePullRules = {}
+
+-- When a support may pull (game seconds). Neutral camps are empty before their first spawn; the camp check covers
+-- that. After LANE_PHASE_END the laning mode itself fades out (mode_laning_generic.lua, supports 0.45 until 10:00).
+LanePullRules.START_TIME = 60
+LanePullRules.END_TIME = 10 * 60
+-- Lane creeps spawn every 30 s: at most one pull per wave per bot.
+LanePullRules.WAVE_PERIOD = 30
+LanePullRules.MIN_HP = 0.6
+-- The lane front (our side's) as a share of the way from our T1 to the enemy T1: from this on, our wave pushes into
+-- their tower half of the lane. "Past the lane middle" with a little margin (a guess; the start line logs front=).
+LanePullRules.FRONT_MIN = 0.55
+-- Camps: the camp centre within PATH_DIST_MAX of our lane's creep path, sampled from a bit behind our T1 to the lane
+-- middle. UNVERIFIED: how far neutrals follow the hero before they reset (their leash) is not in the game data the
+-- bots read; 1300 is a first guess, the camp-candidate line logs every camp's pathDist.
+LanePullRules.PATH_DIST_MAX = 1300
+-- The farthest camp (straight line from the bot) a pull starts for.
+LanePullRules.MAX_DIST = 3200
+-- After this many failed pulls (no aggro, neutrals reset, no meet) and no success, a camp is not tried again.
+LanePullRules.CAMP_FAILS_MAX = 2
+-- The bot waits this far from the camp centre toward the lane point (out of the camp, a guess).
+LanePullRules.WAIT_DIST = 450
+-- Hit when our wave reaches the lane point no later than the neutrals' trip there plus this margin (seconds).
+-- UNVERIFIED: the hero needs time to swing and turn, the neutrals trail it; tune from the hit line's waveEta /
+-- neutralEta and the result.
+LanePullRules.HIT_MARGIN = 1.5
+-- A wave creep more than this past the lane point (toward the enemy T1) has passed the camp: wait for the next wave.
+LanePullRules.PASS_SLACK = 300
+-- Phase limits (seconds): walking to the camp, waiting for a wave (one wave period and a bit), the hit landing, and
+-- leading the neutrals to our creeps.
+LanePullRules.WALK_MAX = 20
+LanePullRules.WAIT_MAX = 35
+LanePullRules.HIT_MAX = 2.5
+LanePullRules.LEAD_MAX = 8
+-- Neutrals that targeted the bot and stopped (none on it for this long, no meet): they went back to their camp.
+LanePullRules.RESET_AFTER = 2
+-- The result line waits this long after the hit (or the start, when there was no hit) to read the front again.
+LanePullRules.RESULT_AFTER = 30
+-- The laning desire while a pull runs (the laning mode's own is 0.45 for a support, scaled down by HP near enemies):
+-- below the ward trips (0.6), the stack (0.55), retreat and fights.
+LanePullRules.PULL_DESIRE = 0.5
+-- The laning mode's own desire under which a running pull is dropped (its own reasons to stand down: enemies at our
+-- ancient, a high-ground push, a hurt bot under fire).
+LanePullRules.MIN_LANING_DESIRE = 0.2
+
+-- Second of the minute (0 <= s < 60).
+function LanePullRules.Second(dotaTime)
+	return dotaTime - math.floor(dotaTime / 60) * 60
+end
+
+-- The lane front as a share of the way from our T1 (0) to the enemy T1 (1), from the front's distance to each.
+-- Direction-free: it does not depend on which end the engine counts lane amounts from.
+function LanePullRules.FrontShare(distToOurT1, distToEnemyT1)
+	local total = (distToOurT1 or 0) + (distToEnemyT1 or 0)
+	if total <= 0 then
+		return 0
+	end
+	return distToOurT1 / total
+end
+
+-- Lane amounts to sample for the creep path: from a bit behind our T1 (30 % of the T1-to-middle span) to the middle.
+-- Works for both teams (our T1's amount above or below 0.5). Returns a list of amounts, `steps` + 1 of them.
+function LanePullRules.PathSamples(ourT1Amount, steps)
+	local mid = 0.5
+	local from = ourT1Amount + (ourT1Amount - mid) * 0.3
+	from = math.max(0, math.min(1, from))
+	steps = steps or 24
+	local list = {}
+	for i = 0, steps do
+		list[#list + 1] = from + (mid - from) * i / steps
+	end
+	return list
+end
+
+-- Whether a support may start a pull.
+--   f.pos            position 1..5
+--   f.time           DotaTime()
+--   f.lastPullAt     DotaTime() of this bot's last pull start (nil: none)
+--   f.hp             HP ratio
+--   f.front          FrontShare of our lane front (nil: unknown, a T1 is down)
+--   f.partnerThreat  the lane core is under threat (StackRules.PartnerThreat)
+--   f.enemyNear      a visible enemy hero near the bot
+--   f.stacking       a camp stack runs or holds (stack.lua)
+-- Returns ok, why.
+function LanePullRules.CanStart(f)
+	if f.pos ~= 4 and f.pos ~= 5 then
+		return false, "not-support"
+	end
+	if f.time < LanePullRules.START_TIME then
+		return false, "too-early"
+	end
+	if f.time >= LanePullRules.END_TIME then
+		return false, "too-late"
+	end
+	if f.lastPullAt ~= nil and f.time - f.lastPullAt < LanePullRules.WAVE_PERIOD then
+		return false, "same-wave"
+	end
+	if f.front == nil then
+		return false, "no-t1"
+	end
+	if f.front < LanePullRules.FRONT_MIN then
+		return false, "not-pushed"
+	end
+	if (f.hp or 0) < LanePullRules.MIN_HP then
+		return false, "low-hp"
+	end
+	if f.stacking then
+		return false, "stacking"
+	end
+	if f.partnerThreat then
+		return false, "partner-threat"
+	end
+	if f.enemyNear then
+		return false, "enemy-near"
+	end
+	return true, "ok"
+end
+
+-- Whether a camp can be pulled into our lane.
+--   c.ourSide     the camp is on our side by position
+--   c.type        small / medium / large / ancient
+--   c.pathDist    camp centre to the nearest sampled point of our creep path
+--   c.dist        straight distance bot -> camp
+--   c.fails, c.wins  failed / successful pulls of this camp this game
+--   c.claimed     another bot of ours pulls or stacks it now
+-- Returns ok, why.
+function LanePullRules.CampOk(c)
+	if not c.ourSide then
+		return false, "not-our-side"
+	end
+	if c.type ~= "small" and c.type ~= "medium" then
+		return false, "type"
+	end
+	if (c.pathDist or math.huge) > LanePullRules.PATH_DIST_MAX then
+		return false, "off-path"
+	end
+	if (c.dist or math.huge) > LanePullRules.MAX_DIST then
+		return false, "far"
+	end
+	if (c.fails or 0) >= LanePullRules.CAMP_FAILS_MAX and (c.wins or 0) == 0 then
+		return false, "camp-failed"
+	end
+	if c.claimed then
+		return false, "claimed"
+	end
+	return true, "ok"
+end
+
+-- The nearest allowed camp. isUnsafe(c), if given, is asked only for allowed camps, nearest first (its checks cost
+-- engine calls); it returns false or the reason ("enemy", "empty"; true reads as "enemy"). Each camp keeps its reason
+-- in c.why. Returns the chosen table or nil.
+function LanePullRules.PickCamp(camps, isUnsafe)
+	local allowed = {}
+	for _, c in ipairs(camps or {}) do
+		local ok, why = LanePullRules.CampOk(c)
+		c.why = why
+		if ok then
+			allowed[#allowed + 1] = c
+		end
+	end
+	table.sort(allowed, function(a, b)
+		return a.dist < b.dist
+	end)
+	for _, c in ipairs(allowed) do
+		local unsafe = isUnsafe ~= nil and isUnsafe(c) or false
+		if unsafe then
+			c.why = type(unsafe) == "string" and unsafe or "enemy"
+		else
+			return c
+		end
+	end
+	return nil
+end
+
+-- A wave creep's time (s) to the lane point next to the camp, nil when it has passed it.
+--   distToPoint   creep -> lane point
+--   ahead         how far the creep is past the lane point toward the enemy T1 (negative: still coming)
+--   speed         the creep's move speed
+function LanePullRules.WaveEta(distToPoint, ahead, speed)
+	if (ahead or 0) > LanePullRules.PASS_SLACK then
+		return nil
+	end
+	if (ahead or 0) > 0 then
+		return 0
+	end
+	return (distToPoint or 0) / math.max(100, speed or 325)
+end
+
+-- The neutrals' time (s) from the camp to the lane point, at their move speed.
+function LanePullRules.NeutralEta(campToPoint, neutralSpeed)
+	return (campToPoint or 0) / math.max(100, neutralSpeed or 300)
+end
+
+-- Hit now: our wave reaches the lane point no later than the neutrals could, plus the margin.
+function LanePullRules.HitNow(waveEta, neutralEta)
+	if waveEta == nil or neutralEta == nil then
+		return false
+	end
+	return waveEta <= neutralEta + LanePullRules.HIT_MARGIN
+end
+
+-- Where our lead wave creep will be after `seconds`: from (cx, cy) toward the lane point (px, py) at `speed`, not past
+-- the point. Returns x, y.
+function LanePullRules.WaveAt(cx, cy, px, py, speed, seconds)
+	local dx, dy = px - cx, py - cy
+	local len = math.sqrt(dx * dx + dy * dy)
+	local step = math.max(0, (speed or 325) * (seconds or 0))
+	if len < 1 or step >= len then
+		return px, py
+	end
+	return cx + dx / len * step, cy + dy / len * step
+end
+
+-- The lead phase each think: what happened since the hit.
+--   elapsed      seconds since the hit
+--   met          one of our lane creeps attacks a camp neutral, or a camp neutral attacks one of our creeps
+--   followed     a camp neutral targeted the bot at some point since the hit
+--   followingAgo seconds since a camp neutral last targeted the bot (nil: never)
+-- Returns "lead" (keep walking to our creeps) or the end: "met", "neutrals-reset", "no-aggro", "timeout".
+function LanePullRules.LeadState(elapsed, met, followed, followingAgo)
+	if met then
+		return "met"
+	end
+	if followed and followingAgo ~= nil and followingAgo >= LanePullRules.RESET_AFTER then
+		return "neutrals-reset"
+	end
+	if elapsed >= LanePullRules.LEAD_MAX then
+		return followed and "timeout" or "no-aggro"
+	end
+	return "lead"
+end
+
+-- Whether an end counts against the camp (the pull was tried and the camp did not work): not an interruption by the
+-- game (enemy, hit, another mode), not an empty camp or a wave that never came.
+function LanePullRules.CountsAsFail(why)
+	return why == "no-aggro" or why == "neutrals-reset" or why == "timeout"
+end
+
+-- The desire the laning mode returns while a pull runs. own: the laning mode's own desire. Returns the desire and
+-- whether the pull must be dropped (the laning mode stands down for its own reasons).
+function LanePullRules.Desire(own, pulling)
+	if not pulling then
+		return own, false
+	end
+	if (own or 0) < LanePullRules.MIN_LANING_DESIRE then
+		return own, true
+	end
+	return math.max(own, LanePullRules.PULL_DESIRE), false
+end
+
+return LanePullRules

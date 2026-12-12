@@ -409,6 +409,8 @@ end
 function GetDesire()
 	-- Before the dead / invulnerable return, so a pull that ends in a death still prints its result.
 	pcall(WatchAggroPull)
+	-- A support's camp pull into our lane (#408): its aborts and its [SHy-PULL] result line, also when another mode runs.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/lane_pull").Track, bot)
 	if ShouldSkipBotThink(GetBot()) then
 		return 0
 	end
@@ -422,7 +424,13 @@ function GetDesire()
 	if bot._harassReset ~= nil and DotaTime() > bot._harassReset.untilTime then
 		pcall(FinishHarassReset)
 	end
-	return GetDesireRaw()
+	local desire = GetDesireRaw()
+	-- While a camp pull runs the laning mode keeps the bot (lane_pull_rules.lua PULL_DESIRE), unless it stands down.
+	local okPull, pullDesire = pcall(require(GetScriptDirectory() .. "/lib/systems/lane_pull").Desire, bot, desire)
+	if okPull and type(pullDesire) == "number" then
+		return pullDesire
+	end
+	return desire
 end
 function GetDesireRaw()
 	PickOneAnnouncer()
@@ -1057,6 +1065,20 @@ do
 			)
 		elseif okExit and exited then
 			return
+		end
+		-- Our wave pushes into the enemy T1: a support pulls a camp of ours into the next wave (#408, maintainer
+		-- 2026-12-12). lane_pull.lua; [SHy-PULL] start / hit / result / skip.
+		do
+			local okPull, pulled = pcall(require(GetScriptDirectory() .. "/lib/systems/lane_pull").Think, bot, botLane)
+			if not okPull and not bot._lanePullErr then
+				bot._lanePullErr = true
+				pcall(
+					print,
+					string.format("[SHy-PULL] t=%.0f %s error error=%s", DotaTime(), botName, tostring(pulled))
+				)
+			elseif okPull and pulled then
+				return
+			end
 		end
 		-- Enemy lane creeps hitting the bot: out of their acquisition range for 2s, then the wait spot below (#71, game
 		-- 100 4:00-4:26: Dark Willow went from 98% to 25% HP in laning mode with no reply). Before the deny / last hit,

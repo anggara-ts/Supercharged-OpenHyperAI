@@ -90,8 +90,9 @@ local function EnemyHeroesNearUnit(unit, radius)
 end
 
 -- Visible neutral creeps of this camp: within COUNT_RADIUS of it and nearer to it than to any other spawner.
--- Returns the count and the creep nearest to `from`.
-local function CampCreeps(campLoc, spawners, from)
+-- Returns the count and the creep nearest to `from`. out (optional): a list the creeps are appended to (the lane pull,
+-- lane_pull.lua, reads their attack targets).
+local function CampCreeps(campLoc, spawners, from, out)
 	local n, nearest, nearestDist = 0, nil, math.huge
 	for _, creep in pairs(GetUnitList(UNIT_LIST_NEUTRAL_CREEPS) or {}) do
 		if
@@ -112,6 +113,9 @@ local function CampCreeps(campLoc, spawners, from)
 				end
 				if ours then
 					n = n + 1
+					if out ~= nil then
+						out[#out + 1] = creep
+					end
 					local d = from ~= nil and GetUnitToUnitDistance(from, creep) or dist
 					if d < nearestDist then
 						nearest, nearestDist = creep, d
@@ -248,8 +252,9 @@ end
 local function TryStart(bot, wardWanted)
 	local now = DotaTime()
 	local pos = Fu.GetPosition(bot)
-	-- Cheap outs first: position, clock, the pick window, at most one try per second.
-	if pos ~= 4 and pos ~= 5 or now < Rules.START_TIME or now >= Rules.END_TIME then
+	-- Cheap outs first: position, clock, the pick window, at most one try per second. No stack while the bot pulls a
+	-- camp into its lane (lane_pull.lua, #408).
+	if pos ~= 4 and pos ~= 5 or now < Rules.START_TIME or now >= Rules.END_TIME or bot._lanePull ~= nil then
 		return 0
 	end
 	local sec, minute = Rules.Clock(now)
@@ -641,6 +646,19 @@ function Stack.Think(bot)
 			Finish(bot, stacked, stacked == "unknown" and "unseen" or "checked", s.before, s.best, seen, s.sightDist)
 		end
 	end
+end
+
+-- Shared with the lane pull (lane_pull.lua, #408): the camp list, the camp's creeps, the enemy and lane-core checks.
+Stack.Spawners = Spawners
+Stack.CampCreeps = CampCreeps
+Stack.CampKey = CampKey
+Stack.EnemyHeroNear = EnemyHeroNear
+Stack.PartnerThreat = PartnerThreat
+Stack.PositionLane = PositionLane
+-- Whether a bot of ours other than `bot` stacks this camp this minute.
+function Stack.IsClaimed(key, bot)
+	local claim = claims[key]
+	return claim ~= nil and claim.minute == math.floor(DotaTime() / 60) and claim.bot ~= bot
 end
 
 return Stack
