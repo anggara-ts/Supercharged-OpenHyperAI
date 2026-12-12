@@ -422,29 +422,31 @@ function X.ConsiderShriek()
 	if #HittableHeroesNear(bot:GetLocation(), 350) >= 2 and hpRatio < 0.7 then
 		return BOT_ACTION_DESIRE_NONE, nil, nil
 	end
+	-- The densest aim (maintainer, 2026-12-12: "channeling and damaging area in her direction, so she may turn her
+	-- direction to the enemy"): through the middle of the heroes the cone can hold (BexRules.ShriekAim). The aimed heroes
+	-- are those 150 inside the cone's length, so a step back does not take them out at once.
 	local length = math.min(shriekAbility:GetCastRange(), BexRules.SHRIEK_LENGTH)
 	local origin = bot:GetLocation()
-	local best, bestCount, targetIn = nil, 0, false
-	for _, aim in pairs(nearbyEnemies) do
-		if Hittable(aim) and Fu.IsInRange(bot, aim, length - 150) then
-			local aimLoc = aim:GetLocation()
-			local count, hasTarget = 0, false
-			for _, enemy in pairs(nearbyEnemies) do
-				if Hittable(enemy) then
-					local loc = enemy:GetLocation()
-					if BexRules.InCone(origin.x, origin.y, aimLoc.x, aimLoc.y, loc.x, loc.y, length, nil, nil, 30) then
-						count = count + 1
-						hasTarget = hasTarget or enemy == botTarget
-					end
-				end
-			end
-			if count > bestCount or count == bestCount and hasTarget and not targetIn then
-				best, bestCount, targetIn = aimLoc, count, hasTarget
+	local points, targetPoint = {}, nil
+	for _, enemy in pairs(nearbyEnemies) do
+		if Hittable(enemy) and Fu.IsInRange(bot, enemy, length - 150) then
+			local loc = enemy:GetLocation()
+			points[#points + 1] = { x = loc.x, y = loc.y }
+			if enemy == botTarget then
+				targetPoint = points[#points]
 			end
 		end
 	end
-	if best == nil then
+	local ax, ay, bestCount = BexRules.ShriekAim(origin.x, origin.y, points, length, 30)
+	if ax == nil then
 		return BOT_ACTION_DESIRE_NONE, nil, nil
+	end
+	local best = Vector(ax, ay, origin.z)
+	local targetIn = targetPoint ~= nil
+		and BexRules.InCone(origin.x, origin.y, ax, ay, targetPoint.x, targetPoint.y, length, nil, nil, 30)
+	-- One hero only: aim at the fight target when the densest aim misses it.
+	if bestCount == 1 and targetPoint ~= nil and not targetIn then
+		best, targetIn = Vector(targetPoint.x, targetPoint.y, origin.z), true
 	end
 	if context.isTeamFight and bestCount >= 2 then
 		return BOT_ACTION_DESIRE_HIGH, best, "group"
@@ -484,8 +486,9 @@ function X.CastShriek(location, why)
 	end
 end
 
--- While channelling Shriek: the cone follows Bex's facing; stop it (bex_shriek_stop) when no enemy hero is in it for a
--- moment, or when she is low and being hit.
+-- While channelling Shriek: the cone follows Bex's facing ("can turn slowly", tooltip); keep channelling while an enemy
+-- hero is in it, stop it (bex_shriek_stop) when none is for a moment, when she is low and being hit, or when the HP
+-- she is losing would kill her within a second ("dying").
 function X.ConsiderShriekStop()
 	local state = bot._bexShriek
 	local active = bot:GetCurrentActiveAbility()
@@ -511,11 +514,21 @@ function X.ConsiderShriekStop()
 		state.lastHit = now
 	end
 	state.maxHeroes = math.max(state.maxHeroes or 0, count)
+	-- The HP loss per second over the last half second or more (one sample kept on the state).
+	local hp = Fu.GetHP(bot)
+	local sample = state.hpSample
+	if sample == nil then
+		state.hpSample = { at = now, hp = hp }
+	elseif now - sample.at >= 0.5 then
+		state.hpLossPerSec = math.max(0, (sample.hp - hp) / (now - sample.at))
+		state.hpSample = { at = now, hp = hp }
+	end
 	local stop, why = BexRules.ShriekStop({
 		emptyFor = now - state.lastHit,
-		hp = Fu.GetHP(bot),
+		hp = hp,
 		hurtByHero = bot:WasRecentlyDamagedByAnyHero(1.0),
 		inMass = inMass,
+		hpLossPerSec = state.hpLossPerSec or 0,
 	})
 	if not stop then
 		return

@@ -153,6 +153,21 @@ T.test("bex rules: the Tendril goes between Bex and the fight", function()
 	T.eq(x, 5, "same spot")
 end)
 
+T.test("bex rules: stop the Shriek when the HP loss would kill her within a second", function()
+	local R = rules()
+	T.eq(
+		select(2, R.ShriekStop({ emptyFor = 0, hp = 0.5, hurtByHero = true, hpLossPerSec = 0.5 })),
+		"dying",
+		"50% left, 50%/s"
+	)
+	T.eq(
+		R.ShriekStop({ emptyFor = 0, hp = 0.5, hurtByHero = true, hpLossPerSec = 0.2 }),
+		false,
+		"50% left, 20%/s: keep on"
+	)
+	T.eq(R.ShriekStop({ emptyFor = 0, hp = 0.5, hurtByHero = false }), false, "no loss")
+end)
+
 T.test("bex rules: the densest spot for Cosmic Horrors", function()
 	local R = rules()
 	local x, y, count = R.DensestPoint({ { x = 0, y = 0 }, { x = 300, y = 0 }, { x = 2000, y = 0 } }, 275)

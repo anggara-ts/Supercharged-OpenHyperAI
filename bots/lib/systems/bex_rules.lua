@@ -44,8 +44,14 @@ end
 
 -- One think while Bex channels Shriek. o: emptyFor (seconds with no enemy hero in the cone), hp (0..1),
 -- hurtByHero (a hero damaged her in the last second), inMass (The Howling Mass is up: the shriek is radial then, and
--- the cone check is not used). Returns stop (bool), why ("empty" / "low-hp").
+-- the cone check is not used), hpLossPerSec (share of her max HP lost per second lately, 0 when none). Returns stop
+-- (bool), why ("dying" / "low-hp" / "empty").
 function BexRules.ShriekStop(o)
+	-- About to die: at the current loss she is under 5% HP within a second. Stopping frees her to move (and to be saved).
+	local loss = o.hpLossPerSec or 0
+	if loss > 0 and o.hp - loss <= 0.05 then
+		return true, "dying"
+	end
 	if o.hp < BexRules.SHRIEK_STOP_HP and o.hurtByHero then
 		return true, "low-hp"
 	end
