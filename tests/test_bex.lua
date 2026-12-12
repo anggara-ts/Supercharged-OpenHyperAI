@@ -812,6 +812,137 @@ end)
 
 -- 10. Live game 2026-12-12 -------------------------------------------------------------------------------------------
 
+T.test("bex rules: mana to spend is 80% or more, or the combo still paid for after the cast", function()
+	local BexRules = rules()
+	T.eq(BexRules.CanSpend({ mana = 400, maxMana = 500, cost = 100, reserve = 1000 }), true, "80%")
+	T.eq(BexRules.CanSpend({ mana = 390, maxMana = 500, cost = 100, reserve = 300 }), false, "290 left < 300")
+	T.eq(BexRules.CanSpend({ mana = 420, maxMana = 1000, cost = 100, reserve = 300 }), true, "320 left >= 300")
+	T.eq(BexRules.CanSpend({ mana = 90, maxMana = 100, cost = 100, reserve = 0 }), false, "cannot pay the cast")
+end)
+
+T.test("bex rules: the weighted Shriek aim takes the hero and his wave together", function()
+	local BexRules = rules()
+	-- Three creeps east, a hero and one creep north-east: the hero counts as 3.
+	local points = {
+		{ x = 600, y = -400, w = 1 },
+		{ x = 650, y = -450, w = 1 },
+		{ x = 700, y = -420, w = 1 },
+		{ x = 600, y = 400, w = 3, hero = true },
+		{ x = 650, y = 420, w = 1 },
+	}
+	local _, _, score, creeps, heroes = BexRules.WeightedShriekAim(0, 0, points, 1100, 30)
+	T.eq(heroes, 1, "the hero is in the cone")
+	T.eq(creeps, 1, "with his creep")
+	T.eq(score, 4, "3 + 1 beats the 3 creeps")
+	local ax = BexRules.WeightedShriekAim(0, 0, {}, 1100, 30)
+	T.eq(ax, nil, "no points: no aim")
+end)
+
+T.test("bex rules: a farm Shriek wants 3 creeps, a harass Shriek a laner, both mana to spend", function()
+	local BexRules = rules()
+	T.eq(BexRules.ShriekFarmWhy({ canSpend = true, creeps = 3, heroes = 0 }), "farm", "a wave")
+	T.eq(BexRules.ShriekFarmWhy({ canSpend = true, creeps = 2, heroes = 0 }), nil, "2 creeps")
+	T.eq(BexRules.ShriekFarmWhy({ canSpend = true, creeps = 0, heroes = 1, laning = true }), "harass", "the laner")
+	T.eq(BexRules.ShriekFarmWhy({ canSpend = true, creeps = 0, heroes = 1 }), nil, "a hero outside laning")
+	T.eq(BexRules.ShriekFarmWhy({ canSpend = false, creeps = 5, heroes = 1, laning = true }), nil, "no mana")
+end)
+
+local function manaBex(bot, mana, maxMana)
+	bot.GetMana = function()
+		return mana
+	end
+	bot.GetMaxMana = function()
+		return maxMana
+	end
+	for _, name in ipairs({ "bex_cosmic_horrors", "bex_eldritch_grasp", "bex_shriek" }) do
+		bot:GetAbilityByName(name).GetManaCost = function()
+			return 100
+		end
+	end
+end
+
+T.test(
+	"bex: with mana full she Shrieks the wave in lane, and the farm Shriek is not cut for an empty hero cone",
+	function()
+		local X = loadBex()
+		local bot, orders = ready({ "bex_shriek", "bex_shriek_stop" })
+		manaBex(bot, 450, 500)
+		bot.GetActiveMode = function()
+			return BOT_MODE_LANING
+		end
+		local creeps = {}
+		for i = 1, 4 do
+			local creep = Stub.newUnit({ name = "npc_dota_creep_goodguys_melee", team = GetOpposingTeam() })
+			creep._loc = bot._loc + Vector(600 + 30 * i, 20 * i, 0)
+			creeps[#creeps + 1] = creep
+		end
+		bot.GetNearbyLaneCreeps = function()
+			return creeps
+		end
+		bot.GetNearbyCreeps = function()
+			return creeps
+		end
+		Stub.time = 0
+		X.SkillsComplement()
+		-- Not in the outpost mode here: the order waits HOLD_WAIT (0.4s) for the hold, then goes out.
+		Stub.time = 0.45
+		X.SkillsComplement()
+		local line = printed("shriek%-cast why=farm creeps=4")
+		T.ok(line ~= nil, "the [SHy-BEX] farm line")
+		T.eq(orders[#orders], "bex_shriek", "the Shriek goes out")
+		T.ok(bot._bexShriek ~= nil and bot._bexShriek.onCreeps, "the farm Shriek counts creeps in its cone")
+		local shriek = bot:GetAbilityByName("bex_shriek")
+		bot.IsChanneling = function()
+			return true
+		end
+		bot.GetCurrentActiveAbility = function()
+			return shriek
+		end
+		Stub.time = 1.65
+		X.SkillsComplement()
+		T.eq(orders[#orders], "bex_shriek", "creeps in the cone 1.2s in, no hero: no Shriek Stop")
+		bot.GetNearbyCreeps = function()
+			return {}
+		end
+		Stub.time = 2.6
+		X.SkillsComplement()
+		T.eq(orders[#orders], "bex_shriek_stop", "the wave gone: stop")
+	end
+)
+
+T.test("bex: with low mana she keeps the Shriek for the combo", function()
+	local X = loadBex()
+	local bot, orders = ready({ "bex_shriek" })
+	manaBex(bot, 320, 500)
+	bot.GetActiveMode = function()
+		return BOT_MODE_LANING
+	end
+	local creeps = {}
+	for i = 1, 4 do
+		local creep = Stub.newUnit({ name = "npc_dota_creep_goodguys_melee", team = GetOpposingTeam() })
+		creep._loc = bot._loc + Vector(600 + 30 * i, 20 * i, 0)
+		creeps[#creeps + 1] = creep
+	end
+	bot.GetNearbyLaneCreeps = function()
+		return creeps
+	end
+	X.SkillsComplement()
+	T.eq(#orders, 0, "220 left after the Shriek < 300 for the combo, and below 80%: no farm Shriek")
+end)
+
+T.test("bex: in lane she roots the enemy laner with Cosmic Horrors (why=harass)", function()
+	local X = loadBex()
+	local bot, orders = ready({ "bex_cosmic_horrors" })
+	manaBex(bot, 300, 500)
+	bot.GetActiveMode = function()
+		return BOT_MODE_LANING
+	end
+	Stub.teams[GetOpposingTeam()][1]._loc = bot._loc + Vector(600, 0, 0)
+	X.SkillsComplement()
+	T.eq(orders[1], "bex_cosmic_horrors", "the root goes out")
+	T.ok(printed("cosmic%-horrors why=harass heroes=1"), "the [SHy-BEX] harass line")
+end)
+
 T.test("bex: no outpost hold in the pre-game without a cast (live game: t=-49 bex mode=outpost/1.50)", function()
 	local bot = Stub.reset({ hero = BEX, slot = 4, time = -49 })
 	local ok, err = Stub.load("mode_outpost_generic")

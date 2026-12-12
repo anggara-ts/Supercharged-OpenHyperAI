@@ -160,6 +160,60 @@ function BexRules.ShriekAim(ox, oy, points, length, margin)
 	end)
 end
 
+-- Mana for a farm or harass cast (maintainer, 2026-12-12, live game: "bex is not spammy enough to use 3rd skill for
+-- farming when mana is full. she's also not harassing enemy hero"): with SPEND_MP of her mana or more, or when what
+-- is left after the cast still pays for the combo. o: mana, maxMana, cost, reserve (the combo's mana).
+BexRules.SPEND_MP = 0.8
+function BexRules.CanSpend(o)
+	local mana, cost = o.mana or 0, o.cost or 0
+	if mana < cost then
+		return false
+	end
+	if (o.maxMana or 0) > 0 and mana / o.maxMana >= BexRules.SPEND_MP then
+		return true
+	end
+	return mana - cost >= (o.reserve or math.huge)
+end
+
+-- The Shriek aim with weights: points { {x=, y=, w=, hero=} } (a hero weighs more than a creep, so an aim that hits a
+-- hero and the wave wins). Returns ax, ay, score, creeps, heroes in that cone (nil, nil, 0, 0, 0 for no points).
+function BexRules.WeightedShriekAim(ox, oy, points, length, margin)
+	local bestX, bestY, bestScore, bestCreeps, bestHeroes = nil, nil, 0, 0, 0
+	for _, spot in ipairs(Candidates(points)) do
+		local score, creeps, heroes = 0, 0, 0
+		for _, point in ipairs(points) do
+			if BexRules.InCone(ox, oy, spot.x, spot.y, point.x, point.y, length, nil, nil, margin) then
+				score = score + (point.w or 1)
+				if point.hero then
+					heroes = heroes + 1
+				else
+					creeps = creeps + 1
+				end
+			end
+		end
+		if score > bestScore then
+			bestX, bestY, bestScore, bestCreeps, bestHeroes = spot.x, spot.y, score, creeps, heroes
+		end
+	end
+	return bestX, bestY, bestScore, bestCreeps, bestHeroes
+end
+
+-- A Shriek outside a fight. o: canSpend (BexRules.CanSpend), creeps and heroes in the best cone, laning. Returns
+-- "harass" (an enemy laner in the cone while laning), "farm" (FARM_CREEPS or more creeps), or nil.
+BexRules.FARM_CREEPS = 3
+function BexRules.ShriekFarmWhy(o)
+	if not o.canSpend then
+		return nil
+	end
+	if o.laning and (o.heroes or 0) >= 1 then
+		return "harass"
+	end
+	if (o.creeps or 0) >= BexRules.FARM_CREEPS then
+		return "farm"
+	end
+	return nil
+end
+
 -- The combo (maintainer trial, 2026-12-12, #406: "cast 2nd skill to an ally unit/building near many enemies and
 -- instantly followed by skill 1. then scream 3rd skill towards those rooted enemies"): Eldritch Grasp, Cosmic Horrors
 -- and Shriek in a row, which needs all three ready and the mana for all three (AbilityManaCost: Grasp 80-110,

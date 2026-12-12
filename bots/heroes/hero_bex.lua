@@ -296,9 +296,10 @@ function X.SkillsComplement()
 		X.Lock(tendrilAbility, tendrilAbility:GetCastPoint())
 		return
 	end
-	shriekDesire, shriekLocation, shriekWhy = X.ConsiderShriek()
+	local shriekCreeps
+	shriekDesire, shriekLocation, shriekWhy, shriekCreeps = X.ConsiderShriek()
 	if shriekDesire > 0 then
-		X.CastShriek(shriekLocation, shriekWhy)
+		X.CastShriek(shriekLocation, shriekWhy, shriekCreeps)
 		return
 	end
 end
@@ -334,17 +335,22 @@ function X.ConsiderCosmicHorrors()
 			end
 		end
 	end
-	-- Lane harass: the damage, the root and a horror that hits the hero (madness_on_hit 4) are worth 90-150 mana only
-	-- with mana to spare.
-	if Fu.IsLaning(bot) and context.mp >= 0.65 then
-		for _, enemy in pairs(nearbyEnemies) do
-			if
-				Hittable(enemy)
-				and Fu.IsInRange(bot, enemy, castRange - 100)
-				and enemy:GetAttackTarget() ~= nil
-				and not Fu.IsDisabled(enemy)
-			then
-				return BOT_ACTION_DESIRE_MODERATE, Fu.GetCorrectLoc(enemy, delay), "lane"
+	-- Lane harass (maintainer, 2026-12-12, live game: "she's also not harassing enemy hero"; the old rule wanted 65% mana
+	-- and the laner attacking something, and fired twice in 8 minutes): the root, impact_damage 50/75/100/125 (Valve
+	-- datafeed, hero_id 150) and a horror that keeps hitting him (madness_on_hit), with mana to spend: 80% or more, or
+	-- Grasp and Shriek still paid for after it, so the farm Shriek is not starved. Not under the enemy tower.
+	if Fu.IsLaning(bot) and hpRatio >= 0.4 then
+		local spend = BexRules.CanSpend({
+			mana = bot:GetMana(),
+			maxMana = bot:GetMaxMana(),
+			cost = cosmicHorrorsAbility:GetManaCost(),
+			reserve = eldritchGraspAbility:GetManaCost() + shriekAbility:GetManaCost(),
+		})
+		if spend and not X.NearEnemyTower() then
+			for _, enemy in pairs(nearbyEnemies) do
+				if Hittable(enemy) and Fu.IsInRange(bot, enemy, castRange - 100) and not Fu.IsDisabled(enemy) then
+					return BOT_ACTION_DESIRE_MODERATE, Fu.GetCorrectLoc(enemy, delay), "harass"
+				end
 			end
 		end
 	end
@@ -492,7 +498,8 @@ function X.ConsiderShriek()
 	end
 	local ax, ay, bestCount = BexRules.ShriekAim(origin.x, origin.y, points, length, 30)
 	if ax == nil then
-		return BOT_ACTION_DESIRE_NONE, nil, nil
+		-- No hero in reach: the wave or the camp.
+		return X.ConsiderShriekFarm(length)
 	end
 	local best = Vector(ax, ay, origin.z)
 	local targetIn = targetPoint ~= nil
@@ -514,7 +521,77 @@ function X.ConsiderShriek()
 			return BOT_ACTION_DESIRE_MODERATE, best, "close"
 		end
 	end
-	return BOT_ACTION_DESIRE_NONE, nil, nil
+	return X.ConsiderShriekFarm(length)
+end
+
+-- Within 850 of an enemy tower (attack range 700 + room): no 4s channel or lane harass there. A failed lookup counts
+-- as no tower.
+function X.NearEnemyTower()
+	local ok, near = pcall(Fu.IsLocHaveTower, 850, true, bot:GetLocation())
+	return ok and near == true
+end
+
+-- The mana a full combo needs (Grasp + Horrors + Shriek, AbilityManaCost at their levels).
+function X.ComboCost()
+	return eldritchGraspAbility:GetManaCost() + cosmicHorrorsAbility:GetManaCost() + shriekAbility:GetManaCost()
+end
+
+-- Shriek on a wave or a camp, or at the enemy laner (maintainer, 2026-12-12: "bex is not spammy enough to use 3rd skill
+-- for farming when mana is full. she's also not harassing enemy hero"): in the laning, farm and push modes, with
+-- mana to spend (BexRules.CanSpend: 80% or more, or the combo still paid for after it). The cone goes where it hits the
+-- most, a hero counting as 3 creeps, so an aim through the laner and his wave wins. Not near an enemy tower.
+-- Returns desire, location, why, creeps.
+function X.ConsiderShriekFarm(length)
+	local laning, farming = Fu.IsLaning(bot), Fu.IsFarming(bot)
+	if not (laning or farming or Fu.IsPushing(bot)) then
+		return BOT_ACTION_DESIRE_NONE, nil, nil
+	end
+	local canSpend = BexRules.CanSpend({
+		mana = bot:GetMana(),
+		maxMana = bot:GetMaxMana(),
+		cost = shriekAbility:GetManaCost(),
+		reserve = X.ComboCost(),
+	})
+	if not canSpend or X.NearEnemyTower() then
+		return BOT_ACTION_DESIRE_NONE, nil, nil
+	end
+	local points = {}
+	local function addCreeps(list)
+		for _, creep in pairs(list or {}) do
+			if Fu.IsValid(creep) and Fu.CanBeAttacked(creep) then
+				local loc = creep:GetLocation()
+				points[#points + 1] = { x = loc.x, y = loc.y, w = 1 }
+			end
+		end
+	end
+	addCreeps(bot:GetNearbyLaneCreeps(length - 100, true))
+	if farming then
+		addCreeps(bot:GetNearbyNeutralCreeps(length - 100))
+	end
+	for _, enemy in pairs(nearbyEnemies) do
+		if Hittable(enemy) and Fu.IsInRange(bot, enemy, length - 150) then
+			local loc = enemy:GetLocation()
+			points[#points + 1] = { x = loc.x, y = loc.y, w = 3, hero = true }
+		end
+	end
+	local origin = bot:GetLocation()
+	local ax, ay, _, creeps, heroes = BexRules.WeightedShriekAim(origin.x, origin.y, points, length, 30)
+	local why = BexRules.ShriekFarmWhy({ canSpend = true, creeps = creeps, heroes = heroes, laning = laning })
+	if why == nil and heroes > 0 then
+		-- Outside the lane a hero plus a creep is no reason: the best cone of creeps alone.
+		local creepPoints = {}
+		for _, point in ipairs(points) do
+			if not point.hero then
+				creepPoints[#creepPoints + 1] = point
+			end
+		end
+		ax, ay, _, creeps, heroes = BexRules.WeightedShriekAim(origin.x, origin.y, creepPoints, length, 30)
+		why = BexRules.ShriekFarmWhy({ canSpend = true, creeps = creeps, heroes = heroes, laning = laning })
+	end
+	if why == nil then
+		return BOT_ACTION_DESIRE_NONE, nil, nil
+	end
+	return BOT_ACTION_DESIRE_MODERATE, Vector(ax, ay, origin.z), why, creeps
 end
 
 -- Order lock: after a spell order, no other spell order until that spell's cooldown shows or its cast point (plus
@@ -551,11 +628,11 @@ local HOLD_WAIT = 0.4
 local SHRIEK_HOLD = 0.3 + 4.0 + 0.5
 local MASS_HOLD = 1.0 + 0.3
 
-function X.Request(kind, location, why)
+function X.Request(kind, location, why, creeps)
 	local now = DotaTime()
 	-- The radial Shriek inside The Howling Mass goes out at once, with no mode hold: a 4.8s hold would stop the roll.
 	local inMass = kind == "shriek" and bot:HasModifier(MASS_MODIFIER)
-	bot._bexPending = { kind = kind, location = location, why = why, at = now, inMass = inMass }
+	bot._bexPending = { kind = kind, location = location, why = why, at = now, inMass = inMass, creeps = creeps }
 	if not inMass then
 		bot._bexHoldWantAt = now
 	end
@@ -629,15 +706,20 @@ function X.FireShriek(pending, held, waited)
 	X.Log(
 		"shriek",
 		4,
-		"shriek-cast why=%s order=%s dist=%.0f hp=%.2f held=%s waited=%.2f",
+		"shriek-cast why=%s creeps=%d order=%s dist=%.0f hp=%.2f mp=%.2f held=%s waited=%.2f",
 		pending.why,
+		pending.creeps or 0,
 		noTarget and "no-target" or "point",
 		location and GetUnitToLocationDistance(bot, location) or 0,
 		Fu.GetHP(bot),
+		bot:GetMana() / math.max(1, bot:GetMaxMana()),
 		tostring(held),
 		waited
 	)
-	bot._bexShriek = { start = now, lastHit = now, why = pending.why, mass = noTarget, seen = {}, coneHp = {} }
+	-- A farm Shriek keeps going while creeps are in the cone (the empty-cone stop counts them too).
+	local onCreeps = pending.why == "farm" or pending.why == "harass"
+	bot._bexShriek =
+		{ start = now, lastHit = now, why = pending.why, mass = noTarget, seen = {}, coneHp = {}, onCreeps = onCreeps }
 	if not noTarget then
 		bot._castHoldUntil = now + SHRIEK_HOLD
 	end
@@ -648,8 +730,8 @@ function X.FireShriek(pending, held, waited)
 	end
 end
 
-function X.CastShriek(location, why)
-	X.Request("shriek", location, why)
+function X.CastShriek(location, why, creeps)
+	X.Request("shriek", location, why, creeps)
 end
 
 function X.ReleaseHold()
@@ -722,7 +804,18 @@ function X.ConsiderShriekStop()
 			end
 		end
 	end
-	if count > 0 then
+	local creepsIn = 0
+	if state.onCreeps then
+		for _, creep in pairs(bot:GetNearbyCreeps(BexRules.SHRIEK_LENGTH + 100, true) or {}) do
+			if Fu.IsValid(creep) then
+				local loc = creep:GetLocation()
+				if BexRules.InCone(origin.x, origin.y, aimX, aimY, loc.x, loc.y, nil, nil, nil, 30) then
+					creepsIn = creepsIn + 1
+				end
+			end
+		end
+	end
+	if count > 0 or creepsIn > 0 then
 		state.lastHit = now
 	end
 	state.maxHeroes = math.max(state.maxHeroes or 0, count)
