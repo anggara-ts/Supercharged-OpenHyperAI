@@ -1114,6 +1114,7 @@ T.test("bex: the Shriek chips the group only from outside their attack range", f
 			return 750
 		end
 	end
+	bot2._tfCache = { 0, false }
 	X2.SkillsComplement()
 	T.eq(bot2._bexPending, nil, "in reach of range 750: no chip Shriek")
 end)
