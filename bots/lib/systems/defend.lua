@@ -992,7 +992,7 @@ local function BaseAssignment()
 	-- A rim 3+ enemy heroes walk to takes the bots as one group, not one per rim (#294, DefendLaneRules.PoolGroupRims).
 	local pooled = DefendLaneRules.PoolGroupRims(rimList, assign, count, bots)
 	-- Nobody goes alone to a rim 3+ enemy heroes walk to: its bots hold at the T4s until 2 can go (#294, game 122).
-	local loneHold = DefendLaneRules.LoneRimHold(rimList, assign, count, bots)
+	local loneHold = DefendLaneRules.LoneRimHold(rimList, assign, count, bots, pooled)
 	baseAssign.assign, baseAssign.rims, baseAssign.count, baseAssign.keep, baseAssign.heldHero =
 		assign, byLane, count, keep, held
 	baseAssign.loneHold = loneHold

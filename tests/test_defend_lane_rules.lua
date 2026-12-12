@@ -256,9 +256,19 @@ T.test("base split (#294, live t=2446): the idle base rim frees its bots, mid ta
 		b.holdDist = nil
 	end
 	assign, count = R.AssignRims(rims, spread, {})
-	held = R.LoneRimHold(rims, assign, count, spread)
+	pooled = R.PoolGroupRims(rims, assign, count, spread)
+	T.eq(#(pooled.mid or {}), 3)
+	held = R.LoneRimHold(rims, assign, count, spread, pooled)
 	T.eq(held.keeper, "mid", "out of reach and not together: held")
 	T.eq(held.huskar, "mid")
+	T.eq(pooled.mid, nil, "a held group is no pool (no pool= on the line)")
+	-- The deadlock itself: the same spread, Huskar and Keeper at the hold point 900 behind the Ancient (both T4s down,
+	-- out of the 2200 reach of the rim): they count as there and all three go.
+	spread[1].holdDist, spread[2].holdDist = 344, 150
+	assign, count = R.AssignRims(rims, spread, {})
+	held = R.LoneRimHold(rims, assign, count, spread)
+	T.eq(next(held), nil, "the two at the hold point release the hold")
+	T.eq(count.mid, 3)
 end)
 
 T.test(
@@ -291,6 +301,17 @@ T.test(
 		pooled = R.PoolGroupRims(rims, assign, count, one)
 		T.eq(assign.templar, "bot")
 		T.eq(pooled.mid, nil)
+		-- Keeper far away (5000 from mid, not at the hold point): the pair would only be held, so Templar Assassin
+		-- keeps the bottom wave and Keeper alone is held.
+		local far = lateBots()
+		far[2].dist.mid, far[2].holdDist = 5000, 3000
+		local pair = { far[2], far[3] }
+		assign, count = R.AssignRims(rims, pair, {})
+		pooled = R.PoolGroupRims(rims, assign, count, pair)
+		T.eq(assign.templar, "bot", "not taken for a group that would wait")
+		T.eq(pooled.mid, nil)
+		held = R.LoneRimHold(rims, assign, count, pair, pooled)
+		T.eq(held.keeper, "mid")
 	end
 )
 
