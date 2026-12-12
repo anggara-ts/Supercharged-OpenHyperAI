@@ -28,8 +28,8 @@ local function installMathHelpers(Fu)
 		return health / maxHealth
 	end
 	-- A unit without a mana pool never lacks mana (#410; maintainer, 2026-12-12: "make mana always full but we must
-	-- gate low HP rule"). Huskar has none (Blood Magic, datafeed hero_id=59: "Huskar does not have mana"; in game his
-	-- GetMaxMana() is 0: `[SHy-BUY] huskar clarity-skip ... mana=1.00` next to `[SHy-RETREAT] ... mp=0.00`). Fu.GetMP
+	-- gate low HP rule"). Huskar has none (Blood Magic, datafeed hero_id=59: "Huskar does not have mana";
+	-- global_overrides.lua pins his GetMana / GetMaxMana to 0, whatever the engine gives him). Fu.GetMP
 	-- used to return his HP share, so every low-mana rule was a second low-HP rule for him (the fountain trip under
 	-- 40%, Clarity, the backpack mana swap). His HP-cost spells have their own gate now (bots/lib/systems/
 	-- huskar_rules.lua). No hero name here: the pool decides. [SHy-MANA] no-pool, once per hero.

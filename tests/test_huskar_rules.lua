@@ -480,9 +480,16 @@ T.test("math_helper: a hero without a mana pool never lacks mana (#410)", functi
 	T.eq(Fu.GetMP(bot), 1, "GetMP is not his HP share any more")
 	T.eq(Fu.GetManaAfter(100), 1, "GetManaAfter")
 	T.eq(Fu.IsAllowedToSpam(bot, 100), true, "IsAllowedToSpam: mana does not limit him")
+	-- Huskar's pool is 0 whatever the engine says (global_overrides.lua pins his GetMana / GetMaxMana to 0).
 	bot._mana, bot._maxMana = 300, 500
-	T.eq(Fu.HasNoManaPool(bot), false, "a pool")
-	T.near(Fu.GetMP(bot), 0.6, 1e-9, "GetMP with a pool")
+	T.eq(Fu.HasNoManaPool(bot), true, "Huskar: pinned to no pool")
+	local ally = GetTeamMember(2)
+	ally._mana, ally._maxMana = 300, 500
+	T.eq(Fu.HasNoManaPool(ally), false, "a hero with a pool")
+	T.near(Fu.GetMP(ally), 0.6, 1e-9, "GetMP with a pool")
+	ally._mana, ally._maxMana = 0, 0
+	Stub.time = Stub.time + 1
+	T.eq(Fu.GetMP(ally), 1, "any unit without a pool, not Huskar by name")
 end)
 
 T.test("huskar_fight: he hits the creeps back, the last will is a stand", function()
