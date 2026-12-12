@@ -380,6 +380,7 @@ T.test("defend think: a lone ranged support hits the creeps on the barracks, a m
 	local order = think(g)
 	T.eq(lastStep(), "hg-wait")
 	T.eq(order[1], "attack", "hits a creep on the barracks")
+	T.eq(order[3], wave[1], "the one nearest to the bot")
 	local hitLine = false
 	for _, line in ipairs(Stub.printed) do
 		hitLine = hitLine or string.find(line, "why=lone-wave-hit", 1, true) ~= nil
