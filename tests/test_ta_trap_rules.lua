@@ -15,13 +15,28 @@ T.test("ta traps: max traps from the ability, else 5/8/11 by level", function()
 	T.eq(R.MaxTraps(0, 0), 0, "not learned")
 end)
 
-T.test("ta traps: lane and vision traps keep one spare", function()
+T.test("ta traps: lane and vision traps keep two spare", function()
 	local R = rules()
-	T.eq(R.CanPlace(3, 5), true, "3 live of 5: a fourth leaves one spare")
-	T.eq(R.CanPlace(4, 5), false, "4 live of 5: the fifth is the spare")
+	T.eq(R.CanPlace(2, 5), true, "2 live of 5: a third leaves two spare")
+	T.eq(R.CanPlace(3, 5), false, "3 live of 5: the fourth is a reserve")
 	T.eq(R.CanPlace(0, 0), false, "no trap learned")
-	T.eq(R.CanPlace(6, 8), true)
-	T.eq(R.CanPlace(7, 8), false)
+	T.eq(R.CanPlace(5, 8), true)
+	T.eq(R.CanPlace(6, 8), false)
+	T.eq(R.CanPlace(8, 11), true)
+	T.eq(R.CanPlace(9, 11), false)
+end)
+
+T.test("ta traps: lane and vision traps spread 900 apart, a chase trap only needs an uncovered spot", function()
+	local R = rules()
+	local live = { { x = 0, y = 0 } }
+	local ok, nearest = R.SpotOk("vision", { x = 800, y = 0 }, live)
+	T.eq(ok, false, "800 from a live trap: too close for a vision trap")
+	T.eq(nearest, 800)
+	T.eq((R.SpotOk("mine", { x = 900, y = 0 }, live)), true, "900 is enough")
+	T.eq((R.SpotOk("vision", { x = 100, y = 0 }, {})), true, "no live trap")
+	T.eq((R.SpotOk("fight", { x = 500, y = 0 }, live)), true, "a chase trap 500 away: not covered by the live one")
+	T.eq((R.SpotOk("fight", { x = 300, y = 0 }, live)), false, "a chase trap inside the live trap's 400 circle")
+	T.eq(R.NearestTrap({ x = 0, y = 0 }, {}), math.huge)
 end)
 
 T.test("ta traps: the mine spot is past the front, out of the enemy tower's reach", function()
@@ -72,7 +87,7 @@ T.test("ta traps: a mine goes on the nearest lane in cast range", function()
 	T.eq(r.why, "none")
 end)
 
-T.test("ta traps: a lane with a mine near its front is covered; others keep 800 apart", function()
+T.test("ta traps: a lane with a mine near its front is covered; others keep 900 apart", function()
 	local R = rules()
 	local covered = { { x = 700, y = 0, kind = "mine", lane = 2, key = "a" } }
 	local r = R.ChooseMine({
@@ -134,7 +149,7 @@ T.test("ta traps: a full budget keeps the spare, or retires the lane's stale min
 	T.eq(r.key, "m1")
 	T.eq(r.lane, 2)
 	r =
-		R.ChooseMine({ ta = { x = 0, y = 0 }, castRange = 1600, lanes = lanes(), traps = traps, live = 3, maxTraps = 5 })
+		R.ChooseMine({ ta = { x = 0, y = 0 }, castRange = 1600, lanes = lanes(), traps = traps, live = 2, maxTraps = 5 })
 	T.eq(r.act, "place", "room in the budget: a new mine, the stale one stays")
 end)
 

@@ -613,13 +613,63 @@ end
 function X.IsSpotPassable(spot)
 	return IsLocationPassable(Vector(spot.x, spot.y, 0))
 end
--- A lane or vision trap order: remember it, so the trap that appears there gets its kind.
+-- The live traps plus a lane or vision trap just ordered that has not shown up yet.
+function X.TrapsAndPending(now)
+	local traps = X.LiveTrapRecords(now)
+	if pendingTrapCast ~= nil and now - pendingTrapCast.t <= 3 then
+		traps[#traps + 1] = pendingTrapCast
+	end
+	return traps
+end
+-- trap-cast / trap-skip (#390): one line per cast with its spot and the distance to the nearest live trap, so a game
+-- shows the spacing. kind: fight, chase, retreat, lane, vision.
+function X.LogTrapCast(kind, spot, nearest)
+	local now = DotaTime()
+	local live = #X.LiveTrapRecords(now)
+	X.TrapLog(
+		nil,
+		0,
+		"trap-cast kind=%s at=%.0f,%.0f nearest=%.0f live=%d max=%d",
+		kind,
+		spot.x,
+		spot.y,
+		nearest == math.huge and -1 or nearest,
+		live,
+		X.MaxTraps()
+	)
+end
+-- A fight, chase or retreat trap order at spot (a running enemy hero): only where no live trap already covers it
+-- (TrapRules.SpotOk), else nothing is cast and trap-skip is logged (throttled, 5 s).
+function X.FightTrap(kind, spot)
+	local ok, nearest = TrapRules.SpotOk("fight", spot, X.TrapsAndPending(DotaTime()))
+	if not ok then
+		X.TrapLog("skip" .. kind, 5, "trap-skip why=too-close kind=%s nearest=%.0f", kind, nearest)
+		return false
+	end
+	X.LogTrapCast(kind, spot, nearest)
+	return true
+end
+-- A lane or vision trap order: remember it, so the trap that appears there gets its kind. Vision traps keep
+-- TrapRules.SPACING from every live trap (a lane mine was checked in ChooseMine); returns none when too close.
 function X.TrapCast(kind, lane, spot)
+	local now = DotaTime()
+	local ok, nearest = TrapRules.SpotOk(kind == "mine" and "mine" or "vision", spot, X.TrapsAndPending(now))
+	if not ok then
+		X.TrapLog(
+			"skip" .. kind,
+			5,
+			"trap-skip why=too-close kind=%s nearest=%.0f",
+			kind == "mine" and "lane" or kind,
+			nearest
+		)
+		return BOT_ACTION_DESIRE_NONE, 0
+	end
 	local location = Vector(spot.x, spot.y, spot.z or bot:GetLocation().z)
-	pendingTrapCast = { x = location.x, y = location.y, kind = kind, lane = lane, t = DotaTime() }
+	pendingTrapCast = { x = location.x, y = location.y, kind = kind, lane = lane, t = now }
+	X.LogTrapCast(kind == "mine" and "lane" or kind, location, nearest)
 	return BOT_ACTION_DESIRE_HIGH, location
 end
--- trap-spare: n = lane and vision traps (the budget's own, never above max - 1), live = every live trap.
+-- trap-spare: n = lane and vision traps (the budget's own, never above max - 2), live = every live trap.
 function X.LogSpare(traps, live, maxTraps)
 	local now = DotaTime()
 	if live == lastSpareLog.n and now - lastSpareLog.t < 20 then
@@ -663,7 +713,10 @@ function X.ConsiderR()
 				and bot:WasRecentlyDamagedByHero(enemyHero, 2.0)
 				and Fu.CanCastOnNonMagicImmune(enemyHero)
 			then
-				return BOT_ACTION_DESIRE_MODERATE, enemyHero:GetExtrapolatedLocation(1.0)
+				local retreatSpot = enemyHero:GetExtrapolatedLocation(1.0)
+				if X.FightTrap("retreat", retreatSpot) then
+					return BOT_ACTION_DESIRE_MODERATE, retreatSpot
+				end
 			end
 		end
 	end
@@ -685,7 +738,9 @@ function X.ConsiderR()
 					and allyTarget:GetMovementDirectionStability() > 0.95
 					and IsLocationPassable(predictedLocation)
 				then
-					return BOT_ACTION_DESIRE_HIGH, predictedLocation
+					if X.FightTrap("chase", predictedLocation) then
+						return BOT_ACTION_DESIRE_HIGH, predictedLocation
+					end
 				end
 				predictedLocation = allyTarget:GetExtrapolatedLocation(0.8)
 				if
@@ -693,10 +748,15 @@ function X.ConsiderR()
 					and allyTarget:GetMovementDirectionStability() > 0.9
 					and IsLocationPassable(predictedLocation)
 				then
-					return BOT_ACTION_DESIRE_HIGH, predictedLocation
+					if X.FightTrap("chase", predictedLocation) then
+						return BOT_ACTION_DESIRE_HIGH, predictedLocation
+					end
 				end
 				local targetLocation = allyTarget:GetLocation()
-				if GetUnitToLocationDistance(bot, targetLocation) <= castRange + 50 then
+				if
+					GetUnitToLocationDistance(bot, targetLocation) <= castRange + 50
+					and X.FightTrap("chase", targetLocation)
+				then
 					return BOT_ACTION_DESIRE_HIGH, targetLocation
 				end
 			end
@@ -710,7 +770,7 @@ function X.ConsiderR()
 		and bot:GetActiveMode() ~= BOT_MODE_RETREAT
 		and (pendingTrapCast == nil or DotaTime() - pendingTrapCast.t > 3)
 	then
-		-- #390: lane and vision traps only while one trap stays spare (live + 1 <= max_traps - 1), and only with no
+		-- #390: lane and vision traps only while two traps stay spare (live + 1 <= max_traps - 2), and only with no
 		-- enemy hero within 1600 (the condition above), so a fight trap is always ready. Fight traps (retreat, an
 		-- ally's chase above) may use the spare; with no enemy near, the oldest fight trap then goes off so one is
 		-- free again. No new order while the last one has not shown up yet (up to 3 s), so it keeps its kind.

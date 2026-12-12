@@ -7,7 +7,7 @@
 -- 1600/1800/2000, trap_radius 400, slow 20% rising to 50% and damage 200/300/400 after trap_max_charge_duration 3.5 s,
 -- trap_fade_time 2 s. Psionic Projection detonates a trap "as if it was fully charged", so the charge belongs to the
 -- trap: the time since it was put down. Whether a trap beyond max_traps removes the oldest one is not in the datafeed
--- (unverified): these rules never place a lane or vision trap past max_traps - 1.
+-- (unverified): these rules never place a lane or vision trap past max_traps - RESERVE (2).
 local Rules = {}
 
 Rules.TRAP_RADIUS = 400
@@ -20,8 +20,16 @@ Rules.MAX_TRAPS = { 5, 8, 11 }
 Rules.AHEAD = 600
 Rules.TOWER_RANGE = 700
 Rules.TOWER_PAD = 250
--- No two traps closer than this; a lane's mine is stale once its lane front is this far from it.
-Rules.SPACING = 800
+-- Spacing (maintainer, live game ~12:00: "TA put traps too close to previous one, she could save for chasing or spread
+-- the coverage"). A trap covers a circle of trap_radius 400 (datafeed hero_id=46), so two traps 700 apart overlap by
+-- less than a third and 900 apart barely touch. Lane mines and vision traps keep SPACING (900) from every live trap, so
+-- they spread over escape paths, runes, camps and lanes. A fight, chase or retreat trap (at a running enemy hero) may
+-- sit closer than 700 to a live trap, but only when no live trap already covers its spot (within trap_radius 400).
+-- A lane's mine is stale once its lane front is STALE_FRONT from it.
+Rules.SPACING = 900
+-- Lane and vision traps leave this many charges free (max_traps minus live) for fights and chases (max_traps 5/8/11,
+-- cooldown 11/8/5: a chase trap has to be ready while the lane traps are still on cooldown).
+Rules.RESERVE = 2
 Rules.STALE_FRONT = 1500
 -- An enemy is fleeing when one of our heroes is within FLEE_RANGE of it and it gets FLEE_MIN farther from that hero in
 -- the look-ahead (the trap think runs every 0.3 s, so the hero file looks 0.5 s ahead).
@@ -45,9 +53,31 @@ function Rules.MaxTraps(level, special)
 	return Rules.MAX_TRAPS[math.min(level, #Rules.MAX_TRAPS)]
 end
 
--- A lane or vision trap may go down only while one trap stays spare after it: live + 1 <= max - 1.
+-- A lane or vision trap may go down only while RESERVE traps stay spare after it: live + 1 <= max - RESERVE.
 function Rules.CanPlace(live, maxTraps)
-	return (live or 0) + 1 <= (maxTraps or 0) - 1
+	return (live or 0) + 1 <= (maxTraps or 0) - Rules.RESERVE
+end
+
+-- Distance from spot to the nearest of traps ({ x, y } each); math.huge with none.
+function Rules.NearestTrap(spot, traps)
+	local nearest = math.huge
+	for _, trap in ipairs(traps or {}) do
+		local d = dist(spot, trap)
+		if d < nearest then
+			nearest = d
+		end
+	end
+	return nearest
+end
+
+-- May a trap of this kind go at spot? kind "fight" (a chase or retreat trap at a running enemy hero): yes unless a live
+-- trap covers the spot (nearest <= TRAP_RADIUS). Any other kind (mine, vision): nearest >= SPACING. Returns ok, nearest.
+function Rules.SpotOk(kind, spot, traps)
+	local nearest = Rules.NearestTrap(spot, traps)
+	if kind == "fight" then
+		return nearest > Rules.TRAP_RADIUS, nearest
+	end
+	return nearest >= Rules.SPACING, nearest
 end
 
 -- The mine spot of one lane: from the lane front toward the enemy's next tower, AHEAD at most, and never closer to that
