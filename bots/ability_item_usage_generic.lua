@@ -2952,23 +2952,48 @@ function Usage.BlinkHome()
 	end
 	return Fu.GetTeamFountain()
 end
+-- The retreat mode republishes its final desire every think (mode_retreat_generic.lua bot._retreatFinalDesire), so
+-- a 0.98 that loses to the attack mode is gone on the next think. Latch it when seen at 0.9 or more; called first in
+-- ItemUsageThink (before the gates that skip a frame while casting) and by BlinkEscapeState.
+function Usage.BlinkSampleWantOut()
+	local last = bot._retreatFinalDesire
+	if
+		last ~= nil
+		and last.d ~= nil
+		and last.d >= Usage.BlinkRules.ESCAPE_DESIRE
+		and DotaTime() - (last.t or -999) <= 0.5
+	then
+		local latch = bot._blinkWantOut
+		if latch == nil then
+			latch = {}
+			bot._blinkWantOut = latch
+		end
+		latch.d, latch.t = last.d, last.t
+	end
+end
 -- What the escape rule reads (BlinkRules.EscapeWhy) and the visible enemy heroes within the Blink range
 -- ({ x =, y = }), or nil when no retreat signal is on (the cheap reads first: this runs in the item think).
--- Signals: the retreat mode's final desire (mode_retreat_generic.lua bot._retreatFinalDesire, read up to 1s old: the
--- hard retreat's 0.98 can lose to the attack mode on the next think), the outnumbered leave hold
--- (bot._outnumberedLeaveUntil, nil where the retreat rule has none) and the active retreat mode.
+-- Signals: the latched retreat desire of 0.9+ (up to 1s old), the outnumbered leave hold (bot._outnumberedLeaveUntil,
+-- nil where the retreat rule has none), the active retreat mode, and a live retreat desire that goes home.
 function Usage.BlinkEscapeState()
 	local Rules = Usage.BlinkRules
 	local now = DotaTime()
+	Usage.BlinkSampleWantOut()
 	local last = bot._retreatFinalDesire
-	local desire, age = nil, nil
-	if last ~= nil and last.d ~= nil then
-		desire, age = last.d, now - (last.t or -999)
+	local liveDesire = nil
+	if last ~= nil and last.d ~= nil and now - (last.t or -999) <= Rules.MAX_AGE then
+		liveDesire = last.d
 	end
-	local fresh = desire ~= nil and age <= Rules.MAX_AGE
+	local latch = bot._blinkWantOut
+	local desire, age = nil, nil
+	if latch ~= nil then
+		desire, age = latch.d, now - latch.t
+	end
+	local wantOut = desire ~= nil and age <= Rules.MAX_AGE
 	local leaveHold = now < (bot._outnumberedLeaveUntil or -1)
 	local retreating = Fu.IsRetreating(bot)
-	local signal = leaveHold or retreating or fresh and desire >= math.min(Rules.ESCAPE_DESIRE, Rules.HOME_DESIRE)
+	local activeDesire = bot:GetActiveModeDesire()
+	local signal = leaveHold or retreating or wantOut or Rules.GoingHome(false, liveDesire, activeDesire)
 	if not signal then
 		return nil
 	end
@@ -2988,6 +3013,8 @@ function Usage.BlinkEscapeState()
 	return {
 		desire = desire,
 		desireAge = age,
+		liveDesire = liveDesire,
+		activeDesire = activeDesire,
 		leaveHold = leaveHold,
 		retreating = retreating,
 		enemies = #points,
@@ -3093,7 +3120,7 @@ function Usage.BlinkEscape(castRange)
 		"escape",
 		why,
 		string.format(
-			"blink-escape why=%s hp=%.2f enemies=%d mode=%d desire=%.2f age=%.1f point=%d,%d angle=%d range=%d fountainDist=%d",
+			"blink-escape cast=yes why=%s hp=%.2f enemies=%d mode=%d desire=%.2f age=%.1f point=%d,%d angle=%d range=%d fountainDist=%d",
 			why,
 			s.hp,
 			s.enemies,
@@ -3145,11 +3172,14 @@ function Usage.BlinkTravel(castRange)
 	if fountainDist <= Rules.FOUNTAIN_MIN + Rules.TRAVEL_MIN_SAVED then
 		return BOT_ACTION_DESIRE_NONE
 	end
-	-- Going home: retreating, hurt or out of mana, and moving toward the fountain.
-	local hp, mp = Fu.GetHP(bot), Fu.GetMP(bot)
-	if not Fu.IsRetreating(bot) and hp >= 0.6 and mp >= 0.3 then
+	-- Going home: the retreat mode is active (or its live desire leads the active mode's), and moving toward the
+	-- fountain.
+	local last = bot._retreatFinalDesire
+	local liveDesire = last ~= nil and now - (last.t or -999) <= Rules.MAX_AGE and last.d or nil
+	if not Rules.GoingHome(Fu.IsRetreating(bot), liveDesire, bot:GetActiveModeDesire()) then
 		return BOT_ACTION_DESIRE_NONE
 	end
+	local hp, mp = Fu.GetHP(bot), Fu.GetMP(bot)
 	local here = bot:GetLocation()
 	local fountain = Fu.GetTeamFountain()
 	local velocity = bot:GetVelocity()
@@ -13241,6 +13271,8 @@ local function MuteCloneChat()
 	)
 end
 function ItemUsageThink()
+	-- (#414) Latch a retreat desire of 0.9+ for the Blink escape, before any gate below can skip this frame.
+	pcall(Usage.BlinkSampleWantOut)
 	local _perfT0 = nil
 	if MatchTrace.PerfEnabled and MatchTrace.PerfEnabled() and RealTime then
 		_perfT0 = RealTime()

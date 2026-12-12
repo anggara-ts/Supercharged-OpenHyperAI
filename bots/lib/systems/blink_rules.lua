@@ -12,8 +12,9 @@ BlinkRules.CLAMP = 960
 BlinkRules.DAMAGE_LOCK = 3
 
 -- The escape: the retreat mode wants out at this desire or more (the hard retreat's 0.98, the creep-low 0.98),
--- read up to MAX_AGE seconds after the retreat mode published it (game 7132d75, t=1676 and t=1696: Bex's retreat
--- desire 0.98 lost to the attack mode on the next think; the leave hold ended 0.3-0.6s later).
+-- kept up to MAX_AGE seconds after it was last seen at or above it (the retreat mode republishes its desire every
+-- think, so the item think latches the peak: game 7132d75, t=1676 and t=1696, Bex's retreat desire 0.98 lost to
+-- the attack mode within a think, and the leave hold ended 0.3-0.6s later).
 BlinkRules.ESCAPE_DESIRE = 0.9
 BlinkRules.MAX_AGE = 1.0
 -- Enemy heroes counted for the escape: within the Blink range.
@@ -29,7 +30,8 @@ BlinkRules.FOUNTAIN_MIN = 900
 -- the damage lock is over and no enemy hero is in sight within the Blink range.
 BlinkRules.HOME_HP = 0.5
 BlinkRules.HOME_MIN_FOUNTAIN = 1500
--- The retreat mode wants the bot home at this desire or more (a hurt bot walking to the fountain).
+-- Going home without the retreat mode active: its live desire at least this, and at least the active mode's (no
+-- blink home from a bot that defends or pushes with a mid retreat desire).
 BlinkRules.HOME_DESIRE = 0.5
 
 -- Travel blink inside our base (maintainer's idea, issue #414): no enemy hero seen within TRAVEL_SEEN_RADIUS for
@@ -57,7 +59,9 @@ local function Dist(ax, ay, bx, by)
 end
 
 -- Why the bot wants out now, or nil. s:
---   desire, desireAge   the retreat mode's last desire and its age in seconds (nil: none)
+--   desire, desireAge   the retreat mode's latched peak desire (>= ESCAPE_DESIRE) and its age in seconds (nil: none)
+--   liveDesire          the retreat mode's desire this think (nil: none)
+--   activeDesire        the active mode's desire
 --   leaveHold           the retreat rule's outnumbered leave hold is on (bot._outnumberedLeaveUntil)
 --   retreating          the active mode is retreat (Fu.IsRetreating)
 --   enemies             visible enemy heroes within ENEMY_RADIUS
@@ -82,7 +86,7 @@ function BlinkRules.EscapeWhy(s)
 			return "retreat"
 		end
 	end
-	local goingHome = s.retreating or fresh and s.desire >= BlinkRules.HOME_DESIRE
+	local goingHome = BlinkRules.GoingHome(s.retreating, s.liveDesire, s.activeDesire)
 	if
 		enemies == 0
 		and goingHome
@@ -92,6 +96,14 @@ function BlinkRules.EscapeWhy(s)
 		return "retreat-home"
 	end
 	return nil
+end
+
+-- Going home: the retreat mode is active, or its live desire is at least HOME_DESIRE and at least the active mode's.
+function BlinkRules.GoingHome(retreating, liveDesire, activeDesire)
+	if retreating then
+		return true
+	end
+	return liveDesire ~= nil and liveDesire >= BlinkRules.HOME_DESIRE and liveDesire >= (activeDesire or 1)
 end
 
 -- Whether an enemy is closing in: list of { d = distance now, dNext = distance 0.5s ahead }.

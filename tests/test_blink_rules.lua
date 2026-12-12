@@ -76,8 +76,8 @@ T.test("blink rules: retreat-home, hp 0.03, no enemy, 4751 from the fountain, lo
 	local R = load()
 	-- t=1716 (maintainer, 2026-12-13: "when the dagger is off cooldown she did not use it when walking back home").
 	local s = {
-		desire = 0.7,
-		desireAge = 0.1,
+		liveDesire = 0.7,
+		activeDesire = 0.7,
 		retreating = true,
 		enemies = 0,
 		closing = false,
@@ -86,12 +86,14 @@ T.test("blink rules: retreat-home, hp 0.03, no enemy, 4751 from the fountain, lo
 	}
 	T.eq(R.EscapeWhy(s), "retreat-home", "hurt, alone, far")
 	T.eq((R.SkipWhy({ damagedSecs = nil, cooldown = 0 })), nil, "lock over: Blink can go")
-	-- Still retreating without the mode (the retreat desire 0.5+ says home).
-	s.retreating = false
-	T.eq(R.EscapeWhy(s), "retreat-home", "retreat desire 0.7, another mode active")
-	s.desire = 0.3
+	-- Another mode active: only when the retreat desire leads it.
+	s.retreating, s.activeDesire = false, 0.83
+	T.eq(R.EscapeWhy(s), nil, "defending at 0.83 with retreat 0.7: no blink home")
+	s.activeDesire = 0.6
+	T.eq(R.EscapeWhy(s), "retreat-home", "retreat 0.7 leads the active 0.6")
+	s.liveDesire = 0.3
 	T.eq(R.EscapeWhy(s), nil, "no retreat signal")
-	s.desire, s.retreating = 0.7, true
+	s.liveDesire, s.retreating = 0.7, true
 	s.hp = 0.6
 	T.eq(R.EscapeWhy(s), nil, "healthy: walks (the travel blink is the base-only case)")
 	s.hp, s.fountainDist = 0.03, 1400
@@ -200,8 +202,23 @@ T.test("blink: escape at full HP with retreat 0.98 and an enemy 600 away", funct
 	local desire, location = Usage.ConsiderItemDesire["item_blink"](blink)
 	T.eq(desire, BOT_ACTION_DESIRE_HIGH, "blink")
 	T.ok(location ~= nil and location.x < 0 and location.y < 0, "toward our Ancient (south-west)")
-	local line = printedWith("blink-escape why=retreat-desire")
+	local line = printedWith("why=retreat-desire")
+	T.ok(line ~= nil and string.find(line, "blink-escape cast=yes", 1, true), tostring(line))
 	T.ok(line ~= nil and string.find(line, "enemies=1", 1, true), tostring(line))
+end)
+
+T.test("blink: the 0.98 is latched for 1s after the retreat mode drops it", function()
+	local bot, Usage, blink = usage()
+	T.stub.teams[TEAM_DIRE][1]._loc = Vector(424, 424, 0)
+	-- Seen once at the top of the item think (t=1705), then the retreat mode republishes 0.2.
+	bot._retreatFinalDesire = { d = 0.98, t = 1705 }
+	Usage.BlinkSampleWantOut()
+	T.stub.time = 1705.5
+	bot._retreatFinalDesire = { d = 0.2, t = 1705.5 }
+	T.eq((Usage.ConsiderItemDesire["item_blink"](blink)), BOT_ACTION_DESIRE_HIGH, "0.5s later: still out")
+	T.stub.time = 1706.6
+	bot._retreatFinalDesire = { d = 0.2, t = 1706.6 }
+	T.eq((Usage.ConsiderItemDesire["item_blink"](blink)), BOT_ACTION_DESIRE_NONE, "1.6s later: gone")
 end)
 
 T.test("blink: the damage lock skips the escape and says so", function()
@@ -225,14 +242,16 @@ T.test("blink: retreat-home at 3% HP, nobody near, 4751 from the fountain", func
 	bot._hp = math.floor(bot._maxHp * 0.03)
 	local desire = Usage.ConsiderItemDesire["item_blink"](blink)
 	T.eq(desire, BOT_ACTION_DESIRE_HIGH, "blink home")
-	local line = printedWith("blink-escape why=retreat-home")
+	local line = printedWith("why=retreat-home")
 	T.ok(line ~= nil and string.find(line, "fountainDist=4751", 1, true), tostring(line))
 end)
 
 T.test("blink: travel blink walking home inside the base", function()
 	local _, Usage, blink = usage(function(unit)
+		-- Walking home in the retreat mode's lead (0.7 over the stub's active 0).
+		unit._retreatFinalDesire = { d = 0.7, t = 1705 }
 		unit._loc = Vector(-4000, -3500, 0)
-		unit._hp = math.floor(unit._maxHp * 0.5)
+		unit._hp = math.floor(unit._maxHp * 0.55)
 		unit.DistanceFromFountain = function()
 			return 3860
 		end
@@ -245,11 +264,24 @@ T.test("blink: travel blink walking home inside the base", function()
 	T.ok(printedWith("blink-travel dist=1199") ~= nil, tostring(T.stub.printed[1]))
 	-- Outside the base (far from our Ancient): no travel blink.
 	_, Usage, blink = usage(function(unit)
-		unit._hp = math.floor(unit._maxHp * 0.5)
+		unit._retreatFinalDesire = { d = 0.7, t = 1705 }
+		unit._hp = math.floor(unit._maxHp * 0.55)
 		unit.GetVelocity = function()
 			return Vector(-200, -200, 0)
 		end
 	end)
 	T.eq((Usage.ConsiderItemDesire["item_blink"](blink)), BOT_ACTION_DESIRE_NONE, "outside the base")
 	T.eq(printedWith("blink-travel"), nil, "no travel line")
+	-- In the base but not going home (no retreat signal): no travel blink.
+	_, Usage, blink = usage(function(unit)
+		unit._loc = Vector(-4000, -3500, 0)
+		unit._hp = math.floor(unit._maxHp * 0.55)
+		unit.DistanceFromFountain = function()
+			return 3860
+		end
+		unit.GetVelocity = function()
+			return Vector(-200, -217, 0)
+		end
+	end)
+	T.eq((Usage.ConsiderItemDesire["item_blink"](blink)), BOT_ACTION_DESIRE_NONE, "not going home")
 end)
