@@ -531,9 +531,13 @@ end
 
 -- A dip on a lane walk-out (GlyphLaneFallback) that goes no deeper than the walk's own closest point (minDist, less
 -- GLYPH_DIP) is the walk along the lane, not a walk back in: it does not count as a new dip (which would throw the goal
--- away and aim straight out again, into the trees).
-function LaneTowerRules.GlyphFallbackDip(fallbackMin, dist)
-	return type(fallbackMin) == "number" and type(dist) == "number" and dist >= fallbackMin - LaneTowerRules.GLYPH_DIP
+-- away and aim straight out again, into the trees) or as a fall back. Only until the walk has been past the reach
+-- (beenOut): from there the chord only rises, and any fall is a real one.
+function LaneTowerRules.GlyphFallbackDip(fallbackMin, dist, beenOut)
+	return beenOut ~= true
+		and type(fallbackMin) == "number"
+		and type(dist) == "number"
+		and dist >= fallbackMin - LaneTowerRules.GLYPH_DIP
 end
 
 -- A walk-out that started holds for the Glyph's duration (#12 game 100 t=703-706: Sniper's glyph-leave in farm mode,

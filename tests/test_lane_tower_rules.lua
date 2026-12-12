@@ -280,6 +280,7 @@ T.test(
 		T.ok(R.GlyphFallbackDip(347.5, 330), "Wyvern on the chord at 330")
 		T.ok(not R.GlyphFallbackDip(347.5, 300), "deeper than the chord: a real dip")
 		T.ok(not R.GlyphFallbackDip(nil, 300), "no lane walk")
+		T.ok(not R.GlyphFallbackDip(347.5, 600, true), "once past the reach, a fall is a real one")
 	end
 )
 

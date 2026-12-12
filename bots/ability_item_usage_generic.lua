@@ -11725,9 +11725,14 @@ GlyphLeave.LANE_SAMPLE = 50
 -- the tower's patch is higher than the lane around it). LaneTowerRules.GlyphLaneFallback picks. Sets goalPick and
 -- goalKind: "lane-fallback" (a clear straight walk: moved directly), "lane-path" (none clear: a pathed move to the lane
 -- point) or "stay" (already past the reach and no walk stays past it: the bot holds its spot). nil: nothing usable,
--- the caller keeps its old goal. Retreating bots take the same walk: the retreat mode has no script Think (Valve's
--- own), so its goal cannot be read.
+-- the caller keeps its old goal (and the lane is not asked again for GLYPH_REPATH_SECS: the re-aim of a falling
+-- walk-out runs every think). Retreating bots take the same walk: the retreat mode has no script Think (Valve's own),
+-- so its goal cannot be read; a retreating bot told to stay is let go instead (Usage.LeaveGlyphedTower).
+GlyphLeave.laneNoneUntil = nil
 function GlyphLeave.LaneFallback(tower, reach, radius)
+	if DotaTime() < (GlyphLeave.laneNoneUntil or -1) then
+		return nil
+	end
 	local towerLoc = tower:GetLocation()
 	local botLoc = bot:GetLocation()
 	local candidates, seen = {}, {}
@@ -11754,6 +11759,7 @@ function GlyphLeave.LaneFallback(tower, reach, radius)
 	local pick, why = LaneTowerRules.GlyphLaneFallback(ax, ay, candidates, reach)
 	if pick == nil then
 		if why ~= "stay" then
+			GlyphLeave.laneNoneUntil = DotaTime() + LaneTowerRules.GLYPH_REPATH_SECS
 			return nil
 		end
 		GlyphLeave.goalPick = "stay"
@@ -11780,6 +11786,7 @@ function GlyphLeave.NoteGoal(hold, goal)
 		hold.fallbackGoal = goal
 		hold.fallbackMin = GlyphLeave.goalMinDist
 		hold.fallbackPathed = GlyphLeave.goalPathed == true
+		hold.fallbackOut = nil
 	else
 		hold.fallback = nil
 		hold.fallbackGoal = nil
@@ -11875,6 +11882,7 @@ end
 -- exitSecs= (seconds at the bot's move speed until the walk is out of the reach) and path=direct|pathed.
 function GlyphLeave.Repath(hold, tower, dist, why)
 	local move = LaneTowerRules.GlyphHoldMove(hold.stalls)
+	local stalledLane = why == "stalled" and hold.fallback == "lane-fallback"
 	GlyphLeave.ResetPick()
 	local goal = nil
 	if move == "away" then
@@ -11888,6 +11896,15 @@ function GlyphLeave.Repath(hold, tower, dist, why)
 		goal = hold.directGoal
 	end
 	GlyphLeave.NoteGoal(hold, goal)
+	-- A straight lane walk that stalled (the passable check missed a tree line or a cliff edge) goes by the engine's
+	-- path next time, not straight at the same goal again.
+	if stalledLane and hold.fallback == "lane-fallback" then
+		hold.fallback = "lane-path"
+		hold.fallbackPathed = true
+		hold.pick = "lane-path"
+		hold.home = "lane-path"
+		GlyphLeave.goalPick = "lane-path"
+	end
 	local laneTail = ""
 	if hold.fallback ~= nil then
 		local okSpeed, speed = pcall(function()
@@ -11987,6 +12004,11 @@ function GlyphLeave.TrackRefall(hold, dist, now, latching)
 	end
 	if hold.latchMin ~= nil or dist > (hold.reach or 0) then
 		hold.latchMin = math.min(hold.latchMin or dist, dist)
+	end
+	-- A lane walk's own chord (GlyphLeave.LaneFallback) dips on purpose: not a fall back (LaneTowerRules.GlyphFallbackDip).
+	if hold.fallback ~= nil and LaneTowerRules.GlyphFallbackDip(hold.fallbackMin, dist, hold.fallbackOut) then
+		hold.latchPeak = math.max(hold.latchPeak, dist)
+		return
 	end
 	local fall = hold.latchPeak - dist
 	local nowWhy = LaneTowerRules.GlyphRefallWhy(skipWhy, gap, hold.latchRose, hold.lastAct, fall)
@@ -12186,7 +12208,14 @@ function Usage.LeaveGlyphedTower()
 				LaneTowerRules.GlyphHoldNewDip(hold.underPeak, hold.lastDist, hold.maxDist, dist, hold.dipPeak)
 			-- A lane walk's own chord (GlyphLeave.LaneFallback) dips toward the tower at first: that is the walk, not a
 			-- walk back in (LaneTowerRules.GlyphFallbackDip). A deeper dip still counts.
-			if newDip and hold.fallback ~= nil and LaneTowerRules.GlyphFallbackDip(hold.fallbackMin, dist) then
+			if hold.fallback ~= nil and dist > (hold.reach or 0) then
+				hold.fallbackOut = true
+			end
+			if
+				newDip
+				and hold.fallback ~= nil
+				and LaneTowerRules.GlyphFallbackDip(hold.fallbackMin, dist, hold.fallbackOut)
+			then
 				newDip = false
 			end
 			hold.underPeak = underPeak
@@ -12239,6 +12268,20 @@ function Usage.LeaveGlyphedTower()
 					return "yield"
 				end
 				GlyphLeave.Log(pushing and "push-hold" or "hold", dist, hold.reach)
+				-- A retreating bot told to stay (past the reach, no lane walk that stays past it) is let go to its
+				-- retreat: standing still with enemies near is worse than Valve's retreat walk. When the retreat takes
+				-- it back in (past the stay's own GLYPH_DIP, or inside the reach), the stay goal is dropped and the hold
+				-- picks again from where the bot is.
+				if hold.fallback == "stay" and (Fu.IsRetreating(bot) or bot:GetActiveMode() == BOT_MODE_RETREAT) then
+					if dist > hold.reach and LaneTowerRules.GlyphFallbackDip(hold.fallbackMin, dist, false) then
+						hold.progress = nil
+						hold.lastAct = "released"
+						GlyphLeave.LogYield("retreat", dist, hold.reach)
+						return false
+					end
+					hold.fallback, hold.fallbackGoal, hold.fallbackMin = nil, nil, nil
+					hold.directGoal = nil
+				end
 				-- A dipped walk-out standing at its goal stays there: no stall check (standing is not a stall). A new
 				-- dip clears the goal, so atGoal is false on that think.
 				-- A lane walk that holds its spot (stay) has no stall check either, and a lane walk counts its progress as
