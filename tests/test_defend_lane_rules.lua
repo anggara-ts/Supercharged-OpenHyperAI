@@ -207,6 +207,122 @@ T.test("base split: a hero pull is not kept after the heroes leave; a held wave 
 	T.eq(R.RimAlive(nil, 0, 1), false, "cleared")
 end)
 
+-- #294, live game on 77ed2d5 (40:55, maintainer: "dire bots still idle behind ancient when mid tower is under attack").
+-- Both Dire T4s were down (t=2154, t=2421), so the hold point was 900 behind the Ancient, ~2400 from the mid rim.
+-- Distances are approximate, from `hg-step ... toSpot=` (Keeper 150 and Huskar 344 from the hold point, Templar
+-- Assassin 2053) and the map (mid rim 4450,3935, bottom rim 6241,3263, base rim 5742,5209).
+local function lateBots()
+	return {
+		{ id = "huskar", dist = { mid = 2600, bot = 2900, base = 800 }, holdDist = 344 },
+		{ id = "keeper", dist = { mid = 2450, bot = 2700, base = 560 }, holdDist = 150 },
+		{ id = "templar", dist = { mid = 2300, bot = 1400, base = 2000 }, holdDist = 2053 },
+	}
+end
+
+T.test("base split (#294, live t=2446): the idle base rim frees its bots, mid takes all three, no lone hold", function()
+	local R = rules()
+	local three = lateBots()
+	-- `lane=mid ... wave=7 need=5 why=pushed heroesSeen=3`, `lane=bot ... need=0 why=none`, `lane=base ... need=0
+	-- assigned=huskar,keeper_of_the_light,templar_assassin why=none` (one creep lingering at the Ancient: alive).
+	local mid = { lane = "mid", why = "pushed", alive = true, enemyNear = 7, heroesOnWay = 3 }
+	mid.need = R.RimNeedWithHeroes("pushed", 2, 3)
+	local rims = {
+		mid,
+		{ lane = "bot", why = nil, need = 0, alive = false, enemyNear = 0, heroesOnWay = 0 },
+		{ lane = "base", why = nil, need = 0, alive = true, enemyNear = 1, heroesOnWay = 0 },
+	}
+	local before = { huskar = "base", keeper = "base", templar = "base" }
+	-- Before: the base rim kept all three.
+	local assign, count = R.AssignRims(rims, three, before)
+	T.eq(count.base, 3, "before: kept on the idle base rim")
+	T.eq(count.mid, 0)
+	-- Now: the idle rim keeps nobody while mid needs bots.
+	local previous, free = R.FreeIdleRims(rims, three, before)
+	T.eq(free, 3, "all three free")
+	T.eq(next(previous), nil)
+	assign, count = R.AssignRims(rims, three, previous)
+	local pooled = R.PoolGroupRims(rims, assign, count, three)
+	T.eq(count.mid, 3, "mid takes all three")
+	T.eq(#(pooled.mid or {}), 3, "pooled")
+	local held = R.LoneRimHold(rims, assign, count, three)
+	T.eq(next(held), nil, "no lone hold: two wait at the hold point")
+	T.eq(assign.keeper, "mid")
+	T.eq(assign.templar, "mid")
+	T.eq(assign.huskar, "mid")
+	-- Still held when nobody is at the hold point or the rim and the two nearest are not together (1150 apart).
+	local spread = lateBots()
+	spread[1].dist.mid, spread[2].dist.mid, spread[3].dist.mid = 3600, 2450, 4800
+	for _, b in ipairs(spread) do
+		b.holdDist = nil
+	end
+	assign, count = R.AssignRims(rims, spread, {})
+	held = R.LoneRimHold(rims, assign, count, spread)
+	T.eq(held.keeper, "mid", "out of reach and not together: held")
+	T.eq(held.huskar, "mid")
+end)
+
+T.test(
+	"base split (#294, live t=2443): a creep rim's lone bot joins the hero rim instead of one bot on each",
+	function()
+		local R = rules()
+		local all = lateBots()
+		local two = { all[2], all[3] } -- Huskar dead until t=2445
+		local rims = {
+			{ lane = "mid", why = "pushed", need = 5, alive = true, enemyNear = 6, heroesOnWay = 3 },
+			{ lane = "bot", why = "wave", need = 1, alive = true, enemyNear = 2, heroesOnWay = 0 },
+			{ lane = "base", why = nil, need = 0, alive = true, enemyNear = 1, heroesOnWay = 0 },
+		}
+		local previous, free = R.FreeIdleRims(rims, two, { keeper = "base" })
+		T.eq(free, 2)
+		local assign, count = R.AssignRims(rims, two, previous)
+		T.eq(assign.templar, "bot", "nearest pair: Templar Assassin to the bottom wave")
+		T.eq(assign.keeper, "mid", "Keeper alone to mid")
+		local pooled = R.PoolGroupRims(rims, assign, count, two)
+		T.eq(assign.templar, "mid", "pooled with Keeper")
+		T.eq(count.mid, 2)
+		T.eq(count.bot, 0)
+		T.eq(#(pooled.mid or {}), 2)
+		-- 2300 and 2450 from the rim: they arrive together.
+		local held = R.LoneRimHold(rims, assign, count, two)
+		T.eq(next(held), nil)
+		-- One bot in all: it stays on the creep rim (no lone walk to the three heroes).
+		local one = { lateBots()[3] }
+		assign, count = R.AssignRims(rims, one, {})
+		pooled = R.PoolGroupRims(rims, assign, count, one)
+		T.eq(assign.templar, "bot")
+		T.eq(pooled.mid, nil)
+	end
+)
+
+T.test(
+	"base split (#294): a cleared rim keeps its bots when no other rim needs them; a rim keeps only its need",
+	function()
+		local R = rules()
+		local two = bots({ { "a", 500, 6000 }, { "b", 900, 5500 } })
+		local rims = {
+			{ lane = "top", why = nil, need = 0, alive = true },
+			{ lane = "bot", why = nil, need = 0, alive = false },
+		}
+		local previous, free = R.FreeIdleRims(rims, two, { a = "top", b = "top" })
+		T.eq(previous.a, "top", "the wave lingers, nobody else needs them")
+		T.eq(previous.b, "top")
+		T.eq(free, 0)
+		-- The bottom rim needs one: top keeps nobody (need 0), both free.
+		rims[2] = { lane = "bot", why = "wave", need = 1, alive = true }
+		previous, free = R.FreeIdleRims(rims, two, { a = "top", b = "top" })
+		T.eq(next(previous), nil)
+		T.eq(free, 2)
+		-- Top needs one with two kept, bottom needs one: top keeps the nearer (a), b is free.
+		rims[1] = { lane = "top", why = "wave", need = 1, alive = true }
+		previous, free = R.FreeIdleRims(rims, two, { a = "top", b = "top" })
+		T.eq(previous.a, "top")
+		T.eq(previous.b, nil)
+		T.eq(free, 1)
+		local assign = R.AssignRims(rims, two, previous)
+		T.eq(assign.b, "bot")
+	end
+)
+
 T.test("early start (game 069): the next wave's ETA against the defender's", function()
 	local R = rules()
 	-- A wave 4000 out: 4000 / 325 = 12.3s.

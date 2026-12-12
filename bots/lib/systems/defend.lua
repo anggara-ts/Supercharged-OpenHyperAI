@@ -804,6 +804,20 @@ end
 -- Enemy creeps this close to their lane front are its wave (map-scale choice: one lane wave's spread).
 local WAVE_FRONT_RADIUS = 1200
 local baseAssign = { at = -999, active = false, assign = {}, rims = {}, logKey = {} }
+-- The base-assign line's tail (#294): free= the bots no rim kept from the last second, pool= the bots a rim 3+ enemy
+-- heroes walk to sends together (DefendLaneRules.PoolGroupRims).
+local function BaseAssignExtra(free, pool, names)
+	local text = string.format(" free=%d", free or 0)
+	if pool ~= nil and #pool > 0 then
+		local who = {}
+		for _, id in ipairs(pool) do
+			who[#who + 1] = names[id] or tostring(id)
+		end
+		table.sort(who)
+		text = text .. " pool=" .. table.concat(who, ",")
+	end
+	return text
+end
 local function BaseAssignment()
 	local now = DotaTime()
 	if now - baseAssign.at < 1 then
@@ -958,7 +972,25 @@ local function BaseAssignment()
 			names[member:GetPlayerID()] = string.gsub(member:GetUnitName(), "npc_dota_hero_", "")
 		end
 	end
+	-- #294 (live game on 77ed2d5, 40:55): each bot's distance to the hold point (a held bot there counts as present for
+	-- LoneRimHold), and a rim with nothing left to do keeps no bots while another needs them (FreeIdleRims).
+	local holdPoint = GroupUpPoint(ourTeam)
+	local botById = {}
+	for _, b in ipairs(bots) do
+		botById[b.id] = b
+	end
+	for i = 1, #GetTeamPlayers(ourTeam) do
+		local member = GetTeamMember(i)
+		local entry = member ~= nil and botById[member:GetPlayerID()] or nil
+		if entry ~= nil and holdPoint ~= nil then
+			entry.holdDist = GetUnitToLocationDistance(member, holdPoint)
+		end
+	end
+	local freeBots
+	previous, freeBots = DefendLaneRules.FreeIdleRims(rimList, bots, previous)
 	local assign, count, keep, held, switchWhy = DefendLaneRules.AssignRims(rimList, bots, previous, heldHero, now)
+	-- A rim 3+ enemy heroes walk to takes the bots as one group, not one per rim (#294, DefendLaneRules.PoolGroupRims).
+	local pooled = DefendLaneRules.PoolGroupRims(rimList, assign, count, bots)
 	-- Nobody goes alone to a rim 3+ enemy heroes walk to: its bots hold at the T4s until 2 can go (#294, game 122).
 	local loneHold = DefendLaneRules.LoneRimHold(rimList, assign, count, bots)
 	baseAssign.assign, baseAssign.rims, baseAssign.count, baseAssign.keep, baseAssign.heldHero =
@@ -1018,7 +1050,7 @@ local function BaseAssignment()
 					tostring(rim.why or "none"),
 					rim.heroesOnWay or 0,
 					lone,
-					heldName
+					heldName .. BaseAssignExtra(freeBots, pooled[rim.lane], names)
 				)
 			)
 		end
