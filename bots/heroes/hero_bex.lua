@@ -1063,7 +1063,16 @@ function X.ConsiderShriekStop()
 		return
 	end
 	if not Fu.CanCastAbility(shriekStopAbility) then
-		X.Log("shriek-stop-na", 20, "shriek-stop unavailable why=%s", why)
+		-- phase=cast in the Shriek's first second, when Shriek Stop may not show yet (game 128); phase=channel after it.
+		local age = now - state.start
+		X.Log(
+			"shriek-stop-na",
+			20,
+			"shriek-stop unavailable why=%s phase=%s secs=%.1f",
+			why,
+			age < 1.0 and "cast" or "channel",
+			age
+		)
 		-- Seen only by its cooldown: nothing shows whether the Shriek still runs, so stop holding her for it.
 		if not state.seenOn then
 			state.forceEnd = "stop-unavailable"
