@@ -250,7 +250,19 @@ T.test("outpost trial wait: HP under 50% ends the wait, an enemy hero within 120
 		end
 		Stub.time = 1508.2
 		Native.Observe(bot)
-		T.ok(printedLine("rescue why=no-progress") ~= nil, "the held rescue after 8s")
+		local outpostLines = {}
+		for _, line in ipairs(Stub.printed) do
+			if string.find(tostring(line), "[SHy-OUTPOST]", 1, true) then
+				outpostLines[#outpostLines + 1] = tostring(line)
+			end
+		end
+		T.ok(
+			printedLine("rescue why=no-progress") ~= nil,
+			"the held rescue after 8s; rescue running="
+				.. tostring(bot._watcherNativeRescue ~= nil)
+				.. " lines:\n"
+				.. table.concat(outpostLines, "\n")
+		)
 	end)
 end)
 
