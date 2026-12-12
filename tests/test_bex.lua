@@ -993,5 +993,5 @@ T.test("bex: rolling in The Howling Mass she pulls the enemies with Eldritch Gra
 	Stub.time = 10
 	X.SkillsComplement()
 	T.eq(orders[1], "bex_eldritch_grasp", "the Grasp goes out")
-	T.ok(printed("eldritch%-grasp why=mass anchor=%S+ kind=hero heroes=1"), "the [SHy-BEX] line")
+	T.ok(printed("eldritch%-grasp anchor=%S+ kind=hero heroes=1 score=%d+ why=mass"), "the [SHy-BEX] line")
 end)

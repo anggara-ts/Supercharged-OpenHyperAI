@@ -426,12 +426,12 @@ function X.ConsiderEldritchGrasp(inMass)
 		X.Log(
 			"grasp",
 			3,
-			"eldritch-grasp why=%s anchor=%s kind=%s heroes=%d score=%d",
-			inMass and "mass" or (fighting and "fight" or "tower"),
+			"eldritch-grasp anchor=%s kind=%s heroes=%d score=%d why=%s",
 			Short(best),
 			bestKind,
 			bestHeroes,
-			bestScore
+			bestScore,
+			inMass and "mass" or (fighting and "fight" or "tower")
 		)
 		if bestKind == "self" and not bot._bexGraspSelfOk then
 			bot._bexGraspSelfAt = DotaTime()
