@@ -407,10 +407,10 @@ local function OrderLastHit(creep, walk, backupCore)
 	}
 end
 function GetDesire()
-	-- Before the dead / invulnerable return, so a pull that ends in a death still prints its result.
-	pcall(WatchAggroPull)
 	-- A support's camp pull into our lane (#408): its aborts and its [SHy-PULL] result line, also when another mode runs.
 	pcall(require(GetScriptDirectory() .. "/lib/systems/lane_pull").Track, bot)
+	-- Before the dead / invulnerable return, so a pull that ends in a death still prints its result.
+	pcall(WatchAggroPull)
 	if ShouldSkipBotThink(GetBot()) then
 		return 0
 	end
@@ -424,13 +424,7 @@ function GetDesire()
 	if bot._harassReset ~= nil and DotaTime() > bot._harassReset.untilTime then
 		pcall(FinishHarassReset)
 	end
-	local desire = GetDesireRaw()
-	-- While a camp pull runs the laning mode keeps the bot (lane_pull_rules.lua PULL_DESIRE), unless it stands down.
-	local okPull, pullDesire = pcall(require(GetScriptDirectory() .. "/lib/systems/lane_pull").Desire, bot, desire)
-	if okPull and type(pullDesire) == "number" then
-		return pullDesire
-	end
-	return desire
+	return GetDesireRaw()
 end
 function GetDesireRaw()
 	PickOneAnnouncer()
@@ -553,6 +547,19 @@ function GetDesireRaw()
 	end
 	bot.isInLanePhase = false
 	return BOT_MODE_DESIRE_NONE
+end
+-- While a camp pull runs the laning mode keeps the bot (lane_pull_rules.lua PULL_DESIRE), unless it stands down (#408).
+-- Wraps GetDesireRaw here (a block local, no new chunk local or global) so GetDesire keeps main's lines.
+do
+	local LaneDesireRaw = GetDesireRaw
+	function GetDesireRaw()
+		local desire = LaneDesireRaw()
+		local okPull, pullDesire = pcall(require(GetScriptDirectory() .. "/lib/systems/lane_pull").Desire, bot, desire)
+		if okPull and type(pullDesire) == "number" then
+			return pullDesire
+		end
+		return desire
+	end
 end
 function GetFurthestEnemyAttackRange(enemies)
 	local furthestRange = 0
