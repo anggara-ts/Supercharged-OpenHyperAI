@@ -807,8 +807,10 @@ local baseAssign = { at = -999, active = false, assign = {}, rims = {}, logKey =
 -- The base-assign line's tail (#294): free= the bots no rim kept from the last second, pool= the bots a rim 3+ enemy
 -- heroes walk to sends together (DefendLaneRules.PoolGroupRims). kept=<hero>:<rim>:<secs> the bots StickyRims kept on
 -- this rim and how long they have had it, split=<rim>:<hero>,... one defender per needy rim when two or more rims each
--- have one (each only when there is something to show; #294, live game on 7132d75, 57:27).
-local function BaseAssignExtra(free, pool, names, lane, info)
+-- have one, heroEta= the seconds the nearest enemy hero on the way needs to reach this rim (RimHeroesOnWay); each only
+-- when there is something to show (#294, live game on 7132d75, 57:27).
+local function BaseAssignExtra(free, pool, names, rim, info)
+	local lane = rim.lane
 	local text = string.format(" free=%d", free or 0)
 	if pool ~= nil and #pool > 0 then
 		local who = {}
@@ -834,6 +836,9 @@ local function BaseAssignExtra(free, pool, names, lane, info)
 	end
 	if #split > 0 then
 		text = text .. " split=" .. table.concat(split, ",")
+	end
+	if rim.heroEta ~= nil then
+		text = text .. string.format(" heroEta=%.0f", rim.heroEta)
 	end
 	return text
 end
@@ -1090,7 +1095,7 @@ local function BaseAssignment()
 					tostring(rim.why or "none"),
 					rim.heroesOnWay or 0,
 					lone,
-					heldName .. BaseAssignExtra(freeBots, pooled[rim.lane], names, rim.lane, plan.info)
+					heldName .. BaseAssignExtra(freeBots, pooled[rim.lane], names, rim, plan.info)
 				)
 			)
 		end

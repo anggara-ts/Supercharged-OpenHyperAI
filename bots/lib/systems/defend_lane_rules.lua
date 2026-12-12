@@ -510,9 +510,11 @@ DefendLaneRules.RIM_GROUP_HEROES = 3
 --   front  the lane's enemy front ({ x, y }; nil: only the rim itself counts)
 --   rim    the rim spot ({ x, y })
 -- Returns the number of heroes on the way, and the seconds the nearest of them needs to reach the rim (nil: none).
--- That ETA (#294, live game on 7132d75, 57:27): the straight distance from its last sighting at HERO_SPEED. t=3436
--- `lane=mid ... heroesSeen=4 nextEta=25 lone=hold` sent bex, huskar and templar_assassin to the Ancient for heroes
--- still far down the mid lane. HERO_SPEED is a choice (about a hero's move speed; unverified for every hero).
+-- That ETA (#294, live game on 7132d75, 57:27): the straight distance from its last sighting at HERO_SPEED, less the
+-- sighting's age (it may have walked on since; at least 0). t=3436 `lane=mid ... heroesSeen=4 nextEta=25 lone=hold`
+-- sent bex, huskar and templar_assassin to the Ancient while Lina and Muerta stood at the north outpost (~2700,-1220,
+-- ~5400 from the mid rim: ~18s). Game 122 t=932 (the five seen 9-11s before at the fallen bottom T2, 3350-3860 from
+-- the bottom rim) reads ~0s. HERO_SPEED is a choice (about a hero's move speed; unverified for every hero).
 DefendLaneRules.HERO_SPEED = 300
 function DefendLaneRules.RimHeroesOnWay(seen, front, rim)
 	local far = rim
@@ -534,7 +536,7 @@ function DefendLaneRules.RimHeroesOnWay(seen, front, rim)
 		then
 			n = n + 1
 			local dx, dy = s.x - rim.x, s.y - rim.y
-			local secs = math.sqrt(dx * dx + dy * dy) / DefendLaneRules.HERO_SPEED
+			local secs = math.max(0, math.sqrt(dx * dx + dy * dy) / DefendLaneRules.HERO_SPEED - (s.age or 0))
 			if eta == nil or secs < eta then
 				eta = secs
 			end
@@ -1084,6 +1086,10 @@ function DefendLaneRules.RimMoves(since, assign, now, s)
 	for id, lane in pairs(current) do
 		local entry = since[id]
 		if entry ~= nil and entry.lane == lane then
+			-- Back on the same rim after a gap or a hero pull: its time starts again.
+			if not entry.on or entry.pull then
+				entry.at = now
+			end
 			entry.on, entry.pull = true, pull
 		else
 			if entry ~= nil and (entry.on or now - (entry.off or -math.huge) <= DefendLaneRules.STICKY_MIN) then

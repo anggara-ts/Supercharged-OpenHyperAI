@@ -473,6 +473,21 @@ T.test(
 		T.eq(plan.moves[1].to, "bot")
 		T.eq(plan.moves[1].why, "need")
 		T.eq(plan.moves[1].held, 25, "base-assign-move held=25")
+		-- A new top wave 5s later: Bex, free, gets the top rim again (one bot per needy rim) and his time starts again.
+		local again = {
+			{ "top", wave = 5, ours = 1 },
+			{ "bot", wave = 6, ours = 2 },
+			{ "mid", next = 0 },
+		}
+		plan = second(30, again)
+		T.eq(plan.assign.bex, "top")
+		T.eq(#plan.moves, 0, "the same rim: no move")
+		T.eq(#plan.info.split, 2)
+		T.eq(plan.info.split[1].id, "bex")
+		T.eq(plan.info.split[2].id, "huskar", "bottom's nearest")
+		plan = second(31, again)
+		T.eq(plan.info.kept.bex.lane, "top")
+		T.eq(plan.info.kept.bex.secs, 1, "kept=bex:top:1, not 31")
 	end
 )
 
@@ -519,18 +534,37 @@ end)
 
 T.test("base split (#294, live 7132d75 57:27): heroes far down the lane are no group rim", function()
 	local R = rules()
-	-- The Dire mid rim (4450,3935) and a lane front toward the Radiant side; four heroes ~7500 out on that line.
+	-- The Dire mid rim (4450,3935) and a lane front toward the Radiant side; four heroes in sight ~7500 out on that line.
 	local rim, front = { x = 4450, y = 3935 }, { x = 0, y = 0 }
 	local length = math.sqrt(4450 * 4450 + 3935 * 3935)
 	local function on(d, side)
-		return { x = rim.x - 4450 / length * d + side, y = rim.y - 3935 / length * d - side, age = 3 }
+		return { x = rim.x - 4450 / length * d + side, y = rim.y - 3935 / length * d - side, age = 0 }
 	end
 	local seen = { on(7500, 0), on(7600, 100), on(7700, -100), on(7800, 50) }
 	local n, eta = R.RimHeroesOnWay(seen, front, rim)
 	T.eq(n, 4)
-	T.near(eta, 25, 0.5, "nextEta=25")
+	T.near(eta, 25, 0.5, "7500 at 300")
 	T.eq(R.RimNeedWithHeroes("early", 1, n, eta), 1, "far: the creep count decides")
 	T.eq(R.RimNeedWithHeroes("early", 1, n, 8), 5, "near: everyone")
+	-- A sighting's age counts as walked: seen 10s ago at 7500 is 15s out.
+	seen[1].age = 10
+	n, eta = R.RimHeroesOnWay(seen, front, rim)
+	T.near(eta, 15, 0.5, "aged sighting")
+	-- Game 122 t=932 (tests/test_defend_rim_heroes.lua): the five seen 9-11s before at the fallen bottom T2, 3350-3860
+	-- from the bottom rim, are near (~0s): that lone hold stays.
+	local bottom = { x = 6241, y = 3263 }
+	local five = {
+		{ x = 6000, y = -587, age = 10 },
+		{ x = 5869, y = -63, age = 11 },
+		{ x = 6349, y = -515, age = 10 },
+		{ x = 6100, y = -300, age = 9 },
+	}
+	n, eta = R.RimHeroesOnWay(five, { x = 6250, y = 2260 }, bottom)
+	T.eq(n, 4)
+	T.ok(eta < 1, "game 122 t=932: near, " .. tostring(eta))
+	T.eq(R.RimNeedWithHeroes("early", 1, n, eta), 5, "game 122: everyone")
+	seen[1].age = 0
+	n, eta = R.RimHeroesOnWay(seen, front, rim)
 	-- One bot on mid with them 25s out: it goes; 8s out: it holds at the T4s.
 	local bots = { { id = "bex", dist = { mid = 2600, base = 2000 } } }
 	local rims = { { lane = "mid", why = "early", need = 1, heroesOnWay = n, heroEta = eta } }
