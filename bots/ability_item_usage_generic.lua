@@ -2035,6 +2035,10 @@ local function ConsiderItems()
 		if itemName == "item_ancient_janggo" or itemName == "item_boots_of_bearing" then
 			Usage.LogDrumCharges(item, ready)
 		end
+		-- (#414) A wanted escape Blink on cooldown or in its damage lock: [SHy-ITEM] blink-escape-skip.
+		if not ready and itemName ~= nil and Usage.BLINK_ITEMS[itemName] then
+			Usage.BlinkSkipCheck(item, false)
+		end
 		if smokeFromBag and item ~= nil and not item:IsNull() then
 			local cooldown = item:GetCooldownTimeRemaining()
 			ready = not (type(cooldown) == "number" and cooldown > 0)
@@ -2920,6 +2924,270 @@ function Usage.LogBlinkInitiate(what, wait, allyCount, enemyCount, stronger)
 		)
 	)
 end
+-- Blink escape before the hits, retreat-home and travel blinks (#414); the pure rules are in blink_rules.lua.
+Usage.BlinkRules = require(GetScriptDirectory() .. "/lib/systems/blink_rules")
+Usage.BLINK_ITEMS = {
+	item_blink = true,
+	item_overwhelming_blink = true,
+	item_swift_blink = true,
+	item_arcane_blink = true,
+}
+-- Seconds since an enemy hero damaged the bot when within the Blink damage lock (3s, datafeed item_id=1
+-- blink_damage_cooldown), else nil. Roshan's damage also locks Blink; WasRecentlyDamagedByAnyHero does not see it
+-- (unverified whether Blink then shows the lock as its cooldown).
+function Usage.BlinkDamagedSecs()
+	if not bot:WasRecentlyDamagedByAnyHero(Usage.BlinkRules.DAMAGE_LOCK) then
+		return nil
+	end
+	local ok, secs = pcall(bot.TimeSinceDamagedByAnyHero, bot)
+	if not ok or type(secs) ~= "number" or secs < 0 or secs > Usage.BlinkRules.DAMAGE_LOCK then
+		return 0
+	end
+	return secs
+end
+-- Where the escape goes: our Ancient while far from home (as the old retreat branch), the fountain near it.
+function Usage.BlinkHome()
+	if bot:DistanceFromFountain() > 2500 then
+		return GetAncient(GetTeam()):GetLocation()
+	end
+	return Fu.GetTeamFountain()
+end
+-- What the escape rule reads (BlinkRules.EscapeWhy) and the visible enemy heroes within the Blink range
+-- ({ x =, y = }), or nil when no retreat signal is on (the cheap reads first: this runs in the item think).
+-- Signals: the retreat mode's final desire (mode_retreat_generic.lua bot._retreatFinalDesire, read up to 1s old: the
+-- hard retreat's 0.98 can lose to the attack mode on the next think), the outnumbered leave hold
+-- (bot._outnumberedLeaveUntil, nil where the retreat rule has none) and the active retreat mode.
+function Usage.BlinkEscapeState()
+	local Rules = Usage.BlinkRules
+	local now = DotaTime()
+	local last = bot._retreatFinalDesire
+	local desire, age = nil, nil
+	if last ~= nil and last.d ~= nil then
+		desire, age = last.d, now - (last.t or -999)
+	end
+	local fresh = desire ~= nil and age <= Rules.MAX_AGE
+	local leaveHold = now < (bot._outnumberedLeaveUntil or -1)
+	local retreating = Fu.IsRetreating(bot)
+	local signal = leaveHold or retreating or fresh and desire >= math.min(Rules.ESCAPE_DESIRE, Rules.HOME_DESIRE)
+	if not signal then
+		return nil
+	end
+	local here = bot:GetLocation()
+	local points, closing = {}, {}
+	for _, enemy in pairs(bot:GetNearbyHeroes(Rules.ENEMY_RADIUS, true, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+			local loc = enemy:GetLocation()
+			local nextLoc = enemy:GetExtrapolatedLocation(0.5)
+			points[#points + 1] = { x = loc.x, y = loc.y }
+			closing[#closing + 1] = {
+				d = GetUnitToLocationDistance(bot, loc),
+				dNext = nextLoc ~= nil and GetUnitToLocationDistance(bot, nextLoc) or nil,
+			}
+		end
+	end
+	return {
+		desire = desire,
+		desireAge = age,
+		leaveHold = leaveHold,
+		retreating = retreating,
+		enemies = #points,
+		closing = Rules.Closing(closing),
+		hp = Fu.GetHP(bot),
+		fountainDist = bot:DistanceFromFountain(),
+		x = here.x,
+		y = here.y,
+	},
+		points
+end
+-- [SHy-ITEM] blink-escape / blink-escape-skip / blink-travel, at most once a second per kind, and a skip line only
+-- when its reason changes or every 3s.
+function Usage.LogBlink(kind, key, text)
+	local now = DotaTime()
+	bot._blinkEscLog = bot._blinkEscLog or {}
+	local entry = bot._blinkEscLog[kind]
+	if entry ~= nil and now < entry.at + 1 then
+		return
+	end
+	if entry ~= nil and kind == "skip" and key == entry.key and now < entry.at + 3 then
+		return
+	end
+	bot._blinkEscLog[kind] = { at = now, key = key }
+	pcall(
+		print,
+		string.format("[SHy-ITEM] t=%.0f %s %s", now, (string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")), text)
+	)
+end
+function Usage.LogBlinkSkip(skip, escapeWhy, secs, s)
+	Usage.LogBlink(
+		"skip",
+		skip .. escapeWhy,
+		string.format(
+			"blink-escape-skip why=%s for=%s secs=%.1f hp=%.2f enemies=%d mode=%d fountainDist=%d",
+			skip,
+			escapeWhy,
+			secs or 0,
+			s.hp,
+			s.enemies,
+			bot:GetActiveMode() or -1,
+			math.floor(s.fountainDist)
+		)
+	)
+end
+-- A wanted escape Blink that can't go out (dispatcher: item not ready; the consider: rooted). Evaluated at most
+-- twice a second per bot.
+function Usage.BlinkSkipCheck(item, rooted)
+	local now = DotaTime()
+	if now < (bot._blinkSkipCheckAt or -1) then
+		return
+	end
+	bot._blinkSkipCheckAt = now + 0.5
+	local s = Usage.BlinkEscapeState()
+	if s == nil then
+		return
+	end
+	local why = Usage.BlinkRules.EscapeWhy(s)
+	if why == nil then
+		return
+	end
+	local cooldown = item ~= nil and not item:IsNull() and item:GetCooldownTimeRemaining() or 0
+	local skip, secs = Usage.BlinkRules.SkipWhy({
+		rooted = rooted,
+		leashed = bot:HasModifier("modifier_slark_pounce_leash"),
+		damagedSecs = Usage.BlinkDamagedSecs(),
+		cooldown = type(cooldown) == "number" and cooldown or 0,
+	})
+	Usage.LogBlinkSkip(skip or "not-ready", why, secs, s)
+end
+-- The escape (#414): out before the hits when the retreat rule wants out and enemy heroes close in, even while
+-- another mode is active (live game 7132d75, t=1696-1705: Bex at full HP, retreat desire 0.98, attack mode active,
+-- no Blink, hit from t=1709 when the damage lock held it), and home when hurt and alone (t=1716: 3% HP, no enemy in
+-- sight, 4751 from the fountain, walked). Returns desire, location.
+function Usage.BlinkEscape(castRange)
+	local Rules = Usage.BlinkRules
+	local s, points = Usage.BlinkEscapeState()
+	if s == nil then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local why = Rules.EscapeWhy(s)
+	if why == nil then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local skip, secs = Rules.SkipWhy({
+		leashed = bot:HasModifier("modifier_slark_pounce_leash"),
+		damagedSecs = Usage.BlinkDamagedSecs(),
+	})
+	if skip ~= nil then
+		Usage.LogBlinkSkip(skip, why, secs, s)
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local home = Usage.BlinkHome()
+	local z = bot:GetLocation().z
+	local x, y, angle, range = Rules.EscapePoint(s.x, s.y, home.x, home.y, castRange - 1, points, function(px, py)
+		return IsLocationPassable(Vector(px, py, z))
+	end)
+	if x == nil then
+		Usage.LogBlinkSkip("not-safe-point", why, 0, s)
+		return BOT_ACTION_DESIRE_NONE
+	end
+	Usage.LogBlink(
+		"escape",
+		why,
+		string.format(
+			"blink-escape why=%s hp=%.2f enemies=%d mode=%d desire=%.2f age=%.1f point=%d,%d angle=%d range=%d fountainDist=%d",
+			why,
+			s.hp,
+			s.enemies,
+			bot:GetActiveMode() or -1,
+			s.desire or -1,
+			s.desireAge ~= nil and math.min(s.desireAge, 99) or -1,
+			math.floor(x),
+			math.floor(y),
+			angle,
+			range,
+			math.floor(s.fountainDist)
+		)
+	)
+	return BOT_ACTION_DESIRE_HIGH, Vector(x, y, z)
+end
+-- The farthest of our T3 towers from our Ancient, kept once all three were read (the base ring), or nil.
+function Usage.BlinkRingDist()
+	if Usage._blinkRingDist ~= nil then
+		return Usage._blinkRingDist
+	end
+	local ancient = GetAncient(GetTeam())
+	if ancient == nil then
+		return nil
+	end
+	local best, count = nil, 0
+	for _, towerId in ipairs({ TOWER_TOP_3, TOWER_MID_3, TOWER_BOT_3 }) do
+		local tower = GetTower(GetTeam(), towerId)
+		if tower ~= nil and not tower:IsNull() and tower:IsAlive() then
+			local dist = GetUnitToUnitDistance(tower, ancient)
+			best = math.max(best or 0, dist)
+			count = count + 1
+		end
+	end
+	if count == 3 then
+		Usage._blinkRingDist = best
+	end
+	return best
+end
+-- The travel blink (#414, maintainer: "it is safe to blink when bots are in safe zone like high ground"): walking
+-- home inside our base with no enemy hero seen near for 5s, blink toward the fountain so the 15s cooldown is back
+-- before the next fight. Never outside the base. Returns desire, location.
+function Usage.BlinkTravel(castRange)
+	local Rules = Usage.BlinkRules
+	local now = DotaTime()
+	if now < (bot._blinkTravelAt or -999) + Rules.COOLDOWN then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local fountainDist = bot:DistanceFromFountain()
+	if fountainDist <= Rules.FOUNTAIN_MIN + Rules.TRAVEL_MIN_SAVED then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	-- Going home: retreating, hurt or out of mana, and moving toward the fountain.
+	local hp, mp = Fu.GetHP(bot), Fu.GetMP(bot)
+	if not Fu.IsRetreating(bot) and hp >= 0.6 and mp >= 0.3 then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local here = bot:GetLocation()
+	local fountain = Fu.GetTeamFountain()
+	local velocity = bot:GetVelocity()
+	local heading = velocity ~= nil and Rules.Heading(here.x, here.y, velocity.x, velocity.y, fountain.x, fountain.y)
+	local ancient = GetAncient(GetTeam())
+	local ancientDist = ancient ~= nil and GetUnitToUnitDistance(bot, ancient) or 99999
+	local ring = Usage.BlinkRingDist()
+	local inBase = Rules.InBase(ancientDist, ring)
+	if not inBase or not heading then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local seen = Fu.GetLastSeenEnemiesNearLoc(here, Rules.TRAVEL_SEEN_RADIUS) or {}
+	local dist = Rules.TravelDistance(fountainDist, castRange - 1)
+	local ok = Rules.Travel({ inBase = inBase, headingHome = heading, seenNear = #seen, saved = dist })
+	if not ok then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local point = Fu.GetLocationTowardDistanceLocation(bot, fountain, dist)
+	if not IsLocationPassable(point) then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	bot._blinkTravelAt = now
+	Usage.LogBlink(
+		"travel",
+		"travel",
+		string.format(
+			"blink-travel dist=%d saved=%d fountainDist=%d ancientDist=%d ring=%d hp=%.2f mp=%.2f",
+			math.floor(dist),
+			math.floor(dist),
+			math.floor(fountainDist),
+			math.floor(ancientDist),
+			math.floor(ring or -1),
+			hp,
+			mp
+		)
+	)
+	return BOT_ACTION_DESIRE_HIGH, point
+end
 Usage.ConsiderItemDesire["item_blink"] = function(item)
 	local castRange = 1200
 	if item:GetName() == "item_arcane_blink" then
@@ -2948,6 +3216,9 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 	end
 	local heroName = bot:GetUnitName()
 	if bot:IsRooted() or bot:HasModifier("modifier_nyx_assassin_vendetta") then
+		if bot:IsRooted() then
+			Usage.BlinkSkipCheck(item, true)
+		end
 		return BOT_ACTION_DESIRE_NONE
 	end
 	if Fu.IsStuck(bot) then
@@ -2979,6 +3250,17 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 			and #nInRangeEnemy >= 1
 		then
 			return BOT_ACTION_DESIRE_HIGH, blinkLocation, "ground", nil
+		end
+	end
+	-- (#414) The escape before the hits and the retreat-home blink (any active mode), then the travel blink in base.
+	if not brewHold and not Fu.IsRealInvisible(bot) then
+		local escapeDesire, escapeLocation = Usage.BlinkEscape(castRange)
+		if escapeDesire > 0 then
+			return escapeDesire, escapeLocation, "ground", nil
+		end
+		local travelDesire, travelLocation = Usage.BlinkTravel(castRange)
+		if travelDesire > 0 then
+			return travelDesire, travelLocation, "ground", nil
 		end
 	end
 	attackingAllies = bot:GetNearbyHeroes(1600, false, BOT_MODE_ATTACK)
