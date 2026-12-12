@@ -190,6 +190,8 @@ end
 function GetDesire()
 	roamWhy = "none"
 	roamNoHold = false
+	-- The enemy hero this think's desire is for (help-core, help-ally, a hero hunt), else nil: Smoke reads it (#15).
+	bot._roamHeroTarget = nil
 	offerUnit, offerDesire, offerWhy = nil, 0, nil
 	LastHitOverlay.Offer(bot, nil)
 	snipeWinLast, snipeModeWin, snipeCreep = snipeModeWin, false, nil
@@ -353,6 +355,7 @@ function GetDesireHelper()
 			if distance < 3000 or Fu.GetHP(helpTarget) < 0.3 then
 				setEngageTarget(helpTarget)
 				engageTarget = helpTarget
+				bot._roamHeroTarget = helpTarget
 				local maxDesire = RemapValClamped(distance, 1000, 4000, 0.85, 0.4)
 				roamWhy = "help-core"
 				return RemapValClamped(hpRatio, 0.25, 0.7, BOT_MODE_DESIRE_NONE, maxDesire)
@@ -366,6 +369,7 @@ function GetDesireHelper()
 		if isHelpingAlly then
 			setEngageTarget(helpTarget)
 			engageTarget = helpTarget
+			bot._roamHeroTarget = helpTarget
 			roamWhy = "help-ally"
 			return RemapValClamped(hpRatio, 0.3, 0.7, BOT_MODE_DESIRE_NONE, 0.4)
 		end
@@ -713,6 +717,7 @@ function GetDesireHelper()
 			if okK and RoamRules.HuntNeedsMode(kind) then
 				engageTarget = attackTarget
 				bot:SetTarget(attackTarget)
+				bot._roamHeroTarget = kind == "hero" and attackTarget or nil
 				roamWhy = HuntWhy(prefix, attackTarget)
 				if attackTarget ~= runningHunt then
 					huntStartAt = DotaTime()

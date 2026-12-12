@@ -8880,9 +8880,13 @@ local function SmokeDesireRaw(item)
 		-- Game 044, 15:08: Puck smoked a team roam right in front of Radiant's bottom T1 while flipping between team
 		-- roam and pushing that tower (16 mode changes); walking on to the tower breaks the Smoke. Like push-group:
 		-- not within 2500 of an enemy tower, and not while an ally near is in a push mode.
+		-- #15 (live game on 7132d75, t=1871): only for a gank, never on a rescue walk or beside an ally farming or
+		-- laning (SmokeRules.RoamSmokeOk). Team roam names its enemy hero in bot._roamHeroTarget; Valve's own roam
+		-- mode sets none, so there bot:GetTarget() counts (unverified: whether Valve's roam sets it).
 		local roamMode = activeMode == BOT_MODE_ROAM or activeMode == BOT_MODE_TEAM_ROAM
 		local roamSkip = nil
 		if roamMode then
+			local towerNear, allyPushing, allyFarming = false, false, false
 			for _, towerId in ipairs({
 				TOWER_TOP_1,
 				TOWER_TOP_2,
@@ -8898,22 +8902,33 @@ local function SmokeDesireRaw(item)
 			}) do
 				local tower = GetTower(GetOpposingTeam(), towerId)
 				if tower ~= nil and tower:IsAlive() and GetUnitToUnitDistance(bot, tower) < 2500 then
-					roamSkip = "tower-near"
+					towerNear = true
 					break
 				end
 			end
-			if roamSkip == nil then
-				for _, ally in pairs(allyHeroes) do
-					local allyMode = Fu.IsValidHero(ally) and ally:GetActiveMode() or nil
-					if
-						allyMode == BOT_MODE_PUSH_TOWER_TOP
-						or allyMode == BOT_MODE_PUSH_TOWER_MID
-						or allyMode == BOT_MODE_PUSH_TOWER_BOT
-					then
-						roamSkip = "ally-pushing"
-						break
-					end
+			for _, ally in pairs(allyHeroes) do
+				local allyMode = Fu.IsValidHero(ally) and ally ~= bot and ally:GetActiveMode() or nil
+				if
+					allyMode == BOT_MODE_PUSH_TOWER_TOP
+					or allyMode == BOT_MODE_PUSH_TOWER_MID
+					or allyMode == BOT_MODE_PUSH_TOWER_BOT
+				then
+					allyPushing = true
+				elseif allyMode == BOT_MODE_FARM or allyMode == BOT_MODE_LANING then
+					allyFarming = true
 				end
+			end
+			local roamTarget = activeMode == BOT_MODE_TEAM_ROAM and bot._roamHeroTarget or bot:GetTarget()
+			local heroTarget = Fu.IsValidHero(roamTarget) and roamTarget:GetTeam() ~= GetTeam()
+			local roamOk, roamWhy = require(GetScriptDirectory() .. "/lib/systems/smoke_rules").RoamSmokeOk(
+				bot._watcherNativeRescue ~= nil,
+				towerNear,
+				allyPushing,
+				allyFarming,
+				heroTarget
+			)
+			if not roamOk then
+				roamSkip = roamWhy
 			end
 			if roamSkip ~= nil and DotaTime() >= (bot._smokeRoamSkipLogAt or -999) then
 				bot._smokeRoamSkipLogAt = DotaTime() + 10
