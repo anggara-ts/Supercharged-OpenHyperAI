@@ -43,6 +43,13 @@ local sRoleItemsBuyList = {}
 -- point spells, built like the pos 4/5 lists of Warlock and Lion. Aether Lens for the 700 range of Eldritch Grasp and
 -- the 900 of Cosmic Horrors; the Scepter grants Tendril from Beyond (IsGrantedByScepter), the Shard makes Cosmic Horrors
 -- split and The Howling Mass release horrors (HasShardUpgrade).
+-- Armor and magic resistance count twice (maintainer, 2026-12-12): Cosmic Horrors "have
+-- horror_resistance_share_percent 50% of Bex's armor and magic resistance" (bex_cosmic_horrors,
+-- npc_dota_hero_bex.txt), so they make the horrors tougher too (whether item bonuses are part of the shared armor is
+-- unverified). Values from items.txt (client 7029): Glimmer Cape bonus_magical_armor 20, Solar Crest bonus_armor 7,
+-- Lotus Orb bonus_armor 10, Shiva's Guard bonus_armor 17. Shard and Scepter early ("shard and scepter is quite good
+-- too"): the Shard (HasShardUpgrade) makes a dying horror split into two Lesser Horrors and The Howling Mass release
+-- horrors; the Scepter grants Tendril from Beyond (IsGrantedByScepter).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -51,10 +58,11 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_magic_wand",
 	"item_arcane_boots",
 	"item_glimmer_cape",
-	"item_aether_lens",
-	"item_force_staff",
 	"item_aghanims_shard",
+	"item_solar_crest",
+	"item_aether_lens",
 	"item_ultimate_scepter",
+	"item_force_staff",
 	"item_ultimate_scepter_2",
 	"item_sheepstick",
 	"item_moon_shard",
@@ -68,19 +76,20 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_magic_wand",
 	"item_arcane_boots",
 	"item_glimmer_cape",
+	"item_aghanims_shard",
 	"item_aether_lens",
 	"item_force_staff",
-	"item_aghanims_shard",
 	"item_ultimate_scepter",
-	"item_ultimate_scepter_2",
 	"item_lotus_orb",
+	"item_ultimate_scepter_2",
 	"item_moon_shard",
 }
 -- Mid (maintainer trial, 2026-12-12): a channel caster that stands still and disarmed for 4s (Shriek), built like the
 -- pos 2 casters Lina and Pugna. Stratz and Dotabuff had no Bex data on 2026-12-12, so this is a hand list. Null
 -- Talisman and Bottle for the lane; Arcane Boots and Kaya for the mana of three spells in a row (the combo costs 270 to
--- 390); Black King Bar so a stun does not break the channel; Blink to start the combo from the fog; Shard and Scepter as for the supports;
--- Octarine Core for the cooldowns of the three spells.
+-- 390); the Shard right after Kaya; Blink to start the combo or the roll from the fog; the Scepter (Tendril); Black King
+-- Bar so a stun does not break the Shriek; Shiva's Guard (bonus_armor 17, half of it on every horror); Octarine Core
+-- for the cooldowns of the three spells.
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
@@ -92,12 +101,13 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_magic_wand",
 	"item_arcane_boots",
 	"item_kaya",
-	"item_black_king_bar",
-	"item_blink",
 	"item_aghanims_shard",
+	"item_blink",
 	"item_ultimate_scepter",
-	"item_octarine_core",
+	"item_black_king_bar",
+	"item_shivas_guard",
 	"item_ultimate_scepter_2",
+	"item_octarine_core",
 	"item_moon_shard",
 }
 -- A safe or off lane slot (a forced test pick) gets the mid list.
