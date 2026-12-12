@@ -13,9 +13,17 @@
 --   [SHy-OUTPOST] native-channel-end  that channel ended: ability, secs (a capture is 6s), the outpost's team;
 --   [SHy-OUTPOST] native-exit         the visit ended (out of mode 26 for GRACE, a rescue, death): secs, moved,
 --                                     minDist, channel, channelSecs, flips, the capture ability read on the way in,
---                                     the outpost's team at the start and at the end;
---   [SHy-OUTPOST] rescue              a stalled visit is taken over (why=no-progress|too-long|skip); the walk's end
---                                     is [SHy-OUTPOST] rescue-end (watcher_native.lua RescueDesire);
+--                                     the outpost's team at the start and at the end, capture= (read now) and
+--                                     captureMax= (the best read in the visit: nil < hidden < ok; - = never read);
+--   [SHy-OUTPOST] native-wait         once per second while the bot stands within WAIT_RADIUS (200) of the outpost,
+--                                     for its first WAIT_SECS (8) there (watcher_rules.lua R.OUTPOST: no rescue fires
+--                                     in that window, the skip included, so Valve's mode gets time to capture): secs,
+--                                     dist, capture= / lamp= (nil | hidden | ok, human_objective_probe.lua
+--                                     AbilityState), active=, channel=, owner=, held= (the rescue it holds, or -);
+--   [SHy-OUTPOST] native-wait-end     that window closed: why=time | left | enemy | low-hp (enemy / low-hp: a safety
+--                                     exit, the held rescue goes at once), secs, dist, captureMax, held;
+--   [SHy-OUTPOST] rescue              a stalled visit is taken over (why=no-progress|too-long|skip|low-hp); the
+--                                     walk's end is [SHy-OUTPOST] rescue-end (watcher_native.lua RescueDesire);
 --   [SHy-OUTPOST] owner               per team: an outpost unit's team changed (first read: was=-);
 --   [SHy-OUTPOST] owner-signals       per team, when the number of outpost units found changes: what is read;
 --   [SHy-OUTPOST] state capture=      once per bot after the horn: does the bot have ability_capture.
@@ -28,6 +36,7 @@ local CustomLoader = require(GetScriptDirectory() .. "/lib/systems/custom_loader
 local Rules = require(GetScriptDirectory() .. "/lib/systems/watcher_rules")
 local WatcherNative = require(GetScriptDirectory() .. "/lib/systems/watcher_native")
 local RoamStats = require(GetScriptDirectory() .. "/lib/systems/roam_stats")
+local Probe = require(GetScriptDirectory() .. "/lib/systems/human_objective_probe")
 
 local M = {}
 
@@ -71,6 +80,21 @@ local function CaptureState(bot)
 	end
 	local okC, castable = pcall(capture.IsFullyCastable, capture)
 	return "ok/castable=" .. tostring(okC and castable)
+end
+
+-- The best capture read of a visit: nil < (a failed read) < hidden < ok.
+local CAPTURE_RANK = { ["nil"] = 1, hidden = 3, ok = 4 }
+
+-- ability_capture as nil | hidden | ok (human_objective_probe.lua AbilityState); keeps visit.captureMax.
+local function ReadCapture(bot, visit)
+	local state = Probe.AbilityState(bot, "ability_capture")
+	if visit ~= nil then
+		local rank = CAPTURE_RANK[state] or 2
+		if visit.captureMax == nil or rank > (CAPTURE_RANK[visit.captureMax] or 2) then
+			visit.captureMax = state
+		end
+	end
+	return state
 end
 
 local function IsOutpostName(name)
@@ -217,8 +241,9 @@ end
 local function EndVisit(bot, visit, now, why)
 	bot._outpostNativeVisit = nil
 	local here = bot:GetLocation()
+	local capture = ReadCapture(bot, visit)
 	Log(
-		"[SHy-OUTPOST] t=%.0f %s native-exit why=%s secs=%.1f moved=%d minDist=%s channel=%s channelSecs=%.1f flips=%d src=%s captureNear=%s owner=%s->%s",
+		"[SHy-OUTPOST] t=%.0f %s native-exit why=%s secs=%.1f moved=%d minDist=%s channel=%s channelSecs=%.1f flips=%d src=%s captureNear=%s owner=%s->%s capture=%s captureMax=%s",
 		now,
 		Hero(bot),
 		why,
@@ -231,7 +256,9 @@ local function EndVisit(bot, visit, now, why)
 		visit.src,
 		visit.captureNear or "-",
 		visit.ownerAtStart or "-",
-		TeamText(visit.unit)
+		TeamText(visit.unit),
+		capture,
+		visit.captureMax or "-"
 	)
 end
 
@@ -262,6 +289,50 @@ local function StartRescue(bot, visit, why, now)
 		rescue.enemiesSeen
 	)
 	EndVisit(bot, visit, now, "rescue")
+end
+
+-- The wait (watcher_rules.lua R.OUTPOST WAIT_*): once per second while the window is open.
+local function WaitLine(bot, visit, now, secs, nearDist, channeling, held)
+	local capture = ReadCapture(bot, visit)
+	if now - (visit.waitLogAt or -999) < 1 then
+		return
+	end
+	visit.waitLogAt = now
+	Log(
+		"[SHy-OUTPOST] t=%.0f %s native-wait secs=%.1f dist=%d capture=%s lamp=%s active=%s channel=%s owner=%s held=%s",
+		now,
+		Hero(bot),
+		secs,
+		math.floor(nearDist),
+		capture,
+		Probe.AbilityState(bot, "ability_lamp_use"),
+		Probe.ActiveName(bot),
+		channeling and "yes" or "no",
+		TeamText(visit.unit),
+		held or "-"
+	)
+end
+
+local function WaitEndLine(bot, visit, now, why, nearDist, held)
+	Log(
+		"[SHy-OUTPOST] t=%.0f %s native-wait-end why=%s secs=%.1f dist=%s captureMax=%s held=%s",
+		now,
+		Hero(bot),
+		why,
+		visit.waitAt ~= nil and now - visit.waitAt or (visit.waitSecs or 0),
+		nearDist ~= nil and tostring(math.floor(nearDist)) or "-",
+		visit.captureMax or "-",
+		held or "-"
+	)
+end
+
+-- A safety exit of the wait: "enemy", "low-hp" or nil.
+local function WaitSafety(bot)
+	local okE, enemies = pcall(bot.GetNearbyHeroes, bot, LIMITS.WAIT_ENEMY, true, BOT_MODE_NONE)
+	local okH, hpRatio = pcall(function()
+		return bot:GetHealth() / math.max(1, bot:GetMaxHealth())
+	end)
+	return Rules.WaitSafety(okE and type(enemies) == "table" and #enemies or 0, okH and hpRatio or nil, LIMITS)
 end
 
 local function StartVisit(bot, now)
@@ -404,17 +475,20 @@ function M.Observe(bot)
 	end
 	local here = bot:GetLocation()
 	local sx, sy = visit.lx or here.x, visit.ly or here.y
-	if not visit.channelSeen and not channeling and Rules.Skipped(bot._outpostNativeSkips or {}, sx, sy, now) then
-		StartRescue(bot, visit, "skip", now)
-		return false
-	end
 	local dist, nearDist = VisitDist(bot, visit)
 	if nearDist ~= nil and nearDist <= CAPTURE_READ_FROM and nearDist < (visit.captureReadAt or math.huge) - 100 then
 		-- The lamp ability showed up only ~200 from the watcher (game 118): read the capture one on the way in.
 		visit.captureReadAt = nearDist
 		visit.captureNear = string.format("%s@%d", CaptureState(bot), math.floor(nearDist))
+		ReadCapture(bot, visit)
 	end
-	local why = Rules.Step(visit, {
+	-- A skipped outpost (a rescue took the bot away from it less than SKIP_SECS ago) is rescued again; game 120 cut
+	-- every return at secs=0.0 this way. Within WAIT_RADIUS it waits for the window below like every other rescue.
+	local why = nil
+	if not visit.channelSeen and not channeling and Rules.Skipped(bot._outpostNativeSkips or {}, sx, sy, now) then
+		why = "skip"
+	end
+	local stepWhy = Rules.Step(visit, {
 		now = now,
 		dist = dist,
 		nearDist = nearDist,
@@ -424,6 +498,29 @@ function M.Observe(bot)
 		turbo = Fu.IsModeTurbo(),
 		limits = LIMITS,
 	})
+	why = why or stepWhy
+	-- The wait (R.OUTPOST WAIT_*; maintainer 2026-12-13 "go"): standing within WAIT_RADIUS, no rescue for WAIT_SECS
+	-- unless a safety exit says so.
+	local waitSecs, waitEnd = Rules.WaitWindow(visit, now, nearDist, LIMITS)
+	local held = why or visit.waitHeld
+	if waitSecs ~= nil and why ~= nil then
+		local safety = WaitSafety(bot)
+		if safety ~= nil then
+			visit.waitDone, waitEnd, waitSecs = safety, safety, nil
+			-- enemy: watcher_native.lua BeginRescue starts no rescue near an enemy hero (retreat / fights own it), so
+			-- the held rule decides as without the wait; low-hp: the rescue goes now, named after the exit.
+			why = safety == "low-hp" and safety or why
+		end
+	end
+	if waitEnd ~= nil then
+		WaitEndLine(bot, visit, now, waitEnd, nearDist, held)
+		visit.waitHeld = nil
+	end
+	if waitSecs ~= nil then
+		visit.waitSecs, visit.waitHeld = waitSecs, held
+		WaitLine(bot, visit, now, waitSecs, nearDist, channeling, why)
+		return hold
+	end
 	if why ~= nil then
 		StartRescue(bot, visit, why, now)
 		return false

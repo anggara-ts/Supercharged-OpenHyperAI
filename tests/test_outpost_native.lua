@@ -69,6 +69,169 @@ local function printedLine(pattern)
 	return nil
 end
 
+local function countPrinted(pattern)
+	local n = 0
+	for _, line in ipairs(Stub.printed) do
+		if string.find(tostring(line), pattern, 1, true) then
+			n = n + 1
+		end
+	end
+	return n
+end
+
+-- The trial's wait (R.OUTPOST WAIT_*; maintainer 2026-12-13 "go"): runs fn(Native, bot, outpost, set) with the switch
+-- on and the bot in Valve's outpost mode, standing at `at` (default: 139 from the north outpost, where Valve's mode
+-- stood the bots in game 120). set.capture(ability or nil) sets what GetAbilityByName("ability_capture") returns.
+local function withWaitingBot(at, fn)
+	local bot = Stub.reset({ hero = "npc_dota_hero_techies", time = 1500 })
+	local settings = require(GetScriptDirectory() .. "/lib/systems/custom_loader")
+	local was = settings.Outpost_Native_Trial
+	settings.Outpost_Native_Trial = true
+	local ok, err = pcall(function()
+		local Native = require(GetScriptDirectory() .. "/lib/systems/outpost_native")
+		local outpost = { _team = bot:GetTeam() == (TEAM_RADIANT or 2) and (TEAM_DIRE or 3) or (TEAM_RADIANT or 2) }
+		function outpost.IsNull()
+			return false
+		end
+		function outpost.GetUnitName()
+			return "#DOTA_OutpostName_North"
+		end
+		function outpost.GetLocation()
+			return Vector(3392, -449, 0)
+		end
+		function outpost.GetTeam(self)
+			return self._team
+		end
+		local capture = nil
+		bot.GetAbilityByName = function(_, name)
+			return name == "ability_capture" and capture or nil
+		end
+		bot.GetActiveMode = function()
+			return BOT_MODE_OUTPOST or 26
+		end
+		bot.GetActiveModeDesire = function()
+			return 0.95
+		end
+		bot.GetTarget = function()
+			return outpost
+		end
+		bot._loc = at or Vector(3392 + 139, -449, 0)
+		Stub.printed = {}
+		fn(Native, bot, outpost, {
+			capture = function(ability)
+				capture = ability
+			end,
+		})
+	end)
+	settings.Outpost_Native_Trial = was
+	if not ok then
+		error(tostring(err), 0)
+	end
+end
+
+T.test("outpost trial wait: a skipped outpost is not rescued in the first 8s at it, then it is", function()
+	withWaitingBot(nil, function(Native, bot, _, set)
+		-- Game 120: an earlier rescue skipped the outpost, then every return was cut at secs=0.0 (why=skip).
+		bot._outpostNativeSkips = { { x = 3392, y = -449, untilAt = 1500 + 100 } }
+		for _, t in ipairs({ 1500, 1501, 1503, 1505.5, 1507, 1507.9 }) do
+			Stub.time = t
+			if t == 1503 then
+				-- Shown and castable for a moment: captureMax keeps it.
+				set.capture(Stub.newAbility("ability_capture", bot, false))
+			elseif t == 1505.5 then
+				set.capture(nil)
+			end
+			Native.Observe(bot)
+			T.eq(printedLine("rescue why="), nil, "no rescue at t=" .. t)
+		end
+		local wait = printedLine("native-wait secs=0.0")
+		T.ok(wait ~= nil, "native-wait from the first second")
+		T.ok(
+			wait ~= nil and string.find(wait, "dist=139 capture=nil lamp=nil active=- channel=no", 1, true) ~= nil,
+			"the native-wait reads: " .. tostring(wait)
+		)
+		T.ok(wait ~= nil and string.find(wait, "held=skip", 1, true) ~= nil, "it holds the skip: " .. tostring(wait))
+		T.ok(countPrinted("native-wait secs=") <= 8, "at most once per second")
+		Stub.time = 1508.1
+		Native.Observe(bot)
+		local waitEnd = printedLine("native-wait-end")
+		T.ok(
+			waitEnd ~= nil and string.find(waitEnd, "why=time", 1, true) ~= nil,
+			"the wait ends: " .. tostring(waitEnd)
+		)
+		T.ok(printedLine("rescue why=skip") ~= nil, "then the skip rescue goes")
+		local exit = printedLine("native-exit why=rescue")
+		T.ok(exit ~= nil and string.find(exit, "captureMax=ok", 1, true) ~= nil, "native-exit: " .. tostring(exit))
+	end)
+end)
+
+T.test("outpost trial wait: capture= reads hidden / ok, and native-exit keeps the best (captureMax)", function()
+	withWaitingBot(nil, function(Native, bot, _, set)
+		Stub.time = 1500
+		Native.Observe(bot)
+		local hidden = Stub.newAbility("ability_capture", bot, false)
+		hidden._hidden = true
+		set.capture(hidden)
+		Stub.time = 1502
+		Native.Observe(bot)
+		local wait = printedLine("native-wait secs=2.0")
+		T.ok(wait ~= nil and string.find(wait, "capture=hidden", 1, true) ~= nil, "hidden: " .. tostring(wait))
+		set.capture(nil)
+		Stub.time = 1508.5
+		Native.Observe(bot)
+		local exit = printedLine("native-exit")
+		T.ok(exit ~= nil and string.find(exit, "capture=nil captureMax=hidden", 1, true) ~= nil, tostring(exit))
+	end)
+end)
+
+T.test("outpost trial wait: a skipped outpost 1000 away is rescued at once (no wait out of 200)", function()
+	withWaitingBot(Vector(3392 + 1000, -449, 0), function(Native, bot)
+		bot._outpostNativeSkips = { { x = 3392, y = -449, untilAt = 1500 + 100 } }
+		Stub.time = 1500
+		Native.Observe(bot)
+		T.ok(printedLine("rescue why=skip") ~= nil, "rescued at once")
+		T.eq(printedLine("native-wait"), nil, "no wait line")
+	end)
+end)
+
+T.test("outpost trial wait: safety exits (HP under 50%, an enemy hero within 1200) end the wait", function()
+	withWaitingBot(nil, function(Native, bot)
+		Stub.time = 1500
+		Native.Observe(bot)
+		Stub.time = 1504
+		Native.Observe(bot)
+		T.eq(printedLine("rescue why="), nil, "no-progress is held while HP is fine")
+		local wait = printedLine("held=no-progress")
+		T.ok(wait ~= nil, "the native-wait line names the held rescue")
+		bot._hp = bot:GetMaxHealth() * 0.4
+		Stub.time = 1505
+		Native.Observe(bot)
+		local waitEnd = printedLine("native-wait-end")
+		T.ok(waitEnd ~= nil and string.find(waitEnd, "why=low-hp", 1, true) ~= nil, "low-hp: " .. tostring(waitEnd))
+		T.ok(printedLine("rescue why=low-hp") ~= nil, "the rescue goes at once")
+	end)
+	withWaitingBot(nil, function(Native, bot)
+		Stub.time = 1500
+		Native.Observe(bot)
+		Stub.time = 1504
+		Native.Observe(bot)
+		for _, hero in ipairs(Stub.heroes) do
+			if hero:GetTeam() ~= bot:GetTeam() then
+				hero._loc = Vector(3392 + 139 + 800, -449, 0)
+				break
+			end
+		end
+		Stub.time = 1505
+		Native.Observe(bot)
+		local waitEnd = printedLine("native-wait-end")
+		T.ok(waitEnd ~= nil and string.find(waitEnd, "why=enemy", 1, true) ~= nil, "enemy: " .. tostring(waitEnd))
+		T.ok(
+			waitEnd ~= nil and string.find(waitEnd, "held=no-progress", 1, true) ~= nil,
+			"names the rescue it held: " .. tostring(waitEnd)
+		)
+	end)
+end)
+
 T.test("outpost trial: on, a visit of Valve's outpost mode is logged from enter to exit", function()
 	local bot = Stub.reset({ hero = "npc_dota_hero_lich", time = 120 })
 	local settings = require(GetScriptDirectory() .. "/lib/systems/custom_loader")

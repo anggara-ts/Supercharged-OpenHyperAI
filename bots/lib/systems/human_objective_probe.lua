@@ -19,7 +19,8 @@
 --   [SHy-HUMAN] t= <human> objective-end kind= at= why=left|dead|other|no-read secs= channelSecs= maxActive=<names seen>
 --               captureSeen= lampSeen= owner-before= owner-after=   (owner flip = a capture happened)
 --   [SHy-HUMAN] t= <human> objective-cast spell= loc= kind= dist=   a human ally's cast whose name holds "capture" or
---               "lamp" (the shared cast callback, enemy_spell_tracker.lua AddCastListener)
+--               "lamp" (the shared cast callback, enemy_spell_tracker.lua AddCastListener); a cast whose location
+--               is 0,0 (no location) is left out
 --   [SHy-HUMAN] t= <bot> objective-probe by= humans= outposts= watchers=   when the prober or the humans change
 --   [SHy-HUMAN] t= <bot> objective-probe-scan team= players=<pid:IsPlayerBot,...> members=<slot:name:IsBot:pid,...>
 --               humans=<n> found= prober= readError= extraArg=   once per team after the horn, also with no human:
@@ -145,6 +146,10 @@ local function ActiveName(unit)
 	local name, okName = Try(active, "GetName")
 	return okName and tostring(name) or "?"
 end
+
+-- Shared with outpost_native.lua (its native-wait line reads a bot the same way).
+P.AbilityState = AbilityState
+P.ActiveName = ActiveName
 
 local function BoolText(unit, method)
 	local value, ok = Try(unit, method)
@@ -626,6 +631,17 @@ function P.OnCast(cast)
 	if not human then
 		return
 	end
+	local loc = cast.location
+	if loc ~= nil and (type(loc) == "table" or type(loc) == "userdata") then
+		-- A second callback with location 0,0 follows every real cast (live game on 77ed2d5: loc=0,0 matched to the
+		-- nearest watcher, 1-6s after each real cast): no location, so no line, and it does not use up the throttle.
+		local okXy, zero = pcall(function()
+			return math.abs(loc.x) < 1 and math.abs(loc.y) < 1
+		end)
+		if okXy and zero then
+			return
+		end
+	end
 	local now = DotaTime()
 	local hero = Short(cast.heroName or NameOf(cast.caster))
 	local throttleKey = hero .. "|" .. cast.spell
@@ -633,7 +649,6 @@ function P.OnCast(cast)
 		return
 	end
 	state.castAt[throttleKey] = now
-	local loc = cast.location
 	if loc == nil or type(loc) ~= "table" and type(loc) ~= "userdata" then
 		loc = Try(cast.caster, "GetLocation")
 	end

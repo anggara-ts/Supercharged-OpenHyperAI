@@ -117,6 +117,33 @@ T.test("human objective probe: a human's capture or lamp cast is logged, a bot's
 	T.eq(#lines("objective-cast"), 1, "throttled; a bot's cast and other spells are left out")
 end)
 
+T.test(
+	"human objective probe: a cast at 0,0 (no location) prints nothing and does not throttle the real one",
+	function()
+		local P, bot, human = setup()
+		P.Tick(bot)
+		Stub.printed = {}
+		P.OnCast({
+			spell = "ability_capture",
+			caster = human,
+			heroName = "npc_dota_hero_lina",
+			team = GetTeam(),
+			location = Vector(0, 0, 0),
+		})
+		T.eq(#lines("objective-cast"), 0, "the 0,0 cast is left out")
+		P.OnCast({
+			spell = "ability_capture",
+			caster = human,
+			heroName = "npc_dota_hero_lina",
+			team = GetTeam(),
+			location = Vector(3392, -448, 0),
+		})
+		local cast = lines("objective-cast")
+		T.eq(#cast, 1, "the real cast right after it")
+		T.ok(has(cast[1], "loc=3392,-448 kind=outpost"), cast[1])
+	end
+)
+
 T.test("human objective probe: a team of bots logs nothing", function()
 	local P, bot, human = setup()
 	human.IsBot = function()

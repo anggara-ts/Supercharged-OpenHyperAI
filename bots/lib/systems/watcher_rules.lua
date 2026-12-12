@@ -64,6 +64,17 @@ R.OUTPOST = {
 	-- was walked back to the outpost (rescue-end why=time away=141) when Valve's desire rose to 0.95.
 	DESIRE_MIN = 0.97,
 	DESIRE_MAX = 0.97,
+	-- The trial's wait (maintainer, 2026-12-13: "go", to make the trial a fair test): a bot standing within WAIT_RADIUS
+	-- of the outpost is not rescued before it stood there WAIT_SECS, so Valve's mode has time to give it the hidden
+	-- ability_capture and channel it, as its watcher mode does with ability_lamp_use. Game 120: Valve's mode stood the
+	-- bots at 139-140 from the outpost, and the rescue cut every visit after 3.5s (no-progress) or at once (skip,
+	-- secs=0.0). A human's capture channel ran ~7s ([SHy-HUMAN] objective-end channelSecs=7.0, test/next 77ed2d5).
+	-- Safety exits end the wait at once: an enemy hero within WAIT_ENEMY, or HP under WAIT_HP. Judgement values; the
+	-- radius sits inside the 300 cast range, where Valve's mode stood.
+	WAIT_RADIUS = 200,
+	WAIT_SECS = 8,
+	WAIT_ENEMY = 1200,
+	WAIT_HP = 0.5,
 }
 
 -- Watcher spots. Watchers are in no unit list in 7.42 ([SHy-WATCHER] lanterns=0, games 051-074), so the spots are
@@ -195,6 +206,45 @@ function R.Step(visit, o)
 	end
 	if not o.channeling and o.now - visit.bestAt >= (o.turbo and L.STALL_SECS_TURBO or L.STALL_SECS) then
 		return "no-progress"
+	end
+	return nil
+end
+
+-- The outpost trial's wait (limits.WAIT_SECS, see R.OUTPOST): one step. nearDist: the distance to the visit's outpost
+-- (nil: unknown). Keeps visit.waitAt (since when the bot stands within WAIT_RADIUS) and visit.waitDone (the window is
+-- over for this visit). Returns secs (the window is open: standing there this long) or nil, and why the window closed
+-- on this step or nil: "time" (WAIT_SECS passed; done for the visit) or "left" (out of WAIT_RADIUS; a new window
+-- opens when the bot comes back).
+function R.WaitWindow(visit, now, nearDist, limits)
+	local L = limits or R
+	if L.WAIT_SECS == nil or visit.waitDone ~= nil then
+		return nil, nil
+	end
+	if nearDist == nil or nearDist > L.WAIT_RADIUS then
+		if visit.waitAt ~= nil then
+			visit.waitAt = nil
+			return nil, "left"
+		end
+		return nil, nil
+	end
+	visit.waitAt = visit.waitAt or now
+	local secs = now - visit.waitAt
+	if secs >= L.WAIT_SECS then
+		visit.waitDone = "time"
+		return nil, "time"
+	end
+	return secs, nil
+end
+
+-- The wait's safety exits: "enemy" (enemyCount enemy heroes within WAIT_ENEMY), "low-hp" (hpRatio under WAIT_HP) or
+-- nil (the wait may hold the rescue).
+function R.WaitSafety(enemyCount, hpRatio, limits)
+	local L = limits or R
+	if (enemyCount or 0) > 0 then
+		return "enemy"
+	end
+	if hpRatio ~= nil and L.WAIT_HP ~= nil and hpRatio < L.WAIT_HP then
+		return "low-hp"
 	end
 	return nil
 end
