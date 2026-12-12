@@ -970,7 +970,9 @@ T.test("huskar_fight: he hits the creeps back, the last will reports the read's 
 	enemy._loc = far
 	T.eq(Fight.Read(bot).verdict, "trade", "over when nobody is in range")
 	T.ok(
-		printed("huskar fight-read-result verdict=stand secs=2.0 hpStart=600 hpEnd=600 died=no kills=0 idleMax=1.5"),
+		printed(
+			"huskar fight-read-result verdict=stand secs=2.0 hpStart=600 hpEnd=600 died=no kills=0 idleMax=1.5 why=takes-one"
+		),
 		"the stand's result line, idleMax clipped to the stand"
 	)
 	T.eq(bot._huskarReadErr, nil, "no read error at the end")

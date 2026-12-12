@@ -21,9 +21,10 @@
 --                toDieAll= inRange=
 --                on a change, at most once a second (a trade at most every 5 s); idle= seconds since his last attack;
 --                near= / toDieAll= every enemy hero within 900, on him or not; inRange= a hero inside attack range
---   [SHy-HUSKAR] t= huskar fight-read-result verdict=leave|stand secs= hpStart= hpEnd= died= kills= idleMax=
+--   [SHy-HUSKAR] t= huskar fight-read-result verdict=leave|stand secs= hpStart= hpEnd= died= kills= idleMax= why=
 --                when a leave or a stand ends: did the leave get him out, did the stand get a kill, and the longest
---                time without an attack of his (a stand that stands still is the bug)
+--                time without an attack of his inside it (a stand that stands still is the bug); why= is the reason
+--                it began with (a leave that began as no-exit was dead by the estimate either way)
 --   [SHy-RETREAT] t= huskar rule-skip rule= verdict= desire= hp= tag=      a percentage retreat rule the read
 --                overruled, at most every 3 s
 --   [SHy-HUSKAR] t= huskar hit-back verdict= target= kind=hero|creep spear=yes|no hp= floor= creeps= allyCreeps=
@@ -184,7 +185,7 @@ local function EndEpisode(bot, now, died)
 	bot._huskarEpisode = nil
 	Say(
 		string.format(
-			"[SHy-HUSKAR] t=%.0f huskar fight-read-result verdict=%s secs=%.1f hpStart=%d hpEnd=%d died=%s kills=%d idleMax=%.1f",
+			"[SHy-HUSKAR] t=%.0f huskar fight-read-result verdict=%s secs=%.1f hpStart=%d hpEnd=%d died=%s kills=%d idleMax=%.1f why=%s",
 			now,
 			episode.verdict,
 			now - episode.start,
@@ -192,7 +193,8 @@ local function EndEpisode(bot, now, died)
 			died and 0 or Int(bot:GetHealth()),
 			died and "yes" or "no",
 			Kills(bot) - episode.kills,
-			episode.idleMax or 0
+			episode.idleMax or 0,
+			tostring(episode.why)
 		)
 	)
 end
@@ -205,7 +207,14 @@ local function TrackEpisode(bot, now, read)
 		episode = nil
 	end
 	if episode == nil and live then
-		episode = { verdict = read.verdict, start = now, hp = read.health, kills = Kills(bot), idleMax = 0 }
+		episode = {
+			verdict = read.verdict,
+			why = read.why,
+			start = now,
+			hp = read.health,
+			kills = Kills(bot),
+			idleMax = 0,
+		}
 		bot._huskarEpisode = episode
 	elseif episode ~= nil and now - episode.start >= 1 and read.canHit and (read.idle or 0) < 99 then
 		-- From the second second on (the first may still be the walk the stand replaced), and only while he has
