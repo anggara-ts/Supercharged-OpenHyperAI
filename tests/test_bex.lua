@@ -568,6 +568,8 @@ T.test("bex: a Shriek whose cooldown shows counts as started even when IsChannel
 	bot.GetActiveMode = function()
 		return BOT_MODE_OUTPOST or 26
 	end
+	-- A hero in the cone (facing 0 is +x), so the empty-cone stop does not end it.
+	Stub.teams[GetOpposingTeam()][1]._loc = bot._loc + Vector(500, 0, 0)
 	Stub.time = 0
 	X.CastShriek(bot._loc + Vector(500, 0, 0), "test")
 	T.eq(orders[1], "bex_shriek", "the outpost hold is on: the order goes out at once")
@@ -587,7 +589,7 @@ T.test("bex: a Shriek whose cooldown shows counts as started even when IsChannel
 	T.ok(bot._bexShriek ~= nil, "still on before the 4.0s channel time")
 	Stub.time = 4.8
 	X.CastHoldTick()
-	T.ok(printed("shriek%-end secs=4%.8 heroesMax=0 how=ended%-timer why=test seen=cd"), "the end line")
+	T.ok(printed("shriek%-end secs=4%.8 heroesMax=1 how=ended%-timer why=test seen=cd coneDmg=0"), "the end line")
 	T.eq(bot._castHoldUntil, nil, "hold released")
 end)
 
@@ -661,4 +663,26 @@ T.test("bex: the outpost mode holds Bex while she asks for it or casts", functio
 		string.find(T.read("bots/mode_outpost_generic.lua"), 'heroSpecificDesire["npc_dota_hero_bex"]', 1, true),
 		"a Bex hold desire"
 	)
+end)
+
+T.test("bex: a wanted stop with Shriek Stop hidden ends a Shriek seen only by its cooldown", function()
+	local X = loadBex()
+	local bot = ready({ "bex_shriek", "bex_shriek_stop" })
+	bot:GetAbilityByName("bex_shriek_stop").IsHidden = function()
+		return true
+	end
+	bot.GetActiveMode = function()
+		return BOT_MODE_OUTPOST or 26
+	end
+	Stub.time = 0
+	X.CastShriek(bot._loc + Vector(500, 0, 0), "test")
+	bot:GetAbilityByName("bex_shriek").GetCooldownTimeRemaining = function()
+		return 20
+	end
+	Stub.time = 0.7
+	X.CastHoldTick()
+	Stub.time = 0.8
+	X.CastHoldTick()
+	T.ok(printed("shriek%-end secs=0%.8 heroesMax=0 how=stop%-unavailable"), "ended, not held for 4s")
+	T.eq(bot._castHoldUntil, nil, "hold released")
 end)

@@ -2330,7 +2330,8 @@ heroSpecificDesire["npc_dota_hero_bex"] = function()
 	local now = DotaTime()
 	local wantAt = bot._bexHoldWantAt
 	if (wantAt ~= nil and now - wantAt < 0.6) or now < (bot._castHoldUntil or -1) then
-		bot._outpostHoldUntil = now + 0.35
+		-- 0.5s past this read, as Ringmaster's: desires are read about 0.3s apart, and an idle Think walks off.
+		bot._outpostHoldUntil = now + 0.5
 		return BOT_DESIRE_OVERRIDE * 1.5
 	end
 	return BOT_MODE_DESIRE_NONE

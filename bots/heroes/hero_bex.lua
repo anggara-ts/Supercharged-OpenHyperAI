@@ -203,7 +203,10 @@ function X.SkillsComplement()
 		if bot._bexShriek.running then
 			X.ConsiderShriekStop()
 		end
-		return
+		-- The radial Shriek inside The Howling Mass has no mode hold and does not stop Engorge (or the roll).
+		if not bot._bexShriek.mass then
+			return
+		end
 	end
 	if bot:IsChanneling() then
 		return
@@ -523,8 +526,12 @@ local MASS_HOLD = 1.0 + 0.3
 
 function X.Request(kind, location, why)
 	local now = DotaTime()
-	bot._bexPending = { kind = kind, location = location, why = why, at = now, hp = hpRatio }
-	bot._bexHoldWantAt = now
+	-- The radial Shriek inside The Howling Mass goes out at once, with no mode hold: a 4.8s hold would stop the roll.
+	local inMass = kind == "shriek" and bot:HasModifier(MASS_MODIFIER)
+	bot._bexPending = { kind = kind, location = location, why = why, at = now, inMass = inMass }
+	if not inMass then
+		bot._bexHoldWantAt = now
+	end
 	X.RunPending()
 end
 
@@ -536,10 +543,10 @@ function X.RunPending()
 	end
 	local now = DotaTime()
 	local age = now - pending.at
-	local held = bot:GetActiveMode() == (BOT_MODE_OUTPOST or 26)
+	local held = pending.inMass or bot:GetActiveMode() == (BOT_MODE_OUTPOST or 26)
 	if age > HOLD_WAIT + 0.3 then
 		bot._bexPending, bot._bexHoldWantAt = nil, nil
-		X.Log("hold-drop", 5, "hold-drop kind=%s why=%s waited=%.2f", pending.kind, pending.why, age)
+		X.Log("hold-drop", 5, "hold-drop cause=timeout kind=%s why=%s waited=%.2f", pending.kind, pending.why, age)
 		return
 	end
 	if not held and age < HOLD_WAIT then
@@ -549,7 +556,14 @@ function X.RunPending()
 	if not Fu.CanCastAbility(ability) or Fu.CanNotUseAbility(bot) then
 		if age >= HOLD_WAIT then
 			bot._bexPending, bot._bexHoldWantAt = nil, nil
-			X.Log("hold-drop", 5, "hold-drop kind=%s why=%s waited=%.2f not-castable", pending.kind, pending.why, age)
+			X.Log(
+				"hold-drop",
+				5,
+				"hold-drop cause=not-castable kind=%s why=%s waited=%.2f",
+				pending.kind,
+				pending.why,
+				age
+			)
 		end
 		return
 	end
@@ -596,8 +610,10 @@ function X.FireShriek(pending, held, waited)
 		tostring(held),
 		waited
 	)
-	bot._bexShriek = { start = now, lastHit = now, why = pending.why, mass = noTarget, seen = {} }
-	bot._castHoldUntil = now + SHRIEK_HOLD
+	bot._bexShriek = { start = now, lastHit = now, why = pending.why, mass = noTarget, seen = {}, coneHp = {} }
+	if not noTarget then
+		bot._castHoldUntil = now + SHRIEK_HOLD
+	end
 	if noTarget or location == nil then
 		bot:Action_UseAbility(shriekAbility)
 	else
@@ -611,6 +627,30 @@ end
 
 function X.ReleaseHold()
 	bot._castHoldUntil, bot._bexHoldWantAt = nil, nil
+end
+
+-- Bex's own modifiers whose name holds "bex" (at most 4), for the probe: which modifier marks the Shriek is unknown.
+function X.BexModifiers()
+	local names = {}
+	local count = bot:NumModifiers() or 0
+	for i = 0, count - 1 do
+		local name = bot:GetModifierName(i)
+		if type(name) == "string" and string.find(name, "bex", 1, true) and #names < 4 then
+			names[#names + 1] = name
+		end
+	end
+	return #names > 0 and table.concat(names, ",") or "-"
+end
+
+-- HP the heroes seen in the cone lost since they were first seen there (a dead or unseen one counts 0).
+function X.ConeDamage(state)
+	local total = 0
+	for enemy, hp in pairs(state.coneHp or {}) do
+		if Fu.IsValidHero(enemy) then
+			total = total + math.max(0, hp - enemy:GetHealth())
+		end
+	end
+	return total
 end
 
 -- What the API shows of a Shriek. No CHANNELLED behavior, so bot:IsChanneling() may stay false: any of these counts as
@@ -648,6 +688,10 @@ function X.ConsiderShriekStop()
 			local loc = enemy:GetLocation()
 			if BexRules.InCone(origin.x, origin.y, aimX, aimY, loc.x, loc.y, nil, nil, nil, 30) then
 				count = count + 1
+				-- The HP each hero had when first seen in the cone: shriek-end coneDmg= is what they lost since.
+				if state.coneHp[enemy] == nil then
+					state.coneHp[enemy] = enemy:GetHealth()
+				end
 			end
 		end
 	end
@@ -676,6 +720,10 @@ function X.ConsiderShriekStop()
 	end
 	if not Fu.CanCastAbility(shriekStopAbility) then
 		X.Log("shriek-stop-na", 20, "shriek-stop unavailable why=%s", why)
+		-- Seen only by its cooldown: nothing shows whether the Shriek still runs, so stop holding her for it.
+		if not state.seenOn then
+			state.forceEnd = "stop-unavailable"
+		end
 		return
 	end
 	state.stopWhy, state.stopAt = why, now
@@ -714,7 +762,7 @@ function X.TrackShriek()
 		X.Log(
 			"shriek-probe",
 			30,
-			"shriek-probe secs=%.1f channel=%s ability=%s active=%s stop=%s cd=%s phase=%s mode=%d",
+			"shriek-probe secs=%.1f channel=%s ability=%s active=%s stop=%s cd=%s phase=%s mode=%d anim=%s mods=%s",
 			age,
 			tostring(signals.channel),
 			tostring(signals.ability),
@@ -722,11 +770,18 @@ function X.TrackShriek()
 			tostring(signals.stop),
 			tostring(signals.cd),
 			tostring(signals.phase),
-			bot:GetActiveMode()
+			bot:GetActiveMode(),
+			tostring(bot:GetAnimActivity()),
+			X.BexModifiers()
 		)
 	end
 	local how = nil
-	if not state.started then
+	if state.forceEnd ~= nil then
+		how = state.forceEnd
+	elseif age > SHRIEK_HOLD + 0.5 then
+		-- An upper bound: a signal that stays on must not hold every other spell for good.
+		how = "timeout"
+	elseif not state.started then
 		if age >= 1.2 and not signals.phase then
 			how = "never-started"
 		end
@@ -767,12 +822,14 @@ function X.TrackShriek()
 	X.Log(
 		"shriek-end",
 		1,
-		"shriek-end secs=%.1f heroesMax=%d how=%s why=%s seen=%s",
+		"shriek-end secs=%.1f heroesMax=%d how=%s why=%s seen=%s coneDmg=%d anim=%s",
 		age,
 		state.maxHeroes or 0,
 		how,
 		state.why,
-		#seen > 0 and table.concat(seen, ",") or "-"
+		#seen > 0 and table.concat(seen, ",") or "-",
+		X.ConeDamage(state),
+		tostring(bot:GetAnimActivity())
 	)
 end
 
@@ -1264,6 +1321,18 @@ function X.TrackMass()
 		bot._bexMass = nil
 		if bot._bexShriek == nil then
 			X.ReleaseHold()
+		end
+		if now - state.start > 3.0 then
+			-- No think of hers ran for seconds after the order: she died (game 126, t=1494: logged at the respawn).
+			X.Log(
+				"mass-end",
+				1,
+				"howling-mass-lost why=%s castHp=%.2f secs=%.1f",
+				state.why,
+				state.castHp or -1,
+				now - state.start
+			)
+			return
 		end
 		X.Log(
 			"mass-end",
