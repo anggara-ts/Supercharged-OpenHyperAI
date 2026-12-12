@@ -63,6 +63,15 @@ local savageRoarAbility = bot:GetAbilityByName("lone_druid_savage_roar_bear")
 local returnDesire
 local savageRoarDesire
 local mpRatio, hpRatio, botTarget, distanceFromHero
+local function logCast(what, detail)
+	-- A cast decision can repeat for the few frames between the order and the cooldown starting.
+	if DotaTime() < (bot.ldCastLogAt or -999) then
+		return
+	end
+	bot.ldCastLogAt = DotaTime() + 3
+	local name = (string.gsub(bot:GetUnitName(), "npc_dota_", ""))
+	print(string.format("[SHy-LD] t=%.0f %s %s %s", DotaTime(), name, what, detail or ""))
+end
 function X.SkillsComplement()
 	if Fu.CanNotUseAbility(bot) or bot:IsInvisible() then
 		return
@@ -84,6 +93,20 @@ function X.SkillsComplement()
 		return
 	end
 end
+-- Game file `lone_druid_spirit_bear_return`: DOTA_ABILITY_BEHAVIOR_CHANNELLED, AbilityChannelTime 3.0,
+-- cooldown 30. Any damage interrupts the channel, so start it only when no enemy hero is near the bear and
+-- the bear was not just hit by one (#341).
+function X.IsSafeToChannel()
+	if bot:WasRecentlyDamagedByAnyHero(1.5) then
+		return false
+	end
+	for _, enemyHero in pairs(Fu.GetNearbyHeroes(bot, 900, true, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) then
+			return false
+		end
+	end
+	return true
+end
 function X.ConsiderQ()
 	if not returnAbility:IsFullyCastable() then
 		return 0
@@ -99,7 +122,9 @@ function X.ConsiderQ()
 		and Fu.GetHP(bot) > 0.25
 		and not Fu.IsRetreating(bot)
 		and not Fu.Item.HasItem(bot, "item_ultimate_scepter")
+		and X.IsSafeToChannel()
 	then
+		logCast("return", string.format("why=far distance=%.0f", distanceFromHero))
 		return BOT_ACTION_DESIRE_HIGH
 	end
 	if
@@ -108,48 +133,43 @@ function X.ConsiderQ()
 		and Fu.GetHP(bot) > 0.25
 		and not Fu.IsRetreating(bot)
 		and distanceFromHero > 3000
+		and X.IsSafeToChannel()
 	then
 		local nearbyEnemies = Fu.GetNearbyHeroes(Utils.GetLoneDruid(bot).hero, 1000, true, BOT_MODE_NONE)
 		if #nearbyEnemies >= 1 then
+			logCast("return", string.format("why=help-druid distance=%.0f", distanceFromHero))
 			return BOT_ACTION_DESIRE_HIGH
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE
 end
+-- Game file `lone_druid_savage_roar_bear`: radius 375, fear 1.1/1.4/1.7/2.0, cooldown 38/32/26/20,
+-- `only_affects_player_units 1`, no Shard upgrade. The fear sends its target toward its base, so it is cast
+-- only on an enemy that is already on the bear or the druid (or chasing either, channeling, casting), never
+-- on the bear's own chase target (#341).
 function X.ConsiderSavageRoar()
 	if not savageRoarAbility:IsFullyCastable() then
 		return 0
 	end
+	local druid = Utils.GetLoneDruid(bot).hero
 	local radius = savageRoarAbility:GetSpecialValueInt("radius")
 	local nearbyEnemies = Fu.GetNearbyHeroes(bot, radius, true, BOT_MODE_NONE)
 	for _, enemyHero in pairs(nearbyEnemies) do
+		local onUs = Fu.IsValidHero(enemyHero)
+			and (enemyHero:GetAttackTarget() == bot or (druid ~= nil and enemyHero:GetAttackTarget() == druid))
+		-- Safe on an invalid handle: IsChasingTarget checks the unit itself.
+		local attackingUs = onUs
+			or Fu.IsChasingTarget(enemyHero, bot)
+			or (druid ~= nil and Fu.IsChasingTarget(enemyHero, druid))
 		if
 			Fu.IsValidTarget(enemyHero)
-			and (Fu.IsChasingTarget(enemyHero, bot) or Fu.IsAttacking(enemyHero) or Fu.IsMoving(enemyHero) or enemyHero:IsChanneling() or enemyHero:IsUsingAbility())
+			and (attackingUs or enemyHero:IsChanneling() or enemyHero:IsUsingAbility())
 			and not Fu.IsSuspiciousIllusion(enemyHero)
 			and not Fu.IsDisabled(enemyHero)
 			and Fu.CanCastOnNonMagicImmune(enemyHero)
 			and Fu.CanCastOnTargetAdvanced(enemyHero)
 		then
-			return BOT_ACTION_DESIRE_HIGH
-		end
-	end
-	if Fu.IsGoingOnSomeone(bot) then
-		if
-			Fu.IsValidTarget(botTarget)
-			and Fu.IsInRange(bot, botTarget, radius)
-			and not Fu.IsSuspiciousIllusion(botTarget)
-		then
-			return BOT_ACTION_DESIRE_HIGH
-		end
-	end
-	if Fu.IsDoingRoshan(bot) then
-		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, 500) and Fu.IsAttacking(bot) then
-			return BOT_ACTION_DESIRE_HIGH
-		end
-	end
-	if Fu.IsDoingTormentor(bot) then
-		if Fu.IsTormentor(botTarget) and Fu.IsInRange(bot, botTarget, 500) and Fu.IsAttacking(bot) then
+			logCast("roar", string.format("why=fear target=%s", enemyHero:GetUnitName()))
 			return BOT_ACTION_DESIRE_HIGH
 		end
 	end

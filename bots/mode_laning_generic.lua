@@ -1686,8 +1686,9 @@ function PickOneAnnouncer()
 	bot.isAnnouncer = playerId == lowestBotId
 	hasPickedAnnouncer = true
 end
--- One bot per team (the announcer) posts the welcome in team chat. The position lines go first. The version line
--- waits ChatRules.WELCOME_AFTER_POS seconds after the team's first one (or WELCOME_START when none was said). Then
+-- One bot per team (the announcer) posts the welcome in team chat. The position lines go first. The language pair
+-- follows ChatRules.WELCOME_LANG_AFTER_POS seconds after the team's first one (maintainer 2026-12-07, #382), the
+-- version line WELCOME_AFTER_POS seconds after it (or WELCOME_START when none was said). Then
 -- the update date, a longer pause, and the two Workshop lines (ChatRules.WELCOME_GAPS). The first two lines say
 -- how to switch language with !sp (maintainer 2026-11-28). No !pos hint (2026-11-23). No URL: chat links are not
 -- clickable (maintainer, 2026-11-22). TeamMemory keeps the progress per team,
@@ -1703,11 +1704,14 @@ local function SayWelcome()
 	if type(lines) ~= "table" or nextLine > #lines then
 		return
 	end
-	local startAt = ChatRules.WelcomeStart(TeamMemory.Get(team, "posSaidAt"))
-	if startAt == nil then
+	-- Line 1 (the language pair) waits ChatRules.WELCOME_LANG_AFTER_POS after the position lines, line 3 (the
+	-- version) WELCOME_AFTER_POS; the others only their gap (ChatRules.WelcomeLineAt).
+	local posSaidAt = TeamMemory.Get(team, "posSaidAt")
+	local startAt = ChatRules.WelcomeLineAt(nextLine, posSaidAt)
+	if startAt == nil and nextLine == 1 then
 		startAt = WELCOME_START
 	end
-	if DotaTime() < startAt then
+	if startAt ~= nil and DotaTime() < startAt then
 		return
 	end
 	local gap = ChatRules.WelcomeGap(nextLine)
@@ -1720,6 +1724,16 @@ local function SayWelcome()
 	local versionOk, versionModule = pcall(require, GetScriptDirectory() .. "/customize/version")
 	local versionText, dateText = ChatRules.WelcomeVersion(versionOk and versionModule or nil)
 	bot:ActionImmediate_Chat(ChatRules.FillWelcomeLine(lines[nextLine], versionText, dateText), false)
+	-- One line per welcome line and team (#382): afterPos is the time since the team's first position line.
+	print(
+		string.format(
+			"[SHy-CHAT] t=%.1f %s welcome-line n=%d afterPos=%.1f",
+			DotaTime(),
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			nextLine,
+			type(posSaidAt) == "number" and DotaTime() - posSaidAt or -1
+		)
+	)
 	if nextLine == #lines then
 		print(
 			string.format(
