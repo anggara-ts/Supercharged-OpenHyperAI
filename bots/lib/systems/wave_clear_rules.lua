@@ -62,23 +62,57 @@ WaveClearRules.HERO_HIT_SECS = 2
 -- heroes? they seems to try to clear creep wave under banner protection"). Game data, 7.42 items.txt
 -- item_roshans_banner and its tooltip: "Lane creeps in the area of effect become damage immune while the Banner is up",
 -- duration 120, radius 600/900/1200 by level, health 6/8/10, "Creeps and illusions deal 25% damage to the banner", so
--- hero hits kill it like a ward. Its level shows in its health: BannerRadius maps the banner unit's max health 6 / 8 / 10
--- to the radius 600 / 900 / 1200; any other read gives BANNER_RADIUS, the largest (maintainer, 2026-12-12: "i think it is
--- safer to assume largest radius"). BANNER_REACH (beyond the bot's attack range), BANNER_HERO_RADIUS and
--- BANNER_SIDE_RADIUS (the heroes counted on each side) are choices, not game data.
+-- hero hits kill it like a ward. Its health is in pips (maintainer, 2026-12-13: "banners and some units are now have HP
+-- in pips. hero / creeps attack hit count in pips too so they would have fixed amount of hit needed to take down the unit
+-- regardless the attack damage amount"); game 129 read a level-1 banner as maxHp=24. Inferred, not game data: a hero hit
+-- takes BANNER_HERO_HIT_PIPS = 4 pips and a creep hit 1 (the 25%), so 6 / 8 / 10 hero hits are 24 / 32 / 40 health
+-- ([SHy-BANNER] banner-hp drop= checks it in game). BannerRadius maps the banner unit's max health 24 / 32 / 40 (or the
+-- item's 6 / 8 / 10) to the radius 600 / 900 / 1200; any other read gives BANNER_RADIUS, the largest (maintainer,
+-- 2026-12-12: "i think it is safer to assume largest radius"). BANNER_REACH (beyond the bot's attack range),
+-- BANNER_HERO_RADIUS and BANNER_SIDE_RADIUS (the heroes counted on each side) are choices, not game data.
 WaveClearRules.BANNER_RADIUS = 1200
-local BANNER_LEVELS = { { maxHp = 6, radius = 600 }, { maxHp = 8, radius = 900 }, { maxHp = 10, radius = 1200 } }
+WaveClearRules.BANNER_HERO_HIT_PIPS = 4
+local BANNER_LEVELS = {
+	{ hits = 6, radius = 600 },
+	{ hits = 8, radius = 900 },
+	{ hits = 10, radius = 1200 },
+}
 -- The banner's radius from its max health, and where it came from ("maxHp", or "default" when the read is missing or
 -- matches no level).
 function WaveClearRules.BannerRadius(maxHp)
 	if type(maxHp) == "number" then
 		for _, level in ipairs(BANNER_LEVELS) do
-			if math.abs(maxHp - level.maxHp) <= 0.5 then
+			local pips = level.hits * WaveClearRules.BANNER_HERO_HIT_PIPS
+			if math.abs(maxHp - pips) <= 0.5 or math.abs(maxHp - level.hits) <= 0.5 then
 				return level.radius, "maxHp"
 			end
 		end
 	end
 	return WaveClearRules.BANNER_RADIUS, "default"
+end
+-- Hero hits a banner with this health still takes: health / BANNER_HERO_HIT_PIPS when its health is in pips (max health
+-- over 10; a pip banner hit down to 10 or less is still in pips), else the health itself (the item's 6 / 8 / 10). nil
+-- for no read.
+function WaveClearRules.BannerHits(health, maxHp)
+	if type(health) ~= "number" then
+		return nil
+	end
+	if (type(maxHp) == "number" and maxHp or health) > 10 then
+		return math.ceil(health / WaveClearRules.BANNER_HERO_HIT_PIPS - 0.001)
+	end
+	return math.ceil(health - 0.001)
+end
+-- A banner's health from one read to the next: the drop, or nil when it did not drop (a first read, the same, a rise).
+function WaveClearRules.BannerDrop(from, to)
+	if type(from) ~= "number" or type(to) ~= "number" or to >= from then
+		return nil
+	end
+	return from - to
+end
+-- Does our next hero hit kill the banner? Every hero hit takes the same pips, whatever its damage.
+function WaveClearRules.BannerHitKills(health, maxHp)
+	local hits = WaveClearRules.BannerHits(health, maxHp)
+	return hits ~= nil and hits <= 1
 end
 WaveClearRules.BANNER_REACH = 400
 WaveClearRules.BANNER_HERO_RADIUS = 600

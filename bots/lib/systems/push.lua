@@ -1002,8 +1002,19 @@ function Push.WaveCreep(bot, units, attackRange, keep)
 			}
 		end
 	end
+	-- An enemy Roshan's Banner in range goes first: its creeps take no damage while it stands, and it dies to a fixed
+	-- number of hero hits (pips), so the lowest-HP read against creeps' health means nothing for it (#400).
+	for i, unit in ipairs(list) do
+		if cands[i].inRange and string.find(unit:GetUnitName() or "", "roshans_banner", 1, true) then
+			return unit
+		end
+	end
 	local index, pick = WaveClearRules.PickCreep(cands, function(i)
 		local unit = list[i]
+		-- A banner's health is in pips: every hero hit takes the same, whatever the damage (#400).
+		if string.find(unit:GetUnitName() or "", "roshans_banner", 1, true) then
+			return WaveClearRules.BannerHitKills(unit:GetHealth(), unit:GetMaxHealth())
+		end
 		return Fu.WillKillTarget(
 			unit,
 			bot:GetAttackDamage() - 1,

@@ -1,8 +1,11 @@
 -- Enemy Roshan's Banners for the defend and push wave picks (#400; the rules and the game data are in
 -- wave_clear_rules.lua, WaveClearRules.InBanner / BannerHit). The banner is matched by name as special_units.lua does
 -- ("roshans_banner").
--- [SHy-BANNER] t= <hero> seen-enemy at= dist= hp= maxHp= radius= radiusFrom=maxHp|default creep= creepMods= : once per
--- banner (per spot and 2-minute window), a probe of the immune creep's modifier names for the next game.
+-- [SHy-BANNER] t= <hero> seen-enemy at= dist= hp= maxHp= radius= radiusFrom=maxHp|default hits= hitsFrom=pips|health
+-- creep= creepMods= : once per banner (per spot and 2-minute window), a probe of the immune creep's modifier names.
+-- [SHy-BANNER] t= <hero> banner-hp from= to= drop= attacker=hero:<name>|creep|- : each drop of a banner's health this
+-- team sees (a banner has a fixed number of hits, so this prints at most once per hit), to check the inferred 4 pips per
+-- hero hit and 1 per creep hit (WaveClearRules.BANNER_HERO_HIT_PIPS).
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local WaveClearRules = require(GetScriptDirectory() .. "/lib/systems/wave_clear_rules")
 
@@ -12,6 +15,8 @@ local BannerGuard = {}
 local LIST_SECONDS = 0.5
 local cache = { at = -999, team = nil, entries = {} }
 local probed = {}
+-- The last health read of each banner spot, for banner-hp.
+local lastHealth = {}
 
 local function IsAlive(unit)
 	return unit ~= nil and not unit:IsNull() and unit:IsAlive()
@@ -68,7 +73,7 @@ function BannerGuard.Probe(bot, banner, radius, radiusFrom)
 	pcall(
 		print,
 		string.format(
-			"[SHy-BANNER] t=%.0f %s seen-enemy at=%.0f,%.0f dist=%d hp=%d maxHp=%d radius=%d radiusFrom=%s creep=%s creepMods=%s",
+			"[SHy-BANNER] t=%.0f %s seen-enemy at=%.0f,%.0f dist=%d hp=%d maxHp=%d radius=%d radiusFrom=%s hits=%s hitsFrom=%s creep=%s creepMods=%s",
 			DotaTime(),
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 			loc.x,
@@ -78,8 +83,53 @@ function BannerGuard.Probe(bot, banner, radius, radiusFrom)
 			banner:GetMaxHealth(),
 			radius,
 			radiusFrom,
+			tostring(WaveClearRules.BannerHits(banner:GetMaxHealth(), banner:GetMaxHealth()) or "-"),
+			banner:GetMaxHealth() > 10 and "pips" or "health",
 			creep ~= nil and (string.gsub(creep:GetUnitName() or "?", "^npc_dota_", "")) or "-",
 			creep ~= nil and ModifierNames(creep) or "-"
+		)
+	)
+end
+
+-- Who hit the banner: one of our heroes attacking it, else one of our creeps attacking it, else "-".
+local function Attacker(banner)
+	for i = 1, #GetTeamPlayers(GetTeam()) do
+		local member = GetTeamMember(i)
+		if IsAlive(member) and member:GetAttackTarget() == banner then
+			return "hero:" .. (string.gsub(member:GetUnitName(), "npc_dota_hero_", ""))
+		end
+	end
+	for _, creep in pairs(GetUnitList(UNIT_LIST_ALLIED_CREEPS) or {}) do
+		if IsAlive(creep) and creep:GetAttackTarget() == banner then
+			return "creep"
+		end
+	end
+	return "-"
+end
+
+-- A drop of the banner's health since the last read of its spot: [SHy-BANNER] banner-hp (once per drop).
+function BannerGuard.NoteHealth(bot, banner, loc)
+	local ok, health = pcall(banner.GetHealth, banner)
+	if not ok or type(health) ~= "number" then
+		return
+	end
+	local key = string.format("%d,%d", math.floor(loc.x / 50), math.floor(loc.y / 50))
+	local drop = WaveClearRules.BannerDrop(lastHealth[key], health)
+	local from = lastHealth[key]
+	lastHealth[key] = health
+	if drop == nil then
+		return
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-BANNER] t=%.0f %s banner-hp from=%d to=%d drop=%d attacker=%s",
+			DotaTime(),
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			from,
+			health,
+			drop,
+			Attacker(banner)
 		)
 	)
 end
@@ -107,6 +157,7 @@ function BannerGuard.EnemyBanners(bot)
 		if loc ~= nil then
 			alive[#alive + 1] = entry.unit
 			locs[#locs + 1] = { x = loc.x, y = loc.y, r = entry.r }
+			BannerGuard.NoteHealth(bot, entry.unit, loc)
 		end
 	end
 	return alive, locs
