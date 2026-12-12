@@ -772,13 +772,18 @@ function MapObjectives.PathFight(bot, loc, kind, dist)
 		end
 	end
 	local pos = bot:GetLocation()
+	if pos == nil or loc == nil then
+		return stop()
+	end
 	local ourAncient = GetAncient(GetTeam())
 	local theirAncient = GetAncient(GetOpposingTeam())
 	local units, creeps, prev = {}, {}, nil
 	local incoming, hitting = 0, 0
 	for _, creep in ipairs(laneCreeps) do
-		if creep ~= nil and creep:IsAlive() then
-			local cpos = creep:GetLocation()
+		-- A creep handle can be gone (IsNull) or alive with no location: game 129, 6:03, Winter Wyvern's RUNE_Think
+		-- crashed on `cpos` (a nil value) here. Such a creep is skipped.
+		local cpos = creep ~= nil and not creep:IsNull() and creep:IsAlive() and creep:GetLocation() or nil
+		if cpos ~= nil then
 			local toPath, ahead = RuneRules.PathPlace(pos.x, pos.y, loc.x, loc.y, cpos.x, cpos.y)
 			local home = ourAncient ~= nil
 				and theirAncient ~= nil

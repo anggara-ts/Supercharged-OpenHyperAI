@@ -302,6 +302,29 @@ T.test("rune rules: a lotus taken in an earlier spawn is not read as just taken"
 	T.ok(other ~= take and fresh, "another pool: a new state")
 end)
 
+T.test("path fight: a lane creep with no location is skipped, not a crash (game 129)", function()
+	-- Game 129, 6:03: `[SHy-ERROR] ... winter_wyvern RUNE_Think: map_objectives.lua:783: attempt to index local 'cpos'
+	-- (a nil value)`: a lane creep that IsAlive returned no location on the walk to the shrine.
+	T.stub.reset({ hero = "npc_dota_hero_winter_wyvern", time = 363 })
+	local MapObjectives = require(GetScriptDirectory() .. "/lib/systems/map_objectives")
+	local bot = GetBot()
+	local ghost = T.stub.newUnit({ name = "npc_dota_creep_badguys_melee" })
+	ghost.GetLocation = function()
+		return nil
+	end
+	local gone = T.stub.newUnit({ name = "npc_dota_creep_badguys_ranged" })
+	gone.IsNull = function()
+		return true
+	end
+	bot.GetNearbyLaneCreeps = function()
+		return { ghost, gone }
+	end
+	local loc = bot:GetLocation() + Vector(2000, 0, 0)
+	local ok, result = pcall(MapObjectives.PathFight, bot, loc, "wisdom", 2000)
+	T.ok(ok, "no error: " .. tostring(result))
+	T.eq(result, false, "nothing to fight: the walk goes on")
+end)
+
 T.test("rune rules: lotus value counts the tiers, so a merging pickup still rises", function()
 	local R = load()
 	T.eq(R.LotusValue({}), 0, "no lotus")
