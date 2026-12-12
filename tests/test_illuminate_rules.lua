@@ -217,3 +217,52 @@ T.test("illuminate: a held cast waits for the hold, then goes", function()
 	T.eq(R.HoldStep(false, 0.4, 0.4), "cast", "waited long enough: cast anyway")
 	T.eq(R.HoldStep(false, 0.8, 0.4), "drop", "too old")
 end)
+
+T.test("illuminate: lane harass needs a safe spot, HP and mana", function()
+	local R = rules()
+	local s = {
+		targetDist = 1300,
+		hp = 0.9,
+		margin = 200,
+		underTower = false,
+		mana = 400,
+		maxMana = 500,
+		cost = 100,
+		keepCost = 125,
+	}
+	T.eq(R.LaneHarassOn(s), true, "safe, high mana")
+	s.targetDist = 1500
+	T.eq(R.LaneHarassOn(s), false, "too far")
+	s.targetDist = 1300
+	s.margin = 0
+	T.eq(R.LaneHarassOn(s), false, "an enemy hero can reach him")
+	s.margin = 200
+	s.underTower = true
+	T.eq(R.LaneHarassOn(s), false, "under an enemy tower")
+	s.underTower = false
+	s.hp = 0.4
+	T.eq(R.LaneHarassOn(s), false, "low HP")
+	s.hp = 0.9
+	s.mana, s.cost = 300, 100
+	T.eq(R.LaneHarassOn(s), true, "mana after 0.4 of max, enough for the others")
+	s.mana = 250
+	T.eq(R.LaneHarassOn(s), false, "mana after under 0.35")
+	s.mana, s.keepCost = 600, 450
+	s.maxMana = 800
+	T.eq(R.LaneHarassOn(s), false, "not enough left for Blinding Light and Chakra")
+end)
+
+T.test("illuminate: lane harass releases once the wave would reach the hero", function()
+	local R = rules()
+	T.near(R.LaneHarassReachSecs(1350, 900), 1.8, 0.001, "1350 / 900 + 0.3")
+	local s = { elapsed = 1.0, maxChannel = 3, engageWhy = nil, reachSecs = 1.8 }
+	T.eq(R.LaneHarassReleaseWhy(s), nil, "still charging")
+	s.elapsed = 1.9
+	T.eq(R.LaneHarassReleaseWhy(s), "reach", "the wave would be there")
+	s.elapsed, s.reachSecs = 1.1, 0.5
+	T.eq(R.LaneHarassReleaseWhy(s), "reach", "floor of 1s only")
+	s.elapsed, s.engageWhy = 0.4, "kill"
+	T.eq(R.LaneHarassReleaseWhy(s), "kill", "the engage rule wins")
+	s.elapsed, s.engageWhy = 2.95, nil
+	T.eq(R.LaneHarassReleaseWhy(s), nil, "the channel ends by itself")
+end)

@@ -867,6 +867,10 @@ function X.ChannelAbortWhy()
 	if status ~= nil and status[1] == "base-defend" and X.EnemyHeroTooClose() then
 		return "close"
 	end
+	-- A lane-harass wave was only safe while no enemy hero could reach him (attack range + 300).
+	if status ~= nil and status[1] == "lane-harass" and X.EnemyReachMargin() <= 0 then
+		return "close"
+	end
 	return nil
 end
 -- Illuminate's full channel (datafeed hero 90: max_channel_time 3).
@@ -974,6 +978,15 @@ function X.ConsiderIlluminate()
 		bot.illuminate_status = { "base-defend", nil, units = baseDefendHeroes }
 		return BOT_ACTION_DESIRE_HIGH, baseDefendAim, "base-defend"
 	end
+	-- Lane harass (#378, maintainer game 124): an enemy hero in reach, Keeper out of everyone's reach. Core or
+	-- support; the no-core-nearby rule below is for the creep branches only (the core's last hits).
+	if Fu.IsLaning(bot) then
+		local harassAim, harassHero, harassDist = X.LaneHarassAim()
+		if harassAim ~= nil then
+			bot.illuminate_status = { "lane-harass", harassHero, reach = harassDist }
+			return BOT_ACTION_DESIRE_HIGH, harassAim, "lane-harass"
+		end
+	end
 	if Fu.IsFarming(bot) and manaAfterCast > 0.25 then
 		local nearbyCreeps = bot:GetNearbyCreeps(800, true)
 		if
@@ -1076,6 +1089,76 @@ function X.OurBaseDistance()
 		end
 	end
 	return best
+end
+-- The smallest distance - (attack range + 300) over the visible enemy heroes: <= 0 means one can reach Keeper.
+function X.EnemyReachMargin()
+	local margin = math.huge
+	for _, enemyHero in pairs(nearbyEnemies or {}) do
+		if Fu.IsValidHero(enemyHero) and enemyHero:CanBeSeen() and not Fu.IsSuspiciousIllusion(enemyHero) then
+			margin = math.min(margin, GetUnitToUnitDistance(bot, enemyHero) - (enemyHero:GetAttackRange() + 300))
+		end
+	end
+	return margin
+end
+-- Lane harass (IlluminateRules.LaneHarassOn): aim at the nearest visible enemy hero within 1450 whose wave path
+-- reaches him, when Keeper is safe and has the mana. Returns aim, hero, distance; or nil.
+function X.LaneHarassAim()
+	local origin = bot:GetLocation()
+	local length = illuminateAbility:GetSpecialValueInt("range")
+	local radius = illuminateAbility:GetSpecialValueInt("radius")
+	local target, targetDist = nil, math.huge
+	for _, enemyHero in pairs(nearbyEnemies or {}) do
+		if
+			Fu.IsValidHero(enemyHero)
+			and enemyHero:CanBeSeen()
+			and not Fu.IsSuspiciousIllusion(enemyHero)
+			and Fu.CanCastOnNonMagicImmune(enemyHero)
+			and not enemyHero:HasModifier("modifier_necrolyte_reapers_scythe")
+			and not enemyHero:HasModifier("modifier_templar_assassin_refraction_absorb")
+		then
+			local dist = GetUnitToUnitDistance(bot, enemyHero)
+			local location = enemyHero:GetLocation()
+			if dist < targetDist and IlluminateRules.InWave(location, origin, location, length, radius) then
+				target, targetDist = enemyHero, dist
+			end
+		end
+	end
+	if target == nil then
+		return nil
+	end
+	local keepCost = 0
+	for _, ability in ipairs({ blindingLightAbility, chakraMagicAbility }) do
+		if ability ~= nil and not ability:IsNull() and ability:IsTrained() then
+			keepCost = keepCost + ability:GetManaCost()
+		end
+	end
+	local margin = X.EnemyReachMargin()
+	local mana, maxMana = bot:GetMana(), bot:GetMaxMana()
+	local on = IlluminateRules.LaneHarassOn({
+		targetDist = targetDist,
+		hp = Fu.GetHP(bot),
+		margin = margin,
+		underTower = X.NearEnemyTower(origin, 850),
+		mana = mana,
+		maxMana = maxMana,
+		cost = illuminateAbility:GetManaCost(),
+		keepCost = keepCost,
+	})
+	if not on then
+		return nil
+	end
+	X.LogKotl(
+		string.format(
+			"illuminate why=lane-harass target=%s dist=%.0f mp=%.2f safe=%.0f",
+			X.ShortName(target),
+			targetDist,
+			mana / math.max(1, maxMana),
+			margin
+		),
+		"lane-harass",
+		2
+	)
+	return target:GetLocation(), target, targetDist
 end
 -- Base-defend Illuminate (IlluminateRules.BaseDefendOn, BestHeroAim): aim and the enemy heroes in the path, or nil.
 -- The wave goes range 1550 at radius 400 (datafeed hero 90); the heroes are where they are now, creeps break a tie.
@@ -1225,6 +1308,17 @@ function X.ConsiderIlluminateEnd()
 		reason = X.WaveReleaseWhy(status, elapsed, maxChannelTime, currentDamage)
 	elseif kind == "engage" and status.origin ~= nil and status.aim ~= nil then
 		reason = X.EngageReleaseWhy(status, elapsed, maxChannelTime, currentDamage)
+	elseif kind == "lane-harass" and status.origin ~= nil and status.aim ~= nil then
+		-- The engage rules (kill, gone, leaving) first, then "reach": the wave's travel time plus a margin.
+		reason = IlluminateRules.LaneHarassReleaseWhy({
+			elapsed = elapsed,
+			maxChannel = maxChannelTime,
+			engageWhy = X.EngageReleaseWhy(status, elapsed, maxChannelTime, currentDamage),
+			reachSecs = IlluminateRules.LaneHarassReachSecs(
+				status.reach or 1000,
+				illuminateAbility:GetSpecialValueInt("speed")
+			),
+		})
 	end
 	if reason ~= nil then
 		return BOT_ACTION_DESIRE_HIGH, kind, reason
@@ -1317,7 +1411,8 @@ function X.ReleaseIlluminate(why, reason, extra)
 	local release = X.lastRelease or {}
 	X.LogKotl(
 		string.format(
-			"illuminate-end why=%s reason=%s secs=%.1f dmg=%d kills=%d mode=%s%s",
+			"illuminate-end why=%s castWhy=%s reason=%s secs=%.1f dmg=%d kills=%d mode=%s%s",
+			tostring(why),
 			tostring(why),
 			tostring(reason),
 			release.secs or -1,
