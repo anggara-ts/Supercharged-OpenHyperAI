@@ -27,8 +27,12 @@
 --                dps= dpsMeas= regen= toDie= toKill= on= enemies= creeps= allyCreeps= idle= ms= lane= mode= near=
 --                toDieAll= inRange=
 --                on a change, at most once a second (a trade at most every 5 s); idle= seconds since his last attack;
---                near= / toDieAll= every enemy hero within 900, on him or not; inRange= a hero inside attack range;
+--                near= / toDieAll= every enemy hero within 1200, on him or not; inRange= a hero inside attack range;
 --                solo= one enemy hero near and a measured loss: dpsMeas decides, not dps (build 77ed2d5)
+--                ... ours= foes= noTarget=    (game 129) he and our heroes within 900; the enemy heroes within 1200,
+--                seen or seen in the last 4 s (foes >= ours + 2: no kill verdict, and the floor counts them all);
+--                noTarget= a trade with no enemy hero in his reach and no creep on him: the shared retreat rules
+--                keep their say (no `rule-skip`)
 --   [SHy-HUSKAR] t= huskar fight-read-result verdict=leave|stand secs= hpStart= hpEnd= died= kills= idleMax= why=
 --                when a leave or a stand ends: did the leave get him out, did the stand get a kill, and the longest
 --                time without an attack of his inside it (a stand that stands still is the bug); why= is the reason
@@ -38,6 +42,7 @@
 --   [SHy-HUSKAR] t= huskar hit-back verdict= target= kind=hero|creep spear=yes|no hp= floor= creeps= allyCreeps=
 --                idle= mode=      his own attack order, on a new target and at most every 3 s
 --   [SHy-HUSKAR] t= huskar life-break cast|skip why= target= hp= hpAfter= floor= entryDps= toKill= verdict=
+--                why=stand (game 129): in a stand the jump always goes, asked by HuskarFight.StandTarget
 --   [SHy-HUSKAR] t= huskar inner-fire cast|skip why= hp= cost= floor= verdict=
 --   [SHy-HUSKAR] t= huskar life-break ... enemies= tower=      (game 128) the heroes near the target, a tower on it
 --                ... others= solo= aegis=    (build 77ed2d5) enemy heroes near him that are not at the target, the
@@ -465,7 +470,7 @@ local function LogRead(bot, now, read)
 	bot._huskarTradeLogAt = now + 5
 	Say(
 		string.format(
-			"[SHy-HUSKAR] t=%.0f huskar fight-read verdict=%s why=%s hp=%d hpr=%.2f floor=%d runDmg=%d runSecs=%.1f dps=%d dpsMeas=%d regen=%.0f toDie=%.1f toKill=%.1f on=%d enemies=%d creeps=%d allyCreeps=%d idle=%.1f ms=%d lane=%s mode=%d near=%d toDieAll=%.1f inRange=%s solo=%s",
+			"[SHy-HUSKAR] t=%.0f huskar fight-read verdict=%s why=%s hp=%d hpr=%.2f floor=%d runDmg=%d runSecs=%.1f dps=%d dpsMeas=%d regen=%.0f toDie=%.1f toKill=%.1f on=%d enemies=%d creeps=%d allyCreeps=%d idle=%.1f ms=%d lane=%s mode=%d near=%d toDieAll=%.1f inRange=%s solo=%s ours=%d foes=%d noTarget=%s",
 			now,
 			read.verdict,
 			tostring(read.why),
@@ -490,7 +495,10 @@ local function LogRead(bot, now, read)
 			read.nearHeroes or 0,
 			read.toDieAll or 99,
 			tostring(read.targetInRange == true),
-			tostring(read.solo == true)
+			tostring(read.solo == true),
+			read.ours or 1,
+			read.foes or 0,
+			tostring(read.noTarget == true)
 		)
 	)
 end
@@ -575,6 +583,15 @@ local function Compute(bot, frame)
 	if targetInRange then
 		target = rangeTarget
 	end
+	-- His side of the numbers: he and our heroes within ALLY_RADIUS (asked only with an enemy hero near).
+	local ours = 1
+	if near > 0 then
+		for _, ally in pairs(bot:GetNearbyHeroes(Rules.ALLY_RADIUS, false, BOT_MODE_NONE) or {}) do
+			if ally ~= bot and Fu.IsValidHero(ally) and not ally:IsIllusion() then
+				ours = ours + 1
+			end
+		end
+	end
 	-- Enemy lane creeps whose attack target he is (also one that chases and has not hit yet), and the weakest of them
 	-- in his reach: the creep he hits back.
 	local creeps, creepDps = 0, 0
@@ -641,9 +658,10 @@ local function Compute(bot, frame)
 	if not (heroHit or towerHit or creepHit) then
 		measuredLoss = nil
 	end
-	-- Enemy heroes he does not see now but saw a moment ago, while it matters (somebody is near, or a cast is open).
+	-- Enemy heroes he does not see now but saw a moment ago, while it matters (somebody is near, a cast is open, or
+	-- lane creeps are on him: game 129 t=436, five creeps and no hero in sight a second before two were on him).
 	local unseen = nil
-	if near > 0 or bot._huskarBreak ~= nil then
+	if near > 0 or bot._huskarBreak ~= nil or laning and creeps > 0 then
 		unseen = UnseenSpots(seenIds)
 	end
 	local unseenNear = 0
@@ -683,6 +701,9 @@ local function Compute(bot, frame)
 		towerSecs = towerSecs,
 		creepDps = creepDps,
 		creeps = creeps,
+		allyCreeps = allyCreeps,
+		ours = ours,
+		foes = nearHeroes + unseenNear,
 		safetySecs = safetySecs,
 		toKill = toKill,
 		heroHit = heroHit,
@@ -692,6 +713,7 @@ local function Compute(bot, frame)
 		rooted = bot:IsRooted(),
 	})
 	read.targetInRange = targetInRange
+	read.ours = ours
 	read.unseen = unseen
 	read.broken = broken
 	read.measuredKnown = measuredLoss ~= nil
@@ -768,6 +790,20 @@ local function HitBackTarget(bot, read)
 	return nil, nil
 end
 
+-- The hero of his stand (nil outside one): Life Break is asked for it there (hero_huskar.lua ConsiderR), because a
+-- stand is not an attack mode and the ultimate was only considered in one (game 129).
+function HuskarFight.StandTarget(bot)
+	local read = HuskarFight.Read(bot)
+	if read == nil or read.verdict ~= "stand" then
+		return nil
+	end
+	local target = HitBackTarget(bot, read)
+	if Fu.IsValidHero(target) then
+		return target
+	end
+	return nil
+end
+
 local function RetreatDesire(bot, desire)
 	local now = DotaTime()
 	if not bot:IsAlive() then
@@ -804,7 +840,7 @@ local function RetreatDesire(bot, desire)
 		end
 		return desire
 	end
-	local out, rule = Rules.RetreatDesire(read.verdict, tag, desire)
+	local out, rule = Rules.RetreatDesire(read.verdict, tag, desire, read.noTarget)
 	if rule ~= nil and now >= (bot._huskarSkipLogAt or -999) then
 		bot._huskarSkipLogAt = now + 3
 		Say(
@@ -1215,5 +1251,6 @@ HuskarFight.InnerFireGate = Guarded("inner-fire-gate", HuskarFight.InnerFireGate
 HuskarFight.LogInnerFire = Guarded("inner-fire-log", HuskarFight.LogInnerFire)
 HuskarFight.CanSpam = Guarded("spam-gate", HuskarFight.CanSpam, false)
 HuskarFight.LifeBreakGate = Guarded("life-break-gate", HuskarFight.LifeBreakGate, true)
+HuskarFight.StandTarget = Guarded("stand-target", HuskarFight.StandTarget)
 
 return HuskarFight

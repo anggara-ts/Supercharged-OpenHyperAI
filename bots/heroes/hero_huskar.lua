@@ -499,6 +499,17 @@ function X.ConsiderR()
 	local manaCost = lifeBreakAbility:GetManaCost()
 	local damage = lifeBreakAbility:GetAbilityDamage()
 	local damageType = DAMAGE_TYPE_MAGICAL
+	-- #410 (game 129): in a stand (he cannot walk out and fights to the death) the jump is part of the fight. A
+	-- stand is no attack mode, so it is asked here ([SHy-HUSKAR] life-break cast why=stand).
+	local standTarget = HuskarFight.StandTarget(bot)
+	if
+		standTarget ~= nil
+		and Fu.CanCastOnMagicImmune(standTarget)
+		and Fu.IsInRange(bot, standTarget, castRange)
+		and HuskarFight.LifeBreakGate(bot, standTarget, lifeBreakAbility)
+	then
+		return BOT_ACTION_DESIRE_HIGH, standTarget, "R死战" .. Fu.Chat.GetNormName(standTarget)
+	end
 	if Fu.IsGoingOnSomeone(bot) then
 		if
 			Fu.IsValidHero(botTarget)

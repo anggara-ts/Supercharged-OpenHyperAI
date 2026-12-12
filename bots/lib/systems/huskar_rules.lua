@@ -24,15 +24,18 @@
 --   clear    nothing is on him (no hero, tower or lane creep) and no hero hit him in the last 2 s: no opinion, the
 --            shared rules apply
 --   generic  his passives are broken (Viper Strike, Silver Edge): Berserker's Blood is off, the shared rules apply
---   kill     his target dies well before he does, counting the damage of every enemy hero within NEAR_RADIUS: stay.
---            Also while a solo Life Break's commit runs ("commit": see CommitEnd)
+--   kill     his target, inside his attack range, dies well before he does, counting the damage of every enemy hero
+--            within NEAR_RADIUS, and he is not outnumbered (OUTNUMBER): stay. Also while a solo Life Break's commit
+--            runs ("commit": see CommitEnd)
 --   stand    hp <= runDmg AND an enemy hero inside his attack range AND either that hero dies before he does
 --            ("takes-one"), or his measured loss kills him within LAST_SECONDS ("last-will"), or he is rooted
---            ("cornered"): no HP retreat, he fights to the death (maintainer, 2026-12-12: "make huskar's last will
---            is to fight to death instead of running")
---   leave    hp <= runDmg without that ("no-exit": he runs anyway), hp <= floor, or the laning-stage trial line
---            (EARLY_LEAVE_HP with two enemy heroes within NEAR_RADIUS): retreat at LEAVE_DESIRE
---   trade    hp > floor: stay at any percentage (the hard retreat keeps its say)
+--            ("cornered") or slowed to CORNERED_SPEED ("slowed"): no HP retreat, he fights to the death (maintainer,
+--            2026-12-12: "make huskar's last will is to fight to death instead of running")
+--   leave    hp <= runDmg without that ("no-exit": he runs anyway), hp <= floor, or in the laning stage with two
+--            enemy heroes within NEAR_RADIUS: the trial line EARLY_LEAVE_HP ("early-two"), or enemy creeps on him
+--            with no wave of ours ("lane-wave"): retreat at LEAVE_DESIRE
+--   trade    hp > floor: stay at any percentage. The hard retreat keeps its say, and with no enemy hero in his reach
+--            and no creep on him (noTarget: he is hit and hits nothing) every shared rule does
 --
 -- Game 128 (3/18/10, this file's first game): hp <= runDmg alone was the stand's test, and it is true at 69% HP when
 -- three heroes' 3 s estimate is on him (t=3101: 2020 HP against runDmg 3292), so a trade jumped straight to a stand
@@ -50,6 +53,22 @@
 -- ulti." So against one enemy hero (SOLO_TIME into the game, or with an Armlet): the gate casts (`why=solo`), the
 -- cast starts a commit (verdict kill on that target until CommitEnd), and the read trusts his measured loss over
 -- the estimate once it has one.
+--
+-- Game 129 (the same game, its other deaths):
+--   - `kill` turned the hard retreat off twice against five (t=2120, t=2124 with `inRange=false near=2`; his own
+--     Life Break gate read `ours=3 enemies=5` at 2122; dead at 2127). A kill now needs the target inside his attack
+--     range and no two-hero deficit (enemy heroes within NEAR_RADIUS, seen or just seen, against him and our
+--     heroes within ALLY_RADIUS); the same deficit ends a commit.
+--   - `trade` skipped the HP formula 108 times, 87 of them with no enemy hero in his reach (`toKill=-1.0`): t=608-611
+--     at 49-37% with `idle=13.8`..`17.4` (desire 0.96, dead at 614), t=1805 at 42% with `enemies=5 on=1 floor=142`
+--     (dead at 1808). Being hit by a hero he cannot hit is no trade: the shared rules decide then. Outnumbered, the
+--     floor counts every hero within NEAR_RADIUS, not only the ones already on him.
+--   - Both laning deaths were against two heroes. t=167: 54% with `enemies=2 near=1` was a trade (the second hero
+--     stood past 900), he walked back in at 63% (t=173) and was at 40% a second later. t=436-438: he hit five enemy
+--     creeps with no wave of ours while two heroes came, 96% to 59% in two seconds.
+--   - Slowed to the minimum speed a leave is no walk (t=2298 and t=2394: `leave ... ms=100`, dead 4.1 s and 3.5 s
+--     later; nobody was in his reach in either, so a stand had nobody to hit there). With a hero in his attack
+--     range such a read is now a stand. This takes back two game-128 reads (t=1509 at ms=150, t=173 at ms=116).
 -- Every constant below is a choice (no game data gives them) unless its comment names a source; the
 -- `[SHy-HUSKAR] fight-read` line prints the inputs so a few games can tune them.
 local HuskarRules = {}
@@ -63,7 +82,20 @@ HuskarRules.EARLY_LEAVE_HP = 0.6
 HuskarRules.EARLY_LEAVE_ENEMIES = 2
 -- Enemy heroes within this distance count for the early leave and for "kill" (game 128: the early leave asked for
 -- two heroes already hitting him and fired 3 times, at 50%, 24% and 54%; "kill" read 49 s to die with five near).
-HuskarRules.NEAR_RADIUS = 900
+-- 900 until game 129: t=167 `hpr=0.54 enemies=2 near=1` (a ranged hero past 900) was a trade, and the kill reads of
+-- t=2120-2124 counted `near=3` and `near=2` of five.
+HuskarRules.NEAR_RADIUS = 1200
+-- Our heroes within this distance of him count on his side (the Life Break gate's ENTRY_ALLY_RADIUS).
+HuskarRules.ALLY_RADIUS = 900
+-- Outnumbered: this many more enemy heroes than ours (the shared hard retreat's "two more than us", and the Life
+-- Break gate's ENTRY_OUTNUMBER + 1).
+HuskarRules.OUTNUMBER = 2
+-- After an early leave ("early-two", "lane-wave") he stays out under this HP share while two enemy heroes are still
+-- near (game 129 t=173: back in at 63%, at 40% a second later).
+HuskarRules.EARLY_RETURN_HP = 0.75
+-- At or under this move speed a walk out is no walk (100 is the game's minimum): with a hero in his attack range a
+-- no-exit read is a stand ("slowed").
+HuskarRules.CORNERED_SPEED = 150
 -- A stand needs an enemy hero within his attack range plus this (no walking up to one).
 HuskarRules.STAND_SLACK = 50
 -- "last-will": his measured HP loss (own costs taken out) kills him within this many seconds.
@@ -250,6 +282,10 @@ end
 --   measuredLoss  LossRate (nil: unknown)
 --   towerDps, towerSecs   a tower that shoots him: its damage per second on him, the seconds to leave its range
 --   creepDps, creeps      the enemy lane creeps whose attack target he is: their damage per second on him, their count
+--   allyCreeps    our lane creeps near him (counted only while enemy creeps are on him; nil: unknown)
+--   ours, foes    he and our heroes within ALLY_RADIUS; the enemy heroes within NEAR_RADIUS, seen or seen a moment
+--                 ago. foes >= ours + OUTNUMBER is outnumbered: no kill verdict, no commit, and the floor counts
+--                 nearDps in full
 --   heroHit       a hero damaged him in the last 2 s (also one he cannot see)
 --   nearHeroes, nearDps   the enemy heroes within NEAR_RADIUS, on him or not: their count and damage per second
 --   targetInRange the hero toKill is about stands within his attack range + STAND_SLACK
@@ -261,8 +297,9 @@ end
 --   safetySecs    see RunSeconds
 --   toKill        seconds for him and the allies hitting it to kill the hero he kills fastest in reach (nil: none)
 -- Returns { verdict, why, health, hpRatio, floor, runDmg, runSecs, dps, net, measured, toDie, toDieAll, toKill, onUs,
--- creeps, nearHeroes, solo }. The wider hero count is in toDieAll (kill, stand) and the early leave only: the floor and
--- runDmg stay on what is on him, or he would leave every fight at full HP.
+-- creeps, nearHeroes, solo, foes, outnumbered, noTarget, laning }. The wider hero count is in toDieAll (kill, stand)
+-- and the early leaves; the floor and runDmg stay on what is on him, or he would leave every fight at full HP, except
+-- the floor when he is outnumbered.
 function HuskarRules.FightRead(s)
 	local health = s.health or 0
 	local maxHealth = math.max(1, s.maxHealth or 1)
@@ -306,7 +343,16 @@ function HuskarRules.FightRead(s)
 	local runDmg = math.max(runEstimate - regen * runSecs, measured * runSecs, 0)
 	local burst = math.max(gross, measured)
 	local nearHeroes = math.max(onUs, s.nearHeroes or 0)
-	local netAll = math.max(net, math.max(0, s.nearDps or 0) + towerDps + creepDps - regen)
+	local allDps = math.max(0, s.nearDps or 0) + towerDps + creepDps
+	local netAll = math.max(net, allDps - regen)
+	-- Enemy heroes around him, seen or just seen (foes), against him and our heroes near (ours).
+	local foes = math.max(0, s.foes or 0)
+	local around = math.max(nearHeroes, foes)
+	local outnumbered = foes >= math.max(1, s.ours or 1) + HuskarRules.OUTNUMBER
+	if outnumbered then
+		-- He is the one they turn on: the floor counts every hero near, not only the ones on him (game 129 t=1805).
+		burst = math.max(burst, allDps)
+	end
 	if soloMeasured then
 		-- One hero and a measurement: what he really loses (regen is inside it) decides.
 		net, runDmg, burst, netAll = measured, measured * runSecs, measured, measured
@@ -335,14 +381,24 @@ function HuskarRules.FightRead(s)
 		creeps = s.creeps or 0,
 		nearHeroes = nearHeroes,
 		solo = soloMeasured,
+		foes = foes,
+		outnumbered = outnumbered,
+		noTarget = false,
+		laning = s.laning == true,
 	}
-	if s.commit and not s.broken then
+	local slowed = (s.moveSpeed or 300) <= HuskarRules.CORNERED_SPEED
+	if s.commit and not s.broken and not outnumbered then
 		read.verdict, read.why = "kill", "commit"
 	elseif onUs == 0 and towerDps <= 0 and creepDps <= 0 and measured <= 0 and not s.heroHit then
 		read.verdict, read.why = "clear", "nobody"
 	elseif s.broken then
 		read.verdict, read.why = "generic", "break"
-	elseif s.toKill ~= nil and s.toKill <= HuskarRules.TAKE_MARGIN * toDieAll then
+	elseif
+		s.toKill ~= nil
+		and s.targetInRange
+		and not outnumbered
+		and s.toKill <= HuskarRules.TAKE_MARGIN * toDieAll
+	then
 		read.verdict, read.why = "kill", "wins"
 	elseif health <= runDmg then
 		-- By the estimate he does not walk out alive. The estimate alone is no reason to stop walking (game 128): he
@@ -353,19 +409,22 @@ function HuskarRules.FightRead(s)
 			read.verdict, read.why = "stand", "last-will"
 		elseif s.targetInRange and s.rooted then
 			read.verdict, read.why = "stand", "cornered"
+		elseif s.targetInRange and slowed then
+			read.verdict, read.why = "stand", "slowed"
 		else
 			read.verdict, read.why = "leave", "no-exit"
 		end
-	elseif
-		s.laning
-		and nearHeroes >= HuskarRules.EARLY_LEAVE_ENEMIES
-		and read.hpRatio <= HuskarRules.EARLY_LEAVE_HP
-	then
+	elseif s.laning and around >= HuskarRules.EARLY_LEAVE_ENEMIES and (s.creeps or 0) > 0 and s.allyCreeps == 0 then
+		-- Two heroes and their wave on him, no wave of ours: there is nothing to trade with (game 129 t=436-438).
+		read.verdict, read.why = "leave", "lane-wave"
+	elseif s.laning and around >= HuskarRules.EARLY_LEAVE_ENEMIES and read.hpRatio <= HuskarRules.EARLY_LEAVE_HP then
 		read.verdict, read.why = "leave", "early-two"
 	elseif health <= floor then
 		read.verdict, read.why = "leave", "floor"
 	else
 		read.verdict, read.why = "trade", "above-floor"
+		-- A hero hits him and he has nobody in his reach, nor a creep on him to hit: no trade (game 129 t=608-611).
+		read.noTarget = s.toKill == nil and (s.creeps or 0) == 0
 	end
 	return read
 end
@@ -411,6 +470,9 @@ function HuskarRules.Settle(state, now, read, enemiesNear)
 			state.leave.floor = read.floor
 		end
 		state.leave.at = now
+		if why == "early-two" or why == "lane-wave" then
+			state.leave.early = true
+		end
 		return verdict, why
 	end
 	local leave = state.leave
@@ -418,8 +480,11 @@ function HuskarRules.Settle(state, now, read, enemiesNear)
 		local keep = (enemiesNear or 0) > 0
 			and (
 				now - leave.at < HuskarRules.LEAVE_HOLD
-				or now - leave.start < HuskarRules.LEAVE_MAX
-					and (read.health or 0) <= HuskarRules.REENGAGE * leave.floor
+				or now - leave.start < HuskarRules.LEAVE_MAX and (read.health or 0) <= HuskarRules.REENGAGE * leave.floor
+				or leave.early
+					and read.laning
+					and math.max(read.nearHeroes or 0, read.foes or 0) >= HuskarRules.EARLY_LEAVE_ENEMIES
+					and (read.hpRatio or 1) < HuskarRules.EARLY_RETURN_HP
 			)
 		if keep then
 			return "leave", "held"
@@ -447,12 +512,17 @@ end
 -- The retreat desire after the read (the wrap around the retreat mode's GetDesire).
 --   tag       the retreat rule that gave `desire` (RetreatTag; 0 or 142: none, so a positive desire is a hold or a
 --             lift added outside it)
+--   noTarget  the read's flag: a trade with no enemy hero in his reach and no creep on him
 -- A leave is LEAVE_DESIRE. In a stand or a kill every HP rule gives no retreat. In a trade the hard retreat
 -- (outnumbered while attacking) keeps its say: game 128 skipped it 13 times and he was dead within 5 s in 7 of them.
+-- In a trade with nothing to hit every rule keeps its say (game 129: 87 of the 108 skipped HP-formula retreats).
 -- Returns the desire, and the name of the HP rule that was skipped (nil: none).
-function HuskarRules.RetreatDesire(verdict, tag, desire)
+function HuskarRules.RetreatDesire(verdict, tag, desire, noTarget)
 	if verdict == "leave" then
 		return math.max(desire, HuskarRules.LEAVE_DESIRE), nil
+	end
+	if verdict == "trade" and noTarget then
+		return desire, nil
 	end
 	if (verdict ~= "stand" and verdict ~= "trade" and verdict ~= "kill") or desire <= 0 then
 		return desire, nil
@@ -581,6 +651,11 @@ function HuskarRules.EntryGate(s)
 	end
 	floor = math.max(floor, s.laning and HuskarRules.LANE_FLOOR_HP or 0)
 	local solo = HuskarRules.SoloEntry(s, hpAfter)
+	if s.verdict == "stand" then
+		-- A stand is a fight to the death and the cost is a share of his current HP, so it cannot kill him: the jump
+		-- is part of the fight, outnumbered or not (game 129: until then only a jump that killed went).
+		return true, "stand", floor, hpAfter, entryDps, solo
+	end
 	if enemies > ours + HuskarRules.ENTRY_OUTNUMBER then
 		return false, "outnumbered", floor, hpAfter, entryDps, solo
 	end
@@ -589,9 +664,6 @@ function HuskarRules.EntryGate(s)
 	end
 	if solo == "yes" then
 		return true, "solo", floor, hpAfter, entryDps, solo
-	end
-	if s.verdict == "stand" then
-		return false, "stand-no-kill", floor, hpAfter, entryDps, solo
 	end
 	if s.verdict == "leave" then
 		return false, "leaving", floor, hpAfter, entryDps, solo
