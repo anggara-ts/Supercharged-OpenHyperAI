@@ -495,6 +495,9 @@ T.test("bex: the combo, Grasp first: Grasp on the ally, Cosmic Horrors at once, 
 	grasp.GetCooldownTimeRemaining = function()
 		return 20
 	end
+	grasp.IsFullyCastable = function()
+		return false
+	end
 	held["modifier_bex_eldritch_grasp_latch"] = true
 	Stub.time = 0.1
 	X.SkillsComplement()
@@ -503,6 +506,9 @@ T.test("bex: the combo, Grasp first: Grasp on the ally, Cosmic Horrors at once, 
 
 	horrors.GetCooldownTimeRemaining = function()
 		return 16
+	end
+	horrors.IsFullyCastable = function()
+		return false
 	end
 	Stub.time = 0.2
 	X.SkillsComplement()
@@ -519,6 +525,9 @@ T.test("bex: the combo, Grasp first: Grasp on the ally, Cosmic Horrors at once, 
 	end
 	bot.GetCurrentActiveAbility = function()
 		return shriek
+	end
+	shriek.IsFullyCastable = function()
+		return false
 	end
 	Stub.time = 2.0
 	X.SkillsComplement()
