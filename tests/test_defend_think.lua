@@ -455,5 +455,20 @@ T.test(
 		T.ok(order[3] ~= protectedCreep, "no hit on the immune creep")
 		T.eq(order[1], "move", "holds where it stands")
 		T.ok(seen("banner-skip-creep n=1"), "banner-skip-creep logged")
+		-- A banner alive whose location the engine no longer gives (game 129 t=2823, banner_guard.lua:95 broke
+		-- DEFEND_TOWER_TOP_Think): skipped without an error, and its creep is free again.
+		banner.GetLocation = function()
+			return nil
+		end
+		g.bot.GetAttackRange = function()
+			return 600
+		end
+		order = think(g)
+		T.ok(order[3] ~= banner, "no hit on a banner without a location")
+		T.eq(order[3], protectedCreep, "the creep is hit again")
+		local BannerGuard = require(GetScriptDirectory() .. "/lib/systems/banner_guard")
+		local banners, locs = BannerGuard.EnemyBanners(g.bot)
+		T.eq(#banners, 0, "the banner is skipped")
+		T.eq(#locs, 0, "no spot for it either")
 	end
 )

@@ -10,11 +10,24 @@ local BannerGuard = {}
 
 -- Read again at most every half second per team (a dead banner is dropped on every use).
 local LIST_SECONDS = 0.5
-local cache = { at = -999, team = nil, list = {}, radius = {} }
+local cache = { at = -999, team = nil, entries = {} }
 local probed = {}
 
 local function IsAlive(unit)
 	return unit ~= nil and not unit:IsNull() and unit:IsAlive()
+end
+
+-- A unit's location, or nil when its handle is gone or the engine gives none (game 129 t=2823: a banner alive per
+-- IsAlive returned no location, and DEFEND_TOWER_TOP_Think broke on it for Huskar and Bex).
+local function Location(unit)
+	if not IsAlive(unit) then
+		return nil
+	end
+	local ok, loc = pcall(unit.GetLocation, unit)
+	if ok and loc ~= nil and loc.x ~= nil and loc.y ~= nil then
+		return loc
+	end
+	return nil
 end
 
 -- The modifier names of one unit, "a,b,c" (GetModifierName counts from 0).
@@ -37,7 +50,10 @@ local function ReadRadius(banner)
 end
 
 function BannerGuard.Probe(bot, banner, radius, radiusFrom)
-	local loc = banner:GetLocation()
+	local loc = Location(banner)
+	if loc == nil then
+		return
+	end
 	local key = string.format("%d,%d,%d", math.floor(loc.x / 50), math.floor(loc.y / 50), math.floor(DotaTime() / 120))
 	if probed[key] then
 		return
@@ -73,26 +89,24 @@ function BannerGuard.EnemyBanners(bot)
 	local now = DotaTime()
 	local team = bot:GetTeam()
 	if cache.team ~= team or now - cache.at >= LIST_SECONDS or now < cache.at then
-		local list = {}
+		-- One entry per banner with a location: the unit and its radius stay together.
+		local entries = {}
 		for _, unit in pairs(GetUnitList(UNIT_LIST_ENEMIES) or {}) do
-			if IsAlive(unit) and string.find(unit:GetUnitName() or "", "roshans_banner", 1, true) then
-				list[#list + 1] = unit
+			if Location(unit) ~= nil and string.find(unit:GetUnitName() or "", "roshans_banner", 1, true) then
+				local r, from = ReadRadius(unit)
+				entries[#entries + 1] = { unit = unit, r = r }
+				BannerGuard.Probe(bot, unit, r, from)
 			end
 		end
-		local radius = {}
-		for i, banner in ipairs(list) do
-			local r, from = ReadRadius(banner)
-			radius[i] = r
-			BannerGuard.Probe(bot, banner, r, from)
-		end
-		cache = { at = now, team = team, list = list, radius = radius }
+		cache = { at = now, team = team, entries = entries }
 	end
+	-- alive[i] and locs[i] are the same banner; a banner that died or lost its location since the read is left out.
 	local alive, locs = {}, {}
-	for i, banner in ipairs(cache.list) do
-		if IsAlive(banner) then
-			local loc = banner:GetLocation()
-			alive[#alive + 1] = banner
-			locs[#locs + 1] = { x = loc.x, y = loc.y, r = cache.radius[i] }
+	for _, entry in ipairs(cache.entries) do
+		local loc = Location(entry.unit)
+		if loc ~= nil then
+			alive[#alive + 1] = entry.unit
+			locs[#locs + 1] = { x = loc.x, y = loc.y, r = entry.r }
 		end
 	end
 	return alive, locs
@@ -100,18 +114,18 @@ end
 
 -- A creep a banner makes damage immune (any non-hero unit in its radius).
 function BannerGuard.Protected(unit, locs)
-	if unit == nil or #(locs or {}) == 0 or unit:IsHero() then
+	if unit == nil or #(locs or {}) == 0 or unit:IsNull() or unit:IsHero() then
 		return false
 	end
-	return WaveClearRules.InBanner(unit:GetLocation(), locs)
+	return WaveClearRules.InBanner(Location(unit), locs)
 end
 
 -- The nearest banner the bot should hit first (WaveClearRules.BannerHit), and its distance; nil when none.
 function BannerGuard.BannerToHit(bot, banners)
 	local best, bestDist = nil, math.huge
 	for _, banner in ipairs(banners or {}) do
-		if Fu.IsValid(banner) then
-			local loc = banner:GetLocation()
+		local loc = Fu.IsValid(banner) and Location(banner) or nil
+		if loc ~= nil then
 			local dist = GetUnitToUnitDistance(bot, banner)
 			local ok = WaveClearRules.BannerHit({
 				dist = dist,
