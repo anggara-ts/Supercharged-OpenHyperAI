@@ -1,5 +1,6 @@
 -- Shared helper: item ability.
 local RefresherRules = require(GetScriptDirectory() .. "/lib/systems/refresher_rules")
+local ManaRules = require(GetScriptDirectory() .. "/lib/systems/mana_rules")
 local function installItemAbility(Fu)
 	local isDebugLogEnabled = 1 == 10
 	local spamManaThreshold = 0.39
@@ -259,6 +260,40 @@ local function installItemAbility(Fu)
 			return bot:GetItemInSlot(slot)
 		end
 	end
+	-- #400: the defend-wave read for ManaRules.DefendWaveSpam, once per frame per bot (Fu.IsAllowedToSpam runs in many
+	-- Consider functions per think). The dearest spell's cost is re-read every 10 s (abilities change on a level up).
+	local DEFEND_WAVE_CREEP_RADIUS = 1200
+	local DEFEND_WAVE_BUILDING_RADIUS = 1600
+	local function defendWaveRead(bot)
+		local now = GameTime()
+		local read = bot._defendWaveRead
+		if read ~= nil and read.t == now then
+			return read
+		end
+		read = { t = now, defending = Fu.IsDefending(bot), creeps = 0, atBuilding = false, reserve = 0 }
+		bot._defendWaveRead = read
+		if not read.defending then
+			return read
+		end
+		read.creeps = #(bot:GetNearbyLaneCreeps(DEFEND_WAVE_CREEP_RADIUS, true) or {})
+		if read.creeps < ManaRules.DEFEND_WAVE_CREEPS then
+			return read
+		end
+		local ancient = GetAncient(bot:GetTeam())
+		read.atBuilding = #(bot:GetNearbyTowers(DEFEND_WAVE_BUILDING_RADIUS, false) or {}) > 0
+			or #(bot:GetNearbyBarracks(DEFEND_WAVE_BUILDING_RADIUS, false) or {}) > 0
+			or ancient ~= nil and GetUnitToUnitDistance(bot, ancient) <= DEFEND_WAVE_BUILDING_RADIUS
+		if bot._fightReserveAt == nil or DotaTime() - bot._fightReserveAt > 10 then
+			bot._fightReserveAt = DotaTime()
+			bot._fightReserve = ManaRules.FightReserve(ManaRules.TrainedCosts(bot))
+		end
+		read.reserve = bot._fightReserve or 0
+		return read
+	end
+	-- The shared mana gate of the heroes' AoE push / defend / farm branches: 39% of the pool left after the cast. While
+	-- defending a wave at our building (#400) it also passes when the mana left still pays for the dearest spell.
+	-- [SHy-DEFEND] wave-spam-ok cost= mana= reserve= left= creeps=: the defend rule said yes where the 39% rule said no
+	-- (a mana check, not a cast), at most every 5 s per bot.
 	function Fu.IsAllowedToSpam(bot, manaCost)
 		if bot:HasModifier("modifier_silencer_curse_of_the_silent") then
 			return false
@@ -266,7 +301,38 @@ local function installItemAbility(Fu)
 		if bot:HasModifier("modifier_rune_regen") then
 			return true
 		end
-		return (bot:GetMana() - manaCost) / bot:GetMaxMana() >= spamManaThreshold
+		if (bot:GetMana() - manaCost) / bot:GetMaxMana() >= spamManaThreshold then
+			return true
+		end
+		local read = defendWaveRead(bot)
+		local state = {
+			defending = read.defending,
+			atBuilding = read.atBuilding,
+			creeps = read.creeps,
+			mana = bot:GetMana(),
+			cost = manaCost,
+			reserve = read.reserve,
+		}
+		if not ManaRules.DefendWaveSpam(state) then
+			return false
+		end
+		if DotaTime() >= (bot._waveSpamLogAt or -999) then
+			bot._waveSpamLogAt = DotaTime() + 5
+			pcall(
+				print,
+				string.format(
+					"[SHy-DEFEND] t=%.0f %s wave-spam-ok cost=%d mana=%d reserve=%d left=%d creeps=%d",
+					DotaTime(),
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					math.floor(manaCost),
+					math.floor(state.mana),
+					math.floor(state.reserve),
+					math.floor(state.mana - manaCost - state.reserve),
+					state.creeps
+				)
+			)
+		end
+		return true
 	end
 	function Fu.SetQueueToInvisible(bot)
 		if bot:IsAlive() and not bot:IsInvisible() and not bot:HasModifier("modifier_item_dustofappearance") then

@@ -282,6 +282,31 @@ function Rules.NewHitSkipWhy(rule, gap, allyGaps)
 	return nil
 end
 
+-- Push modes (#400, maintainer 2026-12-07: "make bots wait for last hit only for early game when laning. when pushing
+-- or defending, always hit enemy creeps or use skills to clear wave"). The overlay used to hold a pushing bot for a
+-- last hit or a deny (game vs mudbot, build 499d4dd: t=614 Death Prophet held 1.1 s in push_tower_mid on a deny of our
+-- own melee creep, t=618 a 1.3 s hold on a lane creep 297 away that missed). In a push mode it now starts only a hit
+-- that lands now: an enemy unit already in attack range (gap <= 0) that our next hit kills. Anything else stays with
+-- the push Think, which keeps hitting the wave (lowest-HP creep in range first, push.lua). Returns "push" and the
+-- detail ("deny", "walk", "wait"), or nil. modeName as RoamStats.ModeName; killsNow is asked only when it matters
+-- (a function, so the caller's damage read runs only for an in-range enemy unit).
+Rules.PUSH_MODES = { push_tower_top = true, push_tower_mid = true, push_tower_bot = true }
+function Rules.PushHitSkipWhy(modeName, deny, gap, killsNow)
+	if not Rules.PUSH_MODES[modeName] then
+		return nil
+	end
+	if deny then
+		return "push", "deny"
+	end
+	if gap > 0 then
+		return "push", "walk"
+	end
+	if not killsNow() then
+		return "push", "wait"
+	end
+	return nil
+end
+
 -- Creep aggro (#165, game 078 14:30-14:51): Winter Wyvern farmed beside Radiant lane creeps; the overlay held her on
 -- snipes (`overlay-try ... release=cap`, twice) while 2 creeps hit her, and the kite step was skipped
 -- (`kite-skip why=overlay-owns`); she fell to 38% HP. While enemy lane creeps hit the bot, the overlay holds no hit and
