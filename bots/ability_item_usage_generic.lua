@@ -12968,14 +12968,14 @@ function ItemUsageThink()
 	pcall(TrackCyclone)
 	-- Ability charges for every bot (the API has no ability-charge read); before any gate below.
 	pcall(ChargeTracker.Tick, bot)
-	-- [SHy-HUMAN] objective (#111, log only): what a human ally's outpost capture / watcher use looks like to the bot
-	-- API. Above the watcher / outpost observers below: they return early while a bot channels.
-	pcall(require(GetScriptDirectory() .. "/lib/systems/human_objective_probe").Tick, bot)
 	local tWatch = PartStart()
 	pcall(Usage.TrackTeleportJump)
 	pcall(Usage.WatchStillUnderHit)
 	pcall(Usage.WatchArrivals)
 	pcall(Usage.DumpBotApi)
+	-- [SHy-HUMAN] objective (#111, log only): what a human ally's outpost capture / watcher use looks like to the bot
+	-- API. Above the watcher / outpost observers below: they return early while a bot channels.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/human_objective_probe").Tick, bot)
 	pcall(Usage.DumpHeroAbilities)
 	pcall(Usage.ProbeHiddenItems)
 	-- [SHy-CURSE]: right-clicks on enemies under Winter's Curse (log only).
