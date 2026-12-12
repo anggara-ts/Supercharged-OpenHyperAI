@@ -287,3 +287,13 @@ T.test("bex: Rubick's steal values and his Bex handler", function()
 	T.eq(Handler.ConsiderStolenSpell(shriek), true, "a stolen Shriek is held, not cast")
 	T.eq(Handler.ConsiderStolenSpell(bot:GetAbilityByName("lion_impale")), nil, "not Bex's spell")
 end)
+
+-- 5. Drafting -------------------------------------------------------------------------------------------------------
+
+T.test("bex: in the drafting pool as a support, below the always-candidate weight", function()
+	Stub.reset({ hero = "npc_dota_hero_lion", slot = 5 })
+	local weights = data("hero_pos_weights").GetHeroPositions()[BEX]
+	T.ok(weights ~= nil, "Bex has position weights (the pool and forced test picks need them)")
+	T.eq(table.concat(weights, ","), "5,5,5,45,45", "hand weights: pos 4 and 5")
+	T.ok(string.find(T.read("bots/hero_selection.lua"), '"npc_dota_hero_bex",', 1, true), "on the weak-hero list")
+end)

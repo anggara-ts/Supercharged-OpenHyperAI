@@ -55,6 +55,8 @@ local weakHeroes = {
 	"npc_dota_hero_dark_willow",
 	"npc_dota_hero_hoodwink",
 	"npc_dota_hero_wisp",
+	-- #406: new in client 7029; the hero file is not proven in a game yet.
+	"npc_dota_hero_bex",
 }
 if CustomLoader and not CustomLoader.Enable then
 	CustomLoader = nil
