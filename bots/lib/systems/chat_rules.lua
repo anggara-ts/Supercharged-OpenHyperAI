@@ -55,9 +55,15 @@ end
 -- position lines, then how to switch language, the version, the update date, a 5 second pause, and the two
 -- Workshop lines.
 ChatRules.WELCOME_START = -60
--- Seconds after the team's first "I play position N" line before the first welcome line.
+-- Seconds after the team's first "I play position N" line before the language pair (lines 1-2). Maintainer
+-- 2026-12-07 (game 121, position lines at -1:30): "move [1] and [2] to -1:25".
+ChatRules.WELCOME_LANG_AFTER_POS = 5
+-- Seconds after the team's first "I play position N" line before the version line (line 3) and the rest.
 ChatRules.WELCOME_AFTER_POS = 30
--- Seconds to wait after the previous welcome line before saying this one. Line 1 waits WELCOME_AFTER_POS instead.
+-- The welcome line that carries the version: it waits WELCOME_AFTER_POS (game 121: -1:00).
+ChatRules.WELCOME_VERSION_LINE = 3
+-- Seconds to wait after the previous welcome line before saying this one. Lines 1 and 3 also wait for their
+-- clock after the position lines (ChatRules.WelcomeLineAt).
 -- A pair waits 0.5s: the language hint and the !sp line, the version and the date, the changelog and the
 -- Workshop page (maintainer 2026-11-28). The !sp line and the version stay 2s apart. The 5 is the pause
 -- before the Workshop pair.
@@ -75,12 +81,33 @@ end
 -- only before the horn) when the first position line came late.
 ChatRules.WELCOME_LATEST_START = -10
 
--- When the version line may start. posSaidAt is the team's first position line (DotaTime), or nil.
-function ChatRules.WelcomeStart(posSaidAt)
-	if type(posSaidAt) == "number" then
-		return math.min(posSaidAt + ChatRules.WELCOME_AFTER_POS, ChatRules.WELCOME_LATEST_START)
+-- The earliest DotaTime for welcome line `lineIndex`, or nil when it only waits its gap after the line before.
+-- posSaidAt is the team's first position line (DotaTime), or nil. Line 1 (the language hint) comes
+-- WELCOME_LANG_AFTER_POS after the position lines, line 3 (the version) WELCOME_AFTER_POS after them; both are
+-- capped at WELCOME_LATEST_START so a late position line still leaves the welcome in the pre-game. With no position
+-- line (1v1 mid) the whole welcome starts at WELCOME_START and follows its gaps.
+function ChatRules.WelcomeLineAt(lineIndex, posSaidAt)
+	local after = nil
+	if lineIndex == 1 then
+		after = ChatRules.WELCOME_LANG_AFTER_POS
+	elseif lineIndex == ChatRules.WELCOME_VERSION_LINE then
+		after = ChatRules.WELCOME_AFTER_POS
 	end
-	return ChatRules.WELCOME_START
+	if after == nil then
+		return nil
+	end
+	if type(posSaidAt) == "number" then
+		return math.min(posSaidAt + after, ChatRules.WELCOME_LATEST_START)
+	end
+	if lineIndex == 1 then
+		return ChatRules.WELCOME_START
+	end
+	return nil
+end
+
+-- When the welcome may start (its line 1).
+function ChatRules.WelcomeStart(posSaidAt)
+	return ChatRules.WelcomeLineAt(1, posSaidAt)
 end
 -- Whether the first position line waits for the welcome's version line (maintainer 2026-11-23: version first). Off
 -- since the welcome moved after them (2026-11-24): the position lines go out at once, the welcome comes later on its own.
