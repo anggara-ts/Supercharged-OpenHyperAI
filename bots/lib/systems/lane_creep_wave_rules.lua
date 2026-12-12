@@ -48,12 +48,58 @@ function LaneCreepWaveRules.DieSecs(hp, attacks, armor)
 	return (hp or 0) / dps
 end
 
+-- A support alone in the lane plays it like a core (#386, maintainer live game 121, 7:00-8:00: "dazzle is chased by
+-- enemy creep wave and followed him into the jungle. he's still hesitate to last hit or hit creeps even when there are
+-- no ally core nearby"). Dazzle (pos 5, HP 0.67-0.93) printed creep-aggro-step attackers=1..3 to=away|tower and
+-- creep-aggro-end again and again from t=422 to t=459, never hit a creep back, and got 0 last hits that minute
+-- ([SHy-LH] minute got=0): the fight / leave choice below was for cores only. A support (pos 4-5) with no allied core
+-- within SUPPORT_CORE_RADIUS, no enemy hero within SUPPORT_HERO_RADIUS now or in the last SUPPORT_HERO_MEMORY seconds,
+-- and HP at least SUPPORT_HP_START now gets the core's choice (fight the creeps on it when it kills them clearly
+-- faster, else leave). It starts only with no core within SUPPORT_CORE_RADIUS + SUPPORT_CORE_START_PAD and keeps going
+-- down to SUPPORT_HP_KEEP, so a core walking at the edge or HP regen at the line does not flip it every second. A core
+-- back within SUPPORT_CORE_RADIUS ends it at once and the yields to the core come back (the last-hit backup and
+-- yields look for a core within 1000: mode_laning_generic.lua LaneCoreNear).
+LaneCreepWaveRules.SUPPORT_CORE_RADIUS = 1200
+LaneCreepWaveRules.SUPPORT_CORE_START_PAD = 200
+LaneCreepWaveRules.SUPPORT_HERO_RADIUS = 1000
+LaneCreepWaveRules.SUPPORT_HERO_MEMORY = 3
+LaneCreepWaveRules.SUPPORT_HP_START = 0.5
+LaneCreepWaveRules.SUPPORT_HP_KEEP = 0.45
+
+-- s: { pos, hp (ratio), coreDist (nearest allied core, nil: none seen), heroDist (nearest visible enemy hero, nil:
+-- none), heroSeenAgo (seconds since an enemy hero was last within SUPPORT_HERO_RADIUS, nil: not seen), on (it was on
+-- at the last look) }. Returns on, why ("no-core" when on; else "core-role" | "core" | "hero" | "hp").
+function LaneCreepWaveRules.SupportFarm(s)
+	if (s.pos or 1) <= 3 then
+		return false, "core-role"
+	end
+	local coreRadius = LaneCreepWaveRules.SUPPORT_CORE_RADIUS
+	if not s.on then
+		coreRadius = coreRadius + LaneCreepWaveRules.SUPPORT_CORE_START_PAD
+	end
+	if s.coreDist ~= nil and s.coreDist <= coreRadius then
+		return false, "core"
+	end
+	if s.heroDist ~= nil and s.heroDist <= LaneCreepWaveRules.SUPPORT_HERO_RADIUS then
+		return false, "hero"
+	end
+	if s.heroSeenAgo ~= nil and s.heroSeenAgo < LaneCreepWaveRules.SUPPORT_HERO_MEMORY then
+		return false, "hero"
+	end
+	local hpNeed = s.on and LaneCreepWaveRules.SUPPORT_HP_KEEP or LaneCreepWaveRules.SUPPORT_HP_START
+	if (s.hp or 0) < hpNeed then
+		return false, "hp"
+	end
+	return true, "no-core"
+end
+
 -- s: { pos, hp (ratio), attackers (enemy lane creeps on it), heroNear (an enemy hero set to punish), inReach (a creep
--- on it within its attack reach), killSecs, dieSecs }. prev: the held choice { act, at } or nil. Returns act
--- ("fight" | "leave" | nil: not a laner's fight, or no creep on it), why, held (true when the hold kept the old
--- choice against the numbers). Supports (pos 4-5) always have the normal step (act nil).
+-- on it within its attack reach), killSecs, dieSecs, supportFarm (a support alone in the lane: SupportFarm) }. prev:
+-- the held choice { act, at } or nil. Returns act ("fight" | "leave" | nil: not a laner's fight, or no creep on it),
+-- why, held (true when the hold kept the old choice against the numbers). Supports (pos 4-5) keep the normal step
+-- (act nil) unless supportFarm.
 function LaneCreepWaveRules.Decide(s, prev, now)
-	if (s.pos or 5) > 3 or (s.attackers or 0) < 1 then
+	if ((s.pos or 5) > 3 and not s.supportFarm) or (s.attackers or 0) < 1 then
 		return nil, "none", false
 	end
 	local act, why

@@ -372,6 +372,45 @@ T.test("creep-aggro step: nothing to step from", function()
 	T.eq(spot.to, "away", "away from the creeps")
 end)
 
+T.test("creep-aggro step: a support steps back along its lane, never off it (#386 live game 121, Dazzle)", function()
+	local R = rules()
+	-- Home (a lane point behind him) to the north; the creeps came up the lane from the south-east, so straight away
+	-- from them (north-west) and the tower+-90 turns lead off the lane (t=422: to=away, then he stood off the lane).
+	local creeps = {
+		{ x = 300, y = -300, acquire = 500 },
+		{ x = 350, y = -250, acquire = 500 },
+		{ x = 500, y = -500, acquire = 600 },
+	}
+	local spot = R.AggroStepSpot({ x = 0, y = 0 }, { x = 0, y = 1000 }, creeps, {}, true)
+	T.eq(spot.lane, "lane", "lane-bound")
+	T.ok(spot.to == "tower" or spot.to == "tower+45" or spot.to == "tower-45", "along the lane: " .. tostring(spot.to))
+	T.ok(not spot.closing, "not into the creeps")
+	-- Without laneOnly the old set is unchanged (no lane field).
+	T.eq(R.AggroStepSpot({ x = 0, y = 0 }, { x = 0, y = 1000 }, creeps, {}).lane, nil)
+end)
+
+T.test("creep-aggro step: creeps between the support and its lane home: the full set, lane=closing", function()
+	local R = rules()
+	-- Chased off the lane: the creeps stand between him and the lane point to the west.
+	local spot = R.AggroStepSpot(
+		{ x = 0, y = 0 },
+		{ x = -3000, y = 0 },
+		{ { x = -200, y = 0, acquire = 500 }, { x = -200, y = 0, acquire = 500 } },
+		{},
+		true
+	)
+	T.eq(spot.lane, "closing", "every lane direction walks into them")
+	T.eq(spot.to, "away", "as without laneOnly")
+end)
+
+T.test("creep-aggro step: a support alone in the lane gets the core gate (#386 live game 121)", function()
+	local R = rules()
+	T.eq((R.AggroStepCoreGate({ pos = 5, hp = 0.93, loss = 0.02, attackers = 1 })), true, "plain support: steps")
+	local pass, why = R.AggroStepCoreGate({ pos = 5, hp = 0.93, loss = 0.02, attackers = 1, supportFarm = true })
+	T.eq(pass, false, "alone: steps like a core")
+	T.eq(why, "hp")
+end)
+
 T.test("lane: a core steps out of creep aggro less (game 101, Templar Assassin 18 steps, #223 item 14)", function()
 	local R = rules()
 	-- t=269 hp 0.95, no fast loss: no step.

@@ -3,13 +3,14 @@
 -- their acquisition range (LaneTowerRules.AggroStepSpot) for LaneTowerRules.AGGRO_STEP_TIME seconds, then the wait
 -- spot brings it back. Not while the bot took the aggro on purpose (harass-and-reset, melee aggro pull): those step
 -- back on their own. The API side only; the rules are in lane_tower_rules.lua (tests/test_lane_tower_rules.lua).
--- [SHy-LANE] creep-aggro-step attackers= hp= to= step= src= cleared= safe= closing= gap= ... idle= gate=  once per step
+-- [SHy-LANE] creep-aggro-step attackers= hp= to= step= src= cleared= safe= closing= gap= ... idle= gate= lane=  once per step
 --   start (idle= s since the bot's last attack, gate=idle: a core let through by the idle rule, game 103)
 -- [SHy-LANE] creep-aggro-end attackers= hp= lost= to= ext= secs=                    once per step end (did it drop?)
 --   ext= times the step went on because a creep still hit the bot (#386, AggroStepExtend), secs= the whole step
--- [SHy-LANE] creep-hit-back act=start target= creepHp= hits= attackers= hp= pos=      once per hit-back (#386)
+-- [SHy-LANE] creep-hit-back act=start target= creepHp= hits= attackers= hp= pos= role=core|support why= coreDist=  once per hit-back (#386)
 -- [SHy-LANE] creep-hit-back act=end why=slower|hero|hp|reach|hold|deliberate secs= attackers= hp= lost=
--- [SHy-LANE] creep-wave act=fight|leave why= creeps= killSecs= dieSecs= hp=          on each change of the choice (#386)
+-- [SHy-LANE] creep-wave act=fight|leave why= creeps= killSecs= dieSecs= hp= role=core|support   on each change of the choice (#386)
+-- [SHy-LANE] support-farm act=start|end why= coreDist= ...   a support alone in the lane plays it like a core (#386, on change)
 -- [SHy-LANE] creep-wave-end act= secs= lost= killed=    killed= the creeps on the bot at the start minus those now
 --   One owner for a hit laner: lane_creep_wave_rules.lua decides fight or leave and holds it 2s; a leave is never
 --   skipped by the core gate (no idle gap while creeps hit it). bot._creepWave = { act, at, ... } is that state.
@@ -45,6 +46,17 @@ local HITBACK_STALE = 1
 -- Think did not run for WAVE_STALE seconds (the bot was in another mode).
 local WAVE_END_GAP = 1.5
 local WAVE_STALE = 3
+-- A support alone in the lane (#386, live game 121, LaneCreepWaveRules.SupportFarm): looked at again at most every
+-- SUPPORT_LOOK seconds (two hero scans per support; a core walking back in is seen within this).
+local SUPPORT_LOOK = 0.25
+-- Its creep-aggro step goes back along its lane (LaneTowerRules.AggroStepSpot laneOnly) toward a point this far behind
+-- where it stands on the lane path, while no enemy hero is a hazard; not when it is more than LANE_FAR from the path.
+local LANE_HOME_DIST = 1000
+local LANE_FAR = 2500
+local LANES = {}
+if LANE_TOP ~= nil then
+	LANES[LANE_TOP], LANES[LANE_MID], LANES[LANE_BOT] = true, true, true
+end
 
 local function shortName(unit)
 	return (string.gsub(unit:GetUnitName(), "npc_dota_hero_", ""))
@@ -147,7 +159,132 @@ local function numberOf(unit, method, default)
 	return default
 end
 
--- The step spot from where the bot stands now (LaneTowerRules.AggroStepSpot), or nil (no creep on it).
+local function flatDist(a, b)
+	return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
+end
+
+-- A point on the bot's lane path LANE_HOME_DIST behind where it stands (toward our fountain's end of the lane, as
+-- GlyphLeave.LanePoint in ability_item_usage_generic.lua), else nil and why ("no-lane" | "far").
+local function laneHome(bot)
+	local lane = bot:GetAssignedLane()
+	if not LANES[lane] then
+		return nil, "no-lane"
+	end
+	local along = GetAmountAlongLane(lane, bot:GetLocation())
+	if along == nil or type(along.amount) ~= "number" then
+		return nil, "no-lane"
+	end
+	if (along.distance or 0) > LANE_FAR then
+		return nil, "far"
+	end
+	local fountain = Fu.GetTeamFountain()
+	local here = GetLocationAlongLane(lane, along.amount)
+	local lower = GetLocationAlongLane(lane, math.max(0, along.amount - 0.05))
+	local upper = GetLocationAlongLane(lane, math.min(1, along.amount + 0.05))
+	local sign = flatDist(lower, fountain) <= flatDist(upper, fountain) and -1 or 1
+	local point = here
+	for step = 0.01, 0.3, 0.01 do
+		local at = math.max(0, math.min(1, along.amount + sign * step))
+		point = GetLocationAlongLane(lane, at)
+		if at <= 0 or at >= 1 or flatDist(point, here) >= LANE_HOME_DIST then
+			break
+		end
+	end
+	return point, nil
+end
+
+-- A support alone in the lane plays it like a core (#386, LaneCreepWaveRules.SupportFarm): bot._supportFarm = { on,
+-- at, why, coreDist, lookAt, lh, dn, heroAt }. One line on each change:
+-- [SHy-LANE] support-farm act=start why=no-core coreDist= hp= pos=
+-- [SHy-LANE] support-farm act=end why=core|hero|hp coreDist= heroDist= secs= lh= dn= hp=   (lh= / dn= gained meanwhile)
+local function supportFarm(bot, now)
+	local pos = Fu.GetPosition(bot)
+	if pos <= 3 then
+		return nil
+	end
+	local st = bot._supportFarm
+	if st == nil then
+		st = { on = false, lookAt = -999 }
+		bot._supportFarm = st
+	end
+	if now < st.lookAt then
+		return st
+	end
+	st.lookAt = now + SUPPORT_LOOK
+	local coreDist = nil
+	for _, ally in ipairs(bot:GetNearbyHeroes(1600, false, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(ally) and ally ~= bot and not ally:IsIllusion() and Fu.IsCore(ally) then
+			local d = GetUnitToUnitDistance(bot, ally)
+			if coreDist == nil or d < coreDist then
+				coreDist = d
+			end
+		end
+	end
+	local heroDist = nil
+	for _, enemyHero in ipairs(bot:GetNearbyHeroes(WaveRules.SUPPORT_HERO_RADIUS, true, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) then
+			local d = GetUnitToUnitDistance(bot, enemyHero)
+			if heroDist == nil or d < heroDist then
+				heroDist = d
+			end
+		end
+	end
+	if heroDist ~= nil then
+		st.heroAt = now
+	end
+	local on, why = WaveRules.SupportFarm({
+		pos = pos,
+		hp = Fu.GetHP(bot),
+		coreDist = coreDist,
+		heroDist = heroDist,
+		heroSeenAgo = st.heroAt ~= nil and now - st.heroAt or nil,
+		on = st.on,
+	})
+	st.coreDist = coreDist
+	if on ~= st.on then
+		if on then
+			st.at, st.lh, st.dn = now, bot:GetLastHits(), bot:GetDenies()
+			pcall(
+				print,
+				string.format(
+					"[SHy-LANE] t=%.0f %s support-farm act=start why=%s coreDist=%d hp=%.2f pos=%d",
+					now,
+					shortName(bot),
+					why,
+					coreDist ~= nil and math.floor(coreDist) or -1,
+					Fu.GetHP(bot),
+					pos
+				)
+			)
+		else
+			pcall(
+				print,
+				string.format(
+					"[SHy-LANE] t=%.0f %s support-farm act=end why=%s coreDist=%d heroDist=%d secs=%.1f lh=%d dn=%d hp=%.2f",
+					now,
+					shortName(bot),
+					why,
+					coreDist ~= nil and math.floor(coreDist) or -1,
+					heroDist ~= nil and math.floor(heroDist) or -1,
+					now - (st.at or now),
+					bot:GetLastHits() - (st.lh or bot:GetLastHits()),
+					bot:GetDenies() - (st.dn or bot:GetDenies()),
+					Fu.GetHP(bot)
+				)
+			)
+		end
+		st.on = on
+	end
+	st.why = why
+	return st
+end
+
+local function supportFarmOn(bot)
+	return bot._supportFarm ~= nil and bot._supportFarm.on == true
+end
+
+-- The step spot from where the bot stands now (LaneTowerRules.AggroStepSpot), or nil (no creep on it). A support
+-- (pos 4-5) with no enemy hero among the hazards steps back along its lane (laneOnly, #386 live game 121).
 local function stepSpot(bot, ourT1)
 	local attackers = {}
 	for _, creep in ipairs(bot:GetNearbyLaneCreeps(ATTACKER_RADIUS, true) or {}) do
@@ -170,6 +307,13 @@ local function stepSpot(bot, ourT1)
 			hazards[#hazards + 1] = { x = loc.x, y = loc.y, range = enemyHero:GetAttackRange() }
 		end
 	end
+	local home, laneOnly, laneWhy = nil, false, "-"
+	if #hazards == 0 and Fu.GetPosition(bot) >= 4 then
+		home, laneWhy = laneHome(bot)
+		laneOnly = home ~= nil
+		laneWhy = laneWhy or "-"
+	end
+	home = home or homeOf(bot, ourT1)
 	for _, tower in ipairs(bot:GetNearbyTowers(HAZARD_RADIUS, true) or {}) do
 		if Fu.IsValidBuilding(tower) and tower:IsAlive() then
 			local okRange, rawRange = pcall(function()
@@ -188,13 +332,17 @@ local function stepSpot(bot, ourT1)
 		end
 	end
 	local botLoc = bot:GetLocation()
-	local home = homeOf(bot, ourT1)
 	local spot = LaneTowerRules.AggroStepSpot(
 		{ x = botLoc.x, y = botLoc.y },
 		{ x = home.x, y = home.y },
 		attackers,
-		hazards
+		hazards,
+		laneOnly
 	)
+	if spot ~= nil and spot.lane == nil then
+		-- Why the lane-bound step was not tried: "-" (a core, or an enemy hero among the hazards), "no-lane", "far".
+		spot.lane = laneWhy
+	end
 	return spot, #attackers
 end
 
@@ -218,7 +366,7 @@ local function startStep(bot, ourT1, aggro, gate)
 	pcall(
 		print,
 		string.format(
-			"[SHy-LANE] t=%.0f %s creep-aggro-step attackers=%d hp=%.2f to=%s step=%d src=%s cleared=%s safe=%s closing=%s gap=%s pos=%d loss=%.2f since=%.1f idle=%.1f gate=%s",
+			"[SHy-LANE] t=%.0f %s creep-aggro-step attackers=%d hp=%.2f to=%s step=%d src=%s cleared=%s safe=%s closing=%s gap=%s pos=%d loss=%.2f since=%.1f idle=%.1f gate=%s lane=%s",
 			now,
 			shortName(bot),
 			count,
@@ -234,7 +382,8 @@ local function startStep(bot, ourT1, aggro, gate)
 			gate.loss or 0,
 			gate.sinceStep or -1,
 			math.min(gate.sinceAttack or -1, 99),
-			gate.why or "-"
+			gate.why or "-",
+			tostring(spot.lane or "-")
 		)
 	)
 	return true
@@ -288,6 +437,7 @@ local function hitBackState(bot)
 			numberOf(bot, "GetSecondsPerAttack", 1.7)
 		),
 		dieSecs = WaveRules.DieSecs(bot:GetHealth(), attacks, numberOf(bot, "GetArmor", 0)),
+		supportFarm = supportFarmOn(bot),
 	},
 		target
 end
@@ -331,7 +481,7 @@ local function logWave(bot, now, act, why, s)
 	pcall(
 		print,
 		string.format(
-			"[SHy-LANE] t=%.0f %s creep-wave act=%s why=%s creeps=%d killSecs=%.1f dieSecs=%.1f hp=%.2f",
+			"[SHy-LANE] t=%.0f %s creep-wave act=%s why=%s creeps=%d killSecs=%.1f dieSecs=%.1f hp=%.2f role=%s",
 			now,
 			shortName(bot),
 			act,
@@ -339,7 +489,8 @@ local function logWave(bot, now, act, why, s)
 			s.attackers,
 			math.min(s.killSecs, 99),
 			math.min(s.dieSecs, 99),
-			Fu.GetHP(bot)
+			Fu.GetHP(bot),
+			s.supportFarm and "support" or "core"
 		)
 	)
 end
@@ -397,10 +548,12 @@ local function hitBack(bot, now, aggro, deliberate, swing)
 	if active == nil then
 		active = { at = now, hp = Fu.GetHP(bot) }
 		bot._creepHitBack = active
+		-- role=support why=no-core: a support alone in the lane (#386 live game 121); coreDist= its nearest core (-1: none).
+		local farm = s.supportFarm and bot._supportFarm or nil
 		pcall(
 			print,
 			string.format(
-				"[SHy-LANE] t=%.0f %s creep-hit-back act=start target=%s creepHp=%d hits=%.1f attackers=%d hp=%.2f pos=%d",
+				"[SHy-LANE] t=%.0f %s creep-hit-back act=start target=%s creepHp=%d hits=%.1f attackers=%d hp=%.2f pos=%d role=%s why=%s coreDist=%d",
 				now,
 				shortName(bot),
 				(string.gsub(target:GetUnitName(), "npc_dota_", "")),
@@ -408,7 +561,10 @@ local function hitBack(bot, now, aggro, deliberate, swing)
 				s.lowestHits,
 				s.attackers,
 				s.hp,
-				s.pos or -1
+				s.pos or -1,
+				farm ~= nil and "support" or "core",
+				farm ~= nil and tostring(farm.why) or "-",
+				farm ~= nil and farm.coreDist ~= nil and math.floor(farm.coreDist) or -1
 			)
 		)
 	end
@@ -424,6 +580,7 @@ end
 function X.Think(bot, ourT1)
 	local now = DotaTime()
 	local loss = creepLoss(bot, GameTime())
+	supportFarm(bot, now)
 	local step = bot._creepAggroStep
 	local wave = bot._creepWave
 	if wave ~= nil then
@@ -479,7 +636,8 @@ function X.Think(bot, ourT1)
 		local deliberate = bot._harassReset ~= nil or (bot._aggroBackUntil ~= nil and now < bot._aggroBackUntil)
 		local aggro = LastHitOverlay.CreepAggro(bot)
 		local swingCreep, swingId = swingGoingOut(bot)
-		-- A core hit by 2+ creeps with no enemy hero set to punish hits back (#386, LaneCreepWaveRules.Decide).
+		-- A core (or a support alone in the lane, supportFarm) hit by enemy lane creeps with no enemy hero set to punish hits
+		-- back when it kills them clearly faster (#386, LaneCreepWaveRules.Decide).
 		if hitBack(bot, now, aggro, deliberate, swingCreep ~= nil) then
 			return true
 		end
@@ -500,6 +658,7 @@ function X.Think(bot, ourT1)
 			lastHitIn = exempt and 0 or nil,
 			sinceAttack = GameTime() - bot:GetLastAttackTime(),
 			hitBack = bot._creepHitBackSinceStep == true,
+			supportFarm = supportFarmOn(bot),
 		}
 		local pass, gateWhy = LaneTowerRules.AggroStepCoreGate(gate)
 		if not pass and leaving then
