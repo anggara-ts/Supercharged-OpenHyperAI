@@ -46,7 +46,7 @@ local HITBACK_STALE = 1
 -- Think did not run for WAVE_STALE seconds (the bot was in another mode).
 local WAVE_END_GAP = 1.5
 local WAVE_STALE = 3
--- A support alone in the lane (#386, live game 121, LaneCreepWaveRules.SupportFarm): looked at again at most every
+-- A support alone in the lane (#386, live game on build 7132d75, LaneCreepWaveRules.SupportFarm): looked at again at most every
 -- SUPPORT_LOOK seconds (two hero scans per support; a core walking back in is seen within this).
 local SUPPORT_LOOK = 0.25
 -- Its creep-aggro step goes back along its lane (LaneTowerRules.AggroStepSpot laneOnly) toward a point this far behind
@@ -166,7 +166,8 @@ end
 -- A point on the bot's lane path LANE_HOME_DIST behind where it stands (toward our fountain's end of the lane, as
 -- GlyphLeave.LanePoint in ability_item_usage_generic.lua), else nil and why ("no-lane" | "far").
 local function laneHome(bot)
-	local lane = bot:GetAssignedLane()
+	-- The laning mode's lane (mode_laning_generic.lua botLane: by position, the assigned lane only in LAN mode).
+	local lane = Fu.GetExpectedLane(bot)
 	if not LANES[lane] then
 		return nil, "no-lane"
 	end
@@ -284,7 +285,7 @@ local function supportFarmOn(bot)
 end
 
 -- The step spot from where the bot stands now (LaneTowerRules.AggroStepSpot), or nil (no creep on it). A support
--- (pos 4-5) with no enemy hero among the hazards steps back along its lane (laneOnly, #386 live game 121).
+-- (pos 4-5) with no enemy hero among the hazards steps back along its lane (laneOnly, #386 live game on build 7132d75).
 local function stepSpot(bot, ourT1)
 	local attackers = {}
 	for _, creep in ipairs(bot:GetNearbyLaneCreeps(ATTACKER_RADIUS, true) or {}) do
@@ -308,6 +309,7 @@ local function stepSpot(bot, ourT1)
 		end
 	end
 	local home, laneOnly, laneWhy = nil, false, "-"
+	-- Only enemy heroes are in hazards yet (the towers come below): a tower in reach makes the lane step "unsafe" instead.
 	if #hazards == 0 and Fu.GetPosition(bot) >= 4 then
 		home, laneWhy = laneHome(bot)
 		laneOnly = home ~= nil
@@ -548,7 +550,7 @@ local function hitBack(bot, now, aggro, deliberate, swing)
 	if active == nil then
 		active = { at = now, hp = Fu.GetHP(bot) }
 		bot._creepHitBack = active
-		-- role=support why=no-core: a support alone in the lane (#386 live game 121); coreDist= its nearest core (-1: none).
+		-- role=support why=no-core: a support alone in the lane (#386 live game on build 7132d75); coreDist= its nearest core (-1: none).
 		local farm = s.supportFarm and bot._supportFarm or nil
 		pcall(
 			print,

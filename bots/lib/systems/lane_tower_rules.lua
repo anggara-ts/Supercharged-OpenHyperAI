@@ -620,7 +620,7 @@ end
 -- the hazards' ranges (no safer direction exists).
 -- Returns { x, y, to, step, cleared, safe, gap, closing, lane } (gap: smallest distance minus range over the hazards,
 -- nil: none; lane: see laneOnly), or nil when no direction can be worked out (no home, no attackers).
--- laneOnly (#386, maintainer live game 121: "dazzle is chased by enemy creep wave and followed him into the jungle"):
+-- laneOnly (#386, maintainer live game on build 7132d75: "dazzle is chased by enemy creep wave and followed him into the jungle"):
 -- home is a point back along the bot's lane and only "tower" and "tower+-45" are tried, never "away" or "tower+-90",
 -- which lead off the lane (Dazzle at t=422-424: creep-aggro-step to=away twice, then he stood at -4632,2955, off the
 -- top lane toward mid). lane= "lane" when such a step was picked; "closing" when every lane direction walks into the

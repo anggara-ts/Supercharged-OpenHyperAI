@@ -48,7 +48,7 @@ function LaneCreepWaveRules.DieSecs(hp, attacks, armor)
 	return (hp or 0) / dps
 end
 
--- A support alone in the lane plays it like a core (#386, maintainer live game 121, 7:00-8:00: "dazzle is chased by
+-- A support alone in the lane plays it like a core (#386, maintainer live game on build 7132d75, 7:00-8:00: "dazzle is chased by
 -- enemy creep wave and followed him into the jungle. he's still hesitate to last hit or hit creeps even when there are
 -- no ally core nearby"). Dazzle (pos 5, HP 0.67-0.93) printed creep-aggro-step attackers=1..3 to=away|tower and
 -- creep-aggro-end again and again from t=422 to t=459, never hit a creep back, and got 0 last hits that minute

@@ -60,7 +60,7 @@ T.test("creep wave: supports and no creep on the bot: no choice", function()
 	T.eq((R.Decide(state({ attackers = 0 }), nil, 100)), nil)
 end)
 
--- Live game 121, 7:00-7:40: Dazzle (pos 5) alone in the top lane, HP 0.67-0.93, 1-3 enemy lane creeps on him, his core
+-- Live game on build 7132d75, 7:00-7:40: Dazzle (pos 5) alone in the top lane, HP 0.67-0.93, 1-3 enemy lane creeps on him, his core
 -- Templar Assassin elsewhere: he only stepped away (creep-aggro-step / creep-aggro-end, 0 last hits that minute).
 local function dazzle(extra)
 	local s = { pos = 5, hp = 0.81, coreDist = nil, heroDist = nil, heroSeenAgo = nil, on = false }
@@ -70,35 +70,38 @@ local function dazzle(extra)
 	return s
 end
 
-T.test("creep wave: a support with no core and no enemy hero near plays the lane like a core (game 121)", function()
-	local R = rules()
-	local on, why = R.SupportFarm(dazzle())
-	T.eq(on, true, "no core, no hero, HP 0.81")
-	T.eq(why, "no-core")
-	T.eq((R.SupportFarm(dazzle({ coreDist = 1450 }))), true, "core 1450 away: past 1200 + 200")
-	T.eq((R.SupportFarm(dazzle({ hp = 0.67 }))), true, "HP 0.67 (t=431)")
-	-- One melee creep on him (t=424-438, attackers=1): his hits kill it before it kills him.
-	local act, actWhy = R.Decide(
-		state({ pos = 5, hp = 0.76, attackers = 1, killSecs = 15, dieSecs = 27, supportFarm = true }),
-		nil,
-		424
-	)
-	T.eq(act, "fight", "hits the creep on him back")
-	T.eq(actWhy, "faster")
-	-- Three full creeps on him (t=422, t=431): they kill him first, he leaves.
-	T.eq(
-		(
-			R.Decide(
-				state({ pos = 5, hp = 0.81, attackers = 3, killSecs = 45, dieSecs = 9, supportFarm = true }),
-				nil,
-				422
-			)
-		),
-		"leave"
-	)
-	-- The same support without the flag keeps the plain step.
-	T.eq((R.Decide(state({ pos = 5, attackers = 1, killSecs = 15, dieSecs = 27 }), nil, 424)), nil)
-end)
+T.test(
+	"creep wave: a support with no core and no enemy hero near plays the lane like a core (live game 7132d75)",
+	function()
+		local R = rules()
+		local on, why = R.SupportFarm(dazzle())
+		T.eq(on, true, "no core, no hero, HP 0.81")
+		T.eq(why, "no-core")
+		T.eq((R.SupportFarm(dazzle({ coreDist = 1450 }))), true, "core 1450 away: past 1200 + 200")
+		T.eq((R.SupportFarm(dazzle({ hp = 0.67 }))), true, "HP 0.67 (t=431)")
+		-- One melee creep on him (t=424-438, attackers=1): his hits kill it before it kills him.
+		local act, actWhy = R.Decide(
+			state({ pos = 5, hp = 0.76, attackers = 1, killSecs = 15, dieSecs = 27, supportFarm = true }),
+			nil,
+			424
+		)
+		T.eq(act, "fight", "hits the creep on him back")
+		T.eq(actWhy, "faster")
+		-- Three full creeps on him (t=422, t=431): they kill him first, he leaves.
+		T.eq(
+			(
+				R.Decide(
+					state({ pos = 5, hp = 0.81, attackers = 3, killSecs = 45, dieSecs = 9, supportFarm = true }),
+					nil,
+					422
+				)
+			),
+			"leave"
+		)
+		-- The same support without the flag keeps the plain step.
+		T.eq((R.Decide(state({ pos = 5, attackers = 1, killSecs = 15, dieSecs = 27 }), nil, 424)), nil)
+	end
+)
 
 T.test("creep wave: a core near, an enemy hero near or just seen, or low HP: the support yields again", function()
 	local R = rules()
