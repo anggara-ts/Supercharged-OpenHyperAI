@@ -265,3 +265,13 @@ T.test("illuminate: lane harass charges the full channel unless the target leave
 	s.elapsed = 2.95
 	T.eq(R.LaneHarassReleaseWhy(s), nil, "the channel ends by itself")
 end)
+
+T.test("illuminate: a defend looks for the wave up to its reach, a push keeps 1200", function()
+	local R = rules()
+	T.eq(R.WaveSearchRange(false), 1200, "push, lane, farm")
+	T.eq(R.WaveSearchRange(true), 1600, "defend")
+	T.ok(R.WaveSearchRange(true) <= 1550 + 400, "inside the wave's reach (range + radius)")
+	local origin = { x = 0, y = 0 }
+	local creeps = { { x = 1500, y = 0 }, { x = 1450, y = 60 }, { x = 1520, y = -60 } }
+	T.eq(R.CountInWave(creeps, origin, { x = 1500, y = 0 }, 1550, 400), 3, "a wave 1500 out is in the path")
+end)

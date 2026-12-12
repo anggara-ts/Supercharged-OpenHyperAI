@@ -18,6 +18,20 @@ IlluminateRules.SPIRIT_WAVE_MANA = 0.4
 -- How far ahead a wave clear predicts a creep: a creep walking 3s (the full channel) covers ~1000, and a wave walking
 -- at Keeper would be predicted behind him; within 1.5s it meets his creeps or him and stops.
 IlluminateRules.WAVE_PREDICT_SECS = 1.5
+-- Where a wave clear looks for creeps: 1200 in a push, lane or farm. A defend looks up to the wave's reach (range 1550,
+-- radius 400, datafeed hero 90, less a margin for the creeps' walk during the cast = 1600), so a wave meeting our
+-- creeps past the rim is aimed at (maintainer, game 124, 37:00: Keeper waited behind the tower, no Illuminate in 17s).
+-- It needs no visible enemy hero within DEFEND_WAVE_SAFE of Keeper or the aim.
+IlluminateRules.WAVE_SEARCH_RANGE = 1200
+IlluminateRules.DEFEND_WAVE_RANGE = 1600
+IlluminateRules.DEFEND_WAVE_SAFE = 1200
+
+function IlluminateRules.WaveSearchRange(defending)
+	if defending then
+		return IlluminateRules.DEFEND_WAVE_RANGE
+	end
+	return IlluminateRules.WAVE_SEARCH_RANGE
+end
 -- Hold first, cast a moment later (the Puck / Ringmaster pattern): the outpost hold is read about 3 times a second.
 IlluminateRules.HOLD_WAIT = 0.4
 -- An engage wave charges at least this long before a "leaving" release: a release at ~0s does almost no damage

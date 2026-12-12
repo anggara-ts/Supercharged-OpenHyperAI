@@ -304,8 +304,9 @@ function X.LogIlluminateCast(why, location)
 	end
 	X.LogKotl(
 		string.format(
-			"illuminate why=%s heroesPath=%d creepsPath=%d mode=%s target=%s spirit=%s",
+			"illuminate why=%s waveDist=%.0f heroesPath=%d creepsPath=%d mode=%s target=%s spirit=%s",
 			tostring(why),
+			GetUnitToLocationDistance(bot, location),
 			X.CountInWave(X.EnemyHeroPoints(), origin, location, length, radius),
 			X.CountInWave(X.EnemyCreepPoints(), origin, location, length, radius),
 			X.ModeName(),
@@ -1010,7 +1011,9 @@ function X.ConsiderIlluminate()
 	-- Wave clear in a push or defend (#378, game 122: 13 in 22 minutes). The old rule wanted the first creep
 	-- standing still, and a marching wave never is; it now aims where the wave will be (X.WaveClearAim).
 	if Fu.IsPushing(bot) or Fu.IsDefending(bot) then
-		local waveAim, waveCreeps = X.WaveClearAim(3)
+		-- A defend looks up to the wave's reach (IlluminateRules.WaveSearchRange): past the rim a wave meeting our
+		-- creeps 1200-1600 out was never aimed at (maintainer, game 124, 37:00).
+		local waveAim, waveCreeps = X.WaveClearAim(3, IlluminateRules.WaveSearchRange(Fu.IsDefending(bot)))
 		if waveAim ~= nil then
 			bot.illuminate_status = { "wave", nil, units = waveCreeps }
 			return BOT_ACTION_DESIRE_HIGH, waveAim, "wave"
@@ -1259,8 +1262,9 @@ function X.CreepWavePoints(creeps, origin)
 end
 -- A wave clear's aim through the most enemy lane creeps within 1200 (the wave reaches 1550), now and where they
 -- will be: aim and the creeps it covers, or nil when fewer than minCount are covered.
-function X.WaveClearAim(minCount)
-	local creeps = bot:GetNearbyLaneCreeps(1200, true)
+function X.WaveClearAim(minCount, searchRange)
+	searchRange = searchRange or IlluminateRules.WAVE_SEARCH_RANGE
+	local creeps = bot:GetNearbyLaneCreeps(searchRange, true)
 	if #creeps < minCount then
 		return nil
 	end
@@ -1281,7 +1285,28 @@ function X.WaveClearAim(minCount)
 			inPath[#inPath + 1] = unit.unit
 		end
 	end
-	return Vector(aim.x, aim.y, origin.z), inPath
+	local aimPoint = Vector(aim.x, aim.y, origin.z)
+	-- A far wave (a defend, past the usual search range) only with no visible enemy hero near him or the aim.
+	if searchRange > IlluminateRules.WAVE_SEARCH_RANGE then
+		if X.EnemyHeroNear(origin, aimPoint) then
+			return nil
+		end
+	end
+	return aimPoint, inPath
+end
+-- A visible real enemy hero within IlluminateRules.DEFEND_WAVE_SAFE of Keeper or of the aim.
+function X.EnemyHeroNear(origin, aim)
+	for _, enemyHero in pairs(nearbyEnemies or {}) do
+		if Fu.IsValidHero(enemyHero) and enemyHero:CanBeSeen() and not Fu.IsSuspiciousIllusion(enemyHero) then
+			if
+				GetUnitToLocationDistance(enemyHero, origin) <= IlluminateRules.DEFEND_WAVE_SAFE
+				or GetUnitToLocationDistance(enemyHero, aim) <= IlluminateRules.DEFEND_WAVE_SAFE
+			then
+				return true
+			end
+		end
+	end
+	return false
 end
 -- Early release (Illuminate End): desire, why (the cast's kind) and reason. kill / laning: the damage so far kills
 -- the status target (a hero, a ranged creep in lane). wave: IlluminateRules.WaveReleaseWhy on the creeps the wave was aimed at. engage:
