@@ -1,8 +1,8 @@
 -- Enemy Roshan's Banners for the defend and push wave picks (#400; the rules and the game data are in
 -- wave_clear_rules.lua, WaveClearRules.InBanner / BannerHit). The banner is matched by name as special_units.lua does
 -- ("roshans_banner").
--- [SHy-BANNER] t= <hero> seen-enemy at= dist= hp= maxHp= radius= creep= creepMods= : once per banner (per spot and
--- 2-minute window), a probe of the immune creep's modifier names for the next game.
+-- [SHy-BANNER] t= <hero> seen-enemy at= dist= hp= maxHp= radius= radiusFrom=maxHp|default creep= creepMods= : once per
+-- banner (per spot and 2-minute window), a probe of the immune creep's modifier names for the next game.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local WaveClearRules = require(GetScriptDirectory() .. "/lib/systems/wave_clear_rules")
 
@@ -10,7 +10,7 @@ local BannerGuard = {}
 
 -- Read again at most every half second per team (a dead banner is dropped on every use).
 local LIST_SECONDS = 0.5
-local cache = { at = -999, team = nil, list = {} }
+local cache = { at = -999, team = nil, list = {}, radius = {} }
 local probed = {}
 
 local function IsAlive(unit)
@@ -30,7 +30,13 @@ local function ModifierNames(unit)
 	return #names > 0 and table.concat(names, ",") or "-"
 end
 
-function BannerGuard.Probe(bot, banner)
+-- The banner's radius from its max health (WaveClearRules.BannerRadius), and where it came from.
+local function ReadRadius(banner)
+	local ok, maxHp = pcall(banner.GetMaxHealth, banner)
+	return WaveClearRules.BannerRadius(ok and maxHp or nil)
+end
+
+function BannerGuard.Probe(bot, banner, radius, radiusFrom)
 	local loc = banner:GetLocation()
 	local key = string.format("%d,%d,%d", math.floor(loc.x / 50), math.floor(loc.y / 50), math.floor(DotaTime() / 120))
 	if probed[key] then
@@ -39,14 +45,14 @@ function BannerGuard.Probe(bot, banner)
 	probed[key] = true
 	local creep = nil
 	for _, unit in pairs(GetUnitList(UNIT_LIST_ENEMY_CREEPS) or {}) do
-		if creep == nil and IsAlive(unit) and GetUnitToLocationDistance(unit, loc) <= WaveClearRules.BANNER_RADIUS then
+		if creep == nil and IsAlive(unit) and GetUnitToLocationDistance(unit, loc) <= radius then
 			creep = unit
 		end
 	end
 	pcall(
 		print,
 		string.format(
-			"[SHy-BANNER] t=%.0f %s seen-enemy at=%.0f,%.0f dist=%d hp=%d maxHp=%d radius=%d creep=%s creepMods=%s",
+			"[SHy-BANNER] t=%.0f %s seen-enemy at=%.0f,%.0f dist=%d hp=%d maxHp=%d radius=%d radiusFrom=%s creep=%s creepMods=%s",
 			DotaTime(),
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 			loc.x,
@@ -54,14 +60,15 @@ function BannerGuard.Probe(bot, banner)
 			math.floor(GetUnitToUnitDistance(bot, banner)),
 			banner:GetHealth(),
 			banner:GetMaxHealth(),
-			WaveClearRules.BANNER_RADIUS,
+			radius,
+			radiusFrom,
 			creep ~= nil and (string.gsub(creep:GetUnitName() or "?", "^npc_dota_", "")) or "-",
 			creep ~= nil and ModifierNames(creep) or "-"
 		)
 	)
 end
 
--- The enemy banners alive now, and their locations.
+-- The enemy banners alive now, and their spots with their radius ({ x, y, r }).
 function BannerGuard.EnemyBanners(bot)
 	local now = DotaTime()
 	local team = bot:GetTeam()
@@ -72,22 +79,26 @@ function BannerGuard.EnemyBanners(bot)
 				list[#list + 1] = unit
 			end
 		end
-		cache = { at = now, team = team, list = list }
-		for _, banner in ipairs(list) do
-			BannerGuard.Probe(bot, banner)
+		local radius = {}
+		for i, banner in ipairs(list) do
+			local r, from = ReadRadius(banner)
+			radius[i] = r
+			BannerGuard.Probe(bot, banner, r, from)
 		end
+		cache = { at = now, team = team, list = list, radius = radius }
 	end
 	local alive, locs = {}, {}
-	for _, banner in ipairs(cache.list) do
+	for i, banner in ipairs(cache.list) do
 		if IsAlive(banner) then
+			local loc = banner:GetLocation()
 			alive[#alive + 1] = banner
-			locs[#locs + 1] = banner:GetLocation()
+			locs[#locs + 1] = { x = loc.x, y = loc.y, r = cache.radius[i] }
 		end
 	end
 	return alive, locs
 end
 
--- A creep the banner makes damage immune (any non-hero unit in its radius).
+-- A creep a banner makes damage immune (any non-hero unit in its radius).
 function BannerGuard.Protected(unit, locs)
 	if unit == nil or #(locs or {}) == 0 or unit:IsHero() then
 		return false

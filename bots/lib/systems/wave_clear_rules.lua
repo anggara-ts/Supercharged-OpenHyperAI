@@ -62,20 +62,35 @@ WaveClearRules.HERO_HIT_SECS = 2
 -- heroes? they seems to try to clear creep wave under banner protection"). Game data, 7.42 items.txt
 -- item_roshans_banner and its tooltip: "Lane creeps in the area of effect become damage immune while the Banner is up",
 -- duration 120, radius 600/900/1200 by level, health 6/8/10, "Creeps and illusions deal 25% damage to the banner", so
--- hero hits kill it like a ward. The enemy's banner level cannot be read, so BANNER_RADIUS is the level-1 600 (a bigger
--- banner protects creeps further out than this counts). BANNER_REACH (beyond the bot's attack range), BANNER_HERO_RADIUS
--- and BANNER_SIDE_RADIUS (the heroes counted on each side) are choices, not game data.
-WaveClearRules.BANNER_RADIUS = 600
+-- hero hits kill it like a ward. Its level shows in its health: BannerRadius maps the banner unit's max health 6 / 8 / 10
+-- to the radius 600 / 900 / 1200; any other read gives BANNER_RADIUS, the largest (maintainer, 2026-12-12: "i think it is
+-- safer to assume largest radius"). BANNER_REACH (beyond the bot's attack range), BANNER_HERO_RADIUS and
+-- BANNER_SIDE_RADIUS (the heroes counted on each side) are choices, not game data.
+WaveClearRules.BANNER_RADIUS = 1200
+local BANNER_LEVELS = { { maxHp = 6, radius = 600 }, { maxHp = 8, radius = 900 }, { maxHp = 10, radius = 1200 } }
+-- The banner's radius from its max health, and where it came from ("maxHp", or "default" when the read is missing or
+-- matches no level).
+function WaveClearRules.BannerRadius(maxHp)
+	if type(maxHp) == "number" then
+		for _, level in ipairs(BANNER_LEVELS) do
+			if math.abs(maxHp - level.maxHp) <= 0.5 then
+				return level.radius, "maxHp"
+			end
+		end
+	end
+	return WaveClearRules.BANNER_RADIUS, "default"
+end
 WaveClearRules.BANNER_REACH = 400
 WaveClearRules.BANNER_HERO_RADIUS = 600
 WaveClearRules.BANNER_SIDE_RADIUS = 1200
--- Is loc ({ x, y }) inside one of the banners ({ { x, y }, ... }) radius (default BANNER_RADIUS)?
+-- Is loc ({ x, y }) inside one of the banners ({ { x, y, r = <radius> }, ... })? A banner without r uses radius, else
+-- BANNER_RADIUS.
 function WaveClearRules.InBanner(loc, banners, radius)
 	if loc == nil then
 		return false
 	end
-	local r = radius or WaveClearRules.BANNER_RADIUS
 	for _, b in ipairs(banners or {}) do
+		local r = b.r or radius or WaveClearRules.BANNER_RADIUS
 		local dx, dy = loc.x - b.x, loc.y - b.y
 		if dx * dx + dy * dy <= r * r then
 			return true

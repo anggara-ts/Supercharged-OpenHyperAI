@@ -413,6 +413,8 @@ T.test(
 			team = TEAM_DIRE,
 			loc = Vector(MID_T1.x + 300, MID_T1.y + 300, 0),
 			hero = false,
+			-- Level 1 (items.txt: 6 health, 600 radius).
+			maxHp = 6,
 		})
 		local listBefore = GetUnitList
 		_G.GetUnitList = function(listType)
@@ -443,6 +445,7 @@ T.test(
 			return false
 		end
 		T.ok(seen("[SHy-BANNER]") and seen("seen-enemy"), "the one-time probe")
+		T.ok(seen("radius=600 radiusFrom=maxHp"), "the level read from its max health")
 		T.ok(seen("banner-hit dist="), "banner-hit logged")
 		-- Melee: the banner is out of reach (range + 400); the creep it protects is not hit, the bot holds.
 		g.bot.GetAttackRange = function()

@@ -72,11 +72,24 @@ T.test(
 	"wave clear: an enemy Roshan's Banner is hit first, its creeps are skipped (live game 63eb5ea ~46:00)",
 	function()
 		local R = load("wave_clear_rules")
-		-- Winter Wyvern's banner at the Dire top T3 (2968,5710), radius 600 (level 1; the level cannot be read).
-		local banners = { { x = 2968, y = 5710 } }
+		-- The level from the banner's max health (items.txt: health 6/8/10, radius 600/900/1200); any other read: the
+		-- largest ("i think it is safer to assume largest radius", maintainer 2026-12-12).
+		local function radius(maxHp)
+			local r, from = R.BannerRadius(maxHp)
+			return tostring(r) .. "/" .. tostring(from)
+		end
+		T.eq(radius(6), "600/maxHp", "level 1")
+		T.eq(radius(8), "900/maxHp", "level 2")
+		T.eq(radius(10), "1200/maxHp", "level 3")
+		T.eq(radius(7), "1200/default", "between two levels")
+		T.eq(radius(500), "1200/default", "not a banner's health")
+		T.eq(radius(nil), "1200/default", "the read failed")
+		-- Winter Wyvern's banner at the Dire top T3 (2968,5710), level 1.
+		local banners = { { x = 2968, y = 5710, r = 600 } }
 		T.eq(R.InBanner({ x = 3300, y = 5900 }, banners), true, "a creep ~380 from it is immune")
 		T.eq(R.InBanner({ x = 3700, y = 5710 }, banners), false, "732 away: free")
-		T.eq(R.InBanner({ x = 3700, y = 5710 }, banners, 900), true, "a level-2 radius when known")
+		T.eq(R.InBanner({ x = 3700, y = 5710 }, { { x = 2968, y = 5710 } }), true, "no radius known: the largest")
+		T.eq(R.InBanner({ x = 4300, y = 5710 }, { { x = 2968, y = 5710 } }), false, "1332 away: free at any level")
 		T.eq(R.InBanner({ x = 0, y = 0 }, {}), false, "no banner")
 		-- Hit it first: within attack range + 400, no enemy hero by it, or more of us than of them there.
 		T.eq(R.BannerHit({ dist = 900, attackRange = 600, heroesNear = 0, allies = 1, enemies = 0 }), true)
