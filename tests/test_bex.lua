@@ -1090,7 +1090,10 @@ T.test("bex: the Shriek chips the group only from outside their attack range", f
 			return 600
 		end
 	end
+	-- The stub's GetNearbyHeroes ignores the mode filter, so Bex and the ally behind her would read as a team fight
+	-- (the "group" Shriek); no one attacks here.
 	Stub.time = 0
+	bot._tfCache = { 0, false }
 	X.SkillsComplement()
 	T.ok(bot._bexPending ~= nil and bot._bexPending.why == "chip", "a chip Shriek from 850 against range 600")
 	T.ok(printed("poke why=chip spell=shriek"), "the poke line")
