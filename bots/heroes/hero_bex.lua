@@ -1427,7 +1427,7 @@ function X.MassTick()
 	if why ~= nil then
 		X.Log(
 			"mass-steer",
-			0,
+			0.5,
 			"howling-mass-steer target=%s cores=%d heroes=%d dist=%.0f hp=%.2f gate=%s kept=%.1f why=%s hurt=%s",
 			state.target == "fountain" and "fountain" or (group ~= nil and Short(group.id) or "none"),
 			group ~= nil and group.cores or 0,
@@ -2337,18 +2337,22 @@ end
 -- Items in The Howling Mass (diagnostic; the maintainer asked 2026-12-13: "do bex use items and skills when in ulti
 -- form?"). The tooltip says her abilities can be cast in the Mass; nothing in the game files says whether items can.
 -- Once per Mass, 1s after the modifier shows: mass-items <item>=castable|cd|no for the active items in slots 0-5 and
--- the neutral slot (16), and muted=. Then the first item whose cooldown starts inside the Mass (a real use, from any
--- item rule) prints mass-item-used item= once.
+-- the neutral slot (16), muted=, and hold= (the cast hold, bot._castHoldUntil: the item think,
+-- ability_item_usage_generic.lua, issues no item order while it is on, and the steer renews it every think). No line
+-- for an item used in the Mass: item orders have no shared hook, and a cooldown that starts is no proof (Blink goes on
+-- cooldown when a hero damages her).
 local MASS_ITEM_SLOTS = { 0, 1, 2, 3, 4, 5, 16 }
 function X.MassItemsProbe(state, now)
-	local cds = {}
+	if state.itemsLogged or now - (state.upAt or now) < 1.0 then
+		return
+	end
+	state.itemsLogged = true
 	local list = {}
 	for _, slot in ipairs(MASS_ITEM_SLOTS) do
 		local item = bot:GetItemInSlot(slot)
 		if item ~= nil and not item:IsNull() and not item:IsPassive() then
 			local name = string.gsub(item:GetName(), "^item_", "")
 			local cd = item:GetCooldownTimeRemaining()
-			cds[name] = cd
 			local status = "no"
 			if item:IsFullyCastable() then
 				status = "castable"
@@ -2358,32 +2362,19 @@ function X.MassItemsProbe(state, now)
 			list[#list + 1] = name .. "=" .. status
 		end
 	end
-	if state.itemCds ~= nil and not state.itemUsed then
-		for name, cd in pairs(cds) do
-			local before = state.itemCds[name]
-			if before ~= nil and before <= 0 and cd > 0 then
-				state.itemUsed = true
-				X.Log("mass-item-used", 0, "mass-item-used item=%s secs=%.1f", name, now - (state.upAt or now))
-				break
-			end
-		end
+	local muted = "unknown"
+	if bot.IsMuted ~= nil then
+		muted = tostring(bot:IsMuted())
 	end
-	state.itemCds = cds
-	if not state.itemsLogged and now - (state.upAt or now) >= 1.0 then
-		state.itemsLogged = true
-		local muted = "unknown"
-		if bot.IsMuted ~= nil then
-			muted = tostring(bot:IsMuted())
-		end
-		X.Log(
-			"mass-items",
-			0,
-			"mass-items %s muted=%s why=%s",
-			#list > 0 and table.concat(list, ",") or "-",
-			muted,
-			tostring(state.why)
-		)
-	end
+	X.Log(
+		"mass-items",
+		0,
+		"mass-items %s muted=%s hold=%s why=%s",
+		#list > 0 and table.concat(list, ",") or "-",
+		muted,
+		(bot._castHoldUntil ~= nil and now < bot._castHoldUntil) and "on" or "off",
+		tostring(state.why)
+	)
 end
 
 -- The item think's blink-initiate (ability_item_usage_generic.lua) asks this first (game 129: it blinked Bex in with

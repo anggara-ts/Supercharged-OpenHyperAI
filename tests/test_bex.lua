@@ -281,10 +281,12 @@ T.test("bex rules: the rolling Mass goes home only on her HP, switches only to a
 	state, why = R.MassSteer(state, { hp = 0.9, now = 5, groups = { group("b", 2, 900), group("c", 3, 1300) } })
 	T.eq(state.target, "c", "three heroes within reach")
 	T.eq(why, "better", "why=better")
+	state, why = R.MassSteer(state, { hp = 0.9, now = 6, groups = { group("b", 3, 900), group("c", 2, 1300) } })
+	T.eq(why, nil, "a better group 1s after a switch: kept for STEER_KEEP")
 	-- Gone: the nearest group, whatever its gate; none: no steer, never home at high HP.
 	state, why = R.MassSteer(state, {
 		hp = 0.9,
-		now = 6,
+		now = 6.5,
 		groups = { group("d", 1, 700, { gate = "alone" }), group("e", 2, 1100) },
 	})
 	T.eq(state.target, "d", "the kept hero died: the nearest group")
@@ -309,6 +311,20 @@ T.test("bex rules: the rolling Mass goes home only on her HP, switches only to a
 	T.eq(why, nil, "no change")
 	T.eq(R.MassSteer(nil, { hp = 0.25, now = 1, groups = { group("e", 2, 1100) } }).target, "fountain", "under 0.3")
 	T.eq(R.SteerHome({ hp = 0.45 }), false, "under half, not hit: not home")
+	-- Two groups that each win on one count (2 heroes, or 1 hero and a low core) never trade places back and forth.
+	for _, first in ipairs({ "x", "y" }) do
+		local groups = { group("x", 1, 900, { lowCore = true }), group("y", 2, 900) }
+		local steer = { target = first, picked = true, since = 0 }
+		local changes = 0
+		for now = 2, 20, 2 do
+			steer, why = R.MassSteer(steer, { hp = 0.9, now = now, groups = groups })
+			if why ~= nil then
+				changes = changes + 1
+			end
+		end
+		T.ok(changes <= 1, "kept " .. first .. ": at most one change, got " .. changes)
+		T.eq(steer.target, "y", "kept " .. first .. ": ends on the two heroes")
+	end
 end)
 
 T.test(
@@ -879,19 +895,15 @@ T.test("bex: a roll whose spot emptied during the hold is dropped, not cast (liv
 	T.eq(bot._bexMass, nil, "no Mass tracked")
 end)
 
-T.test("bex: in The Howling Mass the items are probed once, and the first item used is logged", function()
+T.test("bex: in The Howling Mass the items are probed once, 1s in", function()
 	local X = loadBex()
 	local bot = ready({})
 	bot.HasModifier = function(_, name)
 		return name == "modifier_bex_howling_mass"
 	end
-	local bkbCd = 0
 	local bkb = Stub.newAbility("item_black_king_bar", bot)
 	bkb.IsFullyCastable = function()
-		return bkbCd <= 0
-	end
-	bkb.GetCooldownTimeRemaining = function()
-		return bkbCd
+		return true
 	end
 	local boots = Stub.newAbility("item_arcane_boots", bot)
 	boots.GetCooldownTimeRemaining = function()
@@ -904,11 +916,19 @@ T.test("bex: in The Howling Mass the items are probed once, and the first item u
 	T.eq(printed("mass%-items"), nil, "not before 1s in the Mass")
 	Stub.time = 11.1
 	X.SkillsComplement()
-	T.ok(printed("mass%-items black_king_bar=castable,arcane_boots=cd muted=false why=teamfight"), "the probe line")
-	bkbCd = 75
-	Stub.time = 11.5
+	T.ok(
+		printed("mass%-items black_king_bar=castable,arcane_boots=cd muted=false hold=%a+ why=teamfight"),
+		"the probe line"
+	)
+	Stub.time = 13
 	X.SkillsComplement()
-	T.ok(printed("mass%-item%-used item=black_king_bar secs=1%.5"), "the first item used in the Mass")
+	local count = 0
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "mass%-items") then
+			count = count + 1
+		end
+	end
+	T.eq(count, 1, "once per Mass")
 end)
 
 T.test("bex: one spell order at a time (game 126: Shriek, Grasp and Mass in one second)", function()

@@ -375,13 +375,15 @@ end
 --   modes move her) and the pick is tried again next think;
 --   a kept target that died or left vision (no longer in o.groups): the nearest group, gate or not; none in reach: no
 --   steer. Never home at high HP;
---   otherwise the kept target, unless a clearly better group is within MASS_REACH: more heroes, or a low core where the
---   kept group has none.
+--   otherwise the kept target, unless a clearly better group is within MASS_REACH and the target was kept STEER_KEEP
+--   seconds: more heroes, or as many heroes with a core under ROLL_CORE_HP where the kept group has none (one strict
+--   order, so two groups never trade places back and forth; the wait covers counts that change as heroes move).
 -- s: the state of this Mass from the last think (nil before the first pick): { target, picked, since }. o: hp (0..1),
 -- hurt, now, groups: { { id, heroes, lowCore, dist, gate } } (one per enemy hero in reach: the enemy heroes within 300
 -- of him, a core among them under ROLL_CORE_HP, his distance, the roll gate there). Returns the new state (target: an
 -- id, "fountain" or nil) and why ("first" / "better" / "gone" / "home") when the target changed, else nil.
 BexRules.STEER_HOME_HP = 0.5
+BexRules.STEER_KEEP = 2.0
 
 -- Her own HP rule for the way home in the Mass: under 0.3, or under STEER_HOME_HP while a hero hit her. o: hp, hurt.
 function BexRules.SteerHome(o)
@@ -438,12 +440,15 @@ function BexRules.MassSteer(s, o)
 		end
 		return changeTo(nearest and nearest.id, "gone")
 	end
+	if o.now - (s.since or o.now) < BexRules.STEER_KEEP then
+		return s, nil
+	end
 	local best = nil
 	for _, group in ipairs(groups) do
 		if
 			group ~= kept
 			and (group.dist or math.huge) <= BexRules.MASS_REACH
-			and (group.heroes > kept.heroes or group.lowCore == true and kept.lowCore ~= true)
+			and (group.heroes > kept.heroes or group.heroes == kept.heroes and group.lowCore == true and kept.lowCore ~= true)
 			and (best == nil or BetterGroup(group, best))
 		then
 			best = group
