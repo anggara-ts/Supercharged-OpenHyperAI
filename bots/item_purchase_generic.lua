@@ -2997,6 +2997,11 @@ ItemPurchase.ItemPurchaseThink = ItemPurchaseThink
 -- [SHy-PERF] timing (#52): bots/lib/systems/perf.lua
 do
 	local Perf = require(GetScriptDirectory() .. "/lib/systems/perf")
+	-- MEASUREMENT BUILD (#52): the purchase.gate arm of [SHy-AB] skips the frames the think's 1 s gate stops anyway.
+	local PurchaseGate = require(GetScriptDirectory() .. "/lib/systems/purchase_gate")
+	ItemPurchaseThink = PurchaseGate.Wrap(ItemPurchaseThink, function()
+		return bot
+	end)
 	ItemPurchaseThink = Perf.Wrap("ItemPurchaseThink", ItemPurchaseThink)
 end
 return ItemPurchase

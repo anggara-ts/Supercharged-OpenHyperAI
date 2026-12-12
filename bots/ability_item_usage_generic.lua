@@ -3,12 +3,13 @@ local Usage = {}
 local PerfParts = require(GetScriptDirectory() .. "/lib/systems/perf")
 -- Perf.Part helpers for ItemUsageThink (#52).
 local function PartStart()
-	return RealTime ~= nil and RealTime() or nil
+	-- Ends the running lap (PerfParts.Lap below, #52 game 129: a third of the think was in no part).
+	return PerfParts.Lap(nil)
 end
 local function PartEnd(name, startedAt)
-	if startedAt ~= nil then
-		PerfParts.Part(name, RealTime() - startedAt)
-	end
+	-- The lap that starts after each timed part; the next PerfParts.Lap in ItemUsageThink ends it.
+	local after = name == "watchers" and "last-will" or name == "items" and "last-stand" or "dispel"
+	PerfParts.PartSince(name, startedAt, after)
 end
 local bot = GetBot()
 local botName = bot:GetUnitName()
@@ -2921,6 +2922,9 @@ function Usage.LogBlinkInitiate(what, wait, allyCount, enemyCount, stronger)
 	)
 end
 Usage.ConsiderItemDesire["item_blink"] = function(item)
+	-- detail=blink.* (#52, game 129: Bex 316 ms per 5 min, the dearest item rule): the time of each step, up to the
+	-- step that returns. Timing only.
+	local perfAt = PerfParts.Clock()
 	local castRange = 1200
 	if item:GetName() == "item_arcane_blink" then
 		castRange = 1400
@@ -2981,6 +2985,7 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 			return BOT_ACTION_DESIRE_HIGH, blinkLocation, "ground", nil
 		end
 	end
+	perfAt = PerfParts.DetailSince("blink.retreat", perfAt)
 	attackingAllies = bot:GetNearbyHeroes(1600, false, BOT_MODE_ATTACK)
 	if
 		#attackingAllies <= 1
@@ -3017,6 +3022,7 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 			end
 		end
 	end
+	perfAt = PerfParts.DetailSince("blink.farm", perfAt)
 	-- (#134) A dangerous skillshot about to hit: Blink to the side of its line (a Blink toward base can stay on the
 	-- line, the shot usually flies that way), on the side of our base, plus the part of the way home along it.
 	do
@@ -3047,6 +3053,7 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 			return BOT_ACTION_DESIRE_HIGH, retreatLocation, "ground", nil
 		end
 	end
+	perfAt = PerfParts.DetailSince("blink.dodge", perfAt)
 	if Fu.IsGoingOnSomeone(bot) then
 		if
 			bot.shouldBlink ~= nil
@@ -3119,6 +3126,7 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 			end
 		end
 	end
+	PerfParts.DetailSince("blink.initiate", perfAt)
 	return BOT_ACTION_DESIRE_NONE
 end
 Usage.ConsiderItemDesire["item_overwhelming_blink"] = function(item)
@@ -12959,6 +12967,8 @@ local function MuteCloneChat()
 	)
 end
 function ItemUsageThink()
+	-- [SHy-PERFSUM] parts= (#52): back-to-back laps, each ended by the next PerfParts.Lap or the end of the think.
+	PerfParts.Lap("trackers")
 	local _perfT0 = nil
 	if MatchTrace.PerfEnabled and MatchTrace.PerfEnabled() and RealTime then
 		_perfT0 = RealTime()
@@ -13010,6 +13020,7 @@ function ItemUsageThink()
 			return
 		end
 	end
+	PerfParts.Lap("holds")
 	-- Stop walking to an out-of-range deflect creep right after the order (#12, maintainer 2026-12-05).
 	do
 		local okStop, stopped = pcall(Usage.StopDeflectChase)
@@ -13047,6 +13058,7 @@ function ItemUsageThink()
 		_perfDone()
 		return
 	end
+	PerfParts.Lap("self-items")
 	do
 		local okX, dropped = pcall(Usage.DropForeignItems)
 		if okX and dropped then
@@ -13084,6 +13096,8 @@ function ItemUsageThink()
 			return
 		end
 	end
+	-- glyph: Techies' M.A.D. hold and the Glyphed-tower walk-out.
+	PerfParts.Lap("glyph")
 	-- A hero script holding for a cast it just ordered (Techies' M.A.D. plant): no item order
 	-- that would replace it.
 	if BotBuild ~= nil and BotBuild.MadHoldActive ~= nil then
@@ -13099,6 +13113,7 @@ function ItemUsageThink()
 		_perfDone()
 		return
 	end
+	PerfParts.Lap("last-hit")
 	-- Laning last hits every frame (#71): the attack on the right frame, the wind-up release / cancel. While it owns
 	-- the hit, no kiting step, item or spell order replaces it. It lets go while an enemy tower hits the bot, so the
 	-- tower-aggro step below still runs.
@@ -13111,18 +13126,21 @@ function ItemUsageThink()
 		_perfDone()
 		return
 	end
+	PerfParts.Lap("tower-aggro")
 	-- Tower aggro: one attack order on an allied lane creep in the tower's range (Usage.StopDeflectChase cancels the walk
 	-- to it), or a throttled tower-deflect-skip line saying why not.
 	local okDeaggro, deaggroed = pcall(Usage.DeflectTowerAggro)
 	if okDeaggro and deaggroed then
 		return
 	end
+	PerfParts.Lap("kite")
 	-- Kiting for ranged heroes in every mode: a step away from a melee hero, lane creep or neutral hitting them, between
 	-- attacks (#72; the override attack mode kites from its own Think).
 	local okKite, kited = pcall(SpecialUnits.TryKiteInAttack, bot)
 	if okKite and kited then
 		return
 	end
+	PerfParts.Lap("logs")
 	LogHumanPing()
 	pcall(Usage.LogStuck)
 	pcall(Usage.LogModeFlip)
@@ -13162,6 +13180,7 @@ function ItemUsageThink()
 		_perfDone()
 		return
 	end
+	PerfParts.Lap("roam-hits")
 	-- Team roam's last hit (snipe, or a hunt on a creep) without a mode change (#165). No return: items below may
 	-- still replace the order, as they could while team roam ran as a mode.
 	local okLH, errLH = pcall(LastHitOverlay.Think, bot)
