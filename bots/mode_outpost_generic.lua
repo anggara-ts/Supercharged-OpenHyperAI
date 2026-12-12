@@ -2322,6 +2322,19 @@ heroSpecificDesire["npc_dota_hero_ringmaster"] = function()
 	end
 	return BOT_MODE_DESIRE_NONE
 end
+heroSpecificDesire["npc_dota_hero_bex"] = function()
+	-- #406, game 126: every Shriek was cut right after its cast point (no CHANNELLED behavior in npc_dota_hero_bex.txt,
+	-- so no channel guard saw it) and 5 Howling Mass orders were replaced in their 1.0s cast point. hero_bex.lua asks
+	-- for this hold before the order (bot._bexHoldWantAt) and holds until the Shriek ends or the Mass is up
+	-- (bot._castHoldUntil); this Think gives no order meanwhile.
+	local now = DotaTime()
+	local wantAt = bot._bexHoldWantAt
+	if (wantAt ~= nil and now - wantAt < 0.6) or now < (bot._castHoldUntil or -1) then
+		bot._outpostHoldUntil = now + 0.35
+		return BOT_DESIRE_OVERRIDE * 1.5
+	end
+	return BOT_MODE_DESIRE_NONE
+end
 heroSpecificDesire["npc_dota_hero_snapfire"] = function()
 	if highPriorityAbility == nil then
 		highPriorityAbility = bot:GetAbilityByName("snapfire_mortimer_kisses")

@@ -181,17 +181,38 @@ local function HittableHeroesNear(location, radius)
 	return heroes
 end
 
+-- The item think calls this instead of SkillsComplement while the cast hold is on (bot._castHoldUntil, the Puck and
+-- Ringmaster pattern): the Shriek and Mass tracking and the Shriek stop keep running inside the hold.
+function X.CastHoldTick()
+	X.TrackShriek()
+	X.TrackMass()
+	X.TrackCombo()
+	if bot._bexShriek ~= nil and bot._bexShriek.running then
+		X.ConsiderShriekStop()
+	end
+end
+
 function X.SkillsComplement()
 	X.TrackShriek()
 	X.TrackMass()
 	X.CheckGraspSelfProbe()
 	X.TrackCombo()
-	if bot:IsChanneling() then
-		-- Fu.CanNotUseAbility is true for the whole channel, so the stop is checked first (as Keeper's Illuminate End).
-		X.ConsiderShriekStop()
+	-- A Shriek on its way or running: no other order (game 126: a Grasp and a Mass order in the next thinks replaced the
+	-- Shriek). Fu.CanNotUseAbility is true for a real channel, so the stop is checked first (as Keeper's Illuminate End).
+	if bot._bexShriek ~= nil then
+		if bot._bexShriek.running then
+			X.ConsiderShriekStop()
+		end
 		return
 	end
-	if Fu.CanNotUseAbility(bot) or bot:IsInvisible() then
+	if bot:IsChanneling() then
+		return
+	end
+	if bot._bexPending ~= nil then
+		X.RunPending()
+		return
+	end
+	if Fu.CanNotUseAbility(bot) or bot:IsInvisible() or X.OrderLocked() then
 		return
 	end
 	context = AbilityContext.Build(bot)
@@ -202,15 +223,14 @@ function X.SkillsComplement()
 	nearbyAllies = context.allies
 	howlingMassDesire, howlingMassWhy = X.ConsiderHowlingMass()
 	if howlingMassDesire > 0 then
-		X.Log("mass", 5, "howling-mass why=%s heroes=%d hp=%.2f", howlingMassWhy, #nearbyEnemies, hpRatio)
-		bot._bexMass = { start = DotaTime(), loc = bot:GetLocation(), why = howlingMassWhy }
-		bot:Action_UseAbility(howlingMassAbility)
+		X.Request("mass", nil, howlingMassWhy)
 		return
 	end
 	engorgeDesire, engorgeWhy = X.ConsiderEngorge()
 	if engorgeDesire > 0 then
 		X.Log("engorge", 3, "engorge why=%s", engorgeWhy)
 		bot:Action_UseAbility(engorgeAbility)
+		X.Lock(engorgeAbility, 0)
 		return
 	end
 	if X.RunCombo() then
@@ -228,12 +248,14 @@ function X.SkillsComplement()
 		)
 		Fu.SetQueuePtToINT(bot, true)
 		bot:ActionQueue_UseAbilityOnLocation(cosmicHorrorsAbility, cosmicHorrorsLocation)
+		X.Lock(cosmicHorrorsAbility, cosmicHorrorsAbility:GetCastPoint())
 		return
 	end
 	eldritchGraspDesire, eldritchGraspTarget = X.ConsiderEldritchGrasp()
 	if eldritchGraspDesire > 0 then
 		Fu.SetQueuePtToINT(bot, true)
 		bot:ActionQueue_UseAbilityOnEntity(eldritchGraspAbility, eldritchGraspTarget)
+		X.Lock(eldritchGraspAbility, 0)
 		return
 	end
 	tendrilDesire, tendrilLocation = X.ConsiderTendril()
@@ -241,6 +263,7 @@ function X.SkillsComplement()
 		X.Log("tendril", 5, "tendril dist=%.0f", GetUnitToLocationDistance(bot, tendrilLocation))
 		Fu.SetQueuePtToINT(bot, true)
 		bot:ActionQueue_UseAbilityOnLocation(tendrilAbility, tendrilLocation)
+		X.Lock(tendrilAbility, tendrilAbility:GetCastPoint())
 		return
 	end
 	shriekDesire, shriekLocation, shriekWhy = X.ConsiderShriek()
@@ -464,21 +487,117 @@ function X.ConsiderShriek()
 	return BOT_ACTION_DESIRE_NONE, nil, nil
 end
 
+-- Order lock: after a spell order, no other spell order until that spell's cooldown shows or its cast point (plus
+-- 0.35s) is over. Game 126, t=1493: Shriek, Eldritch Grasp and The Howling Mass were ordered in three thinks of one
+-- second, each order replacing the one before.
+function X.Lock(ability, castPoint)
+	bot._bexLock = { ability = ability, untilAt = DotaTime() + (castPoint or 0) + 0.35 }
+end
+
+function X.OrderLocked()
+	local lock = bot._bexLock
+	if lock == nil then
+		return false
+	end
+	if DotaTime() >= lock.untilAt or lock.ability:GetCooldownTimeRemaining() > 0 then
+		bot._bexLock = nil
+		return false
+	end
+	return true
+end
+
+-- The cast hold for Shriek and The Howling Mass (the Puck / Ringmaster pattern, hero_puck.lua, hero_ringmaster.lua).
+-- Game 126: all 14 Shriek orders read never-started, and 5 Mass orders never brought the Mass up. Shriek has
+-- AbilityChannelTime 4.0 but no DOTA_ABILITY_BEHAVIOR_CHANNELLED (npc_dota_hero_bex.txt), so the engine's channel
+-- guards (bot:IsChanneling(), OhaCastGuard, Fu.CanNotUseAction) did not see it, and the next mode Think's move or
+-- attack order ended it (the attack and retreat modes acted in the same second: [SHy-LANE] desire-zero,
+-- [SHy-RETREAT] hard-retreat). The Mass has AbilityCastPoint 1.0: the retreat mode's move replaced it at t=2012.
+-- Now: the order waits until the outpost mode's hold is the active mode (mode_outpost_generic.lua heroSpecificDesire
+-- for Bex: no order at all while held), at most HOLD_WAIT seconds, then goes out with bot._castHoldUntil set, so the
+-- item think and every wrapped mode Think wait too until the Shriek ends or the Mass is up.
+local HOLD_WAIT = 0.4
+-- Shriek: AbilityCastPoint 0.3 + AbilityChannelTime 4.0, and time to turn (MovementTurnRate 0.6). Mass: AbilityCastPoint
+-- 1.0 and a little more.
+local SHRIEK_HOLD = 0.3 + 4.0 + 0.5
+local MASS_HOLD = 1.0 + 0.3
+
+function X.Request(kind, location, why)
+	local now = DotaTime()
+	bot._bexPending = { kind = kind, location = location, why = why, at = now, hp = hpRatio }
+	bot._bexHoldWantAt = now
+	X.RunPending()
+end
+
+-- The pending order: cast once the outpost hold is the active mode (or HOLD_WAIT is over), drop it when it is stale.
+function X.RunPending()
+	local pending = bot._bexPending
+	if pending == nil then
+		return
+	end
+	local now = DotaTime()
+	local age = now - pending.at
+	local held = bot:GetActiveMode() == (BOT_MODE_OUTPOST or 26)
+	if age > HOLD_WAIT + 0.3 then
+		bot._bexPending, bot._bexHoldWantAt = nil, nil
+		X.Log("hold-drop", 5, "hold-drop kind=%s why=%s waited=%.2f", pending.kind, pending.why, age)
+		return
+	end
+	if not held and age < HOLD_WAIT then
+		return
+	end
+	local ability = pending.kind == "mass" and howlingMassAbility or shriekAbility
+	if not Fu.CanCastAbility(ability) or Fu.CanNotUseAbility(bot) then
+		if age >= HOLD_WAIT then
+			bot._bexPending, bot._bexHoldWantAt = nil, nil
+			X.Log("hold-drop", 5, "hold-drop kind=%s why=%s waited=%.2f not-castable", pending.kind, pending.why, age)
+		end
+		return
+	end
+	bot._bexPending = nil
+	if pending.kind == "mass" then
+		X.FireMass(pending, held, age)
+	else
+		X.FireShriek(pending, held, age)
+	end
+end
+
+function X.FireMass(pending, held, waited)
+	local now = DotaTime()
+	X.Log(
+		"mass",
+		1,
+		"howling-mass why=%s heroes=%d hp=%.2f held=%s waited=%.2f",
+		pending.why,
+		#HittableHeroesNear(bot:GetLocation(), 600),
+		Fu.GetHP(bot),
+		tostring(held),
+		waited
+	)
+	bot._bexMass = { start = now, loc = bot:GetLocation(), why = pending.why, castHp = Fu.GetHP(bot) }
+	bot._castHoldUntil = now + MASS_HOLD
+	bot:Action_UseAbility(howlingMassAbility)
+end
+
 -- In The Howling Mass Shriek is No Target (tooltip); whether the bot API's point order still works then is unverified,
 -- so the order follows the ability's behavior at the time, or the Mass modifier.
-function X.CastShriek(location, why)
+function X.FireShriek(pending, held, waited)
+	local now = DotaTime()
+	local location = pending.location
 	local behavior = shriekAbility:GetBehavior() or 0
 	local noTarget = bit.band(behavior, DOTA_ABILITY_BEHAVIOR_NO_TARGET or 4) ~= 0 or bot:HasModifier(MASS_MODIFIER)
 	X.Log(
 		"shriek",
 		4,
-		"shriek-cast why=%s order=%s dist=%.0f hp=%.2f",
-		why,
+		"shriek-cast why=%s order=%s dist=%.0f hp=%.2f held=%s waited=%.2f",
+		pending.why,
 		noTarget and "no-target" or "point",
 		location and GetUnitToLocationDistance(bot, location) or 0,
-		hpRatio
+		Fu.GetHP(bot),
+		tostring(held),
+		waited
 	)
-	bot._bexShriek = { start = DotaTime(), lastHit = DotaTime(), why = why, mass = noTarget, started = false }
+	bot._bexShriek = { start = now, lastHit = now, why = pending.why, mass = noTarget, seen = {} }
+	bot._castHoldUntil = now + SHRIEK_HOLD
 	if noTarget or location == nil then
 		bot:Action_UseAbility(shriekAbility)
 	else
@@ -486,16 +605,38 @@ function X.CastShriek(location, why)
 	end
 end
 
--- While channelling Shriek: the cone follows Bex's facing ("can turn slowly", tooltip); keep channelling while an enemy
--- hero is in it, stop it (bex_shriek_stop) when none is for a moment, when she is low and being hit, or when the HP
--- she is losing would kill her within a second ("dying").
+function X.CastShriek(location, why)
+	X.Request("shriek", location, why)
+end
+
+function X.ReleaseHold()
+	bot._castHoldUntil, bot._bexHoldWantAt = nil, nil
+end
+
+-- What the API shows of a Shriek. No CHANNELLED behavior, so bot:IsChanneling() may stay false: any of these counts as
+-- on; the cooldown shows that the cast went out.
+function X.ShriekSignals()
+	local active = bot:GetCurrentActiveAbility()
+	local signals = {
+		channel = bot:IsChanneling() == true,
+		ability = shriekAbility:IsChanneling() == true,
+		active = active ~= nil and active:GetName() == "bex_shriek",
+		stop = shriekStopAbility:GetName() == "bex_shriek_stop" and shriekStopAbility:IsHidden() == false,
+		phase = shriekAbility:IsInAbilityPhase() == true,
+		cd = shriekAbility:GetCooldownTimeRemaining() > 0,
+	}
+	signals.on = signals.channel or signals.ability or signals.active or signals.stop
+	return signals
+end
+
+-- While the Shriek runs: the cone follows Bex's facing ("can turn slowly", tooltip); keep it while an enemy hero is in
+-- it, stop it (bex_shriek_stop) when none is for a moment, when she is low and being hit, or when the HP she is losing
+-- would kill her within a second ("dying").
 function X.ConsiderShriekStop()
 	local state = bot._bexShriek
-	local active = bot:GetCurrentActiveAbility()
-	if state == nil or active == nil or active:GetName() ~= "bex_shriek" then
+	if state == nil or state.stopAt ~= nil then
 		return
 	end
-	state.started = true
 	local now = DotaTime()
 	local inMass = state.mass or bot:HasModifier(MASS_MODIFIER)
 	local origin = bot:GetLocation()
@@ -537,41 +678,101 @@ function X.ConsiderShriekStop()
 		X.Log("shriek-stop-na", 20, "shriek-stop unavailable why=%s", why)
 		return
 	end
-	state.stopWhy = why
+	state.stopWhy, state.stopAt = why, now
 	bot:Action_UseAbility(shriekStopAbility)
 end
 
--- The end of a Shriek channel: how long it ran, the most heroes in the cone, and how it ended (stop / ended).
+-- The Shriek from the order to its end. started: the cooldown or an "on" signal showed. A one-time probe line 0.6s in
+-- names the signals the API gives (shriek-probe), so the next game shows which one tracks the channel. The end: no
+-- "on" signal any more (after one was seen), or, when only the cooldown showed, the 4.0s channel time is over.
+-- shriek-end how=never-started: 1.2s after the order nothing showed (refused, or cut in the cast point).
 function X.TrackShriek()
 	local state = bot._bexShriek
 	if state == nil then
 		return
 	end
 	local now = DotaTime()
-	if bot:IsChanneling() then
-		return
+	local age = now - state.start
+	local signals = X.ShriekSignals()
+	for _, key in ipairs({ "channel", "ability", "active", "stop", "cd" }) do
+		if signals[key] then
+			state.seen[key] = true
+		end
 	end
-	if not state.started and now - state.start < 1.0 then
+	if signals.on then
+		state.seenOn = true
+	end
+	if signals.cd and state.wentOffAt == nil then
+		state.wentOffAt = now
+	end
+	if bot:IsStunned() or bot:IsSilenced() or bot:IsHexed() then
+		state.disabled = true
+	end
+	state.started = state.seenOn or state.wentOffAt ~= nil
+	if not state.probed and age >= 0.6 then
+		state.probed = true
+		X.Log(
+			"shriek-probe",
+			30,
+			"shriek-probe secs=%.1f channel=%s ability=%s active=%s stop=%s cd=%s phase=%s mode=%d",
+			age,
+			tostring(signals.channel),
+			tostring(signals.ability),
+			tostring(signals.active),
+			tostring(signals.stop),
+			tostring(signals.cd),
+			tostring(signals.phase),
+			bot:GetActiveMode()
+		)
+	end
+	local how = nil
+	if not state.started then
+		if age >= 1.2 and not signals.phase then
+			how = "never-started"
+		end
+	elseif state.seenOn then
+		if not signals.on and not signals.phase then
+			how = state.stopWhy or "ended"
+		end
+	elseif now - (state.wentOffAt or now) >= 4.0 or state.stopAt ~= nil and now - state.stopAt >= 0.2 then
+		how = state.stopWhy or "ended-timer"
+	end
+	state.running = state.started and how == nil
+	if how == nil then
 		return
 	end
 	bot._bexShriek = nil
+	X.ReleaseHold()
 	local combo = bot._bexCombo
 	if combo ~= nil and state.why == "combo" then
 		combo.shriekHits = state.maxHeroes or 0
 		combo.shriekDone = true
 	end
-	if not state.started then
-		X.Log("shriek-end", 1, "shriek-end secs=0 how=never-started why=%s", state.why)
+	local seen = {}
+	for key in pairs(state.seen) do
+		seen[#seen + 1] = key
+	end
+	table.sort(seen)
+	if how == "never-started" then
+		X.Log(
+			"shriek-end",
+			1,
+			"shriek-end secs=0 how=never-started why=%s mode=%d disabled=%s",
+			state.why,
+			bot:GetActiveMode(),
+			tostring(state.disabled == true)
+		)
 		return
 	end
 	X.Log(
 		"shriek-end",
 		1,
-		"shriek-end secs=%.1f heroesMax=%d how=%s why=%s",
-		now - state.start,
+		"shriek-end secs=%.1f heroesMax=%d how=%s why=%s seen=%s",
+		age,
 		state.maxHeroes or 0,
-		state.stopWhy or "ended",
-		state.why
+		how,
+		state.why,
+		#seen > 0 and table.concat(seen, ",") or "-"
 	)
 end
 
@@ -869,6 +1070,7 @@ function X.RunCombo()
 			combo.anchor, combo.issuedAt = target, now
 			X.ComboLog(combo, Short(target), #HittableHeroesNear(target:GetLocation(), TentacleRange()))
 			bot:Action_UseAbilityOnEntity(eldritchGraspAbility, target)
+			X.Lock(eldritchGraspAbility, 0)
 			return true
 		end
 		if eldritchGraspAbility:GetCooldownTimeRemaining() > 0 then
@@ -913,6 +1115,7 @@ function X.RunCombo()
 			combo.spot, combo.issuedAt = spot, now
 			X.ComboLog(combo, string.format("%.0f,%.0f", x, y), #HittableHeroesNear(spot, ImpactRadius()))
 			bot:Action_UseAbilityOnLocation(cosmicHorrorsAbility, spot)
+			X.Lock(cosmicHorrorsAbility, cosmicHorrorsAbility:GetCastPoint())
 			return true
 		end
 		if cosmicHorrorsAbility:GetCooldownTimeRemaining() > 0 then
@@ -987,7 +1190,7 @@ function X.TrackCombo()
 		combo.step = "done"
 		return
 	end
-	if combo.step == "channel" and not bot:IsChanneling() and bot._bexShriek == nil then
+	if combo.step == "channel" and bot._bexShriek == nil and bot._bexPending == nil then
 		combo.step = "done"
 		return
 	end
@@ -1033,29 +1236,53 @@ function X.LogComboEnd(combo)
 end
 
 -- The Howling Mass: when it ends, how far Bex moved in it (does the bot steer the ball with move orders? unverified).
+-- A Mass that never came up 1.5s after the order (AbilityCastPoint 1.0) is howling-mass-missed with the HP at the
+-- order (castHp), whether she was stunned, silenced or hexed in the cast point, and secs (game 126: a Mass ordered
+-- just before she died was logged at her respawn 33s later, with her full respawn HP; secs shows such a late line).
 function X.TrackMass()
 	local state = bot._bexMass
 	if state == nil then
 		return
 	end
+	local now = DotaTime()
 	if bot:HasModifier(MASS_MODIFIER) then
-		state.up = true
+		if not state.up then
+			state.up = true
+			if bot._bexShriek == nil then
+				X.ReleaseHold()
+			end
+		end
 		return
 	end
-	if not state.up and DotaTime() - state.start < 2.0 then
+	if not state.up then
+		if bot:IsStunned() or bot:IsSilenced() or bot:IsHexed() then
+			state.disabled = true
+		end
+		if now - state.start < 1.5 then
+			return
+		end
+		bot._bexMass = nil
+		if bot._bexShriek == nil then
+			X.ReleaseHold()
+		end
+		X.Log(
+			"mass-end",
+			1,
+			"howling-mass-missed why=%s castHp=%.2f secs=%.1f disabled=%s mode=%d",
+			state.why,
+			state.castHp or -1,
+			now - state.start,
+			tostring(state.disabled == true),
+			bot:GetActiveMode()
+		)
 		return
 	end
 	bot._bexMass = nil
-	if not state.up then
-		-- The order went out but the Mass never came up (stunned in the 1.0s cast point, or the order was replaced).
-		X.Log("mass-end", 1, "howling-mass-missed why=%s hp=%.2f", state.why, Fu.GetHP(bot))
-		return
-	end
 	X.Log(
 		"mass-end",
 		1,
 		"howling-mass-end secs=%.1f moved=%.0f why=%s hp=%.2f",
-		DotaTime() - state.start,
+		now - state.start,
 		GetUnitToLocationDistance(bot, state.loc),
 		state.why,
 		Fu.GetHP(bot)

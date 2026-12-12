@@ -327,9 +327,13 @@ T.test("bex: an empty Shriek cone is stopped, and the end is logged", function()
 		return channeling
 	end
 	bot.GetCurrentActiveAbility = function()
-		return shriek
+		return channeling and shriek or nil
 	end
-	bot._bexShriek = { start = 0, lastHit = 0, why = "test", started = false }
+	-- Shriek Stop shows only while she shrieks (the [SHy-API] dump: bex_shriek_stop(h)).
+	bot:GetAbilityByName("bex_shriek_stop").IsHidden = function()
+		return not channeling
+	end
+	bot._bexShriek = { start = 0, lastHit = 0, why = "test", seen = {} }
 	Stub.time = 0.3
 	X.SkillsComplement()
 	T.eq(#orders, 0, "0.3s without a hero in the cone: keep channelling")
@@ -516,7 +520,12 @@ T.test("bex: the combo, Grasp first: Grasp on the ally, Cosmic Horrors at once, 
 	held["modifier_bex_cosmic_horrors_rooted"] = true
 	Stub.time = 1.0
 	X.SkillsComplement()
-	T.eq(orders[3], "bex_shriek", "step 3: Shriek at the rooted heroes")
+	T.eq(#orders, 2, "step 3 asks for the cast hold first")
+	T.ok(bot._bexHoldWantAt ~= nil, "the hold is asked for")
+	Stub.time = 1.5
+	X.SkillsComplement()
+	T.eq(orders[3], "bex_shriek", "step 3: Shriek at the rooted heroes, once the hold wait is over")
+	T.ok(bot._castHoldUntil ~= nil and bot._castHoldUntil > 5, "the cast hold covers the 4s channel")
 	T.ok(printed("combo variant=grasp%-first target=%S+ enemies=2 step=shriek"), "both in the cone")
 
 	local channeling = true
@@ -524,7 +533,10 @@ T.test("bex: the combo, Grasp first: Grasp on the ally, Cosmic Horrors at once, 
 		return channeling
 	end
 	bot.GetCurrentActiveAbility = function()
-		return shriek
+		return channeling and shriek or nil
+	end
+	bot:GetAbilityByName("bex_shriek_stop").IsHidden = function()
+		return not channeling
 	end
 	shriek.IsFullyCastable = function()
 		return false
@@ -541,4 +553,112 @@ T.test("bex: the combo, Grasp first: Grasp on the ally, Cosmic Horrors at once, 
 		"the end line"
 	)
 	T.eq(bot._bexCombo, nil, "combo state cleared")
+	T.eq(bot._castHoldUntil, nil, "the hold is released when the Shriek ends")
+end)
+
+-- 8. Game 126: Shriek is no engine channel, and the Mass has a 1.0s cast point ---------------------------------------
+
+T.test("bex: a Shriek whose cooldown shows counts as started even when IsChanneling stays false", function()
+	local X = loadBex()
+	local bot, orders = ready({ "bex_shriek", "bex_shriek_stop" })
+	local shriek = bot:GetAbilityByName("bex_shriek")
+	bot:GetAbilityByName("bex_shriek_stop").IsHidden = function()
+		return true
+	end
+	bot.GetActiveMode = function()
+		return BOT_MODE_OUTPOST or 26
+	end
+	Stub.time = 0
+	X.CastShriek(bot._loc + Vector(500, 0, 0), "test")
+	T.eq(orders[1], "bex_shriek", "the outpost hold is on: the order goes out at once")
+	T.ok(bot._castHoldUntil ~= nil, "cast hold on")
+	shriek.GetCooldownTimeRemaining = function()
+		return 20
+	end
+	Stub.time = 0.7
+	X.CastHoldTick()
+	T.ok(
+		printed("shriek%-probe secs=0%.7 channel=false ability=false active=false stop=false cd=true"),
+		"the probe line"
+	)
+	T.eq(bot._bexShriek ~= nil and bot._bexShriek.running, true, "running on the cooldown signal")
+	Stub.time = 4.1
+	X.CastHoldTick()
+	T.ok(bot._bexShriek ~= nil, "still on before the 4.0s channel time")
+	Stub.time = 4.8
+	X.CastHoldTick()
+	T.ok(printed("shriek%-end secs=4%.8 heroesMax=0 how=ended%-timer why=test seen=cd"), "the end line")
+	T.eq(bot._castHoldUntil, nil, "hold released")
+end)
+
+T.test("bex: a Shriek that never shows is never-started, with the mode and the hold released", function()
+	local X = loadBex()
+	local bot = ready({ "bex_shriek", "bex_shriek_stop" })
+	bot:GetAbilityByName("bex_shriek_stop").IsHidden = function()
+		return true
+	end
+	bot.GetActiveMode = function()
+		return BOT_MODE_OUTPOST or 26
+	end
+	Stub.time = 0
+	X.CastShriek(bot._loc + Vector(500, 0, 0), "test")
+	Stub.time = 1.3
+	X.SkillsComplement()
+	T.ok(printed("shriek%-end secs=0 how=never%-started why=test mode=%d+ disabled=false"), "never-started kept")
+	T.eq(bot._bexShriek, nil, "state cleared")
+	T.eq(bot._castHoldUntil, nil, "hold released")
+end)
+
+T.test(
+	"bex: The Howling Mass waits for the hold, then holds its cast point; a miss logs the HP at the order",
+	function()
+		local X = loadBex()
+		local bot, orders = ready({ "bex_howling_mass" })
+		local mode = BOT_MODE_ATTACK
+		bot.GetActiveMode = function()
+			return mode
+		end
+		Stub.time = 0
+		X.Request("mass", nil, "save")
+		T.eq(#orders, 0, "attack mode active: the order waits for the hold")
+		mode = BOT_MODE_OUTPOST or 26
+		Stub.time = 0.2
+		X.SkillsComplement()
+		T.eq(orders[1], "bex_howling_mass", "the hold is on: the Mass goes out")
+		T.ok(printed("howling%-mass why=save heroes=%d+ hp=%S+ held=true waited=0%.20"), "the cast line")
+		T.ok(bot._castHoldUntil ~= nil, "the cast point is held")
+		Stub.time = 1.8
+		X.SkillsComplement()
+		T.ok(
+			printed("howling%-mass%-missed why=save castHp=%S+ secs=1%.6 disabled=false"),
+			"missed, with the HP at the order"
+		)
+		T.eq(bot._castHoldUntil, nil, "hold released")
+	end
+)
+
+T.test("bex: one spell order at a time (game 126: Shriek, Grasp and Mass in one second)", function()
+	local X = loadBex()
+	local bot = ready({ "bex_eldritch_grasp" })
+	local grasp = bot:GetAbilityByName("bex_eldritch_grasp")
+	Stub.time = 0
+	X.Lock(grasp, 0)
+	T.eq(X.OrderLocked(), true, "locked right after the order")
+	grasp.GetCooldownTimeRemaining = function()
+		return 14
+	end
+	T.eq(X.OrderLocked(), false, "free once the cooldown shows")
+	X.Lock(grasp, 0)
+	grasp.GetCooldownTimeRemaining = function()
+		return 0
+	end
+	Stub.time = 0.4
+	T.eq(X.OrderLocked(), false, "free after 0.35s past the cast point")
+end)
+
+T.test("bex: the outpost mode holds Bex while she asks for it or casts", function()
+	T.ok(
+		string.find(T.read("bots/mode_outpost_generic.lua"), 'heroSpecificDesire["npc_dota_hero_bex"]', 1, true),
+		"a Bex hold desire"
+	)
 end)
