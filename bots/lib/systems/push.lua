@@ -1446,25 +1446,41 @@ local function WindowLane(bot, lane, adv)
 	elseif was == nil or adv.laneTarget ~= nil and (adv.laneTarget:IsNull() or not adv.laneTarget:IsAlive()) then
 		-- The strength push's lane and target first (Push.StrengthLaneHint: a running strength window, or for an Aegis
 		-- window the one that ended for the Aegis), else from where the bots stand.
+		-- A restart that does not keep its lane says so (why=restart-repick).
+		local repickWhy = restart == "restart-repick" and restart or nil
 		local hintLane, hintWhy
 		hintLane, hintTarget, hintWhy = Push.StrengthLaneHint(adv)
 		if hintLane ~= nil then
-			adv.lane, why = hintLane, hintWhy
+			adv.lane, why = hintLane, repickWhy or hintWhy
 		else
-			adv.lane, why = Push.WhichLaneToPush(bot, lane), was == nil and "pick" or "target-down"
-		end
-		if restart == "restart-repick" then
-			why = restart
+			adv.lane, why = Push.WhichLaneToPush(bot, lane), repickWhy or (was == nil and "pick" or "target-down")
 		end
 	end
 	if why ~= nil then
 		local prevTarget = adv.laneTarget
 		adv.laneTarget, adv.baseFirstTarget = hintTarget or getLaneTargetBuilding(adv.lane), nil
-		-- The kept lane's target is judged by the heroes at it (Push.DeadHgTarget's restartKept).
-		adv.restartTarget = restart == "restart-kept" and adv.laneTarget or nil
-		Push.LogWindowLane(adv, was, why, bot)
+		if adv.lane ~= was and not Fu.IsMeepoClone(bot) then
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s window-lane lane=%s why=%s was=%s window=%s target=%s from=%s",
+					now,
+					GetTeam() == TEAM_DIRE and "dire" or "radiant",
+					tostring(adv.lane),
+					why,
+					tostring(was or "-"),
+					tostring(adv.why),
+					adv.laneTarget ~= nil and (string.gsub(adv.laneTarget:GetUnitName(), "npc_dota_", "")) or "-",
+					ShortHeroName(bot)
+				)
+			)
+		end
 		-- No enemy T4 standing: the Ancient at once, with its line (Push.WindowPickNoT4, game 105 fix A.7).
 		Push.WindowPickNoT4(adv, prevTarget)
+	end
+	-- The kept lane's target is judged by the heroes at it (Push.DeadHgTarget's restartKept).
+	if why ~= nil then
+		adv.restartTarget = restart == "restart-kept" and adv.laneTarget or nil
 	end
 	local beforeT4 = adv.lane
 	Push.WindowBaseFirstT4(bot, adv)
