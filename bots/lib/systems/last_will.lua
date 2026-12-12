@@ -302,6 +302,13 @@ function LastWill.Think(bot)
 	local state = { ttd = ttd, hp = hp, drops = drops, clickers = #clickers, enemies = #enemies }
 	local list = SPELLS[HeroShort(bot)]
 	if list == nil then
+		-- #410 (maintainer, 2026-12-12: "make huskar's last will is to fight to death instead of running"): Huskar has
+		-- no last-will spell, so his last will is a stand (bots/lib/systems/huskar_fight.lua; false for other heroes).
+		-- [SHy-CORNERED] huskar last-will-stand. The frame is not taken: his own hit-back gives the attack order.
+		local okStand, stands = pcall(require(GetScriptDirectory() .. "/lib/systems/huskar_fight").LastWill, bot, state)
+		if okStand and stands then
+			return false
+		end
 		LogNone(bot, now, "no-list", state, nil)
 		return false
 	end

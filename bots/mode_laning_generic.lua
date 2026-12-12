@@ -1062,6 +1062,13 @@ do
 		-- 100 4:00-4:26: Dark Willow went from 98% to 25% HP in laning mode with no reply). Before the deny / last hit,
 		-- whose orders would keep it in the wave. lane_aggro_step.lua; [SHy-LANE] creep-aggro-step / creep-aggro-end.
 		do
+			-- #410 (live game df7ed7d 5:00-5:09): Huskar hits back first. In a stand, and in a trade while enemy
+			-- creeps hit him with no creep of ours near, the step below and the wait spot walked him off or left
+			-- him standing (no attack for 26 s, dead at 5:09). HuskarFight.HitBack; [SHy-HUSKAR] hit-back.
+			local okHit, hitsBack = pcall(require(GetScriptDirectory() .. "/lib/systems/huskar_fight").HitBack, bot)
+			if okHit and hitsBack then
+				return
+			end
 			local AggroStep = require(GetScriptDirectory() .. "/lib/systems/lane_aggro_step")
 			local okStep, stepped = pcall(AggroStep.Think, bot, GetLaneT1(GetTeam(), botLane))
 			if not okStep and not bot._aggroStepErr then

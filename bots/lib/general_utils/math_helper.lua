@@ -27,17 +27,50 @@ local function installMathHelpers(Fu)
 		end
 		return health / maxHealth
 	end
+	-- A unit without a mana pool never lacks mana (#410; maintainer, 2026-12-12: "make mana always full but we must
+	-- gate low HP rule"). Huskar has none (Blood Magic, datafeed hero_id=59: "Huskar does not have mana";
+	-- global_overrides.lua pins his GetMana / GetMaxMana to 0, whatever the engine gives him). Fu.GetMP
+	-- used to return his HP share, so every low-mana rule was a second low-HP rule for him (the fountain trip under
+	-- 40%, Clarity, the backpack mana swap). His HP-cost spells have their own gate now (bots/lib/systems/
+	-- huskar_rules.lua). No hero name here: the pool decides. [SHy-MANA] no-pool, once per hero.
+	local noPoolLogged = {}
+	function Fu.HasNoManaPool(unit)
+		local maxMana = unit:GetMaxMana()
+		if maxMana ~= nil and maxMana > 0 then
+			return false
+		end
+		local ok, name = pcall(function()
+			return unit:IsHero() and unit:GetUnitName() or nil
+		end)
+		if ok and name ~= nil and not noPoolLogged[name] then
+			noPoolLogged[name] = true
+			pcall(
+				print,
+				string.format(
+					"[SHy-MANA] t=%.0f %s no-pool maxMana=%s mana=%s (mana share reads 1)",
+					DotaTime(),
+					(string.gsub(name, "npc_dota_hero_", "")),
+					tostring(maxMana),
+					tostring(unit:GetMana())
+				)
+			)
+		end
+		return true
+	end
 	function Fu.GetMP(unit)
 		if not Fu.IsUnitValid(unit) then
 			return 0
 		end
-		if unit:GetUnitName() == "npc_dota_hero_huskar" then
-			return unit:GetHealth() / unit:GetMaxHealth()
+		if Fu.HasNoManaPool(unit) then
+			return 1
 		end
 		return unit:GetMana() / unit:GetMaxMana()
 	end
 	function Fu.GetManaAfter(manaCost)
 		local bot = GetBot()
+		if Fu.HasNoManaPool(bot) then
+			return 1
+		end
 		return (bot:GetMana() - manaCost) / bot:GetMaxMana()
 	end
 	function Fu.GetHealthAfter(damage)
