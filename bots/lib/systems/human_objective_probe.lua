@@ -24,7 +24,7 @@
 --   [SHy-HUMAN] t= <bot> objective-probe-scan team= players=<pid:IsPlayerBot,...> members=<slot:name:IsBot:pid,...>
 --               humans=<n> found= prober= readError= extraArg=   once per team after the horn, also with no human:
 --               what each read returned (? = the read failed). extraArg: IsBot() called with one extra nil argument,
---               as the first version of Try did (ok | error:<message>).
+--               as the first version of Try did (ok:<value read> | error:<message>).
 -- Every read on a handle is pcall'd and prints ? on failure; an error in the probe itself prints
 -- `objective-probe error=` once and stops the probe.
 local Rules = require(GetScriptDirectory() .. "/lib/systems/watcher_rules")
@@ -69,8 +69,9 @@ end
 -- A method call on a handle with exactly the arguments given: value, true; or nil, false, the error. The first
 -- version always passed one argument more (an explicit nil); in the test game on 63eb5ea (a human Ogre Magi on Dire)
 -- it found no human at all, while a direct GetTeamMember(i):IsBot() read the human in the same game
--- ([SHy-GLYPH] humans=1, [SHy-LH] ally=ogre_magi human=1). Whether the engine refuses the extra argument is
--- unverified: objective-probe-scan prints extraArg=.
+-- ([SHy-GLYPH] humans=1, [SHy-LH] ally=ogre_magi human=1). The same console had "IsPlayerBot parameter 1: expected
+-- integer but got void." 10 times every 5 s (2 teams x 5 slots per refresh): IsBot and GetPlayerID both failed with
+-- the extra argument, so IsHuman fell through to IsPlayerBot(nil). objective-probe-scan prints extraArg= to show it.
 local function Try(unit, method, ...)
 	if unit == nil then
 		return nil, false, "nil handle"
@@ -192,7 +193,11 @@ local function IsHuman(member)
 	if ok and isBot ~= nil then
 		return isBot == false
 	end
-	local playerId = Try(member, "GetPlayerID")
+	-- Only a number: IsPlayerBot(nil) prints an engine warning and does not read false.
+	local playerId = PidOf(member)
+	if playerId == nil then
+		return false
+	end
 	local okPlayer, playerBot = pcall(IsPlayerBot, playerId)
 	return okPlayer and playerBot == false
 end
@@ -336,10 +341,10 @@ local function ScanLine(state, bot, now, names)
 				.. (okPid and tostring(pid) or "?")
 			if extraArg == "-" then
 				-- The first version's read: IsBot with one explicit nil argument more.
-				local okExtra, errExtra = pcall(function()
+				local okExtra, extraValue = pcall(function()
 					return member.IsBot(member, nil)
 				end)
-				extraArg = okExtra and "ok" or ("error:" .. Clip(errExtra))
+				extraArg = okExtra and ("ok:" .. tostring(extraValue)) or ("error:" .. Clip(extraValue))
 			end
 		end
 	end

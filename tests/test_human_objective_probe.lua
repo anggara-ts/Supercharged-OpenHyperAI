@@ -256,3 +256,27 @@ T.test("human objective probe: a read passes no extra argument (IsBot fails on o
 	local scan = lines("objective-probe-scan")
 	T.ok(has(scan[1], "members=1:lich:true:10,2:lina:false:11,"), tostring(scan[1]))
 end)
+
+T.test("human objective probe: a hero whose reads fail is a bot, and IsPlayerBot never gets nil", function()
+	local P, bot, human = setup()
+	human.IsBot = function()
+		error("read failed")
+	end
+	human.GetPlayerID = function()
+		error("read failed")
+	end
+	local nilCalls = 0
+	IsPlayerBot = function(pid)
+		if pid == nil then
+			nilCalls = nilCalls + 1
+		end
+		return true
+	end
+	P.Tick(bot)
+	Stub.time = 606
+	P.Tick(bot)
+	T.eq(nilCalls, 0, "the game warns on IsPlayerBot(nil) (test game on 63eb5ea)")
+	local scan = lines("objective-probe-scan")
+	T.ok(has(scan[1], "2:lina:?:?,") and has(scan[1], "humans=0"), tostring(scan[1]))
+	T.ok(has(scan[1], "readError=GetPlayerID:"), tostring(scan[1]))
+end)
