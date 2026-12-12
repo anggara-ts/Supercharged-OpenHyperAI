@@ -1016,6 +1016,7 @@ local function SummonsOnMe()
 			Fu.IsValid(unit)
 			and not unit:IsHero()
 			and not unit:IsBuilding()
+			and unit:GetTeam() ~= TEAM_NEUTRAL
 			and not string.find(unit:GetUnitName() or "", "npc_dota_creep_", 1, true)
 			and unit:GetAttackTarget() == bot
 			and GetUnitToUnitDistance(unit, bot) <= 800

@@ -1,7 +1,7 @@
 -- Laning: a support pulls a neutral camp into our next lane wave while our wave pushes into the enemy T1 (#408;
 -- maintainer decision 2026-12-12: "ally supports should pull camps instead to pull creeps towards camp and holding
--- push"). The rules are in lane_pull_rules.lua (tests/test_lane_pull_rules.lua); the camp list, the camp's creeps and
--- the enemy / lane-core checks are stack.lua's (Stack.*).
+-- push"). The rules are in lane_pull_rules.lua (tests/test_lane_pull_rules.lua); the camp list, the camp's creeps,
+-- the enemy check and the lane core are read with stack.lua's helpers (Stack.*); the lane-core rule is the pull's own.
 --
 -- Runs from the laning mode (bots/mode_laning_generic.lua): X.Think early in its Think (true: the pull gave the
 -- order), X.Track and X.Desire in its GetDesire (every frame, also when another mode runs: aborts and the result).
@@ -27,7 +27,9 @@ local X = {}
 
 -- A pull that the laning mode has not run for this long (another mode won) is dropped.
 local LOST_MODE_SECONDS = 3
--- No start with a visible enemy hero this close to the bot or the camp; a running pull ends at ABORT_ENEMY_RADIUS.
+-- No pull of a camp with a visible enemy hero this close to it. A running pull ends when an enemy hero comes within
+-- ABORT_ENEMY_RADIUS of the camp (walking there) or of the bot (at the camp, leading the neutrals). Enemy heroes near
+-- the bot at the lane front are normal and do not stop a start.
 local ENEMY_RADIUS = 1500
 local ABORT_ENEMY_RADIUS = 1200
 -- Our lane creeps within this of the lane point count for the wave.
@@ -128,7 +130,12 @@ local function Candidates(bot, lane, ourT1)
 		end
 	end
 	local ourSide = GetTeam() == TEAM_RADIANT and "radiant" or "dire"
-	for _, spawner in ipairs(Stack.Spawners()) do
+	local spawners = Stack.Spawners()
+	if spawners[1] == nil then
+		-- Not read yet: try again next time, no cache.
+		return list
+	end
+	for _, spawner in ipairs(spawners) do
 		local side, _, by = Fu.Site.CampSide(spawner)
 		if side == ourSide and by == "position" then
 			local best, bestDist = nil, math.huge
@@ -210,27 +217,43 @@ local function TryStart(bot, lane)
 	end
 	bot._pullTryAt = now + 1
 	local pos = Fu.GetPosition(bot)
-	if pos ~= 4 and pos ~= 5 then
+	if pos ~= 4 and pos ~= 5 or now >= Rules.END_TIME then
 		return false
 	end
+	-- The candidate camps are logged on a support's first laning think, so a game without a pull still shows them.
+	local ourT1 = LaneT1(GetTeam(), lane)
+	if ourT1 ~= nil then
+		Candidates(bot, lane, ourT1)
+	end
 	local front, _, amount, enemyT1 = Front(lane)
+	local _, partner, partnerHp, partnerEnemies, partnerHit = Stack.PartnerThreat(pos)
 	local ok, why = Rules.CanStart({
 		pos = pos,
 		time = now,
 		lastPullAt = bot._pullLastAt,
 		hp = Fu.GetHP(bot),
 		front = front,
-		partnerThreat = now < Rules.END_TIME and Stack.PartnerThreat(pos) or false,
-		enemyNear = Stack.EnemyHeroNear(bot:GetLocation(), ENEMY_RADIUS),
+		partnerThreat = Rules.CoreThreat(partner ~= nil and partner:IsAlive(), partnerHp, partnerHit),
+		botHit = bot:WasRecentlyDamagedByAnyHero(3.0),
 		stacking = Stack.IsActive(bot) or Stack.AbortHold(bot),
 	})
 	if not ok then
 		if not QUIET[why] then
-			LogSkip(bot, now, why, string.format(" front=%.2f", front or -1))
+			LogSkip(
+				bot,
+				now,
+				why,
+				string.format(
+					" front=%.2f partnerHp=%.2f partnerEnemies=%d partnerHit=%s",
+					front or -1,
+					partnerHp or -1,
+					partnerEnemies or 0,
+					partnerHit and "yes" or "no"
+				)
+			)
 		end
 		return false
 	end
-	local ourT1 = LaneT1(GetTeam(), lane)
 	local camps = {}
 	for _, c in ipairs(Candidates(bot, lane, ourT1)) do
 		local stats = campStats[TeamKey(c.key)] or {}
@@ -243,6 +266,8 @@ local function TryStart(bot, lane)
 			dist = GetUnitToLocationDistance(bot, c.loc),
 			fails = stats.fails,
 			wins = stats.wins,
+			respawnAt = stats.respawnAt,
+			time = now,
 			claimed = claim ~= nil and claim ~= bot or Stack.IsClaimed(c.key, bot),
 		}
 	end
@@ -366,15 +391,15 @@ local function Finish(bot, why, stop, metLoc)
 	elseif Rules.CountsAsFail(why) then
 		stats.fails = stats.fails + 1
 	end
+	stats.respawnAt = Rules.RespawnAt(why, now) or stats.respawnAt
 	p.why = why
 	p.stop = stop
 	p.endPhase = p.phase
 	p.metLoc = metLoc
 	p.metAfter = metLoc ~= nil and p.hitTime ~= nil and now - p.hitTime or nil
-	if bot._lanePullResult ~= nil then
-		PrintResult(bot, bot._lanePullResult)
-	end
-	bot._lanePullResult = p
+	-- Results wait in a queue: the next wave's pull may start before this one's line is due.
+	bot._lanePullResults = bot._lanePullResults or {}
+	table.insert(bot._lanePullResults, p)
 end
 
 -- Our lane creep that reaches the lane point first, with its time (nil: none coming).
@@ -609,10 +634,13 @@ end
 -- that is no longer safe or that another mode took over.
 function X.Track(bot)
 	local now = DotaTime()
-	local r = bot._lanePullResult
-	if r ~= nil and now >= (r.hitTime or r.startAt) + Rules.RESULT_AFTER then
-		bot._lanePullResult = nil
-		PrintResult(bot, r)
+	local results = bot._lanePullResults
+	if results ~= nil and results[1] ~= nil then
+		local r = results[1]
+		if now >= (r.hitTime or r.startAt) + Rules.RESULT_AFTER then
+			table.remove(results, 1)
+			PrintResult(bot, r)
+		end
 	end
 	local p = bot._lanePull
 	if p == nil or now < (p.checkAt or -1) then
@@ -633,12 +661,12 @@ function X.Track(bot)
 		Finish(bot, "interrupted", "hit")
 		return
 	end
-	if Stack.EnemyHeroNear(bot:GetLocation(), ABORT_ENEMY_RADIUS) then
+	if Stack.EnemyHeroNear(p.phase == "walk" and p.loc or bot:GetLocation(), ABORT_ENEMY_RADIUS) then
 		Finish(bot, "interrupted", "enemy")
 		return
 	end
-	local _, partner, partnerHp, partnerEnemies = Stack.PartnerThreat(Fu.GetPosition(bot))
-	if StackRules.AbortForPartner(now, partner ~= nil and partner:IsAlive(), partnerHp, partnerEnemies) then
+	local _, partner, partnerHp = Stack.PartnerThreat(Fu.GetPosition(bot))
+	if Rules.CoreAbort(partner ~= nil and partner:IsAlive(), partnerHp) then
 		Finish(bot, "interrupted", "partner")
 	end
 end

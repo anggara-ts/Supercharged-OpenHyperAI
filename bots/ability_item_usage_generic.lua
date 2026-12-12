@@ -11083,7 +11083,7 @@ function Usage.LogStuck()
 			print,
 			string.format(
 				"[SHy-STUCK] t=%.0f %s mode=%s/%.2f action=%s moved=%d path=%d at=%.0f,%.0f hp=%.2f enemies=%d"
-					.. " queued=%d using=%s casting=%s channel=%s active=%s last=%s%s%s",
+					.. " queued=%d using=%s casting=%s channel=%s active=%s last=%s%s",
 				now,
 				(string.gsub(botName, "npc_dota_hero_", "")),
 				StuckModeName(bot:GetActiveMode()),
@@ -11102,9 +11102,7 @@ function Usage.LogStuck()
 				activeName,
 				lastCast,
 				-- A camp stack (#229) runs inside the ward mode and stands still while it waits: say so.
-				bot._stack ~= nil and (" stack=" .. tostring(bot._stack.phase)) or "",
-				-- A lane camp pull (#408) waits for our wave next to the camp: say so.
-				bot._lanePull ~= nil and (" pull=" .. tostring(bot._lanePull.phase)) or ""
+				bot._stack ~= nil and (" stack=" .. tostring(bot._stack.phase)) or ""
 			)
 		)
 	end

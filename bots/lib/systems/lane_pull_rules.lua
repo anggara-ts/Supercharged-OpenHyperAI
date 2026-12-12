@@ -56,6 +56,23 @@ LanePullRules.PULL_DESIRE = 0.5
 -- ancient, a high-ground push, a hurt bot under fire).
 LanePullRules.MIN_LANING_DESIRE = 0.2
 
+-- The lane core this support leaves behind. Not the stack's PartnerThreat: its "two enemy heroes near him" holds in
+-- every dual lane, and our wave at their T1 (the case the pull is for, the maintainer's 3:00 report) has both enemy
+-- laners at their tower next to our core. A pull does not start while the core trades (hit by a hero in the last 3 s)
+-- or is low, and a running pull ends when the core gets low (the support goes back to him).
+LanePullRules.CORE_START_HP = 0.6
+LanePullRules.CORE_ABORT_HP = 0.45
+--   alive, hp (ratio), hit (a hero hit him in the last 3 s)
+function LanePullRules.CoreThreat(alive, hp, hit)
+	if not alive then
+		return false
+	end
+	return hit == true or (hp or 1) < LanePullRules.CORE_START_HP
+end
+function LanePullRules.CoreAbort(alive, hp)
+	return alive == true and (hp or 1) < LanePullRules.CORE_ABORT_HP
+end
+
 -- Second of the minute (0 <= s < 60).
 function LanePullRules.Second(dotaTime)
 	return dotaTime - math.floor(dotaTime / 60) * 60
@@ -91,8 +108,9 @@ end
 --   f.lastPullAt     DotaTime() of this bot's last pull start (nil: none)
 --   f.hp             HP ratio
 --   f.front          FrontShare of our lane front (nil: unknown, a T1 is down)
---   f.partnerThreat  the lane core is under threat (StackRules.PartnerThreat)
---   f.enemyNear      a visible enemy hero near the bot
+--   f.partnerThreat  the lane core trades or is low (CoreThreat)
+--   f.botHit         a hero hit the bot in the last 3 s (enemies merely near it are normal at the front; the camp
+--                    is checked for enemies when it is picked)
 --   f.stacking       a camp stack runs or holds (stack.lua)
 -- Returns ok, why.
 function LanePullRules.CanStart(f)
@@ -123,8 +141,8 @@ function LanePullRules.CanStart(f)
 	if f.partnerThreat then
 		return false, "partner-threat"
 	end
-	if f.enemyNear then
-		return false, "enemy-near"
+	if f.botHit then
+		return false, "hit"
 	end
 	return true, "ok"
 end
@@ -136,6 +154,8 @@ end
 --   c.dist        straight distance bot -> camp
 --   c.fails, c.wins  failed / successful pulls of this camp this game
 --   c.claimed     another bot of ours pulls or stacks it now
+--   c.respawnAt   DotaTime() before which the camp is taken as empty (found empty, or pulled into our wave: the
+--                 neutrals are dead or fighting; camps respawn on the minute); c.time: DotaTime()
 -- Returns ok, why.
 function LanePullRules.CampOk(c)
 	if not c.ourSide then
@@ -155,6 +175,9 @@ function LanePullRules.CampOk(c)
 	end
 	if c.claimed then
 		return false, "claimed"
+	end
+	if c.respawnAt ~= nil and (c.time or 0) < c.respawnAt then
+		return false, "respawn"
 	end
 	return true, "ok"
 end
@@ -241,6 +264,15 @@ function LanePullRules.LeadState(elapsed, met, followed, followingAgo)
 		return followed and "timeout" or "no-aggro"
 	end
 	return "lead"
+end
+
+-- Until when a camp is taken as empty after a pull that ended with `why` at `time`: the next minute mark (camps
+-- respawn on the minute) after "empty", "unseen" or "met"; nil otherwise.
+function LanePullRules.RespawnAt(why, time)
+	if why == "empty" or why == "unseen" or why == "met" then
+		return (math.floor(time / 60) + 1) * 60
+	end
+	return nil
 end
 
 -- Whether an end counts against the camp (the pull was tried and the camp did not work): not an interruption by the
