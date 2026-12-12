@@ -44,7 +44,9 @@ T.test("start: pos 4/5, lane phase, our front pushed past the middle, once per w
 	T.eq(R.CanStart(facts({ lastPullAt = 3 * 60 - 30 })), true, "a wave later")
 	T.eq(select(2, R.CanStart(facts({ front = 0.5 }))), "not-pushed", "at the middle: no")
 	T.eq(R.CanStart(facts({ front = R.FRONT_MIN })), true)
-	T.eq(select(2, R.CanStart(facts({ front = nil }))), "no-t1")
+	local noT1 = facts()
+	noT1.front = nil
+	T.eq(select(2, R.CanStart(noT1)), "no-t1")
 end)
 
 T.test("start: not while hurt, stacking, the core under threat or an enemy hero near", function()
