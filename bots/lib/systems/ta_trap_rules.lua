@@ -35,12 +35,124 @@ Rules.STALE_FRONT = 1500
 -- the look-ahead (the trap think runs every 0.3 s, so the hero file looks 0.5 s ahead).
 Rules.FLEE_RANGE = 1200
 Rules.FLEE_MIN = 25
+-- Mines off the creep path (maintainer, live game 121 ~11:30-13:00: "she would put a trap on lane and spring it when
+-- enemy creep is passing rather to trap heroes"). A new trap is visible until its invisibility fades in over
+-- trap_fade_time 2 s, and creeps deal 25% damage to traps (datafeed hero_id=46 notes), so a mine dropped on the wave's
+-- path was hit and sprung on creeps at age 0.6 and 1.6 (game 121, -6298,3139 and -6312,2806). The mine now goes
+-- MINE_OFFSET to the side of the lane path (GetLocationAlongLane): 300 keeps it off the line creeps walk, while its
+-- trap_radius 400 still reaches 100 across that line, where laning heroes stand and walk. A spot nearer than
+-- MIN_CREEP_DIST (250) to the path (a lane bend) is refused.
+Rules.MINE_OFFSET = 300
+Rules.MIN_CREEP_DIST = 250
+-- Enemy creeps: a creep acquires a visible unit within its acquisition range (scripts/npc/npc_units.txt, as in
+-- LaneTowerRules.AGGRO_ACQUIRE: melee 500, ranged 600, siege 800) and walks at 325. No mine goes within a creep's
+-- acquisition range (+ ACQUIRE_PAD), within WAVE_NEAR (800, the siege creep's reach) of a creep walking toward it, or
+-- where a walking creep's next WAVE_PATH_TIME (10 s, far more than the 0.3 s cast point + 2 s fade-in) comes within its
+-- acquisition range.
+Rules.CREEP_ACQUIRE = { melee = 500, ranged = 600, siege = 800 }
+Rules.ACQUIRE_PAD = 50
+Rules.WAVE_NEAR = 800
+Rules.CREEP_SPEED = 325
+Rules.WAVE_PATH_TIME = 10
+-- A mine lost to creeps blocks new mines within LOST_RADIUS of it for LOST_TIME seconds (live game 121: the second mine
+-- went 333 from the first, 28 s later, and died the same way).
+Rules.LOST_RADIUS = 800
+Rules.LOST_TIME = 30
+-- Creep springs: only while Templar pushes or farms by the trap, with RESERVE traps free, and PUSH_CREEPS or more enemy
+-- creeps inside the radius (the slow and the charged damage then help the push).
+Rules.PUSH_CREEPS = 3
 
 local function dist(a, b)
 	local dx, dy = a.x - b.x, a.y - b.y
 	return math.sqrt(dx * dx + dy * dy)
 end
 Rules.Dist = dist
+
+-- Distance from spot to a polyline path ({ { x, y } ... }, at least two points). Returns the distance, the nearest point
+-- on the path ({ x, y }) and that segment's unit direction (ux, uy); math.huge with no path.
+function Rules.PathDist(spot, path)
+	local best, bestPoint, bestUx, bestUy = math.huge, nil, 0, 0
+	for i = 1, #(path or {}) - 1 do
+		local a, b = path[i], path[i + 1]
+		local sx, sy = b.x - a.x, b.y - a.y
+		local len2 = sx * sx + sy * sy
+		if len2 > 1e-9 then
+			local t = ((spot.x - a.x) * sx + (spot.y - a.y) * sy) / len2
+			t = math.max(0, math.min(1, t))
+			local point = { x = a.x + sx * t, y = a.y + sy * t }
+			local d = dist(spot, point)
+			if d < best then
+				local len = math.sqrt(len2)
+				best, bestPoint, bestUx, bestUy = d, point, sx / len, sy / len
+			end
+		end
+	end
+	return best, bestPoint, bestUx, bestUy
+end
+
+-- The two off-path spots beside base: MINE_OFFSET to each side of the lane path's nearest point, the side facing
+-- centre (the map centre { 0, 0 } when nil: the jungle and river side, where heroes come into the lane) first.
+-- Returns { { spot, side = "centre" | "edge", creepDist } ... }, or {} without a path.
+function Rules.OffPathSpots(base, path, centre)
+	local _, point, ux, uy = Rules.PathDist(base, path)
+	if point == nil then
+		return {}
+	end
+	centre = centre or { x = 0, y = 0 }
+	local nx, ny = -uy, ux
+	if (centre.x - point.x) * nx + (centre.y - point.y) * ny < 0 then
+		nx, ny = -nx, -ny
+	end
+	local spots = {}
+	for _, side in ipairs({ { 1, "centre" }, { -1, "edge" } }) do
+		local spot = { x = point.x + nx * side[1] * Rules.MINE_OFFSET, y = point.y + ny * side[1] * Rules.MINE_OFFSET }
+		spots[#spots + 1] = { spot = spot, side = side[2], creepDist = (Rules.PathDist(spot, path)) }
+	end
+	return spots
+end
+
+-- May a mine go at spot with these enemy creeps around? creeps: { { x, y, vx, vy (units per second, 0 when still),
+-- acquire (acquisition range, CREEP_ACQUIRE.ranged when nil) } }. Returns ok, why (creep-near: a creep can acquire it
+-- now; creep-coming: a creep walks toward it within WAVE_NEAR; creep-path: a walking creep passes within its acquisition
+-- range in the next WAVE_PATH_TIME), and the distance to the nearest creep (math.huge with none).
+function Rules.WaveClear(spot, creeps)
+	local nearest, why = math.huge, nil
+	for _, creep in ipairs(creeps or {}) do
+		local d = dist(spot, creep)
+		nearest = math.min(nearest, d)
+		local acquire = (creep.acquire or Rules.CREEP_ACQUIRE.ranged) + Rules.ACQUIRE_PAD
+		local speed = math.sqrt((creep.vx or 0) ^ 2 + (creep.vy or 0) ^ 2)
+		local blocked
+		if d <= acquire then
+			blocked = "creep-near"
+		elseif speed > 1 then
+			local ux, uy = creep.vx / speed, creep.vy / speed
+			local along = (spot.x - creep.x) * ux + (spot.y - creep.y) * uy
+			if along > 0 then
+				local side = math.abs((spot.x - creep.x) * uy - (spot.y - creep.y) * ux)
+				if d <= Rules.WAVE_NEAR then
+					blocked = "creep-coming"
+				elseif along <= Rules.CREEP_SPEED * Rules.WAVE_PATH_TIME and side <= acquire then
+					blocked = "creep-path"
+				end
+			end
+		end
+		if blocked ~= nil and why == nil then
+			why = blocked
+		end
+	end
+	return why == nil, why, nearest
+end
+
+-- Is spot within LOST_RADIUS of a mine lost (to creeps) less than LOST_TIME ago? lost: { { x, y, t } }.
+function Rules.LostBlocked(spot, lost, now)
+	for _, entry in ipairs(lost or {}) do
+		if (now or 0) - (entry.t or -math.huge) < Rules.LOST_TIME and dist(spot, entry) <= Rules.LOST_RADIUS then
+			return true
+		end
+	end
+	return false
+end
 
 -- max_traps from the ability (special) when it gives one, else the datafeed values by level; 0 before level 1.
 function Rules.MaxTraps(level, special)
@@ -98,15 +210,22 @@ end
 
 -- s: {
 --   ta         { x, y } Templar Assassin, castRange her trap's cast range
---   lanes      { { lane, front = { x, y }, tower = { x, y } or nil } } for each lane
+--   lanes      { { lane, front = { x, y }, tower = { x, y } or nil, path = { { x, y } ... } (the lane's creep path) } }
 --   traps      { { x, y, kind = "mine" | "vision" | "fight", lane, key } } every live trap (and a trap just ordered)
 --   live       live traps (the ordered one included), maxTraps
 --   passable   optional function(spot) -> bool
+--   creeps     enemy creeps for WaveClear, lost / now: mines lost to creeps for LostBlocked, centre for OffPathSpots
 -- }
--- Returns { act = "place", spot, lane } (a new mine), { act = "retire", key, lane } (the budget is full: spring this
--- stale mine of the lane first), or { act = nil, why } with why: none (no lane wants a mine), spare (the budget is full).
+-- Each lane's spot is one of OffPathSpots(MineSpot(front, tower)), the centre side first, that is creepDist >=
+-- MIN_CREEP_DIST from the path, in cast range, passable, SPACING from every trap, not LostBlocked and WaveClear.
+-- Returns { act = "place", spot, lane, side, creepDist } (a new mine), { act = "retire", key, lane } (the budget is full:
+-- spring this stale mine of the lane first), or { act = nil, why } with why: none (no lane wants a mine), spare (the
+-- budget is full). skips lists the lanes in cast range whose spots were refused by the path, the creeps or a lost mine:
+-- { { lane, spot, creepDist, why = on-path | lost | creep-near | creep-coming | creep-path, creep } } (the centre side's
+-- reason).
 function Rules.ChooseMine(s)
 	local best, bestDist
+	local skips = {}
 	for _, lane in ipairs(s.lanes or {}) do
 		local covered = false
 		for _, trap in ipairs(s.traps or {}) do
@@ -115,8 +234,10 @@ function Rules.ChooseMine(s)
 				break
 			end
 		end
-		local spot = not covered and Rules.MineSpot(lane.front, lane.tower) or nil
-		if spot ~= nil then
+		local base = not covered and Rules.MineSpot(lane.front, lane.tower) or nil
+		local skip
+		for _, candidate in ipairs(base ~= nil and Rules.OffPathSpots(base, lane.path, s.centre) or {}) do
+			local spot = candidate.spot
 			local d = dist(s.ta, spot)
 			local ok = d <= (s.castRange or 0) and (s.passable == nil or s.passable(spot))
 			if ok then
@@ -127,16 +248,51 @@ function Rules.ChooseMine(s)
 					end
 				end
 			end
-			if ok and (bestDist == nil or d < bestDist) then
-				best, bestDist = { spot = spot, lane = lane.lane }, d
+			if ok then
+				local why, creep
+				if candidate.creepDist < Rules.MIN_CREEP_DIST then
+					why = "on-path"
+				elseif Rules.LostBlocked(spot, s.lost, s.now) then
+					why = "lost"
+				else
+					local clear, waveWhy, nearest = Rules.WaveClear(spot, s.creeps)
+					if not clear then
+						why, creep = waveWhy, nearest
+					end
+				end
+				if why == nil then
+					if bestDist == nil or d < bestDist then
+						best, bestDist =
+							{
+								spot = spot,
+								lane = lane.lane,
+								side = candidate.side,
+								creepDist = candidate.creepDist,
+							}, d
+					end
+					skip = nil
+					break
+				end
+				skip = skip
+					or { lane = lane.lane, spot = spot, creepDist = candidate.creepDist, why = why, creep = creep }
 			end
+		end
+		if skip ~= nil then
+			skips[#skips + 1] = skip
 		end
 	end
 	if best == nil then
-		return { why = "none" }
+		return { why = "none", skips = skips }
 	end
 	if Rules.CanPlace(s.live, s.maxTraps) then
-		return { act = "place", spot = best.spot, lane = best.lane }
+		return {
+			act = "place",
+			spot = best.spot,
+			lane = best.lane,
+			side = best.side,
+			creepDist = best.creepDist,
+			skips = skips,
+		}
 	end
 	for _, trap in ipairs(s.traps or {}) do
 		if trap.kind == "mine" and trap.lane == best.lane then
@@ -187,17 +343,32 @@ end
 --              both: Templar laning stands within 1200 of her lane's mine, and an enemy laner stepping back onto it is
 --              not running away. Only a fleeing, chased or low enemy sets a mine off.
 --   dying      the trap is hurt or under attack (trap_health 2: one more hit kills it)
---   creepWave  4+ enemy lane creeps with a ranged one on the trap and none of our heroes near
+--   heroHit    an enemy hero is near (1200) the hurt trap, so it is not creeps alone that hit it
+--   creeps     enemy lane creeps inside the trap radius
+--   push       Templar pushes or farms within 1200 of the trap; spare: RESERVE traps are free (max_traps - live)
 --   retire     spring this trap (a stale lane mine, or the oldest trap to free the spare)
 -- }
--- Returns spring (bool), why, enemy (index in enemies or nil), charged (bool). why when spring: dying, flee, chase, low,
--- near, leaving (an uncharged trap whose enemy is about to walk out), kill (uncharged, a low enemy with us there), stale,
--- creeps. why when not: charging (an enemy inside, wait for full charge), hold (an enemy inside, nobody to follow up),
--- none.
+-- enemies may hold heroes beyond the radius: only dist (inside) or, for a dying trap, distSoon <= TRAP_RADIUS count.
+-- Returns spring (bool), why, enemy (index in enemies or nil), charged (bool). why when spring: dying (an enemy hero is
+-- in or walking into the radius), push-creeps (a dying trap among PUSH_CREEPS+ creeps while Templar pushes with spare
+-- traps), flee, chase, low, near, leaving (an uncharged trap whose enemy is about to walk out), kill (uncharged, a low
+-- enemy with us there), stale, creeps (charged, not a lane mine, PUSH_CREEPS+ creeps while she pushes with spare traps).
+-- why when not: creeps-only (dying, no enemy hero in reach, live game 121: both lane mines went off on creeps alone),
+-- hero-out (dying from a hero outside the radius: the slow would catch nobody), charging (an enemy inside, wait for full
+-- charge), hold (an enemy inside, nobody to follow up), none.
 function Rules.Spring(s)
 	local charged = (s.age or 0) >= (s.chargeTime or Rules.CHARGE_TIME)
+	local pushCreeps = s.push and s.spare and (s.creeps or 0) >= Rules.PUSH_CREEPS
 	if s.dying then
-		return true, "dying", nil, charged
+		for index, enemy in ipairs(s.enemies or {}) do
+			if (enemy.dist or math.huge) <= Rules.TRAP_RADIUS or (enemy.distSoon or math.huge) <= Rules.TRAP_RADIUS then
+				return true, "dying", index, charged
+			end
+		end
+		if pushCreeps then
+			return true, "push-creeps", nil, charged
+		end
+		return false, s.heroHit and "hero-out" or "creeps-only", nil, charged
 	end
 	local inside = Rules.TRAP_RADIUS - Rules.INSIDE_PAD
 	local near = (s.taNear or s.allyNear) and s.kind ~= "mine"
@@ -236,7 +407,7 @@ function Rules.Spring(s)
 	if s.retire then
 		return true, "stale", nil, charged
 	end
-	if charged and s.creepWave and s.kind ~= "mine" then
+	if charged and pushCreeps and s.kind ~= "mine" then
 		return true, "creeps", nil, charged
 	end
 	return false, "none", nil, charged

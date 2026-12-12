@@ -5,6 +5,7 @@ local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
 local TrapRules = require(GetScriptDirectory() .. "/lib/systems/ta_trap_rules")
+local TrapState = require(GetScriptDirectory() .. "/lib/systems/ta_trap_state")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -403,12 +404,12 @@ end
 -- Psionic Trap bookkeeping (#390). Every live trap runs X.TrapThink through MinionThink, which bot_generic.lua throttles
 -- to one call per 0.3 s per minion (and skips the very first call). A trap is keyed by its spot (traps do not move);
 -- its age is the time since it was first seen plus that skipped 0.3 s, about its placement time; a trap not seen for
--- TRAP_GONE seconds was sprung or killed. pendingTrapCast is the last lane or vision trap ordered, so the trap that
--- appears there gets its kind ("mine", "vision"; anything else is a "fight" trap) and lane.
-local trapRecords = {}
-local pendingTrapCast = nil
-local trapLogTimes = {}
-local lastSpareLog = { n = -1, t = -999 }
+-- TRAP_GONE seconds was sprung or killed. trapState.pending is the last lane or vision trap ordered, so the trap that
+-- appears there gets its kind ("mine", "vision"; anything else is a "fight" trap) and lane. The state lives in
+-- ta_trap_state.lua: this file runs as two copies (bot_generic.lua's MinionThink, ability_item_usage_generic.lua's
+-- ConsiderR) that must see the same traps.
+local trapState = TrapState.Get(bot:GetPlayerID())
+local lanePaths = {}
 local TRAP_GONE = 1.5
 local TRAP_FIRST_SKIP = 0.3
 -- The trap think runs every 0.3 s, so "about to leave the radius" looks 0.5 s ahead.
@@ -423,10 +424,10 @@ local laneTowers = {
 function X.TrapLog(key, every, fmt, ...)
 	local now = DotaTime()
 	if key ~= nil then
-		if now - (trapLogTimes[key] or -999) < every then
+		if now - (trapState.logTimes[key] or -999) < every then
 			return
 		end
-		trapLogTimes[key] = now
+		trapState.logTimes[key] = now
 	end
 	print(string.format("[SHy-TA] t=%.0f templar_assassin " .. fmt, now, ...))
 end
@@ -444,10 +445,28 @@ end
 -- The live traps (records), dropping those not seen for TRAP_GONE seconds.
 function X.LiveTrapRecords(now)
 	local list = {}
-	for key, record in pairs(trapRecords) do
+	for key, record in pairs(trapState.records) do
 		if now - record.last > TRAP_GONE then
-			trapRecords[key] = nil
-			trapLogTimes["spring" .. key] = nil
+			trapState.records[key] = nil
+			trapState.logTimes["spring" .. key] = nil
+			-- trap-lost (live game 121): a trap that vanished without our spring order after it was hit. A lane mine
+			-- lost to creeps blocks new mines near it for TrapRules.LOST_TIME (30 s).
+			if not record.sprung and record.hit ~= nil then
+				if record.kind == "mine" and record.hit == "creeps" then
+					trapState.lost[#trapState.lost + 1] = { x = record.x, y = record.y, t = now }
+				end
+				X.TrapLog(
+					nil,
+					0,
+					"trap-lost why=%s kind=%s lane=%s at=%.0f,%.0f age=%.0f",
+					record.hit,
+					record.kind,
+					laneNames[record.lane] or "-",
+					record.x,
+					record.y,
+					record.last - record.first
+				)
+			end
 		else
 			list[#list + 1] = record
 		end
@@ -457,29 +476,33 @@ end
 function X.NoteTrap(minion, now)
 	local location = minion:GetLocation()
 	local key = string.format("%d:%d", math.floor(location.x / 25 + 0.5), math.floor(location.y / 25 + 0.5))
-	local record = trapRecords[key]
+	local record = trapState.records[key]
 	if record == nil then
 		record =
 			{ key = key, x = location.x, y = location.y, first = now - TRAP_FIRST_SKIP, last = now, kind = "fight" }
 		if
-			pendingTrapCast ~= nil
-			and now - pendingTrapCast.t <= 3
-			and TrapRules.Dist(pendingTrapCast, record) <= 200
+			trapState.pending ~= nil
+			and now - trapState.pending.t <= 3
+			and TrapRules.Dist(trapState.pending, record) <= 200
 		then
-			record.kind, record.lane = pendingTrapCast.kind, pendingTrapCast.lane
-			pendingTrapCast = nil
+			record.kind, record.lane = trapState.pending.kind, trapState.pending.lane
+			record.creepDist, record.side = trapState.pending.creepDist, trapState.pending.side
+			trapState.pending = nil
 		end
-		trapRecords[key] = record
+		trapState.records[key] = record
 		if record.kind == "mine" then
 			local live = #X.LiveTrapRecords(now)
 			local maxTraps = X.MaxTraps()
+			-- creepDist: the mine's distance from the lane's creep path; why: off-path-centre or off-path-edge (the side).
 			X.TrapLog(
 				nil,
 				0,
-				"trap-mine lane=%s spot=%.0f,%.0f n=%d max=%d spare=%d",
+				"trap-mine lane=%s spot=%.0f,%.0f creepDist=%.0f why=off-path-%s n=%d max=%d spare=%d",
 				laneNames[record.lane] or "?",
 				record.x,
 				record.y,
+				X.LanePathDist(record.lane, record),
+				record.side or "?",
 				live,
 				maxTraps,
 				maxTraps - live
@@ -498,7 +521,8 @@ function X.TrapThink(minion, selfTrapAbility)
 		return
 	end
 	local trapRadius = TrapRules.TRAP_RADIUS
-	local nearbyEnemies = minion:GetNearbyHeroes(trapRadius, true, BOT_MODE_NONE)
+	-- Heroes up to twice the radius: a dying trap also goes off on one about to walk in (distSoon within the radius).
+	local nearbyEnemies = minion:GetNearbyHeroes(trapRadius * 2, true, BOT_MODE_NONE)
 	local enemyCreeps = minion:GetNearbyLaneCreeps(trapRadius - 28, true)
 	local nearbyAllies = minion:GetNearbyHeroes(800, false, BOT_MODE_NONE)
 	local ourHeroes = minion:GetNearbyHeroes(1600, false, BOT_MODE_NONE)
@@ -546,15 +570,18 @@ function X.TrapThink(minion, selfTrapAbility)
 			end
 		end
 	end
-	local creepWave = false
-	if #enemyCreeps >= 4 and #nearbyAllies == 0 then
-		for _, creep in pairs(enemyCreeps) do
-			if creep:IsAlive() and string.find(creep:GetUnitName(), "ranged") ~= nil then
-				creepWave = true
-				break
-			end
+	local creeps = 0
+	for _, creep in pairs(enemyCreeps) do
+		if creep:IsAlive() then
+			creeps = creeps + 1
 		end
 	end
+	local heroHit = farEnemies[1] ~= nil
+	if dying then
+		record.hit = heroHit and "hero" or "creeps"
+	end
+	local push = taNear and (Fu.IsPushing(bot) or bot:GetActiveMode() == BOT_MODE_FARM)
+	local maxTraps = X.MaxTraps()
 	local age = now - record.first
 	local spring, why, index, charged = TrapRules.Spring({
 		age = age,
@@ -564,7 +591,10 @@ function X.TrapThink(minion, selfTrapAbility)
 		taNear = taNear,
 		allyNear = allyNear,
 		dying = dying,
-		creepWave = creepWave,
+		heroHit = heroHit,
+		creeps = creeps,
+		push = push,
+		spare = push and maxTraps - #X.LiveTrapRecords(now) >= TrapRules.RESERVE,
 		retire = record.retire,
 	})
 	local enemyName = "-"
@@ -573,6 +603,7 @@ function X.TrapThink(minion, selfTrapAbility)
 	end
 	if spring then
 		minion:Action_UseAbility(selfTrapAbility)
+		record.sprung = true
 		X.TrapLog(
 			"spring" .. record.key,
 			3,
@@ -586,6 +617,20 @@ function X.TrapThink(minion, selfTrapAbility)
 	elseif (why == "charging" or why == "hold") and record.waitWhy ~= why then
 		record.waitWhy = why
 		X.TrapLog(nil, 0, "trap-wait age=%.1f why=%s enemy=%s kind=%s", age, why, enemyName, record.kind)
+	elseif (why == "creeps-only" or why == "hero-out") and record.waitWhy ~= why then
+		-- Live game 121: both lane mines went off on creeps at age 0.6 and 1.6. A hurt trap with no enemy hero in
+		-- reach is left to die (once per trap and reason).
+		record.waitWhy = why
+		X.TrapLog(
+			nil,
+			0,
+			"trap-spring-skip why=%s age=%.1f kind=%s creeps=%d push=%s",
+			why,
+			age,
+			record.kind,
+			creeps,
+			push and "yes" or "no"
+		)
 	end
 end
 -- Lane mines (#390): per lane, the lane front and the enemy's next living tower on that lane.
@@ -598,6 +643,25 @@ function X.NextEnemyTower(lane)
 	end
 	return nil
 end
+-- The lane's creep path: GetLocationAlongLane sampled every 0.025 of the lane (41 points, built once per lane).
+function X.LanePath(lane)
+	if lanePaths[lane] == nil then
+		local path = {}
+		for i = 0, 40 do
+			local point = GetLocationAlongLane(lane, i / 40)
+			path[#path + 1] = { x = point.x, y = point.y }
+		end
+		lanePaths[lane] = path
+	end
+	return lanePaths[lane]
+end
+-- Distance from a spot to the lane's creep path (-1 without a lane).
+function X.LanePathDist(lane, spot)
+	if lane == nil then
+		return -1
+	end
+	return (TrapRules.PathDist(spot, X.LanePath(lane)))
+end
 function X.MineLanes()
 	local lanes = {}
 	for _, lane in ipairs({ LANE_TOP, LANE_MID, LANE_BOT }) do
@@ -606,9 +670,39 @@ function X.MineLanes()
 			lane = lane,
 			front = GetLaneFrontLocation(GetTeam(), lane, 0),
 			tower = tower ~= nil and tower:GetLocation() or nil,
+			path = X.LanePath(lane),
 		}
 	end
 	return lanes
+end
+-- Visible enemy creeps (not neutrals) within reach of a mine spot in cast range, with their velocity (from a 1 s
+-- extrapolation) and acquisition range, for TrapRules.WaveClear.
+function X.MineCreeps(castRange)
+	local creeps = {}
+	local reach = castRange + TrapRules.CREEP_SPEED * TrapRules.WAVE_PATH_TIME
+	for _, creep in pairs(GetUnitList(UNIT_LIST_ENEMY_CREEPS) or {}) do
+		if creep ~= nil and not creep:IsNull() and creep:IsAlive() and GetUnitToUnitDistance(bot, creep) <= reach then
+			local name = creep:GetUnitName()
+			if string.find(name, "neutral") == nil then
+				local location = creep:GetLocation()
+				local soon = creep:GetExtrapolatedLocation(1.0)
+				local acquire = TrapRules.CREEP_ACQUIRE.ranged
+				if string.find(name, "siege") ~= nil then
+					acquire = TrapRules.CREEP_ACQUIRE.siege
+				elseif string.find(name, "melee") ~= nil then
+					acquire = TrapRules.CREEP_ACQUIRE.melee
+				end
+				creeps[#creeps + 1] = {
+					x = location.x,
+					y = location.y,
+					vx = soon.x - location.x,
+					vy = soon.y - location.y,
+					acquire = acquire,
+				}
+			end
+		end
+	end
+	return creeps
 end
 function X.IsSpotPassable(spot)
 	return IsLocationPassable(Vector(spot.x, spot.y, 0))
@@ -616,8 +710,8 @@ end
 -- The live traps plus a lane or vision trap just ordered that has not shown up yet.
 function X.TrapsAndPending(now)
 	local traps = X.LiveTrapRecords(now)
-	if pendingTrapCast ~= nil and now - pendingTrapCast.t <= 3 then
-		traps[#traps + 1] = pendingTrapCast
+	if trapState.pending ~= nil and now - trapState.pending.t <= 3 then
+		traps[#traps + 1] = trapState.pending
 	end
 	return traps
 end
@@ -651,7 +745,7 @@ function X.FightTrap(kind, spot)
 end
 -- A lane or vision trap order: remember it, so the trap that appears there gets its kind. Vision traps keep
 -- TrapRules.SPACING from every live trap (a lane mine was checked in ChooseMine); returns none when too close.
-function X.TrapCast(kind, lane, spot)
+function X.TrapCast(kind, lane, spot, mine)
 	local now = DotaTime()
 	local ok, nearest = TrapRules.SpotOk(kind == "mine" and "mine" or "vision", spot, X.TrapsAndPending(now))
 	if not ok then
@@ -665,17 +759,42 @@ function X.TrapCast(kind, lane, spot)
 		return BOT_ACTION_DESIRE_NONE, 0
 	end
 	local location = Vector(spot.x, spot.y, spot.z or bot:GetLocation().z)
-	pendingTrapCast = { x = location.x, y = location.y, kind = kind, lane = lane, t = now }
+	trapState.pending = {
+		x = location.x,
+		y = location.y,
+		kind = kind,
+		lane = lane,
+		t = now,
+		creepDist = mine and mine.creepDist,
+		side = mine and mine.side,
+	}
 	X.LogTrapCast(kind == "mine" and "lane" or kind, location, nearest)
 	return BOT_ACTION_DESIRE_HIGH, location
+end
+-- trap-skip for lane mines refused by the creep path, a lost mine or the enemy creeps (#390, live game 121), once per
+-- lane and reason every 10 s. creepDist: the spot's distance from the creep path; creep: the nearest enemy creep.
+function X.LogMineSkips(skips)
+	for _, skip in ipairs(skips or {}) do
+		X.TrapLog(
+			"mineskip" .. tostring(skip.lane) .. skip.why,
+			10,
+			"trap-skip why=%s kind=lane lane=%s spot=%.0f,%.0f creepDist=%.0f creep=%.0f",
+			skip.why,
+			laneNames[skip.lane] or "?",
+			skip.spot.x,
+			skip.spot.y,
+			skip.creepDist,
+			skip.creep or -1
+		)
+	end
 end
 -- trap-spare: n = lane and vision traps (the budget's own, never above max - 2), live = every live trap.
 function X.LogSpare(traps, live, maxTraps)
 	local now = DotaTime()
-	if live == lastSpareLog.n and now - lastSpareLog.t < 20 then
+	if live == trapState.spareLog.n and now - trapState.spareLog.t < 20 then
 		return
 	end
-	lastSpareLog.n, lastSpareLog.t = live, now
+	trapState.spareLog.n, trapState.spareLog.t = live, now
 	local placed = 0
 	for _, trap in ipairs(traps) do
 		if trap.kind ~= "fight" then
@@ -768,20 +887,25 @@ function X.ConsiderR()
 		and #enemyHeroes == 0
 		and not bot:WasRecentlyDamagedByAnyHero(3.0)
 		and bot:GetActiveMode() ~= BOT_MODE_RETREAT
-		and (pendingTrapCast == nil or DotaTime() - pendingTrapCast.t > 3)
+		and (trapState.pending == nil or DotaTime() - trapState.pending.t > 3)
 	then
 		-- #390: lane and vision traps only while two traps stay spare (live + 1 <= max_traps - 2), and only with no
 		-- enemy hero within 1600 (the condition above), so a fight trap is always ready. Fight traps (retreat, an
 		-- ally's chase above) may use the spare; with no enemy near, the oldest fight trap then goes off so one is
 		-- free again. No new order while the last one has not shown up yet (up to 3 s), so it keeps its kind.
 		local now = DotaTime()
-		pendingTrapCast = nil
+		trapState.pending = nil
+		for i = #trapState.lost, 1, -1 do
+			if now - trapState.lost[i].t >= TrapRules.LOST_TIME then
+				table.remove(trapState.lost, i)
+			end
+		end
 		local traps = X.LiveTrapRecords(now)
 		local live = #traps
 		local maxTraps = X.MaxTraps()
 		local restoreKey = TrapRules.RestoreSpare(traps, live, maxTraps)
-		if restoreKey ~= nil and trapRecords[restoreKey] ~= nil then
-			local record = trapRecords[restoreKey]
+		if restoreKey ~= nil and trapState.records[restoreKey] ~= nil then
+			local record = trapState.records[restoreKey]
 			record.retire = true
 			X.TrapLog(
 				nil,
@@ -802,11 +926,15 @@ function X.ConsiderR()
 			live = live,
 			maxTraps = maxTraps,
 			passable = X.IsSpotPassable,
+			creeps = X.MineCreeps(castRange),
+			lost = trapState.lost,
+			now = now,
 		})
+		X.LogMineSkips(mine.skips)
 		if mine.act == "place" then
-			return X.TrapCast("mine", mine.lane, mine.spot)
+			return X.TrapCast("mine", mine.lane, mine.spot, mine)
 		elseif mine.act == "retire" then
-			local record = trapRecords[mine.key]
+			local record = trapState.records[mine.key]
 			if record ~= nil and not record.retire then
 				record.retire = true
 				X.TrapLog(

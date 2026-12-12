@@ -56,9 +56,24 @@ end)
 
 local function lanes()
 	return {
-		{ lane = 1, front = { x = -4000, y = 3000 }, tower = { x = -4000, y = 6000 } },
-		{ lane = 2, front = { x = 0, y = 0 }, tower = { x = 3000, y = 0 } },
-		{ lane = 3, front = { x = 4000, y = -3000 }, tower = { x = 7000, y = -3000 } },
+		{
+			lane = 1,
+			front = { x = -4000, y = 3000 },
+			tower = { x = -4000, y = 6000 },
+			path = { { x = -4000, y = 0 }, { x = -4000, y = 8000 } },
+		},
+		{
+			lane = 2,
+			front = { x = 0, y = 0 },
+			tower = { x = 3000, y = 0 },
+			path = { { x = -6000, y = 0 }, { x = 6000, y = 0 } },
+		},
+		{
+			lane = 3,
+			front = { x = 4000, y = -3000 },
+			tower = { x = 7000, y = -3000 },
+			path = { { x = 0, y = -3000 }, { x = 8000, y = -3000 } },
+		},
 	}
 end
 
@@ -73,8 +88,10 @@ T.test("ta traps: a mine goes on the nearest lane in cast range", function()
 		maxTraps = 5,
 	})
 	T.eq(r.act, "place")
-	T.eq(r.lane, 2, "mid: 800 away; top and bottom are out of range")
+	T.eq(r.lane, 2, "mid: 854 away; top and bottom are out of range")
 	T.near(r.spot.x, 600, 1e-9)
+	T.near(r.spot.y, 300, 1e-9, "300 beside the creep path (a tie on mid: the first side)")
+	T.near(r.creepDist, 300, 1e-9)
 	r = R.ChooseMine({
 		ta = { x = -2000, y = 0 },
 		castRange = 1600,
@@ -108,7 +125,7 @@ T.test("ta traps: a lane with a mine near its front is covered; others keep 900 
 		live = 1,
 		maxTraps = 5,
 	})
-	T.eq(r.why, "none", "a vision trap 425 from the spot")
+	T.eq(r.why, "none", "a vision trap within 900 of both spots")
 	local passable = function(spot)
 		return spot.x < 0
 	end
@@ -122,6 +139,120 @@ T.test("ta traps: a lane with a mine near its front is covered; others keep 900 
 		passable = passable,
 	})
 	T.eq(r.why, "none", "the spot is not passable")
+end)
+
+-- Live game 121 (11:35-12:06): Templar's lane mines went down on the top lane's creep path (-6298,3139 and -6312,2806,
+-- creep path x = -6300) and were sprung on creeps at age 0.6 and 1.6 ("why=dying enemy=-"). The top lane here: the
+-- Radiant side runs along x = -6300, bends at the top-left corner, then runs along y = 6300.
+local function topLane(front)
+	return {
+		lane = 1,
+		front = front or { x = -6300, y = 2539 },
+		tower = { x = -6300, y = 6000 },
+		path = {
+			{ x = -6300, y = -3000 },
+			{ x = -6300, y = 5500 },
+			{ x = -5500, y = 6300 },
+			{ x = 6000, y = 6300 },
+		},
+	}
+end
+
+local function topMine(extra)
+	local s =
+		{ ta = { x = -6000, y = 1800 }, castRange = 1600, lanes = { topLane() }, traps = {}, live = 0, maxTraps = 5 }
+	for key, value in pairs(extra or {}) do
+		s[key] = value
+	end
+	return s
+end
+
+T.test("ta traps: game 121 - the lane mine goes 300 beside the creep path, on the jungle side", function()
+	local R = rules()
+	local base = R.MineSpot({ x = -6300, y = 2539 }, { x = -6300, y = 6000 })
+	T.near(base.x, -6300, 1e-9, "the old spot: on the creep path")
+	T.near(base.y, 3139, 1e-9)
+	T.near((R.PathDist(base, topLane().path)), 0, 1e-9, "creepDist 0: the wave walked over it")
+	local r = R.ChooseMine(topMine())
+	T.eq(r.act, "place")
+	T.near(r.spot.x, -6000, 1e-9, "toward the map centre (the jungle side)")
+	T.near(r.spot.y, 3139, 1e-9)
+	T.eq(r.side, "centre")
+	T.near(r.creepDist, 300, 1e-9)
+	T.ok(r.creepDist >= R.MIN_CREEP_DIST and r.creepDist < R.TRAP_RADIUS, "off the path, its radius still covers it")
+	r = R.ChooseMine(topMine({
+		passable = function(spot)
+			return spot.x < -6100
+		end,
+	}))
+	T.eq(r.side, "edge", "the jungle side is blocked: the map-edge side")
+	T.near(r.spot.x, -6600, 1e-9)
+end)
+
+T.test("ta traps: a spot near a lane bend is refused when it comes within 250 of the path", function()
+	local R = rules()
+	-- A sharp corner: up x = -6300 to y = 6300, then along y = 6300. The base spot 150 below the corner.
+	local path = { { x = -6300, y = -3000 }, { x = -6300, y = 6300 }, { x = 6000, y = 6300 } }
+	local spots = R.OffPathSpots({ x = -6300, y = 6150 }, path)
+	T.eq(spots[1].side, "centre")
+	T.near(spots[1].spot.x, -6000, 1e-9)
+	T.near(spots[1].creepDist, 150, 1e-9, "inside the corner: 150 from the top leg")
+	T.eq(spots[2].side, "edge")
+	T.near(spots[2].creepDist, 300, 1e-9, "outside the corner")
+	local r = R.ChooseMine({
+		ta = { x = -6000, y = 5000 },
+		castRange = 1600,
+		lanes = { { lane = 1, front = { x = -6300, y = 5550 }, tower = { x = -6300, y = 9000 }, path = path } },
+		traps = {},
+		live = 0,
+		maxTraps = 5,
+	})
+	T.eq(r.act, "place")
+	T.eq(r.side, "edge", "the jungle side is 150 from the path")
+	T.near(r.creepDist, 300, 1e-9)
+	T.eq(#R.OffPathSpots({ x = 0, y = 0 }, nil), 0, "no path: no spot")
+end)
+
+T.test("ta traps: game 121 - no mine where an enemy creep can see it fade in", function()
+	local R = rules()
+	-- The enemy wave at the front, 532 from both spots, walking south (toward our base): a ranged creep acquires 600.
+	local r = R.ChooseMine(topMine({ creeps = { { x = -6300, y = 2700, vx = 0, vy = -325, acquire = 600 } } }))
+	T.eq(r.act, nil)
+	T.eq(r.why, "none")
+	T.eq(r.skips[1].why, "creep-near")
+	T.near(r.skips[1].creepDist, 300, 1e-9, "the refused spot is off the path; the creep is the reason")
+	T.near(r.skips[1].creep, math.sqrt(300 * 300 + 439 * 439), 1e-6)
+	-- The same wave 891 away, walking away from the spot: the mine goes down behind it.
+	r = R.ChooseMine(topMine({ creeps = { { x = -6300, y = 2300, vx = 0, vy = -325, acquire = 600 } } }))
+	T.eq(r.act, "place", "a wave walking away")
+	-- A creep 726 away walking toward the spot.
+	r = R.ChooseMine(topMine({ creeps = { { x = -6300, y = 3800, vx = 0, vy = -325, acquire = 500 } } }))
+	T.eq(r.skips[1].why, "creep-coming")
+	-- The next wave 1885 away walking down the lane: there in under 10 s (325 per second), passing 300 from the spot.
+	r = R.ChooseMine(topMine({ creeps = { { x = -6300, y = 5000, vx = 0, vy = -325, acquire = 500 } } }))
+	T.eq(r.skips[1].why, "creep-path")
+	-- 3561 up the lane: more than 10 s of walking.
+	r = R.ChooseMine(topMine({ creeps = { { x = -6300, y = 6700, vx = 0, vy = -325, acquire = 500 } } }))
+	T.eq(r.act, "place", "the next wave is more than 10 s away")
+	-- A siege creep standing 760 from the jungle-side spot (800 acquisition range) and 968 from the map-edge one.
+	r = R.ChooseMine(topMine({ creeps = { { x = -6000, y = 2379, vx = 0, vy = 0, acquire = 800 } } }))
+	T.eq(r.act, "place")
+	T.eq(r.side, "edge", "the siege creep sees the jungle side")
+end)
+
+T.test("ta traps: game 121 - no new mine for 30 s where one was lost to creeps", function()
+	local R = rules()
+	local lost = { { x = -6298, y = 3139, t = 696 } }
+	-- The second mine of game 121 (t=724): the front had moved back, the spot was 333 from the lost one.
+	local s = topMine({ lanes = { topLane({ x = -6300, y = 2206 }) }, lost = lost, now = 724 })
+	local r = R.ChooseMine(s)
+	T.eq(r.act, nil)
+	T.eq(r.skips[1].why, "lost")
+	s.now = 727
+	r = R.ChooseMine(s)
+	T.eq(r.act, "place", "31 s after the loss")
+	T.near(r.spot.y, 2806, 1e-9)
+	T.eq(R.LostBlocked({ x = -6298, y = 4000 }, lost, 700), false, "861 away: another spot")
 end)
 
 T.test("ta traps: a full budget keeps the spare, or retires the lane's stale mine", function()
@@ -211,24 +342,63 @@ T.test("ta traps: an old mine springs on a fleeing or chased enemy, holds on a l
 	T.eq(spring, false, "395 is outside 400 - 12")
 end)
 
+T.test("ta traps: game 121 - a hurt trap goes off only on an enemy hero, never on creeps alone", function()
+	local R = rules()
+	-- t=696 and t=726: both lane mines were hit by the passing wave at age 0.6 and 1.6, with no enemy hero near.
+	local spring, why, index, charged = R.Spring({ age = 0.6, kind = "mine", dying = true, creeps = 4 })
+	T.eq(spring, false, "creeps alone: left to die")
+	T.eq(why, "creeps-only")
+	T.eq(index, nil)
+	T.eq(charged, false)
+	spring, why = R.Spring({
+		age = 1.6,
+		kind = "mine",
+		dying = true,
+		creeps = 2,
+		enemies = { enemy({ dist = 700, distSoon = 650 }) },
+	})
+	T.eq(spring, false, "a hero 700 away, walking past")
+	T.eq(why, "creeps-only")
+	spring, why = R.Spring({ age = 1.6, kind = "mine", dying = true, heroHit = true })
+	T.eq(spring, false, "hit by a hero outside the radius: the slow catches nobody")
+	T.eq(why, "hero-out")
+	spring, why, index = R.Spring({ age = 0.6, kind = "mine", dying = true, enemies = { enemy({ dist = 300 }) } })
+	T.eq(spring, true, "a hero inside")
+	T.eq(why, "dying")
+	T.eq(index, 1, "the line names the hero")
+	spring, why, index =
+		R.Spring({ age = 1.6, kind = "fight", dying = true, enemies = { enemy({ dist = 600, distSoon = 380 }) } })
+	T.eq(spring, true, "a hero walking in")
+	T.eq(index, 1)
+	spring, why = R.Spring({ age = 0.6, kind = "mine", dying = true, creeps = 3, push = true, spare = true })
+	T.eq(spring, true, "pushing with spare traps: 3 creeps in the radius")
+	T.eq(why, "push-creeps")
+	spring, why = R.Spring({ age = 0.6, kind = "mine", dying = true, creeps = 3, push = true, spare = false })
+	T.eq(spring, false, "no spare trap")
+	T.eq(why, "creeps-only")
+	spring = R.Spring({ age = 0.6, kind = "mine", dying = true, creeps = 2, push = true, spare = true })
+	T.eq(spring, false, "2 creeps")
+end)
+
 T.test("ta traps: dying, stale and creep springs", function()
 	local R = rules()
-	local spring, why, _, charged = R.Spring({ age = 1, kind = "mine", dying = true })
-	T.eq(spring, true, "a hurt trap goes off before it dies")
-	T.eq(why, "dying")
-	T.eq(charged, false)
-	spring, why = R.Spring({ age = 60, kind = "mine", retire = true })
+	local spring, why = R.Spring({ age = 60, kind = "mine", retire = true })
 	T.eq(spring, true)
 	T.eq(why, "stale")
 	spring, why = R.Spring({ age = 60, kind = "mine", retire = true, enemies = { enemy() } })
 	T.eq(spring, false, "a stale mine with an enemy inside waits for a real reason")
 	T.eq(why, "hold")
-	spring = R.Spring({ age = 60, kind = "mine", creepWave = true })
+	spring = R.Spring({ age = 60, kind = "mine", creeps = 4, push = true, spare = true })
 	T.eq(spring, false, "a lane mine is not spent on creeps")
-	spring, why = R.Spring({ age = 60, kind = "vision", creepWave = true })
-	T.eq(spring, true)
+	spring, why = R.Spring({ age = 60, kind = "vision", creeps = 4, push = true, spare = true })
+	T.eq(spring, true, "pushing with spare traps")
 	T.eq(why, "creeps")
-	spring, why = R.Spring({ age = 2, kind = "vision", creepWave = true })
+	spring, why = R.Spring({ age = 60, kind = "vision", creeps = 6 })
+	T.eq(spring, false, "not pushing or farming: never on creeps")
+	T.eq(why, "none")
+	spring = R.Spring({ age = 60, kind = "vision", creeps = 6, push = true, spare = false })
+	T.eq(spring, false, "no spare trap")
+	spring, why = R.Spring({ age = 2, kind = "vision", creeps = 4, push = true, spare = true })
 	T.eq(spring, false, "not before full charge")
 	T.eq(why, "none")
 end)
