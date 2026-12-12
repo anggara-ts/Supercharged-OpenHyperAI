@@ -422,7 +422,7 @@ function X.CastShriek(location, why)
 	X.Log(
 		"shriek",
 		4,
-		"shriek why=%s order=%s dist=%.0f hp=%.2f",
+		"shriek-cast why=%s order=%s dist=%.0f hp=%.2f",
 		why,
 		noTarget and "no-target" or "point",
 		location and GetUnitToLocationDistance(bot, location) or 0,
