@@ -5,14 +5,15 @@ local T = ...
 local Stub = T.stub
 local FRAME = 1 / 30
 
-T.test("purchase gate: skips only the frames the think's own 1 s gate stops", function()
+T.test("purchase gate: skips only the frames the think's own gate stops", function()
 	Stub.reset({ hero = "npc_dota_hero_weaver" })
 	local Gate = require(GetScriptDirectory() .. "/lib/systems/purchase_gate")
-	T.eq(Gate.Skips(nil, 600), false, "before the first run: the think runs (and starts its timer)")
-	T.eq(Gate.Skips(600, 600.5), true, "half a second after a run")
-	T.eq(Gate.Skips(600, 601), false, "a second after a run")
-	T.eq(Gate.Skips(20, 20.5), false, "the opening: every frame")
-	T.eq(Gate.Skips(30, 30), false, "at 0:30 still the opening")
+	T.eq(Gate.Skips({}, 600), false, "before the first run: the think runs (and starts its timer)")
+	local unit = { lastItemPurchaseFrameProcessTime = 600, _purchaseFirstAt = -90, _openingShopDone = true }
+	T.eq(Gate.Skips(unit, 600.5), true, "half a second after a run")
+	T.eq(Gate.Skips(unit, 601), false, "a second after a run")
+	unit = { lastItemPurchaseFrameProcessTime = -88, _purchaseFirstAt = -90 }
+	T.eq(Gate.Skips(unit, -88 + 1 / 30), false, "the first 5 s of the bot: every frame")
 end)
 
 -- Weaver pos 4 with her start kit and gold for more, at 1:40, for `frames` frames in one arm of the harness. Returns
@@ -50,6 +51,8 @@ local function run(arm, frames)
 	unit.GetGold = function()
 		return 5000
 	end
+	-- Loaded at 0:00: past its first 5 s, the think runs once a second.
+	unit._purchaseFirstAt = 0
 	local frame = 0
 	local orders = {}
 	unit.ActionImmediate_PurchaseItem = function(_, name)
