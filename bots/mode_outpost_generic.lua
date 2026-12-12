@@ -2199,17 +2199,89 @@ heroSpecificDesire["npc_dota_hero_enigma"] = function()
 	return CheckHighPriorityChannelAbility("enigma_black_hole")
 end
 heroSpecificDesire["npc_dota_hero_keeper_of_the_light"] = function()
+	-- hero_keeper_of_the_light.lua asks for this hold before an Illuminate it channels itself under one of Valve's
+	-- modes (bot._kotlHoldWantAt, the Puck pattern) and casts once this mode is active (#378 game 121: 19 of 30
+	-- engage waves were cut in 0.3s or less in attack, defend_ally or roam, before this desire was read again). No
+	-- order from Think meanwhile; the channel check below keeps the hold while he channels.
 	if highPriorityAbility == nil then
 		highPriorityAbility = bot:GetAbilityByName("keeper_of_the_light_illuminate")
 	end
-	if
-		highPriorityAbility:IsInAbilityPhase()
-		or bot:IsChanneling()
-		or bot:HasModifier("modifier_keeper_of_the_light_illuminate")
-	then
-		return BOT_DESIRE_OVERRIDE * 1.5
+	local now = DotaTime()
+	local holdBy = nil
+	if now - (bot._kotlHoldWantAt or -99) < 0.6 then
+		holdBy = "ask"
+	elseif highPriorityAbility:IsInAbilityPhase() then
+		holdBy = "phase"
+	elseif bot:IsChanneling() then
+		local activeAbility = bot:GetCurrentActiveAbility()
+		if
+			activeAbility ~= nil
+			and not activeAbility:IsNull()
+			and activeAbility:GetName() ~= "keeper_of_the_light_illuminate"
+		then
+			-- Another channel (a TP scroll out): held as before; the danger drop below would let a move cut it.
+			return BOT_DESIRE_OVERRIDE * 1.5
+		end
+		holdBy = "channel"
+	elseif bot:HasModifier("modifier_keeper_of_the_light_illuminate") then
+		holdBy = "modifier"
 	end
-	return BOT_MODE_DESIRE_NONE
+	if holdBy == nil then
+		return BOT_MODE_DESIRE_NONE
+	end
+	-- #378 game 122 (15:33-15:38, 32:58-33:02): this hold kept him at 1.5 while three heroes took him from 0.99 to
+	-- 0.07 HP. Heroes killing him (IlluminateRules.DangerWhy; HP samples from last_will.lua) drop it at once, so the
+	-- retreat mode can take him out; the hero script releases the wave (Illuminate End) on the same rule.
+	local IlluminateRules = require(GetScriptDirectory() .. "/lib/systems/illuminate_rules")
+	local LastWillRules = require(GetScriptDirectory() .. "/lib/systems/last_will_rules")
+	local maxChannel = highPriorityAbility:GetSpecialValueFloat("max_channel_time")
+	local castAt = holdBy ~= "ask" and bot._kotlIllum ~= nil and bot._kotlIllum.castAt or nil
+	local health = bot:GetHealth()
+	local hp = health / math.max(1, bot:GetMaxHealth())
+	local ttd = LastWillRules.SecondsToDie(bot._lastWillHp, now, health)
+	local dangerWhy = IlluminateRules.DangerWhy({
+		heroHit = bot:WasRecentlyDamagedByAnyHero(1.0),
+		hp = hp,
+		ttd = ttd,
+		drops = LastWillRules.Drops(bot._lastWillHp, now, health),
+		remaining = IlluminateRules.ChannelLeft(castAt, now, maxChannel),
+	})
+	if dangerWhy ~= nil then
+		bot._kotlHoldWantAt = nil
+		bot._outpostHoldUntil = nil
+		bot._kotlDangerAt = now
+		if now >= (bot._kotlHoldDropLogAt or -99) then
+			bot._kotlHoldDropLogAt = now + 2
+			print(
+				string.format(
+					"[SHy-KOTL] t=%.0f keeper_of_the_light hold-drop reason=danger danger=%s by=%s ttd=%.1f hp=%.2f",
+					now,
+					dangerWhy,
+					holdBy,
+					ttd or 99,
+					hp
+				)
+			)
+		end
+		return BOT_MODE_DESIRE_NONE
+	end
+	-- Evidence: a hold on the Illuminate modifier alone (no channel, no cast point) may be what kept him there after
+	-- the channel ended in game 122.
+	if holdBy == "modifier" and now >= (bot._kotlModHoldLogAt or -99) then
+		bot._kotlModHoldLogAt = now + 5
+		print(
+			string.format(
+				"[SHy-KOTL] t=%.0f keeper_of_the_light hold-modifier-only spirit=%s hp=%.2f",
+				now,
+				bot:HasModifier("modifier_keeper_of_the_light_spirit_form") and "yes" or "no",
+				hp
+			)
+		)
+	end
+	if holdBy == "ask" then
+		bot._outpostHoldUntil = now + 0.3
+	end
+	return BOT_DESIRE_OVERRIDE * 1.5
 end
 heroSpecificDesire["npc_dota_hero_meepo"] = function()
 	return CheckHighPriorityChannelAbility("meepo_poof")

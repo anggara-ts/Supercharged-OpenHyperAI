@@ -179,3 +179,44 @@ T.test("keeper: SkillsComplement runs with the #378 lines", function()
 	X.SkillsComplement()
 	T.eq(printedWith("log-error"), nil, "no evidence function failed")
 end)
+
+-- #378 channel cut: under one of Valve's modes (attack) Keeper asks the outpost hold first and casts once it is on.
+T.test("keeper: an Illuminate under Valve's attack mode waits for the outpost hold", function()
+	local X, bot, enemies = keeperWithGroup()
+	Stub.time = 10
+	bot.GetActiveMode = function()
+		return BOT_MODE_ATTACK
+	end
+	T.ok(X.NeedsCastHold(), "attack mode is Valve's for Keeper: hold first")
+	X.AskCastHold("engage", enemies[1]._loc)
+	T.ok(printedWith("illuminate-hold ask why=engage"), "the ask line")
+	T.eq(bot._kotlHoldWantAt, 10, "the outpost hold is asked")
+	Stub.time = 10.1
+	T.eq(X.HeldIlluminateStep(), "wait", "still in attack mode after 0.1s")
+	bot.GetActiveMode = function()
+		return BOT_MODE_OUTPOST or 26
+	end
+	Stub.time = 10.3
+	T.eq(X.HeldIlluminateStep(), "cast", "the hold is on")
+	T.ok(printedWith("illuminate-hold cast why=engage"), "the cast line")
+	T.ok(not X.NeedsCastHold(), "under the outpost hold no new ask")
+	bot.GetActiveMode = function()
+		return BOT_MODE_PUSH_TOWER_MID
+	end
+	T.ok(not X.NeedsCastHold(), "our push mode gives no order while he channels")
+end)
+
+T.test("keeper: a held Illuminate is dropped when its target leaves", function()
+	local X, bot, enemies = keeperWithGroup()
+	Stub.time = 20
+	bot.GetActiveMode = function()
+		return BOT_MODE_ATTACK
+	end
+	bot.illuminate_status = { "engage", enemies[1] }
+	X.AskCastHold("engage", enemies[1]._loc)
+	enemies[1]._loc = bot._loc + Vector(5000, 0, 0)
+	Stub.time = 20.1
+	T.eq(X.HeldIlluminateStep(), "drop", "the target is out of the wave's reach")
+	T.ok(printedWith("illuminate-hold drop why=engage reason=target"), "the drop line")
+	T.eq(bot._kotlHoldWantAt, nil, "the outpost hold is no longer asked")
+end)
