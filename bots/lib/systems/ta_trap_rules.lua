@@ -343,7 +343,7 @@ end
 --              both: Templar laning stands within 1200 of her lane's mine, and an enemy laner stepping back onto it is
 --              not running away. Only a fleeing, chased or low enemy sets a mine off.
 --   dying      the trap is hurt or under attack (trap_health 2: one more hit kills it)
---   heroHit    an enemy hero is near (1200) the hurt trap, so it is not creeps alone that hit it
+--   heroHit    an enemy hero attacks the hurt trap, so it is not creeps alone that hit it
 --   creeps     enemy lane creeps inside the trap radius
 --   push       Templar pushes or farms within 1200 of the trap; spare: RESERVE traps are free (max_traps - live)
 --   retire     spring this trap (a stale lane mine, or the oldest trap to free the spare)
@@ -353,9 +353,10 @@ end
 -- in or walking into the radius), push-creeps (a dying trap among PUSH_CREEPS+ creeps while Templar pushes with spare
 -- traps), flee, chase, low, near, leaving (an uncharged trap whose enemy is about to walk out), kill (uncharged, a low
 -- enemy with us there), stale, creeps (charged, not a lane mine, PUSH_CREEPS+ creeps while she pushes with spare traps).
--- why when not: creeps-only (dying, no enemy hero in reach, live game 121: both lane mines went off on creeps alone),
--- hero-out (dying from a hero outside the radius: the slow would catch nobody), charging (an enemy inside, wait for full
--- charge), hold (an enemy inside, nobody to follow up), none.
+-- A hurt trap (one more hit kills it) with an enemy hero in reach goes off at once, whatever its kind; one marked retire
+-- still goes off as stale. why when not: creeps-only (dying, no enemy hero in reach, live game 121: both lane mines
+-- went off on creeps alone), hero-out (dying from a hero outside the radius: the slow would catch nobody), charging (an
+-- enemy inside, wait for full charge), hold (an enemy inside, nobody to follow up), none.
 function Rules.Spring(s)
 	local charged = (s.age or 0) >= (s.chargeTime or Rules.CHARGE_TIME)
 	local pushCreeps = s.push and s.spare and (s.creeps or 0) >= Rules.PUSH_CREEPS
@@ -367,6 +368,11 @@ function Rules.Spring(s)
 		end
 		if pushCreeps then
 			return true, "push-creeps", nil, charged
+		end
+		-- A hurt trap stays hurt (trap_health 2): a stale or spare-freeing retire must still go through, or the budget
+		-- jams on it.
+		if s.retire then
+			return true, "stale", nil, charged
 		end
 		return false, s.heroHit and "hero-out" or "creeps-only", nil, charged
 	end

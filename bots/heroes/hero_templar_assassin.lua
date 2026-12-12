@@ -449,6 +449,7 @@ function X.LiveTrapRecords(now)
 		if now - record.last > TRAP_GONE then
 			trapState.records[key] = nil
 			trapState.logTimes["spring" .. key] = nil
+			trapState.logTimes["skip" .. key] = nil
 			-- trap-lost (live game 121): a trap that vanished without our spring order after it was hit. A lane mine
 			-- lost to creeps blocks new mines near it for TrapRules.LOST_TIME (30 s).
 			if not record.sprung and record.hit ~= nil then
@@ -560,8 +561,15 @@ function X.TrapThink(minion, selfTrapAbility)
 			enemyHandles[#enemies] = enemy
 		end
 	end
-	local dying = minion:GetHealth() / minion:GetMaxHealth() < 0.6
-		or farEnemies[1] ~= nil and farEnemies[1]:IsAlive() and farEnemies[1]:GetAttackTarget() == minion
+	-- heroHit: an enemy hero attacks the trap (else creeps hurt it: trap-lost why=creeps).
+	local heroHit = false
+	for _, enemy in pairs(farEnemies) do
+		if Fu.IsValidHero(enemy) and enemy:GetAttackTarget() == minion then
+			heroHit = true
+			break
+		end
+	end
+	local dying = minion:GetHealth() / minion:GetMaxHealth() < 0.6 or heroHit
 	if not dying then
 		for _, projectile in pairs(minion:GetIncomingTrackingProjectiles()) do
 			if projectile.is_attack and GetUnitToLocationDistance(minion, projectile.location) < trapRadius then
@@ -576,7 +584,6 @@ function X.TrapThink(minion, selfTrapAbility)
 			creeps = creeps + 1
 		end
 	end
-	local heroHit = farEnemies[1] ~= nil
 	if dying then
 		record.hit = heroHit and "hero" or "creeps"
 	end
@@ -617,13 +624,12 @@ function X.TrapThink(minion, selfTrapAbility)
 	elseif (why == "charging" or why == "hold") and record.waitWhy ~= why then
 		record.waitWhy = why
 		X.TrapLog(nil, 0, "trap-wait age=%.1f why=%s enemy=%s kind=%s", age, why, enemyName, record.kind)
-	elseif (why == "creeps-only" or why == "hero-out") and record.waitWhy ~= why then
+	elseif why == "creeps-only" or why == "hero-out" then
 		-- Live game 121: both lane mines went off on creeps at age 0.6 and 1.6. A hurt trap with no enemy hero in
-		-- reach is left to die (once per trap and reason).
-		record.waitWhy = why
+		-- reach is left to die (once per trap every 10 s).
 		X.TrapLog(
-			nil,
-			0,
+			"skip" .. record.key,
+			10,
 			"trap-spring-skip why=%s age=%.1f kind=%s creeps=%d push=%s",
 			why,
 			age,
