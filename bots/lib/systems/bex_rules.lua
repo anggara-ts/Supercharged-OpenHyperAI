@@ -92,64 +92,34 @@ function BexRules.GraspScore(c)
 	return score
 end
 
--- The densest spot of a group of points for a circle of `radius` (Cosmic Horrors' impact_radius 275): each point as a
--- centre, then the middle of the points it covers if that covers at least as many. points: { {x=, y=}, ... }.
--- Returns x, y, count (nil, nil, 0 for no points).
-function BexRules.DensestPoint(points, radius)
-	local function covered(cx, cy)
-		local list = {}
-		for _, point in ipairs(points) do
-			local dx, dy = point.x - cx, point.y - cy
-			if dx * dx + dy * dy <= radius * radius then
-				list[#list + 1] = point
-			end
-		end
-		return list
-	end
-	local bestX, bestY, bestCount = nil, nil, 0
-	for _, point in ipairs(points) do
-		local list = covered(point.x, point.y)
-		local sumX, sumY = 0, 0
-		for _, other in ipairs(list) do
-			sumX, sumY = sumX + other.x, sumY + other.y
-		end
-		local mx, my = sumX / #list, sumY / #list
-		local x, y, count = point.x, point.y, #list
-		local middle = #covered(mx, my)
-		if middle >= count then
-			x, y, count = mx, my, middle
-		end
-		if count > bestCount then
-			bestX, bestY, bestCount = x, y, count
+-- Candidate spots for a group of points: each point and the middle of each pair (two heroes 300 apart fit one 275
+-- circle only through their middle).
+local function Candidates(points)
+	local list = {}
+	for i, first in ipairs(points) do
+		list[#list + 1] = { x = first.x, y = first.y }
+		for j = i + 1, #points do
+			local second = points[j]
+			list[#list + 1] = { x = (first.x + second.x) / 2, y = (first.y + second.y) / 2 }
 		end
 	end
-	return bestX, bestY, bestCount
+	return list
 end
 
--- Where to aim Shriek from (ox, oy) at the points (enemy heroes): the aim that puts the most of them in the cone, tried
--- through each point and through the middle of the points that aim covers (the densest line). Returns ax, ay, count
--- (nil, nil, 0 for no points).
-function BexRules.ShriekAim(ox, oy, points, length, margin)
-	local function inCone(ax, ay)
-		local list = {}
-		for _, point in ipairs(points) do
-			if BexRules.InCone(ox, oy, ax, ay, point.x, point.y, length, nil, nil, margin) then
-				list[#list + 1] = point
-			end
-		end
-		return list
-	end
+-- The best of the candidates by `covers(x, y)` (the points it covers), each tried as it is and through the middle of
+-- the points it covers. Returns x, y, count (nil, nil, 0 for no points).
+local function BestSpot(points, covers)
 	local bestX, bestY, bestCount = nil, nil, 0
-	for _, point in ipairs(points) do
-		local list = inCone(point.x, point.y)
-		local x, y, count = point.x, point.y, #list
+	for _, spot in ipairs(Candidates(points)) do
+		local list = covers(spot.x, spot.y)
+		local x, y, count = spot.x, spot.y, #list
 		if count > 0 then
 			local sumX, sumY = 0, 0
-			for _, other in ipairs(list) do
-				sumX, sumY = sumX + other.x, sumY + other.y
+			for _, point in ipairs(list) do
+				sumX, sumY = sumX + point.x, sumY + point.y
 			end
 			local mx, my = sumX / count, sumY / count
-			local middle = #inCone(mx, my)
+			local middle = #covers(mx, my)
 			if middle >= count then
 				x, y, count = mx, my, middle
 			end
@@ -159,6 +129,35 @@ function BexRules.ShriekAim(ox, oy, points, length, margin)
 		end
 	end
 	return bestX, bestY, bestCount
+end
+
+-- The densest spot of a group of points for a circle of `radius` (Cosmic Horrors' impact_radius 275).
+-- points: { {x=, y=}, ... }. Returns x, y, count (nil, nil, 0 for no points).
+function BexRules.DensestPoint(points, radius)
+	return BestSpot(points, function(cx, cy)
+		local list = {}
+		for _, point in ipairs(points) do
+			local dx, dy = point.x - cx, point.y - cy
+			if dx * dx + dy * dy <= radius * radius then
+				list[#list + 1] = point
+			end
+		end
+		return list
+	end)
+end
+
+-- Where to aim Shriek from (ox, oy) at the points (enemy heroes): the aim (a point the cone passes through) that puts
+-- the most of them in the cone. Returns ax, ay, count (nil, nil, 0 for no points).
+function BexRules.ShriekAim(ox, oy, points, length, margin)
+	return BestSpot(points, function(ax, ay)
+		local list = {}
+		for _, point in ipairs(points) do
+			if BexRules.InCone(ox, oy, ax, ay, point.x, point.y, length, nil, nil, margin) then
+				list[#list + 1] = point
+			end
+		end
+		return list
+	end)
 end
 
 -- The combo (maintainer trial, 2026-12-12, #406: "cast 2nd skill to an ally unit/building near many enemies and
