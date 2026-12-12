@@ -228,13 +228,19 @@ T.test("huskar_rules: a leave is kept until he is healthy, alone or 8 s in; a st
 		return standing
 	end
 	-- Kept against a read that still has him under the walk-out damage (the target one step out of range).
-	local noExit = { verdict = "leave", why = "no-exit", floor = 900, health = 200 }
+	local noExit = { verdict = "leave", why = "no-exit", floor = 900, health = 200, toKill = 3 }
 	verdict, why = R.Settle(standState(), 21, noExit, 2)
 	T.eq(verdict, "stand", "a stand is not turned around 1 s later")
 	T.eq(why, "held", "kept")
 	verdict, why = R.Settle(standState(), 22.5, noExit, 2)
 	T.eq(verdict, "leave", "2.5 s later the leave read counts")
 	T.eq(why, "no-exit", "its why")
+	-- Nobody left in his reach (no toKill): he walks, with the leave's 0.98.
+	state = standState()
+	verdict, why = R.Settle(state, 21, { verdict = "leave", why = "no-exit", floor = 900, health = 200 }, 2)
+	T.eq(verdict, "leave", "a stand with nobody left to hit is not held")
+	T.eq(why, "no-exit", "its why")
+	T.eq(state.standAt, nil, "the stand is over")
 	-- Any read that lets him walk out ends it at once (game 128 t=1718: a held stand at 59% HP with runDmg 249
 	-- turned a hard retreat off, dead at 1720).
 	local leave = { verdict = "leave", why = "floor", floor = 300, health = 280 }
@@ -308,6 +314,13 @@ T.test("huskar_rules: HP-cost gates (Inner Fire, Life Break)", function()
 	local ok, why = R.CostGate({ verdict = "leave", health = 500, cost = 100, runDmg = 420 })
 	T.eq(ok, false, "leave: the cost is the walk out")
 	T.eq(why, "run", "why")
+	-- Game 128 t=3101 and t=1509: already under the walk-out damage (those reads were stands, which paid). The
+	-- disarm is what gets him out.
+	ok, why = R.CostGate({ verdict = "leave", health = 2020, cost = 150, runDmg = 3292 })
+	T.eq(ok, true, "t=3101: a leave under the walk-out damage pays for the disarm")
+	T.eq(why, "no-exit", "why")
+	T.eq(R.CostGate({ verdict = "leave", health = 707, cost = 150, runDmg = 2150 }), true, "t=1509")
+	T.eq(R.CostGate({ verdict = "leave", health = 120, cost = 150, runDmg = 300 }), false, "not when it kills him")
 	ok, why = R.CostGate({ verdict = "trade", health = 500, cost = 100, floor = 450 })
 	T.eq(ok, false, "trade: 400 after the cost is under the 450 floor")
 	T.eq(why, "floor", "why")

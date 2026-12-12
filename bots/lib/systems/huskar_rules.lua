@@ -84,8 +84,9 @@ HuskarRules.LEAVE_DESIRE = 0.98
 HuskarRules.LEAVE_HOLD = 2
 HuskarRules.LEAVE_MAX = 8
 HuskarRules.REENGAGE = 2
--- A stand is kept this long after its last read, and only while he is still under the walk-out damage (a target
--- one step out of range must not turn him around for one think; a read that lets him walk out ends it at once).
+-- A stand is kept this long after its last read, and only while he is still under the walk-out damage with a hero
+-- in his reach (a target one step out of range must not turn him around for one think; a read that lets him walk
+-- out, or with nobody left to hit, ends it at once).
 HuskarRules.STAND_HOLD = 2
 -- Walking in (Life Break): the enemy heroes within ENTRY_RADIUS of the target are on him for ENTRY_RUN_SECONDS of
 -- the way out, plus a tower that covers the target. Their damage is not shared with our heroes there: he is the
@@ -347,10 +348,15 @@ function HuskarRules.Settle(state, now, read, enemiesNear)
 		return verdict, why
 	end
 	if state.standAt ~= nil then
-		-- Kept only against a read that still has him under the walk-out damage. Any read that lets him walk out
-		-- (a leave on the floor, a trade) ends it at once: game 128 t=1718, a held stand at 59% with runDmg 249
-		-- turned the hard retreat off.
-		if verdict == "leave" and why == "no-exit" and now - state.standAt < HuskarRules.STAND_HOLD then
+		-- Kept only against a read that still has him under the walk-out damage, with a hero still in his reach
+		-- (toKill). Any read that lets him walk out (a leave on the floor, a trade) ends it at once: game 128
+		-- t=1718, a held stand at 59% with runDmg 249 turned the hard retreat off.
+		if
+			verdict == "leave"
+			and why == "no-exit"
+			and read.toKill ~= nil
+			and now - state.standAt < HuskarRules.STAND_HOLD
+		then
 			return "stand", "held"
 		end
 		state.standAt = nil
@@ -423,7 +429,9 @@ end
 
 -- May he pay an HP cost now (Inner Fire)? s: { verdict, health, cost, floor, runDmg }.
 --   stand   yes while the cost does not kill him (the disarm is his time to die)
---   leave   yes while he still outlives the walk out after it (the disarm and knockback help the leave)
+--   leave   yes while he still outlives the walk out after it (the disarm and knockback help the leave), and yes
+--           when he is already under the walk-out damage ("no-exit": the disarm is what gets him out; before game
+--           128 that read was a stand, which paid)
 --   else    only when his HP after the cost stays above the floor (maintainer, 2026-12-12: "make mana always full but
 --           we must gate low HP rule")
 -- Returns ok, why.
@@ -436,7 +444,11 @@ function HuskarRules.CostGate(s)
 		return true, "stand"
 	end
 	if s.verdict == "leave" then
-		if health - cost > (s.runDmg or 0) then
+		local runDmg = s.runDmg or 0
+		if health <= runDmg then
+			return true, "no-exit"
+		end
+		if health - cost > runDmg then
 			return true, "leave"
 		end
 		return false, "run"
