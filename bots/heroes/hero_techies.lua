@@ -492,8 +492,7 @@ function X.SkillsComplement()
 	if postMine ~= nil then
 		X.OrderMine(postMine, "post-blast")
 		return
-	end
-	if X.RunPostBlastBackoff() then
+	elseif X.RunPostBlastBackoff() then
 		return
 	end
 	local madPlant, madLoc = X.ConsiderPostBlastMad()
