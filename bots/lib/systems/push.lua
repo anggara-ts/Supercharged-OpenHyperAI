@@ -417,7 +417,8 @@ end
 -- (advantage.deadHgEnd). A pass on a high-ground target is kept for the rest of the window (no end as HP or the respawn
 -- clock moves). A human's push order (why=ping) is not gated. Lines: advantage-skip (above), window-lane why=hg-gate
 -- on a swap (Push.LogWindowLane), and once per window
--- [SHy-PUSH] advantage-hg-go target= window= left= eta= need= alive= avgHp= minHp= far= why=ready|here here=.
+-- [SHy-PUSH] advantage-hg-go target= window= left= eta= need= alive= avgHp= minHp= far= why=ready|here here= firstLeft=
+-- (eta through far: the group the gate judged, the team or for why=here the heroes at the target).
 -- A long window (PushRules.IsLongWindow, #324 live game 7132d75) checks again when it starts, also a target that was
 -- checked or swapped before: the lane whose target the heroes already there can take (PushRules.LongWindowLane) wins
 -- over another lane's outer tower (window-lane why=long-window). `bot` (optional) names the line's from=.
@@ -454,6 +455,10 @@ function Push.DeadHgWindowCheck(adv, bot)
 	if go then
 		if gateWhy == "ready" or gateWhy == "here" then
 			adv.deadHgPass = true
+			-- The group the gate judged: the team, or for why=here the heroes at the target.
+			local judged = gateWhy == "here"
+					and { alive = here.n, avgHp = here.avgHp, minHp = here.minHp, far = 0, eta = here.eta }
+				or { alive = group.alive, avgHp = group.avgHp, minHp = group.minHp, far = group.far, eta = eta }
 			pcall(
 				print,
 				string.format(
@@ -463,12 +468,12 @@ function Push.DeadHgWindowCheck(adv, bot)
 					(string.gsub(target:GetUnitName(), "npc_dota_", "")),
 					tostring(adv.why),
 					adv.deadHgLeft ~= nil and string.format("%.0f", adv.deadHgLeft) or "-",
-					eta,
-					eta + PushRules.DEAD_HG_TOWER_TIME,
-					group.alive,
-					group.avgHp,
-					group.minHp,
-					group.far,
+					judged.eta,
+					judged.eta + PushRules.DEAD_HG_TOWER_TIME,
+					judged.alive,
+					judged.avgHp,
+					judged.minHp,
+					judged.far,
 					gateWhy,
 					here.n,
 					adv.firstLeft ~= nil and string.format("%.0f", adv.firstLeft) or "-"
