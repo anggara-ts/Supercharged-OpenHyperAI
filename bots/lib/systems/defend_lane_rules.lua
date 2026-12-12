@@ -768,6 +768,93 @@ function DefendLaneRules.LoneRimHold(rims, assign, count, bots, pooled)
 	end
 	return held
 end
+-- Lone poke (#294, live game on 7132d75, 35:50; maintainer: "kotl is only one dire hero alive. he did not cast
+-- illuminate to defend mid t3 and instead standing near ancient"). A bot LoneRimHold holds at the T4s, with a long-range
+-- area spell ready, steps out to a spot from which the spell reaches the heroes or the wave at the held rim, casts and
+-- walks back. t=2152-2171: Keeper of the Light held ~500 from the Ancient, ~1900 from Lina, Muerta and Visage at
+-- the mid T3 (`[SHy-POKE] skip why=no-aim` every 5s): Illuminate travels 1550.
+-- The spot is on the line from the held rim (DefendLaneRules' rim: behind our T3, or where it stood) toward our
+-- Ancient, so the bot never walks past our tower toward them; within the spell's reach (less LONE_POKE_REACH_MARGIN)
+-- of the aim; and at least LONE_POKE_HERO_DIST from every visible enemy hero (LONE_POKE_HERO_DIST_SPIRIT in Keeper's
+-- Spirit Form, where the spirit channels Illuminate and Keeper can walk away). Of the spots that qualify, the one
+-- furthest back (the safest). All four numbers are choices (the maintainer's 1200 / 1000).
+DefendLaneRules.LONE_POKE_HERO_DIST = 1200
+DefendLaneRules.LONE_POKE_HERO_DIST_SPIRIT = 1000
+DefendLaneRules.LONE_POKE_REACH_MARGIN = 100
+DefendLaneRules.LONE_POKE_STEP = 100
+-- The aim: an enemy hero within LONE_POKE_TARGET_RADIUS of the rim (the nearest to it), else the held lane's creep
+-- nearest to it. A choice.
+DefendLaneRules.LONE_POKE_TARGET_RADIUS = 1200
+-- The spells, keyed by the hero's short name: long-range area spells cast at a point without moving the hero. The
+-- reach is read from the ability at run time: the special value `travel` (a wave that travels that far from the
+-- hero), else the cast range. Which spells qualify follows the game-file notes of the hold-poke list (#380 / #381,
+-- scripts/npc/heroes in pak01_dir.vpk, 7.42): Illuminate travels range 1550 (cast range 1800, radius 400), Powershot
+-- arrow_range 3000, Shrapnel cast range 1800, Fissure 1600, Shadow Poison / Wild Axes / Blood Rite 1500, Wave of
+-- Terror 1400. A spell whose reach is under LONE_POKE_HERO_DIST never finds a spot (why=out-of-reach).
+DefendLaneRules.LONE_POKE_SPELLS = {
+	keeper_of_the_light = { name = "keeper_of_the_light_illuminate", travel = "range" },
+	windrunner = { name = "windrunner_powershot", travel = "arrow_range" },
+	sniper = { name = "sniper_shrapnel" },
+	earthshaker = { name = "earthshaker_fissure" },
+	shadow_demon = { name = "shadow_demon_shadow_poison" },
+	beastmaster = { name = "beastmaster_wild_axes" },
+	bloodseeker = { name = "bloodseeker_blood_bath" },
+	vengefulspirit = { name = "vengefulspirit_wave_of_terror" },
+}
+function DefendLaneRules.LonePokeHeroDist(spiritForm)
+	return spiritForm and DefendLaneRules.LONE_POKE_HERO_DIST_SPIRIT or DefendLaneRules.LONE_POKE_HERO_DIST
+end
+local function PlaneDist(a, b)
+	local dx, dy = a.x - b.x, a.y - b.y
+	return math.sqrt(dx * dx + dy * dy)
+end
+-- The nearest enemy hero's distance from p (math.huge with none).
+local function NearestHeroDist(p, heroes)
+	local nearest = math.huge
+	for _, h in ipairs(heroes or {}) do
+		nearest = math.min(nearest, PlaneDist(p, h))
+	end
+	return nearest
+end
+-- May the bot cast from p: not past the rim toward the enemy (on the Ancient's side of the line through the rim at a
+-- right angle to the rim-Ancient line, LONE_POKE_STEP of slack), the aim in reach, every hero minHeroDist away?
+--   p, rim, ancient, aim  { x, y };  heroes  list of { x, y };  reach  the spell's reach;  minHeroDist  the hero rule
+-- Returns ok, the nearest hero's distance.
+function DefendLaneRules.LonePokeFrom(p, rim, ancient, aim, heroes, reach, minHeroDist)
+	local heroDist = NearestHeroDist(p, heroes)
+	local dx, dy = ancient.x - rim.x, ancient.y - rim.y
+	local length = math.sqrt(dx * dx + dy * dy)
+	if length > 0 and ((p.x - rim.x) * dx + (p.y - rim.y) * dy) / length < -DefendLaneRules.LONE_POKE_STEP then
+		return false, heroDist
+	end
+	return PlaneDist(p, aim) <= reach - DefendLaneRules.LONE_POKE_REACH_MARGIN and heroDist >= minHeroDist, heroDist
+end
+-- The spot to poke from: every LONE_POKE_STEP on the line from the rim to the Ancient, the one furthest back that
+-- LonePokeFrom allows. Returns x, y, the nearest hero's distance from it; or nil, why ("out-of-reach": no spot on the
+-- line reaches the aim; "too-close": the spots that reach it are within minHeroDist of a hero), the nearest hero's
+-- distance from the best spot in reach (-1 with none).
+function DefendLaneRules.LonePokeSpot(rim, ancient, aim, heroes, reach, minHeroDist)
+	local dx, dy = ancient.x - rim.x, ancient.y - rim.y
+	local length = math.sqrt(dx * dx + dy * dy)
+	local ux, uy = 0, 0
+	if length > 0 then
+		ux, uy = dx / length, dy / length
+	end
+	local steps = math.floor(length / DefendLaneRules.LONE_POKE_STEP)
+	local inReachDist = -1
+	for k = steps, 0, -1 do
+		local d = k * DefendLaneRules.LONE_POKE_STEP
+		local p = { x = rim.x + ux * d, y = rim.y + uy * d }
+		local ok, heroDist = DefendLaneRules.LonePokeFrom(p, rim, ancient, aim, heroes, reach, minHeroDist)
+		if ok then
+			return p.x, p.y, heroDist
+		end
+		if PlaneDist(p, aim) <= reach - DefendLaneRules.LONE_POKE_REACH_MARGIN and heroDist > inReachDist then
+			inReachDist = heroDist
+		end
+	end
+	return nil, inReachDist >= 0 and "too-close" or "out-of-reach", inReachDist
+end
 
 -- Where the team holds while it waits for respawns or for more defenders (#294, game 122 49:04-50:20: Lone Druid and
 -- Keeper of the Light held the siege group-up point 900 behind the Ancient, ~350 from the fountain, while the

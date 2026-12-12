@@ -2879,6 +2879,143 @@ local function RimCreepFightsAlly(creep, allies)
 	end
 	return nil
 end
+-- Lone poke (#294, live game on 7132d75, 35:50; DefendLaneRules.LonePokeSpot): a bot held at the T4s off a lane rim
+-- (LoneRimHold) with a long-range area spell ready steps out on the rim-Ancient line to a spot that reaches the heroes
+-- or the wave there, casts, and walks back (the hold's own move once the spell is used). Returns true when it gave this
+-- think's order. Log: [SHy-DEFEND] lone-poke act=step|cast|back|skip why= spot= heroDist= spell= aim= on change
+-- (act + why; a skip at most every 5s).
+function Defend.LonePokeStep(bot, heldLane, info)
+	local name = string.gsub(bot:GetUnitName() or "", "npc_dota_hero_", "")
+	local entry = DefendLaneRules.LONE_POKE_SPELLS[name]
+	if entry == nil then
+		return false
+	end
+	local now = DotaTime()
+	local state = bot._lonePoke or { act = "idle" }
+	bot._lonePoke = state
+	local function report(act, why, spot, heroDist)
+		local key = act .. "/" .. tostring(why)
+		if act == "idle" then
+			state.act, state.key = act, key
+			return
+		end
+		if key ~= state.key and (act ~= "skip" or now >= (state.skipLogAt or -999)) then
+			if act == "skip" then
+				state.skipLogAt = now + 5
+			end
+			pcall(
+				print,
+				string.format(
+					"[SHy-DEFEND] t=%.0f %s lone-poke act=%s why=%s spot=%s heroDist=%d spell=%s aim=%s lane=%s",
+					now,
+					name,
+					act,
+					tostring(why),
+					spot ~= nil and string.format("%d,%d", math.floor(spot.x), math.floor(spot.y)) or "-",
+					math.floor(math.min(heroDist or -1, 99999)),
+					entry.name,
+					tostring(state.aimKind or "-"),
+					tostring(laneNames[heldLane] or heldLane)
+				)
+			)
+		end
+		state.act, state.key = act, key
+	end
+	local ability = bot:GetAbilityByName(entry.name)
+	if not Fu.CanCastAbility(ability) then
+		-- Used (by this step, the hero file or the hold poke) while out on the poke, or no longer ready: back to the hold.
+		-- A cast that another script gave while this step walked shows as act=cast why=seen first.
+		if
+			state.act == "step"
+			and ability ~= nil
+			and not ability:IsNull()
+			and ((ability:GetCooldownTimeRemaining() or 0) > 0 or ability:IsHidden())
+		then
+			report("cast", "seen", bot:GetLocation(), nil)
+		elseif state.act == "step" or state.act == "cast" then
+			report("back", state.act == "cast" and "cast" or "not-ready", nil, nil)
+		elseif state.act ~= "back" then
+			report("idle", "not-ready")
+		end
+		return false
+	end
+	local reach = ability:GetCastRange() or 0
+	if entry.travel ~= nil then
+		local travel = ability:GetSpecialValueInt(entry.travel) or 0
+		reach = reach > 0 and math.min(reach, travel) or travel
+	end
+	local ancient = GetAncient(ourTeam)
+	if ancient == nil or reach <= 0 then
+		report("idle", "no-data")
+		return false
+	end
+	local rimLoc = getHighGroundWaitPoint(ourTeam, heldLane)
+	local rim = { x = rimLoc.x, y = rimLoc.y }
+	local ancientLoc = ancient:GetLocation()
+	-- Every visible enemy hero for the distance rule; the aim: the hero nearest the rim within LONE_POKE_TARGET_RADIUS,
+	-- else the held lane's creep nearest it.
+	local heroes, aim, aimKind, aimDist = {}, nil, nil, DefendLaneRules.LONE_POKE_TARGET_RADIUS
+	for _, enemy in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}) do
+		if Fu.IsValidHero(enemy) then
+			local loc = enemy:GetLocation()
+			heroes[#heroes + 1] = { x = loc.x, y = loc.y }
+			local d = GetUnitToLocationDistance(enemy, rimLoc)
+			if d <= aimDist and not Fu.IsSuspiciousIllusion(enemy) then
+				aim, aimKind, aimDist = loc, "hero", d
+			end
+		end
+	end
+	if aim == nil then
+		for _, creepEntry in ipairs(EnemyCreepLanes()) do
+			local creep = creepEntry.unit
+			if creepEntry.lane == heldLane and Fu.IsValid(creep) then
+				local d = GetUnitToLocationDistance(creep, rimLoc)
+				if d <= aimDist then
+					aim, aimKind, aimDist = creep:GetLocation(), "creep", d
+				end
+			end
+		end
+	end
+	if aim == nil then
+		if state.act == "step" then
+			report("back", "no-target", nil, nil)
+		elseif state.act ~= "back" then
+			report("idle", "no-target")
+		end
+		return false
+	end
+	state.aimKind = aimKind
+	local spirit = bot:HasModifier("modifier_keeper_of_the_light_spirit_form")
+	local minHeroDist = DefendLaneRules.LonePokeHeroDist(spirit)
+	local aimPoint = { x = aim.x, y = aim.y }
+	local botLoc = bot:GetLocation()
+	local ancientPoint = { x = ancientLoc.x, y = ancientLoc.y }
+	local canHere, hereDist = DefendLaneRules.LonePokeFrom(
+		{ x = botLoc.x, y = botLoc.y },
+		rim,
+		ancientPoint,
+		aimPoint,
+		heroes,
+		reach,
+		minHeroDist
+	)
+	if canHere then
+		report("cast", aimKind, botLoc, hereDist)
+		bot:Action_UseAbilityOnLocation(ability, aim)
+		return true
+	end
+	local x, y, heroDist = DefendLaneRules.LonePokeSpot(rim, ancientPoint, aimPoint, heroes, reach, minHeroDist)
+	if x == nil then
+		-- y is the reason here. Keep the hold (the caller's order).
+		report("skip", y, nil, heroDist)
+		return false
+	end
+	local spot = Vector(x, y, ancientLoc.z)
+	report("step", spirit and "walk-spirit" or "walk", spot, heroDist)
+	info.spotLoc = spot
+	bot:Action_MoveToLocation(spot)
+	return true
+end
 function Defend.DefendThink(bot, lane)
 	if Fu.CanNotUseAction(bot) then
 		return
@@ -2930,6 +3067,10 @@ function Defend.DefendThink(bot, lane)
 		if creep ~= nil then
 			info.wave = creepCount
 			return DefendStep(bot, lane, "ancient-creeps", baseWhy, "attack", creep, info)
+		end
+		-- Held with a long-range spell ready: poke the rim from a safe spot behind our tower (#294, live 35:50).
+		if loneHeld and Defend.LonePokeStep(bot, assignment.loneHold[bot:GetPlayerID()], info) then
+			return
 		end
 		if GetUnitToLocationDistance(bot, baseSpot) > 600 then
 			return DefendStep(bot, lane, "ancient-heroes", baseWhy, "move", baseSpot, info)

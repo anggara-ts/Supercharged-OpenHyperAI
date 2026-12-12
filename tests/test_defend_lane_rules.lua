@@ -344,6 +344,61 @@ T.test(
 	end
 )
 
+T.test("lone poke (#294, live 7132d75 35:50): a held Keeper steps out behind the mid T3 to Illuminate", function()
+	local R = rules()
+	-- `base-assign lane=mid rim=4450,3935`; the Dire Ancient from bots/lib/data/site.lua (5517,4981). Lina, Muerta and
+	-- Visage hit the mid T3 (4272,3758) from about 3700-3800,3200-3300 (positions approximate). Illuminate's wave
+	-- travels 1550 (range; the game-file note in defend_lane_rules.lua).
+	local rim, ancient = { x = 4450, y = 3935 }, { x = 5517, y = 4981 }
+	local heroes = { { x = 3700, y = 3200 }, { x = 3750, y = 3250 }, { x = 3800, y = 3300 } }
+	local aim = heroes[3]
+	local length = math.sqrt((ancient.x - rim.x) ^ 2 + (ancient.y - rim.y) ^ 2)
+	local function behind(d)
+		return { x = rim.x + (ancient.x - rim.x) / length * d, y = rim.y + (ancient.y - rim.y) / length * d }
+	end
+	local function dist(a, b)
+		return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
+	end
+	local reach = 1550
+	-- Before: the hold ~500 from the Ancient (~1000 behind the rim) is ~1900 from the heroes: out of reach (`no-aim`).
+	local hold = behind(length - 500)
+	T.eq(
+		(R.LonePokeFrom(hold, rim, ancient, aim, heroes, reach, R.LonePokeHeroDist(false))),
+		false,
+		"not from the hold"
+	)
+	-- Now: the spot furthest back that still reaches (1450 with the margin) and keeps 1200 from every hero: 500 behind
+	-- the rim, ~1410 from Visage, ~990 from the Ancient.
+	local x, y, heroDist = R.LonePokeSpot(rim, ancient, aim, heroes, reach, R.LonePokeHeroDist(false))
+	T.ok(x ~= nil, "a spot")
+	T.near(dist({ x = x, y = y }, rim), 500, 1, "500 behind the rim")
+	T.ok(heroDist >= 1200 and heroDist <= 1450, "heroDist " .. tostring(heroDist))
+	T.ok(dist({ x = x, y = y }, ancient) < dist(rim, ancient), "behind the rim, toward the Ancient")
+	T.eq((R.LonePokeFrom({ x = x, y = y }, rim, ancient, aim, heroes, reach, 1200)), true, "casts from there")
+	-- Never past the tower: a spot 300 in front of the rim reaches (700 to the aim) with no hero near, but is not taken.
+	local front = behind(-300)
+	T.eq((R.LonePokeFrom(behind(0), rim, ancient, behind(-1000), {}, reach, 1200)), true, "from the rim itself")
+	T.eq((R.LonePokeFrom(front, rim, ancient, behind(-1000), {}, reach, 1200)), false, "not past the rim")
+	-- The aim too far out for any spot behind the rim: out-of-reach, keep the hold.
+	local nx, why = R.LonePokeSpot(rim, ancient, behind(-1600), {}, reach, 1200)
+	T.eq(nx, nil)
+	T.eq(why, "out-of-reach")
+	-- Spirit Form: the wave 800 out, a hero 420 out. 1200 needs 780 behind the rim, the reach allows 650: keep the hold
+	-- (too-close). 1000 needs 580: the spot 600 behind, 1020 from the hero.
+	local wave, close = behind(-800), { behind(-420) }
+	nx, why = R.LonePokeSpot(rim, ancient, wave, close, reach, R.LonePokeHeroDist(false))
+	T.eq(nx, nil, "no spot without Spirit Form")
+	T.eq(why, "too-close")
+	x, y, heroDist = R.LonePokeSpot(rim, ancient, wave, close, reach, R.LonePokeHeroDist(true))
+	T.ok(x ~= nil, "a spot in Spirit Form")
+	T.near(dist({ x = x, y = y }, rim), 600, 1)
+	T.near(heroDist, 1020, 1)
+	-- A spell that reaches less than the hero distance never finds a spot.
+	nx, why = R.LonePokeSpot(rim, ancient, aim, heroes, 1200, 1200)
+	T.eq(nx, nil)
+	T.ok(why == "too-close" or why == "out-of-reach", tostring(why))
+end)
+
 T.test("early start (game 069): the next wave's ETA against the defender's", function()
 	local R = rules()
 	-- A wave 4000 out: 4000 / 325 = 12.3s.
