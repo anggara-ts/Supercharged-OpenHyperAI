@@ -8,8 +8,12 @@
 -- [SHy-LANE] creep-aggro-end attackers= hp= lost= to= ext= secs=                    once per step end (did it drop?)
 --   ext= times the step went on because a creep still hit the bot (#386, AggroStepExtend), secs= the whole step
 -- [SHy-LANE] creep-hit-back act=start target= creepHp= hits= attackers= hp= pos=      once per hit-back (#386)
--- [SHy-LANE] creep-hit-back act=end why=few|hero|hp|reach|many|deliberate secs= attackers= hp= lost=
--- [SHy-LANE] creep-aggro-skip why=hp|gap|last-hit pos= hp= loss= since= lhIn= attackers= phase= idle=
+-- [SHy-LANE] creep-hit-back act=end why=slower|hero|hp|reach|hold|deliberate secs= attackers= hp= lost=
+-- [SHy-LANE] creep-wave act=fight|leave why= creeps= killSecs= dieSecs= hp=          on each change of the choice (#386)
+-- [SHy-LANE] creep-wave-end act= secs= lost= killed=    killed= the creeps on the bot at the start minus those now
+--   One owner for a hit laner: lane_creep_wave_rules.lua decides fight or leave and holds it 2s; a leave is never
+--   skipped by the core gate (no idle gap while creeps hit it). bot._creepWave = { act, at, ... } is that state.
+-- [SHy-LANE] creep-aggro-skip why=hp|gap|last-hit|overridden-<why> pos= hp= loss= since= lhIn= attackers= phase= idle=
 --   a core's step not taken, every 3s (phase= the last-hit timing's phase, - when none)
 --   attackers= at the end: enemy lane creeps within 900 whose attack target is still the bot (also one that chases
 --   and has not hit yet), so 0 means they let it go.
@@ -22,6 +26,7 @@ local LastHitTiming = require(GetScriptDirectory() .. "/lib/systems/last_hit_tim
 local SWING_PHASES = { windup = true, decided = true }
 local LaneTowerRules = require(GetScriptDirectory() .. "/lib/systems/lane_tower_rules")
 local FreeWaveRules = require(GetScriptDirectory() .. "/lib/systems/lane_free_wave_rules")
+local WaveRules = require(GetScriptDirectory() .. "/lib/systems/lane_creep_wave_rules")
 
 local X = {}
 
@@ -36,6 +41,10 @@ local STALE_END = 0.5
 local HITBACK_REACH_PAD = 150
 -- A hit-back not seen for this many seconds (the bot left laning mode or died) ends silently.
 local HITBACK_STALE = 1
+-- The fight / leave choice (creep-wave) ends this many seconds after the last creep was on the bot, or when the laning
+-- Think did not run for WAVE_STALE seconds (the bot was in another mode).
+local WAVE_END_GAP = 1.5
+local WAVE_STALE = 3
 
 local function shortName(unit)
 	return (string.gsub(unit:GetUnitName(), "npc_dota_hero_", ""))
@@ -123,6 +132,17 @@ local function attackRangeOf(unit, default)
 	end)
 	if ok and type(range) == "number" and range > 0 then
 		return range
+	end
+	return default
+end
+
+-- A unit's number from a method (pcall-guarded), else default.
+local function numberOf(unit, method, default)
+	local ok, value = pcall(function()
+		return unit[method](unit)
+	end)
+	if ok and type(value) == "number" then
+		return value
 	end
 	return default
 end
@@ -220,14 +240,20 @@ local function startStep(bot, ourT1, aggro, gate)
 	return true
 end
 
--- Hit back (#386, LaneTowerRules.AggroHitBack): the rule's input and the creep to hit (the lowest-HP one on the bot
+-- Hit back (#386, LaneCreepWaveRules.Decide): the rule's input and the creep to hit (the lowest-HP one on the bot
 -- within its attack range + HITBACK_REACH_PAD).
 local function hitBackState(bot)
 	local count, target, targetHp = 0, nil, nil
+	local hps, attacks = {}, {}
 	local reach = attackRangeOf(bot, 150) + HITBACK_REACH_PAD
 	for _, creep in ipairs(bot:GetNearbyLaneCreeps(ATTACKER_RADIUS, true) or {}) do
 		if Fu.IsValid(creep) and creep:GetAttackTarget() == bot then
 			count = count + 1
+			hps[#hps + 1] = creep:GetHealth()
+			attacks[#attacks + 1] = {
+				damage = numberOf(creep, "GetAttackDamage", 20),
+				secondsPerAttack = numberOf(creep, "GetSecondsPerAttack", 1),
+			}
 			if
 				Fu.CanBeAttacked(creep)
 				and GetUnitToUnitDistance(bot, creep) <= reach
@@ -254,9 +280,68 @@ local function hitBackState(bot)
 		hp = Fu.GetHP(bot),
 		attackers = count,
 		heroNear = heroNear,
+		inReach = target ~= nil,
 		lowestHits = targetHp ~= nil and targetHp / math.max(1, bot:GetAttackDamage()) or nil,
+		killSecs = WaveRules.KillSecs(
+			hps,
+			numberOf(bot, "GetAttackDamage", 0),
+			numberOf(bot, "GetSecondsPerAttack", 1.7)
+		),
+		dieSecs = WaveRules.DieSecs(bot:GetHealth(), attacks, numberOf(bot, "GetArmor", 0)),
 	},
 		target
+end
+
+-- The held fight / leave choice and its log (one line per change; creep-wave-end when the creeps are off the bot).
+local function endWave(bot, now, s)
+	local wave = bot._creepWave
+	bot._creepWave = nil
+	if wave == nil then
+		return
+	end
+	local on = s ~= nil and s.attackers or creepsOn(bot)
+	pcall(
+		print,
+		string.format(
+			"[SHy-LANE] t=%.0f %s creep-wave-end act=%s secs=%.1f lost=%.2f killed=%d",
+			now,
+			shortName(bot),
+			wave.act,
+			now - wave.startAt,
+			wave.hp - Fu.GetHP(bot),
+			math.max(0, wave.creeps - on)
+		)
+	)
+end
+
+local function logWave(bot, now, act, why, s)
+	local wave = bot._creepWave
+	if act == nil then
+		return
+	end
+	if wave ~= nil and wave.act == act then
+		wave.seenAt = now
+		return
+	end
+	if wave == nil then
+		wave = { startAt = now, hp = Fu.GetHP(bot), creeps = s.attackers }
+		bot._creepWave = wave
+	end
+	wave.act, wave.at, wave.seenAt = act, now, now
+	pcall(
+		print,
+		string.format(
+			"[SHy-LANE] t=%.0f %s creep-wave act=%s why=%s creeps=%d killSecs=%.1f dieSecs=%.1f hp=%.2f",
+			now,
+			shortName(bot),
+			act,
+			why,
+			s.attackers,
+			math.min(s.killSecs, 99),
+			math.min(s.dieSecs, 99),
+			Fu.GetHP(bot)
+		)
+	)
 end
 
 local function endHitBack(bot, now, why, s)
@@ -293,11 +378,13 @@ local function hitBack(bot, now, aggro, deliberate, swing)
 	end
 	if deliberate then
 		endHitBack(bot, now, "deliberate")
+		endWave(bot, now)
 		return false
 	end
 	local s, target = hitBackState(bot)
-	local ok, why = LaneTowerRules.AggroHitBack(s)
-	if not ok then
+	local act, why = WaveRules.Decide(s, bot._creepWave, now)
+	logWave(bot, now, act, why, s)
+	if act ~= "fight" then
 		endHitBack(bot, now, why, s)
 		return false
 	end
@@ -338,6 +425,19 @@ function X.Think(bot, ourT1)
 	local now = DotaTime()
 	local loss = creepLoss(bot, GameTime())
 	local step = bot._creepAggroStep
+	local wave = bot._creepWave
+	if wave ~= nil then
+		-- The choice ends when no creep has been on the bot for WAVE_END_GAP s, or this was not called for a while.
+		local onBot = creepsOn(bot)
+		if onBot > 0 then
+			wave.lastOn = now
+		end
+		if now - wave.seenAt > WAVE_STALE or now - (wave.lastOn or wave.startAt) > WAVE_END_GAP then
+			endWave(bot, now, { attackers = onBot })
+		else
+			wave.seenAt = now
+		end
+	end
 	if step ~= nil and now >= step.untilTime + STALE_END then
 		bot._creepAggroStep = nil
 		step = nil
@@ -379,13 +479,15 @@ function X.Think(bot, ourT1)
 		local deliberate = bot._harassReset ~= nil or (bot._aggroBackUntil ~= nil and now < bot._aggroBackUntil)
 		local aggro = LastHitOverlay.CreepAggro(bot)
 		local swingCreep, swingId = swingGoingOut(bot)
-		-- A core hit by 2+ creeps with no enemy hero set to punish hits back (#386, LaneTowerRules.AggroHitBack).
+		-- A core hit by 2+ creeps with no enemy hero set to punish hits back (#386, LaneCreepWaveRules.Decide).
 		if hitBack(bot, now, aggro, deliberate, swingCreep ~= nil) then
 			return true
 		end
 		if not LaneTowerRules.AggroStepStart(aggro.why, deliberate) then
 			return false
 		end
+		-- The choice is "leave": the step is never skipped by the core gate (no idle gap with creeps on the bot).
+		local leaving = bot._creepWave ~= nil and bot._creepWave.act == "leave"
 		-- A core's own last-hit swing going out holds the step, once per creep (LaneTowerRules.AggroLhGrace).
 		local exempt, grace = LaneTowerRules.AggroLhGrace(bot._creepAggroLhGrace, swingCreep, swingId)
 		bot._creepAggroLhGrace = grace
@@ -400,6 +502,10 @@ function X.Think(bot, ourT1)
 			hitBack = bot._creepHitBackSinceStep == true,
 		}
 		local pass, gateWhy = LaneTowerRules.AggroStepCoreGate(gate)
+		if not pass and leaving then
+			pass, gateWhy = true, "wave"
+			logSkip(bot, now, "overridden-" .. tostring(select(2, LaneTowerRules.AggroStepCoreGate(gate))), gate)
+		end
 		if not pass then
 			logSkip(bot, now, gateWhy, gate)
 			return false
