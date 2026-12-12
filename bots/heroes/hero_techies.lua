@@ -490,7 +490,7 @@ function X.SkillsComplement()
 	end
 	local postMine = X.ConsiderPostBlastMines()
 	if postMine ~= nil then
-		X.OrderMine(postMine, "post-blast", "post-blast")
+		X.OrderMine(postMine, "post-blast")
 		return
 	end
 	local madPlant, madLoc = X.ConsiderPostBlastMad()
@@ -625,10 +625,9 @@ function X.SkillsComplement()
 		X.PlantMad(X.MadPlant(), plantLocation)
 		return
 	end
-	bot._mineFrom = nil
 	plantDesire, plantLocation = X.ConsiderProximityMines()
-	if plantDesire > 0 and X.MineReachOk(plantLocation, bot._mineFrom) then
-		X.OrderMine(plantLocation, X._mineKind or "mine", bot._mineFrom)
+	if plantDesire > 0 then
+		X.OrderMine(plantLocation, X._mineKind or "mine")
 		return
 	end
 	minefieldSignDesire, minefieldSignLocation = X.ConsiderMineFieldSign()
@@ -1932,7 +1931,9 @@ function X.MineTriangle(center, radius)
 	return MineRules.SortNearest(spots, here.x, here.y)
 end
 -- The spot of a triangle to plant now (MineRules.PickTriangleSpot): the nearest one; with fewer
--- charges than spots (or one charge) only when it is within cast range + 150. Returns the spot or nil.
+-- charges than spots (or one charge) only when it is within cast range + 150. Returns the spot or nil; the spot is
+-- always spots[1] (MineRules.PickTriangleSpot returns index 1 or nil), so a caller may return spots[1]. Sets
+-- bot._mineFrom = from (the mine-order line's from=) when it picks one.
 function X.PickTriangleSpot(spots, from)
 	local range = proximityMinesAbility:GetCastRange()
 	if range == nil or range < 100 then
@@ -1947,6 +1948,7 @@ function X.PickTriangleSpot(spots, from)
 		X.LogMineSkip(from, why, dists[1] or 0)
 		return nil
 	end
+	bot._mineFrom = from
 	return spots[index]
 end
 -- [SHy-TECHIES] mine-skip: a mine spot too far for the charges left (every 5s at most).
@@ -1998,6 +2000,11 @@ end
 -- One order and one line per spot (MineRules.OrderStep): the same spot within 1 s is held while the
 -- order runs and re-sent silently when another order replaced it.
 function X.OrderMine(loc, kind, from)
+	-- from= defaults to the branch ConsiderProximityMines picked (bot._mineFrom); a post-blast mine is its own branch.
+	if from == nil and kind ~= "post-blast" then
+		from = bot._mineFrom
+	end
+	bot._mineFrom = nil
 	if loc == nil then
 		return
 	end
@@ -2216,7 +2223,8 @@ function X.ConsiderPostBlastMines()
 	-- Around Techies himself: he has just landed among the stunned enemies, so no walking.
 	return X.MineTriangle(bot:GetLocation(), 210)[1]
 end
-function X.ConsiderProximityMines()
+-- The spot ConsiderProximityMines checks; sets bot._mineFrom to the branch that picked it.
+function X.PickProximityMine()
 	if not proximityMinesAbility:IsFullyCastable() then
 		return BOT_ACTION_DESIRE_NONE, 0
 	end
@@ -2236,8 +2244,7 @@ function X.ConsiderProximityMines()
 		local spot = X.PickTriangleSpot(spots, "triangle")
 		if spot ~= nil and GetUnitToLocationDistance(bot, spot) <= castRange + 100 then
 			X.LogTechies("triangle", #spots, botTarget:GetLocation())
-			bot._mineFrom = "triangle"
-			return BOT_ACTION_DESIRE_HIGH, spot
+			return BOT_ACTION_DESIRE_HIGH, spots[1]
 		end
 	end
 	if isEngaging then
@@ -2405,6 +2412,17 @@ function X.ConsiderProximityMines()
 		end
 	end
 	-- No idle mining at random map spots: it spent mana on mines nobody walked into.
+	return BOT_ACTION_DESIRE_NONE, 0
+end
+-- A Proximity Mine spot (X.PickProximityMine), only when MineReachOk passes (with one charge left: within cast
+-- range + 150). bot._mineFrom names the branch for X.OrderMine's from= and is cleared when there is no mine.
+function X.ConsiderProximityMines()
+	bot._mineFrom = nil
+	local desire, loc = X.PickProximityMine()
+	if desire > 0 and X.MineReachOk(loc, bot._mineFrom) then
+		return desire, loc
+	end
+	bot._mineFrom = nil
 	return BOT_ACTION_DESIRE_NONE, 0
 end
 function X.IsSuitableToPlaceMine()
