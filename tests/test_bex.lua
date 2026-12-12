@@ -153,6 +153,66 @@ T.test("bex rules: the Tendril goes between Bex and the fight", function()
 	T.eq(x, 5, "same spot")
 end)
 
+T.test("bex rules: the densest spot for Cosmic Horrors", function()
+	local R = rules()
+	local x, y, count = R.DensestPoint({ { x = 0, y = 0 }, { x = 300, y = 0 }, { x = 2000, y = 0 } }, 275)
+	T.eq(count, 2, "two heroes 300 apart fit one 275 circle through their middle")
+	T.near(x, 150, 1e-9, "the middle")
+	T.near(y, 0, 1e-9, "on the line")
+	x, y, count = R.DensestPoint({}, 275)
+	T.eq(x, nil, "no heroes: no spot")
+	T.eq(count, 0, "count 0")
+end)
+
+T.test("bex rules: the densest Shriek aim", function()
+	local R = rules()
+	-- Three heroes along +x, one off to the side: the aim through the line takes all three.
+	local points = { { x = 400, y = 0 }, { x = 700, y = 60 }, { x = 1000, y = -60 }, { x = 0, y = 800 } }
+	local ax, ay, count = R.ShriekAim(0, 0, points, 1100, 30)
+	T.eq(count, 3, "three in the cone")
+	T.ok(ax > 0 and math.abs(ay) < 100, "aimed along the line")
+	T.eq(select(3, R.ShriekAim(0, 0, {}, 1100, 30)), 0, "no heroes")
+end)
+
+T.test("bex rules: the combo needs all three spells and their mana", function()
+	local R = rules()
+	local all = { graspReady = true, horrorsReady = true, shriekReady = true, mana = 400, cost = 330 }
+	T.eq(R.ComboReady(all), true, "ready")
+	all.mana = 300
+	T.eq(R.ComboReady(all), false, "not the mana for all three")
+	T.eq(
+		R.ComboReady({ graspReady = true, horrorsReady = false, shriekReady = true, mana = 900, cost = 330 }),
+		false,
+		"Horrors down"
+	)
+end)
+
+T.test("bex rules: the combo order that catches more", function()
+	local R = rules()
+	local variant, caught, rooted =
+		R.ComboPlan({ graspFirst = { caught = 3, rooted = 2 }, horrorFirst = { caught = 2, rooted = 2 } })
+	T.eq(variant, "grasp-first", "Grasp first catches more")
+	T.eq(caught, 3, "caught")
+	T.eq(rooted, 2, "rooted")
+	variant = R.ComboPlan({ graspFirst = { caught = 1, rooted = 1 }, horrorFirst = { caught = 3, rooted = 1 } })
+	T.eq(variant, "horror-first", "Horror first catches more")
+	variant = R.ComboPlan({ graspFirst = { caught = 2, rooted = 1 }, horrorFirst = { caught = 2, rooted = 2 } })
+	T.eq(variant, "horror-first", "equal catch: the one that roots more")
+	variant = R.ComboPlan({ graspFirst = { caught = 2, rooted = 2 }, horrorFirst = { caught = 2, rooted = 2 } })
+	T.eq(variant, "grasp-first", "a full tie: Grasp first")
+	T.eq(
+		R.ComboPlan({ graspFirst = { caught = 1, rooted = 1 }, horrorFirst = { caught = 1, rooted = 1 } }),
+		nil,
+		"one hero: no combo"
+	)
+	T.eq(
+		R.ComboPlan({ horrorFirst = { caught = 3, rooted = 0 } }),
+		nil,
+		"Horror first with nobody rooted spawns no horror"
+	)
+	T.eq(R.ComboPlan({ graspFirst = { caught = 2, rooted = 0 } }), "grasp-first", "Grasp first alone")
+end)
+
 -- 3. bots/heroes/hero_bex.lua ---------------------------------------------------------------------------------------
 
 local CAST_RANGE = { bex_cosmic_horrors = 900, bex_eldritch_grasp = 700, bex_shriek = 1100, bex_tendril = 900 }
@@ -377,4 +437,84 @@ T.test("bex: the self-cast probe of Eldritch Grasp reads refused, or ok, 1.5s la
 	T.ok(printed("grasp%-self%-ok cd=12%.0"), "a cooldown: the game took it")
 	T.eq(bot._bexGraspSelfOk, true, "self casts allowed without a probe")
 	T.eq(bot._bexGraspSelfRefused, nil, "not refused")
+end)
+
+-- 7. The combo (maintainer trial, 2026-12-12) ------------------------------------------------------------------------
+
+T.test("bex: the combo, Grasp first: Grasp on the ally, Cosmic Horrors at once, Shriek at the rooted heroes", function()
+	local X = loadBex()
+	local bot, orders = ready({ "bex_eldritch_grasp", "bex_cosmic_horrors", "bex_shriek", "bex_shriek_stop" })
+	local ally
+	for _, unit in ipairs(Stub.teams[GetTeam()]) do
+		if unit ~= bot and ally == nil then
+			ally = unit
+		end
+	end
+	ally._loc = bot._loc + Vector(600, 0, 0)
+	local enemies = Stub.teams[GetOpposingTeam()]
+	enemies[1]._loc = ally._loc + Vector(200, 0, 0)
+	enemies[2]._loc = ally._loc + Vector(0, 150, 0)
+	local held = {}
+	for i = 1, 2 do
+		enemies[i].HasModifier = function(_, name)
+			return held[name] == true
+		end
+	end
+	bot.GetActiveMode = function()
+		return BOT_MODE_ATTACK
+	end
+	bot.GetTarget = function()
+		return enemies[1]
+	end
+	local grasp, horrors, shriek =
+		bot:GetAbilityByName("bex_eldritch_grasp"),
+		bot:GetAbilityByName("bex_cosmic_horrors"),
+		bot:GetAbilityByName("bex_shriek")
+
+	Stub.time = 0
+	X.SkillsComplement()
+	T.eq(orders[1], "bex_eldritch_grasp", "step 1: Eldritch Grasp")
+	T.ok(printed("combo variant=grasp%-first target=%S+ enemies=2 step=grasp"), "the grasp step line")
+	T.ok(bot._bexCombo ~= nil and bot._bexCombo.anchor == ally, "on the ally near both heroes")
+
+	grasp.GetCooldownTimeRemaining = function()
+		return 20
+	end
+	held["modifier_bex_eldritch_grasp_latch"] = true
+	Stub.time = 0.1
+	X.SkillsComplement()
+	T.eq(orders[2], "bex_cosmic_horrors", "step 2: Cosmic Horrors right after")
+	T.ok(printed("combo variant=grasp%-first target=%S+ enemies=2 step=horrors"), "both heroes under the glob")
+
+	horrors.GetCooldownTimeRemaining = function()
+		return 16
+	end
+	Stub.time = 0.2
+	X.SkillsComplement()
+	T.eq(#orders, 2, "waits for the glob to land")
+	held["modifier_bex_cosmic_horrors_rooted"] = true
+	Stub.time = 1.0
+	X.SkillsComplement()
+	T.eq(orders[3], "bex_shriek", "step 3: Shriek at the rooted heroes")
+	T.ok(printed("combo variant=grasp%-first target=%S+ enemies=2 step=shriek"), "both in the cone")
+
+	local channeling = true
+	bot.IsChanneling = function()
+		return channeling
+	end
+	bot.GetCurrentActiveAbility = function()
+		return shriek
+	end
+	Stub.time = 2.0
+	X.SkillsComplement()
+	channeling = false
+	Stub.time = 5.0
+	X.SkillsComplement()
+	Stub.time = 5.1
+	X.SkillsComplement()
+	T.ok(
+		printed("combo%-end variant=grasp%-first caught=2 rooted=2 shriekHits=%d+ pulled=2 planned=2 how=shriek"),
+		"the end line"
+	)
+	T.eq(bot._bexCombo, nil, "combo state cleared")
 end)

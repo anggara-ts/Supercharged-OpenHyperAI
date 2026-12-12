@@ -86,6 +86,112 @@ function BexRules.GraspScore(c)
 	return score
 end
 
+-- The densest spot of a group of points for a circle of `radius` (Cosmic Horrors' impact_radius 275): each point as a
+-- centre, then the middle of the points it covers if that covers at least as many. points: { {x=, y=}, ... }.
+-- Returns x, y, count (nil, nil, 0 for no points).
+function BexRules.DensestPoint(points, radius)
+	local function covered(cx, cy)
+		local list = {}
+		for _, point in ipairs(points) do
+			local dx, dy = point.x - cx, point.y - cy
+			if dx * dx + dy * dy <= radius * radius then
+				list[#list + 1] = point
+			end
+		end
+		return list
+	end
+	local bestX, bestY, bestCount = nil, nil, 0
+	for _, point in ipairs(points) do
+		local list = covered(point.x, point.y)
+		local sumX, sumY = 0, 0
+		for _, other in ipairs(list) do
+			sumX, sumY = sumX + other.x, sumY + other.y
+		end
+		local mx, my = sumX / #list, sumY / #list
+		local x, y, count = point.x, point.y, #list
+		local middle = #covered(mx, my)
+		if middle >= count then
+			x, y, count = mx, my, middle
+		end
+		if count > bestCount then
+			bestX, bestY, bestCount = x, y, count
+		end
+	end
+	return bestX, bestY, bestCount
+end
+
+-- Where to aim Shriek from (ox, oy) at the points (enemy heroes): the aim that puts the most of them in the cone, tried
+-- through each point and through the middle of the points that aim covers (the densest line). Returns ax, ay, count
+-- (nil, nil, 0 for no points).
+function BexRules.ShriekAim(ox, oy, points, length, margin)
+	local function inCone(ax, ay)
+		local list = {}
+		for _, point in ipairs(points) do
+			if BexRules.InCone(ox, oy, ax, ay, point.x, point.y, length, nil, nil, margin) then
+				list[#list + 1] = point
+			end
+		end
+		return list
+	end
+	local bestX, bestY, bestCount = nil, nil, 0
+	for _, point in ipairs(points) do
+		local list = inCone(point.x, point.y)
+		local x, y, count = point.x, point.y, #list
+		if count > 0 then
+			local sumX, sumY = 0, 0
+			for _, other in ipairs(list) do
+				sumX, sumY = sumX + other.x, sumY + other.y
+			end
+			local mx, my = sumX / count, sumY / count
+			local middle = #inCone(mx, my)
+			if middle >= count then
+				x, y, count = mx, my, middle
+			end
+		end
+		if count > bestCount then
+			bestX, bestY, bestCount = x, y, count
+		end
+	end
+	return bestX, bestY, bestCount
+end
+
+-- The combo (maintainer trial, 2026-12-12, #406: "cast 2nd skill to an ally unit/building near many enemies and
+-- instantly followed by skill 1. then scream 3rd skill towards those rooted enemies"): Eldritch Grasp, Cosmic Horrors
+-- and Shriek in a row, which needs all three ready and the mana for all three (AbilityManaCost: Grasp 80-110,
+-- Horrors 90-150, Shriek 100-130). c: graspReady, horrorsReady, shriekReady, mana, cost (the three costs added).
+BexRules.COMBO_MIN_HEROES = 2
+function BexRules.ComboReady(c)
+	return c.graspReady == true
+		and c.horrorsReady == true
+		and c.shriekReady == true
+		and (c.mana or 0) >= (c.cost or math.huge)
+end
+
+-- Which combo. o.graspFirst: { caught = enemy heroes within tentacle_range of the best friendly anchor in Grasp range,
+-- rooted = how many of them one Cosmic Horrors circle covers } or nil. o.horrorFirst: { rooted = heroes the best
+-- Cosmic Horrors circle covers, caught = heroes within tentacle_range of that spot, where the horrors spawn and Grasp
+-- would go on one } or nil (nil: no horror in Grasp range, or the game refused a horror as a Grasp target). Horror
+-- first needs a hero rooted (a horror spawns only on a hit). Two or more caught heroes are needed; the variant that
+-- catches more wins, then the one that roots more; a tie goes to Grasp first (its target is a known unit).
+-- Returns variant ("grasp-first" / "horror-first") or nil, caught, rooted.
+function BexRules.ComboPlan(o)
+	local graspCaught, graspRooted = 0, 0
+	if o.graspFirst ~= nil then
+		graspCaught, graspRooted = o.graspFirst.caught or 0, o.graspFirst.rooted or 0
+	end
+	local horrorCaught, horrorRooted = 0, 0
+	if o.horrorFirst ~= nil and (o.horrorFirst.rooted or 0) >= 1 then
+		horrorCaught, horrorRooted = o.horrorFirst.caught or 0, o.horrorFirst.rooted or 0
+	end
+	if math.max(graspCaught, horrorCaught) < BexRules.COMBO_MIN_HEROES then
+		return nil, 0, 0
+	end
+	if horrorCaught > graspCaught or horrorCaught == graspCaught and horrorRooted > graspRooted then
+		return "horror-first", horrorCaught, horrorRooted
+	end
+	return "grasp-first", graspCaught, graspRooted
+end
+
 -- The Howling Mass (bex_howling_mass, ultimate): barrier shield_base 600 / 1200 / 1800, duration 12 / 13 / 14,
 -- damage_radius 250 at 100 / 140 / 180 per second, slow_resistance 100, free pathing. AbilityCastPoint 1.0: a long
 -- wind-up, so it is a fight or a save, never a chase. o: heroesNear (enemy heroes within 600), alliesNear (allied

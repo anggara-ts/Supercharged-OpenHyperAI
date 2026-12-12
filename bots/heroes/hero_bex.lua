@@ -127,6 +127,12 @@ local engorgeAbility = SafeAbility(bot:GetAbilityByName("bex_engorge"), "bex_eng
 local tendrilAbility = SafeAbility(bot:GetAbilityByName("bex_tendril"), "bex_tendril", "bex")
 -- Modifier names from abilities_english.txt (DOTA_Tooltip_modifier_bex_howling_mass): Bex while The Howling Mass is up.
 local MASS_MODIFIER = "modifier_bex_howling_mass"
+-- On an enemy: grabbed by Eldritch Grasp (DOTA_Tooltip_modifier_bex_eldritch_grasp_latch) and rooted by Cosmic Horrors
+-- (DOTA_Tooltip_modifier_bex_cosmic_horrors_rooted).
+local LATCH_MODIFIER = "modifier_bex_eldritch_grasp_latch"
+local ROOT_MODIFIER = "modifier_bex_cosmic_horrors_rooted"
+-- The Cosmic Horror units (npc_units of client 7029: npc_dota_bex_cosmic_horror, npc_dota_bex_cosmic_horror_lesser).
+local HORROR_UNIT = "npc_dota_bex_cosmic_horror"
 local cosmicHorrorsDesire, cosmicHorrorsLocation, cosmicHorrorsWhy
 local eldritchGraspDesire, eldritchGraspTarget
 local shriekDesire, shriekLocation, shriekWhy
@@ -179,6 +185,7 @@ function X.SkillsComplement()
 	X.TrackShriek()
 	X.TrackMass()
 	X.CheckGraspSelfProbe()
+	X.TrackCombo()
 	if bot:IsChanneling() then
 		-- Fu.CanNotUseAbility is true for the whole channel, so the stop is checked first (as Keeper's Illuminate End).
 		X.ConsiderShriekStop()
@@ -204,6 +211,9 @@ function X.SkillsComplement()
 	if engorgeDesire > 0 then
 		X.Log("engorge", 3, "engorge why=%s", engorgeWhy)
 		bot:Action_UseAbility(engorgeAbility)
+		return
+	end
+	if X.RunCombo() then
 		return
 	end
 	cosmicHorrorsDesire, cosmicHorrorsLocation, cosmicHorrorsWhy = X.ConsiderCosmicHorrors()
@@ -532,6 +542,11 @@ function X.TrackShriek()
 		return
 	end
 	bot._bexShriek = nil
+	local combo = bot._bexCombo
+	if combo ~= nil and state.why == "combo" then
+		combo.shriekHits = state.maxHeroes or 0
+		combo.shriekDone = true
+	end
 	if not state.started then
 		X.Log("shriek-end", 1, "shriek-end secs=0 how=never-started why=%s", state.why)
 		return
@@ -617,6 +632,391 @@ function X.ConsiderTendril()
 	local from, to = bot:GetLocation(), botTarget:GetLocation()
 	local x, y = BexRules.TendrilPoint(from.x, from.y, to.x, to.y, castRange, 0.6)
 	return BOT_ACTION_DESIRE_HIGH, Vector(x, y, from.z)
+end
+
+-- The combo (maintainer trial, 2026-12-12, #406): "cast 2nd skill to an ally unit/building near many enemies and
+-- instantly followed by skill 1. then scream 3rd skill towards those rooted enemies". Grasp first: Eldritch Grasp on a
+-- friendly anchor with two or more enemy heroes within tentacle_range (425-575; latch_range 650-800 is how far they
+-- must walk to snap the tentacles, tentacle_pull_to_range 150 where they land 3.0s later), Cosmic Horrors at once on
+-- the grabbed heroes (they are rooted where they stand, inside the tentacles), then Shriek at the rooted group. Horror
+-- first (the maintainer's other order): Cosmic Horrors on a group, Eldritch Grasp on a Cosmic Horror that spawned
+-- there to grab the heroes around it, then Shriek. The plan (BexRules.ComboPlan) takes the order that catches more.
+-- Unverified, so logged: whether a rooted hero is still pulled (combo-end pulled=), and whether a Cosmic Horror is a
+-- valid Grasp target (grasp-horror-ok / grasp-horror-refused; a refusal turns horror first off).
+-- [SHy-BEX] combo variant= target= enemies= step=grasp|horrors|shriek, then combo-end variant= caught= rooted=
+-- shriekHits= pulled= how= secs=.
+
+local function TentacleRange()
+	local range = eldritchGraspAbility:GetSpecialValueInt("tentacle_range")
+	return range > 0 and range or 425
+end
+
+local function ImpactRadius()
+	local radius = cosmicHorrorsAbility:GetSpecialValueInt("impact_radius")
+	return radius > 0 and radius or 275
+end
+
+local function Points(units, delay)
+	local points = {}
+	for _, unit in ipairs(units) do
+		local loc = delay and Fu.GetCorrectLoc(unit, delay) or unit:GetLocation()
+		points[#points + 1] = { x = loc.x, y = loc.y }
+	end
+	return points
+end
+
+-- Enemy heroes near Bex that carry a modifier (the latch or the root).
+local function HeroesWith(modifier)
+	local heroes = {}
+	for _, enemy in pairs(Fu.GetEnemiesNearLoc(bot:GetLocation(), 1600) or {}) do
+		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) and enemy:HasModifier(modifier) then
+			heroes[#heroes + 1] = enemy
+		end
+	end
+	return heroes
+end
+
+-- A Cosmic Horror of Bex's in Grasp range, the nearest to (near).
+local function HorrorNear(near, range)
+	local best, bestDist = nil, math.huge
+	for _, unit in pairs(GetUnitList(UNIT_LIST_ALLIES) or {}) do
+		if
+			Fu.IsValid(unit)
+			and string.find(unit:GetUnitName(), HORROR_UNIT, 1, true)
+			and Fu.IsInRange(bot, unit, range)
+		then
+			local dist = GetUnitToLocationDistance(unit, near)
+			if dist < bestDist then
+				best, bestDist = unit, dist
+			end
+		end
+	end
+	return best
+end
+
+-- The friendly unit Eldritch Grasp would grab the most enemy heroes around: allied towers, allied heroes who are not
+-- running or low, allied lane creeps, Bex's own horrors (until the game refuses one), Bex herself once the self-cast
+-- probe said ok. Returns the anchor, its kind and the heroes.
+function X.BestComboAnchor(range, tentacle)
+	local best, bestKind, bestHeroes, bestScore = nil, nil, {}, 0
+	local function consider(unit, kind)
+		local heroes = HittableHeroesNear(unit:GetLocation(), tentacle)
+		local score = BexRules.GraspScore({
+			kind = kind,
+			heroes = #heroes,
+			allyHp = Fu.GetHP(unit),
+			allyRetreating = kind == "hero" and Fu.IsRetreating(unit),
+		})
+		if score > bestScore then
+			best, bestKind, bestHeroes, bestScore = unit, kind, heroes, score
+		end
+	end
+	for _, tower in pairs(bot:GetNearbyTowers(range, false) or {}) do
+		if Fu.IsValidBuilding(tower) then
+			consider(tower, "tower")
+		end
+	end
+	for _, ally in pairs(nearbyAllies) do
+		if ally ~= bot and Fu.IsValidHero(ally) and not ally:IsIllusion() and Fu.IsInRange(bot, ally, range) then
+			consider(ally, "hero")
+		end
+	end
+	for _, creep in pairs(bot:GetNearbyLaneCreeps(range, false) or {}) do
+		if Fu.IsValid(creep) then
+			consider(creep, "creep")
+		end
+	end
+	if not bot._bexHorrorGraspRefused then
+		for _, unit in pairs(GetUnitList(UNIT_LIST_ALLIES) or {}) do
+			if
+				Fu.IsValid(unit)
+				and string.find(unit:GetUnitName(), HORROR_UNIT, 1, true)
+				and Fu.IsInRange(bot, unit, range)
+			then
+				consider(unit, "horror")
+			end
+		end
+	end
+	if bot._bexGraspSelfOk then
+		consider(bot, "self")
+	end
+	return best, bestKind, bestHeroes
+end
+
+-- Plans a combo when all three spells and the mana are there and Bex is fighting. Returns the plan or nil.
+function X.PlanCombo()
+	if not (context.isEngaging or context.isTeamFight) or context.isRetreating or hpRatio < 0.45 then
+		return nil
+	end
+	local cost = eldritchGraspAbility:GetManaCost() + cosmicHorrorsAbility:GetManaCost() + shriekAbility:GetManaCost()
+	local readyNow = BexRules.ComboReady({
+		graspReady = Fu.CanCastAbility(eldritchGraspAbility) and bot._bexGraspSelfAt == nil,
+		horrorsReady = Fu.CanCastAbility(cosmicHorrorsAbility),
+		shriekReady = Fu.CanCastAbility(shriekAbility) and not bot:HasModifier(MASS_MODIFIER),
+		mana = bot:GetMana(),
+		cost = cost,
+	})
+	if not readyNow then
+		return nil
+	end
+	local tentacle, radius = TentacleRange(), ImpactRadius()
+	local graspRange = eldritchGraspAbility:GetCastRange() + aetherRange
+	local horrorsRange = cosmicHorrorsAbility:GetCastRange() + aetherRange
+	local delay = cosmicHorrorsAbility:GetCastPoint() + 0.75
+	local graspFirst, horrorFirst = nil, nil
+	local anchor, anchorKind, anchorHeroes = X.BestComboAnchor(graspRange, tentacle)
+	if anchor ~= nil then
+		local _, _, rooted = BexRules.DensestPoint(Points(anchorHeroes, delay), radius)
+		graspFirst = { caught = #anchorHeroes, rooted = rooted }
+	end
+	-- Horror first: the horror spawns on a hit hero and must then be in Grasp range, so the spot is within it.
+	local spot = nil
+	if not bot._bexHorrorGraspRefused then
+		local reach = math.min(horrorsRange, graspRange)
+		local inReach = {}
+		for _, enemy in pairs(nearbyEnemies) do
+			if Hittable(enemy) and Fu.IsInRange(bot, enemy, reach) then
+				inReach[#inReach + 1] = enemy
+			end
+		end
+		local x, y, rooted = BexRules.DensestPoint(Points(inReach, delay), radius)
+		if x ~= nil then
+			spot = Vector(x, y, bot:GetLocation().z)
+			horrorFirst = { rooted = rooted, caught = #HittableHeroesNear(spot, tentacle) }
+		end
+	end
+	local variant, caught, rooted = BexRules.ComboPlan({ graspFirst = graspFirst, horrorFirst = horrorFirst })
+	if variant == nil then
+		return nil
+	end
+	return {
+		variant = variant,
+		anchor = variant == "grasp-first" and anchor or nil,
+		anchorKind = variant == "grasp-first" and anchorKind or "horror",
+		spot = spot,
+		planned = caught,
+		plannedRooted = rooted,
+	}
+end
+
+function X.ComboLog(combo, target, enemies)
+	X.Log(
+		"combo-" .. combo.step,
+		1,
+		"combo variant=%s target=%s enemies=%d step=%s",
+		combo.variant,
+		target,
+		enemies,
+		combo.step
+	)
+end
+
+-- One think of the combo (not while channelling). Returns true while it holds Bex's spells (an order went out, or a
+-- step waits for its cast to show).
+function X.RunCombo()
+	local combo = bot._bexCombo
+	if combo == nil then
+		local plan = X.PlanCombo()
+		if plan == nil then
+			return false
+		end
+		combo = plan
+		combo.start = DotaTime()
+		combo.step = plan.variant == "grasp-first" and "grasp" or "horrors"
+		combo.caught, combo.rooted, combo.caughtUnits = 0, 0, {}
+		bot._bexCombo = combo
+	end
+	if combo.step == "channel" or combo.step == "done" then
+		return combo.step == "channel"
+	end
+	local now = DotaTime()
+	if context.isRetreating and combo.step ~= "shriek" then
+		X.EndCombo("retreat")
+		return false
+	end
+	local graspRange = eldritchGraspAbility:GetCastRange() + aetherRange
+	if combo.step == "grasp" then
+		if combo.issuedAt == nil then
+			local target = combo.anchor
+			if combo.variant == "horror-first" then
+				target = HorrorNear(combo.spot or bot:GetLocation(), graspRange)
+				if target == nil then
+					if now - (combo.stepAt or combo.start) > 1.5 then
+						-- No horror came up (nothing was hit, or the horrors are not allied units): Shriek anyway.
+						X.Log("combo-no-horror", 5, "combo variant=%s no-horror step=grasp", combo.variant)
+						combo.step, combo.stepAt = "shriek", now
+					end
+					return true
+				end
+			end
+			if not Fu.IsValid(target) or not Fu.CanCastAbility(eldritchGraspAbility) then
+				X.EndCombo("grasp-lost")
+				return false
+			end
+			combo.anchor, combo.issuedAt = target, now
+			X.ComboLog(combo, Short(target), #HittableHeroesNear(target:GetLocation(), TentacleRange()))
+			bot:Action_UseAbilityOnEntity(eldritchGraspAbility, target)
+			return true
+		end
+		if eldritchGraspAbility:GetCooldownTimeRemaining() > 0 then
+			if combo.anchorKind == "horror" and not bot._bexHorrorGraspOk then
+				bot._bexHorrorGraspOk = true
+				X.Log("grasp-horror", 60, "grasp-horror-ok cd=%.1f", eldritchGraspAbility:GetCooldownTimeRemaining())
+			end
+			combo.graspAt = combo.issuedAt
+			combo.issuedAt = nil
+			combo.step, combo.stepAt = combo.variant == "grasp-first" and "horrors" or "shriek", now
+			return X.RunCombo()
+		end
+		if now - combo.issuedAt > 1.0 then
+			if combo.anchorKind == "horror" then
+				bot._bexHorrorGraspRefused = true
+				X.Log("grasp-horror", 60, "grasp-horror-refused cd=0 (1.0s after the order)")
+				combo.issuedAt = nil
+				combo.step, combo.stepAt = "shriek", now
+				return true
+			end
+			X.EndCombo("grasp-failed")
+			return false
+		end
+		return true
+	end
+	if combo.step == "horrors" then
+		if combo.issuedAt == nil then
+			local delay = cosmicHorrorsAbility:GetCastPoint() + 0.75
+			local group = combo.variant == "grasp-first" and HeroesWith(LATCH_MODIFIER) or {}
+			if #group == 0 then
+				group = HittableHeroesNear(
+					combo.anchor and combo.anchor:GetLocation() or combo.spot or bot:GetLocation(),
+					600
+				)
+			end
+			local x, y = BexRules.DensestPoint(Points(group, delay), ImpactRadius())
+			if x == nil or not Fu.CanCastAbility(cosmicHorrorsAbility) then
+				X.EndCombo("horrors-lost")
+				return false
+			end
+			local spot = Vector(x, y, bot:GetLocation().z)
+			combo.spot, combo.issuedAt = spot, now
+			X.ComboLog(combo, string.format("%.0f,%.0f", x, y), #HittableHeroesNear(spot, ImpactRadius()))
+			bot:Action_UseAbilityOnLocation(cosmicHorrorsAbility, spot)
+			return true
+		end
+		if cosmicHorrorsAbility:GetCooldownTimeRemaining() > 0 then
+			-- The glob lands projectile_travel_time 0.75 after the cast.
+			combo.landAt = now + 0.75
+			combo.issuedAt = nil
+			combo.step, combo.stepAt = combo.variant == "grasp-first" and "shriek" or "grasp", now
+			return true
+		end
+		if now - combo.issuedAt > 1.0 then
+			X.EndCombo("horrors-failed")
+			return false
+		end
+		return true
+	end
+	if combo.step == "shriek" then
+		if combo.landAt ~= nil and now < combo.landAt and #HeroesWith(ROOT_MODIFIER) == 0 then
+			return true
+		end
+		local group = HeroesWith(ROOT_MODIFIER)
+		if #group == 0 then
+			group = HeroesWith(LATCH_MODIFIER)
+		end
+		local inReach = {}
+		for _, enemy in ipairs(group) do
+			if Hittable(enemy) and Fu.IsInRange(bot, enemy, BexRules.SHRIEK_LENGTH) then
+				inReach[#inReach + 1] = enemy
+			end
+		end
+		if #inReach == 0 then
+			for _, enemy in pairs(nearbyEnemies) do
+				if Hittable(enemy) and Fu.IsInRange(bot, enemy, BexRules.SHRIEK_LENGTH - 150) then
+					inReach[#inReach + 1] = enemy
+				end
+			end
+		end
+		local origin = bot:GetLocation()
+		local ax, ay, count = BexRules.ShriekAim(origin.x, origin.y, Points(inReach), BexRules.SHRIEK_LENGTH, 30)
+		if ax == nil or not Fu.CanCastAbility(shriekAbility) then
+			X.EndCombo(ax == nil and "no-target" or "shriek-lost")
+			return false
+		end
+		X.ComboLog(combo, string.format("%.0f,%.0f", ax, ay), count)
+		combo.step = "channel"
+		X.CastShriek(Vector(ax, ay, origin.z), "combo")
+		return true
+	end
+	return false
+end
+
+-- Every think, channelling or not: counts the grabbed and rooted heroes, and ends the combo once the Shriek is over
+-- (or the combo stalled). The end waits for the pull (duration 3.0 after the Grasp) so pulled= can be read.
+function X.TrackCombo()
+	local combo = bot._bexCombo
+	if combo == nil then
+		return
+	end
+	local now = DotaTime()
+	local latched, rooted = HeroesWith(LATCH_MODIFIER), HeroesWith(ROOT_MODIFIER)
+	for _, enemy in ipairs(latched) do
+		combo.caughtUnits[enemy] = true
+	end
+	combo.caught = math.max(combo.caught, #latched)
+	combo.rooted = math.max(combo.rooted, #rooted)
+	if combo.step == "done" then
+		if combo.graspAt == nil or now - combo.graspAt >= 3.6 then
+			X.LogComboEnd(combo)
+		end
+		return
+	end
+	if combo.shriekDone then
+		combo.step = "done"
+		return
+	end
+	if combo.step == "channel" and not bot:IsChanneling() and bot._bexShriek == nil then
+		combo.step = "done"
+		return
+	end
+	if now - combo.start > 9 then
+		X.EndCombo("timeout")
+	end
+end
+
+function X.EndCombo(how)
+	local combo = bot._bexCombo
+	if combo == nil then
+		return
+	end
+	combo.how = how
+	combo.step = "done"
+end
+
+-- pulled: the grabbed heroes now within 300 of the anchor (tentacle_pull_to_range 150); -1 without a Grasp or anchor.
+function X.LogComboEnd(combo)
+	bot._bexCombo = nil
+	local pulled = -1
+	if combo.graspAt ~= nil and Fu.IsValid(combo.anchor) then
+		pulled = 0
+		for enemy in pairs(combo.caughtUnits) do
+			if Fu.IsValidHero(enemy) and GetUnitToUnitDistance(enemy, combo.anchor) <= 300 then
+				pulled = pulled + 1
+			end
+		end
+	end
+	X.Log(
+		"combo-end",
+		1,
+		"combo-end variant=%s caught=%d rooted=%d shriekHits=%d pulled=%d planned=%d how=%s secs=%.1f",
+		combo.variant,
+		combo.caught,
+		combo.rooted,
+		combo.shriekHits or 0,
+		pulled,
+		combo.planned or 0,
+		combo.how or "shriek",
+		DotaTime() - combo.start
+	)
 end
 
 -- The Howling Mass: when it ends, how far Bex moved in it (does the bot steer the ball with move orders? unverified).
