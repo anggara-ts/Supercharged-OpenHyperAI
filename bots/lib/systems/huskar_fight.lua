@@ -15,12 +15,20 @@
 --    them. only running from them but sometimes stopped moving and stand still being hit"  -> the enemy lane creeps
 --    on him are in the read (creeps=), and in a trade with no creep of ours near he hits back (`hit-back`)
 --
+-- Maintainer, 2026-12-13 (game on build 77ed2d5; t=2654 `life-break skip why=floor target=death_prophet hp=1420
+-- hpAfter=880 floor=2325 entryDps=657 ... enemies=1 tower=0`, four such skips against a lone Death Prophet):
+--   "that's not how huskar play. on mid/late game and more if he has armlet against solo he must use the ulti."
+--    -> HuskarRules.SoloEntry (`life-break cast why=solo`), the commit after that cast (verdict=kill why=commit
+--    until HuskarRules.CommitEnd, `commit-end why=`), and a read that trusts his measured loss over the engine's
+--    estimate against one hero (`fight-read ... solo=true`)
+--
 -- Log lines:
 --   [SHy-HUSKAR] t= huskar fight-read verdict=kill|stand|leave|trade|generic why= hp= hpr= floor= runDmg= runSecs=
 --                dps= dpsMeas= regen= toDie= toKill= on= enemies= creeps= allyCreeps= idle= ms= lane= mode= near=
 --                toDieAll= inRange=
 --                on a change, at most once a second (a trade at most every 5 s); idle= seconds since his last attack;
---                near= / toDieAll= every enemy hero within 900, on him or not; inRange= a hero inside attack range
+--                near= / toDieAll= every enemy hero within 900, on him or not; inRange= a hero inside attack range;
+--                solo= one enemy hero near and a measured loss: dpsMeas decides, not dps (build 77ed2d5)
 --   [SHy-HUSKAR] t= huskar fight-read-result verdict=leave|stand secs= hpStart= hpEnd= died= kills= idleMax= why=
 --                when a leave or a stand ends: did the leave get him out, did the stand get a kill, and the longest
 --                time without an attack of his inside it (a stand that stands still is the bug); why= is the reason
@@ -32,6 +40,15 @@
 --   [SHy-HUSKAR] t= huskar life-break cast|skip why= target= hp= hpAfter= floor= entryDps= toKill= verdict=
 --   [SHy-HUSKAR] t= huskar inner-fire cast|skip why= hp= cost= floor= verdict=
 --   [SHy-HUSKAR] t= huskar life-break ... enemies= tower=      (game 128) the heroes near the target, a tower on it
+--                ... others= solo= aegis=    (build 77ed2d5) enemy heroes near him that are not at the target, the
+--                solo rule's answer (yes, or what is missing: enemies|others|tower|early|break|dies-first), and
+--                whether the target holds the Aegis
+--   [SHy-HUSKAR] t= huskar commit-end why=break|target-dead|out-of-reach|second-hero|dies-first|timeout target=
+--                secs= hp= dpsMeas= toKill= others= dist=      a solo Life Break's commit is over
+--   [SHy-HUSKAR] t= huskar life-break-result why= target= killed=yes|no died=yes|no secs= aegis=yes|no armlet=
+--                commit=      one per Life Break the gate let through: the target died, he died, or 10 s passed
+--   [SHy-HUSKAR] t= huskar life-break-armlet state=off after= why= target=      he holds an Armlet and it was not
+--                on a second after the cast (why= is the Armlet rule's last reason)
 --   [SHy-CORNERED] t= huskar last-will-stand | last-will-skip why=<verdict>|break ttd= hp= lastSecs= target=
 --                instead of `last-will-none why=no-list`: the read alone decides whether it is a stand (game 128)
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
@@ -59,6 +76,8 @@ local function Int(value)
 	end
 	return math.floor(math.max(-999999, math.min(999999, value)))
 end
+
+local SPEAR_BURN = "modifier_huskar_burning_spear_debuff"
 
 local function Short(unit)
 	if unit == nil then
@@ -119,8 +138,202 @@ local function Kills(bot)
 	return ok and type(kills) == "number" and kills or 0
 end
 
+-- Armlet of Mordiggian: Unholy Strength's modifier (the name ability_item_usage_generic.lua reads), and whether he
+-- holds one in a main slot.
+local ARMLET_ON = "modifier_item_armlet_unholy_strength"
+local function HoldsArmlet(bot)
+	local slot = bot:FindItemSlot("item_armlet")
+	return type(slot) == "number" and slot >= 0 and slot <= 5
+end
+
+-- By player ID: an enemy hero's handle can read IsNull() once it leaves vision (docs/BOT_API_RUNTIME.md).
+local function HeroAlive(playerId)
+	local ok, alive = pcall(IsHeroAlive, playerId)
+	return not ok or alive ~= false
+end
+-- nil when the count cannot be read (unverified for an enemy player ID; IsHeroAlive is asked too).
+local function Deaths(playerId)
+	local ok, deaths = pcall(GetHeroDeaths, playerId)
+	return ok and type(deaths) == "number" and deaths or nil
+end
+-- Where a hero was last seen, and how long ago.
+local function LastSeen(playerId)
+	local ok, info = pcall(GetHeroLastSeenInfo, playerId)
+	local entry = ok and type(info) == "table" and info[1] or nil
+	if entry == nil or entry.location == nil then
+		return nil, nil
+	end
+	return entry.location, entry.time_since_seen or 99
+end
+
+-- Enemy heroes that are alive and not in seenIds (player IDs of the heroes in the read), seen within the last
+-- UNSEEN_SECONDS: { { loc =, playerId = }, ... }. A hero just out of his 1600 radius or just into the fog still
+-- counts for "is this enemy alone".
+local UNSEEN_SECONDS = 4
+local function UnseenSpots(seenIds)
+	local spots = {}
+	for _, playerId in pairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+		if not seenIds[playerId] and HeroAlive(playerId) then
+			local loc, age = LastSeen(playerId)
+			if loc ~= nil and age <= UNSEEN_SECONDS then
+				spots[#spots + 1] = { loc = loc, playerId = playerId }
+			end
+		end
+	end
+	return spots
+end
+
+-- One Life Break the gate let through, from its cast to its result line.
+local GATE_SECONDS = 2
+local RESULT_SECONDS = 10
+local ARMLET_CHECK_SECONDS = 1
+local COMMIT_UNSEEN_SECONDS = 1.5
+
+local function EndBreak(bot, now, killed, died)
+	local cast = bot._huskarBreak
+	if cast == nil then
+		return
+	end
+	bot._huskarBreak = nil
+	Say(
+		string.format(
+			"[SHy-HUSKAR] t=%.0f huskar life-break-result why=%s target=%s killed=%s died=%s secs=%.1f aegis=%s armlet=%s commit=%s",
+			now,
+			tostring(cast.why),
+			tostring(cast.name),
+			killed and "yes" or "no",
+			died and "yes" or "no",
+			now - cast.start,
+			cast.aegis and "yes" or "no",
+			cast.armlet or "unknown",
+			cast.commitEnd or (cast.commit and "running" or "none")
+		)
+	)
+end
+
+-- The Life Break cooldown just started: the gate's last yes becomes the cast (a yes without a cast starts nothing).
+local function StartBreak(bot, now)
+	local gate = bot._huskarGate
+	bot._huskarGate = nil
+	if gate == nil or now - gate.at > GATE_SECONDS then
+		return
+	end
+	EndBreak(bot, now, false, false)
+	bot._huskarBreak = {
+		why = gate.why,
+		target = gate.target,
+		name = gate.name,
+		playerId = gate.playerId,
+		aegis = gate.aegis,
+		start = now,
+		commit = gate.why == "solo",
+		deaths = Deaths(gate.playerId),
+	}
+end
+
+-- Every think while a cast is open: the Armlet check, the commit's end (HuskarRules.CommitEnd) and the result
+-- line. enemies: the read's enemy list; unseen: UnseenSpots. Returns true while the commit runs.
+local function UpdateBreak(bot, now, enemies, unseen, health, measuredLoss, broken)
+	local cast = bot._huskarBreak
+	if cast.armlet == nil and now - cast.start >= ARMLET_CHECK_SECONDS then
+		-- The Armlet rule (ability_item_usage_generic.lua) turns it on for an enemy hero target within attack
+		-- range + 300, or + 600 while going on someone: that covers the leap. This line shows when it did not.
+		if not HoldsArmlet(bot) then
+			cast.armlet = "none"
+		elseif bot:HasModifier(ARMLET_ON) then
+			cast.armlet = "on"
+		else
+			cast.armlet = "off"
+			Say(
+				string.format(
+					"[SHy-HUSKAR] t=%.0f huskar life-break-armlet state=off after=%.1f why=%s target=%s",
+					now,
+					now - cast.start,
+					tostring(bot._armletWhy),
+					tostring(cast.name)
+				)
+			)
+		end
+	end
+	local deaths = Deaths(cast.playerId)
+	local killed = not HeroAlive(cast.playerId) or (deaths ~= nil and cast.deaths ~= nil and deaths > cast.deaths)
+	if cast.commit then
+		local target = cast.target
+		local seen = Fu.IsValidHero(target)
+		local dist = nil
+		if seen then
+			dist = GetUnitToUnitDistance(bot, target)
+		else
+			local loc, age = LastSeen(cast.playerId)
+			if loc ~= nil and age <= COMMIT_UNSEEN_SECONDS then
+				dist = GetUnitToLocationDistance(bot, loc)
+			end
+		end
+		local radius = Rules.COMMIT_OTHERS_RADIUS
+		local others = 0
+		for _, enemy in ipairs(enemies) do
+			if
+				enemy.unit ~= target
+				and (enemy.dist <= radius or seen and GetUnitToUnitDistance(enemy.unit, target) <= radius)
+			then
+				others = others + 1
+			end
+		end
+		for _, spot in ipairs(unseen or {}) do
+			if
+				spot.playerId ~= cast.playerId
+				and (
+					GetUnitToLocationDistance(bot, spot.loc) <= radius
+					or seen and GetUnitToLocationDistance(target, spot.loc) <= radius
+				)
+			then
+				others = others + 1
+			end
+		end
+		local toKill = seen and HuskarFight.KillSeconds(bot, target, 0) or nil
+		local why = Rules.CommitEnd({
+			now = now,
+			start = cast.start,
+			broken = broken,
+			targetAlive = not killed,
+			targetDist = dist,
+			others = others,
+			health = health,
+			measured = measuredLoss,
+			toKill = toKill,
+		})
+		if why ~= nil then
+			cast.commit = false
+			cast.commitEnd = why
+			Say(
+				string.format(
+					"[SHy-HUSKAR] t=%.0f huskar commit-end why=%s target=%s secs=%.1f hp=%d dpsMeas=%d toKill=%.1f others=%d dist=%d",
+					now,
+					why,
+					tostring(cast.name),
+					now - cast.start,
+					Int(health),
+					Int(measuredLoss or 0),
+					toKill or -1,
+					others,
+					Int(dist or -1)
+				)
+			)
+		end
+	end
+	if killed then
+		EndBreak(bot, now, true, false)
+	elseif not cast.commit and now - cast.start >= RESULT_SECONDS then
+		EndBreak(bot, now, false, false)
+	end
+	return bot._huskarBreak ~= nil and bot._huskarBreak.commit == true
+end
+
 -- His own HP costs since the last think, for the measured loss (HuskarRules.CostNote): a Life Break or an Inner
--- Fire whose cooldown just started, and a Burning Spear attack (autocast on, or a spear the hit-back ordered).
+-- Fire whose cooldown just started, and a Burning Spear attack (autocast on, a spear the hit-back ordered, or an
+-- attack on a hero that carries the spear's burn: hero_huskar.lua orders its spears one by one with autocast off,
+-- and counted as damage they were most of the "100 a second" he measured against a lone hero in game 77ed2d5; each
+-- costs 2% of his max HP, datafeed hero_id=59 max_health_cost).
 local function NoteCosts(bot, now, health, maxHealth)
 	local costs = bot._huskarCosts
 	local seen = bot._huskarCostSeen
@@ -142,6 +355,7 @@ local function NoteCosts(bot, now, health, maxHealth)
 					lifeBreak:GetLevel()
 				),
 			}
+			StartBreak(bot, now)
 		end
 		seen.lifeBreak = onCooldown
 	end
@@ -165,8 +379,15 @@ local function NoteCosts(bot, now, health, maxHealth)
 	local lastAttack = bot:GetLastAttackTime()
 	if type(lastAttack) == "number" and seen.attack ~= nil and lastAttack > seen.attack then
 		local spear = Ability(bot, "huskar_burning_spear")
-		if spear ~= nil and (spear:GetAutoCastState() == true or now < (bot._huskarSpearUntil or -999)) then
-			costs = Rules.CostNote(costs, now, Rules.SPEAR_COST_SHARE * maxHealth)
+		if spear ~= nil then
+			local attacked = bot:GetAttackTarget()
+			if
+				spear:GetAutoCastState() == true
+				or now < (bot._huskarSpearUntil or -999)
+				or Fu.IsValidHero(attacked) and attacked:HasModifier(SPEAR_BURN)
+			then
+				costs = Rules.CostNote(costs, now, Rules.SPEAR_COST_SHARE * maxHealth)
+			end
 		end
 	end
 	seen.attack = type(lastAttack) == "number" and lastAttack or seen.attack
@@ -244,7 +465,7 @@ local function LogRead(bot, now, read)
 	bot._huskarTradeLogAt = now + 5
 	Say(
 		string.format(
-			"[SHy-HUSKAR] t=%.0f huskar fight-read verdict=%s why=%s hp=%d hpr=%.2f floor=%d runDmg=%d runSecs=%.1f dps=%d dpsMeas=%d regen=%.0f toDie=%.1f toKill=%.1f on=%d enemies=%d creeps=%d allyCreeps=%d idle=%.1f ms=%d lane=%s mode=%d near=%d toDieAll=%.1f inRange=%s",
+			"[SHy-HUSKAR] t=%.0f huskar fight-read verdict=%s why=%s hp=%d hpr=%.2f floor=%d runDmg=%d runSecs=%.1f dps=%d dpsMeas=%d regen=%.0f toDie=%.1f toKill=%.1f on=%d enemies=%d creeps=%d allyCreeps=%d idle=%.1f ms=%d lane=%s mode=%d near=%d toDieAll=%.1f inRange=%s solo=%s",
 			now,
 			read.verdict,
 			tostring(read.why),
@@ -268,18 +489,25 @@ local function LogRead(bot, now, read)
 			Int(bot:GetActiveMode() or -1),
 			read.nearHeroes or 0,
 			read.toDieAll or 99,
-			tostring(read.targetInRange == true)
+			tostring(read.targetInRange == true),
+			tostring(read.solo == true)
 		)
 	)
 end
 
--- What one enemy hero can do to him per second: the engine's 3 s estimate, or its plain attacks when that is more
--- (game 128 t=2798: five heroes near a Life Break target read as 24 damage a second in all; the estimate of a hero
--- that is not fighting him yet is close to nothing).
-local function PotentialDps(bot, enemy, estimate)
-	local attack = bot:GetActualIncomingDamage(enemy:GetAttackDamage() or 0, DAMAGE_TYPE_PHYSICAL)
+-- What one enemy hero can do to him per second: the engine's 3 s estimate, or its plain attacks (AttackDps) when
+-- that is more (game 128 t=2798: five heroes near a Life Break target read as 24 damage a second in all; the
+-- estimate of a hero that is not fighting him yet is close to nothing).
+local function AttackDps(bot, enemy)
+	return (bot:GetActualIncomingDamage(enemy:GetAttackDamage() or 0, DAMAGE_TYPE_PHYSICAL) or 0)
 		/ math.max(0.1, enemy:GetSecondsPerAttack() or 1.7)
-	return math.max(estimate or 0, attack or 0)
+end
+
+-- Is this enemy hero hitting a building or a creep (not a hero)? Then its 3 s estimate on him is not what waits for
+-- him there (game 77ed2d5: Death Prophet at a tower read as 595-690 a second).
+local function HitsNonHero(enemy)
+	local attacked = enemy:GetAttackTarget()
+	return attacked ~= nil and not attacked:IsNull() and (attacked:IsBuilding() or attacked:IsCreep())
 end
 
 local function Compute(bot, frame)
@@ -304,6 +532,7 @@ local function Compute(bot, frame)
 	local attackReach = attackRange + Rules.REACH_BUFFER
 	local enemies, near = {}, 0
 	local nearHeroes, nearDps = 0, 0
+	local seenIds = {}
 	-- The hero he kills fastest: one inside his attack range first (a stand needs it), else one within his reach.
 	local target, targetKill = nil, nil
 	local rangeTarget, rangeKill = nil, nil
@@ -313,7 +542,9 @@ local function Compute(bot, frame)
 			local dist = GetUnitToUnitDistance(bot, enemy)
 			local onUs = enemy:GetAttackTarget() == bot or heroHit and bot:WasRecentlyDamagedByHero(enemy, 2.0) == true
 			local estimate = EstimateDps(enemy, bot)
-			local potential = PotentialDps(bot, enemy, estimate)
+			local attack = AttackDps(bot, enemy)
+			local potential = math.max(estimate, attack)
+			seenIds[enemy:GetPlayerID()] = true
 			enemies[#enemies + 1] = {
 				unit = enemy,
 				dist = dist,
@@ -321,7 +552,9 @@ local function Compute(bot, frame)
 				moveSpeed = enemy:GetCurrentMovementSpeed() or 300,
 				onUs = onUs,
 				dps = estimate,
+				attack = attack,
 				potential = potential,
+				busy = not onUs and HitsNonHero(enemy),
 			}
 			if dist <= Rules.NEAR_RADIUS then
 				nearHeroes = nearHeroes + 1
@@ -394,15 +627,58 @@ local function Compute(bot, frame)
 	if target ~= nil then
 		toKill = HuskarFight.KillSeconds(bot, target, 0)
 	end
+	local broken = IsBroken(bot)
+	-- His measured loss: his own costs are out of it (NoteCosts), the Armlet's drain too, and the last one is kept
+	-- while his samples start over (HuskarRules.Measured).
+	local measuredLoss
+	measuredLoss, bot._huskarMeasLast, bot._huskarMeasAt = Rules.Measured(
+		Rules.LossRate(bot._huskarHp, now, health, costs),
+		now,
+		bot._huskarMeasLast,
+		bot._huskarMeasAt,
+		bot:HasModifier(ARMLET_ON)
+	)
+	if not (heroHit or towerHit or creepHit) then
+		measuredLoss = nil
+	end
+	-- Enemy heroes he does not see now but saw a moment ago, while it matters (somebody is near, or a cast is open).
+	local unseen = nil
+	if near > 0 or bot._huskarBreak ~= nil then
+		unseen = UnseenSpots(seenIds)
+	end
+	local unseenNear = 0
+	for _, spot in ipairs(unseen or {}) do
+		if GetUnitToLocationDistance(bot, spot.loc) <= Rules.COMMIT_OTHERS_RADIUS then
+			unseenNear = unseenNear + 1
+		end
+	end
+	-- The solo rule (maintainer, 2026-12-13): one enemy hero, mid/late game or an Armlet.
+	local solo = near == 1 and unseenNear == 0 and (now >= Rules.SOLO_TIME or HoldsArmlet(bot))
+	local commit = false
+	if bot._huskarBreak ~= nil then
+		local ok, running = pcall(UpdateBreak, bot, now, enemies, unseen, health, measuredLoss, broken)
+		if ok then
+			commit = running == true
+		else
+			-- A broken tracker must not take the read with it: the cast is dropped, once a line.
+			bot._huskarBreak = nil
+			if not bot._huskarBreakErr then
+				bot._huskarBreakErr = true
+				Say(string.format("[SHy-HUSKAR] t=%.0f huskar life-break-track error=%s", now, tostring(running)))
+			end
+		end
+	end
 	local read = Rules.FightRead({
 		health = health,
 		maxHealth = maxHealth,
 		regen = regen,
 		moveSpeed = moveSpeed,
 		laning = laning,
-		broken = IsBroken(bot),
+		broken = broken,
 		enemies = enemies,
-		measuredLoss = (heroHit or towerHit or creepHit) and Rules.LossRate(bot._huskarHp, now, health, costs) or nil,
+		measuredLoss = measuredLoss,
+		solo = solo,
+		commit = commit,
 		towerDps = towerDps,
 		towerSecs = towerSecs,
 		creepDps = creepDps,
@@ -416,6 +692,9 @@ local function Compute(bot, frame)
 		rooted = bot:IsRooted(),
 	})
 	read.targetInRange = targetInRange
+	read.unseen = unseen
+	read.broken = broken
+	read.measuredKnown = measuredLoss ~= nil
 	read.frame = frame
 	read.maxHealth = maxHealth
 	read.regen = regen
@@ -493,8 +772,12 @@ local function RetreatDesire(bot, desire)
 	local now = DotaTime()
 	if not bot:IsAlive() then
 		EndEpisode(bot, now, true)
+		if bot._huskarBreak ~= nil then
+			EndBreak(bot, now, not HeroAlive(bot._huskarBreak.playerId), true)
+		end
 		bot._huskarState, bot._huskarHp, bot._huskarRead = nil, nil, nil
 		bot._huskarCosts, bot._huskarCostSeen, bot._huskarHit, bot._huskarMaxHp = nil, nil, nil, nil
+		bot._huskarGate, bot._huskarMeasLast, bot._huskarMeasAt = nil, nil, nil
 		return desire
 	end
 	local read = HuskarFight.Read(bot)
@@ -612,6 +895,7 @@ function HuskarFight.HitBack(bot)
 			cost = Rules.SPEAR_COST_SHARE * (read.maxHealth or 0),
 			floor = read.floor,
 			runDmg = read.runDmg,
+			commit = read.why == "commit",
 		})
 	local ordered = false
 	if useSpear then
@@ -704,6 +988,7 @@ function HuskarFight.InnerFireGate(bot, cost, radius)
 		cost = cost,
 		floor = read.floor,
 		runDmg = read.runDmg,
+		commit = read.why == "commit",
 	})
 	local standCast = false
 	local inRadius = 0
@@ -770,11 +1055,18 @@ function HuskarFight.CanSpam(bot, cost)
 end
 
 -- Life Break on a hero (HuskarRules.EntryGate): the cast and the stay / leave decision share one read. Returns ok.
+-- Game data (Valve datafeed herodata hero_id=59, huskar_life_break): he pays health_cost_percent 0.32 / 0.38 / 0.44
+-- of his current HP, the target loses health_damage 0.32 / 0.38 / 0.44 of its current HP (magical, damage 2; it
+-- pierces debuff immunity, immunity 3), then movespeed -60% and attack_speed 60 / 100 / 140 slower for 3 / 4 / 5 s;
+-- the leap is 1200 units a second over a 550 cast range, cooldown 15 / 13 / 11 s. Berserker's Blood (same feed):
+-- up to 170 / 220 / 270 / 320 attack speed, 25 / 40 / 55 / 70% of his strength as HP regen and 15 / 20 / 25 / 30%
+-- magic resistance, all of it at 10% HP. So low HP is no reason to hold the jump against one hero.
 function HuskarFight.LifeBreakGate(bot, target, ability)
 	local read = HuskarFight.Read(bot)
 	if read == nil or not Fu.IsValidHero(target) then
 		return true
 	end
+	local now = DotaTime()
 	local level = ability:GetLevel()
 	local costShare = Rules.LifeBreakShare(ability:GetSpecialValueFloat("health_cost_percent"), level)
 	local damageShare = Rules.LifeBreakShare(ability:GetSpecialValueFloat("health_damage"), level)
@@ -783,8 +1075,9 @@ function HuskarFight.LifeBreakGate(bot, target, ability)
 	local upfront = target:GetActualIncomingDamage(target:GetHealth() * damageShare, DAMAGE_TYPE_MAGICAL)
 	local toKill = HuskarFight.KillSeconds(bot, target, upfront)
 	-- Every visible enemy hero near the target counts in full, on him or not (game 128 t=2798: only the heroes
-	-- already on him did, and the sum was shared with our heroes: entryDps=24 for a jump into five).
-	local potential, onUs, enemiesThere = 0, 0, 0
+	-- already on him did, and the sum was shared with our heroes: entryDps=24 for a jump into five). One that is
+	-- hitting a building or a creep counts with its plain attacks (game 77ed2d5).
+	local potential, onUs, enemiesThere, others = 0, 0, 0, 0
 	for _, enemy in ipairs(read.enemies or {}) do
 		if Fu.IsValidHero(enemy.unit) then
 			if enemy.onUs then
@@ -792,11 +1085,21 @@ function HuskarFight.LifeBreakGate(bot, target, ability)
 			end
 			local toTarget = enemy.unit == target and 0 or GetUnitToUnitDistance(enemy.unit, target)
 			if toTarget <= Rules.ENTRY_RADIUS then
-				potential = potential + (enemy.potential or enemy.dps)
+				potential = potential + (enemy.busy and enemy.attack or enemy.potential or enemy.dps)
 			end
 			if toTarget <= Rules.ENTRY_COUNT_RADIUS then
 				enemiesThere = enemiesThere + 1
+			elseif enemy.dist <= Rules.COMMIT_OTHERS_RADIUS then
+				others = others + 1
 			end
+		end
+	end
+	-- Enemy heroes seen a moment ago (fog, or just outside his 1600 radius) count for the numbers too.
+	for _, spot in ipairs(read.unseen or {}) do
+		if GetUnitToLocationDistance(target, spot.loc) <= Rules.ENTRY_COUNT_RADIUS then
+			enemiesThere = enemiesThere + 1
+		elseif GetUnitToLocationDistance(bot, spot.loc) <= Rules.COMMIT_OTHERS_RADIUS then
+			others = others + 1
 		end
 	end
 	local ours = 1
@@ -822,25 +1125,46 @@ function HuskarFight.LifeBreakGate(bot, target, ability)
 					/ math.max(0.1, tower:GetSecondsPerAttack() or 1)
 		end
 	end
-	local ok, why, floor, hpAfter, entryDps = Rules.EntryGate({
+	-- The Aegis on the target does not hold the jump (maintainer, 2026-12-13: against solo he "must use the ulti");
+	-- it is on the line. Unverified that FindItemSlot reads an enemy's inventory: guarded, "no" when it cannot.
+	local okAegis, hasAegis = pcall(Fu.IsHaveAegis, target)
+	local aegis = okAegis and hasAegis == true
+	local ok, why, floor, hpAfter, entryDps, solo = Rules.EntryGate({
 		verdict = read.verdict,
 		health = read.health,
+		maxHealth = read.maxHealth,
 		cost = cost,
+		share = costShare,
 		regen = read.regen,
 		laning = read.laning,
 		entryDps = math.max(onUs, potential),
 		towerDps = towerDps,
 		enemies = enemiesThere,
 		ours = ours,
+		others = others,
+		late = now >= Rules.SOLO_TIME,
+		armlet = HoldsArmlet(bot),
+		broken = read.broken == true or read.verdict == "generic",
+		measured = read.measuredKnown and read.measured or nil,
 		toKill = toKill,
 	})
-	local now = DotaTime()
+	if ok then
+		-- The cast itself is seen by its cooldown (NoteCosts): this yes becomes the cast then.
+		bot._huskarGate = {
+			at = now,
+			why = why,
+			target = target,
+			name = Short(target),
+			playerId = target:GetPlayerID(),
+			aegis = aegis,
+		}
+	end
 	local logAt = ok and "_huskarBreakCastLogAt" or "_huskarBreakSkipLogAt"
 	if now >= (bot[logAt] or -999) then
 		bot[logAt] = now + (ok and 1 or 3)
 		Say(
 			string.format(
-				"[SHy-HUSKAR] t=%.0f huskar life-break %s why=%s target=%s hp=%d hpAfter=%d floor=%d entryDps=%d toKill=%.1f verdict=%s ours=%d enemies=%d tower=%d",
+				"[SHy-HUSKAR] t=%.0f huskar life-break %s why=%s target=%s hp=%d hpAfter=%d floor=%d entryDps=%d toKill=%.1f verdict=%s ours=%d enemies=%d tower=%d others=%d solo=%s aegis=%s",
 				now,
 				ok and "cast" or "skip",
 				why,
@@ -853,7 +1177,10 @@ function HuskarFight.LifeBreakGate(bot, target, ability)
 				read.verdict,
 				ours,
 				enemiesThere,
-				Int(towerDps)
+				Int(towerDps),
+				others,
+				tostring(solo),
+				aegis and "yes" or "no"
 			)
 		)
 	end

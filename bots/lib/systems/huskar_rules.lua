@@ -24,7 +24,8 @@
 --   clear    nothing is on him (no hero, tower or lane creep) and no hero hit him in the last 2 s: no opinion, the
 --            shared rules apply
 --   generic  his passives are broken (Viper Strike, Silver Edge): Berserker's Blood is off, the shared rules apply
---   kill     his target dies well before he does, counting the damage of every enemy hero within NEAR_RADIUS: stay
+--   kill     his target dies well before he does, counting the damage of every enemy hero within NEAR_RADIUS: stay.
+--            Also while a solo Life Break's commit runs ("commit": see CommitEnd)
 --   stand    hp <= runDmg AND an enemy hero inside his attack range AND either that hero dies before he does
 --            ("takes-one"), or his measured loss kills him within LAST_SECONDS ("last-will"), or he is rooted
 --            ("cornered"): no HP retreat, he fights to the death (maintainer, 2026-12-12: "make huskar's last will
@@ -39,6 +40,16 @@
 -- started stands at 44-49% HP (t=891, 1441, 2799: its HP samples hold his own Life Break cost), a held stand turned
 -- a hard retreat off at 66% (t=1718), a trade turned one off at 57% (t=948, dead at 953), and "kill" counted only
 -- the one hero on him among five (t=2799: toDie=49, dead a second later).
+--
+-- Game on build 77ed2d5 (the second with this file): the Life Break gate held his ultimate against a lone Death
+-- Prophet four times (t=2654: `life-break skip why=floor hp=1420 hpAfter=880 floor=2325 entryDps=657 enemies=1`). The
+-- floor could not be met at any HP (about 2790 max HP, 38% cost: 1730 after the cost at best), because the engine's
+-- 3 s estimate of her (595-657 a second) was six times what he measured taking (dpsMeas=100, part of it his own
+-- spears and Armlet), and the same estimate then read `leave why=no-exit` at 52% HP against one hero. Maintainer,
+-- 2026-12-13: "that's not how huskar play. on mid/late game and more if he has armlet against solo he must use the
+-- ulti." So against one enemy hero (SOLO_TIME into the game, or with an Armlet): the gate casts (`why=solo`), the
+-- cast starts a commit (verdict kill on that target until CommitEnd), and the read trusts his measured loss over
+-- the estimate once it has one.
 -- Every constant below is a choice (no game data gives them) unless its comment names a source; the
 -- `[SHy-HUSKAR] fight-read` line prints the inputs so a few games can tune them.
 local HuskarRules = {}
@@ -99,6 +110,25 @@ HuskarRules.ENTRY_ALLY_RADIUS = 900
 HuskarRules.ENTRY_COUNT_RADIUS = 1200
 HuskarRules.ENTRY_OUTNUMBER = 1
 HuskarRules.ENTRY_RUN_SECONDS = 2.5
+-- Into an even or better fight (ours >= the enemy heroes there, no tower on the target) the floor is never above
+-- this share of what a full-HP jump leaves him: from 80% HP up he always jumps. Without it the floor could not be
+-- met at any HP once two or three heroes stood at the target (game 77ed2d5: floor=3250-3308 against 1730 at best).
+HuskarRules.ENTRY_FLOOR_CAP = 0.8
+-- "Mid/late game" for the solo rule (maintainer, 2026-12-13, quoted above): from 15:00, or earlier with an Armlet.
+HuskarRules.SOLO_TIME = 900
+-- The commit after a solo Life Break. Life Break slows the target's movement by 60% for 3 / 4 / 5 s (+2 s talent)
+-- and leaps at 1200 (Valve datafeed herodata hero_id=59: movespeed -60, slow_duration_tooltip, charge_speed), so a
+-- target COMMIT_REACH away has got out. COMMIT_MAX is a safety net under the 15 / 13 / 11 s cooldown.
+HuskarRules.COMMIT_REACH = 900
+HuskarRules.COMMIT_MAX = 10
+-- A second enemy hero within this distance of him or of the target ends the commit (the gate's count radius).
+HuskarRules.COMMIT_OTHERS_RADIUS = 1200
+-- Armlet of Mordiggian drains 45 HP a second while Unholy Strength is on, and that drain cannot kill (datafeed
+-- itemdata item_id=151: unholy_health_drain_per_second 45): it is taken out of his measured loss.
+HuskarRules.ARMLET_DRAIN = 45
+-- A measured loss is kept this long while a new one cannot be made (his samples start over on every max-HP change:
+-- an Armlet toggle, a level).
+HuskarRules.MEASURE_KEEP = 2
 -- Inner Fire on creeps (farm, push, defend): the HP share kept after its cost (the mana spam rule's 0.39, as HP).
 HuskarRules.SPAM_HP = 0.39
 -- The measured HP loss: samples every HP_STEP over HP_WINDOW seconds, used once they span HP_MIN_SPAN.
@@ -224,10 +254,14 @@ end
 --   nearHeroes, nearDps   the enemy heroes within NEAR_RADIUS, on him or not: their count and damage per second
 --   targetInRange the hero toKill is about stands within his attack range + STAND_SLACK
 --   rooted        he cannot walk
+--   solo          exactly one enemy hero is near (seen or seen a moment ago), SOLO_TIME into the game or he holds
+--                 an Armlet: with a measured loss, that loss replaces the engine's estimate (its 3 s estimate of
+--                 one hero was six times the measured loss in game 77ed2d5)
+--   commit        a solo Life Break's commit is running (CommitEnd): the verdict is kill
 --   safetySecs    see RunSeconds
 --   toKill        seconds for him and the allies hitting it to kill the hero he kills fastest in reach (nil: none)
 -- Returns { verdict, why, health, hpRatio, floor, runDmg, runSecs, dps, net, measured, toDie, toDieAll, toKill, onUs,
--- creeps, nearHeroes }. The wider hero count is in toDieAll (kill, stand) and the early leave only: the floor and
+-- creeps, nearHeroes, solo }. The wider hero count is in toDieAll (kill, stand) and the early leave only: the floor and
 -- runDmg stay on what is on him, or he would leave every fight at full HP.
 function HuskarRules.FightRead(s)
 	local health = s.health or 0
@@ -267,16 +301,22 @@ function HuskarRules.FightRead(s)
 	end
 	local gross = estimate + towerDps + creepDps
 	local measured = math.max(0, s.measuredLoss or 0)
+	local soloMeasured = s.solo == true and s.measuredLoss ~= nil and towerDps <= 0
 	local net = math.max(gross - regen, measured, 0)
 	local runDmg = math.max(runEstimate - regen * runSecs, measured * runSecs, 0)
-	local toDie = net > 0 and health / net or 99
+	local burst = math.max(gross, measured)
 	local nearHeroes = math.max(onUs, s.nearHeroes or 0)
 	local netAll = math.max(net, math.max(0, s.nearDps or 0) + towerDps + creepDps - regen)
+	if soloMeasured then
+		-- One hero and a measurement: what he really loses (regen is inside it) decides.
+		net, runDmg, burst, netAll = measured, measured * runSecs, measured, measured
+	end
+	local toDie = net > 0 and health / net or 99
 	local toDieAll = netAll > 0 and health / netAll or 99
 	local lastSecs = measured > 0 and health / measured or 99
 	local floor = math.max(
 		HuskarRules.FLOOR_RUN * runDmg,
-		HuskarRules.FLOOR_BURST_SECONDS * math.max(gross, measured),
+		HuskarRules.FLOOR_BURST_SECONDS * burst,
 		s.laning and HuskarRules.LANE_FLOOR_HP or 0
 	)
 	local read = {
@@ -294,8 +334,11 @@ function HuskarRules.FightRead(s)
 		onUs = onUs,
 		creeps = s.creeps or 0,
 		nearHeroes = nearHeroes,
+		solo = soloMeasured,
 	}
-	if onUs == 0 and towerDps <= 0 and creepDps <= 0 and measured <= 0 and not s.heroHit then
+	if s.commit and not s.broken then
+		read.verdict, read.why = "kill", "commit"
+	elseif onUs == 0 and towerDps <= 0 and creepDps <= 0 and measured <= 0 and not s.heroHit then
 		read.verdict, read.why = "clear", "nobody"
 	elseif s.broken then
 		read.verdict, read.why = "generic", "break"
@@ -427,7 +470,9 @@ function HuskarRules.RetreatDesire(verdict, tag, desire)
 	return 0, rule
 end
 
--- May he pay an HP cost now (Inner Fire)? s: { verdict, health, cost, floor, runDmg }.
+-- May he pay an HP cost now (Inner Fire)? s: { verdict, health, cost, floor, runDmg, commit }.
+--   commit  yes while the cost does not kill him (a solo Life Break's commit: the disarm and the spears are the
+--           fight he jumped into, and the floor may still come from the engine's estimate)
 --   stand   yes while the cost does not kill him (the disarm is his time to die)
 --   leave   yes while he still outlives the walk out after it (the disarm and knockback help the leave), and yes
 --           when he is already under the walk-out damage ("no-exit": the disarm is what gets him out; before game
@@ -439,6 +484,9 @@ function HuskarRules.CostGate(s)
 	local health, cost = s.health or 0, math.max(0, s.cost or 0)
 	if cost >= health then
 		return false, "lethal"
+	end
+	if s.commit then
+		return true, "commit"
 	end
 	if s.verdict == "stand" then
 		return true, "stand"
@@ -473,46 +521,140 @@ function HuskarRules.LifeBreakShare(special, level)
 	return share[math.max(1, math.min(#share, level or 1))]
 end
 
+-- Does the solo rule apply to a Life Break (maintainer, 2026-12-13, quoted at the top)? Returns "yes", or the first
+-- thing that is missing: "enemies" (more than one enemy hero at the target), "others" (another one near him),
+-- "tower" (a tower covers the target), "early" (before SOLO_TIME without an Armlet), "break" (his passives are off),
+-- "dies-first" (his measured loss kills him before the target dies).
+function HuskarRules.SoloEntry(s, hpAfter)
+	if (s.enemies or 0) > 1 then
+		return "enemies"
+	end
+	if (s.others or 0) > 0 then
+		return "others"
+	end
+	if (s.towerDps or 0) > 0 then
+		return "tower"
+	end
+	if not (s.late or s.armlet) then
+		return "early"
+	end
+	if s.broken then
+		return "break"
+	end
+	local measured = math.max(0, s.measured or 0)
+	if measured > 0 and s.toKill ~= nil and hpAfter / measured < s.toKill then
+		return "dies-first"
+	end
+	return "yes"
+end
+
 -- May he walk in with Life Break? s:
 --   verdict    the fight read's verdict (nil / "clear": nobody on him yet)
---   health, cost, regen, laning
+--   health, maxHealth, cost, share (the cost as a share of his HP), regen, laning
 --   entryDps   the damage per second waiting at the target: every visible enemy hero within ENTRY_RADIUS of it (its
---              3 s estimate or its plain attacks, whichever is more), and never less than what is already on him
+--              3 s estimate or its plain attacks, whichever is more; only its plain attacks while it is hitting a
+--              building or a creep), and never less than what is already on him
 --   towerDps   an enemy tower that covers the target: its damage per second on him
---   enemies, ours   the enemy heroes within ENTRY_COUNT_RADIUS of the target; our heroes within ENTRY_ALLY_RADIUS
---              of it, him included
+--   enemies, ours   the enemy heroes within ENTRY_COUNT_RADIUS of the target (seen, or seen a moment ago); our
+--              heroes within ENTRY_ALLY_RADIUS of it, him included
+--   others     enemy heroes near him that are not at the target
+--   late, armlet, broken, measured   the solo rule's inputs (SoloEntry): DotaTime >= SOLO_TIME, he holds an Armlet,
+--              his passives are broken, his measured loss per second (nil: none)
 --   toKill     seconds to kill the target after Life Break's damage (nil: unknown)
--- Never into more than ours + ENTRY_OUTNUMBER enemy heroes. A kill within KILL_SECONDS goes. In a stand or a leave
--- nothing else does. Otherwise his HP after the cost has to stay above the floor he will have there. Returns ok,
--- why, floor, hpAfter, entryDps (the damage per second the floor was made of).
+-- In this order: never into more than ours + ENTRY_OUTNUMBER enemy heroes. A kill within KILL_SECONDS goes. Against
+-- one hero the solo rule goes ("solo"): the cost is a share of his current HP (datafeed hero_id=59:
+-- health_cost_percent 0.32 / 0.38 / 0.44), so low HP is no reason to hold it. In a stand or a leave nothing else
+-- goes. Otherwise his HP after the cost has to stay above the floor he will have there, capped by ENTRY_FLOOR_CAP in
+-- an even or better fight. Returns ok, why, floor, hpAfter, entryDps (the damage per second the floor was made
+-- of), solo (SoloEntry's answer).
 function HuskarRules.EntryGate(s)
 	local health = s.health or 0
 	local hpAfter = health - math.max(0, s.cost or 0)
 	local ours = math.max(1, s.ours or 1)
 	local enemies = s.enemies or 0
-	local entryDps = math.max(0, s.entryDps or 0) + math.max(0, s.towerDps or 0)
+	local towerDps = math.max(0, s.towerDps or 0)
+	local entryDps = math.max(0, s.entryDps or 0) + towerDps
 	local runDmg = math.max(0, entryDps - math.max(0, s.regen or 0)) * HuskarRules.ENTRY_RUN_SECONDS
-	local floor = math.max(
-		HuskarRules.FLOOR_RUN * runDmg,
-		HuskarRules.FLOOR_BURST_SECONDS * entryDps,
-		s.laning and HuskarRules.LANE_FLOOR_HP or 0
-	)
+	local floor = math.max(HuskarRules.FLOOR_RUN * runDmg, HuskarRules.FLOOR_BURST_SECONDS * entryDps)
+	if ours >= enemies and towerDps <= 0 and s.maxHealth ~= nil and s.share ~= nil then
+		floor = math.min(floor, HuskarRules.ENTRY_FLOOR_CAP * s.maxHealth * (1 - s.share))
+	end
+	floor = math.max(floor, s.laning and HuskarRules.LANE_FLOOR_HP or 0)
+	local solo = HuskarRules.SoloEntry(s, hpAfter)
 	if enemies > ours + HuskarRules.ENTRY_OUTNUMBER then
-		return false, "outnumbered", floor, hpAfter, entryDps
+		return false, "outnumbered", floor, hpAfter, entryDps, solo
 	end
 	if s.toKill ~= nil and s.toKill <= HuskarRules.KILL_SECONDS then
-		return true, "kill", floor, hpAfter, entryDps
+		return true, "kill", floor, hpAfter, entryDps, solo
+	end
+	if solo == "yes" then
+		return true, "solo", floor, hpAfter, entryDps, solo
 	end
 	if s.verdict == "stand" then
-		return false, "stand-no-kill", floor, hpAfter, entryDps
+		return false, "stand-no-kill", floor, hpAfter, entryDps, solo
 	end
 	if s.verdict == "leave" then
-		return false, "leaving", floor, hpAfter, entryDps
+		return false, "leaving", floor, hpAfter, entryDps, solo
 	end
 	if hpAfter > floor then
-		return true, "above-floor", floor, hpAfter, entryDps
+		return true, "above-floor", floor, hpAfter, entryDps, solo
 	end
-	return false, "floor", floor, hpAfter, entryDps
+	-- A skip the solo rule would have lifted but for Break or his measured loss is named after that, so a
+	-- `why=floor` against one hero with no tower can only come from before SOLO_TIME without an Armlet.
+	if solo == "break" or solo == "dies-first" then
+		return false, "solo-" .. solo, floor, hpAfter, entryDps, solo
+	end
+	return false, "floor", floor, hpAfter, entryDps, solo
+end
+
+-- Does a solo Life Break's commit end now? c:
+--   now, start     DotaTime, and when the cast went out
+--   broken         his passives are broken
+--   targetAlive    the target is alive
+--   targetDist     its distance (nil: it has not been seen for a moment)
+--   others         enemy heroes other than the target within COMMIT_OTHERS_RADIUS of him or of the target
+--   health, measured, toKill   his HP, his measured loss per second (nil: none; never the engine's estimate), the
+--                  seconds to kill the target (nil: unknown)
+-- Returns nil while it runs, else why it ends: "break", "target-dead", "out-of-reach", "second-hero", "dies-first"
+-- (by the measured loss he is dead before the target is), "timeout".
+function HuskarRules.CommitEnd(c)
+	if c.broken then
+		return "break"
+	end
+	if not c.targetAlive then
+		return "target-dead"
+	end
+	if c.targetDist == nil or c.targetDist > HuskarRules.COMMIT_REACH then
+		return "out-of-reach"
+	end
+	if (c.others or 0) > 0 then
+		return "second-hero"
+	end
+	local measured = math.max(0, c.measured or 0)
+	if measured > 0 and c.toKill ~= nil and (c.health or 0) / measured < c.toKill then
+		return "dies-first"
+	end
+	if c.now - c.start >= HuskarRules.COMMIT_MAX then
+		return "timeout"
+	end
+	return nil
+end
+
+-- His measured loss with what the fight read may use of it: the last one for MEASURE_KEEP seconds while a new one
+-- cannot be made, less the Armlet's drain while it is on. raw: LossRate's answer (nil: none); last, lastAt: the
+-- last answer and its time. Returns the loss (nil: none), and last, lastAt to keep.
+function HuskarRules.Measured(raw, now, last, lastAt, armletOn)
+	if raw ~= nil then
+		last, lastAt = raw, now
+	elseif last ~= nil and lastAt ~= nil and now >= lastAt and now - lastAt <= HuskarRules.MEASURE_KEEP then
+		raw = last
+	else
+		last, lastAt = nil, nil
+	end
+	if raw ~= nil and armletOn then
+		raw = math.max(0, raw - HuskarRules.ARMLET_DRAIN)
+	end
+	return raw, last, lastAt
 end
 
 -- Seconds without an attack inside an episode: his idle time, never longer than the episode (game 128 t=259: a

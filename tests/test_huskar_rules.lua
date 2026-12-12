@@ -8,6 +8,19 @@ local function rules()
 	return require(GetScriptDirectory() .. "/lib/systems/huskar_rules")
 end
 
+-- In a test's "extra" table: take the key out of the input.
+local NONE = {}
+local function with(input, extra)
+	for key, value in pairs(extra or {}) do
+		if value == NONE then
+			input[key] = nil
+		else
+			input[key] = value
+		end
+	end
+	return input
+end
+
 -- An enemy hero on him: 400 away with a 600 reach, both at 300 move speed.
 local function laner(dps, onUs)
 	return { dps = dps, dist = 400, reach = 600, moveSpeed = 300, onUs = onUs ~= false }
@@ -846,6 +859,341 @@ T.test("huskar_fight: the wrap around the retreat desire (leave, stand, trade, o
 	T.eq(Fight.Read(lich), nil, "no read for another hero")
 end)
 
+T.test("huskar_rules: build 77ed2d5, Life Break against one hero (the solo rule)", function()
+	local R = rules()
+	-- t=2654: `life-break skip why=floor target=death_prophet hp=1420 hpAfter=880 floor=2325 entryDps=657 toKill=4.9
+	-- verdict=clear ours=2 enemies=1 tower=0`. Level 2 Life Break costs 38% of his current HP (datafeed hero_id=59).
+	local function at2654(extra)
+		local input = {
+			verdict = "clear",
+			health = 1420,
+			cost = 1420 * 0.38,
+			entryDps = 657,
+			regen = 37,
+			enemies = 1,
+			ours = 2,
+			toKill = 4.9,
+		}
+		return R.EntryGate(with(input, extra))
+	end
+	local ok, why, floor, hpAfter, entryDps, solo = at2654()
+	T.eq(ok, false, "t=2654 as the game read it: no jump")
+	T.eq(why, "floor", "why")
+	T.near(floor, 2325, 1e-9, "the log's floor=2325")
+	T.near(hpAfter, 880.4, 1e-9, "the log's hpAfter=880")
+	T.near(entryDps, 657, 1e-9, "entryDps")
+	T.eq(solo, "early", "no time and no Armlet given")
+	-- Max HP about 2790: a full-HP jump leaves 1730, so that floor could not be met at any HP.
+	T.ok(2790 * (1 - 0.38) < floor, "the floor was out of reach")
+	ok, why, floor, hpAfter, entryDps, solo = at2654({ late = true })
+	T.eq(ok, true, "t=2654 (44:14): against one hero he must use it")
+	T.eq(why, "solo", "why")
+	T.eq(solo, "yes", "solo")
+	ok, why = at2654({ armlet = true })
+	T.eq(ok, true, "before 15:00 with an Armlet")
+	T.eq(why, "solo", "why")
+	T.eq(at2654({ late = false, armlet = false }), false, "before 15:00 without an Armlet: the floor decides")
+	-- The verdict does not hold it: the read's leave came from the same estimate.
+	ok, why = at2654({ late = true, verdict = "leave" })
+	T.eq(ok, true, "solo in a leave read")
+	T.eq(why, "solo", "why")
+	ok, why = at2654({ late = true, verdict = "stand" })
+	T.eq(why, "solo", "solo in a stand")
+	-- Not solo: a second hero at the target or near him, a tower on the target.
+	for name, extra in pairs({
+		enemies = { late = true, enemies = 2 },
+		others = { late = true, others = 1 },
+		tower = { late = true, towerDps = 74 },
+	}) do
+		ok, why, floor, hpAfter, entryDps, solo = at2654(extra)
+		T.eq(ok, false, "not solo: " .. name)
+		T.eq(why, "floor", "why: " .. name)
+		T.eq(solo, name, "solo=" .. name)
+	end
+	-- Break on him, or a measured loss that kills him before the target dies: named, so a `why=floor` against one
+	-- hero with no tower can only come from before 15:00 without an Armlet.
+	ok, why, floor, hpAfter, entryDps, solo = at2654({ late = true, broken = true })
+	T.eq(ok, false, "under Break the solo rule is off")
+	T.eq(why, "solo-break", "why")
+	T.eq(solo, "break", "solo")
+	-- t=2659: `skip why=floor hp=1708 hpAfter=1058 floor=2068 entryDps=595 toKill=5.2`, and the read a moment later
+	-- had dpsMeas=100.
+	local function at2659(measured)
+		return R.EntryGate({
+			verdict = "clear",
+			health = 1708,
+			cost = 1708 * 0.38,
+			entryDps = 595,
+			regen = 43.5,
+			enemies = 1,
+			ours = 2,
+			toKill = 5.2,
+			late = true,
+			measured = measured,
+		})
+	end
+	ok, why, floor = at2659(100)
+	T.eq(ok, true, "t=2659: measured 100 a second, 10.6 s to live after the cost against 5.2 s to kill")
+	T.eq(why, "solo", "why")
+	T.near(floor, 2068.125, 1e-9, "the log's floor=2068")
+	ok, why, floor, hpAfter, entryDps, solo = at2659(400)
+	T.eq(ok, false, "measured 400 a second: 2.6 s to live, he dies first")
+	T.eq(why, "solo-dies-first", "why")
+	T.eq(solo, "dies-first", "solo")
+	T.eq(at2659(nil), true, "no measurement: the estimate alone does not hold it")
+end)
+
+T.test("huskar_rules: build 77ed2d5, a floor he can reach in an even fight", function()
+	local R = rules()
+	-- t=2374: `skip why=floor target=sniper hp=2332 hpAfter=1445 floor=3308 entryDps=1024 toKill=6.2 ours=3 enemies=3`.
+	local function at2374(ours, health, extra)
+		local input = {
+			verdict = "clear",
+			health = health or 2332,
+			maxHealth = 2790,
+			cost = (health or 2332) * 0.38,
+			share = 0.38,
+			entryDps = 1024,
+			regen = 142,
+			enemies = 3,
+			ours = ours,
+			toKill = 6.2,
+			late = true,
+		}
+		return R.EntryGate(with(input, extra))
+	end
+	-- Three against three at 84% HP: the floor is capped at 0.8 of what a full-HP jump leaves (0.8 x 2790 x 0.62).
+	local ok, why, floor, hpAfter, entryDps, solo = at2374(3)
+	T.eq(ok, true, "t=2374: an even fight from 84% HP")
+	T.eq(why, "above-floor", "why")
+	T.near(floor, 1383.84, 1e-9, "the capped floor")
+	T.near(hpAfter, 2332 * 0.62, 1e-9, "hpAfter")
+	T.eq(solo, "enemies", "not the solo rule")
+	-- Two against three: no cap, the estimate's floor (the log's 3308) stays.
+	ok, why, floor = at2374(2)
+	T.eq(ok, false, "one hero short: the full floor")
+	T.eq(why, "floor", "why")
+	T.near(floor, 3307.5, 1e-9, "floor")
+	-- Under 80% HP the capped floor still holds him (t=2185: hp=1730 into two).
+	ok, why, floor = at2374(3, 1730)
+	T.eq(ok, false, "62% HP: under the capped floor")
+	T.near(floor, 1383.84, 1e-9, "floor")
+	-- A tower on the target: no cap.
+	ok, why, floor = at2374(3, 2332, { towerDps = 74 })
+	T.eq(ok, false, "a tower covers the target")
+	T.near(floor, 1.5 * 2.5 * (1098 - 142), 1e-9, "the full floor with the tower")
+	-- Three against him alone is still no jump, whatever his HP.
+	ok, why = at2374(1, 2790)
+	T.eq(ok, false, "outnumbered")
+	T.eq(why, "outnumbered", "three against him alone")
+end)
+
+T.test("huskar_rules: build 77ed2d5, the commit after a solo Life Break and the measured loss", function()
+	local R = rules()
+	-- t=2659: `fight-read verdict=leave why=no-exit hp=1452 hpr=0.52 floor=3256 runDmg=2171 runSecs=4.0 dps=595
+	-- dpsMeas=100 regen=53 toDie=2.7 toKill=4.9 on=1 enemies=1 ms=100`: one hero, the engine's estimate six times
+	-- his measured loss.
+	local function at2659(extra)
+		local input = {
+			health = 1452,
+			maxHealth = 2790,
+			regen = 52.25,
+			moveSpeed = 100,
+			enemies = { { dps = 595, dist = 300, reach = 600, moveSpeed = 300, onUs = true } },
+			measuredLoss = 100,
+			toKill = 4.9,
+			heroHit = true,
+			nearHeroes = 1,
+			nearDps = 595,
+			targetInRange = true,
+		}
+		return R.FightRead(with(input, extra))
+	end
+	local read = at2659()
+	T.eq(read.verdict, "leave", "t=2659 as the game read it")
+	T.eq(read.why, "no-exit", "why")
+	T.near(read.runDmg, 2171, 1e-9, "the log's runDmg=2171")
+	T.near(read.floor, 3256.5, 1e-9, "the log's floor=3256")
+	T.eq(read.solo, false, "not the solo read")
+	-- The solo read: his measured loss decides. 14.5 s to die against 4.9 s to kill.
+	read = at2659({ solo = true })
+	T.eq(read.verdict, "kill", "t=2659 against one hero: he wins it")
+	T.eq(read.why, "wins", "why")
+	T.eq(read.solo, true, "the solo read")
+	T.near(read.runDmg, 400, 1e-9, "runDmg on the measured loss")
+	T.near(read.floor, 600, 1e-9, "floor on the measured loss")
+	T.near(read.toDieAll, 14.52, 1e-9, "toDieAll on the measured loss")
+	T.near(read.dps, 595, 1e-9, "dps= still shows the estimate")
+	T.eq(at2659({ solo = true, toKill = NONE }).verdict, "trade", "nobody in reach: a trade, not a leave")
+	-- Measured damage can still send him out: 500 a second is 2.9 s to live.
+	read = at2659({ solo = true, measuredLoss = 500 })
+	T.eq(read.verdict, "leave", "a measured 500 a second: he leaves")
+	T.eq(read.why, "no-exit", "why")
+	-- No measurement yet, or a tower shooting him: the estimate as before.
+	T.eq(at2659({ solo = true, measuredLoss = NONE }).verdict, "leave", "solo without a measurement")
+	T.eq(at2659({ solo = true, towerDps = 74, towerSecs = 1 }).verdict, "leave", "solo under a tower")
+	-- The commit: kill on that target whatever the estimate says, and the retreat rules give no retreat.
+	read = at2659({ commit = true })
+	T.eq(read.verdict, "kill", "the commit")
+	T.eq(read.why, "commit", "why")
+	T.eq(R.RetreatDesire(read.verdict, 202, 0.98), 0, "the commit overrules the hard retreat")
+	T.eq(R.RetreatDesire(read.verdict, 533, 0.6), 0, "and the HP formula")
+	T.eq(R.RetreatDesire(read.verdict, 145, 1.25), 1.25, "not the tower escape")
+	T.eq(at2659({ commit = true, enemies = {}, heroHit = false, measuredLoss = NONE }).verdict, "kill", "chasing")
+	T.eq(at2659({ commit = true, broken = true }).verdict, "generic", "Break wins over the commit")
+	-- Inner Fire and the spears inside the commit: the floor (3256 here) does not hold them.
+	local ok, why = R.CostGate({ verdict = "kill", commit = true, health = 1452, cost = 125, floor = 3256.5 })
+	T.eq(ok, true, "Inner Fire in the commit")
+	T.eq(why, "commit", "why")
+	T.eq(R.CostGate({ verdict = "kill", health = 1452, cost = 125, floor = 3256.5 }), false, "not without it")
+	T.eq(R.CostGate({ verdict = "kill", commit = true, health = 120, cost = 125 }), false, "never a lethal cost")
+	-- When the commit ends.
+	local function commit(extra)
+		local input = {
+			now = 2659,
+			start = 2654.2,
+			targetAlive = true,
+			targetDist = 300,
+			others = 0,
+			health = 1452,
+			measured = 100,
+			toKill = 4.9,
+		}
+		return R.CommitEnd(with(input, extra))
+	end
+	T.eq(commit(), nil, "t=2659: it runs (14.5 s to die by the measured loss, 4.9 s to kill)")
+	T.eq(commit({ others = 1 }), "second-hero", "a second enemy hero arrives")
+	T.eq(commit({ measured = 400 }), "dies-first", "measured 400 a second: 3.6 s to die against 4.9 s to kill")
+	T.eq(commit({ measured = NONE }), nil, "no measurement is no reason to end it")
+	T.eq(commit({ measured = 400, toKill = NONE }), nil, "no time to kill either")
+	T.eq(commit({ targetAlive = false }), "target-dead", "the target died")
+	T.eq(commit({ targetDist = NONE }), "out-of-reach", "the target is out of sight")
+	T.eq(commit({ targetDist = 950 }), "out-of-reach", "the target is 950 away")
+	T.eq(commit({ broken = true, others = 1 }), "break", "Break first")
+	T.eq(commit({ now = 2665 }), "timeout", "over 10 s")
+	-- The measured loss: kept 2 s while none can be made, less the Armlet's 45 a second (datafeed item_id=151).
+	local loss, last, lastAt = R.Measured(100, 10, nil, nil, false)
+	T.eq(loss, 100, "a new measurement")
+	T.eq(last, 100, "kept")
+	T.eq(lastAt, 10, "its time")
+	loss, last, lastAt = R.Measured(nil, 11, 100, 10, false)
+	T.eq(loss, 100, "none now: the last one, 1 s old")
+	T.eq(lastAt, 10, "its time stays")
+	loss, last, lastAt = R.Measured(nil, 12.5, 100, 10, false)
+	T.eq(loss, nil, "2.5 s old: none")
+	T.eq(last, nil, "dropped")
+	T.eq(R.Measured(nil, 5, 100, 10, false), nil, "the clock went back")
+	loss, last = R.Measured(100, 10, nil, nil, true)
+	T.eq(loss, 55, "Armlet on: its 45 a second is not enemy damage")
+	T.eq(last, 100, "the raw value is kept")
+	T.eq(R.Measured(30, 10, nil, nil, true), 0, "never negative")
+	T.eq(R.Measured(nil, 11, 100, 10, true), 55, "a kept one too")
+end)
+
+T.test("huskar_fight: a solo Life Break, its commit and its result line (build 77ed2d5 t=2654-2659)", function()
+	local bot = Stub.reset({ hero = "npc_dota_hero_huskar", time = 2654 })
+	local Fight = require(GetScriptDirectory() .. "/lib/systems/huskar_fight")
+	local function printed(text)
+		for _, line in ipairs(Stub.printed) do
+			if string.find(line, text, 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+	bot._maxHp, bot._hp = 2790, 1420
+	bot.GetHealthRegen = function()
+		return 37
+	end
+	-- Death Prophet alone: 657 a second by the engine's estimate, not on him yet. He kills her in 4.9 s.
+	local enemies = Stub.teams[GetOpposingTeam()]
+	local enemy = enemies[1]
+	local far = enemy._loc
+	enemy._loc = bot._loc
+	local estimate = 657 * 3
+	enemy.GetEstimatedDamageToTarget = function()
+		return estimate
+	end
+	bot.GetEstimatedDamageToTarget = function()
+		return 3 * 1000 / 4.9
+	end
+	-- He and one ally (ours=2 on the log line).
+	local allies = Stub.teams[GetTeam()]
+	for slot = 3, 5 do
+		allies[slot]._loc = far
+	end
+	-- Life Break at level 2, ready.
+	local cooldown = 0
+	local lifeBreak = bot:GetAbilityByName("huskar_life_break")
+	lifeBreak.IsTrained = function()
+		return true
+	end
+	lifeBreak.GetLevel = function()
+		return 2
+	end
+	lifeBreak.GetCooldownTimeRemaining = function()
+		return cooldown
+	end
+	T.eq(Fight.LifeBreakGate(bot, enemy, lifeBreak), true, "t=2654: he uses it on a lone hero")
+	T.eq(bot._huskarHookErr, nil, "no hook error")
+	T.eq(bot._huskarReadErr, nil, "no read error")
+	T.ok(printed("huskar life-break cast why=solo target="), "the cast line")
+	T.ok(printed("hp=1420 hpAfter=880 "), "the log's hp and hpAfter")
+	T.ok(printed("verdict=clear ours=2 enemies=1 tower=0 others=0 solo=yes aegis=no"), "its counts")
+	T.eq(bot._huskarBreak, nil, "a yes is not a cast yet")
+	-- The cooldown starts: the cast. The commit runs: verdict kill.
+	Stub.time = 2654.2
+	cooldown = 13
+	T.eq(Fight.Read(bot).verdict, "kill", "the commit")
+	T.eq(Fight.Read(bot).why, "commit", "why")
+	T.eq(bot._huskarBreak.why, "solo", "the open cast")
+	-- She turns on him: 595 a second by the estimate, 100 a second measured (1552, 1502, 1452 HP), slowed to 100.
+	enemy.GetAttackTarget = function()
+		return bot
+	end
+	bot.WasRecentlyDamagedByAnyHero = function()
+		return true
+	end
+	bot.WasRecentlyDamagedByHero = function()
+		return true
+	end
+	bot.GetCurrentMovementSpeed = function()
+		return 100
+	end
+	estimate = 595 * 3
+	for _, step in ipairs({ { 2658, 1552 }, { 2658.5, 1502 }, { 2659, 1452 } }) do
+		Stub.time, bot._hp = step[1], step[2]
+		T.eq(Fight.Read(bot).verdict, "kill", "the commit at t=" .. step[1])
+	end
+	local read = Fight.Read(bot)
+	T.eq(read.why, "commit", "t=2659: still the commit")
+	T.near(read.dps, 595, 1e-6, "the estimate that read as leave why=no-exit in the game")
+	T.near(read.measured, 100, 1e-6, "his measured loss")
+	local inner, tag = 0.98, 202
+	local wrapped = Fight.WrapRetreat(function()
+		bot._retreatLineNow = tag
+		return inner
+	end)
+	T.eq(wrapped(), 0, "the commit overrules the hard retreat")
+	T.eq(Fight.InnerFireGate(bot, 125, 500), true, "Inner Fire is paid in the commit")
+	-- A second enemy hero arrives: the commit is over, and the read decides again.
+	Stub.time, bot._hp = 2660, 1352
+	enemies[2]._loc = bot._loc
+	read = Fight.Read(bot)
+	T.ok(printed("huskar commit-end why=second-hero target="), "the commit-end line")
+	T.eq(read.verdict, "leave", "two heroes: the read leaves")
+	T.eq(wrapped(), 0.98, "and the retreat runs")
+	-- She dies: the result line.
+	Stub.time = 2662
+	enemy._alive = false
+	Fight.Read(bot)
+	T.ok(printed("huskar life-break-result why=solo target="), "the result line")
+	T.ok(printed("killed=yes died=no secs=7.8 aegis=no armlet=none commit=second-hero"), "its fields")
+	T.eq(bot._huskarBreak, nil, "the cast is closed")
+	T.eq(bot._huskarBreakErr, nil, "no tracker error")
+	T.eq(bot._huskarReadErr, nil, "no read error at the end")
+end)
+
 T.test("math_helper: a hero without a mana pool never lacks mana (#410)", function()
 	Stub.reset({ hero = "npc_dota_hero_huskar" })
 	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
@@ -1030,17 +1378,45 @@ T.test("huskar_fight: the Life Break gate counts every hero at the target (game 
 	T.eq(bot._huskarReadErr, nil, "no read error")
 	T.ok(printed("huskar life-break skip why=outnumbered"), "the skip line")
 	T.ok(printed("verdict=clear ours=3 enemies=5 tower=0"), "its counts: nobody was on him yet")
-	-- Three against three, each enemy hero worth 100 a second: 300 in full is a floor of 1125, and 680 HP after
-	-- the cost is under it (shared by three as before, the floor was 375 and he jumped).
+	-- Three against two, each enemy hero worth 100 a second: 300 in full is a floor of 1125, and 680 HP after the
+	-- cost is under it (shared by three as before game 128, the floor was 375 and he jumped).
 	Stub.time = 2802
 	enemies[4]._loc = far
 	enemies[5]._loc = far
+	allies[3]._loc = far
 	estimate = 300
-	T.eq(Fight.LifeBreakGate(bot, enemies[1], lifeBreak), false, "three heroes' damage in full")
+	T.eq(Fight.LifeBreakGate(bot, enemies[1], lifeBreak), false, "three heroes' damage in full, one hero short")
 	T.ok(printed("huskar life-break skip why=floor"), "the skip line")
 	T.ok(printed("hpAfter=680 floor=1125 entryDps=300"), "the full entry damage")
-	-- Nothing to fear from them: the jump goes.
+	T.ok(printed("ours=2 enemies=3 tower=0 others=0 solo=enemies aegis=no"), "its counts")
+	-- Three against three from full HP (build 77ed2d5): the floor is capped at 0.8 of what a full-HP jump leaves
+	-- (0.8 x 1000 x 0.68), so an even fight is a jump.
 	Stub.time = 2806
+	allies[3]._loc = allies[2]._loc
+	T.eq(Fight.LifeBreakGate(bot, enemies[1], lifeBreak), true, "an even fight from full HP")
+	T.ok(printed("huskar life-break cast why=above-floor"), "the cast line")
+	T.ok(
+		printed("hpAfter=680 floor=544 entryDps=300") or printed("hpAfter=680 floor=543 entryDps=300"),
+		"the capped floor (544, less a rounding)"
+	)
+	-- One of the three is hitting a creep: it counts with its plain attacks (none in the stub), not its estimate.
+	-- Three against two at 80 a second each: 240 is a floor of 900 (no jump), 160 is one of 600 (a jump).
+	Stub.time = 2808
+	allies[3]._loc = far
+	estimate = 240
+	local creep = Stub.newUnit({ name = "npc_dota_creep_lane", team = GetTeam(), loc = bot._loc, maxHp = 550 })
+	creep.IsCreep = function()
+		return true
+	end
+	enemies[3].GetAttackTarget = function()
+		return creep
+	end
+	T.eq(Fight.LifeBreakGate(bot, enemies[1], lifeBreak), true, "the hero at the creep is not in the estimate")
+	T.ok(printed("hpAfter=680 floor=600 entryDps=160"), "two heroes' 160 a second")
+	enemies[3].GetAttackTarget = nil
+	allies[3]._loc = allies[2]._loc
+	-- Nothing to fear from them: the jump goes.
+	Stub.time = 2810
 	estimate = 0
 	T.eq(Fight.LifeBreakGate(bot, enemies[1], lifeBreak), true, "three against three with no damage waiting")
 	T.ok(printed("huskar life-break cast why=above-floor"), "the cast line")
