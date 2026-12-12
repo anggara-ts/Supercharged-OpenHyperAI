@@ -857,19 +857,32 @@ end
 -- change, per bot: [SHy-PUSH] advantage-push-skip why=base-assigned rim= wave= floor= dead=.
 function basePushWindow.Floor(bot, rimLane, rim, floor)
 	local window = basePushWindow.Read()
-	local raised, up = DefendLaneRules.WindowBaseFloor(floor, window.open)
+	if not window.open then
+		bot._basePushFloor = nil
+		return floor
+	end
+	local tp = Fu.Utils.GetItemFromFullInventory(bot, "item_tpscroll")
+	local eta = DefendLaneRules.DefenderEta(
+		GetUnitToLocationDistance(bot, rim.loc),
+		bot:GetCurrentMovementSpeed(),
+		Fu.CanCastAbility(tp),
+		rim.tpWalk
+	)
+	local threat = rim.why == "early" and (rim.waveEta or 0) or 0
+	local raised, up = DefendLaneRules.WindowBaseFloor(floor, true, eta, threat)
 	local key = up and tostring(rimLane) or nil
 	if key ~= nil and key ~= bot._basePushFloor then
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s advantage-push-skip why=base-assigned rim=%s wave=%d floor=%.2f was=%.2f dead=%d",
+				"[SHy-PUSH] t=%.0f %s advantage-push-skip why=base-assigned rim=%s wave=%d floor=%.2f was=%.2f eta=%.0f dead=%d",
 				DotaTime(),
 				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 				tostring(laneNames[rimLane] or rimLane),
 				rim.enemyNear or 0,
 				raised,
 				floor,
+				eta,
 				window.dead
 			)
 		)

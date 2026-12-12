@@ -410,12 +410,19 @@ T.test("kill window (#400, 7132d75 t=2788): Dazzle defends the top rim, far push
 	T.eq(assign.dazzle, "top")
 	T.eq(assign.templar_assassin, nil, "TA is not kept on mid")
 	-- His rim floor: 0.85 for 13 creeps, raised over the window's 0.90 push while the window is open.
-	local floor, raised = R.WindowBaseFloor(0.85, true)
+	-- He walks the 1,376 in ~4.4s; the wave is at the rim (threat 0).
+	local floor, raised = R.WindowBaseFloor(0.85, true, 1376 / 310, 0)
 	T.eq(floor, 0.92)
 	T.eq(raised, true)
 	T.ok(floor > 0.9, "beats the advantage push")
-	T.eq((R.WindowBaseFloor(0.85, false)), 0.85, "no window: unchanged")
-	T.eq((R.WindowBaseFloor(0.95, true)), 0.95, "never lowered")
+	T.eq((R.WindowBaseFloor(0.85, false, 4, 0)), 0.85, "no window: unchanged")
+	T.eq((R.WindowBaseFloor(0.95, true, 4, 0)), 0.95, "never lowered")
+	-- A far bot assigned while it was not in a push mode (e.g. attack right after the kills, 36s walking, no TP):
+	-- its floor stays 0.85, so it stays with the push instead of walking home.
+	T.eq((R.WindowBaseFloor(0.85, true, 11900 / 330, 0)), 0.85, "far bot: unchanged")
+	-- The same bot with a ready TP (4s, as bex / huskar read `rim-early ... myEta=4 via=tp`): raised.
+	T.eq((R.WindowBaseFloor(0.85, true, 4, 0)), 0.92, "TP in time")
+	T.eq((R.WindowBaseFloor(0.85, true, nil, 0)), 0.85, "no ETA: unchanged")
 end)
 
 T.test("lane hero (#400): a hero on the lane, at its front or by the wave keeps the defender back", function()

@@ -397,10 +397,13 @@ function DefendLaneRules.PushWindowSkip(s)
 	end
 	return bestLane ~= nil, bestLane, bestEta
 end
--- The rim floor of an assigned bot (0.85 or 0.7) in a kill window: WINDOW_BASE_FLOOR. Returns the floor and whether
--- it was raised.
-function DefendLaneRules.WindowBaseFloor(floor, window)
-	if window and floor < DefendLaneRules.WINDOW_BASE_FLOOR then
+-- The rim floor of an assigned bot (0.85 or 0.7) in a kill window: WINDOW_BASE_FLOOR, when the bot reaches the rim in
+-- time: eta (DefenderEta: walk, or a ready TP) at most threat (the wave's ETA for an "early" rim, else 0) plus
+-- FAR_PUSH_GRACE. A far bot that was not in a push mode at the assignment (attack, roam, farm right after the kills)
+-- keeps the old floor and so stays with the push. Returns the floor and whether it was raised.
+function DefendLaneRules.WindowBaseFloor(floor, window, eta, threat)
+	local inTime = (eta or math.huge) <= (threat or 0) + DefendLaneRules.FAR_PUSH_GRACE
+	if window and inTime and floor < DefendLaneRules.WINDOW_BASE_FLOOR then
 		return DefendLaneRules.WINDOW_BASE_FLOOR, true
 	end
 	return floor, false
