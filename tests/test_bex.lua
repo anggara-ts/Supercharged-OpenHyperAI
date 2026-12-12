@@ -203,6 +203,10 @@ T.test("bex rules: The Howling Mass from outside the fight, rolled at the cores 
 	T.eq(heroes, 2, "two heroes")
 	T.eq(cores, 1, "one core")
 	T.eq(R.MassSteer({ hp = 0.2, hurt = true, hasSpot = true }), "fountain", "low and hit: home")
+	T.eq(R.MassSteer({ hp = 0.45, hurt = true, hasSpot = true }), "fountain", "under half and hit: home (game 129)")
+	T.eq(R.MassSteer({ hp = 0.25, hasSpot = true }), "fountain", "under 0.3 even unhit (game 129: 0.15)")
+	T.eq(R.MassSteer({ hp = 0.9, hasSpot = true, gate = "alone" }), "fountain", "the group has more than our side")
+	T.eq(R.MassSteer({ hp = 0.9, hasSpot = true, gate = "healthy" }), "cluster", "healthy but our side is there")
 	T.eq(R.MassSteer({ hp = 0.6, hurt = true, hasSpot = true }), "cluster", "at the group")
 	T.eq(R.MassSteer({ hp = 0.6, hasSpot = false }), nil, "nothing to steer at")
 end)
@@ -1054,6 +1058,8 @@ T.test("bex: a healthy enemy group out of a fight gets a root and a skip line, n
 			ally._loc = bot._loc + Vector(-6000, 0, 0)
 		end
 	end
+	-- One ally behind her (game 129: no poke with nobody of ours near), out of the group's 1200.
+	Stub.teams[GetTeam()][1]._loc = bot._loc + Vector(-500, 0, 0)
 	local enemies = Stub.teams[GetOpposingTeam()]
 	enemies[1]._loc = bot._loc + Vector(800, 0, 0)
 	enemies[2]._loc = bot._loc + Vector(850, 100, 0)
@@ -1074,6 +1080,8 @@ T.test("bex: the Shriek chips the group only from outside their attack range", f
 			ally._loc = bot._loc + Vector(-6000, 0, 0)
 		end
 	end
+	-- One ally behind her (game 129: no poke with nobody of ours near), out of the group's 1200.
+	Stub.teams[GetTeam()][1]._loc = bot._loc + Vector(-500, 0, 0)
 	local enemies = Stub.teams[GetOpposingTeam()]
 	enemies[1]._loc = bot._loc + Vector(850, 0, 0)
 	enemies[2]._loc = bot._loc + Vector(900, 60, 0)
@@ -1093,6 +1101,8 @@ T.test("bex: the Shriek chips the group only from outside their attack range", f
 			ally._loc = bot2._loc + Vector(-6000, 0, 0)
 		end
 	end
+	-- One ally behind her (game 129: no poke with nobody of ours near), out of the group's 1200.
+	Stub.teams[GetTeam()][1]._loc = bot2._loc + Vector(-500, 0, 0)
 	local enemies2 = Stub.teams[GetOpposingTeam()]
 	enemies2[1]._loc = bot2._loc + Vector(850, 0, 0)
 	enemies2[2]._loc = bot2._loc + Vector(900, 60, 0)
@@ -1337,4 +1347,146 @@ T.test("bex: a Grasp self probe read more than 3s late is dropped (game 128: aft
 	X.CheckGraspSelfProbe()
 	T.eq(bot._bexGraspSelfRefused, nil, "no refusal recorded")
 	T.ok(printed("grasp%-self%-dropped late=30%.0"), "the dropped line")
+end)
+
+-- 13. Game 129 (Bex 4/15) -------------------------------------------------------------------------------------------
+
+T.test(
+	"bex rules: game 129 - the save needs time to finish its cast, no cast in a hard retreat, gates everywhere",
+	function()
+		local R = rules()
+		T.eq(
+			R.HowlingMass({ heroesNear = 1, hp = 0.29, hurtByHero = true, alliesNear = 1, ttd = 1.22 }),
+			false,
+			"1.22s to die"
+		)
+		T.eq(
+			select(2, R.HowlingMass({ heroesNear = 1, hp = 0.3, hurtByHero = true, alliesNear = 1, ttd = 3 })),
+			"save",
+			"3s"
+		)
+		T.eq(
+			select(2, R.HowlingMass({ heroesNear = 2, hp = 0.5, hurtByHero = true, alliesNear = 1, ttd = 4 })),
+			"save",
+			"earlier, at half HP with two heroes on her"
+		)
+		T.eq(
+			R.HowlingMass({ heroesNear = 2, hp = 0.8, teamFight = true, alliesNear = 2, hardRetreat = true }),
+			false,
+			"retreat"
+		)
+		T.eq(
+			R.HowlingMass({ heroesNear = 2, hp = 0.8, teamFight = true, alliesNear = 2, hereGate = "alone" }),
+			false,
+			"alone"
+		)
+		local engage = { heroesNear = 1, hp = 0.9, engaging = true, targetNear = true, alliesNear = 1 }
+		T.eq(select(2, R.HowlingMass(engage)), "engage", "engage, gate open")
+		engage.hereGate = "alone"
+		T.eq(R.HowlingMass(engage), false, "engage into 5 with one ally (1779)")
+		engage.hereGate, engage.hardRetreat = nil, true
+		T.eq(R.HowlingMass(engage), false, "engage in a hard retreat (2755)")
+		local _, _, skip = R.HowlingMass({
+			heroesNear = 0,
+			hp = 0.92,
+			clusterHeroes = 2,
+			clusterDist = 1000,
+			groupAround = 5,
+			alliesAtGroup = 2,
+			groupHp = 0.4,
+		})
+		T.eq(skip, "alone", "2 in the spot, 5 around, 2 allies: no roll (2838)")
+	end
+)
+
+T.test("bex: a refused Horrors in the Mass is tried once more after 1s", function()
+	local X = loadBex()
+	local bot, orders = massBex({ "bex_cosmic_horrors" })
+	bot.Action_MoveToLocation = function() end
+	Stub.teams[GetOpposingTeam()][1]._loc = bot._loc + Vector(600, 0, 0)
+	Stub.teams[GetTeam()][1]._loc = bot._loc + Vector(600, 200, 0)
+	Stub.time = 10
+	X.SkillsComplement()
+	Stub.time = 11.4
+	X.SkillsComplement()
+	T.eq(#orders, 1, "refused at 11.4, not at once again")
+	Stub.time = 12.5
+	X.SkillsComplement()
+	T.eq(#orders, 2, "the retry 1s later")
+	Stub.time = 13.9
+	X.SkillsComplement()
+	Stub.time = 15
+	X.SkillsComplement()
+	T.eq(#orders, 2, "two refusals: no third try in this Mass")
+end)
+
+T.test("bex: a refused unit Grasp in the Mass falls back to herself", function()
+	local X = loadBex()
+	local bot = massBex({ "bex_eldritch_grasp" })
+	local targets = {}
+	bot.Action_UseAbilityOnEntity = function(_, _, unit)
+		targets[#targets + 1] = unit
+	end
+	bot.Action_MoveToLocation = function() end
+	Stub.teams[GetTeam()][1]._loc = bot._loc + Vector(500, 0, 0)
+	Stub.teams[GetOpposingTeam()][1]._loc = bot._loc + Vector(300, 0, 0)
+	Stub.time = 10
+	X.SkillsComplement()
+	T.ok(targets[1] ~= nil and targets[1] ~= bot, "first on the ally")
+	Stub.time = 11.1
+	X.SkillsComplement()
+	Stub.time = 12.2
+	X.SkillsComplement()
+	-- Refused at 12.2 (castPoint 0.3 + 1.0 with no cooldown); the retry 1s later goes on herself.
+	Stub.time = 13.3
+	X.SkillsComplement()
+	T.eq(targets[2], bot, "then on herself")
+	T.ok(printed("mass%-cast%-refused spell=grasp secs=%S+ n=1 kind=unit"), "the refusal names the unit anchor")
+end)
+
+T.test("bex: Horrors in the Mass is aimed inside its cast range", function()
+	local X = loadBex()
+	local bot = massBex({ "bex_cosmic_horrors" })
+	local spots = {}
+	bot.Action_UseAbilityOnLocation = function(_, _, loc)
+		spots[#spots + 1] = loc
+	end
+	local enemy = Stub.teams[GetOpposingTeam()][1]
+	enemy._loc = bot._loc + Vector(800, 0, 0)
+	enemy.GetExtrapolatedLocation = function()
+		return bot._loc + Vector(1100, 0, 0)
+	end
+	enemy.GetMovementDirectionStability = function()
+		return 1
+	end
+	X.SkillsComplement()
+	local dx, dy = spots[1] and spots[1].x - bot._loc.x or 9999, spots[1] and spots[1].y - bot._loc.y or 0
+	T.ok(math.sqrt(dx * dx + dy * dy) <= 900, "clamped to 900")
+end)
+
+T.test("bex: no Engorge while a spell order in the Mass waits for its cooldown", function()
+	local X = loadBex()
+	local bot, orders = massBex({ "bex_cosmic_horrors", "bex_engorge" })
+	Stub.teams[GetOpposingTeam()][1]._loc = bot._loc + Vector(200, 0, 0)
+	Stub.teams[GetOpposingTeam()][1]._hp = 50
+	Stub.teams[GetOpposingTeam()][1].GetActualIncomingDamage = function(_, d)
+		return d
+	end
+	-- A Horrors order out and waiting.
+	X.MassCastState().sent.horrors = { at = 0, ability = bot:GetAbilityByName("bex_cosmic_horrors") }
+	Stub.time = 0.5
+	X.SkillsComplement()
+	for _, name in ipairs(orders) do
+		T.ok(name ~= "bex_engorge", "no Engorge on top of the waiting order")
+	end
+end)
+
+T.test("bex: the blink-initiate waits for the Mass and the gate", function()
+	local X = loadBex()
+	local bot = ready({})
+	local target = Stub.teams[GetOpposingTeam()][1]
+	target._loc = bot._loc + Vector(900, 0, 0)
+	T.eq(bot._blinkInitiateGate, X.BlinkInitiateGate, "the hook is set")
+	T.eq(X.BlinkInitiateGate(target), false, "no Mass ready")
+	T.ok(printed("blink%-gate skip why=no%-mass"), "the skip line")
 end)

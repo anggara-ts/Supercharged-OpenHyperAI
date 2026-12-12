@@ -286,18 +286,46 @@ end
 
 -- The save and team-fight casts need our heroes near too (game 128: 5 of 5 cast at HP 0.27-0.61 ended in her death):
 -- a save with an ally of ours within 1200, a team fight at HP 50%+ with at least the enemy heroes near minus one.
+-- Game 129 (Bex 4/15):
+--   the save died in its 1.0s cast point 3 of 3 (2168 at 0.29 HP, 3091 at 0.03): it needs o.ttd (seconds to die at
+--   the current loss) of SAVE_TTD or more, and may go earlier, under SAVE_EARLY_HP with two heroes on her;
+--   no team-fight, engage or roll cast in a hard retreat (o.hardRetreat; 2755: cast in the second the retreat fired);
+--   the engage cast takes the full gate around her (o.hereGate, BexRules.RollGate; 1779: after a blink, 5 enemies
+--   near, one ally, dead 7s later), and the team fight its "alone" answer;
+--   the roll gate counts every enemy hero around the spot (o.groupAround), not only the ones inside it (2838: rolled
+--   while the retreat read 5 enemies within 1200 to 2 allies).
+BexRules.SAVE_TTD = 1.3
+BexRules.SAVE_EARLY_HP = 0.55
 function BexRules.HowlingMass(o)
 	local allies = o.alliesNear or 0
+	local ttdOk = (o.ttd or math.huge) >= BexRules.SAVE_TTD
 	if (o.heroesNear or 0) >= 1 then
-		if o.hp < 0.4 and o.hurtByHero and allies >= 1 then
+		if
+			o.hurtByHero
+			and allies >= 1
+			and ttdOk
+			and (o.hp < 0.4 or o.hp < BexRules.SAVE_EARLY_HP and o.heroesNear >= 2)
+		then
 			return true, "save"
 		end
-		if o.teamFight and o.heroesNear >= 2 and o.hp >= 0.5 and allies >= o.heroesNear - 1 then
+		if o.hardRetreat then
+			return false, nil
+		end
+		if
+			o.teamFight
+			and o.heroesNear >= 2
+			and o.hp >= 0.5
+			and allies >= o.heroesNear - 1
+			and o.hereGate ~= "alone"
+		then
 			return true, "teamfight"
 		end
-		if o.engaging and o.targetNear and (o.alliesNear or 0) >= 1 and o.hp >= 0.5 then
+		if o.engaging and o.targetNear and allies >= 1 and o.hp >= 0.5 and o.hereGate == nil then
 			return true, "engage"
 		end
+	end
+	if o.hardRetreat then
+		return false, nil
 	end
 	local heroes, cores = o.clusterHeroes or 0, o.clusterCores or 0
 	if
@@ -308,7 +336,7 @@ function BexRules.HowlingMass(o)
 	then
 		-- The third return: why the roll was skipped (BexRules.RollGate), for the poke and its log.
 		local gate = BexRules.RollGate({
-			heroes = heroes,
+			heroes = math.max(heroes, o.groupAround or 0),
 			alliesAtGroup = o.alliesAtGroup,
 			groupHp = o.groupHp,
 			coreLow = o.coreLow,
@@ -350,8 +378,11 @@ end
 
 -- Where the rolling Mass goes, each think. o: hp (0..1), hurt (a hero hit her lately), hasSpot (an enemy group to roll
 -- at). Returns "fountain" (under 30% and hit: the barrier is gone, roll home), "cluster", or nil (nothing to steer at).
+-- Game 129: she steered into the group at 0.62, 0.32 and 0.63 HP while hit, and at 0.15 not hit, and died each time.
+-- Home under STEER_HOME_HP when hit, under 0.3 always, or when the gate at the steer spot says "alone" (o.gate).
+BexRules.STEER_HOME_HP = 0.5
 function BexRules.MassSteer(o)
-	if o.hp < 0.3 and o.hurt then
+	if o.hp < 0.3 or o.hp < BexRules.STEER_HOME_HP and o.hurt or o.gate == "alone" then
 		return "fountain"
 	end
 	if o.hasSpot then

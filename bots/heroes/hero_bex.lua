@@ -341,7 +341,7 @@ function X.ConsiderCosmicHorrors()
 	end
 	-- Poke instead of a roll (BexRules.RollGate said no): root the hero with the most heroes around him, from as far
 	-- as the cast range lets her, so the Shriek can follow from outside their reach.
-	if X.Poking() then
+	if X.Poking() and X.OutsideReach() then
 		local best = X.BestRootTarget(castRange - 50, radius)
 		if best ~= nil then
 			return BOT_ACTION_DESIRE_HIGH, Fu.GetCorrectLoc(best, delay), "chip"
@@ -650,10 +650,48 @@ end
 -- more), its distance, our heroes within 1200 of it, the summed HP fraction of the heroes there, whether a core there is
 -- under BexRules.ROLL_CORE_HP, and the roll gate's answer (nil, "alone", "healthy").
 local GROUP_AROUND = 1200
+
+-- The gate at a spot: every enemy hero within GROUP_AROUND of it counts for "alone", the group HP and a low core (game
+-- 128, 3104: enemies=2 inside the spot where the retreat saw 5); our heroes within 1200 of it, Bex not counted.
+-- spotHeroes: heroes the caller counted at the spot (the larger count wins). Returns { around, allies, hp, coreLow,
+-- gate }.
+function X.GateAt(spot, spotHeroes)
+	local info = { around = 0, allies = 0, hp = 1, coreLow = false }
+	local health, maxHealth = 0, 0
+	for _, enemy in pairs(Fu.GetEnemiesNearLoc(spot, GROUP_AROUND) or {}) do
+		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+			info.around = info.around + 1
+			health = health + enemy:GetHealth()
+			maxHealth = maxHealth + enemy:GetMaxHealth()
+			local okCore, core = pcall(Fu.IsCore, enemy)
+			if okCore and core == true and Fu.GetHP(enemy) < BexRules.ROLL_CORE_HP then
+				info.coreLow = true
+			end
+		end
+	end
+	if maxHealth > 0 then
+		info.hp = health / maxHealth
+	end
+	for _, ally in pairs(Fu.GetAlliesNearLoc(spot, 1200) or {}) do
+		if ally ~= bot and Fu.IsValidHero(ally) and not ally:IsIllusion() then
+			info.allies = info.allies + 1
+		end
+	end
+	if info.around > 0 or (spotHeroes or 0) > 0 then
+		info.gate = BexRules.RollGate({
+			heroes = math.max(spotHeroes or 0, info.around),
+			alliesAtGroup = info.allies,
+			groupHp = info.hp,
+			coreLow = info.coreLow,
+		})
+	end
+	return info
+end
+
 function X.UpdateGroup()
 	local points = X.EnemyPoints(BexRules.MASS_REACH + 300)
 	local x, y, _, heroes, cores = BexRules.WeightedSpot(points, 300)
-	local group = { heroes = 0, cores = 0, dist = math.huge, allies = 0, hp = 1, coreLow = false }
+	local group = { heroes = 0, cores = 0, dist = math.huge, allies = 0, hp = 1, coreLow = false, around = 0 }
 	bot._bexGroup = group
 	if x == nil then
 		return group
@@ -661,36 +699,47 @@ function X.UpdateGroup()
 	local spot = Vector(x, y, bot:GetLocation().z)
 	group.x, group.y, group.heroes, group.cores = x, y, heroes, cores
 	group.dist = GetUnitToLocationDistance(bot, spot)
-	-- Every enemy hero within GROUP_AROUND of the spot counts for "alone" and the group HP, not only the ones inside the
-	-- 300 spot (game 128, 3104: the gate saw enemies=2 where the retreat saw 5; three skip-then-roll casts, all died).
-	local health, maxHealth = 0, 0
-	group.around = 0
-	for _, enemy in pairs(Fu.GetEnemiesNearLoc(spot, GROUP_AROUND) or {}) do
-		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
-			group.around = group.around + 1
-			health = health + enemy:GetHealth()
-			maxHealth = maxHealth + enemy:GetMaxHealth()
-			local okCore, core = pcall(Fu.IsCore, enemy)
-			if okCore and core == true and Fu.GetHP(enemy) < BexRules.ROLL_CORE_HP then
-				group.coreLow = true
-			end
-		end
-	end
-	if maxHealth > 0 then
-		group.hp = health / maxHealth
-	end
-	for _, ally in pairs(Fu.GetAlliesNearLoc(spot, 1200) or {}) do
-		if ally ~= bot and Fu.IsValidHero(ally) and not ally:IsIllusion() then
-			group.allies = group.allies + 1
-		end
-	end
-	group.gate = BexRules.RollGate({
-		heroes = math.max(heroes, group.around),
-		alliesAtGroup = group.allies,
-		groupHp = group.hp,
-		coreLow = group.coreLow,
-	})
+	local info = X.GateAt(spot, heroes)
+	group.around, group.allies, group.hp, group.coreLow, group.gate =
+		info.around, info.allies, info.hp, info.coreLow, info.gate
 	return group
+end
+
+-- Our heroes within range of Bex (not counting her).
+function X.AlliesNear(range)
+	local count = 0
+	for _, ally in pairs(nearbyAllies or {}) do
+		if ally ~= bot and Fu.IsValidHero(ally) and not ally:IsIllusion() and Fu.IsInRange(bot, ally, range) then
+			count = count + 1
+		end
+	end
+	return count
+end
+
+-- Seconds to die at her HP loss over the last 1-2s (math.huge when she is not losing HP). Sampled every 0.25s.
+function X.SecondsToDie()
+	local now = DotaTime()
+	local samples = bot._bexHpSamples
+	if samples == nil then
+		samples = {}
+		bot._bexHpSamples = samples
+	end
+	local last = samples[#samples]
+	if last == nil or now - last.at >= 0.25 then
+		samples[#samples + 1] = { at = now, hp = bot:GetHealth() }
+		while #samples > 1 and now - samples[1].at > 2.0 do
+			table.remove(samples, 1)
+		end
+	end
+	local first = samples[1]
+	if first == nil or now - first.at < 0.5 then
+		return math.huge
+	end
+	local rate = (first.hp - bot:GetHealth()) / (now - first.at)
+	if rate <= 0 then
+		return math.huge
+	end
+	return bot:GetHealth() / rate
 end
 
 -- Poke instead of rolling: an enemy group (two heroes or more) within reach that the roll gate turns down, and she
@@ -700,6 +749,7 @@ function X.Poking()
 	return group ~= nil
 		and group.heroes >= 2
 		and group.gate ~= nil
+		and X.AlliesNear(1200) >= 1
 		and group.dist <= BexRules.MASS_REACH + 300
 		and not context.isRetreating
 		and hpRatio >= 0.4
@@ -898,15 +948,21 @@ end
 
 function X.FireMass(pending, held, waited)
 	local now = DotaTime()
+	local ctx = bot._bexMassCtx or {}
+	bot._bexMassCtx = nil
 	X.Log(
 		"mass",
 		1,
-		"howling-mass why=%s heroes=%d hp=%.2f held=%s waited=%.2f",
+		"howling-mass why=%s heroes=%d hp=%.2f held=%s waited=%.2f allies=%d around=%d gate=%s ttd=%.1f",
 		pending.why,
 		#HittableHeroesNear(bot:GetLocation(), 600),
 		Fu.GetHP(bot),
 		tostring(held),
-		waited
+		waited,
+		ctx.allies or -1,
+		ctx.around or -1,
+		tostring(ctx.gate or "-"),
+		math.min(ctx.ttd or 99, 99)
 	)
 	local okDeaths, deaths = pcall(GetHeroDeaths, bot:GetPlayerID())
 	bot._bexMass = {
@@ -1205,7 +1261,14 @@ function X.ConsiderHowlingMass()
 	end
 	-- The best group to roll at within reach (cores weigh more), for the cast from outside the fight (X.UpdateGroup).
 	local group = bot._bexGroup or X.UpdateGroup()
+	local here = X.GateAt(bot:GetLocation(), heroesNear)
+	local ttd = X.SecondsToDie()
+	local hardRetreat = DotaTime() < (bot._hardRetreatUntil or -1)
 	local cast, why, skip = BexRules.HowlingMass({
+		ttd = ttd,
+		hardRetreat = hardRetreat,
+		hereGate = here.gate,
+		groupAround = group.around,
 		heroesNear = heroesNear,
 		alliesNear = alliesNear,
 		hp = hpRatio,
@@ -1222,6 +1285,13 @@ function X.ConsiderHowlingMass()
 		coreLow = group.coreLow,
 	})
 	if cast then
+		local roll = why == "roll"
+		bot._bexMassCtx = {
+			allies = roll and group.allies or here.allies,
+			around = roll and math.max(group.heroes, group.around) or here.around,
+			gate = (roll and group.gate or here.gate) or "ok",
+			ttd = ttd,
+		}
 		return BOT_ACTION_DESIRE_HIGH, why
 	end
 	if skip ~= nil then
@@ -1271,6 +1341,7 @@ function X.MassTick()
 		return
 	end
 	X.TrackEngorge()
+	local casts = X.MassRefusals()
 	if X.OrderLocked() then
 		return
 	end
@@ -1297,7 +1368,8 @@ function X.MassTick()
 			return
 		end
 	end
-	if not swallowing then
+	-- No Engorge while a spell order waits for its cooldown (game 129, 1292-1293: Grasp, then Engorge a second later).
+	if not swallowing and next(casts.sent) == nil then
 		local engorge, engorgeWhyNow, engorgeGoal, engorgeDir, engorgeHeroes = X.ConsiderEngorge()
 		if engorge > 0 then
 			X.Log(
@@ -1326,11 +1398,20 @@ function X.MassTick()
 			return
 		end
 	end
-	local x, y, _, heroes, cores = BexRules.WeightedSpot(X.EnemyPoints(2500), 300)
+	-- The steer looks at the same reach as the cast (game 129, 1916: cast, then steered at 3 heroes 2066 away), and
+	-- re-runs the gate at its spot every think (allies within 1200 of it against the enemy heroes around it).
+	local points = X.EnemyPoints(BexRules.MASS_REACH + 300)
+	local x, y, _, heroes, cores = BexRules.WeightedSpot(points, 300)
+	-- Not while she has heroes swallowed: they are inside her (and invisible to the API, game 128).
+	local steerGate = nil
+	if x ~= nil and not swallowing then
+		steerGate = X.GateAt(Vector(x, y, bot:GetLocation().z), heroes).gate
+	end
 	local goal = BexRules.MassSteer({
 		hp = Fu.GetHP(bot),
 		hurt = bot:WasRecentlyDamagedByAnyHero(1.5),
 		hasSpot = x ~= nil or (swallowing and bot._bexEngorge.goal ~= nil),
+		gate = steerGate,
 	})
 	if goal == nil then
 		return
@@ -1354,7 +1435,7 @@ function X.MassTick()
 		name = "engorge-" .. bot._bexEngorge.dir
 	elseif goal == "cluster" then
 		local nearest, nearestDist = nil, math.huge
-		for _, point in ipairs(X.EnemyPoints(2500)) do
+		for _, point in ipairs(points) do
 			local dx, dy = point.x - x, point.y - y
 			if dx * dx + dy * dy < nearestDist then
 				nearest, nearestDist = point.unit, dx * dx + dy * dy
@@ -1365,12 +1446,13 @@ function X.MassTick()
 	X.Log(
 		"mass-steer",
 		2,
-		"howling-mass-steer target=%s cores=%d heroes=%d dist=%.0f hp=%.2f",
+		"howling-mass-steer target=%s cores=%d heroes=%d dist=%.0f hp=%.2f gate=%s",
 		name,
 		goal == "cluster" and cores or 0,
 		goal == "cluster" and heroes or 0,
 		GetUnitToLocationDistance(bot, target),
-		Fu.GetHP(bot)
+		Fu.GetHP(bot),
+		tostring(steerGate or "ok")
 	)
 end
 
@@ -1382,28 +1464,60 @@ end
 -- goes on when the lock ends. Whether the game takes a spell order during the Mass is unverified: no cooldown
 -- castPoint + 0.5s after the order logs mass-cast-refused spell= once, and that spell is not tried again in this Mass.
 -- Returns true when an order went out.
-function X.MassCasts()
-	local now = DotaTime()
+-- The spell orders of this Mass: sent (waiting for the cooldown), refused ({at, n}), list (taken).
+function X.MassCastState()
 	local casts = bot._bexMassCasts
 	if casts == nil then
 		casts = { refused = {}, sent = {}, list = {} }
 		bot._bexMassCasts = casts
 	end
+	return casts
+end
+
+-- Every think of the Mass (MassTick, before the lock): an order with no cooldown castPoint + MASS_LOCK after it was
+-- refused (game 129: read 3.3s late when MassCasts did not run). A refused unit Grasp falls back to a self anchor
+-- (game 129: 1 of 4 Grasps on another unit taken, 3 of 3 on herself).
+function X.MassRefusals()
+	local now = DotaTime()
+	local casts = X.MassCastState()
 	for name, sent in pairs(casts.sent) do
 		if now - sent.at >= sent.ability:GetCastPoint() + MASS_LOCK then
 			casts.sent[name] = nil
 			if sent.ability:GetCooldownTimeRemaining() > 0 then
 				casts.list[#casts.list + 1] = name
 			else
-				casts.refused[name] = true
-				X.Log("mass-refused", 0, "mass-cast-refused spell=%s secs=%.1f", name, now - sent.at)
+				local old = casts.refused[name]
+				casts.refused[name] = { at = now, n = (old and old.n or 0) + 1 }
+				if name == "grasp" and sent.kind ~= "self" then
+					casts.graspSelf = true
+				end
+				X.Log(
+					"mass-refused",
+					0,
+					"mass-cast-refused spell=%s secs=%.1f n=%d kind=%s",
+					name,
+					now - sent.at,
+					casts.refused[name].n,
+					sent.kind or "-"
+				)
 			end
 		end
 	end
-	local horrorsOk = casts.refused.horrors == nil
+	return casts
+end
+
+-- A refused spell is tried once more, 1s later (game 129: the 1614-1629 Mass ended casts=- after one refusal each).
+local function RetryOk(casts, name)
+	local refused = casts.refused[name]
+	return refused == nil or refused.n < 2 and DotaTime() - refused.at >= 1.0
+end
+
+function X.MassCasts()
+	local casts = X.MassCastState()
+	local horrorsOk = RetryOk(casts, "horrors")
 		and casts.sent.horrors == nil
 		and Fu.CanCastAbility(cosmicHorrorsAbility)
-	local graspOk = casts.refused.grasp == nil
+	local graspOk = RetryOk(casts, "grasp")
 		and casts.sent.grasp == nil
 		and bot._bexGraspSelfAt == nil
 		and Fu.CanCastAbility(eldritchGraspAbility)
@@ -1433,7 +1547,7 @@ function X.MassCasts()
 			end
 		end
 		if best ~= nil then
-			local location = Fu.GetCorrectLoc(best, delay)
+			local location = X.ClampToRange(Fu.GetCorrectLoc(best, delay), castRange - 25)
 			X.Log(
 				"horrors",
 				3,
@@ -1448,14 +1562,38 @@ function X.MassCasts()
 		end
 	end
 	if graspOk then
-		local graspDesire, anchor = X.ConsiderEldritchGrasp(true)
-		if graspDesire > 0 and anchor ~= nil then
+		local graspDesire, anchor
+		if casts.graspSelf and not bot._bexGraspSelfRefused then
+			local tentacleRange = eldritchGraspAbility:GetSpecialValueInt("tentacle_range")
+			if tentacleRange <= 0 then
+				tentacleRange = 425
+			end
+			if #HittableHeroesNear(bot:GetLocation(), tentacleRange) >= 1 then
+				graspDesire, anchor = BOT_ACTION_DESIRE_HIGH, bot
+				X.Log("grasp", 3, "eldritch-grasp anchor=bex kind=self heroes=1 score=0 why=mass-self")
+			end
+		else
+			graspDesire, anchor = X.ConsiderEldritchGrasp(true)
+		end
+		if graspDesire ~= nil and graspDesire > 0 and anchor ~= nil then
 			X.MassOrder(casts, "grasp", eldritchGraspAbility)
+			casts.sent.grasp.kind = anchor == bot and "self" or "unit"
 			bot:Action_UseAbilityOnEntity(eldritchGraspAbility, anchor)
 			return true
 		end
 	end
 	return false
+end
+
+-- A cast location no farther than range from Bex (game 129, 1618: a Horrors aim 1068 away, beyond the 900 range).
+function X.ClampToRange(location, range)
+	local origin = bot:GetLocation()
+	local dx, dy = location.x - origin.x, location.y - origin.y
+	local dist = math.sqrt(dx * dx + dy * dy)
+	if dist <= range or dist < 1 then
+		return location
+	end
+	return Vector(origin.x + dx / dist * range, origin.y + dy / dist * range, location.z)
 end
 
 -- A spell order inside the Mass: the lock, the hold over its cast point, and the refusal check (X.MassCasts).
@@ -2169,5 +2307,23 @@ function X.TrackMass()
 		X.MassCastList()
 	)
 end
+
+-- The item think's blink-initiate (ability_item_usage_generic.lua) asks this first (game 129: it blinked Bex in with
+-- stronger=true at 2v2 and 3v3, three deaths). Only with The Howling Mass ready and the gate at the target open.
+function X.BlinkInitiateGate(target)
+	local why = nil
+	if not Fu.CanCastAbility(howlingMassAbility) then
+		why = "no-mass"
+	else
+		local info = X.GateAt(target:GetLocation(), 0)
+		why = info.gate
+	end
+	if why ~= nil then
+		X.Log("blink-gate", 5, "blink-gate skip why=%s target=%s", why, Short(target))
+		return false
+	end
+	return true
+end
+bot._blinkInitiateGate = X.BlinkInitiateGate
 
 return X
