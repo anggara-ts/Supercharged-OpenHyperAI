@@ -805,8 +805,10 @@ end
 local WAVE_FRONT_RADIUS = 1200
 local baseAssign = { at = -999, active = false, assign = {}, rims = {}, logKey = {} }
 -- The base-assign line's tail (#294): free= the bots no rim kept from the last second, pool= the bots a rim 3+ enemy
--- heroes walk to sends together (DefendLaneRules.PoolGroupRims).
-local function BaseAssignExtra(free, pool, names)
+-- heroes walk to sends together (DefendLaneRules.PoolGroupRims). kept=<hero>:<rim>:<secs> the bots StickyRims kept on
+-- this rim and how long they have had it, split=<rim>:<hero>,... one defender per needy rim when two or more rims each
+-- have one (each only when there is something to show; #294, live game on 7132d75, 57:27).
+local function BaseAssignExtra(free, pool, names, lane, info)
 	local text = string.format(" free=%d", free or 0)
 	if pool ~= nil and #pool > 0 then
 		local who = {}
@@ -816,6 +818,23 @@ local function BaseAssignExtra(free, pool, names)
 		table.sort(who)
 		text = text .. " pool=" .. table.concat(who, ",")
 	end
+	local kept, split = {}, {}
+	for id, k in pairs(info ~= nil and info.kept or {}) do
+		if k.lane == lane then
+			kept[#kept + 1] =
+				string.format("%s:%s:%.0f", names[id] or tostring(id), laneNames[k.lane] or k.lane, k.secs)
+		end
+	end
+	for _, s in ipairs(info ~= nil and info.split or {}) do
+		split[#split + 1] = string.format("%s:%s", laneNames[s.lane] or s.lane, names[s.id] or tostring(s.id))
+	end
+	if #kept > 0 then
+		table.sort(kept)
+		text = text .. " kept=" .. table.concat(kept, ",")
+	end
+	if #split > 0 then
+		text = text .. " split=" .. table.concat(split, ",")
+	end
 	return text
 end
 local function BaseAssignment()
@@ -823,10 +842,11 @@ local function BaseAssignment()
 	if now - baseAssign.at < 1 then
 		return baseAssign
 	end
-	local previous = baseAssign.keep or {}
 	local logKey = baseAssign.logKey or {}
 	local lastThreat = baseAssign.lastThreat or {}
 	local heldHero = baseAssign.heldHero
+	-- Each bot's rim and since when (DefendLaneRules.RimMoves / StickyRims, #294 live game on 7132d75, 57:27).
+	local since = baseAssign.since or {}
 	baseAssign = {
 		at = now,
 		active = false,
@@ -836,6 +856,7 @@ local function BaseAssignment()
 		logKey = logKey,
 		lastThreat = lastThreat,
 		heldHero = heldHero,
+		since = since,
 	}
 	local ancient = GetAncient(ourTeam)
 	if ancient == nil or not ancient:IsAlive() then
@@ -933,7 +954,11 @@ local function BaseAssignment()
 	for _, rim in ipairs(rimList) do
 		local radius = rim == baseRim and DefendLaneRules.BASE_RADIUS or 1600
 		rim.heroes = #Fu.GetLastSeenEnemiesNearLoc(rim == baseRim and ancientLoc or rim.loc, radius)
-		rim.heroesOnWay = rim ~= baseRim and DefendLaneRules.RimHeroesOnWay(enemySeen, rim.front, rim.loc) or 0
+		-- heroEta: the nearest of them, in seconds; far ones do not make a group rim (#294, live 7132d75, 57:27).
+		rim.heroesOnWay, rim.heroEta = 0, nil
+		if rim ~= baseRim then
+			rim.heroesOnWay, rim.heroEta = DefendLaneRules.RimHeroesOnWay(enemySeen, rim.front, rim.loc)
+		end
 		rim.why = DefendLaneRules.RimThreat({
 			heroes = rim.heroes,
 			enemyAtRim = rim.enemyAtRim,
@@ -947,7 +972,8 @@ local function BaseAssignment()
 		rim.need = DefendLaneRules.RimNeedWithHeroes(
 			rim.why,
 			DefendLaneRules.RimNeed(rim.why, rim.why == "early" and rim.waveCreeps or rim.enemyNear, rim.siege),
-			rim.heroesOnWay
+			rim.heroesOnWay,
+			rim.heroEta
 		)
 		if rim.why ~= nil then
 			lastThreat[rim.lane] = now
@@ -986,16 +1012,30 @@ local function BaseAssignment()
 			entry.holdDist = GetUnitToLocationDistance(member, holdPoint)
 		end
 	end
-	local freeBots
-	previous, freeBots = DefendLaneRules.FreeIdleRims(rimList, bots, previous)
-	local assign, count, keep, held, switchWhy = DefendLaneRules.AssignRims(rimList, bots, previous, heldHero, now)
-	-- A rim 3+ enemy heroes walk to takes the bots as one group, not one per rim (#294, DefendLaneRules.PoolGroupRims).
-	local pooled = DefendLaneRules.PoolGroupRims(rimList, assign, count, bots)
-	-- Nobody goes alone to a rim 3+ enemy heroes walk to: its bots hold at the T4s until 2 can go (#294, game 122).
-	local loneHold = DefendLaneRules.LoneRimHold(rimList, assign, count, bots, pooled)
+	-- A bot keeps its rim 10s and until its wave is cleared, one bot per needy rim first (StickyRims, #294 live game on
+	-- 7132d75, 57:27); a rim 3+ enemy heroes walk to takes the bots as one group (PoolGroupRims), and nobody goes alone
+	-- there: its bots hold at the T4s until 2 can go (LoneRimHold, #294, game 122). DefendLaneRules.PlanRims runs them.
+	local plan = DefendLaneRules.PlanRims(rimList, bots, { since = since, heldHero = heldHero, now = now })
+	local assign, count, held, switchWhy = plan.assign, plan.count, plan.held, plan.switchWhy
+	local freeBots, pooled, loneHold = plan.freeBots, plan.pooled, plan.loneHold
 	baseAssign.assign, baseAssign.rims, baseAssign.count, baseAssign.keep, baseAssign.heldHero =
-		assign, byLane, count, keep, held
+		assign, byLane, count, plan.keep, held
 	baseAssign.loneHold = loneHold
+	-- [SHy-DEFEND] base-assign-move: a bot that changed rims this second (on change only).
+	for _, move in ipairs(plan.moves) do
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEFEND] t=%.0f %s base-assign-move from=%s to=%s why=%s held=%.0f",
+				now,
+				names[move.id] or tostring(move.id),
+				tostring(laneNames[move.from] or move.from),
+				tostring(laneNames[move.to] or move.to),
+				move.why,
+				move.held
+			)
+		)
+	end
 	if held ~= nil and heldHero ~= nil and held.lane ~= heldHero.lane then
 		pcall(
 			print,
@@ -1050,7 +1090,7 @@ local function BaseAssignment()
 					tostring(rim.why or "none"),
 					rim.heroesOnWay or 0,
 					lone,
-					heldName .. BaseAssignExtra(freeBots, pooled[rim.lane], names)
+					heldName .. BaseAssignExtra(freeBots, pooled[rim.lane], names, rim.lane, plan.info)
 				)
 			)
 		end

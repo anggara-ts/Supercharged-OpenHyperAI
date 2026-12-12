@@ -509,7 +509,11 @@ DefendLaneRules.RIM_GROUP_HEROES = 3
 --   seen   list of { x, y, age } (the enemy heroes' last sightings, alive heroes only)
 --   front  the lane's enemy front ({ x, y }; nil: only the rim itself counts)
 --   rim    the rim spot ({ x, y })
--- Returns the number of heroes on the way.
+-- Returns the number of heroes on the way, and the seconds the nearest of them needs to reach the rim (nil: none).
+-- That ETA (#294, live game on 7132d75, 57:27): the straight distance from its last sighting at HERO_SPEED. t=3436
+-- `lane=mid ... heroesSeen=4 nextEta=25 lone=hold` sent bex, huskar and templar_assassin to the Ancient for heroes
+-- still far down the mid lane. HERO_SPEED is a choice (about a hero's move speed; unverified for every hero).
+DefendLaneRules.HERO_SPEED = 300
 function DefendLaneRules.RimHeroesOnWay(seen, front, rim)
 	local far = rim
 	if front ~= nil then
@@ -522,21 +526,37 @@ function DefendLaneRules.RimHeroesOnWay(seen, front, rim)
 			far = front
 		end
 	end
-	local n = 0
+	local n, eta = 0, nil
 	for _, s in ipairs(seen or {}) do
 		if
 			(s.age or math.huge) <= DefendLaneRules.RIM_HEROES_SECONDS
 			and DefendLaneRules.SegmentDistance(rim, far, s) <= DefendLaneRules.RIM_PATH_RADIUS
 		then
 			n = n + 1
+			local dx, dy = s.x - rim.x, s.y - rim.y
+			local secs = math.sqrt(dx * dx + dy * dy) / DefendLaneRules.HERO_SPEED
+			if eta == nil or secs < eta then
+				eta = secs
+			end
 		end
 	end
-	return n
+	return n, eta
 end
--- Defenders a lane rim needs with heroes on the way: everyone when RIM_GROUP_HEROES or more come (the rim is threatened
--- at all), else RimNeed's count.
-function DefendLaneRules.RimNeedWithHeroes(why, need, heroesOnWay)
-	if why ~= nil and (heroesOnWay or 0) >= DefendLaneRules.RIM_GROUP_HEROES then
+-- The heroes on the way count for the group rules (RimNeedWithHeroes, PoolGroupRims, LoneRimHold) only when the nearest
+-- reaches the rim within LONE_HOLD_HERO_ETA seconds (#294, live game on 7132d75, 57:27: far sightings must not pull
+-- every bot to the Ancient). A choice: the walk from the rim to the T4s and back. heroEta nil (not given) counts as near.
+DefendLaneRules.LONE_HOLD_HERO_ETA = 10
+local function HeroesNear(heroEta)
+	return heroEta == nil or heroEta <= DefendLaneRules.LONE_HOLD_HERO_ETA
+end
+-- A lane rim RIM_GROUP_HEROES or more enemy heroes walk to, the nearest within LONE_HOLD_HERO_ETA.
+local function HeroGroupRim(rim)
+	return rim.lane ~= "base" and (rim.heroesOnWay or 0) >= DefendLaneRules.RIM_GROUP_HEROES and HeroesNear(rim.heroEta)
+end
+-- Defenders a lane rim needs with heroes on the way: everyone when RIM_GROUP_HEROES or more come within
+-- LONE_HOLD_HERO_ETA (the rim is threatened at all), else RimNeed's count.
+function DefendLaneRules.RimNeedWithHeroes(why, need, heroesOnWay, heroEta)
+	if why ~= nil and (heroesOnWay or 0) >= DefendLaneRules.RIM_GROUP_HEROES and HeroesNear(heroEta) then
 		return 5
 	end
 	return need
@@ -548,12 +568,16 @@ end
 -- Ancient) while `lane=mid ... need=5 assigned=-` (8 creeps, 3 heroes on the way). When another rim needs more bots
 -- than it keeps, a rim keeps only its need (the nearest of its bots; none when its need is 0) and the rest are free
 -- for the others. With no unmet need elsewhere nothing changes (a cleared rim's bots still finish its wave).
---   rims      list of { lane, need, alive }
+--   rims      list of { lane, need, alive, heroesOnWay, heroEta }
 --   bots      list of { id, dist = { [lane] = distance to that rim } }
 --   previous  { [bot id] = lane } (AssignRims' previous)
--- Returns the previous map to pass to AssignRims, and how many bots are free this second (not kept by an alive rim).
-function DefendLaneRules.FreeIdleRims(rims, bots, previous)
+--   sticky    { [bot id] = true } the bots StickyRims keeps (optional): freed only for a rim RIM_GROUP_HEROES or more
+--             enemy heroes reach within LONE_HOLD_HERO_ETA (#294, live game on 7132d75, 57:27)
+-- Returns the previous map to pass to AssignRims, how many bots are free this second (not kept by an alive rim), and
+-- { [bot id] = true } for the sticky bots it freed.
+function DefendLaneRules.FreeIdleRims(rims, bots, previous, sticky)
 	previous = previous or {}
+	local freedSticky = {}
 	local byLane, keptOn = {}, {}
 	for _, rim in ipairs(rims or {}) do
 		byLane[rim.lane] = rim
@@ -566,10 +590,13 @@ function DefendLaneRules.FreeIdleRims(rims, bots, previous)
 			list[#list + 1] = b
 		end
 	end
-	local unmet = false
+	local unmet, heroUnmet = false, false
 	for _, rim in ipairs(rims or {}) do
 		if (rim.need or 0) > #keptOn[rim.lane] then
 			unmet = true
+			if HeroGroupRim(rim) then
+				heroUnmet = true
+			end
 		end
 	end
 	local result = previous
@@ -586,8 +613,15 @@ function DefendLaneRules.FreeIdleRims(rims, bots, previous)
 					return ((a.dist or {})[rim.lane] or math.huge) < ((b.dist or {})[rim.lane] or math.huge)
 				end)
 				for i = #list, keep + 1, -1 do
-					result[list[i].id] = nil
-					list[i] = nil
+					local id = list[i].id
+					local isSticky = sticky ~= nil and sticky[id]
+					if heroUnmet or not isSticky then
+						if isSticky then
+							freedSticky[id] = true
+						end
+						result[id] = nil
+						table.remove(list, i)
+					end
 				end
 			end
 		end
@@ -596,7 +630,7 @@ function DefendLaneRules.FreeIdleRims(rims, bots, previous)
 	for _, list in pairs(keptOn) do
 		kept = kept + #list
 	end
-	return result, #(bots or {}) - kept
+	return result, #(bots or {}) - kept, freedSticky
 end
 -- Do these bots of a lane rim go in together (LoneRimHold's test)? RIM_GO_TOGETHER of them within RIM_PRESENT_REACH of
 -- the rim or within AT_GROUP_POINT of the hold point (b.holdDist), or the two nearest arriving together (their
@@ -624,16 +658,19 @@ end
 -- RIM_GO_TOGETHER, the bots of rims with fewer heroes on the way (not the base rim), nearest first, until the group has
 -- RIM_GO_TOGETHER; when there are not that many, or they would not go in together (RimGoesTogether: they would only be
 -- held), nothing is taken (a creep rim keeps its lone bot).
---   rims    list of { lane, why, need, enemyNear, heroesOnWay }
+--   rims    list of { lane, why, need, enemyNear, heroesOnWay, heroEta }
 --   assign  { [bot id] = lane } from AssignRims (changed in place)
 --   count   { [lane] = assigned count } (changed in place)
 --   bots    list of { id, dist = { [lane] = distance to that rim } }
+--   sticky  { [bot id] = true } (optional, StickyRims): such a bot is taken off its creep rim only when the hero rim's
+--           heroes arrive within MOVE_HERO_ETA (#294, live game on 7132d75, 57:27)
+-- Only rims whose nearest hero is within LONE_HOLD_HERO_ETA count (HeroGroupRim).
 -- Returns { [lane] = list of the bot ids that go together } for each hero rim with RIM_GO_TOGETHER or more bots.
-function DefendLaneRules.PoolGroupRims(rims, assign, count, bots)
+function DefendLaneRules.PoolGroupRims(rims, assign, count, bots, sticky)
 	local group, byLane = {}, {}
 	for _, rim in ipairs(rims or {}) do
 		byLane[rim.lane] = rim
-		if rim.lane ~= "base" and rim.why ~= nil and (rim.heroesOnWay or 0) >= DefendLaneRules.RIM_GROUP_HEROES then
+		if rim.why ~= nil and HeroGroupRim(rim) then
 			group[#group + 1] = rim
 		end
 	end
@@ -671,13 +708,15 @@ function DefendLaneRules.PoolGroupRims(rims, assign, count, bots)
 		end
 		if (count[lane] or 0) < DefendLaneRules.RIM_GO_TOGETHER then
 			local others = {}
+			local arriving = rim.heroEta == nil or rim.heroEta < DefendLaneRules.MOVE_HERO_ETA
 			for _, b in ipairs(bots or {}) do
 				local from = byLane[assign[b.id] or ""]
 				if
 					from ~= nil
 					and from.lane ~= "base"
 					and from.lane ~= lane
-					and (from.heroesOnWay or 0) < DefendLaneRules.RIM_GROUP_HEROES
+					and not HeroGroupRim(from)
+					and (arriving or sticky == nil or not sticky[b.id])
 				then
 					others[#others + 1] = b
 				end
@@ -731,7 +770,7 @@ end
 DefendLaneRules.RIM_GO_TOGETHER = 2
 DefendLaneRules.RIM_PRESENT_REACH = 2200
 DefendLaneRules.RIM_ARRIVE_WINDOW = 1000
---   rims    list of { lane, heroesOnWay }
+--   rims    list of { lane, heroesOnWay, heroEta }
 --   assign  { [bot id] = lane } from AssignRims (changed in place)
 --   count   { [lane] = assigned count } (changed in place)
 --   bots    list of { id, dist = { [lane] = distance to that rim }, holdDist = distance to the hold point (nil: unknown) }
@@ -744,7 +783,8 @@ function DefendLaneRules.LoneRimHold(rims, assign, count, bots, pooled)
 	end
 	local held = {}
 	for _, rim in ipairs(rims or {}) do
-		if rim.lane ~= "base" and (rim.heroesOnWay or 0) >= DefendLaneRules.RIM_GROUP_HEROES then
+		-- Only for heroes near the rim (HeroGroupRim: within LONE_HOLD_HERO_ETA; #294, live game on 7132d75, 57:27).
+		if HeroGroupRim(rim) then
 			local members = {}
 			for id, lane in pairs(assign) do
 				if lane == rim.lane then
@@ -767,6 +807,337 @@ function DefendLaneRules.LoneRimHold(rims, assign, count, bots, pooled)
 		count.base = (count.base or 0) + 1
 	end
 	return held
+end
+-- Sticky rims and split first (#294, live game on 7132d75, 57:27; maintainer: "dire is being pushed on top and bottom
+-- lane, with creep wave distance relatively equals to the dire highground. the defenders seems to be back and forth
+-- rather than split-defending assigning a hero for each top and bottom lane"). The Dire bots changed rims every few
+-- seconds: t=3430 top=huskar,templar_assassin; t=3434 top dropped both (`wave=3 ours=7 need=0`: our creeps held the
+-- wave for 5s, RimAlive let go); t=3436 a mid sighting far down the lane (`heroesSeen=4 nextEta=25 lone=hold`) sent
+-- bex, huskar and templar_assassin to the Ancient; t=3439 top=bex,huskar bot=templar_assassin; t=3444 top=bex
+-- bot=huskar,templar_assassin; t=3451 mid=bex bot=huskar. Before AssignRims (all numbers are choices):
+--   STICKY_MIN        a bot keeps the rim it was given at least this many seconds,
+--   STICKY_NEXT_WAVE  and after that until the rim is cleared (RimCleared: no enemy creep in its wave radius or at the
+--                     rim, and the next wave more than this many seconds away), whatever our creeps do there.
+--   MOVE_HERO_ETA     a kept bot moves only to a rim enemy heroes reach within this many seconds (RimHeroesOnWay's
+--                     ETA), and only when it is that rim's nearest bot.
+--   split first       when two or more rims need defenders, each rim with nobody gets one first: the free bots are
+--                     matched to those rims together, least total distance, so a bot nearest to both rims does not
+--                     leave the other one empty. AssignRims then fills each rim's need, nearest first (a bigger wave
+--                     needs more, RimNeed). A rim with a wave at it (not an early one) and no free bot left takes a
+--                     spare: a bot kept STICKY_MIN or more on a rim with more bots than it needs (that rim keeps at
+--                     least one, its nearest).
+-- Enemy heroes at a rim still pull everyone there (AssignRims, PickHeroRim): nothing here changes that.
+DefendLaneRules.STICKY_MIN = 10
+DefendLaneRules.STICKY_NEXT_WAVE = 15
+DefendLaneRules.MOVE_HERO_ETA = 6
+--   rim  { enemyNear, enemyAtRim, waveEta, waveCreeps }
+function DefendLaneRules.RimCleared(rim)
+	if (rim.enemyNear or 0) > 0 or (rim.enemyAtRim or 0) > 0 then
+		return false
+	end
+	return rim.waveEta == nil or (rim.waveCreeps or 0) == 0 or rim.waveEta > DefendLaneRules.STICKY_NEXT_WAVE
+end
+-- Which rim without a defender gets one first: heroes on the way within LONE_HOLD_HERO_ETA, the Ancient losing HP, then
+-- the bigger wave (creeps at the rim count twice, a siege or mega creep 3 more). Weights are choices.
+local function RimUrgency(rim)
+	local score = 2 * (rim.enemyAtRim or 0) + (rim.enemyNear or 0)
+	if rim.why == "early" then
+		score = score + (rim.waveCreeps or 0)
+	end
+	if rim.siege then
+		score = score + 3
+	end
+	if rim.why == "ancient-hit" then
+		score = score + 50
+	end
+	if (rim.heroesOnWay or 0) > 0 and rim.heroEta ~= nil and rim.heroEta <= DefendLaneRules.LONE_HOLD_HERO_ETA then
+		score = score + 100
+	end
+	return score
+end
+local function MoreUrgent(a, b)
+	local ua, ub = RimUrgency(a), RimUrgency(b)
+	if ua ~= ub then
+		return ua > ub
+	end
+	return tostring(a.lane) < tostring(b.lane)
+end
+local function ById(a, b)
+	return tostring(a.id) < tostring(b.id)
+end
+local function RimDist(b, lane)
+	return (b.dist or {})[lane] or math.huge
+end
+-- One candidate for each rim (#rims <= #cands), the least total distance (brute force: at most 4 rims and 5 bots).
+-- Returns { [lane] = bot }.
+local function SplitPick(rims, cands)
+	local best, bestCost = {}, math.huge
+	local used, pick = {}, {}
+	local function walk(i, cost)
+		if cost >= bestCost then
+			return
+		end
+		if i > #rims then
+			best, bestCost = {}, cost
+			for lane, b in pairs(pick) do
+				best[lane] = b
+			end
+			return
+		end
+		local lane = rims[i].lane
+		for j, b in ipairs(cands) do
+			if not used[j] then
+				used[j], pick[lane] = true, b
+				walk(i + 1, cost + math.min(RimDist(b, lane), 1e9))
+				used[j], pick[lane] = false, nil
+			end
+		end
+	end
+	walk(1, 0)
+	return best
+end
+--   rims   list of { lane, why, need, alive, enemyNear, enemyAtRim, waveEta, waveCreeps, heroesOnWay, heroEta, siege }
+--          (alive set to true in place for a rim that keeps a bot)
+--   bots   list of { id, dist = { [lane] = distance to that rim } }
+--   since  { [bot id] = { lane, at, on, pull } } (RimMoves keeps it): the rim each bot had last second
+--   now    game time
+-- Returns the previous map for FreeIdleRims / AssignRims, { [bot id] = true } for the bots kept, and
+-- { kept = { [bot id] = { lane, secs } }, moved = { [bot id] = "heroes" | "split" },
+--   split = list of { lane, id } (one defender per rim, when two or more rims that need defenders each have one) }.
+function DefendLaneRules.StickyRims(rims, bots, since, now)
+	since, rims, bots = since or {}, rims or {}, bots or {}
+	local byLane, previous, sticky = {}, {}, {}
+	local info = { kept = {}, moved = {}, split = {} }
+	local pull = false
+	for _, rim in ipairs(rims) do
+		byLane[rim.lane] = rim
+		if rim.why == "heroes" then
+			pull = true
+		end
+	end
+	for _, b in ipairs(bots) do
+		local s = since[b.id]
+		local rim = s ~= nil and s.on and not s.pull and byLane[s.lane] or nil
+		if rim ~= nil then
+			previous[b.id] = s.lane
+			-- A negative age (the clock went back) counts as expired.
+			local secs = now - (s.at or now)
+			if (secs >= 0 and secs < DefendLaneRules.STICKY_MIN) or not DefendLaneRules.RimCleared(rim) then
+				sticky[b.id] = true
+				info.kept[b.id] = { lane = s.lane, secs = math.max(0, secs) }
+				rim.alive = true
+			end
+		end
+	end
+	if pull then
+		return previous, sticky, info
+	end
+	-- Heroes arriving: the rim's nearest bot goes there, from wherever it is.
+	local arriving, taken = {}, {}
+	for _, rim in ipairs(rims) do
+		if
+			rim.why ~= nil
+			and (rim.heroesOnWay or 0) > 0
+			and rim.heroEta ~= nil
+			and rim.heroEta < DefendLaneRules.MOVE_HERO_ETA
+		then
+			arriving[#arriving + 1] = rim
+		end
+	end
+	table.sort(arriving, function(a, b)
+		if a.heroEta ~= b.heroEta then
+			return a.heroEta < b.heroEta
+		end
+		return tostring(a.lane) < tostring(b.lane)
+	end)
+	for _, rim in ipairs(arriving) do
+		local nearest = nil
+		for _, b in ipairs(bots) do
+			if not taken[b.id] and (nearest == nil or RimDist(b, rim.lane) < RimDist(nearest, rim.lane)) then
+				nearest = b
+			end
+		end
+		if nearest ~= nil then
+			taken[nearest.id] = true
+			if previous[nearest.id] ~= rim.lane then
+				if previous[nearest.id] ~= nil then
+					info.moved[nearest.id] = "heroes"
+				end
+				previous[nearest.id] = rim.lane
+				info.kept[nearest.id] = nil
+			end
+			sticky[nearest.id] = true
+			rim.alive = true
+		end
+	end
+	-- Split first.
+	local covered, free, needy, uncovered = {}, {}, {}, {}
+	for _, b in ipairs(bots) do
+		local lane = previous[b.id]
+		local rim = lane ~= nil and byLane[lane] or nil
+		if rim ~= nil and rim.alive then
+			covered[lane] = covered[lane] or {}
+			table.insert(covered[lane], b)
+		else
+			free[#free + 1] = b
+		end
+	end
+	for _, rim in ipairs(rims) do
+		if rim.why ~= nil and (rim.need or 0) > 0 then
+			needy[#needy + 1] = rim
+			if covered[rim.lane] == nil then
+				uncovered[#uncovered + 1] = rim
+			end
+		end
+	end
+	local function give(b, lane)
+		previous[b.id] = lane
+		sticky[b.id] = true
+		taken[b.id] = true
+		covered[lane] = { b }
+		byLane[lane].alive = true
+	end
+	if #uncovered > 0 and (#needy >= 2 or #free == 0) then
+		table.sort(uncovered, MoreUrgent)
+		table.sort(free, ById)
+		local first, rest = {}, {}
+		for i, rim in ipairs(uncovered) do
+			if i <= #free then
+				first[#first + 1] = rim
+			elseif rim.why ~= "early" then
+				rest[#rest + 1] = rim
+			end
+		end
+		for lane, b in pairs(SplitPick(first, free)) do
+			give(b, lane)
+		end
+		if #rest > 0 then
+			local spares = {}
+			for _, rim in ipairs(rims) do
+				local list = covered[rim.lane]
+				local keep = math.max(1, rim.need or 0)
+				if list ~= nil and #list > keep then
+					table.sort(list, function(a, b)
+						return RimDist(a, rim.lane) < RimDist(b, rim.lane)
+					end)
+					for i = keep + 1, #list do
+						local kept = info.kept[list[i].id]
+						if not taken[list[i].id] and (kept == nil or kept.secs >= DefendLaneRules.STICKY_MIN) then
+							spares[#spares + 1] = list[i]
+						end
+					end
+				end
+			end
+			table.sort(spares, ById)
+			while #rest > #spares do
+				rest[#rest] = nil
+			end
+			for lane, b in pairs(SplitPick(rest, spares)) do
+				info.moved[b.id] = "split"
+				info.kept[b.id] = nil
+				give(b, lane)
+			end
+		end
+	end
+	if #needy >= 2 then
+		for _, rim in ipairs(needy) do
+			local list = covered[rim.lane]
+			if list ~= nil and #list > 0 then
+				local nearest = list[1]
+				for _, b in ipairs(list) do
+					if RimDist(b, rim.lane) < RimDist(nearest, rim.lane) then
+						nearest = b
+					end
+				end
+				info.split[#info.split + 1] = { lane = rim.lane, id = nearest.id }
+			end
+		end
+		if #info.split < 2 then
+			info.split = {}
+		end
+	end
+	return previous, sticky, info
+end
+-- Who changed rims this second, and why ([SHy-DEFEND] base-assign-move, #294 live game on 7132d75, 57:27).
+--   since   { [bot id] = { lane, at, on, pull, off } } (changed in place; StickyRims reads it next second)
+--   assign  this second's { [bot id] = lane } (after PoolGroupRims and LoneRimHold)
+--   now     game time
+--   s       { before = assign before PoolGroupRims, loneHold = LoneRimHold's answer (a held bot counts on the rim it
+--           is held off), moved = StickyRims' info.moved, pull = enemy heroes at a rim pulled everyone }
+-- A move is a bot that had another rim this second or up to STICKY_MIN seconds ago. why: heroes-pull, heroes-gone (the
+-- pull ended), heroes (StickyRims), heroes-free (FreeIdleRims for a hero rim), split, heroes-pool, need.
+-- Returns a list of { id, from, to, why, held = seconds it had the old rim }, sorted by id.
+function DefendLaneRules.RimMoves(since, assign, now, s)
+	s = s or {}
+	local loneHold, before, moved = s.loneHold or {}, s.before or {}, s.moved or {}
+	local pull = s.pull and true or false
+	local current = {}
+	for id, lane in pairs(assign or {}) do
+		current[id] = loneHold[id] or lane
+	end
+	for id, entry in pairs(since) do
+		if current[id] == nil and entry.on then
+			entry.on, entry.off = false, now
+		end
+	end
+	local moves = {}
+	for id, lane in pairs(current) do
+		local entry = since[id]
+		if entry ~= nil and entry.lane == lane then
+			entry.on, entry.pull = true, pull
+		else
+			if entry ~= nil and (entry.on or now - (entry.off or -math.huge) <= DefendLaneRules.STICKY_MIN) then
+				local why = "need"
+				if pull then
+					why = "heroes-pull"
+				elseif entry.pull then
+					why = "heroes-gone"
+				elseif moved[id] ~= nil then
+					why = moved[id]
+				elseif before[id] ~= lane then
+					why = "heroes-pool"
+				end
+				moves[#moves + 1] = { id = id, from = entry.lane, to = lane, why = why, held = now - (entry.at or now) }
+			end
+			since[id] = { lane = lane, at = now, on = true, pull = pull }
+		end
+	end
+	table.sort(moves, ById)
+	return moves
+end
+-- The base assignment for one second, in order: StickyRims, FreeIdleRims, AssignRims, PoolGroupRims, LoneRimHold,
+-- RimMoves (defend.lua BaseAssignment calls this; the tests replay the same chain).
+--   s  { since (RimMoves' table, changed in place), heldHero (AssignRims' held), now }
+-- Returns { assign, count, keep, held, switchWhy (AssignRims), pooled, loneHold, freeBots, info (StickyRims; kept and
+-- split emptied during a hero pull), moves }.
+function DefendLaneRules.PlanRims(rims, bots, s)
+	local now = s.now or 0
+	s.since = s.since or {}
+	local previous, sticky, info = DefendLaneRules.StickyRims(rims, bots, s.since, now)
+	local plan = { info = info }
+	local freedSticky
+	previous, plan.freeBots, freedSticky = DefendLaneRules.FreeIdleRims(rims, bots, previous, sticky)
+	for id in pairs(freedSticky or {}) do
+		info.moved[id] = info.moved[id] or "heroes-free"
+	end
+	plan.assign, plan.count, plan.keep, plan.held, plan.switchWhy =
+		DefendLaneRules.AssignRims(rims, bots, previous, s.heldHero, now)
+	local before = {}
+	for id, lane in pairs(plan.assign) do
+		before[id] = lane
+	end
+	plan.pooled = DefendLaneRules.PoolGroupRims(rims, plan.assign, plan.count, bots, sticky)
+	plan.loneHold = DefendLaneRules.LoneRimHold(rims, plan.assign, plan.count, bots, plan.pooled)
+	plan.moves = DefendLaneRules.RimMoves(
+		s.since,
+		plan.assign,
+		now,
+		{ before = before, loneHold = plan.loneHold, moved = info.moved, pull = plan.held ~= nil }
+	)
+	if plan.held ~= nil then
+		info.kept, info.split = {}, {}
+	end
+	return plan
 end
 -- Lone poke (#294, live game on 7132d75, 35:50; maintainer: "kotl is only one dire hero alive. he did not cast
 -- illuminate to defend mid t3 and instead standing near ancient"). A bot LoneRimHold holds at the T4s, with a long-range

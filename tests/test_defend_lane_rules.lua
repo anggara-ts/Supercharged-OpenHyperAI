@@ -344,6 +344,204 @@ T.test(
 	end
 )
 
+-- #294, live game on 7132d75 (57:27, maintainer: "dire is being pushed on top and bottom lane, with creep wave distance
+-- relatively equals to the dire highground. the defenders seems to be back and forth rather than split-defending
+-- assigning a hero for each top and bottom lane"). Rim rows from the `base-assign` lines t=3430-3451 (wave / ours /
+-- next / nextOurs / nextEta / heroesSeen); distances approximate. Huskar stands nearest to both rims.
+local function churnBots()
+	return {
+		{ id = "bex", dist = { top = 900, mid = 2600, bot = 5000, base = 2000 } },
+		{ id = "huskar", dist = { top = 800, mid = 2500, bot = 1000, base = 1800 } },
+		{ id = "templar_assassin", dist = { top = 1000, mid = 3000, bot = 4200, base = 2200 } },
+	}
+end
+-- The rim fields BaseAssignment fills, from one row per rim: RimThreat, RimNeedWithHeroes, RimAlive.
+local function churnRims(R, rows, lastThreat, now)
+	local rims = {}
+	for _, r in ipairs(rows) do
+		local rim = {
+			lane = r[1],
+			enemyNear = r.wave or 0,
+			enemyAtRim = r.atRim or 0,
+			alliedNear = r.ours or 0,
+			waveCreeps = r.next or 0,
+			waveAllied = r.nextOurs or 0,
+			waveEta = r.nextEta,
+			heroes = 0,
+			heroesOnWay = r.heroesSeen or 0,
+			heroEta = r.heroEta,
+		}
+		rim.why = R.RimThreat(rim)
+		rim.need = R.RimNeedWithHeroes(
+			rim.why,
+			R.RimNeed(rim.why, rim.why == "early" and rim.waveCreeps or rim.enemyNear, false),
+			rim.heroesOnWay,
+			rim.heroEta
+		)
+		if rim.why ~= nil then
+			lastThreat[rim.lane] = now
+		end
+		rim.alive = R.RimAlive(rim.why, rim.enemyNear, now - (lastThreat[rim.lane] or -999))
+		rims[#rims + 1] = rim
+	end
+	return rims
+end
+
+T.test("base split (#294, live 7132d75 57:27): two pushed rims get one bot each first, chosen together", function()
+	local R = rules()
+	local lastThreat = {}
+	-- Top 7 creeps (need 2), bottom 4 (need 1).
+	local rims = churnRims(R, { { "top", wave = 7, ours = 2 }, { "bot", wave = 4, ours = 1 } }, lastThreat, 0)
+	T.eq(rims[1].need, 2)
+	T.eq(rims[2].need, 1)
+	-- Before: nearest pair first, Huskar (800) and Bex (900) fill the top rim and the bottom wave gets the far one.
+	local assign = R.AssignRims(rims, churnBots(), {})
+	T.eq(assign.huskar, "top")
+	T.eq(assign.bex, "top")
+	T.eq(assign.templar_assassin, "bot", "4200 away")
+	-- Now: one per rim first, least total distance (Bex 900 + Huskar 1000), then the extra to the rim needing more.
+	local plan = R.PlanRims(rims, churnBots(), { since = {}, now = 0 })
+	T.eq(plan.assign.bex, "top")
+	T.eq(plan.assign.huskar, "bot")
+	T.eq(plan.assign.templar_assassin, "top", "the extra bot: the bigger wave")
+	T.eq(#plan.info.split, 2, "split=top:bex,bot:huskar")
+	T.eq(plan.info.split[1].lane, "top")
+	T.eq(plan.info.split[1].id, "bex")
+	T.eq(plan.info.split[2].lane, "bot")
+	T.eq(plan.info.split[2].id, "huskar")
+	T.eq(#plan.moves, 0)
+end)
+
+T.test(
+	"base split (#294, live 7132d75 57:27): the churn keeps every bot on its rim, then frees a cleared one",
+	function()
+		local R = rules()
+		local lastThreat, since = {}, {}
+		local function second(now, rows)
+			local plan = R.PlanRims(churnRims(R, rows, lastThreat, now), churnBots(), { since = since, now = now })
+			return plan
+		end
+		local mid = { "mid", next = 3, nextOurs = 0, nextEta = 25, heroesSeen = 4, heroEta = 25 }
+		local rows = {
+			{ 0, { { "top", wave = 7, ours = 2 }, { "bot", wave = 4, ours = 1 } } },
+			{ 1, { { "top", wave = 7, ours = 5 }, { "bot", wave = 4, ours = 4 } } },
+			-- t=3430-3434: our creeps hold the top wave (`wave=4 ours=7 need=0`); the old rule let go after 5s.
+			{ 8, { { "top", wave = 4, ours = 7 }, { "bot", wave = 6, ours = 5 } } },
+			-- t=3436: four heroes seen far down mid (`nextEta=25 heroesSeen=4`): no group rim, no lone hold, nobody to mid.
+			{ 10, { { "top", wave = 4, ours = 7 }, { "bot", wave = 6, ours = 5 }, mid } },
+			{ 14, { { "top", wave = 3, ours = 7 }, { "bot", wave = 6, ours = 5 }, mid } },
+			-- t=3444-3450: both rims pushed again.
+			{
+				20,
+				{
+					{ "top", wave = 3, ours = 2 },
+					{ "bot", wave = 7, ours = 2 },
+					{ "mid", next = 5, nextOurs = 3, nextEta = 22 },
+				},
+			},
+		}
+		for _, row in ipairs(rows) do
+			local plan = second(row[1], row[2])
+			local at = " (t=" .. row[1] .. ")"
+			T.eq(plan.assign.bex, "top", "bex" .. at)
+			T.eq(plan.assign.templar_assassin, "top", "templar_assassin" .. at)
+			T.eq(plan.assign.huskar, "bot", "huskar" .. at)
+			T.eq(#plan.moves, 0, "no move" .. at)
+			T.eq(next(plan.loneHold), nil, "no lone hold" .. at)
+			if row[1] == 8 then
+				T.eq(plan.info.kept.bex.lane, "top", "kept=bex:top:8")
+				T.eq(plan.info.kept.bex.secs, 8)
+			end
+			if row[1] == 10 then
+				T.eq(plan.count.mid, 0, "the far sighting pulls nobody")
+				T.eq(plan.count.base or 0, 0, "nobody held at the Ancient")
+			end
+		end
+		-- The top wave is cleared and the next one is 30s out; 25s after they got it, the top bots are free. Templar
+		-- Assassin (4200) goes to the bottom wave that still needs 2; Bex (5000) is not needed.
+		local plan = second(25, {
+			{ "top", wave = 0, ours = 0, next = 0, nextEta = 30 },
+			{ "bot", wave = 6, ours = 2 },
+			{ "mid", next = 0 },
+		})
+		T.eq(plan.assign.huskar, "bot")
+		T.eq(plan.assign.templar_assassin, "bot")
+		T.eq(plan.assign.bex, nil)
+		T.eq(#plan.moves, 1)
+		T.eq(plan.moves[1].id, "templar_assassin")
+		T.eq(plan.moves[1].from, "top")
+		T.eq(plan.moves[1].to, "bot")
+		T.eq(plan.moves[1].why, "need")
+		T.eq(plan.moves[1].held, 25, "base-assign-move held=25")
+	end
+)
+
+T.test("base split (#294, live 7132d75 57:27): a kept bot moves for heroes arriving, a spare after 10s", function()
+	local R = rules()
+	local lastThreat = {}
+	local since = {
+		bex = { lane = "top", at = 0, on = true, pull = false },
+		huskar = { lane = "bot", at = 0, on = true, pull = false },
+	}
+	local function second(now, heroEta)
+		local rows = {
+			{ "top", wave = 4, ours = 1 },
+			{ "bot", wave = 4, ours = 1 },
+			{ "mid", wave = 3, ours = 0, heroesSeen = 1, heroEta = heroEta },
+		}
+		return R.PlanRims(churnRims(R, rows, lastThreat, now), churnBots(), { since = since, now = now })
+	end
+	-- A hero 8s out: nobody moves; the free bot takes the empty mid rim.
+	local plan = second(3, 8)
+	T.eq(plan.assign.bex, "top")
+	T.eq(plan.assign.huskar, "bot")
+	T.eq(plan.assign.templar_assassin, "mid")
+	T.eq(#plan.moves, 0)
+	T.eq(#plan.info.split, 3)
+	-- 4s out: mid's nearest bot (Huskar, 2500) goes, from the bottom rim.
+	plan = second(4, 4)
+	T.eq(plan.assign.huskar, "mid")
+	T.eq(plan.moves[1].id, "huskar")
+	T.eq(plan.moves[1].why, "heroes")
+	T.eq(plan.assign.templar_assassin, "mid", "kept: given 1s ago")
+	T.eq(plan.count.bot, 0)
+	-- 10s after Templar Assassin got mid, he is mid's spare (Huskar is nearer) and the empty bottom wave takes him.
+	for now = 5, 12 do
+		plan = second(now, 4)
+		T.eq(plan.assign.templar_assassin, "mid", "t=" .. now)
+	end
+	plan = second(13, 4)
+	T.eq(plan.assign.templar_assassin, "bot")
+	T.eq(plan.assign.huskar, "mid")
+	T.eq(plan.moves[1].why, "split")
+	T.eq(plan.moves[1].held, 10)
+end)
+
+T.test("base split (#294, live 7132d75 57:27): heroes far down the lane are no group rim", function()
+	local R = rules()
+	-- The Dire mid rim (4450,3935) and a lane front toward the Radiant side; four heroes ~7500 out on that line.
+	local rim, front = { x = 4450, y = 3935 }, { x = 0, y = 0 }
+	local length = math.sqrt(4450 * 4450 + 3935 * 3935)
+	local function on(d, side)
+		return { x = rim.x - 4450 / length * d + side, y = rim.y - 3935 / length * d - side, age = 3 }
+	end
+	local seen = { on(7500, 0), on(7600, 100), on(7700, -100), on(7800, 50) }
+	local n, eta = R.RimHeroesOnWay(seen, front, rim)
+	T.eq(n, 4)
+	T.near(eta, 25, 0.5, "nextEta=25")
+	T.eq(R.RimNeedWithHeroes("early", 1, n, eta), 1, "far: the creep count decides")
+	T.eq(R.RimNeedWithHeroes("early", 1, n, 8), 5, "near: everyone")
+	-- One bot on mid with them 25s out: it goes; 8s out: it holds at the T4s.
+	local bots = { { id = "bex", dist = { mid = 2600, base = 2000 } } }
+	local rims = { { lane = "mid", why = "early", need = 1, heroesOnWay = n, heroEta = eta } }
+	local assign, count = { bex = "mid" }, { mid = 1 }
+	T.eq(next(R.LoneRimHold(rims, assign, count, bots)), nil, "no lone=hold for a far sighting")
+	T.eq(assign.bex, "mid")
+	rims[1].heroEta = 8
+	T.eq(R.LoneRimHold(rims, assign, count, bots).bex, "mid", "held for near heroes")
+	T.eq(assign.bex, "base")
+end)
+
 T.test("lone poke (#294, live 7132d75 35:50): a held Keeper steps out behind the mid T3 to Illuminate", function()
 	local R = rules()
 	-- `base-assign lane=mid rim=4450,3935`; the Dire Ancient from bots/lib/data/site.lua (5517,4981). Lina, Muerta and
