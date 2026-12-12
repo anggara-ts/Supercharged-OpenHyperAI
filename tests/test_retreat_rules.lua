@@ -97,22 +97,21 @@ T.test("grave tp: Dazzle 69:44 TPs at once, not with 2s left (#375)", function()
 	T.near(R.SaveBuffLeft(4185, graveUntil, 5.1), 5, 1e-9, "both: the smaller")
 	T.near(R.SaveBuffLeft(4185, nil, 4.4), 4.4, 1e-9, "ally-cast grave: the modifier")
 	T.near(R.SaveBuffLeft(4185, 4180, 0), 0, 1e-9, "a stale note and no modifier time")
-	-- t=4185: 5s left covers the 3s channel + 0.5s; ttd 1.2 <= 5: TP now.
-	local tp, why = R.GraveTp(R.SaveBuffLeft(4185, graveUntil, 0), 3.0, 1.2, 0.32, 11860, false, false)
+	-- Self-graved (last-will self-cast). t=4185: 5s left covers the 3s channel + 0.5s; ttd 1.2 <= 5: TP now.
+	local tp, why = R.GraveTp(R.SaveBuffLeft(4185, graveUntil, 0), 3.0, 1.2, 0.32, 11860, false, true, false)
 	T.eq(tp, true, "TP at t=4185")
 	T.eq(why, "dies", "why at t=4185")
 	-- t=4188: 2s left: the channel would outlast the grave.
-	tp, why = R.GraveTp(R.SaveBuffLeft(4188, graveUntil, 0), 3.0, 1.2, 0.32, 11860, false, false)
+	tp, why = R.GraveTp(R.SaveBuffLeft(4188, graveUntil, 0), 3.0, 1.2, 0.32, 11860, false, true, false)
 	T.eq(tp, false, "no TP with 2s left")
 	T.eq(why, "grave-short", "why with 2s left")
 	-- At the 1 HP floor the loss rate reads 0: low HP still sends him home.
-	T.eq(R.GraveTp(4.0, 3.0, math.huge, 0.0, 11860, false, false), true, "at the floor")
-	-- Only a disable (or being home, or a kill next to him) stops it; no buff gives no answer.
-	T.eq(select(2, R.GraveTp(5, 3.0, 1.2, 0.32, 11860, true, false)), "grave-disabled", "stunned")
-	T.eq(select(2, R.GraveTp(5, 3.0, 1.2, 0.32, 1500, false, false)), "grave-home", "next to the fountain")
-	T.eq(select(2, R.GraveTp(5, 3.0, 1.2, 0.32, 11860, false, true)), "grave-kill", "a kill next to him")
-	T.eq(select(2, R.GraveTp(5, 3.0, math.huge, 0.9, 11860, false, false)), "grave-safe", "healthy and not hit")
-	T.eq(select(2, R.GraveTp(0, 3.0, 1.2, 0.32, 11860, false, false)), nil, "no buff")
+	T.eq(R.GraveTp(4.0, 3.0, math.huge, 0.0, 11860, false, true, false), true, "at the floor")
+	-- A disable or being home stops it; no buff gives no answer.
+	T.eq(select(2, R.GraveTp(5, 3.0, 1.2, 0.32, 11860, true, true, false)), "grave-disabled", "stunned")
+	T.eq(select(2, R.GraveTp(5, 3.0, 1.2, 0.32, 1500, false, true, false)), "grave-home", "next to the fountain")
+	T.eq(select(2, R.GraveTp(5, 3.0, math.huge, 0.9, 11860, false, true, false)), "grave-safe", "healthy, not hit")
+	T.eq(select(2, R.GraveTp(0, 3.0, 1.2, 0.32, 11860, false, true, false)), nil, "no buff")
 	-- The grave TP wraps every other TP wrapper (so the HP-loss death check never sees it), inside the throttle.
 	local src = T.read("bots/ability_item_usage_generic.lua")
 	local graveAt = string.find(src, "pcall(Usage.GraveTp, item)", 1, true)
@@ -120,6 +119,30 @@ T.test("grave tp: Dazzle 69:44 TPs at once, not with 2s left (#375)", function()
 	local throttleAt = string.find(src, "-- TP rule throttle (#52", 1, true)
 	T.ok(graveAt ~= nil and noTpAt ~= nil and throttleAt ~= nil, "wrappers found")
 	T.ok(noTpAt < graveAt and graveAt < throttleAt, "grave TP outside the other wrappers, inside the throttle")
+end)
+
+-- Maintainer, 2026-12-13: "huskar that is committing and being graved is the good combo. huskar can't die when
+-- passive bonus is max". Only a self-cast save or a hero already retreating when the buff landed TPs home.
+T.test("grave tp: an ally's grave keeps a fighting hero in, a retreating one goes home (#375)", function()
+	local R = rules()
+	-- Huskar in attack mode (Life Break commit, retreat desire low), Dazzle graves him at t=1000: 20% HP, losing HP.
+	local leaving = R.RetreatingAtLanding(false, 1000, nil)
+	T.eq(leaving, false, "Huskar was not retreating")
+	local tp, why = R.GraveTp(4.5, 3.0, 0.8, 0.20, 9000, false, false, leaving)
+	T.eq(tp, false, "no TP for the committed Huskar")
+	T.eq(why, "grave-fight", "why for Huskar")
+	-- A retreat desire of 0.95 two seconds before the landing is too old.
+	T.eq(R.RetreatingAtLanding(false, 1000, 998), false, "retreat 2s before")
+	-- An ally graved while it was retreating (retreat desire 0.95 at t=999.5, retreat mode active): TP.
+	T.eq(R.RetreatingAtLanding(false, 1000, 999.5), true, "retreat desire 0.5s before")
+	leaving = R.RetreatingAtLanding(true, 1000, nil)
+	T.eq(leaving, true, "retreat mode active")
+	tp, why = R.GraveTp(4.5, 3.0, 0.8, 0.20, 9000, false, false, leaving)
+	T.eq(tp, true, "TP for the retreating ally")
+	T.eq(why, "dies", "why for the retreating ally")
+	-- The snapshot is taken at the landing from the final retreat desire (mode_retreat_generic.lua).
+	local src = T.read("bots/mode_retreat_generic.lua")
+	T.ok(string.find(src, "Fu.NoteSaveLanding, bot, desire", 1, true) ~= nil, "retreat notes the landing")
 end)
 
 T.test("pit leave: only for a bot in a Roshan fight (game 065, tag 217)", function()

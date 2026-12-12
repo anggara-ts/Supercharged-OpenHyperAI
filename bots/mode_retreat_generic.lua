@@ -1836,6 +1836,8 @@ do
 			end
 			last.d, last.t = desire, DotaTime()
 		end
+		-- #375: retreating when a grave / False Promise lands decides the TP home under it (Fu.NoteSaveLanding).
+		pcall(Fu.NoteSaveLanding, bot, desire)
 		return desire
 	end
 end

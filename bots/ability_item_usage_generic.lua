@@ -6583,8 +6583,9 @@ function Usage.CanJuke()
 	then
 		return true
 	end
-	-- #375: a grave that outlasts the TP channel (and its margin); the caster's own note counts (Usage.SaveBuffLeft).
-	if Usage.SaveBuffCoversTp(3.0) then
+	-- #375: a grave that outlasts the TP channel (and its margin), on a bot that leaves under it (self-cast, or
+	-- retreating when it landed: Usage.LeavesUnderSave); the caster's own note counts (Usage.SaveBuffLeft).
+	if Usage.SaveBuffCoversTp(3.0) and Usage.LeavesUnderSave() then
 		return true
 	end
 	local enemyPlayers = GetTeamPlayers(GetOpposingTeam())
@@ -13464,15 +13465,28 @@ Usage.ItemUsageThink = ItemUsageThink
 -- the bot's time to die (RetreatRules.SaveBuffLeft / GraveTp; durations from the game data are cited there). While it
 -- covers the TP channel + 0.5s and the bot is losing HP or low, it TPs to the fountain at once, in any mode, without
 -- the retreat TP's gates (enemies near, allies attacking, the HP-loss death check, the low-HP projectile check, retreat
--- mode itself): they assumed the bot could die in the channel. A stun, hex, root or own channel, the fountain within
--- 2500, an enemy hero about to die next to it, an incoming Spirit Breaker charge or a hero script's no-TP window stop
--- it. Placed just before the throttle, so it sits outside every other TP wrapper and decides first.
+-- mode itself): they assumed the bot could die in the channel. Only a hero that cast the save on itself or was
+-- already retreating when it landed (Usage.GraveLeaving; maintainer, 2026-12-13: "huskar that is committing and being
+-- graved is the good combo"): a hero fighting under an ally's grave keeps fighting (tp-skip why=grave-fight). A stun,
+-- hex, root or own channel, the fountain within 2500, an incoming Spirit Breaker charge or a hero script's no-TP window
+-- stop it. Placed just before the throttle, so it sits outside every other TP wrapper and decides first.
 -- bot._graveTpUntil keeps retreat mode up until the channel starts (mode_retreat_generic.lua).
 -- [SHy-TP] t= <hero> tp-grave left= channel= why= ttd= hp= and
--- [SHy-TP] t= <hero> tp-skip why=grave-short|grave-disabled|grave-home|grave-kill|grave-safe left= channel= ttd= hp=
+-- [SHy-TP] t= <hero> tp-skip why=grave-fight|grave-short|grave-disabled|grave-home|grave-safe left= channel= ttd= hp=
 -- (one of them at most every 2s, only under the buff).
 function Usage.SaveBuffLeft()
 	return Fu.SaveBuffLeft(bot)
+end
+-- Does the bot leave under its buff? selfCast: its own note (Fu.NoteSaveCast) is still running; leaving: it was
+-- retreating when the buff landed (Fu.NoteSaveLanding, from retreat's desire).
+function Usage.GraveLeaving()
+	local selfCast = (bot._graveUntil or -999) > DotaTime()
+	local leaving = bot._saveLanding ~= nil and bot._saveLanding.leaving == true
+	return selfCast, leaving
+end
+function Usage.LeavesUnderSave()
+	local selfCast, leaving = Usage.GraveLeaving()
+	return selfCast or leaving
 end
 function Usage.SaveBuffCoversTp(channel)
 	local RetreatRules = require(GetScriptDirectory() .. "/lib/systems/retreat_rules")
@@ -13509,12 +13523,9 @@ function Usage.GraveTp(item)
 	local ttd = ChargeRules.TimeToDie(hpNow, ChargeRules.LossRate(samples, now, hpNow))
 	local hp = Fu.GetHP(bot)
 	local disabled = bot:IsStunned() or bot:IsHexed() or bot:IsRooted() or bot:IsChanneling()
-	local attackTarget = bot:GetAttackTarget()
-	local killNear = Fu.IsValidHero(attackTarget)
-		and attackTarget:GetTeam() ~= bot:GetTeam()
-		and Fu.GetHP(attackTarget) < 0.25
-		and GetUnitToUnitDistance(bot, attackTarget) <= bot:GetAttackRange() + 200
-	local tp, why = RetreatRules.GraveTp(left, channel, ttd, hp, bot:DistanceFromFountain(), disabled, killNear)
+	local selfCast, leaving = Usage.GraveLeaving()
+	local tp, why =
+		RetreatRules.GraveTp(left, channel, ttd, hp, bot:DistanceFromFountain(), disabled, selfCast, leaving)
 	if why == nil then
 		return nil
 	end

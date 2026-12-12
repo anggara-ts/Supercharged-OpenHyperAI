@@ -92,20 +92,40 @@ function RetreatRules.SaveBuffLeft(now, ownUntil, modLeft)
 	return math.max(own, mod, 0)
 end
 
+-- Who leaves under the buff (maintainer, 2026-12-13: "huskar that is committing and being graved is the good combo.
+-- huskar can't die when passive bonus is max"). Only a hero that cast the save on itself, or one that was already
+-- retreating when the buff landed, TPs home; a hero fighting under an ally's grave keeps fighting.
+-- Retreating at the landing: retreat was the active mode, or the retreat desire was at least GRAVE_RETREAT_DESIRE
+-- within GRAVE_RETREAT_WINDOW seconds before the modifier was first seen (highAt: the last time it was; nil: never).
+-- Decided once when the modifier is first seen (Fu.NoteSaveLanding), so the mode change the buff causes (retreat
+-- switches off under a grave) doesn't flip it.
+RetreatRules.GRAVE_RETREAT_DESIRE = 0.9
+RetreatRules.GRAVE_RETREAT_WINDOW = 1.0
+function RetreatRules.RetreatingAtLanding(retreatActive, now, highAt)
+	if retreatActive then
+		return true
+	end
+	return highAt ~= nil and now - highAt <= RetreatRules.GRAVE_RETREAT_WINDOW
+end
+
 -- TP home now? Only while the buff covers the whole channel, so the bot can't die before it lands; then the usual
 -- TP gates (enemies near, allies fighting, the HP-loss death check, retreat mode) do not apply.
 --   left      seconds of the buff left (0: no buff, no answer); channel: the TP channel (3s)
 --   ttd       seconds until the bot reaches 0 HP at its HP loss rate (math.huge when it is not losing HP)
 --   hp        HP ratio; homeDist: distance from the fountain
---   disabled  stunned, hexed, rooted or already teleporting: the TP can't be cast
---   killNear  the bot's attack target is an enemy hero about to die next to it: a won fight goes on under the buff
+--   disabled  stunned, hexed, rooted or channeling: the TP can't be cast (or would end its own channel)
+--   selfCast  the bot cast the save on itself (its own note, Fu.NoteSaveCast, is still running)
+--   leaving   it was retreating when the buff landed (RetreatRules.RetreatingAtLanding)
 -- Returns: tp, why (nil when there is no buff).
 RetreatRules.GRAVE_TP_MARGIN = 0.5
 RetreatRules.GRAVE_TP_HP = 0.35
 RetreatRules.GRAVE_TP_HOME = 2500
-function RetreatRules.GraveTp(left, channel, ttd, hp, homeDist, disabled, killNear)
+function RetreatRules.GraveTp(left, channel, ttd, hp, homeDist, disabled, selfCast, leaving)
 	if left == nil or left <= 0 then
 		return false, nil
+	end
+	if not selfCast and not leaving then
+		return false, "grave-fight"
 	end
 	if disabled then
 		return false, "grave-disabled"
@@ -115,9 +135,6 @@ function RetreatRules.GraveTp(left, channel, ttd, hp, homeDist, disabled, killNe
 	end
 	if homeDist < RetreatRules.GRAVE_TP_HOME then
 		return false, "grave-home"
-	end
-	if killNear then
-		return false, "grave-kill"
 	end
 	-- Losing HP fast enough to sit at the floor before the buff ends: dead when it ends unless it leaves.
 	if ttd ~= nil and ttd <= left then

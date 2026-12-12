@@ -482,6 +482,33 @@ local function installHeroState(Fu)
 			bot._graveUntil = DotaTime() + (ability:GetCastPoint() or 0) + duration
 		end
 	end
+	-- #375 (maintainer, 2026-12-13): was the bot already retreating when Shallow Grave / False Promise landed on it?
+	-- Called every frame with retreat's final desire (mode_retreat_generic.lua): it keeps the last time that desire was
+	-- high (bot._retreatHighAt), and when the modifier is first seen notes bot._saveLanding = { at, leaving }
+	-- (RetreatRules.RetreatingAtLanding), kept until the modifier is gone.
+	function Fu.NoteSaveLanding(bot, desire)
+		local RetreatRules = require(GetScriptDirectory() .. "/lib/systems/retreat_rules")
+		local now = DotaTime()
+		local graved = bot:HasModifier("modifier_dazzle_shallow_grave")
+			or bot:HasModifier("modifier_oracle_false_promise_timer")
+		if not graved then
+			bot._saveLanding = nil
+			if type(desire) == "number" and desire >= RetreatRules.GRAVE_RETREAT_DESIRE then
+				bot._retreatHighAt = now
+			end
+			return
+		end
+		if bot._saveLanding == nil then
+			bot._saveLanding = {
+				at = now,
+				leaving = RetreatRules.RetreatingAtLanding(
+					bot:GetActiveMode() == BOT_MODE_RETREAT,
+					now,
+					bot._retreatHighAt
+				),
+			}
+		end
+	end
 	-- Seconds of Shallow Grave / False Promise left on the unit (0 without one): the modifier's time and the caster's
 	-- note (RetreatRules.SaveBuffLeft).
 	function Fu.SaveBuffLeft(unit)
