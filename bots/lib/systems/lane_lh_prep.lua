@@ -1,0 +1,195 @@
+-- Laning: step up to a dying creep (#386 item 2, maintainer live game 122). A laner waiting at the stand-off spot walked
+-- in for its last hits and denies too late (game 122: 178 of 216 [SHy-LH] missed lines had walk=1). Now, with no last
+-- hit or deny to take this think, the bot stands at the attack-range edge of the nearest lane creep under 50% HP (an
+-- enemy one for the last hit, one of ours for the deny), on its own side, as long as every visible enemy hero stays
+-- farther from that spot than his attack range + 150 (a melee hero counts as range 350). When the spot is not safe it
+-- takes the safe point on the line toward it, else it keeps the stand-off spot. Not by an enemy tower (750), into the
+-- tower-exit zone or a deep tower's reach, under 45% HP (LaneTowerRules.STANDOFF_HP) or with 2+ creeps hitting it.
+-- The API side only; the rules are in lane_lh_prep_rules.lua (tests/test_lane_lh_prep_rules.lua).
+-- Sparring game vs mudbot (#386, t=397 / 408): Sniper walked to deny our siege creep among the enemy wave (safe=yes,
+-- nearest=-1) and the enemy creeps took him. safe= now also keeps the spot out of the acquisition range (+50) of every
+-- enemy lane creep that would target him there (no target, the bot, or the creep he goes for), the 2-creep gate counts
+-- the creeps on him within 900 (as the creep-aggro step) instead of 500, and a bot standing past the creep (farther from
+-- our fountain) gets its spot on our side of the creep.
+-- [SHy-LANE] t= <hero> lh-prep creep= kind=lh|deny hp= dist= safe=yes|part nearest= creeps=
+--   on a change of creep (or safe=), at most every 3 s per bot; hp: the creep's HP share, dist: bot to creep,
+--   nearest: the nearest visible enemy hero's distance to the spot (-1: none); creeps: enemy lane creeps that would
+--   target the bot at the edge spot itself (safe=part when it was moved back for them or a hero)
+local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+local DeepTower = require(GetScriptDirectory() .. "/lib/systems/deep_tower")
+local LaneTowerRules = require(GetScriptDirectory() .. "/lib/systems/lane_tower_rules")
+local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rules")
+local Rules = require(GetScriptDirectory() .. "/lib/systems/lane_lh_prep_rules")
+local WaitStill = require(GetScriptDirectory() .. "/lib/systems/lane_wait_still")
+
+local X = {}
+
+-- Enemy lane creeps on the bot are counted this far out (lane_aggro_step.lua's ATTACKER_RADIUS); creeps that would
+-- target it at the spot are looked for this far from the bot (the spot can be ~1200 away, a siege creep acquires at 800).
+local ON_BOT_RADIUS = 900
+local CREEP_SCAN = 1600
+
+local function shortName(name)
+	name = string.gsub(name or "", "npc_dota_hero_", "")
+	name = string.gsub(name, "npc_dota_", "")
+	return name
+end
+
+local function addCreeps(list, units, bot, creeps, kind, attackRange, enemyTower, inExitZone)
+	local fountain = Fu.GetTeamFountain()
+	local botToFountain = GetUnitToLocationDistance(bot, fountain)
+	for _, creep in pairs(creeps or {}) do
+		if Fu.IsValid(creep) and Fu.CanBeAttacked(creep) then
+			local anchor = bot:GetLocation()
+			if Rules.Anchor(botToFountain, GetUnitToLocationDistance(creep, fountain)) == "fountain" then
+				anchor = fountain
+			end
+			local spot = Fu.GetXUnitsTowardsLocation2(
+				creep:GetLocation(),
+				anchor,
+				attackRange + creep:GetBoundingRadius() + Rules.EDGE_PAD
+			)
+			units[#units + 1] = { creep = creep, spot = spot }
+			list[#list + 1] = {
+				kind = kind,
+				hp = creep:GetHealth(),
+				hpShare = Fu.GetHP(creep),
+				dist = GetUnitToUnitDistance(bot, creep),
+				nearTower = enemyTower ~= nil and GetUnitToUnitDistance(creep, enemyTower) < Rules.TOWER_DIST,
+				-- The exit zone and deep towers are looked up only for a creep that could be picked (below).
+				blocked = false,
+				spotFn = function()
+					return (inExitZone ~= nil and inExitZone(spot)) or DeepTower.InReach(spot) ~= nil
+				end,
+			}
+		end
+	end
+end
+
+-- Enemy lane creeps near the bot, once per think: { creep, x, y, acquire, target (its attack target now) }.
+local function scanCreeps(bot)
+	local scan = {}
+	for _, creep in ipairs(bot:GetNearbyLaneCreeps(CREEP_SCAN, true) or {}) do
+		if Fu.IsValid(creep) then
+			local loc = creep:GetLocation()
+			scan[#scan + 1] = {
+				creep = creep,
+				x = loc.x,
+				y = loc.y,
+				acquire = LaneTowerRules.AggroAcquire(LastHitRules.CreepKind(creep:GetUnitName())),
+				target = creep:GetAttackTarget(),
+			}
+		end
+	end
+	return scan
+end
+
+-- Of those, the ones that would target the bot at the spot (not the creep it goes for): no target now, the bot, or
+-- the creep it goes for (when that one dies they take a new target; that they take the nearest unit is unverified).
+local function creepThreats(bot, scan, goFor)
+	local threats = {}
+	for _, entry in ipairs(scan) do
+		local target = entry.target
+		if entry.creep ~= goFor and (target == nil or target == bot or target == goFor or not Fu.IsValid(target)) then
+			threats[#threats + 1] = entry
+		end
+	end
+	return threats
+end
+
+local function creepsOnBot(bot)
+	local count = 0
+	for _, creep in ipairs(bot:GetNearbyLaneCreeps(ON_BOT_RADIUS, true) or {}) do
+		if Fu.IsValid(creep) and creep:GetAttackTarget() == bot then
+			count = count + 1
+		end
+	end
+	return count
+end
+
+-- From the laning Think, where the old short-range wait spot was (after the last hits, denies, harass and aggro pull,
+-- before the wait spot). ctx: { attackRange, damage (the bot's attack damage), enemyCreeps, allyCreeps (lane creeps near
+-- the bot), enemyTower (the nearest enemy tower within 1200, may be nil), enemies (enemy heroes near), inExitZone
+-- (function), onBot (enemy lane creeps hitting the bot) }. Returns true when it handled the think (moving to the spot
+-- or standing on it).
+function X.Think(bot, ctx)
+	local okGate = Rules.Gate(Fu.GetHP(bot), LaneTowerRules.STANDOFF_HP, math.max(ctx.onBot or 0, creepsOnBot(bot)))
+	if not okGate then
+		bot._lhPrepCreep = nil
+		return false
+	end
+	local enemyTower = ctx.enemyTower
+	if enemyTower ~= nil and (not Fu.IsValidBuilding(enemyTower) or not enemyTower:IsAlive()) then
+		enemyTower = nil
+	end
+	local list, units = {}, {}
+	addCreeps(list, units, bot, ctx.enemyCreeps, "lh", ctx.attackRange, enemyTower, ctx.inExitZone)
+	addCreeps(list, units, bot, ctx.allyCreeps, "deny", ctx.attackRange, enemyTower, ctx.inExitZone)
+	local s = { shortRange = LaneTowerRules.IsShortRange(ctx.attackRange), damage = ctx.damage }
+	local heroes = {}
+	local nearest = nil
+	for _, enemyHero in pairs(ctx.enemies or {}) do
+		if Fu.IsValidHero(enemyHero) and enemyHero:CanBeSeen() and not Fu.IsSuspiciousIllusion(enemyHero) then
+			local loc = enemyHero:GetLocation()
+			heroes[#heroes + 1] = { x = loc.x, y = loc.y, range = enemyHero:GetAttackRange() }
+		end
+	end
+	local botLoc = bot:GetLocation()
+	local botPoint = { x = botLoc.x, y = botLoc.y }
+	-- A pick whose spot is blocked, or has no safe point (enemy heroes or creeps, #386), is dropped and the next one
+	-- tried (a few creeps at most): a deny next to the creep fight must not cancel the step-up to a last hit.
+	local scan = nil
+	local index, target, creeps, edge, place = nil, nil, nil, nil, nil
+	while true do
+		index = Rules.Pick(list, s)
+		if index == nil then
+			bot._lhPrepCreep = nil
+			return false
+		end
+		if not list[index].spotFn() then
+			target = units[index]
+			scan = scan or scanCreeps(bot)
+			creeps = creepThreats(bot, scan, target.creep)
+			edge = { x = target.spot.x, y = target.spot.y }
+			place = Rules.SafeSpot(botPoint, edge, heroes, creeps)
+			if place ~= nil then
+				break
+			end
+		end
+		list[index].blocked = true
+	end
+	local spot = Vector(place.x, place.y, botLoc.z)
+	for _, hero in ipairs(heroes) do
+		local d = math.sqrt((hero.x - place.x) ^ 2 + (hero.y - place.y) ^ 2)
+		if nearest == nil or d < nearest then
+			nearest = d
+		end
+	end
+	local now = DotaTime()
+	local changed = bot._lhPrepCreep ~= target.creep or bot._lhPrepSafe ~= place.safe
+	bot._lhPrepCreep, bot._lhPrepSafe = target.creep, place.safe
+	if Rules.ShouldLog(changed, now, bot._lhPrepLogAt) then
+		bot._lhPrepLogAt = now + Rules.LOG_GAP
+		local creep = list[index]
+		pcall(
+			print,
+			string.format(
+				"[SHy-LANE] t=%.0f %s lh-prep creep=%s kind=%s hp=%.2f dist=%d safe=%s nearest=%d creeps=%d",
+				now,
+				shortName(bot:GetUnitName()),
+				shortName(target.creep:GetUnitName()),
+				creep.kind,
+				creep.hpShare,
+				math.floor(creep.dist),
+				place.safe,
+				nearest ~= nil and math.floor(nearest) or -1,
+				Rules.CreepsAt(edge, creeps)
+			)
+		)
+	end
+	-- Stand still once there, no move while melded (#386 item 3, lane_wait_still.lua).
+	WaitStill.Wait(bot, spot, "prep", nil, true)
+	return true
+end
+
+return X

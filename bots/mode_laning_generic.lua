@@ -793,7 +793,10 @@ end
 -- stepped back; the kite lines right after said attack mode). One line per reset, from the laning Think or GetDesire
 -- (which runs in every mode):
 --   hit=    our harass hit went out; steps= laning Thinks that ordered the step back (0: laning was not the mode);
---   moved=  how far the bot is from where it hit; aggro= enemy lane creeps within 500 still on us; mode= active mode.
+--   moved=  how far the bot is from where it hit; aggro= enemy lane creeps within 500 still on us; mode= active mode;
+--   kind= side= goal= walked= laning= (#386): which harass it was, the side of our creep front the bot ended on,
+--   where the walk back went, whether the laning Think walked it and whether laning is the mode at the end
+--   (lane_harass_reset.lua).
 FinishHarassReset = function()
 	local reset = bot._harassReset
 	bot._harassReset = nil
@@ -806,9 +809,11 @@ FinishHarassReset = function()
 			aggro = aggro + 1
 		end
 	end
+	local okSide, side =
+		pcall(require(GetScriptDirectory() .. "/lib/systems/lane_harass_reset").Side, bot, reset.lane or botLane)
 	print(
 		string.format(
-			"[SHy-HARASS] t=%.0f %s reset-end target=%s hit=%s steps=%d moved=%d aggro=%d mode=%d hp=%.2f",
+			"[SHy-HARASS] t=%.0f %s reset-end target=%s hit=%s steps=%d moved=%d aggro=%d mode=%d hp=%.2f kind=%s side=%s goal=%s walked=%s laning=%s",
 			DotaTime(),
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 			Fu.IsValid(reset.target) and (string.gsub(reset.target:GetUnitName(), "npc_dota_hero_", "")) or "-",
@@ -817,7 +822,12 @@ FinishHarassReset = function()
 			reset.from ~= nil and math.floor(Fu.GetLocationToLocationDistance(reset.from, bot:GetLocation())) or -1,
 			aggro,
 			bot:GetActiveMode(),
-			Fu.GetHP(bot)
+			Fu.GetHP(bot),
+			reset.kind or "aggro",
+			okSide and side or "-",
+			reset.goalKind or "-",
+			(reset.steps or 0) > 0 and "yes" or "no",
+			bot:GetActiveMode() == BOT_MODE_LANING and "yes" or "no"
 		)
 	)
 end
@@ -1100,6 +1110,31 @@ do
 				return
 			end
 		end
+		-- Our wave gone (#386, maintainer live game 122): no creep of ours with the enemy wave in front (or one left
+		-- within two enemy creep hits, after its deny): out of the enemy creeps' acquisition range toward our T1 before
+		-- they hit, and hold there until our wave is back. lane_no_wave.lua; [SHy-LANE] no-wave-back / no-wave-end.
+		do
+			local NoWave = require(GetScriptDirectory() .. "/lib/systems/lane_no_wave")
+			local okBack, backed = pcall(NoWave.Think, bot, {
+				ourT1 = GetLaneT1(GetTeam(), botLane),
+				inExitZone = InTowerExitZone,
+				exitSpot = function()
+					return bot._towerExitZone.spot
+				end,
+				denyPick = function()
+					return GetBestDenyCreep(allyLaneCreeps)
+				end,
+			})
+			if not okBack and not bot._noWaveErr then
+				bot._noWaveErr = true
+				pcall(
+					print,
+					string.format("[SHy-LANE] t=%.0f %s no-wave-error error=%s", DotaTime(), botName, tostring(backed))
+				)
+			elseif okBack and backed then
+				return
+			end
+		end
 		local enemyTowers = bot:GetNearbyTowers(1200, true)
 		if ShiftTowerAggro(allyLaneCreeps) then
 			return
@@ -1320,10 +1355,18 @@ do
 		end
 		-- Offside poke (after LH/deny, before general harass). Stay in attack range.
 		-- Walking closer is what pulls the wave onto her.
+		-- #386: not while a harass reset walks back; a ranged poke from their side of our creep front is one hit and the
+		-- walk back (lane_harass_reset.lua kind=offside), a melee one walks back once it stops (kind=after).
 		do
-			local offside = ConsiderOffsideHarass(nearbyEnemies)
+			local offside = bot._harassReset == nil and ConsiderOffsideHarass(nearbyEnemies) or nil
 			if offside ~= nil and GetUnitToUnitDistance(bot, offside) <= attackRange then
 				AnnounceOffsideHarass(offside)
+				local HarassReset = require(GetScriptDirectory() .. "/lib/systems/lane_harass_reset")
+				HarassReset.Harassed(bot, offside)
+				if attackRange > LaneHarassRules.RANGED_ABOVE then
+					local okNew, reset = pcall(HarassReset.New, bot, offside, "offside", botLane)
+					bot._harassReset = okNew and reset or nil
+				end
 				bot:Action_AttackUnit(offside, true)
 				return
 			end
@@ -1371,14 +1414,39 @@ do
 		do
 			local reset = bot._harassReset
 			if reset ~= nil then
-				if DotaTime() > reset.untilTime or not Fu.IsValidHero(reset.target) then
+				-- Once the hit is out the walk back goes on without the target (#386: it may die or vanish meanwhile).
+				local walking = reset.steps > 0 or bot:GetLastAttackTime() >= reset.at
+				if DotaTime() > reset.untilTime or (not walking and not Fu.IsValidHero(reset.target)) then
 					pcall(FinishHarassReset)
-				elseif bot:GetLastAttackTime() >= reset.at or GameTime() - reset.at > 1 then
+				elseif walking or GameTime() - reset.at > 1 then
 					reset.steps = reset.steps + 1
 					if reset.steps == 1 then
 						reset.hit = bot:GetLastAttackTime() >= reset.at
 					end
-					bot:Action_MoveToLocation(Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 350))
+					-- The walk back to our side of the wave (#386, lane_harass_reset.lua); the old step on an error.
+					local okStep, done = pcall(
+						require(GetScriptDirectory() .. "/lib/systems/lane_harass_reset").Step,
+						bot,
+						reset,
+						LaneStandOff()
+					)
+					if not okStep then
+						if not bot._harassResetErr then
+							bot._harassResetErr = true
+							pcall(
+								print,
+								string.format(
+									"[SHy-HARASS] t=%.0f %s reset-error error=%s",
+									DotaTime(),
+									botName,
+									tostring(done)
+								)
+							)
+						end
+						bot:Action_MoveToLocation(Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 350))
+					elseif done then
+						pcall(FinishHarassReset)
+					end
 					return
 				else
 					-- The reset's hit, re-ordered every think for up to 2.5s: dropped once it would be under a deep
@@ -1489,15 +1557,44 @@ do
 							untilTime = DotaTime() + 2.5,
 							from = bot:GetLocation(),
 							steps = 0,
+							kind = "aggro",
+							lane = botLane,
 						}
 						bot._harassResetNextAt = DotaTime() + 6
 					end
 				end
 				LogHarass(inRange, target, why, fresh, hitting, noReset)
 				if target ~= nil then
+					-- #386: a ranged plain harass from their side of our creep front is one hit and the walk back
+					-- (lane_harass_reset.lua kind=plain); a melee one walks back once it stops (kind=after, below).
+					if why == nil then
+						local HarassReset = require(GetScriptDirectory() .. "/lib/systems/lane_harass_reset")
+						HarassReset.Harassed(bot, target)
+						if attackRange > LaneHarassRules.RANGED_ABOVE and bot._harassReset == nil then
+							local okNew, reset = pcall(HarassReset.New, bot, target, "plain", botLane)
+							bot._harassReset = okNew and reset or nil
+						end
+					end
 					bot:Action_AttackUnit(target, true)
 					return
 				end
+			end
+		end
+		-- A harass that just stopped with the bot on their side of our creep front: walk back now (#386 kind=after).
+		if bot._harassLast ~= nil and bot._harassReset == nil then
+			local okAfter, reset =
+				pcall(require(GetScriptDirectory() .. "/lib/systems/lane_harass_reset").After, bot, botLane)
+			if okAfter and reset ~= nil then
+				bot._harassReset = reset
+				reset.steps = 1
+				reset.hit = true
+				pcall(
+					require(GetScriptDirectory() .. "/lib/systems/lane_harass_reset").Step,
+					bot,
+					reset,
+					LaneStandOff()
+				)
+				return
 			end
 		end
 		-- Harassed with no last hit to take and no trade above: step out of the harasser's attack
@@ -1620,35 +1717,31 @@ do
 				end
 			end
 		end
-		-- Short-range laner: wait at the edge of attack range of the enemy creep that is about to die
-		-- (2.5 hits or less), not 300 behind the wave. From there the last hit only needs the
-		-- attack, not a walk, so it lands in time. Not next to the enemy tower.
-		if LaneTowerRules.CreepWaitSpot(attackRange, Fu.GetHP(bot), CreepAggroUnsafe(bot)) then
-			local rawAttackDamage = bot:GetAttackDamage()
-			local soon, soonHp = nil, math.huge
-			for _, creep in pairs(enemyLaneCreeps or {}) do
-				if
-					Fu.IsValid(creep)
-					and Fu.CanBeAttacked(creep)
-					and creep:GetHealth() <= rawAttackDamage * 2.5
-					and creep:GetHealth() < soonHp
-					and not (Fu.IsValidBuilding(enemyTowers[1]) and GetUnitToUnitDistance(creep, enemyTowers[1]) < 750)
-				then
-					soon, soonHp = creep, creep:GetHealth()
-				end
-			end
-			if soon ~= nil then
-				local spot = Fu.GetXUnitsTowardsLocation2(
-					soon:GetLocation(),
-					bot:GetLocation(),
-					attackRange + soon:GetBoundingRadius() + 40
+		-- Step up to a dying creep (#386 item 2, maintainer live game 122; before: only short-range laners, enemy creeps
+		-- within 2.5 hits): stand at the attack-range edge of the nearest lane creep under 50% HP (last hit or deny),
+		-- not 300 behind the wave, so the hit needs no walk-in; kept out of every visible enemy hero's attack range +
+		-- 150. Not next to the enemy tower. lane_lh_prep.lua; [SHy-LANE] lh-prep.
+		do
+			local _, onBot = CreepAggroCounts(bot)
+			local LhPrep = require(GetScriptDirectory() .. "/lib/systems/lane_lh_prep")
+			local okPrep, prepped = pcall(LhPrep.Think, bot, {
+				attackRange = attackRange,
+				damage = bot:GetAttackDamage(),
+				enemyCreeps = enemyLaneCreeps,
+				allyCreeps = allyLaneCreeps,
+				enemyTower = enemyTowers[1],
+				enemies = nearbyEnemies,
+				inExitZone = InTowerExitZone,
+				onBot = onBot,
+			})
+			if not okPrep and not bot._lhPrepErr then
+				bot._lhPrepErr = true
+				pcall(
+					print,
+					string.format("[SHy-LANE] t=%.0f %s lh-prep-error error=%s", DotaTime(), botName, tostring(prepped))
 				)
-				if not InTowerExitZone(spot) then
-					if GetUnitToLocationDistance(bot, spot) > 60 then
-						bot:Action_MoveDirectly(spot)
-					end
-					return
-				end
+			elseif okPrep and prepped then
+				return
 			end
 		end
 		local allyFrontAmount = GetLaneFrontAmount(GetTeam(), botLane, false)
@@ -1658,8 +1751,34 @@ do
 		if enemyFrontAmount < allyFrontAmount then
 			waitLocation = GetLaneFrontLocation(GetOpposingTeam(), botLane, -standOff)
 		end
+		-- Our wave gone and the bot under our tower (#386): wait there, not at the lane front by the enemy wave.
+		do
+			local towerHold = require(GetScriptDirectory() .. "/lib/systems/lane_no_wave").TowerHold(bot)
+			if towerHold ~= nil then
+				waitLocation = towerHold
+			end
+		end
 		if InTowerExitZone(waitLocation) then
 			waitLocation = bot._towerExitZone.spot
+		end
+		-- Stand still once there (#386 item 3: Inner Peace, Meld); a new move only when the spot moves or the bot is
+		-- pushed off it. lane_wait_still.lua; [SHy-LANE] wait-still / meld-hold. X.Wait gives the move itself (or none);
+		-- the plain move below runs when it fails or for a walk of 800+ (act "far"; with #159 that move takes the
+		-- tower detour, which only long walks get).
+		local waitOk, waitAct = false, nil
+		if nextMoveTime <= DotaTime() then
+			waitOk, waitAct = pcall(
+				require(GetScriptDirectory() .. "/lib/systems/lane_wait_still").Wait,
+				bot,
+				waitLocation,
+				"wait",
+				RandomVector(100),
+				false,
+				800
+			)
+		end
+		if waitOk and waitAct ~= "far" then
+			nextMoveTime = DotaTime() + RandomFloat(0.3, 0.9)
 		end
 		if DotaTime() >= nextMoveTime then
 			bot:Action_MoveToLocation(waitLocation + RandomVector(100))
