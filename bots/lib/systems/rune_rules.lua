@@ -494,6 +494,14 @@ function RuneRules.LotusTakeFor(take, key, pool, have)
 	end
 	return { key = key, pool = pool, base = have }, true
 end
+-- Whether the take state outlives the end of a lotus trip (the desire's reason line `why=<failWhy>`). A retreat pause
+-- keeps it (failWhy "retreat-yield", or a pause of this spawn still on: paused): the hold resumed in the same spawn
+-- still leaves a second after its lotus. Any other end clears it. Game 129, t=545.0: Keeper took the 9:00 lotus at
+-- 539.5, the trip ended at 540 (why=room) and she ate the lotus; a new trip to the same pool in the same spawn (why=
+-- contest at 543) read the old lastRise on its first pool think: `taken-leave after=5.5 gap=5.5 value=0`.
+function RuneRules.LotusTakeKeep(failWhy, paused)
+	return failWhy == "retreat-yield" or paused == true
+end
 
 -- Healing Lotus tiers (7.42 items_all.txt): item_famango (stacks to 3), item_great_famango (recipe: 3 item_famango,
 -- stacks to 2), item_greater_famango (recipe: 2 item_great_famango, stacks to 3). The recipes consume the charges

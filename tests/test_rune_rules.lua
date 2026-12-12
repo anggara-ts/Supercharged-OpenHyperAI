@@ -302,6 +302,33 @@ T.test("rune rules: a lotus taken in an earlier spawn is not read as just taken"
 	T.ok(other ~= take and fresh, "another pool: a new state")
 end)
 
+T.test("rune rules: a new lotus trip in the same spawn does not read the last trip's lotus (game 129)", function()
+	-- Game 129: Keeper took the 9:00 lotus at 539.5, the trip ended at 540 (why=room) and she ate it; the trip that
+	-- opened at 543 printed `taken-leave after=5.5 gap=5.5 value=0` at 545.0.
+	local R = load()
+	local pool = { x = 7504, y = -4405 }
+	local take = R.LotusTakeFor(nil, R.LotusSpawnKey(538.3, 180), pool, 0)
+	R.LotusTakeStep(take, 0, 538.3)
+	T.eq(R.LotusTakeStep(take, 1, 539.5), "wait", "the 9:00 lotus taken")
+	-- the desire ends the trip at 540 (why=room): the state is not kept
+	T.eq(R.LotusTakeKeep("room", false), false, "a finished trip drops its state")
+	take = nil
+	local new
+	take, new = R.LotusTakeFor(take, R.LotusSpawnKey(545, 180), pool, 0)
+	T.ok(new, "the trip from 543 starts a new state, same spawn and pool")
+	T.eq(R.LotusTakeStep(take, 0, 545), "wait", "no leave at 545 with the lotus eaten")
+	T.eq(R.LotusTakeStep(take, 0, 547), "wait", "nor later without a new lotus")
+	-- A retreat pause keeps the state: the resumed hold leaves a second after its lotus.
+	T.eq(R.LotusTakeKeep("retreat-yield", true), true, "the pause itself")
+	T.eq(R.LotusTakeKeep("low-hp", true), true, "another reason while the pause of this spawn is on")
+	T.eq(R.LotusTakeKeep("skip", false), false, "skip after the take")
+	local held = R.LotusTakeFor(nil, R.LotusSpawnKey(538, 180), pool, 0)
+	R.LotusTakeStep(held, 1, 539.5)
+	local kept = R.LotusTakeFor(held, R.LotusSpawnKey(541, 180), pool, 1)
+	T.ok(kept == held, "kept through the pause")
+	T.eq(R.LotusTakeStep(kept, 1, 541), "leave", "and the resumed hold leaves")
+end)
+
 T.test("path fight: a lane creep with no location is skipped, not a crash (game 129)", function()
 	-- Game 129, 6:03: `[SHy-ERROR] ... winter_wyvern RUNE_Think: map_objectives.lua:783: attempt to index local 'cpos'
 	-- (a nil value)`: a lane creep that IsAlive returned no location on the walk to the shrine.

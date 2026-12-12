@@ -1799,6 +1799,11 @@ function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 				bot._lotusLastDesire = desire
 				return desire, loc, "lotus", etaL
 			end
+			-- The trip is over (not a retreat pause): its take state goes, so a new trip to the pool in the same spawn
+			-- does not read the last one's lotus as just taken (RuneRules.LotusTakeKeep, game 129 t=545).
+			if bot._lotusTake ~= nil and not RuneRules.LotusTakeKeep(failWhy, bot._lotusYield ~= nil) then
+				bot._lotusTake = nil
+			end
 			note(failWhy)
 		else
 			bot._lotusWhy = "not-window"
