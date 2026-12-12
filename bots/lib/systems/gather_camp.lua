@@ -13,7 +13,9 @@ GatherCamp.RADIUS = GatherCampRules.RADIUS
 -- Nearest safe camp within GatherCampRules.RADIUS of spot. Ours or covered by our wave
 -- (FarmRules.EnemyCampCovered), not ancient, no enemy hero seen within 1600 in the last 5s,
 -- not found empty in EMPTY_TTL. Cached PICK_CACHE seconds per bot. Returns { key=, location= } or nil.
-function GatherCamp.Pick(bot, spot)
+-- pit (optional, #404): a camp within RADIUS of the pit also counts, and none beyond GROUP_RING of it
+-- (GatherCampRules.CampInReach), so the farmer stays in the Roshan group.
+function GatherCamp.Pick(bot, spot, pit)
 	local now = DotaTime()
 	local pick = bot._gatherCampPick
 	if pick ~= nil and now - pick.at < GatherCampRules.PICK_CACHE and now >= pick.at then
@@ -23,13 +25,16 @@ function GatherCamp.Pick(bot, spot)
 	local Lane = require(GetScriptDirectory() .. "/lib/dota/index").Lane
 	local enemyAncient = GetAncient(GetOpposingTeam())
 	bot._gatherCampEmpty = bot._gatherCampEmpty or {}
-	local best, bestDist = nil, GatherCampRules.RADIUS
+	local best, bestDist = nil, math.huge
 	for _, spawner in pairs(spot ~= nil and GetNeutralSpawners() or {}) do
 		local location = spawner ~= nil and spawner.location or nil
 		local dist = location ~= nil and getLocationToLocationDistance(location, spot) or math.huge
 		local key = location ~= nil and string.format("%.0f,%.0f", location.x, location.y) or ""
+		local pitDist = (location ~= nil and pit ~= nil) and getLocationToLocationDistance(location, pit) or nil
 		if
-			dist <= bestDist
+			location ~= nil
+			and dist < bestDist
+			and GatherCampRules.CampInReach(dist, pitDist)
 			and now >= (bot._gatherCampEmpty[key] or -999)
 			and not Fu.Site.IsAncientCamp(spawner)
 			and #(Fu.GetLastSeenEnemiesNearLoc(location, 1600) or {}) == 0
@@ -91,10 +96,13 @@ function GatherCamp.Think(bot, camp)
 	return false
 end
 
--- True when this bot already has a camp pick in cache (so ShouldClear treats it as alreadyClearing).
+-- True when this bot already has a camp pick in cache (so ShouldClear treats it as alreadyClearing). Only a recent
+-- pick counts (#404): Pick runs every think while a camp is cleared, so an older one was left by an earlier wait
+-- and must not divert a bot that is still walking to the group.
 function GatherCamp.AlreadyClearing(bot)
 	local pick = bot._gatherCampPick
-	return pick ~= nil and pick.camp ~= nil
+	local now = DotaTime()
+	return pick ~= nil and pick.camp ~= nil and now >= pick.at and now - pick.at <= GatherCampRules.PICK_CACHE + 1
 end
 
 return GatherCamp

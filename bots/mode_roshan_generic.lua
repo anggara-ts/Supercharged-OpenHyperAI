@@ -937,25 +937,58 @@ function Think()
 		do
 			local GatherCampRules = require(GetScriptDirectory() .. "/lib/systems/gather_camp_rules")
 			local GatherCamp = require(GetScriptDirectory() .. "/lib/systems/gather_camp")
-			local atWait = GetUnitToLocationDistance(bot, rally) <= GatherCampRules.AT_WAIT
+			-- #404 (game 121 live, 76:52): while the group is short the bots hold outside the pit, 1,700-2,600 from
+			-- it, never within AT_WAIT of the rally, so the rule said "walking" and no camp was cleared. A bot that
+			-- stands still near the pit while grouped < minimum is waiting too (GatherCampRules.Waiting); moved is
+			-- sampled about once a second.
+			local pitDist = GetUnitToLocationDistance(bot, roshanLocation)
+			local stillAt = bot._roshStillAt
+			if stillAt == nil or now < stillAt or now - stillAt >= 1 then
+				bot._roshMoved = nil
+				if stillAt ~= nil and now >= stillAt and now - stillAt <= 2 and bot._roshStillPos ~= nil then
+					bot._roshMoved = GetUnitToLocationDistance(bot, bot._roshStillPos)
+				end
+				bot._roshStillAt = now
+				bot._roshStillPos = bot:GetLocation()
+			end
+			local atWait, waitWhy = GatherCampRules.Waiting({
+				rallyDist = GetUnitToLocationDistance(bot, rally),
+				pitDist = pitDist,
+				moved = bot._roshMoved,
+				grouped = grouped,
+				minimum = minimum,
+			})
+			local alreadyClearing = GatherCamp.AlreadyClearing(bot)
+			-- The camp is picked around where the bot waits (kept per gather) or the pit, never past the group ring.
+			if atWait and not alreadyClearing then
+				bot._roshWaitSpot = waitWhy == "rally" and rally or bot:GetLocation()
+				bot._roshWaitSpotKey = bot._roshGatherAt
+			end
 			local clear, clearWhy = GatherCampRules.ShouldClear({
 				ready = false,
 				safe = safe,
 				atWait = atWait,
-				alreadyClearing = GatherCamp.AlreadyClearing(bot),
+				alreadyClearing = alreadyClearing,
 			})
+			local skipWhy = clear and "no-camp" or clearWhy
 			if clear then
-				local camp = GatherCamp.Pick(bot, rally)
+				local waitSpot = rally
+				if bot._roshWaitSpotKey == bot._roshGatherAt and bot._roshWaitSpot ~= nil then
+					waitSpot = bot._roshWaitSpot
+				end
+				local camp = GatherCamp.Pick(bot, waitSpot, roshanLocation)
 				if camp ~= nil and GatherCamp.Think(bot, camp) then
 					if now >= (bot._roshWaitCampLogAt or -999) then
 						bot._roshWaitCampLogAt = now + 5
 						RoshLog(
-							"wait-camp camp=%s dist=%d grouped=%d/%d why=%s",
+							"wait-camp camp=%s dist=%d grouped=%d/%d why=%s at=%s pitDist=%d",
 							camp.key,
 							math.floor(GetUnitToLocationDistance(bot, camp.location)),
 							grouped,
 							minimum,
-							clearWhy
+							clearWhy,
+							alreadyClearing and "clearing" or waitWhy,
+							math.floor(pitDist)
 						)
 					end
 					if elapsed < 2 then
@@ -981,6 +1014,25 @@ function Think()
 						end
 					end
 					return
+				end
+			end
+			-- Why no camp, once per gather and reason (a walking bot only once it is near the pit).
+			if skipWhy ~= "walking" or pitDist <= GatherCampRules.HOLD_RANGE then
+				local skipKey = bot._roshGatherAt or now
+				if bot._roshCampSkipKey ~= skipKey then
+					bot._roshCampSkipKey = skipKey
+					bot._roshCampSkipSeen = {}
+				end
+				if not bot._roshCampSkipSeen[skipWhy] then
+					bot._roshCampSkipSeen[skipWhy] = true
+					RoshLog(
+						"wait-camp-skip why=%s dist=%d moved=%s grouped=%d/%d",
+						skipWhy,
+						math.floor(pitDist),
+						bot._roshMoved ~= nil and string.format("%.0f", bot._roshMoved) or "-",
+						grouped,
+						minimum
+					)
 				end
 			end
 		end
