@@ -156,6 +156,37 @@ T.test("ward goal: a held spot stays through the minimum hold, then only a clear
 	T.eq(select(2, sw(true, 0, 9, 1000, 700)), "better", "reason")
 end)
 
+T.test("ward goal: the kind walked goes first, and a walkable shift is no new target (game 128)", function()
+	-- Game 128, t=723-730: Techies' goal went observer -4876,624 > sentry uber-radiant-top > observer -4826,624 in 7 s
+	-- (`changed=3 switch=new`); the observer spot had been moved 50 to walkable ground at 723.
+	local Goal = Load()
+	local observer = { location = { x = -4876, y = 624 } }
+	T.eq(Goal.SpotKey(observer), "-4876,624", "as written")
+	observer.ping = observer.location
+	observer.location = { x = -4826, y = 624 }
+	T.eq(Goal.SpotKey(observer), "-4876,624", "the walkable shift keeps the key")
+	local state = {}
+	Run(Goal, state, Goal.SpotKey(observer), 723, 724.9)
+	local _, changed = Goal.Step(state, Goal.SpotKey(observer), 725)
+	T.eq(changed, 0, "no change counted for the shift")
+	-- the kinds: an observer goal, then (its spot failing a check) a sentry goal
+	local first, second = Goal.KindOrder(nil, 700)
+	T.eq(first .. "," .. second, "observer,sentry", "no goal yet: observer first")
+	local kindState = Goal.NoteKind(nil, "observer", 723)
+	T.eq((Goal.KindOrder(kindState, 724)), "observer", "an observer goal: observer first")
+	kindState = Goal.NoteKind(kindState, "sentry", 725)
+	for now = 725, 730, 1 do
+		kindState = Goal.NoteKind(kindState, "sentry", now)
+	end
+	first, second = Goal.KindOrder(kindState, 730)
+	T.eq(first .. "," .. second, "sentry,observer", "at 730 the sentry walk goes on: the observer can't take it back")
+	T.eq(kindState.since, 725, "one sentry goal since 725")
+	kindState = Goal.NoteKind(kindState, "sentry", 733)
+	T.eq((Goal.KindOrder(kindState, 733)), "observer", "after the 8 s hold the observer goes first again")
+	local idle = Goal.NoteKind(nil, "sentry", 725)
+	T.eq((Goal.KindOrder(idle, 731)), "observer", "a sentry goal not walked for over 5 s: observer first")
+end)
+
 T.test("ward goal: a path through an enemy tower's reach is refused", function()
 	local Goal = Load()
 	local towers = { { 5000, -3000, 868 } }

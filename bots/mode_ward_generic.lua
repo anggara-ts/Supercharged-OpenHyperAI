@@ -636,6 +636,28 @@ function GetDesireHelper()
 			return BOT_MODE_DESIRE_VERYHIGH
 		end
 	end
+	-- The kind the bot walks keeps going first (lib/systems/ward_goal.lua KindOrder, game 128 t=723-730): the other
+	-- kind's branch only gets the goal when this one has no spot, or its spot fails a check below.
+	local firstKind, secondKind = WardGoal.KindOrder(bot._wardKindGoal, DotaTime())
+	bot._wardKindMiss = nil
+	for _, tryKind in ipairs({ firstKind, secondKind }) do
+		local desire = nil
+		if tryKind == "observer" then
+			desire = WardMode.ObserverDesire(observerInInventory, isHighGroundThreatened)
+		else
+			desire = WardMode.SentryDesire(sentryInInventory, isHighGroundThreatened)
+		end
+		if desire ~= nil then
+			return desire
+		end
+		-- Why the first kind tried gave nothing (the goal line's `miss=`).
+		bot._wardKindMiss = bot._wardKindMiss or (tryKind .. ":" .. tostring(WardMode.lastMiss or "?"))
+	end
+	return BOT_MODE_DESIRE_NONE
+end
+-- The observer branch of the ward desire: ABSOLUTE before the horn, VERYHIGH, or nil with WardMode.lastMiss saying why.
+function WardMode.ObserverDesire(observerInInventory, isHighGroundThreatened)
+	WardMode.lastMiss = "no-ward"
 	if observerWard ~= nil and (observerInInventory and Fu.CanCastAbility(observerWard) or not observerInInventory) then
 		local observerSpots = WardMode.DropTowerPathSpots(
 			WardMode.DropPreHornSpots(Ward.GetAvailabeObserverWardSpots(bot), "observer"),
@@ -643,17 +665,21 @@ function GetDesireHelper()
 		)
 		wardSpot = WardMode.StickySpot("observer", observerSpots, Ward.GetClosestObserverWardSpot(bot, observerSpots))
 		wardSpotKind = "observer"
-		if wardSpot and (not WardMode.IsEnemyCloserToWardLocation(wardSpot.location) or Fu.IsRealInvisible(bot)) then
-			local skipSpot = isHighGroundThreatened and not WardMode.IsWardSpotDefensiveOrNearby(wardSpot.location)
-			if skipSpot then
-			elseif DotaTime() > 0 and GetUnitToLocationDistance(bot, wardSpot.location) > Ward.WalkLimit(wardSpot) then
-			elseif DotaTime() < 0 and DotaTime() > (Fu.IsModeTurbo() and -45 or -60) then
+		WardMode.lastMiss = WardMode.SpotMiss(wardSpot, isHighGroundThreatened)
+		if WardMode.lastMiss == nil then
+			if DotaTime() < 0 and DotaTime() > (Fu.IsModeTurbo() and -45 or -60) then
 				return BOT_MODE_DESIRE_ABSOLUTE
 			elseif DotaTime() > wardModeOffUntil + 1.0 then
 				return BOT_MODE_DESIRE_VERYHIGH
 			end
+			WardMode.lastMiss = "off"
 		end
 	end
+	return nil
+end
+-- The sentry branch of the ward desire: VERYHIGH, or nil with WardMode.lastMiss saying why.
+function WardMode.SentryDesire(sentryInInventory, isHighGroundThreatened)
+	WardMode.lastMiss = "no-ward"
 	if sentryWard ~= nil and (sentryInInventory and Fu.CanCastAbility(sentryWard) or not sentryInInventory) then
 		local sentrySpots = WardMode.DropTowerPathSpots(
 			WardMode.DropPreHornSpots(Ward.GetPossibleSentryWardSpots(bot), "sentry"),
@@ -661,16 +687,32 @@ function GetDesireHelper()
 		)
 		wardSpot = WardMode.StickySpot("sentry", sentrySpots, Ward.GetClosestSentryWardSpot(bot, sentrySpots))
 		wardSpotKind = "sentry"
-		if wardSpot and (not WardMode.IsEnemyCloserToWardLocation(wardSpot.location) or Fu.IsRealInvisible(bot)) then
-			local skipSpot = isHighGroundThreatened and not WardMode.IsWardSpotDefensiveOrNearby(wardSpot.location)
-			if skipSpot then
-			elseif DotaTime() > 0 and GetUnitToLocationDistance(bot, wardSpot.location) > Ward.WalkLimit(wardSpot) then
-			elseif DotaTime() > wardModeOffUntil + 1.0 then
+		WardMode.lastMiss = WardMode.SpotMiss(wardSpot, isHighGroundThreatened)
+		if WardMode.lastMiss == nil then
+			if DotaTime() > wardModeOffUntil + 1.0 then
 				return BOT_MODE_DESIRE_VERYHIGH
 			end
+			WardMode.lastMiss = "off"
 		end
 	end
-	return BOT_MODE_DESIRE_NONE
+	return nil
+end
+-- Why a picked spot can't be walked to now (nil: it can): no spot, an enemy closer to it, high ground threatened and
+-- the spot not defensive, or beyond the walk limit.
+function WardMode.SpotMiss(spot, isHighGroundThreatened)
+	if spot == nil then
+		return "no-spot"
+	end
+	if WardMode.IsEnemyCloserToWardLocation(spot.location) and not Fu.IsRealInvisible(bot) then
+		return "enemy-closer"
+	end
+	if isHighGroundThreatened and not WardMode.IsWardSpotDefensiveOrNearby(spot.location) then
+		return "high-ground"
+	end
+	if DotaTime() > 0 and GetUnitToLocationDistance(bot, spot.location) > Ward.WalkLimit(spot) then
+		return "walk-limit"
+	end
+	return nil
 end
 -- Give up a ward spot that is not working: standing in range of it for 5s without planting, or
 -- nothing to do with it for 3s (ward not castable). Game 014: Dire Lina stood 73 from her spot
@@ -747,7 +789,10 @@ local function LogWardGoal()
 	end
 	local loc = wardSpot.location
 	bot._wardGoal = bot._wardGoal or {}
-	local due, changed = WardGoal.Step(bot._wardGoal, WardGoal.Key(loc.x, loc.y), DotaTime())
+	-- The kind walked goes first in the next desire (WardGoal.KindOrder).
+	bot._wardKindGoal = WardGoal.NoteKind(bot._wardKindGoal, wardSpotKind, DotaTime())
+	-- Keyed on the spot as written: ValidateSpot's walkable shift is not a change (game 128 t=723).
+	local due, changed = WardGoal.Step(bot._wardGoal, WardGoal.SpotKey(wardSpot), DotaTime())
 	if not due then
 		return
 	end
@@ -755,7 +800,7 @@ local function LogWardGoal()
 	pcall(
 		print,
 		string.format(
-			"[SHy-WARD] t=%.0f %s goal spot=%s kind=%s role=%s at=%.0f,%.0f me=%.0f,%.0f dist=%d changed=%d switch=%s",
+			"[SHy-WARD] t=%.0f %s goal spot=%s kind=%s role=%s at=%.0f,%.0f me=%.0f,%.0f dist=%d changed=%d switch=%s miss=%s",
 			DotaTime(),
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 			wardSpot.label ~= nil and tostring(wardSpot.label) or WardGoal.Key(loc.x, loc.y),
@@ -767,7 +812,8 @@ local function LogWardGoal()
 			myLocation.y,
 			math.floor(GetUnitToLocationDistance(bot, loc)),
 			changed,
-			tostring(bot._wardSwitch or "none")
+			tostring(bot._wardSwitch or "none"),
+			tostring(bot._wardKindMiss or "-")
 		)
 	)
 end
@@ -1296,22 +1342,26 @@ function WardMode.YieldInEnemyTower()
 	return true
 end
 -- Goal hysteresis (lib/systems/ward_goal.lua ShouldSwitch): keep the spot picked earlier while it is on the list, until
--- a new pick is clearly closer after the minimum hold. Sets bot._wardSwitch (the goal line's `switch=`).
+-- a new pick is clearly closer after the minimum hold. Sets bot._wardSwitch (the goal line's `switch=`). One hold per
+-- kind (game 128, t=723-730: Techies' observer hold was dropped as soon as the sentry branch ran, so his observer goal
+-- came back as switch=new), keyed on the spot as written (WardGoal.SpotKey: the walkable shift of ValidateSpot is not
+-- a new spot).
 function WardMode.StickySpot(kind, spots, picked)
 	local now = DotaTime()
-	local hold = bot._wardHold
+	bot._wardHolds = bot._wardHolds or {}
+	local hold = bot._wardHolds[kind]
 	if picked == nil or picked.location == nil then
-		bot._wardHold = nil
+		bot._wardHolds[kind] = nil
 		return picked
 	end
-	if hold ~= nil and (hold.kind ~= kind or now - hold.seen > 5) then
+	if hold ~= nil and now - hold.seen > 5 then
 		hold = nil
 	end
-	local pickedKey = WardGoal.Key(picked.location.x, picked.location.y)
+	local pickedKey = WardGoal.SpotKey(picked)
 	local held = nil
 	if hold ~= nil then
 		for _, spot in pairs(spots or {}) do
-			if spot ~= nil and spot.location ~= nil and WardGoal.Key(spot.location.x, spot.location.y) == hold.key then
+			if spot ~= nil and spot.location ~= nil and WardGoal.SpotKey(spot) == hold.key then
 				held = spot
 				break
 			end
@@ -1340,11 +1390,12 @@ function WardMode.StickySpot(kind, spots, picked)
 		use = held
 	end
 	if why ~= nil then
-		bot._wardHold = { kind = kind, key = pickedKey, since = now, seen = now }
-		bot._wardSwitch = why
+		hold = { kind = kind, key = pickedKey, since = now, seen = now, why = why }
+		bot._wardHolds[kind] = hold
 	else
 		hold.seen = now
 	end
+	bot._wardSwitch = hold.why
 	return use
 end
 -- Drop the spots whose pre-horn walk passes a river power rune (#15, games 106 and 107; the rule and the evidence are in
