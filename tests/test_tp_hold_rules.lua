@@ -436,7 +436,7 @@ T.test(
 		T.eq(R.DefendLowHp(0.59, 3, 3), false, "three of ours there: go")
 		T.eq(R.DefendLowHp(0.59, 4, 3), true, "3 of ours against 4: hold")
 		local src = T.read("bots/ability_item_usage_generic.lua")
-		T.ok(string.find(src, "tp-hold why=low-hp-defend lane=%s tower=t%d", 1, true) ~= nil, "logged")
+		T.ok(string.find(src, "tp-hold why=low-hp-defend lane=%s tower=%s", 1, true) ~= nil, "logged")
 		-- The group-up point no longer skips the lone-into count until 2 of ours stand there.
 		T.eq(R.GROUP_UP_ALLIES, 2)
 		T.ok(string.find(src, "alliesAtPoint >= TpHoldRules.GROUP_UP_ALLIES", 1, true) ~= nil, "group-up counts")
