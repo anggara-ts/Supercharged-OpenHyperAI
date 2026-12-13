@@ -941,3 +941,40 @@ T.test("creep aggro: no drop without creeps on the bot (the hold after a cancel 
 	T.ok(bot._lhTiming ~= nil and bot._lhTiming.phase == "hold", "holding (3 cancels: no early restart)")
 	T.ok(not Timing.Dropped(bot, creep))
 end)
+
+-- #71 game 106: a deny counts the enemy heroes' hits not released yet (deny_timing.lua X.HeroHitsBefore via
+-- info.heroHits), but only at the last look: an earlier look would release on "kills" at once and read the swing as
+-- sure, so a hero hit that never comes could not be cancelled.
+T.test("wind-up: a deny counts the enemy heroes' coming hits at the last look only (game 106)", function()
+	local _, Timing, bot, creep, state = setup(60)
+	creep._team = bot:GetTeam()
+	Stub.time = 100
+	local calls = 0
+	local function heroHits()
+		calls = calls + 1
+		return 20
+	end
+	local function armFrames(count)
+		for _ = 1, count do
+			Stub.time = Stub.time + 1 / 30
+			Timing.Arm(bot, creep, { damage = 45, allowEarly = true, heroHits = heroHits })
+			Timing.Tick(bot)
+		end
+	end
+	Timing.Arm(bot, creep, { damage = 45, allowEarly = true, heroHits = heroHits })
+	state.activity = 1503
+	armFrames(3)
+	T.eq(bot._lhTiming.phase, "windup", "watching the wind-up")
+	T.eq(bot._lhTiming.early, true, "the first look reads the creep's own HP: an early swing")
+	T.eq(calls, 0, "the hero hits are not read before the last look")
+	for _ = 1, 30 do
+		armFrames(1)
+		if bot._lhTiming.phase ~= "windup" then
+			break
+		end
+	end
+	T.eq(bot._lhTiming.phase, "decided", "released: the hero's 20 brings the 60 HP within our 45")
+	T.ok(calls >= 1, "read at the last look")
+	T.eq(bot._lhTiming.heroHitCounted, 20, "the counted damage is kept for the deny line's hero-hit=")
+	T.eq(#state.orders, 0, "no cancel")
+end)
