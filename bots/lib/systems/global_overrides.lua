@@ -702,6 +702,8 @@ function CDOTA_Bot_Script:Action_UseAbility(ability)
 		CastRefusedEarly(self, ability, "Action_UseAbility")
 		return nil
 	end
+	-- The last cast order, for [SHy-STUCK] last= (#203, game 101 t=1660: action=6 using=true active=-).
+	self._lastCastAbility, self._lastCastAt = ability, DotaTime()
 	return originalActionUseAbility(self, ability)
 end
 local originalActionPushUseAbility = CDOTA_Bot_Script.ActionPush_UseAbility
@@ -710,6 +712,7 @@ function CDOTA_Bot_Script:ActionPush_UseAbility(ability)
 		CastRefusedEarly(self, ability, "ActionPush_UseAbility")
 		return nil
 	end
+	self._lastCastAbility, self._lastCastAt = ability, DotaTime()
 	return originalActionPushUseAbility(self, ability)
 end
 -- Every targeted or queued cast refuses a hidden ability or a missing/wrong target before it
@@ -785,6 +788,7 @@ local function GuardCast(method, targetKind)
 			CastRefused(self, ability, method, "nil-tree")
 			return nil
 		end
+		self._lastCastAbility, self._lastCastAt = ability, DotaTime()
 		if targetKind == "entity" then
 			LogCurseCast(self, ability, target)
 		end
@@ -1117,5 +1121,8 @@ if ChatGuard.originalChat == nil and CDOTA_Bot_Script.ActionImmediate_Chat ~= ni
 		return ChatGuard.originalChat(self, text, allChat)
 	end
 end
+-- Aeon Disk hold (#47): IsFullyCastable and the cast orders hold pure damage spells while the caster or the
+-- enemy they are aimed at has the Aeon Disk buff (bots/lib/systems/aeon_hold.lua). After the cast guards above.
+require(GetScriptDirectory() .. "/lib/systems/aeon_hold").Install()
 local GlobalOverrides = { orig_GetTeamPlayers = originalGetTeamPlayers, GetTeamPlayers = GetTeamPlayers }
 return GlobalOverrides
