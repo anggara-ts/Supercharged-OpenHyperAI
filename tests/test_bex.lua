@@ -206,6 +206,64 @@ T.test("bex rules: The Howling Mass from outside the fight, rolled at the cores 
 	T.eq(cores, 1, "one core")
 end)
 
+-- Live game 131 (build d3a0113), maintainer: "dagger may be suitable if she need to cast 1s ulti from outside team fight
+-- then dagger to jump into enemy group". Blink bought at 20:23, no cast by 29:00.
+T.test("bex rules: the mass-blink opener - window, group, ally or fight, timing (live game 131)", function()
+	local R = rules()
+	local function plan(over)
+		local o = {
+			massReady = true,
+			blinkReady = true,
+			mana = 600,
+			massCost = 275,
+			heroes = 2,
+			dist = 1000,
+			outsideReach = true,
+			alliesAtGroup = 1,
+			hp = 0.9,
+		}
+		for k, v in pairs(over or {}) do
+			o[k] = v
+		end
+		return R.MassBlinkPlan(o)
+	end
+	T.eq(select(2, plan()), "ally", "two heroes at 1000, an ally near them")
+	T.eq(plan({ alliesAtGroup = 0, stronger = true }), true, "no ally there, the fight read says we take it")
+	T.eq(select(2, plan({ alliesAtGroup = 0, stronger = true })), "fight", "why=fight")
+	T.eq(select(2, plan({ alliesAtGroup = 0 })), "alone", "no ally, a fight we do not take")
+	T.eq(select(2, plan({ heroes = 1 })), "few", "one hero is no group")
+	T.eq(select(2, plan({ dist = 650 })), "close", "650: inside the fight, the old rules")
+	T.eq(plan({ dist = 700 }), true, "700: the window's near edge")
+	T.eq(plan({ dist = 1400 }), true, "1400: the far edge (the blink lands 150 short)")
+	T.eq(select(2, plan({ dist = 1450 })), "far", "1450: too far")
+	T.eq(select(2, plan({ outsideReach = false })), "in-reach", "an enemy can already hit her")
+	T.eq(select(2, plan({ blinkReady = false })), "no-blink", "Blink on cooldown or hit in the last 3s")
+	T.eq(select(2, plan({ noItemsInMass = true })), "no-item-in-mass", "an earlier blink in the Mass did not move her")
+	T.eq(select(2, plan({ mana = 250 })), "mana", "mana under the Mass's 275")
+	T.eq(select(2, plan({ massReady = false })), "no-mass", "Mass on cooldown")
+	T.eq(select(2, plan({ hp = 0.4 })), "hp", "never an escape")
+	T.eq(select(2, plan({ hardRetreat = true })), "retreat", "hard retreat")
+	-- Timing: AbilityCastPoint 1.0 + transform_duration 0.5 after the order.
+	T.eq(R.MassBlinkDue({ now = 11.4, orderAt = 10, castPoint = 1.0, transform = 0.5, massUp = true }), "wait", "1.4s")
+	T.eq(R.MassBlinkDue({ now = 11.5, orderAt = 10, castPoint = 1.0, transform = 0.5, massUp = true }), "blink", "1.5s")
+	T.eq(R.MassBlinkDue({ now = 11.5, orderAt = 10, massUp = true }), "blink", "game data defaults 1.0 + 0.5")
+	T.eq(R.MassBlinkDue({ now = 12.0, orderAt = 10, massUp = false }), "wait", "Mass not up yet")
+	T.eq(R.MassBlinkDue({ now = 12.5, orderAt = 10, massUp = false }), "late", "no Mass 1s after the blink was due")
+	-- The aim: the group's middle, inside blink_range 1200 (past it the game blinks only 960).
+	local x, y, length = R.MassBlinkSpot(0, 0, 1000, 0)
+	T.eq(x, 1000, "1000: the middle itself")
+	T.eq(y, 0, "y")
+	T.eq(length, 1000, "length")
+	x, _, length = R.MassBlinkSpot(0, 0, 1400, 0)
+	T.eq(x, 1150, "1400: clamped 50 inside the range")
+	T.eq(length, 1150, "clamped length")
+	-- The result 0.5s after the order: the Mass alone rolls at most 550 x 0.5 = 275.
+	T.eq(R.MassBlinkResult(1000, 15), true, "moved 1000: items work in the Mass")
+	T.eq(select(2, R.MassBlinkResult(40, 0)), true, "no move, no cooldown: the order was not taken")
+	T.eq(select(2, R.MassBlinkResult(40, 3)), false, "no move with a cooldown proves nothing")
+	T.eq(R.MassBlinkResult(275, 0), false, "the Mass's own roll is no blink")
+end)
+
 -- Live game 7132d75 (2026-12-13, ~61:00), maintainer: "bex cast ulti and just back and forth outside the team fight
 -- area looks like [a coward] while the HP is relatively high. she also used ulti to run away previously, the ulti is not
 -- meant for that".
@@ -445,7 +503,7 @@ T.test("bex rules: the combo needs all three spells and their mana", function()
 	)
 end)
 
-T.test("bex rules: Grasp first whenever an anchor catches two, horror first only without one (2026-12-13)", function()
+T.test("bex rules: Grasp first on an anchor with two, then horror first, then an anchor with one (game 131)", function()
 	local R = rules()
 	local variant, caught, rooted =
 		R.ComboPlan({ graspFirst = { caught = 3, rooted = 2 }, horrorFirst = { caught = 2, rooted = 2 } })
@@ -458,11 +516,12 @@ T.test("bex rules: Grasp first whenever an anchor catches two, horror first only
 		R.ComboPlan({ graspFirst = { caught = 1, rooted = 1 }, horrorFirst = { caught = 1, rooted = 2 } })
 	T.eq(variant, "horror-first", "no anchor with two, one circle roots two")
 	T.eq(rooted, 2, "rooted")
-	T.eq(
-		R.ComboPlan({ graspFirst = { caught = 1, rooted = 1 }, horrorFirst = { caught = 3, rooted = 1 } }),
-		nil,
-		"one rooted: no combo"
-	)
+	-- Maintainer, live game 131: "no need to limit grasp to 2+ enemy hero, 1 hero is fine".
+	variant, caught = R.ComboPlan({ graspFirst = { caught = 1, rooted = 1 }, horrorFirst = { caught = 3, rooted = 1 } })
+	T.eq(variant, "grasp-first", "one caught, one rooted: Grasp first on the one-hero anchor")
+	T.eq(caught, 1, "caught=1")
+	T.eq(R.ComboPlan({ horrorFirst = { caught = 3, rooted = 1 } }), nil, "no anchor, one rooted: no combo")
+	T.eq(R.ComboPlan({ graspFirst = { caught = 0, rooted = 0 } }), nil, "an anchor that catches nobody")
 	T.eq(R.ComboPlan({ graspFirst = { caught = 2, rooted = 0 } }), "grasp-first", "Grasp first alone")
 end)
 
@@ -938,6 +997,123 @@ T.test("bex: a roll whose spot emptied during the hold is dropped, not cast (liv
 	T.eq(#orders, 0, "no enemy hero in reach: no Mass")
 	T.ok(printed("hold%-drop cause=no%-group kind=mass why=roll heroes=0"), "the drop line")
 	T.eq(bot._bexMass, nil, "no Mass tracked")
+end)
+
+-- The mass-blink scene of live game 131: two enemy heroes 1000 from her, an ally 300 short of them, Mass and Blink ready,
+-- the outpost hold on. Returns X, bot, orders, blink, inMass (set it to put her in the Mass), enemies.
+local function massBlinkScene()
+	local X = loadBex()
+	local bot, orders = ready({ "bex_howling_mass" })
+	local mass = bot:GetAbilityByName("bex_howling_mass")
+	mass.GetCastPoint = function()
+		return 1.0
+	end
+	mass.GetSpecialValueFloat = function(_, key)
+		return key == "transform_duration" and 0.5 or 0
+	end
+	local blink = Stub.newAbility("item_blink", bot)
+	blink.IsFullyCastable = function()
+		return true
+	end
+	bot._items[0] = blink
+	bot.GetActiveMode = function()
+		return BOT_MODE_OUTPOST or 26
+	end
+	local ally
+	for _, unit in ipairs(Stub.teams[GetTeam()]) do
+		if unit ~= bot then
+			ally = ally or unit
+			unit._loc = bot._loc + Vector(-6000, 0, 0)
+		end
+	end
+	ally._loc = bot._loc + Vector(700, 0, 0)
+	local enemies = Stub.teams[GetOpposingTeam()]
+	enemies[1]._loc = bot._loc + Vector(1000, 0, 0)
+	enemies[2]._loc = bot._loc + Vector(1000, 150, 0)
+	local state = { inMass = false }
+	bot.HasModifier = function(_, name)
+		return state.inMass and name == "modifier_bex_howling_mass"
+	end
+	return X, bot, orders, blink, state, enemies
+end
+
+T.test("bex: live game 131 - the Mass from outside the fight, then Blink into the group 1.5s later", function()
+	local X, bot, orders, _, state, enemies = massBlinkScene()
+	Stub.time = 10
+	X.SkillsComplement()
+	T.eq(orders[1], "bex_howling_mass", "the Mass from where she stands")
+	T.ok(printed("mass%-blink step=cast at=%S+ dist=10%d%d heroes=2 blinkCd=0%.0 why=ally"), "the cast line")
+	T.ok(printed("howling%-mass why=mass%-blink heroes=2"), "the Mass line")
+	T.eq(X.BlinkInitiateGate(enemies[1]), false, "no generic blink-initiate on top")
+	T.ok(printed("blink%-gate skip why=mass%-blink"), "the gate line")
+	-- The Mass is up after the cast point; the blink waits for the transform.
+	state.inMass = true
+	Stub.time = 11.0
+	X.CastHoldTick()
+	Stub.time = 11.4
+	X.CastHoldTick()
+	T.eq(#orders, 1, "no order before cast point + transform")
+	T.ok(bot._castHoldUntil ~= nil and bot._castHoldUntil > 11.4, "the hold stays on for the blink")
+	Stub.time = 11.5
+	X.CastHoldTick()
+	T.eq(orders[2], "item_blink", "Blink 1.5s after the Mass order")
+	T.eq(#orders, 2, "nothing else in that think")
+	T.ok(printed("mass%-blink step=blink at=%S+ dist=10%d%d heroes=2 blinkCd=0%.0 why=ally"), "the blink line")
+	-- She landed in the group.
+	bot._loc = bot._loc + Vector(1000, 75, 0)
+	Stub.time = 11.7
+	X.CastHoldTick()
+	T.eq(#orders, 2, "no Mass order until the blink is measured")
+	Stub.time = 12.0
+	X.CastHoldTick()
+	T.ok(printed("mass%-blink%-result moved=1003 ok=true"), "the result line")
+	T.eq(bot._bexMassNoItems, nil, "items work in the Mass")
+	T.eq(X.MassBlinkBusy(), false, "the opener is done")
+end)
+
+T.test("bex: live game 131 - a blink that does not move her turns the opener off for the game", function()
+	local X, bot, orders, _, state = massBlinkScene()
+	Stub.time = 10
+	X.SkillsComplement()
+	state.inMass = true
+	Stub.time = 11.5
+	X.CastHoldTick()
+	T.eq(orders[2], "item_blink", "the blink order")
+	Stub.time = 12.0
+	X.CastHoldTick()
+	T.ok(printed("mass%-blink%-result moved=0 ok=false blinkCd=0%.0"), "not moved, no cooldown")
+	T.ok(printed("mass%-blink step=fail at=%S+ dist=0 heroes=2 blinkCd=0%.0 why=no%-item%-in%-mass"), "the fail line")
+	T.eq(bot._bexMassNoItems, true, "marked for the game")
+	-- The next Mass ready: no opener.
+	state.inMass = false
+	bot._bexMass = nil
+	Stub.time = 200
+	X.SkillsComplement()
+	local casts = 0
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "mass%-blink step=cast") then
+			casts = casts + 1
+		end
+	end
+	T.eq(casts, 1, "no second opener")
+end)
+
+T.test("bex: live game 131 - a Blink hit onto cooldown in the transform is a fail, not a verdict on items", function()
+	local X, bot, orders, blink, state = massBlinkScene()
+	Stub.time = 10
+	X.SkillsComplement()
+	state.inMass = true
+	blink.IsFullyCastable = function()
+		return false
+	end
+	blink.GetCooldownTimeRemaining = function()
+		return 3
+	end
+	Stub.time = 11.5
+	X.CastHoldTick()
+	T.eq(#orders, 1, "no blink order")
+	T.ok(printed("mass%-blink step=fail at=%S+ dist=0 heroes=2 blinkCd=3%.0 why=blink%-cd"), "the fail line")
+	T.eq(bot._bexMassNoItems, nil, "items not judged")
 end)
 
 T.test("bex: in The Howling Mass the items are probed once, 1s in", function()
@@ -1917,9 +2093,14 @@ end)
 
 -- 15. The combo on the skill effects and ranges (maintainer, 2026-12-13) --------------------------------------------
 
-T.test("bex rules: combo anchors - two caught, never herself, far side only when safe, a tower first", function()
+T.test("bex rules: combo anchors - one caught is enough, two preferred, never herself, far side when safe", function()
 	local R = rules()
-	T.eq(R.ComboAnchorScore({ kind = "hero", caught = 1, nearSide = true }), 0, "one hero (game 130: 34 of 39 Grasps)")
+	-- Maintainer, live game 131: "1 hero is fine" (Grasp cooldown 26/22/18/14 in npc_dota_hero_bex.txt).
+	local one = R.ComboAnchorScore({ kind = "hero", caught = 1, nearSide = true })
+	T.ok(one > 0, "one hero caught")
+	T.eq(R.ComboAnchorScore({ kind = "hero", caught = 0, nearSide = true }), 0, "nobody caught")
+	local oneTower = R.ComboAnchorScore({ kind = "tower", caught = 1 })
+	T.ok(R.ComboAnchorScore({ kind = "creep", caught = 2, nearSide = false, safe = true }) > oneTower, "two beat one")
 	T.eq(R.ComboAnchorScore({ kind = "self", caught = 3, nearSide = true, safe = true }), 0, "never herself")
 	T.eq(R.ComboAnchorScore({ kind = "creep", caught = 2, nearSide = false, safe = false }), 0, "far side, in reach")
 	T.ok(R.ComboAnchorScore({ kind = "creep", caught = 2, nearSide = false, safe = true }) > 0, "far side, safe")
@@ -1988,6 +2169,16 @@ T.test("bex: game 130 - no combo when the enemy heroes kill her in under 3.6s (t
 	X.SkillsComplement()
 	T.eq(bot._bexCombo, nil, "no combo")
 	T.ok(printed("combo%-skip why=dying variant=grasp%-first caught=2 toDie=1%.5"), "the skip line")
+end)
+
+T.test("bex: live game 131 - the combo Grasps an anchor next to one enemy hero", function()
+	local X, bot, orders, ally, enemies = comboScene()
+	enemies[2]._loc = bot._loc + Vector(-3000, 0, 0)
+	Stub.time = 0
+	X.SkillsComplement()
+	T.eq(orders[1], "bex_eldritch_grasp", "Eldritch Grasp")
+	T.ok(printed("combo variant=grasp%-first anchor=%S+ kind=hero caught=1 step=grasp at=0%.0"), "caught=1")
+	T.ok(bot._bexCombo ~= nil and bot._bexCombo.anchor == ally, "on the ally next to the hero")
 end)
 
 T.test("bex: the combo ends when every latch snapped before the pull", function()

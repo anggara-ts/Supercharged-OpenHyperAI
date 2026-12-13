@@ -218,7 +218,12 @@ end
 -- instantly followed by skill 1. then scream 3rd skill towards those rooted enemies"): Eldritch Grasp, Cosmic Horrors
 -- and Shriek in a row, which needs all three ready and the mana for all three (AbilityManaCost: Grasp 80-110,
 -- Horrors 90-150, Shriek 100-130). c: graspReady, horrorsReady, shriekReady, mana, cost (the three costs added).
+-- COMBO_MIN_HEROES: the catch a combo prefers (two or more), and what a horror-first circle must root. COMBO_MIN_CAUGHT:
+-- the least a Grasp-first anchor may catch (maintainer, live game 131: "no need to limit grasp to 2+ enemy hero, 1 hero is
+-- fine. the cooldown is only 16s"; npc_dota_hero_bex.txt gives Eldritch Grasp AbilityCooldown 26/22/18/14, -4 with
+-- special_bonus_unique_bex_eldritch_grasp_cooldown; 16 is Cosmic Horrors'. Still short from level 3, so one hero it is).
 BexRules.COMBO_MIN_HEROES = 2
+BexRules.COMBO_MIN_CAUGHT = 1
 function BexRules.ComboReady(c)
 	return c.graspReady == true
 		and c.horrorsReady == true
@@ -230,14 +235,19 @@ end
 -- { caught = enemy heroes within tentacle_range of the best allowed anchor (BexRules.ComboAnchorScore), rooted = how
 -- many of them one Cosmic Horrors circle covers } or nil. o.horrorFirst: { rooted = heroes the best Cosmic Horrors
 -- circle covers, caught = heroes within tentacle_range of that spot } or nil. Grasp first whenever an anchor catches
--- COMBO_MIN_HEROES; horror first only when none does but one Horrors circle roots COMBO_MIN_HEROES (a horror spawns
--- per hero hit, and Grasp then goes on one). Returns variant ("grasp-first" / "horror-first") or nil, caught, rooted.
+-- COMBO_MIN_HEROES; else horror first when one Horrors circle roots COMBO_MIN_HEROES (a horror spawns per hero hit, and
+-- Grasp then goes on one); else Grasp first on an anchor that catches COMBO_MIN_CAUGHT (one hero, live game 131). Returns
+-- variant ("grasp-first" / "horror-first") or nil, caught, rooted.
 function BexRules.ComboPlan(o)
-	if o.graspFirst ~= nil and (o.graspFirst.caught or 0) >= BexRules.COMBO_MIN_HEROES then
-		return "grasp-first", o.graspFirst.caught, o.graspFirst.rooted or 0
+	local graspCaught = o.graspFirst ~= nil and (o.graspFirst.caught or 0) or 0
+	if graspCaught >= BexRules.COMBO_MIN_HEROES then
+		return "grasp-first", graspCaught, o.graspFirst.rooted or 0
 	end
 	if o.horrorFirst ~= nil and (o.horrorFirst.rooted or 0) >= BexRules.COMBO_MIN_HEROES then
 		return "horror-first", o.horrorFirst.caught or 0, o.horrorFirst.rooted
+	end
+	if graspCaught >= BexRules.COMBO_MIN_CAUGHT then
+		return "grasp-first", graspCaught, o.graspFirst.rooted or 0
 	end
 	return nil, 0, 0
 end
@@ -247,14 +257,15 @@ end
 -- "creep", "horror", "self"), caught (enemy heroes within tentacle_range of it), nearSide (it is nearer our fountain
 -- than the enemies' middle: the pull drags them toward our side), safe (from her back-off spot no caught hero is in
 -- his attack reach), allyHp / allyRetreating (an allied hero anchor). Returns a score, 0 for not this one:
---   fewer than COMBO_MIN_HEROES caught: 0;
+--   fewer than COMBO_MIN_CAUGHT caught (one hero since live game 131): 0;
 --   herself: 0 (the pull lands them tentacle_pull_to_range 150 from the anchor, so on herself she is always in reach);
 --   an allied hero who runs or is under 0.35 HP: 0 (the pull would drop the enemies on him);
 --   the far side of the group (deeper toward them): only when safe;
---   else 100 per caught hero, +50 for a tower (it shoots the clump), +25 for the near side.
+--   else 100 per caught hero (a two-hero anchor beats any one-hero anchor), +50 for a tower (it shoots the clump), +25
+--   for the near side.
 function BexRules.ComboAnchorScore(o)
 	local caught = o.caught or 0
-	if caught < BexRules.COMBO_MIN_HEROES or o.kind == "self" then
+	if caught < BexRules.COMBO_MIN_CAUGHT or o.kind == "self" then
 		return 0
 	end
 	if o.kind == "hero" and (o.allyRetreating or (o.allyHp or 1) < 0.35) then
@@ -487,6 +498,115 @@ end
 -- (o.heroes) within MASS_REACH (o.dist) then, or it is dropped.
 function BexRules.RollStillOn(o)
 	return (o.heroes or 0) >= 1 and (o.dist or math.huge) <= BexRules.MASS_REACH
+end
+
+-- The mass-blink opener (maintainer, live game 131: "dagger may be suitable if she need to cast 1s ulti from outside
+-- team fight then dagger to jump into enemy group"): The Howling Mass cast where she stands, outside the fight, then
+-- Blink Dagger into the group once the transform is over. Game data: bex_howling_mass AbilityCastPoint 1.0,
+-- transform_duration 0.5, max_velocity 550 (npc_dota_hero_bex.txt, client 7029); item_blink blink_range 1200,
+-- blink_range_clamp 960 (an aim past the range lands only 960 away), blink_damage_cooldown 3.0 (items.txt).
+-- Game 131 (build d3a0113): Blink bought at 20:23 and never cast by 29:00; 3 Masses, the Grasps caught one hero.
+BexRules.MASS_BLINK_MIN = 700
+BexRules.MASS_BLINK_MAX = 1400
+BexRules.MASS_BLINK_HEROES = 2
+BexRules.MASS_BLINK_ALLY = 1500
+BexRules.BLINK_RANGE = 1200
+-- The aim stays this far inside blink_range: past it the game blinks only blink_range_clamp 960.
+BexRules.BLINK_AIM_INSET = 50
+BexRules.MASS_CAST_POINT = 1.0
+BexRules.MASS_TRANSFORM = 0.5
+-- No modifier this long after the blink was due: the Mass never came up.
+BexRules.MASS_BLINK_LATE = 1.0
+-- The blink moved her when she went this far in MASS_BLINK_CHECK seconds: more than the rolling Mass alone covers
+-- (max_velocity 550 x 0.5 = 275).
+BexRules.MASS_BLINK_MOVED = 300
+BexRules.MASS_BLINK_CHECK = 0.5
+
+-- Whether to open with the mass-blink. o: massReady, blinkReady (castable, so not damage-disabled), noItemsInMass (a
+-- blink in an earlier Mass of this game did not move her), mana, massCost, heroes (enemy heroes at the group spot), dist
+-- (her distance to it), outsideReach (no enemy hero within his attack range + 150 of her), alliesAtGroup (our heroes
+-- within MASS_BLINK_ALLY of the spot, Bex not counted), stronger (the fight read: we take this fight), hp, retreating,
+-- hardRetreat. Returns ok, why: "ally" / "fight" when ok, else the first reason not ("no-mass", "no-blink",
+-- "no-item-in-mass", "mana", "retreat", "hp", "few", "close", "far", "in-reach", "alone").
+function BexRules.MassBlinkPlan(o)
+	if not o.massReady then
+		return false, "no-mass"
+	end
+	if not o.blinkReady then
+		return false, "no-blink"
+	end
+	if o.noItemsInMass then
+		return false, "no-item-in-mass"
+	end
+	if (o.mana or 0) < (o.massCost or math.huge) then
+		return false, "mana"
+	end
+	if o.hardRetreat or o.retreating then
+		return false, "retreat"
+	end
+	if (o.hp or 0) < 0.5 then
+		return false, "hp"
+	end
+	if (o.heroes or 0) < BexRules.MASS_BLINK_HEROES then
+		return false, "few"
+	end
+	local dist = o.dist or math.huge
+	if dist < BexRules.MASS_BLINK_MIN then
+		return false, "close"
+	end
+	if dist > BexRules.MASS_BLINK_MAX then
+		return false, "far"
+	end
+	if not o.outsideReach then
+		return false, "in-reach"
+	end
+	if (o.alliesAtGroup or 0) >= 1 then
+		return true, "ally"
+	end
+	if o.stronger then
+		return true, "fight"
+	end
+	return false, "alone"
+end
+
+-- When the blink goes after the Mass order at orderAt: cast point + transform (1.0 + 0.5 = 1.5s), and only with the
+-- Mass up. Returns "wait", "blink", or "late" (no Mass MASS_BLINK_LATE after it was due).
+function BexRules.MassBlinkDue(o)
+	local castPoint = (o.castPoint or 0) > 0 and o.castPoint or BexRules.MASS_CAST_POINT
+	local transform = (o.transform or 0) > 0 and o.transform or BexRules.MASS_TRANSFORM
+	local dueAt = o.orderAt + castPoint + transform
+	if o.now < dueAt then
+		return "wait", dueAt
+	end
+	if o.massUp then
+		return "blink", dueAt
+	end
+	if o.now >= dueAt + BexRules.MASS_BLINK_LATE then
+		return "late", dueAt
+	end
+	return "wait", dueAt
+end
+
+-- The blink aim: the group spot (gx, gy) seen from Bex (bx, by), at most BLINK_RANGE - BLINK_AIM_INSET away. Returns
+-- x, y and the blink's length.
+function BexRules.MassBlinkSpot(bx, by, gx, gy)
+	local dx, dy = gx - bx, gy - by
+	local length = math.sqrt(dx * dx + dy * dy)
+	local reach = BexRules.BLINK_RANGE - BexRules.BLINK_AIM_INSET
+	if length <= reach then
+		return gx, gy, length
+	end
+	return bx + dx / length * reach, by + dy / length * reach, reach
+end
+
+-- The answer MASS_BLINK_CHECK after the blink order: moved (how far she went), blinkCd (the Blink's cooldown then).
+-- Returns ok, and noItem: true only when she did not move and the Blink never went on cooldown (the order was not
+-- taken); a cooldown with no move (a hero hit her in that frame) proves nothing.
+function BexRules.MassBlinkResult(moved, blinkCd)
+	if moved >= BexRules.MASS_BLINK_MOVED then
+		return true, false
+	end
+	return false, (blinkCd or 0) <= 0
 end
 
 -- Enemy weights for the roll: a core (pos 1-3) counts MASS_CORE_WEIGHT, a support 1 (maintainer: "prioritizing enemy

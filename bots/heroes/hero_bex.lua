@@ -1008,14 +1008,16 @@ function X.FireMass(pending, held, waited)
 	-- t=3651: why=roll heroes=0 printed the heroes within 600 of her, which a roll from 1249 away never has); for a
 	-- team-fight or engage cast the heroes within 600 (near=).
 	local heroes = near
-	if pending.why == "roll" then
+	local massBlink = pending.why == "mass-blink"
+	if pending.why == "roll" or massBlink then
 		local group = X.UpdateGroup()
 		if not BexRules.RollStillOn({ heroes = group.heroes, dist = group.dist }) then
 			bot._bexHoldWantAt = nil
 			X.Log(
 				"hold-drop",
 				5,
-				"hold-drop cause=no-group kind=mass why=roll heroes=%d dist=%.0f waited=%.2f",
+				"hold-drop cause=no-group kind=mass why=%s heroes=%d dist=%.0f waited=%.2f",
+				pending.why,
 				group.heroes,
 				math.min(group.dist, 99999),
 				waited
@@ -1048,6 +1050,9 @@ function X.FireMass(pending, held, waited)
 		deaths = okDeaths and deaths or nil,
 	}
 	bot._castHoldUntil = now + MASS_HOLD
+	if massBlink then
+		X.MassBlinkCast(bot._bexMass, ctx, now)
+	end
 	bot:Action_UseAbility(howlingMassAbility)
 end
 
@@ -1567,8 +1572,19 @@ function X.ConsiderHowlingMass()
 	end
 	-- The best group to roll at within reach (cores weigh more), for the cast from outside the fight (X.UpdateGroup).
 	local group = bot._bexGroup or X.UpdateGroup()
-	local here = X.GateAt(bot:GetLocation(), heroesNear)
 	local hardRetreat = DotaTime() < (bot._hardRetreatUntil or -1)
+	-- The mass-blink opener first (X.MassBlinkCheck); the rules below when it does not apply.
+	local blinkOk, blinkWhy, blinkAllies = X.MassBlinkCheck(group, hardRetreat)
+	if blinkOk then
+		bot._bexMassCtx = {
+			allies = blinkAllies,
+			around = math.max(group.heroes, group.around or 0),
+			gate = group.gate or "ok",
+			blinkWhy = blinkWhy,
+		}
+		return BOT_ACTION_DESIRE_HIGH, "mass-blink"
+	end
+	local here = X.GateAt(bot:GetLocation(), heroesNear)
 	local cast, why, skip = BexRules.HowlingMass({
 		hardRetreat = hardRetreat,
 		hereGate = here.gate,
@@ -1640,6 +1656,10 @@ end
 -- the Mass moves (moved=943 and 2181); howling-mass-steer shows whether these orders steer it.
 function X.MassTick()
 	if not bot:HasModifier(MASS_MODIFIER) then
+		return
+	end
+	-- The mass-blink opener: no other order until its blink is out and measured.
+	if X.MassBlinkTick() then
 		return
 	end
 	X.TrackEngorge()
@@ -2174,12 +2194,13 @@ end
 -- latch_range 650-800 (the latch snaps beyond it), slow_pct 25-40, duration 3.0 then a pull to tentacle_pull_to_range
 -- 150 at pull_speed 1800; Cosmic Horrors range 900, lands 1.05s after the order, impact_radius 275, root 1.0-2.5;
 -- Shriek range 1100, cast point 0.3, projectile_speed 1500.
---   Grasp first (an anchor with two or more enemy heroes in tentacle_range, BexRules.ComboAnchorScore): Eldritch Grasp
---   on it; during the 3s she walks back to BexRules.ComboBackSpot (950 from the anchor, 1050 with Aether Lens: inside
---   the Shriek's range, while the latched heroes are slowed and tethered); Cosmic Horrors at the anchor, ordered to
---   land when the pull does (BexRules.ComboTiming); Shriek at the anchor from there, timed to reach the clump then.
---   Horror first (no anchor with two, one Horrors circle roots two): Cosmic Horrors on them, Eldritch Grasp on a horror
---   that spawned, the Shriek at the rooted heroes at once.
+--   Grasp first (an anchor with enemy heroes in tentacle_range, BexRules.ComboAnchorScore; two or more preferred, one
+--   is enough since live game 131): Eldritch Grasp on it; during the 3s she walks back to BexRules.ComboBackSpot (950
+--   from the anchor, 1050 with Aether Lens: inside the Shriek's range, while the latched heroes are slowed and
+--   tethered); Cosmic Horrors at the anchor, ordered to land when the pull does (BexRules.ComboTiming); Shriek at the
+--   anchor from there, timed to reach the clump then.
+--   Horror first (no anchor with two, one Horrors circle roots two; it beats a one-hero anchor): Cosmic Horrors on
+--   them, Eldritch Grasp on a horror that spawned, the Shriek at the rooted heroes at once.
 -- Gates (BexRules.ComboGate): all three ready with their mana, not in a hard retreat, toDie not under COMBO_SECONDS, no
 -- unlatched enemy hero within COMBO_CLOSE of her.
 -- Unverified, so logged: whether the root stops the pull (combo-end pulled= against rooted=; game 130 t=3860 read
@@ -2296,7 +2317,7 @@ function X.BestComboAnchor(range, tentacle)
 	local backDist = X.ComboBackDist()
 	local function consider(unit, kind)
 		local heroes = HittableHeroesNear(unit:GetLocation(), tentacle)
-		if #heroes < BexRules.COMBO_MIN_HEROES then
+		if #heroes < BexRules.COMBO_MIN_CAUGHT then
 			return
 		end
 		local anchorLoc = unit:GetLocation()
@@ -2880,7 +2901,7 @@ function X.TrackMass()
 	if bot:HasModifier(MASS_MODIFIER) then
 		if not state.up then
 			state.up, state.upAt = true, now
-			if bot._bexShriek == nil then
+			if bot._bexShriek == nil and not X.MassBlinkBusy() then
 				X.ReleaseHold()
 			end
 		end
@@ -2936,6 +2957,9 @@ function X.TrackMass()
 			)
 			return
 		end
+		if state.blink ~= nil then
+			X.MassBlinkLog("fail", bot:GetLocation(), 0, 0, -1, "no-mass")
+		end
 		X.Log(
 			"mass-end",
 			1,
@@ -2959,6 +2983,215 @@ function X.TrackMass()
 		Fu.GetHP(bot),
 		X.MassCastList()
 	)
+end
+
+-- The mass-blink opener (maintainer, live game 131: "dagger may be suitable if she need to cast 1s ulti from outside
+-- team fight then dagger to jump into enemy group"; rules and game data in BexRules.MassBlinkPlan). The Mass goes out
+-- where she stands, 700-1400 from a group of two or more and out of their reach; 1.5s after the order (cast point 1.0 +
+-- transform 0.5) she blinks to the group's middle, then Engorge, Grasp and Horrors run as in any Mass (X.MassTick).
+-- Whether an item order works in the Mass is unverified (game 131's mass-items probe read the items castable, but
+-- none was used): mass-blink-result moved= answers it, and a blink that did not move her and never went on cooldown
+-- turns the opener off for the rest of the game (bot._bexMassNoItems).
+-- [SHy-BEX] mass-blink step=cast|blink|fail|skip at= dist= heroes= blinkCd= why=; mass-blink-result moved= ok=.
+local BLINK_ITEMS = {
+	item_blink = true,
+	item_overwhelming_blink = true,
+	item_swift_blink = true,
+	item_arcane_blink = true,
+}
+
+-- Her Blink Dagger (or an upgraded one) in slots 0-5, or nil.
+function X.BlinkItem()
+	for slot = 0, 5 do
+		local item = bot:GetItemInSlot(slot)
+		if item ~= nil and not item:IsNull() and BLINK_ITEMS[item:GetName()] then
+			return item
+		end
+	end
+	return nil
+end
+
+function X.MassBlinkLog(step, at, dist, heroes, blinkCd, why)
+	X.Log(
+		"mass-blink-" .. step,
+		step == "skip" and 10 or 0,
+		"mass-blink step=%s at=%.0f,%.0f dist=%.0f heroes=%d blinkCd=%.1f why=%s",
+		step,
+		at.x,
+		at.y,
+		dist,
+		heroes,
+		blinkCd,
+		why
+	)
+end
+
+-- Whether the opener applies now at the enemy group (X.UpdateGroup). Returns ok, why ("ally" / "fight", or why not)
+-- and our heroes near the group. Nothing is read without a Blink: most of the game she has none.
+function X.MassBlinkCheck(group, hardRetreat)
+	local item = X.BlinkItem()
+	if item == nil then
+		return false, "no-blink", 0
+	end
+	local spot = group.x ~= nil and Vector(group.x, group.y, bot:GetLocation().z) or nil
+	local allies = 0
+	if spot ~= nil then
+		for _, ally in pairs(Fu.GetAlliesNearLoc(spot, BexRules.MASS_BLINK_ALLY) or {}) do
+			if ally ~= bot and Fu.IsValidHero(ally) and not ally:IsIllusion() then
+				allies = allies + 1
+			end
+		end
+	end
+	-- The fight read (Fu.WeAreStronger) only when no ally is there: it walks every unit.
+	local stronger = false
+	if allies == 0 and spot ~= nil and group.heroes >= BexRules.MASS_BLINK_HEROES then
+		local okStrong, strong = pcall(Fu.WeAreStronger, bot, BexRules.MASS_BLINK_MAX + 200)
+		stronger = okStrong and strong == true
+	end
+	local ok, why = BexRules.MassBlinkPlan({
+		massReady = Fu.CanCastAbility(howlingMassAbility),
+		blinkReady = item:IsFullyCastable(),
+		noItemsInMass = bot._bexMassNoItems == true,
+		mana = bot:GetMana(),
+		massCost = howlingMassAbility:GetManaCost(),
+		heroes = group.heroes,
+		dist = group.dist,
+		outsideReach = X.OutsideReach(),
+		alliesAtGroup = allies,
+		stronger = stronger,
+		hp = hpRatio,
+		retreating = context.isRetreating,
+		hardRetreat = hardRetreat,
+	})
+	-- A near miss with both ready says why (a group of two or more within reach of the opener).
+	if
+		not ok
+		and spot ~= nil
+		and why ~= "no-blink"
+		and why ~= "no-mass"
+		and why ~= "no-item-in-mass"
+		and group.heroes >= BexRules.MASS_BLINK_HEROES
+		and group.dist <= BexRules.MASS_BLINK_MAX + 300
+	then
+		X.MassBlinkLog("skip", spot, group.dist, group.heroes, item:GetCooldownTimeRemaining(), why)
+	end
+	return ok, why, allies
+end
+
+-- The opener is on its way: the Mass order waits in the hold, or its blink is not out and measured yet.
+function X.MassBlinkBusy()
+	local pending = bot._bexPending
+	if pending ~= nil and pending.why == "mass-blink" then
+		return true
+	end
+	local state = bot._bexMass
+	return state ~= nil and state.blink ~= nil and state.blink.phase ~= "done"
+end
+
+-- At the Mass order (X.FireMass): the opener's state on the Mass, the cast line, and the hold until the blink is out.
+function X.MassBlinkCast(state, ctx, now)
+	local group = bot._bexGroup or {}
+	state.blink = { phase = "wait", why = ctx.blinkWhy or "-" }
+	local spot = group.x ~= nil and Vector(group.x, group.y, 0) or bot:GetLocation()
+	local item = X.BlinkItem()
+	X.MassBlinkLog(
+		"cast",
+		spot,
+		math.min(group.dist or 0, 99999),
+		group.heroes or 0,
+		item ~= nil and item:GetCooldownTimeRemaining() or -1,
+		state.blink.why
+	)
+	bot._castHoldUntil = now + BexRules.MASS_CAST_POINT + BexRules.MASS_TRANSFORM + 0.6
+end
+
+-- Every think of the Mass, before its other orders (X.MassTick). Returns true while the opener holds the orders: up to
+-- the blink (cast point + transform after the order, BexRules.MassBlinkDue), and MASS_BLINK_CHECK after it, when
+-- mass-blink-result says how far she went.
+function X.MassBlinkTick()
+	local state = bot._bexMass
+	local plan = state ~= nil and state.blink or nil
+	if plan == nil or plan.phase == "done" then
+		return false
+	end
+	local now = DotaTime()
+	if plan.phase == "wait" then
+		local due = BexRules.MassBlinkDue({
+			now = now,
+			orderAt = state.start,
+			castPoint = howlingMassAbility:GetCastPoint(),
+			transform = howlingMassAbility:GetSpecialValueFloat("transform_duration"),
+			massUp = true,
+		})
+		if due == "wait" then
+			bot._castHoldUntil = math.max(bot._castHoldUntil or now, now + 0.3)
+			return true
+		end
+		return X.MassBlinkFire(plan, now)
+	end
+	if now - plan.at < BexRules.MASS_BLINK_CHECK then
+		bot._castHoldUntil = math.max(bot._castHoldUntil or now, now + 0.3)
+		return true
+	end
+	plan.phase = "done"
+	local moved = GetUnitToLocationDistance(bot, plan.from)
+	local blinkCd = (plan.item ~= nil and not plan.item:IsNull()) and plan.item:GetCooldownTimeRemaining() or -1
+	local ok, noItem = BexRules.MassBlinkResult(moved, blinkCd)
+	X.Log(
+		"mass-blink-result",
+		0,
+		"mass-blink-result moved=%.0f ok=%s blinkCd=%.1f toSpot=%.0f aimed=%.0f secs=%.2f",
+		moved,
+		tostring(ok),
+		blinkCd,
+		GetUnitToLocationDistance(bot, plan.spot),
+		plan.length,
+		now - plan.at
+	)
+	if noItem then
+		-- The order was not taken: no more mass-blink this game.
+		bot._bexMassNoItems = true
+		X.MassBlinkLog("fail", bot:GetLocation(), moved, plan.heroes, blinkCd, "no-item-in-mass")
+	end
+	return false
+end
+
+-- The blink, at the group's middle read again now, clamped inside blink_range. A Blink on cooldown (a hero hit her in
+-- the 1.5s: blink_damage_cooldown 3.0), no group, a spot she already stands on, or unpassable ground: a fail line, and
+-- the Mass goes on without it (these say nothing about items in the Mass).
+function X.MassBlinkFire(plan, now)
+	local item = X.BlinkItem()
+	local blinkCd = item ~= nil and item:GetCooldownTimeRemaining() or -1
+	local group = X.UpdateGroup()
+	local here = bot:GetLocation()
+	local fail, spot, length = nil, here, 0
+	if item == nil then
+		fail = "no-blink"
+	elseif not item:IsFullyCastable() then
+		fail = "blink-cd"
+	elseif group.x == nil or group.heroes < 1 then
+		fail = "no-group"
+	else
+		local x, y
+		x, y, length = BexRules.MassBlinkSpot(here.x, here.y, group.x, group.y)
+		spot = Vector(x, y, here.z)
+		if length < BexRules.MASS_BLINK_MOVED then
+			fail = "close"
+		elseif not IsLocationPassable(spot) then
+			fail = "impassable"
+		end
+	end
+	if fail ~= nil then
+		plan.phase = "done"
+		X.MassBlinkLog("fail", spot, length, group.heroes, blinkCd, fail)
+		return false
+	end
+	plan.phase, plan.at, plan.from, plan.item, plan.spot, plan.length, plan.heroes =
+		"blinked", now, here, item, spot, length, group.heroes
+	X.MassBlinkLog("blink", spot, length, group.heroes, blinkCd, plan.why)
+	bot:Action_UseAbilityOnLocation(item, spot)
+	bot._castHoldUntil = math.max(bot._castHoldUntil or now, now + BexRules.MASS_BLINK_CHECK + 0.1)
+	return true
 end
 
 -- Items in The Howling Mass (diagnostic; the maintainer asked 2026-12-13: "do bex use items and skills when in ulti
@@ -3008,7 +3241,10 @@ end
 -- stronger=true at 2v2 and 3v3, three deaths). Only with The Howling Mass ready and the gate at the target open.
 function X.BlinkInitiateGate(target)
 	local why = nil
-	if not Fu.CanCastAbility(howlingMassAbility) then
+	if X.MassBlinkBusy() then
+		-- The mass-blink opener orders its own blink 1.5s after the Mass: no second blink.
+		why = "mass-blink"
+	elseif not Fu.CanCastAbility(howlingMassAbility) then
 		why = "no-mass"
 	else
 		local info = X.GateAt(target:GetLocation(), 0)
