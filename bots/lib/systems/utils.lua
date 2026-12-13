@@ -166,7 +166,7 @@ do
 	local function wrapErrorToString(self, toStringFn)
 		return function(self)
 			local description = toStringFn(self)
-			local caller = debug.getinfo(3, "f")
+			local caller = debug ~= nil and debug.getinfo(3, "f") or nil
 			local isClassicLua = stringIncludes(_VERSION, "Lua 5.0") or _VERSION == "Lua 5.1"
 			if isClassicLua or caller and caller.func ~= error then
 				return description
