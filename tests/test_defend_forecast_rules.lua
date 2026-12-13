@@ -335,8 +335,9 @@ T.test(
 		T.eq((hold({ released = true })), false)
 		-- t=2832 kept Muerta from a pick read long before (t=3608 kept Lina from t=2838): a stale pick is no pick.
 		T.eq((hold({ readAgo = R.LONE_STALE + 1 })), false)
-		T.eq((hold({ readAgo = nil })), false)
-		T.eq((hold({ pickedFor = nil })), false)
+		-- (nil fields cannot go through hold(): pairs skips them)
+		T.eq((R.LoneHold({ pickedFor = 2, present = true, keptEta = 24, bestEta = 24 })), false, "never read")
+		T.eq((R.LoneHold({ readAgo = 1, present = true, keptEta = 24, bestEta = 24 })), false, "no previous pick")
 		-- The t=2832-2838 sequence, one read a second: one change, not three.
 		local picks, pick, pickedAt = {}, nil, nil
 		local reads = {
