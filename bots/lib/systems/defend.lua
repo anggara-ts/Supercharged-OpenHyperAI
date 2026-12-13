@@ -1122,7 +1122,7 @@ local function BaseAssignment()
 		end
 	end
 	-- [SHy-DEFEND] rim-cap: the enemy-dead window cap's pick (kept=0|1, who=<hero>:<rim>, released= the bots taken off a
-	-- rim this second); on change only, and one rim-cap-end when the window closes.
+	-- rim this second); when the cap starts, then on change only, and one rim-cap-end when the window closes.
 	local cap = plan.info.rimCap
 	local capKey = nil
 	if cap ~= nil then
@@ -1138,7 +1138,7 @@ local function BaseAssignment()
 				)
 			or "-"
 		capKey = who .. "|" .. table.concat(released, ",")
-		if capKey ~= capLog.key and (#released > 0 or who ~= (capLog.who or "-")) then
+		if capLog.who == nil or capKey ~= capLog.key and (#released > 0 or who ~= capLog.who) then
 			pcall(
 				print,
 				string.format(

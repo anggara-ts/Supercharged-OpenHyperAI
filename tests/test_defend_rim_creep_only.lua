@@ -656,23 +656,36 @@ T.test("window cap (t=4135-4171): one bot on the creep rims for the whole team, 
 	T.eq(before[4141].assign.keeper_of_the_light, "base")
 	T.eq(heldCount(before[4141]), 3, "before: bex, huskar and keeper held")
 	T.eq(before[4141].info.rimCap, nil)
-	-- Now, a window that lasts the whole replay: at most one bot every second.
+	-- Now, a window that lasts the whole replay: at most one bot every second, and always the same one (the kept bot
+	-- follows the cap from rim to rim; the game pulled bex, huskar, keeper and dazzle out of the push in turn).
 	local plans = deadReplay(R, function()
 		return 60
 	end)
+	local keptIds = {}
 	for now = 4135, 4171 do
 		T.ok(heldCount(plans[now]) <= 1, "t=" .. now .. ": at most one bot held, got " .. heldCount(plans[now]))
 		T.ok(plans[now].info.rimCap ~= nil, "t=" .. now .. ": rim-cap")
+		local kept = plans[now].info.rimCap ~= nil and plans[now].info.rimCap.kept or nil
+		if kept ~= nil then
+			keptIds[kept] = true
+		end
 	end
+	local distinct = {}
+	for id in pairs(keptIds) do
+		distinct[#distinct + 1] = id
+	end
+	T.eq(#distinct, 1, "one hero out of the push in the whole window")
+	T.eq(distinct[1], "bex")
 	T.eq(plans[4135].assign.bex, "bot", "the nearest takes the bottom wave")
 	T.eq(plans[4135].info.rimCap.kept, "bex")
 	T.eq(plans[4137].assign.bex, "bot", "Bex keeps it (already there)")
 	T.eq(plans[4137].assign.huskar, nil, "the mid wave 25s out takes nobody from the push")
-	T.eq(plans[4141].assign.keeper_of_the_light, "base", "creeps at the base rim come first")
-	T.eq(plans[4141].assign.bex, nil, "Bex is released to push")
-	T.eq(plans[4141].info.rimCap.released[1], "bex", "rim-cap released=bex")
+	T.eq(plans[4141].assign.bex, "base", "creeps at the base rim come first: Bex goes there")
+	T.eq(plans[4141].assign.keeper_of_the_light, nil, "Keeper is not taken from the push")
+	T.eq(plans[4141].info.rimCap.released[1], "keeper_of_the_light", "rim-cap released=keeper_of_the_light")
 	T.eq(plans[4141].info.rimCap.rims, 4)
-	T.eq(plans[4150].assign.dazzle, "top", "t=4150: the bigger early wave")
+	T.eq(plans[4150].assign.bex, "top", "t=4150: the bigger early wave, Bex again")
+	T.eq(plans[4150].assign.dazzle, nil)
 	T.eq(plans[4150].info.rimCap.respawnLeft, 60)
 	T.eq(plans[4150].info.rimCap.dead, 4)
 	-- The window as the log printed it (the shortest respawn, 48s at t=4134): on until t=4141, off from t=4142.

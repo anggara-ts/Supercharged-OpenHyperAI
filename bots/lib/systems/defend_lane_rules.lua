@@ -1521,8 +1521,10 @@ function DefendLaneRules.WindowCapLane(capRims, since)
 	return best.lane
 end
 -- After AssignRims and MoveHold: of the bots on capped rims, only one stays, on keptLane: the one already there, else
--- one not pushing, else the nearest. The others are taken off (assign and count changed in place); RimMoves then
--- ends their rim (no move line). Returns { lane = keptLane, kept = bot id or nil, released = sorted ids }.
+-- the one the cap kept on another capped rim last second (it follows the cap from rim to rim, so the same hero stays
+-- out of the push instead of a new one each time the cap's rim changes; a bot another rim took is not taken), else
+-- one not pushing, else the nearest. The others are taken off (assign and count changed in place); RimMoves then ends
+-- their rim (no move line). Returns { lane = keptLane, kept = bot id or nil, released = sorted ids }.
 function DefendLaneRules.WindowCapStrip(capRims, assign, count, bots, since, keptLane)
 	local capped = {}
 	for _, rim in ipairs(capRims or {}) do
@@ -1532,12 +1534,24 @@ function DefendLaneRules.WindowCapStrip(capRims, assign, count, bots, since, kep
 		local entry = (since or {})[b.id]
 		return entry ~= nil and entry.on and not entry.pull and entry.lane == keptLane
 	end
+	local function onOther(b)
+		local entry = (since or {})[b.id]
+		local lane = assign[b.id]
+		return entry ~= nil
+			and entry.on
+			and not entry.pull
+			and capped[entry.lane]
+			and entry.lane ~= keptLane
+			and (lane == nil or capped[lane])
+	end
 	local keep = nil
 	for _, b in ipairs(bots or {}) do
-		if keptLane ~= nil and assign[b.id] == keptLane then
+		if keptLane ~= nil and (assign[b.id] == keptLane or onOther(b)) then
 			local better = keep == nil
 			if not better and there(b) ~= there(keep) then
 				better = there(b)
+			elseif not better and onOther(b) ~= onOther(keep) then
+				better = onOther(b)
 			elseif not better and (not b.pusher) ~= not keep.pusher then
 				better = not b.pusher
 			elseif not better then
@@ -1547,6 +1561,14 @@ function DefendLaneRules.WindowCapStrip(capRims, assign, count, bots, since, kep
 				keep = b
 			end
 		end
+	end
+	if keep ~= nil and assign[keep.id] ~= keptLane then
+		local from = assign[keep.id]
+		if from ~= nil then
+			count[from] = math.max(0, (count[from] or 1) - 1)
+		end
+		assign[keep.id] = keptLane
+		count[keptLane] = (count[keptLane] or 0) + 1
 	end
 	local released = {}
 	for _, b in ipairs(bots or {}) do
