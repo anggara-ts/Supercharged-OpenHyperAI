@@ -334,6 +334,22 @@ T.test(
 			string.find(released[1], "hp=0.04 heroes=0 heroAge=- glyph=false floor=0.25 why=creeps-only", 1, true),
 			released[1]
 		)
+		-- A fresh game, hero push at 20% with the Glyph ready; the save Glyph is cast (859: the 7s between uses, cd=5):
+		-- still not given up (the Glyph's own cast must not flip the floor back to 25%).
+		g, F, bot = contestSetup(true)
+		Stub.glyphCooldown = 5
+		Stub.time = 859
+		F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
+		T.eq(#lines("given-up-on lane="), 0, "not given up during the Glyph's 7s")
+		T.eq(F.TowerLow(g.t2), false)
+		-- 860: no charge left (the refill time): the 25% floor, given up.
+		Stub.glyphCooldown = 300
+		Stub.time = 860
+		F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
+		local gaveUp2 = lines("given-up-on lane=bot tier=2")
+		T.eq(#gaveUp2, 1, "given up once the Glyph is spent")
+		T.ok(string.find(gaveUp2[1], "hp=0.20 heroes=5 heroAge=0 glyph=false floor=0.25", 1, true), gaveUp2[1])
+		T.eq(F.TowerLow(g.t2), true)
 		T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
 	end
 )

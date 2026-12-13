@@ -544,6 +544,12 @@ T.test("given up (live game 137): a hero push under 25%, under 10% with the Glyp
 	T.eq(R.GIVE_UP_HOLD, R.SEEN_AGE, "the latch runs out with the forecast's hero read")
 	T.eq(R.GiveUpFloor(false), 0.25)
 	T.eq(R.GiveUpFloor(true), R.CONTEST_MIN_HP, "the Glyph floor is the contest floor")
+	-- GetGlyphCooldown(): 0 with a charge ready, 5 two seconds after a cast (the 7s between uses), 342 with no charge
+	-- left (game 084, docs/BOT_API_RUNTIME.md).
+	T.eq(R.GlyphCounts(0), true, "a charge ready")
+	T.eq(R.GlyphCounts(5), true, "just cast: the save must not flip the floor back")
+	T.eq(R.GlyphCounts(342), false, "no charge left")
+	T.eq(R.GlyphCounts(nil), false)
 	T.eq(R.GivenUp(0.20, 0, false), true, "hero push at 20%, no Glyph: given up")
 	T.eq(R.GivenUp(0.20, 0, true), false, "hero push at 20%, Glyph ready: defended")
 	T.eq(R.GivenUp(0.05, 0, true), true, "hero push at 5%, Glyph ready: given up")

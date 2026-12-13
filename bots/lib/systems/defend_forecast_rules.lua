@@ -470,6 +470,15 @@ end
 DefendForecastRules.GIVE_UP_HP = 0.25
 DefendForecastRules.GIVE_UP_RADIUS = 1200
 DefendForecastRules.GIVE_UP_SEEN = 5
+-- Our Glyph counts as ready for GiveUpFloor while GetGlyphCooldown() reads GLYPH_GAP or less. docs/BOT_API_RUNTIME.md:
+-- it reads 0 with a charge ready and the 7s between uses right after every cast (also the last one), then the refill
+-- time (minutes) when no charge is left. Read as "== 0", the save Glyph itself flipped the floor back to 25% the next
+-- second and gave up the tower it had just saved (the game-131 "the 7s bought nothing"). So a Glyph cast in the last
+-- 7s counts too; a refill reading under 7 counts a few seconds early, which is harmless.
+DefendForecastRules.GLYPH_GAP = 7
+function DefendForecastRules.GlyphCounts(cooldown)
+	return cooldown ~= nil and cooldown <= DefendForecastRules.GLYPH_GAP
+end
 -- The HP under which a hero push gives the tower up: GIVE_UP_HP, or CONTEST_MIN_HP while the Glyph is ready.
 function DefendForecastRules.GiveUpFloor(glyphReady)
 	if glyphReady then

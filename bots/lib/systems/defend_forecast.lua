@@ -578,11 +578,10 @@ local function ContestLog(what, c, now, extra)
 	)
 end
 
--- Our Glyph has a charge ready: GetGlyphCooldown() reads 0 then (docs/BOT_API_RUNTIME.md; it reads the 7s between uses
--- or the refill time otherwise). Rules.GiveUpFloor: a hero push gives a tower up only under CONTEST_MIN_HP while it is
--- ready (maintainer, live game 137).
+-- Our Glyph is ready, or was cast in the last 7s (Rules.GlyphCounts on GetGlyphCooldown()). Rules.GiveUpFloor: a hero
+-- push gives a tower up only under CONTEST_MIN_HP then (maintainer, live game 137).
 local function GlyphReady()
-	return (GetGlyphCooldown() or 1) <= 0
+	return Rules.GlyphCounts(GetGlyphCooldown())
 end
 
 -- given-up-on / given-up-release lane= tier= hp= heroes= heroAge= glyph= floor= [why=creeps-only|glyph|hp], once per
