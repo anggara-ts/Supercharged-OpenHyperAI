@@ -190,6 +190,9 @@ T.test("churn and lone pick: game 130's changes counted per 10s; the lone pick s
 	T.eq(R.Churn({ 100, 111, 122 }), 1)
 	T.eq(R.Churn({ 100, 105, 110, 121 }), 3)
 	T.eq(R.Churn({}), 0)
+	-- Trade switches over 20s: four 6s apart (the minimum time) count 4; the fifth second's window drops the first.
+	T.eq(R.Churn({ 100, 106, 112, 118 }, R.TRADE_CHURN_WINDOW), 4)
+	T.eq(R.Churn({ 100, 106, 121 }, R.TRADE_CHURN_WINDOW), 2)
 	-- Radiant t=2377-2384: earth_spirit (27) then visage (20) then earth_spirit again: visage stays within 5s.
 	T.eq(R.KeepLone(20, 17), true)
 	T.eq(R.KeepLone(27, 20), false, "7s behind: the new best goes")

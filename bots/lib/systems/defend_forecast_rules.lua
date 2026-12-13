@@ -111,7 +111,8 @@ end
 --   - then until the other side wins by TRADE_SWITCH seconds or more ("margin");
 --   - a keep-push through a gap of up to PUSH_GAP seconds with no bot in a push mode, while its target stands ("gap").
 -- It is read fresh (Trade() with TRADE_MARGIN) on a new situation (reset): the forecast lane or tier changed, our push
--- target fell, or a hero died or respawned on either side. Our push on the forecast lane (sameLane) switches to
+-- target fell, or a hero died on either side (a respawn is not: game 130 had own-respawn lines inside the Visage
+-- flips); the read after a reset starts a new TRADE_MIN. Our push on the forecast lane (sameLane) switches to
 -- pre-defend after TRADE_MIN, without a margin. s:
 --   ourTake, theirTake  Trade()'s inputs (ourTake nil or math.huge: no push now)
 --   sameLane            our push is on the forecast lane
@@ -331,13 +332,16 @@ function DefendForecastRules.Plan(s)
 	return acts
 end
 
--- The most sent / not-sent changes one bot made within CHURN_WINDOW seconds: times is the list of its change times
--- (oldest first). Game 130: 28 bot windows with 5+ changes in 10s. Logged as churn= on forecast-end.
+-- The most changes within window seconds (default CHURN_WINDOW): times is the list of change times (oldest first).
+-- Game 130: 28 bot windows with 5+ sent / not-sent changes in 10s (churn= on forecast-end); the trade switches are
+-- counted over TRADE_CHURN_WINDOW (tradeChurn=).
 DefendForecastRules.CHURN_WINDOW = 10
-function DefendForecastRules.Churn(times)
+DefendForecastRules.TRADE_CHURN_WINDOW = 20
+function DefendForecastRules.Churn(times, window)
+	window = window or DefendForecastRules.CHURN_WINDOW
 	local most, first = 0, 1
 	for i = 1, #(times or {}) do
-		while times[i] - times[first] > DefendForecastRules.CHURN_WINDOW do
+		while times[i] - times[first] > window do
 			first = first + 1
 		end
 		most = math.max(most, i - first + 1)

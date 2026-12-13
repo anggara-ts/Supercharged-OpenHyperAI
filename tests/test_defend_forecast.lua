@@ -136,7 +136,9 @@ T.test(
 			return true
 		end
 		Stub.time = 860
-		T.eq(F.DefendDesire(bot, LANE_BOT, 0.1, "no-heroes"), 0.75, "kept through the TP channel")
+		-- The defend mode reads no TP ready during the channel (tower-low-or-no-tp): lifted for the channel, no skip.
+		T.eq(F.DefendDesire(bot, LANE_BOT, 0.1, "tower-low-or-no-tp"), 0.75, "kept through the TP channel")
+		T.eq(#lines("juggernaut forecast-skip"), 0, "no forecast-skip during its own TP")
 		T.eq(#lines("juggernaut forecast-act act=keep-"), dropped, "not dropped")
 		T.eq(#lines("juggernaut forecast-keep why=min-time"), 1, "one forecast-keep line")
 		T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
