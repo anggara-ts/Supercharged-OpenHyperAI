@@ -131,12 +131,14 @@ T.test(
 		T.eq(desire, 0)
 		T.eq(heldOff, true)
 		-- 860: a bot in its own TP channel stays sent (min-time), and no forecast-act line drops it.
+		local dropped = #lines("juggernaut forecast-act act=keep-")
 		bot.IsChanneling = function()
 			return true
 		end
 		Stub.time = 860
 		T.eq(F.DefendDesire(bot, LANE_BOT, 0.1, "no-heroes"), 0.75, "kept through the TP channel")
-		T.eq(#lines("juggernaut forecast-act act=keep-"), 0)
+		T.eq(#lines("juggernaut forecast-act act=keep-"), dropped, "not dropped")
+		T.eq(#lines("juggernaut forecast-keep why=min-time"), 1, "one forecast-keep line")
 		T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
 	end
 )
