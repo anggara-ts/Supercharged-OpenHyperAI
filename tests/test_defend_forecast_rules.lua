@@ -340,71 +340,36 @@ T.test("desire: a sent bot is lifted only over the 'nobody there yet' cuts; push
 	T.eq(select(2, R.PushCap(sent, 0.95)), false, "a kill push")
 end)
 
-T.test("pre-defend gate: game 131, no strength push or push TP elsewhere while the mid T2 falls in 3s", function()
+T.test("given up and team pre-defend: game 131, the mid T2 under 25% with 4 enemies at it", function()
 	local R = rules()
-	local top, mid, bot = 1, 2, 3
-	-- Dire t=2245: `forecast-lane lane=mid tier=2 enemies=4 why=group-near trade=pre-defend theirTake=3`, and in the
-	-- same second a late-even `strength-push lane=3` (any lane: otherLane nil); t=2251 Huskar's push TP to the top T2.
-	local midFalls = {
-		lane = mid,
-		why = "group-near",
-		enemies = 4,
-		held = false,
-		decision = "pre-defend",
-		theirTake = 3,
-		age = 0,
-	}
-	T.eq(R.PreDefendGate(midFalls), "take", "the late-even strength push waits")
-	midFalls.otherLane = top
-	T.eq(R.PreDefendGate(midFalls), "take", "the push TP to the top lane is refused")
-	midFalls.otherLane = bot
-	T.eq(R.PreDefendGate(midFalls), "take")
-	midFalls.otherLane = mid
-	T.eq(R.PreDefendGate(midFalls), nil, "a push TP on the forecast lane meets that group")
-	-- t=2214: 3 at the mid T2, theirTake=22 (over PRE_DEFEND_TAKE), still pre-defend with the group at the tower.
+	local mid = 2
+	-- Dire t=2230-2232: the mid T2 at 0.45, 0.30, 0.26 with 3-4 enemies at it; the defend mode refused it under 0.25
+	-- (forecast-skip why=tower-low-or-no-tp from t=2232).
+	T.eq(R.GivenUp(0.45, 4), false)
+	T.eq(R.GivenUp(0.26, 4), false)
+	T.eq(R.GivenUp(0.24, 4), true, "the defend mode refuses it to every bot")
+	T.eq(R.GivenUp(0.24, 0), false, "nobody near it: a bot may still defend it")
+	T.eq(R.GivenUp(nil, 4), false)
+	-- t=2245: trade=pre-defend theirTake=3, but every sent bot was refused (no lift): the team is not held.
+	local forecast = { lane = mid, decision = "pre-defend", age = 0 }
+	T.eq(R.TeamPreDefend(forecast), false, "no sent bot holds a lift: the strength push may go")
+	forecast.liftLane, forecast.liftAge = mid, 1
+	T.eq(R.TeamPreDefend(forecast), true, "a sent bot holds its lift on that lane")
+	forecast.liftAge = 3
+	T.eq(R.TeamPreDefend(forecast), false, "the lift is stale")
+	forecast.liftAge, forecast.liftLane = 0, 1
+	T.eq(R.TeamPreDefend(forecast), false, "the lift was for another lane")
 	T.eq(
-		R.PreDefendGate({
-			lane = mid,
-			why = "group-near",
-			enemies = 3,
-			decision = "pre-defend",
-			theirTake = 22,
-			age = 1,
-		}),
-		"heroes"
-	)
-	-- Open: the trade keeps our push, a stale forecast, a held one far from falling, a creep wave far from falling.
-	T.eq(
-		R.PreDefendGate({ lane = mid, why = "group-near", enemies = 4, decision = "keep-push", theirTake = 3, age = 0 }),
-		nil
+		R.TeamPreDefend({ lane = mid, decision = "keep-push", age = 0, liftLane = mid, liftAge = 0 }),
+		false,
+		"a split under a keep-push trade does not hold the team"
 	)
 	T.eq(
-		R.PreDefendGate({ lane = mid, why = "group-near", enemies = 4, decision = "pre-defend", theirTake = 3, age = 5 }),
-		nil,
+		R.TeamPreDefend({ lane = mid, decision = "pre-defend", age = 5, liftLane = mid, liftAge = 0 }),
+		false,
 		"nobody ticked the forecast"
 	)
-	T.eq(
-		R.PreDefendGate({
-			lane = mid,
-			why = "group-near",
-			enemies = 3,
-			held = true,
-			decision = "pre-defend",
-			theirTake = 30,
-			age = 0,
-		}),
-		nil
-	)
-	T.eq(
-		R.PreDefendGate({ lane = mid, why = "wave", enemies = 2, decision = "pre-defend", theirTake = 30, age = 0 }),
-		nil
-	)
-	T.eq(
-		R.PreDefendGate({ lane = mid, why = "wave", enemies = 2, decision = "pre-defend", theirTake = 12, age = 0 }),
-		"take"
-	)
-	T.eq(R.PreDefendGate({ lane = nil, decision = "pre-defend", theirTake = 3, age = 0 }), nil, "no forecast")
-	T.eq(R.PreDefendGate(nil), nil)
+	T.eq(R.TeamPreDefend(nil), false)
 end)
 
 T.test("forecast farm: a sent bot farms a camp near the hold spot while the enemy is far, recalled in time", function()

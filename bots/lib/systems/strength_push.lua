@@ -443,6 +443,15 @@ local function LogCompare(state, team, now, why, i)
 		)
 	end
 end
+-- #388 (live game 131, second-opinion review): the defend forecast has a sent bot holding its defend lift under a
+-- pre-defend trade (DefendForecast.TeamPreDefend): no new window, and a running one ends (StrengthRules.Decide / EndWhy
+-- why=pre-defend). A forecast whose sent bots are all refused, or a given-up tower, does not hold the team.
+local function PreDefendNow(team)
+	local ok, on = pcall(function()
+		return require(GetScriptDirectory() .. "/lib/systems/defend_forecast").TeamPreDefend(team)
+	end)
+	return ok and on == true
+end
 local function TickTeam(bot)
 	local team = GetTeam()
 	local state = TeamState(team)
@@ -482,6 +491,7 @@ local function TickTeam(bot)
 				return state
 			end
 		end
+		i.preDefend = PreDefendNow(team)
 		local why = Rules.EndWhy(state, now, i)
 		if why ~= nil then
 			EndWindow(state, team, now, why, i)
@@ -490,6 +500,7 @@ local function TickTeam(bot)
 		end
 		return state
 	end
+	i.preDefend = PreDefendNow(team)
 	local ok, why, nwPct, lvlLead, lateWhy = Rules.Decide(i)
 	i.lateWhy = lateWhy
 	-- The Aegis taken during a Roshan first: push at once (the Aegis thresholds already apply in Decide).
@@ -505,33 +516,6 @@ local function TickTeam(bot)
 	end
 	if ok and now < state.cooldownUntil and not afterAegis then
 		ok, why = false, "cooldown"
-	end
-	-- #388 (live game 131, Dire t=2245): no window while the defend forecast keeps the team home (pre-defend, the
-	-- enemy at our tower; DefendForecastRules.PreDefendGate). On a new gate or lane, else every SKIP_LOG_SECONDS.
-	if ok then
-		local DefendForecast = require(GetScriptDirectory() .. "/lib/systems/defend_forecast")
-		local gate, gateLane, gateTake, _, gateEnemies = DefendForecast.TeamPreDefend(team)
-		if gate ~= nil then
-			local key = gate .. "|" .. tostring(gateLane)
-			if key ~= state.preDefendKey or now - (state.lastSkipLog or -999) >= SKIP_LOG_SECONDS then
-				state.preDefendKey, state.lastSkipLog, state.lastLogWhy = key, now, "pre-defend"
-				print(
-					string.format(
-						"[SHy-PUSH] t=%.0f %s strength-skip why=pre-defend lane=%s theirTake=%s gate=%s enemies=%d kind=%s %s",
-						now,
-						TeamName(team),
-						DefendForecast.LaneName(gateLane),
-						DefendForecast.TakeText(gateTake),
-						gate,
-						gateEnemies or 0,
-						tostring(why),
-						Fields(i, nwPct, lvlLead)
-					)
-				)
-			end
-			return state
-		end
-		state.preDefendKey = nil
 	end
 	local pick = ok and Rules.PickLane(LaneEntries(team), why) or nil
 	if ok and pick == nil then

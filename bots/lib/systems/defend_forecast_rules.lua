@@ -395,43 +395,33 @@ function DefendForecastRules.PushCap(act, desire)
 	return math.min(desire or 0, DefendForecastRules.PUSH_CAP), true
 end
 
--- The team gate for a new push elsewhere: a strength push window (strength_push.lua) and a push TP (item_tpscroll's
--- push TP). Maintainer (live game 131, 37:00): "min 37 dire mid t2 is pushed but dire team went top instead". Dire, t=2245:
--- `forecast-lane lane=mid tier=2 enemies=4 why=group-near trade=pre-defend theirTake=3`, and in the same second
--- `strength-push why=late-even lane=3` pulled Keeper, TA, Bex and Huskar to the bottom T3; t=2251 Huskar TP'd to the
--- top T2 (`tpscroll why=前往推塔:tower_top`). Neither may start while the team's trade is pre-defend and either:
---   - "take": the enemy takes the tower within PRE_DEFEND_TAKE seconds (theirTake), or
---   - "heroes": the forecast sees 3+ enemy heroes at it now (group-near / tower-fell, not a held forecast).
--- A push on the forecast lane itself meets that group and is not gated (otherLane == lane). A forecast older than
--- PRE_DEFEND_AGE seconds is not used (nobody ticked it). Choices, not game data. s:
---   lane, why, enemies, held   the team's forecast (nil lane: none)
---   decision, theirTake        its trade and the enemy's take time (seconds)
---   age                        seconds since the forecast was read
---   otherLane                  the lane the caller goes to (nil: any lane)
--- Returns "take" | "heroes", or nil.
-DefendForecastRules.PRE_DEFEND_TAKE = 15
-DefendForecastRules.PRE_DEFEND_AGE = 2
-function DefendForecastRules.PreDefendGate(s)
-	if s == nil or s.lane == nil or s.decision ~= "pre-defend" then
-		return nil
-	end
-	if (s.age or math.huge) > DefendForecastRules.PRE_DEFEND_AGE then
-		return nil
-	end
-	if s.otherLane ~= nil and s.otherLane == s.lane then
-		return nil
-	end
-	if (s.theirTake or math.huge) <= DefendForecastRules.PRE_DEFEND_TAKE then
-		return "take"
-	end
-	if
-		not s.held
-		and (s.why == "group-near" or s.why == "tower-fell")
-		and (s.enemies or 0) >= DefendForecastRules.MIN_GROUP
-	then
-		return "heroes"
-	end
-	return nil
+-- Live game 131, Dire t=2230-2265. The forecast read the mid T2 falling (`forecast-lane lane=mid tier=2 enemies=4
+-- trade=pre-defend theirTake=3`). The tower read 0.45, 0.30, then 0.26, and from t=2232 the defend mode refused it to
+-- every sent bot (`forecast-skip why=tower-low-or-no-tp`: defend.lua refuses a T1 / T2 under 25% HP while an enemy hero
+-- is near). The forecast still sent a new bot each second, and the acts flipped every 1-2s. Maintainer: "min 37 dire
+-- mid t2 is pushed but dire team went top instead". A second-opinion review found theirTake read 2-3s for 30+s while
+-- the tower stood, so it is no gate.
+--
+-- GivenUp: the tower the defend mode refuses to everyone (HP ratio under GIVE_UP_HP, same as defend.lua, with an enemy
+-- hero near it). Its forecast ends (forecast-end why=given-up) and it gets no new one while it stays like that.
+DefendForecastRules.GIVE_UP_HP = 0.25
+function DefendForecastRules.GivenUp(hpRatio, enemiesNear)
+	return (hpRatio or 1) < DefendForecastRules.GIVE_UP_HP and (enemiesNear or 0) > 0
+end
+-- TeamPreDefend: the team is pre-defending. This needs a pre-defend trade and a sent bot whose defend lift holds on
+-- the forecast lane, read within LIFT_FRESH seconds, with the forecast itself read within LIFT_FRESH seconds too. A
+-- forecast whose every sent bot is refused (forecast-skip) does not count, and neither does a given-up tower. The
+-- strength push reads it: no new window, and a running one ends (StrengthRules.Decide / EndWhy, why=pre-defend). s:
+--   lane, decision, age      the team's forecast lane, its trade, seconds since it was read (nil lane: none)
+--   liftLane, liftAge        the lane of the last lift, seconds since it (nil: none)
+DefendForecastRules.LIFT_FRESH = 2
+function DefendForecastRules.TeamPreDefend(s)
+	return s ~= nil
+		and s.lane ~= nil
+		and s.decision == "pre-defend"
+		and (s.age or math.huge) <= DefendForecastRules.LIFT_FRESH
+		and s.liftLane == s.lane
+		and (s.liftAge or math.huge) <= DefendForecastRules.LIFT_FRESH
 end
 
 -- Farm a camp during a forecast hold. Maintainer (live game on build 77ed2d5, 2026-12-13): "yes farm nearby camp is

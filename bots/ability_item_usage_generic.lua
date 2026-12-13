@@ -7137,14 +7137,28 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		then
 			tpLocation = Usage.GetPushTPLocation(pushLane)
 		end
-		-- #388 (live game 131, Huskar t=2251 TP'd to the top T2 while the mid T2 had theirTake=3): no push TP while the
-		-- team's defend forecast is pre-defend at another lane (DefendForecast.PushTpRefused, tp-skip why=pre-defend-other).
+		-- #388 (live game 131, Huskar t=2251: a 0.21 push TP'd him to the top T2 while the mid T2 fell): no push TP under
+		-- TempoRules.PUSH_TP_MIN_DESIRE; the bot walks. [SHy-TP] tp-skip why=push-low, at most every 5s per bot.
 		if
 			tpLocation ~= nil
 			and GetUnitToLocationDistance(bot, tpLocation) > tpDistance - 600
 			and GetAmountAlongLane(pushLane, tpLocation).amount > laneAmount.amount
-			and require(GetScriptDirectory() .. "/lib/systems/defend_forecast").PushTpRefused(bot, pushLane)
+			and require(GetScriptDirectory() .. "/lib/systems/tempo_rules").PushTpLow(modeDesire)
 		then
+			if DotaTime() >= (bot._pushTpLowLogAt or -999) then
+				bot._pushTpLowLogAt = DotaTime() + 5
+				pcall(
+					print,
+					string.format(
+						"[SHy-TP] t=%.0f %s tp-skip why=push-low desire=%.2f floor=%.2f lane=%s",
+						DotaTime(),
+						(string.gsub(botName, "npc_dota_hero_", "")),
+						modeDesire or 0,
+						require(GetScriptDirectory() .. "/lib/systems/tempo_rules").PUSH_TP_MIN_DESIRE,
+						towerLabel
+					)
+				)
+			end
 			tpLocation = nil
 		end
 		if
