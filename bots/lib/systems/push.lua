@@ -7864,8 +7864,11 @@ end
 -- While a push waits (PushRules.GatherAct, #12 game 099 21:18-21:55): enemy lane creeps on the bot and no enemy hero
 -- near: hit that wave, or step out of the creeps' range under an enemy tower or when hurt; at the hg-gather spot with
 -- nothing on it: farm a camp near the spot until the group is ready. where: "front" (the push's creep step) or "gather"
--- (the hg-gather wait at spot). Returns true when it gave an order.
--- Line: [SHy-PUSH] gather-act act= why= where= attackers= toDie= hp= camp= waited= (on change, else every 5s).
+-- (the hg-gather wait at spot). Returns true when it gave an order. A wave an enemy Roshan's Banner protects: the banner
+-- first (act=banner why=protected), and no protected creep is ever the target.
+-- Line: [SHy-PUSH] gather-act act= why= where= attackers= toDie= hp= camp= waited= target= spotDist= banner=<dist to the
+-- nearest enemy banner|-> protected=<protected creeps within 1200> inBanner=<1: an act=creeps target a banner protects>
+-- (on change, else every 5s).
 -- Seconds since this bot's gather wait began, or nil when it is not waiting (no wait answer in the last second: the
 -- bot left push mode, or the wait ended).
 function Push.GatherWaitAge(bot)
@@ -7898,7 +7901,8 @@ end
 -- PushThink asks Push.GatherAct again though no creep hits the bot (its creep turned to our wave).
 function Push.GatherCreepLatched(bot)
 	local latch = bot._gatherCreepLatch
-	return latch ~= nil and DotaTime() - (latch.lastAt or -999) <= 1
+	-- A banner hit in the last second (PushRules.GatherAct banner) counts too: the bot stays on it with no creep on it.
+	return latch ~= nil and DotaTime() - (latch.lastAt or -999) <= 1 or DotaTime() - (bot._gatherBannerAt or -999) <= 1
 end
 -- Line (3s per bot): [SHy-PUSH] gather-latch-end why=dead|left|tower|closed|timeout|lapsed|window-far|<the act's why>
 -- held= hp=.
@@ -7926,8 +7930,9 @@ end
 -- t=3344-3354: Dire Huskar stepped 700 back from the Radiant wave at his own mid barracks for 9s on `why=low` at HP
 -- 0.31), or nil: an enemy hero within 1600 or an enemy tower near (enemyTowers: Push.GatherAct's list) keeps the old
 -- rules. target: the creep the act already picked (on the bot, or its latch); else the lowest-HP enemy lane creep within
--- attack range + 300. Buildings: our standing T3s, barracks, T4s and Ancient.
-function Push.GatherOwnBaseTarget(bot, enemyTowers, target)
+-- attack range + 300 that no enemy banner protects (bannerLocs: Push.GatherBanners). Buildings: our standing T3s,
+-- barracks, T4s and Ancient (Push.OwnBaseNearest).
+function Push.GatherOwnBaseTarget(bot, enemyTowers, target, bannerLocs)
 	-- Cheap reads first: no building scan while a hero or an enemy tower is near.
 	if #enemyTowers > 0 then
 		return nil
@@ -7936,6 +7941,36 @@ function Push.GatherOwnBaseTarget(bot, enemyTowers, target)
 	if heroesNear > 0 then
 		return nil
 	end
+	local nearest = Push.OwnBaseNearest()
+	local botDist = nearest(bot)
+	local function inBase(creep)
+		return PushRules.GatherOwnBase({
+			heroesNear = heroesNear,
+			enemyTowers = #enemyTowers,
+			creepDist = nearest(creep),
+			botDist = botDist,
+		})
+	end
+	if target ~= nil and Fu.IsValid(target) and Fu.CanBeAttacked(target) then
+		return inBase(target) and target or nil
+	end
+	local pick = nil
+	for _, creep in ipairs(bot:GetNearbyLaneCreeps(math.min(bot:GetAttackRange() + 300, 1600), true) or {}) do
+		if
+			Fu.IsValid(creep)
+			and Fu.CanBeAttacked(creep)
+			and (pick == nil or creep:GetHealth() < pick:GetHealth())
+			and not Push.GatherCreepProtected(creep, bannerLocs)
+			and inBase(creep)
+		then
+			pick = creep
+		end
+	end
+	return pick
+end
+-- A function giving a unit's distance to the nearest of our standing T3s, barracks, T4s and Ancient (math.huge when
+-- none stands): what PushRules.GatherOwnBase counts as our base.
+function Push.OwnBaseNearest()
 	local team = GetTeam()
 	local buildings = {}
 	for _, id in ipairs({ Tower.Top3, Tower.Mid3, Tower.Bot3, Tower.Base1, Tower.Base2 }) do
@@ -7968,30 +8003,36 @@ function Push.GatherOwnBaseTarget(bot, enemyTowers, target)
 		end
 		return best
 	end
-	local botDist = nearest(bot)
-	local function inBase(creep)
-		return PushRules.GatherOwnBase({
-			heroesNear = heroesNear,
-			enemyTowers = #enemyTowers,
-			creepDist = nearest(creep),
-			botDist = botDist,
-		})
+	return nearest
+end
+-- Enemy Roshan's Banners for the gather act (#12, live game on build 64496b0 t=4447-4497; game data
+-- item_roshans_banner: lane creeps in its radius are damage immune). The banner list and the protected-creep test are
+-- BannerGuard's (bots/lib/systems/banner_guard.lua, PR #401), loaded with pcall: a build without that module sees no
+-- banner here (no list, nothing protected) and the gather act runs as before.
+do
+	local bannerOk, BannerGuardOptional = pcall(require, GetScriptDirectory() .. "/lib/systems/banner_guard")
+	if not bannerOk or type(BannerGuardOptional) ~= "table" then
+		BannerGuardOptional = nil
 	end
-	if target ~= nil and Fu.IsValid(target) and Fu.CanBeAttacked(target) then
-		return inBase(target) and target or nil
-	end
-	local pick = nil
-	for _, creep in ipairs(bot:GetNearbyLaneCreeps(math.min(bot:GetAttackRange() + 300, 1600), true) or {}) do
-		if
-			Fu.IsValid(creep)
-			and Fu.CanBeAttacked(creep)
-			and (pick == nil or creep:GetHealth() < pick:GetHealth())
-			and inBase(creep)
-		then
-			pick = creep
+	-- The enemy banners alive and their spots ({ x, y, r }, the same order), or two empty lists.
+	function Push.GatherBanners(bot)
+		if BannerGuardOptional == nil then
+			return {}, {}
 		end
+		local ok, banners, locs = pcall(BannerGuardOptional.EnemyBanners, bot)
+		if not ok or banners == nil or locs == nil then
+			return {}, {}
+		end
+		return banners, locs
 	end
-	return pick
+	-- A creep an enemy banner makes damage immune (locs: Push.GatherBanners' spots).
+	function Push.GatherCreepProtected(creep, locs)
+		if BannerGuardOptional == nil or locs == nil or #locs == 0 then
+			return false
+		end
+		local ok, protected = pcall(BannerGuardOptional.Protected, creep, locs)
+		return ok and protected == true
+	end
 end
 function Push.GatherAct(bot, where, spot, windowTarget)
 	-- Standing enemy towers near: the bot under one waits; a creep inside one's reach is not a target (a melee bot
@@ -8014,8 +8055,11 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 		end
 		return true
 	end
+	-- Enemy banners: a creep one protects is never the target (PushRules.GatherAct banner).
+	local banners, bannerLocs = Push.GatherBanners(bot)
 	-- The creep this bot hit last (PushRules.GatherAct latched, game 107 fix A.4) stays its target until it dies, leaves,
-	-- walks into a tower's reach or PushRules.GATHER_LATCH_MAX runs out. Line: gather-latch-end (Push.EndGatherLatch).
+	-- walks into a tower's reach, a banner protects it or PushRules.GATHER_LATCH_MAX runs out. Line: gather-latch-end
+	-- (Push.EndGatherLatch).
 	local latchUnit = nil
 	local latch = bot._gatherCreepLatch
 	if latch ~= nil then
@@ -8029,6 +8073,8 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 			latchEnd = "tower"
 		elseif not Fu.CanBeAttacked(unit) then
 			latchEnd = "closed"
+		elseif Push.GatherCreepProtected(unit, bannerLocs) then
+			latchEnd = "banner"
 		elseif latchNow - (latch.start or latchNow) > PushRules.GATHER_LATCH_MAX then
 			latchEnd = "timeout"
 		elseif latchNow - (latch.lastAt or -999) > 1 then
@@ -8040,8 +8086,12 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 			latchUnit = unit
 		end
 	end
-	local attackers, creepDps, target = 0, 0, nil
+	local attackers, creepDps, target, protectedNear = 0, 0, nil, 0
 	for _, creep in ipairs(bot:GetNearbyLaneCreeps(1200, true) or {}) do
+		local protected = Fu.IsValid(creep) and Push.GatherCreepProtected(creep, bannerLocs)
+		if protected then
+			protectedNear = protectedNear + 1
+		end
 		if Fu.IsValid(creep) and creep:GetAttackTarget() == bot then
 			attackers = attackers + 1
 			local okDps, value = pcall(function()
@@ -8049,7 +8099,8 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 			end)
 			creepDps = creepDps + (okDps and type(value) == "number" and value or 0)
 			if
-				Fu.CanBeAttacked(creep)
+				not protected
+				and Fu.CanBeAttacked(creep)
 				and outsideTowers(creep)
 				and (target == nil or creep:GetHealth() < target:GetHealth())
 			then
@@ -8063,7 +8114,12 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 	end
 	if attackers > 0 and target == nil then
 		for _, creep in ipairs(bot:GetNearbyLaneCreeps(math.min(bot:GetAttackRange() + 200, 1600), true) or {}) do
-			if Fu.IsValid(creep) and Fu.CanBeAttacked(creep) and outsideTowers(creep) then
+			if
+				Fu.IsValid(creep)
+				and Fu.CanBeAttacked(creep)
+				and outsideTowers(creep)
+				and not Push.GatherCreepProtected(creep, bannerLocs)
+			then
 				target = creep
 				break
 			end
@@ -8073,7 +8129,36 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 		target = latchUnit
 	end
 	-- At our own base the wave is hit, not waited out (PushRules.GatherAct ownBase).
-	local ownBaseTarget = Push.GatherOwnBaseTarget(bot, towers, target)
+	local ownBaseTarget = Push.GatherOwnBaseTarget(bot, towers, target, bannerLocs)
+	-- A wave near the bot that an enemy banner protects: the nearest such banner in reach and outside every enemy
+	-- tower's reach is hit first (PushRules.GatherAct banner). bannerDist: the nearest enemy banner, for the line.
+	local bannerUnit, bannerDist, bannerOwnBase = nil, nil, false
+	for i, banner in ipairs(banners) do
+		if Fu.IsValid(banner) then
+			local dist = GetUnitToUnitDistance(bot, banner)
+			if bannerDist == nil or dist < bannerDist then
+				bannerDist = dist
+			end
+			if
+				protectedNear > 0
+				and PushRules.GatherBannerReach(dist, (bannerLocs[i] or {}).r)
+				and outsideTowers(banner)
+				and (bannerUnit == nil or dist < GetUnitToUnitDistance(bot, bannerUnit))
+			then
+				bannerUnit = banner
+			end
+		end
+	end
+	if bannerUnit ~= nil then
+		-- Our base: the banner or the bot within PushRules.GATHER_OWN_BASE_RANGE of our T3s, barracks, T4s or Ancient.
+		local nearest = Push.OwnBaseNearest()
+		bannerOwnBase = PushRules.GatherOwnBase({
+			heroesNear = 0,
+			enemyTowers = #towers,
+			creepDist = nearest(bannerUnit),
+			botDist = nearest(bot),
+		})
+	end
 	local okIncoming, incoming = pcall(function()
 		return bot:GetActualIncomingDamage(creepDps, DAMAGE_TYPE_PHYSICAL)
 	end)
@@ -8114,11 +8199,13 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 		-- No creep latch in a base window: the window's target comes first (game 107 fix A.4).
 		latched = latchUnit ~= nil and windowTarget == nil,
 		ownBase = ownBaseTarget ~= nil,
+		banner = bannerUnit ~= nil,
+		bannerOwnBase = bannerOwnBase,
 	})
 	local ownBase = why == "own-base"
-	if ownBase then
+	if ownBase or act == "banner" then
 		-- A wait, its spot or its block from before ends here: the push's step no longer walks the bot off the wave.
-		target = ownBaseTarget
+		target = ownBase and ownBaseTarget or bannerUnit
 		bot._gatherSpotHold = nil
 		bot._gatherSpotBlockUntil = nil
 	end
@@ -8326,6 +8413,11 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 			current.lastAt = now
 		end
 		acted = true
+	elseif act == "banner" then
+		-- Push.GatherCreepLatched keeps PushThink asking again for 1s, so a bot no creep hits any more stays on it.
+		bot:Action_AttackUnit(target, true)
+		bot._gatherBannerAt = now
+		acted = true
 	elseif act == "wait" then
 		-- One spot per wait episode (bot._gatherSpotHold, renewed only when still hit there: game 107 fix A.4).
 		-- Already at the spot: stand still (game 111: re-issuing a long MoveToLocation while spotDist~50 printed
@@ -8364,7 +8456,7 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s gather-act act=%s why=%s where=%s attackers=%d toDie=%.1f hp=%.2f camp=%s waited=%.1f target=%s spotDist=%s",
+				"[SHy-PUSH] t=%.0f %s gather-act act=%s why=%s where=%s attackers=%d toDie=%.1f hp=%.2f camp=%s waited=%.1f target=%s spotDist=%s banner=%s protected=%d inBanner=%d",
 				now,
 				ShortHeroName(bot),
 				act,
@@ -8375,8 +8467,14 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 				Fu.GetHP(bot),
 				camp ~= nil and camp.key or "-",
 				waitAge or -1,
-				act == "creeps" and target ~= nil and (string.gsub(target:GetUnitName(), "npc_dota_", "")) or "-",
-				spotLocation ~= nil and tostring(math.floor(GetUnitToLocationDistance(bot, spotLocation))) or "-"
+				(act == "creeps" or act == "banner")
+						and target ~= nil
+						and (string.gsub(target:GetUnitName(), "npc_dota_", ""))
+					or "-",
+				spotLocation ~= nil and tostring(math.floor(GetUnitToLocationDistance(bot, spotLocation))) or "-",
+				bannerDist ~= nil and tostring(math.floor(bannerDist)) or "-",
+				protectedNear,
+				act == "creeps" and Push.GatherCreepProtected(target, bannerLocs) and 1 or 0
 			)
 		)
 	end

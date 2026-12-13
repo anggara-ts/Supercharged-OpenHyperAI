@@ -1818,9 +1818,25 @@ PushRules.GATHER_CAMP_RADIUS = 1000
 --                the wave is a defence, not a push step: it is hit whatever the HP ratio (the hurt wait, its hold and its
 --                spot do not apply), unless the creeps on the bot kill it within GATHER_OWN_BASE_MIN_SECONDS (a choice).
 PushRules.GATHER_OWN_BASE_MIN_SECONDS = 3
+--   banner       (#12, live game on build 64496b0, t=4447-4497) an enemy Roshan's Banner in reach
+--                (PushRules.GatherBannerReach) protects enemy lane creeps near the bot (game data item_roshans_banner:
+--                lane creeps in its radius are damage immune). Radiant planted one by Dire's top T3 at t=4422; Huskar,
+--                Templar Assassin and Dazzle hit or waited on the creeps it protected (`gather-act act=creeps
+--                why=own-base`, `act=wait why=no-target ... attackers=10`) and the banner stood at 12 health for 44s.
+--                The banner is hit first ("banner", "protected"): every hero hit takes the same pips off it, so the
+--                bot's HP ratio does not matter, only that the creeps on it do not kill it within
+--                GATHER_OWN_BASE_MIN_SECONDS. Away from our base (bannerOwnBase false) the hurt floor
+--                GATHER_CREEP_MIN_HP and an enemy tower over the bot still come first.
 function PushRules.GatherAct(s)
 	if (s.heroesNear or 0) > 0 then
 		return nil, "heroes"
+	end
+	if
+		s.banner
+		and (s.toDie or math.huge) >= PushRules.GATHER_OWN_BASE_MIN_SECONDS
+		and (s.bannerOwnBase or not s.underTower and (s.hp or 1) >= PushRules.GATHER_CREEP_MIN_HP)
+	then
+		return "banner", "protected"
 	end
 	if s.ownBase and (s.toDie or math.huge) >= PushRules.GATHER_OWN_BASE_MIN_SECONDS then
 		return "creeps", "own-base"
@@ -1859,6 +1875,14 @@ function PushRules.GatherAct(s)
 		return "camp", "camp"
 	end
 	return nil, "none"
+end
+-- Is an enemy Roshan's Banner in reach of a gather act (PushRules.GatherAct banner)? dist: the bot's distance to it;
+-- radius: its radius (600 / 900 / 1200 by level, game data item_roshans_banner). In reach within the larger of its
+-- radius and GATHER_BANNER_REACH (a choice, the 1600 our base counts): a bot at a wave the banner protects stands
+-- inside its radius or just outside it.
+PushRules.GATHER_BANNER_REACH = 1600
+function PushRules.GatherBannerReach(dist, radius)
+	return dist ~= nil and dist <= math.max(radius or 0, PushRules.GATHER_BANNER_REACH)
 end
 -- Is a gather act at our own base (PushRules.GatherAct ownBase)? s:
 --   heroesNear    enemy heroes within 1600 of the bot (one makes it a fight: the old rules)
