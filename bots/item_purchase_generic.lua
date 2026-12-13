@@ -86,7 +86,7 @@ local buyList = FixTravelBoots(heroModule["sBuyList"])
 local sellList = heroModule["sSellList"]
 if buyList == nil then
 	log("[ERROR] Can't load purchase list for: %s", botName)
-	log("Stack Trace:", debug.traceback())
+	log("Stack Trace:", debug ~= nil and debug.traceback ~= nil and debug.traceback() or "-")
 	return
 end
 log("[Purchase] %s loaded %d items: %s -> %s", botName, #buyList, buyList[1] or "nil", buyList[#buyList] or "nil")
