@@ -216,3 +216,41 @@ T.test("move hold: a bot moved 5s ago is not moved again, unless heroes arrive a
 	T.eq(#plan.holds, 0, "heroes arriving: not held")
 	T.ok(plan.assign.ta == "mid" or plan.loneHold.ta == "mid", "Templar Assassin goes to mid")
 end)
+
+T.test("move hold: never on a finished rim; a held gather rim is not capped as creep-only", function()
+	local R = rules()
+	-- Templar Assassin moved to top at t=100; at t=112 the top wave is gone and the bottom one has nobody: he goes.
+	local since = { ta = { lane = "top", at = 100, on = true, movedAt = 100 } }
+	local rims = {
+		{ lane = "top", why = nil, need = 0, alive = false, enemyNear = 0, waveCreeps = 0, heroesOnWay = 0 },
+		{ lane = "bot", why = "wave", need = 1, alive = true, enemyNear = 3, enemyAtRim = 2, heroesOnWay = 0 },
+	}
+	local bots = { { id = "ta", dist = { top = 800, bot = 3000 } } }
+	local plan = R.PlanRims(rims, bots, { since = since, now = 112 })
+	T.eq(plan.assign.ta, "bot", "the finished rim does not hold him")
+	T.eq(#plan.holds, 0)
+	T.eq(plan.moves[1].why, "need")
+	-- The heroes drop out of sight (heroesSeen=0) while the mid rim still reads early, 5s after its gather: the hold
+	-- keeps the gather and the rim is not capped to one bot (no creepOnly=on with need=5).
+	local gather = { lane = "mid", at = 100 }
+	local three = {
+		{ id = "bex", dist = { mid = 1500, top = 2000 } },
+		{ id = "huskar", dist = { mid = 1600, top = 2100 } },
+		{ id = "dazzle", dist = { mid = 1700, top = 2200 } },
+	}
+	local midSince = {}
+	for _, b in ipairs(three) do
+		midSince[b.id] = { lane = "mid", at = 98, on = true }
+	end
+	local mid = { lane = "mid", why = "early", need = 2, alive = true, waveCreeps = 6, waveEta = 20, heroesOnWay = 0 }
+	plan = R.PlanRims({ mid, { lane = "top", why = nil, need = 0, alive = false, heroesOnWay = 0 } }, three, {
+		since = midSince,
+		now = 105,
+		gather = gather,
+	})
+	T.eq(plan.info.gather, "mid")
+	T.eq(plan.info.gatherHeld, 5, "gather=held left=5")
+	T.eq(mid.creepOnly, false, "not creepOnly while the hold may run")
+	T.eq(mid.need, 5)
+	T.eq(plan.count.mid, 3)
+end)

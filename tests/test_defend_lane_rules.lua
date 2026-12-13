@@ -444,40 +444,36 @@ T.test(
 			},
 		}
 		-- Both creep rims need one bot (creep-only, live game on 38657b6, maintainer decision 2026-12-13), so Templar
-		-- Assassin is free: no rim until t=10, when the empty mid rim (four heroes 25s out) gets him and LoneRimHold
-		-- holds him at the Ancient (nobody alone to a rim 3+ heroes walk to); at t=20 mid is a creep rim and he takes it.
-		local templar = { [0] = "free", [1] = "free", [8] = "free", [10] = "held", [14] = "held", [20] = "mid" }
+		-- Assassin is free. At t=10-14 the mid rim (four heroes 25s out) forms no gather (Huskar keeps the bottom wave,
+		-- only Templar Assassin is free) and gets nobody (FarGroupRim): he is not held at the Ancient. At t=20 mid is a
+		-- creep rim and he takes it.
 		for _, row in ipairs(rows) do
 			local plan = second(row[1], row[2])
 			local at = " (t=" .. row[1] .. ")"
 			T.eq(plan.assign.bex, "top", "bex" .. at)
 			T.eq(plan.assign.huskar, "bot", "huskar" .. at)
+			T.eq(plan.assign.templar_assassin, row[1] == 20 and "mid" or nil, "templar_assassin" .. at)
 			T.eq(#plan.moves, 0, "no move" .. at)
-			local want = templar[row[1]]
-			if want == "free" then
-				T.eq(plan.assign.templar_assassin, nil, "templar_assassin free" .. at)
-				T.eq(next(plan.loneHold), nil, "no lone hold" .. at)
-			elseif want == "held" then
-				T.eq(plan.loneHold.templar_assassin, "mid", "templar_assassin lone=hold" .. at)
-				T.eq(plan.count.mid, 0, "the far sighting sends nobody to mid" .. at)
-			else
-				T.eq(plan.assign.templar_assassin, want, "templar_assassin" .. at)
-				T.eq(next(plan.loneHold), nil, "no lone hold" .. at)
-			end
+			T.eq(next(plan.loneHold), nil, "no lone hold" .. at)
 			if row[1] == 8 then
 				T.eq(plan.info.kept.bex.lane, "top", "kept=bex:top:8")
 				T.eq(plan.info.kept.bex.secs, 8)
 			end
+			if row[1] == 10 then
+				T.eq(plan.info.gather, nil, "no gather: one bot free")
+				T.eq(plan.count.mid, 0, "the far sighting pulls nobody")
+				T.eq(plan.count.base or 0, 0, "nobody held at the Ancient")
+			end
 		end
-		-- The top wave is cleared and the next one is 30s out; 25s after they got it, Bex and Templar Assassin are free.
-		-- The bottom wave needs one (Huskar has it): nobody moves.
+		-- The top wave is cleared and the next one is 30s out; 25s after he got it, Bex is free. Templar Assassin keeps
+		-- mid (given 5s ago); the bottom wave needs one (Huskar has it): nobody moves.
 		local plan = second(25, {
 			{ "top", wave = 0, ours = 0, next = 0, nextEta = 30 },
 			{ "bot", wave = 6, ours = 2 },
 			{ "mid", next = 0 },
 		})
 		T.eq(plan.assign.huskar, "bot")
-		T.eq(plan.assign.templar_assassin, nil)
+		T.eq(plan.assign.templar_assassin, "mid", "kept: given 5s ago")
 		T.eq(plan.assign.bex, nil)
 		T.eq(#plan.moves, 0)
 		-- A new top wave 5s later: Bex, free, gets the top rim again (one bot per needy rim) and his time starts again.

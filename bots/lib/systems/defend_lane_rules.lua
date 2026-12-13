@@ -882,6 +882,16 @@ end
 function DefendLaneRules.CreepOnlyNeed(rim)
 	return math.min(rim.need or 0, DefendLaneRules.CREEP_ONLY_NEED + (rim.siege and 1 or 0))
 end
+-- A lane rim RIM_GROUP_HEROES or more heroes walk to, the nearest further than LONE_HOLD_HERO_ETA. When no gather forms
+-- there (StickyRims: fewer than two bots to send), nobody is sent to it (need 0) until they come nearer: a lone bot
+-- would only wait at the T4s (LoneRimHold's game-133 hold) instead of pushing or farming. The 57:27 churn replay in
+-- tests/test_defend_lane_rules.lua: Templar Assassin, freed by the one-defender rule, would have waited at the Ancient
+-- for four heroes 25s down mid.
+function DefendLaneRules.FarGroupRim(rim)
+	return rim.lane ~= "base"
+		and (rim.heroesOnWay or 0) >= DefendLaneRules.RIM_GROUP_HEROES
+		and not HeroesNear(rim.heroEta)
+end
 -- The bots in an active push (b.pusher: defend.lua marks a bot in a push mode or raised by the strength push, kept
 -- PUSHER_LATCH seconds) are the last picks for a creep-only rim: while the rims pick their bots (StickyRims' split,
 -- FreeIdleRims, AssignRims) such a bot counts PUSHER_DIST further from each creep-only rim, and PUSHER_DIST / HERO_SPEED
@@ -958,6 +968,8 @@ function DefendLaneRules.MoveHold(rims, assign, count, since, now)
 			and entry.movedAt ~= nil
 			and lane ~= entry.lane
 			and byLane[entry.lane] ~= nil
+			-- Only on a rim that still has work (alive): never stranded on a finished one.
+			and byLane[entry.lane].alive
 		then
 			local age = now - entry.movedAt
 			if age >= 0 and age < DefendLaneRules.MOVE_HOLD and not HeroesArriving(byLane[lane]) then
@@ -1166,15 +1178,17 @@ function DefendLaneRules.StickyRims(rims, bots, since, now, memo)
 				stay = b
 			end
 		end
-		-- One defender stays on each creep-only rim (CreepOnlyRim; maintainer decision 2026-12-13, live game on
-		-- 38657b6: one bot holds a creep push): the far one above, else the nearest of the bots on that rim.
+		-- While the heroes are further than LONE_HOLD_HERO_ETA, one defender stays on each creep-only rim (CreepOnlyRim;
+		-- maintainer decision 2026-12-13, live game on 38657b6: one bot holds a creep push): the far one above, else the
+		-- nearest of the bots on that rim. Heroes nearer: everyone goes, as before.
 		local keepers = {}
 		if stay ~= nil then
 			keepers[previous[stay.id]] = stay
 		end
+		local far = not HeroesNear(gatherRim.heroEta)
 		for _, b in ipairs(bots) do
 			local rim = byLane[previous[b.id] or ""]
-			if rim ~= nil and rim ~= gatherRim and rim.creepOnly and not taken[b.id] then
+			if far and rim ~= nil and rim ~= gatherRim and rim.creepOnly and not taken[b.id] then
 				local current = keepers[rim.lane]
 				if current == nil or (current ~= stay and RimDist(b, rim.lane) < RimDist(current, rim.lane)) then
 					keepers[rim.lane] = b
@@ -1228,8 +1242,14 @@ function DefendLaneRules.StickyRims(rims, bots, since, now, memo)
 		end
 	end
 	for _, rim in ipairs(rims) do
-		-- No bot is sent alone to a creep-only rim while a hero rim gathers (the far one that stays has it already).
-		if rim.why ~= nil and (rim.need or 0) > 0 and (gatherRim == nil or rim == gatherRim) then
+		-- No bot is sent alone to a creep-only rim while a hero rim gathers (the far one that stays has it already), nor
+		-- to a rim 3+ heroes walk to from far when no gather formed (FarGroupRim; PlanRims sets its need to 0).
+		if
+			rim.why ~= nil
+			and (rim.need or 0) > 0
+			and (gatherRim == nil or rim == gatherRim)
+			and (rim == gatherRim or not DefendLaneRules.FarGroupRim(rim))
+		then
 			needy[#needy + 1] = rim
 			if covered[rim.lane] == nil then
 				uncovered[#uncovered + 1] = rim
@@ -1368,14 +1388,28 @@ end
 function DefendLaneRules.PlanRims(rims, bots, s)
 	local now = s.now or 0
 	s.since = s.since or {}
+	-- The lane of a gather that may still be held (GATHER_HOLD) is not capped: the hold gives it everyone.
+	local gather = s.gather
+	local heldLane = nil
+	if gather ~= nil and gather.lane ~= nil and gather.at ~= nil then
+		local age = now - gather.at
+		if age >= 0 and age <= DefendLaneRules.GATHER_HOLD then
+			heldLane = gather.lane
+		end
+	end
 	for _, rim in ipairs(rims) do
-		rim.creepOnly = DefendLaneRules.CreepOnlyRim(rim)
+		rim.creepOnly = rim.lane ~= heldLane and DefendLaneRules.CreepOnlyRim(rim)
 		if rim.creepOnly then
 			rim.need = DefendLaneRules.CreepOnlyNeed(rim)
 		end
 	end
 	local saved = PenalisePushers(rims, bots)
-	local previous, sticky, info = DefendLaneRules.StickyRims(rims, bots, s.since, now, s.gather)
+	local previous, sticky, info = DefendLaneRules.StickyRims(rims, bots, s.since, now, gather)
+	for _, rim in ipairs(rims) do
+		if info.gather ~= rim.lane and DefendLaneRules.FarGroupRim(rim) then
+			rim.need = 0
+		end
+	end
 	local plan = { info = info }
 	local freedSticky
 	previous, plan.freeBots, freedSticky = DefendLaneRules.FreeIdleRims(rims, bots, previous, sticky)
