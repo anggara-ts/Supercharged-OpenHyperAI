@@ -744,20 +744,22 @@ function X.SkillsComplement()
 	end
 	local illuminateWhy
 	illuminateDesire, illuminateLocation, illuminateWhy = X.ConsiderIlluminate()
-	-- #378 game 122: no channel of his own while heroes are killing him (it would be released at once).
+	-- #378 game 122: no channel of his own while heroes are killing him (it would be released at once). Game 130: the
+	-- same release rules, checked over IlluminateRules.CAST_HIT_WINDOW (X.CastSkipWhy).
 	if illuminateDesire > 0 and not bot:HasModifier("modifier_keeper_of_the_light_spirit_form") then
-		local dangerWhy, dangerTtd, dangerHp = X.Danger(X.MaxChannel())
-		if dangerWhy ~= nil then
+		local skipWhy, dangerWhy, dangerTtd, dangerHp = X.CastSkipWhy(illuminateWhy)
+		if skipWhy ~= nil then
 			X.LogKotl(
 				string.format(
-					"illuminate-skip why=danger danger=%s castWhy=%s ttd=%.1f hp=%.2f mode=%s",
-					dangerWhy,
+					"illuminate-skip why=%s danger=%s castWhy=%s ttd=%.1f hp=%.2f mode=%s",
+					skipWhy,
+					tostring(dangerWhy),
 					tostring(illuminateWhy),
 					dangerTtd or 99,
 					dangerHp,
 					X.ModeName()
 				),
-				"illuminate-skip-danger",
+				"illuminate-skip-" .. skipWhy,
 				2
 			)
 			bot.illuminate_status = nil
@@ -880,9 +882,12 @@ function X.HeldIlluminateStep()
 	local kind = held.status ~= nil and held.status[1] or nil
 	if reason == nil and not Fu.CanCastAbility(illuminateAbility) then
 		reason = "not-castable"
-	elseif reason == nil and (now - (bot._kotlDangerAt or -99) < 1.0 or X.Danger(X.MaxChannel()) ~= nil) then
+	elseif reason == nil and now - (bot._kotlDangerAt or -99) < 1.0 then
 		-- Heroes are killing him (#378 game 122); the outpost hold drops on the same rule (bot._kotlDangerAt).
 		reason = "danger"
+	elseif reason == nil and X.CastSkipWhy(kind) ~= nil then
+		-- The same cast check as an unheld cast (#378 game 130): danger, or a hit before a lane-harass cast.
+		reason = X.CastSkipWhy(kind)
 	elseif reason == nil and not held.retreat0 and X.RetreatWanted() then
 		reason = "retreat"
 	elseif reason == nil and kind == "base-defend" and X.EnemyHeroTooClose() then
@@ -970,7 +975,9 @@ function X.ChannelAbortWhy()
 		if X.EnemyReachMargin() <= 0 then
 			return "close"
 		end
-		if bot:WasRecentlyDamagedByAnyHero(1.0) then
+		-- Only a hit since the cast (#378 game 130: 3 releases at secs=0.0 dmg=0 on a hit from before it).
+		local hitWindow = IlluminateRules.ReleaseHitWindow(now - state.castAt)
+		if hitWindow ~= nil and bot:WasRecentlyDamagedByAnyHero(hitWindow) then
 			return "hit"
 		end
 	end
@@ -986,19 +993,37 @@ end
 -- #378 game 122: is his own channel too dangerous (IlluminateRules.DangerWhy), with remaining seconds of it left?
 -- The HP samples are last_will.lua's (bot._lastWillHp, taken every think for every bot). Returns why (nil: safe),
 -- ttd (nil: not losing HP) and the HP ratio.
-function X.Danger(remaining)
+-- hitWindow: how far back a hero hit counts (1s while he channels; IlluminateRules.CAST_HIT_WINDOW before a cast).
+function X.Danger(remaining, hitWindow)
 	local now = DotaTime()
 	local health = bot:GetHealth()
 	local hp = health / math.max(1, bot:GetMaxHealth())
 	local ttd = LastWillRules.SecondsToDie(bot._lastWillHp, now, health)
 	local why = IlluminateRules.DangerWhy({
-		heroHit = bot:WasRecentlyDamagedByAnyHero(1.0),
+		heroHit = bot:WasRecentlyDamagedByAnyHero(hitWindow or 1.0),
 		hp = hp,
 		ttd = ttd,
 		drops = LastWillRules.Drops(bot._lastWillHp, now, health),
 		remaining = remaining,
 	})
 	return why, ttd, hp
+end
+-- #378 game 130: would the release rules end a channel cast now at once? IlluminateRules.CastSkipWhy over
+-- IlluminateRules.CAST_HIT_WINDOW. Returns skip why ("danger", "hit" or nil), the danger why, ttd and the HP ratio.
+function X.CastSkipWhy(castWhy)
+	local now = DotaTime()
+	local health = bot:GetHealth()
+	local hp = health / math.max(1, bot:GetMaxHealth())
+	local ttd = LastWillRules.SecondsToDie(bot._lastWillHp, now, health)
+	local skipWhy, dangerWhy = IlluminateRules.CastSkipWhy({
+		castWhy = castWhy,
+		heroHit = bot:WasRecentlyDamagedByAnyHero(IlluminateRules.CAST_HIT_WINDOW),
+		hp = hp,
+		ttd = ttd,
+		drops = LastWillRules.Drops(bot._lastWillHp, now, health),
+		remaining = X.MaxChannel(),
+	})
+	return skipWhy, dangerWhy, ttd, hp
 end
 -- A visible real enemy hero within IlluminateRules.BASE_DEFEND_SAFE of Keeper himself (not the spirit's spot).
 function X.EnemyHeroTooClose()
@@ -1277,7 +1302,7 @@ function X.LaneHarassAim()
 	end
 	local margin = X.EnemyReachMargin()
 	local mana, maxMana = bot:GetMana(), bot:GetMaxMana()
-	local on = IlluminateRules.LaneHarassOn({
+	local on, offWhy = IlluminateRules.LaneHarassOn({
 		targetDist = targetDist,
 		hp = Fu.GetHP(bot),
 		margin = margin,
@@ -1286,8 +1311,23 @@ function X.LaneHarassAim()
 		maxMana = maxMana,
 		cost = illuminateAbility:GetManaCost(),
 		keepCost = keepCost,
+		heroHit = bot:WasRecentlyDamagedByAnyHero(IlluminateRules.CAST_HIT_WINDOW),
 	})
 	if not on then
+		if offWhy == "hit" then
+			-- #378 game 130: the release's hit rule would end it at once (3 at secs=0.0 dmg=0).
+			X.LogKotl(
+				string.format(
+					"illuminate-skip why=hit castWhy=lane-harass target=%s dist=%.0f hp=%.2f mode=%s",
+					X.ShortName(target),
+					targetDist,
+					Fu.GetHP(bot),
+					X.ModeName()
+				),
+				"illuminate-skip-hit",
+				3
+			)
+		end
 		return nil
 	end
 	X.LogKotl(
@@ -1586,6 +1626,20 @@ function X.ReleaseIlluminate(why, reason, extra)
 		),
 		"illuminate-end"
 	)
+	-- #378 game 130: a hit or danger release right at the cast means the cast rules missed what the release saw
+	-- (IlluminateRules.CastSkipWhy). Should not appear.
+	if (reason == "hit" or reason == "danger") and (release.secs or -1) >= 0 and release.secs < 0.1 then
+		X.LogKotl(
+			string.format(
+				"illuminate-instant reason=%s castWhy=%s secs=%.2f mode=%s",
+				tostring(reason),
+				tostring(why),
+				release.secs,
+				X.ModeName()
+			),
+			"illuminate-instant"
+		)
+	end
 	X.MarkIlluminateEarly()
 	bot:Action_UseAbility(illuminateEndAbility)
 end

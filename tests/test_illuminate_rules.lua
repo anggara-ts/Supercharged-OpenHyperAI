@@ -210,6 +210,27 @@ T.test("illuminate: danger releases the channel and drops the hold", function()
 	T.eq(R.DangerWhy(s), "hp", "under half HP and hit: no HP sample needed")
 end)
 
+T.test("illuminate: a cast checks what its release checks (game 130)", function()
+	local R = rules()
+	T.ok(R.CAST_HIT_WINDOW > 1.0, "the cast looks back further than the release's last second")
+	-- Game 130 t=3670-3671: hit at 0.35 HP, the next hit came after the 1s window lapsed. Over 2s it is still a hit.
+	local s = { castWhy = "wave", heroHit = true, hp = 0.35, ttd = 17.4, drops = 2, remaining = 3 }
+	local why, dangerWhy = R.CastSkipWhy(s)
+	T.eq(why, "danger", "a wave under half HP with heroes on him")
+	T.eq(dangerWhy, "hp", "the danger why comes along")
+	s.hp = 0.9
+	T.eq(R.CastSkipWhy(s), nil, "a wave at 0.9 HP: only lane harass releases on a plain hit")
+	s.castWhy = "lane-harass"
+	T.eq(R.CastSkipWhy(s), "hit", "game 130 t=146, 374, 490: lane harass hit before the cast")
+	s.heroHit = false
+	T.eq(R.CastSkipWhy(s), nil, "not hit: cast")
+	-- The release's hit window never reaches back past the cast.
+	T.eq(R.ReleaseHitWindow(nil), nil, "not started")
+	T.eq(R.ReleaseHitWindow(0), nil, "the cast frame itself")
+	T.near(R.ReleaseHitWindow(0.4), 0.4, 1e-6, "0.4s in: only the hits since the cast")
+	T.eq(R.ReleaseHitWindow(2.5), 1.0, "later: the last second")
+end)
+
 T.test("illuminate: a held cast waits for the hold, then goes", function()
 	local R = rules()
 	T.eq(R.HoldStep(false, 0.1, 0.4), "wait", "Valve's mode, just asked")
@@ -250,6 +271,16 @@ T.test("illuminate: lane harass needs a safe spot, HP and mana", function()
 	s.mana, s.keepCost = 600, 550
 	s.maxMana = 800
 	T.eq(R.LaneHarassOn(s), false, "not enough left for Blinding Light and Chakra")
+	-- Game 130: a hero hit him just before; the release's hit rule would end the channel at once.
+	s.mana, s.keepCost, s.maxMana = 400, 125, 500
+	T.eq(R.LaneHarassOn(s), true, "back on")
+	s.heroHit = true
+	local on, why = R.LaneHarassOn(s)
+	T.eq(on, false, "hit just before the cast")
+	T.eq(why, "hit", "named, for the illuminate-skip line")
+	s.margin = 0
+	on, why = R.LaneHarassOn(s)
+	T.eq(why, nil, "another rule stops it first: no hit skip line")
 end)
 
 T.test("illuminate: lane harass charges the full channel unless the target leaves or dies", function()

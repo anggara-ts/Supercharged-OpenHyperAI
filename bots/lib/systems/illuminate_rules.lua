@@ -251,7 +251,9 @@ IlluminateRules.LANE_HARASS_MANA_HIGH = 0.7
 IlluminateRules.LANE_HARASS_MANA_AFTER = 0.35
 -- Lane harass allowed? s: targetDist (to the enemy hero), hp (Keeper's HP ratio), margin (the smallest of
 -- distance - (attack range + 300) over the visible enemy heroes; <= 0 means one can reach him), underTower, mana,
--- maxMana, cost (Illuminate), keepCost (Blinding Light + Chakra Magic he has, 0 when none).
+-- maxMana, cost (Illuminate), keepCost (Blinding Light + Chakra Magic he has, 0 when none), heroHit (an enemy hero hit
+-- him within CAST_HIT_WINDOW: the release's "hit" rule would end the channel at once, #378 game 130). Returns true, or
+-- false and "hit" when only the hit stops it.
 function IlluminateRules.LaneHarassOn(s)
 	if s.targetDist > IlluminateRules.LANE_HARASS_RANGE or s.hp < IlluminateRules.LANE_HARASS_HP then
 		return false
@@ -264,8 +266,17 @@ function IlluminateRules.LaneHarassOn(s)
 		return false
 	end
 	local maxMana = math.max(1, s.maxMana)
-	return s.mana / maxMana >= IlluminateRules.LANE_HARASS_MANA_HIGH
-		or left / maxMana >= IlluminateRules.LANE_HARASS_MANA_AFTER
+	if
+		s.mana / maxMana < IlluminateRules.LANE_HARASS_MANA_HIGH
+		and left / maxMana < IlluminateRules.LANE_HARASS_MANA_AFTER
+	then
+		return false
+	end
+	-- Checked last, so "hit" names a harass that was otherwise on (the illuminate-skip line).
+	if s.heroHit then
+		return false, "hit"
+	end
+	return true
 end
 
 -- Why a lane-harass wave releases early, or nil. The wave is launched when the channel ends and only then travels at
@@ -327,6 +338,36 @@ function IlluminateRules.DangerWhy(s)
 		return "ttd"
 	end
 	return nil
+end
+
+-- #378 game 130: a cast is checked with a longer hit window than the release. The release asks "hit in the last
+-- second" (WasRecentlyDamagedByAnyHero(1.0)); an attacker hitting about once a second lets that window lapse between
+-- two hits, so a cast went out in the gap and was released on the next frame (t=3671: skip why=danger at t=3670,
+-- cast at t=3671, released at secs=0.0 reason=danger). With 2s at the cast, a hit inside the release's 1s window
+-- always came after the cast. 2s covers one attack of a hero with base attack time 1.7 at 100 attack speed.
+IlluminateRules.CAST_HIT_WINDOW = 2.0
+
+-- Why a cast of his own channel is skipped, or nil (#378 game 130: casts released at secs=0.0 by the same rules).
+-- s: castWhy, heroHit (an enemy hero hit him within CAST_HIT_WINDOW) and DangerWhy's hp, ttd, drops, remaining.
+-- Returns "danger" and DangerWhy's why, or "hit" for a lane-harass cast (its release has a "hit" rule).
+function IlluminateRules.CastSkipWhy(s)
+	local dangerWhy = IlluminateRules.DangerWhy(s)
+	if dangerWhy ~= nil then
+		return "danger", dangerWhy
+	end
+	if s.castWhy == "lane-harass" and s.heroHit then
+		return "hit"
+	end
+	return nil
+end
+
+-- The window a release's "hit" rule looks back: the last second, but never back past the cast (a hit before it is
+-- the cast's business, CastSkipWhy). nil when the channel has not run yet.
+function IlluminateRules.ReleaseHitWindow(sinceCast)
+	if sinceCast == nil or sinceCast <= 0 then
+		return nil
+	end
+	return math.min(1.0, sinceCast)
 end
 
 -- A held Illuminate's step: ourMode = the active mode's Think is ours (the outpost hold is on, or another of our
