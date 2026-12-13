@@ -507,13 +507,12 @@ local function PreferBloodGrenadeOverBranch()
 		end
 		bot._grenadeLastSlot = grenadeSlot
 	end
-	-- Before 12:00 the grenade guard (grenade_guard.lua) parks a branch before an item lands in a full main
-	-- inventory, so the grenade keeps its slot. If the grenade still ended up in the backpack, swap it back over a
-	-- branch (else Faerie Fire or a spare Tango), but only away from enemy heroes and out of a fight: an item that
-	-- leaves the backpack is muted for 6 s. Swaps do work (#154's pull checks); an earlier note here said they did
-	-- not. The game also moves it back up by itself as soon as a main slot frees (game 131, t=145). Games 130-132: an
-	-- item landing in a full main inventory sent the grenade out and kept the branches (items.txt 2026-12-11: grenade
-	-- ItemCost 50, branch 55).
+	-- Before 12:00 the grenade guard (grenade_guard.lua) plants a branch before an item lands in a full main
+	-- inventory, so the new item takes the free slot and the grenade keeps its own. If the grenade still ended up in the
+	-- backpack, plant a branch to free a slot (the game moves the grenade up by itself, game 131 t=145 and game 133 t=4),
+	-- away from enemy heroes and out of a fight. A swap of the grenade over a branch does not stay: the engine undid it
+	-- 9 of 9 times (games 133/134). Games 130-132: an item landing in a full main inventory sent the grenade out and kept
+	-- the branches (items.txt 2026-12-11: grenade ItemCost 50, branch 55).
 	-- From 12:00 a grenade still carried is dead weight: sell it at base or drop it elsewhere, away from enemy heroes.
 	if ItemPurchase.GrenadeRestore(grenadeSlot) then
 		return
@@ -664,17 +663,16 @@ local function CheckPulls()
 	end
 	bot._pullWatch = keep
 end
--- The Blood Grenade fallback (#15), called by PreferBloodGrenadeOverBranch above (defined here: it uses WatchPull,
--- SwapIssued and PullBackedOff). True while the grenade sits in the backpack before 12:00.
+-- The Blood Grenade fallback (#15), called by PreferBloodGrenadeOverBranch above (defined here with the pull helpers). True while the grenade sits in the backpack before 12:00.
 function ItemPurchase.GrenadeRestore(grenadeSlot)
 	Item.GrenadeGuard.Check(bot)
 	local restore = bot._grenadeRestore
-	if restore ~= nil and DotaTime() >= restore.at + 0.5 then
-		-- [SHy-ITEM] grenade-restore: read once, 0.5 s or more after the swap (the next think). A swap the engine
-		-- undoes later still shows as pull-check grenade ... result=reverted (CheckPulls, 1.5 s, 30 s back-off).
+	if restore ~= nil and DotaTime() >= restore.at + 1.5 then
+		-- [SHy-ITEM] grenade-restore: read once, 1.5 s after the planted branch (the engine moves the grenade up into the
+		-- free slot by itself; a swap of the grenade over the branch was undone 9 of 9 times, games 133/134).
 		bot._grenadeRestore = nil
-		local inTo = bot:GetItemInSlot(restore.to)
-		local ok = inTo ~= nil and not inTo:IsNull() and inTo:GetName() == "item_blood_grenade"
+		local nowSlot = bot:FindItemSlot("item_blood_grenade")
+		local ok = nowSlot >= 0 and nowSlot <= 5
 		pcall(
 			print,
 			string.format(
@@ -715,16 +713,14 @@ function ItemPurchase.GrenadeRestore(grenadeSlot)
 			bot._grenadeRestoreNext = now + 3
 			local enemies = #(bot:GetNearbyHeroes(1500, true, BOT_MODE_NONE) or {})
 			local out = enemies == 0 and Item.GrenadeGuard.Rules.RestoreOutSlot(Item.GrenadeGuard.MainNames(bot), now)
-			if out then
-				local outItem = bot:GetItemInSlot(out)
-				local grenade = bot:GetItemInSlot(grenadeSlot)
+			-- Only a branch is planted for it (RestoreOutSlot may name Faerie Fire or a Tango: no swap works for those).
+			local outItem = out and bot:GetItemInSlot(out) or nil
+			if outItem ~= nil and outItem:GetName() == "item_branches" then
 				tries = tries or { n = 0, untilAt = 0 }
 				tries.n = tries.n + 1
 				tries.untilAt = now + 120
 				bot._grenadeRestoreTries = tries
-				bot:ActionImmediate_SwapItems(grenadeSlot, out)
-				if SwapIssued(grenadeSlot, out) then
-					WatchPull("grenade", grenade, out)
+				if Item.GrenadeGuard.Plant(bot, out) then
 					bot._grenadeRestore = {
 						at = now,
 						out = outItem ~= nil and outItem:GetName() or "-",

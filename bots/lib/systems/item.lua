@@ -1219,7 +1219,7 @@ function Item.PartsToBuy(part)
 	return { part }
 end
 local GrenadeGuard = require(GetScriptDirectory() .. "/lib/systems/grenade_guard")
--- Blood Grenade guard (#15): parks a branch before an item lands in a full main inventory; and the fallback rules.
+-- Blood Grenade guard (#15): plants a branch before an item lands in a full main inventory; and the fallback rules.
 Item.GrenadeGuard = GrenadeGuard
 -- What a cheapest-slot picker compares when it chooses what to send to the backpack: the item's cost, except a
 -- branch reads below the Blood Grenade before 12:00 (swap_rules.lua SwapOutValue). Every such picker calls this.

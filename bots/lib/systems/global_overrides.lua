@@ -855,7 +855,7 @@ function CDOTA_Bot_Script:GetAttackRange()
 	return originalGetAttackRange(self)
 end
 -- Before 12:00 a purchase into a full main inventory sent the Blood Grenade to the backpack (#15, game 132): the guard
--- parks a branch first so the bought item takes its slot (grenade_guard.lua, [SHy-ITEM] grenade-guard why=buy).
+-- plants a branch first so the bought item takes its slot (grenade_guard.lua, [SHy-ITEM] grenade-guard why=buy).
 local originalPurchaseItem = CDOTA_Bot_Script.ActionImmediate_PurchaseItem
 function CDOTA_Bot_Script:ActionImmediate_PurchaseItem(itemName)
 	if DotaTime() < 12 * 60 then
@@ -886,7 +886,7 @@ local SWAP_IN_DURING_FIGHT = {
 	gem = true,
 }
 local function SwapMovesBranchToBackpack(self, fromSlot, toSlot)
-	-- The grenade guard (grenade_guard.lua) parks a branch so an arriving item does not take the grenade's slot; it
+	-- The grenade guard (grenade_guard.lua) plants a branch so an arriving item does not take the grenade's slot; it
 	-- sets _swapBranchOut around its own swap only.
 	if self._swapBranchOut or toSlot < 6 or toSlot > 8 then
 		return false
