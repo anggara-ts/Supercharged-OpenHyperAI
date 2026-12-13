@@ -2542,7 +2542,9 @@ T.test("bex: Cosmic Horrors reaches a laner 1100 away with the circle's edge (ma
 	T.eq(orders[1], "bex_cosmic_horrors", "the root goes out")
 	T.near(GetUnitToLocationDistance(bot, spots[1]), 890, 1, "aimed 10 inside the 900 cast range")
 	T.ok(
-		printed("cosmic%-horrors why=harass heroes=1 dist=890 reach=1100 range=900 radius=275 max=1100 over=%-?0$"),
+		printed(
+			"cosmic%-horrors why=harass heroes=1 dist=890 reach=1100 range=900 radius=275 max=1100 over=%-?0 solo=yes$"
+		),
 		"the line names the reach, the cast range and radius read now, and the overshoot"
 	)
 	local X2 = loadBex()
