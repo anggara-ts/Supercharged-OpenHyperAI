@@ -521,6 +521,9 @@ BexRules.MASS_BLINK_LATE = 1.0
 -- (max_velocity 550 x 0.5 = 275).
 BexRules.MASS_BLINK_MOVED = 300
 BexRules.MASS_BLINK_CHECK = 0.5
+-- A Blink cooldown above this after the order was spent by the order (AbilityCooldown 15, Arcane Blink 9); at or under
+-- it, hero damage put it there (blink_damage_cooldown 3.0 on every blink in items.txt).
+BexRules.BLINK_DAMAGE_CD = 3.0
 
 -- Whether to open with the mass-blink. o: massReady, blinkReady (castable, so not damage-disabled), noItemsInMass (a
 -- blink in an earlier Mass of this game did not move her), mana, massCost, heroes (enemy heroes at the group spot), dist
@@ -570,11 +573,12 @@ function BexRules.MassBlinkPlan(o)
 end
 
 -- When the blink goes after the Mass order at orderAt: cast point + transform (1.0 + 0.5 = 1.5s), and only with the
--- Mass up. Returns "wait", "blink", or "late" (no Mass MASS_BLINK_LATE after it was due).
+-- Mass up; never before the modifier showed (o.upAt, when known). Returns "wait", "blink", or "late" (no Mass
+-- MASS_BLINK_LATE after it was due).
 function BexRules.MassBlinkDue(o)
 	local castPoint = (o.castPoint or 0) > 0 and o.castPoint or BexRules.MASS_CAST_POINT
 	local transform = (o.transform or 0) > 0 and o.transform or BexRules.MASS_TRANSFORM
-	local dueAt = o.orderAt + castPoint + transform
+	local dueAt = math.max(o.orderAt + castPoint + transform, o.upAt or -math.huge)
 	if o.now < dueAt then
 		return "wait", dueAt
 	end
@@ -600,13 +604,21 @@ function BexRules.MassBlinkSpot(bx, by, gx, gy)
 end
 
 -- The answer MASS_BLINK_CHECK after the blink order: moved (how far she went), blinkCd (the Blink's cooldown then).
--- Returns ok, and noItem: true only when she did not move and the Blink never went on cooldown (the order was not
--- taken); a cooldown with no move (a hero hit her in that frame) proves nothing.
+-- Returns ok and the verdict: "yes" (she moved), "refused" (no move, no cooldown: the order was not taken), "no-move"
+-- (the Blink was spent, cooldown above BLINK_DAMAGE_CD, and she stayed), "unknown" (no move with a damage cooldown: a
+-- hero hit her in that frame, which proves nothing).
 function BexRules.MassBlinkResult(moved, blinkCd)
 	if moved >= BexRules.MASS_BLINK_MOVED then
-		return true, false
+		return true, "yes"
 	end
-	return false, (blinkCd or 0) <= 0
+	local cd = blinkCd or 0
+	if cd <= 0 then
+		return false, "refused"
+	end
+	if cd > BexRules.BLINK_DAMAGE_CD then
+		return false, "no-move"
+	end
+	return false, "unknown"
 end
 
 -- Enemy weights for the roll: a core (pos 1-3) counts MASS_CORE_WEIGHT, a support 1 (maintainer: "prioritizing enemy

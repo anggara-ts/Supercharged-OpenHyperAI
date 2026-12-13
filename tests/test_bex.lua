@@ -249,6 +249,11 @@ T.test("bex rules: the mass-blink opener - window, group, ally or fight, timing 
 	T.eq(R.MassBlinkDue({ now = 11.5, orderAt = 10, massUp = true }), "blink", "game data defaults 1.0 + 0.5")
 	T.eq(R.MassBlinkDue({ now = 12.0, orderAt = 10, massUp = false }), "wait", "Mass not up yet")
 	T.eq(R.MassBlinkDue({ now = 12.5, orderAt = 10, massUp = false }), "late", "no Mass 1s after the blink was due")
+	T.eq(
+		R.MassBlinkDue({ now = 11.5, orderAt = 10, upAt = 11.8, massUp = true }),
+		"wait",
+		"never before the modifier showed"
+	)
 	-- The aim: the group's middle, inside blink_range 1200 (past it the game blinks only 960).
 	local x, y, length = R.MassBlinkSpot(0, 0, 1000, 0)
 	T.eq(x, 1000, "1000: the middle itself")
@@ -259,8 +264,10 @@ T.test("bex rules: the mass-blink opener - window, group, ally or fight, timing 
 	T.eq(length, 1150, "clamped length")
 	-- The result 0.5s after the order: the Mass alone rolls at most 550 x 0.5 = 275.
 	T.eq(R.MassBlinkResult(1000, 15), true, "moved 1000: items work in the Mass")
-	T.eq(select(2, R.MassBlinkResult(40, 0)), true, "no move, no cooldown: the order was not taken")
-	T.eq(select(2, R.MassBlinkResult(40, 3)), false, "no move with a cooldown proves nothing")
+	T.eq(select(2, R.MassBlinkResult(1000, 15)), "yes", "verdict yes")
+	T.eq(select(2, R.MassBlinkResult(40, 0)), "refused", "no move, no cooldown: the order was not taken")
+	T.eq(select(2, R.MassBlinkResult(40, 3)), "unknown", "no move with the 3s damage cooldown proves nothing")
+	T.eq(select(2, R.MassBlinkResult(40, 14.5)), "no-move", "the Blink spent (cooldown 15) and she stayed")
 	T.eq(R.MassBlinkResult(275, 0), false, "the Mass's own roll is no blink")
 end)
 
@@ -1071,7 +1078,7 @@ T.test("bex: live game 131 - the Mass from outside the fight, then Blink into th
 	T.eq(X.MassBlinkBusy(), false, "the opener is done")
 end)
 
-T.test("bex: live game 131 - a blink that does not move her turns the opener off for the game", function()
+T.test("bex: live game 131 - a blink refused twice turns the opener off for the game", function()
 	local X, bot, orders, _, state = massBlinkScene()
 	Stub.time = 10
 	X.SkillsComplement()
@@ -1081,9 +1088,15 @@ T.test("bex: live game 131 - a blink that does not move her turns the opener off
 	T.eq(orders[2], "item_blink", "the blink order")
 	Stub.time = 12.0
 	X.CastHoldTick()
-	T.ok(printed("mass%-blink%-result moved=0 ok=false blinkCd=0%.0"), "not moved, no cooldown")
+	T.ok(printed("mass%-blink%-result moved=0 ok=false verdict=refused try=1 blinkCd=0%.0"), "not moved, no cooldown")
+	T.eq(orders[3], "item_blink", "one refusal: tried once more")
+	T.eq(bot._bexMassNoItems, nil, "not judged on one refusal")
+	Stub.time = 12.5
+	X.CastHoldTick()
+	T.ok(printed("mass%-blink%-result moved=0 ok=false verdict=refused try=2"), "refused again")
 	T.ok(printed("mass%-blink step=fail at=%S+ dist=0 heroes=2 blinkCd=0%.0 why=no%-item%-in%-mass"), "the fail line")
 	T.eq(bot._bexMassNoItems, true, "marked for the game")
+	T.eq(#orders, 3, "no third blink")
 	-- The next Mass ready: no opener.
 	state.inMass = false
 	bot._bexMass = nil

@@ -89,7 +89,7 @@ sRoleItemsBuyList["pos_5"] = {
 -- Talisman and Bottle for the lane; Arcane Boots, then Aether Lens before Kaya (maintainer, 2026-12-13: "for next, bex
 -- to get aether lens before kaya"; items.txt client 7029: cast_range_bonus 200, bonus_mana 300, so Grasp 900, Horrors
 -- 1100, Shriek 1300 and the combo's wait 1050 from the anchor instead of 850); Kaya for the mana of three spells in a
--- row (the combo costs 270 to 390); the Shard right after Kaya; Blink to start the combo or the roll from the fog; the
+-- row (the combo costs 270 to 390); the Shard right after Kaya; Blink for the mass-blink opener (X.MassBlinkCheck); the
 -- Scepter (Tendril); Black King Bar so a stun does not break the Shriek; Shiva's Guard (bonus_armor 17, half of it on
 -- every horror); Octarine Core for the cooldowns of the three spells.
 sRoleItemsBuyList["pos_2"] = {
@@ -2990,8 +2990,10 @@ end
 -- where she stands, 700-1400 from a group of two or more and out of their reach; 1.5s after the order (cast point 1.0 +
 -- transform 0.5) she blinks to the group's middle, then Engorge, Grasp and Horrors run as in any Mass (X.MassTick).
 -- Whether an item order works in the Mass is unverified (game 131's mass-items probe read the items castable, but
--- none was used): mass-blink-result moved= answers it, and a blink that did not move her and never went on cooldown
--- turns the opener off for the rest of the game (bot._bexMassNoItems).
+-- none was used): mass-blink-result moved= answers it. A blink order that was not taken (no move, no cooldown) is tried
+-- once more 0.5s later (as a refused spell in the Mass, X.MassCasts); a second refusal, or a spent Blink that did not move
+-- her, turns the opener off for the rest of the game (bot._bexMassNoItems). Upgraded blinks count (items.txt: Overwhelming
+-- and Swift blink_range 1200, Arcane 1400; blink_damage_cooldown 3.0 on all).
 -- [SHy-BEX] mass-blink step=cast|blink|fail|skip at= dist= heroes= blinkCd= why=; mass-blink-result moved= ok=.
 local BLINK_ITEMS = {
 	item_blink = true,
@@ -3119,6 +3121,7 @@ function X.MassBlinkTick()
 		local due = BexRules.MassBlinkDue({
 			now = now,
 			orderAt = state.start,
+			upAt = state.upAt,
 			castPoint = howlingMassAbility:GetCastPoint(),
 			transform = howlingMassAbility:GetSpecialValueFloat("transform_duration"),
 			massUp = true,
@@ -3136,20 +3139,27 @@ function X.MassBlinkTick()
 	plan.phase = "done"
 	local moved = GetUnitToLocationDistance(bot, plan.from)
 	local blinkCd = (plan.item ~= nil and not plan.item:IsNull()) and plan.item:GetCooldownTimeRemaining() or -1
-	local ok, noItem = BexRules.MassBlinkResult(moved, blinkCd)
+	local ok, verdict = BexRules.MassBlinkResult(moved, blinkCd)
+	plan.tries = (plan.tries or 0) + 1
 	X.Log(
 		"mass-blink-result",
 		0,
-		"mass-blink-result moved=%.0f ok=%s blinkCd=%.1f toSpot=%.0f aimed=%.0f secs=%.2f",
+		"mass-blink-result moved=%.0f ok=%s verdict=%s try=%d blinkCd=%.1f toSpot=%.0f aimed=%.0f secs=%.2f",
 		moved,
 		tostring(ok),
+		verdict,
+		plan.tries,
 		blinkCd,
 		GetUnitToLocationDistance(bot, plan.spot),
 		plan.length,
 		now - plan.at
 	)
-	if noItem then
-		-- The order was not taken: no more mass-blink this game.
+	if verdict == "refused" and plan.tries < 2 then
+		-- One refusal is no answer (the transform may still have been running): once more now.
+		return X.MassBlinkFire(plan, now)
+	end
+	if verdict == "refused" or verdict == "no-move" then
+		-- No more mass-blink this game.
 		bot._bexMassNoItems = true
 		X.MassBlinkLog("fail", bot:GetLocation(), moved, plan.heroes, blinkCd, "no-item-in-mass")
 	end
@@ -3244,6 +3254,13 @@ function X.BlinkInitiateGate(target)
 	if X.MassBlinkBusy() then
 		-- The mass-blink opener orders its own blink 1.5s after the Mass: no second blink.
 		why = "mass-blink"
+	elseif
+		context ~= nil
+		and bot._bexGroup ~= nil
+		and X.MassBlinkCheck(bot._bexGroup, DotaTime() < (bot._hardRetreatUntil or -1))
+	then
+		-- The opener applies (the hero think may not have run yet this frame): the Mass first, from out here.
+		why = "mass-blink-first"
 	elseif not Fu.CanCastAbility(howlingMassAbility) then
 		why = "no-mass"
 	else
