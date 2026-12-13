@@ -669,13 +669,15 @@ BexRules.MASS_REACH = 1400
 -- enemy group instead of rolling into full health enemy team"; 4 roll casts with no hero near, 2 of them ended in her
 -- death, at 0.08 HP with one ally and at 0.17 HP alone). o: heroes (enemy heroes at the roll spot), alliesAtGroup (our
 -- heroes within 1200 of it, Bex not counted), groupHp (their summed HP / summed max HP), coreLow (a core there under
--- ROLL_CORE_HP). Returns nil (roll) or why not: "alone" (fewer allies than their heroes minus one) or "healthy" (their
--- HP at ROLL_GROUP_HP or more and no core low).
+-- ROLL_CORE_HP). Returns nil (roll) or why not: "alone" (fewer allies than their heroes minus one, and never none: game
+-- 138, t=2013-2026, she rolled at one hero with no ally near him, 3157 away, and died; one hero read "not alone" with 0
+-- allies) or "healthy" (their HP at ROLL_GROUP_HP or more and no core low).
 BexRules.ROLL_GROUP_HP = 0.6
 BexRules.ROLL_CORE_HP = 0.5
 function BexRules.RollGate(o)
 	local heroes = o.heroes or 0
-	if (o.alliesAtGroup or 0) < heroes - 1 then
+	local allies = o.alliesAtGroup or 0
+	if allies < heroes - 1 or heroes >= 1 and allies < 1 then
 		return "alone"
 	end
 	if (o.groupHp or 1) >= BexRules.ROLL_GROUP_HP and not o.coreLow then
@@ -713,9 +715,13 @@ function BexRules.NearMad(madness, perSecond, window)
 end
 
 -- Do the enemies turned (Mad, or near it) open the roll gate? turned: heroes Mad or near; enemies: heroes at the spot;
--- allies: ours there. Two turned heroes, or as many as the enemies outnumber us by.
+-- allies: ours there. Two turned heroes, or as many as the enemies outnumber us by; never with none of ours there (game
+-- 136, t=1013: why=madness turned=3 allies=0, dead to four heroes; game 138, t=3838: turned=2 allies=0 rolled alone).
 function BexRules.MadnessOpens(turned, enemies, allies)
 	turned = turned or 0
+	if (allies or 0) < 1 then
+		return false
+	end
 	return turned >= 1 and (turned >= 2 or turned >= (enemies or 0) - (allies or 0))
 end
 
@@ -800,8 +806,11 @@ BexRules.BLINK_DAMAGE_CD = 3.0
 -- blink in an earlier Mass of this game did not move her), mana, massCost, heroes (enemy heroes at the group spot), dist
 -- (her distance to it), outsideReach (no enemy hero within his attack range + 150 of her), alliesAtGroup (our heroes
 -- within MASS_BLINK_ALLY of the spot, Bex not counted), stronger (the fight read: we take this fight), hp, retreating,
--- hardRetreat. Returns ok, why: "ally" / "fight" when ok, else the first reason not ("no-mass", "no-blink",
--- "no-item-in-mass", "mana", "retreat", "hp", "few", "close", "far", "in-reach", "alone").
+-- hardRetreat, gate (the roll gate at the group, BexRules.RollGate: allies within 1200). Returns ok, why: "ally" /
+-- "fight" when ok, else the first reason not ("no-mass", "no-blink", "no-item-in-mass", "mana", "retreat", "hp", "few",
+-- "close", "far", "in-reach", "gate-alone", "alone").
+-- gate-alone: game 138, every Mass cast with gate=alone was this opener (t=2164, 2851, 3472, 4235 died, 4435); one ally
+-- within MASS_BLINK_ALLY (1500) passed it while the roll gate at the group said alone.
 function BexRules.MassBlinkPlan(o)
 	if not o.massReady then
 		return false, "no-mass"
@@ -833,6 +842,9 @@ function BexRules.MassBlinkPlan(o)
 	end
 	if not o.outsideReach then
 		return false, "in-reach"
+	end
+	if o.gate == "alone" then
+		return false, "gate-alone"
 	end
 	if (o.alliesAtGroup or 0) >= 1 then
 		return true, "ally"
@@ -924,27 +936,82 @@ end
 -- lina, lina, fountain, muerta, fountain, muerta, lina at HP 0.95-1.00: the best spot hopped between groups of equal
 -- weight, and the roll gate re-read at each new spot sent her home whenever it said "alone"). A target, once picked,
 -- is kept for the roll:
---   home ("fountain") only on her own HP: under 0.3, or under STEER_HOME_HP while a hero hit her (o.hurt). Game 129: she
+--   home ("fountain") on her own state only (BexRules.SteerHomeWhy below), never on the gate at a spot. Game 129: she
 --   steered into the group at 0.62, 0.32 and 0.63 HP while hit, and at 0.15 not hit, and died each time. Home stays
 --   home for the rest of this Mass (o.hurt runs out 1.5s after a hit: going back in hurt is how game 129 died);
 --   the first pick: the best group (most heroes, then a core under ROLL_CORE_HP, then the nearest) whose roll gate is
---   not "alone". The gate is read only for this pick. When every group says "alone" nothing is picked (no steer, the
---   modes move her) and the pick is tried again next think;
---   a kept target that died or left vision (no longer in o.groups): the nearest group, gate or not; none in reach: no
---   steer. Never home at high HP;
---   otherwise the kept target, unless a clearly better group is within MASS_REACH and the target was kept STEER_KEEP
---   seconds: more heroes, or as many heroes with a core under ROLL_CORE_HP where the kept group has none (one strict
---   order, so two groups never trade places back and forth; the wait covers counts that change as heroes move).
--- s: the state of this Mass from the last think (nil before the first pick): { target, picked, since }. o: hp (0..1),
--- hurt, now, groups: { { id, heroes, lowCore, dist, gate } } (one per enemy hero in reach: the enemy heroes within 300
--- of him, a core among them under ROLL_CORE_HP, his distance, the roll gate there). Returns the new state (target: an
--- id, "fountain" or nil) and why ("first" / "better" / "gone" / "home") when the target changed, else nil.
+--   not "alone". When every group says "alone" nothing is picked (no steer, the modes move her) and the pick is tried
+--   again next think;
+--   a kept target that died or left vision (no longer in o.groups): the nearest group not "alone"; none: no steer;
+--   otherwise the kept target, unless a clearly better group (not "alone") is within MASS_REACH and the target was kept
+--   STEER_KEEP seconds: more heroes, or as many heroes with a core under ROLL_CORE_HP where the kept group has none (one
+--   strict order, so two groups never trade places back and forth; the wait covers counts that change as heroes move).
+-- s: the state of this Mass from the last think (nil before the first pick): { target, picked, since, home, aloneSince }.
+-- o: hp (0..1), hurt, barrierGone, retreat, now, groups: { { id, heroes, lowCore, dist, gate } } (one per enemy hero in
+-- reach: the enemy heroes within 300 of him, a core among them under ROLL_CORE_HP, his distance, the roll gate there).
+-- Returns the new state (target: an id, "fountain" or nil; home: why home) and why ("first" / "better" / "gone" /
+-- "alone" / "home") when the target changed, else nil.
+--
+-- Game 138 (6 of 22 Masses ended how=died; the steer home came at HP 0.40-0.50, a second before the death):
+--   home under STEER_HOME_HP, hit or not; when the barrier is gone (o.barrierGone) and a hero hits her; or when the
+--   retreat mode wants her out (o.retreat, BexRules.RetreatBreaksHold): t=3476 hard-retreat desire 0.98 at HP 0.99,
+--   steered on into 3 heroes and died at 3490;
+--   every pick (first, gone, better) only at a group whose roll gate is not "alone" (BexRules.RollGate: at least one of
+--   ours within 1200 of it): t=2014 she rolled at visage with none of ours near, 3157 away, and died at 2026; t=2957 a
+--   better group of 4 with 2 of ours near took her in. A kept target whose gate reads "alone" for STEER_ALONE_DROP
+--   seconds in a row is dropped for the best group that is not (why "alone"), or none (no steer, the modes move her);
+--   a shorter read keeps it (the 7132d75 back and forth came from re-reading the gate every think).
 BexRules.STEER_HOME_HP = 0.5
 BexRules.STEER_KEEP = 2.0
+BexRules.STEER_ALONE_DROP = 1.5
 
--- Her own HP rule for the way home in the Mass: under 0.3, or under STEER_HOME_HP while a hero hit her. o: hp, hurt.
+-- Why she goes home in the Mass, or nil: "hp" (under STEER_HOME_HP), "barrier" (the barrier is gone and a hero hit
+-- her), "retreat" (the retreat mode wants her out). o: hp, hurt, barrierGone, retreat.
+function BexRules.SteerHomeWhy(o)
+	if o.retreat == true then
+		return "retreat"
+	end
+	if o.hp < BexRules.STEER_HOME_HP then
+		return "hp"
+	end
+	if o.barrierGone == true and o.hurt == true then
+		return "barrier"
+	end
+	return nil
+end
+
 function BexRules.SteerHome(o)
-	return o.hp < 0.3 or o.hp < BexRules.STEER_HOME_HP and o.hurt == true
+	return BexRules.SteerHomeWhy(o) ~= nil
+end
+
+-- The Mass barrier (shield_base 600 / 1200 / 1800, "an all-damage barrier", npc_dota_hero_bex.txt and
+-- abilities_english.txt, client 7029) takes the damage before her HP does, and the bot API has no read of what is left
+-- (unverified: no barrier value among the unit methods in docs/BOT_API_RUNTIME.md). So it is inferred: gone once her HP
+-- fell BARRIER_DROP below the most she had since the Mass came up. HP lost past the barrier in another way (unverified
+-- whether any exists) would read as gone early; howling-mass-barrier prints the HP and the peak.
+BexRules.BARRIER_DROP = 0.05
+function BexRules.BarrierGone(hp, peakHp)
+	return hp < (peakHp or hp) - BexRules.BARRIER_DROP
+end
+
+-- The retreat mode breaks Bex's cast hold (the outpost mode at 1.50, mode_outpost_generic.lua) when it wants her out:
+-- game 138, 7 of her 13 deaths show mode26/1.50 in the last 3.5s, over a retreat read up to 0.98 (t=2853, 3476
+-- hard-retreat healthy-outnumbered). o: desire (bot._retreatDesireNow), line (bot._retreatLineNow, its tag), age
+-- (seconds since the retreat mode last read it). Not tag 388, the trip home to complete an item (game 138, t=3856:
+-- 1.50 with no enemy near, inside a Mass that ended at HP 0.91): it is no danger.
+BexRules.RETREAT_BREAK = 0.9
+BexRules.RETREAT_BREAK_FRESH = 1.0
+-- How long a break lasts after the last read that asked for it, so a desire dipping under 0.9 does not flip it back.
+BexRules.RETREAT_BREAK_HOLD = 3.0
+BexRules.RETREAT_NOT_DANGER = { [388] = true }
+function BexRules.RetreatBreaksHold(o)
+	if (o.age or math.huge) > BexRules.RETREAT_BREAK_FRESH then
+		return false
+	end
+	if BexRules.RETREAT_NOT_DANGER[o.line or -1] then
+		return false
+	end
+	return (o.desire or 0) >= BexRules.RETREAT_BREAK
 end
 
 -- Is group a better than group b: more heroes, then a low core, then nearer.
@@ -969,17 +1036,25 @@ function BexRules.MassSteer(s, o)
 	if s.target == "fountain" then
 		return s, nil
 	end
-	if BexRules.SteerHome(o) then
-		return changeTo("fountain", "home")
+	local homeWhy = BexRules.SteerHomeWhy(o)
+	if homeWhy ~= nil then
+		local state, why = changeTo("fountain", "home")
+		state.home = homeWhy
+		return state, why
 	end
 	local groups = o.groups or {}
-	if not s.picked then
+	-- The best group whose gate is not "alone", other than `except`.
+	local function bestOpen(except)
 		local best = nil
 		for _, group in ipairs(groups) do
-			if group.gate ~= "alone" and (best == nil or BetterGroup(group, best)) then
+			if group ~= except and group.gate ~= "alone" and (best == nil or BetterGroup(group, best)) then
 				best = group
 			end
 		end
+		return best
+	end
+	if not s.picked then
+		local best = bestOpen(nil)
 		return changeTo(best and best.id, "first")
 	end
 	local kept = nil
@@ -991,11 +1066,23 @@ function BexRules.MassSteer(s, o)
 	if kept == nil then
 		local nearest = nil
 		for _, group in ipairs(groups) do
-			if nearest == nil or (group.dist or math.huge) < (nearest.dist or math.huge) then
+			if
+				group.gate ~= "alone" and (nearest == nil or (group.dist or math.huge) < (nearest.dist or math.huge))
+			then
 				nearest = group
 			end
 		end
 		return changeTo(nearest and nearest.id, "gone")
+	end
+	-- None of ours near the kept target for STEER_ALONE_DROP seconds in a row: drop it.
+	if kept.gate == "alone" then
+		s.aloneSince = s.aloneSince or o.now
+		if o.now - s.aloneSince >= BexRules.STEER_ALONE_DROP then
+			local best = bestOpen(kept)
+			return changeTo(best and best.id, "alone")
+		end
+	else
+		s.aloneSince = nil
 	end
 	if o.now - (s.since or o.now) < BexRules.STEER_KEEP then
 		return s, nil
@@ -1004,6 +1091,7 @@ function BexRules.MassSteer(s, o)
 	for _, group in ipairs(groups) do
 		if
 			group ~= kept
+			and group.gate ~= "alone"
 			and (group.dist or math.huge) <= BexRules.MASS_REACH
 			and (group.heroes > kept.heroes or group.heroes == kept.heroes and group.lowCore == true and kept.lowCore ~= true)
 			and (best == nil or BetterGroup(group, best))

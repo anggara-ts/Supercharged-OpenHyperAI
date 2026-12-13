@@ -1162,6 +1162,12 @@ function X.RunPending()
 	end
 	local now = DotaTime()
 	local age = now - pending.at
+	-- No order waits for a hold the retreat mode is breaking (X.RetreatBreak): it would go out without one.
+	if not pending.inMass and X.RetreatBreak() then
+		bot._bexPending, bot._bexHoldWantAt = nil, nil
+		X.Log("hold-drop", 5, "hold-drop cause=retreat kind=%s why=%s waited=%.2f", pending.kind, pending.why, age)
+		return
+	end
 	local held = pending.inMass or bot:GetActiveMode() == (BOT_MODE_OUTPOST or 26)
 	if age > HOLD_WAIT + 0.3 then
 		bot._bexPending, bot._bexHoldWantAt = nil, nil
@@ -1224,6 +1230,12 @@ function X.FireMass(pending, held, waited)
 			return
 		end
 		heroes = group.heroes
+	elseif (pending.why == "engage" or pending.why == "teamfight") and near == 0 then
+		-- The fight the cast was for is gone (game 138, t=2013: why=engage heroes=0 near=0, the target shadow_demon
+		-- died in the 0.33s hold; she rolled after visage, 3157 away, and died at 2026).
+		bot._bexHoldWantAt = nil
+		X.Log("hold-drop", 5, "hold-drop cause=no-hero kind=mass why=%s near=0 waited=%.2f", pending.why, waited)
+		return
 	end
 	X.Log(
 		"mass",
@@ -1281,8 +1293,18 @@ function X.FireShriek(pending, held, waited)
 	)
 	-- A farm Shriek keeps going while creeps are in the cone (the empty-cone stop counts them too).
 	local onCreeps = pending.why == "farm" or pending.why == "harass" or pending.why == "lane-combo"
-	bot._bexShriek =
-		{ start = now, lastHit = now, why = pending.why, mass = noTarget, seen = {}, coneHp = {}, onCreeps = onCreeps }
+	local okDeaths, deaths = pcall(GetHeroDeaths, bot:GetPlayerID())
+	bot._bexShriek = {
+		start = now,
+		lastHit = now,
+		why = pending.why,
+		mass = noTarget,
+		seen = {},
+		coneHp = {},
+		onCreeps = onCreeps,
+		deaths = okDeaths and deaths or nil,
+		aliveAt = now,
+	}
 	if not noTarget then
 		bot._castHoldUntil = now + SHRIEK_HOLD
 	end
@@ -1299,6 +1321,50 @@ end
 
 function X.ReleaseHold()
 	bot._castHoldUntil, bot._bexHoldWantAt = nil, nil
+end
+
+-- The retreat mode wants her out (BexRules.RetreatBreaksHold: its desire 0.9 or more, read within 1s, not the trip to
+-- complete an item): the cast hold (outpost mode 1.50) gives way for BexRules.RETREAT_BREAK_HOLD seconds, renewed
+-- while the retreat stays up. Game 138: 7 of her 13 deaths show mode26/1.50 in the last 3.5s. While it is on: no hold,
+-- no order waiting for one (dropped), and in The Howling Mass the steer goes home (BexRules.SteerHomeWhy "retreat").
+-- Called from the outpost mode's desire (bot._bexRetreatBreak) and from X.MassTick. [SHy-BEX] hold-break once per
+-- break: the retreat desire, its tag (line=), and what it ended.
+function X.RetreatBreak()
+	local now = DotaTime()
+	local breaks = BexRules.RetreatBreaksHold({
+		desire = bot._retreatDesireNow,
+		line = bot._retreatLineNow,
+		age = now - (bot._retreatDesireAt or -99),
+	})
+	if not breaks then
+		return now < (bot._bexBreakUntil or -1)
+	end
+	local was = now < (bot._bexBreakUntil or -1)
+	bot._bexBreakUntil = now + BexRules.RETREAT_BREAK_HOLD
+	if was then
+		return true
+	end
+	local pending = bot._bexPending
+	if pending ~= nil and not pending.inMass then
+		bot._bexPending = nil
+	end
+	local held = bot._castHoldUntil ~= nil and now < bot._castHoldUntil
+	X.ReleaseHold()
+	pcall(
+		print,
+		string.format(
+			"[SHy-BEX] t=%.0f bex hold-break why=retreat desire=%.2f line=%s held=%s pending=%s mass=%s shriek=%s hp=%.2f",
+			now,
+			bot._retreatDesireNow or 0,
+			tostring(bot._retreatLineNow or "-"),
+			tostring(held),
+			pending ~= nil and pending.kind .. ":" .. tostring(pending.why) or "-",
+			tostring(bot:HasModifier(MASS_MODIFIER) == true),
+			bot._bexShriek ~= nil and tostring(bot._bexShriek.why) or "-",
+			Fu.GetHP(bot)
+		)
+	)
+	return true
 end
 
 -- Our Cosmic Horrors glob on its way (bot._bexRoot), noted at every Horrors order outside the Mass: where it lands, when
@@ -1665,6 +1731,16 @@ function X.ConsiderShriekStop()
 	bot:Action_UseAbility(shriekStopAbility)
 end
 
+-- A death since the Shriek order: her death count went up; only when it cannot be read, no think for 3s or more (as
+-- X.DiedSince; a long stun would read as a death there).
+function X.ShriekDied(state)
+	local okDeaths, deaths = pcall(GetHeroDeaths, bot:GetPlayerID())
+	if okDeaths and deaths ~= nil and state.deaths ~= nil then
+		return deaths > state.deaths
+	end
+	return state.aliveAt ~= nil and DotaTime() - state.aliveAt >= 3
+end
+
 -- The Shriek from the order to its end. started: the cooldown or an "on" signal showed. A one-time probe line 0.6s in
 -- names the signals the API gives (shriek-probe), so the next game shows which one tracks the channel. The end: no
 -- "on" signal any more (after one was seen), or, when only the cooldown showed, the 4.0s channel time is over.
@@ -1676,6 +1752,26 @@ function X.TrackShriek()
 	end
 	local now = DotaTime()
 	local age = now - state.start
+	-- She died while it ran: no think of hers runs while she is dead, so this comes at the respawn. Ended as how=died,
+	-- stamped with her last think alive (game 138: shriek-end secs=104.2 how=timeout printed at the respawn, t=3058,
+	-- after the death at 2958).
+	if X.ShriekDied(state) then
+		bot._bexShriek = nil
+		X.ReleaseHold()
+		pcall(
+			print,
+			string.format(
+				"[SHy-BEX] t=%.0f bex shriek-end secs=%.1f heroesMax=%d how=died why=%s respawned=%.0f massOn=false",
+				state.aliveAt,
+				state.aliveAt - state.start,
+				state.maxHeroes or 0,
+				state.why,
+				now
+			)
+		)
+		return
+	end
+	state.aliveAt = now
 	local signals = X.ShriekSignals()
 	for _, key in ipairs({ "channel", "ability", "active", "stop", "cd" }) do
 		if signals[key] then
@@ -2003,17 +2099,25 @@ function X.MassTick()
 	-- group shows up, or her HP sends her home. The groups look at the same reach as the cast (game 129, 1916: cast,
 	-- then steered at 3 heroes 2066 away).
 	local hp, hurt = Fu.GetHP(bot), bot:WasRecentlyDamagedByAnyHero(1.5)
+	local mass = bot._bexMass
+	-- Home (BexRules.SteerHomeWhy): under half HP, the barrier gone while a hero hits her, or the retreat mode wants
+	-- her out (game 138: the steer went home at HP 0.40-0.50, a second before each death).
+	local retreat = X.RetreatBreak()
+	local own = { hp = hp, hurt = hurt, barrierGone = mass ~= nil and mass.barrierGone == true, retreat = retreat }
 	local state = bot._bexSteer
 	local why, groups = nil, nil
 	if swallowing then
 		-- Heroes swallowed are inside her (and invisible to the API, game 128): the kept target is frozen, and she rolls
-		-- to the tower or our heroes (the ejection cone goes the way the Mass moves), or home on her HP.
-		if (state == nil or state.target ~= "fountain") and BexRules.SteerHome({ hp = hp, hurt = hurt }) then
-			state, why = { target = "fountain", picked = true, since = now }, "home"
+		-- to the tower or our heroes (the ejection cone goes the way the Mass moves), or home on her own state.
+		local homeWhy = BexRules.SteerHomeWhy(own)
+		if (state == nil or state.target ~= "fountain") and homeWhy ~= nil then
+			state, why = { target = "fountain", picked = true, since = now, home = homeWhy }, "home"
 		end
 	else
-		groups = X.SteerGroups(state == nil or not state.picked)
-		state, why = BexRules.MassSteer(state, { hp = hp, hurt = hurt, now = now, groups = groups })
+		-- The gate at every group, every think: each pick needs one of ours near it (game 138, t=2014-2026).
+		groups = X.SteerGroups(true)
+		own.now, own.groups = now, groups
+		state, why = BexRules.MassSteer(state, own)
 	end
 	local old = bot._bexSteer
 	bot._bexSteer = state
@@ -2054,7 +2158,7 @@ function X.MassTick()
 		X.Log(
 			"mass-steer",
 			0.5,
-			"howling-mass-steer target=%s cores=%d heroes=%d dist=%.0f hp=%.2f gate=%s kept=%.1f why=%s hurt=%s",
+			"howling-mass-steer target=%s cores=%d heroes=%d dist=%.0f hp=%.2f gate=%s kept=%.1f why=%s hurt=%s home=%s barrier=%s",
 			state.target == "fountain" and "fountain" or (group ~= nil and Short(group.id) or "none"),
 			group ~= nil and group.cores or 0,
 			group ~= nil and group.heroes or 0,
@@ -2063,13 +2167,20 @@ function X.MassTick()
 			tostring(group ~= nil and group.gate or "-"),
 			old ~= nil and old.since ~= nil and now - old.since or 0,
 			why,
-			tostring(hurt)
+			tostring(hurt),
+			tostring(state.home or "-"),
+			own.barrierGone and "gone" or "up"
 		)
 	end
 	if target == nil then
 		return
 	end
-	bot._castHoldUntil, bot._bexHoldWantAt = now + 0.6, now
+	-- The retreat mode drives her while it breaks the hold (X.RetreatBreak): the moves home go on, the hold does not.
+	if retreat then
+		bot._castHoldUntil, bot._bexHoldWantAt = nil, nil
+	else
+		bot._castHoldUntil, bot._bexHoldWantAt = now + 0.6, now
+	end
 	if now >= (bot._bexSteerAt or -1) then
 		bot._bexSteerAt = now + 0.25
 		bot:Action_MoveToLocation(target)
@@ -2078,7 +2189,8 @@ end
 
 -- The steer groups for BexRules.MassSteer: one per hittable enemy hero within MASS_REACH + 300, with the enemy heroes
 -- within 300 of him (their middle is where she rolls), the cores among them, whether one is under ROLL_CORE_HP, his
--- distance, and, only for the first pick (withGate), the roll gate there (X.GateAt).
+-- distance, and, with withGate, the roll gate there (X.GateAt; X.MassTick asks it every think: each pick needs one of
+-- ours near the group, game 138).
 function X.SteerGroups(withGate)
 	local points = X.EnemyPoints(BexRules.MASS_REACH + 300)
 	local groups = {}
@@ -3131,6 +3243,9 @@ function X.BestComboAnchor(range, tentacle)
 			elseif
 				string.find(name, "ward", 1, true)
 				or string.find(name, "courier", 1, true)
+				-- Her own Tendril from Beyond (npc_units.txt client 7029: IsOther 1, like a ward): the game refused
+				-- it as a Grasp anchor (game 138, t=4433 combo-anchor-refused name=npc_dota_bex_tendril).
+				or name == "npc_dota_bex_tendril"
 				or (bot._bexAnchorRefused ~= nil and (bot._bexAnchorRefused[name] or 0) >= 2)
 			then
 				kind = nil
@@ -3813,6 +3928,7 @@ function X.TrackMass()
 			end
 		end
 		state.aliveAt, state.lastLoc, state.lastHp = now, bot:GetLocation(), Fu.GetHP(bot)
+		X.TrackBarrier(state, now)
 		pcall(X.MassItemsProbe, state, now)
 		return
 	end
@@ -3899,6 +4015,27 @@ function X.TrackMass()
 		state.why,
 		Fu.GetHP(bot),
 		X.MassCastList()
+	)
+end
+
+-- The barrier of this Mass, inferred from her HP (BexRules.BarrierGone): gone once her HP fell BARRIER_DROP below the
+-- most she had since the Mass came up; it stays gone for the Mass. [SHy-BEX] howling-mass-barrier once, when it goes.
+function X.TrackBarrier(state, now)
+	local hp = state.lastHp
+	state.peakHp = math.max(state.peakHp or hp, hp)
+	if state.barrierGone or not BexRules.BarrierGone(hp, state.peakHp) then
+		return
+	end
+	state.barrierGone = true
+	X.Log(
+		"mass-barrier",
+		1,
+		"howling-mass-barrier gone=yes secs=%.1f hp=%.2f peak=%.2f hurt=%s why=%s",
+		now - (state.upAt or state.start),
+		hp,
+		state.peakHp,
+		tostring(bot:WasRecentlyDamagedByAnyHero(1.5)),
+		state.why
 	)
 end
 
@@ -4018,6 +4155,7 @@ function X.MassBlinkCheck(group, hardRetreat)
 		hp = hpRatio,
 		retreating = context.isRetreating,
 		hardRetreat = hardRetreat,
+		gate = group.gate,
 	})
 	-- A near miss with both ready says why (a group of two or more within reach of the opener).
 	if
@@ -4318,5 +4456,6 @@ function X.BlinkInitiateGate(target)
 	return true
 end
 bot._blinkInitiateGate = X.BlinkInitiateGate
+bot._bexRetreatBreak = X.RetreatBreak
 
 return X

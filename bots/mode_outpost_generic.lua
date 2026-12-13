@@ -2335,6 +2335,14 @@ heroSpecificDesire["npc_dota_hero_bex"] = function()
 	if bot._bexMassSample ~= nil then
 		pcall(bot._bexMassSample)
 	end
+	-- The retreat mode at 0.9 or more breaks the hold (hero_bex.lua X.RetreatBreak, rule in bex_rules.lua; game 138:
+	-- 7 of her 13 deaths show this hold at 1.50 in the last 3.5s, over a retreat read up to 0.98).
+	if bot._bexRetreatBreak ~= nil then
+		local okBreak, breaks = pcall(bot._bexRetreatBreak)
+		if okBreak and breaks then
+			return BOT_MODE_DESIRE_NONE
+		end
+	end
 	local wantAt = bot._bexHoldWantAt
 	-- No hold without a cast: (bot._castHoldUntil or -1) held her through the whole pre-game, where DotaTime() is
 	-- negative (live game 2026-12-12: [SHy-STUCK] t=-49 bex mode=outpost/1.50).

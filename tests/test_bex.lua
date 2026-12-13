@@ -209,11 +209,30 @@ T.test("bex rules: The Howling Mass from outside the fight, rolled at the cores 
 				clusterHeroes = 1,
 				clusterCores = 1,
 				clusterDist = 900,
+				alliesAtGroup = 1,
 				groupHp = 0.4,
 			})
 		),
 		"roll",
-		"one hurt core while engaging"
+		"one hurt core while engaging, an ally at him"
+	)
+	-- Game 138, t=2013-2026: one hero with none of ours near him is "alone" too.
+	T.eq(
+		select(
+			3,
+			R.HowlingMass({
+				heroesNear = 0,
+				hp = 0.9,
+				engaging = true,
+				clusterHeroes = 1,
+				clusterCores = 1,
+				clusterDist = 900,
+				alliesAtGroup = 0,
+				groupHp = 0.4,
+			})
+		),
+		"alone",
+		"one hurt core with no ally at him: skip why=alone"
 	)
 	-- The roll spot: two supports together against a core with one support: the core side weighs more.
 	local points = {
@@ -371,21 +390,21 @@ T.test("bex rules: the rolling Mass goes home only on her HP, switches only to a
 	T.eq(why, "better", "why=better")
 	state, why = R.MassSteer(state, { hp = 0.9, now = 6, groups = { group("b", 3, 900), group("c", 2, 1300) } })
 	T.eq(why, nil, "a better group 1s after a switch: kept for STEER_KEEP")
-	-- Gone: the nearest group, whatever its gate; none: no steer, never home at high HP.
+	-- Gone: the nearest group whose gate is not "alone" (game 138, t=2014); none: no steer, never home at high HP.
 	state, why = R.MassSteer(state, {
 		hp = 0.9,
 		now = 6.5,
 		groups = { group("d", 1, 700, { gate = "alone" }), group("e", 2, 1100) },
 	})
-	T.eq(state.target, "d", "the kept hero died: the nearest group")
+	T.eq(state.target, "e", "the kept hero died: the nearest group with one of ours near it")
 	T.eq(why, "gone", "why=gone")
 	state, why = R.MassSteer(state, { hp = 0.9, now = 7, groups = {} })
 	T.eq(state.target, nil, "nobody left in reach: no steer")
 	T.eq(why, "gone", "why=gone")
 	state, why = R.MassSteer(state, { hp = 0.9, now = 8, groups = { group("e", 2, 1100) } })
 	T.eq(state.target, "e", "a group back in reach")
-	T.eq(why, "gone", "picked without the gate")
-	-- Home: under 0.3, or under STEER_HOME_HP while hit; then home stays home when the hit runs out.
+	T.eq(why, "gone", "picked again")
+	-- Home: under STEER_HOME_HP, hit or not (game 138); then home stays home when the hit runs out.
 	T.eq(
 		R.MassSteer(state, { hp = 0.6, hurt = true, now = 9, groups = { group("e", 2, 1100) } }).target,
 		"e",
@@ -398,7 +417,7 @@ T.test("bex rules: the rolling Mass goes home only on her HP, switches only to a
 	T.eq(state.target, "fountain", "the hit ran out: still home")
 	T.eq(why, nil, "no change")
 	T.eq(R.MassSteer(nil, { hp = 0.25, now = 1, groups = { group("e", 2, 1100) } }).target, "fountain", "under 0.3")
-	T.eq(R.SteerHome({ hp = 0.45 }), false, "under half, not hit: not home")
+	T.eq(R.SteerHome({ hp = 0.45 }), true, "under half, not hit: home too (game 138)")
 	-- Two groups that each win on one count (2 heroes, or 1 hero and a low core) never trade places back and forth.
 	for _, first in ipairs({ "x", "y" }) do
 		local groups = { group("x", 1, 900, { lowCore = true }), group("y", 2, 900) }
@@ -412,6 +431,102 @@ T.test("bex rules: the rolling Mass goes home only on her HP, switches only to a
 		end
 		T.ok(changes <= 1, "kept " .. first .. ": at most one change, got " .. changes)
 		T.eq(steer.target, "y", "kept " .. first .. ": ends on the two heroes")
+	end
+end)
+
+-- Game 138 (build 64496b0): 6 of 22 Masses ended how=died. Casts with gate=alone (all mass-blink: t=2164, 2851, 3472,
+-- 4235 died, 4435), an engage cast whose target died in the hold (2013), rolls kept on heroes with none of ours near.
+T.test("bex rules: game 138 - no Mass with gate=alone, allies at every steer target", function()
+	local R = rules()
+	-- One enemy hero with none of ours near him is "alone" (t=2014: visage, 0 allies, gate read healthy).
+	T.eq(R.RollGate({ heroes = 1, alliesAtGroup = 0, groupHp = 1.0 }), "alone", "one hero, nobody of ours")
+	T.eq(R.RollGate({ heroes = 1, alliesAtGroup = 1, groupHp = 0.4 }), nil, "one hurt hero, one ally")
+	T.eq(R.RollGate({ heroes = 0, alliesAtGroup = 0 }), "healthy", "no hero: never alone (no roll anyway)")
+	-- Madness does not lift "alone" with none of ours there (game 136 t=1013, game 138 t=3838 allies=0).
+	T.eq(R.MadnessOpens(2, 3, 0), false, "two turned, no ally: still alone")
+	T.eq(R.MadnessOpens(2, 3, 1), true, "two turned, one ally")
+	-- The mass-blink opener reads the roll gate at the group.
+	local plan = {
+		massReady = true,
+		blinkReady = true,
+		mana = 600,
+		massCost = 275,
+		heroes = 4,
+		dist = 1398,
+		outsideReach = true,
+		alliesAtGroup = 1,
+		hp = 1.0,
+		gate = "alone",
+	}
+	local ok, why = R.MassBlinkPlan(plan)
+	T.eq(ok, false, "t=4235: heroes=2 around=3 allies=1 gate=alone: no opener")
+	T.eq(why, "gate-alone", "why=gate-alone")
+	plan.gate = "healthy"
+	T.eq(R.MassBlinkPlan(plan), true, "a healthy group with an ally near: the opener as before")
+	-- The steer: a group whose gate says alone is never picked, not first, not gone, not better.
+	local function group(id, heroes, dist, gate)
+		return { id = id, heroes = heroes, dist = dist, lowCore = false, gate = gate }
+	end
+	local state, why2 = R.MassSteer(nil, { hp = 1.0, now = 2014, groups = { group("visage", 1, 1456, "alone") } })
+	T.eq(state.target, nil, "t=2014: visage alone, no steer")
+	T.eq(why2, nil, "no change")
+	state = { target = "techies", picked = true, since = 2953 }
+	state, why2 = R.MassSteer(state, {
+		hp = 1.0,
+		now = 2955,
+		groups = { group("techies", 1, 978, nil), group("necrolyte", 4, 616, "alone") },
+	})
+	T.eq(state.target, "techies", "t=2955: the group of 4 with 2 of ours near is no better pick")
+	T.eq(why2, nil, "kept")
+	-- A kept target alone for STEER_ALONE_DROP in a row is dropped; a shorter read keeps it.
+	state = { target = "a", picked = true, since = 0 }
+	state = R.MassSteer(state, { hp = 1.0, now = 10, groups = { group("a", 2, 500, "alone"), group("b", 1, 900) } })
+	T.eq(state.target, "a", "alone for 0s: kept")
+	state = R.MassSteer(state, { hp = 1.0, now = 11, groups = { group("a", 2, 500, nil), group("b", 1, 900) } })
+	state = R.MassSteer(state, { hp = 1.0, now = 11.5, groups = { group("a", 2, 500, "alone"), group("b", 1, 900) } })
+	T.eq(state.target, "a", "the alone read started again at 11.5")
+	state, why2 =
+		R.MassSteer(state, { hp = 1.0, now = 13, groups = { group("a", 2, 500, "alone"), group("b", 1, 900) } })
+	T.eq(state.target, "b", "alone 1.5s in a row: to the group with one of ours near")
+	T.eq(why2, "alone", "why=alone")
+	state, why2 = R.MassSteer(
+		{ target = "a", picked = true, since = 0, aloneSince = 10 },
+		{ hp = 1.0, now = 12, groups = { group("a", 2, 500, "alone") } }
+	)
+	T.eq(state.target, nil, "alone and no other group: no steer, the modes move her")
+	T.eq(why2, "alone", "why=alone")
+end)
+
+T.test("bex rules: game 138 - home under half HP, without the barrier, or when the retreat mode wants out", function()
+	local R = rules()
+	T.eq(R.SteerHomeWhy({ hp = 0.49 }), "hp", "under half: home, hit or not")
+	T.eq(R.SteerHomeWhy({ hp = 0.99, barrierGone = true, hurt = true }), "barrier", "barrier gone and hit (t=3484)")
+	T.eq(R.SteerHomeWhy({ hp = 0.99, barrierGone = true, hurt = false }), nil, "barrier gone, nobody hitting her")
+	T.eq(R.SteerHomeWhy({ hp = 0.99, barrierGone = false, hurt = true }), nil, "hit on the barrier: keep rolling")
+	T.eq(R.SteerHomeWhy({ hp = 0.99, retreat = true }), "retreat", "the retreat mode wants her out (t=3476)")
+	local state, why = R.MassSteer(
+		{ target = "visage", picked = true, since = 3481 },
+		{ hp = 0.99, hurt = true, barrierGone = true, now = 3484, groups = {} }
+	)
+	T.eq(state.target, "fountain", "home")
+	T.eq(why, "home", "why=home")
+	T.eq(state.home, "barrier", "home=barrier")
+	-- The barrier, inferred: HP BARRIER_DROP under the most she had in this Mass.
+	T.eq(R.BarrierGone(1.0, 1.0), false, "full HP: up")
+	T.eq(R.BarrierGone(0.97, 1.0), false, "0.03 lost: regen noise, still up")
+	T.eq(R.BarrierGone(0.74, 1.0), true, "t=2957: 1.00 to 0.74, gone")
+	-- The retreat reads inside game 138's Masses: which break the hold.
+	local reads = {
+		{ desire = 0.98, line = 201, age = 0, breaks = true, what = "t=3476 hard-retreat healthy-outnumbered" },
+		{ desire = 0.98, line = 202, age = 0.3, breaks = true, what = "t=2853 hard-retreat dies-first" },
+		{ desire = 0.90, line = 184, age = 0, breaks = true, what = "t=3737 0.90 (died 3739)" },
+		{ desire = 1.10, line = 383, age = 0, breaks = true, what = "t=907 the tower run" },
+		{ desire = 0.75, line = 184, age = 0, breaks = false, what = "t=2956 0.75" },
+		{ desire = 1.50, line = 388, age = 0, breaks = false, what = "t=3856 complete an item, no enemy near" },
+		{ desire = 0.98, line = 201, age = 1.5, breaks = false, what = "a read 1.5s old" },
+	}
+	for _, read in ipairs(reads) do
+		T.eq(R.RetreatBreaksHold(read), read.breaks, read.what)
 	end
 end)
 
@@ -1010,6 +1125,8 @@ T.test(
 	function()
 		local X = loadBex()
 		local bot, orders = ready({ "bex_howling_mass" })
+		-- The fight is still there when the order goes out (a team-fight cast with nobody within 600 is dropped).
+		Stub.teams[GetOpposingTeam()][1]._loc = bot._loc + Vector(400, 0, 0)
 		local mode = BOT_MODE_ATTACK
 		bot.GetActiveMode = function()
 			return mode
@@ -1041,6 +1158,7 @@ T.test(
 		-- outpost desire reads go on under the hold and sample the cast point (bot._bexMassSample).
 		local X = loadBex()
 		local bot, orders = ready({ "bex_howling_mass" })
+		Stub.teams[GetOpposingTeam()][1]._loc = bot._loc + Vector(400, 0, 0)
 		local holdMode, defendMode = BOT_MODE_OUTPOST or 26, BOT_MODE_DEFEND_TOWER_MID or 12
 		local mode, casting = BOT_MODE_ATTACK, false
 		bot.GetActiveMode = function()
@@ -2663,4 +2781,169 @@ T.test("bex rules: no Engorge on a Mad hero, except to save an ally", function()
 	T.eq(R.Engorge({ heroesIn = 1, mad = 1, stall = true }), false, "no stall Engorge either")
 	T.eq(select(2, R.Engorge({ heroesIn = 2, mad = 1, allyDying = true })), "save", "a dying ally still gets the save")
 	T.eq(select(2, R.Engorge({ heroesIn = 1, mad = 0, killable = 1 })), "finish", "no Mad hero: as before")
+end)
+
+-- 15. Game 138 (build 64496b0): Mass deaths, the hold over the retreat, the Tendril anchor, the Shriek through death --
+
+T.test("bex: game 138 - an engage Mass whose fight is gone when the order goes out is dropped (t=2013)", function()
+	local X = loadBex()
+	local bot, orders = ready({ "bex_howling_mass" })
+	bot.GetActiveMode = function()
+		return BOT_MODE_OUTPOST or 26
+	end
+	Stub.time = 0
+	X.Request("mass", nil, "engage")
+	T.eq(#orders, 0, "nobody within 600: no Mass")
+	T.ok(printed("hold%-drop cause=no%-hero kind=mass why=engage near=0"), "the drop line")
+	T.eq(bot._bexMass, nil, "no Mass tracked")
+end)
+
+-- In The Howling Mass with two enemy heroes 800 out and our heroes where the stub puts them (next to her).
+local function rollingBex()
+	local X = loadBex()
+	local bot = ready({})
+	bot.HasModifier = function(_, name)
+		return name == "modifier_bex_howling_mass"
+	end
+	local moves = {}
+	bot.Action_MoveToLocation = function(_, loc)
+		moves[#moves + 1] = loc
+	end
+	local enemies = Stub.teams[GetOpposingTeam()]
+	enemies[1]._loc = bot._loc + Vector(800, 0, 0)
+	enemies[2]._loc = bot._loc + Vector(850, 100, 0)
+	bot._bexMass = { start = 9, loc = bot._loc, why = "roll", castHp = 1, up = true, upAt = 10 }
+	return X, bot, moves
+end
+
+T.test("bex: game 138 - in the Mass she goes home once the barrier is gone and a hero hits her", function()
+	local X, bot, moves = rollingBex()
+	local hurt = false
+	bot.WasRecentlyDamagedByAnyHero = function()
+		return hurt
+	end
+	Stub.time = 10
+	X.SkillsComplement()
+	T.ok(printed("howling%-mass%-steer target=%S+ .* why=first .* home=%- barrier=up"), "the first pick, barrier up")
+	T.ok(moves[1] ~= nil and moves[1].x > bot._loc.x, "rolling at the group")
+	-- Hit on the barrier: no HP lost, she rolls on.
+	hurt = true
+	Stub.time = 10.5
+	X.SkillsComplement()
+	T.eq(bot._bexSteer.target ~= "fountain", true, "hit on the barrier: not home")
+	-- HP 1.00 to 0.90 while hit: the barrier is gone.
+	bot._hp = bot:GetMaxHealth() * 0.9
+	Stub.time = 11
+	X.SkillsComplement()
+	T.ok(
+		printed("howling%-mass%-barrier gone=yes secs=1%.0 hp=0%.90 peak=1%.00 hurt=true why=roll"),
+		"the barrier line"
+	)
+	T.eq(bot._bexSteer.target, "fountain", "home")
+	T.ok(
+		printed("howling%-mass%-steer target=fountain .* why=home hurt=true home=barrier barrier=gone"),
+		"home=barrier"
+	)
+	T.ok(moves[#moves].x < bot._loc.x, "rolling home")
+	T.ok(bot._castHoldUntil ~= nil and bot._castHoldUntil > 11, "the hold keeps the modes off on the way home")
+end)
+
+T.test("bex: game 138 - the retreat mode at 0.98 breaks the hold; in the Mass she rolls home without it", function()
+	local X, bot, moves = rollingBex()
+	Stub.time = 10
+	bot._retreatDesireNow, bot._retreatLineNow, bot._retreatDesireAt = 0.98, 201, 10
+	bot._castHoldUntil = 10.5
+	X.SkillsComplement()
+	T.ok(printed("hold%-break why=retreat desire=0%.98 line=201 held=true pending=%- mass=true"), "the break line")
+	T.eq(bot._bexSteer.target, "fountain", "home")
+	T.ok(printed("howling%-mass%-steer target=fountain .* why=home .* home=retreat"), "home=retreat")
+	T.eq(bot._castHoldUntil, nil, "no hold: the retreat mode drives her")
+	T.ok(#moves >= 1 and moves[#moves].x < bot._loc.x, "the steer's moves go home too")
+	-- The break holds 3s past the last read that asked for it, and the outpost mode reads it.
+	bot._retreatDesireNow = 0.5
+	Stub.time = 12
+	T.eq(X.RetreatBreak(), true, "still on 2s later")
+	Stub.time = 13.1
+	T.eq(X.RetreatBreak(), false, "off 3s after the last 0.98")
+end)
+
+T.test("bex: game 138 - a retreat read for an item trip does not break the hold, a waiting cast is dropped", function()
+	local X = loadBex()
+	local bot = ready({ "bex_howling_mass" })
+	Stub.time = 10
+	bot._retreatDesireNow, bot._retreatLineNow, bot._retreatDesireAt = 1.5, 388, 10
+	T.eq(X.RetreatBreak(), false, "tag 388 (complete an item): no break")
+	bot._retreatLineNow = 201
+	bot._retreatDesireNow = 0.98
+	bot.GetActiveMode = function()
+		return BOT_MODE_ATTACK
+	end
+	X.Request("mass", nil, "teamfight")
+	T.eq(bot._bexPending, nil, "the Mass order waiting for the hold is dropped")
+	T.ok(printed("hold%-drop cause=retreat kind=mass why=teamfight"), "the drop line")
+end)
+
+T.test("bex: game 138 - the outpost mode gives the hold up while the retreat breaks it", function()
+	local bot = Stub.reset({ hero = BEX, slot = 4, time = 100 })
+	local ok, err = Stub.load("mode_outpost_generic")
+	if not ok then
+		error(tostring(err), 0)
+	end
+	bot._castHoldUntil = 101
+	T.eq(GetDesire(), BOT_DESIRE_OVERRIDE * 1.5, "a running cast hold holds")
+	bot._bexRetreatBreak = function()
+		return true
+	end
+	T.ok(GetDesire() < BOT_DESIRE_OVERRIDE * 1.5, "the retreat breaks it")
+end)
+
+T.test("bex: game 138 - a Shriek she died in ends how=died at her last think, not timeout at the respawn", function()
+	local X = loadBex()
+	local bot = ready({})
+	local function shriek()
+		return { start = 2953.6, lastHit = 2953.6, why = "mass", seen = {}, coneHp = {}, deaths = 0, aliveAt = 2953.6 }
+	end
+	-- A think gap of 4s with the death count readable and unchanged is no death (a stun).
+	bot._bexShriek = shriek()
+	Stub.time = 2957.6
+	X.TrackShriek()
+	T.eq(printed("how=died"), nil, "alive: no death line")
+	bot._bexShriek = shriek()
+	bot._bexShriek.aliveAt = 2958
+	GetHeroDeaths = function()
+		return 1
+	end
+	Stub.time = 3058
+	X.TrackShriek()
+	T.ok(printed("%[SHy%-BEX%] t=2958 bex shriek%-end secs=4%.4 heroesMax=0 how=died why=mass respawned=3058"), "died")
+	T.eq(printed("how=timeout"), nil, "not a timeout")
+	T.eq(bot._bexShriek, nil, "state cleared")
+end)
+
+-- Game 138, t=4432: the combo picked her own npc_dota_bex_tendril as the Grasp anchor and the game refused it.
+local function anchorScene(name)
+	local X, bot, orders, ally = comboScene()
+	local unit = Stub.newUnit({ name = name, team = GetTeam(), hero = false })
+	unit._loc = ally._loc
+	ally._loc = bot._loc + Vector(-3000, 0, 0)
+	local baseList = GetUnitList
+	GetUnitList = function(listType)
+		local list = baseList(listType)
+		if listType == UNIT_LIST_ALLIES or listType == UNIT_LIST_ALL then
+			list[#list + 1] = unit
+		end
+		return list
+	end
+	Stub.time = 0
+	X.SkillsComplement()
+	return bot, orders, unit
+end
+
+T.test("bex: game 138 - her own Tendril is never a Grasp anchor; another allied unit there is", function()
+	local bot, _, unit = anchorScene("npc_dota_test_summon")
+	T.ok(printed("combo variant=grasp%-first anchor=npc_dota_test_summon kind=unit"), "control: a unit there anchors")
+	T.ok(bot._bexCombo ~= nil and bot._bexCombo.anchor == unit, "on the unit")
+	local bot2, _, tendril = anchorScene("npc_dota_bex_tendril")
+	T.eq(printed("anchor=npc_dota_bex_tendril"), nil, "the Tendril is skipped")
+	T.ok(bot2._bexCombo == nil or bot2._bexCombo.anchor ~= tendril, "not the combo anchor")
 end)
