@@ -68,12 +68,14 @@ Adding `mode_<name>_generic.lua` replaces Valve's built-in mode **entirely**: th
   (`[SHy-WATCHER] native-enter` / `native-channel` / `native-exit`) and, through team roam, walks a bot back to its
   lane when a visit stalls (`[SHy-WATCHER] rescue`; game 049: Valve's mode held Lich still at a river watcher for
   ~35s). Do not add the file back.
-- **Outpost (`mode_outpost_generic.lua`, #111) - on trial, off by default.** Our outpost mode can't capture since
+- **Outpost (`mode_outpost_generic.lua`, #111) - ours, trial answered: no.** Our outpost mode can't capture since
   7.42 (no `ability_capture`), but it also carries the hero holds, the Chain Frost spread, Tinker's heal and the
   roaming, so the file stays. `Customize.Outpost_Native_Trial = true` (local test lineup only) makes it define no
   callbacks, so Valve's outpost mode runs for that game; `bots/lib/systems/outpost_native.lua` logs its visits
   (`[SHy-OUTPOST] native-trial=on|off`, `native-enter` / `native-channel` / `native-exit`, `owner`) and rescues a
-  stalled one like the watcher's. No result yet.
+  stalled one like the watcher's. Answer (two trial games, 2026-12): Valve's outpost mode does not capture either.
+  It never had `ability_capture` (`capture=nil` on all 163 `native-exit` lines of game 130, closest visit ~120),
+  never channelled it, and the game's own count was 0 captures. So our mode stays; keep the switch off.
 
 Prefix a file with `--` only for a short local test, never as a long-term "disabled" copy: delete it instead.
 

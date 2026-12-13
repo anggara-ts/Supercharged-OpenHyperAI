@@ -91,9 +91,11 @@ since #110. Issue #109.
   mode walks a bot to a watcher and channels `ability_lamp_use` itself: 20 channels in one game, each followed by the
   watcher's vision. `GetAbilityByName("ability_lamp_use")` returned nil when the visit started (600-900 away) and a
   castable handle during the channel (~200 away). So the ability exists only during Valve's visit, and a
-  replacement mode never sees it. Whether the same is true of Valve's outpost mode and `ability_capture` is
-  untested: our `mode_outpost_generic.lua` replaces that mode. It is on trial behind
-  `Customize.Outpost_Native_Trial` (#111, off by default; `[SHy-OUTPOST] native-channel ability=` shows the answer).
+  replacement mode never sees it. **Valve's outpost mode does not get `ability_capture` (#111, two trial games with
+  `Customize.Outpost_Native_Trial = true`).** It walked bots to the outposts (game 130: 163 visits, closest ~120),
+  but `GetAbilityByName("ability_capture")` was nil on every visit (`[SHy-OUTPOST] native-exit ... capture=nil
+  captureMax=nil`), the only `native-channel` lines were TP scrolls, and the end-of-match count was 0 outposts. So,
+  unlike the watcher's lamp, the capture ability never appears, and replacing the mode loses nothing.
   Game files: `ability_capture` is a channelled unit-target ability, cast range 300, `base_capture_time` 6.0.
   Confirmed for Twin Gates: the #226
   interaction probe walked a bot of each team to a gate (within ~140) and ordered `Action_MoveToUnit`,
