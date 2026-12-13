@@ -414,6 +414,80 @@ function X.ConsiderPostBlastMad()
 	end
 	return plant, loc
 end
+-- [SHy-TECHIES] escape-not-cast: an escape Blast Off still off cooldown 1.6 s after the order, with what stopped it
+-- (BlastRules.EscapeMissWhy; game 138: 5 lines with stun/hex/silence false and nothing else). Nothing when the check is
+-- stale (dead, or a respawn long after the order: game 138 t=2280).
+function X.LogEscapeNotCast()
+	local age = DotaTime() - (bot._escapeBlastAt or DotaTime())
+	local activeName = nil
+	local active = bot:GetCurrentActiveAbility()
+	if active ~= nil and not active:IsNull() then
+		activeName = active:GetName()
+	end
+	local loc = bot._escapeBlastLoc
+	local dist = loc ~= nil and GetUnitToLocationDistance(bot, loc) or 0
+	local range = blastOffAbility:GetCastRange() or 0
+	local act = bot:GetCurrentActionType()
+	local why = BlastRules.EscapeMissWhy({
+		alive = bot:IsAlive(),
+		age = age,
+		mana = bot:GetMana(),
+		cost = blastOffAbility:GetManaCost(),
+		disabled = bot:IsStunned() or bot:IsHexed() or bot:IsSilenced(),
+		otherCast = activeName ~= nil and activeName ~= "techies_suicide" and activeName or nil,
+		dist = dist,
+		range = range,
+		rooted = bot:IsRooted(),
+		moving = act == BOT_ACTION_TYPE_MOVE_TO
+			or act == BOT_ACTION_TYPE_MOVE_TO_DIRECTLY
+			or act == BOT_ACTION_TYPE_ATTACK
+			or act == BOT_ACTION_TYPE_ATTACKMOVE,
+	})
+	if why == nil then
+		return
+	end
+	print(
+		string.format(
+			"[SHy-TECHIES] t=%.0f techies escape-not-cast why=%s age=%.1f cd=%.1f mp=%d cost=%d dist=%d range=%d active=%s queue=%d stun=%s hex=%s silence=%s rooted=%s mode=%d act=%d hp=%.2f",
+			DotaTime(),
+			why,
+			age,
+			blastOffAbility:GetCooldownTimeRemaining(),
+			math.floor(bot:GetMana()),
+			blastOffAbility:GetManaCost(),
+			math.floor(dist),
+			range,
+			activeName or "-",
+			bot:NumQueuedActions(),
+			tostring(bot:IsStunned()),
+			tostring(bot:IsHexed()),
+			tostring(bot:IsSilenced()),
+			tostring(bot:IsRooted()),
+			bot:GetActiveMode(),
+			act,
+			Fu.GetHP(bot)
+		)
+	)
+end
+-- Log only (game 138 fix, MineRules.OrderPlanted): marks the mine order out as planted on the think its charge is
+-- spent or the 0.25 s cooldown runs, so a charge that comes back before the next order no longer reads as no plant.
+-- The charge count already takes the mana drop into account: ChargeTracker spends a charge on the cast phase or on a
+-- mana drop of the mine's cost while an order is pending.
+function X.WatchMineOrder()
+	local order = bot._mineOrder
+	if order == nil or order.planted then
+		return
+	end
+	if
+		MineRules.OrderPlanted({
+			chargesThen = order.charges,
+			charges = X.MineCharges(),
+			cdLeft = proximityMinesAbility:GetCooldownTimeRemaining(),
+		})
+	then
+		order.planted = true
+	end
+end
 function X.SkillsComplement()
 	-- Detonate M.A.D. still works while Techies is dead or already acting.
 	if X.ConsiderDetonateMad() > 0 then
@@ -431,22 +505,13 @@ function X.SkillsComplement()
 	-- 1s cast point while being hit): log what stopped it.
 	if bot._escapeBlastAt ~= nil and DotaTime() - bot._escapeBlastAt >= 1.6 then
 		if blastOffAbility:IsTrained() and blastOffAbility:GetCooldownTimeRemaining() <= 0 then
-			pcall(
-				print,
-				string.format(
-					"[SHy-TECHIES] t=%.0f escape-not-cast stun=%s hex=%s silence=%s mode=%d act=%d hp=%.2f",
-					DotaTime(),
-					tostring(bot:IsStunned()),
-					tostring(bot:IsHexed()),
-					tostring(bot:IsSilenced()),
-					bot:GetActiveMode(),
-					bot:GetCurrentActionType(),
-					Fu.GetHP(bot)
-				)
-			)
+			pcall(X.LogEscapeNotCast)
 		end
 		bot._escapeBlastAt = nil
+		bot._escapeBlastLoc = nil
 	end
+	-- Log only (game 138 fix): note a mine order's plant on the think it happens.
+	pcall(X.WatchMineOrder)
 	-- The first mine of the post-blast triangle in the air. Before the gate below: the Delay queued behind Blast Off
 	-- holds every other spell until he lands. In a pcall: it runs on every think in front of all his spells, and a new
 	-- rule's error must not take them all down (logged once).
@@ -598,6 +663,7 @@ function X.SkillsComplement()
 		)
 		if blastOffWhy == "escape" then
 			bot._escapeBlastAt = DotaTime()
+			bot._escapeBlastLoc = blastOffLocation
 			-- No mid-air mine on an escape: an earlier Blast Off cut in its cast point leaves _blastAt set, and its
 			-- air step would read this flight as its own.
 			if bot._blastAt ~= nil then
@@ -1569,9 +1635,10 @@ function X.NearestEnemyTower(landing)
 	return nearest, nearestDist
 end
 -- True when a landing is within 900 of a healthy enemy tower (BlastRules.TowerBlocks): the save and initiate-2
--- branches skip it. The tower below 25% HP or 3+ of our heroes within 1200 of the landing lift the block.
+-- branches skip it. The tower below 25% HP or 3+ of our heroes within 1200 of the landing lift the block; with lowOnly
+-- (initiate-2, game 138 fix) only the low tower does.
 -- Logs [SHy-TECHIES] blast-skip why=enemy-tower branch=... towerDist=... (throttled like the other blast-skip lines).
-function X.BlastUnderEnemyTower(landing, allies, branch)
+function X.BlastUnderEnemyTower(landing, allies, branch, lowOnly)
 	local nearest, nearestDist = X.NearestEnemyTower(landing)
 	if nearest == nil then
 		return false
@@ -1580,6 +1647,7 @@ function X.BlastUnderEnemyTower(landing, allies, branch)
 		towerDist = nearestDist,
 		towerHp = Fu.GetHP(nearest),
 		allies = allies,
+		lowOnly = lowOnly,
 	})
 	if blocked and DotaTime() >= (bot._blastTowerLogAt or -99) + 10 then
 		bot._blastTowerLogAt = DotaTime()
@@ -1715,20 +1783,56 @@ function X.ConsiderBlastInitiate2(castRange, radius)
 		landing = center
 	end
 	local allies, enemies = X.BlastSideCounts(landing)
-	if X.BlastUnderEnemyTower(landing, allies, "initiate-2") then
+	-- Game 138 fix: only a low tower lifts the block here, never our numbers.
+	if X.BlastUnderEnemyTower(landing, allies, "initiate-2", true) then
 		return nil
 	end
-	local ok = BlastRules.Initiate2({
+	local near = X.AlliesNearLanding(landing, BlastRules.INITIATE2_ALLY_RADIUS)
+	local ok, why = BlastRules.Initiate2({
 		techiesHp = hpRatio or Fu.GetHP(bot),
 		enemiesIn = #hittable,
-		allies = allies,
+		near = near,
 		enemies = enemies,
 	})
 	if not ok then
+		if why == "outnumbered" and DotaTime() >= (bot._initiate2SkipLogAt or -99) + 10 then
+			bot._initiate2SkipLogAt = DotaTime()
+			pcall(
+				print,
+				string.format(
+					"[SHy-TECHIES] t=%.0f techies blast-skip why=initiate2-outnumbered enemiesIn=%d near=%d enemies=%d lead=%d allies=%d",
+					DotaTime(),
+					#hittable,
+					near,
+					enemies,
+					near - enemies,
+					allies
+				)
+			)
+		end
 		return nil
 	end
-	bot._blastNote = string.format(" ally=- enemiesIn=%d allies=%d enemies=%d", #hittable, allies, enemies)
+	-- allies= is the old count (within 1200, Techies counted); near= (within 600, Techies not counted) and lead=
+	-- (near - enemies) are what the rule reads.
+	bot._blastNote = string.format(
+		" ally=- enemiesIn=%d allies=%d enemies=%d near=%d lead=%d",
+		#hittable,
+		allies,
+		enemies,
+		near,
+		near - enemies
+	)
 	return landing
+end
+-- Our other heroes within radius of a landing spot, Techies not counted (BlastRules.Initiate2).
+function X.AlliesNearLanding(landing, radius)
+	local near = 0
+	for _, ally in pairs(Fu.GetAlliesNearLoc(landing, radius) or {}) do
+		if ally ~= bot and Fu.IsValidHero(ally) and not ally:IsIllusion() then
+			near = near + 1
+		end
+	end
+	return near
 end
 -- Blast Off onto a channelling enemy hero, any channel, when the landing is safe (BlastRules.Channel). Returns the
 -- landing or nil; a skip logs [SHy-TECHIES] techies blast-skip why=channel-tower|channel-outnumbered (once per 10 s
@@ -2361,12 +2465,20 @@ function X.OrderMine(loc, kind, from)
 	end
 	local now = DotaTime()
 	local prev = bot._mineOrder
+	local mineLevel = math.max(1, math.min(#MineRules.RESTORE, proximityMinesAbility:GetLevel() or 1))
 	local plan = MineRules.OrderPlan({
 		has = prev ~= nil,
+		planted = prev ~= nil and prev.planted,
 		chargesThen = prev and prev.charges,
 		charges = X.MineCharges(),
 		age = prev and now - prev.at,
+		-- Past the charge restore time a refill can hide the plant: no judgement (game 138 fix).
+		refill = MineRules.RESTORE[mineLevel],
 	})
+	if plan == "expire" then
+		bot._mineOrder = nil
+		prev = nil
+	end
 	if plan == "keep" then
 		-- One target spot per plan: the order is out. Walking or casting: leave it; replaced by another order: send
 		-- it again, silently, to the same spot.
@@ -3106,6 +3218,32 @@ function X.RunPostBlastBackoff()
 	bot:Action_MoveToLocation(Fu.Site.GetXUnitsTowardsLocation(bot, Fu.GetTeamFountain(), 600))
 	return true
 end
+-- The tower, Roshan and Tormentor mines leave mana for one Blast Off and one Reactive Tazer (MineRules.ObjectiveManaOk,
+-- game 138 fix). A skip prints [SHy-TECHIES] techies mine-skip from= why=reserve (every 5 s at most).
+function X.ObjectiveMineManaOk(from)
+	local ok, spare, reserve = MineRules.ObjectiveManaOk({
+		mana = bot:GetMana(),
+		mineCost = proximityMinesAbility:GetManaCost(),
+		blastCost = blastOffAbility:IsTrained() and blastOffAbility:GetManaCost() or 0,
+		tazerCost = reactiveTazerAbility:IsTrained() and reactiveTazerAbility:GetManaCost() or 0,
+	})
+	if not ok and DotaTime() >= (bot._mineReserveLogAt or -99) + 5 then
+		bot._mineReserveLogAt = DotaTime()
+		pcall(
+			print,
+			string.format(
+				"[SHy-TECHIES] t=%.0f techies mine-skip from=%s why=reserve mp=%d cost=%d reserve=%d spare=%d",
+				DotaTime(),
+				from,
+				math.floor(bot:GetMana()),
+				proximityMinesAbility:GetManaCost(),
+				reserve,
+				math.floor(spare)
+			)
+		)
+	end
+	return ok
+end
 -- The spot ConsiderProximityMines checks; sets bot._mineFrom to the branch that picked it.
 function X.PickProximityMine()
 	if not proximityMinesAbility:IsFullyCastable() then
@@ -3246,7 +3384,7 @@ function X.PickProximityMine()
 				-- Mines deal 30% to buildings. Ring the tower with the 350-spaced triangle
 				-- instead of one random spot that blocks the next mine.
 				local spots = X.MineTriangle(enemyTowers[1]:GetLocation(), 250)
-				local spot = X.PickTriangleSpot(spots, "tower")
+				local spot = X.ObjectiveMineManaOk("tower") and X.PickTriangleSpot(spots, "tower") or nil
 				if spot ~= nil then
 					X.LogTechies("tower", #spots, enemyTowers[1]:GetLocation())
 					bot._mineFrom = "tower"
@@ -3262,6 +3400,7 @@ function X.PickProximityMine()
 			and Fu.IsInRange(bot, botTarget, searchRadius)
 			and isAttacking
 			and not Techies.IsOtherMinesClose(botTarget:GetLocation())
+			and X.ObjectiveMineManaOk("roshan")
 		then
 			bot._mineFrom = "roshan"
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
@@ -3273,6 +3412,7 @@ function X.PickProximityMine()
 			and Fu.IsInRange(bot, botTarget, castRange)
 			and isAttacking
 			and not Techies.IsOtherMinesClose(botTarget:GetLocation())
+			and X.ObjectiveMineManaOk("tormentor")
 		then
 			bot._mineFrom = "tormentor"
 			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()

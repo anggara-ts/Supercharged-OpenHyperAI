@@ -45,16 +45,63 @@ end)
 T.test("techies blast: onto two heroes without a kill", function()
 	local R = load()
 	local function go(over)
-		local o = { techiesHp = 0.87, enemiesIn = 2, allies = 2, enemies = 2 }
+		local o = { techiesHp = 0.87, enemiesIn = 2, near = 3, enemies = 2 }
 		for k, v in pairs(over or {}) do
 			o[k] = v
 		end
 		return pair(R.Initiate2(o))
 	end
-	T.eq(go(), "true initiate-2", "t=2067: Beastmaster and Earthshaker together, Techies and Viper")
+	T.eq(go(), "true initiate-2", "two heroes in the radius, three of ours within 600 of the landing")
 	T.eq(go({ enemiesIn = 1 }), "false one-hero", "one hero in the radius")
 	T.eq(go({ enemies = 3 }), "false outnumbered", "a third enemy near")
 	T.eq(go({ techiesHp = 0.3 }), "false low-hp", "Techies too low")
+	-- Game 138 deaths after initiate-2 at equal numbers (Techies counted within 1200): now Techies is left out and
+	-- only allies within 600 count, and they must outnumber the enemies.
+	T.eq(go({ near = 1, enemies = 2 }), "false outnumbered", "t=248: 2v2 with Techies counted, dead at 254")
+	T.eq(go({ near = 2, enemies = 3 }), "false outnumbered", "t=1444: 3v3 with Techies counted, dead at 1447")
+	T.eq(go({ near = 3, enemies = 3 }), "false outnumbered", "equal without Techies is not enough")
+	T.eq(go({ near = 4, enemies = 2 }), "true initiate-2", "t=2335: five of ours, two of theirs")
+	T.eq(go({ near = 0, enemies = 2 }), "false outnumbered", "nobody of ours near the landing")
+end)
+
+T.test("techies blast: initiate-2 under a tower only when the tower is low", function()
+	local R = load()
+	local function blocks(towerDist, towerHp)
+		return R.TowerBlocks({ towerDist = towerDist, towerHp = towerHp, allies = 3, lowOnly = true })
+	end
+	-- Game 138: the block lifted by three of ours (Techies counted) on each of these, and he died after 1350 and 1444.
+	T.eq(blocks(784, 0.39), true, "t=1217-1218: tower at 0.39")
+	T.eq(blocks(630, 0.53), true, "t=1349-1350: tower at 0.53, dead at 1353")
+	T.eq(blocks(167, 1.0), true, "t=1443-1444: full-HP Dire mid T2, dead at 1447")
+	T.eq(blocks(109, 0.93), true, "t=2850: tower at 0.93")
+	T.eq(blocks(630, 0.2), false, "a tower below 25% still lifts it")
+	T.eq(blocks(1000, 1.0), false, "tower out of reach")
+	T.eq(
+		R.TowerBlocks({ towerDist = 630, towerHp = 0.53, allies = 3 }),
+		false,
+		"save and channel: three of ours lift it"
+	)
+end)
+
+-- Game 138: 5 `escape-not-cast` lines (t=370, 756, 2280, 2951, 3180) with stun/hex/silence false and no reason.
+T.test("techies blast: why an escape Blast Off was not cast", function()
+	local R = load()
+	local function why(over)
+		local o = { alive = true, age = 1.6, mana = 500, cost = 175, dist = 900, range = 1000 }
+		for k, v in pairs(over or {}) do
+			o[k] = v
+		end
+		return tostring(R.EscapeMissWhy(o))
+	end
+	T.eq(why({ age = 50 }), "nil", "t=2280: 50 s after the t=2230 order, after his death and respawn: stale")
+	T.eq(why({ alive = false }), "nil", "dead: nothing to report")
+	T.eq(why({ mana = 100 }), "mana", "not enough mana")
+	T.eq(why({ disabled = true }), "disabled", "stunned, hexed or silenced")
+	T.eq(why({ otherCast = "item_magic_wand" }), "other-cast", "act=6 at t=756, 2951, 3180: another cast, maybe")
+	T.eq(why({ dist = 1200 }), "out-of-range", "the spot is past the cast range: a walk first")
+	T.eq(why({ rooted = true }), "rooted", "rooted")
+	T.eq(why({ moving = true }), "replaced", "t=370 (act=2): a move order replaced it")
+	T.eq(why(), "unknown", "nothing seen")
 end)
 
 -- Game 132: t=1750 a blast on Keeper of the Light's farming Illuminate 196 from the Dire tower (Techies alone, died at

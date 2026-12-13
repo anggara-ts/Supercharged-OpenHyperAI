@@ -93,14 +93,37 @@ end
 -- restarted each time and no mine went down). o: has (an order is out), chargesThen (charges when it was sent),
 -- charges (now), age (seconds since it was sent). Returns "new" (no order out, or its charge was spent: a new spot
 -- may be picked), "keep" (same spot, no new log) or "drop" (PLAN_SECONDS without a plant: log it, pick anew).
+-- Game 138 fix (log only): 48 `mine-order-drop why=no-plant` lines, 35 of them with age 15-143 s: the order was only
+-- judged at the next mine order, a charge had come back by then (one every 14/13/12 s) and hid the plant. Now o.planted
+-- (a charge drop or the 0.25 s cooldown seen on a think after the order, X.WatchMineOrder) is "new", and an order older
+-- than o.refill (the charge restore time) is "expire": cleared without a no-plant line, since it can't be judged.
 function TechiesMineRules.OrderPlan(o)
-	if not o.has or (o.charges or 0) < (o.chargesThen or 0) then
+	if not o.has or o.planted or (o.charges or 0) < (o.chargesThen or 0) then
 		return "new"
+	end
+	if o.refill ~= nil and (o.age or 0) >= o.refill then
+		return "expire"
 	end
 	if (o.age or 0) >= TechiesMineRules.PLAN_SECONDS then
 		return "drop"
 	end
 	return "keep"
+end
+-- The order went down when a charge was spent or the 0.25 s cooldown between mines runs (no order is sent while it
+-- runs: TechiesMineRules.CanOrder). o: chargesThen, charges, cdLeft.
+function TechiesMineRules.OrderPlanted(o)
+	return (o.charges or 0) < (o.chargesThen or 0) or (o.cdLeft or 0) > 0
+end
+
+-- The tower, Roshan and Tormentor mines keep mana for one Blast Off and one Reactive Tazer (game 138 t=2309-2333:
+-- Roshan-pit mines, then `tazer-skip mp=267 reserve=235 spare=-28`). Valve datafeed hero_id=105 (7.42): techies_land_mines
+-- mana 125/175/225, techies_suicide 100/125/150/175, techies_reactive_tazer 60. o: mana, mineCost, blastCost (0 when
+-- Blast Off is not learned), tazerCost (0 when not learned). Returns ok, spare (mana after the mine beyond the reserve),
+-- reserve.
+function TechiesMineRules.ObjectiveManaOk(o)
+	local reserve = (o.blastCost or 0) + (o.tazerCost or 0)
+	local spare = (o.mana or 0) - (o.mineCost or 0) - reserve
+	return spare >= 0, spare, reserve
 end
 -- A kept order that something replaced is sent again after this many seconds.
 TechiesMineRules.RESEND_GAP = 0.3

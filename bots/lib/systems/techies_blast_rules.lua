@@ -41,8 +41,14 @@ function TechiesBlastRules.Save(o)
 	return true, "save"
 end
 
--- Start a fight on two heroes without a kill. o: techiesHp, enemiesIn (enemy heroes inside the blast radius), allies
--- (our heroes near them, Techies counted), enemies (enemy heroes near them). Returns ok, why.
+-- Our heroes this close to the landing count for initiate-2 (game 138 fix): they are in the fight when he lands.
+TechiesBlastRules.INITIATE2_ALLY_RADIUS = 600
+
+-- Start a fight on two heroes without a kill. o: techiesHp, enemiesIn (enemy heroes inside the blast radius), near (our
+-- other heroes within INITIATE2_ALLY_RADIUS of the landing, Techies not counted), enemies (enemy heroes within 1200 of
+-- the landing). Our side needs more heroes there than theirs, Techies left out. Returns ok, why.
+-- Game 138: 7 of his 21 deaths came after an initiate-2 at equal numbers counted with Techies within 1200 (2v2 at
+-- t=248, 3v3 at 1218, 1350, 1444 and 2456, 4v4 at 2698), e.g. t=1444 `allies=3 enemies=3`, dead at 1447.
 function TechiesBlastRules.Initiate2(o)
 	if o.techiesHp < TechiesBlastRules.MIN_HP then
 		return false, "low-hp"
@@ -50,7 +56,7 @@ function TechiesBlastRules.Initiate2(o)
 	if (o.enemiesIn or 0) < 2 then
 		return false, "one-hero"
 	end
-	if (o.allies or 0) < (o.enemies or 0) then
+	if (o.near or 0) <= (o.enemies or 0) then
 		return false, "outnumbered"
 	end
 	return true, "initiate-2"
@@ -64,13 +70,20 @@ TechiesBlastRules.TOWER_ALLIES = 3
 
 -- The save and initiate-2 branches skip a landing under an enemy tower. o: towerDist (landing to the nearest alive
 -- enemy tower, nil when none), towerHp (that tower's HP ratio), allies (our heroes within 1200 of the landing,
--- Techies counted). Returns true when the blast must be skipped.
+-- Techies counted), lowOnly (only a low tower lifts the block, never our numbers: the initiate-2 branch). Returns true
+-- when the blast must be skipped.
+-- Game 138 (initiate-2): t=1443 `blast-skip why=enemy-tower towerDist=167 towerHp=1.00 allies=1`, then at t=1444 three
+-- of ours within 1200 (Techies counted) lifted the block; he blasted under the full-HP Dire mid T2 and died at 1447
+-- (the same at t=1349-1353, tower at 0.53 HP).
 function TechiesBlastRules.TowerBlocks(o)
 	if o.towerDist == nil or o.towerDist > TechiesBlastRules.TOWER_RADIUS then
 		return false
 	end
 	if (o.towerHp or 1) < TechiesBlastRules.TOWER_LOW_HP then
 		return false
+	end
+	if o.lowOnly then
+		return true
 	end
 	return (o.allies or 0) < TechiesBlastRules.TOWER_ALLIES
 end
@@ -123,6 +136,39 @@ end
 -- (maintainer 2026-12-12). Returns true to plant, false to back off.
 function TechiesBlastRules.PostBlastPlant(o)
 	return (o.stunnedNear or 0) >= 1
+end
+
+-- An escape Blast Off still off cooldown 1.6 s after the order (game 138: 5 `escape-not-cast` lines with stun, hex and
+-- silence all false and no reason). What the state points to, for the log only. o: alive, age (seconds since the
+-- order), mana, cost (Blast Off's mana cost), disabled (stunned, hexed or silenced), otherCast (the name of another
+-- ability or item he is casting, nil when none), dist (Techies to the ordered spot), range (Blast Off's cast range),
+-- rooted, moving (his current action is a move or an attack, not a cast). Returns nil when the check is stale (dead,
+-- or the order older than ESCAPE_STALE: game 138 t=2280 printed after his respawn, 50 s after the t=2230 order and his
+-- death at t=2231), else mana | disabled | other-cast | out-of-range | rooted | replaced | unknown.
+TechiesBlastRules.ESCAPE_STALE = 3.0
+function TechiesBlastRules.EscapeMissWhy(o)
+	if not o.alive or (o.age or 0) > TechiesBlastRules.ESCAPE_STALE then
+		return nil
+	end
+	if (o.mana or 0) < (o.cost or 0) then
+		return "mana"
+	end
+	if o.disabled then
+		return "disabled"
+	end
+	if o.otherCast ~= nil then
+		return "other-cast"
+	end
+	if (o.dist or 0) > (o.range or 0) + 50 then
+		return "out-of-range"
+	end
+	if o.rooted then
+		return "rooted"
+	end
+	if o.moving then
+		return "replaced"
+	end
+	return "unknown"
 end
 
 return TechiesBlastRules

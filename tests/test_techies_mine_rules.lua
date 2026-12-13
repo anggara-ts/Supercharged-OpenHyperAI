@@ -184,6 +184,59 @@ T.test("techies mines: one target spot per plan until a charge is spent or 2 s p
 	T.eq(R.OrderPlan({ has = true, chargesThen = 3, charges = 2, age = 0.6 }), "new", "a charge was spent")
 end)
 
+-- Game 138: 48 `mine-order-drop why=no-plant` lines, 35 with age >= 15 s (t=988 age=142.6 charges=3): a charge came
+-- back before the next order and hid the plant.
+T.test("techies mines: a plant seen on the way or an order past the refill is not no-plant", function()
+	local R = load()
+	local refill = R.RESTORE[1]
+	T.eq(
+		R.OrderPlan({ has = true, planted = true, chargesThen = 3, charges = 3, age = 142.6, refill = refill }),
+		"new",
+		"t=988: planted, then the charge came back"
+	)
+	T.eq(
+		R.OrderPlan({ has = true, chargesThen = 3, charges = 3, age = 142.6, refill = refill }),
+		"expire",
+		"t=988 without a seen plant: too old to judge, no no-plant line"
+	)
+	T.eq(
+		R.OrderPlan({ has = true, chargesThen = 1, charges = 1, age = 17.9, refill = R.RESTORE[3] }),
+		"expire",
+		"t=2333 Roshan pit: 17.9 s, past the 12 s refill"
+	)
+	T.eq(
+		R.OrderPlan({ has = true, chargesThen = 1, charges = 1, age = 3.1, refill = R.RESTORE[3] }),
+		"drop",
+		"t=2315: 3.1 s with no charge spent is still a no-plant"
+	)
+	T.eq(
+		R.OrderPlan({ has = true, chargesThen = 3, charges = 3, age = 0.5, refill = refill }),
+		"keep",
+		"a fresh order is kept as before"
+	)
+	T.eq(R.OrderPlanted({ chargesThen = 3, charges = 2, cdLeft = 0 }), true, "a charge spent")
+	T.eq(R.OrderPlanted({ chargesThen = 3, charges = 3, cdLeft = 0.2 }), true, "the 0.25 s cooldown runs")
+	T.eq(R.OrderPlanted({ chargesThen = 3, charges = 3, cdLeft = 0 }), false, "nothing yet")
+end)
+
+-- Game 138 t=2309-2335: Roshan-pit mines, then 400 mana at the blast and `tazer-skip mp=267 reserve=235 spare=-28`.
+-- Datafeed hero_id=105: mines 125/175/225, Blast Off 100/125/150/175, Tazer 60.
+T.test("techies mines: tower, Roshan and Tormentor mines keep Blast Off + Tazer mana", function()
+	local R = load()
+	local function gate(mana, mineCost, blastCost, tazerCost)
+		local ok, spare, reserve = R.ObjectiveManaOk({
+			mana = mana,
+			mineCost = mineCost,
+			blastCost = blastCost,
+			tazerCost = tazerCost,
+		})
+		return tostring(ok) .. " " .. spare .. " " .. reserve
+	end
+	T.eq(gate(400, 225, 175, 60), "false -60 235", "t=2335 mana: a Roshan mine would eat the blast + Tazer")
+	T.eq(gate(460, 225, 175, 60), "true 0 235", "exactly enough")
+	T.eq(gate(300, 125, 0, 60), "true 115 60", "Blast Off not learned: only the Tazer kept")
+end)
+
 T.test("techies mines: the fight spot is inside the cast range, not at the edge", function()
 	local R = load()
 	-- Game 134 t=2608: the spot was at dist 800 for range 450; now at most 400 from Techies, on the line to the enemy.
