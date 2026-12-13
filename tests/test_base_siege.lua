@@ -101,7 +101,19 @@ T.test("base siege: alive heroes out of sight at the building keep it for the ho
 	T.eq(clearLine(), nil, "no clear line")
 	-- The hold still runs out as before (10 s after the last time 3+ were counted).
 	T.eq(step(g, 8), nil, "expired after the hold")
-	T.eq(clearLine(), nil, "an expired siege goes without a clear line")
+	T.eq(clearLine(), nil, "no clear line: still alive and last seen there")
+	-- The record itself stays for readers with a longer age limit (#87's TP hold reads 25 s).
+	seenAgo = 20
+	step(g, 5)
+	local states = require(GetScriptDirectory() .. "/lib/systems/utils").GameStates
+	T.ok(states.baseSiege ~= nil, "record kept while they are alive and last seen there")
+	-- Then they die: cleared, and the line says how old the record was.
+	for i = 1, 3 do
+		g.enemies[i]._alive = false
+	end
+	step(g, 1)
+	T.eq(states.baseSiege, nil, "cleared")
+	T.ok(string.find(clearLine() or "", "age=17", 1, true) ~= nil, clearLine() or "no line")
 end)
 
 T.test("base siege: cleared when every alive hero was seen away from it", function()

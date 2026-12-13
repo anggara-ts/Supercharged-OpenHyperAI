@@ -419,9 +419,9 @@ end
 -- dead4 window TPs (`[SHy-TP] tp-hold why=base-siege reason=window-tp:tower_bot` t=4135-4146, one enemy alive). The
 -- record was only overwritten at 3+ and never cleared. Every check now recounts a kept siege and clears it when fewer
 -- than BASE_SIEGE_HEROES enemy heroes are alive (IsHeroAlive, no vision needed: an enemy team with 3+ dead, an
--- advantage window, never holds it) or when none of the alive ones was last seen near it in the hold time (they left).
--- An alive hero out of sight there keeps it for the hold as before. Line, once per clear: [SHy-DEFEND] base-siege-clear
--- why=dead|left alive= near= was= age=.
+-- advantage window, never holds it) or when every alive one was last seen away from it, however long ago (they left).
+-- An alive hero out of sight there keeps the record, and each reader's own age limit (siege.at) ends it as before.
+-- Line, once per clear: [SHy-DEFEND] base-siege-clear why=dead|left alive= near= was= age=.
 local function AliveEnemyHeroes()
 	local alive = 0
 	for _, playerId in ipairs(GetTeamPlayers(GetOpposingTeam())) do
@@ -434,29 +434,28 @@ end
 local function BaseSiegeRecount(states, now)
 	local siege = states.baseSiege
 	local alive = AliveEnemyHeroes()
-	local near = countRecentlySeenEnemies(siege.loc, 1800, BASE_SIEGE_HOLD + 5)
+	local near = countRecentlySeenEnemies(siege.loc, 1800, math.huge)
 	local why = (alive < BASE_SIEGE_HEROES and "dead") or (near == 0 and "left") or nil
 	if why == nil then
 		siege.alive = alive
 		return
 	end
 	states.baseSiege = nil
-	if now - siege.at <= BASE_SIEGE_HOLD then
-		pcall(
-			print,
-			string.format(
-				"[SHy-DEFEND] t=%.0f %s base-siege-clear why=%s alive=%d near=%d was=%d age=%.0f lane=%s",
-				now,
-				GetTeam() == TEAM_RADIANT and "radiant" or "dire",
-				why,
-				alive,
-				near,
-				siege.n or 0,
-				now - siege.at,
-				laneNames[siege.lane] or "base"
-			)
+	-- Every clear prints (once per siege): age= says how long the record had been held.
+	pcall(
+		print,
+		string.format(
+			"[SHy-DEFEND] t=%.0f %s base-siege-clear why=%s alive=%d near=%d was=%d age=%.0f lane=%s",
+			now,
+			GetTeam() == TEAM_RADIANT and "radiant" or "dire",
+			why,
+			alive,
+			near,
+			siege.n or 0,
+			now - siege.at,
+			laneNames[siege.lane] or "base"
 		)
-	end
+	)
 end
 function Defend.GetBaseSiege()
 	Fu.Utils.GameStates = Fu.Utils.GameStates or {}
