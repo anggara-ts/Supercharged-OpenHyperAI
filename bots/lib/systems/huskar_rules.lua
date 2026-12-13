@@ -32,8 +32,9 @@
 --            ("cornered") or slowed to CORNERED_SPEED ("slowed"): no HP retreat, he fights to the death (maintainer,
 --            2026-12-12: "make huskar's last will is to fight to death instead of running")
 --   leave    hp <= runDmg without that ("no-exit": he runs anyway), hp <= floor, or in the laning stage with two
---            enemy heroes within NEAR_RADIUS: the trial line EARLY_LEAVE_HP ("early-two"), or enemy creeps on him
---            with no wave of ours ("lane-wave"): retreat at LEAVE_DESIRE
+--            enemy heroes within NEAR_RADIUS: the trial line EARLY_LEAVE_HP ("early-two"), enemy creeps on him
+--            with no wave of ours ("lane-wave"), or a hero on him, none in his reach and the trial line within
+--            EARLY_LOOKAHEAD seconds of his loss ("early-fast"): retreat at LEAVE_DESIRE
 --   trade    hp > floor: stay at any percentage. The hard retreat keeps its say unless the damage read says he
 --            out-trades the hero in his attack range (OutTrades, live game 7132d75), and with no enemy hero in his
 --            reach and no creep on him (noTarget: he is hit and hits nothing) every shared rule does
@@ -71,6 +72,19 @@
 --   - Slowed to the minimum speed a leave is no walk (t=2298 and t=2394: `leave ... ms=100`, dead 4.1 s and 3.5 s
 --     later; nobody was in his reach in either, so a stand had nobody to hit there). With a hero in his attack
 --     range such a read is now a stand. This takes back two game-128 reads (t=1509 at ms=150, t=173 at ms=116).
+-- Game 130 (build 7132d75):
+--   - t=399-408: two heroes in lane (Shadow Demon, Muerta), one on him, nobody in his reach. He read trade at 80% and
+--     79% (`dps=94 on=1 foes=2 toKill=-1.0`), lost 25% in the next two seconds, and the early leave began at 54%
+--     (t=404); dead 4.4 s into it. In the laning stage, two heroes around him, one hitting him, none he can hit and
+--     a loss that takes him under the 60% line within EARLY_LOOKAHEAD seconds is a leave now ("early-fast").
+--   - t=493-502: in retreat mode (an enemy tower on him) he stood still for 9 s (`[SHy-STUCK] moved=66` over 8 s,
+--     the same xy 3.5 s before his death, 818 from the tower) while the tower and three creeps killed him. The read
+--     cannot walk him; a leave that does not move gets his own move order now (LeaveStuck, huskar_fight.lua
+--     LeaveWalk, `[SHy-HUSKAR] leave-stuck`).
+--   - t=3478: `life-break cast why=solo target=lina ours=1 enemies=1 others=0`: Lina blinked onto him while Visage and
+--     Muerta were in the fog, unseen for more than the read's 4 s, and he died 2.3 s later 1 against 3. A solo jump
+--     alone (no ally near) with SOLO_HIDDEN heroes that could be at the target is no solo now ("hidden"), and with
+--     it no jump at all unless it kills (EntryGate).
 -- Every constant below is a choice (no game data gives them) unless its comment names a source; the
 -- `[SHy-HUSKAR] fight-read` line prints the inputs so a few games can tune them.
 local HuskarRules = {}
@@ -97,6 +111,15 @@ HuskarRules.OUTNUMBER = 2
 HuskarRules.EARLY_RETURN_HP = 0.75
 -- ... for at most this many seconds after it began (a later read under the 60% line starts a new leave).
 HuskarRules.EARLY_HOLD_MAX = 20
+-- "early-fast" (game 130 t=399-404): his net loss is at least EARLY_FAST_RATE of his max HP a second (20 s from full
+-- HP to nothing) and takes him under EARLY_LEAVE_HP within EARLY_LOOKAHEAD seconds (the engine's estimate covers 3 s).
+HuskarRules.EARLY_FAST_RATE = 0.05
+HuskarRules.EARLY_LOOKAHEAD = 3
+-- A leave that does not walk (game 130 t=493-502): under LEAVE_STUCK_MOVE units in LEAVE_STUCK_SECONDS while he can
+-- move. Then he orders his own walk to the fountain for LEAVE_WALK_SECONDS (huskar_fight.lua LeaveWalk).
+HuskarRules.LEAVE_STUCK_SECONDS = 1.0
+HuskarRules.LEAVE_STUCK_MOVE = 60
+HuskarRules.LEAVE_WALK_SECONDS = 1.5
 -- At or under this move speed a walk out is no walk (100 is the game's minimum): with a hero in his attack range a
 -- no-exit read is a stand ("slowed").
 HuskarRules.CORNERED_SPEED = 150
@@ -152,6 +175,11 @@ HuskarRules.ENTRY_RUN_SECONDS = 2.5
 HuskarRules.ENTRY_FLOOR_CAP = 0.8
 -- "Mid/late game" for the solo rule (maintainer, 2026-12-13, quoted above): from 15:00, or earlier with an Armlet.
 HuskarRules.SOLO_TIME = 900
+-- Game 130 t=3478: a solo jump with nobody of ours near (SOLO_ALLY_RADIUS of him, or ENTRY_ALLY_RADIUS of the target)
+-- needs fewer than SOLO_HIDDEN enemy heroes out of sight that could be at the target: the target and one more is the
+-- "1v2" he can take (maintainer, 2026-12-13, quoted at GROUP_KILL_SLACK), the target and two more is a gank.
+HuskarRules.SOLO_HIDDEN = 2
+HuskarRules.SOLO_ALLY_RADIUS = 1200
 -- The commit after a solo Life Break. Life Break slows the target's movement by 60% for 3 / 4 / 5 s (+2 s talent)
 -- and leaps at 1200 (Valve datafeed herodata hero_id=59: movespeed -60, slow_duration_tooltip, charge_speed), so a
 -- target COMMIT_REACH away has got out. COMMIT_MAX is a safety net under the 15 / 13 / 11 s cooldown.
@@ -441,6 +469,16 @@ function HuskarRules.FightRead(s)
 		read.verdict, read.why = "leave", "early-two"
 	elseif health <= floor then
 		read.verdict, read.why = "leave", "floor"
+	elseif
+		s.laning
+		and around >= HuskarRules.EARLY_LEAVE_ENEMIES
+		and onUs > 0
+		and s.toKill == nil
+		and net >= HuskarRules.EARLY_FAST_RATE * maxHealth
+		and health - HuskarRules.EARLY_LOOKAHEAD * net <= HuskarRules.EARLY_LEAVE_HP * maxHealth
+	then
+		-- Two heroes, one on him, none in his reach, and the 60% line a few seconds away (game 130 t=399-402).
+		read.verdict, read.why = "leave", "early-fast"
 	else
 		read.verdict, read.why = "trade", "above-floor"
 		-- A hero hits him and he has nobody in his reach, nor a creep on him to hit: no trade (game 129 t=608-611).
@@ -492,7 +530,7 @@ function HuskarRules.Settle(state, now, read, enemiesNear)
 			state.leave.floor = read.floor
 		end
 		state.leave.at = now
-		if why == "early-two" or why == "lane-wave" then
+		if why == "early-two" or why == "lane-wave" or why == "early-fast" then
 			state.leave.early = true
 		end
 		return verdict, why
@@ -708,8 +746,9 @@ end
 
 -- Does the solo rule apply to a Life Break (maintainer, 2026-12-13, quoted at the top)? Returns "yes", or the first
 -- thing that is missing: "enemies" (more than one enemy hero at the target), "others" (another one near him),
--- "tower" (a tower covers the target), "early" (before SOLO_TIME without an Armlet), "break" (his passives are off),
--- "dies-first" (his measured loss kills him before the target dies).
+-- "tower" (a tower covers the target), "early" (before SOLO_TIME without an Armlet), "hidden" (none of ours near,
+-- s.alliesNear, and SOLO_HIDDEN enemy heroes out of sight that could be at the target, s.hidden: game 130 t=3478),
+-- "break" (his passives are off), "dies-first" (his measured loss kills him before the target dies).
 function HuskarRules.SoloEntry(s, hpAfter)
 	if (s.enemies or 0) > 1 then
 		return "enemies"
@@ -722,6 +761,9 @@ function HuskarRules.SoloEntry(s, hpAfter)
 	end
 	if not (s.late or s.armlet) then
 		return "early"
+	end
+	if (s.hidden or 0) >= HuskarRules.SOLO_HIDDEN and (s.alliesNear or 0) == 0 then
+		return "hidden"
 	end
 	if s.broken then
 		return "break"
@@ -745,9 +787,12 @@ end
 --   others     enemy heroes near him that are not at the target
 --   late, armlet, broken, measured   the solo rule's inputs (SoloEntry): DotaTime >= SOLO_TIME, he holds an Armlet,
 --              his passives are broken, his measured loss per second (nil: none)
+--   hidden, alliesNear   the solo rule's inputs too: enemy heroes out of sight, not counted above, that could be at the
+--              target; our heroes within SOLO_ALLY_RADIUS of him or ENTRY_ALLY_RADIUS of the target
 --   toKill     seconds to kill the target after Life Break's damage (nil: unknown)
--- In this order: never into more than ours + ENTRY_OUTNUMBER enemy heroes. A kill within KILL_SECONDS goes. Against
--- one hero the solo rule goes ("solo"): the cost is a share of his current HP (datafeed hero_id=59:
+-- In this order: never into more than ours + ENTRY_OUTNUMBER enemy heroes. A kill within KILL_SECONDS goes. Alone
+-- against one hero with two more out of sight nothing else goes ("solo-hidden"). Against one hero the solo rule goes
+-- ("solo"): the cost is a share of his current HP (datafeed hero_id=59:
 -- health_cost_percent 0.32 / 0.38 / 0.44), so low HP is no reason to hold it. In a stand or a leave nothing else
 -- goes. Otherwise his HP after the cost has to stay above the floor he will have there, capped by ENTRY_FLOOR_CAP in
 -- an even or better fight. Returns ok, why, floor, hpAfter, entryDps (the damage per second the floor was made
@@ -776,6 +821,11 @@ function HuskarRules.EntryGate(s)
 	end
 	if s.toKill ~= nil and s.toKill <= HuskarRules.KILL_SECONDS then
 		return true, "kill", floor, hpAfter, entryDps, solo
+	end
+	if solo == "hidden" then
+		-- One hero in sight, none of ours near and two more that could be there: no jump on the floor either (game 130
+		-- t=3478 had hpAfter=1500 over floor=1136, and the cost left him 1500 HP against three).
+		return false, "solo-hidden", floor, hpAfter, entryDps, solo
 	end
 	if solo == "yes" then
 		return true, "solo", floor, hpAfter, entryDps, solo
@@ -844,6 +894,16 @@ function HuskarRules.Measured(raw, now, last, lastAt, armletOn)
 		raw = math.max(0, raw - HuskarRules.ARMLET_DRAIN)
 	end
 	return raw, last, lastAt
+end
+
+-- A leave that does not walk (game 130 t=493-502: 66 units in 8 s of retreat mode, in an enemy tower's reach). moved:
+-- the units he moved over the last `secs` seconds; disabled: he cannot walk now (rooted, stunned, hexed, channeling,
+-- casting). True: he orders his own walk out (huskar_fight.lua LeaveWalk).
+function HuskarRules.LeaveStuck(verdict, moved, secs, disabled)
+	return verdict == "leave"
+		and not disabled
+		and (secs or 0) >= HuskarRules.LEAVE_STUCK_SECONDS
+		and (moved or 0) < HuskarRules.LEAVE_STUCK_MOVE
 end
 
 -- Seconds without an attack inside an episode: his idle time, never longer than the episode (game 128 t=259: a

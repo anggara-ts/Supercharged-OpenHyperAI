@@ -48,6 +48,13 @@
 --                ... others= solo= aegis=    (build 77ed2d5) enemy heroes near him that are not at the target, the
 --                solo rule's answer (yes, or what is missing: enemies|others|tower|early|break|dies-first), and
 --                whether the target holds the Aegis
+--                ... hidden= alliesNear=    (game 130) enemy heroes out of sight that could be at the target, our
+--                heroes near: solo=hidden and `skip why=solo-hidden` with two hidden and none of ours (t=3478)
+--   [SHy-HUSKAR] t= huskar fight-read ... why=early-fast      (game 130) a lane leave before the 60% line: two heroes
+--                around, one on him, none in his reach, the line within 3 s of his loss
+--   [SHy-HUSKAR] t= huskar leave-stuck moved= secs= hp= why= mode= action= creepsClose= towerDist= ms=      (game 130)
+--                a leave that did not walk: he orders his own walk to the fountain for 1.5 s
+--   [SHy-HUSKAR] t= huskar leave-walk-result moved= secs= hp= verdict= mode=      how far that walk got him
 --   [SHy-HUSKAR] t= huskar commit-start why=solo|lb-group target= others= othersDist= toKill= slow=      a Life Break
 --                that went out starts a commit (lb-group: two or more enemy heroes there, live game 7132d75 40:00)
 --   [SHy-HUSKAR] t= huskar commit-end why=break|target-dead|out-of-reach|outnumbered|damage|timeout target=
@@ -65,6 +72,8 @@
 --                instead of `last-will-none why=no-list`: the read alone decides whether it is a stand (game 128)
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/huskar_rules")
+-- The team's last-seen model of the enemy heroes (#227): the solo rule's hidden count (HiddenNear).
+local DangerMap = require(GetScriptDirectory() .. "/lib/systems/danger_map")
 
 local HuskarFight = {}
 
@@ -193,6 +202,28 @@ local function UnseenSpots(seenIds)
 		end
 	end
 	return spots
+end
+
+-- Enemy heroes out of sight that could be within ENTRY_COUNT_RADIUS of the target now (game 130 t=3478: Visage and
+-- Muerta in the fog, unseen for more than UNSEEN_SECONDS, were on him 2 s after a solo jump). The team's danger map
+-- holds where each was last seen, for how long, and its speed (a respawned one at its fountain); the reach is the
+-- danger map's own (DangerMap.Rules.Reach: last-seen time capped at 10 s, no look-ahead). placed: player IDs the gate
+-- already counted or sees; the target is not counted.
+local function HiddenNear(target, placed)
+	local snap = DangerMap.Snapshot()
+	local targetId = target:GetPlayerID()
+	local loc = target:GetLocation()
+	local hidden = 0
+	for _, entry in ipairs(snap ~= nil and snap.enemies or {}) do
+		if entry.pid ~= targetId and not placed[entry.pid] then
+			local dx, dy = entry.x - loc.x, entry.y - loc.y
+			local reach = DangerMap.Rules.Reach(entry.unseen, entry.speed, 0)
+			if math.sqrt(dx * dx + dy * dy) - reach <= Rules.ENTRY_COUNT_RADIUS then
+				hidden = hidden + 1
+			end
+		end
+	end
+	return hidden
 end
 
 -- One Life Break the gate let through, from its cast to its result line.
@@ -845,7 +876,7 @@ local function RetreatDesire(bot, desire)
 		end
 		bot._huskarState, bot._huskarHp, bot._huskarRead = nil, nil, nil
 		bot._huskarCosts, bot._huskarCostSeen, bot._huskarHit, bot._huskarMaxHp = nil, nil, nil, nil
-		bot._huskarGate, bot._huskarMeasLast, bot._huskarMeasAt = nil, nil, nil
+		bot._huskarGate, bot._huskarMeasLast, bot._huskarMeasAt, bot._huskarWalk = nil, nil, nil, nil
 		return desire
 	end
 	local read = HuskarFight.Read(bot)
@@ -1048,6 +1079,81 @@ function HuskarFight.HitBack(bot)
 	return true
 end
 
+-- A leave that does not walk (HuskarRules.LeaveStuck, game 130 t=493-502: retreat mode for 9 s, 66 units moved, the
+-- tower and three creeps on him; Valve's retreat Think gave a move order, unverified why it did not walk). Every
+-- LEAVE_STUCK_SECONDS of a leave he checks how far he got; when stuck he orders his own walk to the fountain every
+-- think for LEAVE_WALK_SECONDS. Called every think by hero_huskar.lua. Returns true while that walk runs (the caller
+-- gives no other order). Lines: `[SHy-HUSKAR] leave-stuck` when it starts, `leave-walk-result moved=` when it ends.
+-- Open: whether an order from his ability think wins the frame over the retreat Think (game 128 t=3100: three
+-- hit-back orders, no attack); the result line shows it.
+function HuskarFight.LeaveWalk(bot)
+	local read = HuskarFight.Read(bot)
+	local walk = bot._huskarWalk
+	local now = DotaTime()
+	local loc = bot:GetLocation()
+	if walk ~= nil and walk.walkUntil ~= nil and (read == nil or read.verdict ~= "leave" or now >= walk.walkUntil) then
+		local dx, dy = loc.x - walk.fromX, loc.y - walk.fromY
+		Say(
+			string.format(
+				"[SHy-HUSKAR] t=%.0f huskar leave-walk-result moved=%d secs=%.1f hp=%d verdict=%s mode=%d",
+				now,
+				Int(math.sqrt(dx * dx + dy * dy)),
+				now - walk.fromAt,
+				Int(bot:GetHealth()),
+				read ~= nil and tostring(read.verdict) or "none",
+				Int(bot:GetActiveMode() or -1)
+			)
+		)
+		walk.walkUntil = nil
+		walk.at, walk.x, walk.y = now, loc.x, loc.y
+	end
+	if read == nil or read.verdict ~= "leave" then
+		bot._huskarWalk = nil
+		return false
+	end
+	if walk == nil then
+		walk = { at = now, x = loc.x, y = loc.y }
+		bot._huskarWalk = walk
+	end
+	local disabled = bot:IsRooted()
+		or bot:IsStunned()
+		or bot:IsHexed()
+		or bot:IsNightmared()
+		or bot:IsChanneling()
+		or bot:IsCastingAbility()
+		or bot:IsUsingAbility()
+	if walk.walkUntil == nil and now - walk.at >= Rules.LEAVE_STUCK_SECONDS then
+		local dx, dy = loc.x - walk.x, loc.y - walk.y
+		local moved = math.sqrt(dx * dx + dy * dy)
+		if Rules.LeaveStuck(read.verdict, moved, now - walk.at, disabled) then
+			walk.walkUntil = now + Rules.LEAVE_WALK_SECONDS
+			walk.fromX, walk.fromY, walk.fromAt = loc.x, loc.y, now
+			local tower = (bot:GetNearbyTowers(900, true) or {})[1]
+			Say(
+				string.format(
+					"[SHy-HUSKAR] t=%.0f huskar leave-stuck moved=%d secs=%.1f hp=%d why=%s mode=%d action=%d creepsClose=%d towerDist=%d ms=%d",
+					now,
+					Int(moved),
+					now - walk.at,
+					Int(read.health),
+					tostring(read.why),
+					Int(bot:GetActiveMode() or -1),
+					Int(bot:GetCurrentActionType() or -1),
+					#(bot:GetNearbyLaneCreeps(200, true) or {}),
+					Fu.IsValidBuilding(tower) and Int(GetUnitToUnitDistance(bot, tower)) or -1,
+					Int(read.moveSpeed)
+				)
+			)
+		end
+		walk.at, walk.x, walk.y = now, loc.x, loc.y
+	end
+	if walk.walkUntil ~= nil and not disabled then
+		bot:Action_MoveToLocation(Fu.GetTeamFountain())
+		return true
+	end
+	return false
+end
+
 -- The last will of a hero with no last-will spell (bots/lib/systems/last_will.lua, `why=no-list`). His last will
 -- is a stand (maintainer, 2026-12-12), but the read alone decides whether this is one: the last will's own "about to
 -- die" comes from raw HP samples that hold his Life Break cost, and in game 128 it started stands at 44-49% HP right
@@ -1200,8 +1306,12 @@ function HuskarFight.LifeBreakGate(bot, target, ability)
 			othersDist = dist
 		end
 	end
+	-- The enemy heroes the counts below place (in sight, or seen a moment ago near him or the target): the rest are the
+	-- solo rule's hidden ones (HiddenNear).
+	local placed = {}
 	for _, enemy in ipairs(read.enemies or {}) do
 		if Fu.IsValidHero(enemy.unit) then
+			placed[enemy.unit:GetPlayerID()] = true
 			if enemy.onUs then
 				onUs = onUs + enemy.dps
 			end
@@ -1224,23 +1334,29 @@ function HuskarFight.LifeBreakGate(bot, target, ability)
 	for _, spot in ipairs(read.unseen or {}) do
 		if GetUnitToLocationDistance(target, spot.loc) <= Rules.ENTRY_COUNT_RADIUS then
 			enemiesThere = enemiesThere + 1
+			placed[spot.playerId] = true
 			NoteOther(GetUnitToLocationDistance(bot, spot.loc))
 		elseif GetUnitToLocationDistance(bot, spot.loc) <= Rules.COMMIT_OTHERS_RADIUS then
 			others = others + 1
+			placed[spot.playerId] = true
 			NoteOther(GetUnitToLocationDistance(bot, spot.loc))
 		end
 	end
-	local ours = 1
+	-- ours: he and our heroes within ENTRY_ALLY_RADIUS of the target; alliesNear: our heroes within SOLO_ALLY_RADIUS
+	-- of him or ENTRY_ALLY_RADIUS of the target (the solo rule's "nobody of ours near").
+	local ours, alliesNear = 1, 0
 	for _, ally in pairs(bot:GetNearbyHeroes(READ_RADIUS, false, BOT_MODE_NONE) or {}) do
-		if
-			ally ~= bot
-			and Fu.IsValidHero(ally)
-			and not ally:IsIllusion()
-			and GetUnitToUnitDistance(ally, target) <= Rules.ENTRY_ALLY_RADIUS
-		then
-			ours = ours + 1
+		if ally ~= bot and Fu.IsValidHero(ally) and not ally:IsIllusion() then
+			local atTarget = GetUnitToUnitDistance(ally, target) <= Rules.ENTRY_ALLY_RADIUS
+			if atTarget then
+				ours = ours + 1
+			end
+			if atTarget or GetUnitToUnitDistance(ally, bot) <= Rules.SOLO_ALLY_RADIUS then
+				alliesNear = alliesNear + 1
+			end
 		end
 	end
+	local hidden = HiddenNear(target, placed)
 	-- An enemy tower that covers the target shoots him after the jump (game 128 t=807).
 	local towerDps = 0
 	for _, tower in pairs(bot:GetNearbyTowers(READ_RADIUS, true) or {}) do
@@ -1275,6 +1391,8 @@ function HuskarFight.LifeBreakGate(bot, target, ability)
 		broken = read.broken == true or read.verdict == "generic",
 		measured = read.measuredKnown and read.measured or nil,
 		toKill = toKill,
+		hidden = hidden,
+		alliesNear = alliesNear,
 	})
 	if ok then
 		-- A jump into two or more enemy heroes commits too when the target dies within the slow plus 2 s, whoever
@@ -1310,7 +1428,7 @@ function HuskarFight.LifeBreakGate(bot, target, ability)
 		bot[logAt] = now + (ok and 1 or 3)
 		Say(
 			string.format(
-				"[SHy-HUSKAR] t=%.0f huskar life-break %s why=%s target=%s hp=%d hpAfter=%d floor=%d entryDps=%d toKill=%.1f verdict=%s ours=%d enemies=%d tower=%d others=%d solo=%s aegis=%s",
+				"[SHy-HUSKAR] t=%.0f huskar life-break %s why=%s target=%s hp=%d hpAfter=%d floor=%d entryDps=%d toKill=%.1f verdict=%s ours=%d enemies=%d tower=%d others=%d solo=%s aegis=%s hidden=%d alliesNear=%d",
 				now,
 				ok and "cast" or "skip",
 				why,
@@ -1326,7 +1444,9 @@ function HuskarFight.LifeBreakGate(bot, target, ability)
 				Int(towerDps),
 				others,
 				tostring(solo),
-				aegis and "yes" or "no"
+				aegis and "yes" or "no",
+				hidden,
+				alliesNear
 			)
 		)
 	end
@@ -1356,6 +1476,7 @@ local function Guarded(name, fn, fallback, fallback2)
 	end
 end
 HuskarFight.HitBack = Guarded("hit-back", HuskarFight.HitBack, false)
+HuskarFight.LeaveWalk = Guarded("leave-walk", HuskarFight.LeaveWalk, false)
 HuskarFight.LastWill = Guarded("last-will", HuskarFight.LastWill, false)
 HuskarFight.InnerFireGate = Guarded("inner-fire-gate", HuskarFight.InnerFireGate, true, false)
 HuskarFight.LogInnerFire = Guarded("inner-fire-log", HuskarFight.LogInnerFire)

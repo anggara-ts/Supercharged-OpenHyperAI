@@ -137,6 +137,11 @@ function X.SkillsComplement()
 	-- he hits the hero he kills fastest in reach, and in a trade he hits the enemy creeps back when no creep of ours
 	-- is near. Before the ability guard below: the order is an attack. [SHy-HUSKAR] hit-back.
 	HuskarFight.HitBack(bot)
+	-- #410 (game 130 t=493-502): a leave that does not walk gets his own walk to the fountain; no other order then.
+	-- [SHy-HUSKAR] leave-stuck, leave-walk-result.
+	if HuskarFight.LeaveWalk(bot) then
+		return
+	end
 	if Fu.CanNotUseAbility(bot) or bot:IsInvisible() then
 		return
 	end

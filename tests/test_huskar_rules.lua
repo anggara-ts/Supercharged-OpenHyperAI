@@ -1786,6 +1786,230 @@ T.test("huskar_rules: game 129, the lane against two heroes", function()
 	T.eq(at437({ enemies = {}, heroHit = false, nearHeroes = 0, nearDps = 0, foes = 1 }).verdict, "trade", "one")
 end)
 
+T.test("huskar_rules: game 130, a fast loss to two heroes in lane is a leave before the 60% line", function()
+	local R = rules()
+	-- t=402: `fight-read verdict=trade why=above-floor hp=844 hpr=0.79 floor=250 runDmg=0 runSecs=0.0 dps=94 dpsMeas=8
+	-- regen=6 toKill=-1.0 on=1 enemies=1 ms=290 lane=true near=1 ours=1 foes=2 noTarget=true`: Shadow Demon on him from
+	-- outside his reach, Muerta just out of sight. 54% two seconds later (t=404 `leave why=early-two`), dead at 408.
+	local function at402(extra)
+		return R.FightRead(with({
+			health = 844,
+			maxHealth = 1068,
+			regen = 6,
+			moveSpeed = 290,
+			laning = true,
+			enemies = { { dps = 94, dist = 700, reach = 500, moveSpeed = 300, onUs = true } },
+			measuredLoss = 8,
+			heroHit = true,
+			nearHeroes = 1,
+			nearDps = 94,
+			ours = 1,
+			foes = 2,
+		}, extra))
+	end
+	local read = at402()
+	T.eq(read.verdict, "leave", "t=402: 79% with the 60% line 2.3 s of his loss away")
+	T.eq(read.why, "early-fast", "why")
+	T.near(read.net, 88, 1e-9, "net: 94 less 6 regen")
+	T.near(read.runDmg, 0, 1e-9, "the log's runDmg=0: she hits him from outside her reach")
+	T.near(read.floor, 250, 1e-9, "the log's floor=250")
+	-- What it needs: two heroes around, one on him, none in his reach, a fast loss, the laning stage.
+	T.eq(at402({ foes = 1 }).verdict, "trade", "one hero around")
+	T.eq(at402({ toKill = 10 }).verdict, "trade", "a hero in his reach: a trade")
+	T.eq(at402({ laning = false }).verdict, "trade", "after the laning stage")
+	T.eq(at402({ health = 1068 }).verdict, "trade", "full HP: 804 after 3 s is over the line")
+	local slow = at402({ enemies = { { dps = 46, dist = 700, reach = 500, moveSpeed = 300, onUs = true } } })
+	T.eq(slow.verdict, "trade", "40 a second is under 5% of his max HP a second")
+	local notOn = at402({ enemies = { { dps = 94, dist = 700, reach = 500, moveSpeed = 300, onUs = false } } })
+	T.eq(notOn.verdict, "trade", "nobody on him yet (t=398: on=0)")
+	-- t=399: `hp=859 hpr=0.80 dps=94 dpsMeas=8 regen=5 on=1 enemies=2 near=2 foes=2`: the first read it fires on.
+	read = at402({ health = 859, maxHealth = 1074, regen = 5, nearHeroes = 2, nearDps = 188 })
+	T.eq(read.why, "early-fast", "t=399 at 80%")
+	-- An early leave: he stays out under 75% while both are near (game 129 t=173), at most 20 s.
+	local state = {}
+	T.eq(R.Settle(state, 402, at402(), 2), "leave", "t=402: the leave")
+	T.eq(state.leave.early, true, "an early leave")
+	local quiet = at402({ health = 750, enemies = { { dps = 94, dist = 900, reach = 500, onUs = false } } })
+	T.eq(quiet.verdict, "trade", "t=406 read alone: nobody on him")
+	local verdict, why = R.Settle(state, 406, quiet, 2)
+	T.eq(verdict, "leave", "t=406: 70% with both near, he stays out")
+	T.eq(why, "held", "held")
+	-- The rules before it keep their names: under 60% it is early-two.
+	T.eq(at402({ health = 600 }).why, "early-two", "56%")
+end)
+
+T.test("huskar_rules: game 130, a leave that does not walk", function()
+	local R = rules()
+	-- t=493-502: `[SHy-STUCK] t=500 huskar mode=retreat/0.98 action=2 moved=66 path=68` (over 8 s), the same xy 3.5 s
+	-- before his death, 818 from the enemy tower.
+	T.eq(R.LeaveStuck("leave", 66 / 8, 1.0, false), true, "8 units in a second of a leave")
+	T.eq(R.LeaveStuck("leave", 290, 1.0, false), false, "walking")
+	T.eq(R.LeaveStuck("leave", 0, 1.0, true), false, "rooted or stunned: an order cannot walk him")
+	T.eq(R.LeaveStuck("trade", 0, 1.0, false), false, "not a leave")
+	T.eq(R.LeaveStuck("leave", 0, 0.5, false), false, "too short to tell")
+end)
+
+T.test("huskar_rules: game 130, no solo Life Break alone into two hidden heroes (t=3478)", function()
+	local R = rules()
+	-- t=3478: `life-break cast why=solo target=lina hp=2680 hpAfter=1500 floor=1136 entryDps=325 toKill=7.2
+	-- verdict=clear ours=1 enemies=1 tower=0 others=0 solo=yes`, `commit-end why=second-hero` the same second and
+	-- `[SHy-DANGER] t=3480 huskar death alone=yes enemies=3 missing=2`: Lina blinked in (`blink-initiate target=huskar
+	-- allies=2`), Visage and Muerta came out of the fog. Level 3 Life Break costs 44% of his HP (datafeed hero_id=59).
+	local function at3478(extra)
+		return R.EntryGate(with({
+			verdict = "clear",
+			health = 2680,
+			cost = 2680 * 0.44,
+			entryDps = 325,
+			regen = 22,
+			enemies = 1,
+			ours = 1,
+			others = 0,
+			toKill = 7.2,
+			late = true,
+			armlet = true,
+		}, extra))
+	end
+	local ok, why, floor, hpAfter, _, solo = at3478()
+	T.eq(ok, true, "as the game read it")
+	T.eq(why, "solo", "why")
+	T.near(floor, 1136.25, 1e-9, "the log's floor=1136")
+	T.near(hpAfter, 1500.8, 1e-9, "the log's hpAfter=1500")
+	ok, why, floor, hpAfter, _, solo = at3478({ hidden = 2, alliesNear = 0 })
+	T.eq(ok, false, "two hidden heroes that could be there and none of ours: no jump")
+	T.eq(why, "solo-hidden", "why")
+	T.eq(solo, "hidden", "solo")
+	-- hpAfter is over the floor: a no to the solo rule alone would have jumped on the floor (`why=above-floor`).
+	T.ok(hpAfter > floor, "the floor alone would have let it go")
+	-- The maintainer's rule stands against a real solo target (2026-12-13: "i think huskar can solo or 1v2").
+	T.eq(select(2, at3478({ hidden = 1, alliesNear = 0 })), "solo", "one more out of sight: 1v2")
+	T.eq(select(2, at3478({ hidden = 2, alliesNear = 1 })), "solo", "an ally near (t=3137: ours=2)")
+	T.eq(select(2, at3478({ hidden = 2, alliesNear = 0, toKill = 2 })), "kill", "a kill within 2.5 s still goes")
+	T.eq(select(2, at3478({ hidden = 2, alliesNear = 0, verdict = "stand" })), "stand", "a stand still jumps")
+	-- t=3752: `cast why=solo target=lina hp=2896 hpAfter=1621 floor=921 toKill=5.8 ours=1 enemies=1`, a second hero 3.1 s
+	-- later and no kill: the same no with two hidden.
+	ok, why = R.EntryGate({
+		verdict = "kill",
+		health = 2896,
+		cost = 2896 * 0.44,
+		entryDps = 272,
+		enemies = 1,
+		ours = 1,
+		toKill = 5.8,
+		late = true,
+		armlet = true,
+		hidden = 2,
+		alliesNear = 0,
+	})
+	T.eq(ok, false, "t=3752 alone with two hidden")
+	T.eq(why, "solo-hidden", "why")
+	-- Before 15:00 without an Armlet the solo rule is off, and the floor decides as before.
+	T.eq(select(2, at3478({ late = false, armlet = false, hidden = 2, alliesNear = 0 })), "above-floor", "early")
+end)
+
+T.test("huskar_fight: game 130, the gate counts the heroes in the fog, a stuck leave walks", function()
+	local bot = Stub.reset({ hero = "npc_dota_hero_huskar", time = 3478 })
+	local Fight = require(GetScriptDirectory() .. "/lib/systems/huskar_fight")
+	local function printed(text)
+		for _, line in ipairs(Stub.printed) do
+			if string.find(line, text, 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+	bot._maxHp, bot._hp = 4000, 2680
+	bot.GetHealthRegen = function()
+		return 22
+	end
+	bot.GetEstimatedDamageToTarget = function()
+		return 300
+	end
+	local enemies = Stub.teams[GetOpposingTeam()]
+	local lina = enemies[1]
+	local far = lina._loc
+	lina._loc = bot._loc
+	lina._maxHp, lina._hp = 1500, 1500
+	lina.GetEstimatedDamageToTarget = function()
+		return 325 * 3
+	end
+	local allies = Stub.teams[GetTeam()]
+	for slot = 2, 5 do
+		allies[slot]._loc = far
+	end
+	-- Visage and Muerta (enemies 2 and 3) are out of sight; they were seen 6 s ago 800 from him.
+	local spot = Vector(bot._loc.x + 800, bot._loc.y, 0)
+	local hiddenIds = { [enemies[2]:GetPlayerID()] = true, [enemies[3]:GetPlayerID()] = true }
+	local lastSeen = GetHeroLastSeenInfo
+	GetHeroLastSeenInfo = function(pid)
+		if hiddenIds[pid] then
+			return { { location = spot, time_since_seen = 6 } }
+		end
+		return lastSeen(pid)
+	end
+	local lifeBreak = bot:GetAbilityByName("huskar_life_break")
+	lifeBreak.IsTrained = function()
+		return true
+	end
+	lifeBreak.GetLevel = function()
+		return 3
+	end
+	T.eq(Fight.LifeBreakGate(bot, lina, lifeBreak), false, "t=3478: alone, two heroes in the fog")
+	T.eq(bot._huskarHookErr, nil, "no hook error")
+	T.eq(bot._huskarReadErr, nil, "no read error")
+	T.ok(printed("huskar life-break skip why=solo-hidden target="), "the skip line")
+	T.ok(printed("ours=1 enemies=1 tower=0 others=0 solo=hidden aegis=no hidden=2 alliesNear=0"), "its counts")
+	-- An ally comes: the solo rule goes.
+	Stub.time = 3479
+	allies[2]._loc = bot._loc
+	T.eq(Fight.LifeBreakGate(bot, lina, lifeBreak), true, "an ally near")
+	T.ok(printed("huskar life-break cast why=solo target="), "the cast line")
+	T.ok(printed("solo=yes aegis=no hidden=2 alliesNear=1"), "its counts")
+	-- Alone again, one of the two seen far away a moment ago: 1v2, the solo rule goes.
+	Stub.time = 3480
+	allies[2]._loc = far
+	hiddenIds[enemies[3]:GetPlayerID()] = nil
+	T.eq(Fight.LifeBreakGate(bot, lina, lifeBreak), true, "one hidden")
+	T.ok(printed("solo=yes aegis=no hidden=1 alliesNear=0"), "its counts")
+	T.eq(bot._huskarHookErr, nil, "no hook error at the end")
+	-- Game 130 t=493-502: a leave that does not walk. Laning stage, 200 HP under the 250 lane floor, a hero on him
+	-- from 700 (outside his reach): a leave on the floor.
+	bot = Stub.reset({ hero = "npc_dota_hero_huskar", time = 500 })
+	Fight = require(GetScriptDirectory() .. "/lib/systems/huskar_fight")
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	bot._maxHp, bot._hp = 1000, 200
+	local shadowDemon = Stub.teams[GetOpposingTeam()][1]
+	shadowDemon._loc = Vector(bot._loc.x + 700, bot._loc.y, 0)
+	shadowDemon.GetAttackTarget = function()
+		return bot
+	end
+	shadowDemon.GetEstimatedDamageToTarget = function()
+		return 300
+	end
+	local moveTo = nil
+	bot.Action_MoveToLocation = function(_, loc)
+		moveTo = loc
+	end
+	T.eq(Fight.LeaveWalk(bot), false, "t=500: the leave starts, nothing to tell yet")
+	T.eq(bot._huskarRead.verdict, "leave", "the read leaves")
+	Stub.time = 501
+	T.eq(Fight.LeaveWalk(bot), true, "t=501: a second without a step: his own walk")
+	T.eq(moveTo, Fu.GetTeamFountain(), "to the fountain")
+	T.ok(printed("[SHy-HUSKAR] t=501 huskar leave-stuck moved=0 secs=1.0 hp=200 why=floor"), "the leave-stuck line")
+	Stub.time = 501.5
+	moveTo = nil
+	T.eq(Fight.LeaveWalk(bot), true, "the walk runs 1.5 s")
+	T.eq(moveTo, Fu.GetTeamFountain(), "ordered again")
+	Stub.time = 502.6
+	bot._loc = Vector(bot._loc.x - 300, bot._loc.y, 0)
+	T.eq(Fight.LeaveWalk(bot), false, "the walk is over")
+	T.ok(printed("[SHy-HUSKAR] t=503 huskar leave-walk-result moved=300 secs=1.6 hp=200 verdict=leave"), "its result")
+	Stub.time = 503.7
+	bot._loc = Vector(bot._loc.x - 300, bot._loc.y, 0)
+	T.eq(Fight.LeaveWalk(bot), false, "walking now: no order")
+	T.eq(bot._huskarHookErr, nil, "no hook error in the walk")
+end)
+
 T.test("huskar_fight: game 129, the read's numbers, a trade with nothing to hit, the jump in a stand", function()
 	local bot = Stub.reset({ hero = "npc_dota_hero_huskar", time = 1805 })
 	local Fight = require(GetScriptDirectory() .. "/lib/systems/huskar_fight")
