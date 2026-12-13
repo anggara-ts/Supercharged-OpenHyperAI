@@ -276,15 +276,24 @@ function X.SkillsComplement()
 		if cosmicHorrorsWhy == "chip" then
 			X.Log("poke", 3, "poke why=chip spell=horrors heroes=%d", #HittableHeroesNear(cosmicHorrorsLocation, 275))
 		end
-		-- reach=: the target's predicted distance (beyond dist= when the circle's edge catches him past the cast range).
+		-- reach=: the target's predicted distance (beyond dist= when the circle's edge catches him past the cast range);
+		-- range= and radius= as the game reads them now (Aether Lens, AoE items), max= the reach they allow
+		-- (BexRules.HorrorsReachMax), over= reach - max (game 132: reach=1349 against a fixed 1300 in the check text).
+		local horrorsRange, horrorsRadius = X.HorrorsRangeRadius()
+		local horrorsReach = cosmicHorrorsReach or GetUnitToLocationDistance(bot, cosmicHorrorsLocation)
+		local horrorsMax = BexRules.HorrorsReachMax(horrorsRange, horrorsRadius)
 		X.Log(
 			"horrors",
 			3,
-			"cosmic-horrors why=%s heroes=%d dist=%.0f reach=%.0f",
+			"cosmic-horrors why=%s heroes=%d dist=%.0f reach=%.0f range=%.0f radius=%.0f max=%.0f over=%.0f",
 			cosmicHorrorsWhy,
 			#HittableHeroesNear(cosmicHorrorsLocation, 275),
 			GetUnitToLocationDistance(bot, cosmicHorrorsLocation),
-			cosmicHorrorsReach or GetUnitToLocationDistance(bot, cosmicHorrorsLocation)
+			horrorsReach,
+			horrorsRange,
+			horrorsRadius,
+			horrorsMax,
+			horrorsReach - horrorsMax
 		)
 		Fu.SetQueuePtToINT(bot, true)
 		bot:ActionQueue_UseAbilityOnLocation(cosmicHorrorsAbility, cosmicHorrorsLocation)
@@ -339,6 +348,15 @@ function X.SkillsComplement()
 		X.CastShriek(aim, shriekWhy, shriekCreeps, root)
 		return
 	end
+end
+
+-- Cosmic Horrors' cast range and impact_radius as the game reads them now (275 when the value is missing).
+function X.HorrorsRangeRadius()
+	local radius = cosmicHorrorsAbility:GetSpecialValueInt("impact_radius")
+	if radius <= 0 then
+		radius = 275
+	end
+	return cosmicHorrorsAbility:GetCastRange(), radius
 end
 
 -- Cosmic Horrors (bex_cosmic_horrors): POINT | AOE, AbilityCastRange 900, AbilityCastPoint 0.3, projectile_travel_time
@@ -436,7 +454,8 @@ end
 -- that ally are slowed (slow_pct 25-40) and after duration 3.0 pulled to it (pull_damage 60-150). Whether Bex can cast
 -- it on herself is unverified: the first self cast is a probe (X.CheckGraspSelfProbe), and no Grasp goes out while it
 -- is open, so the cooldown 1.5s later belongs to that cast.
-function X.ConsiderEldritchGrasp(inMass)
+-- skip: anchors not to ask again (the ones the game refused in this Mass, X.MassCasts). Returns desire, anchor, kind.
+function X.ConsiderEldritchGrasp(inMass, skip)
 	if not Fu.CanCastAbility(eldritchGraspAbility) or bot._bexGraspSelfAt ~= nil then
 		return BOT_ACTION_DESIRE_NONE, nil
 	end
@@ -449,6 +468,9 @@ function X.ConsiderEldritchGrasp(inMass)
 	local fighting = inMass or context.isEngaging or context.isTeamFight
 	local best, bestScore, bestKind, bestHeroes = nil, 0, nil, 0
 	local function consider(unit, kind)
+		if skip ~= nil and skip[unit] then
+			return
+		end
 		local heroes = HittableHeroesNear(unit:GetLocation(), tentacleRange)
 		local targetIn = false
 		for _, enemy in ipairs(heroes) do
@@ -509,7 +531,7 @@ function X.ConsiderEldritchGrasp(inMass)
 		if bestKind == "self" and not bot._bexGraspSelfOk then
 			bot._bexGraspSelfAt = DotaTime()
 		end
-		return BOT_ACTION_DESIRE_HIGH, best
+		return BOT_ACTION_DESIRE_HIGH, best, bestKind
 	end
 	return BOT_ACTION_DESIRE_NONE, nil
 end
@@ -1066,7 +1088,7 @@ function X.FireShriek(pending, held, waited)
 	X.Log(
 		"shriek",
 		4,
-		"shriek-cast why=%s creeps=%d order=%s dist=%.0f hp=%.2f mp=%.2f held=%s waited=%.2f root=%s len=%d",
+		"shriek-cast why=%s creeps=%d order=%s dist=%.0f hp=%.2f mp=%.2f held=%s waited=%.2f root=%s len=%d range=%.0f",
 		pending.why,
 		pending.creeps or 0,
 		noTarget and "no-target" or "point",
@@ -1076,7 +1098,8 @@ function X.FireShriek(pending, held, waited)
 		tostring(held),
 		waited,
 		pending.root or "-",
-		X.ShriekLength()
+		X.ShriekLength(),
+		shriekAbility:GetCastRange() or 0
 	)
 	-- A farm Shriek keeps going while creeps are in the cone (the empty-cone stop counts them too).
 	local onCreeps = pending.why == "farm" or pending.why == "harass"
@@ -1287,15 +1310,21 @@ function X.GateShriek(why, location)
 		return "cast", Vector(ax, ay, origin.z), heldHow
 	end
 	if verdict == "root" then
+		local horrorsRange, horrorsRadius = X.HorrorsRangeRadius()
+		local reachMax = BexRules.HorrorsReachMax(horrorsRange, horrorsRadius)
 		X.Log(
 			"horrors",
 			3,
-			"cosmic-horrors why=before-shriek shriek=%s target=%s heroes=%d dist=%.0f reach=%.0f",
+			"cosmic-horrors why=before-shriek shriek=%s target=%s heroes=%d dist=%.0f reach=%.0f range=%.0f radius=%.0f max=%.0f over=%.0f",
 			why,
 			Short(target),
 			#HittableHeroesNear(spot, radius),
 			GetUnitToLocationDistance(bot, spot),
-			reach
+			reach,
+			horrorsRange,
+			horrorsRadius,
+			reachMax,
+			reach - reachMax
 		)
 		Fu.SetQueuePtToINT(bot, true)
 		bot:ActionQueue_UseAbilityOnLocation(cosmicHorrorsAbility, spot)
@@ -1848,7 +1877,10 @@ end
 
 -- Every think of the Mass (MassTick, before the lock): an order with no cooldown castPoint + MASS_LOCK after it was
 -- refused (game 129: read 3.3s late when MassCasts did not run). A refused unit Grasp falls back to a self anchor
--- (game 129: 1 of 4 Grasps on another unit taken, 3 of 3 on herself).
+-- (game 129: 1 of 4 Grasps on another unit taken, 3 of 3 on herself). The refused anchor is not asked again in this
+-- Mass (game 132, t=2408-2410: the retry picked tower2_mid again and was refused twice; the same tower was taken in
+-- the Masses at 2681 and 3055, so the refusal is not about towers). The line names the anchor, its distance at the
+-- order and now, and the active mode at the order and now, to tell a range or mode cause from a target rule.
 function X.MassRefusals()
 	local now = DotaTime()
 	local casts = X.MassCastState()
@@ -1863,14 +1895,23 @@ function X.MassRefusals()
 				if name == "grasp" and sent.kind ~= "self" then
 					casts.graspSelf = true
 				end
+				if sent.anchor ~= nil then
+					casts.refusedAnchors = casts.refusedAnchors or {}
+					casts.refusedAnchors[sent.anchor] = true
+				end
 				X.Log(
 					"mass-refused",
 					0,
-					"mass-cast-refused spell=%s secs=%.1f n=%d kind=%s",
+					"mass-cast-refused spell=%s secs=%.1f n=%d kind=%s name=%s dist=%.0f distNow=%.0f mode=%d modeNow=%d",
 					name,
 					now - sent.at,
 					casts.refused[name].n,
-					sent.kind or "-"
+					sent.kind or "-",
+					sent.name or "-",
+					sent.dist or -1,
+					(sent.anchor ~= nil and Fu.IsValid(sent.anchor)) and GetUnitToUnitDistance(bot, sent.anchor) or -1,
+					sent.mode or -1,
+					bot:GetActiveMode()
 				)
 			end
 		end
@@ -1919,12 +1960,19 @@ function X.MassCasts()
 		end
 		if best ~= nil then
 			local location = X.ClampToRange(Fu.GetCorrectLoc(best, delay), castRange - 25)
+			local reach = GetUnitToLocationDistance(bot, Fu.GetCorrectLoc(best, delay))
+			local reachMax = BexRules.HorrorsReachMax(castRange, radius)
 			X.Log(
 				"horrors",
 				3,
-				"cosmic-horrors why=mass heroes=%d dist=%.0f",
+				"cosmic-horrors why=mass heroes=%d dist=%.0f reach=%.0f range=%.0f radius=%.0f max=%.0f over=%.0f",
 				bestCount,
-				GetUnitToLocationDistance(bot, location)
+				GetUnitToLocationDistance(bot, location),
+				reach,
+				castRange,
+				radius,
+				reachMax,
+				reach - reachMax
 			)
 			X.EngorgeAfter("horrors")
 			X.MassOrder(casts, "horrors", cosmicHorrorsAbility)
@@ -1933,8 +1981,9 @@ function X.MassCasts()
 		end
 	end
 	if graspOk then
-		local graspDesire, anchor
-		if casts.graspSelf and not bot._bexGraspSelfRefused then
+		local graspDesire, anchor, kind
+		local refusedAnchors = casts.refusedAnchors or {}
+		if casts.graspSelf and not bot._bexGraspSelfRefused and not refusedAnchors[bot] then
 			local tentacleRange = eldritchGraspAbility:GetSpecialValueInt("tentacle_range")
 			if tentacleRange <= 0 then
 				tentacleRange = 425
@@ -1944,11 +1993,14 @@ function X.MassCasts()
 				X.Log("grasp", 3, "eldritch-grasp anchor=bex kind=self heroes=1 score=0 why=mass-self")
 			end
 		else
-			graspDesire, anchor = X.ConsiderEldritchGrasp(true)
+			graspDesire, anchor, kind = X.ConsiderEldritchGrasp(true, casts.refusedAnchors)
 		end
 		if graspDesire ~= nil and graspDesire > 0 and anchor ~= nil then
 			X.MassOrder(casts, "grasp", eldritchGraspAbility)
-			casts.sent.grasp.kind = anchor == bot and "self" or "unit"
+			local sent = casts.sent.grasp
+			sent.kind = anchor == bot and "self" or (kind or "unit")
+			sent.anchor, sent.name, sent.dist, sent.mode =
+				anchor, Short(anchor), GetUnitToUnitDistance(bot, anchor), bot:GetActiveMode()
 			bot:Action_UseAbilityOnEntity(eldritchGraspAbility, anchor)
 			return true
 		end
@@ -2460,7 +2512,7 @@ function X.BestComboAnchor(range, tentacle)
 			elseif
 				string.find(name, "ward", 1, true)
 				or string.find(name, "courier", 1, true)
-				or (bot._bexAnchorRefused ~= nil and bot._bexAnchorRefused[name])
+				or (bot._bexAnchorRefused ~= nil and (bot._bexAnchorRefused[name] or 0) >= 2)
 			then
 				kind = nil
 			elseif unit:IsBuilding() then
@@ -2717,13 +2769,22 @@ function X.RunGraspFirst(combo, now)
 			return true
 		end
 		if now - combo.issuedAt > 1.0 then
-			-- A building or other unit the game refused is not asked again (whether those are valid Grasp targets is
-			-- unverified; live game 132 widened the anchors to them).
+			-- A building or other unit the game refused twice is not asked again. Buildings are valid targets
+			-- (AbilityUnitTargetType includes DOTA_UNIT_TARGET_BUILDING, npc_dota_hero_bex.txt client 7029), and a
+			-- valid anchor can still be refused once (game 132: tower2_mid refused at 2408, taken at 2681; a creep
+			-- refused at 3383), so one refusal is no verdict on the unit.
 			if (combo.anchorKind == "building" or combo.anchorKind == "unit") and Fu.IsValid(combo.anchor) then
 				local name = combo.anchor:GetUnitName() or "-"
 				bot._bexAnchorRefused = bot._bexAnchorRefused or {}
-				bot._bexAnchorRefused[name] = true
-				X.Log("combo-anchor-refused", 5, "combo-anchor-refused kind=%s name=%s", combo.anchorKind, name)
+				bot._bexAnchorRefused[name] = (bot._bexAnchorRefused[name] or 0) + 1
+				X.Log(
+					"combo-anchor-refused",
+					5,
+					"combo-anchor-refused kind=%s name=%s n=%d",
+					combo.anchorKind,
+					name,
+					bot._bexAnchorRefused[name]
+				)
 			elseif combo.anchorKind == "horror" and Fu.IsValid(combo.anchor) and not bot._bexHorrorGraspOk then
 				bot._bexHorrorGraspRefused = true
 				X.Log("grasp-horror", 60, "grasp-horror-refused cd=0 (1.0s after the order) variant=grasp-first")
@@ -3156,6 +3217,7 @@ function X.TrackMass()
 		if bot:IsStunned() or bot:IsSilenced() or bot:IsHexed() then
 			state.disabled = true
 		end
+		X.NoteMassWait(state, now)
 		if now - state.start < 1.5 then
 			return
 		end
@@ -3185,12 +3247,19 @@ function X.TrackMass()
 		X.Log(
 			"mass-end",
 			1,
-			"howling-mass-missed why=%s castHp=%.2f secs=%.1f disabled=%s mode=%d",
+			"howling-mass-missed why=%s castHp=%.2f secs=%.1f disabled=%s mode=%d phase=%s thinks=%d gap=%.1f moved=%.0f hp=%.2f cd=%.1f modes=%s",
 			state.why,
 			state.castHp or -1,
 			now - state.start,
 			tostring(state.disabled == true),
-			bot:GetActiveMode()
+			bot:GetActiveMode(),
+			state.phaseAt ~= nil and string.format("%.1f", state.phaseAt - state.start) or "-",
+			state.thinks or 0,
+			state.gap or 0,
+			GetUnitToLocationDistance(bot, state.loc),
+			Fu.GetHP(bot),
+			howlingMassAbility:GetCooldownTimeRemaining(),
+			state.modes or "-"
 		)
 		return
 	end
@@ -3205,6 +3274,26 @@ function X.TrackMass()
 		Fu.GetHP(bot),
 		X.MassCastList()
 	)
+end
+
+-- Every think between the Mass order and the modifier (X.TrackMass), for howling-mass-missed: whether the cast phase
+-- showed (phase= the last think it did, seconds after the order), the thinks seen and the longest gap between them, and
+-- the active modes in order. Game 132, t=1755: the outpost hold was the active mode for the whole cast point
+-- ([SHy-FLIP] outpost:1.50@1755>defend_tower_mid:0.75@1757) and the defend Think is held by OhaCastGuard, yet the Mass
+-- never came up, and the missed line printed 2.2s after the order, not 1.5s: the item think did not reach the hero
+-- script (TrackMass) in between. thinks= and gap= say whether that repeats.
+function X.NoteMassWait(state, now)
+	state.gap = math.max(state.gap or 0, now - (state.seenAt or state.start))
+	state.seenAt, state.thinks = now, (state.thinks or 0) + 1
+	local okPhase, inPhase = pcall(howlingMassAbility.IsInAbilityPhase, howlingMassAbility)
+	if (okPhase and inPhase) or bot:IsCastingAbility() then
+		state.phaseAt = now
+	end
+	local mode = bot:GetActiveMode()
+	if mode ~= state.lastMode then
+		state.lastMode = mode
+		state.modes = (state.modes ~= nil and state.modes .. ">" or "") .. tostring(mode)
+	end
 end
 
 -- The mass-blink opener (maintainer, live game 131: "dagger may be suitable if she need to cast 1s ulti from outside

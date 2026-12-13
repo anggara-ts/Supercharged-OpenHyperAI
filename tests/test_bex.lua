@@ -487,6 +487,15 @@ T.test("bex rules: the densest spot for Cosmic Horrors", function()
 	T.eq(count, 0, "count 0")
 end)
 
+T.test("bex rules: game 132 - the Horrors reach follows the cast range and radius read now", function()
+	local R = rules()
+	T.eq(R.HorrorsReachMax(900, 275), 1100, "no Aether Lens")
+	T.eq(R.HorrorsReachMax(1100, 275), 1300, "Aether Lens")
+	-- impact_radius has affected_by_aoe_increase 1: a wider radius reaches farther (t=3380: reach=1349 at range 1100).
+	T.eq(R.HorrorsReachMax(1100, 324), 1349, "an AoE bonus on top")
+	T.eq(R.HorrorsReach(1349, 1100, 324), true, "1349 is inside that reach")
+end)
+
 T.test("bex rules: the densest Shriek aim", function()
 	local R = rules()
 	-- Three heroes along +x, one off to the side: the aim through the line takes all three.
@@ -990,6 +999,52 @@ T.test(
 			"missed, with the HP at the order"
 		)
 		T.eq(bot._castHoldUntil, nil, "hold released")
+	end
+)
+
+T.test(
+	"bex: game 132 - a missed Mass says whether the cast phase showed, the thinks seen and the modes (t=1757)",
+	function()
+		-- Game 132, t=1755: the outpost hold was active for the whole cast point, yet the Mass never came up, and the
+		-- missed line came 2.2s after the order. The line now names the last think in the cast phase, the thinks and the
+		-- longest gap between them, and the modes.
+		local X = loadBex()
+		local bot, orders = ready({ "bex_howling_mass" })
+		local holdMode, defendMode = BOT_MODE_OUTPOST or 26, BOT_MODE_DEFEND_TOWER_MID or 12
+		local mode, casting = BOT_MODE_ATTACK, false
+		bot.GetActiveMode = function()
+			return mode
+		end
+		bot.IsCastingAbility = function()
+			return casting
+		end
+		Stub.time = 0
+		X.Request("mass", nil, "teamfight")
+		mode = holdMode
+		Stub.time = 0.2
+		X.SkillsComplement()
+		T.eq(orders[1], "bex_howling_mass", "the Mass goes out under the hold")
+		-- Regression guard (it held in game 132 too): the hold covers the 1.0s cast point.
+		T.ok(bot._castHoldUntil ~= nil and bot._castHoldUntil >= 0.2 + 1.0, "the hold covers the cast point")
+		casting = true
+		Stub.time = 0.5
+		X.CastHoldTick()
+		Stub.time = 0.9
+		X.CastHoldTick()
+		casting, mode = false, defendMode
+		Stub.time = 2.4
+		X.SkillsComplement()
+		T.ok(
+			printed(
+				"howling%-mass%-missed why=teamfight castHp=%S+ secs=2%.2 disabled=false mode="
+					.. defendMode
+					.. " phase=0%.7 thinks=3 gap=1%.5 moved=0 hp=%S+ cd=%S+ modes="
+					.. holdMode
+					.. ">"
+					.. defendMode
+			),
+			"the missed line names the cast phase, the thinks, the gap and the modes"
+		)
 	end
 )
 
@@ -1867,7 +1922,71 @@ T.test("bex: a refused unit Grasp in the Mass falls back to herself", function()
 	Stub.time = 13.3
 	X.SkillsComplement()
 	T.eq(targets[2], bot, "then on herself")
-	T.ok(printed("mass%-cast%-refused spell=grasp secs=%S+ n=1 kind=unit"), "the refusal names the unit anchor")
+	T.ok(
+		printed(
+			"mass%-cast%-refused spell=grasp secs=%S+ n=1 kind=hero name=%S+ dist=%d+ distNow=%d+ mode=%-?%d+ modeNow=%-?%d+"
+		),
+		"the refusal names the anchor, its distance and the modes"
+	)
+end)
+
+T.test("bex: game 132 - a Grasp refused in the Mass is not asked of the same anchor again (t=2408-2410)", function()
+	-- Game 132: tower2_mid refused at 2408, the retry picked it again and was refused at 2410 (n=2). The same tower was
+	-- taken at 2681 and 3055 (buildings are valid targets), so the anchor is skipped for this Mass only.
+	local X = loadBex()
+	local bot = massBex({ "bex_eldritch_grasp" })
+	bot._bexGraspSelfRefused = true
+	local targets = {}
+	bot.Action_UseAbilityOnEntity = function(_, _, unit)
+		targets[#targets + 1] = unit
+	end
+	bot.Action_MoveToLocation = function() end
+	local allies = {}
+	for _, ally in ipairs(Stub.teams[GetTeam()]) do
+		if ally ~= bot and #allies < 2 then
+			allies[#allies + 1] = ally
+		end
+	end
+	allies[1]._loc = bot._loc + Vector(500, 0, 0)
+	allies[2]._loc = bot._loc + Vector(450, 150, 0)
+	Stub.teams[GetOpposingTeam()][1]._loc = bot._loc + Vector(550, 80, 0)
+	Stub.time = 10
+	X.SkillsComplement()
+	T.ok(targets[1] == allies[1] or targets[1] == allies[2], "first on an ally next to the enemy")
+	Stub.time = 11.1
+	X.SkillsComplement()
+	Stub.time = 12.2
+	X.SkillsComplement()
+	T.ok(printed("mass%-cast%-refused spell=grasp secs=%S+ n=1 kind=hero"), "refused once")
+	Stub.time = 13.3
+	X.SkillsComplement()
+	T.ok(targets[2] ~= nil and targets[2] ~= targets[1] and targets[2] ~= bot, "the retry goes on the other ally")
+	-- Only the refused anchor near the enemy: no retry on it.
+	local X2 = loadBex()
+	local bot2 = massBex({ "bex_eldritch_grasp" })
+	bot2._bexGraspSelfRefused = true
+	local targets2 = {}
+	bot2.Action_UseAbilityOnEntity = function(_, _, unit)
+		targets2[#targets2 + 1] = unit
+	end
+	bot2.Action_MoveToLocation = function() end
+	local ally
+	for _, unit in ipairs(Stub.teams[GetTeam()]) do
+		if unit ~= bot2 and ally == nil then
+			ally = unit
+		end
+	end
+	ally._loc = bot2._loc + Vector(500, 0, 0)
+	Stub.teams[GetOpposingTeam()][1]._loc = bot2._loc + Vector(550, 80, 0)
+	Stub.time = 10
+	X2.SkillsComplement()
+	Stub.time = 11.1
+	X2.SkillsComplement()
+	Stub.time = 12.2
+	X2.SkillsComplement()
+	Stub.time = 13.3
+	X2.SkillsComplement()
+	T.eq(#targets2, 1, "the refused ally is not asked again in this Mass")
 end)
 
 T.test("bex: Horrors in the Mass is aimed inside its cast range", function()
@@ -2386,7 +2505,10 @@ T.test("bex: Cosmic Horrors reaches a laner 1100 away with the circle's edge (ma
 	X.SkillsComplement()
 	T.eq(orders[1], "bex_cosmic_horrors", "the root goes out")
 	T.near(GetUnitToLocationDistance(bot, spots[1]), 890, 1, "aimed 10 inside the 900 cast range")
-	T.ok(printed("cosmic%-horrors why=harass heroes=1 dist=890 reach=1100"), "the line names the reach")
+	T.ok(
+		printed("cosmic%-horrors why=harass heroes=1 dist=890 reach=1100 range=900 radius=275 max=1100 over=%-?0$"),
+		"the line names the reach, the cast range and radius read now, and the overshoot"
+	)
 	local X2 = loadBex()
 	local bot2, orders2 = ready({ "bex_cosmic_horrors" })
 	manaBex(bot2, 450, 500)

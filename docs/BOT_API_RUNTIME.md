@@ -252,6 +252,20 @@ apart. A global written by a `require`d module (`bots/lib/`, `bots/heroes/`) is 
   `[SHy-BEX] engorge-probe seen=0 invulnerable=0 mods=-`, so the swallowed heroes are not in
   `GetNearbyHeroes` / the enemy list at all. The engine console names the victim modifier `modifier_bex_engorge_victim`.
   At 2392 two heroes were swallowed while the script counted one in the radius (`engorge why=finish heroes=1`).
+- **Eldritch Grasp takes an allied tower as its target** (game 132). The game file allows it
+  (`AbilityUnitTargetType` HERO | BASIC | BUILDING | OTHER, `AbilityUnitTargetTeam` FRIENDLY,
+  `AbilityUnitTargetFlags` INVULNERABLE, `npc_dota_hero_bex.txt` client 7029), and the game took it: in the Mass,
+  `eldritch-grasp anchor=npc_dota_badguys_tower2_mid kind=tower` at 2681, then `engorge ... cdGrasp=15.0` at 2684;
+  `tower4` at 3055 (`howling-mass-end casts=grasp`) and at 4057 (`cdGrasp=11.3`). The one refusal on a tower
+  (`mass-cast-refused spell=grasp n=1` at 2408, the retry on the same tower n=2 at 2410) is not a target rule: a creep
+  anchor was refused the same way at 3383. Its cause is not known yet; the refusal line now names the anchor, its
+  distance at the order and at the check, and the active mode at both.
+- **A Mass order can vanish with the cast hold on** (game 132, t=1755): the outpost hold was the active mode for the
+  whole 1.0 s cast point (`[SHy-FLIP] ... outpost:1.50@1755>defend_tower_mid:0.75@1757`), and every mode Think we
+  own is skipped by `OhaCastGuard` while `bot._castHoldUntil` is on, yet the modifier never showed
+  (`howling-mass-missed secs=2.2 disabled=false`). The missed line came 2.2 s after the order, not 1.5 s, so no item
+  think reached the hero script for a while. Cause not known; `howling-mass-missed` now prints `phase=` (the last
+  think the cast phase showed), `thinks=`, `gap=`, `moved=` and `modes=`.
 
 ## Global functions
 

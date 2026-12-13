@@ -313,8 +313,14 @@ end
 -- 1100 without Aether Lens, 1300 with it. dist: her distance to the predicted spot.
 BexRules.HORRORS_AIM_INSET = 10
 BexRules.HORRORS_EDGE = 65
+-- The farthest predicted spot that still counts (impact_radius has "affected_by_aoe_increase" 1, so an AoE item widens
+-- it; game 132 t=3380: reach=1349 at cast range 1100). The [SHy-BEX] cosmic-horrors line prints it as max=, and over=
+-- reach - max, which is never above 0.
+function BexRules.HorrorsReachMax(castRange, radius)
+	return castRange - BexRules.HORRORS_AIM_INSET + (radius or 275) - BexRules.HORRORS_EDGE
+end
 function BexRules.HorrorsReach(dist, castRange, radius)
-	return dist <= castRange - BexRules.HORRORS_AIM_INSET + (radius or 275) - BexRules.HORRORS_EDGE
+	return dist <= BexRules.HorrorsReachMax(castRange, radius)
 end
 
 -- The horror-first combo's Cosmic Horrors spot (maintainer, live game 132: "horror unit might not be found because
