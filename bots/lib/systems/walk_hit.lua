@@ -285,6 +285,9 @@ local function defendTower(bot, mode)
 	return nil
 end
 
+-- The defended tower's last HP read per tower name (Rules.TowerHpHit).
+local towerHpSeen = {}
+
 -- The trip's deadline (WalkHitRules.MarkSkip / RuneSkip / DefendSkip): a detail string for the skip line, or nil.
 local function deadlineWhy(bot, mode, cost)
 	local speed = math.max(250, bot:GetCurrentMovementSpeed())
@@ -320,7 +323,9 @@ local function deadlineWhy(bot, mode, cost)
 	local tower = defendTower(bot, mode)
 	if tower ~= nil then
 		local eta = GetUnitToUnitDistance(bot, tower) / speed
-		local hit = tower:WasRecentlyDamagedByAnyHero(2) or tower:WasRecentlyDamagedByCreep(2)
+		local key = tower:GetUnitName()
+		local seen, hit = Rules.TowerHpHit(towerHpSeen[key], tower:GetHealth(), DotaTime())
+		towerHpSeen[key] = seen
 		if Rules.DefendSkip(eta, hit) then
 			return string.format("eta=%.1f", eta)
 		end

@@ -234,3 +234,20 @@ T.test("walk-hit hook: #190's fresh path-fight owns the attack, a stale stamp do
 	T.stub.time = T.stub.time + 0.2
 	T.eq(W.Think(bot, false), true, "stale stamp, _standFightTarget alone is no signal")
 end)
+
+-- The defended tower's hit read from its HP drop (live game 2026-12-13: WasRecentlyDamagedByCreep on a tower is
+-- refused by the engine, "isn't a bot!").
+T.test("TowerHpHit: an HP drop counts as a hit for 2s, the first read knows nothing", function()
+	local R = require(GetScriptDirectory() .. "/lib/systems/walk_hit_rules")
+	local seen, hit = R.TowerHpHit(nil, 1800, 100)
+	T.eq(hit, false, "first read")
+	seen, hit = R.TowerHpHit(seen, 1800, 100.5)
+	T.eq(hit, false, "same HP")
+	seen, hit = R.TowerHpHit(seen, 1750, 101)
+	T.eq(hit, true, "HP dropped")
+	seen, hit = R.TowerHpHit(seen, 1750, 102.9)
+	T.eq(hit, true, "within 2s of the drop")
+	seen, hit = R.TowerHpHit(seen, 1760, 103.5)
+	T.eq(hit, false, "2.5s after the drop, HP back up")
+	T.eq(seen.hp, 1760, "stores the last HP")
+end)

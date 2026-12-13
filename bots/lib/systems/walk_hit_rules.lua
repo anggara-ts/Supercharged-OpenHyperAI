@@ -222,6 +222,21 @@ function Rules.DefendSkip(eta, towerHit)
 	return towerHit == true and eta ~= nil and eta < Rules.DEFEND_ETA
 end
 
+-- Is a building being hit? Its HP drop between reads stands in for WasRecentlyDamagedByCreep, which the engine refuses
+-- on a unit that is not a bot ("isn't a bot!" warning, #348, docs/BOT_API_RUNTIME.md; live game 2026-12-13 on
+-- npc_dota_badguys_tower2_mid), and the WasRecentlyDamagedByAnyHero wrapper returns nil for a building.
+-- seen: the stored { hp, dropAt } or nil (first read: no hit known). Returns the new record and whether the HP dropped
+-- within window seconds.
+function Rules.TowerHpHit(seen, hp, now, window)
+	local dropAt = seen ~= nil and seen.dropAt or nil
+	if seen ~= nil and type(hp) == "number" and type(seen.hp) == "number" and hp < seen.hp then
+		dropAt = now
+	end
+	local hit = dropAt ~= nil and now - dropAt <= (window or Rules.TOWER_HIT_WINDOW)
+	return { hp = hp, dropAt = dropAt }, hit
+end
+Rules.TOWER_HIT_WINDOW = 2
+
 -- [SHy-ROAM] walk-hit-stat: once a minute per bot after its first hit.
 function Rules.StatDue(now, lastAt, hits)
 	return (hits or 0) > 0 and now >= (lastAt or -99) + 60
