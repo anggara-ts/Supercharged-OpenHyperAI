@@ -879,6 +879,8 @@ function X.HeldIlluminateStep()
 	local age = now - held.at
 	local step = IlluminateRules.HoldStep(X.OurThinkMode(bot:GetActiveMode()), age, IlluminateRules.HOLD_WAIT)
 	local reason = step == "drop" and "old" or nil
+	-- The cast check's danger why (#378 game 136: "falling" shows on the drop line too).
+	local dangerWhy = nil
 	local kind = held.status ~= nil and held.status[1] or nil
 	if reason == nil and not Fu.CanCastAbility(illuminateAbility) then
 		reason = "not-castable"
@@ -887,7 +889,7 @@ function X.HeldIlluminateStep()
 		reason = "danger"
 	elseif reason == nil and X.CastSkipWhy(kind) ~= nil then
 		-- The same cast check as an unheld cast (#378 game 130): danger, or a hit before a lane-harass cast.
-		reason = X.CastSkipWhy(kind)
+		reason, dangerWhy = X.CastSkipWhy(kind)
 	elseif reason == nil and not held.retreat0 and X.RetreatWanted() then
 		reason = "retreat"
 	elseif reason == nil and kind == "base-defend" and X.EnemyHeroTooClose() then
@@ -907,9 +909,10 @@ function X.HeldIlluminateStep()
 	if reason ~= nil then
 		X.LogKotl(
 			string.format(
-				"illuminate-hold drop why=%s reason=%s age=%.2f mode=%s",
+				"illuminate-hold drop why=%s reason=%s danger=%s age=%.2f mode=%s",
 				tostring(held.why),
 				reason,
+				dangerWhy or "-",
 				age,
 				X.ModeName()
 			),
