@@ -520,13 +520,15 @@ local function HardRetreatDesire(lastStand)
 	local madOut = bot._bexMadOut
 	local madCount = madOut ~= nil and now - madOut.at < 1 and madOut.n or 0
 	enemiesNearby = math.max(0, enemiesNearby - madCount)
-	local recentCount = math.max(0, #lastSeen - madCount)
-	local pressure = math.max(enemiesNearby, recentCount)
+	if madCount > 0 then
+		lastSeen = { table.unpack(lastSeen, 1, math.max(0, #lastSeen - madCount)) }
+	end
+	local pressure = math.max(enemiesNearby, #lastSeen)
 	local freeKill = FinishKillExempt("hard-retreat")
 	local stronger = Fu.WeAreStronger(bot, 1400)
 	local hit = bot:WasRecentlyDamagedByAnyHero(2.0)
 	local outnumbered =
-		RetreatRules.HardRetreatOutnumbered(alliesNearby, enemiesNearby, recentCount, hpRatio, hit, stronger)
+		RetreatRules.HardRetreatOutnumbered(alliesNearby, enemiesNearby, #lastSeen, hpRatio, hit, stronger)
 	local attacking = activeMode == BOT_MODE_ATTACK
 		or activeMode == BOT_MODE_TEAM_ROAM
 		or activeMode == BOT_MODE_ROAM
