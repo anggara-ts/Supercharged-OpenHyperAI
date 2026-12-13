@@ -39,7 +39,8 @@ T.test("unseen buildings: max HP from the last seen read or the game data, one l
 	T.eq(range:GetMaxHealth(), 1300, "unseen, never seen: the game-data base health")
 	T.eq(#readLines(), 2, "one unseen-read line per unit")
 	local function site(unit)
-		return unit:GetMaxHealth()
+		local value = unit:GetMaxHealth() -- not a tail call: the frame must stay
+		return value
 	end
 	site(rax)
 	T.eq(#readLines(), 3, "a new call site prints once")
