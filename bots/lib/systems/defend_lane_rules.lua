@@ -1002,9 +1002,7 @@ function DefendLaneRules.StickyRims(rims, bots, since, now)
 	-- on a creep-only rim; it needs everyone (need 5), and the split-first step below sends nobody alone to a
 	-- creep-only rim meanwhile. LoneRimHold holds a bot that would still go there alone.
 	local gatherRim = DefendLaneRules.GatherRim(rims)
-	if gatherRim ~= nil and #bots < 2 then
-		gatherRim = nil
-	end
+	local movers = {}
 	if gatherRim ~= nil then
 		local stay = nil
 		for _, b in ipairs(bots) do
@@ -1019,18 +1017,29 @@ function DefendLaneRules.StickyRims(rims, bots, since, now)
 				stay = b
 			end
 		end
+		-- A bot on a creep rim our creeps hold (need 0) keeps it (the 57:27 rule: far sightings pull nobody off a
+		-- held wave); the free bots and those on a creep rim that needs them go.
+		for _, b in ipairs(bots) do
+			local rim = byLane[previous[b.id] or ""]
+			if not taken[b.id] and b ~= stay and (rim == nil or rim == gatherRim or (rim.need or 0) > 0) then
+				movers[#movers + 1] = b
+			end
+		end
+		if #movers < 2 then
+			gatherRim = nil
+		end
+	end
+	if gatherRim ~= nil then
 		gatherRim.need = math.max(gatherRim.need or 0, 5)
 		gatherRim.alive = true
-		for _, b in ipairs(bots) do
-			if not taken[b.id] and b ~= stay then
-				if previous[b.id] ~= nil and previous[b.id] ~= gatherRim.lane then
-					info.moved[b.id] = "gather"
-				end
-				info.kept[b.id] = nil
-				previous[b.id] = gatherRim.lane
-				sticky[b.id] = true
-				taken[b.id] = true
+		for _, b in ipairs(movers) do
+			if previous[b.id] ~= nil and previous[b.id] ~= gatherRim.lane then
+				info.moved[b.id] = "gather"
 			end
+			info.kept[b.id] = nil
+			previous[b.id] = gatherRim.lane
+			sticky[b.id] = true
+			taken[b.id] = true
 		end
 		info.gather = gatherRim.lane
 	end
