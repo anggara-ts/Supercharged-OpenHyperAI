@@ -548,6 +548,63 @@ function DefendLaneRules.AssignRims(rims, bots, previous, held, now)
 	end
 	return assign, count, assign, nil, nil
 end
+-- Gather on the hero rim (#400, game 133, 48:15-49:20: Radiant had five bots free after Roshan, the Dire five sieged the
+-- bottom range barracks, `base-assign ... split=mid:techies,bot:visage heroesSeen=5`: one bot went to a creep-only mid
+-- rim, one to the bottom rim, and techies, necrolyte, shadow_demon and visage died one by one; the window ended
+-- `our-deaths alive=3/5`, the rax fell at 49:17, the T4s at 50:30 and 51:03). Map-scale choices, not game data:
+--   GATHER_HEROES  a rim with this many enemy heroes (rim.heroesSeen: seen in the last 5s within GATHER_RADIUS of it)
+--                  takes the whole free group, whatever the creeps elsewhere
+--   GATHER_FAR     a bot at least this far from the hero rim may still take a creep-only rim (one bot at most)
+-- A bot is never sent alone to such a rim: with one bot only, it is left out (it gathers with the others first).
+-- rims { lane, heroesSeen }, assign / count from AssignRims, bots as for AssignRims.
+-- Returns assign, count, the hero rim lane (nil: no such rim, nothing changed) and the bot ids left out to gather.
+DefendLaneRules.GATHER_HEROES = 3
+DefendLaneRules.GATHER_RADIUS = 3000
+DefendLaneRules.GATHER_FAR = 3500
+function DefendLaneRules.GatherHeroRim(rims, assign, count, bots)
+	local hero = nil
+	for _, rim in ipairs(rims) do
+		local seen = rim.heroesSeen or 0
+		if seen >= DefendLaneRules.GATHER_HEROES then
+			local best = hero ~= nil and (hero.heroesSeen or 0) or -1
+			if seen > best or (seen == best and rim.lane == "base") then
+				hero = rim
+			end
+		end
+	end
+	if hero == nil then
+		return assign, count, nil, {}
+	end
+	-- One far bot may stay on a creep-only rim that had it.
+	local stayId, stayLane, stayDist = nil, nil, DefendLaneRules.GATHER_FAR - 1
+	for _, b in ipairs(bots) do
+		local lane = assign[b.id]
+		local far = b.dist[hero.lane] or math.huge
+		if lane ~= nil and lane ~= hero.lane and far > stayDist then
+			stayId, stayLane, stayDist = b.id, lane, far
+		end
+	end
+	local newAssign, newCount = {}, {}
+	for lane in pairs(count) do
+		newCount[lane] = 0
+	end
+	for _, b in ipairs(bots) do
+		local lane = b.id == stayId and stayLane or hero.lane
+		newAssign[b.id] = lane
+		newCount[lane] = (newCount[lane] or 0) + 1
+	end
+	local gather = {}
+	if newCount[hero.lane] < 2 then
+		for id, lane in pairs(newAssign) do
+			if lane == hero.lane then
+				newAssign[id] = nil
+				gather[#gather + 1] = id
+			end
+		end
+		newCount[hero.lane] = 0
+	end
+	return newAssign, newCount, hero.lane, gather
+end
 -- Does a rim keep its bots? While it is threatened, and while its wave lives up to RELEASE_SECONDS after the last
 -- threat (a wave that our creeps now hold frees its bots after that, instead of keeping them all game).
 DefendLaneRules.RELEASE_SECONDS = 5
