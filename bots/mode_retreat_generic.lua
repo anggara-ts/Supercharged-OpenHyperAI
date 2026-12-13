@@ -853,8 +853,12 @@ function GetDesireHelper()
 		or bot:HasModifier("modifier_item_satanic_unholy")
 		or Fu.GetModifierTime(bot, "modifier_abaddon_borrowed_time") > 2
 		or Fu.GetModifierTime(bot, "modifier_muerta_pierce_the_veil_buff") > 2
-		or Fu.GetModifierTime(bot, "modifier_dazzle_shallow_grave") > 3
-		or Fu.GetModifierTime(bot, "modifier_oracle_false_promise_timer") > 3
+		-- #375: not while the bot TPs home under the buff (ability_item_usage_generic.lua Usage.GraveTp): retreat stays
+		-- up through the channel, so Valve's evasive mode does not take the bot and break the TP.
+		or (Fu.GetModifierTime(bot, "modifier_dazzle_shallow_grave") > 3 or Fu.GetModifierTime(
+			bot,
+			"modifier_oracle_false_promise_timer"
+		) > 3) and not bot:HasModifier("modifier_teleporting") and DotaTime() >= (bot._graveTpUntil or -999)
 		or JinguFightOn()
 	then
 		bot._towerEscapeUntil = nil
@@ -1781,6 +1785,19 @@ function Retreat.ConsiderCompleteItem()
 	end
 	return 0
 end
+-- Weaver's escape Shukuchi (#161, bots/heroes/hero_weaver.lua sets _shukuchiEscape): while the invisibility lasts,
+-- retreat sits above every other mode (team roam reads up to 1.50 in game 063) so no mode orders an attack, and the
+-- rooted fight-back and the low-HP creep rules (which can hand her to attack mode) do not run. Game 063: 7 of 9
+-- escapes ended 1-2s after the cast.
+do
+	local baseGetDesire = GetDesire
+	GetDesire = function(...)
+		if bot._shukuchiEscape ~= nil and bot:IsAlive() and bot:HasModifier("modifier_weaver_shukuchi") then
+			return BOT_DESIRE_OVERRIDE * 2
+		end
+		return baseGetDesire(...)
+	end
+end
 -- Retreat is held only below 60% HP. Game 030: held at any HP it kept healthy bots running 2s after
 -- the danger was gone. Game 031, 1:20-1:37: without it Earthshaker (30-57% HP, no enemy near)
 -- flipped retreat 0.70 / laning 0.30 27 times and stood in place.
@@ -1819,6 +1836,8 @@ do
 			end
 			last.d, last.t = desire, DotaTime()
 		end
+		-- #375: retreating when a grave / False Promise lands decides the TP home under it (Fu.NoteSaveLanding).
+		pcall(Fu.NoteSaveLanding, bot, desire)
 		return desire
 	end
 end
