@@ -400,6 +400,21 @@ end
 function DefendLaneRules.StartEarly(waveEta, myEta)
 	return waveEta ~= nil and myEta ~= nil and myEta >= waveEta - DefendLaneRules.EARLY_MARGIN
 end
+-- Defenders a rim needs: everyone for enemy heroes there (the high-ground fight rules decide fight or fall back), else
+-- 1 per CREEPS_PER_HERO creeps (at least 1), +1 for a siege or mega creep, at most 5.
+function DefendLaneRules.RimNeed(why, creeps, siege)
+	if why == nil then
+		return 0
+	end
+	if why == "heroes" then
+		return 5
+	end
+	local need = math.max(1, math.ceil((creeps or 0) / DefendLaneRules.CREEPS_PER_HERO))
+	if siege then
+		need = need + 1
+	end
+	return math.min(5, need)
+end
 -- Early start latch (#165, game 138). Walking to the rim lowers myEta, so StartEarly turned false again, the push mode
 -- walked the bot back out and it turned true again: Keeper at 48:46-49:01 read waveEta 16-17 against myEta 12-16
 -- (start threshold 13-14) and flipped every ~0.5 s between defend top 0.92 and push mid 0.58 (15 mode changes); the
@@ -425,21 +440,6 @@ function DefendLaneRules.StartEarlyLatched(latch, rimLane, waveEta, myEta, now)
 	end
 	latch.seen = now
 	return true, not start, latch
-end
--- Defenders a rim needs: everyone for enemy heroes there (the high-ground fight rules decide fight or fall back), else
--- 1 per CREEPS_PER_HERO creeps (at least 1), +1 for a siege or mega creep, at most 5.
-function DefendLaneRules.RimNeed(why, creeps, siege)
-	if why == nil then
-		return 0
-	end
-	if why == "heroes" then
-		return 5
-	end
-	local need = math.max(1, math.ceil((creeps or 0) / DefendLaneRules.CREEPS_PER_HERO))
-	if siege then
-		need = need + 1
-	end
-	return math.min(5, need)
 end
 -- Assign defenders to rims.
 --   rims     list of { lane = key, why = RimThreat reason or nil, need = RimNeed, alive = RimAlive,
