@@ -57,6 +57,43 @@ T.test("techies blast: onto two heroes without a kill", function()
 	T.eq(go({ techiesHp = 0.3 }), "false low-hp", "Techies too low")
 end)
 
+-- Game 132: t=1750 a blast on Keeper of the Light's farming Illuminate 196 from the Dire tower (Techies alone, died at
+-- t=1752); t=1067 a blast into his Illuminate with five Dire heroes near (died at t=1069).
+T.test("techies blast: only onto a channel worth the jump", function()
+	local R = load()
+	local function go(over)
+		local o = { teleporting = false, abilityName = "pudge_dismember", allies = 2, enemies = 2, kills = false }
+		for k, v in pairs(over or {}) do
+			o[k] = v
+		end
+		return pair(R.Channel(o))
+	end
+	T.eq(go(), "true channel", "Dismember 2v2, no tower")
+	T.eq(
+		go({ abilityName = "keeper_of_the_light_illuminate" }),
+		"false channel-low-value",
+		"t=1750: a farming Illuminate"
+	)
+	-- false stands for no ability: a nil in the override table would keep the default name.
+	T.eq(go({ abilityName = false }), "false channel-low-value", "the API gave no ability")
+	T.eq(go({ abilityName = false, teleporting = true }), "true channel", "a TP scroll")
+	T.eq(go({ abilityName = "shadow_shaman_shackles" }), "true channel", "Shackles hold our hero")
+	T.eq(go({ abilityName = "tinker_rearm" }), "false channel-low-value", "Rearm hurts nobody")
+	T.eq(
+		go({ teleporting = true, towerDist = 196, towerHp = 1, allies = 1, enemies = 1 }),
+		"false channel-tower",
+		"t=1750 spot: 196 from a full-HP tower, Techies alone"
+	)
+	T.eq(go({ towerDist = 196, towerHp = 1, allies = 3, enemies = 2 }), "true channel", "three of ours lift the tower")
+	T.eq(go({ teleporting = true, allies = 1, enemies = 5 }), "false channel-outnumbered", "t=1067: 1 v 5")
+	T.eq(go({ teleporting = true, allies = 1, enemies = 2, kills = true }), "true channel", "the combo kills him")
+	T.eq(
+		go({ teleporting = true, towerDist = 196, towerHp = 1, allies = 1, enemies = 1, kills = true }),
+		"false channel-tower",
+		"a kill does not lift the tower"
+	)
+end)
+
 T.test("techies blast: no landing under a healthy enemy tower", function()
 	local R = load()
 	T.eq(R.TowerBlocks({ towerDist = 700, towerHp = 1, allies = 2 }), true, "2v2 under a full-HP tower")

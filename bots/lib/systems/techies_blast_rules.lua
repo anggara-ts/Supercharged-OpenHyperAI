@@ -75,6 +75,47 @@ function TechiesBlastRules.TowerBlocks(o)
 	return (o.allies or 0) < TechiesBlastRules.TOWER_ALLIES
 end
 
+-- Channels worth a Blast Off (#376, game 132: he jumped on Keeper of the Light's farming Illuminate under the Dire
+-- tower and died). A TP is read from modifier_teleporting (docs/BOT_API_RUNTIME.md), not from a name. The names
+-- are the channelled abilities of the 7.42 game data (scripts/npc/heroes/*.txt, AbilityBehavior
+-- DOTA_ABILITY_BEHAVIOR_CHANNELLED): every channelled ultimate except tinker_rearm (no effect on our heroes), and
+-- the three channels that hold one of our heroes. Illuminate, Powershot, Mana Drain and the other channels are not
+-- worth landing among the enemies for.
+TechiesBlastRules.CHANNEL_WORTH = {
+	item_tpscroll = true,
+	-- Channelled ultimates (ABILITY_TYPE_ULTIMATE).
+	bane_fiends_grip = true,
+	crystal_maiden_freezing_field = true,
+	dawnbreaker_solar_guardian = true,
+	enigma_black_hole = true,
+	primal_beast_pulverize = true,
+	pudge_dismember = true,
+	pugna_life_drain = true,
+	witch_doctor_death_ward = true,
+	-- Channels that hold one of our heroes.
+	shadow_shaman_shackles = true,
+	lich_sinister_gaze = true,
+	naga_siren_reel_in = true,
+}
+
+-- Blast Off onto a channelling enemy hero. o: teleporting (he has modifier_teleporting), abilityName (his current
+-- active ability, nil when the API gives none), towerDist / towerHp (the nearest alive enemy tower to the landing, as
+-- TowerBlocks), allies (our heroes within 1200 of the landing, Techies counted), enemies (enemy heroes within 1200),
+-- kills (the combo kills him). Returns ok, why: "channel", or "channel-low-value" / "channel-tower" /
+-- "channel-outnumbered". A kill lifts only the numbers check.
+function TechiesBlastRules.Channel(o)
+	if not o.teleporting and TechiesBlastRules.CHANNEL_WORTH[o.abilityName or ""] ~= true then
+		return false, "channel-low-value"
+	end
+	if TechiesBlastRules.TowerBlocks({ towerDist = o.towerDist, towerHp = o.towerHp, allies = o.allies }) then
+		return false, "channel-tower"
+	end
+	if (o.allies or 0) < (o.enemies or 0) and not o.kills then
+		return false, "channel-outnumbered"
+	end
+	return true, "channel"
+end
+
 -- Post-blast mine triangle around Techies himself only when an enemy hero near him is stunned or disabled right now
 -- (maintainer 2026-12-12). Returns true to plant, false to back off.
 function TechiesBlastRules.PostBlastPlant(o)

@@ -1537,10 +1537,8 @@ function X.BlastSideCounts(landing)
 	end
 	return allies, enemies
 end
--- True when a landing is within 900 of a healthy enemy tower (BlastRules.TowerBlocks): the save and initiate-2
--- branches skip it. The tower below 25% HP or 3+ of our heroes within 1200 of the landing lift the block.
--- Logs [SHy-TECHIES] blast-skip why=enemy-tower branch=... towerDist=... (throttled like the other blast-skip lines).
-function X.BlastUnderEnemyTower(landing, allies, branch)
+-- The nearest alive enemy tower to a spot and its distance (nil, math.huge when none).
+function X.NearestEnemyTower(landing)
 	local nearest, nearestDist = nil, math.huge
 	for _, towerId in ipairs(Fu.Site.nTowerList or {}) do
 		local tower = GetTower(GetOpposingTeam(), towerId)
@@ -1551,6 +1549,13 @@ function X.BlastUnderEnemyTower(landing, allies, branch)
 			end
 		end
 	end
+	return nearest, nearestDist
+end
+-- True when a landing is within 900 of a healthy enemy tower (BlastRules.TowerBlocks): the save and initiate-2
+-- branches skip it. The tower below 25% HP or 3+ of our heroes within 1200 of the landing lift the block.
+-- Logs [SHy-TECHIES] blast-skip why=enemy-tower branch=... towerDist=... (throttled like the other blast-skip lines).
+function X.BlastUnderEnemyTower(landing, allies, branch)
+	local nearest, nearestDist = X.NearestEnemyTower(landing)
 	if nearest == nil then
 		return false
 	end
@@ -1708,6 +1713,65 @@ function X.ConsiderBlastInitiate2(castRange, radius)
 	bot._blastNote = string.format(" ally=- enemiesIn=%d allies=%d enemies=%d", #hittable, allies, enemies)
 	return landing
 end
+-- Blast Off onto a channelling enemy hero (BlastRules.Channel). Returns the landing or nil; a skip logs
+-- [SHy-TECHIES] techies blast-skip why=channel-low-value|channel-tower|channel-outnumbered (once per 10 s per reason).
+function X.ConsiderBlastChannel(enemyHero)
+	local landing = enemyHero:GetLocation()
+	local abilityName = nil
+	local okName, activeName = pcall(function()
+		local active = enemyHero:GetCurrentActiveAbility()
+		if active ~= nil and not active:IsNull() then
+			return active:GetName()
+		end
+		return nil
+	end)
+	if okName then
+		abilityName = activeName
+	end
+	local teleporting = Fu.IsEnemyTeleporting(enemyHero)
+	local allies, enemies = X.BlastSideCounts(landing)
+	local tower, towerDist = X.NearestEnemyTower(landing)
+	local worth = teleporting or BlastRules.CHANNEL_WORTH[abilityName or ""] == true
+	local ok, why = BlastRules.Channel({
+		teleporting = teleporting,
+		abilityName = abilityName,
+		towerDist = tower ~= nil and towerDist or nil,
+		towerHp = tower ~= nil and Fu.GetHP(tower) or nil,
+		allies = allies,
+		enemies = enemies,
+		-- Only a worthwhile channel needs the combo estimate.
+		kills = worth and allies < enemies and X.ComboKills(enemyHero),
+	})
+	local channelText = teleporting and "tp" or (abilityName or "nil")
+	if ok then
+		bot._blastNote = string.format(
+			" target=%s ability=%s allies=%d enemies=%d",
+			(string.gsub(enemyHero:GetUnitName(), "npc_dota_hero_", "")),
+			channelText,
+			allies,
+			enemies
+		)
+		return landing
+	end
+	bot._blastChannelLogAt = bot._blastChannelLogAt or {}
+	if DotaTime() >= (bot._blastChannelLogAt[why] or -99) + 10 then
+		bot._blastChannelLogAt[why] = DotaTime()
+		pcall(
+			print,
+			string.format(
+				"[SHy-TECHIES] t=%.0f techies blast-skip why=%s target=%s ability=%s towerDist=%.0f allies=%d enemies=%d",
+				DotaTime(),
+				why,
+				(string.gsub(enemyHero:GetUnitName(), "npc_dota_hero_", "")),
+				channelText,
+				tower ~= nil and towerDist or -1,
+				allies,
+				enemies
+			)
+		)
+	end
+	return nil
+end
 function X.ConsiderBlastOff(ignoreMana)
 	local ready = ignoreMana and blastOffAbility:IsTrained() and blastOffAbility:GetCooldownTimeRemaining() <= 0
 		or blastOffAbility:IsFullyCastable()
@@ -1731,21 +1795,16 @@ function X.ConsiderBlastOff(ignoreMana)
 			and not enemyHero:HasModifier("modifier_oracle_false_promise_timer")
 			and not enemyHero:HasModifier("modifier_templar_assassin_refraction_absorb")
 		then
-			-- Stop a channel (TP, ult) even when outnumbered. Only a low Techies checks numbers,
-			-- since the landing costs him a share of his current HP.
+			-- Stop a channel only when it is worth the jump (BlastRules.Channel, #376 game 132): a TP, a channelled
+			-- ultimate or a channel holding one of ours, not under a healthy enemy tower, and our side not outnumbered at
+			-- the landing unless the combo kills him. A skip goes on to the other branches.
 			if enemyHero:IsChanneling() then
 				if X.IsCursedByWyvern(enemyHero) then
 					X.LogBlastSkip(enemyHero, "cursed")
 				else
-					local alliesNearEnemy = Fu.GetNearbyHeroes(enemyHero, 1200, true, BOT_MODE_NONE)
-					local enemiesNearEnemy = Fu.GetNearbyHeroes(enemyHero, 1200, false, BOT_MODE_NONE)
-					if
-						(hpRatio or 1) >= 0.3
-						or alliesNearEnemy ~= nil
-							and enemiesNearEnemy ~= nil
-							and #alliesNearEnemy >= #enemiesNearEnemy
-					then
-						return BOT_ACTION_DESIRE_HIGH, enemyHero:GetLocation(), "channel"
+					local channelAt = X.ConsiderBlastChannel(enemyHero)
+					if channelAt ~= nil then
+						return BOT_ACTION_DESIRE_HIGH, channelAt, "channel"
 					end
 				end
 			end
