@@ -174,7 +174,9 @@ end
 -- grouped). floor is "stronger" or "committed" on a hold that only the big-push floor (BIG_PUSH_MIN_GROUPED) made: the
 -- rules before games 114-115 would have gone in; "stronger-short" on a hold against 5 with the floor met (3 grouped) that
 -- only the game 120 StrongerNeeded made; "tower-falling" on a hold of a bot alone (fewer than TOWER_FALLING_MIN_GROUPED
--- grouped) against BIG_PUSH_ENEMIES or more at a tower about to fall (game 121); nil otherwise.
+-- grouped) against BIG_PUSH_ENEMIES or more at a tower about to fall (game 121); nil otherwise. With
+-- TOWER_FALLING_MIN_GROUPED or more grouped, short of the need and not stronger, that hold's why is
+-- "tower-falling-outnumbered" (game 133; it waits FAR_HOLD_BEHIND back like a far-hold).
 function TeamGroupRules.LaneDecision(s)
 	local enemies = s.enemies or 0
 	local need = TeamGroupRules.FollowersNeeded(enemies, s.committed)
@@ -186,12 +188,12 @@ function TeamGroupRules.LaneDecision(s)
 	end
 	local floor = nil
 	if s.towerHp ~= nil and s.towerHp <= TeamGroupRules.TOWER_FALLING_HP then
-		if
-			enemies < TeamGroupRules.BIG_PUSH_ENEMIES
-			or (s.grouped or 0) >= TeamGroupRules.TOWER_FALLING_MIN_GROUPED
-		then
+		if enemies < TeamGroupRules.BIG_PUSH_ENEMIES then
 			return "initiate", "tower-falling", need
 		end
+		-- Against 4+ the tower alone no longer sends two or three in (game 133: 10 initiates at the mid T2, enemies=5
+		-- present=3 grouped=2 need=4, then 8 deaths in 3 minutes and the tower fell anyway): the stronger read and
+		-- the grouped need below decide, else it holds out of the tower's reach (tower-falling-outnumbered).
 		floor = "tower-falling"
 	end
 	if s.stronger and (s.grouped or 0) >= TeamGroupRules.StrongerNeeded(enemies) then
@@ -208,6 +210,9 @@ function TeamGroupRules.LaneDecision(s)
 		elseif s.committed and grouped >= math.max(minimum, enemies - slack) then
 			floor = "committed"
 		end
+	end
+	if floor == "tower-falling" and (s.grouped or 0) >= TeamGroupRules.TOWER_FALLING_MIN_GROUPED then
+		return "hold", "tower-falling-outnumbered", need, floor
 	end
 	if (s.present or 0) < need then
 		if enemies >= TeamGroupRules.FAR_HOLD_ENEMIES then
@@ -303,7 +308,7 @@ end
 
 -- How far behind the tower a holding bot waits, for the hold's why.
 function TeamGroupRules.HoldBehind(why)
-	if why == "far-hold" then
+	if why == "far-hold" or why == "tower-falling-outnumbered" then
 		return TeamGroupRules.FAR_HOLD_BEHIND
 	end
 	return TeamGroupRules.HOLD_BEHIND
