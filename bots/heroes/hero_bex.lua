@@ -216,6 +216,7 @@ end
 -- The item think calls this instead of SkillsComplement while the cast hold is on (bot._castHoldUntil, the Puck and
 -- Ringmaster pattern): the Shriek and Mass tracking and the Shriek stop keep running inside the hold.
 function X.CastHoldTick()
+	X.CheckTendrilProbe()
 	X.TrackShriek()
 	X.TrackMass()
 	X.TrackCombo()
@@ -238,6 +239,7 @@ function X.SkillsComplement()
 	X.TrackShriek()
 	X.TrackMass()
 	X.CheckGraspSelfProbe()
+	X.CheckTendrilProbe()
 	X.TrackCombo()
 	X.TrackLaneCombo()
 	-- A Shriek on its way or running: no other order (game 126: a Grasp and a Mass order in the next thinks replaced the
@@ -272,6 +274,9 @@ function X.SkillsComplement()
 	nearbyEnemies = context.enemies
 	nearbyAllies = context.allies
 	X.UpdateGroup()
+	if X.TendrilFirst() then
+		return
+	end
 	howlingMassDesire, howlingMassWhy = X.ConsiderHowlingMass()
 	if howlingMassDesire > 0 then
 		X.Request("mass", nil, howlingMassWhy)
@@ -330,17 +335,10 @@ function X.SkillsComplement()
 		X.Lock(eldritchGraspAbility, 0)
 		return
 	end
-	local tendrilWhy, tendrilHeroes
-	tendrilDesire, tendrilLocation, tendrilWhy, tendrilHeroes = X.ConsiderTendril()
+	local tendrilWhy, tendrilHeroes, tendrilScore, tendrilTarget
+	tendrilDesire, tendrilLocation, tendrilWhy, tendrilHeroes, tendrilScore, tendrilTarget = X.ConsiderTendril(false)
 	if tendrilDesire > 0 then
-		X.Log(
-			"tendril",
-			5,
-			"tendril why=%s heroes=%d dist=%.0f",
-			tendrilWhy,
-			tendrilHeroes,
-			GetUnitToLocationDistance(bot, tendrilLocation)
-		)
+		X.LogTendril(tendrilLocation, tendrilWhy, tendrilHeroes, tendrilScore, tendrilTarget, "-", false)
 		Fu.SetQueuePtToINT(bot, true)
 		bot:ActionQueue_UseAbilityOnLocation(tendrilAbility, tendrilLocation)
 		X.Lock(tendrilAbility, tendrilAbility:GetCastPoint())
@@ -2119,7 +2117,15 @@ function X.MassCasts()
 		and casts.sent.grasp == nil
 		and bot._bexGraspSelfAt == nil
 		and Fu.CanCastAbility(eldritchGraspAbility)
-	if not (horrorsOk or graspOk) then
+	-- The Tendril after the Shriek (MassTick asks the Shriek first) and never while it runs: in the live game of
+	-- 2026-12-13 a spell order during the Mass Shriek may have cut it (t=2297 Grasp, Shriek ended at 1.6s; t=2581
+	-- Horrors, ended at 0.6s; t=1571 a Grasp did not).
+	local tendrilOk = RetryOk(casts, "tendril")
+		and casts.sent.tendril == nil
+		and bot._bexShriek == nil
+		and bot._bexPending == nil
+		and Fu.CanCastAbility(tendrilAbility)
+	if not (horrorsOk or graspOk or tendrilOk) then
 		return false
 	end
 	context = AbilityContext.Build(bot)
@@ -2127,6 +2133,24 @@ function X.MassCasts()
 	botTarget = context.target
 	nearbyEnemies = context.enemies
 	nearbyAllies = context.allies
+	-- Two or more heroes in its reach: before Cosmic Horrors and Eldritch Grasp, as outside the Mass (X.TendrilFirst).
+	if tendrilOk then
+		local desire, location, why, heroes, score, targetName = X.ConsiderTendril(true)
+		if desire > 0 then
+			X.LogTendril(
+				location,
+				why,
+				heroes,
+				score,
+				targetName,
+				horrorsOk and "horrors" or (graspOk and "grasp" or "-"),
+				true
+			)
+			X.MassOrder(casts, "tendril", tendrilAbility)
+			bot:Action_UseAbilityOnLocation(tendrilAbility, location)
+			return true
+		end
+	end
 	if horrorsOk then
 		local castRange = cosmicHorrorsAbility:GetCastRange()
 		local radius = cosmicHorrorsAbility:GetSpecialValueInt("impact_radius")
@@ -2384,14 +2408,13 @@ end
 
 -- Tendril from Beyond (bex_tendril, Scepter, IsGrantedByScepter, hidden until then): POINT | AOE, AbilityCastRange 900,
 -- AbilityCastPoint 0.3, AbilityCooldown 60, AbilityManaCost 250, AbilityDuration 22; attack_range 800, damage 350
--- magical slam in a line, madness_on_hit 15, slow_pct -100 for slow_duration 0.25. In a fight: on the line to the
--- enemy group (BexRules.TendrilSpot), with two heroes in its reach ("group"), or the fight target ("target").
--- Returns desire, location, why, heroes.
-function X.ConsiderTendril()
+-- magical slam in a line, madness_on_hit 15, slow_pct -100 for slow_duration 0.25. Two or more enemy heroes in its
+-- reach, in any mode (live game 2026-12-13, t=2940: four heroes, Bex in the push mode, so the old fight gate never
+-- asked): to one side of the group on its long axis (BexRules.TendrilLineSpot), "group" when a slam's line holds two
+-- or more, "reach" when only the reach does. In a fight (not inMass) also on the fight target ("target", the old spot).
+-- Returns desire, location, why, heroes, the spot's score (line, lineAvg, target) and the target's name.
+function X.ConsiderTendril(inMass)
 	if not Fu.CanCastAbility(tendrilAbility) then
-		return BOT_ACTION_DESIRE_NONE, nil, nil, 0
-	end
-	if not (context.isEngaging or context.isTeamFight) then
 		return BOT_ACTION_DESIRE_NONE, nil, nil, 0
 	end
 	local castRange = tendrilAbility:GetCastRange()
@@ -2399,25 +2422,37 @@ function X.ConsiderTendril()
 	if attackRange <= 0 then
 		attackRange = 800
 	end
-	local points, targetPoint = {}, nil
+	local points, units, targetPoint = {}, {}, nil
 	for _, enemy in pairs(nearbyEnemies) do
 		if Hittable(enemy) and Fu.IsInRange(bot, enemy, castRange + attackRange - 100) then
 			local loc = enemy:GetLocation()
-			points[#points + 1] = { x = loc.x, y = loc.y }
+			points[#points + 1] = { x = loc.x, y = loc.y, mad = math.max(0, (X.Madness(enemy))) }
+			units[#points] = enemy
 			if enemy == botTarget then
 				targetPoint = points[#points]
 			end
 		end
 	end
 	local origin = bot:GetLocation()
-	local x, y, heroes = BexRules.TendrilSpot(origin.x, origin.y, points, castRange, attackRange, 400)
-	if x == nil then
+	local best =
+		BexRules.TendrilLineSpot(origin.x, origin.y, points, { castRange = castRange, attackRange = attackRange })
+	if best == nil then
 		return BOT_ACTION_DESIRE_NONE, nil, nil, 0
 	end
-	local spot = Vector(x, y, origin.z)
-	if heroes >= 2 then
-		return BOT_ACTION_DESIRE_HIGH, spot, "group", heroes
+	if best.reach >= 2 then
+		local why = best.line >= 2 and "group" or "reach"
+		return BOT_ACTION_DESIRE_HIGH,
+			Vector(best.x, best.y, origin.z),
+			why,
+			best.reach,
+			best,
+			best.target ~= nil and Short(units[best.target]) or "-"
 	end
+	if inMass or not (context.isEngaging or context.isTeamFight) then
+		return BOT_ACTION_DESIRE_NONE, nil, nil, 0
+	end
+	local x, y, heroes = BexRules.TendrilSpot(origin.x, origin.y, points, castRange, attackRange, 400)
+	local spot = Vector(x, y, origin.z)
 	if context.isEngaging and targetPoint ~= nil then
 		local dx, dy = targetPoint.x - x, targetPoint.y - y
 		if dx * dx + dy * dy <= attackRange * attackRange then
@@ -2425,6 +2460,84 @@ function X.ConsiderTendril()
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE, nil, nil, 0
+end
+
+-- [SHy-BEX] tendril why= heroes= dist= line= lineAvg= target= before= (tendril-mass ... inside The Howling Mass), and
+-- the probe: X.CheckTendrilProbe reads the cooldown 1s later.
+function X.LogTendril(location, why, heroes, score, targetName, before, inMass)
+	X.Log(
+		"tendril",
+		5,
+		"%s why=%s heroes=%d dist=%.0f line=%d lineAvg=%.1f target=%s before=%s mp=%.2f",
+		inMass and "tendril-mass" or "tendril",
+		why,
+		heroes or 0,
+		GetUnitToLocationDistance(bot, location),
+		score ~= nil and score.line or 0,
+		score ~= nil and score.lineAvg or 0,
+		targetName or "-",
+		before or "-",
+		bot:GetMana() / math.max(1, bot:GetMaxMana())
+	)
+	bot._bexTendrilProbe = { at = DotaTime(), why = why, mass = inMass == true }
+end
+
+-- 1s after a Tendril order (cast point 0.3): a cooldown means the game took it. Whether the game takes it inside The
+-- Howling Mass is unverified (Shriek and Grasp are taken there; game 129 and the live game of 2026-12-13 show refused
+-- Horrors and Grasp orders), so every order gets one answer: tendril-result taken=yes|no mass=yes|no.
+function X.CheckTendrilProbe()
+	local probe = bot._bexTendrilProbe
+	if probe == nil or DotaTime() - probe.at < 1.0 then
+		return
+	end
+	bot._bexTendrilProbe = nil
+	if DotaTime() - probe.at > 3 then
+		return
+	end
+	local cooldown = tendrilAbility:GetCooldownTimeRemaining()
+	X.Log(
+		"tendril-result",
+		0,
+		"tendril-result taken=%s mass=%s why=%s cd=%.1f",
+		cooldown > 0 and "yes" or "no",
+		probe.mass and "yes" or "no",
+		probe.why or "-",
+		cooldown
+	)
+end
+
+-- The spell the group Tendril goes before (the old order: The Howling Mass, then the combo's and fight's Cosmic Horrors
+-- and Eldritch Grasp): the first of them castable now, or "-". Read from castability only, so no other rule runs.
+function X.TendrilBefore()
+	if Fu.CanCastAbility(howlingMassAbility) then
+		return "mass"
+	end
+	if Fu.CanCastAbility(cosmicHorrorsAbility) then
+		return "horrors"
+	end
+	if Fu.CanCastAbility(eldritchGraspAbility) then
+		return "grasp"
+	end
+	return "-"
+end
+
+-- The group Tendril first (maintainer, live game 2026-12-13, 49:00: "bex did not cast tendril onto group of enemies";
+-- t=2941-2958: the Mass, the Shriek and the Grasp went out with four heroes in reach and the Tendril ready since
+-- t=2767): two or more enemy heroes in its reach beat The Howling Mass, the combo, Cosmic Horrors and Eldritch Grasp.
+-- Not while a combo or the lane combo is under way (its timing). Returns true when the order went out.
+function X.TendrilFirst()
+	if bot._bexCombo ~= nil or bot._bexLaneCombo ~= nil then
+		return false
+	end
+	local desire, location, why, heroes, score, targetName = X.ConsiderTendril(false)
+	if desire <= 0 or why == "target" then
+		return false
+	end
+	X.LogTendril(location, why, heroes, score, targetName, X.TendrilBefore(), false)
+	Fu.SetQueuePtToINT(bot, true)
+	bot:ActionQueue_UseAbilityOnLocation(tendrilAbility, location)
+	X.Lock(tendrilAbility, tendrilAbility:GetCastPoint())
+	return true
 end
 
 -- The combo (#406). Maintainer trial, 2026-12-12: "cast 2nd skill to an ally unit/building near many enemies and

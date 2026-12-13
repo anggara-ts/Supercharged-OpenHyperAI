@@ -1089,4 +1089,106 @@ function BexRules.TendrilSpot(bx, by, points, castRange, attackRange, standOff)
 	return x, y, heroes
 end
 
+-- The tentacle's slam (bex_tendril_strike, npc_dota_hero_bex.txt client 7029: AbilityCastRange 800, strike_cast_range
+-- 800, strike_radius 150, affected_by_aoe_increase): a line from the tentacle toward its target, and the target is "the
+-- target in range with the highest Madness" (abilities_english.txt, DOTA_Tooltip_ability_bex_tendril_Note0). The
+-- radius belongs to the tentacle's own ability, so bex_tendril's GetSpecialValueInt cannot read it: a constant here.
+-- Whether the line runs its full 800 past a nearer target is unverified (the tooltip says "slams down in a line"):
+-- the rule counts the full length, and tendril-result / the game shows whether the heroes behind were hit.
+BexRules.TENDRIL_STRIKE_RADIUS = 150
+BexRules.TENDRIL_STRIKE_LENGTH = 800
+-- Candidate spots: rings around the group's densest point (maintainer, live game 2026-12-13: "put aside so the tentacle
+-- would whip onto one direction and area, hitting many enemies"), every 360 / TENDRIL_ANGLES degrees.
+BexRules.TENDRIL_RINGS = { 500, 600, 700 }
+BexRules.TENDRIL_ANGLES = 24
+
+-- The heroes a slam from (sx, sy) toward the point t hits: those within strike radius of the segment of strike length.
+function BexRules.TendrilLineHits(sx, sy, tx, ty, points, radius, length)
+	radius = radius or BexRules.TENDRIL_STRIKE_RADIUS
+	length = length or BexRules.TENDRIL_STRIKE_LENGTH
+	local dx, dy = tx - sx, ty - sy
+	local dist = math.sqrt(dx * dx + dy * dy)
+	if dist < 1 then
+		return 1
+	end
+	local ux, uy = dx / dist, dy / dist
+	local hits = 0
+	for _, point in ipairs(points) do
+		local px, py = point.x - sx, point.y - sy
+		local along = px * ux + py * uy
+		local side = px * uy - py * ux
+		if along >= 0 and along <= length and side * side <= radius * radius then
+			hits = hits + 1
+		end
+	end
+	return hits
+end
+
+-- One candidate spot: reach (heroes within attackRange), line (the slam at the expected target: the highest Madness in
+-- reach; when several share it, the worst of their lines, since the game's pick among them is unknown), lineAvg (the
+-- mean over every hero in reach), target (index into points).
+function BexRules.TendrilScore(sx, sy, points, attackRange, radius, length)
+	local reach, sum, topMad, line, target = 0, 0, nil, nil, nil
+	for i, point in ipairs(points) do
+		local dx, dy = point.x - sx, point.y - sy
+		if dx * dx + dy * dy <= attackRange * attackRange then
+			reach = reach + 1
+			local hits = BexRules.TendrilLineHits(sx, sy, point.x, point.y, points, radius, length)
+			sum = sum + hits
+			local mad = point.mad or 0
+			if topMad == nil or mad > topMad then
+				topMad, line, target = mad, hits, i
+			elseif mad == topMad and hits < line then
+				line, target = hits, i
+			end
+		end
+	end
+	return { x = sx, y = sy, reach = reach, line = line or 0, lineAvg = reach > 0 and sum / reach or 0, target = target }
+end
+
+-- Where the Scepter Tendril goes for a group: to one side of it, on the group's long axis, so each slam's line runs
+-- through as many enemy heroes as possible. Candidates: the rings TENDRIL_RINGS around the densest point (400 circle),
+-- within castRange of Bex, plus BexRules.TendrilSpot's spot (the line from Bex, short of the group). The best has the
+-- highest line, then lineAvg, then reach; a tie goes to the spot nearer Bex (her side: the tentacle,
+-- hits_to_destroy_tooltip 15, is not the first thing the enemies reach). points: { {x=, y=, mad=}, ... }; o:
+-- castRange, attackRange, radius, length. Returns the score table (x, y, reach, line, lineAvg, target) or nil.
+function BexRules.TendrilLineSpot(bx, by, points, o)
+	o = o or {}
+	local castRange = o.castRange or 900
+	local attackRange = o.attackRange or 800
+	local cx, cy = BexRules.DensestPoint(points, 400)
+	if cx == nil then
+		return nil
+	end
+	local candidates = {}
+	local fx, fy = BexRules.TendrilSpot(bx, by, points, castRange, attackRange, 400)
+	candidates[1] = { x = fx, y = fy }
+	for _, ring in ipairs(BexRules.TENDRIL_RINGS) do
+		for i = 0, BexRules.TENDRIL_ANGLES - 1 do
+			local angle = 2 * math.pi * i / BexRules.TENDRIL_ANGLES
+			local sx, sy = cx + ring * math.cos(angle), cy + ring * math.sin(angle)
+			local dx, dy = sx - bx, sy - by
+			if dx * dx + dy * dy <= castRange * castRange then
+				candidates[#candidates + 1] = { x = sx, y = sy }
+			end
+		end
+	end
+	local best, bestDist = nil, nil
+	for _, spot in ipairs(candidates) do
+		local score = BexRules.TendrilScore(spot.x, spot.y, points, attackRange, o.radius, o.length)
+		local dx, dy = spot.x - bx, spot.y - by
+		local dist = dx * dx + dy * dy
+		local better = best == nil
+			or score.line > best.line
+			or score.line == best.line and score.lineAvg > best.lineAvg + 1e-9
+			or score.line == best.line
+				and math.abs(score.lineAvg - best.lineAvg) <= 1e-9
+				and (score.reach > best.reach or score.reach == best.reach and dist < bestDist)
+		if better then
+			best, bestDist = score, dist
+		end
+	end
+	return best
+end
+
 return BexRules
