@@ -5,6 +5,7 @@
 --   RoshanRotate.IsOut     the hero is stepped out of Roshan's reach (unit._roshRotateUntil, also read by other
 --                          branches' modes: a rotating hero is still in the take).
 --   RoshanRotate.Spot      where it stands meanwhile.
+--   RoshanRotate.KeepTake  Roshan unseen but last seen low (<= 50% within 15s) with our team at the pit: the take goes on.
 --   RoshanRotate.SteppedOut  allies outside the pit ring who still count as hitters (RoshanRotateRules.CountsInTake).
 -- Logs (throttled per hero):
 --   [SHy-ROSH] t= <team> <hero> rosh-rotate hero= hp= roshHp= ttk= foes= out=yes|no   (rotate starts or steps out)
@@ -14,6 +15,8 @@ local Rules = require(GetScriptDirectory() .. "/lib/systems/roshan_rotate_rules"
 
 -- Roshan HP samples per team (RoshanRotateRules.NoteHp).
 local tracks = {}
+-- Roshan's last seen HP per team: { at =, ratio = } (RoshanRotate.KeepTake).
+local lastSeen = {}
 -- The same hero logs the same verdict at most this often (seconds).
 local LOG_EVERY = 5
 
@@ -133,6 +136,46 @@ function RoshanRotate.Stay(Fu, unit, hpRatio, roshanHpRatio, roshanHandle)
 		)
 	end
 	return false
+end
+
+-- Roshan unseen (every hitter stepped out of his reach) but last seen at or below 50% within 15s, our team at the pit:
+-- the take is finishing, not a new take to fit-check (game 135 t=1990). Notes Roshan's HP whenever he is seen.
+-- Returns keep (bool), last seen ratio, age. Logs `keep why=last-seen-low` when the ratio changes, else every 10s.
+function RoshanRotate.KeepTake(Fu, unit, roshanHandle, roshanLocation)
+	local now = DotaTime()
+	local team = unit:GetTeam()
+	if Fu.IsUnitValid(roshanHandle) and roshanHandle:IsAlive() and roshanHandle:CanBeSeen() then
+		lastSeen[team] = { at = now, ratio = roshanHandle:GetHealth() / math.max(1, roshanHandle:GetMaxHealth()) }
+		return false
+	end
+	local seen = lastSeen[team]
+	if seen == nil or roshanLocation == nil then
+		return false
+	end
+	local age = now - seen.at
+	if not Rules.KeepLastSeen(seen.ratio, age) then
+		return false
+	end
+	-- He died after that reading (a kill is not a Roshan to finish), or the team is not at the pit.
+	if Fu.GetRoshanKillTime() > seen.at or not Fu.IsRoshanAlive() then
+		return false
+	end
+	local atPit = false
+	for _, ally in pairs(Fu.GetAlliesNearLoc(roshanLocation, Rules.GRACE_RANGE) or {}) do
+		if Fu.IsValidHero(ally) and ally:IsAlive() and not ally:IsIllusion() then
+			atPit = true
+			break
+		end
+	end
+	if not atPit then
+		return false
+	end
+	if unit._roshKeepRatio ~= seen.ratio or now >= (unit._roshKeepLogAt or -999) then
+		unit._roshKeepRatio = seen.ratio
+		unit._roshKeepLogAt = now + LOG_EVERY * 2
+		Log(unit, "keep why=last-seen-low roshHp=%.2f age=%.0f", seen.ratio, age)
+	end
+	return true, seen.ratio, age
 end
 
 -- Allies outside the pit ring that still count as hitters (stepped out: a rotate stamp, or another branch's

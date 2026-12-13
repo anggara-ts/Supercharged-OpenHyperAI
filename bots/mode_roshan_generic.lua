@@ -536,6 +536,12 @@ function GetDesireHelper()
 	end
 	local alliesInPit = #(Fu.GetAlliesNearLoc(roshanLocation, 1600) or {})
 	local roshLow = Fu.Utils.IsValidUnit(roshan) and (roshan:GetHealth() / roshan:GetMaxHealth()) < 0.8
+	-- Unseen after a low reading, team at the pit (game 135 t=1990): still the finishing branch, not a fresh take.
+	local keepLow, keepRatio =
+		require(GetScriptDirectory() .. "/lib/systems/roshan_rotate").KeepTake(Fu, bot, roshan, roshanLocation)
+	if keepLow and not roshLow then
+		roshLow = true
+	end
 	-- Early game: no fresh pit. Only stay if Roshan is already low and allies are in it.
 	if Fu.IsEarlyGame() and not (roshLow and alliesInPit >= 2 and IsRoshanEngageSafe(roshanLocation, true)) then
 		return Ret(BOT_MODE_DESIRE_NONE, "early-game")
@@ -554,7 +560,7 @@ function GetDesireHelper()
 			or 0
 		local soloFinish = Fu.Utils.IsValidUnit(roshan) and roshan:GetHealth() <= myDps * 5
 		if safeFinish and (alliesInPit >= 2 or soloFinish) then
-			local roshanHpRatio = roshan:GetHealth() / roshan:GetMaxHealth()
+			local roshanHpRatio = keepRatio or roshan:GetHealth() / roshan:GetMaxHealth()
 			return Ret(RemapValClamped(roshanHpRatio, 0.8, 0.0, 0.9, 1.0), "finishing")
 		end
 		-- Contested / unsafe finish — do not suicide into the pit.
@@ -756,6 +762,9 @@ function Think()
 	local distanceToPit = GetUnitToLocationDistance(bot, roshanLocation)
 	local isInPit = distanceToPit <= pitAttackDistance
 	local finishing = Fu.Utils.IsValidUnit(roshan) and Fu.GetHP(roshan) < 0.9
+	-- Roshan unseen after a low reading (all hitters stepped out, game 135 t=1990): still finishing, not a new take.
+	local keepTake = RoshanRotate.KeepTake(Fu, bot, roshan, roshanLocation)
+	finishing = finishing or keepTake
 	local safe = IsRoshanEngageSafe(roshanLocation, finishing)
 	local function MoveToPit()
 		bot:Action_MoveToLocation(roshanLocation)
@@ -873,7 +882,7 @@ function Think()
 		RoshanGather(roshanLocation, now - bot._roshGatherAt, bot._roshAckSet)
 	local elapsed = now - bot._roshGatherAt
 	-- Nobody else acked: drop the call (no solo Roshan) and do not re-call for 30s.
-	if elapsed >= ACK_GRACE and required < 2 then
+	if elapsed >= ACK_GRACE and required < 2 and not keepTake then
 		if now >= (bot._roshNoAckUntil or -999) then
 			RoshLog("drop why=nobody-acked declined=%s", #declined > 0 and table.concat(declined, ",") or "-")
 		end
@@ -886,6 +895,7 @@ function Think()
 	-- ally, decliners included): drop and do not re-call for 30s. Not once committed.
 	if
 		elapsed >= ACK_GRACE
+		and not keepTake
 		and not (bot._roshCommitUntil ~= nil and now < bot._roshCommitUntil)
 		and not Fu.HasEnoughDPSForRoshan(coming)
 	then

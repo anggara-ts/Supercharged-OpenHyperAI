@@ -127,3 +127,20 @@ T.test("CountsInTake: a stepped-out ally counts for 5s after its stamp, then no 
 	T.eq(R.CountsInTake(3965, R.GRACE_RANGE + 1, 3966), false, "too far from the pit")
 	T.eq(R.CountsInTake(3965, 900, nil), false, "outside the ring with no stamp")
 end)
+
+-- Game 135, t=1990: all four hitters had stepped out in turn (t=1981-1987), Roshan read -1.00 (unseen) and the take
+-- was re-checked as a new one and dropped (`drop why=commit-fit group-hurt`, `nobody-acked`) at Roshan 0.11.
+T.test("KeepLastSeen: game 135 t=1990, Roshan last seen 0.11 3s ago keeps the take", function()
+	local R = rules()
+	T.eq(R.KeepLastSeen(0.11, 3), true, "0.11 seen 3s ago")
+	T.eq(R.KeepLastSeen(0.5, 15), true, "the edges keep")
+end)
+
+T.test("KeepLastSeen: a reading 20s old, above 50%, or none is the normal re-check", function()
+	local R = rules()
+	T.eq(R.KeepLastSeen(0.11, 20), false, "0.11 seen 20s ago")
+	T.eq(R.KeepLastSeen(0.51, 3), false, "above 50%")
+	T.eq(R.KeepLastSeen(nil, 3), false, "never seen")
+	T.eq(R.KeepLastSeen(0.11, nil), false, "no age")
+	T.eq(R.KeepLastSeen(0.11, -1), false, "a reading from the future")
+end)

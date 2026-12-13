@@ -120,6 +120,19 @@ function RoshanRotateRules.Verdict(hp, roshHp, ttk, foes)
 	return "rotate", "short"
 end
 
+-- Roshan unseen at the pit (game 135, t=1990: all four hitters had stepped out in turn, Roshan read -1.00, the take
+-- was re-checked as a new one and dropped at Roshan 11%; the next take came 350s later). A last seen Roshan HP at or
+-- below LAST_LOW_HP, not older than LAST_LOW_AGE seconds, keeps the take going: no commit-fit re-check, no
+-- nobody-acked drop. Longer than the 10s of the finishing memory (roshSeenHp) so a round of step-outs fits.
+RoshanRotateRules.LAST_LOW_HP = 0.5
+RoshanRotateRules.LAST_LOW_AGE = 15
+function RoshanRotateRules.KeepLastSeen(ratio, age)
+	if ratio == nil or age == nil or age < 0 then
+		return false
+	end
+	return ratio <= RoshanRotateRules.LAST_LOW_HP and age <= RoshanRotateRules.LAST_LOW_AGE
+end
+
 -- Does an ally count as a hitter in the take? dist: its distance to the pit; outUntil: the end of its rotate or
 -- step-out stamp (nil: none). In the pit ring always; a stepped-out ally within GRACE_RANGE while its stamp runs and
 -- for GRACE seconds after.
