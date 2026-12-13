@@ -3,12 +3,13 @@
 -- (bots/mode_ward_generic.lua: pos 4/5 only, and a mode the stuck watch lets stand still): Stack.Desire is asked
 -- first, and while a stack runs the ward Think hands over to Stack.Think.
 --
--- Steps: pick a camp between :15 and :44 (walk ...), stop WAIT_DIST from the camp (wait ...; a camp out of sight
--- there is stepped in on until it is in sight), give the attack order so the hit lands at the camp's pull second
--- (pull ...), walk back out to where the bot was EXIT_DIST from the camp on its way in (leave ...), then after the
--- spawn step back in until the camp is in sight and count it (check ...).
--- [SHy-STACK] start / wait / step-in / in-sight / pull / result lines show each stack; skip says why a support in
--- its pick window did not go.
+-- Steps: pick a camp between :15 and :50 and leave so the bot arrives at :47-:50 (walk ...), stop WAIT_DIST from the
+-- camp (arrive ..., wait ...; a camp out of sight there is stepped in on until it is in sight), give the attack
+-- order so the hit lands at the camp's pull second (pull ...), walk back out to where the bot was EXIT_DIST from the
+-- camp on its way in (leave ...), then after the spawn step back in until the camp is in sight and count it
+-- (check ...).
+-- [SHy-STACK] start / arrive / wait / step-in / in-sight / pull / result lines show each stack; skip says why a
+-- support in its pick window did not go.
 local Stack = {}
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/stack_rules")
@@ -340,6 +341,10 @@ local function TryStart(bot, wardWanted)
 		spawnAt = (minute + 1) * 60,
 		startAt = now,
 		startLoc = bot:GetLocation(),
+		eta = camp.eta or 0,
+		plannedSec = sec + (camp.eta or 0),
+		speed = speed,
+		startDist = camp.dist,
 		modeSeenAt = now,
 	}
 	Log(
@@ -491,6 +496,21 @@ function Stack.Think(bot)
 			s.phase = "wait"
 			s.waitLoc = bot:GetLocation()
 			s.exitLoc = s.exitLoc or s.startLoc
+			s.arriveAt = now
+			-- Once per stack: the real walk against the estimate, to tune PATH_FACTOR (game 132 fix).
+			Log(
+				"[SHy-STACK] t=%.0f %s arrive camp=%s type=%s sec=%.1f planned=%.1f walk=%.1f est=%.1f speed=%d startDist=%d",
+				now,
+				HeroName(bot),
+				s.key,
+				s.type,
+				sec,
+				s.plannedSec or -1,
+				now - s.startAt,
+				s.eta or -1,
+				math.floor(s.speed or 0),
+				math.floor(s.startDist or -1)
+			)
 			LogPhase(bot, s, "wait", dist, " visible=" .. (IsLocationVisible(s.loc) and "1" or "0"))
 		else
 			bot:Action_MoveToLocation(s.loc)
@@ -520,7 +540,7 @@ function Stack.Think(bot)
 		end
 		if creep == nil then
 			-- No creep seen: an empty camp only when the camp is in sight; out of sight, step in (#229, game 087).
-			local action = Rules.NoCreepAction(cache.visible, dist, sec, minute > s.minute)
+			local action = Rules.NoCreepAction(cache.visible, dist, sec, minute > s.minute, now - (s.arriveAt or now))
 			if action == "empty" then
 				Finish(bot, "no", "empty", 0, 0, true, dist)
 			elseif action == "unseen" then
