@@ -840,6 +840,9 @@ local function BaseAssignExtra(free, pool, names, rim, info)
 	if rim.heroEta ~= nil then
 		text = text .. string.format(" heroEta=%.0f", rim.heroEta)
 	end
+	if info ~= nil and info.gather == lane then
+		text = text .. string.format(" gather=on heroes=%d ours=%d", rim.heroesOnWay or 0, rim.alliedNear or 0)
+	end
 	return text
 end
 local function BaseAssignment()

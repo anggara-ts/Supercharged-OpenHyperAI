@@ -576,6 +576,63 @@ T.test("base split (#294, live 7132d75 57:27): heroes far down the lane are no g
 	T.eq(assign.bex, "base")
 end)
 
+T.test(
+	"base split (#294, game 133 t=2901): 5 heroes on the bottom rim 28s out gather the bots, no 1+1 split",
+	function()
+		local R = rules()
+		-- `lane=mid need=2 assigned=necrolyte,shadow_demon,techies why=early heroesSeen=0`, `lane=bot need=2 why=early
+		-- heroesSeen=5 heroEta=28`; Visage free after Roshan. Distances approximate (the five at the Roshan pit, ~3000 from
+		-- both rims).
+		local function team()
+			return {
+				{ id = "necrolyte", dist = { mid = 1500, bot = 2800, base = 3000 } },
+				{ id = "shadow_demon", dist = { mid = 1600, bot = 2900, base = 3100 } },
+				{ id = "techies", dist = { mid = 1400, bot = 2700, base = 3000 } },
+				{ id = "visage", dist = { mid = 2500, bot = 2000, base = 3000 } },
+				{ id = "muerta", dist = { mid = 2600, bot = 2200, base = 3100 } },
+			}
+		end
+		local function rimsNow()
+			return {
+				{ lane = "mid", why = "early", need = 2, alive = true, waveCreeps = 10, heroesOnWay = 0 },
+				{ lane = "bot", why = "early", need = 2, alive = false, waveCreeps = 6, heroesOnWay = 5, heroEta = 28 },
+				{ lane = "base", why = nil, need = 0, alive = false, heroesOnWay = 0 },
+			}
+		end
+		local function midTrio()
+			return {
+				necrolyte = { lane = "mid", at = 2900, on = true },
+				shadow_demon = { lane = "mid", at = 2900, on = true },
+				techies = { lane = "mid", at = 2900, on = true },
+			}
+		end
+		local plan = R.PlanRims(rimsNow(), team(), { since = midTrio(), now = 2901 })
+		local onBot, onMid, held = 0, 0, 0
+		for id, lane in pairs(plan.assign) do
+			onBot = onBot + (lane == "bot" and 1 or 0)
+			onMid = onMid + (lane == "mid" and 1 or 0)
+		end
+		for _ in pairs(plan.loneHold) do
+			held = held + 1
+		end
+		T.eq(plan.info.gather, "bot")
+		T.eq(onMid, 0, "nobody on the creep-only mid rim (all are within 3500 of the hero rim)")
+		T.eq(onBot + held, 5, "all five go to the bottom rim or wait together")
+		T.ok(onBot >= 2 or held == 0, "never one bot alone")
+		T.eq(#plan.info.split, 0, "no 1+1 split")
+		-- One bot far from the hero rim (4000) and next to the creep rim keeps the creeps.
+		local far = team()
+		far[3].dist.bot = 4000
+		plan = R.PlanRims(rimsNow(), far, { since = midTrio(), now = 2901 })
+		T.eq(plan.assign.techies, "mid", "the far bot stays on the creep rim")
+		T.ok(plan.assign.visage == "bot" or plan.loneHold.visage ~= nil)
+		-- A lone bot (no other bot to wait for) is not held for the far heroes (the 57:27 rule).
+		local one = { team()[4] }
+		plan = R.PlanRims(rimsNow(), one, { since = {}, now = 2901 })
+		T.eq(next(plan.loneHold), nil)
+	end
+)
+
 T.test("lone poke (#294, live 7132d75 35:50): a held Keeper steps out behind the mid T3 to Illuminate", function()
 	local R = rules()
 	-- `base-assign lane=mid rim=4450,3935`; the Dire Ancient from bots/lib/data/site.lua (5517,4981). Lina, Muerta and

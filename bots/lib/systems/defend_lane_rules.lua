@@ -786,7 +786,11 @@ function DefendLaneRules.LoneRimHold(rims, assign, count, bots, pooled)
 	local held = {}
 	for _, rim in ipairs(rims or {}) do
 		-- Only for heroes near the rim (HeroGroupRim: within LONE_HOLD_HERO_ETA; #294, live game on 7132d75, 57:27).
-		if HeroGroupRim(rim) then
+		-- Also a rim 3+ heroes walk to at any ETA when other bots exist to wait for (#294, game 133).
+		local farGroup = rim.lane ~= "base"
+			and (rim.heroesOnWay or 0) >= DefendLaneRules.RIM_GROUP_HEROES
+			and #(bots or {}) >= 2
+		if HeroGroupRim(rim) or farGroup then
 			local members = {}
 			for id, lane in pairs(assign) do
 				if lane == rim.lane then
@@ -838,6 +842,25 @@ function DefendLaneRules.RimCleared(rim)
 		return false
 	end
 	return rim.waveEta == nil or (rim.waveCreeps or 0) == 0 or rim.waveEta > DefendLaneRules.STICKY_NEXT_WAVE
+end
+-- The lane rim RIM_GROUP_HEROES or more enemy heroes walk to, whatever their ETA (StickyRims' gather step, #294, game
+-- 133): the one with the most heroes, then the nearest. GATHER_FAR: a bot at least this far from it (map units, a
+-- choice) may stay on a creep-only rim.
+DefendLaneRules.GATHER_FAR = 3500
+function DefendLaneRules.GatherRim(rims)
+	local best = nil
+	for _, rim in ipairs(rims or {}) do
+		if rim.lane ~= "base" and rim.why ~= nil and (rim.heroesOnWay or 0) >= DefendLaneRules.RIM_GROUP_HEROES then
+			local more = best == nil or rim.heroesOnWay > best.heroesOnWay
+			if best ~= nil and rim.heroesOnWay == best.heroesOnWay then
+				more = (rim.heroEta or 99) < (best.heroEta or 99)
+			end
+			if more then
+				best = rim
+			end
+		end
+	end
+	return best
 end
 -- Which rim without a defender gets one first: heroes on the way within LONE_HOLD_HERO_ETA, the Ancient losing HP, then
 -- the bigger wave (creeps at the rim count twice, a siege or mega creep 3 more). Weights are choices.
@@ -972,6 +995,45 @@ function DefendLaneRules.StickyRims(rims, bots, since, now)
 			rim.alive = true
 		end
 	end
+	-- Gather on a hero rim (#294, game 133, 48:15-49:20: five Dire heroes sieged the bottom range barracks, 28s away
+	-- when the Radiant bots left Roshan: `base-assign ... split=mid:techies,bot:visage heroesSeen=5 heroEta=28`, three
+	-- bots on the creep-only mid rim, Visage alone on the bottom, and four of them died one by one). Whatever the ETA,
+	-- a lane rim RIM_GROUP_HEROES or more heroes walk to takes every bot but one far from it (GATHER_FAR) that stays
+	-- on a creep-only rim; it needs everyone (need 5), and the split-first step below sends nobody alone to a
+	-- creep-only rim meanwhile. LoneRimHold holds a bot that would still go there alone.
+	local gatherRim = DefendLaneRules.GatherRim(rims)
+	if gatherRim ~= nil and #bots < 2 then
+		gatherRim = nil
+	end
+	if gatherRim ~= nil then
+		local stay = nil
+		for _, b in ipairs(bots) do
+			local rim = byLane[previous[b.id] or ""]
+			if
+				rim ~= nil
+				and rim ~= gatherRim
+				and (rim.heroesOnWay or 0) < DefendLaneRules.RIM_GROUP_HEROES
+				and RimDist(b, gatherRim.lane) >= DefendLaneRules.GATHER_FAR
+				and (stay == nil or RimDist(b, gatherRim.lane) > RimDist(stay, gatherRim.lane))
+			then
+				stay = b
+			end
+		end
+		gatherRim.need = math.max(gatherRim.need or 0, 5)
+		gatherRim.alive = true
+		for _, b in ipairs(bots) do
+			if not taken[b.id] and b ~= stay then
+				if previous[b.id] ~= nil and previous[b.id] ~= gatherRim.lane then
+					info.moved[b.id] = "gather"
+				end
+				info.kept[b.id] = nil
+				previous[b.id] = gatherRim.lane
+				sticky[b.id] = true
+				taken[b.id] = true
+			end
+		end
+		info.gather = gatherRim.lane
+	end
 	-- Split first.
 	local covered, free, needy, uncovered = {}, {}, {}, {}
 	for _, b in ipairs(bots) do
@@ -985,7 +1047,8 @@ function DefendLaneRules.StickyRims(rims, bots, since, now)
 		end
 	end
 	for _, rim in ipairs(rims) do
-		if rim.why ~= nil and (rim.need or 0) > 0 then
+		-- No bot is sent alone to a creep-only rim while a hero rim gathers (the far one that stays has it already).
+		if rim.why ~= nil and (rim.need or 0) > 0 and (gatherRim == nil or rim == gatherRim) then
 			needy[#needy + 1] = rim
 			if covered[rim.lane] == nil then
 				uncovered[#uncovered + 1] = rim
