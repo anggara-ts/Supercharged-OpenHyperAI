@@ -8040,10 +8040,12 @@ do
 		end
 		if DotaTime() >= (bot._tpHoldLogAt or -999) then
 			bot._tpHoldLogAt = DotaTime() + 5
+			-- alive= the enemy heroes alive when a base siege holds it (#405: defend.lua clears a siege under 3).
+			local siege = why == "base-siege" and Fu.Utils.GameStates ~= nil and Fu.Utils.GameStates.baseSiege or nil
 			pcall(
 				print,
 				string.format(
-					"[SHy-TP] t=%.0f %s tp-hold why=%s reason=%s mode=%s enemies=%d allies=%d to=%.0f,%.0f",
+					"[SHy-TP] t=%.0f %s tp-hold why=%s reason=%s mode=%s enemies=%d allies=%d to=%.0f,%.0f alive=%s",
 					DotaTime(),
 					(string.gsub(botName, "npc_dota_hero_", "")),
 					why,
@@ -8052,7 +8054,8 @@ do
 					enemies,
 					allies,
 					target.x,
-					target.y
+					target.y,
+					siege ~= nil and tostring(siege.alive or "-") or "-"
 				)
 			)
 		end
