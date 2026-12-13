@@ -141,7 +141,7 @@ The dump reads the live tables, so it also lists what OpenHyperAI defines or rep
 - Engine globals that our scripts wrap (the engine has them; ours adds checks or logging): `GetScriptDirectory`, `GetTeamPlayers`, `GetUnitToLocationDistance`, `GetUnitToUnitDistance`, `RandomFloat`, `next`, `print`.
 - Methods added to `CDOTA_Bot_Script` by `bots/lib/systems/global_overrides.lua`: `OriginalGetHealth`, `OriginalGetMaxHealth`, and `GetUnitToLocationDistance` as a method (the engine only has the global). It also wraps these engine methods: `ActionImmediate_SwapItems`, `ActionPush_UseAbility`, `Action_AttackUnit`, `Action_UseAbility`, `GetAbilityByName`, `GetAssignedLane`, `GetAttackRange`, `GetAttackTarget`, `GetCastRange`, `GetHealth`, `GetLocation`, `GetMagicResist`, `GetMana`, `GetMaxHealth`, `GetMaxMana`, `GetNearbyCreeps`, `GetNearbyHeroes`, `GetNearbyLaneCreeps`, `GetNearbyNeutralCreeps`, `GetNearbyTowers`, `GetTarget`, `GetUnitName`, `HasModifier`, `IsAttackImmune`, `IsChanneling`, `IsIllusion`, `IsInvulnerable`, `IsMagicImmune`, `IsUsingAbility`, `NumModifiers`, `WasRecentlyDamagedByAnyHero`. `bots/lib/systems/order_restrict.lua` (installed last by
   `global_overrides.lua`) wraps every unit order, `Action_*`, `ActionPush_*` and `ActionQueue_*` except `*_Delay` and
-  `Action_ClearActions`, to drop the orders of a unit whose commands are restricted (see "Calls the engine refuses").
+  `Action_ClearActions`, to drop the orders of a unit Bex has swallowed (see "Calls the engine refuses").
 - Three of those wrappers answer `nil` for any unit that is not a hero: `GetNearbyTowers`, `IsIllusion` and `WasRecentlyDamagedByAnyHero`. A summon, brewling or ward gets `nil`, not an empty table, so `pairs(unit:GetNearbyTowers(...))` stops the think with "bad argument #1 to 'pairs' (table expected, got nil)" (game 085: `primal_split.lua:357`, #13). Minion code guards the result (`or {}`) or scans `GetUnitList(UNIT_LIST_*_BUILDINGS)` by distance, as `minion_lib/utils.lua` `GetWeakestTower` does.
 
 ### Globals in the files the engine loads (#13)
@@ -269,12 +269,14 @@ apart. A global written by a `require`d module (`bots/lib/`, `bots/heroes/`) is 
     from the game data. Our own and our teammates' abilities read it (`item_ability.lua`, the hero files).
   - Any order (move, attack, cast) on a unit whose commands are restricted (game 138, #348): the **server** console,
     which the `-condebug` log does hold, prints "tried to execute invalid order (74). Unit can't perform command, unit
-    has commands restricted." for each one, without the unit or the order. Game 138 had 342: 191 in the 0-6 s after
-    Bex's Engorge (the console's "Adding buff modifier_bex_engorge_victim from npc_dota_hero_bex on ..."; the tooltip
-    calls it `modifier_bex_howling_mass_victim`, "Out of world and invulnerable"), at 18-22 a second. A Mad hero
-    (`modifier_bex_madness_debuff`, a forced attack on an ally) is expected to refuse them too (unverified).
-    `bots/lib/systems/order_restrict.lua` drops them before they reach the engine (`[SHy-THINK] skip why=engorged|mad`).
-    Most other bursts of that game have no Engorge or Madness line near them; their cause is not known.
+    has commands restricted." for each one, without the unit or the order. Game 138 had 342: 210 from 1 s before to
+    6 s after one of Bex's Engorges (the console's "Adding buff modifier_bex_engorge_victim from npc_dota_hero_bex on
+    ..."; the tooltip calls it `modifier_bex_howling_mass_victim`, "Out of world and invulnerable"), at 18-22 a second.
+    `bots/lib/systems/order_restrict.lua` drops a swallowed unit's orders before they reach the engine
+    (`[SHy-THINK] skip why=engorged`). A Mad hero (`modifier_bex_madness_debuff`, the tooltip's forced attack on an
+    ally) showed no such burst: 3 refusals in all in the three windows where Bex saw a hero Mad with no Engorge near,
+    so its orders go through and are only counted (`[SHy-THINK] watch why=mad`, `watch-end ... sent=`). The other 129
+    have no Engorge or Madness line near them; their cause is not known.
 
 The bot handle (`GetBot()`) exposes the same 220 functions as `CDOTA_Bot_Script`.
 

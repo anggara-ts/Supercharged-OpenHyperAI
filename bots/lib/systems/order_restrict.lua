@@ -1,32 +1,39 @@
--- Orders of a unit whose commands the engine restricts (#348, game 138). While Bex has swallowed a unit (Engorge) or
--- it is Mad, the engine refuses every move, attack and cast order it is given: the server console prints
+-- Orders of a unit whose commands the engine restricts (#348, game 138). While Bex has swallowed a unit (Engorge),
+-- the engine refuses every move, attack and cast order it is given: the server console prints
 -- "tried to execute invalid order (74). Unit can't perform command, unit has commands restricted." for each one
--- (game 138: 342 such lines, bursts of 18-22 a second for 0-6 s after an Engorge). The bots' own thinks keep
--- sending them, so the order wrappers drop them here instead: the engine would refuse them anyway, so no decision
--- changes, and Bex's own orders are not touched (she is never swallowed or Mad).
+-- (game 138: 342 such lines, 210 of them from 1 s before to 6 s after an Engorge, at 18-22 a second). The bots' own
+-- thinks keep sending them, so the order wrappers drop them here instead: the engine would refuse them anyway, so no
+-- decision changes, and Bex's own orders are not touched (she is never swallowed).
 --
 -- Modifier names, read on the unit itself through the engine's HasModifier (the HasModifier wrapper in
 -- global_overrides.lua answers false for a unit that can't be seen, and a swallowed unit is out of the world):
---   - Engorge: the server console prints "Adding buff modifier_bex_engorge_victim from npc_dota_hero_bex on
---     npc_dota_hero_shadow_demon" (game 138); abilities_english.txt (game files 2026-12-11) has the tooltip under
---     modifier_bex_howling_mass_victim ("Engorged! Out of world and invulnerable inside of Bex & Bogg"). Both are read.
---   - Madness: modifier_bex_madness_debuff ("MADNESS: Attacking a nearby allied hero - or yourself."; bex_madness:
---     "Mad heroes ... automatically attack the nearest allied hero, or themselves", debuff_duration 2.5, +1 talent).
---     That a Mad hero's every order is refused is read from the tooltip (a forced attack, like Berserker's Call);
---     unverified in a game, [SHy-THINK] skip why=mad lines show it.
--- Only in a game with Bex in it (either team): no engine read in any other game.
+--   - Engorge (orders dropped): the server console prints "Adding buff modifier_bex_engorge_victim from
+--     npc_dota_hero_bex on npc_dota_hero_shadow_demon" (game 138); abilities_english.txt (game files 2026-12-11) has
+--     the tooltip under modifier_bex_howling_mass_victim ("Engorged! Out of world and invulnerable inside of Bex &
+--     Bogg"). Both are read.
+--   - Madness (orders counted, not dropped): modifier_bex_madness_debuff ("MADNESS: Attacking a nearby allied hero -
+--     or yourself."; bex_madness: "Mad heroes ... automatically attack the nearest allied hero, or themselves",
+--     debuff_duration 2.5, +1 talent). The tooltip reads like a forced attack, but game 138 does not show the engine
+--     refusing a Mad hero's orders: in the three windows where Bex saw a hero Mad with no Engorge near, 3 refusals in
+--     all, where a swallowed hero gives 10-25 a second. Dropping them could cost a Mad hero his BKB or escape, so
+--     they go through and the watch line counts them (sent=), to set against the console's refusals in that window.
+-- Only in a game with Bex in it (either team): once the game clock passed 0 with no Bex picked, the wrappers only
+-- read a flag.
 --
 -- Logs, once per restriction and unit (not per order):
---   [SHy-THINK] t= <hero> skip why=engorged|mad method=<first dropped order> seen= invulnerable=
---   [SHy-THINK] t= <hero> skip-end why= secs=<first to last dropped order> dropped=<orders dropped>
+--   [SHy-THINK] t= <hero> skip why=engorged method=<first dropped order> seen= invulnerable=
+--   [SHy-THINK] t= <hero> skip-end why=engorged secs=<first to last dropped order> dropped=<orders dropped>
+--   [SHy-THINK] t= <hero> watch why=mad method=<first order> seen= invulnerable=
+--   [SHy-THINK] t= <hero> watch-end why=mad secs=<first to last order> sent=<orders sent to the engine>
 -- seen= / invulnerable= are CanBeSeen and IsInvulnerable (through its wrapper, as ShouldSkipBotThink reads it) on the
--- unit at the first drop: they show whether the mode thinks of a swallowed hero were already skipped.
+-- unit at the first order: they show whether the mode thinks of a swallowed hero were already skipped.
 local OrderRestrict = {}
 
+-- { modifier, why, drop }: drop false only watches (counts the orders, lets them through).
 OrderRestrict.MODIFIERS = {
-	{ "modifier_bex_engorge_victim", "engorged" },
-	{ "modifier_bex_howling_mass_victim", "engorged" },
-	{ "modifier_bex_madness_debuff", "mad" },
+	{ "modifier_bex_engorge_victim", "engorged", true },
+	{ "modifier_bex_howling_mass_victim", "engorged", true },
+	{ "modifier_bex_madness_debuff", "mad", false },
 }
 -- Heroes that apply them: Rubick can only steal The Howling Mass when Bex is in the game.
 OrderRestrict.HEROES = { npc_dota_hero_bex = true }
@@ -55,31 +62,35 @@ for _, prefix in ipairs({ "Action_", "ActionPush_", "ActionQueue_" }) do
 	end
 end
 
-local RECHECK_PRESENT = 30 -- game seconds between looks for a Bex while none is found (picks, a late reconnect)
+local RECHECK_PRESENT = 30 -- game seconds between looks for a Bex before the clock passes 0 (picks still running)
 
 -- The engine's HasModifier (Install sets it; the class method until then).
 local rawHasModifier = nil
 local present = false
+local absent = false -- no Bex once the clock passed 0: no more looks this game
 local presentCheckedAt = nil
 
--- Pure: the restriction a unit is under, given a HasModifier(unit, name) read; nil when none.
+-- Pure: the restriction a unit is under, given a HasModifier(unit, name) read: why and whether its orders are
+-- dropped; nil when none.
 function OrderRestrict.WhyFrom(hasModifier, unit)
 	for _, entry in ipairs(OrderRestrict.MODIFIERS) do
 		if hasModifier(unit, entry[1]) then
-			return entry[2]
+			return entry[2], entry[3]
 		end
 	end
-	return nil
+	return nil, false
 end
 
--- True when a hero that restricts orders was picked on either team. Read again every RECHECK_PRESENT seconds until
--- one is found.
+-- True when a hero that restricts orders was picked on either team.
 function OrderRestrict.Present()
 	if present then
 		return true
 	end
+	if absent then
+		return false
+	end
 	local now = DotaTime()
-	if presentCheckedAt ~= nil and now - presentCheckedAt < RECHECK_PRESENT then
+	if presentCheckedAt ~= nil and now - presentCheckedAt < RECHECK_PRESENT and now <= 0 then
 		return false
 	end
 	presentCheckedAt = now
@@ -91,19 +102,20 @@ function OrderRestrict.Present()
 			end
 		end
 	end
+	absent = now > 0
 	return false
 end
 
--- The unit's restriction this frame (kept on the handle until GameTime() changes; never longer).
+-- The unit's restriction this frame (kept on the handle until GameTime() changes; never longer): why, drop.
 function OrderRestrict.Why(unit)
 	local frame = GameTime()
-	if unit._orderRestrictFrame == frame then
-		return unit._orderRestrictWhy or nil
+	if unit._orderRestrictFrame ~= frame then
+		local why, drop = OrderRestrict.WhyFrom(rawHasModifier or CDOTA_Bot_Script.HasModifier, unit)
+		unit._orderRestrictFrame = frame
+		unit._orderRestrictWhy = why or false
+		unit._orderRestrictDrop = drop
 	end
-	local why = OrderRestrict.WhyFrom(rawHasModifier or CDOTA_Bot_Script.HasModifier, unit)
-	unit._orderRestrictFrame = frame
-	unit._orderRestrictWhy = why or false
-	return why
+	return unit._orderRestrictWhy or nil, unit._orderRestrictDrop
 end
 
 local function UnitName(unit)
@@ -123,12 +135,14 @@ end
 local function LogEnd(unit, state)
 	print(
 		string.format(
-			"[SHy-THINK] t=%.0f %s skip-end why=%s secs=%.1f dropped=%d",
+			"[SHy-THINK] t=%.0f %s %s why=%s secs=%.1f %s=%d",
 			DotaTime(),
 			UnitName(unit),
+			state.drop and "skip-end" or "watch-end",
 			state.why,
 			state.lastAt - state.since,
-			state.dropped
+			state.drop and "dropped" or "sent",
+			state.orders
 		)
 	)
 end
@@ -138,7 +152,7 @@ function OrderRestrict.Drop(unit, method)
 	if not OrderRestrict.Present() then
 		return false
 	end
-	local why = OrderRestrict.Why(unit)
+	local why, drop = OrderRestrict.Why(unit)
 	local state = unit._orderRestrict
 	if why == nil then
 		if state ~= nil then
@@ -152,13 +166,14 @@ function OrderRestrict.Drop(unit, method)
 		if state ~= nil then
 			LogEnd(unit, state)
 		end
-		state = { why = why, since = now, lastAt = now, dropped = 0 }
+		state = { why = why, drop = drop, since = now, lastAt = now, orders = 0 }
 		unit._orderRestrict = state
 		print(
 			string.format(
-				"[SHy-THINK] t=%.0f %s skip why=%s method=%s seen=%s invulnerable=%s",
+				"[SHy-THINK] t=%.0f %s %s why=%s method=%s seen=%s invulnerable=%s",
 				now,
 				UnitName(unit),
+				drop and "skip" or "watch",
 				why,
 				method,
 				EngineRead(unit, "CanBeSeen"),
@@ -166,9 +181,9 @@ function OrderRestrict.Drop(unit, method)
 			)
 		)
 	end
-	state.dropped = state.dropped + 1
+	state.orders = state.orders + 1
 	state.lastAt = now
-	return true
+	return drop
 end
 
 -- Wraps the unit orders of CDOTA_Bot_Script. Install it after every other order wrapper (global_overrides.lua, at

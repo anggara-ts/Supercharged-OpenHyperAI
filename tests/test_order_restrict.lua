@@ -1,6 +1,6 @@
--- bots/lib/systems/order_restrict.lua (#348, game 138): while Bex has swallowed a unit (Engorge) or it is Mad, the
--- engine refuses its orders ("(74) ... unit has commands restricted", 342 lines in game 138); the order wrappers drop
--- them and print [SHy-THINK] skip / skip-end once per restriction.
+-- bots/lib/systems/order_restrict.lua (#348, game 138): while Bex has swallowed a unit (Engorge), the engine refuses
+-- its orders ("(74) ... unit has commands restricted", 342 lines in game 138); the order wrappers drop them and print
+-- [SHy-THINK] skip / skip-end once per restriction. A Mad unit's orders go through and are counted (watch / watch-end).
 local T = ...
 local Stub = T.stub
 
@@ -105,12 +105,26 @@ T.test("order restrict: a swallowed hero's orders are dropped, one skip and one 
 	T.ok(string.find(ended[1], "skip-end why=engorged secs=0.0 dropped=3", 1, true), ended[1])
 end)
 
-T.test("order restrict: a Mad hero's orders are dropped too", function()
+T.test("order restrict: a Mad hero's orders go through and are counted (game 138 shows no refusals)", function()
 	local bot, calls = load()
 	bot._mods = { [MAD] = true }
 	bot:Action_MoveToLocation(Vector(0, 0, 0))
-	T.eq(calls.Action_MoveToLocation, 0, "dropped")
-	T.ok(string.find(lines("skip why=")[1] or "", "skip why=mad", 1, true), "why=mad")
+	nextFrame()
+	bot:ActionQueue_AttackUnit(Stub.newUnit({}), true)
+	T.eq(calls.Action_MoveToLocation, 1, "the move reaches the engine")
+	T.eq(calls.ActionQueue_AttackUnit, 1, "the attack reaches the engine")
+	T.eq(#lines("skip"), 0, "no skip line")
+	local watch = lines("watch why=")
+	T.eq(#watch, 1, "one watch line")
+	T.ok(string.find(watch[1], "shadow_demon watch why=mad method=Action_MoveToLocation", 1, true), watch[1])
+	nextFrame()
+	bot._mods = { [ENGORGE] = true }
+	bot:Action_MoveToLocation(Vector(0, 0, 0))
+	T.eq(calls.Action_MoveToLocation, 1, "swallowed while Mad: dropped")
+	local ended = lines("watch-end")
+	T.eq(#ended, 1, "the Madness watch ends when the Engorge starts")
+	T.ok(string.find(ended[1], "watch-end why=mad secs=0.0 sent=2", 1, true), ended[1])
+	T.eq(#lines("skip why=engorged"), 1, "and the skip starts")
 end)
 
 T.test("order restrict: one answer per frame, read again on the next", function()
