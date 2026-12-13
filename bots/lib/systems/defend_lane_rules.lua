@@ -1490,18 +1490,36 @@ local function HasIncumbent(rim, since)
 	end
 	return false
 end
--- The one rim the cap keeps a bot on: a threatened rim before one with no threat left, the base rim's wave before a
--- lane's, then the rim whose bot is already there (no churn), then the more urgent (RimUrgency). nil: none (no threat
--- and nobody on a capped rim).
-function DefendLaneRules.WindowCapLane(capRims, since)
+-- A bot holds this rim and StickyRims would keep it there: it has had the rim under STICKY_MIN seconds, or the rim's
+-- wave is not cleared (RimCleared).
+local function KeptHere(rim, since, now)
+	for _, entry in pairs(since or {}) do
+		if entry.on and not entry.pull and entry.lane == rim.lane then
+			local secs = (now or 0) - (entry.at or now or 0)
+			if (secs >= 0 and secs < DefendLaneRules.STICKY_MIN) or not DefendLaneRules.RimCleared(rim) then
+				return true
+			end
+		end
+	end
+	return false
+end
+-- The one rim the cap keeps a bot on: the base rim's wave first; then the rim whose bot StickyRims would keep there
+-- (KeptHere: no hop to the next early wave a second later; the one-second flickers of "early" in the log, top at
+-- t=4150 and none at t=4151); then a threatened rim before one with no threat left; then a rim a bot holds; then the
+-- more urgent (RimUrgency). nil: none (no threat and nobody on a capped rim).
+function DefendLaneRules.WindowCapLane(capRims, since, now)
 	local function before(a, b)
+		local ba, bb = a.why ~= nil and a.lane == "base", b.why ~= nil and b.lane == "base"
+		if ba ~= bb then
+			return ba
+		end
+		local ka, kb = KeptHere(a, since, now), KeptHere(b, since, now)
+		if ka ~= kb then
+			return ka
+		end
 		local ta, tb = a.why ~= nil, b.why ~= nil
 		if ta ~= tb then
 			return ta
-		end
-		local ba, bb = ta and a.lane == "base", tb and b.lane == "base"
-		if ba ~= bb then
-			return ba
 		end
 		local ia, ib = HasIncumbent(a, since), HasIncumbent(b, since)
 		if ia ~= ib then
@@ -1524,7 +1542,8 @@ end
 -- the one the cap kept on another capped rim last second (it follows the cap from rim to rim, so the same hero stays
 -- out of the push instead of a new one each time the cap's rim changes; a bot another rim took is not taken), else
 -- one not pushing, else the nearest. The others are taken off (assign and count changed in place); RimMoves then ends
--- their rim (no move line). Returns { lane = keptLane, kept = bot id or nil, released = sorted ids }.
+-- their rim (no move line). Returns { lane = keptLane, kept = bot id or nil, released = sorted ids of the bots taken
+-- off a rim they held last second (a bot picked and taken off in the same second never left the push) }.
 function DefendLaneRules.WindowCapStrip(capRims, assign, count, bots, since, keptLane)
 	local capped = {}
 	for _, rim in ipairs(capRims or {}) do
@@ -1576,7 +1595,10 @@ function DefendLaneRules.WindowCapStrip(capRims, assign, count, bots, since, kep
 		if lane ~= nil and capped[lane] and b ~= keep then
 			assign[b.id] = nil
 			count[lane] = math.max(0, (count[lane] or 1) - 1)
-			released[#released + 1] = b.id
+			local entry = (since or {})[b.id]
+			if entry ~= nil and entry.on then
+				released[#released + 1] = b.id
+			end
 		end
 	end
 	table.sort(released, function(a, b)
@@ -1625,7 +1647,7 @@ function DefendLaneRules.PlanRims(rims, bots, s)
 				capRims[#capRims + 1] = rim
 			end
 		end
-		capLane = DefendLaneRules.WindowCapLane(capRims, s.since)
+		capLane = DefendLaneRules.WindowCapLane(capRims, s.since, now)
 		for _, rim in ipairs(capRims) do
 			rim.need = rim.lane == capLane and math.min(rim.need or 0, 1) or 0
 		end
