@@ -5,20 +5,42 @@ local X = {}
 local bot
 local stoneFormAbility
 local isAttackingCreepsOrTowers = false
+-- Stone Form (#118, game data 2026-12-11: npc_dota_hero_visage.txt, npc_units.txt, abilities_english.txt):
+-- - each familiar has visage_summon_familiars_stone_form: no target, immediate, 11s cooldown, stun_radius 375,
+--   0.55s delay, then 6s in stone (invulnerable, +150/175/200 HP regen);
+-- - Visage has visage_stone_form_self_cast: no target, immediate, no cooldown, ignores silence. It "orders the
+--   Familiar closest to Visage to cast Stone Form in its current location".
+-- Games 130-132 printed no familiar-stone line at all, so the hero casts the self-cast too (X.ConsiderSelfCast).
+local STONE_ABILITY = "visage_summon_familiars_stone_form"
+local STONE_BUFF = "modifier_visage_summon_familiars_stone_form_buff"
+local STONE_RADIUS = 375
+local STONE_COOLDOWN = 11
+local FAMILIAR_LOW_HP = 0.35
+-- One stun at a time: the stun lands 0.55s after the order and lasts 0.8-1.2s, so a second familiar waits 1.5s.
+local STUN_GAP = 1.5
+local lastStunOrderAt = -999
+-- Orders waiting for their familiar-stone-result line (1s after the order).
+local pendingResults = {}
+local lastFamiliarThinkAt = -999
 function X.Think(ownerBot, minion)
-	X.LogStoneFormResult(minion)
+	bot = ownerBot
+	lastFamiliarThinkAt = DotaTime()
+	X.FlushStoneResults()
+	X.LogStoneState(minion)
 	if Fu.CanNotUseAbility(minion) then
+		if not minion:HasModifier(STONE_BUFF) then
+			X.LogStoneSkip(minion, "-", "busy-" .. X.BusyReason(minion))
+		end
 		return
 	end
-	bot = ownerBot
-	stoneFormAbility = minion:GetAbilityByName("visage_summon_familiars_stone_form")
+	stoneFormAbility = minion:GetAbilityByName(STONE_ABILITY)
 	local stoneFormReason
 	minion.cast_desire, stoneFormReason = X.ConsiderStoneForm(minion, stoneFormAbility)
 	if minion.cast_desire > 0 then
 		-- Stone Form is a no-target spell (game files 7.42: DOTA_ABILITY_BEHAVIOR_NO_TARGET | IMMEDIATE). It was
 		-- ordered as a location cast, which is the wrong order type for it.
 		minion:Action_UseAbility(stoneFormAbility)
-		X.LogStoneForm(minion, stoneFormReason)
+		X.NoteStoneOrder(minion, stoneFormReason, "familiar", bot)
 		return
 	end
 	minion.retreat_desire, minion.retreat_location = X.ConsiderFamiliarRetreat(minion)
@@ -37,75 +59,298 @@ function X.Think(ownerBot, minion)
 		return
 	end
 end
--- [SHy-VISAGE] familiar-stone why=retreat|low-hp|channel|attack: the order, at most once per 3s per familiar.
-function X.LogStoneForm(minion, why)
-	if DotaTime() < (minion._stoneFormLogAt or -999) then
-		return
+-- Which Fu.CanNotUseAbility condition holds (for the skip line only).
+function X.BusyReason(unit)
+	if not unit:IsAlive() then
+		return "dead"
+	elseif unit:IsInvulnerable() then
+		return "invulnerable"
+	elseif unit:IsCastingAbility() or unit:IsUsingAbility() then
+		return "casting"
+	elseif unit:IsChanneling() then
+		return "channel"
+	elseif unit:IsSilenced() then
+		return "silenced"
+	elseif unit:IsStunned() then
+		return "stunned"
+	elseif unit:IsHexed() then
+		return "hexed"
+	elseif unit:IsNightmared() then
+		return "nightmared"
 	end
-	minion._stoneFormLogAt = DotaTime() + 3
-	minion._stoneFormOrderAt = DotaTime()
-	pcall(
-		print,
-		string.format(
-			"[SHy-VISAGE] t=%.0f familiar-stone why=%s hp=%.2f owner-dist=%.0f",
-			DotaTime(),
-			tostring(why),
-			Fu.GetHP(minion),
-			GetUnitToUnitDistance(minion, bot)
-		)
-	)
+	return "other"
 end
--- [SHy-VISAGE] familiar-stone-result stone=yes|no: 1s after a logged order, is the familiar in Stone Form
--- (6s, game files)? "no" means the order did not go through.
-function X.LogStoneFormResult(minion)
-	local orderAt = minion._stoneFormOrderAt
-	if orderAt == nil or DotaTime() < orderAt + 1 then
-		return
+-- Why the familiar's own Stone Form cannot be ordered now, or nil.
+function X.StoneAbilityBlock(ability)
+	if ability == nil or ability:IsNull() then
+		return "no-ability"
+	elseif ability:IsHidden() then
+		return "hidden"
+	elseif not ability:IsTrained() then
+		return "untrained"
+	elseif not ability:IsActivated() then
+		return "inactive"
+	elseif not ability:IsCooldownReady() then
+		return "cooldown"
+	elseif not ability:IsFullyCastable() then
+		return "not-castable"
 	end
-	minion._stoneFormOrderAt = nil
-	local inStone = minion:HasModifier("modifier_visage_summon_familiars_stone_form_buff")
-	pcall(
-		print,
-		string.format("[SHy-VISAGE] t=%.0f familiar-stone-result stone=%s", DotaTime(), inStone and "yes" or "no")
-	)
+	return nil
 end
-function X.ConsiderStoneForm(minion, ability)
-	if not Fu.CanCastAbility(ability) or minion:HasModifier("modifier_visage_summon_familiars_stone_form_buff") then
-		return BOT_ACTION_DESIRE_NONE
+function X.StoneRadius(ability)
+	local radius = 0
+	if ability ~= nil and not ability:IsNull() then
+		radius = ability:GetSpecialValueInt("stun_radius") or 0
 	end
-	local stunRadius = ability:GetSpecialValueInt("stun_radius")
-	local nearbyEnemies = minion:GetNearbyHeroes(stunRadius, true, BOT_MODE_NONE)
-	if Fu.IsRetreating(bot) then
+	if radius <= 0 then
+		radius = STONE_RADIUS
+	end
+	return radius
+end
+function X.IsStunWhy(why)
+	return why == "retreat" or why == "channel" or why == "attack" or why == "fight"
+end
+-- When a familiar should turn to stone, whoever orders it (the familiar itself or Visage's self-cast):
+-- retreat: an enemy hero chasing and hitting the retreating owner is in the stun radius;
+-- low-hp: the familiar is under 35% HP (stone makes it invulnerable and heals it);
+-- channel: a channelling enemy hero is in the stun radius;
+-- attack / fight: the familiar's attack target, or the owner's target, is an enemy hero in the stun radius.
+function X.StoneFormWhy(familiar, owner, radius)
+	local nearbyEnemies = familiar:GetNearbyHeroes(radius, true, BOT_MODE_NONE) or {}
+	if Fu.IsRetreating(owner) then
 		for _, enemyHero in pairs(nearbyEnemies) do
 			if
 				Fu.IsValidHero(enemyHero)
 				and Fu.CanCastOnNonMagicImmune(enemyHero)
-				and Fu.IsChasingTarget(enemyHero, bot)
+				and Fu.IsChasingTarget(enemyHero, owner)
 				and not Fu.IsSuspiciousIllusion(enemyHero)
 				and not MinionUtils.CantMove(enemyHero)
-				and bot:WasRecentlyDamagedByHero(enemyHero, 3.0)
+				and owner:WasRecentlyDamagedByHero(enemyHero, 3.0)
 			then
-				return BOT_ACTION_DESIRE_HIGH, "retreat"
+				return "retreat"
 			end
 		end
 	end
-	if Fu.GetHP(minion) < 0.35 then
-		return BOT_ACTION_DESIRE_HIGH, "low-hp"
+	if Fu.GetHP(familiar) < FAMILIAR_LOW_HP then
+		return "low-hp"
 	end
 	for _, enemyHero in pairs(nearbyEnemies) do
 		if Fu.IsValidHero(enemyHero) and Fu.CanCastOnNonMagicImmune(enemyHero) and enemyHero:IsChanneling() then
-			return BOT_ACTION_DESIRE_HIGH, "channel"
+			return "channel"
 		end
 	end
-	local attackTarget = minion:GetAttackTarget()
+	local attackTarget = familiar:GetAttackTarget()
 	if
 		Fu.IsValidHero(attackTarget)
-		and not Fu.IsSuspiciousIllusion(attackTarget)
+		and Fu.CanCastOnNonMagicImmune(attackTarget)
 		and not Fu.IsDisabled(attackTarget)
+		and GetUnitToUnitDistance(familiar, attackTarget) <= radius
 	then
-		return BOT_ACTION_DESIRE_HIGH, "attack"
+		return "attack"
 	end
-	return BOT_ACTION_DESIRE_NONE
+	local ownerTarget = Fu.GetProperTarget(owner)
+	if
+		Fu.IsValidHero(ownerTarget)
+		and ownerTarget:GetTeam() ~= owner:GetTeam()
+		and Fu.CanCastOnNonMagicImmune(ownerTarget)
+		and not Fu.IsDisabled(ownerTarget)
+		and GetUnitToUnitDistance(familiar, ownerTarget) <= radius
+	then
+		return "fight"
+	end
+	return nil
+end
+function X.ConsiderStoneForm(minion, ability)
+	local now = DotaTime()
+	if minion:HasModifier(STONE_BUFF) or now < (minion._stoneFormOrderAt or -999) + 1.5 then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local blocked = X.StoneAbilityBlock(ability)
+	if blocked == "cooldown" then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local why = X.StoneFormWhy(minion, bot, X.StoneRadius(ability))
+	if why == nil then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	if blocked ~= nil then
+		X.LogStoneSkip(minion, why, blocked)
+		return BOT_ACTION_DESIRE_NONE
+	end
+	if X.IsStunWhy(why) and now < lastStunOrderAt + STUN_GAP then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	return BOT_ACTION_DESIRE_HIGH, why
+end
+-- Visage's own Stone Form button (visage_stone_form_self_cast) for the familiar closest to him. Returns desire,
+-- familiar, why. Scans at most every 0.3s.
+function X.ConsiderSelfCast(owner, selfCastAbility)
+	X.FlushStoneResults()
+	if
+		selfCastAbility == nil
+		or selfCastAbility:IsNull()
+		or selfCastAbility:IsHidden()
+		or not selfCastAbility:IsTrained()
+		or not selfCastAbility:IsFullyCastable()
+	then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local now = DotaTime()
+	if now < (owner._stoneSelfCastScanAt or -999) then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	owner._stoneSelfCastScanAt = now + 0.3
+	local familiar, familiarCount = X.ClosestFamiliar(owner)
+	X.LogStoneScan(owner, familiar, familiarCount)
+	if familiar == nil or familiar:HasModifier(STONE_BUFF) or now < (familiar._stoneFormOrderAt or -999) + 1.5 then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local why = X.StoneFormWhy(familiar, owner, X.StoneRadius(selfCastAbility))
+	if why == nil or X.IsStunWhy(why) and now < lastStunOrderAt + STUN_GAP then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	-- The self-cast has no cooldown of its own; the familiar's Stone Form has 11s.
+	local ability = familiar:GetAbilityByName(STONE_ABILITY)
+	if ability ~= nil and not ability:IsNull() then
+		if not ability:IsCooldownReady() then
+			return BOT_ACTION_DESIRE_NONE
+		end
+	elseif now < (familiar._stoneLastAt or -999) + STONE_COOLDOWN then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	return BOT_ACTION_DESIRE_HIGH, familiar, why
+end
+function X.ClosestFamiliar(owner)
+	local closest, closestDist, count = nil, math.huge, 0
+	for _, unit in pairs(GetUnitList(UNIT_LIST_ALLIES) or {}) do
+		if MinionUtils.IsValidUnit(unit) and MinionUtils.IsFamiliar(unit) then
+			count = count + 1
+			local dist = GetUnitToUnitDistance(owner, unit)
+			if dist < closestDist then
+				closest, closestDist = unit, dist
+			end
+		end
+	end
+	return closest, count
+end
+-- [SHy-VISAGE] familiar-stone why= by=familiar|hero: the order, at most once per 3s per familiar. The result is
+-- checked 1s later (X.FlushStoneResults).
+function X.NoteStoneOrder(familiar, why, by, owner)
+	local now = DotaTime()
+	familiar._stoneFormOrderAt = now
+	familiar._stoneLastAt = now
+	if X.IsStunWhy(why) then
+		lastStunOrderAt = now
+	end
+	if now < (familiar._stoneFormLogAt or -999) then
+		return
+	end
+	familiar._stoneFormLogAt = now + 3
+	if #pendingResults < 20 then
+		pendingResults[#pendingResults + 1] = { unit = familiar, at = now, by = by, why = why }
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-VISAGE] t=%.0f visage familiar-stone why=%s by=%s hp=%.2f owner-dist=%.0f",
+			now,
+			tostring(why),
+			tostring(by),
+			Fu.GetHP(familiar),
+			owner ~= nil and GetUnitToUnitDistance(familiar, owner) or -1
+		)
+	)
+end
+-- [SHy-VISAGE] familiar-stone-result stone=yes|no: 1s after a logged order, is the familiar in Stone Form? "no"
+-- means the order did not go through (or the familiar died).
+function X.FlushStoneResults()
+	if #pendingResults == 0 then
+		return
+	end
+	local now = DotaTime()
+	local kept = {}
+	for _, entry in ipairs(pendingResults) do
+		if now < entry.at + 1 then
+			kept[#kept + 1] = entry
+		else
+			local unit = entry.unit
+			local alive = unit ~= nil and not unit:IsNull() and unit:IsAlive()
+			local inStone = alive and unit:HasModifier(STONE_BUFF)
+			pcall(
+				print,
+				string.format(
+					"[SHy-VISAGE] t=%.0f visage familiar-stone-result stone=%s by=%s why=%s alive=%s",
+					now,
+					inStone and "yes" or "no",
+					tostring(entry.by),
+					tostring(entry.why),
+					alive and "yes" or "no"
+				)
+			)
+		end
+	end
+	pendingResults = kept
+end
+-- [SHy-VISAGE] familiar-stone-state: once per familiar, what its own Stone Form handle looks like.
+function X.LogStoneState(minion)
+	if minion._stoneStateLogged then
+		return
+	end
+	minion._stoneStateLogged = true
+	local ability = minion:GetAbilityByName(STONE_ABILITY)
+	local found = ability ~= nil and not ability:IsNull()
+	pcall(
+		print,
+		string.format(
+			"[SHy-VISAGE] t=%.0f visage familiar-stone-state unit=%s ability=%s level=%d hidden=%s trained=%s castable=%s cooldown=%.1f block=%s",
+			DotaTime(),
+			tostring(minion:GetUnitName()),
+			found and "found" or "nil",
+			found and ability:GetLevel() or -1,
+			tostring(found and ability:IsHidden()),
+			tostring(found and ability:IsTrained()),
+			tostring(found and ability:IsFullyCastable()),
+			found and ability:GetCooldownTimeRemaining() or -1,
+			tostring(X.StoneAbilityBlock(ability))
+		)
+	)
+end
+-- [SHy-VISAGE] familiar-stone-skip why= blocked=: a reason to stone held back by a gate, once per familiar per gate.
+function X.LogStoneSkip(minion, why, blocked)
+	minion._stoneSkipLogged = minion._stoneSkipLogged or {}
+	if minion._stoneSkipLogged[blocked] then
+		return
+	end
+	minion._stoneSkipLogged[blocked] = true
+	pcall(
+		print,
+		string.format(
+			"[SHy-VISAGE] t=%.0f visage familiar-stone-skip why=%s blocked=%s hp=%.2f",
+			DotaTime(),
+			tostring(why),
+			tostring(blocked),
+			Fu.GetHP(minion)
+		)
+	)
+end
+-- [SHy-VISAGE] familiar-stone-scan: every 60s from Visage, how many familiars his scan finds and how long ago a
+-- familiar last ran MinionThink (minion-think-age; a large age means the engine does not run it for familiars).
+function X.LogStoneScan(owner, familiar, familiarCount)
+	local now = DotaTime()
+	if now < (owner._stoneScanLogAt or -999) then
+		return
+	end
+	owner._stoneScanLogAt = now + 60
+	pcall(
+		print,
+		string.format(
+			"[SHy-VISAGE] t=%.0f visage familiar-stone-scan familiars=%d closest-dist=%.0f minion-think-age=%.0f",
+			now,
+			familiarCount or 0,
+			familiar ~= nil and GetUnitToUnitDistance(owner, familiar) or -1,
+			now - lastFamiliarThinkAt
+		)
+	)
 end
 function X.ConsiderFamiliarRetreat(minion)
 	if minion:HasModifier("modifier_visage_summon_familiars_stone_form_buff") then

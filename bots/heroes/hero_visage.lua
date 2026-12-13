@@ -4,6 +4,7 @@ local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
+local Familiars = require(GetScriptDirectory() .. "/lib/hero/minion_lib/familiars")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -128,6 +129,10 @@ local silentAsTheGraveAbility =
 	SafeAbility(bot:GetAbilityByName("visage_silent_as_the_grave"), "visage_silent_as_the_grave", "visage")
 local summonFamiliarsAbility =
 	SafeAbility(bot:GetAbilityByName("visage_summon_familiars"), "visage_summon_familiars", "visage")
+-- Stone Form for the familiar closest to Visage (no target, no cooldown; game data 2026-12-11). #118: games 130-132
+-- learned it to level 3 and never cast it, and the familiars never turned to stone by themselves either.
+local stoneFormSelfCastAbility =
+	SafeAbility(bot:GetAbilityByName("visage_stone_form_self_cast"), "visage_stone_form_self_cast", "visage")
 local graveChillDesire, graveChillTarget
 local soulAssumptionDesire, soulAssumptionTarget
 local gravekeepersCloakDesire
@@ -144,6 +149,12 @@ function X.SkillsComplement()
 	isEngaging = context.isEngaging
 	isAttacking = Fu.IsAttacking(bot)
 	botTarget = context.target
+	local stoneFormDesire, stoneFormFamiliar, stoneFormWhy = Familiars.ConsiderSelfCast(bot, stoneFormSelfCastAbility)
+	if stoneFormDesire > 0 then
+		bot:Action_UseAbility(stoneFormSelfCastAbility)
+		Familiars.NoteStoneOrder(stoneFormFamiliar, stoneFormWhy, "hero", bot)
+		return
+	end
 	graveChillDesire, graveChillTarget = X.ConsiderGraveChill()
 	if graveChillDesire > 0 then
 		bot:Action_UseAbilityOnEntity(graveChillAbility, graveChillTarget)
