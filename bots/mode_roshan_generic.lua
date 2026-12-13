@@ -1247,17 +1247,17 @@ function Think()
 		bot:Action_MoveToLocation(away)
 		return
 	end
-	if bot._roshDipActive then
-		local dipLocation = Fu.AdjustLocationWithOffsetTowardsFountain(roshanLocation, 300)
-		bot:Action_MoveToLocation(dipLocation)
-		return
-	end
 	-- The step-out keeps Roshan mode (RoshanRules.StepOutDesire, game 132 fix): out of his hits toward our fountain for
 	-- its 3s, then back to the take.
 	if DotaTime() < (bot._roshStepOutUntil or -999) then
 		bot:Action_MoveToLocation(
 			Fu.AdjustLocationWithOffsetTowardsFountain(roshanLocation, RoshanRules.STEP_OUT_OFFSET)
 		)
+		return
+	end
+	if bot._roshDipActive then
+		local dipLocation = Fu.AdjustLocationWithOffsetTowardsFountain(roshanLocation, 300)
+		bot:Action_MoveToLocation(dipLocation)
 		return
 	end
 	if not Fu.Utils.IsValidUnit(roshan) then
