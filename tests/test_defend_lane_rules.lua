@@ -164,46 +164,6 @@ T.test("base split: two waves on two rims split by need, nearest first", functio
 	T.eq(assign.b, nil, "not needed")
 end)
 
-T.test("base split: game 133, five heroes at one rim take the whole free group, never one bot", function()
-	local R = rules()
-	-- Bottom rim: 5 enemy heroes seen, no wave; mid rim: a creep-only wave. Game 133 split them mid:1, bot:1.
-	local rims = {
-		{ lane = "top", why = "early", need = 2, alive = true, heroesSeen = 0 },
-		{ lane = "bot", why = "early", need = 2, alive = true, heroesSeen = 5 },
-	}
-	local five =
-		bots({ { "a", 500, 2000 }, { "b", 900, 2500 }, { "c", 1200, 1800 }, { "d", 1500, 2200 }, { "e", 800, 1900 } })
-	local assign, count = R.AssignRims(rims, five, {})
-	assign, count = R.GatherHeroRim(rims, assign, count, five)
-	T.eq(count.bot, 5, "all five go to the hero rim")
-	T.eq(count.top, 0)
-	-- A far bot (3500+ from the hero rim) may take the creep-only rim; nobody else does.
-	local withFar =
-		bots({ { "a", 500, 5000 }, { "b", 900, 2500 }, { "c", 1200, 1800 }, { "d", 1500, 2200 }, { "e", 800, 1900 } })
-	assign, count = R.AssignRims(rims, withFar, {})
-	local lane, gathered
-	assign, count, lane, gathered = R.GatherHeroRim(rims, assign, count, withFar)
-	T.eq(lane, "bot")
-	T.eq(count.bot, 4)
-	T.eq(count.top, 1)
-	T.eq(assign.a, "top", "the far bot")
-	T.eq(#gathered, 0)
-	-- One bot only: not sent alone to a rim with 3+ heroes, it waits to gather.
-	local one = bots({ { "a", 500, 2000 } })
-	assign, count = R.AssignRims(rims, one, {})
-	assign, count, lane, gathered = R.GatherHeroRim(rims, assign, count, one)
-	T.eq(assign.a, nil)
-	T.eq(count.bot, 0)
-	T.eq(gathered[1], "a")
-	-- Under 3 heroes seen: nothing changes (the 1+1 split by need stays).
-	rims[2].heroesSeen = 2
-	assign, count = R.AssignRims(rims, five, {})
-	local before = count.top
-	assign, count, lane = R.GatherHeroRim(rims, assign, count, five)
-	T.eq(lane, nil)
-	T.eq(count.top, before)
-end)
-
 T.test("base split: a bot keeps its rim mid-wave, a cleared rim frees its bots, heroes pull the group", function()
 	local R = rules()
 	local two = bots({ { "a", 4000, 500 }, { "b", 4500, 3000 } })

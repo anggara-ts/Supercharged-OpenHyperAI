@@ -1019,10 +1019,6 @@ local function BaseAssignment()
 	for _, rim in ipairs(rimList) do
 		local radius = rim == baseRim and DefendLaneRules.BASE_RADIUS or 1600
 		rim.heroes = #Fu.GetLastSeenEnemiesNearLoc(rim == baseRim and ancientLoc or rim.loc, radius)
-		rim.heroesSeen = math.max(
-			rim.heroes,
-			#Fu.GetLastSeenEnemiesNearLoc(rim == baseRim and ancientLoc or rim.loc, DefendLaneRules.GATHER_RADIUS)
-		)
 		rim.why = DefendLaneRules.RimThreat({
 			heroes = rim.heroes,
 			enemyAtRim = rim.enemyAtRim,
@@ -1059,14 +1055,6 @@ local function BaseAssignment()
 		end
 	end
 	local assign, count, keep, held, switchWhy = DefendLaneRules.AssignRims(rimList, bots, previous, heldHero, now)
-	-- #400, game 133: a rim with 3+ enemy heroes takes the whole free group (not 1+1 across rims), never a lone bot.
-	local gatherLane, gathered = nil, {}
-	if held == nil then
-		assign, count, gatherLane, gathered = DefendLaneRules.GatherHeroRim(rimList, assign, count, bots)
-		if gatherLane ~= nil then
-			keep = {}
-		end
-	end
 	baseAssign.assign, baseAssign.rims, baseAssign.count, baseAssign.keep, baseAssign.heldHero =
 		assign, byLane, count, keep, held
 	if held ~= nil and heldHero ~= nil and held.lane ~= heldHero.lane then
@@ -1081,26 +1069,6 @@ local function BaseAssignment()
 				tostring(switchWhy or "hold-over")
 			)
 		)
-	end
-	if gatherLane ~= nil then
-		local gatherRim = byLane[gatherLane]
-		local key = string.format("%s|%d|%d", tostring(gatherLane), gatherRim.heroesSeen, #gathered)
-		if key ~= logKey.gather then
-			logKey.gather = key
-			pcall(
-				print,
-				string.format(
-					"[SHy-DEFEND] t=%.0f %s base-assign why=gather rim=%s heroes=%d ours=%d bots=%d waiting=%d",
-					now,
-					ourTeam == TEAM_DIRE and "dire" or "radiant",
-					tostring(laneNames[gatherLane] or gatherLane),
-					gatherRim.heroesSeen,
-					gatherRim.alliedNear,
-					#bots,
-					#gathered
-				)
-			)
-		end
 	end
 	for _, rim in ipairs(rimList) do
 		local who = {}
