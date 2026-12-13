@@ -276,7 +276,12 @@ end
 --   - for SENT_MIN seconds whatever the count needed, unless it must leave (release): pick="min-time" when it would
 --     have been dropped (not free: its own TP channel, a pusher while we trade). Visage t=2314 was sent with a TP
 --     (eta=3), dropped the next second while channelling it, and its act flipped five times in five seconds;
---   - after that while it is free and fewer than the count needed (pick="kept"), as before.
+--   - after that until it must leave (release), free or not (pick="kept"), and whatever the count needed while we
+--     pre-defend; while we trade, up to the count needed (SPLIT_MAX). Game 132, Dire mid T2 t=1749-1780 (churn=4, the
+--     trade stayed pre-defend): bots at the tower were dropped at sentFor 8-9 because they were not free while doing the
+--     job (an enemy hero near, attack mode, their own TP channel: Templar Assassin t=1749 / 1769, Huskar t=1761 /
+--     1772) and re-picked a second or two later; the count needed also fell with the enemies seen (5, 4, 2).
+-- A sent bot that is not kept gets drop = "release" | "need" (forecast-act drop=).
 -- holdOnly: SPLIT_MAX or fewer go against HOLD_ONLY_ENEMIES or more heroes: they hold behind the tower and poke, no fight.
 DefendForecastRules.SPLIT_MAX = 2
 DefendForecastRules.HOLD_ONLY_ENEMIES = 3
@@ -293,11 +298,15 @@ function DefendForecastRules.Plan(s)
 	local previous = s.previous or {}
 	local acts, cands, kept, older = {}, {}, {}, {}
 	local lateIds = {}
+	local drops = {}
 	for _, b in ipairs(s.bots or {}) do
 		local eligible = b.free and not (trading and b.pusher)
-		if IsSent(previous[b.id]) and not b.release and (b.sentFor or 0) < DefendForecastRules.SENT_MIN then
+		local wasSent = IsSent(previous[b.id])
+		if wasSent and b.release then
+			drops[b.id] = "release"
+		elseif wasSent and (b.sentFor or 0) < DefendForecastRules.SENT_MIN then
 			kept[#kept + 1] = { id = b.id, eta = b.eta, pick = eligible and "kept" or "min-time" }
-		elseif IsSent(previous[b.id]) and eligible and not b.release then
+		elseif wasSent then
 			older[#older + 1] = b
 		elseif eligible and not b.release then
 			if s.towerLow or DefendForecastRules.Late(b, s.theirTake) then
@@ -308,8 +317,10 @@ function DefendForecastRules.Plan(s)
 		end
 	end
 	for _, b in ipairs(older) do
-		if #kept < need then
+		if not trading or #kept < need then
 			kept[#kept + 1] = { id = b.id, eta = b.eta, pick = "kept" }
+		else
+			drops[b.id] = "need"
 		end
 	end
 	local picked = DefendForecastRules.PickDefenders(cands, need - #kept, "disable")
@@ -330,6 +341,7 @@ function DefendForecastRules.Plan(s)
 				eta = b.eta,
 				holdOnly = false,
 				late = lateIds[b.id] == true,
+				drop = drops[b.id],
 			}
 		end
 	end
@@ -359,6 +371,38 @@ end
 DefendForecastRules.LONE_KEEP = 5
 function DefendForecastRules.KeepLone(keptEta, bestEta)
 	return keptEta ~= nil and bestEta ~= nil and keptEta <= bestEta + DefendForecastRules.LONE_KEEP
+end
+
+-- Whether the last lone pick stays. Game 132, radiant spot -6592,-3408 t=2832-2838: muerta > lina > muerta > lina in 6s.
+-- Muerta was "kept" at t=2832 from a pick read long before (the cached pick had no age check: the spot's next lines,
+-- t=3608, kept Lina from t=2838), Lina beat her by 6s at t=2833, fell out of the pool for one read in a fight at t=2835
+-- (busy=4), and came back at t=2838. s:
+--   pickedFor  seconds since the bot became the pick (nil: no previous pick)
+--   readAgo    seconds since the pick was last read (older than LONE_STALE: no previous pick)
+--   present    the bot is alive and ours
+--   released   it is in retreat or at Roshan (it leaves)
+--   busy       it is in a fight (attack, saving an ally)
+--   keptEta, bestEta  its arrival time and the new best's
+-- Kept LONE_MIN seconds whatever the arrival times and fights ("min-time") unless it died or leaves; after that while it
+-- is not in a fight and arrives within LONE_KEEP seconds of the new best ("kept"). Returns keep, why.
+DefendForecastRules.LONE_MIN = 8
+DefendForecastRules.LONE_STALE = 3
+function DefendForecastRules.LoneHold(s)
+	if
+		s.pickedFor == nil
+		or not s.present
+		or s.released
+		or (s.readAgo or math.huge) > DefendForecastRules.LONE_STALE
+	then
+		return false, nil
+	end
+	if s.pickedFor < DefendForecastRules.LONE_MIN then
+		return true, "min-time"
+	end
+	if not s.busy and DefendForecastRules.KeepLone(s.keptEta, s.bestEta) then
+		return true, "kept"
+	end
+	return false, nil
 end
 
 -- A sent bot's desire for the forecast lane's defend mode: above farm (StrengthPush.FARM_CAP 0.7) and a normal push
@@ -412,6 +456,16 @@ DefendForecastRules.GIVE_UP_HP = 0.25
 function DefendForecastRules.GivenUp(hpRatio, enemiesNear)
 	return (hpRatio or 1) < DefendForecastRules.GIVE_UP_HP and (enemiesNear or 0) > 0
 end
+-- Game 132: the radiant mid T2 was given up at t=2301 (hp=0.15), and at t=2304 it got a new forecast (why=wave, the
+-- heroes last seen 5s before) that sent Lina and Visage, then Muerta, with no contest. GivenUp's enemy read
+-- (GetLastSeenEnemiesNearLoc) had lost them while the forecast still counted them. So a given-up tower stays given up
+-- (wasGivenUp) while its HP stays under GIVE_UP_HP, with or without heroes seen; only a contest (Contest) defends it.
+function DefendForecastRules.GivenUpHeld(hpRatio, enemiesNear, wasGivenUp)
+	if DefendForecastRules.GivenUp(hpRatio, enemiesNear) then
+		return true
+	end
+	return wasGivenUp == true and (hpRatio or 1) < DefendForecastRules.GIVE_UP_HP
+end
 
 -- Contest: a given-up tower is defended after all when we are as many as they are. Maintainer (after game 131): "when
 -- both team have same number of heroes alive and available to defend, then try to defend." A second-opinion review
@@ -423,20 +477,21 @@ end
 --   on       the contest is on now; onFor: seconds since it came on
 --   offAgo   seconds since it last dropped (nil: never)
 -- On at ours >= theirs with at least CONTEST_OURS of ours (theirTake is no gate: it read 2-3s for 30s+ in game 131).
--- Once on it is kept CONTEST_MIN seconds against being outnumbered, and after that drops only when they are
--- CONTEST_DROP or more heroes ahead; it drops at once when ours falls under CONTEST_OURS (a lone defender is not sent
--- in) or the tower falls under CONTEST_MIN_HP. After a drop, no new contest for CONTEST_RETRY seconds. Returns on, why:
---   on:  "even" (it comes on) | "min-time" | "kept"
+-- It is read every second (the forecast's tick) and drops at once when they are more than we are (theirs > ours), when
+-- ours falls under CONTEST_OURS (a lone defender is not sent in) or when the tower falls under CONTEST_MIN_HP. After a
+-- drop, no new contest for CONTEST_RETRY seconds. Game 132, radiant top T2: contest-on t=2120 ours=2 theirs=1; four of
+-- Dire came at t=2125, Visage fought them two against four (hg-step lane-fight heroes=4 allies=2) and died at t=2127,
+-- while the old rule kept a contest 10s against being outnumbered (contest-off why=outnumbered t=2130 dur=10).
+-- Returns on, why:
+--   on:  "even" (it comes on) | "kept"
 --   off: "hp" | "alone" | "outnumbered" | "retry"
--- CONTEST_MIN_HP is a review suggestion awaiting the maintainer's decision (the maintainer's rule has no floor): under
--- 10% a tower falls to a few more hits, so it stays given up.
+-- CONTEST_MIN_HP: decided by the maintainer (live game 131): "tower under 10% hp can be given up". Under 10% a tower
+-- falls to a few more hits, so it stays given up.
 DefendForecastRules.CONTEST_NEAR = 1600
 DefendForecastRules.CONTEST_ETA = 8
 DefendForecastRules.CONTEST_PEAK = 5
 DefendForecastRules.CONTEST_OURS = 2
 DefendForecastRules.CONTEST_MIN_HP = 0.10
-DefendForecastRules.CONTEST_MIN = 10
-DefendForecastRules.CONTEST_DROP = 2
 DefendForecastRules.CONTEST_RETRY = 10
 function DefendForecastRules.Contest(s)
 	local ours, theirs = s.ours or 0, s.theirs or 0
@@ -447,10 +502,7 @@ function DefendForecastRules.Contest(s)
 		if ours < DefendForecastRules.CONTEST_OURS then
 			return false, "alone"
 		end
-		if (s.onFor or 0) < DefendForecastRules.CONTEST_MIN then
-			return true, "min-time"
-		end
-		if theirs >= ours + DefendForecastRules.CONTEST_DROP then
+		if theirs > ours then
 			return false, "outnumbered"
 		end
 		return true, "kept"
@@ -480,6 +532,34 @@ function DefendForecastRules.Peak(samples, now)
 	end
 	return most
 end
+
+-- Why a sent bot is not at its tower (more than ABSENT_DIST from it) ABSENT_AFTER seconds after it was sent. Game 132:
+-- 3 of 16 forecast-check lines with sent>=1 had ours=0. Dire top T1 t=773: Bex, Keeper and Huskar were sent at eta=3
+-- (a TP ready), never teleported, walked 7-8k, and Bex took a rune on the way; Dire mid T1 t=1576: Bex's TP went to the
+-- bottom T1 (fountain TP out). s:
+--   channeling  in a channel (its TP)
+--   defending   its mode is the forecast lane's defend mode
+--   tpAtSend    a TP was ready when it was sent; tpNow: one is ready now
+-- Returns "channel" | "mode" (another mode won) | "tp-unused" (a TP ready then and now, not used) | "tp-spent" (its TP
+-- is spent and it is still far: a TP to another place) | "walk" (no TP when sent: still walking).
+DefendForecastRules.ABSENT_AFTER = 10
+DefendForecastRules.ABSENT_DIST = 1600
+function DefendForecastRules.AbsentWhy(s)
+	if s.channeling then
+		return "channel"
+	end
+	if not s.defending then
+		return "mode"
+	end
+	if s.tpAtSend and s.tpNow then
+		return "tp-unused"
+	end
+	if s.tpAtSend then
+		return "tp-spent"
+	end
+	return "walk"
+end
+
 -- TeamPreDefend: the team is pre-defending. This needs a pre-defend trade and a sent bot whose defend lift holds on
 -- the forecast lane, read within LIFT_FRESH seconds, with the forecast itself read within LIFT_FRESH seconds too. A
 -- forecast whose every sent bot is refused (forecast-skip) does not count, and neither does a given-up tower. The

@@ -220,7 +220,7 @@ T.test(
 	function()
 		local g, F, bot = contestSetup()
 		T.eq(#lines("contest-on"), 1)
-		-- 860: under 10% HP (the floor, pending the maintainer's decision): given up again.
+		-- 860: under 10% HP (the floor, decided by the maintainer in live game 131): given up again.
 		g.t2._hp = 200
 		Stub.time = 860
 		F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
@@ -298,15 +298,24 @@ T.test("lone pick (game 130): a bot fighting far away is not picked while anothe
 		return who
 	end
 	T.eq(picked(), units[2], "the nearest is in a fight: the next one (20s) comes")
-	-- unit 3 comes within 5s of unit 2 (16.7s against 20s): unit 2 stays picked.
+	local pickedAt = Stub.time
+	-- unit 3 comes within 5s of unit 2 (16.7s against 20s): unit 2 stays picked (its minimum time, game 132 fix).
 	units[3]._loc = Vector(at.x - 5000, at.y, 0)
 	Stub.time = Stub.time + 1
 	T.eq(picked(), units[2], "kept")
-	T.ok(#lines("pick=kept") >= 1, "pick=kept")
-	-- unit 3 is now 6.7s away: more than 5s faster, it goes.
+	T.ok(#lines("pick=min-time") >= 1, "pick=min-time")
+	-- unit 3 is now 6.7s away, more than 5s faster: unit 2 stays until its minimum time is over, read each second.
 	units[3]._loc = Vector(at.x - 2000, at.y, 0)
-	Stub.time = Stub.time + 1
-	T.eq(picked(), units[3])
+	while Stub.time + 1 < pickedAt + 8 do
+		Stub.time = Stub.time + 1
+		T.eq(picked(), units[2], "min-time at " .. tostring(Stub.time - pickedAt))
+	end
+	Stub.time = pickedAt + 8
+	T.eq(picked(), units[3], "after the minimum time the 13s faster bot goes")
+	-- A previous pick read over 3s ago is none: unit 2 nearer again, but unit 3 was read 4s ago, so the best goes.
+	units[2]._loc = Vector(at.x - 1500, at.y, 0)
+	Stub.time = Stub.time + 4
+	T.eq(picked(), units[2], "a stale pick is not kept")
 	-- Every bot in a fight: the nearest is picked anyway.
 	for _, unit in ipairs(units) do
 		unit.GetActiveMode = function()

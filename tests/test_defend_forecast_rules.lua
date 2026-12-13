@@ -125,20 +125,30 @@ T.test(
 		T.eq(acts.visage.pick, "min-time")
 		T.eq(acts.es.act, "pre-defend")
 		T.eq(acts.lina.act, "pre-defend", "need 3: two new picks")
-		-- After SENT_MIN it is dropped while not free.
+		-- After SENT_MIN it stays sent while it does not have to leave, free or not (game 132 fix: a bot at the tower
+		-- with an enemy hero near, in a fight there or in its TP channel is not free, and was dropped at sentFor 8-9).
 		bots[1].sentFor = R.SENT_MIN
-		T.eq(
-			R.Plan({
-				enemies = 2,
-				decision = "pre-defend",
-				theirTake = 33,
-				bots = bots,
-				previous = { visage = "pre-defend" },
-			}).visage.act,
-			"keep-farm"
-		)
+		acts = R.Plan({
+			enemies = 2,
+			decision = "pre-defend",
+			theirTake = 33,
+			bots = bots,
+			previous = { visage = "pre-defend" },
+		})
+		T.eq(acts.visage.act, "pre-defend")
+		T.eq(acts.visage.pick, "kept")
 		-- Released at once: its defend mode refused the lift (forecast-skip), a retreat, a fight away from the tower.
 		bots[1].sentFor, bots[1].release = 1, true
+		acts = R.Plan({
+			enemies = 2,
+			decision = "pre-defend",
+			theirTake = 33,
+			bots = bots,
+			previous = { visage = "pre-defend" },
+		})
+		T.eq(acts.visage.act, "keep-farm")
+		T.eq(acts.visage.drop, "release", "forecast-act drop=release")
+		bots[1].sentFor = R.SENT_MIN + 5
 		T.eq(
 			R.Plan({
 				enemies = 2,
@@ -146,8 +156,9 @@ T.test(
 				theirTake = 33,
 				bots = bots,
 				previous = { visage = "pre-defend" },
-			}).visage.act,
-			"keep-farm"
+			}).visage.drop,
+			"release",
+			"also after SENT_MIN"
 		)
 		-- The trade turns to keep-push (need 2) with three sent 3s ago: all three stay for the minimum time.
 		local three = {
@@ -183,6 +194,98 @@ T.test(
 	end
 )
 
+T.test("plan (game 132 fix): bots at the tower stay sent past SENT_MIN; the count needed falls, they stay", function()
+	local R = rules()
+	-- Dire mid T2 t=1749-1772 (churn=4, trade=pre-defend all along): Templar Assassin at the tower (eta=1) with an
+	-- enemy hero near, Huskar in his TP channel (t=1759 channel=true), both sent 8-9s before: not free, but not released.
+	local bots = {
+		{ id = "ta", eta = 1, free = false, sentFor = 9, reach = true },
+		{ id = "huskar", eta = 15, free = false, sentFor = 9, reach = true },
+		{ id = "bex", eta = 2, free = true, reach = true },
+		{ id = "kotl", eta = 1, free = false, release = true, sentFor = 9, reach = true },
+	}
+	local previous = { ta = "pre-defend", huskar = "pre-defend", kotl = "pre-defend" }
+	local acts = R.Plan({ enemies = 5, decision = "pre-defend", theirTake = 19, bots = bots, previous = previous })
+	T.eq(acts.ta.act, "pre-defend", "at the tower, an enemy near: stays")
+	T.eq(acts.ta.pick, "kept")
+	T.eq(acts.huskar.act, "pre-defend", "its own TP channel: stays")
+	T.eq(acts.kotl.act, "keep-farm", "Keeper in retreat (t=1754): released")
+	T.eq(acts.kotl.drop, "release")
+	T.eq(acts.bex.act, "pre-defend", "a free bot fills the slot")
+	-- t=1770: the enemies seen fell to 2 (need 3), three sent: all stay (dropping a bot at the tower saves nothing).
+	previous.bex = "pre-defend"
+	bots[3].sentFor = 9
+	acts = R.Plan({ enemies = 2, decision = "pre-defend", theirTake = 21, bots = bots, previous = previous })
+	T.eq(acts.ta.act, "pre-defend")
+	T.eq(acts.huskar.act, "pre-defend")
+	T.eq(acts.bex.act, "pre-defend")
+	-- Played second by second with the same inputs: no sent / not-sent change for the sent bots.
+	local changes = {}
+	local last = previous
+	for second = 1, 10 do
+		bots[1].free = second % 2 == 0 -- the enemy near it flickers
+		for _, b in ipairs(bots) do
+			b.sentFor = (b.sentFor or 0) + 1
+		end
+		local plan = R.Plan({
+			enemies = 2 + second % 3,
+			decision = "pre-defend",
+			theirTake = 20,
+			bots = bots,
+			previous = last,
+		})
+		last = {}
+		for id, act in pairs(plan) do
+			last[id] = act.act
+			if R.IsSent(act.act) ~= R.IsSent(previous[id]) then
+				changes[id] = (changes[id] or 0) + 1
+			end
+		end
+		previous = last
+	end
+	T.eq(changes.ta, nil, "Templar Assassin never flips")
+	T.eq(changes.huskar, nil)
+	T.eq(changes.bex, nil)
+	-- While we trade, sent bots past SENT_MIN stay up to SPLIT_MAX; the rest are dropped with drop=need.
+	local three = {
+		{ id = "a", eta = 3, free = true, sentFor = 9 },
+		{ id = "b", eta = 4, free = true, sentFor = 9 },
+		{ id = "c", eta = 5, free = true, sentFor = 9 },
+	}
+	acts = R.Plan({
+		enemies = 2,
+		decision = "keep-push",
+		theirTake = 20,
+		bots = three,
+		previous = { a = "split", b = "split", c = "split" },
+	})
+	local split, dropped = 0, 0
+	for _, act in pairs(acts) do
+		if act.act == "split" then
+			split = split + 1
+		elseif act.drop == "need" then
+			dropped = dropped + 1
+		end
+	end
+	T.eq(split, R.SPLIT_MAX)
+	T.eq(dropped, 1)
+end)
+
+T.test("forecast-absent (game 132 fix): why a sent bot is not at its tower 10s after it was sent", function()
+	local R = rules()
+	-- Dire top T1 t=773: sent at eta=3 (a TP ready), never teleported, walked in the defend mode.
+	T.eq(R.AbsentWhy({ defending = true, tpAtSend = true, tpNow = true }), "tp-unused")
+	-- Bex took a rune on the way (rune mode, des=0.97).
+	T.eq(R.AbsentWhy({ defending = false, tpAtSend = true, tpNow = true }), "mode")
+	-- Dire mid T1 t=1576: Bex's TP went to the bottom T1 (fountain TP out); the TP is spent and Bex is still far.
+	T.eq(R.AbsentWhy({ defending = true, tpAtSend = true, tpNow = false }), "tp-spent")
+	-- Huskar t=1570, eta=11 with no TP: still walking.
+	T.eq(R.AbsentWhy({ defending = true, tpAtSend = false, tpNow = false }), "walk")
+	T.eq(R.AbsentWhy({ channeling = true, defending = false, tpAtSend = true }), "channel", "its TP is on the way")
+	T.eq(R.ABSENT_AFTER, 10)
+	T.eq(R.ABSENT_DIST, 1600, "the forecast-check radius")
+end)
+
 T.test("churn and lone pick: game 130's changes counted per 10s; the lone pick stays within 5s of the best", function()
 	local R = rules()
 	-- Visage t=2314-2318: five changes in five seconds.
@@ -198,6 +301,74 @@ T.test("churn and lone pick: game 130's changes counted per 10s; the lone pick s
 	T.eq(R.KeepLone(27, 20), false, "7s behind: the new best goes")
 	T.eq(R.KeepLone(nil, 20), false)
 end)
+
+T.test(
+	"lone pick (game 132 fix): the pick stays LONE_MIN seconds unless it dies or leaves; a stale pick is none",
+	function()
+		local R = rules()
+		local function hold(over)
+			local s = { pickedFor = 2, readAgo = 1, present = true, keptEta = 31, bestEta = 24 }
+			for k, v in pairs(over) do
+				s[k] = v
+			end
+			return R.LoneHold(s)
+		end
+		-- Radiant spot -6592,-3408: Lina picked at t=2833 (eta 24); at t=2835 she is in a fight (busy=4) and Muerta (31)
+		-- is the only one free: Lina stays, 2s after her pick.
+		local keep, why = hold({ busy = true, keptEta = 24, bestEta = 31 })
+		T.eq(keep, true)
+		T.eq(why, "min-time")
+		-- A better bot within LONE_MIN: kept anyway (Muerta, 7s behind Lina, at t=2838 under the old 5s rule flipped).
+		T.eq((hold({})), true)
+		-- After LONE_MIN: the old rule (within LONE_KEEP of the best, not in a fight).
+		keep, why = hold({ pickedFor = R.LONE_MIN, keptEta = 27, bestEta = 24 })
+		T.eq(keep, true)
+		T.eq(why, "kept")
+		T.eq((hold({ pickedFor = R.LONE_MIN })), false, "7s behind after LONE_MIN: the best goes")
+		T.eq(
+			(hold({ pickedFor = R.LONE_MIN, busy = true, keptEta = 24, bestEta = 24 })),
+			false,
+			"in a fight after LONE_MIN"
+		)
+		-- It died or leaves (retreat, Roshan): never kept.
+		T.eq((hold({ present = false })), false)
+		T.eq((hold({ released = true })), false)
+		-- t=2832 kept Muerta from a pick read long before (t=3608 kept Lina from t=2838): a stale pick is no pick.
+		T.eq((hold({ readAgo = R.LONE_STALE + 1 })), false)
+		T.eq((hold({ readAgo = nil })), false)
+		T.eq((hold({ pickedFor = nil })), false)
+		-- The t=2832-2838 sequence, one read a second: one change, not three.
+		local picks, pick, pickedAt = {}, nil, nil
+		local reads = {
+			{ t = 2832, best = "lina", etas = { lina = 24, muerta = 30 } },
+			{ t = 2833, best = "lina", etas = { lina = 24, muerta = 30 } },
+			{ t = 2835, best = "muerta", etas = { lina = 24, muerta = 31 }, fight = { lina = true } },
+			{ t = 2838, best = "lina", etas = { lina = 24, muerta = 31 } },
+		}
+		for _, r in ipairs(reads) do
+			local chosen = r.best
+			if pick ~= nil and pick ~= chosen then
+				local stays = R.LoneHold({
+					pickedFor = r.t - pickedAt,
+					readAgo = 1,
+					present = true,
+					busy = r.fight ~= nil and r.fight[pick] == true,
+					keptEta = r.etas[pick],
+					bestEta = r.etas[chosen],
+				})
+				if stays then
+					chosen = pick
+				end
+			end
+			if chosen ~= pick then
+				pick, pickedAt = chosen, r.t
+				picks[#picks + 1] = chosen
+			end
+		end
+		T.eq(#picks, 1, "Lina only")
+		T.eq(picks[1], "lina")
+	end
+)
 
 T.test("free bots: not hurt, not channelling, not busy, not in a fight, not finishing a push", function()
 	local R = rules()
@@ -350,6 +521,13 @@ T.test("given up and team pre-defend: game 131, the mid T2 under 25% with 4 enem
 	T.eq(R.GivenUp(0.24, 4), true, "the defend mode refuses it to every bot")
 	T.eq(R.GivenUp(0.24, 0), false, "nobody near it: a bot may still defend it")
 	T.eq(R.GivenUp(nil, 4), false)
+	-- Game 132 fix: radiant mid T2 given up at t=2301 (hp=0.15); at t=2304 its heroes were out of the given-up read but
+	-- the forecast still counted them (why=wave, seenAge=5) and sent Lina, Visage and Muerta. It stays given up.
+	T.eq(R.GivenUpHeld(0.15, 2, false), true, "t=2301")
+	T.eq(R.GivenUpHeld(0.15, 0, true), true, "t=2304: still given up with nobody in that read")
+	T.eq(R.GivenUpHeld(0.15, 0, false), false, "never given up: a bot may still defend it")
+	T.eq(R.GivenUpHeld(0.25, 0, true), false, "back at 25% HP: no longer given up")
+	T.eq(R.GivenUpHeld(nil, 0, true), false)
 	-- t=2245: trade=pre-defend theirTake=3, but every sent bot was refused (no lift): the team is not held.
 	local forecast = { lane = mid, decision = "pre-defend", age = 0 }
 	T.eq(R.TeamPreDefend(forecast), false, "no sent bot holds a lift: the strength push may go")
@@ -391,28 +569,43 @@ T.test("contest (game 131 fix): replay of Dire's mid T2, t=2225-2255", function(
 	T.eq(why, "kept")
 end)
 
-T.test("contest (game 131 fix): the floor, the minimum time, the drop and the wait before a new contest", function()
+T.test("contest (game 132 fix): it drops the second they are more than we are", function()
+	local R = rules()
+	-- Radiant top T2: contest-on t=2120 ours=2 theirs=1.
+	local on, why = R.Contest({ ours = 2, theirs = 1, hp = 0.25 })
+	T.eq(on, true)
+	T.eq(why, "even")
+	-- t=2125, 5s in: four of Dire at the tower (hg-step lane-fight heroes=4 allies=2). The old rule kept it until
+	-- t=2130 (min-time, dur=10); Visage died at t=2127.
+	on, why = R.Contest({ ours = 2, theirs = 4, hp = 0.22, on = true, onFor = 5 })
+	T.eq(on, false, "outnumbered 5s in: drops at once")
+	T.eq(why, "outnumbered")
+	T.eq((R.Contest({ ours = 2, theirs = 3, hp = 0.22, on = true, onFor = 1 })), false, "one behind, 1s in: drops")
+	T.eq((R.Contest({ ours = 3, theirs = 3, hp = 0.22, on = true, onFor = 1 })), true, "even: kept")
+	T.eq((R.Contest({ ours = 4, theirs = 3, hp = 0.22, on = true, onFor = 30 })), true, "ahead: kept")
+	T.eq(R.CONTEST_MIN, nil, "no minimum time against being outnumbered")
+	T.eq(R.CONTEST_DROP, nil)
+end)
+
+T.test("contest (game 131 fix): the floor, the drop and the wait before a new contest", function()
 	local R = rules()
 	-- Not on at one of ours, nor outnumbered.
 	T.eq(select(2, R.Contest({ ours = 1, theirs = 1, hp = 0.2 })), "alone", "two of ours at least")
 	T.eq(select(2, R.Contest({ ours = 2, theirs = 3, hp = 0.2 })), "outnumbered")
 	T.eq((R.Contest({ ours = 2, theirs = 2, hp = 0.2 })), true, "2v2")
 	T.eq((R.Contest({ ours = 3, theirs = 0, hp = 0.2 })), true)
-	-- The floor (a review suggestion awaiting the maintainer): under 10% it stays given up, also while on.
+	-- The floor (decided by the maintainer, live game 131: "tower under 10% hp can be given up"): under 10% it stays
+	-- given up, also while on.
 	T.eq(R.CONTEST_MIN_HP, 0.10)
 	T.eq(select(2, R.Contest({ ours = 5, theirs = 1, hp = 0.09 })), "hp")
 	T.eq(select(2, R.Contest({ ours = 5, theirs = 1, hp = 0.09, on = true, onFor = 2 })), "hp", "drops at once")
 	T.eq((R.Contest({ ours = 5, theirs = 1, hp = 0.10 })), true, "at 10% exactly")
-	-- On: kept CONTEST_MIN seconds against being outnumbered.
-	local on, why = R.Contest({ ours = 2, theirs = 5, hp = 0.2, on = true, onFor = 4 })
-	T.eq(on, true, "outnumbered after 4s: kept")
-	T.eq(why, "min-time")
-	-- After that: one hero behind is kept, two behind drops.
-	T.eq((R.Contest({ ours = 3, theirs = 4, hp = 0.2, on = true, onFor = 12 })), true, "one behind: kept")
-	on, why = R.Contest({ ours = 3, theirs = 5, hp = 0.2, on = true, onFor = 12 })
-	T.eq(on, false, "two behind: drops")
+	-- On: one hero behind drops (game 132 fix; it was kept 10s, then until two behind).
+	local on, why = R.Contest({ ours = 3, theirs = 4, hp = 0.2, on = true, onFor = 12 })
+	T.eq(on, false, "one behind: drops")
 	T.eq(why, "outnumbered")
-	-- One of ours left: a lone defender is not sent in, also within the minimum time.
+	T.eq((R.Contest({ ours = 3, theirs = 3, hp = 0.2, on = true, onFor = 12 })), true, "even: kept")
+	-- One of ours left: a lone defender is not sent in.
 	on, why = R.Contest({ ours = 1, theirs = 1, hp = 0.2, on = true, onFor = 3 })
 	T.eq(on, false)
 	T.eq(why, "alone")

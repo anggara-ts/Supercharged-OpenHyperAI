@@ -19,17 +19,22 @@
 --
 -- Logs ([SHy-DEFEND], once per change, each at most every few seconds):
 --   forecast-lane lane= tier= enemies= seenAge= why=tower-fell|group-near|wave trade=keep-push|pre-defend ...
---   forecast-act act=pre-defend|split|keep-push|keep-farm late= (per bot, when it is sent or no longer sent)
+--   forecast-act act=pre-defend|split|keep-push|keep-farm late= drop=release|need (per bot, when it is sent or no
+--                  longer sent; drop= why a sent bot was dropped)
+--   forecast-absent why=channel|mode|tp-unused|tp-spent|walk sentFor= dist= mode= tp=<at send>/<now> (per bot, once per
+--                  send: still over Rules.ABSENT_DIST from the tower Rules.ABSENT_AFTER seconds after it was sent)
 --   forecast-keep why=margin|min-time|gap (team: the trade kept against the fresh read, Rules.TradeHeld)
 --   forecast-keep why=min-time sentFor= (bot: kept sent for Rules.SENT_MIN although the plan would drop it)
---   forecast-check lane= tier= ours= enemies= sent= late= (once per forecast, when its tower first loses HP: ours = our
---                  heroes there; the forecast worked when ours>=1; sent=0 when nobody could arrive in time)
+--   forecast-check lane= tier= ours= enemies= sent= late= sentNear= nearestSent= (once per forecast, when its tower
+--                  first loses HP: ours = our heroes there; the forecast worked when ours>=1; sent=0 when nobody could
+--                  arrive in time; sentNear = sent bots within Rules.ABSENT_DIST, nearestSent = the nearest one's distance)
 --   forecast-end tradeFlips= churn=, forecast-skip (a sent bot whose defend reason the forecast may not lift), lone-pick
 --   forecast-farm camp= dist= theirTake= back= hp= (a sent bot farms a camp near the hold spot instead of standing)
 --   forecast-farm-end why=recall|enemy|ended|cleared|hp|stayer secs= back=
 --   forecast-farm-skip why=recall|camp|stayer|hp|enemy camp= dist= theirTake= (a waiting bot that does not farm)
 --   forecast-end why=given-up hp= (live game 131: the defend mode refuses the tower to everyone, Rules.GivenUp)
---   contest-on / contest-off why=hp|alone|outnumbered|no-forecast|base-threat / contest-end result=held|fell dur=, each
+--   contest-on / contest-read (while on, when ours or theirs changes) / contest-off
+--                  why=hp|alone|outnumbered|no-forecast|base-threat / contest-end result=held|fell dur=, each
 --                  with lane= tier= hp= ours= theirs= (after game 131: a given-up tower defended when we are as many as
 --                  they are, Rules.Contest); [SHy-GLYPH] glyph-skip why=given-up (a given-up T1 / T2 gets no save Glyph)
 -- The team pre-defends (TeamPreDefend): [SHy-PUSH] strength-skip / strength-end why=pre-defend (strength_push.lua).
@@ -128,6 +133,10 @@ local function TeamState()
 			contests = {},
 			contestSamples = {},
 			givenUp = {},
+			-- givenUpLatch: towers given up (lane * 10 + tier = true) while under Rules.GIVE_UP_HP (Rules.GivenUpHeld);
+			-- sentInfo: per sent bot, where it was sent from ({ at, dist, tp, eta, logged }) for forecast-absent.
+			givenUpLatch = {},
+			sentInfo = {},
 		}
 		teams[team] = st
 	end
@@ -413,13 +422,13 @@ local function EndForecast(st, previous, now, why, hp)
 		)
 	)
 	st.checked, st.checkHp, st.logKey, st.actLog = nil, nil, nil, {}
-	st.tradeFlips, st.churn, st.changes, st.sentAt = 0, 0, {}, {}
+	st.tradeFlips, st.churn, st.changes, st.sentAt, st.sentInfo = 0, 0, {}, {}, {}
 	st.tradeTimes, st.tradeChurn, st.resetFlips = {}, 0, 0
 	st.keptWhy, st.pushTarget, st.pushAt, st.aliveKey, st.decisionAt = nil, nil, nil, nil, nil
 end
 
 -- forecast-check: once per forecast, when its tower first loses HP.
-local function CheckFirstHit(st, forecast, tower, now, late)
+local function CheckFirstHit(st, forecast, tower, now, late, sentNear, nearestSent)
 	local hp = tower:GetHealth()
 	local sent = 0
 	for _, act in pairs(st.acts) do
@@ -433,7 +442,7 @@ local function CheckFirstHit(st, forecast, tower, now, late)
 		pcall(
 			print,
 			string.format(
-				"[SHy-DEFEND] t=%.0f %s forecast-check lane=%s tier=%d ours=%d enemies=%d hp=%.2f since=%.0f trade=%s sent=%d late=%d",
+				"[SHy-DEFEND] t=%.0f %s forecast-check lane=%s tier=%d ours=%d enemies=%d hp=%.2f since=%.0f trade=%s sent=%d late=%d sentNear=%d nearestSent=%s",
 				now,
 				TeamName(),
 				tostring(LANE_NAMES[forecast.lane]),
@@ -444,7 +453,9 @@ local function CheckFirstHit(st, forecast, tower, now, late)
 				now - (forecast.since or now),
 				tostring(st.decision),
 				sent,
-				late
+				late,
+				sentNear or 0,
+				(nearestSent ~= nil and nearestSent ~= math.huge) and string.format("%.0f", nearestSent) or "-"
 			)
 		)
 	end
@@ -634,7 +645,12 @@ local function CommitContests(st, reads, forecast, now)
 		ContestLog("contest-off", c, now, string.format(" why=%s dur=%.0f", read.why, now - c.since))
 		st.contests[key] = { on = false, offAt = now, lane = c.lane, tier = c.tier }
 	elseif wasOn then
+		-- contest-read: the count read each second while it is on, printed when ours or theirs changes (game 132).
+		local changed = read.ours ~= c.ours or read.theirs ~= c.theirs
 		c.ours, c.theirs, c.hp, c.ids = read.ours, read.theirs, read.hp, read.ids
+		if changed then
+			ContestLog("contest-read", c, now, string.format(" dur=%.0f", now - c.since))
+		end
 	end
 end
 
@@ -673,7 +689,10 @@ local function Tick()
 		local entry = lanes[index]
 		local hp = entry.tower:GetHealth() / math.max(1, entry.tower:GetMaxHealth())
 		local near = hp < Rules.GIVE_UP_HP and #Fu.GetLastSeenEnemiesNearLoc(entry.tower:GetLocation(), 2500) or 0
-		local lowNow = Rules.GivenUp(hp, near)
+		-- Latched (game 132): it stays given up while under GIVE_UP_HP, also when its heroes drop out of that read.
+		local latchKey = entry.lane * 10 + entry.tier
+		local lowNow = Rules.GivenUpHeld(hp, near, st.givenUpLatch[latchKey] == true)
+		st.givenUpLatch[latchKey] = lowNow or nil
 		local read = ReadContest(st, entry, hp, lowNow, facts, sightings, now)
 		if read ~= nil then
 			read.low, read.loc = lowNow, entry.tower:GetLocation()
@@ -733,7 +752,7 @@ local function Tick()
 	local resetWhy = nil
 	if previous ~= nil and (previous.lane ~= forecast.lane or previous.tier ~= forecast.tier) then
 		st.acts, st.checked, st.checkHp, st.actLog = {}, nil, nil, {}
-		st.sentAt, st.changes = {}, {}
+		st.sentAt, st.changes, st.sentInfo = {}, {}, {}
 		resetWhy = "lane"
 	end
 	local sentIds = {}
@@ -853,6 +872,11 @@ local function Tick()
 			reach = CanReach(member, tpReady, dist, speed),
 			release = release,
 			sentFor = st.sentAt[id] ~= nil and now - st.sentAt[id] or nil,
+			-- Not read by the plan: forecast-absent and forecast-check.
+			dist = dist,
+			tpReady = tpReady,
+			mode = mode,
+			channeling = f.channeling,
 		}
 		names[id], units[id], byId[id] = ShortName(member), member, bots[#bots]
 	end
@@ -888,13 +912,51 @@ local function Tick()
 		end
 	end
 	-- When each bot was sent (rebuilt, so a bot that died while sent starts a new Rules.SENT_MIN on its next send).
-	local sentAt = {}
+	-- sentNear / nearestSent: the sent bots within Rules.ABSENT_DIST of the tower now, and the nearest one's distance
+	-- (forecast-check; game 132 t=2343 read ours=0 while Bex's own lines put it ~500 from the tower).
+	local sentAt, sentInfo = {}, {}
+	local sentNear, nearestSent = 0, math.huge
 	for id, act in pairs(acts) do
-		if Rules.IsSent(act.act) then
+		local b = byId[id]
+		if Rules.IsSent(act.act) and b ~= nil then
 			sentAt[id] = st.sentAt[id] or now
+			local info = st.sentInfo[id] or { at = now, dist = b.dist, tp = b.tpReady, eta = act.eta }
+			sentInfo[id] = info
+			nearestSent = math.min(nearestSent, b.dist)
+			if b.dist <= Rules.ABSENT_DIST then
+				sentNear = sentNear + 1
+			elseif not info.logged and now - info.at >= Rules.ABSENT_AFTER then
+				-- forecast-absent: once per send, a sent bot still far from its tower after ABSENT_AFTER seconds.
+				info.logged = true
+				local unit = units[id]
+				pcall(
+					print,
+					string.format(
+						"[SHy-DEFEND] t=%.0f %s forecast-absent why=%s lane=%s tier=%d sentFor=%.0f dist=%.0f sentDist=%.0f sentEta=%.0f mode=%s tp=%s/%s skip=%s",
+						now,
+						names[id] or tostring(id),
+						Rules.AbsentWhy({
+							channeling = b.channeling,
+							defending = DEFEND_MODES[b.mode] == forecast.lane,
+							tpAtSend = info.tp,
+							tpNow = b.tpReady,
+						}),
+						tostring(LANE_NAMES[forecast.lane]),
+						forecast.tier or 0,
+						now - info.at,
+						b.dist,
+						info.dist or -1,
+						info.eta or -1,
+						tostring(BotMode[b.mode] or b.mode),
+						tostring(info.tp == true),
+						tostring(b.tpReady == true),
+						tostring(unit ~= nil and unit._forecastSkipWhy or "-")
+					)
+				)
+			end
 		end
 	end
-	st.forecast, st.acts, st.decision, st.sentAt = forecast, acts, decision, sentAt
+	st.forecast, st.acts, st.decision, st.sentAt, st.sentInfo = forecast, acts, decision, sentAt, sentInfo
 	-- The camp farm during the hold: theirTake (the recall), the stayer (3+ sent: one stays at the hold spot).
 	local sentList = {}
 	for id, act in pairs(acts) do
@@ -952,7 +1014,7 @@ local function Tick()
 			pcall(
 				print,
 				string.format(
-					"[SHy-DEFEND] t=%.0f %s forecast-act act=%s lane=%s tier=%d eta=%.0f pick=%s hold=%s value=%s trade=%s late=%s",
+					"[SHy-DEFEND] t=%.0f %s forecast-act act=%s lane=%s tier=%d eta=%.0f pick=%s hold=%s value=%s trade=%s late=%s drop=%s",
 					now,
 					names[id] or tostring(id),
 					act.act,
@@ -963,7 +1025,8 @@ local function Tick()
 					act.holdOnly and "only" or "-",
 					value ~= nil and tostring(value.disableSpell or value.clearSpell or "-") or "-",
 					decision,
-					tostring(act.late == true)
+					tostring(act.late == true),
+					tostring(act.drop or "-")
 				)
 			)
 		end
@@ -989,7 +1052,7 @@ local function Tick()
 		end
 		st.actLog[id] = { key = actKey, minTime = minTime }
 	end
-	CheckFirstHit(st, forecast, tower, now, late)
+	CheckFirstHit(st, forecast, tower, now, late, sentNear, nearestSent)
 	return st
 end
 
@@ -1338,7 +1401,9 @@ end
 -- Game 130 (radiant t=2377-2404): the pick changed eight times in 30s between bots 20-65s away that were fighting
 -- (attack mode) on the far side, and none came. Now a bot in retreat, Roshan or a fight is picked only when every bot
 -- is, and the last pick stays while it arrives within Rules.LONE_KEEP seconds of the new best (pick=kept).
--- Returns true when that is this bot. Log: [SHy-DEFEND] lone-pick on change.
+-- Game 132 (radiant t=2832-2838, muerta > lina > muerta > lina in 6s): the last pick stays Rules.LONE_MIN seconds unless
+-- it died or is in retreat / Roshan, also through a fight (pick=min-time); a pick read over Rules.LONE_STALE seconds ago
+-- is no previous pick (Rules.LoneHold). Returns true when that is this bot. Log: [SHy-DEFEND] lone-pick on change.
 local LonePickRead
 function DefendForecast.LonePick(bot, loc, positions, tag)
 	local ok, picked = pcall(LonePickRead, bot, loc, positions, tag)
@@ -1378,7 +1443,16 @@ function LonePickRead(bot, loc, positions, tag)
 				name = ShortName(member),
 				listed = inPositions[Fu.GetPosition(member)] == true,
 				busy = RELEASE_MODES[mode] == true or FIGHT_MODES[mode] == true,
+				released = RELEASE_MODES[mode] == true,
+				fight = FIGHT_MODES[mode] == true,
 			}
+		end
+		-- The last pick, looked up before the busy filter (Rules.LoneHold keeps it through a fight for LONE_MIN).
+		local previous = nil
+		for _, entry in ipairs(list) do
+			if cached ~= nil and cached.id ~= nil and entry.id == cached.id then
+				previous = entry
+			end
 		end
 		local busy = 0
 		for _, entry in ipairs(list) do
@@ -1407,23 +1481,33 @@ function LonePickRead(bot, loc, positions, tag)
 				end
 			end
 		end
-		local pickId, pick = nil, "nearest"
+		local pickId, pick, pickedAt = nil, "nearest", nil
 		if nearestIndex ~= nil then
 			local index
 			index, pick = Rules.ValuePick(list, nearestIndex, "clear")
 			local chosen, nearest = list[index], list[nearestIndex]
-			for _, entry in ipairs(list) do
-				if
-					cached ~= nil
-					and entry.id == cached.id
-					and entry.id ~= chosen.id
-					and Rules.KeepLone(entry.eta, chosen.eta)
-				then
-					chosen, pick = entry, "kept"
+			local readAgo = cached ~= nil and now - cached.at or nil
+			if previous ~= nil and previous.id ~= chosen.id then
+				local keep, keepWhy = Rules.LoneHold({
+					pickedFor = cached.pickedAt ~= nil and now - cached.pickedAt or nil,
+					readAgo = readAgo,
+					present = true,
+					released = previous.released,
+					busy = previous.fight,
+					keptEta = previous.eta,
+					bestEta = chosen.eta,
+				})
+				if keep then
+					chosen, pick = previous, keepWhy
 				end
 			end
 			pickId = chosen.id
-			local logKey = tostring(pickId) .. (pick == "kept" and "|kept" or "")
+			local samePick = cached ~= nil
+				and cached.id == pickId
+				and cached.pickedAt ~= nil
+				and (readAgo or math.huge) <= Rules.LONE_STALE
+			pickedAt = samePick and cached.pickedAt or now
+			local logKey = tostring(pickId) .. ((pick == "kept" or pick == "min-time") and ("|" .. pick) or "")
 			if cached == nil or cached.logKey ~= logKey then
 				pcall(
 					print,
@@ -1444,7 +1528,7 @@ function LonePickRead(bot, loc, positions, tag)
 					)
 				)
 			end
-			cached = { at = now, id = pickId, logKey = logKey }
+			cached = { at = now, id = pickId, logKey = logKey, pickedAt = pickedAt }
 		else
 			cached = { at = now, id = nil, logKey = cached ~= nil and cached.logKey or nil }
 		end
