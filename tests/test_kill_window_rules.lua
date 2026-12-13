@@ -54,7 +54,15 @@ T.test("kill window rules: no Aegis seen, or seen without it since, counts the d
 	Rules.Step(later, 4400, true, false)
 	Rules.NoteSighting(later, 4400, true, 30)
 	Rules.NoteSighting(later, 4420, false, 30)
-	T.eq((Rules.Step(later, 4439, false, false)), false, "a later read without it clears the memory")
+	Rules.NoteSighting(later, 4421, false, 30)
+	T.eq((Rules.Step(later, 4439, false, false)), true, "two reads without it keep the memory (one may have failed)")
+	local cleared = {}
+	Rules.Step(cleared, 4400, true, false)
+	Rules.NoteSighting(cleared, 4400, true, 30)
+	for i = 1, 3 do
+		Rules.NoteSighting(cleared, 4420 + i, false, 30)
+	end
+	T.eq((Rules.Step(cleared, 4439, false, false)), false, "three visible reads without it in a row clear it")
 end)
 
 T.test("kill window rules: an Aegis seen more than its 300 s lifetime ago is not trusted", function()
@@ -70,8 +78,12 @@ T.test("kill window rules: the aegis-seen line is asked once per possession", fu
 	local state = {}
 	T.eq(Rules.NoteSighting(state, 10, true, 20), true)
 	T.eq(Rules.NoteSighting(state, 11, true, 20), false)
-	T.eq(Rules.NoteSighting(state, 12, false, 20), true)
-	T.eq(Rules.NoteSighting(state, 13, false, 20), false)
+	T.eq(Rules.NoteSighting(state, 12, false, 20), false)
+	T.eq(Rules.NoteSighting(state, 13, true, 20), false, "a read with it again resets the misses")
+	T.eq(Rules.NoteSighting(state, 14, false, 20), false)
+	T.eq(Rules.NoteSighting(state, 15, false, 20), false)
+	T.eq(Rules.NoteSighting(state, 16, false, 20), true, "the third miss in a row drops it")
+	T.eq(Rules.NoteSighting(state, 17, false, 20), false)
 end)
 
 T.test(
@@ -111,7 +123,7 @@ end)
 
 -- kill_window.lua with the stub: a Dire bot, Radiant's Shadow Demon and Techies die at t=4436, Necrophos (seen with
 -- the Aegis) at 4439, and he stands up at 4444.
-local function game(aegis)
+local function game(aegis, unseen)
 	local bot = Stub.reset({
 		hero = "npc_dota_hero_huskar",
 		team = TEAM_DIRE,
@@ -130,6 +142,11 @@ local function game(aegis)
 	if aegis then
 		necro.HasModifier = function(_, name)
 			return name == "modifier_item_aegis"
+		end
+	end
+	if unseen then
+		necro.CanBeSeen = function()
+			return false
 		end
 	end
 	local KillWindow = require(GetScriptDirectory() .. "/lib/systems/kill_window")
@@ -177,6 +194,13 @@ T.test("kill window: without an Aegis read the same death counts at once (dead=3
 	g.necro._alive = false
 	T.eq(at(g, 4439).fresh, 3)
 	T.eq(printed("aegis-pending"), nil)
+end)
+
+T.test("kill window: an Aegis on a hero we can't see is not read", function()
+	local g = game(true, true)
+	T.eq(printed("aegis-seen"), nil)
+	g.necro._alive = false
+	T.eq(at(g, 4439).fresh, 1)
 end)
 
 T.test("kill window: a held death that runs out counts from the time he fell", function()

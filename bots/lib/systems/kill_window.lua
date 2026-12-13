@@ -154,7 +154,11 @@ function KillWindow.CountedAlive(pid, apiAlive, now)
 	if apiAlive and now >= (state.scanAt or -999) then
 		state.scanAt = now + KillWindowRules.SCAN_EVERY
 		local hero = FindEnemy(pid)
-		if hero ~= nil and hero:IsAlive() then
+		-- Only a hero we see: an unseen handle answers placeholders (docs/BOT_API_RUNTIME.md, "Calls the engine refuses").
+		local okSeen, seen = pcall(function()
+			return hero ~= nil and hero:IsAlive() and hero:CanBeSeen()
+		end)
+		if okSeen and seen == true then
 			local hasAegis, source = AegisRead(hero)
 			local okLevel, level = pcall(function()
 				return hero:GetLevel()

@@ -17,9 +17,13 @@ Rules.WK_COOLDOWN_MIN = 110 -- 120 at level 3 with Aghanim's Scepter: the shorte
 Rules.WK_LEVEL = 6 -- the hero level the ultimate can first be learned (an enemy's ability level is not read)
 Rules.MARGIN = 0.5
 Rules.SCAN_EVERY = 1.0
+-- Visible reads in a row without the Aegis before the memory is dropped: one failed read (a refused call, a missed
+-- illusion) must not switch the rule off, while a false hold only delays a real death count by 5.5 s.
+Rules.CLEAR_READS = 3
 
 -- state: one table per enemy player (kept by kill_window). Fields:
 --   aegisSince  first time this possession was seen (nil: not seen holding it)
+--   misses      visible reads in a row without it since
 --   level       hero level last seen
 --   wkUsedAt    last observed Reincarnation of a Wraith King
 --   apiAlive    the last IsHeroAlive answer
@@ -30,11 +34,15 @@ Rules.SCAN_EVERY = 1.0
 function Rules.NoteSighting(state, now, hasAegis, level)
 	local before = state.aegisSince
 	if hasAegis then
+		state.misses = 0
 		if state.aegisSince == nil then
 			state.aegisSince = now
 		end
-	else
-		state.aegisSince = nil
+	elseif state.aegisSince ~= nil then
+		state.misses = (state.misses or 0) + 1
+		if state.misses >= Rules.CLEAR_READS then
+			state.aegisSince, state.misses = nil, 0
+		end
 	end
 	if type(level) == "number" and level >= 1 then
 		state.level = level
@@ -64,7 +72,7 @@ local function Consume(state, now, downFor, isWraithKing)
 		state.wkUsedAt = now
 		return "wk"
 	end
-	state.aegisSince = nil
+	state.aegisSince, state.misses = nil, 0
 	return "aegis"
 end
 
@@ -107,7 +115,7 @@ function Rules.Step(state, now, apiAlive, isWraithKing)
 		-- He did not stand up: whatever was read is gone (an Aegis does not outlive a death).
 		state.holdUntil = nil
 		if state.holdVia == "aegis" then
-			state.aegisSince = nil
+			state.aegisSince, state.misses = nil, 0
 		end
 		return false, "expired", now - (state.downAt or now)
 	end
