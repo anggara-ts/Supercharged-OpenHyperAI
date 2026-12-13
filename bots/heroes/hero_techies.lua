@@ -2295,6 +2295,7 @@ function X.OrderMine(loc, kind, from)
 		return
 	end
 	bot._mineOrder = { loc = loc, at = now }
+	bot._mineCastAt = now
 	local dist = GetUnitToLocationDistance(bot, loc)
 	local range = proximityMinesAbility:GetCastRange()
 	pcall(
@@ -2547,11 +2548,13 @@ function X.ConsiderPostBlastMines()
 end
 -- Charges he can spend now: the tracker's count, but 0 when the ability is not castable with no cooldown running and
 -- the mana there (a charge ability reads cd=0.0 with no charge left: old [SHy-CHARGES] probes, castable=false cd=0.0
--- tracked=0).
+-- tracked=0). Not within 0.35 s of his last mine order: whether the mines' 0.25 s reads as a cooldown is unverified
+-- (Lich's and Shadow Demon's charge spells read cd=0.2-0.3), and "not castable, cd 0" then is that 0.25 s.
 function X.MineChargesNow()
 	local charges = X.MineCharges()
 	if
-		not proximityMinesAbility:IsFullyCastable()
+		DotaTime() - (bot._mineCastAt or -999) >= 0.35
+		and not proximityMinesAbility:IsFullyCastable()
 		and proximityMinesAbility:GetCooldownTimeRemaining() <= 0
 		and bot:GetMana() >= proximityMinesAbility:GetManaCost()
 	then
@@ -2626,6 +2629,7 @@ function X.StepMinePlan()
 		then
 			plan.planted = plan.planted + 1
 			plan.i = plan.i + 1
+			plan.castAt = plan.orderedAt
 			plan.orderedAt = nil
 		end
 	end
@@ -2637,6 +2641,7 @@ function X.StepMinePlan()
 		ordered = plan.orderedAt ~= nil,
 		orderAge = plan.orderedAt ~= nil and now - plan.orderedAt or nil,
 		tries = plan.tries,
+		sinceCast = plan.castAt ~= nil and now - plan.castAt or nil,
 		cdLeft = cdLeft,
 		charges = X.MineChargesNow(),
 	})
@@ -2656,6 +2661,7 @@ function X.StepMinePlan()
 	if action == "resend" then
 		plan.tries = plan.tries + 1
 		plan.orderedAt = now
+		bot._mineCastAt = now
 		bot:Action_UseAbilityOnLocation(proximityMinesAbility, spot)
 		return true
 	end
@@ -2665,6 +2671,7 @@ function X.StepMinePlan()
 		X.NoteMineStack(plan.center, plan.kind)
 	end
 	plan.orderedAt = now
+	bot._mineCastAt = now
 	plan.tries = 1
 	plan.chargesAt = X.MineCharges()
 	plan.manaAt = bot:GetMana()
@@ -2914,7 +2921,8 @@ function X.PickProximityMine()
 end
 -- A Proximity Mine spot (X.PickProximityMine), only when MineReachOk passes (with one charge left: within cast
 -- range + 150). bot._mineFrom names the branch for X.OrderMine's from= and is cleared when there is no mine.
--- No spot within placement_radius 350 of one of his mines (game files): the game refuses it. Game 131 t=1917-1918:
+-- No spot within placement_radius 350 of one of his mines (game files): most likely the game refuses it (unverified:
+-- the same block also has min_distance 150). Game 131 t=1917-1918:
 -- the farm branch aimed at a walking neutral creep, the first mine went down (charges 3 -> 2), then four more orders at
 -- spots 52, 122, 176 and 223 from it, every ~0.25 s, with the charges unchanged.
 function X.ConsiderProximityMines()

@@ -90,9 +90,13 @@ T.test("techies mines: a mine plan steps one mine at a time", function()
 	T.eq(step({ ordered = true, orderAge = 0.5, tries = 1 }), "resend unseen", "no cast after 0.5 s: order again")
 	T.eq(step({ ordered = true, orderAge = 0.5, tries = 2 }), "skip unseen", "refused twice: next spot")
 	T.eq(step({ i = 2, cdLeft = 12, charges = 2 }), "end cd", "a long cooldown read is not the 0.25 s")
+	T.eq(step({ i = 2, cdLeft = 0, charges = 2, sinceCast = 0.1 }), "wait cd", "cd reads 0 but the 0.25 s runs")
+	T.eq(step({ i = 2, cdLeft = 0, charges = 2, sinceCast = 0.25 }), "plant nil", "0.25 s after the last mine")
 end)
 
-T.test("techies mines: the post-blast triangle plants on three thinks 0.25 s apart, not in one queue", function()
+-- cdReads: whether GetCooldownTimeRemaining shows the 0.25 s (unverified for the mines); without it the ability only
+-- reads not castable with cd 0 during it.
+local function runTriangle(cdReads)
 	T.stub.reset({ hero = "npc_dota_hero_techies" })
 	local ok, X = T.stub.load("bots/heroes/hero_techies")
 	T.ok(ok, tostring(X))
@@ -106,7 +110,7 @@ T.test("techies mines: the post-blast triangle plants on three thinks 0.25 s apa
 		return 125
 	end
 	mines.GetCooldownTimeRemaining = function()
-		return math.max(0, cdUntil - T.stub.time)
+		return cdReads and math.max(0, cdUntil - T.stub.time) or 0
 	end
 	mines.IsFullyCastable = function()
 		return T.stub.time >= cdUntil
@@ -149,6 +153,14 @@ T.test("techies mines: the post-blast triangle plants on three thinks 0.25 s apa
 	end
 	T.ok(planEnd ~= nil and string.find(planEnd, "planted=3 of=3 why=done", 1, true) ~= nil, tostring(planEnd))
 	T.eq(bot._minePlan, nil, "the plan is over")
+end
+
+T.test("techies mines: the post-blast triangle plants on three thinks 0.25 s apart, not in one queue", function()
+	runTriangle(true)
+end)
+
+T.test("techies mines: the triangle keeps the 0.25 s when the cooldown reads 0", function()
+	runTriangle(false)
 end)
 
 T.test("techies mines: one order per spot", function()

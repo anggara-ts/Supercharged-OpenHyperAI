@@ -121,7 +121,9 @@ TechiesMineRules.TRIES = 2
 TechiesMineRules.LONG_CD = 1
 
 -- o: i (the step, 1..), n (mines in the plan), now, untilTime, ordered (step i's order is out and its cast not seen
--- yet), orderAge, tries (orders sent for step i), cdLeft, charges. Returns an action and why:
+-- yet), orderAge, tries (orders sent for step i), sinceCast (seconds since the order of the last mine seen going down,
+-- nil before the first), cdLeft, charges. The next mine waits COOLDOWN after the last one even when the cooldown
+-- reads 0 (whether the mines' 0.25 s reads in GetCooldownTimeRemaining is unverified). Returns an action and why:
 -- "end" (done | timeout | cd | charges), "wait" (landing | cd), "resend", "skip" (give up this spot), "plant".
 function TechiesMineRules.PlanStep(o)
 	if o.i > o.n then
@@ -138,6 +140,9 @@ function TechiesMineRules.PlanStep(o)
 			return "resend", "unseen"
 		end
 		return "skip", "unseen"
+	end
+	if o.sinceCast ~= nil and o.sinceCast < TechiesMineRules.COOLDOWN then
+		return "wait", "cd"
 	end
 	local ok, why = TechiesMineRules.CanOrder(o.cdLeft, o.charges)
 	if not ok then
