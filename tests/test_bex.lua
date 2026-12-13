@@ -1517,6 +1517,71 @@ T.test("bex rules: game 133 - the core lane harass glob opens a Shriek, a solo g
 	T.eq(R.HarassHorrors({ core = false, canSpend = false }), nil, "the support build, no mana to spend")
 end)
 
+T.test("bex rules: lane combo spot - a hero with 3 creeps beats a hero alone, creeps alone give none", function()
+	local R = rules()
+	local function pts(list)
+		local out = {}
+		for _, p in ipairs(list) do
+			out[#out + 1] = { x = p[1], y = p[2], hero = p[3] == true }
+		end
+		return out
+	end
+	local o = { ox = 0, oy = 0, range = 900, radius = 275 }
+	o.points = pts({ { 700, 0, true } })
+	T.eq(R.LaneComboSpot(o), nil, "one hero alone: below the minimum")
+	o.points = pts({ { 700, 0, true }, { 760, 40 }, { 640, -60 } })
+	local x, _, creeps, heroes = R.LaneComboSpot(o)
+	T.ok(x ~= nil and creeps == 2 and heroes == 1, "hero + 2 creeps is the minimum")
+	-- Two groups: a lone hero at 500 and a hero with 3 creeps at 800 (both in range).
+	o.points = pts({ { 500, 300, true }, { 800, -200, true }, { 830, -150 }, { 770, -260 }, { 860, -230 } })
+	local bx, by, bc, bh = R.LaneComboSpot(o)
+	T.ok(bx > 700 and by < 0, "the spot sits on the hero with the creeps")
+	T.eq(bc, 3, "all 3 creeps inside")
+	T.eq(bh, 1, "one hero")
+	o.points = pts({ { 700, 0 }, { 740, 30 }, { 690, -40 }, { 720, 60 } })
+	T.eq(R.LaneComboSpot(o), nil, "creeps alone: no combo")
+	o.points = pts({ { 700, 0, true }, { 800, 100, true } })
+	local tx, _, _, th = R.LaneComboSpot(o)
+	T.ok(tx ~= nil and th == 2, "two heroes are enough")
+	o.points = pts({ { 1200, 0, true }, { 1250, 20, true }, { 1220, -40 } })
+	T.eq(R.LaneComboSpot(o), nil, "out of the glob's cast range: no spot")
+end)
+
+T.test("bex rules: lane combo gate - Shriek cooldown, mana, tower, danger", function()
+	local R = rules()
+	local o =
+		{ learned = true, shriekCd = 0, mana = 400, cost = 300, nearTower = false, hpRatio = 0.9, enemyHeroes = 1 }
+	T.eq(R.LaneComboGate(o), true, "all clear")
+	o.shriekCd = 1
+	T.eq(R.LaneComboGate(o), true, "the Shriek ready within 1s still goes")
+	o.shriekCd = 4
+	T.eq(select(2, R.LaneComboGate(o)), "shriek-cd", "the Shriek 4s away")
+	o.shriekCd, o.mana = 0, 250
+	T.eq(select(2, R.LaneComboGate(o)), "mana", "no mana for Horrors + Shriek + Grasp")
+	o.mana, o.nearTower = 400, true
+	T.eq(select(2, R.LaneComboGate(o)), "tower", "under an enemy tower")
+	o.nearTower, o.enemyHeroes, o.hpRatio = false, 2, 0.5
+	T.eq(select(2, R.LaneComboGate(o)), "danger", "2 enemy heroes near and below 60% HP")
+	o.hpRatio = 0.7
+	T.eq(R.LaneComboGate(o), true, "2 enemy heroes but healthy")
+	o.learned = false
+	T.eq(select(2, R.LaneComboGate(o)), "learn", "a spell not learned")
+end)
+
+T.test("bex rules: lane combo Grasp comes after the Shriek, on an anchor, for a hero left alive", function()
+	local R = rules()
+	local o = { shriekOver = true, heroesNear = 1, graspReady = true, anchor = {} }
+	T.eq(R.LaneComboGrasp(o), true, "the Shriek is over, a hero is left, an anchor holds him")
+	o.shriekOver = false
+	T.eq(select(2, R.LaneComboGrasp(o)), "shriek-running", "not while the Shriek runs")
+	o.shriekOver, o.heroesNear = true, 0
+	T.eq(select(2, R.LaneComboGrasp(o)), "no-hero", "no hero left near the spot")
+	o.heroesNear, o.graspReady = 1, false
+	T.eq(select(2, R.LaneComboGrasp(o)), "grasp-cd", "Grasp on cooldown")
+	o.graspReady, o.anchor = true, nil
+	T.eq(select(2, R.LaneComboGrasp(o)), "no-anchor", "no allied unit near him")
+end)
+
 T.test("bex: no outpost hold in the pre-game without a cast (live game: t=-49 bex mode=outpost/1.50)", function()
 	local bot = Stub.reset({ hero = BEX, slot = 4, time = -49 })
 	local ok, err = Stub.load("mode_outpost_generic")

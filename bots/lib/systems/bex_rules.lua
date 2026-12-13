@@ -215,6 +215,102 @@ function BexRules.HarassHorrors(o)
 	return nil, "mana"
 end
 
+-- The lane combo (maintainer lane plan, 2026-12-13, game 135, he played Bex: "cast horror to an area with many creeps and
+-- a hero / while horror projectile is mid air bex can start shriek early and hopefully the horror would land in shriek
+-- area, rooting enemies / horror units will spawn for each enemy units in the area / when shriek clear enemy creeps in
+-- that area, all horror units will attack remaining hero / bex can cast grasp to ally unit near remaining enemy hero
+-- after shriek ends"). Cosmic Horrors (bex_cosmic_horrors: impact_radius 275, tooltip "spawns an uncontrollable Cosmic
+-- Horror for each affected enemy"; whether lane creeps count is unsettled, [SHy-BEX] horrors-spawned logs it), then the
+-- Shriek at the glob's spot while it flies, then Eldritch Grasp after the Shriek.
+-- The spot: o.points { {x=, y=, hero=} } (enemy heroes at their predicted spot, lane creeps where they stand), o.radius
+-- (impact_radius), o.ox / o.oy (her spot) and o.range (the glob's cast range). Candidate centres: each hero and the middle
+-- of each hero with a creep, within range of her. The best has at least one hero inside, and a second hero or two creeps
+-- (LANE_COMBO_MIN_UNITS in all); more units wins, then the hero nearest the centre. Returns x, y, creeps, heroes, or nil.
+BexRules.LANE_COMBO_MIN_UNITS = 3
+function BexRules.LaneComboSpot(o)
+	local points, radius = o.points or {}, o.radius or 275
+	local candidates = {}
+	for _, hero in ipairs(points) do
+		if hero.hero then
+			candidates[#candidates + 1] = { x = hero.x, y = hero.y }
+			for _, creep in ipairs(points) do
+				if not creep.hero then
+					candidates[#candidates + 1] = { x = (hero.x + creep.x) / 2, y = (hero.y + creep.y) / 2 }
+				end
+			end
+		end
+	end
+	local bestX, bestY, bestCreeps, bestHeroes, bestScore = nil, nil, 0, 0, -math.huge
+	for _, spot in ipairs(candidates) do
+		local dx, dy = spot.x - (o.ox or 0), spot.y - (o.oy or 0)
+		if dx * dx + dy * dy <= (o.range or 900) ^ 2 then
+			local creeps, heroes, nearest = 0, 0, math.huge
+			for _, point in ipairs(points) do
+				local px, py = point.x - spot.x, point.y - spot.y
+				local dist = math.sqrt(px * px + py * py)
+				if dist <= radius then
+					if point.hero then
+						heroes = heroes + 1
+						nearest = math.min(nearest, dist)
+					else
+						creeps = creeps + 1
+					end
+				end
+			end
+			if heroes >= 1 and (heroes >= 2 or heroes + creeps >= BexRules.LANE_COMBO_MIN_UNITS) then
+				local score = (heroes + creeps) * 10 + heroes * 3 - nearest / radius
+				if score > bestScore then
+					bestX, bestY, bestCreeps, bestHeroes, bestScore = spot.x, spot.y, creeps, heroes, score
+				end
+			end
+		end
+	end
+	return bestX, bestY, bestCreeps, bestHeroes
+end
+
+-- The lane combo's gate. o: learned (Cosmic Horrors and the Shriek), shriekCd (seconds left), mana, cost (Horrors + Shriek
+-- + Grasp), nearTower (her spot or the glob's spot is in an enemy tower's reach), hpRatio, enemyHeroes (enemy heroes near
+-- her). The Shriek must be ready or ready within LANE_COMBO_SHRIEK_CD, as it follows the glob at once. Returns true, or
+-- false and why ("learn" / "shriek-cd" / "mana" / "tower" / "danger").
+BexRules.LANE_COMBO_SHRIEK_CD = 1.0
+function BexRules.LaneComboGate(o)
+	if not o.learned then
+		return false, "learn"
+	end
+	if (o.shriekCd or 0) > BexRules.LANE_COMBO_SHRIEK_CD then
+		return false, "shriek-cd"
+	end
+	if (o.mana or 0) < (o.cost or math.huge) then
+		return false, "mana"
+	end
+	if o.nearTower then
+		return false, "tower"
+	end
+	if (o.enemyHeroes or 0) >= 2 and (o.hpRatio or 1) < 0.6 then
+		return false, "danger"
+	end
+	return true
+end
+
+-- The Grasp that closes the lane combo: the Shriek is over (it ended or was broken), an enemy hero is still alive near
+-- the glob's spot, Grasp is ready and an allied unit holds one in its grab area. o: shriekOver, heroesNear, graspReady,
+-- anchor (an allied unit or nil). Returns true, or false and why.
+function BexRules.LaneComboGrasp(o)
+	if not o.shriekOver then
+		return false, "shriek-running"
+	end
+	if (o.heroesNear or 0) < 1 then
+		return false, "no-hero"
+	end
+	if not o.graspReady then
+		return false, "grasp-cd"
+	end
+	if o.anchor == nil then
+		return false, "no-anchor"
+	end
+	return true
+end
+
 -- The Shriek aim with weights: points { {x=, y=, w=, hero=} } (a hero weighs more than a creep, so an aim that hits a
 -- hero and the wave wins). Returns ax, ay, score, creeps, heroes in that cone (nil, nil, 0, 0, 0 for no points).
 function BexRules.WeightedShriekAim(ox, oy, points, length, margin)

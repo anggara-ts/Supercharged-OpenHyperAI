@@ -61,6 +61,7 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_aghanims_shard",
 	"item_solar_crest",
 	"item_aether_lens",
+	"item_kaya", -- maintainer 2026-12-13: must-have items aether lens, kaya, shard, scepter
 	"item_ultimate_scepter",
 	"item_force_staff",
 	"item_ultimate_scepter_2",
@@ -78,6 +79,7 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_glimmer_cape",
 	"item_aghanims_shard",
 	"item_aether_lens",
+	"item_kaya", -- maintainer 2026-12-13: must-have items aether lens, kaya, shard, scepter
 	"item_force_staff",
 	"item_ultimate_scepter",
 	"item_lotus_orb",
@@ -207,6 +209,7 @@ function X.CastHoldTick()
 	X.TrackShriek()
 	X.TrackMass()
 	X.TrackCombo()
+	X.TrackLaneCombo()
 	if bot._bexShriek ~= nil and bot._bexShriek.running then
 		X.ConsiderShriekStop()
 	end
@@ -226,6 +229,7 @@ function X.SkillsComplement()
 	X.TrackMass()
 	X.CheckGraspSelfProbe()
 	X.TrackCombo()
+	X.TrackLaneCombo()
 	-- A Shriek on its way or running: no other order (game 126: a Grasp and a Mass order in the next thinks replaced the
 	-- Shriek). Fu.CanNotUseAbility is true for a real channel, so the stop is checked first (as Keeper's Illuminate End).
 	if bot._bexShriek ~= nil then
@@ -261,6 +265,9 @@ function X.SkillsComplement()
 	howlingMassDesire, howlingMassWhy = X.ConsiderHowlingMass()
 	if howlingMassDesire > 0 then
 		X.Request("mass", nil, howlingMassWhy)
+		return
+	end
+	if X.TickLaneCombo() then
 		return
 	end
 	-- Engorge is a sub-ability of The Howling Mass (hidden outside it): X.MassTick.
@@ -301,6 +308,9 @@ function X.SkillsComplement()
 		bot:ActionQueue_UseAbilityOnLocation(cosmicHorrorsAbility, cosmicHorrorsLocation)
 		X.Lock(cosmicHorrorsAbility, cosmicHorrorsAbility:GetCastPoint())
 		X.NoteRoot(cosmicHorrorsLocation)
+		if cosmicHorrorsWhy == "lane-combo" then
+			X.StartLaneCombo(cosmicHorrorsLocation)
+		end
 		return
 	end
 	eldritchGraspDesire, eldritchGraspTarget = X.ConsiderEldritchGrasp()
@@ -413,6 +423,16 @@ function X.ConsiderCosmicHorrors()
 			return BOT_ACTION_DESIRE_HIGH, spot, "chip", reach
 		end
 	end
+	-- The lane combo (maintainer lane plan, 2026-12-13): the glob at the densest spot with a hero in it, the Shriek while it
+	-- flies, the Grasp after (X.LaneComboSpot, X.TickLaneCombo). It goes before the single-laner harass below, which stays
+	-- for a laner alone.
+	if not context.isTeamFight and not context.isRetreating then
+		local spot, creeps, heroes = X.LaneComboSpot(radius)
+		if spot ~= nil then
+			bot._bexLanePlan = { spot = spot, creeps = creeps, heroes = heroes }
+			return BOT_ACTION_DESIRE_HIGH, spot, "lane-combo", GetUnitToLocationDistance(bot, spot)
+		end
+	end
 	-- Lane harass (maintainer, 2026-12-12, live game: "she's also not harassing enemy hero"; the old rule wanted 65% mana
 	-- and the laner attacking something, and fired twice in 8 minutes): the root, impact_damage 50/75/100/125 (Valve
 	-- datafeed, hero_id 150) and a horror that keeps hitting him (madness_on_hit), with mana to spend: 80% or more, or
@@ -496,6 +516,10 @@ end
 -- skip: anchors not to ask again (the ones the game refused in this Mass, X.MassCasts). Returns desire, anchor, kind.
 function X.ConsiderEldritchGrasp(inMass, skip)
 	if not Fu.CanCastAbility(eldritchGraspAbility) or bot._bexGraspSelfAt ~= nil then
+		return BOT_ACTION_DESIRE_NONE, nil
+	end
+	-- The lane combo's Grasp comes after its Shriek (X.TickLaneCombo asks with step "grasp"), not before.
+	if bot._bexLaneCombo ~= nil and bot._bexLaneCombo.step ~= "grasp" then
 		return BOT_ACTION_DESIRE_NONE, nil
 	end
 	local castRange = eldritchGraspAbility:GetCastRange()
@@ -1237,7 +1261,7 @@ function X.FireShriek(pending, held, waited)
 		shriekAbility:GetCastRange() or 0
 	)
 	-- A farm Shriek keeps going while creeps are in the cone (the empty-cone stop counts them too).
-	local onCreeps = pending.why == "farm" or pending.why == "harass"
+	local onCreeps = pending.why == "farm" or pending.why == "harass" or pending.why == "lane-combo"
 	bot._bexShriek =
 		{ start = now, lastHit = now, why = pending.why, mass = noTarget, seen = {}, coneHp = {}, onCreeps = onCreeps }
 	if not noTarget then
@@ -2555,6 +2579,235 @@ function X.LogHorrorScan(combo, why, horror)
 		#order,
 		#parts > 0 and table.concat(parts, ",") or "-"
 	)
+end
+
+-- Whether an enemy tower's reach (850) covers a spot (a failed lookup counts as no tower).
+function X.TowerNearLoc(location)
+	local ok, near = pcall(Fu.IsLocHaveTower, 850, true, location)
+	return ok and near == true
+end
+
+-- The lane combo's glob spot (BexRules.LaneComboSpot) and its gate (BexRules.LaneComboGate), or nil. Returns the spot, the
+-- enemy lane creeps and the enemy heroes inside the glob's circle there. Heroes are taken where they will be when it
+-- lands (cast point + 0.75s flight).
+function X.LaneComboSpot(radius)
+	if bot._bexLaneCombo ~= nil or bot._bexCombo ~= nil or bot._bexPending ~= nil or bot._bexShriek ~= nil then
+		return nil
+	end
+	local gate = {
+		learned = shriekAbility:GetLevel() > 0 and cosmicHorrorsAbility:GetLevel() > 0,
+		shriekCd = shriekAbility:GetCooldownTimeRemaining(),
+		mana = bot:GetMana(),
+		cost = X.ComboCost(),
+		nearTower = false,
+		hpRatio = hpRatio,
+		enemyHeroes = 0,
+	}
+	if not BexRules.LaneComboGate(gate) then
+		return nil
+	end
+	local castRange = cosmicHorrorsAbility:GetCastRange()
+	local delay = cosmicHorrorsAbility:GetCastPoint() + 0.75
+	local points = {}
+	for _, enemy in pairs(nearbyEnemies) do
+		if Hittable(enemy) then
+			local loc = Fu.GetCorrectLoc(enemy, delay)
+			points[#points + 1] = { x = loc.x, y = loc.y, hero = true }
+		end
+	end
+	if #points == 0 then
+		return nil
+	end
+	local enemyHeroes = #points
+	for _, creep in pairs(bot:GetNearbyLaneCreeps(castRange + radius, true) or {}) do
+		if Fu.IsValid(creep) and Fu.CanBeAttacked(creep) then
+			local loc = creep:GetLocation()
+			points[#points + 1] = { x = loc.x, y = loc.y, hero = false }
+		end
+	end
+	local origin = bot:GetLocation()
+	local x, y, creeps, heroes =
+		BexRules.LaneComboSpot({ points = points, radius = radius, ox = origin.x, oy = origin.y, range = castRange })
+	if x == nil then
+		return nil
+	end
+	local spot = Vector(x, y, origin.z)
+	gate.nearTower = X.NearEnemyTower() or X.TowerNearLoc(spot)
+	gate.enemyHeroes = enemyHeroes
+	local ok, why = BexRules.LaneComboGate(gate)
+	if not ok then
+		X.Log("lane-combo-skip", 5, "lane-combo-skip why=%s creeps=%d heroes=%d", why, creeps, heroes)
+		return nil
+	end
+	return spot, creeps, heroes
+end
+
+-- The glob of a lane combo is ordered (X.SkillsComplement): the combo starts at its first step.
+function X.StartLaneCombo(spot)
+	local plan = bot._bexLanePlan or {}
+	local root = bot._bexRoot
+	local now = DotaTime()
+	local landAt = root ~= nil and root.landAt or now + cosmicHorrorsAbility:GetCastPoint() + 0.75
+	bot._bexLaneCombo =
+		{ step = "horrors", at = now, spot = spot, creeps = plan.creeps or 0, heroes = plan.heroes or 0 }
+	bot._bexLaneSpawn =
+		{ spot = spot, landAt = landAt, plannedCreeps = plan.creeps or 0, plannedHeroes = plan.heroes or 0 }
+	X.LogLaneCombo("horrors", bot._bexLaneCombo)
+end
+
+-- [SHy-BEX] lane-combo step=horrors|shriek|grasp: once per step.
+function X.LogLaneCombo(step, combo)
+	X.Log(
+		"lane-combo-" .. step,
+		0,
+		"lane-combo step=%s spot=%.0f,%.0f creeps=%d heroes=%d mana=%.0f",
+		step,
+		combo.spot.x,
+		combo.spot.y,
+		combo.creeps,
+		combo.heroes,
+		bot:GetMana()
+	)
+end
+
+function X.DropLaneCombo(why)
+	local combo = bot._bexLaneCombo
+	if combo ~= nil then
+		X.Log("lane-combo-end", 0, "lane-combo end why=%s step=%s", why, combo.step)
+	end
+	bot._bexLaneCombo = nil
+end
+
+-- Every think, channelling or not: the combo's timeouts, whether its Shriek ran, and the horrors-spawned count.
+function X.TrackLaneCombo()
+	local spawn = bot._bexLaneSpawn
+	if spawn ~= nil then
+		local now = DotaTime()
+		local radius = ImpactRadius()
+		if spawn.hitCreeps == nil and now >= spawn.landAt + 0.05 then
+			local creeps = 0
+			for _, creep in pairs(bot:GetNearbyLaneCreeps(1600, true) or {}) do
+				if Fu.IsValid(creep) and GetUnitToLocationDistance(creep, spawn.spot) <= radius then
+					creeps = creeps + 1
+				end
+			end
+			spawn.hitCreeps, spawn.hitHeroes = creeps, #HittableHeroesNear(spawn.spot, radius)
+		end
+		if now >= spawn.landAt + 1.0 then
+			local count = 0
+			for _, unit in pairs(GetUnitList(UNIT_LIST_ALLIES) or {}) do
+				if
+					Fu.IsValid(unit)
+					and string.find(unit:GetUnitName(), HORROR_UNIT, 1, true)
+					and GetUnitToLocationDistance(unit, spawn.spot) <= radius + HorrorSearch()
+				then
+					count = count + 1
+				end
+			end
+			X.Log(
+				"horrors-spawned",
+				0,
+				"horrors-spawned n=%d creepsHit=%d heroesHit=%d plannedCreeps=%d plannedHeroes=%d",
+				count,
+				spawn.hitCreeps or -1,
+				spawn.hitHeroes or -1,
+				spawn.plannedCreeps,
+				spawn.plannedHeroes
+			)
+			bot._bexLaneSpawn = nil
+		end
+	end
+	local combo = bot._bexLaneCombo
+	if combo == nil then
+		return
+	end
+	local now = DotaTime()
+	local age = now - combo.at
+	if bot._bexShriek ~= nil then
+		combo.sawShriek = true
+	end
+	if age > 12 then
+		X.DropLaneCombo("timeout")
+	elseif
+		combo.step == "horrors"
+		and age > cosmicHorrorsAbility:GetCastPoint() + 0.5
+		and cosmicHorrorsAbility:GetCooldownTimeRemaining() <= 0
+	then
+		X.DropLaneCombo("glob-not-cast")
+	elseif
+		combo.step == "shriek"
+		and not combo.sawShriek
+		and bot._bexPending == nil
+		and bot._bexShriek == nil
+		and now - combo.shriekAt > 1.5
+	then
+		X.DropLaneCombo("shriek-not-started")
+	end
+end
+
+-- The combo's orders, from X.SkillsComplement (only reached while no Shriek runs and no order is pending). horrors: the
+-- Shriek goes out once the glob is past its cast point, at the glob's spot (the spot counts as rooted, no root gate: the
+-- glob is in the air, 1.05s from the order). shriek: when it is over (ended or broken), Eldritch Grasp on an allied unit
+-- whose grab area holds an enemy hero left near the spot. Returns true when it holds or gave an order.
+function X.TickLaneCombo()
+	local combo = bot._bexLaneCombo
+	if combo == nil then
+		return false
+	end
+	local now = DotaTime()
+	if combo.step == "horrors" then
+		local age = now - combo.at
+		if age < cosmicHorrorsAbility:GetCastPoint() + 0.05 then
+			return true
+		end
+		if #HittableHeroesNear(combo.spot, ImpactRadius() + 250) == 0 then
+			X.DropLaneCombo("no-hero")
+			return false
+		end
+		if not Fu.CanCastAbility(shriekAbility) then
+			if age < 1.2 then
+				return true
+			end
+			X.DropLaneCombo("shriek-not-ready")
+			return false
+		end
+		combo.step, combo.shriekAt = "shriek", now
+		X.LogLaneCombo("shriek", combo)
+		X.CastShriek(combo.spot, "lane-combo", combo.creeps, "-")
+		return true
+	end
+	if combo.step == "shriek" and combo.sawShriek then
+		combo.step, combo.graspAt = "grasp", now
+	end
+	if combo.step ~= "grasp" then
+		return false
+	end
+	local near = #HittableHeroesNear(combo.spot, 700)
+	local anchor = nil
+	if near > 0 then
+		local desire, unit = X.ConsiderEldritchGrasp(true)
+		if desire > 0 then
+			anchor = unit
+		end
+	end
+	local ok, why = BexRules.LaneComboGrasp({
+		shriekOver = true,
+		heroesNear = near,
+		graspReady = Fu.CanCastAbility(eldritchGraspAbility),
+		anchor = anchor,
+	})
+	if ok then
+		X.LogLaneCombo("grasp", combo)
+		bot._bexLaneCombo = nil
+		Fu.SetQueuePtToINT(bot, true)
+		bot:ActionQueue_UseAbilityOnEntity(eldritchGraspAbility, anchor)
+		X.Lock(eldritchGraspAbility, 0)
+		return true
+	end
+	if why == "no-hero" or now - combo.graspAt > 2.0 then
+		X.DropLaneCombo("grasp-" .. why)
+	end
+	return false
 end
 
 -- How far from the anchor she waits (BexRules.ComboBackDist).
