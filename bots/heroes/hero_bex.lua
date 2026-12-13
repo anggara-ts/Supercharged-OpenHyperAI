@@ -378,8 +378,13 @@ function X.ConsiderCosmicHorrors()
 	local delay = cosmicHorrorsAbility:GetCastPoint() + 0.75
 	if context.isTeamFight then
 		local aoe = bot:FindAoELocation(true, true, bot:GetLocation(), castRange, radius, delay, 0)
-		if aoe.count >= 2 and #HittableHeroesNear(aoe.targetloc, radius) >= 2 then
-			return BOT_ACTION_DESIRE_HIGH, aoe.targetloc, "group"
+		if aoe.count >= 2 then
+			local horrorsRange, horrorsRadius = X.HorrorsRangeRadius()
+			local reachMax = BexRules.HorrorsReachMax(horrorsRange, horrorsRadius)
+			local spot = X.ClampToRange(aoe.targetloc, reachMax)
+			if #HittableHeroesNear(spot, radius) >= 2 then
+				return BOT_ACTION_DESIRE_HIGH, spot, "group"
+			end
 		end
 	end
 	if context.isEngaging and Hittable(botTarget) then
