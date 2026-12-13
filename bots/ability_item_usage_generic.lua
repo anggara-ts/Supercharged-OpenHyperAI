@@ -8283,9 +8283,24 @@ Usage.ConsiderItemDesire["item_essence_ring"] = function(item)
 	end
 	return Usage.ConsiderItemDesire["item_faerie_fire"](item)
 end
+-- #52 MEASUREMENT BUILD: arms items.ash / items.dust (bots/lib/systems/item_rule_gates.lua); out before the merge.
+Usage.ItemRuleGates = require(GetScriptDirectory() .. "/lib/systems/item_rule_gates")
 Usage.ConsiderItemDesire["item_ash_legion_shield"] = function(item)
 	local blockRadius = item:GetSpecialValueInt("block_radius")
-	local allyUnits = GetUnitList(UNIT_LIST_ALLIES)
+	local allyUnits
+	if Usage.ItemRuleGates.switch.ash then
+		-- Outside the fight gate below only a golem in range answers (game 132: 26-36 ms per 10 s for Bex).
+		if not (Fu.IsGoingOnSomeone(bot) and bot:WasRecentlyDamagedByAnyHero(2.0)) then
+			local units = Fu.GetCachedUnitList(UNIT_LIST_ALLIES)
+			if Usage.ItemRuleGates.GolemInRange(Fu, bot, units, blockRadius) then
+				return BOT_ACTION_DESIRE_HIGH, bot, "none", nil
+			end
+			return BOT_ACTION_DESIRE_NONE
+		end
+		allyUnits = Fu.GetCachedUnitList(UNIT_LIST_ALLIES)
+	else
+		allyUnits = GetUnitList(UNIT_LIST_ALLIES)
+	end
 	local summonCount = 0
 	local illusionCount = 0
 	for _, allyUnit in pairs(allyUnits) do
@@ -9283,6 +9298,10 @@ local enemyPlayerIds = nil
 -- Dust loop on Ogre Magi). The rule below is unchanged otherwise.
 local DustDesire
 Usage.ConsiderItemDesire["item_dust"] = function(item)
+	-- #52 arm items.dust: UseDustNow asked on this frame and got NONE, the item loop asks again.
+	if Usage.ItemRuleGates.switch.dust and Usage.ItemRuleGates.DustTakeNone(bot, GameTime()) then
+		return BOT_ACTION_DESIRE_NONE
+	end
 	local dustSlot = bot:FindItemSlot("item_dust")
 	if dustSlot < 0 or dustSlot > 5 then
 		return BOT_ACTION_DESIRE_NONE
@@ -9310,7 +9329,14 @@ end
 -- Enemy players who can go invisible: seen with an invisibility ability or item, or an invisibility hero.
 local function CanGoInvisible(playerId)
 	bot._invisCapable = bot._invisCapable or {}
-	if bot._invisCapable[playerId] == nil then
+	if bot._invisCapable[playerId] == nil and Usage.ItemRuleGates.switch.dust then
+		-- #52 arm items.dust: the same table, read once.
+		local name = GetSelectedHeroName(playerId)
+		local invisHeroes = Usage.ItemRuleGates.InvisHeroes()
+		if name ~= nil and invisHeroes then
+			bot._invisCapable[playerId] = invisHeroes[name] == 1 or nil
+		end
+	elseif bot._invisCapable[playerId] == nil then
 		local name = GetSelectedHeroName(playerId)
 		local okR, roles = pcall(require, GetScriptDirectory() .. "/lib/data/hero_roles_map")
 		if name ~= nil and okR and type(roles) == "table" and roles.InvisHeroes ~= nil then
@@ -9321,8 +9347,13 @@ local function CanGoInvisible(playerId)
 end
 DustDesire = function(item)
 	local radius = 1050
+	-- #52 arm items.dust: one enemy list (1600) for the three enemy reads below, the 1050 one cut from it.
+	local nearEnemies = nil
+	if Usage.ItemRuleGates.switch.dust then
+		nearEnemies = Fu.GetEnemiesNearLoc(bot:GetLocation(), 1600) or {}
+	end
 	bot._invisCapable = bot._invisCapable or {}
-	for _, enemy in pairs(Fu.GetEnemiesNearLoc(bot:GetLocation(), 1600) or {}) do
+	for _, enemy in pairs(nearEnemies or Fu.GetEnemiesNearLoc(bot:GetLocation(), 1600) or {}) do
 		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
 			local playerId = enemy:GetPlayerID()
 			if bot._invisCapable[playerId] ~= true and Fu.HasInvisibilityOrItem(enemy) then
@@ -9337,7 +9368,7 @@ DustDesire = function(item)
 	do
 		local now = DotaTime()
 		bot._invisSeen = bot._invisSeen or {}
-		for _, enemy in pairs(Fu.GetEnemiesNearLoc(bot:GetLocation(), 1600) or {}) do
+		for _, enemy in pairs(nearEnemies or Fu.GetEnemiesNearLoc(bot:GetLocation(), 1600) or {}) do
 			if
 				Fu.IsValidHero(enemy)
 				and Fu.IsUnitWillGoInvisible(enemy)
@@ -9435,8 +9466,38 @@ DustDesire = function(item)
 	if enemyPlayerIds == nil then
 		enemyPlayerIds = GetTeamPlayers(GetOpposingTeam())
 	end
-	local nearbyTrees = bot:GetNearbyTrees(500)
-	if #nearbyTrees < 5 then
+	if Usage.ItemRuleGates.switch.dust then
+		-- #52 arm items.dust: the same checks, the trees only once an enemy hero passes the others (the old
+		-- code read them on every call; the count is the same for every player, so 5 or more ends the loop).
+		local treeCount = nil
+		for _, playerId in pairs(enemyPlayerIds) do
+			local lastSeenInfo = GetHeroLastSeenInfo(playerId)
+			local lastSeen = lastSeenInfo ~= nil and lastSeenInfo[1] or nil
+			if
+				lastSeen ~= nil
+				and lastSeen.time_since_seen > 0.2
+				and lastSeen.time_since_seen < 0.5
+				and IsHeroAlive(playerId)
+				and CanGoInvisible(playerId)
+				and GetUnitToLocationDistance(bot, lastSeen.location) < radius - 450
+				and Fu.IsClosestToDustLocation(bot, lastSeen.location)
+			then
+				if treeCount == nil then
+					treeCount = #bot:GetNearbyTrees(500)
+				end
+				if treeCount >= 5 then
+					break
+				end
+				local behindLoc = Fu.GetXUnitsTowardsLocation2(lastSeen.location, direFountain, 200)
+				if team == TEAM_DIRE then
+					behindLoc = Fu.GetXUnitsTowardsLocation2(lastSeen.location, radiantFountain, 200)
+				end
+				if IsLocationVisible(behindLoc) and IsLocationPassable(behindLoc) then
+					return DustUse("fog-vanish", GetSelectedHeroName(playerId))
+				end
+			end
+		end
+	elseif #bot:GetNearbyTrees(500) < 5 then
 		for _, playerId in pairs(enemyPlayerIds) do
 			local lastSeenInfo = GetHeroLastSeenInfo(playerId)
 			if IsHeroAlive(playerId) and lastSeenInfo ~= nil and CanGoInvisible(playerId) then
@@ -9465,7 +9526,8 @@ DustDesire = function(item)
 	then
 		return DustUse("sand-storm", nil)
 	end
-	local nInRangeEnemy = Fu.GetEnemiesNearLoc(bot:GetLocation(), radius)
+	local nInRangeEnemy = nearEnemies ~= nil and Usage.ItemRuleGates.Within(nearEnemies, bot:GetLocation(), radius)
+		or Fu.GetEnemiesNearLoc(bot:GetLocation(), radius)
 	if nInRangeEnemy ~= nil and #nInRangeEnemy == 0 then
 		if bot:HasModifier("modifier_item_radiance_debuff") then
 			return DustUse("radiance", nil)
@@ -12775,10 +12837,18 @@ function Usage.UseDustNow()
 	if dust == nil or rule == nil or not Fu.CanCastAbility(dust) then
 		return false
 	end
+	-- #52 arm items.dust: this think's answer, for the item loop's ask on the same frame.
+	local dustArm = Usage.ItemRuleGates.switch.dust
+	if dustArm then
+		Usage.ItemRuleGates.DustForget(bot)
+	end
 	local desire = rule(dust)
 	if type(desire) == "number" and desire > 0 then
 		bot:Action_UseAbility(dust)
 		return true
+	end
+	if dustArm then
+		Usage.ItemRuleGates.DustSaidNone(bot, GameTime())
 	end
 	return false
 end

@@ -108,6 +108,8 @@ T.test("[SHy-AB] dormant: no bot script asks for the harness", function()
 	local MEASURING = {
 		-- #52: the purchase.gate arm (ItemPurchaseThink skips the frames its own 1 s gate stops anyway).
 		["bots/lib/systems/purchase_gate.lua"] = "#52",
+		-- #52: the items.ash and items.dust arms (the Ash Legion Shield and Dust use rules, game 132).
+		["bots/lib/systems/item_rule_gates.lua"] = "#52",
 	}
 	for _, path in ipairs(T.files("^bots/.*%.lua$")) do
 		if path ~= "bots" .. MODULE .. ".lua" and not MEASURING[path] then
