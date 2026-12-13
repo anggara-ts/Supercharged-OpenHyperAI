@@ -805,8 +805,8 @@ function basePushWindow.Read()
 	end
 	return basePushWindow
 end
--- A bot left out of the base assignment (DefendLaneRules.BaseAssignSkip: roshan, fight, far; its latch is kept on the
--- bot). Line on change, per bot: [SHy-DEFEND] base-assign-skip why=far|roshan|fight eta= waveEta= rim= wave= dead=
+-- A bot left out of the base assignment (DefendLaneRules.BaseAssignSkip: roshan (mode, commit, or a Roshan step-out
+-- stamp), fight, far; its latch is kept on the bot). Line on change, per bot: [SHy-DEFEND] base-assign-skip why=far|roshan|fight eta= waveEta= rim= wave= dead=
 -- heroes= (enemy heroes within BASE_SKIP_FIGHT_RADIUS of the bot).
 function basePushWindow.Skip(member, rimList)
 	local window = basePushWindow.Read()
@@ -832,7 +832,12 @@ function basePushWindow.Skip(member, rimList)
 		pushing = pushing,
 		speed = member:GetCurrentMovementSpeed(),
 		tpReady = Fu.CanCastAbility(tp),
-		roshan = mode == BotMode.Roshan or (member._roshCommitUntil ~= nil and now < member._roshCommitUntil),
+		-- A hurt hitter stepping out of the take and back (#416 _roshRotateUntil, #87 _roshStepOutUntil) is still in it for
+		-- 5 s after its stamp; the fields are read directly, no require of either PR.
+		roshan = mode == BotMode.Roshan
+			or (member._roshCommitUntil ~= nil and now < member._roshCommitUntil)
+			or (member._roshRotateUntil or -1) + 5 > now
+			or (member._roshStepOutUntil or -1) + 5 > now,
 		retreating = mode == BotMode.Retreat,
 		enemyHalf = ourAncient ~= nil
 			and theirAncient ~= nil
