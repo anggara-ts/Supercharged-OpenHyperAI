@@ -16,15 +16,18 @@ TaHunt.TOWER_RADIUS = 900
 TaHunt.MIN_HP = 0.5
 TaHunt.BURST_WINDOW = 3
 -- In reach: within attack range + WALK_IN already, or with Blink within BLINK_RANGE + attack range * LAND_FRACTION.
+-- BLINK_RANGE is the 1200 range less 50, so a target that moves meanwhile does not push the aim past the range (an aim
+-- past it lands BLINK_CLAMP away; hero_legion_commander.lua's blink-duel uses 1150 too).
 TaHunt.WALK_IN = 300
-TaHunt.BLINK_RANGE = 1200
+TaHunt.BLINK_RANGE = 1150
 TaHunt.BLINK_CLAMP = 960
 TaHunt.LAND_FRACTION = 0.8
 -- The trap goes TRAP_BEHIND behind the target on its escape path, and charges up to CHARGE_WAIT before the Blink.
 TaHunt.TRAP_BEHIND = 500
 TaHunt.CHARGE_WAIT = 2
--- Spring: the target inside the trap (TRAP_RADIUS less INSIDE_PAD) and walking away from her (its distance to her grows
--- by AWAY_MIN in the 0.5 s look-ahead), or about to leave her attack range.
+-- Spring: the target inside the trap (TRAP_RADIUS less INSIDE_PAD) and about to leave her attack range, or walking
+-- away from her (its distance to her grows by AWAY_MIN in the 0.5 s look-ahead) once the trap is charged or the target
+-- is about to walk out of it (an uncharged trap on a target that only steps back would waste the charge).
 TaHunt.TRAP_RADIUS = 400
 TaHunt.INSIDE_PAD = 12
 TaHunt.AWAY_MIN = 25
@@ -119,8 +122,7 @@ function TaHunt.LandingSpot(targetPos, homeDir, myPos, attackRange)
 end
 
 -- s: { trapDist, trapDistSoon (the target's distance to the trap now and in the look-ahead), taDist, taDistSoon (to
--- Templar), attackRange }. Spring when the target is inside the trap and walks away from her, or will be out of her
--- attack range. Returns spring, why (away | range | none).
+-- Templar), attackRange, charged }. Returns spring, why (range | away | none).
 function TaHunt.ShouldSpring(s)
 	if (s.trapDist or math.huge) > TaHunt.TRAP_RADIUS - TaHunt.INSIDE_PAD then
 		return false, "none"
@@ -128,7 +130,8 @@ function TaHunt.ShouldSpring(s)
 	if (s.taDistSoon or 0) > (s.attackRange or 0) then
 		return true, "range"
 	end
-	if (s.taDistSoon or 0) > (s.taDist or 0) + TaHunt.AWAY_MIN then
+	local ready = s.charged or (s.trapDistSoon or 0) > TaHunt.TRAP_RADIUS
+	if ready and (s.taDistSoon or 0) > (s.taDist or 0) + TaHunt.AWAY_MIN then
 		return true, "away"
 	end
 	return false, "none"
@@ -138,7 +141,7 @@ end
 --   phase      "charge" (the trap charges, before the Blink) | "hit" (after the Blink and Meld)
 --   secs       seconds in this phase; targetOk (visible, alive, attackable); targetDead; others (other enemy heroes
 --              within ALONE_RADIUS of the target); hp (Templar's HP ratio), retreatHp (the line to give up at)
---   dist       her distance to the target; attackRange
+--   dist       her distance to the target; attackRange; retreatHigh (the retreat mode wants out hard right now)
 -- }
 -- Returns the end reason or nil to go on: kill, abort-hp, abort-target (lost or untargetable before the Blink),
 -- abort-help (a second enemy before the Blink), escaped (after the Blink: lost, out of reach, or HIT_TIME over).
@@ -148,7 +151,7 @@ function TaHunt.StepWhy(s)
 	if s.targetDead then
 		return "kill"
 	end
-	if (s.hp or 0) < (s.retreatHp or 0) then
+	if (s.hp or 0) < (s.retreatHp or 0) or s.retreatHigh then
 		return "abort-hp"
 	end
 	if s.phase == "charge" then

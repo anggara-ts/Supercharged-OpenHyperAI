@@ -500,7 +500,12 @@ T.test("ta hunt: game 132 - she lands on the far side from its escape, the trap 
 	T.near(spot.x, -400, 1e-6)
 	T.eq(H.LandingSpot({ x = 0, y = 0 }, nil, { x = -2000, y = 0 }, 500), nil, "out of Blink reach")
 	local base = { trapDist = 200, trapDistSoon = 250, taDist = 400, taDistSoon = 450, attackRange = 550 }
-	T.eq(select(2, H.ShouldSpring(base)), "away", "inside and walking away from her")
+	T.eq((H.ShouldSpring(base)), false, "stepping back inside an uncharged trap: let it charge")
+	base.charged = true
+	T.eq(select(2, H.ShouldSpring(base)), "away", "charged, inside and walking away from her")
+	base.charged, base.trapDistSoon = false, 450
+	T.eq(select(2, H.ShouldSpring(base)), "away", "uncharged, but about to walk out of the trap")
+	base.trapDistSoon = 250
 	base.taDistSoon = 600
 	T.eq(select(2, H.ShouldSpring(base)), "range", "about to leave her attack range")
 	base.taDistSoon = 380

@@ -538,6 +538,10 @@ local PICK_SCAN_EVERY = 0.5
 local PICK_COOLDOWN = 15
 local PICK_RETREAT_HP = 0.3
 local PICK_MODE_WAIT = 1.0
+-- A retreat desire this high (the hard retreat's 0.98, blink_rules.lua ESCAPE_DESIRE) ends the pick.
+local PICK_RETREAT_DESIRE = 0.9
+-- After the Blink order, no other order until it went out (the item on cooldown or she is near), at most this long.
+local PICK_BLINK_WAIT = 0.6
 function X.PickTargetOk(target)
 	return Fu.IsValidHero(target)
 		and target:CanBeSeen()
@@ -716,6 +720,8 @@ function X.LonePickTick()
 		retreatHp = PICK_RETREAT_HP,
 		dist = targetOk and GetUnitToUnitDistance(bot, target) or math.huge,
 		attackRange = bot:GetAttackRange(),
+		-- The outpost hold outranks retreat, so a hard retreat desire (mode_retreat_generic.lua publishes it) ends it.
+		retreatHigh = now - (bot._retreatDesireAt or -99) < 1 and (bot._retreatDesireNow or 0) >= PICK_RETREAT_DESIRE,
 	})
 	if why ~= nil then
 		X.EndLonePick(why)
@@ -727,6 +733,12 @@ function X.LonePickTick()
 		local charged = pick.trapAt == nil or now - pick.trapAt >= TaHunt.CHARGE_WAIT
 		local held = bot:GetActiveMode() == MELD_HOLD_MODE and now < (bot._outpostHoldUntil or -1)
 		if not charged or not (held or waited >= PICK_MODE_WAIT) then
+			return true
+		end
+		-- Refraction first (the item think and SkillsComplement are paused for the whole pick).
+		if not pick.refracted and refractionAbility:IsFullyCastable() then
+			pick.refracted = true
+			bot:Action_UseAbility(refractionAbility)
 			return true
 		end
 		if GetUnitToUnitDistance(bot, target) > attackRange + TaHunt.WALK_IN then
@@ -750,10 +762,28 @@ function X.LonePickTick()
 				return true
 			end
 			bot:Action_UseAbilityOnLocation(bot.Blink, Vector(landing.x, landing.y, location.z))
-			pick.blinked = true
+			pick.blink = bot.Blink
+			pick.phase, pick.phaseAt = "blink", now
+			return true
 		end
 		pick.phase, pick.phaseAt = "meld", now
 		return true
+	end
+	if pick.phase == "blink" then
+		-- No order until the Blink went out, or the next order replaces it.
+		local okBlink, castable = pcall(function()
+			return pick.blink:IsFullyCastable()
+		end)
+		local gone = not okBlink or not castable
+		if
+			not gone
+			and GetUnitToUnitDistance(bot, target) > attackRange + 50
+			and now - pick.phaseAt < PICK_BLINK_WAIT
+		then
+			return true
+		end
+		pick.blinked = gone
+		pick.phase, pick.phaseAt = "meld", now
 	end
 	if pick.phase == "meld" then
 		-- Out of range (no Blink needed, or it landed short): walk in first; Meld breaks on a move.
@@ -1143,6 +1173,7 @@ function X.TrapThink(minion, selfTrapAbility)
 					taDist = GetUnitToUnitDistance(bot, enemy),
 					taDistSoon = GetUnitToLocationDistance(bot, soon),
 					attackRange = bot:GetAttackRange(),
+					charged = charged,
 				})
 				if not spring and pickSpring then
 					spring, why, index = true, "pick-" .. pickWhy, i
