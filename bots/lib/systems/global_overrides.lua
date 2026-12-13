@@ -1062,17 +1062,64 @@ function CDOTA_Bot_Script:GetHealth()
 	return health
 end
 local originalGetMaxHealth = CDOTA_Bot_Script.GetMaxHealth
+-- GetMaxHealth on a unit we cannot see is refused by the engine ("called on an entity (...) that cannot be seen!") and
+-- every refusal prints to the in-game console (#348; games 133-134: the enemy barracks near the high ground, FPS ~30).
+-- So an unseen unit gets its last seen max HP (kept per unit name; a building's name is unique per team) or, for a
+-- building never seen, the base health of its npc_units.txt entry (game data 2026-12-11), and the engine is not asked.
+-- A call that still gets here prints `[SHy-API] unseen-read` once per unit per call site.
+local seenMaxHealth = {}
+local unseenReadLogged = {}
+local BUILDING_BASE_HEALTH = {
+	{ "_tower1_", 1800 },
+	{ "_tower2_", 2500 },
+	{ "_tower3_", 2500 },
+	{ "_tower4", 2600 },
+	{ "melee_rax", 2200 },
+	{ "range_rax", 1300 },
+	{ "_fort", 4500 },
+}
+local function UnseenMaxHealth(unitName)
+	local kept = seenMaxHealth[unitName]
+	if kept ~= nil then
+		return kept
+	end
+	for i = 1, #BUILDING_BASE_HEALTH do
+		if string.find(unitName, BUILDING_BASE_HEALTH[i][1], 1, true) then
+			return BUILDING_BASE_HEALTH[i][2]
+		end
+	end
+	return 666 -- the unseen GetHealth value: a ratio of 1
+end
+local function LogUnseenRead(unitName)
+	local info = debug.getinfo(3, "Sl")
+	local from = info and (info.short_src .. ":" .. tostring(info.currentline)) or "?"
+	local key = unitName .. "@" .. from
+	if not unseenReadLogged[key] then
+		unseenReadLogged[key] = true
+		print(string.format("[SHy-API] t=%.0f unseen-read fn=GetMaxHealth unit=%s from=%s", DotaTime(), unitName, from))
+	end
+end
 function CDOTA_Bot_Script:GetMaxHealth()
-	if self ~= nil and self:GetUnitName() == "npc_dota_hero_medusa" then
+	if self == nil then
+		return originalGetMaxHealth(self)
+	end
+	local unitName = self:GetUnitName()
+	if not self:CanBeSeen() then
+		LogUnseenRead(unitName)
+		return UnseenMaxHealth(unitName)
+	end
+	local maxHealth = originalGetMaxHealth(self)
+	if unitName == "npc_dota_hero_medusa" then
 		local absorbRatio = 0.95
 		if self:GetLevel() < 12 then
 			absorbRatio = 0.5
 		end
 		local damagePerMana = 2.6
 		local bonusMaxHealth = self:GetMaxMana() * damagePerMana * absorbRatio
-		return originalGetMaxHealth(self) + bonusMaxHealth
+		return maxHealth + bonusMaxHealth
 	end
-	return originalGetMaxHealth(self)
+	seenMaxHealth[unitName] = maxHealth
+	return maxHealth
 end
 function CDOTA_Bot_Script:OriginalGetHealth()
 	return originalGetHealth(self)
