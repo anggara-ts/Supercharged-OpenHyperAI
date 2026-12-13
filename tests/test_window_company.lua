@@ -27,6 +27,7 @@ local function bex(over)
 		fountainDist = 15006,
 		enemyFountainDist = 3300,
 		allyDist = 12000,
+		alliesNear = 0,
 	}
 	for k, v in pairs(over or {}) do
 		s[k] = v
@@ -45,10 +46,10 @@ end)
 
 T.test("company: an ally near keeps the stay (Bex t=3848 with Templar Assassin ~900 away)", function()
 	local R = rules()
-	local act, why = R.Stay(bex({ hp = 0.52, deadLong = 4, respawnIn = 30, allyDist = 900 }))
+	local act, why = R.Stay(bex({ hp = 0.52, deadLong = 4, respawnIn = 30, allyDist = 900, alliesNear = 1 }))
 	T.eq(act, "stay")
 	T.eq(why, "window")
-	T.eq(R.Stay(bex({ allyDist = R.ALLY_NEAR })), "stay", "at the edge")
+	T.eq(R.Stay(bex({ allyDist = R.ALLY_NEAR, alliesNear = 1 })), "stay", "at the edge")
 	T.eq(R.Stay(bex({ allyDist = R.ALLY_NEAR + 1 })), "home", "past it")
 end)
 
@@ -64,33 +65,101 @@ T.test("company: sent home alone, an ally has to come within ALLY_BACK", functio
 	local sent = { wasHome = true, wasAlone = true, hp = 0.45 }
 	sent.allyDist = 1800
 	T.eq(R.Stay(bex(sent)), "home", "1800: between ALLY_BACK and ALLY_NEAR, still sent")
-	sent.allyDist = 1500
+	sent.allyDist, sent.alliesNear = 1500, 1
 	T.eq(R.Stay(bex(sent)), "stay", "1500: back with the group")
-	T.eq(R.Stay(bex({ wasHome = true, wasAlone = true, hp = 0.35, allyDist = 500 })), "home", "under 40%: low")
+	-- WindowStay sets wasHome only for a "low" or "stuck" home, so a hero sent home alone at 20-40% HP gets the stay
+	-- back when an ally comes (no HP latch).
+	T.eq(
+		R.Stay(bex({ wasAlone = true, hp = 0.31, allyDist = 500, alliesNear = 1 })),
+		"stay",
+		"alone at 0.31, ally back"
+	)
+	T.eq(R.Stay(bex({ wasHome = true, hp = 0.35, allyDist = 500, alliesNear = 1 })), "home", "sent home low: until 40%")
 end)
 
 T.test("enemy heroes: all of them close ends the window's stay; one seen and hurt goes home", function()
 	local R = rules()
 	-- t=3865: Muerta within 1600 (`window-stay act=none why=enemies`).
-	local act, why = R.Stay(bex({ enemiesNear = 1, enemiesClose = 1, enemiesSeen = 1, allyDist = 900 }))
+	local act, why = R.Stay(bex({ enemiesNear = 1, enemiesClose = 1, enemiesSeen = 1, allyDist = 900, alliesNear = 1 }))
 	T.eq(act, nil)
 	T.eq(why, "enemies")
-	-- The one enemy alive seen at 1600-2000.
-	act, why = R.Stay(bex({ enemiesClose = 1, enemiesSeen = 1, allyDist = 900, hp = 0.9 }))
+	-- Two of ours here, both enemies alive seen at 1600-2000: they match us, the window gives no cover.
+	local two = { enemiesAlive = 2, enemiesClose = 2, enemiesSeen = 2, allyDist = 900, alliesNear = 1, hp = 0.9 }
+	act, why = R.Stay(bex(two))
 	T.eq(act, nil)
 	T.eq(why, "enemies-all")
+	-- The one enemy alive seen close while two of ours are here: we outnumber him, the stay goes on.
+	T.eq(R.Stay(bex({ enemiesClose = 1, enemiesSeen = 1, allyDist = 900, alliesNear = 1, hp = 0.9 })), "stay")
 	-- Two alive, one close: not all of them.
-	T.eq(R.Stay(bex({ enemiesAlive = 2, enemiesClose = 1, enemiesSeen = 1, allyDist = 900, hp = 0.9 })), "stay")
-	-- One seen at 2000-3000 with an ally near: home under 50%, stay above.
-	act, why = R.Stay(bex({ enemiesAlive = 2, enemiesSeen = 1, allyDist = 900 }))
+	T.eq(
+		R.Stay(bex({ enemiesAlive = 2, enemiesClose = 1, enemiesSeen = 1, allyDist = 900, alliesNear = 1, hp = 0.9 })),
+		"stay"
+	)
+	-- Two seen at 2000-3000 with one ally here: home under 50%, stay above.
+	local seen = { enemiesAlive = 2, enemiesSeen = 2, allyDist = 900, alliesNear = 1 }
+	act, why = R.Stay(bex(seen))
 	T.eq(act, "home", "hp=0.48")
 	T.eq(why, "seen")
-	T.eq(R.Stay(bex({ enemiesAlive = 2, enemiesSeen = 1, allyDist = 900, hp = 0.55 })), "stay", "hp=0.55")
+	seen.hp = 0.55
+	T.eq(R.Stay(bex(seen)), "stay", "hp=0.55")
+	-- One seen with one ally here: 2 against 1, the stay goes on.
+	T.eq(R.Stay(bex({ enemiesAlive = 2, enemiesSeen = 1, allyDist = 900, alliesNear = 1 })), "stay", "2 v 1")
+end)
+
+T.test("WindowStay on the stub: a window open, with allies near and then alone", function()
+	T.stub.reset({ hero = "npc_dota_hero_bex" })
+	local KillWindow = require(GetScriptDirectory() .. "/lib/systems/kill_window")
+	KillWindow.DeadCounts = function()
+		return 4, 4, 30
+	end
+	local WindowStay = require(GetScriptDirectory() .. "/lib/systems/window_stay")
+	local bot = GetBot()
+	local own, other = T.stub.teams[GetTeam()], T.stub.teams[GetOpposingTeam()]
+	for i = 1, 4 do
+		other[i]._alive = false
+	end
+	bot.DistanceFromFountain = function()
+		return 13000
+	end
+	local function frame()
+		T.stub.time = T.stub.time + 1
+		T.stub.printed = {}
+		return WindowStay.ForBot(bot)
+	end
+	local function line()
+		for _, text in ipairs(T.stub.printed) do
+			if string.find(text, "window-stay", 1, true) then
+				return text
+			end
+		end
+		return ""
+	end
+	-- The stub's allies stand 100-500 from the bot.
+	T.eq(frame(), "stay", "allies near")
+	T.ok(string.find(line(), "act=stay why=window", 1, true), line())
+	T.ok(string.find(line(), "allies=4", 1, true), line())
+	-- The allies leave (to the far side of the map); the bot is at 40%.
+	for i = 1, 5 do
+		if own[i] ~= bot then
+			own[i]._loc = other[i]._loc
+		end
+	end
+	bot._hp = 0.4 * bot._maxHp
+	T.eq(frame(), "home", "alone")
+	T.ok(string.find(line(), "act=home why=alone", 1, true), line())
+	T.ok(string.find(line(), "allies=0", 1, true), line())
+	-- One ally comes back to 1800: between ALLY_BACK and ALLY_NEAR, still sent home.
+	local loc = bot:GetLocation()
+	local ally = own[bot == own[1] and 2 or 1]
+	ally._loc = T.stub.Vector(loc.x + 1800, loc.y, 0)
+	T.eq(frame(), "home", "ally at 1800")
+	ally._loc = T.stub.Vector(loc.x + 1500, loc.y, 0)
+	T.eq(frame(), "stay", "ally at 1500")
 end)
 
 T.test("company not read (nil): the rules before it stay as they were", function()
 	local R = rules()
 	local s = bex()
-	s.allyDist, s.enemiesClose, s.enemiesSeen = nil, nil, nil
+	s.allyDist, s.alliesNear, s.enemiesClose, s.enemiesSeen = nil, nil, nil, nil
 	T.eq(R.Stay(s), "stay")
 end)

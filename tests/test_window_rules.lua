@@ -21,6 +21,10 @@ local function lina(over)
 		fountainDist = 13000,
 		-- Death Prophet at 4283,4726 and Dark Willow at 4395,4554 (t=2186), Lina at 3346,3338 (t=2187): about 1675.
 		allyDist = 1675,
+		alliesNear = 2,
+		-- Her TP line says foes=0: Spirit Breaker (at the mid high-ground spot, about 1000 away) was not seen.
+		enemiesClose = 0,
+		enemiesSeen = 0,
 	}
 	for k, v in pairs(over or {}) do
 		s[k] = v
@@ -95,6 +99,12 @@ T.test("WindowStay runs on the stub: no window, no opened lane", function()
 	T.eq(WindowStay.ForBot(bot), nil, "same frame, cached")
 	T.eq(WindowStay.OpenedLane(nil, { 0, 0, 0 }), nil, "no barracks hit")
 	T.eq(WindowStay.OpenedLane(1), nil, "was not open")
+end)
+
+T.test("the one enemy alive seen near a group does not end the stay (game 099, Spirit Breaker in his base)", function()
+	local R = rules()
+	-- If Spirit Breaker had been seen at 1800: three of ours against one, Lina at 0.31 stays.
+	T.eq(R.Stay(lina({ enemiesClose = 1, enemiesSeen = 1 })), "stay")
 end)
 
 T.test("an enemy fountain near keeps the retreat's run from it", function()

@@ -25,8 +25,10 @@ WindowRules.ENEMY_FOUNTAIN_MIN = 2000 -- nearer their fountain the retreat's run
 WindowRules.ALLY_NEAR = 2000 -- an allied hero (not leaving on a TP) within this keeps the stay
 WindowRules.ALLY_BACK = 1600 -- a hero sent home for being alone stays sent until an ally is within this (no flip-flop)
 WindowRules.ALONE_HOME_HP = 0.60 -- alone under this: home; alone and healthier: the usual rules (no window decision)
+-- Enemy heroes in sight count only when they match the heroes here (alliesNear + 1 or more): in a 5v1 window the one
+-- enemy alive is often seen in his own base, and the group stays on the buildings.
 WindowRules.ENEMY_CLOSE = 2000 -- every enemy hero alive seen within this: the window gives no cover, the usual rules
-WindowRules.ENEMY_SEEN = 3000 -- an enemy hero seen within this ...
+WindowRules.ENEMY_SEEN = 3000 -- enemy heroes seen within this ...
 WindowRules.SEEN_HOME_HP = 0.50 -- ... and HP under this: home
 
 -- The window (s.dead: enemies dead with 5s+ of respawn left, s.deadLong: with 20s+ left, s.respawnIn: the shortest
@@ -46,8 +48,9 @@ end
 --   hp (0-1), enemiesNear (enemy heroes within 1600), towerFire / creepFire (hit by a tower / creeps in the last
 --   1.5s), stuck (rooted, stunned or hexed), fountainDist, enemyFountainDist, channeling (a TP or another channel),
 --   wasHome (this rule sent the hero home and he has not healed past HOME_KEEP_HP), wasAlone (sent home by "alone"),
---   allyDist (the nearest allied hero not on a TP; math.huge: none), enemiesClose / enemiesSeen (enemy heroes seen
---   within ENEMY_CLOSE / ENEMY_SEEN). Each is nil when not read, and its rule is then skipped.
+--   allyDist (the nearest allied hero not on a TP; math.huge: none), alliesNear (allied heroes within ALLY_NEAR, not
+--   on a TP), enemiesClose / enemiesSeen (enemy heroes seen within ENEMY_CLOSE / ENEMY_SEEN). Each is nil when not
+--   read, and its rule is then skipped.
 -- Returns nil (no window: the usual retreat and TP rules), or:
 --   "home"     go home as usual: under HOME_HP, stuck under tower fire, alone (no ally within ALLY_NEAR) under
 --              ALONE_HOME_HP, or an enemy hero seen within ENEMY_SEEN under SEEN_HOME_HP
@@ -64,8 +67,15 @@ function WindowRules.Stay(s)
 	if (s.enemiesNear or 0) > 0 then
 		return nil, "enemies"
 	end
-	-- Every enemy hero alive is right here (seen within ENEMY_CLOSE): the dead ones give no cover.
-	if s.enemiesClose ~= nil and (s.enemiesAlive or 0) > 0 and s.enemiesClose >= s.enemiesAlive then
+	-- The heroes here, the hero included, against the enemy heroes seen.
+	local here = (s.alliesNear or 0) + 1
+	-- Every enemy hero alive is right here (seen within ENEMY_CLOSE) and they match us: the dead ones give no cover.
+	if
+		s.enemiesClose ~= nil
+		and (s.enemiesAlive or 0) > 0
+		and s.enemiesClose >= s.enemiesAlive
+		and s.enemiesClose >= here
+	then
 		return nil, "enemies-all"
 	end
 	if (s.fountainDist or 0) <= WindowRules.FOUNTAIN_MIN then
@@ -79,7 +89,7 @@ function WindowRules.Stay(s)
 	if hp < WindowRules.HOME_HP or (s.wasHome and hp < WindowRules.HOME_KEEP_HP) then
 		return "home", "low"
 	end
-	if (s.enemiesSeen or 0) > 0 and hp < WindowRules.SEEN_HOME_HP then
+	if (s.enemiesSeen or 0) > 0 and s.enemiesSeen >= here and hp < WindowRules.SEEN_HOME_HP then
 		return "home", "seen"
 	end
 	if s.allyDist ~= nil then

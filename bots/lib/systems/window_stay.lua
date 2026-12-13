@@ -80,7 +80,9 @@ function WindowStay.ForBot(bot)
 		towerFire = bot:WasRecentlyDamagedByTower(1.5),
 		creepFire = bot:WasRecentlyDamagedByCreep(1.5),
 		stuck = bot:IsRooted() or bot:IsStunned() or bot:IsHexed(),
-		wasHome = bot._windowStayAct == "home",
+		-- The HP latch (home until HOME_KEEP_HP) is for "low" and "stuck" only: an ally a step past ALLY_NEAR for one
+		-- frame must not send a 20-40% hero all the way home (ALLY_BACK covers "alone").
+		wasHome = bot._windowStayAct == "home" and bot._windowStayWhy ~= "alone" and bot._windowStayWhy ~= "seen",
 		wasAlone = bot._windowStayAct == "home" and bot._windowStayWhy == "alone",
 	}
 	-- Asked only when the rest could apply (a frame's nearby list is not free).
@@ -99,7 +101,9 @@ function WindowStay.ForBot(bot)
 	end
 	local was = bot._windowStayAct
 	bot._windowStayAct = act
-	bot._windowStayWhy = why
+	if why ~= "channel" then
+		bot._windowStayWhy = why
+	end
 	local logNow = act ~= was or act ~= nil and DotaTime() >= (bot._windowStayLogAt or -999)
 	if logNow and (act ~= nil or was ~= nil) then
 		bot._windowStayLogAt = DotaTime() + 5
