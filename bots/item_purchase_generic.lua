@@ -470,6 +470,105 @@ local function MainSlotForBackpackItem()
 	end
 	return nil
 end
+-- A full bag puts the grenade in the backpack, where it cannot be thrown (games 130-132: an item landing in a full
+-- main inventory sent the grenade out and kept the branches; items.txt 2026-12-11: grenade ItemCost 50, branch 55).
+-- The grenade keeps a main slot ahead of a branch.
+local function PreferBloodGrenadeOverBranch()
+	if VerifyLastSwap then
+		VerifyLastSwap(bot)
+	end
+	local grenadeSlot = bot:FindItemSlot("item_blood_grenade")
+	-- Log every slot change of the grenade with the main inventory and the mode. A move into
+	-- the backpack that no logged swap made was something outside the swap wrapper.
+	if grenadeSlot ~= (bot._grenadeLastSlot or -1) then
+		if grenadeSlot >= 0 or (bot._grenadeLastSlot or -1) >= 0 then
+			local main = {}
+			for slot = 0, 5 do
+				local it = bot:GetItemInSlot(slot)
+				main[#main + 1] = it ~= nil and (string.gsub(it:GetName(), "^item_", "")) or "-"
+			end
+			local pack = {}
+			for slot = 6, 8 do
+				local it = bot:GetItemInSlot(slot)
+				pack[#pack + 1] = it ~= nil and (string.gsub(it:GetName(), "^item_", "")) or "-"
+			end
+			pcall(
+				print,
+				string.format(
+					"[SHy-ITEM] t=%.0f %s grenade-moved from=%d to=%d mode=%s main=%s pack=%s",
+					DotaTime(),
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					bot._grenadeLastSlot or -1,
+					grenadeSlot,
+					tostring(bot:GetActiveMode()),
+					table.concat(main, ","),
+					table.concat(pack, ",")
+				)
+			)
+		end
+		bot._grenadeLastSlot = grenadeSlot
+	end
+	-- Before 12:00 the grenade guard (grenade_guard.lua) parks a branch before an item lands in a full main
+	-- inventory, so the grenade keeps its slot. If the grenade still ended up in the backpack, swap it back over a
+	-- branch (else Faerie Fire or a spare Tango), but only away from enemy heroes and out of a fight: an item that
+	-- leaves the backpack is muted for 6 s. Swaps do work (#154's pull checks); an earlier note here said they did
+	-- not. The game also moves it back up by itself as soon as a main slot frees (game 131, t=145).
+	-- From 12:00 a grenade still carried is dead weight: sell it at base or drop it elsewhere, away from enemy heroes.
+	if ItemPurchase.GrenadeRestore(grenadeSlot) then
+		return
+	end
+	if grenadeSlot < 0 or grenadeSlot > 8 or DotaTime() < 12 * 60 then
+		return
+	end
+	if #(bot:GetNearbyHeroes(1200, true, BOT_MODE_NONE) or {}) > 0 then
+		return
+	end
+	local grenade = bot:GetItemInSlot(grenadeSlot)
+	if grenade == nil then
+		return
+	end
+	-- A dropped item can be picked straight back up by the engine (seen with a Clarity).
+	-- Drop it once; if it comes back, only sell it at base from then on.
+	if bot._grenadeDroppedAt ~= nil and DotaTime() - bot._grenadeDroppedAt < 3 then
+		return
+	end
+	if bot._grenadeDroppedAt ~= nil and not bot._grenadeRepickLogged then
+		bot._grenadeRepickLogged = true
+		pcall(
+			print,
+			string.format(
+				"[SHy-ITEM] t=%.0f %s grenade-repicked after=%.0fs",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				DotaTime() - bot._grenadeDroppedAt
+			)
+		)
+	end
+	local how
+	if bot:DistanceFromFountain() <= 1600 then
+		bot:ActionImmediate_SellItem(grenade)
+		how = "sold"
+	elseif bot._grenadeDroppedAt == nil then
+		bot:Action_DropItem(grenade, bot:GetLocation())
+		bot._grenadeDroppedAt = DotaTime()
+		how = "dropped"
+	else
+		return
+	end
+	if DotaTime() >= (bot._grenadeDisposeLogAt or -999) then
+		bot._grenadeDisposeLogAt = DotaTime() + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-ITEM] t=%.0f %s grenade-%s slot=%d",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				how,
+				grenadeSlot
+			)
+		)
+	end
+end
 -- Game 037: a backpack item pulled into the main inventory was back in the backpack a few seconds
 -- later, and the routine pulled it again at every swap-pair gap (Night Stalker's Clarity every 12s,
 -- t=1162-1203; Lion's healing lotus every 12s; Hoodwink's Dust every 2 minutes). No Lua routine in
@@ -564,50 +663,9 @@ local function CheckPulls()
 	end
 	bot._pullWatch = keep
 end
--- A full bag puts the grenade in the backpack, where it cannot be thrown (games 130-132: an item landing in a full
--- main inventory sent the grenade out and kept the branches; items.txt 2026-12-11: grenade ItemCost 50, branch 55).
--- The grenade keeps a main slot ahead of a branch. Defined after CheckPulls: it uses WatchPull and PullBackedOff.
-local function PreferBloodGrenadeOverBranch()
-	if VerifyLastSwap then
-		VerifyLastSwap(bot)
-	end
-	local grenadeSlot = bot:FindItemSlot("item_blood_grenade")
-	-- Log every slot change of the grenade with the main inventory and the mode. A move into
-	-- the backpack that no logged swap made was something outside the swap wrapper.
-	if grenadeSlot ~= (bot._grenadeLastSlot or -1) then
-		if grenadeSlot >= 0 or (bot._grenadeLastSlot or -1) >= 0 then
-			local main = {}
-			for slot = 0, 5 do
-				local it = bot:GetItemInSlot(slot)
-				main[#main + 1] = it ~= nil and (string.gsub(it:GetName(), "^item_", "")) or "-"
-			end
-			local pack = {}
-			for slot = 6, 8 do
-				local it = bot:GetItemInSlot(slot)
-				pack[#pack + 1] = it ~= nil and (string.gsub(it:GetName(), "^item_", "")) or "-"
-			end
-			pcall(
-				print,
-				string.format(
-					"[SHy-ITEM] t=%.0f %s grenade-moved from=%d to=%d mode=%s main=%s pack=%s",
-					DotaTime(),
-					(string.gsub(botName, "npc_dota_hero_", "")),
-					bot._grenadeLastSlot or -1,
-					grenadeSlot,
-					tostring(bot:GetActiveMode()),
-					table.concat(main, ","),
-					table.concat(pack, ",")
-				)
-			)
-		end
-		bot._grenadeLastSlot = grenadeSlot
-	end
-	-- Before 12:00 the grenade guard (grenade_guard.lua) parks a branch before an item lands in a full main
-	-- inventory, so the grenade keeps its slot. If the grenade still ended up in the backpack, swap it back over a
-	-- branch (else Faerie Fire or a spare Tango), but only away from enemy heroes and out of a fight: an item that
-	-- leaves the backpack is muted for 6 s. Swaps do work (#154's pull checks); an earlier note here said they did
-	-- not. The game also moves it back up by itself as soon as a main slot frees (game 131, t=145).
-	-- From 12:00 a grenade still carried is dead weight: sell it at base or drop it elsewhere, away from enemy heroes.
+-- The Blood Grenade fallback (#15), called by PreferBloodGrenadeOverBranch above (defined here: it uses WatchPull,
+-- SwapIssued and PullBackedOff). True while the grenade sits in the backpack before 12:00.
+function ItemPurchase.GrenadeRestore(grenadeSlot)
 	Item.GrenadeGuard.Check(bot)
 	local restore = bot._grenadeRestore
 	if restore ~= nil and DotaTime() >= restore.at + 0.5 then
@@ -677,60 +735,10 @@ local function PreferBloodGrenadeOverBranch()
 				end
 			end
 		end
-		return
+		return true
 	end
 	bot._grenadeInPackSince = nil
-	if grenadeSlot < 0 or grenadeSlot > 8 or DotaTime() < 12 * 60 then
-		return
-	end
-	if #(bot:GetNearbyHeroes(1200, true, BOT_MODE_NONE) or {}) > 0 then
-		return
-	end
-	local grenade = bot:GetItemInSlot(grenadeSlot)
-	if grenade == nil then
-		return
-	end
-	-- A dropped item can be picked straight back up by the engine (seen with a Clarity).
-	-- Drop it once; if it comes back, only sell it at base from then on.
-	if bot._grenadeDroppedAt ~= nil and DotaTime() - bot._grenadeDroppedAt < 3 then
-		return
-	end
-	if bot._grenadeDroppedAt ~= nil and not bot._grenadeRepickLogged then
-		bot._grenadeRepickLogged = true
-		pcall(
-			print,
-			string.format(
-				"[SHy-ITEM] t=%.0f %s grenade-repicked after=%.0fs",
-				DotaTime(),
-				(string.gsub(botName, "npc_dota_hero_", "")),
-				DotaTime() - bot._grenadeDroppedAt
-			)
-		)
-	end
-	local how
-	if bot:DistanceFromFountain() <= 1600 then
-		bot:ActionImmediate_SellItem(grenade)
-		how = "sold"
-	elseif bot._grenadeDroppedAt == nil then
-		bot:Action_DropItem(grenade, bot:GetLocation())
-		bot._grenadeDroppedAt = DotaTime()
-		how = "dropped"
-	else
-		return
-	end
-	if DotaTime() >= (bot._grenadeDisposeLogAt or -999) then
-		bot._grenadeDisposeLogAt = DotaTime() + 10
-		pcall(
-			print,
-			string.format(
-				"[SHy-ITEM] t=%.0f %s grenade-%s slot=%d",
-				DotaTime(),
-				(string.gsub(botName, "npc_dota_hero_", "")),
-				how,
-				grenadeSlot
-			)
-		)
-	end
+	return false
 end
 -- [SHy-NEUTRAL] madstone (#116): the first neutral item came at 11-19 min in games 050-062 although tier 1 opens at
 -- 0:00. 7.42 rules (resource/localization/dota_english.txt, DOTA_Madstone_Explaination_1/2): "Fully clear a neutral
