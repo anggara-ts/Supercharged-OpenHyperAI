@@ -1118,7 +1118,9 @@ function CDOTA_Bot_Script:GetMaxHealth()
 		local bonusMaxHealth = self:GetMaxMana() * damagePerMana * absorbRatio
 		return maxHealth + bonusMaxHealth
 	end
-	seenMaxHealth[unitName] = maxHealth
+	if seenMaxHealth[unitName] ~= maxHealth then
+		seenMaxHealth[unitName] = maxHealth
+	end
 	return maxHealth
 end
 function CDOTA_Bot_Script:OriginalGetHealth()
