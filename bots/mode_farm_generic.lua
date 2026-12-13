@@ -1042,10 +1042,17 @@ function FarmMode.WindowEndWalkStarting()
 	local windowEnd = bot._windowEndWithdraw
 	return windowEnd ~= nil and windowEnd.active == true and DotaTime() - windowEnd.at <= 1
 end
+-- Within FarmRules.WINDOW_END_GOAL_RANGE of the hero too: game 132's Templar Assassin picked 336,7696 across the map.
 function FarmMode.OwnHalfCamps(camps)
 	local own = {}
 	for _, camp in ipairs(camps or {}) do
-		if not Fu.Site.IsEnemyCamp(camp) and not FarmMode.LocInEnemyHalf(CampLoc(camp)) then
+		local loc = CampLoc(camp)
+		if
+			loc ~= nil
+			and not Fu.Site.IsEnemyCamp(camp)
+			and not FarmMode.LocInEnemyHalf(loc)
+			and GetUnitToLocationDistance(bot, loc) <= FarmRules.WINDOW_END_GOAL_RANGE
+		then
 			own[#own + 1] = camp
 		end
 	end
@@ -1073,9 +1080,19 @@ function FarmMode.PickWindowEndGoal()
 		end
 	end
 	local cands = {}
+	local ownAncient, enemyAncient = GetAncient(GetTeam()), GetAncient(GetOpposingTeam())
+	local ownFountain, enemyFountain = Fu.GetTeamFountain(), Fu.GetEnemyFountain()
 	for _, lane in ipairs(lanes) do
 		local front = GetLaneFrontLocation(GetTeam(), lane, 0)
-		local enemyHalf = FarmMode.LocInEnemyHalf(front)
+		local enemyHalf = front == nil
+			or ownAncient == nil
+			or enemyAncient == nil
+			or not FarmRules.WaveOnOurSide(
+				GetUnitToLocationDistance(enemyAncient, front),
+				GetUnitToLocationDistance(ownAncient, front),
+				Fu.GetDistance(front, ownFountain),
+				Fu.GetDistance(front, enemyFountain)
+			)
 		if
 			front ~= nil
 			and not enemyHalf
@@ -1622,6 +1639,10 @@ function GetDesireHelper()
 			local goal = withdrawWhy == "window-end" and FarmMode.PickWindowEndGoal() or nil
 			bot._farmWithdrawTo = goal ~= nil and goal.loc or NearestOwnTower()
 			bot._farmWithdrawStart = DotaTime()
+		elseif withdrawWhy == "window-end" and GetUnitToLocationDistance(bot, bot._farmWithdrawTo) <= 600 then
+			-- At the goal while push still calls for the walk (an enemy tower near): on to our nearest tower, so the
+			-- walk never holds the bot at their tower.
+			bot._farmWithdrawTo = NearestOwnTower()
 		end
 		local to = bot._farmWithdrawTo
 		-- The walk's own why (a why=finish step keeps it): GetDesire's HP fade and the window-end stop read it.

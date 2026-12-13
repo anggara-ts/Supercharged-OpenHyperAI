@@ -130,6 +130,12 @@ FarmRules.ENEMY_HALF_MARGIN = 1280
 function FarmRules.InEnemyHalf(toEnemyAncient, toOwnAncient)
 	return toEnemyAncient + FarmRules.ENEMY_HALF_MARGIN < toOwnAncient
 end
+-- A lane front as a walk-home goal: out of their half and nearer our fountain than theirs. The half test alone is
+-- loose in the corners (Radiant's bottom T1, 4460,-6378, reads as Dire's half by Ancient distance), and a goal there
+-- would hold the walk at their tower. Camps use their side (Site.IsEnemyCamp) instead.
+function FarmRules.WaveOnOurSide(toEnemyAncient, toOwnAncient, toOwnFountain, toEnemyFountain)
+	return not FarmRules.InEnemyHalf(toEnemyAncient, toOwnAncient) and toOwnFountain < toEnemyFountain
+end
 
 -- Window-end goal (#12, game 132 t=1415-1459): after a push window ended, four Dire bots walked home from Radiant's
 -- bottom T2 while the farm picked a camp each think that the withdraw dropped again (`camp-switch why=withdraw>pick`:

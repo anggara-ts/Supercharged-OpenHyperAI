@@ -220,6 +220,24 @@ T.test(
 	end
 )
 
+-- Fountains: mode_farm_generic.lua's base points.
+local DIRE_FOUNTAIN, RADIANT_FOUNTAIN = { x = 7023, y = 6450 }, { x = -7174, y = -6671 }
+T.test("wave goal side: a lane front at their corner T1 is not ours though the Ancient test says so", function()
+	local R = rules()
+	local function direWave(x, y)
+		local function dist(a)
+			return math.sqrt((a.x - x) ^ 2 + (a.y - y) ^ 2)
+		end
+		return R.WaveOnOurSide(dist(RADIANT_ANCIENT), dist(DIRE_ANCIENT), dist(DIRE_FOUNTAIN), dist(RADIANT_FOUNTAIN))
+	end
+	T.eq(direEnemyHalf(R, 4460, -6378), false, "Radiant's bottom T1 by the Ancient test alone")
+	T.eq(direWave(4460, -6378), false, "Radiant's bottom T1: nearer their fountain")
+	T.eq(direWave(2827, -6307), false, "Dazzle's spot at Radiant's bottom T2")
+	T.eq(direWave(6300, -1841), true, "our bottom T1")
+	T.eq(direWave(500, 300), true, "mid, just on our side")
+	T.eq(direWave(-3000, 5900), true, "our top T1")
+end)
+
 T.test("window-end goal: nearest own wave or camp in our half, not taken, within range", function()
 	local R = rules()
 	-- Templar Assassin at 3429,-5607 (game 132 t=1428).
