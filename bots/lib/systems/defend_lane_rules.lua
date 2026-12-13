@@ -392,14 +392,15 @@ end
 --   latch       the bot's last skip { lane, why, at } (nil: none), now the game time
 -- Enemy heroes at a rim or the Ancient losing HP pull everyone: no skip. Else, with a threatened rim:
 --   roshan      never take a bot off Roshan
---   fight       a bot fighting enemy heroes in the enemy half (any mode but retreat) stays in the fight
+--   fight       a bot fighting enemy heroes in the enemy half (any mode but retreat) stays in the fight. The radius is
+--               the push's enemy count (push.lua, 1600): game 132 read huskar 1185 and bex 1159 from muerta
 --   far         no threatened rim reachable within its threat time (WaveEta for an "early" or "pushed" rim, 0 for a
 --               wave at the rim) plus FAR_PUSH_GRACE, walking or by a ready TP
 -- A skip is latched for its rim: it holds while that rim stays threatened, the bot is more than BASE_SKIP_ARRIVED
 -- from it and BASE_SKIP_LATCH seconds have not passed since the last fresh skip, so a mode flip or the ETA crossing
 -- the grace line back and forth does not reassign the bot every few seconds. Returns skip, why, the rim's lane, the
 -- bot's ETA to it, the rim's threat time and the latch to keep (nil: none). Choices, not game data.
-DefendLaneRules.BASE_SKIP_FIGHT_RADIUS = 1200
+DefendLaneRules.BASE_SKIP_FIGHT_RADIUS = 1600
 DefendLaneRules.BASE_SKIP_ARRIVED = 1600
 DefendLaneRules.BASE_SKIP_LATCH = 30
 function DefendLaneRules.BaseAssignSkip(s)

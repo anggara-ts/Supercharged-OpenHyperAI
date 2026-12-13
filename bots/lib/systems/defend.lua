@@ -807,7 +807,7 @@ function basePushWindow.Read()
 end
 -- A bot left out of the base assignment (DefendLaneRules.BaseAssignSkip: roshan, fight, far; its latch is kept on the
 -- bot). Line on change, per bot: [SHy-DEFEND] base-assign-skip why=far|roshan|fight eta= waveEta= rim= wave= dead=
--- latched=.
+-- heroes= (enemy heroes within BASE_SKIP_FIGHT_RADIUS of the bot).
 function basePushWindow.Skip(member, rimList)
 	local window = basePushWindow.Read()
 	local mode = member:GetActiveMode()
@@ -826,6 +826,7 @@ function basePushWindow.Skip(member, rimList)
 	local now = DotaTime()
 	local ourAncient, theirAncient = GetAncient(ourTeam), GetAncient(GetOpposingTeam())
 	local tp = Fu.Utils.GetItemFromFullInventory(member, "item_tpscroll")
+	local heroesNear = #Fu.GetLastSeenEnemiesNearLoc(member:GetLocation(), DefendLaneRules.BASE_SKIP_FIGHT_RADIUS)
 	local skip, why, rimLane, eta, threat, latch = DefendLaneRules.BaseAssignSkip({
 		window = window.open,
 		pushing = pushing,
@@ -836,7 +837,7 @@ function basePushWindow.Skip(member, rimList)
 		enemyHalf = ourAncient ~= nil
 			and theirAncient ~= nil
 			and GetUnitToUnitDistance(member, theirAncient) < GetUnitToUnitDistance(member, ourAncient),
-		heroesNear = #Fu.GetLastSeenEnemiesNearLoc(member:GetLocation(), DefendLaneRules.BASE_SKIP_FIGHT_RADIUS),
+		heroesNear = heroesNear,
 		rims = rims,
 		latch = member._baseSkipLatch,
 		now = now,
@@ -853,7 +854,7 @@ function basePushWindow.Skip(member, rimList)
 		pcall(
 			print,
 			string.format(
-				"[SHy-DEFEND] t=%.0f %s base-assign-skip why=%s eta=%.0f waveEta=%.0f rim=%s wave=%d dead=%d latched=%s",
+				"[SHy-DEFEND] t=%.0f %s base-assign-skip why=%s eta=%.0f waveEta=%.0f rim=%s wave=%d dead=%d heroes=%d",
 				now,
 				(string.gsub(member:GetUnitName(), "npc_dota_hero_", "")),
 				tostring(why),
@@ -862,7 +863,7 @@ function basePushWindow.Skip(member, rimList)
 				tostring(laneNames[rimLane] or rimLane),
 				wave,
 				window.dead,
-				tostring(latch ~= nil and latch.at < now)
+				heroesNear
 			)
 		)
 	end
@@ -2705,8 +2706,10 @@ function Defend.BannerStep(bot, step, why, order, target)
 		local urgent = rim ~= nil and (rim.why == "heroes" or rim.why == "ancient-hit")
 		local banner, dist, finish, missWhy = BannerGuard.BannerToHit(bot, banners, urgent)
 		if banner ~= nil then
-			if now >= (bot._bannerHitLogAt or -999) then
+			-- Every 5 s, and at once when it turns into a finish (the finish line may come only once before it dies).
+			if now >= (bot._bannerHitLogAt or -999) or (finish and not bot._bannerHitFinishLogged) then
 				bot._bannerHitLogAt = now + 5
+				bot._bannerHitFinishLogged = finish
 				pcall(
 					print,
 					string.format(
@@ -2727,7 +2730,7 @@ function Defend.BannerStep(bot, step, why, order, target)
 	end
 	local last = bot._bannerHitUnit
 	if last ~= nil then
-		bot._bannerHitUnit = nil
+		bot._bannerHitUnit, bot._bannerHitFinishLogged = nil, nil
 		if now - (bot._bannerHitAt or -999) <= 3 and now >= (bot._bannerEndLogAt or -999) then
 			bot._bannerEndLogAt = now + 2
 			local alive = Fu.IsValid(last) and last:IsAlive()
