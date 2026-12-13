@@ -244,6 +244,17 @@ T.test("tp aim: a lane without T1-T3 lands behind its standing barracks, not a T
 		)
 	end
 	T.ok(dist(pick.landX, pick.landY, FOUNTAIN) < dist(pick.x, pick.y, FOUNTAIN), "on our side of the barracks")
+	-- Enemy heroes at the barracks: the landing is on the side away from them, and still nearer the barracks than any
+	-- T4 or the Ancient (the distance holds in every direction).
+	local heroes = { { x = -4500, y = -4100 }, { x = -4600, y = -4000 } }
+	list = R.BaseTargets(MID_RAX, BASE_T4S, FOUNTAIN, BASE_ANCIENT, front, heroes)
+	pick = R.DefendAim(list, FOUNTAIN, front, heroes, counter({}))
+	T.eq(pick.label, "rax")
+	T.eq(pick.side, "away")
+	toRax = dist(pick.landX, pick.landY, pick)
+	for _, building in ipairs({ BASE_T4S[1], BASE_T4S[2], BASE_ANCIENT }) do
+		T.ok(dist(pick.landX, pick.landY, building) > toRax, "away: nearer the barracks than " .. building.x)
+	end
 	-- The wave at the other barracks: still the barracks, a T4 is never the start while one stands.
 	pick = R.DefendAim(list, FOUNTAIN, MID_RAX[2], {}, counter({}))
 	T.eq(pick.label, "rax")

@@ -263,9 +263,11 @@ end
 -- barracks are gone (base=rax-gone), or when the threat is already at the T4s or the Ancient (base=threat-at-t4: the
 -- enemy front, or BASE_THREAT_HEROES enemy heroes within DEFEND_SIDE_RADIUS of a T4 / the Ancient, nearer it than to
 -- every standing barracks).
--- The barracks landing: behind the barracks nearest our fountain (the deeper one), AIM_BACK toward the fountain,
--- shortened by 100 down to RAX_BACK_MIN while it is nearer a T4 or the Ancient than that barracks (in game 132 a
--- point 700 behind the mid T3 was already about as near a T4 as the T3). Item data (items.txt, item_tpscroll):
+-- The barracks landing: behind the barracks nearest our fountain (the deeper one), toward the fountain or away from
+-- the enemy heroes (DefendSide), at most half the barracks' distance to the nearest T4 or the Ancient minus 50
+-- (between RAX_BACK_MIN and AIM_BACK): any landing that close to the barracks is nearer it than a T4 or the Ancient,
+-- whichever side it is on (in game 132 a point 700 behind the mid T3 was already about as near a T4 as the T3).
+-- Item data (items.txt, item_tpscroll):
 -- DOTA_UNIT_TARGET_BUILDING with maximum_distance 800, so the landing stays within 800 of the barracks. Which
 -- building the engine picks for a clicked point is unverified (the [SHy-TP] tp-land line shows where the bot stood).
 -- rax: { { x =, y = }, ... } the lane's standing barracks; t4s: the standing T4s; ancient: { x =, y = } or nil;
@@ -326,16 +328,12 @@ function TpHoldRules.BaseTargets(rax, t4s, fountain, ancient, enemyFront, enemie
 			anchor = building
 		end
 	end
-	local back = TpHoldRules.AIM_BACK
-	while back > TpHoldRules.RAX_BACK_MIN do
-		local landX, landY = TpHoldRules.Behind(anchor, fountain, back)
-		if NearerInner(landX, landY, { anchor }) == nil then
-			break
-		end
-		back = back - 100
+	local innerDist = math.huge
+	for _, building in ipairs(inner) do
+		innerDist = math.min(innerDist, math.sqrt(DistSq(anchor.x, anchor.y, building)))
 	end
-	local list =
-		{ { tier = 3, label = "rax", x = anchor.x, y = anchor.y, back = math.max(back, TpHoldRules.RAX_BACK_MIN) } }
+	local back = math.max(TpHoldRules.RAX_BACK_MIN, math.min(TpHoldRules.AIM_BACK, innerDist / 2 - 50))
+	local list = { { tier = 3, label = "rax", x = anchor.x, y = anchor.y, back = back } }
 	for _, tower in ipairs(t4List) do
 		tower.fallback = true
 		list[#list + 1] = tower
