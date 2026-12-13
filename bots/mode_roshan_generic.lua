@@ -40,6 +40,20 @@ local dipUntil = 0
 local nextDipAllowedAt = 0
 local dipDuration = 1.5
 local dipCooldown = 8
+-- Defined before AdjustDesireForHealth, its first caller (game 136: 4 errors "attempt to call global 'RoshLog'"
+-- while it was defined further down).
+local function RoshLog(fmt, ...)
+	pcall(
+		print,
+		string.format(
+			"[SHy-ROSH] t=%.0f %s %s " .. fmt,
+			DotaTime(),
+			GetTeam() == TEAM_DIRE and "dire" or "radiant",
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			...
+		)
+	)
+end
 local function AdjustDesireForHealth(desire)
 	if botName ~= "npc_dota_hero_huskar" and Fu.ShouldLeaveRoshanFight(bot) then
 		bot._roshDipActive = false
@@ -182,18 +196,6 @@ local function AdjustDesireForHealth(desire)
 	return desire
 end
 local lastLogTime = 0
-local function RoshLog(fmt, ...)
-	pcall(
-		print,
-		string.format(
-			"[SHy-ROSH] t=%.0f %s %s " .. fmt,
-			DotaTime(),
-			GetTeam() == TEAM_DIRE and "dire" or "radiant",
-			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
-			...
-		)
-	)
-end
 -- One line when this bot's Roshan desire turns on or off, with the reason.
 local function LogDesireChange(final)
 	local on = final >= 0.3
