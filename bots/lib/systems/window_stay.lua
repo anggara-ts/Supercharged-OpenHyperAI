@@ -2,8 +2,8 @@
 --   WindowStay.ForBot(bot): "stay" / "step-out" / "home" / nil (WindowRules.Stay). Read by mode_retreat_generic.lua
 --     (no retreat while "stay"), the retreat TPs in ability_item_usage_generic.lua (no TP home while "stay" or
 --     "step-out") and the push's own-HP cap in push.lua (lifted while "stay"). Worked out once per frame per bot.
---     Line: [SHy-RETREAT] window-stay act= why= hp= dead= deadLong= respawnIn= alive= (on a change, else every 5s
---     while in the window).
+--     Line: [SHy-RETREAT] window-stay act= why= hp= dead= deadLong= respawnIn= alive= allies= allyDist= seen= (on a
+--     change, else every 5s while in the window). allies: allied heroes within WindowRules.ALLY_NEAR, not on a TP.
 --   WindowStay.OpenedLane(was, counts): the lane the team opened (WindowRules.OpenedLane), for the window's lane
 --     and the high-ground gather lane in push.lua.
 local WindowStay = {}
@@ -28,6 +28,29 @@ local function EnemiesNear(bot)
 		end
 	end
 	return count
+end
+
+-- The nearest allied hero to the bot that is not leaving on a TP (math.huge: none) and how many are within
+-- WindowRules.ALLY_NEAR (#324, game 136 t=3858: Templar Assassin TP'd home and left Bex alone in their base).
+local function AlliesNear(bot)
+	local count, nearest = 0, math.huge
+	for i = 1, #(GetTeamPlayers(GetTeam()) or {}) do
+		local ally = GetTeamMember(i)
+		if
+			ally ~= nil
+			and ally ~= bot
+			and not ally:IsNull()
+			and ally:IsAlive()
+			and not ally:HasModifier("modifier_teleporting")
+		then
+			local dist = GetUnitToUnitDistance(bot, ally)
+			nearest = math.min(nearest, dist)
+			if dist <= WindowRules.ALLY_NEAR then
+				count = count + 1
+			end
+		end
+	end
+	return count, nearest
 end
 
 function WindowStay.ForBot(bot)
@@ -58,12 +81,16 @@ function WindowStay.ForBot(bot)
 		creepFire = bot:WasRecentlyDamagedByCreep(1.5),
 		stuck = bot:IsRooted() or bot:IsStunned() or bot:IsHexed(),
 		wasHome = bot._windowStayAct == "home",
+		wasAlone = bot._windowStayAct == "home" and bot._windowStayWhy == "alone",
 	}
 	-- Asked only when the rest could apply (a frame's nearby list is not free).
 	if not s.channeling and WindowRules.Open(s) then
 		s.enemiesNear = EnemiesNear(bot)
 		local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 		s.enemyFountainDist = GetUnitToLocationDistance(bot, Fu.GetEnemyFountain())
+		s.alliesNear, s.allyDist = AlliesNear(bot)
+		s.enemiesClose = #Fu.GetEnemiesNearLoc(bot:GetLocation(), WindowRules.ENEMY_CLOSE)
+		s.enemiesSeen = #Fu.GetEnemiesNearLoc(bot:GetLocation(), WindowRules.ENEMY_SEEN)
 	end
 	local act, why = WindowRules.Stay(s)
 	if why == "channel" then
@@ -72,13 +99,14 @@ function WindowStay.ForBot(bot)
 	end
 	local was = bot._windowStayAct
 	bot._windowStayAct = act
+	bot._windowStayWhy = why
 	local logNow = act ~= was or act ~= nil and DotaTime() >= (bot._windowStayLogAt or -999)
 	if logNow and (act ~= nil or was ~= nil) then
 		bot._windowStayLogAt = DotaTime() + 5
 		pcall(
 			print,
 			string.format(
-				"[SHy-RETREAT] t=%.0f %s window-stay act=%s why=%s was=%s hp=%.2f dead=%d deadLong=%d respawnIn=%s alive=%d/%d tower=%s creeps=%s",
+				"[SHy-RETREAT] t=%.0f %s window-stay act=%s why=%s was=%s hp=%.2f dead=%d deadLong=%d respawnIn=%s alive=%d/%d allies=%s allyDist=%s seen=%s tower=%s creeps=%s",
 				DotaTime(),
 				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 				tostring(act or "none"),
@@ -90,6 +118,9 @@ function WindowStay.ForBot(bot)
 				respawnIn ~= nil and string.format("%.0f", respawnIn) or "-",
 				s.alliesAlive,
 				s.enemiesAlive,
+				s.alliesNear ~= nil and tostring(s.alliesNear) or "-",
+				(s.allyDist == nil or s.allyDist == math.huge) and "-" or string.format("%.0f", s.allyDist),
+				s.enemiesSeen ~= nil and tostring(s.enemiesSeen) or "-",
 				tostring(s.towerFire),
 				tostring(s.creepFire)
 			)

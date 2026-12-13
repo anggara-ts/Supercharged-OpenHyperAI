@@ -18,6 +18,16 @@ WindowRules.HOME_KEEP_HP = 0.40 -- a hero sent home keeps going until this (HP t
 WindowRules.CREEP_HP = 0.35 -- creeps hitting a hero under this: step out of them
 WindowRules.FOUNTAIN_MIN = 6000 -- nearer the own fountain the usual rules stay (topping up, the heal-trip floor)
 WindowRules.ENEMY_FOUNTAIN_MIN = 2000 -- nearer their fountain the retreat's run from it stays (it runs at 1560)
+-- Company (#324, game 136 t=3858-3869: Bex stayed at 0.45-0.48 HP in the Radiant base with four Radiant heroes dead;
+-- Templar Assassin, the last ally within ~1100 of her, TP'd home at t=3858, and Muerta, the one Radiant hero alive,
+-- killed her alone at t=3869). The stay needs an allied hero near; the numbers are choices. Game 099 t=2186-2187: Death
+-- Prophet and Dark Willow were ~1600-1700 from Lina at their barracks, so the group counts out to 2000.
+WindowRules.ALLY_NEAR = 2000 -- an allied hero (not leaving on a TP) within this keeps the stay
+WindowRules.ALLY_BACK = 1600 -- a hero sent home for being alone stays sent until an ally is within this (no flip-flop)
+WindowRules.ALONE_HOME_HP = 0.60 -- alone under this: home; alone and healthier: the usual rules (no window decision)
+WindowRules.ENEMY_CLOSE = 2000 -- every enemy hero alive seen within this: the window gives no cover, the usual rules
+WindowRules.ENEMY_SEEN = 3000 -- an enemy hero seen within this ...
+WindowRules.SEEN_HOME_HP = 0.50 -- ... and HP under this: home
 
 -- The window (s.dead: enemies dead with 5s+ of respawn left, s.deadLong: with 20s+ left, s.respawnIn: the shortest
 -- respawn left, KillWindow.DeadCounts; s.alliesAlive, s.enemiesAlive). One enemy about to come back does not close it
@@ -35,9 +45,12 @@ end
 -- What a hurt hero does in the window. s: the window inputs above, plus
 --   hp (0-1), enemiesNear (enemy heroes within 1600), towerFire / creepFire (hit by a tower / creeps in the last
 --   1.5s), stuck (rooted, stunned or hexed), fountainDist, enemyFountainDist, channeling (a TP or another channel),
---   wasHome (this rule sent the hero home and he has not healed past HOME_KEEP_HP)
+--   wasHome (this rule sent the hero home and he has not healed past HOME_KEEP_HP), wasAlone (sent home by "alone"),
+--   allyDist (the nearest allied hero not on a TP; math.huge: none), enemiesClose / enemiesSeen (enemy heroes seen
+--   within ENEMY_CLOSE / ENEMY_SEEN). Each is nil when not read, and its rule is then skipped.
 -- Returns nil (no window: the usual retreat and TP rules), or:
---   "home"     go home as usual: under HOME_HP, or stuck under tower fire
+--   "home"     go home as usual: under HOME_HP, stuck under tower fire, alone (no ally within ALLY_NEAR) under
+--              ALONE_HOME_HP, or an enemy hero seen within ENEMY_SEEN under SEEN_HOME_HP
 --   "step-out" tower or creep fire: retreat may walk him out, but no TP home
 --   "stay"     no retreat and no TP home: he keeps hitting the buildings (barracks don't attack)
 -- and why.
@@ -51,6 +64,10 @@ function WindowRules.Stay(s)
 	if (s.enemiesNear or 0) > 0 then
 		return nil, "enemies"
 	end
+	-- Every enemy hero alive is right here (seen within ENEMY_CLOSE): the dead ones give no cover.
+	if s.enemiesClose ~= nil and (s.enemiesAlive or 0) > 0 and s.enemiesClose >= s.enemiesAlive then
+		return nil, "enemies-all"
+	end
 	if (s.fountainDist or 0) <= WindowRules.FOUNTAIN_MIN then
 		return nil, "home-side"
 	end
@@ -61,6 +78,19 @@ function WindowRules.Stay(s)
 	local hp = s.hp or 1
 	if hp < WindowRules.HOME_HP or (s.wasHome and hp < WindowRules.HOME_KEEP_HP) then
 		return "home", "low"
+	end
+	if (s.enemiesSeen or 0) > 0 and hp < WindowRules.SEEN_HOME_HP then
+		return "home", "seen"
+	end
+	if s.allyDist ~= nil then
+		-- Sent home alone: an ally has to come nearer (ALLY_BACK) before the stay comes back.
+		local reach = s.wasAlone and WindowRules.ALLY_BACK or WindowRules.ALLY_NEAR
+		if s.allyDist > reach then
+			if hp < WindowRules.ALONE_HOME_HP then
+				return "home", "alone"
+			end
+			return nil, "alone"
+		end
 	end
 	if s.towerFire and s.stuck then
 		return "home", "stuck"

@@ -19,6 +19,8 @@ local function lina(over)
 		hp = 0.31,
 		enemiesNear = 0,
 		fountainDist = 13000,
+		-- Death Prophet at 4283,4726 and Dark Willow at 4395,4554 (t=2186), Lina at 3346,3338 (t=2187): about 1675.
+		allyDist = 1675,
 	}
 	for k, v in pairs(over or {}) do
 		s[k] = v
