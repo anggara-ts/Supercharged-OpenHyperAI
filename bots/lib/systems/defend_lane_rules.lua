@@ -359,10 +359,11 @@ end
 -- pushed bot ~11,500 away, held there at 0.99 (`wipe-tp-hold`), so they never came; Dazzle, ~1,000 from our Ancient,
 -- read top at 0.85 under the window's 0.90 and walked across the map. In a kill window (WINDOW_DEAD+ enemy heroes
 -- dead):
---   PushWindowSkip   a bot in a push mode that would walk longer than a threatened rim's wave needs to get there plus
---                    FAR_PUSH_GRACE, for every threatened rim, is no defender: the rim goes to the next nearest bot
---                    or stays short. Walking, not the TP: the window holds a pusher's TP (`wipe-tp-hold`), so a ready
---                    TP does not bring it (game above: bex / huskar read `rim-early ... myEta=4 via=tp` and stayed).
+--   BaseAssignSkip   (below; since game 132 in or out of a window) a bot that would need longer than a threatened
+--                    rim's wave plus FAR_PUSH_GRACE, for every threatened rim, is no defender: the rim goes to the
+--                    next nearest bot or stays short. A pusher in the window counts walking, not the TP: the window
+--                    holds its TP (`wipe-tp-hold`; game above: bex / huskar read `rim-early ... myEta=4 via=tp` and
+--                    stayed).
 --   WindowBaseFloor  an assigned bot's rim floor rises to WINDOW_BASE_FLOOR, above the window's push desire (0.90,
 --                    PushRules.Advantage), so it defends its rim instead of joining the window.
 -- Not while enemy heroes are at a rim (everyone is pulled there). Choices, not game data.
@@ -372,30 +373,86 @@ DefendLaneRules.FAR_PUSH_GRACE = 10
 function DefendLaneRules.PushWindowOpen(enemiesDead)
 	return (enemiesDead or 0) >= DefendLaneRules.WINDOW_DEAD
 end
--- s.window (PushWindowOpen), s.pushing (the bot's active mode is a push mode), s.speed (its move speed), s.rims: list
--- of { lane, why (RimThreat), waveEta (the next wave's ETA, read for an "early" rim; a wave already there is 0), dist
--- (the bot's distance to the rim) }. Returns skip, the nearest threatened rim's lane and the bot's walk ETA to it.
-function DefendLaneRules.PushWindowSkip(s)
-	if not s.window or not s.pushing then
-		return false
-	end
-	local bestLane, bestEta = nil, nil
+-- Who the base assignment leaves out (#400, game 132), for creep-only rims: a bot that could not get there in time or
+-- is busy with something worth more. Game 132: at t=4047 / 4054 the bottom rim (an "early" wave, then 10 creeps
+-- "pushed" against our 9) took muerta, techies and lina out of a fight at the enemy T4 (5 of ours against 4); muerta
+-- left a banner at 2 pips, walked 13,000 home and TPed at t=4071, lina died at t=4062 and visage alone at t=4063. At
+-- t=2305-2320 muerta flipped between assigned and skipped every few seconds because the old skip read his push mode
+-- and the "early" rim turned "pushed" (its threat time fell to 0). s:
+--   window      a kill window is open (PushWindowOpen)
+--   pushing     the bot's active mode is a push mode
+--   speed       its move speed
+--   tpReady     its TP is ready. In a kill window a pusher's TP does not count: the window holds it (`wipe-tp-hold`)
+--   roshan      the bot is in the Roshan mode or committed to the take
+--   retreating  the bot is in the retreat mode
+--   enemyHalf   the bot is nearer the enemy Ancient than ours
+--   heroesNear  enemy heroes seen within BASE_SKIP_FIGHT_RADIUS of the bot
+--   rims        { lane, why (RimThreat), waveEta, dist (the bot's distance to the rim), tpWalk (walk from the TP
+--               landing) }
+--   latch       the bot's last skip { lane, why, at } (nil: none), now the game time
+-- Enemy heroes at a rim or the Ancient losing HP pull everyone: no skip. Else, with a threatened rim:
+--   roshan      never take a bot off Roshan
+--   fight       a bot fighting enemy heroes in the enemy half (any mode but retreat) stays in the fight
+--   far         no threatened rim reachable within its threat time (WaveEta for an "early" or "pushed" rim, 0 for a
+--               wave at the rim) plus FAR_PUSH_GRACE, walking or by a ready TP
+-- A skip is latched for its rim: it holds while that rim stays threatened, the bot is more than BASE_SKIP_ARRIVED
+-- from it and BASE_SKIP_LATCH seconds have not passed since the last fresh skip, so a mode flip or the ETA crossing
+-- the grace line back and forth does not reassign the bot every few seconds. Returns skip, why, the rim's lane, the
+-- bot's ETA to it, the rim's threat time and the latch to keep (nil: none). Choices, not game data.
+DefendLaneRules.BASE_SKIP_FIGHT_RADIUS = 1200
+DefendLaneRules.BASE_SKIP_ARRIVED = 1600
+DefendLaneRules.BASE_SKIP_LATCH = 30
+function DefendLaneRules.BaseAssignSkip(s)
+	local canTp = s.tpReady and not (s.window and s.pushing)
+	local threatened = {}
+	local bestRim, bestEta, bestThreat = nil, nil, nil
+	local inTime = false
 	for _, rim in ipairs(s.rims or {}) do
-		if rim.why == "heroes" then
+		if rim.why == "heroes" or rim.why == "ancient-hit" then
 			return false
 		end
 		if rim.why ~= nil and rim.dist ~= nil then
-			local eta = DefendLaneRules.DefenderEta(rim.dist, s.speed, false)
-			local threat = rim.why == "early" and (rim.waveEta or 0) or 0
+			threatened[rim.lane] = rim
+			local threat = (rim.why == "early" or rim.why == "pushed") and (rim.waveEta or 0) or 0
+			local eta = DefendLaneRules.DefenderEta(rim.dist, s.speed, canTp, rim.tpWalk)
 			if eta <= threat + DefendLaneRules.FAR_PUSH_GRACE then
-				return false, rim.lane, eta
+				inTime = true
 			end
 			if bestEta == nil or eta < bestEta then
-				bestLane, bestEta = rim.lane, eta
+				bestRim, bestEta, bestThreat = rim, eta, threat
 			end
 		end
 	end
-	return bestLane ~= nil, bestLane, bestEta
+	if bestRim == nil then
+		return false
+	end
+	local why = nil
+	if s.roshan then
+		why = "roshan"
+	elseif s.enemyHalf and not s.retreating and (s.heroesNear or 0) > 0 then
+		why = "fight"
+	elseif not inTime then
+		why = "far"
+	end
+	if why ~= nil then
+		return true, why, bestRim.lane, bestEta, bestThreat, { lane = bestRim.lane, why = why, at = s.now or 0 }
+	end
+	local latch = s.latch
+	local rim = latch ~= nil and threatened[latch.lane] or nil
+	if
+		rim ~= nil
+		and rim.dist > DefendLaneRules.BASE_SKIP_ARRIVED
+		and (s.now or 0) - (latch.at or 0) <= DefendLaneRules.BASE_SKIP_LATCH
+	then
+		local threat = (rim.why == "early" or rim.why == "pushed") and (rim.waveEta or 0) or 0
+		return true,
+			latch.why,
+			rim.lane,
+			(DefendLaneRules.DefenderEta(rim.dist, s.speed, canTp, rim.tpWalk)),
+			threat,
+			latch
+	end
+	return false
 end
 -- The rim floor of an assigned bot (0.85 or 0.7) in a kill window: WINDOW_BASE_FLOOR, when the bot reaches the rim in
 -- time: eta (DefenderEta: walk, or a ready TP) at most threat (the wave's ETA for an "early" rim, else 0) plus

@@ -121,6 +121,19 @@ T.test(
 			true,
 			"we outnumber"
 		)
+		-- Game 132 t=4056: muerta had the Dire banner at 2 pips (one hero hit) with bex by it. A banner about to die is
+		-- finished past the heroes, unless the base needs the bot now; out of reach is still out of reach.
+		local finishing = { dist = 500, attackRange = 600, heroesNear = 1, allies = 2, enemies = 2, finish = true }
+		T.eq(R.BannerHit(finishing), true, "finish it")
+		finishing.urgent = true
+		T.eq(select(2, R.BannerHit(finishing)), "heroes", "urgent base: no finish past heroes")
+		T.eq(select(2, R.BannerHit({ dist = 1100, attackRange = 600, finish = true })), "far")
+		-- About to die: 2 hero hits or fewer (2 pips: 1 hit), or the hits take 2 s at most (24 pips, 6 hits at 0.33 s).
+		T.eq(R.BannerFinish(R.BannerHits(2, 40), 1.7), true, "one hit left")
+		T.eq(R.BannerFinish(R.BannerHits(8, 40), 1.7), true, "two hits left")
+		T.eq(R.BannerFinish(R.BannerHits(24, 40), 0.33), true, "6 fast hits")
+		T.eq(R.BannerFinish(R.BannerHits(24, 40), 1.0), false, "6 slow hits")
+		T.eq(R.BannerFinish(nil, 1.0), false, "no read")
 		-- Which defend steps it may replace: the wave steps, not the hero fights, the backs or the group-up.
 		for _, step in ipairs({ "hg-near", "hg-wave", "hg-meet", "hg-spot", "wave-hit", "lane-creep", "lane-wave" }) do
 			T.eq(R.BannerStep(step, "attack"), true, step)

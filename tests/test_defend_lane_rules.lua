@@ -380,23 +380,35 @@ T.test("kill window (#400, 7132d75 t=2788): Dazzle defends the top rim, far push
 		}
 	end
 	-- Dazzle in push_tower_bot at 0.90, ~1,400 from the top rim: walks there in ~4.5s, so he is a defender.
-	local skip = R.PushWindowSkip({ window = true, pushing = true, speed = 310, rims = rimsAt(1376, 2200) })
+	local skip = R.BaseAssignSkip({ window = true, pushing = true, speed = 310, rims = rimsAt(1376, 2200) })
 	T.eq(skip, false, "Dazzle stays in the assignment")
 	-- Templar Assassin pushing bot ~11,900 away (36s walking; the window holds her TP): left out, mid stays short.
-	local taSkip, taRim, taEta =
-		R.PushWindowSkip({ window = true, pushing = true, speed = 330, rims = rimsAt(12400, 11900) })
+	local taSkip, taWhy, taRim, taEta = R.BaseAssignSkip({
+		window = true,
+		pushing = true,
+		speed = 330,
+		tpReady = true,
+		rims = rimsAt(12400, 11900),
+	})
 	T.eq(taSkip, true, "TA is no defender")
+	T.eq(taWhy, "far")
 	T.eq(taRim, "mid")
-	T.near(taEta, 11900 / 330, 0.01)
-	-- Not without a window, not outside a push mode, not with enemy heroes at a rim.
-	T.eq((R.PushWindowSkip({ window = false, pushing = true, speed = 330, rims = rimsAt(12400, 11900) })), false)
-	T.eq((R.PushWindowSkip({ window = true, pushing = false, speed = 330, rims = rimsAt(12400, 11900) })), false)
+	T.near(taEta, 11900 / 330, 0.01, "walking: the window holds her TP")
+	-- Out of a push mode her ready TP counts (3 s channel + the walk from the landing): a defender.
+	local tpRims = rimsAt(12400, 11900)
+	tpRims[2].tpWalk = 600
+	T.eq((R.BaseAssignSkip({ window = true, pushing = false, speed = 330, tpReady = true, rims = tpRims })), false)
+	-- Since game 132 a far bot is skipped without a window too (no TP: 36 s walking).
+	T.eq((R.BaseAssignSkip({ window = false, pushing = true, speed = 330, rims = rimsAt(12400, 11900) })), true)
+	-- Not with enemy heroes at a rim, nor with the Ancient losing HP.
 	local heroRims = rimsAt(12400, 11900)
 	heroRims[3].why = "heroes"
-	T.eq((R.PushWindowSkip({ window = true, pushing = true, speed = 330, rims = heroRims })), false)
+	T.eq((R.BaseAssignSkip({ window = true, pushing = true, speed = 330, rims = heroRims })), false)
+	heroRims[3].why = "ancient-hit"
+	T.eq((R.BaseAssignSkip({ window = true, pushing = true, speed = 330, rims = heroRims })), false)
 	-- An early rim: its wave's ETA counts (25s away + 10s grace covers a 30s walk).
 	local early = { { lane = "top", why = "early", waveEta = 25, dist = 9300 } }
-	T.eq((R.PushWindowSkip({ window = true, pushing = true, speed = 310, rims = early })), false)
+	T.eq((R.BaseAssignSkip({ window = true, pushing = true, speed = 310, rims = early })), false)
 	-- The assignment without the skipped pushers: Dazzle gets top, nobody is sent to mid.
 	local rims = {
 		{ lane = "top", why = "wave", need = 4, alive = true },
@@ -423,6 +435,73 @@ T.test("kill window (#400, 7132d75 t=2788): Dazzle defends the top rim, far push
 	-- The same bot with a ready TP (4s, as bex / huskar read `rim-early ... myEta=4 via=tp`): raised.
 	T.eq((R.WindowBaseFloor(0.85, true, 4, 0)), 0.92, "TP in time")
 	T.eq((R.WindowBaseFloor(0.85, true, nil, 0)), 0.85, "no ETA: unchanged")
+end)
+
+T.test("base-assign skip (#400, game 132): fight, roshan, far and the latch", function()
+	local R = rules()
+	-- t=4054: the bottom rim "pushed" (10 creeps, ours 9, wave ETA 5); muerta 13,248 away at the Dire T4 with a ready
+	-- TP (`eta=3,3`), blinking on huskar with bex, keeper and huskar around (attack mode).
+	local bot = { { lane = "bot", why = "pushed", waveEta = 5, dist = 13248, tpWalk = 300 } }
+	local fight = {
+		speed = 340,
+		tpReady = true,
+		enemyHalf = true,
+		heroesNear = 3,
+		rims = bot,
+		now = 4054,
+	}
+	local skip, why, lane, eta, threat, latch = R.BaseAssignSkip(fight)
+	T.eq(skip, true, "a fight in the enemy half keeps him")
+	T.eq(why, "fight")
+	T.eq(lane, "bot")
+	T.ok(eta < 5, "in time by TP, skipped anyway: " .. tostring(eta))
+	T.eq(threat, 5)
+	T.eq(latch.why, "fight")
+	-- Retreating, in our half, or no enemy hero near: no fight skip (the TP brings him in time).
+	fight.retreating = true
+	T.eq((R.BaseAssignSkip(fight)), false, "retreating")
+	fight.retreating, fight.enemyHalf = false, false
+	T.eq((R.BaseAssignSkip(fight)), false, "our half")
+	fight.enemyHalf, fight.heroesNear = true, 0
+	T.eq((R.BaseAssignSkip(fight)), false, "no hero near")
+	-- The latch: a second later his mode flipped (no hero read this second); still skipped, still the fight.
+	fight.heroesNear, fight.latch, fight.now = 0, latch, 4055
+	skip, why = R.BaseAssignSkip(fight)
+	T.eq(skip, true, "latched")
+	T.eq(why, "fight")
+	-- The latch ends: the rim's threat ends, he reaches the rim, or BASE_SKIP_LATCH passes.
+	T.eq(
+		(R.BaseAssignSkip({ speed = 340, rims = { { lane = "bot", dist = 13248 } }, latch = latch, now = 4055 })),
+		false
+	)
+	local arrived = { { lane = "bot", why = "pushed", waveEta = 5, dist = 900 } }
+	T.eq((R.BaseAssignSkip({ speed = 340, rims = arrived, latch = latch, now = 4060 })), false, "arrived")
+	fight.now = 4054 + R.BASE_SKIP_LATCH + 1
+	T.eq((R.BaseAssignSkip(fight)), false, "latch over")
+	-- A hero rim pulls him whatever the latch.
+	local heroRim = { { lane = "bot", why = "heroes", dist = 13248 } }
+	T.eq((R.BaseAssignSkip({ speed = 340, rims = heroRim, latch = latch, now = 4056 })), false)
+	-- Roshan (t=3965): a bot committed to the take is never sent to an early rim, even 1,000 away.
+	local early = { { lane = "mid", why = "early", waveEta = 10, dist = 1000 } }
+	skip, why = R.BaseAssignSkip({ speed = 300, roshan = true, rims = early, now = 3965 })
+	T.eq(skip, true)
+	T.eq(why, "roshan")
+	-- Far (t=2305-2320, kill window, muerta pushing mid, no TP): the early rim turned "pushed" with the wave 7 s out.
+	-- The pushed rim keeps its wave ETA (13 s walking against 7 + 10): a defender, no flip at the rim change.
+	local pushed = { { lane = "bot", why = "pushed", waveEta = 7, dist = 13 * 330 } }
+	T.eq((R.BaseAssignSkip({ window = true, pushing = true, speed = 330, rims = pushed, now = 2307 })), false)
+	-- A wave at the rim (threat 0) and 13 s out: far. The next seconds read 10 s (in time), still latched.
+	local atRim = { { lane = "bot", why = "wave", dist = 13 * 330 } }
+	local farSkip, farWhy, _, _, _, farLatch =
+		R.BaseAssignSkip({ window = true, pushing = true, speed = 330, rims = atRim, now = 2307 })
+	T.eq(farSkip, true)
+	T.eq(farWhy, "far")
+	atRim[1].dist = 10 * 330
+	skip, why = R.BaseAssignSkip({ window = false, speed = 330, rims = atRim, latch = farLatch, now = 2310 })
+	T.eq(skip, true, "no flip back at the grace line")
+	T.eq(why, "far")
+	-- No threatened rim: nothing to skip.
+	T.eq((R.BaseAssignSkip({ speed = 330, rims = { { lane = "bot", dist = 9000 } } })), false)
 end)
 
 T.test("lane hero (#400): a hero on the lane, at its front or by the wave keeps the defender back", function()

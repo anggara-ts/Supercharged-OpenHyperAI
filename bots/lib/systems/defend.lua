@@ -779,7 +779,7 @@ local function IsBigCreep(unit)
 	local name = unit:GetUnitName() or ""
 	return stringIncludes(name, "siege") or stringIncludes(name, "upgraded_mega")
 end
--- #400: base defence in a kill window (DefendLaneRules.PushWindowSkip / WindowBaseFloor). The window: enemy heroes
+-- #400: base defence in a kill window (DefendLaneRules.BaseAssignSkip / WindowBaseFloor). The window: enemy heroes
 -- dead now (IsHeroAlive), read once per game time for the team.
 local basePushWindow = {
 	at = -999,
@@ -805,14 +805,13 @@ function basePushWindow.Read()
 	end
 	return basePushWindow
 end
--- A pushing bot left out of the base assignment (DefendLaneRules.PushWindowSkip). Line on change, per bot:
--- [SHy-DEFEND] base-assign-skip why=far-push eta= rim= wave= dead=.
+-- A bot left out of the base assignment (DefendLaneRules.BaseAssignSkip: roshan, fight, far; its latch is kept on the
+-- bot). Line on change, per bot: [SHy-DEFEND] base-assign-skip why=far|roshan|fight eta= waveEta= rim= wave= dead=
+-- latched=.
 function basePushWindow.Skip(member, rimList)
-	if not basePushWindow.pushModes[member:GetActiveMode()] then
-		member._basePushSkip = nil
-		return false
-	end
 	local window = basePushWindow.Read()
+	local mode = member:GetActiveMode()
+	local pushing = basePushWindow.pushModes[mode] == true
 	local rims = {}
 	for _, rim in ipairs(rimList) do
 		rims[#rims + 1] = {
@@ -820,16 +819,30 @@ function basePushWindow.Skip(member, rimList)
 			why = rim.why,
 			waveEta = rim.waveEta,
 			dist = GetUnitToLocationDistance(member, rim.loc),
+			tpWalk = rim.tpWalk,
 			wave = rim.enemyNear,
 		}
 	end
-	local skip, rimLane, eta = DefendLaneRules.PushWindowSkip({
+	local now = DotaTime()
+	local ourAncient, theirAncient = GetAncient(ourTeam), GetAncient(GetOpposingTeam())
+	local tp = Fu.Utils.GetItemFromFullInventory(member, "item_tpscroll")
+	local skip, why, rimLane, eta, threat, latch = DefendLaneRules.BaseAssignSkip({
 		window = window.open,
-		pushing = true,
+		pushing = pushing,
 		speed = member:GetCurrentMovementSpeed(),
+		tpReady = Fu.CanCastAbility(tp),
+		roshan = mode == BotMode.Roshan or (member._roshCommitUntil ~= nil and now < member._roshCommitUntil),
+		retreating = mode == BotMode.Retreat,
+		enemyHalf = ourAncient ~= nil
+			and theirAncient ~= nil
+			and GetUnitToUnitDistance(member, theirAncient) < GetUnitToUnitDistance(member, ourAncient),
+		heroesNear = #Fu.GetLastSeenEnemiesNearLoc(member:GetLocation(), DefendLaneRules.BASE_SKIP_FIGHT_RADIUS),
 		rims = rims,
+		latch = member._baseSkipLatch,
+		now = now,
 	})
-	local key = skip and tostring(rimLane) or nil
+	member._baseSkipLatch = latch
+	local key = skip and (tostring(why) .. "|" .. tostring(rimLane)) or nil
 	if key ~= nil and key ~= member._basePushSkip then
 		local wave = 0
 		for _, rim in ipairs(rims) do
@@ -840,13 +853,16 @@ function basePushWindow.Skip(member, rimList)
 		pcall(
 			print,
 			string.format(
-				"[SHy-DEFEND] t=%.0f %s base-assign-skip why=far-push eta=%.0f rim=%s wave=%d dead=%d",
-				DotaTime(),
+				"[SHy-DEFEND] t=%.0f %s base-assign-skip why=%s eta=%.0f waveEta=%.0f rim=%s wave=%d dead=%d latched=%s",
+				now,
 				(string.gsub(member:GetUnitName(), "npc_dota_hero_", "")),
+				tostring(why),
 				eta or -1,
+				threat or -1,
 				tostring(laneNames[rimLane] or rimLane),
 				wave,
-				window.dead
+				window.dead,
+				tostring(latch ~= nil and latch.at < now)
 			)
 		)
 	end
@@ -2672,34 +2688,64 @@ end
 -- wave_clear_rules.lua). On the steps WaveClearRules.BannerStep lists, a banner within attack range + BANNER_REACH with
 -- no enemy hero by it (or more of us than of them there) is hit first: step=banner-hit why=<step>/<why>. An attack on a
 -- creep the banner makes damage immune goes to the nearest free creep within 1200 instead, or the bot holds where it
--- stands. Logs: [SHy-DEFEND] banner-hit dist= hp= step= and banner-skip-creep n= step= alt=, each at most every 5 s per
--- bot. Returns the step, why, order and target to use.
+-- stands. Logs: [SHy-DEFEND] banner-hit dist= hp= step= finish= and banner-skip-creep n= step= alt=, each at most every
+-- 5 s per bot. A banner about to die (WaveClearRules.BannerFinish) is finished with enemy heroes by it unless the
+-- bot's base rim is urgent (enemy heroes there, or the Ancient losing HP; game 132 t=4056). When the hits on a banner
+-- stop: [SHy-DEFEND] banner-hit-end why=far|heroes|step|dead hp= step=, at most every 2 s per bot. Returns the step,
+-- why, order and target to use.
 function Defend.BannerStep(bot, step, why, order, target)
 	local banners, locs = BannerGuard.EnemyBanners(bot)
-	if #banners == 0 then
-		return step, why, order, target
-	end
 	local now = DotaTime()
 	local name = string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")
-	if WaveClearRules.BannerStep(step, order) then
-		local banner, dist = BannerGuard.BannerToHit(bot, banners)
+	local endWhy = nil
+	if #banners > 0 and WaveClearRules.BannerStep(step, order) then
+		local assignment = BaseAssignment()
+		local rimLane = assignment.active and assignment.assign[bot:GetPlayerID()] or nil
+		local rim = rimLane ~= nil and assignment.rims[rimLane] or nil
+		local urgent = rim ~= nil and (rim.why == "heroes" or rim.why == "ancient-hit")
+		local banner, dist, finish, missWhy = BannerGuard.BannerToHit(bot, banners, urgent)
 		if banner ~= nil then
 			if now >= (bot._bannerHitLogAt or -999) then
 				bot._bannerHitLogAt = now + 5
 				pcall(
 					print,
 					string.format(
-						"[SHy-DEFEND] t=%.0f %s banner-hit dist=%d hp=%d step=%s",
+						"[SHy-DEFEND] t=%.0f %s banner-hit dist=%d hp=%d step=%s finish=%s",
 						now,
 						name,
 						math.floor(dist),
 						banner:GetHealth(),
-						step
+						step,
+						tostring(finish)
 					)
 				)
 			end
+			bot._bannerHitUnit, bot._bannerHitAt = banner, now
 			return "banner-hit", step .. "/" .. tostring(why), "attack", banner
 		end
+		endWhy = missWhy
+	end
+	local last = bot._bannerHitUnit
+	if last ~= nil then
+		bot._bannerHitUnit = nil
+		if now - (bot._bannerHitAt or -999) <= 3 and now >= (bot._bannerEndLogAt or -999) then
+			bot._bannerEndLogAt = now + 2
+			local alive = Fu.IsValid(last) and last:IsAlive()
+			pcall(
+				print,
+				string.format(
+					"[SHy-DEFEND] t=%.0f %s banner-hit-end why=%s hp=%d step=%s",
+					now,
+					name,
+					alive and (endWhy or "step") or "dead",
+					alive and last:GetHealth() or 0,
+					step
+				)
+			)
+		end
+	end
+	if #banners == 0 then
+		return step, why, order, target
 	end
 	if order == "attack" and BannerGuard.Protected(target, locs) then
 		local free, protected = BannerGuard.FreeCreep(bot, locs, 1200)

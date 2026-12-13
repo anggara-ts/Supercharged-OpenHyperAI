@@ -171,26 +171,37 @@ function BannerGuard.Protected(unit, locs)
 	return WaveClearRules.InBanner(Location(unit), locs)
 end
 
--- The nearest banner the bot should hit first (WaveClearRules.BannerHit), and its distance; nil when none.
-function BannerGuard.BannerToHit(bot, banners)
-	local best, bestDist = nil, math.huge
+-- The nearest banner the bot should hit first (WaveClearRules.BannerHit), its distance and whether it is a finish (a
+-- banner about to die, WaveClearRules.BannerFinish); nil when none. urgent: the bot's base rim needs it now (no finish
+-- past the heroes). A banner not hit gives its why (the nearest one's) as the fourth value.
+function BannerGuard.BannerToHit(bot, banners, urgent)
+	local best, bestDist, bestFinish = nil, math.huge, false
+	local missDist, missWhy = math.huge, nil
 	for _, banner in ipairs(banners or {}) do
 		local loc = Fu.IsValid(banner) and Location(banner) or nil
 		if loc ~= nil then
 			local dist = GetUnitToUnitDistance(bot, banner)
-			local ok = WaveClearRules.BannerHit({
+			local finish = WaveClearRules.BannerFinish(
+				WaveClearRules.BannerHits(banner:GetHealth(), banner:GetMaxHealth()),
+				bot:GetSecondsPerAttack()
+			)
+			local ok, why = WaveClearRules.BannerHit({
 				dist = dist,
 				attackRange = bot:GetAttackRange(),
 				heroesNear = #Fu.GetLastSeenEnemiesNearLoc(loc, WaveClearRules.BANNER_HERO_RADIUS),
 				allies = #Fu.GetAlliesNearLoc(loc, WaveClearRules.BANNER_SIDE_RADIUS),
 				enemies = #Fu.GetLastSeenEnemiesNearLoc(loc, WaveClearRules.BANNER_SIDE_RADIUS),
+				finish = finish,
+				urgent = urgent,
 			})
 			if ok and dist < bestDist then
-				best, bestDist = banner, dist
+				best, bestDist, bestFinish = banner, dist, finish
+			elseif not ok and dist < missDist then
+				missDist, missWhy = dist, why
 			end
 		end
 	end
-	return best, best ~= nil and bestDist or nil
+	return best, best ~= nil and bestDist or nil, bestFinish, missWhy
 end
 
 -- The nearest enemy lane creep within radius of the bot that no banner protects, and how many protected ones there were.

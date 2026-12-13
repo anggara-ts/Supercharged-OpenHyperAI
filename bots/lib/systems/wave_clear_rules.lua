@@ -138,15 +138,34 @@ end
 --   heroesNear   enemy heroes seen within BANNER_HERO_RADIUS of the banner (last 5 s)
 --   allies       our heroes within BANNER_SIDE_RADIUS of the banner (the bot included)
 --   enemies      enemy heroes seen within BANNER_SIDE_RADIUS of the banner
--- Returns true, or false and why ("far", "heroes").
+--   finish       the banner is about to die (BannerFinish)
+--   urgent       the bot's base rim has enemy heroes or the Ancient is losing HP
+-- Returns true, or false and why ("far", "heroes"). A banner about to die is finished with heroes by it, unless the base
+-- needs the bot now (#400, game 132 t=4054-4056: muerta took a banner from 24 to 2 pips, then the heroes by it stopped
+-- the hits and the base assignment walked him 13,000 home with the banner one hit from dead).
 function WaveClearRules.BannerHit(s)
 	if (s.dist or math.huge) > (s.attackRange or 0) + WaveClearRules.BANNER_REACH then
 		return false, "far"
 	end
-	if (s.heroesNear or 0) > 0 and (s.allies or 0) <= (s.enemies or 0) then
+	if (s.heroesNear or 0) > 0 and (s.allies or 0) <= (s.enemies or 0) and not (s.finish and not s.urgent) then
 		return false, "heroes"
 	end
 	return true
+end
+-- A banner about to die: at most BANNER_FINISH_HITS hero hits left (8 pips), or those hits take the bot at most
+-- BANNER_FINISH_SECONDS (hits x seconds per attack). Choices, not game data.
+WaveClearRules.BANNER_FINISH_HITS = 2
+WaveClearRules.BANNER_FINISH_SECONDS = 2
+function WaveClearRules.BannerFinish(hits, secondsPerAttack)
+	if hits == nil then
+		return false
+	end
+	if hits <= WaveClearRules.BANNER_FINISH_HITS then
+		return true
+	end
+	return secondsPerAttack ~= nil
+		and secondsPerAttack > 0
+		and hits * secondsPerAttack <= WaveClearRules.BANNER_FINISH_SECONDS
 end
 -- The defend steps a banner hit may replace: the wave steps and the walks / holds to the wave or the building, and
 -- hg-wait only while it hits (lone-wave-hit). The fights with heroes, the backs and the group-up keep their order.
