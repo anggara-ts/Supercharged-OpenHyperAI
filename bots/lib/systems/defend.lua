@@ -806,8 +806,8 @@ function basePushWindow.Read()
 	return basePushWindow
 end
 -- A bot left out of the base assignment (DefendLaneRules.BaseAssignSkip: roshan (mode, commit, or a Roshan step-out
--- stamp), fight, far; its latch is kept on the bot). Line on change, per bot: [SHy-DEFEND] base-assign-skip why=far|roshan|fight eta= waveEta= rim= wave= dead=
--- heroes= (enemy heroes within BASE_SKIP_FIGHT_RADIUS of the bot).
+-- stamp), fight, far; its latch is kept on the bot). Line on change, per bot: [SHy-DEFEND] base-assign-skip
+-- why=far|roshan|fight eta= waveEta= rim= wave= dead= heroes= (enemy heroes within BASE_SKIP_FIGHT_RADIUS of the bot).
 function basePushWindow.Skip(member, rimList)
 	local window = basePushWindow.Read()
 	local mode = member:GetActiveMode()
