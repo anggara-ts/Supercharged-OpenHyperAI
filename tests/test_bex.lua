@@ -99,6 +99,29 @@ T.test("bex rules: stop the Shriek when the cone is empty or she is low and hit"
 	T.eq(R.ShriekStop({ emptyFor = 3, hp = 0.9, inMass = true }), false, "in The Howling Mass the shriek is radial")
 end)
 
+T.test("bex rules: Madness (game 133, 15:50): near-mad and the roll gate", function()
+	local R = rules()
+	T.eq(R.NearMad(80, R.MadnessPerSecond(1, true, false), 2), true, "80 + 18 x 2 reaches 100")
+	T.eq(R.NearMad(40, R.MadnessPerSecond(1, true, false), 2), false, "40 does not")
+	T.eq(R.NearMad(-1, 22, 2), false, "unreadable never")
+	T.eq(R.MadnessOpens(2, 3, 2), true, "two turned")
+	T.eq(R.MadnessOpens(0, 3, 2), false, "none turned")
+	local group = {
+		heroesNear = 0,
+		hp = 0.96,
+		alliesNear = 2,
+		clusterHeroes = 3,
+		clusterDist = 900,
+		alliesAtGroup = 2,
+		groupHp = 0.62,
+	}
+	T.eq(R.HowlingMass(group), false, "healthy group at 0.62, none turned: skip")
+	group.turned = 2
+	local cast, why = R.HowlingMass(group)
+	T.eq(cast, true, "healthy group at 0.62 with 2 turned: roll")
+	T.eq(why, "roll", "why")
+end)
+
 T.test("bex rules: Eldritch Grasp anchor", function()
 	local R = rules()
 	T.eq(R.GraspScore({ kind = "tower", heroes = 0 }), 0, "nobody to grab")

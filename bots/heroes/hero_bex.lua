@@ -777,6 +777,71 @@ end
 -- under BexRules.ROLL_CORE_HP, and the roll gate's answer (nil, "alone", "healthy").
 local GROUP_AROUND = 1200
 
+-- Madness of an enemy (the stack count of modifier_bex_madness_tracker; UNVERIFIED that the stacks are the Madness,
+-- game 134 shows it in madness-read) and whether he is Mad (modifier_bex_madness_debuff). -1: the tracker is unreadable.
+function X.Madness(enemy)
+	local mad = enemy:HasModifier("modifier_bex_madness_debuff")
+	local index = enemy:GetModifierByName("modifier_bex_madness_tracker")
+	if index == nil or index < 0 then
+		return -1, mad
+	end
+	local stacks = enemy:GetModifierStackCount(index)
+	if stacks == nil or stacks < 0 then
+		return -1, mad
+	end
+	return stacks, mad
+end
+
+-- Is this enemy turned: Mad, or near it under the pressure Bex can add (BexRules.NearMad)? Returns turned, weight
+-- (1 Mad, 0.5 near), stacks. Nothing when the stacks are unreadable.
+function X.MadTurned(enemy, perSecond)
+	local stacks, mad = X.Madness(enemy)
+	if stacks < 0 then
+		return false, 0, stacks
+	end
+	if mad then
+		return true, 1, stacks
+	end
+	if BexRules.NearMad(stacks, perSecond) then
+		return true, 0.5, stacks
+	end
+	return false, 0, stacks
+end
+
+function X.MadPerSecond()
+	local level = howlingMassAbility ~= nil and howlingMassAbility:GetLevel() or 0
+	return BexRules.MadnessPerSecond(
+		level,
+		Fu.CanCastAbility(howlingMassAbility),
+		shriekAbility ~= nil and Fu.CanCastAbility(shriekAbility)
+	)
+end
+
+-- Once per think: the enemies within 1400 that are Mad (or near it) are not fighting for the enemy team. The retreat
+-- reads bot._bexMadOut (whole heroes) so a Mad pair does not read as "outnumbered". Logs what the API gives.
+function X.ScanMadness()
+	local perSecond = X.MadPerSecond()
+	local total = 0
+	for _, enemy in pairs(Fu.GetEnemiesNearLoc(bot:GetLocation(), 1400) or {}) do
+		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+			local turned, weight, stacks = X.MadTurned(enemy, perSecond)
+			total = total + weight
+			if GetUnitToUnitDistance(bot, enemy) <= 1200 then
+				X.Log(
+					"madness-read-" .. Short(enemy),
+					5,
+					"madness-read hero=%s stacks=%d mad=%s turned=%s",
+					Short(enemy),
+					stacks,
+					tostring(enemy:HasModifier("modifier_bex_madness_debuff")),
+					tostring(turned)
+				)
+			end
+		end
+	end
+	bot._bexMadOut = { at = DotaTime(), n = math.floor(total) }
+end
+
 -- The gate at a spot: every enemy hero within GROUP_AROUND of it counts for "alone", the group HP and a low core (game
 -- 128, 3104: enemies=2 inside the spot where the retreat saw 5); our heroes within 1200 of it, Bex not counted.
 -- spotHeroes: heroes the caller counted at the spot (the larger count wins). Returns { around, allies, hp, coreLow,
@@ -810,6 +875,31 @@ function X.GateAt(spot, spotHeroes)
 			groupHp = info.hp,
 			coreLow = info.coreLow,
 		})
+		-- Mad enemies (or ones the Mass turns within 2 s) fight each other: the Mass is worth it at any group HP, and
+		-- "outnumbered" is not (game 133, 15:50). Reads Madness only when the Mass is ready.
+		if info.gate ~= nil and howlingMassAbility ~= nil and Fu.CanCastAbility(howlingMassAbility) then
+			local perSecond = X.MadPerSecond()
+			local turned = 0
+			for _, enemy in pairs(Fu.GetEnemiesNearLoc(spot, GROUP_AROUND) or {}) do
+				if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) and X.MadTurned(enemy, perSecond) then
+					turned = turned + 1
+				end
+			end
+			local enemies = math.max(spotHeroes or 0, info.around)
+			info.turned = turned
+			if BexRules.MadnessOpens(turned, enemies, info.allies) then
+				X.Log(
+					"mass-madness",
+					5,
+					"howling-mass why=madness turned=%d was=%s enemies=%d allies=%d",
+					turned,
+					info.gate,
+					enemies,
+					info.allies
+				)
+				info.gate = nil
+			end
+		end
 	end
 	return info
 end
@@ -828,6 +918,7 @@ function X.UpdateGroup()
 	local info = X.GateAt(spot, heroes)
 	group.around, group.allies, group.hp, group.coreLow, group.gate =
 		info.around, info.allies, info.hp, info.coreLow, info.gate
+	group.turned = info.turned
 	return group
 end
 
@@ -1628,6 +1719,7 @@ end
 -- The Howling Mass (bex_howling_mass): NO_TARGET ultimate, AbilityCastPoint 1.0, barrier shield_base 600-1800,
 -- duration 12-14, damage_radius 250. Rules in BexRules.HowlingMass.
 function X.ConsiderHowlingMass()
+	X.ScanMadness()
 	if not Fu.CanCastAbility(howlingMassAbility) or bot:HasModifier(MASS_MODIFIER) then
 		return BOT_ACTION_DESIRE_NONE, nil
 	end
@@ -1670,6 +1762,7 @@ function X.ConsiderHowlingMass()
 		alliesAtGroup = group.allies,
 		groupHp = group.hp,
 		coreLow = group.coreLow,
+		turned = group.turned,
 	})
 	if cast then
 		local roll = why == "roll"

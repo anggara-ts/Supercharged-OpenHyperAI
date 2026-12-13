@@ -555,6 +555,41 @@ function BexRules.RollGate(o)
 	return nil
 end
 
+-- Madness (bex_madness, game data client 7029): max_madness 100; at 100 the hero is Mad (modifier_bex_madness_debuff,
+-- 2.5 s: he attacks the nearest ally of his own). Madness per second: Howling Mass 18 / 20 / 22 by level, Shriek 20.
+-- Maintainer, game 133, 15:50: "the 2 enemies has 80+ madness, she could use ultimate and outfight them".
+BexRules.MADNESS_MAX = 100
+BexRules.MADNESS_WINDOW = 2
+BexRules.MASS_MADNESS_PER_SECOND = { 18, 20, 22 }
+BexRules.SHRIEK_MADNESS_PER_SECOND = 20
+
+-- Madness per second of the Mass (by level) or the Shriek, whichever is ready and bigger.
+function BexRules.MadnessPerSecond(massLevel, massReady, shriekReady)
+	local rate = 0
+	if massReady and (massLevel or 0) >= 1 then
+		rate = BexRules.MASS_MADNESS_PER_SECOND[math.min(massLevel, 3)]
+	end
+	if shriekReady then
+		rate = math.max(rate, BexRules.SHRIEK_MADNESS_PER_SECOND)
+	end
+	return rate
+end
+
+-- Does this madness reach MADNESS_MAX within `window` seconds of that pressure? A negative madness (unreadable) never.
+function BexRules.NearMad(madness, perSecond, window)
+	if (madness or -1) < 0 then
+		return false
+	end
+	return madness + (perSecond or 0) * (window or BexRules.MADNESS_WINDOW) >= BexRules.MADNESS_MAX
+end
+
+-- Do the enemies turned (Mad, or near it) open the roll gate? turned: heroes Mad or near; enemies: heroes at the spot;
+-- allies: ours there. Two turned heroes, or as many as the enemies outnumber us by.
+function BexRules.MadnessOpens(turned, enemies, allies)
+	turned = turned or 0
+	return turned >= 1 and (turned >= 2 or turned >= (enemies or 0) - (allies or 0))
+end
+
 -- The team-fight cast needs our heroes near too (game 128: 5 of 5 cast at HP 0.27-0.61 ended in her death): HP 50%+
 -- with at least the enemy heroes near minus one. Game 129 (Bex 4/15):
 --   no team-fight, engage or roll cast in a hard retreat (o.hardRetreat; 2755: cast in the second the retreat fired);
@@ -589,6 +624,10 @@ function BexRules.HowlingMass(o)
 			groupHp = o.groupHp,
 			coreLow = o.coreLow,
 		})
+		-- Enemies Mad or about to be (o.turned, BexRules.MadnessOpens) open the gate.
+		if gate ~= nil and BexRules.MadnessOpens(o.turned, math.max(heroes, o.groupAround or 0), o.alliesAtGroup) then
+			gate = nil
+		end
 		if gate ~= nil then
 			return false, nil, gate
 		end

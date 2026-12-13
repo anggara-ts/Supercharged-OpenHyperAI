@@ -515,12 +515,18 @@ local function HardRetreatDesire(lastStand)
 	alliesNearby = math.max(1, alliesNearby)
 	local enemiesNearby = Fu.GetEnemyCount(bot, 1400)
 	local lastSeen = Fu.GetLastSeenEnemiesNearLoc and Fu.GetLastSeenEnemiesNearLoc(bot:GetLocation(), 2000) or {}
-	local pressure = math.max(enemiesNearby, #lastSeen)
+	-- Bex only (bot._bexMadOut, hero_bex.lua): enemies Mad on their own team, or turned within 2s by her Mass, are not
+	-- fighting her (game 133, 15:50).
+	local madOut = bot._bexMadOut
+	local madCount = madOut ~= nil and now - madOut.at < 1 and madOut.n or 0
+	enemiesNearby = math.max(0, enemiesNearby - madCount)
+	local recentCount = math.max(0, #lastSeen - madCount)
+	local pressure = math.max(enemiesNearby, recentCount)
 	local freeKill = FinishKillExempt("hard-retreat")
 	local stronger = Fu.WeAreStronger(bot, 1400)
 	local hit = bot:WasRecentlyDamagedByAnyHero(2.0)
 	local outnumbered =
-		RetreatRules.HardRetreatOutnumbered(alliesNearby, enemiesNearby, #lastSeen, hpRatio, hit, stronger)
+		RetreatRules.HardRetreatOutnumbered(alliesNearby, enemiesNearby, recentCount, hpRatio, hit, stronger)
 	local attacking = activeMode == BOT_MODE_ATTACK
 		or activeMode == BOT_MODE_TEAM_ROAM
 		or activeMode == BOT_MODE_ROAM
