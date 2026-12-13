@@ -56,7 +56,8 @@ local function AdjustDesireForHealth(desire)
 		nextDipAllowedAt = DotaTime() + dipCooldown
 	end
 	bot._roshDipActive = DotaTime() < dipUntil
-	if isRoshanHurt and (bot._roshDipActive or isNearRoshan) then
+	-- A rotating hitter (#404, roshan_rotate.lua) stays in the take while it stands out of Roshan's reach.
+	if isRoshanHurt and (bot._roshDipActive or isNearRoshan or DotaTime() < (bot._roshRotateUntil or -999)) then
 		return math.max(desire, BOT_MODE_DESIRE_HIGH)
 	end
 	return desire
@@ -568,8 +569,14 @@ function GetDesireHelper()
 	-- while 3+ allies are in the pit, 2+ are hitting Roshan and no enemy hero is seen near it.
 	if committedNow and alliesInPit >= 3 and Fu.Utils.IsValidUnit(roshan) then
 		local hitting = 0
+		local RoshanRotate = require(GetScriptDirectory() .. "/lib/systems/roshan_rotate")
 		for _, allyHero in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
-			if allyHero ~= nil and allyHero:IsAlive() and allyHero:GetAttackTarget() == roshan then
+			-- A hitter rotating out of Roshan's reach still counts for a few seconds (#404, roshan_rotate.lua).
+			if
+				allyHero ~= nil
+				and allyHero:IsAlive()
+				and (allyHero:GetAttackTarget() == roshan or RoshanRotate.RecentlyOut(allyHero))
+			then
 				hitting = hitting + 1
 			end
 		end
@@ -736,6 +743,13 @@ function Think()
 		bot:Action_MoveToLocation(dipLocation)
 		return
 	end
+	-- Rotate (#404, game 132): a hurt hitter Roshan is hitting stands out of his reach for a few seconds, then comes
+	-- back to hit when he has turned to someone else ([SHy-ROSH] rosh-rotate ... out=yes).
+	local RoshanRotate = require(GetScriptDirectory() .. "/lib/systems/roshan_rotate")
+	if DotaTime() < (bot._roshRotateUntil or -999) then
+		bot:Action_MoveToLocation(RoshanRotate.Spot(Fu, roshanLocation, roshan))
+		return
+	end
 	if not Fu.Utils.IsValidUnit(roshan) then
 		FindRoshan()
 	end
@@ -762,7 +776,9 @@ function Think()
 		end
 	end
 	-- Fight is already going with a group in the pit. Join it.
-	if finishing and pitCount >= 2 and safe then
+	-- A hitter that stepped out of Roshan's reach (rotate or step-out) still counts for RoshanRotateRules.GRACE seconds
+	-- (#404, game 132).
+	if finishing and safe and pitCount + RoshanRotate.SteppedOut(Fu, roshanLocation) >= 2 then
 		AttackRoshanOrMove()
 		return
 	end
