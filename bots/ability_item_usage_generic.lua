@@ -3282,6 +3282,7 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 			return BOT_ACTION_DESIRE_HIGH, blinkLocation, "ground", nil
 		end
 	end
+	attackingAllies = bot:GetNearbyHeroes(1600, false, BOT_MODE_ATTACK)
 	-- (#414) The escape before the hits and the retreat-home blink (any active mode), then the travel blink in base.
 	if not brewHold and not Fu.IsRealInvisible(bot) then
 		local escapeDesire, escapeLocation = Usage.BlinkEscape(castRange)
@@ -3293,7 +3294,6 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 			return travelDesire, travelLocation, "ground", nil
 		end
 	end
-	attackingAllies = bot:GetNearbyHeroes(1600, false, BOT_MODE_ATTACK)
 	if
 		#attackingAllies <= 1
 		and (botTarget == nil or not botTarget:IsHero())
@@ -13271,9 +13271,9 @@ local function MuteCloneChat()
 	)
 end
 function ItemUsageThink()
+	local _perfT0 = nil
 	-- (#414) Latch a retreat desire of 0.9+ for the Blink escape, before any gate below can skip this frame.
 	pcall(Usage.BlinkSampleWantOut)
-	local _perfT0 = nil
 	if MatchTrace.PerfEnabled and MatchTrace.PerfEnabled() and RealTime then
 		_perfT0 = RealTime()
 	end
