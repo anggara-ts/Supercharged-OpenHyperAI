@@ -33,7 +33,7 @@
 --   forecast-farm-end why=recall|enemy|ended|cleared|hp|stayer secs= back=
 --   forecast-farm-skip why=recall|camp|stayer|hp|enemy camp= dist= theirTake= (a waiting bot that does not farm)
 --   forecast-end why=given-up hp= (live game 131: the defend mode refuses the tower to everyone, Rules.GivenUp)
---   given-up / given-up-release why=creeps-only|glyph|hp, each with lane= tier= hp= heroes= heroAge= glyph= floor=
+--   given-up-on / given-up-release why=creeps-only|glyph|hp, each with lane= tier= hp= heroes= heroAge= glyph= floor=
 --                  (live game 137: the given-up latch of a lane tower, Rules.GivenUpHeld; once per change)
 --   contest-on / contest-read (while on, when ours or theirs changes) / contest-off
 --                  why=hp|alone|outnumbered|no-forecast|base-threat / contest-end result=held|fell dur=, each
@@ -585,7 +585,7 @@ local function GlyphReady()
 	return (GetGlyphCooldown() or 1) <= 0
 end
 
--- given-up / given-up-release lane= tier= hp= heroes= heroAge= glyph= floor= [why=creeps-only|glyph|hp], once per
+-- given-up-on / given-up-release lane= tier= hp= heroes= heroAge= glyph= floor= [why=creeps-only|glyph|hp], once per
 -- change of a lane tower's given-up latch (Rules.GivenUpHeld; live game 137).
 local function GivenUpLog(what, entry, hp, heroes, heroAge, glyphReady, why, now)
 	pcall(
@@ -752,7 +752,7 @@ local function Tick()
 		st.givenUpLatch[latchKey] = lowNow or nil
 		if lowNow ~= wasGivenUp then
 			GivenUpLog(
-				lowNow and "given-up" or "given-up-release",
+				lowNow and "given-up-on" or "given-up-release",
 				entry,
 				hp,
 				heroes,

@@ -259,7 +259,7 @@ T.test(
 		Stub.time = 860
 		F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
 		T.eq(#lines("forecast-end lane=bot tier=2 why=given-up"), 1, "given up")
-		local gaveUp = lines("given-up lane=bot tier=2")
+		local gaveUp = lines("given-up-on lane=bot tier=2")
 		T.eq(#gaveUp, 1, "one given-up line")
 		T.ok(string.find(gaveUp[1], "hp=0.20 heroes=5 heroAge=0 glyph=false floor=0.25", 1, true), gaveUp[1])
 		-- Their five walk into the fog at the T2: last seen there, the age growing.
@@ -303,7 +303,7 @@ T.test(
 	function()
 		-- Hero push at 20% with our Glyph ready: defended (no given-up, no contest needed).
 		local g, F, bot = contestSetup(true)
-		T.eq(#lines("given-up lane="), 0, "not given up at 20% with the Glyph ready")
+		T.eq(#lines("given-up-on lane="), 0, "not given up at 20% with the Glyph ready")
 		T.eq(#lines("forecast-end"), 0)
 		T.eq(#lines("contest-on"), 0, "no contest: it was never given up")
 		T.eq(F.GivenUpTower(g.t2), false)
@@ -312,7 +312,7 @@ T.test(
 		g.t2._hp = 200
 		Stub.time = 860
 		F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
-		local gaveUp = lines("given-up lane=bot tier=2")
+		local gaveUp = lines("given-up-on lane=bot tier=2")
 		T.eq(#gaveUp, 1, "one given-up line")
 		T.ok(string.find(gaveUp[1], "hp=0.08 heroes=5 heroAge=0 glyph=true floor=0.10", 1, true), gaveUp[1])
 		T.eq(F.GivenUpTower(g.t2), true)
