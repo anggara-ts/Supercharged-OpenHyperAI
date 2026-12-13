@@ -470,9 +470,8 @@ local function MainSlotForBackpackItem()
 	end
 	return nil
 end
--- A full bag puts the grenade in the backpack, where it cannot be thrown (games 130-132: an item landing in a full
--- main inventory sent the grenade out and kept the branches; items.txt 2026-12-11: grenade ItemCost 50, branch 55).
--- The grenade keeps a main slot ahead of a branch.
+-- A full bag puts the grenade in the backpack, where it cannot be thrown.
+-- The grenade takes a main slot ahead of a branch. Do not pull that branch back out.
 local function PreferBloodGrenadeOverBranch()
 	if VerifyLastSwap then
 		VerifyLastSwap(bot)
@@ -512,7 +511,9 @@ local function PreferBloodGrenadeOverBranch()
 	-- inventory, so the grenade keeps its slot. If the grenade still ended up in the backpack, swap it back over a
 	-- branch (else Faerie Fire or a spare Tango), but only away from enemy heroes and out of a fight: an item that
 	-- leaves the backpack is muted for 6 s. Swaps do work (#154's pull checks); an earlier note here said they did
-	-- not. The game also moves it back up by itself as soon as a main slot frees (game 131, t=145).
+	-- not. The game also moves it back up by itself as soon as a main slot frees (game 131, t=145). Games 130-132: an
+	-- item landing in a full main inventory sent the grenade out and kept the branches (items.txt 2026-12-11: grenade
+	-- ItemCost 50, branch 55).
 	-- From 12:00 a grenade still carried is dead weight: sell it at base or drop it elsewhere, away from enemy heroes.
 	if ItemPurchase.GrenadeRestore(grenadeSlot) then
 		return
