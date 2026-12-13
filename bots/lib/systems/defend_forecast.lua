@@ -1199,7 +1199,8 @@ local function CurrentAct(bot)
 end
 
 -- The defend TP rule's target (ability_item_usage_generic.lua) for a bot the forecast sent on this lane: the forecast
--- tower when the bot is more than Rules.TP_SENT_DIST from it (where Rules.TpCounts counted its TP), else nil. That rule
+-- tower when the bot is more than Rules.TP_SENT_DIST from it (Rules.TpCounts counts the TP only past the farther
+-- Rules.TP_COUNT_DIST, so a counted TP is always cast), else nil. That rule
 -- TPs on its own only a bot far off the lane's path. Live game on build 38657b6: Bex, sent from mid at eta=3, walked
 -- 7189, 5152 and ~6000 to Dire's bottom T1 (forecast-absent why=tp-unused tp=true/true; game 132 t=773 the same for
 -- Bex, Keeper and Huskar). A read only, no tick.

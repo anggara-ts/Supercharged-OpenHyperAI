@@ -569,10 +569,13 @@ end
 --
 -- TpCounts: the arrival time may count the TP only where it is used. A sent bot more than TP_SENT_DIST from the tower
 -- TPs to it (the defend TP rule asks DefendForecast.SentTpSpot); nearer, it walks. TP_SENT_DIST is the defend TP rule's
--- own minimum TP distance (tpDistance 5500 - 500, ability_item_usage_generic.lua).
+-- own minimum TP distance (tpDistance 5500 - 500, ability_item_usage_generic.lua). The arrival time counts the TP only
+-- past TP_COUNT_DIST, a little farther: a bot sent from just over TP_SENT_DIST may walk under it before its TP think
+-- runs, and then walks the rest (the second send above was from 5239).
 DefendForecastRules.TP_SENT_DIST = 5000
+DefendForecastRules.TP_COUNT_DIST = 5500
 function DefendForecastRules.TpCounts(tpReady, dist)
-	return tpReady == true and (dist or 0) > DefendForecastRules.TP_SENT_DIST
+	return tpReady == true and (dist or 0) > DefendForecastRules.TP_COUNT_DIST
 end
 
 -- ResendLeft: a bot sent from another lane whose forecast ended with no hit on the tower (why=gone, hit=false) is not
