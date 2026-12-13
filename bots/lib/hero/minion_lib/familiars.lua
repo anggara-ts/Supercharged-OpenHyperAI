@@ -200,8 +200,8 @@ function X.ConsiderSelfCast(owner, selfCastAbility)
 		return BOT_ACTION_DESIRE_NONE
 	end
 	owner._stoneSelfCastScanAt = now + 0.3
-	local familiar, familiarCount = X.ClosestFamiliar(owner)
-	X.LogStoneScan(owner, familiar, familiarCount)
+	local familiar, familiarCount, familiarSource = X.ClosestFamiliar(owner)
+	X.LogStoneScan(owner, familiar, familiarCount, familiarSource)
 	if familiar == nil or familiar:HasModifier(STONE_BUFF) or now < (familiar._stoneFormOrderAt or -999) + 1.5 then
 		return BOT_ACTION_DESIRE_NONE
 	end
@@ -220,18 +220,95 @@ function X.ConsiderSelfCast(owner, selfCastAbility)
 	end
 	return BOT_ACTION_DESIRE_HIGH, familiar, why
 end
+-- The unit lists a familiar may be in. Games 133-134: UNIT_LIST_ALLIES alone never held one (stone-scan
+-- familiars=0 all game while Visage kept re-summoning), so the other allied lists are scanned too and the list that
+-- found them is logged (stone-scan list=, familiar-probe).
+local function FamiliarLists()
+	return {
+		{ "allies", UNIT_LIST_ALLIES },
+		{ "allied-other", UNIT_LIST_ALLIED_OTHER },
+		{ "allied-creeps", UNIT_LIST_ALLIED_CREEPS },
+	}
+end
+local function UnitsOf(owner, listName, list)
+	if listName == "near-creeps" then
+		return owner:GetNearbyCreeps(1600, false) or {}
+	end
+	if list == nil then
+		return {}
+	end
+	return GetUnitList(list) or {}
+end
+-- Returns the closest familiar, how many were found and the list that held them (first list with any).
 function X.ClosestFamiliar(owner)
-	local closest, closestDist, count = nil, math.huge, 0
-	for _, unit in pairs(GetUnitList(UNIT_LIST_ALLIES) or {}) do
-		if MinionUtils.IsValidUnit(unit) and MinionUtils.IsFamiliar(unit) then
-			count = count + 1
-			local dist = GetUnitToUnitDistance(owner, unit)
-			if dist < closestDist then
-				closest, closestDist = unit, dist
+	local lists = FamiliarLists()
+	lists[#lists + 1] = { "near-creeps", nil }
+	for _, entry in ipairs(lists) do
+		local closest, closestDist, count = nil, math.huge, 0
+		for _, unit in pairs(UnitsOf(owner, entry[1], entry[2])) do
+			if MinionUtils.IsValidUnit(unit) and MinionUtils.IsFamiliar(unit) then
+				count = count + 1
+				local dist = GetUnitToUnitDistance(owner, unit)
+				if dist < closestDist then
+					closest, closestDist = unit, dist
+				end
 			end
 		end
+		if count > 0 then
+			return closest, count, entry[1]
+		end
 	end
-	return closest, count
+	return nil, 0, "none"
+end
+-- Visage summoned: the next X.ProbeIfDue logs the unit lists once.
+local summonedAt = nil
+local probeLogged = false
+function X.NoteSummon()
+	if summonedAt == nil then
+		summonedAt = DotaTime()
+	end
+end
+-- [SHy-VISAGE] familiar-probe: once per game, 2s+ after the first summon: unit count of each list, how many of
+-- them are familiars, and the allied non-hero units within 800 that are not lane creeps (name=dist).
+function X.ProbeIfDue(owner)
+	if probeLogged or summonedAt == nil or DotaTime() < summonedAt + 2 then
+		return
+	end
+	probeLogged = true
+	local counts, others = {}, {}
+	local lists = FamiliarLists()
+	lists[#lists + 1] = { "near-creeps", nil }
+	for _, entry in ipairs(lists) do
+		local total, familiars = 0, 0
+		for _, unit in pairs(UnitsOf(owner, entry[1], entry[2])) do
+			total = total + 1
+			if unit ~= nil and not unit:IsNull() then
+				local name = unit:GetUnitName()
+				if MinionUtils.IsFamiliar(unit) then
+					familiars = familiars + 1
+				end
+				if
+					not unit:IsHero()
+					and not string.find(name, "creep_goodguys")
+					and not string.find(name, "creep_badguys")
+					and GetUnitToUnitDistance(owner, unit) <= 800
+					and #others < 12
+				then
+					others[#others + 1] = string.format("%s=%.0f", name, GetUnitToUnitDistance(owner, unit))
+				end
+			end
+		end
+		counts[#counts + 1] = string.format("%s:%d(fam %d)", entry[1], total, familiars)
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-VISAGE] t=%.0f visage familiar-probe lists=%s near=%s",
+			DotaTime(),
+			table.concat(counts, ","),
+			#others > 0 and table.concat(others, ",") or "-"
+		)
+	)
 end
 -- [SHy-VISAGE] familiar-stone why= by=familiar|hero: the order, at most once per 3s per familiar. The result is
 -- checked 1s later (X.FlushStoneResults).
@@ -335,7 +412,7 @@ function X.LogStoneSkip(minion, why, blocked)
 end
 -- [SHy-VISAGE] stone-scan: every 60s from Visage, how many familiars his scan finds and how long ago a
 -- familiar last ran MinionThink (minion-think-age; a large age means the engine does not run it for familiars).
-function X.LogStoneScan(owner, familiar, familiarCount)
+function X.LogStoneScan(owner, familiar, familiarCount, familiarSource)
 	local now = DotaTime()
 	if now < (owner._stoneScanLogAt or -999) then
 		return
@@ -344,9 +421,10 @@ function X.LogStoneScan(owner, familiar, familiarCount)
 	pcall(
 		print,
 		string.format(
-			"[SHy-VISAGE] t=%.0f visage stone-scan familiars=%d closest-dist=%.0f minion-think-age=%.0f",
+			"[SHy-VISAGE] t=%.0f visage stone-scan familiars=%d list=%s closest-dist=%.0f minion-think-age=%.0f",
 			now,
 			familiarCount or 0,
+			familiarSource or "none",
 			familiar ~= nil and GetUnitToUnitDistance(owner, familiar) or -1,
 			now - lastFamiliarThinkAt
 		)

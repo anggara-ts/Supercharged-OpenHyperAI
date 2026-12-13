@@ -143,6 +143,32 @@ T.test("familiars: Visage's self-cast picks the hurt familiar closest to him", f
 	T.eq(desire, BOT_ACTION_DESIRE_NONE, "no second order right after the first")
 end)
 
+T.test("familiars: found in UNIT_LIST_ALLIED_OTHER when UNIT_LIST_ALLIES holds none (games 133-134)", function()
+	local owner = T.stub.reset({ hero = "npc_dota_hero_visage", time = 900 })
+	local Familiars = require(GetScriptDirectory() .. "/lib/hero/minion_lib/familiars")
+	local familiar = visageFamiliar(owner, 200)
+	owner.GetNearbyCreeps = function()
+		return {}
+	end
+	GetUnitList = function(list)
+		if list == UNIT_LIST_ALLIED_OTHER then
+			return { familiar }
+		end
+		return {}
+	end
+	local found, count, source = Familiars.ClosestFamiliar(owner)
+	T.ok(found == familiar, "found")
+	T.eq(count, 1, "one familiar")
+	T.eq(source, "allied-other", "the list that held it")
+	Familiars.NoteSummon()
+	T.stub.time = 903
+	Familiars.ProbeIfDue(owner)
+	T.ok(
+		printedWith("[SHy-VISAGE]", "familiar-probe", "allied-other:1(fam 1)", "npc_dota_visage_familiar1="),
+		"probe line"
+	)
+end)
+
 T.test("minion abilities: hidden and passive slots leave no gap", function()
 	T.stub.reset({ hero = "npc_dota_hero_chen" })
 	local MinionUtils = require(GetScriptDirectory() .. "/lib/hero/minion_lib/utils")

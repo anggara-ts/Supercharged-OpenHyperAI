@@ -149,6 +149,7 @@ function X.SkillsComplement()
 	isEngaging = context.isEngaging
 	isAttacking = Fu.IsAttacking(bot)
 	botTarget = context.target
+	Familiars.ProbeIfDue(bot)
 	local stoneFormDesire, stoneFormFamiliar, stoneFormWhy = Familiars.ConsiderSelfCast(bot, stoneFormSelfCastAbility)
 	if stoneFormDesire > 0 then
 		bot:Action_UseAbility(stoneFormSelfCastAbility)
@@ -178,6 +179,7 @@ function X.SkillsComplement()
 	summonFamiliarsDesire = X.ConsiderSummonFamiliars()
 	if summonFamiliarsDesire > 0 then
 		bot:Action_UseAbility(summonFamiliarsAbility)
+		Familiars.NoteSummon()
 		return
 	end
 end
@@ -366,12 +368,7 @@ function X.ConsiderSummonFamiliars()
 	end
 	lastSummonCheckTime = DotaTime()
 	local familiarCount = summonFamiliarsAbility:GetSpecialValueInt("familiar_count")
-	local familiarsAlive = 0
-	for _, allyUnit in pairs(GetUnitList(UNIT_LIST_ALLIES)) do
-		if string.find(allyUnit:GetUnitName(), "npc_dota_visage_familiar") then
-			familiarsAlive = familiarsAlive + 1
-		end
-	end
+	local _, familiarsAlive = Familiars.ClosestFamiliar(bot)
 	if familiarCount > familiarsAlive then
 		return BOT_ACTION_DESIRE_HIGH
 	end
