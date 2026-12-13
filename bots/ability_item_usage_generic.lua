@@ -7368,6 +7368,14 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		if laneAmount.distance > tpDistance or laneAmount.amount < laneFrontAmount / 5 then
 			tpLocation = Usage.GetDefendTPLocation(defendLane)
 		end
+		-- #388 (live game on build 38657b6, t=601-691): the rule above never TPs a bot that is near the lane's path, such
+		-- as a mid laner sent to a side T1. A bot the defend forecast sent from more than 5000 TPs to the forecast tower
+		-- (DefendForecast.SentTpSpot); the [SHy-TP] defend-tp-try / skip line below says src=forecast.
+		local forecastTp = false
+		if tpLocation == nil then
+			tpLocation = require(GetScriptDirectory() .. "/lib/systems/defend_forecast").SentTpSpot(bot, defendLane)
+			forecastTp = tpLocation ~= nil
+		end
 		-- #53, game 066 81:55 / 82:35: Elder Titan TP'd to mid's far end, walked 10,000 back to his high ground and TP'd
 		-- out the same way again. No repeat to the same lane within 20s, and no TP away from our base while enemy creeps
 		-- or heroes are at it (DefendLaneRules.DefendTpBlock). The TP target itself is #87's.
@@ -7406,7 +7414,7 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 				pcall(
 					print,
 					string.format(
-						"[SHy-TP] t=%.0f %s %s lane=%s to=%.0f,%.0f ourFront=%.0f,%.0f enemyFront=%.0f,%.0f botAnc=%d toAnc=%d base=%s last=%s ago=%s",
+						"[SHy-TP] t=%.0f %s %s lane=%s to=%.0f,%.0f ourFront=%.0f,%.0f enemyFront=%.0f,%.0f botAnc=%d toAnc=%d base=%s last=%s ago=%s src=%s",
 						DotaTime(),
 						(string.gsub(botName, "npc_dota_hero_", "")),
 						blockWhy ~= nil and ("defend-tp-skip why=" .. blockWhy) or "defend-tp-try",
@@ -7421,7 +7429,8 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 						math.floor(targetToAncient),
 						tostring(baseThreat),
 						tostring(bot._defendTpLane),
-						bot._defendTpAt ~= nil and string.format("%.0f", DotaTime() - bot._defendTpAt) or "-"
+						bot._defendTpAt ~= nil and string.format("%.0f", DotaTime() - bot._defendTpAt) or "-",
+						forecastTp and "forecast" or "lane"
 					)
 				)
 			end

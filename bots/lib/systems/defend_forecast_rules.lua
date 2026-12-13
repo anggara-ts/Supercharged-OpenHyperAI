@@ -560,6 +560,82 @@ function DefendForecastRules.AbsentWhy(s)
 	return "walk"
 end
 
+-- Live game on build 38657b6 (Dire, 10:01-11:20; maintainer: "min 10-11 bex walk back and forth between t1 bottom and
+-- t1 mid"). Two Radiant heroes with a wave at Dire's bottom T1 (`why=wave enemies=2 theirTake=16`); Huskar was
+-- retreating and Keeper warding, so Bex (mid) was the nearest free bot at eta=3 (a TP in its bag, 7189 away). It never
+-- teleported (`forecast-absent why=tp-unused tp=true/true`, no `defend-tp-try` line): the defend TP rule TPs only a bot
+-- far off the defended lane's path, which a mid laner never is. It walked 30s, the two left (`forecast-end why=gone
+-- hit=false`), it walked back to mid, and was sent again at t=648 (5152 away) and t=680. The tower was never hit.
+--
+-- TpCounts: the arrival time may count the TP only where it is used. A sent bot more than TP_SENT_DIST from the tower
+-- TPs to it (the defend TP rule asks DefendForecast.SentTpSpot); nearer, it walks. TP_SENT_DIST is the defend TP rule's
+-- own minimum TP distance (tpDistance 5500 - 500, ability_item_usage_generic.lua).
+DefendForecastRules.TP_SENT_DIST = 5000
+function DefendForecastRules.TpCounts(tpReady, dist)
+	return tpReady == true and (dist or 0) > DefendForecastRules.TP_SENT_DIST
+end
+
+-- ResendLeft: a bot sent from another lane whose forecast ended with no hit on the tower (why=gone, hit=false) is not
+-- sent to that tower again for RESEND_HOLD seconds, unless the threat grew: more enemy heroes than at the end, the tower
+-- hit in this forecast, or its HP down by RESEND_HP_DROP or more since the end. block: { lane, tier, at, enemies, hp }
+-- (nil: none). Returns the seconds left, or nil when the bot may be sent.
+DefendForecastRules.RESEND_HOLD = 60
+DefendForecastRules.RESEND_HP_DROP = 0.02
+function DefendForecastRules.ResendLeft(block, lane, tier, enemies, hp, hit, now)
+	if block == nil or block.lane ~= lane or block.tier ~= tier or hit then
+		return nil
+	end
+	local left = DefendForecastRules.RESEND_HOLD - (now - (block.at or -math.huge))
+	if left <= 0 then
+		return nil
+	end
+	if (enemies or 0) > (block.enemies or 0) then
+		return nil
+	end
+	if hp ~= nil and block.hp ~= nil and hp <= block.hp - DefendForecastRules.RESEND_HP_DROP then
+		return nil
+	end
+	return left
+end
+-- Which ended forecast blocks a re-send: it ended because the enemies left (gone), its tower was not hit, and the bot
+-- was sent from another lane (its assigned lane is not the forecast lane).
+function DefendForecastRules.BlocksResend(why, hit, offLane)
+	return why == "gone" and not hit and offLane == true
+end
+
+-- LaneOwnFirst: until LANE_OWN_END, a T1 forecast against LANE_OWN_ENEMIES or fewer heroes (a wave with a lane's
+-- heroes) is that lane's own job. A bot from another lane is not sent while one of the lane's own bots is alive and near
+-- (within LANE_OWN_NEAR of the tower, or arriving on foot no later than this bot), unless the tower is already hit. A
+-- lane bot that is not free (retreating, warding) still counts: it is back before a mid laner walks over. s:
+--   now, tier, enemies, hit   the game time, the forecast tier, its enemy heroes, the tower lost HP in this forecast
+--   ownLane                   this bot's assigned lane is the forecast lane
+--   eta                       this bot's arrival time
+--   own                       the lane's own bots alive: { dist, eta } (eta on foot)
+-- Returns true when this bot is held back, and the nearest own bot's index.
+DefendForecastRules.LANE_OWN_END = 720
+DefendForecastRules.LANE_OWN_ENEMIES = 2
+DefendForecastRules.LANE_OWN_NEAR = 3000
+function DefendForecastRules.LaneOwnFirst(s)
+	if
+		s.ownLane
+		or s.hit
+		or (s.now or math.huge) >= DefendForecastRules.LANE_OWN_END
+		or s.tier ~= 1
+		or (s.enemies or 0) > DefendForecastRules.LANE_OWN_ENEMIES
+	then
+		return false, nil
+	end
+	local bestIndex, bestDist = nil, math.huge
+	for i, o in ipairs(s.own or {}) do
+		local dist = o.dist or math.huge
+		local near = dist <= DefendForecastRules.LANE_OWN_NEAR or (o.eta ~= nil and s.eta ~= nil and o.eta <= s.eta)
+		if near and dist < bestDist then
+			bestIndex, bestDist = i, dist
+		end
+	end
+	return bestIndex ~= nil, bestIndex
+end
+
 -- TeamPreDefend: the team is pre-defending. This needs a pre-defend trade and a sent bot whose defend lift holds on
 -- the forecast lane, read within LIFT_FRESH seconds, with the forecast itself read within LIFT_FRESH seconds too. A
 -- forecast whose every sent bot is refused (forecast-skip) does not count, and neither does a given-up tower. The

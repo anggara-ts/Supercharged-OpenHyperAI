@@ -137,6 +137,9 @@ local function TeamState()
 			-- sentInfo: per sent bot, where it was sent from ({ at, dist, tp, eta, logged }) for forecast-absent.
 			givenUpLatch = {},
 			sentInfo = {},
+			-- resendBlock: per bot, a forecast it was sent to from another lane that ended with no hit ({ lane, tier,
+			-- at, enemies, hp }, Rules.ResendLeft); towerHp: the forecast tower's HP ratio at the last tick.
+			resendBlock = {},
 		}
 		teams[team] = st
 	end
@@ -421,7 +424,20 @@ local function EndForecast(st, previous, now, why, hp)
 			hp ~= nil and string.format("%.2f", hp) or "-"
 		)
 	)
+	-- The re-send hold (Rules.ResendLeft): the bots sent from another lane to a tower that was never hit.
+	for id, info in pairs(st.sentInfo or {}) do
+		if Rules.BlocksResend(why, st.checked == true, info.offLane) then
+			st.resendBlock[id] = {
+				lane = previous.lane,
+				tier = previous.tier,
+				at = now,
+				enemies = previous.enemies or 0,
+				hp = st.towerHp,
+			}
+		end
+	end
 	st.checked, st.checkHp, st.logKey, st.actLog = nil, nil, nil, {}
+	st.towerHp, st.towerLoc = nil, nil
 	st.tradeFlips, st.churn, st.changes, st.sentAt, st.sentInfo = 0, 0, {}, {}, {}
 	st.tradeTimes, st.tradeChurn, st.resetFlips = {}, 0, 0
 	st.keptWhy, st.pushTarget, st.pushAt, st.aliveKey, st.decisionAt = nil, nil, nil, nil, nil
@@ -530,7 +546,12 @@ local function ContestOurs(facts, towerLoc, lane, now)
 				busy = BUSY_MODES[f.mode] == true or (defendLane ~= nil and defendLane ~= lane),
 				enemyNear = f.enemyNear,
 			})
-			and DefendLaneRules.DefenderEta(GetUnitToLocationDistance(f.member, towerLoc), f.speed, f.tpReady, 0)
+			and DefendLaneRules.DefenderEta(
+					GetUnitToLocationDistance(f.member, towerLoc),
+					f.speed,
+					Rules.TpCounts(f.tpReady, GetUnitToLocationDistance(f.member, towerLoc)),
+					0
+				)
 				<= Rules.CONTEST_ETA
 		then
 			ids[f.id], n = true, n + 1
@@ -840,13 +861,95 @@ local function Tick()
 	local towerLow = contest == nil
 		and tower:GetHealth() / math.max(1, tower:GetMaxHealth()) < LOW_TOWER
 		and #Fu.GetLastSeenEnemiesNearLoc(towerLoc, 2500) > 0
+	-- The tower's HP for the re-send hold (Rules.ResendLeft, kept at forecast-end), and the forecast lane's own bots
+	-- (Rules.LaneOwnFirst; live game on build 38657b6, 10:01-11:20).
+	local towerHp = tower:GetHealth() / math.max(1, tower:GetMaxHealth())
+	st.towerHp, st.towerLoc = towerHp, towerLoc
+	local hit = st.checked == true
+	local own, ownNames = {}, {}
+	for _, f in ipairs(facts) do
+		if f.member:GetAssignedLane() == forecast.lane then
+			local ownDist = GetUnitToLocationDistance(f.member, towerLoc)
+			own[#own + 1] = { dist = ownDist, eta = DefendLaneRules.DefenderEta(ownDist, f.speed, false, 0) }
+			ownNames[#own] = ShortName(f.member)
+		end
+	end
 	local bots, names, units, byId = {}, {}, {}, {}
 	for _, f in ipairs(facts) do
 		local member, id, mode, speed, tpReady, hp = f.member, f.id, f.mode, f.speed, f.tpReady, f.hp
 		local defendLane = DEFEND_MODES[mode]
 		local dist = GetUnitToLocationDistance(member, towerLoc)
-		local eta = DefendLaneRules.DefenderEta(dist, speed, tpReady, 0)
+		-- The TP counts only where the defend TP rule uses it (Rules.TpCounts, DefendForecast.SentTpSpot).
+		local eta = DefendLaneRules.DefenderEta(dist, speed, Rules.TpCounts(tpReady, dist), 0)
 		local refused = Refused(member, contest, now)
+		-- Held back from a new send: the re-send hold after a forecast it walked to for nothing, or the lane's own bots
+		-- first in the laning minutes. A bot already sent keeps its job (Rules.Plan).
+		local holdWhy, holdExtra = nil, nil
+		if not sentIds[id] then
+			local resendLeft =
+				Rules.ResendLeft(st.resendBlock[id], forecast.lane, forecast.tier, forecast.enemies, towerHp, hit, now)
+			local offLane = member:GetAssignedLane() ~= forecast.lane
+			local ownHeld, ownIndex = Rules.LaneOwnFirst({
+				now = now,
+				tier = forecast.tier,
+				enemies = forecast.enemies,
+				hit = hit,
+				ownLane = not offLane,
+				eta = eta,
+				own = own,
+			})
+			if resendLeft ~= nil then
+				local block = st.resendBlock[id]
+				holdWhy = "resend-cooldown"
+				holdExtra = string.format(
+					"left=%.0f enemies=%d was=%d hp=%.2f wasHp=%.2f",
+					resendLeft,
+					forecast.enemies or 0,
+					block.enemies or 0,
+					towerHp,
+					block.hp or -1
+				)
+			elseif ownHeld then
+				holdWhy = "lane-own"
+				holdExtra = string.format(
+					"own=%s ownDist=%.0f eta=%.0f enemies=%d",
+					tostring(ownNames[ownIndex]),
+					own[ownIndex].dist,
+					eta,
+					forecast.enemies or 0
+				)
+			end
+		end
+		-- forecast-skip why=resend-cooldown|lane-own: once per reason and forecast, at most every 10s per bot.
+		if
+			holdWhy ~= nil
+			and Rules.Free({
+				alive = true,
+				hp = hp,
+				level = f.level,
+				channeling = f.channeling,
+				laning = now < LANING_END,
+				busy = BUSY_MODES[mode] == true,
+				enemyNear = f.enemyNear,
+			})
+		then
+			local logKey = string.format("%s|%s|%s", holdWhy, forecast.lane, forecast.tier)
+			if member._forecastHoldLogKey ~= logKey or now >= (member._forecastHoldLogAt or -999) then
+				member._forecastHoldLogKey, member._forecastHoldLogAt = logKey, now + 10
+				pcall(
+					print,
+					string.format(
+						"[SHy-DEFEND] t=%.0f %s forecast-skip why=%s lane=%s tier=%d %s",
+						now,
+						ShortName(member),
+						holdWhy,
+						tostring(LANE_NAMES[forecast.lane]),
+						forecast.tier or 0,
+						holdExtra
+					)
+				)
+			end
+		end
 		-- releaseWhy: which term released it (forecast-act drop=release:<why>).
 		local releaseWhy = (refused and "refused")
 			or (RELEASE_MODES[mode] == true and tostring(BotMode[mode] or mode))
@@ -868,7 +971,7 @@ local function Tick()
 			busy = BUSY_MODES[mode] == true or (defendLane ~= nil and defendLane ~= forecast.lane),
 			enemyNear = f.enemyNear,
 			finishing = push ~= nil and push.finishing[id] == true,
-		}) and not refused and not held
+		}) and not refused and not held and holdWhy == nil
 		bots[#bots + 1] = {
 			id = id,
 			eta = eta,
@@ -927,7 +1030,15 @@ local function Tick()
 		local b = byId[id]
 		if Rules.IsSent(act.act) and b ~= nil then
 			sentAt[id] = st.sentAt[id] or now
-			local info = st.sentInfo[id] or { at = now, dist = b.dist, tp = b.tpReady, eta = act.eta }
+			-- offLane: sent from another lane (Rules.BlocksResend at forecast-end).
+			local info = st.sentInfo[id]
+				or {
+					at = now,
+					dist = b.dist,
+					tp = b.tpReady,
+					eta = act.eta,
+					offLane = units[id] ~= nil and units[id]:GetAssignedLane() ~= forecast.lane,
+				}
 			sentInfo[id] = info
 			nearestSent = math.min(nearestSent, b.dist)
 			if b.dist <= Rules.ABSENT_DIST then
@@ -1085,6 +1196,23 @@ local function CurrentAct(bot)
 		return nil
 	end
 	return st.acts[bot:GetPlayerID()]
+end
+
+-- The defend TP rule's target (ability_item_usage_generic.lua) for a bot the forecast sent on this lane: the forecast
+-- tower when the bot is more than Rules.TP_SENT_DIST from it (where Rules.TpCounts counted its TP), else nil. That rule
+-- TPs on its own only a bot far off the lane's path. Live game on build 38657b6: Bex, sent from mid at eta=3, walked
+-- 7189, 5152 and ~6000 to Dire's bottom T1 (forecast-absent why=tp-unused tp=true/true; game 132 t=773 the same for
+-- Bex, Keeper and Huskar). A read only, no tick.
+function DefendForecast.SentTpSpot(bot, lane)
+	local act = CurrentAct(bot)
+	if act == nil or act.lane ~= lane or not Rules.IsSent(act.act) then
+		return nil
+	end
+	local loc = teams[GetTeam()].towerLoc
+	if loc == nil or GetUnitToLocationDistance(bot, loc) <= Rules.TP_SENT_DIST then
+		return nil
+	end
+	return loc
 end
 
 -- Defend.GetDefendDesire hook: a bot the forecast sends reads Rules.SENT_DESIRE on the forecast lane, over the cuts
