@@ -878,6 +878,8 @@ end
 -- An assigned bot's rim floor in a kill window (DefendLaneRules.WindowBaseFloor): above the advantage push. Line on
 -- change, per bot: [SHy-PUSH] advantage-push-skip why=base-assigned rim= wave= floor= dead=.
 function basePushWindow.Floor(bot, rimLane, rim, floor)
+	-- The hold the push's kill floor reads, in or out of a window (Push.KillPushRimHeld, #400).
+	bot._baseRimHoldAt, bot._baseRimHoldLane, bot._baseRimHoldWave = DotaTime(), rimLane, rim.enemyNear or 0
 	local window = basePushWindow.Read()
 	if not window.open then
 		bot._basePushFloor = nil

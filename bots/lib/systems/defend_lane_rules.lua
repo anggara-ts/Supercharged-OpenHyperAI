@@ -466,6 +466,20 @@ function DefendLaneRules.WindowBaseFloor(floor, window, eta, threat)
 	end
 	return floor, false
 end
+-- The push's kill floor (push.lua: 0.91 after a kill, 0.99 with 2+ dead and the bot at 40% HP or more) beats every rim
+-- floor (0.7, 0.85, WINDOW_BASE_FLOOR). A bot the base assignment holds on a rim with an enemy wave at it gets no kill
+-- floor, on any lane (live game on 38657b6, t=3343: Huskar held on the mid rim, wave=8, went push_tower_mid at 0.99
+-- over his 0.92 rim floor and walked into the wave at 0.40 HP). The defend side stamps the hold each time it reads the
+-- rim floor (defend.lua basePushWindow.Floor); KILL_PUSH_HOLD_FRESH is how old that stamp may be, because the order
+-- of the modes' GetDesire calls in a think is not known (a choice: about one base-assign refresh plus a margin).
+DefendLaneRules.KILL_PUSH_HOLD_FRESH = 1.5
+function DefendLaneRules.KillPushRimHold(holdAt, wave, now)
+	if holdAt == nil or now == nil or (wave or 0) < 1 then
+		return false
+	end
+	local age = now - holdAt
+	return age >= 0 and age <= DefendLaneRules.KILL_PUSH_HOLD_FRESH
+end
 -- Defenders a rim needs: everyone for enemy heroes there (the high-ground fight rules decide fight or fall back), else
 -- 1 per CREEPS_PER_HERO creeps (at least 1), +1 for a siege or mega creep, at most 5.
 function DefendLaneRules.RimNeed(why, creeps, siege)
