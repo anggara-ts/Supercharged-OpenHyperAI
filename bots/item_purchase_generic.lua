@@ -81,7 +81,13 @@ local function FixTravelBoots(list)
 	end
 	return out
 end
+-- A support opening with the Blood Grenade that would fill all 6 main slots buys one branch fewer (grenade_guard.lua).
 local buyList = FixTravelBoots(heroModule["sBuyList"])
+if buyList ~= nil then
+	buyList = Item.GrenadeGuard.OpeningBuyList(buyList, function(name)
+		return Item[name] ~= nil
+	end, botName)
+end
 local sellList = heroModule["sSellList"]
 if buyList == nil then
 	log("[ERROR] Can't load purchase list for: %s", botName)
@@ -507,14 +513,11 @@ local function PreferBloodGrenadeOverBranch()
 		end
 		bot._grenadeLastSlot = grenadeSlot
 	end
-	-- Before 12:00 the grenade guard (grenade_guard.lua) plants a branch before an item lands in a full main
-	-- inventory, so the new item takes the free slot and the grenade keeps its own. If the grenade still ended up in the
-	-- backpack, plant a branch to free a slot (the game moves the grenade up by itself, game 131 t=145 and game 133 t=4),
-	-- away from enemy heroes and out of a fight. A swap of the grenade over a branch does not stay: the engine undid it
-	-- 9 of 9 times (games 133/134). Games 130-132: an item landing in a full main inventory sent the grenade out and kept
-	-- the branches (items.txt 2026-12-11: grenade ItemCost 50, branch 55).
+	-- Before 12:00 a grenade sent to the backpack by a full main inventory stays there: the engine undoes every swap of
+	-- a backpack item into an occupied main slot (games 133/134), so the opening buy keeps a slot free instead
+	-- (grenade_guard.lua). The game moves the grenade up by itself when a main slot frees (game 131 t=145).
 	-- From 12:00 a grenade still carried is dead weight: sell it at base or drop it elsewhere, away from enemy heroes.
-	if ItemPurchase.GrenadeRestore(grenadeSlot) then
+	if grenadeSlot >= 6 and grenadeSlot <= 8 and DotaTime() < Item.GrenadeGuard.Rules.GRENADE_KEEP_UNTIL then
 		return
 	end
 	if grenadeSlot < 0 or grenadeSlot > 8 or DotaTime() < 12 * 60 then
@@ -662,80 +665,6 @@ local function CheckPulls()
 		end
 	end
 	bot._pullWatch = keep
-end
--- The Blood Grenade fallback (#15), called by PreferBloodGrenadeOverBranch above (defined here with the pull helpers). True while the grenade sits in the backpack before 12:00.
-function ItemPurchase.GrenadeRestore(grenadeSlot)
-	Item.GrenadeGuard.Check(bot)
-	local restore = bot._grenadeRestore
-	if restore ~= nil and DotaTime() >= restore.at + 1.5 then
-		-- [SHy-ITEM] grenade-restore: read once, 1.5 s after the planted branch (the engine moves the grenade up into the
-		-- free slot by itself; a swap of the grenade over the branch was undone 9 of 9 times, games 133/134).
-		bot._grenadeRestore = nil
-		local nowSlot = bot:FindItemSlot("item_blood_grenade")
-		local ok = nowSlot >= 0 and nowSlot <= 5
-		pcall(
-			print,
-			string.format(
-				"[SHy-ITEM] t=%.0f %s grenade-restore why=fallback out=%s from=%d to=%d enemies=%d mode=%s result=%s after=%.1f",
-				DotaTime(),
-				(string.gsub(botName, "npc_dota_hero_", "")),
-				restore.out,
-				restore.from,
-				restore.to,
-				restore.enemies,
-				tostring(restore.mode),
-				ok and "ok" or "noop",
-				DotaTime() - restore.at
-			)
-		)
-	end
-	if grenadeSlot >= 6 and grenadeSlot <= 8 and DotaTime() < Item.GrenadeGuard.Rules.GRENADE_KEEP_UNTIL then
-		local now = DotaTime()
-		bot._grenadeInPackSince = bot._grenadeInPackSince or now
-		local tries = bot._grenadeRestoreTries
-		if tries ~= nil and now > tries.untilAt then
-			bot._grenadeRestoreTries, tries = nil, nil
-		end
-		local mode = bot:GetActiveMode()
-		if
-			restore == nil
-			and now >= (bot._grenadeRestoreNext or -999)
-			and now - bot._grenadeInPackSince >= 2
-			and not (tries ~= nil and tries.n >= 2)
-			and not PullBackedOff("item_blood_grenade")
-			and not bot:WasRecentlyDamagedByAnyHero(3.0)
-			and mode ~= BOT_MODE_ATTACK
-			and mode ~= BOT_MODE_RETREAT
-			and mode ~= BOT_MODE_TEAM_ROAM
-			and mode ~= BOT_MODE_DEFEND_ALLY
-			and mode ~= BOT_MODE_EVASIVE_MANEUVERS
-		then
-			bot._grenadeRestoreNext = now + 3
-			local enemies = #(bot:GetNearbyHeroes(1500, true, BOT_MODE_NONE) or {})
-			local out = enemies == 0 and Item.GrenadeGuard.Rules.RestoreOutSlot(Item.GrenadeGuard.MainNames(bot), now)
-			-- Only a branch is planted for it (RestoreOutSlot may name Faerie Fire or a Tango: no swap works for those).
-			local outItem = out and bot:GetItemInSlot(out) or nil
-			if outItem ~= nil and outItem:GetName() == "item_branches" then
-				tries = tries or { n = 0, untilAt = 0 }
-				tries.n = tries.n + 1
-				tries.untilAt = now + 120
-				bot._grenadeRestoreTries = tries
-				if Item.GrenadeGuard.Plant(bot, out) then
-					bot._grenadeRestore = {
-						at = now,
-						out = outItem ~= nil and outItem:GetName() or "-",
-						from = grenadeSlot,
-						to = out,
-						enemies = enemies,
-						mode = mode,
-					}
-				end
-			end
-		end
-		return true
-	end
-	bot._grenadeInPackSince = nil
-	return false
 end
 -- [SHy-NEUTRAL] madstone (#116): the first neutral item came at 11-19 min in games 050-062 although tier 1 opens at
 -- 0:00. 7.42 rules (resource/localization/dota_english.txt, DOTA_Madstone_Explaination_1/2): "Fully clear a neutral

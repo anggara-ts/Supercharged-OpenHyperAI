@@ -13205,9 +13205,6 @@ local function DispenserCounts(item)
 	return obs, okS and type(sen) == "number" and sen or -1
 end
 function Usage.WatchArrivals()
-	-- Every frame: a courier about to hand items to a full main inventory plants a branch first, so the Blood
-	-- Grenade keeps its main slot (#15, [SHy-ITEM] grenade-guard why=courier).
-	pcall(Fu.Item.GrenadeGuard.Courier, bot)
 	local now = DotaTime()
 	if now < (bot._arrivalAt or -999) or not bot:IsAlive() then
 		return

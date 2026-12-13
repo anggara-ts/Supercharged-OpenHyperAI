@@ -67,86 +67,51 @@ function SwapRules.SwapOutValue(name, now, cost)
 	return cost or 0
 end
 
--- main: item names of slots 0-5 (nil for an empty slot). Returns whether every main slot is taken, and the slot of
--- the first item called name (or nil).
-local function MainState(main, name)
-	local full, found = true, nil
-	for slot = 0, 5 do
-		local item = main[slot]
-		if item == nil then
-			full = false
-		elseif item == name and found == nil then
-			found = slot
+-- The opening buy with the grenade (games 130-134). The engine undoes every swap of a backpack item into an occupied
+-- main slot and refills a free main slot from the backpack, so a grenade sent to the backpack by a full main
+-- inventory cannot be brought back, and a branch parked there cannot hold a slot. A build whose opening items fill all
+-- 6 main slots with the grenade among them buys one Iron Branch fewer: the first item that arrives takes the free
+-- slot. Maintainer, 2026-12-13: "for blood grenade, 1 fewer branch is fine".
+local BRANCH_ENTRIES = { item_branches = 1, item_double_branches = 2 }
+
+-- list: a hero's buy list (names). isComposite(name): true for an item made of parts (it combines: the opening ends
+-- there). The opening is the leading entries until 6 slots are counted (one slot per entry, 2 for a double branch).
+-- Returns the list (a new one when a branch was dropped) and nil, or a new list and {slots =, branches =} (branches
+-- before the cut). A build without the grenade or with room to spare comes back unchanged.
+function SwapRules.OneFewerBranch(list, isComposite)
+	if type(list) ~= "table" then
+		return list, nil
+	end
+	local slots, branches, grenade, branchAt = 0, 0, false, nil
+	for index, name in ipairs(list) do
+		local count = BRANCH_ENTRIES[name]
+		if count == nil and isComposite ~= nil and isComposite(name) then
+			break
+		end
+		slots = slots + (count or 1)
+		if name == "item_blood_grenade" then
+			grenade = true
+		end
+		if count ~= nil then
+			branches = branches + count
+			branchAt = branchAt or index
+		end
+		if slots >= 6 then
+			break
 		end
 	end
-	return full, found
-end
-
--- The guard: the grenade is in a full main inventory before 12:00 and an item is about to land there. Returns the
--- main slot of a branch to park in the backpack first, so the new item takes that slot instead of the grenade's.
--- A branch has no active, so the backpack cooldown costs it nothing; it only loses its +1 stats while there.
-function SwapRules.GuardOutSlot(main, now)
-	if (now or 0) >= SwapRules.GRENADE_KEEP_UNTIL then
-		return nil
+	if not grenade or slots < 6 or branchAt == nil then
+		return list, nil
 	end
-	local full, grenade = MainState(main, "item_blood_grenade")
-	if not full or grenade == nil then
-		return nil
-	end
-	local _, branch = MainState(main, "item_branches")
-	return branch
-end
-
--- Items that never need a main slot of their own: a recipe or a part that combines, the TP scroll (its own slot), and
--- a ward when a ward item is in main already (they stack into the Ward Dispenser).
-local WARD_ITEMS = { item_ward_observer = true, item_ward_sentry = true, item_ward_dispenser = true }
-function SwapRules.BuyNeedsSlot(itemName, main)
-	if itemName == nil or itemName == "item_tpscroll" or string.find(itemName, "^item_recipe_") then
-		return false
-	end
-	if WARD_ITEMS[itemName] then
-		for slot = 0, 5 do
-			if main[slot] ~= nil and WARD_ITEMS[main[slot]] then
-				return false
-			end
+	local out = {}
+	for index, name in ipairs(list) do
+		if index ~= branchAt then
+			out[#out + 1] = name
+		elseif name == "item_double_branches" then
+			out[#out + 1] = "item_branches"
 		end
 	end
-	return true
-end
-
--- The fallback when the grenade still ended up in the backpack before 12:00: the main slot to swap it with. A branch
--- first, then Faerie Fire, then a spare Tango (a shared single Tango, or a Tango stack when main holds a second one).
--- Never a Magic Stick or Wand, a ward, boots or anything else. Nil when a main slot is empty (the engine moves a
--- backpack item up into it by itself: game 131, t=145) or after 12:00.
-function SwapRules.RestoreOutSlot(main, now)
-	if (now or 0) >= SwapRules.GRENADE_KEEP_UNTIL then
-		return nil
-	end
-	local full, branch = MainState(main, "item_branches")
-	if not full then
-		return nil
-	end
-	if branch ~= nil then
-		return branch
-	end
-	local _, faerie = MainState(main, "item_faerie_fire")
-	if faerie ~= nil then
-		return faerie
-	end
-	local _, single = MainState(main, "item_tango_single")
-	if single ~= nil then
-		return single
-	end
-	local tangoSlots = {}
-	for slot = 0, 5 do
-		if main[slot] == "item_tango" then
-			tangoSlots[#tangoSlots + 1] = slot
-		end
-	end
-	if #tangoSlots >= 2 then
-		return tangoSlots[#tangoSlots]
-	end
-	return nil
+	return out, { slots = slots, branches = branches }
 end
 
 return SwapRules
