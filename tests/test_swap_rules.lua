@@ -171,6 +171,38 @@ T.test("grenade guard: a ward bought into a full main inventory takes a branch's
 	T.eq(slotName(unit, 6), "item_branches", "the branch is parked in the backpack")
 end)
 
+T.test("grenade guard: a courier bringing a free Observer Ward parks a branch, and the ward takes its slot", function()
+	local unit = supportWithBag(200, SUPPORT_MAIN, {})
+	local Item = require(GetScriptDirectory() .. "/lib/systems/item")
+	-- PreferBloodGrenadeOverBranch records the grenade's slot; the courier value stays 0 (an Observer Ward costs 0).
+	unit._grenadeLastSlot = 1
+	local courier = T.stub.newUnit({
+		name = "npc_dota_courier",
+		team = unit:GetTeam(),
+		hero = false,
+		loc = Vector(unit._loc.x + 200, unit._loc.y, 0),
+	})
+	courier._items[0] = newItem("item_ward_observer")
+	unit.theCourier = courier
+	rawset(_G, "GetCourierState", function()
+		return COURIER_STATE_DELIVERING_ITEMS
+	end)
+	Item.GrenadeGuard.Courier(unit)
+	T.eq(slotName(unit, 6), "item_branches", "the branch is parked before the hand-over")
+	T.eq(unit:FindItemSlot("item_blood_grenade"), 1, "the grenade stays in main")
+	-- The hand-over: the ward lands in the freed slot, and the next frame's check reads the outcome.
+	unit._items[2], courier._items[0] = courier._items[0], nil
+	T.stub.time = T.stub.time + 0.6
+	Item.GrenadeGuard.Courier(unit)
+	local line = nil
+	for _, printed in ipairs(T.stub.printed) do
+		if string.find(printed, "grenade-guard", 1, true) and string.find(printed, "why=courier", 1, true) then
+			line = printed
+		end
+	end
+	T.ok(line ~= nil and string.find(line, "result=ok", 1, true) ~= nil, "guard line: " .. tostring(line))
+end)
+
 T.test("grenade fallback: a grenade in the backpack comes back over a branch away from enemies", function()
 	local main = {
 		[0] = "item_tango",

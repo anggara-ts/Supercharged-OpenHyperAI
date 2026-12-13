@@ -13,8 +13,10 @@ GrenadeGuard.Rules = SwapRules
 -- The courier hands items over once it reaches the hero; the hand-over range is not in the game files we read
 -- (unverified), so the guard fires inside this distance while the courier is delivering.
 local COURIER_GUARD_RANGE = 300
--- The result is read this long after the park.
-local CHECK_AFTER = 1.0
+-- The result is read once the parked branch's slot holds the new item, or after CHECK_TIMEOUT seconds.
+local CHECK_TIMEOUT = 5.0
+-- A courier this close while a park would be due but did not happen prints a skip line (state, distance, items).
+local COURIER_SKIP_LOG_RANGE = 900
 
 local function Short(name)
 	return (string.gsub(tostring(name), "^item_", ""))
@@ -101,33 +103,45 @@ function GrenadeGuard.Guard(bot, why, forItem, dist)
 	return false
 end
 
--- Reads the outcome of the last park, once, CHECK_AFTER seconds later. ok: the grenade is still in main (or was
--- thrown) and the branch sits in the backpack; branch-back: the branch went back to its main slot; grenade-out: the
--- grenade went to the backpack anyway.
+-- Reads the outcome of the last park, once, when the parked branch's main slot holds a new item or CHECK_TIMEOUT
+-- seconds have passed. ok: the new item took the branch's slot and the grenade is still in main (or was thrown);
+-- branch-back: the branch went back to its main slot; grenade-out: the grenade went to the backpack anyway;
+-- nothing-landed: the slot stayed empty (the item never came, or came later).
 function GrenadeGuard.Check(bot)
 	local guard = bot._grenadeGuard
-	if guard == nil or DotaTime() < guard.at + CHECK_AFTER then
+	if guard == nil then
 		return
 	end
-	bot._grenadeGuard = nil
-	local grenade = bot:FindItemSlot("item_blood_grenade")
-	local inTo = bot:GetItemInSlot(guard.to)
+	local now = DotaTime()
 	local inFrom = bot:GetItemInSlot(guard.from)
+	if inFrom ~= nil and inFrom:IsNull() then
+		inFrom = nil
+	end
+	local grenade = bot:FindItemSlot("item_blood_grenade")
+	local landed = inFrom ~= nil and inFrom:GetName() ~= "item_branches"
+	local packed = grenade >= 6 and grenade <= 8
+	if not landed and not packed and now < guard.at + CHECK_TIMEOUT then
+		if inFrom == nil or now < guard.at + 0.5 then
+			return
+		end
+	end
+	bot._grenadeGuard = nil
+	local inTo = bot:GetItemInSlot(guard.to)
 	local result
-	if grenade >= 6 and grenade <= 8 then
+	if packed then
 		result = "grenade-out"
-	elseif inTo ~= nil and not inTo:IsNull() and inTo:GetName() == "item_branches" then
+	elseif landed then
 		result = "ok"
-	elseif inFrom ~= nil and not inFrom:IsNull() and inFrom:GetName() == "item_branches" then
+	elseif inFrom ~= nil then
 		result = "branch-back"
 	else
-		result = "other"
+		result = "nothing-landed"
 	end
 	pcall(
 		print,
 		string.format(
 			"[SHy-ITEM] t=%.0f %s grenade-guard out=item_branches why=%s from=%d to=%d for=%s dist=%.0f result=%s grenade=%d->%d now=%s,%s after=%.1f",
-			DotaTime(),
+			now,
 			HeroName(bot),
 			guard.why,
 			guard.from,
@@ -137,32 +151,72 @@ function GrenadeGuard.Check(bot)
 			result,
 			guard.grenade,
 			grenade,
-			inFrom ~= nil and not inFrom:IsNull() and Short(inFrom:GetName()) or "-",
+			inFrom ~= nil and Short(inFrom:GetName()) or "-",
 			inTo ~= nil and not inTo:IsNull() and Short(inTo:GetName()) or "-",
-			DotaTime() - guard.at
+			now - guard.at
 		)
 	)
 end
 
--- Every frame (Usage.WatchArrivals): the courier is delivering this bot's items and is about to reach it.
+-- True when the courier carries anything (every player has an own courier, so it is this bot's). Observer Wards
+-- cost 0 (items.txt), so the courier value can be 0 with a ward on board: read the slots instead.
+local function CourierItems(courier)
+	local names = {}
+	for slot = 0, 8 do
+		local ok, item = pcall(courier.GetItemInSlot, courier, slot)
+		if ok and item ~= nil and not item:IsNull() then
+			names[#names + 1] = Short(item:GetName())
+		end
+	end
+	return names
+end
+
+-- Every frame (Usage.WatchArrivals): the courier is bringing items and is about to reach the bot.
 function GrenadeGuard.Courier(bot)
-	GrenadeGuard.Check(bot)
+	if bot._grenadeGuard ~= nil then
+		GrenadeGuard.Check(bot)
+		return
+	end
+	-- Cheap first: the grenade's last known slot (PreferBloodGrenadeOverBranch, item_purchase_generic.lua).
+	local last = bot._grenadeLastSlot
+	if last == nil or last < 0 or last > 5 then
+		return
+	end
 	local now = DotaTime()
-	if now >= SwapRules.GRENADE_KEEP_UNTIL or now < (bot._grenadeGuardNext or -999) or bot._grenadeGuard ~= nil then
-		return
-	end
 	local courier = bot.theCourier
-	if courier == nil or (bot:GetCourierValue() or 0) <= 0 then
-		return
-	end
-	if GetCourierState(courier) ~= COURIER_STATE_DELIVERING_ITEMS then
+	if now >= SwapRules.GRENADE_KEEP_UNTIL or now < (bot._grenadeGuardNext or -999) or courier == nil then
 		return
 	end
 	local dist = GetUnitToUnitDistance(bot, courier)
-	if dist > COURIER_GUARD_RANGE then
+	if dist > COURIER_SKIP_LOG_RANGE then
 		return
 	end
-	GrenadeGuard.Guard(bot, "courier", "courier", dist)
+	local state = GetCourierState(courier)
+	local delivering = state == COURIER_STATE_DELIVERING_ITEMS or state == COURIER_STATE_MOVING
+	local items = CourierItems(courier)
+	if delivering and dist <= COURIER_GUARD_RANGE and #items > 0 then
+		GrenadeGuard.Guard(bot, "courier", table.concat(items, "+"), dist)
+		return
+	end
+	-- Near but not parked: say why once per 10 s while a park would be due (full main, grenade and a branch in it).
+	if
+		#items > 0
+		and now >= (bot._grenadeCourierSkipLogAt or -999)
+		and SwapRules.GuardOutSlot(GrenadeGuard.MainNames(bot), now) ~= nil
+	then
+		bot._grenadeCourierSkipLogAt = now + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-ITEM] t=%.0f %s grenade-guard why=courier result=skip state=%s dist=%.0f items=%s",
+				now,
+				HeroName(bot),
+				tostring(state),
+				dist,
+				table.concat(items, "+")
+			)
+		)
+	end
 end
 
 -- Before a purchase (the ActionImmediate_PurchaseItem wrapper in global_overrides.lua): an item bought at the
