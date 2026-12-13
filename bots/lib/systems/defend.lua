@@ -854,7 +854,7 @@ local function BaseAssignExtra(free, pool, names, rim, info)
 		text = text .. string.format(" creepOnly=on pusherKept=%d", info ~= nil and info.pusherKept or 0)
 		-- #294 (game 136): a hero rim short of its need with no gather; this creep-only rim needs nobody meanwhile.
 		if info ~= nil and info.heroShort ~= nil then
-			text = text .. " heroShort=" .. tostring(laneNames[info.heroShort] or info.heroShort)
+			text = text .. " heroShort=on heroLane=" .. tostring(laneNames[info.heroShort] or info.heroShort)
 		end
 	end
 	return text
