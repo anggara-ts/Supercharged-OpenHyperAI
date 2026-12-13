@@ -10,7 +10,10 @@
 -- And `[SHy-BRAMBLE] rooted` when a bot carries the bramble root, with the distance to the latest cast spot.
 -- Datafeed 7.42 (npc_dota_hero_dark_willow.txt, 2026-11-30): placement_count 8 within placement_range 500 of the point,
 -- placement_duration 12s, initial_creation_delay 0.3 then one every 0.075s (all 8 by ~0.85s), latch_range 90, root
--- latch_duration 1.0 / 1.5 / 2.0 / 2.5s. Logging only: no movement reads it yet.
+-- latch_duration 1.0 / 1.5 / 2.0 / 2.5s. Movement reads the casts through BrambleProbe.EnemyMazes
+-- (bots/lib/systems/maze_avoid.lua keeps laning and retreat from walking into a fresh maze, #310 game 110).
+local MazeAvoidRules = require(GetScriptDirectory() .. "/lib/systems/maze_avoid_rules")
+
 local BrambleProbe = {}
 
 BrambleProbe.SPELL = "dark_willow_bramble_maze"
@@ -154,6 +157,12 @@ function BrambleProbe.Tick(bot)
 			end
 		end
 	end
+	-- Where he stood when the latest maze was reported (the first think that sees it, within a frame of the cast
+	-- callback): the rooted line's startDist= tells a bot the maze landed on (under 500) from one that walked in.
+	if latest ~= nil and bot._brambleStartCastAt ~= latest.at then
+		bot._brambleStartCastAt = latest.at
+		bot._brambleStartDist = GetUnitToLocationDistance(bot, latest.location)
+	end
 	if latest ~= nil and now >= (bot._brambleRootLogAt or -999) then
 		local okMod, rooted = pcall(function()
 			return bot:HasModifier(BrambleProbe.MODIFIER)
@@ -163,17 +172,42 @@ function BrambleProbe.Tick(bot)
 			pcall(
 				print,
 				string.format(
-					"[SHy-BRAMBLE] t=%.1f %s rooted caster=%s castDist=%.0f age=%.1f hp=%.2f",
+					"[SHy-BRAMBLE] t=%.1f %s rooted caster=%s castDist=%.0f age=%.1f hp=%.2f phase=%s startDist=%.0f stepped=%s mode=%d",
 					now,
 					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 					latest.caster,
 					GetUnitToLocationDistance(bot, latest.location),
 					now - latest.at,
-					bot:GetHealth() / math.max(1, bot:GetMaxHealth())
+					bot:GetHealth() / math.max(1, bot:GetMaxHealth()),
+					-- cast: the maze landed on him (age under 1s); walk-in: he moved onto a grown bramble.
+					MazeAvoidRules.RootPhase(now - latest.at),
+					bot._brambleStartDist or -1,
+					-- maze_avoid.lua stepped him away from this maze before the root.
+					bot._mazeAvoidCastAt == latest.at and "yes" or "no",
+					bot:GetActiveMode()
 				)
 			)
 		end
 	end
+end
+
+-- The enemy mazes that still stand, for movement (#310): { at, x, y, caster } per cast of the other team within
+-- DURATION. A cast whose team could not be read (the listener's team is nil) is left out, so no bot steps around an
+-- allied maze.
+local NO_MAZES = {}
+function BrambleProbe.EnemyMazes(team, now)
+	-- Every think of every bot asks: no table is made while no maze stands (the newest cast is the last one).
+	local newest = casts[#casts]
+	if newest == nil or now - newest.at > BrambleProbe.DURATION then
+		return NO_MAZES
+	end
+	local mazes = {}
+	for _, cast in ipairs(casts) do
+		if cast.team ~= nil and cast.team ~= team and now - cast.at <= BrambleProbe.DURATION then
+			mazes[#mazes + 1] = { at = cast.at, x = cast.location.x, y = cast.location.y, caster = cast.caster }
+		end
+	end
+	return mazes
 end
 
 -- Tests: forget the recorded casts.
