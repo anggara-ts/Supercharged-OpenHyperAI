@@ -622,8 +622,9 @@ local function ReadAdvantage(gameState, bot)
 		advantage.small = nil
 	end
 	local baseCreeps = (baseHeroes == 0 or small ~= nil) and Utils.BaseUnderCreeps(bot) or false
-	-- Creeps alone don't end a running window while our Ancient is healthy (game 104 fix 5; PushRules.BaseCreepsEnd).
-	if baseCreeps and not Push.BaseCreepsEnd(advantage.desire ~= nil, now) then
+	-- Creeps alone don't end a running window while our Ancient is healthy (game 104 fix 5; PushRules.BaseCreepsEnd), nor
+	-- block one from starting in a long dead window (PushRules.LongDead, game 138 74:07-75:06).
+	if baseCreeps and not Push.BaseCreepsEnd(advantage.desire ~= nil, now, PushRules.LongDead(dead, minLeft)) then
 		baseCreeps = false
 	end
 	local baseHit = baseHeroes >= 1 and small == nil or baseCreeps
@@ -756,7 +757,8 @@ end
 -- the Ancient reads 2) and the high-ground count is a per-building maximum (two heroes at two T3s read 1), so the enemy
 -- heroes are counted here once each: within 1600 of our T3s, barracks or Ancient (Utils.CountEnemyHeroesOnHighGround's
 -- buildings and radius) or within ancientThreatRadius of the Ancient. Kept: advantage.small = { sent =, sentName =,
--- pick =, heroes =, loc = } (who answers: PushRules.SmallThreatSend), returned; else advantage.small = nil, nil.
+-- pick =, heroes =, loc = } (who answers: PushRules.SmallThreatSend, among our bots), returned; else advantage.small =
+-- nil, nil.
 function Push.SmallThreatHeroes(team)
 	local ancient = GetAncient(team)
 	local spots = {}
@@ -808,7 +810,13 @@ function Push.SmallThreatRead(advantage, dead, minLeft, now)
 	local cands, names = {}, {}
 	for slot = 1, 5 do
 		local member = GetTeamMember(slot)
-		if member ~= nil and member:IsAlive() and not member:IsIllusion() and not Fu.IsMeepoClone(member) then
+		if
+			member ~= nil
+			and member:IsAlive()
+			and not member:IsIllusion()
+			and not Fu.IsMeepoClone(member)
+			and IsPlayerBot(member:GetPlayerID())
+		then
 			local id = member:GetPlayerID()
 			cands[#cands + 1] = {
 				id = id,
@@ -818,7 +826,12 @@ function Push.SmallThreatRead(advantage, dead, minLeft, now)
 			names[id] = ShortHeroName(member)
 		end
 	end
-	small.sent, small.pick = PushRules.SmallThreatSend(cands, small.sent)
+	-- Only illusions seen (no hero location): nobody is sent.
+	if small.loc ~= nil then
+		small.sent, small.pick = PushRules.SmallThreatSend(cands, small.sent)
+	else
+		small.sent, small.pick = nil, "no-hero"
+	end
 	small.sentName = small.sent ~= nil and names[small.sent] or nil
 	advantage.small = small
 	return small
@@ -902,14 +915,14 @@ function Push.AdvantageKeep(advantage, input, why)
 	return PushRules.ADVANTAGE_KEEP_DESIRE, "keep"
 end
 -- Do enemy creeps on our high ground end (or block) the advantage window (PushRules.BaseCreepsEnd, game 104 fix 5)?
--- running: a window runs. False keeps it: the line [SHy-PUSH] advantage-creeps-kept anc= window= says so, once per 10s
--- per team.
+-- running: a window runs; longDead: a long dead window (PushRules.LongDead). False keeps it: the line [SHy-PUSH]
+-- advantage-creeps-kept anc= window= longDead= says so, once per 10s per team.
 local creepsKeptLogAt = {}
-function Push.BaseCreepsEnd(running, now)
+function Push.BaseCreepsEnd(running, now, longDead)
 	local team = GetTeam()
 	local ancient = GetAncient(team)
 	local ancientHp = ancient ~= nil and ancient:GetHealth() / math.max(1, ancient:GetMaxHealth()) or 0
-	if PushRules.BaseCreepsEnd({ running = running, ancientHp = ancientHp }) then
+	if PushRules.BaseCreepsEnd({ running = running, longDead = longDead, ancientHp = ancientHp }) then
 		return true
 	end
 	if now >= (creepsKeptLogAt[team] or -999) then
@@ -918,11 +931,12 @@ function Push.BaseCreepsEnd(running, now)
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s advantage-creeps-kept anc=%.2f window=%s",
+				"[SHy-PUSH] t=%.0f %s advantage-creeps-kept anc=%.2f window=%s longDead=%s",
 				now,
 				team == TEAM_DIRE and "dire" or "radiant",
 				ancientHp,
-				tostring(adv.why)
+				tostring(adv.why),
+				tostring(longDead == true)
 			)
 		)
 	end

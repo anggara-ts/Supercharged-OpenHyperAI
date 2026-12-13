@@ -281,10 +281,12 @@ end
 -- 37:32: `advantage-end why=base-threat baseHeroes=0 baseCreeps=true` with our Ancient at 1.00 and theirs at 0.49; the
 -- team scattered and their fort fell only at 38:14. A running window (s.running: the advantage window, or a strength
 -- push) keeps going while our Ancient is at BASE_CREEPS_KEEP_HP or more (s.ancientHp); the defence's base-assign still
--- sends a bot to the creeps. No window yet: the creeps still keep one from starting. Returns true when they count.
+-- sends a bot to the creeps. No window yet: the creeps still keep one from starting, except in a long dead window
+-- (s.longDead, PushRules.LongDead; game 138 74:07-75:06: three Radiant heroes dead for 90s+, our Ancient at 1.00, and no
+-- Dire window for 59s while 15-23 creeps stood at the top rim, `hgcreeps=` of [SHy-DEFEND]). Returns true when they count.
 PushRules.BASE_CREEPS_KEEP_HP = 0.9
 function PushRules.BaseCreepsEnd(s)
-	if s.running and (s.ancientHp or 0) >= PushRules.BASE_CREEPS_KEEP_HP then
+	if (s.running or s.longDead) and (s.ancientHp or 0) >= PushRules.BASE_CREEPS_KEEP_HP then
 		return false
 	end
 	return true
@@ -336,6 +338,11 @@ end
 -- Returns keep, why: true "small-threat"; false "heroes" | "at-ancient" | "dead" | "respawn".
 PushRules.SMALL_THREAT_HEROES = 1
 PushRules.SMALL_THREAT_DEAD = 3
+-- A long dead window: SMALL_THREAT_DEAD or more enemy heroes dead and their shortest respawn over LONG_WINDOW_LEFT
+-- seconds (also BaseCreepsEnd's s.longDead).
+function PushRules.LongDead(dead, minLeft)
+	return (dead or 0) >= PushRules.SMALL_THREAT_DEAD and minLeft ~= nil and minLeft > PushRules.LONG_WINDOW_LEFT
+end
 function PushRules.SmallBaseThreat(s)
 	if s == nil or (s.heroes or 0) > PushRules.SMALL_THREAT_HEROES then
 		return false, "heroes"

@@ -123,3 +123,21 @@ T.test("Push.SmallThreatRead: one hero at our T3 -> kept, the hero there is sent
 	T.eq(small, nil, "two heroes: not kept")
 	T.eq(advantage.small, nil, "the answer is cleared")
 end)
+
+T.test("creeps at our rim do not block a long dead3 window from starting (game 138 t=4447-4506)", function()
+	local R = rules()
+	-- t=4447: Visage died, `push-held ... dead=3 (visage,techies,shadow_demon)`, the first respawn ~92s away, our Ancient
+	-- at 1.00 (`anc=1.00`) and 15-23 Radiant creeps at Dire's top rim (`hgcreeps=`); no window until t=4506.
+	T.ok(R.LongDead(3, 92), "3 dead for 92s: a long dead window")
+	T.eq(R.BaseCreepsEnd({ running = false, longDead = R.LongDead(3, 92), ancientHp = 1.0 }), false, "start kept")
+	-- t=4506: respawnLeft=33, not long any more: the creeps block a start again.
+	T.ok(not R.LongDead(3, 33), "33s left: not long")
+	T.eq(R.BaseCreepsEnd({ running = false, longDead = R.LongDead(3, 33), ancientHp = 1.0 }), true, "start blocked")
+	T.ok(not R.LongDead(2, 92), "two dead: not long")
+	T.ok(not R.LongDead(3, nil), "no respawn read")
+	-- Our Ancient hit: the creeps count whatever the window.
+	T.eq(R.BaseCreepsEnd({ running = false, longDead = true, ancientHp = 0.85 }), true, "Ancient under 0.9")
+	-- The game 104 rules are unchanged.
+	T.eq(R.BaseCreepsEnd({ running = true, ancientHp = 1.0 }), false, "running window kept")
+	T.eq(R.BaseCreepsEnd({ running = false, ancientHp = 1.0 }), true, "no window, not long: blocked")
+end)
