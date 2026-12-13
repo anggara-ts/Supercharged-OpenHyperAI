@@ -62,6 +62,63 @@ T.test("aegis rules: the most kills takes it, a full bag or a free slot does not
 	T.eq(why, "put-aside", "why")
 end)
 
+T.test("aegis rules: a core with all nine slots full goes after a core with any free slot", function()
+	local R = rules()
+	-- Game 138, t=3685: Bex (pos 2, 15 kills, KDA 4.00, 227 away, nine slots full) claimed it over Templar Assassin
+	-- (pos 1, KDA 5.00, 203 away; the maintainer saw a free backpack slot, the log has no line for her bag; her
+	-- kills are not logged, 10 here) and lost her Chasm Stone (`room lost chasm_stone why=no-room`).
+	local function bex(extra)
+		local c = cand(12, 4, 2, 227, { kills = 15, nw = 22711, bagFull = true })
+		for key, value in pairs(extra or {}) do
+			c[key] = value
+		end
+		return c
+	end
+	local function ta(extra)
+		local c = cand(10, 5, 1, 203, { kills = 10, nw = 26894 })
+		for key, value in pairs(extra or {}) do
+			c[key] = value
+		end
+		return c
+	end
+	local pick, why = R.AegisClaimer({ bex(), ta() })
+	T.eq(pick.id, 10, "Templar Assassin, who has room")
+	T.eq(why, "most-kills", "why")
+	pick, why = R.AegisClaimer({ bex(), ta({ bagFull = true }) })
+	T.eq(pick.id, 12, "both bags full: the most kills, as before")
+	T.eq(why, "most-kills", "why")
+	pick = R.AegisClaimer({ bex({ bagFull = false }), ta() })
+	T.eq(pick.id, 12, "Bex has room: the most kills")
+	pick = R.AegisClaimer({ bex(), ta({ dist = 1500 }) })
+	T.eq(pick.id, 12, "Templar Assassin is not at the pit: Bex still claims")
+	pick = R.AegisClaimer({ bex(), ta({ retreating = true }) })
+	T.eq(pick.id, 12, "Templar Assassin is retreating: Bex still claims")
+	pick, why = R.AegisClaimer({ bex(), ta() }, { current = 12 })
+	T.eq(pick.id, 12, "a kept claim is not taken away for a full bag")
+	T.eq(why, "kept", "why")
+	pick, why = R.AegisClaimer({ bex({ dist = 1500 }), ta({ dist = 1600 }) })
+	T.eq(pick.id, 10, "nobody fit: the core with room walks in first too")
+	T.eq(why, "walk", "why")
+	pick = R.AegisClaimer({ cand(14, 2, 5, 212, { kills = 3, bagFull = true }), cand(15, 2, 4, 228, { kills = 1 }) })
+	T.eq(pick.id, 14, "supports: a full bag does not change the order")
+	-- The underfarmed hand-over does not give it to an offlaner with nine full slots when the carry has room.
+	local offlane = cand(13, 2, 3, 400, { kills = 2, nw = 30000, bagFull = true })
+	pick, why = R.AegisClaimer({ bex(), ta(), offlane })
+	T.eq(pick.id, 10, "the offlaner's bag is full: Templar Assassin keeps it")
+	T.eq(why, "most-kills", "why")
+	offlane.bagFull = nil
+	pick, why = R.AegisClaimer({ bex(), ta(), offlane })
+	T.eq(pick.id, 13, "the offlaner has room: the underfarmed rule as before")
+	T.eq(why, "underfarmed", "why")
+	pick, why = R.AegisClaimer({
+		bex(),
+		ta({ bagFull = true }),
+		cand(13, 2, 3, 400, { kills = 2, nw = 30000, bagFull = true }),
+	})
+	T.eq(pick.id, 13, "every bag full: Bex first by kills, a pos 2 under the offlaner's net worth hands it over")
+	T.eq(why, "underfarmed", "why")
+end)
+
 T.test("aegis rules: an underfarmed carry or mid hands it to the offlaner", function()
 	local R = rules()
 	local carry = cand(10, 6, 1, 300, { kills = 8, nw = 9000 })

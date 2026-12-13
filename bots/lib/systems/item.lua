@@ -1698,7 +1698,8 @@ function Item.AegisAsideItem(hero)
 	return RoshanDropRules.AsideItem(items)
 end
 -- One Aegis claim per team (#15). Who: maintainer 2026-12-13, the core with the most kills (the offlaner when the
--- pos 1/2 is underfarmed), a full bag no reason to pass him over (replacing 2026-12-03 "aegis to core first unless
+-- pos 1/2 is underfarmed), full main slots no reason to pass him over, all nine full puts him after a core with room
+-- (replacing 2026-12-03 "aegis to core first unless
 -- inventory full"): RoshanDropRules.Before and AegisClaimer.
 -- Games 058, 063 and 067: two bots each dropped an item for the same Aegis (`room dropped ... for=aegis` from two
 -- heroes within 2s), because the claim went to the closest core and flipped as both walked in. Now the claim is
@@ -1732,6 +1733,8 @@ local function AegisCandidates(loc)
 				human = human,
 				canTake = alive and (freeSlot or Item.AegisAsideItem(ally) ~= nil),
 				freeSlot = freeSlot,
+				-- All nine slots full (game 138, 61:25): the item put aside for the Aegis would stay on the ground.
+				bagFull = alive and not Item.RoshanHasRoom(ally),
 				hp = (ally:GetHealth() or 0) / math.max(1, ally:GetMaxHealth() or 1),
 				retreating = not human and ally:GetActiveMode() == BOT_MODE_RETREAT,
 			}
@@ -1762,7 +1765,7 @@ local function AegisClaimLog(state, pick, why, cands, passed)
 		print,
 		string.format(
 			"[SHy-ROSH] t=%.0f %s aegis-claim hero=%s kda=%.2f why=%s pos=%d dist=%.0f near=%d next=%s released=%s"
-				.. " hp=%.2f retreat=%s core=%s free=%s kills=%d nw=%.0f passed=%s",
+				.. " hp=%.2f retreat=%s core=%s free=%s kills=%d nw=%.0f passed=%s bagFull=%s",
 			DotaTime(),
 			pick ~= nil and HeroShort(pick.unit) or "team",
 			pick ~= nil and HeroShort(pick.unit) or "none",
@@ -1779,7 +1782,8 @@ local function AegisClaimLog(state, pick, why, cands, passed)
 			pick ~= nil and (pick.freeSlot and "yes" or "no") or "-",
 			pick ~= nil and pick.kills or 0,
 			pick ~= nil and pick.nw or 0,
-			passed ~= nil and string.format("%s:nw=%.0f", HeroShort(passed.unit), passed.nw or 0) or "-"
+			passed ~= nil and string.format("%s:nw=%.0f", HeroShort(passed.unit), passed.nw or 0) or "-",
+			pick ~= nil and (pick.bagFull and "yes" or "no") or "-"
 		)
 	)
 	state.released = nil

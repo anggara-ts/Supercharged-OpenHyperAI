@@ -9,9 +9,11 @@
 -- i see the most kill didn't take aegis, probably because the inventory is full when actually they had null
 -- tallisman and could have dropped/moved it to the backpack to spare slot for aegis." Game 133, t=2192: Visage
 -- (pos 3, 2 kills, free slot) got it over Necrophos (pos 2, 9 kills, full bag). So: among the cores (pos 1-3) that
--- can stay, the most kills (then KDA, then the nearer); a full bag is no reason to pass a hero over (an item is put
--- aside for him); an underfarmed pos 1/2 (net worth under the offlaner's) hands it to the offlaner; supports only
--- when no core can take it. An item put aside is the cheapest one the bot can spare (boots or a passive like
+-- can stay, the most kills (then KDA, then the nearer); full main slots are no reason to pass a hero over (an item is
+-- put aside for him); an underfarmed pos 1/2 (net worth under the offlaner's) hands it to the offlaner; supports only
+-- when no core can take it. Maintainer (game 138, 61:25): "bex dropped chasm stone to take aegis instead of giving it
+-- to TA that has empty backpack slot". With all nine slots full the item put aside can't come back (one item stays
+-- on the ground), so a core whose nine slots are full (bagFull) goes after a core with any free slot. An item put aside is the cheapest one the bot can spare (boots or a passive like
 -- Octarine Core only if it must), and it is never sold.
 local RoshanDropRules = {}
 
@@ -64,7 +66,7 @@ function RoshanDropRules.Fit(c)
 		and (c.dist or math.huge) <= RoshanDropRules.FIT_DIST
 end
 
--- Why a candidate is picked when nothing else decides: "most-kills" (a core: a free slot no longer matters),
+-- Why a candidate is picked when nothing else decides: "most-kills" (a core: a free main slot no longer matters),
 -- "support-free" (pos 4-5 with a free main slot) or "put-aside" (pos 4-5, the six main slots are full: an item has
 -- to be put aside for it).
 function RoshanDropRules.Rank(c)
@@ -74,11 +76,16 @@ function RoshanDropRules.Rank(c)
 	return c.freeSlot == true and "support-free" or "put-aside"
 end
 
--- a goes before b: a core (pos 1-3) before a support, then the most kills, then the higher KDA, then the nearer
--- to the Aegis, then the lower position, then the lower player ID, so every bot of the team computes the same order.
+-- a goes before b: a core (pos 1-3) before a support, between cores one with a free slot (main or backpack) before
+-- one whose nine slots are full (bagFull: an item would stay on the ground), then the most kills, then the higher
+-- KDA, then the nearer to the Aegis, then the lower position, then the lower player ID, so every bot of the team
+-- computes the same order.
 function RoshanDropRules.Before(a, b)
 	if IsCore(a) ~= IsCore(b) then
 		return IsCore(a)
+	end
+	if IsCore(a) and (a.bagFull == true) ~= (b.bagFull == true) then
+		return b.bagFull == true
 	end
 	if (a.kills or 0) ~= (b.kills or 0) then
 		return (a.kills or 0) > (b.kills or 0)
@@ -106,19 +113,20 @@ local function Best(cands, accept)
 end
 
 -- cands: one entry per allied hero: { id, kills, nw (net worth), kda, pos, dist (to the Aegis), alive, human, canTake (a free main
--- slot or an item it can put aside), freeSlot (a free main slot: nothing has to be put aside), hp (0-1),
--- retreating }. o: { current = id of the claimer so far, excluded = { [id] = true } released claimers,
+-- slot or an item it can put aside), freeSlot (a free main slot: nothing has to be put aside), bagFull (all nine
+-- slots full: the item put aside can't come back; nil counts as not full), hp (0-1), retreating }. o: { current = id of the claimer so far, excluded = { [id] = true } released claimers,
 -- humanWait = true while a human near still gets the first go }. Every tier below picks the first by Before (a
 -- core, then the most kills, then KDA, then the nearer).
 -- Returns the claimer's entry (nil: nobody), why, and on a handover why the claimer so far left (Leaving); on
--- why "underfarmed" the fourth value is the pos 1/2 entry that was passed over:
+-- why "underfarmed" the fourth value is the pos 1/2 entry that was passed over. Before puts a core with a free slot
+-- ahead of a bagFull core in every tier (fit, handover, walk, weak, far):
 --   kept       the claimer so far, still alive, able and within KEEP (staying, or nobody fit to take over)
 --   handover   the claimer so far has to leave and a fit bot near takes over; the caller excludes the old one
 --   human      a human ally is near and still gets the first go (bots leave it to the player)
 --   most-kills, support-free, put-aside
 --              the first of the fit bots (Fit: HP, not retreating, within FIT_DIST); why is its Rank
 --   underfarmed that first bot is pos 1 or 2 with a net worth under the offlaner's (pos 3, alive, able, near,
---              staying): the offlaner takes it
+--              staying): the offlaner takes it, unless his nine slots are full and the first bot's are not
 --   walk       nobody fit: the first of the bots near that can stay (further than FIT_DIST)
 --   weak       nobody near can stay: the first of the bots near (one that has to leave still beats nobody)
 --   far        nobody near can take it: the first of the rest within KEEP
@@ -169,7 +177,11 @@ function RoshanDropRules.AegisClaimer(cands, o)
 			local offlaner = Best(cands, function(c)
 				return c.pos == 3 and nearBot(c) and RoshanDropRules.Leaving(c) == nil
 			end)
-			if offlaner ~= nil and (fit.nw or 0) < (offlaner.nw or 0) then
+			if
+				offlaner ~= nil
+				and (fit.nw or 0) < (offlaner.nw or 0)
+				and not (offlaner.bagFull == true and fit.bagFull ~= true)
+			then
 				return offlaner, "underfarmed", nil, fit
 			end
 		end
