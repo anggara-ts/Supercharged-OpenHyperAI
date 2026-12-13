@@ -519,6 +519,14 @@ T.test("bex rules: game 132 - the Horrors reach follows the cast range and radiu
 	T.eq(R.HorrorsReach(1349, 1100, 324), true, "1349 is inside that reach")
 end)
 
+T.test("bex rules: hold Cosmic Horrors when the wanted spot is far past its reach", function()
+	local R = rules()
+	local max = R.HorrorsReachMax(900, 275)
+	T.eq(R.HorrorsHold(max, max), false, "on max reach")
+	T.eq(R.HorrorsHold(max + 46, max), false, "46 past max")
+	T.eq(R.HorrorsHold(max + 51, max), true, "51 past max")
+end)
+
 T.test("bex rules: the densest Shriek aim", function()
 	local R = rules()
 	-- Three heroes along +x, one off to the side: the aim through the line takes all three.

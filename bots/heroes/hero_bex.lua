@@ -174,6 +174,17 @@ function X.Log(key, gap, what, ...)
 	pcall(print, string.format("[SHy-BEX] t=%.0f %s %s", now, "bex", ok and text or what))
 end
 
+function X.LogHorrorsHold(reach, reachMax)
+	X.Log(
+		"horrors-hold",
+		2,
+		"horrors-hold why=far-past over=%d reach=%d max=%d",
+		math.floor(reach - reachMax),
+		math.floor(reach),
+		math.floor(reachMax)
+	)
+end
+
 local function Short(unit)
 	if unit == nil then
 		return "none"
@@ -390,9 +401,14 @@ function X.ConsiderCosmicHorrors()
 		if aoe.count >= 2 then
 			local horrorsRange, horrorsRadius = X.HorrorsRangeRadius()
 			local reachMax = BexRules.HorrorsReachMax(horrorsRange, horrorsRadius)
-			local spot = X.ClampToRange(aoe.targetloc, reachMax)
-			if #HittableHeroesNear(spot, radius) >= 2 then
-				return BOT_ACTION_DESIRE_HIGH, spot, "group"
+			local reach = GetUnitToLocationDistance(bot, aoe.targetloc)
+			if BexRules.HorrorsHold(reach, reachMax) then
+				X.LogHorrorsHold(reach, reachMax)
+			else
+				local spot = X.ClampToRange(aoe.targetloc, reachMax)
+				if #HittableHeroesNear(spot, radius) >= 2 then
+					return BOT_ACTION_DESIRE_HIGH, spot, "group", reach
+				end
 			end
 		end
 	end
@@ -501,6 +517,14 @@ function X.HorrorsSpot(enemy)
 	end
 	local predicted = Fu.GetCorrectLoc(enemy, cosmicHorrorsAbility:GetCastPoint() + 0.75)
 	local dist = GetUnitToLocationDistance(bot, predicted)
+	local reachMax = BexRules.HorrorsReachMax(castRange, radius)
+	if BexRules.HorrorsHold(dist, reachMax) then
+		X.LogHorrorsHold(dist, reachMax)
+		return nil, dist
+	end
+	if dist > reachMax then
+		return X.ClampToRange(predicted, castRange - BexRules.HORRORS_AIM_INSET), dist
+	end
 	if not BexRules.HorrorsReach(dist, castRange, radius) then
 		return nil, dist
 	end
@@ -1470,6 +1494,10 @@ function X.GateShriek(why, location)
 	if verdict == "root" then
 		local horrorsRange, horrorsRadius = X.HorrorsRangeRadius()
 		local reachMax = BexRules.HorrorsReachMax(horrorsRange, horrorsRadius)
+		if BexRules.HorrorsHold(reach, reachMax) then
+			X.LogHorrorsHold(reach, reachMax)
+			return "skip", nil, nil
+		end
 		X.Log(
 			"horrors",
 			3,
@@ -2119,25 +2147,30 @@ function X.MassCasts()
 			end
 		end
 		if best ~= nil then
-			local location = X.ClampToRange(Fu.GetCorrectLoc(best, delay), castRange - 25)
-			local reach = GetUnitToLocationDistance(bot, Fu.GetCorrectLoc(best, delay))
+			local predicted = Fu.GetCorrectLoc(best, delay)
+			local reach = GetUnitToLocationDistance(bot, predicted)
 			local reachMax = BexRules.HorrorsReachMax(castRange, radius)
-			X.Log(
-				"horrors",
-				3,
-				"cosmic-horrors why=mass heroes=%d dist=%.0f reach=%.0f range=%.0f radius=%.0f max=%.0f over=%.0f",
-				bestCount,
-				GetUnitToLocationDistance(bot, location),
-				reach,
-				castRange,
-				radius,
-				reachMax,
-				reach - reachMax
-			)
-			X.EngorgeAfter("horrors")
-			X.MassOrder(casts, "horrors", cosmicHorrorsAbility)
-			bot:Action_UseAbilityOnLocation(cosmicHorrorsAbility, location)
-			return true
+			if BexRules.HorrorsHold(reach, reachMax) then
+				X.LogHorrorsHold(reach, reachMax)
+			else
+				local location = X.ClampToRange(predicted, castRange - 25)
+				X.Log(
+					"horrors",
+					3,
+					"cosmic-horrors why=mass heroes=%d dist=%.0f reach=%.0f range=%.0f radius=%.0f max=%.0f over=%.0f",
+					bestCount,
+					GetUnitToLocationDistance(bot, location),
+					reach,
+					castRange,
+					radius,
+					reachMax,
+					reach - reachMax
+				)
+				X.EngorgeAfter("horrors")
+				X.MassOrder(casts, "horrors", cosmicHorrorsAbility)
+				bot:Action_UseAbilityOnLocation(cosmicHorrorsAbility, location)
+				return true
+			end
 		end
 	end
 	if graspOk then
@@ -3210,10 +3243,15 @@ function X.RunGraspFirst(combo, now)
 				return false
 			end
 			-- At the anchor (the clump lands within 150 of it), as far as the cast range lets it go.
-			local spot = X.ClampToRange(
-				combo.anchor:GetLocation(),
-				cosmicHorrorsAbility:GetCastRange() - BexRules.HORRORS_AIM_INSET
-			)
+			local wanted = combo.anchor:GetLocation()
+			local horrorsRange, horrorsRadius = X.HorrorsRangeRadius()
+			local reachMax = BexRules.HorrorsReachMax(horrorsRange, horrorsRadius)
+			local reach = GetUnitToLocationDistance(bot, wanted)
+			if BexRules.HorrorsHold(reach, reachMax) then
+				X.LogHorrorsHold(reach, reachMax)
+				return true
+			end
+			local spot = X.ClampToRange(wanted, horrorsRange - BexRules.HORRORS_AIM_INSET)
 			combo.issuedAt = now
 			X.ComboLog(combo, "horrors", #HeroesWith(LATCH_MODIFIER))
 			bot:Action_UseAbilityOnLocation(cosmicHorrorsAbility, spot)

@@ -461,6 +461,13 @@ function BexRules.HorrorsReach(dist, castRange, radius)
 	return dist <= BexRules.HorrorsReachMax(castRange, radius)
 end
 
+-- Hold Cosmic Horrors when the wanted spot is far past reach (maintainer, 2026-12-13: "agree to hold than wasting it").
+-- Within HORRORS_HOLD_OVER past reachMax the glob is still thrown at max range; farther, wait.
+BexRules.HORRORS_HOLD_OVER = 50
+function BexRules.HorrorsHold(reach, reachMax)
+	return reach - reachMax > BexRules.HORRORS_HOLD_OVER
+end
+
 -- The horror-first combo's Cosmic Horrors spot (maintainer, live game 132: "horror unit might not be found because
 -- horror cast range is longer than grasp. has bex tried to cast on nearby ally unit near target enemy hero within grasp
 -- cast range?"). Cosmic Horrors reaches 900 but Eldritch Grasp only 700 (AbilityCastRange, npc_dota_hero_bex.txt client
