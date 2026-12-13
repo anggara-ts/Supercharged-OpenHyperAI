@@ -53,7 +53,7 @@ T.test("techies blast: onto two heroes without a kill", function()
 	end
 	T.eq(go(), "true initiate-2", "two heroes in the radius, three of ours within 600 of the landing")
 	T.eq(go({ enemiesIn = 1 }), "false one-hero", "one hero in the radius")
-	T.eq(go({ enemies = 3 }), "false outnumbered", "a third enemy near")
+	T.eq(go({ enemies = 4 }), "false outnumbered", "four enemies near: three of ours plus Techies is not more")
 	T.eq(go({ techiesHp = 0.3 }), "false low-hp", "Techies too low")
 	-- Game 138 deaths after initiate-2 at equal numbers (Techies counted within 1200): now Techies is left out and
 	-- only allies within 600 count; with Techies our side must be larger (near >= enemies).
