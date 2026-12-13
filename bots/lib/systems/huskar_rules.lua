@@ -950,6 +950,11 @@ function HuskarRules.SpearHoldSeconds(dist, attackRange, moveSpeed, attackPoint)
 	return math.min(HuskarRules.SPEAR_HOLD_CAP, secs)
 end
 
+-- Seconds after the order when his swing can be out: the hold without its margin.
+function HuskarRules.SpearSwingSeconds(hold)
+	return math.max(0, (hold or 0) - HuskarRules.SPEAR_HOLD_MARGIN)
+end
+
 -- When the result of a spear is read: after the hold, the projectile's flight over his attack range and a margin, and
 -- never before SPEAR_RESULT_MIN.
 function HuskarRules.SpearResultSeconds(hold, attackRange)
@@ -957,11 +962,14 @@ function HuskarRules.SpearResultSeconds(hold, attackRange)
 	return math.max(HuskarRules.SPEAR_RESULT_MIN, (hold or 0) + flight + HuskarRules.SPEAR_RESULT_MARGIN)
 end
 
--- Did the spear land? s: { has0, stacks0, left0, hp0 } at the order and { has, stacks, left, hp } now, where has /
+-- Did the spear land? s: { has0, stacks0, left0 } at the order, hp0 when his swing could first be out, and { has,
+-- stacks, left, hp } now, where has /
 -- stacks / left are modifier_huskar_burning_spear_debuff on the target (present, stack count, seconds left). The burn
 -- may already be on the target from an earlier spear, so presence alone is not a hit: a new burn, one more stack or a
 -- refreshed duration is (how the stacks and the duration move per spear is unverified on the bot API). An HP drop of
--- more than SPEAR_HIT_HP counts too (an ally's damage reads the same; the log says which). Returns "debuff", "hp" or nil.
+-- more than SPEAR_HIT_HP counts too, but only once his swing can be out (s.swingOut: the hold's walk + attack point
+-- passed): during the walk a creep's or an ally's hit would read as his spear. An ally's damage after that still reads
+-- the same; the log says which (by=). Returns "debuff", "hp" or nil.
 HuskarRules.SPEAR_HIT_HP = 5
 HuskarRules.SPEAR_REFRESH = 0.5
 function HuskarRules.SpearHit(s)
@@ -971,7 +979,7 @@ function HuskarRules.SpearHit(s)
 	if s.has and ((s.stacks or 0) > (s.stacks0 or 0) or (s.left or 0) > (s.left0 or 0) + HuskarRules.SPEAR_REFRESH) then
 		return "debuff"
 	end
-	if s.hp ~= nil and s.hp0 ~= nil and s.hp < s.hp0 - HuskarRules.SPEAR_HIT_HP then
+	if s.swingOut and s.hp ~= nil and s.hp0 ~= nil and s.hp < s.hp0 - HuskarRules.SPEAR_HIT_HP then
 		return "hp"
 	end
 	return nil

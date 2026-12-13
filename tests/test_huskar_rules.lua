@@ -1515,8 +1515,11 @@ T.test("huskar_rules: live game 132, a spear on a hero holds his orders until th
 
 	-- A hit: a new burn, one more stack, a refreshed burn or an HP drop. A burn already on him is not one.
 	local function hit(extra)
-		return R.SpearHit(with({ has0 = false, stacks0 = 0, left0 = 0, hp0 = 600, hp = 600 }, extra))
+		return R.SpearHit(with({ has0 = false, stacks0 = 0, left0 = 0, hp0 = 600, hp = 600, swingOut = true }, extra))
 	end
+	T.near(R.SpearSwingSeconds(hold), 1.32, 0.01, "his swing can be out 1.32 s after the order from 696")
+	T.eq(hit({ hp = 560, swingOut = false }), nil, "an HP drop while he still walks is someone else's hit")
+	T.eq(hit({ has = true, stacks = 1, left = 8, swingOut = false }), "debuff", "a new burn counts at any time")
 	T.eq(hit({ has = true, stacks = 1, left = 8 }), "debuff", "a new burn")
 	T.eq(hit({ has0 = true, stacks0 = 1, left0 = 5, has = true, stacks = 2, left = 5 }), "debuff", "one more stack")
 	T.eq(hit({ has0 = true, stacks0 = 0, left0 = 5, has = true, stacks = 0, left = 8 }), "debuff", "a refreshed burn")
@@ -1549,6 +1552,106 @@ T.test("huskar_rules: live game 132, a spear on a hero holds his orders until th
 	T.eq(R.SpearHarassSkip("trade", true, 12, 10), nil, "2 s after: again")
 	T.eq(R.SpearHarassSkip("trade", false, 11, 10), nil, "another hero: yes")
 	T.eq(R.SpearHarassSkip("trade", false, 11, nil), nil, "no miss: yes")
+end)
+
+T.test("huskar_fight: live game 132, a spear from 696 holds, is read once and is not ordered twice", function()
+	local bot = Stub.reset({ hero = "npc_dota_hero_huskar", time = 232 })
+	local Fight = require(GetScriptDirectory() .. "/lib/systems/huskar_fight")
+	local function count(text)
+		local n = 0
+		for _, line in ipairs(Stub.printed) do
+			if string.find(line, text, 1, true) then
+				n = n + 1
+			end
+		end
+		return n
+	end
+	-- The read is not what this checks: a trade (no leave), so the hold is set.
+	local realRead = Fight.Read
+	local verdict = "trade"
+	Fight.Read = function()
+		return { verdict = verdict }
+	end
+	bot.GetAttackRange = function()
+		return 400
+	end
+	bot.GetCurrentMovementSpeed = function()
+		return 290
+	end
+	local lastAttack = 100
+	bot.GetLastAttackTime = function()
+		return lastAttack
+	end
+	local muerta = Stub.teams[GetOpposingTeam()][1]
+	muerta._loc = bot._loc + Vector(696, 0, 0)
+	muerta._hp = 600
+	local name = string.gsub(muerta:GetUnitName(), "npc_dota_hero_", "")
+
+	-- t=232 `spear why=harass target=muerta dist=696`: held 1.42 s (walk 1.02 + swing 0.3 + 0.1).
+	Fight.SpearOrdered(bot, muerta, "harass")
+	T.eq(bot._huskarHookErr, nil, "no hook error")
+	T.near(bot._castHoldUntil, 232 + 296 / 290 + 0.4, 1e-6, "the hold")
+	T.eq(Fight.SpearPending(bot, muerta), true, "the spear is watched")
+	-- A creep hits her while he walks: not his spear.
+	Stub.time, muerta._hp = 232.5, 560
+	Fight.SpearTick(bot)
+	T.ok(bot._castHoldUntil ~= nil, "still held")
+	T.eq(count("spear-result"), 0, "no result yet")
+	-- His swing can be out (1.32 s): her HP then is the base.
+	Stub.time = 233.35
+	Fight.SpearTick(bot)
+	T.eq(count("spear-result"), 0, "the creep's hit is not read as his")
+	-- The hold is over (1.42 s), the projectile is not in yet (read at 1.91 s): no line, no miss, no second order.
+	Stub.time = 233.5
+	Fight.SpearTick(bot)
+	T.eq(bot._castHoldUntil, nil, "the hold ended")
+	T.eq(count("spear-result"), 0, "no result line before the flight is over")
+	T.eq(Fight.SpearPending(bot, muerta), true, "still watched: hero_huskar.lua orders no second spear on her")
+	T.eq(Fight.SpearHarassSkip(bot, muerta), nil, "no miss")
+	-- It lands.
+	Stub.time, muerta._hp, lastAttack = 233.7, 500, 233.4
+	Fight.SpearTick(bot)
+	T.eq(count("huskar spear-result target=" .. name .. " hit=yes by=hp why=harass dist0=696 "), 1, "one hit line")
+	T.eq(count("end=time swing=yes hp0=600 hp=500"), 1, "its end, swing and HP")
+	T.eq(Fight.SpearPending(bot, muerta), false, "read: the next spear may go")
+	Fight.SpearTick(bot)
+	T.eq(count("spear-result"), 1, "once per spear")
+
+	-- A spear that never lands (she walks off): read at 1.91 s as a miss, and no harass spear on her for 2 s.
+	Stub.time = 240
+	Fight.SpearOrdered(bot, muerta, "harass")
+	Stub.time = 241.5
+	Fight.SpearTick(bot)
+	Stub.time = 242
+	Fight.SpearTick(bot)
+	T.eq(count("huskar spear-result target=" .. name .. " hit=no by=- why=harass"), 1, "the miss line")
+	T.eq(count("end=time swing=no"), 1, "no swing")
+	Stub.time = 243
+	T.eq(Fight.SpearHarassSkip(bot, muerta), "missed", "1 s after the miss")
+	Stub.time = 244.1
+	T.eq(Fight.SpearHarassSkip(bot, muerta), nil, "2 s after: again")
+
+	-- The retreat mode takes over: the hold ends at once (its Think is not paused, his spells are).
+	Stub.time = 250
+	Fight.SpearOrdered(bot, muerta, "harass")
+	T.ok(bot._castHoldUntil ~= nil, "held")
+	bot.GetActiveMode = function()
+		return BOT_MODE_RETREAT
+	end
+	Stub.time = 250.1
+	Fight.SpearTick(bot)
+	T.eq(bot._castHoldUntil, nil, "released on the retreat")
+	-- A leave read at the order: no hold.
+	bot.GetActiveMode = function()
+		return BOT_MODE_NONE
+	end
+	Stub.time, verdict = 260, "leave"
+	Fight.SpearOrdered(bot, muerta, "harass")
+	T.eq(bot._castHoldUntil, nil, "no hold while leaving")
+	T.eq(count("end=retreat"), 1, "the retreat spear was read when the next one went out")
+	T.eq(Fight.SpearHarassSkip(bot, muerta), "leave", "and no harass spear")
+	T.eq(bot._huskarHookErr, nil, "no hook error at the end")
+	Fight.Read = realRead
 end)
 
 T.test("huskar_rules: game 129, a kill needs range and even numbers", function()

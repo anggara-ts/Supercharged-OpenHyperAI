@@ -191,6 +191,11 @@ function X.SkillsComplement()
 	burningSpearDesire, burningSpearTarget, spearWhy = X.ConsiderW()
 	if burningSpearDesire > 0 then
 		local spearName = X.SpearWhy(spearWhy)
+		-- Live game 132: the spear on this hero is still in the air or its swing a frame late: no new order (its clear
+		-- would cut the swing), the result line reads it first.
+		if HuskarFight.SpearPending(bot, burningSpearTarget) then
+			return
+		end
 		-- Live game 132: no harass spear while the fight read says leave (the spear walk replaced the walk out), nor
 		-- for 2 s on a hero whose last spear timed out without a hit (no chase). [SHy-HUSKAR] spear-skip why=leave|missed.
 		if spearName == "harass" and Fu.IsValidHero(burningSpearTarget) then

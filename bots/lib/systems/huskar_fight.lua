@@ -1465,9 +1465,11 @@ end
 -- laning wait spot, lh-prep and harass reset, team roam, the attack override) and the item think returns before the
 -- last-hit timing, the last-hit overlay, the kite step, his items and his spells; it calls hero_huskar.lua
 -- X.CastHoldTick, which runs HuskarFight.SpearTick. The retreat mode's Think is not paused, so a retreat ends the hold.
--- Log: [SHy-HUSKAR] t= huskar spear-result target= hit=yes|no by=debuff|hp|- why= dist0= secs= hold= end= hp0= hp=
+-- Log: [SHy-HUSKAR] t= huskar spear-result target= hit=yes|no by=debuff|hp|- why= dist0= secs= hold= end= swing= hp0= hp=
 --   once per spear on a hero: when it lands, or SpearResultSeconds after the order (end= why the hold ended:
---   hit|dead|unseen|leave|retreat|time|next, or "none" when no hold was set: a leave read at the order)
+--   hit|dead|unseen|leave|retreat|time|next, or "none" when no hold was set: a leave read at the order; swing=yes: his
+--   last attack time moved after the order, so hit=no swing=no is a swing that never came, swing=yes a missed one or a
+--   target that walked off after it)
 
 -- The burn on the target: present, stack count, seconds left.
 local function BurnState(target)
@@ -1491,15 +1493,21 @@ local function ReleaseSpearHold(bot, watch, now, why)
 	end
 end
 
-local function SpearResult(bot, watch, now, endWhy)
+-- resolved: read at its time (SpearResultSeconds), not cut short by a spear on another unit or the target's death. Only
+-- such a read with no hit is a miss (the SPEAR_RETRY_SECONDS wait on that hero).
+local function SpearResult(bot, watch, now, endWhy, resolved)
 	ReleaseSpearHold(bot, watch, now, endWhy)
 	bot._huskarSpear = nil
-	if watch.hitBy == nil and watch.endWhy == "time" then
+	if resolved and watch.hitBy == nil then
 		bot._huskarSpearMiss = { target = watch.target, at = now }
 	end
+	local lastAttack = bot:GetLastAttackTime()
+	local swung = type(lastAttack) == "number"
+		and type(watch.lastAttack0) == "number"
+		and lastAttack > watch.lastAttack0
 	Say(
 		string.format(
-			"[SHy-HUSKAR] t=%.0f huskar spear-result target=%s hit=%s by=%s why=%s dist0=%d secs=%.1f hold=%.2f end=%s hp0=%d hp=%d",
+			"[SHy-HUSKAR] t=%.0f huskar spear-result target=%s hit=%s by=%s why=%s dist0=%d secs=%.1f hold=%.2f end=%s swing=%s hp0=%d hp=%d",
 			now,
 			watch.name,
 			watch.hitBy ~= nil and "yes" or "no",
@@ -1509,10 +1517,18 @@ local function SpearResult(bot, watch, now, endWhy)
 			now - watch.at,
 			watch.hold,
 			watch.endWhy or "none",
+			swung and "yes" or "no",
 			Int(watch.hp0),
 			Int(watch.hp or -1)
 		)
 	)
+end
+
+-- A spear on this unit is still watched (ordered, not read yet): hero_huskar.lua does not order it again, so the
+-- clear + queue of a new order cannot cut a swing that is a frame late, and the result stays with the spear that landed.
+function HuskarFight.SpearPending(bot, target)
+	local watch = bot._huskarSpear
+	return watch ~= nil and target ~= nil and watch.target == target
 end
 
 -- hero_huskar.lua calls this after a spear order. target: the spear's target; why: the reason name of its log line.
@@ -1524,8 +1540,8 @@ function HuskarFight.SpearOrdered(bot, target, why)
 	local now = DotaTime()
 	local watch = bot._huskarSpear
 	if watch ~= nil then
-		-- A new spear before the last one was read (a new target, or the hold ended): the old one is read now.
-		SpearResult(bot, watch, now, "next")
+		-- A new spear before the last one was read (another unit): the old one is read now, and is no miss.
+		SpearResult(bot, watch, now, "next", false)
 	end
 	local dist = GetUnitToUnitDistance(bot, target)
 	local range = bot:GetAttackRange() or 400
@@ -1538,6 +1554,8 @@ function HuskarFight.SpearOrdered(bot, target, why)
 		at = now,
 		dist0 = dist,
 		hold = hold,
+		swingAt = now + Rules.SpearSwingSeconds(hold),
+		lastAttack0 = bot:GetLastAttackTime(),
 		hp0 = target:GetHealth(),
 		has0 = has,
 		stacks0 = stacks,
@@ -1568,15 +1586,21 @@ function HuskarFight.SpearTick(bot)
 	if not gone and not unseen and watch.hitBy == nil then
 		local has, stacks, left = BurnState(target)
 		watch.hp = target:GetHealth()
+		-- The HP to compare: hers when his swing can be out (damage taken during his walk is not his spear).
+		local swingOut = now >= watch.swingAt
+		if swingOut and watch.hpSwing == nil then
+			watch.hpSwing = watch.hp
+		end
 		watch.hitBy = Rules.SpearHit({
 			has0 = watch.has0,
 			stacks0 = watch.stacks0,
 			left0 = watch.left0,
-			hp0 = watch.hp0,
+			hp0 = watch.hpSwing,
 			has = has,
 			stacks = stacks,
 			left = left,
 			hp = watch.hp,
+			swingOut = swingOut,
 		})
 	end
 	if watch.held then
@@ -1595,7 +1619,7 @@ function HuskarFight.SpearTick(bot)
 		end
 	end
 	if watch.hitBy ~= nil or gone or now >= watch.resolveAt then
-		SpearResult(bot, watch, now, gone and "dead" or nil)
+		SpearResult(bot, watch, now, gone and "dead" or nil, not gone)
 	end
 end
 
@@ -1644,5 +1668,6 @@ HuskarFight.StandTarget = Guarded("stand-target", HuskarFight.StandTarget)
 HuskarFight.SpearOrdered = Guarded("spear-hold", HuskarFight.SpearOrdered)
 HuskarFight.SpearTick = Guarded("spear-tick", HuskarFight.SpearTick)
 HuskarFight.SpearHarassSkip = Guarded("spear-harass-skip", HuskarFight.SpearHarassSkip)
+HuskarFight.SpearPending = Guarded("spear-pending", HuskarFight.SpearPending, false)
 
 return HuskarFight
