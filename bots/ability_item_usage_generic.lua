@@ -10741,6 +10741,11 @@ local function GlyphTrySave(kind, building, name, radius, prevLoc, now, tier)
 	local help, tp = GlyphHelpComing(building, prevLoc)
 	local last = GlyphState.lastAt[name]
 	local sinceSame = last ~= nil and now - last or nil
+	-- #388: a T1 / T2 the defend forecast gave up (and does not contest) gets no save (glyph-skip why=given-up).
+	local givenUp = kind == "tower" and tier ~= nil and tier <= 2
+	if givenUp then
+		givenUp = require(GetScriptDirectory() .. "/lib/systems/defend_forecast").GivenUpTower(building)
+	end
 	local ok, why, rule = GlyphRules.ShouldSpendSave({
 		kind = kind,
 		tier = tier,
@@ -10748,6 +10753,7 @@ local function GlyphTrySave(kind, building, name, radius, prevLoc, now, tier)
 		sinceSame = sinceSame,
 		allies = allies,
 		coming = help,
+		givenUp = givenUp,
 	})
 	if ok then
 		GlyphCast("save", building, name, #enemies, allies, help, tp, rule)

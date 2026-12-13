@@ -261,6 +261,7 @@ end
 --   decision   TradeHeld(): "keep-push" or "pre-defend"
 --   theirTake  the enemy's take time (Late())
 --   towerLow   the tower is low with enemies at it: the defend mode refuses it to everyone, so no new pick
+--   contested  the tower is contested (Contest()): towerLow is false then, theirTake a fixed CONTEST_ETA, no hold-only
 --   bots       { id, eta, free, pusher, value, reach, release, sentFor }
 --              release: the bot must leave a job it was sent on (retreat, Roshan, a fight away from the tower, another
 --              lane's defence, low HP, or its defend mode refused the lift: forecast-skip)
@@ -315,7 +316,10 @@ function DefendForecastRules.Plan(s)
 	for _, p in ipairs(picked) do
 		kept[#kept + 1] = p
 	end
-	local holdOnly = #kept <= DefendForecastRules.SPLIT_MAX and enemies >= DefendForecastRules.HOLD_ONLY_ENEMIES
+	-- A contested tower (Contest()): as many of ours as theirs come, so nobody only holds behind it.
+	local holdOnly = not s.contested
+		and #kept <= DefendForecastRules.SPLIT_MAX
+		and enemies >= DefendForecastRules.HOLD_ONLY_ENEMIES
 	for _, p in ipairs(kept) do
 		acts[p.id] = { act = sentAct, pick = p.pick, eta = p.eta, holdOnly = holdOnly }
 	end
@@ -407,6 +411,74 @@ end
 DefendForecastRules.GIVE_UP_HP = 0.25
 function DefendForecastRules.GivenUp(hpRatio, enemiesNear)
 	return (hpRatio or 1) < DefendForecastRules.GIVE_UP_HP and (enemiesNear or 0) > 0
+end
+
+-- Contest: a given-up tower is defended after all when we are as many as they are. Maintainer (after game 131): "when
+-- both team have same number of heroes alive and available to defend, then try to defend." A second-opinion review
+-- turned it into this rule. s:
+--   ours     our heroes that can be there: bots within CONTEST_NEAR of the tower in any mode, bots teleporting in, and
+--            bots that are free (Free()) with an ETA within CONTEST_ETA seconds; a human only when there or teleporting
+--   theirs   enemy heroes seen within NEAR_RADIUS of the tower (SEEN_AGE), the most over the last CONTEST_PEAK seconds
+--   hp       the tower's HP ratio
+--   on       the contest is on now; onFor: seconds since it came on
+--   offAgo   seconds since it last dropped (nil: never)
+-- On at ours >= theirs with at least CONTEST_OURS of ours (theirTake is no gate: it read 2-3s for 30s+ in game 131).
+-- Once on it is kept CONTEST_MIN seconds against being outnumbered, and after that drops only when they are
+-- CONTEST_DROP or more heroes ahead; it drops at once when ours falls under CONTEST_OURS (a lone defender is not sent
+-- in) or the tower falls under CONTEST_MIN_HP. After a drop, no new contest for CONTEST_RETRY seconds. Returns on, why:
+--   on:  "even" (it comes on) | "min-time" | "kept"
+--   off: "hp" | "alone" | "outnumbered" | "retry"
+-- CONTEST_MIN_HP is a review suggestion awaiting the maintainer's decision (the maintainer's rule has no floor): under
+-- 10% a tower falls to a few more hits, so it stays given up.
+DefendForecastRules.CONTEST_NEAR = 1600
+DefendForecastRules.CONTEST_ETA = 8
+DefendForecastRules.CONTEST_PEAK = 5
+DefendForecastRules.CONTEST_OURS = 2
+DefendForecastRules.CONTEST_MIN_HP = 0.10
+DefendForecastRules.CONTEST_MIN = 10
+DefendForecastRules.CONTEST_DROP = 2
+DefendForecastRules.CONTEST_RETRY = 10
+function DefendForecastRules.Contest(s)
+	local ours, theirs = s.ours or 0, s.theirs or 0
+	if (s.hp or 0) < DefendForecastRules.CONTEST_MIN_HP then
+		return false, "hp"
+	end
+	if s.on then
+		if ours < DefendForecastRules.CONTEST_OURS then
+			return false, "alone"
+		end
+		if (s.onFor or 0) < DefendForecastRules.CONTEST_MIN then
+			return true, "min-time"
+		end
+		if theirs >= ours + DefendForecastRules.CONTEST_DROP then
+			return false, "outnumbered"
+		end
+		return true, "kept"
+	end
+	if s.offAgo ~= nil and s.offAgo < DefendForecastRules.CONTEST_RETRY then
+		return false, "retry"
+	end
+	if ours < DefendForecastRules.CONTEST_OURS then
+		return false, "alone"
+	end
+	if ours >= theirs then
+		return true, "even"
+	end
+	return false, "outnumbered"
+end
+
+-- The most of a list of samples { at, n } within CONTEST_PEAK seconds of now; drops the older ones from the list.
+function DefendForecastRules.Peak(samples, now)
+	local most = 0
+	for index = #samples, 1, -1 do
+		local sample = samples[index]
+		if now - sample.at > DefendForecastRules.CONTEST_PEAK then
+			table.remove(samples, index)
+		elseif sample.n > most then
+			most = sample.n
+		end
+	end
+	return most
 end
 -- TeamPreDefend: the team is pre-defending. This needs a pre-defend trade and a sent bot whose defend lift holds on
 -- the forecast lane, read within LIFT_FRESH seconds, with the forecast itself read within LIFT_FRESH seconds too. A

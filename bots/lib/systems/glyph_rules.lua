@@ -161,14 +161,20 @@ function GlyphRules.TierOneBlock(tier, charges, sinceSame)
 	return nil
 end
 
--- Spend a save Glyph? s = { kind, tier, charges, sinceSame, allies, coming }: tier = 1..4 for a tower (nil for the
--- barracks and the Ancient); allies = our heroes fighting at the building (GlyphAlliesFighting); coming = our heroes
--- walking in from within HELP_RADIUS or teleporting in (GlyphHelpComing).
--- Returns ok, why ("save", "no-charge", "t1-last-charge", "t1-repeat" or "no-help"), rule (what asked for help, or
--- nil).
+-- Spend a save Glyph? s = { kind, tier, charges, sinceSame, allies, coming, givenUp }: tier = 1..4 for a tower (nil
+-- for the barracks and the Ancient); allies = our heroes fighting at the building (GlyphAlliesFighting); coming = our
+-- heroes walking in from within HELP_RADIUS or teleporting in (GlyphHelpComing); givenUp = the defend forecast gave
+-- this tower up (#388, bots/lib/systems/defend_forecast.lua GivenUpTower: under 25% HP with enemies at it, which the
+-- defend mode refuses to every bot, and not contested). Live game 131: Dire's Glyph saved the mid T2 at 0.20 and 0.18
+-- HP while the team had given it up; the 7s bought nothing. A given-up T1 / T2 gets no save.
+-- Returns ok, why ("save", "no-charge", "given-up", "t1-last-charge", "t1-repeat" or "no-help"), rule (what asked for
+-- help, or nil).
 function GlyphRules.ShouldSpendSave(s)
 	if s.charges < 1 then
 		return false, "no-charge", nil
+	end
+	if s.givenUp and s.tier ~= nil and s.tier <= 2 then
+		return false, "given-up", nil
 	end
 	local tierOne = GlyphRules.TierOneBlock(s.tier, s.charges, s.sinceSame)
 	if tierOne ~= nil then

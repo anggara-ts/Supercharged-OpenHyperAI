@@ -145,6 +145,101 @@ T.test(
 	end
 )
 
+-- Maintainer after game 131: "when both team have same number of heroes alive and available to defend, then try to
+-- defend." The bottom T2 under 25% with their five at it: our five can TP in (eta 3), so it is contested, not given up.
+local function contestSetup()
+	local g = setup()
+	local F, bot = g.Forecast, g.bot
+	F.DefendDesire(bot, LANE_BOT, 0, "no-heroes")
+	g.t1._alive = false
+	Stub.time = 856
+	F.DefendDesire(bot, LANE_BOT, 0, "no-heroes")
+	g.t2._hp = 500
+	Stub.time = 858
+	F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
+	return g, F, bot
+end
+local function setTp(ready)
+	for _, unit in ipairs(Stub.teams[TEAM_DIRE]) do
+		unit._items[15].IsFullyCastable = function()
+			return ready
+		end
+	end
+end
+
+T.test("defend forecast (game 131 fix): a given-up tower is contested when we are as many as they are", function()
+	local g, F, bot = contestSetup()
+	local on = lines("contest-on")
+	T.eq(#on, 1, "one contest-on line")
+	T.ok(string.find(on[1], "lane=bot tier=2 hp=0.20 ours=5 theirs=5", 1, true), on[1])
+	T.eq(#lines("forecast-end"), 0, "the forecast is not given up")
+	T.eq(F.Contested(LANE_BOT, 2), true, "the defend mode lifts the HP cut")
+	T.eq(F.Contested(LANE_BOT, 1), false, "another tier")
+	T.eq(F.Contested(LANE_MID, 2), false, "another lane")
+	T.eq(F.ContestCounted(bot, LANE_BOT), true, "a counted bot TPs in without the lone-TP hold")
+	T.eq(F.GivenUpTower(g.t2), false, "a contested tower keeps its save Glyph")
+	-- 860: our TPs are gone and the walk is 26s: one of ours or none can come. The contest drops at once (alone) and
+	-- the tower is given up: its forecast ends, and it gets no save Glyph.
+	setTp(false)
+	Stub.time = 860
+	F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
+	local off = lines("contest-off")
+	T.eq(#off, 1, "one contest-off line")
+	T.ok(string.find(off[1], "why=alone", 1, true), off[1])
+	T.eq(#lines("forecast-end lane=bot tier=2 why=given-up"), 1, "given up")
+	T.eq(F.Contested(LANE_BOT, 2), false)
+	T.eq(F.GivenUpTower(g.t2), true, "given up: no save Glyph")
+	-- 862: the TPs are back, but no new contest for CONTEST_RETRY seconds.
+	setTp(true)
+	Stub.time = 862
+	F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
+	T.eq(#lines("contest-on"), 1, "no new contest within the wait")
+	T.eq(F.GivenUpTower(g.t2), true)
+	-- 871: after the wait the tower gets a forecast again and is contested.
+	Stub.time = 871
+	F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
+	T.eq(#lines("contest-on"), 2, "contested again")
+	T.eq(F.Contested(LANE_BOT, 2), true)
+	-- 872-878: their five leave (seen far away); once the 5s peak has no hero, the contest ends: held.
+	for _, unit in ipairs(Stub.teams[TEAM_RADIANT]) do
+		unit._loc = Vector(-6000, -6000, 0)
+	end
+	Stub.time = 872
+	F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
+	T.eq(#lines("contest-end"), 0, "their heroes were near within the last 5s")
+	Stub.time = 878
+	F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
+	local ended = lines("contest-end")
+	T.eq(#ended, 1, "one contest-end line")
+	T.ok(string.find(ended[1], "result=held", 1, true), ended[1])
+	T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
+end)
+
+T.test(
+	"defend forecast (game 131 fix): the 10% floor drops a contest; a contested tower that falls is logged",
+	function()
+		local g, F, bot = contestSetup()
+		T.eq(#lines("contest-on"), 1)
+		-- 860: under 10% HP (the floor, pending the maintainer's decision): given up again.
+		g.t2._hp = 200
+		Stub.time = 860
+		F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
+		local off = lines("contest-off")
+		T.eq(#off, 1)
+		T.ok(string.find(off[1], "why=hp", 1, true), off[1])
+		T.eq(F.GivenUpTower(g.t2), true)
+		-- A fresh game: contested, then the tower falls.
+		g, F, bot = contestSetup()
+		g.t2._alive = false
+		Stub.time = 860
+		F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
+		local ended = lines("contest-end")
+		T.eq(#ended, 1)
+		T.ok(string.find(ended[1], "result=fell", 1, true), ended[1])
+		T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
+	end
+)
+
 T.test("defend forecast: no forecast while enemies are at our base, nor for two heroes", function()
 	local g = setup()
 	local F, bot = g.Forecast, g.bot

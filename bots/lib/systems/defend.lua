@@ -1855,7 +1855,14 @@ function Defend.GetDefendDesireHelper(bot, lane)
 			return DefNone(bot, "defending-other")
 		end
 		local buildingHP = isAliveBuilding(building) and Fu.GetHP(building) or 1
-		if buildingHP < 0.25 and #enemiesNearDefendLoc > 0 or not canReach then
+		-- #388: a tower the forecast contests (we are as many as they are, DefendForecast.Contested) is not given up for
+		-- its HP; a bot that cannot reach it in time still is (why=contest-no-reach).
+		local towerLow = buildingHP < 0.25 and #enemiesNearDefendLoc > 0
+		if towerLow and DefendForecast.Contested(lane, tier) then
+			if not canReach then
+				return DefNone(bot, "contest-no-reach")
+			end
+		elseif towerLow or not canReach then
 			return DefNone(bot, "tower-low-or-no-tp")
 		end
 	elseif tier == 2 then
@@ -1863,7 +1870,14 @@ function Defend.GetDefendDesireHelper(bot, lane)
 			return DefNone(bot, "defending-other")
 		end
 		local buildingHP = isAliveBuilding(building) and Fu.GetHP(building) or 1
-		if buildingHP < 0.25 and #enemiesNearDefendLoc > 0 or not canReach then
+		-- #388: a tower the forecast contests (we are as many as they are, DefendForecast.Contested) is not given up for
+		-- its HP; a bot that cannot reach it in time still is (why=contest-no-reach).
+		local towerLow = buildingHP < 0.25 and #enemiesNearDefendLoc > 0
+		if towerLow and DefendForecast.Contested(lane, tier) then
+			if not canReach then
+				return DefNone(bot, "contest-no-reach")
+			end
+		elseif towerLow or not canReach then
 			return DefNone(bot, "tower-low-or-no-tp")
 		end
 		defendDesire = defendDesire * 3
@@ -2876,7 +2890,10 @@ function Defend.DefendThink(bot, lane)
 	end
 	local baseDefence = building == nil or tier >= 4
 	if not baseDefence and tier <= 2 then
-		DefendTpHold(bot, lane, building:GetLocation())
+		-- #388: a bot counted for the tower's contest TPs in with the others, without the lone-TP hold.
+		if not DefendForecast.ContestCounted(bot, lane) then
+			DefendTpHold(bot, lane, building:GetLocation())
+		end
 		-- #388: a forecast pre-defender waits behind the tower before the hits; a hold-only one (1-2 of ours against 3+
 		-- heroes) stays there while they are at it.
 		local holdSpot, holdWhy = DefendForecast.HoldSpot(bot, lane, building)

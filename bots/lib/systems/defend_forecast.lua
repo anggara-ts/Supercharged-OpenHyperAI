@@ -29,6 +29,9 @@
 --   forecast-farm-end why=recall|enemy|ended|cleared|hp|stayer secs= back=
 --   forecast-farm-skip why=recall|camp|stayer|hp|enemy camp= dist= theirTake= (a waiting bot that does not farm)
 --   forecast-end why=given-up hp= (live game 131: the defend mode refuses the tower to everyone, Rules.GivenUp)
+--   contest-on / contest-off why=hp|alone|outnumbered|no-forecast|base-threat / contest-end result=held|fell dur=, each
+--                  with lane= tier= hp= ours= theirs= (after game 131: a given-up tower defended when we are as many as
+--                  they are, Rules.Contest); [SHy-GLYPH] glyph-skip why=given-up (a given-up T1 / T2 gets no save Glyph)
 -- The team pre-defends (TeamPreDefend): [SHy-PUSH] strength-skip / strength-end why=pre-defend (strength_push.lua).
 local DefendForecast = {}
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
@@ -120,6 +123,11 @@ local function TeamState()
 			changes = {},
 			sentAt = {},
 			tradeFlips = 0,
+			-- The contest of a given-up tower (Rules.Contest), keyed lane * 10 + tier: { on, since, offAt, ours, theirs,
+			-- hp, ids }; contestSamples: the enemy counts near it for Rules.Peak; givenUp: the towers given up now.
+			contests = {},
+			contestSamples = {},
+			givenUp = {},
 		}
 		teams[team] = st
 	end
@@ -443,6 +451,193 @@ local function CheckFirstHit(st, forecast, tower, now, late)
 	st.checkHp = hp
 end
 
+-- Our bots once per tick (read before the given-up check, which the contest needs, and used again for the plan).
+local function BotFacts(members, sightings)
+	local list = {}
+	for _, member in ipairs(members) do
+		list[#list + 1] = {
+			member = member,
+			id = member:GetPlayerID(),
+			mode = member:GetActiveMode(),
+			speed = member:GetCurrentMovementSpeed(),
+			tpReady = TpReady(member),
+			hp = Fu.GetHP(member),
+			level = member:GetLevel(),
+			channeling = member:IsChanneling(),
+			enemyNear = (CountNear(sightings, member:GetLocation(), ENEMY_NEAR_BOT, 3)),
+		}
+	end
+	return list
+end
+
+-- A bot whose sent lift was refused (forecast-skip) within SKIP_HOLD seconds. A refusal for the tower's HP
+-- (tower-low-or-no-tp) from before the tower's contest came on does not count: the contest lifted that cut.
+-- contest: the forecast tower's contest when it is on, else nil.
+local function Refused(bot, contest, now)
+	local at = bot._forecastSkipAt
+	if at == nil or now - at > SKIP_HOLD then
+		return false
+	end
+	if contest ~= nil and at < contest.since and bot._forecastSkipWhy == "tower-low-or-no-tp" then
+		return false
+	end
+	return true
+end
+-- The team's forecast tower's contest when it is on, else nil.
+local function OnContest(st)
+	local forecast = st ~= nil and st.forecast or nil
+	local contest = forecast ~= nil and st.contests[forecast.lane * 10 + forecast.tier] or nil
+	return (contest ~= nil and contest.on) and contest or nil
+end
+
+-- Our heroes for a contest at a tower (Rules.Contest ours): anyone within Rules.CONTEST_NEAR (bots in any mode, and
+-- humans), anyone teleporting in, and bots free for it (Rules.Free; a bot finishing a building elsewhere is left in)
+-- that arrive within Rules.CONTEST_ETA seconds. Returns the count and the ids.
+local function ContestOurs(facts, towerLoc, lane, now)
+	local ids, n = {}, 0
+	for _, ally in ipairs(Fu.GetAlliesNearLoc(towerLoc, Rules.CONTEST_NEAR)) do
+		local id = ally:GetPlayerID()
+		if not ally:IsIllusion() and not ids[id] then
+			ids[id], n = true, n + 1
+		end
+	end
+	for _, id in ipairs(Fu.Utils.GetAllyIdsInTpToLocation(towerLoc, 2500)) do
+		if not ids[id] then
+			ids[id], n = true, n + 1
+		end
+	end
+	for _, f in ipairs(facts) do
+		local defendLane = DEFEND_MODES[f.mode]
+		if
+			not ids[f.id]
+			and Rules.Free({
+				alive = true,
+				hp = f.hp,
+				level = f.level,
+				channeling = f.channeling,
+				laning = now < LANING_END,
+				busy = BUSY_MODES[f.mode] == true or (defendLane ~= nil and defendLane ~= lane),
+				enemyNear = f.enemyNear,
+			})
+			and DefendLaneRules.DefenderEta(GetUnitToLocationDistance(f.member, towerLoc), f.speed, f.tpReady, 0)
+				<= Rules.CONTEST_ETA
+		then
+			ids[f.id], n = true, n + 1
+		end
+	end
+	return n, ids
+end
+
+local function ContestLog(what, c, now, extra)
+	pcall(
+		print,
+		string.format(
+			"[SHy-DEFEND] t=%.0f %s %s lane=%s tier=%d hp=%.2f ours=%d theirs=%d%s",
+			now,
+			TeamName(),
+			what,
+			tostring(LANE_NAMES[c.lane]),
+			c.tier or 0,
+			c.hp or 0,
+			c.ours or 0,
+			c.theirs or 0,
+			extra or ""
+		)
+	)
+end
+
+-- The contest read of a lane's low tower (Rules.Contest), before the given-up check: on a tower given up (Rules.GivenUp)
+-- or one whose contest is on. Returns { on, why, ... } or nil (not read). Nothing is latched here: CommitContests keeps
+-- it only for the forecast's tower.
+local function ReadContest(st, entry, hp, givenUp, facts, sightings, now)
+	local key = entry.lane * 10 + entry.tier
+	local towerLoc = entry.tower:GetLocation()
+	local samples = st.contestSamples[key] or {}
+	st.contestSamples[key] = samples
+	samples[#samples + 1] = { at = now, n = (CountNear(sightings, towerLoc, Rules.NEAR_RADIUS)) }
+	local theirs = Rules.Peak(samples, now)
+	local c = st.contests[key]
+	local wasOn = c ~= nil and c.on == true
+	if not givenUp and not wasOn then
+		return nil
+	end
+	local ours, ids = ContestOurs(facts, towerLoc, entry.lane, now)
+	local on, why = Rules.Contest({
+		ours = ours,
+		theirs = theirs,
+		hp = hp,
+		on = wasOn,
+		onFor = wasOn and now - c.since or nil,
+		offAgo = (c ~= nil and c.offAt ~= nil) and now - c.offAt or nil,
+	})
+	return {
+		key = key,
+		lane = entry.lane,
+		tier = entry.tier,
+		on = on,
+		why = why,
+		ours = ours,
+		theirs = theirs,
+		hp = hp,
+		ids = ids,
+	}
+end
+
+-- Latch the contest reads for the forecast's tower only (a lane with no forecast keeps the defend mode's cut), and log
+-- each change: contest-on, contest-off why=, contest-end result=held (their heroes left with the tower standing) or
+-- result=fell (the tower fell during the contest).
+local function CommitContests(st, reads, forecast, now)
+	for key, c in pairs(st.contests) do
+		if c.on and st.alive[key] == false then
+			c.hp = 0
+			ContestLog("contest-end", c, now, string.format(" result=fell dur=%.0f", now - c.since))
+			st.contests[key] = nil
+		end
+	end
+	for key, c in pairs(st.contests) do
+		local read = reads[key]
+		local current = forecast ~= nil and forecast.lane * 10 + forecast.tier == key
+		if c.on and (read == nil or not current) then
+			-- Not read (an enemy hero near our Ancient: no lane is read) or no longer the forecast's tower.
+			if read ~= nil then
+				c.ours, c.theirs, c.hp = read.ours, read.theirs, read.hp
+			end
+			if read ~= nil and read.theirs == 0 then
+				ContestLog("contest-end", c, now, string.format(" result=held dur=%.0f", now - c.since))
+				st.contests[key] = nil
+			else
+				-- The read's own why when it dropped (a dropped contest also ends the forecast: given-up).
+				local why = read == nil and "base-threat" or (not read.on and read.why) or "no-forecast"
+				ContestLog("contest-off", c, now, string.format(" why=%s dur=%.0f", why, now - c.since))
+				st.contests[key] = { on = false, offAt = now, lane = c.lane, tier = c.tier }
+			end
+		end
+	end
+	local key = forecast ~= nil and forecast.lane * 10 + forecast.tier or nil
+	local read = key ~= nil and reads[key] or nil
+	if read == nil then
+		return
+	end
+	local c = st.contests[key]
+	local wasOn = c ~= nil and c.on == true
+	if wasOn and read.theirs == 0 then
+		c.ours, c.theirs, c.hp = read.ours, read.theirs, read.hp
+		ContestLog("contest-end", c, now, string.format(" result=held dur=%.0f", now - c.since))
+		st.contests[key] = nil
+	elseif read.on and not wasOn and read.theirs > 0 then
+		c = { on = true, since = now, lane = read.lane, tier = read.tier }
+		c.ours, c.theirs, c.hp, c.ids = read.ours, read.theirs, read.hp, read.ids
+		st.contests[key] = c
+		ContestLog("contest-on", c, now)
+	elseif wasOn and not read.on then
+		c.ours, c.theirs, c.hp = read.ours, read.theirs, read.hp
+		ContestLog("contest-off", c, now, string.format(" why=%s dur=%.0f", read.why, now - c.since))
+		st.contests[key] = { on = false, offAt = now, lane = c.lane, tier = c.tier }
+	elseif wasOn then
+		c.ours, c.theirs, c.hp, c.ids = read.ours, read.theirs, read.hp, read.ids
+	end
+end
+
 local function Tick()
 	local st = TeamState()
 	local now = DotaTime()
@@ -466,19 +661,33 @@ local function Tick()
 		end
 	end
 	local previous = st.forecast
+	-- Our bots, read once: the contest below counts them, the plan uses them.
+	local members = OurBots(team)
+	local facts = BotFacts(members, sightings)
 	-- A given-up tower (Rules.GivenUp, live game 131): under GIVE_UP_HP with an enemy hero last seen within 2500, the
 	-- defend mode refuses it to every bot (tower-low-or-no-tp), so it gets no forecast and its forecast ends at once.
-	local givenUp = {}
+	-- Unless it is contested (Rules.Contest; maintainer after game 131: defend it when we are as many as they are): then
+	-- it stays a forecast lane, and the defend mode lifts the HP cut for it (DefendForecast.Contested).
+	local givenUp, contestReads = {}, {}
 	for index = #lanes, 1, -1 do
 		local entry = lanes[index]
 		local hp = entry.tower:GetHealth() / math.max(1, entry.tower:GetMaxHealth())
 		local near = hp < Rules.GIVE_UP_HP and #Fu.GetLastSeenEnemiesNearLoc(entry.tower:GetLocation(), 2500) or 0
-		if Rules.GivenUp(hp, near) then
-			givenUp[entry.lane] = { tier = entry.tier, hp = hp }
+		local lowNow = Rules.GivenUp(hp, near)
+		local read = ReadContest(st, entry, hp, lowNow, facts, sightings, now)
+		if read ~= nil then
+			read.low, read.loc = lowNow, entry.tower:GetLocation()
+			contestReads[read.key] = read
+		end
+		-- A contest counts only for the lane that has, or gets, the forecast: with no forecast now, any lane may get it.
+		local mayContest = previous == nil or (previous.lane == entry.lane and previous.tier == entry.tier)
+		if lowNow and not (read ~= nil and read.on and mayContest) then
+			givenUp[entry.lane] = { tier = entry.tier, hp = hp, loc = entry.tower:GetLocation() }
 			table.remove(lanes, index)
 			byLane[entry.lane] = nil
 		end
 	end
+	st.givenUp, st.givenUpAt = givenUp, now
 	local gaveUp = previous ~= nil and givenUp[previous.lane] or nil
 	if gaveUp ~= nil and gaveUp.tier == previous.tier then
 		EndForecast(st, previous, now, "given-up", gaveUp.hp)
@@ -503,6 +712,15 @@ local function Tick()
 			forecast.enemyDist, forecast.enemyLoc = previous.enemyDist, previous.enemyLoc
 		end
 	end
+	CommitContests(st, contestReads, forecast, now)
+	-- A low tower whose contest read on but that did not get the forecast stays given up (its contest is not latched).
+	local contest = forecast ~= nil and st.contests[forecast.lane * 10 + forecast.tier] or nil
+	contest = contest ~= nil and contest.on and contest or nil
+	for key, read in pairs(contestReads) do
+		if read.low and (contest == nil or forecast.lane * 10 + forecast.tier ~= key) then
+			givenUp[read.lane] = { tier = read.tier, hp = read.hp, loc = read.loc }
+		end
+	end
 	if forecast == nil then
 		if previous ~= nil then
 			EndForecast(st, previous, now, baseThreat and "base-threat" or "gone")
@@ -518,7 +736,6 @@ local function Tick()
 		st.sentAt, st.changes = {}, {}
 		resetWhy = "lane"
 	end
-	local members = OurBots(team)
 	local sentIds = {}
 	for id, act in pairs(st.acts) do
 		if Rules.IsSent(act.act) then
@@ -595,20 +812,19 @@ local function Tick()
 	st.keptWhy = keptWhy
 	local towerLoc = tower:GetLocation()
 	-- The defend mode refuses a T1 / T2 under LOW_TOWER HP with enemies at it to every bot (defend.lua,
-	-- tower-low-or-no-tp; it counts enemies within 2500 of the defend spot): no new pick then.
-	local towerLow = tower:GetHealth() / math.max(1, tower:GetMaxHealth()) < LOW_TOWER
+	-- tower-low-or-no-tp; it counts enemies within 2500 of the defend spot): no new pick then. Not on a contested tower
+	-- (the defend mode lifts that cut for it): new picks go, and Late() reads a fixed Rules.CONTEST_ETA take time
+	-- instead of theirTake (2-3s in game 131), so the bots that can come are not dropped as late.
+	local towerLow = contest == nil
+		and tower:GetHealth() / math.max(1, tower:GetMaxHealth()) < LOW_TOWER
 		and #Fu.GetLastSeenEnemiesNearLoc(towerLoc, 2500) > 0
 	local bots, names, units, byId = {}, {}, {}, {}
-	for _, member in ipairs(members) do
-		local id = member:GetPlayerID()
-		local mode = member:GetActiveMode()
+	for _, f in ipairs(facts) do
+		local member, id, mode, speed, tpReady, hp = f.member, f.id, f.mode, f.speed, f.tpReady, f.hp
 		local defendLane = DEFEND_MODES[mode]
 		local dist = GetUnitToLocationDistance(member, towerLoc)
-		local speed = member:GetCurrentMovementSpeed()
-		local tpReady = TpReady(member)
 		local eta = DefendLaneRules.DefenderEta(dist, speed, tpReady, 0)
-		local refused = now - (member._forecastSkipAt or -999) <= SKIP_HOLD
-		local hp = Fu.GetHP(member)
+		local refused = Refused(member, contest, now)
 		local release = refused
 			or RELEASE_MODES[mode] == true
 			or (FIGHT_MODES[mode] == true and dist > RELEASE_NEAR)
@@ -621,11 +837,11 @@ local function Tick()
 		local free = Rules.Free({
 			alive = true,
 			hp = hp,
-			level = member:GetLevel(),
-			channeling = member:IsChanneling(),
+			level = f.level,
+			channeling = f.channeling,
 			laning = now < LANING_END,
 			busy = BUSY_MODES[mode] == true or (defendLane ~= nil and defendLane ~= forecast.lane),
-			enemyNear = (CountNear(sightings, member:GetLocation(), ENEMY_NEAR_BOT, 3)),
+			enemyNear = f.enemyNear,
 			finishing = push ~= nil and push.finishing[id] == true,
 		}) and not refused and not held
 		bots[#bots + 1] = {
@@ -647,8 +863,9 @@ local function Tick()
 	local acts = Rules.Plan({
 		enemies = forecast.enemies,
 		decision = decision,
-		theirTake = theirTake,
+		theirTake = contest ~= nil and Rules.CONTEST_ETA or theirTake,
 		towerLow = towerLow,
+		contested = contest ~= nil,
 		bots = bots,
 		previous = previousActs,
 	})
@@ -816,7 +1033,7 @@ function DefendForecast.DefendDesire(bot, lane, desire, why)
 	-- During its own TP channel the defend mode reads no TP ready and refuses the tower (tower-low-or-no-tp): a sent
 	-- bot keeps the pre-defend desire for the channel, so its mode does not switch away mid-TP.
 	local liftWhy = why
-	if sent and why == "tower-low-or-no-tp" and bot:IsChanneling() then
+	if sent and (why == "tower-low-or-no-tp" or why == "contest-no-reach") and bot:IsChanneling() then
 		liftWhy = "pre-defend"
 	end
 	local result, lifted = Rules.SentDesire(act, desire, liftWhy)
@@ -837,7 +1054,7 @@ function DefendForecast.DefendDesire(bot, lane, desire, why)
 		and not Rules.LIFT[why or ""]
 		and not bot:IsChanneling()
 	then
-		bot._forecastSkipAt = DotaTime()
+		bot._forecastSkipAt, bot._forecastSkipWhy = DotaTime(), why
 	end
 	if
 		sent
@@ -870,10 +1087,52 @@ end
 -- waited for the defend lift and returned a 0 base unchanged, so shadow_demon (t=3206) got pre-defend and a
 -- strength-join at 0.78 in the same second.
 function DefendForecast.PushDesire(bot, desire)
-	if DotaTime() - (bot._forecastSkipAt or -999) <= SKIP_HOLD then
+	if Refused(bot, OnContest(teams[GetTeam()]), DotaTime()) then
 		return desire, false
 	end
 	return Rules.PushCap(CurrentAct(bot), desire)
+end
+
+-- The team's forecast tower's contest (Rules.Contest) when it is on and read within 2s, and that tower is this lane's
+-- (and this tier's, when given). tick: tick the forecast first (defend.lua's desire reads it before the forecast's own
+-- desire hook ticks it).
+local function FreshContest(lane, tier, tick)
+	if tick then
+		SafeTick()
+	end
+	local st = teams[GetTeam()]
+	if st == nil or st.forecast == nil or DotaTime() - st.at > 2 or st.forecast.lane ~= lane then
+		return nil
+	end
+	if tier ~= nil and st.forecast.tier ~= tier then
+		return nil
+	end
+	return OnContest(st)
+end
+-- defend.lua's T1 / T2 cut (tower-low-or-no-tp): a contested tower lifts its HP half (the reach half stays per bot).
+function DefendForecast.Contested(lane, tier)
+	return FreshContest(lane, tier, true) ~= nil
+end
+-- defend.lua's lone-TP hold (DefendTpHold): a bot counted for the contest (ours) does not wait for two allies, so the
+-- counted bots TP in together. A read only (the mode's desire ticked it this frame).
+function DefendForecast.ContestCounted(bot, lane)
+	local contest = FreshContest(lane, nil, false)
+	return contest ~= nil and contest.ids ~= nil and contest.ids[bot:GetPlayerID()] == true
+end
+-- The Glyph's save (ability_item_usage_generic.lua, GlyphRules.ShouldSpendSave givenUp): our T1 / T2 at this spot is
+-- given up now (Rules.GivenUp and not contested), read within 2s. A read only, no tick.
+function DefendForecast.GivenUpTower(tower)
+	local st = teams[GetTeam()]
+	if st == nil or tower == nil or DotaTime() - (st.givenUpAt or -999) > 2 then
+		return false
+	end
+	local loc = tower:GetLocation()
+	for _, entry in pairs(st.givenUp or {}) do
+		if entry.loc ~= nil and Dist(entry.loc, loc) < 100 then
+			return true
+		end
+	end
+	return false
 end
 
 -- The team is pre-defending (Rules.TeamPreDefend, live game 131): a pre-defend trade and a sent bot whose defend lift

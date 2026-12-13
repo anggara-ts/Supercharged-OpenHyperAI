@@ -372,6 +372,95 @@ T.test("given up and team pre-defend: game 131, the mid T2 under 25% with 4 enem
 	T.eq(R.TeamPreDefend(nil), false)
 end)
 
+-- Maintainer after game 131: "when both team have same number of heroes alive and available to defend, then try to
+-- defend." Rules.Contest lifts the given-up cut for such a tower.
+T.test("contest (game 131 fix): replay of Dire's mid T2, t=2225-2255", function()
+	local R = rules()
+	-- t=2225: three of Dire dead (Huskar respawned at t=2224, Keeper at t=2231); one bot could come, three enemies.
+	local on, why = R.Contest({ ours = 1, theirs = 3, hp = 0.68 })
+	T.eq(on, false, "one bot against three: no contest")
+	T.eq(why, "alone")
+	-- t=2231-2232: Templar Assassin, Keeper and Dazzle at eta=3 (TP ready) and Huskar, four against 3-4 at the tower.
+	on, why = R.Contest({ ours = 4, theirs = 4, hp = 0.26 })
+	T.eq(on, true, "four against four: contested")
+	T.eq(why, "even")
+	T.eq((R.Contest({ ours = 4, theirs = 3, hp = 0.20 })), true, "four against three at 20% HP")
+	-- t=2255: all five of theirs at it, our five alive: still on.
+	on, why = R.Contest({ ours = 5, theirs = 5, hp = 0.18, on = true, onFor = 24 })
+	T.eq(on, true, "5v5 keeps it")
+	T.eq(why, "kept")
+end)
+
+T.test("contest (game 131 fix): the floor, the minimum time, the drop and the wait before a new contest", function()
+	local R = rules()
+	-- Not on at one of ours, nor outnumbered.
+	T.eq(select(2, R.Contest({ ours = 1, theirs = 1, hp = 0.2 })), "alone", "two of ours at least")
+	T.eq(select(2, R.Contest({ ours = 2, theirs = 3, hp = 0.2 })), "outnumbered")
+	T.eq((R.Contest({ ours = 2, theirs = 2, hp = 0.2 })), true, "2v2")
+	T.eq((R.Contest({ ours = 3, theirs = 0, hp = 0.2 })), true)
+	-- The floor (a review suggestion awaiting the maintainer): under 10% it stays given up, also while on.
+	T.eq(R.CONTEST_MIN_HP, 0.10)
+	T.eq(select(2, R.Contest({ ours = 5, theirs = 1, hp = 0.09 })), "hp")
+	T.eq(select(2, R.Contest({ ours = 5, theirs = 1, hp = 0.09, on = true, onFor = 2 })), "hp", "drops at once")
+	T.eq((R.Contest({ ours = 5, theirs = 1, hp = 0.10 })), true, "at 10% exactly")
+	-- On: kept CONTEST_MIN seconds against being outnumbered.
+	local on, why = R.Contest({ ours = 2, theirs = 5, hp = 0.2, on = true, onFor = 4 })
+	T.eq(on, true, "outnumbered after 4s: kept")
+	T.eq(why, "min-time")
+	-- After that: one hero behind is kept, two behind drops.
+	T.eq((R.Contest({ ours = 3, theirs = 4, hp = 0.2, on = true, onFor = 12 })), true, "one behind: kept")
+	on, why = R.Contest({ ours = 3, theirs = 5, hp = 0.2, on = true, onFor = 12 })
+	T.eq(on, false, "two behind: drops")
+	T.eq(why, "outnumbered")
+	-- One of ours left: a lone defender is not sent in, also within the minimum time.
+	on, why = R.Contest({ ours = 1, theirs = 1, hp = 0.2, on = true, onFor = 3 })
+	T.eq(on, false)
+	T.eq(why, "alone")
+	-- After a drop: no new contest for CONTEST_RETRY seconds.
+	on, why = R.Contest({ ours = 5, theirs = 3, hp = 0.2, offAgo = 4 })
+	T.eq(on, false)
+	T.eq(why, "retry")
+	T.eq((R.Contest({ ours = 5, theirs = 3, hp = 0.2, offAgo = R.CONTEST_RETRY })), true, "after the wait")
+	-- The peak of their count over CONTEST_PEAK seconds (vision flickers): older samples are dropped.
+	local samples = { { at = 100, n = 5 }, { at = 103, n = 2 }, { at = 104, n = 3 } }
+	T.eq(R.Peak(samples, 104), 5)
+	T.eq(R.Peak(samples, 106), 3, "the 5 is 6s old")
+	T.eq(#samples, 2)
+	T.eq(R.Peak({}, 1), 0)
+end)
+
+T.test("contest (game 131 fix): the plan sends to a contested tower and nobody only holds", function()
+	local R = rules()
+	local function bots()
+		return {
+			{ id = 1, eta = 3, free = true, reach = true },
+			{ id = 2, eta = 3, free = true, reach = true },
+			{ id = 3, eta = 12, free = true, reach = true },
+			{ id = 4, eta = 20, free = true, reach = true },
+		}
+	end
+	-- Given up (towerLow): no new pick.
+	local acts = R.Plan({ enemies = 4, decision = "pre-defend", theirTake = 3, towerLow = true, bots = bots() })
+	T.eq(acts[1].act, "keep-farm")
+	-- Contested: theirTake is the fixed CONTEST_ETA (game 131 read 2-3s), so eta 12 is not late; eta 20 still is.
+	acts = R.Plan({
+		enemies = 4,
+		decision = "pre-defend",
+		theirTake = R.CONTEST_ETA,
+		contested = true,
+		bots = bots(),
+	})
+	T.eq(acts[1].act, "pre-defend")
+	T.eq(acts[2].act, "pre-defend")
+	T.eq(acts[3].act, "pre-defend", "eta 12 within CONTEST_ETA + LATE_SLACK")
+	T.eq(acts[4].act, "keep-farm")
+	T.eq(acts[4].late, true)
+	T.eq(acts[1].holdOnly, false, "a contest is a fight, not a hold")
+	-- Without the contest, two against four only hold.
+	acts = R.Plan({ enemies = 4, decision = "pre-defend", theirTake = 30, bots = { bots()[1], bots()[2] } })
+	T.eq(acts[1].holdOnly, true)
+end)
+
 T.test("forecast farm: a sent bot farms a camp near the hold spot while the enemy is far, recalled in time", function()
 	local R = rules()
 	-- Live game on build 77ed2d5, t=1973-2002: 3-4 Radiant heroes at mid (theirTake=6..19), Dire's four stood at the mid
