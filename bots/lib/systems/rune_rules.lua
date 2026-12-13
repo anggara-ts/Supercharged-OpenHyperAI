@@ -462,10 +462,11 @@ end
 -- value=5`, five Healing Lotuses' worth): the time since the last one is what this rule bounds.
 -- stock (live game 131, RuneRules.LotusStock): the team's estimate of the lotuses in the pool for this spawn. While the
 -- bot has taken fewer than that (state.taken), it waits LOTUS_STOCK_WAIT after the last one instead: the next lotus
--- comes 0.45s later by the game data, the extra second covers think lag. The estimate is an upper bound (enemy takes are
--- not seen), so the wait still ends on this timer, and LOTUS_STOCK_WAIT itself is a margin (unverified).
+-- comes 0.45s later by the game data, the rest covers think lag (and keeps taken-leave gap= under 2). The estimate is
+-- an upper bound (enemy takes are not seen), so the wait still ends on this timer; LOTUS_STOCK_WAIT itself is a margin
+-- (unverified).
 RuneRules.LOTUS_MORE_WAIT = 1.0
-RuneRules.LOTUS_STOCK_WAIT = 2.0
+RuneRules.LOTUS_STOCK_WAIT = 1.5
 function RuneRules.LotusTakeStep(state, have, now, stock)
 	if have < state.base then
 		-- Eaten or used while standing: count from here.
