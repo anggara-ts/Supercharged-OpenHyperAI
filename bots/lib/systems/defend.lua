@@ -877,7 +877,40 @@ function basePushWindow.Skip(member, rimList)
 end
 -- An assigned bot's rim floor in a kill window (DefendLaneRules.WindowBaseFloor): above the advantage push. Line on
 -- change, per bot: [SHy-PUSH] advantage-push-skip why=base-assigned rim= wave= floor= dead=.
+-- #87's small-threat keep (game 138, 74:02): one enemy hero on our high ground in a long dead3 window is answered by
+-- one sent hero (Push.SmallThreatSent); every other bot keeps the window's push, so it gets no rim floor and no kill-push
+-- hold here. push.lua is read lazily (it is loaded by then; a load-time require could loop) and only when it has the
+-- functions, so a build without #87 behaves as before. Line on change, per bot:
+-- [SHy-PUSH] advantage-push-free why=small-threat rim=
+function basePushWindow.SmallThreatFree(bot)
+	if basePushWindow.push == nil then
+		local ok, push = pcall(require, GetScriptDirectory() .. "/lib/systems/push")
+		basePushWindow.push = (ok and type(push) == "table") and push or false
+	end
+	local push = basePushWindow.push
+	if not push or push.SmallThreatKept == nil or push.SmallThreatSent == nil then
+		return false
+	end
+	return push.SmallThreatKept(bot:GetTeam()) and not push.SmallThreatSent(bot)
+end
 function basePushWindow.Floor(bot, rimLane, rim, floor)
+	if basePushWindow.SmallThreatFree(bot) then
+		if bot._basePushFree ~= rimLane then
+			bot._basePushFree = rimLane
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s advantage-push-free why=small-threat rim=%s",
+					DotaTime(),
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					tostring(laneNames[rimLane] or rimLane)
+				)
+			)
+		end
+		bot._basePushFloor = nil
+		return floor
+	end
+	bot._basePushFree = nil
 	-- The hold the push's kill floor reads, in or out of a window (Push.KillPushRimHeld, #400).
 	bot._baseRimHoldAt, bot._baseRimHoldLane, bot._baseRimHoldWave = DotaTime(), rimLane, rim.enemyNear or 0
 	local window = basePushWindow.Read()
@@ -3533,4 +3566,5 @@ function Defend.DefendThink(bot, lane)
 	end
 	return DefendStep(bot, lane, "hg-spot", why, "attack-move", vectorAdd(rim, offset), info)
 end
+Defend.BasePushWindow = basePushWindow
 return Defend
