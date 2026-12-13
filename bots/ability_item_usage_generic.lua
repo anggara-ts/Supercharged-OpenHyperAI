@@ -13816,6 +13816,11 @@ function BuybackUsageThink()
 	if CheckArdmHeroSwap() then
 		return
 	end
+	-- #15 (games 131-132): a second script instance of the player's hero (Dazzle's Nothl Projection) runs no buyback,
+	-- glyph, chat, courier or level-up think; the player's main hero does. Its ability and item use stay.
+	if Fu.IsExtraHeroInstance(bot, "buyback") then
+		return
+	end
 	Usage.WatchFountainPings()
 	if bot.lastBuybackFrameProcessTime == nil then
 		bot.lastBuybackFrameProcessTime = DotaTime()
@@ -13867,6 +13872,9 @@ function CourierUsageThink()
 	if CheckArdmHeroSwap() then
 		return
 	end
+	if Fu.IsExtraHeroInstance(bot, "courier") then
+		return
+	end
 	if bot.lastCourierFrameProcessTime == nil then
 		bot.lastCourierFrameProcessTime = DotaTime()
 	end
@@ -13880,6 +13888,9 @@ function CourierUsageThink()
 end
 function AbilityLevelUpThink()
 	if CheckArdmHeroSwap() then
+		return
+	end
+	if Fu.IsExtraHeroInstance(bot, "levelup") then
 		return
 	end
 	Usage.AnswerPosRequest()

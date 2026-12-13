@@ -153,6 +153,95 @@ local function installUnitCheck(Fu)
 		end
 		return false
 	end
+	-- An extra bot script instance of a hero the player already has (#15, games 131-132): Dazzle's Nothl Projection
+	-- starts a second set of Dazzle scripts at his first cast, and that instance ran the buy, courier, buyback and
+	-- level-up thinks all game (270 `[SHy-BUY] ... buy-failed` lines from the leftover unit, ~1.5 ms/s of script
+	-- time). The unit is extra when a team member (GetTeamMember, as for Meepo's clones above) is another handle of
+	-- the same hero for the same player. Meepo's clones and Arc Warden's Tempest Double keep their own rules, and in
+	-- All Random Deathmatch the scripts follow the player's new hero themselves, so none of those is marked here.
+	-- The answer is checked again every second: a unit is marked only while a team member says so.
+	local EXTRA_INSTANCE_OWN_RULES = { npc_dota_hero_meepo = true, npc_dota_hero_arc_warden = true }
+	local EXTRA_INSTANCE_RECHECK = 1
+	local EXTRA_INSTANCE_MAX_LINES = 6
+	local firstHeroOfPlayer = {}
+	local function ExtraInstanceLine(unit, extra, mainSlot, from)
+		local modifiers = {}
+		for i = 0, math.min(unit:NumModifiers() or 0, 12) - 1 do
+			modifiers[#modifiers + 1] = tostring(unit:GetModifierName(i))
+		end
+		local slot5 = unit:GetAbilityInSlot(5)
+		local ownSlot = "-"
+		for i = 1, 5 do
+			if GetTeamMember(i) == unit then
+				ownSlot = tostring(i)
+			end
+		end
+		local first = firstHeroOfPlayer[unit:GetPlayerID()]
+		print(
+			string.format(
+				"[SHy-INSTANCE] t=%.0f %s %s from=%s pid=%s alive=%s invuln=%s illusion=%s slot5=%s teamSlot=%s mainSlot=%s first=%s modifiers=%s",
+				DotaTime(),
+				string.gsub(unit:GetUnitName(), "npc_dota_hero_", ""),
+				extra and "second-instance" or "second-instance-off",
+				tostring(from),
+				tostring(unit:GetPlayerID()),
+				tostring(unit:IsAlive()),
+				tostring(unit:IsInvulnerable()),
+				tostring(unit:IsIllusion()),
+				slot5 ~= nil and tostring(slot5:GetName()) or "-",
+				ownSlot,
+				tostring(mainSlot or "-"),
+				first == unit and "yes" or "no",
+				#modifiers > 0 and table.concat(modifiers, ",") or "-"
+			)
+		)
+	end
+	-- from: the think asking, for the log line.
+	function Fu.IsExtraHeroInstance(unit, from)
+		if unit == nil or unit:IsNull() or not unit:IsHero() then
+			return false
+		end
+		local now = DotaTime()
+		if unit._extraInstanceAt ~= nil and now < unit._extraInstanceAt + EXTRA_INSTANCE_RECHECK then
+			return unit._extraInstance == true
+		end
+		unit._extraInstanceAt = now
+		local name = unit:GetUnitName()
+		local pid = unit:GetPlayerID()
+		if pid ~= nil and pid >= 0 and firstHeroOfPlayer[pid] == nil then
+			firstHeroOfPlayer[pid] = unit
+		end
+		local extra, mainSlot = false, nil
+		if not EXTRA_INSTANCE_OWN_RULES[name] and GetGameMode() ~= GAMEMODE_ARDM then
+			for i = 1, 5 do
+				local member = GetTeamMember(i)
+				if
+					member ~= nil
+					and member ~= unit
+					and not member:IsNull()
+					and member:GetUnitName() == name
+					and (pid == nil or pid < 0 or member:GetPlayerID() == pid)
+				then
+					extra, mainSlot = true, i
+					break
+				end
+			end
+		end
+		-- Logged when the answer or the unit's state changes (alive, modifiers), a few lines per unit: which unit the
+		-- extra one is (soul or body, alive or hidden after the Projection) is not known yet.
+		local state = tostring(extra) .. tostring(unit:IsAlive()) .. tostring(unit:NumModifiers())
+		if
+			(extra or unit._extraInstance == true)
+			and state ~= unit._extraInstanceState
+			and (unit._extraInstanceLines or 0) < EXTRA_INSTANCE_MAX_LINES
+		then
+			unit._extraInstanceState = state
+			unit._extraInstanceLines = (unit._extraInstanceLines or 0) + 1
+			pcall(ExtraInstanceLine, unit, extra, mainSlot, from)
+		end
+		unit._extraInstance = extra
+		return extra
+	end
 	function Fu.IsEnemyHero(unit)
 		if unit ~= nil and unit:GetTeam() ~= GetBot():GetTeam() then
 			return true

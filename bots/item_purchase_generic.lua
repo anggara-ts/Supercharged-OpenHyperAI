@@ -1551,6 +1551,10 @@ local function BuyBasicItemTurbo()
 end
 function ItemPurchaseThink()
 	now = DotaTime()
+	-- #15 (games 131-132): a second script instance of the player's hero (Dazzle's Nothl Projection) buys nothing.
+	if Fu.IsExtraHeroInstance(bot, "purchase") then
+		return
+	end
 	-- #15: what a pause changed in the stash, bag and gold ([SHy-BUY] pause-diff).
 	pcall(PauseDiff.Watch, bot)
 	local isStale, currentHero, currentName = Fu.IsStaleARDMHero(bot, botName)
