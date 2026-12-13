@@ -95,6 +95,27 @@ T.test("DropRate: game 132 numbers, window, staleness and a reset", function()
 	T.eq(R.TimeToKill(1.0, R.DropRate(flat, 5)), math.huge, "a Roshan nobody hits: no kill")
 end)
 
+T.test("Verdict: Muerta at t=3949 still rotates with the track filled every 0.5s, as in game", function()
+	local R = rules()
+	-- Roshan's HP between the game-132 readings, linear, one sample per 0.5s from t=3934 to t=3949.
+	local track = nil
+	for i = 0, 30 do
+		local now = 3934 + i * 0.5
+		local hp
+		if now <= 3943 then
+			hp = 0.98 - (now - 3934) / 9 * 0.04
+		elseif now <= 3948 then
+			hp = 0.94 - (now - 3943) / 5 * 0.11
+		else
+			hp = 0.83 - (now - 3948) * 0.01
+		end
+		track = R.NoteHp(track, now, hp)
+	end
+	local ttk = R.TimeToKill(0.82, R.DropRate(track, 3949))
+	T.ok(ttk > 45 and ttk < R.TTK_MAX, "about 51s to kill, got " .. tostring(ttk))
+	T.eq((R.Verdict(0.45, 0.82, ttk, 0)), "rotate", "rotates")
+end)
+
 T.test("CountsInTake: a stepped-out ally counts for 5s after its stamp, then no longer", function()
 	local R = rules()
 	T.eq(R.GRACE, 5, "grace")

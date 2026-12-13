@@ -6,12 +6,14 @@
 -- No enemy hero was near the pit (`enemies=0`, `finish-unsafe(pit=1 foes=0)`).
 -- Roshan only hits one target at a time (npc_units.txt npc_dota_roshan: melee, AttackRange 150, AttackAcquisitionRange
 -- 150, AttackRate 2.0; roshan_slam radius 350), so a hurt hitter steps out of his reach while he hits it and comes
--- back when he turns to someone else. The take is left only when an enemy hero is near, the hitter is below
+-- back when he turns to someone else. Unverified: that Roshan turns to another hitter rather than following a target
+-- that steps 600 away (the game files give his ranges, not his target choice). The take is left only when an enemy hero is near, the hitter is below
 -- DANGER_HP, or the team's time to kill Roshan is unknown or too long.
 -- Pure rules; the game glue is bots/lib/systems/roshan_rotate.lua.
 local RoshanRotateRules = {}
 
--- Below this HP ratio a hitter leaves the take whatever the time to kill (a design line, not game data).
+-- Below this HP ratio a hitter leaves the take whatever the time to kill (a design line, not game data). The same as
+-- RetreatRules.CREEP_LOW_HP: below it the retreat's creep-low rule takes a hero Roshan hits out of the Roshan mode.
 RoshanRotateRules.DANGER_HP = 0.25
 -- Roshan HP ratio at which the team has done 40% of him: from here finishing is strongly preferred.
 RoshanRotateRules.DONE_HP = 0.6

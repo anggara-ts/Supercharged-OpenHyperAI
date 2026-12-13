@@ -81,7 +81,9 @@ function RoshanRotate.Stay(Fu, unit, hpRatio, roshanHpRatio, roshanHandle)
 	if not (hpRatio < 0.45 or unit._roshHoldOut and hpRatio < 0.6) then
 		return false
 	end
-	local pit = Fu.GetCurrentRoshanLocation()
+	-- Roshan himself when seen (the take follows him; the clock pit can be the other lair around the day / night
+	-- change), else the clock pit.
+	local pit = seen and roshanHandle:GetLocation() or Fu.GetCurrentRoshanLocation()
 	if pit == nil or GetUnitToLocationDistance(unit, pit) > Rules.TAKE_RANGE then
 		return false
 	end
