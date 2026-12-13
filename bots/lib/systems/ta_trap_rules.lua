@@ -198,15 +198,22 @@ end
 -- 50 and trap_bonus_damage 200/300/400 over trap_max_charge_duration 3.5. A trap put on the enemy is sprung `leaving` as
 -- it walks out, under a second old: 20% slow, no damage (game 131: 11 of 35 chase traps sprung so under 1.5 s). On the
 -- path ahead, the trap charges while the enemy walks to it.
--- Lead: the enemy is still inside the radius at full charge when ahead + TRAP_RADIUS >= speed * (CHARGE_TIME + cast
--- point), so lead (seconds of its speed, cast point added on top) = CHARGE_TIME - TRAP_RADIUS / speed, between
--- ESCAPE_LEAD_MIN and ESCAPE_LEAD_MAX (300 speed: 2.17 s, 741 ahead; 350: 2.36 s, 931 ahead). ahead stays between
--- ESCAPE_AHEAD_MIN and ESCAPE_AHEAD_MAX; nearer than ESCAPE_AHEAD_MIN (cast range or terrain) there is no escape trap.
+-- Lead: Spring sets an uncharged trap off as "leaving" once the enemy's spot SPRING_EARLY ahead (the hero file's 0.5 s
+-- look-ahead, plus half of the 0.3 s trap think) is out of the radius. A runner going straight through is still
+-- inside at full charge when ahead + TRAP_RADIUS >= speed * (cast point + CHARGE_TIME + SPRING_EARLY), so lead
+-- (seconds of its speed, cast point added on top) = CHARGE_TIME + SPRING_EARLY - TRAP_RADIUS / speed, between
+-- ESCAPE_LEAD_MIN and ESCAPE_LEAD_MAX (250 speed: 2.55 s, 713 ahead; 300: 2.82 s, 935 ahead). ahead stays between
+-- ESCAPE_AHEAD_MIN and ESCAPE_AHEAD_MAX (a faster enemy gets a trap about 90% charged); nearer than ESCAPE_AHEAD_MIN
+-- (cast range or terrain) there is no escape trap.
+Rules.SPRING_EARLY = 0.65
 Rules.ESCAPE_LEAD_MIN = 1.5
-Rules.ESCAPE_LEAD_MAX = 2.5
+Rules.ESCAPE_LEAD_MAX = 3.0
 Rules.ESCAPE_AHEAD_MIN = 400
 Rules.ESCAPE_AHEAD_MAX = 1000
 Rules.ESCAPE_STEP = 50
+-- An escape trap no enemy hero has entered this long after it went down missed: it is retired (springs as stale,
+-- entered=no) so the budget gets the charge back.
+Rules.ESCAPE_MISS_TIME = 8
 -- An enemy this slow (a 50% trap slow or more on a 300-350 hero) or rooted / stunned cannot walk out of a trap put on it.
 Rules.PINNED_SPEED = 250
 
@@ -217,7 +224,7 @@ function Rules.EscapeLead(speed)
 	end
 	return math.max(
 		Rules.ESCAPE_LEAD_MIN,
-		math.min(Rules.ESCAPE_LEAD_MAX, Rules.CHARGE_TIME - Rules.TRAP_RADIUS / speed)
+		math.min(Rules.ESCAPE_LEAD_MAX, Rules.CHARGE_TIME + Rules.SPRING_EARLY - Rules.TRAP_RADIUS / speed)
 	)
 end
 

@@ -288,9 +288,9 @@ end)
 -- chase and retreat traps go on the escape path, far enough ahead that the enemy is still inside at full charge.
 T.test("ta traps: game 132 - the escape lead keeps the enemy inside until the trap is charged", function()
 	local R = rules()
-	T.near(R.EscapeLead(300), 3.5 - 400 / 300, 1e-9, "300 speed: 2.17 s")
-	T.eq(R.EscapeLead(200), 1.5, "slow enemy: the minimum lead")
-	T.eq(R.EscapeLead(550), 2.5, "fast enemy: the maximum lead")
+	T.near(R.EscapeLead(300), 3.5 + 0.65 - 400 / 300, 1e-9, "300 speed: 2.82 s")
+	T.eq(R.EscapeLead(120), 1.5, "slow enemy: the minimum lead")
+	T.eq(R.EscapeLead(550), 3.0, "fast enemy: the maximum lead")
 	T.eq(R.EscapeLead(nil), 1.5)
 	local spot, ahead, lead = R.EscapeSpot(
 		{ x = 0, y = 0 },
@@ -305,12 +305,43 @@ T.test("ta traps: game 132 - the escape lead keeps the enemy inside until the tr
 	T.near(spot.x, ahead, 1e-6, "along its movement")
 	T.near(spot.y, 0, 1e-6)
 	T.ok(ahead >= 400 and ahead <= 1000, "400-1000 ahead")
-	-- It walks in at its speed; the trap appears after the 0.3 cast point and is charged 3.5 s later.
-	T.ok((ahead + R.TRAP_RADIUS) / 300 - 0.3 >= R.CHARGE_TIME - 1e-6, "still inside at full charge")
 	local _, fastAhead = R.EscapeSpot({ x = 0, y = 0 }, { x = 1, y = 0 }, nil, 550, nil, 3000, { x = 0, y = 0 })
 	T.eq(fastAhead, R.ESCAPE_AHEAD_MAX, "never more than 1000 ahead")
 	local _, slowAhead = R.EscapeSpot({ x = 0, y = 0 }, { x = 1, y = 0 }, nil, 100, nil, 3000, { x = 0, y = 0 })
 	T.eq(slowAhead, R.ESCAPE_AHEAD_MIN, "never less than 400 ahead")
+end)
+
+-- A runner going straight through the escape trap, Templar near: the trap appears after the 0.3 s cast point, thinks
+-- every 0.3 s (at any phase) and looks 0.5 s ahead (hero_templar_assassin.lua TRAP_LOOK_AHEAD). Its first spring is
+-- charged: the enemy does not walk out before 3.5 s.
+T.test("ta traps: game 132 - a straight runner reaches the escape trap's spring only when it is charged", function()
+	local R = rules()
+	for _, speed in ipairs({ 250, 300 }) do
+		local _, ahead = R.EscapeSpot({ x = 0, y = 0 }, { x = 1, y = 0 }, nil, speed, nil, 3000, { x = 0, y = 0 })
+		for _, phase in ipairs({ 0, 0.1, 0.2 }) do
+			local first
+			for k = 0, 40 do
+				local t = 0.3 + phase + k * 0.3
+				local x = speed * t
+				local spring, why, _, charged = R.Spring({
+					age = t - 0.3,
+					kind = "fight",
+					enemies = { { dist = math.abs(x - ahead), distSoon = math.abs(x + speed * 0.5 - ahead) } },
+					taNear = true,
+				})
+				if spring then
+					first = { why = why, charged = charged, age = t - 0.3 }
+					break
+				end
+			end
+			T.ok(first ~= nil, "it springs at " .. speed)
+			T.eq(
+				first.charged,
+				true,
+				string.format("speed %d phase %.1f: %s at age %.2f", speed, phase, first.why, first.age)
+			)
+		end
+	end
 end)
 
 T.test("ta traps: game 132 - the escape spot stays in cast range and on passable ground", function()

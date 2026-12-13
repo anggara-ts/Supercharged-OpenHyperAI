@@ -311,6 +311,8 @@ end
 -- The ask waits this long for the outpost mode's hold (MELD_HOLD_MODE, BOT_MODE_OUTPOST) before the hide is dropped.
 local MELD_ASK_WAIT = 1.0
 local MELD_HOLD_MODE = BOT_MODE_OUTPOST or 26
+local MELD_SEEN_BACKOFF = 20
+local MELD_SEEN_WHY = { damaged = true, truesight = true, dust = true, gem = true, visible = true, near = true }
 function X.MeldRevealed()
 	if bot:HasModifier("modifier_truesight") then
 		return "truesight"
@@ -340,7 +342,7 @@ function X.MeldNearest(enemies)
 	return nearest
 end
 function X.ConsiderMeldHide()
-	if bot._taMeldHide ~= nil or not Fu.IsRetreating(bot) then
+	if bot._taMeldHide ~= nil or not Fu.IsRetreating(bot) or DotaTime() < (bot._taMeldHideBackoffUntil or -1) then
 		return false
 	end
 	local enemyHeroes = Fu.GetNearbyHeroes(bot, MeldHide.CLEAR_RANGE, true, BOT_MODE_NONE)
@@ -389,7 +391,13 @@ end
 -- The ask: cast Meld once the outpost mode has her (no order from its Think), then hold. False when the ask is
 -- dropped (another mode kept her for MELD_ASK_WAIT, Meld is not castable or an enemy is on her).
 function X.MeldHideAskStep(hide, now)
-	if bot:GetActiveMode() == MELD_HOLD_MODE and meldAbility:IsFullyCastable() then
+	-- The outpost mode is active for the hold only while it set its hold flag (its Chain Frost spread or ward return
+	-- would move her).
+	if
+		bot:GetActiveMode() == MELD_HOLD_MODE
+		and now < (bot._outpostHoldUntil or -1)
+		and meldAbility:IsFullyCastable()
+	then
 		bot:Action_UseAbility(meldAbility)
 		hide.at = now
 		bot._taMeldHideUntil = now + MeldHide.MAX_TIME + 0.5
@@ -474,6 +482,11 @@ function X.MeldHideTick()
 	bot._castHoldUntil = nil
 	-- The after line compares deaths with the start's count when she died in the hide (it then says died=yes).
 	local deathsNow = why == "died" and hide.deaths or (GetHeroDeaths(bot:GetPlayerID()) or 0)
+	-- Seen or hit through the hide: no new hide for MELD_SEEN_BACKOFF (a reveal the API does not show, such as a Sentry
+	-- Ward if modifier_truesight does not read, would otherwise loop hide, hit, hide as Meld comes back).
+	if MELD_SEEN_WHY[why] then
+		bot._taMeldHideBackoffUntil = now + MELD_SEEN_BACKOFF
+	end
 	bot._taMeldHideAfter = { at = now, why = why, deaths = deathsNow }
 	X.TrapLog(
 		nil,
@@ -828,6 +841,12 @@ function X.TrapThink(minion, selfTrapAbility)
 	local push = taNear and (Fu.IsPushing(bot) or bot:GetActiveMode() == BOT_MODE_FARM)
 	local maxTraps = X.MaxTraps()
 	local age = now - record.first
+	-- An escape-path trap no enemy hero walked into (game 132 fix): retired, so it springs as stale with entered=no and
+	-- the budget gets its charge back.
+	if record.spot == "escape" and not record.entered and not record.retire and age >= TrapRules.ESCAPE_MISS_TIME then
+		record.retire = true
+		X.TrapLog(nil, 0, "trap-retire why=missed cast=%s age=%.0f", record.cast or "-", age)
+	end
 	local spring, why, index, charged = TrapRules.Spring({
 		age = age,
 		chargeTime = X.TrapChargeTime(),
