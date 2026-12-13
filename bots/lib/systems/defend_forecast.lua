@@ -700,7 +700,10 @@ local function Tick()
 		end
 		-- A contest counts only for the lane that has, or gets, the forecast: with no forecast now, any lane may get it.
 		local mayContest = previous == nil or (previous.lane == entry.lane and previous.tier == entry.tier)
-		if lowNow and not (read ~= nil and read.on and mayContest) then
+		-- Only a real contest keeps it: one with their heroes near (CommitContests turns on or keeps only those; with
+		-- theirs=0 a latched tower read "even" and would have got a pre-defend with no contest-on).
+		local contested = read ~= nil and read.on and read.theirs > 0 and mayContest
+		if lowNow and not contested then
 			givenUp[entry.lane] = { tier = entry.tier, hp = hp, loc = entry.tower:GetLocation() }
 			table.remove(lanes, index)
 			byLane[entry.lane] = nil
@@ -844,11 +847,14 @@ local function Tick()
 		local dist = GetUnitToLocationDistance(member, towerLoc)
 		local eta = DefendLaneRules.DefenderEta(dist, speed, tpReady, 0)
 		local refused = Refused(member, contest, now)
-		local release = refused
-			or RELEASE_MODES[mode] == true
-			or (FIGHT_MODES[mode] == true and dist > RELEASE_NEAR)
-			or (defendLane ~= nil and defendLane ~= forecast.lane)
-			or hp < Rules.MIN_HP
+		-- releaseWhy: which term released it (forecast-act drop=release:<why>).
+		local releaseWhy = (refused and "refused")
+			or (RELEASE_MODES[mode] == true and tostring(BotMode[mode] or mode))
+			or (FIGHT_MODES[mode] == true and dist > RELEASE_NEAR and "fight-far")
+			or ((defendLane ~= nil and defendLane ~= forecast.lane) and "other-lane")
+			or (hp < Rules.MIN_HP and "hp")
+			or nil
+		local release = releaseWhy ~= nil
 		if release and sentIds[id] then
 			member._forecastReleaseAt = now
 		end
@@ -871,6 +877,7 @@ local function Tick()
 			value = DefendForecast.BotValue(member),
 			reach = CanReach(member, tpReady, dist, speed),
 			release = release,
+			releaseWhy = releaseWhy,
 			sentFor = st.sentAt[id] ~= nil and now - st.sentAt[id] or nil,
 			-- Not read by the plan: forecast-absent and forecast-check.
 			dist = dist,
@@ -1026,7 +1033,8 @@ local function Tick()
 					value ~= nil and tostring(value.disableSpell or value.clearSpell or "-") or "-",
 					decision,
 					tostring(act.late == true),
-					tostring(act.drop or "-")
+					act.drop == "release" and ("release:" .. tostring(byId[id] ~= nil and byId[id].releaseWhy or "?"))
+						or tostring(act.drop or "-")
 				)
 			)
 		end

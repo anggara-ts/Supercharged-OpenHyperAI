@@ -240,6 +240,63 @@ T.test(
 	end
 )
 
+T.test("defend forecast (game 132 fix): a given-up tower stays given up with no hero near it", function()
+	-- Radiant mid T2, t=2301 given up, t=2304 a new forecast sent three bots with no contest: the heroes had dropped out
+	-- of the given-up read while the forecast still counted them near the fallen T1's spot.
+	local g, F, bot = contestSetup()
+	setTp(false)
+	Stub.time = 860
+	F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
+	T.eq(#lines("forecast-end lane=bot tier=2 why=given-up"), 1, "given up")
+	setTp(true)
+	-- Their five 900 from the T1's spot, over 2500 from the T2: a forecast reason, but nobody in the given-up read and
+	-- theirs=0 for a contest.
+	for _, unit in ipairs(Stub.teams[TEAM_RADIANT]) do
+		unit._loc = Vector(6200, -2500, 0)
+	end
+	local laneLines, sentLines = #lines("forecast-lane"), #lines("forecast-act act=pre-defend")
+	for _, at in ipairs({ 862, 871, 873, 876 }) do
+		Stub.time = at
+		F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
+	end
+	T.eq(#lines("forecast-lane"), laneLines, "no new forecast for the given-up tower")
+	T.eq(#lines("forecast-act act=pre-defend"), sentLines, "nobody sent")
+	T.eq(#lines("contest-on"), 1, "no contest without their heroes there")
+	T.eq(F.GivenUpTower(g.t2), true)
+	-- Their five come back to the tower and our five can TP in: a real contest defends it again.
+	for _, unit in ipairs(Stub.teams[TEAM_RADIANT]) do
+		unit._loc = Vector(6000, -1500, 0)
+	end
+	Stub.time = 877
+	F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
+	T.eq(#lines("contest-on"), 2, "contested")
+	T.eq(F.GivenUpTower(g.t2), false)
+	T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
+end)
+
+T.test("defend forecast (game 132 fix): a sent bot still far after 10s prints forecast-absent once", function()
+	local g = setup()
+	local F, bot = g.Forecast, g.bot
+	F.DefendDesire(bot, LANE_BOT, 0, "no-heroes")
+	g.t1._alive = false
+	Stub.time = 856
+	F.DefendDesire(bot, LANE_BOT, 0, "no-heroes")
+	g.midT1._alive = false
+	Stub.time = 858
+	T.eq(F.DefendDesire(bot, LANE_BOT, 0.1, "no-heroes"), 0.75, "sent with a TP ready")
+	-- 869: still at the mid T1 in its push mode, 8000 away, TP still ready.
+	Stub.time = 869
+	F.DefendDesire(bot, LANE_BOT, 0.1, "no-heroes")
+	local absent = lines("juggernaut forecast-absent")
+	T.eq(#absent, 1, "one line")
+	T.ok(string.find(absent[1], "why=mode", 1, true), absent[1])
+	T.ok(string.find(absent[1], "tp=true/true", 1, true), absent[1])
+	Stub.time = 871
+	F.DefendDesire(bot, LANE_BOT, 0.1, "no-heroes")
+	T.eq(#lines("juggernaut forecast-absent"), 1, "once per send")
+	T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
+end)
+
 T.test("defend forecast: no forecast while enemies are at our base, nor for two heroes", function()
 	local g = setup()
 	local F, bot = g.Forecast, g.bot
