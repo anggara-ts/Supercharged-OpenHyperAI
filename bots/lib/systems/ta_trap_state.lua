@@ -11,6 +11,7 @@ local byPlayer = {}
 -- The state of one Templar Assassin:
 --   records   live traps by key ({ key, x, y, first, last, kind, lane, creepDist, side, retire, sprung, hit, ... })
 --   pending   the lane or vision trap just ordered ({ x, y, kind, lane, creepDist, side, t }) or nil
+--   fightPending the chase or retreat trap just ordered ({ x, y, t, cast, spot = escape | ontarget }) or nil
 --   logTimes  throttles of the [SHy-TA] lines by key
 --   spareLog  the last trap-spare line ({ n, t })
 --   lost      lane mines lost to creeps ({ x, y, t }), for TrapRules.LostBlocked

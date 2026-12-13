@@ -284,6 +284,79 @@ T.test("ta traps: a full budget keeps the spare, or retires the lane's stale min
 	T.eq(r.act, "place", "room in the budget: a new mine, the stale one stays")
 end)
 
+-- Game 132, 13:21 (maintainer: "TA seems to cast trap on enemy instead of behind them where they may escape path"):
+-- chase and retreat traps go on the escape path, far enough ahead that the enemy is still inside at full charge.
+T.test("ta traps: game 132 - the escape lead keeps the enemy inside until the trap is charged", function()
+	local R = rules()
+	T.near(R.EscapeLead(300), 3.5 - 400 / 300, 1e-9, "300 speed: 2.17 s")
+	T.eq(R.EscapeLead(200), 1.5, "slow enemy: the minimum lead")
+	T.eq(R.EscapeLead(550), 2.5, "fast enemy: the maximum lead")
+	T.eq(R.EscapeLead(nil), 1.5)
+	local spot, ahead, lead = R.EscapeSpot(
+		{ x = 0, y = 0 },
+		{ x = 300, y = 0 },
+		nil,
+		300,
+		nil,
+		2000,
+		{ x = -500, y = 0 }
+	)
+	T.near(ahead, 300 * (lead + 0.3), 1e-6, "lead plus the 0.3 cast point of its speed")
+	T.near(spot.x, ahead, 1e-6, "along its movement")
+	T.near(spot.y, 0, 1e-6)
+	T.ok(ahead >= 400 and ahead <= 1000, "400-1000 ahead")
+	-- It walks in at its speed; the trap appears after the 0.3 cast point and is charged 3.5 s later.
+	T.ok((ahead + R.TRAP_RADIUS) / 300 - 0.3 >= R.CHARGE_TIME - 1e-6, "still inside at full charge")
+	local _, fastAhead = R.EscapeSpot({ x = 0, y = 0 }, { x = 1, y = 0 }, nil, 550, nil, 3000, { x = 0, y = 0 })
+	T.eq(fastAhead, R.ESCAPE_AHEAD_MAX, "never more than 1000 ahead")
+	local _, slowAhead = R.EscapeSpot({ x = 0, y = 0 }, { x = 1, y = 0 }, nil, 100, nil, 3000, { x = 0, y = 0 })
+	T.eq(slowAhead, R.ESCAPE_AHEAD_MIN, "never less than 400 ahead")
+end)
+
+T.test("ta traps: game 132 - the escape spot stays in cast range and on passable ground", function()
+	local R = rules()
+	local enemyPos, me, dir = { x = 0, y = 0 }, { x = -500, y = 0 }, { x = 1, y = 0 }
+	local spot, ahead = R.EscapeSpot(enemyPos, dir, nil, 300, nil, 1000, me)
+	T.ok(R.Dist(spot, me) <= 1000, "inside the 1000 cast range")
+	T.ok(ahead >= R.ESCAPE_AHEAD_MIN and ahead < 740, "stepped back toward the enemy")
+	local none, why = R.EscapeSpot(enemyPos, dir, nil, 300, nil, 800, me)
+	T.eq(none, nil, "no spot 400 ahead in range: no escape trap, not one on the enemy")
+	T.eq(why, "range")
+	spot, ahead = R.EscapeSpot(enemyPos, dir, nil, 300, nil, 2000, me, function(s)
+		return s.x < 600
+	end)
+	T.ok(spot.x < 600 and ahead >= R.ESCAPE_AHEAD_MIN, "stepped back off the blocked ground")
+	none, why = R.EscapeSpot(enemyPos, dir, nil, 300, nil, 2000, me, function()
+		return false
+	end)
+	T.eq(none, nil)
+	T.eq(why, "blocked")
+end)
+
+T.test("ta traps: game 132 - a standing enemy's escape path leads home, away from our chaser", function()
+	local R = rules()
+	local spot = R.EscapeSpot({ x = 0, y = 0 }, nil, { x = 0, y = 3000 }, 300, 2.0, 2000, { x = 0, y = -500 })
+	T.near(spot.x, 0, 1e-6, "toward home when not moving")
+	T.near(spot.y, 300 * 2.3, 1e-6, "lead 2.0 + cast point 0.3 of 300 speed")
+	local none, why = R.EscapeSpot({ x = 0, y = 0 }, nil, nil, 300, nil, 2000, { x = 0, y = 0 })
+	T.eq(none, nil)
+	T.eq(why, "no-dir")
+	local behindChaser, ahead = { x = -1000, y = 0 }, { x = 2000, y = 0 }
+	local home = R.EscapeHome({ x = 0, y = 0 }, { behindChaser, ahead }, { x = -500, y = 0 })
+	T.eq(home, ahead, "the nearer tower lies past our chaser: it runs the other way")
+	T.eq(R.EscapeHome({ x = 0, y = 0 }, { behindChaser }, { x = -500, y = 0 }), behindChaser, "only home left")
+	T.eq(R.EscapeHome({ x = 0, y = 0 }, {}, nil), nil)
+end)
+
+T.test("ta traps: game 132 - on the enemy only when it cannot walk out", function()
+	local R = rules()
+	T.eq((R.OnTarget({ rooted = true, speed = 0 })), true)
+	T.eq(select(2, R.OnTarget({ stunned = true, speed = 300 })), "stunned")
+	T.eq(select(2, R.OnTarget({ speed = 240 })), "slow")
+	T.eq(select(2, R.OnTarget({ speed = 320, low = true })), "low")
+	T.eq((R.OnTarget({ speed = 320 })), false, "a running enemy: the escape path")
+end)
+
 local function enemy(extra)
 	local e = { dist = 200, distSoon = 250, ourDist = 900, ourDistSoon = 900, chased = false, low = false }
 	for key, value in pairs(extra or {}) do
@@ -425,6 +498,34 @@ T.test("ta traps: a fresh trap springs early when the enemy walks out or is low"
 	spring, why = R.Spring({ age = 0.8, kind = "fight", enemies = { enemy({ low = true }) }, allyNear = true })
 	T.eq(spring, true, "a low enemy with an ally there: take the kill now")
 	T.eq(why, "kill")
+end)
+
+T.test("ta traps: game 132 - an enemy walking into an escape-path trap is not leaving", function()
+	local R = rules()
+	local spring, why = R.Spring({
+		age = 0.8,
+		kind = "fight",
+		enemies = { enemy({ dist = 450, distSoon = 300, ourDist = 700, ourDistSoon = 800 }) },
+		taNear = true,
+	})
+	T.eq(spring, false, "still outside, walking in")
+	T.eq(why, "none")
+	spring, why = R.Spring({
+		age = 1.5,
+		kind = "fight",
+		enemies = { enemy({ dist = 380, distSoon = 230, ourDist = 700, ourDistSoon = 800 }) },
+		taNear = true,
+	})
+	T.eq(spring, false, "inside at the edge, heading for the centre: let it charge")
+	T.eq(why, "charging")
+	spring, why = R.Spring({
+		age = 3.6,
+		kind = "fight",
+		enemies = { enemy({ dist = 150, distSoon = 100, ourDist = 700, ourDistSoon = 800 }) },
+		taNear = true,
+	})
+	T.eq(spring, true, "charged with the fleeing enemy inside")
+	T.eq(why, "flee")
 end)
 
 T.test("ta traps: an old mine springs on a fleeing or chased enemy, holds on a lone one", function()

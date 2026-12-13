@@ -192,6 +192,111 @@ function Rules.SpotOk(kind, spot, traps)
 	return nearest >= Rules.SPACING, nearest
 end
 
+-- Chase and retreat traps on the escape path (#390, maintainer, live game 132, 13:21: "TA seems to cast trap on enemy
+-- instead of behind them where they may escape path"). Game data (npc_dota_hero_templar_assassin.txt, 2026-12-11):
+-- AbilityCastPoint 0.3, trap_radius 400, instant_trap_damage 0, slow movement_speed_min 20 rising to movement_speed_max
+-- 50 and trap_bonus_damage 200/300/400 over trap_max_charge_duration 3.5. A trap put on the enemy is sprung `leaving` as
+-- it walks out, under a second old: 20% slow, no damage (game 131: 11 of 35 chase traps sprung so under 1.5 s). On the
+-- path ahead, the trap charges while the enemy walks to it.
+-- Lead: the enemy is still inside the radius at full charge when ahead + TRAP_RADIUS >= speed * (CHARGE_TIME + cast
+-- point), so lead (seconds of its speed, cast point added on top) = CHARGE_TIME - TRAP_RADIUS / speed, between
+-- ESCAPE_LEAD_MIN and ESCAPE_LEAD_MAX (300 speed: 2.17 s, 741 ahead; 350: 2.36 s, 931 ahead). ahead stays between
+-- ESCAPE_AHEAD_MIN and ESCAPE_AHEAD_MAX; nearer than ESCAPE_AHEAD_MIN (cast range or terrain) there is no escape trap.
+Rules.ESCAPE_LEAD_MIN = 1.5
+Rules.ESCAPE_LEAD_MAX = 2.5
+Rules.ESCAPE_AHEAD_MIN = 400
+Rules.ESCAPE_AHEAD_MAX = 1000
+Rules.ESCAPE_STEP = 50
+-- An enemy this slow (a 50% trap slow or more on a 300-350 hero) or rooted / stunned cannot walk out of a trap put on it.
+Rules.PINNED_SPEED = 250
+
+-- The lead in seconds (cast point not included) for an enemy moving at speed.
+function Rules.EscapeLead(speed)
+	if speed == nil or speed <= 0 then
+		return Rules.ESCAPE_LEAD_MIN
+	end
+	return math.max(
+		Rules.ESCAPE_LEAD_MIN,
+		math.min(Rules.ESCAPE_LEAD_MAX, Rules.CHARGE_TIME - Rules.TRAP_RADIUS / speed)
+	)
+end
+
+-- Where a chased enemy runs when it is not moving steadily: of homes ({ { x, y } ... }: its living towers, then its
+-- Ancient or fountain), the nearest one that does not lie past our chaser (chaser { x, y } or nil: the direction to it
+-- points away from the chaser); the nearest one when every home lies past the chaser. nil without homes.
+function Rules.EscapeHome(enemyPos, homes, chaserPos)
+	local best, bestDist, any, anyDist
+	for _, home in ipairs(homes or {}) do
+		local d = dist(enemyPos, home)
+		if anyDist == nil or d < anyDist then
+			any, anyDist = home, d
+		end
+		local away = true
+		if chaserPos ~= nil then
+			local hx, hy = home.x - enemyPos.x, home.y - enemyPos.y
+			away = hx * (enemyPos.x - chaserPos.x) + hy * (enemyPos.y - chaserPos.y) > 0
+		end
+		if away and (bestDist == nil or d < bestDist) then
+			best, bestDist = home, d
+		end
+	end
+	return best or any
+end
+
+-- The trap spot on the enemy's escape path.
+--   enemyPos   { x, y } the enemy now; dirOrNil { x, y } its movement direction when steady (any length), else nil
+--   homePos    { x, y } where it runs when not moving steadily (EscapeHome; for a retreat trap: Templar herself)
+--   speed      its movement speed; lead seconds of it ahead (EscapeLead when nil); castPoint added (0.3 when nil)
+--   castRange, myPos  the trap's cast range and Templar; passable optional function(spot) -> bool
+-- The spot goes lead + castPoint of speed ahead (ESCAPE_AHEAD_MIN..MAX), and steps back toward the enemy by ESCAPE_STEP
+-- until it is in cast range and passable. Returns spot, ahead (its distance from the enemy), lead; or nil, why: no-dir
+-- (neither a direction nor a home), range (no spot ESCAPE_AHEAD_MIN or more ahead in cast range), blocked (none
+-- passable).
+function Rules.EscapeSpot(enemyPos, dirOrNil, homePos, speed, lead, castRange, myPos, passable, castPoint)
+	local dx, dy
+	if dirOrNil ~= nil then
+		dx, dy = dirOrNil.x, dirOrNil.y
+	elseif homePos ~= nil then
+		dx, dy = homePos.x - enemyPos.x, homePos.y - enemyPos.y
+	end
+	local len = dx ~= nil and math.sqrt(dx * dx + dy * dy) or 0
+	if len < 1 then
+		return nil, "no-dir"
+	end
+	dx, dy = dx / len, dy / len
+	lead = lead or Rules.EscapeLead(speed)
+	local ahead = (speed or 0) * (lead + (castPoint or 0.3))
+	ahead = math.max(Rules.ESCAPE_AHEAD_MIN, math.min(Rules.ESCAPE_AHEAD_MAX, ahead))
+	local why = "range"
+	while ahead >= Rules.ESCAPE_AHEAD_MIN do
+		local spot = { x = enemyPos.x + dx * ahead, y = enemyPos.y + dy * ahead }
+		if dist(spot, myPos) <= (castRange or 0) then
+			if passable == nil or passable(spot) then
+				return spot, ahead, lead
+			end
+			why = "blocked"
+		end
+		ahead = ahead - Rules.ESCAPE_STEP
+	end
+	return nil, why
+end
+
+-- May a chase trap go on the enemy itself? Only when it cannot walk out before the trap charges: rooted, stunned or
+-- slower than PINNED_SPEED, or low (it dies to the uncharged spring's slow plus our hits: Spring's kill reason).
+-- s: { rooted, stunned, speed, low }. Returns ok, why (rooted | stunned | slow | low).
+function Rules.OnTarget(s)
+	if s.rooted then
+		return true, "rooted"
+	elseif s.stunned then
+		return true, "stunned"
+	elseif s.speed ~= nil and s.speed < Rules.PINNED_SPEED then
+		return true, "slow"
+	elseif s.low then
+		return true, "low"
+	end
+	return false
+end
+
 -- The mine spot of one lane: from the lane front toward the enemy's next tower, AHEAD at most, and never closer to that
 -- tower than TOWER_RANGE + TOWER_PAD. front and tower are { x, y }. Returns the spot, or nil and why (no-tower: the lane
 -- has no enemy tower left; tower: the front already stands in that tower's reach).

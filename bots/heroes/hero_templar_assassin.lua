@@ -501,6 +501,12 @@ function X.NoteTrap(minion, now)
 			record.creepDist, record.side = trapState.pending.creepDist, trapState.pending.side
 			trapState.pending = nil
 		end
+		-- A chase or retreat trap (game 132 fix): its cast kind and how its spot was chosen, for the trap-spring line.
+		local fight = trapState.fightPending
+		if record.kind == "fight" and fight ~= nil and now - fight.t <= 3 and TrapRules.Dist(fight, record) <= 200 then
+			record.cast, record.spot = fight.cast, fight.spot
+			trapState.fightPending = nil
+		end
 		trapState.records[key] = record
 		if record.kind == "mine" then
 			local live = #X.LiveTrapRecords(now)
@@ -582,6 +588,10 @@ function X.TrapThink(minion, selfTrapAbility)
 			end
 			enemies[#enemies + 1] = entry
 			enemyHandles[#enemies] = enemy
+			-- entered (game 132 fix): an enemy hero has stood inside this trap's radius (the trap-spring line).
+			if entry.dist <= trapRadius - TrapRules.INSIDE_PAD then
+				record.entered = true
+			end
 		end
 	end
 	-- heroHit: an enemy hero attacks the trap (else creeps hurt it: trap-lost why=creeps).
@@ -637,12 +647,15 @@ function X.TrapThink(minion, selfTrapAbility)
 		X.TrapLog(
 			"spring" .. record.key,
 			3,
-			"trap-spring age=%.1f why=%s enemy=%s charged=%s kind=%s",
+			"trap-spring age=%.1f why=%s enemy=%s charged=%s kind=%s cast=%s spot=%s entered=%s",
 			age,
 			why,
 			enemyName,
 			charged and "yes" or "no",
-			record.kind
+			record.kind,
+			record.cast or "-",
+			record.spot or "-",
+			record.entered and "yes" or "no"
 		)
 	elseif (why == "charging" or why == "hold") and record.waitWhy ~= why then
 		record.waitWhy = why
@@ -746,31 +759,108 @@ function X.TrapsAndPending(now)
 end
 -- trap-cast / trap-skip (#390): one line per cast with its spot and the distance to the nearest live trap, so a game
 -- shows the spacing. kind: fight, chase, retreat, lane, vision.
-function X.LogTrapCast(kind, spot, nearest)
+function X.LogTrapCast(kind, spot, nearest, placed)
 	local now = DotaTime()
 	local live = #X.LiveTrapRecords(now)
+	-- placed (chase and retreat traps, game 132 fix): spot=escape (on the escape path, lead seconds and ahead units in
+	-- front of the enemy) or spot=ontarget (on the enemy: why rooted, stunned, slow or low).
+	local suffix = ""
+	if placed ~= nil then
+		suffix = string.format(
+			" spot=%s lead=%.1f ahead=%.0f why=%s",
+			placed.kind,
+			placed.lead or 0,
+			placed.ahead or 0,
+			placed.why or "-"
+		)
+	end
 	X.TrapLog(
 		nil,
 		0,
-		"trap-cast kind=%s at=%.0f,%.0f nearest=%.0f live=%d max=%d",
+		"trap-cast kind=%s at=%.0f,%.0f nearest=%.0f live=%d max=%d%s",
 		kind,
 		spot.x,
 		spot.y,
 		nearest == math.huge and -1 or nearest,
 		live,
-		X.MaxTraps()
+		X.MaxTraps(),
+		suffix
 	)
 end
 -- A fight, chase or retreat trap order at spot (a running enemy hero): only where no live trap already covers it
--- (TrapRules.SpotOk), else nothing is cast and trap-skip is logged (throttled, 5 s).
-function X.FightTrap(kind, spot)
-	local ok, nearest = TrapRules.SpotOk("fight", spot, X.TrapsAndPending(DotaTime()))
+-- (TrapRules.SpotOk), else nothing is cast and trap-skip is logged (throttled, 5 s). placed: how the spot was chosen
+-- (X.EscapeTrapSpot or on the target), kept in trapState.fightPending so the trap's record and its trap-spring line
+-- carry it.
+function X.FightTrap(kind, spot, placed)
+	local now = DotaTime()
+	local ok, nearest = TrapRules.SpotOk("fight", spot, X.TrapsAndPending(now))
 	if not ok then
 		X.TrapLog("skip" .. kind, 5, "trap-skip why=too-close kind=%s nearest=%.0f", kind, nearest)
 		return false
 	end
-	X.LogTrapCast(kind, spot, nearest)
+	X.LogTrapCast(kind, spot, nearest, placed)
+	trapState.fightPending = { x = spot.x, y = spot.y, t = now, cast = kind, spot = placed and placed.kind or "-" }
 	return true
+end
+-- Where a chased enemy runs when it is not moving steadily: its living lane towers and its Ancient.
+function X.EnemyHomes()
+	local homes = {}
+	local enemyTeam = GetOpposingTeam()
+	for _, lane in ipairs({ LANE_TOP, LANE_MID, LANE_BOT }) do
+		for _, towerId in ipairs(laneTowers[lane]) do
+			local tower = GetTower(enemyTeam, towerId)
+			if tower ~= nil and not tower:IsNull() and tower:IsAlive() then
+				local location = tower:GetLocation()
+				homes[#homes + 1] = { x = location.x, y = location.y }
+			end
+		end
+	end
+	local ancient = GetAncient(enemyTeam)
+	if ancient ~= nil and not ancient:IsNull() then
+		local location = ancient:GetLocation()
+		homes[#homes + 1] = { x = location.x, y = location.y }
+	end
+	return homes
+end
+-- The chase or retreat trap spot on the enemy's escape path (game 132 fix, TrapRules.EscapeSpot): ahead of its steady
+-- movement, else toward its nearest home away from our chaser (fromPos), or for a retreat trap toward Templar (fromPos).
+-- Returns { at = Vector, kind = "escape", lead, ahead } or nil (trap-skip why=no-dir|range|blocked, 5 s throttle).
+function X.EscapeTrapSpot(enemy, fromPos, castRange, castPoint, kind)
+	local location = enemy:GetLocation()
+	local enemyPos = { x = location.x, y = location.y }
+	local from = { x = fromPos.x, y = fromPos.y }
+	local dir, home = nil, nil
+	if Fu.IsMoving(enemy) and enemy:GetMovementDirectionStability() > 0.9 then
+		local soon = enemy:GetExtrapolatedLocation(1.0)
+		dir = { x = soon.x - location.x, y = soon.y - location.y }
+	elseif kind == "retreat" then
+		home = from
+	else
+		home = TrapRules.EscapeHome(enemyPos, X.EnemyHomes(), from)
+	end
+	local myLocation = bot:GetLocation()
+	local spot, ahead, lead = TrapRules.EscapeSpot(
+		enemyPos,
+		dir,
+		home,
+		enemy:GetCurrentMovementSpeed(),
+		nil,
+		castRange,
+		{ x = myLocation.x, y = myLocation.y },
+		X.IsSpotPassable,
+		castPoint
+	)
+	if spot == nil then
+		X.TrapLog("skipescape" .. kind, 5, "trap-skip why=%s kind=%s spot=escape", ahead, kind)
+		return nil
+	end
+	return {
+		at = Vector(spot.x, spot.y, location.z),
+		kind = "escape",
+		lead = lead,
+		ahead = ahead,
+		why = dir ~= nil and "moving" or "home",
+	}
 end
 -- A lane or vision trap order: remember it, so the trap that appears there gets its kind. Vision traps keep
 -- TrapRules.SPACING from every live trap (a lane mine was checked in ChooseMine); returns none when too close.
@@ -1081,9 +1171,11 @@ function X.ConsiderR()
 				and bot:WasRecentlyDamagedByHero(enemyHero, 2.0)
 				and Fu.CanCastOnNonMagicImmune(enemyHero)
 			then
-				local retreatSpot = enemyHero:GetExtrapolatedLocation(1.0)
-				if X.FightTrap("retreat", retreatSpot) then
-					return BOT_ACTION_DESIRE_MODERATE, retreatSpot
+				-- Retreat cover (game 132 fix): on the chaser's path toward her, lead seconds ahead of it, so it charges
+				-- while the chaser walks in (it was the chaser's spot in 1 s).
+				local spot = X.EscapeTrapSpot(enemyHero, bot:GetLocation(), castRange, castPoint, "retreat")
+				if spot ~= nil and X.FightTrap("retreat", spot.at, spot) then
+					return BOT_ACTION_DESIRE_MODERATE, spot.at
 				end
 			end
 		end
@@ -1095,37 +1187,32 @@ function X.ConsiderR()
 			local allyTarget = Fu.GetProperTarget(teammate)
 			if
 				Fu.IsValidHero(allyTarget)
-				and Fu.IsRunning(allyTarget)
 				and Fu.IsInRange(allyTarget, bot, castRange + 800)
 				and not Fu.IsInRange(allyTarget, bot, bot:GetAttackRange())
 				and Fu.CanCastOnNonMagicImmune(allyTarget)
 			then
-				local predictedLocation = allyTarget:GetExtrapolatedLocation(1.8)
-				if
-					GetUnitToLocationDistance(bot, predictedLocation) <= castRange + 50
-					and allyTarget:GetMovementDirectionStability() > 0.95
-					and IsLocationPassable(predictedLocation)
-				then
-					if X.FightTrap("chase", predictedLocation) then
-						return BOT_ACTION_DESIRE_HIGH, predictedLocation
-					end
-				end
-				predictedLocation = allyTarget:GetExtrapolatedLocation(0.8)
-				if
-					GetUnitToLocationDistance(bot, predictedLocation) <= castRange + 50
-					and allyTarget:GetMovementDirectionStability() > 0.9
-					and IsLocationPassable(predictedLocation)
-				then
-					if X.FightTrap("chase", predictedLocation) then
-						return BOT_ACTION_DESIRE_HIGH, predictedLocation
-					end
-				end
+				-- Game 132 fix (maintainer, 13:21: "TA seems to cast trap on enemy instead of behind them where they may
+				-- escape path"): on the enemy only while it cannot walk out (TrapRules.OnTarget), else on its escape path
+				-- ahead (TrapRules.EscapeSpot); never on a running enemy's current spot.
+				local onTarget, onWhy = TrapRules.OnTarget({
+					rooted = allyTarget:IsRooted(),
+					stunned = allyTarget:IsStunned() or allyTarget:IsHexed() or allyTarget:IsNightmared(),
+					speed = allyTarget:GetCurrentMovementSpeed(),
+					low = X.IsEnemyRegenning({ allyTarget }),
+				})
 				local targetLocation = allyTarget:GetLocation()
-				if
-					GetUnitToLocationDistance(bot, targetLocation) <= castRange + 50
-					and X.FightTrap("chase", targetLocation)
-				then
-					return BOT_ACTION_DESIRE_HIGH, targetLocation
+				if onTarget then
+					if
+						GetUnitToLocationDistance(bot, targetLocation) <= castRange
+						and X.FightTrap("chase", targetLocation, { kind = "ontarget", why = onWhy, ahead = 0 })
+					then
+						return BOT_ACTION_DESIRE_HIGH, targetLocation
+					end
+				elseif Fu.IsRunning(allyTarget) then
+					local spot = X.EscapeTrapSpot(allyTarget, teammate:GetLocation(), castRange, castPoint, "chase")
+					if spot ~= nil and X.FightTrap("chase", spot.at, spot) then
+						return BOT_ACTION_DESIRE_HIGH, spot.at
+					end
 				end
 			end
 		end
