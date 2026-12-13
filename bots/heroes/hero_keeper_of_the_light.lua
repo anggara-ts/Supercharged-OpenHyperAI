@@ -1311,7 +1311,9 @@ function X.LaneHarassAim()
 		maxMana = maxMana,
 		cost = illuminateAbility:GetManaCost(),
 		keepCost = keepCost,
-		heroHit = bot:WasRecentlyDamagedByAnyHero(IlluminateRules.CAST_HIT_WINDOW),
+		-- In Spirit Form the spirit channels: no hit release, so a hit does not stop it.
+		heroHit = not bot:HasModifier("modifier_keeper_of_the_light_spirit_form")
+			and bot:WasRecentlyDamagedByAnyHero(IlluminateRules.CAST_HIT_WINDOW),
 	})
 	if not on then
 		if offWhy == "hit" then

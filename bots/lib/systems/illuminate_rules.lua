@@ -344,7 +344,8 @@ end
 -- second" (WasRecentlyDamagedByAnyHero(1.0)); an attacker hitting about once a second lets that window lapse between
 -- two hits, so a cast went out in the gap and was released on the next frame (t=3671: skip why=danger at t=3670,
 -- cast at t=3671, released at secs=0.0 reason=danger). With 2s at the cast, a hit inside the release's 1s window
--- always came after the cast. 2s covers one attack of a hero with base attack time 1.7 at 100 attack speed.
+-- always came after the cast. 2s covers one attack of a hero with base attack time 1.7 at 100 attack speed (game
+-- files 2026-12-11, npc_dota_hero_*.txt AttackRate: lina 1.6, visage, muerta, shadow_demon, earth_spirit 1.7).
 IlluminateRules.CAST_HIT_WINDOW = 2.0
 
 -- Why a cast of his own channel is skipped, or nil (#378 game 130: casts released at secs=0.0 by the same rules).
