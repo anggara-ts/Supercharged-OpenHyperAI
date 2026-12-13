@@ -2212,6 +2212,10 @@ heroSpecificDesire["npc_dota_hero_keeper_of_the_light"] = function()
 		holdBy = "ask"
 	elseif highPriorityAbility:IsInAbilityPhase() then
 		holdBy = "phase"
+	elseif bot:HasModifier("modifier_keeper_of_the_light_spirit_form") then
+		-- #378 game 133: in Spirit Form a separate spirit channels Illuminate (spirit_form description in
+		-- abilities_english.txt), so only the cast point above holds him; he may walk out (retreat) meanwhile.
+		holdBy = nil
 	elseif bot:IsChanneling() then
 		local activeAbility = bot:GetCurrentActiveAbility()
 		if
@@ -2241,6 +2245,7 @@ heroSpecificDesire["npc_dota_hero_keeper_of_the_light"] = function()
 	local ttd = LastWillRules.SecondsToDie(bot._lastWillHp, now, health)
 	local dangerWhy = IlluminateRules.DangerWhy({
 		heroHit = bot:WasRecentlyDamagedByAnyHero(1.0),
+		enemyNear = #bot:GetNearbyHeroes(IlluminateRules.ENEMY_NEAR_RANGE, true, BOT_MODE_NONE) > 0,
 		hp = hp,
 		ttd = ttd,
 		drops = LastWillRules.Drops(bot._lastWillHp, now, health),

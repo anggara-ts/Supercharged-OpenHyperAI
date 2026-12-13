@@ -1001,12 +1001,22 @@ function X.Danger(remaining, hitWindow)
 	local ttd = LastWillRules.SecondsToDie(bot._lastWillHp, now, health)
 	local why = IlluminateRules.DangerWhy({
 		heroHit = bot:WasRecentlyDamagedByAnyHero(hitWindow or 1.0),
+		enemyNear = X.EnemyHeroNear(),
 		hp = hp,
 		ttd = ttd,
 		drops = LastWillRules.Drops(bot._lastWillHp, now, health),
 		remaining = remaining,
 	})
 	return why, ttd, hp
+end
+-- A visible real enemy hero within IlluminateRules.ENEMY_NEAR_RANGE (#378 game 133).
+function X.EnemyHeroNear()
+	for _, enemyHero in pairs(bot:GetNearbyHeroes(IlluminateRules.ENEMY_NEAR_RANGE, true, BOT_MODE_NONE)) do
+		if Fu.IsValidHero(enemyHero) and enemyHero:CanBeSeen() and not Fu.IsSuspiciousIllusion(enemyHero) then
+			return true
+		end
+	end
+	return false
 end
 -- #378 game 130: would the release rules end a channel cast now at once? IlluminateRules.CastSkipWhy over
 -- IlluminateRules.CAST_HIT_WINDOW. Returns skip why ("danger", "hit" or nil), the danger why, ttd and the HP ratio.
@@ -1018,6 +1028,7 @@ function X.CastSkipWhy(castWhy)
 	local skipWhy, dangerWhy = IlluminateRules.CastSkipWhy({
 		castWhy = castWhy,
 		heroHit = bot:WasRecentlyDamagedByAnyHero(IlluminateRules.CAST_HIT_WINDOW),
+		enemyNear = X.EnemyHeroNear(),
 		hp = hp,
 		ttd = ttd,
 		drops = LastWillRules.Drops(bot._lastWillHp, now, health),
@@ -1083,6 +1094,27 @@ function X.ConsiderIlluminate()
 				)
 			then
 				healTarget, healHp = allyHero, Fu.GetHP(allyHero)
+			end
+		end
+		if healTarget ~= nil then
+			local healSkip = IlluminateRules.SpiritHealSkipWhy({
+				hp = Fu.GetHP(bot),
+				enemyNear = X.EnemyHeroNear(),
+				retreat = bot:GetActiveMode() == BOT_MODE_RETREAT,
+			})
+			if healSkip ~= nil then
+				X.LogKotl(
+					string.format(
+						"spirit-heal-skip why=%s hp=%.2f ally=%s mode=%s",
+						healSkip,
+						Fu.GetHP(bot),
+						(string.gsub(healTarget:GetUnitName(), "npc_dota_hero_", "")),
+						X.ModeName()
+					),
+					"spirit-heal-skip",
+					2
+				)
+				healTarget = nil
 			end
 		end
 		if healTarget ~= nil then

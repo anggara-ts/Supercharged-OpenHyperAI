@@ -311,6 +311,26 @@ end
 IlluminateRules.DANGER_HP = 0.5
 IlluminateRules.DANGER_MARGIN = 0.5
 IlluminateRules.DANGER_DROPS = 2
+-- Under this HP ratio with an enemy hero seen near, a channel is dangerous even with no hit in the last second.
+IlluminateRules.DANGER_LOW_HP = 0.2
+-- Spirit Form heal (#378 game 133, t=2467: asked from retreat at 0.14 HP with heroes near; he died at t=2471). Game
+-- data (abilities_english.txt, keeper_of_the_light_spirit_form_Description): "allows Illuminate to be channeled by a
+-- separate spirit", so his body is not held by the channel; the hold keeps only the cast point.
+IlluminateRules.SPIRIT_HEAL_LOW_HP = 0.3
+IlluminateRules.SPIRIT_HEAL_RETREAT_HP = 0.4
+IlluminateRules.ENEMY_NEAR_RANGE = 1200
+
+-- Why a Spirit Form heal is not started, or nil. s: hp (ratio), enemyNear (enemy hero seen within ENEMY_NEAR_RANGE),
+-- retreat (the active mode is retreat).
+function IlluminateRules.SpiritHealSkipWhy(s)
+	if s.enemyNear and s.hp < IlluminateRules.SPIRIT_HEAL_LOW_HP then
+		return "low-near"
+	end
+	if s.retreat and s.hp < IlluminateRules.SPIRIT_HEAL_RETREAT_HP then
+		return "retreat"
+	end
+	return nil
+end
 
 -- Seconds of the channel left: maxChannel minus the time since castAt (nil: not started, the whole channel).
 function IlluminateRules.ChannelLeft(castAt, now, maxChannel)
@@ -324,6 +344,10 @@ end
 -- last second), hp (HP ratio), ttd (seconds to die; nil when not losing HP or not sampled), drops (HP drops over the
 -- last second), remaining (seconds of channel left).
 function IlluminateRules.DangerWhy(s)
+	-- #378 game 133 (t=2471): at 0.04 HP with one hero near the hold kept him, because no hit landed in the last second.
+	if s.enemyNear and s.hp < IlluminateRules.DANGER_LOW_HP then
+		return "low-near"
+	end
 	if not s.heroHit then
 		return nil
 	end

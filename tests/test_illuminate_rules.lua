@@ -210,6 +210,21 @@ T.test("illuminate: danger releases the channel and drops the hold", function()
 	T.eq(R.DangerWhy(s), "hp", "under half HP and hit: no HP sample needed")
 end)
 
+T.test("illuminate: low HP with an enemy near, and spirit heals (game 133)", function()
+	local R = rules()
+	-- t=2467: 0.14 HP, retreat, visage and shadow_demon near, no hit in the last second.
+	local s = { heroHit = false, enemyNear = true, hp = 0.14, ttd = nil, drops = 0, remaining = 3 }
+	T.eq(R.DangerWhy(s), "low-near", "0.14 HP with an enemy near drops the hold without a hit")
+	s.enemyNear = false
+	T.eq(R.DangerWhy(s), nil, "no enemy near: no danger")
+	s.enemyNear, s.hp = true, 0.3
+	T.eq(R.DangerWhy(s), nil, "0.3 HP, no hit: not low enough")
+	T.eq(R.SpiritHealSkipWhy({ hp = 0.14, enemyNear = true, retreat = true }), "low-near", "game 133 t=2467")
+	T.eq(R.SpiritHealSkipWhy({ hp = 0.35, enemyNear = false, retreat = true }), "retreat", "retreat under 0.4")
+	T.eq(R.SpiritHealSkipWhy({ hp = 0.35, enemyNear = true, retreat = false }), nil, "0.35 with no retreat: heal")
+	T.eq(R.SpiritHealSkipWhy({ hp = 0.9, enemyNear = true, retreat = true }), nil, "healthy: heal")
+end)
+
 T.test("illuminate: a cast checks what its release checks (game 130)", function()
 	local R = rules()
 	T.ok(R.CAST_HIT_WINDOW > 1.0, "the cast looks back further than the release's last second")
