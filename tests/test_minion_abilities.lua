@@ -79,7 +79,7 @@ T.test("familiars: a familiar under 35% HP orders its own Stone Form (no-target 
 	T.eq(familiar.orders[1][1], "cast-self", "a no-target cast")
 	T.eq(familiar.orders[1][2], "visage_summon_familiars_stone_form", "Stone Form")
 	T.ok(printedWith("[SHy-VISAGE]", "familiar-stone ", "why=low-hp", "by=familiar"), "familiar-stone line")
-	T.ok(printedWith("[SHy-VISAGE]", "familiar-stone-state", "ability=found"), "state line")
+	T.ok(printedWith("[SHy-VISAGE]", "stone-state", "ability=found"), "state line")
 	familiar.HasModifier = function(_, name)
 		return name == "modifier_visage_summon_familiars_stone_form_buff"
 	end
@@ -109,7 +109,7 @@ T.test("familiars: a hidden Stone Form handle logs the gate instead of ordering"
 	for _, order in ipairs(familiar.orders) do
 		T.ok(order[1] ~= "cast-self", "no Stone Form order")
 	end
-	T.ok(printedWith("[SHy-VISAGE]", "familiar-stone-skip", "why=low-hp", "blocked=hidden"), "skip line")
+	T.ok(printedWith("[SHy-VISAGE]", "stone-skip", "why=low-hp", "blocked=hidden"), "skip line")
 end)
 
 T.test("familiars: Visage's self-cast picks the hurt familiar closest to him", function()
@@ -137,7 +137,7 @@ T.test("familiars: Visage's self-cast picks the hurt familiar closest to him", f
 	T.eq(why, "low-hp", "because it is hurt")
 	Familiars.NoteStoneOrder(target, why, "hero", owner)
 	T.ok(printedWith("[SHy-VISAGE]", "familiar-stone ", "why=low-hp", "by=hero"), "familiar-stone line")
-	T.ok(printedWith("[SHy-VISAGE]", "familiar-stone-scan", "familiars=1"), "scan line")
+	T.ok(printedWith("[SHy-VISAGE]", "stone-scan", "familiars=1"), "scan line")
 	T.stub.time = 900.5
 	desire = Familiars.ConsiderSelfCast(owner, selfCast)
 	T.eq(desire, BOT_ACTION_DESIRE_NONE, "no second order right after the first")

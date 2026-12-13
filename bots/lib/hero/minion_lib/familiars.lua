@@ -291,7 +291,7 @@ function X.FlushStoneResults()
 	end
 	pendingResults = kept
 end
--- [SHy-VISAGE] familiar-stone-state: once per familiar, what its own Stone Form handle looks like.
+-- [SHy-VISAGE] stone-state: once per familiar, what its own Stone Form handle looks like.
 function X.LogStoneState(minion)
 	if minion._stoneStateLogged then
 		return
@@ -302,7 +302,7 @@ function X.LogStoneState(minion)
 	pcall(
 		print,
 		string.format(
-			"[SHy-VISAGE] t=%.0f visage familiar-stone-state unit=%s ability=%s level=%d hidden=%s trained=%s castable=%s cooldown=%.1f block=%s",
+			"[SHy-VISAGE] t=%.0f visage stone-state unit=%s ability=%s level=%d hidden=%s trained=%s castable=%s cooldown=%.1f block=%s",
 			DotaTime(),
 			tostring(minion:GetUnitName()),
 			found and "found" or "nil",
@@ -315,7 +315,7 @@ function X.LogStoneState(minion)
 		)
 	)
 end
--- [SHy-VISAGE] familiar-stone-skip why= blocked=: a reason to stone held back by a gate, once per familiar per gate.
+-- [SHy-VISAGE] stone-skip why= blocked=: a reason to stone held back by a gate, once per familiar per gate.
 function X.LogStoneSkip(minion, why, blocked)
 	minion._stoneSkipLogged = minion._stoneSkipLogged or {}
 	if minion._stoneSkipLogged[blocked] then
@@ -325,7 +325,7 @@ function X.LogStoneSkip(minion, why, blocked)
 	pcall(
 		print,
 		string.format(
-			"[SHy-VISAGE] t=%.0f visage familiar-stone-skip why=%s blocked=%s hp=%.2f",
+			"[SHy-VISAGE] t=%.0f visage stone-skip why=%s blocked=%s hp=%.2f",
 			DotaTime(),
 			tostring(why),
 			tostring(blocked),
@@ -333,7 +333,7 @@ function X.LogStoneSkip(minion, why, blocked)
 		)
 	)
 end
--- [SHy-VISAGE] familiar-stone-scan: every 60s from Visage, how many familiars his scan finds and how long ago a
+-- [SHy-VISAGE] stone-scan: every 60s from Visage, how many familiars his scan finds and how long ago a
 -- familiar last ran MinionThink (minion-think-age; a large age means the engine does not run it for familiars).
 function X.LogStoneScan(owner, familiar, familiarCount)
 	local now = DotaTime()
@@ -344,7 +344,7 @@ function X.LogStoneScan(owner, familiar, familiarCount)
 	pcall(
 		print,
 		string.format(
-			"[SHy-VISAGE] t=%.0f visage familiar-stone-scan familiars=%d closest-dist=%.0f minion-think-age=%.0f",
+			"[SHy-VISAGE] t=%.0f visage stone-scan familiars=%d closest-dist=%.0f minion-think-age=%.0f",
 			now,
 			familiarCount or 0,
 			familiar ~= nil and GetUnitToUnitDistance(owner, familiar) or -1,
