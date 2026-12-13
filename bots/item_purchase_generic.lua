@@ -1260,8 +1260,25 @@ local function BuyBasicItem()
 	if bot._bbHoldItem ~= nil and bot._bbHoldItem ~= bot.currBuyingBasicItem then
 		bot._bbHoldItem, bot._bbHoldSince, bot._bbHoldReleased = nil, nil, nil
 	end
-	if #bot.currBuyingBasicItemList == 1 or Role.IsPvNMode() then
+	-- #420: the last component of an item no longer drops the buyback reserve. requiredGold is only above
+	-- nextItemCost when the reserve raised it, so the old "last component" case did nothing else (game 136, 80:07:
+	-- Muerta bought a 1600 Scepter recipe from 2859 gold, then died with 2603 against a 3512 buyback and stayed dead
+	-- while the base fell). PvN mode keeps no reserve, as before.
+	if Role.IsPvNMode() then
 		requiredGold = nextItemCost
+	elseif
+		#bot.currBuyingBasicItemList == 1
+		and requiredGold > nextItemCost
+		and bot:GetGold() >= nextItemCost
+		and DotaTime() >= (bot._bbLastLogAt or -999)
+	then
+		bot._bbLastLogAt = DotaTime() + 30
+		BuyLog(
+			"hold-for-buyback last=yes item=%s gold=%d need=%d",
+			ShortItem(bot.currBuyingBasicItem),
+			bot:GetGold(),
+			math.floor(requiredGold)
+		)
 	end
 	if not bot.hasBuyShard and DotaTime() > 12 * 60 then
 		local shardTimeLeft = 15 * 60 - DotaTime()
