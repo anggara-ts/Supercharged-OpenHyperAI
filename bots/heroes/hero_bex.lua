@@ -522,9 +522,6 @@ function X.HorrorsSpot(enemy)
 		X.LogHorrorsHold(dist, reachMax)
 		return nil, dist
 	end
-	if dist > reachMax then
-		return X.ClampToRange(predicted, castRange - BexRules.HORRORS_AIM_INSET), dist
-	end
 	if not BexRules.HorrorsReach(dist, castRange, radius) then
 		return nil, dist
 	end
