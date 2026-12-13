@@ -80,6 +80,8 @@ end
 -- or nil, and a "t2:0/0,t3:1/0" summary of what was tried (enemies/allies).
 TpHoldRules.AIM_BACK = 700
 TpHoldRules.AIM_RADIUS = 1200
+-- Barracks landings: TP channel 3.0 s; a hero moves about 300-350/s, so ~1000 during the channel plus the 1200 landing check.
+TpHoldRules.RAX_AIM_RADIUS = 2400
 TpHoldRules.FALLBACK_BACK = 300
 TpHoldRules.FALLBACK_RADIUS = 1800
 
@@ -227,7 +229,8 @@ function TpHoldRules.DefendAim(towers, fountain, enemyFront, enemies, count)
 	for i = start, #list do
 		local tower = list[i]
 		local landX, landY, side, near = TpHoldRules.DefendSide(tower, fountain, enemies)
-		local enemiesThere, alliesThere = count(landX, landY, TpHoldRules.AIM_RADIUS)
+		local aimRadius = tower.label == "rax" and TpHoldRules.RAX_AIM_RADIUS or TpHoldRules.AIM_RADIUS
+		local enemiesThere, alliesThere = count(landX, landY, aimRadius)
 		enemiesThere, alliesThere = enemiesThere or 0, alliesThere or 0
 		local label = tower.label or ("t" .. tower.tier)
 		tried[#tried + 1] = string.format("%s:%d/%d", label, enemiesThere, alliesThere)

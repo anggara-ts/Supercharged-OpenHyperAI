@@ -300,6 +300,30 @@ T.test(
 	end
 )
 
+T.test("tp aim: a barracks landing counts enemy heroes within 2400 (#328, maintainer decision 2026-12-13)", function()
+	local R = rules()
+	T.eq(R.RAX_AIM_RADIUS, 2400)
+	local front = { x = -4600, y = -4300 }
+	local list = R.BaseTargets(MID_RAX, BASE_T4S, FOUNTAIN, BASE_ANCIENT, front, {})
+	local clear = R.DefendAim(list, FOUNTAIN, front, {}, counter({}))
+	T.eq(clear.label, "rax")
+	local lx, ly = clear.landX, clear.landY
+	local function ring(dist, n)
+		local pts = {}
+		for i = 1, n do
+			local a = (i - 1) * 2 * math.pi / n
+			pts[i] = { lx + dist * math.cos(a), ly + dist * math.sin(a) }
+		end
+		return pts
+	end
+	local pick, tried = R.DefendAim(list, FOUNTAIN, front, {}, counter(ring(1800, 3)))
+	T.eq(pick.label, "t4", tried)
+	T.ok(string.find(tried, "rax:3/0", 1, true) ~= nil, tried)
+	pick, tried = R.DefendAim(list, FOUNTAIN, front, {}, counter(ring(2600, 3)))
+	T.eq(pick.label, "rax", tried)
+	T.eq(tried, "rax:0/0")
+end)
+
 T.test("tp aim: the TP wrapper aims every defend TP and logs it at the cast (#328)", function()
 	local R = rules()
 	T.eq(R.LAST_SEEN_AGE, 10, "heroes last seen within 10s count")
