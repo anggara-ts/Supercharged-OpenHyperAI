@@ -473,10 +473,25 @@ T.test("hero rim short (game 136 t=4834): Shadow Demon leaves the mid creeps for
 		end
 	end
 	T.eq(why, "heroes-free")
-	-- Shadow Demon alone: the arriving step sends him to the bottom rim (as before) and he waits at the T4s there (the
-	-- game 122 hold for near heroes), not on the mid creeps.
+	-- Shadow Demon alone: no heroShort (one bot). The arriving step (heroes under 6s) sends him to the bottom rim as
+	-- before, and he waits at the T4s there (the game 122 hold for near heroes).
 	local one = { bots()[2] }
 	plan = R.PlanRims(rimsNow(), one, { since = { shadow_demon = since().shadow_demon }, now = 4834 })
+	T.eq(plan.info.heroShort, nil)
 	T.eq(plan.loneHold.shadow_demon, "bot")
-	T.eq(plan.count.mid, 0)
+	-- Alone with the heroes 8s out (no arriving step): he keeps the mid creeps (the 40:55 rule: a single bot stays on
+	-- its creep rim instead of waiting alone at the T4s).
+	local later = rimsNow()
+	later[3].heroEta = 8
+	plan = R.PlanRims(later, { bots()[2] }, { since = { shadow_demon = since().shadow_demon }, now = 4834 })
+	T.eq(plan.info.heroShort, nil)
+	T.eq(plan.assign.shadow_demon, "mid")
+	T.eq(next(plan.loneHold), nil)
+	-- With Necrophos too (heroes 8s out): heroShort, both join the bottom rim's group.
+	later = rimsNow()
+	later[3].heroEta = 8
+	plan = R.PlanRims(later, bots(), { since = since(), now = 4834 })
+	T.eq(plan.info.heroShort, "bot")
+	T.ok(plan.assign.shadow_demon ~= "mid", "not left on the mid creeps (8s)")
+	T.ok(plan.assign.necrolyte ~= "top", "not left on the top creeps (8s)")
 end)

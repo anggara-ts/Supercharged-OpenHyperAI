@@ -1272,8 +1272,9 @@ function DefendLaneRules.StickyRims(rims, bots, since, now, memo)
 	-- t=4834 `lane=bot ... need=5 why=pushed heroesSeen=4 heroEta=6 lone=hold held=necrolyte split=mid:shadow_demon,...`:
 	-- Necrophos held alone at the T4s while Shadow Demon kept the mid creeps; the bottom barracks fell at t=4856. While a
 	-- hero rim is short, no creep-only rim gets a bot here, and PlanRims sets the creep-only rims' need to 0 so the bots
-	-- on them go to the hero rim too (info.heroShort = its lane).
-	if gatherRim == nil then
+	-- on them go to the hero rim too (info.heroShort = its lane). Only with RIM_GO_TOGETHER or more bots: a single bot
+	-- keeps its creep rim (the 40:55 rule; alone it would only wait at the T4s).
+	if gatherRim == nil and #bots >= DefendLaneRules.RIM_GO_TOGETHER then
 		for _, rim in ipairs(rims) do
 			if
 				rim.why ~= nil
