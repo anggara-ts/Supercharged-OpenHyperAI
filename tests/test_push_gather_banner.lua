@@ -59,6 +59,17 @@ T.test("gather act with a banner: the hero, death and away-from-base rules still
 	T.eq(pair(R.GatherAct(s)), "wait/tower", "away from our base, under an enemy tower: steps out")
 	s = { heroesNear = 0, creepsOnMe = 2, hp = 0.9, toDie = 40, banner = true }
 	T.eq(pair(R.GatherAct(s)), "banner/protected", "away from our base, healthy: the banner")
+	-- An enemy hero 1000-1600 from the bot or at the banner: the banner is left to the fight rules. Hurt at our base,
+	-- that is the hurt wait (the own-base hit has the same 1600 read, so ownBase is false here too).
+	s = { heroesNear = 0, bannerHeroes = 1, creepsOnMe = 6, hp = 0.2, toDie = 8, banner = true, bannerOwnBase = false }
+	T.eq(pair(R.GatherAct(s)), "wait/low", "a hero at 1000-1600, HP 0.2: no walk to the banner")
+	s = { heroesNear = 0, bannerHeroes = 1, creepsOnMe = 2, hp = 0.9, toDie = 40, banner = true }
+	T.eq(pair(R.GatherAct(s)), "creeps/hit", "a hero at the banner, healthy: the old creep answer")
+	-- A base window on their T4 / Ancient: a banner away from our base is left; one at our base is still hit.
+	s = { heroesNear = 0, creepsOnMe = 2, hp = 0.9, toDie = 40, banner = true, window = true }
+	T.eq(pair(R.GatherAct(s)), "creeps/hit", "a base window: the far banner is left (the window skip runs after)")
+	s.bannerOwnBase = true
+	T.eq(pair(R.GatherAct(s)), "banner/protected", "a base window, the banner at our base: hit")
 	-- No banner: the game-38657b6 own-base answer is unchanged.
 	s = { heroesNear = 0, creepsOnMe = 8, hp = 0.54, toDie = 44.1, ownBase = true }
 	T.eq(pair(R.GatherAct(s)), "creeps/own-base", "no banner: the own-base hit as before")

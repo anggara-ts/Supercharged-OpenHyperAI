@@ -1827,12 +1827,18 @@ PushRules.GATHER_OWN_BASE_MIN_SECONDS = 3
 --                bot's HP ratio does not matter, only that the creeps on it do not kill it within
 --                GATHER_OWN_BASE_MIN_SECONDS. Away from our base (bannerOwnBase false) the hurt floor
 --                GATHER_CREEP_MIN_HP and an enemy tower over the bot still come first.
+--   bannerHeroes enemy heroes within 1600 of the bot or seen within 1000 of the banner: any one leaves the banner to
+--                the fight rules (the own-base hit has the same 1600 read).
+--   window       a base window runs (its T4 or Ancient is the target): a banner away from our base is left, as a far
+--                wave is (GatherActWindowSkip).
 function PushRules.GatherAct(s)
 	if (s.heroesNear or 0) > 0 then
 		return nil, "heroes"
 	end
 	if
 		s.banner
+		and (s.bannerHeroes or 0) == 0
+		and (not s.window or s.bannerOwnBase)
 		and (s.toDie or math.huge) >= PushRules.GATHER_OWN_BASE_MIN_SECONDS
 		and (s.bannerOwnBase or not s.underTower and (s.hp or 1) >= PushRules.GATHER_CREEP_MIN_HP)
 	then

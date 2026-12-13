@@ -8132,7 +8132,7 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 	local ownBaseTarget = Push.GatherOwnBaseTarget(bot, towers, target, bannerLocs)
 	-- A wave near the bot that an enemy banner protects: the nearest such banner in reach and outside every enemy
 	-- tower's reach is hit first (PushRules.GatherAct banner). bannerDist: the nearest enemy banner, for the line.
-	local bannerUnit, bannerDist, bannerOwnBase = nil, nil, false
+	local bannerUnit, bannerDist, bannerOwnBase, bannerHeroes = nil, nil, false, 0
 	for i, banner in ipairs(banners) do
 		if Fu.IsValid(banner) then
 			local dist = GetUnitToUnitDistance(bot, banner)
@@ -8150,10 +8150,13 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 		end
 	end
 	if bannerUnit ~= nil then
+		-- Enemy heroes near the bot or at the banner leave it to the fight rules (PushRules.GatherAct bannerHeroes).
+		bannerHeroes = #(bot:GetNearbyHeroes(1600, true, BotMode.None) or {})
+			+ #Fu.GetLastSeenEnemiesNearLoc(bannerUnit:GetLocation(), 1000)
 		-- Our base: the banner or the bot within PushRules.GATHER_OWN_BASE_RANGE of our T3s, barracks, T4s or Ancient.
 		local nearest = Push.OwnBaseNearest()
 		bannerOwnBase = PushRules.GatherOwnBase({
-			heroesNear = 0,
+			heroesNear = bannerHeroes,
 			enemyTowers = #towers,
 			creepDist = nearest(bannerUnit),
 			botDist = nearest(bot),
@@ -8201,6 +8204,8 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 		ownBase = ownBaseTarget ~= nil,
 		banner = bannerUnit ~= nil,
 		bannerOwnBase = bannerOwnBase,
+		bannerHeroes = bannerHeroes,
+		window = windowTarget ~= nil,
 	})
 	local ownBase = why == "own-base"
 	if ownBase or act == "banner" then
