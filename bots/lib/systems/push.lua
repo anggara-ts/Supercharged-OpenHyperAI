@@ -111,7 +111,8 @@ local function MustStayForBase(bot)
 		return false
 	end
 	if (baseThreat.heroes or 0) >= 1 then
-		return true
+		-- A small threat in a long dead3 window keeps only the hero sent to it (Push.SmallThreatRead, game 138 74:02).
+		return not Push.SmallThreatKept() or Push.SmallThreatSent(bot)
 	end
 	local ancient = GetAncient(GetTeam())
 	if ancient == nil then
@@ -612,12 +613,20 @@ local function ReadAdvantage(gameState, bot)
 	-- (ReadBaseThreat), or enemy creeps there: 2+ at the Ancient or a wave at a T3 / barracks (Utils.BaseUnderCreeps,
 	-- the `hgcreeps=` of the [SHy-DEFEND] line).
 	local baseHeroes = baseThreat.heroes or 0
-	local baseCreeps = baseHeroes == 0 and Utils.BaseUnderCreeps(bot) or false
+	-- One enemy hero on our high ground in a long dead3 window is answered by one hero, not by ending the window
+	-- (Push.SmallThreatRead, PushRules.SmallBaseThreat; game 138 74:02). Its creeps then count as creeps alone.
+	local small = nil
+	if baseHeroes >= 1 then
+		small = Push.SmallThreatRead(advantage, dead, minLeft, now)
+	else
+		advantage.small = nil
+	end
+	local baseCreeps = (baseHeroes == 0 or small ~= nil) and Utils.BaseUnderCreeps(bot) or false
 	-- Creeps alone don't end a running window while our Ancient is healthy (game 104 fix 5; PushRules.BaseCreepsEnd).
 	if baseCreeps and not Push.BaseCreepsEnd(advantage.desire ~= nil, now) then
 		baseCreeps = false
 	end
-	local baseHit = baseHeroes >= 1 or baseCreeps
+	local baseHit = baseHeroes >= 1 and small == nil or baseCreeps
 	-- The Aegis read flickers while its holder reincarnates (#324 game 100 t=3112-3115: four advantage-end
 	-- why=aegis-gone / advantage-start pairs while Dark Willow's Aegis was in use, each start re-picked the window lane);
 	-- held for PushRules.AEGIS_GRACE seconds after it was last seen (PushRules.AegisHeld).
@@ -728,6 +737,12 @@ local function ReadAdvantage(gameState, bot)
 			Push.WipeRoshSafe(Push.WipeVsRoshanEnd, advantage, endWhy, now)
 		end
 	end
+	-- The small-threat answer lasts only while a window runs (Push.SmallThreatLog prints it on change).
+	if desire == nil then
+		advantage.small = nil
+	elseif advantage.small ~= nil then
+		Push.SmallThreatLog(advantage.small, baseHeroes, dead, minLeft, now)
+	end
 	advantage.desire = desire
 	advantage.why = why
 	advantage.dead = dead
@@ -735,6 +750,115 @@ local function ReadAdvantage(gameState, bot)
 	advantage.minLeft = minLeft
 	advantage.names = names
 	return advantage
+end
+-- A small base threat in a long dead3 window (#12, game 138 74:02; PushRules.SmallBaseThreat). Read from ReadAdvantage
+-- when baseThreat counts an enemy hero. baseThreat.heroes adds the Ancient count to the high-ground count (one hero at
+-- the Ancient reads 2) and the high-ground count is a per-building maximum (two heroes at two T3s read 1), so the enemy
+-- heroes are counted here once each: within 1600 of our T3s, barracks or Ancient (Utils.CountEnemyHeroesOnHighGround's
+-- buildings and radius) or within ancientThreatRadius of the Ancient. Kept: advantage.small = { sent =, sentName =,
+-- pick =, heroes =, loc = } (who answers: PushRules.SmallThreatSend), returned; else advantage.small = nil, nil.
+function Push.SmallThreatHeroes(team)
+	local ancient = GetAncient(team)
+	local spots = {}
+	for _, towerId in ipairs({ Tower.Top3, Tower.Mid3, Tower.Bot3 }) do
+		local tower = GetTower(team, towerId)
+		if Utils.IsValidBuilding(tower) then
+			spots[#spots + 1] = { loc = tower:GetLocation(), radius = 1600 }
+		end
+	end
+	for id = Barracks.TopMelee, Barracks.BotRanged do
+		local barracks = GetBarracks(team, id)
+		if Utils.IsValidBuilding(barracks) then
+			spots[#spots + 1] = { loc = barracks:GetLocation(), radius = 1600 }
+		end
+	end
+	if ancient ~= nil and ancient:IsAlive() then
+		spots[#spots + 1] = { loc = ancient:GetLocation(), radius = math.max(1600, ancientThreatRadius or 0) }
+	end
+	local count, firstLoc = 0, nil
+	for _, hero in pairs(GetUnitList(UnitType.EnemyHeroes) or {}) do
+		if Utils.IsValidHero(hero) and not hero:IsIllusion() then
+			for _, spot in ipairs(spots) do
+				if GetUnitToLocationDistance(hero, spot.loc) <= spot.radius then
+					count = count + 1
+					firstLoc = firstLoc or hero:GetLocation()
+					break
+				end
+			end
+		end
+	end
+	return count, firstLoc
+end
+function Push.SmallThreatRead(advantage, dead, minLeft, now)
+	local team = GetTeam()
+	local heroes, threatLoc = Push.SmallThreatHeroes(team)
+	local keep = PushRules.SmallBaseThreat({
+		heroes = heroes,
+		atAncient = enemyHeroesAtAncient or 0,
+		dead = dead,
+		minLeft = minLeft,
+	})
+	if not keep then
+		advantage.small = nil
+		return nil
+	end
+	local small = advantage.small or {}
+	small.heroes, small.at = heroes, now
+	small.loc = threatLoc or small.loc
+	local cands, names = {}, {}
+	for slot = 1, 5 do
+		local member = GetTeamMember(slot)
+		if member ~= nil and member:IsAlive() and not member:IsIllusion() and not Fu.IsMeepoClone(member) then
+			local id = member:GetPlayerID()
+			cands[#cands + 1] = {
+				id = id,
+				dist = small.loc ~= nil and GetUnitToLocationDistance(member, small.loc) or math.huge,
+				defending = Fu.IsDefending(member),
+			}
+			names[id] = ShortHeroName(member)
+		end
+	end
+	small.sent, small.pick = PushRules.SmallThreatSend(cands, small.sent)
+	small.sentName = small.sent ~= nil and names[small.sent] or nil
+	advantage.small = small
+	return small
+end
+-- The running window's small-threat answer (advantage.small), read within the last 2s: is one kept, and is it this bot?
+function Push.SmallThreatKept(team)
+	local advantage = advantageByTeam[team or GetTeam()]
+	return advantage ~= nil
+		and advantage.desire ~= nil
+		and advantage.small ~= nil
+		and DotaTime() - (advantage.at or -999) <= 2
+end
+function Push.SmallThreatSent(bot)
+	if not Push.SmallThreatKept() then
+		return false
+	end
+	return advantageByTeam[GetTeam()].small.sent == bot:GetPlayerID()
+end
+-- [SHy-PUSH] advantage-keep why=small-threat (per team, on a new answer or hero count, repeated every 10s).
+function Push.SmallThreatLog(small, baseHeroes, dead, minLeft, now)
+	local key = tostring(small.sent) .. "|" .. tostring(small.heroes)
+	if key == small.logKey and now < (small.logAt or -999) then
+		return
+	end
+	small.logKey, small.logAt = key, now + 10
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s advantage-keep why=small-threat baseHeroes=%d heroes=%d atAncient=%d dead=%d respawnLeft=%s sent=%s pick=%s",
+			now,
+			GetTeam() == TEAM_DIRE and "dire" or "radiant",
+			baseHeroes or 0,
+			small.heroes or 0,
+			enemyHeroesAtAncient or 0,
+			dead or 0,
+			minLeft ~= nil and string.format("%.0f", minLeft) or "-",
+			tostring(small.sentName or "-"),
+			tostring(small.pick or "-")
+		)
+	)
 end
 -- Keep the advantage window after a respawn (#12, game 102 t=1835: `advantage-end why=respawn ... alive=5/2` with the
 -- Ancient at 0.87; PushRules.AdvantageKeep). Read only when PushRules.Advantage closed a running window. Returns
@@ -2424,6 +2548,10 @@ function Push.GetPushDesireHelper(bot, lane)
 	-- its desire; the all-alive cap (0.41) and fewer-than-alive (0.4) are lifted for it below, the own-HP, high-ground
 	-- and alone-vs-2 caps stay.
 	local adv = ReadAdvantage(gameState, bot)
+	-- The one hero sent to a small base threat (Push.SmallThreatRead, game 138 74:02) leaves the push to the others.
+	if Push.SmallThreatSent(bot) then
+		return NoPush(bot, "small-threat-sent")
+	end
 	local advDesire = (not gameState.isLaningPhase) and adv.desire or nil
 	if advDesire ~= nil then
 		maxPushDesire = math.max(maxPushDesire, advDesire)
@@ -4114,7 +4242,8 @@ local function FinishHoldDesire(bot, lane, desire)
 		towerAlive = towerAlive,
 		towerSeen = towerSeen,
 		glyphed = glyphed,
-		baseThreat = (baseThreat.heroes or 0) >= 1,
+		-- Not for a small threat another hero answers (Push.SmallThreatKept, game 138 74:02).
+		baseThreat = (baseThreat.heroes or 0) >= 1 and not (Push.SmallThreatKept() and not Push.SmallThreatSent(bot)),
 		allies = allies,
 		enemiesNear = enemiesNear,
 		damage5s = damage5s,

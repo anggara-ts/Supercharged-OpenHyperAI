@@ -322,6 +322,73 @@ function PushRules.IsLongWindow(enemiesAlive, firstLeft)
 		and firstLeft ~= nil
 		and firstLeft >= PushRules.LONG_WINDOW_LEFT
 end
+
+-- A small base threat does not end (or block) a long dead3 window (#12, game 138 74:02: `dire advantage-end
+-- why=base-threat dead=3 deadLong=3 respawnLeft=96 alive=5/2 baseHeroes=1` one second after it started, with one
+-- Radiant hero on Dire's top high ground and a 22-creep wave at that rim; the next window started only at t=4506 with
+-- respawnLeft=33). With SMALL_THREAT_DEAD or more enemy heroes dead and their shortest respawn over LONG_WINDOW_LEFT
+-- seconds, at most SMALL_THREAT_HEROES enemy hero on our high ground (none at our Ancient) is answered by one hero
+-- (SmallThreatSend) and the rest keep pushing. 2+ heroes, a hero at our Ancient, fewer dead or a short respawn: the
+-- old base-threat end. Creeps go through BaseCreepsEnd as without a hero. Numbers are choices (the plan's), not game data.
+--   s.heroes     enemy heroes (no illusions) seen on our high ground or at our Ancient, each counted once
+--   s.atAncient  enemy heroes within the Ancient's threat radius (push.lua ancientThreatRadius)
+--   s.dead       enemy heroes dead with more than 5s left (KillWindow.DeadCounts); s.minLeft their shortest respawn left
+-- Returns keep, why: true "small-threat"; false "heroes" | "at-ancient" | "dead" | "respawn".
+PushRules.SMALL_THREAT_HEROES = 1
+PushRules.SMALL_THREAT_DEAD = 3
+function PushRules.SmallBaseThreat(s)
+	if s == nil or (s.heroes or 0) > PushRules.SMALL_THREAT_HEROES then
+		return false, "heroes"
+	end
+	if (s.atAncient or 0) > 0 then
+		return false, "at-ancient"
+	end
+	if (s.dead or 0) < PushRules.SMALL_THREAT_DEAD then
+		return false, "dead"
+	end
+	if s.minLeft == nil or s.minLeft <= PushRules.LONG_WINDOW_LEFT then
+		return false, "respawn"
+	end
+	return true, "small-threat"
+end
+-- Who answers a small base threat (SmallBaseThreat). cands: { id =, dist = (to the enemy hero), defending = (in a
+-- defend mode) } for each of our living heroes; previous: the id sent before. The one sent stays while alive (in
+-- cands), so the answer does not flip between two heroes; else a hero already there (within SMALL_THREAT_THERE: one in
+-- a defend mode first, then the nearest); else the nearest. Returns id, why ("kept" | "there" | "nearest"), or nil.
+PushRules.SMALL_THREAT_THERE = 1600
+function PushRules.SmallThreatSend(cands, previous)
+	if cands == nil or #cands == 0 then
+		return nil, "none"
+	end
+	if previous ~= nil then
+		for _, cand in ipairs(cands) do
+			if cand.id == previous then
+				return previous, "kept"
+			end
+		end
+	end
+	local best, bestThere = nil, nil
+	for _, cand in ipairs(cands) do
+		local dist = cand.dist or math.huge
+		if dist <= PushRules.SMALL_THREAT_THERE then
+			if
+				bestThere == nil
+				or cand.defending == true and bestThere.defending ~= true
+				or (cand.defending == true) == (bestThere.defending == true)
+					and dist < (bestThere.dist or math.huge)
+			then
+				bestThere = cand
+			end
+		end
+		if best == nil or dist < (best.dist or math.huge) then
+			best = cand
+		end
+	end
+	if bestThere ~= nil then
+		return bestThere.id, "there"
+	end
+	return best.id, "nearest"
+end
 -- Our heroes "here" at a target: within HERE_RADIUS of it (TA stood 1649 from Radiant's T4 and next to the mid
 -- barracks). `members` { x =, y =, speed =, hp = }. HereGroup returns { n =, avgHp =, minHp =, eta =, ready = } (eta:
 -- PushRules.GroupEta of those heroes; 0 with nobody).
