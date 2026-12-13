@@ -1497,14 +1497,16 @@ function X.WaveClearAim(minCount, searchRange)
 	local aimPoint = Vector(aim.x, aim.y, origin.z)
 	-- A far wave (a defend, past the usual search range) only with no visible enemy hero near him or the aim.
 	if searchRange > IlluminateRules.WAVE_SEARCH_RANGE then
-		if X.EnemyHeroNear(origin, aimPoint) then
+		if X.EnemyHeroNearWave(origin, aimPoint) then
 			return nil
 		end
 	end
 	return aimPoint, inPath
 end
--- A visible real enemy hero within IlluminateRules.DEFEND_WAVE_SAFE of Keeper or of the aim.
-function X.EnemyHeroNear(origin, aim)
+-- A visible real enemy hero within IlluminateRules.DEFEND_WAVE_SAFE of Keeper or of the aim. Its own name (#378 game
+-- 136): it was also called X.EnemyHeroNear, which replaced the no-argument X.EnemyHeroNear above, so every danger
+-- check read "an enemy hero within 1600" (the distance to a nil aim reads 1000 in global_overrides.lua).
+function X.EnemyHeroNearWave(origin, aim)
 	for _, enemyHero in pairs(nearbyEnemies or {}) do
 		if Fu.IsValidHero(enemyHero) and enemyHero:CanBeSeen() and not Fu.IsSuspiciousIllusion(enemyHero) then
 			if

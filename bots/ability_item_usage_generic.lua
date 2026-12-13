@@ -12281,6 +12281,12 @@ function Usage.DeflectTowerAggro()
 	end
 	for _, tower in pairs(bot:GetNearbyTowers(1000, true) or {}) do
 		if Fu.IsValidBuilding(tower) and tower:GetAttackTarget() == bot then
+			-- No order while he channels (#378 game 136, t=1403): the attack order ends the channel. Keeper's retreat TP
+			-- (cast t=1400, 3s) had not landed when a deflect was ordered at t=1403; he died at the TP spot at t=1404.
+			if bot:IsChanneling() then
+				Usage.LogDeflectSkip(tower, "channel")
+				return false
+			end
 			-- A Glyphed tower (#12, game 091 t=1657: Wraith King's deflect inside the bottom T2's multishot ended
 			-- still-on-me): the multishot hits 5 more targets, so moving its aggro to a creep does not take it off the
 			-- bot. Push mode walks out on its own. Outside push, Usage.LeaveGlyphedTower walks out (game 092: this

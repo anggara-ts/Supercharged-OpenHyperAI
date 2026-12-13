@@ -372,13 +372,37 @@ end
 -- files 2026-12-11, npc_dota_hero_*.txt AttackRate: lina 1.6, visage, muerta, shadow_demon, earth_spirit 1.7).
 IlluminateRules.CAST_HIT_WINDOW = 2.0
 
+-- His HP ratio when a channel of remaining seconds ends, losing HP at the rate behind ttd (hp / ttd per second; ttd
+-- nil: not losing HP).
+function IlluminateRules.HpAtChannelEnd(hp, ttd, remaining)
+	if ttd == nil then
+		return hp
+	end
+	if ttd <= 0 then
+		return 0
+	end
+	return hp * (1 - remaining / ttd)
+end
+
 -- Why a cast of his own channel is skipped, or nil (#378 game 130: casts released at secs=0.0 by the same rules).
--- s: castWhy, heroHit (an enemy hero hit him within CAST_HIT_WINDOW) and DangerWhy's hp, ttd, drops, remaining.
--- Returns "danger" and DangerWhy's why, or "hit" for a lane-harass cast (its release has a "hit" rule).
+-- s: castWhy, heroHit (an enemy hero hit him within CAST_HIT_WINDOW) and DangerWhy's enemyNear, hp, ttd, drops,
+-- remaining. Returns "danger" and DangerWhy's why (or "falling"), or "hit" for a lane-harass cast (its release has a
+-- "hit" rule).
+--   falling (#378 game 136, t=1398): an enemy hero near and his HP, at the rate he is losing it from any source
+--     (towers and creeps too), would be under DANGER_HP before the channel ends. The cast went out at 0.59 HP under a
+--     tower with Visage and Necrophos 700 away and no hero hit yet; their first hit made the release's "hp" rule end
+--     it at 0.0s (0.49 HP), and he died 6s later.
 function IlluminateRules.CastSkipWhy(s)
 	local dangerWhy = IlluminateRules.DangerWhy(s)
 	if dangerWhy ~= nil then
 		return "danger", dangerWhy
+	end
+	if
+		s.enemyNear
+		and s.ttd ~= nil
+		and IlluminateRules.HpAtChannelEnd(s.hp, s.ttd, s.remaining) < IlluminateRules.DANGER_HP
+	then
+		return "danger", "falling"
 	end
 	if s.castWhy == "lane-harass" and s.heroHit then
 		return "hit"
