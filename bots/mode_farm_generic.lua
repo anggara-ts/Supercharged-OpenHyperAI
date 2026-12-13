@@ -715,8 +715,22 @@ local function EnemyHalfWithdrawWhy()
 	-- After a push window ended, a bot that pushed in it and stands in their half or at their tower with too few allies
 	-- (push.lua Push.WindowEndWithdrawTick, #12 game 131 fix): before the laning / 10-minute gates and the camp skip.
 	local windowEnd = bot._windowEndWithdraw
-	if windowEnd ~= nil and windowEnd.active and DotaTime() - windowEnd.at <= 1 then
-		return "window-end"
+	if windowEnd ~= nil and DotaTime() - windowEnd.at <= 1 then
+		if windowEnd.active then
+			return "window-end"
+		end
+		-- A fight it wins, a finish, allies or a new window stop that walk at once (no why=finish walk below).
+		if
+			bot._farmWithdrawWhy == "window-end"
+			and (
+				windowEnd.why == "fight-wins"
+				or windowEnd.why == "finishing"
+				or windowEnd.why == "allies"
+				or windowEnd.why == "window"
+			)
+		then
+			bot._farmWithdrawTo, bot._farmWithdrawWhy = nil, nil
+		end
 	end
 	if Fu.IsInLaningPhase() or DotaTime() < 10 * 60 or not Fu.IsInEnemyArea(bot) then
 		return nil
@@ -1163,6 +1177,11 @@ function GetDesire()
 	if bot._farmExitReason == "enemy_half_withdraw" and (bot._farmWithdrawUntil or -1) > DotaTime() then
 		bot._farmCommitUntil = nil
 		bot._farmCommitFloor = nil
+		-- The window-end walk (game 131 fix) fades lower: Lina walked out at 0.61-0.70 HP, where 0.3-0.7 put it under
+		-- team roam's hunt (0.64); a hurt bot's retreat still takes over.
+		if bot._farmWithdrawWhy == "window-end" then
+			return desire * RemapValClamped(Fu.GetHP(bot), 0.2, 0.45, 0, 1)
+		end
 		return desire * RemapValClamped(Fu.GetHP(bot), 0.3, 0.7, 0, 1)
 	end
 	Fu.Utils["GameStates"] = Fu.Utils["GameStates"] or {}
@@ -1414,6 +1433,10 @@ function GetDesireHelper()
 			bot._farmWithdrawStart = DotaTime()
 		end
 		local to = bot._farmWithdrawTo
+		-- The walk's own why (a why=finish step keeps it): GetDesire's HP fade and the window-end stop read it.
+		if withdrawWhy ~= "finish" then
+			bot._farmWithdrawWhy = withdrawWhy
+		end
 		bot.farmLocation = to
 		bot._farmWithdrawUntil = DotaTime() + 1
 		bot._farmExitReason = "enemy_half_withdraw"
@@ -1438,6 +1461,7 @@ function GetDesireHelper()
 	end
 	bot._farmWithdrawUntil = nil
 	bot._farmWithdrawTo = nil
+	bot._farmWithdrawWhy = nil
 	local maxDefendDesire =
 		math.max(GetDefendLaneDesire(LANE_TOP), GetDefendLaneDesire(LANE_MID), GetDefendLaneDesire(LANE_BOT))
 	if maxDefendDesire > 0.5 then

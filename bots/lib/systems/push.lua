@@ -2775,19 +2775,17 @@ function Push.GetPushDesireHelper(bot, lane)
 			local real5s = Push.TowerRealDamage5s(tower)
 			local armOk, armWhy = PushRules.FinishArmDamage({
 				hpRatio = towerHp / math.max(1, tower:GetMaxHealth()),
-				-- Somebody of ours attacks it now (game 131 fix: Huskar armed at hitting=0).
-				hitting = hitting,
 				towerHp = towerHp,
 				estimate5s = damage5s,
 				real5s = real5s,
 			})
 			local finish = towerAllies >= 2 and armOk
 			-- The estimate said yes and the measured loss said no (5s per bot and lane).
-			-- Line: [SHy-PUSH] finish-tower-check why=real-slow|no-real-hits hp= dmg5s= real= hitting= allies= lane=.
+			-- Line: [SHy-PUSH] finish-tower-check why=real-slow hp= dmg5s= real= hitting= allies= lane=.
 			if
 				not finish
 				and towerAllies >= 2
-				and (armWhy == "real-slow" or armWhy == "no-real-hits")
+				and armWhy == "real-slow"
 				and DotaTime() >= ((bot._finishRealCheckAt or {})[lane] or -999)
 				and not Fu.IsMeepoClone(bot)
 			then
@@ -2796,10 +2794,9 @@ function Push.GetPushDesireHelper(bot, lane)
 				pcall(
 					print,
 					string.format(
-						"[SHy-PUSH] t=%.0f %s finish-tower-check why=%s hp=%d dmg5s=%d real=%d hitting=%d allies=%d lane=%s",
+						"[SHy-PUSH] t=%.0f %s finish-tower-check why=real-slow hp=%d dmg5s=%d real=%d hitting=%d allies=%d lane=%s",
 						DotaTime(),
 						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
-						armWhy,
 						towerHp,
 						math.floor(damage5s),
 						math.floor(real5s or 0),
@@ -3977,7 +3974,7 @@ local function FinishHoldDesire(bot, lane, desire)
 			bot._finishDropOutWhy = why
 			bot._finishDropOutLogged = false
 		end
-		if why == "tanking" then
+		if why == "tanking" or why == "tank-alone" then
 			-- Out of the tower's reach: the laning mode's tower exit walks there for 1.5s (#71,
 			-- mode_laning_generic.lua TowerExit).
 			local okRange, range = pcall(function()

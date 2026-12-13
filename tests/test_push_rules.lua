@@ -1560,7 +1560,9 @@ T.test("finish hold: real hits now, no tanking alone (game 131 t=857-872, Huskar
 	s.real5s = 300
 	T.eq(select(2, R.FinishHold(s)), "ok", "300 / 5 * 9 = 540 >= 267")
 	s.hitting = 0
-	T.eq(select(2, R.FinishHold(s)), "no-real-hits", "nobody attacks it now")
+	T.eq(select(2, R.FinishHold(s)), "ok", "t=2017: real=173 hitting=0 fell in 10s: the measured loss decides")
+	s.real5s = nil
+	T.eq(select(2, R.FinishHold(s)), "no-real-hits", "no samples and nobody attacks it now")
 	s.age = 1
 	T.eq(select(2, R.FinishHold(s)), "ok", "the first 2s walk in")
 	s.age, s.hitting = 6, nil
@@ -1568,11 +1570,6 @@ T.test("finish hold: real hits now, no tanking alone (game 131 t=857-872, Huskar
 	T.eq(R.FinishBlockSeconds("no-real-hits"), R.FINISH_BLOCK_SECONDS, "no re-arm loop")
 	T.eq(R.FinishBlockSeconds("tank-alone"), R.FINISH_BLOCK_SECONDS, "no re-arm loop")
 	T.ok(not R.FinishReArmAfter("no-real-hits") and not R.FinishReArmAfter("tank-alone"), "no re-arm past the gates")
-	-- t=868: `finish-tower hp=267 dmg5s=2367 allies=3 real=0 hitting=0 arm=low` re-armed it.
-	local arm = { hpRatio = 267 / 1800, towerHp = 267, estimate5s = 2367, real5s = 0, hitting = 0 }
-	T.eq(pair(R.FinishArmDamage(arm)), "false/no-real-hits", "nobody hits it: no arm")
-	arm.hitting = 2
-	T.eq(pair(R.FinishArmDamage(arm)), "true/low", "t=857: hitting=2 arm=low")
 end)
 
 T.test("window end: a pusher left in their half with too few allies walks home (game 131 t=704-727, Lina)", function()

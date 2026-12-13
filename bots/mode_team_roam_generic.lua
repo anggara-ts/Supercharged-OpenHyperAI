@@ -351,6 +351,8 @@ function GetDesireHelper()
 		-- Not deeper into their half while the window-end withdraw walks this bot home (game 131 fix).
 		if isHelpingCore and Fu.IsValidHero(helpTarget) and TeamRoam.HelpCoreBlockedAfterWindow(helpTarget) then
 			isHelpingCore = false
+			-- No mode_hold bridge of a running help-core over the walk home.
+			roamNoHold = true
 		end
 		if isHelpingCore and Fu.IsValidHero(helpTarget) then
 			local distance = GetUnitToUnitDistance(bot, helpTarget)

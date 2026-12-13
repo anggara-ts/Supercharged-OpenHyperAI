@@ -1007,20 +1007,19 @@ end
 -- at the rim (`finish-hold why=gate:cap dmg5s=1932 towerHp=267 real=110`) for 10s of tower shots with no creep, his
 -- own `tower-deflect-walk from=no-creep` and the hold's attack in turn, HP 0.87 to 0.57, until `finish-drop
 -- why=timeout real=76`. The 5s estimate counts every bot near the tower, hitting or not. After FINISH_REAL_HITS_GRACE
--- seconds of a hold (the walk in), s.hitting (our heroes attacking the tower now; nil: not read) must be 1+ and the
--- measured loss (s.real5s, nil: not enough samples) must kill it within the hold's time left (at least
--- FINISH_KILL_SOON_SECONDS). True: drop it, "no-real-hits". Choices, not game data.
+-- seconds of a hold (the walk in), the measured loss (s.real5s) must kill it within the hold's time left (at least
+-- FINISH_KILL_SOON_SECONDS); while there are too few samples for it (nil), one of our heroes must attack it now
+-- (s.hitting; nil: not read). The measured loss decides when known: games 130/131 armed `hitting=0` holds that our
+-- creeps and heroes finished (game 131 t=2017 `real=173 hitting=0 arm=low` on 414 HP, fell at t=2028). True: drop
+-- it, "no-real-hits". Choices, not game data.
 PushRules.FINISH_REAL_HITS_GRACE = 2
 PushRules.FINISH_HOLD_SECONDS = 15
 function PushRules.FinishNoRealHits(s)
 	if s.hitting == nil or s.glyphed or (s.age or 0) < PushRules.FINISH_REAL_HITS_GRACE then
 		return false
 	end
-	if s.hitting < 1 then
-		return true
-	end
 	if s.real5s == nil then
-		return false
+		return s.hitting < 1
 	end
 	local left = math.max(PushRules.FINISH_KILL_SOON_SECONDS, PushRules.FINISH_HOLD_SECONDS - (s.age or 0))
 	return s.real5s / 5 * left < (s.towerHp or 0)
@@ -1075,12 +1074,6 @@ PushRules.FINISH_REAL_HP = 0.25
 PushRules.FINISH_REAL_WINDOW = 3
 PushRules.FINISH_REAL_MIN_SPAN = 2
 function PushRules.FinishArmDamage(s)
-	-- A low tower nobody hits (s.hitting 0; nil: not read): no arm, the push walks in and hits it first (#12, game 131
-	-- t=868: Huskar re-armed `finish-tower hp=267 ... real=0 hitting=0 arm=low` at Radiant's bottom T1). The other arms
-	-- need the measured loss already.
-	if s.hitting ~= nil and s.hitting < 1 and (s.hpRatio or 1) < PushRules.FINISH_REAL_HP then
-		return false, "no-real-hits"
-	end
 	if (s.hpRatio or 1) < PushRules.FINISH_REAL_HP then
 		return true, "low"
 	end
