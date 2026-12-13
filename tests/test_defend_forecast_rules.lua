@@ -63,6 +63,139 @@ T.test("trade: game 122, our five finish the mid T1 first, then defend the botto
 	T.eq(R.TakeTime(1000, 0, 0), math.huge, "no heroes never take it")
 end)
 
+T.test(
+	"trade hysteresis: game 130's 2-6s flips stay one decision until a side wins by 3s or the situation changes",
+	function()
+		local R = rules()
+		local function held(over)
+			local s = { last = "keep-push", since = 10 }
+			for k, v in pairs(over) do
+				s[k] = v
+			end
+			return R.TradeHeld(s)
+		end
+		-- Radiant t=821 keep-push (ourTake=13 theirTake=15), t=823 the read swapped to 15/13: kept (min-time, 2s in).
+		T.eq(select(1, held({ ourTake = 15, theirTake = 13, since = 2 })), "keep-push")
+		T.eq(select(2, held({ ourTake = 15, theirTake = 13, since = 2 })), "min-time")
+		-- After TRADE_MIN: kept while theirs is not 3s faster (15/13 is 2s).
+		local decision, why = held({ ourTake = 15, theirTake = 13 })
+		T.eq(decision, "keep-push")
+		T.eq(why, "margin")
+		T.eq((held({ ourTake = 16, theirTake = 13 })), "pre-defend", "theirs 3s faster: switch")
+		-- Back from pre-defend: ours must be 3s faster. Dire t=825 pre-defend, t=828 keep-push 10/16 is 6s: switch.
+		T.eq((held({ last = "pre-defend", ourTake = 13, theirTake = 15 })), "pre-defend")
+		T.eq((held({ last = "pre-defend", ourTake = 10, theirTake = 16 })), "keep-push")
+		-- Dire t=825: push=- pushers=0 for a second while the pushers' modes changed: kept through a gap of PUSH_GAP.
+		decision, why = held({ ourTake = nil, theirTake = 17, pushGap = 3 })
+		T.eq(decision, "keep-push")
+		T.eq(why, "gap")
+		T.eq((held({ ourTake = nil, theirTake = 17, pushGap = R.PUSH_GAP + 1 })), "pre-defend", "the push ended")
+		T.eq((held({ ourTake = nil, theirTake = 17 })), "pre-defend", "no push and none seen lately")
+		-- A new situation (our target fell, a hero died, the forecast tower changed): the fresh read, margin 2.
+		T.eq((held({ ourTake = 15, theirTake = 13, since = 1, reset = true })), "pre-defend")
+		T.eq((held({ last = "pre-defend", ourTake = 9, theirTake = 12, since = 1, reset = true })), "keep-push")
+		-- No decision yet: the fresh read.
+		T.eq((R.TradeHeld({ ourTake = 13, theirTake = 15 })), "pre-defend", "2s apart is not enough to start trading")
+		T.eq((R.TradeHeld({ ourTake = 12, theirTake = 15 })), "keep-push")
+		T.eq((R.TradeHeld({ ourTake = 14, theirTake = 15 })), "pre-defend")
+		-- Our push on the forecast lane: pre-defend after the minimum time, no margin needed.
+		T.eq((held({ ourTake = 5, theirTake = 20, sameLane = true, since = 2 })), "keep-push", "min-time first")
+		T.eq((held({ ourTake = 5, theirTake = 20, sameLane = true })), "pre-defend")
+	end
+)
+
+T.test(
+	"plan: a sent bot keeps its job 8s through its TP channel; refused, retreating or late bots are not sent",
+	function()
+		local R = rules()
+		-- Visage t=2314: sent with a TP ready (eta=3), dropped at t=2315 while channelling it (not free), eta now 25.
+		local bots = {
+			{ id = "visage", eta = 25, free = false, sentFor = 1, reach = true },
+			{ id = "es", eta = 4, free = true, reach = true },
+			{ id = "lina", eta = 5, free = true, reach = true },
+		}
+		local acts = R.Plan({
+			enemies = 2,
+			decision = "pre-defend",
+			theirTake = 33,
+			bots = bots,
+			previous = { visage = "pre-defend" },
+		})
+		T.eq(acts.visage.act, "pre-defend", "kept through its own TP")
+		T.eq(acts.visage.pick, "min-time")
+		T.eq(acts.es.act, "pre-defend")
+		T.eq(acts.lina.act, "pre-defend", "need 3: two new picks")
+		-- After SENT_MIN it is dropped while not free.
+		bots[1].sentFor = R.SENT_MIN
+		T.eq(
+			R.Plan({
+				enemies = 2,
+				decision = "pre-defend",
+				theirTake = 33,
+				bots = bots,
+				previous = { visage = "pre-defend" },
+			}).visage.act,
+			"keep-farm"
+		)
+		-- Released at once: its defend mode refused the lift (forecast-skip), a retreat, a fight away from the tower.
+		bots[1].sentFor, bots[1].release = 1, true
+		T.eq(
+			R.Plan({
+				enemies = 2,
+				decision = "pre-defend",
+				theirTake = 33,
+				bots = bots,
+				previous = { visage = "pre-defend" },
+			}).visage.act,
+			"keep-farm"
+		)
+		-- The trade turns to keep-push (need 2) with three sent 3s ago: all three stay for the minimum time.
+		local three = {
+			{ id = "a", eta = 3, free = true, sentFor = 3 },
+			{ id = "b", eta = 4, free = true, sentFor = 3 },
+			{ id = "c", eta = 5, free = true, sentFor = 3, pusher = true },
+		}
+		local prev = { a = "pre-defend", b = "pre-defend", c = "pre-defend" }
+		acts = R.Plan({ enemies = 2, decision = "keep-push", theirTake = 20, bots = three, previous = prev })
+		T.eq(acts.a.act, "split")
+		T.eq(acts.b.act, "split")
+		T.eq(acts.c.act, "split", "a pusher sent 3s ago stays sent")
+		T.eq(acts.c.pick, "min-time")
+		-- New picks only: no TP and a walk over REACH_WALK (game 130: 123 of 155 forecast-skip why=tower-low-or-no-tp),
+		-- or an arrival far over the enemy's take time (radiant t=2212: earth_spirit eta=30, theirTake=15).
+		local cands = {
+			{ id = "es", eta = 30, free = true, reach = true },
+			{ id = "sd", eta = 19, free = true, reach = true },
+			{ id = "lina", eta = 14, free = true, reach = false },
+		}
+		acts = R.Plan({ enemies = 4, decision = "pre-defend", theirTake = 15, bots = cands })
+		T.eq(acts.es.act, "keep-farm")
+		T.eq(acts.es.late, true)
+		T.eq(acts.sd.act, "pre-defend", "19 <= 15 + LATE_SLACK")
+		T.eq(acts.lina.act, "keep-farm", "would be refused: no TP, walk over 11s")
+		T.eq(acts.lina.late, true)
+		T.eq(R.Late({ eta = 21 }, 15), true)
+		T.eq(R.Late({ eta = 21 }, nil), false, "no take time: not late")
+		T.eq(R.Late({ eta = 21 }, math.huge), false)
+		-- The tower is low with enemies at it: the defend mode refuses everyone, nobody new is sent.
+		acts = R.Plan({ enemies = 4, decision = "pre-defend", theirTake = 15, towerLow = true, bots = cands })
+		T.eq(acts.sd.act, "keep-farm")
+	end
+)
+
+T.test("churn and lone pick: game 130's changes counted per 10s; the lone pick stays within 5s of the best", function()
+	local R = rules()
+	-- Visage t=2314-2318: five changes in five seconds.
+	T.eq(R.Churn({ 2314, 2315, 2316, 2317, 2318 }), 5)
+	T.eq(R.Churn({ 100, 111, 122 }), 1)
+	T.eq(R.Churn({ 100, 105, 110, 121 }), 3)
+	T.eq(R.Churn({}), 0)
+	-- Radiant t=2377-2384: earth_spirit (27) then visage (20) then earth_spirit again: visage stays within 5s.
+	T.eq(R.KeepLone(20, 17), true)
+	T.eq(R.KeepLone(27, 20), false, "7s behind: the new best goes")
+	T.eq(R.KeepLone(nil, 20), false)
+end)
+
 T.test("free bots: not hurt, not channelling, not busy, not in a fight, not finishing a push", function()
 	local R = rules()
 	local base = { alive = true, hp = 0.8, level = 12, enemyNear = 0 }
@@ -195,6 +328,13 @@ T.test("desire: a sent bot is lifted only over the 'nobody there yet' cuts; push
 	T.eq(R.PushCap(sent, 0.99), 0.99, "a kill push is left alone")
 	T.eq(R.PushCap({ act = "keep-push" }, 0.65), 0.65)
 	T.eq(R.PushCap(nil, 0.65), 0.65)
+	-- Game 130, shadow_demon t=3206: sent with a push desire of 0; the cap left it at 0 and the strength floor raised
+	-- it to 0.78 (strength-join was=0.00). The second value tells the caller the bot is held off the push.
+	local desire, heldOff = R.PushCap(sent, 0)
+	T.eq(desire, 0)
+	T.eq(heldOff, true)
+	T.eq(select(2, R.PushCap({ act = "keep-farm" }, 0)), false)
+	T.eq(select(2, R.PushCap(sent, 0.95)), false, "a kill push")
 end)
 
 T.test("forecast farm: a sent bot farms a camp near the hold spot while the enemy is far, recalled in time", function()

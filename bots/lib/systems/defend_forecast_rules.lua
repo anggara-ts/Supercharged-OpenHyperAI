@@ -90,7 +90,7 @@ end
 
 -- The trade: "keep-push" when our push takes its building before the enemy takes ours (by TRADE_MARGIN seconds when we
 -- were not trading yet; once trading, while it is still faster at all), else "pre-defend". No push: "pre-defend".
--- No latch: when our push target falls (ourTake nil) the next read is "pre-defend".
+-- This is the fresh read; the game uses TradeHeld() below, which keeps a decision against small changes.
 DefendForecastRules.TRADE_MARGIN = 2
 function DefendForecastRules.Trade(ourTake, theirTake, last)
 	if ourTake == nil or ourTake == math.huge or theirTake == nil then
@@ -101,6 +101,58 @@ function DefendForecastRules.Trade(ourTake, theirTake, last)
 		return "keep-push"
 	end
 	return "pre-defend"
+end
+
+-- The trade with hysteresis (game 130). The trade flipped every 2-6s while both take times stayed within 2s of each
+-- other: radiant t=821 keep-push ourTake=13 theirTake=15, t=823 pre-defend 15/13; Dire t=822 / 828 / 834 keep-push
+-- against t=825 / 832 pre-defend, and no tower fell. Our take time moves with the pushers counted each second (bots
+-- step in and out of the push mode). Now a decision is kept:
+--   - at least TRADE_MIN seconds ("min-time");
+--   - then until the other side wins by TRADE_SWITCH seconds or more ("margin");
+--   - a keep-push through a gap of up to PUSH_GAP seconds with no bot in a push mode, while its target stands ("gap").
+-- It is read fresh (Trade() with TRADE_MARGIN) on a new situation (reset): the forecast lane or tier changed, our push
+-- target fell, or a hero died or respawned on either side. Our push on the forecast lane (sameLane) switches to
+-- pre-defend after TRADE_MIN, without a margin. s:
+--   ourTake, theirTake  Trade()'s inputs (ourTake nil or math.huge: no push now)
+--   sameLane            our push is on the forecast lane
+--   last                the decision in force (nil: none yet)
+--   since               seconds since it was taken
+--   reset               the situation changed
+--   pushGap             seconds since a push was last read (nil: there is one now)
+-- Returns the decision and why it was kept against the fresh read (nil when it is the fresh read or a switch).
+DefendForecastRules.TRADE_MIN = 6
+DefendForecastRules.TRADE_SWITCH = 3
+DefendForecastRules.PUSH_GAP = 5
+function DefendForecastRules.TradeHeld(s)
+	local fresh = s.sameLane and "pre-defend" or DefendForecastRules.Trade(s.ourTake, s.theirTake, nil)
+	local last = s.last
+	if last == nil or s.reset or fresh == last then
+		return fresh, nil
+	end
+	if (s.since or math.huge) < DefendForecastRules.TRADE_MIN then
+		return last, "min-time"
+	end
+	if s.sameLane then
+		return "pre-defend", nil
+	end
+	local hasPush = s.ourTake ~= nil and s.ourTake ~= math.huge and s.theirTake ~= nil
+	if last == "keep-push" then
+		if not hasPush then
+			if s.pushGap ~= nil and s.pushGap <= DefendForecastRules.PUSH_GAP then
+				return last, "gap"
+			end
+			return "pre-defend", nil
+		end
+		if s.theirTake + DefendForecastRules.TRADE_SWITCH <= s.ourTake then
+			return "pre-defend", nil
+		end
+		return last, "margin"
+	end
+	-- last is pre-defend and the fresh read says keep-push (so there is a push).
+	if s.ourTake + DefendForecastRules.TRADE_SWITCH <= s.theirTake then
+		return "keep-push", nil
+	end
+	return last, "margin"
 end
 
 -- Can this bot be sent? s: alive, hp (ratio), level, channeling, laning (its own laning-phase flag), busy (its mode is
@@ -185,35 +237,77 @@ function DefendForecastRules.PickDefenders(cands, n, want)
 	return picked
 end
 
+-- A new pick that cannot help in time (game 130). 123 of 155 forecast-skip lines were why=tower-low-or-no-tp: the
+-- defend mode (bots/lib/systems/defend.lua, canReach) refuses a T1 / T2 to a bot with no TP ready and a walk over
+-- REACH_WALK seconds, so each second the slot went to the next such bot. And bots were sent from an arrival time far
+-- above the enemy's take time (radiant t=2212: earth_spirit eta=30 against theirTake=15; the tower fell first). A
+-- candidate is late when it cannot reach (reach == false) or its eta is over theirTake + LATE_SLACK (the take time
+-- leaves out creeps and armour, so it runs short).
+DefendForecastRules.REACH_WALK = 11
+DefendForecastRules.LATE_SLACK = 5
+function DefendForecastRules.Late(b, theirTake)
+	if b.reach == false then
+		return true
+	end
+	return b.eta ~= nil
+		and theirTake ~= nil
+		and theirTake ~= math.huge
+		and b.eta > theirTake + DefendForecastRules.LATE_SLACK
+end
+
 -- Who does what for a forecast. s:
 --   enemies    enemy heroes in the forecast
---   decision   Trade(): "keep-push" or "pre-defend"
---   bots       { id, eta, free, pusher, value }
---   previous   { [id] = act } from the last plan on the same lane (a picked bot stays picked while it is free)
--- Returns { [id] = { act, pick, eta, holdOnly } } for every bot:
+--   decision   TradeHeld(): "keep-push" or "pre-defend"
+--   theirTake  the enemy's take time (Late())
+--   towerLow   the tower is low with enemies at it: the defend mode refuses it to everyone, so no new pick
+--   bots       { id, eta, free, pusher, value, reach, release, sentFor }
+--              release: the bot must leave a job it was sent on (retreat, Roshan, a fight away from the tower, another
+--              lane's defence, low HP, or its defend mode refused the lift: forecast-skip)
+--              sentFor: seconds since it was sent (nil: not sent)
+--   previous   { [id] = act } from the last plan on the same lane
+-- Returns { [id] = { act, pick, eta, holdOnly, late } } for every bot:
 --   "pre-defend"  goes to the tower (trade lost, or no push): up to enemies + 1 bots, nearest by ETA
 --   "split"       we trade: our pushers keep pushing and the SPLIT_MAX nearest other free bots go
 --   "keep-push"   a pusher that stays on the push
 --   "keep-farm"   a free bot not needed, or a bot that is busy
+-- A sent bot stays sent (game 130):
+--   - for SENT_MIN seconds whatever the count needed, unless it must leave (release): pick="min-time" when it would
+--     have been dropped (not free: its own TP channel, a pusher while we trade). Visage t=2314 was sent with a TP
+--     (eta=3), dropped the next second while channelling it, and its act flipped five times in five seconds;
+--   - after that while it is free and fewer than the count needed (pick="kept"), as before.
 -- holdOnly: SPLIT_MAX or fewer go against HOLD_ONLY_ENEMIES or more heroes: they hold behind the tower and poke, no fight.
 DefendForecastRules.SPLIT_MAX = 2
 DefendForecastRules.HOLD_ONLY_ENEMIES = 3
+DefendForecastRules.SENT_MIN = 8
 local function IsSent(act)
 	return act == "pre-defend" or act == "split"
 end
+DefendForecastRules.IsSent = IsSent
 function DefendForecastRules.Plan(s)
 	local enemies = s.enemies or 0
 	local trading = s.decision == "keep-push"
 	local need = trading and DefendForecastRules.SPLIT_MAX or math.min(5, enemies + 1)
 	local sentAct = trading and "split" or "pre-defend"
 	local previous = s.previous or {}
-	local acts, cands, kept = {}, {}, {}
+	local acts, cands, kept, older = {}, {}, {}, {}
+	local lateIds = {}
 	for _, b in ipairs(s.bots or {}) do
 		local eligible = b.free and not (trading and b.pusher)
-		if eligible and IsSent(previous[b.id]) and #kept < need then
+		if IsSent(previous[b.id]) and not b.release and (b.sentFor or 0) < DefendForecastRules.SENT_MIN then
+			kept[#kept + 1] = { id = b.id, eta = b.eta, pick = eligible and "kept" or "min-time" }
+		elseif IsSent(previous[b.id]) and eligible and not b.release then
+			older[#older + 1] = b
+		elseif eligible and not b.release then
+			if s.towerLow or DefendForecastRules.Late(b, s.theirTake) then
+				lateIds[b.id] = true
+			else
+				cands[#cands + 1] = b
+			end
+		end
+	end
+	for _, b in ipairs(older) do
+		if #kept < need then
 			kept[#kept + 1] = { id = b.id, eta = b.eta, pick = "kept" }
-		elseif eligible then
-			cands[#cands + 1] = b
 		end
 	end
 	local picked = DefendForecastRules.PickDefenders(cands, need - #kept, "disable")
@@ -226,10 +320,37 @@ function DefendForecastRules.Plan(s)
 	end
 	for _, b in ipairs(s.bots or {}) do
 		if acts[b.id] == nil then
-			acts[b.id] = { act = b.pusher and "keep-push" or "keep-farm", eta = b.eta, holdOnly = false }
+			acts[b.id] = {
+				act = b.pusher and "keep-push" or "keep-farm",
+				eta = b.eta,
+				holdOnly = false,
+				late = lateIds[b.id] == true,
+			}
 		end
 	end
 	return acts
+end
+
+-- The most sent / not-sent changes one bot made within CHURN_WINDOW seconds: times is the list of its change times
+-- (oldest first). Game 130: 28 bot windows with 5+ changes in 10s. Logged as churn= on forecast-end.
+DefendForecastRules.CHURN_WINDOW = 10
+function DefendForecastRules.Churn(times)
+	local most, first = 0, 1
+	for i = 1, #(times or {}) do
+		while times[i] - times[first] > DefendForecastRules.CHURN_WINDOW do
+			first = first + 1
+		end
+		most = math.max(most, i - first + 1)
+	end
+	return most
+end
+
+-- Lone pick stickiness (game 130, radiant t=2377-2404: the pick changed eight times, earth_spirit, visage,
+-- earth_spirit, visage, lina, ...). The bot picked last stays picked while it can still come and arrives within
+-- LONE_KEEP seconds of the new best.
+DefendForecastRules.LONE_KEEP = 5
+function DefendForecastRules.KeepLone(keptEta, bestEta)
+	return keptEta ~= nil and bestEta ~= nil and keptEta <= bestEta + DefendForecastRules.LONE_KEEP
 end
 
 -- A sent bot's desire for the forecast lane's defend mode: above farm (StrengthPush.FARM_CAP 0.7) and a normal push
@@ -260,11 +381,14 @@ function DefendForecastRules.SentDesire(act, desire, why)
 	end
 	return DefendForecastRules.SENT_DESIRE, true
 end
+-- Returns the desire and whether the bot is held off the push (true for a sent bot even when its desire was already
+-- under the cap: the caller must then not raise it, e.g. the strength-push floor; game 130, shadow_demon t=3206 got
+-- pre-defend and a strength-join at 0.78 from was=0.00 in the same second).
 function DefendForecastRules.PushCap(act, desire)
 	if act == nil or not IsSent(act.act) or (desire or 0) >= DefendForecastRules.KILL_PUSH then
-		return desire
+		return desire, false
 	end
-	return math.min(desire or 0, DefendForecastRules.PUSH_CAP)
+	return math.min(desire or 0, DefendForecastRules.PUSH_CAP), true
 end
 
 -- Farm a camp during a forecast hold. Maintainer (live game on build 77ed2d5, 2026-12-13): "yes farm nearby camp is

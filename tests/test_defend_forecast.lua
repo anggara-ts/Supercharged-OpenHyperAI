@@ -41,6 +41,15 @@ local function setup()
 		unit.GetActiveMode = function()
 			return Dota.BotMode.PushTowerMid
 		end
+		-- A TP ready: the T2 is a 27s walk, which the defend mode refuses without one (canReach, game 130).
+		local tp = Stub.newAbility("item_tpscroll", unit, false)
+		tp.IsTrained = function()
+			return true
+		end
+		tp.IsFullyCastable = function()
+			return true
+		end
+		unit._items[15] = tp
 	end
 	for _, unit in ipairs(Stub.teams[TEAM_RADIANT]) do
 		unit._level = 14
@@ -90,12 +99,47 @@ T.test("defend forecast: keep the push while it wins the race, then pre-defend t
 	g.t2._hp = 2300
 	Stub.time = 862
 	F.DefendDesire(bot, LANE_BOT, 0.1, "no-heroes")
-	T.ok(#lines("zuus forecast-act act=keep-push") >= 1, "zuus's slot went to another bot")
+	T.ok(#lines("zuus forecast-act act=keep-") >= 1, "zuus's slot went to another bot")
 	local check = lines("forecast-check")
 	T.eq(#check, 1, "once per forecast")
 	T.ok(string.find(check[1], "ours=0", 1, true), check[1])
 	T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
 end)
+
+T.test(
+	"defend forecast (game 130): a small swing keeps the trade; a sent bot at push desire 0 is held off it",
+	function()
+		local g = setup()
+		local F, bot = g.Forecast, g.bot
+		-- 850: their five at our bottom T1 (theirTake 6), our five at the mid T1 with 900 HP (ourTake 3): keep-push.
+		F.DefendDesire(bot, LANE_BOT, 0, "no-heroes")
+		T.ok(string.find(lines("forecast-lane")[1], "trade=keep-push", 1, true), lines("forecast-lane")[1])
+		-- 857: our take time swings to 6.7 (radiant t=821-823: 13/15 then 15/13). Theirs is not 3s faster: kept.
+		g.midT1._hp = 2000
+		Stub.time = 857
+		T.eq(F.DefendDesire(bot, LANE_BOT, 0, "no-heroes"), 0, "still nobody sent")
+		local keep = lines("forecast-keep why=margin")
+		T.eq(#keep, 1, "one forecast-keep line")
+		T.ok(string.find(keep[1], "trade=keep-push", 1, true), keep[1])
+		-- 859: ours 9.7, theirs 6: 3s or more, pre-defend; all five are sent.
+		g.midT1._hp = 2900
+		Stub.time = 859
+		T.eq(F.DefendDesire(bot, LANE_BOT, 0, "no-heroes"), 0.75)
+		-- Shadow Demon t=3206: a sent bot whose push desire is 0 is held off the push, so the strength floor (0.78) is
+		-- not applied over it (strength_push.lua).
+		local desire, heldOff = F.PushDesire(bot, 0)
+		T.eq(desire, 0)
+		T.eq(heldOff, true)
+		-- 860: a bot in its own TP channel stays sent (min-time), and no forecast-act line drops it.
+		bot.IsChanneling = function()
+			return true
+		end
+		Stub.time = 860
+		T.eq(F.DefendDesire(bot, LANE_BOT, 0.1, "no-heroes"), 0.75, "kept through the TP channel")
+		T.eq(#lines("juggernaut forecast-act act=keep-"), 0)
+		T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
+	end
+)
 
 T.test("defend forecast: no forecast while enemies are at our base, nor for two heroes", function()
 	local g = setup()
@@ -129,6 +173,49 @@ T.test("lone pick: one bot answers creeps alone at our Ancient", function()
 	end
 	T.eq(picked, 1, "exactly one bot")
 	T.eq(#lines("lone-pick at=ancient-creeps"), 1, "one line until the pick changes")
+	T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
+end)
+
+T.test("lone pick (game 130): a bot fighting far away is not picked while another can come; the pick stays", function()
+	-- Radiant t=2377-2404: the pick changed eight times between bots in attack mode 20-65s away; none came.
+	local g = setup()
+	local at = Stub.ancients[TEAM_DIRE]:GetLocation()
+	local units = Stub.teams[TEAM_DIRE]
+	for i, unit in ipairs(units) do
+		unit._items[15] = nil
+		unit._loc = Vector(at.x - 3000 * i, at.y, 0)
+	end
+	units[1]._loc = Vector(at.x - 1000, at.y, 0)
+	units[1].GetActiveMode = function()
+		return g.Dota.BotMode.Attack
+	end
+	local function picked()
+		local who = nil
+		for _, unit in ipairs(units) do
+			if g.Forecast.LonePick(unit, at, { 1, 2, 3, 4, 5 }, "hg-creeps") then
+				who = unit
+			end
+		end
+		return who
+	end
+	T.eq(picked(), units[2], "the nearest is in a fight: the next one (20s) comes")
+	-- unit 3 comes within 5s of unit 2 (16.7s against 20s): unit 2 stays picked.
+	units[3]._loc = Vector(at.x - 5000, at.y, 0)
+	Stub.time = Stub.time + 1
+	T.eq(picked(), units[2], "kept")
+	T.ok(#lines("pick=kept") >= 1, "pick=kept")
+	-- unit 3 is now 6.7s away: more than 5s faster, it goes.
+	units[3]._loc = Vector(at.x - 2000, at.y, 0)
+	Stub.time = Stub.time + 1
+	T.eq(picked(), units[3])
+	-- Every bot in a fight: the nearest is picked anyway.
+	for _, unit in ipairs(units) do
+		unit.GetActiveMode = function()
+			return g.Dota.BotMode.Attack
+		end
+	end
+	Stub.time = Stub.time + 1
+	T.ok(picked() ~= nil, "every bot in a fight: one is picked anyway")
 	T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
 end)
 
