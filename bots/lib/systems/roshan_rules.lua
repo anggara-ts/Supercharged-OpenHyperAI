@@ -221,6 +221,46 @@ function RoshanRules.StepOutDesire(desire, high)
 	end
 	return math.max(desire, high or 0)
 end
+-- How long Roshan's last seen HP ratio stays good (RoshanHpSeen in the Roshan mode, Fu.ShouldLeaveRoshanFight; same
+-- number as #416's RoshanRotateRules.LAST_LOW_AGE). Game 135 t=1948-1992: hitters stood out of his sight 10-15s while
+-- they took turns stepping out, so the old 10s read Roshan as unknown (roshHp=-1.00) before the take was done.
+RoshanRules.HP_SEEN_WINDOW = 15
+-- One step-out at a time per team while Roshan is under STEP_OUT_ONE_BELOW of his HP (game 135 t=1956-1987: Techies,
+-- Visage, Muerta, Shadow Demon and then all four again stepped out in turn; with nobody hitting, Roshan regenerated
+-- out of sight and the take was dropped at 11%). `out` is the team's stamp {hero =, untilAt =} or nil. A second hurt
+-- hitter waits at the pit, unless his time to die at Roshan's current damage (ttd, seconds) is under STEP_OUT_TTD_FREE:
+-- he would die before the first one is back. Returns allow, why (roshan-high / free / mine / ttd / one-out).
+RoshanRules.STEP_OUT_ONE_BELOW = 0.5
+RoshanRules.STEP_OUT_TTD_FREE = 1.5
+function RoshanRules.StepOutGate(out, me, now, roshRatio, ttd)
+	if type(roshRatio) ~= "number" or roshRatio >= RoshanRules.STEP_OUT_ONE_BELOW then
+		return true, "roshan-high"
+	end
+	if out == nil or now >= (out.untilAt or -math.huge) then
+		return true, "free"
+	end
+	if out.hero == me then
+		return true, "mine"
+	end
+	if type(ttd) == "number" and ttd < RoshanRules.STEP_OUT_TTD_FREE then
+		return true, "ttd"
+	end
+	return false, "one-out"
+end
+-- The step-out's hold (game 135 t=1987: Shadow Demon stepped out at 401 HP, Roshan was unseen so no new step-out came,
+-- the 3s ended and he walked back in at 17% HP; roshDmg3s=519). After the 3s the bot stays out while its HP is still
+-- at or under the margin the step-out was made at (need), Roshan is seen or last seen under STEP_OUT_ONE_BELOW, and the
+-- cap (capAt, STEP_OUT_HOLD_MAX seconds after the first step-out) has not passed.
+RoshanRules.STEP_OUT_HOLD_MAX = 10
+function RoshanRules.StepOutHolds(hp, need, now, capAt, roshRatio)
+	if type(hp) ~= "number" or type(need) ~= "number" or type(capAt) ~= "number" then
+		return false
+	end
+	if type(roshRatio) ~= "number" or roshRatio >= RoshanRules.STEP_OUT_ONE_BELOW then
+		return false
+	end
+	return hp <= need and now < capAt
+end
 -- The weak-group drop of a take well under way (game 132 t=3966: Visage dropped weak-group with Roshan at 58%, no Dire
 -- hero seen near the pit, Techies and Muerta counted as declined while they had stepped out or left on low HP). The
 -- take is kept when Roshan is at WEAK_GROUP_KEEP_BELOW or less, no enemy hero was seen within 1600 of the pit in the

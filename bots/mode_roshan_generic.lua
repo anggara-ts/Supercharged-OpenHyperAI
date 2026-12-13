@@ -21,7 +21,7 @@ local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
 local RoshanRules = require(GetScriptDirectory() .. "/lib/systems/roshan_rules")
 -- Roshan first (Push.RoshanFirstState, #12): read once per GetDesireHelper; the numbers rule and the call use it.
 local aegisFirstNow = false
--- Roshan's HP ratio this think: seen now, or last seen within 10s (RoshanHpSeen); nil when unknown.
+-- Roshan's HP ratio this think: seen now, or last seen within 15s (RoshanHpSeen); nil when unknown.
 local roshRatioNow = nil
 local isRoshanAlive = false
 Fu.Utils.GameStates = Fu.Utils.GameStates or {}
@@ -51,6 +51,33 @@ local function AdjustDesireForHealth(desire)
 	-- Roshan turns to someone else.
 	-- During the step-out the take's desire stays (RoshanRules.StepOutDesire, game 132 fix): Think walks the bot out
 	-- and back, and base-assign, retreat's roshan-aggro and the heal-trip TP no longer take it away.
+	-- Hold out (RoshanRules.StepOutHolds): the step-out ended but the HP still sits under the margin it was made at,
+	-- and Roshan is under 50%: another 1s out, until the cap. The stamp is renewed here so the team's one-out rule sees
+	-- this bot as out.
+	if
+		DotaTime() >= (bot._roshStepOutUntil or -999)
+		and RoshanRules.StepOutHolds(
+			bot:GetHealth(),
+			bot._roshStepOutNeed,
+			DotaTime(),
+			bot._roshStepOutCapAt,
+			roshRatioNow
+		)
+	then
+		bot._roshStepOutUntil = DotaTime() + 1
+		local states = Fu.Utils.GameStates
+		states.roshStepOutTeam = states.roshStepOutTeam or {}
+		states.roshStepOutTeam[GetTeam()] = { hero = botName, unit = bot, untilAt = bot._roshStepOutUntil }
+		if DotaTime() >= (bot._roshHoldLogAt2 or -999) then
+			bot._roshHoldLogAt2 = DotaTime() + 3
+			RoshLog(
+				"step-out-hold hp=%d need=%d roshHp=%.2f",
+				bot:GetHealth(),
+				bot._roshStepOutNeed or 0,
+				roshRatioNow or -1
+			)
+		end
+	end
 	if DotaTime() < (bot._roshStepOutUntil or -999) then
 		bot._roshCutWhy = "step-out"
 		return RoshanRules.StepOutDesire(desire, BOT_MODE_DESIRE_HIGH)
@@ -68,8 +95,52 @@ local function AdjustDesireForHealth(desire)
 		-- Step out with margin to walk away (games 114-115, #317): at exactly 1x the 3s damage Pudge had ~2.5s left
 		-- and died at the pit (game 115 t=2300-2302).
 		local stepOutFactor = 1.75
-		if bot:GetHealth() <= roshDmg * stepOutFactor and Fu.GetHP(roshan) > 0.08 then
+		local hurt = bot:GetHealth() <= roshDmg * stepOutFactor and Fu.GetHP(roshan) > 0.08
+		-- One step-out at a time per team while Roshan is under 50% (RoshanRules.StepOutGate, game 135 t=1956-1987: the
+		-- four hitters stepped out in turn and nobody hit him). A second hurt hitter waits unless he would die within
+		-- 1.5s at Roshan's current damage.
+		if hurt then
+			local states = Fu.Utils.GameStates
+			states.roshStepOutTeam = states.roshStepOutTeam or {}
+			local out = states.roshStepOutTeam[GetTeam()]
+			if out ~= nil and (not Fu.Utils.IsValidUnit(out.unit) or not out.unit:IsAlive()) then
+				out = nil
+			end
+			local ttd = bot:GetHealth() / math.max(1, roshDmg / 3)
+			local allow, gateWhy = RoshanRules.StepOutGate(out, botName, DotaTime(), Fu.GetHP(roshan), ttd)
+			if not allow then
+				hurt = false
+				if bot._roshWaitOut ~= out.hero then
+					bot._roshWaitOut = out.hero
+					pcall(
+						print,
+						string.format(
+							"[SHy-ROSH] t=%.0f %s step-out-wait why=%s out=%s ttd=%.1f hp=%d roshHp=%.2f",
+							DotaTime(),
+							(string.gsub(botName, "npc_dota_hero_", "")),
+							gateWhy,
+							(string.gsub(out.hero, "npc_dota_hero_", "")),
+							ttd,
+							bot:GetHealth(),
+							Fu.GetHP(roshan)
+						)
+					)
+				end
+			end
+		end
+		if hurt then
 			bot._roshStepOutUntil = DotaTime() + 3
+			bot._roshWaitOut = nil
+			-- Hold out: after the 3s the bot comes back only when its HP clears the step-out margin again (game 135
+			-- t=1987: Shadow Demon at 401 HP stepped out, Roshan unseen so no new step-out, the 3s ended and he walked
+			-- back in). Capped at ROSH_HOLD_OUT_MAX seconds from the first step-out of the spell.
+			bot._roshStepOutNeed = roshDmg * stepOutFactor
+			if DotaTime() > (bot._roshStepOutCapAt or -999) then
+				bot._roshStepOutCapAt = DotaTime() + RoshanRules.STEP_OUT_HOLD_MAX
+			end
+			local states = Fu.Utils.GameStates
+			states.roshStepOutTeam = states.roshStepOutTeam or {}
+			states.roshStepOutTeam[GetTeam()] = { hero = botName, unit = bot, untilAt = DotaTime() + 3 }
 			pcall(
 				print,
 				string.format(
@@ -663,7 +734,7 @@ local function GroupFitAt(roshanLocation, countArrivals)
 	})
 	return ok, why .. " armor=" .. armor .. " members=" .. (#names > 0 and table.concat(names, ",") or "-"), #members
 end
--- Roshan's HP ratio: seen now (remembered per team), or last seen within 10s while he is alive (#12, game 069 24:18:
+-- Roshan's HP ratio: seen now (remembered per team), or last seen within 15s while he is alive (#12, game 069 24:18:
 -- every Dire bot stepped out at 28-36%, Roshan dropped out of sight, and the finishing check fell back to the
 -- fresh-take numbers, `drop why=even(5v5) roshHp=-1.00`).
 local function RoshanHpSeen()
@@ -675,7 +746,7 @@ local function RoshanHpSeen()
 		return ratio
 	end
 	local seen = states.roshSeenHp[GetTeam()]
-	if seen ~= nil and DotaTime() - seen.at <= 10 and Fu.IsRoshanAlive() then
+	if seen ~= nil and DotaTime() - seen.at <= RoshanRules.HP_SEEN_WINDOW and Fu.IsRoshanAlive() then
 		return seen.ratio
 	end
 	return nil
