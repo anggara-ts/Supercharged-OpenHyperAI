@@ -201,7 +201,7 @@ end
 -- then plant the rest 2". Game files (techies_suicide): AbilityCastPoint 1.0, then the flight, duration 0.75, cast
 -- range 1000, radius 400. He flies on the line from where he cast to the landing spot, so the vertex on the start side
 -- (radius from the landing toward the start) comes within the mine's 450 cast range during the flight.
--- One result line this long after the order.
+-- One result line at the landing, at least this long after the order.
 TechiesMineRules.AIR_RESULT_AFTER = 0.3
 -- Failed mid-air mines (not placed) before the rest of the game plants after landing only.
 TechiesMineRules.AIR_FAILS_OFF = 2
@@ -209,6 +209,8 @@ TechiesMineRules.AIR_FAILS_OFF = 2
 TechiesMineRules.AIR_RANGE_MARGIN = 25
 -- A mine of his this close to the vertex is the mid-air one.
 TechiesMineRules.AIR_MINE_NEAR = 120
+-- At the landing time he stands farther than this from the landing spot: the mid-air order cut the flight short.
+TechiesMineRules.AIR_FLIGHT_CUT = 150
 
 -- One think of the mid-air mine. o: now, castEnd (the first think that saw Blast Off's cooldown running outside its
 -- cast phase: the flight began; nil before), land (castEnd + flight), off (switched off for the game), ordered (sent

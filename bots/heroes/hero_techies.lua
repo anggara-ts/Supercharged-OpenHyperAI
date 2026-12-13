@@ -598,6 +598,11 @@ function X.SkillsComplement()
 		)
 		if blastOffWhy == "escape" then
 			bot._escapeBlastAt = DotaTime()
+			-- No mid-air mine on an escape: an earlier Blast Off cut in its cast point leaves _blastAt set, and its
+			-- air step would read this flight as its own.
+			if bot._blastAt ~= nil then
+				bot._air = { blastAt = bot._blastAt, ended = true }
+			end
 		end
 		if blastOffWhy ~= "escape" then
 			-- With Sticky in front, Blast Off starts one Sticky cast later; the landing steps
@@ -2666,6 +2671,21 @@ function X.ConsiderAirMine()
 		air.land = now + flight
 		air.center = bot._blastLoc
 		air.spot = X.MineTriangle(bot._blastLoc, 210)[1] or false
+		if not bot._airModsLogged then
+			-- Once per game: his modifiers in the air, so a game shows the flight modifier's real name.
+			bot._airModsLogged = true
+			local mods = {}
+			for i = 0, math.min(bot:NumModifiers(), 24) - 1 do
+				local name = bot:GetModifierName(i)
+				if name ~= nil then
+					mods[#mods + 1] = (string.gsub(name, "^modifier_", ""))
+				end
+			end
+			pcall(
+				print,
+				string.format("[SHy-TECHIES] t=%.0f techies mine-air-mods mods=%s", now, table.concat(mods, ","))
+			)
+		end
 	end
 	air.thinks = air.thinks + 1
 	local radius = blastOffAbility:GetSpecialValueInt("radius")
@@ -2749,22 +2769,28 @@ function X.ConsiderAirMine()
 	end
 	return true
 end
--- The mid-air mine's flight passed without an order: one line per Blast Off.
+-- The mid-air mine's flight passed without an order: one line per Blast Off. castable= and tracked= tell why=charges
+-- from a real empty count (X.MineChargesNow reads 0 whenever the mines are not castable with no cooldown running).
 function X.EndAirMine(air, why)
 	air.ended = true
 	pcall(
 		print,
 		string.format(
-			"[SHy-TECHIES] t=%.0f techies mine-air order=no why=%s thinks=%d",
+			"[SHy-TECHIES] t=%.0f techies mine-air order=no why=%s thinks=%d castable=%s tracked=%d",
 			DotaTime(),
 			why or "?",
-			air.thinks or 0
+			air.thinks or 0,
+			tostring(proximityMinesAbility:IsFullyCastable()),
+			X.MineCharges()
 		)
 	)
 end
--- The mid-air mine's result: placed=yes as soon as one of his mines stands at the vertex, placed=no when none does
--- MineRules.AIR_RESULT_AFTER after the order. cd= / charges= are printed apart (the charge count can also move on the
--- Tazer's mana drop after landing), toLand= shows whether the flight still reached the landing spot.
+-- The mid-air mine's result, once: on the first think at or after the landing and at least
+-- MineRules.AIR_RESULT_AFTER after the order (the landing plan waits for it; it cannot start before the Delay queued to
+-- landing + 0.1 anyway). placed=yes when one of his mines stands at the vertex. toLand= is his distance from the
+-- landing spot then: past MineRules.AIR_FLIGHT_CUT the order cut the flight short, which switches the air mine off at
+-- once (mine-air-off why=flight-cut). cd= / charges= are printed apart (the charge count can also move on the Tazer's
+-- mana drop after landing).
 function X.AirMineResult(air, now)
 	local cdLeft = proximityMinesAbility:GetCooldownTimeRemaining() or 0
 	if cdLeft > 0 then
@@ -2783,9 +2809,10 @@ function X.AirMineResult(air, now)
 		end
 	end
 	local age = now - air.orderedAt
-	if age < MineRules.AIR_RESULT_AFTER and not (mineNear and now >= air.land) then
+	if age < MineRules.AIR_RESULT_AFTER or now < air.land then
 		return
 	end
+	local toLand = GetUnitToLocationDistance(bot, bot._blastLoc)
 	air.placed = mineNear
 	air.ended = true
 	pcall(
@@ -2800,20 +2827,31 @@ function X.AirMineResult(air, now)
 			air.cdSeen and "seen" or "no",
 			bot:HasModifier("modifier_techies_suicide_leap") and "yes" or "no",
 			now >= air.land and "yes" or "no",
-			math.floor(GetUnitToLocationDistance(bot, bot._blastLoc)),
+			math.floor(toLand),
 			bot:NumQueuedActions(),
 			age
 		)
 	)
-	if mineNear then
-		return
+	local offWhy = nil
+	if toLand > MineRules.AIR_FLIGHT_CUT then
+		offWhy = "flight-cut"
+	elseif not mineNear then
+		bot._airFails = (bot._airFails or 0) + 1
+		if bot._airFails >= MineRules.AIR_FAILS_OFF then
+			offWhy = "refused"
+		end
 	end
-	bot._airFails = (bot._airFails or 0) + 1
-	if bot._airFails >= MineRules.AIR_FAILS_OFF and not bot._airOff then
+	if offWhy ~= nil and not bot._airOff then
 		bot._airOff = true
 		pcall(
 			print,
-			string.format("[SHy-TECHIES] t=%.0f techies mine-air-off why=refused fails=%d", now, bot._airFails)
+			string.format(
+				"[SHy-TECHIES] t=%.0f techies mine-air-off why=%s fails=%d toLand=%d",
+				now,
+				offWhy,
+				bot._airFails or 0,
+				math.floor(toLand)
+			)
 		)
 	end
 end

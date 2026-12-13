@@ -313,7 +313,8 @@ end)
 
 -- The flight in the hero script: Blast Off ordered at 600, cast point to 601, lands at 601.75; he flies from 1000
 -- west of the landing spot, an enemy hero stands at it. placeMine: the order puts a mine down (else it is refused).
-local function runAirFlight(placeMine, blastAt, X, bot)
+-- cut: the order stops the flight where he is.
+local function runAirFlight(placeMine, blastAt, X, bot, cut)
 	local blast = bot:GetAbilityByName("techies_suicide")
 	local mines = bot:GetAbilityByName("techies_land_mines")
 	local castEnd = blastAt + 1
@@ -365,7 +366,9 @@ local function runAirFlight(placeMine, blastAt, X, bot)
 		local t = blastAt + k / 32
 		T.stub.time = t
 		local f = math.min(1, math.max(0, (t - castEnd) / 0.75))
-		bot._loc = Vector(-1000 + 1000 * f, 0, 0)
+		if not (cut and #orders > 0) then
+			bot._loc = Vector(-1000 + 1000 * f, 0, 0)
+		end
 		X.ConsiderAirMine()
 	end
 	return orders
@@ -396,6 +399,11 @@ T.test("techies mines: one mine in the air, on the start side, then the result l
 	local results = printedWith("mine-air-result")
 	T.eq(#results, 1, "one result line")
 	T.ok(string.find(results[1] or "", "placed=yes", 1, true) ~= nil, tostring(results[1]))
+	T.ok(
+		string.find(results[1] or "", "landed=yes toLand=0 ", 1, true) ~= nil,
+		"at the landing: " .. tostring(results[1])
+	)
+	T.eq(#printedWith("mine-air-off"), 0, "still on")
 	T.eq(bot._air.placed, true, "the landing plan sees it")
 end)
 
@@ -411,4 +419,17 @@ T.test("techies mines: a refused mid-air mine twice switches it off", function()
 	T.eq(#printedWith("mine-air-off why=refused"), 1, "two failures: off")
 	T.eq(#runAirFlight(false, 680, X, bot), 0, "third Blast Off: no mid-air order")
 	T.eq(#printedWith("mine-air order=no why=off"), 1, "said once for that Blast Off")
+end)
+
+T.test("techies mines: a mid-air order that cuts the flight short switches it off at once", function()
+	T.stub.reset({ hero = "npc_dota_hero_techies" })
+	local ok, X = T.stub.load("bots/heroes/hero_techies")
+	T.ok(ok, tostring(X))
+	local bot = T.stub.bot
+	T.eq(#runAirFlight(true, 600, X, bot, true), 1, "ordered")
+	local results = printedWith("mine-air-result")
+	T.eq(#results, 1, "one result line")
+	T.ok(string.find(results[1] or "", "placed=yes", 1, true) ~= nil, "the mine went down: " .. tostring(results[1]))
+	T.eq(#printedWith("mine-air-off why=flight-cut"), 1, "flight cut: off at once")
+	T.eq(bot._airOff, true, "no mid-air mine for the rest of the game")
 end)
