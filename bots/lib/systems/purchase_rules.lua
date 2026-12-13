@@ -43,4 +43,17 @@ function PurchaseRules.FirstThink(firstAt, now)
 	return firstAt
 end
 
+-- Seconds until a buyback is ready. GetBuybackCooldown() is not seconds left: it reads 0 before a hero's first
+-- buyback and afterwards stays at one game-clock time, the moment the buyback is ready again (game 138: Necrophos
+-- bought back at t=3156 and read 3819 on every later line, = 3156 + 480 s cooldown + 183 s GameTime() ahead of
+-- DotaTime()). Read as seconds left it never fell under 10 again, so a core kept no buyback gold after its first
+-- buyback (#420). raw is GetBuybackCooldown(), now is GameTime().
+function PurchaseRules.BuybackCooldownLeft(raw, now)
+	raw = tonumber(raw) or 0
+	if raw <= 0 then
+		return 0
+	end
+	return math.max(0, raw - (tonumber(now) or 0))
+end
+
 return PurchaseRules
