@@ -38,10 +38,15 @@ T.test("unseen buildings: max HP from the last seen read or the game data, one l
 	T.eq(rax:GetMaxHealth(), 2200, "unseen after a seen read: the kept value, no engine call")
 	T.eq(range:GetMaxHealth(), 1300, "unseen, never seen: the game-data base health")
 	T.eq(#readLines(), 2, "one unseen-read line per unit")
-	for _ = 1, 3 do
-		rax:GetMaxHealth()
+	local function site(unit)
+		return unit:GetMaxHealth()
 	end
-	T.eq(#readLines(), 2, "no repeat from the same call site")
+	site(rax)
+	T.eq(#readLines(), 3, "a new call site prints once")
+	for _ = 1, 3 do
+		site(rax)
+	end
+	T.eq(#readLines(), 3, "no repeat from the same call site")
 	local fort = building("npc_dota_badguys_fort", 4500)
 	fort.seen = false
 	fort._maxHp = nil
