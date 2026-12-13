@@ -139,21 +139,34 @@ end
 --   "wave"   s.protectedWave (the creeps the bot's step works on stand in this banner's radius): the banner's radius
 --            (s.radius, else BANNER_RADIUS) + attack range, since those creeps take no damage until it dies
 --   "pull"   a banner BANNER_PULL_HITS hero hits or fewer from dead (s.hits): BANNER_PULL_RADIUS from the bot
--- The larger one wins. BANNER_PULL_HITS / BANNER_PULL_RADIUS are choices, not game data; BANNER_FINISH_HITS (2) stays the
--- separate rule for finishing a banner past enemy heroes.
+-- The reach is the largest of those; why names the narrowest one that covers s.dist (a bot within range + 400 is
+-- "range" even with its wave under the banner), or the largest when s.dist is missing or beyond it. BANNER_PULL_HITS /
+-- BANNER_PULL_RADIUS are choices, not game data; BANNER_FINISH_HITS (2) stays the separate rule for finishing a banner
+-- past enemy heroes.
 WaveClearRules.BANNER_PULL_HITS = 3
 WaveClearRules.BANNER_PULL_RADIUS = 1600
 function WaveClearRules.BannerReach(s)
 	local range = s.attackRange or 0
-	local reach, by = range + WaveClearRules.BANNER_REACH, "range"
-	if s.protectedWave then
-		local waveReach = (s.radius or WaveClearRules.BANNER_RADIUS) + range
-		if waveReach > reach then
-			reach, by = waveReach, "wave"
-		end
+	local base = range + WaveClearRules.BANNER_REACH
+	local waveReach = s.protectedWave and (s.radius or WaveClearRules.BANNER_RADIUS) + range or nil
+	local pullReach = (s.hits ~= nil and s.hits <= WaveClearRules.BANNER_PULL_HITS)
+			and WaveClearRules.BANNER_PULL_RADIUS
+		or nil
+	local reach, by = base, "range"
+	if waveReach ~= nil and waveReach > reach then
+		reach, by = waveReach, "wave"
 	end
-	if s.hits ~= nil and s.hits <= WaveClearRules.BANNER_PULL_HITS and WaveClearRules.BANNER_PULL_RADIUS > reach then
-		reach, by = WaveClearRules.BANNER_PULL_RADIUS, "pull"
+	if pullReach ~= nil and pullReach > reach then
+		reach, by = pullReach, "pull"
+	end
+	if s.dist ~= nil and s.dist <= reach then
+		if s.dist <= base then
+			by = "range"
+		elseif waveReach ~= nil and s.dist <= waveReach then
+			by = "wave"
+		else
+			by = "pull"
+		end
 	end
 	return reach, by
 end

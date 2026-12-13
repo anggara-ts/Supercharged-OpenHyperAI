@@ -174,8 +174,9 @@ end
 -- Which banners stand over the creeps the bot's step works on (#400, live game 138 t=4450: TA ended her banner hit
 -- why=far and went back to the creeps it made immune). inWave[i] (locs[i] is banner i, as EnemyBanners gives them) is
 -- true when the step's attack target or an enemy lane creep within 1600 of the bot stands in that banner's radius. The
--- creeps are not filtered by Fu.CanBeAttacked: a creep under the enemy's Glyph still counts (game 138's immune creeps
--- had modifier_fountain_glyph). For WaveClearRules.BannerReach "wave".
+-- creeps are not filtered by Fu.CanBeAttacked, which rejects modifier_fountain_glyph: game 138's banner probes at
+-- t=4422 and t=4442 both read it on the immune creeps, 20 s apart (unverified whether it is the Glyph or comes with the
+-- banner). For WaveClearRules.BannerReach "wave".
 function BannerGuard.WaveInBanners(bot, locs, order, target)
 	local inWave = {}
 	local function Mark(unit)
@@ -203,10 +204,10 @@ end
 -- The nearest banner the bot should hit first (WaveClearRules.BannerHit), its distance and whether it is a finish (a
 -- banner about to die, WaveClearRules.BannerFinish); nil when none. urgent: the bot's base rim needs it now (no finish
 -- past the heroes). locs and inWave (optional, BannerGuard.WaveInBanners): banner i's spot and radius, and whether the
--- bot's wave stands in it (the longer reach, WaveClearRules.BannerReach). Returns best, dist, finish, then the nearest
--- missed banner's why ("far", "heroes"), the reach used for the hit and its kind ("range", "wave", "pull"; for the
--- miss when nothing is hit).
-function BannerGuard.BannerToHit(bot, banners, urgent, locs, inWave)
+-- bot's wave stands in it (the longer reaches, WaveClearRules.BannerReach). shortReach: attack range + BANNER_REACH
+-- only (no "wave" or "pull" reach). Returns best, dist, finish, then the nearest missed banner's why ("far", "heroes"),
+-- the reach and its kind ("range", "wave", "pull"; for the miss when nothing is hit).
+function BannerGuard.BannerToHit(bot, banners, urgent, locs, inWave, shortReach)
 	local best, bestDist, bestFinish = nil, math.huge, false
 	local bestReach, bestBy = nil, nil
 	local missDist, missWhy, missReach, missBy = math.huge, nil, nil, nil
@@ -221,8 +222,8 @@ function BannerGuard.BannerToHit(bot, banners, urgent, locs, inWave)
 				dist = dist,
 				attackRange = attackRange,
 				radius = locs ~= nil and locs[i] ~= nil and locs[i].r or nil,
-				protectedWave = inWave ~= nil and inWave[i] == true,
-				hits = hits,
+				protectedWave = not shortReach and inWave ~= nil and inWave[i] == true,
+				hits = not shortReach and hits or nil,
 				heroesNear = #Fu.GetLastSeenEnemiesNearLoc(loc, WaveClearRules.BANNER_HERO_RADIUS),
 				allies = #Fu.GetAlliesNearLoc(loc, WaveClearRules.BANNER_SIDE_RADIUS),
 				enemies = #Fu.GetLastSeenEnemiesNearLoc(loc, WaveClearRules.BANNER_SIDE_RADIUS),

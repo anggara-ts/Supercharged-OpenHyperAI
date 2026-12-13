@@ -29,6 +29,10 @@ T.test("banner reach: the wave under the banner, TA at t=4450", function()
 	T.eq(R.BannerReach({ attackRange = 150, protectedWave = true }), 1350)
 	-- No wave under it: range + 400, whatever the radius.
 	T.eq(select(2, R.BannerReach({ attackRange = 1000, radius = 600 })), "range")
+	-- why names the narrowest reach that covers the distance: within range + 400 it is "range", wave under it or not.
+	T.eq(select(2, R.BannerReach({ dist = 800, attackRange = 450, radius = 1200, protectedWave = true })), "range")
+	-- No distance: the largest.
+	T.eq(select(2, R.BannerReach({ attackRange = 450, radius = 1200, protectedWave = true })), "wave")
 	-- The hero rule is the same at the longer reach: a hero by it and no more of us than of them.
 	local guarded = { dist = 1183, attackRange = 450, radius = 1200, protectedWave = true, heroesNear = 1, allies = 1 }
 	guarded.enemies = 1
@@ -46,6 +50,13 @@ T.test("banner reach: a banner 3 hits from dead pulls a bot within 1600, Keeper 
 		{ dist = 1528, attackRange = 600, radius = 1200, hits = hits, heroesNear = 0, allies = 2, enemies = 0 }
 	T.eq(R.BannerHit(keeper), true, "pulled from 1528")
 	T.eq(select(2, R.BannerReach(keeper)), "pull")
+	-- Next to it, the same banner is a "range" hit.
+	T.eq(select(2, R.BannerReach({ dist = 500, attackRange = 600, hits = hits })), "range")
+	-- With its wave under the banner too, 1528 is within the wave reach (1200 + 600): "wave".
+	T.eq(
+		select(2, R.BannerReach({ dist = 1528, attackRange = 600, radius = 1200, protectedWave = true, hits = hits })),
+		"wave"
+	)
 	keeper.dist = 1700
 	T.eq(select(2, R.BannerHit(keeper)), "far", "beyond 1600")
 	-- 4 hits left (16 pips): no pull.

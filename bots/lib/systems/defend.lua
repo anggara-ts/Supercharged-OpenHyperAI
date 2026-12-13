@@ -2715,11 +2715,14 @@ function Defend.BannerStep(bot, step, why, order, target)
 		local rimLane = assignment.active and assignment.assign[bot:GetPlayerID()] or nil
 		local rim = rimLane ~= nil and assignment.rims[rimLane] or nil
 		local urgent = rim ~= nil and (rim.why == "heroes" or rim.why == "ancient-hit")
-		-- The creeps this step works on under a banner: that banner is hit from its radius + attack range (#400, live
-		-- game 138 t=4450, WaveClearRules.BannerReach).
-		local inWave = BannerGuard.WaveInBanners(bot, locs, order, target)
+		-- The creeps this step works on under a banner: that banner is hit from its radius + attack range, and a banner
+		-- BANNER_PULL_HITS from dead from BANNER_PULL_RADIUS (#400, live game 138 t=4450-4495,
+		-- WaveClearRules.BannerReach). Not on hg-wait (a lone bot's back-off from a big wave keeps the short reach: the
+		-- long walk would take it into that wave).
+		local shortReach = step == "hg-wait"
+		local inWave = not shortReach and BannerGuard.WaveInBanners(bot, locs, order, target) or nil
 		local banner, dist, finish, missWhy, reach, reachBy =
-			BannerGuard.BannerToHit(bot, banners, urgent, locs, inWave)
+			BannerGuard.BannerToHit(bot, banners, urgent, locs, inWave, shortReach)
 		if banner ~= nil then
 			-- Every 5 s, at once when it turns into a finish (the finish line may come only once before it dies) and
 			-- when the reach changes kind (at most once a second).

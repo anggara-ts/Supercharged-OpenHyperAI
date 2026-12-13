@@ -512,8 +512,9 @@ T.test(
 		T.ok(seen("[SHy-BANNER]") and seen("seen-enemy"), "the one-time probe")
 		T.ok(seen("radius=600 radiusFrom=maxHp"), "the level read from its max health")
 		T.ok(seen("banner-hit dist="), "banner-hit logged")
-		-- Its creep stands in the banner: the reach is the radius + range (600 + 600), printed on the line.
-		T.ok(seen("range=600 reach=1200 by=wave"), "banner-hit reach= by=wave logged")
+		-- Its creep stands in the banner: the reach is the radius + range (600 + 600), but 671 is within range + 400, so
+		-- the line names the short reach.
+		T.ok(seen("range=600 reach=1200 by=range"), "banner-hit reach= by=range logged")
 		-- Melee, 671 from the banner: beyond range + 400 (550), but the creep the step would hit stands in the banner's
 		-- 600 radius, so the reach is 600 + 150 = 750 (game 138 t=4450): it walks to the banner.
 		g.bot.GetAttackRange = function()
@@ -521,6 +522,7 @@ T.test(
 		end
 		order = think(g)
 		T.eq(order[3], banner, "walks to the banner over its immune creep")
+		T.ok(seen("range=150 reach=750 by=wave"), "banner-hit by=wave logged at once (a new reach kind)")
 		-- 1000 from the banner (beyond 750): the creep it protects is not hit, the bot holds.
 		g.bot._loc = Vector(MID_T1.x - 300, MID_T1.y - 500, 0)
 		order = think(g)
