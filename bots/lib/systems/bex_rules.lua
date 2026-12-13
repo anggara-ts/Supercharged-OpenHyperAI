@@ -226,29 +226,183 @@ function BexRules.ComboReady(c)
 		and (c.mana or 0) >= (c.cost or math.huge)
 end
 
--- Which combo. o.graspFirst: { caught = enemy heroes within tentacle_range of the best friendly anchor in Grasp range,
--- rooted = how many of them one Cosmic Horrors circle covers } or nil. o.horrorFirst: { rooted = heroes the best
--- Cosmic Horrors circle covers, caught = heroes within tentacle_range of that spot, where the horrors spawn and Grasp
--- would go on one } or nil (nil: no horror in Grasp range, or the game refused a horror as a Grasp target). Horror
--- first needs a hero rooted (a horror spawns only on a hit). Two or more caught heroes are needed; the variant that
--- catches more wins, then the one that roots more; a tie goes to Grasp first (its target is a known unit).
--- Returns variant ("grasp-first" / "horror-first") or nil, caught, rooted.
+-- Which combo (maintainer, 2026-12-13: "please design the combo based on the skill effect and cast range"). o.graspFirst:
+-- { caught = enemy heroes within tentacle_range of the best allowed anchor (BexRules.ComboAnchorScore), rooted = how
+-- many of them one Cosmic Horrors circle covers } or nil. o.horrorFirst: { rooted = heroes the best Cosmic Horrors
+-- circle covers, caught = heroes within tentacle_range of that spot } or nil. Grasp first whenever an anchor catches
+-- COMBO_MIN_HEROES; horror first only when none does but one Horrors circle roots COMBO_MIN_HEROES (a horror spawns
+-- per hero hit, and Grasp then goes on one). Returns variant ("grasp-first" / "horror-first") or nil, caught, rooted.
 function BexRules.ComboPlan(o)
-	local graspCaught, graspRooted = 0, 0
-	if o.graspFirst ~= nil then
-		graspCaught, graspRooted = o.graspFirst.caught or 0, o.graspFirst.rooted or 0
+	if o.graspFirst ~= nil and (o.graspFirst.caught or 0) >= BexRules.COMBO_MIN_HEROES then
+		return "grasp-first", o.graspFirst.caught, o.graspFirst.rooted or 0
 	end
-	local horrorCaught, horrorRooted = 0, 0
-	if o.horrorFirst ~= nil and (o.horrorFirst.rooted or 0) >= 1 then
-		horrorCaught, horrorRooted = o.horrorFirst.caught or 0, o.horrorFirst.rooted or 0
+	if o.horrorFirst ~= nil and (o.horrorFirst.rooted or 0) >= BexRules.COMBO_MIN_HEROES then
+		return "horror-first", o.horrorFirst.caught or 0, o.horrorFirst.rooted
 	end
-	if math.max(graspCaught, horrorCaught) < BexRules.COMBO_MIN_HEROES then
-		return nil, 0, 0
+	return nil, 0, 0
+end
+
+-- A Grasp-first anchor (maintainer, 2026-12-13: "do bex cast grasp on buildings or units near enemy group? ... the
+-- range is short enough to make her in danger"; game 130: 34 of 39 Grasps caught one hero). o: kind ("tower", "hero",
+-- "creep", "horror", "self"), caught (enemy heroes within tentacle_range of it), nearSide (it is nearer our fountain
+-- than the enemies' middle: the pull drags them toward our side), safe (from her back-off spot no caught hero is in
+-- his attack reach), allyHp / allyRetreating (an allied hero anchor). Returns a score, 0 for not this one:
+--   fewer than COMBO_MIN_HEROES caught: 0;
+--   herself: 0 (the pull lands them tentacle_pull_to_range 150 from the anchor, so on herself she is always in reach);
+--   an allied hero who runs or is under 0.35 HP: 0 (the pull would drop the enemies on him);
+--   the far side of the group (deeper toward them): only when safe;
+--   else 100 per caught hero, +50 for a tower (it shoots the clump), +25 for the near side.
+function BexRules.ComboAnchorScore(o)
+	local caught = o.caught or 0
+	if caught < BexRules.COMBO_MIN_HEROES or o.kind == "self" then
+		return 0
 	end
-	if horrorCaught > graspCaught or horrorCaught == graspCaught and horrorRooted > graspRooted then
-		return "horror-first", horrorCaught, horrorRooted
+	if o.kind == "hero" and (o.allyRetreating or (o.allyHp or 1) < 0.35) then
+		return 0
 	end
-	return "grasp-first", graspCaught, graspRooted
+	local nearSide = o.nearSide or o.kind == "tower"
+	if not nearSide and not o.safe then
+		return 0
+	end
+	local score = caught * 100
+	if o.kind == "tower" then
+		score = score + 50
+	end
+	if nearSide then
+		score = score + 25
+	end
+	return score
+end
+
+-- Where she waits while the tentacles hold them (the pull comes duration 3.0 after the Grasp): the point `dist` from
+-- the anchor (ax, ay) on the side away from the enemies' middle (ex, ey) as seen from her (bx, by). Falls back to the
+-- line from the anchor through her when she stands on the enemies' middle. Returns x, y.
+function BexRules.ComboBackSpot(o)
+	local dx, dy = o.bx - o.ex, o.by - o.ey
+	local length = math.sqrt(dx * dx + dy * dy)
+	if length < 1 then
+		dx, dy = o.bx - o.ax, o.by - o.ay
+		length = math.sqrt(dx * dx + dy * dy)
+		if length < 1 then
+			dx, dy, length = -1, 0, 1
+		end
+	end
+	return o.ax + dx / length * o.dist, o.ay + dy / length * o.dist
+end
+
+-- Cosmic Horrors past its cast range (maintainer, 2026-12-13: "bex horror has 275 radius + 900 cast range so it may hit
+-- enemy in 1030 range"; the game data gives AbilityCastRange 900 + impact_radius 275 = 1175 at the circle's edge). The
+-- glob goes HORRORS_AIM_INSET inside the cast range toward the hero's spot 1.05s later (cast point 0.3 + flight 0.75),
+-- and that spot must be HORRORS_EDGE inside the circle (a moving hero counted with room): reach 900 - 10 + 275 - 65 =
+-- 1100 without Aether Lens, 1300 with it. dist: her distance to the predicted spot.
+BexRules.HORRORS_AIM_INSET = 10
+BexRules.HORRORS_EDGE = 65
+function BexRules.HorrorsReach(dist, castRange, radius)
+	return dist <= castRange - BexRules.HORRORS_AIM_INSET + (radius or 275) - BexRules.HORRORS_EDGE
+end
+
+-- How far from the anchor she waits: the clump lands tentacle_pull_to_range 150 from the anchor on the enemies' side,
+-- so it must stay inside the Horrors reach (BexRules.HorrorsReach) from there: horrorsRange + radius - 75 - 150, at
+-- most COMBO_BACK_MAX. The maintainer asked for 900-1100 (inside the Shriek's 1100, outside their reach): 950 without
+-- Aether Lens, 1050 with it (cast_range_bonus 200, items.txt). horrorsRange: her Horrors cast range now (GetCastRange
+-- counts the lens).
+BexRules.COMBO_BACK_MAX = 1050
+function BexRules.ComboBackDist(horrorsRange, radius, pullTo)
+	local reach = (horrorsRange or 900) - BexRules.HORRORS_AIM_INSET + (radius or 275) - BexRules.HORRORS_EDGE
+	return math.min(reach - (pullTo or 150), BexRules.COMBO_BACK_MAX)
+end
+
+-- The Grasp-first timeline, seconds after the Grasp went out (its cooldown showed). o: pullDelay (Grasp duration 3.0),
+-- pullFrom (the farthest caught hero's distance from the anchor), pullSpeed (pull_speed 1800), pullTo
+-- (tentacle_pull_to_range 150), horrorsLand (Cosmic Horrors AbilityCastPoint 0.3 + projectile_travel_time 0.75),
+-- shriekCastPoint (0.3), dist (her distance to the anchor at the Shriek), wait (the cast hold's wait before the Shriek
+-- order goes out). The pull lands at pullDelay + (pullFrom - pullTo) / pullSpeed; the glob is timed to land then, on
+-- the clump at the anchor (impact_radius 275 against a clump at 150), and the Shriek's first projectiles
+-- (projectile_speed 1500) to reach the anchor then too. Returns horrorsAt (the Horrors order), shriekAt (the Shriek
+-- request; never before horrorsAt + 0.4, the order lock), pullAt.
+function BexRules.ComboTiming(o)
+	local pullAt = (o.pullDelay or 3.0)
+		+ math.max(0, (o.pullFrom or 425) - (o.pullTo or 150)) / math.max(1, o.pullSpeed or 1800)
+	local horrorsAt = math.max(0, pullAt - (o.horrorsLand or 1.05))
+	local reach = (o.shriekCastPoint or 0.3) + (o.dist or 850) / BexRules.SHRIEK_SPEED
+	local shriekAt = math.max(horrorsAt + 0.4, pullAt - reach - (o.wait or 0))
+	return horrorsAt, shriekAt, pullAt
+end
+
+-- No combo in a fight the retreat read calls lost (game 130: t=2051 a combo in the same second as `hard-retreat ...
+-- leave=true why=fast-death toDie=1.3`, t=2733 and t=3504 the same at toDie=2.9 and 1.7). o: hardRetreat (the retreat
+-- mode's hard-retreat hold, bot._hardRetreatUntil), toDie (BexRules.ToDie), closeHeroes (enemy heroes within
+-- COMBO_CLOSE of her). Returns nil (go) or why not: "retreat", "dying" (toDie under COMBO_SECONDS: the one full combo
+-- of game 130, t=3856-3860, ran 3.6s from the Grasp to its end), "close" (maintainer, 2026-12-13: "never start from a
+-- spot where an unlatched enemy hero is within ~600 of her").
+BexRules.COMBO_SECONDS = 3.6
+BexRules.COMBO_CLOSE = 600
+function BexRules.ComboGate(o)
+	if o.hardRetreat then
+		return "retreat"
+	end
+	if o.toDie ~= nil and o.toDie < BexRules.COMBO_SECONDS then
+		return "dying"
+	end
+	if (o.closeHeroes or 0) >= 1 then
+		return "close"
+	end
+	return nil
+end
+
+-- Seconds until she dies to the enemy heroes near: the retreat mode's estimate (mode_retreat_generic.lua fast-death
+-- read: her HP over the summed GetEstimatedDamageToTarget(true, bot, 3.0, DAMAGE_TYPE_ALL) per second). incoming3: that
+-- sum over 3s. nil when nothing hits her.
+function BexRules.ToDie(health, incoming3)
+	if (incoming3 or 0) <= 0 then
+		return nil
+	end
+	return (health or 0) / (incoming3 / 3)
+end
+
+-- Shriek of Shuggoth on an enemy hero only with him held (maintainer, 2026-12-13: "when there is an enemy in range 900
+-- and mana is enough, do bex cast cosmic horror before shriek? she seems to cast shriek often but not rooting the
+-- enemy. clearing creep wave without hero is fine only to use shriek"; game 130: 39 Shrieks aimed at heroes, 11 with a
+-- Cosmic Horrors in the 3s before). projectile_speed 1500 (bex_shriek, client 7029).
+BexRules.SHRIEK_SPEED = 1500
+-- Seconds from the decision until the first projectile reaches a hero `dist` away: the cast hold's wait, the cast
+-- point (0.3) and the flight.
+function BexRules.ShriekReach(dist, wait, castPoint)
+	return (wait or 0) + (castPoint or 0.3) + (dist or 0) / BexRules.SHRIEK_SPEED
+end
+
+-- Our Cosmic Horrors glob in flight holds a hero for the Shriek: it has not landed yet (or just did, until the root
+-- shows on him, 0.2s), he will be inside impact_radius where it lands, and the Shriek reaches him before the root
+-- (root_duration 1.0-2.5) ends. A level-1 root (1.0s) ends before a Shriek decided after it landed reaches a hero 800
+-- away (0.4 + 0.3 + 0.53s), so the Shriek is decided while the glob flies. o: now, landAt, untilAt, arrival (when the
+-- Shriek reaches him), dist (his predicted distance from the landing spot), radius.
+function BexRules.RootCovers(o)
+	return o.now <= o.landAt + 0.2 and (o.dist or math.huge) <= (o.radius or 275) and o.arrival <= o.untilAt
+end
+
+-- The Shriek gate. o: why (the Shriek's purpose), held (enemy heroes in reach held at least until the Shriek reaches
+-- them: rooted, stunned, disabled, or our glob on its way), horrorsReady, mana, horrorsCost, shriekCost, inRange (an
+-- aimed hero within the Cosmic Horrors range). Returns "cast", "root" (Cosmic Horrors on him first, the Shriek follows
+-- while the glob flies) or "skip", and for a skip why the root cannot go ("cd", "mana", "range").
+-- "farm" (a wave or a camp, no hero aimed) and "mass" (the radial blast inside The Howling Mass: no cone to walk out
+-- of, and the Mass rolls with them) are not gated. "combo" is not gated here: the combo times its own Horrors.
+function BexRules.ShriekRootGate(o)
+	if o.why == "farm" or o.why == "mass" or o.why == "combo" then
+		return "cast", nil
+	end
+	if (o.held or 0) >= 1 then
+		return "cast", nil
+	end
+	if not o.horrorsReady then
+		return "skip", "cd"
+	end
+	if (o.mana or 0) < (o.horrorsCost or 0) + (o.shriekCost or 0) then
+		return "skip", "mana"
+	end
+	if not o.inRange then
+		return "skip", "range"
+	end
+	return "root", nil
 end
 
 -- The Howling Mass (bex_howling_mass, ultimate): barrier shield_base 600 / 1200 / 1800, duration 12 / 13 / 14,
