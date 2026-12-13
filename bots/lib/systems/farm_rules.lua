@@ -84,12 +84,13 @@ end
 --   s.desire            farm's own desire this frame; 0 is a hard stop (siege, enemies at base, a fight nearby)
 --   s.hardExit          farm's exit reason is one that must not be floored (FINISH_HARD_EXIT)
 --   s.laning            laning phase (the laning mode owns the lane then)
---   s.defendDesire, s.defendWhy  this bot's highest defend desire and its rule (Defend.LaneRead)
+--   s.defendDesire      this bot's highest defend desire over the lanes, pre-defend lifts left out (Defend.LaneRead)
+--   s.preDefendDesire   its highest forecast pre-defend desire (why "pre-defend", #388)
 -- The floor (0.64) is above push (0.41-0.60 in game 132), roam, ward, rune, assemble and a retreat walk with no
 -- enemy near (0.14-0.35), and below a defend (0.75), a fight (attack 0.65-0.95), a real retreat (0.9+) and the
--- strength/advantage push (0.78/0.80). A forecast pre-defend (defendWhy "pre-defend", SENT_DESIRE 0.75 in #388) is
--- not urgent (the tower is not hit yet): FINISH_FLOOR_PREDEFEND (0.77) beats it, still under the strength push.
--- Any other defend at or above the floor wins (why "defend").
+-- strength/advantage push (0.78/0.80). Any defend at or above the floor that is not a forecast pre-defend wins (why
+-- "defend"), on any lane. A forecast pre-defend (SENT_DESIRE 0.75 in #388) is not urgent (the tower is not hit yet):
+-- FINISH_FLOOR_PREDEFEND (0.77) beats it, still under the strength push.
 -- Returns the floor (nil: none), why (nil reason / "ok") and the seconds the bot needs for the neutrals.
 FarmRules.FINISH_FLOOR = 0.64
 FarmRules.FINISH_FLOOR_PREDEFEND = 0.77
@@ -115,6 +116,14 @@ FarmRules.FINISH_HARD_EXIT = {
 	early_exit = true,
 	dead = true,
 }
+-- Quick enough to start: the neutrals die within FINISH_KILL_SECS, or at most 2 creeps under FINISH_LOW_HP_SHARE of
+-- their max HP die within FINISH_LOW_KILL_SECS (a support's low dps).
+function FarmRules.FinishQuick(n, hp, maxHp, killSecs)
+	if killSecs <= FarmRules.FINISH_KILL_SECS then
+		return true
+	end
+	return n <= 2 and hp <= (maxHp or 0) * FarmRules.FINISH_LOW_HP_SHARE and killSecs <= FarmRules.FINISH_LOW_KILL_SECS
+end
 function FarmRules.FinishFloor(s)
 	local n, hp = s.n or 0, s.hp or 0
 	local killSecs = hp / math.max(s.dps or 0, 1)
@@ -143,20 +152,14 @@ function FarmRules.FinishFloor(s)
 	if started and s.elapsed >= FarmRules.FINISH_MAX then
 		return nil, "timeout", killSecs
 	end
-	if not started then
-		local quick = killSecs <= FarmRules.FINISH_KILL_SECS
-		local lowFew = n <= 2
-			and hp <= (s.maxHp or 0) * FarmRules.FINISH_LOW_HP_SHARE
-			and killSecs <= FarmRules.FINISH_LOW_KILL_SECS
-		if not quick and not lowFew then
-			return nil, "slow", killSecs
-		end
+	if not started and not FarmRules.FinishQuick(n, hp, s.maxHp, killSecs) then
+		return nil, "slow", killSecs
 	end
 	local floor = FarmRules.FINISH_FLOOR
 	if (s.defendDesire or 0) >= floor then
-		if s.defendWhy ~= "pre-defend" then
-			return nil, "defend", killSecs
-		end
+		return nil, "defend", killSecs
+	end
+	if (s.preDefendDesire or 0) >= floor then
 		floor = FarmRules.FINISH_FLOOR_PREDEFEND
 	end
 	return floor, "ok", killSecs

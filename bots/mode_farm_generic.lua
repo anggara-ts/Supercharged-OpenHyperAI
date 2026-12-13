@@ -1900,9 +1900,11 @@ function GetDesireHelper()
 				)
 			end
 			if preferredCamp ~= nil then
-				-- #333: not while the bot finishes its camp (FarmMode.FinishHolds).
-				if not Fu.Site.IsModeSuitableToFarm(bot) and not FarmMode.FinishHolds() then
-					SetPreferredCamp(nil, "mode-not-suitable")
+				if not Fu.Site.IsModeSuitableToFarm(bot) then
+					-- #333: the camp is kept while the bot finishes it (FarmMode.FinishHolds); FinishStep floors this.
+					if not FarmMode.FinishHolds() then
+						SetPreferredCamp(nil, "mode-not-suitable")
+					end
 					bot._farmExitReason = "mode_not_suitable_" .. tostring(botMode)
 					return BOT_MODE_DESIRE_VERYLOW
 				elseif bot:GetHealth() <= 200 then
@@ -2697,19 +2699,23 @@ end
 function FarmMode.BotDps()
 	return bot:GetAttackDamage() / math.max(0.1, bot:GetSecondsPerAttack())
 end
--- This bot's highest defend desire of the last second and its rule (defend.lua NoteLaneRead; "pre-defend" is the
--- forecast's lift, #388).
+-- This bot's highest defend desire of the last second over the lanes (defend.lua NoteLaneRead), without the forecast's
+-- pre-defend lifts (why "pre-defend", #388), and the highest of those lifts on its own.
 function FarmMode.BestDefendRead()
 	-- Required here, not at load (like farm_defend.lua): defend.lua is loaded by the defend modes.
 	local Defend = require(GetScriptDirectory() .. "/lib/systems/defend")
-	local best, bestWhy = 0, nil
+	local best, pre = 0, 0
 	for _, lane in ipairs(lanes) do
 		local desire, why = Defend.LaneRead(bot, lane, 1)
-		if desire ~= nil and desire > best then
-			best, bestWhy = desire, why
+		if desire ~= nil then
+			if why == "pre-defend" then
+				pre = math.max(pre, desire)
+			else
+				best = math.max(best, desire)
+			end
 		end
 	end
-	return best, bestWhy
+	return best, pre
 end
 function FarmMode.FinishEnd(why, now)
 	local f = FarmMode.finish
@@ -2717,6 +2723,10 @@ function FarmMode.FinishEnd(why, now)
 		return
 	end
 	f.endedAt, f.why = now, why
+	-- The desire hold (mode_hold.lua) would keep 95% of the floor for 2s more: not past the end, except a cleared camp.
+	if why ~= "cleared" and bot._modeHold ~= nil then
+		bot._modeHold.farm = nil
+	end
 	local v = f.visit
 	pcall(
 		print,
@@ -2787,8 +2797,10 @@ function FarmMode.FinishStep(desire)
 	FarmMode.CampLeftCheck(v, now)
 	local f = FarmMode.finish
 	local active = f ~= nil and f.endedAt == nil
-	-- The visit's neutrals come from farm's Think, so the finish holds only while farm is the active mode.
-	if v == nil or v.left or now - (v.at or -999) > 0.5 then
+	-- The visit's neutrals come from farm's Think, so the finish holds only while farm is the active mode. Think skips a
+	-- cast, a channel or a stun (Fu.CanNotUseAction): up to 2s old while farm is still active.
+	local maxAge = bot:GetActiveMode() == BOT_MODE_FARM and 2 or 0.5
+	if v == nil or v.left or now - (v.at or -999) > maxAge then
 		if active then
 			FarmMode.FinishEnd((v ~= nil and (v.n or 0) <= 0) and "cleared" or "lost", now)
 		end
@@ -2802,25 +2814,35 @@ function FarmMode.FinishStep(desire)
 	if not active and f ~= nil and f.visit == v then
 		return desire
 	end
-	if not active and (desire or 0) <= 0 then
+	-- Cheap reads first: no team or enemy reads for a camp too far or too slow to start.
+	local dist = GetUnitToLocationDistance(bot, v.loc)
+	local dps = FarmMode.BotDps()
+	if
+		not active
+		and (
+			(desire or 0) <= 0
+			or dist > FarmRules.FINISH_START_DIST
+			or not FarmRules.FinishQuick(v.n, v.hp, v.maxHp, v.hp / math.max(dps, 1))
+		)
+	then
 		return desire
 	end
-	local defendDesire, defendWhy = FarmMode.BestDefendRead()
+	local defendDesire, preDefendDesire = FarmMode.BestDefendRead()
 	local floor, why, killSecs = FarmRules.FinishFloor({
 		n = v.n,
 		hp = v.hp,
 		maxHp = v.maxHp,
-		dps = FarmMode.BotDps(),
+		dps = dps,
 		botHp = Fu.GetHP(bot),
 		enemies = #(Fu.GetNearbyHeroes(bot, 1200, true, BOT_MODE_NONE) or {}),
 		teamFight = Fu.IsInTeamFight(bot, 1200),
-		dist = GetUnitToLocationDistance(bot, v.loc),
+		dist = dist,
 		elapsed = active and now - f.startedAt or nil,
 		desire = desire,
 		hardExit = FarmRules.FINISH_HARD_EXIT[bot._farmExitReason or ""] == true,
 		laning = Fu.IsInLaningPhase(),
 		defendDesire = defendDesire,
-		defendWhy = defendWhy,
+		preDefendDesire = preDefendDesire,
 	})
 	if floor == nil then
 		if active then
@@ -2833,7 +2855,7 @@ function FarmMode.FinishStep(desire)
 		pcall(
 			print,
 			string.format(
-				"[SHy-FARM] t=%.0f %s camp-finish start camp=%s n=%d hp=%d killSecs=%.1f floor=%.2f desire=%.2f defend=%.2f defendWhy=%s",
+				"[SHy-FARM] t=%.0f %s camp-finish start camp=%s n=%d hp=%d killSecs=%.1f floor=%.2f desire=%.2f defend=%.2f preDefend=%.2f",
 				now,
 				ShortName(bot),
 				v.key,
@@ -2843,7 +2865,7 @@ function FarmMode.FinishStep(desire)
 				floor,
 				desire,
 				defendDesire,
-				tostring(defendWhy or "-")
+				preDefendDesire
 			)
 		)
 	end
