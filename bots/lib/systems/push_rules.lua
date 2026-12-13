@@ -1811,9 +1811,19 @@ PushRules.GATHER_LATCH_MAX = 6
 PushRules.GATHER_LATCH_RANGE = 1200
 -- The maintainer's "~1500" less the walk around the camp: the bot stays inside the 1600 the gather counts as at the spot.
 PushRules.GATHER_CAMP_RADIUS = 1000
+--   ownBase      (#12, live game on build 38657b6, t=3344-3354) an enemy lane creep to hit at our own high ground and no
+--                enemy hero or enemy tower near (PushRules.GatherOwnBase). Dire Huskar, pushing mid at HP 0.31-0.39 after a
+--                kill, met the Radiant wave in front of his own mid barracks: `gather-act act=wait why=low ... toDie=73.1`,
+--                then why=hold and why=spot walked him 700 back from it for 9s while it hit the barracks. At our own base
+--                the wave is a defence, not a push step: it is hit whatever the HP ratio (the hurt wait, its hold and its
+--                spot do not apply), unless the creeps on the bot kill it within GATHER_OWN_BASE_MIN_SECONDS (a choice).
+PushRules.GATHER_OWN_BASE_MIN_SECONDS = 3
 function PushRules.GatherAct(s)
 	if (s.heroesNear or 0) > 0 then
 		return nil, "heroes"
+	end
+	if s.ownBase and (s.toDie or math.huge) >= PushRules.GATHER_OWN_BASE_MIN_SECONDS then
+		return "creeps", "own-base"
 	end
 	local waiting = s.waitAge ~= nil
 	local holding = waiting and s.waitAge < PushRules.GATHER_WAIT_HOLD
@@ -1849,6 +1859,21 @@ function PushRules.GatherAct(s)
 		return "camp", "camp"
 	end
 	return nil, "none"
+end
+-- Is a gather act at our own base (PushRules.GatherAct ownBase)? s:
+--   heroesNear    enemy heroes within 1600 of the bot (one makes it a fight: the old rules)
+--   enemyTowers   standing enemy towers within 1600 (none stand in our base)
+--   creepDist     the creep's distance to the nearest of our standing T3s, barracks, T4s and Ancient
+--   botDist       the bot's distance to that nearest building
+-- Our base: the creep or the bot within GATHER_OWN_BASE_RANGE of such a building (the maintainer's ~1600; T1 and T2
+-- towers do not count, so a push meeting a wave at our outer towers keeps the hurt wait).
+PushRules.GATHER_OWN_BASE_RANGE = 1600
+function PushRules.GatherOwnBase(s)
+	if (s.heroesNear or 0) > 0 or (s.enemyTowers or 0) > 0 then
+		return false
+	end
+	local range = PushRules.GATHER_OWN_BASE_RANGE
+	return (s.creepDist or math.huge) <= range or (s.botDist or math.huge) <= range
 end
 -- The no-target step-out's spot (game 106 fix A.5: 9 SHy-STUCK push lines with enemies=0 within 10s of a gather-act;
 -- `act=wait why=no-target` and why=hold flipped every second at attackers=1, the hitting creep in a tower's reach, and

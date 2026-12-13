@@ -7918,6 +7918,77 @@ function Push.EndGatherLatch(bot, why)
 		)
 	)
 end
+-- The enemy lane creep a gather act hits at our own base (PushRules.GatherOwnBase; #12, live game on build 38657b6
+-- t=3344-3354: Dire Huskar stepped 700 back from the Radiant wave at his own mid barracks for 9s on `why=low` at HP
+-- 0.31), or nil: an enemy hero within 1600 or an enemy tower near (enemyTowers: Push.GatherAct's list) keeps the old
+-- rules. target: the creep the act already picked (on the bot, or its latch); else the lowest-HP enemy lane creep within
+-- attack range + 300. Buildings: our standing T3s, barracks, T4s and Ancient.
+function Push.GatherOwnBaseTarget(bot, enemyTowers, target)
+	-- Cheap reads first: no building scan while a hero or an enemy tower is near.
+	if #enemyTowers > 0 then
+		return nil
+	end
+	local heroesNear = #(bot:GetNearbyHeroes(1600, true, BotMode.None) or {})
+	if heroesNear > 0 then
+		return nil
+	end
+	local team = GetTeam()
+	local buildings = {}
+	for _, id in ipairs({ Tower.Top3, Tower.Mid3, Tower.Bot3, Tower.Base1, Tower.Base2 }) do
+		local tower = GetTower(team, id)
+		if Utils.IsValidBuilding(tower) then
+			buildings[#buildings + 1] = tower
+		end
+	end
+	for _, id in ipairs({
+		Barracks.TopMelee,
+		Barracks.TopRanged,
+		Barracks.MidMelee,
+		Barracks.MidRanged,
+		Barracks.BotMelee,
+		Barracks.BotRanged,
+	}) do
+		local rax = GetBarracks(team, id)
+		if Utils.IsValidBuilding(rax) then
+			buildings[#buildings + 1] = rax
+		end
+	end
+	local ancient = GetAncient(team)
+	if Utils.IsValidBuilding(ancient) then
+		buildings[#buildings + 1] = ancient
+	end
+	local function nearest(unit)
+		local best = math.huge
+		for _, building in ipairs(buildings) do
+			best = math.min(best, GetUnitToUnitDistance(unit, building))
+		end
+		return best
+	end
+	local botDist = nearest(bot)
+	local function inBase(creep)
+		return PushRules.GatherOwnBase({
+			heroesNear = heroesNear,
+			enemyTowers = #enemyTowers,
+			creepDist = nearest(creep),
+			botDist = botDist,
+		})
+	end
+	if target ~= nil and Fu.IsValid(target) and Fu.CanBeAttacked(target) then
+		return inBase(target) and target or nil
+	end
+	local pick = nil
+	for _, creep in ipairs(bot:GetNearbyLaneCreeps(math.min(bot:GetAttackRange() + 300, 1600), true) or {}) do
+		if
+			Fu.IsValid(creep)
+			and Fu.CanBeAttacked(creep)
+			and (pick == nil or creep:GetHealth() < pick:GetHealth())
+			and inBase(creep)
+		then
+			pick = creep
+		end
+	end
+	return pick
+end
 function Push.GatherAct(bot, where, spot, windowTarget)
 	-- Standing enemy towers near: the bot under one waits; a creep inside one's reach is not a target (a melee bot
 	-- would walk under it).
@@ -7997,6 +8068,8 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 	if latchUnit ~= nil then
 		target = latchUnit
 	end
+	-- At our own base the wave is hit, not waited out (PushRules.GatherAct ownBase).
+	local ownBaseTarget = Push.GatherOwnBaseTarget(bot, towers, target)
 	local okIncoming, incoming = pcall(function()
 		return bot:GetActualIncomingDamage(creepDps, DAMAGE_TYPE_PHYSICAL)
 	end)
@@ -8036,7 +8109,15 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 		spotHolding = spotHolding,
 		-- No creep latch in a base window: the window's target comes first (game 107 fix A.4).
 		latched = latchUnit ~= nil and windowTarget == nil,
+		ownBase = ownBaseTarget ~= nil,
 	})
+	local ownBase = why == "own-base"
+	if ownBase then
+		-- A wait, its spot or its block from before ends here: the push's step no longer walks the bot off the wave.
+		target = ownBaseTarget
+		bot._gatherSpotHold = nil
+		bot._gatherSpotBlockUntil = nil
+	end
 	if act == "creeps" and target == nil then
 		act, why = "wait", "no-target"
 	end
@@ -8203,7 +8284,8 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 	-- target (PushRules.GatherActWindowSkip, game 103 31:51-32:16). Line: gather-act-skip why=window-far dist= (5s).
 	local windowDist = windowTarget ~= nil and not windowTarget:IsNull() and GetUnitToUnitDistance(bot, windowTarget)
 		or nil
-	if PushRules.GatherActWindowSkip(act, where, windowDist) then
+	-- A wave at our own base is hit even in a base window (the window's target is across the map from it).
+	if not ownBase and PushRules.GatherActWindowSkip(act, where, windowDist) then
 		bot._gatherWaitState = nil
 		if bot._gatherCreepLatch ~= nil then
 			Push.EndGatherLatch(bot, "window-far")
@@ -8230,7 +8312,7 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 		bot:Action_AttackUnit(target, true)
 		-- The creep is kept as the target (latch) until it dies or leaves (game 107 fix A.4).
 		local current = bot._gatherCreepLatch
-		if windowTarget ~= nil then
+		if windowTarget ~= nil and not ownBase then
 			if current ~= nil then
 				Push.EndGatherLatch(bot, "window")
 			end
