@@ -548,6 +548,56 @@ function Push.LogWindowLane(adv, was, why, bot)
 		)
 	)
 end
+-- The Aegis window's losing-fight exit (PushRules.LosingFight, #12, maintainer decision 2026-12-13; game 133 t=2194-2304).
+-- Read from ReadAdvantage while a window with an Aegis reason runs: when the group (our living heroes that pushed in it)
+-- is losing and no enemy hero died in the last 5s, the window ends (why=losing-fight) and the Aegis reason stays off
+-- until this Aegis is gone, so the end walk (Push.WindowEndWithdrawTick, without its stays) takes the whole group home.
+-- Returns desire, why: nil, "losing-fight" on the exit, else unchanged. Line (once per window):
+-- [SHy-PUSH] window-end why=losing-fight hurt= avgHp= lastEnemyDeath= group=.
+function Push.AegisLosingFight(advantage, bot, desire, why, now)
+	if
+		desire == nil
+		or advantage.desire == nil
+		or advantage.startAt == nil
+		or not string.find(tostring(why), "aegis", 1, true)
+	then
+		return desire, why
+	end
+	local hps, names = {}, {}
+	for slot = 1, 5 do
+		local member = GetTeamMember(slot)
+		if
+			member ~= nil
+			and member:IsAlive()
+			and not Fu.IsMeepoClone(member)
+			and (member._windowPushAt or -999) >= advantage.startAt
+		then
+			hps[#hps + 1] = Fu.GetHP(member)
+			names[#names + 1] = ShortHeroName(member)
+		end
+	end
+	local deathAge = advantage.lastEnemyDeathAt ~= nil and now - advantage.lastEnemyDeathAt or nil
+	local losing, hurt, average = PushRules.LosingFight(hps, deathAge)
+	if not losing then
+		return desire, why
+	end
+	advantage.aegisLosing = true
+	if bot ~= nil and not Fu.IsMeepoClone(bot) then
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s window-end why=losing-fight hurt=%d avgHp=%.2f lastEnemyDeath=%s group=%s",
+				now,
+				ShortHeroName(bot),
+				hurt,
+				average,
+				deathAge ~= nil and string.format("%.0f", deathAge) or "-",
+				table.concat(names, ",")
+			)
+		)
+	end
+	return nil, "losing-fight"
+end
 local function ReadAdvantage(gameState, bot)
 	local now = DotaTime()
 	local team = GetTeam()
@@ -575,8 +625,18 @@ local function ReadAdvantage(gameState, bot)
 		advantage.aegisSeenAt = now
 	end
 	local aegisHeld = PushRules.AegisHeld(gameState.hasAegis == true, now, advantage.aegisSeenAt)
+	-- The losing-fight exit's latch (Push.AegisLosingFight): no Aegis window again while this Aegis lasts. The last enemy
+	-- death: one more of theirs dead, or one fewer alive, since the last read.
+	if not aegisHeld then
+		advantage.aegisLosing = nil
+	end
+	local enemiesAliveNow = gameState.aliveEnemyCount or 5
+	if dead > (advantage.prevDead or 0) or enemiesAliveNow < (advantage.prevEnemiesAlive or 5) then
+		advantage.lastEnemyDeathAt = now
+	end
+	advantage.prevDead, advantage.prevEnemiesAlive = dead, enemiesAliveNow
 	local input = {
-		aegis = aegisHeld,
+		aegis = aegisHeld and not advantage.aegisLosing,
 		alliesAlive = gameState.aliveAllyCount or 0,
 		enemiesAlive = gameState.aliveEnemyCount or 5,
 		dead = dead,
@@ -605,6 +665,7 @@ local function ReadAdvantage(gameState, bot)
 		-- A running window stays after a respawn while we are 2+ up next to their open Ancient (Push.AdvantageKeep).
 		desire, why = Push.AdvantageKeep(advantage, input, why)
 	end
+	desire, why = Push.AegisLosingFight(advantage, bot, desire, why, now)
 	local was = advantage.desire
 	if (desire ~= nil) ~= (was ~= nil) then
 		-- A new window (or its end) frees the window's lane lock (WindowLane). An end keeps the lane for a window that
@@ -7588,6 +7649,8 @@ function Push.WindowEndWithdrawTick(bot)
 		-- The allies stay only while we are not fewer (game 132 fix, t=1755-1769: alive=4/5 under Dire's mid T2).
 		alliesAlive = alliesAlive,
 		enemiesAlive = enemiesAlive,
+		-- The losing-fight exit takes the whole group home (the allies / fight-wins stays are off).
+		losing = adv.windowEndWhy == "losing-fight",
 	})
 	state.active, state.why = withdraw, why
 	-- The allies stay is logged too, once per window end and why (game 132: it was silent, so the log could not show

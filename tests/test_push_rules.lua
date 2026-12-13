@@ -1623,6 +1623,35 @@ T.test("window end: allies near hold the bots there only while we are not fewer 
 	T.eq(pair(R.WindowEndWithdraw(s)), "false/fight-wins", "a fight the group wins still stays")
 end)
 
+T.test("Aegis window: the losing-fight exit (maintainer decision 2026-12-13, game 133 t=2194-2304)", function()
+	local R = rules()
+	-- No enemy died for 40s (Keeper died at t=2230, the window ran to t=2304 and lost five heroes).
+	local losing, hurt = R.LosingFight({ 0.3, 0.2, 0.9, 1.0, 0.8 }, 40)
+	T.ok(losing and hurt == 2, "two under 35% and no enemy death: leave")
+	T.ok(not R.LosingFight({ 0.3, 0.9, 1.0, 0.8, 0.9 }, nil), "one hurt hero is not enough")
+	local avgLosing, _, average = R.LosingFight({ 0.5, 0.5, 0.5, 0.5, 0.5 }, 12)
+	T.ok(avgLosing and average < R.LOSING_AVG_HP, "average 0.50 and no death in 5s: leave")
+	T.ok(not R.LosingFight({ 0.5, 0.5, 0.5, 0.5, 0.5 }, 3), "average 0.50 with an enemy death 3s ago: stay")
+	T.ok(not R.LosingFight({ 0.3, 0.2, 0.9, 1.0, 0.8 }, 3), "two hurt but an enemy died 3s ago: stay")
+	T.ok(not R.LosingFight({ 0.7, 0.7, 0.7, 0.7, 0.7 }, 40), "average 0.70: stay")
+	T.ok(not R.LosingFight({}, nil), "no group: stay")
+	-- The window-end walk of a losing exit takes a group of three home too.
+	local s = {
+		windowOn = false,
+		sinceEnd = 2,
+		pushedIn = true,
+		enemyHalf = true,
+		alliesNear = 4,
+		alliesAlive = 4,
+		enemiesAlive = 4,
+		inFight = true,
+		stronger = true,
+	}
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/allies", "an ordinary end: the group stays")
+	s.losing = true
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/enemy-half", "a losing exit: the group walks home")
+end)
+
 T.test("window end: the walk home outbids attack mode once attack held the bot (game 132 t=1754-1769)", function()
 	local R = rules()
 	local base = R.WINDOW_END_WITHDRAW_DESIRE

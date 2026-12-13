@@ -2069,7 +2069,8 @@ function PushRules.WindowEndWithdraw(s)
 		return false, "our-half"
 	end
 	if
-		(s.alliesNear or 1) >= PushRules.WINDOW_END_WITHDRAW_ALLIES
+		not s.losing
+		and (s.alliesNear or 1) >= PushRules.WINDOW_END_WITHDRAW_ALLIES
 		and (s.alliesAlive == nil or s.enemiesAlive == nil or s.alliesAlive >= s.enemiesAlive)
 	then
 		return false, "allies"
@@ -2077,10 +2078,41 @@ function PushRules.WindowEndWithdraw(s)
 	if s.finishing then
 		return false, "finishing"
 	end
-	if s.inFight and s.stronger then
+	if s.inFight and s.stronger and not s.losing then
 		return false, "fight-wins"
 	end
 	return true, s.enemyHalf and "enemy-half" or "tower"
+end
+
+-- The Aegis window's losing-fight exit (#12, maintainer decision 2026-12-13: "the recommendation for back off when no
+-- enemy team died lgtm"; game 133 t=2194-2304: the Radiant Aegis window after Roshan won one fight (Keeper died at
+-- t=2230), stayed, and lost five heroes in 50s). The team leaves the window and backs off together when two of the
+-- group are under LOSING_HURT_HP, or the group's average HP is under LOSING_AVG_HP, and no enemy hero died in the last
+-- LOSING_DEATH_SECONDS (an enemy death keeps the window: the fight is being won). The window-end walk then runs
+-- without its allies / fight-wins stays (s.losing in WindowEndWithdraw). hps: HP ratios of the group's living heroes;
+-- lastEnemyDeathAge: seconds since an enemy hero died (nil: none seen).
+-- Returns losing, hurtCount, averageHp. Numbers are choices (the maintainer's "about 35%" / "about 55%").
+PushRules.LOSING_HURT_HP = 0.35
+PushRules.LOSING_HURT_COUNT = 2
+PushRules.LOSING_AVG_HP = 0.55
+PushRules.LOSING_DEATH_SECONDS = 5
+function PushRules.LosingFight(hps, lastEnemyDeathAge)
+	local count, sum, hurt = 0, 0, 0
+	for _, hp in ipairs(hps or {}) do
+		count = count + 1
+		sum = sum + hp
+		if hp < PushRules.LOSING_HURT_HP then
+			hurt = hurt + 1
+		end
+	end
+	if count == 0 then
+		return false, 0, 1
+	end
+	local average = sum / count
+	if lastEnemyDeathAge ~= nil and lastEnemyDeathAge <= PushRules.LOSING_DEATH_SECONDS then
+		return false, hurt, average
+	end
+	return hurt >= PushRules.LOSING_HURT_COUNT or average < PushRules.LOSING_AVG_HP, hurt, average
 end
 
 -- The walk home outbids attack mode (#12, game 132 t=1754-1769): farm's window-end walk ran at
