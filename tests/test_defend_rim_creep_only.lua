@@ -559,3 +559,148 @@ T.test("early start latch (game 138, Keeper t=2931-2957): once started, start ho
 	-- No wave ETA: never a fresh start.
 	T.eq((R.StartEarlyLatched(nil, "top", nil, 13.6, now)), false)
 end)
+
+-- The enemy-dead window cap (#405 task item "(game 138, 68:55-69:31)"). t=4134 `advantage-start why=dead3 dead=4
+-- deadLong=4 respawnLeft=48` (the shortest respawn left), the five Dire bots pushing the Radiant bottom T3; then
+-- t=4135 `lane=bot ... wave=3 atRim=3 need=1 assigned=bex creepOnly=on pusherKept=4`, t=4137 `lane=mid ... next=5
+-- nextEta=25 need=1 assigned=huskar why=early heroesSeen=1 heroEta=21`, t=4141 `lane=base ... wave=4 atRim=4 need=1
+-- assigned=keeper_of_the_light`, t=4143 `lane=bot ... wave=1 need=0 assigned=bex why=none`, t=4150 `lane=top ... next=4
+-- nextEta=20 assigned=dazzle why=early` with `lane=bot ... next=2 nextEta=18 assigned=bex why=early`, t=4160 mid and bot
+-- early again. Distances are approximate and kept constant (the five walk from the Ancient down the bottom lane).
+local function deadTeam()
+	return {
+		{ id = "bex", dist = { top = 3800, mid = 2200, bot = 900, base = 1700 }, pusher = true },
+		{ id = "huskar", dist = { top = 3300, mid = 1500, bot = 1600, base = 1400 }, pusher = true },
+		{ id = "dazzle", dist = { top = 2600, mid = 2000, bot = 2100, base = 1500 }, pusher = true },
+		{ id = "keeper_of_the_light", dist = { top = 3000, mid = 2100, bot = 2000, base = 800 }, pusher = true },
+		{ id = "templar_assassin", dist = { top = 3600, mid = 2300, bot = 1500, base = 1800 }, pusher = true },
+	}
+end
+local function deadRims(R, now, lastThreat)
+	local function rim(lane, row)
+		row.lane, row.heroes = lane, 0
+		row.enemyAtRim, row.enemyNear = row.enemyAtRim or 0, row.enemyNear or row.enemyAtRim or 0
+		row.waveCreeps, row.heroesOnWay = row.waveCreeps or 0, row.heroesOnWay or 0
+		row.need = R.RimNeed(row.why, row.why == "early" and row.waveCreeps or row.enemyNear, false)
+		if row.why ~= nil then
+			lastThreat[lane] = now
+		end
+		row.alive = R.RimAlive(row.why, row.enemyNear, now - (lastThreat[lane] or -999))
+		return row
+	end
+	local bot = {}
+	if now <= 4140 then
+		bot = { why = "wave", enemyAtRim = 3 }
+	elseif now <= 4143 then
+		bot = { enemyNear = 1 }
+	elseif now >= 4150 and now <= 4152 then
+		bot = { why = "early", waveCreeps = 2, waveEta = 18 }
+	elseif now >= 4160 and now <= 4161 then
+		bot = { why = "early", waveCreeps = 7, waveEta = 11 }
+	end
+	local mid = {}
+	if now >= 4137 and now <= 4147 then
+		mid = { why = "early", waveCreeps = 5, waveEta = 25, heroesOnWay = 1, heroEta = 21 }
+	elseif now >= 4160 then
+		mid = { why = "early", waveCreeps = 5, waveEta = 11 }
+	end
+	local top = now == 4150 and { why = "early", waveCreeps = 4, waveEta = 20 } or {}
+	local base = (now >= 4141 and now <= 4143) and { why = "wave", enemyAtRim = 4 } or {}
+	return { rim("top", top), rim("mid", mid), rim("bot", bot), rim("base", base) }
+end
+-- respawnLeft(now): the window's time, nil for no window.
+local function deadReplay(R, respawnLeft)
+	local s, lastThreat, plans = { since = {} }, {}, {}
+	for now = 4135, 4171 do
+		s.now = now
+		local left = respawnLeft ~= nil and respawnLeft(now) or nil
+		s.window = left ~= nil and { dead = 4, respawnLeft = left } or nil
+		plans[now] = R.PlanRims(deadRims(R, now, lastThreat), deadTeam(), s)
+	end
+	return plans
+end
+local function heldCount(plan)
+	local n = 0
+	for _ in pairs(plan.assign) do
+		n = n + 1
+	end
+	return n
+end
+
+T.test("window cap: when it is on, and which rims it covers", function()
+	local R = rules()
+	T.eq(R.WindowCapOn(nil), false)
+	T.eq(R.WindowCapOn({ dead = 4, respawnLeft = 48 }), true, "t=4134: dead=4 respawnLeft=48")
+	T.eq(R.WindowCapOn({ dead = 4, respawnLeft = 40 }), false, "40s is not more than 40")
+	T.eq(R.WindowCapOn({ dead = 2, respawnLeft = 80 }), false, "two dead")
+	T.eq(R.WindowCapOn({ dead = 3, respawnLeft = nil }), false, "respawn unknown (no KillWindow.NthLongestLeft)")
+	T.eq(R.WindowCapRim({ lane = "bot", why = "wave", heroes = 0, creepOnly = true }), true)
+	T.eq(R.WindowCapRim({ lane = "bot", why = nil, heroes = 0 }), true, "no threat left: its bot finishes the wave")
+	T.eq(R.WindowCapRim({ lane = "base", why = "wave", heroes = 0 }), true, "the base rim's creeps")
+	T.eq(R.WindowCapRim({ lane = "base", why = "ancient-hit", heroes = 0 }), false, "the Ancient is being hit")
+	T.eq(R.WindowCapRim({ lane = "mid", why = "heroes", heroes = 1 }), false)
+	T.eq(
+		R.WindowCapRim({ lane = "mid", why = "early", heroes = 0, creepOnly = false, heroesOnWay = 3, heroEta = 8 }),
+		false,
+		"three heroes 8s away"
+	)
+	T.eq(R.WindowCapRim({ lane = "mid", why = nil, heroes = 0, heroesOnWay = 2, heroEta = 5 }), false)
+end)
+
+T.test("window cap (t=4135-4171): one bot on the creep rims for the whole team, the rest push", function()
+	local R = rules()
+	-- Before (no window): the game's picks, three bots held at t=4141.
+	local before = deadReplay(R, nil)
+	T.eq(before[4135].assign.bex, "bot")
+	T.eq(before[4137].assign.huskar, "mid")
+	T.eq(before[4141].assign.keeper_of_the_light, "base")
+	T.eq(heldCount(before[4141]), 3, "before: bex, huskar and keeper held")
+	T.eq(before[4141].info.rimCap, nil)
+	-- Now, a window that lasts the whole replay: at most one bot every second.
+	local plans = deadReplay(R, function()
+		return 60
+	end)
+	for now = 4135, 4171 do
+		T.ok(heldCount(plans[now]) <= 1, "t=" .. now .. ": at most one bot held, got " .. heldCount(plans[now]))
+		T.ok(plans[now].info.rimCap ~= nil, "t=" .. now .. ": rim-cap")
+	end
+	T.eq(plans[4135].assign.bex, "bot", "the nearest takes the bottom wave")
+	T.eq(plans[4135].info.rimCap.kept, "bex")
+	T.eq(plans[4137].assign.bex, "bot", "Bex keeps it (already there)")
+	T.eq(plans[4137].assign.huskar, nil, "the mid wave 25s out takes nobody from the push")
+	T.eq(plans[4141].assign.keeper_of_the_light, "base", "creeps at the base rim come first")
+	T.eq(plans[4141].assign.bex, nil, "Bex is released to push")
+	T.eq(plans[4141].info.rimCap.released[1], "bex", "rim-cap released=bex")
+	T.eq(plans[4141].info.rimCap.rims, 4)
+	T.eq(plans[4150].assign.dazzle, "top", "t=4150: the bigger early wave")
+	T.eq(plans[4150].info.rimCap.respawnLeft, 60)
+	T.eq(plans[4150].info.rimCap.dead, 4)
+	-- The window as the log printed it (the shortest respawn, 48s at t=4134): on until t=4141, off from t=4142.
+	local literal = deadReplay(R, function(now)
+		return 48 - (now - 4134)
+	end)
+	T.eq(heldCount(literal[4141]), 1, "t=4141: respawnLeft=41, capped")
+	T.eq(literal[4142].info.rimCap, nil, "t=4142: respawnLeft=40, the cap is off")
+end)
+
+T.test("window cap: a hero pull and a near hero group are not capped", function()
+	local R = rules()
+	local rims = {
+		{ lane = "top", why = "heroes", heroes = 2, need = 5, alive = true, enemyNear = 3, heroesOnWay = 2 },
+		{ lane = "bot", why = "wave", heroes = 0, need = 1, alive = true, enemyAtRim = 3, enemyNear = 3 },
+		{ lane = "base", why = nil, heroes = 0, need = 0, alive = false },
+	}
+	local plan = R.PlanRims(rims, deadTeam(), { since = {}, now = 4200, window = { dead = 3, respawnLeft = 60 } })
+	T.eq(plan.count.top, 5, "every bot to the heroes")
+	T.eq(plan.info.rimCap, nil)
+	rims = {
+		{ lane = "mid", why = "early", heroes = 0, need = 1, alive = true, waveCreeps = 5, waveEta = 12 },
+		{ lane = "bot", why = "wave", heroes = 0, need = 1, alive = true, enemyAtRim = 3, enemyNear = 3 },
+		{ lane = "base", why = nil, heroes = 0, need = 0, alive = false },
+	}
+	rims[1].heroesOnWay, rims[1].heroEta = 3, 8
+	plan = R.PlanRims(rims, deadTeam(), { since = {}, now = 4200, window = { dead = 3, respawnLeft = 60 } })
+	T.eq(rims[1].capped, false, "three heroes 8s from mid: not capped")
+	T.eq(rims[2].capped, true)
+	T.ok((plan.count.mid or 0) >= 2, "mid keeps its group need")
+end)

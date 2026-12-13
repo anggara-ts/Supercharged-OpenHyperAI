@@ -959,7 +959,7 @@ local function PenalisePushers(rims, bots)
 		if b.pusher then
 			local dist, eta = nil, nil
 			for _, rim in ipairs(rims) do
-				if rim.creepOnly then
+				if rim.creepOnly or rim.capped then
 					dist = dist or CopyTable(b.dist)
 					dist[rim.lane] = (dist[rim.lane] or math.huge) + DefendLaneRules.PUSHER_DIST
 					if type(b.eta) == "table" and b.eta[rim.lane] ~= nil then
@@ -1451,11 +1451,123 @@ function DefendLaneRules.RimMoves(since, assign, now, s)
 	table.sort(moves, ById)
 	return moves
 end
+-- Rims during an enemy-dead window (#405 task item "(game 138, 68:55-69:31)", worked on #294's branch). t=4134
+-- `advantage-start why=dead3 dead=4 deadLong=4 respawnLeft=48`: four Radiant heroes dead, the five Dire bots pushing
+-- the Radiant bottom T3. The creep waves at our rims then took four of them in turn: t=4135 `lane=bot ... need=1
+-- assigned=bex creepOnly=on pusherKept=4`, t=4137 `lane=mid ... assigned=huskar`, t=4141 `lane=base ... wave=4 atRim=4
+-- assigned=keeper_of_the_light`, t=4150 `lane=top ... assigned=dazzle` (Bex still on the bottom rim), and the push did
+-- not hit the T3 (`strength-end why=no-hg-go targetHp=1.00`). With WINDOW_CAP_DEAD or more enemy heroes dead and that
+-- many of them still dead for more than WINDOW_CAP_RESPAWN seconds (window.respawnLeft: the WINDOW_CAP_DEAD-th longest
+-- respawn left, which is the shortest of them when exactly WINDOW_CAP_DEAD are dead), the rims with no enemy hero keep
+-- at most ONE bot for the whole team; the others are released to push. Both numbers are choices (the issue card's
+-- dead3 and 40s).
+DefendLaneRules.WINDOW_CAP_DEAD = 3
+DefendLaneRules.WINDOW_CAP_RESPAWN = 40
+--   window  { dead = enemy heroes dead (IsHeroAlive), respawnLeft = seconds (nil: unknown) } or nil
+function DefendLaneRules.WindowCapOn(window)
+	return window ~= nil
+		and (window.dead or 0) >= DefendLaneRules.WINDOW_CAP_DEAD
+		and window.respawnLeft ~= nil
+		and window.respawnLeft > DefendLaneRules.WINDOW_CAP_RESPAWN
+end
+-- A rim the window cap covers: no enemy hero at it and none on the way within LONE_HOLD_HERO_ETA; a creep-only lane
+-- rim (CreepOnlyRim), a lane rim with no threat left (its bots finishing a wave), or the base rim with creeps only. The
+-- Ancient being hit is never capped (the last stand).
+function DefendLaneRules.WindowCapRim(rim)
+	if rim == nil or (rim.heroes or 0) > 0 or rim.why == "heroes" or rim.why == "ancient-hit" then
+		return false
+	end
+	if rim.creepOnly or rim.lane == "base" then
+		return true
+	end
+	return rim.why == nil and ((rim.heroesOnWay or 0) == 0 or not HeroesNear(rim.heroEta))
+end
+local function HasIncumbent(rim, since)
+	for _, entry in pairs(since or {}) do
+		if entry.on and not entry.pull and entry.lane == rim.lane then
+			return true
+		end
+	end
+	return false
+end
+-- The one rim the cap keeps a bot on: a threatened rim before one with no threat left, the base rim's wave before a
+-- lane's, then the rim whose bot is already there (no churn), then the more urgent (RimUrgency). nil: none (no threat
+-- and nobody on a capped rim).
+function DefendLaneRules.WindowCapLane(capRims, since)
+	local function before(a, b)
+		local ta, tb = a.why ~= nil, b.why ~= nil
+		if ta ~= tb then
+			return ta
+		end
+		local ba, bb = ta and a.lane == "base", tb and b.lane == "base"
+		if ba ~= bb then
+			return ba
+		end
+		local ia, ib = HasIncumbent(a, since), HasIncumbent(b, since)
+		if ia ~= ib then
+			return ia
+		end
+		return MoreUrgent(a, b)
+	end
+	local best = nil
+	for _, rim in ipairs(capRims or {}) do
+		if best == nil or before(rim, best) then
+			best = rim
+		end
+	end
+	if best == nil or (best.why == nil and not HasIncumbent(best, since)) then
+		return nil
+	end
+	return best.lane
+end
+-- After AssignRims and MoveHold: of the bots on capped rims, only one stays, on keptLane: the one already there, else
+-- one not pushing, else the nearest. The others are taken off (assign and count changed in place); RimMoves then
+-- ends their rim (no move line). Returns { lane = keptLane, kept = bot id or nil, released = sorted ids }.
+function DefendLaneRules.WindowCapStrip(capRims, assign, count, bots, since, keptLane)
+	local capped = {}
+	for _, rim in ipairs(capRims or {}) do
+		capped[rim.lane] = true
+	end
+	local function there(b)
+		local entry = (since or {})[b.id]
+		return entry ~= nil and entry.on and not entry.pull and entry.lane == keptLane
+	end
+	local keep = nil
+	for _, b in ipairs(bots or {}) do
+		if keptLane ~= nil and assign[b.id] == keptLane then
+			local better = keep == nil
+			if not better and there(b) ~= there(keep) then
+				better = there(b)
+			elseif not better and (not b.pusher) ~= not keep.pusher then
+				better = not b.pusher
+			elseif not better then
+				better = RimDist(b, keptLane) < RimDist(keep, keptLane)
+			end
+			if better then
+				keep = b
+			end
+		end
+	end
+	local released = {}
+	for _, b in ipairs(bots or {}) do
+		local lane = assign[b.id]
+		if lane ~= nil and capped[lane] and b ~= keep then
+			assign[b.id] = nil
+			count[lane] = math.max(0, (count[lane] or 1) - 1)
+			released[#released + 1] = b.id
+		end
+	end
+	table.sort(released, function(a, b)
+		return tostring(a) < tostring(b)
+	end)
+	return { lane = keptLane, kept = keep ~= nil and keep.id or nil, released = released }
+end
 -- The base assignment for one second, in order: the creep-only cap (CreepOnlyRim: rim.creepOnly and rim.need set in
 -- place), StickyRims, FreeIdleRims, AssignRims (pushers last for creep-only rims), MoveHold, PoolGroupRims, LoneRimHold,
 -- RimMoves (defend.lua BaseAssignment calls this; the tests replay the same chain).
 --   s  { since (RimMoves' table, changed in place), heldHero (AssignRims' held), now, gather (StickyRims' memo, optional,
---      changed in place) }
+--      changed in place), window (WindowCapOn's { dead, respawnLeft }, optional: the enemy-dead window cap; info.rimCap
+--      = WindowCapStrip's answer plus dead, respawnLeft and rims = how many rims it covered) }
 -- Returns { assign, count, keep, held, switchWhy (AssignRims), pooled, loneHold, loneRelease (LoneRimHold's released
 -- bots: off a far group rim that is not the gather's), freeBots, info (StickyRims; kept and
 -- split emptied during a hero pull; pusherKept = the pushers no rim took), moves, holds (MoveHold) }.
@@ -1475,6 +1587,25 @@ function DefendLaneRules.PlanRims(rims, bots, s)
 		rim.creepOnly = rim.lane ~= heldLane and DefendLaneRules.CreepOnlyRim(rim)
 		if rim.creepOnly then
 			rim.need = DefendLaneRules.CreepOnlyNeed(rim)
+		end
+	end
+	-- The enemy-dead window cap (WindowCapOn): one capped rim keeps a need of at most 1, the others need nobody (the
+	-- split sends nobody there); WindowCapStrip takes the extra bots off after AssignRims and MoveHold.
+	local capRims, capLane = nil, nil
+	for _, rim in ipairs(rims) do
+		rim.capped = false
+	end
+	if DefendLaneRules.WindowCapOn(s.window) then
+		capRims = {}
+		for _, rim in ipairs(rims) do
+			if rim.lane ~= heldLane and DefendLaneRules.WindowCapRim(rim) then
+				rim.capped = true
+				capRims[#capRims + 1] = rim
+			end
+		end
+		capLane = DefendLaneRules.WindowCapLane(capRims, s.since)
+		for _, rim in ipairs(capRims) do
+			rim.need = rim.lane == capLane and math.min(rim.need or 0, 1) or 0
 		end
 	end
 	local saved = PenalisePushers(rims, bots)
@@ -1500,6 +1631,10 @@ function DefendLaneRules.PlanRims(rims, bots, s)
 		DefendLaneRules.AssignRims(rims, bots, previous, s.heldHero, now)
 	RestorePushers(saved)
 	plan.holds = plan.held == nil and DefendLaneRules.MoveHold(rims, plan.assign, plan.count, s.since, now) or {}
+	if capRims ~= nil and plan.held == nil then
+		info.rimCap = DefendLaneRules.WindowCapStrip(capRims, plan.assign, plan.count, bots, s.since, capLane)
+		info.rimCap.dead, info.rimCap.respawnLeft, info.rimCap.rims = s.window.dead, s.window.respawnLeft, #capRims
+	end
 	local before = {}
 	for id, lane in pairs(plan.assign) do
 		before[id] = lane

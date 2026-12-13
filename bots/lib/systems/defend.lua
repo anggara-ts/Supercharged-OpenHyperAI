@@ -870,9 +870,9 @@ local function BaseAssignment()
 	-- Each bot's rim and since when (DefendLaneRules.RimMoves / StickyRims, #294 live game on 7132d75, 57:27).
 	local since = baseAssign.since or {}
 	-- #294 (live game on 38657b6, 50:00-52:10): the last gather (GATHER_HOLD), when each bot was last seen pushing
-	-- (PUSHER_LATCH) and the base-assign-move-skip throttle.
-	local gatherMemo, pusherAt, skipLog =
-		baseAssign.gatherMemo or {}, baseAssign.pusherAt or {}, baseAssign.skipLog or {}
+	-- (PUSHER_LATCH) and the base-assign-move-skip throttle; the rim-cap line's last key and pick (#405 item, game 138).
+	local gatherMemo, pusherAt, skipLog, capLog =
+		baseAssign.gatherMemo or {}, baseAssign.pusherAt or {}, baseAssign.skipLog or {}, baseAssign.capLog or {}
 	baseAssign = {
 		at = now,
 		active = false,
@@ -886,6 +886,7 @@ local function BaseAssignment()
 		gatherMemo = gatherMemo,
 		pusherAt = pusherAt,
 		skipLog = skipLog,
+		capLog = capLog,
 	}
 	local ancient = GetAncient(ourTeam)
 	if ancient == nil or not ancient:IsAlive() then
@@ -971,7 +972,14 @@ local function BaseAssignment()
 	local ancientHit = AncientBeingHit(ancient)
 	-- The enemy heroes' last sightings, for the heroes walking up each lane (DefendLaneRules.RimHeroesOnWay, #294).
 	local enemySeen = {}
+	-- The enemy-dead window cap (DefendLaneRules.WindowCapOn, #405 item "(game 138, 68:55-69:31)"): enemy heroes dead
+	-- (IsHeroAlive) and how long WINDOW_CAP_DEAD of them stay dead (KillWindow.NthLongestLeft: its respawn estimate,
+	-- learned from our own deaths, comes with #87; without it the time is unknown and the cap stays off).
+	local enemyDead = 0
 	for _, playerId in ipairs(GetTeamPlayers(GetOpposingTeam())) do
+		if not IsHeroAlive(playerId) then
+			enemyDead = enemyDead + 1
+		end
 		if IsHeroAlive(playerId) then
 			local info = GetHeroLastSeenInfo(playerId)
 			local last = info ~= nil and info[1] or nil
@@ -1058,8 +1066,21 @@ local function BaseAssignment()
 	-- A bot keeps its rim 10s and until its wave is cleared, one bot per needy rim first (StickyRims, #294 live game on
 	-- 7132d75, 57:27); a rim 3+ enemy heroes walk to takes the bots as one group (PoolGroupRims), and nobody goes alone
 	-- there: its bots hold at the T4s until 2 can go (LoneRimHold, #294, game 122). DefendLaneRules.PlanRims runs them.
-	local plan =
-		DefendLaneRules.PlanRims(rimList, bots, { since = since, heldHero = heldHero, now = now, gather = gatherMemo })
+	local window = nil
+	if enemyDead >= DefendLaneRules.WINDOW_CAP_DEAD then
+		local KillWindow = require(GetScriptDirectory() .. "/lib/systems/kill_window")
+		window = {
+			dead = enemyDead,
+			respawnLeft = KillWindow.NthLongestLeft ~= nil and KillWindow.NthLongestLeft(
+				DefendLaneRules.WINDOW_CAP_DEAD
+			) or nil,
+		}
+	end
+	local plan = DefendLaneRules.PlanRims(
+		rimList,
+		bots,
+		{ since = since, heldHero = heldHero, now = now, gather = gatherMemo, window = window }
+	)
 	local assign, count, held, switchWhy = plan.assign, plan.count, plan.held, plan.switchWhy
 	local freeBots, pooled, loneHold = plan.freeBots, plan.pooled, plan.loneHold
 	baseAssign.assign, baseAssign.rims, baseAssign.count, baseAssign.keep, baseAssign.heldHero =
@@ -1100,6 +1121,54 @@ local function BaseAssignment()
 			)
 		end
 	end
+	-- [SHy-DEFEND] rim-cap: the enemy-dead window cap's pick (kept=0|1, who=<hero>:<rim>, released= the bots taken off a
+	-- rim this second); on change only, and one rim-cap-end when the window closes.
+	local cap = plan.info.rimCap
+	local capKey = nil
+	if cap ~= nil then
+		local released = {}
+		for _, id in ipairs(cap.released) do
+			released[#released + 1] = names[id] or tostring(id)
+		end
+		local who = cap.kept ~= nil
+				and string.format(
+					"%s:%s",
+					names[cap.kept] or tostring(cap.kept),
+					tostring(laneNames[cap.lane] or cap.lane)
+				)
+			or "-"
+		capKey = who .. "|" .. table.concat(released, ",")
+		if capKey ~= capLog.key and (#released > 0 or who ~= (capLog.who or "-")) then
+			pcall(
+				print,
+				string.format(
+					"[SHy-DEFEND] t=%.0f %s rim-cap why=enemy-dead dead=%d respawnLeft=%.0f rims=%d kept=%d who=%s released=%s",
+					now,
+					ourTeam == TEAM_DIRE and "dire" or "radiant",
+					cap.dead or 0,
+					cap.respawnLeft or -1,
+					cap.rims or 0,
+					cap.kept ~= nil and 1 or 0,
+					who,
+					#released > 0 and table.concat(released, ",") or "-"
+				)
+			)
+		end
+		capLog.who = who
+	elseif capLog.who ~= nil then
+		capLog.who = nil
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEFEND] t=%.0f %s rim-cap-end dead=%d respawnLeft=%s",
+				now,
+				ourTeam == TEAM_DIRE and "dire" or "radiant",
+				enemyDead,
+				window ~= nil and window.respawnLeft ~= nil and string.format("%.0f", window.respawnLeft) or "-"
+			)
+		)
+	end
+	capLog.key = capKey
 	if held ~= nil and heldHero ~= nil and held.lane ~= heldHero.lane then
 		pcall(
 			print,
