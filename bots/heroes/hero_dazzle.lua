@@ -207,6 +207,7 @@ function X.SkillsComplement()
 		end
 		Fu.SetQueuePtToINT(bot, true)
 		bot:ActionQueue_UseAbilityOnEntity(shallowGraveAbility, shallowGraveTarget)
+		pcall(Fu.NoteSaveCast, bot, shallowGraveAbility, shallowGraveTarget)
 		return
 	end
 	if invisOnlyGrave then
