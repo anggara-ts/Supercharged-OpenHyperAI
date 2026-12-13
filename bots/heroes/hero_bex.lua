@@ -49,7 +49,8 @@ local sRoleItemsBuyList = {}
 -- unverified). Values from items.txt (client 7029): Glimmer Cape bonus_magical_armor 20, Solar Crest bonus_armor 7,
 -- Lotus Orb bonus_armor 10, Shiva's Guard bonus_armor 17. Shard and Scepter early ("shard and scepter is quite good
 -- too"): the Shard (HasShardUpgrade) makes a dying horror split into two Lesser Horrors and The Howling Mass release
--- horrors; the Scepter grants Tendril from Beyond (IsGrantedByScepter).
+-- horrors; the Scepter grants Tendril from Beyond (IsGrantedByScepter). Kaya is for mid Bex only; support Bex skips it
+-- (maintainer, 2026-12-13: "kaya for mid bex, support bex can skip kaya").
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -61,7 +62,6 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_aghanims_shard",
 	"item_solar_crest",
 	"item_aether_lens",
-	"item_kaya", -- maintainer 2026-12-13: must-have items aether lens, kaya, shard, scepter
 	"item_ultimate_scepter",
 	"item_force_staff",
 	"item_ultimate_scepter_2",
@@ -79,7 +79,6 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_glimmer_cape",
 	"item_aghanims_shard",
 	"item_aether_lens",
-	"item_kaya", -- maintainer 2026-12-13: must-have items aether lens, kaya, shard, scepter
 	"item_force_staff",
 	"item_ultimate_scepter",
 	"item_lotus_orb",
