@@ -445,26 +445,71 @@ end
 
 -- Live game 131, Dire t=2230-2265. The forecast read the mid T2 falling (`forecast-lane lane=mid tier=2 enemies=4
 -- trade=pre-defend theirTake=3`). The tower read 0.45, 0.30, then 0.26, and from t=2232 the defend mode refused it to
--- every sent bot (`forecast-skip why=tower-low-or-no-tp`: defend.lua refuses a T1 / T2 under 25% HP while an enemy hero
--- is near). The forecast still sent a new bot each second, and the acts flipped every 1-2s. Maintainer: "min 37 dire
+-- every sent bot (`forecast-skip why=tower-low-or-no-tp`: defend.lua refused a T1 / T2 under 25% HP while an enemy hero
+-- was near). The forecast still sent a new bot each second, and the acts flipped every 1-2s. Maintainer: "min 37 dire
 -- mid t2 is pushed but dire team went top instead". A second-opinion review found theirTake read 2-3s for 30+s while
 -- the tower stood, so it is no gate.
 --
--- GivenUp: the tower the defend mode refuses to everyone (HP ratio under GIVE_UP_HP, same as defend.lua, with an enemy
--- hero near it). Its forecast ends (forecast-end why=given-up) and it gets no new one while it stays like that.
+-- GivenUp: the tower the defend mode refuses to everyone (defend.lua reads DefendForecast.TowerLow, which asks this).
+-- Its forecast ends (forecast-end why=given-up) and it gets no new one while it stays like that.
+-- Maintainer, live game 137 (2026-12-13): "giving up tower <10% hp only when the tower is pushed by enemy heroes. if
+-- only creep, defend it", then: "10% tower HP threshold is too small to defend. if the team decide to defend and wait
+-- for other to defend, that time the tower might already down if we don't have glyph". So:
+--   * a hero push (an enemy hero AT the tower: last seen within GIVE_UP_RADIUS of it within GIVE_UP_SEEN seconds) gives
+--     the tower up under GIVE_UP_HP (25%); while our Glyph is ready (GetGlyphCooldown() == 0) only under
+--     CONTEST_MIN_HP (10%), since the Glyph buys the defenders the time to come;
+--   * creeps alone (no hero at it) never give it up for its HP.
+-- Until game 137 a hero last seen anywhere within 2500 of the defend spot counted, so a tower hit by creeps alone was
+-- given up while a hero walked past it in the lane.
+--   GIVE_UP_RADIUS 1200: a choice. A hero hitting or tanking the tower stands within its attack range (unverified
+--                  here; a ranged hero hits from up to ~700 off the tower's edge), one walking past 2000 away does not.
+--   GIVE_UP_SEEN 5: Fu.GetLastSeenEnemiesNearLoc's own window (time_since_seen < 5.0), the read defend.lua used before:
+--                  "now" for a hero at the tower.
+-- heroAge: the youngest time_since_seen of an enemy hero within GIVE_UP_RADIUS of the tower (nil: none seen there within
+-- SEEN_AGE); glyphReady: our Glyph has a charge ready.
 DefendForecastRules.GIVE_UP_HP = 0.25
-function DefendForecastRules.GivenUp(hpRatio, enemiesNear)
-	return (hpRatio or 1) < DefendForecastRules.GIVE_UP_HP and (enemiesNear or 0) > 0
+DefendForecastRules.GIVE_UP_RADIUS = 1200
+DefendForecastRules.GIVE_UP_SEEN = 5
+-- The HP under which a hero push gives the tower up: GIVE_UP_HP, or CONTEST_MIN_HP while the Glyph is ready.
+function DefendForecastRules.GiveUpFloor(glyphReady)
+	if glyphReady then
+		return DefendForecastRules.CONTEST_MIN_HP
+	end
+	return DefendForecastRules.GIVE_UP_HP
+end
+function DefendForecastRules.GivenUp(hpRatio, heroAge, glyphReady)
+	return (hpRatio or 1) < DefendForecastRules.GiveUpFloor(glyphReady)
+		and heroAge ~= nil
+		and heroAge < DefendForecastRules.GIVE_UP_SEEN
 end
 -- Game 132: the radiant mid T2 was given up at t=2301 (hp=0.15), and at t=2304 it got a new forecast (why=wave, the
--- heroes last seen 5s before) that sent Lina and Visage, then Muerta, with no contest. GivenUp's enemy read
--- (GetLastSeenEnemiesNearLoc) had lost them while the forecast still counted them. So a given-up tower stays given up
--- (wasGivenUp) while its HP stays under GIVE_UP_HP, with or without heroes seen; only a contest (Contest) defends it.
-function DefendForecastRules.GivenUpHeld(hpRatio, enemiesNear, wasGivenUp)
-	if DefendForecastRules.GivenUp(hpRatio, enemiesNear) then
-		return true
+-- heroes last seen 5s before) that sent Lina and Visage, then Muerta, with no contest: the heroes had dropped out of
+-- the given-up read (5s) while the forecast still counted them (SEEN_AGE, 10s). So a given-up tower stays given up
+-- (wasGivenUp) while it stays under the floor and a hero was last seen at it within GIVE_UP_HOLD seconds (heroes in the
+-- fog still hitting it). GIVE_UP_HOLD = SEEN_AGE: the latch runs out when the forecast's own hero read does, so the
+-- forecast never counts heroes at a tower the latch has let go. Once no hero was at it for that long (the creeps alone
+-- hit it), it is defended again (maintainer, live game 137: "if only creep, defend it").
+-- Returns held, and when a given-up tower is let go, why: "creeps-only" (still under the floor, no hero at it for
+-- GIVE_UP_HOLD seconds), "glyph" (between the two floors and the Glyph came ready) or "hp" (at GIVE_UP_HP or more).
+DefendForecastRules.GIVE_UP_HOLD = DefendForecastRules.SEEN_AGE
+function DefendForecastRules.GivenUpHeld(hpRatio, heroAge, wasGivenUp, glyphReady)
+	if DefendForecastRules.GivenUp(hpRatio, heroAge, glyphReady) then
+		return true, nil
 	end
-	return wasGivenUp == true and (hpRatio or 1) < DefendForecastRules.GIVE_UP_HP
+	if wasGivenUp ~= true then
+		return false, nil
+	end
+	local hp = hpRatio or 1
+	if hp >= DefendForecastRules.GIVE_UP_HP then
+		return false, "hp"
+	end
+	if hp >= DefendForecastRules.GiveUpFloor(glyphReady) then
+		return false, "glyph"
+	end
+	if heroAge ~= nil and heroAge <= DefendForecastRules.GIVE_UP_HOLD then
+		return true, nil
+	end
+	return false, "creeps-only"
 end
 
 -- Contest: a given-up tower is defended after all when we are as many as they are. Maintainer (after game 131): "when

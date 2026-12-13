@@ -1854,10 +1854,11 @@ function Defend.GetDefendDesireHelper(bot, lane)
 		if defendingOtherLane then
 			return DefNone(bot, "defending-other")
 		end
-		local buildingHP = isAliveBuilding(building) and Fu.GetHP(building) or 1
-		-- #388: a tower the forecast contests (we are as many as they are, DefendForecast.Contested) is not given up for
-		-- its HP; a bot that cannot reach it in time still is (why=contest-no-reach).
-		local towerLow = buildingHP < 0.25 and #enemiesNearDefendLoc > 0
+		-- #388: given up (DefendForecast.TowerLow) only against a hero push: an enemy hero at the tower under 25% HP, under
+		-- 10% while our Glyph is ready; creeps alone never (maintainer, live game 137). A tower the forecast contests (we
+		-- are as many as they are, DefendForecast.Contested) is not given up for its HP; a bot that cannot reach it in
+		-- time still is (why=contest-no-reach).
+		local towerLow = isAliveBuilding(building) and DefendForecast.TowerLow(building)
 		if towerLow and DefendForecast.Contested(lane, tier) then
 			if not canReach then
 				return DefNone(bot, "contest-no-reach")
@@ -1869,10 +1870,11 @@ function Defend.GetDefendDesireHelper(bot, lane)
 		if defendingOtherLane then
 			return DefNone(bot, "defending-other")
 		end
-		local buildingHP = isAliveBuilding(building) and Fu.GetHP(building) or 1
-		-- #388: a tower the forecast contests (we are as many as they are, DefendForecast.Contested) is not given up for
-		-- its HP; a bot that cannot reach it in time still is (why=contest-no-reach).
-		local towerLow = buildingHP < 0.25 and #enemiesNearDefendLoc > 0
+		-- #388: given up (DefendForecast.TowerLow) only against a hero push: an enemy hero at the tower under 25% HP, under
+		-- 10% while our Glyph is ready; creeps alone never (maintainer, live game 137). A tower the forecast contests (we
+		-- are as many as they are, DefendForecast.Contested) is not given up for its HP; a bot that cannot reach it in
+		-- time still is (why=contest-no-reach).
+		local towerLow = isAliveBuilding(building) and DefendForecast.TowerLow(building)
 		if towerLow and DefendForecast.Contested(lane, tier) then
 			if not canReach then
 				return DefNone(bot, "contest-no-reach")

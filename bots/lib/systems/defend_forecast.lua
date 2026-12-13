@@ -33,6 +33,8 @@
 --   forecast-farm-end why=recall|enemy|ended|cleared|hp|stayer secs= back=
 --   forecast-farm-skip why=recall|camp|stayer|hp|enemy camp= dist= theirTake= (a waiting bot that does not farm)
 --   forecast-end why=given-up hp= (live game 131: the defend mode refuses the tower to everyone, Rules.GivenUp)
+--   given-up / given-up-release why=creeps-only|glyph|hp, each with lane= tier= hp= heroes= heroAge= glyph= floor=
+--                  (live game 137: the given-up latch of a lane tower, Rules.GivenUpHeld; once per change)
 --   contest-on / contest-read (while on, when ours or theirs changes) / contest-off
 --                  why=hp|alone|outnumbered|no-forecast|base-threat / contest-end result=held|fell dur=, each
 --                  with lane= tier= hp= ours= theirs= (after game 131: a given-up tower defended when we are as many as
@@ -108,8 +110,6 @@ local RELEASE_NEAR = 1600
 -- A released bot is not picked again for this long (its mode often flickers: game 130, Visage's FLIP line
 -- defend_tower_mid > attack > defend_tower_mid within 4s).
 local RELEASE_HOLD = 6
--- defend.lua refuses a T1 / T2 under this HP ratio with enemies near (tower-low-or-no-tp).
-local LOW_TOWER = 0.25
 
 local teams = {}
 local function TeamState()
@@ -133,7 +133,7 @@ local function TeamState()
 			contests = {},
 			contestSamples = {},
 			givenUp = {},
-			-- givenUpLatch: towers given up (lane * 10 + tier = true) while under Rules.GIVE_UP_HP (Rules.GivenUpHeld);
+			-- givenUpLatch: towers given up (lane * 10 + tier = true) while a hero push holds them (Rules.GivenUpHeld);
 			-- sentInfo: per sent bot, where it was sent from ({ at, dist, tp, eta, logged }) for forecast-absent.
 			givenUpLatch = {},
 			sentInfo = {},
@@ -578,6 +578,35 @@ local function ContestLog(what, c, now, extra)
 	)
 end
 
+-- Our Glyph has a charge ready: GetGlyphCooldown() reads 0 then (docs/BOT_API_RUNTIME.md; it reads the 7s between uses
+-- or the refill time otherwise). Rules.GiveUpFloor: a hero push gives a tower up only under CONTEST_MIN_HP while it is
+-- ready (maintainer, live game 137).
+local function GlyphReady()
+	return (GetGlyphCooldown() or 1) <= 0
+end
+
+-- given-up / given-up-release lane= tier= hp= heroes= heroAge= glyph= floor= [why=creeps-only|glyph|hp], once per
+-- change of a lane tower's given-up latch (Rules.GivenUpHeld; live game 137).
+local function GivenUpLog(what, entry, hp, heroes, heroAge, glyphReady, why, now)
+	pcall(
+		print,
+		string.format(
+			"[SHy-DEFEND] t=%.0f %s %s lane=%s tier=%d hp=%.2f heroes=%d heroAge=%s glyph=%s floor=%.2f%s",
+			now,
+			TeamName(),
+			what,
+			tostring(LANE_NAMES[entry.lane]),
+			entry.tier or 0,
+			hp or 0,
+			heroes or 0,
+			heroAge ~= nil and string.format("%.0f", heroAge) or "-",
+			tostring(glyphReady == true),
+			Rules.GiveUpFloor(glyphReady),
+			why ~= nil and (" why=" .. why) or ""
+		)
+	)
+end
+
 -- The contest read of a lane's low tower (Rules.Contest), before the given-up check: on a tower given up (Rules.GivenUp)
 -- or one whose contest is on. Returns { on, why, ... } or nil (not read). Nothing is latched here: CommitContests keeps
 -- it only for the forecast's tower.
@@ -701,19 +730,38 @@ local function Tick()
 	-- Our bots, read once: the contest below counts them, the plan uses them.
 	local members = OurBots(team)
 	local facts = BotFacts(members, sightings)
-	-- A given-up tower (Rules.GivenUp, live game 131): under GIVE_UP_HP with an enemy hero last seen within 2500, the
-	-- defend mode refuses it to every bot (tower-low-or-no-tp), so it gets no forecast and its forecast ends at once.
+	-- A given-up tower (Rules.GivenUp, live games 131 and 137): a hero push (an enemy hero at the tower) under
+	-- GIVE_UP_HP, or under CONTEST_MIN_HP while our Glyph is ready; the defend mode refuses it to every bot
+	-- (tower-low-or-no-tp), so it gets no forecast and its forecast ends at once. Creeps alone never give it up.
 	-- Unless it is contested (Rules.Contest; maintainer after game 131: defend it when we are as many as they are): then
 	-- it stays a forecast lane, and the defend mode lifts the HP cut for it (DefendForecast.Contested).
 	local givenUp, contestReads = {}, {}
+	local glyphReady = GlyphReady()
 	for index = #lanes, 1, -1 do
 		local entry = lanes[index]
 		local hp = entry.tower:GetHealth() / math.max(1, entry.tower:GetMaxHealth())
-		local near = hp < Rules.GIVE_UP_HP and #Fu.GetLastSeenEnemiesNearLoc(entry.tower:GetLocation(), 2500) or 0
-		-- Latched (game 132): it stays given up while under GIVE_UP_HP, also when its heroes drop out of that read.
 		local latchKey = entry.lane * 10 + entry.tier
-		local lowNow = Rules.GivenUpHeld(hp, near, st.givenUpLatch[latchKey] == true)
+		local wasGivenUp = st.givenUpLatch[latchKey] == true
+		local heroes, heroAge = 0, nil
+		if hp < Rules.GIVE_UP_HP then
+			heroes, heroAge = CountNear(sightings, entry.tower:GetLocation(), Rules.GIVE_UP_RADIUS, Rules.GIVE_UP_HOLD)
+		end
+		-- Latched (game 132): it stays given up while a hero was at it within GIVE_UP_HOLD seconds (in the fog, still
+		-- hitting it); no hero at it for that long (creeps alone, live game 137) lets it go.
+		local lowNow, releaseWhy = Rules.GivenUpHeld(hp, heroAge, wasGivenUp, glyphReady)
 		st.givenUpLatch[latchKey] = lowNow or nil
+		if lowNow ~= wasGivenUp then
+			GivenUpLog(
+				lowNow and "given-up" or "given-up-release",
+				entry,
+				hp,
+				heroes,
+				heroAge,
+				glyphReady,
+				releaseWhy,
+				now
+			)
+		end
 		local read = ReadContest(st, entry, hp, lowNow, facts, sightings, now)
 		if read ~= nil then
 			read.low, read.loc = lowNow, entry.tower:GetLocation()
@@ -854,13 +902,11 @@ local function Tick()
 	end
 	st.keptWhy = keptWhy
 	local towerLoc = tower:GetLocation()
-	-- The defend mode refuses a T1 / T2 under LOW_TOWER HP with enemies at it to every bot (defend.lua,
-	-- tower-low-or-no-tp; it counts enemies within 2500 of the defend spot): no new pick then. Not on a contested tower
-	-- (the defend mode lifts that cut for it): new picks go, and Late() reads a fixed Rules.CONTEST_ETA take time
-	-- instead of theirTake (2-3s in game 131), so the bots that can come are not dropped as late.
-	local towerLow = contest == nil
-		and tower:GetHealth() / math.max(1, tower:GetMaxHealth()) < LOW_TOWER
-		and #Fu.GetLastSeenEnemiesNearLoc(towerLoc, 2500) > 0
+	-- The defend mode refuses a given-up T1 / T2 (DefendForecast.TowerLow: a hero push under Rules.GiveUpFloor) to every
+	-- bot (defend.lua, tower-low-or-no-tp): no new pick then. Not on a contested tower (the defend mode lifts that cut
+	-- for it): new picks go, and Late() reads a fixed Rules.CONTEST_ETA take time instead of theirTake (2-3s in game
+	-- 131), so the bots that can come are not dropped as late.
+	local towerLow = contest == nil and DefendForecast.TowerLow(tower)
 	-- The tower's HP for the re-send hold (Rules.ResendLeft, kept at forecast-end), and the forecast lane's own bots
 	-- (Rules.LaneOwnFirst; live game on build 38657b6, 10:01-11:20).
 	local towerHp = tower:GetHealth() / math.max(1, tower:GetMaxHealth())
@@ -1333,6 +1379,21 @@ function DefendForecast.GivenUpTower(tower)
 		end
 	end
 	return false
+end
+-- defend.lua's T1 / T2 give-up (tower-low-or-no-tp), and the forecast's new-pick cut: a hero push (an enemy hero last
+-- seen within Rules.GIVE_UP_RADIUS of the tower within Rules.GIVE_UP_SEEN seconds) under Rules.GiveUpFloor (25%, or
+-- 10% while our Glyph is ready), or a tower the forecast's latch still holds given up (GivenUpTower: their heroes in
+-- the fog within Rules.GIVE_UP_HOLD). Creeps alone never (maintainer, live game 137: "if only creep, defend it").
+function DefendForecast.TowerLow(tower)
+	if tower == nil or not tower:IsAlive() then
+		return false
+	end
+	local hp = tower:GetHealth() / math.max(1, tower:GetMaxHealth())
+	if hp >= Rules.GIVE_UP_HP then
+		return false
+	end
+	local _, heroAge = CountNear(EnemySightings(GetOpposingTeam()), tower:GetLocation(), Rules.GIVE_UP_RADIUS)
+	return Rules.GivenUp(hp, heroAge, GlyphReady()) or DefendForecast.GivenUpTower(tower)
 end
 
 -- The team is pre-defending (Rules.TeamPreDefend, live game 131): a pre-defend trade and a sent bot whose defend lift

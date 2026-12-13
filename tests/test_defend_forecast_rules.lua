@@ -512,23 +512,68 @@ T.test("desire: a sent bot is lifted only over the 'nobody there yet' cuts; push
 	T.eq(select(2, R.PushCap(sent, 0.95)), false, "a kill push")
 end)
 
-T.test("given up and team pre-defend: game 131, the mid T2 under 25% with 4 enemies at it", function()
+T.test("given up: game 131, the mid T2 under 25% with 4 enemies at it", function()
+	local R = rules()
+	-- Dire t=2230-2232: the mid T2 at 0.45, 0.30, 0.26 with 3-4 enemies at it (seen now: heroAge 0); the defend mode
+	-- refused it under 0.25 (forecast-skip why=tower-low-or-no-tp from t=2232). No Glyph ready (glyphReady false).
+	T.eq(R.GivenUp(0.45, 0, false), false)
+	T.eq(R.GivenUp(0.26, 0, false), false)
+	T.eq(R.GivenUp(0.24, 0, false), true, "the defend mode refuses it to every bot")
+	T.eq(R.GivenUp(0.24, nil, false), false, "no hero at it: a bot may still defend it")
+	T.eq(R.GivenUp(nil, 0, false), false)
+	-- Game 132 fix: radiant mid T2 given up at t=2301 (hp=0.15); at t=2304 its heroes were out of the given-up read
+	-- (last seen 5s before) but the forecast still counted them (why=wave, seenAge=5) and sent Lina, Visage and Muerta.
+	-- It stays given up while they were at it within GIVE_UP_HOLD.
+	T.eq(R.GivenUpHeld(0.15, 0, false, false), true, "t=2301")
+	T.eq(R.GivenUpHeld(0.15, 5, true, false), true, "t=2304: still given up, their heroes 5s in the fog")
+	T.eq(R.GivenUpHeld(0.15, 5, false, false), false, "never given up: a bot may still defend it")
+	local held, why = R.GivenUpHeld(0.25, 0, true, false)
+	T.eq(held, false, "back at 25% HP: no longer given up")
+	T.eq(why, "hp")
+	T.eq((R.GivenUpHeld(nil, 0, true, false)), false)
+end)
+
+-- Maintainer, live game 137 (2026-12-13): "giving up tower <10% hp only when the tower is pushed by enemy heroes. if
+-- only creep, defend it", then "10% tower HP threshold is too small to defend. if the team decide to defend and wait
+-- for other to defend, that time the tower might already down if we don't have glyph".
+T.test("given up (live game 137): a hero push under 25%, under 10% with the Glyph ready; creeps alone never", function()
+	local R = rules()
+	T.eq(R.GIVE_UP_HP, 0.25)
+	T.eq(R.GIVE_UP_RADIUS, 1200)
+	T.eq(R.GIVE_UP_SEEN, 5, "Fu.GetLastSeenEnemiesNearLoc's own window")
+	T.eq(R.GIVE_UP_HOLD, R.SEEN_AGE, "the latch runs out with the forecast's hero read")
+	T.eq(R.GiveUpFloor(false), 0.25)
+	T.eq(R.GiveUpFloor(true), R.CONTEST_MIN_HP, "the Glyph floor is the contest floor")
+	T.eq(R.GivenUp(0.20, 0, false), true, "hero push at 20%, no Glyph: given up")
+	T.eq(R.GivenUp(0.20, 0, true), false, "hero push at 20%, Glyph ready: defended")
+	T.eq(R.GivenUp(0.05, 0, true), true, "hero push at 5%, Glyph ready: given up")
+	T.eq(R.GivenUp(0.05, nil, false), false, "creeps alone at 5%: defended")
+	T.eq(R.GivenUp(0.05, nil, true), false, "creeps alone at 5%, Glyph ready: defended")
+	T.eq(R.GivenUp(0.05, 6, false), false, "a hero last seen at it 6s ago is not a hero there now")
+	T.eq(R.GivenUp(0.05, 4, false), true, "4s ago is")
+	-- The latch: given up at 5% against heroes; they go into the fog at the tower.
+	T.eq((R.GivenUpHeld(0.05, 9, true, false)), true, "9s in the fog: still given up")
+	T.eq((R.GivenUpHeld(0.05, 10, true, false)), true, "10s: still")
+	local held, why = R.GivenUpHeld(0.05, nil, true, false)
+	T.eq(held, false, "no hero at it for the window: defended again")
+	T.eq(why, "creeps-only")
+	held, why = R.GivenUpHeld(0.05, 11, true, false)
+	T.eq(held, false)
+	T.eq(why, "creeps-only")
+	-- Given up at 20% with no Glyph; the Glyph comes ready while their heroes are still there: defended.
+	held, why = R.GivenUpHeld(0.20, 0, true, true)
+	T.eq(held, false, "the Glyph is ready: 20% is defended")
+	T.eq(why, "glyph")
+	T.eq((R.GivenUpHeld(0.08, 0, true, true)), true, "under 10% with heroes there: still given up")
+	held, why = R.GivenUpHeld(0.30, 0, true, false)
+	T.eq(held, false)
+	T.eq(why, "hp")
+	T.eq(select(2, R.GivenUpHeld(0.05, nil, false, false)), nil, "never given up: no release")
+end)
+
+T.test("team pre-defend: game 131, the mid T2", function()
 	local R = rules()
 	local mid = 2
-	-- Dire t=2230-2232: the mid T2 at 0.45, 0.30, 0.26 with 3-4 enemies at it; the defend mode refused it under 0.25
-	-- (forecast-skip why=tower-low-or-no-tp from t=2232).
-	T.eq(R.GivenUp(0.45, 4), false)
-	T.eq(R.GivenUp(0.26, 4), false)
-	T.eq(R.GivenUp(0.24, 4), true, "the defend mode refuses it to every bot")
-	T.eq(R.GivenUp(0.24, 0), false, "nobody near it: a bot may still defend it")
-	T.eq(R.GivenUp(nil, 4), false)
-	-- Game 132 fix: radiant mid T2 given up at t=2301 (hp=0.15); at t=2304 its heroes were out of the given-up read but
-	-- the forecast still counted them (why=wave, seenAge=5) and sent Lina, Visage and Muerta. It stays given up.
-	T.eq(R.GivenUpHeld(0.15, 2, false), true, "t=2301")
-	T.eq(R.GivenUpHeld(0.15, 0, true), true, "t=2304: still given up with nobody in that read")
-	T.eq(R.GivenUpHeld(0.15, 0, false), false, "never given up: a bot may still defend it")
-	T.eq(R.GivenUpHeld(0.25, 0, true), false, "back at 25% HP: no longer given up")
-	T.eq(R.GivenUpHeld(nil, 0, true), false)
 	-- t=2245: trade=pre-defend theirTake=3, but every sent bot was refused (no lift): the team is not held.
 	local forecast = { lane = mid, decision = "pre-defend", age = 0 }
 	T.eq(R.TeamPreDefend(forecast), false, "no sent bot holds a lift: the strength push may go")
