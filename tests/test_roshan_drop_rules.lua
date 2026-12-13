@@ -100,7 +100,17 @@ T.test("aegis rules: a core with all nine slots full goes after a core with any 
 	T.eq(pick.id, 10, "nobody fit: the core with room walks in first too")
 	T.eq(why, "walk", "why")
 	pick = R.AegisClaimer({ cand(14, 2, 5, 212, { kills = 3, bagFull = true }), cand(15, 2, 4, 228, { kills = 1 }) })
-	T.eq(pick.id, 14, "supports: a full bag does not change the order")
+	T.eq(pick.id, 15, "supports: the one with room first too")
+	-- Maintainer, 2026-12-13: every core's nine slots full -> a support with room takes it; a core with room still
+	-- goes first.
+	local support = cand(15, 2, 4, 228, { kills = 1, freeSlot = true })
+	pick, why = R.AegisClaimer({ bex(), ta({ bagFull = true }), support })
+	T.eq(pick.id, 15, "every core full: the support with room")
+	T.eq(why, "support-free", "why")
+	pick = R.AegisClaimer({ bex(), ta(), support })
+	T.eq(pick.id, 10, "a core with room still goes before the support")
+	pick = R.AegisClaimer({ bex(), ta({ bagFull = true }), cand(15, 2, 4, 228, { kills = 1, bagFull = true }) })
+	T.eq(pick.id, 12, "every bag full: the core with the most kills")
 	-- The underfarmed hand-over does not give it to an offlaner with nine full slots when the carry has room.
 	local offlane = cand(13, 2, 3, 400, { kills = 2, nw = 30000, bagFull = true })
 	pick, why = R.AegisClaimer({ bex(), ta(), offlane })

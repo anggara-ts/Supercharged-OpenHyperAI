@@ -76,16 +76,18 @@ function RoshanDropRules.Rank(c)
 	return c.freeSlot == true and "support-free" or "put-aside"
 end
 
--- a goes before b: a core (pos 1-3) before a support, between cores one with a free slot (main or backpack) before
--- one whose nine slots are full (bagFull: an item would stay on the ground), then the most kills, then the higher
--- KDA, then the nearer to the Aegis, then the lower position, then the lower player ID, so every bot of the team
--- computes the same order.
+-- a goes before b: one with a free slot (main or backpack) before one whose nine slots are full (bagFull: an item
+-- would stay on the ground), then a core (pos 1-3) before a support, then the most kills, then the higher KDA, then
+-- the nearer to the Aegis, then the lower position, then the lower player ID, so every bot of the team computes the
+-- same order. A support with room goes before a core whose bag is full (maintainer, 2026-12-13, game 138: "give aegis
+-- to supports if all 3 cores items are full including their backpack. this case is rarely happen, 3 cores should have
+-- spare slot"); a core with room still goes before every support.
 function RoshanDropRules.Before(a, b)
+	if (a.bagFull == true) ~= (b.bagFull == true) then
+		return b.bagFull == true
+	end
 	if IsCore(a) ~= IsCore(b) then
 		return IsCore(a)
-	end
-	if IsCore(a) and (a.bagFull == true) ~= (b.bagFull == true) then
-		return b.bagFull == true
 	end
 	if (a.kills or 0) ~= (b.kills or 0) then
 		return (a.kills or 0) > (b.kills or 0)
