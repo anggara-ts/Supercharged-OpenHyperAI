@@ -248,7 +248,8 @@ function X.SkillsComplement()
 		if bot._bexShriek.running then
 			X.ConsiderShriekStop()
 		end
-		-- The radial Shriek inside The Howling Mass has no mode hold and does not stop Engorge (or the roll).
+		-- The radial Shriek inside The Howling Mass has no mode hold (it would stop the roll); its spell orders wait in
+		-- X.MassTick (X.ShriekCastHold).
 		if not bot._bexShriek.mass then
 			return
 		end
@@ -1753,18 +1754,76 @@ function X.TrackShriek()
 		)
 		return
 	end
+	-- cutBy=: our last order while it ran (X.NoteShriekOrder), "-" when none; disabled=: stunned, silenced or hexed
+	-- meanwhile; massOn=: The Howling Mass still up at the end (live game on 38657b6, t=896 and 1780: the Mass ending
+	-- ended its Shriek with it).
 	X.Log(
 		"shriek-end",
 		1,
-		"shriek-end secs=%.1f heroesMax=%d how=%s why=%s seen=%s coneDmg=%d anim=%s",
+		"shriek-end secs=%.1f heroesMax=%d how=%s why=%s seen=%s coneDmg=%d anim=%s cutBy=%s disabled=%s massOn=%s",
 		age,
 		state.maxHeroes or 0,
 		how,
 		state.why,
 		#seen > 0 and table.concat(seen, ",") or "-",
 		X.ConeDamage(state),
-		tostring(bot:GetAnimActivity())
+		tostring(bot:GetAnimActivity()),
+		state.lastOrder or "-",
+		tostring(state.disabled == true),
+		tostring(bot:HasModifier(MASS_MODIFIER) == true)
 	)
+end
+
+-- Our last order while a Shriek runs, for shriek-end cutBy= (live game on 38657b6: a Grasp or a Horrors order in the
+-- Mass, then the Shriek ended early).
+function X.NoteShriekOrder(name)
+	if bot._bexShriek ~= nil then
+		bot._bexShriek.lastOrder = name
+	end
+end
+
+-- Inside The Howling Mass while her Shriek is ordered or runs: no Horrors, Grasp, Engorge or Tendril order, except when
+-- she is in danger (BexRules.ShriekCastHold). Items are not held (Black King Bar, X.MassBkb), nor the steer's moves.
+-- Logs mass-cast-hold spell=<the castable ones> why= left=<channel seconds left> at most every 2s, and mass-cast-free
+-- why=dying|low-hp when the danger lets them through. Returns true while held.
+function X.ShriekCastHold()
+	local state = bot._bexShriek
+	local pending = bot._bexPending
+	if state == nil and (pending == nil or pending.kind ~= "shriek") then
+		return false
+	end
+	local hp = Fu.GetHP(bot)
+	local hold, why = BexRules.ShriekCastHold({
+		shrieking = true,
+		stopping = state ~= nil and state.stopAt ~= nil,
+		hp = hp,
+		hurtByHero = bot:WasRecentlyDamagedByAnyHero(1.0),
+		hpLossPerSec = state ~= nil and state.hpLossPerSec or 0,
+	})
+	if not hold then
+		X.Log("mass-cast-free", 2, "mass-cast-free why=%s hp=%.2f", why, hp)
+		return false
+	end
+	local spells = {}
+	if Fu.CanCastAbility(cosmicHorrorsAbility) then
+		spells[#spells + 1] = "horrors"
+	end
+	if Fu.CanCastAbility(eldritchGraspAbility) then
+		spells[#spells + 1] = "grasp"
+	end
+	if Fu.CanCastAbility(engorgeAbility) then
+		spells[#spells + 1] = "engorge"
+	end
+	if Fu.CanCastAbility(tendrilAbility) then
+		spells[#spells + 1] = "tendril"
+	end
+	if #spells > 0 then
+		local now = DotaTime()
+		-- AbilityCastPoint 0.3 + AbilityChannelTime 4.0 from the order.
+		local left = state ~= nil and math.max(0, (state.start or now) + 4.3 - now) or 4.3
+		X.Log("mass-cast-hold", 2, "mass-cast-hold spell=%s why=%s left=%.1f", table.concat(spells, ","), why, left)
+	end
+	return true
 end
 
 -- The Howling Mass (bex_howling_mass): NO_TARGET ultimate, AbilityCastPoint 1.0, barrier shield_base 600-1800,
@@ -1906,8 +1965,9 @@ function X.MassTick()
 			return
 		end
 	end
-	-- No Engorge while a spell order waits for its cooldown (game 129, 1292-1293: Grasp, then Engorge a second later).
-	if not swallowing and next(casts.sent) == nil then
+	-- The Mass Shriek is channelled: a spell order cuts it, the steer's moves do not (X.ShriekCastHold). No Engorge while
+	-- a spell order waits for its cooldown (game 129, 1292-1293: Grasp, then Engorge a second later).
+	if not swallowing and not X.ShriekCastHold() and next(casts.sent) == nil then
 		local engorge, engorgeWhyNow, engorgeGoal, engorgeDir, engorgeHeroes = X.ConsiderEngorge()
 		if engorge > 0 then
 			X.Log(
@@ -1928,6 +1988,7 @@ function X.MassTick()
 				dir = engorgeDir or "none",
 				heroes = engorgeHeroes,
 			}
+			X.NoteShriekOrder("engorge")
 			bot:Action_UseAbility(engorgeAbility)
 			X.MassLock(engorgeAbility)
 			return
@@ -2121,9 +2182,9 @@ function X.MassCasts()
 		and casts.sent.grasp == nil
 		and bot._bexGraspSelfAt == nil
 		and Fu.CanCastAbility(eldritchGraspAbility)
-	-- The Tendril after the Shriek (MassTick asks the Shriek first) and never while it runs: in the live game of
-	-- 2026-12-13 a spell order during the Mass Shriek may have cut it (t=2297 Grasp, Shriek ended at 1.6s; t=2581
-	-- Horrors, ended at 0.6s; t=1571 a Grasp did not).
+	-- The Tendril after the Shriek (MassTick asks the Shriek first) and never while it runs, not even in danger (it is no
+	-- save; the other spells wait in X.ShriekCastHold): in the live game of 2026-12-13 a spell order during the Mass
+	-- Shriek may have cut it (t=2297 Grasp, Shriek ended at 1.6s; t=2581 Horrors, ended at 0.6s; t=1571 a Grasp did not).
 	local tendrilOk = RetryOk(casts, "tendril")
 		and casts.sent.tendril == nil
 		and bot._bexShriek == nil
@@ -2241,6 +2302,7 @@ end
 function X.MassOrder(casts, name, ability)
 	local now = DotaTime()
 	casts.sent[name] = { at = now, ability = ability }
+	X.NoteShriekOrder(name)
 	X.MassLock(ability)
 	bot._castHoldUntil = math.max(bot._castHoldUntil or now, now + ability:GetCastPoint() + MASS_LOCK + 0.1)
 	bot._bexHoldWantAt = now
@@ -4070,6 +4132,7 @@ function X.MassBlinkFire(plan, now)
 	plan.phase, plan.at, plan.from, plan.item, plan.spot, plan.length, plan.heroes =
 		"blinked", now, here, item, spot, length, group.heroes
 	X.MassBlinkLog("blink", spot, length, group.heroes, blinkCd, plan.why)
+	X.NoteShriekOrder("blink")
 	bot:Action_UseAbilityOnLocation(item, spot)
 	bot._castHoldUntil = math.max(bot._castHoldUntil or now, now + BexRules.MASS_BLINK_CHECK + 0.1)
 	return true
@@ -4202,6 +4265,7 @@ function X.MassBkb()
 		)
 	)
 	bot._bexBkbProbe = { at = now, why = why, item = item }
+	X.NoteShriekOrder("bkb")
 	bot:Action_UseAbility(item)
 	return true
 end

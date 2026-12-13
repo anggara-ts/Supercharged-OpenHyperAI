@@ -259,3 +259,87 @@ T.test("bex: silenced in the Mass with one hero near, no Black King Bar", functi
 	X.SkillsComplement()
 	T.eq(#orders, 0, "no order")
 end)
+
+-- 4. The Mass Shriek is channelled (maintainer, after the live game on 38657b6: "rolling shriek is still a channeling
+-- skill, although not stopped by rolling drive"; bex_shriek AbilityChannelTime 4.0, ACT_DOTA_CHANNEL_ABILITY_3) ---------
+
+T.test("bex rules: no spell order during the Mass Shriek unless she is in danger", function()
+	local R = rules()
+	T.eq(R.ShriekCastHold({ shrieking = false, hp = 1 }), false, "no Shriek: free")
+	local hold, why = R.ShriekCastHold({ shrieking = true, hp = 0.8, hurtByHero = true })
+	T.eq(hold, true, "healthy and hit: held")
+	T.eq(why, "shriek", "why=shriek")
+	hold, why = R.ShriekCastHold({ shrieking = true, hp = 0.2, hurtByHero = true })
+	T.eq(hold, false, "low and hit: a spell may save her")
+	T.eq(why, "low-hp", "why=low-hp")
+	hold, why = R.ShriekCastHold({ shrieking = true, hp = 0.5, hpLossPerSec = 0.5 })
+	T.eq(hold, false, "dying within a second: free")
+	T.eq(why, "dying", "why=dying")
+	hold, why = R.ShriekCastHold({ shrieking = true, stopping = true, hp = 0.2, hurtByHero = true })
+	T.eq(hold, true, "Shriek Stop on its way: no second order on top")
+	T.eq(why, "stopping", "why=stopping")
+end)
+
+-- Bex in the Mass with Cosmic Horrors and Eldritch Grasp ready, two enemy heroes 300 from her, her Shriek running.
+local function massShriekScene()
+	local X = loadBex()
+	local bot, orders = ready({ "bex_cosmic_horrors", "bex_eldritch_grasp" })
+	bot.HasModifier = function(_, name)
+		return name == "modifier_bex_howling_mass"
+	end
+	bot.Action_MoveToLocation = function() end
+	local enemies = Stub.teams[GetOpposingTeam()]
+	enemies[1]._loc = bot._loc + Vector(300, 0, 0)
+	enemies[2]._loc = bot._loc + Vector(0, 300, 0)
+	bot._bexShriek =
+		{ start = 9.7, lastHit = 9.7, why = "mass", mass = true, seen = {}, coneHp = {}, running = true, seenOn = true }
+	return X, bot, orders
+end
+
+T.test("bex: in The Howling Mass no Horrors or Grasp while her Shriek runs, with the mass-cast-hold line", function()
+	local X, _, orders = massShriekScene()
+	Stub.time = 10
+	X.MassTick()
+	T.eq(#orders, 0, "no spell order over the channel")
+	T.ok(printed("mass%-cast%-hold spell=horrors,grasp why=shriek left=%d%.%d"), "the hold line")
+end)
+
+T.test("bex: in The Howling Mass, low and hit while she shrieks, the spells go out and cutBy names them", function()
+	local X, bot, orders = massShriekScene()
+	bot._hp = 200
+	bot.WasRecentlyDamagedByAnyHero = function()
+		return true
+	end
+	Stub.time = 10
+	X.MassTick()
+	T.ok(printed("mass%-cast%-free why=low%-hp"), "the free line")
+	T.eq(orders[1], "bex_cosmic_horrors", "the root on them")
+	T.eq(bot._bexShriek.lastOrder, "horrors", "noted for shriek-end cutBy=")
+end)
+
+T.test("bex: shriek-end names the last order (cutBy=), the disable and whether the Mass is still up", function()
+	local X, bot = massShriekScene()
+	bot:GetAbilityByName("bex_shriek_stop").IsHidden = function()
+		return true
+	end
+	bot._bexShriek.start, bot._bexShriek.lastOrder = 8, "grasp"
+	Stub.time = 9.6
+	X.TrackShriek()
+	T.ok(
+		printed("shriek%-end secs=1%.6 heroesMax=0 how=ended why=mass .* cutBy=grasp disabled=false massOn=true"),
+		"the end line"
+	)
+	T.eq(bot._bexShriek, nil, "state cleared")
+end)
+
+T.test("bex: outside the Mass no spell order while her lane Shriek runs", function()
+	local X = loadBex()
+	local bot, orders = ready({ "bex_cosmic_horrors", "bex_eldritch_grasp" })
+	-- An enemy hero in the cone (facing 0 is +x): the empty-cone stop does not end it.
+	Stub.teams[GetOpposingTeam()][1]._loc = bot._loc + Vector(500, 0, 0)
+	bot._bexShriek = { start = 9.5, lastHit = 9.5, why = "farm", seen = {}, coneHp = {}, onCreeps = true }
+	Stub.time = 10
+	X.SkillsComplement()
+	T.ok(bot._bexShriek ~= nil and bot._bexShriek.running, "the Shriek runs (Shriek Stop shows)")
+	T.eq(#orders, 0, "no Horrors or Grasp over it")
+end)

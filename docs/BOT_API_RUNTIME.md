@@ -242,6 +242,17 @@ apart. A global written by a `require`d module (`bots/lib/`, `bots/heroes/`) is 
   so `bot:IsChanneling()` stays false while it runs; Shriek Stop shows (`IsHidden()` false) and the Shriek's cooldown
   starts (`[SHy-BEX] shriek-probe channel=false stop=true cd=true`, 2026-12-12 games). Inside The Howling Mass the radial
   Shriek is cast and deals damage (`shriek-end why=mass coneDmg=311`).
+- **The Shriek still behaves as a channel for orders, in The Howling Mass too**, although `IsChanneling()` is false
+  (above). The game file gives it `AbilityChannelTime 4.0` and `AbilityCastAnimation ACT_DOTA_CHANNEL_ABILITY_3`
+  (`npc_dota_hero_bex.txt`, client 7029), and the tooltip calls it CHANNELED. One game (2026-12-13) is consistent with
+  a spell order cutting the Mass Shriek and the Mass's move orders not cutting it: of 17 Mass Shrieks, 10 ran 4.3-4.4 s
+  while she rolled; the two that ended right after a spell order of ours ran 1.6 s (an Eldritch Grasp) and 0.6 s (a
+  Cosmic Horrors the game then refused); one Grasp did not cut it (4.3 s). The other early ends had another cause: the
+  Mass ending in the same second (2.0 s, 2.1 s), very likely a silence (0.8 s, Muerta's The Calling up) or her own
+  Shriek Stop (`how=dying`, twice). The script now holds
+  every spell order in the Mass while the Shriek runs unless she is in danger, and `shriek-end` prints `cutBy=` (our
+  last order meanwhile), `disabled=` and `massOn=`, so the next games settle it. Track the Shriek with the script's own
+  state (Shriek Stop visible, the cooldown), not `IsChanneling()`.
 - **Move orders steer The Howling Mass** (`howling-mass-steer` distance to the target 1424, then 12;
   `howling-mass-end moved=1530`).
 - **Spell orders during The Howling Mass are taken only sometimes** (game 128): Cosmic Horrors 3 of 8, Eldritch Grasp

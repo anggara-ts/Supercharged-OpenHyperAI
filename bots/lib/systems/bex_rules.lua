@@ -61,6 +61,32 @@ function BexRules.ShriekStop(o)
 	return false, nil
 end
 
+-- No spell order while her Shriek is ordered or runs inside The Howling Mass (maintainer, 2026-12-13: "rolling shriek is
+-- still a channeling skill, although not stopped by rolling drive"). bex_shriek has AbilityChannelTime 4.0 and
+-- AbilityCastAnimation ACT_DOTA_CHANNEL_ABILITY_3 (npc_dota_hero_bex.txt, client 7029), and in the live game on 38657b6
+-- a spell order in the Mass came right before an early end (t=2297 a Grasp, ended 1.6s in; t=2581 a Horrors, 0.6s in).
+-- The one way out is danger, the Shriek stop's own "dying" / "low-hp" (BexRules.ShriekStop): then a spell may save her.
+-- o: shrieking, stopping (Shriek Stop already ordered), hp (0..1), hurtByHero, hpLossPerSec. Returns hold (bool), why
+-- ("shriek" / "stopping" when held, "dying" / "low-hp" when she may cast).
+function BexRules.ShriekCastHold(o)
+	if not o.shrieking then
+		return false, nil
+	end
+	if o.stopping then
+		return true, "stopping"
+	end
+	local danger, why = BexRules.ShriekStop({
+		hp = o.hp or 1,
+		hurtByHero = o.hurtByHero,
+		hpLossPerSec = o.hpLossPerSec,
+		inMass = true,
+	})
+	if danger then
+		return false, why
+	end
+	return true, "shriek"
+end
+
 -- Eldritch Grasp (bex_eldritch_grasp): cast on an allied unit or building ("AbilityUnitTargetTeam"
 -- DOTA_UNIT_TARGET_TEAM_FRIENDLY; types hero, basic, building, other); tentacles grab every enemy within tentacle_range
 -- (425 / 475 / 525 / 575) of it, slow them (slow_pct 25-40), and after duration 3.0 pull them to the ally
