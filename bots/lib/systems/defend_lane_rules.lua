@@ -847,6 +847,134 @@ end
 -- 133): the one with the most heroes, then the nearest. GATHER_FAR: a bot at least this far from it (map units, a
 -- choice) may stay on a creep-only rim.
 DefendLaneRules.GATHER_FAR = 3500
+-- Gather hysteresis (#294, live game on 38657b6, 51:43-52:04): the mid gather went on, off and on again while five
+-- heroes stayed in sight 20-29s down the lane, because the rim's own threat flipped (`lane=mid ... why=early heroesSeen=5
+-- gather=on` t=3103, `why=none heroesSeen=5` t=3109 when our creeps met the next wave, `why=early ... gather=on` t=3119),
+-- and the bots walked mid -> top -> mid in between. Once a rim gathers, it keeps the gather GATHER_HOLD seconds after
+-- GatherRim stops naming it, unless RIM_GROUP_HEROES or more heroes are on the way to another rim. A choice.
+DefendLaneRules.GATHER_HOLD = 10
+-- A creep-only rim needs one defender (#294, live game on 38657b6, 50:00-52:10; maintainer decision, 2026-12-13:
+-- "around min 50+ dire team seems to be disoriented between pushing bottom and defending top, instead of assigning a
+-- defender that could hold the push and the rest keep pushing until radiant defender appear"). t=3049 all five Dire
+-- bots joined a strength push on the Radiant bottom T3; t=3080-3084 `base-assign lane=top ... heroes=0 next=8-12
+-- need=2-3 assigned=bex,huskar,templar_assassin why=early` (RimNeed: one per CREEPS_PER_HERO creeps) took three of them
+-- for a creep wave; t=3097 `strength-end why=no-hg-go ... targetHp=1.00`: the T3 was never hit.
+-- Creep-only: a lane rim threatened by creeps (not "heroes"), no enemy hero at it, none on the way within
+-- LONE_HOLD_HERO_ETA and fewer than RIM_GROUP_HEROES on the way at all (those are the gather's). It needs
+-- CREEP_ONLY_NEED bots, one more for a siege or mega creep (#388's wave-clearer pick, when it is in the build, fills a
+-- rim that needs 1-2 with one clearer).
+DefendLaneRules.CREEP_ONLY_NEED = 1
+function DefendLaneRules.CreepOnlyRim(rim)
+	if rim == nil or rim.lane == "base" or rim.why == nil or rim.why == "heroes" or rim.why == "ancient-hit" then
+		return false
+	end
+	if (rim.heroes or 0) > 0 then
+		return false
+	end
+	local onWay = rim.heroesOnWay or 0
+	if onWay == 0 then
+		return true
+	end
+	return onWay < DefendLaneRules.RIM_GROUP_HEROES
+		and rim.heroEta ~= nil
+		and rim.heroEta > DefendLaneRules.LONE_HOLD_HERO_ETA
+end
+function DefendLaneRules.CreepOnlyNeed(rim)
+	return math.min(rim.need or 0, DefendLaneRules.CREEP_ONLY_NEED + (rim.siege and 1 or 0))
+end
+-- The bots in an active push (b.pusher: defend.lua marks a bot in a push mode or raised by the strength push, kept
+-- PUSHER_LATCH seconds) are the last picks for a creep-only rim: while the rims pick their bots (StickyRims' split,
+-- FreeIdleRims, AssignRims) such a bot counts PUSHER_DIST further from each creep-only rim, and PUSHER_DIST / HERO_SPEED
+-- seconds later on #388's eta. A bot not pushing goes first; with only pushers, the nearest of them goes and the rest
+-- keep pushing. Choices.
+DefendLaneRules.PUSHER_DIST = 20000
+DefendLaneRules.PUSHER_LATCH = 10
+local function CopyTable(t)
+	local copy = {}
+	for k, v in pairs(t or {}) do
+		copy[k] = v
+	end
+	return copy
+end
+-- Puts the pushers' penalised distances in place; returns what RestorePushers puts back.
+local function PenalisePushers(rims, bots)
+	local saved = {}
+	for _, b in ipairs(bots) do
+		if b.pusher then
+			local dist, eta = nil, nil
+			for _, rim in ipairs(rims) do
+				if rim.creepOnly then
+					dist = dist or CopyTable(b.dist)
+					dist[rim.lane] = (dist[rim.lane] or math.huge) + DefendLaneRules.PUSHER_DIST
+					if type(b.eta) == "table" and b.eta[rim.lane] ~= nil then
+						eta = eta or CopyTable(b.eta)
+						eta[rim.lane] = eta[rim.lane] + DefendLaneRules.PUSHER_DIST / DefendLaneRules.HERO_SPEED
+					end
+				end
+			end
+			if dist ~= nil then
+				saved[#saved + 1] = { b = b, dist = b.dist, eta = b.eta }
+				b.dist = dist
+				if eta ~= nil then
+					b.eta = eta
+				end
+			end
+		end
+	end
+	return saved
+end
+local function RestorePushers(saved)
+	for _, s in ipairs(saved) do
+		s.b.dist, s.b.eta = s.dist, s.eta
+	end
+end
+-- No ping-pong (#294, live game on 38657b6, 51:43-52:14): Templar Assassin went top -> mid (t=3103) -> top (t=3114) ->
+-- mid (t=3124) -> top (t=3134), each move 9-11s after the last (StickyRims keeps a rim STICKY_MIN seconds, the gather
+-- and the rims' need moved it on the next second). A bot moved by base-assign-move is not moved to another rim again
+-- for MOVE_HOLD seconds, unless enemy heroes are at the new rim or reach it within MOVE_HERO_ETA (a hero pull is never
+-- held). MOVE_HOLD is a choice: twice STICKY_MIN, longer than the 9-11s flips of the log.
+DefendLaneRules.MOVE_HOLD = 20
+local function HeroesArriving(rim)
+	return rim ~= nil
+		and (
+			(rim.heroes or 0) > 0
+			or (rim.heroesOnWay or 0) > 0 and rim.heroEta ~= nil and rim.heroEta < DefendLaneRules.MOVE_HERO_ETA
+		)
+end
+--   since   RimMoves' table (movedAt: when the bot's last move was)
+-- Puts a held bot back on its rim (assign and count changed in place). Returns a list of { id, from, to, left }.
+function DefendLaneRules.MoveHold(rims, assign, count, since, now)
+	local byLane = {}
+	for _, rim in ipairs(rims or {}) do
+		byLane[rim.lane] = rim
+	end
+	local holds = {}
+	for id, lane in pairs(assign or {}) do
+		local entry = (since or {})[id]
+		if
+			entry ~= nil
+			and entry.on
+			and not entry.pull
+			and entry.movedAt ~= nil
+			and lane ~= entry.lane
+			and byLane[entry.lane] ~= nil
+		then
+			local age = now - entry.movedAt
+			if age >= 0 and age < DefendLaneRules.MOVE_HOLD and not HeroesArriving(byLane[lane]) then
+				holds[#holds + 1] = { id = id, from = entry.lane, to = lane, left = DefendLaneRules.MOVE_HOLD - age }
+			end
+		end
+	end
+	table.sort(holds, function(a, b)
+		return tostring(a.id) < tostring(b.id)
+	end)
+	for _, h in ipairs(holds) do
+		count[h.to] = (count[h.to] or 1) - 1
+		assign[h.id] = h.from
+		count[h.from] = (count[h.from] or 0) + 1
+	end
+	return holds
+end
 function DefendLaneRules.GatherRim(rims)
 	local best = nil
 	for _, rim in ipairs(rims or {}) do
@@ -926,10 +1054,12 @@ end
 --   bots   list of { id, dist = { [lane] = distance to that rim } }
 --   since  { [bot id] = { lane, at, on, pull } } (RimMoves keeps it): the rim each bot had last second
 --   now    game time
+--   memo   { lane, at } (optional, changed in place): the last gather, for GATHER_HOLD
 -- Returns the previous map for FreeIdleRims / AssignRims, { [bot id] = true } for the bots kept, and
 -- { kept = { [bot id] = { lane, secs } }, moved = { [bot id] = "heroes" | "split" },
---   split = list of { lane, id } (one defender per rim, when two or more rims that need defenders each have one) }.
-function DefendLaneRules.StickyRims(rims, bots, since, now)
+--   split = list of { lane, id } (one defender per rim, when two or more rims that need defenders each have one),
+--   gather = the gathering rim's lane, gatherHeld = the seconds its hold has left (nil: GatherRim named it) }.
+function DefendLaneRules.StickyRims(rims, bots, since, now, memo)
 	since, rims, bots = since or {}, rims or {}, bots or {}
 	local byLane, previous, sticky = {}, {}, {}
 	local info = { kept = {}, moved = {}, split = {} }
@@ -1002,6 +1132,25 @@ function DefendLaneRules.StickyRims(rims, bots, since, now)
 	-- on a creep-only rim; it needs everyone (need 5), and the split-first step below sends nobody alone to a
 	-- creep-only rim meanwhile. LoneRimHold holds a bot that would still go there alone.
 	local gatherRim = DefendLaneRules.GatherRim(rims)
+	-- GATHER_HOLD: the last gather stays a while after GatherRim stops naming it (#294, live game on 38657b6).
+	local gatherHeld = nil
+	if gatherRim == nil and memo ~= nil and memo.lane ~= nil and byLane[memo.lane] ~= nil then
+		local age = now - (memo.at or -math.huge)
+		local other = false
+		for _, rim in ipairs(rims) do
+			if
+				rim.lane ~= memo.lane
+				and rim.lane ~= "base"
+				and (rim.heroesOnWay or 0) >= DefendLaneRules.RIM_GROUP_HEROES
+			then
+				other = true
+			end
+		end
+		if age >= 0 and age <= DefendLaneRules.GATHER_HOLD and not other then
+			gatherRim = byLane[memo.lane]
+			gatherHeld = DefendLaneRules.GATHER_HOLD - age
+		end
+	end
 	local movers = {}
 	if gatherRim ~= nil then
 		local stay = nil
@@ -1017,11 +1166,30 @@ function DefendLaneRules.StickyRims(rims, bots, since, now)
 				stay = b
 			end
 		end
-		-- A bot on a creep rim our creeps hold (need 0) keeps it (the 57:27 rule: far sightings pull nobody off a
-		-- held wave); the free bots and those on a creep rim that needs them go.
+		-- One defender stays on each creep-only rim (CreepOnlyRim; maintainer decision 2026-12-13, live game on
+		-- 38657b6: one bot holds a creep push): the far one above, else the nearest of the bots on that rim.
+		local keepers = {}
+		if stay ~= nil then
+			keepers[previous[stay.id]] = stay
+		end
 		for _, b in ipairs(bots) do
 			local rim = byLane[previous[b.id] or ""]
-			if not taken[b.id] and b ~= stay and (rim == nil or rim == gatherRim or (rim.need or 0) > 0) then
+			if rim ~= nil and rim ~= gatherRim and rim.creepOnly and not taken[b.id] then
+				local current = keepers[rim.lane]
+				if current == nil or (current ~= stay and RimDist(b, rim.lane) < RimDist(current, rim.lane)) then
+					keepers[rim.lane] = b
+				end
+			end
+		end
+		local staying = {}
+		for _, b in pairs(keepers) do
+			staying[b.id] = true
+		end
+		-- A bot on a creep rim our creeps hold (need 0) keeps it (the 57:27 rule: far sightings pull nobody off a
+		-- held wave); the free bots and the others on a creep rim that needs them go.
+		for _, b in ipairs(bots) do
+			local rim = byLane[previous[b.id] or ""]
+			if not taken[b.id] and not staying[b.id] and (rim == nil or rim == gatherRim or (rim.need or 0) > 0) then
 				movers[#movers + 1] = b
 			end
 		end
@@ -1042,6 +1210,10 @@ function DefendLaneRules.StickyRims(rims, bots, since, now)
 			taken[b.id] = true
 		end
 		info.gather = gatherRim.lane
+		info.gatherHeld = gatherHeld
+		if memo ~= nil and gatherHeld == nil then
+			memo.lane, memo.at = gatherRim.lane, now
+		end
 	end
 	-- Split first.
 	local covered, free, needy, uncovered = {}, {}, {}, {}
@@ -1164,7 +1336,10 @@ function DefendLaneRules.RimMoves(since, assign, now, s)
 			end
 			entry.on, entry.pull = true, pull
 		else
+			local movedAt = nil
 			if entry ~= nil and (entry.on or now - (entry.off or -math.huge) <= DefendLaneRules.STICKY_MIN) then
+				-- MoveHold reads movedAt; a hero pull is never held (nor what follows it, heroes-gone).
+				movedAt = not pull and not entry.pull and now or nil
 				local why = "need"
 				if pull then
 					why = "heroes-pull"
@@ -1177,21 +1352,30 @@ function DefendLaneRules.RimMoves(since, assign, now, s)
 				end
 				moves[#moves + 1] = { id = id, from = entry.lane, to = lane, why = why, held = now - (entry.at or now) }
 			end
-			since[id] = { lane = lane, at = now, on = true, pull = pull }
+			since[id] = { lane = lane, at = now, on = true, pull = pull, movedAt = movedAt }
 		end
 	end
 	table.sort(moves, ById)
 	return moves
 end
--- The base assignment for one second, in order: StickyRims, FreeIdleRims, AssignRims, PoolGroupRims, LoneRimHold,
+-- The base assignment for one second, in order: the creep-only cap (CreepOnlyRim: rim.creepOnly and rim.need set in
+-- place), StickyRims, FreeIdleRims, AssignRims (pushers last for creep-only rims), MoveHold, PoolGroupRims, LoneRimHold,
 -- RimMoves (defend.lua BaseAssignment calls this; the tests replay the same chain).
---   s  { since (RimMoves' table, changed in place), heldHero (AssignRims' held), now }
+--   s  { since (RimMoves' table, changed in place), heldHero (AssignRims' held), now, gather (StickyRims' memo, optional,
+--      changed in place) }
 -- Returns { assign, count, keep, held, switchWhy (AssignRims), pooled, loneHold, freeBots, info (StickyRims; kept and
--- split emptied during a hero pull), moves }.
+-- split emptied during a hero pull; pusherKept = the pushers no rim took), moves, holds (MoveHold) }.
 function DefendLaneRules.PlanRims(rims, bots, s)
 	local now = s.now or 0
 	s.since = s.since or {}
-	local previous, sticky, info = DefendLaneRules.StickyRims(rims, bots, s.since, now)
+	for _, rim in ipairs(rims) do
+		rim.creepOnly = DefendLaneRules.CreepOnlyRim(rim)
+		if rim.creepOnly then
+			rim.need = DefendLaneRules.CreepOnlyNeed(rim)
+		end
+	end
+	local saved = PenalisePushers(rims, bots)
+	local previous, sticky, info = DefendLaneRules.StickyRims(rims, bots, s.since, now, s.gather)
 	local plan = { info = info }
 	local freedSticky
 	previous, plan.freeBots, freedSticky = DefendLaneRules.FreeIdleRims(rims, bots, previous, sticky)
@@ -1200,12 +1384,20 @@ function DefendLaneRules.PlanRims(rims, bots, s)
 	end
 	plan.assign, plan.count, plan.keep, plan.held, plan.switchWhy =
 		DefendLaneRules.AssignRims(rims, bots, previous, s.heldHero, now)
+	RestorePushers(saved)
+	plan.holds = plan.held == nil and DefendLaneRules.MoveHold(rims, plan.assign, plan.count, s.since, now) or {}
 	local before = {}
 	for id, lane in pairs(plan.assign) do
 		before[id] = lane
 	end
 	plan.pooled = DefendLaneRules.PoolGroupRims(rims, plan.assign, plan.count, bots, sticky)
 	plan.loneHold = DefendLaneRules.LoneRimHold(rims, plan.assign, plan.count, bots, plan.pooled)
+	info.pusherKept = 0
+	for _, b in ipairs(bots) do
+		if b.pusher and plan.assign[b.id] == nil then
+			info.pusherKept = info.pusherKept + 1
+		end
+	end
 	plan.moves = DefendLaneRules.RimMoves(
 		s.since,
 		plan.assign,

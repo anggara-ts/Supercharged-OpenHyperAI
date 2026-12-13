@@ -1,0 +1,218 @@
+-- #294, live game on 38657b6 (50:00-52:10). Maintainer decision (2026-12-13): "around min 50+ dire team seems to be
+-- disoriented between pushing bottom and defending top, instead of assigning a defender that could hold the push and
+-- the rest keep pushing until radiant defender appear". The Dire lines:
+--   t=3049 `strength-push why=late-even lane=3 target=goodguys_tower3_bot`, all five joined;
+--   t=3080-3084 `base-assign lane=top ... heroes=0 next=8-12 need=2-3 assigned=bex,huskar,templar_assassin why=early`;
+--   t=3097 `strength-end why=no-hg-go ... targetHp=1.00`: the T3 was never hit;
+--   t=3103 `lane=mid ... heroesSeen=5 heroEta=29 gather=on`, t=3109 `why=none heroesSeen=5` (gather off),
+--   t=3114 Templar Assassin and Bex `base-assign-move from=mid to=top why=need`, t=3123-3124 back `to=mid why=gather`,
+--   t=3134 Templar Assassin `from=mid to=top why=split`.
+-- Distances are approximate (rims: top 3785,5685, mid 4450,3935, bot 6241,3263).
+local T = ...
+
+local function rules()
+	T.stub.reset({ hero = "npc_dota_hero_bex" })
+	return require(GetScriptDirectory() .. "/lib/systems/defend_lane_rules")
+end
+
+T.test("creep-only rim: which rims, and the need", function()
+	local R = rules()
+	T.eq(R.CreepOnlyRim({ lane = "top", why = "early", heroesOnWay = 0 }), true)
+	T.eq(R.CreepOnlyRim({ lane = "top", why = "pushed" }), true, "no sighting fields")
+	T.eq(R.CreepOnlyRim({ lane = "top", why = "wave", heroes = 1 }), false, "a hero at the rim")
+	T.eq(R.CreepOnlyRim({ lane = "top", why = "heroes", heroes = 1 }), false)
+	T.eq(R.CreepOnlyRim({ lane = "base", why = "wave" }), false, "the base rim is the last stand")
+	T.eq(R.CreepOnlyRim({ lane = "top", why = nil }), false, "not threatened")
+	T.eq(R.CreepOnlyRim({ lane = "top", why = "early", heroesOnWay = 2, heroEta = 15 }), true, "two heroes far out")
+	T.eq(R.CreepOnlyRim({ lane = "top", why = "early", heroesOnWay = 2, heroEta = 8 }), false, "two heroes near")
+	T.eq(R.CreepOnlyRim({ lane = "mid", why = "early", heroesOnWay = 5, heroEta = 29 }), false, "the gather's rim")
+	T.eq(R.CreepOnlyNeed({ need = 3 }), 1, "t=3081: need=3 -> 1")
+	T.eq(R.CreepOnlyNeed({ need = 3, siege = true }), 2, "a siege or mega creep: 2")
+	T.eq(R.CreepOnlyNeed({ need = 1, siege = true }), 1)
+end)
+
+-- The five Dire bots at the Radiant bottom T3 (t=3080), all in the strength push.
+local function pushers()
+	return {
+		{ id = "bex", dist = { top = 9000, mid = 8000, bot = 6000, base = 8500 }, pusher = true },
+		{ id = "templar_assassin", dist = { top = 9200, mid = 8100, bot = 6100, base = 8600 }, pusher = true },
+		{ id = "huskar", dist = { top = 9400, mid = 8200, bot = 6200, base = 8700 }, pusher = true },
+		{ id = "dazzle", dist = { top = 9600, mid = 8300, bot = 6300, base = 8800 }, pusher = true },
+		{ id = "keeper_of_the_light", dist = { top = 9800, mid = 8400, bot = 6400, base = 8900 }, pusher = true },
+	}
+end
+local function rims3080()
+	return {
+		{ lane = "top", why = "early", need = 3, alive = true, waveCreeps = 12, waveEta = 21, heroesOnWay = 0 },
+		{ lane = "mid", why = nil, need = 0, alive = false, heroesOnWay = 0 },
+		{ lane = "bot", why = nil, need = 0, alive = false, heroesOnWay = 0 },
+		{ lane = "base", why = nil, need = 0, alive = false, heroesOnWay = 0 },
+	}
+end
+
+T.test("creep-only rim (t=3080): one defender leaves the push, the other four keep pushing", function()
+	local R = rules()
+	-- Before: RimNeed's three nearest (bex, huskar, templar_assassin in the game).
+	local _, before = R.AssignRims(rims3080(), pushers(), {})
+	T.eq(before.top, 3, "before: need=3, three left the push")
+	-- Now: need=1, the nearest pusher goes.
+	local rims, bots = rims3080(), pushers()
+	local plan = R.PlanRims(rims, bots, { since = {}, now = 3080 })
+	T.eq(rims[1].creepOnly, true, "creepOnly=on")
+	T.eq(rims[1].need, 1, "need=1")
+	T.eq(plan.count.top, 1)
+	T.eq(plan.assign.bex, "top", "the nearest of the pushers")
+	T.eq(plan.info.pusherKept, 4, "pusherKept=4")
+	T.eq(bots[1].dist.top, 9000, "the pusher distances are put back")
+	-- A bot not pushing goes first, even from further away.
+	bots = pushers()
+	bots[4].pusher = false
+	plan = R.PlanRims(rims3080(), bots, { since = {}, now = 3080 })
+	T.eq(plan.assign.dazzle, "top", "not pushing: picked first")
+	T.eq(plan.count.top, 1)
+	T.eq(plan.info.pusherKept, 4)
+	-- A siege creep: two.
+	local siege = rims3080()
+	siege[1].siege = true
+	plan = R.PlanRims(siege, pushers(), { since = {}, now = 3080 })
+	T.eq(plan.count.top, 2, "siege: need=2")
+	T.eq(plan.info.pusherKept, 3)
+end)
+
+-- t=3101-3125 after the push ended (t=3097). Keeper of the Light took the top wave at t=3101; five heroes were seen
+-- 20-30s down mid from t=3103. Rows: mid's threat (early with the gather, none at t=3109-3118 when our creeps met the
+-- next wave), top's wave.
+local function team()
+	return {
+		{ id = "keeper_of_the_light", dist = { top = 1000, mid = 3600, bot = 5000, base = 2500 } },
+		{ id = "bex", dist = { top = 2000, mid = 1500, bot = 3000, base = 1500 } },
+		{ id = "templar_assassin", dist = { top = 2100, mid = 1400, bot = 3000, base = 1500 } },
+		{ id = "huskar", dist = { top = 2200, mid = 1600, bot = 3100, base = 1600 } },
+		{ id = "dazzle", dist = { top = 2500, mid = 1700, bot = 2900, base = 1400 } },
+	}
+end
+local function rimsAt(now)
+	local top = { lane = "top", why = "early", need = 3, waveCreeps = 12, waveEta = 14, enemyNear = 0, heroesOnWay = 0 }
+	if now >= 3123 then
+		top.why, top.enemyNear, top.waveEta = "pushed", 11, 5
+	end
+	local mid = { lane = "mid", why = nil, need = 0, waveCreeps = 0, enemyNear = 0, heroesOnWay = 0 }
+	if now >= 3103 then
+		mid.heroesOnWay, mid.heroEta, mid.waveCreeps, mid.waveEta = 5, 29 - (now - 3103) * 0.3, 7, 25
+		if now <= 3108 or now >= 3119 then
+			mid.why, mid.need = "early", 2
+		else
+			mid.waveCreeps, mid.waveEta = 5, 20
+		end
+	end
+	local rims = {
+		top,
+		mid,
+		{ lane = "bot", why = nil, need = 0, heroesOnWay = 0 },
+		{ lane = "base", why = nil, need = 0, heroesOnWay = 0 },
+	}
+	for _, rim in ipairs(rims) do
+		rim.alive = rim.why ~= nil
+	end
+	return rims
+end
+local function replay(R, gather)
+	local s = { since = {}, gather = gather }
+	local plans = {}
+	for now = 3101, 3125 do
+		s.now = now
+		plans[now] = R.PlanRims(rimsAt(now), team(), s)
+	end
+	return plans
+end
+
+T.test(
+	"creep-only rim (t=3101-3125): the gather holds through why=none, one bot keeps the top wave, no ping-pong",
+	function()
+		local R = rules()
+		local plans = replay(R, {})
+		local moves = 0
+		for now = 3101, 3125 do
+			local plan = plans[now]
+			moves = moves + #plan.moves
+			T.eq(plan.assign.keeper_of_the_light, "top", "Keeper keeps the top wave (t=" .. now .. ")")
+			T.eq(plan.count.top, 1, "one defender on top (t=" .. now .. ")")
+		end
+		T.eq(moves, 0, "no base-assign-move in the window")
+		T.eq(plans[3103].info.gather, "mid", "gather=on")
+		T.eq(plans[3103].info.gatherHeld, nil)
+		T.eq(plans[3109].info.gather, "mid", "why=none: the gather is held")
+		T.eq(plans[3109].info.gatherHeld, 9, "gather=held left=9")
+		T.eq(plans[3114].assign.bex, "mid", "t=3114: Bex stays with the group (went top in the game)")
+		T.eq(plans[3114].assign.templar_assassin, "mid")
+		T.eq(plans[3119].info.gatherHeld, nil, "t=3119: gather=on again")
+		T.eq(plans[3124].assign.templar_assassin, "mid")
+		-- Without the hold the group falls apart once StickyRims lets go (10s after t=3103).
+		local plain = replay(R, nil)
+		T.eq(plain[3109].info.gather, nil)
+		T.eq(plain[3114].assign.bex, nil, "no hold: Bex leaves the mid rim")
+	end
+)
+
+T.test("move hold: a bot moved 5s ago is not moved again, unless heroes arrive at the new rim", function()
+	local R = rules()
+	local function bots()
+		return {
+			{ id = "bex", dist = { top = 1500, mid = 1500, bot = 4000, base = 1500 } },
+			{ id = "ta", dist = { top = 1800, mid = 1500, bot = 4000, base = 1500 } },
+			{ id = "huskar", dist = { top = 2500, mid = 1400, bot = 4000, base = 1600 } },
+			{ id = "dazzle", dist = { top = 2600, mid = 1600, bot = 4000, base = 1400 } },
+		}
+	end
+	local function rims(heroEta, need)
+		return {
+			{ lane = "top", why = "early", need = 2, alive = true, waveCreeps = 8, waveEta = 14, heroesOnWay = 0 },
+			{
+				lane = "mid",
+				why = "early",
+				need = need,
+				alive = true,
+				waveCreeps = 6,
+				waveEta = 20,
+				heroesOnWay = 5,
+				heroEta = heroEta,
+			},
+			{ lane = "bot", why = nil, need = 0, alive = false, heroesOnWay = 0 },
+			{ lane = "base", why = nil, need = 0, alive = false, heroesOnWay = 0 },
+		}
+	end
+	local function moved()
+		return {
+			bex = { lane = "top", at = 100, on = true, movedAt = 100 },
+			ta = { lane = "top", at = 100, on = true, movedAt = 100 },
+		}
+	end
+	-- Both moved to top at t=100. At t=105 mid gathers (five heroes 25s out): Bex keeps the creep-only top rim, the
+	-- gather would take Templar Assassin, but he moved 5s ago: held on top.
+	local since = moved()
+	local plan = R.PlanRims(rims(25, 2), bots(), { since = since, now = 105 })
+	T.eq(plan.info.gather, "mid")
+	T.eq(plan.assign.bex, "top", "the creep-only rim's defender")
+	T.eq(plan.assign.ta, "top", "held: moved 5s ago")
+	T.eq(#plan.holds, 1)
+	T.eq(plan.holds[1].id, "ta")
+	T.eq(plan.holds[1].to, "mid")
+	T.eq(plan.holds[1].left, 15, "base-assign-move-skip left=15")
+	T.eq(#plan.moves, 0)
+	T.eq(plan.assign.huskar, "mid")
+	-- 21s after the move: he goes.
+	plan = R.PlanRims(rims(25, 2), bots(), { since = since, now = 121 })
+	T.eq(plan.assign.ta, "mid")
+	T.eq(#plan.holds, 0)
+	local why = nil
+	for _, move in ipairs(plan.moves) do
+		if move.id == "ta" then
+			why = move.why
+		end
+	end
+	T.eq(why, "gather")
+	-- Heroes 4s from mid: no hold.
+	plan = R.PlanRims(rims(4, 5), bots(), { since = moved(), now = 105 })
+	T.eq(#plan.holds, 0, "heroes arriving: not held")
+	T.ok(plan.assign.ta == "mid" or plan.loneHold.ta == "mid", "Templar Assassin goes to mid")
+end)

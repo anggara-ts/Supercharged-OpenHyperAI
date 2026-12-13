@@ -841,7 +841,17 @@ local function BaseAssignExtra(free, pool, names, rim, info)
 		text = text .. string.format(" heroEta=%.0f", rim.heroEta)
 	end
 	if info ~= nil and info.gather == lane then
-		text = text .. string.format(" gather=on heroes=%d ours=%d", rim.heroesOnWay or 0, rim.alliedNear or 0)
+		if info.gatherHeld ~= nil then
+			text = text .. string.format(" gather=held left=%.0f", info.gatherHeld)
+		else
+			text = text .. " gather=on"
+		end
+		text = text .. string.format(" heroes=%d ours=%d", rim.heroesOnWay or 0, rim.alliedNear or 0)
+	end
+	-- #294 (live game on 38657b6): a creep-only rim needs one defender (two for a siege / mega creep); pusherKept= the
+	-- pushing bots no rim took.
+	if rim.creepOnly then
+		text = text .. string.format(" creepOnly=on pusherKept=%d", info ~= nil and info.pusherKept or 0)
 	end
 	return text
 end
@@ -855,6 +865,10 @@ local function BaseAssignment()
 	local heldHero = baseAssign.heldHero
 	-- Each bot's rim and since when (DefendLaneRules.RimMoves / StickyRims, #294 live game on 7132d75, 57:27).
 	local since = baseAssign.since or {}
+	-- #294 (live game on 38657b6, 50:00-52:10): the last gather (GATHER_HOLD), when each bot was last seen pushing
+	-- (PUSHER_LATCH) and the base-assign-move-skip throttle.
+	local gatherMemo, pusherAt, skipLog =
+		baseAssign.gatherMemo or {}, baseAssign.pusherAt or {}, baseAssign.skipLog or {}
 	baseAssign = {
 		at = now,
 		active = false,
@@ -865,6 +879,9 @@ local function BaseAssignment()
 		lastThreat = lastThreat,
 		heldHero = heldHero,
 		since = since,
+		gatherMemo = gatherMemo,
+		pusherAt = pusherAt,
+		skipLog = skipLog,
 	}
 	local ancient = GetAncient(ourTeam)
 	if ancient == nil or not ancient:IsAlive() then
@@ -1019,11 +1036,26 @@ local function BaseAssignment()
 		if entry ~= nil and holdPoint ~= nil then
 			entry.holdDist = GetUnitToLocationDistance(member, holdPoint)
 		end
+		-- #294 (live game on 38657b6): a bot in a push mode, or raised by the strength push, is a pusher for PUSHER_LATCH
+		-- seconds (the last pick for a creep-only rim).
+		if entry ~= nil then
+			local mode = member:GetActiveMode()
+			if
+				mode == BotMode.PushTowerTop
+				or mode == BotMode.PushTowerMid
+				or mode == BotMode.PushTowerBot
+				or now - (member._strengthPushAt or -999) <= 2
+			then
+				pusherAt[entry.id] = now
+			end
+			entry.pusher = now - (pusherAt[entry.id] or -999) <= DefendLaneRules.PUSHER_LATCH
+		end
 	end
 	-- A bot keeps its rim 10s and until its wave is cleared, one bot per needy rim first (StickyRims, #294 live game on
 	-- 7132d75, 57:27); a rim 3+ enemy heroes walk to takes the bots as one group (PoolGroupRims), and nobody goes alone
 	-- there: its bots hold at the T4s until 2 can go (LoneRimHold, #294, game 122). DefendLaneRules.PlanRims runs them.
-	local plan = DefendLaneRules.PlanRims(rimList, bots, { since = since, heldHero = heldHero, now = now })
+	local plan =
+		DefendLaneRules.PlanRims(rimList, bots, { since = since, heldHero = heldHero, now = now, gather = gatherMemo })
 	local assign, count, held, switchWhy = plan.assign, plan.count, plan.held, plan.switchWhy
 	local freeBots, pooled, loneHold = plan.freeBots, plan.pooled, plan.loneHold
 	baseAssign.assign, baseAssign.rims, baseAssign.count, baseAssign.keep, baseAssign.heldHero =
@@ -1043,6 +1075,26 @@ local function BaseAssignment()
 				move.held
 			)
 		)
+	end
+	-- [SHy-DEFEND] base-assign-move-skip: a move DefendLaneRules.MoveHold kept back (#294, live game on 38657b6); on a
+	-- new from/to, else once per 5s per bot.
+	for _, hold in ipairs(plan.holds or {}) do
+		local key = tostring(hold.from) .. ">" .. tostring(hold.to)
+		local last = skipLog[hold.id]
+		if last == nil or last.key ~= key or now - last.at >= 5 then
+			skipLog[hold.id] = { key = key, at = now }
+			pcall(
+				print,
+				string.format(
+					"[SHy-DEFEND] t=%.0f %s base-assign-move-skip why=hold from=%s to=%s left=%.0f",
+					now,
+					names[hold.id] or tostring(hold.id),
+					tostring(laneNames[hold.from] or hold.from),
+					tostring(laneNames[hold.to] or hold.to),
+					hold.left
+				)
+			)
+		end
 	end
 	if held ~= nil and heldHero ~= nil and held.lane ~= heldHero.lane then
 		pcall(

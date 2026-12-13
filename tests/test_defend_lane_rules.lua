@@ -399,11 +399,14 @@ T.test("base split (#294, live 7132d75 57:27): two pushed rims get one bot each 
 	T.eq(assign.huskar, "top")
 	T.eq(assign.bex, "top")
 	T.eq(assign.templar_assassin, "bot", "4200 away")
-	-- Now: one per rim first, least total distance (Bex 900 + Huskar 1000), then the extra to the rim needing more.
+	-- Now: one per rim first, least total distance (Bex 900 + Huskar 1000). Both rims are creep-only, so each needs
+	-- one (live game on 38657b6, maintainer decision 2026-12-13): no extra bot for the bigger wave any more.
 	local plan = R.PlanRims(rims, churnBots(), { since = {}, now = 0 })
 	T.eq(plan.assign.bex, "top")
 	T.eq(plan.assign.huskar, "bot")
-	T.eq(plan.assign.templar_assassin, "top", "the extra bot: the bigger wave")
+	T.eq(plan.assign.templar_assassin, nil, "creep-only: one defender each, the third is free")
+	T.eq(rims[1].creepOnly, true)
+	T.eq(rims[1].need, 1, "7 creeps: need=1")
 	T.eq(#plan.info.split, 2, "split=top:bex,bot:huskar")
 	T.eq(plan.info.split[1].lane, "top")
 	T.eq(plan.info.split[1].id, "bex")
@@ -440,39 +443,43 @@ T.test(
 				},
 			},
 		}
+		-- Both creep rims need one bot (creep-only, live game on 38657b6, maintainer decision 2026-12-13), so Templar
+		-- Assassin is free: no rim until t=10, when the empty mid rim (four heroes 25s out) gets him and LoneRimHold
+		-- holds him at the Ancient (nobody alone to a rim 3+ heroes walk to); at t=20 mid is a creep rim and he takes it.
+		local templar = { [0] = "free", [1] = "free", [8] = "free", [10] = "held", [14] = "held", [20] = "mid" }
 		for _, row in ipairs(rows) do
 			local plan = second(row[1], row[2])
 			local at = " (t=" .. row[1] .. ")"
 			T.eq(plan.assign.bex, "top", "bex" .. at)
-			T.eq(plan.assign.templar_assassin, "top", "templar_assassin" .. at)
 			T.eq(plan.assign.huskar, "bot", "huskar" .. at)
 			T.eq(#plan.moves, 0, "no move" .. at)
-			T.eq(next(plan.loneHold), nil, "no lone hold" .. at)
+			local want = templar[row[1]]
+			if want == "free" then
+				T.eq(plan.assign.templar_assassin, nil, "templar_assassin free" .. at)
+				T.eq(next(plan.loneHold), nil, "no lone hold" .. at)
+			elseif want == "held" then
+				T.eq(plan.loneHold.templar_assassin, "mid", "templar_assassin lone=hold" .. at)
+				T.eq(plan.count.mid, 0, "the far sighting sends nobody to mid" .. at)
+			else
+				T.eq(plan.assign.templar_assassin, want, "templar_assassin" .. at)
+				T.eq(next(plan.loneHold), nil, "no lone hold" .. at)
+			end
 			if row[1] == 8 then
 				T.eq(plan.info.kept.bex.lane, "top", "kept=bex:top:8")
 				T.eq(plan.info.kept.bex.secs, 8)
 			end
-			if row[1] == 10 then
-				T.eq(plan.count.mid, 0, "the far sighting pulls nobody")
-				T.eq(plan.count.base or 0, 0, "nobody held at the Ancient")
-			end
 		end
-		-- The top wave is cleared and the next one is 30s out; 25s after they got it, the top bots are free. Templar
-		-- Assassin (4200) goes to the bottom wave that still needs 2; Bex (5000) is not needed.
+		-- The top wave is cleared and the next one is 30s out; 25s after they got it, Bex and Templar Assassin are free.
+		-- The bottom wave needs one (Huskar has it): nobody moves.
 		local plan = second(25, {
 			{ "top", wave = 0, ours = 0, next = 0, nextEta = 30 },
 			{ "bot", wave = 6, ours = 2 },
 			{ "mid", next = 0 },
 		})
 		T.eq(plan.assign.huskar, "bot")
-		T.eq(plan.assign.templar_assassin, "bot")
+		T.eq(plan.assign.templar_assassin, nil)
 		T.eq(plan.assign.bex, nil)
-		T.eq(#plan.moves, 1)
-		T.eq(plan.moves[1].id, "templar_assassin")
-		T.eq(plan.moves[1].from, "top")
-		T.eq(plan.moves[1].to, "bot")
-		T.eq(plan.moves[1].why, "need")
-		T.eq(plan.moves[1].held, 25, "base-assign-move held=25")
+		T.eq(#plan.moves, 0)
 		-- A new top wave 5s later: Bex, free, gets the top rim again (one bot per needy rim) and his time starts again.
 		local again = {
 			{ "top", wave = 5, ours = 1 },
@@ -616,8 +623,11 @@ T.test(
 			held = held + 1
 		end
 		T.eq(plan.info.gather, "bot")
-		T.eq(onMid, 0, "nobody on the creep-only mid rim (all are within 3500 of the hero rim)")
-		T.eq(onBot + held, 5, "all five go to the bottom rim or wait together")
+		-- The creep-only mid rim keeps one defender, its nearest (live game on 38657b6, maintainer decision 2026-12-13:
+		-- one bot holds a creep push); the other four gather.
+		T.eq(onMid, 1, "one defender stays on the creep-only mid rim")
+		T.eq(plan.assign.techies, "mid", "the nearest to it (1400)")
+		T.eq(onBot + held, 4, "the other four go to the bottom rim or wait together")
 		T.ok(onBot >= 2 or held == 0, "never one bot alone")
 		T.eq(#plan.info.split, 0, "no 1+1 split")
 		-- One bot far from the hero rim (4000) and next to the creep rim keeps the creeps.
