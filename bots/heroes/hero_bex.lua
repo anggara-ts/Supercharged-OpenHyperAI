@@ -286,7 +286,7 @@ function X.SkillsComplement()
 		X.Log(
 			"horrors",
 			3,
-			"cosmic-horrors why=%s heroes=%d dist=%.0f reach=%.0f range=%.0f radius=%.0f max=%.0f over=%.0f",
+			"cosmic-horrors why=%s heroes=%d dist=%.0f reach=%.0f range=%.0f radius=%.0f max=%.0f over=%.0f%s",
 			cosmicHorrorsWhy,
 			#HittableHeroesNear(cosmicHorrorsLocation, 275),
 			GetUnitToLocationDistance(bot, cosmicHorrorsLocation),
@@ -294,7 +294,8 @@ function X.SkillsComplement()
 			horrorsRange,
 			horrorsRadius,
 			horrorsMax,
-			horrorsReach - horrorsMax
+			horrorsReach - horrorsMax,
+			cosmicHorrorsWhy == "harass" and " solo=" .. tostring(bot._bexHarassSolo) or ""
 		)
 		Fu.SetQueuePtToINT(bot, true)
 		bot:ActionQueue_UseAbilityOnLocation(cosmicHorrorsAbility, cosmicHorrorsLocation)
@@ -418,14 +419,46 @@ function X.ConsiderCosmicHorrors()
 			cost = cosmicHorrorsAbility:GetManaCost(),
 			reserve = eldritchGraspAbility:GetManaCost() + shriekAbility:GetManaCost(),
 		})
-		if spend and not X.NearEnemyTower() then
+		if (spend or isCore) and not X.NearEnemyTower() then
+			local waited = false
 			for _, enemy in pairs(nearbyEnemies) do
 				if Hittable(enemy) and not Fu.IsDisabled(enemy) then
 					local spot, reach = X.HorrorsSpot(enemy)
 					if spot ~= nil then
-						return BOT_ACTION_DESIRE_MODERATE, spot, "harass", reach
+						-- Core build: the glob opens a Shriek (BexRules.HarassHorrors; game 133: "cast horror more often than
+						-- shriek"); the Shriek follows while it flies (X.ConsiderShriekFarm, bot._bexHarassOpen).
+						local verdict, why = BexRules.HarassHorrors({
+							core = isCore,
+							canSpend = spend,
+							learned = shriekAbility:GetLevel() > 0,
+							shriekCd = shriekAbility:GetCooldownTimeRemaining(),
+							mana = bot:GetMana(),
+							maxMana = bot:GetMaxMana(),
+							horrorsCost = cosmicHorrorsAbility:GetManaCost(),
+							shriekCost = shriekAbility:GetManaCost(),
+							graspCost = eldritchGraspAbility:GetManaCost(),
+							dist = reach,
+							shriekReach = X.ShriekLength() - 150,
+						})
+						if verdict ~= nil then
+							bot._bexHarassSolo = verdict == "solo" and "yes" or "no"
+							if verdict == "open" then
+								bot._bexHarassOpen = DotaTime() + 3
+							end
+							return BOT_ACTION_DESIRE_MODERATE, spot, "harass", reach
+						end
+						waited = waited or why == "shriek-wait"
 					end
 				end
+			end
+			if waited then
+				X.Log(
+					"horrors-harass-skip",
+					5,
+					"horrors-harass-skip why=shriek-wait shriekCd=%.1f mp=%.2f",
+					shriekAbility:GetCooldownTimeRemaining(),
+					bot:GetMana() / math.max(1, bot:GetMaxMana())
+				)
 			end
 		end
 	end
@@ -880,6 +913,10 @@ function X.ConsiderShriekFarm(length, creepsOnly)
 		cost = shriekAbility:GetManaCost(),
 		reserve = X.ComboCost(),
 	})
+	-- The Shriek a harass glob was cast to open (BexRules.HarassHorrors "open"): the glob took its mana already.
+	if not canSpend and (bot._bexHarassOpen or 0) > DotaTime() and bot:GetMana() >= shriekAbility:GetManaCost() then
+		canSpend = true
+	end
 	if not canSpend or X.NearEnemyTower() then
 		return BOT_ACTION_DESIRE_NONE, nil, nil
 	end

@@ -175,6 +175,46 @@ function BexRules.CanSpend(o)
 	return mana - cost >= (o.reserve or math.huge)
 end
 
+-- The lane Cosmic Horrors harass on the core build (maintainer, 2026-12-13, game 133: "this game bex cast horror more
+-- often than shriek"; 22 solo harass Horrors against 5 farm Shrieks and no hero Shriek, the glob always on cooldown
+-- when the Shriek wanted it first). The Shriek is her damage (damage_per_second 50 / 100 / 150 / 200 over 4.0s), so
+-- the harass glob is cast to open one: the Shriek learned and ready, the laner inside the Shriek's aim reach, the mana
+-- for the glob and the Shriek with the Grasp still paid for (BexRules.CanSpend). A solo glob only while the Shriek is
+-- not learned, or has more than SOLO_SHRIEK_CD seconds of cooldown left, and with SPEND_MP of the mana.
+-- o: core (the support build keeps the old rule), canSpend (the old rule's answer), learned, shriekCd (seconds left),
+-- mana, maxMana, horrorsCost, shriekCost, graspCost, dist (the laner's predicted distance), shriekReach.
+-- Returns "open" (glob first, the Shriek follows), "solo" (glob alone), or nil and why ("shriek-wait" / "mana").
+BexRules.SOLO_SHRIEK_CD = 8
+function BexRules.HarassHorrors(o)
+	if not o.core then
+		if o.canSpend then
+			return "solo"
+		end
+		return nil, "mana"
+	end
+	local mana, maxMana = o.mana or 0, o.maxMana or 0
+	if o.learned and (o.shriekCd or 0) <= 0 then
+		local opens = (o.dist or math.huge) <= (o.shriekReach or 0)
+			and BexRules.CanSpend({
+				mana = mana,
+				maxMana = maxMana,
+				cost = (o.horrorsCost or 0) + (o.shriekCost or 0),
+				reserve = o.graspCost or 0,
+			})
+		if opens then
+			return "open"
+		end
+		return nil, "shriek-wait"
+	end
+	if o.learned and (o.shriekCd or 0) <= BexRules.SOLO_SHRIEK_CD then
+		return nil, "shriek-wait"
+	end
+	if mana >= (o.horrorsCost or 0) and maxMana > 0 and mana / maxMana >= BexRules.SPEND_MP then
+		return "solo"
+	end
+	return nil, "mana"
+end
+
 -- The Shriek aim with weights: points { {x=, y=, w=, hero=} } (a hero weighs more than a creep, so an aim that hits a
 -- hero and the wave wins). Returns ax, ay, score, creeps, heroes in that cone (nil, nil, 0, 0, 0 for no points).
 function BexRules.WeightedShriekAim(ox, oy, points, length, margin)

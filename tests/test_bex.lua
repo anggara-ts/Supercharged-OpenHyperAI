@@ -1463,6 +1463,37 @@ T.test("bex: in lane she roots the enemy laner with Cosmic Horrors (why=harass)"
 	T.ok(printed("cosmic%-horrors why=harass heroes=1"), "the [SHy-BEX] harass line")
 end)
 
+T.test("bex rules: game 133 - the core lane harass glob opens a Shriek, a solo glob is the exception", function()
+	local R = rules()
+	local o = {
+		core = true,
+		learned = true,
+		shriekCd = 0,
+		mana = 400,
+		maxMana = 500,
+		horrorsCost = 90,
+		shriekCost = 100,
+		graspCost = 80,
+		dist = 900,
+		shriekReach = 950,
+	}
+	T.eq(R.HarassHorrors(o), "open", "Shriek ready, laner inside its reach, mana for both: the glob opens it")
+	o.dist = 1095
+	T.eq(select(2, R.HarassHorrors(o)), "shriek-wait", "laner past the Shriek reach (game 133: ~1095): no solo glob")
+	o.dist, o.shriekCd = 900, 3
+	T.eq(select(2, R.HarassHorrors(o)), "shriek-wait", "the Shriek 3s from ready: wait for it")
+	o.shriekCd = 12
+	T.eq(R.HarassHorrors(o), "solo", "the Shriek 12s away and 80% mana: a solo glob")
+	o.mana = 300
+	T.eq(select(2, R.HarassHorrors(o)), "mana", "a solo glob needs 80% mana")
+	o.learned, o.mana = false, 450
+	T.eq(R.HarassHorrors(o), "solo", "no Shriek learned yet: the glob is her only harass")
+	o.learned, o.shriekCd, o.mana = true, 0, 150
+	T.eq(select(2, R.HarassHorrors(o)), "shriek-wait", "ready Shriek but not the mana for glob + Shriek: no solo glob")
+	T.eq(R.HarassHorrors({ core = false, canSpend = true }), "solo", "the support build keeps the old rule")
+	T.eq(R.HarassHorrors({ core = false, canSpend = false }), nil, "the support build, no mana to spend")
+end)
+
 T.test("bex: no outpost hold in the pre-game without a cast (live game: t=-49 bex mode=outpost/1.50)", function()
 	local bot = Stub.reset({ hero = BEX, slot = 4, time = -49 })
 	local ok, err = Stub.load("mode_outpost_generic")
