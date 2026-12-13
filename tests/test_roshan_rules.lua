@@ -234,6 +234,33 @@ T.test("finish clear: under 36% with no foe near the pit", function()
 	T.ok(R.FINISH_HITTER_RANGE >= 2014, "hitter range covers them")
 end)
 
+T.test(
+	"stepped-out hitters still count; a take well under way is not dropped weak-group (game 132 t=3954-3966)",
+	function()
+		local R = rules()
+		-- Techies stepped out at t=3954 (3s), Shadow Demon at t=3963; Visage dropped few-hitters at t=3965.
+		T.ok(R.SteppedOut(3966, nil, 3965), "Shadow Demon's step-out runs")
+		T.ok(not R.SteppedOut(3957, nil, 3965), "Techies' ended")
+		T.ok(R.SteppedOut(nil, 3962, 3965), "a rotation that ended 3s ago: walking back in")
+		T.ok(not R.SteppedOut(nil, 3958, 3965), "a rotation that ended 7s ago")
+		T.ok(not R.SteppedOut(nil, nil, 3965), "neither")
+		-- The step-out keeps the take's desire (finishing 0.93) instead of 0; at least HIGH (0.525 in this engine).
+		T.eq(R.StepOutDesire(0.93, 0.525), 0.93, "finishing kept")
+		T.eq(R.StepOutDesire(0.3, 0.525), 0.525, "at least HIGH")
+		T.eq(R.StepOutDesire(0, 0.525), 0, "no take: 0")
+		-- t=3966: Visage's weak-group drop at roshHp 0.58, foes=0, coming=2 (Visage, Shadow Demon), Techies stepped out.
+		local s = { roshRatio = 0.58, foesNear = 0, coming = 1, steppedOut = 1 }
+		T.eq(table.concat({ tostring(R.WeakGroupKeeps(s)), select(2, R.WeakGroupKeeps(s)) }, "/"), "true/kept", "kept")
+		s.foesNear = 1
+		T.eq(select(2, R.WeakGroupKeeps(s)), "foes", "a Dire hero seen near the pit")
+		s.foesNear, s.roshRatio = 0, 0.7
+		T.eq(select(2, R.WeakGroupKeeps(s)), "roshan-high", "under 40% done")
+		s.roshRatio, s.coming, s.steppedOut = 0.5, 1, 0
+		T.eq(select(2, R.WeakGroupKeeps(s)), "alone", "one hero")
+		T.eq(select(2, R.WeakGroupKeeps({ roshRatio = nil, coming = 3 })), "roshan-high", "HP unknown")
+	end
+)
+
 T.test("a human who has not pinged is not in the take, and the walk has to fit the window (game 092)", function()
 	local R = rules()
 	T.ok(not R.CountsForTake({ human = true, pinged = false, acked = false, onTheWay = false }), "human, no ping")

@@ -544,6 +544,31 @@ function RoshanWindow.NoteTeamDrop(team, why, who, holdSeconds)
 	state.dropHoldUntil = untilAt
 	state.dropHoldWhy = why
 end
+-- Our heroes (other than `bot`) within `range` of `location` that stepped out of Roshan's hits
+-- (RoshanRules.SteppedOut: their step-out or a rotation; #12 game 132 fix). `skipNear`: leave out those within that
+-- distance of `location` (already counted by the caller). Returns the count.
+function RoshanWindow.SteppedOutNear(bot, location, range, skipNear)
+	local count, now = 0, DotaTime()
+	if location == nil then
+		return count
+	end
+	for slot = 1, #(GetTeamPlayers(GetTeam()) or {}) do
+		local member = GetTeamMember(slot)
+		if
+			member ~= nil
+			and member ~= bot
+			and not member:IsNull()
+			and member:IsAlive()
+			and RoshanRules.SteppedOut(member._roshStepOutUntil, member._roshRotateUntil, now)
+		then
+			local distance = GetUnitToLocationDistance(member, location)
+			if distance <= range and (skipNear == nil or distance > skipNear) then
+				count = count + 1
+			end
+		end
+	end
+	return count
+end
 -- Seconds left on the team's drop hold (0 when none) and the drop that set it.
 function RoshanWindow.TeamDropLeft(team)
 	local state = TeamState(team or GetTeam())

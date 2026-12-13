@@ -200,6 +200,45 @@ end
 -- Winter Wyvern 1993 at t=1727, Underlord 2014 at t=1347).
 RoshanRules.FINISH_CLEAR_BELOW = 0.36
 RoshanRules.FINISH_HITTER_RANGE = 2200
+-- A hitter that stepped out of Roshan's hits is still a hitter (#12, game 132 t=3954-3966: Techies and Shadow Demon
+-- stepped out, then Visage dropped the take as few-hitters at roshHp 0.58, and as weak-group a second later; Dire took
+-- that Roshan and the Aegis ended the game). Stepped out: this mode's own step-out (stepOutUntil, 3s) runs, or a
+-- rotation (rotateUntil: hero._roshRotateUntil, set by the Roshan rotation of another PR; read as a plain field, so
+-- this file does not need that one) ended less than STEPPED_OUT_ROTATE_GRACE seconds ago (walk back in).
+RoshanRules.STEPPED_OUT_ROTATE_GRACE = 5
+function RoshanRules.SteppedOut(stepOutUntil, rotateUntil, now)
+	return now < (stepOutUntil or -math.huge)
+		or now < (rotateUntil or -math.huge) + RoshanRules.STEPPED_OUT_ROTATE_GRACE
+end
+-- The desire during a step-out (game 132 t=3954-3963): the take's desire stays (at least BOT_MODE_DESIRE_HIGH, passed
+-- in as `high`) instead of 0, so the bot stays in Roshan mode and walks out (STEP_OUT_OFFSET from the pit toward our
+-- fountain, Think) and back. The 0 let base-assign take Shadow Demon (0.70) and let retreat's roshan-aggro (it only
+-- fires outside Roshan mode) and the heal-trip TP run. 0 when the take is off (desire 0).
+RoshanRules.STEP_OUT_OFFSET = 900
+function RoshanRules.StepOutDesire(desire, high)
+	if (desire or 0) <= 0 then
+		return 0
+	end
+	return math.max(desire, high or 0)
+end
+-- The weak-group drop of a take well under way (game 132 t=3966: Visage dropped weak-group with Roshan at 58%, no Dire
+-- hero seen near the pit, Techies and Muerta counted as declined while they had stepped out or left on low HP). The
+-- take is kept when Roshan is at WEAK_GROUP_KEEP_BELOW or less, no enemy hero was seen within 1600 of the pit in the
+-- last 5s (s.foesNear), and the heroes coming plus those stepped out (s.coming, s.steppedOut) are 2 or more. Returns
+-- keep, why: kept, or roshan-high / foes / alone. The 40% done is the coordinator's number, a choice.
+RoshanRules.WEAK_GROUP_KEEP_BELOW = 0.6
+function RoshanRules.WeakGroupKeeps(s)
+	if type(s.roshRatio) ~= "number" or s.roshRatio > RoshanRules.WEAK_GROUP_KEEP_BELOW then
+		return false, "roshan-high"
+	end
+	if (s.foesNear or 0) > 0 then
+		return false, "foes"
+	end
+	if (s.coming or 0) + (s.steppedOut or 0) < 2 then
+		return false, "alone"
+	end
+	return true, "kept"
+end
 -- An ally (a human too) already hitting a clear finish calls back the bots within this range of the pit (#306, game
 -- 095 t=3819: the bots were 2313-5904 away when they dropped `finish-no-dps` at 19%). A map estimate: about 12s of
 -- walking at 330 speed.

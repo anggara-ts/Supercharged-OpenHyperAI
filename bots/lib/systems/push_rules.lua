@@ -2087,18 +2087,24 @@ end
 -- WINDOW_END_WITHDRAW_DESIRE (0.7), and attack mode (0.71-0.95) kept the bots at Dire's mid T2: Shadow Demon tanked the
 -- tower for 8s (0.99 -> 0.47), Visage died there. Their attack mode is Valve's (they are not on
 -- Utils.BuggyHeroesDueToValveTooLazy), so its desire can't be capped from Lua: the walk has to outbid it. Once attack
--- is the active mode at or above the walk's desire, the walk is held at WINDOW_END_OVER_ATTACK (above attack's 0.95,
--- under the hard retreat and the creep-low retreat at 0.98) for the rest of that window end. The latch is needed because
+-- is the active mode at or above the walk's desire, the walk is held at WINDOW_END_OVER_ATTACK (above attack's 0.95)
+-- for the rest of that window end. Retreat's hard retreat only fires out of attack / roam / team roam, so while the walk
+-- holds only the creep-low retreat (0.98, under 25% HP) beats it: a bot an enemy hero hit in the last second under
+-- WINDOW_END_HELD_HURT_HP (s.hurt) gets the walk's own desire back, so retreat's ordinary desires (0.9) take it. The latch is needed because
 -- attack's desire can't be read while farm is the active mode (without it the two would swap every think). The
 -- fight-wins stay (WindowEndWithdraw) still ends the walk. s: base (the walk's desire), attackActive (attack is the
 -- active mode), attackDesire (the active mode's desire), held (latched for this window end).
--- Returns desire, held, why: over-attack (latched now) / held / base.
+-- Returns desire, held, why: over-attack (latched now) / held / hurt / base.
 -- While held, farm's HP fade runs over WINDOW_END_HELD_FADE_LOW..HIGH instead of 0.2..0.45, so the walk does not fall
 -- back under attack at 0.44 HP (the creep-low retreat takes a bot under 0.25). Numbers are choices, not game data.
 PushRules.WINDOW_END_OVER_ATTACK = 0.96
 PushRules.WINDOW_END_HELD_FADE_LOW = 0.2
 PushRules.WINDOW_END_HELD_FADE_HIGH = 0.3
+PushRules.WINDOW_END_HELD_HURT_HP = 0.6
 function PushRules.WindowEndHold(s)
+	if s.hurt then
+		return s.base, s.held == true, "hurt"
+	end
 	if s.held then
 		return PushRules.WINDOW_END_OVER_ATTACK, true, "held"
 	end

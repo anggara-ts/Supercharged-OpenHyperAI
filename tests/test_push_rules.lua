@@ -1644,6 +1644,16 @@ T.test("window end: the walk home outbids attack mode once attack held the bot (
 	-- Above Valve's attack (up to 0.95), under the hard / creep-low retreat (0.98).
 	T.ok(R.WINDOW_END_OVER_ATTACK > 0.95 and R.WINDOW_END_OVER_ATTACK < 0.98, "between attack and retreat")
 	T.ok(R.WINDOW_END_HELD_FADE_HIGH < 0.45, "held: no fade back under attack at 0.44 HP")
+	-- Hit by a hero under 60% HP: the walk's own desire, so retreat (0.9) takes the bot; the latch stays.
+	local hurtDesire, hurtHeld, hurtWhy = R.WindowEndHold({ base = base, held = true, hurt = true })
+	T.eq(hurtDesire, base, "hurt: the walk's own desire")
+	T.ok(hurtHeld, "latch kept")
+	T.eq(hurtWhy, "hurt", "why")
+	T.eq(
+		select(3, R.WindowEndHold({ base = base, attackActive = true, attackDesire = 0.9, hurt = true })),
+		"hurt",
+		"no latch"
+	)
 end)
 
 T.test("window lane: a target the team reaches before the window ends (game 132 t=2169-2218)", function()

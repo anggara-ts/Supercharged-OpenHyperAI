@@ -49,9 +49,11 @@ local function AdjustDesireForHealth(desire)
 	-- Tank steps out (#12, game 048 29:07: Sniper stayed at 18% HP with Roshan on him and died to Roshan; under
 	-- 50% Roshan HP nobody leaves). Roshan's next 3s would kill him, and Roshan isn't about to die: 3s out, so
 	-- Roshan turns to someone else.
+	-- During the step-out the take's desire stays (RoshanRules.StepOutDesire, game 132 fix): Think walks the bot out
+	-- and back, and base-assign, retreat's roshan-aggro and the heal-trip TP no longer take it away.
 	if DotaTime() < (bot._roshStepOutUntil or -999) then
 		bot._roshCutWhy = "step-out"
-		return 0
+		return RoshanRules.StepOutDesire(desire, BOT_MODE_DESIRE_HIGH)
 	end
 	if desire > 0 and Fu.Utils.IsValidUnit(roshan) and roshan:GetAttackTarget() == bot then
 		-- Untested on Roshan: fall back to his attack damage over 3s if the estimate fails or reads 0.
@@ -81,7 +83,7 @@ local function AdjustDesireForHealth(desire)
 				)
 			)
 			bot._roshCutWhy = "step-out"
-			return 0
+			return RoshanRules.StepOutDesire(desire, BOT_MODE_DESIRE_HIGH)
 		end
 	end
 	if desire <= 0 then
@@ -885,6 +887,17 @@ function GetDesireHelper()
 		-- finish it): allies next to Roshan, not only somewhere in the pit.
 		local alliesAtRoshan = Fu.Utils.IsValidUnit(roshan) and #(Fu.GetAlliesNearLoc(roshan:GetLocation(), 900) or {})
 			or alliesInPit
+		-- Allies stepped out of his hits (their step-out, or a rotation) within FINISH_HITTER_RANGE still hit him (game
+		-- 132 t=3965: Visage dropped few-hitters at 58% while Techies and Shadow Demon had stepped out).
+		local steppedOut = roshanLocation ~= nil
+				and require(GetScriptDirectory() .. "/lib/systems/roshan_window").SteppedOutNear(
+					bot,
+					Fu.Utils.IsValidUnit(roshan) and roshan:GetLocation() or roshanLocation,
+					RoshanRules.FINISH_HITTER_RANGE,
+					900
+				)
+			or 0
+		alliesAtRoshan = alliesAtRoshan + steppedOut
 		-- Low Roshan and no enemy hero near the pit (RoshanRules.FinishClear, #12 game 088: t=1347 Radiant at 34% and
 		-- t=1724 Dire at 18% dropped as few-hitters, t=1352 and t=1727 as finish-unsafe(pit=1 foes=0), while the heroes
 		-- he had hit stood 700-2000 from the pit after a step-out): allies within RoshanRules.FINISH_HITTER_RANGE count
@@ -932,6 +945,10 @@ function GetDesireHelper()
 		end
 		if safeFinish and alliesAtRoshan < 2 and pitGroup >= 2 and not soloFinish then
 			return Ret(BOT_MODE_DESIRE_NONE, "few-hitters")
+		end
+		if steppedOut > 0 and safeFinish and DotaTime() >= (bot._roshSteppedLogAt or -999) then
+			bot._roshSteppedLogAt = DotaTime() + 10
+			RoshLog("hitters-stepped-out counted=%d atRoshan=%d roshHp=%.2f", steppedOut, alliesAtRoshan, roshRatioNow)
 		end
 		if safeFinish and (pitGroup >= 2 or soloFinish) then
 			if clearSrc ~= nil then
@@ -1235,6 +1252,14 @@ function Think()
 		bot:Action_MoveToLocation(dipLocation)
 		return
 	end
+	-- The step-out keeps Roshan mode (RoshanRules.StepOutDesire, game 132 fix): out of his hits toward our fountain for
+	-- its 3s, then back to the take.
+	if DotaTime() < (bot._roshStepOutUntil or -999) then
+		bot:Action_MoveToLocation(
+			Fu.AdjustLocationWithOffsetTowardsFountain(roshanLocation, RoshanRules.STEP_OUT_OFFSET)
+		)
+		return
+	end
 	if not Fu.Utils.IsValidUnit(roshan) then
 		FindRoshan()
 	end
@@ -1485,8 +1510,40 @@ function Think()
 	end
 	-- The allies who acked are not enough to kill Roshan (the desire check counts every living
 	-- ally, decliners included): drop and do not re-call for 30s. Not once committed.
+	-- A take well under way is kept (RoshanRules.WeakGroupKeeps, game 132 t=3966: Visage dropped weak-group at 58% with
+	-- no Dire hero near the pit while two allies had stepped out). Counted once per gather for the log.
+	local weakKeep = false
 	if
 		elapsed >= ACK_GRACE
+		and not (bot._roshCommitUntil ~= nil and now < bot._roshCommitUntil)
+		and not Fu.HasEnoughDPSForRoshan(coming)
+		and Fu.Utils.IsValidUnit(roshan)
+	then
+		local RoshanWindowLib = require(GetScriptDirectory() .. "/lib/systems/roshan_window")
+		local steppedOut = RoshanWindowLib.SteppedOutNear(bot, roshanLocation, RoshanRules.FINISH_HITTER_RANGE, nil)
+		local foesNear = #(Fu.GetLastSeenEnemiesNearLoc(roshanLocation, 1600) or {})
+		local keepWhy
+		weakKeep, keepWhy = RoshanRules.WeakGroupKeeps({
+			roshRatio = Fu.GetHP(roshan),
+			foesNear = foesNear,
+			coming = #coming,
+			steppedOut = steppedOut,
+		})
+		if weakKeep and bot._roshWeakKeepKey ~= bot._roshGatherAt then
+			bot._roshWeakKeepKey = bot._roshGatherAt
+			RoshLog(
+				"weak-group-keep why=%s roshHp=%.2f coming=%d steppedOut=%d foes=%d",
+				keepWhy,
+				Fu.GetHP(roshan),
+				#coming,
+				steppedOut,
+				foesNear
+			)
+		end
+	end
+	if
+		elapsed >= ACK_GRACE
+		and not weakKeep
 		and not (bot._roshCommitUntil ~= nil and now < bot._roshCommitUntil)
 		and not Fu.HasEnoughDPSForRoshan(coming)
 	then

@@ -1057,6 +1057,7 @@ function FarmMode.WindowEndWalkDesire()
 		attackActive = activeMode == BOT_MODE_ATTACK,
 		attackDesire = attackDesire,
 		held = endAt ~= nil and bot._windowEndHeld == endAt,
+		hurt = FarmMode.WindowEndHurt(),
 	})
 	if held and why == "over-attack" then
 		bot._windowEndHeld = endAt
@@ -1075,10 +1076,15 @@ function FarmMode.WindowEndWalkDesire()
 	end
 	return desire
 end
--- The window-end walk is held over attack mode for this window end (FarmMode.WindowEndWalkDesire).
+-- The window-end walk is held over attack mode for this window end (FarmMode.WindowEndWalkDesire), and not hurt.
 function FarmMode.WindowEndHeld()
 	local state = bot._windowEndWithdraw
-	return state ~= nil and state.endAt ~= nil and bot._windowEndHeld == state.endAt
+	return state ~= nil and state.endAt ~= nil and bot._windowEndHeld == state.endAt and not FarmMode.WindowEndHurt()
+end
+-- Hit by an enemy hero in the last second under PushRules.WINDOW_END_HELD_HURT_HP: the hold lets retreat take over.
+function FarmMode.WindowEndHurt()
+	local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
+	return Fu.GetHP(bot) < PushRules.WINDOW_END_HELD_HURT_HP and bot:WasRecentlyDamagedByAnyHero(1)
 end
 -- Within FarmRules.WINDOW_END_GOAL_RANGE of the hero too: game 132's Templar Assassin picked 336,7696 across the map.
 function FarmMode.OwnHalfCamps(camps)
