@@ -470,9 +470,10 @@ end
 -- traps), flee, chase, low, near, leaving (an uncharged trap whose enemy is about to walk out), kill (uncharged, a low
 -- enemy with us there), stale, creeps (charged, not a lane mine, PUSH_CREEPS+ creeps while she pushes with spare traps).
 -- An anchor springs like a lane mine. A hurt trap (one more hit kills it) with an enemy hero in reach goes off at once, whatever its kind; one marked retire
--- still goes off as stale. why when not: creeps-only (dying, no enemy hero in reach, live game 121: both lane mines
--- went off on creeps alone), hero-out (dying from a hero outside the radius: the slow would catch nobody), charging (an
--- enemy inside, wait for full charge), hold (an enemy inside, nobody to follow up), none.
+-- still goes off as stale. why when not: no-target (dying, no enemy hero in reach and no creep near the trap),
+-- creeps-only (dying, no enemy hero in reach but creeps inside: live game 121, both lane mines went off on creeps
+-- alone), hero-out (dying from a hero outside the radius: the slow would catch nobody), charging (an enemy inside,
+-- wait for full charge), hold (an enemy inside, nobody to follow up), none.
 function Rules.Spring(s)
 	local charged = (s.age or 0) >= (s.chargeTime or Rules.CHARGE_TIME)
 	local pushCreeps = s.push and s.spare and (s.creeps or 0) >= Rules.PUSH_CREEPS
@@ -490,7 +491,13 @@ function Rules.Spring(s)
 		if s.retire then
 			return true, "stale", nil, charged
 		end
-		return false, s.heroHit and "hero-out" or "creeps-only", nil, charged
+		local stopWhy = "no-target"
+		if s.heroHit then
+			stopWhy = "hero-out"
+		elseif (s.creeps or 0) > 0 then
+			stopWhy = "creeps-only"
+		end
+		return false, stopWhy, nil, charged
 	end
 	local inside = Rules.TRAP_RADIUS - Rules.INSIDE_PAD
 	-- A lane mine or an anchor ignores our heroes standing near (an anchor is kept as a Psionic Projection landing).

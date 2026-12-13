@@ -1208,7 +1208,7 @@ function X.TrapThink(minion, selfTrapAbility)
 	elseif (why == "charging" or why == "hold") and record.waitWhy ~= why then
 		record.waitWhy = why
 		X.TrapLog(nil, 0, "trap-wait age=%.1f why=%s enemy=%s kind=%s", age, why, enemyName, record.kind)
-	elseif why == "creeps-only" or why == "hero-out" then
+	elseif why == "creeps-only" or why == "hero-out" or why == "no-target" then
 		-- Live game 121: both lane mines went off on creeps at age 0.6 and 1.6. A hurt trap with no enemy hero in
 		-- reach is left to die (once per trap every 10 s).
 		X.TrapLog(

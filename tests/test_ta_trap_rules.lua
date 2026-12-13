@@ -768,6 +768,13 @@ T.test("ta traps: game 121 - a hurt trap goes off only on an enemy hero, never o
 	spring, why = R.Spring({ age = 60, kind = "mine", dying = true, retire = true })
 	T.eq(spring, true, "a hurt stale mine is still retired, so the budget does not jam")
 	T.eq(why, "stale")
+	-- Game 132, t=3297: a dying trap with no hero and no creep near was logged why=creeps-only with creeps=0.
+	spring, why = R.Spring({ age = 2, kind = "mine", dying = true })
+	T.eq(spring, false, "nothing near the dying trap")
+	T.eq(why, "no-target", "no creep near: not creeps-only")
+	spring, why = R.Spring({ age = 2, kind = "mine", dying = true, creeps = 3 })
+	T.eq(spring, false, "3 creeps alone, not pushing")
+	T.eq(why, "creeps-only")
 end)
 
 T.test("ta traps: dying, stale and creep springs", function()
