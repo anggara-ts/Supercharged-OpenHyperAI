@@ -348,6 +348,10 @@ function GetDesireHelper()
 	local helpTarget
 	if not Fu.IsInLaningPhase() then
 		helpTarget, isHelpingCore = TeamRoam.ConsiderHelpWhenCoreIsTargeted()
+		-- Not deeper into their half while the window-end withdraw walks this bot home (game 131 fix).
+		if isHelpingCore and Fu.IsValidHero(helpTarget) and TeamRoam.HelpCoreBlockedAfterWindow(helpTarget) then
+			isHelpingCore = false
+		end
 		if isHelpingCore and Fu.IsValidHero(helpTarget) then
 			local distance = GetUnitToUnitDistance(bot, helpTarget)
 			if distance < 3000 or Fu.GetHP(helpTarget) < 0.3 then
@@ -2030,6 +2034,53 @@ function TeamRoam.UpdateCommonCamp(creep, camps)
 		end
 	end
 	return camps
+end
+-- Help-core after a push window (RoamRules.HelpCoreAfterWindow, #12 game 131 fix): true while push.lua's window-end
+-- withdraw (bot._windowEndWithdraw) runs and helping would take this bot deeper into their half, unless the core
+-- fights within RoamRules.HELP_CORE_FIGHT_RADIUS of it and the fight read (Fu.WeAreStronger at the core) wins. Line
+-- (at most every 3s per bot): [SHy-ROAM] help-core-skip why=enemy-half-after-window target= core= coreDist= fights=
+-- stronger=.
+function TeamRoam.HelpCoreBlockedAfterWindow(target)
+	local windowEnd = bot._windowEndWithdraw
+	if windowEnd == nil or not windowEnd.active or DotaTime() - windowEnd.at > 1 then
+		return false
+	end
+	local enemyAncient = GetAncient(GetOpposingTeam())
+	local deeper = enemyAncient ~= nil
+		and GetUnitToUnitDistance(target, enemyAncient) < GetUnitToUnitDistance(bot, enemyAncient)
+	local radius = RoamRules.HELP_CORE_FIGHT_RADIUS
+	local core = Fu.GetClosestCore(bot, 3500)
+	local coreDist = core ~= nil and GetUnitToUnitDistance(bot, core) or nil
+	local coreFights = core ~= nil and (core:WasRecentlyDamagedByAnyHero(2) or Fu.IsValidHero(core:GetAttackTarget()))
+	local stronger = coreFights and coreDist ~= nil and coreDist <= radius and Fu.WeAreStronger(core, radius) or false
+	local help, why = RoamRules.HelpCoreAfterWindow({
+		withdraw = true,
+		deeper = deeper,
+		coreDist = coreDist,
+		coreFights = coreFights,
+		stronger = stronger,
+	})
+	if help then
+		return false
+	end
+	if DotaTime() >= (bot._helpCoreSkipLogAt or -999) then
+		bot._helpCoreSkipLogAt = DotaTime() + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-ROAM] t=%.0f %s help-core-skip why=%s target=%s core=%s coreDist=%d fights=%s stronger=%s",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				why,
+				(string.gsub(target:GetUnitName(), "npc_dota_hero_", "")),
+				core ~= nil and (string.gsub(core:GetUnitName(), "npc_dota_hero_", "")) or "-",
+				math.floor(coreDist or -1),
+				tostring(coreFights),
+				tostring(stronger)
+			)
+		)
+	end
+	return true
 end
 function TeamRoam.ConsiderHelpWhenCoreIsTargeted()
 	if Fu.GetHP(bot) < 0.4 then

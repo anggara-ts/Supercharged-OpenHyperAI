@@ -712,6 +712,12 @@ local function BehindLaneNear(radius)
 	return nil
 end
 local function EnemyHalfWithdrawWhy()
+	-- After a push window ended, a bot that pushed in it and stands in their half or at their tower with too few allies
+	-- (push.lua Push.WindowEndWithdrawTick, #12 game 131 fix): before the laning / 10-minute gates and the camp skip.
+	local windowEnd = bot._windowEndWithdraw
+	if windowEnd ~= nil and windowEnd.active and DotaTime() - windowEnd.at <= 1 then
+		return "window-end"
+	end
 	if Fu.IsInLaningPhase() or DotaTime() < 10 * 60 or not Fu.IsInEnemyArea(bot) then
 		return nil
 	end
@@ -1424,6 +1430,10 @@ function GetDesireHelper()
 			Fu.GetNumOfAliveHeroes(false),
 			Fu.GetNumOfAliveHeroes(true)
 		)
+		-- The window-end walk home outranks team roam's hunts (push_rules.lua WINDOW_END_WITHDRAW_DESIRE).
+		if withdrawWhy == "window-end" then
+			return bot._windowEndWithdraw.desire
+		end
 		return FARM_WITHDRAW_DESIRE
 	end
 	bot._farmWithdrawUntil = nil

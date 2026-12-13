@@ -612,6 +612,10 @@ local function ReadAdvantage(gameState, bot)
 		if desire == nil and advantage.lane ~= nil then
 			advantage.lastLane, advantage.lastLaneTarget, advantage.endedAt = advantage.lane, advantage.laneTarget, now
 		end
+		-- Every end, with or without a lane: the window-end withdraw (Push.WindowEndWithdrawTick, game 131 fix).
+		if desire == nil then
+			advantage.windowEndAt, advantage.windowEndStartAt = now, advantage.startAt
+		end
 		advantage.startAt = desire ~= nil and now or nil
 		advantage.lane, advantage.laneTarget, advantage.baseFirstTarget = nil, nil, nil
 		advantage.t4End = nil
@@ -658,6 +662,7 @@ local function ReadAdvantage(gameState, bot)
 			)
 		)
 		if desire == nil then
+			advantage.windowEndWhy = endWhy
 			Push.WipeRoshSafe(Push.WipeVsRoshanEnd, advantage, endWhy, now)
 		end
 	end
@@ -2773,14 +2778,16 @@ function Push.GetPushDesireHelper(bot, lane)
 				towerHp = towerHp,
 				estimate5s = damage5s,
 				real5s = real5s,
+				-- Somebody of ours attacks it now (game 131 fix: Huskar armed at hitting=0).
+				hitting = hitting,
 			})
 			local finish = towerAllies >= 2 and armOk
 			-- The estimate said yes and the measured loss said no (5s per bot and lane).
-			-- Line: [SHy-PUSH] finish-tower-check why=real-slow hp= dmg5s= real= hitting= allies= lane=.
+			-- Line: [SHy-PUSH] finish-tower-check why=real-slow|no-real-hits hp= dmg5s= real= hitting= allies= lane=.
 			if
 				not finish
 				and towerAllies >= 2
-				and armWhy == "real-slow"
+				and (armWhy == "real-slow" or armWhy == "no-real-hits")
 				and DotaTime() >= ((bot._finishRealCheckAt or {})[lane] or -999)
 				and not Fu.IsMeepoClone(bot)
 			then
@@ -2789,9 +2796,10 @@ function Push.GetPushDesireHelper(bot, lane)
 				pcall(
 					print,
 					string.format(
-						"[SHy-PUSH] t=%.0f %s finish-tower-check why=real-slow hp=%d dmg5s=%d real=%d hitting=%d allies=%d lane=%s",
+						"[SHy-PUSH] t=%.0f %s finish-tower-check why=%s hp=%d dmg5s=%d real=%d hitting=%d allies=%d lane=%s",
 						DotaTime(),
 						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+						armWhy,
 						towerHp,
 						math.floor(damage5s),
 						math.floor(real5s or 0),
@@ -3853,13 +3861,13 @@ local function FinishHoldDesire(bot, lane, desire)
 	-- with towerHp during Glyph waits.)
 	local towerAlive = Push.IsBuildingStanding(tower)
 	local towerSeen = towerAlive and tower:CanBeSeen()
-	local allies, damage5s, enemiesNear = 0, 0, 0
+	local allies, damage5s, enemiesNear, hitting = 0, 0, 0, nil
 	local tanking = false
 	-- The Glyph wait stands 970-1370 from the tower: our heroes count from PushRules.FINISH_GLYPH_HITTER_RANGE while it
 	-- runs (game 106 fix A.1: all five dropped why=alone during the wait).
 	local glyphed = towerSeen and tower:HasModifier("modifier_fountain_glyph")
 	if towerSeen then
-		allies, damage5s = Push.TowerHitters(tower, glyphed and PushRules.FINISH_GLYPH_HITTER_RANGE or nil)
+		allies, damage5s, hitting = Push.TowerHitters(tower, glyphed and PushRules.FINISH_GLYPH_HITTER_RANGE or nil)
 		enemiesNear = #(Fu.GetEnemiesNearLoc(tower:GetLocation(), 1200) or {})
 		tanking = Push.TowerTanking(bot, tower)
 	end
@@ -3940,6 +3948,9 @@ local function FinishHoldDesire(bot, lane, desire)
 		ourHits = ourHits1s,
 		glyphLeft = glyphLeft,
 		lastHitExpired = hold.lastHitUntil ~= nil and now > hold.lastHitUntil,
+		-- Our heroes attacking the tower now, this bot among them or not (PushRules.FinishNoRealHits, game 131 fix).
+		hitting = hitting,
+		selfHitting = towerSeen and bot:GetAttackTarget() == tower,
 	})
 	-- The override's deadline: its first window on this hold, plus slack (PushRules.FINISH_LAST_HIT_SLACK).
 	if why == "last-hit" and hold.lastHitUntil == nil then
@@ -3986,10 +3997,12 @@ local function FinishHoldDesire(bot, lane, desire)
 			pcall(
 				print,
 				string.format(
-					"[SHy-PUSH] t=%.0f %s %s why=%s lane=%s held=%.0f allies=%d enemies=%d dmg5s=%d towerHp=%d hp=%.2f coming=%d nwLead=%d enemyDmg5s=%d real=%s aegisFoe=%s ourHits1s=%s glyphLeft=%.1f",
+					"[SHy-PUSH] t=%.0f %s %s why=%s lane=%s held=%.0f allies=%d enemies=%d dmg5s=%d towerHp=%d hp=%.2f coming=%d nwLead=%d enemyDmg5s=%d real=%s aegisFoe=%s ourHits1s=%s glyphLeft=%.1f hitting=%s",
 					now,
 					ShortHeroName(bot),
-					why == "fell" and "finish-done" or "finish-drop",
+					why == "fell" and "finish-done"
+						or (why == "no-real-hits" or why == "tank-alone") and "finish-hold-skip"
+						or "finish-drop",
 					why,
 					tostring(lane),
 					now - hold.start,
@@ -4004,7 +4017,8 @@ local function FinishHoldDesire(bot, lane, desire)
 					real5s ~= nil and tostring(math.floor(real5s)) or "-",
 					enemyAegis and "likely" or "no",
 					ourHits1s ~= nil and tostring(math.floor(ourHits1s)) or "-",
-					glyphLeft
+					glyphLeft,
+					tostring(hitting or "-")
 				)
 			)
 		end
@@ -5346,6 +5360,15 @@ function Push.GetPushDesire(bot, lane)
 	desire = FinishHoldDesire(bot, lane, desire)
 	desire = FinishDropOutDesire(bot, lane, desire)
 	desire = Push.HgPullOutDesire(bot, lane, desire)
+	-- The walk home after a push window ended (Push.WindowEndWithdrawTick, game 131 fix): a bot that pushed in the
+	-- window and stays in their half with too few allies keeps its push under farm's withdraw. A high-ground pull-out
+	-- walks home on its own.
+	if desire >= 0.5 and Push.AdvantageActive() then
+		bot._windowPushAt = DotaTime()
+	end
+	if Push.WindowEndWithdrawTick(bot).active and bot._hgPullOut == nil and desire > PushRules.WINDOW_END_PUSH_CAP then
+		desire = PushRules.WINDOW_END_PUSH_CAP
+	end
 	GlyphWaitTick(bot)
 	LogPushGate(bot, lane, desire)
 	-- A Roshan call the team answers outranks a push (#12, game 067 32:11: four bots called a kill-window Roshan and
@@ -7385,6 +7408,79 @@ function Push.StepHoldThink(bot, lane)
 		bot:Action_MoveToLocation(held.location)
 	end
 	return true
+end
+-- The walk home after a push window ends (PushRules.WindowEndWithdraw, #12 game 131 t=704-727: Lina stayed 23s at
+-- Dire's bottom T1 after `advantage-end why=respawn` and died 1v3). Read at most every 0.25s per bot from
+-- Push.GetPushDesire. Stamps bot._windowEndWithdraw = { at =, active =, why =, desire = }: farm's enemy-half withdraw
+-- walks the bot to our nearest tower at that desire (mode_farm_generic.lua, why=window-end), team roam's help-core
+-- stays out (mode_team_roam_generic.lua) and the push stays under PushRules.WINDOW_END_PUSH_CAP. Lines (once per
+-- window end per bot): [SHy-PUSH] window-end-withdraw why=enemy-half|tower allies= enemyHalf= dist= since= end= hp=
+-- (allies: our other heroes within PushRules.WINDOW_END_WITHDRAW_RADIUS; dist: to the nearest enemy tower, -1: none
+-- within range), and window-end-stay why=fight-wins|finishing.
+function Push.WindowEndWithdrawTick(bot)
+	local now = DotaTime()
+	local state = bot._windowEndWithdraw
+	if state ~= nil and now - state.at < 0.25 then
+		return state
+	end
+	state = state or {}
+	bot._windowEndWithdraw = state
+	state.at, state.active, state.why = now, false, nil
+	state.desire = PushRules.WINDOW_END_WITHDRAW_DESIRE
+	local adv = advantageByTeam[GetTeam()]
+	if adv == nil or adv.windowEndAt == nil or now - adv.windowEndAt > PushRules.WINDOW_END_WITHDRAW_SECONDS then
+		return state
+	end
+	local windowStart = adv.windowEndStartAt or (adv.windowEndAt - 60)
+	if (bot._windowPushAt or -999) < windowStart or not bot:IsAlive() then
+		return state
+	end
+	local radius = PushRules.WINDOW_END_WITHDRAW_RADIUS
+	local towers = bot:GetNearbyTowers(PushRules.WINDOW_END_TOWER_RANGE, true) or {}
+	local towerDist = -1
+	if Fu.IsValidBuilding(towers[1]) then
+		towerDist = GetUnitToUnitDistance(bot, towers[1])
+	end
+	local target = bot:GetAttackTarget()
+	local inFight = bot:WasRecentlyDamagedByAnyHero(2)
+		or Fu.IsValidHero(target)
+			and target:GetTeam() ~= bot:GetTeam()
+			and GetUnitToUnitDistance(bot, target) <= radius
+	local alliesNear = #(Fu.GetAlliesNearLoc(bot:GetLocation(), radius) or {})
+	local enemyHalf = Fu.IsInEnemyArea(bot)
+	local withdraw, why = PushRules.WindowEndWithdraw({
+		windowOn = adv.desire ~= nil and now - (adv.at or -999) <= 2,
+		sinceEnd = now - adv.windowEndAt,
+		pushedIn = true,
+		enemyHalf = enemyHalf,
+		towerNear = towerDist >= 0,
+		alliesNear = alliesNear,
+		finishing = now - (bot._finishHoldActiveAt or -999) <= 1,
+		inFight = inFight,
+		stronger = inFight and Fu.WeAreStronger(bot, radius) or false,
+	})
+	state.active, state.why = withdraw, why
+	local logKey = withdraw and "loggedWithdraw" or (why == "fight-wins" or why == "finishing") and "loggedStay" or nil
+	if logKey ~= nil and state[logKey] ~= adv.windowEndAt and not Fu.IsMeepoClone(bot) then
+		state[logKey] = adv.windowEndAt
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s %s why=%s allies=%d enemyHalf=%s dist=%d since=%.0f end=%s hp=%.2f",
+				now,
+				ShortHeroName(bot),
+				withdraw and "window-end-withdraw" or "window-end-stay",
+				why,
+				alliesNear - 1,
+				tostring(enemyHalf),
+				math.floor(towerDist),
+				now - adv.windowEndAt,
+				tostring(adv.windowEndWhy or "-"),
+				Fu.GetHP(bot)
+			)
+		)
+	end
+	return state
 end
 -- The pull-out of a lone bot from a high-ground gather (#12, game 101 t=1895-1940: Death Prophet waited alone at the
 -- mid gather spot below Dire's high ground, `atSpot=1` for 20s; the window ended at 1916, the strength push kept him in

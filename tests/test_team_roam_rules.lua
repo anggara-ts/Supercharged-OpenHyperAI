@@ -151,6 +151,22 @@ T.test("team roam rules: the overlay's hold on a hit", function()
 	T.eq(R.HOLD_CAP, 1.0, "cap")
 end)
 
+T.test("team roam rules: no help-core deeper into their half after a push window (game 131 t=710-716, Lina)", function()
+	local R = rules()
+	-- t=714: `team_roam:0.77 (help-core)` toward Keeper at Dire's bottom T1 while the window-end withdraw ran.
+	local s = { withdraw = true, deeper = true, coreDist = 1500, coreFights = true, stronger = false }
+	local help, why = R.HelpCoreAfterWindow(s)
+	T.ok(not help, "skip")
+	T.eq(why, "enemy-half-after-window", "why")
+	s.coreDist, s.stronger = 900, true
+	T.eq(select(2, R.HelpCoreAfterWindow(s)), "core-wins", "the core fights near and the fight read wins")
+	s.coreDist = 1500
+	T.eq(select(2, R.HelpCoreAfterWindow(s)), "enemy-half-after-window", "a winning fight 1500 away: not within 1200")
+	s.deeper = false
+	T.eq(select(2, R.HelpCoreAfterWindow(s)), "not-deeper", "the target is on our side of the bot")
+	T.eq(select(2, R.HelpCoreAfterWindow({ withdraw = false })), "no-withdraw", "no withdraw: as before")
+end)
+
 T.test("team roam rules: courier hunt in the laning phase (#165, game 067)", function()
 	local R = rules()
 	local function c(over)

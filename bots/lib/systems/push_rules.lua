@@ -994,7 +994,36 @@ function PushRules.FinishKillsSoon(s)
 	if s.glyphed or (s.hp or 0) <= PushRules.FINISH_KILL_SOON_HP or (s.towerHp or 0) <= 0 then
 		return false
 	end
-	return (s.damage5s or 0) / 5 * PushRules.FINISH_KILL_SOON_SECONDS >= s.towerHp
+	-- The measured loss caps the estimate when it is known (#12, game 131 t=863: Huskar tanked Radiant's bottom T1 on
+	-- dmg5s=1932 against 267 HP while the tower lost real=110 in 5s).
+	local damage5s = s.damage5s or 0
+	if s.real5s ~= nil then
+		damage5s = math.min(damage5s, s.real5s)
+	end
+	return damage5s / 5 * PushRules.FINISH_KILL_SOON_SECONDS >= s.towerHp
+end
+-- A finish hold needs real hits on the tower (#12, game 131 t=857-872, maintainer: "huskar still standing at bottom
+-- radiant t1 rim and still hit by the tower"): armed `finish-tower hp=428 ... real=140 hitting=2 arm=low`, then held
+-- at the rim (`finish-hold why=gate:cap dmg5s=1932 towerHp=267 real=110`) for 10s of tower shots with no creep, his
+-- own `tower-deflect-walk from=no-creep` and the hold's attack in turn, HP 0.87 to 0.57, until `finish-drop
+-- why=timeout real=76`. The 5s estimate counts every bot near the tower, hitting or not. After FINISH_REAL_HITS_GRACE
+-- seconds of a hold (the walk in), s.hitting (our heroes attacking the tower now; nil: not read) must be 1+ and the
+-- measured loss (s.real5s, nil: not enough samples) must kill it within the hold's time left (at least
+-- FINISH_KILL_SOON_SECONDS). True: drop it, "no-real-hits". Choices, not game data.
+PushRules.FINISH_REAL_HITS_GRACE = 2
+PushRules.FINISH_HOLD_SECONDS = 15
+function PushRules.FinishNoRealHits(s)
+	if s.hitting == nil or s.glyphed or (s.age or 0) < PushRules.FINISH_REAL_HITS_GRACE then
+		return false
+	end
+	if s.hitting < 1 then
+		return true
+	end
+	if s.real5s == nil then
+		return false
+	end
+	local left = math.max(PushRules.FINISH_KILL_SOON_SECONDS, PushRules.FINISH_HOLD_SECONDS - (s.age or 0))
+	return s.real5s / 5 * left < (s.towerHp or 0)
 end
 -- After a held finish dropped while staying was safe (alone, tanking, slow), the bot may arm it again on that tower
 -- for FINISH_REARM_SECONDS past the lane gates (not-team-lane, the lane front 2500 away; game 106 fix A.1, 24:03: the
@@ -1046,6 +1075,11 @@ PushRules.FINISH_REAL_HP = 0.25
 PushRules.FINISH_REAL_WINDOW = 3
 PushRules.FINISH_REAL_MIN_SPAN = 2
 function PushRules.FinishArmDamage(s)
+	-- Nobody hits it (s.hitting 0; nil: not read): no arm, the push walks in and hits it first (#12, game 131 t=868:
+	-- Huskar re-armed `finish-tower hp=267 ... real=0 hitting=0 arm=low` at Radiant's bottom T1).
+	if s.hitting ~= nil and s.hitting < 1 then
+		return false, "no-real-hits"
+	end
 	if (s.hpRatio or 1) < PushRules.FINISH_REAL_HP then
 		return true, "low"
 	end
@@ -1231,6 +1265,11 @@ function PushRules.FinishHold(s)
 	-- The tower shoots this bot and no allied creep is in its reach (#305, game 095: Weaver 92% -> 25% under Dire's
 	-- bottom T1 with holders=0). Also while Glyphed: the multishot hits harder.
 	if s.tanking and not PushRules.FinishKillsSoon(s) then
+		-- No other hero of ours hits the tower (s.hitting counts this bot when it hits it, s.selfHitting): it tanks the
+		-- tower alone (game 131 t=860-871, Huskar `onMe=1` with no creep).
+		if s.hitting ~= nil and s.hitting - (s.selfHitting and 1 or 0) < 1 then
+			return false, "tank-alone"
+		end
 		return false, "tanking"
 	end
 	if s.glyphed then
@@ -1238,6 +1277,9 @@ function PushRules.FinishHold(s)
 			return true, "last-hit", overrode
 		end
 		return true, "glyph"
+	end
+	if not overrode and PushRules.FinishNoRealHits(s) then
+		return false, "no-real-hits"
 	end
 	if (s.damage5s or 0) < (s.towerHp or 0) then
 		return false, "slow"
@@ -1257,6 +1299,10 @@ end
 PushRules.FINISH_BLOCK_SECONDS = 5
 function PushRules.FinishBlockSeconds(why)
 	if why == "enemies" or why == "low-hp" or why == "stronger" or why == "outdamaged" or why == "behind" then
+		return PushRules.FINISH_BLOCK_SECONDS
+	end
+	-- No re-arm loop on a tower nobody really hits or this bot tanks alone (game 131 t=868: re-armed at real=0).
+	if why == "no-real-hits" or why == "tank-alone" then
 		return PushRules.FINISH_BLOCK_SECONDS
 	end
 	return 0
@@ -1894,6 +1940,57 @@ function PushRules.HgGatherLane(s)
 		end
 	end
 	return 1, "first"
+end
+
+-- The walk home after a push window ends (#12, game 131 t=698-727, maintainer: "why'd lina back and forth near dire
+-- bottom t1? she died ganked afterwards"): Radiant pushed bot in a dead2 window, `advantage-end why=respawn` at t=704,
+-- and Lina stayed at Dire's bottom T1 for 23s in push step-outs, front holds and team roam's help-core with one ally
+-- near (`front-hold ... allies=2` at t=717); farm's enemy-half withdraw (outnumbered) came only at t=719 and Templar
+-- Assassin, Huskar and Keeper killed her at t=727. A bot that pushed in the window, still in their half (or within
+-- WINDOW_END_TOWER_RANGE of an enemy tower) with fewer than WINDOW_END_WITHDRAW_ALLIES of our heroes (itself counted)
+-- within WINDOW_END_WITHDRAW_RADIUS, walks home for up to WINDOW_END_WITHDRAW_SECONDS after the end: farm's
+-- enemy-half withdraw at WINDOW_END_WITHDRAW_DESIRE (above team roam's hunts, under a hurt bot's retreat), the push
+-- under WINDOW_END_PUSH_CAP. Not while a finish hold runs or the bot is in a fight the fight read wins. s:
+--   windowOn   a window runs (a new one, or the same one again)
+--   sinceEnd   seconds since the last window ended (nil: none ended)
+--   pushedIn   this bot pushed in that window
+--   enemyHalf  the bot is in their half (Fu.IsInEnemyArea); towerNear: an enemy tower within WINDOW_END_TOWER_RANGE
+--   alliesNear our heroes within WINDOW_END_WITHDRAW_RADIUS, the bot counted
+--   finishing  a finish hold runs; inFight: hit by a hero lately or attacking one; stronger: the fight read wins
+-- Returns withdraw, why: enemy-half / tower, or window / no-end / late / not-in / our-half / allies / finishing /
+-- fight-wins. Numbers are choices (the maintainer's "about 3 allies within 1200"), not game data.
+PushRules.WINDOW_END_WITHDRAW_SECONDS = 25
+PushRules.WINDOW_END_WITHDRAW_ALLIES = 3
+PushRules.WINDOW_END_WITHDRAW_RADIUS = 1200
+PushRules.WINDOW_END_TOWER_RANGE = 1300
+PushRules.WINDOW_END_WITHDRAW_DESIRE = 0.7
+PushRules.WINDOW_END_PUSH_CAP = 0.25
+function PushRules.WindowEndWithdraw(s)
+	if s.windowOn then
+		return false, "window"
+	end
+	if s.sinceEnd == nil then
+		return false, "no-end"
+	end
+	if s.sinceEnd > PushRules.WINDOW_END_WITHDRAW_SECONDS then
+		return false, "late"
+	end
+	if not s.pushedIn then
+		return false, "not-in"
+	end
+	if not s.enemyHalf and not s.towerNear then
+		return false, "our-half"
+	end
+	if (s.alliesNear or 1) >= PushRules.WINDOW_END_WITHDRAW_ALLIES then
+		return false, "allies"
+	end
+	if s.finishing then
+		return false, "finishing"
+	end
+	if s.inFight and s.stronger then
+		return false, "fight-wins"
+	end
+	return true, s.enemyHalf and "enemy-half" or "tower"
 end
 
 -- The pull-out of a lone bot when its high-ground gather ends without the group's "go" (#12, game 101 t=1916-1940:

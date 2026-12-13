@@ -1539,6 +1539,71 @@ T.test("finish hold: a tower about to fall keeps a tanking bot, the Glyph range 
 	T.ok(not R.FinishReArmAfter("enemies") and not R.FinishReArmAfter("outdamaged"), "dangerous drops do not")
 end)
 
+T.test("finish hold: real hits now, no tanking alone (game 131 t=857-872, Huskar at Radiant's bottom T1)", function()
+	local R = rules()
+	-- t=863: `finish-hold why=gate:cap dmg5s=1932 towerHp=267 allies=2 real=110`, the tower on Huskar, no creep.
+	local s = { towerAlive = true, allies = 2, enemiesNear = 0, damage5s = 1932, towerHp = 267, hp = 0.82, age = 6 }
+	s.tanking, s.real5s, s.hitting, s.selfHitting = true, 110, 0, false
+	T.eq(select(2, R.FinishHold(s)), "tank-alone", "110 / 5 * 1.5 = 33 < 267 on the measured loss, nobody hits it")
+	s.hitting = 2
+	T.eq(select(2, R.FinishHold(s)), "tanking", "two others hit it: the old tanking drop")
+	s.hitting, s.selfHitting = 1, true
+	T.eq(select(2, R.FinishHold(s)), "tank-alone", "only this bot hits it")
+	s.real5s = nil
+	T.eq(
+		select(2, R.FinishHold(s)),
+		"ok",
+		"no samples yet: the estimate 1932 / 5 * 1.5 = 580 >= 267 keeps it, as before"
+	)
+	s.tanking, s.real5s, s.hitting = false, 110, 1
+	T.eq(select(2, R.FinishHold(s)), "no-real-hits", "110 / 5 * (15 - 6) = 198 < 267: it does not fall in the hold")
+	s.real5s = 300
+	T.eq(select(2, R.FinishHold(s)), "ok", "300 / 5 * 9 = 540 >= 267")
+	s.hitting = 0
+	T.eq(select(2, R.FinishHold(s)), "no-real-hits", "nobody attacks it now")
+	s.age = 1
+	T.eq(select(2, R.FinishHold(s)), "ok", "the first 2s walk in")
+	s.age, s.hitting = 6, nil
+	T.eq(select(2, R.FinishHold(s)), "ok", "hitting not read: as before")
+	T.eq(R.FinishBlockSeconds("no-real-hits"), R.FINISH_BLOCK_SECONDS, "no re-arm loop")
+	T.eq(R.FinishBlockSeconds("tank-alone"), R.FINISH_BLOCK_SECONDS, "no re-arm loop")
+	T.ok(not R.FinishReArmAfter("no-real-hits") and not R.FinishReArmAfter("tank-alone"), "no re-arm past the gates")
+	-- t=868: `finish-tower hp=267 dmg5s=2367 allies=3 real=0 hitting=0 arm=low` re-armed it.
+	local arm = { hpRatio = 267 / 1800, towerHp = 267, estimate5s = 2367, real5s = 0, hitting = 0 }
+	T.eq(pair(R.FinishArmDamage(arm)), "false/no-real-hits", "nobody hits it: no arm")
+	arm.hitting = 2
+	T.eq(pair(R.FinishArmDamage(arm)), "true/low", "t=857: hitting=2 arm=low")
+end)
+
+T.test("window end: a pusher left in their half with too few allies walks home (game 131 t=704-727, Lina)", function()
+	local R = rules()
+	-- t=717: 13s after `advantage-end why=respawn`, Lina at Dire's bottom T1 (5153,-2741) with one ally near.
+	local s = { windowOn = false, sinceEnd = 13, pushedIn = true, enemyHalf = true, towerNear = true, alliesNear = 2 }
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/enemy-half", "withdraw")
+	s.windowOn = true
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/window", "t=701: the window runs")
+	s.windowOn, s.alliesNear = false, 3
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/allies", "t=698: three of ours there")
+	s.alliesNear, s.sinceEnd = 2, 26
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/late", "25s after the end")
+	s.sinceEnd, s.inFight, s.stronger = 13, true, false
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/enemy-half", "t=711: Illuminate on her, a fight she loses")
+	s.stronger = true
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/fight-wins", "a fight she wins")
+	s.inFight, s.stronger, s.finishing = false, false, true
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/finishing", "a finish hold runs")
+	s.finishing, s.enemyHalf = false, false
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/tower", "our half but in reach of their tower")
+	s.towerNear = false
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/our-half", "home")
+	s.enemyHalf, s.pushedIn = true, false
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/not-in", "did not push in that window")
+	T.eq(pair(R.WindowEndWithdraw({ sinceEnd = nil })), "false/no-end", "no window ended")
+	-- The desires that kept her there (`[SHy-FLIP] t=715`): push 0.38, team roam hunt-carry raw 0.64, evasive 0.51.
+	T.ok(R.WINDOW_END_WITHDRAW_DESIRE > 0.64, "the walk home beats the hunt")
+	T.ok(R.WINDOW_END_PUSH_CAP < 0.5, "the push stays under farm's withdraw")
+end)
+
 T.test("low tower in reach: a finish target whatever the lane (game 106 fix A.2, 35:44)", function()
 	local R = rules()
 	-- Sniper at full HP 346 from Dire's T4 at 409 HP (16%), no enemy hero there.

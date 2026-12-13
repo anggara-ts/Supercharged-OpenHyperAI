@@ -215,6 +215,26 @@ function Rules.SpecialUnitCapExempt(specialWhy, tombstonePriority, hp, hitsLeft)
 	return nil
 end
 
+-- Help-core after a push window (#12, game 131 t=710-716: Lina's help-core at 0.50-0.77 took her back to Dire's
+-- bottom T1 after `advantage-end why=respawn`, while Muerta retreated; she died 1v3 at t=727). While push.lua's
+-- window-end withdraw walks this bot home (s.withdraw), help-core does not take it deeper into their half: only when
+-- the target is no deeper than the bot (s.deeper false: not nearer their Ancient) or the core fights within
+-- HELP_CORE_FIGHT_RADIUS of the bot (s.coreDist, s.coreFights: hit by or hitting an enemy hero) and the fight read wins
+-- (s.stronger). Returns help, why: no-withdraw / not-deeper / core-wins, or enemy-half-after-window.
+Rules.HELP_CORE_FIGHT_RADIUS = 1200
+function Rules.HelpCoreAfterWindow(s)
+	if not s.withdraw then
+		return true, "no-withdraw"
+	end
+	if not s.deeper then
+		return true, "not-deeper"
+	end
+	if (s.coreDist or math.huge) <= Rules.HELP_CORE_FIGHT_RADIUS and s.coreFights and s.stronger then
+		return true, "core-wins"
+	end
+	return false, "enemy-half-after-window"
+end
+
 -- Courier hunt (#165, game 067: Vengeful Spirit walked to the top power-rune spot past a visible enemy courier). Before,
 -- the hunt was off in the laning phase and only looked within attack range + 2x level + 20 (680 for an attack range of
 -- 650 at level 5). In the laning phase it now looks within attack range + COURIER_LANE_EXTRA when no enemy hero is within
