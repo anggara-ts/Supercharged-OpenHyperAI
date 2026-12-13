@@ -133,6 +133,8 @@ local botLevel, hpRatio, nearbyEnemies, nearbyAllies
 local HuskarFight = require(GetScriptDirectory() .. "/lib/systems/huskar_fight")
 local innerFireCost = 0
 function X.SkillsComplement()
+	-- Live game 132: the result of a spear on a hero, and the end of its hold (huskar_fight.lua SpearTick).
+	HuskarFight.SpearTick(bot)
 	-- #410 (maintainer, 2026-12-12: "make huskar's last will is to fight to death instead of running"): in a stand
 	-- he hits the hero he kills fastest in reach, and in a trade he hits the enemy creeps back when no creep of ours
 	-- is near. Before the ability guard below: the order is an attack. [SHy-HUSKAR] hit-back.
@@ -188,11 +190,29 @@ function X.SkillsComplement()
 	local spearWhy
 	burningSpearDesire, burningSpearTarget, spearWhy = X.ConsiderW()
 	if burningSpearDesire > 0 then
+		local spearName = X.SpearWhy(spearWhy)
+		-- Live game 132: no harass spear while the fight read says leave (the spear walk replaced the walk out), nor
+		-- for 2 s on a hero whose last spear timed out without a hit (no chase). [SHy-HUSKAR] spear-skip why=leave|missed.
+		if spearName == "harass" and Fu.IsValidHero(burningSpearTarget) then
+			local skipWhy = HuskarFight.SpearHarassSkip(bot, burningSpearTarget)
+			if skipWhy ~= nil then
+				X.LogSpearSkip(skipWhy, #bot:GetNearbyCreeps(500, false), burningSpearTarget)
+				return
+			end
+		end
 		X.LogSpear(burningSpearTarget, spearWhy)
 		bot:Action_ClearActions(true)
 		bot:ActionQueue_UseAbilityOnEntity(burningSpearAbility, burningSpearTarget)
+		-- On a hero: hold his other orders until the swing is out, and read whether it landed (live game 132).
+		-- [SHy-HUSKAR] spear-result.
+		HuskarFight.SpearOrdered(bot, burningSpearTarget, spearName)
 		return
 	end
+end
+-- While the spear hold is on (bot._castHoldUntil) the item think runs only this, not SkillsComplement: the hold's
+-- release checks and the spear's result line (huskar_fight.lua SpearTick).
+function X.CastHoldTick()
+	HuskarFight.SpearTick(bot)
 end
 function X.ConsiderHW()
 	if
@@ -356,18 +376,21 @@ local SPEAR_WHY = {
 	["W打野消耗"] = "jungle",
 	["W带线"] = "push",
 }
-function X.LogSpear(target, reason)
-	local why = "fight"
-	if type(reason) == "string" then
-		why = "other"
-		for prefix, name in pairs(SPEAR_WHY) do
-			-- a plain find, not a prefix: the last-hit reason starts with the hit damage ("123W对线补刀:45")
-			if reason:find(prefix, 1, true) ~= nil then
-				why = name
-				break
-			end
+-- The reason name of a spear (the log's why=): a cast without a reason string is a fight spear.
+function X.SpearWhy(reason)
+	if type(reason) ~= "string" then
+		return "fight"
+	end
+	for prefix, name in pairs(SPEAR_WHY) do
+		-- a plain find, not a prefix: the last-hit reason starts with the hit damage ("123W对线补刀:45")
+		if reason:find(prefix, 1, true) ~= nil then
+			return name
 		end
 	end
+	return "other"
+end
+function X.LogSpear(target, reason)
+	local why = X.SpearWhy(reason)
 	local now = DotaTime()
 	local log = X._spearLog
 	-- One line per cast (game 105: each harass spear also printed why=fight in the same second, at 4:25, 4:28, 6:15
@@ -400,7 +423,8 @@ function X.LogSpear(target, reason)
 	)
 end
 -- Lane harass spear held back (game 104: only 3 harass spears in lane, and no line told which gate held them):
--- [SHy-HUSKAR] t= huskar spear-skip why=hp|tower|creep-hit|no-ally-creep|no-target hp= allyCreeps= enemy= enemyDist=,
+-- [SHy-HUSKAR] t= huskar spear-skip why=hp|tower|creep-hit|no-ally-creep|no-target|leave|missed hp= allyCreeps= enemy=
+-- enemyDist= (leave / missed: live game 132, HuskarRules.SpearHarassSkip),
 -- when the why changes (at most every 1s), else at most every 8s. Only while laning (level 6 or less) with an enemy
 -- hero near. enemyDist: the nearest enemy hero (-1: none), so a no-target skip shows how far past the harass radius
 -- the enemy stood.

@@ -1495,6 +1495,62 @@ T.test("huskar_fight: a Life Break into two commits, a burst ends it (live game 
 	T.eq(bot._huskarBreakErr, nil, "no tracker error")
 end)
 
+T.test("huskar_rules: live game 132, a spear on a hero holds his orders until the swing is out", function()
+	local R = rules()
+	-- t=232 `spear why=harass target=muerta dist=696`: AttackRange 400, MovementSpeed 290, AttackAnimationPoint 0.3
+	-- (npc_dota_hero_huskar.txt). He walks 296 in 1.02 s, then swings: 1.32 s, plus the margin.
+	T.near(R.SpearWalkSeconds(696, 400, 290), 296 / 290, 1e-6, "the walk from 696")
+	T.near(R.SpearWalkSeconds(696, 400, 290) + R.SPEAR_ATTACK_POINT, 1.32, 0.01, "walk + attack point")
+	T.near(R.SpearHoldSeconds(696, 400, 290), 1.32 + R.SPEAR_HOLD_MARGIN, 0.01, "the hold")
+	T.ok(R.SpearHoldSeconds(696, 400, 290) <= R.SPEAR_HOLD_CAP, "under the cap")
+	T.eq(R.SpearWalkSeconds(258, 400, 290), 0, "t=238: 258 away, already in range: no walk")
+	T.near(R.SpearHoldSeconds(258, 400, 290), R.SPEAR_ATTACK_POINT + R.SPEAR_HOLD_MARGIN, 1e-6, "the swing only")
+	T.eq(R.SpearHoldSeconds(1000, 400, 290), R.SPEAR_HOLD_CAP, "600 to walk: capped, no long chase")
+	T.eq(R.SpearHoldSeconds(696, 400, 0), R.SPEAR_HOLD_CAP, "no move speed read: capped, no division by zero")
+	-- The result is read after the hold and the projectile's flight (ProjectileSpeed 1400 over 400: 0.29 s), so the
+	-- far spears this is about are not read as misses before they land; never before 1.2 s.
+	local hold = R.SpearHoldSeconds(696, 400, 290)
+	T.near(R.SpearResultSeconds(hold, 400), hold + 400 / 1400 + R.SPEAR_RESULT_MARGIN, 1e-6, "far: after the flight")
+	T.eq(R.SpearResultSeconds(0.4, 400), R.SPEAR_RESULT_MIN, "near: 1.2 s")
+
+	-- A hit: a new burn, one more stack, a refreshed burn or an HP drop. A burn already on him is not one.
+	local function hit(extra)
+		return R.SpearHit(with({ has0 = false, stacks0 = 0, left0 = 0, hp0 = 600, hp = 600 }, extra))
+	end
+	T.eq(hit({ has = true, stacks = 1, left = 8 }), "debuff", "a new burn")
+	T.eq(hit({ has0 = true, stacks0 = 1, left0 = 5, has = true, stacks = 2, left = 5 }), "debuff", "one more stack")
+	T.eq(hit({ has0 = true, stacks0 = 0, left0 = 5, has = true, stacks = 0, left = 8 }), "debuff", "a refreshed burn")
+	T.eq(
+		hit({ has0 = true, stacks0 = 1, left0 = 5, has = true, stacks = 1, left = 4 }),
+		nil,
+		"the old burn ticking down"
+	)
+	T.eq(hit({ hp = 560 }), "hp", "HP dropped")
+	T.eq(hit({ hp = 597 }), nil, "3 HP is noise")
+	-- t=232-244: Muerta 0.76 to 0.81, the spear never landed.
+	T.eq(hit({ hp = 640 }), nil, "HP went up: no hit")
+
+	-- When the hold ends.
+	local function ends(extra)
+		return R.SpearHoldEnd(with({ now = 10, holdUntil = 11, verdict = "trade" }, extra))
+	end
+	T.eq(ends(), nil, "walking up in a trade: held")
+	T.eq(ends({ now = 11 }), "time", "time up")
+	T.eq(ends({ hit = true }), "hit", "it landed")
+	T.eq(ends({ gone = true }), "dead", "the target died")
+	T.eq(ends({ unseen = true }), "unseen", "out of sight")
+	-- t=250: `fight-read verdict=leave why=early-two ... on=2`: his own leave walk and Inner Fire need the think back.
+	T.eq(ends({ verdict = "leave" }), "leave", "the read says leave")
+	T.eq(ends({ retreating = true }), "retreat", "the retreat mode runs (its Think is not paused)")
+
+	-- A harass spear held back: a leave, or 2 s after a spear on the same hero timed out.
+	T.eq(R.SpearHarassSkip("leave", false, 10, nil), "leave", "leave")
+	T.eq(R.SpearHarassSkip("trade", true, 11, 10), "missed", "1 s after a miss on him")
+	T.eq(R.SpearHarassSkip("trade", true, 12, 10), nil, "2 s after: again")
+	T.eq(R.SpearHarassSkip("trade", false, 11, 10), nil, "another hero: yes")
+	T.eq(R.SpearHarassSkip("trade", false, 11, nil), nil, "no miss: yes")
+end)
+
 T.test("huskar_rules: game 129, a kill needs range and even numbers", function()
 	local R = rules()
 	-- t=2120: `fight-read verdict=kill why=wins hp=2119 hpr=0.95 floor=733 runDmg=0 runSecs=2.0 dps=489 regen=19

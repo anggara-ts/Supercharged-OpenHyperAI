@@ -1459,6 +1459,158 @@ function HuskarFight.LifeBreakGate(bot, target, ability)
 	return ok
 end
 
+-- Burning Spear on a hero holds his other orders until the swing is out (live game 132, maintainer at about 4:00:
+-- "huskar attack cancelling to a hero, not actually hit muerta"; values and reasons in huskar_rules.lua SpearHoldSeconds).
+-- The hold is the shared cast hold (bot._castHoldUntil): global_overrides.lua OhaCastGuard skips our mode Thinks (the
+-- laning wait spot, lh-prep and harass reset, team roam, the attack override) and the item think returns before the
+-- last-hit timing, the last-hit overlay, the kite step, his items and his spells; it calls hero_huskar.lua
+-- X.CastHoldTick, which runs HuskarFight.SpearTick. The retreat mode's Think is not paused, so a retreat ends the hold.
+-- Log: [SHy-HUSKAR] t= huskar spear-result target= hit=yes|no by=debuff|hp|- why= dist0= secs= hold= end= hp0= hp=
+--   once per spear on a hero: when it lands, or SpearResultSeconds after the order (end= why the hold ended:
+--   hit|dead|unseen|leave|retreat|time|next, or "none" when no hold was set: a leave read at the order)
+
+-- The burn on the target: present, stack count, seconds left.
+local function BurnState(target)
+	local index = target:GetModifierByName(SPEAR_BURN)
+	if index == nil or index < 0 then
+		return false, 0, 0
+	end
+	return true, target:GetModifierStackCount(index) or 0, target:GetModifierRemainingDuration(index) or 0
+end
+
+local function ReleaseSpearHold(bot, watch, now, why)
+	if not watch.held then
+		return
+	end
+	watch.held = false
+	watch.endWhy = why
+	watch.endAt = now
+	-- Only our own hold: another hold set since then keeps its time.
+	if bot._castHoldUntil == watch.holdUntil then
+		bot._castHoldUntil = nil
+	end
+end
+
+local function SpearResult(bot, watch, now, endWhy)
+	ReleaseSpearHold(bot, watch, now, endWhy)
+	bot._huskarSpear = nil
+	if watch.hitBy == nil and watch.endWhy == "time" then
+		bot._huskarSpearMiss = { target = watch.target, at = now }
+	end
+	Say(
+		string.format(
+			"[SHy-HUSKAR] t=%.0f huskar spear-result target=%s hit=%s by=%s why=%s dist0=%d secs=%.1f hold=%.2f end=%s hp0=%d hp=%d",
+			now,
+			watch.name,
+			watch.hitBy ~= nil and "yes" or "no",
+			watch.hitBy or "-",
+			tostring(watch.why),
+			Int(watch.dist0),
+			now - watch.at,
+			watch.hold,
+			watch.endWhy or "none",
+			Int(watch.hp0),
+			Int(watch.hp or -1)
+		)
+	)
+end
+
+-- hero_huskar.lua calls this after a spear order. target: the spear's target; why: the reason name of its log line.
+-- On a hero it starts the watch for the result line and, unless the read says leave, the hold.
+function HuskarFight.SpearOrdered(bot, target, why)
+	if target == nil or target:IsNull() or not target:IsHero() then
+		return
+	end
+	local now = DotaTime()
+	local watch = bot._huskarSpear
+	if watch ~= nil then
+		-- A new spear before the last one was read (a new target, or the hold ended): the old one is read now.
+		SpearResult(bot, watch, now, "next")
+	end
+	local dist = GetUnitToUnitDistance(bot, target)
+	local range = bot:GetAttackRange() or 400
+	local hold = Rules.SpearHoldSeconds(dist, range, bot:GetCurrentMovementSpeed())
+	local has, stacks, left = BurnState(target)
+	watch = {
+		target = target,
+		name = Short(target),
+		why = why,
+		at = now,
+		dist0 = dist,
+		hold = hold,
+		hp0 = target:GetHealth(),
+		has0 = has,
+		stacks0 = stacks,
+		left0 = left,
+		resolveAt = now + Rules.SpearResultSeconds(hold, range),
+	}
+	bot._huskarSpear = watch
+	local read = HuskarFight.Read(bot)
+	if read ~= nil and read.verdict == "leave" then
+		return
+	end
+	watch.held = true
+	watch.holdUntil = now + hold
+	bot._castHoldUntil = watch.holdUntil
+end
+
+-- Every think, from the top of hero_huskar.lua SkillsComplement and from X.CastHoldTick while the hold is on: is the
+-- spear in, does the hold end, is it time for the result line.
+function HuskarFight.SpearTick(bot)
+	local watch = bot._huskarSpear
+	if watch == nil then
+		return
+	end
+	local now = DotaTime()
+	local target = watch.target
+	local gone = target == nil or target:IsNull() or not target:IsAlive()
+	local unseen = not gone and not target:CanBeSeen()
+	if not gone and not unseen and watch.hitBy == nil then
+		local has, stacks, left = BurnState(target)
+		watch.hp = target:GetHealth()
+		watch.hitBy = Rules.SpearHit({
+			has0 = watch.has0,
+			stacks0 = watch.stacks0,
+			left0 = watch.left0,
+			hp0 = watch.hp0,
+			has = has,
+			stacks = stacks,
+			left = left,
+			hp = watch.hp,
+		})
+	end
+	if watch.held then
+		local read = HuskarFight.Read(bot)
+		local why = Rules.SpearHoldEnd({
+			now = now,
+			holdUntil = watch.holdUntil,
+			gone = gone,
+			unseen = unseen,
+			hit = watch.hitBy ~= nil,
+			verdict = read ~= nil and read.verdict or nil,
+			retreating = bot:GetActiveMode() == BOT_MODE_RETREAT,
+		})
+		if why ~= nil then
+			ReleaseSpearHold(bot, watch, now, why)
+		end
+	end
+	if watch.hitBy ~= nil or gone or now >= watch.resolveAt then
+		SpearResult(bot, watch, now, gone and "dead" or nil)
+	end
+end
+
+-- Is a harass spear on this hero held back (HuskarRules.SpearHarassSkip)? Returns the reason or nil.
+function HuskarFight.SpearHarassSkip(bot, target)
+	local read = HuskarFight.Read(bot)
+	local miss = bot._huskarSpearMiss
+	return Rules.SpearHarassSkip(
+		read ~= nil and read.verdict or nil,
+		miss ~= nil and miss.target == target,
+		DotaTime(),
+		miss ~= nil and miss.at or nil
+	)
+end
+
 -- Every hook is guarded: an error in one must not take his casts, the laning think or the last will with it. One
 -- line per bot and hook: [SHy-HUSKAR] t= huskar <hook> error=.
 local function Guarded(name, fn, fallback, fallback2)
@@ -1489,5 +1641,8 @@ HuskarFight.LogInnerFire = Guarded("inner-fire-log", HuskarFight.LogInnerFire)
 HuskarFight.CanSpam = Guarded("spam-gate", HuskarFight.CanSpam, false)
 HuskarFight.LifeBreakGate = Guarded("life-break-gate", HuskarFight.LifeBreakGate, true)
 HuskarFight.StandTarget = Guarded("stand-target", HuskarFight.StandTarget)
+HuskarFight.SpearOrdered = Guarded("spear-hold", HuskarFight.SpearOrdered)
+HuskarFight.SpearTick = Guarded("spear-tick", HuskarFight.SpearTick)
+HuskarFight.SpearHarassSkip = Guarded("spear-harass-skip", HuskarFight.SpearHarassSkip)
 
 return HuskarFight

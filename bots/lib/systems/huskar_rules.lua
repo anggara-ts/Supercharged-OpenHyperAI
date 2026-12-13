@@ -915,6 +915,107 @@ function HuskarRules.LeaveStuck(verdict, moved, secs, disabled, retreating)
 		and (moved or 0) < HuskarRules.LEAVE_STUCK_MOVE
 end
 
+-- Burning Spear on a hero (live game 132, maintainer at about 4:00: "huskar attack cancelling to a hero, not actually
+-- hit muerta"). The spear is an attack modifier (npc_dota_hero_huskar.txt: huskar_burning_spear is UNIT_TARGET |
+-- AUTOCAST | ATTACK, cast point 0), so a spear order is an attack order: from 600-700 away he walks 200-300 first and
+-- then swings (AttackAnimationPoint 0.3). The laning mode's own orders (the wait spot, lh-prep, the harass reset, the
+-- last-hit overlay) replaced it before the swing: t=232-249 four harass spears on Muerta and Shadow Demon from 632-696
+-- away, and Muerta's HP went up (0.76 to 0.81). Now the order holds his other orders (the cast hold that pauses our
+-- mode Thinks and the item think, global_overrides.lua OhaCastGuard) until the swing is out.
+-- Game data, npc_dota_hero_huskar.txt (2026-12-11): AttackRange 400, AttackAnimationPoint 0.3, ProjectileSpeed 1400,
+-- MovementSpeed 290.
+HuskarRules.SPEAR_ATTACK_POINT = 0.3
+HuskarRules.SPEAR_PROJECTILE_SPEED = 1400
+-- Judgement values: the hold's margin past the attack point, its cap (a target walking away is not chased longer),
+-- the earliest result check and its margin past the projectile's flight, and how long a harass spear on the same hero
+-- waits after one that timed out without a hit (the lane gets its orders back instead of a chase).
+HuskarRules.SPEAR_HOLD_MARGIN = 0.1
+HuskarRules.SPEAR_HOLD_CAP = 1.5
+HuskarRules.SPEAR_RESULT_MIN = 1.2
+HuskarRules.SPEAR_RESULT_MARGIN = 0.2
+HuskarRules.SPEAR_RETRY_SECONDS = 2
+
+-- Seconds he walks before the target is in his attack range: (dist - attackRange) / moveSpeed, never negative.
+function HuskarRules.SpearWalkSeconds(dist, attackRange, moveSpeed)
+	local walk = math.max(0, (dist or 0) - (attackRange or 400))
+	return walk / math.max(100, moveSpeed or 290)
+end
+
+-- How long a spear order on a hero holds his other orders: the walk, the attack point and a margin, capped.
+-- attackPoint: nil reads SPEAR_ATTACK_POINT.
+function HuskarRules.SpearHoldSeconds(dist, attackRange, moveSpeed, attackPoint)
+	local secs = HuskarRules.SpearWalkSeconds(dist, attackRange, moveSpeed)
+		+ (attackPoint or HuskarRules.SPEAR_ATTACK_POINT)
+		+ HuskarRules.SPEAR_HOLD_MARGIN
+	return math.min(HuskarRules.SPEAR_HOLD_CAP, secs)
+end
+
+-- When the result of a spear is read: after the hold, the projectile's flight over his attack range and a margin, and
+-- never before SPEAR_RESULT_MIN.
+function HuskarRules.SpearResultSeconds(hold, attackRange)
+	local flight = (attackRange or 400) / HuskarRules.SPEAR_PROJECTILE_SPEED
+	return math.max(HuskarRules.SPEAR_RESULT_MIN, (hold or 0) + flight + HuskarRules.SPEAR_RESULT_MARGIN)
+end
+
+-- Did the spear land? s: { has0, stacks0, left0, hp0 } at the order and { has, stacks, left, hp } now, where has /
+-- stacks / left are modifier_huskar_burning_spear_debuff on the target (present, stack count, seconds left). The burn
+-- may already be on the target from an earlier spear, so presence alone is not a hit: a new burn, one more stack or a
+-- refreshed duration is (how the stacks and the duration move per spear is unverified on the bot API). An HP drop of
+-- more than SPEAR_HIT_HP counts too (an ally's damage reads the same; the log says which). Returns "debuff", "hp" or nil.
+HuskarRules.SPEAR_HIT_HP = 5
+HuskarRules.SPEAR_REFRESH = 0.5
+function HuskarRules.SpearHit(s)
+	if s.has and not s.has0 then
+		return "debuff"
+	end
+	if s.has and ((s.stacks or 0) > (s.stacks0 or 0) or (s.left or 0) > (s.left0 or 0) + HuskarRules.SPEAR_REFRESH) then
+		return "debuff"
+	end
+	if s.hp ~= nil and s.hp0 ~= nil and s.hp < s.hp0 - HuskarRules.SPEAR_HIT_HP then
+		return "hp"
+	end
+	return nil
+end
+
+-- Does the hold end now? s: { now, holdUntil, gone (the target handle is gone or dead), unseen, hit (SpearHit gave a
+-- reason), verdict (the fight read's), retreating (the retreat mode is active: its Think is not paused by the hold,
+-- and his own escape spells and leave walk are) }. Returns the reason ("dead" | "unseen" | "hit" | "leave" | "retreat"
+-- | "time") or nil.
+function HuskarRules.SpearHoldEnd(s)
+	if s.gone then
+		return "dead"
+	end
+	if s.unseen then
+		return "unseen"
+	end
+	if s.hit then
+		return "hit"
+	end
+	if s.verdict == "leave" then
+		return "leave"
+	end
+	if s.retreating then
+		return "retreat"
+	end
+	if (s.now or 0) >= (s.holdUntil or 0) then
+		return "time"
+	end
+	return nil
+end
+
+-- Is a harass spear on a hero held back? verdict: the fight read's; sameTarget: the hero of the last spear that timed
+-- out without a hit; now / missAt: when that was. Returns "leave" (the read says leave: the spear walk would replace
+-- his walk out), "missed" (SPEAR_RETRY_SECONDS after a spear on the same hero timed out) or nil.
+function HuskarRules.SpearHarassSkip(verdict, sameTarget, now, missAt)
+	if verdict == "leave" then
+		return "leave"
+	end
+	if sameTarget and missAt ~= nil and (now or 0) < missAt + HuskarRules.SPEAR_RETRY_SECONDS then
+		return "missed"
+	end
+	return nil
+end
+
 -- Seconds without an attack inside an episode: his idle time, never longer than the episode (game 128 t=259: a
 -- 2.4 s stand reported idleMax=89.9, the time since an attack long before it).
 function HuskarRules.IdleIn(idle, now, start)
