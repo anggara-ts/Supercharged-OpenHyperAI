@@ -604,21 +604,76 @@ T.test("join fight: too few of us at the tower still hold, engaged or not (#303,
 	action, why = decide(R, { enemies = 5, present = 5, grouped = 2, towerHp = 0.3, engaged = 2 })
 	T.eq(action, "hold", "tower falling, outnumbered")
 	T.eq(why, "tower-falling-outnumbered")
+	-- A bot alone at a falling tower against 4+ (game 121) with enough of ours there: waits while nobody fights, joins
+	-- once others fight (a choice of this fix, flagged on the PR).
+	action, why = decide(R, { enemies = 4, present = 3, grouped = 1, towerHp = 0.3 })
+	T.eq(why, "waiting-for-group", "alone at a falling tower, nobody engaged")
+	action, why = decide(R, { enemies = 4, present = 3, grouped = 1, towerHp = 0.3, engaged = 1 })
+	T.eq(action, "initiate", "alone at a falling tower, others fighting")
+	T.eq(why, "join-fight")
 end)
 
-T.test("join fight: an ally is engaged when it attacks a hero, or is hit and not retreating", function()
+T.test("join fight: an ally is engaged when it attacks a hero, or is hit and neither retreating nor holding", function()
 	local R = rules()
-	T.eq(R.IsEngaged(true, false, false), true, "attacking")
-	T.eq(R.IsEngaged(false, true, false), true, "hit, holding")
-	T.eq(R.IsEngaged(false, true, true), false, "hit while retreating")
-	T.eq(R.IsEngaged(false, false, false), false, "idle")
-	T.eq(R.IsEngaged(true, false, true), true, "attacking while its mode reads retreat")
+	T.eq(R.IsEngaged(true, false, false, false), true, "attacking")
+	T.eq(R.IsEngaged(false, true, false, false), true, "hit, in the fight")
+	T.eq(R.IsEngaged(false, true, true, false), false, "hit while retreating")
+	T.eq(R.IsEngaged(false, false, false, false), false, "idle")
+	T.eq(R.IsEngaged(true, false, true, false), true, "attacking while its mode reads retreat")
+	-- Templar Assassin at t=847: poked while holding behind the tower (pressed_by=techies), not a fight to join.
+	T.eq(R.IsEngaged(false, true, false, true), false, "hit while holding")
+	T.eq(R.IsEngaged(true, false, false, true), false, "a holder's chip right-click")
+end)
+
+T.test("join fight: the engaged read on stub heroes (count, target, nearest ally)", function()
+	local R = rules()
+	local Stub = T.stub
+	local ours = GetTeam()
+	local theirs = ours == TEAM_RADIANT and TEAM_DIRE or TEAM_RADIANT
+	local function hero(name, team, x)
+		return Stub.newUnit({ name = "npc_dota_hero_" .. name, team = team, loc = Vector(x, 0, 0) })
+	end
+	local function isValidHero(unit)
+		return unit ~= nil and unit:IsAlive() and unit:IsHero()
+	end
+	local function hit()
+		return true
+	end
+	local bot = hero("bex", ours, 0)
+	local techies, dazzleFoe = hero("techies", theirs, 1500), hero("visage", theirs, 1000)
+	local attacker = hero("huskar", ours, 500)
+	attacker.GetAttackTarget = function()
+		return techies
+	end
+	local struck = hero("dazzle", ours, 800)
+	struck.WasRecentlyDamagedByAnyHero = hit
+	local holder = hero("templar_assassin", ours, 300)
+	holder.WasRecentlyDamagedByAnyHero = hit
+	holder._laneChipState = { untilTime = DotaTime() + 1 }
+	local runner = hero("lion", ours, 200)
+	runner.WasRecentlyDamagedByAnyHero = hit
+	runner.GetActiveMode = function()
+		return BOT_MODE_RETREAT
+	end
+	local count, target, nearAlly = R.EngagedAllies(
+		bot,
+		{ bot, attacker, struck, holder, runner },
+		{ techies, dazzleFoe },
+		isValidHero
+	)
+	T.eq(count, 2, "the attacker and the struck ally; not the bot, the holder or the runner")
+	T.eq(target, dazzleFoe, "the struck ally's nearest enemy is nearer the bot than the attacker's target")
+	T.eq(nearAlly, attacker, "the nearest engaged ally")
+	count, target, nearAlly = R.EngagedAllies(bot, { bot, holder, runner }, { techies }, isValidHero)
+	T.eq(count, 0, "nobody engaged")
+	T.eq(target, nil)
+	T.eq(nearAlly, nil)
 end)
 
 T.test("defend.lua reads the engaged allies, joins the fight and logs engaged=", function()
 	local src = T.read("bots/lib/systems/defend.lua")
 	T.ok(
-		string.find(src, "Fu.TeamGroup.EngagedAllies(bot, allies, enemies)", 1, true) ~= nil,
+		string.find(src, "Fu.TeamGroup.EngagedAllies(bot, allies, enemies, Fu.IsValidHero)", 1, true) ~= nil,
 		"engaged read at the tower"
 	)
 	T.ok(string.find(src, "engaged = engaged,", 1, true) ~= nil, "passed to LaneDecision")

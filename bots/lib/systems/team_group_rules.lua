@@ -98,10 +98,11 @@ TeamGroupRules.FOG_CREEP_FRONT = 150
 -- and Dazzle fought four Radiant heroes in the river in front of the tower while Bex, enemies=4 present=3 grouped=2
 -- need=3, held 700 behind it on "waiting-for-group"; maintainer: "min 14 bex standing behind mid t1 when her allies in
 -- team fight"; Dazzle died at t=850). With enough of us at the tower (present >= need) and at least JOIN_ENGAGED other
--- allies there engaged (IsEngaged: attacking an enemy hero, or hit by a hero in the last ENGAGED_SECONDS while not
--- retreating), a bot not grouped with them goes to the fight instead of waiting for them to come to it. This goes in
--- with fewer than BIG_PUSH_MIN_GROUPED grouped against 4+: the others at the tower are already in. Map-scale choices,
--- not game data; the engaged read is unverified until a game.
+-- allies there engaged (IsEngaged: attacking an enemy hero, or hit by a hero in the last ENGAGED_SECONDS while neither
+-- retreating nor holding behind the tower itself), a bot not grouped with them goes to the fight instead of waiting for
+-- them to come to it. This goes in with fewer than BIG_PUSH_MIN_GROUPED grouped against 4+, and a bot alone at a
+-- falling tower against 4+ (the game 121 hold) joins too when enough of us are there and others fight: the others at
+-- the tower are already in. Map-scale choices, not game data; the engaged read is unverified until a game.
 TeamGroupRules.JOIN_ENGAGED = 1
 TeamGroupRules.ENGAGED_SECONDS = 2
 
@@ -241,8 +242,14 @@ function TeamGroupRules.LaneDecision(s)
 end
 
 -- Is an ally in the fight? attacking: its attack target is an enemy hero; hit: a hero damaged it in the last
--- ENGAGED_SECONDS; retreating: its active mode is retreat (hit while running away is not a fight to join).
-function TeamGroupRules.IsEngaged(attacking, hit, retreating)
+-- ENGAGED_SECONDS; retreating: its active mode is retreat; holding: it holds behind the tower itself this second
+-- (LaneGroupHold's bot._laneChipState). Hit while running away, or poked while holding (Templar Assassin at t=847 of
+-- live game 138, `lane-hold ... pressed_by=techies`), is not a fight to join: two poked holders would otherwise read
+-- each other as engaged and walk in spread. Neither is a holder's chip right-click from behind the tower (ChipAct).
+function TeamGroupRules.IsEngaged(attacking, hit, retreating, holding)
+	if holding then
+		return false
+	end
 	if attacking then
 		return true
 	end
@@ -540,24 +547,25 @@ function TeamGroupRules.PresentList(heroes, location)
 	return kept
 end
 
--- The others of allies (our heroes at the tower) already in the fight there (IsEngaged), live game 138. Returns the
--- count, the enemy hero to join on (an engaged ally's attack target, else the enemy of enemies nearest that ally; of
--- those, the one nearest the bot; nil when none) and the engaged ally nearest the bot (nil when none). The attack target
--- works on an ally's handle, a human's too (docs/BOT_API_RUNTIME.md); WasRecentlyDamagedByAnyHero is read on the
--- ally's own handle (on an enemy's handle the by-hero read never reads true, same doc).
-function TeamGroupRules.EngagedAllies(bot, allies, enemies)
+-- The others of allies (our heroes at the tower, our team members) already in the fight there (IsEngaged), live game
+-- 138. Returns the count, the enemy hero to join on (an engaged ally's attack target, else the enemy of enemies nearest
+-- that ally; of those, the one nearest the bot; nil when none) and the engaged ally nearest the bot (nil when none).
+-- isValidHero checks every enemy handle read (defend.lua passes Fu.IsValidHero). The attack target works on an ally's
+-- handle, a human's too (docs/BOT_API_RUNTIME.md); WasRecentlyDamagedByAnyHero is read on the ally's own handle (on an
+-- enemy's handle the by-hero read never reads true, same doc).
+function TeamGroupRules.EngagedAllies(bot, allies, enemies, isValidHero)
 	local count, target, targetDist, nearAlly, nearAllyDist = 0, nil, math.huge, nil, math.huge
-	local team = GetTeam()
+	local team, now = GetTeam(), DotaTime()
 	for _, ally in ipairs(allies or {}) do
-		if ally ~= bot and ally ~= nil and ally:IsAlive() then
+		if ally ~= bot and ally ~= nil and not ally:IsNull() and ally:IsAlive() then
 			local attackTarget = ally:GetAttackTarget()
-			local attacking = attackTarget ~= nil
-				and attackTarget:IsHero()
-				and attackTarget:GetTeam() ~= team
-				and attackTarget:IsAlive()
-			local retreating = ally:IsBot() and ally:GetActiveMode() == BOT_MODE_RETREAT
+			local attacking = isValidHero(attackTarget) and attackTarget:GetTeam() ~= team
+			local isBot = ally:IsBot()
+			local retreating = isBot and ally:GetActiveMode() == BOT_MODE_RETREAT
+			local chipState = ally._laneChipState
+			local holding = chipState ~= nil and now <= (chipState.untilTime or -999)
 			local hit = ally:WasRecentlyDamagedByAnyHero(TeamGroupRules.ENGAGED_SECONDS)
-			if TeamGroupRules.IsEngaged(attacking, hit, retreating) then
+			if TeamGroupRules.IsEngaged(attacking, hit, retreating, holding) then
 				count = count + 1
 				local allyDist = GetUnitToUnitDistance(bot, ally)
 				if allyDist < nearAllyDist then
@@ -567,7 +575,7 @@ function TeamGroupRules.EngagedAllies(bot, allies, enemies)
 				if foe == nil then
 					local foeDist = math.huge
 					for _, enemy in ipairs(enemies or {}) do
-						if enemy ~= nil and enemy:IsAlive() then
+						if isValidHero(enemy) then
 							local d = GetUnitToUnitDistance(ally, enemy)
 							if d < foeDist then
 								foe, foeDist = enemy, d

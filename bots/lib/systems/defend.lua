@@ -2991,7 +2991,7 @@ local function LaneDefendThink(bot, lane, building, info)
 		-- A grouped push (3+ heroes) at the tower: gather first, go in only with allies grouped that can follow up (#303).
 		local group = nil
 		-- Our others at the tower already in the fight there: a bot not grouped with them joins (live game 138).
-		local engaged, joinTarget, joinAlly = Fu.TeamGroup.EngagedAllies(bot, allies, enemies)
+		local engaged, joinTarget, joinAlly = Fu.TeamGroup.EngagedAllies(bot, allies, enemies, Fu.IsValidHero)
 		do
 			local towerHp = Fu.GetHP(building)
 			local action, why, need, floor = Fu.TeamGroup.LaneDecision({
