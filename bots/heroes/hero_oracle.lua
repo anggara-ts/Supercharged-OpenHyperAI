@@ -149,6 +149,7 @@ function X.SkillsComplement()
 	if falsePromiseDesire > 0 then
 		Fu.SetQueuePtToINT(bot, true)
 		bot:ActionQueue_UseAbilityOnEntity(falsePromiseAbility, falsePromiseTarget)
+		pcall(Fu.NoteSaveCast, bot, falsePromiseAbility, falsePromiseTarget)
 		return
 	end
 	purifyingFlamesDesire, purifyingFlamesTarget = X.ConsiderE()
