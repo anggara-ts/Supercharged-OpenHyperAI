@@ -211,6 +211,84 @@ T.test("tp aim: a covered landing moves one tower in, one enemy hero does not (#
 	T.eq(R.DefendAim({}, FOUNTAIN, front, {}, counter({})), nil, "no tower")
 end)
 
+-- #328 (game 132 fix): a lane with no T1-T3 left. Radiant base, approximate: the T4 at (-5392,-5192) is backed out of
+-- game 132's "tower=t4 land=-5904,-5669" lines (700 toward the fountain); the other T4, the Ancient and the mid
+-- barracks are placed by hand between the mid T3 (-4640,-4145, from its land= line) and the T4s.
+local BASE_T4S = { { x = -5392, y = -5192 }, { x = -5700, y = -4870 } }
+local BASE_ANCIENT = { x = -5900, y = -5450 }
+local MID_RAX = { { x = -4900, y = -4350 }, { x = -4450, y = -4650 } }
+local function dist(ax, ay, b)
+	return math.sqrt((ax - b.x) ^ 2 + (ay - b.y) ^ 2)
+end
+
+T.test("tp aim: a lane without T1-T3 lands behind its standing barracks, not a T4 (#328, game 132 t=2949)", function()
+	local R = rules()
+	-- Game 132 t=2949: Shadow Demon's mid defend TP went behind a T4 while the mid range barracks stood until t=3297.
+	local front = { x = -4500, y = -4000 }
+	local list, base = R.BaseTargets(MID_RAX, BASE_T4S, FOUNTAIN, BASE_ANCIENT, front, {})
+	T.eq(base, "rax-up")
+	T.eq(list[1].label, "rax")
+	T.eq(list[1].tier, 3, "a T3-depth pick: the base count radius")
+	T.eq(#list, 3, "the T4s stay as the covered fallback")
+	local pick, tried = R.DefendAim(list, FOUNTAIN, front, {}, counter({}))
+	T.eq(pick.label, "rax", tried)
+	T.eq(tried, "rax:0/0")
+	-- The deeper barracks (nearest our fountain), with a landing nearer it than any T4 or the Ancient.
+	T.eq(pick.x, -4900)
+	local toRax = dist(pick.landX, pick.landY, pick)
+	T.ok(toRax <= 700 and toRax >= R.RAX_BACK_MIN - 1, "within the TP reach of the barracks: " .. toRax)
+	for _, building in ipairs({ BASE_T4S[1], BASE_T4S[2], BASE_ANCIENT }) do
+		T.ok(
+			dist(pick.landX, pick.landY, building) > toRax,
+			"nearer the barracks than " .. building.x .. "," .. building.y
+		)
+	end
+	T.ok(dist(pick.landX, pick.landY, FOUNTAIN) < dist(pick.x, pick.y, FOUNTAIN), "on our side of the barracks")
+	-- The wave at the other barracks: still the barracks, a T4 is never the start while one stands.
+	pick = R.DefendAim(list, FOUNTAIN, MID_RAX[2], {}, counter({}))
+	T.eq(pick.label, "rax")
+	-- No enemy front read: the barracks first.
+	pick = R.DefendAim(list, FOUNTAIN, nil, {}, counter({}))
+	T.eq(pick.label, "rax")
+end)
+
+T.test(
+	"tp aim: the T4s once the lane's barracks are gone, the threat is at the T4s, or the barracks are covered",
+	function()
+		local R = rules()
+		-- Barracks gone (game 132: bottom barracks fell at t=4131): the T4s.
+		local list, base = R.BaseTargets({}, BASE_T4S, FOUNTAIN, BASE_ANCIENT, { x = -4500, y = -4000 }, {})
+		T.eq(base, "rax-gone")
+		T.eq(list[1].label, "t4")
+		T.eq(R.DefendAim(list, FOUNTAIN, nil, {}, counter({})).label, "t4")
+		-- The wave already at a T4: the T4s.
+		list, base = R.BaseTargets(MID_RAX, BASE_T4S, FOUNTAIN, BASE_ANCIENT, { x = -5450, y = -5100 }, {})
+		T.eq(base, "threat-at-t4")
+		T.eq(#list, 2)
+		-- The wave at the barracks but two enemy heroes at the T4 / Ancient: the T4s; one hero there is not enough.
+		local front = { x = -4600, y = -4300 }
+		local atBase = { { x = -5350, y = -5150 }, { x = -5800, y = -5400 } }
+		list, base = R.BaseTargets(MID_RAX, BASE_T4S, FOUNTAIN, BASE_ANCIENT, front, atBase)
+		T.eq(base, "threat-at-t4")
+		list, base = R.BaseTargets(MID_RAX, BASE_T4S, FOUNTAIN, BASE_ANCIENT, front, { atBase[1] })
+		T.eq(base, "rax-up")
+		-- Two enemy heroes on the barracks landing: the T4 behind it takes the TP (the wrapper logs base=rax-covered).
+		local raxPick = R.DefendAim(list, FOUNTAIN, front, {}, counter({}))
+		local covered = { { raxPick.landX, raxPick.landY }, { raxPick.landX + 50, raxPick.landY } }
+		local pick, tried = R.DefendAim(list, FOUNTAIN, front, {}, counter(covered))
+		T.eq(pick.label, "t4", tried)
+		T.ok(string.find(tried, "rax:2/0,t4:", 1, true) == 1, tried)
+		-- Both T4s dead and the threat at the Ancient: the barracks still (no T4 list to fall to).
+		list, base = R.BaseTargets(MID_RAX, {}, FOUNTAIN, BASE_ANCIENT, { x = -5850, y = -5400 }, {})
+		T.eq(base, "rax-up")
+		T.eq(#list, 1)
+		-- Nothing standing: no aim (the click stays).
+		list = R.BaseTargets({}, {}, FOUNTAIN, BASE_ANCIENT, nil, {})
+		T.eq(#list, 0)
+		T.eq(R.DefendAim(list, FOUNTAIN, nil, {}, counter({})), nil)
+	end
+)
+
 T.test("tp aim: the TP wrapper aims every defend TP and logs it at the cast (#328)", function()
 	local R = rules()
 	T.eq(R.LAST_SEEN_AGE, 10, "heroes last seen within 10s count")
@@ -219,7 +297,15 @@ T.test("tp aim: the TP wrapper aims every defend TP and logs it at the cast (#32
 		string.find(src, "local landing, aimPick = Usage.DefendTpAim(defendLane, target)", 1, true) ~= nil,
 		"defend TPs aimed"
 	)
-	T.ok(string.find(src, "tp-aim why=defend side=%s tower=t%d", 1, true) ~= nil, "tp-aim why=defend logged")
+	T.ok(
+		string.find(src, "tp-aim why=defend side=%s tower=%s lane=%s base=%s", 1, true) ~= nil,
+		"tp-aim why=defend logged"
+	)
+	T.ok(
+		string.find(src, "TpHoldRules.BaseTargets(rax, t4s, fountain, ancient, front, enemies)", 1, true) ~= nil,
+		"barracks first"
+	)
+	T.ok(string.find(src, "tp-land why=defend tower=%s lane=%s", 1, true) ~= nil, "the landing is logged")
 	T.ok(string.find(src, "Usage.LogDefendTpAim()", 1, true) ~= nil, "printed at the cast")
 	-- Backup-ally and team-fight TPs are not defend TPs: their click stays.
 	T.eq(R.DefendLane("支援队友:lina"), nil)

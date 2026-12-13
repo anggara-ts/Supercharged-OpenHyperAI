@@ -8207,19 +8207,6 @@ function Usage.DefendTpAim(laneLabel, target)
 			towers[#towers + 1] = { tier = index, x = location.x, y = location.y }
 		end
 	end
-	-- No lane tower left: the base towers (the T4s) are what the lane defends.
-	if #towers == 0 then
-		for _, towerId in ipairs({ TOWER_BASE_1, TOWER_BASE_2 }) do
-			local tower = GetTower(team, towerId)
-			if tower ~= nil and tower:IsAlive() then
-				local location = tower:GetLocation()
-				towers[#towers + 1] = { tier = 4, x = location.x, y = location.y }
-			end
-		end
-	end
-	if #towers == 0 then
-		return nil, nil
-	end
 	local maxAge = TpHoldRules.LAST_SEEN_AGE
 	local enemies = {}
 	for _, playerId in pairs(GetTeamPlayers(GetOpposingTeam())) do
@@ -8233,34 +8220,71 @@ function Usage.DefendTpAim(laneLabel, target)
 	end
 	local laneId = laneIds[laneLabel]
 	local enemyFront = laneId ~= nil and GetLaneFrontLocation(GetOpposingTeam(), laneId, 0) or nil
+	local front = enemyFront ~= nil and { x = enemyFront.x, y = enemyFront.y } or nil
 	local fountainLoc = Fu.GetTeamFountain()
-	local z = target ~= nil and target.z or 0
-	local pick, tried = TpHoldRules.DefendAim(
-		towers,
-		{ x = fountainLoc.x, y = fountainLoc.y },
-		enemyFront ~= nil and { x = enemyFront.x, y = enemyFront.y } or nil,
-		enemies,
-		function(x, y, radius)
-			local spot = Vector(x, y, z)
-			local alliesThere = 0
-			for _, ally in ipairs(Fu.GetAlliesNearLoc(spot, radius)) do
-				if ally ~= bot then
-					alliesThere = alliesThere + 1
-				end
+	local fountain = { x = fountainLoc.x, y = fountainLoc.y }
+	-- No lane tower left (#328, game 132 fix): behind the lane's standing barracks, the T4s once they are gone or the
+	-- threat is at the T4s / the Ancient (TpHoldRules.BaseTargets; base= on the tp-aim line).
+	local base = "-"
+	if #towers == 0 then
+		local raxIds = {
+			top = { BARRACKS_TOP_MELEE, BARRACKS_TOP_RANGED },
+			mid = { BARRACKS_MID_MELEE, BARRACKS_MID_RANGED },
+			bot = { BARRACKS_BOT_MELEE, BARRACKS_BOT_RANGED },
+		}
+		local rax, t4s = {}, {}
+		for _, raxId in ipairs(raxIds[laneLabel] or {}) do
+			local barracks = GetBarracks(team, raxId)
+			if barracks ~= nil and barracks:GetHealth() > 0 then
+				local location = barracks:GetLocation()
+				rax[#rax + 1] = { x = location.x, y = location.y }
 			end
-			return #Fu.GetLastSeenEnemiesNearLoc(spot, radius, maxAge), alliesThere
 		end
-	)
+		for _, towerId in ipairs({ TOWER_BASE_1, TOWER_BASE_2 }) do
+			local tower = GetTower(team, towerId)
+			if tower ~= nil and tower:IsAlive() then
+				local location = tower:GetLocation()
+				t4s[#t4s + 1] = { x = location.x, y = location.y }
+			end
+		end
+		local ancientUnit = GetAncient(team)
+		local ancient = nil
+		if ancientUnit ~= nil then
+			local location = ancientUnit:GetLocation()
+			ancient = { x = location.x, y = location.y }
+		end
+		towers, base = TpHoldRules.BaseTargets(rax, t4s, fountain, ancient, front, enemies)
+	end
+	if #towers == 0 then
+		return nil, nil
+	end
+	local z = target ~= nil and target.z or 0
+	local pick, tried = TpHoldRules.DefendAim(towers, fountain, front, enemies, function(x, y, radius)
+		local spot = Vector(x, y, z)
+		local alliesThere = 0
+		for _, ally in ipairs(Fu.GetAlliesNearLoc(spot, radius)) do
+			if ally ~= bot then
+				alliesThere = alliesThere + 1
+			end
+		end
+		return #Fu.GetLastSeenEnemiesNearLoc(spot, radius, maxAge), alliesThere
+	end)
 	if pick == nil then
 		return nil, nil
+	end
+	-- Barracks standing but their landing covered: the T4 behind them took the TP.
+	if base == "rax-up" and pick.label ~= "rax" then
+		base = "rax-covered"
 	end
 	-- front= is the landing's distance to the enemy front minus the tower's: above 0 = the landing is on the far side
 	-- of the tower from the wave (the in-game check).
 	bot._defendTpAimLine = string.format(
-		"[SHy-TP] t=%%.0f %s tp-aim why=defend side=%s tower=t%d enemies=%d land=%.0f,%.0f landEnemies=%d landAllies=%d pick=%s front=%.0f tried=%s",
+		"[SHy-TP] t=%%.0f %s tp-aim why=defend side=%s tower=%s lane=%s base=%s enemies=%d land=%.0f,%.0f landEnemies=%d landAllies=%d pick=%s front=%.0f tried=%s",
 		(string.gsub(botName, "npc_dota_hero_", "")),
 		pick.side,
-		pick.tier,
+		pick.label,
+		laneLabel,
+		base,
 		pick.near,
 		pick.landX,
 		pick.landY,
@@ -8271,14 +8295,23 @@ function Usage.DefendTpAim(laneLabel, target)
 		tostring(tried)
 	)
 	bot._defendTpAimAt = DotaTime()
+	bot._defendTpAimPending = { x = pick.landX, y = pick.landY, label = pick.label, lane = laneLabel }
 	return Vector(pick.landX, pick.landY, z), pick
 end
 -- Prints the defend TP's tp-aim line at the cast (once per TP; ItemUsageThink's TP cast).
+-- It also keeps the aim for the [SHy-TP] tp-land line (Usage.TrackTeleportJump), which says where the bot stood
+-- after the channel (#328, game 132 fix: which building the engine lands a clicked point at is unverified).
 function Usage.LogDefendTpAim()
 	if bot._defendTpAimLine ~= nil and DotaTime() - (bot._defendTpAimAt or -999) <= 2 then
 		pcall(print, string.format(bot._defendTpAimLine, DotaTime()))
+		local aim = bot._defendTpAimPending
+		if aim ~= nil then
+			aim.at = DotaTime()
+			bot._defendTpLand = aim
+		end
 	end
 	bot._defendTpAimLine = nil
+	bot._defendTpAimPending = nil
 end
 -- countRadius: the lone-into count's radius (nil: 1800; a base defend TP passes TpHoldRules.BASE_COUNT_RADIUS and its
 -- holds read why=base-lone-into-N).
@@ -8407,11 +8440,11 @@ do
 							pcall(
 								print,
 								string.format(
-									"[SHy-TP] t=%.0f %s tp-hold why=low-hp-defend lane=%s tower=t%d hp=%.2f enemies=%d allies=%d",
+									"[SHy-TP] t=%.0f %s tp-hold why=low-hp-defend lane=%s tower=%s hp=%.2f enemies=%d allies=%d",
 									DotaTime(),
 									(string.gsub(botName, "npc_dota_hero_", "")),
 									defendLane,
-									aimPick.tier,
+									aimPick.label or ("t" .. tostring(aimPick.tier)),
 									hpNow,
 									towerEnemies,
 									towerAllies
@@ -13065,6 +13098,29 @@ function Usage.TrackTeleportJump()
 	local last = bot._jumpTrack
 	if last ~= nil and now - last.t <= 1.5 and Fu.GetLocationToLocationDistance(last.loc, here) >= 1500 then
 		bot._jumpAt = now
+		-- #328 (game 132 fix): where a defend TP put the bot against its aim (off= the distance).
+		local aim = bot._defendTpLand
+		if aim ~= nil and now - aim.at <= 10 then
+			pcall(
+				print,
+				string.format(
+					"[SHy-TP] t=%.0f %s tp-land why=defend tower=%s lane=%s aim=%.0f,%.0f at=%.0f,%.0f off=%.0f",
+					now,
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					aim.label,
+					aim.lane,
+					aim.x,
+					aim.y,
+					here.x,
+					here.y,
+					math.sqrt((here.x - aim.x) ^ 2 + (here.y - aim.y) ^ 2)
+				)
+			)
+		end
+		bot._defendTpLand = nil
+	end
+	if bot._defendTpLand ~= nil and now - bot._defendTpLand.at > 10 then
+		bot._defendTpLand = nil
 	end
 	if last == nil or now - last.t >= 0.5 then
 		bot._jumpTrack = { t = now, loc = here }

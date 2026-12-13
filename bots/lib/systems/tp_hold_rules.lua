@@ -162,6 +162,8 @@ TpHoldRules.DEFEND_SIDE_RADIUS = 1800
 -- A defend landing closer than this to the bot is walked to, not teleported to (a choice).
 TpHoldRules.DEFEND_WALK = 2500
 function TpHoldRules.DefendSide(tower, fountain, enemies)
+	-- tower.back: a landing distance of its own (a barracks, TpHoldRules.BaseTargets); AIM_BACK otherwise.
+	local back = tower.back or TpHoldRules.AIM_BACK
 	local sumX, sumY, n = 0, 0, 0
 	local radiusSq = TpHoldRules.DEFEND_SIDE_RADIUS * TpHoldRules.DEFEND_SIDE_RADIUS
 	for _, enemy in ipairs(enemies or {}) do
@@ -175,10 +177,10 @@ function TpHoldRules.DefendSide(tower, fountain, enemies)
 		local len = math.sqrt(dx * dx + dy * dy)
 		-- A centre on the tower itself gives no side: toward the fountain.
 		if len >= 50 then
-			return tower.x + dx / len * TpHoldRules.AIM_BACK, tower.y + dy / len * TpHoldRules.AIM_BACK, "away", n
+			return tower.x + dx / len * back, tower.y + dy / len * back, "away", n
 		end
 	end
-	local landX, landY = TpHoldRules.Behind(tower, fountain, TpHoldRules.AIM_BACK)
+	local landX, landY = TpHoldRules.Behind(tower, fountain, back)
 	return landX, landY, "behind", n
 end
 
@@ -186,11 +188,12 @@ end
 -- its landing (DefendSide) has more enemy heroes than ours within AIM_RADIUS (as PickAim counts, the bot not counted;
 -- a single enemy hero is taken on, why=one), the next one in is tried, and so on. When every landing is covered the innermost tried one is taken (why=deepest):
 -- the lone-into hold (TpHoldRules.Lone) still counts it before the TP goes.
--- towers: { tier =, x =, y = } of the lane's living towers (any order; tier 4 = a base tower when the lane has none).
+-- towers: { tier =, x =, y = } of the lane's living towers (any order; tier 4 = a base tower when the lane has none;
+-- label = "rax" / back = for a barracks from TpHoldRules.BaseTargets).
 -- enemyFront: { x =, y = } or nil (nil: the outermost tower). enemies: as DefendSide. count(x, y, radius) ->
 -- enemies, allies. Returns pick { tier, x, y, landX, landY, side, near (enemies counted for the side), enemies,
--- allies, why = "clear" | "covered" | "deepest", towerFront, landFront (tower and landing distance to the enemy
--- front, -1 without one) } or nil (no tower), and a "t1:2/0,t2:0/0" summary.
+-- allies, why = "clear" | "covered" | "deepest", label ("t1".."t4" | "rax"), towerFront, landFront (tower and
+-- landing distance to the enemy front, -1 without one) } or nil (no tower), and a "t1:2/0,t2:0/0" summary.
 function TpHoldRules.DefendAim(towers, fountain, enemyFront, enemies, count)
 	local list = {}
 	for _, tower in ipairs(towers or {}) do
@@ -213,7 +216,8 @@ function TpHoldRules.DefendAim(towers, fountain, enemyFront, enemies, count)
 	if enemyFront ~= nil then
 		local best = math.huge
 		for i, tower in ipairs(list) do
-			local d = FrontDist(tower.x, tower.y)
+			-- A fallback entry (a T4 behind a standing barracks, BaseTargets) is only tried inward, never the start.
+			local d = tower.fallback and math.huge or FrontDist(tower.x, tower.y)
 			if d < best then
 				start, best = i, d
 			end
@@ -225,9 +229,11 @@ function TpHoldRules.DefendAim(towers, fountain, enemyFront, enemies, count)
 		local landX, landY, side, near = TpHoldRules.DefendSide(tower, fountain, enemies)
 		local enemiesThere, alliesThere = count(landX, landY, TpHoldRules.AIM_RADIUS)
 		enemiesThere, alliesThere = enemiesThere or 0, alliesThere or 0
-		tried[#tried + 1] = string.format("t%d:%d/%d", tower.tier, enemiesThere, alliesThere)
+		local label = tower.label or ("t" .. tower.tier)
+		tried[#tried + 1] = string.format("%s:%d/%d", label, enemiesThere, alliesThere)
 		pick = {
 			tier = tower.tier,
+			label = label,
 			x = tower.x,
 			y = tower.y,
 			landX = landX,
@@ -247,6 +253,94 @@ function TpHoldRules.DefendAim(towers, fountain, enemyFront, enemies, count)
 	end
 	pick.why = "deepest"
 	return pick, table.concat(tried, ",")
+end
+
+-- What a defend TP lands behind once the lane has no T1-T3 left (#328, game 132 fix). Game 132: SD at t=2949 (mid)
+-- and Techies / Muerta at t=3319, 4071, 4114 (bottom) all TP'd behind a T4 ("tp-aim ... tower=t4") while that lane's
+-- barracks still stood (mid range barracks until t=3297, bottom barracks until t=4131): the enemy hit the barracks
+-- and our heroes landed next to the Ancient. While a barracks of the lane stands it is the defended building: the
+-- landing is behind it, the T4s only its covered fallback (DefendAim tries inward). The T4s alone once the lane's
+-- barracks are gone (base=rax-gone), or when the threat is already at the T4s or the Ancient (base=threat-at-t4: the
+-- enemy front, or BASE_THREAT_HEROES enemy heroes within DEFEND_SIDE_RADIUS of a T4 / the Ancient, nearer it than to
+-- every standing barracks).
+-- The barracks landing: behind the barracks nearest our fountain (the deeper one), AIM_BACK toward the fountain,
+-- shortened by 100 down to RAX_BACK_MIN while it is nearer a T4 or the Ancient than that barracks (in game 132 a
+-- point 700 behind the mid T3 was already about as near a T4 as the T3). Item data (items.txt, item_tpscroll):
+-- DOTA_UNIT_TARGET_BUILDING with maximum_distance 800, so the landing stays within 800 of the barracks. Which
+-- building the engine picks for a clicked point is unverified (the [SHy-TP] tp-land line shows where the bot stood).
+-- rax: { { x =, y = }, ... } the lane's standing barracks; t4s: the standing T4s; ancient: { x =, y = } or nil;
+-- enemyFront, enemies: as DefendAim. Returns the list for DefendAim (a barracks: tier 3, label "rax", back =; a T4:
+-- tier 4, label "t4") and base = "rax-up" | "rax-gone" | "threat-at-t4".
+TpHoldRules.RAX_BACK_MIN = 200
+TpHoldRules.BASE_THREAT_HEROES = 2
+function TpHoldRules.BaseTargets(rax, t4s, fountain, ancient, enemyFront, enemies)
+	local t4List = {}
+	for _, tower in ipairs(t4s or {}) do
+		t4List[#t4List + 1] = { tier = 4, label = "t4", x = tower.x, y = tower.y }
+	end
+	if rax == nil or #rax == 0 then
+		return t4List, "rax-gone"
+	end
+	local function DistSq(ax, ay, b)
+		return (ax - b.x) * (ax - b.x) + (ay - b.y) * (ay - b.y)
+	end
+	local inner = {}
+	for _, tower in ipairs(t4s or {}) do
+		inner[#inner + 1] = tower
+	end
+	if ancient ~= nil then
+		inner[#inner + 1] = ancient
+	end
+	-- The inner building (a T4 or the Ancient) nearer to (x, y) than every barracks in raxList, or nil.
+	local function NearerInner(x, y, raxList)
+		local raxBest = math.huge
+		for _, building in ipairs(raxList) do
+			raxBest = math.min(raxBest, DistSq(x, y, building))
+		end
+		for _, building in ipairs(inner) do
+			if DistSq(x, y, building) < raxBest then
+				return building
+			end
+		end
+		return nil
+	end
+	if #t4List > 0 then
+		if enemyFront ~= nil and NearerInner(enemyFront.x, enemyFront.y, rax) ~= nil then
+			return t4List, "threat-at-t4"
+		end
+		local radiusSq = TpHoldRules.DEFEND_SIDE_RADIUS * TpHoldRules.DEFEND_SIDE_RADIUS
+		local atBase = 0
+		for _, enemy in ipairs(enemies or {}) do
+			local building = NearerInner(enemy.x, enemy.y, rax)
+			if building ~= nil and DistSq(enemy.x, enemy.y, building) <= radiusSq then
+				atBase = atBase + 1
+			end
+		end
+		if atBase >= TpHoldRules.BASE_THREAT_HEROES then
+			return t4List, "threat-at-t4"
+		end
+	end
+	local anchor = nil
+	for _, building in ipairs(rax) do
+		if anchor == nil or DistSq(building.x, building.y, fountain) < DistSq(anchor.x, anchor.y, fountain) then
+			anchor = building
+		end
+	end
+	local back = TpHoldRules.AIM_BACK
+	while back > TpHoldRules.RAX_BACK_MIN do
+		local landX, landY = TpHoldRules.Behind(anchor, fountain, back)
+		if NearerInner(landX, landY, { anchor }) == nil then
+			break
+		end
+		back = back - 100
+	end
+	local list =
+		{ { tier = 3, label = "rax", x = anchor.x, y = anchor.y, back = math.max(back, TpHoldRules.RAX_BACK_MIN) } }
+	for _, tower in ipairs(t4List) do
+		tower.fallback = true
+		list[#list + 1] = tower
+	end
+	return list, "rax-up"
 end
 
 -- Channel time (7.42 items.txt in pak01_dir.vpk, as concoction_rules.lua cites): item_tpscroll AbilityChannelTime 3.0.
