@@ -52,8 +52,9 @@
 --                heroes near: solo=hidden and `skip why=solo-hidden` with two hidden and none of ours (t=3478)
 --   [SHy-HUSKAR] t= huskar fight-read ... why=early-fast      (game 130) a lane leave before the 60% line: two heroes
 --                around, one on him, none in his reach, the line within 3 s of his loss
---   [SHy-HUSKAR] t= huskar leave-stuck moved= secs= hp= why= mode= action= creepsClose= towerDist= ms=      (game 130)
---                a leave that did not walk: he orders his own walk to the fountain for 1.5 s
+--   [SHy-HUSKAR] t= huskar leave-stuck moved= secs= hp= verdict= why= mode= action= creepsClose= towerDist= ms=
+--                (game 130) a leave, or the retreat mode with something on him, that did not walk: he orders his own
+--                walk to the fountain for 1.5 s
 --   [SHy-HUSKAR] t= huskar leave-walk-result moved= secs= hp= verdict= mode=      how far that walk got him
 --   [SHy-HUSKAR] t= huskar commit-start why=solo|lb-group target= others= othersDist= toKill= slow=      a Life Break
 --                that went out starts a commit (lb-group: two or more enemy heroes there, live game 7132d75 40:00)
@@ -1079,11 +1080,13 @@ function HuskarFight.HitBack(bot)
 	return true
 end
 
--- A leave that does not walk (HuskarRules.LeaveStuck, game 130 t=493-502: retreat mode for 9 s, 66 units moved, the
--- tower and three creeps on him; Valve's retreat Think gave a move order, unverified why it did not walk). Every
--- LEAVE_STUCK_SECONDS of a leave he checks how far he got; when stuck he orders his own walk to the fountain every
--- think for LEAVE_WALK_SECONDS. Called every think by hero_huskar.lua. Returns true while that walk runs (the caller
--- gives no other order). Lines: `[SHy-HUSKAR] leave-stuck` when it starts, `leave-walk-result moved=` when it ends.
+-- A walk out that does not walk (HuskarRules.LeaveStuck, game 130 t=493-502: retreat mode for 9 s from 96% HP, 66
+-- units moved, the tower and three creeps on him; Valve's retreat Think gave a move order, unverified why it did not
+-- walk). Watched: a leave, or the retreat mode with something on him (HuskarRules.LeaveWatched). Every
+-- LEAVE_STUCK_SECONDS of it he checks how far he got; when stuck he orders his own walk to the fountain every think
+-- for LEAVE_WALK_SECONDS. Called every think by hero_huskar.lua before his spells, which may still take the frame (a
+-- cast replaces the move for its cast point; disabled: no order then). Returns true while that walk runs. Lines:
+-- `[SHy-HUSKAR] leave-stuck` when it starts, `leave-walk-result moved=` when it ends.
 -- Open: whether an order from his ability think wins the frame over the retreat Think (game 128 t=3100: three
 -- hit-back orders, no attack); the result line shows it.
 function HuskarFight.LeaveWalk(bot)
@@ -1091,7 +1094,9 @@ function HuskarFight.LeaveWalk(bot)
 	local walk = bot._huskarWalk
 	local now = DotaTime()
 	local loc = bot:GetLocation()
-	if walk ~= nil and walk.walkUntil ~= nil and (read == nil or read.verdict ~= "leave" or now >= walk.walkUntil) then
+	local retreating = bot:GetActiveMode() == BOT_MODE_RETREAT
+	local watched = read ~= nil and Rules.LeaveWatched(read.verdict, retreating)
+	if walk ~= nil and walk.walkUntil ~= nil and (not watched or now >= walk.walkUntil) then
 		local dx, dy = loc.x - walk.fromX, loc.y - walk.fromY
 		Say(
 			string.format(
@@ -1107,7 +1112,7 @@ function HuskarFight.LeaveWalk(bot)
 		walk.walkUntil = nil
 		walk.at, walk.x, walk.y = now, loc.x, loc.y
 	end
-	if read == nil or read.verdict ~= "leave" then
+	if not watched then
 		bot._huskarWalk = nil
 		return false
 	end
@@ -1125,17 +1130,18 @@ function HuskarFight.LeaveWalk(bot)
 	if walk.walkUntil == nil and now - walk.at >= Rules.LEAVE_STUCK_SECONDS then
 		local dx, dy = loc.x - walk.x, loc.y - walk.y
 		local moved = math.sqrt(dx * dx + dy * dy)
-		if Rules.LeaveStuck(read.verdict, moved, now - walk.at, disabled) then
+		if Rules.LeaveStuck(read.verdict, moved, now - walk.at, disabled, retreating) then
 			walk.walkUntil = now + Rules.LEAVE_WALK_SECONDS
 			walk.fromX, walk.fromY, walk.fromAt = loc.x, loc.y, now
 			local tower = (bot:GetNearbyTowers(900, true) or {})[1]
 			Say(
 				string.format(
-					"[SHy-HUSKAR] t=%.0f huskar leave-stuck moved=%d secs=%.1f hp=%d why=%s mode=%d action=%d creepsClose=%d towerDist=%d ms=%d",
+					"[SHy-HUSKAR] t=%.0f huskar leave-stuck moved=%d secs=%.1f hp=%d verdict=%s why=%s mode=%d action=%d creepsClose=%d towerDist=%d ms=%d",
 					now,
 					Int(moved),
 					now - walk.at,
 					Int(read.health),
+					tostring(read.verdict),
 					tostring(read.why),
 					Int(bot:GetActiveMode() or -1),
 					Int(bot:GetCurrentActionType() or -1),

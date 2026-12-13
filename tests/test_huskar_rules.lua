@@ -1845,8 +1845,15 @@ T.test("huskar_rules: game 130, a leave that does not walk", function()
 	T.eq(R.LeaveStuck("leave", 66 / 8, 1.0, false), true, "8 units in a second of a leave")
 	T.eq(R.LeaveStuck("leave", 290, 1.0, false), false, "walking")
 	T.eq(R.LeaveStuck("leave", 0, 1.0, true), false, "rooted or stunned: an order cannot walk him")
-	T.eq(R.LeaveStuck("trade", 0, 1.0, false), false, "not a leave")
+	T.eq(R.LeaveStuck("trade", 0, 1.0, false), false, "not a leave, not retreating")
 	T.eq(R.LeaveStuck("leave", 0, 0.5, false), false, "too short to tell")
+	-- t=494-499: the retreat mode ran from 96% HP in a trade read (`fight-read verdict=trade ... mode=4`), the leave
+	-- began at 49%. The retreat mode with something on him is watched too.
+	T.eq(R.LeaveStuck("trade", 0, 1.0, false, true), true, "t=494: a trade in retreat mode, standing still")
+	T.eq(R.LeaveStuck("kill", 0, 1.0, false, true), true, "any read with something on him")
+	T.eq(R.LeaveStuck("clear", 0, 1.0, false, true), false, "nothing on him (at the fountain): no walk")
+	T.eq(R.LeaveStuck("stand", 0, 1.0, false, true), false, "a stand fights")
+	T.eq(R.LeaveWatched(nil, true), false, "no read")
 end)
 
 T.test("huskar_rules: game 130, no solo Life Break alone into two hidden heroes (t=3478)", function()
@@ -1995,7 +2002,7 @@ T.test("huskar_fight: game 130, the gate counts the heroes in the fog, a stuck l
 	Stub.time = 501
 	T.eq(Fight.LeaveWalk(bot), true, "t=501: a second without a step: his own walk")
 	T.eq(moveTo, Fu.GetTeamFountain(), "to the fountain")
-	T.ok(printed("[SHy-HUSKAR] t=501 huskar leave-stuck moved=0 secs=1.0 hp=200 why=floor"), "the leave-stuck line")
+	T.ok(printed("[SHy-HUSKAR] t=501 huskar leave-stuck moved=0 secs=1.0 hp=200 verdict=leave why=floor"), "the line")
 	Stub.time = 501.5
 	moveTo = nil
 	T.eq(Fight.LeaveWalk(bot), true, "the walk runs 1.5 s")
@@ -2008,6 +2015,47 @@ T.test("huskar_fight: game 130, the gate counts the heroes in the fog, a stuck l
 	bot._loc = Vector(bot._loc.x - 300, bot._loc.y, 0)
 	T.eq(Fight.LeaveWalk(bot), false, "walking now: no order")
 	T.eq(bot._huskarHookErr, nil, "no hook error in the walk")
+	-- t=494-499: retreat mode (an enemy tower rule) at 95% HP, a trade read with an enemy creep on him and no hero near,
+	-- standing still: his own walk starts a second in, not when the leave began at 49%.
+	bot = Stub.reset({ hero = "npc_dota_hero_huskar", time = 494 })
+	Fight = require(GetScriptDirectory() .. "/lib/systems/huskar_fight")
+	bot._maxHp, bot._hp = 1070, 1018
+	bot.GetActualIncomingDamage = function(_, damage)
+		return damage
+	end
+	local creep = Stub.newUnit({ name = "npc_dota_creep_lane", team = GetOpposingTeam(), loc = bot._loc, maxHp = 550 })
+	creep.GetAttackDamage = function()
+		return 20
+	end
+	creep.GetAttackTarget = function()
+		return bot
+	end
+	local creepsOn = { creep }
+	bot.GetNearbyLaneCreeps = function(_, _, enemy)
+		return enemy and creepsOn or {}
+	end
+	bot.GetActiveMode = function()
+		return BOT_MODE_RETREAT
+	end
+	moveTo = nil
+	bot.Action_MoveToLocation = function(_, loc)
+		moveTo = loc
+	end
+	T.eq(Fight.LeaveWalk(bot), false, "t=494: watched from here")
+	T.eq(bot._huskarRead.verdict, "trade", "a trade read")
+	Stub.time = 495
+	T.eq(Fight.LeaveWalk(bot), true, "t=495: a second in retreat mode without a step")
+	T.ok(printed("[SHy-HUSKAR] t=495 huskar leave-stuck moved=0 secs=1.0 hp=1018 verdict=trade"), "the line")
+	T.ok(moveTo ~= nil, "his own walk")
+	-- Nothing on him any more (the creep is gone, no hero near): no walk of his own, the watch is over.
+	Stub.time = 496
+	creepsOn = {}
+	moveTo = nil
+	T.eq(Fight.LeaveWalk(bot), false, "nothing on him")
+	T.eq(bot._huskarRead.verdict, "clear", "clear")
+	T.eq(moveTo, nil, "no order")
+	T.eq(bot._huskarWalk, nil, "the watch is over")
+	T.eq(bot._huskarHookErr, nil, "no hook error at the end")
 end)
 
 T.test("huskar_fight: game 129, the read's numbers, a trade with nothing to hit, the jump in a stand", function()

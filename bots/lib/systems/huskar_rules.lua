@@ -78,9 +78,10 @@
 --     (t=404); dead 4.4 s into it. In the laning stage, two heroes around him, one hitting him, none he can hit and
 --     a loss that takes him under the 60% line within EARLY_LOOKAHEAD seconds is a leave now ("early-fast").
 --   - t=493-502: in retreat mode (an enemy tower on him) he stood still for 9 s (`[SHy-STUCK] moved=66` over 8 s,
---     the same xy 3.5 s before his death, 818 from the tower) while the tower and three creeps killed him. The read
---     cannot walk him; a leave that does not move gets his own move order now (LeaveStuck, huskar_fight.lua
---     LeaveWalk, `[SHy-HUSKAR] leave-stuck`).
+--     the same xy 3.5 s before his death, 818 from the tower) while the tower and three creeps killed him; the retreat
+--     mode ran from 96% HP in a trade read, the leave began at 49%. The read cannot walk him; a leave, or the retreat
+--     mode with something on him, that does not move gets his own move order now (LeaveWatched, LeaveStuck,
+--     huskar_fight.lua LeaveWalk, `[SHy-HUSKAR] leave-stuck`).
 --   - t=3478: `life-break cast why=solo target=lina ours=1 enemies=1 others=0`: Lina blinked onto him while Visage and
 --     Muerta were in the fog, unseen for more than the read's 4 s, and he died 2.3 s later 1 against 3. A solo jump
 --     alone (no ally near) with SOLO_HIDDEN heroes that could be at the target is no solo now ("hidden"), and with
@@ -115,8 +116,8 @@ HuskarRules.EARLY_HOLD_MAX = 20
 -- HP to nothing) and takes him under EARLY_LEAVE_HP within EARLY_LOOKAHEAD seconds (the engine's estimate covers 3 s).
 HuskarRules.EARLY_FAST_RATE = 0.05
 HuskarRules.EARLY_LOOKAHEAD = 3
--- A leave that does not walk (game 130 t=493-502): under LEAVE_STUCK_MOVE units in LEAVE_STUCK_SECONDS while he can
--- move. Then he orders his own walk to the fountain for LEAVE_WALK_SECONDS (huskar_fight.lua LeaveWalk).
+-- A walk out that does not walk (game 130 t=493-502): under LEAVE_STUCK_MOVE units in LEAVE_STUCK_SECONDS while he
+-- can move. Then he orders his own walk to the fountain for LEAVE_WALK_SECONDS (huskar_fight.lua LeaveWalk).
 HuskarRules.LEAVE_STUCK_SECONDS = 1.0
 HuskarRules.LEAVE_STUCK_MOVE = 60
 HuskarRules.LEAVE_WALK_SECONDS = 1.5
@@ -896,11 +897,19 @@ function HuskarRules.Measured(raw, now, last, lastAt, armletOn)
 	return raw, last, lastAt
 end
 
--- A leave that does not walk (game 130 t=493-502: 66 units in 8 s of retreat mode, in an enemy tower's reach). moved:
--- the units he moved over the last `secs` seconds; disabled: he cannot walk now (rooted, stunned, hexed, channeling,
--- casting). True: he orders his own walk out (huskar_fight.lua LeaveWalk).
-function HuskarRules.LeaveStuck(verdict, moved, secs, disabled)
-	return verdict == "leave"
+-- Is his walk out watched? A leave, or the retreat mode (retreating) with something on him: any verdict but "clear"
+-- (nothing on him: at the fountain standing still is normal) and "stand" (he fights there). Game 130 t=494-499: the
+-- retreat mode ran on a tower rule from 96% HP in a trade read, and he stood still until the leave began at 49%.
+function HuskarRules.LeaveWatched(verdict, retreating)
+	return verdict == "leave" or retreating == true and verdict ~= nil and verdict ~= "clear" and verdict ~= "stand"
+end
+
+-- A walk out that does not walk (game 130 t=493-502: 66 units in 8 s of retreat mode, in an enemy tower's reach).
+-- moved: the units he moved over the last `secs` seconds; disabled: he cannot walk now (rooted, stunned, hexed,
+-- channeling, casting); retreating: the retreat mode is active. True: he orders his own walk out (huskar_fight.lua
+-- LeaveWalk).
+function HuskarRules.LeaveStuck(verdict, moved, secs, disabled, retreating)
+	return HuskarRules.LeaveWatched(verdict, retreating)
 		and not disabled
 		and (secs or 0) >= HuskarRules.LEAVE_STUCK_SECONDS
 		and (moved or 0) < HuskarRules.LEAVE_STUCK_MOVE
