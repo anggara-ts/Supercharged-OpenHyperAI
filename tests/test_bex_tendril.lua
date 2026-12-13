@@ -41,8 +41,9 @@ end)
 T.test("bex tendril rules: the tentacle goes to one side of a line of heroes, on its axis", function()
 	local R = rules()
 	-- Bex at (0, 0); three heroes in a north-south line 700 east of her. The old spot (on the line from Bex, short of
-	-- the group) slams across the line: one hero per slam. The side spot (700, 500) or (700, -500), 860 from her, puts
-	-- all three on one slam.
+	-- the group) slams across the line: one hero per slam. A spot on the axis past an end (the densest point is (700,
+	-- -125), so (700, 375) on the 500 ring, 794 from her) puts all three
+	-- on one slam.
 	local points = { { x = 700, y = -250 }, { x = 700, y = 0 }, { x = 700, y = 250 } }
 	local fx, fy = R.TendrilSpot(0, 0, points, 900, 800, 400)
 	T.eq(R.TendrilScore(fx, fy, points, 800).line, 1, "the old spot: one hero per slam")
@@ -51,7 +52,7 @@ T.test("bex tendril rules: the tentacle goes to one side of a line of heroes, on
 	T.eq(best.line, 3, "all three on one slam")
 	T.eq(best.reach, 3, "all three in reach")
 	T.ok(best.x * best.x + best.y * best.y <= 900 * 900 + 1e-6, "inside the cast range")
-	T.ok(math.abs(best.x - 700) < 50 and math.abs(best.y) > 400, "on the group's axis, north or south of it")
+	T.ok(math.abs(best.x - 700) < 50 and math.abs(best.y) > 300, "on the group's axis, past one end of it")
 end)
 
 T.test("bex tendril rules: of two equal sides, the one nearer Bex; nothing without heroes", function()
@@ -197,4 +198,64 @@ T.test("bex: inside The Howling Mass no Tendril while her Shriek runs", function
 	bot._bexShriek = { running = true, mass = true, at = 9.5 }
 	X.MassTick()
 	T.eq(#orders, 0, "no order while the Mass Shriek runs")
+end)
+
+-- 3. Black King Bar in The Howling Mass (live game on 38657b6, 59:20: "bex did not cast bkb when silenced") ----------
+
+local function withBkb(bot)
+	local bkb = Stub.newAbility("item_black_king_bar", bot)
+	bkb.IsFullyCastable = function()
+		return true
+	end
+	bot.FindItemSlot = function(_, name)
+		return name == "item_black_king_bar" and 0 or -1
+	end
+	bot.GetItemInSlot = function(_, slot)
+		return slot == 0 and bkb or nil
+	end
+	return bkb
+end
+
+T.test("bex: silenced in The Howling Mass with two heroes on her, she casts Black King Bar", function()
+	local X = loadBex()
+	local bot, orders = ready({})
+	bot.HasModifier = function(_, name)
+		return name == "modifier_bex_howling_mass"
+	end
+	bot.Action_MoveToLocation = function() end
+	withBkb(bot)
+	local enemies = Stub.teams[GetOpposingTeam()]
+	enemies[1]._loc = bot._loc + Vector(300, 0, 0)
+	enemies[2]._loc = bot._loc + Vector(0, 300, 0)
+	bot.IsSilenced = function()
+		return true
+	end
+	Stub.time = 10
+	X.SkillsComplement()
+	T.eq(orders[1], "item_black_king_bar", "the BKB goes out")
+	T.ok(printed("%[SHy%-ITEM%] t=10 bex bkb why=silenced mode=%-?%d+ enemies=2 close=2"), "the bkb line")
+	bot.IsMagicImmune = function()
+		return true
+	end
+	Stub.time = 10.6
+	X.SkillsComplement()
+	T.ok(printed("bkb%-result immune=yes why=silenced"), "the result line")
+	T.eq(#orders, 1, "one order")
+end)
+
+T.test("bex: silenced in the Mass with one hero near, no Black King Bar", function()
+	local X = loadBex()
+	local bot, orders = ready({})
+	bot.HasModifier = function(_, name)
+		return name == "modifier_bex_howling_mass"
+	end
+	bot.Action_MoveToLocation = function() end
+	withBkb(bot)
+	Stub.teams[GetOpposingTeam()][1]._loc = bot._loc + Vector(300, 0, 0)
+	bot.IsSilenced = function()
+		return true
+	end
+	Stub.time = 10
+	X.SkillsComplement()
+	T.eq(#orders, 0, "no order")
 end)

@@ -1870,6 +1870,10 @@ function X.MassTick()
 	if not bot:HasModifier(MASS_MODIFIER) then
 		return
 	end
+	-- Silenced or rooted in the Mass: Black King Bar first (the item think is held off, X.MassBkb).
+	if X.MassBkb() then
+		return
+	end
 	-- The mass-blink opener: no other order until its blink is out and measured.
 	if X.MassBlinkTick() then
 		return
@@ -4112,6 +4116,94 @@ function X.MassItemsProbe(state, now)
 		(bot._castHoldUntil ~= nil and now < bot._castHoldUntil) and "on" or "off",
 		tostring(state.why)
 	)
+end
+
+-- Black King Bar in The Howling Mass (maintainer, live game on 38657b6, 59:20: "bex did not cast bkb when silenced").
+-- Bex was in the Mass from t=3549 (mass-items black_king_bar=castable hold=on), Muerta's The Calling from t=3557
+-- (its revenants silence, npc_dota_hero_muerta.txt), and she died at t=3561. The item think's BKB rule
+-- (ability_item_usage_generic.lua, 解沉默 / 解缠绕) never ran: the steer renews the cast hold every think, and the item
+-- think gives no item order at all under it; and outside the hold her mode is the outpost hold (26), which the rule
+-- does not count as fighting. Items do work in the Mass (that game: mass-blink-result moved=1074 ok=true). So the Mass
+-- casts it itself, with the generic rule's conditions: silenced with two or more enemy heroes within 600, or rooted
+-- with an enemy hero within 1300 (not while her Mass Shriek runs: a root does not stop it, and an order may). Not
+-- under Doom (BKB does not remove it), not when magic immune already. [SHy-ITEM] bkb why=silenced|rooted mode= enemies=
+-- hp= mass=yes, and bkb-result immune=yes|no 0.5s later.
+function X.MassBkb()
+	local now = DotaTime()
+	local probe = bot._bexBkbProbe
+	if probe ~= nil and now - probe.at >= 0.5 then
+		bot._bexBkbProbe = nil
+		if not bot:IsMagicImmune() then
+			-- Not taken (or dispelled at once): after two such orders, none for 30s.
+			bot._bexBkbFails = (bot._bexBkbFails or 0) + 1
+			bot._bexBkbFailAt = now
+		end
+		if now - probe.at <= 3 then
+			pcall(
+				print,
+				string.format(
+					"[SHy-ITEM] t=%.0f bex bkb-result immune=%s why=%s cd=%.1f",
+					now,
+					bot:IsMagicImmune() and "yes" or "no",
+					probe.why,
+					probe.item ~= nil and not probe.item:IsNull() and probe.item:GetCooldownTimeRemaining() or -1
+				)
+			)
+		end
+	end
+	if probe ~= nil or bot:IsMagicImmune() or bot:IsInvulnerable() then
+		return false
+	end
+	if (bot._bexBkbFails or 0) >= 2 and now - (bot._bexBkbFailAt or -999) < 30 then
+		return false
+	end
+	local silenced, rooted = bot:IsSilenced(), bot:IsRooted()
+	if not (silenced or rooted) then
+		return false
+	end
+	if bot.IsMuted ~= nil and bot:IsMuted() then
+		return false
+	end
+	if bot:HasModifier("modifier_doom_bringer_doom") or bot:HasModifier("modifier_doom_bringer_doom_aura_enemy") then
+		return false
+	end
+	local item = Fu.IsItemAvailable("item_black_king_bar")
+	if item == nil or item:IsNull() or not item:IsFullyCastable() then
+		return false
+	end
+	local close, near = 0, 0
+	for _, enemy in pairs(Fu.GetEnemiesNearLoc(bot:GetLocation(), 1300) or {}) do
+		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+			near = near + 1
+			if GetUnitToUnitDistance(bot, enemy) <= 600 then
+				close = close + 1
+			end
+		end
+	end
+	local why = nil
+	if silenced and close >= 2 then
+		why = "silenced"
+	elseif rooted and near >= 1 and bot._bexShriek == nil then
+		why = "rooted"
+	end
+	if why == nil then
+		return false
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-ITEM] t=%.0f bex bkb why=%s mode=%d enemies=%d close=%d hp=%.2f mass=yes",
+			now,
+			why,
+			bot:GetActiveMode(),
+			near,
+			close,
+			Fu.GetHP(bot)
+		)
+	)
+	bot._bexBkbProbe = { at = now, why = why, item = item }
+	bot:Action_UseAbility(item)
+	return true
 end
 
 -- The item think's blink-initiate (ability_item_usage_generic.lua) asks this first (game 129: it blinked Bex in with
