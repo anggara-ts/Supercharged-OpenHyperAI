@@ -1031,7 +1031,11 @@ end
 --   "stall" (maintainer, 2026-12-12: "engorge can also be used to wait for skills cooldown when all already used"):
 --   Shriek, Cosmic Horrors and Eldritch Grasp are all down and one comes back within STALL_BACK (o.stall), and no
 --   swallowed hero is one our team is about to kill (o.killSoon: the ejection could throw him out of it).
--- o.heroesIn: enemy heroes within the radius; o.shrieking. Returns cast, why, dir ("tower" / "allies" / nil).
+--   No Engorge while a hero it would swallow is Mad (o.mad >= 1, modifier_bex_madness_debuff; maintainer, 2026-12-13:
+--   "bex should not engorge enemies that are under madness hitting themselves"): swallowed, he is disabled and
+--   invulnerable for 2s, so his Mad attacks on himself and his allies stop. Only "save" still goes then.
+-- o.heroesIn: enemy heroes within the radius; o.shrieking. Returns cast, why, dir ("tower" / "allies" / nil); the
+-- Madness skip returns false, "mad".
 -- STALL_BACK: engorge_duration 2.0 + AbilityCastPoint 0.3 + 0.2.
 BexRules.STALL_BACK = 2.5
 BexRules.ENGORGE_AHEAD = 900
@@ -1039,6 +1043,12 @@ BexRules.ENGORGE_ALLIES = 2
 function BexRules.Engorge(o)
 	if (o.heroesIn or 0) < 1 or o.shrieking then
 		return false, nil, nil
+	end
+	if (o.mad or 0) >= 1 then
+		if o.allyDying then
+			return true, "save", nil
+		end
+		return false, "mad", nil
 	end
 	if (o.killable or 0) >= 1 then
 		return true, "finish", nil

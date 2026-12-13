@@ -2653,3 +2653,14 @@ T.test("bex: Cosmic Horrors reaches a laner 1100 away with the circle's edge (ma
 	X2.SkillsComplement()
 	T.eq(#orders2, 0, "1150: out of reach")
 end)
+
+-- Maintainer, 2026-12-13: "bex should not engorge enemies that are under madness hitting themselves".
+T.test("bex rules: no Engorge on a Mad hero, except to save an ally", function()
+	local R = rules()
+	local cast, why = R.Engorge({ heroesIn = 2, mad = 1, killable = 1, towerDist = 500 })
+	T.eq(cast, false, "a Mad hero in reach: no finish or tower Engorge")
+	T.eq(why, "mad", "why")
+	T.eq(R.Engorge({ heroesIn = 1, mad = 1, stall = true }), false, "no stall Engorge either")
+	T.eq(select(2, R.Engorge({ heroesIn = 2, mad = 1, allyDying = true })), "save", "a dying ally still gets the save")
+	T.eq(select(2, R.Engorge({ heroesIn = 1, mad = 0, killable = 1 })), "finish", "no Mad hero: as before")
+end)

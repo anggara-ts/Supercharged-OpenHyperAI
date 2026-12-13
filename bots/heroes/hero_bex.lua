@@ -2326,8 +2326,12 @@ function X.ConsiderEngorge()
 		damage = 150
 	end
 	local heroes = HittableHeroesNear(bot:GetLocation(), radius - 25)
-	local killable, allyDying, killSoon = 0, false, false
+	local killable, allyDying, killSoon, mad = 0, false, false, 0
 	for _, enemy in ipairs(heroes) do
+		-- A Mad hero (BexRules.Engorge: no swallow while he hits himself and his allies).
+		if enemy:HasModifier("modifier_bex_madness_debuff") then
+			mad = mad + 1
+		end
 		if Fu.CanKillTarget(enemy, damage, DAMAGE_TYPE_MAGICAL) then
 			killable = killable + 1
 		end
@@ -2377,8 +2381,23 @@ function X.ConsiderEngorge()
 		alliesAhead = alliesAhead,
 		stall = BexRules.StallReady(X.StallSpells()),
 		killSoon = killSoon,
+		mad = mad,
 	})
 	if not cast then
+		-- [SHy-BEX] engorge-skip why=mad: once per 3s.
+		if why == "mad" and DotaTime() >= (bot._bexEngorgeMadLogAt or -99) then
+			bot._bexEngorgeMadLogAt = DotaTime() + 3
+			pcall(
+				print,
+				string.format(
+					"[SHy-BEX] t=%.0f bex engorge-skip why=mad mad=%d heroes=%d killable=%d",
+					DotaTime(),
+					mad,
+					#heroes,
+					killable
+				)
+			)
+		end
 		return BOT_ACTION_DESIRE_NONE, nil
 	end
 	if dir == "allies" then
