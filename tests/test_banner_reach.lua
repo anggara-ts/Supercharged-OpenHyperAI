@@ -27,8 +27,8 @@ T.test("banner reach: the wave under the banner, TA at t=4450", function()
 	T.eq(R.BannerReach({ attackRange = 150, radius = 600, protectedWave = true }), 750)
 	-- No radius known: the largest (1200).
 	T.eq(R.BannerReach({ attackRange = 150, protectedWave = true }), 1350)
-	-- A long-range bot whose range + 400 is already longer keeps it.
-	T.eq(select(2, R.BannerReach({ attackRange = 1000, radius = 600, protectedWave = true })), "range")
+	-- No wave under it: range + 400, whatever the radius.
+	T.eq(select(2, R.BannerReach({ attackRange = 1000, radius = 600 })), "range")
 	-- The hero rule is the same at the longer reach: a hero by it and no more of us than of them.
 	local guarded = { dist = 1183, attackRange = 450, radius = 1200, protectedWave = true, heroesNear = 1, allies = 1 }
 	guarded.enemies = 1
