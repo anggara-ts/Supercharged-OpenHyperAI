@@ -246,6 +246,22 @@ T.test("team roam rules: creep aggro ends the last-hit hold (game 078, Winter Wy
 	T.eq(R.OverlaySkipWhy({ desire = 1.5, modeDesire = 0.6, retreat = true, creepAggro = true }), "retreat", "retreat")
 end)
 
+T.test(
+	"team roam rules: no overlay hit under an enemy tower while farm walks home (game 132 t=1762, Visage)",
+	function()
+		local R = rules()
+		-- `overlay-hit rule=hunt-carry/lane unit=npc_dota_creep_badguys_flagbearer mode=farm des=0.64 modeDes=0.55` by
+		-- Dire's mid T2 during the enemy-half withdraw; he died there at t=1769.
+		T.eq(R.OverlaySkipWhy({ desire = 0.64, modeDesire = 0.55, withdrawTower = true }), "withdraw-tower", "skip")
+		T.eq(R.OverlaySkipWhy({ desire = 0.64, modeDesire = 0.55 }), nil, "away from their tower: the hit")
+		T.eq(
+			R.OverlaySkipWhy({ desire = 0.5, modeDesire = 0.55, withdrawTower = true }),
+			"mode",
+			"the mode had it anyway"
+		)
+	end
+)
+
 T.test("team roam rules: HP lost in the last second", function()
 	local R = rules()
 	T.eq(R.RecentLoss({}, 10), 0, "no samples")

@@ -618,6 +618,7 @@ local function ReadAdvantage(gameState, bot)
 		end
 		advantage.startAt = desire ~= nil and now or nil
 		advantage.lane, advantage.laneTarget, advantage.baseFirstTarget = nil, nil, nil
+		advantage.reach = nil
 		advantage.t4End = nil
 		advantage.deadHgChecked, advantage.deadHgPass, advantage.deadHgKey = nil, nil, nil
 		advantage.restartTarget, advantage.longLaneAt = nil, nil
@@ -1482,6 +1483,8 @@ local function WindowLane(bot, lane, adv)
 			adv.lane, why = hintLane, repickWhy or hintWhy
 		else
 			adv.lane, why = Push.WhichLaneToPush(bot, lane), repickWhy or (was == nil and "pick" or "target-down")
+			-- A target the team reaches before the window ends (Push.WindowReachPick, game 132 fix).
+			adv.lane = Push.WindowReachPick(adv, adv.lane, bot)
 		end
 	end
 	if why ~= nil then
@@ -1517,6 +1520,129 @@ local function WindowLane(bot, lane, adv)
 	Push.LogWindowLane(adv, beforeT4, "t4-window", bot)
 	Push.DeadHgWindowCheck(adv, bot)
 	return adv.lane
+end
+-- The window's lane by the clock (PushRules.WindowReachLane, #12 game 132 t=2169-2218: a wipe window picked Dire's top
+-- T2 about 10,800 from our heroes at our top T3, and no building took a hit). Every lane's next building gets the group's
+-- time to it, walking or by TP from our nearest TP spot to it (PushRules.GroupRouteEta); a pick that does not fit the
+-- window's time (while 2+ of theirs stay dead, else to the first respawn) goes to the fastest lane that does.
+-- adv.reach keeps the chosen lane's route for the TP (Push.WindowTpTick). One line per pick:
+-- [SHy-PUSH] window-reach pick= to= why=fits|reach|none-fits|no-clock|no-eta left= etas=<lane>:<s>[tp],... from=.
+function Push.WindowReachPick(adv, pick, bot)
+	adv.reach = nil
+	-- Windows on the respawn clock only (wipe, dead2, dead3; an Aegis or kept window has no clock to fit).
+	local head = string.sub(tostring(adv.why or ""), 1, 4)
+	if head ~= "wipe" and not PushRules.IsDeadWindow(adv.why) then
+		return pick
+	end
+	local left = adv.deadHgLeft or adv.firstLeft
+	local group = Push.DeadHgGroup()
+	if left == nil or group.alive == 0 then
+		return pick
+	end
+	local lanes, parts = {}, {}
+	for _, lane in ipairs({ Lane.Top, Lane.Mid, Lane.Bot }) do
+		local building = getLaneTargetBuilding(lane)
+		if Push.IsBuildingStanding(building) then
+			local location = building:GetLocation()
+			local tpTo = Fu.GetNearbyLocationToTp(location)
+			local tpDist = tpTo ~= nil and Fu.GetLocationToLocationDistance(tpTo, location) or nil
+			local eta, tpCount = PushRules.GroupRouteEta(group.members, location.x, location.y, tpDist)
+			lanes[lane] = { eta = eta, tp = tpCount > 0, tpTo = tpTo }
+			parts[#parts + 1] = string.format("%d:%.0f%s", lane, eta, tpCount > 0 and "tp" or "")
+		end
+	end
+	local reach, why = PushRules.WindowReachLane({ pick = pick, left = left, lanes = lanes })
+	local info = lanes[reach]
+	if info ~= nil then
+		adv.reach = { lane = reach, tp = info.tp, tpTo = info.tpTo }
+	end
+	if bot == nil or not Fu.IsMeepoClone(bot) then
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s window-reach pick=%s to=%s why=%s left=%.0f etas=%s from=%s",
+				DotaTime(),
+				GetTeam() == TEAM_DIRE and "dire" or "radiant",
+				tostring(pick),
+				tostring(reach),
+				why,
+				left,
+				#parts > 0 and table.concat(parts, ",") or "-",
+				bot ~= nil and ShortHeroName(bot) or "-"
+			)
+		)
+	end
+	return reach
+end
+-- The window's TP route for this bot (#12, game 132 fix): the window's lane was picked with a TP route
+-- (Push.WindowReachPick) and this bot's own route to its building is the TP one (PushRules.RouteEta). Stamps
+-- bot._windowTp = { at =, lane =, to = } for the TP rule (ability_item_usage_generic.lua Usage.WindowTpTo), which then
+-- TPs to our TP spot nearest the building; the wipe's TP hold stays off meanwhile. Returns true while it does.
+-- [SHy-PUSH] window-tp lane= to= walk= tp= hp= (at most every 10s per bot).
+function Push.WindowTpTick(bot, lane, now)
+	local adv = advantageByTeam[GetTeam()]
+	local reach = adv ~= nil and adv.desire ~= nil and adv.reach or nil
+	if reach == nil or not reach.tp or reach.tpTo == nil or reach.lane ~= lane or adv.lane ~= lane then
+		return false
+	end
+	local target = adv.laneTarget
+	if not Push.IsBuildingStanding(target) or bot:HasModifier("modifier_teleporting") then
+		return false
+	end
+	local location = target:GetLocation()
+	local walkDist = GetUnitToLocationDistance(bot, location)
+	local tpDist = Fu.GetLocationToLocationDistance(reach.tpTo, location)
+	local speed = bot:GetCurrentMovementSpeed()
+	local tpEta, route = PushRules.RouteEta(walkDist, tpDist, speed)
+	if route ~= "tp" then
+		return false
+	end
+	bot._windowTp = { at = now, lane = lane, to = reach.tpTo }
+	if now >= (bot._windowTpLogAt or -999) and not Fu.IsMeepoClone(bot) then
+		bot._windowTpLogAt = now + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s window-tp lane=%s to=%.0f,%.0f walk=%.0f tp=%.0f hp=%.2f",
+				now,
+				ShortHeroName(bot),
+				tostring(lane),
+				reach.tpTo.x,
+				reach.tpTo.y,
+				math.max(0, walkDist * PushRules.WINDOW_PATH_FACTOR - PushRules.GROUP_ETA_REACH) / math.max(200, speed),
+				tpEta,
+				Fu.GetHP(bot)
+			)
+		)
+	end
+	return true
+end
+-- The wipe's TP hold for this bot (PushRules.WipeTpHold): within reach of our lane front, unless that front is in our
+-- own half (game 132 fix). [SHy-PUSH] wipe-tp-lift why=front-own-half lane= dist= hp= (at most every 10s per bot).
+function Push.WipeTpHoldNow(bot, lane, now)
+	local front = GetLaneFrontLocation(GetTeam(), lane, 0)
+	local frontDist = GetUnitToLocationDistance(bot, front)
+	local ownAncient, enemyAncient = GetAncient(GetTeam()), GetAncient(GetOpposingTeam())
+	local frontOwnHalf = ownAncient ~= nil
+		and enemyAncient ~= nil
+		and GetUnitToLocationDistance(ownAncient, front) < GetUnitToLocationDistance(enemyAncient, front)
+	local hold, why = PushRules.WipeTpHold({ frontDist = frontDist, frontOwnHalf = frontOwnHalf })
+	if why == "front-own-half" and now >= (bot._wipeTpLiftLogAt or -999) and not Fu.IsMeepoClone(bot) then
+		bot._wipeTpLiftLogAt = now + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s wipe-tp-lift why=%s lane=%s dist=%.0f hp=%.2f",
+				now,
+				ShortHeroName(bot),
+				why,
+				tostring(lane),
+				frontDist,
+				Fu.GetHP(bot)
+			)
+		)
+	end
+	return hold
 end
 -- How many living allies are closer to `location` than this bot (0 = the closest).
 local function AllyRankTo(bot, location)
@@ -5400,10 +5526,10 @@ function Push.GetPushDesire(bot, lane)
 		-- Every enemy dead and the bot at the push: no TP away to farm or another lane (game 067 50:53-51:27: Clinkz and Death
 		-- Prophet TP'd off Radiant's bottom T3 at 1246 HP with all five Radiant dead). bot._noTpUntil is read by the TP
 		-- rule wrapper in ability_item_usage_generic.lua. A bot far from the lane may still TP to it.
-		if
-			bot._pushRaisedWhy == "advantage:wipe"
-			and GetUnitToLocationDistance(bot, GetLaneFrontLocation(GetTeam(), lane, 0)) < 3000
-		then
+		-- Not while the window's TP route takes this bot (Push.WindowTpTick), nor with our lane front in our own half
+		-- (Push.WipeTpHoldNow): game 132 t=2169-2218.
+		local windowTp = Push.WindowTpTick(bot, lane, now)
+		if bot._pushRaisedWhy == "advantage:wipe" and not windowTp and Push.WipeTpHoldNow(bot, lane, now) then
 			bot._noTpUntil = math.max(bot._noTpUntil or -999, now + 2)
 			if now >= (bot._wipeTpHoldLogAt or -999) then
 				bot._wipeTpHoldLogAt = now + 10
@@ -7413,7 +7539,8 @@ end
 -- stays out (mode_team_roam_generic.lua) and the push stays under PushRules.WINDOW_END_PUSH_CAP. Lines (once per
 -- window end per bot): [SHy-PUSH] window-end-withdraw why=enemy-half|tower allies= enemyHalf= dist= since= end= hp=
 -- (allies: our other heroes within PushRules.WINDOW_END_WITHDRAW_RADIUS; dist: to the nearest enemy tower, -1: none
--- within range), and window-end-stay why=fight-wins|finishing.
+-- within range; alive: heroes alive, ours/theirs), and window-end-stay why=fight-wins|finishing|allies (once per window
+-- end and why). The allies stay needs us not fewer alive (game 132 fix).
 function Push.WindowEndWithdrawTick(bot)
 	local now = DotaTime()
 	local state = bot._windowEndWithdraw
@@ -7447,6 +7574,7 @@ function Push.WindowEndWithdrawTick(bot)
 			and GetUnitToUnitDistance(bot, target) <= radius
 	local alliesNear = #(Fu.GetAlliesNearLoc(bot:GetLocation(), radius) or {})
 	local enemyHalf = Fu.IsInEnemyArea(bot)
+	local alliesAlive, enemiesAlive = Fu.GetNumOfAliveHeroes(false), Fu.GetNumOfAliveHeroes(true)
 	local withdraw, why = PushRules.WindowEndWithdraw({
 		windowOn = adv.desire ~= nil and now - (adv.at or -999) <= 2,
 		sinceEnd = now - adv.windowEndAt,
@@ -7457,15 +7585,22 @@ function Push.WindowEndWithdrawTick(bot)
 		finishing = now - (bot._finishHoldActiveAt or -999) <= 1,
 		inFight = inFight,
 		stronger = inFight and Fu.WeAreStronger(bot, radius) or false,
+		-- The allies stay only while we are not fewer (game 132 fix, t=1755-1769: alive=4/5 under Dire's mid T2).
+		alliesAlive = alliesAlive,
+		enemiesAlive = enemiesAlive,
 	})
 	state.active, state.why = withdraw, why
-	local logKey = withdraw and "loggedWithdraw" or (why == "fight-wins" or why == "finishing") and "loggedStay" or nil
+	-- The allies stay is logged too, once per window end and why (game 132: it was silent, so the log could not show
+	-- why four bots stayed).
+	local logKey = withdraw and "loggedWithdraw"
+		or (why == "fight-wins" or why == "finishing" or why == "allies") and ("loggedStay-" .. why)
+		or nil
 	if logKey ~= nil and state[logKey] ~= adv.windowEndAt and not Fu.IsMeepoClone(bot) then
 		state[logKey] = adv.windowEndAt
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s %s why=%s allies=%d enemyHalf=%s dist=%d since=%.0f end=%s hp=%.2f",
+				"[SHy-PUSH] t=%.0f %s %s why=%s allies=%d enemyHalf=%s dist=%d since=%.0f end=%s hp=%.2f alive=%d/%d",
 				now,
 				ShortHeroName(bot),
 				withdraw and "window-end-withdraw" or "window-end-stay",
@@ -7475,7 +7610,9 @@ function Push.WindowEndWithdrawTick(bot)
 				math.floor(towerDist),
 				now - adv.windowEndAt,
 				tostring(adv.windowEndWhy or "-"),
-				Fu.GetHP(bot)
+				Fu.GetHP(bot),
+				alliesAlive,
+				enemiesAlive
 			)
 		)
 	end

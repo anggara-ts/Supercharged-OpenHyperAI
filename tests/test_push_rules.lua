@@ -1601,6 +1601,84 @@ T.test("window end: a pusher left in their half with too few allies walks home (
 	T.ok(R.WINDOW_END_PUSH_CAP < 0.5, "the push stays under farm's withdraw")
 end)
 
+T.test("window end: allies near hold the bots there only while we are not fewer (game 132 t=1755-1769)", function()
+	local R = rules()
+	-- Shadow Demon, Lina, Muerta and Visage 3-4 together under Dire's mid T2, alive=4/5.
+	local s = {
+		windowOn = false,
+		sinceEnd = 8,
+		pushedIn = true,
+		enemyHalf = true,
+		towerNear = true,
+		alliesNear = 4,
+		alliesAlive = 4,
+		enemiesAlive = 5,
+	}
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/enemy-half", "fewer alive: the group walks home too")
+	s.enemiesAlive = 4
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/allies", "4/4: the group stays")
+	s.alliesAlive, s.enemiesAlive = nil, nil
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/allies", "alive not read: as before")
+	s.alliesAlive, s.enemiesAlive, s.inFight, s.stronger = 4, 5, true, true
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/fight-wins", "a fight the group wins still stays")
+end)
+
+T.test("window end: the walk home outbids attack mode once attack held the bot (game 132 t=1754-1769)", function()
+	local R = rules()
+	local base = R.WINDOW_END_WITHDRAW_DESIRE
+	-- t=1757: Visage `mode=attack/0.71` with the walk at 0.70.
+	local desire, held, why = R.WindowEndHold({ base = base, attackActive = true, attackDesire = 0.71 })
+	T.eq(desire, R.WINDOW_END_OVER_ATTACK, "over attack")
+	T.ok(held, "latched")
+	T.eq(why, "over-attack", "why")
+	-- Next think farm is the active mode: attack's desire can't be read, the latch keeps it.
+	T.eq(
+		select(3, R.WindowEndHold({ base = base, attackActive = false, attackDesire = 0.96, held = true })),
+		"held",
+		"held"
+	)
+	T.eq(R.WindowEndHold({ base = base, attackActive = false, attackDesire = 0.96, held = true }), 0.96, "held desire")
+	-- Attack under the walk, or another mode active: the walk's own desire.
+	T.eq(pair(R.WindowEndHold({ base = base, attackActive = true, attackDesire = 0.5 })), "0.7/false", "attack lower")
+	T.eq(pair(R.WindowEndHold({ base = base, attackActive = false, attackDesire = 0.8 })), "0.7/false", "team roam 0.8")
+	-- Above Valve's attack (up to 0.95), under the hard / creep-low retreat (0.98).
+	T.ok(R.WINDOW_END_OVER_ATTACK > 0.95 and R.WINDOW_END_OVER_ATTACK < 0.98, "between attack and retreat")
+	T.ok(R.WINDOW_END_HELD_FADE_HIGH < 0.45, "held: no fade back under attack at 0.44 HP")
+end)
+
+T.test("window lane: a target the team reaches before the window ends (game 132 t=2169-2218)", function()
+	local R = rules()
+	-- From our top T3 (-6500,-3150) to Dire's top T2 (about -660,5950): 10,813 straight, at 330 move speed.
+	local walk, route = R.RouteEta(10813, nil, 330)
+	T.eq(route, "walk", "no TP spot")
+	T.near(walk, (10813 * R.WINDOW_PATH_FACTOR - R.GROUP_ETA_REACH) / 330, 1e-6, "walk eta")
+	T.ok(walk + R.DEAD_HG_TOWER_TIME > 40, "does not fit respawnLeft=40")
+	-- A TP spot 6,930 from the target saves 3,883 of walking: the TP route.
+	local tp
+	tp, route = R.RouteEta(10813, 6930, 330)
+	T.eq(route, "tp", "TP route")
+	T.near(tp, R.TP_CHANNEL_SECONDS + R.WINDOW_TP_EXTRA + (6930 * R.WINDOW_PATH_FACTOR - R.GROUP_ETA_REACH) / 330, 1e-6)
+	T.eq(select(2, R.RouteEta(4000, 2000, 330)), "walk", "a TP that saves under 3000 is no route")
+	T.eq(R.TP_CHANNEL_SECONDS, 3.0, "item_tpscroll AbilityChannelTime (items.txt)")
+	-- Group: two at the T3, one already near the target.
+	local members = { { x = 0, y = 0, speed = 300 }, { x = 0, y = 0, speed = 300 }, { x = 9000, y = 0, speed = 300 } }
+	local eta, tpCount = R.GroupRouteEta(members, 10000, 0, 2000)
+	T.eq(tpCount, 2, "the two far ones TP")
+	T.ok(eta > 0, "mean eta")
+	T.eq(pair(R.GroupRouteEta({}, 0, 0)), "0/0", "no member")
+	-- The pick does not fit, mid does: mid.
+	local lanes = { [1] = { eta = 39 }, [2] = { eta = 25 }, [3] = { eta = 28 } }
+	T.eq(pair(R.WindowReachLane({ pick = 1, left = 40, lanes = lanes })), "2/reach", "the fastest lane that fits")
+	T.eq(pair(R.WindowReachLane({ pick = 3, left = 40, lanes = lanes })), "3/fits", "the pick fits: kept")
+	T.eq(pair(R.WindowReachLane({ pick = 1, left = 20, lanes = lanes })), "1/none-fits", "none fits: the pick")
+	T.eq(pair(R.WindowReachLane({ pick = 1, left = nil, lanes = lanes })), "1/no-clock", "no clock")
+	T.eq(pair(R.WindowReachLane({ pick = 1, left = 40, lanes = { [2] = { eta = 5 } } })), "1/no-eta", "no eta")
+	-- The wipe's TP hold: off with our lane front in our own half (game 132: at our top T3).
+	T.eq(pair(R.WipeTpHold({ frontDist = 500, frontOwnHalf = true })), "false/front-own-half", "front at our T3")
+	T.eq(pair(R.WipeTpHold({ frontDist = 500, frontOwnHalf = false })), "true/front-near", "game 067: at their T3")
+	T.eq(pair(R.WipeTpHold({ frontDist = 3000, frontOwnHalf = false })), "false/far", "far from the front")
+end)
+
 T.test("low tower in reach: a finish target whatever the lane (game 106 fix A.2, 35:44)", function()
 	local R = rules()
 	-- Sniper at full HP 346 from Dire's T4 at 409 HP (16%), no enemy hero there.

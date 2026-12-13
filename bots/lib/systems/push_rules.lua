@@ -174,6 +174,95 @@ function PushRules.GroupEta(members, x, y)
 	return n > 0 and total / n or 0
 end
 
+-- A window's target within reach (#12, game 132 t=2169-2218): Dire's five died at t=2162-2168 and Radiant's window
+-- (`advantage-start why=dead3 dead=5 respawnLeft=40`) picked Dire's top T2 (about -660,5950) while Radiant stood at
+-- its own top T3 (-6500,-3150), about 10,800 away in a straight line and more along the lane. Nobody TP'd
+-- (`wipe-tp-hold`), the window ended at t=2218 and no building took a hit. The lane pick (push.lua
+-- Push.WhichLaneToPush) weighs distances but not the clock.
+-- RouteEta: one hero's time to a target, walking or by TP then walking. walkDist: hero to target; tpDist: our nearest
+-- TP spot to the target (nil: none); straight lines, times WINDOW_PATH_FACTOR (the lanes bend: top lane from our T3 to
+-- their T2 is an L, about 1.3x the straight line). The TP route counts only when it saves WINDOW_TP_GAIN of walking.
+-- TP_CHANNEL_SECONDS: item_tpscroll AbilityChannelTime 3.0 (scripts/npc/items.txt, game data 2026-12-11); the extra
+-- seconds for the cast and the TP rule's turn, the path factor and the gain are choices. Returns seconds, "walk"|"tp".
+PushRules.TP_CHANNEL_SECONDS = 3.0
+PushRules.WINDOW_TP_EXTRA = 2
+PushRules.WINDOW_TP_GAIN = 3000
+PushRules.WINDOW_PATH_FACTOR = 1.25
+function PushRules.RouteEta(walkDist, tpDist, speed)
+	local pace = math.max(200, speed or 0)
+	local walk = math.max(0, walkDist * PushRules.WINDOW_PATH_FACTOR - PushRules.GROUP_ETA_REACH) / pace
+	if tpDist == nil or walkDist - tpDist < PushRules.WINDOW_TP_GAIN then
+		return walk, "walk"
+	end
+	local tp = PushRules.TP_CHANNEL_SECONDS
+		+ PushRules.WINDOW_TP_EXTRA
+		+ math.max(0, tpDist * PushRules.WINDOW_PATH_FACTOR - PushRules.GROUP_ETA_REACH) / pace
+	if tp < walk then
+		return tp, "tp"
+	end
+	return walk, "walk"
+end
+-- The group's time to a target: the mean RouteEta over `members` ({ x =, y =, speed = }), and how many of them take the
+-- TP route. 0, 0 with no member.
+function PushRules.GroupRouteEta(members, x, y, tpDist)
+	local total, n, tpCount = 0, 0, 0
+	for _, member in ipairs(members or {}) do
+		local eta, route = PushRules.RouteEta(math.sqrt((member.x - x) ^ 2 + (member.y - y) ^ 2), tpDist, member.speed)
+		total, n = total + eta, n + 1
+		if route == "tp" then
+			tpCount = tpCount + 1
+		end
+	end
+	return n > 0 and total / n or 0, tpCount
+end
+-- The window's lane by the clock: s.pick (the lane Push.WhichLaneToPush chose), s.left (seconds the window has: while
+-- 2+ of theirs stay dead, else to the first respawn; nil: unknown), s.lanes ({ [lane] = { eta = } }: GroupRouteEta to
+-- that lane's next building). A lane fits when its eta + DEAD_HG_TOWER_TIME (the time to take the building) is within
+-- left. Returns lane, why: the pick when it fits ("fits"), the fastest lane that fits instead ("reach"), or the pick
+-- when none fits ("none-fits") or the clock or its eta is unknown ("no-clock" / "no-eta").
+function PushRules.WindowReachLane(s)
+	if s.left == nil then
+		return s.pick, "no-clock"
+	end
+	local lanes = s.lanes or {}
+	local function fits(info)
+		return info ~= nil and info.eta ~= nil and info.eta + PushRules.DEAD_HG_TOWER_TIME <= s.left
+	end
+	local picked = lanes[s.pick]
+	if picked == nil or picked.eta == nil then
+		return s.pick, "no-eta"
+	end
+	if fits(picked) then
+		return s.pick, "fits"
+	end
+	local best, bestEta = nil, math.huge
+	for lane = 1, 3 do
+		local info = lanes[lane]
+		if fits(info) and info.eta < bestEta then
+			best, bestEta = lane, info.eta
+		end
+	end
+	if best ~= nil then
+		return best, "reach"
+	end
+	return s.pick, "none-fits"
+end
+-- The wipe's TP hold (push.lua GetPushDesire, game 067: Clinkz and Death Prophet TP'd off Radiant's bottom T3 with all
+-- five Radiant dead): a bot within WIPE_TP_HOLD_RANGE of our lane front keeps no TP. Not when that front sits in our
+-- own half (game 132 t=2169-2218: the front was at our top T3 after Dire's push, the target across the map, and the
+-- hold kept every TP). s.frontDist (bot to our lane front), s.frontOwnHalf. Returns hold, why: front-near, or far /
+-- front-own-half.
+PushRules.WIPE_TP_HOLD_RANGE = 3000
+function PushRules.WipeTpHold(s)
+	if (s.frontDist or math.huge) >= PushRules.WIPE_TP_HOLD_RANGE then
+		return false, "far"
+	end
+	if s.frontOwnHalf then
+		return false, "front-own-half"
+	end
+	return true, "front-near"
+end
+
 -- The dead window's lane when its high-ground target does not go (game 122 fix): among `lanes` ({ [lane] = { go =,
 -- dist = } }, dist from the group's centre to that lane's target), the nearest one that goes. nil when none goes (no
 -- window).
@@ -1951,6 +2040,10 @@ end
 --   enemyHalf  the bot is in their half (Fu.IsInEnemyArea); towerNear: an enemy tower within WINDOW_END_TOWER_RANGE
 --   alliesNear our heroes within WINDOW_END_WITHDRAW_RADIUS, the bot counted
 --   finishing  a finish hold runs; inFight: hit by a hero lately or attacking one; stronger: the fight read wins
+--   alliesAlive, enemiesAlive  heroes alive on each team (optional): the allies stay holds only while we are not
+--              fewer (game 132 fix, t=1755-1769: Shadow Demon, Lina, Muerta and Visage stood 3-4 together under
+--              Dire's mid T2 with alive=4/5, all on the allies stay; Shadow Demon tanked the tower 0.99 -> 0.47 and
+--              Visage died there at t=1769)
 -- Returns withdraw, why: enemy-half / tower, or window / no-end / late / not-in / our-half / allies / finishing /
 -- fight-wins. Numbers are choices (the maintainer's "about 3 allies within 1200"), not game data.
 PushRules.WINDOW_END_WITHDRAW_SECONDS = 25
@@ -1975,7 +2068,10 @@ function PushRules.WindowEndWithdraw(s)
 	if not s.enemyHalf and not s.towerNear then
 		return false, "our-half"
 	end
-	if (s.alliesNear or 1) >= PushRules.WINDOW_END_WITHDRAW_ALLIES then
+	if
+		(s.alliesNear or 1) >= PushRules.WINDOW_END_WITHDRAW_ALLIES
+		and (s.alliesAlive == nil or s.enemiesAlive == nil or s.alliesAlive >= s.enemiesAlive)
+	then
 		return false, "allies"
 	end
 	if s.finishing then
@@ -1985,6 +2081,31 @@ function PushRules.WindowEndWithdraw(s)
 		return false, "fight-wins"
 	end
 	return true, s.enemyHalf and "enemy-half" or "tower"
+end
+
+-- The walk home outbids attack mode (#12, game 132 t=1754-1769): farm's window-end walk ran at
+-- WINDOW_END_WITHDRAW_DESIRE (0.7), and attack mode (0.71-0.95) kept the bots at Dire's mid T2: Shadow Demon tanked the
+-- tower for 8s (0.99 -> 0.47), Visage died there. Their attack mode is Valve's (they are not on
+-- Utils.BuggyHeroesDueToValveTooLazy), so its desire can't be capped from Lua: the walk has to outbid it. Once attack
+-- is the active mode at or above the walk's desire, the walk is held at WINDOW_END_OVER_ATTACK (above attack's 0.95,
+-- under the hard retreat and the creep-low retreat at 0.98) for the rest of that window end. The latch is needed because
+-- attack's desire can't be read while farm is the active mode (without it the two would swap every think). The
+-- fight-wins stay (WindowEndWithdraw) still ends the walk. s: base (the walk's desire), attackActive (attack is the
+-- active mode), attackDesire (the active mode's desire), held (latched for this window end).
+-- Returns desire, held, why: over-attack (latched now) / held / base.
+-- While held, farm's HP fade runs over WINDOW_END_HELD_FADE_LOW..HIGH instead of 0.2..0.45, so the walk does not fall
+-- back under attack at 0.44 HP (the creep-low retreat takes a bot under 0.25). Numbers are choices, not game data.
+PushRules.WINDOW_END_OVER_ATTACK = 0.96
+PushRules.WINDOW_END_HELD_FADE_LOW = 0.2
+PushRules.WINDOW_END_HELD_FADE_HIGH = 0.3
+function PushRules.WindowEndHold(s)
+	if s.held then
+		return PushRules.WINDOW_END_OVER_ATTACK, true, "held"
+	end
+	if s.attackActive and (s.attackDesire or 0) >= (s.base or 0) then
+		return PushRules.WINDOW_END_OVER_ATTACK, true, "over-attack"
+	end
+	return s.base, false, "base"
 end
 
 -- The pull-out of a lone bot when its high-ground gather ends without the group's "go" (#12, game 101 t=1916-1940:

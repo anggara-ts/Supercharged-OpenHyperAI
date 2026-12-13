@@ -61,6 +61,8 @@ end
 --   valveMode            the active mode's Think is Valve's (ModeHoldable): it cannot be held, team roam should not
 --                        have offered (the mode changed after its GetDesire)
 --   creepAggro           enemy lane creeps are hitting the bot (CreepAggroOn): no hit held while they do
+--   withdrawTower        farm's withdraw walks the bot home and the unit is inside an enemy tower's range (#12, game
+--                        132 t=1762: Visage hit a flagbearer by Dire's mid T2 during the walk and died there, t=1769)
 function Rules.OverlaySkipWhy(s)
 	if s.retreat then
 		return "retreat"
@@ -88,6 +90,10 @@ function Rules.OverlaySkipWhy(s)
 	end
 	if s.desire == nil or s.modeDesire == nil or s.desire <= s.modeDesire then
 		return "mode"
+	end
+	-- After the mode check, like creep-aggro: a skip is only counted where the hit would have gone.
+	if s.withdrawTower then
+		return "withdraw-tower"
 	end
 	-- Last, so a creep-aggro skip is only counted where the hit would have gone.
 	if s.creepAggro then

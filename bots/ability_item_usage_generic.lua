@@ -7166,6 +7166,15 @@ end
 function Usage.GetDefendTPLocation(lane)
 	return GetLaneFrontLocation(GetOpposingTeam(), lane, 0)
 end
+-- The advantage window's TP route for this bot on `lane` (push.lua Push.WindowTpTick, #12 game 132 fix): our TP spot
+-- nearest the window's building, while push.lua renewed it within the last second. nil otherwise.
+function Usage.WindowTpTo(lane)
+	local hint = bot._windowTp
+	if hint == nil or hint.lane ~= lane or DotaTime() - hint.at > 1 then
+		return nil
+	end
+	return hint.to
+end
 function Usage.GetPushTPLocation(lane)
 	local laneFront = GetLaneFrontLocation(team, lane, 0)
 	local tpLocation = Fu.GetNearbyLocationToTp(laneFront)
@@ -7726,6 +7735,12 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		end
 		if activeMode == BOT_MODE_PUSH_TOWER_BOT then
 			pushLane, towerLabel = LANE_BOT, "tower_bot"
+		end
+		-- A window's target across the map (game 132 fix): TP to our spot nearest it when push.lua says the TP route is
+		-- faster for this bot. The lane-front rule below only TPs a bot that is behind our own lane front.
+		local windowTpTo = Usage.WindowTpTo(pushLane)
+		if windowTpTo ~= nil then
+			return BOT_ACTION_DESIRE_HIGH, windowTpTo, castType, "window-tp:" .. towerLabel
 		end
 		local laneAmount = GetAmountAlongLane(pushLane, botLocation)
 		local laneFrontAmount = GetLaneFrontAmount(team, pushLane, false)

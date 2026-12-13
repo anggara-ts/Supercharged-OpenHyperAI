@@ -1042,6 +1042,44 @@ function FarmMode.WindowEndWalkStarting()
 	local windowEnd = bot._windowEndWithdraw
 	return windowEnd ~= nil and windowEnd.active == true and DotaTime() - windowEnd.at <= 1
 end
+-- The window-end walk's desire (#12, game 132 t=1754-1769 fix; PushRules.WindowEndHold): the walk's own desire (0.7),
+-- or above attack mode (0.96) once attack held the bot at or above it, latched for the rest of that window end
+-- (bot._windowEndHeld = endAt; push.lua rewrites bot._windowEndWithdraw every 0.25s, so the latch lives apart).
+-- [SHy-PUSH] window-end-withdraw-held over=attack desire= attack= hp= (once per window end per bot).
+function FarmMode.WindowEndWalkDesire()
+	local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
+	local state = bot._windowEndWithdraw
+	local endAt = state.endAt
+	local activeMode = bot:GetActiveMode()
+	local attackDesire = bot:GetActiveModeDesire()
+	local desire, held, why = PushRules.WindowEndHold({
+		base = state.desire,
+		attackActive = activeMode == BOT_MODE_ATTACK,
+		attackDesire = attackDesire,
+		held = endAt ~= nil and bot._windowEndHeld == endAt,
+	})
+	if held and why == "over-attack" then
+		bot._windowEndHeld = endAt
+		-- Once per window end: not through FarmLog, whose shared 5s throttle the enemy-half-withdraw line just used.
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s window-end-withdraw-held over=attack desire=%.2f attack=%.2f hp=%.2f",
+				DotaTime(),
+				ShortName(bot),
+				desire,
+				attackDesire,
+				Fu.GetHP(bot)
+			)
+		)
+	end
+	return desire
+end
+-- The window-end walk is held over attack mode for this window end (FarmMode.WindowEndWalkDesire).
+function FarmMode.WindowEndHeld()
+	local state = bot._windowEndWithdraw
+	return state ~= nil and state.endAt ~= nil and bot._windowEndHeld == state.endAt
+end
 -- Within FarmRules.WINDOW_END_GOAL_RANGE of the hero too: game 132's Templar Assassin picked 336,7696 across the map.
 function FarmMode.OwnHalfCamps(camps)
 	local own = {}
@@ -1377,6 +1415,18 @@ function GetDesire()
 		-- The window-end walk (game 131 fix) fades lower: Lina walked out at 0.61-0.70 HP, where 0.3-0.7 put it under
 		-- team roam's hunt (0.64); a hurt bot's retreat still takes over.
 		if bot._farmWithdrawWhy == "window-end" then
+			-- Held over attack (game 132 fix): fades lower still, so 0.3-0.45 HP does not hand the bot back to attack.
+			if FarmMode.WindowEndHeld() then
+				local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
+				return desire
+					* RemapValClamped(
+						Fu.GetHP(bot),
+						PushRules.WINDOW_END_HELD_FADE_LOW,
+						PushRules.WINDOW_END_HELD_FADE_HIGH,
+						0,
+						1
+					)
+			end
 			return desire * RemapValClamped(Fu.GetHP(bot), 0.2, 0.45, 0, 1)
 		end
 		return desire * RemapValClamped(Fu.GetHP(bot), 0.3, 0.7, 0, 1)
@@ -1669,9 +1719,10 @@ function GetDesireHelper()
 			Fu.GetNumOfAliveHeroes(false),
 			Fu.GetNumOfAliveHeroes(true)
 		)
-		-- The window-end walk home outranks team roam's hunts (push_rules.lua WINDOW_END_WITHDRAW_DESIRE).
+		-- The window-end walk home outranks team roam's hunts (push_rules.lua WINDOW_END_WITHDRAW_DESIRE), and attack
+		-- mode once attack held the bot (FarmMode.WindowEndWalkDesire, game 132 fix).
 		if withdrawWhy == "window-end" then
-			return bot._windowEndWithdraw.desire
+			return FarmMode.WindowEndWalkDesire()
 		end
 		return FARM_WITHDRAW_DESIRE
 	end
