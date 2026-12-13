@@ -447,6 +447,16 @@ function X.SkillsComplement()
 		end
 		bot._escapeBlastAt = nil
 	end
+	-- The first mine of the post-blast triangle in the air. Before the gate below: the Delay queued behind Blast Off
+	-- holds every other spell until he lands. In a pcall: it runs on every think in front of all his spells, and a new
+	-- rule's error must not take them all down (logged once).
+	local okAir, airOrdered = pcall(X.ConsiderAirMine)
+	if not okAir and not bot._airErrLogged then
+		bot._airErrLogged = true
+		pcall(print, string.format("[SHy-ERROR] t=%.0f techies air-mine: %s", DotaTime(), tostring(airOrdered)))
+	elseif okAir and airOrdered then
+		return
+	end
 	if Fu.CanNotUseAbility(bot) then
 		return
 	end
@@ -594,6 +604,8 @@ function X.SkillsComplement()
 			-- (mines, M.A.D., ...) are timed from here.
 			bot._blastAt = DotaTime() + (stickyFirst and math.max(0, stickyBombAbility:GetCastPoint()) or 0)
 			bot._blastLoc = blastOffLocation
+			-- The mid-air mine (X.ConsiderAirMine) replaces this queue and sends the Tazer again when it was in it.
+			bot._blastTazerQueued = tazer
 			if stickyFirst then
 				-- Sticky already thrown: no second one after landing.
 				bot._stickyBlastAt = bot._blastAt
@@ -2077,24 +2089,29 @@ end
 -- The first vertex faces Techies (MineRules.StartAngle) and the spots come back nearest-first, so
 -- spots[1] is the mine he can plant without walking past the center (it used to start at map
 -- north whatever side he stood on).
-function X.MineTriangle(center, radius)
+-- done: a mine already stands at the first vertex (the mid-air one, X.ConsiderAirMine): the first vertex faces it and
+-- only the other two come back, 350+ from it.
+function X.MineTriangle(center, radius, done)
 	local spots = {}
 	if center == nil then
 		return spots
 	end
 	local here = bot:GetLocation()
-	local start = MineRules.StartAngle(center.x, center.y, here.x, here.y)
+	local face = done or here
+	local angles = MineRules.TriangleAngles(center.x, center.y, face.x, face.y, done ~= nil)
 	-- Blocked spot (tree, building, cliff): try a slightly turned or shorter/longer spot first.
 	local turns = { 0, 20, -20 }
 	local radii = { radius, radius - 50, radius + 40 }
-	for i = 0, 2 do
+	local chosen = { done }
+	for _, base in ipairs(angles) do
 		local placed = false
 		for _, ringRadius in ipairs(radii) do
 			for _, turn in ipairs(turns) do
-				local angle = math.rad(start + 120 * i + turn)
+				local angle = math.rad(base + turn)
 				local spot = center + Vector(math.cos(angle) * ringRadius, math.sin(angle) * ringRadius, 0)
-				if X.MineSpotOk(spot, spots) then
+				if X.MineSpotOk(spot, chosen) then
 					spots[#spots + 1] = spot
+					chosen[#chosen + 1] = spot
 					placed = true
 					break
 				end
@@ -2588,6 +2605,218 @@ function X.ConsiderPostBlastSign()
 	end
 	return true, enemies
 end
+-- The mid-air mine (#376). Maintainer, 2026-12-13: "techies can plant mine when he is mid air blast off. so for the
+-- triangle let's try to start plant one in the direction where blast off start to plant early even before landing.
+-- then plant the rest 2". In the flight (game files techies_suicide: AbilityCastPoint 1.0, then duration 0.75) one
+-- mine at the triangle's vertex on the side he flies in from (X.MineTriangle around the landing spot, nearest to where
+-- he is in the air), once it is inside the mine's cast range (MineRules.AirStep), and only with an enemy hero the blast
+-- can stun within its radius of the landing: after landing, the plan backs off with no stunned hero near.
+-- The flight is read from the ability, not from a modifier: its first think with Blast Off's cooldown running and no
+-- cast phase is the flight's start (an order in the cast point would cancel Blast Off). The flight modifier's name is
+-- not in the game files, so modifier_techies_suicide_leap is a guess that is only printed (mod=). Lines: mine-air
+-- order=yes, then mine-air-result once (placed=yes when one of his mines stands at the vertex); mine-air order=no
+-- why=<last reason> when the flight passed without one; two results placed=no switch it off for the game
+-- (mine-air-off). Returns true when it sent an order this think.
+function X.ConsiderAirMine()
+	if
+		bot._blastAt == nil
+		or bot._blastLoc == nil
+		or not proximityMinesAbility:IsTrained()
+		or proximityMinesAbility:IsHidden()
+	then
+		return false
+	end
+	local now = DotaTime()
+	local air = bot._air
+	if air == nil or air.blastAt ~= bot._blastAt then
+		if now > (BlastLandAt() or now) + 1 then
+			return false
+		end
+		air = { blastAt = bot._blastAt, thinks = 0 }
+		bot._air = air
+	end
+	if air.ended then
+		return false
+	end
+	if air.orderedAt ~= nil then
+		X.AirMineResult(air, now)
+		return false
+	end
+	local lastThinkAt = air.lastThinkAt
+	air.lastThinkAt = now
+	if air.castEnd == nil then
+		if blastOffAbility:GetCooldownTimeRemaining() <= 0 or blastOffAbility:IsInAbilityPhase() then
+			-- Cast point (or Blast Off was never cast): give up once the landing it would have had is well past.
+			if now > (BlastLandAt() or now) + 1 then
+				X.EndAirMine(air, "no-flight-seen")
+			end
+			return false
+		end
+		-- The cooldown is running: the cast point is over. Only a start seen from the think before it counts; thinks
+		-- that did not run in the air (an invulnerable flight skips the item and spell think) end it here.
+		if lastThinkAt == nil or now - lastThinkAt > 0.35 then
+			X.EndAirMine(air, "no-think")
+			return false
+		end
+		local flight = blastOffAbility:GetSpecialValueFloat("duration")
+		if flight == nil or flight <= 0 then
+			flight = 0.75
+		end
+		air.castEnd = now
+		air.land = now + flight
+		air.center = bot._blastLoc
+		air.spot = X.MineTriangle(bot._blastLoc, 210)[1] or false
+	end
+	air.thinks = air.thinks + 1
+	local radius = blastOffAbility:GetSpecialValueInt("radius")
+	if radius == nil or radius <= 0 then
+		radius = 400
+	end
+	local enemyNear = false
+	for _, enemy in pairs(Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}) do
+		if
+			Fu.IsValidHero(enemy)
+			and not Fu.IsSuspiciousIllusion(enemy)
+			and Fu.CanCastOnNonMagicImmune(enemy)
+			and not X.IsCursedByWyvern(enemy)
+			and GetUnitToLocationDistance(enemy, bot._blastLoc) <= radius
+		then
+			enemyNear = true
+			break
+		end
+	end
+	local range = proximityMinesAbility:GetCastRange()
+	if range == nil or range < 100 then
+		range = 450
+	end
+	local action, why = MineRules.AirStep({
+		now = now,
+		castEnd = air.castEnd,
+		land = air.land,
+		off = bot._airOff,
+		ordered = false,
+		disabled = bot:IsSilenced() or bot:IsStunned() or bot:IsHexed() or not bot:IsAlive(),
+		spotOk = air.spot ~= false,
+		enemyNear = enemyNear,
+		dist = air.spot and GetUnitToLocationDistance(bot, air.spot) or 99999,
+		range = range,
+		cdLeft = proximityMinesAbility:GetCooldownTimeRemaining() or 0,
+		charges = X.MineChargesNow(),
+		sinceLast = now - (bot._mineCastAt or -999),
+	})
+	if action == "skip" then
+		X.EndAirMine(air, why == "landed" and (air.why or "landed") or why)
+		return false
+	end
+	air.why = why
+	if action ~= "order" then
+		return false
+	end
+	air.orderedAt = now
+	air.chargesAt = X.MineCharges()
+	bot._mineCastAt = now
+	pcall(ChargeTracker.Issued, bot, proximityMinesAbility)
+	pcall(
+		print,
+		string.format(
+			"[SHy-TECHIES] t=%.0f techies mine-air order=yes dist=%d spotDist=%d inFlight=time flightLeft=%.2f"
+				.. " mod=%s charges=%d queued=%d at=%.0f,%.0f",
+			now,
+			math.floor(GetUnitToLocationDistance(bot, bot._blastLoc)),
+			math.floor(GetUnitToLocationDistance(bot, air.spot)),
+			air.land - now,
+			bot:HasModifier("modifier_techies_suicide_leap") and "yes" or "no",
+			air.chargesAt,
+			bot:NumQueuedActions(),
+			air.spot.x,
+			air.spot.y
+		)
+	)
+	bot:Action_UseAbilityOnLocation(proximityMinesAbility, air.spot)
+	-- That order replaced the queue behind Blast Off (the Delay to the landing and maybe the Tazer): queue them again,
+	-- so no other spell goes out in the air and the Tazer still comes right after landing.
+	bot:ActionQueue_Delay(math.max(0, air.land - now) + 0.1)
+	if
+		bot._blastTazerQueued
+		and X.TazerUsable()
+		and bot:GetMana() - proximityMinesAbility:GetManaCost() >= reactiveTazerAbility:GetManaCost()
+	then
+		if X.TazerIsUnitTarget() then
+			bot:ActionQueue_UseAbilityOnEntity(reactiveTazerAbility, bot)
+		else
+			bot:ActionQueue_UseAbility(reactiveTazerAbility)
+		end
+	end
+	return true
+end
+-- The mid-air mine's flight passed without an order: one line per Blast Off.
+function X.EndAirMine(air, why)
+	air.ended = true
+	pcall(
+		print,
+		string.format(
+			"[SHy-TECHIES] t=%.0f techies mine-air order=no why=%s thinks=%d",
+			DotaTime(),
+			why or "?",
+			air.thinks or 0
+		)
+	)
+end
+-- The mid-air mine's result: placed=yes as soon as one of his mines stands at the vertex, placed=no when none does
+-- MineRules.AIR_RESULT_AFTER after the order. cd= / charges= are printed apart (the charge count can also move on the
+-- Tazer's mana drop after landing), toLand= shows whether the flight still reached the landing spot.
+function X.AirMineResult(air, now)
+	local cdLeft = proximityMinesAbility:GetCooldownTimeRemaining() or 0
+	if cdLeft > 0 then
+		air.cdSeen = true
+	end
+	local mineNear = false
+	for _, unit in pairs(GetUnitList(UNIT_LIST_ALLIES) or {}) do
+		if
+			unit ~= nil
+			and not unit:IsNull()
+			and Techies.IsMines(unit)
+			and GetUnitToLocationDistance(unit, air.spot) <= MineRules.AIR_MINE_NEAR
+		then
+			mineNear = true
+			break
+		end
+	end
+	local age = now - air.orderedAt
+	if age < MineRules.AIR_RESULT_AFTER and not (mineNear and now >= air.land) then
+		return
+	end
+	air.placed = mineNear
+	air.ended = true
+	pcall(
+		print,
+		string.format(
+			"[SHy-TECHIES] t=%.0f techies mine-air-result placed=%s charges=%d chargesAt=%d cd=%s mod=%s"
+				.. " landed=%s toLand=%d queued=%d age=%.2f",
+			now,
+			mineNear and "yes" or "no",
+			X.MineCharges(),
+			air.chargesAt or 0,
+			air.cdSeen and "seen" or "no",
+			bot:HasModifier("modifier_techies_suicide_leap") and "yes" or "no",
+			now >= air.land and "yes" or "no",
+			math.floor(GetUnitToLocationDistance(bot, bot._blastLoc)),
+			bot:NumQueuedActions(),
+			age
+		)
+	)
+	if mineNear then
+		return
+	end
+	bot._airFails = (bot._airFails or 0) + 1
+	if bot._airFails >= MineRules.AIR_FAILS_OFF and not bot._airOff then
+		bot._airOff = true
+		pcall(
+			print,
+			string.format("[SHy-TECHIES] t=%.0f techies mine-air-off why=refused fails=%d", now, bot._airFails)
+		)
+	end
+end
 -- Decides once per Blast Off, after landing (1.75s to 3.5s after the order: 1s cast point and 0.75s flight,
 -- Valve data): a mine plan around him (X.StartMinePlan) or the back-off (X.RunPostBlastBackoff), never both. It
 -- used to run on every think and could plant after it had decided to back off (game 131 t=1137, 1270, 1413:
@@ -2602,6 +2831,14 @@ function X.ConsiderPostBlastMines()
 		or not proximityMinesAbility:IsTrained()
 		or proximityMinesAbility:IsHidden()
 	then
+		return
+	end
+	-- The mid-air mine's result first (X.AirMineResult, at most MineRules.AIR_RESULT_AFTER after its order).
+	local air = bot._air
+	if air ~= nil and (air.blastAt ~= bot._blastAt or air.orderedAt == nil) then
+		air = nil
+	end
+	if air ~= nil and air.placed == nil then
 		return
 	end
 	bot._postBlastDecidedAt = bot._blastAt
@@ -2622,7 +2859,19 @@ function X.ConsiderPostBlastMines()
 		end
 	end
 	if BlastRules.PostBlastPlant({ stunnedNear = stunnedNear }) then
-		X.StartMinePlan(X.MineTriangle(bot:GetLocation(), 210), "post-blast", bot:GetLocation())
+		-- With the mid-air mine down, the other two vertices only, around the same center as that mine (the landing spot
+		-- it was aimed at): a center a few units off would put them under the 350 spacing from it. Otherwise all three
+		-- around him, as before.
+		local done = air ~= nil and air.placed and air.spot or nil
+		local center = bot:GetLocation()
+		if done and air.center ~= nil and GetUnitToLocationDistance(bot, air.center) <= 150 then
+			center = air.center
+		end
+		X.StartMinePlan(X.MineTriangle(center, 210, done), "post-blast", center)
+		if done and bot._minePlan ~= nil then
+			-- The 0.25 s between mines counts from the mid-air one.
+			bot._minePlan.castAt = air.orderedAt
+		end
 		return
 	end
 	X.EndMinePlan(nil)

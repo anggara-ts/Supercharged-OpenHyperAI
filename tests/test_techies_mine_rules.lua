@@ -197,3 +197,218 @@ T.test("techies mines: the fight spot is inside the cast range, not at the edge"
 	T.eq(x3, 300, "near enemy x")
 	T.eq(y3, 0, "near enemy y")
 end)
+
+-- The mid-air mine (#376). Maintainer, 2026-12-13: "techies can plant mine when he is mid air blast off. so for the
+-- triangle let's try to start plant one in the direction where blast off start to plant early even before landing.
+-- then plant the rest 2". Game files (techies_suicide): AbilityCastPoint 1.0, duration 0.75, cast range 1000;
+-- techies_land_mines: AbilityCastRange 450, placement_radius 350.
+T.test("techies mines: the mid-air vertex is on the start side and in cast range before landing", function()
+	local R = load()
+	-- Blast Off from 1000 west of the landing spot (0, 0): the first vertex faces where he flies in from.
+	local angles = R.TriangleAngles(0, 0, -1000, 0, false)
+	T.eq(#angles, 3, "three vertices")
+	local vx, vy = math.cos(math.rad(angles[1])) * 210, math.sin(math.rad(angles[1])) * 210
+	T.near(vx, -210, 1e-6, "start side x")
+	T.near(vy, 0, 1e-6, "start side y")
+	-- He flies 1000 in 0.75 s; one think every 1/32 s from the flight's start: the order goes once the vertex is in
+	-- range (450 - 25), well before he lands.
+	local orderedAt = nil
+	for k = 0, 24 do
+		local t = k / 32
+		local x = -1000 + 1000 * t / 0.75
+		local action = R.AirStep({
+			now = 601 + t,
+			castEnd = 601,
+			land = 601.75,
+			spotOk = true,
+			enemyNear = true,
+			dist = math.abs(x - vx),
+			range = 450,
+			cdLeft = 0,
+			charges = 3,
+		})
+		if action == "order" then
+			orderedAt = t
+			T.ok(math.abs(x - vx) <= 425, "inside the cast range in the air")
+			break
+		end
+	end
+	T.ok(orderedAt ~= nil and orderedAt < 0.75, "ordered in the air: " .. tostring(orderedAt))
+	T.ok(orderedAt >= 0.25, "not before the vertex is in range: " .. tostring(orderedAt))
+	-- A short Blast Off (400): in range at once.
+	T.eq(
+		R.AirStep({
+			now = 601,
+			castEnd = 601,
+			land = 601.75,
+			spotOk = true,
+			enemyNear = true,
+			dist = 190,
+			range = 450,
+			cdLeft = 0,
+			charges = 3,
+		}),
+		"order",
+		"short blast"
+	)
+end)
+
+T.test("techies mines: the mid-air mine waits or skips", function()
+	local R = load()
+	local function step(o)
+		local base = {
+			now = 601.3,
+			castEnd = 601,
+			land = 601.75,
+			spotOk = true,
+			enemyNear = true,
+			dist = 300,
+			range = 450,
+			cdLeft = 0,
+			charges = 3,
+		}
+		for k, v in pairs(o) do
+			base[k] = v
+		end
+		local action, why = R.AirStep(base)
+		return action .. " " .. tostring(why)
+	end
+	T.eq(step({}), "order nil", "in the air, in range")
+	T.eq(R.AirStep({ now = 600.5, land = 601.75 }), "wait", "cast point: never an order (it would cancel Blast Off)")
+	T.eq(step({ now = 601.75 }), "skip landed", "landed: the landing plan plants all three")
+	T.eq(step({ off = true }), "skip off", "switched off after two failures")
+	T.eq(step({ ordered = true }), "skip ordered", "one per Blast Off")
+	T.eq(step({ disabled = true }), "wait disabled", "silenced in the air")
+	T.eq(step({ spotOk = false }), "wait spot", "no vertex")
+	T.eq(step({ enemyNear = false }), "wait no-hero", "nobody the blast can stun at the landing")
+	T.eq(step({ sinceLast = 0.1 }), "wait cd", "0.25 s after his last mine")
+	T.eq(step({ cdLeft = 0.2 }), "wait cd", "cooldown reads")
+	T.eq(step({ charges = 0 }), "wait charges", "no charge")
+	T.eq(step({ dist = 430 }), "wait far", "past 450 - 25")
+end)
+
+T.test("techies mines: the landing plan with the mid-air vertex done", function()
+	local R = load()
+	local angles = R.TriangleAngles(0, 0, -210, 0, true)
+	T.eq(#angles, 2, "two vertices left")
+	for i, angle in ipairs(angles) do
+		local x, y = math.cos(math.rad(angle)) * 210, math.sin(math.rad(angle)) * 210
+		local fromAir = math.sqrt((x + 210) ^ 2 + y ^ 2)
+		T.ok(fromAir >= 350, "vertex " .. i .. " is 350+ from the mid-air mine: " .. fromAir)
+		T.near(math.sqrt(x * x + y * y), 210, 1e-6, "vertex " .. i .. " around the landing")
+	end
+	-- In the hero script: two spots around the same center, none at the mid-air mine.
+	T.stub.reset({ hero = "npc_dota_hero_techies" })
+	local ok, X = T.stub.load("bots/heroes/hero_techies")
+	T.ok(ok, tostring(X))
+	T.stub.bot._loc = Vector(30, 0, 0)
+	local spots = X.MineTriangle(Vector(0, 0, 0), 210, Vector(-210, 0, 0))
+	T.eq(#spots, 2, "two spots")
+	for i, spot in ipairs(spots) do
+		T.ok((spot.x + 210) ^ 2 + spot.y ^ 2 >= 350 * 350, "spot " .. i .. " away from the mid-air mine")
+		T.ok(spot.x > 0, "spot " .. i .. " on the far side")
+	end
+	T.eq(#X.MineTriangle(Vector(0, 0, 0), 210), 3, "without one done: three as before")
+end)
+
+-- The flight in the hero script: Blast Off ordered at 600, cast point to 601, lands at 601.75; he flies from 1000
+-- west of the landing spot, an enemy hero stands at it. placeMine: the order puts a mine down (else it is refused).
+local function runAirFlight(placeMine, blastAt, X, bot)
+	local blast = bot:GetAbilityByName("techies_suicide")
+	local mines = bot:GetAbilityByName("techies_land_mines")
+	local castEnd = blastAt + 1
+	blast.GetCastPoint = function()
+		return 1
+	end
+	blast.GetSpecialValueFloat = function()
+		return 0.75
+	end
+	blast.GetSpecialValueInt = function()
+		return 400
+	end
+	blast.GetCooldownTimeRemaining = function()
+		return T.stub.time >= castEnd and 30 or 0
+	end
+	blast.IsInAbilityPhase = function()
+		return T.stub.time < castEnd
+	end
+	mines.IsTrained = function()
+		return true
+	end
+	mines.GetCastRange = function()
+		return 450
+	end
+	mines.IsFullyCastable = function()
+		return true
+	end
+	mines.GetManaCost = function()
+		return 125
+	end
+	local orders = {}
+	bot.Action_UseAbilityOnLocation = function(_, ability, loc)
+		if ability == mines then
+			orders[#orders + 1] = { t = T.stub.time, loc = loc, from = bot._loc }
+			if placeMine then
+				local list = T.stub.teams[GetTeam()]
+				list[#list + 1] = T.stub.newUnit({ name = "npc_dota_techies_land_mine", team = GetTeam(), loc = loc })
+			end
+		end
+	end
+	for _, enemy in ipairs(T.stub.teams[GetOpposingTeam()]) do
+		enemy._loc = Vector(9000, 9000, 0)
+	end
+	T.stub.teams[GetOpposingTeam()][1]._loc = Vector(100, 0, 0)
+	bot._blastAt = blastAt
+	bot._blastLoc = Vector(0, 0, 0)
+	bot._blastTazerQueued = false
+	for k = 0, 80 do
+		local t = blastAt + k / 32
+		T.stub.time = t
+		local f = math.min(1, math.max(0, (t - castEnd) / 0.75))
+		bot._loc = Vector(-1000 + 1000 * f, 0, 0)
+		X.ConsiderAirMine()
+	end
+	return orders
+end
+
+local function printedWith(text)
+	local found = {}
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, text, 1, true) then
+			found[#found + 1] = line
+		end
+	end
+	return found
+end
+
+T.test("techies mines: one mine in the air, on the start side, then the result line", function()
+	T.stub.reset({ hero = "npc_dota_hero_techies" })
+	local ok, X = T.stub.load("bots/heroes/hero_techies")
+	T.ok(ok, tostring(X))
+	local bot = T.stub.bot
+	local orders = runAirFlight(true, 600, X, bot)
+	T.eq(#orders, 1, "one mid-air order")
+	local order = orders[1]
+	T.ok(order.t > 601 and order.t < 601.75, "in the flight: " .. order.t)
+	T.ok(order.loc.x < 0, "start side: " .. order.loc.x)
+	T.ok((order.from - order.loc):Length2D() <= 450, "in cast range of where he was")
+	T.eq(#printedWith("mine-air order=yes"), 1, "one order line")
+	local results = printedWith("mine-air-result")
+	T.eq(#results, 1, "one result line")
+	T.ok(string.find(results[1] or "", "placed=yes", 1, true) ~= nil, tostring(results[1]))
+	T.eq(bot._air.placed, true, "the landing plan sees it")
+end)
+
+T.test("techies mines: a refused mid-air mine twice switches it off", function()
+	T.stub.reset({ hero = "npc_dota_hero_techies" })
+	local ok, X = T.stub.load("bots/heroes/hero_techies")
+	T.ok(ok, tostring(X))
+	local bot = T.stub.bot
+	T.eq(#runAirFlight(false, 600, X, bot), 1, "first Blast Off: ordered")
+	T.eq(#printedWith("placed=no"), 1, "not placed")
+	T.eq(#printedWith("mine-air-off"), 0, "one failure: still on")
+	T.eq(#runAirFlight(false, 640, X, bot), 1, "second Blast Off: ordered")
+	T.eq(#printedWith("mine-air-off why=refused"), 1, "two failures: off")
+	T.eq(#runAirFlight(false, 680, X, bot), 0, "third Blast Off: no mid-air order")
+	T.eq(#printedWith("mine-air order=no why=off"), 1, "said once for that Blast Off")
+end)

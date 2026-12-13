@@ -185,4 +185,70 @@ function TechiesMineRules.PlanStep(o)
 	return "plant", nil
 end
 
+-- The triangle's vertex angles (degrees) around (cx, cy): the first faces (fx, fy) (StartAngle), the others 120 and
+-- 240 further. skipFirst: that first vertex already has a mine (the mid-air one; (fx, fy) is then that mine), so only
+-- the other two.
+function TechiesMineRules.TriangleAngles(cx, cy, fx, fy, skipFirst)
+	local start = TechiesMineRules.StartAngle(cx, cy, fx, fy)
+	if skipFirst then
+		return { start + 120, start + 240 }
+	end
+	return { start, start + 120, start + 240 }
+end
+
+-- The mid-air mine (#376). Maintainer, 2026-12-13: "techies can plant mine when he is mid air blast off. so for the
+-- triangle let's try to start plant one in the direction where blast off start to plant early even before landing.
+-- then plant the rest 2". Game files (techies_suicide): AbilityCastPoint 1.0, then the flight, duration 0.75, cast
+-- range 1000, radius 400. He flies on the line from where he cast to the landing spot, so the vertex on the start side
+-- (radius from the landing toward the start) comes within the mine's 450 cast range during the flight.
+-- One result line this long after the order.
+TechiesMineRules.AIR_RESULT_AFTER = 0.3
+-- Failed mid-air mines (not placed) before the rest of the game plants after landing only.
+TechiesMineRules.AIR_FAILS_OFF = 2
+-- Kept inside the cast range: there is no walking in the air.
+TechiesMineRules.AIR_RANGE_MARGIN = 25
+-- A mine of his this close to the vertex is the mid-air one.
+TechiesMineRules.AIR_MINE_NEAR = 120
+
+-- One think of the mid-air mine. o: now, castEnd (the first think that saw Blast Off's cooldown running outside its
+-- cast phase: the flight began; nil before), land (castEnd + flight), off (switched off for the game), ordered (sent
+-- for this Blast Off), disabled (silenced, stunned, hexed), spotOk (a vertex was found), enemyNear (an enemy hero the
+-- blast can stun is near the landing), dist (Techies now to the vertex), range (the mine's cast range), cdLeft,
+-- charges, sinceLast (seconds since his last mine order). Never during the cast point: an order then would cancel
+-- Blast Off. Returns "order", "wait" (not yet; why says what is missing) or "skip" (not this Blast Off), and why.
+function TechiesMineRules.AirStep(o)
+	if o.off then
+		return "skip", "off"
+	end
+	if o.ordered then
+		return "skip", "ordered"
+	end
+	if o.castEnd == nil or o.now < o.castEnd then
+		return "wait", "cast-point"
+	end
+	if o.now >= o.land then
+		return "skip", "landed"
+	end
+	if o.disabled then
+		return "wait", "disabled"
+	end
+	if not o.spotOk then
+		return "wait", "spot"
+	end
+	if not o.enemyNear then
+		return "wait", "no-hero"
+	end
+	if (o.sinceLast or 99) < TechiesMineRules.COOLDOWN then
+		return "wait", "cd"
+	end
+	local ok, why = TechiesMineRules.CanOrder(o.cdLeft, o.charges)
+	if not ok then
+		return "wait", why
+	end
+	if o.dist > o.range - TechiesMineRules.AIR_RANGE_MARGIN then
+		return "wait", "far"
+	end
+	return "order", nil
+end
+
 return TechiesMineRules
