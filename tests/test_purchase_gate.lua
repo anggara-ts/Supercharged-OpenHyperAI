@@ -1,6 +1,6 @@
--- bots/lib/systems/purchase_gate.lua (#52, MEASUREMENT BUILD): the purchase.gate arm of the A/B harness must buy,
--- sell and swap on the same frames as the old code, and run the think's per-frame part far less often. The decision
--- trace (tests/decision_trace.lua) does not run ItemPurchaseThink, so this is its check.
+-- bots/lib/systems/purchase_gate.lua (#52): the gate must buy, sell and swap on the same frames as the think
+-- without it, and run the think's per-frame part far less often. The decision trace (tests/decision_trace.lua) does
+-- not run ItemPurchaseThink, so this is its check.
 local T = ...
 local Stub = T.stub
 local FRAME = 1 / 30
@@ -16,9 +16,9 @@ T.test("purchase gate: skips only the frames the think's own gate stops", functi
 	T.eq(Gate.Skips(unit, -88 + 1 / 30), false, "the first 5 s of the bot: every frame")
 end)
 
--- Weaver pos 4 with her start kit and gold for more, at 1:40, for `frames` frames in one arm of the harness. Returns
--- every order with its frame, and how often the think's per-frame part (its ARDM check) ran.
-local function run(arm, frames)
+-- Weaver pos 4 with her start kit and gold for more, at 1:40, for `frames` frames, through the gate (gated) or the
+-- think without it. Returns every order with its frame, and how often the think's per-frame part (its ARDM check) ran.
+local function run(gated, frames)
 	local unit = Stub.reset({ hero = "npc_dota_hero_weaver", slot = 4, time = 100 })
 	local bag = {}
 	local function newItem(name)
@@ -71,10 +71,9 @@ local function run(arm, frames)
 	unit.ActionImmediate_SwapItems = function(_, a, b)
 		orders[#orders + 1] = string.format("%d swap %s %s", frame, tostring(a), tostring(b))
 	end
-	local ok, err = Stub.load("item_purchase_generic")
-	T.ok(ok, "item_purchase_generic loads: " .. tostring(err))
-	local PerfAb = require(GetScriptDirectory() .. "/dev/perf_ab")
-	T.ok(PerfAb.Pin(arm), "arm " .. arm .. " exists: " .. table.concat(PerfAb.Arms(), ","))
+	local ok, module = Stub.load("item_purchase_generic")
+	T.ok(ok, "item_purchase_generic loads: " .. tostring(module))
+	local think = gated and _G.ItemPurchaseThink or module.ItemPurchaseThink
 	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 	local perFrame = 0
 	local staleCheck = Fu.IsStaleARDMHero
@@ -85,17 +84,17 @@ local function run(arm, frames)
 	for i = 1, frames do
 		frame = i
 		Stub.time = Stub.time + FRAME
-		pcall(_G.ItemPurchaseThink)
+		pcall(think)
 	end
 	return orders, perFrame
 end
 
-T.test("purchase gate: the gate arm orders the same things on the same frames, and thinks far less", function()
+T.test("purchase gate: the gate orders the same things on the same frames, and thinks far less", function()
 	local frames = 150 -- 5 s
-	local offOrders, offRuns = run("off", frames)
-	local gateOrders, gateRuns = run("purchase.gate", frames)
+	local offOrders, offRuns = run(false, frames)
+	local gateOrders, gateRuns = run(true, frames)
 	T.ok(#offOrders > 0, "the old code buys something in 5 s: " .. table.concat(offOrders, "; "))
 	T.eq(table.concat(gateOrders, "; "), table.concat(offOrders, "; "), "the same orders on the same frames")
-	T.eq(offRuns, frames, "off: the per-frame part runs on every frame")
+	T.eq(offRuns, frames, "ungated: the per-frame part runs on every frame")
 	T.ok(gateRuns >= 5 and gateRuns <= 7, "gate: about once a second, ran " .. gateRuns)
 end)

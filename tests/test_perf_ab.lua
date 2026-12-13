@@ -105,12 +105,7 @@ end)
 T.test("[SHy-AB] dormant: no bot script asks for the harness", function()
 	-- Fails in a PR that measures something, on purpose: its experiment comes out before it merges (AGENTS.md). While
 	-- such a PR is in testing, list its file here with the issue number.
-	local MEASURING = {
-		-- #52: the purchase.gate arm (ItemPurchaseThink skips the frames its own 1 s gate stops anyway).
-		["bots/lib/systems/purchase_gate.lua"] = "#52",
-		-- #52: the items.ash and items.dust arms (the Ash Legion Shield and Dust use rules, game 132).
-		["bots/lib/systems/item_rule_gates.lua"] = "#52",
-	}
+	local MEASURING = {}
 	for _, path in ipairs(T.files("^bots/.*%.lua$")) do
 		if path ~= "bots" .. MODULE .. ".lua" and not MEASURING[path] then
 			-- The end of a require path: the closing quote keeps comments that name the file out.
