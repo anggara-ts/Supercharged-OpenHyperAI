@@ -572,7 +572,8 @@ T.test("base split (#294, live 7132d75 57:27): heroes far down the lane are no g
 	local bots = { { id = "bex", dist = { mid = 2600, base = 2000 } } }
 	local rims = { { lane = "mid", why = "early", need = 1, heroesOnWay = n, heroEta = eta } }
 	local assign, count = { bex = "mid" }, { mid = 1 }
-	T.eq(next(R.LoneRimHold(rims, assign, count, bots)), nil, "no lone=hold for a far sighting")
+	-- (LoneRimHold also returns the released bots: keep only the held ones for next.)
+	T.eq(next((R.LoneRimHold(rims, assign, count, bots))), nil, "no lone=hold for a far sighting")
 	T.eq(assign.bex, "mid")
 	rims[1].heroEta = 8
 	T.eq(R.LoneRimHold(rims, assign, count, bots).bex, "mid", "held for near heroes")
