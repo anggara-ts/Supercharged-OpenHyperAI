@@ -460,17 +460,28 @@ end
 -- Returns "wait" or "leave", the seconds since the first lotus taken and the seconds since the last one. A bot that
 -- takes several in a row stays more than 2s from the first (game 084 t=2706, Lone Druid's bear: `taken-leave after=3.3
 -- value=5`, five Healing Lotuses' worth): the time since the last one is what this rule bounds.
+-- stock (live game 131, RuneRules.LotusStock): the team's estimate of the lotuses in the pool for this spawn. While the
+-- bot has taken fewer than that (state.taken), it waits LOTUS_STOCK_WAIT after the last one instead: the next lotus
+-- comes 0.45s later by the game data, the extra second covers think lag. The estimate is an upper bound (enemy takes are
+-- not seen), so the wait still ends on this timer, and LOTUS_STOCK_WAIT itself is a margin (unverified).
 RuneRules.LOTUS_MORE_WAIT = 1.0
-function RuneRules.LotusTakeStep(state, have, now)
+RuneRules.LOTUS_STOCK_WAIT = 2.0
+function RuneRules.LotusTakeStep(state, have, now, stock)
 	if have < state.base then
 		-- Eaten or used while standing: count from here.
 		state.base = have
 	elseif have > state.base then
+		-- LotusValue counts Healing Lotuses, so a pickup that merges three into a Great still adds one.
+		state.taken = (state.taken or 0) + (have - state.base)
 		state.base = have
 		state.lastRise = now
 		state.first = state.first or now
 	end
-	if state.lastRise ~= nil and now - state.lastRise >= RuneRules.LOTUS_MORE_WAIT then
+	local wait = RuneRules.LOTUS_MORE_WAIT
+	if stock ~= nil and (state.taken or 0) < stock then
+		wait = RuneRules.LOTUS_STOCK_WAIT
+	end
+	if state.lastRise ~= nil and now - state.lastRise >= wait then
 		return "leave", now - state.first, now - state.lastRise
 	end
 	return "wait", nil
@@ -501,6 +512,60 @@ end
 -- contest at 543) read the old lastRise on its first pool think: `taken-leave after=5.5 gap=5.5 value=0`.
 function RuneRules.LotusTakeKeep(failWhy, paused)
 	return failWhy == "retreat-yield" or paused == true
+end
+
+-- Team record of a lotus pool (#32, live game 131, maintainer 6:21: "dazzle still went to check top lotus pool even after
+-- TA took it at 6:00. do we have shared team last lotus time check? if last time take the hero got the lotus, next lotus
+-- spawn only wait for single lotus, otherwise there may be multiple"). The pool's stock cannot be read
+-- (MapObjectives.LotusCountOnUnit), so each team keeps, per pool, the last spawn mark at which one of its heroes left it
+-- empty: a take whose pickups stopped (`taken-leave`, with by= and taken=), or a stand that found nothing (`stand-result
+-- result=gone`, no by=). A pool stores a lotus per spawn (3:00, 6:00, ...; 7.42 npc_abilities.txt ability_lotus_pool) and
+-- a hero standing in it picks them one after another, so the stock for a spawn is the spawns since that mark. Enemy
+-- takes are not seen: the estimate is an upper bound, never a promise. The maximum stock is not in the game files:
+-- LOTUS_STOCK_CAP is a guess (unverified).
+RuneRules.LOTUS_STOCK_CAP = 3
+-- The pool a location belongs to: top (y > 0) or bottom. The scanned pool units and the fallback coordinates differ by a
+-- few hundred units, so the side is the key, not the vector.
+function RuneRules.LotusPoolSide(pool)
+	if pool == nil or pool.y == nil then
+		return nil
+	end
+	return pool.y > 0 and "top" or "bot"
+end
+-- Records the pool at `pool` as emptied at `mark` (the last spawn that has happened: floor(now / interval), never the
+-- next spawn's key, so a leftover lotus taken just before a spawn does not empty that spawn). records: { [side] = rec }.
+function RuneRules.LotusNoteEmptied(records, pool, mark, taken, by, at)
+	local side = RuneRules.LotusPoolSide(pool)
+	if records == nil or side == nil then
+		return nil
+	end
+	local old = records[side]
+	-- An older record never replaces a newer one, and a stand that found nothing keeps the take of the same spawn.
+	if old ~= nil and (old.mark > mark or old.mark == mark and by == nil and old.by ~= nil) then
+		return old
+	end
+	local rec = { mark = mark, taken = taken or 0, by = by, at = at }
+	records[side] = rec
+	return rec
+end
+-- Estimated lotuses in the pool for the spawn `key` (RuneRules.LotusSpawnKey): the spawns from the record's mark (game
+-- start, 0, with no record) to the key, capped at LOTUS_STOCK_CAP. 0 before the first spawn. A record newer than the key
+-- (left from another game or test) is ignored.
+function RuneRules.LotusStock(record, key, interval)
+	if key < interval then
+		return 0
+	end
+	local from = 0
+	if record ~= nil and record.mark <= key then
+		from = record.mark
+	end
+	local spawns = math.floor((key - from) / interval + 0.5)
+	return math.max(0, math.min(RuneRules.LOTUS_STOCK_CAP, spawns))
+end
+-- The record says an ally emptied the pool for this spawn: a lotus trip for `key` is dropped (`skip why=ally-took`).
+-- Only a take counts here (by ~= nil); a stand that found nothing keeps the existing failed-stand skip.
+function RuneRules.LotusAllyTook(record, key, interval)
+	return record ~= nil and record.by ~= nil and RuneRules.LotusStock(record, key, interval) == 0
 end
 
 -- Healing Lotus tiers (7.42 items_all.txt): item_famango (stacks to 3), item_great_famango (recipe: 3 item_famango,

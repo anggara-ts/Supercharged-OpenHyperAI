@@ -329,6 +329,79 @@ T.test("rune rules: a new lotus trip in the same spawn does not read the last tr
 	T.eq(R.LotusTakeStep(kept, 1, 541), "leave", "and the resumed hold leaves")
 end)
 
+T.test("rune rules: an ally's lotus take empties the pool for the team (live game 131)", function()
+	-- Live game 131, 6:00: Templar Assassin took the top lotus (`stand-result result=taken` at 361.7, `taken-leave
+	-- after=1.0` at 362.7); Dazzle walked on and read `stand-result result=gone late=23.3` at 383.3.
+	local R = load()
+	local top = { x = -7548, y = 4209 }
+	local bottom = { x = 7504, y = -4405 }
+	T.eq(R.LotusPoolSide(top), "top", "top pool")
+	T.eq(R.LotusPoolSide(bottom), "bot", "bottom pool")
+	local records = {}
+	-- No record: the spawns since the game start (an upper bound: enemy takes are not seen).
+	T.eq(R.LotusStock(nil, R.LotusSpawnKey(170, 180), 180), 1, "3:00 spawn, nobody took one: 1")
+	T.eq(R.LotusStock(nil, R.LotusSpawnKey(140, 180), 180), 0, "before the walk window of 3:00: nothing yet")
+	-- Dazzle took the 3:00 lotus in game 131 (181.7) and left at 182.8: the record's mark is the last spawn, 180.
+	local mark3 = math.floor(182.8 / 180) * 180
+	R.LotusNoteEmptied(records, top, mark3, 1, "dazzle", 182.8)
+	T.eq(R.LotusStock(records.top, R.LotusSpawnKey(350, 180), 180), 1, "6:00: one since Dazzle's take")
+	-- TA's take at 6:00: emptied at 360.
+	local mark6 = math.floor(362.7 / 180) * 180
+	T.eq(mark6, 360, "the record mark is the 6:00 spawn")
+	local rec = R.LotusNoteEmptied(records, top, mark6, 1, "templar_assassin", 362.7)
+	T.eq(rec.by, "templar_assassin", "TA's record")
+	for _, t in ipairs({ 362.7, 366, 379, 383.3 }) do
+		local key = R.LotusSpawnKey(t, 180)
+		T.eq(R.LotusStock(records.top, key, 180), 0, "stock 0 at t=" .. t)
+		T.ok(R.LotusAllyTook(records.top, key, 180), "Dazzle drops the trip at t=" .. t)
+	end
+	-- The walk-in for the 9:00 spawn (t=530: key 540) is not dropped: one lotus by then.
+	T.eq(R.LotusSpawnKey(530, 180), 540, "t=530 is for 9:00")
+	T.eq(R.LotusStock(records.top, R.LotusSpawnKey(530, 180), 180), 1, "9:00: one")
+	T.ok(not R.LotusAllyTook(records.top, R.LotusSpawnKey(530, 180), 180), "the 9:00 trip goes")
+	-- Dazzle's own stand that found nothing at 383.3 keeps TA's take record for the same spawn.
+	T.ok(R.LotusNoteEmptied(records, top, 360, 0, nil, 383.3) == rec, "a gone at the same mark keeps the take")
+	-- An older record never replaces a newer one.
+	T.ok(R.LotusNoteEmptied(records, top, 180, 1, "dazzle", 400) == rec, "older mark ignored")
+	-- A stand that found nothing (no by=) is a stock baseline, not an ally take: no ally-took skip.
+	local gone = R.LotusNoteEmptied(records, bottom, 360, 0, nil, 362.7)
+	T.eq(R.LotusStock(gone, R.LotusSpawnKey(363, 180), 180), 0, "bottom empty at 6:00")
+	T.ok(not R.LotusAllyTook(gone, R.LotusSpawnKey(363, 180), 180), "the failed-stand skip stays the fallback")
+	T.eq(R.LotusStock(gone, R.LotusSpawnKey(530, 180), 180), 1, "and 9:00 counts one, not three")
+	-- A leftover lotus taken just before a spawn does not empty that spawn: the mark is floor(now), not the key.
+	local early = {}
+	local leftover = R.LotusNoteEmptied(early, top, math.floor(352 / 180) * 180, 1, "dazzle", 352)
+	T.eq(R.LotusSpawnKey(352, 180), 360, "t=352 is the 6:00 walk window")
+	T.eq(R.LotusStock(leftover, 360, 180), 1, "the 6:00 lotus is still to come")
+	-- A record newer than the key (another test or game) is ignored.
+	T.eq(R.LotusStock({ mark = 900, by = "x" }, 360, 180), 2, "a stale future record is ignored")
+end)
+
+T.test("rune rules: a pool missed at 3:00 holds 2 at 6:00 and the taker stays for both (live game 131)", function()
+	local R = load()
+	T.eq(R.LotusStock(nil, 360, 180), 2, "nobody took the 3:00 lotus: 2 at 6:00")
+	T.eq(R.LotusStock(nil, 1800, 180), R.LOTUS_STOCK_CAP, "capped (the pool's maximum is unverified)")
+	local stock = R.LotusStock(nil, 360, 180)
+	local take = { base = 0 }
+	T.eq(R.LotusTakeStep(take, 0, 358, stock), "wait", "in the pool before the first lotus")
+	T.eq(R.LotusTakeStep(take, 1, 361.5, stock), "wait", "first lotus (first_lotus_pickup_time 1.5)")
+	-- 1.0s with no second lotus would end a one-lotus stand; with 2 estimated it still waits.
+	T.eq(R.LotusTakeStep(take, 1, 362.6, stock), "wait", "no taken-leave after the first while one more remains")
+	T.eq(R.LotusTakeStep(take, 2, 362.8, stock), "wait", "the second lotus")
+	T.eq(take.taken, 2, "two taken")
+	local step = R.LotusTakeStep(take, 2, 363.9, stock)
+	T.eq(step, "leave", "both taken: leaves a second after the last")
+	-- The estimate is an upper bound: if an enemy took one, the stand still ends on the longer timer.
+	local short = { base = 0 }
+	R.LotusTakeStep(short, 1, 361.5, 2)
+	T.eq(R.LotusTakeStep(short, 1, 362.6, 2), "wait", "waits past 1s")
+	T.eq(R.LotusTakeStep(short, 1, 361.5 + R.LOTUS_STOCK_WAIT, 2), "leave", "and leaves after LOTUS_STOCK_WAIT")
+	-- A merge into a Great Healing Lotus (value 2 -> 3) still counts one.
+	local merge = { base = 2 }
+	R.LotusTakeStep(merge, 3, 400, 1)
+	T.eq(merge.taken, 1, "a merge counts one lotus")
+end)
+
 T.test("path fight: a lane creep with no location is skipped, not a crash (game 129)", function()
 	-- Game 129, 6:03: `[SHy-ERROR] ... winter_wyvern RUNE_Think: map_objectives.lua:783: attempt to index local 'cpos'
 	-- (a nil value)`: a lane creep that IsAlive returned no location on the walk to the shrine.

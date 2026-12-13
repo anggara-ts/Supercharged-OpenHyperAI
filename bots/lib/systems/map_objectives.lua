@@ -6,6 +6,9 @@ local RuneRules = require(GetScriptDirectory() .. "/lib/systems/rune_rules")
 
 local cachedLotus = { at = -999, units = {} }
 local cachedWisdom = { at = -999, units = {} }
+-- Team record per lotus pool (RuneRules.LotusNoteEmptied): [team] = { top = rec, bot = rec }. One Lua state runs a
+-- team's five bots, so every bot of the team reads the same table (as push.lua's per-team tables).
+local lotusTeamPools = {}
 
 local function IsTurbo()
 	if GetGameMode() == GAMEMODE_TURBO or GetGameMode() == 23 then
@@ -666,6 +669,48 @@ local function IsMeepoCloneBot(bot)
 		end
 	end
 	return true
+end
+
+-- The team's record of the pool at loc (RuneRules.LotusNoteEmptied), or nil.
+function MapObjectives.LotusPoolRecord(loc)
+	local side = RuneRules.LotusPoolSide(loc)
+	local records = lotusTeamPools[GetTeam()]
+	if side == nil or records == nil then
+		return nil
+	end
+	return records[side]
+end
+-- Records the pool at loc as left empty by this team at the last spawn mark (a take whose pickups stopped: by = hero;
+-- a stand that found nothing: by = nil).
+function MapObjectives.NoteLotusEmptied(loc, taken, by)
+	local team = GetTeam()
+	lotusTeamPools[team] = lotusTeamPools[team] or {}
+	local interval = MapObjectives.LotusInterval()
+	local mark = math.floor(math.max(0, DotaTime()) / interval) * interval
+	return RuneRules.LotusNoteEmptied(lotusTeamPools[team], loc, mark, taken, by, DotaTime())
+end
+-- [SHy-LOTUS] skip why=ally-took: an ally's take emptied the pool for this spawn, so the trip is dropped. Once per bot
+-- and record.
+local function NoteLotusAllyTook(bot, loc, record, key)
+	if bot._lotusAllyTookLog == record or IsMeepoCloneBot(bot) then
+		return
+	end
+	bot._lotusAllyTookLog = record
+	pcall(
+		print,
+		string.format(
+			"[SHy-LOTUS] t=%.1f %s skip why=ally-took pool=%.0f,%.0f by=%s at=%.1f taken=%d spawn=%d stock=%d",
+			DotaTime(),
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			loc.x,
+			loc.y,
+			tostring(record.by),
+			record.at or -1,
+			record.taken or 0,
+			key,
+			RuneRules.LotusStock(record, key, MapObjectives.LotusInterval())
+		)
+	)
 end
 -- Attack or cast without leaving the pluck ring. Standing still is only for the pickup itself.
 local function MarkLotusDo(bot, name)
@@ -1445,6 +1490,11 @@ function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 					and pdist <= (needy and 2500 or 1000)
 					and HeroesNearLoc(ploc, 1600) == 0
 					and not MapObjectives.LotusCheckedThisMark(ploc)
+					and not RuneRules.LotusAllyTook(
+						MapObjectives.LotusPoolRecord(ploc),
+						RuneRules.LotusSpawnKey(DotaTime(), lInterval),
+						lInterval
+					)
 				then
 					passBy = true
 				end
@@ -1593,7 +1643,10 @@ function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 			end
 			local hp = bot:GetHealth() / math.max(1, bot:GetMaxHealth())
 			local Item = require(GetScriptDirectory() .. "/lib/systems/item")
+			-- In the pool, a Healing Lotus stack in a main slot is room too, as in ThinkObjective: the first lotus may fill
+			-- the last slot, and the next one in the pool stacks on it (the stand stays for the team's stock estimate).
 			local mainRoom = Item.GetEmptyNonBackpackInventoryAmount(bot) > 0
+				or beside and dist <= RuneRules.LOTUS_AREA and MapObjectives.HasLotusStackInMain(bot)
 			local danger = loc ~= nil and MapObjectives.DangerousObjective(bot, loc, 1500)
 			local tripBlock = LotusTripBlock(bot, loc, dist, foes, friends)
 			local contester = loc ~= nil and MapObjectives.IsLotusContester(bot, loc)
@@ -1613,6 +1666,23 @@ function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 			-- Game 074 t=184/191: pool-foes dropped Winter Wyvern's hold inside the pool, then it came back 2s later.
 			if tripBlock == "pool-foes" and beside and dist <= RuneRules.LOTUS_AREA then
 				tripBlock = nil
+			end
+			-- An ally's take emptied this pool for the spawn the trip is for (RuneRules.LotusAllyTook; live game 131, 6:00:
+			-- Templar Assassin took the top lotus at 361.7 and left at 362.7, Dazzle walked on and read `stand-result
+			-- result=gone late=23.3` at 383.3). The bot's own take is left to its own skip (_lotusSkipMark).
+			if tripBlock == nil and loc ~= nil then
+				local tripKey = RuneRules.LotusSpawnKey(DotaTime(), lInterval)
+				local poolRecord = MapObjectives.LotusPoolRecord(loc)
+				if
+					RuneRules.LotusAllyTook(poolRecord, tripKey, lInterval)
+					and poolRecord.by ~= (string.gsub(bot:GetUnitName(), "npc_dota_hero_", ""))
+				then
+					tripBlock = "ally-took"
+					bot._lotusYield = nil
+					if bot._lotusGoingLogged == true or beside or contester then
+						NoteLotusAllyTook(bot, loc, poolRecord, tripKey)
+					end
+				end
 			end
 			-- The way there (#32, game 095: Viper's walk into Radiant's half). Not while already in the pool area.
 			if tripBlock == "pool-foes" then
@@ -2048,21 +2118,29 @@ function MapObjectives.ThinkObjective(bot, loc, kind)
 	-- Keyed to the spawn the trip is for, not to the last mark (RuneRules.LotusTakeFor, game 128 t=536).
 	local take = RuneRules.LotusTakeFor(bot._lotusTake, RuneRules.LotusSpawnKey(DotaTime(), interval), loc, have)
 	bot._lotusTake = take
-	local step, after, gap = RuneRules.LotusTakeStep(take, have, DotaTime())
+	-- The team's stock estimate for this spawn (RuneRules.LotusStock): while it says more remain, the take waits longer
+	-- for the next lotus (LOTUS_STOCK_WAIT).
+	local stock = RuneRules.LotusStock(MapObjectives.LotusPoolRecord(loc), take.key, interval)
+	local step, after, gap = RuneRules.LotusTakeStep(take, have, DotaTime(), stock)
 	if step == "leave" then
 		bot._lotusSkipMark = mark
 		bot._lotusSkipPool = loc
 		bot._lotusTake = nil
 		MarkLotusDo(bot, "taken")
+		local hero = (string.gsub(bot:GetUnitName(), "npc_dota_hero_", ""))
+		-- The pickups stopped: the pool is empty for the team until the next spawn (skip why=ally-took).
+		MapObjectives.NoteLotusEmptied(loc, take.taken or 0, hero)
 		pcall(
 			print,
 			string.format(
-				"[SHy-LOTUS] t=%.1f %s taken-leave after=%.1f gap=%.1f value=%d",
+				"[SHy-LOTUS] t=%.1f %s taken-leave after=%.1f gap=%.1f value=%d taken=%d stock=%d",
 				DotaTime(),
-				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				hero,
 				after or -1,
 				gap or -1,
-				have
+				have,
+				take.taken or 0,
+				stock
 			)
 		)
 		return false
@@ -2103,7 +2181,7 @@ function MapObjectives.LotusStandThink(bot, loc, dist)
 		pcall(
 			print,
 			string.format(
-				"[SHy-LOTUS] t=%.1f %s stand-result result=%s item=%s value=%d->%d stood=%.1f held=%.1f late=%.1f dist=%d",
+				"[SHy-LOTUS] t=%.1f %s stand-result result=%s item=%s value=%d->%d stood=%.1f held=%.1f late=%.1f dist=%d stock=%d",
 				now,
 				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 				result,
@@ -2113,13 +2191,19 @@ function MapObjectives.LotusStandThink(bot, loc, dist)
 				stood,
 				held,
 				now - key,
-				dist
+				dist,
+				RuneRules.LotusStock(MapObjectives.LotusPoolRecord(loc), key, interval)
 			)
 		)
 	end
 	if result == "taken" then
 		-- The take step leaves a second later (a next lotus in the pool comes 0.45s after the first).
 		return false
+	end
+	if result == "gone" then
+		-- Stood in the pool and nothing came: empty for this spawn (no by=, so no ally-took skip; the stock estimate for
+		-- the next spawn counts from here).
+		MapObjectives.NoteLotusEmptied(loc, 0, nil)
 	end
 	bot._lotusSkipMark = key
 	-- gone: the bot stood in the pool and nothing came, so the team counts the pool checked (LotusCheckedThisMark).
