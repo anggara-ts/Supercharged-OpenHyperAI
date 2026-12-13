@@ -135,7 +135,7 @@ T.test("aegis rules: a hero that can't stay at the pit is skipped when one that 
 	local loneDruid = cand(12, 10, 1, 207, { hp = 0.96 })
 	local pick, why = R.AegisClaimer({ lina, loneDruid })
 	T.eq(pick.id, 12, "Lone Druid, who stands at it")
-	T.eq(why, "put-aside", "why")
+	T.eq(why, "most-kills", "why")
 	T.eq(R.AegisClaimer({ cand(11, 13, 2, 300, { hp = 0.3 }), loneDruid }).id, 12, "under 35% HP")
 	T.eq(R.AegisClaimer({ cand(11, 13, 2, 300, { retreating = true }), loneDruid }).id, 12, "retreating")
 	T.eq(R.AegisClaimer({ cand(11, 13, 2, 1000), loneDruid }).id, 12, "further than 800")
