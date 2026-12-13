@@ -51,6 +51,106 @@ T.test("techies mines: a lone charge is not walked to a far spot", function()
 	T.eq(R.EngageSpotOk(651, 450), false, "engage spot past range + 200")
 end)
 
+-- The 0.25 s between two mines (maintainer, 2026-12-13: "techies mine now has 0.25s cooldown. have we adjust to it?").
+-- Game files local/game-data/2026-12-11/scripts/npc/heroes/npc_dota_hero_techies.txt, techies_land_mines:
+-- AbilityCooldown 0.25, AbilityCastPoint 0.0, AbilityCharges 3, AbilityChargeRestoreTime 14/13/12.
+T.test("techies mines: no order during the 0.25 s cooldown or with no charge", function()
+	local R = load()
+	T.eq(R.COOLDOWN, 0.25, "AbilityCooldown")
+	T.eq(R.CHARGES, 3, "AbilityCharges")
+	T.eq(table.concat(R.RESTORE, "/"), "14/13/12", "AbilityChargeRestoreTime")
+	local function can(cd, charges)
+		local ok, why = R.CanOrder(cd, charges)
+		return tostring(ok) .. " " .. tostring(why)
+	end
+	T.eq(can(0, 3), "true nil", "ready, 3 charges")
+	T.eq(can(0.25, 2), "false cd", "the first mine just went down")
+	T.eq(can(0.01, 2), "false cd", "the last frame of the cooldown")
+	T.eq(can(0, 0), "false charges", "no charge left (cd reads 0 then)")
+	T.eq(can(0, 1), "true nil", "the last charge")
+end)
+
+T.test("techies mines: a mine plan steps one mine at a time", function()
+	local R = load()
+	local function step(o)
+		local base = { i = 1, n = 3, now = 600, untilTime = 602, ordered = false, cdLeft = 0, charges = 3 }
+		for k, v in pairs(o) do
+			base[k] = v
+		end
+		local action, why = R.PlanStep(base)
+		return action .. " " .. tostring(why)
+	end
+	T.eq(step({}), "plant nil", "first mine")
+	T.eq(step({ ordered = true, orderAge = 0.03, tries = 1 }), "wait landing", "ordered, cast not seen yet")
+	T.eq(step({ i = 2, cdLeft = 0.22, charges = 2 }), "wait cd", "second mine while the 0.25 s runs")
+	T.eq(step({ i = 2, cdLeft = 0, charges = 2 }), "plant nil", "second mine once the cooldown is over")
+	T.eq(step({ i = 3, cdLeft = 0, charges = 0 }), "end charges", "out of charges")
+	T.eq(step({ i = 4 }), "end done", "all three down")
+	T.eq(step({ i = 2, now = 602 }), "end timeout", "the plan's 2 s are over")
+	T.eq(step({ ordered = true, orderAge = 0.5, tries = 1 }), "resend unseen", "no cast after 0.5 s: order again")
+	T.eq(step({ ordered = true, orderAge = 0.5, tries = 2 }), "skip unseen", "refused twice: next spot")
+	T.eq(step({ i = 2, cdLeft = 12, charges = 2 }), "end cd", "a long cooldown read is not the 0.25 s")
+end)
+
+T.test("techies mines: the post-blast triangle plants on three thinks 0.25 s apart, not in one queue", function()
+	T.stub.reset({ hero = "npc_dota_hero_techies" })
+	local ok, X = T.stub.load("bots/heroes/hero_techies")
+	T.ok(ok, tostring(X))
+	local bot = T.stub.bot
+	local mines = bot:GetAbilityByName("techies_land_mines")
+	local cdUntil = -1
+	mines.IsTrained = function()
+		return true
+	end
+	mines.GetManaCost = function()
+		return 125
+	end
+	mines.GetCooldownTimeRemaining = function()
+		return math.max(0, cdUntil - T.stub.time)
+	end
+	mines.IsFullyCastable = function()
+		return T.stub.time >= cdUntil
+	end
+	local orders, queued = {}, 0
+	bot.Action_UseAbilityOnLocation = function(_, ability, loc)
+		if ability == mines then
+			T.ok(T.stub.time >= cdUntil, "no mine order while the cooldown runs")
+			orders[#orders + 1] = { t = T.stub.time, loc = loc }
+			-- Cast point 0: the mine goes down at once, the 0.25 s starts and the mana goes.
+			cdUntil = T.stub.time + 0.25
+			bot._mana = bot._mana - 125
+		end
+	end
+	bot.ActionQueue_UseAbilityOnLocation = function(_, ability)
+		if ability == mines then
+			queued = queued + 1
+		end
+	end
+	T.stub.time = 600
+	local spots = { Vector(210, 0, 0), Vector(-105, 182, 0), Vector(-105, -182, 0) }
+	X.StartMinePlan(spots, "post-blast", Vector(0, 0, 0))
+	-- One think every 1/32 s (exact in binary, so 8 thinks are exactly 0.25 s).
+	for k = 0, 40 do
+		T.stub.time = 600 + k / 32
+		X.StepMinePlan()
+	end
+	T.eq(queued, 0, "nothing queued")
+	T.eq(#orders, 3, "three mines")
+	T.eq(orders[1].t, 600, "first at once")
+	T.eq(orders[2].t, 600.25, "second when the cooldown is over")
+	T.eq(orders[3].t, 600.5, "third 0.25 s later")
+	T.eq(orders[2].loc, spots[2], "next spot")
+	T.eq(orders[3].loc, spots[3], "last spot")
+	local planEnd = nil
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, "mine-plan-end", 1, true) then
+			planEnd = line
+		end
+	end
+	T.ok(planEnd ~= nil and string.find(planEnd, "planted=3 of=3 why=done", 1, true) ~= nil, tostring(planEnd))
+	T.eq(bot._minePlan, nil, "the plan is over")
+end)
+
 T.test("techies mines: one order per spot", function()
 	local R = load()
 	T.eq(R.OrderStep({ sameSpot = false, age = nil, underWay = false }), "new", "first order")

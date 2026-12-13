@@ -491,10 +491,10 @@ function X.SkillsComplement()
 		bot:Action_UseAbilityOnLocation(minefieldSignAbility, bot:GetLocation())
 		return
 	end
-	local postMine = X.ConsiderPostBlastMines()
-	if postMine ~= nil then
-		X.NoteMineStack(bot._blastLoc or bot:GetLocation(), "post-blast")
-		X.OrderMine(postMine, "post-blast")
+	-- Once per Blast Off, after landing: a mine plan around him (a stunned enemy hero near) or the back-off, never
+	-- both (game 131 t=1137, 1270, 1413: it planted after deciding to back off). Then one plan step per think.
+	X.ConsiderPostBlastMines()
+	if X.StepMinePlan() then
 		return
 	elseif X.RunPostBlastBackoff() then
 		return
@@ -577,25 +577,13 @@ function X.SkillsComplement()
 			manaLeft = manaLeft - reactiveTazerAbility:GetManaCost()
 			tazer = true
 		end
-		local planted = 0
-		if blastOffWhy ~= "escape" and proximityMinesAbility:IsTrained() and not proximityMinesAbility:IsHidden() then
-			local mineCost = proximityMinesAbility:GetManaCost()
-			local maxMines = math.min(X.MineCharges(), mineCost > 0 and math.floor(manaLeft / mineCost) or 3)
-			for _, spot in ipairs(X.MineTriangle(blastOffLocation, 210)) do
-				if planted >= maxMines then
-					break
-				end
-				bot:ActionQueue_UseAbilityOnLocation(proximityMinesAbility, spot)
-				planted = planted + 1
-			end
-			if planted > 0 then
-				pcall(ChargeTracker.Issued, bot, proximityMinesAbility, nil, planted)
-				X.NoteMineStack(blastOffLocation, "blast")
-			end
-		end
+		-- No mines queued behind Blast Off: the mines have a 0.25 s cooldown between casts (game files, see
+		-- X.MineCharges), so three queued back to back did not all go out, and the charge tracker counted three
+		-- anyway. After landing, X.ConsiderPostBlastMines decides once: a mine plan (one mine per think,
+		-- X.StepMinePlan) or the back-off.
 		X.LogTechies(
 			string.format("blast why=%s tazer=%s%s", blastOffWhy or "?", tostring(tazer), bot._blastNote or ""),
-			planted,
+			0,
 			blastOffLocation
 		)
 		if blastOffWhy == "escape" then
@@ -1991,8 +1979,10 @@ function X.ConsiderMineFieldSign()
 	X.LogTechies("minefield-sign-spot", bestCount, location)
 	return BOT_ACTION_DESIRE_HIGH, location
 end
--- Proximity Mines is charge based (3 charges, one every 15s). Charges left from the shared
--- tracker (the API has no ability-charge read), or 3 before it has a count.
+-- Proximity Mines is charge based: AbilityCharges 3 (+1 talent), AbilityChargeRestoreTime 14/13/12, AbilityCooldown
+-- 0.25 between two mines, AbilityCastPoint 0.0 (game files: local/game-data/2026-12-11/scripts/npc/heroes/
+-- npc_dota_hero_techies.txt, techies_land_mines). Charges left from the shared tracker (the API has no ability-charge
+-- read), or 3 before it has a count. Every order passes MineRules.CanOrder (no order while the 0.25 s runs).
 function X.MineCharges()
 	return ChargeTracker.Count(bot, proximityMinesAbility) or 3
 end
@@ -2285,7 +2275,7 @@ function X.OrderMine(loc, kind, from)
 		from = bot._mineFrom
 	end
 	bot._mineFrom = nil
-	if loc == nil then
+	if loc == nil or not X.MineOrderOk() then
 		return
 	end
 	local now = DotaTime()
@@ -2505,18 +2495,23 @@ function X.ConsiderPostBlastSign()
 	end
 	return true, enemies
 end
+-- Decides once per Blast Off, after landing (1.75s to 3.5s after the order: 1s cast point and 0.75s flight,
+-- Valve data): a mine plan around him (X.StartMinePlan) or the back-off (X.RunPostBlastBackoff), never both. It
+-- used to run on every think and could plant after it had decided to back off (game 131 t=1137, 1270, 1413:
+-- mine-skip why=no-stunned-hero and post-blast-backoff, then three post-blast mine-order lines within a second).
 function X.ConsiderPostBlastMines()
 	if bot._blastAt == nil or bot._blastLoc == nil or DotaTime() - bot._blastAt > 3.5 then
-		return nil
+		return
 	end
 	if
 		DotaTime() - bot._blastAt < 1.75
+		or bot._postBlastDecidedAt == bot._blastAt
 		or not proximityMinesAbility:IsTrained()
 		or proximityMinesAbility:IsHidden()
-		or not proximityMinesAbility:IsFullyCastable()
 	then
-		return nil
+		return
 	end
+	bot._postBlastDecidedAt = bot._blastAt
 	-- Around Techies himself, so no walking, but only while an enemy hero within 500 of him is stunned or disabled
 	-- right now (maintainer 2026-12-12: "keep put mine triangle around himself if the enemy is successfully stunned.
 	-- that will make him cast fast without having to move to plant. if there is no enemy in mine blast, back off
@@ -2534,21 +2529,164 @@ function X.ConsiderPostBlastMines()
 		end
 	end
 	if BlastRules.PostBlastPlant({ stunnedNear = stunnedNear }) then
-		return X.MineTriangle(bot:GetLocation(), 210)[1]
+		X.StartMinePlan(X.MineTriangle(bot:GetLocation(), 210), "post-blast", bot:GetLocation())
+		return
 	end
-	if bot._backoffBlastAt ~= bot._blastAt then
-		bot._backoffBlastAt = bot._blastAt
-		bot._postBlastBackoffUntil = DotaTime() + 2
+	X.EndMinePlan(nil)
+	bot._backoffBlastAt = bot._blastAt
+	bot._postBlastBackoffUntil = DotaTime() + 2
+	pcall(
+		print,
+		string.format(
+			"[SHy-TECHIES] t=%.0f techies mine-skip from=post-blast why=no-stunned-hero heroesNear=%d",
+			DotaTime(),
+			heroesNear
+		)
+	)
+	pcall(print, string.format("[SHy-TECHIES] t=%.0f techies mine-plan-end planted=0 of=0 why=backoff", DotaTime()))
+end
+-- Charges he can spend now: the tracker's count, but 0 when the ability is not castable with no cooldown running and
+-- the mana there (a charge ability reads cd=0.0 with no charge left: old [SHy-CHARGES] probes, castable=false cd=0.0
+-- tracked=0).
+function X.MineChargesNow()
+	local charges = X.MineCharges()
+	if
+		not proximityMinesAbility:IsFullyCastable()
+		and proximityMinesAbility:GetCooldownTimeRemaining() <= 0
+		and bot:GetMana() >= proximityMinesAbility:GetManaCost()
+	then
+		return 0
+	end
+	return charges
+end
+-- A plan of mine spots (post-blast triangle around him): one mine per think (X.StepMinePlan). As many spots as charges
+-- and mana allow; it ends after MineRules.PLAN_SECONDS. Logs mine-plan-end at once when no mine fits.
+function X.StartMinePlan(spots, kind, center)
+	X.EndMinePlan(nil)
+	local cost = proximityMinesAbility:GetManaCost()
+	local byMana = cost > 0 and math.floor(bot:GetMana() / cost) or #spots
+	local charges = X.MineChargesNow()
+	local n = math.max(0, math.min(#spots, charges, byMana))
+	if n == 0 then
 		pcall(
 			print,
 			string.format(
-				"[SHy-TECHIES] t=%.0f techies mine-skip from=post-blast why=no-stunned-hero heroesNear=%d",
+				"[SHy-TECHIES] t=%.0f techies mine-plan-end planted=0 of=0 why=%s spots=%d charges=%d",
 				DotaTime(),
-				heroesNear
+				#spots == 0 and "spots" or (charges <= 0 and "charges" or "mana"),
+				#spots,
+				charges
 			)
 		)
+		return
 	end
-	return nil
+	local plan = { spots = {}, n = n, i = 1, planted = 0, kind = kind, center = center }
+	for i = 1, n do
+		plan.spots[i] = spots[i]
+	end
+	plan.untilTime = DotaTime() + MineRules.PLAN_SECONDS
+	bot._minePlan = plan
+end
+-- Ends the running plan (if any) with one mine-plan-end line; why=nil ends it silently (a new plan replaces it).
+function X.EndMinePlan(why)
+	local plan = bot._minePlan
+	bot._minePlan = nil
+	if plan == nil or why == nil then
+		return
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-TECHIES] t=%.0f techies mine-plan-end planted=%d of=%d why=%s kind=%s charges=%d",
+			DotaTime(),
+			plan.planted,
+			plan.n,
+			why,
+			plan.kind or "?",
+			X.MineCharges()
+		)
+	)
+end
+-- One step of the mine plan per think (MineRules.PlanStep). A step's cast counts as seen when the cooldown runs, the
+-- charge count dropped or the mana dropped by about a mine's cost since its order; then the next spot, once the 0.25 s
+-- cooldown is over. ChargeTracker.Issued once per spot ordered. Returns true while it holds the think.
+function X.StepMinePlan()
+	local plan = bot._minePlan
+	if plan == nil then
+		return false
+	end
+	local now = DotaTime()
+	local cdLeft = proximityMinesAbility:GetCooldownTimeRemaining() or 0
+	if plan.orderedAt ~= nil then
+		local cost = proximityMinesAbility:GetManaCost()
+		if
+			cdLeft > 0
+			or X.MineCharges() < plan.chargesAt
+			or (cost > 0 and plan.manaAt - bot:GetMana() >= cost * 0.75)
+		then
+			plan.planted = plan.planted + 1
+			plan.i = plan.i + 1
+			plan.orderedAt = nil
+		end
+	end
+	local action, why = MineRules.PlanStep({
+		i = plan.i,
+		n = plan.n,
+		now = now,
+		untilTime = plan.untilTime,
+		ordered = plan.orderedAt ~= nil,
+		orderAge = plan.orderedAt ~= nil and now - plan.orderedAt or nil,
+		tries = plan.tries,
+		cdLeft = cdLeft,
+		charges = X.MineChargesNow(),
+	})
+	if action == "end" then
+		X.EndMinePlan(why)
+		return false
+	end
+	if action == "wait" then
+		return true
+	end
+	local spot = plan.spots[plan.i]
+	if action == "skip" then
+		plan.orderedAt = nil
+		plan.i = plan.i + 1
+		return true
+	end
+	if action == "resend" then
+		plan.tries = plan.tries + 1
+		plan.orderedAt = now
+		bot:Action_UseAbilityOnLocation(proximityMinesAbility, spot)
+		return true
+	end
+	-- plant
+	if not plan.noted and plan.center ~= nil then
+		plan.noted = true
+		X.NoteMineStack(plan.center, plan.kind)
+	end
+	plan.orderedAt = now
+	plan.tries = 1
+	plan.chargesAt = X.MineCharges()
+	plan.manaAt = bot:GetMana()
+	pcall(
+		print,
+		string.format(
+			"[SHy-TECHIES] t=%.0f techies mine-plant step=%d/%d at=%.0f,%.0f cd=%.2f charges=%d since=%.2f kind=%s",
+			now,
+			plan.i,
+			plan.n,
+			spot.x,
+			spot.y,
+			cdLeft,
+			plan.chargesAt,
+			now - (plan.lastPlantAt or now),
+			plan.kind or "?"
+		)
+	)
+	plan.lastPlantAt = now
+	pcall(ChargeTracker.Issued, bot, proximityMinesAbility)
+	bot:Action_UseAbilityOnLocation(proximityMinesAbility, spot)
+	return true
 end
 -- Backoff after a blast that stunned nobody near him: Reactive Tazer on himself (speed), then 2s toward our fountain
 -- instead of planting or attacking. Returns true while it holds the think.
@@ -2776,14 +2914,28 @@ function X.PickProximityMine()
 end
 -- A Proximity Mine spot (X.PickProximityMine), only when MineReachOk passes (with one charge left: within cast
 -- range + 150). bot._mineFrom names the branch for X.OrderMine's from= and is cleared when there is no mine.
+-- No spot within placement_radius 350 of one of his mines (game files): the game refuses it. Game 131 t=1917-1918:
+-- the farm branch aimed at a walking neutral creep, the first mine went down (charges 3 -> 2), then four more orders at
+-- spots 52, 122, 176 and 223 from it, every ~0.25 s, with the charges unchanged.
 function X.ConsiderProximityMines()
 	bot._mineFrom = nil
+	if not X.MineOrderOk() then
+		return BOT_ACTION_DESIRE_NONE, 0
+	end
 	local desire, loc = X.PickProximityMine()
 	if desire > 0 and X.MineReachOk(loc, bot._mineFrom) then
-		return desire, loc
+		if Techies.IsOtherMinesClose(loc) then
+			X.LogMineSkip(bot._mineFrom, "placement", GetUnitToLocationDistance(bot, loc))
+		else
+			return desire, loc
+		end
 	end
 	bot._mineFrom = nil
 	return BOT_ACTION_DESIRE_NONE, 0
+end
+-- The gate for every mine order (MineRules.CanOrder): not while the 0.25 s between two mines runs, not with no charge.
+function X.MineOrderOk()
+	return (MineRules.CanOrder(proximityMinesAbility:GetCooldownTimeRemaining() or 0, X.MineChargesNow()))
 end
 function X.IsSuitableToPlaceMine()
 	local nearbyEnemies = Fu.GetEnemiesNearLoc(bot:GetLocation(), 2000)

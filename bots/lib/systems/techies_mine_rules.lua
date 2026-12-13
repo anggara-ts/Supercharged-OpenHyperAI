@@ -1,6 +1,7 @@
 -- Pure rules for where Techies plants a Proximity Mine (#376): plain numbers in, so tests/test_techies_mine_rules.lua
--- can check them without the bot API. Valve datafeed hero_id=105 (7.42): techies_land_mines cast range 450, cooldown
--- 0.25 (charges: the game log shows 3, one back every ~15 s).
+-- can check them without the bot API. Game files (local/game-data/2026-12-11/scripts/npc/heroes/
+-- npc_dota_hero_techies.txt, techies_land_mines): AbilityCastRange 450, AbilityCastPoint 0.0, AbilityCooldown 0.25
+-- (between two mines), AbilityCharges 3 (+1 talent), AbilityChargeRestoreTime 14/13/12, placement_radius 350.
 local TechiesMineRules = {}
 
 -- A spot this much past the cast range is a short step, not a walk across the fight.
@@ -85,6 +86,67 @@ function TechiesMineRules.OrderStep(o)
 		return "hold"
 	end
 	return "resend"
+end
+
+-- The game numbers (game files above). COOLDOWN is the wait between two mines; a charge comes back every
+-- RESTORE[level] seconds.
+TechiesMineRules.COOLDOWN = 0.25
+TechiesMineRules.CHARGES = 3
+TechiesMineRules.RESTORE = { 14, 13, 12 }
+
+-- One gate for every mine order (maintainer, 2026-12-13: "techies mine now has 0.25s cooldown. have we adjust to
+-- it?"): no order while the ability's cooldown runs (cdLeft > 0) or with no charge left. An order sent during the
+-- 0.25 s is refused by the game. GetCooldownTimeRemaining reads only that short cooldown on a charge ability (old
+-- [SHy-CHARGES] probes: Lich Frost Shield and Shadow Demon Disruption read cd=0.2-0.3, Techies' mines cd=0.0 with
+-- no charge left). Returns ok and why (cd | charges).
+function TechiesMineRules.CanOrder(cdLeft, charges)
+	if (cdLeft or 0) > 0 then
+		return false, "cd"
+	end
+	if (charges or 0) <= 0 then
+		return false, "charges"
+	end
+	return true, nil
+end
+
+-- A post-blast or triangle plan: one mine per think, the next spot only once the cooldown is over and the previous
+-- mine went down (its cast was seen). The old code queued all three behind each other in one think, with no wait for
+-- the 0.25 s, and counted three charges spent whatever happened.
+-- How long a plan runs, and how long an order may stay unseen before it is sent again.
+TechiesMineRules.PLAN_SECONDS = 2
+TechiesMineRules.RESEND_AFTER = 0.5
+-- Tries per spot (first order + resends) before the spot is given up (refused: tree, mine too close, ...).
+TechiesMineRules.TRIES = 2
+-- A cooldown read longer than this is not the 0.25 s between mines (none seen yet): the plan stops (why=cd).
+TechiesMineRules.LONG_CD = 1
+
+-- o: i (the step, 1..), n (mines in the plan), now, untilTime, ordered (step i's order is out and its cast not seen
+-- yet), orderAge, tries (orders sent for step i), cdLeft, charges. Returns an action and why:
+-- "end" (done | timeout | cd | charges), "wait" (landing | cd), "resend", "skip" (give up this spot), "plant".
+function TechiesMineRules.PlanStep(o)
+	if o.i > o.n then
+		return "end", "done"
+	end
+	if o.now >= o.untilTime then
+		return "end", "timeout"
+	end
+	if o.ordered then
+		if (o.orderAge or 0) < TechiesMineRules.RESEND_AFTER then
+			return "wait", "landing"
+		end
+		if (o.tries or 1) < TechiesMineRules.TRIES then
+			return "resend", "unseen"
+		end
+		return "skip", "unseen"
+	end
+	local ok, why = TechiesMineRules.CanOrder(o.cdLeft, o.charges)
+	if not ok then
+		if why == "cd" and o.cdLeft <= TechiesMineRules.LONG_CD then
+			return "wait", "cd"
+		end
+		return "end", why
+	end
+	return "plant", nil
 end
 
 return TechiesMineRules
