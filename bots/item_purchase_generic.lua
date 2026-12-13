@@ -45,6 +45,27 @@ end
 local ItemPurchase = {}
 -- How often the think's logic runs (#52): a field, so this chunk gets no new local.
 ItemPurchase.Rules = require(GetScriptDirectory() .. "/lib/systems/purchase_rules")
+
+-- Seconds until this bot's buyback is ready (PurchaseRules.BuybackCooldownLeft: the engine value is a ready-at game
+-- time). [SHy-BUY] buyback-cd prints once per new engine value so a game shows the reading.
+function ItemPurchase.BuybackLeft(bot)
+	local raw = bot:GetBuybackCooldown()
+	local left = ItemPurchase.Rules.BuybackCooldownLeft(raw, GameTime())
+	if raw ~= bot._bbCdRawSeen then
+		bot._bbCdRawSeen = raw
+		print(
+			string.format(
+				"[SHy-BUY] t=%.0f %s buyback-cd raw=%.0f game=%.0f left=%.0f",
+				DotaTime(),
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				raw or -1,
+				GameTime(),
+				left
+			)
+		)
+	end
+	return left
+end
 if bot:IsInvulnerable() or not bot:IsHero() or bot:IsIllusion() then
 	return
 end
@@ -1218,7 +1239,7 @@ local function BuyBasicItem()
 			keepBuybackGold = true
 		end
 		lastBuybackCheckTime = DotaTime()
-	elseif keepBuybackGold == true and bot:GetBuybackCooldown() <= 10 then
+	elseif keepBuybackGold == true and ItemPurchase.BuybackLeft(bot) <= 10 then
 		-- Buyback reserve. Game 036: Primal Beast bought nothing 38:26-52:43 and Lion nothing after
 		-- 40:00. Supports (pos 4-5) keep no reserve, and a core holds one item at most 3 min; then
 		-- it buys and the next item can be held again. [SHy-BUY] hold-for-buyback logs the wait.
