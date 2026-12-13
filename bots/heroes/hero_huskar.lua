@@ -237,7 +237,9 @@ function X.ConsiderHW()
 			and Fu.GetHP(botTarget) > 0.25
 			and not botTarget:IsAttackImmune()
 		then
-			return BOT_ACTION_DESIRE_HIGH, botTarget, "飓风之力:" .. Fu.Chat.GetNormName(botTarget)
+			return BOT_ACTION_DESIRE_HIGH,
+				botTarget,
+				"force-staff:" .. (string.gsub(botTarget:GetUnitName(), "npc_dota_hero_", ""))
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE
@@ -269,13 +271,15 @@ function X.ConsiderQ()
 		if Fu.IsValidHero(enemyHero) and Fu.CanCastOnNonMagicImmune(enemyHero) then
 			enemyCount = enemyCount + 1
 			if enemyCount >= 2 then
-				return BOT_ACTION_DESIRE_HIGH, "Q缴械两人:" .. Fu.Chat.GetNormName(enemyHero)
+				return BOT_ACTION_DESIRE_HIGH,
+					"q-disarm-two:" .. (string.gsub(enemyHero:GetUnitName(), "npc_dota_hero_", ""))
 			end
 			if Fu.WillMagicKillTarget(bot, enemyHero, damage, castPoint) then
-				return BOT_ACTION_DESIRE_HIGH, "Q击杀:" .. Fu.Chat.GetNormName(enemyHero)
+				return BOT_ACTION_DESIRE_HIGH, "q-kill:" .. (string.gsub(enemyHero:GetUnitName(), "npc_dota_hero_", ""))
 			end
 			if Fu.IsRetreating(bot) and not Fu.IsDisabled(enemyHero) and not enemyHero:IsDisarmed() then
-				return BOT_ACTION_DESIRE_HIGH, "Q撤退:" .. Fu.Chat.GetNormName(enemyHero)
+				return BOT_ACTION_DESIRE_HIGH,
+					"q-retreat:" .. (string.gsub(enemyHero:GetUnitName(), "npc_dota_hero_", ""))
 			end
 		end
 	end
@@ -288,7 +292,7 @@ function X.ConsiderQ()
 			and not Fu.IsDisabled(botTarget)
 			and not botTarget:IsDisarmed()
 		then
-			return BOT_ACTION_DESIRE_HIGH, "Q进攻:" .. Fu.Chat.GetNormName(botTarget)
+			return BOT_ACTION_DESIRE_HIGH, "q-attack:" .. (string.gsub(botTarget:GetUnitName(), "npc_dota_hero_", ""))
 		end
 	end
 	if Fu.IsLaning(bot) then
@@ -304,7 +308,7 @@ function X.ConsiderQ()
 			end
 		end
 		if killableCount >= 2 then
-			return BOT_ACTION_DESIRE_HIGH, "Q对线补刀:" .. killableCount
+			return BOT_ACTION_DESIRE_HIGH, "q-lane-lasthit:" .. killableCount
 		end
 	end
 	-- #410: the creep casts below asked the mana spam rule, which never passed for a hero without a mana pool
@@ -317,7 +321,7 @@ function X.ConsiderQ()
 			and Fu.IsValid(firstNeutral)
 			and not Fu.CanKillTarget(firstNeutral, bot:GetAttackDamage() * 2.2, DAMAGE_TYPE_PHYSICAL)
 		then
-			return BOT_ACTION_DESIRE_HIGH, "Q打钱:" .. #neutralCreeps
+			return BOT_ACTION_DESIRE_HIGH, "q-farm:" .. #neutralCreeps
 		end
 	end
 	if
@@ -340,10 +344,10 @@ function X.ConsiderQ()
 			end
 		end
 		if killableCount >= 2 then
-			return BOT_ACTION_DESIRE_HIGH, "Q带线补兵:" .. killableCount
+			return BOT_ACTION_DESIRE_HIGH, "q-push-lasthit:" .. killableCount
 		end
 		if creepCount >= 4 then
-			return BOT_ACTION_DESIRE_HIGH, "Q带线清兵:" .. creepCount
+			return BOT_ACTION_DESIRE_HIGH, "q-push-clear:" .. creepCount
 		end
 	end
 	if Fu.IsDoingRoshan(bot) then
@@ -374,12 +378,12 @@ end
 -- why or the target changes, else at most every 5s (maintainer, game 103: "did huskar do the harass?" - no line
 -- told).
 local SPEAR_WHY = {
-	["W对线进攻"] = "harass",
-	["W对线补刀"] = "lasthit",
-	["W修改目标"] = "retarget",
-	["W打野buff"] = "jungle",
-	["W打野消耗"] = "jungle",
-	["W带线"] = "push",
+	["w-lane-harass"] = "harass",
+	["w-lane-lasthit"] = "lasthit",
+	["w-retarget"] = "retarget",
+	["w-jungle-buff"] = "jungle",
+	["w-jungle-harass"] = "jungle",
+	["w-push"] = "push",
 }
 -- The reason name of a spear (the log's why=): a cast without a reason string is a fight spear.
 function X.SpearWhy(reason)
@@ -387,7 +391,7 @@ function X.SpearWhy(reason)
 		return "fight"
 	end
 	for prefix, name in pairs(SPEAR_WHY) do
-		-- a plain find, not a prefix: the last-hit reason starts with the hit damage ("123W对线补刀:45")
+		-- a plain find, not a prefix: the last-hit reason starts with the hit damage ("123w-lane-lasthit:45")
 		if reason:find(prefix, 1, true) ~= nil then
 			return name
 		end
@@ -515,7 +519,9 @@ function X.ConsiderW()
 		-- In the lane this is the harass spear again (the harass branch below set the target): labelled as such, so the
 		-- log shows one reason per cast (game 105: harass and fight lines alternated on the same spear).
 		if Fu.IsLaning(bot) then
-			return BOT_ACTION_DESIRE_HIGH, botTarget, "W对线进攻:" .. Fu.Chat.GetNormName(botTarget)
+			return BOT_ACTION_DESIRE_HIGH,
+				botTarget,
+				"w-lane-harass:" .. (string.gsub(botTarget:GetUnitName(), "npc_dota_hero_", ""))
 		end
 		return BOT_ACTION_DESIRE_HIGH, botTarget
 	end
@@ -538,7 +544,7 @@ function X.ConsiderW()
 					local attackDelay = Fu.GetAttackProDelayTime(bot, creep) * 1.12 + 0.05
 					local hitDamage = attackDamage * 1.0
 					if Fu.WillKillTarget(creep, hitDamage, DAMAGE_TYPE_PHYSICAL, attackDelay) then
-						return BOT_ACTION_DESIRE_HIGH, creep, hitDamage .. "W对线补刀:" .. creep:GetHealth()
+						return BOT_ACTION_DESIRE_HIGH, creep, hitDamage .. "w-lane-lasthit:" .. creep:GetHealth()
 					end
 				end
 			end
@@ -554,7 +560,9 @@ function X.ConsiderW()
 			and not harassTarget:IsMagicImmune()
 			and not bot:WasRecentlyDamagedByCreep(1.5)
 		then
-			return BOT_ACTION_DESIRE_HIGH, harassTarget, "W对线进攻:" .. Fu.Chat.GetNormName(harassTarget)
+			return BOT_ACTION_DESIRE_HIGH,
+				harassTarget,
+				"w-lane-harass:" .. (string.gsub(harassTarget:GetUnitName(), "npc_dota_hero_", ""))
 		end
 		if laneHarassWatch then
 			local skipWhy = "no-target"
@@ -577,7 +585,7 @@ function X.ConsiderW()
 		and not weakestUnit:IsMagicImmune()
 	then
 		bot:SetTarget(weakestUnit)
-		return BOT_ACTION_DESIRE_HIGH, weakestUnit, "W修改目标"
+		return BOT_ACTION_DESIRE_HIGH, weakestUnit, "w-retarget"
 	end
 	if Fu.IsGoingOnSomeone(bot) and not burningSpearAbility:GetAutoCastState() then
 		if
@@ -605,10 +613,10 @@ function X.ConsiderW()
 			end
 		end
 		if bestCreep ~= nil then
-			return BOT_ACTION_DESIRE_HIGH, bestCreep, "W打野buff"
+			return BOT_ACTION_DESIRE_HIGH, bestCreep, "w-jungle-buff"
 		end
 		if mostHpCreep ~= nil and not Fu.CanKillTarget(mostHpCreep, attackDamage * 2.6, DAMAGE_TYPE_PHYSICAL) then
-			return BOT_ACTION_DESIRE_HIGH, mostHpCreep, "W打野消耗"
+			return BOT_ACTION_DESIRE_HIGH, mostHpCreep, "w-jungle-harass"
 		end
 	end
 	if
@@ -641,13 +649,13 @@ function X.ConsiderW()
 				end
 			end
 			if bestCreep ~= nil then
-				return BOT_ACTION_DESIRE_HIGH, bestCreep, "W带线"
+				return BOT_ACTION_DESIRE_HIGH, bestCreep, "w-push"
 			end
 		end
 	end
 	if Fu.IsDoingRoshan(bot) and not burningSpearAbility:GetAutoCastState() then
 		if Fu.IsRoshan(bot:GetAttackTarget()) and Fu.IsInRange(bot, botTarget, attackRange - 40) then
-			return BOT_ACTION_DESIRE_HIGH, botTarget, "W肉山"
+			return BOT_ACTION_DESIRE_HIGH, botTarget, "w-roshan"
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE
@@ -671,7 +679,9 @@ function X.ConsiderR()
 		and Fu.IsInRange(bot, standTarget, castRange)
 		and HuskarFight.LifeBreakGate(bot, standTarget, lifeBreakAbility)
 	then
-		return BOT_ACTION_DESIRE_HIGH, standTarget, "R死战" .. Fu.Chat.GetNormName(standTarget)
+		return BOT_ACTION_DESIRE_HIGH,
+			standTarget,
+			"r-last-stand:" .. (string.gsub(standTarget:GetUnitName(), "npc_dota_hero_", ""))
 	end
 	if Fu.IsGoingOnSomeone(bot) then
 		if
@@ -686,7 +696,9 @@ function X.ConsiderR()
 			-- will have at the target, or when it kills ([SHy-HUSKAR] life-break cast|skip).
 			and HuskarFight.LifeBreakGate(bot, botTarget, lifeBreakAbility)
 		then
-			return BOT_ACTION_DESIRE_HIGH, botTarget, "R进攻" .. Fu.Chat.GetNormName(botTarget)
+			return BOT_ACTION_DESIRE_HIGH,
+				botTarget,
+				"r-attack:" .. (string.gsub(botTarget:GetUnitName(), "npc_dota_hero_", ""))
 		end
 	end
 	if
@@ -704,7 +716,7 @@ function X.ConsiderR()
 			and not botTarget:IsHero()
 			and not Fu.IsRoshan(botTarget)
 		then
-			return BOT_ACTION_DESIRE_HIGH, botTarget, "R跳跃"
+			return BOT_ACTION_DESIRE_HIGH, botTarget, "r-leap"
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE
