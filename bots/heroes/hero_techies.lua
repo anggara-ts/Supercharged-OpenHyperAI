@@ -1713,8 +1713,9 @@ function X.ConsiderBlastInitiate2(castRange, radius)
 	bot._blastNote = string.format(" ally=- enemiesIn=%d allies=%d enemies=%d", #hittable, allies, enemies)
 	return landing
 end
--- Blast Off onto a channelling enemy hero (BlastRules.Channel). Returns the landing or nil; a skip logs
--- [SHy-TECHIES] techies blast-skip why=channel-low-value|channel-tower|channel-outnumbered (once per 10 s per reason).
+-- Blast Off onto a channelling enemy hero, any channel, when the landing is safe (BlastRules.Channel). Returns the
+-- landing or nil; a skip logs [SHy-TECHIES] techies blast-skip why=channel-tower|channel-outnumbered (once per 10 s
+-- per reason).
 function X.ConsiderBlastChannel(enemyHero)
 	local landing = enemyHero:GetLocation()
 	local abilityName = nil
@@ -1728,26 +1729,24 @@ function X.ConsiderBlastChannel(enemyHero)
 	if okName then
 		abilityName = activeName
 	end
-	local teleporting = Fu.IsEnemyTeleporting(enemyHero)
+	local worth = BlastRules.ChannelWorth(Fu.IsEnemyTeleporting(enemyHero), abilityName)
 	local allies, enemies = X.BlastSideCounts(landing)
 	local tower, towerDist = X.NearestEnemyTower(landing)
-	local worth = teleporting or BlastRules.CHANNEL_WORTH[abilityName or ""] == true
 	local ok, why = BlastRules.Channel({
-		teleporting = teleporting,
-		abilityName = abilityName,
 		towerDist = tower ~= nil and towerDist or nil,
 		towerHp = tower ~= nil and Fu.GetHP(tower) or nil,
 		allies = allies,
 		enemies = enemies,
-		-- Only a worthwhile channel needs the combo estimate.
-		kills = worth and allies < enemies and X.ComboKills(enemyHero),
+		-- The combo estimate only when it can change the answer.
+		kills = enemies > allies and X.ComboKills(enemyHero),
 	})
-	local channelText = teleporting and "tp" or (abilityName or "nil")
+	local abilityText = abilityName or "nil"
 	if ok then
 		bot._blastNote = string.format(
-			" target=%s ability=%s allies=%d enemies=%d",
+			" target=%s ability=%s worth=%s allies=%d enemies=%d",
 			(string.gsub(enemyHero:GetUnitName(), "npc_dota_hero_", "")),
-			channelText,
+			abilityText,
+			worth,
 			allies,
 			enemies
 		)
@@ -1759,11 +1758,12 @@ function X.ConsiderBlastChannel(enemyHero)
 		pcall(
 			print,
 			string.format(
-				"[SHy-TECHIES] t=%.0f techies blast-skip why=%s target=%s ability=%s towerDist=%.0f allies=%d enemies=%d",
+				"[SHy-TECHIES] t=%.0f techies blast-skip why=%s target=%s ability=%s worth=%s towerDist=%.0f allies=%d enemies=%d",
 				DotaTime(),
 				why,
 				(string.gsub(enemyHero:GetUnitName(), "npc_dota_hero_", "")),
-				channelText,
+				abilityText,
+				worth,
 				tower ~= nil and towerDist or -1,
 				allies,
 				enemies
@@ -1795,9 +1795,9 @@ function X.ConsiderBlastOff(ignoreMana)
 			and not enemyHero:HasModifier("modifier_oracle_false_promise_timer")
 			and not enemyHero:HasModifier("modifier_templar_assassin_refraction_absorb")
 		then
-			-- Stop a channel only when it is worth the jump (BlastRules.Channel, #376 game 132): a TP, a channelled
-			-- ultimate or a channel holding one of ours, not under a healthy enemy tower, and our side not outnumbered at
-			-- the landing unless the combo kills him. A skip goes on to the other branches.
+			-- Stop any channel when the landing is safe (BlastRules.Channel, #376 game 132, maintainer 2026-12-13): no
+			-- healthy enemy tower, and not outnumbered there (1v1 allowed) unless the combo kills him. A skip goes on
+			-- to the other branches.
 			if enemyHero:IsChanneling() then
 				if X.IsCursedByWyvern(enemyHero) then
 					X.LogBlastSkip(enemyHero, "cursed")

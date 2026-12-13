@@ -75,16 +75,17 @@ function TechiesBlastRules.TowerBlocks(o)
 	return (o.allies or 0) < TechiesBlastRules.TOWER_ALLIES
 end
 
--- Channels worth a Blast Off (#376, game 132: he jumped on Keeper of the Light's farming Illuminate under the Dire
--- tower and died). A TP is read from modifier_teleporting (docs/BOT_API_RUNTIME.md), not from a name. The names
--- are the channelled abilities of the 7.42 game data (scripts/npc/heroes/*.txt, AbilityBehavior
--- DOTA_ABILITY_BEHAVIOR_CHANNELLED): every channelled ultimate except tinker_rearm (no effect on our heroes), and
--- the two channels cast on one of our heroes and held on him (UNIT_TARGET, AbilityUnitTargetTeam ENEMY,
--- dispellable). Illuminate, Powershot, Mana Drain, Reel In and the other channels are not worth landing among the
--- enemies for.
-TechiesBlastRules.CHANNEL_WORTH = {
-	item_tpscroll = true,
-	-- Channelled ultimates (ABILITY_TYPE_ULTIMATE).
+-- Blast Off onto a channelling enemy hero (#376, game 132: he jumped on Keeper of the Light's farming Illuminate
+-- under the Dire tower and died, and into another Illuminate 1 v 5). Maintainer decision 2026-12-13: "techies jumping
+-- on illuminate channel is fine as long as the landing area is considered safe (not under enemy tower or heroes, and
+-- our ally heroes can backup)", then "probably outnumbered rule is enough. nearby ally hero is optional, techies can
+-- go 1v1". So any channel qualifies and the gate is the landing: no healthy enemy tower, and not outnumbered there.
+
+-- Which kind of channel it is, for the log only (worth=tp|ult|other). A TP is read from modifier_teleporting
+-- (docs/BOT_API_RUNTIME.md), not from a name. The names are the channelled ultimates of the 7.42 game data
+-- (scripts/npc/heroes/*.txt, AbilityBehavior DOTA_ABILITY_BEHAVIOR_CHANNELLED and ABILITY_TYPE_ULTIMATE), Rearm left
+-- out (it touches none of our heroes).
+TechiesBlastRules.CHANNEL_ULTS = {
 	bane_fiends_grip = true,
 	crystal_maiden_freezing_field = true,
 	dawnbreaker_solar_guardian = true,
@@ -93,24 +94,26 @@ TechiesBlastRules.CHANNEL_WORTH = {
 	pudge_dismember = true,
 	pugna_life_drain = true,
 	witch_doctor_death_ward = true,
-	-- Channels cast on one of our heroes.
-	shadow_shaman_shackles = true,
-	lich_sinister_gaze = true,
 }
-
--- Blast Off onto a channelling enemy hero. o: teleporting (he has modifier_teleporting), abilityName (his current
--- active ability, nil when the API gives none), towerDist / towerHp (the nearest alive enemy tower to the landing, as
--- TowerBlocks), allies (our heroes within 1200 of the landing, Techies counted), enemies (enemy heroes within 1200),
--- kills (the combo kills him). Returns ok, why: "channel", or "channel-low-value" / "channel-tower" /
--- "channel-outnumbered". A kill lifts only the numbers check.
-function TechiesBlastRules.Channel(o)
-	if not o.teleporting and TechiesBlastRules.CHANNEL_WORTH[o.abilityName or ""] ~= true then
-		return false, "channel-low-value"
+function TechiesBlastRules.ChannelWorth(teleporting, abilityName)
+	if teleporting or abilityName == "item_tpscroll" then
+		return "tp"
 	end
+	if TechiesBlastRules.CHANNEL_ULTS[abilityName or ""] == true then
+		return "ult"
+	end
+	return "other"
+end
+
+-- o: towerDist / towerHp (the nearest alive enemy tower to the landing, as TowerBlocks), allies (our heroes within
+-- 1200 of the landing, Techies counted), enemies (enemy heroes seen within 1200 of the landing, the channeller
+-- counted), kills (the combo kills the channeller). Returns ok, why: "channel", or "channel-tower" /
+-- "channel-outnumbered". A lone channeller is a 1v1 and allowed; a kill lifts only the numbers check, never the tower.
+function TechiesBlastRules.Channel(o)
 	if TechiesBlastRules.TowerBlocks({ towerDist = o.towerDist, towerHp = o.towerHp, allies = o.allies }) then
 		return false, "channel-tower"
 	end
-	if (o.allies or 0) < (o.enemies or 0) and not o.kills then
+	if (o.enemies or 0) > (o.allies or 0) and not o.kills then
 		return false, "channel-outnumbered"
 	end
 	return true, "channel"

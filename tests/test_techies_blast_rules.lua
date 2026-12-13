@@ -58,40 +58,35 @@ T.test("techies blast: onto two heroes without a kill", function()
 end)
 
 -- Game 132: t=1750 a blast on Keeper of the Light's farming Illuminate 196 from the Dire tower (Techies alone, died at
--- t=1752); t=1067 a blast into his Illuminate with five Dire heroes near (died at t=1069).
-T.test("techies blast: only onto a channel worth the jump", function()
+-- t=1752); t=1067 a blast into his Illuminate with five Dire heroes near (died at t=1069). Maintainer 2026-12-13: any
+-- channel, Illuminate included, when the landing is not under an enemy tower and not outnumbered; 1v1 is fine.
+T.test("techies blast: onto any channel when the landing is safe", function()
 	local R = load()
 	local function go(over)
-		local o = { teleporting = false, abilityName = "pudge_dismember", allies = 2, enemies = 2, kills = false }
+		local o = { allies = 1, enemies = 1, kills = false }
 		for k, v in pairs(over or {}) do
 			o[k] = v
 		end
 		return pair(R.Channel(o))
 	end
-	T.eq(go(), "true channel", "Dismember 2v2, no tower")
-	T.eq(
-		go({ abilityName = "keeper_of_the_light_illuminate" }),
-		"false channel-low-value",
-		"t=1750: a farming Illuminate"
-	)
-	-- false stands for no ability: a nil in the override table would keep the default name.
-	T.eq(go({ abilityName = false }), "false channel-low-value", "the API gave no ability")
-	T.eq(go({ abilityName = false, teleporting = true }), "true channel", "a TP scroll")
-	T.eq(go({ abilityName = "shadow_shaman_shackles" }), "true channel", "Shackles hold our hero")
-	T.eq(go({ abilityName = "tinker_rearm" }), "false channel-low-value", "Rearm hurts nobody")
-	T.eq(
-		go({ teleporting = true, towerDist = 196, towerHp = 1, allies = 1, enemies = 1 }),
-		"false channel-tower",
-		"t=1750 spot: 196 from a full-HP tower, Techies alone"
-	)
+	T.eq(go(), "true channel", "a lone farming Illuminate, 1v1, no tower")
+	T.eq(go({ towerDist = 196, towerHp = 1 }), "false channel-tower", "t=1750 spot: 196 from a full-HP tower, 1v1")
 	T.eq(go({ towerDist = 196, towerHp = 1, allies = 3, enemies = 2 }), "true channel", "three of ours lift the tower")
-	T.eq(go({ teleporting = true, allies = 1, enemies = 5 }), "false channel-outnumbered", "t=1067: 1 v 5")
-	T.eq(go({ teleporting = true, allies = 1, enemies = 2, kills = true }), "true channel", "the combo kills him")
-	T.eq(
-		go({ teleporting = true, towerDist = 196, towerHp = 1, allies = 1, enemies = 1, kills = true }),
-		"false channel-tower",
-		"a kill does not lift the tower"
-	)
+	T.eq(go({ towerDist = 196, towerHp = 0.2 }), "true channel", "the tower below 25%")
+	T.eq(go({ allies = 1, enemies = 5 }), "false channel-outnumbered", "t=1067: 1 v 5")
+	T.eq(go({ allies = 1, enemies = 2 }), "false channel-outnumbered", "a second enemy hero near him, Techies alone")
+	T.eq(go({ allies = 2, enemies = 2 }), "true channel", "2v2")
+	T.eq(go({ allies = 1, enemies = 2, kills = true }), "true channel", "the combo kills him: numbers lifted")
+	T.eq(go({ towerDist = 196, towerHp = 1, kills = true }), "false channel-tower", "a kill does not lift the tower")
+end)
+
+T.test("techies blast: channel kind for the log only", function()
+	local R = load()
+	T.eq(R.ChannelWorth(true, nil), "tp", "modifier_teleporting")
+	T.eq(R.ChannelWorth(false, "item_tpscroll"), "tp", "the TP scroll by name")
+	T.eq(R.ChannelWorth(false, "pudge_dismember"), "ult", "a channelled ultimate")
+	T.eq(R.ChannelWorth(false, "keeper_of_the_light_illuminate"), "other", "Illuminate")
+	T.eq(R.ChannelWorth(false, nil), "other", "the API gave no ability")
 end)
 
 T.test("techies blast: no landing under a healthy enemy tower", function()
