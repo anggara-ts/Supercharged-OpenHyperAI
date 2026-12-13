@@ -1526,6 +1526,17 @@ function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 			-- A pause from an earlier spawn is gone (game 083: Winter Wyvern resumed at 182 and read gone at 188; her
 			-- state would still have read resumed at the next spawn).
 			local spawnMark = math.floor(math.max(0, DotaTime()) / lInterval) * lInterval
+			-- An ally's take emptied this pool for the spawn the trip is for (RuneRules.LotusAllyTook; live game 131, 6:00:
+			-- Templar Assassin took the top lotus at 361.7 and left at 362.7, Dazzle walked on and read `stand-result
+			-- result=gone late=23.3` at 383.3). The bot's own take is left to its own skip (_lotusSkipMark). No hold and no
+			-- retreat pause for that spawn: the trip is blocked below (tripBlock "ally-took").
+			local tripKey = RuneRules.LotusSpawnKey(DotaTime(), lInterval)
+			local poolRecord = loc ~= nil and MapObjectives.LotusPoolRecord(loc) or nil
+			local allyTook = RuneRules.LotusAllyTook(poolRecord, tripKey, lInterval)
+				and poolRecord.by ~= (string.gsub(bot:GetUnitName(), "npc_dota_hero_", ""))
+			if allyTook then
+				bot._lotusYield = nil
+			end
 			bot._lotusYield = RuneRules.LotusYieldFor(bot._lotusYield, spawnMark)
 			local paused = bot._lotusYield ~= nil
 			local beside = window and (dist <= 800 or paused and dist <= RuneRules.LOTUS_RESUME_DIST)
@@ -1533,7 +1544,7 @@ function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 			-- the same as a hit anywhere else, and comes back when retreat drops below the line while the spawn is still
 			-- open. Until then a hit doesn't end the hold: the bot fights from the pool area (ThinkObjective).
 			local yieldNow = false
-			if (beside or paused) and bot._lotusSkipMark ~= spawnMark then
+			if (beside or paused) and bot._lotusSkipMark ~= spawnMark and not allyTook then
 				local stand = bot._lotusStand
 				if stand ~= nil and stand.mark ~= spawnMark then
 					stand = nil
@@ -1667,21 +1678,11 @@ function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 			if tripBlock == "pool-foes" and beside and dist <= RuneRules.LOTUS_AREA then
 				tripBlock = nil
 			end
-			-- An ally's take emptied this pool for the spawn the trip is for (RuneRules.LotusAllyTook; live game 131, 6:00:
-			-- Templar Assassin took the top lotus at 361.7 and left at 362.7, Dazzle walked on and read `stand-result
-			-- result=gone late=23.3` at 383.3). The bot's own take is left to its own skip (_lotusSkipMark).
-			if tripBlock == nil and loc ~= nil then
-				local tripKey = RuneRules.LotusSpawnKey(DotaTime(), lInterval)
-				local poolRecord = MapObjectives.LotusPoolRecord(loc)
-				if
-					RuneRules.LotusAllyTook(poolRecord, tripKey, lInterval)
-					and poolRecord.by ~= (string.gsub(bot:GetUnitName(), "npc_dota_hero_", ""))
-				then
-					tripBlock = "ally-took"
-					bot._lotusYield = nil
-					if bot._lotusGoingLogged == true or beside or contester then
-						NoteLotusAllyTook(bot, loc, poolRecord, tripKey)
-					end
+			-- An ally's take emptied this pool for this spawn (allyTook above): the trip ends.
+			if tripBlock == nil and allyTook then
+				tripBlock = "ally-took"
+				if bot._lotusGoingLogged == true or beside or contester then
+					NoteLotusAllyTook(bot, loc, poolRecord, tripKey)
 				end
 			end
 			-- The way there (#32, game 095: Viper's walk into Radiant's half). Not while already in the pool area.
