@@ -1697,8 +1697,9 @@ function Item.AegisAsideItem(hero)
 	end
 	return RoshanDropRules.AsideItem(items)
 end
--- One Aegis claim per team (#15). Who: maintainer 2026-12-03, "aegis to core first unless inventory full"
--- (replacing 2026-11-23, "the top mvp of the team based on KDA take the aegis"): RoshanDropRules.Before.
+-- One Aegis claim per team (#15). Who: maintainer 2026-12-13, the core with the most kills (the offlaner when the
+-- pos 1/2 is underfarmed), a full bag no reason to pass him over (replacing 2026-12-03 "aegis to core first unless
+-- inventory full"): RoshanDropRules.Before and AegisClaimer.
 -- Games 058, 063 and 067: two bots each dropped an item for the same Aegis (`room dropped ... for=aegis` from two
 -- heroes within 2s), because the claim went to the closest core and flipped as both walked in. Now the claim is
 -- worked out once per Aegis for the whole team (every bot of a team runs in one Lua state, so this table is
@@ -1716,9 +1717,14 @@ local function AegisCandidates(loc)
 			local alive = ally:IsAlive() and not Item.HasItem(ally, "item_aegis")
 			local human = ally.IsBot ~= nil and not ally:IsBot()
 			local freeSlot = alive and Item.GetEmptyNonBackpackInventoryAmount(ally) > 0
+			local okNw, netWorth = pcall(function()
+				return ally:GetNetWorth()
+			end)
 			cands[#cands + 1] = {
 				unit = ally,
 				id = id,
+				kills = GetHeroKills(id) or 0,
+				nw = okNw and type(netWorth) == "number" and netWorth or 0,
 				kda = RoshanDropRules.Kda(GetHeroKills(id), GetHeroDeaths(id), GetHeroAssists(id)),
 				pos = Role.GetPosition(ally) or 3,
 				dist = GetUnitToLocationDistance(ally, loc),
@@ -1733,7 +1739,7 @@ local function AegisCandidates(loc)
 	end
 	return cands
 end
-local function AegisClaimLog(state, pick, why, cands)
+local function AegisClaimLog(state, pick, why, cands, passed)
 	local runnerUp = nil
 	for _, c in ipairs(cands) do
 		if
@@ -1756,7 +1762,7 @@ local function AegisClaimLog(state, pick, why, cands)
 		print,
 		string.format(
 			"[SHy-ROSH] t=%.0f %s aegis-claim hero=%s kda=%.2f why=%s pos=%d dist=%.0f near=%d next=%s released=%s"
-				.. " hp=%.2f retreat=%s core=%s free=%s missedCore=%d",
+				.. " hp=%.2f retreat=%s core=%s free=%s kills=%d nw=%.0f passed=%s",
 			DotaTime(),
 			pick ~= nil and HeroShort(pick.unit) or "team",
 			pick ~= nil and HeroShort(pick.unit) or "none",
@@ -1771,7 +1777,9 @@ local function AegisClaimLog(state, pick, why, cands)
 			pick ~= nil and (pick.retreating and "yes" or "no") or "-",
 			pick ~= nil and ((pick.pos or 3) <= 3 and "yes" or "no") or "-",
 			pick ~= nil and (pick.freeSlot and "yes" or "no") or "-",
-			RoshanDropRules.PassedCoreFree(cands, pick, why, state.excluded)
+			pick ~= nil and pick.kills or 0,
+			pick ~= nil and pick.nw or 0,
+			passed ~= nil and string.format("%s:nw=%.0f", HeroShort(passed.unit), passed.nw or 0) or "-"
 		)
 	)
 	state.released = nil
@@ -1844,7 +1852,7 @@ function Item.AegisClaim(loc)
 			end
 		end
 	end
-	local pick, why, leaving = RoshanDropRules.AegisClaimer(
+	local pick, why, leaving, passed = RoshanDropRules.AegisClaimer(
 		cands,
 		{ current = state.current, excluded = state.excluded, humanWait = now - state.seen < AEGIS_HUMAN_WAIT }
 	)
@@ -1863,7 +1871,7 @@ function Item.AegisClaim(loc)
 		state.logged = true
 		state.current = id
 		state.bestDist, state.bestAt = pick ~= nil and pick.dist or nil, now
-		AegisClaimLog(state, pick, why, cands)
+		AegisClaimLog(state, pick, why, cands, passed)
 	end
 	state.unit = pick ~= nil and pick.unit or nil
 	state.why = why

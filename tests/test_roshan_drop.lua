@@ -417,7 +417,11 @@ T.test("aegis claim: one claimer for the team (best KDA of one rank), one line",
 			T.eq(Item.ShouldClaimRoshanDrop(team[slot], loc, "item_aegis"), slot == 3, "slot " .. slot)
 		end
 	end
-	T.eq(printed("aegis%-claim hero=" .. short(3) .. " kda=9.00 why=[%a%-]+ .*missedCore=0"), 1, "one claim line")
+	T.eq(
+		printed("aegis%-claim hero=" .. short(3) .. " kda=9.00 why=[%a%-]+ .* kills=9 nw=.* passed=%-"),
+		1,
+		"one claim line"
+	)
 	T.eq(printed("aegis%-claim"), 1, "and no other")
 	-- The claimer takes it: the Aegis leaves the ground and turns up in his bag.
 	_G.GetDroppedItemList = function()
