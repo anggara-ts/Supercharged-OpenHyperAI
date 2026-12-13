@@ -1783,7 +1783,9 @@ function X.NoteShriekOrder(name)
 end
 
 -- Inside The Howling Mass while her Shriek is ordered or runs: no Horrors, Grasp, Engorge or Tendril order, except when
--- she is in danger (BexRules.ShriekCastHold). Items are not held (Black King Bar, X.MassBkb), nor the steer's moves.
+-- she is in danger (BexRules.ShriekCastHold). In danger X.ConsiderShriekStop usually orders Shriek Stop first (from 0.4s
+-- into the Shriek), and the hold stays on until it ends; the spells go out at once only when no Stop could be ordered.
+-- Items are not held (Black King Bar, X.MassBkb), nor the steer's moves.
 -- Logs mass-cast-hold spell=<the castable ones> why= left=<channel seconds left> at most every 2s, and mass-cast-free
 -- why=dying|low-hp when the danger lets them through. Returns true while held.
 function X.ShriekCastHold()

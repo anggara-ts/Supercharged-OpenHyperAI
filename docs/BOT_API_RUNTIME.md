@@ -247,7 +247,7 @@ apart. A global written by a `require`d module (`bots/lib/`, `bots/heroes/`) is 
   (`npc_dota_hero_bex.txt`, client 7029), and the tooltip calls it CHANNELED. One game (2026-12-13) is consistent with
   a spell order cutting the Mass Shriek and the Mass's move orders not cutting it: of 17 Mass Shrieks, 10 ran 4.3-4.4 s
   while she rolled; the two that ended right after a spell order of ours ran 1.6 s (an Eldritch Grasp) and 0.6 s (a
-  Cosmic Horrors the game then refused); one Grasp did not cut it (4.3 s). The other early ends had another cause: the
+  Cosmic Horrors the game then refused); one Grasp did not cut it (4.3 s, one of the 10). The other early ends had another cause: the
   Mass ending in the same second (2.0 s, 2.1 s), very likely a silence (0.8 s, Muerta's The Calling up) or her own
   Shriek Stop (`how=dying`, twice). The script now holds
   every spell order in the Mass while the Shriek runs unless she is in danger, and `shriek-end` prints `cutBy=` (our
