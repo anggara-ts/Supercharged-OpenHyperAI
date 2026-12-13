@@ -414,6 +414,18 @@ function X.ConsiderPostBlastMad()
 	end
 	return plant, loc
 end
+-- A log helper's error, printed once per helper as [SHy-ERROR] (the helpers run in a pcall: a log must not stop his
+-- spells).
+function X.ReportLogError(name, ok, err)
+	if ok then
+		return
+	end
+	bot._logErrSeen = bot._logErrSeen or {}
+	if not bot._logErrSeen[name] then
+		bot._logErrSeen[name] = true
+		pcall(print, string.format("[SHy-ERROR] t=%.0f techies %s: %s", DotaTime(), name, tostring(err)))
+	end
+end
 -- [SHy-TECHIES] escape-not-cast: an escape Blast Off still off cooldown 1.6 s after the order, with what stopped it
 -- (BlastRules.EscapeMissWhy; game 138: 5 lines with stun/hex/silence false and nothing else). Nothing when the check is
 -- stale (dead, or a respawn long after the order: game 138 t=2280).
@@ -505,13 +517,13 @@ function X.SkillsComplement()
 	-- 1s cast point while being hit): log what stopped it.
 	if bot._escapeBlastAt ~= nil and DotaTime() - bot._escapeBlastAt >= 1.6 then
 		if blastOffAbility:IsTrained() and blastOffAbility:GetCooldownTimeRemaining() <= 0 then
-			pcall(X.LogEscapeNotCast)
+			X.ReportLogError("escape-not-cast", pcall(X.LogEscapeNotCast))
 		end
 		bot._escapeBlastAt = nil
 		bot._escapeBlastLoc = nil
 	end
 	-- Log only (game 138 fix): note a mine order's plant on the think it happens.
-	pcall(X.WatchMineOrder)
+	X.ReportLogError("mine-watch", pcall(X.WatchMineOrder))
 	-- The first mine of the post-blast triangle in the air. Before the gate below: the Delay queued behind Blast Off
 	-- holds every other spell until he lands. In a pcall: it runs on every think in front of all his spells, and a new
 	-- rule's error must not take them all down (logged once).
