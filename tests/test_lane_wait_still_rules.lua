@@ -53,7 +53,8 @@ T.test(
 	"wait still: the override laning (Bex, Muerta, ...) steps up and stands still like the others (game 133)",
 	function()
 		local src = T.read("bots/lib/systems/override_generic/mode_laning_generic.lua")
-		local idle = src:sub(src:find("local moveLocation = GetLaneFrontLocation", 1, true))
+		local from = src:find("local moveLocation = GetLaneFrontLocation", 1, true)
+		local idle = src:sub(from)
 		idle = idle:sub(1, idle:find("function GetBestLastHitCreep", 1, true) - 1)
 		T.ok(idle:find("lane_lh_prep", 1, true) ~= nil, "lh-prep step-up before the idle wait")
 		T.ok(idle:find("lane_wait_still", 1, true) ~= nil, "the idle wait goes through lane_wait_still")
