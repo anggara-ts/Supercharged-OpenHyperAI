@@ -127,6 +127,8 @@ local function SetPreferredCamp(camp, why)
 	local now = DotaTime()
 	local fromKey = preferredCamp ~= nil and CampKey(preferredCamp) or nil
 	local toKey = camp ~= nil and CampKey(camp) or nil
+	-- #333: the reason a camp visit's camp was dropped or switched, for [SHy-FARM] camp-left (FarmMode.FinishStep).
+	FarmMode.NoteCampChange(fromKey, toKey, why)
 	preferredCamp = camp
 	if toKey == fromKey then
 		return
@@ -1316,6 +1318,22 @@ function GetDesire()
 	end
 	return desire
 end
+-- Camp finish (#333, game 132): every return of the desire above goes through FarmMode.FinishStep, which logs a camp
+-- left with neutrals alive ([SHy-FARM] camp-left) and floors the desire while the bot finishes its camp
+-- (FarmRules.FinishFloor, [SHy-FARM] camp-finish).
+FarmMode.RawGetDesire = GetDesire
+function GetDesire()
+	local desire = FarmMode.RawGetDesire()
+	local ok, floored = pcall(FarmMode.FinishStep, desire)
+	if ok and type(floored) == "number" then
+		return floored
+	end
+	if not ok and not FarmMode.finishErrorPrinted then
+		FarmMode.finishErrorPrinted = true
+		pcall(print, string.format("[SHy-ERROR] t=%.1f %s farm FinishStep: %s", DotaTime(), botName, tostring(floored)))
+	end
+	return desire
+end
 function GetDesireHelper()
 	bot._farmExitReason = nil
 	bot._farmPingCheckAt = nil
@@ -1550,7 +1568,9 @@ function GetDesireHelper()
 		-- Behind, or enemies seen at the camp: drop it now. Only uncovered: keep it the few seconds of the
 		-- camp keep window (the wave front moves; a camp at the edge flipped back and forth).
 		local hard = keepOwnSide or Fu.Site.IsCampDangerous(bot, preferredCamp)
-		if FarmRules.CanSwitchCamp(DotaTime(), campChosenAt, hard) then
+		-- #333: a camp the bot is finishing (FarmMode.FinishHolds) is not dropped for being on the enemy side.
+		local finishWait = keepOwnSide and FarmMode.FinishHolds() and not Fu.Site.IsCampDangerous(bot, preferredCamp)
+		if FarmRules.CanSwitchCamp(DotaTime(), campChosenAt, hard) and not finishWait then
 			if keepOwnSide then
 				FarmLog(
 					"[SHy-FARM] t=%.0f %s enemy-camp-drop at=%s",
@@ -1880,7 +1900,8 @@ function GetDesireHelper()
 				)
 			end
 			if preferredCamp ~= nil then
-				if not Fu.Site.IsModeSuitableToFarm(bot) then
+				-- #333: not while the bot finishes its camp (FarmMode.FinishHolds).
+				if not Fu.Site.IsModeSuitableToFarm(bot) and not FarmMode.FinishHolds() then
 					SetPreferredCamp(nil, "mode-not-suitable")
 					bot._farmExitReason = "mode_not_suitable_" .. tostring(botMode)
 					return BOT_MODE_DESIRE_VERYLOW
@@ -2021,6 +2042,8 @@ end
 function OnStart() end
 function OnEnd()
 	SetPreferredCamp(nil, "mode-end")
+	-- #333: the camp visit's mode end, for [SHy-FARM] camp-left (FarmMode.FinishStep).
+	FarmMode.NoteModeEnd()
 	farmState = farmStateNone
 	laneCreeps = {}
 	bot._farmCommitKind = nil
@@ -2123,7 +2146,8 @@ function Think()
 			end
 		end
 	end
-	if #pushingAllies >= 3 then
+	-- #333: not while the bot finishes its camp (FarmMode.FinishHolds).
+	if #pushingAllies >= 3 and not FarmMode.FinishHolds() then
 		local pushCenter = Fu.GetCenterOfUnits(pushingAllies)
 		local offset = math.max(bot:GetAttackRange() / 2, 150)
 		local followLocation = Fu.AdjustLocationWithOffsetTowardsFountain(pushCenter, offset)
@@ -2171,7 +2195,7 @@ function Think()
 	-- #333: a wave the desire picked over the camp this second (the wave watch's claim, or a lane wave a core takes,
 	-- FarmMode.LaneOverCamp). Walk to it ahead of the camp; next to its creeps the lane code below hits them.
 	local laneTarget = bot._farmLaneTarget
-	local laneTargetNow = laneTarget ~= nil and DotaTime() - (laneTarget.at or -999) <= 1
+	local laneTargetNow = laneTarget ~= nil and DotaTime() - (laneTarget.at or -999) <= 1 and not FarmMode.FinishHolds()
 	if laneTargetNow then
 		farmState = farmStateNone
 		if #bot:GetNearbyLaneCreeps(900, true) == 0 then
@@ -2200,6 +2224,8 @@ function Think()
 	local isCommitted = bot._farmCommitKind ~= nil and now - bot._farmCommitAt < commitDuration
 	local campLoc = preferredCamp ~= nil and preferredCamp.cattr.location or nil
 	local campCreeps = CampNeutrals(bot, campLoc)
+	-- #333: the camp visit's neutrals, for the camp finish and [SHy-FARM] camp-left (FarmMode.FinishStep).
+	FarmMode.NoteCamp(campLoc, campCreeps)
 	local finishingCamp = #campCreeps > 0
 		and (bot._farmCommitKind == "camp" or (campLoc ~= nil and GetUnitToLocationDistance(bot, campLoc) <= 1200))
 	local nearbyLaneCreeps = bot:GetNearbyLaneCreeps(900, true)
@@ -2262,7 +2288,13 @@ function Think()
 			local campDistance = GetUnitToLocationDistance(bot, preferredCamp.cattr.location)
 			-- From the camps the desire allows (was the unfiltered team table: Think picked a camp the
 			-- desire dropped again a moment later), and not within the keep window.
-			if campDistance > 1500 and FarmRules.CanSwitchCamp(DotaTime(), campChosenAt, false) then
+			-- #333: never while the bot finishes a camp (it stands at one with neutrals left).
+			if
+				campDistance > 1500
+				and FarmRules.CanSwitchCamp(DotaTime(), campChosenAt, false)
+				and not finishingCamp
+				and not FarmMode.FinishHolds()
+			then
 				availableCamps = FilterCamps(Fu.Role["availableCampTable"])
 				local closerCamp = Fu.Site.GetClosestNeutralSpwan(bot, availableCamps)
 				if closerCamp and CampKey(closerCamp) ~= CampKey(preferredCamp) then
@@ -2521,7 +2553,8 @@ end
 -- bot does not flip between the lane and the camp. lane: 1-3, 0 for the wave next to the bot.
 -- Log: [SHy-FARM] lane-over-camp, on a new choice.
 function FarmMode.LaneOverCamp(lane, loc)
-	if loc == nil or not Fu.IsCore(bot) then
+	-- #333: no wave over a camp the bot is finishing (FarmMode.FinishHolds), not even a held one.
+	if loc == nil or not Fu.IsCore(bot) or FarmMode.FinishHolds() then
 		return false
 	end
 	local Rules = FarmMode.WaveWatch.Rules
@@ -2543,7 +2576,9 @@ function FarmMode.LaneOverCamp(lane, loc)
 		return false
 	end
 	local campLoc = CampLoc(preferredCamp)
-	local finishing = farmState == farmStateCamp and campLoc ~= nil and #CampNeutrals(bot, campLoc) > 0
+	-- #333: also a camp visit with neutrals left (farmState resets on every mode end, game 132).
+	local finishing = FarmMode.AtCampWithNeutrals()
+		or farmState == farmStateCamp and campLoc ~= nil and #CampNeutrals(bot, campLoc) > 0
 	local waveDist = GetUnitToLocationDistance(bot, loc)
 	local campDist = campLoc ~= nil and GetUnitToLocationDistance(bot, campLoc) or nil
 	if
@@ -2585,6 +2620,235 @@ function FarmMode.LaneOverCamp(lane, loc)
 	return true
 end
 
+-- Camp visit and camp finish (#333, game 132; maintainer: "bots still often leave 1 unit in jungle camp, leave them
+-- without clearing"). A visit starts when farm's Think is within 600 of its camp with neutrals there; every Think
+-- notes the neutrals the bot would hit (FarmMode.NoteCamp). [SHy-FARM] camp-left prints once per visit when the bot
+-- ends up beyond 1000 of the camp, or 3s after the farm mode ended without coming back, with neutrals still there:
+-- n/hp/killSecs from the last Think at the camp, mode= the mode that took over, why= the camp switch or mode end that
+-- dropped it (lane-target: a wave picked over the camp; walk: farm walked off without a drop), enemyNear= enemy
+-- heroes within 1200 of the bot then, exit= farm's exit reason, finish= how the camp finish went (none: never started).
+-- The finish (FarmRules.FinishFloor) floors farm's desire while the bot clears the last neutrals:
+-- [SHy-FARM] camp-finish start / end why=cleared|timeout|enemy|hurt|fight|left|defend|hard|laning|lost|switch.
+-- State per bot (each bot runs its own copy of this file): FarmMode.visit, FarmMode.finish.
+function FarmMode.CampNeutralState(campLoc, creeps)
+	local n, hp, maxHp = 0, 0, 0
+	local strong = bot:GetLevel() >= 10 and bot:GetArmor() >= 6
+	for _, creep in pairs(creeps or {}) do
+		if
+			IsNeutralCreep(creep)
+			and Fu.CanBeAttacked(creep)
+			and GetUnitToLocationDistance(creep, campLoc) <= 1100
+			and (strong or not creep:IsAncientCreep())
+		then
+			n = n + 1
+			hp = hp + creep:GetHealth()
+			maxHp = maxHp + creep:GetMaxHealth()
+		end
+	end
+	return n, hp, maxHp
+end
+function FarmMode.NoteCamp(campLoc, creeps)
+	if campLoc == nil then
+		return
+	end
+	local key = string.format("%.0f,%.0f", campLoc.x, campLoc.y)
+	local v = FarmMode.visit
+	local n, hp, maxHp = FarmMode.CampNeutralState(campLoc, creeps)
+	if v == nil or v.key ~= key or v.left then
+		if n == 0 or GetUnitToLocationDistance(bot, campLoc) > 600 then
+			return
+		end
+		v = { key = key, loc = campLoc }
+		FarmMode.visit = v
+	end
+	v.n, v.hp, v.maxHp, v.at = n, hp, maxHp, DotaTime()
+	v.why, v.modeEndAt, v.nextMode, v.exit = nil, nil, nil, nil
+end
+function FarmMode.NoteCampChange(fromKey, toKey, why)
+	local v = FarmMode.visit
+	if v ~= nil and not v.left and fromKey == v.key and toKey ~= fromKey then
+		v.why = why
+	end
+end
+function FarmMode.NoteModeEnd()
+	local v = FarmMode.visit
+	if v ~= nil and not v.left then
+		v.modeEndAt = DotaTime()
+		v.exit = bot._farmExitReason
+		v.nextMode = nil
+	end
+end
+-- True while the camp finish holds: no lane wave, push follow, closer camp, enemy-side drop or mode-not-suitable drop
+-- takes the bot off its camp then.
+function FarmMode.FinishHolds()
+	local f = FarmMode.finish
+	return f ~= nil and f.endedAt == nil
+end
+-- At a camp visit's camp (700) with neutrals left, noted by Think in the last 2s.
+function FarmMode.AtCampWithNeutrals()
+	local v = FarmMode.visit
+	return v ~= nil
+		and not v.left
+		and (v.n or 0) > 0
+		and DotaTime() - (v.at or -999) <= 2
+		and GetUnitToLocationDistance(bot, v.loc) <= 700
+end
+-- Attack damage per second; armor and evasion ignored (an estimate, unverified against the neutrals' armor).
+function FarmMode.BotDps()
+	return bot:GetAttackDamage() / math.max(0.1, bot:GetSecondsPerAttack())
+end
+-- This bot's highest defend desire of the last second and its rule (defend.lua NoteLaneRead; "pre-defend" is the
+-- forecast's lift, #388).
+function FarmMode.BestDefendRead()
+	-- Required here, not at load (like farm_defend.lua): defend.lua is loaded by the defend modes.
+	local Defend = require(GetScriptDirectory() .. "/lib/systems/defend")
+	local best, bestWhy = 0, nil
+	for _, lane in ipairs(lanes) do
+		local desire, why = Defend.LaneRead(bot, lane, 1)
+		if desire ~= nil and desire > best then
+			best, bestWhy = desire, why
+		end
+	end
+	return best, bestWhy
+end
+function FarmMode.FinishEnd(why, now)
+	local f = FarmMode.finish
+	if f == nil or f.endedAt ~= nil then
+		return
+	end
+	f.endedAt, f.why = now, why
+	local v = f.visit
+	pcall(
+		print,
+		string.format(
+			"[SHy-FARM] t=%.0f %s camp-finish end why=%s secs=%.1f camp=%s n=%d hp=%d mode=%s",
+			now,
+			ShortName(bot),
+			why,
+			now - f.startedAt,
+			f.key,
+			v ~= nil and v.n or -1,
+			v ~= nil and v.hp or -1,
+			ModeName(bot:GetActiveMode())
+		)
+	)
+end
+function FarmMode.CampLeftCheck(v, now)
+	if v == nil or v.left then
+		return
+	end
+	if v.modeEndAt ~= nil and v.nextMode == nil and bot:GetActiveMode() ~= BOT_MODE_FARM then
+		v.nextMode = bot:GetActiveMode()
+	end
+	if (v.n or 0) <= 0 then
+		v.left = true
+		return
+	end
+	local dist = GetUnitToLocationDistance(bot, v.loc)
+	local ended = v.modeEndAt ~= nil and now - v.modeEndAt >= 3 and bot:GetActiveMode() ~= BOT_MODE_FARM
+	if dist <= 1000 and not ended then
+		return
+	end
+	v.left = true
+	if not bot:IsAlive() then
+		return
+	end
+	local laneTarget = bot._farmLaneTarget
+	local why = v.why
+		or (v.modeEndAt ~= nil and "mode-end")
+		or (laneTarget ~= nil and now - (laneTarget.at or -999) <= 3 and "lane-target")
+		or "walk"
+	local f = FarmMode.finish
+	local finishWhy = (f ~= nil and f.visit == v) and (f.why or "on") or "none"
+	pcall(
+		print,
+		string.format(
+			"[SHy-FARM] t=%.0f %s camp-left camp=%s n=%d hp=%d killSecs=%.1f mode=%s why=%s enemyNear=%d exit=%s dist=%d finish=%s",
+			now,
+			ShortName(bot),
+			v.key,
+			v.n,
+			v.hp,
+			v.hp / math.max(FarmMode.BotDps(), 1),
+			ModeName(v.nextMode or bot:GetActiveMode()),
+			tostring(why),
+			#(Fu.GetNearbyHeroes(bot, 1200, true, BOT_MODE_NONE) or {}),
+			tostring(v.exit or bot._farmExitReason or "-"),
+			math.floor(dist),
+			finishWhy
+		)
+	)
+end
+-- Called with farm's desire on every GetDesire (the wrapper after GetDesire). Returns the desire, floored while the
+-- camp finish holds.
+function FarmMode.FinishStep(desire)
+	local now = DotaTime()
+	local v = FarmMode.visit
+	FarmMode.CampLeftCheck(v, now)
+	local f = FarmMode.finish
+	local active = f ~= nil and f.endedAt == nil
+	-- The visit's neutrals come from farm's Think, so the finish holds only while farm is the active mode.
+	if v == nil or v.left or now - (v.at or -999) > 0.5 then
+		if active then
+			FarmMode.FinishEnd((v ~= nil and (v.n or 0) <= 0) and "cleared" or "lost", now)
+		end
+		return desire
+	end
+	if active and f.visit ~= v then
+		FarmMode.FinishEnd("switch", now)
+		active = false
+	end
+	-- One finish per camp visit.
+	if not active and f ~= nil and f.visit == v then
+		return desire
+	end
+	if not active and (desire or 0) <= 0 then
+		return desire
+	end
+	local defendDesire, defendWhy = FarmMode.BestDefendRead()
+	local floor, why, killSecs = FarmRules.FinishFloor({
+		n = v.n,
+		hp = v.hp,
+		maxHp = v.maxHp,
+		dps = FarmMode.BotDps(),
+		botHp = Fu.GetHP(bot),
+		enemies = #(Fu.GetNearbyHeroes(bot, 1200, true, BOT_MODE_NONE) or {}),
+		teamFight = Fu.IsInTeamFight(bot, 1200),
+		dist = GetUnitToLocationDistance(bot, v.loc),
+		elapsed = active and now - f.startedAt or nil,
+		desire = desire,
+		hardExit = FarmRules.FINISH_HARD_EXIT[bot._farmExitReason or ""] == true,
+		laning = Fu.IsInLaningPhase(),
+		defendDesire = defendDesire,
+		defendWhy = defendWhy,
+	})
+	if floor == nil then
+		if active then
+			FarmMode.FinishEnd(why, now)
+		end
+		return desire
+	end
+	if not active then
+		FarmMode.finish = { visit = v, key = v.key, startedAt = now }
+		pcall(
+			print,
+			string.format(
+				"[SHy-FARM] t=%.0f %s camp-finish start camp=%s n=%d hp=%d killSecs=%.1f floor=%.2f desire=%.2f defend=%.2f defendWhy=%s",
+				now,
+				ShortName(bot),
+				v.key,
+				v.n,
+				v.hp,
+				killSecs,
+				floor,
+				desire,
+				defendDesire,
+				tostring(defendWhy or "-")
+			)
+		)
+	end
+	return math.max(desire, floor)
+end
 function FarmMode.IsNearLaneFront(bot)
 	local maxDistance = 1600
 	for _, lane in pairs(lanes) do

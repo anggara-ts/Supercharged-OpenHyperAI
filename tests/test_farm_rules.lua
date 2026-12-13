@@ -134,6 +134,72 @@ T.test("enemy camp covered (not behind): wave at most 500 behind the camp", func
 	T.eq(R.EnemyCampCovered(4600, 4000), false, "600 behind")
 end)
 
+-- #333, game 132: a camp with its last neutrals about to die keeps farm at a floor for up to 5s.
+local function finishCase(over)
+	local s = { n = 1, hp = 300, maxHp = 900, dps = 150, botHp = 0.8, enemies = 0, dist = 300, desire = 0.2 }
+	for k, v in pairs(over or {}) do
+		s[k] = v
+	end
+	return s
+end
+
+T.test("camp finish: a quick last creep starts the floor, a slow camp does not", function()
+	local R = rules()
+	local floor, why, killSecs = R.FinishFloor(finishCase())
+	T.eq(floor, R.FINISH_FLOOR, "300 HP at 150 dps")
+	T.eq(why, "ok", "why")
+	T.near(killSecs, 2, 0.01, "kill seconds")
+	floor, why = R.FinishFloor(finishCase({ n = 4, hp = 2400, maxHp = 2600 }))
+	T.eq(floor, nil, "a full camp")
+	T.eq(why, "slow", "slow")
+	-- Two creeps with little HP left: up to 6s counts (a support's low dps).
+	floor = R.FinishFloor(finishCase({ n = 2, hp = 500, maxHp = 1400, dps = 100 }))
+	T.eq(floor, R.FINISH_FLOOR, "2 low creeps, 5s")
+	floor = R.FinishFloor(finishCase({ n = 2, hp = 700, maxHp = 1400, dps = 100 }))
+	T.eq(floor, nil, "2 creeps at half HP, 7s")
+	-- Once started the kill time is not read again; the 5s cap ends it.
+	floor = R.FinishFloor(finishCase({ hp = 900, elapsed = 3 }))
+	T.eq(floor, R.FINISH_FLOOR, "started, 3s in")
+	floor, why = R.FinishFloor(finishCase({ elapsed = 5 }))
+	T.eq(floor, nil, "5s cap")
+	T.eq(why, "timeout", "timeout")
+end)
+
+T.test("camp finish: no floor near enemies, hurt, in a fight, far, in laning or on a hard stop", function()
+	local R = rules()
+	local cases = {
+		{ { n = 0, hp = 0 }, "cleared" },
+		{ { enemies = 1 }, "enemy" },
+		{ { botHp = 0.35 }, "hurt" },
+		{ { teamFight = true }, "fight" },
+		{ { dist = 750 }, "left" },
+		{ { laning = true }, "laning" },
+		{ { desire = 0 }, "hard" },
+		{ { hardExit = true }, "hard" },
+	}
+	for _, case in ipairs(cases) do
+		local floor, why = R.FinishFloor(finishCase(case[1]))
+		T.eq(floor, nil, case[2])
+		T.eq(why, case[2], case[2] .. " why")
+	end
+	-- Started: creeps kite, so up to 900 from the camp.
+	T.eq(R.FinishFloor(finishCase({ dist = 850, elapsed = 1 })), R.FINISH_FLOOR, "kited creep, started")
+	T.eq(R.FINISH_HARD_EXIT.serious_defend, true, "serious defend is hard")
+	T.eq(R.FINISH_HARD_EXIT.end_fallback, nil, "end fallback is soft")
+end)
+
+T.test("camp finish: a defend wins unless it is a forecast pre-defend", function()
+	local R = rules()
+	local floor, why = R.FinishFloor(finishCase({ defendDesire = 0.75, defendWhy = "lane" }))
+	T.eq(floor, nil, "tower defend")
+	T.eq(why, "defend", "why")
+	floor = R.FinishFloor(finishCase({ defendDesire = 0.75, defendWhy = "pre-defend" }))
+	T.eq(floor, R.FINISH_FLOOR_PREDEFEND, "pre-defend waits")
+	T.ok(floor > 0.75 and floor < 0.78, "over SENT_DESIRE, under the strength push floor")
+	floor = R.FinishFloor(finishCase({ defendDesire = 0.5, defendWhy = "lane" }))
+	T.eq(floor, R.FINISH_FLOOR, "a weak defend read")
+end)
+
 T.test("idle: fires after 10s under 0.15 doing nothing, once per stretch start", function()
 	local R = rules()
 	local state = {}

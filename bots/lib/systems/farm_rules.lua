@@ -74,6 +74,94 @@ function FarmRules.EnemyCampOpenWhileBehind(waveToAncient, campToAncient, campLa
 	return true, "wave-deeper"
 end
 
+-- Camp finish (#333, game 132; maintainer: "bots still often leave 1 unit in jungle camp, leave them without
+-- clearing"). A bot at its camp whose last neutrals die within a few seconds of its attacks keeps farm at a floor
+-- desire for at most FINISH_MAX seconds, so a push, a roam or a mild retreat walk does not take it away first.
+--   s.n, s.hp, s.maxHp  the camp's neutrals the bot would hit (count, HP left, their max HP)
+--   s.dps               the bot's attack damage per second (armor and evasion ignored: an estimate)
+--   s.botHp             the bot's HP ratio; s.enemies enemy heroes within 1200; s.teamFight Fu.IsInTeamFight
+--   s.dist              bot to the camp; s.elapsed seconds since the finish started (nil: not started)
+--   s.desire            farm's own desire this frame; 0 is a hard stop (siege, enemies at base, a fight nearby)
+--   s.hardExit          farm's exit reason is one that must not be floored (FINISH_HARD_EXIT)
+--   s.laning            laning phase (the laning mode owns the lane then)
+--   s.defendDesire, s.defendWhy  this bot's highest defend desire and its rule (Defend.LaneRead)
+-- The floor (0.64) is above push (0.41-0.60 in game 132), roam, ward, rune, assemble and a retreat walk with no
+-- enemy near (0.14-0.35), and below a defend (0.75), a fight (attack 0.65-0.95), a real retreat (0.9+) and the
+-- strength/advantage push (0.78/0.80). A forecast pre-defend (defendWhy "pre-defend", SENT_DESIRE 0.75 in #388) is
+-- not urgent (the tower is not hit yet): FINISH_FLOOR_PREDEFEND (0.77) beats it, still under the strength push.
+-- Any other defend at or above the floor wins (why "defend").
+-- Returns the floor (nil: none), why (nil reason / "ok") and the seconds the bot needs for the neutrals.
+FarmRules.FINISH_FLOOR = 0.64
+FarmRules.FINISH_FLOOR_PREDEFEND = 0.77
+FarmRules.FINISH_MAX = 5
+FarmRules.FINISH_KILL_SECS = 4
+FarmRules.FINISH_LOW_KILL_SECS = 6
+FarmRules.FINISH_LOW_HP_SHARE = 0.4
+FarmRules.FINISH_BOT_HP = 0.35
+FarmRules.FINISH_START_DIST = 700
+FarmRules.FINISH_KEEP_DIST = 900
+FarmRules.FINISH_HARD_EXIT = {
+	defend_ping = true,
+	serious_defend = true,
+	enemy_half_withdraw = true,
+	wave_claim = true,
+	idle_fallback = true,
+	low_hp = true,
+	aegis_push = true,
+	enemies_on_hg = true,
+	enemies_at_ancient = true,
+	retreating_ally = true,
+	teamfight_nearby = true,
+	early_exit = true,
+	dead = true,
+}
+function FarmRules.FinishFloor(s)
+	local n, hp = s.n or 0, s.hp or 0
+	local killSecs = hp / math.max(s.dps or 0, 1)
+	if n <= 0 then
+		return nil, "cleared", 0
+	end
+	if (s.desire or 0) <= 0 or s.hardExit then
+		return nil, "hard", killSecs
+	end
+	if s.laning then
+		return nil, "laning", killSecs
+	end
+	if (s.enemies or 0) > 0 then
+		return nil, "enemy", killSecs
+	end
+	if s.teamFight then
+		return nil, "fight", killSecs
+	end
+	if (s.botHp or 0) <= FarmRules.FINISH_BOT_HP then
+		return nil, "hurt", killSecs
+	end
+	local started = s.elapsed ~= nil
+	if (s.dist or math.huge) > (started and FarmRules.FINISH_KEEP_DIST or FarmRules.FINISH_START_DIST) then
+		return nil, "left", killSecs
+	end
+	if started and s.elapsed >= FarmRules.FINISH_MAX then
+		return nil, "timeout", killSecs
+	end
+	if not started then
+		local quick = killSecs <= FarmRules.FINISH_KILL_SECS
+		local lowFew = n <= 2
+			and hp <= (s.maxHp or 0) * FarmRules.FINISH_LOW_HP_SHARE
+			and killSecs <= FarmRules.FINISH_LOW_KILL_SECS
+		if not quick and not lowFew then
+			return nil, "slow", killSecs
+		end
+	end
+	local floor = FarmRules.FINISH_FLOOR
+	if (s.defendDesire or 0) >= floor then
+		if s.defendWhy ~= "pre-defend" then
+			return nil, "defend", killSecs
+		end
+		floor = FarmRules.FINISH_FLOOR_PREDEFEND
+	end
+	return floor, "ok", killSecs
+end
+
 -- Idle fallback. A bot whose best (active) mode desire stays under maxDesire while it does nothing (not
 -- attacking or casting) for `after` seconds is idle (game 062, 30:30-31:50: Medusa, Leshrac and Nature's
 -- Prophet stood still ~80s with farm 0.06 and assemble 0.10 as the best modes).
