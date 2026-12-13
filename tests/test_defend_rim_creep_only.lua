@@ -495,3 +495,67 @@ T.test("hero rim short (game 136 t=4834): Shadow Demon leaves the mid creeps for
 	T.ok(plan.assign.shadow_demon ~= "mid", "not left on the mid creeps (8s)")
 	T.ok(plan.assign.necrolyte ~= "top", "not left on the top creeps (8s)")
 end)
+
+-- #165, game 138: `rim-early` flipped start=true/false every ~0.5 s. Keeper t=2931-2941 `lane=top waveEta=16-17
+-- myEta=12-16`, then t=2954-2957 `waveEta=10 myEta=7-8` (`[SHy-FLIP] t=2948 changes=15` defend_tower_top 0.92 /
+-- push_tower_mid 0.58). The log rounds to whole seconds; the decimals below sit on the same side of the start edge
+-- (myEta >= waveEta - 3) as the logged start= value.
+T.test("early start latch (game 138, Keeper t=2931-2957): once started, start holds until the wave arrives", function()
+	local R = rules()
+	-- The flipping reads: StartEarly alone says not yet.
+	T.eq(R.StartEarly(16.9, 13.6), false, "t=2933 alone: not yet")
+	T.eq(R.StartEarly(16.4, 12.9), false, "t=2937 alone: not yet")
+	T.eq(R.StartEarly(10.4, 7.2), false, "t=2955 alone: not yet")
+	-- Unlatched, a not-yet read stays false and keeps no latch.
+	local start, held, latch = R.StartEarlyLatched(nil, "top", 16.9, 13.6, 2930)
+	T.eq(start, false)
+	T.eq(held, false)
+	T.eq(latch, nil)
+	-- t=2926: myEta 21 against waveEta 17: start.
+	start, held, latch = R.StartEarlyLatched(nil, "top", 17, 21, 2926)
+	T.eq(start, true)
+	T.eq(held, false, "StartEarly itself")
+	T.ok(latch ~= nil and latch.lane == "top" and latch.since == 2926)
+	-- Read every 0.5 s while the bot walks in: every not-yet read is held.
+	local reads = {
+		{ 2931, 16.9, 15.8, false },
+		{ 2933, 16.9, 13.6, true },
+		{ 2934, 16.8, 14.2, false },
+		{ 2935, 16.8, 13.7, true },
+		{ 2936, 16.4, 13.8, false },
+		{ 2937, 16.4, 12.9, true },
+		{ 2939, 16.3, 13.1, true },
+		{ 2941, 16.2, 12.1, true },
+	}
+	local now = 2926
+	for _, r in ipairs(reads) do
+		while now < r[1] do
+			now = now + 0.5
+			start, held, latch = R.StartEarlyLatched(latch, "top", r[2], r[3], now)
+		end
+		T.eq(start, true, "t=" .. r[1] .. " start")
+		T.eq(held, r[4], "t=" .. r[1] .. " held")
+	end
+	T.eq(latch.since, 2926, "the start time is kept")
+	-- t=2954-2957 (the next wave, still read every think): waveEta 10 against myEta 7-8 stays started.
+	while now < 2957 do
+		now = now + 0.5
+		start, held, latch = R.StartEarlyLatched(latch, "top", 10.4, (now % 1 == 0) and 7.2 or 7.6, now)
+		T.eq(start, true, "t=" .. now)
+	end
+	-- Another lane: the latch does not carry over.
+	local start2, held2, latch2 = R.StartEarlyLatched(latch, "mid", 16.9, 13.6, now + 0.5)
+	T.eq(start2, false, "another lane: fresh")
+	T.eq(held2, false)
+	T.eq(latch2, nil)
+	-- No read for more than EARLY_LATCH_GAP (the wave arrived or the rim cleared): the next early wave starts fresh.
+	start2, held2, latch2 = R.StartEarlyLatched(latch, "top", 16.9, 13.6, now + R.EARLY_LATCH_GAP + 0.5)
+	T.eq(start2, false, "after a gap: fresh")
+	T.eq(latch2, nil)
+	-- Within the gap it holds.
+	start2, held2 = R.StartEarlyLatched(latch, "top", 16.9, 13.6, now + R.EARLY_LATCH_GAP)
+	T.eq(start2, true)
+	T.eq(held2, true)
+	-- No wave ETA: never a fresh start.
+	T.eq((R.StartEarlyLatched(nil, "top", nil, 13.6, now)), false)
+end)

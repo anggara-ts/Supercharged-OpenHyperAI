@@ -2450,22 +2450,36 @@ local function EarlyStart(bot, rimLane, rim)
 		Fu.CanCastAbility(tp),
 		rim.tpWalk
 	)
-	local start = DefendLaneRules.StartEarly(rim.waveEta, myEta)
-	local key = tostring(rimLane) .. "|" .. tostring(start) .. "|" .. via
-	if key ~= bot._rimEarlyKey or DotaTime() >= (bot._rimEarlyLogAt or -999) then
+	-- #165, game 138: once started, the bot keeps going until the wave arrives or the rim clears
+	-- (DefendLaneRules.StartEarlyLatched). startAgo: on start=true, seconds since it started; on start=false, seconds
+	-- since its last start for this lane (999: none).
+	local now = DotaTime()
+	local prior = bot._rimEarlyLatch
+	local start, held, latch = DefendLaneRules.StartEarlyLatched(prior, rimLane, rim.waveEta, myEta, now)
+	bot._rimEarlyLatch = latch
+	local key = tostring(rimLane) .. "|" .. tostring(start) .. "|" .. tostring(held) .. "|" .. via
+	if key ~= bot._rimEarlyKey or now >= (bot._rimEarlyLogAt or -999) then
 		bot._rimEarlyKey = key
-		bot._rimEarlyLogAt = DotaTime() + 5
+		bot._rimEarlyLogAt = now + 5
+		local startAgo = 999
+		if latch ~= nil then
+			startAgo = now - latch.since
+		elseif prior ~= nil and prior.lane == rimLane and prior.seen ~= nil then
+			startAgo = now - prior.seen
+		end
 		pcall(
 			print,
 			string.format(
-				"[SHy-DEFEND] t=%.0f %s rim-early lane=%s waveEta=%.0f myEta=%.0f via=%s start=%s next=%d nextOurs=%d",
-				DotaTime(),
+				"[SHy-DEFEND] t=%.0f %s rim-early lane=%s waveEta=%.0f myEta=%.0f via=%s start=%s held=%s startAgo=%.1f next=%d nextOurs=%d",
+				now,
 				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 				tostring(laneNames[rimLane] or rimLane),
 				rim.waveEta or -1,
 				myEta,
 				via,
 				tostring(start),
+				held and "on" or "off",
+				startAgo,
 				rim.waveCreeps or 0,
 				rim.waveAllied or 0
 			)

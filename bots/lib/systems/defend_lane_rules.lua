@@ -400,6 +400,32 @@ end
 function DefendLaneRules.StartEarly(waveEta, myEta)
 	return waveEta ~= nil and myEta ~= nil and myEta >= waveEta - DefendLaneRules.EARLY_MARGIN
 end
+-- Early start latch (#165, game 138). Walking to the rim lowers myEta, so StartEarly turned false again, the push mode
+-- walked the bot back out and it turned true again: Keeper at 48:46-49:01 read waveEta 16-17 against myEta 12-16
+-- (start threshold 13-14) and flipped every ~0.5 s between defend top 0.92 and push mid 0.58 (15 mode changes); the
+-- same at 49:14-49:17 (waveEta 10, myEta 7-8), and Bex at 48:28-48:39. Once a bot starts for an early rim it keeps
+-- going while it keeps reading that rim's early wave. The latch ends when the bot has not read that rim for
+-- EARLY_LATCH_GAP s: the wave arrived (the rim is no longer "early"), the rim cleared, or the bot got another lane.
+-- EARLY_LATCH_GAP is a choice (a bot reads its rim every think).
+--   latch    the state returned by the last call (nil: none)
+--   rimLane  the early rim's lane; waveEta / myEta as in StartEarly; now the game time
+-- Returns start, held (only the latch kept it: StartEarly alone says not yet) and the latch to keep (nil: none).
+DefendLaneRules.EARLY_LATCH_GAP = 2
+function DefendLaneRules.StartEarlyLatched(latch, rimLane, waveEta, myEta, now)
+	local live = latch ~= nil
+		and latch.lane == rimLane
+		and latch.seen ~= nil
+		and now - latch.seen <= DefendLaneRules.EARLY_LATCH_GAP
+	local start = DefendLaneRules.StartEarly(waveEta, myEta)
+	if not start and not live then
+		return false, false, nil
+	end
+	if not live then
+		latch = { lane = rimLane, since = now }
+	end
+	latch.seen = now
+	return true, not start, latch
+end
 -- Defenders a rim needs: everyone for enemy heroes there (the high-ground fight rules decide fight or fall back), else
 -- 1 per CREEPS_PER_HERO creeps (at least 1), +1 for a siege or mega creep, at most 5.
 function DefendLaneRules.RimNeed(why, creeps, siege)
