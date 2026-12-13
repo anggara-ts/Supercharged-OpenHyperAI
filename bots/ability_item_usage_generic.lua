@@ -11563,6 +11563,20 @@ function Usage.StopDeflectChase()
 		return false
 	end
 	bot._deaggroCreep = nil
+	-- A channel that started after the deflect order (a TP in the 0.15 s before this stop) must not be cleared: drop
+	-- the chase and leave the channel running (#378, maintainer 2026-12-13: "skip deflect when channeling").
+	if bot:IsChanneling() then
+		pcall(
+			print,
+			string.format(
+				"[SHy-AGGRO] t=%.0f %s tower-deflect-stop-skip why=channel after=%.2f",
+				now,
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				elapsed
+			)
+		)
+		return false
+	end
 	if not bot:IsAlive() or not Fu.IsValid(creep) then
 		return false
 	end
