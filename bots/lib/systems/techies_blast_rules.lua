@@ -79,8 +79,9 @@ end
 -- tower and died). A TP is read from modifier_teleporting (docs/BOT_API_RUNTIME.md), not from a name. The names
 -- are the channelled abilities of the 7.42 game data (scripts/npc/heroes/*.txt, AbilityBehavior
 -- DOTA_ABILITY_BEHAVIOR_CHANNELLED): every channelled ultimate except tinker_rearm (no effect on our heroes), and
--- the three channels that hold one of our heroes. Illuminate, Powershot, Mana Drain and the other channels are not
--- worth landing among the enemies for.
+-- the two channels cast on one of our heroes and held on him (UNIT_TARGET, AbilityUnitTargetTeam ENEMY,
+-- dispellable). Illuminate, Powershot, Mana Drain, Reel In and the other channels are not worth landing among the
+-- enemies for.
 TechiesBlastRules.CHANNEL_WORTH = {
 	item_tpscroll = true,
 	-- Channelled ultimates (ABILITY_TYPE_ULTIMATE).
@@ -92,10 +93,9 @@ TechiesBlastRules.CHANNEL_WORTH = {
 	pudge_dismember = true,
 	pugna_life_drain = true,
 	witch_doctor_death_ward = true,
-	-- Channels that hold one of our heroes.
+	-- Channels cast on one of our heroes.
 	shadow_shaman_shackles = true,
 	lich_sinister_gaze = true,
-	naga_siren_reel_in = true,
 }
 
 -- Blast Off onto a channelling enemy hero. o: teleporting (he has modifier_teleporting), abilityName (his current
