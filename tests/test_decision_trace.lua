@@ -91,10 +91,9 @@ end)
 T.test("decision trace: an arm the build does not have is an error that lists the arms", function()
 	local ok, problem = pcall(run, "probe.nope", probe(false))
 	T.eq(ok, false, "no such arm")
-	T.ok(
-		string.find(tostring(problem), "no arm named probe.nope (arms: off, off2, probe.x)", 1, true),
-		tostring(problem)
-	)
+	-- A measurement PR's own experiment (defined when the scripts load) is listed between off2 and probe.x.
+	T.ok(string.find(tostring(problem), "no arm named probe.nope (arms: off, off2, ", 1, true), tostring(problem))
+	T.ok(string.find(tostring(problem), "probe.x)", 1, true), tostring(problem))
 end)
 
 T.test("decision trace: line numbers in error texts do not make two builds differ", function()
