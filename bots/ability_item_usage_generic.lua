@@ -6583,10 +6583,9 @@ function Usage.CanJuke()
 	then
 		return true
 	end
-	if
-		Fu.GetModifierTime(bot, "modifier_dazzle_shallow_grave") > 3.0
-		or Fu.GetModifierTime(bot, "modifier_oracle_false_promise_timer") > 3.0
-	then
+	-- #375: a grave that outlasts the TP channel (and its margin), on a bot that leaves under it (self-cast, or
+	-- retreating when it landed: Usage.LeavesUnderSave); the caster's own note counts (Usage.SaveBuffLeft).
+	if Usage.SaveBuffCoversTp(3.0) and Usage.LeavesUnderSave() then
 		return true
 	end
 	local enemyPlayers = GetTeamPlayers(GetOpposingTeam())
@@ -13462,6 +13461,136 @@ CourierUsageThink = OHA_Guard("CourierUsageThink", CourierUsageThink)
 AbilityLevelUpThink = OHA_Guard("AbilityLevelUpThink", AbilityLevelUpThink)
 Usage.AbilityUsageThink = AbilityUsageThink
 Usage.ItemUsageThink = ItemUsageThink
+-- #375 (game 119 11:17; the 7132d75 game 69:44): a TP home under Shallow Grave / False Promise. The buff's time left is
+-- the bot's time to die (RetreatRules.SaveBuffLeft / GraveTp; durations from the game data are cited there). While it
+-- covers the TP channel + 0.5s and the bot is losing HP or low, it TPs to the fountain at once, in any mode, without
+-- the retreat TP's gates (enemies near, allies attacking, the HP-loss death check, the low-HP projectile check, retreat
+-- mode itself): they assumed the bot could die in the channel. Only a hero that cast the save on itself or was
+-- already retreating when it landed (Usage.GraveLeaving; maintainer, 2026-12-13: "huskar that is committing and being
+-- graved is the good combo"): a hero fighting under an ally's grave keeps fighting (tp-skip why=grave-fight). A stun,
+-- hex, root or own channel, the fountain within 2500, an incoming Spirit Breaker charge or a hero script's no-TP window
+-- stop it. Placed just before the throttle, so it sits outside every other TP wrapper and decides first.
+-- bot._graveTpUntil keeps retreat mode up until the channel starts (mode_retreat_generic.lua).
+-- [SHy-TP] t= <hero> tp-grave left= channel= why= ttd= hp= and
+-- [SHy-TP] t= <hero> tp-skip why=grave-fight|grave-short|grave-disabled|grave-home|grave-safe left= channel= ttd= hp=
+-- (one of them at most every 2s, only under the buff).
+function Usage.SaveBuffLeft()
+	return Fu.SaveBuffLeft(bot)
+end
+-- Does the bot leave under its buff? selfCast: its own note (Fu.NoteSaveCast) is still running; leaving: it was
+-- retreating when the buff landed (Fu.NoteSaveLanding, from retreat's desire).
+function Usage.GraveLeaving()
+	local selfCast = (bot._graveUntil or -999) > DotaTime()
+	local leaving = bot._saveLanding ~= nil and bot._saveLanding.leaving == true
+	return selfCast, leaving
+end
+function Usage.LeavesUnderSave()
+	local selfCast, leaving = Usage.GraveLeaving()
+	return selfCast or leaving
+end
+function Usage.SaveBuffCoversTp(channel)
+	local RetreatRules = require(GetScriptDirectory() .. "/lib/systems/retreat_rules")
+	return Usage.SaveBuffLeft() >= channel + RetreatRules.GRAVE_TP_MARGIN
+end
+function Usage.GraveTp(item)
+	local ChargeRules = require(GetScriptDirectory() .. "/lib/systems/charge_rules")
+	local RetreatRules = require(GetScriptDirectory() .. "/lib/systems/retreat_rules")
+	local now = DotaTime()
+	local hpNow = bot:GetHealth()
+	-- The bot's HP every 0.1s while the TP rule runs (every think in danger), so the loss rate is known when the
+	-- buff lands.
+	local samples = bot._graveHpSamples or {}
+	bot._graveHpSamples = samples
+	local last = samples[#samples]
+	if last ~= nil and now < last.t then
+		for i = #samples, 1, -1 do
+			samples[i] = nil
+		end
+		last = nil
+	end
+	if last == nil or now - last.t >= 0.1 then
+		ChargeRules.PushSample(samples, now, hpNow)
+	end
+	local left = Usage.SaveBuffLeft()
+	if left <= 0 or bot:HasModifier("modifier_teleporting") or now < (bot._noTpUntil or -999) then
+		return nil
+	end
+	local channel = 3.0
+	local okChannel, itemChannel = pcall(item.GetChannelTime, item)
+	if okChannel and type(itemChannel) == "number" and itemChannel > 0 then
+		channel = itemChannel
+	end
+	local ttd = ChargeRules.TimeToDie(hpNow, ChargeRules.LossRate(samples, now, hpNow))
+	local hp = Fu.GetHP(bot)
+	local disabled = bot:IsStunned() or bot:IsHexed() or bot:IsRooted() or bot:IsChanneling()
+	local selfCast, leaving = Usage.GraveLeaving()
+	local tp, why =
+		RetreatRules.GraveTp(left, channel, ttd, hp, bot:DistanceFromFountain(), disabled, selfCast, leaving)
+	if why == nil then
+		return nil
+	end
+	local logIt = now >= (bot._graveTpLogAt or -999)
+	if logIt then
+		bot._graveTpLogAt = now + 2
+	end
+	if not tp then
+		if logIt then
+			pcall(
+				print,
+				string.format(
+					"[SHy-TP] t=%.0f %s tp-skip why=%s left=%.1f channel=%.1f ttd=%.1f hp=%.2f",
+					now,
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					why,
+					left,
+					channel,
+					ttd,
+					hp
+				)
+			)
+		end
+		return nil
+	end
+	if Usage.ChargeBlocksTp(item, "撤退:grave") then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	if logIt then
+		pcall(
+			print,
+			string.format(
+				"[SHy-TP] t=%.0f %s tp-grave left=%.1f channel=%.1f why=%s ttd=%.1f hp=%.2f",
+				now,
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				left,
+				channel,
+				why,
+				ttd,
+				hp
+			)
+		)
+	end
+	bot._graveTpUntil = now + channel + 1
+	return BOT_ACTION_DESIRE_HIGH, Fu.GetTeamFountain(), "ground", "撤退:grave"
+end
+do
+	local tpRuleGrave = Usage.ConsiderItemDesire["item_tpscroll"]
+	if tpRuleGrave ~= nil then
+		Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
+			local ok, desire, target, castType, castReason = pcall(Usage.GraveTp, item)
+			if not ok and not bot._graveTpErr then
+				-- Once per bot: a broken rule falls back to the usual TP rule.
+				bot._graveTpErr = true
+				pcall(
+					print,
+					string.format("[SHy-TP] t=%.0f %s grave-tp-error err=%s", DotaTime(), botName, tostring(desire))
+				)
+			elseif ok and desire ~= nil then
+				return desire, target, castType, castReason
+			end
+			return tpRuleGrave(item)
+		end
+	end
+end
 -- TP rule throttle (#52, game 063: item_tpscroll 23.8s of detail time over the game, the biggest item rule).
 -- Placed after every wrapper of the rule (hold, worth, heal trip) so it covers all of them. A "no TP" answer is
 -- kept for TP_RECHECK seconds per bot: TP decisions do not need every think. The rule runs every think while
