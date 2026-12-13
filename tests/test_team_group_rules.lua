@@ -566,3 +566,63 @@ T.test("lane: a power read counts only when it saw the enemies at the tower (#30
 	local line = R.Format(1, "lion", "initiate", R.AppendInitiateRead({}, 3, 2, "count", true, seen))
 	T.ok(string.find(line, "power=yes", 1, true) ~= nil, line)
 end)
+
+-- Live game 138 (build 64496b0) t=846, Dire mid T1 (tower_hp=0.71): Huskar, Templar Assassin and Dazzle fought four
+-- Radiant heroes in the river in front of the tower; Bex held 700 behind it with `lane-hold enemies=4 present=3
+-- grouped=2 need=3 why=waiting-for-group` (maintainer: "min 14 bex standing behind mid t1 when her allies in team
+-- fight"). Dazzle died at t=850.
+T.test(
+	"join fight: enough of us at the tower and allies already fighting there: go in (#303, live game 138)",
+	function()
+		local R = rules()
+		local bex = { enemies = 4, present = 3, grouped = 2, towerHp = 0.71 }
+		local action, why, need = decide(R, { enemies = 4, present = 3, grouped = 2, towerHp = 0.71, engaged = 2 })
+		T.eq(action, "initiate", "two allies in the fight: go in")
+		T.eq(why, "join-fight")
+		T.eq(need, 3, "the need is unchanged")
+		action, why = decide(R, { enemies = 4, present = 3, grouped = 2, towerHp = 0.71, engaged = 0 })
+		T.eq(action, "hold", "nobody engaged yet: wait")
+		T.eq(why, "waiting-for-group")
+		action, why = decide(R, bex)
+		T.eq(why, "waiting-for-group", "no engaged count given: as before")
+		-- Templar Assassin at t=847, alone (grouped=1) with the others at the tower fighting.
+		action, why = decide(R, { enemies = 4, present = 3, grouped = 1, towerHp = 0.71, engaged = 1 })
+		T.eq(action, "initiate", "one ally in the fight is enough")
+		T.eq(why, "join-fight")
+	end
+)
+
+T.test("join fight: too few of us at the tower still hold, engaged or not (#303, live game 138)", function()
+	local R = rules()
+	local action, why = decide(R, { enemies = 4, present = 2, grouped = 1, engaged = 1 })
+	T.eq(action, "hold", "two of ours against four")
+	T.eq(why, "far-hold")
+	action, why = decide(R, { enemies = 3, present = 1, grouped = 1, engaged = 2 })
+	T.eq(action, "hold", "one of ours against three")
+	T.eq(why, "outnumbered")
+	-- A falling tower with two or three grouped against 4-5 keeps its far hold (game 133).
+	action, why = decide(R, { enemies = 5, present = 5, grouped = 2, towerHp = 0.3, engaged = 2 })
+	T.eq(action, "hold", "tower falling, outnumbered")
+	T.eq(why, "tower-falling-outnumbered")
+end)
+
+T.test("join fight: an ally is engaged when it attacks a hero, or is hit and not retreating", function()
+	local R = rules()
+	T.eq(R.IsEngaged(true, false, false), true, "attacking")
+	T.eq(R.IsEngaged(false, true, false), true, "hit, holding")
+	T.eq(R.IsEngaged(false, true, true), false, "hit while retreating")
+	T.eq(R.IsEngaged(false, false, false), false, "idle")
+	T.eq(R.IsEngaged(true, false, true), true, "attacking while its mode reads retreat")
+end)
+
+T.test("defend.lua reads the engaged allies, joins the fight and logs engaged=", function()
+	local src = T.read("bots/lib/systems/defend.lua")
+	T.ok(
+		string.find(src, "Fu.TeamGroup.EngagedAllies(bot, allies, enemies)", 1, true) ~= nil,
+		"engaged read at the tower"
+	)
+	T.ok(string.find(src, "engaged = engaged,", 1, true) ~= nil, "passed to LaneDecision")
+	T.ok(string.find(src, '"lane-fight", "join-fight", "attack", joinTarget', 1, true) ~= nil, "attack step")
+	local _, count = string.gsub(src, '{ "engaged", group.engaged or 0 }', "")
+	T.eq(count, 2, "engaged= on the lane-initiate and lane-hold lines")
+end)

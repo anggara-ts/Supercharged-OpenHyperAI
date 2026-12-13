@@ -2728,6 +2728,7 @@ local function LaneGroupHold(bot, lane, building, enemies, allies, group, info)
 		{ "hold_behind", holdBehind },
 		{ "pos", pos },
 		{ "why", group.why },
+		{ "engaged", group.engaged or 0 },
 	}
 	-- The fog count when it raised the enemies (seen = the heroes in sight), and the big-push floor when it alone made
 	-- this a hold (#303, games 114-115).
@@ -2989,6 +2990,8 @@ local function LaneDefendThink(bot, lane, building, info)
 		})
 		-- A grouped push (3+ heroes) at the tower: gather first, go in only with allies grouped that can follow up (#303).
 		local group = nil
+		-- Our others at the tower already in the fight there: a bot not grouped with them joins (live game 138).
+		local engaged, joinTarget, joinAlly = Fu.TeamGroup.EngagedAllies(bot, allies, enemies)
 		do
 			local towerHp = Fu.GetHP(building)
 			local action, why, need, floor = Fu.TeamGroup.LaneDecision({
@@ -2999,6 +3002,7 @@ local function LaneDefendThink(bot, lane, building, info)
 				stronger = even,
 				committed = now < (bot._teamGroupCommitUntil or -999),
 				order = bot._defendWhy == "order",
+				engaged = engaged,
 			})
 			if action ~= nil then
 				group = {
@@ -3010,6 +3014,7 @@ local function LaneDefendThink(bot, lane, building, info)
 					enemies = laneEnemies,
 					fog = laneEnemies > #enemies and laneEnemies or nil,
 					floor = floor,
+					engaged = engaged,
 				}
 			end
 		end
@@ -3040,8 +3045,24 @@ local function LaneDefendThink(bot, lane, building, info)
 					{ "seen", #enemies },
 					{ "fog", fog },
 					{ "src", laneEnemies > #enemies and "fog" or "seen" },
+					{ "engaged", group.engaged or 0 },
 				}, group.enemies or #enemies, group.grouped, strongerSrc, powerTag, bot._weAreStrongerRead)
 			)
+			-- Join a fight already on: hit the hero our engaged allies fight, else walk to the nearest of them (not to
+			-- the tower or the hold point, where Bex stood at t=846 of live game 138). Only a hero at the tower: an ally's
+			-- chase further out is not followed.
+			if group.why == "join-fight" then
+				if
+					Fu.IsValidHero(joinTarget)
+					and Fu.CanBeAttacked(joinTarget)
+					and GetUnitToLocationDistance(joinTarget, defendLocation) <= defendRadius
+				then
+					return DefendStep(bot, lane, "lane-fight", "join-fight", "attack", joinTarget, info)
+				end
+				if joinAlly ~= nil then
+					return DefendStep(bot, lane, "lane-defend", "join-fight", "move", joinAlly:GetLocation(), info)
+				end
+			end
 		end
 		if even then
 			bot._laneEvenSince = bot._laneEvenSince or now

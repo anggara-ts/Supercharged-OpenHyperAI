@@ -75,7 +75,8 @@ TeamGroupRules.LOG_SECONDS = 5
 -- "stronger" initiate started the commit and the commit then asked only two). The "tower-falling" initiates (48 two
 -- short, no death) keep their rule, except a bot alone against 4+ (TOWER_FALLING_MIN_GROUPED, game 121); three
 -- against five on "stronger" holds since game 120 (StrongerNeeded), a kept (committed) three-against-five fight goes
--- on. Map-scale choices, not game data.
+-- on. The one exception is "join-fight" (JOIN_ENGAGED, live game 138): enough of us at the tower and others already
+-- fighting there, so a bot with fewer grouped joins them. Map-scale choices, not game data.
 TeamGroupRules.BIG_PUSH_ENEMIES = 4
 TeamGroupRules.BIG_PUSH_MIN_GROUPED = 3
 -- The fog guard for a lone bot: no other of ours at the tower and none grouped with it (Lone; games 114-115: game 114
@@ -93,6 +94,16 @@ TeamGroupRules.FOG_ENEMIES = 3
 TeamGroupRules.FOG_SEEN = 10
 TeamGroupRules.FOG_COUNT_SEEN = 5
 TeamGroupRules.FOG_CREEP_FRONT = 150
+-- Joining a fight already on at the tower (live game 138, build 64496b0, t=846, Dire mid T1: Huskar, Templar Assassin
+-- and Dazzle fought four Radiant heroes in the river in front of the tower while Bex, enemies=4 present=3 grouped=2
+-- need=3, held 700 behind it on "waiting-for-group"; maintainer: "min 14 bex standing behind mid t1 when her allies in
+-- team fight"; Dazzle died at t=850). With enough of us at the tower (present >= need) and at least JOIN_ENGAGED other
+-- allies there engaged (IsEngaged: attacking an enemy hero, or hit by a hero in the last ENGAGED_SECONDS while not
+-- retreating), a bot not grouped with them goes to the fight instead of waiting for them to come to it. This goes in
+-- with fewer than BIG_PUSH_MIN_GROUPED grouped against 4+: the others at the tower are already in. Map-scale choices,
+-- not game data; the engaged read is unverified until a game.
+TeamGroupRules.JOIN_ENGAGED = 1
+TeamGroupRules.ENGAGED_SECONDS = 2
 
 -- Is a unit at dist from the point present? A bot is present within radius; a human only within PRESENT_RADIUS too.
 function TeamGroupRules.IsPresent(isHuman, dist, radius)
@@ -167,6 +178,7 @@ end
 --              with StrongerNeeded allies grouped
 --   committed  a fight this bot started is still on
 --   order      a human's defend order is on (#222): it goes in against a grouped push too
+--   engaged    other allies at the tower already in the fight (EngagedAllies; nil = 0)
 -- }
 -- Returns action, why, need, floor. action is "hold" or "initiate"; nil (why "small") when fewer than GROUP_ENEMIES
 -- enemy heroes are at the tower, so the old lane rules decide. A hold's why is "far-hold" (FAR_HOLD_ENEMIES or more, too
@@ -176,7 +188,9 @@ end
 -- only the game 120 StrongerNeeded made; "tower-falling" on a hold of a bot alone (fewer than TOWER_FALLING_MIN_GROUPED
 -- grouped) against BIG_PUSH_ENEMIES or more at a tower about to fall (game 121); nil otherwise. With
 -- TOWER_FALLING_MIN_GROUPED or more grouped, short of the need and not stronger, that hold's why is
--- "tower-falling-outnumbered" (game 133; it waits FAR_HOLD_BEHIND back like a far-hold).
+-- "tower-falling-outnumbered" (game 133; it waits FAR_HOLD_BEHIND back like a far-hold). Where it would be
+-- "waiting-for-group" (enough of us at the tower, not grouped) and JOIN_ENGAGED or more of the others there are already
+-- in the fight, it is an initiate with why "join-fight" (live game 138); the other holds do not change.
 function TeamGroupRules.LaneDecision(s)
 	local enemies = s.enemies or 0
 	local need = TeamGroupRules.FollowersNeeded(enemies, s.committed)
@@ -220,7 +234,19 @@ function TeamGroupRules.LaneDecision(s)
 		end
 		return "hold", "outnumbered", need, floor
 	end
+	if (s.engaged or 0) >= TeamGroupRules.JOIN_ENGAGED then
+		return "initiate", "join-fight", need
+	end
 	return "hold", "waiting-for-group", need, floor
+end
+
+-- Is an ally in the fight? attacking: its attack target is an enemy hero; hit: a hero damaged it in the last
+-- ENGAGED_SECONDS; retreating: its active mode is retreat (hit while running away is not a fight to join).
+function TeamGroupRules.IsEngaged(attacking, hit, retreating)
+	if attacking then
+		return true
+	end
+	return hit == true and not retreating
 end
 
 -- Is the bot alone? No other of ours at the tower (othersPresent) and none grouped with it (grouped counts the bot):
@@ -512,6 +538,53 @@ function TeamGroupRules.PresentList(heroes, location)
 		end
 	end
 	return kept
+end
+
+-- The others of allies (our heroes at the tower) already in the fight there (IsEngaged), live game 138. Returns the
+-- count, the enemy hero to join on (an engaged ally's attack target, else the enemy of enemies nearest that ally; of
+-- those, the one nearest the bot; nil when none) and the engaged ally nearest the bot (nil when none). The attack target
+-- works on an ally's handle, a human's too (docs/BOT_API_RUNTIME.md); WasRecentlyDamagedByAnyHero is read on the
+-- ally's own handle (on an enemy's handle the by-hero read never reads true, same doc).
+function TeamGroupRules.EngagedAllies(bot, allies, enemies)
+	local count, target, targetDist, nearAlly, nearAllyDist = 0, nil, math.huge, nil, math.huge
+	local team = GetTeam()
+	for _, ally in ipairs(allies or {}) do
+		if ally ~= bot and ally ~= nil and ally:IsAlive() then
+			local attackTarget = ally:GetAttackTarget()
+			local attacking = attackTarget ~= nil
+				and attackTarget:IsHero()
+				and attackTarget:GetTeam() ~= team
+				and attackTarget:IsAlive()
+			local retreating = ally:IsBot() and ally:GetActiveMode() == BOT_MODE_RETREAT
+			local hit = ally:WasRecentlyDamagedByAnyHero(TeamGroupRules.ENGAGED_SECONDS)
+			if TeamGroupRules.IsEngaged(attacking, hit, retreating) then
+				count = count + 1
+				local allyDist = GetUnitToUnitDistance(bot, ally)
+				if allyDist < nearAllyDist then
+					nearAlly, nearAllyDist = ally, allyDist
+				end
+				local foe = attacking and attackTarget or nil
+				if foe == nil then
+					local foeDist = math.huge
+					for _, enemy in ipairs(enemies or {}) do
+						if enemy ~= nil and enemy:IsAlive() then
+							local d = GetUnitToUnitDistance(ally, enemy)
+							if d < foeDist then
+								foe, foeDist = enemy, d
+							end
+						end
+					end
+				end
+				if foe ~= nil then
+					local d = GetUnitToUnitDistance(bot, foe)
+					if d < targetDist then
+						target, targetDist = foe, d
+					end
+				end
+			end
+		end
+	end
+	return count, target, nearAlly
 end
 
 -- Print one decision line for the bot, at most every LOG_SECONDS per kind while its why does not change. stateKey
