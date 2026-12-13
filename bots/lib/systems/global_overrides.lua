@@ -1091,7 +1091,8 @@ local function UnseenMaxHealth(unitName)
 	return 666 -- the unseen GetHealth value: a ratio of 1
 end
 local function LogUnseenRead(unitName)
-	local info = debug.getinfo(3, "Sl")
+	-- The game's bot VM has no debug library (game 136: 30 errors "attempt to index global 'debug'" from here).
+	local info = hasGetInfo and debug.getinfo(3, "Sl") or nil
 	local from = info and (info.short_src .. ":" .. tostring(info.currentline)) or "?"
 	local key = unitName .. "@" .. from
 	if not unseenReadLogged[key] then
