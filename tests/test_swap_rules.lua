@@ -155,6 +155,16 @@ T.test("grenade slot: the Magic Wand still completes with the one branch it lack
 	for slot, name in ipairs(held) do
 		unit._items[slot - 1] = newItem(name)
 	end
+	-- The stub's FindItemSlot answers -1; read the slots.
+	unit.FindItemSlot = function(self, name)
+		for slot = 0, 8 do
+			local item = self._items[slot]
+			if item ~= nil and item:GetName() == name then
+				return slot
+			end
+		end
+		return -1
+	end
 	local parts = Item.GetBasicItems({ "item_magic_wand" })
 	local count = {}
 	for _, part in ipairs(parts) do
