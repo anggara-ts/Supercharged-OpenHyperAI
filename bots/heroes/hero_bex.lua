@@ -2200,7 +2200,10 @@ end
 --   tethered); Cosmic Horrors at the anchor, ordered to land when the pull does (BexRules.ComboTiming); Shriek at the
 --   anchor from there, timed to reach the clump then.
 --   Horror first (no anchor with two, one Horrors circle roots two; it beats a one-hero anchor): Cosmic Horrors on
---   them, Eldritch Grasp on a horror that spawned, the Shriek at the rooted heroes at once.
+--   them, at most graspRange - 50 from her (BexRules.HorrorsSpotCap: Horrors reach 900, Grasp only 700; live game 132),
+--   Eldritch Grasp on a horror that spawned near that spot, after a short walk into Grasp range of it when needed
+--   (BexRules.HorrorGraspStep), the Shriek at the rooted heroes at once. No horror: combo-horror-scan lists every unit
+--   named bex_cosmic_horror in the unit lists.
 -- Gates (BexRules.ComboGate): all three ready with their mana, not in a hard retreat, toDie not under COMBO_SECONDS, no
 -- unlatched enemy hero within COMBO_CLOSE of her.
 -- Unverified, so logged: whether the root stops the pull (combo-end pulled= against rooted=; game 130 t=3860 read
@@ -2268,22 +2271,101 @@ local function HeroesWith(modifier)
 	return heroes
 end
 
--- A Cosmic Horror of Bex's in Grasp range, the nearest to (near).
-local function HorrorNear(near, range)
+-- How many of the points lie within radius of a location.
+local function CountNear(points, location, radius)
+	local count = 0
+	for _, point in ipairs(points) do
+		local dx, dy = point.x - location.x, point.y - location.y
+		if dx * dx + dy * dy <= radius * radius then
+			count = count + 1
+		end
+	end
+	return count
+end
+
+-- The horror-first Cosmic Horrors spot: the densest spot (x, y), at most graspRange - 50 from her
+-- (BexRules.HorrorsSpotCap, live game 132).
+function X.HorrorsComboSpot(x, y, graspRange)
+	local origin = bot:GetLocation()
+	local cx, cy = BexRules.HorrorsSpotCap(origin.x, origin.y, x, y, graspRange)
+	return Vector(cx, cy, origin.z)
+end
+
+-- How far from the Horrors spot a horror can be: horror_eject_range_max 400 + horror_overshoot_range 150 from the hit
+-- hero (bex_cosmic_horrors, client 7029; read from the key names, unverified), with 50 for the hero's own room.
+local function HorrorSearch()
+	local eject = cosmicHorrorsAbility:GetSpecialValueInt("horror_eject_range_max")
+	local overshoot = cosmicHorrorsAbility:GetSpecialValueInt("horror_overshoot_range")
+	return (eject > 0 and eject or 400) + (overshoot > 0 and overshoot or 150) + 50
+end
+
+-- A Cosmic Horror of Bex's within `radius` of (near), the nearest to it (live game 132: the old search only looked
+-- within Grasp range of her, and a horror that landed 700-900 away was never found).
+local function HorrorNear(near, radius)
 	local best, bestDist = nil, math.huge
 	for _, unit in pairs(GetUnitList(UNIT_LIST_ALLIES) or {}) do
-		if
-			Fu.IsValid(unit)
-			and string.find(unit:GetUnitName(), HORROR_UNIT, 1, true)
-			and Fu.IsInRange(bot, unit, range)
-		then
+		if Fu.IsValid(unit) and string.find(unit:GetUnitName(), HORROR_UNIT, 1, true) then
 			local dist = GetUnitToLocationDistance(unit, near)
-			if dist < bestDist then
+			if dist <= radius and dist < bestDist then
 				best, bestDist = unit, dist
 			end
 		end
 	end
 	return best
+end
+
+-- [SHy-BEX] combo-horror-scan (live game 132): on a horror-first Grasp step with no horror to Grasp, every unit whose
+-- name has "bex_cosmic_horror" in the allied, allied-other, allied-creep, enemy and all-unit lists: name, team, the lists
+-- that hold it, its distance to her (dBex) and to the Horrors spot (dSpot). Settles whether the horror is listed at
+-- all, and where it went. rooted: enemy heroes rooted now (a horror spawns only for a hero hit).
+function X.LogHorrorScan(combo, why, horror)
+	local lists = {
+		{ "allies", UNIT_LIST_ALLIES },
+		{ "alliedOther", UNIT_LIST_ALLIED_OTHER },
+		{ "alliedCreeps", UNIT_LIST_ALLIED_CREEPS },
+		{ "enemies", UNIT_LIST_ENEMIES },
+		{ "all", UNIT_LIST_ALL },
+	}
+	local found, order = {}, {}
+	for _, list in ipairs(lists) do
+		if list[2] ~= nil then
+			for _, unit in pairs(GetUnitList(list[2]) or {}) do
+				if Fu.IsValid(unit) and string.find(unit:GetUnitName() or "", "bex_cosmic_horror", 1, true) then
+					if found[unit] == nil then
+						found[unit] = {}
+						order[#order + 1] = unit
+					end
+					table.insert(found[unit], list[1])
+				end
+			end
+		end
+	end
+	local spot = combo.spot or bot:GetLocation()
+	local parts = {}
+	for i, unit in ipairs(order) do
+		if i > 6 then
+			break
+		end
+		parts[#parts + 1] = string.format(
+			"%s/team=%d/lists=%s/dBex=%.0f/dSpot=%.0f",
+			string.gsub(unit:GetUnitName(), "npc_dota_bex_", ""),
+			unit:GetTeam() or -1,
+			table.concat(found[unit], "+"),
+			GetUnitToUnitDistance(bot, unit),
+			GetUnitToLocationDistance(unit, spot)
+		)
+	end
+	X.Log(
+		"combo-horror-scan",
+		5,
+		"combo-horror-scan variant=%s why=%s horror=%s rooted=%d horrors=%d units=%s",
+		combo.variant,
+		why,
+		horror ~= nil and string.format("%.0f", GetUnitToUnitDistance(bot, horror)) or "none",
+		#HeroesWith(ROOT_MODIFIER),
+		#order,
+		#parts > 0 and table.concat(parts, ",") or "-"
+	)
 end
 
 -- How far from the anchor she waits (BexRules.ComboBackDist).
@@ -2307,41 +2389,50 @@ function X.ComboBackSpot(anchorLoc, heroes, backDist)
 	return Vector(x, y, origin.z)
 end
 
--- The friendly unit for a Grasp-first combo (BexRules.ComboAnchorScore): allied towers, allied heroes, allied lane
--- creeps, Bex's own horrors (until the game refuses one); never Bex herself. nearSide: the anchor is nearer our fountain
--- than the caught heroes' middle; safe: from her wait spot every caught hero is beyond his attack range + 150. Returns
--- the anchor, its kind, the caught heroes, and { nearSide, safe }.
+-- The friendly unit for a Grasp-first combo (BexRules.ComboAnchorScore; Eldritch Grasp targets FRIENDLY HERO | BASIC |
+-- BUILDING | OTHER, npc_dota_hero_bex.txt): allied towers, allied heroes, allied lane creeps, Bex's own horrors (until
+-- the game refuses one), and from the allied unit list every other allied unit in range (barracks and other buildings,
+-- summons, illusions, dominated creeps; live game 132 check), never Bex herself, a ward or a courier. nearSide: the
+-- anchor is nearer our fountain than the caught heroes' middle; safe: from her wait spot every caught hero is beyond his
+-- attack range + 150. Returns the anchor, its kind, the caught heroes, { nearSide, safe }, and for no anchor the closest
+-- miss { unit, kind, score, heroes, why, n } (n: the candidates looked at) for the combo-anchor-none line.
 function X.BestComboAnchor(range, tentacle)
 	local best, bestKind, bestHeroes, bestInfo, bestScore = nil, nil, {}, nil, 0
+	local miss = { heroes = -1, n = 0, why = "no-unit" }
+	local seen = { [bot] = true }
 	local fountain = Fu.GetTeamFountain()
 	local backDist = X.ComboBackDist()
 	local function consider(unit, kind)
-		local heroes = HittableHeroesNear(unit:GetLocation(), tentacle)
-		if #heroes < BexRules.COMBO_MIN_CAUGHT then
-			return
-		end
+		seen[unit] = true
+		miss.n = miss.n + 1
 		local anchorLoc = unit:GetLocation()
-		local middle = Middle(heroes)
-		local nearSide = Fu.GetLocationToLocationDistance(anchorLoc, fountain)
-			<= Fu.GetLocationToLocationDistance(middle, fountain)
-		local spot = X.ComboBackSpot(anchorLoc, heroes, backDist)
-		local safe = true
-		for _, enemy in ipairs(heroes) do
-			if GetUnitToLocationDistance(enemy, spot) <= enemy:GetAttackRange() + 150 then
-				safe = false
+		local heroes = HittableHeroesNear(anchorLoc, tentacle)
+		local score, why = 0, "caught"
+		local nearSide, safe = false, true
+		if #heroes >= BexRules.COMBO_MIN_CAUGHT then
+			local middle = Middle(heroes)
+			nearSide = Fu.GetLocationToLocationDistance(anchorLoc, fountain)
+				<= Fu.GetLocationToLocationDistance(middle, fountain)
+			local spot = X.ComboBackSpot(anchorLoc, heroes, backDist)
+			for _, enemy in ipairs(heroes) do
+				if GetUnitToLocationDistance(enemy, spot) <= enemy:GetAttackRange() + 150 then
+					safe = false
+				end
 			end
+			score, why = BexRules.ComboAnchorScore({
+				kind = kind,
+				caught = #heroes,
+				nearSide = nearSide,
+				safe = safe,
+				allyHp = Fu.GetHP(unit),
+				allyRetreating = kind == "hero" and Fu.IsRetreating(unit),
+			})
 		end
-		local score = BexRules.ComboAnchorScore({
-			kind = kind,
-			caught = #heroes,
-			nearSide = nearSide,
-			safe = safe,
-			allyHp = Fu.GetHP(unit),
-			allyRetreating = kind == "hero" and Fu.IsRetreating(unit),
-		})
 		if score > bestScore then
 			best, bestKind, bestHeroes, bestScore = unit, kind, heroes, score
 			bestInfo = { nearSide = nearSide, safe = safe }
+		elseif best == nil and #heroes > miss.heroes then
+			miss.unit, miss.kind, miss.score, miss.heroes, miss.why = unit, kind, score, #heroes, why or "score"
 		end
 	end
 	for _, tower in pairs(bot:GetNearbyTowers(range, false) or {}) do
@@ -2359,18 +2450,61 @@ function X.BestComboAnchor(range, tentacle)
 			consider(creep, "creep")
 		end
 	end
-	if not bot._bexHorrorGraspRefused then
-		for _, unit in pairs(GetUnitList(UNIT_LIST_ALLIES) or {}) do
-			if
-				Fu.IsValid(unit)
-				and string.find(unit:GetUnitName(), HORROR_UNIT, 1, true)
-				and Fu.IsInRange(bot, unit, range)
+	-- Every other allied unit in Grasp range: her horrors, buildings that are not towers, summons and illusions.
+	for _, unit in pairs(GetUnitList(UNIT_LIST_ALLIES) or {}) do
+		if not seen[unit] and Fu.IsValid(unit) and Fu.IsInRange(bot, unit, range) then
+			local name = unit:GetUnitName() or ""
+			local kind
+			if string.find(name, HORROR_UNIT, 1, true) then
+				kind = not bot._bexHorrorGraspRefused and "horror" or nil
+			elseif
+				string.find(name, "ward", 1, true)
+				or string.find(name, "courier", 1, true)
+				or (bot._bexAnchorRefused ~= nil and bot._bexAnchorRefused[name])
 			then
-				consider(unit, "horror")
+				kind = nil
+			elseif unit:IsBuilding() then
+				kind = unit:IsTower() and "tower" or "building"
+			elseif not (unit:IsHero() and not unit:IsIllusion()) then
+				kind = "unit"
+			end
+			if kind ~= nil then
+				consider(unit, kind)
 			end
 		end
 	end
-	return best, bestKind, bestHeroes, bestInfo
+	if best ~= nil then
+		miss = nil
+	end
+	return best, bestKind, bestHeroes, bestInfo, miss
+end
+
+-- [SHy-BEX] combo-anchor-none (live game 132: game 131 had no Grasp-first combo and no line said why), once per 10s
+-- while a combo is considered and no anchor qualifies: best= the candidate with the most enemy heroes in tentacle_range
+-- (none when no allied unit was in Grasp range), its kind, score, heroes, distance, why= (no-unit, caught: no enemy hero
+-- in tentacle_range, ally-low, far-unsafe), n= the candidates, enemyDist= her nearest hittable enemy hero.
+function X.LogAnchorNone(miss, graspRange, tentacle)
+	local enemyDist = math.huge
+	for _, enemy in pairs(nearbyEnemies) do
+		if Hittable(enemy) then
+			enemyDist = math.min(enemyDist, GetUnitToUnitDistance(bot, enemy))
+		end
+	end
+	X.Log(
+		"combo-anchor-none",
+		10,
+		"combo-anchor-none best=%s kind=%s score=%d heroes=%d dist=%.0f why=%s n=%d enemyDist=%.0f range=%d tentacle=%d",
+		Short(miss.unit),
+		miss.kind or "-",
+		miss.score or 0,
+		math.max(0, miss.heroes or 0),
+		miss.unit ~= nil and GetUnitToUnitDistance(bot, miss.unit) or -1,
+		miss.why or "-",
+		miss.n or 0,
+		enemyDist < math.huge and enemyDist or -1,
+		graspRange,
+		tentacle
+	)
 end
 
 -- Seconds until she dies to the enemy heroes within 1400 (BexRules.ToDie, the retreat mode's estimate); nil when none
@@ -2406,12 +2540,15 @@ function X.PlanCombo()
 	local graspRange = eldritchGraspAbility:GetCastRange()
 	local delay = cosmicHorrorsAbility:GetCastPoint() + 0.75
 	local graspFirst, horrorFirst = nil, nil
-	local anchor, anchorKind, anchorHeroes, anchorInfo = X.BestComboAnchor(graspRange, tentacle)
+	local anchor, anchorKind, anchorHeroes, anchorInfo, anchorMiss = X.BestComboAnchor(graspRange, tentacle)
 	if anchor ~= nil then
 		local _, _, rooted = BexRules.DensestPoint(Points(anchorHeroes, delay), radius)
 		graspFirst = { caught = #anchorHeroes, rooted = rooted }
+	elseif anchorMiss ~= nil then
+		X.LogAnchorNone(anchorMiss, graspRange, tentacle)
 	end
-	-- Horror first: the horror spawns on a hit hero and must then be in Grasp range, so the circle is within it.
+	-- Horror first: the horror spawns on a hit hero and must then be in Grasp range, so the circle is within it
+	-- (BexRules.HorrorsSpotCap: at most graspRange - 50 from her).
 	local spot = nil
 	if not bot._bexHorrorGraspRefused then
 		local inReach = {}
@@ -2420,9 +2557,11 @@ function X.PlanCombo()
 				inReach[#inReach + 1] = enemy
 			end
 		end
-		local x, y, rooted = BexRules.DensestPoint(Points(inReach, delay), radius)
+		local points = Points(inReach, delay)
+		local x, y = BexRules.DensestPoint(points, radius)
 		if x ~= nil then
-			spot = Vector(x, y, bot:GetLocation().z)
+			spot = X.HorrorsComboSpot(x, y, graspRange)
+			local rooted = CountNear(points, spot, radius)
 			horrorFirst = { rooted = rooted, caught = #HittableHeroesNear(spot, tentacle) }
 		end
 	end
@@ -2517,7 +2656,7 @@ function X.RunCombo()
 		return false
 	end
 	-- Waiting for the pull with heroes on her: leave (the hold keeps the retreat mode off).
-	if combo.graspAt ~= nil and Fu.GetHP(bot) < 0.35 and bot:WasRecentlyDamagedByAnyHero(1.0) then
+	if (combo.graspAt ~= nil or combo.held) and Fu.GetHP(bot) < 0.35 and bot:WasRecentlyDamagedByAnyHero(1.0) then
 		X.EndCombo("hurt")
 		return false
 	end
@@ -2546,6 +2685,15 @@ function X.RunGraspFirst(combo, now)
 			return true
 		end
 		if eldritchGraspAbility:GetCooldownTimeRemaining() > 0 then
+			if combo.anchorKind == "horror" and not bot._bexHorrorGraspOk then
+				bot._bexHorrorGraspOk = true
+				X.Log(
+					"grasp-horror",
+					60,
+					"grasp-horror-ok cd=%.1f variant=grasp-first",
+					eldritchGraspAbility:GetCooldownTimeRemaining()
+				)
+			end
 			combo.graspAt, combo.issuedAt = combo.issuedAt, nil
 			local anchorLoc = combo.anchor:GetLocation()
 			local farthest = 0
@@ -2569,6 +2717,17 @@ function X.RunGraspFirst(combo, now)
 			return true
 		end
 		if now - combo.issuedAt > 1.0 then
+			-- A building or other unit the game refused is not asked again (whether those are valid Grasp targets is
+			-- unverified; live game 132 widened the anchors to them).
+			if (combo.anchorKind == "building" or combo.anchorKind == "unit") and Fu.IsValid(combo.anchor) then
+				local name = combo.anchor:GetUnitName() or "-"
+				bot._bexAnchorRefused = bot._bexAnchorRefused or {}
+				bot._bexAnchorRefused[name] = true
+				X.Log("combo-anchor-refused", 5, "combo-anchor-refused kind=%s name=%s", combo.anchorKind, name)
+			elseif combo.anchorKind == "horror" and Fu.IsValid(combo.anchor) and not bot._bexHorrorGraspOk then
+				bot._bexHorrorGraspRefused = true
+				X.Log("grasp-horror", 60, "grasp-horror-refused cd=0 (1.0s after the order) variant=grasp-first")
+			end
 			X.EndCombo("grasp-failed")
 			return false
 		end
@@ -2662,19 +2821,43 @@ function X.ComboBack(combo, now)
 	end
 end
 
--- Horror first: horrors -> grasp (on a horror that spawned) -> shriek (at the rooted heroes) -> channel.
+-- The horror-first walk's cast hold (renewed 0.6s at a time, as X.ComboBack's): on while she walks to a horror, off
+-- (dropped, unless a Shriek or a Mass holds her) when the Grasp step gives up.
+function X.ComboHold(combo, on)
+	local now = DotaTime()
+	if on then
+		combo.held = true
+		bot._castHoldUntil = math.max(bot._castHoldUntil or now, now + 0.6)
+		bot._bexHoldWantAt = now
+		return
+	end
+	if combo.held and bot._bexShriek == nil and bot._bexPending == nil and not bot:HasModifier(MASS_MODIFIER) then
+		X.ReleaseHold()
+	end
+	combo.held = nil
+end
+
+-- Horror first: horrors -> grasp (on a horror that spawned, walking into Grasp range of it if needed) -> shriek (at the
+-- rooted heroes) -> channel.
 function X.RunHorrorFirst(combo, now)
 	local graspRange = eldritchGraspAbility:GetCastRange()
 	if combo.step == "horrors" then
 		if combo.issuedAt == nil then
 			local delay = cosmicHorrorsAbility:GetCastPoint() + 0.75
 			local group = HittableHeroesNear(combo.spot or bot:GetLocation(), 600)
-			local x, y = BexRules.DensestPoint(Points(group, delay), ImpactRadius())
+			local points = Points(group, delay)
+			local x, y = BexRules.DensestPoint(points, ImpactRadius())
 			if x == nil or not Fu.CanCastAbility(cosmicHorrorsAbility) then
 				X.EndCombo("horrors-lost")
 				return false
 			end
-			local spot = Vector(x, y, bot:GetLocation().z)
+			-- Within Grasp range of her (live game 132), and still on a hero.
+			local spot = X.HorrorsComboSpot(x, y, graspRange)
+			if CountNear(points, spot, ImpactRadius()) == 0 then
+				X.Log("combo-spot-far", 5, "combo variant=%s spot-far step=horrors grasp=%d", combo.variant, graspRange)
+				X.EndCombo("spot-far")
+				return false
+			end
 			combo.spot, combo.issuedAt = spot, now
 			X.ComboLog(combo, "horrors", #HittableHeroesNear(spot, ImpactRadius()))
 			bot:Action_UseAbilityOnLocation(cosmicHorrorsAbility, spot)
@@ -2697,13 +2880,47 @@ function X.RunHorrorFirst(combo, now)
 	end
 	if combo.step == "grasp" then
 		if combo.issuedAt == nil then
-			local target = HorrorNear(combo.spot or bot:GetLocation(), graspRange)
-			if target == nil then
-				if now - (combo.stepAt or combo.start) > 1.5 then
-					-- No horror came up (nothing was hit, or the horrors are not allied units): the Shriek, if one is rooted.
-					X.Log("combo-no-horror", 5, "combo variant=%s no-horror step=grasp", combo.variant)
-					combo.step, combo.stepAt = "shriek", now
+			-- Around the Horrors spot, not around her: a horror is ejected up to 550 from the hit hero (live game 132).
+			local target = HorrorNear(combo.spot or bot:GetLocation(), HorrorSearch())
+			local verdict = BexRules.HorrorGraspStep({
+				dist = target ~= nil and GetUnitToUnitDistance(bot, target) or nil,
+				graspRange = graspRange,
+				elapsed = now - (combo.stepAt or combo.start),
+				rooted = math.max(combo.rooted or 0, #HeroesWith(ROOT_MODIFIER)),
+			})
+			if verdict == "wait" then
+				return true
+			end
+			if verdict ~= "walk" and verdict ~= "cast" then
+				-- Nobody hit (missed), no horror came up (none: or the horrors are not in the allied list), or it is out
+				-- of her reach (far): the Shriek, if one is rooted.
+				X.Log("combo-no-horror", 5, "combo variant=%s no-horror step=grasp why=%s", combo.variant, verdict)
+				X.LogHorrorScan(combo, verdict, target)
+				X.ComboHold(combo, false)
+				combo.step, combo.stepAt = "shriek", now
+				return true
+			end
+			if verdict == "walk" then
+				-- Walk into Grasp range of it, under the cast hold so the modes do not turn her away.
+				X.ComboHold(combo, true)
+				if not X.OrderLocked() and now >= (bot._bexComboMoveAt or -1) then
+					bot._bexComboMoveAt = now + 0.25
+					if not combo.walked then
+						combo.walked = true
+						X.Log(
+							"combo-horror-walk",
+							3,
+							"combo variant=%s horror-walk dist=%.0f grasp=%d",
+							combo.variant,
+							GetUnitToUnitDistance(bot, target),
+							graspRange
+						)
+					end
+					bot:Action_MoveToLocation(target:GetLocation())
 				end
+				return true
+			end
+			if X.OrderLocked() then
 				return true
 			end
 			if not Fu.CanCastAbility(eldritchGraspAbility) then
@@ -2771,11 +2988,16 @@ end
 -- The combo waits under its cast hold (CastHoldTick runs it instead of SkillsComplement).
 function X.ComboWaiting()
 	local combo = bot._bexCombo
-	return combo ~= nil
-		and combo.graspAt ~= nil
+	if combo == nil or bot._bexShriek ~= nil then
+		return false
+	end
+	-- The horror-first walk to a horror (live game 132) and the steps right after it.
+	if combo.variant == "horror-first" then
+		return combo.held == true and (combo.step == "grasp" or combo.step == "shriek")
+	end
+	return combo.graspAt ~= nil
 		and combo.variant == "grasp-first"
 		and (combo.step == "back" or combo.step == "horrors" or combo.step == "shriek")
-		and bot._bexShriek == nil
 end
 
 -- The cast-decision state, read again (CastHoldTick: SkillsComplement does not run under the hold).

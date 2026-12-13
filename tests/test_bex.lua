@@ -2150,6 +2150,51 @@ T.test("bex rules: the combo's wait spot, its distance and its timeline", functi
 	T.near(closeShriekAt, 3.0 - 0.3 - 0.2, 1e-6, "a close anchor: timed to reach the clump as it lands")
 end)
 
+T.test(
+	"bex rules: live game 132 - the horror-first Horrors spot stays in Grasp range; the horror wait and walk",
+	function()
+		local R = rules()
+		-- Cosmic Horrors 900, Eldritch Grasp 700 (AbilityCastRange); Aether Lens adds 200 to both.
+		local x, y = R.HorrorsSpotCap(0, 0, 850, 0, 700)
+		T.near(x, 650, 1e-6, "850 out with Grasp 700: capped at 650")
+		T.near(y, 0, 1e-6, "on the line to the spot")
+		x = R.HorrorsSpotCap(0, 0, 850, 0, 900)
+		T.near(x, 850, 1e-6, "with Aether Lens (Grasp 900): 850 stays")
+		x, y = R.HorrorsSpotCap(0, 0, 0, 1100, 900)
+		T.near(x, 0, 1e-6, "Horrors' 1100 with the lens")
+		T.near(y, 850, 1e-6, "capped at Grasp 900 - 50")
+		x, y = R.HorrorsSpotCap(100, 100, 400, 500, 700)
+		T.near(x, 400, 1e-6, "500 away: inside the cap, unchanged")
+		T.near(y, 500, 1e-6, "unchanged")
+		x, y = R.HorrorsSpotCap(0, 0, 0, 0, 700)
+		T.eq(x, 0, "on her: unchanged")
+		T.eq(y, 0, "unchanged")
+
+		T.eq(R.HorrorGraspStep({ graspRange = 700, elapsed = 0.5, rooted = 0 }), "wait", "the glob still flies")
+		T.eq(R.HorrorGraspStep({ graspRange = 700, elapsed = 1.0, rooted = 0 }), "missed", "landed, nobody rooted")
+		T.eq(R.HorrorGraspStep({ graspRange = 700, elapsed = 1.2, rooted = 2 }), "wait", "two rooted, no horror yet")
+		T.eq(R.HorrorGraspStep({ graspRange = 700, elapsed = 1.6, rooted = 2 }), "none", "no horror 1.5s on")
+		T.eq(R.HorrorGraspStep({ dist = 650, graspRange = 700, elapsed = 1.2 }), "cast", "a horror in Grasp range")
+		T.eq(R.HorrorGraspStep({ dist = 850, graspRange = 700, elapsed = 1.2 }), "walk", "150 past it: walk")
+		T.eq(R.HorrorGraspStep({ dist = 850, graspRange = 700, elapsed = 2.6 }), "far", "the walk time is over")
+		T.eq(R.HorrorGraspStep({ dist = 850, graspRange = 900, elapsed = 1.2 }), "cast", "with Aether Lens")
+		T.eq(R.HorrorGraspStep({ dist = 1100, graspRange = 700, elapsed = 1.2 }), "wait", "400 past it: it may come")
+		T.eq(R.HorrorGraspStep({ dist = 1100, graspRange = 700, elapsed = 1.6 }), "far", "400 past it after the wait")
+
+		local _, why = R.ComboAnchorScore({ kind = "self", caught = 3, nearSide = true })
+		T.eq(why, "self", "why: herself")
+		_, why = R.ComboAnchorScore({ kind = "creep", caught = 0, nearSide = true })
+		T.eq(why, "caught", "why: nobody in tentacle_range")
+		_, why = R.ComboAnchorScore({ kind = "hero", caught = 1, nearSide = true, allyHp = 0.2 })
+		T.eq(why, "ally-low", "why: a dying ally")
+		_, why = R.ComboAnchorScore({ kind = "building", caught = 1, nearSide = false, safe = false })
+		T.eq(why, "far-unsafe", "why: far side, in reach")
+		local score
+		score, why = R.ComboAnchorScore({ kind = "building", caught = 1, nearSide = true })
+		T.ok(score > 0 and why == nil, "a building on the near side scores like a creep")
+	end
+)
+
 T.test("bex rules: game 130 - no combo in a fight the retreat read calls lost, or with a hero on her", function()
 	local R = rules()
 	T.eq(R.ComboGate({ hardRetreat = true }), "retreat", "the hard-retreat hold (t=2051)")
@@ -2192,6 +2237,116 @@ T.test("bex: live game 131 - the combo Grasps an anchor next to one enemy hero",
 	T.eq(orders[1], "bex_eldritch_grasp", "Eldritch Grasp")
 	T.ok(printed("combo variant=grasp%-first anchor=%S+ kind=hero caught=1 step=grasp at=0%.0"), "caught=1")
 	T.ok(bot._bexCombo ~= nil and bot._bexCombo.anchor == ally, "on the ally next to the hero")
+end)
+
+-- Live game 132: two heroes 680 out (inside Grasp 700, past COMBO_CLOSE 600), no ally near them. Returns X, bot, orders,
+-- enemies, spots (the Horrors spots).
+local function horrorFirstScene()
+	local X, bot, orders, ally, enemies = comboScene()
+	ally._loc = bot._loc + Vector(-3000, 0, 0)
+	enemies[1]._loc = bot._loc + Vector(680, -60, 0)
+	enemies[2]._loc = bot._loc + Vector(680, 60, 0)
+	local spots = {}
+	bot.Action_UseAbilityOnLocation = function(_, ability, loc)
+		orders[#orders + 1] = ability:GetName()
+		spots[#spots + 1] = loc
+	end
+	return X, bot, orders, enemies, spots
+end
+
+-- The Horrors order, then its cooldown showing at t=0.1 (the Grasp step starts).
+local function horrorFirstCast(X, bot, orders, spots)
+	Stub.time = 0
+	X.SkillsComplement()
+	T.eq(orders[1], "bex_cosmic_horrors", "step 1: Cosmic Horrors")
+	T.ok(GetUnitToLocationDistance(bot, spots[1]) <= 650 + 1, "the spot within Grasp 700 - 50 of her")
+	local horrors = bot:GetAbilityByName("bex_cosmic_horrors")
+	horrors.GetCooldownTimeRemaining = function()
+		return 16
+	end
+	horrors.IsFullyCastable = function()
+		return false
+	end
+	Stub.time = 0.1
+	X.SkillsComplement()
+	T.eq(bot._bexCombo.step, "grasp", "the Grasp step")
+end
+
+T.test(
+	"bex: live game 132 - horror first: the Horrors in Grasp range, a walk to a horror past it, the Grasp",
+	function()
+		local X, bot, orders, _, spots = horrorFirstScene()
+		local moves = {}
+		bot.Action_MoveToLocation = function(_, loc)
+			moves[#moves + 1] = loc
+		end
+		horrorFirstCast(X, bot, orders, spots)
+		local horror = Stub.newUnit({ name = "npc_dota_bex_cosmic_horror", team = GetTeam(), hero = false })
+		horror._loc = spots[1] + Vector(200, 0, 0)
+		local baseList = GetUnitList
+		GetUnitList = function(listType)
+			local list = baseList(listType)
+			if listType == UNIT_LIST_ALLIES or listType == UNIT_LIST_ALL then
+				list[#list + 1] = horror
+			end
+			return list
+		end
+		local horrorDist = GetUnitToUnitDistance(bot, horror)
+		T.ok(horrorDist > 700 and horrorDist < 1000, "the horror is past Grasp range")
+
+		Stub.time = 0.2
+		X.SkillsComplement()
+		T.eq(#orders, 1, "no Grasp out of range")
+		T.eq(#moves, 1, "she walks to the horror")
+		T.ok(printed("combo variant=horror%-first horror%-walk dist=%d+ grasp=700"), "the walk line")
+		T.ok(bot._castHoldUntil ~= nil and bot._castHoldUntil > 0.2, "under the cast hold")
+		T.eq(X.ComboWaiting(), true, "the hold tick runs the combo")
+
+		bot._loc = bot._loc + Vector(250, 0, 0)
+		Stub.time = 0.5
+		X.CastHoldTick()
+		T.eq(orders[2], "bex_eldritch_grasp", "the Grasp once in range")
+		T.eq(bot._bexCombo.anchor, horror, "on the horror")
+		T.ok(printed("combo variant=horror%-first anchor=%S+ kind=horror caught=%d+ step=grasp"), "the grasp line")
+
+		bot:GetAbilityByName("bex_eldritch_grasp").GetCooldownTimeRemaining = function()
+			return 20
+		end
+		Stub.time = 0.6
+		X.CastHoldTick()
+		T.ok(printed("grasp%-horror%-ok cd=20"), "grasp-horror-ok")
+		T.eq(bot._bexCombo.step, "shriek", "on to the Shriek")
+	end
+)
+
+T.test("bex: live game 132 - horror first: a glob that rooted nobody ends the wait, with the unit-list scan", function()
+	local X, bot, orders, _, spots = horrorFirstScene()
+	horrorFirstCast(X, bot, orders, spots)
+	Stub.time = 0.5
+	X.SkillsComplement()
+	T.eq(bot._bexCombo.step, "grasp", "the glob still flies: wait")
+	Stub.time = 1.2
+	X.SkillsComplement()
+	T.ok(printed("combo variant=horror%-first no%-horror step=grasp why=missed"), "the no-horror line")
+	T.ok(
+		printed("combo%-horror%-scan variant=horror%-first why=missed horror=none rooted=0 horrors=0 units=%-"),
+		"the scan line"
+	)
+	T.eq(#orders, 1, "no Grasp")
+end)
+
+T.test("bex: live game 132 - a combo with no anchor says why (combo-anchor-none)", function()
+	local X, bot, _, ally, enemies = comboScene()
+	ally._loc = bot._loc + Vector(-3000, 0, 0)
+	enemies[1]._loc = bot._loc + Vector(650, 0, 0)
+	enemies[2]._loc = bot._loc + Vector(9000, 0, 0)
+	Stub.time = 0
+	X.SkillsComplement()
+	T.eq(bot._bexCombo, nil, "no combo")
+	T.ok(
+		printed("combo%-anchor%-none best=%S+ kind=%S+ score=0 heroes=0 dist=%S+ why=caught n=%d+ enemyDist=650"),
+		"the anchor-none line"
+	)
 end)
 
 T.test("bex: the combo ends when every latch snapped before the pull", function()

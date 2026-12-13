@@ -263,17 +263,22 @@ end
 --   the far side of the group (deeper toward them): only when safe;
 --   else 100 per caught hero (a two-hero anchor beats any one-hero anchor), +50 for a tower (it shoots the clump), +25
 --   for the near side.
+-- A 0 comes with why not (the [SHy-BEX] combo-anchor-none line, live game 132): "self", "caught", "ally-low",
+-- "far-unsafe".
 function BexRules.ComboAnchorScore(o)
 	local caught = o.caught or 0
-	if caught < BexRules.COMBO_MIN_CAUGHT or o.kind == "self" then
-		return 0
+	if o.kind == "self" then
+		return 0, "self"
+	end
+	if caught < BexRules.COMBO_MIN_CAUGHT then
+		return 0, "caught"
 	end
 	if o.kind == "hero" and (o.allyRetreating or (o.allyHp or 1) < 0.35) then
-		return 0
+		return 0, "ally-low"
 	end
 	local nearSide = o.nearSide or o.kind == "tower"
 	if not nearSide and not o.safe then
-		return 0
+		return 0, "far-unsafe"
 	end
 	local score = caught * 100
 	if o.kind == "tower" then
@@ -310,6 +315,56 @@ BexRules.HORRORS_AIM_INSET = 10
 BexRules.HORRORS_EDGE = 65
 function BexRules.HorrorsReach(dist, castRange, radius)
 	return dist <= castRange - BexRules.HORRORS_AIM_INSET + (radius or 275) - BexRules.HORRORS_EDGE
+end
+
+-- The horror-first combo's Cosmic Horrors spot (maintainer, live game 132: "horror unit might not be found because
+-- horror cast range is longer than grasp. has bex tried to cast on nearby ally unit near target enemy hero within grasp
+-- cast range?"). Cosmic Horrors reaches 900 but Eldritch Grasp only 700 (AbilityCastRange, npc_dota_hero_bex.txt client
+-- 7029; Aether Lens adds 200 to both and GetCastRange counts it), so the glob goes at most graspRange -
+-- HORRORS_GRASP_INSET from her: the hit hero, and the horror that spawns on him, stay near her Grasp range. (bx, by):
+-- Bex, (sx, sy): the densest spot. Returns x, y.
+BexRules.HORRORS_GRASP_INSET = 50
+function BexRules.HorrorsSpotCap(bx, by, sx, sy, graspRange)
+	local cap = (graspRange or 700) - BexRules.HORRORS_GRASP_INSET
+	local dx, dy = sx - bx, sy - by
+	local dist = math.sqrt(dx * dx + dy * dy)
+	if dist <= cap or dist < 1 then
+		return sx, sy
+	end
+	return bx + dx / dist * cap, by + dy / dist * cap
+end
+
+-- The horror-first combo's Grasp step, `elapsed` seconds after the Horrors cooldown showed. Read from the key names
+-- only (unverified; combo-horror-scan dSpot= and the horror-walk line will show it): a horror is ejected from the hit
+-- hero 0.3-0.7s after the glob lands (projectile_travel_time 0.75, secondary_projectile_time_min/max 0.3/0.7,
+-- horror_eject_range_min/max 250/400, horror_overshoot_range 150), so it can be up after 1.45s and 550 from the hit
+-- hero: wait HORROR_WAIT for it (the old 1.5s: any longer and a level 1-2 root, 1.0-1.5s from 0.75, is over before the
+-- fallback Shriek), then walk up to HORROR_WALK_MAX toward it (about 1s at her 295 move speed) for HORROR_WALK more
+-- seconds. A horror spawns only for a hero hit (horrors_per_hero), so with the glob down
+-- (HORROR_LANDED: the flight 0.75 and 0.2 for the root to show) and no hero rooted none is coming (game 131 t=2871:
+-- rooted=0, no-horror). o: dist (the horror's distance from her, nil when none was found near the spot), graspRange,
+-- elapsed, rooted (the most enemy heroes seen rooted since the cast). Returns "cast", "walk", "wait", "missed" (nobody hit), "none" (no horror
+-- came) or "far" (one came, out of her reach).
+BexRules.HORROR_WAIT = 1.5
+BexRules.HORROR_WALK = 1.0
+BexRules.HORROR_WALK_MAX = 300
+BexRules.HORROR_LANDED = 0.95
+function BexRules.HorrorGraspStep(o)
+	local elapsed = o.elapsed or 0
+	if o.dist == nil then
+		if o.rooted == 0 and elapsed > BexRules.HORROR_LANDED then
+			return "missed"
+		end
+		return elapsed > BexRules.HORROR_WAIT and "none" or "wait"
+	end
+	local range = o.graspRange or 700
+	if o.dist <= range then
+		return "cast"
+	end
+	if o.dist - range <= BexRules.HORROR_WALK_MAX and elapsed <= BexRules.HORROR_WAIT + BexRules.HORROR_WALK then
+		return "walk"
+	end
+	return elapsed > BexRules.HORROR_WAIT and "far" or "wait"
 end
 
 -- How far from the anchor she waits: the clump lands tentacle_pull_to_range 150 from the anchor on the enemies' side,
