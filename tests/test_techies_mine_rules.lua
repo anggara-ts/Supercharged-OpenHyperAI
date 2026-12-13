@@ -172,3 +172,28 @@ T.test("techies mines: one order per spot", function()
 	T.eq(R.OrderStep({ sameSpot = true, age = 1.2, underWay = true }), "new", "a second later it is a new order")
 	T.eq(R.OrderStep({ sameSpot = false, age = 0.2, underWay = true }), "new", "another spot")
 end)
+
+T.test("techies mines: one target spot per plan until a charge is spent or 2 s pass", function()
+	local R = load()
+	T.eq(R.OrderPlan({ has = false }), "new", "no order out")
+	-- Game 134 t=2606-2614: charges 3 on every order, spots 55-100 apart: the second order is kept, not re-aimed.
+	T.eq(R.OrderPlan({ has = true, chargesThen = 3, charges = 3, age = 0.5 }), "keep", "t=2608, 2 s after 2606")
+	T.eq(R.OrderPlan({ has = true, chargesThen = 3, charges = 3, age = 1.9 }), "keep", "still the same plan")
+	T.eq(R.OrderPlan({ has = true, chargesThen = 3, charges = 3, age = 2.0 }), "drop", "2 s without a plant")
+	-- Game 133 t=2290-2299: charges 3 -> 2: a mine went down, the next order is a new plan.
+	T.eq(R.OrderPlan({ has = true, chargesThen = 3, charges = 2, age = 0.6 }), "new", "a charge was spent")
+end)
+
+T.test("techies mines: the fight spot is inside the cast range, not at the edge", function()
+	local R = load()
+	-- Game 134 t=2608: the spot was at dist 800 for range 450; now at most 400 from Techies, on the line to the enemy.
+	local x, y = R.InsideSpot(0, 0, 800, 0, 450)
+	T.near(x, 400, 0.01, "x")
+	T.near(y, 0, 0.01, "y")
+	local x2, y2 = R.InsideSpot(5599, 4614, 5813, 4816, 450)
+	T.ok((x2 - 5599) ^ 2 + (y2 - 4614) ^ 2 <= 400 * 400 + 1, "inside range - 50")
+	-- An enemy already inside: the spot is the enemy's.
+	local x3, y3 = R.InsideSpot(0, 0, 300, 0, 450)
+	T.eq(x3, 300, "near enemy x")
+	T.eq(y3, 0, "near enemy y")
+end)

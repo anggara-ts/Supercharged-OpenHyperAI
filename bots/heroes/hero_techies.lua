@@ -2339,6 +2339,39 @@ function X.OrderMine(loc, kind, from)
 	end
 	local now = DotaTime()
 	local prev = bot._mineOrder
+	local plan = MineRules.OrderPlan({
+		has = prev ~= nil,
+		chargesThen = prev and prev.charges,
+		charges = X.MineCharges(),
+		age = prev and now - prev.at,
+	})
+	if plan == "keep" then
+		-- One target spot per plan: the order is out. Walking or casting: leave it; replaced by another order: send
+		-- it again, silently, to the same spot.
+		if bot:IsCastingAbility() or bot:GetCurrentActionType() == BOT_ACTION_TYPE_USE_ABILITY then
+			return
+		end
+		if now - (prev.sentAt or prev.at) >= MineRules.RESEND_GAP then
+			prev.sentAt = now
+			bot:Action_UseAbilityOnLocation(proximityMinesAbility, prev.loc)
+		end
+		return
+	end
+	if plan == "drop" then
+		pcall(
+			print,
+			string.format(
+				"[SHy-TECHIES] t=%.0f techies mine-order-drop why=no-plant age=%.1f at=%.0f,%.0f charges=%d",
+				now,
+				now - prev.at,
+				prev.loc.x,
+				prev.loc.y,
+				X.MineCharges()
+			)
+		)
+		bot._mineOrder = nil
+		prev = nil
+	end
 	local step = MineRules.OrderStep({
 		sameSpot = prev ~= nil
 			and (prev.loc.x - loc.x) ^ 2 + (prev.loc.y - loc.y) ^ 2 < MineRules.SAME_SPOT * MineRules.SAME_SPOT,
@@ -2353,7 +2386,7 @@ function X.OrderMine(loc, kind, from)
 		bot:Action_UseAbilityOnLocation(proximityMinesAbility, loc)
 		return
 	end
-	bot._mineOrder = { loc = loc, at = now }
+	bot._mineOrder = { loc = loc, at = now, sentAt = now, charges = X.MineCharges() }
 	bot._mineCastAt = now
 	local dist = GetUnitToLocationDistance(bot, loc)
 	local range = proximityMinesAbility:GetCastRange()
@@ -2862,19 +2895,18 @@ function X.PickProximityMine()
 			local alliesNearEnemy = Fu.GetNearbyHeroes(enemyHero, 1200, true, BOT_MODE_NONE)
 			local enemiesNearEnemy = Fu.GetNearbyHeroes(enemyHero, 1200, false, BOT_MODE_NONE)
 			if alliesNearEnemy ~= nil and enemiesNearEnemy ~= nil and #alliesNearEnemy >= #enemiesNearEnemy then
-				local mineSpot = enemyHero:GetExtrapolatedLocation(0.5)
-				if GetUnitToLocationDistance(bot, mineSpot) < castRange + 100 then
-					bot._mineFrom = "fight"
-					return BOT_ACTION_DESIRE_HIGH, mineSpot
+				-- The mine's own cast range (450), not castRange (the attack-range rule: 800): a spot at 800 made
+				-- him walk 350 while the spot moved with the enemy (game 134 t=2606-2614).
+				local mineRange = proximityMinesAbility:GetCastRange()
+				if mineRange == nil or mineRange < 100 then
+					mineRange = 450
 				end
-				mineSpot = Fu.Utils.GetOffsetLocationTowardsTargetLocation(
-					bot:GetLocation(),
-					enemyHero:GetLocation(),
-					castRange
-				)
-				if GetUnitToLocationDistance(bot, mineSpot) < castRange + 100 then
+				local here = bot:GetLocation()
+				local enemySpot = enemyHero:GetExtrapolatedLocation(0.5)
+				if GetUnitToLocationDistance(bot, enemySpot) < castRange + 100 then
+					local spotX, spotY = MineRules.InsideSpot(here.x, here.y, enemySpot.x, enemySpot.y, mineRange)
 					bot._mineFrom = "fight"
-					return BOT_ACTION_DESIRE_HIGH, mineSpot
+					return BOT_ACTION_DESIRE_HIGH, Vector(spotX, spotY, enemySpot.z or 0)
 				end
 			end
 		end

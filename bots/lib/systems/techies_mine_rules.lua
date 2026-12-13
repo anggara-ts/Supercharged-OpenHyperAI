@@ -88,6 +88,37 @@ function TechiesMineRules.OrderStep(o)
 	return "resend"
 end
 
+-- One target spot per mine order (game 133 t=2290-2299 and game 134 t=2606-2614: the fight branch re-aimed at a
+-- moving enemy every think and sent 4 to 6 orders to spots 55-100 apart with the charges unchanged, so the walk
+-- restarted each time and no mine went down). o: has (an order is out), chargesThen (charges when it was sent),
+-- charges (now), age (seconds since it was sent). Returns "new" (no order out, or its charge was spent: a new spot
+-- may be picked), "keep" (same spot, no new log) or "drop" (PLAN_SECONDS without a plant: log it, pick anew).
+function TechiesMineRules.OrderPlan(o)
+	if not o.has or (o.charges or 0) < (o.chargesThen or 0) then
+		return "new"
+	end
+	if (o.age or 0) >= TechiesMineRules.PLAN_SECONDS then
+		return "drop"
+	end
+	return "keep"
+end
+-- A kept order that something replaced is sent again after this many seconds.
+TechiesMineRules.RESEND_GAP = 0.3
+
+-- The fight branch's aimed mine: a point on the line from Techies (bx, by) to the enemy (ex, ey), at most
+-- range - INSIDE_MARGIN from Techies (the mine's real cast range 450, not the 800 of the attack-range rule), so the
+-- cast starts at once. Returns x, y.
+TechiesMineRules.INSIDE_MARGIN = 50
+function TechiesMineRules.InsideSpot(bx, by, ex, ey, range)
+	local dx, dy = ex - bx, ey - by
+	local len = math.sqrt(dx * dx + dy * dy)
+	local reach = range - TechiesMineRules.INSIDE_MARGIN
+	if len <= reach or len < 1 then
+		return ex, ey
+	end
+	return bx + dx / len * reach, by + dy / len * reach
+end
+
 -- The game numbers (game files above). COOLDOWN is the wait between two mines; a charge comes back every
 -- RESTORE[level] seconds.
 TechiesMineRules.COOLDOWN = 0.25
