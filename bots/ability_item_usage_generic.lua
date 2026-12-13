@@ -1999,6 +1999,14 @@ local function ConsiderItems()
 		if ForeignItems.FORAGE[forageName] and ForeignItems.Check(bot, forage) then
 			forageName = nil
 		end
+		-- A mushroom in Usage.EatForage's 60s backoff (eats that consumed nothing) is not ordered here either. Live
+		-- game 2026-12-13: Visage's Toadstool was refused ("Ability is not owned by specified unit") and this loop
+		-- ordered it on every item think for 5 minutes (~7 orders a second) while the backoff line said 60s; the
+		-- return below also skipped all his other items for that time.
+		local forageFail = forageName ~= nil and bot._forageFail ~= nil and bot._forageFail[forageName] or nil
+		if forageFail ~= nil and DotaTime() < (forageFail.untilAt or 0) then
+			forageName = nil
+		end
 		if
 			forageName == "item_foragers_stats"
 			or forageName == "item_foragers_health"
@@ -2025,8 +2033,7 @@ local function ConsiderItems()
 				end
 			else
 				-- Same order as Usage.EatForage (#116: the Ringcap and the Toadstool on self, the Nut no-target).
-				local fail = bot._forageFail ~= nil and bot._forageFail[forageName] or nil
-				Usage.ForageOrder(forage, Usage.ForageHow(forageName, fail ~= nil and fail.total or 0))
+				Usage.ForageOrder(forage, Usage.ForageHow(forageName, forageFail ~= nil and forageFail.total or 0))
 				return BOT_ACTION_DESIRE_NONE
 			end
 		end
