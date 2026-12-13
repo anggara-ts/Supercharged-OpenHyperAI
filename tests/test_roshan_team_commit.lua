@@ -59,3 +59,15 @@ T.test("ShouldAdopt: no join when stale, ended, elsewhere, outside the ring or u
 		T.eq(why, case[2], "why: " .. case[2])
 	end
 end)
+
+T.test("ShouldStamp: an own commit stamps every think, a joined one never", function()
+	local C = module()
+	T.eq(C.ShouldStamp({ committed = true, joined = false }), true, "own commit")
+	T.eq(C.ShouldStamp({ committed = true, joined = true }), false, "joined commit does not re-stamp")
+	T.eq(C.ShouldStamp({ committed = false, joined = false }), false, "not committed")
+	-- The same bot commits first again 300 s later: it stamps again, so the stamp is fresh and the others join.
+	T.eq(C.ShouldStamp({ committed = true, joined = false }), true, "second take, same bot")
+	T.eq((C.ShouldAdopt(keeperStamp({ stampAt = 2014, now = 2014.1 }))), true, "joins the second take")
+	-- Another bot's commit time still runs 25 s after it left the take: its stamp stops being refreshed and goes stale.
+	T.eq((C.ShouldAdopt(keeperStamp({ now = 1714 + C.FRESH + 0.5 }))), false, "left the take: nobody joins")
+end)
