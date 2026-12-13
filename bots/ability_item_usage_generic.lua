@@ -7137,6 +7137,16 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		then
 			tpLocation = Usage.GetPushTPLocation(pushLane)
 		end
+		-- #388 (live game 131, Huskar t=2251 TP'd to the top T2 while the mid T2 had theirTake=3): no push TP while the
+		-- team's defend forecast is pre-defend at another lane (DefendForecast.PushTpRefused, tp-skip why=pre-defend-other).
+		if
+			tpLocation ~= nil
+			and GetUnitToLocationDistance(bot, tpLocation) > tpDistance - 600
+			and GetAmountAlongLane(pushLane, tpLocation).amount > laneAmount.amount
+			and require(GetScriptDirectory() .. "/lib/systems/defend_forecast").PushTpRefused(bot, pushLane)
+		then
+			tpLocation = nil
+		end
 		if
 			tpLocation ~= nil
 			and GetUnitToLocationDistance(bot, tpLocation) > tpDistance - 600

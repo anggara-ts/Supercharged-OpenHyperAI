@@ -395,6 +395,45 @@ function DefendForecastRules.PushCap(act, desire)
 	return math.min(desire or 0, DefendForecastRules.PUSH_CAP), true
 end
 
+-- The team gate for a new push elsewhere: a strength push window (strength_push.lua) and a push TP (item_tpscroll's
+-- push TP). Maintainer (live game 131, 37:00): "min 37 dire mid t2 is pushed but dire team went top instead". Dire, t=2245:
+-- `forecast-lane lane=mid tier=2 enemies=4 why=group-near trade=pre-defend theirTake=3`, and in the same second
+-- `strength-push why=late-even lane=3` pulled Keeper, TA, Bex and Huskar to the bottom T3; t=2251 Huskar TP'd to the
+-- top T2 (`tpscroll why=前往推塔:tower_top`). Neither may start while the team's trade is pre-defend and either:
+--   - "take": the enemy takes the tower within PRE_DEFEND_TAKE seconds (theirTake), or
+--   - "heroes": the forecast sees 3+ enemy heroes at it now (group-near / tower-fell, not a held forecast).
+-- A push on the forecast lane itself meets that group and is not gated (otherLane == lane). A forecast older than
+-- PRE_DEFEND_AGE seconds is not used (nobody ticked it). Choices, not game data. s:
+--   lane, why, enemies, held   the team's forecast (nil lane: none)
+--   decision, theirTake        its trade and the enemy's take time (seconds)
+--   age                        seconds since the forecast was read
+--   otherLane                  the lane the caller goes to (nil: any lane)
+-- Returns "take" | "heroes", or nil.
+DefendForecastRules.PRE_DEFEND_TAKE = 15
+DefendForecastRules.PRE_DEFEND_AGE = 2
+function DefendForecastRules.PreDefendGate(s)
+	if s == nil or s.lane == nil or s.decision ~= "pre-defend" then
+		return nil
+	end
+	if (s.age or math.huge) > DefendForecastRules.PRE_DEFEND_AGE then
+		return nil
+	end
+	if s.otherLane ~= nil and s.otherLane == s.lane then
+		return nil
+	end
+	if (s.theirTake or math.huge) <= DefendForecastRules.PRE_DEFEND_TAKE then
+		return "take"
+	end
+	if
+		not s.held
+		and (s.why == "group-near" or s.why == "tower-fell")
+		and (s.enemies or 0) >= DefendForecastRules.MIN_GROUP
+	then
+		return "heroes"
+	end
+	return nil
+end
+
 -- Farm a camp during a forecast hold. Maintainer (live game on build 77ed2d5, 2026-12-13): "yes farm nearby camp is
 -- better than idle waiting". That game, t=1973-2002: Dire's Templar Assassin, Huskar, Keeper and Bex stood ~20s at the
 -- mid T2 (`forecast-hold why=wait wave=0 heroes=0`) until `forecast-end why=gone`. Map-scale choices, not game data:

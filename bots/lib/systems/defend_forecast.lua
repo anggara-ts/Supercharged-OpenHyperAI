@@ -28,6 +28,8 @@
 --   forecast-farm camp= dist= theirTake= back= hp= (a sent bot farms a camp near the hold spot instead of standing)
 --   forecast-farm-end why=recall|enemy|ended|cleared|hp|stayer secs= back=
 --   forecast-farm-skip why=recall|camp|stayer|hp|enemy camp= dist= theirTake= (a waiting bot that does not farm)
+-- The team gate (TeamPreDefend): [SHy-PUSH] strength-skip why=pre-defend lane= theirTake= gate= (strength_push.lua),
+-- [SHy-TP] tp-skip why=pre-defend-other lane= defendLane= gate= (a refused push TP).
 local DefendForecast = {}
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
@@ -847,6 +849,69 @@ function DefendForecast.PushDesire(bot, desire)
 		return desire, false
 	end
 	return Rules.PushCap(CurrentAct(bot), desire)
+end
+
+-- The team's pre-defend gate (Rules.PreDefendGate; live game 131): a read of the team's last forecast, no tick (the
+-- defend desire of every bot ticks it each second). otherLane: the lane the caller sends bots to (nil: any). Returns
+-- why ("take" | "heroes"), the forecast lane, theirTake, the forecast's age and its enemies; nil when the gate is open.
+-- Read by the strength push (strength_push.lua, strength-skip why=pre-defend) and the push TP (PushTpRefused below).
+function DefendForecast.TeamPreDefend(team, otherLane)
+	local st = teams[team or GetTeam()]
+	local forecast = st ~= nil and st.forecast or nil
+	if forecast == nil then
+		return nil
+	end
+	local age = DotaTime() - (st.at or -999)
+	local why = Rules.PreDefendGate({
+		lane = forecast.lane,
+		why = forecast.why,
+		enemies = forecast.enemies,
+		held = forecast.held == true,
+		decision = st.decision,
+		theirTake = st.theirTake,
+		age = age,
+		otherLane = otherLane,
+	})
+	if why == nil then
+		return nil
+	end
+	return why, forecast.lane, st.theirTake, age, forecast.enemies
+end
+-- The lane name for a log.
+function DefendForecast.LaneName(lane)
+	return LANE_NAMES[lane] or tostring(lane)
+end
+-- A take time for a log: whole seconds, "-" when unknown.
+function DefendForecast.TakeText(take)
+	return (take ~= nil and take ~= math.huge) and string.format("%.0f", take) or "-"
+end
+
+-- The push TP gate (ability_item_usage_generic.lua, item_tpscroll's push TP "前往推塔"): true when the team's
+-- forecast is pre-defend at another lane (TeamPreDefend); the bot walks, or its defend mode TPs it to the tower when
+-- the defend rules send it. [SHy-TP] tp-skip why=pre-defend-other, at most every 5s per bot.
+function DefendForecast.PushTpRefused(bot, pushLane)
+	local why, lane, theirTake, age, enemies = DefendForecast.TeamPreDefend(GetTeam(), pushLane)
+	if why == nil then
+		return false
+	end
+	if DotaTime() >= (bot._preDefendTpLogAt or -999) then
+		bot._preDefendTpLogAt = DotaTime() + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-TP] t=%.0f %s tp-skip why=pre-defend-other lane=%s defendLane=%s gate=%s theirTake=%s enemies=%d age=%.0f",
+				DotaTime(),
+				ShortName(bot),
+				DefendForecast.LaneName(pushLane),
+				DefendForecast.LaneName(lane),
+				why,
+				DefendForecast.TakeText(theirTake),
+				enemies or 0,
+				age
+			)
+		)
+	end
+	return true
 end
 
 -- Enemy creeps within DefendLaneRules.TOWER_RADIUS of a tower, counted twice a second per spot.
