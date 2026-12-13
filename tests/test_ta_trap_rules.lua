@@ -450,6 +450,89 @@ T.test("ta meld: game 132 - leave the hide when hit, seen, bumped into, or after
 	T.eq(select(2, M.ShouldBreak(hideTick({ secs = 1, nearest = math.huge }))), "hold", "too soon to call it clear")
 end)
 
+-- Game 132 request (maintainer: "do TA hunt lone enemy? she may put trap behind the target, blink to near enemy so
+-- that they are inside TA attack range then meld and hit them. spring trap when they try to escape"):
+-- bots/lib/systems/ta_hunt_rules.lua.
+local function hunt()
+	T.stub.reset({ hero = "npc_dota_hero_templar_assassin" })
+	return require(GetScriptDirectory() .. "/lib/systems/ta_hunt_rules")
+end
+
+local function pickState(enemy, extra)
+	local e = { ok = true, dist = 1500, hp = 500, burst = 600, others = 0 }
+	for key, value in pairs(enemy or {}) do
+		e[key] = value
+	end
+	local s = { hp = 0.8, attackRange = 550, blinkReady = true, meldReady = true, enemies = { e } }
+	for key, value in pairs(extra or {}) do
+		s[key] = value
+	end
+	return s
+end
+
+T.test("ta hunt: game 132 - the lone pick takes a lone enemy her Meld burst kills, in Blink reach", function()
+	local H = hunt()
+	T.eq(H.Burst(100, 150, 1.0, 3), 550, "the Meld hit plus 3 hits in 3 s")
+	T.eq(H.Burst(100, 150, 0, 3), 250, "no attack speed read: the Meld hit only")
+	local index, why = H.PickTarget(pickState())
+	T.eq(index, 1)
+	T.eq(why, "pick")
+	T.eq(select(2, H.PickTarget(pickState(nil, { hp = 0.5 }))), "hp", "she needs more than half her HP")
+	T.eq(select(2, H.PickTarget(pickState(nil, { meldReady = false }))), "no-meld")
+	T.eq(select(2, H.PickTarget(pickState({ others = 1 }))), "not-alone")
+	T.eq(select(2, H.PickTarget(pickState({ towerNear = true }))), "tower")
+	T.eq(select(2, H.PickTarget(pickState({ hp = 700 }))), "tough", "it survives the burst")
+	T.eq(select(2, H.PickTarget(pickState(nil, { blinkReady = false }))), "far", "1500 away without Blink")
+	T.eq((H.PickTarget(pickState({ dist = 800 }, { blinkReady = false }))), 1, "walking reach: range + 300")
+	T.eq(select(2, H.PickTarget(pickState({ ok = false }))), "none")
+	local two = pickState()
+	two.enemies[2] = { ok = true, dist = 1000, hp = 200, burst = 600, others = 0 }
+	T.eq((H.PickTarget(two)), 2, "the surer kill first")
+end)
+
+T.test("ta hunt: game 132 - she lands on the far side from its escape, the trap springs as it runs", function()
+	local H = hunt()
+	local spot, side = H.LandingSpot({ x = 0, y = 0 }, { x = 1, y = 0 }, { x = -1000, y = 0 }, 500)
+	T.eq(side, "far", "its home is +x: she lands on -x, it runs into the trap")
+	T.near(spot.x, -400, 1e-6, "0.8 of her attack range from it")
+	spot, side = H.LandingSpot({ x = 0, y = 0 }, { x = -1, y = 0 }, { x = -1000, y = 0 }, 500)
+	T.eq(side, "near", "the far side is past the 1200 Blink range: the near side")
+	T.near(spot.x, -400, 1e-6)
+	T.eq(H.LandingSpot({ x = 0, y = 0 }, nil, { x = -2000, y = 0 }, 500), nil, "out of Blink reach")
+	local base = { trapDist = 200, trapDistSoon = 250, taDist = 400, taDistSoon = 450, attackRange = 550 }
+	T.eq(select(2, H.ShouldSpring(base)), "away", "inside and walking away from her")
+	base.taDistSoon = 600
+	T.eq(select(2, H.ShouldSpring(base)), "range", "about to leave her attack range")
+	base.taDistSoon = 380
+	T.eq((H.ShouldSpring(base)), false, "walking toward her: let it charge")
+	base.trapDist = 500
+	base.taDistSoon = 600
+	T.eq((H.ShouldSpring(base)), false, "not inside the trap")
+end)
+
+T.test("ta hunt: game 132 - the pick ends on a kill, gives up when help comes or she is hurt", function()
+	local H = hunt()
+	local s = { phase = "charge", secs = 1, targetOk = true, others = 0, hp = 0.8, retreatHp = 0.3, dist = 900 }
+	s.attackRange = 550
+	T.eq(H.StepWhy(s), nil, "charging, all fine")
+	s.others = 1
+	T.eq(H.StepWhy(s), "abort-help", "a second enemy before the Blink")
+	s.others, s.targetOk = 0, false
+	T.eq(H.StepWhy(s), "abort-target")
+	s.targetOk, s.hp = true, 0.2
+	T.eq(H.StepWhy(s), "abort-hp")
+	s.hp, s.targetDead = 0.8, true
+	T.eq(H.StepWhy(s), "kill")
+	s.targetDead, s.phase, s.dist = false, "hit", 500
+	T.eq(H.StepWhy(s), nil, "hitting it")
+	s.others = 2
+	T.eq(H.StepWhy(s), nil, "after the Blink a second enemy does not stop the hits")
+	s.dist = 1300
+	T.eq(H.StepWhy(s), "escaped", "out of her range by 700+")
+	s.dist, s.secs = 500, H.HIT_TIME
+	T.eq(H.StepWhy(s), "escaped", "time is up")
+end)
+
 local function enemy(extra)
 	local e = { dist = 200, distSoon = 250, ourDist = 900, ourDistSoon = 900, chased = false, low = false }
 	for key, value in pairs(extra or {}) do

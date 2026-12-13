@@ -7,6 +7,7 @@ local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
 local TrapRules = require(GetScriptDirectory() .. "/lib/systems/ta_trap_rules")
 local TrapState = require(GetScriptDirectory() .. "/lib/systems/ta_trap_state")
 local MeldHide = require(GetScriptDirectory() .. "/lib/systems/ta_meld_rules")
+local TaHunt = require(GetScriptDirectory() .. "/lib/systems/ta_hunt_rules")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -132,6 +133,10 @@ function X.SkillsComplement()
 	if X.MeldHideTick() then
 		return
 	end
+	-- Lone pick (#390, game 132 request): a pick that outlived its cast hold goes on (or ends) here.
+	if X.LonePickTick() then
+		return
+	end
 	X.TAConsiderTarget()
 	if Fu.CanNotUseAbility(bot) or bot:HasModifier("modifier_templar_assassin_meld") then
 		return
@@ -142,6 +147,9 @@ function X.SkillsComplement()
 	mpRatio = context.mp
 	hpRatio = context.hp
 	if X.ConsiderMeldHide() then
+		return
+	end
+	if X.ConsiderLonePick() then
 		return
 	end
 	if midTrapLocation == nil then
@@ -509,6 +517,267 @@ function X.MeldHideTick()
 end
 function X.CastHoldTick()
 	pcall(X.MeldHideTick)
+	pcall(X.LonePickTick)
+end
+-- Lone pick (#390, maintainer, live game 132: "do TA hunt lone enemy? she may put trap behind the target, blink to near
+-- enemy so that they are inside TA attack range then meld and hit them. spring trap when they try to escape").
+-- TaHunt.PickTarget finds an enemy hero alone (no other within 1200, no enemy tower within 900) that her Meld hit plus
+-- 3 s of hits kills, in reach (attack range + 300, or with a ready Blink). Steps, all under the cast hold
+-- (bot._castHoldUntil: our mode Thinks and the item think pause, X.CastHoldTick runs) and the outpost mode's hold
+-- (bot._taPickHoldUntil, mode_outpost_generic.lua: no order from Valve's modes either):
+--   charge  a Psionic Trap TRAP_BEHIND behind the target on its escape path (TrapRules.EscapeSpot toward its tower or
+--           Ancient), charging up to TaHunt.CHARGE_WAIT; abort when a second enemy comes, the target is lost or she
+--           drops to PICK_RETREAT_HP
+--   blink   to TaHunt.LandingSpot (the far side from its escape, so it runs into the trap), unless already in range
+--   meld    Meld (cast point 0) and the attack order at once; the hit ends Meld for the bonus damage and armor cut
+--   hit     keep attacking; the trap springs when the target is inside and walks away or leaves her range (TrapThink,
+--           TaHunt.ShouldSpring); kill, escaped or abort ends it.
+-- [SHy-TA] lone-pick start target= dist= trap=yes|no blink=yes|no and lone-pick end why= secs= targetHp0= targetHp1=
+-- trapSprung= trapHit=.
+local PICK_SCAN_EVERY = 0.5
+local PICK_COOLDOWN = 15
+local PICK_RETREAT_HP = 0.3
+local PICK_MODE_WAIT = 1.0
+function X.PickTargetOk(target)
+	return Fu.IsValidHero(target)
+		and target:CanBeSeen()
+		and not target:IsInvulnerable()
+		and not target:IsAttackImmune()
+		and not Fu.IsSuspiciousIllusion(target)
+end
+function X.PickOthers(target)
+	local others = 0
+	for _, enemy in pairs(Fu.GetEnemiesNearLoc(target:GetLocation(), TaHunt.ALONE_RADIUS)) do
+		if enemy ~= target then
+			others = others + 1
+		end
+	end
+	return others
+end
+function X.PickTowerNear(target, homes)
+	local location = target:GetLocation()
+	for _, home in ipairs(homes) do
+		local dx, dy = home.x - location.x, home.y - location.y
+		if dx * dx + dy * dy <= TaHunt.TOWER_RADIUS * TaHunt.TOWER_RADIUS then
+			return true
+		end
+	end
+	return false
+end
+function X.ConsiderLonePick()
+	local now = DotaTime()
+	if bot._taPick ~= nil or bot._taMeldHide ~= nil or now < (bot._taPickNextAt or -1) or Fu.IsRetreating(bot) then
+		return false
+	end
+	bot._taPickNextAt = now + PICK_SCAN_EVERY
+	local enemyHeroes = Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE)
+	if #enemyHeroes == 0 then
+		return false
+	end
+	local homes = X.EnemyHomes()
+	local blinkReady = Fu.CanBlinkDagger(bot)
+	local raw = TaHunt.Burst(
+		bot:GetAttackDamage(),
+		meldAbility:GetSpecialValueInt("bonus_damage"),
+		bot:GetSecondsPerAttack(),
+		TaHunt.BURST_WINDOW
+	)
+	local enemies, handles = {}, {}
+	for _, enemy in pairs(enemyHeroes) do
+		if Fu.IsValidHero(enemy) then
+			local ok = X.PickTargetOk(enemy)
+			enemies[#enemies + 1] = {
+				ok = ok,
+				dist = GetUnitToUnitDistance(bot, enemy),
+				hp = enemy:GetHealth(),
+				burst = ok and enemy:GetActualIncomingDamage(raw, DAMAGE_TYPE_PHYSICAL) or 0,
+				others = ok and X.PickOthers(enemy) or 0,
+				towerNear = ok and X.PickTowerNear(enemy, homes),
+			}
+			handles[#enemies] = enemy
+		end
+	end
+	local index, why = TaHunt.PickTarget({
+		hp = Fu.GetHP(bot),
+		attackRange = bot:GetAttackRange(),
+		blinkReady = blinkReady,
+		meldReady = meldAbility:IsFullyCastable() and bot:GetMana() >= meldAbility:GetManaCost(),
+		enemies = enemies,
+	})
+	if index == nil then
+		-- A lone enemy in reach that she would not kill or that stands by its tower (20 s per reason).
+		if why == "tough" or why == "tower" then
+			X.TrapLog("pickskip" .. why, 20, "lone-pick skip why=%s hp=%.2f", why, Fu.GetHP(bot))
+		end
+		return false
+	end
+	local target = handles[index]
+	local location = target:GetLocation()
+	local targetPos = { x = location.x, y = location.y }
+	local myLocation = bot:GetLocation()
+	local myPos = { x = myLocation.x, y = myLocation.y }
+	local home = TrapRules.EscapeHome(targetPos, homes, myPos)
+	bot._taPick = {
+		target = target,
+		phase = "charge",
+		at = now,
+		phaseAt = now,
+		home = home,
+		targetHp0 = Fu.GetHP(target),
+		deaths = GetHeroDeaths(bot:GetPlayerID()) or 0,
+	}
+	local pick = bot._taPick
+	-- The trap behind it: TRAP_BEHIND on its escape path (a lead that gives that distance at its speed).
+	if psionicTrapAbility:IsFullyCastable() then
+		local speed = math.max(target:GetCurrentMovementSpeed(), 100)
+		local castPoint = psionicTrapAbility:GetCastPoint()
+		local spot, ahead = TrapRules.EscapeSpot(
+			targetPos,
+			nil,
+			home,
+			speed,
+			TaHunt.TRAP_BEHIND / speed - castPoint,
+			psionicTrapAbility:GetCastRange(),
+			myPos,
+			X.IsSpotPassable,
+			castPoint
+		)
+		if spot ~= nil then
+			local at = Vector(spot.x, spot.y, location.z)
+			if X.FightTrap("pick", at, { kind = "escape", ahead = ahead, why = "pick" }) then
+				bot:Action_UseAbilityOnLocation(psionicTrapAbility, at)
+				pick.trap = { x = spot.x, y = spot.y }
+				pick.trapAt = now
+			end
+		end
+	end
+	bot._taPickHoldUntil = now + TaHunt.CHARGE_WAIT + PICK_MODE_WAIT + TaHunt.HIT_TIME + 1
+	bot._castHoldUntil = bot._taPickHoldUntil
+	X.TrapLog(
+		nil,
+		0,
+		"lone-pick start target=%s dist=%.0f hp=%.2f trap=%s blink=%s",
+		string.gsub(target:GetUnitName(), "npc_dota_hero_", ""),
+		GetUnitToUnitDistance(bot, target),
+		pick.targetHp0,
+		pick.trap ~= nil and "yes" or "no",
+		blinkReady and "yes" or "no"
+	)
+	return true
+end
+function X.EndLonePick(why)
+	local pick = bot._taPick
+	local now = DotaTime()
+	bot._taPick = nil
+	bot._taPickHoldUntil = nil
+	bot._castHoldUntil = nil
+	bot._taPickNextAt = now + PICK_COOLDOWN
+	local target = pick.target
+	local targetHp = 0
+	if target ~= nil and not target:IsNull() and target:IsAlive() and target:CanBeSeen() then
+		targetHp = Fu.GetHP(target)
+	end
+	X.TrapLog(
+		nil,
+		0,
+		"lone-pick end why=%s secs=%.1f phase=%s targetHp0=%.2f targetHp1=%.2f trapSprung=%s trapHit=%s blinked=%s melded=%s",
+		why,
+		now - pick.at,
+		pick.phase,
+		pick.targetHp0,
+		targetHp,
+		pick.trapSprung and "yes" or "no",
+		pick.trapHit == nil and "-" or (pick.trapHit and "yes" or "no"),
+		pick.blinked and "yes" or "no",
+		pick.meldAt ~= nil and "yes" or "no"
+	)
+end
+-- One think of a running pick (from X.CastHoldTick, or SkillsComplement once the hold lapsed). True while it runs.
+function X.LonePickTick()
+	local pick = bot._taPick
+	if pick == nil then
+		return false
+	end
+	local now = DotaTime()
+	if not bot:IsAlive() or (GetHeroDeaths(bot:GetPlayerID()) or 0) > pick.deaths then
+		X.EndLonePick("died")
+		return false
+	end
+	local target = pick.target
+	local targetDead = target ~= nil and not target:IsNull() and not target:IsAlive()
+	local targetOk = not targetDead and X.PickTargetOk(target)
+	local why = TaHunt.StepWhy({
+		phase = pick.phase == "charge" and "charge" or "hit",
+		secs = now - pick.phaseAt,
+		targetOk = targetOk,
+		targetDead = targetDead,
+		others = targetOk and pick.phase == "charge" and X.PickOthers(target) or 0,
+		hp = Fu.GetHP(bot),
+		retreatHp = PICK_RETREAT_HP,
+		dist = targetOk and GetUnitToUnitDistance(bot, target) or math.huge,
+		attackRange = bot:GetAttackRange(),
+	})
+	if why ~= nil then
+		X.EndLonePick(why)
+		return true
+	end
+	local attackRange = bot:GetAttackRange()
+	if pick.phase == "charge" then
+		local waited = now - pick.phaseAt
+		local charged = pick.trapAt == nil or now - pick.trapAt >= TaHunt.CHARGE_WAIT
+		local held = bot:GetActiveMode() == MELD_HOLD_MODE and now < (bot._outpostHoldUntil or -1)
+		if not charged or not (held or waited >= PICK_MODE_WAIT) then
+			return true
+		end
+		if GetUnitToUnitDistance(bot, target) > attackRange + TaHunt.WALK_IN then
+			local location = target:GetLocation()
+			local myLocation = bot:GetLocation()
+			local homeDir = nil
+			if pick.home ~= nil then
+				homeDir = { x = pick.home.x - location.x, y = pick.home.y - location.y }
+			end
+			local landing = nil
+			if Fu.CanBlinkDagger(bot) then
+				landing = TaHunt.LandingSpot(
+					{ x = location.x, y = location.y },
+					homeDir,
+					{ x = myLocation.x, y = myLocation.y },
+					attackRange
+				)
+			end
+			if landing == nil then
+				X.EndLonePick("abort-far")
+				return true
+			end
+			bot:Action_UseAbilityOnLocation(bot.Blink, Vector(landing.x, landing.y, location.z))
+			pick.blinked = true
+		end
+		pick.phase, pick.phaseAt = "meld", now
+		return true
+	end
+	if pick.phase == "meld" then
+		-- Out of range (no Blink needed, or it landed short): walk in first; Meld breaks on a move.
+		if GetUnitToUnitDistance(bot, target) > attackRange + 50 and now - pick.phaseAt < 2 then
+			if bot:GetAttackTarget() ~= target then
+				bot:Action_AttackUnit(target, true)
+			end
+			return true
+		end
+		if meldAbility:IsFullyCastable() then
+			bot:Action_UseAbility(meldAbility)
+			bot:ActionQueue_AttackUnit(target, true)
+			pick.meldAt = now
+		else
+			bot:Action_AttackUnit(target, true)
+		end
+		pick.phase, pick.phaseAt = "hit", now
+		return true
+	end
+	-- hit: keep the attack order on the target (not re-issued while she swings at it).
+	if now - pick.phaseAt > 0.5 and bot:GetAttackTarget() ~= target then
+		bot:Action_AttackUnit(target, true)
+	end
+	return true
 end
 function X.ConsiderW()
 	local enemyTowers = bot:GetNearbyTowers(888, true)
@@ -861,6 +1130,30 @@ function X.TrapThink(minion, selfTrapAbility)
 		spare = push and maxTraps - #X.LiveTrapRecords(now) >= TrapRules.RESERVE,
 		retire = record.retire,
 	})
+	-- A lone-pick trap (#390, game 132 request): it also springs when the pick's target is inside and walks away from
+	-- her or out of her attack range (TaHunt.ShouldSpring); the pick's end line says whether it was sprung on the target.
+	local pick = bot._taPick
+	if record.cast == "pick" and pick ~= nil then
+		for i, enemy in ipairs(enemyHandles) do
+			if enemy == pick.target then
+				local soon = enemy:GetExtrapolatedLocation(TRAP_LOOK_AHEAD)
+				local pickSpring, pickWhy = TaHunt.ShouldSpring({
+					trapDist = enemies[i].dist,
+					trapDistSoon = enemies[i].distSoon,
+					taDist = GetUnitToUnitDistance(bot, enemy),
+					taDistSoon = GetUnitToLocationDistance(bot, soon),
+					attackRange = bot:GetAttackRange(),
+				})
+				if not spring and pickSpring then
+					spring, why, index = true, "pick-" .. pickWhy, i
+				end
+				if spring then
+					pick.trapHit = enemies[i].dist <= TrapRules.TRAP_RADIUS
+				end
+			end
+		end
+		pick.trapSprung = pick.trapSprung or spring
+	end
 	local enemyName = "-"
 	if index ~= nil and enemyHandles[index] ~= nil then
 		enemyName = string.gsub(enemyHandles[index]:GetUnitName(), "npc_dota_hero_", "")
