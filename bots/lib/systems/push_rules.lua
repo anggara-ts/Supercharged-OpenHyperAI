@@ -1075,9 +1075,10 @@ PushRules.FINISH_REAL_HP = 0.25
 PushRules.FINISH_REAL_WINDOW = 3
 PushRules.FINISH_REAL_MIN_SPAN = 2
 function PushRules.FinishArmDamage(s)
-	-- Nobody hits it (s.hitting 0; nil: not read): no arm, the push walks in and hits it first (#12, game 131 t=868:
-	-- Huskar re-armed `finish-tower hp=267 ... real=0 hitting=0 arm=low` at Radiant's bottom T1).
-	if s.hitting ~= nil and s.hitting < 1 then
+	-- A low tower nobody hits (s.hitting 0; nil: not read): no arm, the push walks in and hits it first (#12, game 131
+	-- t=868: Huskar re-armed `finish-tower hp=267 ... real=0 hitting=0 arm=low` at Radiant's bottom T1). The other arms
+	-- need the measured loss already.
+	if s.hitting ~= nil and s.hitting < 1 and (s.hpRatio or 1) < PushRules.FINISH_REAL_HP then
 		return false, "no-real-hits"
 	end
 	if (s.hpRatio or 1) < PushRules.FINISH_REAL_HP then

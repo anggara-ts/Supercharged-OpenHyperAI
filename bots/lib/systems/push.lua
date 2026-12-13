@@ -2775,11 +2775,11 @@ function Push.GetPushDesireHelper(bot, lane)
 			local real5s = Push.TowerRealDamage5s(tower)
 			local armOk, armWhy = PushRules.FinishArmDamage({
 				hpRatio = towerHp / math.max(1, tower:GetMaxHealth()),
+				-- Somebody of ours attacks it now (game 131 fix: Huskar armed at hitting=0).
+				hitting = hitting,
 				towerHp = towerHp,
 				estimate5s = damage5s,
 				real5s = real5s,
-				-- Somebody of ours attacks it now (game 131 fix: Huskar armed at hitting=0).
-				hitting = hitting,
 			})
 			local finish = towerAllies >= 2 and armOk
 			-- The estimate said yes and the measured loss said no (5s per bot and lane).
