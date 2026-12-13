@@ -8,6 +8,9 @@ local pushLogged = {}
 local roshLogged = {}
 local heldLogged = {}
 local LOCK_SECONDS = 20
+local KillWindowRules = require(GetScriptDirectory() .. "/lib/systems/kill_window_rules")
+-- Reincarnation reads per enemy player ID (KillWindow.CountedAlive, #405).
+local reincarnation = {}
 
 local function Now()
 	return DotaTime()
@@ -118,6 +121,91 @@ local function Print(line)
 	pcall(print, line)
 end
 
+-- Does a visible enemy hold the Aegis? Unverified for enemy heroes: the modifier name is not in the game files we
+-- have (a hidden modifier has no tooltip), and an enemy's items may not read (docs/BOT_API_RUNTIME.md). Both are
+-- tried; the aegis-seen line names the read that answered (src=modifier|item), so a game settles it.
+local function AegisRead(hero)
+	local okModifier, hasModifier = pcall(function()
+		return hero:HasModifier("modifier_item_aegis")
+	end)
+	if okModifier and hasModifier == true then
+		return true, "modifier"
+	end
+	local okItem, slot = pcall(function()
+		return hero:FindItemSlot("item_aegis")
+	end)
+	if okItem and type(slot) == "number" and slot >= 0 then
+		return true, "item"
+	end
+	return false, nil
+end
+
+-- IsHeroAlive through the reincarnation hold (KillWindowRules.Step, #405 game 138 74:00): an enemy last seen with the
+-- Aegis, or a Wraith King whose Reincarnation is not known to be on cooldown, still counts alive for the delay after
+-- he falls. Returns the alive value TickRaw counts, and the time he fell when a held death has just run out (the death
+-- then counts from that time). Lines are queued and printed by the logging bot, so none is lost to another bot's tick.
+function KillWindow.CountedAlive(pid, apiAlive, now)
+	local state = reincarnation[pid]
+	if state == nil then
+		local name = HeroName(pid)
+		state = { name = name, wraithKing = name == "skeleton_king", lines = {} }
+		reincarnation[pid] = state
+	end
+	if apiAlive and now >= (state.scanAt or -999) then
+		state.scanAt = now + KillWindowRules.SCAN_EVERY
+		local hero = FindEnemy(pid)
+		if hero ~= nil and hero:IsAlive() then
+			local hasAegis, source = AegisRead(hero)
+			local okLevel, level = pcall(function()
+				return hero:GetLevel()
+			end)
+			if KillWindowRules.NoteSighting(state, now, hasAegis, okLevel and level or nil) and hasAegis then
+				state.lines[#state.lines + 1] =
+					string.format("[SHy-FIGHT] t=%.0f %s aegis-seen %s src=%s", now, TeamLabel(), state.name, source)
+			end
+		end
+	end
+	local alive, event, downFor = KillWindowRules.Step(state, now, apiAlive, state.wraithKing)
+	local heldDownAt = nil
+	if event == "hold" then
+		state.lines[#state.lines + 1] = string.format(
+			"[SHy-FIGHT] t=%.0f %s death %s aegis-pending=yes via=%s hold=%.1fs counted=no",
+			now,
+			TeamLabel(),
+			state.name,
+			state.holdVia,
+			state.holdUntil - now
+		)
+	elseif event == "back" then
+		-- The line the alive-again check prints for an Aegis it did not foresee, plus held=yes.
+		state.lines[#state.lines + 1] = string.format(
+			"[SHy-FIGHT] t=%.0f %s %s %s deadFor=%.0fs push stays held=yes",
+			now,
+			TeamLabel(),
+			state.holdVia == "wk" and "reincarnation" or "aegis",
+			state.name,
+			downFor or 0
+		)
+	elseif event == "expired" then
+		heldDownAt = state.downAt
+		state.lines[#state.lines + 1] = string.format(
+			"[SHy-FIGHT] t=%.0f %s death-held %s via=%s heldFor=%.1fs counted=yes",
+			now,
+			TeamLabel(),
+			state.name,
+			state.holdVia or "?",
+			downFor or 0
+		)
+	end
+	if #state.lines > 0 and ShouldLog() then
+		for _, line in ipairs(state.lines) do
+			Print(line)
+		end
+		state.lines = {}
+	end
+	return alive, heldDownAt
+end
+
 local function Empty()
 	return { fresh = 0, buyback = false, lockLeft = 0, names = "" }
 end
@@ -130,6 +218,8 @@ local function TickRaw()
 	local names = {}
 	for _, pid in pairs(GetTeamPlayers(enemyTeam)) do
 		local alive = IsHeroAlive(pid)
+		local heldDownAt
+		alive, heldDownAt = KillWindow.CountedAlive(pid, alive, now)
 		local slot = enemies[pid]
 		if slot == nil then
 			enemies[pid] = { alive = alive, name = HeroName(pid) }
@@ -213,6 +303,10 @@ local function TickRaw()
 				end
 			elseif slot.pending and slot.backAt ~= nil and now > slot.backAt + 8 then
 				slot.pending = false
+			end
+			-- A held death that ran out counts from when he fell, not from the end of the hold.
+			if heldDownAt ~= nil and not slot.alive and slot.deathAt == now then
+				slot.deathAt = heldDownAt
 			end
 			if not slot.alive and slot.deathAt ~= nil and now < slot.deathAt + (slot.respawnFor or 30) then
 				fresh = fresh + 1
