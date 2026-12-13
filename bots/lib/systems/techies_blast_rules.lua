@@ -46,7 +46,7 @@ TechiesBlastRules.INITIATE2_ALLY_RADIUS = 600
 
 -- Start a fight on two heroes without a kill. o: techiesHp, enemiesIn (enemy heroes inside the blast radius), near (our
 -- other heroes within INITIATE2_ALLY_RADIUS of the landing, Techies not counted), enemies (enemy heroes within 1200 of
--- the landing). Our side needs more heroes there than theirs, Techies left out. Returns ok, why.
+-- the landing). Our side, Techies included, needs more heroes there than theirs: near >= enemies. Returns ok, why.
 -- Game 138: 7 of his 21 deaths came after an initiate-2: six at equal numbers counted with Techies within 1200 (2v2
 -- at t=248, 3v3 at 1218, 1350, 1444 and 2456, 4v4 at 2698; e.g. t=1444 `allies=3 enemies=3`, dead at 1447) and one at
 -- 4v2 counted that way (t=3343, dead at 3352).
@@ -57,7 +57,7 @@ function TechiesBlastRules.Initiate2(o)
 	if (o.enemiesIn or 0) < 2 then
 		return false, "one-hero"
 	end
-	if (o.near or 0) <= (o.enemies or 0) then
+	if (o.near or 0) < (o.enemies or 0) then
 		return false, "outnumbered"
 	end
 	return true, "initiate-2"
