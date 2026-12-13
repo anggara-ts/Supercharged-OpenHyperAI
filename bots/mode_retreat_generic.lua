@@ -521,7 +521,11 @@ local function HardRetreatDesire(lastStand)
 	local madCount = madOut ~= nil and now - madOut.at < 1 and madOut.n or 0
 	enemiesNearby = math.max(0, enemiesNearby - madCount)
 	if madCount > 0 then
-		lastSeen = { table.unpack(lastSeen, 1, math.max(0, #lastSeen - madCount)) }
+		local kept = {}
+		for i = 1, math.max(0, #lastSeen - madCount) do
+			kept[i] = lastSeen[i]
+		end
+		lastSeen = kept
 	end
 	local pressure = math.max(enemiesNearby, #lastSeen)
 	local freeKill = FinishKillExempt("hard-retreat")
