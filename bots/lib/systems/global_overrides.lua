@@ -854,6 +854,17 @@ function CDOTA_Bot_Script:GetAttackRange()
 	end
 	return originalGetAttackRange(self)
 end
+-- Before 12:00 a purchase into a full main inventory sent the Blood Grenade to the backpack (#15, game 132): the guard
+-- parks a branch first so the bought item takes its slot (grenade_guard.lua, [SHy-ITEM] grenade-guard why=buy).
+local originalPurchaseItem = CDOTA_Bot_Script.ActionImmediate_PurchaseItem
+function CDOTA_Bot_Script:ActionImmediate_PurchaseItem(itemName)
+	if DotaTime() < 12 * 60 then
+		pcall(function()
+			require(GetScriptDirectory() .. "/lib/systems/grenade_guard").BeforeBuy(self, itemName)
+		end)
+	end
+	return originalPurchaseItem(self, itemName)
+end
 local originalSwapItems = CDOTA_Bot_Script.ActionImmediate_SwapItems
 -- Gap between two swaps of the same pair of items: the game puts an item moved out of the
 -- backpack on a 6s cooldown, plus 5s, so two routines that want opposite slots for the same
@@ -875,7 +886,9 @@ local SWAP_IN_DURING_FIGHT = {
 	gem = true,
 }
 local function SwapMovesBranchToBackpack(self, fromSlot, toSlot)
-	if toSlot < 6 or toSlot > 8 then
+	-- The grenade guard (grenade_guard.lua) parks a branch so an arriving item does not take the grenade's slot; it
+	-- sets _swapBranchOut around its own swap only.
+	if self._swapBranchOut or toSlot < 6 or toSlot > 8 then
 		return false
 	end
 	local item = self:GetItemInSlot(fromSlot)
@@ -984,15 +997,9 @@ function CDOTA_Bot_Script:ActionImmediate_SwapItems(slotA, slotB)
 	-- A swap that must not wait for the 11s gap (the banner at the enemy base).
 	local urgent = self._swapDespiteCooldown
 	self._swapDespiteCooldown = nil
-	-- The grenade guard (grenade_guard.lua) parks a branch so an arriving item does not take the grenade's slot.
-	local branchOut = self._swapBranchOut
-	self._swapBranchOut = nil
 	-- A branch parked for any other item gets pulled straight back, and that round trip
 	-- leaves it on cooldown. The grenade is the exception: it has to stay throwable.
-	if
-		not branchOut
-		and (SwapMovesBranchToBackpack(self, slotA, slotB) or SwapMovesBranchToBackpack(self, slotB, slotA))
-	then
+	if SwapMovesBranchToBackpack(self, slotA, slotB) or SwapMovesBranchToBackpack(self, slotB, slotA) then
 		LogGrenadeSwap(self, slotA, slotB, "blocked-branch-rule")
 		return nil
 	end
@@ -1069,17 +1076,6 @@ function CDOTA_Bot_Script:ActionImmediate_SwapItems(slotA, slotB)
 		LogGrenadeSwap(self, slotA, slotB, string.format("blocked-fight(enemies=%d)", enemies))
 	end
 	return nil
-end
--- Before 12:00 a purchase into a full main inventory sent the Blood Grenade to the backpack (#15, game 132): the guard
--- parks a branch first so the bought item takes its slot (grenade_guard.lua, [SHy-ITEM] grenade-guard why=buy).
-local originalPurchaseItem = CDOTA_Bot_Script.ActionImmediate_PurchaseItem
-function CDOTA_Bot_Script:ActionImmediate_PurchaseItem(itemName)
-	if DotaTime() < 12 * 60 then
-		pcall(function()
-			require(GetScriptDirectory() .. "/lib/systems/grenade_guard").BeforeBuy(self, itemName)
-		end)
-	end
-	return originalPurchaseItem(self, itemName)
 end
 local originalMethodGetUnitToLocationDistance = CDOTA_Bot_Script.GetUnitToLocationDistance
 function CDOTA_Bot_Script:GetUnitToLocationDistance(unit, location)
