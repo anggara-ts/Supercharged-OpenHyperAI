@@ -11,58 +11,112 @@ local getLocationToLocationDistance = Utils.GetLocationToLocationDistance
 GatherCamp.RADIUS = GatherCampRules.RADIUS
 
 -- Nearest safe camp within GatherCampRules.RADIUS of spot. Ours or covered by our wave
--- (FarmRules.EnemyCampCovered), not ancient, no enemy hero seen within 1600 in the last 5s,
--- not found empty in EMPTY_TTL. Cached PICK_CACHE seconds per bot. Returns { key=, location= } or nil.
--- pit (optional, #404): a camp within RADIUS of the pit also counts, and none beyond GROUP_RING of it
+-- (FarmRules.EnemyCampCovered), not ancient, no enemy hero seen within 1600 in the last 5s (GetLastSeenEnemiesNearLoc
+-- is bounded to 5s), not found empty since the last neutral spawn (GatherCampRules.MarkedEmpty) unless an ally is
+-- clearing it right now. Cached PICK_CACHE seconds per bot and spot. Returns { key=, location= } or nil, and, when
+-- nil, why: { key=, campDist=, pitDist=, reject=, emptyLeft= } for the nearest camp in reach (else the nearest one).
+-- pit (optional, #404): a camp within RADIUS of the pit also counts, and none beyond CAMP_PIT_MAX of it
 -- (GatherCampRules.CampInReach), so the farmer stays in the Roshan group.
 function GatherCamp.Pick(bot, spot, pit)
 	local now = DotaTime()
 	local pick = bot._gatherCampPick
-	if pick ~= nil and now - pick.at < GatherCampRules.PICK_CACHE and now >= pick.at then
-		return pick.camp
+	-- The cache is per spot: the pre-defend wait (DefendForecast) picks around another spot with the same fields.
+	if
+		pick ~= nil
+		and now - pick.at < GatherCampRules.PICK_CACHE
+		and now >= pick.at
+		and (pick.pit == nil) == (pit == nil)
+		and (pick.spot == nil or spot == nil or getLocationToLocationDistance(pick.spot, spot) < 300)
+	then
+		return pick.camp, pick.why
 	end
 	local FarmRules = require(GetScriptDirectory() .. "/lib/systems/farm_rules")
 	local Lane = require(GetScriptDirectory() .. "/lib/dota/index").Lane
 	local enemyAncient = GetAncient(GetOpposingTeam())
 	bot._gatherCampEmpty = bot._gatherCampEmpty or {}
-	local best, bestDist = nil, math.huge
-	for _, spawner in pairs(spot ~= nil and GetNeutralSpawners() or {}) do
-		local location = spawner ~= nil and spawner.location or nil
-		local dist = location ~= nil and getLocationToLocationDistance(location, spot) or math.huge
-		local key = location ~= nil and string.format("%.0f,%.0f", location.x, location.y) or ""
-		local pitDist = (location ~= nil and pit ~= nil) and getLocationToLocationDistance(location, pit) or nil
-		if
-			location ~= nil
-			and dist < bestDist
-			and GatherCampRules.CampInReach(dist, pitDist)
-			and now >= (bot._gatherCampEmpty[key] or -999)
-			and not Fu.Site.IsAncientCamp(spawner)
-			and #(Fu.GetLastSeenEnemiesNearLoc(location, 1600) or {}) == 0
-		then
-			local allowed = not Fu.Site.IsEnemyCamp(spawner)
-			if not allowed and enemyAncient ~= nil then
-				local campLane, laneDist = nil, math.huge
-				for _, candidate in ipairs({ Lane.Top, Lane.Mid, Lane.Bot }) do
-					local along = GetAmountAlongLane(candidate, location)
-					if along ~= nil and along.distance < laneDist then
-						campLane, laneDist = candidate, along.distance
-					end
-				end
-				if campLane ~= nil then
-					local ancientLocation = enemyAncient:GetLocation()
-					allowed = FarmRules.EnemyCampCovered(
-						getLocationToLocationDistance(GetLaneFrontLocation(GetTeam(), campLane, 0), ancientLocation),
-						getLocationToLocationDistance(location, ancientLocation)
-					)
-				end
-			end
-			if allowed then
-				best, bestDist = { key = key, location = location }, dist
+	-- Camps an ally is clearing now (its fresh pick, and it stands at the camp): they have creeps (#404, game 131 27:31:
+	-- Huskar and Dazzle cleared camp 3392,-1408 while Templar Assassin, 800 from it, logged no-camp).
+	local allyClearing = {}
+	for i = 1, #GetTeamPlayers(GetTeam()) do
+		local ally = GetTeamMember(i)
+		if ally ~= nil and ally ~= bot and ally:IsAlive() and GatherCamp.AlreadyClearing(ally) then
+			local allyCamp = ally._gatherCampPick.camp
+			if allyCamp.location ~= nil and GetUnitToLocationDistance(ally, allyCamp.location) <= 800 then
+				allyClearing[allyCamp.key] = true
 			end
 		end
 	end
-	bot._gatherCampPick = { at = now, camp = best }
-	return best
+	local function enemyCamp(spawner, location)
+		if not Fu.Site.IsEnemyCamp(spawner) then
+			return false
+		end
+		if enemyAncient == nil then
+			return true
+		end
+		local campLane, laneDist = nil, math.huge
+		for _, candidate in ipairs({ Lane.Top, Lane.Mid, Lane.Bot }) do
+			local along = GetAmountAlongLane(candidate, location)
+			if along ~= nil and along.distance < laneDist then
+				campLane, laneDist = candidate, along.distance
+			end
+		end
+		if campLane == nil then
+			return true
+		end
+		local ancientLocation = enemyAncient:GetLocation()
+		return not FarmRules.EnemyCampCovered(
+			getLocationToLocationDistance(GetLaneFrontLocation(GetTeam(), campLane, 0), ancientLocation),
+			getLocationToLocationDistance(location, ancientLocation)
+		)
+	end
+	local best, bestDist = nil, math.huge
+	local nearest, nearestInReach = nil, nil
+	for _, spawner in pairs(spot ~= nil and GetNeutralSpawners() or {}) do
+		local location = spawner ~= nil and spawner.location or nil
+		if location ~= nil then
+			local dist = getLocationToLocationDistance(location, spot)
+			if dist < bestDist then
+				local key = string.format("%.0f,%.0f", location.x, location.y)
+				local pitDist = pit ~= nil and getLocationToLocationDistance(location, pit) or nil
+				local reject, emptyLeft = GatherCampRules.CampReject({
+					spotDist = dist,
+					pitDist = pitDist,
+					ancient = Fu.Site.IsAncientCamp(spawner),
+					emptyMark = bot._gatherCampEmpty[key],
+					now = now,
+					allyClearing = allyClearing[key] == true,
+					enemySeen = function()
+						return #(Fu.GetLastSeenEnemiesNearLoc(location, 1600) or {}) > 0
+					end,
+					enemyCamp = function()
+						return enemyCamp(spawner, location)
+					end,
+				})
+				if reject == nil then
+					best, bestDist = { key = key, location = location }, dist
+				elseif best == nil then
+					local why =
+						{ key = key, campDist = dist, pitDist = pitDist, reject = reject, emptyLeft = emptyLeft }
+					if nearest == nil or dist < nearest.campDist then
+						nearest = why
+					end
+					if
+						reject ~= "ring"
+						and reject ~= "reach"
+						and (nearestInReach == nil or dist < nearestInReach.campDist)
+					then
+						nearestInReach = why
+					end
+				end
+			end
+		end
+	end
+	local why = nil
+	if best == nil then
+		why = nearestInReach or nearest or { reject = "none" }
+	end
+	bot._gatherCampPick = { at = now, camp = best, why = why, spot = spot, pit = pit }
+	return best, why
 end
 
 -- Walk to the camp and hit its weakest neutral; false (and the camp marked empty for EMPTY_TTL)

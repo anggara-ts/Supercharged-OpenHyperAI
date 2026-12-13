@@ -182,6 +182,8 @@ local ACK_GRACE = 4
 -- welcome but not waited for: it is neither required nor counted as still walking, so the group
 -- that already gathered does not hold for it (it used to, up to the 40s cap).
 local function RoshanGather(pit, callAge, ackSet)
+	-- #404 (game 131 28:35): the grouped ring, shared with the team commit and the wait-camp limit.
+	local ring = require(GetScriptDirectory() .. "/lib/systems/gather_camp_rules").GROUP_RING
 	ackSet = ackSet or {}
 	local grouped, pending, required = 0, 0, 0
 	local declined = {}
@@ -194,10 +196,10 @@ local function RoshanGather(pit, callAge, ackSet)
 			local acked = ally == bot or (ally:IsBot() and AllyActiveMode(ally) == BOT_MODE_ROSHAN)
 			local inGrace = (callAge or 0) < ACK_GRACE
 			local pid = ally:GetPlayerID()
-			if inGrace and (acked or dist <= 1800) then
+			if inGrace and (acked or dist <= ring) then
 				ackSet[pid] = true
 			end
-			if dist <= 1800 then
+			if dist <= ring then
 				grouped = grouped + 1
 				required = required + 1
 				coming[#coming + 1] = ally
@@ -882,6 +884,15 @@ function Think()
 	local othersWalking = pending > 1800
 	local minimum = math.min(GatherMinimum(), math.max(required, 1))
 	local full = required > 0 and grouped >= required
+	-- A team-mate's commit pulls this bot in too (#404, game 131 28:35): [SHy-ROSH] commit by=team.
+	require(GetScriptDirectory() .. "/lib/systems/roshan_team_commit").Sync(
+		bot,
+		roshanLocation,
+		safe,
+		grouped,
+		required,
+		RoshLog
+	)
 	local committed = bot._roshCommitUntil ~= nil and now < bot._roshCommitUntil
 	-- A short wait lets allies switch into the call. After that, the minimum group goes
 	-- in as soon as nobody else is still walking. The old flat 22s wait was where kill
@@ -972,12 +983,17 @@ function Think()
 				alreadyClearing = alreadyClearing,
 			})
 			local skipWhy = clear and "no-camp" or clearWhy
+			local campWhy = nil
 			if clear then
 				local waitSpot = rally
 				if bot._roshWaitSpotKey == bot._roshGatherAt and bot._roshWaitSpot ~= nil then
 					waitSpot = bot._roshWaitSpot
 				end
-				local camp = GatherCamp.Pick(bot, waitSpot, roshanLocation)
+				local camp
+				camp, campWhy = GatherCamp.Pick(bot, waitSpot, roshanLocation)
+				if camp ~= nil then
+					campWhy = { key = camp.key, reject = "found-empty" }
+				end
 				if camp ~= nil and GatherCamp.Think(bot, camp) then
 					if now >= (bot._roshWaitCampLogAt or -999) then
 						bot._roshWaitCampLogAt = now + 5
@@ -1017,22 +1033,34 @@ function Think()
 					return
 				end
 			end
-			-- Why no camp, once per gather and reason (a walking bot only once it is near the pit).
+			-- Why no camp, once per gather, reason and reject (a walking bot only once it is near the pit). Pick re-runs
+			-- every PICK_CACHE seconds while the bot waits, so a camp that qualifies later is still taken (wait-camp).
+			-- #404 (game 131 27:31): no-camp did not say which filter rejected the camp Huskar and Dazzle then cleared.
 			if skipWhy ~= "walking" or pitDist <= GatherCampRules.HOLD_RANGE then
 				local skipKey = bot._roshGatherAt or now
 				if bot._roshCampSkipKey ~= skipKey then
 					bot._roshCampSkipKey = skipKey
 					bot._roshCampSkipSeen = {}
 				end
-				if not bot._roshCampSkipSeen[skipWhy] then
-					bot._roshCampSkipSeen[skipWhy] = true
+				local reject = campWhy ~= nil and campWhy.reject or "-"
+				local seenKey = skipWhy .. "/" .. reject
+				if not bot._roshCampSkipSeen[seenKey] then
+					bot._roshCampSkipSeen[seenKey] = true
+					local campDist = campWhy ~= nil and campWhy.campDist or nil
+					local campPitDist = campWhy ~= nil and campWhy.pitDist or nil
+					local emptyLeft = campWhy ~= nil and campWhy.emptyLeft or nil
 					RoshLog(
-						"wait-camp-skip why=%s dist=%d moved=%s grouped=%d/%d",
+						"wait-camp-skip why=%s dist=%d moved=%s grouped=%d/%d nearest=%s campDist=%s pitDist=%s reject=%s emptyLeft=%s",
 						skipWhy,
 						math.floor(pitDist),
 						bot._roshMoved ~= nil and string.format("%.0f", bot._roshMoved) or "-",
 						grouped,
-						minimum
+						minimum,
+						campWhy ~= nil and tostring(campWhy.key or "-") or "-",
+						campDist ~= nil and string.format("%.0f", campDist) or "-",
+						campPitDist ~= nil and string.format("%.0f", campPitDist) or "-",
+						reject,
+						emptyLeft ~= nil and emptyLeft > 0 and string.format("%.0f", emptyLeft) or "-"
 					)
 				end
 			end
