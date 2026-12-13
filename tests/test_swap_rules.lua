@@ -36,6 +36,167 @@ T.test("swap rules: pulls the engine keeps, and swaps of other items, are left a
 	T.eq(R.UndonePull(1, "item_ward_observer", 6, "item_tango"), nil, "ward parked for a tango")
 end)
 
+-- Blood Grenade against Iron Branch (game 132; items.txt: grenade ItemCost 50, branch 55).
+T.test("swap rules: before 12:00 a branch reads below the Blood Grenade for every cheapest-slot picker", function()
+	local R = rules()
+	T.ok(R.SwapOutValue("item_branches", 300, 55) < R.SwapOutValue("item_blood_grenade", 300, 50), "5:00")
+	T.ok(R.SwapOutValue("item_branches", -60, 55) < R.SwapOutValue("item_blood_grenade", -60, 50), "pregame")
+	T.eq(R.SwapOutValue("item_branches", 300, 55), 49, "the maintainer's 49")
+	-- From 12:00 the grenade is dead weight and the real costs apply.
+	T.ok(R.SwapOutValue("item_branches", 720, 55) > R.SwapOutValue("item_blood_grenade", 720, 50), "12:00")
+	T.eq(R.SwapOutValue("item_magic_stick", 300, 200), 200, "other items keep their cost")
+end)
+
+local SUPPORT_MAIN = {
+	[0] = "item_tango",
+	[1] = "item_blood_grenade",
+	[2] = "item_branches",
+	[3] = "item_branches",
+	[4] = "item_magic_stick",
+	[5] = "item_faerie_fire",
+}
+
+T.test("swap rules: the guard parks a branch when the grenade sits in a full main inventory", function()
+	local R = rules()
+	T.eq(R.GuardOutSlot(SUPPORT_MAIN, -32), 2, "game 132 t=-32: the first branch")
+	local open = { [0] = "item_tango", [1] = "item_blood_grenade", [2] = "item_branches" }
+	T.eq(R.GuardOutSlot(open, -32), nil, "a free main slot: nothing to do")
+	local noBranch = {
+		[0] = "item_tango",
+		[1] = "item_blood_grenade",
+		[2] = "item_wind_lace",
+		[3] = "item_circlet",
+		[4] = "item_magic_stick",
+		[5] = "item_faerie_fire",
+	}
+	T.eq(R.GuardOutSlot(noBranch, 100), nil, "no branch: nothing is parked")
+	T.eq(R.GuardOutSlot(SUPPORT_MAIN, 720), nil, "12:00: off")
+	T.eq(R.BuyNeedsSlot("item_ward_sentry", SUPPORT_MAIN), true, "a first ward needs a slot")
+	local withWard = { [0] = "item_ward_observer" }
+	T.eq(R.BuyNeedsSlot("item_ward_sentry", withWard), false, "a ward stacks with a ward")
+	T.eq(R.BuyNeedsSlot("item_recipe_magic_wand", SUPPORT_MAIN), false, "a recipe combines")
+	T.eq(R.BuyNeedsSlot("item_tpscroll", SUPPORT_MAIN), false, "the TP scroll has its own slot")
+end)
+
+T.test("swap rules: the fallback takes a branch, then Faerie Fire, then a spare Tango", function()
+	local R = rules()
+	local main = {
+		[0] = "item_tango",
+		[1] = "item_ward_dispenser",
+		[2] = "item_branches",
+		[3] = "item_branches",
+		[4] = "item_magic_stick",
+		[5] = "item_faerie_fire",
+	}
+	T.eq(R.RestoreOutSlot(main, -33), 2, "a branch first")
+	main[2], main[3] = "item_clarity", "item_wind_lace"
+	T.eq(R.RestoreOutSlot(main, 100), 5, "no branch: Faerie Fire")
+	main[5] = "item_tango"
+	T.eq(R.RestoreOutSlot(main, 100), 5, "a second Tango stack")
+	main[5] = "item_boots"
+	T.eq(R.RestoreOutSlot(main, 100), nil, "never the stick, the ward, boots or a single Tango")
+	main[5] = nil
+	T.eq(R.RestoreOutSlot(main, 100), nil, "a free main slot: the game moves the grenade up by itself")
+	T.eq(R.RestoreOutSlot(SUPPORT_MAIN, 720), nil, "12:00: off")
+end)
+
+local function newItem(name)
+	return {
+		GetName = function()
+			return name
+		end,
+		IsNull = function()
+			return false
+		end,
+		GetCurrentCharges = function()
+			return 1
+		end,
+		IsPassive = function()
+			return true
+		end,
+		GetCooldown = function()
+			return 0
+		end,
+	}
+end
+
+-- A support with a real bag: swaps and purchases change it (set on the unit class before the scripts load, so the
+-- swap and purchase wrappers in global_overrides.lua sit in front of them as in game).
+local function supportWithBag(time, main, pack)
+	local unit = T.stub.reset({ hero = "npc_dota_hero_dazzle", slot = 5, time = time })
+	for slot = 0, 5 do
+		unit._items[slot] = main[slot] ~= nil and newItem(main[slot]) or nil
+	end
+	for slot = 6, 8 do
+		unit._items[slot] = pack[slot] ~= nil and newItem(pack[slot]) or nil
+	end
+	unit.FindItemSlot = function(self, name)
+		for slot = 0, 16 do
+			local item = self._items[slot]
+			if item ~= nil and item:GetName() == name then
+				return slot
+			end
+		end
+		return -1
+	end
+	unit.GetGold = function()
+		return 0
+	end
+	CDOTA_Bot_Script.ActionImmediate_SwapItems = function(self, slotA, slotB)
+		self._items[slotA], self._items[slotB] = self._items[slotB], self._items[slotA]
+	end
+	CDOTA_Bot_Script.ActionImmediate_PurchaseItem = function(self, name)
+		for slot = 0, 8 do
+			if self._items[slot] == nil then
+				self._items[slot] = newItem(name)
+				return 0
+			end
+		end
+		return 0
+	end
+	return unit
+end
+
+local function slotName(unit, slot)
+	local item = unit._items[slot]
+	return item ~= nil and item:GetName() or "-"
+end
+
+T.test("grenade guard: a ward bought into a full main inventory takes a branch's slot, not the grenade's", function()
+	local unit = supportWithBag(-32, SUPPORT_MAIN, {})
+	require(GetScriptDirectory() .. "/lib/systems/item")
+	unit:ActionImmediate_PurchaseItem("item_ward_sentry")
+	T.eq(unit:FindItemSlot("item_blood_grenade"), 1, "the grenade stays in main")
+	T.eq(slotName(unit, 2), "item_ward_sentry", "the ward takes the branch's slot")
+	T.eq(slotName(unit, 6), "item_branches", "the branch is parked in the backpack")
+end)
+
+T.test("grenade fallback: a grenade in the backpack comes back over a branch away from enemies", function()
+	local main = {
+		[0] = "item_tango",
+		[1] = "item_ward_dispenser",
+		[2] = "item_branches",
+		[3] = "item_branches",
+		[4] = "item_magic_stick",
+		[5] = "item_faerie_fire",
+	}
+	local unit = supportWithBag(100, main, { [6] = "item_blood_grenade" })
+	local ok, err = T.stub.load("item_purchase_generic")
+	T.ok(ok, "item_purchase_generic loads: " .. tostring(err))
+	local firstError = nil
+	for _ = 1, 8 do
+		T.stub.time = T.stub.time + 1
+		local okThink, thinkErr = pcall(_G.ItemPurchaseThink)
+		if not okThink and firstError == nil then
+			firstError = tostring(thinkErr)
+		end
+	end
+	local note = " (think error: " .. tostring(firstError) .. ")"
+	T.eq(unit:FindItemSlot("item_blood_grenade"), 2, "the grenade is back in main" .. note)
+	T.eq(slotName(unit, 6), "item_branches", "a branch went to the backpack, not the stick or the ward" .. note)
+	T.eq(slotName(unit, 4), "item_magic_stick", "the stick stays" .. note)
+end)
+
 T.test("purchase: a missing Urn for a held Spirit Vessel recipe is bought as its parts", function()
 	T.stub.reset({ hero = "npc_dota_hero_chen", slot = 4 })
 	local Item = require(GetScriptDirectory() .. "/lib/systems/item")

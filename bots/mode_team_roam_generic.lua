@@ -2510,10 +2510,10 @@ function Fu.FindLeastExpensiveItemSlot()
 		then
 			local itemName = bot:GetItemInSlot(slot):GetName()
 			if
-				GetItemCost(itemName) < lowestCost
+				Fu.Item.SwapOutValue(itemName) < lowestCost
 				and not (itemName == "item_ward_observer" or itemName == "item_ward_sentry")
 			then
-				lowestCost = GetItemCost(itemName)
+				lowestCost = Fu.Item.SwapOutValue(itemName)
 				cheapestSlot = slot
 			end
 		end

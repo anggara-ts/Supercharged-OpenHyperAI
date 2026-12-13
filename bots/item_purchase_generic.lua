@@ -470,99 +470,6 @@ local function MainSlotForBackpackItem()
 	end
 	return nil
 end
--- A full bag puts the grenade in the backpack, where it cannot be thrown.
--- The grenade takes a main slot ahead of a branch. Do not pull that branch back out.
-local function PreferBloodGrenadeOverBranch()
-	if VerifyLastSwap then
-		VerifyLastSwap(bot)
-	end
-	local grenadeSlot = bot:FindItemSlot("item_blood_grenade")
-	-- Log every slot change of the grenade with the main inventory and the mode. A move into
-	-- the backpack that no logged swap made was something outside the swap wrapper.
-	if grenadeSlot ~= (bot._grenadeLastSlot or -1) then
-		if grenadeSlot >= 0 or (bot._grenadeLastSlot or -1) >= 0 then
-			local main = {}
-			for slot = 0, 5 do
-				local it = bot:GetItemInSlot(slot)
-				main[#main + 1] = it ~= nil and (string.gsub(it:GetName(), "^item_", "")) or "-"
-			end
-			local pack = {}
-			for slot = 6, 8 do
-				local it = bot:GetItemInSlot(slot)
-				pack[#pack + 1] = it ~= nil and (string.gsub(it:GetName(), "^item_", "")) or "-"
-			end
-			pcall(
-				print,
-				string.format(
-					"[SHy-ITEM] t=%.0f %s grenade-moved from=%d to=%d mode=%s main=%s pack=%s",
-					DotaTime(),
-					(string.gsub(botName, "npc_dota_hero_", "")),
-					bot._grenadeLastSlot or -1,
-					grenadeSlot,
-					tostring(bot:GetActiveMode()),
-					table.concat(main, ","),
-					table.concat(pack, ",")
-				)
-			)
-		end
-		bot._grenadeLastSlot = grenadeSlot
-	end
-	-- Bot item swaps do not take effect in this game build (every checked swap was a no-op), so
-	-- there is nothing to do while the grenade is merely in the backpack. The game moves it
-	-- back up as soon as a main slot frees. From 12:00 a grenade still carried is dead weight:
-	-- sell it at base or drop it elsewhere, away from enemy heroes.
-	if grenadeSlot < 0 or grenadeSlot > 8 or DotaTime() < 12 * 60 then
-		return
-	end
-	if #(bot:GetNearbyHeroes(1200, true, BOT_MODE_NONE) or {}) > 0 then
-		return
-	end
-	local grenade = bot:GetItemInSlot(grenadeSlot)
-	if grenade == nil then
-		return
-	end
-	-- A dropped item can be picked straight back up by the engine (seen with a Clarity).
-	-- Drop it once; if it comes back, only sell it at base from then on.
-	if bot._grenadeDroppedAt ~= nil and DotaTime() - bot._grenadeDroppedAt < 3 then
-		return
-	end
-	if bot._grenadeDroppedAt ~= nil and not bot._grenadeRepickLogged then
-		bot._grenadeRepickLogged = true
-		pcall(
-			print,
-			string.format(
-				"[SHy-ITEM] t=%.0f %s grenade-repicked after=%.0fs",
-				DotaTime(),
-				(string.gsub(botName, "npc_dota_hero_", "")),
-				DotaTime() - bot._grenadeDroppedAt
-			)
-		)
-	end
-	local how
-	if bot:DistanceFromFountain() <= 1600 then
-		bot:ActionImmediate_SellItem(grenade)
-		how = "sold"
-	elseif bot._grenadeDroppedAt == nil then
-		bot:Action_DropItem(grenade, bot:GetLocation())
-		bot._grenadeDroppedAt = DotaTime()
-		how = "dropped"
-	else
-		return
-	end
-	if DotaTime() >= (bot._grenadeDisposeLogAt or -999) then
-		bot._grenadeDisposeLogAt = DotaTime() + 10
-		pcall(
-			print,
-			string.format(
-				"[SHy-ITEM] t=%.0f %s grenade-%s slot=%d",
-				DotaTime(),
-				(string.gsub(botName, "npc_dota_hero_", "")),
-				how,
-				grenadeSlot
-			)
-		)
-	end
-end
 -- Game 037: a backpack item pulled into the main inventory was back in the backpack a few seconds
 -- later, and the routine pulled it again at every swap-pair gap (Night Stalker's Clarity every 12s,
 -- t=1162-1203; Lion's healing lotus every 12s; Hoodwink's Dust every 2 minutes). No Lua routine in
@@ -656,6 +563,174 @@ local function CheckPulls()
 		end
 	end
 	bot._pullWatch = keep
+end
+-- A full bag puts the grenade in the backpack, where it cannot be thrown (games 130-132: an item landing in a full
+-- main inventory sent the grenade out and kept the branches; items.txt 2026-12-11: grenade ItemCost 50, branch 55).
+-- The grenade keeps a main slot ahead of a branch. Defined after CheckPulls: it uses WatchPull and PullBackedOff.
+local function PreferBloodGrenadeOverBranch()
+	if VerifyLastSwap then
+		VerifyLastSwap(bot)
+	end
+	local grenadeSlot = bot:FindItemSlot("item_blood_grenade")
+	-- Log every slot change of the grenade with the main inventory and the mode. A move into
+	-- the backpack that no logged swap made was something outside the swap wrapper.
+	if grenadeSlot ~= (bot._grenadeLastSlot or -1) then
+		if grenadeSlot >= 0 or (bot._grenadeLastSlot or -1) >= 0 then
+			local main = {}
+			for slot = 0, 5 do
+				local it = bot:GetItemInSlot(slot)
+				main[#main + 1] = it ~= nil and (string.gsub(it:GetName(), "^item_", "")) or "-"
+			end
+			local pack = {}
+			for slot = 6, 8 do
+				local it = bot:GetItemInSlot(slot)
+				pack[#pack + 1] = it ~= nil and (string.gsub(it:GetName(), "^item_", "")) or "-"
+			end
+			pcall(
+				print,
+				string.format(
+					"[SHy-ITEM] t=%.0f %s grenade-moved from=%d to=%d mode=%s main=%s pack=%s",
+					DotaTime(),
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					bot._grenadeLastSlot or -1,
+					grenadeSlot,
+					tostring(bot:GetActiveMode()),
+					table.concat(main, ","),
+					table.concat(pack, ",")
+				)
+			)
+		end
+		bot._grenadeLastSlot = grenadeSlot
+	end
+	-- Before 12:00 the grenade guard (grenade_guard.lua) parks a branch before an item lands in a full main
+	-- inventory, so the grenade keeps its slot. If the grenade still ended up in the backpack, swap it back over a
+	-- branch (else Faerie Fire or a spare Tango), but only away from enemy heroes and out of a fight: an item that
+	-- leaves the backpack is muted for 6 s. Swaps do work (#154's pull checks); an earlier note here said they did
+	-- not. The game also moves it back up by itself as soon as a main slot frees (game 131, t=145).
+	-- From 12:00 a grenade still carried is dead weight: sell it at base or drop it elsewhere, away from enemy heroes.
+	Item.GrenadeGuard.Check(bot)
+	local restore = bot._grenadeRestore
+	if restore ~= nil and DotaTime() >= restore.at + 0.5 then
+		-- [SHy-ITEM] grenade-restore: read once, 0.5 s or more after the swap (the next think). A swap the engine
+		-- undoes later still shows as pull-check grenade ... result=reverted (CheckPulls, 1.5 s, 30 s back-off).
+		bot._grenadeRestore = nil
+		local inTo = bot:GetItemInSlot(restore.to)
+		local ok = inTo ~= nil and not inTo:IsNull() and inTo:GetName() == "item_blood_grenade"
+		pcall(
+			print,
+			string.format(
+				"[SHy-ITEM] t=%.0f %s grenade-restore why=fallback out=%s from=%d to=%d enemies=%d mode=%s result=%s after=%.1f",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				restore.out,
+				restore.from,
+				restore.to,
+				restore.enemies,
+				tostring(restore.mode),
+				ok and "ok" or "noop",
+				DotaTime() - restore.at
+			)
+		)
+	end
+	if grenadeSlot >= 6 and grenadeSlot <= 8 and DotaTime() < Item.GrenadeGuard.Rules.GRENADE_KEEP_UNTIL then
+		local now = DotaTime()
+		bot._grenadeInPackSince = bot._grenadeInPackSince or now
+		local tries = bot._grenadeRestoreTries
+		if tries ~= nil and now > tries.untilAt then
+			bot._grenadeRestoreTries, tries = nil, nil
+		end
+		local mode = bot:GetActiveMode()
+		if
+			restore == nil
+			and now >= (bot._grenadeRestoreNext or -999)
+			and now - bot._grenadeInPackSince >= 2
+			and not (tries ~= nil and tries.n >= 2)
+			and not PullBackedOff("item_blood_grenade")
+			and not bot:WasRecentlyDamagedByAnyHero(3.0)
+			and mode ~= BOT_MODE_ATTACK
+			and mode ~= BOT_MODE_RETREAT
+			and mode ~= BOT_MODE_TEAM_ROAM
+			and mode ~= BOT_MODE_DEFEND_ALLY
+			and mode ~= BOT_MODE_EVASIVE_MANEUVERS
+		then
+			bot._grenadeRestoreNext = now + 3
+			local enemies = #(bot:GetNearbyHeroes(1500, true, BOT_MODE_NONE) or {})
+			local out = enemies == 0 and Item.GrenadeGuard.Rules.RestoreOutSlot(Item.GrenadeGuard.MainNames(bot), now)
+			if out then
+				local outItem = bot:GetItemInSlot(out)
+				local grenade = bot:GetItemInSlot(grenadeSlot)
+				tries = tries or { n = 0, untilAt = 0 }
+				tries.n = tries.n + 1
+				tries.untilAt = now + 120
+				bot._grenadeRestoreTries = tries
+				bot:ActionImmediate_SwapItems(grenadeSlot, out)
+				if SwapIssued(grenadeSlot, out) then
+					WatchPull("grenade", grenade, out)
+					bot._grenadeRestore = {
+						at = now,
+						out = outItem ~= nil and outItem:GetName() or "-",
+						from = grenadeSlot,
+						to = out,
+						enemies = enemies,
+						mode = mode,
+					}
+				end
+			end
+		end
+		return
+	end
+	bot._grenadeInPackSince = nil
+	if grenadeSlot < 0 or grenadeSlot > 8 or DotaTime() < 12 * 60 then
+		return
+	end
+	if #(bot:GetNearbyHeroes(1200, true, BOT_MODE_NONE) or {}) > 0 then
+		return
+	end
+	local grenade = bot:GetItemInSlot(grenadeSlot)
+	if grenade == nil then
+		return
+	end
+	-- A dropped item can be picked straight back up by the engine (seen with a Clarity).
+	-- Drop it once; if it comes back, only sell it at base from then on.
+	if bot._grenadeDroppedAt ~= nil and DotaTime() - bot._grenadeDroppedAt < 3 then
+		return
+	end
+	if bot._grenadeDroppedAt ~= nil and not bot._grenadeRepickLogged then
+		bot._grenadeRepickLogged = true
+		pcall(
+			print,
+			string.format(
+				"[SHy-ITEM] t=%.0f %s grenade-repicked after=%.0fs",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				DotaTime() - bot._grenadeDroppedAt
+			)
+		)
+	end
+	local how
+	if bot:DistanceFromFountain() <= 1600 then
+		bot:ActionImmediate_SellItem(grenade)
+		how = "sold"
+	elseif bot._grenadeDroppedAt == nil then
+		bot:Action_DropItem(grenade, bot:GetLocation())
+		bot._grenadeDroppedAt = DotaTime()
+		how = "dropped"
+	else
+		return
+	end
+	if DotaTime() >= (bot._grenadeDisposeLogAt or -999) then
+		bot._grenadeDisposeLogAt = DotaTime() + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-ITEM] t=%.0f %s grenade-%s slot=%d",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				how,
+				grenadeSlot
+			)
+		)
+	end
 end
 -- [SHy-NEUTRAL] madstone (#116): the first neutral item came at 11-19 min in games 050-062 although tier 1 opens at
 -- 0:00. 7.42 rules (resource/localization/dota_english.txt, DOTA_Madstone_Explaination_1/2): "Fully clear a neutral
@@ -854,7 +929,7 @@ local function PromoteBackpackCounters()
 					break
 				end
 				local sName = hItem:GetName()
-				local nCost = GetItemCost(sName)
+				local nCost = Item.SwapOutValue(sName)
 				if
 					nCost < nBestCost
 					and not tPromoteFromBackpack[sName]
@@ -2536,7 +2611,7 @@ function ItemPurchaseThink()
 						and not Item.IsCanNotSwitchItem(name)
 						and not string.find(name, "item_ward", 1, true)
 					then
-						local cost = PARK_IN_BACKPACK[name] and 0 or (GetItemCost(name) or 0)
+						local cost = PARK_IN_BACKPACK[name] and 0 or Item.SwapOutValue(name)
 						if cost < bestCost then
 							bestCost, dest = cost, slot
 						end

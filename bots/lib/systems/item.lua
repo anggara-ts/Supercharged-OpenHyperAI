@@ -1,7 +1,15 @@
 -- Shared bot system: item.
 require(GetScriptDirectory() .. "/lib/systems/global_overrides")
 local Role = require(GetScriptDirectory() .. "/lib/systems/role")
+local GrenadeGuard = require(GetScriptDirectory() .. "/lib/systems/grenade_guard")
 local Item = {}
+-- Blood Grenade guard (#15): parks a branch before an item lands in a full main inventory; and the fallback rules.
+Item.GrenadeGuard = GrenadeGuard
+-- What a cheapest-slot picker compares when it chooses what to send to the backpack: the item's cost, except a
+-- branch reads below the Blood Grenade before 12:00 (swap_rules.lua SwapOutValue). Every such picker calls this.
+function Item.SwapOutValue(name)
+	return GrenadeGuard.Rules.SwapOutValue(name, DotaTime(), GetItemCost(name) or 0)
+end
 local specifiedItemSet = {
 	["item_tpscroll"] = true,
 	["item_travel_boots"] = true,
@@ -1227,7 +1235,7 @@ function Item.GetMainInvLessValItemSlot(hero)
 			return slot
 		end
 		if item ~= nil and not Item.IsCanNotSwitchItem(item:GetName()) then
-			local cost = GetItemCost(item:GetName())
+			local cost = Item.SwapOutValue(item:GetName())
 			if cost < lowestCost then
 				lowestCost = cost
 				lowestSlot = slot
@@ -1245,7 +1253,7 @@ function Item.GetBodyInvLessValItemSlot(hero)
 			return slot, -1
 		end
 		if item ~= nil and not Item.IsCanNotSwitchItem(item:GetName()) then
-			local cost = GetItemCost(item:GetName())
+			local cost = Item.SwapOutValue(item:GetName())
 			if cost < lowestCost then
 				lowestCost = cost
 				lowestSlot = slot
