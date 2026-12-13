@@ -1174,5 +1174,9 @@ end
 -- Aeon Disk hold (#47): IsFullyCastable and the cast orders hold pure damage spells while the caster or the
 -- enemy they are aimed at has the Aeon Disk buff (bots/lib/systems/aeon_hold.lua). After the cast guards above.
 require(GetScriptDirectory() .. "/lib/systems/aeon_hold").Install()
+-- The orders of a unit Bex has swallowed or made Mad are dropped: the engine refuses them (#348, game 138). Last, so
+-- it is the outermost order wrapper (bots/lib/systems/order_restrict.lua). The engine's own HasModifier: the wrapper
+-- above answers false for a unit that can't be seen, and a swallowed unit is out of the world.
+require(GetScriptDirectory() .. "/lib/systems/order_restrict").Install(originalHasModifier)
 local GlobalOverrides = { orig_GetTeamPlayers = originalGetTeamPlayers, GetTeamPlayers = GetTeamPlayers }
 return GlobalOverrides
