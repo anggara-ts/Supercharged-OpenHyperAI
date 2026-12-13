@@ -48,3 +48,16 @@ T.test("wait still: the end line for a still wait of 1 s or more, at most every 
 	T.eq(R.ShouldLog(3, 12, 15), false, "within 5 s of the last line")
 	T.eq(R.ShouldLog(3, 15, 15), true)
 end)
+
+T.test(
+	"wait still: the override laning (Bex, Muerta, ...) steps up and stands still like the others (game 133)",
+	function()
+		local src = T.read("bots/lib/systems/override_generic/mode_laning_generic.lua")
+		local idle = src:sub(src:find("local moveLocation = GetLaneFrontLocation", 1, true))
+		idle = idle:sub(1, idle:find("function GetBestLastHitCreep", 1, true) - 1)
+		T.ok(idle:find("lane_lh_prep", 1, true) ~= nil, "lh-prep step-up before the idle wait")
+		T.ok(idle:find("lane_wait_still", 1, true) ~= nil, "the idle wait goes through lane_wait_still")
+		T.ok(idle:find("RandomVector", 1, true) == nil, "no random point (the jitter)")
+		T.ok(idle:find("lane_lh_prep", 1, true) < idle:find("lane_wait_still", 1, true), "step-up first")
+	end
+)
