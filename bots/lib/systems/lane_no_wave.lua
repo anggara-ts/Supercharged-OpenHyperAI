@@ -9,13 +9,14 @@
 -- [SHy-LANE] t= <hero> no-wave-back wave=none|dying ours= lastHp= enemies= dist= to= hp=      once per back-off start
 --   (ours: our creeps with their wave, lastHp: the last one's HP or -1, enemies: their creeps near, dist: the nearest
 --   one, to: the step's direction or hold); a start within 3 s of the last printed one is quiet, and so is its end
--- [SHy-LANE] t= <hero> no-wave-end why=wave-back|tower|no-enemy|free secs= hits= lost= hp=          once per back-off end
+-- [SHy-LANE] t= <hero> no-wave-end why=wave-back|tower|no-enemy|free [act=fight] secs= hits= lost= hp=          once per back-off end
 --   (hits: creep hits taken while backing, counted as HP drops seen with a creep hit in the last 0.5 s and none from a
 --   hero or tower, so two hits between thinks count once; lost: share of max HP lost that way)
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rules")
 local LastHitTiming = require(GetScriptDirectory() .. "/lib/systems/last_hit_timing")
 local LaneTowerRules = require(GetScriptDirectory() .. "/lib/systems/lane_tower_rules")
+local WaveRules = require(GetScriptDirectory() .. "/lib/systems/lane_creep_wave_rules")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/lane_no_wave_rules")
 
 local X = {}
@@ -108,6 +109,9 @@ local function countHits(bot, record)
 end
 
 local function finish(bot, now, why)
+	if why == "free" then
+		why = "free act=fight"
+	end
 	local record = bot._noWave
 	bot._noWave = nil
 	if record == nil or record.quiet then
@@ -144,6 +148,7 @@ function X.Think(bot, ctx)
 	end
 	-- Enemy creeps first: with none near, nothing else is looked up.
 	local enemyUnits, enemies, enemyHit = {}, {}, 0
+	local hps, attacks = {}, {}
 	for _, creep in ipairs(bot:GetNearbyLaneCreeps(Rules.HOLD_RADIUS, true) or {}) do
 		if Fu.IsValid(creep) and creep:IsAlive() then
 			enemyUnits[#enemyUnits + 1] = creep
@@ -152,6 +157,11 @@ function X.Think(bot, ctx)
 				acquire = LaneTowerRules.AggroAcquire(LastHitRules.CreepKind(creep:GetUnitName())),
 			}
 			enemyHit = math.max(enemyHit, creep:GetAttackDamage() or 0)
+			hps[#hps + 1] = creep:GetHealth()
+			attacks[#attacks + 1] = {
+				damage = creep:GetAttackDamage() or 0,
+				secondsPerAttack = creep:GetSecondsPerAttack() or 1,
+			}
 		end
 	end
 	local s = { enemies = enemies, ours = {}, enemyHit = enemyHit, active = record ~= nil }
@@ -169,20 +179,52 @@ function X.Think(bot, ctx)
 				end
 			end
 		end
-		-- A visible enemy hero near (the free wave hits an unguarded wave); our towers only once the wave is gone.
+		-- A visible enemy hero near; its last-hit damage moves the dying line of our creeps.
+		s.heroHit = 0
 		for _, enemyHero in ipairs(bot:GetNearbyHeroes(HAZARD_RADIUS, true, BOT_MODE_NONE) or {}) do
 			if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) then
 				s.guarded = true
-				break
+				s.heroHit = math.max(s.heroHit, enemyHero:GetAttackDamage() or 0)
 			end
 		end
-		s.underTower = s.guarded and Rules.WaveGone(s.ours, enemyHit) and underOurTower(bot)
+		local hit = math.max(enemyHit, s.heroHit)
+		-- A creep of ours above the dying line: how long it has been there (a running back-off ends on a real wave).
+		local goneNow = Rules.WaveGone(s.ours, hit)
+		if goneNow then
+			if record ~= nil then
+				record.realAt = nil
+			end
+		elseif record ~= nil then
+			record.realAt = record.realAt or now
+			s.realFor = now - record.realAt
+		end
+		-- No enemy hero near: does the laner win against this wave (the creep-wave rule's fight answer)?
+		if not s.guarded and goneNow then
+			local nearHps, nearAttacks = {}, {}
+			for index = 1, #enemyUnits do
+				if enemies[index].dist <= radius then
+					nearHps[#nearHps + 1] = hps[index]
+					nearAttacks[#nearAttacks + 1] = attacks[index]
+				end
+			end
+			local act = WaveRules.Decide({
+				pos = 1,
+				hp = Fu.GetHP(bot),
+				attackers = #nearHps,
+				heroNear = false,
+				inReach = true,
+				killSecs = WaveRules.KillSecs(nearHps, bot:GetAttackDamage() or 0, bot:GetSecondsPerAttack() or 1.7),
+				dieSecs = WaveRules.DieSecs(bot:GetHealth(), nearAttacks, bot:GetArmor() or 0),
+			}, nil, now)
+			s.wins = act == "fight"
+		end
+		s.underTower = Rules.WaveGone(s.ours, hit) and underOurTower(bot)
 		s.deliberate = bot._harassReset ~= nil or (bot._aggroBackUntil ~= nil and now < bot._aggroBackUntil)
 		local timing = bot._lhTiming
 		s.swingOut = bot._lhOwn ~= nil
 			or (timing ~= nil and SWING_PHASES[timing.phase] == true and Fu.IsValid(timing.creep))
 		-- The deny pick only for a last creep that counts as dying (the pick times the deny and logs: not every think).
-		if #s.ours == 1 and ctx.denyPick ~= nil and Rules.WaveGone(s.ours, enemyHit) then
+		if #s.ours == 1 and ctx.denyPick ~= nil and Rules.WaveGone(s.ours, math.max(enemyHit, s.heroHit or 0)) then
 			local pick = ctx.denyPick()
 			s.denyLast = pick ~= nil
 				and pick == lastOurs

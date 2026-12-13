@@ -24,30 +24,38 @@ NoWaveRules.LAST_HITS = 2
 -- the gap before the next step.
 NoWaveRules.BACK_PAD = 150
 
--- Is our wave gone? ours: { hp } of our lane creeps with the enemy wave; enemyHit: the strongest enemy creep's attack
--- damage. Returns gone, why ("none": no creep of ours there, "dying": one left within LAST_HITS hits, "ours": our wave
--- is there), and the last creep's HP (nil when there is not exactly one).
-function NoWaveRules.WaveGone(ours, enemyHit)
+-- Is our wave gone? ours: { hp } of our lane creeps with the enemy wave; hit: the strongest enemy creep's attack damage
+-- (or the strongest enemy hero near's last-hit damage, when that is more). Returns gone, why ("none": no creep of ours
+-- there, "dying": every creep of ours there is within LAST_HITS hits of dying, so the wave is being last hit, "ours":
+-- one is above that line), and the highest HP among our creeps there (nil when none). Game 133: exactly one left was
+-- the only "dying" case, so two or three creeps at 20 HP still counted as a wave and the bot stood in front of theirs.
+function NoWaveRules.WaveGone(ours, hit)
 	local count = #(ours or {})
 	if count == 0 then
 		return true, "none", nil
 	end
-	if count == 1 then
-		local hp = ours[1].hp or 0
-		if (enemyHit or 0) > 0 and hp <= NoWaveRules.LAST_HITS * enemyHit then
-			return true, "dying", hp
-		end
-		return false, "ours", hp
+	local line = NoWaveRules.LAST_HITS * (hit or 0)
+	local top = 0
+	for _, creep in ipairs(ours) do
+		top = math.max(top, creep.hp or 0)
 	end
-	return false, "ours", nil
+	if (hit or 0) > 0 and top <= line then
+		return true, "dying", top
+	end
+	return false, "ours", top
 end
+
+-- A real wave of ours has to be with theirs this long (s.realFor) before a running back-off ends on it.
+NoWaveRules.REAL_HOLD = 0.5
 
 -- s: {
 --   enemies     { dist (to the bot), acquire (its acquisition range) } for each enemy lane creep within HOLD_RADIUS
 --   ours        { hp } for each of our lane creeps within OURS_RADIUS of one of those enemy creeps
---   enemyHit    the strongest enemy creep's attack damage
+--   enemyHit    the strongest enemy creep's attack damage; heroHit: the strongest enemy hero near's (0: none seen)
+--   realFor     seconds a creep of ours above the dying line has been with their wave (nil: none now)
+--   wins        the laner beats this wave (LaneCreepWaveRules.Decide says fight: kills them faster than they kill it)
 --   active      the bot is already backing off (wider radius)
---   guarded     a visible enemy hero is near the bot (without one the free wave hits the creeps instead)
+--   guarded     a visible enemy hero is near the bot (without one, and when the laner wins, the free wave hits the creeps)
 --   underTower  the bot is inside one of our towers' reach (the tower takes the wave)
 --   deliberate  the bot took creep aggro on purpose (harass-and-reset, aggro pull): it steps back on its own
 --   swingOut    its own last-hit swing is going out (a wind-up or a decided release), or team roam's overlay owns a hit
@@ -56,8 +64,8 @@ end
 -- Returns { act, why, gone, near, lastHp, nearest }:
 --   act   "back" (walk out of the creeps' acquisition range toward our tower), "hold" (already out: stay), "pause"
 --         (another rule has this think; a running back-off goes on after it), or nil (not now; why= ends a running one)
---   why   nil act: "no-enemy" (no enemy creep near), "wave-back" (our wave is with theirs), "free" (no enemy hero
---         near: the free wave), "tower" (under our tower);
+--   why   nil act: "no-enemy" (no enemy creep near), "wave-back" (a real wave of ours is with theirs), "free" (no
+--         enemy hero near and the laner wins the fight: the free wave), "tower" (under our tower);
 --         "pause": "busy" | "swing" | "deny"
 --   gone  our wave is gone and enemy creeps are near (the wait spot under our tower holds then too)
 --   near  enemy creeps counted, nearest: the nearest one's distance (nil: none)
@@ -81,17 +89,24 @@ function NoWaveRules.Decide(s)
 		result.why = "no-enemy"
 		return result
 	end
-	local gone, goneWhy, lastHp = NoWaveRules.WaveGone(s.ours, s.enemyHit)
+	local gone, goneWhy, lastHp = NoWaveRules.WaveGone(s.ours, math.max(s.enemyHit or 0, s.heroHit or 0))
 	result.lastHp = lastHp
 	result.wave = goneWhy
 	if not gone then
-		result.why = "wave-back"
-		return result
+		-- Backing off: a creep of ours above the dying line has to be there for REAL_HOLD s (a new wave, not one HP
+		-- reading of a dying creep), else the back-off goes on.
+		if s.active and (s.realFor or 0) < NoWaveRules.REAL_HOLD then
+			result.wave = "dying"
+		else
+			result.why = "wave-back"
+			return result
+		end
 	end
 	result.gone = true
-	-- No enemy hero near to punish: the free wave (lane_free_wave.lua) hits these creeps, and a melee laner has to walk
-	-- into their acquisition range to reach them, so no back-off.
-	if not s.guarded then
+	-- No enemy hero near to punish and the laner wins against the wave (it kills the creeps faster than they kill it):
+	-- the free wave (lane_free_wave.lua) hits these creeps, and a melee laner has to walk into their acquisition range
+	-- to reach them, so no back-off. A laner that loses to the wave backs off even with no hero visible (game 133).
+	if not s.guarded and s.wins then
 		result.gone = false
 		result.why = "free"
 		return result
