@@ -2693,47 +2693,64 @@ function Defend.WaveHitInstead(bot, step, why, order)
 end
 -- An enemy Roshan's Banner on a defend step (#400, maintainer, live game on 63eb5ea ~46:00: "do bots prioritize roshan
 -- banner after heroes? they seems to try to clear creep wave under banner protection"; the game data is in
--- wave_clear_rules.lua). On the steps WaveClearRules.BannerStep lists, a banner within attack range + BANNER_REACH with
--- no enemy hero by it (or more of us than of them there) is hit first: step=banner-hit why=<step>/<why>. An attack on a
--- creep the banner makes damage immune goes to the nearest free creep within 1200 instead, or the bot holds where it
--- stands. Logs: [SHy-DEFEND] banner-hit dist= hp= step= finish= and banner-skip-creep n= step= alt=, each at most every
--- 5 s per bot. A banner about to die (WaveClearRules.BannerFinish) is finished with enemy heroes by it unless the
--- bot's base rim is urgent (enemy heroes there, or the Ancient losing HP; game 132 t=4056). When the hits on a banner
--- stop: [SHy-DEFEND] banner-hit-end why=far|heroes|step|dead hp= step=, at most every 2 s per bot. Returns the step,
--- why, order and target to use.
+-- wave_clear_rules.lua). On the steps WaveClearRules.BannerStep lists, a banner within reach with no enemy hero by it
+-- (or more of us than of them there) is hit first: step=banner-hit why=<step>/<why>. The reach
+-- (WaveClearRules.BannerReach) is attack range + BANNER_REACH; the banner's radius + attack range when the creeps the
+-- step works on stand in it (BannerGuard.WaveInBanners; game 138 t=4450, TA's hit ended why=far at 1183 and she went
+-- back to the immune creeps); BANNER_PULL_RADIUS when it is BANNER_PULL_HITS hero hits from dead (game 138 t=4452-4495:
+-- 3 hits left for 44 s, Keeper ~1500 away). An attack on a creep the banner makes damage immune goes to the nearest
+-- free creep within 1200 instead, or the bot holds where it stands. Logs: [SHy-DEFEND] banner-hit dist= hp= step=
+-- finish= range= reach= by=range|wave|pull (every 5 s per bot, at once on a finish or a new reach kind) and
+-- banner-skip-creep n= step= alt= (every 5 s per bot). A banner about to die (WaveClearRules.BannerFinish) is finished
+-- with enemy heroes by it unless the bot's base rim is urgent (enemy heroes there, or the Ancient losing HP; game 132
+-- t=4056). When the hits on a banner stop: [SHy-DEFEND] banner-hit-end why=far|heroes|step|dead hp= step= dist= range=
+-- reach= by=, at most every 2 s per bot. Returns the step, why, order and target to use.
 function Defend.BannerStep(bot, step, why, order, target)
 	local banners, locs = BannerGuard.EnemyBanners(bot)
 	local now = DotaTime()
 	local name = string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")
-	local endWhy = nil
+	local endWhy, endReach, endBy = nil, nil, nil
 	if #banners > 0 and WaveClearRules.BannerStep(step, order) then
 		local assignment = BaseAssignment()
 		local rimLane = assignment.active and assignment.assign[bot:GetPlayerID()] or nil
 		local rim = rimLane ~= nil and assignment.rims[rimLane] or nil
 		local urgent = rim ~= nil and (rim.why == "heroes" or rim.why == "ancient-hit")
-		local banner, dist, finish, missWhy = BannerGuard.BannerToHit(bot, banners, urgent)
+		-- The creeps this step works on under a banner: that banner is hit from its radius + attack range (#400, live
+		-- game 138 t=4450, WaveClearRules.BannerReach).
+		local inWave = BannerGuard.WaveInBanners(bot, locs, order, target)
+		local banner, dist, finish, missWhy, reach, reachBy =
+			BannerGuard.BannerToHit(bot, banners, urgent, locs, inWave)
 		if banner ~= nil then
-			-- Every 5 s, and at once when it turns into a finish (the finish line may come only once before it dies).
-			if now >= (bot._bannerHitLogAt or -999) or (finish and not bot._bannerHitFinishLogged) then
+			-- Every 5 s, at once when it turns into a finish (the finish line may come only once before it dies) and
+			-- when the reach changes kind (at most once a second).
+			if
+				now >= (bot._bannerHitLogAt or -999)
+				or (finish and not bot._bannerHitFinishLogged)
+				or (reachBy ~= bot._bannerHitBy and now - (bot._bannerHitLogAt or -999) >= -4)
+			then
 				bot._bannerHitLogAt = now + 5
 				bot._bannerHitFinishLogged = finish
+				bot._bannerHitBy = reachBy
 				pcall(
 					print,
 					string.format(
-						"[SHy-DEFEND] t=%.0f %s banner-hit dist=%d hp=%d step=%s finish=%s",
+						"[SHy-DEFEND] t=%.0f %s banner-hit dist=%d hp=%d step=%s finish=%s range=%d reach=%d by=%s",
 						now,
 						name,
 						math.floor(dist),
 						banner:GetHealth(),
 						step,
-						tostring(finish)
+						tostring(finish),
+						math.floor(bot:GetAttackRange()),
+						math.floor(reach or 0),
+						tostring(reachBy)
 					)
 				)
 			end
 			bot._bannerHitUnit, bot._bannerHitAt = banner, now
 			return "banner-hit", step .. "/" .. tostring(why), "attack", banner
 		end
-		endWhy = missWhy
+		endWhy, endReach, endBy = missWhy, reach, reachBy
 	end
 	local last = bot._bannerHitUnit
 	if last ~= nil then
@@ -2744,12 +2761,16 @@ function Defend.BannerStep(bot, step, why, order, target)
 			pcall(
 				print,
 				string.format(
-					"[SHy-DEFEND] t=%.0f %s banner-hit-end why=%s hp=%d step=%s",
+					"[SHy-DEFEND] t=%.0f %s banner-hit-end why=%s hp=%d step=%s dist=%d range=%d reach=%d by=%s",
 					now,
 					name,
 					alive and (endWhy or "step") or "dead",
 					alive and last:GetHealth() or 0,
-					step
+					step,
+					alive and math.floor(GetUnitToUnitDistance(bot, last)) or -1,
+					math.floor(bot:GetAttackRange()),
+					endReach ~= nil and math.floor(endReach) or -1,
+					tostring(endBy or "-")
 				)
 			)
 		end

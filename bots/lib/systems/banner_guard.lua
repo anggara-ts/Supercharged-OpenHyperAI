@@ -171,37 +171,77 @@ function BannerGuard.Protected(unit, locs)
 	return WaveClearRules.InBanner(Location(unit), locs)
 end
 
+-- Which banners stand over the creeps the bot's step works on (#400, live game 138 t=4450: TA ended her banner hit
+-- why=far and went back to the creeps it made immune). inWave[i] (locs[i] is banner i, as EnemyBanners gives them) is
+-- true when the step's attack target or an enemy lane creep within 1600 of the bot stands in that banner's radius. The
+-- creeps are not filtered by Fu.CanBeAttacked: a creep under the enemy's Glyph still counts (game 138's immune creeps
+-- had modifier_fountain_glyph). For WaveClearRules.BannerReach "wave".
+function BannerGuard.WaveInBanners(bot, locs, order, target)
+	local inWave = {}
+	local function Mark(unit)
+		local loc = (unit ~= nil and not unit:IsNull() and not unit:IsHero()) and Location(unit) or nil
+		if loc == nil then
+			return
+		end
+		for i, spot in ipairs(locs or {}) do
+			if WaveClearRules.InBanner(loc, { spot }) then
+				inWave[i] = true
+			end
+		end
+	end
+	if order == "attack" then
+		Mark(target)
+	end
+	for _, creep in ipairs(bot:GetNearbyLaneCreeps(1600, true) or {}) do
+		if Fu.IsValid(creep) then
+			Mark(creep)
+		end
+	end
+	return inWave
+end
+
 -- The nearest banner the bot should hit first (WaveClearRules.BannerHit), its distance and whether it is a finish (a
 -- banner about to die, WaveClearRules.BannerFinish); nil when none. urgent: the bot's base rim needs it now (no finish
--- past the heroes). A banner not hit gives its why (the nearest one's) as the fourth value.
-function BannerGuard.BannerToHit(bot, banners, urgent)
+-- past the heroes). locs and inWave (optional, BannerGuard.WaveInBanners): banner i's spot and radius, and whether the
+-- bot's wave stands in it (the longer reach, WaveClearRules.BannerReach). Returns best, dist, finish, then the nearest
+-- missed banner's why ("far", "heroes"), the reach used for the hit and its kind ("range", "wave", "pull"; for the
+-- miss when nothing is hit).
+function BannerGuard.BannerToHit(bot, banners, urgent, locs, inWave)
 	local best, bestDist, bestFinish = nil, math.huge, false
-	local missDist, missWhy = math.huge, nil
-	for _, banner in ipairs(banners or {}) do
+	local bestReach, bestBy = nil, nil
+	local missDist, missWhy, missReach, missBy = math.huge, nil, nil, nil
+	local attackRange = bot:GetAttackRange()
+	for i, banner in ipairs(banners or {}) do
 		local loc = Fu.IsValid(banner) and Location(banner) or nil
 		if loc ~= nil then
 			local dist = GetUnitToUnitDistance(bot, banner)
-			local finish = WaveClearRules.BannerFinish(
-				WaveClearRules.BannerHits(banner:GetHealth(), banner:GetMaxHealth()),
-				bot:GetSecondsPerAttack()
-			)
-			local ok, why = WaveClearRules.BannerHit({
+			local hits = WaveClearRules.BannerHits(banner:GetHealth(), banner:GetMaxHealth())
+			local finish = WaveClearRules.BannerFinish(hits, bot:GetSecondsPerAttack())
+			local s = {
 				dist = dist,
-				attackRange = bot:GetAttackRange(),
+				attackRange = attackRange,
+				radius = locs ~= nil and locs[i] ~= nil and locs[i].r or nil,
+				protectedWave = inWave ~= nil and inWave[i] == true,
+				hits = hits,
 				heroesNear = #Fu.GetLastSeenEnemiesNearLoc(loc, WaveClearRules.BANNER_HERO_RADIUS),
 				allies = #Fu.GetAlliesNearLoc(loc, WaveClearRules.BANNER_SIDE_RADIUS),
 				enemies = #Fu.GetLastSeenEnemiesNearLoc(loc, WaveClearRules.BANNER_SIDE_RADIUS),
 				finish = finish,
 				urgent = urgent,
-			})
+			}
+			local ok, why = WaveClearRules.BannerHit(s)
+			local reach, by = WaveClearRules.BannerReach(s)
 			if ok and dist < bestDist then
-				best, bestDist, bestFinish = banner, dist, finish
+				best, bestDist, bestFinish, bestReach, bestBy = banner, dist, finish, reach, by
 			elseif not ok and dist < missDist then
-				missDist, missWhy = dist, why
+				missDist, missWhy, missReach, missBy = dist, why, reach, by
 			end
 		end
 	end
-	return best, best ~= nil and bestDist or nil, bestFinish, missWhy
+	if best ~= nil then
+		return best, bestDist, bestFinish, missWhy, bestReach, bestBy
+	end
+	return nil, nil, false, missWhy, missReach, missBy
 end
 
 -- The nearest enemy lane creep within radius of the bot that no banner protects, and how many protected ones there were.

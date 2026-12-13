@@ -132,19 +132,48 @@ function WaveClearRules.InBanner(loc, banners, radius)
 	end
 	return false
 end
+-- How far the bot goes for a banner (#400, live game 138 t=4447-4497, maintainer: "dire hero trying to clear creep wave
+-- under banner. they didn't take down the banner first"; TA's banner-hit at dist=1183 ended why=far a second later and
+-- the banner sat at 3 hero hits for 44 s while the bots hit the creeps it made immune). Returns the reach and why:
+--   "range"  attack range + BANNER_REACH (a banner merely near the bot)
+--   "wave"   s.protectedWave (the creeps the bot's step works on stand in this banner's radius): the banner's radius
+--            (s.radius, else BANNER_RADIUS) + attack range, since those creeps take no damage until it dies
+--   "pull"   a banner BANNER_PULL_HITS hero hits or fewer from dead (s.hits): BANNER_PULL_RADIUS from the bot
+-- The larger one wins. BANNER_PULL_HITS / BANNER_PULL_RADIUS are choices, not game data; BANNER_FINISH_HITS (2) stays the
+-- separate rule for finishing a banner past enemy heroes.
+WaveClearRules.BANNER_PULL_HITS = 3
+WaveClearRules.BANNER_PULL_RADIUS = 1600
+function WaveClearRules.BannerReach(s)
+	local range = s.attackRange or 0
+	local reach, by = range + WaveClearRules.BANNER_REACH, "range"
+	if s.protectedWave then
+		local waveReach = (s.radius or WaveClearRules.BANNER_RADIUS) + range
+		if waveReach > reach then
+			reach, by = waveReach, "wave"
+		end
+	end
+	if s.hits ~= nil and s.hits <= WaveClearRules.BANNER_PULL_HITS and WaveClearRules.BANNER_PULL_RADIUS > reach then
+		reach, by = WaveClearRules.BANNER_PULL_RADIUS, "pull"
+	end
+	return reach, by
+end
 -- Does the bot hit the banner first? s:
---   dist         the bot's distance to the banner
---   attackRange  the bot's attack range
---   heroesNear   enemy heroes seen within BANNER_HERO_RADIUS of the banner (last 5 s)
---   allies       our heroes within BANNER_SIDE_RADIUS of the banner (the bot included)
---   enemies      enemy heroes seen within BANNER_SIDE_RADIUS of the banner
---   finish       the banner is about to die (BannerFinish)
---   urgent       the bot's base rim has enemy heroes or the Ancient is losing HP
--- Returns true, or false and why ("far", "heroes"). A banner about to die is finished with heroes by it, unless the base
--- needs the bot now (#400, game 132 t=4054-4056: muerta took a banner from 24 to 2 pips, then the heroes by it stopped
--- the hits and the base assignment walked him 13,000 home with the banner one hit from dead).
+--   dist           the bot's distance to the banner
+--   attackRange    the bot's attack range
+--   radius         the banner's radius (BannerRadius)
+--   protectedWave  the creeps the bot's step works on stand in this banner's radius (BannerReach "wave")
+--   hits           hero hits the banner still takes (BannerHits; BannerReach "pull")
+--   heroesNear     enemy heroes seen within BANNER_HERO_RADIUS of the banner (last 5 s)
+--   allies         our heroes within BANNER_SIDE_RADIUS of the banner (the bot included)
+--   enemies        enemy heroes seen within BANNER_SIDE_RADIUS of the banner
+--   finish         the banner is about to die (BannerFinish)
+--   urgent         the bot's base rim has enemy heroes or the Ancient is losing HP
+-- Returns true, or false and why ("far": beyond BannerReach, "heroes"). A banner about to die is finished with heroes by
+-- it, unless the base needs the bot now (#400, game 132 t=4054-4056: muerta took a banner from 24 to 2 pips, then the
+-- heroes by it stopped the hits and the base assignment walked him 13,000 home with the banner one hit from dead). The
+-- hero rule is the same at every reach.
 function WaveClearRules.BannerHit(s)
-	if (s.dist or math.huge) > (s.attackRange or 0) + WaveClearRules.BANNER_REACH then
+	if (s.dist or math.huge) > WaveClearRules.BannerReach(s) then
 		return false, "far"
 	end
 	if (s.heroesNear or 0) > 0 and (s.allies or 0) <= (s.enemies or 0) and not (s.finish and not s.urgent) then
