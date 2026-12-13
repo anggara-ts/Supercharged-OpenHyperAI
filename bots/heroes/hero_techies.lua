@@ -15,12 +15,9 @@ local sRole = Fu.Item.GetRoleItemsBuyList(bot)
 local tTalentTreeList = { ["t25"] = { 10, 0 }, ["t20"] = { 10, 0 }, ["t15"] = { 0, 10 }, ["t10"] = { 10, 0 } }
 -- 1 Sticky Bomb, 2 Reactive Tazer, 3 Blast Off, 6 Proximity Mines (ultimate). Entries skip
 -- talent levels (talent picks are unchanged); ultimate points stay at levels 6, 12 and 17.
--- One point in each at levels 1-3, then Blast Off maxed first (level 7), Sticky Bomb next
--- (level 11), Reactive Tazer last (level 16). Maintainer, 2026-12-13: Proximity Mines are charge-limited (3 charges,
--- 14/13/12s restore, npc_dota_hero_techies.txt, client 7029), so max Blast Off (200-500 damage, 0.8-1.4s stun,
--- 40-25s cooldown) before Sticky Bomb; the 7.42 Dota Coach support guide maxes Blast Off by level 7 too.
--- Was Sticky Bomb first (7.41f).
-local tAllAbilityBuildList = { { 1, 2, 3, 3, 3, 6, 3, 1, 1, 1, 6, 2, 2, 2, 6 } }
+-- One point in each at levels 1-3, then Sticky Bomb maxed first (level 7), Blast Off next
+-- (level 11), Reactive Tazer last (level 16). Was Blast Off first, then Sticky Bomb.
+local tAllAbilityBuildList = { { 1, 2, 3, 1, 1, 6, 1, 3, 3, 3, 6, 2, 2, 2, 6 } }
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
