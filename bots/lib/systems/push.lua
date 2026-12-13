@@ -7432,6 +7432,8 @@ function Push.WindowEndWithdrawTick(bot)
 	if (bot._windowPushAt or -999) < windowStart or not bot:IsAlive() then
 		return state
 	end
+	-- Which window end this is: farm picks one walk-home goal per window end (mode_farm_generic.lua window-end-goal).
+	state.endAt = adv.windowEndAt
 	local radius = PushRules.WINDOW_END_WITHDRAW_RADIUS
 	local towers = bot:GetNearbyTowers(PushRules.WINDOW_END_TOWER_RANGE, true) or {}
 	local towerDist = -1
