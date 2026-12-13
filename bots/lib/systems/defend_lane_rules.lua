@@ -777,20 +777,28 @@ DefendLaneRules.RIM_ARRIVE_WINDOW = 1000
 --   count   { [lane] = assigned count } (changed in place)
 --   bots    list of { id, dist = { [lane] = distance to that rim }, holdDist = distance to the hold point (nil: unknown) }
 --   pooled  PoolGroupRims' answer (optional; a held rim's entry is removed: its group does not go)
--- Returns { [bot id] = the lane it was taken off }.
-function DefendLaneRules.LoneRimHold(rims, assign, count, bots, pooled)
+--   gatherLane  the lane StickyRims gathers on (info.gather, also while GATHER_HOLD keeps it; nil: none)
+-- A rim 3+ heroes walk to from further than LONE_HOLD_HERO_ETA holds its bots only when it is the gather's rim (#294,
+-- game 136): t=4319 `lane=mid need=0 why=none heroesSeen=3 lone=hold held=muerta heroEta=20`, t=4749 and t=4819
+-- `lane=bot ... heroEta=11|18 lone=hold held=shadow_demon` walked Shadow Demon 1842 and 2264 to the Ancient for heroes
+-- 11-18s away. On another such rim the bots that would not go together are released instead (taken off the rim, not
+-- sent to the T4s): free to push or farm until the gather forms or the heroes come within LONE_HOLD_HERO_ETA.
+-- Returns { [bot id] = the lane it was taken off } for the held bots and the same for the released ones.
+function DefendLaneRules.LoneRimHold(rims, assign, count, bots, pooled, gatherLane)
 	local byId = {}
 	for _, b in ipairs(bots or {}) do
 		byId[b.id] = b
 	end
-	local held = {}
+	local held, released = {}, {}
 	for _, rim in ipairs(rims or {}) do
 		-- Only for heroes near the rim (HeroGroupRim: within LONE_HOLD_HERO_ETA; #294, live game on 7132d75, 57:27).
-		-- Also a rim 3+ heroes walk to at any ETA when other bots exist to wait for (#294, game 133).
+		-- Also a rim 3+ heroes walk to at any ETA when other bots exist to wait for (#294, game 133): held only on the
+		-- gather's rim, else released (game 136).
+		local near = HeroGroupRim(rim)
 		local farGroup = rim.lane ~= "base"
 			and (rim.heroesOnWay or 0) >= DefendLaneRules.RIM_GROUP_HEROES
 			and #(bots or {}) >= 2
-		if HeroGroupRim(rim) or farGroup then
+		if near or farGroup then
 			local members = {}
 			for id, lane in pairs(assign) do
 				if lane == rim.lane then
@@ -798,8 +806,9 @@ function DefendLaneRules.LoneRimHold(rims, assign, count, bots, pooled)
 				end
 			end
 			if not RimGoesTogether(rim.lane, members) then
+				local into = (near or rim.lane == gatherLane) and held or released
 				for _, b in ipairs(members) do
-					held[b.id] = rim.lane
+					into[b.id] = rim.lane
 				end
 				if pooled ~= nil then
 					pooled[rim.lane] = nil
@@ -812,7 +821,11 @@ function DefendLaneRules.LoneRimHold(rims, assign, count, bots, pooled)
 		count[lane] = (count[lane] or 1) - 1
 		count.base = (count.base or 0) + 1
 	end
-	return held
+	for id, lane in pairs(released) do
+		assign[id] = nil
+		count[lane] = (count[lane] or 1) - 1
+	end
+	return held, released
 end
 -- Sticky rims and split first (#294, live game on 7132d75, 57:27; maintainer: "dire is being pushed on top and bottom
 -- lane, with creep wave distance relatively equals to the dire highground. the defenders seems to be back and forth
@@ -882,6 +895,13 @@ end
 function DefendLaneRules.CreepOnlyNeed(rim)
 	return math.min(rim.need or 0, DefendLaneRules.CREEP_ONLY_NEED + (rim.siege and 1 or 0))
 end
+-- PlanRims' answer (rim.creepOnly) when it ran, else CreepOnlyRim's (StickyRims called on its own, in tests).
+local function CreepRim(rim)
+	if rim.creepOnly ~= nil then
+		return rim.creepOnly
+	end
+	return DefendLaneRules.CreepOnlyRim(rim)
+end
 -- A lane rim RIM_GROUP_HEROES or more heroes walk to, the nearest further than LONE_HOLD_HERO_ETA. When no gather forms
 -- there (StickyRims: fewer than two bots to send), nobody is sent to it (need 0) until they come nearer: a lone bot
 -- would only wait at the T4s (LoneRimHold's game-133 hold) instead of pushing or farming. The 57:27 churn replay in
@@ -944,11 +964,14 @@ end
 -- for MOVE_HOLD seconds, unless enemy heroes are at the new rim or reach it within MOVE_HERO_ETA (a hero pull is never
 -- held). MOVE_HOLD is a choice: twice STICKY_MIN, longer than the 9-11s flips of the log.
 DefendLaneRules.MOVE_HOLD = 20
+-- A rim RIM_GROUP_HEROES or more heroes reach within LONE_HOLD_HERO_ETA (HeroGroupRim) is never held either: it needs
+-- everyone (#294, game 136: a bot held on its creep rim would leave the hero rim's bot alone, the 1+1 split).
 local function HeroesArriving(rim)
 	return rim ~= nil
 		and (
 			(rim.heroes or 0) > 0
 			or (rim.heroesOnWay or 0) > 0 and rim.heroEta ~= nil and rim.heroEta < DefendLaneRules.MOVE_HERO_ETA
+			or HeroGroupRim(rim)
 		)
 end
 --   since   RimMoves' table (movedAt: when the bot's last move was)
@@ -1070,7 +1093,8 @@ end
 -- Returns the previous map for FreeIdleRims / AssignRims, { [bot id] = true } for the bots kept, and
 -- { kept = { [bot id] = { lane, secs } }, moved = { [bot id] = "heroes" | "split" },
 --   split = list of { lane, id } (one defender per rim, when two or more rims that need defenders each have one),
---   gather = the gathering rim's lane, gatherHeld = the seconds its hold has left (nil: GatherRim named it) }.
+--   gather = the gathering rim's lane, gatherHeld = the seconds its hold has left (nil: GatherRim named it),
+--   heroShort = the lane of a hero rim short of its need with no gather (creep-only rims get nobody meanwhile) }.
 function DefendLaneRules.StickyRims(rims, bots, since, now, memo)
 	since, rims, bots = since or {}, rims or {}, bots or {}
 	local byLane, previous, sticky = {}, {}, {}
@@ -1241,14 +1265,36 @@ function DefendLaneRules.StickyRims(rims, bots, since, now, memo)
 			free[#free + 1] = b
 		end
 	end
+	-- Hero rim short (#294, game 136): with no gather formed, a threatened rim RIM_GROUP_HEROES or more heroes reach
+	-- within LONE_HOLD_HERO_ETA that has fewer bots than it needs. t=3546 `lane=mid ... need=5 why=pushed heroesSeen=5
+	-- heroEta=6 split=mid:necrolyte,bot:visage`: the arriving step took Necrophos for mid, so the gather had one bot to
+	-- move (Visage) and did not form, and the split sent Visage to the creep-only bottom rim (pulled back at t=3547).
+	-- t=4834 `lane=bot ... need=5 why=pushed heroesSeen=4 heroEta=6 lone=hold held=necrolyte split=mid:shadow_demon,...`:
+	-- Necrophos held alone at the T4s while Shadow Demon kept the mid creeps; the bottom barracks fell at t=4856. While a
+	-- hero rim is short, no creep-only rim gets a bot here, and PlanRims sets the creep-only rims' need to 0 so the bots
+	-- on them go to the hero rim too (info.heroShort = its lane).
+	if gatherRim == nil then
+		for _, rim in ipairs(rims) do
+			if
+				rim.why ~= nil
+				and HeroGroupRim(rim)
+				and #(covered[rim.lane] or {}) < (rim.need or 0)
+				and (info.heroShort == nil or (rim.heroesOnWay or 0) > (byLane[info.heroShort].heroesOnWay or 0))
+			then
+				info.heroShort = rim.lane
+			end
+		end
+	end
 	for _, rim in ipairs(rims) do
 		-- No bot is sent alone to a creep-only rim while a hero rim gathers (the far one that stays has it already), nor
-		-- to a rim 3+ heroes walk to from far when no gather formed (FarGroupRim; PlanRims sets its need to 0).
+		-- to a rim 3+ heroes walk to from far when no gather formed (FarGroupRim; PlanRims sets its need to 0), nor to a
+		-- creep-only rim while a hero rim is short (heroShort).
 		if
 			rim.why ~= nil
 			and (rim.need or 0) > 0
 			and (gatherRim == nil or rim == gatherRim)
 			and (rim == gatherRim or not DefendLaneRules.FarGroupRim(rim))
+			and (info.heroShort == nil or not CreepRim(rim))
 		then
 			needy[#needy + 1] = rim
 			if covered[rim.lane] == nil then
@@ -1383,7 +1429,8 @@ end
 -- RimMoves (defend.lua BaseAssignment calls this; the tests replay the same chain).
 --   s  { since (RimMoves' table, changed in place), heldHero (AssignRims' held), now, gather (StickyRims' memo, optional,
 --      changed in place) }
--- Returns { assign, count, keep, held, switchWhy (AssignRims), pooled, loneHold, freeBots, info (StickyRims; kept and
+-- Returns { assign, count, keep, held, switchWhy (AssignRims), pooled, loneHold, loneRelease (LoneRimHold's released
+-- bots: off a far group rim that is not the gather's), freeBots, info (StickyRims; kept and
 -- split emptied during a hero pull; pusherKept = the pushers no rim took), moves, holds (MoveHold) }.
 function DefendLaneRules.PlanRims(rims, bots, s)
 	local now = s.now or 0
@@ -1409,6 +1456,12 @@ function DefendLaneRules.PlanRims(rims, bots, s)
 		if info.gather ~= rim.lane and DefendLaneRules.FarGroupRim(rim) then
 			rim.need = 0
 		end
+		-- A hero rim short of its need with no gather (StickyRims' heroShort, #294 game 136): the creep-only rims need
+		-- nobody, so FreeIdleRims frees their bots (heroUnmet) and AssignRims sends them to the hero rim, not by
+		-- nearest pair to a creep wave.
+		if info.heroShort ~= nil and rim.creepOnly then
+			rim.need = 0
+		end
 	end
 	local plan = { info = info }
 	local freedSticky
@@ -1425,7 +1478,8 @@ function DefendLaneRules.PlanRims(rims, bots, s)
 		before[id] = lane
 	end
 	plan.pooled = DefendLaneRules.PoolGroupRims(rims, plan.assign, plan.count, bots, sticky)
-	plan.loneHold = DefendLaneRules.LoneRimHold(rims, plan.assign, plan.count, bots, plan.pooled)
+	plan.loneHold, plan.loneRelease =
+		DefendLaneRules.LoneRimHold(rims, plan.assign, plan.count, bots, plan.pooled, info.gather)
 	info.pusherKept = 0
 	for _, b in ipairs(bots) do
 		if b.pusher and plan.assign[b.id] == nil then

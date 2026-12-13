@@ -254,3 +254,229 @@ T.test("move hold: never on a finished rim; a held gather rim is not capped as c
 	T.eq(mid.need, 5)
 	T.eq(plan.count.mid, 3)
 end)
+
+-- #294, game 136 (build 38657b6), Radiant rims: top -6510,-3644, mid -4822,-4316, bot -4185,-6022, base -6093,-5595.
+-- Distances are approximate (the lines give the rims and a few hg-step distances, not every bot's position).
+T.test("far group rim (game 136 t=4319, t=4749): not the gather's rim, its bots are released, not held", function()
+	local R = rules()
+	-- t=4319 `lane=mid need=0 why=none heroesSeen=3 lone=hold held=muerta kept=muerta:mid:7 heroEta=20`; Necrophos and
+	-- Techies on the bottom creep wave (`kept=necrolyte:bot:...,techies:bot:...`).
+	local rims = {
+		{ lane = "top", why = nil, need = 0, alive = false, heroesOnWay = 0 },
+		{
+			lane = "mid",
+			why = nil,
+			need = 0,
+			alive = false,
+			enemyNear = 0,
+			waveEta = 41,
+			heroesOnWay = 3,
+			heroEta = 20,
+		},
+		{ lane = "bot", why = "early", need = 2, alive = true, waveCreeps = 6, waveEta = 11, heroesOnWay = 0 },
+		{ lane = "base", why = nil, need = 0, alive = false, heroesOnWay = 0 },
+	}
+	local bots = {
+		{ id = "muerta", dist = { top = 2500, mid = 1500, bot = 2500, base = 1600 } },
+		{ id = "necrolyte", dist = { top = 3000, mid = 2000, bot = 600, base = 1900 } },
+		{ id = "techies", dist = { top = 3100, mid = 2100, bot = 700, base = 2000 } },
+	}
+	local since = {
+		muerta = { lane = "mid", at = 4312, on = true },
+		necrolyte = { lane = "bot", at = 4294, on = true },
+		techies = { lane = "bot", at = 4307, on = true },
+	}
+	local plan = R.PlanRims(rims, bots, { since = since, now = 4319 })
+	T.eq(plan.info.gather, nil, "no gather (why=none)")
+	T.eq(next(plan.loneHold), nil, "before: lone=hold held=muerta")
+	T.eq(plan.loneRelease.muerta, "mid", "lone=release released=muerta")
+	T.eq(plan.assign.muerta, nil, "not sent to the Ancient: free")
+	T.eq(plan.count.base or 0, 0)
+	T.eq(plan.assign.necrolyte, "bot", "the creep rim keeps its bot")
+	-- Next second he is free (no rim needs him), not held and not released again.
+	plan = R.PlanRims(rims, bots, { since = since, now = 4320 })
+	T.eq(plan.assign.muerta, nil)
+	T.eq(next(plan.loneHold), nil)
+	T.eq(next(plan.loneRelease), nil)
+	-- t=4749 `lane=bot need=0 why=none heroesSeen=3 lone=hold held=shadow_demon kept=shadow_demon:bot:11 heroEta=11`
+	-- (`hg-step step=ancient-heroes why=lone-hold dist=1842`); Muerta split to the top wave, Visage to mid.
+	rims = {
+		{ lane = "top", why = "wave", need = 5, alive = true, enemyNear = 17, enemyAtRim = 17, heroesOnWay = 0 },
+		{ lane = "mid", why = "pushed", need = 2, alive = true, enemyNear = 7, heroesOnWay = 0 },
+		{
+			lane = "bot",
+			why = nil,
+			need = 0,
+			alive = false,
+			enemyNear = 0,
+			waveCreeps = 4,
+			waveEta = 9,
+			heroesOnWay = 3,
+			heroEta = 11,
+		},
+		{ lane = "base", why = nil, need = 0, alive = false, enemyNear = 1, heroesOnWay = 0 },
+	}
+	bots = {
+		{ id = "shadow_demon", dist = { top = 3500, mid = 2200, bot = 1300, base = 1842 } },
+		{ id = "muerta", dist = { top = 900, mid = 2000, bot = 3200, base = 2200 } },
+		{ id = "visage", dist = { top = 2400, mid = 800, bot = 2500, base = 1700 } },
+	}
+	since = {
+		shadow_demon = { lane = "bot", at = 4738, on = true },
+		muerta = { lane = "top", at = 4748, on = true },
+		visage = { lane = "mid", at = 4749, on = true },
+	}
+	plan = R.PlanRims(rims, bots, { since = since, now = 4749 })
+	T.eq(plan.info.gather, nil)
+	T.eq(plan.loneHold.shadow_demon, nil, "before: walked 1842 to the Ancient")
+	T.eq(plan.loneRelease.shadow_demon, "bot")
+	T.eq(plan.assign.shadow_demon, nil)
+	-- The gather's own rim still holds (game 133): the same rim gathering, the lone bot waits at the T4s.
+	local assign, count = { shadow_demon = "bot", muerta = "top" }, { bot = 1, top = 1 }
+	local held, released = R.LoneRimHold(rims, assign, count, bots, nil, "bot")
+	T.eq(held.shadow_demon, "bot")
+	T.eq(next(released), nil)
+	T.eq(assign.shadow_demon, "base")
+	-- Heroes within 10s: held whatever the gather (the 57:27 / game 122 hold).
+	rims[3].heroEta = 8
+	assign, count = { shadow_demon = "bot", muerta = "top" }, { bot = 1, top = 1 }
+	held, released = R.LoneRimHold(rims, assign, count, bots)
+	T.eq(held.shadow_demon, "bot")
+	T.eq(next(released), nil)
+end)
+
+T.test("hero rim short (game 136 t=3546): the split sends nobody to a creep-only rim, Visage goes mid", function()
+	local R = rules()
+	-- `lane=mid wave=10 ... need=5 why=pushed heroesSeen=5 heroEta=6 split=mid:necrolyte,bot:visage`,
+	-- `lane=bot wave=4 ... next=14 nextEta=7 need=3 assigned=visage why=early`, `lane=top ... need=0 why=none
+	-- kept=muerta:top:5,shadow_demon:top:5`. Necrophos went to mid on the arriving step (heroEta under 6: the gather then
+	-- had only Visage to move and did not form). 4825ff0 does not cover this: the heroes were 6s out, so neither the far
+	-- group rule nor the far-only creep keepers apply.
+	local rims = {
+		{
+			lane = "top",
+			why = nil,
+			need = 0,
+			alive = false,
+			enemyNear = 0,
+			waveCreeps = 0,
+			waveEta = 21,
+			heroesOnWay = 0,
+		},
+		{
+			lane = "mid",
+			why = "pushed",
+			need = 5,
+			alive = true,
+			enemyNear = 10,
+			waveCreeps = 10,
+			waveEta = 4,
+			heroesOnWay = 5,
+			heroEta = 5.6,
+		},
+		{
+			lane = "bot",
+			why = "early",
+			need = 3,
+			alive = true,
+			enemyNear = 4,
+			waveCreeps = 14,
+			waveEta = 7,
+			heroesOnWay = 0,
+		},
+		{ lane = "base", why = nil, need = 0, alive = false, heroesOnWay = 0 },
+	}
+	-- Visage is nearer the bottom rim than anyone is to mid but Necrophos: nearest pair first would send him there.
+	local bots = {
+		{ id = "necrolyte", dist = { top = 2500, mid = 1200, bot = 2500, base = 1500 } },
+		{ id = "visage", dist = { top = 3500, mid = 2400, bot = 1500, base = 1800 } },
+		{ id = "muerta", dist = { top = 500, mid = 2000, bot = 3500, base = 2200 } },
+		{ id = "shadow_demon", dist = { top = 600, mid = 2100, bot = 3600, base = 2300 } },
+	}
+	local since = {
+		muerta = { lane = "top", at = 3541, on = true, movedAt = 3541 },
+		shadow_demon = { lane = "top", at = 3541, on = true, movedAt = 3541 },
+		necrolyte = { lane = "mid", at = 3533, on = false, off = 3543 },
+		visage = { lane = "mid", at = 3526, on = false, off = 3543 },
+	}
+	local plan = R.PlanRims(rims, bots, { since = since, now = 3546 })
+	T.eq(plan.info.gather, nil, "one bot to move: no gather")
+	T.eq(plan.info.heroShort, "mid", "heroShort=mid on the creep-only lines")
+	T.eq(rims[3].creepOnly, true)
+	T.eq(rims[3].need, 0, "the creep-only bottom rim needs nobody meanwhile")
+	T.eq(#plan.info.split, 0, "before: split=mid:necrolyte,bot:visage")
+	T.eq(plan.count.bot, 0)
+	T.ok(plan.assign.visage == "mid" or plan.loneHold.visage == "mid", "Visage goes mid")
+	T.eq(plan.assign.necrolyte, "mid")
+	T.eq(plan.assign.muerta, "mid", "freed from the quiet top rim (heroes-free, as at t=3546)")
+	T.eq(plan.assign.shadow_demon, "mid")
+	T.eq(#plan.holds, 0, "a move to the hero rim is never held")
+end)
+
+T.test("hero rim short (game 136 t=4834): Shadow Demon leaves the mid creeps for the bottom rim's group", function()
+	local R = rules()
+	-- `lane=bot wave=4 ... need=5 why=pushed heroesSeen=4 heroEta=6 lone=hold held=necrolyte
+	-- split=mid:shadow_demon,bot:necrolyte`; Necrophos `base-assign-move from=top to=bot why=heroes` and `hg-step
+	-- ... why=lone-hold dist=689` (by the T4s); Shadow Demon on mid since t=4827, pulled at t=4840 from 4085 away.
+	local function rimsNow()
+		return {
+			{
+				lane = "top",
+				why = "early",
+				need = 1,
+				alive = true,
+				enemyNear = 2,
+				waveCreeps = 5,
+				waveEta = 8,
+				heroesOnWay = 0,
+			},
+			{ lane = "mid", why = "early", need = 2, alive = true, waveCreeps = 9, waveEta = 13, heroesOnWay = 0 },
+			{
+				lane = "bot",
+				why = "pushed",
+				need = 5,
+				alive = true,
+				enemyNear = 4,
+				waveCreeps = 4,
+				waveEta = 5,
+				heroesOnWay = 4,
+				heroEta = 5.6,
+			},
+			{ lane = "base", why = nil, need = 0, alive = false, heroesOnWay = 0 },
+		}
+	end
+	local function bots()
+		return {
+			{ id = "necrolyte", dist = { top = 2400, mid = 1700, bot = 2300, base = 600 }, holdDist = 689 },
+			{ id = "shadow_demon", dist = { top = 2500, mid = 500, bot = 4085, base = 2000 }, holdDist = 3500 },
+		}
+	end
+	local function since()
+		return {
+			necrolyte = { lane = "top", at = 4832, on = true, movedAt = 4832 },
+			shadow_demon = { lane = "mid", at = 4827, on = true, movedAt = 4827 },
+		}
+	end
+	local plan = R.PlanRims(rimsNow(), bots(), { since = since(), now = 4834 })
+	T.eq(plan.info.heroShort, "bot")
+	T.eq(#plan.info.split, 0, "before: split=mid:shadow_demon,bot:necrolyte")
+	T.ok(plan.assign.shadow_demon ~= "mid", "not left on the mid creeps")
+	T.ok(plan.assign.shadow_demon == "bot" or plan.loneHold.shadow_demon == "bot", "with the bottom rim's group")
+	T.ok(plan.assign.necrolyte == "bot" or plan.loneHold.necrolyte == "bot")
+	-- 4085 and 2300 out, not together: both wait at the T4s and go together (no 1+1).
+	T.eq(plan.loneHold.shadow_demon, "bot")
+	T.eq(plan.loneHold.necrolyte, "bot")
+	local why = nil
+	for _, move in ipairs(plan.moves) do
+		if move.id == "shadow_demon" then
+			why = move.why
+		end
+	end
+	T.eq(why, "heroes-free")
+	-- Shadow Demon alone: the arriving step sends him to the bottom rim (as before) and he waits at the T4s there (the
+	-- game 122 hold for near heroes), not on the mid creeps.
+	local one = { bots()[2] }
+	plan = R.PlanRims(rimsNow(), one, { since = { shadow_demon = since().shadow_demon }, now = 4834 })
+	T.eq(plan.loneHold.shadow_demon, "bot")
+	T.eq(plan.count.mid, 0)
+end)

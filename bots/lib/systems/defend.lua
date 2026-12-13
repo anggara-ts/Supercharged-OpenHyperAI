@@ -852,6 +852,10 @@ local function BaseAssignExtra(free, pool, names, rim, info)
 	-- pushing bots no rim took.
 	if rim.creepOnly then
 		text = text .. string.format(" creepOnly=on pusherKept=%d", info ~= nil and info.pusherKept or 0)
+		-- #294 (game 136): a hero rim short of its need with no gather; this creep-only rim needs nobody meanwhile.
+		if info ~= nil and info.heroShort ~= nil then
+			text = text .. " heroShort=" .. tostring(laneNames[info.heroShort] or info.heroShort)
+		end
 	end
 	return text
 end
@@ -1123,6 +1127,19 @@ local function BaseAssignment()
 			if lane == rim.lane then
 				lone, heldName = "hold", names[id] or tostring(id)
 			end
+		end
+		-- #294 (game 136): bots taken off a rim 3+ heroes walk to from far that is not the gather's (LoneRimHold),
+		-- free to push or farm instead of waiting at the T4s: `lone=release released=<names>`.
+		local released = {}
+		for id, lane in pairs(plan.loneRelease or {}) do
+			if lane == rim.lane then
+				released[#released + 1] = names[id] or tostring(id)
+			end
+		end
+		if #released > 0 then
+			table.sort(released)
+			lone = "release"
+			heldName = heldName .. " released=" .. table.concat(released, ",")
 		end
 		local group = (rim.heroesOnWay or 0) >= DefendLaneRules.RIM_GROUP_HEROES
 		local key =
