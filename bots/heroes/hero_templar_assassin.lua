@@ -6,6 +6,7 @@ local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_con
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
 local TrapRules = require(GetScriptDirectory() .. "/lib/systems/ta_trap_rules")
 local TrapState = require(GetScriptDirectory() .. "/lib/systems/ta_trap_state")
+local MeldHide = require(GetScriptDirectory() .. "/lib/systems/ta_meld_rules")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -128,6 +129,10 @@ local mpRatio, hpRatio, botLevel
 local botTarget
 function X.SkillsComplement()
 	X.TAConsiderTarget()
+	-- Meld hide (#390, game 132 request): a hide that outlived its cast hold ends here; the after line 10 s later.
+	if X.MeldHideTick() then
+		return
+	end
 	if Fu.CanNotUseAbility(bot) or bot:HasModifier("modifier_templar_assassin_meld") then
 		return
 	end
@@ -136,6 +141,9 @@ function X.SkillsComplement()
 	botLevel = context.level
 	mpRatio = context.mp
 	hpRatio = context.hp
+	if X.ConsiderMeldHide() then
+		return
+	end
 	if midTrapLocation == nil then
 		local enemyMidTower = GetTower(GetOpposingTeam(), TOWER_MID_1)
 		local allyMidTower = GetTower(GetTeam(), TOWER_MID_1)
@@ -291,6 +299,203 @@ function X.ConsiderQ()
 		end
 	end
 	return BOT_ACTION_DESIRE_NONE
+end
+-- Meld hide (#390, maintainer, live game 132: "do TA use meld invisibility as an escape mechanism? she can stay
+-- invisible and dont move but if the enemy has dust/sentry or vision then TA can leave meld to run away when damaged").
+-- Retreating with a chaser near (MeldHide.ShouldStart), she melds and stands still: bot._castHoldUntil pauses the item
+-- think and our wrapped mode Thinks (the item think runs X.CastHoldTick instead), and the outpost mode takes her and
+-- gives no order (mode_outpost_generic.lua reads bot._taMeldHideUntil), since the retreat Think is Valve's and the
+-- cast hold can't pause it. MeldHide.ShouldBreak ends it, and she walks home.
+-- Unverified (logged on every start and end line): whether bot:HasModifier("modifier_truesight") reads true under an
+-- enemy Sentry Ward or Gem, whether bot:IsInvisible() turns false then, and whether FindItemSlot sees an enemy's Gem.
+-- The ask waits this long for the outpost mode's hold (MELD_HOLD_MODE, BOT_MODE_OUTPOST) before the hide is dropped.
+local MELD_ASK_WAIT = 1.0
+local MELD_HOLD_MODE = BOT_MODE_OUTPOST or 26
+function X.MeldRevealed()
+	if bot:HasModifier("modifier_truesight") then
+		return "truesight"
+	elseif bot:HasModifier("modifier_item_dustofappearance") then
+		return "dust"
+	end
+	return nil
+end
+function X.MeldGemNear(enemies)
+	for _, enemy in pairs(enemies) do
+		if Fu.IsValidHero(enemy) and GetUnitToUnitDistance(bot, enemy) <= MeldHide.CHASE_RANGE then
+			local ok, slot = pcall(enemy.FindItemSlot, enemy, "item_gem")
+			if ok and slot ~= nil and slot >= 0 and slot <= 5 then
+				return true
+			end
+		end
+	end
+	return false
+end
+function X.MeldNearest(enemies)
+	local nearest = math.huge
+	for _, enemy in pairs(enemies) do
+		if Fu.IsValidHero(enemy) then
+			nearest = math.min(nearest, GetUnitToUnitDistance(bot, enemy))
+		end
+	end
+	return nearest
+end
+function X.ConsiderMeldHide()
+	if bot._taMeldHide ~= nil or not Fu.IsRetreating(bot) then
+		return false
+	end
+	local enemyHeroes = Fu.GetNearbyHeroes(bot, MeldHide.CLEAR_RANGE, true, BOT_MODE_NONE)
+	local enemies = {}
+	for _, enemy in pairs(enemyHeroes) do
+		if Fu.IsValidHero(enemy) then
+			enemies[#enemies + 1] = {
+				dist = GetUnitToUnitDistance(bot, enemy),
+				chasing = Fu.IsChasingTarget(enemy, bot) or enemy:GetAttackTarget() == bot,
+			}
+		end
+	end
+	if #enemies == 0 then
+		return false
+	end
+	local revealed = X.MeldRevealed()
+	local start, why, nearest = MeldHide.ShouldStart({
+		retreating = true,
+		meldReady = meldAbility:IsFullyCastable(),
+		invisible = bot:IsInvisible(),
+		revealed = revealed,
+		gemNear = X.MeldGemNear(enemyHeroes),
+		towerNear = #bot:GetNearbyTowers(MeldHide.TOWER_RANGE, true) > 0,
+		enemies = enemies,
+	})
+	if not start then
+		-- Why a hide was refused with an enemy hero in chase range (10 s per reason).
+		if why ~= "no-chaser" and why ~= "no-meld" and nearest <= MeldHide.CHASE_RANGE then
+			X.TrapLog("meldskip" .. why, 10, "meld-hide skip why=%s nearest=%.0f hp=%.2f", why, nearest, Fu.GetHP(bot))
+		end
+		return false
+	end
+	-- Ask first (the Spirit Breaker pattern): the outpost mode takes her at its next desire read (about 3 a second);
+	-- Meld goes out once it has her, or a move from the retreat Think would break it at once.
+	local now = DotaTime()
+	bot._taMeldHide = {
+		askAt = now,
+		hp0 = bot:GetHealth(),
+		lastHp = bot:GetHealth(),
+		enemies = #enemies,
+		deaths = GetHeroDeaths(bot:GetPlayerID()) or 0,
+	}
+	bot._taMeldHideUntil = now + MELD_ASK_WAIT + MeldHide.MAX_TIME + 0.5
+	return true
+end
+-- The ask: cast Meld once the outpost mode has her (no order from its Think), then hold. False when the ask is
+-- dropped (another mode kept her for MELD_ASK_WAIT, Meld is not castable or an enemy is on her).
+function X.MeldHideAskStep(hide, now)
+	if bot:GetActiveMode() == MELD_HOLD_MODE and meldAbility:IsFullyCastable() then
+		bot:Action_UseAbility(meldAbility)
+		hide.at = now
+		bot._taMeldHideUntil = now + MeldHide.MAX_TIME + 0.5
+		bot._castHoldUntil = bot._taMeldHideUntil
+		X.TrapLog(
+			nil,
+			0,
+			"meld-hide start hp=%.2f enemies=%d nearest=%.0f waited=%.2f inv=%s",
+			Fu.GetHP(bot),
+			hide.enemies,
+			X.MeldNearest(Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE)),
+			now - hide.askAt,
+			bot:IsInvisible() and "yes" or "no"
+		)
+		return true
+	end
+	local nearest = X.MeldNearest(Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE))
+	if now - hide.askAt < MELD_ASK_WAIT and meldAbility:IsFullyCastable() and nearest > MeldHide.MIN_GAP then
+		return true
+	end
+	X.TrapLog(
+		nil,
+		0,
+		"meld-hide skip why=no-hold mode=%d waited=%.2f nearest=%.0f",
+		bot:GetActiveMode(),
+		now - hide.askAt,
+		nearest == math.huge and -1 or nearest
+	)
+	bot._taMeldHide = nil
+	bot._taMeldHideUntil = nil
+	return false
+end
+-- Runs every think while she hides (from X.CastHoldTick, or SkillsComplement once the hold lapsed). Returns true while
+-- the hide holds (no other order this frame) or when it just ended with a move home.
+function X.MeldHideTick()
+	local now = DotaTime()
+	local after = bot._taMeldHideAfter
+	if after ~= nil and now - after.at >= 10 then
+		-- The effect: alive 10 s after the end (no new death), and how far the chasers are.
+		bot._taMeldHideAfter = nil
+		local died = (GetHeroDeaths(bot:GetPlayerID()) or 0) > after.deaths
+		X.TrapLog(
+			nil,
+			0,
+			"meld-hide after why=%s died=%s hp=%.2f enemyNearest=%.0f",
+			after.why,
+			died and "yes" or "no",
+			Fu.GetHP(bot),
+			bot:IsAlive() and X.MeldNearest(Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE)) or -1
+		)
+	end
+	local hide = bot._taMeldHide
+	if hide == nil then
+		return false
+	end
+	if hide.at == nil then
+		return X.MeldHideAskStep(hide, now)
+	end
+	local enemyHeroes = bot:IsAlive() and Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}
+	local nearest = X.MeldNearest(enemyHeroes)
+	local hp = bot:GetHealth()
+	local brk, why = MeldHide.ShouldBreak({
+		secs = now - hide.at,
+		melded = bot:HasModifier("modifier_templar_assassin_meld"),
+		invisible = bot:IsInvisible(),
+		hp = hp,
+		lastHp = hide.lastHp,
+		heroHit = bot:WasRecentlyDamagedByAnyHero(0.3),
+		revealed = X.MeldRevealed(),
+		gemNear = X.MeldGemNear(enemyHeroes),
+		nearest = nearest,
+	})
+	if not bot:IsAlive() or (GetHeroDeaths(bot:GetPlayerID()) or 0) > hide.deaths then
+		brk, why = true, "died"
+	end
+	hide.lastHp = hp
+	if not brk then
+		return true
+	end
+	bot._taMeldHide = nil
+	bot._taMeldHideUntil = nil
+	bot._castHoldUntil = nil
+	-- The after line compares deaths with the start's count when she died in the hide (it then says died=yes).
+	local deathsNow = why == "died" and hide.deaths or (GetHeroDeaths(bot:GetPlayerID()) or 0)
+	bot._taMeldHideAfter = { at = now, why = why, deaths = deathsNow }
+	X.TrapLog(
+		nil,
+		0,
+		"meld-hide end why=%s secs=%.1f hp0=%.2f hp1=%.2f enemyNearest=%.0f inv=%s",
+		why,
+		now - hide.at,
+		hide.hp0 / bot:GetMaxHealth(),
+		hp / bot:GetMaxHealth(),
+		nearest == math.huge and -1 or nearest,
+		bot:IsInvisible() and "yes" or "no"
+	)
+	if why == "died" then
+		return false
+	end
+	-- Run: home now; the outpost mode's hold (bot._outpostHoldUntil, at most 0.5 s more) gives no order meanwhile,
+	-- then the retreat mode takes over.
+	bot:Action_MoveToLocation(Fu.GetTeamFountain())
+	return true
+end
+function X.CastHoldTick()
+	pcall(X.MeldHideTick)
 end
 function X.ConsiderW()
 	local enemyTowers = bot:GetNearbyTowers(888, true)

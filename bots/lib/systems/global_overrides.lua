@@ -141,6 +141,11 @@ function _HandleIdleBotStateInner(bot)
 	end
 	local idleCheck = bot._idleCheck
 	local now = DotaTime()
+	-- A hero file's hold stands still on purpose (Templar's Meld hide, up to ~6 s, #390): no idle nudge meanwhile.
+	if bot._castHoldUntil ~= nil and now < bot._castHoldUntil then
+		idleCheck.idleSince = 0
+		return false
+	end
 	if now - idleCheck.lastTime < 1.0 then
 		return false
 	end

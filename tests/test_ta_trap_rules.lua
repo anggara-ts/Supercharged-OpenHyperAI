@@ -357,6 +357,68 @@ T.test("ta traps: game 132 - on the enemy only when it cannot walk out", functio
 	T.eq((R.OnTarget({ speed = 320 })), false, "a running enemy: the escape path")
 end)
 
+-- Game 132 request (maintainer: "she can stay invisible and dont move but if the enemy has dust/sentry or vision then
+-- TA can leave meld to run away when damaged"): bots/lib/systems/ta_meld_rules.lua.
+local function meld()
+	T.stub.reset({ hero = "npc_dota_hero_templar_assassin" })
+	return require(GetScriptDirectory() .. "/lib/systems/ta_meld_rules")
+end
+
+local function hideStart(extra)
+	local s = { retreating = true, meldReady = true, enemies = { { dist = 600, chasing = true } } }
+	for key, value in pairs(extra or {}) do
+		s[key] = value
+	end
+	return s
+end
+
+T.test("ta meld: game 132 - hide from a chaser while retreating, not when it would be seen", function()
+	local M = meld()
+	local start, why, nearest = M.ShouldStart(hideStart())
+	T.eq(start, true, "retreating, a chaser 600 away")
+	T.eq(why, "start")
+	T.eq(nearest, 600)
+	T.eq(select(2, M.ShouldStart(hideStart({ retreating = false }))), "not-retreating")
+	T.eq(select(2, M.ShouldStart(hideStart({ meldReady = false }))), "no-meld")
+	T.eq(select(2, M.ShouldStart(hideStart({ invisible = true }))), "invisible")
+	T.eq(select(2, M.ShouldStart(hideStart({ revealed = "truesight" }))), "truesight")
+	T.eq(select(2, M.ShouldStart(hideStart({ revealed = "dust" }))), "dust")
+	T.eq(select(2, M.ShouldStart(hideStart({ gemNear = true }))), "gem")
+	T.eq(select(2, M.ShouldStart(hideStart({ towerNear = true }))), "tower", "towers carry true sight")
+	T.eq(select(2, M.ShouldStart(hideStart({ enemies = { { dist = 600, chasing = false } } }))), "no-chaser")
+	T.eq(select(2, M.ShouldStart(hideStart({ enemies = { { dist = 1000, chasing = true } } }))), "no-chaser")
+	T.eq(select(2, M.ShouldStart(hideStart({ enemies = { { dist = 200, chasing = true } } }))), "too-close")
+end)
+
+local function hideTick(extra)
+	local s = { secs = 2, melded = true, invisible = true, hp = 500, lastHp = 500, nearest = 600 }
+	for key, value in pairs(extra or {}) do
+		s[key] = value
+	end
+	return s
+end
+
+T.test("ta meld: game 132 - leave the hide when hit, seen, bumped into, or after the timeout", function()
+	local M = meld()
+	local brk, why = M.ShouldBreak(hideTick())
+	T.eq(brk, false)
+	T.eq(why, "hold")
+	T.eq(select(2, M.ShouldBreak(hideTick({ secs = 0.2, melded = false }))), "hold", "the modifier is not on yet")
+	T.eq(select(2, M.ShouldBreak(hideTick({ secs = 1, melded = false }))), "lost")
+	T.eq(select(2, M.ShouldBreak(hideTick({ secs = 0.3, heroHit = true }))), "hold", "an attack already in flight")
+	T.eq(select(2, M.ShouldBreak(hideTick({ secs = 1, heroHit = true }))), "damaged")
+	T.eq(select(2, M.ShouldBreak(hideTick({ secs = 1, hp = 480 }))), "damaged", "HP dropped 20")
+	T.eq(select(2, M.ShouldBreak(hideTick({ secs = 1, hp = 497 }))), "hold", "3 HP is noise")
+	T.eq(select(2, M.ShouldBreak(hideTick({ revealed = "truesight" }))), "truesight")
+	T.eq(select(2, M.ShouldBreak(hideTick({ revealed = "dust" }))), "dust")
+	T.eq(select(2, M.ShouldBreak(hideTick({ gemNear = true }))), "gem")
+	T.eq(select(2, M.ShouldBreak(hideTick({ invisible = false }))), "visible")
+	T.eq(select(2, M.ShouldBreak(hideTick({ nearest = 100 }))), "near")
+	T.eq(select(2, M.ShouldBreak(hideTick({ secs = M.MAX_TIME }))), "timeout")
+	T.eq(select(2, M.ShouldBreak(hideTick({ nearest = math.huge }))), "clear", "the chasers turned away")
+	T.eq(select(2, M.ShouldBreak(hideTick({ secs = 1, nearest = math.huge }))), "hold", "too soon to call it clear")
+end)
+
 local function enemy(extra)
 	local e = { dist = 200, distSoon = 250, ourDist = 900, ourDistSoon = 900, chased = false, low = false }
 	for key, value in pairs(extra or {}) do
