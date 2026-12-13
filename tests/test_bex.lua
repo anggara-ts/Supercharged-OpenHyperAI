@@ -1003,11 +1003,11 @@ T.test(
 )
 
 T.test(
-	"bex: game 132 - a missed Mass says whether the cast phase showed, the thinks seen and the modes (t=1757)",
+	"bex: game 132 - a missed Mass says what the desire reads saw in the cast point, and the thinks (t=1757)",
 	function()
-		-- Game 132, t=1755: the outpost hold was active for the whole cast point, yet the Mass never came up, and the
-		-- missed line came 2.2s after the order. The line now names the last think in the cast phase, the thinks and the
-		-- longest gap between them, and the modes.
+		-- Game 132, t=1755: the Mass went out under the outpost hold and the cast hold, the modifier never showed, she
+		-- was moved, and no hero-script think ran until the hold ended (the missed line came 2.2s after the order). The
+		-- outpost desire reads go on under the hold and sample the cast point (bot._bexMassSample).
 		local X = loadBex()
 		local bot, orders = ready({ "bex_howling_mass" })
 		local holdMode, defendMode = BOT_MODE_OUTPOST or 26, BOT_MODE_DEFEND_TOWER_MID or 12
@@ -1026,24 +1026,29 @@ T.test(
 		T.eq(orders[1], "bex_howling_mass", "the Mass goes out under the hold")
 		-- Regression guard (it held in game 132 too): the hold covers the 1.0s cast point.
 		T.ok(bot._castHoldUntil ~= nil and bot._castHoldUntil >= 0.2 + 1.0, "the hold covers the cast point")
+		T.eq(bot._bexMassSample, X.SampleMassWait, "the outpost desire gets the sampler")
 		casting = true
 		Stub.time = 0.5
-		X.CastHoldTick()
+		bot._bexMassSample()
 		Stub.time = 0.9
-		X.CastHoldTick()
-		casting, mode = false, defendMode
+		bot._bexMassSample()
+		casting = false
+		bot._loc = bot._loc + Vector(450, 0, 0)
+		Stub.time = 1.3
+		bot._bexMassSample()
+		mode = defendMode
 		Stub.time = 2.4
 		X.SkillsComplement()
 		T.ok(
 			printed(
 				"howling%-mass%-missed why=teamfight castHp=%S+ secs=2%.2 disabled=false mode="
 					.. defendMode
-					.. " phase=0%.7 thinks=3 gap=1%.5 moved=0 hp=%S+ cd=%S+ modes="
+					.. " phase=0%.7 thinks=1 gap=2%.2 reads=3 moved=450 far=450 hp=%S+ cd=%S+ modes="
 					.. holdMode
 					.. ">"
 					.. defendMode
 			),
-			"the missed line names the cast phase, the thinks, the gap and the modes"
+			"the missed line names the cast phase, the thinks, the reads, how far she was moved and the modes"
 		)
 	end
 )

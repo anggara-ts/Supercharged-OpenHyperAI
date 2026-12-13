@@ -2330,6 +2330,11 @@ heroSpecificDesire["npc_dota_hero_bex"] = function()
 	-- for this hold before the order (bot._bexHoldWantAt) and holds until the Shriek ends or the Mass is up
 	-- (bot._castHoldUntil); this Think gives no order meanwhile.
 	local now = DotaTime()
+	-- Game 132 review: the desire reads go on while the hold keeps the item think (and so the hero script) away, so a
+	-- Mass cast point is sampled here too (hero_bex.lua X.SampleMassWait, printed by howling-mass-missed).
+	if bot._bexMassSample ~= nil then
+		pcall(bot._bexMassSample)
+	end
 	local wantAt = bot._bexHoldWantAt
 	-- No hold without a cast: (bot._castHoldUntil or -1) held her through the whole pre-game, where DotaTime() is
 	-- negative (live game 2026-12-12: [SHy-STUCK] t=-49 bex mode=outpost/1.50).

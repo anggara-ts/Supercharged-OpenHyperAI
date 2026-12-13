@@ -279,6 +279,7 @@ function X.SkillsComplement()
 		-- reach=: the target's predicted distance (beyond dist= when the circle's edge catches him past the cast range);
 		-- range= and radius= as the game reads them now (Aether Lens, AoE items), max= the reach they allow
 		-- (BexRules.HorrorsReachMax), over= reach - max (game 132: reach=1349 against a fixed 1300 in the check text).
+		-- "group" (a team fight's densest spot) prints its distance as reach=.
 		local horrorsRange, horrorsRadius = X.HorrorsRangeRadius()
 		local horrorsReach = cosmicHorrorsReach or GetUnitToLocationDistance(bot, cosmicHorrorsLocation)
 		local horrorsMax = BexRules.HorrorsReachMax(horrorsRange, horrorsRadius)
@@ -1072,6 +1073,7 @@ function X.FireMass(pending, held, waited)
 		deaths = okDeaths and deaths or nil,
 	}
 	bot._castHoldUntil = now + MASS_HOLD
+	bot._bexMassSample = X.SampleMassWait
 	if massBlink then
 		X.MassBlinkCast(bot._bexMass, ctx, now)
 	end
@@ -3247,7 +3249,7 @@ function X.TrackMass()
 		X.Log(
 			"mass-end",
 			1,
-			"howling-mass-missed why=%s castHp=%.2f secs=%.1f disabled=%s mode=%d phase=%s thinks=%d gap=%.1f moved=%.0f hp=%.2f cd=%.1f modes=%s",
+			"howling-mass-missed why=%s castHp=%.2f secs=%.1f disabled=%s mode=%d phase=%s thinks=%d gap=%.1f reads=%d moved=%.0f far=%.0f hp=%.2f cd=%.1f modes=%s",
 			state.why,
 			state.castHp or -1,
 			now - state.start,
@@ -3256,7 +3258,9 @@ function X.TrackMass()
 			state.phaseAt ~= nil and string.format("%.1f", state.phaseAt - state.start) or "-",
 			state.thinks or 0,
 			state.gap or 0,
+			state.reads or 0,
 			GetUnitToLocationDistance(bot, state.loc),
+			state.far or 0,
 			Fu.GetHP(bot),
 			howlingMassAbility:GetCooldownTimeRemaining(),
 			state.modes or "-"
@@ -3276,24 +3280,41 @@ function X.TrackMass()
 	)
 end
 
--- Every think between the Mass order and the modifier (X.TrackMass), for howling-mass-missed: whether the cast phase
--- showed (phase= the last think it did, seconds after the order), the thinks seen and the longest gap between them, and
--- the active modes in order. Game 132, t=1755: the outpost hold was the active mode for the whole cast point
--- ([SHy-FLIP] outpost:1.50@1755>defend_tower_mid:0.75@1757) and the defend Think is held by OhaCastGuard, yet the Mass
--- never came up, and the missed line printed 2.2s after the order, not 1.5s: the item think did not reach the hero
--- script (TrackMass) in between. thinks= and gap= say whether that repeats.
-function X.NoteMassWait(state, now)
-	state.gap = math.max(state.gap or 0, now - (state.seenAt or state.start))
-	state.seenAt, state.thinks = now, (state.thinks or 0) + 1
+-- The Mass cast point, for howling-mass-missed. Game 132, t=1755: the Mass order went out with the outpost hold active
+-- (held=true) and the cast hold on, and the modifier never showed; she was about 1800 from the group spot 2.2s later,
+-- not 1375 as at the order, so something moved her. Which mode was active in between is not known: [SHy-FLIP] samples
+-- after the hold check of the item think, so it saw only outpost at 1755 and defend at 1757. The hero script did not
+-- run in between either (the missed line came at 2.2s, not 1.5s). So two samplers: every hero-script think
+-- (X.NoteMassWait from X.TrackMass: thinks=, gap=) and every desire read of the outpost mode, which goes on under the
+-- hold (X.SampleMassWait through bot._bexMassSample: reads=). Both record phase= (the last sample in the cast phase,
+-- seconds after the order), far= (the farthest she was from where she ordered it) and modes= (the active modes in order).
+function X.SampleMassWait(fromThink)
+	local state = bot._bexMass
+	if state == nil or state.up then
+		return
+	end
+	local now = DotaTime()
+	if not fromThink then
+		state.reads = (state.reads or 0) + 1
+	end
 	local okPhase, inPhase = pcall(howlingMassAbility.IsInAbilityPhase, howlingMassAbility)
 	if (okPhase and inPhase) or bot:IsCastingAbility() then
 		state.phaseAt = now
+	end
+	if state.loc ~= nil then
+		state.far = math.max(state.far or 0, GetUnitToLocationDistance(bot, state.loc))
 	end
 	local mode = bot:GetActiveMode()
 	if mode ~= state.lastMode then
 		state.lastMode = mode
 		state.modes = (state.modes ~= nil and state.modes .. ">" or "") .. tostring(mode)
 	end
+end
+
+function X.NoteMassWait(state, now)
+	state.gap = math.max(state.gap or 0, now - (state.seenAt or state.start))
+	state.seenAt, state.thinks = now, (state.thinks or 0) + 1
+	X.SampleMassWait(true)
 end
 
 -- The mass-blink opener (maintainer, live game 131: "dagger may be suitable if she need to cast 1s ulti from outside

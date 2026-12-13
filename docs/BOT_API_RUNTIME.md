@@ -260,12 +260,15 @@ apart. A global written by a `require`d module (`bots/lib/`, `bots/heroes/`) is 
   (`mass-cast-refused spell=grasp n=1` at 2408, the retry on the same tower n=2 at 2410) is not a target rule: a creep
   anchor was refused the same way at 3383. Its cause is not known yet; the refusal line now names the anchor, its
   distance at the order and at the check, and the active mode at both.
-- **A Mass order can vanish with the cast hold on** (game 132, t=1755): the outpost hold was the active mode for the
-  whole 1.0 s cast point (`[SHy-FLIP] ... outpost:1.50@1755>defend_tower_mid:0.75@1757`), and every mode Think we
-  own is skipped by `OhaCastGuard` while `bot._castHoldUntil` is on, yet the modifier never showed
-  (`howling-mass-missed secs=2.2 disabled=false`). The missed line came 2.2 s after the order, not 1.5 s, so no item
-  think reached the hero script for a while. Cause not known; `howling-mass-missed` now prints `phase=` (the last
-  think the cast phase showed), `thinks=`, `gap=`, `moved=` and `modes=`.
+- **A Mass order can vanish with the cast hold on** (game 132, t=1755): the order went out with the outpost hold
+  active (`howling-mass ... held=true`) and `bot._castHoldUntil` on for 2.1 s, so every mode Think we own was
+  skipped by `OhaCastGuard`, yet the modifier never showed (`howling-mass-missed secs=2.2 disabled=false`). She was
+  about 1800 from the group spot afterwards (1375 at the order), so something moved her in the 1.0 s cast point. Which
+  mode was active in between is unknown: `[SHy-FLIP]` is sampled after the item think's hold check, so it has no
+  sample during a hold (it shows outpost at 1755 and defend at 1757 only). The missed line came 2.2 s after the order,
+  not 1.5 s: no item think reached the hero script during the hold. `howling-mass-missed` now prints `phase=` (the
+  last sample in the cast phase), `thinks=` / `gap=` (hero-script thinks), `reads=` (outpost desire reads, which go
+  on under the hold), `far=` (how far she was moved) and `modes=`.
 
 ## Global functions
 

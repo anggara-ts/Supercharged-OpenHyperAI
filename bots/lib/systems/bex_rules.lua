@@ -313,9 +313,11 @@ end
 -- 1100 without Aether Lens, 1300 with it. dist: her distance to the predicted spot.
 BexRules.HORRORS_AIM_INSET = 10
 BexRules.HORRORS_EDGE = 65
--- The farthest predicted spot that still counts (impact_radius has "affected_by_aoe_increase" 1, so an AoE item widens
--- it; game 132 t=3380: reach=1349 at cast range 1100). The [SHy-BEX] cosmic-horrors line prints it as max=, and over=
--- reach - max, which is never above 0.
+-- The farthest predicted spot that still counts. impact_radius has "affected_by_aoe_increase" 1, so an AoE bonus may
+-- widen it (game 132 t=3380: an engage cast with reach=1349 at cast range 1100 passed this check, so the radius read
+-- then was 324 or more; which item gave it is unverified). The [SHy-BEX] cosmic-horrors line prints it as max=, and
+-- over= reach - max: at most 0 for the casts this check gates (engage, retreat, harass, chip, before-shriek). The Mass
+-- pick checks the hero's distance now (cast range - 50), so his spot 1.05s later can be past it.
 function BexRules.HorrorsReachMax(castRange, radius)
 	return castRange - BexRules.HORRORS_AIM_INSET + (radius or 275) - BexRules.HORRORS_EDGE
 end
