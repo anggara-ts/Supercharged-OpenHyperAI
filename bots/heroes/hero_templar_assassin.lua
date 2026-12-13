@@ -128,11 +128,11 @@ local neutralCamps = {}
 local mpRatio, hpRatio, botLevel
 local botTarget
 function X.SkillsComplement()
-	X.TAConsiderTarget()
 	-- Meld hide (#390, game 132 request): a hide that outlived its cast hold ends here; the after line 10 s later.
 	if X.MeldHideTick() then
 		return
 	end
+	X.TAConsiderTarget()
 	if Fu.CanNotUseAbility(bot) or bot:HasModifier("modifier_templar_assassin_meld") then
 		return
 	end
