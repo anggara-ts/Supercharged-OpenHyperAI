@@ -1617,7 +1617,11 @@ function Push.WindowReachPick(adv, pick, bot)
 	if info ~= nil then
 		adv.reach = { lane = reach, tp = info.tp, tpTo = info.tpTo }
 	end
-	if bot == nil or not Fu.IsMeepoClone(bot) then
+	-- One line per change of pick / lane / why in this window (game 136: 3146 identical lines, 42-51 per second
+	-- from t=2766, because every caller printed).
+	local logKey = tostring(pick) .. ">" .. tostring(reach) .. ":" .. tostring(why)
+	if (bot == nil or not Fu.IsMeepoClone(bot)) and adv.reachLogKey ~= logKey then
+		adv.reachLogKey = logKey
 		pcall(
 			print,
 			string.format(
