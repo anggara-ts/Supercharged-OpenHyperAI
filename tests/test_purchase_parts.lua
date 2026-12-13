@@ -4,6 +4,55 @@
 local T = ...
 local Stub = T.stub
 
+-- #15 (games 131-132): Dazzle's Nothl Projection starts a second Dazzle script instance, and that instance tried
+-- to buy all game (270 `[SHy-BUY] ... buy-failed` lines). A second Dazzle unit of the same player, not the team
+-- member, buys nothing; the main Dazzle, in the same game, still buys.
+T.test("purchase: a second Dazzle unit of the same player buys nothing, the main Dazzle still buys", function()
+	local main = Stub.reset({ hero = "npc_dota_hero_dazzle", slot = 5 })
+	local extra = Stub.newUnit({
+		name = "npc_dota_hero_dazzle",
+		team = main:GetTeam(),
+		pid = main:GetPlayerID(),
+		loc = main:GetLocation(),
+	})
+	local bought = { main = 0, extra = 0 }
+	for key, unit in pairs({ main = main, extra = extra }) do
+		unit.GetGold = function()
+			return 5000
+		end
+		unit.ActionImmediate_PurchaseItem = function()
+			bought[key] = bought[key] + 1
+			return 0
+		end
+	end
+	local ok, err = Stub.load("item_purchase_generic")
+	T.ok(ok, "item_purchase_generic loads for the main Dazzle: " .. tostring(err))
+	local mainThink = _G.ItemPurchaseThink
+	Stub.bot = extra
+	ok, err = Stub.load("item_purchase_generic")
+	T.ok(ok, "item_purchase_generic loads for the second Dazzle: " .. tostring(err))
+	local extraThink = _G.ItemPurchaseThink
+	for _ = 1, 40 do
+		Stub.time = Stub.time + 1
+		Stub.bot = main
+		pcall(mainThink)
+		Stub.bot = extra
+		pcall(extraThink)
+	end
+	Stub.bot = main
+	T.eq(bought.extra, 0, "the second Dazzle orders no purchase")
+	T.ok(bought.main > 0, "the main Dazzle still buys: " .. bought.main)
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	T.ok(not Fu.IsExtraHeroInstance(main, "test"), "the team member is not an extra instance")
+	local logged = false
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "[SHy-INSTANCE]", 1, true) and string.find(line, "dazzle second-instance", 1, true) then
+			logged = true
+		end
+	end
+	T.ok(logged, "[SHy-INSTANCE] dazzle second-instance is printed")
+end)
+
 -- Weaver pos 4 with her start kit in the bag (one Branch, a Magic Stick) and gold for the rest; runs the buy
 -- think until it stops buying and returns what it bought.
 local function buyAfterStart(held)
@@ -58,55 +107,6 @@ local function buyAfterStart(held)
 	end
 	return bought
 end
-
--- #15 (games 131-132): Dazzle's Nothl Projection starts a second Dazzle script instance, and that instance tried
--- to buy all game (270 `[SHy-BUY] ... buy-failed` lines). A second Dazzle unit of the same player, not the team
--- member, buys nothing; the main Dazzle, in the same game, still buys.
-T.test("purchase: a second Dazzle unit of the same player buys nothing, the main Dazzle still buys", function()
-	local main = Stub.reset({ hero = "npc_dota_hero_dazzle", slot = 5 })
-	local extra = Stub.newUnit({
-		name = "npc_dota_hero_dazzle",
-		team = main:GetTeam(),
-		pid = main:GetPlayerID(),
-		loc = main:GetLocation(),
-	})
-	local bought = { main = 0, extra = 0 }
-	for key, unit in pairs({ main = main, extra = extra }) do
-		unit.GetGold = function()
-			return 5000
-		end
-		unit.ActionImmediate_PurchaseItem = function()
-			bought[key] = bought[key] + 1
-			return 0
-		end
-	end
-	local ok, err = Stub.load("item_purchase_generic")
-	T.ok(ok, "item_purchase_generic loads for the main Dazzle: " .. tostring(err))
-	local mainThink = _G.ItemPurchaseThink
-	Stub.bot = extra
-	ok, err = Stub.load("item_purchase_generic")
-	T.ok(ok, "item_purchase_generic loads for the second Dazzle: " .. tostring(err))
-	local extraThink = _G.ItemPurchaseThink
-	for _ = 1, 40 do
-		Stub.time = Stub.time + 1
-		Stub.bot = main
-		pcall(mainThink)
-		Stub.bot = extra
-		pcall(extraThink)
-	end
-	Stub.bot = main
-	T.eq(bought.extra, 0, "the second Dazzle orders no purchase")
-	T.ok(bought.main > 0, "the main Dazzle still buys: " .. bought.main)
-	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
-	T.ok(not Fu.IsExtraHeroInstance(main, "test"), "the team member is not an extra instance")
-	local logged = false
-	for _, line in ipairs(Stub.printed) do
-		if string.find(line, "[SHy-INSTANCE]", 1, true) and string.find(line, "dazzle second-instance", 1, true) then
-			logged = true
-		end
-	end
-	T.ok(logged, "[SHy-INSTANCE] dazzle second-instance is printed")
-end)
 
 T.test("purchase: a Magic Wand with one Branch held buys the second Branch before the recipe", function()
 	local bought =

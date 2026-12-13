@@ -13813,12 +13813,13 @@ local function PickChatLine(key)
 	return ezLines[RandomInt(1, #ezLines)]
 end
 function BuybackUsageThink()
-	if CheckArdmHeroSwap() then
+	-- #15 (games 131-132): a second script instance of the player's hero (Dazzle's Nothl Projection) runs no buyback,
+	-- glyph, chat, courier or level-up think; the player's main hero does. Its ability and item use stay. (Never true
+	-- in ARDM, so it can come before the hero-swap check.)
+	if Fu.IsExtraHeroInstance(bot, "buyback") then
 		return
 	end
-	-- #15 (games 131-132): a second script instance of the player's hero (Dazzle's Nothl Projection) runs no buyback,
-	-- glyph, chat, courier or level-up think; the player's main hero does. Its ability and item use stay.
-	if Fu.IsExtraHeroInstance(bot, "buyback") then
+	if CheckArdmHeroSwap() then
 		return
 	end
 	Usage.WatchFountainPings()
