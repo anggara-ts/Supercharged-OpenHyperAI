@@ -1,7 +1,8 @@
 -- Wave clear while pushing and defending (#400). Maintainer decision (2026-12-07): "make bots wait for last hit only
 -- for early game when laning. when pushing or defending, always hit enemy creeps or use skills to clear wave". Pure
 -- rules; the callers are push.lua (PushThink: which creep to hit), defend.lua (DefendStep: a move step that hits a
--- creep in reach instead) and Fu.IsAllowedToSpam (item_ability.lua, through ManaRules.DefendWaveSpam).
+-- creep in reach instead) and Fu.IsAllowedToSpam (item_ability.lua, through ManaRules.DefendWaveSpam /
+-- PushFarmSpam).
 local WaveClearRules = {}
 
 -- Which enemy creep a pushing bot hits. cands: { { hp = <health>, inRange = <no walk needed>, current = <the bot's

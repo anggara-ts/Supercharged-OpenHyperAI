@@ -195,6 +195,23 @@ T.test("mana rules: a defender at our building with a wave keeps one fight spell
 	T.ok(not M.DefendWaveSpam(s), "not defending: the 39% rule only")
 end)
 
+T.test("mana rules: push / farm keep one fight spell to clear faster (maintainer 2026-12-14)", function()
+	local M = load("mana_rules")
+	local s = { pushing = true, creeps = 4, mana = 300, cost = 110, reserve = 175 }
+	T.ok(M.PushFarmSpam(s), "pushing a 4-creep wave, 190 left over the ultimate")
+	s.mana = 250
+	T.ok(not M.PushFarmSpam(s), "140 left: under the reserve")
+	s.mana = 300
+	s.creeps = 2
+	T.ok(not M.PushFarmSpam(s), "two creeps are no wave")
+	s.creeps = 4
+	s.pushing = false
+	s.farming = true
+	T.ok(M.PushFarmSpam(s), "farming with 4 creeps / neutrals")
+	s.farming = false
+	T.ok(not M.PushFarmSpam(s), "not pushing or farming")
+end)
+
 T.test("IsAllowedToSpam: the defend-wave rule only adds a yes, and logs it", function()
 	local bot = T.stub.reset({ hero = "npc_dota_hero_lina", time = 900, team = TEAM_RADIANT })
 	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
@@ -230,6 +247,42 @@ T.test("IsAllowedToSpam: the defend-wave rule only adds a yes, and logs it", fun
 	T.ok(not Fu.IsAllowedToSpam(bot, 100), "50 left: under the dearest spell")
 	bot._mana = 900
 	T.ok(Fu.IsAllowedToSpam(bot, 100), "the 39% rule still says yes")
+end)
+
+T.test("IsAllowedToSpam: push / farm keep one fight spell and log farm-spam-ok", function()
+	local bot = T.stub.reset({ hero = "npc_dota_hero_lina", time = 1200, team = TEAM_RADIANT })
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	bot._maxMana = 1000
+	bot._mana = 400
+	local ult = bot:GetAbilityInSlot(5)
+	function ult:GetLevel()
+		return 1
+	end
+	function ult:GetManaCost()
+		return 175
+	end
+	function bot:GetActiveMode()
+		return BOT_MODE_PUSH_TOWER_MID
+	end
+	local creeps = {}
+	for i = 1, 4 do
+		creeps[i] = T.stub.newUnit({ name = "npc_dota_creep_badguys_melee", loc = bot:GetLocation() })
+	end
+	function bot:GetNearbyLaneCreeps()
+		return creeps
+	end
+	T.stub.time = 1201
+	T.ok(Fu.IsAllowedToSpam(bot, 100), "pushing a 4-creep wave, 300 left over the dearest spell")
+	T.eq(printed("farm%-spam%-ok"), 1, "the push/farm yes is logged")
+	bot._mana = 150
+	T.stub.time = 1202
+	T.ok(not Fu.IsAllowedToSpam(bot, 100), "50 left: under the dearest spell")
+	bot._mana = 400
+	function bot:GetActiveMode()
+		return BOT_MODE_FARM
+	end
+	T.stub.time = 1203
+	T.ok(Fu.IsAllowedToSpam(bot, 100), "farming with 4 creeps, same reserve")
 end)
 
 T.test("defend think: a walk to the T1 hits an enemy creep in reach instead (wave-hit)", function()

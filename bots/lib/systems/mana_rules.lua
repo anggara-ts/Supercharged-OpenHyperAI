@@ -96,6 +96,16 @@ function ManaRules.DefendWaveSpam(s)
 		and (s.mana or 0) - (s.cost or 0) >= (s.reserve or 0)
 end
 
+-- Wave / jungle clear while pushing or farming (maintainer 2026-12-14: "pushing / farming use short cooldown
+-- skills to clear faster"). Same reserve as DefendWaveSpam: keep the dearest spell. Only adds a yes to the 39%
+-- rule. s: pushing, farming, creeps (enemy lane creeps or neutrals within 1200), mana, cost, reserve.
+ManaRules.PUSH_FARM_CREEPS = 3
+function ManaRules.PushFarmSpam(s)
+	return (s.pushing == true or s.farming == true)
+		and (s.creeps or 0) >= ManaRules.PUSH_FARM_CREEPS
+		and (s.mana or 0) - (s.cost or 0) >= (s.reserve or 0)
+end
+
 -- Pure. costs: as in AnyManaCost. The dearest one (0 without any).
 function ManaRules.FightReserve(costs)
 	local reserve = 0
