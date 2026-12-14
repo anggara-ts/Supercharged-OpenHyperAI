@@ -281,7 +281,7 @@ the code facts are from test/next `00e0629`.
 
 ### Where I would do it differently
 
-1. **Size the walk-in problem first; a slack scalar cannot fix it (the review's steps 3 and 5, swapped).** Of the
+1. **Size the walk-in problem first; a slack scalar cannot fix it (review step 3, extended to the gate).** Of the
    178 core walk-in misses, `took=`/`expect=`/`gap=` split them: **38 died before the planned hit**, 73 are inside
    the look gap (neither), and **67 had our hit land and the creep live**. Both error directions are present at the
    same size, so one `slack` trades one bucket for the other. 64 of the 67 were `early=yes`, and early and sure
@@ -304,8 +304,11 @@ the code facts are from test/next `00e0629`.
 5. **Deny needs its own numbered step.** The review correctly drops "mirror slack into deny", but leaves deny with no
    plan although deny `walk-late` skips (412) are twice the last-hit walk-skips (213). Its largest miss buckets are in
    range with `phase=off` (45 killed by a creep, 40 by a hero): at the last look no per-frame timing was on the creep
-   (`deny_timing.lua:731-735`), so the 3 Hz Think's swing decided it. Log why the watch ended (`phase-end why=`
-   beside `deny-cancelled=`), re-arm on every pick, and run the same skip probe on denies.
+   (`deny_timing.lua:731-735`), so the 3 Hz Think's swing decided it. `phase=` is a real state (in the test/next games 138 and
+   140, 253 of 374 laning deny attempts print `off`, against 18 `attack`, 50 `released` and 36 `decided`), so it can be
+   counted. Log why the
+   watch ended (`phase-end why=` beside `deny-cancelled=`), re-arm on every pick, and run the same skip probe on
+   denies.
 6. **Name every existing "in range" boundary in review step 2.** They are: the walk gate `dist > attackRange`
    (`mode_laning_generic.lua:759`), the prep spot `attackRange + creepRadius + 40` (`lane_lh_prep_rules.lua:19`,
    `lane_lh_prep.lua:50`), and `Fu.GetAttackProDelayTime`'s own walk term (`attackRange + projectileOffset/1.2`
