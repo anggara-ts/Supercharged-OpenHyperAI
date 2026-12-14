@@ -505,6 +505,9 @@ end)
 
 T.test("bex rules: home under STEER_HOME_HP, barrier only when also low, or when the retreat mode wants out", function()
 	local R = rules()
+	local function group(id, heroes, dist)
+		return { id = id, heroes = heroes, dist = dist, lowCore = false }
+	end
 	T.eq(R.SteerHomeWhy({ hp = 0.34 }), "hp", "under 0.35: home, hit or not")
 	T.eq(R.SteerHomeWhy({ hp = 0.40 }), nil, "above 0.35 without barrier/retreat: keep rolling")
 	T.eq(
@@ -529,7 +532,7 @@ T.test("bex rules: home under STEER_HOME_HP, barrier only when also low, or when
 	T.eq(state.home, "barrier", "home=barrier")
 	state, why = R.MassSteer(
 		{ target = "visage", picked = true, since = 3481 },
-		{ hp = 0.89, hurt = true, barrierGone = true, now = 3747, groups = {} }
+		{ hp = 0.89, hurt = true, barrierGone = true, now = 3747, groups = { group("visage", 2, 800) } }
 	)
 	T.eq(state.target, "visage", "healthy after BarrierGone: keep the group (t=3747)")
 	T.eq(why, nil, "no home")
