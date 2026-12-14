@@ -191,6 +191,49 @@ T.test("the laning Think dropping the hit clears the timing", function()
 	T.ok(not Timing.IsTiming(bot))
 end)
 
+-- Game 110 fix (TA 4:21, Sniper 6:03): [SHy-LH] release, then the next laning Think's pick left the creep out
+-- (walk-skip why=too-late), the state was dropped and the wave-won engage's attack replaced the swing (launch=-1.00).
+T.test("a decided swing is kept by the laning Think until it launches (game 110 fix)", function()
+	local _, Timing, bot, creep, state = setup(40)
+	Stub.time = 700
+	Timing.Arm(bot, creep, { damage = 45, allowEarly = true })
+	state.activity = 1503
+	frames(Timing, bot, creep, 3, 45)
+	T.eq(bot._lhTiming.phase, "decided", "release decided")
+	-- The next laning Think does not re-arm it; its keep step runs before the pick.
+	Stub.time = Stub.time + 1 / 30
+	Timing.BeginThink(bot)
+	T.ok(Timing.KeepDecided(bot), "kept")
+	T.ok(Timing.KeepDecided(bot), "kept again in the same swing")
+	Timing.Tick(bot)
+	T.eq(bot._lhTiming ~= nil and bot._lhTiming.phase, "decided", "not dropped by the Tick")
+	T.ok(Timing.IsTiming(bot), "the engage start's last-hit gate still sees it")
+	T.eq(Timing.Stats(bot).swingKept, 1, "counted once per swing")
+	T.eq(#state.orders, 0, "no order")
+	-- The attack launches: nothing left to keep.
+	state.lastAttack = GameTime()
+	Stub.time = Stub.time + 1 / 30
+	Timing.Tick(bot)
+	T.eq(bot._lhTiming.phase, "released", "release seen")
+	T.ok(not Timing.KeepDecided(bot), "launched: not kept")
+end)
+
+T.test("a decided swing past its attack point + 0.1 s is not kept", function()
+	local _, Timing, bot, creep, state = setup(40)
+	Stub.time = 800
+	Timing.Arm(bot, creep, { damage = 45, allowEarly = true })
+	state.activity = 1503
+	frames(Timing, bot, creep, 3, 45)
+	T.eq(bot._lhTiming.phase, "decided", "release decided")
+	-- The stub's wind-up is 0.5 s: 0.7 s later the swing should have launched long ago.
+	Stub.time = Stub.time + 0.7
+	T.ok(not Timing.SwingDecided(bot), "past the attack point + 0.1 s")
+	Timing.BeginThink(bot)
+	T.ok(not Timing.KeepDecided(bot), "not kept")
+	Timing.Tick(bot)
+	T.eq(bot._lhTiming, nil, "the Think's drop applies as before")
+end)
+
 T.test("the previous attack's backswing (also activity 1503) does not start the wind-up clock", function()
 	local _, Timing, bot, creep, state = setup(60)
 	Stub.time = 600
