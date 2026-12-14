@@ -90,9 +90,11 @@ sRoleItemsBuyList["pos_5"] = {
 -- Talisman and Bottle for the lane; Arcane Boots, then Aether Lens before Kaya (maintainer, 2026-12-13: "for next, bex
 -- to get aether lens before kaya"; items.txt client 7029: cast_range_bonus 200, bonus_mana 300, so Grasp 900, Horrors
 -- 1100, Shriek 1300 and the combo's wait 1050 from the anchor instead of 850); Kaya for the mana of three spells in a
--- row (the combo costs 270 to 390); the Shard right after Kaya; Blink for the mass-blink opener (X.MassBlinkCheck); the
--- Scepter (Tendril); Black King Bar so a stun does not break the Shriek; Shiva's Guard (bonus_armor 17, half of it on
--- every horror); Octarine Core for the cooldowns of the three spells.
+-- row (the combo costs 270 to 390), then Yasha and Kaya (maintainer, 2026-12-14: "bex to build kaya and yasha"); the
+-- Shard right after; Blink for the mass-blink opener (X.MassBlinkCheck); the Scepter (Tendril); Black King Bar so a
+-- stun does not break the Shriek; Shiva's Guard (bonus_armor 17, half of it on every horror); Boots of Travel replaces
+-- Arcane before Octarine (maintainer, 2026-12-14: "replace arcane boots with boots of travel before buying octarine
+-- core"); Octarine Core for the cooldowns of the three spells.
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
@@ -105,12 +107,14 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_arcane_boots",
 	"item_aether_lens",
 	"item_kaya",
+	"item_yasha_and_kaya",
 	"item_aghanims_shard",
 	"item_blink",
 	"item_ultimate_scepter",
 	"item_black_king_bar",
 	"item_shivas_guard",
 	"item_ultimate_scepter_2",
+	"item_travel_boots",
 	"item_octarine_core",
 	"item_moon_shard",
 }
