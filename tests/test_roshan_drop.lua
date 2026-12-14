@@ -363,10 +363,19 @@ T.test("roshan drop: a failed Aegis drop is not cleared as picked-up before the 
 	-- aegis-restore already-main hadAegis=no; aegis-taken lost=yes. The Aegis left the drop list for a second
 	-- while the claim was still open.
 	local unit, Item, world = scene(FULL_MAIN, { "item_ward_observer" })
+	Stub.time = 2605
 	world.putOnGround("item_aegis")
 	local loc = world.ground[1].location
-	Item.AegisClaim(loc)
-	Stub.time = 2605
+	local team = Stub.teams[unit:GetTeam()]
+	local kills = {}
+	for _, ally in ipairs(team) do
+		kills[ally:GetPlayerID()] = ally == unit and 99 or 0
+		ally._loc = loc
+	end
+	_G.GetHeroKills = function(pid)
+		return kills[pid] or 0
+	end
+	T.eq(Item.AegisClaim(loc), unit, "this bot is the claimer")
 	Item.TryPickupRoshanDrop(unit)
 	T.eq(world.orders[#world.orders], "drop item_magic_wand", "drop ordered")
 	world.pending = nil

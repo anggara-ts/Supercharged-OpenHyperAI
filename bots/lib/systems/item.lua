@@ -2024,19 +2024,6 @@ local function RoshanRoomSpares(bot)
 	end
 	return spares
 end
--- True while this team's Aegis claim is still open (not yet aegis-taken) or the Aegis is on the ground.
-local function AegisStillInPlay(bot)
-	local state = aegisClaims[GetTeam()]
-	if state ~= nil and not state.reported and (state.unit == bot or DotaTime() - (state.lastSeen or -99) <= 5) then
-		return true
-	end
-	for _, drop in pairs(GetDroppedItemList() or {}) do
-		if drop ~= nil and drop.item ~= nil and not drop.item:IsNull() and drop.item:GetName() == "item_aegis" then
-			return true
-		end
-	end
-	return false
-end
 local function AegisOnGround()
 	for _, drop in pairs(GetDroppedItemList() or {}) do
 		if drop ~= nil and drop.item ~= nil and not drop.item:IsNull() and drop.item:GetName() == "item_aegis" then
@@ -2044,6 +2031,18 @@ local function AegisOnGround()
 		end
 	end
 	return false
+end
+-- True while this team's Aegis claim is still open (not yet aegis-taken). The claimer always counts; anyone else
+-- only while the Aegis was seen in the last 5s (same window as a fresh claim state).
+local function AegisStillInPlay(bot)
+	local state = aegisClaims[GetTeam()]
+	if state == nil or state.reported then
+		return false
+	end
+	if state.unit == bot then
+		return true
+	end
+	return DotaTime() - (state.lastSeen or -99) <= 5
 end
 -- The dropped item to fetch next, as an entry of GetDroppedItemList, or nil. Entries that are done leave the
 -- list here: back in the bag (picked-up), gone from the ground, out of time, or no room for it (why=no-room).
