@@ -2119,8 +2119,8 @@ function X.MassTick()
 	-- then steered at 3 heroes 2066 away).
 	local hp, hurt = Fu.GetHP(bot), bot:WasRecentlyDamagedByAnyHero(1.5)
 	local mass = bot._bexMass
-	-- Home (BexRules.SteerHomeWhy): under half HP, the barrier gone while a hero hits her, or the retreat mode wants
-	-- her out (game 138: the steer went home at HP 0.40-0.50, a second before each death).
+	-- Home (BexRules.SteerHomeWhy): under STEER_HOME_HP (0.35), or barrier gone while hit under that threshold, or the
+	-- retreat mode wants her out. Not barrierGone alone while healthy (match 9142687804: Engorge talent +350 barrier).
 	local retreat = X.RetreatBreak()
 	local own = { hp = hp, hurt = hurt, barrierGone = mass ~= nil and mass.barrierGone == true, retreat = retreat }
 	local state = bot._bexSteer

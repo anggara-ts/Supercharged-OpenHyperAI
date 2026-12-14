@@ -967,29 +967,35 @@ end
 -- "alone" / "home") when the target changed, else nil.
 --
 -- Game 138 (6 of 22 Masses ended how=died; the steer home came at HP 0.40-0.50, a second before the death):
---   home under STEER_HOME_HP, hit or not; when the barrier is gone (o.barrierGone) and a hero hits her; or when the
---   retreat mode wants her out (o.retreat, BexRules.RetreatBreaksHold): t=3476 hard-retreat desire 0.98 at HP 0.99,
---   steered on into 3 heroes and died at 3490;
+--   home under STEER_HOME_HP, hit or not; when the barrier is gone (o.barrierGone) and a hero hits her under that
+--   threshold; or when the retreat mode wants her out (o.retreat, BexRules.RetreatBreaksHold): t=3476 hard-retreat
+--   desire 0.98 at HP 0.99, steered on into 3 heroes and died at 3490;
 --   every pick (first, gone, better) only at a group whose roll gate is not "alone" (BexRules.RollGate: at least one of
 --   ours within 1200 of it): t=2014 she rolled at visage with none of ours near, 3157 away, and died at 2026; t=2957 a
 --   better group of 4 with 2 of ours near took her in. A kept target whose gate reads "alone" for STEER_ALONE_DROP
 --   seconds in a row is dropped for the best group that is not (why "alone"), or none (no steer, the modes move her);
 --   a shorter read keeps it (the 7132d75 back and forth came from re-reading the gate every think).
-BexRules.STEER_HOME_HP = 0.5
+-- Match 9142687804 t=3747: BarrierGone at hp=0.89 then home=barrier was too eager (maintainer: turn the HP threshold
+-- down; Engorge talent adds barrier per engorged hero — see SteerHomeWhy).
+BexRules.STEER_HOME_HP = 0.35
 BexRules.STEER_KEEP = 2.0
 BexRules.STEER_ALONE_DROP = 1.5
 
--- Why she goes home in the Mass, or nil: "hp" (under STEER_HOME_HP), "barrier" (the barrier is gone and a hero hit
--- her), "retreat" (the retreat mode wants her out). o: hp, hurt, barrierGone, retreat.
+-- Why she goes home in the Mass, or nil: "hp" (under STEER_HOME_HP), "barrier" (barrier gone, a hero hit her, and HP
+-- under STEER_HOME_HP), "retreat" (the retreat mode wants her out). o: hp, hurt, barrierGone, retreat.
+-- Engorge talent special_bonus_unique_bex_engorge_shield_per_hero: shield_per_hero 350 per engorged enemy hero
+-- (npc_dota_hero_bex.txt, client 7029). BarrierGone is inferred from an HP drop of BARRIER_DROP below Mass peak; that
+-- can fire while a large engorge barrier still remains, so barrierGone+hurt alone must not send a healthy Mass home
+-- (match 9142687804 t=3747 home=barrier at hp=0.89).
 function BexRules.SteerHomeWhy(o)
 	if o.retreat == true then
 		return "retreat"
 	end
 	if o.hp < BexRules.STEER_HOME_HP then
+		if o.barrierGone == true and o.hurt == true then
+			return "barrier"
+		end
 		return "hp"
-	end
-	if o.barrierGone == true and o.hurt == true then
-		return "barrier"
 	end
 	return nil
 end
@@ -999,10 +1005,11 @@ function BexRules.SteerHome(o)
 end
 
 -- The Mass barrier (shield_base 600 / 1200 / 1800, "an all-damage barrier", npc_dota_hero_bex.txt and
--- abilities_english.txt, client 7029) takes the damage before her HP does, and the bot API has no read of what is left
--- (unverified: no barrier value among the unit methods in docs/BOT_API_RUNTIME.md). So it is inferred: gone once her HP
--- fell BARRIER_DROP below the most she had since the Mass came up. HP lost past the barrier in another way (unverified
--- whether any exists) would read as gone early; howling-mass-barrier prints the HP and the peak.
+-- abilities_english.txt, client 7029; plus Engorge talent shield_per_hero 350 per engorged enemy hero) takes the
+-- damage before her HP does, and the bot API has no read of what is left (unverified: no barrier value among the unit
+-- methods in docs/BOT_API_RUNTIME.md). So it is inferred: gone once her HP fell BARRIER_DROP below the most she had
+-- since the Mass came up. HP lost past the barrier in another way (unverified whether any exists) would read as gone
+-- early; howling-mass-barrier prints the HP and the peak.
 BexRules.BARRIER_DROP = 0.05
 function BexRules.BarrierGone(hp, peakHp)
 	return hp < (peakHp or hp) - BexRules.BARRIER_DROP

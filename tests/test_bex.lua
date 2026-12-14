@@ -404,20 +404,26 @@ T.test("bex rules: the rolling Mass goes home only on her HP, switches only to a
 	state, why = R.MassSteer(state, { hp = 0.9, now = 8, groups = { group("e", 2, 1100) } })
 	T.eq(state.target, "e", "a group back in reach")
 	T.eq(why, "gone", "picked again")
-	-- Home: under STEER_HOME_HP, hit or not (game 138); then home stays home when the hit runs out.
+	-- Home: under STEER_HOME_HP (0.35), hit or not; then home stays home when the hit runs out.
 	T.eq(
 		R.MassSteer(state, { hp = 0.6, hurt = true, now = 9, groups = { group("e", 2, 1100) } }).target,
 		"e",
 		"0.6 hit"
 	)
-	state, why = R.MassSteer(state, { hp = 0.45, hurt = true, now = 9, groups = { group("e", 2, 1100) } })
-	T.eq(state.target, "fountain", "under half and hit: home")
+	T.eq(
+		R.MassSteer(state, { hp = 0.40, hurt = true, now = 9, groups = { group("e", 2, 1100) } }).target,
+		"e",
+		"0.40 hit: still above STEER_HOME_HP"
+	)
+	state, why = R.MassSteer(state, { hp = 0.34, hurt = true, now = 9, groups = { group("e", 2, 1100) } })
+	T.eq(state.target, "fountain", "under 0.35 and hit: home")
 	T.eq(why, "home", "why=home")
-	state, why = R.MassSteer(state, { hp = 0.45, hurt = false, now = 10, groups = { group("e", 2, 1100) } })
+	state, why = R.MassSteer(state, { hp = 0.34, hurt = false, now = 10, groups = { group("e", 2, 1100) } })
 	T.eq(state.target, "fountain", "the hit ran out: still home")
 	T.eq(why, nil, "no change")
 	T.eq(R.MassSteer(nil, { hp = 0.25, now = 1, groups = { group("e", 2, 1100) } }).target, "fountain", "under 0.3")
-	T.eq(R.SteerHome({ hp = 0.45 }), true, "under half, not hit: home too (game 138)")
+	T.eq(R.SteerHome({ hp = 0.34 }), true, "under 0.35, not hit: home too")
+	T.eq(R.SteerHome({ hp = 0.40 }), false, "0.40 without barrier/retreat: keep rolling")
 	-- Two groups that each win on one count (2 heroes, or 1 hero and a low core) never trade places back and forth.
 	for _, first in ipairs({ "x", "y" }) do
 		local groups = { group("x", 1, 900, { lowCore = true }), group("y", 2, 900) }
@@ -497,20 +503,36 @@ T.test("bex rules: game 138 - no Mass with gate=alone, allies at every steer tar
 	T.eq(why2, "alone", "why=alone")
 end)
 
-T.test("bex rules: game 138 - home under half HP, without the barrier, or when the retreat mode wants out", function()
+T.test("bex rules: home under STEER_HOME_HP, barrier only when also low, or when the retreat mode wants out", function()
 	local R = rules()
-	T.eq(R.SteerHomeWhy({ hp = 0.49 }), "hp", "under half: home, hit or not")
-	T.eq(R.SteerHomeWhy({ hp = 0.99, barrierGone = true, hurt = true }), "barrier", "barrier gone and hit (t=3484)")
+	T.eq(R.SteerHomeWhy({ hp = 0.34 }), "hp", "under 0.35: home, hit or not")
+	T.eq(R.SteerHomeWhy({ hp = 0.40 }), nil, "above 0.35 without barrier/retreat: keep rolling")
+	T.eq(
+		R.SteerHomeWhy({ hp = 0.99, barrierGone = true, hurt = true }),
+		nil,
+		"barrier gone and hit but healthy: keep rolling (match 9142687804 t=3747)"
+	)
+	T.eq(
+		R.SteerHomeWhy({ hp = 0.34, barrierGone = true, hurt = true }),
+		"barrier",
+		"barrier gone and hit under STEER_HOME_HP"
+	)
 	T.eq(R.SteerHomeWhy({ hp = 0.99, barrierGone = true, hurt = false }), nil, "barrier gone, nobody hitting her")
 	T.eq(R.SteerHomeWhy({ hp = 0.99, barrierGone = false, hurt = true }), nil, "hit on the barrier: keep rolling")
 	T.eq(R.SteerHomeWhy({ hp = 0.99, retreat = true }), "retreat", "the retreat mode wants her out (t=3476)")
 	local state, why = R.MassSteer(
 		{ target = "visage", picked = true, since = 3481 },
-		{ hp = 0.99, hurt = true, barrierGone = true, now = 3484, groups = {} }
+		{ hp = 0.34, hurt = true, barrierGone = true, now = 3484, groups = {} }
 	)
 	T.eq(state.target, "fountain", "home")
 	T.eq(why, "home", "why=home")
 	T.eq(state.home, "barrier", "home=barrier")
+	state, why = R.MassSteer(
+		{ target = "visage", picked = true, since = 3481 },
+		{ hp = 0.89, hurt = true, barrierGone = true, now = 3747, groups = {} }
+	)
+	T.eq(state.target, "visage", "healthy after BarrierGone: keep the group (t=3747)")
+	T.eq(why, nil, "no home")
 	-- The barrier, inferred: HP BARRIER_DROP under the most she had in this Mass.
 	T.eq(R.BarrierGone(1.0, 1.0), false, "full HP: up")
 	T.eq(R.BarrierGone(0.97, 1.0), false, "0.03 lost: regen noise, still up")
@@ -2835,7 +2857,7 @@ local function rollingBex()
 	return X, bot, moves
 end
 
-T.test("bex: game 138 - in the Mass she goes home once the barrier is gone and a hero hits her", function()
+T.test("bex: in the Mass she goes home on barrier only when HP is also under STEER_HOME_HP", function()
 	local X, bot, moves = rollingBex()
 	local hurt = false
 	bot.WasRecentlyDamagedByAnyHero = function()
@@ -2850,7 +2872,7 @@ T.test("bex: game 138 - in the Mass she goes home once the barrier is gone and a
 	Stub.time = 10.5
 	X.SkillsComplement()
 	T.eq(bot._bexSteer.target ~= "fountain", true, "hit on the barrier: not home")
-	-- HP 1.00 to 0.90 while hit: the barrier is gone.
+	-- HP 1.00 to 0.90 while hit: BarrierGone fires, but she is still healthy (match 9142687804 t=3747).
 	bot._hp = bot:GetMaxHealth() * 0.9
 	Stub.time = 11
 	X.SkillsComplement()
@@ -2858,13 +2880,18 @@ T.test("bex: game 138 - in the Mass she goes home once the barrier is gone and a
 		printed("howling%-mass%-barrier gone=yes secs=1%.0 hp=0%.90 peak=1%.00 hurt=true why=roll"),
 		"the barrier line"
 	)
+	T.eq(bot._bexSteer.target ~= "fountain", true, "barrier gone at high HP: keep rolling")
+	-- Under STEER_HOME_HP with barrier gone and hit: home=barrier.
+	bot._hp = bot:GetMaxHealth() * 0.30
+	Stub.time = 11.5
+	X.SkillsComplement()
 	T.eq(bot._bexSteer.target, "fountain", "home")
 	T.ok(
 		printed("howling%-mass%-steer target=fountain .* why=home hurt=true home=barrier barrier=gone"),
 		"home=barrier"
 	)
 	T.ok(moves[#moves].x < bot._loc.x, "rolling home")
-	T.ok(bot._castHoldUntil ~= nil and bot._castHoldUntil > 11, "the hold keeps the modes off on the way home")
+	T.ok(bot._castHoldUntil ~= nil and bot._castHoldUntil > 11.5, "the hold keeps the modes off on the way home")
 end)
 
 T.test("bex: game 138 - the retreat mode at 0.98 breaks the hold; in the Mass she rolls home without it", function()
