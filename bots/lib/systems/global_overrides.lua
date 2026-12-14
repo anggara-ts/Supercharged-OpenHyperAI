@@ -3,6 +3,9 @@
 -- [SHy-*] diagnostics for behaviour already confirmed working in test games. Muted so the
 -- console log shows what still needs work. Delete a line here to bring that log back.
 local OHA_MUTED = {
+	-- #266: stun-chain hold/cast (proven games 087+; noisy every fight). Keep off/error/unknown.
+	"^%[SHy%-CHAIN%] t=%S+ %S+ hold",
+	"^%[SHy%-CHAIN%] t=%S+ %S+ cast",
 	-- #355: pre-horn river ward skip (830 lines in game 108; effect: no lone pre-horn death).
 	"^%[SHy%-WARD%] t=%S+ %S+ ward%-skip why=pre%-horn",
 	-- #356: melee/short-range creep-aggro pull (72 lines in game 109; effect: SB/Huskar CS not zero-stuck).
@@ -759,6 +762,27 @@ local function LogCurseCast(self, ability, target)
 		pcall(CurseLog.OnCast, self, ability, target)
 	end
 end
+-- [SHy-CHAIN] (bots/lib/systems/chain_rules.lua, #228): a listed stun or hex ordered on an enemy hero whose running
+-- stun outlasts the new one's landing is held (refused, the bot attacks him) until the time left is down to what it
+-- needs, so the stuns follow each other instead of overlapping. Loaded on first use.
+local ChainRules = nil
+local function ChainHold(self, ability, target, targetKind)
+	if ChainRules == nil then
+		local ok, chain = pcall(require, GetScriptDirectory() .. "/lib/systems/chain_rules")
+		ChainRules = ok and chain or false
+	end
+	if not ChainRules then
+		return false
+	end
+	local ok, hold = pcall(ChainRules.OnCast, self, ability, target, targetKind)
+	if not ok and not ChainRules.errorPrinted then
+		-- Once per game: a broken hook would silently remove the rule.
+		ChainRules.errorPrinted = true
+		local hero = (string.gsub(tostring(self:GetUnitName()), "npc_dota_hero_", ""))
+		pcall(print, string.format("[SHy-CHAIN] t=%.0f %s error where=cast err=%s", DotaTime(), hero, tostring(hold)))
+	end
+	return ok and hold == true
+end
 local function GuardCast(method, targetKind)
 	local original = CDOTA_Bot_Script[method]
 	if original == nil then
@@ -791,6 +815,9 @@ local function GuardCast(method, targetKind)
 		self._lastCastAbility, self._lastCastAt = ability, DotaTime()
 		if targetKind == "entity" then
 			LogCurseCast(self, ability, target)
+		end
+		if (targetKind == "entity" or targetKind == "location") and ChainHold(self, ability, target, targetKind) then
+			return nil
 		end
 		-- A no-target cast takes only the ability. Do not hand the engine an extra nil.
 		if targetKind == "none" then
@@ -1121,5 +1148,8 @@ if ChatGuard.originalChat == nil and CDOTA_Bot_Script.ActionImmediate_Chat ~= ni
 		return ChatGuard.originalChat(self, text, allChat)
 	end
 end
+-- Aeon Disk hold (#47): IsFullyCastable and the cast orders hold pure damage spells while the caster or the
+-- enemy they are aimed at has the Aeon Disk buff (bots/lib/systems/aeon_hold.lua). After the cast guards above.
+require(GetScriptDirectory() .. "/lib/systems/aeon_hold").Install()
 local GlobalOverrides = { orig_GetTeamPlayers = originalGetTeamPlayers, GetTeamPlayers = GetTeamPlayers }
 return GlobalOverrides
