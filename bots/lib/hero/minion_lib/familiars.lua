@@ -501,4 +501,41 @@ function X.ConsiderFamiliarMove(minion)
 	end
 	return BOT_ACTION_DESIRE_NONE, 0
 end
+-- Loaded from minion.lua every game: log human and bot summon casts (#118 g143 diagnostic).
+local EnemySpells = require(GetScriptDirectory() .. "/lib/systems/enemy_spell_tracker")
+if not X._summonCastListenerInstalled then
+	X._summonCastListenerInstalled = true
+	EnemySpells.AddCastListener(function(cast)
+		if cast.spell ~= "visage_summon_familiars" then
+			return
+		end
+		local human = false
+		if cast.caster ~= nil and not cast.caster:IsNull() then
+			local okBot, isBot = pcall(function()
+				return cast.caster:IsBot()
+			end)
+			human = okBot and not isBot
+		end
+		local level = -1
+		if cast.ability ~= nil and type(cast.ability) ~= "string" then
+			local okLevel, readLevel = pcall(function()
+				return cast.ability:GetLevel()
+			end)
+			level = okLevel and readLevel or -1
+		end
+		pcall(
+			print,
+			string.format(
+				"[SHy-VISAGE] t=%.0f visage summon-callback human=%s caster=%s ability-lvl=%d",
+				DotaTime(),
+				tostring(human),
+				tostring(cast.heroName),
+				level
+			)
+		)
+		if cast.caster ~= nil and not cast.caster:IsNull() then
+			X.NoteSummon(cast.caster)
+		end
+	end)
+end
 return X

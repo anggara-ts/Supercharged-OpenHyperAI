@@ -178,14 +178,21 @@ function X.SkillsComplement()
 	end
 	summonFamiliarsDesire = X.ConsiderSummonFamiliars()
 	if summonFamiliarsDesire > 0 then
+		local familiarNeed = summonFamiliarsAbility:GetSpecialValueInt("familiar_count")
+		local _, familiarsAlive = Familiars.ClosestFamiliar(bot)
 		pcall(
 			print,
 			string.format(
-				"[SHy-VISAGE] t=%.0f visage summon-order cd=%.1f mana=%d channel=%s",
+				"[SHy-VISAGE] t=%.0f visage summon-order trained=%s lvl=%d castable=%s cd=%.1f mana=%d channel=%s need=%d alive=%d",
 				DotaTime(),
+				tostring(summonFamiliarsAbility:IsTrained()),
+				summonFamiliarsAbility:GetLevel(),
+				tostring(summonFamiliarsAbility:IsFullyCastable()),
 				summonFamiliarsAbility:GetCooldownTimeRemaining(),
 				bot:GetMana(),
-				tostring(bot:IsChanneling())
+				tostring(bot:IsChanneling()),
+				familiarNeed,
+				familiarsAlive
 			)
 		)
 		bot:Action_UseAbility(summonFamiliarsAbility)
