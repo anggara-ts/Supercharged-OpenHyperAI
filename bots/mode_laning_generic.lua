@@ -405,6 +405,15 @@ local function OrderLastHit(creep, walk, backupCore)
 		coreLastHits = backupCore ~= nil and backupCore:GetLastHits() or nil,
 		coreEta = backupCore ~= nil and Fu.GetAttackProDelayTime(backupCore, creep) or nil,
 	}
+	-- The one-timeline check (hp_timeline.lua, [SHy-LH] eta-check at=order): logs only.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/hp_timeline").Note, bot, creep, {
+		kind = "lh",
+		at = "order",
+		T = bot._lhAttempt.delay,
+		damage = bot._lhAttempt.damage,
+		old = picked and (pick.early and "early" or "sure") or "-",
+		walk = walk,
+	})
 end
 function GetDesire()
 	-- A support's camp pull into our lane (#408): its aborts and its [SHy-PULL] result line, also when another mode runs.
@@ -635,6 +644,16 @@ local function WalkInTooLate(creep, delay, backup)
 		return false
 	end
 	pcall(LastHitTiming.NoteWalkSkip, bot, creep, delay, death, dps, backup)
+	-- The one-timeline check (hp_timeline.lua, [SHy-LH] eta-check at=skip): logs only.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/hp_timeline").Note, bot, creep, {
+		kind = "lh",
+		at = "skip",
+		T = delay,
+		damage = attackDamage - 3,
+		old = "too-late",
+		oldDeath = death,
+		walk = true,
+	})
 	return true
 end
 -- A support's deny met a last hit being timed (#71): which one it kept. At most every 3s per bot.

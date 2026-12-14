@@ -468,7 +468,9 @@ build, so pooled figures mix code.
 
 ## Design: one formula for last hit and deny (2026-12-14, Claude, after the PR #432 discussion)
 
-Status: a design and a hypothesis, no code. It replaces the "Unified model" slack function and the Phase 1 rules at
+Status: a design and a hypothesis. Plan steps 1 and 2 are implemented as logs only (PR #432: the `eta-check` probe in
+`bots/lib/systems/hp_timeline.lua` with the pure timeline in `hp_timeline_rules.lua`, and `walk-end` in
+`last_hit_timing.lua`); no decision reads the timeline yet. It replaces the "Unified model" slack function and the Phase 1 rules at
 the top of this file (left unedited). The current logs carry no hitter state, so nothing here can be replayed on the
 walk-ins that never swung (83, games 138-140) or swung and outlived `expect=` (47, DeepSeek's
 recount on PR #432, not rechecked); the calibration log (plan step 1) is what tests it.
@@ -601,9 +603,10 @@ The 83 core walk-in misses that never released an attack (`launch=-1`, games 138
 - **Cost:** two hitter queues per candidate creep per look. That is a few hitters each, and `DeathTime` caps at 200
   steps.
 - **Rollout:**
-  - **Cost (step 1):** the shadow `eta-check` timeline adds script time and changes no decision, so it is what the
-    `PerfAb` harness measures (`PerfAb.Define`, `docs/MEASURING_PERFORMANCE.md`), with `tests/decision_trace.lua`
-    showing no decision change.
+  - **Cost (step 1):** the shadow `eta-check` timeline is built only when a creep is first ordered or skipped (once per
+    creep per bot, at most 6 open, laning phase only), not per creep per look, so its cost is bounded by construction
+    and it carries no `PerfAb.Define` (which could not merge). If step 4 builds the timeline per candidate per look,
+    that version gets the `PerfAb` measurement.
   - **Behaviour (step 4):** switching the pick and the walk gate changes decisions by design, which the harness does
     not allow. It is measured per build across games: core CS by `expect=` bucket against the baseline in plan step 4,
     each figure naming its build.

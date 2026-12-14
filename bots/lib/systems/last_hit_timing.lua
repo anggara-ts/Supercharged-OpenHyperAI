@@ -18,6 +18,7 @@
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rules")
 local DenyRules = require(GetScriptDirectory() .. "/lib/systems/deny_rules")
+local HpTimeline = require(GetScriptDirectory() .. "/lib/systems/hp_timeline")
 
 local X = {}
 
@@ -566,6 +567,7 @@ end
 -- A walk-in left out because it lands after the creep's death (counted once per creep per minute), with a throttled
 -- [SHy-LH] walk-skip line.
 function X.NoteWalkSkip(bot, creep, expect, death, dps, backup)
+	bot._lhtLastSkip = { creep = creep, at = GameTime() }
 	local stats = X.Stats(bot)
 	if not stats.walkSkipped[creep] then
 		stats.walkSkipped[creep] = true
@@ -658,6 +660,61 @@ function X.BeginThink(bot)
 	end
 end
 
+-- Why the laning Think did not re-arm a walk-in (walk-end why=rethink-*): the creep was just skipped as too late, the
+-- pick chose another creep, or it chose none.
+local function rethinkWhy(bot, st)
+	local skip = bot._lhtLastSkip
+	if skip ~= nil and skip.creep == st.creep and GameTime() - skip.at < ARM_MAX_AGE then
+		return "too-late"
+	end
+	local pick = st.kind == "deny" and bot._denyPick or bot._lhPick
+	if pick == nil then
+		return "rethink-none"
+	end
+	if pick.creep ~= st.creep then
+		return "rethink-other"
+	end
+	return "rethink-same"
+end
+
+-- [SHy-LH] walk-end (plan step 2 of docs/LANING_LH_DENY_IMPROVEMENT.md): a walk-in whose timing ends before our attack
+-- was released (83 core walk-in misses in games 138-140 never released one). Once per creep, laning phase only.
+-- why: mode | tower | rethink-* / too-late | age | dead | switch (another creep armed) | overlay | clear;
+-- phase: walk (never reached the swing) or attack / windup / hold / decided; last: the walk's last per-frame read
+-- (sure, early-far: early but not yet in reach, wait, backup-wait, -: no read).
+local function walkEndLog(bot, st, why)
+	if st == nil or not st.walked or st.walkEndLogged or st.released or not Fu.IsInLaningPhase() then
+		return
+	end
+	st.walkEndLogged = true
+	local creep = st.creep
+	local alive = creep ~= nil and not creep:IsNull() and creep:IsAlive()
+	if why == "rethink" then
+		why = rethinkWhy(bot, st)
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-LH] t=%.0f %s walk-end why=%s kind=%s phase=%s last=%s looks=%d walked=%.2f dist=%d range=%d creep-hp=%d",
+			DotaTime(),
+			heroName(bot),
+			why,
+			st.kind or "lh",
+			st.phase or "-",
+			st.walkLast or "-",
+			st.walkLooks or 0,
+			GameTime() - (st.walkAt or GameTime()),
+			alive and GetUnitToUnitDistance(bot, creep) or -1,
+			bot:GetAttackRange(),
+			alive and creep:GetHealth() or 0
+		)
+	)
+end
+-- A log only: an error in it never stops the timing.
+local function walkEnd(bot, st, why)
+	pcall(walkEndLog, bot, st, why)
+end
+
 -- Team roam's last-hit overlay (#171, bots/lib/systems/last_hit_overlay.lua, not on main yet) owns a hit while
 -- bot._lhOwn is set: from its attack order until the attack is released, the unit dies or 1s passes. It runs after
 -- this module in ItemUsageThink, so an order from here would replace its swing. While it owns one: no arm, no order;
@@ -684,6 +741,7 @@ local function overlayOwns(bot)
 			st ~= nil and st.phase or "-"
 		)
 	end
+	walkEnd(bot, bot._lhTiming, "overlay")
 	bot._lhTiming = nil
 	return true
 end
@@ -698,6 +756,7 @@ function X.Arm(bot, creep, info)
 	local now = GameTime()
 	local st = bot._lhTiming
 	if st == nil or st.creep ~= creep then
+		walkEnd(bot, st, "switch")
 		-- The creep's cancels so far, kept over a re-arm (game 102: Sniper cancelled 15 times in a minute; a state
 		-- dropped and re-armed between two thinks started again at 0, so MAX_EARLY_RESTARTS could restart too).
 		st = {
@@ -708,6 +767,7 @@ function X.Arm(bot, creep, info)
 		bot._lhTiming = st
 	end
 	st.armedAt = now
+	st.kind = info.kind or "lh"
 	st.damage = info.damage
 	st.allowEarly = info.allowEarly and X.EarlyAllowed(bot)
 	st.backupCore = info.backupCore
@@ -722,6 +782,10 @@ function X.Arm(bot, creep, info)
 		return st
 	end
 	st.phase = info.walk and "walk" or "attack"
+	if info.walk then
+		st.walked = true
+		st.walkAt = st.walkAt or now
+	end
 	return st
 end
 
@@ -805,6 +869,7 @@ function X.KeepTimed(bot)
 end
 
 function X.Clear(bot)
+	walkEnd(bot, bot._lhTiming, "clear")
 	bot._lhTiming = nil
 end
 
@@ -1119,6 +1184,7 @@ end
 
 -- Walking in: attack on the frame the hit becomes sure, or early once in range.
 local function watchWalk(bot, st)
+	st.walkLooks = (st.walkLooks or 0) + 1
 	local core = backupCoreOf(st)
 	if core ~= nil then
 		-- A backup hit: only once the core's hit is due to land first (or the core cannot take it).
@@ -1131,9 +1197,11 @@ local function watchWalk(bot, st)
 			return true
 		end
 		logBackupWait(bot, st.creep, facts, why, "walk")
+		st.walkLast = "backup-wait"
 		return false
 	end
 	local kind = classifyNow(bot, st)
+	st.walkLast = kind == "early" and "early-far" or kind or "wait"
 	if kind == "sure" then
 		bot:Action_AttackUnit(st.creep, true)
 		st.phase = "attack"
@@ -1155,6 +1223,8 @@ end
 function X.Tick(bot)
 	local now = GameTime()
 	noteFrame(bot, now)
+	-- The eta-check probes (hp_timeline.lua): their own list, read every frame whatever the timing below does.
+	pcall(HpTimeline.Tick, bot)
 	if overlayOwns(bot) then
 		return false
 	end
@@ -1163,19 +1233,25 @@ function X.Tick(bot)
 		return false
 	end
 	local creep = st.creep
-	if
-		bot:GetActiveMode() ~= BOT_MODE_LANING
+	-- The timing ends (the checks in their old order; why= only names it for walk-end).
+	local ended = nil
+	if bot:GetActiveMode() ~= BOT_MODE_LANING then
+		ended = "mode"
+	elseif bot:WasRecentlyDamagedByTower(1.0) then
 		-- An enemy tower on us: the tower-aggro step after this hook comes first.
-		or bot:WasRecentlyDamagedByTower(1.0)
+		ended = "tower"
+	elseif st.thinkAt ~= nil and st.thinkAt > (st.armedAt or -99) then
 		-- The last laning Think did not re-arm it (it gave another order: a deny, a harass hit). Before: only when that
 		-- Think ran in this same frame, so a Think that ran after the frame's Tick left the walk / attack armed for up to
 		-- ARM_MAX_AGE, and the next Tick could replace the Think's deny with the old last-hit attack.
-		or (st.thinkAt ~= nil and st.thinkAt > (st.armedAt or -99))
-		or now - (st.armedAt or -99) > ARM_MAX_AGE
-		or creep == nil
-		or creep:IsNull()
-		or not creep:IsAlive()
-	then
+		ended = "rethink"
+	elseif now - (st.armedAt or -99) > ARM_MAX_AGE then
+		ended = "age"
+	elseif creep == nil or creep:IsNull() or not creep:IsAlive() then
+		ended = "dead"
+	end
+	if ended ~= nil then
+		walkEnd(bot, st, ended)
 		bot._lhTiming = nil
 		return false
 	end
@@ -1211,6 +1287,7 @@ function X.Tick(bot)
 			end
 		end
 		st.phase = "released"
+		st.released = true
 		st.windupAt = nil
 		return false
 	end
