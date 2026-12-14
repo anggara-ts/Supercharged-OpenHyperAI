@@ -3,9 +3,6 @@
 -- [SHy-*] diagnostics for behaviour already confirmed working in test games. Muted so the
 -- console log shows what still needs work. Delete a line here to bring that log back.
 local OHA_MUTED = {
-	-- #266: stun-chain hold/cast (proven games 087+; noisy every fight). Keep off/error/unknown.
-	"^%[SHy%-CHAIN%] t=%S+ %S+ hold",
-	"^%[SHy%-CHAIN%] t=%S+ %S+ cast",
 	-- #355: pre-horn river ward skip (830 lines in game 108; effect: no lone pre-horn death).
 	"^%[SHy%-WARD%] t=%S+ %S+ ward%-skip why=pre%-horn",
 	-- #356: melee/short-range creep-aggro pull (72 lines in game 109; effect: SB/Huskar CS not zero-stuck).
