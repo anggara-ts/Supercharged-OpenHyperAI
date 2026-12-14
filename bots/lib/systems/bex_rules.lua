@@ -241,6 +241,20 @@ function BexRules.HarassHorrors(o)
 	return nil, "mana"
 end
 
+-- Cosmic Horrors for lane harass / lane-combo must still have a hittable enemy hero inside the impact at the cast
+-- location (live match 9142687804 ~0:21: `cosmic-horrors why=harass heroes=0` at max range; lane-combo
+-- `horrors-spawned heroesHit=0 plannedHeroes=1`). Creep-wave clear without a hero is fine for Shriek only
+-- (maintainer). o: why, heroes (count inside impact_radius at the aim).
+function BexRules.HorrorsNeedsHero(why)
+	return why == "harass" or why == "lane-combo"
+end
+function BexRules.HorrorsOrderOk(why, heroes)
+	if BexRules.HorrorsNeedsHero(why) and (heroes or 0) < 1 then
+		return false, "no-hero"
+	end
+	return true
+end
+
 -- The lane combo (maintainer lane plan, 2026-12-13, game 135, he played Bex: "cast horror to an area with many creeps and
 -- a hero / while horror projectile is mid air bex can start shriek early and hopefully the horror would land in shriek
 -- area, rooting enemies / horror units will spawn for each enemy units in the area / when shriek clear enemy creeps in

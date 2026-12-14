@@ -296,14 +296,29 @@ function X.SkillsComplement()
 	local cosmicHorrorsReach
 	cosmicHorrorsDesire, cosmicHorrorsLocation, cosmicHorrorsWhy, cosmicHorrorsReach = X.ConsiderCosmicHorrors()
 	if cosmicHorrorsDesire > 0 then
+		-- Harass / lane-combo: refuse if no hittable hero is still in the impact (match 9142687804: heroes=0).
+		-- Creep clears without a hero stay on Shriek only (why=farm).
+		local horrorsRange, horrorsRadius = X.HorrorsRangeRadius()
+		local impactHeroes = #HittableHeroesNear(cosmicHorrorsLocation, horrorsRadius)
+		local orderOk, orderWhy = BexRules.HorrorsOrderOk(cosmicHorrorsWhy, impactHeroes)
+		if not orderOk then
+			X.Log(
+				"horrors-skip",
+				3,
+				"cosmic-horrors-skip why=%s heroes=%d refuse=%s",
+				cosmicHorrorsWhy,
+				impactHeroes,
+				orderWhy
+			)
+			return
+		end
 		if cosmicHorrorsWhy == "chip" then
-			X.Log("poke", 3, "poke why=chip spell=horrors heroes=%d", #HittableHeroesNear(cosmicHorrorsLocation, 275))
+			X.Log("poke", 3, "poke why=chip spell=horrors heroes=%d", impactHeroes)
 		end
 		-- reach=: the target's predicted distance (beyond dist= when the circle's edge catches him past the cast range);
 		-- range= and radius= as the game reads them now (Aether Lens, AoE items), max= the reach they allow
 		-- (BexRules.HorrorsReachMax), over= reach - max (game 132: reach=1349 against a fixed 1300 in the check text).
 		-- "group" (a team fight's densest spot) prints its distance as reach=.
-		local horrorsRange, horrorsRadius = X.HorrorsRangeRadius()
 		local horrorsReach = cosmicHorrorsReach or GetUnitToLocationDistance(bot, cosmicHorrorsLocation)
 		local horrorsMax = BexRules.HorrorsReachMax(horrorsRange, horrorsRadius)
 		X.Log(
@@ -311,7 +326,7 @@ function X.SkillsComplement()
 			3,
 			"cosmic-horrors why=%s heroes=%d dist=%.0f reach=%.0f range=%.0f radius=%.0f max=%.0f over=%.0f%s",
 			cosmicHorrorsWhy,
-			#HittableHeroesNear(cosmicHorrorsLocation, 275),
+			impactHeroes,
 			GetUnitToLocationDistance(bot, cosmicHorrorsLocation),
 			horrorsReach,
 			horrorsRange,
@@ -439,10 +454,10 @@ function X.ConsiderCosmicHorrors()
 	end
 	-- The lane combo (maintainer lane plan, 2026-12-13): the glob at the densest spot with a hero in it, the Shriek while it
 	-- flies, the Grasp after (X.LaneComboSpot, X.TickLaneCombo). It goes before the single-laner harass below, which stays
-	-- for a laner alone.
+	-- for a laner alone. Live positions must still put a hero in the impact (match 9142687804: plannedHeroes=1, heroesHit=0).
 	if not context.isTeamFight and not context.isRetreating then
 		local spot, creeps, heroes = X.LaneComboSpot(radius)
-		if spot ~= nil then
+		if spot ~= nil and #HittableHeroesNear(spot, radius) >= 1 then
 			bot._bexLanePlan = { spot = spot, creeps = creeps, heroes = heroes }
 			return BOT_ACTION_DESIRE_HIGH, spot, "lane-combo", GetUnitToLocationDistance(bot, spot)
 		end
@@ -479,7 +494,8 @@ function X.ConsiderCosmicHorrors()
 							dist = reach,
 							shriekReach = X.ShriekLength() - 150,
 						})
-						if verdict ~= nil then
+						-- Live hero still inside the impact (not only the predicted aim); match 9142687804 heroes=0.
+						if verdict ~= nil and #HittableHeroesNear(spot, radius) >= 1 then
 							bot._bexHarassSolo = verdict == "solo" and "yes" or "no"
 							if verdict == "open" then
 								bot._bexHarassOpen = DotaTime() + 3
