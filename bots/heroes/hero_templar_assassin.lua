@@ -1140,12 +1140,8 @@ function X.TrapThink(minion, selfTrapAbility)
 	local push = taNear and (Fu.IsPushing(bot) or bot:GetActiveMode() == BOT_MODE_FARM)
 	local maxTraps = X.MaxTraps()
 	local age = now - record.first
-	-- An escape-path trap no enemy hero walked into (game 132 fix): retired, so it springs as stale with entered=no and
-	-- the budget gets its charge back.
-	if record.spot == "escape" and not record.entered and not record.retire and age >= TrapRules.ESCAPE_MISS_TIME then
-		record.retire = true
-		X.TrapLog(nil, 0, "trap-retire why=missed cast=%s age=%.0f", record.cast or "-", age)
-	end
+	-- Escape traps stay on the map for spread (maintainer, live match 9142687804): no age-only retire. A never-entered
+	-- escape is only sprung as stale when PickUselessTrap frees a slot at max_traps - RESERVE (or RestoreSpare at max).
 	local spring, why, index, charged = TrapRules.Spring({
 		age = age,
 		chargeTime = X.TrapChargeTime(),
@@ -1775,8 +1771,8 @@ function X.ConsiderR()
 	then
 		-- #390: lane and vision traps only while two traps stay spare (live + 1 <= max_traps - 2), and only with no
 		-- enemy hero within 1600 (the condition above), so a fight trap is always ready. Fight traps (retreat, an
-		-- ally's chase above) may use the spare; with no enemy near, the oldest fight trap then goes off so one is
-		-- free again. No new order while the last one has not shown up yet (up to 3 s), so it keeps its kind.
+		-- ally's chase above) may use the spare; with no enemy near and every slot taken, PickUselessTrap frees one
+		-- again. No new order while the last one has not shown up yet (up to 3 s), so it keeps its kind.
 		local now = DotaTime()
 		trapState.pending = nil
 		for i = #trapState.lost, 1, -1 do
@@ -1851,11 +1847,15 @@ function X.ConsiderR()
 			local record = trapState.records[mine.key]
 			if record ~= nil and not record.retire then
 				record.retire = true
+				-- why=budget: PickUselessTrap at max_traps - RESERVE (live match 9142687804); not an 8s escape-miss.
 				X.TrapLog(
 					nil,
 					0,
-					"trap-retire why=stale lane=%s age=%.0f live=%d max=%d",
-					laneNames[mine.lane] or "?",
+					"trap-retire why=budget kind=%s cast=%s spot=%s entered=%s age=%.0f live=%d max=%d",
+					record.kind,
+					record.cast or "-",
+					record.spot or "-",
+					record.entered and "yes" or "no",
 					now - record.first,
 					live,
 					maxTraps

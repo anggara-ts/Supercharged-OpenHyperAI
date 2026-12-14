@@ -255,13 +255,13 @@ T.test("ta traps: game 121 - no new mine for 30 s where one was lost to creeps",
 	T.eq(R.LostBlocked({ x = -6298, y = 4000 }, lost, 700), false, "861 away: another spot")
 end)
 
-T.test("ta traps: a full budget keeps the spare, or retires the lane's stale mine", function()
+T.test("ta traps: a full budget keeps the spare, or retires the most useless trap", function()
 	local R = rules()
 	local traps = {
-		{ x = -3000, y = 4000, kind = "vision", key = "v1" },
-		{ x = 3000, y = 4000, kind = "vision", key = "v2" },
-		{ x = 5000, y = 5000, kind = "fight", key = "f1" },
-		{ x = -5000, y = -5000, kind = "vision", key = "v3" },
+		{ x = -3000, y = 4000, kind = "vision", key = "v1", first = 10 },
+		{ x = 3000, y = 4000, kind = "vision", key = "v2", first = 20 },
+		{ x = 5000, y = 5000, kind = "fight", key = "f1", first = 30 },
+		{ x = -5000, y = -5000, kind = "vision", key = "v3", first = 5 },
 	}
 	local r = R.ChooseMine({
 		ta = { x = 0, y = 0 },
@@ -271,12 +271,13 @@ T.test("ta traps: a full budget keeps the spare, or retires the lane's stale min
 		live = 4,
 		maxTraps = 5,
 	})
-	T.eq(r.act, nil, "4 of 5 live")
-	T.eq(r.why, "spare")
-	traps[4] = { x = -3000, y = 0, kind = "mine", lane = 2, key = "m1" }
+	-- 4 of 5: CanPlace false; PickUselessTrap frees the oldest ordinary trap (v3).
+	T.eq(r.act, "retire", "past CanPlace: free a slot for the new mid mine")
+	T.eq(r.key, "v3")
+	traps[4] = { x = -3000, y = 0, kind = "mine", lane = 2, key = "m1", first = 5 }
 	r =
 		R.ChooseMine({ ta = { x = 0, y = 0 }, castRange = 1600, lanes = lanes(), traps = traps, live = 4, maxTraps = 5 })
-	T.eq(r.act, "retire", "mid's mine is 3000 behind the front")
+	T.eq(r.act, "retire", "mid's mine is 3000 behind the front: stale rank")
 	T.eq(r.key, "m1")
 	T.eq(r.lane, 2)
 	r =
@@ -816,7 +817,7 @@ T.test("ta traps: a lane mine ignores Templar or an ally standing near", functio
 	T.eq(why, "leaving")
 end)
 
-T.test("ta traps: a used spare comes back from the oldest fight trap", function()
+T.test("ta traps: a used spare comes back from the most useless trap", function()
 	local R = rules()
 	local traps = {
 		{ key = "v", kind = "vision", first = 10 },
@@ -825,12 +826,51 @@ T.test("ta traps: a used spare comes back from the oldest fight trap", function(
 		{ key = "f1", kind = "fight", first = 200 },
 		{ key = "v2", kind = "vision", first = 30 },
 	}
-	T.eq(R.RestoreSpare(traps, 5, 5), "f1", "5 of 5: the oldest fight trap")
+	T.eq(R.RestoreSpare(traps, 5, 5), "v", "5 of 5: the oldest among equal-rank traps")
 	T.eq(R.RestoreSpare(traps, 4, 5), nil, "4 of 5: one is spare")
 	T.eq(R.RestoreSpare(traps, 5, 0), nil, "no trap learned")
-	traps[4].retire = true
+	traps[1].retire = true
 	T.eq(R.RestoreSpare(traps, 5, 5), nil, "one is on its way out already")
-	traps[4].retire = nil
-	traps[2].kind, traps[4].kind = "mine", "vision"
-	T.eq(R.RestoreSpare(traps, 5, 5), "v", "no fight trap: the oldest trap")
+	traps[1].retire = nil
+	traps[1].spot, traps[1].entered = "escape", false
+	T.eq(R.RestoreSpare(traps, 5, 5), "v", "a never-entered escape beats older ordinary traps")
+end)
+
+-- Live match 9142687804 (maintainer): no 8s escape-miss expire; free only the most useless when the budget needs a slot.
+T.test("ta traps: PickUselessTrap ranks never-entered escape, stale mine, then oldest; anchor last", function()
+	local R = rules()
+	T.eq(R.ESCAPE_MISS_TIME, nil, "no age-only escape retire")
+	local traps = {
+		{ key = "anchor", kind = "anchor", first = 1 },
+		{ key = "fresh", kind = "mine", first = 50, frontDist = 100 },
+		{ key = "stale", kind = "mine", first = 40, frontDist = 2000 },
+		{ key = "escape", kind = "fight", first = 100, spot = "escape", entered = false },
+		{ key = "hit", kind = "fight", first = 10, spot = "escape", entered = true },
+	}
+	T.eq(R.PickUselessTrap(traps), "escape", "never-entered escape first")
+	traps[4].retire = true
+	T.eq(R.PickUselessTrap(traps), "stale", "then a stale lane mine")
+	traps[3].retire = true
+	T.eq(R.PickUselessTrap(traps), "hit", "then the oldest remaining ordinary trap")
+	traps[5].retire = true
+	traps[2].retire = true
+	T.eq(R.PickUselessTrap(traps), "anchor", "an anchor is last")
+	traps[1].retire = true
+	T.eq(R.PickUselessTrap(traps), nil, "every trap already retiring")
+	-- ChooseMine at max - RESERVE retires the most useless, not only that lane's mine.
+	local r = R.ChooseMine({
+		ta = { x = 0, y = 0 },
+		castRange = 1600,
+		lanes = lanes(),
+		traps = {
+			{ x = 5000, y = 5000, kind = "fight", key = "esc", first = 10, spot = "escape", entered = false },
+			{ x = -3000, y = 0, kind = "mine", lane = 2, key = "m1", first = 5 },
+			{ x = 3000, y = 4000, kind = "vision", key = "v1", first = 1 },
+			{ x = -5000, y = -5000, kind = "vision", key = "v2", first = 2 },
+		},
+		live = 4,
+		maxTraps = 5,
+	})
+	T.eq(r.act, "retire", "4 of 5 (= max - 1, past CanPlace): free a slot for the new mine")
+	T.eq(r.key, "esc", "never-entered escape over the older vision and the stale mid mine")
 end)

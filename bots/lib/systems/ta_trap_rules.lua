@@ -211,9 +211,6 @@ Rules.ESCAPE_LEAD_MAX = 3.0
 Rules.ESCAPE_AHEAD_MIN = 400
 Rules.ESCAPE_AHEAD_MAX = 1000
 Rules.ESCAPE_STEP = 50
--- An escape trap no enemy hero has entered this long after it went down missed: it is retired (springs as stale,
--- entered=no) so the budget gets the charge back.
-Rules.ESCAPE_MISS_TIME = 8
 -- An enemy this slow (a 50% trap slow or more on a 300-350 hero) or rooted / stunned cannot walk out of a trap put on it.
 Rules.PINNED_SPEED = 250
 
@@ -330,11 +327,11 @@ end
 -- }
 -- Each lane's spot is one of OffPathSpots(MineSpot(front, tower)), the centre side first, that is creepDist >=
 -- MIN_CREEP_DIST from the path, in cast range, passable, SPACING from every trap, not LostBlocked and WaveClear.
--- Returns { act = "place", spot, lane, side, creepDist } (a new mine), { act = "retire", key, lane } (the budget is full:
--- spring this stale mine of the lane first), or { act = nil, why } with why: none (no lane wants a mine), spare (the
--- budget is full). skips lists the lanes in cast range whose spots were refused by the path, the creeps or a lost mine:
--- { { lane, spot, creepDist, why = on-path | lost | creep-near | creep-coming | creep-path, creep } } (the centre side's
--- reason).
+-- Returns { act = "place", spot, lane, side, creepDist } (a new mine), { act = "retire", key, lane } (live is at
+-- max_traps - RESERVE: spring the most useless trap via PickUselessTrap so the new mine can go down), or { act = nil,
+-- why } with why: none (no lane wants a mine), spare (the budget is full and nothing to retire). skips lists the lanes
+-- in cast range whose spots were refused by the path, the creeps or a lost mine: { { lane, spot, creepDist, why =
+-- on-path | lost | creep-near | creep-coming | creep-path, creep } } (the centre side's reason).
 function Rules.ChooseMine(s)
 	local best, bestDist
 	local skips = {}
@@ -406,16 +403,63 @@ function Rules.ChooseMine(s)
 			skips = skips,
 		}
 	end
+	-- live >= max_traps - RESERVE: free the most useless trap (no time-expire while under that count).
+	local fronts = {}
+	for _, lane in ipairs(s.lanes or {}) do
+		fronts[lane.lane] = lane.front
+	end
 	for _, trap in ipairs(s.traps or {}) do
-		if trap.kind == "mine" and trap.lane == best.lane then
-			return { act = "retire", key = trap.key, lane = best.lane }
+		if trap.kind == "mine" and trap.lane ~= nil and fronts[trap.lane] ~= nil then
+			trap.frontDist = dist(trap, fronts[trap.lane])
 		end
 	end
-	return { why = "spare" }
+	local key = Rules.PickUselessTrap(s.traps)
+	if key ~= nil then
+		return { act = "retire", key = key, lane = best.lane }
+	end
+	return { why = "spare", skips = skips }
+end
+
+-- When the live count sits at max_traps - RESERVE and a new place needs a slot (ChooseMine), or a fight filled every
+-- slot (RestoreSpare), spring the most useless trap. Ranking (lower = retire first); no time-expire while under that
+-- count (maintainer, live match 9142687804: "expire after 8 second does not make sense. the trap should be spread over
+-- the map... if we want to put expiration, then expire the most useless trap when count of traps = max trap - 2"):
+--   0  never-entered escape (spot == "escape" and not entered): a chase/retreat path trap nobody walked into
+--   1  stale lane mine (kind == "mine", frontDist > STALE_FRONT when known)
+--   2  other traps (fight / vision / fresh mine)
+--   3  anchor (last: Psionic Projection landing)
+-- Within one rank, older first (smaller first). traps: { { key, kind, first, retire, spot, entered, frontDist } }.
+-- Returns the key, or nil when every trap is already retiring or the list is empty.
+function Rules.PickUselessTrap(traps)
+	local function rank(trap)
+		if trap.kind == "anchor" then
+			return 3
+		end
+		if trap.spot == "escape" and not trap.entered then
+			return 0
+		end
+		if trap.kind == "mine" and (trap.frontDist or 0) > Rules.STALE_FRONT then
+			return 1
+		end
+		return 2
+	end
+	local best
+	for _, trap in ipairs(traps or {}) do
+		if trap.key ~= nil and not trap.retire then
+			if
+				best == nil
+				or rank(trap) < rank(best)
+				or rank(trap) == rank(best) and (trap.first or 0) < (best.first or 0)
+			then
+				best = trap
+			end
+		end
+	end
+	return best ~= nil and best.key or nil
 end
 
 -- A fight trap took the spare (live >= max_traps). With no enemy hero near (the caller's condition), the trap to spring
--- so one is free again: the oldest fight trap, else the oldest trap. traps: { { key, kind, first, retire } }. Returns
+-- so one is free again: PickUselessTrap. traps: { { key, kind, first, retire, spot, entered, frontDist } }. Returns
 -- its key, or nil when a trap is spare already or one is already on its way out.
 function Rules.RestoreSpare(traps, live, maxTraps)
 	local retiring = 0
@@ -427,26 +471,7 @@ function Rules.RestoreSpare(traps, live, maxTraps)
 	if (maxTraps or 0) <= 0 or (live or 0) - retiring < maxTraps then
 		return nil
 	end
-	-- An anchor (a Psionic Projection landing by our base, AnchorSpot) goes last: it is the way back to defend.
-	local function rank(trap)
-		if trap.kind == "anchor" then
-			return 2
-		end
-		return trap.kind == "fight" and 0 or 1
-	end
-	local best
-	for _, trap in ipairs(traps or {}) do
-		if trap.key ~= nil then
-			if
-				best == nil
-				or rank(trap) < rank(best)
-				or rank(trap) == rank(best) and (trap.first or 0) < (best.first or 0)
-			then
-				best = trap
-			end
-		end
-	end
-	return best ~= nil and best.key or nil
+	return Rules.PickUselessTrap(traps)
 end
 
 -- s: {
