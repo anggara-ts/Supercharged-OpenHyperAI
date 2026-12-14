@@ -935,6 +935,11 @@ local function KiteStats(unit)
 				baseInRange = 0,
 				fromHit = 0,
 				baseFromHit = 0,
+				-- #72 game 105: early steps (in the backswing right after the release), steps whose attack came over
+				-- 0.25s past its due time (KiteRules.LateDue), attack orders given at the window's end
+				early = 0,
+				lateDue = 0,
+				windowAttack = 0,
 				why = {},
 			}
 		end
@@ -1043,21 +1048,41 @@ function X.KiteResultTick(unit)
 			if not attacked then
 				kindStats.late = kindStats.late + 1
 			end
+			if pending.early then
+				kindStats.early = kindStats.early + 1
+			end
+			if pending.dueAt ~= nil and KiteRules.LateDue(pending.at, pending.dueAt, unit:GetLastAttackTime()) then
+				kindStats.lateDue = kindStats.lateDue + 1
+			end
 			if pending.kind == "chase" then
 				-- One line per chase step (about 20-40 a game): did our attack follow it (the same test as late-attack),
 				-- was the target in range at the check, and which order attacked (queue: the attack queued behind the
 				-- step; frame: X.ChaseReattack once the target was back in range).
+				-- Game 106 decision (Huskar's chase step): attack= kept / late / lost (KiteRules.ChaseAttackOutcome),
+				-- late= seconds past the due time (- when none came), the target's distance at the step and at the
+				-- check (-1: not seen), and the extrapolation horizon.
+				local target = pending.enemy
+				local lastAttack = unit:GetLastAttackTime()
+				local distAfter = -1
+				if Fu.IsValid(target) and target:CanBeSeen() then
+					distAfter = GetUnitToUnitDistance(unit, target)
+				end
 				pcall(
 					print,
 					string.format(
-						"[SHy-KITE] t=%.0f %s chase-result result=%s inRange=%d reattack=%s target=%s step=%d",
+						"[SHy-KITE] t=%.0f %s chase-result result=%s attack=%s late=%s inRange=%d reattack=%s target=%s step=%d distStep=%d distAfter=%d horizon=%.2f",
 						DotaTime(),
 						ShortName(unit),
 						attacked and "attacked" or "no-attack",
+						pending.dueAt and KiteRules.ChaseAttackOutcome(pending.at, pending.dueAt, lastAttack) or "-",
+						(attacked and pending.dueAt) and string.format("%.2f", lastAttack - pending.dueAt) or "-",
 						inRange and 1 or 0,
 						pending.reattack or "queue",
-						Fu.IsValid(pending.enemy) and ShortName(pending.enemy) or "-",
-						pending.step or 0
+						Fu.IsValid(target) and ShortName(target) or "-",
+						pending.step or 0,
+						pending.distStep or -1,
+						distAfter,
+						pending.horizon or 0
 					)
 				)
 			end
@@ -1090,12 +1115,13 @@ function X.KiteResultTick(unit)
 					pcall(
 						print,
 						string.format(
-							"[SHy-KITE] t=%.0f %s result kind=chase steps=%d inRangeNext=%d late-attack=%d moved=%d base=%d base-inRangeNext=%d no-step=%s window=%.0fs",
+							"[SHy-KITE] t=%.0f %s result kind=chase steps=%d inRangeNext=%d late-attack=%d late-due=%d moved=%d base=%d base-inRangeNext=%d no-step=%s window=%.0fs",
 							DotaTime(),
 							ShortName(unit),
 							kindStats.steps,
 							kindStats.inRange,
 							kindStats.late,
+							kindStats.lateDue,
 							kindStats.moved,
 							kindStats.base,
 							kindStats.baseInRange,
@@ -1107,7 +1133,7 @@ function X.KiteResultTick(unit)
 					pcall(
 						print,
 						string.format(
-							"[SHy-KITE] t=%.0f %s result kind=%s steps=%d hit-after=%d fromHit=%d late-attack=%d moved=%d base=%d base-hit=%d baseFromHit=%d no-step=%s window=%.0fs",
+							"[SHy-KITE] t=%.0f %s result kind=%s steps=%d hit-after=%d fromHit=%d late-attack=%d late-due=%d early=%d window-attack=%d moved=%d base=%d base-hit=%d baseFromHit=%d no-step=%s window=%.0fs",
 							DotaTime(),
 							ShortName(unit),
 							kind,
@@ -1115,6 +1141,9 @@ function X.KiteResultTick(unit)
 							kindStats.hitAfter,
 							kindStats.fromHit,
 							kindStats.late,
+							kindStats.lateDue,
+							kindStats.early,
+							kindStats.windowAttack,
 							kindStats.moved,
 							kindStats.base,
 							kindStats.baseHit,
@@ -1184,7 +1213,7 @@ function X.KiteStep(unit, attacker, target, kind)
 		return false
 	end
 	local spa = unit:GetSecondsPerAttack()
-	local from, to = KiteRules.Window(spa, unit:GetAttackPoint(), unit:GetAttackSpeed())
+	local from, to, point = KiteRules.Window(spa, unit:GetAttackPoint(), unit:GetAttackSpeed())
 	local tooFast, gap = KiteRules.TooFast(from, to, unit:GetCurrentMovementSpeed())
 	if tooFast then
 		KiteSample(unit, attacker, kind, false, "fast")
@@ -1204,7 +1233,8 @@ function X.KiteStep(unit, attacker, target, kind)
 		end
 		return false
 	end
-	local since = GameTime() - unit:GetLastAttackTime()
+	local lastAttack = unit:GetLastAttackTime()
+	local since = GameTime() - lastAttack
 	if not KiteRules.InWindow(since, from, to) then
 		return false
 	end
@@ -1212,12 +1242,92 @@ function X.KiteStep(unit, attacker, target, kind)
 	if unit:GetAnimActivity() == 1503 and unit:GetAnimCycle() < unit:GetAttackPoint() + 0.05 then
 		return false
 	end
+	-- One step per attack cycle (#72 game 105): the attack mode asks on every think, and each ask gave a new step from
+	-- where the bot stood, so with the window starting at the release the bot walked most of the cycle. The step of
+	-- this cycle is kept (the same end point) until the bot is there; then the mode's attack order goes.
+	-- Not past the step's own window end (the window less the turn back, game 106 fix): there the attack order goes
+	-- (X.KiteWindowAttack), and a move order now would cancel it.
+	local cycleStep = unit._kiteCycleStep
+	if cycleStep ~= nil and cycleStep.lastAttack == lastAttack then
+		if GameTime() <= cycleStep.endAt and GetUnitToLocationDistance(unit, cycleStep.stepEnd) > 30 then
+			unit:Action_MoveToLocation(cycleStep.stepEnd)
+			return true
+		end
+		return false
+	end
 	local here, attackerAt, targetAt = unit:GetLocation(), attacker:GetLocation(), target:GetLocation()
-	local step, endX, endY =
-		KiteRules.Step(here.x, here.y, attackerAt.x, attackerAt.y, targetAt.x, targetAt.y, unit:GetAttackRange())
+	local range = unit:GetAttackRange()
+	local step, endX, endY = KiteRules.Step(here.x, here.y, attackerAt.x, attackerAt.y, targetAt.x, targetAt.y, range)
 	if step == nil then
 		KiteSample(unit, attacker, kind, false, "no-room")
 		return false
+	end
+	local early = since < point + KiteRules.BUF
+	-- The turn back to the target at the step's end (every step, game 106 fix; before, only the early step read it).
+	-- Cutting the step keeps its heading, so the turn stays the same.
+	local turn = KiteRules.StepTurnSeconds(here.x, here.y, endX, endY, targetAt.x, targetAt.y, unit:GetUnitName())
+	-- The step's window ends the turn back + FIT_MARGIN earlier (#72 game 106 / 108 / 111 fix: late-attack 12 of 88
+	-- then 12 of 41 then 10 of 38; turn alone was not enough on early steps): no step after that, it counts as
+	-- no-step=turn (not a baseline sample).
+	local windowEnd = KiteRules.StepWindowEnd(to, turn)
+	if since > windowEnd then
+		KiteSample(unit, attacker, kind, false, "turn")
+		return false
+	end
+	-- Every step is cut to what fits before the next wind-up. The early step (in the backswing right after the release)
+	-- fits its walk EARLY_WALK_DIV times, the turn and FIT_MARGIN (KiteRules.FitEarlyStep, game 105 / 108 / 111); else
+	-- no step yet. A later step fits its walk in the step's window (KiteRules.FitStep, #72 game 107 fix: late-due 21 of
+	-- 60 steps, Viper 9 of 11, his 250 steps at since=0.36-0.38 had 0.1-0.15 s left); under MIN_STEP it is no-step=fit
+	-- (not a baseline sample).
+	local fullStep = step
+	local fitted
+	if early then
+		fitted = KiteRules.FitEarlyStep(step, unit:GetCurrentMovementSpeed(), to - since, turn)
+		if fitted == nil then
+			return false
+		end
+	else
+		fitted = KiteRules.FitStep(step, unit:GetCurrentMovementSpeed(), windowEnd - since)
+		if fitted == nil then
+			KiteSample(unit, attacker, kind, false, "fit")
+			return false
+		end
+	end
+	if fitted < step then
+		local cutX = here.x + (endX - here.x) * fitted / step
+		local cutY = here.y + (endY - here.y) * fitted / step
+		-- the shorter step must still end in range of the target (the full one does)
+		local dx, dy = targetAt.x - cutX, targetAt.y - cutY
+		if math.sqrt(dx * dx + dy * dy) > range - KiteRules.RANGE_MARGIN then
+			if not early then
+				KiteSample(unit, attacker, kind, false, "fit")
+			end
+			return false
+		end
+		endX, endY, step = cutX, cutY, fitted
+	end
+	-- No step that leaves the target out of attack range once the walk and the turn are over (game 106 fix): the next
+	-- attack would need a walk back. Where he will be: his extrapolated location (only while we see him).
+	if target:CanBeSeen() then
+		local future =
+			target:GetExtrapolatedLocation(KiteRules.StepSeconds(step, unit:GetCurrentMovementSpeed()) + turn)
+		-- GetExtrapolatedLocation on a lane creep or a neutral is unverified in game (used on heroes so far): no
+		-- answer, no check.
+		if
+			future ~= nil
+			and KiteRules.TargetLeavesRange(
+				endX,
+				endY,
+				future.x,
+				future.y,
+				range,
+				unit:GetBoundingRadius(),
+				target:GetBoundingRadius()
+			)
+		then
+			KiteSample(unit, attacker, kind, false, "target-leaves")
+			return false
+		end
 	end
 	if X.KiteLastHitDue(unit, step) then
 		KiteSample(unit, attacker, kind, false, "last-hit")
@@ -1230,6 +1340,20 @@ function X.KiteStep(unit, attacker, target, kind)
 	end
 	unit:Action_MoveToLocation(away)
 	KiteSample(unit, attacker, kind, true, nil, away)
+	local pending = unit._kitePending
+	if pending ~= nil and pending.stepped and pending.at == GameTime() then
+		pending.early = early
+		pending.dueAt = lastAttack + spa
+	end
+	unit._kiteCycleStep = { lastAttack = lastAttack, stepEnd = away, endAt = lastAttack + windowEnd }
+	-- The attack order again at the window's end, if none of ours was released by then (X.KiteWindowAttack).
+	unit._kiteWindowAttack = {
+		target = target,
+		kind = kind,
+		mode = unit:GetActiveMode(),
+		at = lastAttack + windowEnd,
+		stepAt = GameTime(),
+	}
 	-- From lines: every 2s for heroes (about 30 a game), every 10s for creeps (many more steps; the result line
 	-- has the counts).
 	unit._kiteLogAt = unit._kiteLogAt or {}
@@ -1238,7 +1362,7 @@ function X.KiteStep(unit, attacker, target, kind)
 		pcall(
 			print,
 			string.format(
-				"[SHy-KITE] t=%.0f %s from %s kind=%s mode=%d target=%s dist=%d step=%d since=%.2f window=%.2f-%.2f spa=%.2f",
+				"[SHy-KITE] t=%.0f %s from %s kind=%s mode=%d target=%s dist=%d step=%d since=%.2f window=%.2f-%.2f spa=%.2f early=%s turn=%.2f full=%d left=%.2f",
 				DotaTime(),
 				ShortName(unit),
 				ShortName(attacker),
@@ -1250,7 +1374,15 @@ function X.KiteStep(unit, attacker, target, kind)
 				since,
 				from,
 				to,
-				spa
+				spa,
+				-- yes: a step inside the wind-up after the release, which the window before game 104's fix
+				-- (from = point + BUF) did not allow.
+				early and "yes" or "no",
+				turn,
+				-- full: KiteRules.Step's length before the cut; left: the step's window end less since (game 107 fix:
+				-- step / movement speed fits in it)
+				fullStep,
+				windowEnd - since
 			)
 		)
 	end
@@ -1364,6 +1496,66 @@ function X.ChaseReattack(unit, pending)
 	unit:Action_AttackUnit(target, false)
 	return true
 end
+-- The attack order at the end of a kite step's window (#72 game 105: late-attack rose from 2 of 33 steps to 14 of 74
+-- once the window started at the release). Every frame (X.TryKiteInAttack): once the window of the cycle with a step
+-- ends (unit._kiteWindowAttack.at) and no attack of ours was released since the step, attack the same target again,
+-- with X.ChaseReattack's guards: alive and attackable, not attacking it already, no team roam overlay hit, no hold,
+-- the same mode as at the step and not one without kiting, not invisible, and for a hero the mode's target unchanged.
+-- [SHy-KITE] t= <hero> window-attack kind= target= late= dist= (late: seconds past the window's end), at most every
+-- 3s per bot; the count is window-attack= on the result line.
+function X.KiteWindowAttack(unit)
+	local plan = unit._kiteWindowAttack
+	if plan == nil or GameTime() < plan.at then
+		return false
+	end
+	local now = GameTime()
+	-- Drop only when stale or an attack of ours already went out since the step (#72 game 111: clearing the plan
+	-- before the guards meant a one-think hold / mode flicker / last-hit overlay lost the re-attack and the step
+	-- counted late-attack). A failed guard leaves the plan for a later think while WindowAttackDue still holds.
+	if not KiteRules.WindowAttackDue(now, plan, unit:GetLastAttackTime()) then
+		unit._kiteWindowAttack = nil
+		return false
+	end
+	local target = plan.target
+	if not Fu.IsValid(target) or not target:IsAlive() or not Fu.CanBeAttacked(target) then
+		return false
+	end
+	if unit:GetAttackTarget() == target or unit._lhOwn ~= nil or KiteHeld(unit) then
+		return false
+	end
+	local mode = unit:GetActiveMode()
+	if mode ~= plan.mode or NO_KITE_MODES[mode] or unit:IsInvisible() or Fu.CanNotUseAction(unit) then
+		return false
+	end
+	if Fu.IsValidHero(target) then
+		local modeTarget = unit:GetTarget()
+		if Fu.IsValid(modeTarget) and modeTarget ~= target then
+			return false
+		end
+	end
+	unit._kiteWindowAttack = nil
+	unit:Action_AttackUnit(target, false)
+	local stats = KiteStats(unit).kinds[plan.kind]
+	if stats ~= nil then
+		stats.windowAttack = stats.windowAttack + 1
+	end
+	if DotaTime() >= (unit._kiteWindowAttackLogAt or -99) + 3 then
+		unit._kiteWindowAttackLogAt = DotaTime()
+		pcall(
+			print,
+			string.format(
+				"[SHy-KITE] t=%.0f %s window-attack kind=%s target=%s late=%.2f dist=%d",
+				DotaTime(),
+				ShortName(unit),
+				plan.kind,
+				ShortName(target),
+				now - plan.at,
+				GetUnitToUnitDistance(unit, target)
+			)
+		)
+	end
+	return true
+end
 -- Enemy heroes near the chase target or near us (the most of the two) and our heroes near us, kept for 0.3s per bot
 -- (the chase gate asks on every frame with a step to give; #52 perf).
 local function ChaseGroupCounts(unit, here, targetAt)
@@ -1394,11 +1586,20 @@ function X.ChaseStep(unit, target)
 	if target:GetTeam() == unit:GetTeam() or Fu.IsSuspiciousIllusion(target) or unit:IsRooted() then
 		return false
 	end
+	-- One chase step per attack cycle (#72, game 106 decision: Huskar's chase step). Before, every think of the window
+	-- gave a new move from where the bot stood and returned true, and a true from the hook ends ItemUsageThink
+	-- (ability_item_usage_generic.lua) before the hero's spells and items: for Huskar, Life Break, Inner Fire and the
+	-- Armlet would wait for the whole window. The step's move and the attack queued behind it stay; the rest of the
+	-- cycle belongs to the mode and the spells.
+	local lastAttack = unit:GetLastAttackTime()
+	if unit._kiteChaseCycle == lastAttack then
+		return false
+	end
 	local spa = unit:GetSecondsPerAttack()
 	local range = unit:GetAttackRange()
-	local from, to = KiteRules.Window(spa, unit:GetAttackPoint(), unit:GetAttackSpeed())
-	local since = GameTime() - unit:GetLastAttackTime()
-	local nextIn = KiteRules.NextAttackIn(spa, since, from)
+	local from, to, point = KiteRules.Window(spa, unit:GetAttackPoint(), unit:GetAttackSpeed())
+	local since = GameTime() - lastAttack
+	local nextIn = KiteRules.NextAttackIn(spa, since, point)
 	local here, targetAt = unit:GetLocation(), target:GetLocation()
 	-- Extrapolated to our next attack, at most KiteRules.CHASE_HORIZON ahead.
 	local horizon = KiteRules.ChaseHorizon(nextIn)
@@ -1442,8 +1643,12 @@ function X.ChaseStep(unit, target)
 	if unit:GetAnimActivity() == 1503 and unit:GetAnimCycle() < unit:GetAttackPoint() + 0.05 then
 		return false
 	end
-	-- The step ends before our next wind-up can start (game 065: 9 of 23 steps had no attack before the check).
-	local fitted = KiteRules.FitChaseStep(step, unit:GetCurrentMovementSpeed(), to - since)
+	-- The step ends before our next wind-up can start (game 065: 9 of 23 steps had no attack before the check), less the
+	-- turn to face him at its end (#72 game 107 fix: every step fits the step's window, KiteRules.StepWindowEnd; a step
+	-- toward where he will be needs little or no turn).
+	local turn = KiteRules.StepTurnSeconds(here.x, here.y, endX, endY, ahead.x, ahead.y, unit:GetUnitName())
+	local fitted =
+		KiteRules.FitChaseStep(step, unit:GetCurrentMovementSpeed(), KiteRules.StepWindowEnd(to, turn) - since)
 	if fitted == nil then
 		KiteSample(unit, target, "chase", false, "no-time", nil, checkIn)
 		return false
@@ -1469,13 +1674,30 @@ function X.ChaseStep(unit, target)
 		KiteSample(unit, target, "chase", false, "blocked", nil, checkIn)
 		return false
 	end
+	-- Every step gets its chase-result line (game 106 decision): an open sample without a step (a lane or jungle
+	-- baseline, or this kind's gate a think ago) would make KiteSample drop this one, so it ends here unchecked. A
+	-- step's own open sample (its result still owed) waits a think instead.
+	local open = unit._kitePending
+	if open ~= nil then
+		if open.stepped then
+			return false
+		end
+		unit._kitePending = nil
+	end
 	-- The attack follows the step (game 065: a bare move left the next attack to the mode's next order); the
 	-- per-frame check in X.KiteResultTick attacks at once when the target is back in range before the step ends.
 	unit:Action_MoveToLocation(stepEnd)
 	unit:ActionQueue_AttackUnit(target, false)
+	unit._kiteChaseCycle = lastAttack
+	local distStep = GetUnitToUnitDistance(unit, target)
 	KiteSample(unit, target, "chase", true, nil, stepEnd, checkIn)
-	if unit._kitePending ~= nil and unit._kitePending.kind == "chase" and unit._kitePending.step == nil then
-		unit._kitePending.step = step
+	pending = unit._kitePending
+	if pending ~= nil and pending.kind == "chase" and pending.step == nil then
+		pending.step = step
+		pending.distStep = distStep
+		pending.horizon = horizon
+		-- our next attack is due spa after the release before the step (KiteRules.ChaseAttackOutcome)
+		pending.dueAt = lastAttack + spa
 	end
 	unit._kiteLogAt = unit._kiteLogAt or {}
 	if DotaTime() >= (unit._kiteLogAt.chase or -99) + 2 then
@@ -1483,12 +1705,12 @@ function X.ChaseStep(unit, target)
 		pcall(
 			print,
 			string.format(
-				"[SHy-KITE] t=%.0f %s chase %s kind=chase mode=%d dist=%d ahead=%d horizon=%.2f enemies=%d allies=%d step=%d since=%.2f window=%.2f-%.2f spa=%.2f",
+				"[SHy-KITE] t=%.0f %s chase %s kind=chase mode=%d dist=%d ahead=%d horizon=%.2f enemies=%d allies=%d step=%d since=%.2f window=%.2f-%.2f spa=%.2f range=%d turn=%.2f",
 				DotaTime(),
 				ShortName(unit),
 				ShortName(target),
 				unit:GetActiveMode(),
-				GetUnitToUnitDistance(unit, target),
+				distStep,
 				GetUnitToLocationDistance(unit, ahead),
 				horizon,
 				enemies,
@@ -1497,7 +1719,9 @@ function X.ChaseStep(unit, target)
 				since,
 				from,
 				to,
-				spa
+				spa,
+				range,
+				turn
 			)
 		)
 	end
@@ -1514,7 +1738,7 @@ function X.TryChase(unit, target)
 		or unit:IsInvisible()
 		or X.MeleeThreat(unit, target)
 		or X.FindMeleeAttacker(unit) ~= nil
-		or not KiteRules.CHASE_STEP_ON
+		or not KiteRules.ChaseStepOn(unit:GetUnitName())
 	then
 		return false
 	end
@@ -1549,8 +1773,8 @@ local function KiteHook(unit)
 		end
 		return X.KiteStep(unit, attacker, target, kind)
 	end
-	-- No melee unit on us: chase a hero target that runs out of range.
-	if Fu.IsValidHero(heroTarget) and KiteRules.CHASE_STEP_ON then
+	-- No melee unit on us: chase a hero target that runs out of range (heroes on KiteRules.CHASE_STEP_HEROES).
+	if Fu.IsValidHero(heroTarget) and KiteRules.ChaseStepOn(unit:GetUnitName()) then
 		return X.ChaseStep(unit, heroTarget)
 	end
 	return false
@@ -1564,6 +1788,11 @@ function X.TryKiteInAttack(unit)
 		return false
 	end
 	pcall(X.KiteResultTick, unit)
+	-- the attack order at a kite step's window end: this think's order, no step on top of it
+	local okWindow, attacked = pcall(X.KiteWindowAttack, unit)
+	if okWindow and attacked then
+		return true
+	end
 	local ok, kited = pcall(KiteHook, unit)
 	if ok then
 		return kited == true
