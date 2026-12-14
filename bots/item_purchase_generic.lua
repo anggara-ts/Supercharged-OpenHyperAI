@@ -17,6 +17,7 @@ end
 local Item = require(GetScriptDirectory() .. "/lib/systems/item")
 local Role = require(GetScriptDirectory() .. "/lib/systems/role")
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+local PauseDiff = require(GetScriptDirectory() .. "/lib/systems/pause_diff")
 local Utils = require(GetScriptDirectory() .. "/lib/systems/utils")
 local MatchTrace = require(GetScriptDirectory() .. "/lib/systems/match_trace")
 local TeamItems = require(GetScriptDirectory() .. "/lib/systems/item_strategy")
@@ -42,6 +43,8 @@ local function ObserverStockForHumans()
 	return now >= obsStockAt + OBS_HUMAN_WINDOW
 end
 local ItemPurchase = {}
+-- How often the think's logic runs (#52): a field, so this chunk gets no new local.
+ItemPurchase.Rules = require(GetScriptDirectory() .. "/lib/systems/purchase_rules")
 if bot:IsInvulnerable() or not bot:IsHero() or bot:IsIllusion() then
 	return
 end
@@ -83,7 +86,7 @@ local buyList = FixTravelBoots(heroModule["sBuyList"])
 local sellList = heroModule["sSellList"]
 if buyList == nil then
 	log("[ERROR] Can't load purchase list for: %s", botName)
-	log("Stack Trace:", debug.traceback())
+	log("Stack Trace:", debug ~= nil and debug.traceback ~= nil and debug.traceback() or "-")
 	return
 end
 log("[Purchase] %s loaded %d items: %s -> %s", botName, #buyList, buyList[1] or "nil", buyList[#buyList] or "nil")
@@ -1429,6 +1432,8 @@ local function BuyBasicItemTurbo()
 end
 function ItemPurchaseThink()
 	now = DotaTime()
+	-- #15: what a pause changed in the stash, bag and gold ([SHy-BUY] pause-diff).
+	pcall(PauseDiff.Watch, bot)
 	local isStale, currentHero, currentName = Fu.IsStaleARDMHero(bot, botName)
 	if isStale then
 		return
@@ -1597,6 +1602,23 @@ function ItemPurchaseThink()
 					end
 				end
 			end
+			-- #15 (game 103): plain Boots of Speed alone are a part of the upgrade still to come, not a pair: the Phase
+			-- / Tranquil / Arcane entry stays in the rebuilt list.
+			local ownsOnlySpeed = bot:FindItemSlot("item_boots") >= 0
+			for _, other in ipairs({
+				"item_phase_boots",
+				"item_power_treads",
+				"item_tranquil_boots",
+				"item_arcane_boots",
+				"item_guardian_greaves",
+				"item_travel_boots",
+				"item_travel_boots_2",
+				"item_boots_of_bearing",
+			}) do
+				if bot:FindItemSlot(other) >= 0 then
+					ownsOnlySpeed = false
+				end
+			end
 			bot.purchaseListInReverseOrder = {}
 			local count = 0
 			for i = #buyList, 1, -1 do
@@ -1604,7 +1626,7 @@ function ItemPurchaseThink()
 				local skip = false
 				if Item.IsItemInHero(itemName) then
 					skip = true
-				elseif ownsBoots and earlyBootsSet[itemName] then
+				elseif ownsBoots and earlyBootsSet[itemName] and not (ownsOnlySpeed and itemName ~= "item_boots") then
 					skip = true
 				elseif DotaTime() > 10 * 60 and tEarlyGameItems[itemName] then
 					skip = true
@@ -1639,7 +1661,12 @@ function ItemPurchaseThink()
 	if bot.lastItemPurchaseFrameProcessTime == nil then
 		bot.lastItemPurchaseFrameProcessTime = now
 	end
-	if now > 30 and now - bot.lastItemPurchaseFrameProcessTime < 1 then
+	-- Every frame for 5 s from this bot's first think, then once a second (0.25 s while the opening shop before 0:00
+	-- is not done): bots/lib/systems/purchase_rules.lua (#52). Was every frame until 0:30.
+	bot._purchaseFirstAt = ItemPurchase.Rules.FirstThink(bot._purchaseFirstAt, now)
+	if
+		ItemPurchase.Rules.Waits(bot.lastItemPurchaseFrameProcessTime, now, bot._purchaseFirstAt, bot._openingShopDone)
+	then
 		return
 	end
 	bot.lastItemPurchaseFrameProcessTime = now
@@ -1679,6 +1706,8 @@ function ItemPurchaseThink()
 			and drop.item:GetName() ~= "item_famango"
 			and drop.item:GetName() ~= "item_great_famango"
 			and drop.item:GetName() ~= "item_greater_famango"
+			-- Lone Druid's hand-off to the bear (#341, game 121: Phase Boots went back to him four times).
+			and not Item.LdHandoff().LeaveForBear(bot, drop, "own-drop")
 			-- Never re-pick wards we just handed to supports (breaks drop↔pickup loops).
 			and drop.item:GetName() ~= "item_ward_observer"
 			and drop.item:GetName() ~= "item_ward_sentry"
@@ -1731,7 +1760,7 @@ function ItemPurchaseThink()
 		lastBootsCheckTime = now
 	end
 	if
-		Fu.GetMP(bot) < 0.3
+		Item.WantsLowManaClarity(bot)
 		and fountainDistance > 2000
 		and courierValue == 0
 		and GetItemStockCount("item_clarity") > 1
@@ -2578,8 +2607,14 @@ function ItemPurchaseThink()
 		item_arcane_boots = true,
 	}
 	local function OwnsOtherBoots(item)
+		-- Plain Boots of Speed that the next boots build from are a part, not a second pair (#15, game 103: a list
+		-- with Boots of Speed then Tranquil or Arcane Boots, Kez pos 4/5, sold the Boots of Speed and bought them again).
+		local partOf = {}
+		for _, part in pairs(Item[item] or {}) do
+			partOf[part] = true
+		end
 		for _, boot in pairs(Item["tEarlyBoots"]) do
-			if boot ~= item and bot:FindItemSlot(boot) >= 0 then
+			if boot ~= item and not partOf[boot] and bot:FindItemSlot(boot) >= 0 then
 				return boot
 			end
 		end
@@ -2969,6 +3004,11 @@ ItemPurchase.ItemPurchaseThink = ItemPurchaseThink
 -- [SHy-PERF] timing (#52): bots/lib/systems/perf.lua
 do
 	local Perf = require(GetScriptDirectory() .. "/lib/systems/perf")
+	-- (#52) Skips the frames the think's own 1 s gate stops anyway: bots/lib/systems/purchase_gate.lua.
+	local PurchaseGate = require(GetScriptDirectory() .. "/lib/systems/purchase_gate")
+	ItemPurchaseThink = PurchaseGate.Wrap(ItemPurchaseThink, function()
+		return bot
+	end)
 	ItemPurchaseThink = Perf.Wrap("ItemPurchaseThink", ItemPurchaseThink)
 end
 return ItemPurchase

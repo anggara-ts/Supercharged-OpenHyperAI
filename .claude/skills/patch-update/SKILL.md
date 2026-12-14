@@ -77,7 +77,7 @@ active was changed, another that it was removed. The game file settles such a qu
   `tests/data/hero_abilities.lua`. CI's `tests/test_skill_builds.lua` then fails every hero whose level-up list no
   longer fits (an ability now innate, a new slot, another max level, the ultimate's levels).
 - **Renames and removals:** grep the old name in `bots/heroes/hero_<name>.lua`, `bots/lib/data/spell_list.lua`,
-  `bots/lib/data/spell_prob_list.lua`, `bots/lib/hero/rubick_hero/<hero>.lua` (Rubick's stolen spells), modifier
+  `bots/lib/systems/spell_steal_rules.lua` (Rubick's steal table, `KIND`; check new disables in the patch notes too), `bots/lib/hero/rubick_hero/<hero>.lua` (Rubick's stolen spells), modifier
   lists (`bots/lib/data/buff.lua`) and the spell-name lists in `bots/lib/systems/`. Add removed names to
   `tests/test_removed_abilities.lua`.
 - **Innates:** a spell that became innate leaves the learnable slots. Fix `tAllAbilityBuildList` (its numbers are
@@ -114,13 +114,15 @@ active was changed, another that it was removed. The game file settles such a qu
   `Fu.GetTormentorLocation` with the Tormentor and wait spots, and the fountains (`bots/lib/general_utils/map_info.lua`,
   fountains also in `bots/ability_item_usage_generic.lua`); `Site.top_power_rune` / `bot_power_rune` / `roshan` and
   the outposts found by unit name (`bots/lib/data/site.lua`); `OUTPOST_FALLBACK` in `bots/mode_outpost_generic.lua`
-  (used when the scan finds no outpost unit). Watchers have no coordinates: `bots/mode_watcher_generic.lua` finds the
-  `npc_dota_lantern` units.
+  (used when the scan finds no outpost unit). Watchers are in no unit list since 7.42: their spots are
+  `WatcherRules.SPOTS` (`bots/lib/systems/watcher_rules.lua`, two verified, three guessed), and the mode is Valve's on
+  trial (#111).
 - "Pit preference switched" (Roshan, Tormentor) means swapping which spot day and night return, not new vectors. A
   new day or night length changes `Fu.CheckTimeOfDay`.
 - Check them against the game, not the notes: `GetRuneSpawnLocation` (the `[SHy-RUNE] spots team= b1= b2= p1= p2=`
   line once #190 is merged; until then the `[SHy-RUNE] ... spot rune=` lines), `GetShopLocation`, the Roshan and
-  Tormentor units' positions, `[SHy-OUTPOST] scan` and `[SHy-WATCHER] unit-survey`. Put the log line in the comment
+  Tormentor units' positions, `[SHy-OUTPOST] scan` and `[SHy-WATCHER] lantern-signals` / `native-enter`
+  (`listed=`: watchers in the unit list; `state lamp=`: the lamp ability). Put the log line in the comment
   of a coordinate a game confirmed.
 - Outposts and watchers: the AGENTS "After every Dota patch" check.
 

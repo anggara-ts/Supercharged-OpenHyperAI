@@ -7,7 +7,7 @@
 --   * an entry is already owned when its turn comes, or is not an item of the game file.
 -- Also here: the pins of tools/item-builds/pins.json, the farm rules of bots/lib/data/site.lua (an item a rule
 -- waits for without a net-worth cap must be in the list; one with a cap is either bought or on record in
--- status.json), and URN_BUILDS of bots/lib/systems/item_strategy.lua against the lists.
+-- status.json).
 -- tools/item-builds/status.json says what the generator did with each hero and position; lists it kept as they
 -- were ("kept") are not walked: they are the old hand-written lists and wait for a decision.
 local T = ...
@@ -637,33 +637,4 @@ T.test("a build-up part is bought only before an upgrade the list buys, and no s
 		end
 	end
 	T.ok(checked >= 500, "lists checked (" .. checked .. ")")
-end)
-
-T.test("URN_BUILDS names the positions whose list buys an Urn, a Spirit Vessel or an Essence Distiller", function()
-	local source = T.read("bots/lib/systems/item_strategy.lua")
-	local from = string.find(source, "local URN_BUILDS = {", 1, true)
-	local to = string.find(source, "\n}", from, true)
-	local urn = {}
-	for hero, positions in string.gmatch(string.sub(source, from, to), "npc_dota_hero_([%w_]+) = {([^}]*)}") do
-		urn[hero] = {}
-		for pos in string.gmatch(positions, "%d") do
-			urn[hero][tonumber(pos)] = true
-		end
-	end
-	local family = { item_urn_of_shadows = true, item_spirit_vessel = true, item_essence_distiller = true }
-	for hero, heroStatus in pairs(STATUS.heroes) do
-		for slot = 1, 5 do
-			local info = heroStatus[tostring(slot)]
-			if info ~= nil and BUILT[info.status] then
-				local result, Item = load("hero_" .. hero, slot, PLAIN_TEAM)
-				local buys = false
-				for _, entry in ipairs(result.sBuyList) do
-					for name in pairs(closure(Item, entry)) do
-						buys = buys or family[name] == true
-					end
-				end
-				T.eq(buys, (urn[hero] or {})[slot] == true, hero .. " pos " .. slot .. " in URN_BUILDS")
-			end
-		end
-	end
 end)

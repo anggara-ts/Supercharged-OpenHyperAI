@@ -98,6 +98,392 @@ function LaneTowerRules.DeflectResult(died, towerValid, dist, reach, towerOnMe)
 	return "switched"
 end
 
+-- Allied creep kind for tower-deflect scoring (#12 game 108: Viper used a full-HP melee while a siege was there).
+-- Same name rules as LastHitRules.CreepKind; kept here so ability_item_usage_generic needs no new require.
+function LaneTowerRules.DeflectCreepKind(unitName)
+	unitName = unitName or ""
+	if string.find(unitName, "siege", 1, true) then
+		return "siege"
+	end
+	if string.find(unitName, "flagbearer", 1, true) then
+		return "flag"
+	end
+	if string.find(unitName, "ranged", 1, true) then
+		return "ranged"
+	end
+	return "melee"
+end
+
+-- Siege first, then lower HP, then nearer. Rank 0 = siege; other lane kinds share rank 1.
+LaneTowerRules.DEFLECT_KIND_RANK = { siege = 0, flag = 1, ranged = 1, melee = 1 }
+
+-- True when (kind, hp, dist) beats the best so far (bestKind nil: take the first).
+function LaneTowerRules.BetterDeflectCreep(kind, hp, dist, bestKind, bestHp, bestDist)
+	if bestKind == nil then
+		return true
+	end
+	local rank = LaneTowerRules.DEFLECT_KIND_RANK[kind] or 1
+	local bestRank = LaneTowerRules.DEFLECT_KIND_RANK[bestKind] or 1
+	if rank ~= bestRank then
+		return rank < bestRank
+	end
+	hp = hp or 1
+	bestHp = bestHp or 1
+	if hp ~= bestHp then
+		return hp < bestHp
+	end
+	return (dist or math.huge) < (bestDist or math.huge)
+end
+
+-- Centre-to-centre stand-off after a successful deflect: past reach + EXIT_MARGIN + EXIT_STEP toward fountain.
+function LaneTowerRules.DeflectExitDistance(reach)
+	return (reach or LaneTowerRules.TOWER_RANGE) + LaneTowerRules.EXIT_MARGIN + LaneTowerRules.EXIT_STEP
+end
+
+-- Walk out after a switch only when this many allied lane creeps (or fewer) remain inside the tower's
+-- reach. Two or more still tanking: keep hitting; the wave is the deflect. (Maintainer, 2026-12-04.)
+LaneTowerRules.DEFLECT_WALK_MAX_CREEPS = 1
+-- Seconds to wait for the wave to thin before walking out anyway (do not camp under the tower forever).
+LaneTowerRules.DEFLECT_WALK_CREEP_WAIT = 6
+
+-- True when creepCount is 0 or 1 (ready to walk), or nil/bad counts as 0.
+function LaneTowerRules.DeflectWalkReady(creepCount)
+	return (creepCount or 0) <= LaneTowerRules.DEFLECT_WALK_MAX_CREEPS
+end
+
+-- Keep walking out while still inside the tower zone (reach + EXIT_MARGIN), or while dist has
+-- dipped GLYPH_DIP under the hold's farthest point (#12 game 109: sniper after result=switched
+-- walked 290→205 into the tower; same class as glyph-leave dip).
+function LaneTowerRules.DeflectWalkHold(dist, reach, now, untilTime, maxDist)
+	if type(now) ~= "number" or type(untilTime) ~= "number" or now > untilTime then
+		return false
+	end
+	if type(dist) ~= "number" or type(reach) ~= "number" then
+		return false
+	end
+	if LaneTowerRules.InZone(dist, reach) then
+		return true
+	end
+	return LaneTowerRules.GlyphHoldDipped(maxDist, dist)
+end
+
+-- Tower deflect (#12, maintainer 2026-12-05): "tower deflect also works by issuing attack command to any ally creep
+-- within that tower range, even if the creep is outside hero attack range". The attack ORDER moves the tower's target,
+-- so any HP and any mode may deflect; the bot need not reach or hit the creep.
+-- Seconds between two deflect orders.
+LaneTowerRules.DEFLECT_REPEAT = 2
+-- Seconds without a deflect after one that left the tower on the bot (game 034, 26:47-26:59: Phoenix got a deflect
+-- order every 2s after it failed, each one cancelling the push mode's step out; 85% to 9% HP under the tower).
+LaneTowerRules.DEFLECT_FAIL_WAIT = 6
+-- Seconds after the order before the bot stops walking to an out-of-range deflect creep (it must not walk deeper
+-- under the tower to reach it; the order already moved the aggro).
+LaneTowerRules.DEFLECT_STOP_AFTER = 0.15
+-- Enemy heroes this close to the bot that were not there at the deflect: backup, walk out whatever the creep count.
+LaneTowerRules.DEFLECT_BACKUP_RADIUS = 1200
+
+-- Why no deflect order now although the tower shoots the bot, or nil to look for a creep. The Glyph skip is checked
+-- before this (it has its own line).
+--   now, lastAt, failedAt  game seconds (nil: never)
+--   towerExit             the laning mode's tower-exit walk is running
+--   walking               a post-switch walk-out is running (not the creep wait)
+-- Returns "repeat", "failed", "tower-exit", "walk" or nil.
+function LaneTowerRules.DeflectGate(now, lastAt, failedAt, towerExit, walking)
+	if now < (lastAt or -99) + LaneTowerRules.DEFLECT_REPEAT then
+		return "repeat"
+	end
+	if towerExit then
+		return "tower-exit"
+	end
+	if walking then
+		return "walk"
+	end
+	if now < (failedAt or -99) + LaneTowerRules.DEFLECT_FAIL_WAIT then
+		return "failed"
+	end
+	return nil
+end
+
+-- A deflect candidate: an allied lane creep inside the tower's reach (no limit from the bot's own attack range).
+function LaneTowerRules.DeflectCandidate(towerToCreep, towerReach)
+	return type(towerToCreep) == "number" and type(towerReach) == "number" and towerToCreep <= towerReach
+end
+
+-- The deflect creep is within the bot's attack range (+50): the attack order needs no walk. Logged as inRange=1|0.
+function LaneTowerRules.DeflectInRange(creepDist, attackRange)
+	return type(creepDist) == "number" and creepDist <= (attackRange or 0) + 50
+end
+
+-- Stop the walk to the deflect creep: the order is DEFLECT_STOP_AFTER old and the creep is still out of attack range
+-- (DeflectInRange false). Game 111: GetAttackTarget never read that creep during the walk (107 tower-deflect-stop
+-- lines, all stopped=0 target=none|other), so the stop does not require targetsCreep — the pending _deaggroCreep
+-- stamp plus the timer is enough; ClearActions keeps the hero from walking deeper under the tower.
+function LaneTowerRules.DeflectStopChase(elapsed, creepDist, attackRange)
+	if type(elapsed) ~= "number" or elapsed < LaneTowerRules.DEFLECT_STOP_AFTER then
+		return false
+	end
+	return type(creepDist) == "number" and not LaneTowerRules.DeflectInRange(creepDist, attackRange)
+end
+
+-- Would the gate before 2026-12-05 (no deflect under 60% HP or in retreat mode) have blocked this deflect? Logged as
+-- oldGate=blocked|open, so a game shows the deflects the decision added.
+function LaneTowerRules.DeflectOldGate(hp, retreating)
+	if retreating or (hp or 1) < 0.6 then
+		return "blocked"
+	end
+	return "open"
+end
+
+-- Enemy heroes near the bot now that were not near at the deflect switch. seenAtStart: set of player IDs (true);
+-- nowIds: list of player IDs near now. Returns the count of new heroes.
+function LaneTowerRules.DeflectBackupCount(seenAtStart, nowIds)
+	local count = 0
+	for _, id in ipairs(nowIds or {}) do
+		if not (seenAtStart or {})[id] then
+			count = count + 1
+		end
+	end
+	return count
+end
+
+-- After a switch: why the walk-out starts now, or nil to keep waiting. backup (new enemy heroes) wins over the creep
+-- count; then 0-1 creeps left in tower range; then the creep wait timing out.
+-- Returns "backup", "creeps", "creeps-timeout" or nil.
+function LaneTowerRules.DeflectWalkWhy(creepCount, waited, backupCount)
+	if (backupCount or 0) > 0 then
+		return "backup"
+	end
+	if LaneTowerRules.DeflectWalkReady(creepCount) then
+		return "creeps"
+	end
+	if (waited or 0) >= LaneTowerRules.DEFLECT_WALK_CREEP_WAIT then
+		return "creeps-timeout"
+	end
+	return nil
+end
+
+-- A deflect walk-out returns before the items, Last Stand and the hero's spells. In retreat mode or under this HP it
+-- ends instead (retreat mode walks the bot out on its own), so Force Staff, Blink, BKB, salve and escape spells can
+-- run; same rule and threshold as #297's Glyph walk-out (GlyphLeaveEscape, 0.4).
+LaneTowerRules.DEFLECT_WALK_ESCAPE_HP = 0.4
+
+-- Why the deflect walk-out yields to the escape items and spells, or nil to keep walking: "retreat" or "low-hp".
+function LaneTowerRules.DeflectWalkYield(retreating, hp)
+	if retreating == true then
+		return "retreat"
+	end
+	if type(hp) == "number" and hp < LaneTowerRules.DEFLECT_WALK_ESCAPE_HP then
+		return "low-hp"
+	end
+	return nil
+end
+
+-- Seconds until health reaches 0 at this damage per second. nil when health or the damage is unknown.
+-- math.huge when the damage does not reduce health: the unit does not die from it.
+function LaneTowerRules.SecondsUntilDead(health, damagePerSecond)
+	if type(health) ~= "number" then
+		return nil
+	end
+	if health <= 0 then
+		return 0
+	end
+	if type(damagePerSecond) ~= "number" then
+		return nil
+	end
+	if damagePerSecond <= 0 then
+		return math.huge
+	end
+	return health / damagePerSecond
+end
+
+-- The target dies strictly before the bot. Unknown times are not "dies first" (leave instead).
+function LaneTowerRules.DiesFirst(targetSeconds, botSeconds)
+	if type(targetSeconds) ~= "number" or type(botSeconds) ~= "number" then
+		return false
+	end
+	return targetSeconds < botSeconds
+end
+
+-- The walk-out direction from a Glyphed tower (#12 game 100 t=700-706, Sniper beyond the Dire mid T1: the old blend
+-- of the raw tower->bot and tower->fountain vectors was almost all fountain, so the stand-off spot lay on our side of
+-- the tower and the walk to it crossed the tower; 621 -> 366, dead at t=706). (ax, ay): tower -> bot, (hx, hy):
+-- tower -> our fountain. Both are made unit length. On our side (they point the same way): their sum. Beyond the
+-- tower: away from it, bent toward our side only sideways (the part of the fountain direction across the away line,
+-- at half weight), so the walk never comes closer to the tower. Returns a unit vector.
+function LaneTowerRules.GlyphExitDir(ax, ay, hx, hy)
+	local function unit(x, y)
+		local length = math.sqrt(x * x + y * y)
+		if length < 1e-6 then
+			return nil, nil
+		end
+		return x / length, y / length
+	end
+	local awayX, awayY = unit(ax or 0, ay or 0)
+	local homeX, homeY = unit(hx or 0, hy or 0)
+	if awayX == nil then
+		if homeX == nil then
+			return 1, 0
+		end
+		return homeX, homeY
+	end
+	if homeX == nil then
+		return awayX, awayY
+	end
+	local along = awayX * homeX + awayY * homeY
+	local dx, dy
+	if along >= 0 then
+		dx, dy = awayX + homeX, awayY + homeY
+	else
+		dx, dy = awayX + 0.5 * (homeX - along * awayX), awayY + 0.5 * (homeY - along * awayY)
+	end
+	local outX, outY = unit(dx, dy)
+	if outX == nil then
+		return awayX, awayY
+	end
+	return outX, outY
+end
+
+-- The walk-out goal toward our own side (#12 game 106 t=992-996, Earth Spirit at the Dire top T2 near -129,6016: the
+-- goal bent toward our fountain points south from the top lane, into the Dire jungle; the walk went south-east, dist
+-- 297 -> 848, and he died at 163,5238 at 3% HP inside the reach). (ax, ay): tower -> bot. (lx, ly): tower -> the lane
+-- point, a point on the tower's lane toward our base (nil when the tower has none), pushed out to `radius` when it is
+-- nearer. (fx, fy): tower -> our fountain. The lane point is the goal ("lane") only when the straight walk to it never
+-- comes closer to the tower: a . l >= |a|^2 (the distance along a straight line is convex, so it rises all the way).
+-- That holds on our side of the tower, and not for a bot off to the side (a long chord through the reach) or beyond it.
+-- Otherwise: away from the tower bent toward our fountain (GlyphExitDir) at `radius`, "fountain", as before.
+-- Returns the goal's offset from the tower (x, y) and the kind.
+function LaneTowerRules.GlyphHomeGoal(ax, ay, lx, ly, fx, fy, radius)
+	ax, ay = ax or 0, ay or 0
+	if lx ~= nil and ly ~= nil then
+		local length = math.sqrt(lx * lx + ly * ly)
+		if length > 1e-6 and length < radius then
+			lx, ly = lx * radius / length, ly * radius / length
+		end
+		if length > 1e-6 and ax * lx + ay * ly >= ax * ax + ay * ay then
+			return lx, ly, "lane"
+		end
+	end
+	local dx, dy = LaneTowerRules.GlyphExitDir(ax, ay, fx, fy)
+	return dx * radius, dy * radius, "fountain"
+end
+
+-- A walk-out that started holds for the Glyph's duration (#12 game 100 t=703-706: Sniper's glyph-leave in farm mode,
+-- then the farm withdraw and evasive mode walked him back inside; the leave was re-decided from scratch on every
+-- think). Returns "walk" (inside reach + EXIT_MARGIN: keep walking to the same stand-off spot, whatever the mode),
+-- "out" (outside: the mode acts, the hold stays for a walk back in) or nil (the Glyph ended, or the bot is
+-- GLYPH_HOLD_FAR away: the hold ends).
+-- Structures stay Glyphed for 7s (tooltip DOTA_Tooltip_ability_fountain_glyph_duration_structures, 7.42).
+LaneTowerRules.GLYPH_STRUCTURE_SECONDS = 7
+LaneTowerRules.GLYPH_HOLD_FAR = 2000
+-- A dip of this many units toward the tower during a hold counts as walking back in (game 108 t=1075-1076: DW
+-- glyph-leave dist 968 -> 959 -> 928, then a new leave at 811 after a premature glyph-ended).
+LaneTowerRules.GLYPH_DIP = 25
+-- HasModifier can flicker false while the Glyph is still up (game 108 t=1074: push glyph-end why=lost-sight in the
+-- same second as glyph-leave-end why=glyph-ended, then a new leave closer in). untilAt is DotaTime when the hold
+-- expects the Glyph to end (modifier remaining, or start + GLYPH_STRUCTURE_SECONDS).
+function LaneTowerRules.GlyphStillActive(glyphed, untilAt, now)
+	if glyphed == true then
+		return true
+	end
+	return type(untilAt) == "number" and type(now) == "number" and now < untilAt
+end
+function LaneTowerRules.GlyphLeaveHold(glyphed, dist, reach, untilAt, now)
+	if not LaneTowerRules.GlyphStillActive(glyphed, untilAt, now) then
+		return nil
+	end
+	if type(dist) ~= "number" or dist > LaneTowerRules.GLYPH_HOLD_FAR then
+		return nil
+	end
+	if dist <= (reach or 0) + LaneTowerRules.EXIT_MARGIN then
+		return "walk"
+	end
+	return "out"
+end
+-- Outside the zone the mode may act, but a walk back toward the tower must be stopped (#12 game 108: DW's hold
+-- reached "out" near 968, then dist fell before glyph-leave-end). True when dist has dropped GLYPH_DIP under the
+-- hold's farthest point.
+function LaneTowerRules.GlyphHoldDipped(maxDist, dist)
+	return type(maxDist) == "number" and type(dist) == "number" and maxDist - dist >= LaneTowerRules.GLYPH_DIP
+end
+
+-- A walk-out that gains nothing (#12 game 104 t=949-952, Death Prophet: glyph-leave hold at 725 of 868 for 3 s in
+-- retreat mode, her position unchanged, dead at hp 0.07 with no enemy hero near). progress: one table per hold.
+-- Stalled when the bot got less than GLYPH_STALL_GAIN farther from the tower in GLYPH_STALL_SECS; a gap between
+-- checks of more than twice that (a stun, a mode that kept the think) starts a new window. True once per window.
+LaneTowerRules.GLYPH_STALL_SECS = 1.0
+LaneTowerRules.GLYPH_STALL_GAIN = 50
+function LaneTowerRules.GlyphHoldStalled(progress, dist, now)
+	if type(progress) ~= "table" or type(dist) ~= "number" or type(now) ~= "number" then
+		return false
+	end
+	if progress.at == nil or now - (progress.seen or progress.at) > 2 * LaneTowerRules.GLYPH_STALL_SECS then
+		progress.at, progress.dist, progress.seen = now, dist, now
+		return false
+	end
+	progress.seen = now
+	if now - progress.at < LaneTowerRules.GLYPH_STALL_SECS then
+		return false
+	end
+	local gained = dist - progress.dist
+	progress.at, progress.dist = now, dist
+	return gained < LaneTowerRules.GLYPH_STALL_GAIN
+end
+
+-- How the hold walks after `stalls` stalled windows: "path" (a pathed move to the stand-off spot), "away" after the
+-- first (a pathed move to a spot straight away from the tower), "direct" from the second (a move straight away with
+-- no path: the pathed walk stood still twice).
+function LaneTowerRules.GlyphHoldMove(stalls)
+	stalls = stalls or 0
+	if stalls >= 2 then
+		return "direct"
+	end
+	if stalls >= 1 then
+		return "away"
+	end
+	return "path"
+end
+
+-- The stalls a new walk-out starts with, from the push's Glyph wait on the same tower (#87's push.lua bot._glyphWait,
+-- read only when it is there): its exit stalled (exit.stalled) and it re-pathed `repaths` times (stalls and tower
+-- hits together). Game 104 t=947-949, Death Prophet: push repaths n=1 stalled, n=2 tower-hit, n=3 stalled at 725, then
+-- the retreat's walk-out started from scratch. Stalled with 2+ repaths: 2 (a direct move at once); stalled: 1.
+function LaneTowerRules.GlyphHoldSeed(pushStalled, pushRepaths)
+	if pushStalled ~= true then
+		return 0
+	end
+	if (pushRepaths or 0) >= 2 then
+		return 2
+	end
+	return 1
+end
+
+-- Push mode walks out with its own code, so a push ends the walk-out hold, except under GLYPH_HOLD_PUSH_HP (#12 game
+-- 104 t=947, Earth Spirit: glyph-leave-end why=push at hp 0.29 after 1 s, still at 401 of 868 under the multishot;
+-- the push's low-hp wait kept him there and he died at t=950).
+LaneTowerRules.GLYPH_HOLD_PUSH_HP = 0.4
+function LaneTowerRules.GlyphHoldKeepInPush(hp)
+	return type(hp) == "number" and hp < LaneTowerRules.GLYPH_HOLD_PUSH_HP
+end
+
+-- Outside push mode, under a Glyphed tower (#12, game 092: the deflect skip runs in every mode, and the walk-out
+-- lived only in push, so heroes in attack mode stood in the multishot and died).
+--   inPush          a push-tower mode; that mode walks out on its own
+--   botInZone       the bot is inside the tower's reach plus EXIT_MARGIN
+--   targetInReach   the unit the bot is attacking stands inside the tower's attack reach
+--   targetDiesFirst that unit's time to die is shorter than the bot's under the tower
+-- Returns "leave" (walk out, and do not attack a unit inside), "finish" (keep the attack) or nil.
+function LaneTowerRules.GlyphLeave(inPush, botInZone, targetInReach, targetDiesFirst)
+	if inPush then
+		return nil
+	end
+	if targetInReach and targetDiesFirst then
+		return "finish"
+	end
+	if botInZone or targetInReach then
+		return "leave"
+	end
+	return nil
+end
+
 -- The aggro pull's bait: the nearest enemy hero within BAIT_NEAR of the bot, else the first one (any distance; the
 -- pull-result line shows whether a far bait still turns the creeps). dists: distances in list order. Returns the
 -- index, or nil for an empty list.
@@ -115,6 +501,321 @@ function LaneTowerRules.PickBait(dists)
 		return 1
 	end
 	return nil
+end
+
+-- Short-range laning (#71, games 099 / 101 / 108): Spirit Breaker (melee pos 4) and Huskar (AttackRange 400, datafeed
+-- hero_id=59) stood at Sniper's ~550 range, walked in late for last hits and denies, and never pulled creep aggro
+-- because those tricks were gated to melee cores only (IsCoreRole and attackRange < 326). Melee matches the laning
+-- split (LaneHarassRules.RANGED_ABOVE = 326). Short-range covers Huskar and other sub-Sniper ranges without pulling
+-- true ranged laners (Viper 575, Sniper 550) into the wave.
+LaneTowerRules.MELEE_RANGE = 326
+LaneTowerRules.SHORT_RANGE = 425
+LaneTowerRules.CLOSE_STANDOFF = 300
+LaneTowerRules.STANDOFF_HP = 0.45
+LaneTowerRules.PULL_HP = 0.6
+
+function LaneTowerRules.IsMelee(attackRange)
+	return (attackRange or 0) <= LaneTowerRules.MELEE_RANGE
+end
+
+function LaneTowerRules.IsShortRange(attackRange)
+	return (attackRange or 0) <= LaneTowerRules.SHORT_RANGE
+end
+
+-- Closer stand-off (300 from the front): any short-range laner (core or support) above STANDOFF_HP when an enemy
+-- laner outranges it. Returns true when LaneStandOff should cap at CLOSE_STANDOFF.
+function LaneTowerRules.CloseStandOff(attackRange, hp, furthestEnemyRange)
+	if (hp or 0) < LaneTowerRules.STANDOFF_HP then
+		return false
+	end
+	if not LaneTowerRules.IsShortRange(attackRange) then
+		return false
+	end
+	return (furthestEnemyRange or 0) > (attackRange or 0)
+end
+
+-- Wait at a soon-to-die enemy creep instead of behind the wave. Same short-range set; no creep aggro on the bot.
+function LaneTowerRules.CreepWaitSpot(attackRange, hp, creepAggroUnsafe)
+	if creepAggroUnsafe then
+		return false
+	end
+	if (hp or 0) < LaneTowerRules.STANDOFF_HP then
+		return false
+	end
+	return LaneTowerRules.IsShortRange(attackRange)
+end
+
+-- Intentional creep-aggro pull: A-click a visible enemy hero so nearby lane creeps turn on us, then step back.
+-- Returns "farm" (melee, any role), "outranged" (short-range and an enemy outranges us), or nil (do not pull).
+function LaneTowerRules.AggroPullWhy(attackRange, hp, furthestEnemyRange)
+	if (hp or 0) < LaneTowerRules.PULL_HP then
+		return nil
+	end
+	if LaneTowerRules.IsMelee(attackRange) then
+		return "farm"
+	end
+	if LaneTowerRules.IsShortRange(attackRange) and (furthestEnemyRange or 0) > (attackRange or 0) then
+		return "outranged"
+	end
+	return nil
+end
+
+-- Drop creep aggro (#71, game 100 4:00-4:26: Dark Willow stood in laning mode while Dire's lane creeps took her from
+-- 98% to 25% HP; no laning line printed and retreat came only at 25%). While enemy lane creeps hit the bot
+-- (RoamRules.CreepAggroWhy: 2+ on it, or one taking more than 15% of its HP in 3s), the laning Think steps it out of
+-- their acquisition range for AGGRO_STEP_TIME seconds, then the wait spot brings it back.
+-- Acquisition ranges, game data: scripts/npc/npc_units.txt in pak01_dir.vpk (7.42), "AttackAcquisitionRange": every
+-- melee and flagbearer lane creep 500, every ranged lane creep 600, the siege creeps (npc_dota_goodguys_siege /
+-- npc_dota_badguys_siege) 800. Lane creeps move at 325 (same file), about a hero's speed: whether a creep keeps chasing
+-- a target that leaves its acquisition range is unverified; the end line (attackers= after the step) measures it.
+LaneTowerRules.AGGRO_ACQUIRE = { melee = 500, flag = 500, ranged = 600, siege = 800 }
+-- The step spot lies this far past every attacker's acquisition range.
+LaneTowerRules.AGGRO_CLEAR_PAD = 50
+-- Step length bounds and increment (the spot is a destination: the step itself ends after AGGRO_STEP_TIME).
+LaneTowerRules.AGGRO_STEP_MIN = 250
+LaneTowerRules.AGGRO_STEP_MAX = 900
+LaneTowerRules.AGGRO_STEP_INC = 50
+LaneTowerRules.AGGRO_STEP_TIME = 2
+-- A spot is safe when it is more than this past every enemy hero's attack range and every enemy tower's reach.
+LaneTowerRules.AGGRO_HAZARD_PAD = 100
+-- A direction "closes on the attackers" when the cosine between it and the way to their centre is above this (about
+-- 78 degrees or less): a step across the lane, perpendicular to them, does not count.
+LaneTowerRules.AGGRO_CLOSING_COS = 0.2
+
+-- Acquisition range of a lane creep kind (LastHitRules.CreepKind); unknown kinds count as ranged.
+function LaneTowerRules.AggroAcquire(kind)
+	return LaneTowerRules.AGGRO_ACQUIRE[kind] or LaneTowerRules.AGGRO_ACQUIRE.ranged
+end
+
+local function dist2(ax, ay, bx, by)
+	local dx, dy = ax - bx, ay - by
+	return math.sqrt(dx * dx + dy * dy)
+end
+
+local function unit(x, y)
+	local len = math.sqrt(x * x + y * y)
+	if len < 1e-6 then
+		return nil
+	end
+	return x / len, y / len
+end
+
+local function rotate(x, y, degrees)
+	local r = math.rad(degrees)
+	local c, s = math.cos(r), math.sin(r)
+	return x * c - y * s, x * s + y * c
+end
+
+-- Where the bot steps to drop creep aggro. All positions are plain { x, y } tables.
+--   bot        the bot's position
+--   home       where "back" is: our lane T1 when it is still behind the bot, else our fountain
+--   attackers  { x, y, acquire } for each enemy lane creep hitting the bot (acquire: AggroAcquire(kind))
+--   hazards    { x, y, range } for each enemy hero (range: his attack range) and enemy tower (range: its reach)
+-- Candidates, in preference order: toward home ("tower"), straight away from the attackers ("away"), and home turned
+-- 45 and 90 degrees either way ("tower+45", "tower-45", "tower+90", "tower-90"). Along each, the step is the shortest
+-- (AGGRO_STEP_MIN..MAX) that puts the spot AGGRO_CLEAR_PAD past every attacker's acquisition range ("cleared"), else
+-- AGGRO_STEP_MAX. A spot is "safe" when every hazard is more than AGGRO_HAZARD_PAD past its range. A direction that
+-- closes on the attackers (toward their centre: creeps on our side of the bot) would walk through them, so it comes
+-- after every direction that does not. Picked, in that order: safe and cleared, else safe, else the one farthest past
+-- the hazards' ranges (no safer direction exists).
+-- Returns { x, y, to, step, cleared, safe, gap, closing } (gap: smallest distance minus range over the hazards, nil:
+-- none), or nil when no direction can be worked out (no home, no attackers).
+function LaneTowerRules.AggroStepSpot(bot, home, attackers, hazards)
+	if bot == nil or home == nil or attackers == nil or #attackers == 0 then
+		return nil
+	end
+	local candidates = {}
+	local hx, hy = unit(home.x - bot.x, home.y - bot.y)
+	local ax, ay = 0, 0
+	for _, attacker in ipairs(attackers) do
+		ax, ay = ax + attacker.x, ay + attacker.y
+	end
+	local awayX, awayY = unit(bot.x - ax / #attackers, bot.y - ay / #attackers)
+	if hx ~= nil then
+		candidates[#candidates + 1] = { to = "tower", x = hx, y = hy }
+	end
+	if awayX ~= nil then
+		candidates[#candidates + 1] = { to = "away", x = awayX, y = awayY }
+	end
+	if hx ~= nil then
+		local px, py = rotate(hx, hy, 45)
+		candidates[#candidates + 1] = { to = "tower+45", x = px, y = py }
+		local mx, my = rotate(hx, hy, -45)
+		candidates[#candidates + 1] = { to = "tower-45", x = mx, y = my }
+		local qx, qy = rotate(hx, hy, 90)
+		candidates[#candidates + 1] = { to = "tower+90", x = qx, y = qy }
+		local nx, ny = rotate(hx, hy, -90)
+		candidates[#candidates + 1] = { to = "tower-90", x = nx, y = ny }
+	end
+	if #candidates == 0 then
+		return nil
+	end
+	local options = {}
+	for _, dir in ipairs(candidates) do
+		local step, cleared = LaneTowerRules.AGGRO_STEP_MAX, false
+		local s = LaneTowerRules.AGGRO_STEP_MIN
+		while s <= LaneTowerRules.AGGRO_STEP_MAX do
+			local sx, sy = bot.x + dir.x * s, bot.y + dir.y * s
+			local clear = true
+			for _, attacker in ipairs(attackers) do
+				local need = (attacker.acquire or LaneTowerRules.AggroAcquire(nil)) + LaneTowerRules.AGGRO_CLEAR_PAD
+				if dist2(sx, sy, attacker.x, attacker.y) < need then
+					clear = false
+					break
+				end
+			end
+			if clear then
+				step, cleared = s, true
+				break
+			end
+			s = s + LaneTowerRules.AGGRO_STEP_INC
+		end
+		local sx, sy = bot.x + dir.x * step, bot.y + dir.y * step
+		local gap = nil
+		for _, hazard in ipairs(hazards or {}) do
+			local g = dist2(sx, sy, hazard.x, hazard.y) - (hazard.range or 0)
+			if gap == nil or g < gap then
+				gap = g
+			end
+		end
+		options[#options + 1] = {
+			x = sx,
+			y = sy,
+			to = dir.to,
+			step = step,
+			cleared = cleared,
+			safe = gap == nil or gap > LaneTowerRules.AGGRO_HAZARD_PAD,
+			gap = gap,
+			closing = awayX ~= nil and -(dir.x * awayX + dir.y * awayY) > LaneTowerRules.AGGRO_CLOSING_COS,
+		}
+	end
+	for _, closing in ipairs({ false, true }) do
+		for _, option in ipairs(options) do
+			if option.closing == closing and option.safe and option.cleared then
+				return option
+			end
+		end
+		for _, option in ipairs(options) do
+			if option.closing == closing and option.safe then
+				return option
+			end
+		end
+	end
+	local best = nil
+	for _, closing in ipairs({ false, true }) do
+		for _, option in ipairs(options) do
+			if option.closing == closing and (best == nil or (option.gap or math.huge) > (best.gap or math.huge)) then
+				best = option
+			end
+		end
+		if best ~= nil then
+			return best
+		end
+	end
+	return options[1]
+end
+
+-- Should the laning Think start a creep-aggro step this think?
+--   why          RoamRules.CreepAggroWhy for this frame ("attackers" / "damage" / nil)
+--   deliberate   the bot took the aggro on purpose and already steps back on its own (harass-and-reset, aggro pull)
+function LaneTowerRules.AggroStepStart(why, deliberate)
+	return why ~= nil and not deliberate
+end
+
+-- Cores step less (game 101, #223 item 14): Templar Assassin made 18 creep-aggro-steps in 10 minutes, several at HP
+-- 0.91-0.95 and one every 2s at t=269-273 and t=462-473, and had 17 last hits at 10:00 (35-37 in games before the
+-- step); Death Prophet 11 steps, 21 last hits. A pos 1-3 bot now steps only
+--   - under AGGRO_CORE_HP, or when AGGRO_CORE_ATTACKERS or more lane creeps hit it, or when the creeps took
+--     AGGRO_CORE_LOSS of its max HP in the last AGGRO_LOSS_WINDOW s (at any HP);
+--   - AGGRO_STEP_GAP s or more after its last step started;
+--   - not while its last-hit swing is about to go out (lastHitIn = 0: a wind-up running or a release decided, once
+--     per creep, AggroLhGrace).
+-- Game 102 (7:28-7:38): Sniper stood about 10s under the Dire wave, 0.97 to 0.83 HP: the 75% gate skipped the step
+-- with 4 creeps on him (why=hp at 0.97, loss 0.03), and a hold after a cancelled swing read as "a last hit due"
+-- (why=last-hit lhIn=0.0). So 3+ creeps or 5% in 3s now step at any HP, and a hold is no longer a due hit.
+-- Supports (pos 4-5) keep the plain rule (Dark Willow in game 100 lost 98% to 25% to creeps with no step).
+LaneTowerRules.AGGRO_CORE_HP = 0.75
+LaneTowerRules.AGGRO_CORE_LOSS = 0.05
+LaneTowerRules.AGGRO_CORE_ATTACKERS = 3
+LaneTowerRules.AGGRO_LOSS_WINDOW = 3
+LaneTowerRules.AGGRO_STEP_GAP = 6
+LaneTowerRules.AGGRO_LH_DUE = 1
+-- Game 103 (#223 item 21, 3:48-3:55): Templar Assassin stood in the wave with 2 creeps on her and no attack for 11.7s
+-- (cancel since=11.67) while the gate skipped the step (why=hp at 1.00 and 0.96, loss 0.04). A core that is not
+-- attacking gains nothing by staying: with AGGRO_IDLE_ATTACKERS or more creeps on it and no attack for
+-- AGGRO_IDLE_SECONDS, it steps at any HP. The AGGRO_STEP_GAP and a last-hit swing going out still hold it (a step
+-- is itself time without an attack: without the gap it would step again at once, the game 101 pattern).
+LaneTowerRules.AGGRO_IDLE_ATTACKERS = 1
+LaneTowerRules.AGGRO_IDLE_SECONDS = 5
+-- s: { pos, hp (ratio), loss (share of max HP lost to creeps in the window), attackers (enemy lane creeps hitting
+-- it), sinceStep (seconds since the last step started, nil: none), lastHitIn (seconds until a due last hit, nil:
+-- none), sinceAttack (seconds since its last attack went out, nil: unknown) }. Returns true (and "idle" when the idle
+-- rule let it through), or false and why ("hp" | "gap" | "last-hit").
+function LaneTowerRules.AggroStepCoreGate(s)
+	if (s.pos or 5) > 3 then
+		return true
+	end
+	local idle = (s.attackers or 0) >= LaneTowerRules.AGGRO_IDLE_ATTACKERS
+		and (s.sinceAttack or 0) >= LaneTowerRules.AGGRO_IDLE_SECONDS
+	if
+		not idle
+		and (s.hp or 1) >= LaneTowerRules.AGGRO_CORE_HP
+		and (s.loss or 0) < LaneTowerRules.AGGRO_CORE_LOSS
+		and (s.attackers or 0) < LaneTowerRules.AGGRO_CORE_ATTACKERS
+	then
+		return false, "hp"
+	end
+	if s.sinceStep ~= nil and s.sinceStep < LaneTowerRules.AGGRO_STEP_GAP then
+		return false, "gap"
+	end
+	if s.lastHitIn ~= nil and s.lastHitIn <= LaneTowerRules.AGGRO_LH_DUE then
+		return false, "last-hit"
+	end
+	if idle then
+		return true, "idle"
+	end
+	return true
+end
+
+-- The last-hit exemption, once per creep (game 102, #223): a core's step waits for its own last-hit swing only while
+-- that swing is really going out (a wind-up running or its release decided, never a hold after a cancel), and only
+-- for the first swing on a creep: the timing cancelled the same last hit again and again for 10s (since=10.20 why=
+-- survives) and every swing would have kept him in the wave. grace: the memory of earlier answers (creep -> the first
+-- exempted swing's id, size = entries; nil at first), one entry per creep so two creeps taking turns do not reset
+-- each other; it starts over after AGGRO_GRACE_KEEP creeps. creep: the creep of the swing going out now (nil: none);
+-- swing: that swing's id (its wind-up start). Returns exempt, the grace to keep.
+LaneTowerRules.AGGRO_GRACE_KEEP = 16
+function LaneTowerRules.AggroLhGrace(grace, creep, swing)
+	grace = grace or { size = 0 }
+	if creep == nil then
+		return false, grace
+	end
+	local first = grace[creep]
+	if first == nil then
+		if grace.size >= LaneTowerRules.AGGRO_GRACE_KEEP then
+			grace = { size = 0 }
+		end
+		grace[creep] = swing
+		grace.size = grace.size + 1
+		return true, grace
+	end
+	return first == swing, grace
+end
+
+-- The creeps' share of max HP taken in the last AGGRO_LOSS_WINDOW s: samples { t, hp } oldest first, the newest now;
+-- the highest HP in the window minus the HP now, over maxHp (0 when it rose).
+function LaneTowerRules.AggroLoss(samples, now, maxHp)
+	local last = samples[#samples]
+	if last == nil then
+		return 0
+	end
+	local top = last.hp
+	for _, sample in ipairs(samples) do
+		if now - sample.t <= LaneTowerRules.AGGRO_LOSS_WINDOW and sample.hp > top then
+			top = sample.hp
+		end
+	end
+	return math.max(0, top - last.hp) / math.max(1, maxHp or 1)
 end
 
 return LaneTowerRules

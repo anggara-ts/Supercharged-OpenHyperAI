@@ -135,6 +135,8 @@ local function PositionLane(pos)
 	return safe and LANE_TOP or LANE_BOT
 end
 
+-- Whether the lane core this support plays with is under threat (Rules.PartnerThreat), then the core, his HP share,
+-- the enemy heroes near him and whether a hero hit him (for the abort line).
 local function PartnerThreat(pos)
 	local partnerPos = Rules.PartnerPosition(pos)
 	if partnerPos == nil then
@@ -144,12 +146,10 @@ local function PartnerThreat(pos)
 		local member = GetTeamMember(i)
 		if member ~= nil and member:IsHero() and Fu.GetPosition(member) == partnerPos then
 			local alive = member:IsAlive()
-			return Rules.PartnerThreat(
-				alive,
-				alive and Fu.GetHP(member) or 0,
-				alive and member:WasRecentlyDamagedByAnyHero(3.0),
-				alive and EnemyHeroesNearUnit(member, 1600) or 0
-			)
+			local hp = alive and Fu.GetHP(member) or 0
+			local hit = alive and member:WasRecentlyDamagedByAnyHero(3.0)
+			local enemies = alive and EnemyHeroesNearUnit(member, 1600) or 0
+			return Rules.PartnerThreat(alive, hp, hit, enemies), member, hp, enemies, hit
 		end
 	end
 	return false
@@ -162,10 +162,10 @@ local function LaneBehind(pos)
 	return untilAt ~= nil and untilAt > DotaTime()
 end
 
+-- High push desire alone must not block stacks (game 108: deep safe push -> skip why=group-up). See Rules.IsGroupUp.
 local function GroupUp(bot)
-	local push = math.max(GetPushLaneDesire(LANE_TOP), GetPushLaneDesire(LANE_MID), GetPushLaneDesire(LANE_BOT))
 	local defend = math.max(GetDefendLaneDesire(LANE_TOP), GetDefendLaneDesire(LANE_MID), GetDefendLaneDesire(LANE_BOT))
-	return push > 0.5 or defend > 0.5 or Fu.IsInTeamFight(bot, 1500)
+	return Rules.IsGroupUp(defend > 0.5, Fu.IsInTeamFight(bot, 1500))
 end
 
 local function OtherMode(bot)
@@ -209,6 +209,22 @@ local function Finish(bot, stacked, why, before, after, visible, sightDist)
 		why,
 		sightDist ~= nil and tostring(math.floor(sightDist)) or "-"
 	)
+	-- A stacked camp gets one normal (not danger) ping on the camp centre, as a human does after a stack, so the
+	-- team sees where it is (maintainer, 2026-11-28). A human's ping on a camp makes the game tell how many stacks
+	-- it has; whether a bot's location ping does the same is UNVERIFIED (the [SHy-STACK] ping line gives the time
+	-- to check in game).
+	if stacked == "yes" and s.loc ~= nil then
+		bot:ActionImmediate_Ping(s.loc.x, s.loc.y, true)
+		Log(
+			"[SHy-STACK] t=%.0f %s ping camp=%s type=%s creeps=%d before=%d",
+			DotaTime(),
+			HeroName(bot),
+			s.key,
+			s.type,
+			after or -1,
+			before or s.before or -1
+		)
+	end
 end
 
 -- One line per phase change, so a stack that stands still (waiting at the camp, out at the exit point) is
@@ -367,6 +383,40 @@ local function ActiveDesire(bot)
 		Finish(bot, dropped, "enemy")
 		return 0
 	end
+	-- #293, game 102 8:31: Spirit Breaker started a large-camp stack 4400 from Huskar; Huskar fought Dark Willow and
+	-- Sniper alone from 8:54 and died at 9:04. The lane core's threat was checked only when the stack started: it is
+	-- checked again twice a second while the stack runs in the lane phase, and the stack ends (the laning mode takes
+	-- the bot back to the lane).
+	-- Game 103: only real danger (Rules.AbortForPartner: the core under 0.6 HP or 2+ enemy heroes near him), and the
+	-- support then holds the lane for Rules.ABORT_HOLD s (Stack.AbortHold).
+	if now >= (s.partnerCheckAt or -1) then
+		s.partnerCheckAt = now + 0.5
+		local abort, partner, partnerHp, partnerEnemies, partnerHit = false, nil, 0, 0, false
+		if now < Rules.LANE_PHASE_END then
+			local _
+			_, partner, partnerHp, partnerEnemies, partnerHit = PartnerThreat(Fu.GetPosition(bot))
+			abort = Rules.AbortForPartner(now, partner ~= nil and partner:IsAlive(), partnerHp, partnerEnemies)
+		end
+		if abort then
+			bot._stackAbortAt = now
+			bot._stackAbortHoldLogged = nil
+			Log(
+				"[SHy-STACK] t=%.0f %s abort why=partner camp=%s phase=%s partner=%s partnerHp=%.2f enemies=%d hit=%s partnerDist=%d hold=%d",
+				now,
+				HeroName(bot),
+				s.key,
+				s.phase,
+				partner ~= nil and HeroName(partner) or "-",
+				partnerHp or 0,
+				partnerEnemies or 0,
+				partnerHit and "yes" or "no",
+				partner ~= nil and math.floor(GetUnitToUnitDistance(bot, partner)) or -1,
+				Rules.ABORT_HOLD
+			)
+			Finish(bot, dropped, "partner")
+			return 0
+		end
+	end
 	return STACK_DESIRE
 end
 
@@ -384,6 +434,26 @@ end
 
 function Stack.IsActive(bot)
 	return bot._stack ~= nil
+end
+
+-- True for Rules.ABORT_HOLD s after a partner abort: the ward mode stays off (no ward trip, no new stack), so the
+-- laning mode takes the support back to its core. [SHy-STACK] abort-hold once per abort, when it first holds.
+function Stack.AbortHold(bot)
+	local now = DotaTime()
+	if not Rules.AbortHold(now, bot._stackAbortAt) then
+		return false
+	end
+	if not bot._stackAbortHoldLogged then
+		bot._stackAbortHoldLogged = true
+		Log(
+			"[SHy-STACK] t=%.0f %s abort-hold left=%.1f mode=%d",
+			now,
+			HeroName(bot),
+			Rules.ABORT_HOLD - (now - bot._stackAbortAt),
+			bot:GetActiveMode()
+		)
+	end
+	return true
 end
 
 -- The ward mode's Think while a stack runs.

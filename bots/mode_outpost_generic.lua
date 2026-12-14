@@ -222,6 +222,7 @@ end
 function GetDesire()
 	-- Before the invulnerable gate (game 064: the gate returned 0 as soon as the shift made Puck invulnerable, so the
 	-- hold never ran inside the shift; 6 of 10 shifts broke at 0.1-1.2s, and hold-left age= equalled after=).
+	bot._ldHandoffDrop = nil -- the bear's hand-off fetch (#341): set again below on every frame it applies
 	if bot:IsInvulnerable() then
 		local holdDesire = InvulnerableHoldDesire()
 		if holdDesire ~= nil then
@@ -293,6 +294,8 @@ function GetDesireHelper()
 		local weakestUnit = Fu.GetVulnerableWeakestUnit(bot, true, true, bot:GetAttackRange() + 250)
 		if Fu.IsValidHero(weakestUnit) then
 			bot:SetTarget(weakestUnit)
+			-- Think reuses this unit: its own search is narrower (game 085, 49:34: it found nothing and indexed nil).
+			bot._deathDelayTarget, bot._deathDelayTargetAt = weakestUnit, DotaTime()
 			return BOT_MODE_DESIRE_ABSOLUTE * 2
 		end
 	end
@@ -360,6 +363,16 @@ function Think()
 	if chainFrostSpread then
 		Fu.Utils.SmartSpreadOut(bot, 650, 600, {}, false)
 		return
+	end
+	-- The bear fetches Lone Druid's hand-off item before its leash (#341; set by the bear's heroSpecificDesire).
+	if bot._ldHandoffDrop ~= nil then
+		local handoffDrop = bot._ldHandoffDrop
+		if handoffDrop.item ~= nil and not handoffDrop.item:IsNull() then
+			Fu.Item
+				.LdHandoff()
+				.BearFetch(bot, handoffDrop, GetUnitToLocationDistance(bot, handoffDrop.location), "outpost")
+			return
+		end
 	end
 	if isCapturingOutpost then
 		if bot:IsChanneling() or bot:HasModifier("modifier_watch_tower_capturing") then
@@ -1066,21 +1079,83 @@ local function LogTombstoneSlowHit(where, dist, hitsLeft)
 		)
 	)
 end
+-- [SHy-ROAM] t= <hero> death-delay src=proper|desire|search|nearest|none target= dist= (Wraith Delay or Helm of the
+-- Undying; on a change of source or target, else at most once per 3s per bot; never twice within 0.5s).
+local function LogDeathDelayTarget(src, target)
+	local targetName = "-"
+	local dist = -1
+	if target ~= nil and not target:IsNull() then
+		targetName = string.gsub(target:GetUnitName(), "npc_dota_hero_", "")
+		dist = GetUnitToUnitDistance(bot, target)
+	end
+	local key = src .. "/" .. targetName
+	local sinceLast = DotaTime() - (bot._deathDelayLogAt or -999)
+	if sinceLast < 0.5 or (key == bot._deathDelayLogKey and sinceLast < 3) then
+		return
+	end
+	bot._deathDelayLogKey, bot._deathDelayLogAt = key, DotaTime()
+	pcall(
+		print,
+		string.format(
+			"[SHy-ROAM] t=%.0f %s death-delay src=%s target=%s dist=%d",
+			DotaTime(),
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			src,
+			targetName,
+			dist
+		)
+	)
+end
 function ThinkGeneralRoaming()
 	local hpRatio = Fu.GetHP(bot)
 	if
 		bot:HasModifier("modifier_skeleton_king_reincarnation_scepter_active")
 		or bot:HasModifier("modifier_item_helm_of_the_undying_active")
 	then
+		-- Game 085, 49:34: Wraith King in Wraith Delay had no proper target and the range+350 search found nothing,
+		-- so target:GetLocation() errored and he stood still. Sources in order: proper target, the unit GetDesire
+		-- picked this second, the search, then an attack-move toward the nearest visible enemy hero within 1200.
+		-- With none of them this block gives no order and the rest of the roaming think runs as for any hero.
 		local target = Fu.GetProperTarget(bot)
+		local src = "proper"
 		if not Fu.IsValid(target) then
-			target = Fu.GetVulnerableWeakestUnit(bot, true, true, bot:GetAttackRange() + 350)
+			target, src = nil, "none"
+			local stored = bot._deathDelayTarget
+			if DotaTime() - (bot._deathDelayTargetAt or -999) <= 1 and Fu.IsValid(stored) then
+				target, src = stored, "desire"
+			end
 		end
-		if GetUnitToUnitDistance(bot, target) > bot:GetAttackRange() + 200 then
-			bot:Action_MoveToLocation(target:GetLocation())
+		if target == nil then
+			target = Fu.GetVulnerableWeakestUnit(bot, true, true, bot:GetAttackRange() + 350)
+			if Fu.IsValid(target) then
+				src = "search"
+			else
+				target = nil
+			end
+		end
+		local nearest = nil
+		if target == nil then
+			local nearestDist = 1200
+			for _, enemyHero in pairs(bot:GetNearbyHeroes(1200, true, BOT_MODE_NONE) or {}) do
+				if Fu.IsValidHero(enemyHero) and GetUnitToUnitDistance(bot, enemyHero) <= nearestDist then
+					nearest, nearestDist = enemyHero, GetUnitToUnitDistance(bot, enemyHero)
+				end
+			end
+			if nearest ~= nil then
+				src = "nearest"
+			end
+		end
+		LogDeathDelayTarget(src, target or nearest)
+		if nearest ~= nil then
+			bot:Action_AttackMove(nearest:GetLocation())
 			return true
-		else
-			bot:Action_AttackUnit(target, false)
+		end
+		if target ~= nil then
+			if GetUnitToUnitDistance(bot, target) > bot:GetAttackRange() + 200 then
+				bot:Action_MoveToLocation(target:GetLocation())
+			else
+				bot:Action_AttackUnit(target, false)
+			end
 			return true
 		end
 	end
@@ -1673,6 +1748,8 @@ function ConsiderGeneralRoamingInConditions()
 		end
 		if Fu.IsValidHero(botTarget) then
 			bot:SetTarget(botTarget)
+			-- Think reuses this unit: this search reaches 1600, Think's own only attack range + 350.
+			bot._deathDelayTarget, bot._deathDelayTargetAt = botTarget, DotaTime()
 			return BOT_ACTION_DESIRE_ABSOLUTE * 2
 		end
 	end
@@ -1989,6 +2066,17 @@ end
 heroSpecificDesire["npc_dota_hero_pugna"] = function()
 	return CheckHighPriorityChannelAbility("pugna_life_drain")
 end
+-- Dark Willow's escape Shadow Realm (#48 / PR #203 item 1, game 073: 4 escape realms in push / defend ended by her own
+-- attack, drop-act=4 attacked=yes). hero_dark_willow.lua sets bot._dwEscapeHoldUntil at the cast (realm duration +
+-- 0.3s) and clears it when the realm ends; this mode takes her meanwhile and gives no order, and the realm tick walks
+-- her home (move orders only). 1.5: above retreat too, whose fight-back would end the realm as well.
+heroSpecificDesire["npc_dota_hero_dark_willow"] = function()
+	if bot._dwEscapeHoldUntil ~= nil and DotaTime() < bot._dwEscapeHoldUntil then
+		bot._outpostHoldUntil = DotaTime() + 0.15
+		return BOT_DESIRE_OVERRIDE * 1.5
+	end
+	return BOT_MODE_DESIRE_NONE
+end
 heroSpecificDesire["npc_dota_hero_drow_ranger"] = function()
 	return CheckHighPriorityChannelAbility("drow_ranger_multishot")
 end
@@ -2246,6 +2334,17 @@ heroSpecificDesire["npc_dota_hero_snapfire"] = function()
 	return BOT_MODE_DESIRE_NONE
 end
 heroSpecificDesire["npc_dota_hero_spirit_breaker"] = function()
+	-- hero_spirit_breaker.lua asks for this hold before a charge (bot._chargeHoldAskUntil, #136 game 101: 6 of 15
+	-- charges broke in Valve's attack / roam Think 0.2-0.3s in) and casts once this mode is active. No order from
+	-- Think meanwhile (the Ringmaster pattern).
+	-- The ask's hold is above every mode desire seen (#136 game 102 t=1018: Valve's roam mode, which has no file of
+	-- ours, at 1.20 tied the old 1.2 hold and kept him; game 102 logged roam up to 1.35 and our retreat returns 1.25).
+	-- The hold while he charges stays 1.2: the retreat mode (1.25) may still take a charge that is not the escape.
+	local now = DotaTime()
+	if now < (bot._chargeHoldAskUntil or -1) then
+		bot._outpostHoldUntil = now + 0.5
+		return BOT_DESIRE_OVERRIDE * 1.5
+	end
 	if highPriorityAbility == nil then
 		highPriorityAbility = bot:GetAbilityByName("spirit_breaker_charge_of_darkness")
 	end
@@ -2318,6 +2417,14 @@ end
 heroSpecificDesire["npc_dota_hero_lone_druid_bear"] = function()
 	if Fu.IsTryingtoUseAbility(bot) then
 		return BOT_MODE_DESIRE_NONE
+	end
+	-- Lone Druid's hand-off item on the ground (#341): the bear takes it before the leash below, which beat the
+	-- pickup in team roam (0.6) in game 121 (Phase Boots back to Lone Druid four times, Diffusal Blade 4:20 late).
+	-- In a fight only when it lies at hand.
+	local handoffDrop, handoffDist = Fu.Item.LdHandoff().BearTarget(bot, hpRatio)
+	if handoffDrop ~= nil and (nearbyEnemies == nil or #nearbyEnemies == 0 or handoffDist <= 300) then
+		bot._ldHandoffDrop = handoffDrop
+		return BOT_DESIRE_OVERRIDE * 1.2
 	end
 	local loneDruid = Fu.Utils.GetLoneDruid(bot).hero
 	local druidTarget = loneDruid:GetAttackTarget()

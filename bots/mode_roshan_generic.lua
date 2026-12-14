@@ -56,7 +56,8 @@ local function AdjustDesireForHealth(desire)
 		nextDipAllowedAt = DotaTime() + dipCooldown
 	end
 	bot._roshDipActive = DotaTime() < dipUntil
-	if isRoshanHurt and (bot._roshDipActive or isNearRoshan) then
+	-- A rotating hitter (#404, roshan_rotate.lua) stays in the take while it stands out of Roshan's reach.
+	if isRoshanHurt and (bot._roshDipActive or isNearRoshan or DotaTime() < (bot._roshRotateUntil or -999)) then
 		return math.max(desire, BOT_MODE_DESIRE_HIGH)
 	end
 	return desire
@@ -182,6 +183,8 @@ local ACK_GRACE = 4
 -- welcome but not waited for: it is neither required nor counted as still walking, so the group
 -- that already gathered does not hold for it (it used to, up to the 40s cap).
 local function RoshanGather(pit, callAge, ackSet)
+	-- #404 (game 131 28:35): the grouped ring, shared with the team commit and the wait-camp limit.
+	local ring = require(GetScriptDirectory() .. "/lib/systems/gather_camp_rules").GROUP_RING
 	ackSet = ackSet or {}
 	local grouped, pending, required = 0, 0, 0
 	local declined = {}
@@ -194,10 +197,10 @@ local function RoshanGather(pit, callAge, ackSet)
 			local acked = ally == bot or (ally:IsBot() and AllyActiveMode(ally) == BOT_MODE_ROSHAN)
 			local inGrace = (callAge or 0) < ACK_GRACE
 			local pid = ally:GetPlayerID()
-			if inGrace and (acked or dist <= 1800) then
+			if inGrace and (acked or dist <= ring) then
 				ackSet[pid] = true
 			end
-			if dist <= 1800 then
+			if dist <= ring then
 				grouped = grouped + 1
 				required = required + 1
 				coming[#coming + 1] = ally
@@ -566,8 +569,14 @@ function GetDesireHelper()
 	-- while 3+ allies are in the pit, 2+ are hitting Roshan and no enemy hero is seen near it.
 	if committedNow and alliesInPit >= 3 and Fu.Utils.IsValidUnit(roshan) then
 		local hitting = 0
+		local RoshanRotate = require(GetScriptDirectory() .. "/lib/systems/roshan_rotate")
 		for _, allyHero in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
-			if allyHero ~= nil and allyHero:IsAlive() and allyHero:GetAttackTarget() == roshan then
+			-- A hitter rotating out of Roshan's reach still counts for a few seconds (#404, roshan_rotate.lua).
+			if
+				allyHero ~= nil
+				and allyHero:IsAlive()
+				and (allyHero:GetAttackTarget() == roshan or RoshanRotate.RecentlyOut(allyHero))
+			then
 				hitting = hitting + 1
 			end
 		end
@@ -734,12 +743,22 @@ function Think()
 		bot:Action_MoveToLocation(dipLocation)
 		return
 	end
+	-- Rotate (#404, game 132): a hurt hitter Roshan is hitting stands out of his reach for a few seconds, then comes
+	-- back to hit when he has turned to someone else ([SHy-ROSH] rosh-rotate ... out=yes).
+	local RoshanRotate = require(GetScriptDirectory() .. "/lib/systems/roshan_rotate")
+	if DotaTime() < (bot._roshRotateUntil or -999) then
+		bot:Action_MoveToLocation(RoshanRotate.Spot(Fu, roshanLocation, roshan))
+		return
+	end
 	if not Fu.Utils.IsValidUnit(roshan) then
 		FindRoshan()
 	end
 	local distanceToPit = GetUnitToLocationDistance(bot, roshanLocation)
 	local isInPit = distanceToPit <= pitAttackDistance
 	local finishing = Fu.Utils.IsValidUnit(roshan) and Fu.GetHP(roshan) < 0.9
+	-- Roshan unseen after a low reading (all hitters stepped out, game 135 t=1990): still finishing, not a new take.
+	local keepTake = RoshanRotate.KeepTake(Fu, bot, roshan, roshanLocation)
+	finishing = finishing or keepTake
 	local safe = IsRoshanEngageSafe(roshanLocation, finishing)
 	local function MoveToPit()
 		bot:Action_MoveToLocation(roshanLocation)
@@ -760,7 +779,9 @@ function Think()
 		end
 	end
 	-- Fight is already going with a group in the pit. Join it.
-	if finishing and pitCount >= 2 and safe then
+	-- A hitter that stepped out of Roshan's reach (rotate or step-out) still counts for RoshanRotateRules.GRACE seconds
+	-- (#404, game 132).
+	if finishing and safe and pitCount + RoshanRotate.SteppedOut(Fu, roshanLocation) >= 2 then
 		AttackRoshanOrMove()
 		return
 	end
@@ -855,7 +876,7 @@ function Think()
 		RoshanGather(roshanLocation, now - bot._roshGatherAt, bot._roshAckSet)
 	local elapsed = now - bot._roshGatherAt
 	-- Nobody else acked: drop the call (no solo Roshan) and do not re-call for 30s.
-	if elapsed >= ACK_GRACE and required < 2 then
+	if elapsed >= ACK_GRACE and required < 2 and not keepTake then
 		if now >= (bot._roshNoAckUntil or -999) then
 			RoshLog("drop why=nobody-acked declined=%s", #declined > 0 and table.concat(declined, ",") or "-")
 		end
@@ -868,6 +889,7 @@ function Think()
 	-- ally, decliners included): drop and do not re-call for 30s. Not once committed.
 	if
 		elapsed >= ACK_GRACE
+		and not keepTake
 		and not (bot._roshCommitUntil ~= nil and now < bot._roshCommitUntil)
 		and not Fu.HasEnoughDPSForRoshan(coming)
 	then
@@ -882,6 +904,15 @@ function Think()
 	local othersWalking = pending > 1800
 	local minimum = math.min(GatherMinimum(), math.max(required, 1))
 	local full = required > 0 and grouped >= required
+	-- A team-mate's commit pulls this bot in too (#404, game 131 28:35): [SHy-ROSH] commit by=team.
+	require(GetScriptDirectory() .. "/lib/systems/roshan_team_commit").Sync(
+		bot,
+		roshanLocation,
+		safe,
+		grouped,
+		required,
+		RoshLog
+	)
 	local committed = bot._roshCommitUntil ~= nil and now < bot._roshCommitUntil
 	-- A short wait lets allies switch into the call. After that, the minimum group goes
 	-- in as soon as nobody else is still walking. The old flat 22s wait was where kill
@@ -927,6 +958,133 @@ function Think()
 			left ~= nil and string.format("%.0f", left) or "-",
 			#declined > 0 and table.concat(declined, ",") or "-"
 		)
+	end
+	-- While the gather waits, clear a nearby camp (Think-side only; do not raise farm desire).
+	-- #229 game 108 ~20:30: Radiant idled at the pit with gather 3/4. Shared GatherCamp helpers
+	-- (same radius / empty marks push GatherAct can reuse). Log: [SHy-ROSH] wait-camp.
+	-- Own block above the move-to-rally path so that path stays as on main and merges with other Roshan PRs.
+	if not ready then
+		bot._roshCommitUntil = nil
+		do
+			local GatherCampRules = require(GetScriptDirectory() .. "/lib/systems/gather_camp_rules")
+			local GatherCamp = require(GetScriptDirectory() .. "/lib/systems/gather_camp")
+			-- #404 (game 121 live, 76:52): while the group is short the bots hold outside the pit, 1,700-2,600 from
+			-- it, never within AT_WAIT of the rally, so the rule said "walking" and no camp was cleared. A bot that
+			-- stands still near the pit while grouped < minimum is waiting too (GatherCampRules.Waiting); moved is
+			-- sampled about once a second.
+			local pitDist = GetUnitToLocationDistance(bot, roshanLocation)
+			local stillAt = bot._roshStillAt
+			if stillAt == nil or now < stillAt or now - stillAt >= 1 then
+				bot._roshMoved = nil
+				if stillAt ~= nil and now >= stillAt and now - stillAt <= 2 and bot._roshStillPos ~= nil then
+					bot._roshMoved = GetUnitToLocationDistance(bot, bot._roshStillPos)
+				end
+				bot._roshStillAt = now
+				bot._roshStillPos = bot:GetLocation()
+			end
+			local atWait, waitWhy = GatherCampRules.Waiting({
+				rallyDist = GetUnitToLocationDistance(bot, rally),
+				pitDist = pitDist,
+				moved = bot._roshMoved,
+				grouped = grouped,
+				minimum = minimum,
+			})
+			local alreadyClearing = GatherCamp.AlreadyClearing(bot)
+			-- The camp is picked around where the bot waits or the pit, never past the group ring. The wait spot belongs to
+			-- this gather and moves to wherever the bot stands still without a camp (bounded by the ring).
+			if atWait and not alreadyClearing then
+				bot._roshWaitSpot = waitWhy == "rally" and rally or bot:GetLocation()
+				bot._roshWaitSpotKey = bot._roshGatherAt
+			end
+			local clear, clearWhy = GatherCampRules.ShouldClear({
+				ready = false,
+				safe = safe,
+				atWait = atWait,
+				alreadyClearing = alreadyClearing,
+			})
+			local skipWhy = clear and "no-camp" or clearWhy
+			local campWhy = nil
+			if clear then
+				local waitSpot = rally
+				if bot._roshWaitSpotKey == bot._roshGatherAt and bot._roshWaitSpot ~= nil then
+					waitSpot = bot._roshWaitSpot
+				end
+				local camp
+				camp, campWhy = GatherCamp.Pick(bot, waitSpot, roshanLocation)
+				if camp ~= nil then
+					campWhy = { key = camp.key, reject = "found-empty" }
+				end
+				if camp ~= nil and GatherCamp.Think(bot, camp) then
+					if now >= (bot._roshWaitCampLogAt or -999) then
+						bot._roshWaitCampLogAt = now + 5
+						RoshLog(
+							"wait-camp camp=%s dist=%d grouped=%d/%d why=%s at=%s pitDist=%d",
+							camp.key,
+							math.floor(GetUnitToLocationDistance(bot, camp.location)),
+							grouped,
+							minimum,
+							clearWhy,
+							alreadyClearing and "clearing" or waitWhy,
+							math.floor(pitDist)
+						)
+					end
+					if elapsed < 2 then
+						local myId = bot:GetPlayerID()
+						local caller = true
+						local players = GetTeamPlayers(GetTeam())
+						for wasRoshanAlive = 1, #players do
+							local ally = GetTeamMember(wasRoshanAlive)
+							if
+								ally ~= nil
+								and ally ~= bot
+								and ally:IsAlive()
+								and not ally:IsIllusion()
+								and AllyActiveMode(ally) == BOT_MODE_ROSHAN
+								and ally:GetPlayerID() < myId
+							then
+								caller = false
+								break
+							end
+						end
+						if caller then
+							Fu.ModeAnnounce(bot, "say_roshan", 20, true)
+						end
+					end
+					return
+				end
+			end
+			-- Why no camp, once per gather, reason and reject (a walking bot only once it is near the pit). Pick re-runs
+			-- every PICK_CACHE seconds while the bot waits, so a camp that qualifies later is still taken (wait-camp).
+			-- #404 (game 131 27:31): no-camp did not say which filter rejected the camp Huskar and Dazzle then cleared.
+			if skipWhy ~= "walking" or pitDist <= GatherCampRules.HOLD_RANGE then
+				local skipKey = bot._roshGatherAt or now
+				if bot._roshCampSkipKey ~= skipKey then
+					bot._roshCampSkipKey = skipKey
+					bot._roshCampSkipSeen = {}
+				end
+				local reject = campWhy ~= nil and campWhy.reject or "-"
+				local seenKey = skipWhy .. "/" .. reject
+				if not bot._roshCampSkipSeen[seenKey] then
+					bot._roshCampSkipSeen[seenKey] = true
+					local campDist = campWhy ~= nil and campWhy.campDist or nil
+					local campPitDist = campWhy ~= nil and campWhy.pitDist or nil
+					local emptyLeft = campWhy ~= nil and campWhy.emptyLeft or nil
+					RoshLog(
+						"wait-camp-skip why=%s dist=%d moved=%s grouped=%d/%d nearest=%s campDist=%s pitDist=%s reject=%s emptyLeft=%s",
+						skipWhy,
+						math.floor(pitDist),
+						bot._roshMoved ~= nil and string.format("%.0f", bot._roshMoved) or "-",
+						grouped,
+						minimum,
+						campWhy ~= nil and tostring(campWhy.key or "-") or "-",
+						campDist ~= nil and string.format("%.0f", campDist) or "-",
+						campPitDist ~= nil and string.format("%.0f", campPitDist) or "-",
+						reject,
+						emptyLeft ~= nil and emptyLeft > 0 and string.format("%.0f", emptyLeft) or "-"
+					)
+				end
+			end
+		end
 	end
 	if not ready then
 		bot._roshCommitUntil = nil

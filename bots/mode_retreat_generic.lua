@@ -744,6 +744,8 @@ function GetDesire()
 		return 0
 	end
 	bot._retreatDesireAt = now
+	-- Bramble Maze probe (#310): logs what the bot API shows of an enemy Bramble Maze; nothing reads it yet.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/bramble_probe").Tick, bot)
 	retreatLine = 0
 	local desire = GetDesireHelper()
 	-- Read by hero scripts that must not start a long cast while the bot wants to run (hero_alchemist.lua: no brew;
@@ -851,8 +853,12 @@ function GetDesireHelper()
 		or bot:HasModifier("modifier_item_satanic_unholy")
 		or Fu.GetModifierTime(bot, "modifier_abaddon_borrowed_time") > 2
 		or Fu.GetModifierTime(bot, "modifier_muerta_pierce_the_veil_buff") > 2
-		or Fu.GetModifierTime(bot, "modifier_dazzle_shallow_grave") > 3
-		or Fu.GetModifierTime(bot, "modifier_oracle_false_promise_timer") > 3
+		-- #375: not while the bot TPs home under the buff (ability_item_usage_generic.lua Usage.GraveTp): retreat stays
+		-- up through the channel, so Valve's evasive mode does not take the bot and break the TP.
+		or (Fu.GetModifierTime(bot, "modifier_dazzle_shallow_grave") > 3 or Fu.GetModifierTime(
+			bot,
+			"modifier_oracle_false_promise_timer"
+		) > 3) and not bot:HasModifier("modifier_teleporting") and DotaTime() >= (bot._graveTpUntil or -999)
 		or JinguFightOn()
 	then
 		bot._towerEscapeUntil = nil
@@ -1518,9 +1524,17 @@ function Retreat.ShouldRun()
 			or assignedLane == LANE_MID and enemyFountainDistance < (team == TEAM_RADIANT and 9000 or 8000)
 			or assignedLane == LANE_BOT and enemyFountainDistance < (team == TEAM_RADIANT and 8700 or 11500)
 		local nearbyEnemyTowers = bot:GetNearbyTowers(950, true)
-		local isDivingTower = Fu.IsValidBuilding(nearbyEnemyTowers[1])
-			and GetUnitToUnitDistance(bot, nearbyEnemyTowers[1])
-				< (nearbyEnemyTowers[1]:GetAttackRange() or 700) + 200
+		local diveTower = nearbyEnemyTowers[1]
+		local isDivingTower = Fu.IsValidBuilding(diveTower)
+			and GetUnitToUnitDistance(bot, diveTower) < (diveTower:GetAttackRange() or 700) + 200
+		-- #12, game 087 0:26-0:31: a T2 is invulnerable while its T1 stands, so Fu.IsValidBuilding skipped it and the
+		-- tier-2 rule below never ran before the T1 fell (no `anti-dive why=tower-tier2` line in games 086 / 087).
+		-- The deep tower is read by its id instead (bots/lib/systems/deep_tower.lua), with the same reach.
+		if not isDivingTower and Fu.IsValidHero(botTarget) then
+			local DeepTower = require(GetScriptDirectory() .. "/lib/systems/deep_tower")
+			diveTower = DeepTower.InReach(bot:GetLocation())
+			isDivingTower = diveTower ~= nil
+		end
 		-- Game 044, 6:00: this ran Kez (87% HP, 2 allies to 1) off a Puck at 16% HP next to Dire's T1: "deep in the
 		-- lane" alone triggered it, and "two right-clicks" ignored his spells and his allies. Now only inside the
 		-- enemy tower's reach, and not when the target dies to what we and the allies near can do in ~3s, or is
@@ -1538,7 +1552,7 @@ function Retreat.ShouldRun()
 						+ (ally:GetEstimatedDamageToTarget(true, botTarget, 3.0, DAMAGE_TYPE_ALL) or 0)
 				end
 			end
-			local tower = nearbyEnemyTowers[1]
+			local tower = diveTower
 			local towerOnUs = tower:GetAttackTarget() == bot
 			local killable = teamDamage >= botTarget:GetHealth()
 			local lowTarget = Fu.GetHP(botTarget) < 0.25 and not towerOnUs
@@ -1771,6 +1785,19 @@ function Retreat.ConsiderCompleteItem()
 	end
 	return 0
 end
+-- Weaver's escape Shukuchi (#161, bots/heroes/hero_weaver.lua sets _shukuchiEscape): while the invisibility lasts,
+-- retreat sits above every other mode (team roam reads up to 1.50 in game 063) so no mode orders an attack, and the
+-- rooted fight-back and the low-HP creep rules (which can hand her to attack mode) do not run. Game 063: 7 of 9
+-- escapes ended 1-2s after the cast.
+do
+	local baseGetDesire = GetDesire
+	GetDesire = function(...)
+		if bot._shukuchiEscape ~= nil and bot:IsAlive() and bot:HasModifier("modifier_weaver_shukuchi") then
+			return BOT_DESIRE_OVERRIDE * 2
+		end
+		return baseGetDesire(...)
+	end
+end
 -- Retreat is held only below 60% HP. Game 030: held at any HP it kept healthy bots running 2s after
 -- the danger was gone. Game 031, 1:20-1:37: without it Earthshaker (30-57% HP, no enemy near)
 -- flipped retreat 0.70 / laning 0.30 27 times and stood in place.
@@ -1809,6 +1836,8 @@ do
 			end
 			last.d, last.t = desire, DotaTime()
 		end
+		-- #375: retreating when a grave / False Promise lands decides the TP home under it (Fu.NoteSaveLanding).
+		pcall(Fu.NoteSaveLanding, bot, desire)
 		return desire
 	end
 end

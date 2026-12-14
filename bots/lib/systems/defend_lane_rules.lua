@@ -146,6 +146,142 @@ function DefendLaneRules.HighGroundStep(s)
 	return "hg-spot"
 end
 
+-- hg-fight <-> hg-back flips wait this long after the last switch between the two (#294, game 095 t=4043: hg-fight
+-- then hg-back in one second while the strength read wavered). A choice against flip-flops, not game data.
+DefendLaneRules.HG_STEP_HOLD = 3
+-- step: HighGroundStep's answer; last: the last hg-fight / hg-back this bot took (nil: none), since: seconds since.
+-- Returns last instead of the other of the two inside the hold; any other step goes through.
+function DefendLaneRules.HoldHighGroundStep(step, last, since)
+	local pair = step == "hg-fight" or step == "hg-back"
+	if pair and last ~= nil and last ~= step and (since or math.huge) < DefendLaneRules.HG_STEP_HOLD then
+		return last
+	end
+	return step
+end
+
+-- A think without a high-ground step for this long (out of the defend mode, a TP, a skipped think) ends the bot's run
+-- on its last step. A choice above the think interval, not game data.
+DefendLaneRules.HG_STEP_GAP = 1
+-- Does this think start the hold clock (bot._hgFightBackAt) again? (#294, game 100 t=2539: Huskar took hg-fight after
+-- group-up with a stamp from 437s earlier and switched to hg-back in the same second; 12 such switches under 3s.)
+-- A switch between the two always does. Re-entering the same step after another step (hg-wave, group-up, hg-spot) or
+-- after a gap does too, but only when the bot's own read picked it: a step HoldHighGroundStep kept is not a new entry,
+-- or a back read between wave reads would keep the fight forever.
+--   step: the step after HoldHighGroundStep; rawStep: HighGroundStep's read; pairLast: bot._hgFightBackStep;
+--   prevStep / prevGap: the step of the bot's last DefendStep and the seconds since it.
+function DefendLaneRules.HighGroundPairEntered(step, rawStep, pairLast, prevStep, prevGap)
+	if step ~= "hg-fight" and step ~= "hg-back" then
+		return false
+	end
+	if step ~= pairLast then
+		return true
+	end
+	if rawStep ~= step then
+		return false
+	end
+	return prevStep ~= step or (prevGap or math.huge) > DefendLaneRules.HG_STEP_GAP
+end
+
+-- Does this lane's read take the siege group-up? Only the siege's own lane, and for a bot with a rim assignment only
+-- when the siege is on that rim (#294, game 099 t=2431-2451: Keeper of the Light, assigned mid, logged `group-up
+-- lane=top` and `hg-step lane=mid` in turn every 2s; the group-up reason is kept by the base gate, so the top read won
+-- every other second).
+--   lane / siegeLane / assignedLane: lane ids (assignedLane nil: no assignment)
+function DefendLaneRules.TakeGroupUp(lane, siegeLane, assignedLane)
+	if lane ~= siegeLane then
+		return false
+	end
+	return assignedLane == nil or assignedLane == siegeLane
+end
+
+-- The group-up walk (#294, game 099 35:46-35:53): Keeper of the Light farmed west of the top lane and walked to the
+-- base group-up point straight up the lane, behind the five heroes sieging our top T3 (dead 5s later). A path that
+-- passes this close to a siege hero is blocked. A map-scale choice (about one cast range plus a step), not game data.
+DefendLaneRules.GROUP_UP_BLOCK_RADIUS = 1200
+
+-- Distance from point p to the segment a-b (x / y only).
+function DefendLaneRules.SegmentDistance(a, b, p)
+	local dx, dy = b.x - a.x, b.y - a.y
+	local lengthSq = dx * dx + dy * dy
+	local t = 0
+	if lengthSq > 0 then
+		t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / lengthSq
+		t = math.max(0, math.min(1, t))
+	end
+	local cx, cy = a.x + t * dx - p.x, a.y + t * dy - p.y
+	return math.sqrt(cx * cx + cy * cy)
+end
+
+-- Siege heroes within radius of the walk a-b. A hero this close to the end point does not count: every route ends
+-- there, so going round would not help.
+local function Blockers(a, b, blockers, radius)
+	local n = 0
+	for _, p in ipairs(blockers or {}) do
+		local toEnd = math.sqrt((p.x - b.x) ^ 2 + (p.y - b.y) ^ 2)
+		if toEnd > radius and DefendLaneRules.SegmentDistance(a, b, p) <= radius then
+			n = n + 1
+		end
+	end
+	return n
+end
+
+-- How a bot walks to the group-up point.
+--   from / to     the bot / the group-up point
+--   blockers      the siege heroes' positions (seen or last seen)
+--   waypoints     points inside our base the walk may go through (the high-ground rims), as positions
+--   canTp         a TP is ready and the walk is long
+--   radius        GROUP_UP_BLOCK_RADIUS when nil
+-- Returns via ("direct", "base": through waypoints[index], "tp-fountain", "blocked": no clear way and no TP, through
+-- the least blocked waypoint when it passes fewer siege heroes than the straight walk, "hold": not even that, the bot
+-- stays out), the waypoint index (nil for direct / tp-fountain / hold) and the siege heroes on the straight path.
+function DefendLaneRules.GroupUpRoute(from, to, blockers, waypoints, canTp, radius)
+	radius = radius or DefendLaneRules.GROUP_UP_BLOCK_RADIUS
+	local blockedBy = Blockers(from, to, blockers, radius)
+	if blockedBy == 0 then
+		return "direct", nil, 0
+	end
+	local best, bestLength = nil, math.huge
+	local leastBad, leastBadCount, leastBadLength = nil, math.huge, math.huge
+	for index, wp in ipairs(waypoints or {}) do
+		local count = Blockers(from, wp, blockers, radius) + Blockers(wp, to, blockers, radius)
+		local length = math.sqrt((wp.x - from.x) ^ 2 + (wp.y - from.y) ^ 2)
+			+ math.sqrt((to.x - wp.x) ^ 2 + (to.y - wp.y) ^ 2)
+		if count == 0 and length < bestLength then
+			best, bestLength = index, length
+		end
+		if count < leastBadCount or (count == leastBadCount and length < leastBadLength) then
+			leastBad, leastBadCount, leastBadLength = index, count, length
+		end
+	end
+	if best ~= nil then
+		return "base", best, blockedBy
+	end
+	if canTp then
+		return "tp-fountain", nil, blockedBy
+	end
+	if leastBad ~= nil and leastBadCount < blockedBy then
+		return "blocked", leastBad, blockedBy
+	end
+	return "hold", nil, blockedBy
+end
+
+-- A lone defender on a big high-ground wave (#294, game 099 32:30-32:38): Dark Willow held a 9-creep wave at our bottom
+-- T3 alone (`base-assign need=3 ... ours=0`), the other two assigned heroes 8000-11000 away, and went from 96% to 26%
+-- HP in 6s. One defender per CREEPS_PER_HERO creeps: a wave bigger than the helpers there (or TPing in) can take is
+-- left to the next building, unless the bot is a core at good HP.
+--   wave      enemy creeps of the rim's wave
+--   helpers   our heroes at the rim or arriving within seconds (this bot included)
+--   isSupport the bot plays position 4 or 5
+--   hp        the bot's HP ratio
+-- Returns true when the bot should step back behind the next building and wait for help.
+DefendLaneRules.LONE_WAVE_CORE_HP = 0.5
+function DefendLaneRules.LoneWaveBackOff(wave, helpers, isSupport, hp)
+	if (wave or 0) <= DefendLaneRules.CREEPS_PER_HERO * math.max(1, helpers or 1) then
+		return false
+	end
+	return isSupport or (hp or 1) < DefendLaneRules.LONE_WAVE_CORE_HP
+end
+
 -- Base defence split over the rims (#53, maintainer 2026-11-22: "walking back and forth between pushed top and bottom
 -- wouldn't be efficient"; an enemy wave near the high ground is a threat when our creeps are pushed hard). A rim is a
 -- lane whose T3 is down (its spot remembered), or "base": the T4s / the Ancient. Map-scale choices, not game data:
@@ -239,27 +375,31 @@ end
 -- Rules: enemy heroes at a rim pull every bot there (the rim with the most heroes). Otherwise a bot keeps its rim while
 -- that rim's wave is alive (no walking rim to rim mid-wave), then the nearest free bots fill each rim up to its need,
 -- nearest pair first. A bot no rim needs gets nothing (it leaves the defence).
--- Returns { [bot id] = lane }, { [lane] = assigned count } and the map to pass as previous next time (empty after a
--- hero pull: once the heroes leave, the bots are reassigned by need, not kept where the heroes were).
-function DefendLaneRules.AssignRims(rims, bots, previous)
+-- Returns { [bot id] = lane }, { [lane] = assigned count }, the map to pass as previous next time (empty after a
+-- hero pull: once the heroes leave, the bots are reassigned by need, not kept where the heroes were), the hero-rim
+-- hold { lane, at, heroes } (nil when no hero rim) and why the hero rim was picked.
+--   held   the previous hold (nil: none)
+--   now    game time, for the 5s hold (#295)
+-- How long a hero rim is kept, and how many more heroes another rim needs before it takes over now (#295). Choices,
+-- not game data. Game 092: the rim flipped base / mid / top every 1-5s while heroes stood on the T4s.
+DefendLaneRules.HERO_RIM_HOLD = 5
+DefendLaneRules.HERO_RIM_MARGIN = 2
+function DefendLaneRules.AssignRims(rims, bots, previous, held, now)
 	local assign, count = {}, {}
 	local byLane = {}
 	for _, rim in ipairs(rims) do
 		byLane[rim.lane] = rim
 		count[rim.lane] = 0
 	end
-	local heroRim = nil
-	for _, rim in ipairs(rims) do
-		if rim.why == "heroes" and (heroRim == nil or (rim.heroes or 0) > (heroRim.heroes or 0)) then
-			heroRim = rim
-		end
-	end
+	-- On a tie the base rim wins (PickHeroRim, #294). The last hero rim is kept for HERO_RIM_HOLD seconds unless
+	-- another rim has HERO_RIM_MARGIN more heroes (#295).
+	local heroRim, why, heldAt = DefendLaneRules.PickHeroRim(rims, held, now)
 	if heroRim ~= nil then
 		for _, b in ipairs(bots) do
 			assign[b.id] = heroRim.lane
 			count[heroRim.lane] = count[heroRim.lane] + 1
 		end
-		return assign, count, {}
+		return assign, count, {}, { lane = heroRim.lane, at = heldAt, heroes = heroRim.heroes or 0 }, why
 	end
 	previous = previous or {}
 	local free = {}
@@ -292,7 +432,7 @@ function DefendLaneRules.AssignRims(rims, bots, previous)
 		assign[b.id] = bestRim.lane
 		count[bestRim.lane] = count[bestRim.lane] + 1
 	end
-	return assign, count, assign
+	return assign, count, assign, nil, nil
 end
 -- Does a rim keep its bots? While it is threatened, and while its wave lives up to RELEASE_SECONDS after the last
 -- threat (a wave that our creeps now hold frees its bots after that, instead of keeping them all game).
@@ -322,6 +462,146 @@ function DefendLaneRules.LaneStayBack(now, even, backUntil, evenSince)
 		return false
 	end
 	return evenSince == nil or now - evenSince < DefendLaneRules.LANE_EVEN_SECONDS
+end
+
+-- The one base lane a bot defends while the base is under threat (#294). Two rules used to pick it on their own: the
+-- bot's base-lane gate (the lane where enemy heroes were seen) and the team's rim assignment (AssignRims). When they
+-- named different lanes each zeroed the other's, and every lane read 0. Game 091, 38:23-39:00: Zeus, Dark Willow and
+-- Winter Wyvern at full HP stood in retreat mode at 0.00 while four Radiant heroes took the Ancient from 100% to 3%
+-- (`base-lane=top(seen)` against `base-assign lane=mid ... assigned=dark_willow,...`). The assignment wins: it is the
+-- team's decision and the one that also zeroes the other lanes.
+--   assignedLane  the lane of this bot's assigned rim (nil: no assignment, or the bot is not assigned)
+--   seenLane      the lane the gate's own rule picked (nil: none)
+-- Returns the lane, its source ("assigned" | "seen"), and whether the two disagreed.
+function DefendLaneRules.ChooseBaseLane(assignedLane, seenLane)
+	if assignedLane ~= nil then
+		return assignedLane, "assigned", seenLane ~= nil and seenLane ~= assignedLane
+	end
+	return seenLane, "seen", false
+end
+
+-- Which hero rim the team takes (#294 tie: the base rim wins; #295: keep the last one).
+--   rims   list of { lane, why, heroes }
+--   held   { lane, at } from the last pick, or nil
+--   now    game time
+-- Returns the rim, why ("heroes" | "hold" | "more-heroes" | "hold-over"), and the time the hold started.
+-- The hold lasts HERO_RIM_HOLD seconds even when that entrance is empty for a frame (heroes walking
+-- between the Ancient and a lane). Another rim takes over immediately when it has HERO_RIM_MARGIN
+-- more heroes than the held count, or when the hold has run out.
+function DefendLaneRules.PickHeroRim(rims, held, now)
+	now = now or 0
+	local best = nil
+	for _, rim in ipairs(rims) do
+		if rim.why == "heroes" then
+			local heroes = rim.heroes or 0
+			local bestHeroes = best ~= nil and (best.heroes or 0) or -1
+			if heroes > bestHeroes or (heroes == bestHeroes and rim.lane == "base") then
+				best = rim
+			end
+		end
+	end
+	local holding = held ~= nil and held.lane ~= nil and now - (held.at or -999) < DefendLaneRules.HERO_RIM_HOLD
+	if holding then
+		local heldRim = nil
+		for _, rim in ipairs(rims) do
+			if rim.lane == held.lane and rim.why == "heroes" then
+				heldRim = rim
+				break
+			end
+		end
+		if heldRim == nil then
+			-- Game 093, 50:33: Dire's rim went bot to base to mid in 2s, both why=hold-over. An
+			-- empty frame dropped the hold, so the next entrance won at once. Keep the lane, and
+			-- compare a new rim to the count we stored, not to zero.
+			local stored = held.heroes or 0
+			if best ~= nil and (best.heroes or 0) - stored >= DefendLaneRules.HERO_RIM_MARGIN then
+				return best, "more-heroes", now
+			end
+			return { lane = held.lane, heroes = stored, why = "heroes" }, "hold", held.at
+		end
+		if best ~= nil and best.lane ~= heldRim.lane then
+			local extra = (best.heroes or 0) - (heldRim.heroes or 0)
+			if extra < DefendLaneRules.HERO_RIM_MARGIN then
+				return heldRim, "hold", held.at
+			end
+			return best, "more-heroes", now
+		end
+	end
+	if best == nil then
+		return nil, nil, nil
+	end
+	local why = "heroes"
+	if held ~= nil and held.lane ~= nil and held.lane ~= best.lane then
+		why = "hold-over"
+	end
+	return best, why, now
+end
+
+-- The lane Valve's GetDefendLaneDesire (already times the tier weight) would commit to.
+--   desires  { [lane] = score } for lanes over 0.1
+--   dists    { [lane] = distance }, closer wins a tie (nil: no tie break)
+-- Returns the lane, or nil when fewer than two lanes qualify (the commit gate does not run).
+function DefendLaneRules.ValvePriority(desires, dists)
+	local best, bestScore, bestDist, n = nil, -math.huge, math.huge, 0
+	for lane, score in pairs(desires or {}) do
+		n = n + 1
+		local dist = dists ~= nil and dists[lane] or 0
+		if best == nil or score > bestScore or (score == bestScore and dist < bestDist) then
+			best, bestScore, bestDist = lane, score, dist
+		end
+	end
+	if n < 2 then
+		return nil
+	end
+	return best
+end
+
+-- The commit gate (other-lane / committed-other) in front of the base-lane gate (#295, game 092).
+-- Valve's desire times the tier weight picked one lane and zeroed the others, and a 5s commit kept that choice.
+-- That ran before the base-lane gate, so the assigned base lane read 0 too: 43:41, full-HP Clinkz had
+-- top=0.00(base-other-lane) mid=0.00(other-lane) bot=0.00(committed-other) with 4 heroes at the Ancient.
+--   lane           the lane being scored
+--   assignedLane   this bot's assigned base lane (nil: none). A "base" rim is already a mode lane.
+--   desires, dists as ValvePriority
+--   commitLane     the lane already committed (0 or nil: none)
+--   commitActive   the commit has not expired
+--   basePriority   true when the base is the defence (2+ heroes at the Ancient, or the base floor is on)
+--   takeCommit     this lane is a deeper tier with enemies, so it may replace the commit
+-- Returns the zero reason ("other-lane" | "committed-other") or nil, the lane to commit to (nil: leave it),
+-- and whether the gate ran (false: fewer than two Valve lanes, the caller may clear an expired commit).
+function DefendLaneRules.CommitZero(
+	lane,
+	assignedLane,
+	desires,
+	dists,
+	commitLane,
+	commitActive,
+	basePriority,
+	takeCommit
+)
+	local priority = DefendLaneRules.ValvePriority(desires, dists)
+	if priority == nil then
+		return nil, nil, false
+	end
+	if assignedLane ~= nil then
+		if lane == assignedLane then
+			return nil, assignedLane, true
+		end
+		return "other-lane", assignedLane, true
+	end
+	if basePriority then
+		return nil, nil, true
+	end
+	if commitActive and commitLane ~= nil and commitLane ~= 0 and lane ~= commitLane then
+		if takeCommit then
+			return nil, lane, true
+		end
+		return "committed-other", nil, true
+	end
+	if lane ~= priority then
+		return "other-lane", priority, true
+	end
+	return nil, priority, true
 end
 
 return DefendLaneRules

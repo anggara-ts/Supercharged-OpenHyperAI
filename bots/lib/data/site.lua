@@ -973,8 +973,13 @@ end
 -- item waits picked by hand per hero, which named items many lists never buy (Medusa waited for a Black King Bar
 -- her list has none of, so she farmed alone to 16000 net worth every game).
 local MustHaveItems = require(GetScriptDirectory() .. "/lib/data/must_have_items")
+local TeamItems = require(GetScriptDirectory() .. "/lib/systems/item_strategy")
 local function OwnsMustHave(bot, row)
 	if HasItem(bot, row[1]) then
+		return true
+	end
+	-- A team item the plan took out of this bot's list (#15): another bot buys it, so it does not hold the farm.
+	if TeamItems.WasStripped(bot:GetUnitName(), row[1]) then
 		return true
 	end
 	for _, other in ipairs(row.done or {}) do

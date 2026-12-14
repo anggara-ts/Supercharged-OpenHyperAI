@@ -66,6 +66,17 @@ T.test("start: not while the lane core is threatened (lane phase), the lane is b
 	T.eq(select(2, R.CanStart(facts({ wardWanted = true }))), "ward")
 end)
 
+-- Game 108 ~6:00: a deep safe push raised push desire and GroupUp blocked the stack. Push alone is not group-up;
+-- defend or a team fight still is.
+T.test("group-up: defend or team fight, not high push alone", function()
+	local R = rules()
+	T.eq(R.IsGroupUp(false, false), false)
+	T.eq(R.IsGroupUp(true, false), true)
+	T.eq(R.IsGroupUp(false, true), true)
+	T.eq(R.IsGroupUp(true, true), true)
+	T.eq(R.IsGroupUp(nil, nil), false)
+end)
+
 T.test("partner: 5 with 1, 4 with 3; threat when hit, low or facing two", function()
 	local R = rules()
 	T.eq(R.PartnerPosition(5), 1)
@@ -74,9 +85,45 @@ T.test("partner: 5 with 1, 4 with 3; threat when hit, low or facing two", functi
 	T.eq(R.PartnerThreat(true, 0.9, false, 1), false)
 	T.eq(R.PartnerThreat(true, 0.9, true, 0), true)
 	T.eq(R.PartnerThreat(true, 0.4, false, 0), true)
+	T.eq(R.PartnerThreat(true, 0.55, false, 0), true, "under the abort HP: no start (it would abort at once)")
+	T.eq(R.PartnerThreat(true, 0.6, false, 0), false)
 	T.eq(R.PartnerThreat(true, 0.9, false, 2), true)
 	-- A dead core: nothing to protect in lane.
 	T.eq(R.PartnerThreat(false, 0, false, 3), false)
+end)
+
+T.test(
+	"partner: a running stack ends when the lane core is under threat in the lane phase (#293, game 102 8:54)",
+	function()
+		local R = rules()
+		-- Huskar fighting Dark Willow and Sniper while Spirit Breaker stacks: two enemy heroes near him.
+		T.eq(R.AbortForPartner(8 * 60 + 54, true, 0.8, 2), true, "8:54, 1v2: abort")
+		T.eq(R.AbortForPartner(8 * 60 + 54, true, 0.9, 1), false, "one enemy: go on")
+		T.eq(R.AbortForPartner(8 * 60 + 54, true, 0.55, 0), true, "the core under 0.6: abort")
+		T.eq(R.AbortForPartner(12 * 60, true, 0.3, 3), false, "after the lane phase: go on")
+		T.eq(R.AbortForPartner(8 * 60, false, 0, 3), false, "the core is dead: nothing to go back to")
+		local src = T.read("bots/lib/systems/stack.lua")
+		T.ok(
+			string.find(src, "Rules.AbortForPartner(now, partner ~= nil", 1, true) ~= nil,
+			"checked while the stack runs"
+		)
+		T.ok(string.find(src, "abort why=partner camp=%s phase=%s", 1, true) ~= nil, "logged")
+		T.ok(string.find(src, 'Finish(bot, dropped, "partner")', 1, true) ~= nil, "the stack ends")
+	end
+)
+
+T.test("partner: a lane trade does not abort; after an abort the lane is held 10s (#293, game 103 6:08)", function()
+	local R = rules()
+	-- Zeus: Templar Assassin at 0.85 HP, one enemy hero near her, hit by it.
+	T.eq(R.PartnerThreat(true, 0.85, true, 1), true, "the start rule still calls it a threat")
+	T.eq(R.AbortForPartner(6 * 60 + 8, true, 0.85, 1), false, "a lane trade: the running stack goes on")
+	T.eq(R.AbortHold(370, 368), true, "2s after the abort: held")
+	T.eq(R.AbortHold(377.9, 368), true, "9.9s: held")
+	T.eq(R.AbortHold(378, 368), false, "10s: free")
+	T.eq(R.AbortHold(370, nil), false, "no abort")
+	local src = T.read("bots/mode_ward_generic.lua")
+	T.ok(string.find(src, "if Stack.AbortHold(bot) then", 1, true) ~= nil, "the ward mode stays off during the hold")
+	T.ok(string.find(T.read("bots/lib/systems/stack.lua"), "abort-hold left=", 1, true) ~= nil, "logged")
 end)
 
 local function camp(over)
