@@ -157,6 +157,13 @@ with the dump up to game 062 (n=167). The files do not share one private table e
 engine runs each of those files with its own environment, and a top-level helper there needs no `local` to stay
 apart. A global written by a `require`d module (`bots/lib/`, `bots/heroes/`) is shared by every bot and every file.
 
+A hero file is loaded twice per bot: `bot_generic.lua` and `ability_item_usage_generic.lua` each `dofile`
+`bots/heroes/hero_<name>.lua`, so its file locals are two separate copies. State that `MinionThink` (bot_generic)
+and the ability use (`X.SkillsComplement`, `X.Consider*`) must both see belongs in a `require`d module, which is one
+table per team's Lua state. Game 121 (#390): Templar Assassin's traps were recorded by `MinionThink` and never seen by
+her trap casts (`[SHy-TA] trap-cast ... live=0 nearest=-1` while traps were up); the fix keeps them in
+`bots/lib/systems/ta_trap_state.lua`.
+
 ## Counts
 
 | Group | Functions |
