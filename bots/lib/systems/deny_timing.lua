@@ -22,6 +22,7 @@ local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rules")
 local LastHitTiming = require(GetScriptDirectory() .. "/lib/systems/last_hit_timing")
 local DenyRules = require(GetScriptDirectory() .. "/lib/systems/deny_rules")
+local HpTimeline = require(GetScriptDirectory() .. "/lib/systems/hp_timeline")
 
 local X = {}
 
@@ -555,6 +556,16 @@ function X.Pick(bot, creeps, damage, attackRange)
 						X.Remember(bot, creep, "harassed")
 					end
 					X.LogSkip(bot, why, creep, delay, death, heroEta, underWay)
+					-- The one-timeline check (hp_timeline.lua, [SHy-LH] eta-check kind=deny at=skip): logs only.
+					pcall(HpTimeline.Note, bot, creep, {
+						kind = "deny",
+						at = "skip",
+						T = delay,
+						damage = damage,
+						old = why,
+						oldDeath = death,
+						walk = true,
+					})
 					if underWay then
 						X.DropWalk(bot, creep, why)
 					end
@@ -640,6 +651,7 @@ function X.Order(bot, creep, attackRange)
 		damage = pick ~= nil and pick.damage or bot:GetAttackDamage() - 3,
 		allowEarly = pick ~= nil and pick.allowEarly and givenUp ~= "cancels" or false,
 		walk = false,
+		kind = "deny",
 	}
 	local distance = GetUnitToUnitDistance(bot, creep)
 	-- In range (game 106 fix): the enemy heroes' coming hits on it, counted by the per-frame prediction. A walk-in
@@ -651,6 +663,15 @@ function X.Order(bot, creep, attackRange)
 		return false
 	end
 	noteAttempt(bot, creep, pick, distance > attackRange)
+	-- The one-timeline check (hp_timeline.lua, [SHy-LH] eta-check kind=deny at=order): logs only.
+	pcall(HpTimeline.Note, bot, creep, {
+		kind = "deny",
+		at = "order",
+		T = pick ~= nil and pick.delay or Fu.GetAttackProDelayTime(bot, creep),
+		damage = info.damage,
+		old = pick ~= nil and (pick.early and "early" or "sure") or "-",
+		walk = distance > attackRange,
+	})
 	if LastHitTiming.Holding(bot, creep) then
 		LastHitTiming.Arm(bot, creep, info)
 		return true
