@@ -39,8 +39,10 @@ unverified secondary source: its claims that matter to us are listed on #243 to 
   - `GetIncomingTrackingProjectiles()` on an enemy hero lists the projectiles our team has flying at it (caster on our team; `[SHy-ALCHEMIST] no-brew why=finish-hit ... proj=245`, game 065 t=3155: Alchemist's allies' shots at Clinkz, #122).
   - **An enemy hero's cooldowns do not read.** `GetCooldownTimeRemaining()` on an enemy hero's ability returned 0 for a whole 68-minute game (game 067, Nyx Assassin, Clinkz, Dark Willow, Death Prophet and Undying on the other team): no `[SHy-ALCHEMIST] enemy-spell-cd` line, which prints any listed spell read above 0, and Nyx's Vendetta read ready 4s and 6s after it was cast (cooldown 80/70/60, datafeed hero 88). Enemy items read nothing either (game 068: no `enemy-spell-cd ... item=true` line in 60 minutes; Dark Willow's slots read 3s after her Eul's showed nothing), and `GetCooldown()` on an enemy ability or item handle gives no value (0 `cdSrc=api` in 235 `[SHy-ENEMYCD] seen` lines). Not settled: whether `GetItemInSlot` on an enemy returns nothing or the item's cooldown reads 0. `GetLevel()` and `GetMana()` on the same handles do read (learned levels, and Dark Willow at 3% mana was let through), except that the ability handle passed to the cast callback often reads level -1. Workaround: `bots/lib/systems/enemy_spell_tracker.lua` notes when the team sees a spell used (the cast callback, or its modifier on a visible hero) and applies the game-data cooldown from then (#122).
   - **`InstallCastCallback(-1, fn)` reports enemy casts** (game 068, `[SHy-ENEMYCD] cast-callback ... team=enemy`): spells and items (t=5 Nyx Assassin `item_ward_sentry`, t=28 `wisp_spirits`, t=32 `dark_willow_bramble_maze`), allied casts too, and casts out of our vision (Clinkz's Skeleton Walk at the Dire fountain). `fn` gets one table with the keys `ability` (handle), `channel_start`, `location`, `player_id`, `unit`. It misses some casts: no call for Dark Willow's Shadow Realm at 918 and 1743, Nyx's Vendetta at 1749, and several Skeleton Walks (918, 1544, 1827, 2006, 2136, 2183, 2476) (#122).
+  - **Spirit Breaker's Charge of Darkness is listed in the charged hero's `GetIncomingTrackingProjectiles()`** (one sample, game 104 t=1295): Death Prophet's Eul's read it as a tracking projectile, `[SHy-DODGE] ... spell=spirit_breaker_charge_of_darkness dist=407 why=projectile kind=tracking tti=0.38 src=default`, with `is_attack=false` and the charge's `ability` handle (no speed field, so the time to impact was the default). Whether it is listed for the whole charge or only near its end is not known yet. In that sample the self-Eul's ended the charge: his `charge-land ... targetState=invulnerable`, `charge-end-read took=0.7 targetDist=192`, and no bash (`[SHy-DODGE] result ... hit=false`). The earlier read of a charge comes from Spirit Breaker's own `modifier_spirit_breaker_charge_of_darkness`, his velocity and the closing distance (`Fu.IncomingCharge`); the dodge items answer the projectile first, and one item per charge (#343).
   - `WasRecentlyDamagedByHero(ally, 1.0)` on an enemy hero handle never read true: 33 of 33 reads in game 069, 9 of them with 1-3 allied heroes attacking that hero (`[SHy-ALCHEMIST] concoction start ... byHit=0`, no `ally-hit-read error=`). Not usable to tell whether our heroes are damaging an enemy. The tracker samples the enemy's HP instead (`EnemySpells.HealthLossRate`); `InstallDamageCallback` is untested (#122).
   - `GetModifierRemainingDuration(GetModifierByName(name))` reads the time left of an enemy hero's own escape modifier, not only `modifier_teleporting`: Nyx Assassin's Vendetta read 47.3s left of the 50s buff (level 2, datafeed hero 88) 2.7s after she cast it (game 069 t=2754, `[SHy-ENEMYCD] ... via=modifier remaining=47.3 castAgo=2.7`; her own `vendetta-engage` line says t=2751; one sample, #122).
+  - **Spirit Breaker's charge modifiers never read on the hero he charges.** `HasModifier("modifier_spirit_breaker_charge_of_darkness_target")` and `HasModifier("modifier_spirit_breaker_charge_of_darkness_vision")` (both in the 7.42 server modifier list) read false on Dark Willow every time she was the one charged: game 102 t=195 (sbDist=829) and game 103 t=472, 638 and 1440 (Spirit Breaker's own `charge ... target=dark_willow` lines), each `[SHy-DW] charge-probe ... target=no vision=no mine=-` (no modifier of hers names spirit_breaker or charge either). The charge itself does read on the charging Spirit Breaker (`modifier_spirit_breaker_charge_of_darkness` on the enemy hero). Workaround: read a visible charging Spirit Breaker's heading and closing speed toward her, within 2500 (`Fu.IncomingCharge`, `bots/lib/systems/incoming_charge_rules.lua`, #343). Whether an untargetable hero (Dark Willow's Shadow Realm) drops a charge that is already running is unverified; the maintainer reported (2026-12-01) that it still reaches her, so her realm is not cast against a charge (`[SHy-DW] realm-skip why=charge-not-dodged`). Charges ordered at her while the realm was already on never started (game 103 t=274, 632, 635, `charge-land started=0`; #136).
   - A hero that vanishes from sight while its last spot is still in our vision is not a sign it used an invisibility spell: 0 of 11 such vanishes in game 068 were new casts (two were the observer's own deaths), so the tracker no longer counts them (#122).
   - A mode file that defines only `GetDesire` still replaces that Valve mode entirely: Valve's `Think` does not run behind it (the item-mode trial, #141, game 063).
   - No hidden item or extra ability gives outpost capture or watcher use: every bot's slots 17-25 are empty and there is no `capture` / `lamp` / `watcher` ability beyond the normal slots (`[SHy-API] slots`, #172, game 064).
@@ -82,8 +84,14 @@ since #110. Issue #109.
   `abyssal_underlord_portal_warp`, `twin_gate_portal_warp` and `ability_lamp_use` (hidden, slots 23-26 in the
   engine's own ability list printed when Rubick steals a spell, game 043). Since 7.42 none of them is in the
   `[SHy-API] abilities` dump (games 049-062, slots 0-35), and `GetAbilityByName("ability_capture")` /
-  `("ability_lamp_use")` return nil. The game files still define all four. So bots can't capture outposts,
-  light watchers, or use Twin Gates or Underlord's Fiend's Gate with an ability. Confirmed for Twin Gates: the #226
+  `("ability_lamp_use")` return nil. The game files still define all four. So a script can't capture outposts,
+  light watchers, or use Twin Gates or Underlord's Fiend's Gate with an ability.
+  **Watchers work through Valve's own watcher mode (#370, game 118).** With no `mode_watcher_generic.lua`, Valve's
+  mode walks a bot to a watcher and channels `ability_lamp_use` itself: 20 channels in one game, each followed by the
+  watcher's vision. `GetAbilityByName("ability_lamp_use")` returned nil when the visit started (600-900 away) and a
+  castable handle during the channel (~200 away). So the ability exists only during Valve's visit, and a
+  replacement mode never sees it. Whether the same is true of Valve's outpost mode and `ability_capture` is
+  untested: our `mode_outpost_generic.lua` replaces that mode. Confirmed for Twin Gates: the #226
   interaction probe walked a bot of each team to a gate (within ~140) and ordered `Action_MoveToUnit`,
   `Action_AttackUnit` and `Action_UseShrine` on it; no order started a channel and the warp ability never came
   (`[SHy-PROBE] interact kind=gate step=summary result=no why=never-came ... channel=false`, 4 tries in games
@@ -168,6 +176,8 @@ apart. A global written by a `require`d module (`bots/lib/`, `bots/heroes/`) is 
 
 `ActionImmediate_Buyback`, `ActionImmediate_Chat`, `ActionImmediate_Courier`, `ActionImmediate_DisassembleItem`, `ActionImmediate_Glyph`, `ActionImmediate_LevelAbility`, `ActionImmediate_Ping`, `ActionImmediate_PurchaseItem`, `ActionImmediate_SellItem`, `ActionImmediate_SetItemCombineLock`, `ActionImmediate_SwapItems`
 
+- `ActionImmediate_Ping(x, y, bNormal)`: both kinds show on the minimap for the team and a spectator (game 104 probe, -1:15). `true` is a normal ping with no chat; `false` is a danger ping and the game adds its own "caution" chat line naming the nearest building (e.g. "caution bottom tier 1 tower"). The stack ping uses `true`, the defend call `false`.
+
 ### ActionPush
 
 `ActionPush_AttackMove`, `ActionPush_AttackUnit`, `ActionPush_Delay`, `ActionPush_DropItem`, `ActionPush_MoveDirectly`, `ActionPush_MovePath`, `ActionPush_MoveToLocation`, `ActionPush_MoveToUnit`, `ActionPush_PickUpItem`, `ActionPush_PickUpRune`, `ActionPush_UseAbility`, `ActionPush_UseAbilityOnEntity`, `ActionPush_UseAbilityOnLocation`, `ActionPush_UseAbilityOnTree`, `ActionPush_UseShrine`
@@ -241,6 +251,18 @@ The bot handle (`GetBot()`) exposes the same 220 functions as `CDOTA_Bot_Script`
 ## Enemy hero handles
 
 - An enemy hero's handle can read `IsNull()` once the hero leaves vision, while the hero is alive: game 065, Clinkz's hunt ended at once with `hunt end why=target-gone target=-` (the name read needs a live handle) right after Zeus' Heavenly Jump (t=2001) and Alchemist's Blink (t=2353); both lived. So a script that keeps an enemy hero should also keep its player ID (`IsHeroAlive`, `GetHeroDeaths`, `GetHeroLastSeenInfo`) and look the hero up again in `GetUnitList` (#97 does this for the hunt; whether the new handle is found has not been confirmed yet, `[SHy-CLINKZ] hunt step=refind`).
+
+## Aggro orders (#12, #71)
+
+- An attack order on any visible enemy hero draws the aggro of nearby enemy lane creeps (the creep-aggro pull).
+- An attack order on any allied creep inside an enemy tower's range moves the tower's target off the hero, even when
+  the creep is outside the hero's attack range: the order itself is what counts, the hero does not need to reach or
+  hit the creep. Source: maintainer, 2026-12-05 (PR #360). `Usage.DeflectTowerAggro` picks from every allied lane
+  creep in the tower's reach (siege first) and `Usage.StopDeflectChase` cancels the walk to an out-of-range creep
+  0.15s after the order by timer + `creepDist` vs attack range (`Action_ClearActions`), not by `GetAttackTarget`:
+  game 111 printed 107 `[SHy-AGGRO] tower-deflect-stop` lines, all `stopped=0` with `target=none` or `other` — the
+  API does not expose that creep as the attack target during the brief walk. Lines: `[SHy-AGGRO] tower-deflect ...
+  inRange=0`, `result=... inRange=0`, and `tower-deflect-stop stopped=1` (after the game 111/112 fix).
 
 ## Attack timing (#71)
 
