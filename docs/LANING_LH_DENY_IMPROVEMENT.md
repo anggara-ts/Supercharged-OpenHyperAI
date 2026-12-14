@@ -414,6 +414,9 @@ that is said too.
    - **The two counts:** 412 is throttled `deny-skip` log lines (at most one per 3 s per bot), pooled over games
      138-140. 213 is unique creeps per minute from the `walk-skip=` counts.
    - **Game 139 is in the pool,** which the same section says not to mix with test/next games.
+   - **Compared in the same unit** (throttled lines, test/next games 138 + 140, `t<=600`): 303 `deny-skip why=walk-late`
+     lines (147 + 156) against 141 `walk-skip why=too-late` lines (67 + 74), about 2.1x. So the number was wrong, not the
+     conclusion: deny keeps its own step (PR #432 review, recounted).
 7. **The deny filter is not stated.** The `phase=` counts are over 374 attempts: games 138 and 140 have 457 deny
    attempts, and 83 `dropped` are left out. Of the 253 `off`, 101 were got, 121 missed and 31 cancelled.
 8. **"Re-arm on every pick" is already in the code.** `DenyTiming.Order` (`deny_timing.lua`, `X.Order`) arms the watch
@@ -441,8 +444,9 @@ that is said too.
      `pred-killer=`, not `killer=`.
    - **Measure:** `<!-- expect: seen>=20 -->`, then read the error spread by hand.
 2. **Explain the walk-ins that never swing.**
-   - **Why:** this bucket is larger than the follow-up counted: the 83 no-launch misses, plus 28 of its "lived" 67, plus
-     5 of Puck's 8.
+   - **Why:** 83 core walk-in misses in games 138-140 never released an attack (`launch=-1`); the 28 above are part of
+     these 83, not extra (PR #432 review: the first version of this line counted them twice as 111). Game 141 adds 5 of
+     Puck's 8 high-HP misses as a separate example.
    - **Log:** `[SHy-LH] walk-end why=dead|not-sure|rearm|mode`. Fix after reading it.
 3. **One shared "in range" (`LastHitRules.InRange`)** for the four boundaries above, with a test that the delay's walk
    term is 0 exactly when it is true.
