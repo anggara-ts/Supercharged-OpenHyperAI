@@ -1,0 +1,40 @@
+---
+description: OpenHyperAI game review and prepare-game workflow (repo-local triggers)
+alwaysApply: true
+---
+
+# OpenHyperAI workflow (Cursor / Grok)
+
+This file travels with the git repo. Do not depend on machine-local AI memory for this pipeline.
+
+`AGENTS.md` is the rulebook. **Skills are the executable checklist** — read the matching skill and finish every step before treating the request as done.
+
+## Trigger phrases
+
+| User says | Do this (read skill first, run to completion) |
+|-----------|-----------------------------------------------|
+| **game ended**, **review game**, **close the loop** | `.claude/skills/review-game/SKILL.md` — after-game, tracker `set`, findings, issues, re-triage, merge READY PRs (`.claude/skills/merge-pr/SKILL.md`), report. Start fixes for P1/P2 without a second go-ahead unless the user said **review-only**. |
+| **prepare next game**, **prepare-game** | `.claude/skills/prepare-game/SKILL.md` — verify status, `test-build.js`, lineup, `export-bots --test-game`, lineup table, **ready sentence** (build + seat). |
+| **continue workflow** | Resume the open skill from the **first incomplete step**; do not answer a tangential question and stop. |
+| **prepare-game** after review | Normal path: review skill step 6–7, then prepare-game skill. |
+
+Synonyms: “finish the review”, “run after-game”, “what’s next game” → map to the same skill.
+
+## Completion criteria (do not stop early)
+
+- **Review:** `local/match-logs/game-NNN_review.md` Findings filled; tracker updated for that game; READY PRs merged or explained; new/updated GitHub issues for real bugs; user gets PR pass/fail summary + next fixes.
+- **Prepare:** `[SHy-BUILD]` commit named; Dota `vscripts/bots` exported; last line of the reply is the **ready for test game** sentence (spectate/seat per `AGENTS.md` Reporting).
+
+Forbidden stop points: only running `after-game.js`, only listing findings in chat, only answering a hero question without closing the review tail.
+
+## Paths (any clone)
+
+- Skills: `.claude/skills/<name>/SKILL.md`
+- Maintainer rules: `AGENTS.md` (workflow steps 7–9, “Reviewing a game”)
+- This rule is **Cursor-only** — do not duplicate into `AGENTS.md`.
+
+## Machine notes
+
+- GitHub: `gh` or `gh_personal` per clone setup (`tools/github_cli.js`).
+- Issue code: `.worktree/oha-issue-<N>` or `.worktree/oha-pr-<N>`; not the main clone during a live game (`AGENTS.md`).
+- Do not commit `bots/customize/general.lua` lineups.
