@@ -464,3 +464,135 @@ that is said too.
 
 Every count should name its game and build: games 138, 140 and 141 are test/next builds and game 139 is the release
 build, so pooled figures mix code.
+
+## Design: one formula for last hit and deny (2026-12-14, Claude, after the PR #432 discussion)
+
+Status: a design and a hypothesis, no code. It replaces the "Unified model" slack function and the Phase 1 rules at
+the top of this file (left unedited). The current logs carry no hitter state, so nothing here can be replayed on the
+83 / 47 / 5 buckets; the calibration log (plan step 1) is what tests it.
+
+### 1. The physics: one HP timeline per creep
+
+For a creep `c` at time `now` (`t` is seconds from now):
+
+- `H0` is `c:GetHealth()` and `r` is `c:GetHealthRegen()`.
+- **Hitters `h_i`**, our own hits left out. Each has `hit_i` (its damage after armour, `GetActualIncomingDamage`),
+  `first_i` (seconds until its next hit lands) and `interval_i` (seconds per attack; none for a projectile in flight).
+  - Attacks in flight: one hit each, `first` = distance / projectile speed.
+  - Units attacking `c`: `first` = next release (last attack + seconds per attack, or the remaining wind-up) + flight
+    for a ranged unit or tower.
+  - Which units count is policy (table in section 3).
+- **HP over time:** `hp(t) = H0 + r*t - (sum of hit_i landing at or before t)`.
+- **`D`**, when the creep dies without us: the first landing that takes `hp` to 0. This is
+  `DenyRules.DeathTime`'s queue (horizon `DEATH_HORIZON` 6 s), used for both last hit and deny.
+- **Our hit:**
+  - `T`: when it lands, from `Fu.GetAttackProDelayTime` (turn or cooldown, wind-up, walk, flight).
+  - `A`: its damage after armour.
+  - `hpT`: the HP left just before it lands, every landing before `T` counted.
+
+The decision is the same for last hit and deny:
+
+| Case | Condition | Action |
+|---|---|---|
+| too late | `D <= T + m` | no walk-in, no swing (the walk gate) |
+| sure | `D > T + m` and `hpT <= A` | swing |
+| early | `D > T + m` and `A < hpT <= EARLY_HITS * A`, and something hits `c` | start the swing; the per-frame wind-up watch times or cancels it |
+| wait | `hpT > EARLY_HITS * A` | hold |
+
+`m` is the margin (section 3). `EARLY_HITS` is 1.5 (`last_hit_rules.lua`, maintainer, game 063); "something hits `c`"
+is today's rule (`DenyRules.Classify`, game 102).
+
+**What changes:** the walk gate and the pick read one `D` and one `hpT`. Today they disagree:
+- **The walk gate** (`LastHitTiming.DeathEta`) spreads the creeps' and towers' DPS evenly over time.
+- **The pick** (`LastHitTiming.Predict` via `Fu.GetTotalAttackWillRealDamage`) counts wind-ups and projectiles inside
+  the window, with scale factors that shrink the window by level (`0.99 - level/300`, `0.98 - level/200`,
+  `0.9 - level/150` in `combat.lua`).
+- **Deny** already uses the queue; last hit would join it.
+
+### 2. Two bounds, not one biased estimate
+
+`DenyTiming`'s `unitHitter` reads an attacker that has not swung for a full attack as releasing now ("the early end,
+so a walk-in is not opened on it"). That bias is safe for the too-late test, but wrong for "does our hit kill": it
+makes `hpT` look lower than it will be, so a sure swing lands on a creep that lives. So the timeline is built twice:
+
+- **Early bound** (`D_e`, `hpT_e`): an idle attacker releases now. Used for **too late**: do not walk in on a creep
+  that may already be dead.
+- **Late bound** (`D_l`, `hpT_l`): an idle attacker releases only after a full wind-up from now. Used for **sure**:
+  `hpT_l <= A`, our hit kills even if the others are slow.
+- **Between the bounds:** a creep with `D_e <= T + m` but `hpT_l > A` is the uncertain band. Today's two functions land
+  on opposite sides of this band. The calibration log decides which way to lean; nothing in the design picks a
+  direction now.
+
+The reviews disagree on the direction:
+- **Fable's hypothesis:** `Predict` undercounts.
+- **DeepSeek:** the 47 swung walk-ins that outlived `expect` show an overcount.
+- **Neither is shown:** 64 of the 67 "lived" were early swings, which start above one hit by design.
+
+### 3. Policy: what differs between last hit and deny
+
+| | Last hit | Deny |
+|---|---|---|
+| Creep | enemy lane creep | allied lane creep below `DenyRules.DENY_HP` (0.49) at the order. The engine refuses the order above half HP; whether an early swing that starts above half and lands below is accepted is unverified (comment at `DENY_HP`). |
+| Hitters | our lane creeps and towers; allied heroes' swings through `AllySwings` with the #309 position rule | enemy lane creeps and towers; enemy heroes read by `HeroNextHit` when in range (`precise`, game 106) |
+| Margin `m` | 0 until the calibration log shows a bias | `WALK_MARGIN` 0.3 s for walk-ins (game 103); 0 in range |
+| Early start | `EARLY_HITS` 1.5, something hitting | the same |
+
+Policy layers stay outside the formula, unchanged, so merging the physics does not silently change them:
+- the #309 position yield;
+- the backup behind a core (`BACKUP_MARGIN` 0.15);
+- the deny-or-hit choice;
+- the harass gate (`HARASS_SECONDS` 2);
+- the cancel caps (`MAX_EARLY_RESTARTS`, `CANCEL_CAP`).
+
+Not modelled for last hit, as today: an enemy hero's deny of its own creep.
+
+### 4. One "in range"
+
+`InRange(bot, c)` is true exactly when `Fu.GetAttackProDelayTime`'s walk term is 0:
+- ranged: `dist <= range + offset / 1.2` (offset 39, or 59 for an intelligence hero);
+- melee: `dist <= range + 50`.
+
+The four boundaries in correction 9 move to it, and a test pins that the walk term is 0 if and only if `InRange`.
+Whether the engine measures attack range between hull edges (so the bounding radii count) is unverified; that is why
+the boundary is the delay function's own, not a new radius.
+
+### 5. When it is re-evaluated
+
+- **At the laning look (about 3 Hz):** the pick and the walk gate. The look gap is 0.17 s median and 0.33 s p90 (games
+  138-140), the same size as the margins.
+- **Every frame:** once a swing is armed, the wind-up watch in `LastHitTiming.Tick` / `DenyTiming` re-reads `hpT_l`
+  and `D_e` and releases or cancels, as it does today with its own sums.
+- **Not modelled:** an attacker that retargets or dies after the snapshot, a new attacker arriving, and creep aggro
+  switching to a hero. These are the expected sources of the error that the margins absorb.
+
+### 6. Calibration: what sets the margins
+
+- **Before the timeline drives anything,** log it next to today's decision: `[SHy-LH] eta-check kind=lh|deny
+  dec=sure|early|skip T= De= Dl= hpTe= hpTl= A=`, with the per-frame probe (plan step 1) adding the creep's real death
+  time and its real HP at `T`.
+- **Read:** the signed errors `De - real`, `Dl - real` and `hpTl - hpT_real`, by `expect=` bucket and creep class.
+- **Set:**
+  - the last-hit `m` from the spread of `De - real` (0 if centred);
+  - the deny `WALK_MARGIN` re-checked against the same numbers;
+  - which bound the uncertain band follows.
+
+### 7. What the formula does not explain
+
+The 83 core walk-in misses that never released an attack (`launch=-1`, games 138-140) are not a timing error. The
+`walk-end why=` log (plan step 2) comes before the formula, and its answer may change step 4's scope.
+
+### 8. Cost and rollout
+
+- **Cost:** two hitter queues per candidate creep per look. That is a few hitters each, and `DeathTime` caps at 200
+  steps.
+- **Rollout:**
+  - The switch from today's sums to the timeline goes behind a `PerfAb.Define` switch (`docs/MEASURING_PERFORMANCE.md`).
+  - Run `luajit tests/decision_trace.lua` first to see which decisions change.
+  - No cache across frames (AGENTS.md "Per-frame answers").
+  - Measure CS by `expect=` bucket against the baseline in plan step 4.
+- **Order inside the plan:**
+  - step 1 logs `eta-check` (no behaviour change);
+  - step 2 adds `walk-end`;
+  - step 3 adds `InRange`;
+  - step 4 switches the pick and the walk gate to the timeline;
+  - step 5 sets `m` from step 1.
