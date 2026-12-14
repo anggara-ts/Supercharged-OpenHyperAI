@@ -1335,6 +1335,9 @@ function X.RetreatBreak()
 		desire = bot._retreatDesireNow,
 		line = bot._retreatLineNow,
 		age = now - (bot._retreatDesireAt or -99),
+		-- Own Shriek / Howling Mass self-disarm must not break the hold (#406, match 9142687804).
+		mass = bot:HasModifier(MASS_MODIFIER) == true,
+		shriek = bot._bexShriek ~= nil,
 	})
 	if not breaks then
 		return now < (bot._bexBreakUntil or -1)

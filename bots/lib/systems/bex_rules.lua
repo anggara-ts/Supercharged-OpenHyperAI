@@ -997,18 +997,26 @@ end
 -- The retreat mode breaks Bex's cast hold (the outpost mode at 1.50, mode_outpost_generic.lua) when it wants her out:
 -- game 138, 7 of her 13 deaths show mode26/1.50 in the last 3.5s, over a retreat read up to 0.98 (t=2853, 3476
 -- hard-retreat healthy-outnumbered). o: desire (bot._retreatDesireNow), line (bot._retreatLineNow, its tag), age
--- (seconds since the retreat mode last read it). Not tag 388, the trip home to complete an item (game 138, t=3856:
--- 1.50 with no enemy near, inside a Mass that ended at HP 0.91): it is no danger.
+-- (seconds since the retreat mode last read it), mass (Howling Mass up), shriek (intentional Shriek tracked).
+-- Not tag 388, the trip home to complete an item (game 138, t=3856: 1.50 with no enemy near, inside a Mass that
+-- ended at HP 0.91): it is no danger. Not tag 143 (disarmed in a fight) while she is in The Howling Mass or her own
+-- Shriek is running: Mass does not right-click, and Shriek self-disarms (live match 9142687804 ~14:00: hold-break
+-- line=143 steered the Mass to the fountain while the team was winning). Real danger / hard-retreat tags still break.
 BexRules.RETREAT_BREAK = 0.9
 BexRules.RETREAT_BREAK_FRESH = 1.0
 -- How long a break lasts after the last read that asked for it, so a desire dipping under 0.9 does not flip it back.
 BexRules.RETREAT_BREAK_HOLD = 3.0
 BexRules.RETREAT_NOT_DANGER = { [388] = true }
+-- Tag 143 in mode_retreat_generic.lua: IsDisarmed() with enemies near. Own Shriek / Mass self-disarm only.
+BexRules.RETREAT_SELF_DISARM = { [143] = true }
 function BexRules.RetreatBreaksHold(o)
 	if (o.age or math.huge) > BexRules.RETREAT_BREAK_FRESH then
 		return false
 	end
 	if BexRules.RETREAT_NOT_DANGER[o.line or -1] then
+		return false
+	end
+	if BexRules.RETREAT_SELF_DISARM[o.line or -1] and (o.mass == true or o.shriek == true) then
 		return false
 	end
 	return (o.desire or 0) >= BexRules.RETREAT_BREAK

@@ -914,7 +914,10 @@ function GetDesireHelper()
 	-- Disarmed in a fight: game 029, 29:25, Mirana, disarmed by Techies' Reactive Tazer, 46% HP,
 	-- 4 enemies near, stood idle in attack mode (0.95). 2+ enemy heroes within 1200 under 60% HP,
 	-- or 1 under 35%: retreat, above the attack mode.
-	if bot:IsDisarmed() then
+	-- Bex (#406, live match 9142687804 ~14:00): skip while The Howling Mass is up (Mass does not right-click;
+	-- Shriek self-disarms) or her intentional Shriek is tracked. Tag 143 then broke the Mass hold and steered
+	-- her to the fountain while the team was winning. Real danger / hard-retreat still apply.
+	if bot:IsDisarmed() and not bot:HasModifier("modifier_bex_howling_mass") and bot._bexShriek == nil then
 		local enemyCount = #(bot:GetNearbyHeroes(1200, true, BOT_MODE_NONE) or {})
 		local hpNow = Fu.GetHP(bot)
 		if enemyCount >= 2 and hpNow < 0.6 or enemyCount >= 1 and hpNow < 0.35 then

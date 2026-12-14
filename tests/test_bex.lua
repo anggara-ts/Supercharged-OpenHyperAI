@@ -524,6 +524,11 @@ T.test("bex rules: game 138 - home under half HP, without the barrier, or when t
 		{ desire = 0.75, line = 184, age = 0, breaks = false, what = "t=2956 0.75" },
 		{ desire = 1.50, line = 388, age = 0, breaks = false, what = "t=3856 complete an item, no enemy near" },
 		{ desire = 0.98, line = 201, age = 1.5, breaks = false, what = "a read 1.5s old" },
+		-- #406 / match 9142687804: own Shriek / Howling Mass self-disarm (tag 143) must not break the Mass hold.
+		{ desire = 0.98, line = 143, age = 0, mass = true, breaks = false, what = "Mass self-disarm tag 143" },
+		{ desire = 0.98, line = 143, age = 0, shriek = true, breaks = false, what = "Shriek self-disarm tag 143" },
+		{ desire = 0.98, line = 143, age = 0, breaks = true, what = "disarmed outside Mass/Shriek still breaks" },
+		{ desire = 0.98, line = 201, age = 0, mass = true, breaks = true, what = "Mass: hard-retreat still breaks" },
 	}
 	for _, read in ipairs(reads) do
 		T.eq(R.RetreatBreaksHold(read), read.breaks, read.what)
