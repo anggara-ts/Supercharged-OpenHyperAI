@@ -271,7 +271,7 @@ and an independent second review. Where the lead's first draft was wrong, the co
 - **Actual stand-off distances:** the periodic `standoff=` line is absent from these logs.
 - **Game 139:** why it has no `no-wave-back` lines.
 
-## Second review: additions and disagreements (2026-12-14, after game 141)
+## Follow-up review: additions and disagreements (2026-12-14, after game 141)
 
 I re-counted the review's figures independently from games 138-140 (`[SHy-LH]` lines with `t<=600`, parser over
 `got|missed` / `walk-skip` / `deny-skip`): 337 got, 238 missed (105 no-launch, 133 launched), walk-ins 83 and 95,
@@ -331,8 +331,8 @@ the code facts are from test/next `00e0629`.
 
 ### Game 141: the Puck lines failure mode 1 was missing
 
-The review said no game 141 and no Puck existed. Game 141 has since been played on test/next (`00e0629`) with a Puck
-at pos 2, so failure mode 1 now has real lines:
+The review said no game 141 existed and no Puck played in games 138-140. Game 141 has since been played on test/next
+(`00e0629`) with a Puck at pos 2, so failure mode 1 now has real lines:
 
 ```
 [SHy-LH] t=36  puck walk-skip creep-hp=64  expect=1.81 death=1.68 dist=669
