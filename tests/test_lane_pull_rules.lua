@@ -1,0 +1,210 @@
+-- bots/lib/systems/lane_pull_rules.lua: a laning support pulls a camp into our wave when the lane pushes (#408).
+local T = ...
+
+local function rules()
+	T.stub.reset({ hero = "npc_dota_hero_lion" })
+	return require(GetScriptDirectory() .. "/lib/systems/lane_pull_rules")
+end
+
+-- A pos 5 at 3:00 (the maintainer's report: our wave at their T1) with nothing in the way.
+local function facts(over)
+	local f = {
+		pos = 5,
+		time = 3 * 60,
+		lastPullAt = nil,
+		hp = 1,
+		front = 0.8,
+		partnerThreat = false,
+		botHit = false,
+		stacking = false,
+	}
+	for k, v in pairs(over or {}) do
+		f[k] = v
+	end
+	return f
+end
+
+T.test("front share: from our T1 (0) to the enemy T1 (1), either team", function()
+	local R = rules()
+	T.near(R.FrontShare(4000, 1000), 0.8, 0.001)
+	T.near(R.FrontShare(1000, 4000), 0.2, 0.001)
+	T.near(R.FrontShare(2500, 2500), 0.5, 0.001)
+	T.eq(R.FrontShare(0, 0), 0)
+end)
+
+T.test("start: pos 4/5, lane phase, our front pushed past the middle, once per wave", function()
+	local R = rules()
+	T.eq(R.CanStart(facts()), true)
+	T.eq(R.CanStart(facts({ pos = 4 })), true)
+	T.eq(select(2, R.CanStart(facts({ pos = 1 }))), "not-support")
+	T.eq(select(2, R.CanStart(facts({ pos = 3 }))), "not-support")
+	T.eq(select(2, R.CanStart(facts({ time = 30 }))), "too-early")
+	T.eq(select(2, R.CanStart(facts({ time = 10 * 60 }))), "too-late")
+	T.eq(select(2, R.CanStart(facts({ lastPullAt = 3 * 60 - 20 }))), "same-wave")
+	T.eq(R.CanStart(facts({ lastPullAt = 3 * 60 - 30 })), true, "a wave later")
+	T.eq(select(2, R.CanStart(facts({ front = 0.5 }))), "not-pushed", "at the middle: no")
+	T.eq(R.CanStart(facts({ front = R.FRONT_MIN })), true)
+	local noT1 = facts()
+	noT1.front = nil
+	T.eq(select(2, R.CanStart(noT1)), "no-t1")
+end)
+
+T.test("start: not while hurt, hit by a hero, stacking or the core trading", function()
+	local R = rules()
+	T.eq(select(2, R.CanStart(facts({ hp = 0.5 }))), "low-hp")
+	T.eq(select(2, R.CanStart(facts({ stacking = true }))), "stacking")
+	T.eq(select(2, R.CanStart(facts({ partnerThreat = true }))), "partner-threat")
+	T.eq(select(2, R.CanStart(facts({ botHit = true }))), "hit")
+end)
+
+T.test("3:00, our wave at their T1, both enemy laners under it next to our core: the pull starts", function()
+	local R = rules()
+	-- The core at full HP, not hit, two enemy heroes near him (the stack's PartnerThreat would say threat here).
+	local threat = R.CoreThreat(true, 0.95, false)
+	T.eq(threat, false, "two enemies near a healthy core who is not trading: no threat")
+	T.eq(R.CanStart(facts({ time = 3 * 60, front = 0.85, partnerThreat = threat })), true)
+	T.eq(R.CoreThreat(true, 0.95, true), true, "the core trades: stay")
+	T.eq(R.CoreThreat(true, 0.5, false), true, "the core is low: stay")
+	T.eq(R.CoreThreat(false, 0, false), false, "no core alive: nothing to stay for")
+	T.eq(R.CoreAbort(true, 0.4), true, "a running pull ends when the core gets low")
+	T.eq(R.CoreAbort(true, 0.55), false)
+	T.eq(R.CoreAbort(false, 0), false)
+end)
+
+T.test("path samples: from behind our T1 to the lane middle, for both teams", function()
+	local R = rules()
+	local radiant = R.PathSamples(0.3, 10)
+	T.eq(#radiant, 11)
+	T.near(radiant[1], 0.24, 0.001, "30 % of the T1-middle span behind our T1")
+	T.near(radiant[11], 0.5, 0.001, "ends at the middle")
+	local dire = R.PathSamples(0.7, 10)
+	T.near(dire[1], 0.76, 0.001)
+	T.near(dire[11], 0.5, 0.001)
+	T.near(R.PathSamples(0.95, 4)[1], 1, 0.001, "clamped to the lane")
+end)
+
+local function camp(over)
+	local c = { ourSide = true, type = "small", pathDist = 900, dist = 1500, fails = 0, wins = 0, claimed = false }
+	for k, v in pairs(over or {}) do
+		c[k] = v
+	end
+	return c
+end
+
+T.test("camp: our small or medium camp by the lane path, not failed twice, not taken", function()
+	local R = rules()
+	T.eq(R.CampOk(camp()), true)
+	T.eq(R.CampOk(camp({ type = "medium" })), true)
+	T.eq(select(2, R.CampOk(camp({ ourSide = false }))), "not-our-side")
+	T.eq(select(2, R.CampOk(camp({ type = "large" }))), "type")
+	T.eq(select(2, R.CampOk(camp({ type = "ancient" }))), "type")
+	T.eq(select(2, R.CampOk(camp({ pathDist = R.PATH_DIST_MAX + 1 }))), "off-path")
+	T.eq(select(2, R.CampOk(camp({ dist = R.MAX_DIST + 1 }))), "far")
+	T.eq(select(2, R.CampOk(camp({ fails = 2 }))), "camp-failed")
+	T.eq(R.CampOk(camp({ fails = 2, wins = 1 })), true, "a camp that worked once stays")
+	T.eq(R.CampOk(camp({ fails = 1 })), true)
+	T.eq(select(2, R.CampOk(camp({ claimed = true }))), "claimed")
+	T.eq(select(2, R.CampOk(camp({ time = 200, respawnAt = 240 }))), "respawn")
+	T.eq(R.CampOk(camp({ time = 240, respawnAt = 240 })), true, "respawned on the minute")
+end)
+
+T.test("respawn: an empty or pulled camp waits for the next minute mark", function()
+	local R = rules()
+	T.eq(R.RespawnAt("empty", 185), 240)
+	T.eq(R.RespawnAt("unseen", 185), 240)
+	T.eq(R.RespawnAt("met", 239.5), 240)
+	T.eq(R.RespawnAt("met", 240), 300)
+	T.eq(R.RespawnAt("no-aggro", 185), nil, "the neutrals are still there")
+	T.eq(R.RespawnAt("interrupted", 185), nil)
+end)
+
+T.test("pick: the nearest allowed camp; the unsafe check names its reason", function()
+	local R = rules()
+	local far, near, off = camp({ dist = 2500 }), camp({ dist = 1200 }), camp({ dist = 500, pathDist = 2000 })
+	T.eq(R.PickCamp({ far, near, off }), near)
+	T.eq(off.why, "off-path")
+	local picked = R.PickCamp({ far, near }, function(c)
+		return c == near and "empty" or false
+	end)
+	T.eq(picked, far)
+	T.eq(near.why, "empty")
+	T.eq(
+		R.PickCamp({ near }, function()
+			return true
+		end),
+		nil
+	)
+	T.eq(near.why, "enemy")
+end)
+
+T.test("hit: timed from the live wave, not a clock second", function()
+	local R = rules()
+	-- Wave 1300 from the lane point at 325: 4 s. Neutrals 800 from it at 300: 2.67 s. 4 <= 2.67 + 1.5: hit.
+	local waveEta = R.WaveEta(1300, -1300, 325)
+	T.near(waveEta, 4, 0.001)
+	local neutralEta = R.NeutralEta(800, 300)
+	T.near(neutralEta, 2.667, 0.01)
+	T.eq(R.HitNow(waveEta, neutralEta), true)
+	T.eq(R.HitNow(R.WaveEta(2000, -2000, 325), neutralEta), false, "wave 6 s out: wait")
+	T.eq(R.WaveEta(100, 100, 325), 0, "at the point: now")
+	T.eq(R.WaveEta(500, R.PASS_SLACK + 1, 325), nil, "passed the point: the next wave")
+	T.eq(R.HitNow(nil, neutralEta), false, "no wave: no hit")
+end)
+
+T.test("walk-to: where the wave will be, never past the lane point", function()
+	local R = rules()
+	local x, y = R.WaveAt(0, 0, 1000, 0, 300, 2)
+	T.near(x, 600, 0.001)
+	T.near(y, 0, 0.001)
+	x, y = R.WaveAt(0, 0, 1000, 0, 300, 5)
+	T.near(x, 1000, 0.001, "capped at the point")
+	x, y = R.WaveAt(5, 5, 5, 5, 300, 1)
+	T.near(x, 5, 0.001)
+	T.near(y, 5, 0.001)
+end)
+
+T.test("lead: met / neutrals reset / no aggro / timeout, decided from attack targets", function()
+	local R = rules()
+	T.eq(R.LeadState(1, false, false, nil), "lead")
+	T.eq(R.LeadState(3, true, true, 0), "met")
+	T.eq(R.LeadState(4, false, true, 0.5), "lead", "neutrals on the bot")
+	T.eq(R.LeadState(4, false, true, R.RESET_AFTER), "neutrals-reset")
+	T.eq(R.LeadState(R.LEAD_MAX, false, false, nil), "no-aggro")
+	T.eq(R.LeadState(R.LEAD_MAX, false, true, 0.2), "timeout")
+	T.eq(R.CountsAsFail("no-aggro"), true)
+	T.eq(R.CountsAsFail("neutrals-reset"), true)
+	T.eq(R.CountsAsFail("timeout"), true)
+	T.eq(R.CountsAsFail("interrupted"), false, "the game cut it: not the camp's fault")
+	T.eq(R.CountsAsFail("empty"), false)
+	T.eq(R.CountsAsFail("met"), false)
+end)
+
+T.test("desire: the laning mode keeps a pulling bot, and drops the pull when it stands down", function()
+	local R = rules()
+	T.eq(R.Desire(0.45, false), 0.45)
+	T.eq(R.Desire(0.45, true), R.PULL_DESIRE)
+	T.eq(R.Desire(0.7, true), 0.7)
+	local d, drop = R.Desire(0, true)
+	T.eq(d, 0)
+	T.eq(drop, true)
+end)
+
+T.test("wiring: the laning mode runs the pull, the stack yields to it, the lines are there", function()
+	local laning = T.read("bots/mode_laning_generic.lua")
+	T.ok(string.find(laning, '"/lib/systems/lane_pull").Think, bot, botLane', 1, true) ~= nil, "Think")
+	T.ok(string.find(laning, '"/lib/systems/lane_pull").Track, bot', 1, true) ~= nil, "Track")
+	T.ok(string.find(laning, '"/lib/systems/lane_pull").Desire, bot, desire', 1, true) ~= nil, "Desire")
+	T.ok(string.find(T.read("bots/lib/systems/stack.lua"), "bot._lanePull ~= nil then", 1, true) ~= nil, "stack")
+	local src = T.read("bots/lib/systems/lane_pull.lua")
+	for _, what in ipairs({ " camp-candidate lane=", " start lane=", " hit camp=", " result ok=", " skip why=" }) do
+		T.ok(string.find(src, what, 1, true) ~= nil, what)
+	end
+end)
+
+T.test("module: lane_pull.lua loads against the stub and does nothing for a core", function()
+	T.stub.reset({ hero = "npc_dota_hero_lion" })
+	local Pull = require(GetScriptDirectory() .. "/lib/systems/lane_pull")
+	local bot = GetBot()
+	T.eq(Pull.IsActive(bot), false)
+	T.eq(Pull.Desire(bot, 0.3), 0.3)
+end)
