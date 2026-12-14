@@ -380,7 +380,8 @@ T.test("roshan drop: a failed Aegis drop is not cleared as picked-up before the 
 	T.eq(world.orders[#world.orders], "drop item_magic_wand", "drop ordered")
 	world.pending = nil
 	world.ground = {}
-	Stub.time = 2609
+	-- Within 3s of lastSeen so AegisTakenCheck has not yet printed lost=yes (match: clear at t=2606).
+	Stub.time = 2606.5
 	Item.TryPickupRoshanDrop(unit)
 	T.eq(world.printed("room picked%-up"), 0, "not counted as picked up while the claim is open")
 	T.eq(world.printed("aegis%-restore"), 0, "aside not cleared")
@@ -388,12 +389,12 @@ T.test("roshan drop: a failed Aegis drop is not cleared as picked-up before the 
 	T.ok(unit._roshAside ~= nil, "aside kept")
 	T.ok(unit._roshReturn ~= nil and #unit._roshReturn > 0, "return entry kept for drop-again")
 	world.putOnGround("item_aegis")
-	Stub.time = 2610
+	Stub.time = 2609
 	Item.TryPickupRoshanDrop(unit)
 	T.eq(world.orders[#world.orders], "drop item_magic_wand", "drop-again once the Aegis is visible again")
 	T.eq(world.printed("room drop%-again magic_wand .* why=still%-held"), 1, "logged")
 	world.land()
-	Stub.time = 2614
+	Stub.time = 2613
 	Item.TryPickupRoshanDrop(unit)
 	T.eq(world.orders[#world.orders], "pick item_aegis", "Aegis after the slot is free")
 end)
