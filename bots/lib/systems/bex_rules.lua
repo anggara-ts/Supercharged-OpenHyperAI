@@ -243,8 +243,8 @@ end
 
 -- Cosmic Horrors for lane harass / lane-combo must still have a hittable enemy hero inside the impact at the cast
 -- location (live match 9142687804 ~0:21: `cosmic-horrors why=harass heroes=0` at max range; lane-combo
--- `horrors-spawned heroesHit=0 plannedHeroes=1`). Creep-wave clear without a hero is fine for Shriek only
--- (maintainer). o: why, heroes (count inside impact_radius at the aim).
+-- `horrors-spawned heroesHit=0 plannedHeroes=1`). Creep-wave / jungle clear (why=farm) needs no hero
+-- (maintainer, 2026-12-14: Horrors + Shriek while pushing or farming). o: why, heroes (count inside impact_radius).
 function BexRules.HorrorsNeedsHero(why)
 	return why == "harass" or why == "lane-combo"
 end
@@ -253,6 +253,13 @@ function BexRules.HorrorsOrderOk(why, heroes)
 		return false, "no-hero"
 	end
 	return true
+end
+
+-- Creep clear with Cosmic Horrors while pushing or farming (maintainer, 2026-12-14). At least FARM_HORRORS_CREEPS
+-- in the impact, mana for the glob (CanSpend or the shared spam gate said yes). Returns true to cast.
+BexRules.FARM_HORRORS_CREEPS = 3
+function BexRules.FarmHorrors(o)
+	return (o.creeps or 0) >= BexRules.FARM_HORRORS_CREEPS and o.canSpend == true
 end
 
 -- The lane combo (maintainer lane plan, 2026-12-13, game 135, he played Bex: "cast horror to an area with many creeps and
@@ -482,20 +489,16 @@ function BexRules.ComboBackSpot(o)
 	return o.ax + dx / length * o.dist, o.ay + dy / length * o.dist
 end
 
--- Cosmic Horrors past its cast range (maintainer, 2026-12-13: "bex horror has 275 radius + 900 cast range so it may hit
--- enemy in 1030 range"; the game data gives AbilityCastRange 900 + impact_radius 275 = 1175 at the circle's edge). The
--- glob goes HORRORS_AIM_INSET inside the cast range toward the hero's spot 1.05s later (cast point 0.3 + flight 0.75),
--- and that spot must be HORRORS_EDGE inside the circle (a moving hero counted with room): reach 900 - 10 + 275 - 65 =
--- 1100 without Aether Lens, 1300 with it. dist: her distance to the predicted spot.
+-- Cosmic Horrors targeting reach (maintainer, 2026-12-14: ignore the blob's impact_radius for who we try; only the
+-- spell's cast range. Earlier 2026-12-13 rule allowed cast range + radius - edge ≈ 1100 at base 900). The glob still
+-- aims HORRORS_AIM_INSET inside the cast range toward the predicted spot. dist: distance to that predicted spot.
+-- impact_radius still matters for the impact circle once the glob is thrown; it does not extend the "in range" gate.
 BexRules.HORRORS_AIM_INSET = 10
+-- Kept for aim / combo helpers that still talk about the circle's edge; not used in HorrorsReachMax.
 BexRules.HORRORS_EDGE = 65
--- The farthest predicted spot that still counts. impact_radius has "affected_by_aoe_increase" 1, so an AoE bonus may
--- widen it (game 132 t=3380: an engage cast with reach=1349 at cast range 1100 passed this check, so the radius read
--- then was 324 or more; which item gave it is unverified). The [SHy-BEX] cosmic-horrors line prints it as max=, and
--- over= reach - max: at most 0 for the casts this check gates (engage, retreat, harass, chip, before-shriek). The Mass
--- pick checks the hero's distance now (cast range - 50), so his spot 1.05s later can be past it.
-function BexRules.HorrorsReachMax(castRange, radius)
-	return castRange - BexRules.HORRORS_AIM_INSET + (radius or 275) - BexRules.HORRORS_EDGE
+-- Farthest predicted spot that still counts: cast range only (radius ignored). [SHy-BEX] cosmic-horrors max= / over=.
+function BexRules.HorrorsReachMax(castRange, _radius)
+	return castRange
 end
 function BexRules.HorrorsReach(dist, castRange, radius)
 	return dist <= BexRules.HorrorsReachMax(castRange, radius)

@@ -301,7 +301,7 @@ function X.SkillsComplement()
 	cosmicHorrorsDesire, cosmicHorrorsLocation, cosmicHorrorsWhy, cosmicHorrorsReach = X.ConsiderCosmicHorrors()
 	if cosmicHorrorsDesire > 0 then
 		-- Harass / lane-combo: refuse if no hittable hero is still in the impact (match 9142687804: heroes=0).
-		-- Creep clears without a hero stay on Shriek only (why=farm).
+		-- why=farm (push / jungle) clears creeps with Horrors then Shriek (maintainer, 2026-12-14).
 		local horrorsRange, horrorsRadius = X.HorrorsRangeRadius()
 		local impactHeroes = #HittableHeroesNear(cosmicHorrorsLocation, horrorsRadius)
 		local orderOk, orderWhy = BexRules.HorrorsOrderOk(cosmicHorrorsWhy, impactHeroes)
@@ -345,6 +345,9 @@ function X.SkillsComplement()
 		X.NoteRoot(cosmicHorrorsLocation)
 		if cosmicHorrorsWhy == "lane-combo" then
 			X.StartLaneCombo(cosmicHorrorsLocation)
+		elseif cosmicHorrorsWhy == "farm" then
+			-- Shriek follows while the glob flies (same window as harass-open).
+			bot._bexHarassOpen = DotaTime() + 3
 		end
 		return
 	end
@@ -521,13 +524,30 @@ function X.ConsiderCosmicHorrors()
 			end
 		end
 	end
+	-- Push / jungle clear (maintainer, 2026-12-14): Cosmic Horrors into the densest creep clump, then Shriek.
+	-- Cast range only (no blob stretch). Needs no hero in the impact (BexRules.HorrorsOrderOk why=farm).
+	if (Fu.IsPushing(bot) or Fu.IsFarming(bot)) and not X.NearEnemyTower() then
+		local canSpend = BexRules.CanSpend({
+			mana = bot:GetMana(),
+			maxMana = bot:GetMaxMana(),
+			cost = cosmicHorrorsAbility:GetManaCost(),
+			reserve = eldritchGraspAbility:GetManaCost() + shriekAbility:GetManaCost(),
+		}) or Fu.IsAllowedToSpam(bot, cosmicHorrorsAbility:GetManaCost())
+		if canSpend then
+			local aoe = bot:FindAoELocation(true, false, bot:GetLocation(), castRange, radius, 0, 0)
+			if BexRules.FarmHorrors({ creeps = aoe.count, canSpend = true }) then
+				local spot = X.ClampToRange(aoe.targetloc, castRange - BexRules.HORRORS_AIM_INSET)
+				return BOT_ACTION_DESIRE_MODERATE, spot, "farm", GetUnitToLocationDistance(bot, spot)
+			end
+		end
+	end
 	return BOT_ACTION_DESIRE_NONE, nil, nil
 end
 
--- Where to aim Cosmic Horrors at an enemy hero: his spot 1.05s from now (Fu.GetCorrectLoc: his facing and speed), or,
--- past the cast range, the point HORRORS_AIM_INSET inside the cast range toward it, when that spot is still
--- HORRORS_EDGE inside the circle (BexRules.HorrorsReach: 1100 without Aether Lens). Returns the aim and his predicted
--- distance, or nil and the distance.
+-- Where to aim Cosmic Horrors at an enemy hero: his spot 1.05s from now (Fu.GetCorrectLoc), when that predicted
+-- distance is within cast range only (BexRules.HorrorsReach; maintainer 2026-12-14: no impact_radius stretch). Aim
+-- clamps to castRange - HORRORS_AIM_INSET. Harass skips when the projected spot is past cast range. Returns the aim
+-- and his predicted distance, or nil and the distance.
 function X.HorrorsSpot(enemy)
 	local castRange = cosmicHorrorsAbility:GetCastRange()
 	local radius = cosmicHorrorsAbility:GetSpecialValueInt("impact_radius")
@@ -1072,8 +1092,12 @@ function X.ConsiderShriekFarm(length, creepsOnly)
 		cost = shriekAbility:GetManaCost(),
 		reserve = X.ComboCost(),
 	})
-	-- The Shriek a harass glob was cast to open (BexRules.HarassHorrors "open"): the glob took its mana already.
+	-- The Shriek a harass / farm glob was cast to open (BexRules.HarassHorrors "open" / why=farm): the glob took its mana already.
 	if not canSpend and (bot._bexHarassOpen or 0) > DotaTime() and bot:GetMana() >= shriekAbility:GetManaCost() then
+		canSpend = true
+	end
+	-- Push / farm: the shared spam gate (#400 PushFarmSpam) also clears with short-CD skills.
+	if not canSpend and (farming or Fu.IsPushing(bot)) and Fu.IsAllowedToSpam(bot, shriekAbility:GetManaCost()) then
 		canSpend = true
 	end
 	if not canSpend or X.NearEnemyTower() then

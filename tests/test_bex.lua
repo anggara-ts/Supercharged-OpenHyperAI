@@ -655,13 +655,22 @@ T.test("bex rules: the densest spot for Cosmic Horrors", function()
 	T.eq(count, 0, "count 0")
 end)
 
-T.test("bex rules: game 132 - the Horrors reach follows the cast range and radius read now", function()
+T.test("bex rules: Horrors reach is cast range only (no blob radius; maintainer 2026-12-14)", function()
 	local R = rules()
-	T.eq(R.HorrorsReachMax(900, 275), 1100, "no Aether Lens")
-	T.eq(R.HorrorsReachMax(1100, 275), 1300, "Aether Lens")
-	-- impact_radius has affected_by_aoe_increase 1: a wider radius reaches farther (t=3380: reach=1349 at range 1100).
-	T.eq(R.HorrorsReachMax(1100, 324), 1349, "an AoE bonus on top")
-	T.eq(R.HorrorsReach(1349, 1100, 324), true, "1349 is inside that reach")
+	T.eq(R.HorrorsReachMax(900, 275), 900, "no Aether Lens: cast range only")
+	T.eq(R.HorrorsReachMax(1100, 275), 1100, "Aether Lens: still cast range only")
+	T.eq(R.HorrorsReachMax(1100, 324), 1100, "wider impact_radius does not extend the gate")
+	T.eq(R.HorrorsReach(900, 900, 275), true, "on cast range")
+	T.eq(R.HorrorsReach(901, 900, 275), false, "1 past cast range: no harass")
+	T.eq(R.HorrorsReach(1100, 900, 275), false, "old edge reach (1100) is out")
+end)
+
+T.test("bex rules: farm Cosmic Horrors needs creeps and mana, not a hero", function()
+	local R = rules()
+	T.eq(R.FarmHorrors({ creeps = 3, canSpend = true }), true, "3 creeps and mana")
+	T.eq(R.FarmHorrors({ creeps = 2, canSpend = true }), false, "two creeps are no wave")
+	T.eq(R.FarmHorrors({ creeps = 4, canSpend = false }), false, "no mana")
+	T.eq(R.HorrorsOrderOk("farm", 0), true, "farm with heroes=0 is fine")
 end)
 
 T.test("bex rules: hold Cosmic Horrors when the wanted spot is far past its reach", function()
@@ -1677,7 +1686,7 @@ T.test("bex rules: harass / lane-combo Cosmic Horrors need a hero in the impact 
 	local R = rules()
 	T.eq(R.HorrorsNeedsHero("harass"), true, "harass needs a hero")
 	T.eq(R.HorrorsNeedsHero("lane-combo"), true, "lane-combo needs a hero")
-	T.eq(R.HorrorsNeedsHero("farm"), false, "farm is Shriek-only")
+	T.eq(R.HorrorsNeedsHero("farm"), false, "farm Horrors/Shriek need no hero")
 	T.eq(R.HorrorsNeedsHero("chip"), false, "chip uses its own pick")
 	T.eq(R.HorrorsOrderOk("harass", 0), false, "harass with heroes=0 refused")
 	T.eq(select(2, R.HorrorsOrderOk("harass", 0)), "no-hero", "why=no-hero")
@@ -2617,8 +2626,8 @@ T.test("bex rules: game 130 - no combo in a fight the retreat read calls lost, o
 	T.eq(R.ComboGate({ closeHeroes = 1 }), "close", "an enemy hero within 600")
 	T.eq(R.ToDie(600, 900), 2.0, "600 HP against 300 per second")
 	T.eq(R.ToDie(600, 0), nil, "nothing hits her")
-	T.eq(R.HorrorsReach(1100, 900, 275), true, "1100: the circle's edge, 65 inside")
-	T.eq(R.HorrorsReach(1110, 900, 275), false, "1110: too close to the edge")
+	T.eq(R.HorrorsReach(900, 900, 275), true, "900: on cast range")
+	T.eq(R.HorrorsReach(1100, 900, 275), false, "1100: past cast range (blob no longer stretches)")
 end)
 
 T.test("bex: game 130 - no combo with an enemy hero within 600 of her", function()
@@ -2783,7 +2792,7 @@ T.test("bex: the combo ends when every latch snapped before the pull", function(
 	T.eq(bot._castHoldUntil == nil or bot._castHoldUntil < 3.7, true, "the hold released")
 end)
 
-T.test("bex: Cosmic Horrors reaches a laner 1100 away with the circle's edge (maintainer, 2026-12-13)", function()
+T.test("bex: Cosmic Horrors does not harass a laner past cast range (maintainer, 2026-12-14)", function()
 	local X = loadBex()
 	local bot, orders = ready({ "bex_cosmic_horrors" })
 	manaBex(bot, 450, 500)
@@ -2795,25 +2804,22 @@ T.test("bex: Cosmic Horrors reaches a laner 1100 away with the circle's edge (ma
 		orders[#orders + 1] = ability:GetName()
 		spots[#spots + 1] = loc
 	end
-	Stub.teams[GetOpposingTeam()][1]._loc = bot._loc + Vector(1100, 0, 0)
+	-- Inside cast range: harass still fires.
+	Stub.teams[GetOpposingTeam()][1]._loc = bot._loc + Vector(850, 0, 0)
 	X.SkillsComplement()
-	T.eq(orders[1], "bex_cosmic_horrors", "the root goes out")
-	T.near(GetUnitToLocationDistance(bot, spots[1]), 890, 1, "aimed 10 inside the 900 cast range")
-	T.ok(
-		printed(
-			"cosmic%-horrors why=harass heroes=1 dist=890 reach=1100 range=900 radius=275 max=1100 over=%-?0 solo=yes$"
-		),
-		"the line names the reach, the cast range and radius read now, and the overshoot"
-	)
+	T.eq(orders[1], "bex_cosmic_horrors", "in cast range: the root goes out")
+	T.near(GetUnitToLocationDistance(bot, spots[1]), 850, 1, "aimed at the laner")
+	T.ok(printed("cosmic%-horrors why=harass .* max=900"), "max= is cast range only")
+	-- Old blob-edge distance (1100): no harass.
 	local X2 = loadBex()
 	local bot2, orders2 = ready({ "bex_cosmic_horrors" })
 	manaBex(bot2, 450, 500)
 	bot2.GetActiveMode = function()
 		return BOT_MODE_LANING
 	end
-	Stub.teams[GetOpposingTeam()][1]._loc = bot2._loc + Vector(1150, 0, 0)
+	Stub.teams[GetOpposingTeam()][1]._loc = bot2._loc + Vector(1100, 0, 0)
 	X2.SkillsComplement()
-	T.eq(#orders2, 0, "1150: out of reach")
+	T.eq(#orders2, 0, "1100: past cast range, no harass (blob radius ignored)")
 end)
 
 -- Maintainer, 2026-12-13: "bex should not engorge enemies that are under madness hitting themselves".
