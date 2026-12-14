@@ -2024,14 +2024,39 @@ local function RoshanRoomSpares(bot)
 	end
 	return spares
 end
+-- True while this team's Aegis claim is still open (not yet aegis-taken) or the Aegis is on the ground.
+local function AegisStillInPlay(bot)
+	local state = aegisClaims[GetTeam()]
+	if state ~= nil and not state.reported and (state.unit == bot or DotaTime() - (state.lastSeen or -99) <= 5) then
+		return true
+	end
+	for _, drop in pairs(GetDroppedItemList() or {}) do
+		if drop ~= nil and drop.item ~= nil and not drop.item:IsNull() and drop.item:GetName() == "item_aegis" then
+			return true
+		end
+	end
+	return false
+end
+local function AegisOnGround()
+	for _, drop in pairs(GetDroppedItemList() or {}) do
+		if drop ~= nil and drop.item ~= nil and not drop.item:IsNull() and drop.item:GetName() == "item_aegis" then
+			return true
+		end
+	end
+	return false
+end
 -- The dropped item to fetch next, as an entry of GetDroppedItemList, or nil. Entries that are done leave the
 -- list here: back in the bag (picked-up), gone from the ground, out of time, or no room for it (why=no-room).
+-- An Aegis aside that never left a main slot is not "picked-up" (match 9142687804): keep it for drop-again.
 local function RoshanReturnTarget(bot)
 	local pending = bot._roshReturn
 	if pending == nil then
 		return nil
 	end
 	local onGround = GetDroppedItemList() or {}
+	local aegisOnGround = AegisOnGround()
+	local claiming = AegisStillInPlay(bot)
+	local hadAegis = Item.HasItem(bot, "item_aegis") or (bot._roshAside ~= nil and bot._roshAside.hadAegis == true)
 	for index = #pending, 1, -1 do
 		local entry = pending[index]
 		local found = nil
@@ -2050,18 +2075,29 @@ local function RoshanReturnTarget(bot)
 			end
 		end
 		local age = DotaTime() - entry.at
-		local back = found == nil and age > 1 and bot:FindItemSlot(entry.name) >= 0
-		if found == nil and age > 1 and not back and entry.missingSince == nil then
-			entry.missingSince = DotaTime()
-		elseif found ~= nil then
+		local slot = bot:FindItemSlot(entry.name)
+		local holdWhy = RoshanDropRules.AsideHoldWhy({
+			forAegis = entry.forAegis == true,
+			hadAegis = hadAegis,
+			slot = slot,
+			aegisOnGround = aegisOnGround,
+			claiming = claiming,
+		})
+		local back = found == nil and age > 1 and slot >= 0
+		if holdWhy ~= nil then
+			-- Still making room for the Aegis: do not clear (failed drop looks like "back in the bag"), and do not
+			-- fetch the aside item until the Aegis is held (pick Aegis first).
 			entry.missingSince = nil
-		end
-		if back or (entry.missingSince ~= nil and DotaTime() - entry.missingSince >= ROSHAN_MISSING_GRACE) then
+			entry.drop = nil
+		elseif back or (entry.missingSince ~= nil and DotaTime() - entry.missingSince >= ROSHAN_MISSING_GRACE) then
 			-- A second after the drop order the item is on the ground; not there any more and back in the bag means
 			-- picked up. Neither on the ground nor in the bag for ROSHAN_MISSING_GRACE means taken by someone else.
 			RoshanReturnDone(bot, entry, back, "gone")
 			table.remove(pending, index)
 		elseif found == nil and age > 1 then
+			if entry.missingSince == nil then
+				entry.missingSince = DotaTime()
+			end
 			entry.drop = nil
 		elseif age > ROSHAN_RETURN_SECONDS then
 			RoshanReturnDone(bot, entry, false, "timeout")
@@ -2070,6 +2106,7 @@ local function RoshanReturnTarget(bot)
 			RoshanReturnDone(bot, entry, false, "too-far")
 			table.remove(pending, index)
 		elseif found ~= nil then
+			entry.missingSince = nil
 			entry.drop = found
 		else
 			entry.drop = nil
@@ -2237,6 +2274,18 @@ local function RoshanRestoreDue(bot)
 	end
 	local slot = bot:FindItemSlot(aside.name)
 	local age = DotaTime() - aside.at
+	-- Match 9142687804: do not clear aside with already-main/gone while the Aegis claim is still open or the Aegis
+	-- is on the ground (a failed drop leaves the item in a main slot; clearing kills drop-again).
+	local holdWhy = RoshanDropRules.AsideHoldWhy({
+		forAegis = true,
+		hadAegis = aside.hadAegis == true,
+		slot = slot,
+		aegisOnGround = AegisOnGround(),
+		claiming = AegisStillInPlay(bot),
+	})
+	if holdWhy ~= nil then
+		return nil
+	end
 	local endWhy = nil
 	if slot < 0 then
 		endWhy = "gone"
@@ -2491,10 +2540,15 @@ function Item.TryPickupRoshanDrop(bot)
 		end
 		-- An item already put down for it that is still in a main slot: the drop order didn't go through (game 084,
 		-- 50:27: Weaver dropped a Wraith Band and, 3s later, a Magic Wand for one Aegis). The same item goes down
-		-- again instead of a second one.
+		-- again instead of a second one. An Aegis aside is retried past the usual return window while the claim is
+		-- still open (match 9142687804: clearing the entry early left no drop-again).
 		for _, entry in ipairs(bot._roshReturn or {}) do
+			local awaitingAegis = entry.forAegis
+				and not entry.restore
+				and not Item.HasItem(bot, "item_aegis")
+				and not (bot._roshAside ~= nil and bot._roshAside.hadAegis)
 			local slot = not entry.restore
-					and DotaTime() - entry.at <= ROSHAN_RETURN_SECONDS
+					and (DotaTime() - entry.at <= ROSHAN_RETURN_SECONDS or awaitingAegis)
 					and bot:FindItemSlot(entry.name)
 				or -1
 			if slot >= 0 and slot <= 5 then
@@ -2503,6 +2557,29 @@ function Item.TryPickupRoshanDrop(bot)
 				bot._roshDropAt = DotaTime()
 				bot:Action_DropItem(bot:GetItemInSlot(slot), bot:GetLocation())
 				return true
+			end
+		end
+		-- Aside tracking survived without a return entry (or the entry was cleared): re-arm drop-again from _roshAside.
+		if
+			bestKind == "aegis"
+			and bot._roshAside ~= nil
+			and not bot._roshAside.hadAegis
+			and not Item.HasItem(bot, "item_aegis")
+		then
+			local asideSlot = bot:FindItemSlot(bot._roshAside.name)
+			if asideSlot >= 0 and asideSlot <= 5 then
+				local asideItem = bot:GetItemInSlot(asideSlot)
+				if asideItem ~= nil then
+					RoshanRoomLog(
+						bot,
+						"drop-again",
+						asideItem:GetName(),
+						string.format(" slot=%d why=still-held", asideSlot)
+					)
+					RoshanRemember(bot, asideItem, { forAegis = true })
+					bot._roshSlotFreeUntil = DotaTime() + ROSH_SLOT_FREE_SECONDS
+					return true
+				end
 			end
 		end
 		-- The item went down but the main slot it left is full again: the engine moved a backpack item into it (game

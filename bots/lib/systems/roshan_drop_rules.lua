@@ -275,4 +275,25 @@ function RoshanDropRules.FetchPlan(waiting, free, spares)
 	return fetch, leave
 end
 
+-- Match 9142687804 ~43:25: the claimer dropped staff_of_wizardry for the Aegis, the drop never landed (still in a
+-- main slot), and within 1s RoshanReturnTarget treated it as picked-up why=gone; RoshanRestoreDue then cleared the
+-- aside with already-main hadAegis=no, so drop-again never ran and the Aegis was lost. Hold completing an Aegis
+-- aside/return until the bot has held the Aegis, or the Aegis is confirmed gone and the claim is no longer pending.
+-- o: { forAegis, hadAegis, slot (-1 absent, 0-5 main, 6+ pack), aegisOnGround, claiming }.
+-- Returns "still-held" | "await-aegis" to keep the entry, or nil to allow the normal done path.
+function RoshanDropRules.AsideHoldWhy(o)
+	o = o or {}
+	if not o.forAegis or o.hadAegis then
+		return nil
+	end
+	local slot = o.slot or -1
+	if (o.aegisOnGround or o.claiming) and slot >= 0 and slot <= 5 then
+		return "still-held"
+	end
+	if o.aegisOnGround or o.claiming then
+		return "await-aegis"
+	end
+	return nil
+end
+
 return RoshanDropRules

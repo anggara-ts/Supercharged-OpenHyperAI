@@ -327,3 +327,29 @@ T.test("aegis rules: the item put aside is the cheapest it can spare, a keep ite
 		"a free main slot: nothing to put aside"
 	)
 end)
+
+T.test("aegis rules: aside return holds until the Aegis was held or the claim ends", function()
+	-- Match 9142687804: failed drop left staff in a main slot; clearing it as picked-up lost the Aegis.
+	local R = rules()
+	T.eq(
+		R.AsideHoldWhy({ forAegis = true, hadAegis = false, slot = 4, aegisOnGround = true, claiming = true }),
+		"still-held",
+		"main slot while Aegis in play"
+	)
+	T.eq(
+		R.AsideHoldWhy({ forAegis = true, hadAegis = false, slot = -1, aegisOnGround = false, claiming = true }),
+		"await-aegis",
+		"claim still open"
+	)
+	T.eq(
+		R.AsideHoldWhy({ forAegis = true, hadAegis = false, slot = 4, aegisOnGround = false, claiming = false }),
+		nil,
+		"claim over and Aegis gone: may clear"
+	)
+	T.eq(
+		R.AsideHoldWhy({ forAegis = true, hadAegis = true, slot = 7, aegisOnGround = false, claiming = false }),
+		nil,
+		"after hadAegis: restore path may run"
+	)
+	T.eq(R.AsideHoldWhy({ forAegis = false, hadAegis = false, slot = 4, claiming = true }), nil, "not an Aegis aside")
+end)

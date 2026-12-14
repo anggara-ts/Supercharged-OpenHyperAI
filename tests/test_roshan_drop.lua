@@ -358,6 +358,37 @@ T.test("roshan drop: a drop that didn't go through is repeated with the same ite
 	T.ok((unit._roshSlotFreeUntil or -99) > Stub.time, "no swap into the freed slot meanwhile")
 end)
 
+T.test("roshan drop: a failed Aegis drop is not cleared as picked-up before the Aegis is held", function()
+	-- Match 9142687804 ~43:25: staff_of_wizardry still in main (slot=4); room picked-up why=gone then
+	-- aegis-restore already-main hadAegis=no; aegis-taken lost=yes. The Aegis left the drop list for a second
+	-- while the claim was still open.
+	local unit, Item, world = scene(FULL_MAIN, { "item_ward_observer" })
+	world.putOnGround("item_aegis")
+	local loc = world.ground[1].location
+	Item.AegisClaim(loc)
+	Stub.time = 2605
+	Item.TryPickupRoshanDrop(unit)
+	T.eq(world.orders[#world.orders], "drop item_magic_wand", "drop ordered")
+	world.pending = nil
+	world.ground = {}
+	Stub.time = 2609
+	Item.TryPickupRoshanDrop(unit)
+	T.eq(world.printed("room picked%-up"), 0, "not counted as picked up while the claim is open")
+	T.eq(world.printed("aegis%-restore"), 0, "aside not cleared")
+	T.eq(world.printed("aegis%-aside%-clear"), 0, "aside not cleared")
+	T.ok(unit._roshAside ~= nil, "aside kept")
+	T.ok(unit._roshReturn ~= nil and #unit._roshReturn > 0, "return entry kept for drop-again")
+	world.putOnGround("item_aegis")
+	Stub.time = 2610
+	Item.TryPickupRoshanDrop(unit)
+	T.eq(world.orders[#world.orders], "drop item_magic_wand", "drop-again once the Aegis is visible again")
+	T.eq(world.printed("room drop%-again magic_wand .* why=still%-held"), 1, "logged")
+	world.land()
+	Stub.time = 2614
+	Item.TryPickupRoshanDrop(unit)
+	T.eq(world.orders[#world.orders], "pick item_aegis", "Aegis after the slot is free")
+end)
+
 T.test("roshan drop: with enemy heroes at our Ancient only Roshan items close by count", function()
 	-- Game 085, 59:00: team roam's ancient-threat gate skipped the whole Roshan drop desire (maxRange now).
 	local unit, Item, world = scene(FULL_MAIN, {})
