@@ -160,13 +160,32 @@ T.test("familiars: found in UNIT_LIST_ALLIED_OTHER when UNIT_LIST_ALLIES holds n
 	T.ok(found == familiar, "found")
 	T.eq(count, 1, "one familiar")
 	T.eq(source, "allied-other", "the list that held it")
-	Familiars.NoteSummon()
+	Familiars.NoteSummon(owner)
 	T.stub.time = 903
 	Familiars.ProbeIfDue(owner)
 	T.ok(
 		printedWith("[SHy-VISAGE]", "familiar-probe", "allied-other:1(fam 1)", "npc_dota_visage_familiar1="),
 		"probe line"
 	)
+end)
+
+T.test("familiars: found in UNIT_LIST_ALL when other lists are empty (game 141)", function()
+	local owner = T.stub.reset({ hero = "npc_dota_hero_visage", time = 900 })
+	local Familiars = require(GetScriptDirectory() .. "/lib/hero/minion_lib/familiars")
+	local familiar = visageFamiliar(owner, 200)
+	owner.GetNearbyCreeps = function()
+		return {}
+	end
+	GetUnitList = function(list)
+		if list == UNIT_LIST_ALL then
+			return { familiar }
+		end
+		return {}
+	end
+	local found, count, source = Familiars.ClosestFamiliar(owner)
+	T.ok(found == familiar, "found")
+	T.eq(count, 1, "one familiar")
+	T.eq(source, "all", "the list that held it")
 end)
 
 T.test("minion abilities: hidden and passive slots leave no gap", function()

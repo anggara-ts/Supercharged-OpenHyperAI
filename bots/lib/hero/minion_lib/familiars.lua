@@ -228,6 +228,8 @@ local function FamiliarLists()
 		{ "allies", UNIT_LIST_ALLIES },
 		{ "allied-other", UNIT_LIST_ALLIED_OTHER },
 		{ "allied-creeps", UNIT_LIST_ALLIED_CREEPS },
+		-- Game 141: familiars still missing from the lists above; scan everything as a fallback.
+		{ "all", UNIT_LIST_ALL },
 	}
 end
 local function UnitsOf(owner, listName, list)
@@ -263,9 +265,11 @@ end
 -- Visage summoned: the next X.ProbeIfDue logs the unit lists once.
 local summonedAt = nil
 local probeLogged = false
-function X.NoteSummon()
-	if summonedAt == nil then
-		summonedAt = DotaTime()
+function X.NoteSummon(owner)
+	summonedAt = DotaTime()
+	local _, count = X.ClosestFamiliar(owner or bot)
+	if count == 0 then
+		probeLogged = false
 	end
 end
 -- [SHy-VISAGE] familiar-probe: once per game, 2s+ after the first summon: unit count of each list, how many of

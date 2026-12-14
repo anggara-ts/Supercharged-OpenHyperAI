@@ -178,8 +178,18 @@ function X.SkillsComplement()
 	end
 	summonFamiliarsDesire = X.ConsiderSummonFamiliars()
 	if summonFamiliarsDesire > 0 then
+		pcall(
+			print,
+			string.format(
+				"[SHy-VISAGE] t=%.0f visage summon-order cd=%.1f mana=%d channel=%s",
+				DotaTime(),
+				summonFamiliarsAbility:GetCooldownTimeRemaining(),
+				bot:GetMana(),
+				tostring(bot:IsChanneling())
+			)
+		)
 		bot:Action_UseAbility(summonFamiliarsAbility)
-		Familiars.NoteSummon()
+		Familiars.NoteSummon(bot)
 		return
 	end
 end
