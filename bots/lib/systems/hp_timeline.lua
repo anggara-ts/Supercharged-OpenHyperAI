@@ -87,6 +87,19 @@ function X.Hitters(bot, creep, attackersEnemy, late)
 	return hitters, heroes
 end
 
+-- The allied heroes' last hits (a last hit) or denies (a deny), the bot left out: who took a creep the bot lost
+-- (by=ally). GetTeamMember takes a team slot 1..5.
+local function alliesTaken(bot, deny)
+	local total = 0
+	for slot = 1, 5 do
+		local ally = GetTeamMember(slot)
+		if ally ~= nil and ally ~= bot and not ally:IsNull() then
+			total = total + (deny and ally:GetDenies() or ally:GetLastHits())
+		end
+	end
+	return total
+end
+
 local function inRange(bot, creep)
 	local range = bot:GetAttackRange()
 	local ranged = range > 320 or bot:GetUnitName() == "npc_dota_hero_templar_assassin"
@@ -149,6 +162,7 @@ function X.Note(bot, creep, info)
 		range = bot:GetAttackRange(),
 		inRange = inRange(bot, creep) and 1 or 0,
 		count0 = deny and bot:GetDenies() or bot:GetLastHits(),
+		allies0 = alliesTaken(bot, deny),
 	}
 end
 
@@ -156,16 +170,27 @@ local function finite(x)
 	return (x == nil or x == math.huge) and 99 or x
 end
 
+-- by=: who took the creep: self, ally (an allied hero's last hit or deny), other (an enemy hero, a creep or a tower:
+-- the bot API reads no enemy last hits), or - (it lived past the horizon).
 local function report(bot, rec, real)
 	local ours = 0
+	local by = "-"
 	if real ~= -1 then
-		local now = rec.kind == "deny" and bot:GetDenies() or bot:GetLastHits()
+		local deny = rec.kind == "deny"
+		local now = deny and bot:GetDenies() or bot:GetLastHits()
 		ours = now > rec.count0 and 1 or 0
+		if ours == 1 then
+			by = "self"
+		elseif alliesTaken(bot, deny) > rec.allies0 then
+			by = "ally"
+		else
+			by = "other"
+		end
 	end
 	pcall(
 		print,
 		string.format(
-			"[SHy-LH] t=%.0f %s eta-check kind=%s at=%s old=%s new=%s walk=%d T=%.2f De=%.2f Dl=%.2f old-death=%.2f real=%.2f ours=%d hp=%d A=%d hpTe=%d hpTl=%d hpTreal=%d hitters=%d heroes=%d dist=%d range=%d inrange=%d",
+			"[SHy-LH] t=%.0f %s eta-check kind=%s at=%s old=%s new=%s walk=%d T=%.2f De=%.2f Dl=%.2f old-death=%.2f real=%.2f ours=%d by=%s hp=%d A=%d hpTe=%d hpTl=%d hpTreal=%d hitters=%d heroes=%d dist=%d range=%d inrange=%d",
 			DotaTime(),
 			heroName(bot),
 			rec.kind,
@@ -179,6 +204,7 @@ local function report(bot, rec, real)
 			rec.oldDeath ~= nil and finite(rec.oldDeath) or -1,
 			real,
 			ours,
+			by,
 			rec.hp,
 			rec.A,
 			rec.hpTe,
