@@ -71,3 +71,38 @@ T.test("OHA_MUTED keeps the lines still under watch", function()
 	restore()
 	T.eq(#printed, #KEPT, "kept lines printed")
 end)
+
+T.test("a team with a repeated hero: the bot's own lines name its position", function()
+	local jug = "npc_dota_hero_juggernaut"
+	Stub.reset({ hero = jug, allies = { jug, jug, jug, jug, jug } })
+	require(GetScriptDirectory() .. "/lib/systems/global_overrides")
+	local printed = {}
+	local raw = _G.OHA_RAW_PRINT
+	_G.OHA_RAW_PRINT = function(msg)
+		printed[#printed + 1] = msg
+	end
+	GetBot().assignedRole = 2
+	print("[SHy-LH] t=42 juggernaut got creep-hp=40")
+	print("[SHy-CS] t=600 juggernaut lh=36 dn=4 lvl=7 nw=3100")
+	print("[SHy-LANE] t=50 juggernaut_x skip")
+	print("[SHy-HARASS] t=83 lion engage target=juggernaut")
+	_G.OHA_RAW_PRINT = raw
+	T.eq(printed[1], "[SHy-LH] t=42 juggernaut.p2 got creep-hp=40", "own line tagged")
+	T.eq(printed[2], "[SHy-CS] t=600 juggernaut.p2 lh=36 dn=4 lvl=7 nw=3100", "creep score tagged")
+	T.eq(printed[3], "[SHy-LANE] t=50 juggernaut_x skip", "another name left alone")
+	T.eq(printed[4], "[SHy-HARASS] t=83 lion engage target=juggernaut", "another hero's line left alone")
+end)
+
+T.test("no repeated hero: lines stay as they are", function()
+	Stub.reset({ hero = "npc_dota_hero_lich" })
+	require(GetScriptDirectory() .. "/lib/systems/global_overrides")
+	local printed = {}
+	local raw = _G.OHA_RAW_PRINT
+	_G.OHA_RAW_PRINT = function(msg)
+		printed[#printed + 1] = msg
+	end
+	GetBot().assignedRole = 5
+	print("[SHy-LH] t=42 lich got creep-hp=40")
+	_G.OHA_RAW_PRINT = raw
+	T.eq(printed[1], "[SHy-LH] t=42 lich got creep-hp=40", "unchanged")
+end)

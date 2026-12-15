@@ -72,6 +72,52 @@ local OHA_MUTED = {
 	-- lines still print (rare decisions / read by open issues #165, #307).
 	"^%[SHy%-DANGER%] t=%S+ %S+ farm%-skip", -- 1622 lines in game 095
 }
+-- A team with the same hero more than once (a mirror lineup, Allow_Repeated_Heroes): the bot's own hero name right
+-- after t= in its [SHy-*] lines gets its position, "juggernaut" -> "juggernaut.p2" (maintainer, 2026-12-15: game
+-- 158's five Juggernauts per side could not be told apart in the log). Worked out once per bot when its position is
+-- set (bot.assignedRole); false: no repeat, the line stays as it is. A line about another unit is left alone.
+local function heroPositionTag(bot)
+	local tag = bot._logHeroTag
+	if tag ~= nil then
+		return tag
+	end
+	if bot.assignedRole == nil then
+		return false
+	end
+	local name = bot:GetUnitName()
+	local same = 0
+	for _, playerId in ipairs(GetTeamPlayers(bot:GetTeam()) or {}) do
+		if GetSelectedHeroName(playerId) == name then
+			same = same + 1
+		end
+	end
+	tag = same > 1 and { short = (string.gsub(name, "npc_dota_hero_", "")), pos = bot.assignedRole } or false
+	bot._logHeroTag = tag
+	return tag
+end
+local function tagHeroPosition(msg)
+	local okBot, bot = pcall(GetBot)
+	if not okBot or bot == nil or type(bot) ~= "table" and type(bot) ~= "userdata" then
+		return msg
+	end
+	local okTag, tag = pcall(heroPositionTag, bot)
+	if not okTag or not tag then
+		return msg
+	end
+	local _, prefixEnd = string.find(msg, "^%[SHy%-[%w_]+%] t=%S+ ")
+	if prefixEnd == nil then
+		return msg
+	end
+	local nameEnd = prefixEnd + #tag.short
+	if string.sub(msg, prefixEnd + 1, nameEnd) ~= tag.short then
+		return msg
+	end
+	local after = string.sub(msg, nameEnd + 1, nameEnd + 1)
+	if after ~= "" and after ~= " " then
+		return msg
+	end
+	return string.sub(msg, 1, nameEnd) .. ".p" .. tostring(tag.pos) .. string.sub(msg, nameEnd + 1)
+end
 if _G.OHA_RAW_PRINT == nil then
 	_G.OHA_RAW_PRINT = print
 	print = function(msg, ...)
@@ -81,6 +127,7 @@ if _G.OHA_RAW_PRINT == nil then
 					return
 				end
 			end
+			msg = tagHeroPosition(msg)
 		end
 		return _G.OHA_RAW_PRINT(msg, ...)
 	end

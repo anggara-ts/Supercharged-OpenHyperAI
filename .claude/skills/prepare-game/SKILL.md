@@ -15,6 +15,12 @@ Rules: `AGENTS.md` (workflow steps 4-6). Checklist:
    `bots/customize/general.lua` stays as it is.
 3. **Lineup:** `node tools/verify.js lineup`, then `lineup --suggest`; apply with `--write` only into free slots
    (Random / unset / "can free"); if none are free, the hero waits for a later game.
+   **Bot names:** always name the test bots by position (maintainer, 2026-12-15), in the local
+   `bots/customize/general.lua` only: `Customize.Radiant_Names = { "pos1", "pos2", "pos3", "pos4", "pos5" }`, the same
+   for `Customize.Dire_Names` when our script plays Dire. The scoreboard and the hero bars then show each bot's
+   position, so a live note can say "pos2 at 3:10" even when a lineup repeats a hero. The logs carry the position by
+   themselves when a team repeats a hero (`juggernaut.p2`, `bots/lib/systems/global_overrides.lua`). A sparring
+   opponent's own script (MudBot) names its bots itself.
 4. **Copy the build into Dota** (last, after the lineup is final): `node tools/export-bots.js --test-game`, run in
    the main clone. It copies only the bot scripts of `HEAD` (`test/next`), plus the uncommitted lineup and a
    `bots/customize/build_info.lua` for that commit, into `vscripts/bots`, so `[SHy-BUILD]` names the build and editing
