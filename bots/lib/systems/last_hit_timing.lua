@@ -466,7 +466,7 @@ local function classifyNow(bot, st)
 		delay,
 		skippedKill
 	)
-	return class, predictedHp, ourHit
+	return class, predictedHp, ourHit, delay
 end
 
 -- Per-minute counts for the [SHy-LH] minute summary.
@@ -835,14 +835,31 @@ function X.SwingDecided(bot)
 	return GameTime() <= st.windupAt + pointTime + SWING_LAUNCH_SLACK
 end
 
--- The laning Think's step for X.SwingDecided: keeps the swing armed and returns true (the Think then gives no order).
--- Counted once per swing in the minute line's swing-kept=.
+-- The laning Think's step for X.SwingDecided and X.SureAttack: keeps the swing or the sure attack armed and returns
+-- true (the Think then gives no order). Counted once per swing in the minute line's swing-kept=.
 function X.KeepDecided(bot)
-	if not X.SwingDecided(bot) then
+	local sure = not X.SwingDecided(bot) and X.SureAttack(bot)
+	if not sure and not X.SwingDecided(bot) then
 		return false
 	end
 	local st = bot._lhTiming
 	st.armedAt = GameTime()
+	-- The keep of a sure attack applied (not only noted): once per hit, with the target the engine reports.
+	if sure and not st.sureHeldLogged then
+		st.sureHeldLogged = true
+		throttledLog(
+			bot,
+			"keepSureHeld",
+			"[SHy-LH] t=%.0f %s keep-sure-held kind=%s creep-hp=%d left=%.2f target=%s dist=%d",
+			DotaTime(),
+			heroName(bot),
+			st.kind or "lh",
+			st.creep:GetHealth(),
+			st.sureUntil - GameTime(),
+			bot:GetAttackTarget() == st.creep and "creep" or "none",
+			GetUnitToUnitDistance(bot, st.creep)
+		)
+	end
 	if not st.keptCounted then
 		st.keptCounted = true
 		local stats = X.Stats(bot)
@@ -851,9 +868,55 @@ function X.KeepDecided(bot)
 	return true
 end
 
--- The creep (and backup core) of the hit being timed now (X.IsTiming), else nil.
+-- An attack this timing ordered on a sure read (watchWalk: the walk-in's hit became sure), for SURE_KEEP_SLACK s past
+-- its predicted landing (game 157: 21 of 22 deny walk-ins whose sure attack the next laning Think dropped were lost,
+-- [SHy-LH] walk-end why=rethink-none phase=attack last=sure; the deny pick's walk-late rule had dropped them: 30 deny
+-- dropped drop=walk-late in game 157, 31 in game 158). The laning Think keeps it (X.KeepDecided) and the deny pick does
+-- not skip or drop it (deny_timing.lua X.Pick) until the wind-up starts (then the wind-up watch decides), the creep
+-- dies, or the time is up.
+local SURE_KEEP_SLACK = 0.3
+function X.NoteSure(bot, st, delay)
+	-- Set once per armed hit: a later sure read does not move the window (the keep always ends).
+	if st.sureUntil ~= nil then
+		return
+	end
+	st.sureAt = GameTime()
+	st.sureUntil = st.sureAt + (type(delay) == "number" and delay or 0.5) + SURE_KEEP_SLACK
+	throttledLog(
+		bot,
+		"keepSure",
+		"[SHy-LH] t=%.0f %s keep-sure kind=%s creep-hp=%d eta=%.2f dist=%d",
+		DotaTime(),
+		heroName(bot),
+		st.kind or "lh",
+		st.creep:GetHealth(),
+		type(delay) == "number" and delay or -1,
+		GetUnitToUnitDistance(bot, st.creep)
+	)
+end
+
+-- True while the bot's attack ordered on a sure read (X.NoteSure) is still on its way: the wind-up has not started,
+-- the creep lives and the bot attacks nothing else (whether GetAttackTarget names the creep during the walk, before
+-- the wind-up, is unverified: nil is accepted). creep: only for this creep (nil: any).
+function X.SureAttack(bot, creep)
+	local st = bot._lhTiming
+	if
+		st == nil
+		or st.sureUntil == nil
+		or st.phase ~= "attack"
+		or GameTime() > st.sureUntil
+		or (creep ~= nil and st.creep ~= creep)
+		or not Fu.IsValid(st.creep)
+	then
+		return false
+	end
+	local target = bot:GetAttackTarget()
+	return target == nil or target == st.creep
+end
+
+-- The creep (and backup core) of the hit being timed now (X.IsTiming, or a sure attack on its way), else nil.
 function X.TimedHit(bot)
-	if not X.IsTiming(bot) then
+	if not X.IsTiming(bot) and not X.SureAttack(bot) then
 		return nil, nil
 	end
 	local st = bot._lhTiming
@@ -1200,11 +1263,12 @@ local function watchWalk(bot, st)
 		st.walkLast = "backup-wait"
 		return false
 	end
-	local kind = classifyNow(bot, st)
+	local kind, _, _, delay = classifyNow(bot, st)
 	st.walkLast = kind == "early" and "early-far" or kind or "wait"
 	if kind == "sure" then
 		bot:Action_AttackUnit(st.creep, true)
 		st.phase = "attack"
+		X.NoteSure(bot, st, delay)
 		return true
 	end
 	if

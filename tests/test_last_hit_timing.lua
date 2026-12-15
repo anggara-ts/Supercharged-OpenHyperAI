@@ -1021,3 +1021,31 @@ T.test("wind-up: a deny counts the enemy heroes' coming hits at the last look on
 	T.eq(bot._lhTiming.heroHitCounted, 20, "the counted damage is kept for the deny line's hero-hit=")
 	T.eq(#state.orders, 0, "no cancel")
 end)
+
+T.test("a walk-in's sure attack is kept by the next laning Think until its landing", function()
+	local _, Timing, bot, creep, state = setup(40)
+	Stub.time = 1300
+	local ordered = false
+	bot.Action_AttackUnit = function()
+		ordered = true
+		state.orders[#state.orders + 1] = "attack"
+	end
+	bot.GetAttackTarget = function()
+		return ordered and creep or nil
+	end
+	Timing.Arm(bot, creep, { damage = 45, allowEarly = false, walk = true })
+	Stub.time = Stub.time + 1 / 30
+	Timing.Tick(bot)
+	T.eq(state.orders[#state.orders], "attack", "the walk-in attacks once the hit is sure")
+	T.ok(Timing.SureAttack(bot, creep), "a sure attack on its way")
+	T.eq(Timing.TimedHit(bot), creep, "counted as the hit being timed")
+	-- The next laning Think does not pick the creep (game 157: the deny pick's walk-late rule): it keeps the attack.
+	Stub.time = Stub.time + 0.3
+	Timing.BeginThink(bot)
+	T.ok(Timing.KeepDecided(bot), "kept by the Think")
+	Stub.time = Stub.time + 1 / 30
+	Timing.Tick(bot)
+	T.ok(bot._lhTiming ~= nil, "not dropped at the next Tick")
+	Stub.time = Stub.time + 5
+	T.eq(Timing.SureAttack(bot, creep), false, "past its landing: no longer kept")
+end)

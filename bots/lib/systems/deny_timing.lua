@@ -541,7 +541,9 @@ function X.Pick(bot, creeps, damage, attackRange)
 				if underWay then
 					X.DropWalk(bot, creep, "kept-harassed")
 				end
-			elseif class ~= nil and walk then
+			elseif class ~= nil and walk and not LastHitTiming.SureAttack(bot, creep) then
+				-- A walk-in whose attack the per-frame timing already ordered on a sure read is not skipped or dropped
+				-- here (LastHitTiming.SureAttack; game 157: 21 of 22 dropped that way were lost).
 				local why, heroEta = nil, nil
 				if underWay then
 					why = DenyRules.WalkOnSkip(delay, death, harassed)
