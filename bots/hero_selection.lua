@@ -204,6 +204,34 @@ local function applyForcedPicks(list)
 	end
 	return applied
 end
+-- Spar / mirror lineups: fully forced drafts need stable pos 1..5 (no ShufflePickOrder).
+local function allForcedSlotsFilled(list)
+	if type(list) ~= "table" then
+		return false
+	end
+	for slot = 1, 5 do
+		local name = Utils.TrimString(list[slot] or "")
+		if name == "" or name == "Random" or not Utils.HasValue(allHeroNames, name) then
+			return false
+		end
+	end
+	return true
+end
+local function allForcedSlotsSameHero(list)
+	if type(list) ~= "table" or not (CustomLoader and CustomLoader.Allow_Repeated_Heroes) then
+		return false
+	end
+	if not allForcedSlotsFilled(list) then
+		return false
+	end
+	local heroName = Utils.TrimString(list[1] or "")
+	for slot = 2, 5 do
+		if Utils.TrimString(list[slot] or "") ~= heroName then
+			return false
+		end
+	end
+	return true
+end
 local forcedPickList = nil
 local hasDebugForcedPicks = false
 if CustomLoader then
@@ -767,16 +795,18 @@ end
 local TeamOrder = require(GetScriptDirectory() .. "/lib/systems/team_order")
 local function pickNextBotHero()
 	local teamPlayers = GetTeamPlayers(GetTeam(), true)
-	-- Keep debug force-pick order stable (pos 1..N as listed).
+	-- Keep debug force-pick order stable (pos 1..N as listed); same for five identical forced picks.
+	local pickList = forcedPickList or getForcedPickList(GetTeam())
+	local keepPickOrder = hasDebugForcedPicks or allForcedSlotsFilled(pickList) or allForcedSlotsSameHero(pickList)
 	if
 		not pickOrderShuffled[ownTeamKey]
-		and not hasDebugForcedPicks
+		and not keepPickOrder
 		and not Utils.IsHumanPlayerInTeam(GetTeam())
 		and not IsLanMode()
 	then
 		HeroSelection.ShufflePickOrder(teamPlayers)
 		pickOrderShuffled[ownTeamKey] = true
-	elseif not pickOrderShuffled[ownTeamKey] and hasDebugForcedPicks then
+	elseif not pickOrderShuffled[ownTeamKey] and keepPickOrder then
 		pickOrderShuffled[ownTeamKey] = true
 	end
 	-- Pick for the position the bot will play (#286). teamPlayers is the engine's order and keys the pick times;

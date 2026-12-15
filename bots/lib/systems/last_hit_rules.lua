@@ -370,6 +370,18 @@ function LastHitRules.WalkTooLate(expect, death)
 	return expect > death
 end
 
+-- Grace before WalkTooLate (docs/LANING_LH_DENY_IMPROVEMENT.md phase 1): in-range picks skip walk-late in the mode;
+-- out of range, a sure kill gets a small slack for think jitter.
+function LastHitRules.WalkSlack(walk, class, expect)
+	if not walk then
+		return 0
+	end
+	if class == "sure" and type(expect) == "number" then
+		return math.min(0.25, 0.15 * expect)
+	end
+	return 0
+end
+
 -- Supports deny first (#71, maintainer game 064), but a deny does not stop a last hit the per-frame timing is holding
 -- (a wind-up being watched, holding after a cancel, a release decided) unless the denied creep is worth more
 -- (KIND_VALUE: a flagbearer or siege deny over a melee last hit; the same kind: the last hit, it is our gold).

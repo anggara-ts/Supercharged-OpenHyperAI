@@ -63,6 +63,14 @@ T.test("pick: sure beats early, value beats list order, a walk-in counts less", 
 	T.ok(not R.BetterPick(nearMelee, 0.6, nearMelee, 0.5), "tie: later hit loses")
 end)
 
+T.test("walk slack: none in range; sure walk-in gets grace", function()
+	local R = rules()
+	T.eq(R.WalkSlack(false, "sure", 0.5), 0, "already in range")
+	T.near(R.WalkSlack(true, "sure", 1.0), 0.15, 1e-9, "sure slack capped")
+	T.eq(R.WalkSlack(true, "early", 1.0), 0, "early stays strict")
+	T.ok(not R.WalkTooLate(0.5, 0.6 + R.WalkSlack(true, "sure", 0.5)), "slack opens marginal walk-in")
+end)
+
 T.test("classify: sure / early (1.5 hits) / nil", function()
 	local R = rules()
 	T.eq(R.Classify(40, 45, false, true), "sure", "our hit kills")
