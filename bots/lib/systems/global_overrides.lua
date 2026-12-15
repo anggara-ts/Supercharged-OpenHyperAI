@@ -5,8 +5,8 @@
 local OHA_MUTED = {
 	-- #355: pre-horn river ward skip (830 lines in game 108; effect: no lone pre-horn death).
 	"^%[SHy%-WARD%] t=%S+ %S+ ward%-skip why=pre%-horn",
-	-- #356: melee/short-range creep-aggro pull (72 lines in game 109; effect: SB/Huskar CS not zero-stuck).
-	"^%[SHy%-AGGRO%] t=%S+ %S+ pull",
+	-- #356: the creep-aggro pull's own line ([SHy-AGGRO] pull and pull-result stay: game 109, 3 of 24 pulls turned a
+	-- creep, so whether a pull works is not measured yet).
 	"^%[SHy%-LANE%] t=%S+ %S+ aggro%-pull why=",
 	-- #361: Grip silence in fights (15 silence lines in game 109; effect verified). Keep grip why=kill / skip.
 	"^%[SHy%-EARTHSPIRIT%] t=%S+ grip why=silence",

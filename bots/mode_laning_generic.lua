@@ -140,7 +140,7 @@ local function WatchAggroPull()
 	pcall(
 		print,
 		string.format(
-			"[SHy-AGGRO] t=%.0f %s pull-result switched=%d creeps=%d before=%d gone=%d after=%.1f bait=%s bait-dist=%d near=%s alive=%s",
+			"[SHy-AGGRO] t=%.0f %s pull-result switched=%d creeps=%d before=%d gone=%d after=%.1f bait=%s bait-dist=%d near=%s alive=%s dists=%s",
 			DotaTime(),
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 			switched,
@@ -151,7 +151,8 @@ local function WatchAggroPull()
 			pull.bait,
 			pull.baitDist,
 			tostring(pull.baitDist <= LaneTowerRules.BAIT_NEAR),
-			tostring(bot:IsAlive())
+			tostring(bot:IsAlive()),
+			pull.dists or "-"
 		)
 	)
 end
@@ -1709,9 +1710,13 @@ do
 		end
 		local pullWhy = LaneTowerRules.AggroPullWhy(attackRange, Fu.GetHP(bot), furthestEnemyAttackRange)
 		if pullWhy ~= nil and DotaTime() >= (bot._aggroNextAt or -999) then
+			-- Creeps within their own acquisition range less a pad (LaneTowerRules.InPullRange), not 500 for all.
 			local close = 0
 			for _, creep in pairs(enemyLaneCreeps or {}) do
-				if Fu.IsValid(creep) and GetUnitToUnitDistance(bot, creep) <= 500 then
+				if
+					Fu.IsValid(creep)
+					and LaneTowerRules.InPullRange(GetCreepKind(creep), GetUnitToUnitDistance(bot, creep))
+				then
 					close = close + 1
 				end
 			end
@@ -1747,10 +1752,15 @@ do
 					bot._aggroBackUntil = DotaTime() + 1.5
 					bot._aggroBackTo = Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 350)
 					local baitDist = baitDists[baitIndex]
-					local nearCreeps, before = {}, 0
+					local nearCreeps, before, dists = {}, 0, {}
 					for _, creep in pairs(enemyLaneCreeps or {}) do
-						if Fu.IsValid(creep) and GetUnitToUnitDistance(bot, creep) <= 500 then
+						if
+							Fu.IsValid(creep)
+							and LaneTowerRules.InPullRange(GetCreepKind(creep), GetUnitToUnitDistance(bot, creep))
+						then
+							local creepDist = GetUnitToUnitDistance(bot, creep)
 							nearCreeps[#nearCreeps + 1] = creep
+							dists[#dists + 1] = string.format("%d", creepDist)
 							if creep:GetAttackTarget() == bot then
 								before = before + 1
 							end
@@ -1762,6 +1772,7 @@ do
 						before = before,
 						bait = (string.gsub(bait:GetUnitName(), "npc_dota_hero_", "")),
 						baitDist = baitDist,
+						dists = table.concat(dists, "/"),
 					}
 					pcall(
 						print,
