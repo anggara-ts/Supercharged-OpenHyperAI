@@ -324,4 +324,34 @@ function LaneHarassRules.HoldDesire(raw, time, hp)
 	return LaneHarassRules.ENGAGE_HOLD_DESIRE
 end
 
+-- MudBot F80 + OHA: while recently hero-damaged with enemies near, drop laning desire so retreat and other modes can
+-- win instead of flip-flopping in harass (Workshop lane_stop why=harassed). dist: bot to its lane front; quitHpFloor:
+-- optional HP ratio (Customize or bonus rules): in the laning phase the bot may keep laning at or above it.
+LaneHarassRules.LANE_QUIT_DIST = 700
+LaneHarassRules.LANE_QUIT_HP_FAR = 0.7
+
+function LaneHarassRules.LaneQuitWhy(
+	recentHeroDamage,
+	enemiesNear,
+	stronger,
+	distFromLaneFront,
+	hp,
+	inLanePhase,
+	quitHpFloor
+)
+	if not recentHeroDamage or (enemiesNear or 0) <= 0 then
+		return nil
+	end
+	if
+		not stronger
+		or ((distFromLaneFront or 0) > LaneHarassRules.LANE_QUIT_DIST and (hp or 1) < LaneHarassRules.LANE_QUIT_HP_FAR)
+	then
+		if type(quitHpFloor) == "number" and inLanePhase and type(hp) == "number" and hp >= quitHpFloor then
+			return nil
+		end
+		return "harassed"
+	end
+	return nil
+end
+
 return LaneHarassRules

@@ -523,6 +523,28 @@ function GetDesireRaw()
 			end)
 		end
 	end
+	do
+		local enemiesNear = #Fu.Utils.GetLastSeenEnemyIdsNearLocation(bot:GetLocation(), 800)
+		local laneFront = GetLaneFrontLocation(GetTeam(), botLane, 0)
+		local distLane = GetUnitToLocationDistance(bot, laneFront)
+		local hpRatio = Fu.GetHP(bot)
+		local customize = Customize or {}
+		local quitHp = customize.Lane_Quit_HP
+		local harassQuit = LaneHarassRules.LaneQuitWhy(
+			bot:WasRecentlyDamagedByAnyHero(5.0),
+			enemiesNear,
+			Fu.WeAreStronger(bot, 1200),
+			distLane,
+			hpRatio,
+			bot.isInLanePhase,
+			quitHp
+		)
+		if harassQuit ~= nil then
+			return LanePhase.LogZero(bot, harassQuit, BOT_MODE_DESIRE_NONE, function()
+				return string.format(" hp=%.2f distLane=%d enemies=%d", hpRatio, math.floor(distLane), enemiesNear)
+			end)
+		end
+	end
 	if
 		nearbyEnemies ~= nil
 		and #nearbyEnemies >= 1
@@ -549,7 +571,7 @@ function GetDesireRaw()
 	end
 	-- AI cores contest last hits and denies when a human is supporting them.
 	local bHumanSupport = IsHumanSupportOnTeam()
-	if overrideMode or (IsCoreRole() and bHumanSupport) then
+	if overrideMode or IsCoreRole() then
 		if gameTime <= 9 * 60 then
 			local lastHitCreep, _ = GetBestLastHitCreep(enemyLaneCreeps)
 			local denyCreep = nil
@@ -560,9 +582,9 @@ function GetDesireRaw()
 				-- Supports only get this boost when no core is around.
 				local nCoreRadius = IsSupportRole() and 1000 or 700
 				if Fu.GetPosition(bot) <= 2 or not Fu.IsThereNonSelfCoreNearby(nCoreRadius) then
-					-- A boost (0.6), not a zero: counted as a normal branch by the desire-zero log.
+					-- MudBot-style contest hold: beats rune/outpost ~0.60 without handing everything to attack mode.
 					LanePhase.LogZero(bot, nil)
-					return 0.6
+					return LaneHarassRules.ENGAGE_HOLD_DESIRE
 				end
 			end
 		end
@@ -638,9 +660,18 @@ end
 -- A walk-in whose hit (delay: walk, turn, wind-up, flight) lands after the creep's estimated death to our creeps and
 -- towers (#71, game 064: expect= later than the creep's death in 91 of 120 walk-in misses): not opened, so the bot
 -- picks another creep or a deny ([SHy-LH] walk-skip why=too-late, minute walk-skip=).
-local function WalkInTooLate(creep, delay, backup)
+local function WalkInTooLate(creep, delay, backup, class)
+	if Fu.IsValid(creep) then
+		local pad = creep:GetBoundingRadius() or 0
+		if GetUnitToUnitDistance(bot, creep) <= attackRange + pad then
+			return false
+		end
+	end
+	local walk = Fu.IsValid(creep)
+		and GetUnitToUnitDistance(bot, creep) > attackRange + (creep:GetBoundingRadius() or 0)
 	local ok, death, dps = pcall(LastHitTiming.DeathEta, bot, creep)
-	if not ok or not LastHitRules.WalkTooLate(delay, death) then
+	local slack = LastHitRules.WalkSlack(walk, class, delay)
+	if not ok or not LastHitRules.WalkTooLate(delay, death + slack) then
 		return false
 	end
 	pcall(LastHitTiming.NoteWalkSkip, bot, creep, delay, death, dps, backup)
@@ -730,7 +761,7 @@ function GetBestLastHitCreep(creeps)
 				class = nil
 			end
 			local walk = GetUnitToUnitDistance(bot, creep) > attackRange
-			if class ~= nil and walk and WalkInTooLate(creep, attackDelay, false) then
+			if class ~= nil and walk and WalkInTooLate(creep, attackDelay, false, class) then
 				class = nil
 			end
 			if class ~= nil then
@@ -750,6 +781,44 @@ function GetBestLastHitCreep(creeps)
 					}
 				end
 			end
+		end
+	end
+	-- In range, Fu.WillKillTarget sure kill the Predict pipeline dropped (MudBot-style; keeps Yield and tower rules).
+	if best == nil then
+		for _, creep in pairs(creeps) do
+			if Fu.IsValid(creep) and Fu.CanBeAttacked(creep) then
+				local pad = creep:GetBoundingRadius() or 0
+				if GetUnitToUnitDistance(bot, creep) > attackRange + pad then
+					goto continue_inrange_lh
+				end
+				local attackDelay = Fu.GetAttackProDelayTime(bot, creep)
+				if not Fu.WillKillTarget(creep, damage, DAMAGE_TYPE_PHYSICAL, attackDelay) then
+					goto continue_inrange_lh
+				end
+				local okT, towerShot = pcall(LastHitTiming.TowerShotBefore, bot, creep, attackDelay)
+				towerShot = okT and towerShot or 0
+				if towerShot > 0 and towerShot >= creep:GetHealth() then
+					goto continue_inrange_lh
+				end
+				local yielded = LastHitTiming.Yield(bot, creep, "sure", nil, attackDelay, nil)
+				if yielded ~= "sure" then
+					goto continue_inrange_lh
+				end
+				local kind = GetCreepKind(creep)
+				best = {
+					creep = creep,
+					damage = damage,
+					bonus = false,
+					delay = attackDelay,
+					score = LastHitRules.PickScore(kind, true, false),
+					kind = kind,
+					early = false,
+					turn = Fu.GetTurnTime(bot, creep),
+					allowEarly = allowEarly,
+				}
+				break
+			end
+			::continue_inrange_lh::
 		end
 	end
 	if best ~= nil and best.bonus then
