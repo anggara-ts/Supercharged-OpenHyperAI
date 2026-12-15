@@ -117,6 +117,47 @@ local function LogCreepScore()
 			bot:GetNetWorth()
 		)
 	)
+	-- The enemy heroes' levels next to ours (maintainer, game 161: "add mudbot level by same hero side by side"), from
+	-- the team's first bot only: hero:level(K/D) in the enemy team's player order. The level is GetHeroLevel(playerId)
+	-- (whether it answers for an enemy player is unconfirmed: "?" when it does not), then the level read on the
+	-- hero's handle while we see it ("-" when not seen), so the line shows whether the two agree.
+	local firstBot = nil
+	for _, playerId in ipairs(GetTeamPlayers(GetTeam()) or {}) do
+		if IsPlayerBot(playerId) then
+			firstBot = playerId
+			break
+		end
+	end
+	if firstBot ~= bot:GetPlayerID() then
+		return
+	end
+	local seen = {}
+	for _, enemyHero in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}) do
+		if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) and enemyHero:CanBeSeen() then
+			seen[enemyHero:GetPlayerID()] = enemyHero:GetLevel()
+		end
+	end
+	local parts = {}
+	for _, playerId in ipairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+		local okLevel, level = pcall(GetHeroLevel, playerId)
+		parts[#parts + 1] = string.format(
+			"%s:%s(%s)%d/%d",
+			(string.gsub(GetSelectedHeroName(playerId) or "?", "npc_dota_hero_", "")),
+			okLevel and type(level) == "number" and level > 0 and tostring(level) or "?",
+			seen[playerId] ~= nil and tostring(seen[playerId]) or "-",
+			GetHeroKills(playerId) or 0,
+			GetHeroDeaths(playerId) or 0
+		)
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-CS] t=%.0f %s enemy-levels %s",
+			now,
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			table.concat(parts, " ")
+		)
+	)
 end
 -- [SHy-AGGRO] pull-result (#71, maintainer: "please add the result log, that would be helpful to see if it worked"):
 -- ~0.5s after a pull, how many of the enemy creeps that were within 500 of the bot at the order now attack it.
