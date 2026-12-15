@@ -686,6 +686,12 @@ local function walkEndLog(bot, st, why)
 	if st == nil or not st.walked or st.walkEndLogged or st.released or not Fu.IsInLaningPhase() then
 		return
 	end
+	-- Our attack went out on the frame the creep died (a melee hit kills at the release): Tick drops the timing as
+	-- "dead" before it sees the release, so the release is read here (game 157: 68 of 77 why=dead phase=decided were
+	-- our own last hits and denies).
+	if bot:GetLastAttackTime() > (st.lastAttackSeen or -99) then
+		return
+	end
 	st.walkEndLogged = true
 	local creep = st.creep
 	local alive = creep ~= nil and not creep:IsNull() and creep:IsAlive()
