@@ -286,7 +286,8 @@ T.test("pushed look: a pushed lane, a pool in reach with no enemy hero at it, no
 	T.eq(select(2, look({ pushed = false })), "not-pushed")
 	T.eq(select(2, look({ pulling = true })), "pulling", "a pull already running is not dropped")
 	T.eq(select(2, look({ poolDist = R.PUSHED_LOOK_RANGE + 1 })), "far")
-	T.eq(select(2, look({ poolDist = nil })), "far")
+	local noPool = { pushed = true, pulling = false, poolDist = nil, poolFoes = 0, checked = false }
+	T.eq(select(2, R.PushedLook(noPool)), "far", "no pool")
 	T.eq(select(2, look({ poolFoes = 1 })), "pool-foes")
 	T.eq(select(2, look({ checked = true })), "checked", "a stand already ended at this pool this mark")
 end)
