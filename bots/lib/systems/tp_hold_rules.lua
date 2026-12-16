@@ -401,7 +401,11 @@ end
 -- he died at 9:55: the 0.3 line kept the burst read off. The time to die decides now; BURST_HP only keeps a healthy
 -- bot's TP out of the read (0.6, the hard-retreat's healthy line, a choice).
 TpHoldRules.BURST_HP = 0.6
-TpHoldRules.BURST_HITTERS = 2
+-- Game 184 fix: one hero is enough. 6:08 Sniper (mid, one enemy Sniper on him): `tp-skip why=dies ttd=3.1 hp=0.33
+-- rate=85`, then at 6:09 the 0.5-1.5s loss rate read 0 between two of the enemy Sniper's hits and `tpscroll
+-- why=撤退:2 hp=0.34` went out; he died at 6:11 in the channel. The burst read (the hitter's estimated damage over the
+-- channel) does not fall to 0 between hits, so it now counts a single hero hitting too.
+TpHoldRules.BURST_HITTERS = 1
 function TpHoldRules.RetreatTpBurstDies(hpShare, hp, hitting, burst, window, regen)
 	if (hitting or 0) < TpHoldRules.BURST_HITTERS or (hpShare or 1) >= TpHoldRules.BURST_HP or hp == nil then
 		return false, math.huge
@@ -459,5 +463,31 @@ end
 -- The channel watcher looks for the bot's TP to the fight this long after the TP rule chose it: the cast follows within
 -- a frame or two, then the channel (TP_CHANNEL).
 TpHoldRules.FIGHT_TP_WATCH = TpHoldRules.TP_CHANNEL + 2
+
+-- A retreat TP skipped because the bot dies in the channel (why=dies or burst) stays skipped this long (game 184 fix,
+-- 6:08-6:11 above: the skip let go one second later when the loss rate dipped between two hits). untilAt: the time
+-- the hold ends (nil: none). Returns whether the hold still runs.
+TpHoldRules.DIES_HOLD = 3
+function TpHoldRules.DiesHeld(now, untilAt)
+	return untilAt ~= nil and now ~= nil and now < untilAt
+end
+
+-- A laning-stage retreat TP from a single enemy hero walks to our tower instead (game 184 fix): before 10:00 six
+-- retreat TPs to the fountain (game 183: three), each 60-90s out of the lane; Sniper's at 3:07 (`tpscroll why=撤退:2
+-- hp=0.34 foes=1`) left mid with 0 last hits from 3:00 to 5:00. One hero, enough HP to walk and our tower near: the
+-- tower covers the walk and the bot stays in the lane. s: time (DotaTime), enemies (enemy heroes near the bot),
+-- hp (HP share), towerDist (to our nearest standing tower; nil: none). Returns true when the bot walks.
+TpHoldRules.WALK_TOWER_UNTIL = 600
+TpHoldRules.WALK_TOWER_HP = 0.25
+TpHoldRules.WALK_TOWER_DIST = 2500
+function TpHoldRules.WalkTower(s)
+	if (s.time or 0) >= TpHoldRules.WALK_TOWER_UNTIL or s.enemies ~= 1 then
+		return false
+	end
+	if (s.hp or 0) < TpHoldRules.WALK_TOWER_HP then
+		return false
+	end
+	return s.towerDist ~= nil and s.towerDist <= TpHoldRules.WALK_TOWER_DIST
+end
 
 return TpHoldRules

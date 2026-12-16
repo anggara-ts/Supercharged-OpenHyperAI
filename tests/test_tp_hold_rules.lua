@@ -428,8 +428,10 @@ T.test("tp hold: a retreat TP into a burst from 2+ heroes waits (#328, game 103 
 	-- Huskar at hp 0.27 (about 270 of 1000), Sniper and Dark Willow hitting: their estimate over 3.5s beats his regen.
 	local dies, ttd = R.RetreatTpBurstDies(0.27, 270, 2, 600, 3.5, 8)
 	T.eq(dies, true, "dies inside the channel: " .. ttd)
-	-- The same burst from one hero: the burst rule does not apply.
-	T.eq((R.RetreatTpBurstDies(0.27, 270, 1, 600, 3.5, 8)), false, "one hero hitting")
+	-- The same burst from one hero (game 184 fix, 6:08 Sniper): the burst rule applies too.
+	T.eq(R.BURST_HITTERS, 1)
+	T.eq((R.RetreatTpBurstDies(0.27, 270, 1, 600, 3.5, 8)), true, "one hero hitting")
+	T.eq((R.RetreatTpBurstDies(0.27, 270, 0, 600, 3.5, 8)), false, "nobody hitting")
 	-- Game 104 fix (#328 item 14, 9:51): Huskar at hp 0.35 (about 350 of 1000) into the same burst waits too.
 	T.eq(R.BURST_HP, 0.6)
 	T.eq((R.RetreatTpBurstDies(0.35, 350, 2, 600, 3.5, 8)), true, "hp 0.35 dies inside the channel")
@@ -524,4 +526,24 @@ T.test("tp skip: the no-enemy fountain TP waits under Roshan or a tower (#317, g
 	T.ok(string.find(src, "TpHoldRules.FountainTpHit(", 1, true) ~= nil, "the wrapper asks")
 	T.ok(string.find(src, "bot:GetNearbyNeutralCreeps(TpHoldRules.ROSHAN_NEAR)", 1, true) ~= nil, "Roshan near")
 	T.ok(string.find(src, " roshanDist=%.0f roshanOnBot=%s", 1, true) ~= nil, "logged on tp-skip")
+end)
+
+T.test("tp hold: a dies skip holds 3s; a laning TP from one hero walks to the tower (game 184 fix)", function()
+	local R = rules()
+	-- 6:08 tp-skip why=dies, 6:09 the TP went out: held until 6:11.
+	T.eq(R.DIES_HOLD, 3)
+	T.eq(R.DiesHeld(369, 368 + R.DIES_HOLD), true, "one second later: still held")
+	T.eq(R.DiesHeld(371.5, 368 + R.DIES_HOLD), false, "after 3s")
+	T.eq(R.DiesHeld(369, nil), false, "no skip yet")
+	-- 3:07 Sniper: hp 0.34, one enemy Sniper, our mid T1 near: walks.
+	T.eq(R.WalkTower({ time = 187, enemies = 1, hp = 0.34, towerDist = 900 }), true, "walks to the tower")
+	T.eq(R.WalkTower({ time = 187, enemies = 2, hp = 0.34, towerDist = 900 }), false, "two heroes: TP")
+	T.eq(R.WalkTower({ time = 187, enemies = 0, hp = 0.34, towerDist = 900 }), false, "nobody near: not this rule")
+	T.eq(R.WalkTower({ time = 187, enemies = 1, hp = 0.2, towerDist = 900 }), false, "too low to walk")
+	T.eq(R.WalkTower({ time = 187, enemies = 1, hp = 0.34, towerDist = 3000 }), false, "tower too far")
+	T.eq(R.WalkTower({ time = 187, enemies = 1, hp = 0.34, towerDist = nil }), false, "no tower")
+	T.eq(R.WalkTower({ time = 650, enemies = 1, hp = 0.34, towerDist = 900 }), false, "after 10:00")
+	local src = T.read("bots/ability_item_usage_generic.lua")
+	T.ok(string.find(src, "TpHoldRules.DiesHeld(now, bot._tpDiesHoldUntil)", 1, true) ~= nil, "the wrapper holds")
+	T.ok(string.find(src, 'skipWhy = true, "walk-tower"', 1, true) ~= nil, "the wrapper walks")
 end)

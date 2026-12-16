@@ -8681,6 +8681,32 @@ do
 		-- channel (TpHoldRules.RetreatTpBurstDies).
 		local skipWhy = "dies"
 		local burstLine = ""
+		-- Game 184 fix: a dies / burst skip holds TpHoldRules.DIES_HOLD seconds (why=dies-hold), and a laning-stage TP
+		-- from one enemy hero walks to our tower (why=walk-tower, TpHoldRules.WalkTower).
+		if TpHoldRules.DiesHeld(now, bot._tpDiesHoldUntil) then
+			dies, skipWhy, ttd = true, "dies-hold", ttd
+		elseif not dies then
+			local foes = 0
+			for _, enemy in ipairs(bot:GetNearbyHeroes(1600, true, BOT_MODE_NONE) or {}) do
+				if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+					foes = foes + 1
+				end
+			end
+			local towerDist = nil
+			for towerId = TOWER_TOP_1, TOWER_BASE_2 do
+				local tower = GetTower(GetTeam(), towerId)
+				if tower ~= nil and tower:IsAlive() then
+					local towerAt = GetUnitToUnitDistance(bot, tower)
+					if towerDist == nil or towerAt < towerDist then
+						towerDist = towerAt
+					end
+				end
+			end
+			if TpHoldRules.WalkTower({ time = now, enemies = foes, hp = Fu.GetHP(bot), towerDist = towerDist }) then
+				dies, skipWhy = true, "walk-tower"
+				burstLine = string.format(" foes=%d towerDist=%.0f", foes, towerDist or -1)
+			end
+		end
 		-- #317 (games 114-115): the fountain TP with no enemy hero near (撤退:1) waits while Roshan or an enemy tower is
 		-- on the bot (TpHoldRules.FountainTpHit; game 115 t=2301 Pudge TP'd with Roshan on him and died in the channel).
 		-- Logged on the tp-skip line: why=roshan|tower plus roshanDist= roshanOnBot= (named even when the loss rate also
@@ -8729,6 +8755,9 @@ do
 		end
 		if not dies then
 			return desire, target, castType, castReason
+		end
+		if skipWhy == "dies" or skipWhy == "burst" then
+			bot._tpDiesHoldUntil = now + TpHoldRules.DIES_HOLD
 		end
 		if now >= (bot._tpDiesLogAt or -999) then
 			bot._tpDiesLogAt = now + 2
