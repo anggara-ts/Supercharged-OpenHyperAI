@@ -446,11 +446,11 @@ end
 function X.IsLaneTime()
 	return Fu.IsInLaningPhase() or DotaTime() < 9 * 60
 end
--- A dagger or Phantom Strike on a hero, with the rule that chose it: [SHy-PA] dagger|strike, at most once per 3 s per
--- spell. Returns the cast (desire, target).
+-- A dagger or Phantom Strike with the rule that chose it: [SHy-PA] dagger|strike target= (a hero, or a creep's unit
+-- name), at most once per 3 s per spell. Returns the cast (desire, target).
 function X.HeroCast(spell, target, why)
 	local key = "_paCastLogAt_" .. spell
-	if Fu.IsValidHero(target) and DotaTime() >= (bot[key] or -999) then
+	if Fu.IsValid(target) and DotaTime() >= (bot[key] or -999) then
 		bot[key] = DotaTime() + 3
 		pcall(
 			print,
@@ -485,8 +485,11 @@ function X.ConsiderW()
 	local enemyTowers = bot:GetNearbyTowers(1400, true)
 	local aliveEnemyCount = Fu.GetNumOfAliveHeroes(true)
 	local target = Fu.GetProperTarget(bot)
+	-- In lane time not on a creep (maintainer, game 166: "PA still blink to creep and leave it without any hit"): her
+	-- attack target is often a lane creep one hit kills, and the last-hit timing need not hit it after the blink.
 	if
 		Fu.IsValid(target)
+		and (target:IsHero() or not X.IsLaneTime())
 		and not target:IsAttackImmune()
 		and Fu.CanCastOnNonMagicImmune(target)
 		and GetUnitToUnitDistance(bot, target) <= castRange + 80
@@ -549,7 +552,7 @@ function X.ConsiderW()
 				end
 			end
 			if bestJumpUnit ~= nil then
-				return BOT_ACTION_DESIRE_HIGH, bestJumpUnit
+				return X.HeroCast("strike", bestJumpUnit, "escape")
 			end
 		end
 	end
@@ -587,6 +590,7 @@ function X.ConsiderW()
 	if
 		(Fu.IsPushing(bot) or Fu.IsDefending(bot) or Fu.IsFarming(bot))
 		and botLevel >= 8
+		and not X.IsLaneTime()
 		and #enemiesNearby == 0
 		and #alliesNearby <= 2
 	then
@@ -601,7 +605,7 @@ function X.ConsiderW()
 			)
 		then
 			if not Fu.IsEnemyHeroAroundLocation(target:GetLocation(), 660) then
-				return BOT_ACTION_DESIRE_HIGH, target
+				return X.HeroCast("strike", target, "farm")
 			end
 		end
 	end
