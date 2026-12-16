@@ -286,26 +286,31 @@ local function installHeroState(Fu)
 	-- hero counts as free once his stun is about to end, so the hero file orders the next stun in time. Loaded on
 	-- first use; with no hold anywhere it costs one compare.
 	local chainRules = nil
+	-- True when this bot holds a chained disable on the enemy hero and its time left is down to what it needs.
+	local function ChainReleased(unit)
+		if chainRules == nil then
+			local ok, chain = pcall(require, GetScriptDirectory() .. "/lib/systems/chain_rules")
+			chainRules = ok and chain or false
+		end
+		if chainRules and chainRules.live > 0 then
+			local ok, free = pcall(chainRules.ReleaseEarly, GetBot(), unit)
+			if ok and free then
+				return true
+			end
+			if not ok and not chainRules.errorPrinted then
+				chainRules.errorPrinted = true
+				print(string.format("[SHy-CHAIN] t=%.0f - error where=isdisabled err=%s", DotaTime(), tostring(free)))
+			end
+		end
+		return false
+	end
 	function Fu.IsDisabled(unit)
 		if not Fu.IsUnitValid(unit) then
 			return false
 		end
 		if unit:GetTeam() ~= GetTeam() and unit:CanBeSeen() then
-			if chainRules == nil then
-				local ok, chain = pcall(require, GetScriptDirectory() .. "/lib/systems/chain_rules")
-				chainRules = ok and chain or false
-			end
-			if chainRules and chainRules.live > 0 then
-				local ok, free = pcall(chainRules.ReleaseEarly, GetBot(), unit)
-				if ok and free then
-					return false
-				end
-				if not ok and not chainRules.errorPrinted then
-					chainRules.errorPrinted = true
-					print(
-						string.format("[SHy-CHAIN] t=%.0f - error where=isdisabled err=%s", DotaTime(), tostring(free))
-					)
-				end
+			if ChainReleased(unit) then
+				return false
 			end
 			return unit:IsRooted() or unit:IsStunned() or unit:IsHexed() or unit:IsNightmared() or Fu.IsTaunted(unit)
 		else
@@ -321,6 +326,23 @@ local function installHeroState(Fu)
 			end
 			return unit:IsRooted() or unit:IsHexed() or unit:IsNightmared() or Fu.IsTaunted(unit)
 		end
+	end
+	-- For a stun or hex target pick (#228, game 174 7:52: Crystal Maiden's Frostbite rooted and disarmed Lion, and
+	-- Wraith King's Wraithfire Blast went to Mars because every pick skipped Fu.IsDisabled / IsDisarmed heroes). A
+	-- root or a disarm alone leaves the enemy hero able to cast and channel, so he stays a target; the cast guard
+	-- (chain_rules.lua, root-follow) times the stun to land as the root ends, or at once on a channel or a kill.
+	-- Allies and unseen units: the same answer as Fu.IsDisabled.
+	function Fu.IsHardDisabled(unit)
+		if not Fu.IsUnitValid(unit) then
+			return false
+		end
+		if unit:GetTeam() ~= GetTeam() and unit:CanBeSeen() then
+			if ChainReleased(unit) then
+				return false
+			end
+			return unit:IsStunned() or unit:IsHexed() or unit:IsNightmared() or Fu.IsTaunted(unit)
+		end
+		return Fu.IsDisabled(unit)
 	end
 	function Fu.IsTaunted(unit)
 		if not Fu.IsUnitValid(unit) then
