@@ -15,8 +15,24 @@ PrepRules.PREP_HP = 0.5
 PrepRules.SHORT_HITS = 2.5
 -- Not a creep this close to an enemy tower (the old wait spot's 750).
 PrepRules.TOWER_DIST = 750
--- The spot is the attack-range edge on the bot's side: attack range + the creep's bounding radius + this.
-PrepRules.EDGE_PAD = 40
+-- The spot is inside the attack-range edge on the bot's side: attack range + the creep's bounding radius - IN_RANGE_PAD
+-- from the creep's center (maintainer, live game 170: "stand at the attack range edge with some buff (eg -50 range)").
+-- Before it was + 40 (EDGE_PAD), outside reach: every hit from the spot began with a short walk (game 169: Sniper's
+-- orders from the spot read dist=600-640 with range=550, walk=1). Whether the engine adds the hero's hull to the reach is
+-- unverified (docs/LANING_LH_DENY_IMPROVEMENT.md); 50 inside the range + creep hull is in reach either way.
+PrepRules.IN_RANGE_PAD = 50
+-- Guard for melee and short range: the spot keeps at least both hulls + MIN_GAP from the creep's center, so a melee hero
+-- does not stand on the creep (body-blocking it or the wave). 60 is a little over a hero hull (GetBoundingRadius, ~24)
+-- of free ground between the two hulls.
+PrepRules.MIN_GAP = 60
+
+-- Distance from the creep's center to the spot. attackRange, creepBound, heroBound: GetAttackRange and the two units'
+-- GetBoundingRadius.
+function PrepRules.SpotDist(attackRange, creepBound, heroBound)
+	local creepHull = math.max(0, creepBound or 0)
+	local inRange = (attackRange or 0) + creepHull - PrepRules.IN_RANGE_PAD
+	return math.max(inRange, creepHull + math.max(0, heroBound or 0) + PrepRules.MIN_GAP)
+end
 -- An enemy hero is kept this much farther from the spot than his attack range. A melee hero counts as range MELEE_REACH:
 -- one step of his toward the spot (a plain margin for his move speed, not a computed chase).
 PrepRules.SAFE_PAD = 150

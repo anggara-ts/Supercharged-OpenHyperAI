@@ -1,6 +1,7 @@
 -- Laning: step up to a dying creep (#386 item 2, maintainer live game 122). A laner waiting at the stand-off spot walked
 -- in for its last hits and denies too late (game 122: 178 of 216 [SHy-LH] missed lines had walk=1). Now, with no last
--- hit or deny to take this think, the bot stands at the attack-range edge of the nearest lane creep under 50% HP (an
+-- hit or deny to take this think, the bot stands just inside the attack range (50 in; live game 170, at least both hulls
+-- + 60 from the creep for melee: lane_lh_prep_rules.lua SpotDist) of the nearest lane creep under 50% HP (an
 -- enemy one for the last hit, one of ours for the deny), on its own side, as long as every visible enemy hero stays
 -- farther from that spot than his attack range + 150 (a melee hero counts as range 350). When the spot is not safe it
 -- takes the safe point on the line toward it, else it keeps the stand-off spot. Not by an enemy tower (750), into the
@@ -47,7 +48,7 @@ local function addCreeps(list, units, bot, creeps, kind, attackRange, enemyTower
 			local spot = Fu.GetXUnitsTowardsLocation2(
 				creep:GetLocation(),
 				anchor,
-				attackRange + creep:GetBoundingRadius() + Rules.EDGE_PAD
+				Rules.SpotDist(attackRange, creep:GetBoundingRadius(), bot:GetBoundingRadius())
 			)
 			units[#units + 1] = { creep = creep, spot = spot }
 			list[#list + 1] = {
