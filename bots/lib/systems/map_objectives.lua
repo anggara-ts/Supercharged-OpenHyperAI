@@ -984,6 +984,7 @@ function MapObjectives.ConsiderObjectiveDesire(bot)
 		-- the mark had already ended. Pass-by now also runs from 6s after the mark. A bot that needs
 		-- it (under 50% HP or 35% mana: a lotus restores both) detours up to 2500 instead of 1000.
 		local passBy = false
+		local pushedLook = false
 		local needy = MapObjectives.LotusNeedy(bot)
 		if spawnOpen and (not nearSpawn or toNext > 32 and sinceLast > 6) then
 			local okLP, laningNow = pcall(function()
@@ -998,6 +999,25 @@ function MapObjectives.ConsiderObjectiveDesire(bot)
 					and not MapObjectives.LotusCheckedThisMark(ploc)
 				then
 					passBy = true
+				end
+			elseif okLP then
+				-- In the laning phase: a look at the pool while our wave is at the enemy T1 (#32, game 183 7:20;
+				-- lane_pull_rules.lua PushedLook). Same pass-by walk, with the walk safety checks below.
+				local PullRules = require(GetScriptDirectory() .. "/lib/systems/lane_pull_rules")
+				local ploc, pdist = MapObjectives.PickClosestLocation(bot, (MapObjectives.GetLotusPoolLocations()))
+				if ploc ~= nil and pdist <= PullRules.PUSHED_LOOK_RANGE then
+					local okPull, LanePull = pcall(require, GetScriptDirectory() .. "/lib/systems/lane_pull")
+					if okPull and LanePull ~= nil then
+						local okPushed, pushed = pcall(LanePull.LanePushed, bot:GetAssignedLane())
+						pushedLook = PullRules.PushedLook({
+							pushed = okPushed and pushed,
+							pulling = LanePull.IsActive(bot),
+							poolDist = pdist,
+							poolFoes = HeroesNearLoc(ploc, 1600),
+							checked = MapObjectives.LotusCheckedThisMark(ploc),
+						})
+						passBy = pushedLook
+					end
 				end
 			end
 		end
@@ -1078,7 +1098,7 @@ function MapObjectives.ConsiderObjectiveDesire(bot)
 			-- this pool with our wave losing, and died): not under 60% HP, not when just hit by a hero, not past an enemy
 			-- hero or across their side of our lane fight, not while our lane wave is losing. walk_safety.lua; logs
 			-- [SHy-LOTUS] skip why=hp|hit|path-hero|path-front|wave.
-			if tripBlock == nil and inLotus and not beside and not passBy then
+			if tripBlock == nil and inLotus and not beside and (pushedLook or not passBy) then
 				local okW, walkBlock =
 					pcall(require(GetScriptDirectory() .. "/lib/systems/walk_safety").LotusBlock, bot, loc, beside)
 				if okW and walkBlock ~= nil then
@@ -1107,7 +1127,11 @@ function MapObjectives.ConsiderObjectiveDesire(bot)
 				-- beside, contest, walk) and not going; the "not going" line carries the reason. Game 037
 				-- printed every reason change (723 flips, Meepo bodies 153), so now only the flip, and
 				-- Meepo clones stay quiet. (mode_lotus_pool_generic.lua never runs: no such bot mode.)
-				local going = why == "pass-by" or why == "beside" or why == "contest" or why == "walk"
+				local going = why == "pass-by"
+					or why == "pushed-look"
+					or why == "beside"
+					or why == "contest"
+					or why == "walk"
 				if going ~= (bot._lotusGoingLogged == true) then
 					bot._lotusGoingLogged = going
 				else
@@ -1216,7 +1240,14 @@ function MapObjectives.ConsiderObjectiveDesire(bot)
 					or MapObjectives.IsBestAllyForLocation(bot, loc, MapObjectives.LotusScore, true)
 				)
 			then
-				note(passBy and "pass-by" or (beside and "beside" or (contester and "contest" or "walk")))
+				if pushedLook then
+					-- The support's pull waits while this is fresh (lane_pull.lua X.Task, [SHy-PULL] skip why=lotus-first).
+					bot._lotusPushedLookAt = DotaTime()
+				end
+				note(
+					pushedLook and "pushed-look"
+						or (passBy and "pass-by" or (beside and "beside" or (contester and "contest" or "walk")))
+				)
 				local desire = RemapValClamped(dist, maxWalk, 0, BOT_MODE_DESIRE_MODERATE, BOT_MODE_DESIRE_ABSOLUTE)
 				if beside then
 					-- Has to beat laning and a nearby fight, or Think never runs and they never say it.

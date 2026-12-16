@@ -223,8 +223,19 @@ local QUIET = {
 	["no-t1"] = true,
 }
 
--- This bot's task for the wave (Rules.Schedule): "lotus" while a lotus mark is near and a pool is in its walk, "stack"
--- while the stack system may start this minute, else "pull".
+-- Our wave in this lane is at the enemy T1 (within Rules.PUSHED_DIST of it). False when a T1 is down or not seen. The
+-- lotus mode's pushed-lane look (map_objectives.lua, Rules.PushedLook) asks this.
+function X.LanePushed(lane)
+	local _, frontLoc, _, enemyT1 = Front(lane)
+	return frontLoc ~= nil and enemyT1 ~= nil and Dist(frontLoc, enemyT1:GetLocation()) <= Rules.PUSHED_DIST
+end
+
+-- The lotus mode chose a pushed-lane look for this bot within this many seconds: the pull waits for it.
+local LOTUS_FIRST_FRESH = 2
+
+-- This bot's task for the wave (Rules.Schedule): "lotus" while a lotus mark is near and a pool is in its walk,
+-- "lotus-first" while the lotus mode is on a pushed-lane look for it, "stack" while the stack system may start this
+-- minute, else "pull".
 function X.Task(bot, now)
 	local interval = MapObjectives.LotusInterval()
 	local toMark = MapObjectives.SecondsToNextMark(interval)
@@ -242,6 +253,7 @@ function X.Task(bot, now)
 		toLotusMark = toMark,
 		lotusInReach = inReach,
 		lastStackAt = bot._stackLastAt,
+		lotusFirst = now - (bot._lotusPushedLookAt or -999) <= LOTUS_FIRST_FRESH,
 	})
 end
 
@@ -281,9 +293,10 @@ local function TryStart(bot, lane)
 	if not ok then
 		-- The lotus / stack yields: once per wave.
 		local waveKey = math.floor(now / Rules.WAVE_PERIOD)
-		local once = why ~= "lotus" and why ~= "stack" or bot._pullYieldLog ~= why .. waveKey
+		local yield = why == "lotus" or why == "stack" or why == "lotus-first"
+		local once = not yield or bot._pullYieldLog ~= why .. waveKey
 		if not QUIET[why] and once then
-			if why == "lotus" or why == "stack" then
+			if yield then
 				bot._pullYieldLog = why .. waveKey
 				bot._pullSkipWhy, bot._pullSkipAt = nil, nil
 			end
