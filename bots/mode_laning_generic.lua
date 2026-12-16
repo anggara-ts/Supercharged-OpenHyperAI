@@ -537,6 +537,8 @@ function GetDesireRaw()
 			end
 		end
 	end
+	-- The lane for the "covering creeps" reads of the other modes (#71, lane_cover_count.lua).
+	require(GetScriptDirectory() .. "/lib/systems/lane_cover_count").SetLane(bot, botLane)
 	attackDamage = bot:GetAttackDamage()
 	if bot:GetItemSlotType(bot:FindItemSlot("item_quelling_blade")) == ITEM_SLOT_TYPE_MAIN then
 		if bot:GetAttackRange() > 310 or bot:GetUnitName() == "npc_dota_hero_templar_assassin" then
@@ -1338,6 +1340,34 @@ do
 				return
 			end
 		end
+		-- Ahead of our whole wave with an enemy hero or their wave near: back behind our lane front (#71, maintainer
+		-- after game 177: "he's the front most and vulnerable while ally creep is behind them"). Not during a timed
+		-- last hit / deny or a wave-won engage. lane_cover_count.lua; [SHy-LANE] ahead-of-wave / ahead-of-wave-end.
+		do
+			local okAhead, stepped =
+				pcall(require(GetScriptDirectory() .. "/lib/systems/lane_cover_count").Think, bot, {
+					lane = botLane,
+					allyCreeps = allyLaneCreeps,
+					enemyCreeps = enemyLaneCreeps,
+					enemies = nearbyEnemies,
+					swing = Fu.IsValid(LastHitTiming.TimedHit(bot)),
+					engage = bot._waveEngage ~= nil,
+				})
+			if not okAhead and not bot._aheadErr then
+				bot._aheadErr = true
+				pcall(
+					print,
+					string.format(
+						"[SHy-LANE] t=%.0f %s ahead-of-wave-error error=%s",
+						DotaTime(),
+						botName,
+						tostring(stepped)
+					)
+				)
+			elseif okAhead and stepped then
+				return
+			end
+		end
 		-- A free enemy wave (#71, live game 56070de 0:38-2:00): enemy lane creeps in front with none of ours fighting
 		-- them and no enemy hero set to punish: hit them (or walk them under our tower when they hit us) instead of
 		-- waiting for last hits that never come. lane_free_wave.lua; [SHy-LANE] free-wave act=hit|tower|stop.
@@ -1638,7 +1668,11 @@ do
 			and enemyTowers[1]:GetAttackTarget():IsCreep()
 			and not InTowerExitZone(enemyTowers[1]:GetLocation())
 		then
-			if #allyLaneCreeps >= 3 then
+			-- Only our creeps level with the bot or ahead of it count (#71, lane_cover_count.lua): creeps behind it do not
+			-- hold the tower's aggro off it.
+			local covering =
+				require(GetScriptDirectory() .. "/lib/systems/lane_cover_count").Count(bot, allyLaneCreeps, botLane)
+			if covering >= 3 then
 				bot:Action_AttackUnit(enemyTowers[1], true)
 				return
 			end

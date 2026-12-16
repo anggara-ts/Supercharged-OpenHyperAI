@@ -54,7 +54,7 @@ T.test("wave-won engage: starts on a hero by 3 of our creeps and logs both sides
 	local bot, Engage, enemy, creeps = setup()
 	T.eq(Engage.Think(bot, creeps, {}, { enemy }, 600, safe), true, "engages")
 	local line = printed("engage why=wave-won")
-	T.ok(has(line, "allyCreeps=3 enemyCreeps=0"), tostring(line))
+	T.ok(has(line, "allyCreeps=3 covering=3 enemyCreeps=0"), tostring(line))
 	T.ok(has(line, "nearBot=3/0 nearTarget=3/0 enemiesNear=1"), tostring(line))
 	T.eq(bot._waveEngage.target, enemy, "the target is kept")
 end)
