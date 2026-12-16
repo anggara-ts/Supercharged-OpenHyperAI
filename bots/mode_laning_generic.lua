@@ -1959,6 +1959,8 @@ do
 					bot:GetLocation(),
 					attackRange + soon:GetBoundingRadius() + 40
 				)
+				-- Not inside the enemy tower's reach (#71, live game 179; lane_tower_clamp.lua).
+				spot = require(GetScriptDirectory() .. "/lib/systems/lane_tower_clamp").Clamp(bot, spot)
 				if not InTowerExitZone(spot) then
 					if GetUnitToLocationDistance(bot, spot) > 60 then
 						bot:Action_MoveDirectly(spot)
@@ -1974,6 +1976,9 @@ do
 		if enemyFrontAmount < allyFrontAmount then
 			waitLocation = GetLaneFrontLocation(GetOpposingTeam(), botLane, -standOff)
 		end
+		-- Our front at the enemy tower put the wait spot inside its range (#71, live game 179: Sniper flip-flopped
+		-- between laning and tower-escape at the Dire mid T1). lane_tower_clamp.lua; [SHy-LANE] tower-clamp.
+		waitLocation = require(GetScriptDirectory() .. "/lib/systems/lane_tower_clamp").Clamp(bot, waitLocation)
 		if InTowerExitZone(waitLocation) then
 			waitLocation = bot._towerExitZone.spot
 		end
