@@ -117,6 +117,47 @@ local function LogCreepScore()
 			bot:GetNetWorth()
 		)
 	)
+	-- The enemy heroes' levels next to ours (maintainer, game 161: "add mudbot level by same hero side by side"), from
+	-- the team's first bot only: hero:level(K/D) in the enemy team's player order. The level is GetHeroLevel(playerId)
+	-- (whether it answers for an enemy player is unconfirmed: "?" when it does not), then the level read on the
+	-- hero's handle while we see it ("-" when not seen), so the line shows whether the two agree.
+	local firstBot = nil
+	for _, playerId in ipairs(GetTeamPlayers(GetTeam()) or {}) do
+		if IsPlayerBot(playerId) then
+			firstBot = playerId
+			break
+		end
+	end
+	if firstBot ~= bot:GetPlayerID() then
+		return
+	end
+	local seen = {}
+	for _, enemyHero in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}) do
+		if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) and enemyHero:CanBeSeen() then
+			seen[enemyHero:GetPlayerID()] = enemyHero:GetLevel()
+		end
+	end
+	local parts = {}
+	for _, playerId in ipairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+		local okLevel, level = pcall(GetHeroLevel, playerId)
+		parts[#parts + 1] = string.format(
+			"%s:%s(%s)%d/%d",
+			(string.gsub(GetSelectedHeroName(playerId) or "?", "npc_dota_hero_", "")),
+			okLevel and type(level) == "number" and level > 0 and tostring(level) or "?",
+			seen[playerId] ~= nil and tostring(seen[playerId]) or "-",
+			GetHeroKills(playerId) or 0,
+			GetHeroDeaths(playerId) or 0
+		)
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-CS] t=%.0f %s enemy-levels %s",
+			now,
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			table.concat(parts, " ")
+		)
+	)
 end
 -- [SHy-AGGRO] pull-result (#71, maintainer: "please add the result log, that would be helpful to see if it worked"):
 -- ~0.5s after a pull, how many of the enemy creeps that were within 500 of the bot at the order now attack it.
@@ -140,7 +181,7 @@ local function WatchAggroPull()
 	pcall(
 		print,
 		string.format(
-			"[SHy-AGGRO] t=%.0f %s pull-result switched=%d creeps=%d before=%d gone=%d after=%.1f bait=%s bait-dist=%d near=%s alive=%s",
+			"[SHy-AGGRO] t=%.0f %s pull-result switched=%d creeps=%d before=%d gone=%d after=%.1f bait=%s bait-dist=%d near=%s alive=%s dists=%s",
 			DotaTime(),
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 			switched,
@@ -151,7 +192,8 @@ local function WatchAggroPull()
 			pull.bait,
 			pull.baitDist,
 			tostring(pull.baitDist <= LaneTowerRules.BAIT_NEAR),
-			tostring(bot:IsAlive())
+			tostring(bot:IsAlive()),
+			pull.dists or "-"
 		)
 	)
 end
@@ -375,7 +417,7 @@ local function OrderLastHit(creep, walk, backupCore)
 	local pick = bot._lhPick
 	local picked = pick ~= nil and pick.creep == creep
 	LastHitTiming.Arm(bot, creep, {
-		damage = picked and pick.damage or attackDamage - 3,
+		damage = picked and pick.damage or attackDamage - LastHitTiming.LowRoll(bot),
 		allowEarly = picked and pick.allowEarly or false,
 		walk = walk,
 		backupCore = backupCore,
@@ -393,7 +435,7 @@ local function OrderLastHit(creep, walk, backupCore)
 		at = DotaTime(),
 		orderAt = GameTime(),
 		hp = creep:GetHealth(),
-		damage = picked and pick.damage or attackDamage - 3,
+		damage = picked and pick.damage or attackDamage - LastHitTiming.LowRoll(bot),
 		delay = picked and pick.delay or Fu.GetAttackProDelayTime(bot, creep),
 		lastHits = bot:GetLastHits(),
 		walk = walk,
@@ -405,10 +447,24 @@ local function OrderLastHit(creep, walk, backupCore)
 		coreLastHits = backupCore ~= nil and backupCore:GetLastHits() or nil,
 		coreEta = backupCore ~= nil and Fu.GetAttackProDelayTime(backupCore, creep) or nil,
 	}
+	-- The one-timeline check (hp_timeline.lua, [SHy-LH] eta-check at=order): logs only.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/hp_timeline").Note, bot, creep, {
+		kind = "lh",
+		at = "order",
+		T = bot._lhAttempt.delay,
+		damage = bot._lhAttempt.damage,
+		old = picked and (pick.early and "early" or "sure") or "-",
+		walk = walk,
+	})
 end
 function GetDesire()
+	-- A support's camp pull into our lane (#408): its aborts and its [SHy-PULL] result line, also when another mode runs.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/lane_pull").Track, bot)
 	-- Before the dead / invulnerable return, so a pull that ends in a death still prints its result.
 	pcall(WatchAggroPull)
+	-- A wave-won engage ends here when laning is not the mode or the bot died (lane_wave_engage.lua); before the dead
+	-- return, so a death ends it and its laning hold does not outlive the respawn.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/lane_wave_engage").Watch, bot)
 	if ShouldSkipBotThink(GetBot()) then
 		return 0
 	end
@@ -422,7 +478,15 @@ function GetDesire()
 	if bot._harassReset ~= nil and DotaTime() > bot._harassReset.untilTime then
 		pcall(FinishHarassReset)
 	end
-	return GetDesireRaw()
+	-- A running wave-won engage holds the laning desire until a kill or a retreat (maintainer 2026-12-03; game 106: 8 of
+	-- 28 engages ended when another mode, the outpost's 0.60 among them, took the bot): LaneHarassRules.HoldDesire.
+	local desire = GetDesireRaw()
+	local okHold, heldDesire =
+		pcall(require(GetScriptDirectory() .. "/lib/systems/lane_wave_engage").HoldDesire, bot, desire)
+	if okHold and heldDesire ~= nil then
+		return heldDesire
+	end
+	return desire
 end
 function GetDesireRaw()
 	PickOneAnnouncer()
@@ -583,6 +647,19 @@ function GetDesireRaw()
 		return string.format(" level=%d", botLevel)
 	end)
 end
+-- While a camp pull runs the laning mode keeps the bot (lane_pull_rules.lua PULL_DESIRE), unless it stands down (#408).
+-- Wraps GetDesireRaw here (a block local, no new chunk local or global) so GetDesire keeps main's lines.
+do
+	local LaneDesireRaw = GetDesireRaw
+	function GetDesireRaw()
+		local desire = LaneDesireRaw()
+		local okPull, pullDesire = pcall(require(GetScriptDirectory() .. "/lib/systems/lane_pull").Desire, bot, desire)
+		if okPull and type(pullDesire) == "number" then
+			return pullDesire
+		end
+		return desire
+	end
+end
 function GetFurthestEnemyAttackRange(enemies)
 	local furthestRange = 0
 	for _, enemyHero in pairs(enemies) do
@@ -603,12 +680,31 @@ end
 -- A walk-in whose hit (delay: walk, turn, wind-up, flight) lands after the creep's estimated death to our creeps and
 -- towers (#71, game 064: expect= later than the creep's death in 91 of 120 walk-in misses): not opened, so the bot
 -- picks another creep or a deny ([SHy-LH] walk-skip why=too-late, minute walk-skip=).
-local function WalkInTooLate(creep, delay, backup)
+local function WalkInTooLate(creep, delay, backup, class)
+	if Fu.IsValid(creep) then
+		local pad = creep:GetBoundingRadius() or 0
+		if GetUnitToUnitDistance(bot, creep) <= attackRange + pad then
+			return false
+		end
+	end
+	local walk = Fu.IsValid(creep)
+		and GetUnitToUnitDistance(bot, creep) > attackRange + (creep:GetBoundingRadius() or 0)
 	local ok, death, dps = pcall(LastHitTiming.DeathEta, bot, creep)
-	if not ok or not LastHitRules.WalkTooLate(delay, death) then
+	local slack = LastHitRules.WalkSlack(walk, class, delay)
+	if not ok or not LastHitRules.WalkTooLate(delay, death + slack) then
 		return false
 	end
 	pcall(LastHitTiming.NoteWalkSkip, bot, creep, delay, death, dps, backup)
+	-- The one-timeline check (hp_timeline.lua, [SHy-LH] eta-check at=skip): logs only.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/hp_timeline").Note, bot, creep, {
+		kind = "lh",
+		at = "skip",
+		T = delay,
+		damage = attackDamage - LastHitTiming.LowRoll(bot),
+		old = "too-late",
+		oldDeath = death,
+		walk = true,
+	})
 	return true
 end
 -- A support's deny met a last hit being timed (#71): which one it kept. At most every 3s per bot.
@@ -639,7 +735,7 @@ end
 -- (LastHitRules.PickScore). Before: the first creep in list order with the highest of ranged 3 / flagbearer 2 / melee 1,
 -- sure kills only.
 function GetBestLastHitCreep(creeps)
-	local damage = attackDamage - 3
+	local damage = attackDamage - LastHitTiming.LowRoll(bot)
 	local bonus = bot._lastHitBonus or 0
 	local allowEarly = AllowEarlyStart()
 	local best = nil
@@ -685,7 +781,7 @@ function GetBestLastHitCreep(creeps)
 				class = nil
 			end
 			local walk = GetUnitToUnitDistance(bot, creep) > attackRange
-			if class ~= nil and walk and WalkInTooLate(creep, attackDelay, false) then
+			if class ~= nil and walk and WalkInTooLate(creep, attackDelay, false, class) then
 				class = nil
 			end
 			if class ~= nil then
@@ -718,8 +814,17 @@ end
 -- classified for the moment our hit would land (sure, or early within 1.5 of our hits while enemy creeps or towers hit
 -- it), then the same order as last hits (sure first, creep value less a walk-in penalty, the hit that lands first).
 -- Before: only creeps already within one hit (no prediction), in range first, by value.
+-- The deny damage leaves out Quelling Blade's bonus (attackDamage has it for last hits): game 174, all four melee denies
+-- with Quelling Blade whose hit landed on a living creep left it at 1-4 HP (`[SHy-LH] hit-landed kind=deny alive=yes`:
+-- Wraith King hit=72 hp-after=3, hit=83 hp-after=1; Mars hit=70 hp-after=4), less than the +8 counted. Whether the bonus
+-- applies to an allied creep is not in the item's data (unverified); the shortfalls say it does not.
 function GetBestDenyCreep(creeps)
-	return require(GetScriptDirectory() .. "/lib/systems/deny_timing").Pick(bot, creeps, attackDamage, attackRange)
+	return require(GetScriptDirectory() .. "/lib/systems/deny_timing").Pick(
+		bot,
+		creeps,
+		bot:GetAttackDamage(),
+		attackRange
+	)
 end
 local nextMoveTime = 0
 local function ShiftTowerAggro(allyCreeps)
@@ -1055,6 +1160,7 @@ local function SummonsOnMe()
 			Fu.IsValid(unit)
 			and not unit:IsHero()
 			and not unit:IsBuilding()
+			and unit:GetTeam() ~= TEAM_NEUTRAL
 			and not string.find(unit:GetUnitName() or "", "npc_dota_creep_", 1, true)
 			and unit:GetAttackTarget() == bot
 			and GetUnitToUnitDistance(unit, bot) <= 800
@@ -1092,6 +1198,65 @@ do
 			bot:Action_MoveToLocation(Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 500))
 			return
 		end
+		-- Safe for harass / wave-won engage: not by the enemy T1 or a deep tower. Defined here so a running engage
+		-- can keep AttackUnit on its target before last-hit / deny / creep-aggro / tower-exit (game 109 fix below).
+		local enemyT1Harass = GetLaneT1(GetOpposingTeam(), botLane)
+		local function SafeToHarassHero(hero)
+			if not Fu.IsValidHero(hero) or not Fu.CanBeAttacked(hero) or Fu.IsSuspiciousIllusion(hero) then
+				return false
+			end
+			if
+				enemyT1Harass ~= nil
+				and enemyT1Harass:IsAlive()
+				and (
+					GetUnitToUnitDistance(bot, enemyT1Harass) < (enemyT1Harass:GetAttackRange() or 700) + 180
+					or GetUnitToUnitDistance(hero, enemyT1Harass) < (enemyT1Harass:GetAttackRange() or 700) + 250
+				)
+			then
+				return false
+			end
+			-- Early game: not from or into a tier-2+ enemy tower's range (#12, game 087 0:26: Puck harassed Marci
+			-- past Dire's mid T1 into the T2's range and died there; the T1 test above never saw the T2).
+			local deepTower, deepDist = DeepTower.InReach(bot:GetLocation(), hero:GetLocation())
+			if deepTower ~= nil then
+				DeepTower.LogSkip(bot, "harass", deepTower, deepDist, hero)
+				return false
+			end
+			return true
+		end
+		-- A running wave-won engage keeps AttackUnit on the target ahead of last-hit / deny / creep-aggro / tower-exit
+		-- (game 109: SB engage 6.4s at dist=378 with hit=no while deny + LH + creep-aggro-step stole every order; KotL
+		-- 8.3s hit=no with would=far). New engages still start after last hits further down. EngageStop still ends on
+		-- tower / backup after a hit or ENGAGE_HIT_GRACE.
+		if bot._waveEngage ~= nil then
+			LastHitTiming.Clear(bot)
+			do
+				local WaveEngage = require(GetScriptDirectory() .. "/lib/systems/lane_wave_engage")
+				local okEngage, engaged = pcall(
+					WaveEngage.Think,
+					bot,
+					allyLaneCreeps,
+					enemyLaneCreeps,
+					nearbyEnemies,
+					attackRange,
+					SafeToHarassHero
+				)
+				if not okEngage and not bot._waveEngageErr then
+					bot._waveEngageErr = true
+					pcall(
+						print,
+						string.format(
+							"[SHy-HARASS] t=%.0f %s engage-error error=%s",
+							DotaTime(),
+							botName,
+							tostring(engaged)
+						)
+					)
+				elseif okEngage and engaged then
+					return
+				end
+			end
+		end
 		-- Inside an enemy tower's range with an enemy hero near: out first (#71, game 071), before the creep-attack below
 		-- that would keep a hurt bot under the tower.
 		local okExit, exited = pcall(TowerExit)
@@ -1104,6 +1269,20 @@ do
 			)
 		elseif okExit and exited then
 			return
+		end
+		-- Our wave pushes into the enemy T1: a support pulls a camp of ours into the next wave (#408, maintainer
+		-- 2026-12-12). lane_pull.lua; [SHy-PULL] start / hit / result / skip.
+		do
+			local okPull, pulled = pcall(require(GetScriptDirectory() .. "/lib/systems/lane_pull").Think, bot, botLane)
+			if not okPull and not bot._lanePullErr then
+				bot._lanePullErr = true
+				pcall(
+					print,
+					string.format("[SHy-PULL] t=%.0f %s error error=%s", DotaTime(), botName, tostring(pulled))
+				)
+			elseif okPull and pulled then
+				return
+			end
 		end
 		-- Enemy lane creeps hitting the bot: out of their acquisition range for 2s, then the wait spot below (#71, game
 		-- 100 4:00-4:26: Dark Willow went from 98% to 25% HP in laning mode with no reply). Before the deny / last hit,
@@ -1220,6 +1399,13 @@ do
 					return
 				end
 			end
+		end
+		-- A last-hit swing whose release is decided goes on until it launches (#71, game 110 fix: TA 4:21 and Sniper
+		-- 6:03 printed [SHy-LH] release, the pick below then left that creep out (walk-skip why=too-late), nothing
+		-- re-armed it and the wave-won engage's attack replaced the swing: missed launch=-1.00). No order meanwhile;
+		-- counted in the [SHy-LH] minute line's swing-kept=.
+		if LastHitTiming.KeepDecided(bot) then
+			return
 		end
 		-- A support next to its core backs up the creep the core is hitting, else any creep about to die.
 		local backupCore = bSupport and LaneCoreNear() or nil
@@ -1424,30 +1610,6 @@ do
 				return
 			end
 		end
-		local enemyT1Harass = GetLaneT1(GetOpposingTeam(), botLane)
-		local function SafeToHarassHero(hero)
-			if not Fu.IsValidHero(hero) or not Fu.CanBeAttacked(hero) or Fu.IsSuspiciousIllusion(hero) then
-				return false
-			end
-			if
-				enemyT1Harass ~= nil
-				and enemyT1Harass:IsAlive()
-				and (
-					GetUnitToUnitDistance(bot, enemyT1Harass) < (enemyT1Harass:GetAttackRange() or 700) + 180
-					or GetUnitToUnitDistance(hero, enemyT1Harass) < (enemyT1Harass:GetAttackRange() or 700) + 250
-				)
-			then
-				return false
-			end
-			-- Early game: not from or into a tier-2+ enemy tower's range (#12, game 087 0:26: Puck harassed Marci
-			-- past Dire's mid T1 into the T2's range and died there; the T1 test above never saw the T2).
-			local deepTower, deepDist = DeepTower.InReach(bot:GetLocation(), hero:GetLocation())
-			if deepTower ~= nil then
-				DeepTower.LogSkip(bot, "harass", deepTower, deepDist, hero)
-				return false
-			end
-			return true
-		end
 		do
 			local reset = bot._harassReset
 			if reset ~= nil then
@@ -1536,6 +1698,39 @@ do
 						return
 					end
 				end
+			end
+		end
+		-- Wave-won engage start (#71, maintainer game 103): our lane creeps killed the enemy wave and stand by an enemy
+		-- laner, so walk in and hit him and they join. After the last hit, deny and tower punish above, so a pending
+		-- last hit still goes first on the *start*; a *running* engage continues earlier in Think (game 109: otherwise
+		-- LH / deny / creep-aggro stole Action_AttackUnit). Not by the enemy T1 or a deep tower (SafeToHarassHero).
+		-- lane_wave_engage.lua, gates in lane_harass_rules.lua; holds until a kill or a retreat (maintainer 2026-12-03).
+		-- [SHy-HARASS] engage / engage-hold / engage-end / engage-skip.
+		do
+			local WaveEngage = require(GetScriptDirectory() .. "/lib/systems/lane_wave_engage")
+			local okEngage, engaged = pcall(
+				WaveEngage.Think,
+				bot,
+				allyLaneCreeps,
+				enemyLaneCreeps,
+				nearbyEnemies,
+				attackRange,
+				SafeToHarassHero
+			)
+			if not okEngage and not bot._waveEngageErr then
+				-- Once per bot: a broken engage would silently skip the harass below too.
+				bot._waveEngageErr = true
+				pcall(
+					print,
+					string.format(
+						"[SHy-HARASS] t=%.0f %s engage-error error=%s",
+						DotaTime(),
+						botName,
+						tostring(engaged)
+					)
+				)
+			elseif okEngage and engaged then
+				return
 			end
 		end
 		-- Harass a hero in attack range: supports above 50% HP, cores above 45%, no fresh creep aggro, not by
@@ -1671,9 +1866,13 @@ do
 		end
 		local pullWhy = LaneTowerRules.AggroPullWhy(attackRange, Fu.GetHP(bot), furthestEnemyAttackRange)
 		if pullWhy ~= nil and DotaTime() >= (bot._aggroNextAt or -999) then
+			-- Creeps within their own acquisition range less a pad (LaneTowerRules.InPullRange), not 500 for all.
 			local close = 0
 			for _, creep in pairs(enemyLaneCreeps or {}) do
-				if Fu.IsValid(creep) and GetUnitToUnitDistance(bot, creep) <= 500 then
+				if
+					Fu.IsValid(creep)
+					and LaneTowerRules.InPullRange(GetCreepKind(creep), GetUnitToUnitDistance(bot, creep))
+				then
 					close = close + 1
 				end
 			end
@@ -1709,10 +1908,15 @@ do
 					bot._aggroBackUntil = DotaTime() + 1.5
 					bot._aggroBackTo = Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 350)
 					local baitDist = baitDists[baitIndex]
-					local nearCreeps, before = {}, 0
+					local nearCreeps, before, dists = {}, 0, {}
 					for _, creep in pairs(enemyLaneCreeps or {}) do
-						if Fu.IsValid(creep) and GetUnitToUnitDistance(bot, creep) <= 500 then
+						if
+							Fu.IsValid(creep)
+							and LaneTowerRules.InPullRange(GetCreepKind(creep), GetUnitToUnitDistance(bot, creep))
+						then
+							local creepDist = GetUnitToUnitDistance(bot, creep)
 							nearCreeps[#nearCreeps + 1] = creep
+							dists[#dists + 1] = string.format("%d", creepDist)
 							if creep:GetAttackTarget() == bot then
 								before = before + 1
 							end
@@ -1724,6 +1928,7 @@ do
 						before = before,
 						bait = (string.gsub(bait:GetUnitName(), "npc_dota_hero_", "")),
 						baitDist = baitDist,
+						dists = table.concat(dists, "/"),
 					}
 					pcall(
 						print,

@@ -774,7 +774,7 @@ function X.CastInvokerSpell(ability, target)
 			bot:ActionQueue_UseAbilityOnEntity(ability, target)
 		else
 			log("%s - [ERROR] Tried to cast unsupported spell: %s", DotaTime(), abilityName)
-			log("Stack Trace:", debug.traceback())
+			log("Stack Trace:", debug ~= nil and debug.traceback ~= nil and debug.traceback() or "-")
 		end
 		log("%s - Invoker tried to cast %s", DotaTime(), abilityName)
 	else
@@ -1700,7 +1700,7 @@ function X.InvokeActualSpell(ability)
 		X.InvokeSpell(quasAbility, quasAbility, quasAbility)
 	else
 		log("[ERROR] Tried to invoke unsupported ability: %s", abilityName)
-		log("Stack Trace:", debug.traceback())
+		log("Stack Trace:", debug ~= nil and debug.traceback ~= nil and debug.traceback() or "-")
 	end
 	log("%s - Invoker tried to invoke %s", DotaTime(), abilityName)
 end
@@ -1755,7 +1755,7 @@ function X.HaveElementsTrainedToInvokeAbility(ability)
 		return quasAbility:IsTrained()
 	else
 		log("[ERROR] Checks invokability on an unsupported ability")
-		log("Stack Trace:", debug.traceback())
+		log("Stack Trace:", debug ~= nil and debug.traceback ~= nil and debug.traceback() or "-")
 	end
 	return nil
 end
