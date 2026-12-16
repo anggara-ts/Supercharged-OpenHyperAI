@@ -558,6 +558,8 @@ function RuneMode.LogRiverWait(what, why, wait, dist)
 		)
 	)
 end
+-- A water spawn farther than this waits while the bot's lane is busy (RuneMode.LaneBusy).
+RuneMode.WATER_LANE_NEAR = 1000
 function RuneMode.WaterWalk()
 	local now = DotaTime()
 	local waterWalk = bot._waterWalk
@@ -595,6 +597,18 @@ function RuneMode.WaterWalk()
 					-- #32, game 102: at the horn only the own spot, and not while a ward trip runs (ward mode active).
 					allowed, skipWhy =
 						RuneRules.RiverWalkAllowed(spawnTime, id == spotOrder[1], bot:GetActiveMode() == BOT_MODE_WARD)
+					-- Not off a wave that needs the bot (maintainer, game 165: "mid still leave creep wave to take water
+					-- rune"; Phantom Assassin walked ~1900 to the 2:00 and 4:00 spots while lane-busy deferred every
+					-- other rune trip): a spawn farther than RuneMode.WATER_LANE_NEAR waits on RuneMode.LaneBusy.
+					-- Re-checked every think in the window, so the walk starts once the wave is cleared.
+					if
+						allowed
+						and spawnTime > 0
+						and GetUnitToLocationDistance(bot, loc) > RuneMode.WATER_LANE_NEAR
+						and RuneMode.LaneBusy()
+					then
+						allowed, skipWhy = false, "lane-busy"
+					end
 					-- [SHy-RUNE] river-walk-skip why=not-own|ward-trip spot= dist= spawn= mode=: once per spawn, spot and bot.
 					if not allowed and not bot._waterDone[key .. ":skip"] then
 						bot._waterDone[key .. ":skip"] = true
