@@ -135,9 +135,9 @@ T.test("lh-prep: a melee last hit keeps only the enemy hero's range above 60% HP
 	T.eq(R.HeroPad(150, "deny", 0.8), R.SAFE_PAD, "denies keep the pad")
 	T.eq(R.HeroPad(550, "lh", 1.0), R.SAFE_PAD, "ranged keeps the pad")
 	T.eq(R.HeroNeed(600, 0), 600)
-	T.eq(R.HeroNeed(600), 750)
+	T.eq(R.HeroNeed(600), 700, "live game 180: + 100")
 	local bot, spot = { x = 0, y = 0 }, { x = 400, y = 0 }
-	-- Lion (range 600) 1050 from the bot, 650 from the spot: unsafe with the pad (750), safe without it.
+	-- Lion (range 600) 1050 from the bot, 650 from the spot: unsafe with the pad (700), safe without it.
 	local lion = { { x = 1050, y = 0, range = 600 } }
 	T.eq(R.SafeSpot(bot, spot, lion, {}, 0).safe, "yes")
 	T.eq(R.SafeSpot(bot, spot, lion, {}).safe, "part")

@@ -53,6 +53,7 @@ T.test("follow front: no wave, not passed, waves met, unsafe or the no-wave hold
 end)
 
 T.test("follow front: a melee hero follows MELEE_GAP behind our front creep (live game 179)", function()
+	local R = rules()
 	T.eq(R.Gap(150), R.MELEE_GAP, "melee gap")
 	T.eq(R.Gap(550), 550 - R.FOLLOW_GAP, "ranged gap")
 	T.eq(R.Decide(state({ range = 150, dist = 600 })), "move", "melee far behind: move")
