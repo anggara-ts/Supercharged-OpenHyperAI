@@ -3,10 +3,11 @@
 -- With two or more visible enemy heroes within RADIUS, their burst is the engine's own estimate
 -- (GetEstimatedDamageToTarget(true, bot, DURATION, DAMAGE_TYPE_ALL): currently available abilities and attacks over
 -- DURATION) summed over them. When the bot's HP is below that times LEAVE_FACTOR it walks to the stand-off spot
--- (STANDOFF_DIST from the nearest of them, toward our fountain) or, under TOWER_HP, behind our lane T1, and gives no
+-- (STANDOFF_DIST from the nearest of them, back along our lane; the straight line toward our fountain only off the lane)
+-- or, under TOWER_HP, behind our lane T1, and gives no
 -- last-hit / harass orders until the rule lets it back.
--- [SHy-LANE] t= <hero> burst-back hp= share= burst= heroes= names=<hero>:<damage>,... to=standoff|tower why=
---   once per start
+-- [SHy-LANE] t= <hero> burst-back hp= share= burst= heroes= names=<hero>:<damage>,... to=standoff|tower why= spot=x,y
+--   laneDist= aim=lane|tower|line   once per start (laneDist: the spot's distance from the lane path)
 -- [SHy-LANE] t= <hero> burst-back-end why=heroes|hp|cap secs= hp= burst= heroes=
 --   once per end
 -- [SHy-LANE] t= <hero> burst-check hp= share= burst= heroes= names=
@@ -64,20 +65,91 @@ local function nearestThreat(bot, list)
 	return best, bestDist
 end
 
--- The spot for this think, or nil (stand where it is: already farther than the stand-off from every threat).
+local function behindTower(ourT1, fountain)
+	return Fu.GetXUnitsTowardsLocation2(ourT1:GetLocation(), fountain, TOWER_BACK)
+end
+
+-- The spot back along the bot's lane, or nil and why ("tower": past our T1, "line": no lane answer / off the lane).
+local function laneSpot(bot, threat, ourT1, fountain)
+	local ok, lane = pcall(function()
+		return bot:GetAssignedLane()
+	end)
+	if not ok or (lane ~= LANE_TOP and lane ~= LANE_MID and lane ~= LANE_BOT) then
+		return nil, "line"
+	end
+	local okAlong, threatAlong = pcall(GetAmountAlongLane, lane, threat:GetLocation())
+	local okBot, botAlong = pcall(GetAmountAlongLane, lane, bot:GetLocation())
+	if not okAlong or not okBot or threatAlong == nil or botAlong == nil then
+		return nil, "line"
+	end
+	if (botAlong.distance or math.huge) > Rules.OFF_LANE then
+		return nil, "line"
+	end
+	local start = threatAlong
+	if (threatAlong.distance or math.huge) > Rules.OFF_LANE then
+		start = botAlong
+	end
+	local function locAt(amount)
+		return GetLocationAlongLane(lane, amount)
+	end
+	local okSign, sign = pcall(Rules.LaneSign, locAt, start.amount, fountain)
+	if not okSign then
+		return nil, "line"
+	end
+	local limit = nil
+	if ourT1 ~= nil and Fu.IsValidBuilding(ourT1) and ourT1:IsAlive() then
+		local okT1, towerAlong = pcall(GetAmountAlongLane, lane, ourT1:GetLocation())
+		if okT1 and towerAlong ~= nil and (towerAlong.distance or math.huge) < Rules.OFF_LANE then
+			limit = towerAlong.amount
+		end
+	end
+	local okSpot, spot, at =
+		pcall(Rules.LaneSpot, locAt, start.amount, sign, threat:GetLocation(), Rules.STANDOFF_DIST, limit)
+	if not okSpot then
+		return nil, "line"
+	end
+	if spot == nil and at == "tower" then
+		return behindTower(ourT1, fountain), "tower"
+	end
+	if spot == nil then
+		return nil, "line"
+	end
+	return spot, "lane"
+end
+
+-- The spot for this think, or nil (stand where it is: already farther than the stand-off from every threat), and the
+-- aim (lane | tower | line).
 local function spotFor(bot, to, ourT1, list, state)
 	local fountain = Fu.GetTeamFountain()
 	if to == "tower" then
-		return Fu.GetXUnitsTowardsLocation2(ourT1:GetLocation(), fountain, TOWER_BACK)
+		return behindTower(ourT1, fountain), "tower"
 	end
 	local nearest, dist = nearestThreat(bot, list)
 	if nearest == nil then
-		return state.spot
+		return state.spot, state.aim
 	end
 	if dist >= Rules.STANDOFF_DIST then
-		return nil
+		return nil, state.aim
 	end
-	return Fu.GetXUnitsTowardsLocation2(nearest:GetLocation(), fountain, Rules.STANDOFF_DIST)
+	local spot, aim = laneSpot(bot, nearest, ourT1, fountain)
+	if spot ~= nil then
+		return spot, aim
+	end
+	return Fu.GetXUnitsTowardsLocation2(nearest:GetLocation(), fountain, Rules.STANDOFF_DIST), "line"
+end
+
+-- The spot's distance from the lane path (-1: no answer), for the log.
+local function laneDistOf(bot, spot)
+	if spot == nil then
+		return -1
+	end
+	local ok, along = pcall(function()
+		return GetAmountAlongLane(bot:GetAssignedLane(), spot)
+	end)
+	if ok and along ~= nil and along.distance ~= nil then
+		return math.floor(along.distance)
+	end
+	return -1
 end
 
 -- ourT1: our tower of the bot's lane (may be nil or dead). Returns true when a step out runs (the laning Think gives no
@@ -154,13 +226,16 @@ function X.Think(bot, ourT1)
 	end
 	local hasTower = ourT1 ~= nil and Fu.IsValidBuilding(ourT1) and ourT1:IsAlive()
 	local to = Rules.To(Fu.GetHP(bot), hasTower)
+	local spot, aim
 	if act == "start" then
 		state = { since = now }
 		bot._burstBack = state
+		spot, aim = spotFor(bot, to, ourT1, list, state)
+		local shown = spot or bot:GetLocation()
 		pcall(
 			print,
 			string.format(
-				"[SHy-LANE] t=%.0f %s burst-back hp=%d share=%.2f burst=%d heroes=%d names=%s to=%s why=%s",
+				"[SHy-LANE] t=%.0f %s burst-back hp=%d share=%.2f burst=%d heroes=%d names=%s to=%s why=%s spot=%d,%d laneDist=%d aim=%s",
 				now,
 				shortName(bot),
 				math.floor(hp),
@@ -169,11 +244,17 @@ function X.Think(bot, ourT1)
 				#list,
 				names(list),
 				to,
-				why
+				why,
+				math.floor(shown.x),
+				math.floor(shown.y),
+				laneDistOf(bot, shown),
+				tostring(aim or "here")
 			)
 		)
+	else
+		spot, aim = spotFor(bot, to, ourT1, list, state)
 	end
-	local spot = spotFor(bot, to, ourT1, list, state)
+	state.aim = aim
 	state.to = to
 	if spot == nil or GetUnitToLocationDistance(bot, spot) <= ARRIVE then
 		state.spot = spot or state.spot
