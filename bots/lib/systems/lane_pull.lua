@@ -11,7 +11,7 @@
 --
 -- Lines:
 --   [SHy-PULL] camp-candidate lane= camp=<x,y> type= pathDist= pathPoint=<x,y> amount= ok=   once per team and lane
---   [SHy-PULL] start lane= camp=<x,y> type= hitAt=<x,y> pathPoint=<x,y> pathDist= dist= front= amount= pos=
+--   [SHy-PULL] start lane= camp=<x,y> type= hitAt=<x,y> pathPoint=<x,y> pathDist= dist= front= frontToEnemyT1= amount= pos=
 --   [SHy-PULL] hit camp= type= second= hitAt=<bot x,y> walkTo=<x,y> wave=<x,y> waveEta= neutralEta= landed= neutrals=
 --   [SHy-PULL] result ok=yes|no why=met|no-aggro|neutrals-reset|timeout|interrupted|empty|unseen|no-wave|late
 --     stop= lane= camp= type= second= met=<x,y> metAfter= front-before= front-after= neutralsFollowed= hitAt= walkTo=
@@ -22,6 +22,7 @@ local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Stack = require(GetScriptDirectory() .. "/lib/systems/stack")
 local StackRules = require(GetScriptDirectory() .. "/lib/systems/stack_rules")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/lane_pull_rules")
+local MapObjectives = require(GetScriptDirectory() .. "/lib/systems/map_objectives")
 
 local X = {}
 
@@ -222,6 +223,28 @@ local QUIET = {
 	["no-t1"] = true,
 }
 
+-- This bot's task for the wave (Rules.Schedule): "lotus" while a lotus mark is near and a pool is in its walk, "stack"
+-- while the stack system may start this minute, else "pull".
+function X.Task(bot, now)
+	local interval = MapObjectives.LotusInterval()
+	local toMark = MapObjectives.SecondsToNextMark(interval)
+	local inReach = false
+	if toMark <= Rules.LOTUS_LEAD or interval - toMark <= Rules.LOTUS_AFTER then
+		local okPools, locs = pcall(MapObjectives.GetLotusPoolLocations)
+		if okPools and locs ~= nil then
+			local loc, dist = MapObjectives.PickLotusForBot(bot, locs)
+			inReach = loc ~= nil and dist <= MapObjectives.WALK_WINDOW
+		end
+	end
+	return Rules.Schedule({
+		time = now,
+		lotusInterval = interval,
+		toLotusMark = toMark,
+		lotusInReach = inReach,
+		lastStackAt = bot._stackLastAt,
+	})
+end
+
 -- Try to start a pull. Returns true when one started.
 local function TryStart(bot, lane)
 	local now = DotaTime()
@@ -238,27 +261,40 @@ local function TryStart(bot, lane)
 	if ourT1 ~= nil then
 		Candidates(bot, lane, ourT1)
 	end
-	local front, _, amount, enemyT1 = Front(lane)
+	local front, frontLoc, amount, enemyT1 = Front(lane)
+	local frontToEnemyT1 = nil
+	if front ~= nil and frontLoc ~= nil and enemyT1 ~= nil then
+		frontToEnemyT1 = Dist(frontLoc, enemyT1:GetLocation())
+	end
 	local _, partner, partnerHp, partnerEnemies, partnerHit = Stack.PartnerThreat(pos)
 	local ok, why = Rules.CanStart({
 		pos = pos,
 		time = now,
 		lastPullAt = bot._pullLastAt,
 		hp = Fu.GetHP(bot),
-		front = front,
+		frontToEnemyT1 = frontToEnemyT1,
+		task = X.Task(bot, now),
 		partnerThreat = Rules.CoreThreat(partner ~= nil and partner:IsAlive(), partnerHp, partnerHit),
 		botHit = bot:WasRecentlyDamagedByAnyHero(3.0),
 		stacking = Stack.IsActive(bot) or Stack.AbortHold(bot),
 	})
 	if not ok then
-		if not QUIET[why] then
+		-- The lotus / stack yields: once per wave.
+		local waveKey = math.floor(now / Rules.WAVE_PERIOD)
+		local once = why ~= "lotus" and why ~= "stack" or bot._pullYieldLog ~= why .. waveKey
+		if not QUIET[why] and once then
+			if why == "lotus" or why == "stack" then
+				bot._pullYieldLog = why .. waveKey
+				bot._pullSkipWhy, bot._pullSkipAt = nil, nil
+			end
 			LogSkip(
 				bot,
 				now,
 				why,
 				string.format(
-					" front=%.2f partnerHp=%.2f partnerEnemies=%d partnerHit=%s",
+					" front=%.2f frontToEnemyT1=%d partnerHp=%.2f partnerEnemies=%d partnerHit=%s",
 					front or -1,
+					math.floor(frontToEnemyT1 or -1),
 					partnerHp or -1,
 					partnerEnemies or 0,
 					partnerHit and "yes" or "no"
@@ -343,7 +379,7 @@ local function TryStart(bot, lane)
 		frontBefore = front,
 	}
 	Log(
-		"[SHy-PULL] t=%.0f %s start lane=%s camp=%s type=%s hitAt=%s pathPoint=%s pathDist=%d dist=%d front=%.2f amount=%.2f pos=%d",
+		"[SHy-PULL] t=%.0f %s start lane=%s camp=%s type=%s hitAt=%s pathPoint=%s pathDist=%d dist=%d front=%.2f frontToEnemyT1=%d amount=%.2f pos=%d",
 		now,
 		HeroName(bot),
 		LANE_NAMES[lane] or tostring(lane),
@@ -354,6 +390,7 @@ local function TryStart(bot, lane)
 		math.floor(camp.pathDist),
 		math.floor(pick.dist),
 		front,
+		math.floor(frontToEnemyT1),
 		amount,
 		pos
 	)

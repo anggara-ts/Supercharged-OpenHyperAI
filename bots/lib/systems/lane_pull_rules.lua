@@ -13,6 +13,8 @@
 -- [SHy-PULL] camp-candidate / start / hit / result lines log what is needed to tune them.
 local LanePullRules = {}
 
+local StackRules = require(GetScriptDirectory() .. "/lib/systems/stack_rules")
+
 -- When a support may pull (game seconds). Neutral camps are empty before their first spawn; the camp check covers
 -- that. After LANE_PHASE_END the laning mode itself fades out (mode_laning_generic.lua, supports 0.45 until 10:00).
 LanePullRules.START_TIME = 60
@@ -20,11 +22,54 @@ LanePullRules.END_TIME = 10 * 60
 -- Lane creeps spawn every 30 s: at most one pull per wave per bot.
 LanePullRules.WAVE_PERIOD = 30
 LanePullRules.MIN_HP = 0.6
--- The lane front (our side's) as a share of the way from our T1 to the enemy T1: from this on, our wave pushes away
--- from the equilibrium we want. Maintainer decision (live game 177, 3:50): "laning phase should keep the meeting point
--- equilibrium ... farming from under ally t1 is ideal so we'd make the creep meet near ally t1 attack range rim". So a
--- pull starts once the wave is clearly past that, not only past the lane middle (was 0.55; the start line logs front=).
-LanePullRules.FRONT_MIN = 0.40
+-- When our wave has pushed too far: our lane front within the enemy T1's attack range plus PAST_RANGE of that tower.
+-- Maintainer decision (live game 177, 3:50): the pull is for "when our creep pushed past enemy t1 range + certain
+-- range (eg +200)"; the lane should "keep the meeting point equilibrium ... make the creep meet near ally t1 attack
+-- range rim". (Was: the front past 0.55 of the way from our T1 to the enemy T1.) Tower attack range 700:
+-- scripts/npc/npc_units.txt, npc_dota_goodguys_tower1_* / npc_dota_badguys_tower1_* "AttackRange" "700" (7.42; same
+-- value and source as charge_rules.lua / danger_map_rules.lua).
+LanePullRules.TOWER_RANGE = 700
+LanePullRules.PAST_RANGE = 200
+LanePullRules.PUSHED_DIST = LanePullRules.TOWER_RANGE + LanePullRules.PAST_RANGE
+
+-- A support's task for this wave (maintainer, live game 177: "either the support take lotus or pull/stack, depending
+-- on the game time"). The pull yields:
+--   lotus: from LOTUS_LEAD s before a lotus mark until LOTUS_AFTER s after it, when a pool is within the lotus mode's
+--          walk for this bot (map_objectives.lua: any bot within WALK_WINDOW may go, there is no single taker);
+--   stack: from STACK_YIELD_FROM s of a minute in which the stack system may start for this bot (from
+--          StackRules.START_TIME, the lane-phase gap since its last stack passed) until the stack hit second. The stack
+--          picks its camp when it leaves (:35-:45 for its :47-:50 arrival); a pull started after STACK_YIELD_FROM would
+--          still run then.
+LanePullRules.LOTUS_LEAD = 15
+LanePullRules.LOTUS_AFTER = 10
+LanePullRules.STACK_YIELD_FROM = 35
+
+-- Which task the support's wave is for: "lotus", "stack" or "pull".
+--   f.time            DotaTime()
+--   f.lotusInterval   seconds between lotus marks (MapObjectives.LotusInterval)
+--   f.toLotusMark     seconds to the next lotus mark
+--   f.lotusInReach    a lotus pool is within the lotus mode's walk for this bot
+--   f.lastStackAt     DotaTime() of this bot's last stack start (nil: none)
+function LanePullRules.Schedule(f)
+	local interval = f.lotusInterval or 180
+	if f.lotusInReach and f.toLotusMark ~= nil then
+		local sinceMark = interval - f.toLotusMark
+		local afterFirst = f.time >= interval - 1
+		if f.toLotusMark <= LanePullRules.LOTUS_LEAD or (afterFirst and sinceMark <= LanePullRules.LOTUS_AFTER) then
+			return "lotus"
+		end
+	end
+	if f.time >= StackRules.START_TIME and f.time < StackRules.END_TIME then
+		local gapOk = f.lastStackAt == nil
+			or f.time >= StackRules.LANE_PHASE_END
+			or f.time - f.lastStackAt >= StackRules.LANING_GAP
+		local sec = StackRules.Clock(f.time)
+		if gapOk and sec >= LanePullRules.STACK_YIELD_FROM and sec < StackRules.LATEST_HIT then
+			return "stack"
+		end
+	end
+	return "pull"
+end
 -- Camps: the camp centre within PATH_DIST_MAX of our lane's creep path, sampled from BEHIND_T1 behind our T1 to the
 -- point between the two T1s. UNVERIFIED: how far neutrals follow the hero before they reset (their leash) is not in the game data the
 -- bots read; 1300 is a first guess, the camp-candidate line logs every camp's pathDist.
@@ -167,7 +212,8 @@ end
 --   f.time           DotaTime()
 --   f.lastPullAt     DotaTime() of this bot's last pull start (nil: none)
 --   f.hp             HP ratio
---   f.front          FrontShare of our lane front (nil: unknown, a T1 is down)
+--   f.frontToEnemyT1 our lane front's distance to the enemy lane T1 (nil: unknown, a T1 is down)
+--   f.task           Schedule's answer ("pull" when nil)
 --   f.partnerThreat  the lane core trades or is low (CoreThreat)
 --   f.botHit         a hero hit the bot in the last 3 s (enemies merely near it are normal at the front; the camp
 --                    is checked for enemies when it is picked)
@@ -186,11 +232,14 @@ function LanePullRules.CanStart(f)
 	if f.lastPullAt ~= nil and f.time - f.lastPullAt < LanePullRules.WAVE_PERIOD then
 		return false, "same-wave"
 	end
-	if f.front == nil then
+	if f.frontToEnemyT1 == nil then
 		return false, "no-t1"
 	end
-	if f.front < LanePullRules.FRONT_MIN then
+	if f.frontToEnemyT1 > LanePullRules.PUSHED_DIST then
 		return false, "not-pushed"
+	end
+	if f.task ~= nil and f.task ~= "pull" then
+		return false, f.task
 	end
 	if (f.hp or 0) < LanePullRules.MIN_HP then
 		return false, "low-hp"
@@ -221,7 +270,9 @@ function LanePullRules.CampOk(c)
 	if not c.ourSide then
 		return false, "not-our-side"
 	end
-	if c.type ~= "small" and c.type ~= "medium" then
+	-- Large camps too (maintainer, live game 177: "pulling large camp near offlane is fine, not only small camp near
+	-- t1 safelane"); ancients stay out.
+	if c.type ~= "small" and c.type ~= "medium" and c.type ~= "large" then
 		return false, "type"
 	end
 	if (c.pathDist or math.huge) > LanePullRules.PATH_DIST_MAX then

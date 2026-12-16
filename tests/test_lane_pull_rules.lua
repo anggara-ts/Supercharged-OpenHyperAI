@@ -13,7 +13,7 @@ local function facts(over)
 		time = 3 * 60,
 		lastPullAt = nil,
 		hp = 1,
-		front = 0.8,
+		frontToEnemyT1 = 500,
 		partnerThreat = false,
 		botHit = false,
 		stacking = false,
@@ -32,7 +32,7 @@ T.test("front share: from our T1 (0) to the enemy T1 (1), either team", function
 	T.eq(R.FrontShare(0, 0), 0)
 end)
 
-T.test("start: pos 4/5, lane phase, our front pushed past the equilibrium, once per wave", function()
+T.test("start: pos 4/5, lane phase, our front inside the enemy T1's range + 200, once per wave", function()
 	local R = rules()
 	T.eq(R.CanStart(facts()), true)
 	T.eq(R.CanStart(facts({ pos = 4 })), true)
@@ -42,11 +42,14 @@ T.test("start: pos 4/5, lane phase, our front pushed past the equilibrium, once 
 	T.eq(select(2, R.CanStart(facts({ time = 10 * 60 }))), "too-late")
 	T.eq(select(2, R.CanStart(facts({ lastPullAt = 3 * 60 - 20 }))), "same-wave")
 	T.eq(R.CanStart(facts({ lastPullAt = 3 * 60 - 30 })), true, "a wave later")
-	T.eq(select(2, R.CanStart(facts({ front = 0.3 }))), "not-pushed", "near our T1 (the equilibrium we want): no")
-	T.eq(R.CanStart(facts({ front = 0.5 })), true, "at the middle: past the equilibrium, pull (game 177 decision)")
-	T.eq(R.CanStart(facts({ front = R.FRONT_MIN })), true)
+	T.eq(R.PUSHED_DIST, 900, "tower range 700 + 200 (game 177 decision)")
+	T.eq(select(2, R.CanStart(facts({ frontToEnemyT1 = 1500 }))), "not-pushed", "short of their tower: no")
+	T.eq(R.CanStart(facts({ frontToEnemyT1 = R.PUSHED_DIST })), true, "at their range + 200: pull")
+	T.eq(select(2, R.CanStart(facts({ task = "lotus" }))), "lotus", "the lotus comes first")
+	T.eq(select(2, R.CanStart(facts({ task = "stack" }))), "stack", "the stack comes first")
+	T.eq(R.CanStart(facts({ task = "pull" })), true)
 	local noT1 = facts()
-	noT1.front = nil
+	noT1.frontToEnemyT1 = nil
 	T.eq(select(2, R.CanStart(noT1)), "no-t1")
 end)
 
@@ -63,7 +66,7 @@ T.test("3:00, our wave at their T1, both enemy laners under it next to our core:
 	-- The core at full HP, not hit, two enemy heroes near him (the stack's PartnerThreat would say threat here).
 	local threat = R.CoreThreat(true, 0.95, false)
 	T.eq(threat, false, "two enemies near a healthy core who is not trading: no threat")
-	T.eq(R.CanStart(facts({ time = 3 * 60, front = 0.85, partnerThreat = threat })), true)
+	T.eq(R.CanStart(facts({ time = 3 * 60, frontToEnemyT1 = 400, partnerThreat = threat })), true)
 	T.eq(R.CoreThreat(true, 0.95, true), true, "the core trades: stay")
 	T.eq(R.CoreThreat(true, 0.5, false), true, "the core is low: stay")
 	T.eq(R.CoreThreat(false, 0, false), false, "no core alive: nothing to stay for")
@@ -129,12 +132,12 @@ local function camp(over)
 	return c
 end
 
-T.test("camp: our small or medium camp by the lane path, not failed twice, not taken", function()
+T.test("camp: our small, medium or large camp by the lane path, not failed twice, not taken", function()
 	local R = rules()
 	T.eq(R.CampOk(camp()), true)
 	T.eq(R.CampOk(camp({ type = "medium" })), true)
 	T.eq(select(2, R.CampOk(camp({ ourSide = false }))), "not-our-side")
-	T.eq(select(2, R.CampOk(camp({ type = "large" }))), "type")
+	T.eq(R.CampOk(camp({ type = "large" })), true, "large camps too (game 177 decision)")
 	T.eq(select(2, R.CampOk(camp({ type = "ancient" }))), "type")
 	T.eq(select(2, R.CampOk(camp({ pathDist = R.PATH_DIST_MAX + 1 }))), "off-path")
 	T.eq(select(2, R.CampOk(camp({ dist = R.MAX_DIST + 1 }))), "far")
@@ -245,4 +248,25 @@ T.test("module: lane_pull.lua loads against the stub and does nothing for a core
 	local bot = GetBot()
 	T.eq(Pull.IsActive(bot), false)
 	T.eq(Pull.Desire(bot, 0.3), 0.3)
+end)
+
+T.test("schedule: lotus around its mark, stack in its minute, else pull", function()
+	local R = rules()
+	local function at(time, over)
+		local f = { time = time, lotusInterval = 180, lotusInReach = true, lastStackAt = nil }
+		f.toLotusMark = 180 - (time % 180)
+		for k, v in pairs(over or {}) do
+			f[k] = v
+		end
+		return R.Schedule(f)
+	end
+	T.eq(at(2 * 60 + 50), "lotus", "10 s before the first lotus mark")
+	T.eq(at(3 * 60 + 5), "lotus", "just after the mark")
+	T.eq(at(2 * 60 + 50, { lotusInReach = false }), "pull", "no pool in reach: not this bot's lotus")
+	T.eq(at(2 * 60 + 20), "pull", "before 3:00 no stack, lotus not near")
+	T.eq(at(4 * 60 + 40), "stack", "a stack minute after 3:00, past :35")
+	T.eq(at(4 * 60 + 20), "pull", "early in the minute: the pull goes")
+	T.eq(at(4 * 60 + 40, { lastStackAt = 3 * 60 + 40 }), "pull", "laning gap since the last stack: no stack due")
+	T.eq(at(5 * 60 + 40, { lastStackAt = 3 * 60 + 40 }), "stack", "the gap passed")
+	T.eq(at(0 * 60 + 10, { toLotusMark = 170 }), "pull", "game start: sinceMark is not a mark")
 end)
