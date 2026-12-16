@@ -225,3 +225,90 @@ T.test("Perf.FormatMemory: the Lua memory line, with peak, growth and the first 
 		"the first line"
 	)
 end)
+
+-- A RealTime() that moves 1 ms on every reading, so every lap and timed call takes time.
+local function steppingClock()
+	local clock = { now = 0 }
+	RealTime = function()
+		clock.now = clock.now + 0.001
+		return clock.now
+	end
+	return clock
+end
+
+T.test("Perf.Lap: back-to-back parts, the last one ended by the timed call, none outside it", function()
+	local Perf = perf()
+	steppingClock()
+	local bot = GetBot()
+	local think = Perf.Wrap("ItemUsageThink", function()
+		Perf.Lap("first")
+		local startedAt = Perf.Lap(nil)
+		Perf.PartSince("timed", startedAt, "after")
+		Perf.Lap("last")
+	end)
+	think()
+	local parts = bot._perf.parts or {}
+	for _, name in ipairs({ "first", "timed", "after", "last" }) do
+		T.ok((parts[name] or 0) > 0, name .. " timed: " .. tostring(parts[name]))
+	end
+	local split = 0
+	for _, seconds in pairs(parts) do
+		split = split + seconds
+	end
+	T.ok(split <= bot._perf.sum.ItemUsageThink + 1e-9, "the parts fit inside the call")
+	-- A call that starts no lap adds no part: the last lap ended with the call before.
+	local other = Perf.Wrap("retreat.GetDesire", function() end)
+	local before = parts.last
+	other()
+	T.eq((bot._perf.parts or {}).last, before, "nothing added outside ItemUsageThink")
+end)
+
+T.test("Perf.DetailSince: steps of a helper go to detail=, nil without a clock reading", function()
+	local Perf = perf()
+	steppingClock()
+	local bot = GetBot()
+	local rule = Perf.Wrap("ItemUsageThink", function()
+		local at = Perf.Clock()
+		at = Perf.DetailSince("blink.retreat", at)
+		Perf.DetailSince("blink.farm", at)
+		T.eq(Perf.DetailSince("blink.none", nil), nil, "nil in, nil out")
+	end)
+	rule()
+	local detail = bot._perf.detail or {}
+	T.ok((detail["blink.retreat"] or 0) > 0, "first step")
+	T.ok((detail["blink.farm"] or 0) > 0, "second step")
+	T.eq(detail["blink.none"], nil, "no reading, no step")
+end)
+
+T.test("Perf.Format: unsplit stays on the line when the parts are cut to the top few", function()
+	local Perf = perf()
+	local window = {
+		total = 0.3,
+		calls = 10,
+		sum = { ItemUsageThink = 0.3 },
+		count = { ItemUsageThink = 10 },
+		parts = { items = 0.1, ["hero-abilities"] = 0.09, watchers = 0.08, trackers = 0.02 },
+	}
+	local limits = { top = 1, parts = 2, detail = 1, slow = 1 }
+	local line = Perf.Format("SHy-PERF", 60, "lich", "over-budget", window, 10, limits)
+	T.ok(string.find(line, " parts=items=100ms,hero-abilities=90ms,unsplit=10ms ", 1, true), line)
+end)
+
+T.test("ItemUsageThink: the named parts cover the think, unsplit is the rest", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich" })
+	steppingClock()
+	dofile("bots/ability_item_usage_generic.lua")
+	local bot = GetBot()
+	ItemUsageThink()
+	T.stub.time = T.stub.time + 1 / 30
+	ItemUsageThink()
+	local parts = bot._perf.parts or {}
+	local split = 0
+	for _, seconds in pairs(parts) do
+		split = split + seconds
+	end
+	T.ok(split <= bot._perf.sum.ItemUsageThink + 1e-9, "the parts fit inside the think")
+	for _, name in ipairs({ "trackers", "watchers", "last-will", "holds" }) do
+		T.ok((parts[name] or 0) > 0, name .. " timed")
+	end
+end)

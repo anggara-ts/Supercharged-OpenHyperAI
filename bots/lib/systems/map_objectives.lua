@@ -420,6 +420,10 @@ end
 -- contester for that side's pool (top pool: y > 0). Once the laning phase ends this is off; the
 -- later pickup (passing by, pushing with the wave) is still to be designed.
 function MapObjectives.IsLotusContester(bot, loc)
+	-- Valve's own lotus mode on trial (#456): no lane-busy exemption for a trip of ours.
+	if require(GetScriptDirectory() .. "/lib/systems/objective_native").TrialOn() then
+		return false
+	end
 	local okL, laning = pcall(function()
 		return require(GetScriptDirectory() .. "/lib/func_utils").IsInLaningPhase()
 	end)
@@ -585,6 +589,10 @@ local function LotusItemsText(bot)
 	end
 	return #parts > 0 and table.concat(parts, ",") or "-"
 end
+
+-- The bot's Healing Lotus charges (main slots, backpack, stash): objective_native.lua reads them before and after a
+-- Valve lotus visit (#456).
+MapObjectives.LotusCharges = LotusCharges
 
 function MapObjectives.LotusCountOnUnit(pool)
 	-- CanBeSeen() stays true on npc_dota_lotus_pool while it is fogged, and
@@ -1316,6 +1324,13 @@ end
 function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 	-- The pool / shrine probe answered it (game 020): pools show no modifiers with lotuses in
 	-- them, shrines only modifier_invulnerable, so neither can be read when passing by. Removed.
+	-- Valve's own lotus / wisdom modes on trial (#456, Customize.LotusWisdom_Native_Trial): none of ours walks there.
+	if require(GetScriptDirectory() .. "/lib/systems/objective_native").TrialOn() then
+		if bot ~= nil then
+			bot._lotusWhy = "native-trial"
+		end
+		return 0, nil, nil, nil
+	end
 	if bot == nil or not bot:IsAlive() or bot:IsIllusion() then
 		if bot ~= nil then
 			bot._lotusWhy = "dead"
@@ -1660,6 +1675,17 @@ function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 				or beside and dist <= RuneRules.LOTUS_AREA and MapObjectives.HasLotusStackInMain(bot)
 			local danger = loc ~= nil and MapObjectives.DangerousObjective(bot, loc, 1500)
 			local tripBlock = LotusTripBlock(bot, loc, dist, foes, friends)
+			-- The way there (#15 / #32, live game 179: Crystal Maiden walked past MudBot's wave and two heroes to contest
+			-- this pool with our wave losing, and died): not under 60% HP, not when just hit by a hero, not past an enemy
+			-- hero or across their side of our lane fight, not while our lane wave is losing. walk_safety.lua; logs
+			-- [SHy-LOTUS] skip why=hp|hit|path-hero|path-front|wave.
+			if tripBlock == nil and inLotus and not beside and not passBy then
+				local okW, walkBlock =
+					pcall(require(GetScriptDirectory() .. "/lib/systems/walk_safety").LotusBlock, bot, loc, beside)
+				if okW and walkBlock ~= nil then
+					tripBlock = walkBlock
+				end
+			end
 			local contester = loc ~= nil and MapObjectives.IsLotusContester(bot, loc)
 			if contester then
 				-- A pushed lane does not hold the contester back; enemies at the pool only do when

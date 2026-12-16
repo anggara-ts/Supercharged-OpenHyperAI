@@ -1,0 +1,73 @@
+-- bots/lib/systems/hp_timeline_rules.lua: the one HP timeline for last hits and denies
+-- (docs/LANING_LH_DENY_IMPROVEMENT.md, "Design: one formula for last hit and deny").
+local T = ...
+local Stub = T.stub
+
+local function rules()
+	Stub.reset()
+	return require(GetScriptDirectory() .. "/lib/systems/hp_timeline_rules")
+end
+
+T.test("hp timeline: next hit of a unit, early and late bound", function()
+	local R = rules()
+	T.near(R.HitterFirst(10, 9.5, 1, 0.2, false), 0.7, 1e-9, "inside its attack cycle: last + interval, plus flight")
+	T.near(R.HitterFirst(10, 9.5, 1, 0.2, true), 0.7, 1e-9, "the same in the late bound")
+	T.near(R.HitterFirst(10, 5, 1, 0.2, false), 0.2, 1e-9, "idle a full attack: the early bound releases now")
+	T.near(R.HitterFirst(10, 5, 1, 0.2, true), 1.2, 1e-9, "idle: the late bound releases a full attack from now")
+	T.near(R.HitterFirst(10, nil, 1, 0, false), 0, 1e-9, "never attacked: as idle")
+	T.near(R.HitterFirst(10, 9, nil, 0.3, true), 0.3, 1e-9, "no interval: flight only")
+end)
+
+T.test("hp timeline: death and HP when our hit lands", function()
+	local R = rules()
+	local creep = { { hit = 30, first = 0.5, interval = 1, kind = "creep" } }
+	-- Landings at 0.5 (70), 1.5 (40), 2.5 (10), 3.5 (dead).
+	local death, hpT, kind = R.Run(100, 0, creep, 2.0)
+	T.near(death, 3.5, 1e-9, "dies on the fourth hit")
+	T.eq(hpT, 40, "two hits landed before our hit at 2.0")
+	T.eq(kind, "creep")
+	death, hpT = R.Run(100, 2, creep, 2.0)
+	T.near(death, 3.5, 1e-9, "regen 2/s does not save it")
+	T.near(hpT, 44, 1e-9, "regen counted up to our landing")
+	death, hpT = R.Run(100, 0, creep, 4.0)
+	T.near(death, 3.5, 1e-9)
+	T.eq(hpT, 0, "it died before our hit lands")
+	death, hpT = R.Run(100, 0, creep, 0.5)
+	T.eq(hpT, 100, "a hit landing at the same moment as ours is not counted before it")
+end)
+
+T.test("hp timeline: projectiles, horizon, nobody hitting", function()
+	local R = rules()
+	local death, hpT = R.Run(100, 0, { { hit = 40, first = 0.3, kind = "flight" } }, 1)
+	T.eq(death, math.huge, "a projectile hits once")
+	T.eq(hpT, 60)
+	death, hpT = R.Run(500, 0, { { hit = 10, first = 0, interval = 1 } }, 2)
+	T.eq(death, math.huge, "past the horizon")
+	T.eq(hpT, 480, "hits at 0, 1 landed before 2")
+	death, hpT = R.Run(80, 1, {}, 2)
+	T.eq(death, math.huge, "nobody hits it")
+	T.near(hpT, 82, 1e-9, "only regen")
+	death, hpT = R.Run(0, 0, {}, 1)
+	T.eq(death, 0, "already dead")
+	T.eq(hpT, 0)
+end)
+
+T.test("hp timeline: the design's decision (for the log)", function()
+	local R = rules()
+	T.eq(R.Decide(0.5, 50, 50, 0.6, 60, 0, 1.5, true), "too-late", "dies before our hit (early bound)")
+	T.eq(R.Decide(0.8, 50, 50, 0.6, 60, 0.3, 1.5, true), "too-late", "inside the margin")
+	T.eq(R.Decide(2, 40, 55, 0.6, 60, 0, 1.5, true), "sure", "the late bound still kills")
+	T.eq(R.Decide(2, 50, 70, 0.6, 60, 0, 1.5, true), "early", "late bound above one hit, early bound within 1.5")
+	T.eq(R.Decide(2, 50, 70, 0.6, 60, 0, 1.5, false), "wait", "an early swing needs something hitting it")
+	T.eq(R.Decide(2, 95, 95, 0.6, 60, 0, 1.5, true), "wait", "more than 1.5 hits")
+end)
+
+T.test("hp timeline: in range is where the delay function adds no walk", function()
+	local R = rules()
+	T.eq(R.InRange(582, 550, true, false), true, "ranged: range + 39 / 1.2")
+	T.eq(R.InRange(583, 550, true, false), false)
+	T.eq(R.InRange(599, 550, true, true), true, "intelligence hero: range + 59 / 1.2")
+	T.eq(R.InRange(600, 550, true, true), false)
+	T.eq(R.InRange(200, 150, false, false), true, "melee: range + 50")
+	T.eq(R.InRange(201, 150, false, false), false)
+end)
