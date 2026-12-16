@@ -137,22 +137,23 @@ function LotusBoard.Claim(rec, me, now)
 	end
 end
 
--- [SHy-LOTUS] t= <hero> check pool= marks= desire= why=stale, or check-skip why=busy|unsafe|claimed|...: at most every
+-- [SHy-LOTUS] t= <hero> check pool= marks= desire=<active mode's desire> mode=<active mode> why=stale, or check-skip why=busy|unsafe|claimed|...: at most every
 -- LOG_EVERY s per bot, and only for a hero within CHECK_DIST (a far hero says nothing).
-function LotusBoard.LogCheck(bot, rec, now, ok, why, marks, desire)
+function LotusBoard.LogCheck(bot, rec, now, ok, why, marks, desire, mode)
 	if rec == nil or now < (bot._lotusCheckLogAt or -999) then
 		return
 	end
 	bot._lotusCheckLogAt = now + LotusBoard.LOG_EVERY
 	print(
 		string.format(
-			"[SHy-LOTUS] t=%.0f %s %s pool=%s marks=%s desire=%.2f why=%s",
+			"[SHy-LOTUS] t=%.0f %s %s pool=%s marks=%s desire=%.2f mode=%s why=%s",
 			now,
 			(string.gsub(bot:GetUnitName() or "?", "npc_dota_hero_", "")),
 			ok and "check" or "check-skip",
 			rec.side,
 			marks ~= nil and tostring(marks) or "never",
 			desire or 0,
+			tostring(mode),
 			why
 		)
 	)

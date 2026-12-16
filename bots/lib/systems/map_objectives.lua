@@ -761,6 +761,43 @@ end
 
 -- A lotus trip while a T1 is being hit, or while heroes are already at the pool.
 -- Returns a short reason, or nil when the walk is fine.
+-- Writes this bot's lotus results to the team board (lotus_board.lua), from outside the stand code so it reads the
+-- same with any stand version:
+--   a pickup: the Healing Lotus charges rose within PICKUP_DIST of a pool (a third lotus merging into a Great Healing
+--             Lotus lowers the total and is missed here; the stand's end below still records the check);
+--   a stand's end: the bot's lotus skip mark was set for this spawn by a stand result (do=stalled on main; taken / gone
+--             / cap with the take-and-wait stand of PR #190). A full inventory (do=full) is not a check.
+local BOARD_PICKUP_DIST = 400
+local BOARD_STAND_ENDS = { stalled = true, taken = true, gone = true, cap = true }
+function MapObjectives.LotusBoardWatch(bot)
+	if IsMeepoCloneBot(bot) then
+		return
+	end
+	local LotusBoard = require(GetScriptDirectory() .. "/lib/systems/lotus_board")
+	local now = DotaTime()
+	local interval = MapObjectives.LotusInterval()
+	local have = LotusCharges(bot)
+	if bot._lotusBoardHave ~= nil and have > bot._lotusBoardHave then
+		local ploc, pdist = MapObjectives.PickClosestLocation(bot, (MapObjectives.GetLotusPoolLocations()))
+		if ploc ~= nil and type(pdist) == "number" and pdist <= BOARD_PICKUP_DIST then
+			LotusBoard.NoteTaken(GetTeam(), ploc, now, interval)
+			bot._lotusBoardTookAt = now
+		end
+	end
+	bot._lotusBoardHave = have
+	local mark = math.floor(math.max(0, now) / interval) * interval
+	if
+		bot._lotusSkipMark == mark
+		and bot._lotusSkipPool ~= nil
+		and bot._lotusBoardEndMark ~= mark
+		and BOARD_STAND_ENDS[bot._lotusDo or ""]
+	then
+		bot._lotusBoardEndMark = mark
+		local tookAny = bot._lotusBoardTookAt ~= nil and now - bot._lotusBoardTookAt <= 30
+		LotusBoard.NoteEmpty(GetTeam(), bot._lotusSkipPool, now, interval, tookAny)
+	end
+end
+
 -- Looks at the closest pool outside its spawn window (#32, game 183; the team board is lotus_board.lua):
 --   "pushed-look": in the laning phase, our wave in this hero's lane at the enemy T1 (lane_pull_rules.lua PushedLook);
 --   "check": any phase, the team has not stood in the pool for LotusBoard.STALE s and this hero is not busy
@@ -773,7 +810,11 @@ function MapObjectives.LotusLook(bot, laningNow)
 	local now = DotaTime()
 	local interval = MapObjectives.LotusInterval()
 	local ploc, pdist = MapObjectives.PickClosestLocation(bot, (MapObjectives.GetLotusPoolLocations()))
-	if ploc == nil or type(pdist) ~= "number" then
+	if
+		ploc == nil
+		or type(pdist) ~= "number"
+		or pdist > math.max(PullRules.PUSHED_LOOK_RANGE, LotusBoard.CHECK_DIST)
+	then
 		return nil
 	end
 	local foesNow = HeroesNearLoc(ploc, LotusBoard.FOES_DIST)
@@ -809,14 +850,15 @@ function MapObjectives.LotusLook(bot, laningNow)
 	local okM, activeMode = pcall(function()
 		return bot:GetActiveMode()
 	end)
-	local ok, why, age = LotusBoard.CheckIn({
+	activeDesire = okD and type(activeDesire) == "number" and activeDesire or 0
+	local ok, why, marks = LotusBoard.CheckIn({
 		rec = rec,
 		now = now,
 		interval = interval,
 		dist = pdist,
 		foesNow = foesNow,
 		me = me,
-		activeDesire = okD and type(activeDesire) == "number" and activeDesire or 0,
+		activeDesire = activeDesire,
 		activeIsLotus = okM and activeMode == BOT_MODE_RUNE and bot._lotusWhy == "check",
 	})
 	if ok then
@@ -827,7 +869,7 @@ function MapObjectives.LotusLook(bot, laningNow)
 		end
 	end
 	if why ~= "far" and why ~= "fresh" and why ~= "empty" and why ~= "no-spawn" then
-		LotusBoard.LogCheck(bot, rec, now, ok, why, age, LotusBoard.CHECK_DESIRE)
+		LotusBoard.LogCheck(bot, rec, now, ok, why, marks, activeDesire, okM and activeMode or -1)
 	end
 	if ok then
 		return "check", ploc, rec
@@ -1059,6 +1101,7 @@ function MapObjectives.ConsiderObjectiveDesire(bot)
 		-- it (under 50% HP or 35% mana: a lotus restores both) detours up to 2500 instead of 1000.
 		local passBy = false
 		local lotusLook = nil
+		pcall(MapObjectives.LotusBoardWatch, bot)
 		local needy = MapObjectives.LotusNeedy(bot)
 		if spawnOpen and (not nearSpawn or toNext > 32 and sinceLast > 6) then
 			local okLP, laningNow = pcall(function()
@@ -1077,7 +1120,8 @@ function MapObjectives.ConsiderObjectiveDesire(bot)
 			end
 			-- The pushed-lane look and the check-in (#32; MapObjectives.LotusLook).
 			if okLP and not passBy then
-				lotusLook = MapObjectives.LotusLook(bot, laningNow == true)
+				local okLook, look = pcall(MapObjectives.LotusLook, bot, laningNow == true)
+				lotusLook = okLook and look or nil
 				passBy = lotusLook ~= nil
 			end
 		end
@@ -1315,6 +1359,11 @@ function MapObjectives.ConsiderObjectiveDesire(bot)
 					-- One hero per pool (lotus_board.lua Claim), renewed every think of the walk.
 					local LotusBoard = require(GetScriptDirectory() .. "/lib/systems/lotus_board")
 					LotusBoard.Claim(LotusBoard.Get(GetTeam(), loc), bot:GetPlayerID(), DotaTime())
+					-- A check-in yields to anything with a reason (CHECK_DESIRE).
+					if lotusLook == "check" then
+						note("check")
+						return LotusBoard.CHECK_DESIRE, loc, "lotus", etaL
+					end
 				end
 				note(
 					lotusLook or (passBy and "pass-by" or (beside and "beside" or (contester and "contest" or "walk")))
@@ -1337,10 +1386,6 @@ function MapObjectives.ConsiderObjectiveDesire(bot)
 				-- A pass-by detour beats farming or pushing, not a fight or a retreat.
 				if passBy then
 					desire = math.min(desire, 0.7)
-				end
-				-- A check-in yields to anything with a reason (lotus_board.lua CHECK_DESIRE).
-				if lotusLook == "check" then
-					desire = require(GetScriptDirectory() .. "/lib/systems/lotus_board").CHECK_DESIRE
 				end
 				return desire, loc, "lotus", etaL
 			end
@@ -1475,7 +1520,6 @@ function MapObjectives.ThinkObjective(bot, loc, kind)
 	-- (fightNow) and the attack / retreat modes take the fight.
 	if dist > gather then
 		bot._lotusHaveAt = nil
-		bot._lotusBoardHave, bot._lotusBoardTook = nil, nil
 		bot:Action_MoveToLocation(loc)
 		MarkLotusDo(bot, "move")
 		return true
@@ -1499,22 +1543,11 @@ function MapObjectives.ThinkObjective(bot, loc, kind)
 			MarkLotusDo(bot, "empty")
 			return false
 		end
-		-- The team board (lotus_board.lua): a pickup while standing here (the charge total changes; a third Healing
-		-- Lotus merges and lowers it), and the stand's end below.
-		local LotusBoard = require(GetScriptDirectory() .. "/lib/systems/lotus_board")
-		local haveNow = LotusCharges(bot)
-		if bot._lotusBoardHave ~= nil and haveNow ~= bot._lotusBoardHave then
-			LotusBoard.NoteTaken(GetTeam(), loc, DotaTime(), MapObjectives.LotusInterval())
-			bot._lotusBoardTook = true
-		end
-		bot._lotusBoardHave = haveNow
 		if MapObjectives.LotusSpawnOpen() or (count ~= nil and count > 0) then
 			if MapObjectives.LotusPluckStalled(bot, EnemyInLotusRing(bot, loc)) then
 				local interval = MapObjectives.LotusInterval()
 				bot._lotusSkipMark = math.floor(math.max(0, DotaTime()) / interval) * interval
 				bot._lotusSkipPool = loc
-				LotusBoard.NoteEmpty(GetTeam(), loc, DotaTime(), interval, bot._lotusBoardTook == true)
-				bot._lotusBoardHave, bot._lotusBoardTook = nil, nil
 				MarkLotusDo(bot, "stalled")
 				return false
 			end
