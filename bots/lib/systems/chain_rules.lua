@@ -12,8 +12,13 @@
 --     that ordered at the same moment used to stun together; now the second one waits for the first stun to end.
 --   * A root (Frostbite, Ensnare: DISABLES entries with holdOnly) is held the same way while the hero is stunned,
 --     hexed or reserved by a teammate's stun, so it lands as the stun ends instead of under it. It reserves nothing
---     and never counts as disabled itself: a stun into a running root still goes (it stops spells too). Games
---     170-172: our Wraithfire Blast and Frostbite went out on one laner in the same second 6 times.
+--     and never counts as disabled itself. Games 170-172: our Wraithfire Blast and Frostbite went out on one laner
+--     in the same second 6 times.
+--   * Root follow (#228, game 174 7:52): a stun or hex ordered on a hero held by a listed root (ROOT_MODIFIERS:
+--     Frostbite, Ensnare) is held until it lands as the root ends, so the two add up. It goes at once when the hero
+--     channels (the root does not stop a channel or a cast), when he is below ROOT_KILL_HP (a kill: stop his spells
+--     now), or for the usual blocks (retreat, our HP, far, HOLD_CAP). Stun picks use Fu.IsHardDisabled, which leaves
+--     a rooted or disarmed hero a target (before, Wraith King's picks skipped the frostbitten Lion and stunned Mars).
 --   * A fast line stun (claimFree: Earth Spike, Impale, Burrowstrike) aimed at a free hero reserves him too: at
 --     2800 / 1600 / 2000 speed it rarely misses in lane, and a teammate's Hex, Wraithfire Blast or Frostbite ordered
 --     in that window would land under it. A delayed area stun on a free hero (Torrent, Light Strike Array, Split
@@ -46,6 +51,8 @@ Chain.HOLD_CAP = 4 -- s: one hold never lasts longer
 Chain.CLAIM_GRACE = 0.3 -- s: a reservation counts this long past its landing time, then the modifier read rules
 Chain.CLAIM_MAX = 2.5 -- s: a reservation never lasts longer (a cancelled cast)
 Chain.LOW_HP = 0.3
+-- Root follow: below this HP share the rooted hero is stunned at once (a kill), not after the root.
+Chain.ROOT_KILL_HP = 0.35
 -- No hold when the bot stands farther from the hero than this or its attack range + ATTACK_BUFFER: the hold's attack
 -- order would walk it in from Fissure / Torrent / Ice Path range.
 Chain.HOLD_RANGE = 700
@@ -178,6 +185,14 @@ Chain.MODIFIERS = {
 	modifier_winter_wyvern_cold_embrace = true,
 }
 
+-- Roots a stun follows (root follow, header). Names from the game's localization (resource/localization/
+-- abilities_english.txt of 2026-12-11: DOTA_Tooltip_modifier_crystal_maiden_frostbite "Frostbite",
+-- DOTA_Tooltip_modifier_naga_siren_ensnare "Ensnare"); durations 1.5-3 and 2.75-5 (DISABLES above).
+Chain.ROOT_MODIFIERS = {
+	modifier_crystal_maiden_frostbite = true,
+	modifier_naga_siren_ensnare = true,
+}
+
 -- Listed modifiers whose hero takes no physical damage: a hold on them sends no attack. A bot out of cast range walks
 -- toward the hero; one in range gets no order (its mode keeps it where it is, ready to cast when the cocoon ends:
 -- a move order every think would walk a ranged caster up to the frozen hero, next to the Wyvern).
@@ -231,6 +246,56 @@ function Chain.Decide(left, need, heldFor, blocked)
 		return "hold"
 	end
 	return "cast"
+end
+
+-- Root follow (header): "hold" while the root outlasts the stun's landing by more than MIN_HOLD, else "cast", and why:
+-- hold, channel (stun now: the root does not stop it), kill (hp under ROOT_KILL_HP), blocked, far, cap, end.
+-- s = { channel =, hp = (the rooted hero's HP share), blocked =, far = }.
+function Chain.RootFollow(rootLeft, need, heldFor, s)
+	s = s or {}
+	if s.channel then
+		return "cast", "channel"
+	end
+	if s.hp ~= nil and s.hp < Chain.ROOT_KILL_HP then
+		return "cast", "kill"
+	end
+	if s.blocked then
+		return "cast", "blocked"
+	end
+	if s.far then
+		return "cast", "far"
+	end
+	if (heldFor or 0) >= Chain.HOLD_CAP then
+		return "cast", "cap"
+	end
+	if rootLeft ~= nil and need ~= nil and rootLeft - need > Chain.MIN_HOLD then
+		return "hold", "hold"
+	end
+	return "cast", "end"
+end
+
+-- Kill focus (#228, game 174 7:52: Wraith King went on Lion, 58% of 800 HP, but his team-fight pick stunned Mars,
+-- the hero with the most damage). list = { { hp = HP left, burst = our nearby team's estimated damage to him,
+-- target = true for the hero the bot is going on }, ... } (heroes the stun can reach and may stun). Returns the index
+-- of the hero to stun first and why: "target" (the bot's own target), "kill" (the lowest HP whose HP our burst
+-- covers), or nil: no kill target, the caller keeps its own pick.
+function Chain.KillFocus(list)
+	for index, entry in ipairs(list or {}) do
+		if entry.target then
+			return index, "target"
+		end
+	end
+	local best, bestHp = nil, nil
+	for index, entry in ipairs(list or {}) do
+		local hp = entry.hp or math.huge
+		if (entry.burst or 0) >= hp and (bestHp == nil or hp < bestHp) then
+			best, bestHp = index, hp
+		end
+	end
+	if best ~= nil then
+		return best, "kill"
+	end
+	return nil
 end
 
 -- The farthest the bot may stand from the hero and still hold, or nil for no limit. The limit exists because the
@@ -352,6 +417,28 @@ function Chain.ReadLeft(hero)
 		end
 	end
 	return best, bestName, best == nil and others or nil
+end
+
+-- The root time left on hero (the longest ROOT_MODIFIERS modifier) and its name; nil when he is not rooted.
+function Chain.ReadRootLeft(hero)
+	if not call(hero, "IsRooted") then
+		return nil
+	end
+	local count = call(hero, "NumModifiers")
+	if type(count) ~= "number" then
+		return nil
+	end
+	local best, bestName = nil, nil
+	for i = 0, count - 1 do
+		local name = call(hero, "GetModifierName", i)
+		if name ~= nil and Chain.ROOT_MODIFIERS[name] then
+			local left = Chain.SaneLeft(call(hero, "GetModifierRemainingDuration", i))
+			if left ~= nil and (best == nil or left > best) then
+				best, bestName = left, name
+			end
+		end
+	end
+	return best, bestName
 end
 
 local function special(ability, spec)
@@ -493,6 +580,11 @@ function Chain.OnCast(bot, ability, target, kind)
 			)
 		)
 	end
+	-- Root follow: only a stun or hex (not a root) on a hero with no stun running or reserved.
+	local rootLeft, rootMod = nil, nil
+	if left == nil and not spec.holdOnly then
+		rootLeft, rootMod = Chain.ReadRootLeft(hero)
+	end
 	local distance = nil
 	if kind == "location" then
 		local okD, d = pcall(GetUnitToLocationDistance, bot, target)
@@ -502,7 +594,7 @@ function Chain.OnCast(bot, ability, target, kind)
 		distance = okD and d or nil
 	end
 	-- GetCastRange is a heavy wrapper (items, talents): only when a hold is possible.
-	local castRange = left ~= nil and call(ability, "GetCastRange") or nil
+	local castRange = (left ~= nil or rootLeft ~= nil) and call(ability, "GetCastRange") or nil
 	local need = Chain.Need(
 		call(ability, "GetCastPoint") or 0,
 		special(ability, spec.delay),
@@ -524,10 +616,38 @@ function Chain.OnCast(bot, ability, target, kind)
 	-- The cocoon read on the hero (also when a teammate's claim outlasts it): no attack, no far limit.
 	local noAttack = modName ~= nil and Chain.NO_ATTACK[modName] == true
 	local far, farLimit, attackRange = false, nil, nil
-	if left ~= nil and distance ~= nil then
+	if (left ~= nil or rootLeft ~= nil) and distance ~= nil then
 		attackRange = call(bot, "GetAttackRange")
 		farLimit = Chain.FarLimit(attackRange, noAttack)
 		far = farLimit ~= nil and distance > farLimit
+	end
+	if rootLeft ~= nil then
+		local channel = call(hero, "IsChanneling") == true
+		local heroHp = (call(hero, "GetHealth") or 0) / math.max(1, call(hero, "GetMaxHealth") or 1)
+		local decision, why =
+			Chain.RootFollow(rootLeft, need, heldFor, { channel = channel, hp = heroHp, blocked = blocked, far = far })
+		if Throttled(botName .. "|root|" .. decision .. "|" .. heroName, now) then
+			print(
+				string.format(
+					"[SHy-CHAIN] t=%.0f %s root-follow hero=%s spell=%s rootLeft=%s need=%s channel=%s hp=%.2f held=%s why=%s mod=%s",
+					now,
+					short(botName),
+					short(heroName),
+					spellName,
+					Fmt(rootLeft),
+					Fmt(need),
+					channel and "yes" or "no",
+					heroHp,
+					Fmt(heldFor),
+					why,
+					tostring(rootMod)
+				)
+			)
+		end
+		if decision == "hold" then
+			-- The usual hold below: attack him meanwhile; the stamp keeps the hold's time.
+			left, src, modName = rootLeft, "root", rootMod
+		end
 	end
 	if Chain.Decide(left, need, heldFor, blocked or far) == "hold" then
 		if stamp == nil or stamp.passedAt ~= nil then

@@ -30,6 +30,7 @@ local function fakeHero(props)
 		stunned = props.stunned or false,
 		hexed = props.hexed or false,
 		channeling = props.channeling or false,
+		rooted = props.rooted or false,
 		mods = props.mods or {},
 		hp = props.hp or 1000,
 		maxHp = props.maxHp or 1000,
@@ -67,6 +68,9 @@ local function fakeHero(props)
 	end
 	function unit:IsChanneling()
 		return self.channeling
+	end
+	function unit:IsRooted()
+		return self.rooted
 	end
 	function unit:NumModifiers()
 		return #self.mods
@@ -470,7 +474,7 @@ T.test("chain: Frostbite waits for a running stun and for a teammate's reserved 
 	T.eq(Chain.OnCast(cm, frostbite, mars, "entity"), false, "frostbite goes as the stun ends")
 end)
 
-T.test("chain: a root reserves nothing and never holds a stun", function()
+T.test("chain: a root reserves nothing; a stun on a hero who is not rooted (read) goes", function()
 	local _, Chain = load()
 	local wk = fakeHero({ name = "npc_dota_hero_skeleton_king", team = TEAM_RADIANT, loc = Vector(0, 0, 0) })
 	local cm = fakeHero({ name = "npc_dota_hero_crystal_maiden", team = TEAM_RADIANT, loc = Vector(200, 0, 0) })
@@ -500,4 +504,91 @@ T.test("chain: Earth Spike on a free hero reserves him; Light Strike Array does 
 	T.eq(Chain.OnCast(lion, spike, Vector(560, 0, 0), "location"), false, "Earth Spike goes")
 	T.ok(Chain.claims[TEAM_RADIANT]["npc_dota_hero_axe"] ~= nil, "Axe reserved")
 	T.eq(Chain.OnCast(wk, blast, axe, "entity"), true, "Wraithfire Blast waits for the spike")
+end)
+
+-- Root follow (#228, game 174 7:52): Frostbite on Lion, then Wraithfire Blast.
+local function rooted(unit, left)
+	unit.rooted = true
+	unit.mods = { { "modifier_item_phase_boots", -1 }, { "modifier_crystal_maiden_frostbite", left } }
+end
+
+T.test("chain: RootFollow holds until the root's end; a channel, a kill or a block goes at once", function()
+	local _, Chain = load()
+	T.eq(Chain.RootFollow(2.0, 1.2, 0, {}), "hold")
+	local decision, why = Chain.RootFollow(1.3, 1.2, 0.5, {})
+	T.eq(decision, "cast")
+	T.eq(why, "end", "0.1 s left over is under MIN_HOLD")
+	decision, why = Chain.RootFollow(2.0, 1.2, 0, { channel = true })
+	T.eq(why, "channel")
+	decision, why = Chain.RootFollow(2.0, 1.2, 0, { hp = 0.3 })
+	T.eq(decision, "cast")
+	T.eq(why, "kill")
+	T.eq(select(2, Chain.RootFollow(2.0, 1.2, 0, { blocked = true })), "blocked")
+	T.eq(select(2, Chain.RootFollow(2.0, 1.2, 0, { far = true })), "far")
+	T.eq(select(2, Chain.RootFollow(5.0, 1.2, Chain.HOLD_CAP, {})), "cap")
+end)
+
+T.test("chain: Wraithfire Blast on a frostbitten hero lands as the root ends", function()
+	local _, Chain = load()
+	local wk = fakeHero({ name = "npc_dota_hero_skeleton_king", team = TEAM_RADIANT, loc = Vector(0, 0, 0) })
+	local mars = fakeHero({ name = "npc_dota_hero_mars", team = TEAM_DIRE, loc = Vector(600, 0, 0) })
+	local blast = fakeAbility("skeleton_king_hellfire_blast", 0.35, { blast_speed = 1000, blast_stun_duration = 1.2 })
+	rooted(mars, 2.0)
+	local left, name = Chain.ReadRootLeft(mars)
+	T.near(left, 2.0, 0.001)
+	T.eq(name, "modifier_crystal_maiden_frostbite")
+	-- need = 0.35 + 600 / 1000 + 0.25 = 1.20; 2.0 - 1.2 > MIN_HOLD: hold and hit him meanwhile.
+	T.eq(Chain.OnCast(wk, blast, mars, "entity"), true, "held")
+	T.eq(#lines("skeleton_king root-follow hero=mars spell=skeleton_king_hellfire_blast rootLeft=2.00 need=1.20"), 1)
+	T.eq(#lines("why=hold mod=modifier_crystal_maiden_frostbite"), 1)
+	T.eq(#wk.attacks, 1, "attacks the rooted hero")
+	Stub.time = 600.9
+	rooted(mars, 1.1)
+	T.eq(Chain.OnCast(wk, blast, mars, "entity"), false, "goes as the root ends")
+	T.eq(#lines("root-follow hero=mars spell=skeleton_king_hellfire_blast rootLeft=1.10"), 1)
+end)
+
+T.test("chain: a rooted hero who channels or is low is stunned at once", function()
+	local _, Chain = load()
+	local wk = fakeHero({ name = "npc_dota_hero_skeleton_king", team = TEAM_RADIANT, loc = Vector(0, 0, 0) })
+	local lina = fakeHero({ name = "npc_dota_hero_lina", team = TEAM_DIRE, loc = Vector(500, 0, 0), channeling = true })
+	local sniper = fakeHero({ name = "npc_dota_hero_sniper", team = TEAM_DIRE, loc = Vector(500, 0, 0), hp = 300 })
+	local blast = fakeAbility("skeleton_king_hellfire_blast", 0.35, { blast_speed = 1000, blast_stun_duration = 1.2 })
+	rooted(lina, 2.5)
+	rooted(sniper, 2.5)
+	T.eq(Chain.OnCast(wk, blast, lina, "entity"), false, "channel: at once")
+	T.eq(#lines("root-follow hero=lina spell=skeleton_king_hellfire_blast rootLeft=2.50"), 1)
+	T.eq(#lines("hero=lina spell=skeleton_king_hellfire_blast rootLeft=2.50 need=1.10 channel=yes"), 1)
+	T.eq(Chain.OnCast(wk, blast, sniper, "entity"), false, "kill: at once")
+	T.eq(
+		#lines(
+			"hero=sniper spell=skeleton_king_hellfire_blast rootLeft=2.50 need=1.10 channel=no hp=0.30 held=0.00 why=kill"
+		),
+		1
+	)
+end)
+
+T.test("chain: Frostbite on a rooted hero is not a root follow", function()
+	local _, Chain = load()
+	local cm = fakeHero({ name = "npc_dota_hero_crystal_maiden", team = TEAM_RADIANT, loc = Vector(0, 0, 0) })
+	local naga = fakeHero({ name = "npc_dota_hero_naga_siren", team = TEAM_DIRE, loc = Vector(400, 0, 0) })
+	local frostbite = fakeAbility("crystal_maiden_frostbite", 0.3, { duration = 1.5 })
+	rooted(naga, 2.5)
+	T.eq(Chain.OnCast(cm, frostbite, naga, "entity"), false)
+	T.eq(#lines("root-follow hero=naga_siren"), 0)
+end)
+
+T.test("chain: KillFocus picks the bot's target, else the lowest HP our burst covers, else none", function()
+	local _, Chain = load()
+	-- Game 174 t=472: Mars 66% of 1270 (~840), Lion 58% of 800 (~460); Wraith King went on Lion.
+	local index, why = Chain.KillFocus({ { hp = 840, burst = 500 }, { hp = 460, burst = 500, target = true } })
+	T.eq(index, 2)
+	T.eq(why, "target")
+	index, why = Chain.KillFocus({ { hp = 840, burst = 500 }, { hp = 460, burst = 500 } })
+	T.eq(index, 2)
+	T.eq(why, "kill")
+	index, why = Chain.KillFocus({ { hp = 400, burst = 500 }, { hp = 300, burst = 500 } })
+	T.eq(index, 2, "the lowest HP of the killable")
+	T.eq(Chain.KillFocus({ { hp = 840, burst = 500 }, { hp = 600, burst = 500 } }), nil, "no kill: the caller's pick")
+	T.eq(Chain.KillFocus({}), nil)
 end)
