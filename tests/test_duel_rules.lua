@@ -685,3 +685,20 @@ T.test(
 		)
 	end
 )
+
+T.test("duel: a badly lost lane trade keeps the laner at the edge (game 184 fix, 2:42 Sniper)", function()
+	local R = rules()
+	T.eq(R.EDGE_RATIO, 0.5)
+	-- 2:42 mid: toKill 23-83s, toDie 10-17s: edge.
+	T.eq(R.LaneEdge(false, "lane-trade", 30, 12, 0.7), true, "toDie under half of toKill")
+	T.eq(R.LaneEdge(false, "lane-trade", 20, 12, 0.7), false, "a close trade stays a trade")
+	T.eq(R.LaneEdge(false, "wins", 5, 12, 0.7), false, "a won read")
+	T.eq(R.LaneEdge(false, "lane-trade", nil, 12, 0.7), false, "no read")
+	-- Held until the HP share is back to 0.6 or the read turns.
+	T.eq(R.LaneEdge(true, "lane-trade", 20, 12, 0.5), true, "held under 0.6")
+	T.eq(R.LaneEdge(true, "lane-trade", 20, 12, 0.65), false, "HP back")
+	T.eq(R.LaneEdge(true, "wins", 5, 12, 0.5), false, "the read turned")
+	T.eq(R.LaneEdge(true, "even", 12, 12, 0.5), false, "even")
+	local src = T.read("bots/mode_laning_generic.lua")
+	T.ok(string.find(src, '"/lib/systems/lane_duel_edge").Apply, bot)', 1, true) ~= nil, "the laning Think asks")
+end)

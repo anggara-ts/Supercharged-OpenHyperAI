@@ -871,13 +871,24 @@ function DuelRules.Read(bot)
 			)
 		)
 	end
+	-- Game 184 fix: a badly lost lane trade keeps the bot at the edge of the hero's reach (DuelRules.LaneEdge, read by
+	-- lane_duel_edge.lua from the laning Think).
+	local edge = laneBy ~= nil
+		and DuelRules.LaneEdge(
+			bot._laneEdge ~= nil and now - bot._laneEdge.at <= DuelRules.EDGE_KEEP,
+			why,
+			toKill,
+			toDie,
+			hp
+		)
+	bot._laneEdge = edge and { target = target, at = now } or nil
 	-- A lost read in the laning stage that is no real danger (game 106 decision): no leave, every 3s per bot.
 	if why == "lane-trade" and now >= (bot._duelLaneStayLogAt or -999) then
 		bot._duelLaneStayLogAt = now + 3
 		pcall(
 			print,
 			string.format(
-				"[SHy-FIGHT] t=%.0f %s duel-lane-stay target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f lane=%s kept=%s others=%d toDieMeas=%.1f teamDpsMeas=%.0f burst=%.0f atk=%.0f",
+				"[SHy-FIGHT] t=%.0f %s duel-lane-stay target=%s hp=%.2f targetHp=%.2f toKill=%.1f toDie=%.1f lane=%s kept=%s others=%d toDieMeas=%.1f teamDpsMeas=%.0f burst=%.0f atk=%.0f act=%s",
 				now,
 				Short(bot),
 				Short(target),
@@ -891,7 +902,8 @@ function DuelRules.Read(bot)
 				toDieMeas or -1,
 				teamDpsMeas or -1,
 				burst or -1,
-				atk or -1
+				atk or -1,
+				edge and "edge" or "stay"
 			)
 		)
 	end
@@ -1044,6 +1056,27 @@ function DuelRules.WrapRetreat(getDesire)
 		end
 		return desire
 	end
+end
+
+-- A lane trade that is badly lost keeps the bot at the edge of the enemy hero's reach (game 184 fix). 2:42-3:05 mid:
+-- `duel-lane-stay lane=time` kept Sniper in the trade with toKill 23-83s against toDie 10-17s (MudBot's Sniper a
+-- level up); his HP went 0.89 -> 0.44 and a retreat TP to the fountain at 3:07 cost him every last hit until 5:00.
+-- Laning stays (the game 106 decision: no leave), but while the read is lost by EDGE_RATIO or more (toDie under half of
+-- toKill), and afterwards until the HP share is back to EDGE_HP or the read turns, the laning Think keeps him out of the
+-- hero's attack range + EDGE_PAD except for a sure last hit or deny (lane_duel_edge.lua).
+-- prevActive: the edge held last read; why / toKill / toDie: this read (DuelRules.Verdict); hp: HP share.
+DuelRules.EDGE_RATIO = 0.5
+DuelRules.EDGE_HP = 0.6
+DuelRules.EDGE_PAD = 100
+DuelRules.EDGE_KEEP = 2
+function DuelRules.LaneEdge(prevActive, why, toKill, toDie, hp)
+	if why == "lane-trade" and toKill ~= nil and toDie ~= nil and toDie < DuelRules.EDGE_RATIO * toKill then
+		return true
+	end
+	if prevActive and (hp or 1) < DuelRules.EDGE_HP then
+		return why == "lane-trade" or why == "lane-dying" or why == "lane-low" or why == "lane-outnumbered"
+	end
+	return false
 end
 
 return DuelRules

@@ -1045,6 +1045,11 @@ do
 			bot:Action_MoveToLocation(Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 500))
 			return
 		end
+		-- Game 184 fix (#325): a badly lost lane duel keeps out of the enemy hero's reach, sure last hits aside.
+		local okEdge, edged = pcall(require(GetScriptDirectory() .. "/lib/systems/lane_duel_edge").Apply, bot)
+		if okEdge and edged then
+			return
+		end
 		-- Inside an enemy tower's range with an enemy hero near: out first (#71, game 071), before the creep-attack below
 		-- that would keep a hurt bot under the tower.
 		local okExit, exited = pcall(TowerExit)
