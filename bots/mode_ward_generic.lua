@@ -389,7 +389,14 @@ function GetDesireHelper()
 		end
 	end
 	if observerWard ~= nil and (observerInInventory and Fu.CanCastAbility(observerWard) or not observerInInventory) then
-		local observerSpots = WardMode.DropPreHornSpots(Ward.GetAvailabeObserverWardSpots(bot), "observer")
+		-- Not past an enemy hero or across their side of our lane fight (#15, live game 179: Crystal Maiden walked
+		-- past MudBot's Mars and Lion at the first wave to the Dire-side bot-lane spot). walk_safety.lua; logs
+		-- [SHy-WARD] ward-skip why=path-hero|path-front|spot-hero.
+		local observerSpots = require(GetScriptDirectory() .. "/lib/systems/walk_safety").DropRiskySpots(
+			bot,
+			WardMode.DropPreHornSpots(Ward.GetAvailabeObserverWardSpots(bot), "observer"),
+			"observer"
+		)
 		wardSpot = Ward.GetClosestObserverWardSpot(bot, observerSpots)
 		wardSpotKind = "observer"
 		if wardSpot and (not WardMode.IsEnemyCloserToWardLocation(wardSpot.location) or Fu.IsRealInvisible(bot)) then
@@ -404,7 +411,11 @@ function GetDesireHelper()
 		end
 	end
 	if sentryWard ~= nil and (sentryInInventory and Fu.CanCastAbility(sentryWard) or not sentryInInventory) then
-		local sentrySpots = WardMode.DropPreHornSpots(Ward.GetPossibleSentryWardSpots(bot), "sentry")
+		local sentrySpots = require(GetScriptDirectory() .. "/lib/systems/walk_safety").DropRiskySpots(
+			bot,
+			WardMode.DropPreHornSpots(Ward.GetPossibleSentryWardSpots(bot), "sentry"),
+			"sentry"
+		)
 		wardSpot = Ward.GetClosestSentryWardSpot(bot, sentrySpots)
 		wardSpotKind = "sentry"
 		if wardSpot and (not WardMode.IsEnemyCloserToWardLocation(wardSpot.location) or Fu.IsRealInvisible(bot)) then
