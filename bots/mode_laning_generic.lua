@@ -417,7 +417,7 @@ local function OrderLastHit(creep, walk, backupCore)
 	local pick = bot._lhPick
 	local picked = pick ~= nil and pick.creep == creep
 	LastHitTiming.Arm(bot, creep, {
-		damage = picked and pick.damage or attackDamage - 3,
+		damage = picked and pick.damage or attackDamage - LastHitTiming.LowRoll(bot),
 		allowEarly = picked and pick.allowEarly or false,
 		walk = walk,
 		backupCore = backupCore,
@@ -435,7 +435,7 @@ local function OrderLastHit(creep, walk, backupCore)
 		at = DotaTime(),
 		orderAt = GameTime(),
 		hp = creep:GetHealth(),
-		damage = picked and pick.damage or attackDamage - 3,
+		damage = picked and pick.damage or attackDamage - LastHitTiming.LowRoll(bot),
 		delay = picked and pick.delay or Fu.GetAttackProDelayTime(bot, creep),
 		lastHits = bot:GetLastHits(),
 		walk = walk,
@@ -700,7 +700,7 @@ local function WalkInTooLate(creep, delay, backup, class)
 		kind = "lh",
 		at = "skip",
 		T = delay,
-		damage = attackDamage - 3,
+		damage = attackDamage - LastHitTiming.LowRoll(bot),
 		old = "too-late",
 		oldDeath = death,
 		walk = true,
@@ -735,7 +735,7 @@ end
 -- (LastHitRules.PickScore). Before: the first creep in list order with the highest of ranged 3 / flagbearer 2 / melee 1,
 -- sure kills only.
 function GetBestLastHitCreep(creeps)
-	local damage = attackDamage - 3
+	local damage = attackDamage - LastHitTiming.LowRoll(bot)
 	local bonus = bot._lastHitBonus or 0
 	local allowEarly = AllowEarlyStart()
 	local best = nil

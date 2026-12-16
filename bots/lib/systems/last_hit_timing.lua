@@ -1119,23 +1119,10 @@ local function watchWindup(bot, st, now, recheck)
 	})
 	-- Game 108: a last-look cancel that was within a sliver of killing after hero damage lost the restart to the hero
 	-- (hero-hit>0 got 2 vs miss/cancel 4). Game 109: why=hero-close never fired (hero-hit=0 / hero=-); beat cancels
-	-- lost with launch=-1, and cancels next to an in-range hero left phase=off for that hero. Release instead
-	-- (DenyRules.HeroCloseRelease: chip, beat, or near). Near is inlined here (no require of deny_timing: it requires
-	-- this file). Reach margin matches deny_timing's HERO_REACH_MARGIN (50).
+	-- lost with launch=-1. Release instead (DenyRules.HeroCloseRelease: chip or beat). The "near" release (an enemy
+	-- hero merely in reach of the creep) is gone: live game 173, Sniper's near releases mostly missed.
 	if decision == "cancel" and why == "survives" and lastLook and st.heroHits ~= nil then
-		local near = false
-		if not heroBeat and st.creep ~= nil and not st.creep:IsNull() then
-			for _, hero in pairs(Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}) do
-				if Fu.IsValidHero(hero) then
-					local reach = hero:GetAttackRange() + st.creep:GetBoundingRadius() + 50
-					if GetUnitToUnitDistance(hero, st.creep) <= reach then
-						near = true
-						break
-					end
-				end
-			end
-		end
-		if DenyRules.HeroCloseRelease(predictedHp, ourHit, st.heroHitCounted, heroBeat, near) then
+		if DenyRules.HeroCloseRelease(predictedHp, ourHit, st.heroHitCounted, heroBeat) then
 			decision, why = "release", "hero-close"
 		end
 	end
@@ -1175,6 +1162,8 @@ local function watchWindup(bot, st, now, recheck)
 	if decision == "release" then
 		st.phase = "decided"
 		st.keptCounted = nil
+		-- For [SHy-LH] hit-landed: what this release expected when our hit lands.
+		st.relPredicted, st.relHit, st.relHp = predictedHp, ourHit, st.creep:GetHealth()
 		local stats = X.Stats(bot)
 		stats.released = stats.released + 1
 		if why == "sure" then
@@ -1289,10 +1278,72 @@ local function watchWalk(bot, st)
 	return false
 end
 
+-- [SHy-LH] t= <hero> hit-landed kind=lh|deny alive=yes|no hp-at-release= predicted= hit= hp-after= err=
+--   one frame after our released hit should have landed (#71, live game 173: misses could not tell our damage from the
+--   others' forecast). predicted: the HP the wind-up expected just before our hit; hit: our hit after armour; hp-after:
+--   the creep's HP then (-1 dead). With alive=yes, err = hp-after + hit - predicted: above 0, the creep had more HP than
+--   forecast (the others hit it less) or our hit did less than read. At most one line every LAND_LOG_GAP s per bot.
+local LAND_LOG_GAP = 1.5
+local function checkLanded(bot, now)
+	local land = bot._lhLand
+	if land == nil or now < land.at then
+		return
+	end
+	bot._lhLand = nil
+	if DotaTime() < (bot._lhLandLogAt or -99) then
+		return
+	end
+	bot._lhLandLogAt = DotaTime() + LAND_LOG_GAP
+	local creep = land.creep
+	local alive = creep ~= nil and not creep:IsNull() and creep:IsAlive()
+	local hpAfter = alive and creep:GetHealth() or -1
+	pcall(
+		print,
+		string.format(
+			"[SHy-LH] t=%.0f %s hit-landed kind=%s alive=%s hp-at-release=%d predicted=%.0f hit=%.0f hp-after=%d err=%s",
+			DotaTime(),
+			heroName(bot),
+			land.kind,
+			alive and "yes" or "no",
+			land.hpAtRelease or -1,
+			land.predicted or -1,
+			land.hit or -1,
+			hpAfter,
+			alive and string.format("%.0f", hpAfter + (land.hit or 0) - (land.predicted or 0)) or "-"
+		)
+	)
+end
+
+-- [SHy-LH] t= <hero> dmg-read attack= base= variance= low=   once per bot (the first low-roll read): the API reads
+-- behind LastHitRules.LowRoll, to check in the next game what GetAttackDamage / GetBaseDamageVariance return.
+-- The amount taken off GetAttackDamage() for our hit's low roll (LastHitRules.LowRoll).
+function X.LowRoll(bot)
+	local attack = bot:GetAttackDamage()
+	local variance = bot:GetBaseDamageVariance()
+	local low = Rules.LowRoll(attack, variance)
+	if not bot._lhDmgRead then
+		bot._lhDmgRead = true
+		pcall(
+			print,
+			string.format(
+				"[SHy-LH] t=%.0f %s dmg-read attack=%s base=%s variance=%s low=%s",
+				DotaTime(),
+				heroName(bot),
+				tostring(attack),
+				tostring(bot:GetBaseDamage()),
+				tostring(variance),
+				tostring(low)
+			)
+		)
+	end
+	return low
+end
+
 -- Every frame (ItemUsageThink). Returns true while it owns the bot's order this frame (the caller then issues none).
 function X.Tick(bot)
 	local now = GameTime()
 	noteFrame(bot, now)
+	pcall(checkLanded, bot, now)
 	-- The eta-check probes (hp_timeline.lua): their own list, read every frame whatever the timing below does.
 	pcall(HpTimeline.Tick, bot)
 	if overlayOwns(bot) then
@@ -1359,6 +1410,17 @@ function X.Tick(bot)
 		st.phase = "released"
 		st.released = true
 		st.windupAt = nil
+		if st.relPredicted ~= nil and creep ~= nil and not creep:IsNull() then
+			bot._lhLand = {
+				creep = creep,
+				at = now + X.TravelTime(bot, creep) + X.FrameGap(bot),
+				predicted = st.relPredicted,
+				hit = st.relHit,
+				hpAtRelease = st.relHp,
+				kind = creep:GetTeam() == bot:GetTeam() and "deny" or "lh",
+			}
+			st.relPredicted = nil
+		end
 		return false
 	end
 	local phase = st.phase
