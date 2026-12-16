@@ -148,3 +148,44 @@ T.test("no wave: start lines at most every 3 s", function()
 	T.eq(R.ShouldLogStart(102.9, 100), false)
 	T.eq(R.ShouldLogStart(103, 100), true)
 end)
+
+T.test("no wave: a losing wave with an enemy hero near counts as gone before the last creep dies (game 171)", function()
+	local R = rules()
+	local four = {
+		{ dist = 450, acquire = 500 },
+		{ dist = 500, acquire = 500 },
+		{ dist = 650, acquire = 600 },
+		{ dist = 700, acquire = 600 },
+	}
+	local r = R.Decide(state({ enemies = four, ours = { { hp = 300 }, { hp = 250 } } }))
+	T.eq(r.act, "back", "2 of ours against 4 of theirs, a hero near: losing")
+	T.eq(r.wave, "losing")
+	T.eq(r.gone, true)
+	r = R.Decide(state({ enemies = four, ours = { { hp = 300 }, { hp = 250 } }, guarded = false, wins = false }))
+	T.eq(r.wave, "ours", "no enemy hero near: not losing (the creeps alone, the old rules)")
+	T.eq(r.why, "wave-back")
+	r = R.Decide(state({ enemies = four, ours = { { hp = 300 }, { hp = 250 }, { hp = 200 } } }))
+	T.eq(r.why, "wave-back", "3 of ours: not losing")
+	r = R.Decide(state({ ours = { { hp = 300 }, { hp = 250 } } }))
+	T.eq(r.why, "wave-back", "2 against 2: not losing")
+	r = R.Decide(state({ ours = { { hp = 300 } }, enemies = { four[1], four[2], four[3] } }))
+	T.eq(r.wave, "losing", "1 against 3")
+	T.eq(r.act, "back")
+	T.eq(R.Losing(0, 5, true), false, "none of ours left is the old wave=none")
+	T.eq(R.Losing(2, 3, true), false, "2 against 3 is not losing")
+	T.eq(R.Losing(2, 4, true), true)
+end)
+
+T.test("no wave: two enemy heroes near a gone wave: walk to our tower, not hold (game 171)", function()
+	local R = rules()
+	local clearOut = { { dist = 560, acquire = 500 }, { dist = 700, acquire = 600 } }
+	local r = R.Decide(state({ enemies = clearOut, heroes = 2 }))
+	T.eq(r.act, "back", "out of the creeps' range but two heroes: back to the tower")
+	T.eq(r.toTower, true)
+	r = R.Decide(state({ enemies = clearOut, heroes = 1 }))
+	T.eq(r.act, "hold", "one hero: the old hold")
+	T.eq(r.toTower, false)
+	r = R.Decide(state({ enemies = clearOut, heroes = 2, underTower = true }))
+	T.eq(r.act, nil, "under our tower it ends")
+	T.eq(r.why, "tower")
+end)

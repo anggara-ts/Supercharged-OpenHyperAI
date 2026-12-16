@@ -45,6 +45,25 @@ function NoWaveRules.WaveGone(ours, hit)
 	return false, "ours", top
 end
 
+-- A losing wave (maintainer, game 171: "when our creep lane wave is losing, we'd better get back before the last ally
+-- creep is killed"): with an enemy hero near, LOSING_OURS creeps of ours or fewer left against LOSING_GAP more of theirs
+-- near the bot counts as gone before the last one dies. Game 171: Crystal Maiden backed off only at her last creep
+-- (t=509 `no-wave-back wave=dying ours=1 enemies=3 to=hold`) and died at t=514 to Mars + Lion; Wraith King (t=555) and
+-- Crystal Maiden (t=575) died to the same pair.
+NoWaveRules.LOSING_OURS = 2
+NoWaveRules.LOSING_GAP = 2
+function NoWaveRules.Losing(oursCount, theirsNear, guarded)
+	oursCount = oursCount or 0
+	return guarded == true
+		and oursCount >= 1
+		and oursCount <= NoWaveRules.LOSING_OURS
+		and (theirsNear or 0) >= oursCount + NoWaveRules.LOSING_GAP
+end
+
+-- With this many visible enemy heroes near (s.heroes) the back-off goes all the way to our tower (to=tower), not just
+-- out of the creeps' acquisition range: two laners next to a dying wave are the kill (game 171's three deaths).
+NoWaveRules.TOWER_HEROES = 2
+
 -- A real wave of ours has to be with theirs this long (s.realFor) before a running back-off ends on it.
 NoWaveRules.REAL_HOLD = 0.5
 
@@ -60,8 +79,10 @@ NoWaveRules.REAL_HOLD = 0.5
 --   deliberate  the bot took creep aggro on purpose (harass-and-reset, aggro pull): it steps back on its own
 --   swingOut    its own last-hit swing is going out (a wind-up or a decided release), or team roam's overlay owns a hit
 --   denyLast    the last creep of ours is the deny pick: the deny goes first
+--   heroes      visible enemy heroes near the bot (0: none)
 -- }
--- Returns { act, why, gone, near, lastHp, nearest }:
+-- Returns { act, why, gone, near, lastHp, nearest, wave, toTower }:
+--   wave  "none" | "dying" | "losing" (the trigger) | "ours"; toTower: walk to our tower (TOWER_HEROES heroes near)
 --   act   "back" (walk out of the creeps' acquisition range toward our tower), "hold" (already out: stay), "pause"
 --         (another rule has this think; a running back-off goes on after it), or nil (not now; why= ends a running one)
 --   why   nil act: "no-enemy" (no enemy creep near), "wave-back" (a real wave of ours is with theirs), "free" (no
@@ -92,6 +113,9 @@ function NoWaveRules.Decide(s)
 	local gone, goneWhy, lastHp = NoWaveRules.WaveGone(s.ours, math.max(s.enemyHit or 0, s.heroHit or 0))
 	result.lastHp = lastHp
 	result.wave = goneWhy
+	if not gone and NoWaveRules.Losing(#(s.ours or {}), near, s.guarded) then
+		gone, result.wave = true, "losing"
+	end
 	if not gone then
 		-- Backing off: a creep of ours above the dying line has to be there for REAL_HOLD s (a new wave, not one HP
 		-- reading of a dying creep), else the back-off goes on.
@@ -127,7 +151,8 @@ function NoWaveRules.Decide(s)
 		result.act, result.why = "pause", "deny"
 		return result
 	end
-	result.act = clear and "hold" or "back"
+	result.toTower = (s.heroes or 0) >= NoWaveRules.TOWER_HEROES
+	result.act = (clear and not result.toTower) and "hold" or "back"
 	return result
 end
 

@@ -6,7 +6,7 @@
 -- takes the wave) and the wait spot keeps it there (X.TowerHold). Not while the bot took the aggro on purpose
 -- (harass-and-reset, aggro pull), while its own last-hit swing goes out, or while the last creep of ours is its deny
 -- pick. Not with no visible enemy hero near: the free wave (lane_free_wave.lua) hits that wave instead. The API side only; the rules are in lane_no_wave_rules.lua (tests/test_lane_no_wave_rules.lua).
--- [SHy-LANE] t= <hero> no-wave-back wave=none|dying ours= lastHp= enemies= dist= to= hp=      once per back-off start
+-- [SHy-LANE] t= <hero> no-wave-back wave=none|dying|losing ours= lastHp= enemies= dist= to= hp= heroes=      once per back-off start
 --   (ours: our creeps with their wave, lastHp: the last one's HP or -1, enemies: their creeps near, dist: the nearest
 --   one, to: the step's direction or hold); a start within 3 s of the last printed one is quiet, and so is its end
 -- [SHy-LANE] t= <hero> no-wave-end why=wave-back|tower|no-enemy|free [act=fight] secs= hits= lost= hp=          once per back-off end
@@ -25,6 +25,8 @@ local X = {}
 local OURS_SCAN = 1600
 -- Enemy heroes and towers whose range the back spot avoids (lane_aggro_step.lua's HAZARD_RADIUS).
 local HAZARD_RADIUS = 1600
+-- Enemy heroes within this count for the walk to our tower (Rules.TOWER_HEROES).
+local HEROES_RADIUS = 1200
 -- Our towers within this are checked for "the bot is inside its reach".
 local TOWER_SCAN = 1200
 -- A back-off not seen for this many seconds (the bot left laning mode or died) is dropped without an end line.
@@ -181,15 +183,26 @@ function X.Think(bot, ctx)
 		end
 		-- A visible enemy hero near; its last-hit damage moves the dying line of our creeps.
 		s.heroHit = 0
+		s.heroes = 0
 		for _, enemyHero in ipairs(bot:GetNearbyHeroes(HAZARD_RADIUS, true, BOT_MODE_NONE) or {}) do
 			if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) then
 				s.guarded = true
 				s.heroHit = math.max(s.heroHit, enemyHero:GetAttackDamage() or 0)
+				if GetUnitToUnitDistance(bot, enemyHero) <= HEROES_RADIUS then
+					s.heroes = s.heroes + 1
+				end
 			end
 		end
 		local hit = math.max(enemyHit, s.heroHit)
+		local theirsNear = 0
+		for index = 1, #enemyUnits do
+			if enemies[index].dist <= radius then
+				theirsNear = theirsNear + 1
+			end
+		end
 		-- A creep of ours above the dying line: how long it has been there (a running back-off ends on a real wave).
-		local goneNow = Rules.WaveGone(s.ours, hit)
+		-- A losing wave (Rules.Losing) counts as gone here too.
+		local goneNow = Rules.WaveGone(s.ours, hit) or Rules.Losing(#s.ours, theirsNear, s.guarded)
 		if goneNow then
 			if record ~= nil then
 				record.realAt = nil
@@ -218,7 +231,7 @@ function X.Think(bot, ctx)
 			}, nil, now)
 			s.wins = act == "fight"
 		end
-		s.underTower = Rules.WaveGone(s.ours, hit) and underOurTower(bot)
+		s.underTower = goneNow and underOurTower(bot)
 		s.deliberate = bot._harassReset ~= nil or (bot._aggroBackUntil ~= nil and now < bot._aggroBackUntil)
 		local timing = bot._lhTiming
 		s.swingOut = bot._lhOwn ~= nil
@@ -267,7 +280,10 @@ function X.Think(bot, ctx)
 			attackers,
 			hazardsOf(bot)
 		)
-		if option ~= nil then
+		if result.toTower then
+			-- Two enemy heroes near a gone or losing wave: all the way back under our tower (it ends with why=tower).
+			to, spot = "tower", home
+		elseif option ~= nil then
 			to, spot = option.to, Vector(option.x, option.y, botLoc.z)
 		else
 			to, spot = "home", home
@@ -285,7 +301,7 @@ function X.Think(bot, ctx)
 			pcall(
 				print,
 				string.format(
-					"[SHy-LANE] t=%.0f %s no-wave-back wave=%s ours=%d lastHp=%d enemies=%d dist=%d to=%s hp=%.2f",
+					"[SHy-LANE] t=%.0f %s no-wave-back wave=%s ours=%d lastHp=%d enemies=%d dist=%d to=%s hp=%.2f heroes=%d",
 					now,
 					shortName(bot),
 					tostring(result.wave),
@@ -294,7 +310,8 @@ function X.Think(bot, ctx)
 					result.near,
 					math.floor(result.nearest or -1),
 					to,
-					Fu.GetHP(bot)
+					Fu.GetHP(bot),
+					s.heroes or 0
 				)
 			)
 		end
