@@ -452,9 +452,8 @@ function X.ConsiderW()
 				Fu.IsValid(enemyHero)
 				and Fu.CanCastOnNonMagicImmune(enemyHero)
 				and Fu.CanCastOnTargetAdvanced(enemyHero)
-				and not Fu.IsDisabled(enemyHero)
+				and not Fu.IsHardDisabled(enemyHero)
 				and not Fu.IsTaunted(enemyHero)
-				and not enemyHero:IsDisarmed()
 			then
 				local damageToBot = enemyHero:GetEstimatedDamageToTarget(false, bot, 3.0, DAMAGE_TYPE_PHYSICAL)
 				if damageToBot > maxDamageToBot then
@@ -481,9 +480,10 @@ function X.ConsiderW()
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.CanCastOnTargetAdvanced(botTarget)
 			and Fu.IsInRange(bot, botTarget, castRange + 150)
-			and not Fu.IsDisabled(botTarget)
+			-- A rooted or disarmed target (Frostbite) can still cast: Hex him; the cast guard times it to the root's end
+			-- (#228, game 174).
+			and not Fu.IsHardDisabled(botTarget)
 			and not Fu.IsTaunted(botTarget)
-			and not botTarget:IsDisarmed()
 		then
 			if talent7:IsTrained() then
 				return BOT_ACTION_DESIRE_HIGH, botTarget, "W-进攻:" .. Fu.Chat.GetNormName(botTarget)
