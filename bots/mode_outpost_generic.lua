@@ -2055,7 +2055,10 @@ function ConsiderGeneralRoamingInConditions()
 						and Fu.IsInRange(bot, enemyHero, enemyHero:GetAttackRange() * 1.5 + 550)
 						and Fu.GetHP(enemyHero) > hpRatio - 0.15
 						and bot:WasRecentlyDamagedByAnyHero(5)
-						and hpRatio < 0.75
+						-- Under half HP, not 75% (game 176: `laning-take why=tower-retreat` took Wraith King 16 times before
+						-- 10:00 at 57-73% HP, flipping with laning every 1-3 s; 14 flips, 15 last hits). Above half HP the laning
+						-- mode's own back-offs decide: the two-hero burst step-out, the stand-off and its low-HP gate.
+						and hpRatio < 0.5
 						and hpRatio > 0.3
 					then
 						shouldRetreatToTower = true
