@@ -655,7 +655,20 @@ do
 		local desire = LaneDesireRaw()
 		local okPull, pullDesire = pcall(require(GetScriptDirectory() .. "/lib/systems/lane_pull").Desire, bot, desire)
 		if okPull and type(pullDesire) == "number" then
-			return pullDesire
+			desire = pullDesire
+		end
+		-- Next to our tower, a ready last hit or deny keeps laning above Valve's evasive maneuvers for that swing (#71,
+		-- game 173: Sniper 0.30 vs evasive 0.40 under our mid T1; lane_evasive_hold_rules.lua).
+		local okHold, holdDesire =
+			pcall(require(GetScriptDirectory() .. "/lib/systems/lane_evasive_hold").Desire, bot, desire, {
+				attackRange = attackRange,
+				attackDamage = attackDamage,
+				enemyLaneCreeps = enemyLaneCreeps,
+				allyLaneCreeps = allyLaneCreeps,
+				nearbyEnemies = nearbyEnemies,
+			})
+		if okHold and type(holdDesire) == "number" then
+			return holdDesire
 		end
 		return desire
 	end
