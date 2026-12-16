@@ -138,6 +138,9 @@ local function SetPreferredCamp(camp, why)
 		lastCampKey, lastCampAt, lastDropWhy = fromKey, now, why
 		campChosenAt = nil
 		if FarmRules.SOFT_DROP[why] then
+			-- The latest drop and whether farm itself was the active mode (FarmRules.UnsuitedWait, #140).
+			keptCamp.lastAt = now
+			keptCamp.selfDrop = bot:GetActiveMode() == BOT_MODE_FARM
 			local droppedAt = now
 			if keptFrom.key == fromKey and keptFrom.at ~= nil and heldFor < 3 then
 				droppedAt = keptFrom.at
@@ -200,7 +203,8 @@ local function FindKeptCamp(camps, why, nearest)
 			if
 				FarmRules.ReuseDroppedCamp(now, why, keptCamp.why, keptCamp.at, keptDist, nearestDist)
 				and Fu.Site.IsTheClosestOne(bot, loc)
-				and (not Fu.Site.IsAncientCamp(camp) or bot:GetLevel() >= 10 and bot:GetArmor() >= 6)
+				-- The camp gate (#140): the type's level, HP to start, the laning-phase limits.
+				and Fu.Site.CampAllowed(bot, camp)
 			then
 				return camp, keptDist, nearestDist
 			end
@@ -249,6 +253,44 @@ local function PickCamp(camps, why)
 		SetPreferredCamp(nearest, why)
 	end
 	return preferredCamp
+end
+-- #140 (live game 180): the camp pick takes the camp worth the most gold per second, not the nearest one
+-- (Fu.Site.GetClosestNeutralSpwan answers with Site.PickValueCamp while this flag is set), and a camp the level gate
+-- dropped a moment ago is not picked again (FarmRules.UnsuitedWait: the pick / drop on every think walked the bot to it
+-- and back). A wrapper, so PickCamp keeps main's lines (other tracked PRs change them).
+do
+	local BasePickCamp = PickCamp
+	PickCamp = function(camps, why)
+		if
+			preferredCamp == nil
+			and keptCamp.key ~= nil
+			and FarmRules.UnsuitedWait(DotaTime(), keptCamp.why, keptCamp.selfDrop, keptCamp.lastAt)
+		then
+			return nil
+		end
+		local keepKey = lastCampKey ~= nil and DotaTime() - (lastCampAt or -999) <= 30 and lastCampKey or nil
+		bot._farmValuePick = { keyOf = CampKey, keepKey = keepKey }
+		-- A camp dropped as mode-not-suitable a moment ago, under any mode: the memory sits this pick out
+		-- (FarmRules.MemoryWait, game 182 13:11 camp-kept n=17). Put back when nothing was picked.
+		local hiddenKey = nil
+		if
+			preferredCamp == nil
+			and keptCamp.key ~= nil
+			and FarmRules.MemoryWait(DotaTime(), keptCamp.why, keptCamp.lastAt)
+		then
+			hiddenKey = keptCamp.key
+			keptCamp.key = nil
+		end
+		local ok, picked = pcall(BasePickCamp, camps, why)
+		bot._farmValuePick = nil
+		if hiddenKey ~= nil and keptCamp.key == nil and preferredCamp == nil then
+			keptCamp.key = hiddenKey
+		end
+		if not ok then
+			error(picked, 0)
+		end
+		return picked
+	end
 end
 -- Where our wave on a camp's lane is compared with the camp, toward their Ancient: the camp's nearest lane,
 -- our lane front's distance to their Ancient and the camp's. Cached 2s per camp: farm's desire runs every
