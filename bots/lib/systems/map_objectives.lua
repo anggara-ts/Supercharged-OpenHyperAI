@@ -383,6 +383,10 @@ end
 -- contester for that side's pool (top pool: y > 0). Once the laning phase ends this is off; the
 -- later pickup (passing by, pushing with the wave) is still to be designed.
 function MapObjectives.IsLotusContester(bot, loc)
+	-- Valve's own lotus mode on trial (#456): no lane-busy exemption for a trip of ours.
+	if require(GetScriptDirectory() .. "/lib/systems/objective_native").TrialOn() then
+		return false
+	end
 	local okL, laning = pcall(function()
 		return require(GetScriptDirectory() .. "/lib/func_utils").IsInLaningPhase()
 	end)
@@ -535,6 +539,10 @@ local function LotusCharges(bot)
 	end
 	return totalCharges
 end
+
+-- The bot's Healing Lotus charges (main slots, backpack, stash): objective_native.lua reads them before and after a
+-- Valve lotus visit (#456).
+MapObjectives.LotusCharges = LotusCharges
 
 function MapObjectives.LotusCountOnUnit(pool)
 	-- CanBeSeen() stays true on npc_dota_lotus_pool while it is fogged, and
@@ -860,6 +868,13 @@ end
 function MapObjectives.ConsiderObjectiveDesire(bot)
 	-- The pool / shrine probe answered it (game 020): pools show no modifiers with lotuses in
 	-- them, shrines only modifier_invulnerable, so neither can be read when passing by. Removed.
+	-- Valve's own lotus / wisdom modes on trial (#456, Customize.LotusWisdom_Native_Trial): none of ours walks there.
+	if require(GetScriptDirectory() .. "/lib/systems/objective_native").TrialOn() then
+		if bot ~= nil then
+			bot._lotusWhy = "native-trial"
+		end
+		return 0, nil, nil, nil
+	end
 	if bot == nil or not bot:IsAlive() or bot:IsIllusion() then
 		if bot ~= nil then
 			bot._lotusWhy = "dead"
