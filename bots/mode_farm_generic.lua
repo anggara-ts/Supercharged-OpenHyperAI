@@ -207,7 +207,8 @@ local function FindKeptCamp(camps, why, nearest)
 			if
 				FarmRules.ReuseDroppedCamp(now, why, keptCamp.why, keptCamp.at, keptDist, nearestDist)
 				and Fu.Site.IsTheClosestOne(bot, loc)
-				and (not Fu.Site.IsAncientCamp(camp) or bot:GetLevel() >= 10 and bot:GetArmor() >= 6)
+				-- The camp gate (#140): the type's level, HP to start, the laning-phase limits.
+				and Fu.Site.CampAllowed(bot, camp)
 			then
 				return camp, keptDist, nearestDist
 			end
@@ -218,7 +219,10 @@ local function FindKeptCamp(camps, why, nearest)
 end
 local function PickCamp(camps, why)
 	camps = camps or {}
-	local nearest = Fu.Site.GetClosestNeutralSpwan(bot, camps)
+	-- The best camp by gold per second (Fu.Site.GetBestNeutralCamp, #140), not the nearest one. The camp held in the
+	-- last 30 s stays unless another scores 30% more.
+	local keepKey = lastCampKey ~= nil and DotaTime() - lastCampAt <= 30 and lastCampKey or nil
+	local nearest, pickInfo = Fu.Site.GetBestNeutralCamp(bot, camps, CampKey, keepKey)
 	local kept, keptDist, nearestDist = nil, nil, nil
 	local wait = false
 	if preferredCamp == nil then
@@ -258,6 +262,30 @@ local function PickCamp(camps, why)
 		SetPreferredCamp(kept, "kept")
 	else
 		SetPreferredCamp(nearest, why)
+		-- [SHy-FARM] camp-pick: once per new pick (a repeat of the same camp at most every 10 s).
+		local pickKey = nearest ~= nil and CampKey(nearest) or nil
+		local pickNow = DotaTime()
+		if pickInfo ~= nil and (pickKey ~= bot._campPickLogKey or pickNow >= (bot._campPickLogAt or -999)) then
+			bot._campPickLogKey = pickKey
+			bot._campPickLogAt = pickNow + 10
+			pcall(
+				print,
+				string.format(
+					"[SHy-FARM] t=%.0f %s camp-pick camp=%s type=%s score=%.2f gold=%d walk=%.1f kill=%.1f lvl=%d second=%s",
+					pickNow,
+					ShortName(bot),
+					pickKey,
+					pickInfo.type,
+					pickInfo.score,
+					pickInfo.gold,
+					pickInfo.walk,
+					pickInfo.kill,
+					bot:GetLevel(),
+					pickInfo.secondKey ~= nil and string.format("%s:%.2f", pickInfo.secondKey, pickInfo.secondScore)
+						or "-"
+				)
+			)
+		end
 	end
 	return preferredCamp
 end
@@ -1911,27 +1939,6 @@ function GetDesireHelper()
 				)
 			end
 			if preferredCamp ~= nil then
-				-- The farm level gate (FarmRules.FarmGate, #140 live game 180): logged when its answer changes, and every 10 s
-				-- while it blocks.
-				do
-					local gateNow = DotaTime()
-					local _, gateWhy = FarmRules.FarmGate(bot:GetLevel(), gateNow, Fu.IsModeTurbo())
-					if gateWhy ~= bot._farmGateWhy or gateWhy ~= "ok" and gateNow >= (bot._farmGateLogAt or -999) then
-						bot._farmGateWhy = gateWhy
-						bot._farmGateLogAt = gateNow + 10
-						pcall(
-							print,
-							string.format(
-								"[SHy-FARM] t=%.0f %s farm-gate level=%d why=%s mode=%s",
-								gateNow,
-								ShortName(bot),
-								bot:GetLevel(),
-								gateWhy,
-								tostring(bot:GetActiveMode())
-							)
-						)
-					end
-				end
 				if not Fu.Site.IsModeSuitableToFarm(bot) then
 					-- #333: the camp is kept while the bot finishes it (FarmMode.FinishHolds); FinishStep floors this.
 					if not FarmMode.FinishHolds() then

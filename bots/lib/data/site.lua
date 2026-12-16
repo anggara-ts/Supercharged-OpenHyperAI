@@ -659,6 +659,65 @@ Site.GetClosestNeutralSpwan = function(bot, camps)
 	end
 	return closestCamp
 end
+-- The camp gate (FarmRules.CampAllowed, #140): the camp type's level, ancient armor, HP to start, and in the laning
+-- phase small / medium camps near the bot between waves only. laneCreeps: lane creeps of either team near the bot
+-- (nil: counted here). Returns ok and why.
+Site.CampAllowed = function(bot, camp, laneCreeps)
+	if laneCreeps == nil then
+		laneCreeps = #(bot:GetNearbyLaneCreeps(FarmRules.LANE_CREEP_RADIUS, true) or {})
+			+ #(bot:GetNearbyLaneCreeps(FarmRules.LANE_CREEP_RADIUS, false) or {})
+	end
+	return FarmRules.CampAllowed({
+		type = CampData(camp).type,
+		level = bot:GetLevel(),
+		armor = bot:GetArmor(),
+		hp = bot:GetHealth() / math.max(1, bot:GetMaxHealth()),
+		now = DotaTime(),
+		turbo = IsModeTurbo(),
+		dist = GetUnitToLocationDistance(bot, camp.cattr.location),
+		laneCreeps = laneCreeps,
+	})
+end
+-- The camp worth the most gold per second (FarmRules.CampScore / PickBest, #140; maintainer, live game 180: "can we
+-- also make bot choose which camp to farm?"), among the allowed camps no farming ally is nearer to. An enemy camp's
+-- walk counts 1.5 times, as in GetClosestNeutralSpwan. keyOf(camp) gives a camp's key; keepKey: the camp held a
+-- moment ago, kept unless another scores 30% more. Returns the camp and { score, gold, walk, kill, type,
+-- secondKey, secondScore } (nil, nil: no camp).
+Site.GetBestNeutralCamp = function(bot, camps, keyOf, keepKey)
+	local laneCreeps = #(bot:GetNearbyLaneCreeps(FarmRules.LANE_CREEP_RADIUS, true) or {})
+		+ #(bot:GetNearbyLaneCreeps(FarmRules.LANE_CREEP_RADIUS, false) or {})
+	local speed = bot:GetCurrentMovementSpeed()
+	local dps = bot:GetAttackDamage() / math.max(0.3, bot:GetSecondsPerAttack() or 1.7)
+	local cands, campOf = {}, {}
+	for _, camp in ipairs(camps or {}) do
+		local loc = camp.cattr ~= nil and camp.cattr.location or nil
+		if loc ~= nil and Site.IsTheClosestOne(bot, loc) and Site.CampAllowed(bot, camp, laneCreeps) then
+			local dist = GetUnitToLocationDistance(bot, loc)
+			if Site.IsEnemyCamp(camp) then
+				dist = dist * 1.5
+			end
+			local score, gold, walk, kill =
+				FarmRules.CampScore({ type = CampData(camp).type, dist = dist, speed = speed, dps = dps })
+			cands[#cands + 1] = {
+				key = keyOf(camp),
+				score = score,
+				gold = gold,
+				walk = walk,
+				kill = kill,
+				type = FarmRules.CampType(CampData(camp).type),
+			}
+			campOf[#cands] = camp
+		end
+	end
+	local best, second = FarmRules.PickBest(cands, keepKey)
+	if best == nil then
+		return nil, nil
+	end
+	local info = cands[best]
+	info.secondKey = second ~= nil and cands[second].key or nil
+	info.secondScore = second ~= nil and cands[second].score or nil
+	return campOf[best], info
+end
 Site.IsTheClosestOne = function(bot, location)
 	local closestDistance = GetUnitToLocationDistance(bot, location)
 	local closestBot = bot
@@ -814,8 +873,6 @@ end
 Site.IsModeSuitableToFarm = function(bot)
 	local mode = bot:GetActiveMode()
 	local botLevel = bot:GetLevel()
-	-- Level 8 in the laning phase, 6 after it (FarmRules.FarmGate, #140 live game 180).
-	local levelOk = FarmRules.FarmGate(botLevel, DotaTime(), IsModeTurbo())
 	if
 		botLevel <= 8
 		and (
@@ -832,7 +889,6 @@ Site.IsModeSuitableToFarm = function(bot)
 	end
 	if
 		Site.IsSpecialFarmer(bot)
-		and levelOk
 		and botLevel <= 24
 		and Site.IsSuitableFarmMode(mode)
 		and mode ~= BotMode.Roshan
@@ -852,7 +908,6 @@ Site.IsModeSuitableToFarm = function(bot)
 		and mode ~= BotMode.Assemble
 		and mode ~= BotMode.TeamRoam
 		and mode ~= BotMode.Roshan
-		and levelOk
 	then
 		return true
 	end

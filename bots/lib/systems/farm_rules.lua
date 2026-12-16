@@ -239,30 +239,112 @@ function FarmRules.ReuseDroppedCamp(now, why, dropWhy, keptAt, keptDist, nearest
 	return nearestDist == nil or keptDist <= nearestDist + FarmRules.CAMP_REMEMBER_MARGIN
 end
 
--- The farm level gate (#140, live game 180 12:50). Site.IsModeSuitableToFarm let a hero farm only from level 8. A
--- level-7 Wraith King at 12:45-13:00 still had farm as his best mode (0.06, no other mode wanted him), so every think
--- picked a camp, dropped it as mode-not-suitable and walked back (`[SHy-STUCK] mode=farm/0.06 moved=242 path=882`,
--- `camp-kept ... drop=mode-not-suitable n=31`). Level 8 stays the gate during the laning phase; after it a level-6+
--- hero may farm (an underlevelled core needs the camps most).
-FarmRules.FARM_LEVEL = 8
-FarmRules.FARM_LEVEL_LATE = 6
+-- Camp gate and camp value (#140, live game 180 12:50; maintainer: "can we gate by camp level? small camp can be
+-- soloed earlier. can we also make bot choose which camp to farm?"). Site.IsModeSuitableToFarm let a hero farm only
+-- from level 8: a level-7 Wraith King at 12:45-13:00 still had farm as his best mode (0.06, no other mode wanted him),
+-- so every think picked a camp, dropped it as mode-not-suitable and walked back (`[SHy-STUCK] mode=farm/0.06
+-- moved=242 path=882`, `camp-kept ... drop=mode-not-suitable n=31`). Now each camp type has its own level, and the
+-- pick takes the camp worth the most gold per second instead of the nearest one.
+--
+-- The levels are a first guess, to tune in games. Ancient keeps the old level 10 + armor 6 rule.
+FarmRules.CAMP_LEVEL = { small = 3, medium = 5, large = 7, ancient = 10 }
+FarmRules.ANCIENT_ARMOR = 6
+-- A camp is started only at this share of max HP or more.
+FarmRules.CAMP_START_HP = 0.6
+-- The laning phase: until 10:00 (8:00 in turbo) a camp is taken only between waves (no lane creep of either team
+-- within LANE_CREEP_RADIUS), only a small or medium camp, and only within LANE_CAMP_DIST: laning keeps priority.
 FarmRules.LANE_PHASE_END = 600
 FarmRules.LANE_PHASE_END_TURBO = 480
--- Returns ok (the level lets the hero farm) and why: "early" (laning phase, under FARM_LEVEL), "level" (after it,
--- under FARM_LEVEL_LATE) or "ok".
-function FarmRules.FarmGate(level, now, turbo)
-	local laneEnd = turbo and FarmRules.LANE_PHASE_END_TURBO or FarmRules.LANE_PHASE_END
-	level = level or 0
-	if (now or 0) < laneEnd then
-		if level < FarmRules.FARM_LEVEL then
-			return false, "early"
-		end
-		return true, "ok"
+FarmRules.LANE_CREEP_RADIUS = 1200
+FarmRules.LANE_CAMP_DIST = 1500
+-- A camp's total HP and average bounty per type, from scripts/npc/npc_units.txt (7.42 game files, 2026-12-11:
+-- StatusHealth, BountyGoldMin/Max) summed over a typical make-up of that camp type. The make-up is not in
+-- npc_units.txt (unverified, a camp can spawn several sets): small = kobolds 3 x 280 + tunneler 325 + taskmaster 400
+-- (1565 HP, ~53 gold) or gnolls 3 x 400 (1200, ~51); medium = wolves 2 x 500 + alpha 600 (1600, ~72) or centaurs
+-- outrunner 350 + khan 1100 (1450, ~68) or satyrs 2 x 300 + soulstealer 600 (1200, ~49); large = hellbears
+-- ursa warrior 950 + 2 x champion 700 (2350, ~132), dark trolls 2 x 500 + warlord 1100 (2100, ~82), wildkin
+-- 2 x 350 + enraged 950 (1650, ~89); ancient = black dragon 2000 + 2 x drake 950 (3900, ~156), thunder lizards
+-- 1700 + 2 x 800 (3300, ~152), granite golem 1500 + 2 x rock golem 800 (3100, ~142).
+FarmRules.CAMP_HP = { small = 1400, medium = 1450, large = 2050, ancient = 3400 }
+FarmRules.CAMP_GOLD = { small = 52, medium = 63, large = 97, ancient = 150 }
+-- A camp of unknown type counts as medium.
+FarmRules.DEFAULT_TYPE = "medium"
+-- The camp held a moment ago stays the pick unless another one scores this much better.
+FarmRules.KEEP_BETTER = 1.3
+
+function FarmRules.CampType(campType)
+	if FarmRules.CAMP_LEVEL[campType or ""] ~= nil then
+		return campType
 	end
-	if level < FarmRules.FARM_LEVEL_LATE then
+	return FarmRules.DEFAULT_TYPE
+end
+
+-- c: { type, level, armor, hp (share of max), now (DotaTime), turbo, dist (bot to camp), laneCreeps (lane creeps of
+-- either team within LANE_CREEP_RADIUS) }. Returns ok and why: "ok" | "level" | "armor" | "hp" | "lane-type" |
+-- "lane-far" | "lane-wave".
+function FarmRules.CampAllowed(c)
+	local campType = FarmRules.CampType(c.type)
+	if (c.level or 0) < FarmRules.CAMP_LEVEL[campType] then
 		return false, "level"
 	end
+	if campType == "ancient" and (c.armor or 0) < FarmRules.ANCIENT_ARMOR then
+		return false, "armor"
+	end
+	if (c.hp or 0) < FarmRules.CAMP_START_HP then
+		return false, "hp"
+	end
+	local laneEnd = c.turbo and FarmRules.LANE_PHASE_END_TURBO or FarmRules.LANE_PHASE_END
+	if (c.now or 0) < laneEnd then
+		if campType ~= "small" and campType ~= "medium" then
+			return false, "lane-type"
+		end
+		if (c.dist or math.huge) > FarmRules.LANE_CAMP_DIST then
+			return false, "lane-far"
+		end
+		if (c.laneCreeps or 0) > 0 then
+			return false, "lane-wave"
+		end
+	end
 	return true, "ok"
+end
+
+-- c: { type, dist (walk distance; an enemy camp's is already weighted), speed (move speed), dps (attack damage per
+-- second, cleave and spells ignored) }. Returns score (gold per second of walk + kill), gold, walk s, kill s.
+function FarmRules.CampScore(c)
+	local campType = FarmRules.CampType(c.type)
+	local walk = (c.dist or 0) / math.max(100, c.speed or 300)
+	local kill = FarmRules.CAMP_HP[campType] / math.max(10, c.dps or 50)
+	local gold = FarmRules.CAMP_GOLD[campType]
+	return gold / math.max(1, walk + kill), gold, walk, kill
+end
+
+-- cands: { { key, score } } of the allowed camps; keepKey: the camp held a moment ago (nil: none). Returns the index
+-- of the pick and of the runner-up (nil when none). The held camp stays unless another scores KEEP_BETTER times more.
+function FarmRules.PickBest(cands, keepKey)
+	local best, second, keep = nil, nil, nil
+	for index, cand in ipairs(cands or {}) do
+		if best == nil or cand.score > cands[best].score then
+			second = best
+			best = index
+		elseif second == nil or cand.score > cands[second].score then
+			second = index
+		end
+		if keepKey ~= nil and cand.key == keepKey then
+			keep = index
+		end
+	end
+	if
+		keep ~= nil
+		and best ~= nil
+		and keep ~= best
+		and cands[best].score < cands[keep].score * FarmRules.KEEP_BETTER
+	then
+		if second == keep then
+			second = best
+		end
+		return keep, second
+	end
+	return best, second
 end
 
 -- A camp the farm mode dropped as mode-not-suitable while farm itself was the active mode (the level gate, not
