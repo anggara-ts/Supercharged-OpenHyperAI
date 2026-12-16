@@ -32,7 +32,7 @@ T.test("front share: from our T1 (0) to the enemy T1 (1), either team", function
 	T.eq(R.FrontShare(0, 0), 0)
 end)
 
-T.test("start: pos 4/5, lane phase, our front pushed past the middle, once per wave", function()
+T.test("start: pos 4/5, lane phase, our front pushed past the equilibrium, once per wave", function()
 	local R = rules()
 	T.eq(R.CanStart(facts()), true)
 	T.eq(R.CanStart(facts({ pos = 4 })), true)
@@ -42,7 +42,8 @@ T.test("start: pos 4/5, lane phase, our front pushed past the middle, once per w
 	T.eq(select(2, R.CanStart(facts({ time = 10 * 60 }))), "too-late")
 	T.eq(select(2, R.CanStart(facts({ lastPullAt = 3 * 60 - 20 }))), "same-wave")
 	T.eq(R.CanStart(facts({ lastPullAt = 3 * 60 - 30 })), true, "a wave later")
-	T.eq(select(2, R.CanStart(facts({ front = 0.5 }))), "not-pushed", "at the middle: no")
+	T.eq(select(2, R.CanStart(facts({ front = 0.3 }))), "not-pushed", "near our T1 (the equilibrium we want): no")
+	T.eq(R.CanStart(facts({ front = 0.5 })), true, "at the middle: past the equilibrium, pull (game 177 decision)")
 	T.eq(R.CanStart(facts({ front = R.FRONT_MIN })), true)
 	local noT1 = facts()
 	noT1.front = nil
