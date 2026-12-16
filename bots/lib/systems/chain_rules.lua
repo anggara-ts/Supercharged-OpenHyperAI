@@ -19,6 +19,14 @@
 --     channels (the root does not stop a channel or a cast), when he is below ROOT_KILL_HP (a kill: stop his spells
 --     now), or for the usual blocks (retreat, our HP, far, HOLD_CAP). Stun picks use Fu.IsHardDisabled, which leaves
 --     a rooted or disarmed hero a target (before, Wraith King's picks skipped the frostbitten Lion and stunned Mars).
+--   * Focus follow (#228, maintainer game 174: "if the gank focused on a hero, any disable chain should follow. unless
+--     there is valid reason to split disables"): a listed disable (DISABLES, and FOCUS_ONLY: Spear of Mars) ordered on
+--     an enemy hero while the team focuses another one (Chain.FocusHero: our heroes within FOCUS_RADIUS attacking or
+--     going on him, a teammate's disable on its way to him) goes to the focus hero instead, and the rules above time
+--     it. It stays on its own hero for a split reason (focus_rules.lua FocusRules.Split: he channels, casts or is
+--     about to kill an ally; the focus hero is magic immune, out of range, locked for the whole kill, or a point
+--     order would have to hit a moving focus hero). Logs "... focus-follow hero= from= spell= why=" and
+--     "... focus-split hero= focus= spell= why=" (throttled).
 --   * A fast line stun (claimFree: Earth Spike, Impale, Burrowstrike) aimed at a free hero reserves him too: at
 --     2800 / 1600 / 2000 speed it rarely misses in lane, and a teammate's Hex, Wraithfire Blast or Frostbite ordered
 --     in that window would land under it. A delayed area stun on a free hero (Torrent, Light Strike Array, Split
@@ -43,6 +51,8 @@
 -- the unlisted names, disable-looking ones first, at most UNKNOWN_CAP shown), "... off"
 -- (the time left did not count down: the rule switches itself off for the game), "... error" (once per game).
 local Chain = {}
+
+local FocusRules = require(GetScriptDirectory() .. "/lib/systems/focus_rules")
 
 Chain.MARGIN = 0.25 -- s: turn to face the target plus order latency (the ability think runs every 1-3 frames)
 Chain.MIN_HOLD = 0.15 -- s: a shorter wait is not worth an order
@@ -184,6 +194,14 @@ Chain.MODIFIERS = {
 	-- does not attack him (NO_ATTACK).
 	modifier_winter_wyvern_cold_embrace = true,
 }
+
+-- Focus follow only (no hold, no reservation): Spear of Mars stuns only when it pins (header), but on the focus hero it
+-- still slows his escape and adds damage. Point order (scripts/npc/heroes/npc_dota_hero_mars.txt: POINT).
+Chain.FOCUS_ONLY = {
+	mars_spear = { point = true },
+}
+-- Our heroes this far from the casting bot vote for the focus hero.
+Chain.FOCUS_RADIUS = 1600
 
 -- Roots a stun follows (root follow, header). Names from the game's localization (resource/localization/
 -- abilities_english.txt of 2026-12-11: DOTA_Tooltip_modifier_crystal_maiden_frostbite "Frostbite",
@@ -536,13 +554,180 @@ local function AimedHero(bot, target, kind)
 	return hero
 end
 
--- From the cast guard (global_overrides.lua GuardCast, entity and location orders): true = refuse this order.
+-- Our heroes that vote for the focus hero (tests replace it).
+local function DefaultAllyHeroes()
+	local ok, list = pcall(GetUnitList, UNIT_LIST_ALLIED_HEROES)
+	return ok and list or {}
+end
+Chain.AllyHeroes = DefaultAllyHeroes
+
+local function EnemyHeroOf(bot, unit)
+	if unit == nil or call(unit, "IsNull") or not call(unit, "IsHero") or call(unit, "IsIllusion") then
+		return false
+	end
+	return call(unit, "GetTeam") ~= call(bot, "GetTeam")
+		and call(unit, "IsAlive") == true
+		and call(unit, "CanBeSeen") ~= false
+end
+
+-- The enemy hero our team focuses (FocusRules.Pick over votes), and the heroes voting for him; nil: no focus. A
+-- teammate's disable on its way counts, the bot's own does not (its own earlier pick is not the team's focus). One
+-- answer per bot and game time (the cast guard may ask several times in one frame).
+local focusCache = {}
+function Chain.FocusHero(bot, now)
+	local team = call(bot, "GetTeam")
+	local botName = call(bot, "GetUnitName")
+	local cached = focusCache[bot]
+	if cached ~= nil and cached.at == now then
+		return cached.hero, cached.voters
+	end
+	local byName, entries = {}, {}
+	local function vote(unit, votes, voter)
+		local name = call(unit, "GetUnitName")
+		if name == nil then
+			return
+		end
+		local entry = byName[name]
+		if entry == nil then
+			entry = { name = name, votes = 0, hp = call(unit, "GetHealth"), unit = unit, voters = {} }
+			byName[name] = entry
+			entries[#entries + 1] = entry
+		end
+		entry.votes = entry.votes + votes
+		if voter ~= nil then
+			entry.voters[#entry.voters + 1] = voter
+		end
+	end
+	for _, claim in pairs(TeamClaims(team)) do
+		if
+			claim.unit ~= nil
+			and claim.caster ~= botName
+			and now <= claim.landsAt + Chain.CLAIM_GRACE
+			and now <= claim.madeAt + Chain.CLAIM_MAX
+			and EnemyHeroOf(bot, claim.unit)
+		then
+			vote(claim.unit, FocusRules.CLAIM_VOTES)
+		end
+	end
+	for _, ally in pairs(Chain.AllyHeroes(bot) or {}) do
+		if ally ~= nil and call(ally, "IsAlive") and not call(ally, "IsIllusion") and call(ally, "GetTeam") == team then
+			local okD, dist = pcall(GetUnitToUnitDistance, bot, ally)
+			if okD and type(dist) == "number" and dist <= Chain.FOCUS_RADIUS then
+				local aim = call(ally, "GetAttackTarget")
+				if not EnemyHeroOf(bot, aim) and call(ally, "GetActiveMode") == BOT_MODE_ATTACK then
+					aim = call(ally, "GetTarget")
+				end
+				if EnemyHeroOf(bot, aim) then
+					vote(aim, 1, ally)
+				end
+			end
+		end
+	end
+	local name = FocusRules.Pick(entries)
+	local entry = name and byName[name] or nil
+	focusCache[bot] = { at = now, hero = entry and entry.unit or nil, voters = entry and entry.voters or nil }
+	return focusCache[bot].hero, focusCache[bot].voters
+end
+
+-- Whether hero is hitting an ally hero below FocusRules.SAVE_HP.
+local function HittingLowAlly(bot, hero)
+	local victim = call(hero, "GetAttackTarget")
+	if victim == nil or not call(victim, "IsHero") or call(victim, "GetTeam") ~= call(bot, "GetTeam") then
+		return false
+	end
+	local hp = (call(victim, "GetHealth") or 0) / math.max(1, call(victim, "GetMaxHealth") or 1)
+	return hp < FocusRules.SAVE_HP
+end
+
+local function short2(unit)
+	return short(call(unit, "GetUnitName") or "?")
+end
+
+-- Focus follow (header): the focus hero when the order should go to him (with the new target: the unit, or his spot
+-- for a point order), else nil. Logs focus-follow / focus-split.
+local function FocusRedirect(bot, ability, spellName, hero, kind, now)
+	local focus, voters = Chain.FocusHero(bot, now)
+	if focus == nil or focus == hero then
+		return nil
+	end
+	local botName = call(bot, "GetUnitName") or "?"
+	local okD, focusDist = pcall(GetUnitToUnitDistance, bot, focus)
+	local lockLeft = Chain.ReadLeft(focus)
+	local claimLeft = Chain.ClaimLeft(TeamClaims(call(bot, "GetTeam"))[call(focus, "GetUnitName") or "?"], now, botName)
+	if claimLeft ~= nil and (lockLeft == nil or claimLeft > lockLeft) then
+		lockLeft = claimLeft
+	end
+	local killTime = nil
+	if lockLeft ~= nil then
+		local burst = 0
+		for _, voter in ipairs(voters or {}) do
+			local ok, damage = pcall(voter.GetEstimatedDamageToTarget, voter, true, focus, 3.0, DAMAGE_TYPE_ALL)
+			if ok and type(damage) == "number" then
+				burst = burst + damage
+			end
+		end
+		killTime = FocusRules.KillTime(call(focus, "GetHealth"), burst, 3)
+	end
+	local decision, why = FocusRules.Split({
+		aimedChannel = call(hero, "IsChanneling") == true,
+		aimedSave = HittingLowAlly(bot, hero),
+		aimedCasting = call(hero, "IsCastingAbility") == true,
+		focusImmune = call(focus, "IsMagicImmune") == true,
+		focusDist = okD and focusDist or nil,
+		castRange = call(ability, "GetCastRange"),
+		lockLeft = lockLeft,
+		killTime = killTime,
+		point = kind == "location",
+		focusHeld = call(focus, "IsRooted") == true
+			or call(focus, "IsStunned") == true
+			or call(focus, "IsHexed") == true,
+	})
+	if decision == "follow" then
+		if Throttled(botName .. "|focus|" .. spellName, now) then
+			print(
+				string.format(
+					"[SHy-CHAIN] t=%.0f %s focus-follow hero=%s from=%s spell=%s attackers=%d why=%s",
+					now,
+					short(botName),
+					short2(focus),
+					short2(hero),
+					spellName,
+					#(voters or {}),
+					why
+				)
+			)
+		end
+		if kind == "location" then
+			return focus, call(focus, "GetLocation")
+		end
+		return focus, focus
+	end
+	if Throttled(botName .. "|split|" .. spellName .. "|" .. why, now) then
+		print(
+			string.format(
+				"[SHy-CHAIN] t=%.0f %s focus-split hero=%s focus=%s spell=%s why=%s lock=%s kill=%s",
+				now,
+				short(botName),
+				short2(hero),
+				short2(focus),
+				spellName,
+				why,
+				Fmt(lockLeft),
+				Fmt(killTime)
+			)
+		)
+	end
+	return nil
+end
+
+-- From the cast guard (global_overrides.lua GuardCast, entity and location orders): returns hold (true = refuse this
+-- order) and redirect (a new target for the order: the focus hero, or his spot for a point order; nil: unchanged).
 function Chain.OnCast(bot, ability, target, kind)
 	if not Chain.enabled or ability == nil or target == nil then
 		return false
 	end
 	local spellName = call(ability, "GetName")
-	local spec = spellName and Chain.DISABLES[spellName]
+	local spec = spellName and (Chain.DISABLES[spellName] or Chain.FOCUS_ONLY[spellName])
 	if spec == nil or (kind == "entity" and not spec.unit) or (kind == "location" and not spec.point) then
 		return false
 	end
@@ -551,6 +736,16 @@ function Chain.OnCast(bot, ability, target, kind)
 		return false
 	end
 	local now = DotaTime()
+	local okFocus, focusHero, newTarget = pcall(FocusRedirect, bot, ability, spellName, hero, kind, now)
+	local redirect = nil
+	if okFocus and focusHero ~= nil and newTarget ~= nil then
+		hero, target, redirect = focusHero, newTarget, newTarget
+	elseif not okFocus and Throttled("focus-error", now, 600) then
+		print(string.format("[SHy-CHAIN] t=%.0f - error where=focus err=%s", now, tostring(focusHero)))
+	end
+	if Chain.FOCUS_ONLY[spellName] then
+		return false, redirect
+	end
 	local heroName = call(hero, "GetUnitName") or "?"
 	local botName = call(bot, "GetUnitName") or "?"
 	local claims = TeamClaims(call(bot, "GetTeam"))
@@ -741,13 +936,14 @@ function Chain.OnCast(bot, ability, target, kind)
 	if reserves and (claim == nil or claim.caster ~= botName or now > claim.landsAt + Chain.CLAIM_GRACE) then
 		local landsAt = now + need - Chain.MARGIN
 		claims[heroName] = {
+			unit = hero,
 			caster = botName,
 			madeAt = now,
 			landsAt = landsAt,
 			endsAt = landsAt + special(ability, spec.duration),
 		}
 	end
-	return false
+	return false, redirect
 end
 
 -- From Fu.IsDisabled (enemy heroes) while Chain.live > 0: true = call hero free for this bot, because the bot
@@ -785,6 +981,8 @@ function Chain.Reset()
 	Chain.claims = {}
 	Chain.stamps = {}
 	Chain.check = { pass = 0, fail = 0 }
+	Chain.AllyHeroes = DefaultAllyHeroes
+	focusCache = {}
 	lineAt = {}
 end
 

@@ -31,6 +31,7 @@ local function fakeHero(props)
 		hexed = props.hexed or false,
 		channeling = props.channeling or false,
 		rooted = props.rooted or false,
+		attackTarget = props.attackTarget,
 		mods = props.mods or {},
 		hp = props.hp or 1000,
 		maxHp = props.maxHp or 1000,
@@ -71,6 +72,9 @@ local function fakeHero(props)
 	end
 	function unit:IsRooted()
 		return self.rooted
+	end
+	function unit:GetAttackTarget()
+		return self.attackTarget
 	end
 	function unit:NumModifiers()
 		return #self.mods
@@ -591,4 +595,99 @@ T.test("chain: KillFocus picks the bot's target, else the lowest HP our burst co
 	T.eq(index, 2, "the lowest HP of the killable")
 	T.eq(Chain.KillFocus({ { hp = 840, burst = 500 }, { hp = 600, burst = 500 } }), nil, "no kill: the caller's pick")
 	T.eq(Chain.KillFocus({}), nil)
+end)
+
+-- Focus follow (#228, maintainer game 174: "if the gank focused on a hero, any disable chain should follow").
+local function gank()
+	local _, Chain = load()
+	local wk = fakeHero({ name = "npc_dota_hero_skeleton_king", team = TEAM_RADIANT, loc = Vector(0, 0, 0) })
+	local cm = fakeHero({ name = "npc_dota_hero_crystal_maiden", team = TEAM_RADIANT, loc = Vector(200, 0, 0) })
+	local lion = fakeHero({ name = "npc_dota_hero_lion", team = TEAM_DIRE, loc = Vector(500, 0, 0) })
+	local mars = fakeHero({ name = "npc_dota_hero_mars", team = TEAM_DIRE, loc = Vector(400, 200, 0) })
+	wk.attackTarget, cm.attackTarget = lion, lion
+	Chain.AllyHeroes = function()
+		return { wk, cm }
+	end
+	local blast = fakeAbility("skeleton_king_hellfire_blast", 0.35, { blast_speed = 1000, blast_stun_duration = 1.2 })
+	return Chain, wk, cm, lion, mars, blast
+end
+
+T.test("chain: a disable on another hero goes to the team's focus hero", function()
+	local Chain, wk, _, lion, mars, blast = gank()
+	local hold, redirect = Chain.OnCast(wk, blast, mars, "entity")
+	T.eq(hold, false)
+	T.eq(redirect, lion, "Wraithfire Blast goes to Lion")
+	T.eq(
+		#lines(
+			"skeleton_king focus-follow hero=lion from=mars spell=skeleton_king_hellfire_blast attackers=2 why=focus"
+		),
+		1
+	)
+	T.ok(Chain.claims[TEAM_RADIANT]["npc_dota_hero_lion"] ~= nil, "the reservation is on Lion")
+	-- On the focus hero itself: no redirect, no line.
+	hold, redirect = Chain.OnCast(wk, blast, lion, "entity")
+	T.eq(redirect, nil)
+end)
+
+T.test("chain: focus follow splits for a channel, a save, magic immunity and range", function()
+	local Chain, wk, cm, lion, mars, blast = gank()
+	mars.channeling = true
+	local _, redirect = Chain.OnCast(wk, blast, mars, "entity")
+	T.eq(redirect, nil, "stop the channel")
+	T.eq(#lines("focus-split hero=mars focus=lion spell=skeleton_king_hellfire_blast why=channel"), 1)
+	mars.channeling = false
+	cm.hp = 200
+	mars.attackTarget = cm
+	Stub.time = 600.1
+	_, redirect = Chain.OnCast(wk, blast, mars, "entity")
+	T.eq(redirect, nil, "save Crystal Maiden")
+	T.eq(#lines("why=save"), 1)
+	mars.attackTarget = nil
+	lion._loc = Vector(1500, 0, 0)
+	Stub.time = 600.2
+	_, redirect = Chain.OnCast(wk, blast, mars, "entity")
+	T.eq(redirect, nil, "Lion out of range")
+	T.eq(#lines("why=range"), 1)
+	lion._loc = Vector(500, 0, 0)
+	function lion:IsMagicImmune()
+		return true
+	end
+	Stub.time = 600.3
+	_, redirect = Chain.OnCast(wk, blast, mars, "entity")
+	T.eq(redirect, nil, "magic immune")
+	T.eq(#lines("why=immune"), 1)
+end)
+
+T.test("chain: one attacker is no gank; a teammate's reserved disable counts", function()
+	local Chain, wk, cm, lion, mars, blast = gank()
+	cm.attackTarget = nil
+	local _, redirect = Chain.OnCast(wk, blast, mars, "entity")
+	T.eq(redirect, nil, "one vote")
+	-- A teammate's Hex on Lion reserves him (2 votes) plus Wraith King's attack. (Wraith King's own claim on Mars from
+	-- the cast above is not a vote for himself; cleared so the Hex is not sent to Mars.)
+	Chain.claims = {}
+	local lionHero = fakeHero({ name = "npc_dota_hero_lion", team = TEAM_RADIANT, loc = Vector(100, 0, 0) })
+	local hex = fakeAbility("lion_voodoo", 0, { duration = 2.4 })
+	Stub.time = 600.1
+	T.eq(Chain.OnCast(lionHero, hex, lion, "entity"), false, "the Hex goes and reserves Lion")
+	Stub.time = 600.2
+	T.eq(Chain.OnCast(wk, blast, mars, "entity"), true, "follows Lion and waits for the reserved Hex to end")
+	T.eq(#lines("skeleton_king focus-follow hero=lion from=mars spell=skeleton_king_hellfire_blast attackers=1"), 1)
+	T.eq(wk.attacks[#wk.attacks], lion, "hits Lion meanwhile")
+end)
+
+T.test("chain: a point disable follows only a focus hero who cannot move", function()
+	local Chain, _, _, lion, mars = gank()
+	local marsHero = fakeHero({ name = "npc_dota_hero_mars", team = TEAM_RADIANT, loc = Vector(0, 100, 0) })
+	local spear = fakeAbility("mars_spear", 0.25, {}, 900)
+	marsHero.target = mars
+	marsHero.attackTarget = lion
+	local _, redirect = Chain.OnCast(marsHero, spear, Vector(400, 200, 0), "location")
+	T.eq(redirect, nil, "Lion walks: the spear keeps its aim")
+	T.eq(#lines("focus-split hero=mars focus=lion spell=mars_spear why=aim"), 1)
+	lion.rooted = true
+	Stub.time = 600.1
+	_, redirect = Chain.OnCast(marsHero, spear, Vector(400, 200, 0), "location")
+	T.ok(redirect ~= nil and redirect.x == 500, "rooted Lion: the spear goes to his spot")
+	T.eq(#lines("focus-follow hero=lion from=mars spell=mars_spear"), 1)
 end)
