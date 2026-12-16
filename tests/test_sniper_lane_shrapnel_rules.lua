@@ -94,3 +94,11 @@ T.test("sniper lane shrapnel: no second lane cast within the recast gap (live ga
 	s.sinceCast = nil
 	T.eq(R.Block(s), nil, "no cast yet")
 end)
+
+T.test("sniper fight shrapnel: one charge per target per gap unless he left it toward home (live game 184)", function()
+	local R = rules()
+	T.eq(R.FightRecastBlocked(nil, false), false, "no earlier cast on him")
+	T.eq(R.FightRecastBlocked(1.6, false), true, "10:25: the second cast 1.6 s later on the same hero waits")
+	T.eq(R.FightRecastBlocked(1.6, true), false, "he walked out of it toward his fountain: cover the rest of his way")
+	T.eq(R.FightRecastBlocked(R.FIGHT_GAP, false), false, "after the gap")
+end)

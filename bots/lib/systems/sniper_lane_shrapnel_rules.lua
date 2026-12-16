@@ -89,6 +89,20 @@ end
 -- during the cast point and damage delay (leadAlong: how far his predicted spot is along that line, from Fu.GetCorrectLoc
 -- over LEAD), at most MaxLead more. He must still stand inside the circle when it is cast: the shift stays under the
 -- radius less INSIDE_PAD (hero hull and a margin). Returns the shift and the aim name ("escape" or "escape-lead").
+-- Fight casts on one hero (live game 184, 10:25-10:28, maintainer: "sniper run from enemy sniper illusion to hug tower
+-- and spam sharpnel"): three Shrapnels in 3.2 s on the same walking target (MudBot's enemy_cast lines at t=625.5 /
+-- 627.1 / 628.7, each on his spot). Now one charge per target per FIGHT_GAP seconds, unless he has left the earlier
+-- circle on his escape side (past it toward his fountain), where a new one covers the rest of his way home.
+--   since: seconds since the last fight cast on this target (nil: none); leftToEscape: he stands outside that circle and
+--   nearer his fountain than its centre.
+Rules.FIGHT_GAP = 4
+function Rules.FightRecastBlocked(since, leftToEscape)
+	if since == nil or since >= Rules.FIGHT_GAP then
+		return false
+	end
+	return not leftToEscape
+end
+
 Rules.INSIDE_PAD = 60
 Rules.LEAD_MIN = 50 -- a predicted walk shorter than this toward his fountain counts as standing
 function Rules.EscapeAim(radius, leadAlong)

@@ -275,6 +275,8 @@ function X.ConsiderQ()
 		and Fu.IsInRange(botTarget, bot, castRange + 300)
 		and (abilityLevel >= 3 or bot:GetMana() >= retainMana)
 		and not X.IsAbiltyQCastedHere(botTarget:GetLocation(), radius)
+		and not Fu.IsSuspiciousIllusion(botTarget)
+		and not X.FightRecastBlocked(botTarget, radius)
 	then
 		if
 			botTarget:IsFacingLocation(Fu.GetEnemyFountain(), 30)
@@ -332,6 +334,7 @@ function X.ConsiderQ()
 	if Fu.IsRetreating(bot) and not bot:IsInvisible() then
 		local retreatAoe = bot:FindAoELocation(true, true, botLocation, castRange - 400, radius, 1.5, 0)
 		if retreatAoe.count >= 2 and not X.IsAbiltyQCastedHere(retreatAoe.targetloc, radius) then
+			X.LogFightShrapnel(nil, "retreat-aoe", retreatAoe.targetloc)
 			return BOT_ACTION_DESIRE_HIGH, retreatAoe.targetloc
 		end
 		if bot:GetActiveModeDesire() > 0.8 then
@@ -343,7 +346,8 @@ function X.ConsiderQ()
 					and Fu.CanCastOnNonMagicImmune(enemyHero)
 				then
 					local midpoint = (botLocation + enemyHero:GetLocation()) / 2
-					if not X.IsAbiltyQCastedHere(midpoint, radius) then
+					if not X.IsAbiltyQCastedHere(midpoint, radius) and not X.FightRecastBlocked(enemyHero, radius) then
+						X.LogFightShrapnel(enemyHero, "retreat-mid", midpoint)
 						return BOT_ACTION_DESIRE_HIGH, midpoint
 					end
 				end
@@ -669,6 +673,10 @@ end
 -- [SHy-SNIPER] fight-shrapnel target= aim= shift= (shift: centre to target; -1 for a spot not aimed at one hero), at most
 -- every 2 s (the fight casts had no line: promised in #452).
 function X.LogFightShrapnel(target, aim, spot)
+	-- The cast on this target, for the per-target gap (X.FightRecastBlocked).
+	if Fu.IsValidHero(target) then
+		bot._fightShrapnelTarget, bot._fightShrapnelAt, bot._fightShrapnelSpot = target, DotaTime(), spot
+	end
 	if DotaTime() < (bot._fightShrapnelLogAt or -999) then
 		return
 	end
@@ -681,14 +689,45 @@ function X.LogFightShrapnel(target, aim, spot)
 	pcall(
 		print,
 		string.format(
-			"[SHy-SNIPER] t=%.0f sniper fight-shrapnel target=%s aim=%s shift=%d mode=%d",
+			"[SHy-SNIPER] t=%.0f sniper fight-shrapnel target=%s aim=%s shift=%d charges=%s mode=%d",
 			DotaTime(),
 			name,
 			aim,
 			shift,
+			tostring(ChargeTracker.Count(bot, shrapnelAbility)),
 			bot:GetActiveMode()
 		)
 	)
+end
+-- One fight Shrapnel per target per LaneShrapnelRules.FIGHT_GAP s, unless he left the earlier circle toward his
+-- fountain (live game 184, 10:25: three casts in 3.2 s on one walking hero). Prints fight-shrapnel-skip why=recent.
+function X.FightRecastBlocked(target, radius)
+	if target == nil or bot._fightShrapnelTarget ~= target or bot._fightShrapnelSpot == nil then
+		return false
+	end
+	local since = DotaTime() - (bot._fightShrapnelAt or -999)
+	local leftToEscape = false
+	local enemyFountain = Fu.GetEnemyFountain()
+	if enemyFountain ~= nil then
+		local here = target:GetLocation()
+		leftToEscape = Fu.GetLocationToLocationDistance(here, bot._fightShrapnelSpot) > radius
+			and Fu.GetLocationToLocationDistance(here, enemyFountain)
+				< Fu.GetLocationToLocationDistance(bot._fightShrapnelSpot, enemyFountain)
+	end
+	local blocked = LaneShrapnelRules.FightRecastBlocked(since, leftToEscape)
+	if blocked and DotaTime() >= (bot._fightShrapnelSkipAt or -999) then
+		bot._fightShrapnelSkipAt = DotaTime() + 2
+		pcall(
+			print,
+			string.format(
+				"[SHy-SNIPER] t=%.0f sniper fight-shrapnel-skip why=recent target=%s since=%.1f",
+				DotaTime(),
+				(string.gsub(target:GetUnitName(), "npc_dota_hero_", "")),
+				since
+			)
+		)
+	end
+	return blocked
 end
 function X.IsAbiltyQCastedHere(location, radius)
 	if Fu.GetLocationToLocationDistance(lastShrapnelLocation, location) > radius * 1.14 then
