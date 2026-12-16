@@ -285,6 +285,36 @@ function DenyRules.WalkBias(samples)
 	return math.max(0, math.min(DenyRules.WALK_BIAS_MAX, sum / #samples))
 end
 
+-- Game 183 (#71): the bias above was fed took - expect of every walk-in outcome, where took is the creep's death. An
+-- early start that held for the creep's HP to drop, a cancel and a re-swing, or a creep another unit killed all read as
+-- a slow walk: Wraith King's bias sat at the 0.60 cap in 36 of 46 eta-check reads and Mars's in 18 of 53, while his clean
+-- walk-ins (no hold, no cancel) were late by only +0.1 to +0.4 s. The bias inflated every walk-in's timing by about
+-- 0.35 s: the swing reached the creep early, the wind-up check read "survives" and cancelled (cancel then re-swing too
+-- late in 4 of the 17 melee walk-ins that never swung before 10:00). Now a sample is the walk itself: from the walk order
+-- to the first frame the bot stands within reach of the creep (WalkReach), less the turn and the straight walk at move
+-- speed. A walk shorter than WALK_SAMPLE_MIN_WALK seconds gives none, and one outside WALK_SAMPLE_LOW..WALK_SAMPLE_HIGH
+-- is left out (the bot stopped on the way or was moved by another order).
+DenyRules.WALK_SAMPLE_MIN_WALK = 0.2
+DenyRules.WALK_SAMPLE_LOW = -0.3
+DenyRules.WALK_SAMPLE_HIGH = 1.2
+function DenyRules.WalkSample(elapsed, expect)
+	if type(elapsed) ~= "number" or type(expect) ~= "number" or expect < DenyRules.WALK_SAMPLE_MIN_WALK then
+		return nil
+	end
+	local sample = elapsed - expect
+	if sample ~= sample or sample < DenyRules.WALK_SAMPLE_LOW or sample > DenyRules.WALK_SAMPLE_HIGH then
+		return nil
+	end
+	return sample
+end
+
+-- The centre distance at which a walk-in has arrived: the attack range plus both bodies (the engine measures the range
+-- between hulls) and a small slack.
+DenyRules.WALK_REACH_SLACK = 10
+function DenyRules.WalkReach(attackRange, botRadius, creepRadius)
+	return (attackRange or 0) + (botRadius or 0) + (creepRadius or 0) + DenyRules.WALK_REACH_SLACK
+end
+
 -- A walk-in already under way is lost when the rest of the walk (walk units at speed, plus the bias) and the wind-up
 -- land after the creep's estimated death (death, seconds; math.huge: nothing hits it) plus WALK_LOST_SLACK.
 DenyRules.WALK_LOST_SLACK = 0.1

@@ -774,7 +774,6 @@ function X.Track(bot)
 	bot._denyAttempt = nil
 	local got = bot:GetDenies() > attempt.denies
 	local result = DenyRules.Result(got, attempt.cancels, attempt.dropped ~= nil)
-	pcall(LastHitTiming.NoteWalk, bot, attempt.walk, attempt.delay, attempt.deadAt - attempt.at)
 	pcall(
 		print,
 		string.format(

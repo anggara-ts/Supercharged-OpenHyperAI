@@ -363,7 +363,6 @@ local function TrackLastHitAttempt()
 		)
 	end
 	pcall(LastHitTiming.NoteResult, bot, got, launch, attempt.early, attempt.cancels, backupResult)
-	pcall(LastHitTiming.NoteWalk, bot, attempt.walk, attempt.delay, attempt.deadAt - attempt.at)
 	pcall(
 		print,
 		string.format(

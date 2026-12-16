@@ -388,6 +388,21 @@ function LastHitRules.DeathEta(hp, dps)
 	return hp / dps
 end
 
+-- Our tower's shots on a creep that land before our hit (#71, game 183): firstLand seconds until its next shot lands,
+-- spa its seconds per attack, hitDelay seconds until our hit lands. Counted up to TOWER_SHOTS_MAX. Before only the next
+-- shot counted, so a 2.5 s walk-in under our tower (a T1 fires every 0.82 s: npc_units.txt AttackRate 0.9 at attack
+-- speed 110, 88-92 damage) saw one 80 damage shot where three landed: Wraith King 5:14 (creep 181 HP, hit at 2.52 s,
+-- dead at 1.30 s) and Mars 3:25 / 7:23 walked in to creeps the tower killed first.
+LastHitRules.TOWER_SHOTS_MAX = 4
+function LastHitRules.TowerShotsBefore(firstLand, spa, hitDelay)
+	if type(firstLand) ~= "number" or type(hitDelay) ~= "number" or firstLand >= hitDelay then
+		return 0
+	end
+	spa = math.max(0.1, spa or 1)
+	local shots = 1 + math.floor((hitDelay - firstLand) / spa - 1e-9)
+	return math.max(1, math.min(LastHitRules.TOWER_SHOTS_MAX, shots))
+end
+
 -- A walk-in is not opened when our hit (expect: walk, turn, wind-up, flight) lands after the creep's estimated death.
 function LastHitRules.WalkTooLate(expect, death)
 	return expect > death

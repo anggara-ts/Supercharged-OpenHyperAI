@@ -57,9 +57,10 @@ function X.TravelTime(bot, creep)
 	return math.max(0, distance) / math.max(1, bot:GetAttackProjectileSpeed())
 end
 
--- Our tower's next shot on a creep (#71, game 045): when an allied tower is attacking this creep and its next shot
--- lands before our hit (hitDelay seconds from now), the damage it deals, else 0. On a deny (our own creep, #71 game
--- 102, deny_timing.lua) the enemy tower's shot.
+-- Our tower's shots on a creep (#71, game 045): when an allied tower is attacking this creep, the damage of its shots
+-- that land before our hit (hitDelay seconds from now), else 0. On a deny (our own creep, #71 game 102,
+-- deny_timing.lua) the enemy tower's shots. Every shot in the window since game 183 (LastHitRules.TowerShotsBefore),
+-- before only the next one.
 function X.TowerShotBefore(bot, creep, hitDelay)
 	-- An unreachable hit (delay inf, game 046: a melee bot far from the creep) has no timing to plan.
 	if hitDelay == nil or hitDelay ~= hitDelay or hitDelay > 3 then
@@ -67,10 +68,13 @@ function X.TowerShotBefore(bot, creep, hitDelay)
 	end
 	for _, tower in pairs(bot:GetNearbyTowers(1000, creep:GetTeam() == bot:GetTeam()) or {}) do
 		if Fu.IsValidBuilding(tower) and tower:GetAttackTarget() == creep then
-			local nextShot = tower:GetLastAttackTime() + tower:GetSecondsPerAttack()
+			local now = GameTime()
+			local spa = tower:GetSecondsPerAttack()
+			local nextShot = math.max(now, tower:GetLastAttackTime() + spa)
 			local travel = GetUnitToUnitDistance(tower, creep) / math.max(1, tower:GetAttackProjectileSpeed())
-			if nextShot + travel < GameTime() + hitDelay then
-				return creep:GetActualIncomingDamage(tower:GetAttackDamage(), DAMAGE_TYPE_PHYSICAL)
+			local shots = Rules.TowerShotsBefore(nextShot + travel - now, spa, hitDelay)
+			if shots > 0 then
+				return shots * creep:GetActualIncomingDamage(tower:GetAttackDamage(), DAMAGE_TYPE_PHYSICAL)
 			end
 		end
 	end
@@ -564,17 +568,54 @@ function X.LogMinute(bot)
 	)
 end
 
--- A walk-in's outcome (#71, live game 181): took - expect of a walk-in feeds the bot's walk bias (bot._lhWalkBias,
--- read by Fu.GetAttackProDelayTime's walk terms). Last hits (mode_laning_generic.lua) and denies (deny_timing.lua) both
--- call it.
-function X.NoteWalk(bot, walk, expect, took)
-	if not walk or type(expect) ~= "number" or type(took) ~= "number" then
+local function throttledLog(bot, key, fmt, ...)
+	bot._lhtLogAt = bot._lhtLogAt or {}
+	if DotaTime() < (bot._lhtLogAt[key] or -99) then
 		return
 	end
-	-- expect already holds the bias in use (it changes only here), so the raw error is took - expect + bias: without it
-	-- the samples would shrink as the bias works and the bias would swing back to 0.
-	bot._lhWalkSamples = DenyRules.WalkBiasAdd(bot._lhWalkSamples, took - expect + (bot._lhWalkBias or 0))
-	bot._lhWalkBias = DenyRules.WalkBias(bot._lhWalkSamples)
+	bot._lhtLogAt[key] = DotaTime() + LOG_EVERY
+	pcall(print, string.format(fmt, ...))
+end
+
+-- The walk clock of a walk-in (#71, game 183; DenyRules.WalkSample): set when the walk is first armed. walkExpect is
+-- the turn plus the straight walk to WalkReach at move speed, without the bias (a sample measures the raw error).
+local function startWalkClock(bot, st)
+	local creep = st.creep
+	local reach = DenyRules.WalkReach(bot:GetAttackRange(), bot:GetBoundingRadius(), creep:GetBoundingRadius())
+	local speed = math.max(100, bot:GetCurrentMovementSpeed())
+	st.walkReach = reach
+	st.walkExpect = Fu.GetTurnTime(bot, creep) + math.max(0, GetUnitToUnitDistance(bot, creep) - reach) / speed
+end
+
+-- The walk-in reached the creep (#71, game 183): the walk's own error (arrival - walkExpect) feeds the bot's walk bias
+-- (bot._lhWalkBias, read by Fu.GetAttackProDelayTime's walk terms). Last hits and denies share the timing state, so
+-- both are measured here. Before: took - expect of every walk-in outcome (took: the creep's death), which counted holds,
+-- cancels and other units' kills as a slow walk and pinned the bias at its cap.
+-- [SHy-LH] t= <hero> walk-arrive kind= took= expect= sample= bias= n=   at most every LOG_EVERY s per bot.
+local function noteArrive(bot, st, now)
+	if GetUnitToUnitDistance(bot, st.creep) > st.walkReach then
+		return
+	end
+	st.walkArrived = true
+	local took = now - st.walkAt
+	local sample = DenyRules.WalkSample(took, st.walkExpect)
+	if sample ~= nil then
+		bot._lhWalkSamples = DenyRules.WalkBiasAdd(bot._lhWalkSamples, sample)
+		bot._lhWalkBias = DenyRules.WalkBias(bot._lhWalkSamples)
+	end
+	throttledLog(
+		bot,
+		"walkArrive",
+		"[SHy-LH] t=%.0f %s walk-arrive kind=%s took=%.2f expect=%.2f sample=%s bias=%.2f n=%d",
+		DotaTime(),
+		heroName(bot),
+		st.kind or "lh",
+		took,
+		st.walkExpect,
+		sample ~= nil and string.format("%.2f", sample) or "-",
+		bot._lhWalkBias or 0,
+		#(bot._lhWalkSamples or {})
+	)
 end
 
 -- A sure walk-in still on its way that can no longer land before the creep dies (#71, live game 181: Wraith King's
@@ -625,15 +666,6 @@ function X.NoteWalkSkip(bot, creep, expect, death, dps, backup)
 			backup and 1 or 0
 		)
 	)
-end
-
-local function throttledLog(bot, key, fmt, ...)
-	bot._lhtLogAt = bot._lhtLogAt or {}
-	if DotaTime() < (bot._lhtLogAt[key] or -99) then
-		return
-	end
-	bot._lhtLogAt[key] = DotaTime() + LOG_EVERY
-	pcall(print, string.format(fmt, ...))
 end
 
 -- The core's hit on its way (seconds until it lands), or "-".
@@ -823,7 +855,10 @@ function X.Arm(bot, creep, info)
 	st.phase = info.walk and "walk" or "attack"
 	if info.walk then
 		st.walked = true
-		st.walkAt = st.walkAt or now
+		if st.walkAt == nil then
+			st.walkAt = now
+			pcall(startWalkClock, bot, st)
+		end
 	end
 	return st
 end
@@ -1415,6 +1450,9 @@ function X.Tick(bot)
 		walkEnd(bot, st, ended)
 		bot._lhTiming = nil
 		return false
+	end
+	if st.walkExpect ~= nil and not st.walkArrived then
+		pcall(noteArrive, bot, st, now)
 	end
 	-- Our attack released (GetLastAttackTime moves at the release: game 063's probe read 5-200s since the last attack
 	-- while the swing was winding up).

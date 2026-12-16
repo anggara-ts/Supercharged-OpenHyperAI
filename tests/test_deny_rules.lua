@@ -701,3 +701,25 @@ T.test("walk bias: the delay's walk terms add the bot's bias, melee and ranged (
 	local _, count = body:gsub("bot%._lhWalkBias", "")
 	T.eq(count, 2, "both walk terms")
 end)
+
+T.test("walk bias samples: the walk to reach only, holds and stops left out (#71, game 183)", function()
+	local R = rules()
+	-- Game 183 clean walk-ins read +0.1 to +0.4 s late.
+	T.near(R.WalkSample(1.25, 1.0), 0.25, 1e-6, "a walk 0.25 s slower than the straight line")
+	T.near(R.WalkSample(0.9, 1.0), -0.1, 1e-6, "a little early")
+	T.eq(R.WalkSample(0.25, 0.1), nil, "too short a walk to measure")
+	T.eq(R.WalkSample(3.0, 1.0), nil, "stopped on the way (a hold or another order)")
+	T.eq(R.WalkSample(0.4, 1.0), nil, "moved by another order")
+	T.eq(R.WalkSample(nil, 1.0), nil, "no clock")
+	-- Melee 150 range, hero 24, creep 16: arrived within 200.
+	T.eq(R.WalkReach(150, 24, 16), 200, "reach: range, both bodies, slack")
+end)
+
+T.test("walk bias: fed by the walk's arrival, not by the creep's death (#71, game 183)", function()
+	local laning = T.read("bots/mode_laning_generic.lua")
+	local deny = T.read("bots/lib/systems/deny_timing.lua")
+	T.ok(laning:find("LastHitTiming.NoteWalk,", 1, true) == nil, "no outcome sample from last hits")
+	T.ok(deny:find("LastHitTiming.NoteWalk,", 1, true) == nil, "no outcome sample from denies")
+	local timing = T.read("bots/lib/systems/last_hit_timing.lua")
+	T.ok(timing:find("DenyRules.WalkSample(", 1, true) ~= nil, "arrival sample")
+end)

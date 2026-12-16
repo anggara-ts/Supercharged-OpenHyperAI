@@ -406,7 +406,7 @@ T.test("pick yield (#309, game 095): only a lower position's swing counts at the
 	T.eq(R.PickCountsSwing(1, nil), true)
 end)
 
-T.test("low roll: the hero's damage variance, never under 3 (live game 173)", function()
+T.test("low roll: the hero's damage variance, 3 when unread (live game 173, game 183)", function()
 	local R = rules()
 	T.eq(R.LowRoll(46, 3), 3)
 	T.eq(R.LowRoll(65, 1), 1, "Wraith King: a narrow spread (datafeed 62-64) takes its own 1, not 3 (game 183)")
@@ -415,4 +415,15 @@ T.test("low roll: the hero's damage variance, never under 3 (live game 173)", fu
 	T.eq(R.LowRoll(46, nil), 3, "unread")
 	T.eq(R.LowRoll(46, -1), 3, "negative read")
 	T.eq(R.LowRoll(40, 30), 3, "above a quarter of the damage: a misread")
+end)
+
+T.test("tower shots: every shot of our tower that lands before our hit counts (#71, game 183)", function()
+	local R = rules()
+	-- A T1 fires every 0.82 s. Wraith King 5:14: hit at 2.52 s, the next shot lands in 0.3 s: three shots.
+	T.eq(R.TowerShotsBefore(0.3, 0.82, 2.52), 3, "three shots in a 2.5 s walk-in")
+	T.eq(R.TowerShotsBefore(0.3, 0.82, 0.5), 1, "one shot before a short hit")
+	T.eq(R.TowerShotsBefore(0.6, 0.82, 0.5), 0, "the next shot lands after our hit")
+	T.eq(R.TowerShotsBefore(0.0, 0.82, 1.64), 2, "a shot landing exactly with our hit is not counted")
+	T.eq(R.TowerShotsBefore(0.1, 0.2, 3.0), R.TOWER_SHOTS_MAX, "capped")
+	T.eq(R.TowerShotsBefore(nil, 0.82, 1.0), 0, "no read")
 end)
