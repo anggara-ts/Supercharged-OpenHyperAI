@@ -471,7 +471,14 @@ function X.Think(bot)
 		-- A long walk for a hunt-* hit, or a snipe an allied core reaches first (RoamRules.NewHitSkipWhy).
 		if skip == nil then
 			local gap = GetUnitToUnitDistance(bot, unit) - bot:GetAttackRange()
-			skip = Rules.NewHitSkipWhy(why, gap, allyCoreGaps(bot, unit))
+			-- The laning mode runs its own last-hit order (last_hit_timing.lua bot._lhTiming on a live creep).
+			local lhState = bot._lhTiming
+			local laningOwns = bot:GetActiveMode() == BOT_MODE_LANING
+				and lhState ~= nil
+				and lhState.creep ~= nil
+				and not lhState.creep:IsNull()
+				and lhState.creep:IsAlive()
+			skip = Rules.NewHitSkipWhy(why, gap, allyCoreGaps(bot, unit), laningOwns)
 			if skip ~= nil then
 				logSkip(bot, skip, why, unit, string.format("gap=%d", math.floor(gap)))
 				return false

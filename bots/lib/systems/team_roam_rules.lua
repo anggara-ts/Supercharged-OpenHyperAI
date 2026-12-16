@@ -266,11 +266,19 @@ end
 -- ally-first: a snipe the bot has to walk to while an allied core is closer to its swing. Games 063-067: 37 of 41
 --   snipe misses in push modes had an allied hero within 700 of the creep (hits: 20 of 30); in farm, tries with an
 --   ally went 11 hit / 19 miss against 261 / 24 alone. In range already (gap <= 0) it still swings.
+-- laning-owns: a snipe the bot has to walk to while the laning mode runs its own last-hit order (laningOwns). Game 182:
+--   6 of Wraith King's 12 laning walk-ins that never swung before 10:00 ended `walk-end why=overlay` when a snipe took
+--   the bot to another creep (`overlay-hit rule=snipe ... gap=165..298`), and those snipes missed too
+--   (`overlay-try result=miss`). The laning timing counts the walk, other hitters and the swing; the snipe has no walk
+--   model. In range (gap <= 0) the snipe still swings.
 Rules.HUNT_GAP_MAX = 300
 Rules.ALLY_FIRST_RADIUS = 700
-function Rules.NewHitSkipWhy(rule, gap, allyGaps)
+function Rules.NewHitSkipWhy(rule, gap, allyGaps, laningOwns)
 	if type(rule) == "string" and string.sub(rule, 1, 5) == "hunt-" and gap > Rules.HUNT_GAP_MAX then
 		return "far"
+	end
+	if rule == "snipe" and gap > 0 and laningOwns then
+		return "laning-owns"
 	end
 	if rule == "snipe" and gap > 0 then
 		for _, allyGap in ipairs(allyGaps or {}) do

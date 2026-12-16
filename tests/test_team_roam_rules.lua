@@ -200,6 +200,11 @@ T.test("team roam rules: a new overlay hit skips long hunt walks and snipes an a
 	T.eq(R.NewHitSkipWhy("hunt-support/lane", 72, {}), nil, "a short hunt-* walk")
 	T.eq(R.NewHitSkipWhy("snipe", 453, {}), nil, "the walk cap is for hunt-* only")
 	T.eq(R.NewHitSkipWhy("snipe", 200, { 50 }), "ally-first", "an allied core closer to its swing")
+	-- Game 182: a snipe walk while the laning mode runs its own last-hit order.
+	T.eq(R.NewHitSkipWhy("snipe", 294, {}, true), "laning-owns", "laning owns the last hit: no snipe walk")
+	T.eq(R.NewHitSkipWhy("snipe", 0, {}, true), nil, "in range the snipe still swings")
+	T.eq(R.NewHitSkipWhy("snipe", 294, {}, false), nil, "laning has no order: the snipe walks")
+	T.eq(R.NewHitSkipWhy("hunt-carry/lane", 72, {}, true), nil, "hunt-* hits are not laning's")
 	T.eq(R.NewHitSkipWhy("snipe", 200, { 250, 300 }), nil, "allied cores farther from their swing")
 	T.eq(R.NewHitSkipWhy("snipe", 0, { -100 }), nil, "already in range: still swings")
 	T.eq(R.NewHitSkipWhy("hunt-carry/lane", 100, { -100 }), nil, "ally-first is for the snipe only")
