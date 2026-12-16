@@ -21,8 +21,14 @@ CoverRules.MIN_HP = 0.5
 CoverRules.END_HP = 0.4
 -- Team roam's desire while covering: above laning (0.30-0.56 next to enemy heroes), below retreat.
 CoverRules.DESIRE = 0.6
--- The cover ends when no enemy hero has been near the ally for this long.
+-- The cover ends when the ally has not been engaged (CoverRules.Engaged) for this long.
 CoverRules.SAFE_SECS = 2
+-- After a cover ends, the bot starts no new one for this long (a side lane has enemy heroes next to the ally most
+-- of the time: without it a cover that ended on the cap or on the safe timer would start again at once).
+CoverRules.REARM_SECS = 6
+-- No cover into the enemy tower: the bot or the enemy hero it would attack within this of an enemy tower (tower
+-- attack range 700, plus a step).
+CoverRules.DIVE_RADIUS = 900
 -- And at the latest after this long (a new start may follow at once if the ally is still engaged).
 CoverRules.MAX_SECS = 12
 -- While covering, the ally may move this far from the bot before the cover ends (it runs, the bot follows).
@@ -34,8 +40,9 @@ CoverRules.LATE_SECS = 1.5
 -- s: { hp (the bot's HP share), retreating, burstBack (#448's step out runs), allyDist (bot to ally), allyAlive,
 -- engaged (an enemy hero near the ally attacks or targets it, or hit it within HIT_SECS), ours (our heroes near the
 -- ally, the bot counted), theirs (enemy heroes near the ally), towerNear (our tower within TOWER_RADIUS of the ally),
--- allyHp (its HP share), arriveSecs (the bot's time to reach a chaser) }.
--- Returns true, or false and why: hp | retreat | far | dead | calm | outnumbered | late.
+-- allyHp (its HP share), arriveSecs (the bot's time to reach a chaser), dive (the bot or that enemy hero within
+-- DIVE_RADIUS of an enemy tower) }.
+-- Returns true, or false and why: hp | retreat | far | dead | calm | tower | outnumbered | late.
 function CoverRules.Start(s)
 	if not s.allyAlive then
 		return false, "dead"
@@ -52,6 +59,9 @@ function CoverRules.Start(s)
 	if (s.hp or 0) < CoverRules.MIN_HP then
 		return false, "hp"
 	end
+	if s.dive then
+		return false, "tower"
+	end
 	if (s.theirs or 0) > (s.ours or 0) and not s.towerNear then
 		return false, "outnumbered"
 	end
@@ -61,8 +71,8 @@ function CoverRules.Start(s)
 	return true
 end
 
--- While covering. s as Start, plus since (seconds since the start) and safeFor (seconds with no enemy hero near the
--- ally, 0 while one is). Returns nil to keep, or why to end: dead | safe | outnumbered | hp | retreat | far | cap.
+-- While covering. s as Start, plus since (seconds since the start) and safeFor (seconds the ally has not been engaged,
+-- 0 while it is). Returns nil to keep, or why to end: dead | safe | tower | outnumbered | hp | retreat | far | cap.
 function CoverRules.Keep(s)
 	if not s.allyAlive then
 		return "dead"
@@ -78,6 +88,9 @@ function CoverRules.Keep(s)
 	end
 	if (s.safeFor or 0) >= CoverRules.SAFE_SECS then
 		return "safe"
+	end
+	if s.dive then
+		return "tower"
 	end
 	if (s.theirs or 0) > (s.ours or 0) and not s.towerNear then
 		return "outnumbered"

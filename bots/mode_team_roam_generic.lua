@@ -345,17 +345,22 @@ function GetDesireHelper()
 		isSupport = not isCore
 	end
 	ItemOpsDesire()
-	-- Laning phase: cover a nearby ally an enemy hero engages (#228, bots/lib/systems/lane_cover.lua); help-core and
-	-- help-ally below run only after it.
-	if Fu.IsInLaningPhase() then
-		local okCover, coverDesire, coverTarget =
-			pcall(require(GetScriptDirectory() .. "/lib/systems/lane_cover").Desire, bot)
+	-- Laning phase: cover a nearby ally an enemy hero engages (#228, bots/lib/systems/lane_cover.lua; it returns 0 after
+	-- the laning phase and ends a running cover there). help-core and help-ally below run only after it.
+	do
+		local LaneCover = require(GetScriptDirectory() .. "/lib/systems/lane_cover")
+		local okCover, coverDesire, coverTarget = pcall(LaneCover.Desire, bot)
 		if okCover and type(coverDesire) == "number" and coverDesire > 0 and Fu.IsValidHero(coverTarget) then
-			isEscapingTower, isAttackingTowerCreep = false, false
-			setEngageTarget(coverTarget)
-			engageTarget = coverTarget
-			roamWhy = "lane-cover"
-			return coverDesire
+			if ShouldAbortStickyEngage(bot, coverTarget) then
+				-- Think would drop the target and stand still at this desire.
+				LaneCover.End(bot, "outnumbered")
+			else
+				isEscapingTower, isAttackingTowerCreep, towerCreepStartTime = false, false, 0
+				setEngageTarget(coverTarget)
+				engageTarget = coverTarget
+				roamWhy = "lane-cover"
+				return coverDesire
+			end
 		end
 		if not okCover and not bot._laneCoverErr then
 			bot._laneCoverErr = true

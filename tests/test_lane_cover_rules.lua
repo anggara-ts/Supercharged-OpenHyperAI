@@ -44,6 +44,8 @@ T.test("lane cover: the gates", function()
 		{ { retreating = true }, "retreat" },
 		{ { burstBack = true }, "retreat" },
 		{ { hp = R.MIN_HP - 0.01 }, "hp" },
+		{ { dive = true }, "tower" },
+		{ { dive = true, ours = 3, theirs = 1 }, "tower" },
 		{ { ours = 2, theirs = 3, towerNear = false }, "outnumbered" },
 		{ { allyHp = 0.1, arriveSecs = 2.5 }, "late" },
 	}
@@ -66,6 +68,8 @@ T.test("lane cover: keep until the ally is safe, dead, too far, or the bot is lo
 	T.eq(R.Keep(facts({ since = 3, allyDist = R.KEEP_RADIUS + 1 })), "far")
 	T.eq(R.Keep(facts({ since = 3, ours = 1, theirs = 2, towerNear = false })), "outnumbered")
 	T.eq(R.Keep(facts({ since = R.MAX_SECS })), "cap")
+	T.eq(R.Keep(facts({ since = 3, dive = true })), "tower", "the chase reached the enemy tower")
+	T.ok(R.REARM_SECS >= R.SAFE_SECS, "no new cover right after one ended")
 	T.eq(R.Keep(facts({ since = 3, retreating = true })), "retreat")
 end)
 

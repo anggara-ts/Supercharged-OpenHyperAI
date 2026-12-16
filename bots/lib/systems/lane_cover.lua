@@ -3,8 +3,9 @@
 -- to attack, and team roam's Think attacks it as its engage target (disables come from the normal cast logic).
 -- Logs:
 -- [SHy-ROAM] t= <hero> lane-cover ally= enemy= dist= ours= theirs= tower= allyHp= hp=          start
--- [SHy-ROAM] t= <hero> lane-cover-end why=dead|safe|outnumbered|hp|retreat|far|cap|time secs= ally=   end
--- [SHy-ROAM] t= <hero> lane-cover-skip why=hp|retreat|outnumbered|late ally= enemy= ...        a gate kept the bot out,
+-- [SHy-ROAM] t= <hero> lane-cover-end why=dead|safe|tower|outnumbered|hp|retreat|far|cap|time secs= ally=   end
+--   (outnumbered also when team roam's sticky-engage abort drops the target: X.End)
+-- [SHy-ROAM] t= <hero> lane-cover-skip why=hp|retreat|tower|outnumbered|late ally= enemy= ...  a gate kept the bot out,
 --   once per engaged ally per SKIP_GAP s (the "calm" / "far" / "dead" reasons print nothing: no engagement to cover)
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/lane_cover_rules")
@@ -64,12 +65,17 @@ local function oursNear(bot, ally, radius)
 	return count
 end
 
--- Our tower (tiers 1-3) within TOWER_RADIUS of the ally.
-local function towerNear(ally)
+-- A tower (tiers 1-3) of team within radius of any of the units.
+local function towerNear(team, radius, unitA, unitB)
 	for towerId = 0, 8 do
-		local tower = GetTower(GetTeam(), towerId)
-		if tower ~= nil and tower:IsAlive() and GetUnitToUnitDistance(ally, tower) <= Rules.TOWER_RADIUS then
-			return true
+		local tower = GetTower(team, towerId)
+		if tower ~= nil and tower:IsAlive() then
+			if GetUnitToUnitDistance(unitA, tower) <= radius then
+				return true
+			end
+			if unitB ~= nil and GetUnitToUnitDistance(unitB, tower) <= radius then
+				return true
+			end
 		end
 	end
 	return false
@@ -88,6 +94,19 @@ local function read(bot, ally)
 	end)
 	local allyHp = Fu.GetHP(ally)
 	local enemy = attacker or nearest
+	if enemy == nil then
+		-- Nobody near the ally: no need for the allied-hero and tower scans.
+		return {
+			hp = Fu.GetHP(bot),
+			allyDist = GetUnitToUnitDistance(bot, ally),
+			allyAlive = ally:IsAlive(),
+			engaged = false,
+			ours = 1,
+			theirs = 0,
+			allyHp = allyHp,
+		},
+			nil
+	end
 	return {
 		hp = Fu.GetHP(bot),
 		retreating = Fu.IsRetreating(bot),
@@ -97,9 +116,10 @@ local function read(bot, ally)
 		engaged = Rules.Engaged(attacker ~= nil, okHit and recentlyHit, allyHp, #enemies),
 		ours = oursNear(bot, ally, Rules.OURS_RADIUS),
 		theirs = #enemies,
-		towerNear = towerNear(ally),
+		towerNear = towerNear(GetTeam(), Rules.TOWER_RADIUS, ally),
+		dive = towerNear(GetOpposingTeam(), Rules.DIVE_RADIUS, bot, enemy),
 		allyHp = allyHp,
-		arriveSecs = enemy ~= nil and arriveSecs(bot, enemy) or 0,
+		arriveSecs = arriveSecs(bot, enemy),
 	},
 		enemy
 end
@@ -111,6 +131,14 @@ end
 local function finish(bot, state, why)
 	log(bot, "lane-cover-end why=%s secs=%.1f ally=%s", why, DotaTime() - state.since, shortName(state.ally))
 	bot._laneCover = nil
+	bot._laneCoverRearmAt = DotaTime() + Rules.REARM_SECS
+end
+
+-- Ends a running cover from outside (team roam's sticky-engage abort dropped its target).
+function X.End(bot, why)
+	if bot._laneCover ~= nil then
+		finish(bot, bot._laneCover, why)
+	end
 end
 
 -- Team roam's desire for a cover this think, and the enemy hero to attack; 0 and nil when no cover runs.
@@ -130,7 +158,7 @@ function X.Desire(bot)
 			return 0, nil
 		end
 		local s, enemy = read(bot, ally)
-		if s.theirs > 0 then
+		if s.engaged then
 			state.safeSince = nil
 		elseif state.safeSince == nil then
 			state.safeSince = now
@@ -150,7 +178,10 @@ function X.Desire(bot)
 		end
 		return Rules.DESIRE, state.enemy
 	end
-	-- No cover runs: the nearest engaged ally within ALLY_RADIUS.
+	-- No cover runs: the nearest engaged ally within ALLY_RADIUS (not right after a cover ended).
+	if now < (bot._laneCoverRearmAt or -math.huge) then
+		return 0, nil
+	end
 	local best, bestFacts, bestEnemy, bestDist = nil, nil, nil, math.huge
 	for _, ally in pairs(Fu.GetNearbyHeroes(bot, Rules.ALLY_RADIUS, false, BOT_MODE_NONE) or {}) do
 		if Fu.IsValidHero(ally) and ally ~= bot and not ally:IsIllusion() then
