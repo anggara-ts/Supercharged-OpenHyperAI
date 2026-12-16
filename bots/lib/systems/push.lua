@@ -2718,7 +2718,39 @@ function Push.GetPushDesireHelper(bot, lane)
 		join = nil
 		bot._pushJoin[lane] = nil
 	end
-	if #alliesNearBot <= 1 and gameState.aliveEnemyCount >= 3 then
+	-- Allies near the bot count as "with" it for this lane only on this lane (#12, game 183 9:41: Crystal Maiden at the
+	-- bottom with Wraith King counted as not alone for the top push; PushLaneAlone.LaneAlliesNear).
+	local PushLaneAlone = require(GetScriptDirectory() .. "/lib/systems/push_lane_alone_rules")
+	local botFrontDist = GetUnitToLocationDistance(bot, laneFrontLocation)
+	local laneAlliesNear = #alliesNearBot
+	if botFrontDist > PushLaneAlone.NEAR_FRONT and #alliesNearBot > 1 then
+		local allyFacts = {}
+		for _, ally in ipairs(alliesNearBot) do
+			allyFacts[#allyFacts + 1] = {
+				self = ally == bot,
+				frontDist = GetUnitToLocationDistance(ally, laneFrontLocation),
+				onLaneMode = ally:GetActiveMode() == LANE_PUSH_MODE[lane],
+			}
+		end
+		local farLane
+		laneAlliesNear, farLane = PushLaneAlone.LaneAlliesNear({ botFrontDist = botFrontDist, allies = allyFacts })
+		if farLane and laneAlliesNear <= 1 and now >= (bot._pushFarLaneLogAt or -999) and not Fu.IsMeepoClone(bot) then
+			bot._pushFarLaneLogAt = now + 6
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s push-gate lane=%s why=far-lane dist=%d alliesNear=%d laneAllies=%d",
+					now,
+					ShortHeroName(bot),
+					tostring(lane),
+					botFrontDist,
+					#alliesNearBot,
+					laneAlliesNear
+				)
+			)
+		end
+	end
+	if laneAlliesNear <= 1 and gameState.aliveEnemyCount >= 3 then
 		local group, atFront, spot = 0, 0, nil
 		if #enemiesNearBot == 0 and advDesire == nil and not fiveJoiner then
 			group, atFront, spot = LaneGroup(bot, lane, laneFrontLocation)
@@ -2726,7 +2758,7 @@ function Push.GetPushDesireHelper(bot, lane)
 		join = join or { since = now }
 		join.seenAt = now
 		local gate, gateWhy = PushRules.AloneGate({
-			alliesNear = #alliesNearBot,
+			alliesNear = laneAlliesNear,
 			enemiesAlive = gameState.aliveEnemyCount,
 			enemiesNear = #enemiesNearBot,
 			window = advDesire ~= nil or fiveJoiner,
@@ -2745,24 +2777,26 @@ function Push.GetPushDesireHelper(bot, lane)
 			join.at, join.spot, join.group, join.atFront, join.age = now, spot, group, atFront, now - join.since
 		end
 	elseif join ~= nil then
-		-- Not alone any more: met the group (one line when it had walked to them).
+		-- Not alone any more: met the group (one line when it had walked to them, near the group's spot).
 		bot._pushJoin[lane] = nil
+		local spotDist = join.spot ~= nil and GetUnitToLocationDistance(bot, join.spot) or nil
 		if
 			join.walked
-			and #alliesNearBot >= 2
+			and PushLaneAlone.Arrived(laneAlliesNear, spotDist)
 			and now - join.since <= PushRules.ALONE_JOIN_MAX_SECONDS
 			and not Fu.IsMeepoClone(bot)
 		then
 			pcall(
 				print,
 				string.format(
-					"[SHy-PUSH] t=%.0f %s push-join-arrived lane=%s group=%d allies=%d age=%.0f",
+					"[SHy-PUSH] t=%.0f %s push-join-arrived lane=%s group=%d allies=%d age=%.0f dist=%d",
 					now,
 					ShortHeroName(bot),
 					tostring(lane),
 					join.group or 0,
-					#alliesNearBot,
-					now - join.since
+					laneAlliesNear,
+					now - join.since,
+					spotDist or -1
 				)
 			)
 		end
