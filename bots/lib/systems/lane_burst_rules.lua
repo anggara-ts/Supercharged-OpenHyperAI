@@ -31,7 +31,11 @@ BurstRules.HOLD_MIN = 3
 -- A step out lasts at most this long; after it a new one may start at once if the numbers still say so.
 BurstRules.HOLD_MAX = 15
 -- After an end, a new start in this window needs HP below the burst itself (no margin): no start / end / start loop.
-BurstRules.REARM = 3
+BurstRules.REARM = 6
+-- While out, the step out ends for want of heroes only after fewer than MIN_HEROES were near for this long. Game 174:
+-- 25 ends why=heroes, most with heroes=1 (one of the two had walked out of sight for a moment), and Wraith King started
+-- again 4 times in 21 s (t=299-320) with REARM 3.
+BurstRules.FEW_HEROES_SECS = 3
 -- Below this HP share the bot walks to our lane tower instead of the stand-off spot.
 BurstRules.TOWER_HP = 0.4
 -- The stand-off spot: this far from the nearest of those heroes, toward our fountain.
@@ -52,7 +56,7 @@ function BurstRules.Burst(damages)
 end
 
 -- s: { active (a step out runs), hp (the bot's HP), burst (Burst above), heroes (enemy heroes near), since (seconds since
--- the step out started, when active), sinceEnd (seconds since the last one ended, nil: none yet) }. Returns act
+-- the step out started, when active), fewFor (seconds with fewer than MIN_HEROES near, while active), sinceEnd (seconds since the last one ended, nil: none yet) }. Returns act
 -- ("start" | "keep" | "end" | nil) and why: for start "burst" or "burst-rearm", for end "heroes" (fewer than
 -- MIN_HEROES near), "hp" (HP back above BACK_FACTOR * burst) or "cap" (HOLD_MAX).
 function BurstRules.Decide(s)
@@ -68,7 +72,10 @@ function BurstRules.Decide(s)
 			return "keep"
 		end
 		if heroes < BurstRules.MIN_HEROES or burst <= 0 then
-			return "end", "heroes"
+			if (s.fewFor or 0) >= BurstRules.FEW_HEROES_SECS then
+				return "end", "heroes"
+			end
+			return "keep"
 		end
 		if hp >= burst * BurstRules.BACK_FACTOR then
 			return "end", "hp"

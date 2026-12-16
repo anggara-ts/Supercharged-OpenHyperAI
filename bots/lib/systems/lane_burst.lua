@@ -95,6 +95,13 @@ function X.Think(bot, ourT1)
 		damages[index] = entry.damage
 	end
 	local burst = Rules.Burst(damages)
+	if state ~= nil then
+		if #list < Rules.MIN_HEROES then
+			state.fewSince = state.fewSince or now
+		else
+			state.fewSince = nil
+		end
+	end
 	local hp = bot:GetHealth()
 	local act, why = Rules.Decide({
 		active = state ~= nil,
@@ -102,6 +109,7 @@ function X.Think(bot, ourT1)
 		burst = burst,
 		heroes = #list,
 		since = state ~= nil and now - state.since or nil,
+		fewFor = state ~= nil and state.fewSince ~= nil and now - state.fewSince or 0,
 		sinceEnd = bot._burstBackEndAt ~= nil and now - bot._burstBackEndAt or nil,
 	})
 	if now > LANE_END and act ~= "end" then

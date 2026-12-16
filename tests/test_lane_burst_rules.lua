@@ -33,7 +33,12 @@ T.test("lane burst: hysteresis - stay out until HP is above burst * BACK_FACTOR,
 	local act, why = R.Decide({ active = true, hp = 1310, burst = 500, heroes = 2, since = 5 })
 	T.eq(act, "end")
 	T.eq(why, "hp")
-	act, why = R.Decide({ active = true, hp = 300, burst = 0, heroes = 1, since = 5 })
+	T.eq(
+		R.Decide({ active = true, hp = 300, burst = 0, heroes = 1, since = 5, fewFor = 1 }),
+		"keep",
+		"one hero gone for 1 s"
+	)
+	act, why = R.Decide({ active = true, hp = 300, burst = 0, heroes = 1, since = 5, fewFor = R.FEW_HEROES_SECS })
 	T.eq(act, "end")
 	T.eq(why, "heroes")
 	act, why = R.Decide({ active = true, hp = 300, burst = 500, heroes = 2, since = R.HOLD_MAX })
