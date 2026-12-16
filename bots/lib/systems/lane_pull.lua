@@ -110,8 +110,8 @@ local function IsLaneCreep(unit)
 		or string.find(name, "badguys_siege", 1, true) ~= nil
 end
 
--- The camps of our side with the nearest point of our lane's creep path (sampled from a bit behind our T1 to the lane
--- middle). Once per team and lane; each one logged once.
+-- The camps of our side with the nearest point of our lane's creep path (sampled from BEHIND_T1 behind our T1 to the
+-- point between the T1s, Rules.PathRange). Once per team and lane; each one logged once.
 local function Candidates(bot, lane, ourT1)
 	local cacheKey = TeamKey(tostring(lane))
 	if candidates[cacheKey] ~= nil then
@@ -122,8 +122,21 @@ local function Candidates(bot, lane, ourT1)
 	if not okAlong or type(along) ~= "table" or type(along.amount) ~= "number" then
 		return list
 	end
+	local enemyT1 = LaneT1(GetOpposingTeam(), lane)
+	local enemyAmount = nil
+	if enemyT1 ~= nil then
+		local okEnemy, enemyAlong = pcall(GetAmountAlongLane, lane, enemyT1:GetLocation())
+		if okEnemy and type(enemyAlong) == "table" and type(enemyAlong.amount) == "number" then
+			enemyAmount = enemyAlong.amount
+		end
+	end
+	local function LocAt(amount)
+		local okPoint, point = pcall(GetLocationAlongLane, lane, amount)
+		return okPoint and point or nil
+	end
+	local fromAmount, toAmount = Rules.PathRange(along.amount, enemyAmount, LocAt, Fu.GetTeamFountain())
 	local points = {}
-	for _, amount in ipairs(Rules.PathSamples(along.amount, 24)) do
+	for _, amount in ipairs(Rules.PathSamples(fromAmount, toAmount, 32)) do
 		local okPoint, point = pcall(GetLocationAlongLane, lane, amount)
 		if okPoint and point ~= nil then
 			points[#points + 1] = { loc = point, amount = amount }

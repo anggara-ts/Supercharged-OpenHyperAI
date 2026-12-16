@@ -71,16 +71,53 @@ T.test("3:00, our wave at their T1, both enemy laners under it next to our core:
 	T.eq(R.CoreAbort(false, 0), false)
 end)
 
-T.test("path samples: from behind our T1 to the lane middle, for both teams", function()
+T.test("path samples: evenly from one amount to the other, clamped to the lane", function()
 	local R = rules()
-	local radiant = R.PathSamples(0.3, 10)
-	T.eq(#radiant, 11)
-	T.near(radiant[1], 0.24, 0.001, "30 % of the T1-middle span behind our T1")
-	T.near(radiant[11], 0.5, 0.001, "ends at the middle")
-	local dire = R.PathSamples(0.7, 10)
-	T.near(dire[1], 0.76, 0.001)
-	T.near(dire[11], 0.5, 0.001)
-	T.near(R.PathSamples(0.95, 4)[1], 1, 0.001, "clamped to the lane")
+	local list = R.PathSamples(0.2, 0.5, 10)
+	T.eq(#list, 11)
+	T.near(list[1], 0.2, 0.001)
+	T.near(list[11], 0.5, 0.001)
+	T.near(R.PathSamples(1.2, 0.5, 4)[1], 1, 0.001, "clamped to the lane")
+end)
+
+-- A bot-lane-like L: amount 0 at (-6600,-6200), east 12800 units to the corner (6200,-6200), then north 12200 units.
+local function lLane(amount)
+	local s = amount * 25000
+	if s <= 12800 then
+		return { x = -6600 + s, y = -6200 }
+	end
+	return { x = 6200, y = -6200 + (s - 12800) }
+end
+
+T.test("path range: a safelane T1 near amount 0.5 still samples the lane behind it (game 177: no pull camp)", function()
+	local R = rules()
+	-- Radiant's T1 at amount 0.49 (x = 5650), the enemy T1 up the vertical part, our fountain at the west end.
+	local from, to = R.PathRange(0.49, 0.8, lLane, { x = -7000, y = -6700 })
+	local start = lLane(from)
+	T.near(start.x, 5650 - R.BEHIND_T1, 150, "BEHIND_T1 back along the lane toward our base")
+	T.near(to, 0.645, 0.001, "forward to the T1s' midpoint (past the lane middle)")
+	-- The small camp at 3978,-5027: its nearest sampled point is now about 1170 away (was 1330, over the limit).
+	local best = math.huge
+	for _, amount in ipairs(R.PathSamples(from, to, 32)) do
+		local p = lLane(amount)
+		local dx, dy = p.x - 3978, p.y - -5027
+		best = math.min(best, math.sqrt(dx * dx + dy * dy))
+	end
+	T.ok(best <= R.PATH_DIST_MAX, "bot-lane small camp within the path limit: " .. best)
+end)
+
+T.test("path range: the other team counts the lane the other way", function()
+	local R = rules()
+	-- A straight lane from (-7000,0) (amount 0) to (7000,0) (amount 1); our T1 at 0.7, our fountain at the east end.
+	local function straight(amount)
+		return { x = -7000 + amount * 14000, y = 0 }
+	end
+	local from, to = R.PathRange(0.7, 0.3, straight, { x = 7500, y = 0 })
+	T.near(straight(from).x, 2800 + R.BEHIND_T1, 100, "behind is toward amount 1 here")
+	T.near(to, 0.5, 0.001, "the T1s' midpoint")
+	local fromNoEnemy, toNoEnemy = R.PathRange(0.7, nil, straight, { x = 7500, y = 0 })
+	T.near(fromNoEnemy, from, 0.001)
+	T.near(toNoEnemy, 0.5, 0.001, "no enemy T1: the lane middle")
 end)
 
 local function camp(over)
