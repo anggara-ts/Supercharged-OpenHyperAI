@@ -591,8 +591,15 @@ local function LotusItemsText(bot)
 end
 
 -- The bot's Healing Lotus charges (main slots, backpack, stash): objective_native.lua reads them before and after a
--- Valve lotus visit (#456).
-MapObjectives.LotusCharges = LotusCharges
+-- Valve lotus visit (#456). Summed from LotusItems (the lotus tiers of RuneRules.LOTUS_TIER); the merge of main left the
+-- export pointing at the removed LotusCharges local (nil).
+function MapObjectives.LotusCharges(bot)
+	local total = 0
+	for _, item in ipairs(LotusItems(bot)) do
+		total = total + item.charges
+	end
+	return total
+end
 
 function MapObjectives.LotusCountOnUnit(pool)
 	-- CanBeSeen() stays true on npc_dota_lotus_pool while it is fogged, and
