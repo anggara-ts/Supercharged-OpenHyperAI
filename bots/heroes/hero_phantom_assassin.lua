@@ -143,7 +143,7 @@ local stiflingDaggerDesire, stiflingDaggerTarget
 local phantomStrikeDesire, phantomStrikeTarget
 local blurDesire
 local fanOfKnivesDesire, fanOfKnivesTarget
-local lastDaggerCreep
+local lastDaggerCreep -- luacheck: ignore (only Phantom Strike read it; set where #118 logs the dagger last hit)
 local botLevel, mpRatio, hpRatio
 -- Was an accidental global (#13): set from the ability context each think.
 local aetherRange = 0
