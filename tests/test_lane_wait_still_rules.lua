@@ -27,6 +27,49 @@ T.test("wait still: while still, a new move only when the spot moved 150+ or the
 	T.eq(why, "pushed")
 end)
 
+T.test(
+	"wait still: a still wait at the wait spot ends for an lh-prep spot, even a close one (live game 170)",
+	function()
+		local R = rules()
+		local act, why =
+			R.Decide({ holding = true, heldKind = "wait", kind = "prep", shift = 100, moved = 0, toSpot = 100 })
+		T.eq(act, "move", "Sniper stood 150 behind the dying creep's edge")
+		T.eq(why, "prep")
+		T.eq(
+			R.Decide({ holding = true, heldKind = "wait", kind = "wait", shift = 100, moved = 0 }),
+			"still",
+			"wait: as before"
+		)
+		T.eq(R.Decide({ holding = true, heldKind = "prep", kind = "wait", shift = 100, moved = 0 }), "still")
+	end
+)
+
+T.test("wait still: an lh-prep spot holds only within 50 of it", function()
+	local R = rules()
+	T.eq(R.PREP_SHIFT, 50)
+	T.eq(R.Tolerance("prep"), 50)
+	T.eq(R.Tolerance("wait"), 150)
+	T.eq(R.Tolerance(nil), 150)
+	T.eq(R.Decide({ holding = true, heldKind = "prep", kind = "prep", shift = 50, moved = 0, toSpot = 50 }), "still")
+	local act, why = R.Decide({ holding = true, heldKind = "prep", kind = "prep", shift = 51, moved = 0, toSpot = 51 })
+	T.eq(act, "move")
+	T.eq(why, "shift")
+	act, why = R.Decide({ holding = true, heldKind = "prep", kind = "prep", shift = 0, moved = 151, toSpot = 151 })
+	T.eq(act, "move")
+	T.eq(why, "pushed")
+	T.eq(R.Decide({ holding = false, kind = "prep", toDest = 50 }), "still")
+	act, why = R.Decide({ holding = false, kind = "prep", toDest = 80 })
+	T.eq(act, "move", "a wait spot stops at 100; the edge spot at 50")
+	T.eq(why, "walk")
+	T.eq(R.Decide({ holding = false, kind = "wait", toDest = 80 }), "still")
+end)
+
+T.test("wait still: the last move's destination counts only for a move of the same kind (live game 170)", function()
+	local src = T.read("bots/lib/systems/lane_wait_still.lua")
+	T.ok(src:find("last.kind == kind", 1, true) ~= nil, "a wait move does not stand in for the prep spot")
+	T.ok(src:find("kind = kind }", 1, true) ~= nil, "the move remembers its kind")
+end)
+
 T.test("wait still: a leftover attack order (harass hit) is replaced by the wait move, as before", function()
 	local R = rules()
 	local act, why = R.Decide({ attacking = true, holding = true, shift = 0, moved = 0 })

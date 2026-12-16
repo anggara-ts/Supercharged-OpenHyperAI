@@ -13,12 +13,28 @@ StillRules.ARRIVE = 100
 -- more than PUSHED from where it stopped.
 StillRules.SPOT_SHIFT = 150
 StillRules.PUSHED = 150
+-- The lh-prep spot (lane_lh_prep.lua: the attack-range edge of a dying creep) has no slack: a bot 150 behind the edge
+-- walks in for the hit. Live game 170, 1:21-1:28: Sniper (range 550) stood still at the wait spot while lh-prep picked a
+-- deny 779 away; its edge spot was within SPOT_SHIFT of the held wait spot, so no move was ordered, and the deny was
+-- dropped walk-late at 1:27 (731 away). Game 169: 53% of Sniper's last-hit / deny orders started 700+ from the creep.
+-- Now a prep spot stands still only within PREP_SHIFT of it, and a still wait at the wait spot always moves to it.
+StillRules.PREP_SHIFT = 50
+
+-- The arrive / spot-shift distance for a kind ("wait" | "prep").
+function StillRules.Tolerance(kind)
+	if kind == "prep" then
+		return StillRules.PREP_SHIFT
+	end
+	return StillRules.SPOT_SHIFT
+end
 
 -- s: { meld (the bot has modifier_templar_assassin_meld), attacking (its current order is an attack another laning rule
 -- gave, e.g. a harass hit: the old wait move replaced it within 0.9 s, so does this one), holding (it stands still at a
 -- held spot), shift (held spot to the new spot), moved (the bot to where it stopped), toDest (the bot to where its last
--- move was going, or to the spot) }. Returns act ("still" | "move" | "meld": no order, Meld keeps her invisible only
--- while still) and why for a move ("attack" | "shift" | "pushed" | "walk").
+-- move was going, or to the spot), kind (this call's spot: "wait" | "prep"; nil: "wait"), heldKind (the kind the bot
+-- stands still for), toSpot (the bot to this call's spot) }. Returns act ("still" | "move" | "meld": no order, Meld keeps
+-- her invisible only while still) and why for a move ("attack" | "shift" | "pushed" | "walk" | "prep": a still wait at
+-- the wait spot ends for an lh-prep spot).
 function StillRules.Decide(s)
 	if s.meld then
 		return "meld"
@@ -26,7 +42,20 @@ function StillRules.Decide(s)
 	if s.attacking then
 		return "move", "attack"
 	end
+	local prep = s.kind == "prep"
 	if s.holding then
+		if prep and s.heldKind ~= "prep" then
+			return "move", "prep"
+		end
+		if prep then
+			if (s.moved or 0) > StillRules.PUSHED then
+				return "move", "pushed"
+			end
+			if (s.toSpot or 0) > StillRules.PREP_SHIFT then
+				return "move", "shift"
+			end
+			return "still"
+		end
 		if (s.shift or 0) > StillRules.SPOT_SHIFT then
 			return "move", "shift"
 		end
@@ -35,7 +64,7 @@ function StillRules.Decide(s)
 		end
 		return "still"
 	end
-	if (s.toDest or math.huge) <= StillRules.ARRIVE then
+	if (s.toDest or math.huge) <= (prep and StillRules.PREP_SHIFT or StillRules.ARRIVE) then
 		return "still"
 	end
 	return "move", "walk"
