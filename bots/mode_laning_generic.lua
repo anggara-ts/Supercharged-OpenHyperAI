@@ -574,7 +574,13 @@ function GetDesireRaw()
 	then
 		local firstEnemy = nearbyEnemies[1]
 		local distance = Fu.IsValidHero(firstEnemy) and GetUnitToUnitDistance(bot, firstEnemy) or -1
-		if distance >= 0 and distance < 1000 and Fu.GetHP(firstEnemy) < 0.6 then
+		-- Only a won chase (#469, game 183: our HP, the hero count, kill before we die, no enemy tower; lane_going_on.lua).
+		if
+			distance >= 0
+			and distance < 1000
+			and Fu.GetHP(firstEnemy) < 0.6
+			and require(GetScriptDirectory() .. "/lib/systems/lane_going_on").Allow(bot, firstEnemy)
+		then
 			return LanePhase.LogZero(bot, "going-on", 0.1, function()
 				return string.format(
 					" enemy=%s dist=%d enemyHp=%.2f hit=%s",
