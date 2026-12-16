@@ -65,7 +65,7 @@ local function ReadyCreep(bot, tower, ctx)
 end
 
 local function HeroesNear(bot, enemies)
-	local count = 0
+	local count, inReach = 0, false
 	for _, enemy in ipairs(enemies or {}) do
 		if
 			Fu.IsValidHero(enemy)
@@ -74,9 +74,12 @@ local function HeroesNear(bot, enemies)
 			and GetUnitToUnitDistance(bot, enemy) <= Rules.HERO_RADIUS
 		then
 			count = count + 1
+			if GetUnitToUnitDistance(bot, enemy) <= enemy:GetAttackRange() + Rules.REACH_PAD then
+				inReach = true
+			end
 		end
 	end
-	return count
+	return count, inReach
 end
 
 -- raw: the laning desire so far. ctx: the laning mode's own reads of this think (attackRange, attackDamage,
@@ -100,11 +103,14 @@ function X.Desire(bot, raw, ctx)
 	if creep ~= nil and hold ~= nil and hold.creep == creep then
 		holdAge = now - hold.at
 	end
+	local heroes, inHeroReach = HeroesNear(bot, ctx.nearbyEnemies)
 	local desire = Rules.Lift({
 		raw = raw,
 		time = now,
 		hp = Fu.GetHP(bot),
-		heroes = HeroesNear(bot, ctx.nearbyEnemies),
+		heroes = heroes,
+		inHeroReach = inHeroReach,
+		position = Fu.GetPosition(bot),
 		inTower = inTower,
 		ready = creep ~= nil,
 		retreating = Fu.IsRetreating(bot),

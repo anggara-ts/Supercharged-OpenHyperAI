@@ -16,6 +16,11 @@ local Rules = {}
 Rules.HOLD_DESIRE = 0.45
 -- Below this HP share the bot is not held (the laning low-hp gate starts at 0.4 too).
 Rules.MIN_HP = 0.4
+-- Game 175: 49 of the 59 holds were Lion's and Crystal Maiden's, and 4 of the 6 laning deaths came 3-12 s after a hold
+-- (Lion 7:23 and 9:00, Crystal Maiden 6:04, Sniper 9:32). Now only a core (position 1-3) holds, and not while an enemy
+-- hero can hit it: within his attack range + REACH_PAD.
+Rules.MAX_POSITION = 3
+Rules.REACH_PAD = 150
 -- Two or more visible enemy heroes this close: a dive, not a harass; no hold.
 Rules.HERO_RADIUS = 900
 Rules.MAX_HEROES = 1
@@ -42,7 +47,7 @@ end
 
 -- s: { raw (the laning desire), time (DotaTime), hp (HP share), heroes (visible enemy heroes within HERO_RADIUS),
 -- inTower (within our tower's range or its aura), ready (a creep Ready and in reach), retreating, burstBack (#448's step
--- out runs), holdAge (seconds since the hold on this creep started, nil: new creep) }.
+-- out runs), position (1-5), inHeroReach (an enemy hero within his attack range + REACH_PAD of the bot), holdAge (seconds since the hold on this creep started, nil: new creep) }.
 -- Returns the desire to use (nil: keep raw) and why ("hold" or the reason it does not).
 function Rules.Lift(s)
 	local raw = s.raw or 0
@@ -66,6 +71,12 @@ function Rules.Lift(s)
 	end
 	if (s.heroes or 0) > Rules.MAX_HEROES then
 		return nil, "heroes"
+	end
+	if (s.position or 99) > Rules.MAX_POSITION then
+		return nil, "support"
+	end
+	if s.inHeroReach then
+		return nil, "reach"
 	end
 	if s.retreating or s.burstBack then
 		return nil, "retreat"

@@ -14,6 +14,8 @@ local function facts(over)
 		time = 407,
 		hp = 0.75,
 		heroes = 1,
+		position = 2,
+		inHeroReach = false,
 		inTower = true,
 		ready = true,
 		retreating = false,
@@ -74,4 +76,15 @@ T.test("evasive hold: the API module loads", function()
 	T.eq(type(X.Desire), "function")
 	T.eq(X.Desire(GetBot(), 0.6, {}), 0.6, "a high desire passes through")
 	T.eq(X.Desire(GetBot(), 0.05, {}), 0.05, "a gate passes through")
+end)
+
+T.test("evasive hold: game 175 - only a core, and not inside an enemy hero's reach", function()
+	local R = rules()
+	local desire, why = R.Lift(facts({ position = 5 }))
+	T.eq(desire, nil)
+	T.eq(why, "support")
+	desire, why = R.Lift(facts({ inHeroReach = true }))
+	T.eq(desire, nil)
+	T.eq(why, "reach")
+	T.eq(R.Lift(facts({ position = 1 })), R.HOLD_DESIRE, "a safelane core out of reach still holds")
 end)
