@@ -68,4 +68,12 @@ function Rules.MaxLead(radius)
 	return (radius or 400) * Rules.LEAD_SHARE
 end
 
+-- Escape side (maintainer, live game 176: "cast sharpnel behind the target on their escape path"): the circle's centre
+-- goes this share of the radius from him toward his fountain, so he stands inside it and backing off walks him through
+-- the rest of it (the area slows for 10 s). Used when he is not already walking that way (then the lead above does it).
+Rules.ESCAPE_SHARE = 0.45
+function Rules.EscapeShift(radius)
+	return (radius or 400) * Rules.ESCAPE_SHARE
+end
+
 return Rules

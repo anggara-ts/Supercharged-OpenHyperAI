@@ -580,8 +580,15 @@ function X.ConsiderLaneQ(radius)
 	local theirs = laneCreepsNear(GetUnitList(UNIT_LIST_ENEMY_CREEPS), target, LaneShrapnelRules.NEAR)
 	local spot = Fu.GetCorrectLoc(target, LaneShrapnelRules.LEAD)
 	local maxLead = LaneShrapnelRules.MaxLead(radius)
+	local aim = "lead"
 	if Fu.GetLocationToLocationDistance(target:GetLocation(), spot) > maxLead then
 		spot = Fu.GetLocationTowardDistanceLocation(target, spot, maxLead)
+	end
+	-- Not already backing off toward his fountain: put the circle on his escape side, so retreating walks him through it.
+	local enemyFountain = Fu.GetEnemyFountain()
+	if enemyFountain ~= nil and not target:IsFacingLocation(enemyFountain, 45) then
+		spot = Fu.GetLocationTowardDistanceLocation(target, enemyFountain, LaneShrapnelRules.EscapeShift(radius))
+		aim = "escape"
 	end
 	local charges = ChargeTracker.Count(bot, shrapnelAbility)
 	local manaAfter = Fu.GetManaAfter(shrapnelAbility:GetManaCost())
@@ -601,7 +608,7 @@ function X.ConsiderLaneQ(radius)
 		pcall(
 			print,
 			string.format(
-				"[SHy-SNIPER] t=%.0f sniper lane-shrapnel target=%s ours=%d theirs=%d charges=%s mana=%.2f targetHp=%.2f dist=%d",
+				"[SHy-SNIPER] t=%.0f sniper lane-shrapnel target=%s ours=%d theirs=%d charges=%s mana=%.2f targetHp=%.2f dist=%d aim=%s",
 				DotaTime(),
 				targetName,
 				ours,
@@ -609,7 +616,8 @@ function X.ConsiderLaneQ(radius)
 				tostring(charges),
 				manaAfter,
 				Fu.GetHP(target),
-				math.floor(targetDist)
+				math.floor(targetDist),
+				aim
 			)
 		)
 		return BOT_ACTION_DESIRE_HIGH, spot
