@@ -1188,6 +1188,26 @@ do
 			bot:Action_MoveToLocation(Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 500))
 			return
 		end
+		-- Two or more enemy heroes whose summed burst beats our HP (#448, games 170-172: Wraith King died from about half
+		-- HP to Mars + Lion's stun chain while the HP gates waited for 40%): out of their reach first, before a running
+		-- engage, last hits or harass. lane_burst.lua; [SHy-LANE] burst-back / burst-back-end / burst-check.
+		do
+			local okBurst, backed = pcall(
+				require(GetScriptDirectory() .. "/lib/systems/lane_burst").Think,
+				bot,
+				GetLaneT1(GetTeam(), botLane)
+			)
+			if not okBurst and not bot._laneBurstErr then
+				bot._laneBurstErr = true
+				pcall(
+					print,
+					string.format("[SHy-LANE] t=%.0f %s burst-error error=%s", DotaTime(), botName, tostring(backed))
+				)
+			elseif okBurst and backed then
+				LastHitTiming.Clear(bot)
+				return
+			end
+		end
 		-- Safe for harass / wave-won engage: not by the enemy T1 or a deep tower. Defined here so a running engage
 		-- can keep AttackUnit on its target before last-hit / deny / creep-aggro / tower-exit (game 109 fix below).
 		local enemyT1Harass = GetLaneT1(GetOpposingTeam(), botLane)
