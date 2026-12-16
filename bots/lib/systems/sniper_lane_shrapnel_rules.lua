@@ -21,6 +21,9 @@ Rules.NEAR = 700 -- lane creeps this close to the enemy laner are "near him"
 Rules.MIN_CHARGES = 2
 Rules.MANA_KEEP = 0.5
 Rules.TARGET_LOW = 0.6
+-- Live game 184: lane casts came in pairs 1-5 s apart (t=95 / 96, 303 / 308, 545 / 549), the second on top of him while
+-- the first circle (10 s) still covered his way back. One lane Shrapnel per RECAST_GAP seconds.
+Rules.RECAST_GAP = 8
 -- Aim: his spot after the cast point and the damage delay, but at most this share of the radius away from where he
 -- stands (the area slows for 10 s, so a hero that turns back still walks into it).
 Rules.LEAD = Rules.CAST_POINT + Rules.DAMAGE_DELAY
@@ -60,6 +63,9 @@ function Rules.Block(s)
 	if s.castHere then
 		return "spot"
 	end
+	if (s.sinceCast or math.huge) < Rules.RECAST_GAP then
+		return "recent"
+	end
 	return nil
 end
 
@@ -74,6 +80,26 @@ end
 Rules.ESCAPE_SHARE = 0.45
 function Rules.EscapeShift(radius)
 	return (radius or 400) * Rules.ESCAPE_SHARE
+end
+
+-- Maintainer, live game 184: "he also seems to cast sharpnel at the target hero instead of escape path". Before, the
+-- circle went on his predicted spot (aim=lead) whenever he faced his fountain, so a hero standing or turning there got it
+-- on himself, and only a hero facing away from his fountain got the escape side. Now every lane cast (and a fight cast on
+-- a fleeing target) goes on the escape side: the centre is EscapeShift toward his fountain, plus his own walk toward it
+-- during the cast point and damage delay (leadAlong: how far his predicted spot is along that line, from Fu.GetCorrectLoc
+-- over LEAD), at most MaxLead more. He must still stand inside the circle when it is cast: the shift stays under the
+-- radius less INSIDE_PAD (hero hull and a margin). Returns the shift and the aim name ("escape" or "escape-lead").
+Rules.INSIDE_PAD = 60
+Rules.LEAD_MIN = 50 -- a predicted walk shorter than this toward his fountain counts as standing
+function Rules.EscapeAim(radius, leadAlong)
+	radius = radius or 400
+	local shift = Rules.EscapeShift(radius)
+	local aim = "escape"
+	if (leadAlong or 0) > Rules.LEAD_MIN then
+		shift = shift + math.min(leadAlong, Rules.MaxLead(radius))
+		aim = "escape-lead"
+	end
+	return math.min(shift, radius - Rules.INSIDE_PAD), aim
 end
 
 return Rules

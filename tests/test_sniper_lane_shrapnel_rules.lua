@@ -56,3 +56,41 @@ T.test("sniper lane shrapnel: the escape shift keeps him inside the circle", fun
 	T.ok(R.EscapeShift(400) < 400, "he stands inside the area")
 	T.ok(R.EscapeShift(400) >= 150, "far enough toward his fountain to cover his walk back")
 end)
+
+T.test("sniper lane shrapnel: every cast goes on the escape side, his walk added (live game 184)", function()
+	local R = rules()
+	local shift, aim = R.EscapeAim(400, 0)
+	T.eq(aim, "escape", "standing: the escape side, not on him")
+	T.eq(shift, R.EscapeShift(400))
+	T.ok(shift > 0, "never his own spot")
+	shift, aim = R.EscapeAim(400, 20)
+	T.eq(aim, "escape", "a few units of drift count as standing")
+	shift, aim = R.EscapeAim(400, 120)
+	T.eq(aim, "escape-lead", "walking home: his walk is added")
+	T.eq(shift, R.EscapeShift(400) + 120)
+	shift = R.EscapeAim(400, 1000)
+	T.eq(shift, 400 - R.INSIDE_PAD, "a long walk: capped so he still stands inside the circle")
+	shift, aim = R.EscapeAim(400, -200)
+	T.eq(aim, "escape", "walking toward us: the escape side only")
+end)
+
+T.test("sniper lane shrapnel: no second lane cast within the recast gap (live game 184 pairs)", function()
+	local R = rules()
+	local s = {
+		time = 100,
+		laning = true,
+		ours = 3,
+		theirs = 1,
+		dist = 900,
+		charges = 2,
+		manaAfter = 0.7,
+		targetHp = 1,
+		castHere = false,
+		sinceCast = 1.2,
+	}
+	T.eq(R.Block(s), "recent", "t=95 / 96: the second charge waits")
+	s.sinceCast = R.RECAST_GAP + 0.1
+	T.eq(R.Block(s), nil)
+	s.sinceCast = nil
+	T.eq(R.Block(s), nil, "no cast yet")
+end)

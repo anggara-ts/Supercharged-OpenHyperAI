@@ -265,6 +265,7 @@ function X.ConsiderQ()
 		and (bot:GetActiveMode() ~= BOT_MODE_RETREAT or bot:GetActiveMode() == BOT_MODE_RETREAT and bot:GetActiveModeDesire() < 0.6)
 		and not X.IsAbiltyQCastedHere(heroAoe.targetloc, radius)
 	then
+		X.LogFightShrapnel(nil, "aoe2", heroAoe.targetloc)
 		return BOT_ACTION_DESIRE_HIGH, heroAoe.targetloc
 	end
 	if
@@ -284,8 +285,17 @@ function X.ConsiderQ()
 				local aheadLocation =
 					Fu.GetLocationTowardDistanceLocation(botTarget, Fu.GetEnemyFountain(), radius + 800 - offset)
 				if GetUnitToLocationDistance(bot, aheadLocation) <= castRange + 200 then
+					X.LogFightShrapnel(botTarget, "ahead", aheadLocation)
 					return BOT_ACTION_DESIRE_HIGH, aheadLocation
 				end
+			end
+		end
+		-- Fleeing toward his fountain (live game 184): the escape side, plus his walk during the cast and the delay.
+		if botTarget:IsFacingLocation(Fu.GetEnemyFountain(), 45) and Fu.IsMoving(botTarget) then
+			local escapeSpot, escapeAim = X.EscapeSpot(botTarget, radius, LaneShrapnelRules.LEAD)
+			if not X.IsAbiltyQCastedHere(escapeSpot, radius) then
+				X.LogFightShrapnel(botTarget, escapeAim, escapeSpot)
+				return BOT_ACTION_DESIRE_HIGH, escapeSpot
 			end
 		end
 		local predictedLocation = Fu.GetCorrectLoc(botTarget, castPoint + 1.8)
@@ -293,6 +303,7 @@ function X.ConsiderQ()
 			Fu.GetLocationToLocationDistance(botTarget:GetLocation(), predictedLocation) > 300
 			and botTarget:GetMovementDirectionStability() > 0.4
 		then
+			X.LogFightShrapnel(botTarget, "predict", predictedLocation)
 			return BOT_ACTION_DESIRE_HIGH, predictedLocation
 		end
 		local distance = GetUnitToUnitDistance(bot, botTarget)
@@ -300,7 +311,9 @@ function X.ConsiderQ()
 			if distance > 400 then
 				distance = distance - 200
 			end
-			return BOT_ACTION_DESIRE_HIGH, Fu.GetUnitTowardDistanceLocation(bot, botTarget, distance)
+			local towardSpot = Fu.GetUnitTowardDistanceLocation(bot, botTarget, distance)
+			X.LogFightShrapnel(botTarget, "toward", towardSpot)
+			return BOT_ACTION_DESIRE_HIGH, towardSpot
 		end
 		if bot:IsFacingLocation(botTarget:GetLocation(), 30) then
 			if distance <= castRange - 200 then
@@ -308,10 +321,13 @@ function X.ConsiderQ()
 			else
 				distance = castRange + 300
 			end
-			return BOT_ACTION_DESIRE_HIGH, Fu.GetUnitTowardDistanceLocation(bot, botTarget, distance)
+			local beyondSpot = Fu.GetUnitTowardDistanceLocation(bot, botTarget, distance)
+			X.LogFightShrapnel(botTarget, "beyond", beyondSpot)
+			return BOT_ACTION_DESIRE_HIGH, beyondSpot
 		end
-		return BOT_ACTION_DESIRE_HIGH,
-			Fu.GetLocationTowardDistanceLocation(botTarget, Fu.GetEnemyFountain(), radius / 2)
+		local escapeSideSpot = Fu.GetLocationTowardDistanceLocation(botTarget, Fu.GetEnemyFountain(), radius / 2)
+		X.LogFightShrapnel(botTarget, "escape", escapeSideSpot)
+		return BOT_ACTION_DESIRE_HIGH, escapeSideSpot
 	end
 	if Fu.IsRetreating(bot) and not bot:IsInvisible() then
 		local retreatAoe = bot:FindAoELocation(true, true, botLocation, castRange - 400, radius, 1.5, 0)
@@ -578,18 +594,8 @@ function X.ConsiderLaneQ(radius)
 	end
 	local ours = laneCreepsNear(GetUnitList(UNIT_LIST_ALLIED_CREEPS), target, LaneShrapnelRules.NEAR)
 	local theirs = laneCreepsNear(GetUnitList(UNIT_LIST_ENEMY_CREEPS), target, LaneShrapnelRules.NEAR)
-	local spot = Fu.GetCorrectLoc(target, LaneShrapnelRules.LEAD)
-	local maxLead = LaneShrapnelRules.MaxLead(radius)
-	local aim = "lead"
-	if Fu.GetLocationToLocationDistance(target:GetLocation(), spot) > maxLead then
-		spot = Fu.GetLocationTowardDistanceLocation(target, spot, maxLead)
-	end
-	-- Not already backing off toward his fountain: put the circle on his escape side, so retreating walks him through it.
-	local enemyFountain = Fu.GetEnemyFountain()
-	if enemyFountain ~= nil and not target:IsFacingLocation(enemyFountain, 45) then
-		spot = Fu.GetLocationTowardDistanceLocation(target, enemyFountain, LaneShrapnelRules.EscapeShift(radius))
-		aim = "escape"
-	end
+	-- Always on his escape side (live game 184: aim=lead put it on him), plus his walk toward his fountain if any.
+	local spot, aim, shift = X.EscapeSpot(target, radius, LaneShrapnelRules.LEAD)
 	local charges = ChargeTracker.Count(bot, shrapnelAbility)
 	local manaAfter = Fu.GetManaAfter(shrapnelAbility:GetManaCost())
 	local why = LaneShrapnelRules.Block({
@@ -602,13 +608,14 @@ function X.ConsiderLaneQ(radius)
 		manaAfter = manaAfter,
 		targetHp = Fu.GetHP(target),
 		castHere = X.IsAbiltyQCastedHere(spot, radius),
+		sinceCast = DotaTime() - lastShrapnelTime,
 	})
 	local targetName = string.gsub(target:GetUnitName(), "npc_dota_hero_", "")
 	if why == nil then
 		pcall(
 			print,
 			string.format(
-				"[SHy-SNIPER] t=%.0f sniper lane-shrapnel target=%s ours=%d theirs=%d charges=%s mana=%.2f targetHp=%.2f dist=%d aim=%s",
+				"[SHy-SNIPER] t=%.0f sniper lane-shrapnel target=%s ours=%d theirs=%d charges=%s mana=%.2f targetHp=%.2f dist=%d aim=%s shift=%d",
 				DotaTime(),
 				targetName,
 				ours,
@@ -617,7 +624,8 @@ function X.ConsiderLaneQ(radius)
 				manaAfter,
 				Fu.GetHP(target),
 				math.floor(targetDist),
-				aim
+				aim,
+				math.floor(shift)
 			)
 		)
 		return BOT_ACTION_DESIRE_HIGH, spot
@@ -639,6 +647,48 @@ function X.ConsiderLaneQ(radius)
 		)
 	end
 	return 0
+end
+-- The escape-side centre for a Shrapnel on target (LaneShrapnelRules.EscapeAim): spot, aim, shift. leadTime: seconds of
+-- his walk to count (cast point + damage delay). Without a fountain read: his own spot, aim "self".
+function X.EscapeSpot(target, radius, leadTime)
+	local enemyFountain = Fu.GetEnemyFountain()
+	if enemyFountain == nil then
+		return target:GetLocation(), "self", 0
+	end
+	local here = target:GetLocation()
+	local ahead = Fu.GetCorrectLoc(target, leadTime)
+	local toFountain = Fu.GetLocationToLocationDistance(here, enemyFountain)
+	local leadAlong = 0
+	if toFountain > 1 then
+		-- How much nearer his fountain the predicted spot is.
+		leadAlong = toFountain - Fu.GetLocationToLocationDistance(ahead, enemyFountain)
+	end
+	local shift, aim = LaneShrapnelRules.EscapeAim(radius, leadAlong)
+	return Fu.GetLocationTowardDistanceLocation(target, enemyFountain, shift), aim, shift
+end
+-- [SHy-SNIPER] fight-shrapnel target= aim= shift= (shift: centre to target; -1 for a spot not aimed at one hero), at most
+-- every 2 s (the fight casts had no line: promised in #452).
+function X.LogFightShrapnel(target, aim, spot)
+	if DotaTime() < (bot._fightShrapnelLogAt or -999) then
+		return
+	end
+	bot._fightShrapnelLogAt = DotaTime() + 2
+	local name, shift = "-", -1
+	if Fu.IsValidHero(target) then
+		name = string.gsub(target:GetUnitName(), "npc_dota_hero_", "")
+		shift = math.floor(Fu.GetLocationToLocationDistance(target:GetLocation(), spot))
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-SNIPER] t=%.0f sniper fight-shrapnel target=%s aim=%s shift=%d mode=%d",
+			DotaTime(),
+			name,
+			aim,
+			shift,
+			bot:GetActiveMode()
+		)
+	)
 end
 function X.IsAbiltyQCastedHere(location, radius)
 	if Fu.GetLocationToLocationDistance(lastShrapnelLocation, location) > radius * 1.14 then
