@@ -48,6 +48,7 @@
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local LaneHarassRules = require(GetScriptDirectory() .. "/lib/systems/lane_harass_rules")
 local LastHitTiming = require(GetScriptDirectory() .. "/lib/systems/last_hit_timing")
+local EngageDisable = require(GetScriptDirectory() .. "/lib/systems/lane_engage_disable")
 
 local X = {}
 
@@ -411,6 +412,22 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 			return true
 		end
 		engage.targetHpLast = Fu.GetHP(target)
+		-- One disable on him first (maintainer, game 171; lane_engage_disable.lua): while it winds up, no attack order.
+		local okDisable, casting = pcall(EngageDisable.Think, bot, engage, target)
+		if okDisable and casting then
+			return true
+		end
+		if not okDisable and not engage.disableErr then
+			engage.disableErr = true
+			print(
+				string.format(
+					"[SHy-HARASS] t=%.0f %s engage-disable-error error=%s",
+					now,
+					shortName(bot),
+					tostring(casting)
+				)
+			)
+		end
 		bot:Action_AttackUnit(target, true)
 		return true
 	end
