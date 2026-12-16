@@ -803,63 +803,6 @@ function GetBestLastHitCreep(creeps)
 			end
 		end
 	end
-	-- In range, Fu.WillKillTarget sure kill the Predict pipeline dropped (MudBot-style; keeps Yield and tower rules).
-	-- Split out of #437 (maintainer, 2026-12-16: "go"), without its harassed lane quit.
-	if best == nil then
-		for _, creep in pairs(creeps) do
-			if Fu.IsValid(creep) and Fu.CanBeAttacked(creep) then
-				local pad = creep:GetBoundingRadius() or 0
-				if GetUnitToUnitDistance(bot, creep) > attackRange + pad then
-					goto continue_inrange_lh
-				end
-				local attackDelay = Fu.GetAttackProDelayTime(bot, creep)
-				if not Fu.WillKillTarget(creep, damage, DAMAGE_TYPE_PHYSICAL, attackDelay) then
-					goto continue_inrange_lh
-				end
-				local okT, towerShot = pcall(LastHitTiming.TowerShotBefore, bot, creep, attackDelay)
-				towerShot = okT and towerShot or 0
-				if towerShot > 0 and towerShot >= creep:GetHealth() then
-					goto continue_inrange_lh
-				end
-				local yielded = LastHitTiming.Yield(bot, creep, "sure", nil, attackDelay, nil)
-				if yielded ~= "sure" then
-					goto continue_inrange_lh
-				end
-				local kind = GetCreepKind(creep)
-				best = {
-					creep = creep,
-					damage = damage,
-					bonus = false,
-					delay = attackDelay,
-					score = LastHitRules.PickScore(kind, true, false),
-					kind = kind,
-					early = false,
-					turn = Fu.GetTurnTime(bot, creep),
-					allowEarly = allowEarly,
-					inRangeKill = true,
-				}
-				-- [SHy-LH] inrange-kill: once per creep, so a game counts how often this pick adds a hit the prediction
-				-- left out (the got / missed line that follows says whether it landed).
-				if bot._inRangeKillLogged ~= creep then
-					bot._inRangeKillLogged = creep
-					pcall(
-						print,
-						string.format(
-							"[SHy-LH] t=%.0f %s inrange-kill creep-hp=%d dmg=%d delay=%.2f dist=%d",
-							DotaTime(),
-							(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
-							creep:GetHealth(),
-							damage,
-							attackDelay,
-							GetUnitToUnitDistance(bot, creep)
-						)
-					)
-				end
-				break
-			end
-			::continue_inrange_lh::
-		end
-	end
 	if best ~= nil and best.bonus then
 		bot._lastHitNeedsBonus = { creep = best.creep, at = DotaTime() }
 	end
