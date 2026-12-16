@@ -74,7 +74,9 @@ T.test("tp cover: the ally's gates (core, 1-2 enemies, near or toward our tower,
 	T.eq(R.AllyBlock(ally({ enemies = 3 })), "outnumbered")
 	T.eq(R.AllyBlock(ally({ towerNear = false })), "no-tower")
 	T.eq(R.AllyBlock(ally({ towerNear = false, towardTower = true })), nil)
-	T.eq(R.AllyBlock(ally({ ttd = nil })), "ttd-unknown")
+	local unknown = ally()
+	unknown.ttd = nil
+	T.eq(R.AllyBlock(unknown), "ttd-unknown")
 	T.eq(R.AllyBlock(ally({ ttd = 4 })), "late")
 	T.eq(R.AllyBlock(ally({ ttd = 4.5 })), nil)
 	T.eq(R.AllyBlock(ally({ landToAlly = 1600 })), "land-far")
