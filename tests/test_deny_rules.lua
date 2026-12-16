@@ -658,3 +658,11 @@ T.test("deny attempt: a beat pick after the first order still prints hero=beat (
 	end
 	T.eq(found, 1, "[SHy-LH] deny got ... hero=beat")
 end)
+
+T.test("attack delay: a ranged hero's walk into range counts for Sniper too (#71, live game 170)", function()
+	local src = T.read("bots/lib/general_utils/combat.lua")
+	local from = src:find("function Fu.GetAttackProDelayTime", 1, true)
+	local body = src:sub(from, src:find("function Fu.GetCreepAttackActivityWillRealDamage", from, true))
+	T.ok(body:find("npc_dota_hero_sniper", 1, true) == nil, "no Sniper exception in the walk term")
+	T.ok(body:find("(distance - attackRange - projectileOffset / 1.2) / moveSpeed", 1, true) ~= nil, "walk term kept")
+end)

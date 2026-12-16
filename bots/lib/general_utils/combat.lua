@@ -420,7 +420,10 @@ local function installCombat(Fu)
 				travelDistance = attackRange - 32
 			end
 			delay = delay + travelDistance / projectileSpeed
-			if distance > attackRange + projectileOffset / 1.2 and botName ~= "npc_dota_hero_sniper" then
+			-- The walk into range, for every ranged hero. Sniper was left out (old upstream code, from when Take Aim gave
+			-- him a long range): the engine reports his range as 550 ([SHy-LH] eta-check range=550, games 169-170), so
+			-- from 700-780 away his hit was timed 0.5-0.8 s early and the walk-in came too late (#71, live game 170).
+			if distance > attackRange + projectileOffset / 1.2 then
 				delay = delay + (distance - attackRange - projectileOffset / 1.2) / moveSpeed
 			end
 		end

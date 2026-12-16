@@ -80,8 +80,8 @@ function DenyRules.CancelCapped(cancels)
 end
 
 -- The walk-in's landing (#71 game 105): our walk to attack range, wind-up and flight, at least the delay the last-hit
--- code reads (Fu.GetAttackProDelayTime). That delay leaves out Sniper's walk (his walk-in misses read expect=0.33-0.56)
--- and a melee hero's first 50 units. walk: distance - attack range (0 in range); speed: move speed; windup: attack
+-- code reads (Fu.GetAttackProDelayTime). That delay left out Sniper's walk until live game 170 (his walk-in misses read
+-- expect=0.33-0.56) and leaves out a melee hero's first 50 units. walk: distance - attack range (0 in range); speed: move speed; windup: attack
 -- point / attack speed; flight: the projectile's time over the attack range (0 for melee).
 function DenyRules.WalkExpect(delay, walk, speed, windup, flight)
 	local own = math.max(0, walk or 0) / math.max(100, speed or 0) + math.max(0, windup or 0) + math.max(0, flight or 0)
