@@ -7995,6 +7995,29 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 	end
 	return BOT_ACTION_DESIRE_NONE
 end
+-- #228 TP cover (maintainer after game 177: "helper can TP to other lane if to cover ally core if enemy chase near our
+-- tower"): when the TP rule has nothing to do, a support may teleport to the TP point nearest a core of ours that one
+-- or two enemy heroes chase near our tower (bots/lib/systems/tp_cover.lua). Wrapped inside the hold / charge / no-TP
+-- wrappers below, so those still apply to it. [SHy-TP] tp-cover / tp-cover-skip / tp-cover-result.
+do
+	local tpRuleBase = Usage.ConsiderItemDesire["item_tpscroll"]
+	Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
+		local TpCover = require(GetScriptDirectory() .. "/lib/systems/tp_cover")
+		pcall(TpCover.Tick, bot)
+		local desire, target, castType, castReason = tpRuleBase(item)
+		if desire ~= nil and desire > 0 and target ~= nil then
+			return desire, target, castType, castReason
+		end
+		if Usage.TpGatesClosed() or bot.healInBase or #bot:GetNearbyTowers(888, true) > 0 then
+			return desire, target, castType, castReason
+		end
+		local ok, landing, reason = pcall(TpCover.Consider, bot, item)
+		if ok and landing ~= nil then
+			return BOT_ACTION_DESIRE_HIGH, landing, "ground", reason
+		end
+		return desire, target, castType, castReason
+	end
+end
 -- Teleports held back (game 037, 24:09-27:28, 15-2 at our bottom lane):
 -- - base siege (3+ enemy heroes at a T3, barracks, T4 or the Ancient, kept 10s: defend.lua
 --   GetBaseSiege): no TP to a spot more than 5000 from our Ancient (Hoodwink t=1572 TP'd out of the
@@ -8052,29 +8075,6 @@ local function TpHoldReason(target)
 		end
 	end
 	return nil
-end
--- #228 TP cover (maintainer after game 177: "helper can TP to other lane if to cover ally core if enemy chase near our
--- tower"): when the TP rule has nothing to do, a support may teleport to the TP point nearest a core of ours that one
--- or two enemy heroes chase near our tower (bots/lib/systems/tp_cover.lua). Wrapped inside the hold / charge / no-TP
--- wrappers below, so those still apply to it. [SHy-TP] tp-cover / tp-cover-skip / tp-cover-result.
-do
-	local tpRuleBase = Usage.ConsiderItemDesire["item_tpscroll"]
-	Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
-		local TpCover = require(GetScriptDirectory() .. "/lib/systems/tp_cover")
-		pcall(TpCover.Tick, bot)
-		local desire, target, castType, castReason = tpRuleBase(item)
-		if desire ~= nil and desire > 0 and target ~= nil then
-			return desire, target, castType, castReason
-		end
-		if Usage.TpGatesClosed() or bot.healInBase or #bot:GetNearbyTowers(888, true) > 0 then
-			return desire, target, castType, castReason
-		end
-		local ok, landing, reason = pcall(TpCover.Consider, bot, item)
-		if ok and landing ~= nil then
-			return BOT_ACTION_DESIRE_HIGH, landing, "ground", reason
-		end
-		return desire, target, castType, castReason
-	end
 end
 do
 	local tpRule = Usage.ConsiderItemDesire["item_tpscroll"]
