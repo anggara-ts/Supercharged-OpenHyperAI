@@ -189,3 +189,41 @@ T.test("no wave: two enemy heroes near a gone wave: walk to our tower, not hold 
 	T.eq(r.act, nil, "under our tower it ends")
 	T.eq(r.why, "tower")
 end)
+
+T.test("no wave: a back-off that reached our tower holds behind it until our wave is back (game 176)", function()
+	local R = rules()
+	-- Start: gone at our tower, no fresh creep of ours near.
+	T.eq(R.Hold({ active = false, start = true, towerUp = true, fresh = 0, time = 139 }), "start")
+	T.eq(
+		R.Hold({ active = false, start = false, towerUp = true, fresh = 0, time = 139 }),
+		nil,
+		"no back-off ended there"
+	)
+	T.eq(R.Hold({ active = false, start = true, towerUp = false, fresh = 0, time = 139 }), nil, "no tower: no hold")
+	T.eq(R.Hold({ active = false, start = true, towerUp = true, fresh = 0, time = 601 }), nil, "after laning")
+	-- Keep until our next wave is near, a creep of ours is with theirs, or time.
+	T.eq(R.Hold({ active = true, since = 5, towerUp = true, fresh = 1, time = 150 }), "keep", "one fresh creep")
+	local act, why = R.Hold({ active = true, since = 5, towerUp = true, fresh = R.HOLD_WAVE_MIN, time = 150 })
+	T.eq(act, "end")
+	T.eq(why, "wave")
+	act, why = R.Hold({ active = true, since = 5, towerUp = true, fresh = 0, waveBack = true, time = 150 })
+	T.eq(why, "creep")
+	act, why = R.Hold({ active = true, since = R.HOLD_MAX, towerUp = true, fresh = 0, time = 175 })
+	T.eq(why, "time")
+	act, why = R.Hold({ active = true, since = 5, towerUp = false, fresh = 0, time = 150 })
+	T.eq(why, "tower")
+end)
+
+T.test("no wave: the hold spot is behind the tower, toward our fountain", function()
+	local R = rules()
+	-- Radiant top T1 and fountain (approximate): the spot is HOLD_BEHIND from the tower, on the fountain side.
+	local tower, fountain = { x = -6200, y = 1800 }, { x = -7100, y = -6600 }
+	local spot = R.BehindTower(tower, fountain)
+	local function dist(a, b)
+		return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
+	end
+	T.near(dist(spot, tower), R.HOLD_BEHIND, 0.5)
+	T.ok(dist(spot, fountain) < dist(tower, fountain), "closer to our fountain than the tower")
+	local same = R.BehindTower(tower, tower)
+	T.eq(same.x, tower.x, "tower on the fountain: the tower itself")
+end)

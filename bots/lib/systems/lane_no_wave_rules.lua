@@ -156,6 +156,65 @@ function NoWaveRules.Decide(s)
 	return result
 end
 
+-- The hold behind our tower (maintainer, live game 176 1:50: "mars on top lane standing still in front of t1 not walking
+-- back when creep wave is gone and enemy heroes chased lion"). A back-off that reached our tower ended there
+-- (`no-wave-end why=tower`), and the laning wait spot (the lane front less the stand-off) then stood the bot on the
+-- lane side of the tower with no creep of ours: t=139-141 `no-wave-back wave=losing ... to=tower`, `no-wave-end
+-- why=tower`, then `wait-still kind=wait`. Now, once a back-off reaches our tower, the wait spot is HOLD_BEHIND behind
+-- our lane T1 (toward our fountain) until our next wave is there: HOLD_WAVE_MIN creeps of ours above HOLD_FRESH_HP within
+-- HOLD_WAVE_RADIUS of the bot (why=wave), a creep of ours with the enemy wave again (Decide's wave-back: why=creep), or
+-- HOLD_MAX s / the end of the laning phase (why=time). Our T1 gone ends it too (why=tower). Last hits and denies still
+-- run: only the wait spot moves.
+NoWaveRules.HOLD_BEHIND = 300
+NoWaveRules.HOLD_WAVE_RADIUS = 900
+NoWaveRules.HOLD_WAVE_MIN = 2
+NoWaveRules.HOLD_FRESH_HP = 0.5
+-- A lane wave spawns every 30 s: one more wave's walk and the hold gives up.
+NoWaveRules.HOLD_MAX = 35
+NoWaveRules.HOLD_END_TIME = 600
+
+-- The spot HOLD_BEHIND (or dist) behind the tower, toward our fountain: { x, y }.
+function NoWaveRules.BehindTower(tower, fountain, dist)
+	dist = dist or NoWaveRules.HOLD_BEHIND
+	local dx, dy = fountain.x - tower.x, fountain.y - tower.y
+	local length = math.sqrt(dx * dx + dy * dy)
+	if length < 1 then
+		return { x = tower.x, y = tower.y }
+	end
+	return { x = tower.x + dx / length * dist, y = tower.y + dy / length * dist }
+end
+
+-- s: { active (a hold runs), since (seconds it has run), start (Decide ended a back-off at our tower this think: gone and
+-- why=tower), fresh (creeps of ours above HOLD_FRESH_HP within HOLD_WAVE_RADIUS of the bot), waveBack (Decide's why is
+-- wave-back), towerUp (our lane T1 stands), time (DotaTime) }. Returns act ("start" | "keep" | "end" | nil) and why.
+function NoWaveRules.Hold(s)
+	local time = s.time or 0
+	if not s.active then
+		if
+			s.start
+			and s.towerUp
+			and time <= NoWaveRules.HOLD_END_TIME
+			and (s.fresh or 0) < NoWaveRules.HOLD_WAVE_MIN
+		then
+			return "start", "tower"
+		end
+		return nil
+	end
+	if not s.towerUp then
+		return "end", "tower"
+	end
+	if (s.fresh or 0) >= NoWaveRules.HOLD_WAVE_MIN then
+		return "end", "wave"
+	end
+	if s.waveBack then
+		return "end", "creep"
+	end
+	if (s.since or 0) >= NoWaveRules.HOLD_MAX or time > NoWaveRules.HOLD_END_TIME then
+		return "end", "time"
+	end
+	return "keep"
+end
+
 -- Print the start line? A start within LOG_GAP s of the last printed start is quiet, and so is its end line (a bot
 -- that flips between backing and its last hits must not flood the console).
 NoWaveRules.LOG_GAP = 3

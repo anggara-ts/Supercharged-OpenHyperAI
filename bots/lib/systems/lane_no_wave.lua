@@ -10,6 +10,9 @@
 --   (ours: our creeps with their wave, lastHp: the last one's HP or -1, enemies: their creeps near, dist: the nearest
 --   one, to: the step's direction or hold); a start within 3 s of the last printed one is quiet, and so is its end
 -- [SHy-LANE] t= <hero> no-wave-end why=wave-back|tower|no-enemy|free [act=fight] secs= hits= lost= hp=          once per back-off end
+-- [SHy-LANE] t= <hero> no-wave-hold spot=behind-tower dist= allyCreeps= why=tower       a back-off reached our tower: the
+--   wait spot is behind our lane T1 (Rules.Hold; game 176); a start within 3 s of the last printed one is quiet
+-- [SHy-LANE] t= <hero> no-wave-hold-end why=wave|creep|time|tower secs= allyCreeps=     its end (quiet with a quiet start)
 --   (hits: creep hits taken while backing, counted as HP drops seen with a creep hit in the last 0.5 s and none from a
 --   hero or tower, so two hits between thinks count once; lost: share of max HP lost that way)
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
@@ -134,6 +137,93 @@ local function finish(bot, now, why)
 	)
 end
 
+-- The hold behind our tower (Rules.Hold): started or kept from X.Think's Decide result, read by X.TowerHold.
+local function holdEnd(bot, now, why, fresh)
+	local hold = bot._noWaveHold
+	bot._noWaveHold = nil
+	if hold == nil or hold.quiet then
+		return
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-LANE] t=%.0f %s no-wave-hold-end why=%s secs=%.1f allyCreeps=%d",
+			now,
+			shortName(bot),
+			why,
+			now - hold.at,
+			fresh or 0
+		)
+	)
+end
+
+local function freshAllies(bot)
+	local count = 0
+	for _, ally in ipairs(bot:GetNearbyLaneCreeps(Rules.HOLD_WAVE_RADIUS, false) or {}) do
+		if
+			Fu.IsValid(ally)
+			and ally:IsAlive()
+			and ally:GetHealth() >= Rules.HOLD_FRESH_HP * math.max(1, ally:GetMaxHealth())
+		then
+			count = count + 1
+		end
+	end
+	return count
+end
+
+local function updateHold(bot, now, ourT1, result)
+	local hold = bot._noWaveHold
+	if hold ~= nil and now - (hold.seenAt or -999) > STALE_AFTER then
+		-- Left laning (or died) meanwhile: dropped without an end line.
+		bot._noWaveHold = nil
+		hold = nil
+	end
+	local start = result.gone == true and result.why == "tower"
+	if hold == nil and not start then
+		return
+	end
+	local towerUp = ourT1 ~= nil and Fu.IsValidBuilding(ourT1) and ourT1:IsAlive()
+	local fresh = freshAllies(bot)
+	local act, why = Rules.Hold({
+		active = hold ~= nil,
+		since = hold ~= nil and now - hold.at or nil,
+		start = start,
+		fresh = fresh,
+		waveBack = result.why == "wave-back",
+		towerUp = towerUp,
+		time = now,
+	})
+	if act == "end" then
+		holdEnd(bot, now, why, fresh)
+		return
+	end
+	if act == "start" then
+		local towerLoc = ourT1:GetLocation()
+		local fountain = Fu.GetTeamFountain()
+		local spot = Rules.BehindTower({ x = towerLoc.x, y = towerLoc.y }, { x = fountain.x, y = fountain.y })
+		local quiet = not Rules.ShouldLogStart(now, bot._noWaveHoldLogAt)
+		hold = { at = now, spot = Vector(spot.x, spot.y, towerLoc.z), quiet = quiet }
+		bot._noWaveHold = hold
+		if not quiet then
+			bot._noWaveHoldLogAt = now
+			pcall(
+				print,
+				string.format(
+					"[SHy-LANE] t=%.0f %s no-wave-hold spot=behind-tower dist=%d allyCreeps=%d why=%s",
+					now,
+					shortName(bot),
+					math.floor(GetUnitToLocationDistance(bot, hold.spot)),
+					fresh,
+					why
+				)
+			)
+		end
+	end
+	if hold ~= nil then
+		hold.seenAt = now
+	end
+end
+
 -- From the laning Think, right after the free wave (which hits an enemy wave no enemy hero guards) and before the deny
 -- and last hits. ctx: { ourT1 (our lane T1, may be nil), inExitZone (function: is this location back inside the enemy
 -- tower the bot just walked out of), exitSpot (function: that zone's exit spot), denyPick (function: the deny pick or
@@ -245,6 +335,7 @@ function X.Think(bot, ctx)
 		end
 	end
 	local result = Rules.Decide(s)
+	pcall(updateHold, bot, now, ctx.ourT1, result)
 	bot._noWaveTowerAt = nil
 	if result.act == nil then
 		if result.gone and result.why == "tower" then
@@ -333,6 +424,11 @@ end
 -- The wait spot at the end of the laning Think while our wave is gone and the bot stands under our tower: its own
 -- place (else the lane front walks it back out to the enemy wave, and the back-off starts again). nil otherwise.
 function X.TowerHold(bot)
+	-- After a back-off reached our tower: behind our lane T1 until our next wave is there (Rules.Hold, game 176).
+	local hold = bot._noWaveHold
+	if hold ~= nil and hold.spot ~= nil and hold.seenAt == DotaTime() then
+		return hold.spot
+	end
 	if bot._noWaveTowerAt ~= nil and bot._noWaveTowerAt == DotaTime() then
 		return bot:GetLocation()
 	end
