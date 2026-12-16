@@ -239,4 +239,44 @@ function FarmRules.ReuseDroppedCamp(now, why, dropWhy, keptAt, keptDist, nearest
 	return nearestDist == nil or keptDist <= nearestDist + FarmRules.CAMP_REMEMBER_MARGIN
 end
 
+-- The farm level gate (#140, live game 180 12:50). Site.IsModeSuitableToFarm let a hero farm only from level 8. A
+-- level-7 Wraith King at 12:45-13:00 still had farm as his best mode (0.06, no other mode wanted him), so every think
+-- picked a camp, dropped it as mode-not-suitable and walked back (`[SHy-STUCK] mode=farm/0.06 moved=242 path=882`,
+-- `camp-kept ... drop=mode-not-suitable n=31`). Level 8 stays the gate during the laning phase; after it a level-6+
+-- hero may farm (an underlevelled core needs the camps most).
+FarmRules.FARM_LEVEL = 8
+FarmRules.FARM_LEVEL_LATE = 6
+FarmRules.LANE_PHASE_END = 600
+FarmRules.LANE_PHASE_END_TURBO = 480
+-- Returns ok (the level lets the hero farm) and why: "early" (laning phase, under FARM_LEVEL), "level" (after it,
+-- under FARM_LEVEL_LATE) or "ok".
+function FarmRules.FarmGate(level, now, turbo)
+	local laneEnd = turbo and FarmRules.LANE_PHASE_END_TURBO or FarmRules.LANE_PHASE_END
+	level = level or 0
+	if (now or 0) < laneEnd then
+		if level < FarmRules.FARM_LEVEL then
+			return false, "early"
+		end
+		return true, "ok"
+	end
+	if level < FarmRules.FARM_LEVEL_LATE then
+		return false, "level"
+	end
+	return true, "ok"
+end
+
+-- A camp the farm mode dropped as mode-not-suitable while farm itself was the active mode (the level gate, not
+-- another mode taking the bot) is not picked again from the camp memory for UNSUITED_WAIT s after that drop: the
+-- pick / drop on every think walked the bot to the remembered camp and back (#140, live game 180).
+--   dropWhy     why the remembered camp was dropped
+--   selfDrop    farm was the active mode at that drop
+--   lastDropAt  the latest drop of that camp
+FarmRules.UNSUITED_WAIT = 5
+function FarmRules.UnsuitedWait(now, dropWhy, selfDrop, lastDropAt)
+	return dropWhy == "mode-not-suitable"
+		and selfDrop == true
+		and lastDropAt ~= nil
+		and now - lastDropAt < FarmRules.UNSUITED_WAIT
+end
+
 return FarmRules

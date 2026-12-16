@@ -814,6 +814,8 @@ end
 Site.IsModeSuitableToFarm = function(bot)
 	local mode = bot:GetActiveMode()
 	local botLevel = bot:GetLevel()
+	-- Level 8 in the laning phase, 6 after it (FarmRules.FarmGate, #140 live game 180).
+	local levelOk = FarmRules.FarmGate(botLevel, DotaTime(), IsModeTurbo())
 	if
 		botLevel <= 8
 		and (
@@ -830,7 +832,7 @@ Site.IsModeSuitableToFarm = function(bot)
 	end
 	if
 		Site.IsSpecialFarmer(bot)
-		and botLevel >= 8
+		and levelOk
 		and botLevel <= 24
 		and Site.IsSuitableFarmMode(mode)
 		and mode ~= BotMode.Roshan
@@ -850,7 +852,7 @@ Site.IsModeSuitableToFarm = function(bot)
 		and mode ~= BotMode.Assemble
 		and mode ~= BotMode.TeamRoam
 		and mode ~= BotMode.Roshan
-		and botLevel >= 8
+		and levelOk
 	then
 		return true
 	end

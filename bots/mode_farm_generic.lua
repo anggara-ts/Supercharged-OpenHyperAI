@@ -138,6 +138,9 @@ local function SetPreferredCamp(camp, why)
 		lastCampKey, lastCampAt, lastDropWhy = fromKey, now, why
 		campChosenAt = nil
 		if FarmRules.SOFT_DROP[why] then
+			-- The latest drop and whether farm itself was the active mode (FarmRules.UnsuitedWait, #140).
+			keptCamp.lastAt = now
+			keptCamp.selfDrop = bot:GetActiveMode() == BOT_MODE_FARM
 			local droppedAt = now
 			if keptFrom.key == fromKey and keptFrom.at ~= nil and heldFor < 3 then
 				droppedAt = keptFrom.at
@@ -192,6 +195,10 @@ local function FindKeptCamp(camps, why, nearest)
 		return nil
 	end
 	local now = DotaTime()
+	-- Dropped by the level gate a moment ago (#140): no pick this think, so no walk to it and back.
+	if FarmRules.UnsuitedWait(now, keptCamp.why, keptCamp.selfDrop, keptCamp.lastAt) then
+		return nil, nil, nil, true
+	end
 	for _, camp in ipairs(camps) do
 		if CampKey(camp) == keptCamp.key then
 			local loc = CampLoc(camp)
@@ -213,8 +220,12 @@ local function PickCamp(camps, why)
 	camps = camps or {}
 	local nearest = Fu.Site.GetClosestNeutralSpwan(bot, camps)
 	local kept, keptDist, nearestDist = nil, nil, nil
+	local wait = false
 	if preferredCamp == nil then
-		kept, keptDist, nearestDist = FindKeptCamp(camps, why, nearest)
+		kept, keptDist, nearestDist, wait = FindKeptCamp(camps, why, nearest)
+	end
+	if wait then
+		return
 	end
 	if kept ~= nil then
 		local now = DotaTime()
@@ -1900,6 +1911,27 @@ function GetDesireHelper()
 				)
 			end
 			if preferredCamp ~= nil then
+				-- The farm level gate (FarmRules.FarmGate, #140 live game 180): logged when its answer changes, and every 10 s
+				-- while it blocks.
+				do
+					local gateNow = DotaTime()
+					local _, gateWhy = FarmRules.FarmGate(bot:GetLevel(), gateNow, Fu.IsModeTurbo())
+					if gateWhy ~= bot._farmGateWhy or gateWhy ~= "ok" and gateNow >= (bot._farmGateLogAt or -999) then
+						bot._farmGateWhy = gateWhy
+						bot._farmGateLogAt = gateNow + 10
+						pcall(
+							print,
+							string.format(
+								"[SHy-FARM] t=%.0f %s farm-gate level=%d why=%s mode=%s",
+								gateNow,
+								ShortName(bot),
+								bot:GetLevel(),
+								gateWhy,
+								tostring(bot:GetActiveMode())
+							)
+						)
+					end
+				end
 				if not Fu.Site.IsModeSuitableToFarm(bot) then
 					-- #333: the camp is kept while the bot finishes it (FarmMode.FinishHolds); FinishStep floors this.
 					if not FarmMode.FinishHolds() then
