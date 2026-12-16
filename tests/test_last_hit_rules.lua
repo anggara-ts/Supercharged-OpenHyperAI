@@ -405,3 +405,13 @@ T.test("pick yield (#309, game 095): only a lower position's swing counts at the
 	T.eq(R.PickCountsSwing(nil, 5), true, "unknown position: counted, as before")
 	T.eq(R.PickCountsSwing(1, nil), true)
 end)
+
+T.test("low roll: the hero's damage variance, never under 3 (live game 173)", function()
+	local R = rules()
+	T.eq(R.LowRoll(46, 3), 3)
+	T.eq(R.LowRoll(46, 0), 3, "no spread read: the old 3")
+	T.eq(R.LowRoll(60, 9), 9, "a wide spread takes its own amount")
+	T.eq(R.LowRoll(46, nil), 3, "unread")
+	T.eq(R.LowRoll(46, -1), 3, "negative read")
+	T.eq(R.LowRoll(40, 30), 3, "above a quarter of the damage: a misread")
+end)

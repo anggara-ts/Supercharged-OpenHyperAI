@@ -417,7 +417,7 @@ local function OrderLastHit(creep, walk, backupCore)
 	local pick = bot._lhPick
 	local picked = pick ~= nil and pick.creep == creep
 	LastHitTiming.Arm(bot, creep, {
-		damage = picked and pick.damage or attackDamage - 3,
+		damage = picked and pick.damage or attackDamage - LastHitTiming.LowRoll(bot),
 		allowEarly = picked and pick.allowEarly or false,
 		walk = walk,
 		backupCore = backupCore,
@@ -435,7 +435,7 @@ local function OrderLastHit(creep, walk, backupCore)
 		at = DotaTime(),
 		orderAt = GameTime(),
 		hp = creep:GetHealth(),
-		damage = picked and pick.damage or attackDamage - 3,
+		damage = picked and pick.damage or attackDamage - LastHitTiming.LowRoll(bot),
 		delay = picked and pick.delay or Fu.GetAttackProDelayTime(bot, creep),
 		lastHits = bot:GetLastHits(),
 		walk = walk,
@@ -537,6 +537,8 @@ function GetDesireRaw()
 			end
 		end
 	end
+	-- The lane for the "covering creeps" reads of the other modes (#71, lane_cover_count.lua).
+	require(GetScriptDirectory() .. "/lib/systems/lane_cover_count").SetLane(bot, botLane)
 	attackDamage = bot:GetAttackDamage()
 	if bot:GetItemSlotType(bot:FindItemSlot("item_quelling_blade")) == ITEM_SLOT_TYPE_MAIN then
 		if bot:GetAttackRange() > 310 or bot:GetUnitName() == "npc_dota_hero_templar_assassin" then
@@ -655,7 +657,20 @@ do
 		local desire = LaneDesireRaw()
 		local okPull, pullDesire = pcall(require(GetScriptDirectory() .. "/lib/systems/lane_pull").Desire, bot, desire)
 		if okPull and type(pullDesire) == "number" then
-			return pullDesire
+			desire = pullDesire
+		end
+		-- Next to our tower, a ready last hit or deny keeps laning above Valve's evasive maneuvers for that swing (#71,
+		-- game 173: Sniper 0.30 vs evasive 0.40 under our mid T1; lane_evasive_hold_rules.lua).
+		local okHold, holdDesire =
+			pcall(require(GetScriptDirectory() .. "/lib/systems/lane_evasive_hold").Desire, bot, desire, {
+				attackRange = attackRange,
+				attackDamage = attackDamage,
+				enemyLaneCreeps = enemyLaneCreeps,
+				allyLaneCreeps = allyLaneCreeps,
+				nearbyEnemies = nearbyEnemies,
+			})
+		if okHold and type(holdDesire) == "number" then
+			return holdDesire
 		end
 		return desire
 	end
@@ -700,7 +715,7 @@ local function WalkInTooLate(creep, delay, backup, class)
 		kind = "lh",
 		at = "skip",
 		T = delay,
-		damage = attackDamage - 3,
+		damage = attackDamage - LastHitTiming.LowRoll(bot),
 		old = "too-late",
 		oldDeath = death,
 		walk = true,
@@ -735,7 +750,7 @@ end
 -- (LastHitRules.PickScore). Before: the first creep in list order with the highest of ranged 3 / flagbearer 2 / melee 1,
 -- sure kills only.
 function GetBestLastHitCreep(creeps)
-	local damage = attackDamage - 3
+	local damage = attackDamage - LastHitTiming.LowRoll(bot)
 	local bonus = bot._lastHitBonus or 0
 	local allowEarly = AllowEarlyStart()
 	local best = nil
@@ -814,8 +829,17 @@ end
 -- classified for the moment our hit would land (sure, or early within 1.5 of our hits while enemy creeps or towers hit
 -- it), then the same order as last hits (sure first, creep value less a walk-in penalty, the hit that lands first).
 -- Before: only creeps already within one hit (no prediction), in range first, by value.
+-- The deny damage leaves out Quelling Blade's bonus (attackDamage has it for last hits): game 174, all four melee denies
+-- with Quelling Blade whose hit landed on a living creep left it at 1-4 HP (`[SHy-LH] hit-landed kind=deny alive=yes`:
+-- Wraith King hit=72 hp-after=3, hit=83 hp-after=1; Mars hit=70 hp-after=4), less than the +8 counted. Whether the bonus
+-- applies to an allied creep is not in the item's data (unverified); the shortfalls say it does not.
 function GetBestDenyCreep(creeps)
-	return require(GetScriptDirectory() .. "/lib/systems/deny_timing").Pick(bot, creeps, attackDamage, attackRange)
+	return require(GetScriptDirectory() .. "/lib/systems/deny_timing").Pick(
+		bot,
+		creeps,
+		bot:GetAttackDamage(),
+		attackRange
+	)
 end
 local nextMoveTime = 0
 local function ShiftTowerAggro(allyCreeps)
@@ -1186,6 +1210,26 @@ do
 			bot:Action_MoveToLocation(Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 500))
 			return
 		end
+		-- Two or more enemy heroes whose summed burst beats our HP (#448, games 170-172: Wraith King died from about half
+		-- HP to Mars + Lion's stun chain while the HP gates waited for 40%): out of their reach first, before a running
+		-- engage, last hits or harass. lane_burst.lua; [SHy-LANE] burst-back / burst-back-end / burst-check.
+		do
+			local okBurst, backed = pcall(
+				require(GetScriptDirectory() .. "/lib/systems/lane_burst").Think,
+				bot,
+				GetLaneT1(GetTeam(), botLane)
+			)
+			if not okBurst and not bot._laneBurstErr then
+				bot._laneBurstErr = true
+				pcall(
+					print,
+					string.format("[SHy-LANE] t=%.0f %s burst-error error=%s", DotaTime(), botName, tostring(backed))
+				)
+			elseif okBurst and backed then
+				LastHitTiming.Clear(bot)
+				return
+			end
+		end
 		-- Safe for harass / wave-won engage: not by the enemy T1 or a deep tower. Defined here so a running engage
 		-- can keep AttackUnit on its target before last-hit / deny / creep-aggro / tower-exit (game 109 fix below).
 		local enemyT1Harass = GetLaneT1(GetOpposingTeam(), botLane)
@@ -1290,6 +1334,34 @@ do
 					)
 				)
 			elseif okStep and stepped then
+				return
+			end
+		end
+		-- Ahead of our whole wave with an enemy hero or their wave near: back behind our lane front (#71, maintainer
+		-- after game 177: "he's the front most and vulnerable while ally creep is behind them"). Not during a timed
+		-- last hit / deny or a wave-won engage. lane_cover_count.lua; [SHy-LANE] ahead-of-wave / ahead-of-wave-end.
+		do
+			local okAhead, stepped =
+				pcall(require(GetScriptDirectory() .. "/lib/systems/lane_cover_count").Think, bot, {
+					lane = botLane,
+					allyCreeps = allyLaneCreeps,
+					enemyCreeps = enemyLaneCreeps,
+					enemies = nearbyEnemies,
+					swing = Fu.IsValid(LastHitTiming.TimedHit(bot)),
+					engage = bot._waveEngage ~= nil,
+				})
+			if not okAhead and not bot._aheadErr then
+				bot._aheadErr = true
+				pcall(
+					print,
+					string.format(
+						"[SHy-LANE] t=%.0f %s ahead-of-wave-error error=%s",
+						DotaTime(),
+						botName,
+						tostring(stepped)
+					)
+				)
+			elseif okAhead and stepped then
 				return
 			end
 		end
@@ -1560,7 +1632,11 @@ do
 			and enemyTowers[1]:GetAttackTarget():IsCreep()
 			and not InTowerExitZone(enemyTowers[1]:GetLocation())
 		then
-			if #allyLaneCreeps >= 3 then
+			-- Only our creeps level with the bot or ahead of it count (#71, lane_cover_count.lua): creeps behind it do not
+			-- hold the tower's aggro off it.
+			local covering =
+				require(GetScriptDirectory() .. "/lib/systems/lane_cover_count").Count(bot, allyLaneCreeps, botLane)
+			if covering >= 3 then
 				bot:Action_AttackUnit(enemyTowers[1], true)
 				return
 			end
