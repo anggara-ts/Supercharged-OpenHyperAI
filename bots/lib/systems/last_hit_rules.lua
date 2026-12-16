@@ -101,13 +101,21 @@ LastHitRules.KIND_VALUE = { flag = 4, siege = 3, ranged = 2, melee = 1 }
 -- GetAttackDamage() is the average roll and whether the variance is the half or the full spread is unverified (not in
 -- docs/BOT_API_RUNTIME.md); [SHy-LH] dmg-read prints the reads once per bot. A read below 0 or above VARIANCE_SANE of the
 -- attack damage counts as unread (the old 3).
+-- Live game 183 (maintainer: "WK failed to last hit 3 creeps (almost sure hit but he cancel)"): the floor of 3 took 3 off
+-- Wraith King's hit although his read was variance=1, and the Valve datafeed (hero_id=42: damage_min 62, damage_max 64)
+-- says his spread is +-1 around the 63 average, so the read is the half spread. At 1:42 he cancelled a swing on a 64 HP
+-- (predicted) creep with hit=62; the real low roll is 64. A sane positive read is now used as it is, below 3 too; 0 or
+-- unread keeps the old 3.
 LastHitRules.LOW_ROLL_MIN = 3
 LastHitRules.VARIANCE_SANE = 0.25
 function LastHitRules.LowRoll(attackDamage, variance)
 	if type(variance) ~= "number" or variance < 0 or variance > (attackDamage or 0) * LastHitRules.VARIANCE_SANE then
 		return LastHitRules.LOW_ROLL_MIN
 	end
-	return math.max(LastHitRules.LOW_ROLL_MIN, variance)
+	if variance == 0 then
+		return LastHitRules.LOW_ROLL_MIN
+	end
+	return variance
 end
 
 function LastHitRules.CreepKind(unitName)
