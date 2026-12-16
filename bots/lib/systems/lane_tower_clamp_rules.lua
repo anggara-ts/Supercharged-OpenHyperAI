@@ -39,7 +39,7 @@ end
 --   recentHit     the tower hit the bot in the last RECENT_SECS
 --   holders       our lane creeps inside TOWER_RANGE of the tower
 --   towerOnCreep  the tower is attacking a creep now
---   side          Rules.Side: a "past" spot is always clamped (two creeps tanking the tower do not make their side safe)
+--   side          Rules.Side: a "past" spot is always clamped (creeps tanking the tower do not make their side safe)
 function Rules.Need(dist, recentHit, holders, towerOnCreep, side)
 	dist = dist or math.huge
 	if side == "past" then
