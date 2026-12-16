@@ -10,6 +10,14 @@
 --   * A unit-target disable that goes through (or a point one into a running stun) reserves the hero for the team
 --     (Chain.claims) until it lands: a second bot whose own disable would land in that window holds it too. Bots
 --     that ordered at the same moment used to stun together; now the second one waits for the first stun to end.
+--   * A root (Frostbite, Ensnare: DISABLES entries with holdOnly) is held the same way while the hero is stunned,
+--     hexed or reserved by a teammate's stun, so it lands as the stun ends instead of under it. It reserves nothing
+--     and never counts as disabled itself: a stun into a running root still goes (it stops spells too). Games
+--     170-172: our Wraithfire Blast and Frostbite went out on one laner in the same second 6 times.
+--   * A fast line stun (claimFree: Earth Spike, Impale, Burrowstrike) aimed at a free hero reserves him too: at
+--     2800 / 1600 / 2000 speed it rarely misses in lane, and a teammate's Hex, Wraithfire Blast or Frostbite ordered
+--     in that window would land under it. A delayed area stun on a free hero (Torrent, Light Strike Array, Split
+--     Earth, Ice Path) still reserves nothing: it can miss. Spear of Mars is not listed (it stuns only when it pins).
 --   * Most hero files never order a disable on a hero Fu.IsDisabled already calls disabled (they wait for the
 --     stun to end, then pay their own cast point). For a bot that holds a disable on a hero, Fu.IsDisabled
 --     (general_utils/hero_state.lua) calls that hero free once the time left is down to the bot's need, so the
@@ -99,13 +107,35 @@ Chain.DISABLES = {
 	-- delay 1.6, stun_duration 1.4.
 	kunkka_torrent = { point = true, delay = { "delay", 1.6 }, duration = { "stun_duration", 1.4 } },
 	-- Lines: speed 2800 / duration 1.3-2.2 (Earth Spike, also unit target), speed 1600 / duration 1.25-2 (Impale),
-	-- burrow_speed 2000 / burrow_duration 1.2-1.8 (Burrowstrike).
-	lion_impale = { point = true, unit = true, speed = { "speed", 2800 }, duration = { "duration", 1.3 } },
-	nyx_assassin_impale = { point = true, speed = { "speed", 1600 }, duration = { "duration", 1.25 } },
+	-- burrow_speed 2000 / burrow_duration 1.2-1.8 (Burrowstrike). claimFree: they reserve a free hero too (header).
+	lion_impale = {
+		point = true,
+		unit = true,
+		claimFree = true,
+		speed = { "speed", 2800 },
+		duration = { "duration", 1.3 },
+	},
+	nyx_assassin_impale = {
+		point = true,
+		claimFree = true,
+		speed = { "speed", 1600 },
+		duration = { "duration", 1.25 },
+	},
 	sandking_burrowstrike = {
 		point = true,
+		claimFree = true,
 		speed = { "burrow_speed", 2000 },
 		duration = { "burrow_duration", 1.2 },
+	},
+	-- Roots (holdOnly: held for a running or reserved stun, reserve nothing; header). Game files of 2026-12-11
+	-- (scripts/npc/heroes/npc_dota_hero_<name>.txt): Frostbite UNIT_TARGET, cast point 0.3, instant, duration 1.5-3;
+	-- Ensnare UNIT_TARGET, cast point 0.3, net_speed 1500, duration 2.75-5.
+	crystal_maiden_frostbite = { unit = true, holdOnly = true, duration = { "duration", 1.5 } },
+	naga_siren_ensnare = {
+		unit = true,
+		holdOnly = true,
+		speed = { "net_speed", 1500 },
+		duration = { "duration", 2.75 },
 	},
 }
 
@@ -224,6 +254,15 @@ function Chain.ClaimLeft(claim, now, me)
 		return nil
 	end
 	return math.max(0, claim.endsAt - now)
+end
+
+-- Whether a disable that goes through reserves the hero for the team: a unit-target order, a point order into a
+-- running stun, or a fast line (claimFree) on a free hero; never a root (holdOnly). running: a stun or hex was read.
+function Chain.Reserves(spec, kind, running)
+	if spec == nil or spec.holdOnly then
+		return false
+	end
+	return kind == "entity" or running == true or spec.claimFree == true
 end
 
 -- Countdown self-check: two reads of one modifier dt apart should drop by dt. Returns "yes", "no" or nil (too
@@ -574,10 +613,11 @@ function Chain.OnCast(bot, ability, target, kind)
 		stamp.untilAt = now + need + 0.5
 	end
 	-- Reserve the hero until this disable lands (the caster's own order re-issued every think keeps its first one).
-	-- Unit-target orders only, or a point order into a running stun: a skillshot on a free hero can miss, and its
-	-- reservation (up to 2.3s for Torrent) would hold a teammate's sure Hex for nothing.
+	-- Unit-target orders, a point order into a running stun, or a fast line stun (claimFree): a delayed skillshot on a
+	-- free hero can miss, and its reservation (up to 2.3s for Torrent) would hold a teammate's sure Hex for nothing.
+	-- A root (holdOnly) reserves nothing (Chain.Reserves).
 	local claim = claims[heroName]
-	local reserves = kind == "entity" or modLeft ~= nil
+	local reserves = Chain.Reserves(spec, kind, modLeft ~= nil)
 	if reserves and (claim == nil or claim.caster ~= botName or now > claim.landsAt + Chain.CLAIM_GRACE) then
 		local landsAt = now + need - Chain.MARGIN
 		claims[heroName] = {
