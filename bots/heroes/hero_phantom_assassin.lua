@@ -340,6 +340,9 @@ function X.ConsiderQ()
 				Fu.IsValid(enemyHero)
 				and Fu.CanCastOnNonMagicImmune(enemyHero)
 				and GetUnitToUnitDistance(bot, enemyHero) <= castRange + 80
+				-- Only a hero that is healing HP (game 166: six daggers on MudBot's Phantom Assassin at full HP, a clarity
+				-- or bottle restoring mana).
+				and Fu.GetHP(enemyHero) < 0.85
 				and (
 					enemyHero:HasModifier("modifier_flask_healing")
 					or enemyHero:HasModifier("modifier_clarity_potion")
