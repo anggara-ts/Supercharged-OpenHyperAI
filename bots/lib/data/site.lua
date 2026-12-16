@@ -686,10 +686,13 @@ end
 -- also make bot choose which camp to farm?"), among the allowed camps no farming ally is nearer to. An enemy camp's
 -- walk counts 1.5 times, as in GetClosestNeutralSpwan. keyOf(camp) gives a camp's key; keepKey: the camp held a
 -- moment ago, kept unless another scores 30% more. Returns the camp and { score, gold, walk, kill, type,
--- secondKey, secondScore } (nil, nil: no camp).
-Site.GetBestNeutralCamp = function(bot, camps, keyOf, keepKey)
-	local laneCreeps = #(bot:GetNearbyLaneCreeps(FarmRules.LANE_CREEP_RADIUS, true) or {})
-		+ #(bot:GetNearbyLaneCreeps(FarmRules.LANE_CREEP_RADIUS, false) or {})
+-- secondKey, secondScore } (nil, nil: no camp). laneCreeps: the lane creeps the laning-phase limit counts (nil: the
+-- ones near the bot; lane_pushed.lua passes 0: its own pushed wave is why the core leaves).
+Site.GetBestNeutralCamp = function(bot, camps, keyOf, keepKey, laneCreeps)
+	if laneCreeps == nil then
+		laneCreeps = #(bot:GetNearbyLaneCreeps(FarmRules.LANE_CREEP_RADIUS, true) or {})
+			+ #(bot:GetNearbyLaneCreeps(FarmRules.LANE_CREEP_RADIUS, false) or {})
+	end
 	local speed = bot:GetCurrentMovementSpeed()
 	local dps = bot:GetAttackDamage() / math.max(0.3, bot:GetSecondsPerAttack() or 1.7)
 	local cands, campOf = {}, {}

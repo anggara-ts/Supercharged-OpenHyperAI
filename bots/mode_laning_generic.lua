@@ -1995,6 +1995,33 @@ function PickOneAnnouncer()
 	bot.isAnnouncer = playerId == lowestBotId
 	hasPickedAnnouncer = true
 end
+-- A core leaves a lane pushed into the enemy tower for a camp, or waits at our T1 (#140, maintainer, live game 180: "lane
+-- pushed too far should pull core out of lane, like support would pull a camp"). lane_pushed.lua; [SHy-LANE]
+-- pushed-out / pushed-in. Wraps Think and GetDesireRaw here (block locals, no new chunk local or global), so their own
+-- lines stay as they are.
+do
+	local LaneThinkBase = Think
+	function Think()
+		local okPushed, handled = pcall(require(GetScriptDirectory() .. "/lib/systems/lane_pushed").Think, bot, botLane)
+		if okPushed and handled then
+			return
+		end
+		if not okPushed and not bot._lanePushedErr then
+			bot._lanePushedErr = true
+			pcall(print, string.format("[SHy-LANE] t=%.0f pushed-error error=%s", DotaTime(), tostring(handled)))
+		end
+		LaneThinkBase()
+	end
+	local LaneDesireBase = GetDesireRaw
+	function GetDesireRaw()
+		local desire = LaneDesireBase()
+		local okHold, held = pcall(require(GetScriptDirectory() .. "/lib/systems/lane_pushed").Desire, bot, desire)
+		if okHold and type(held) == "number" then
+			return held
+		end
+		return desire
+	end
+end
 -- One bot per team (the announcer) posts the welcome in team chat. The position lines go first. The language pair
 -- follows ChatRules.WELCOME_LANG_AFTER_POS seconds after the team's first one (maintainer 2026-12-07, #382), the
 -- version line WELCOME_AFTER_POS seconds after it (or WELCOME_START when none was said). Then
