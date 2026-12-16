@@ -553,11 +553,57 @@ T.test("bex rules: home under STEER_HOME_HP, barrier only when also low, or when
 		{ desire = 0.98, line = 143, age = 0, mass = true, breaks = false, what = "Mass self-disarm tag 143" },
 		{ desire = 0.98, line = 143, age = 0, shriek = true, breaks = false, what = "Shriek self-disarm tag 143" },
 		{ desire = 0.98, line = 143, age = 0, breaks = true, what = "disarmed outside Mass/Shriek still breaks" },
-		{ desire = 0.98, line = 201, age = 0, mass = true, breaks = true, what = "Mass: hard-retreat still breaks" },
+		-- #407 item 99, game 143: in the Mass the hard retreat (tags 201 / 202) breaks only under 35% HP or with 2+
+		-- enemy heroes on her.
+		{ desire = 0.98, line = 201, age = 0, mass = true, hp = 0.30, breaks = true, what = "Mass at 30% HP: breaks" },
+		{ desire = 0.98, line = 201, age = 0, mass = true, breaks = true, what = "Mass, HP unread: breaks" },
+		{
+			desire = 0.98,
+			line = 201,
+			age = 0,
+			mass = true,
+			hp = 0.95,
+			hitters = 1,
+			breaks = false,
+			what = "t=1947 95%",
+		},
+		{
+			desire = 0.98,
+			line = 201,
+			age = 0,
+			mass = true,
+			hp = 0.58,
+			hitters = 0,
+			breaks = false,
+			what = "t=2703 58%",
+		},
+		{
+			desire = 1.0,
+			line = 201,
+			age = 0,
+			mass = true,
+			hp = 0.85,
+			hitters = 2,
+			breaks = true,
+			what = "2 heroes on her",
+		},
+		{ desire = 0.98, line = 202, age = 0, mass = true, hp = 0.80, breaks = false, what = "Mass: the 202 hold too" },
+		{ desire = 0.98, line = 201, age = 0, hp = 0.95, breaks = true, what = "outside the Mass: still breaks" },
+		{ desire = 0.98, line = 201, age = 0, shriek = true, hp = 0.95, breaks = true, what = "Shriek alone: breaks" },
 	}
 	for _, read in ipairs(reads) do
 		T.eq(R.RetreatBreaksHold(read), read.breaks, read.what)
+		-- A read that breaks names no exemption (hold-break gate=-).
+		if read.breaks then
+			T.eq(R.HoldGate(read), "-", read.what .. ": gate")
+		end
 	end
+	T.eq(R.HoldGate({ line = 143, mass = true }), "self-disarm", "tag 143 in the Mass")
+	T.eq(
+		R.HoldGate({ line = 201, mass = true, hp = 0.9, hitters = 0 }),
+		"mass-ride",
+		"healthy hard retreat in the Mass"
+	)
 end)
 
 T.test(
@@ -2926,13 +2972,26 @@ T.test("bex: in the Mass she goes home on barrier only when HP is also under STE
 	T.ok(bot._castHoldUntil ~= nil and bot._castHoldUntil > 11.5, "the hold keeps the modes off on the way home")
 end)
 
-T.test("bex: game 138 - the retreat mode at 0.98 breaks the hold; in the Mass she rolls home without it", function()
-	local X, bot, moves = rollingBex()
+T.test("bex: game 143 - a healthy hard retreat (tag 201) in the Mass keeps the hold and the roll", function()
+	local X, bot = rollingBex()
 	Stub.time = 10
 	bot._retreatDesireNow, bot._retreatLineNow, bot._retreatDesireAt = 0.98, 201, 10
 	bot._castHoldUntil = 10.5
 	X.SkillsComplement()
-	T.ok(printed("hold%-break why=retreat desire=0%.98 line=201 held=true pending=%- mass=true"), "the break line")
+	T.ok(not printed("hold%-break why=retreat"), "no break at full HP with no hero on her")
+	T.ok(printed("hold%-keep why=mass%-hard%-retreat line=201 desire=0%.98 hp=1%.00 hitters=0"), "the keep line")
+	T.ok(bot._bexSteer == nil or bot._bexSteer.target ~= "fountain", "not rolling home")
+end)
+
+-- Game 138 (with tag 201 then): a retreat at 0.98 breaks the hold. Tag 184 (a unit run) stands in since game 143's
+-- fix keeps the healthy hard retreat off in the Mass.
+T.test("bex: game 138 - the retreat mode at 0.98 breaks the hold; in the Mass she rolls home without it", function()
+	local X, bot, moves = rollingBex()
+	Stub.time = 10
+	bot._retreatDesireNow, bot._retreatLineNow, bot._retreatDesireAt = 0.98, 184, 10
+	bot._castHoldUntil = 10.5
+	X.SkillsComplement()
+	T.ok(printed("hold%-break why=retreat desire=0%.98 line=184 held=true pending=%- mass=true"), "the break line")
 	T.eq(bot._bexSteer.target, "fountain", "home")
 	T.ok(printed("howling%-mass%-steer target=fountain .* why=home .* home=retreat"), "home=retreat")
 	T.eq(bot._castHoldUntil, nil, "no hold: the retreat mode drives her")

@@ -1373,16 +1373,52 @@ end
 -- no order waiting for one (dropped), and in The Howling Mass the steer goes home (BexRules.SteerHomeWhy "retreat").
 -- Called from the outpost mode's desire (bot._bexRetreatBreak) and from X.MassTick. [SHy-BEX] hold-break once per
 -- break: the retreat desire, its tag (line=), and what it ended.
+-- Enemy heroes on her now: those that hit her in the last 1.5s or have her as their attack target (BexRules.MassRidesHardRetreat).
+function X.HeroHitters()
+	local count = 0
+	for _, enemy in pairs(Fu.GetNearbyHeroes(bot, 1200, true, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(enemy) and (bot:WasRecentlyDamagedByHero(enemy, 1.5) or enemy:GetAttackTarget() == bot) then
+			count = count + 1
+		end
+	end
+	return count
+end
+
 function X.RetreatBreak()
 	local now = DotaTime()
-	local breaks = BexRules.RetreatBreaksHold({
+	local read = {
 		desire = bot._retreatDesireNow,
 		line = bot._retreatLineNow,
 		age = now - (bot._retreatDesireAt or -99),
 		-- Own Shriek / Howling Mass self-disarm must not break the hold (#406, match 9142687804).
 		mass = bot:HasModifier(MASS_MODIFIER) == true,
 		shriek = bot._bexShriek ~= nil,
-	})
+		hp = Fu.GetHP(bot),
+	}
+	-- The hard retreat in the Mass (#407 item 99, game 143): counted only when it would matter.
+	read.hitters = 0
+	if read.mass and BexRules.RETREAT_HARD[read.line or -1] then
+		read.hitters = X.HeroHitters()
+		if
+			BexRules.MassRidesHardRetreat(read)
+			and (read.desire or 0) >= BexRules.RETREAT_BREAK
+			and now >= (bot._bexRideLogAt or -99)
+		then
+			bot._bexRideLogAt = now + 3
+			pcall(
+				print,
+				string.format(
+					"[SHy-BEX] t=%.0f bex hold-keep why=mass-hard-retreat line=%s desire=%.2f hp=%.2f hitters=%d",
+					now,
+					tostring(read.line),
+					read.desire or 0,
+					read.hp,
+					read.hitters
+				)
+			)
+		end
+	end
+	local breaks = BexRules.RetreatBreaksHold(read)
 	if not breaks then
 		return now < (bot._bexBreakUntil or -1)
 	end
@@ -1400,7 +1436,7 @@ function X.RetreatBreak()
 	pcall(
 		print,
 		string.format(
-			"[SHy-BEX] t=%.0f bex hold-break why=retreat desire=%.2f line=%s held=%s pending=%s mass=%s shriek=%s hp=%.2f",
+			"[SHy-BEX] t=%.0f bex hold-break why=retreat desire=%.2f line=%s held=%s pending=%s mass=%s shriek=%s hp=%.2f hitters=%d gate=%s",
 			now,
 			bot._retreatDesireNow or 0,
 			tostring(bot._retreatLineNow or "-"),
@@ -1408,7 +1444,9 @@ function X.RetreatBreak()
 			pending ~= nil and pending.kind .. ":" .. tostring(pending.why) or "-",
 			tostring(bot:HasModifier(MASS_MODIFIER) == true),
 			bot._bexShriek ~= nil and tostring(bot._bexShriek.why) or "-",
-			Fu.GetHP(bot)
+			Fu.GetHP(bot),
+			read.hitters,
+			BexRules.HoldGate(read)
 		)
 	)
 	return true

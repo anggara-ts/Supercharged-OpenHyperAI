@@ -1033,6 +1033,34 @@ BexRules.RETREAT_BREAK_HOLD = 3.0
 BexRules.RETREAT_NOT_DANGER = { [388] = true }
 -- Tag 143 in mode_retreat_generic.lua: IsDisarmed() with enemies near. Own Shriek / Mass self-disarm only.
 BexRules.RETREAT_SELF_DISARM = { [143] = true }
+-- Tags 201 / 202 in mode_retreat_generic.lua: the hard retreat (HardRetreatDesire: over-attack under 60% HP, healthy
+-- but outnumbered, and their 2-3s holds). Game 143 (#407 item 99): in The Howling Mass it broke the hold and rolled her
+-- home 4 times at 58-95% HP (t=1324, 1947, 2079, 2703; 2703 three seconds after a Mass Shriek), while rolling into a
+-- group is what the Mass is for. In the Mass it no longer breaks the hold unless her HP is under MASS_STAY_HP or
+-- MASS_STAY_HITTERS or more enemy heroes hit her (coordinator, 2026-12-16). Outside the Mass it still breaks.
+BexRules.RETREAT_HARD = { [201] = true, [202] = true }
+BexRules.MASS_STAY_HP = 0.35
+BexRules.MASS_STAY_HITTERS = 2
+-- Which hold exemption a retreat read falls under: "self-disarm" (tag 143 in the Mass or her Shriek), "mass-ride" (a
+-- healthy hard retreat in the Mass), or "-". [SHy-BEX] hold-break prints it as gate=; a break with gate= other than "-"
+-- would be a bug (#407 item 99).
+function BexRules.HoldGate(o)
+	if BexRules.RETREAT_SELF_DISARM[o.line or -1] and (o.mass == true or o.shriek == true) then
+		return "self-disarm"
+	end
+	if BexRules.MassRidesHardRetreat(o) then
+		return "mass-ride"
+	end
+	return "-"
+end
+-- In the Mass a hard-retreat read is kept off: true when the read is a hard retreat she rides out. o: line, mass, hp,
+-- hitters (enemy heroes that hit her in the last 1.5s or attack her now).
+function BexRules.MassRidesHardRetreat(o)
+	return BexRules.RETREAT_HARD[o.line or -1] == true
+		and o.mass == true
+		and (o.hp or 0) >= BexRules.MASS_STAY_HP
+		and (o.hitters or 0) < BexRules.MASS_STAY_HITTERS
+end
 function BexRules.RetreatBreaksHold(o)
 	if (o.age or math.huge) > BexRules.RETREAT_BREAK_FRESH then
 		return false
@@ -1041,6 +1069,9 @@ function BexRules.RetreatBreaksHold(o)
 		return false
 	end
 	if BexRules.RETREAT_SELF_DISARM[o.line or -1] and (o.mass == true or o.shriek == true) then
+		return false
+	end
+	if BexRules.MassRidesHardRetreat(o) then
 		return false
 	end
 	return (o.desire or 0) >= BexRules.RETREAT_BREAK
