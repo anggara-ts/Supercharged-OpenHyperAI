@@ -84,3 +84,12 @@ T.test("walk safety: segment distance", function()
 	d = R.SegmentDist(P(3, 4), P(0, 0), P(0, 0))
 	T.near(d, 5, 1e-6)
 end)
+
+T.test("walk safety: a lone hero near the way does not stop a walk with an ally along (game 180)", function()
+	local R = rules()
+	local enemies = { P(5000, -5000) }
+	T.eq(R.PathRisk(P(4000, -6000), P(6000, -4000), enemies, nil, nil, false, 2), nil, "1 enemy vs 2 of us")
+	T.eq(R.PathRisk(P(4000, -6000), P(6000, -4000), enemies, nil, nil, false, 1), "path-hero", "alone")
+	enemies[2] = P(5200, -4800)
+	T.eq(R.PathRisk(P(4000, -6000), P(6000, -4000), enemies, nil, nil, false, 2), "path-hero", "2 vs 2")
+end)

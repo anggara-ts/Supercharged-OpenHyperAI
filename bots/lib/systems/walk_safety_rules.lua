@@ -11,8 +11,11 @@
 local Rules = {}
 
 -- An enemy hero this close to the straight way bot -> goal, between the two or nearer the goal than the bot, makes it
--- unsafe ("path-hero").
+-- unsafe ("path-hero") when such heroes are at least as many as our heroes with the bot (ALLY_RADIUS, the bot
+-- included). Game 180: with any one hero blocking, supports planted 2 wards before 10:00 (game 179: 7) and logged 114
+-- path-hero skips, mostly a lone laner near the way to a spot on our side while the lane partner walked along.
 Rules.HERO_PATH = 900
+Rules.ALLY_RADIUS = 1200
 -- The goal lies past our lane front (farther from our own ancient than the front) by more than this ...
 Rules.FRONT_PAST = 300
 -- ... while an enemy hero stands this close to our front: the walk crosses their side of the lane fight ("path-front").
@@ -53,16 +56,21 @@ end
 --   ourBase     our ancient (nil: no front check). Measured from our side: a jungle spot beside the lane is not
 --               "past the front" (a straight line to the enemy ancient would say it is).
 --   spotEnemySide  the goal is a spot on the enemy's side (ward spots)
-function Rules.PathRisk(bot, goal, enemies, front, ourBase, spotEnemySide)
+--   allies      our heroes within ALLY_RADIUS of the bot, the bot included (nil: 1)
+function Rules.PathRisk(bot, goal, enemies, front, ourBase, spotEnemySide, allies)
 	local toGoal = Dist(bot, goal)
+	local onPath = 0
 	for _, e in ipairs(enemies or {}) do
 		if spotEnemySide and Dist(e, goal) <= Rules.SPOT_HERO then
 			return "spot-hero"
 		end
 		local d, t = Rules.SegmentDist(e, bot, goal)
 		if d <= Rules.HERO_PATH and ((t > 0 and t < 1) or Dist(e, goal) < toGoal) then
-			return "path-hero"
+			onPath = onPath + 1
 		end
+	end
+	if onPath >= 1 and onPath >= (allies or 1) then
+		return "path-hero"
 	end
 	if front ~= nil and ourBase ~= nil then
 		if Dist(goal, ourBase) > Dist(front, ourBase) + Rules.FRONT_PAST then

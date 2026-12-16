@@ -69,13 +69,25 @@ end
 
 -- What the risk check reads once per call: the bot, the enemy heroes, our lane front and our base.
 local function Context(bot)
-	return { me = Point(bot:GetLocation()), enemies = Enemies(), front = (Front(bot)), base = OurBase() }
+	local allies = 1
+	for _, ally in pairs(bot:GetNearbyHeroes(Rules.ALLY_RADIUS, false, BOT_MODE_NONE) or {}) do
+		if ally ~= bot and ally:IsAlive() and not ally:IsIllusion() then
+			allies = allies + 1
+		end
+	end
+	return {
+		me = Point(bot:GetLocation()),
+		enemies = Enemies(),
+		front = (Front(bot)),
+		base = OurBase(),
+		allies = allies,
+	}
 end
 
 -- The walk's risk to a goal (a Vector), or nil. ctx: Context(bot), or nil to read it now.
 function M.Risk(bot, goal, enemySide, ctx)
 	ctx = ctx or Context(bot)
-	return Rules.PathRisk(ctx.me, Point(goal), ctx.enemies, ctx.front, ctx.base, enemySide)
+	return Rules.PathRisk(ctx.me, Point(goal), ctx.enemies, ctx.front, ctx.base, enemySide, ctx.allies)
 end
 
 -- Ward spots (as Ward.* return them: { location =, side = }) without the risky ones; a risky spot stays out for
