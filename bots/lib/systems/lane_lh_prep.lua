@@ -12,7 +12,10 @@
 -- enemy lane creep that would target him there (no target, the bot, or the creep he goes for), the 2-creep gate counts
 -- the creeps on him within 900 (as the creep-aggro step) instead of 500, and a bot standing past the creep (farther from
 -- our fountain) gets its spot on our side of the creep.
--- [SHy-LANE] t= <hero> lh-prep creep= kind=lh|deny hp= dist= safe=yes|part nearest= creeps= pad=
+-- Live game 178 (maintainer, 11:36): the pick is the candidate that dies soonest, not the nearest (lane_lh_prep_rules.lua
+-- PickSoonest: a deny needs to die DENY_MARGIN s sooner than the best last hit; a creep nobody hits is left while another
+-- one takes damage), and a second candidate within COVER_DIST of it pulls the spot toward it (CoverSpot).
+-- [SHy-LANE] t= <hero> lh-prep creep= kind=lh|deny hp= dist= safe=yes|part nearest= creeps= pad= pick= death= cover=
 --   on a change of creep (or safe=), at most every 3 s per bot; hp: the creep's HP share, dist: bot to creep,
 --   nearest: the nearest visible enemy hero's distance to the spot (-1: none); creeps: enemy lane creeps that would
 --   target the bot at the edge spot itself (safe=part when it was moved back for them or a hero); pad: the margin kept
@@ -37,7 +40,50 @@ local function shortName(name)
 	return name
 end
 
-local function addCreeps(list, units, bot, creeps, kind, attackRange, enemyTower, inExitZone)
+-- The units hitting something near the bot, once per think: { target, dps } (attack damage over seconds per attack;
+-- armor left out, the same for every candidate of one kind). Lane creeps of both sides, the enemy heroes near and the
+-- towers within TOWER_SCAN. Compared by == with each candidate (unit handles are not used as table keys).
+local TOWER_SCAN = 1200
+local function attackers(bot, ctx)
+	local list = {}
+	local function add(unit)
+		if Fu.IsValid(unit) then
+			local target = unit:GetAttackTarget()
+			if target ~= nil and Fu.IsValid(target) then
+				list[#list + 1] =
+					{ target = target, dps = unit:GetAttackDamage() / math.max(0.1, unit:GetSecondsPerAttack()) }
+			end
+		end
+	end
+	for _, unit in pairs(ctx.allyCreeps or {}) do
+		add(unit)
+	end
+	for _, unit in pairs(ctx.enemyCreeps or {}) do
+		add(unit)
+	end
+	for _, unit in pairs(ctx.enemies or {}) do
+		add(unit)
+	end
+	for _, unit in pairs(bot:GetNearbyTowers(TOWER_SCAN, false) or {}) do
+		add(unit)
+	end
+	for _, unit in pairs(bot:GetNearbyTowers(TOWER_SCAN, true) or {}) do
+		add(unit)
+	end
+	return list
+end
+
+local function dpsOn(creep, hitters)
+	local dps = 0
+	for _, hit in ipairs(hitters) do
+		if hit.target == creep then
+			dps = dps + hit.dps
+		end
+	end
+	return dps
+end
+
+local function addCreeps(list, units, bot, creeps, kind, attackRange, enemyTower, inExitZone, hitters)
 	local fountain = Fu.GetTeamFountain()
 	local botToFountain = GetUnitToLocationDistance(bot, fountain)
 	for _, creep in pairs(creeps or {}) do
@@ -52,8 +98,13 @@ local function addCreeps(list, units, bot, creeps, kind, attackRange, enemyTower
 				Rules.SpotDist(attackRange, creep:GetBoundingRadius(), bot:GetBoundingRadius())
 			)
 			units[#units + 1] = { creep = creep, spot = spot }
+			local loc = creep:GetLocation()
 			list[#list + 1] = {
 				kind = kind,
+				x = loc.x,
+				y = loc.y,
+				-- Only a creep under half HP (or a short-range bot's last hit) can be picked: the others skip the scan.
+				dps = (Fu.GetHP(creep) < Rules.PREP_HP or kind == "lh") and dpsOn(creep, hitters) or 0,
 				hp = creep:GetHealth(),
 				hpShare = Fu.GetHP(creep),
 				dist = GetUnitToUnitDistance(bot, creep),
@@ -125,8 +176,9 @@ function X.Think(bot, ctx)
 		enemyTower = nil
 	end
 	local list, units = {}, {}
-	addCreeps(list, units, bot, ctx.enemyCreeps, "lh", ctx.attackRange, enemyTower, ctx.inExitZone)
-	addCreeps(list, units, bot, ctx.allyCreeps, "deny", ctx.attackRange, enemyTower, ctx.inExitZone)
+	local hitters = attackers(bot, ctx)
+	addCreeps(list, units, bot, ctx.enemyCreeps, "lh", ctx.attackRange, enemyTower, ctx.inExitZone, hitters)
+	addCreeps(list, units, bot, ctx.allyCreeps, "deny", ctx.attackRange, enemyTower, ctx.inExitZone, hitters)
 	local s = { shortRange = LaneTowerRules.IsShortRange(ctx.attackRange), damage = ctx.damage }
 	local heroes = {}
 	local nearest = nil
@@ -142,8 +194,9 @@ function X.Think(bot, ctx)
 	-- tried (a few creeps at most): a deny next to the creep fight must not cancel the step-up to a last hit.
 	local scan = nil
 	local index, target, creeps, edge, place, heroPad = nil, nil, nil, nil, nil, nil
+	local pickWhy, pickDeath, cover = nil, nil, "no"
 	while true do
-		index = Rules.Pick(list, s)
+		index, pickWhy, pickDeath = Rules.PickSoonest(list, s)
 		if index == nil then
 			bot._lhPrepCreep = nil
 			return false
@@ -153,6 +206,19 @@ function X.Think(bot, ctx)
 			scan = scan or scanCreeps(bot)
 			creeps = creepThreats(bot, scan, target.creep)
 			edge = { x = target.spot.x, y = target.spot.y }
+			cover = "no"
+			-- A second candidate next to it: stand where both are in reach (game 178: the melee clash line).
+			local other = Rules.Partner(list, index, s)
+			if other ~= nil then
+				local picked = list[index]
+				edge = Rules.CoverSpot(
+					edge,
+					{ x = picked.x, y = picked.y },
+					{ x = list[other].x, y = list[other].y },
+					(ctx.attackRange or 0) + Rules.COVER_REACH_PAD
+				)
+				cover = "yes"
+			end
 			heroPad = Rules.HeroPad(ctx.attackRange, list[index].kind, Fu.GetHP(bot))
 			place = Rules.SafeSpot(botPoint, edge, heroes, creeps, heroPad)
 			if place ~= nil then
@@ -177,7 +243,7 @@ function X.Think(bot, ctx)
 		pcall(
 			print,
 			string.format(
-				"[SHy-LANE] t=%.0f %s lh-prep creep=%s kind=%s hp=%.2f dist=%d safe=%s nearest=%d creeps=%d pad=%d",
+				"[SHy-LANE] t=%.0f %s lh-prep creep=%s kind=%s hp=%.2f dist=%d safe=%s nearest=%d creeps=%d pad=%d pick=%s death=%.1f cover=%s",
 				now,
 				shortName(bot:GetUnitName()),
 				shortName(target.creep:GetUnitName()),
@@ -187,7 +253,10 @@ function X.Think(bot, ctx)
 				place.safe,
 				nearest ~= nil and math.floor(nearest) or -1,
 				Rules.CreepsAt(edge, creeps),
-				heroPad or Rules.SAFE_PAD
+				heroPad or Rules.SAFE_PAD,
+				pickWhy or "-",
+				pickDeath or -1,
+				cover
 			)
 		)
 	end

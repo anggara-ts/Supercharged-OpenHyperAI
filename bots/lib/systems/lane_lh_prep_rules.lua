@@ -26,6 +26,11 @@ PrepRules.IN_RANGE_PAD = 50
 -- of free ground between the two hulls.
 PrepRules.MIN_GAP = 60
 
+local function dist2(ax, ay, bx, by)
+	local dx, dy = ax - bx, ay - by
+	return math.sqrt(dx * dx + dy * dy)
+end
+
 -- Distance from the creep's center to the spot. attackRange, creepBound, heroBound: GetAttackRange and the two units'
 -- GetBoundingRadius.
 function PrepRules.SpotDist(attackRange, creepBound, heroBound)
@@ -85,6 +90,134 @@ function PrepRules.Pick(creeps, s)
 	return best
 end
 
+-- Which creep to stand by (maintainer, live game 178 11:36: "WK also stand far behind melee creep; near ranged/siege
+-- creep. and not coming to dying creep for last hit"). Game 178 t=689-702: Wraith King's lh-prep took the nearest
+-- creep, our siege creep at 39% (`lh-prep creep=goodguys_siege kind=deny dist=439`), and stood by it 5.8 s while two
+-- enemy creeps died at the melee line 760 away (`walk-skip why=too-late dist=760/762`). Now the candidate that dies
+-- soonest (its HP over the damage per second its attackers put on it, creep.dps) is taken; a deny counts DENY_MARGIN s
+-- later than it is, so it wins only when it dies that much sooner than the best last hit. A candidate nobody hits
+-- (dps 0) is left while another one takes damage; with no damage on any of them the nearest one stays the pick.
+PrepRules.DENY_MARGIN = 1.5
+
+local function isCandidate(creep, s)
+	local low = (creep.hpShare or 1) < PrepRules.PREP_HP
+	if not low and s ~= nil and s.shortRange and creep.kind == "lh" then
+		low = (creep.hp or math.huge) <= (s.damage or 0) * PrepRules.SHORT_HITS
+	end
+	return low and (creep.hp or 0) > 0 and not creep.nearTower and not creep.blocked
+end
+
+-- Seconds until the creep dies to the damage on it now (nil: nobody hits it).
+function PrepRules.Death(creep)
+	if (creep.dps or 0) <= 0 then
+		return nil
+	end
+	return (creep.hp or 0) / creep.dps
+end
+
+local function effectiveDeath(creep)
+	local death = PrepRules.Death(creep)
+	if death == nil then
+		return nil
+	end
+	return death + (creep.kind == "deny" and PrepRules.DENY_MARGIN or 0)
+end
+
+-- creeps: as Pick, plus dps (damage per second on it now, 0 or nil: none). Returns index, why, death:
+-- why "only" (one candidate), "soonest" (dies first, deny margin counted), "lh-first" (a deny dies sooner but not by
+-- DENY_MARGIN, so the last hit is taken), "nearest" (no candidate takes damage: the old nearest pick); death: the
+-- pick's seconds to die (nil: not hit). nil when there is no candidate.
+function PrepRules.PickSoonest(creeps, s)
+	local list = {}
+	local anyDamage = false
+	for index, creep in ipairs(creeps or {}) do
+		if isCandidate(creep, s) then
+			list[#list + 1] = index
+			if (creep.dps or 0) > 0 then
+				anyDamage = true
+			end
+		end
+	end
+	if #list == 0 then
+		return nil
+	end
+	if #list == 1 then
+		return list[1], "only", PrepRules.Death(creeps[list[1]])
+	end
+	if not anyDamage then
+		local best = PrepRules.Pick(creeps, s)
+		return best, "nearest", nil
+	end
+	local best, bestEff, rawBest, rawDeath = nil, math.huge, nil, math.huge
+	for _, index in ipairs(list) do
+		local creep = creeps[index]
+		local eff = effectiveDeath(creep)
+		if eff ~= nil then
+			if eff < bestEff or (eff == bestEff and (creep.dist or 0) < (creeps[best].dist or 0)) then
+				best, bestEff = index, eff
+			end
+			local death = PrepRules.Death(creep)
+			if death < rawDeath then
+				rawBest, rawDeath = index, death
+			end
+		end
+	end
+	local why = "soonest"
+	if rawBest ~= best and creeps[rawBest].kind == "deny" and creeps[best].kind == "lh" then
+		why = "lh-first"
+	end
+	return best, why, PrepRules.Death(creeps[best])
+end
+
+-- A second candidate this close to the pick (creep centers) is covered from one spot (game 178: the melee clash line).
+PrepRules.COVER_DIST = 450
+-- The spot moves toward the other creep in these steps, at most half the way, while the pick stays within the bot's
+-- attack range + COVER_REACH_PAD of it.
+PrepRules.COVER_STEP = 25
+PrepRules.COVER_REACH_PAD = 60
+
+-- The other candidate to cover with the pick: the soonest-dying one (deny margin counted; any candidate when no damage
+-- info) within COVER_DIST of the picked creep. creeps need x, y. Returns its index or nil.
+function PrepRules.Partner(creeps, pick, s)
+	local picked = creeps[pick]
+	if picked == nil or picked.x == nil then
+		return nil
+	end
+	local best, bestEff = nil, math.huge
+	for index, creep in ipairs(creeps or {}) do
+		if index ~= pick and creep.x ~= nil and isCandidate(creep, s) then
+			if dist2(creep.x, creep.y, picked.x, picked.y) <= PrepRules.COVER_DIST then
+				local eff = effectiveDeath(creep) or (1000 + (creep.dist or 0))
+				if eff < bestEff then
+					best, bestEff = index, eff
+				end
+			end
+		end
+	end
+	return best
+end
+
+-- The spot pulled from spot toward the other creep (other: { x, y }), at most half the way, keeping the picked creep
+-- (picked: { x, y }) within reach (the bot's attack range + COVER_REACH_PAD). A spot already out of reach stays.
+function PrepRules.CoverSpot(spot, picked, other, reach)
+	local total = dist2(spot.x, spot.y, other.x, other.y)
+	if total <= PrepRules.COVER_STEP or dist2(spot.x, spot.y, picked.x, picked.y) > reach then
+		return { x = spot.x, y = spot.y }
+	end
+	local ux, uy = (other.x - spot.x) / total, (other.y - spot.y) / total
+	local best = { x = spot.x, y = spot.y }
+	local moved = PrepRules.COVER_STEP
+	while moved <= total / 2 do
+		local x, y = spot.x + ux * moved, spot.y + uy * moved
+		if dist2(x, y, picked.x, picked.y) > reach then
+			break
+		end
+		best = { x = x, y = y }
+		moved = moved + PrepRules.COVER_STEP
+	end
+	return best
+end
+
 -- The pad kept past an enemy hero's attack range: 0 for a melee bot (botRange <= MELEE_RANGE) going for a last hit
 -- (kind "lh") at MELEE_PAD_HP or more, else SAFE_PAD.
 function PrepRules.HeroPad(botRange, kind, hp)
@@ -97,11 +230,6 @@ end
 -- How far an enemy hero with this attack range must stay from the spot (pad: HeroPad, nil: SAFE_PAD).
 function PrepRules.HeroNeed(range, pad)
 	return math.max(range or 0, PrepRules.MELEE_REACH) + (pad or PrepRules.SAFE_PAD)
-end
-
-local function dist2(ax, ay, bx, by)
-	local dx, dy = ax - bx, ay - by
-	return math.sqrt(dx * dx + dy * dy)
 end
 
 -- How far an enemy lane creep that would target the bot must stay from the spot (acquire: its acquisition range).

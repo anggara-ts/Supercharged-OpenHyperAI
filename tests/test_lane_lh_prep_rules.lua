@@ -142,3 +142,57 @@ T.test("lh-prep: a melee last hit keeps only the enemy hero's range above 60% HP
 	T.eq(R.SafeSpot(bot, spot, lion, {}, 0).safe, "yes")
 	T.eq(R.SafeSpot(bot, spot, lion, {}).safe, "part")
 end)
+
+T.test("lh prep: the soonest-dying candidate, not the nearest (live game 178, 11:36)", function()
+	local R = rules()
+	local s = { shortRange = false, damage = 60 }
+	-- Game 178 t=689: our siege creep at 39% next to Wraith King, nobody hitting it; an enemy melee creep at the
+	-- clash line 760 away dying in ~1.2 s.
+	local siege = creep("deny", 0.39, 439, { dps = 0 })
+	local melee = creep("lh", 0.30, 760, { dps = 130 })
+	local index, why = R.PickSoonest({ siege, melee }, s)
+	T.eq(index, 2, "the dying last hit, not the creep nobody hits")
+	T.eq(why, "soonest")
+	-- A deny that dies 1 s sooner than the last hit loses to it (DENY_MARGIN 1.5).
+	local deny = creep("deny", 0.30, 300, { hp = 100, dps = 100 }) -- 1.0 s
+	local lh = creep("lh", 0.30, 600, { hp = 200, dps = 100 }) -- 2.0 s
+	index, why = R.PickSoonest({ deny, lh }, s)
+	T.eq(index, 2, "last hit first")
+	T.eq(why, "lh-first")
+	-- 2 s sooner: the deny wins.
+	local lateLh = creep("lh", 0.30, 600, { hp = 300, dps = 100 }) -- 3.0 s
+	index, why = R.PickSoonest({ deny, lateLh }, s)
+	T.eq(index, 1, "a much sooner deny")
+	T.eq(why, "soonest")
+end)
+
+T.test("lh prep: no damage on any candidate keeps the nearest; one candidate is 'only'", function()
+	local R = rules()
+	local s = { shortRange = false, damage = 60 }
+	local index, why = R.PickSoonest({ creep("lh", 0.4, 700), creep("deny", 0.45, 500) }, s)
+	T.eq(index, 2)
+	T.eq(why, "nearest")
+	index, why = R.PickSoonest({ creep("lh", 0.6, 300), creep("lh", 0.4, 700, { dps = 50 }) }, s)
+	T.eq(index, 2)
+	T.eq(why, "only")
+	T.eq(R.PickSoonest({ creep("lh", 0.6, 300) }, s), nil, "no candidate")
+	T.eq(R.PickSoonest({ creep("lh", 0.3, 300, { nearTower = true, dps = 90 }) }, s), nil, "by an enemy tower")
+end)
+
+T.test("lh prep: a second candidate within 450 pulls the spot toward it, the pick stays in reach", function()
+	local R = rules()
+	local s = { shortRange = false, damage = 60 }
+	local a = creep("lh", 0.3, 300, { x = 0, y = 0, dps = 100 })
+	local b = creep("lh", 0.4, 500, { x = 300, y = 0, dps = 50 })
+	local far = creep("lh", 0.4, 900, { x = 900, y = 0, dps = 200 })
+	T.eq(R.Partner({ a, b, far }, 1, s), 2, "the near one, not the one 900 away")
+	T.eq(R.Partner({ a, far }, 1, s), nil)
+	-- Melee spot 100 from creep a, on the far side from b; reach 150 + 60.
+	local spot = R.CoverSpot({ x = -100, y = 0 }, { x = 0, y = 0 }, { x = 300, y = 0 }, 210)
+	T.ok(spot.x > -100, "moved toward b")
+	T.ok(math.abs(spot.x) <= 210, "a stays within reach")
+	T.ok(spot.x <= 100, "at most half the way")
+	-- A spot already out of reach does not move.
+	local stay = R.CoverSpot({ x = -500, y = 0 }, { x = 0, y = 0 }, { x = 300, y = 0 }, 210)
+	T.eq(stay.x, -500)
+end)
