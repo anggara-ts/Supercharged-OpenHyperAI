@@ -27,7 +27,7 @@ CoverRules.SAFE_SECS = 2
 -- of the time: without it a cover that ended on the cap or on the safe timer would start again at once).
 CoverRules.REARM_SECS = 6
 -- No cover into the enemy tower: the bot or the enemy hero it would attack within this of an enemy tower (tower
--- attack range 700, plus a step).
+-- attack range 700: scripts/npc/npc_units.txt, npc_dota_goodguys_tower1_top "AttackRange" "700", 7.42; plus a step).
 CoverRules.DIVE_RADIUS = 900
 -- And at the latest after this long (a new start may follow at once if the ally is still engaged).
 CoverRules.MAX_SECS = 12
