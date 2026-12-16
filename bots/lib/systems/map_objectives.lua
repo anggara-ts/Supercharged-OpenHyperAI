@@ -1504,7 +1504,7 @@ function MapObjectives.ThinkObjective(bot, loc, kind)
 		local LotusBoard = require(GetScriptDirectory() .. "/lib/systems/lotus_board")
 		local haveNow = LotusCharges(bot)
 		if bot._lotusBoardHave ~= nil and haveNow ~= bot._lotusBoardHave then
-			LotusBoard.NoteTaken(GetTeam(), loc, DotaTime())
+			LotusBoard.NoteTaken(GetTeam(), loc, DotaTime(), MapObjectives.LotusInterval())
 			bot._lotusBoardTook = true
 		end
 		bot._lotusBoardHave = haveNow

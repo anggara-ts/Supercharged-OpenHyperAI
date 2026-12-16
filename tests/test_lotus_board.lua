@@ -46,7 +46,8 @@ T.test("lotus board: a stand that ends writes the check; nothing found while one
 	local rec = B.Get(2, pool)
 	T.eq(rec.foesAt, 366)
 	T.eq(rec.seenAt, nil, "out of sight: not seen")
-	B.NoteTaken(2, pool, 545)
+	B.NoteTaken(2, pool, 545, INTERVAL)
+	T.eq(rec.count, 2, "never checked at 9:05: 3 expected, one taken")
 	B.NoteEmpty(2, pool, 547, INTERVAL, true)
 	T.eq(rec.takenAt, 545)
 	T.eq(rec.count, 0)
@@ -107,4 +108,15 @@ T.test("lotus check-in: one hero per pool (claim), the claim runs out", function
 	f.me = 1
 	f.now = 400 + B.CLAIM_FOR + 0.1
 	T.eq(B.CheckIn(f), true, "claim ran out")
+end)
+
+T.test("lotus board: a take cut short does not read as an enemy take on the next stand", function()
+	local B = board()
+	local pool = { x = 7504, y = -4405 }
+	local rec = B.Get(2, pool)
+	rec.count, rec.checkedAt = 0, 366
+	B.NoteTaken(2, pool, 545, INTERVAL)
+	T.eq(rec.count, 0, "the 9:00 lotus taken")
+	B.NoteEmpty(2, pool, 600, INTERVAL, false)
+	T.eq(rec.goneAt, nil, "nothing expected: not gone to the enemy")
 end)

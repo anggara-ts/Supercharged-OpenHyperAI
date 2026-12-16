@@ -5,10 +5,10 @@
 --
 -- A record (per team, per side):
 --   side       "top" | "bottom"
---   checkedAt  DotaTime() of our last check: a stand in the pool that ended (a take whose pickups stopped, or nothing
---              to take). The stock cannot be read (the pool unit's modifiers flood a developer warning in fog,
+--   checkedAt  DotaTime() of our last check: a pickup there, or a stand in the pool that ended (nothing more to take). The stock cannot be read (the pool unit's modifiers flood a developer warning in fog,
 --              MapObjectives.LotusCountOnUnit), so seeing the pool tells nothing about it; only a stand does.
---   count      lotuses known in the pool at checkedAt (0 after a stand), or nil when never checked
+--   count      lotuses estimated in the pool at checkedAt (0 after a stand, the estimate - 1 after a pickup), or nil
+--              when never checked
 --   seenAt     DotaTime() when one of our heroes last saw the pool (its spot visible, or a hero within SEEN_DIST)
 --   takenAt    when one of our heroes last took a lotus there
 --   goneAt     when one of our stands found nothing while the estimate said there was one (an enemy took it)
@@ -173,10 +173,13 @@ function LotusBoard.NoteSeen(team, loc, now, seen, foes)
 	return rec
 end
 
--- One of our heroes picked up a lotus at the pool.
-function LotusBoard.NoteTaken(team, loc, now)
+-- One of our heroes picked up a lotus at the pool: one fewer than the estimate, counted as a check (a stand cut short
+-- after a take, by a fight or a retreat, does not leave the next stand reading our take as an enemy's).
+function LotusBoard.NoteTaken(team, loc, now, interval)
 	local rec = LotusBoard.Get(team, loc)
 	if rec ~= nil then
+		rec.count = math.max(0, LotusBoard.ExpectedStock(rec, now, interval) - 1)
+		rec.checkedAt = now
 		rec.takenAt = now
 	end
 	return rec
