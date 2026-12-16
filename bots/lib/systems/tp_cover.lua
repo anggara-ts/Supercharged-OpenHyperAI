@@ -9,8 +9,9 @@
 -- Logs:
 --   [SHy-TP] t= <hero> tp-cover ally= enemies= allyHp= ttd= land=x,y landToAlly= dist=   the decision (5 s throttle)
 --   [SHy-TP] t= <hero> tp-cover-skip why= ally= ...   a gate blocked while a core of ours was engaged (8 s throttle)
---   [SHy-TP] t= <hero> tp-cover-result ally= alive=yes|no enemyDied=yes|no after= helperToAlly=   RESULT_AFTER s
---     after the channel ends
+--   [SHy-TP] t= <hero> tp-cover-result ally= tp=done alive=yes|no enemyDied=yes|no after= helperToAlly=
+--     RESULT_AFTER s after the helper arrives at the landing; tp=cancelled when it is not there ARRIVE_WAIT s after
+--     the cast. M.Tick runs every think (ItemUsageThink), not only with the throttled TP rule.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/tp_cover_rules")
 
@@ -85,14 +86,31 @@ local function SkipLog(bot, now, why, ally, extra)
 	Log("[SHy-TP] t=%.0f %s tp-cover-skip why=%s ally=%s%s", now, HeroName(bot), why, HeroName(ally), extra or "")
 end
 
--- The result line for this bot's last cover, once its time has come.
+-- The result line for this bot's last cover, once its time has come (every think, from ItemUsageThink).
 function M.Tick(bot)
 	local cover = bot._tpCover
 	if cover == nil then
 		return
 	end
 	local now = DotaTime()
-	if now < cover.castAt + cover.channel + Rules.RESULT_AFTER then
+	local step = Rules.ResultStep(cover, now, GetUnitToLocationDistance(bot, cover.landing))
+	if step == "arrived" then
+		cover.arrivedAt = now
+		return
+	end
+	if step == "cancelled" then
+		bot._tpCover = nil
+		Log(
+			"[SHy-TP] t=%.0f %s tp-cover-result ally=%s tp=cancelled after=%.0f helperToLanding=%d",
+			now,
+			HeroName(bot),
+			cover.name,
+			now - cover.castAt,
+			math.floor(GetUnitToLocationDistance(bot, cover.landing))
+		)
+		return
+	end
+	if step ~= "result" then
 		return
 	end
 	bot._tpCover = nil
@@ -106,15 +124,33 @@ function M.Tick(bot)
 	end
 	local helperToAlly = alive and GetUnitToUnitDistance(bot, cover.ally) or -1
 	Log(
-		"[SHy-TP] t=%.0f %s tp-cover-result ally=%s alive=%s enemyDied=%s after=%.0f helperToAlly=%d",
+		"[SHy-TP] t=%.0f %s tp-cover-result ally=%s tp=done alive=%s enemyDied=%s after=%.0f helperToAlly=%d",
 		now,
 		HeroName(bot),
 		cover.name,
 		alive and "yes" or "no",
 		enemyDied and "yes" or "no",
-		now - cover.castAt,
+		now - cover.arrivedAt,
 		math.floor(helperToAlly)
 	)
+end
+
+-- Its lane partner is threatened (Rules.PartnerThreatened): any ally of ours within PARTNER_RADIUS of the helper.
+local function PartnerThreatened(bot)
+	for _, mate in ipairs(Fu.GetAlliesNearLoc(bot:GetLocation(), Rules.PARTNER_RADIUS)) do
+		if mate ~= bot and Fu.IsValidHero(mate) and mate:IsAlive() then
+			if
+				Rules.PartnerThreatened({
+					hit = mate:WasRecentlyDamagedByAnyHero(2),
+					hp = Fu.GetHP(mate),
+					enemyNear = #Fu.GetEnemiesNearLoc(mate:GetLocation(), Rules.PARTNER_ENEMY_RADIUS) >= 1,
+				})
+			then
+				return true
+			end
+		end
+	end
+	return false
 end
 
 -- The TP point for a cover, and the cast reason, or nil.
@@ -122,7 +158,7 @@ function M.Consider(bot, item)
 	if item == nil or not item:IsFullyCastable() then
 		return nil
 	end
-	if bot:HasModifier("modifier_teleporting") or bot:IsRooted() then
+	if bot:HasModifier("modifier_teleporting") or bot:IsRooted() or bot._tpCover ~= nil then
 		return nil
 	end
 	local now = DotaTime()
@@ -138,9 +174,10 @@ function M.Consider(bot, item)
 			local key = TeamKey(ally:GetPlayerID())
 			samples[key] = Rules.HpSample(samples[key], now, ally:GetHealth())
 			local allyPos = Fu.GetPosition(ally)
+			local attackers = Rules.IsCore(allyPos) and Attackers(ally) or 0
 			if
 				Rules.IsCore(allyPos)
-				and Rules.Engaged(Attackers(ally), ally:WasRecentlyDamagedByAnyHero(Rules.HIT_SECS))
+				and Rules.Engaged(attackers, ally:WasRecentlyDamagedByAnyHero(Rules.HIT_SECS))
 				and #Fu.GetEnemiesNearLoc(ally:GetLocation(), Rules.ENEMY_RADIUS) >= 1
 			then
 				local seen = chaseSeen[key]
@@ -175,23 +212,20 @@ function M.Consider(bot, item)
 						towerNear = tower ~= nil and towerDist <= Rules.TOWER_NEAR,
 						towardTower = towardTower,
 						ttd = ttd,
+						hp = Fu.GetHP(ally),
+						attackers = attackers,
 						channel = channel,
 						landToAlly = landToAlly,
 					})
-					local partnerHit = false
-					for _, mate in ipairs(Fu.GetAlliesNearLoc(bot:GetLocation(), 1600)) do
-						if mate ~= bot and mate:WasRecentlyDamagedByAnyHero(2) then
-							partnerHit = true
-						end
-					end
 					local helperWhy = Rules.HelperBlock({
 						pos = pos,
 						laning = laning,
 						hp = Fu.GetHP(bot),
 						enemyNear = #Fu.GetEnemiesNearLoc(bot:GetLocation(), Rules.HELPER_ENEMY_RADIUS) >= 1,
 						retreating = Fu.IsRetreating(bot),
-						partnerHit = partnerHit,
+						partnerHit = PartnerThreatened(bot),
 						dist = landing ~= nil and GetUnitToLocationDistance(bot, landing) or 0,
+						sinceLast = bot._tpCoverLastAt ~= nil and now - bot._tpCoverLastAt or nil,
 					})
 					local why = allyWhy or helperWhy
 					if why == nil and not Rules.PosReady(pos, now - seen.first) then
@@ -217,12 +251,14 @@ function M.Consider(bot, item)
 						end
 					else
 						claims[key] = { helper = bot, untilTime = now + Rules.CLAIM_SECS }
+						bot._tpCoverLastAt = now
 						bot._tpCover = {
 							ally = ally,
 							name = HeroName(ally),
 							castAt = now,
 							channel = channel,
 							enemies = enemies,
+							landing = landing,
 						}
 						if now >= (bot._tpCoverLogAt or -999) then
 							bot._tpCoverLogAt = now + 5

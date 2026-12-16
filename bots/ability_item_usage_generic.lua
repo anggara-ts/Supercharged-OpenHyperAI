@@ -8003,7 +8003,6 @@ do
 	local tpRuleBase = Usage.ConsiderItemDesire["item_tpscroll"]
 	Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		local TpCover = require(GetScriptDirectory() .. "/lib/systems/tp_cover")
-		pcall(TpCover.Tick, bot)
 		local desire, target, castType, castReason = tpRuleBase(item)
 		if desire ~= nil and desire > 0 and target ~= nil then
 			return desire, target, castType, castReason
@@ -13363,6 +13362,8 @@ function ItemUsageThink()
 	local okWatcher, watcherHold = pcall(require(GetScriptDirectory() .. "/lib/systems/watcher_native").Observe, bot)
 	-- Valve's lotus / wisdom modes on trial (#456): [SHy-LOTUS] / [SHy-WISDOM] native-* logs; nothing while it is off.
 	pcall(require(GetScriptDirectory() .. "/lib/systems/objective_native").Observe, bot)
+	-- #228 TP cover: the result line (arrival, then RESULT_AFTER s) every think, not only with the throttled TP rule.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/tp_cover").Tick, bot)
 	if okWatcher and watcherHold then
 		PartEnd("watchers", tWatch)
 		_perfDone()

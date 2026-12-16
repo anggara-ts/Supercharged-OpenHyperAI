@@ -29,6 +29,8 @@ local function ally(over)
 		towerNear = true,
 		towardTower = false,
 		ttd = 8,
+		hp = 0.5,
+		attackers = 1,
 		channel = 3,
 		landToAlly = 600,
 	}
@@ -57,6 +59,46 @@ T.test("tp cover: the helper's gates", function()
 	T.eq(R.HelperBlock(helper({ enemyNear = true })), "enemy-near")
 	T.eq(R.HelperBlock(helper({ partnerHit = true })), "partner")
 	T.eq(R.HelperBlock(helper({ dist = 2500 })), "walk")
+	T.eq(R.HelperBlock(helper({ sinceLast = 30 })), "cooldown")
+	T.eq(R.HelperBlock(helper({ sinceLast = 95 })), nil)
+end)
+
+T.test("tp cover: the lane partner is threatened when hit, low or with an enemy hero near (live game 178)", function()
+	local R = rules()
+	T.eq(R.PartnerThreatened({ hit = false, hp = 0.9, enemyNear = false }), false)
+	T.eq(R.PartnerThreatened({ hit = true, hp = 0.9, enemyNear = false }), true)
+	-- t=478: Wraith King at 31% HP with two enemy heroes on him.
+	T.eq(R.PartnerThreatened({ hit = false, hp = 0.31, enemyNear = true }), true)
+	T.eq(R.PartnerThreatened({ hit = false, hp = 0.9, enemyNear = true }), true)
+end)
+
+T.test("tp cover: a healthy ally is safe, a dying or low one is threatened (live game 178)", function()
+	local R = rules()
+	-- t=481: Mars at 76% HP, ttd 53.6 s.
+	T.eq(R.AllyBlock(ally({ hp = 0.76, ttd = 53.6 })), "safe")
+	T.eq(R.AllyBlock(ally({ hp = 0.65, ttd = math.huge })), "safe")
+	T.eq(R.AllyBlock(ally({ hp = 0.76, ttd = 8 })), nil)
+	T.eq(R.AllyBlock(ally({ hp = 0.4, ttd = 30, attackers = 1 })), nil)
+	T.eq(R.AllyBlock(ally({ hp = 0.4, ttd = 30, attackers = 0 })), "safe")
+end)
+
+T.test("tp cover: an ally far in front of our tower and not running back is skipped", function()
+	local R = rules()
+	T.eq(R.AllyBlock(ally({ towerNear = false, towardTower = false })), "forward")
+	T.eq(R.AllyBlock(ally({ towerNear = false, towardTower = true })), nil)
+	T.eq(R.AllyBlock(ally({ towerNear = true, towardTower = false })), nil)
+end)
+
+T.test("tp cover: the result line runs from the arrival, or says cancelled", function()
+	local R = rules()
+	local c = { castAt = 100 }
+	T.eq(R.ResultStep(c, 101, 9000), nil)
+	T.eq(R.ResultStep(c, 103.5, 500), "arrived")
+	c.arrivedAt = 103.5
+	T.eq(R.ResultStep(c, 110, 300), nil)
+	T.eq(R.ResultStep(c, 111.5, 300), "result")
+	local held = { castAt = 200 }
+	T.eq(R.ResultStep(held, 207, 9000), "cancelled")
 end)
 
 T.test("tp cover: engaged by an attacker or a recent hero hit", function()
@@ -72,7 +114,7 @@ T.test("tp cover: the ally's gates (core, 1-2 enemies, near or toward our tower,
 	T.eq(R.AllyBlock(ally({ pos = 4 })), "not-core")
 	T.eq(R.AllyBlock(ally({ enemies = 0 })), "no-enemy")
 	T.eq(R.AllyBlock(ally({ enemies = 3 })), "outnumbered")
-	T.eq(R.AllyBlock(ally({ towerNear = false })), "no-tower")
+	T.eq(R.AllyBlock(ally({ towerNear = false })), "forward")
 	T.eq(R.AllyBlock(ally({ towerNear = false, towardTower = true })), nil)
 	local unknown = ally()
 	unknown.ttd = nil
