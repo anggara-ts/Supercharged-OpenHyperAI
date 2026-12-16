@@ -45,6 +45,10 @@ T.test("objective native: the result reads the lotus charges and the XP still ne
 end)
 
 T.test("objective native: general.lua ships the trial off", function()
+	-- Unset means off (the switch is read as == true); the local test lineup sets it for a trial game.
 	local text = T.read("bots/customize/general.lua")
-	T.ok(string.find(text, "Customize.LotusWisdom_Native_Trial = false", 1, true) ~= nil, "general.lua ships false")
+	T.ok(
+		string.find(text, "Customize.LotusWisdom_Native_Trial = true", 1, true) == nil,
+		"general.lua does not ship it on"
+	)
 end)
