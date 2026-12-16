@@ -667,3 +667,37 @@ T.test("attack delay: a ranged hero's walk into range counts for Sniper too (#71
 	T.ok(body:find("npc_dota_hero_sniper", 1, true) == nil, "no Sniper exception in the walk term")
 	T.ok(body:find("(distance - attackRange - projectileOffset / 1.2) / moveSpeed", 1, true) ~= nil, "walk term kept")
 end)
+
+T.test("walk bias: the mean of the last 8 walk-in errors, clamped to 0..0.6 (#71, live game 181)", function()
+	local R = rules()
+	T.eq(R.WalkBias(nil), 0, "no samples")
+	local samples = nil
+	-- Game 181, Wraith King's walk-in misses: took - expect.
+	for _, sample in ipairs({ 0.68, -0.83, 0.76, 0.41, -0.05, 0.04, -0.26, 1.55 }) do
+		samples = R.WalkBiasAdd(samples, sample)
+	end
+	T.near(R.WalkBias(samples), 0.2875, 1e-6, "mean of 8")
+	samples = R.WalkBiasAdd(samples, 2.0)
+	T.eq(#samples, 8, "keeps the last 8")
+	T.near(samples[1], -0.83, 1e-6, "oldest dropped")
+	T.eq(R.WalkBias({ 1.5, 1.2 }), R.WALK_BIAS_MAX, "clamped high")
+	T.eq(R.WalkBias({ -0.5, -0.2 }), 0, "clamped low")
+	T.eq(#R.WalkBiasAdd({}, 0 / 0), 0, "NaN ignored")
+end)
+
+T.test("walk lost: a walk-in on its way that lands after the creep's death is dropped (#71, live game 181)", function()
+	local R = rules()
+	-- 300 units at 300 speed + 0.3 bias + 0.43 wind-up = 1.73 s, the creep dies in 1.2 s: lost.
+	T.eq(R.WalkLost(300, 300, 0.3, 0.43, 1.2), true, "too late")
+	T.eq(R.WalkLost(300, 300, 0.3, 0.43, 2.0), false, "in time")
+	T.eq(R.WalkLost(0, 300, 0.3, 0.43, 0.1), false, "in range: no walk")
+	T.eq(R.WalkLost(300, 300, 0.3, 0.43, math.huge), false, "nothing hits it")
+end)
+
+T.test("walk bias: the delay's walk terms add the bot's bias, melee and ranged (#71, live game 181)", function()
+	local src = T.read("bots/lib/general_utils/combat.lua")
+	local from = src:find("function Fu.GetAttackProDelayTime", 1, true)
+	local body = src:sub(from, src:find("function Fu.GetCreepAttackActivityWillRealDamage", from, true))
+	local _, count = body:gsub("bot%._lhWalkBias", "")
+	T.eq(count, 2, "both walk terms")
+end)

@@ -248,4 +248,52 @@ function DenyRules.Result(got, cancels, dropped)
 	return "missed"
 end
 
+-- The walk-in bias (#71, maintainer live game 181: "WK looks bad when last hitting ... too late when last hitting").
+-- The walk term of Fu.GetAttackProDelayTime is a straight line at move speed; a real walk-in also turns, accelerates
+-- and paths around creep bodies (a melee hero pushes through its own wave). Game 181, Wraith King by 8:20: 14 of 15
+-- missed last hits were walk-ins that never launched (`missed ... walk=1 launch=-1.00`), took - expect averaging
+-- +0.45 s (t=399 expect=1.15 took=1.83, t=500 expect=0.62 took=2.17). The bot keeps (took - expect) of its last
+-- WALK_BIAS_SAMPLES walk-in outcomes (a miss whose attack never launched is a lower bound: the creep died first) and adds
+-- the mean, clamped to 0..WALK_BIAS_MAX, to every walk term: the order goes out earlier and a hopeless walk-in is
+-- skipped.
+DenyRules.WALK_BIAS_SAMPLES = 8
+DenyRules.WALK_BIAS_MAX = 0.6
+
+-- Adds one walk-in outcome (took - expect, seconds) to samples (a list, oldest first); keeps the last
+-- WALK_BIAS_SAMPLES.
+function DenyRules.WalkBiasAdd(samples, sample)
+	samples = samples or {}
+	if type(sample) ~= "number" or sample ~= sample then
+		return samples
+	end
+	samples[#samples + 1] = sample
+	while #samples > DenyRules.WALK_BIAS_SAMPLES do
+		table.remove(samples, 1)
+	end
+	return samples
+end
+
+-- The mean of samples, clamped to 0..WALK_BIAS_MAX (0 with none).
+function DenyRules.WalkBias(samples)
+	if samples == nil or #samples == 0 then
+		return 0
+	end
+	local sum = 0
+	for _, sample in ipairs(samples) do
+		sum = sum + sample
+	end
+	return math.max(0, math.min(DenyRules.WALK_BIAS_MAX, sum / #samples))
+end
+
+-- A walk-in already under way is lost when the rest of the walk (walk units at speed, plus the bias) and the wind-up
+-- land after the creep's estimated death (death, seconds; math.huge: nothing hits it) plus WALK_LOST_SLACK.
+DenyRules.WALK_LOST_SLACK = 0.1
+function DenyRules.WalkLost(walk, speed, bias, windup, death)
+	if (walk or 0) <= 0 or type(death) ~= "number" or death == math.huge then
+		return false
+	end
+	local arrive = walk / math.max(100, speed or 0) + math.max(0, bias or 0) + math.max(0, windup or 0)
+	return arrive > death + DenyRules.WALK_LOST_SLACK
+end
+
 return DenyRules

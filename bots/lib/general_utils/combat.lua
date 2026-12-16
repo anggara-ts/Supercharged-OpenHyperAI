@@ -425,10 +425,12 @@ local function installCombat(Fu)
 			-- from 700-780 away his hit was timed 0.5-0.8 s early and the walk-in came too late (#71, live game 170).
 			if distance > attackRange + projectileOffset / 1.2 then
 				delay = delay + (distance - attackRange - projectileOffset / 1.2) / moveSpeed
+				-- The measured walk-in bias (#71, live game 181; deny_rules.lua WalkBias, last_hit_timing.lua NoteWalk).
+				delay = delay + (bot._lhWalkBias or 0)
 			end
 		end
 		if attackRange < 326 and distance > attackRange + 50 and botName ~= "npc_dota_hero_templar_assassin" then
-			delay = delay + (distance - attackRange - 50) / moveSpeed
+			delay = delay + (distance - attackRange - 50) / moveSpeed + (bot._lhWalkBias or 0)
 		end
 		return delay
 	end

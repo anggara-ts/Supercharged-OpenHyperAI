@@ -564,6 +564,39 @@ function X.LogMinute(bot)
 	)
 end
 
+-- A walk-in's outcome (#71, live game 181): took - expect of a walk-in feeds the bot's walk bias (bot._lhWalkBias,
+-- read by Fu.GetAttackProDelayTime's walk terms). Last hits (mode_laning_generic.lua) and denies (deny_timing.lua) both
+-- call it.
+function X.NoteWalk(bot, walk, expect, took)
+	if not walk or type(expect) ~= "number" or type(took) ~= "number" then
+		return
+	end
+	-- expect already holds the bias in use (it changes only here), so the raw error is took - expect + bias: without it
+	-- the samples would shrink as the bias works and the bias would swing back to 0.
+	bot._lhWalkSamples = DenyRules.WalkBiasAdd(bot._lhWalkSamples, took - expect + (bot._lhWalkBias or 0))
+	bot._lhWalkBias = DenyRules.WalkBias(bot._lhWalkSamples)
+end
+
+-- A sure walk-in still on its way that can no longer land before the creep dies (#71, live game 181: Wraith King's
+-- walk-ins that never launched): the keep ends and the pick looks again, which skips it (walk-skip why=too-late).
+local function sureWalkLost(bot, st)
+	local creep = st.creep
+	if st.windupAt ~= nil or not Fu.IsValid(creep) then
+		return false
+	end
+	local walk = GetUnitToUnitDistance(bot, creep) - bot:GetAttackRange() - (creep:GetBoundingRadius() or 0)
+	if walk <= 0 then
+		return false
+	end
+	local ok, death = pcall(X.DeathEta, bot, creep)
+	if not ok then
+		return false
+	end
+	local windup = bot:GetAttackPoint() / math.max(0.1, bot:GetAttackSpeed())
+	return DenyRules.WalkLost(walk, bot:GetCurrentMovementSpeed(), bot._lhWalkBias, windup, death)
+end
+X.SureWalkLost = sureWalkLost
+
 -- A walk-in left out because it lands after the creep's death (counted once per creep per minute), with a throttled
 -- [SHy-LH] walk-skip line.
 function X.NoteWalkSkip(bot, creep, expect, death, dps, backup)
@@ -845,6 +878,13 @@ end
 -- true (the Think then gives no order). Counted once per swing in the minute line's swing-kept=.
 function X.KeepDecided(bot)
 	local sure = not X.SwingDecided(bot) and X.SureAttack(bot)
+	if sure and sureWalkLost(bot, bot._lhTiming) then
+		local st = bot._lhTiming
+		st.sureUntil = GameTime() - 1
+		local okDeath, death, dps = pcall(X.DeathEta, bot, st.creep)
+		pcall(X.NoteWalkSkip, bot, st.creep, -1, okDeath and death or -1, okDeath and dps or 0, false)
+		sure = false
+	end
 	if not sure and not X.SwingDecided(bot) then
 		return false
 	end
