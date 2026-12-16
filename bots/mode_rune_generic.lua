@@ -2453,7 +2453,9 @@ function RuneMode.LaneBusyNow()
 		return false, "pushed"
 	end
 	local ours = RuneMode.LaneCreepsNear(UNIT_LIST_ALLIED_CREEPS, front, 1000)
-	if ours >= theirs + 2 then
+	-- Winning only with at most one enemy creep left (maintainer, games 159 and 166: the rune trip left a wave that was
+	-- not cleared; game 166: Phantom Assassin read "winning" from 0:47 to 3:35 and walked to both water spawns).
+	if ours >= theirs + 2 and theirs <= 1 then
 		return false, "winning"
 	end
 	return true, string.format("wave:%d/%d", theirs, ours)
