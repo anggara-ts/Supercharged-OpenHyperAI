@@ -1,0 +1,112 @@
+-- bots/lib/systems/lane_burst_rules.lua and lane_burst.lua: step out of a two-hero kill lane (#448; games 170-172,
+-- Wraith King died from about half HP to MudBot's Mars + Lion while the laning HP gates waited for 40%).
+local T = ...
+
+local function rules()
+	T.stub.reset({ hero = "npc_dota_hero_skeleton_king" })
+	return require(GetScriptDirectory() .. "/lib/systems/lane_burst_rules")
+end
+
+T.test("lane burst: one enemy hero is a 1v1 trade, no burst", function()
+	local R = rules()
+	T.eq(R.Burst({ 400 }), 0)
+	T.eq(R.Burst({}), 0)
+	T.eq(R.Burst({ 250, 300 }), 550)
+	T.eq(R.Burst({ 250, -10, 100 }), 350, "a negative read counts as 0")
+end)
+
+T.test("lane burst: start below burst * LEAVE_FACTOR with two heroes near", function()
+	local R = rules()
+	-- Game 172 t=515: Wraith King about 52% of ~1000 HP, Mars + Lion near.
+	T.eq(R.Decide({ active = false, hp = 520, burst = 500, heroes = 2 }), "start")
+	local _, why = R.Decide({ active = false, hp = 520, burst = 500, heroes = 2 })
+	T.eq(why, "burst")
+	T.eq(R.Decide({ active = false, hp = 700, burst = 500, heroes = 2 }), nil, "HP above burst * 1.2")
+	T.eq(R.Decide({ active = false, hp = 100, burst = 0, heroes = 1 }), nil, "one hero: the other rules decide")
+end)
+
+T.test("lane burst: hysteresis - stay out until HP is above burst * BACK_FACTOR, at least HOLD_MIN", function()
+	local R = rules()
+	T.eq(R.Decide({ active = true, hp = 900, burst = 500, heroes = 2, since = 1 }), "keep", "inside HOLD_MIN")
+	T.eq(R.Decide({ active = true, hp = 650, burst = 500, heroes = 2, since = 5 }), "keep", "650 < 750")
+	local act, why = R.Decide({ active = true, hp = 760, burst = 500, heroes = 2, since = 5 })
+	T.eq(act, "end")
+	T.eq(why, "hp")
+	act, why = R.Decide({ active = true, hp = 300, burst = 0, heroes = 1, since = 5 })
+	T.eq(act, "end")
+	T.eq(why, "heroes")
+	act, why = R.Decide({ active = true, hp = 300, burst = 500, heroes = 2, since = R.HOLD_MAX })
+	T.eq(act, "end")
+	T.eq(why, "cap")
+end)
+
+T.test("lane burst: right after an end a new start needs HP below the burst itself", function()
+	local R = rules()
+	T.eq(R.Decide({ active = false, hp = 550, burst = 500, heroes = 2, sinceEnd = 1 }), nil, "no start / end loop")
+	local act, why = R.Decide({ active = false, hp = 450, burst = 500, heroes = 2, sinceEnd = 1 })
+	T.eq(act, "start")
+	T.eq(why, "burst-rearm")
+	T.eq(R.Decide({ active = false, hp = 550, burst = 500, heroes = 2, sinceEnd = R.REARM }), "start")
+end)
+
+T.test("lane burst: low HP goes behind our tower, otherwise the stand-off", function()
+	local R = rules()
+	T.eq(R.To(0.3, true), "tower")
+	T.eq(R.To(0.3, false), "standoff", "no tower left")
+	T.eq(R.To(0.5, true), "standoff")
+end)
+
+-- API side against the stub.
+local function setup(hp, damages)
+	local bot = T.stub.reset({ hero = "npc_dota_hero_skeleton_king", time = 400 })
+	local Burst = require(GetScriptDirectory() .. "/lib/systems/lane_burst")
+	bot._hp = hp
+	for _, enemy in ipairs(T.stub.teams[TEAM_DIRE]) do
+		enemy._loc = bot._loc + T.stub.Vector(5000, 0, 0)
+	end
+	for index, damage in ipairs(damages) do
+		local enemy = T.stub.teams[TEAM_DIRE][index]
+		enemy._loc = bot._loc + T.stub.Vector(400 + index * 100, 0, 0)
+		enemy.GetEstimatedDamageToTarget = function()
+			return damage
+		end
+	end
+	local moves = {}
+	bot.Action_MoveToLocation = function(_, loc)
+		moves[#moves + 1] = loc
+	end
+	return bot, Burst, moves
+end
+
+local function printed(word)
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, word, 1, true) then
+			return line
+		end
+	end
+	return nil
+end
+
+T.test("lane burst: two heroes out-burst the bot - it walks out and logs once", function()
+	local bot, Burst, moves = setup(500, { 250, 300 })
+	T.eq(Burst.Think(bot, nil), true)
+	T.ok(printed("burst-back hp=500") ~= nil, "the start line")
+	T.ok(#moves >= 1, "a move order")
+	T.ok(bot._burstBack ~= nil)
+	T.stub.time = 400.1
+	T.eq(Burst.Think(bot, nil), true, "keeps the step out")
+end)
+
+T.test("lane burst: one hero near gives no step out, only the laning rules", function()
+	local bot, Burst, moves = setup(200, { 400 })
+	T.eq(Burst.Think(bot, nil), false)
+	T.eq(#moves, 0)
+	T.eq(printed("burst-back hp="), nil)
+end)
+
+T.test("lane burst: healthy against two heroes - a burst-check line, no order", function()
+	local bot, Burst, moves = setup(1500, { 250, 300 })
+	T.eq(Burst.Think(bot, nil), false)
+	T.eq(#moves, 0)
+	T.ok(printed("burst-check hp=1500") ~= nil, "the diagnostic line")
+end)

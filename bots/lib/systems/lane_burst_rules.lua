@@ -1,0 +1,93 @@
+-- Pure rules for stepping out of a two-hero kill lane (#448). No API calls: the API side (lane_burst.lua) passes plain
+-- numbers, so tests/test_lane_burst_rules.lua can check them.
+-- Games 170-172 (Wraith King / Crystal Maiden in the safelane against MudBot's Mars + Lion): the laning HP gates leave
+-- at a fixed share (desire-zero why=low-hp under 40%, LaneTowerRules.STANDOFF_HP 0.45), but two heroes with a stun take
+-- a laner from about half HP to 0 in one chain. Game 172 t=503-525: Wraith King kept hitting creeps at 41-52% HP with
+-- Mars and Lion near, then went 29% -> 5% in 3 s (`last-will-none why=disabled` on both lines) and died; t=303-312 the
+-- same from 53%. Games 170 and 171 lost the safelane to the same pair (3 and 4 deaths before 10:00).
+-- Now, with two or more visible enemy heroes near, the laner steps out when its HP is below their summed burst times
+-- LEAVE_FACTOR, and comes back only above BACK_FACTOR times it (or when only one hero is left near), after HOLD_MIN.
+local BurstRules = {}
+
+-- Enemy heroes within this of the bot count (a stun's cast range plus a step: Earth Spike 850 game data, Frostbite 600).
+BurstRules.RADIUS = 900
+-- Seconds of damage summed per hero: a stun chain of two disables at lane levels (the engine's estimate over this time).
+BurstRules.DURATION = 3.0
+-- At least this many enemy heroes near: one hero is a 1v1 trade, which the other laning rules handle.
+BurstRules.MIN_HEROES = 2
+-- Step out when HP < burst * LEAVE_FACTOR; come back when HP >= burst * BACK_FACTOR (hysteresis against a flip-flop).
+BurstRules.LEAVE_FACTOR = 1.2
+BurstRules.BACK_FACTOR = 1.5
+-- Stay out at least this long once out (the enemy heroes walk on; a stun's cooldown does not come back in 1 s).
+BurstRules.HOLD_MIN = 3
+-- A step out lasts at most this long; after it a new one may start at once if the numbers still say so.
+BurstRules.HOLD_MAX = 15
+-- After an end, a new start in this window needs HP below the burst itself (no margin): no start / end / start loop.
+BurstRules.REARM = 3
+-- Below this HP share the bot walks to our lane tower instead of the stand-off spot.
+BurstRules.TOWER_HP = 0.4
+-- The stand-off spot: this far from the nearest of those heroes, toward our fountain.
+BurstRules.STANDOFF_DIST = 1200
+
+-- damages: the engine's estimate for each visible enemy hero near (any order). The summed burst, or 0 with fewer than
+-- MIN_HEROES heroes.
+function BurstRules.Burst(damages)
+	local count, sum = 0, 0
+	for _, damage in ipairs(damages or {}) do
+		count = count + 1
+		sum = sum + math.max(0, damage or 0)
+	end
+	if count < BurstRules.MIN_HEROES then
+		return 0
+	end
+	return sum
+end
+
+-- s: { active (a step out runs), hp (the bot's HP), burst (Burst above), heroes (enemy heroes near), since (seconds since
+-- the step out started, when active), sinceEnd (seconds since the last one ended, nil: none yet) }. Returns act
+-- ("start" | "keep" | "end" | nil) and why: for start "burst" or "burst-rearm", for end "heroes" (fewer than
+-- MIN_HEROES near), "hp" (HP back above BACK_FACTOR * burst) or "cap" (HOLD_MAX).
+function BurstRules.Decide(s)
+	local hp = s.hp or 0
+	local burst = s.burst or 0
+	local heroes = s.heroes or 0
+	if s.active then
+		local since = s.since or 0
+		if since >= BurstRules.HOLD_MAX then
+			return "end", "cap"
+		end
+		if since < BurstRules.HOLD_MIN then
+			return "keep"
+		end
+		if heroes < BurstRules.MIN_HEROES or burst <= 0 then
+			return "end", "heroes"
+		end
+		if hp >= burst * BurstRules.BACK_FACTOR then
+			return "end", "hp"
+		end
+		return "keep"
+	end
+	if heroes < BurstRules.MIN_HEROES or burst <= 0 then
+		return nil
+	end
+	if s.sinceEnd ~= nil and s.sinceEnd < BurstRules.REARM then
+		if hp < burst then
+			return "start", "burst-rearm"
+		end
+		return nil
+	end
+	if hp < burst * BurstRules.LEAVE_FACTOR then
+		return "start", "burst"
+	end
+	return nil
+end
+
+-- Where to: "tower" (our lane T1, when it stands) under TOWER_HP, else "standoff".
+function BurstRules.To(hpShare, hasTower)
+	if hasTower and (hpShare or 0) < BurstRules.TOWER_HP then
+		return "tower"
+	end
+	return "standoff"
+end
+
+return BurstRules
