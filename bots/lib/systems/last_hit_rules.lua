@@ -95,6 +95,21 @@ end
 -- game 063: npc_dota_creep_goodguys_flagbearer, npc_dota_goodguys_siege (no "creep" in it), *_ranged*.
 LastHitRules.KIND_VALUE = { flag = 4, siege = 3, ranged = 2, melee = 1 }
 
+-- Our hit's low roll (maintainer, live game 173: "use the lowest heroes' attack damage as calculation?"). The pickers
+-- and the wind-up used GetAttackDamage() - 3 for every hero: a flat guess at the low end of the damage spread. Now the
+-- amount taken off is the hero's GetBaseDamageVariance() when that read is sane, never less than the old 3. Whether
+-- GetAttackDamage() is the average roll and whether the variance is the half or the full spread is unverified (not in
+-- docs/BOT_API_RUNTIME.md); [SHy-LH] dmg-read prints the reads once per bot. A read below 0 or above VARIANCE_SANE of the
+-- attack damage counts as unread (the old 3).
+LastHitRules.LOW_ROLL_MIN = 3
+LastHitRules.VARIANCE_SANE = 0.25
+function LastHitRules.LowRoll(attackDamage, variance)
+	if type(variance) ~= "number" or variance < 0 or variance > (attackDamage or 0) * LastHitRules.VARIANCE_SANE then
+		return LastHitRules.LOW_ROLL_MIN
+	end
+	return math.max(LastHitRules.LOW_ROLL_MIN, variance)
+end
+
 function LastHitRules.CreepKind(unitName)
 	unitName = unitName or ""
 	if string.find(unitName, "flagbearer", 1, true) then
@@ -368,6 +383,18 @@ end
 -- A walk-in is not opened when our hit (expect: walk, turn, wind-up, flight) lands after the creep's estimated death.
 function LastHitRules.WalkTooLate(expect, death)
 	return expect > death
+end
+
+-- Grace before WalkTooLate (docs/LANING_LH_DENY_IMPROVEMENT.md phase 1): in-range picks skip walk-late in the mode;
+-- out of range, a sure kill gets a small slack for think jitter.
+function LastHitRules.WalkSlack(walk, class, expect)
+	if not walk then
+		return 0
+	end
+	if class == "sure" and type(expect) == "number" then
+		return math.min(0.25, 0.15 * expect)
+	end
+	return 0
 end
 
 -- Supports deny first (#71, maintainer game 064), but a deny does not stop a last hit the per-frame timing is holding

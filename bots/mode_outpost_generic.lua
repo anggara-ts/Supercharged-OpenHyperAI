@@ -260,10 +260,13 @@ function GetDesire()
 	-- Kept for Puck's [SHy-PUCK] phase hold-left line: what this mode asked for when another mode won (game 059).
 	local desire = GetDesireHelper()
 	bot._outpostLastDesire, bot._outpostLastDesireAt = desire, DotaTime()
+	pcall(require(GetScriptDirectory() .. "/lib/systems/outpost_laning_log").Note, bot, desire)
 	return desire
 end
 function GetDesireHelper()
 	botName = bot:GetUnitName()
+	-- The branch behind the desire, for [SHy-OUTPOST] laning-take (outpost_laning_log.lua, #71 game 175).
+	bot._outpostWhy = nil
 	-- An invulnerable hero's hold (Puck's Phase Shift) is checked in GetDesire, before its invulnerable gate (game 058:
 	-- [SHy-PUCK] phase hold-left after 0.03-0.33s, to modes with desire 0.00-0.61 while 2.2-2.5s of the hold were left).
 	if
@@ -296,11 +299,13 @@ function GetDesireHelper()
 			bot:SetTarget(weakestUnit)
 			-- Think reuses this unit: its own search is narrower (game 085, 49:34: it found nothing and indexed nil).
 			bot._deathDelayTarget, bot._deathDelayTargetAt = weakestUnit, DotaTime()
+			bot._outpostWhy = "death-delay"
 			return BOT_MODE_DESIRE_ABSOLUTE * 2
 		end
 	end
 	shouldTinkerWaitInBase = TinkerWaitInBaseAndHeal()
 	if shouldTinkerWaitInBase then
+		bot._outpostWhy = "tinker-heal"
 		return BOT_ACTION_DESIRE_ABSOLUTE
 	end
 	if
@@ -308,6 +313,7 @@ function GetDesireHelper()
 		and DotaTime() > 0
 		and DotaTime() - lastMoveOutsideFountainTime < 2
 	then
+		bot._outpostWhy = "fountain-out"
 		return Clamp(bot:GetActiveModeDesire() + 0.2, 0, 1.1)
 	else
 		shouldMoveOutsideFountain = false
@@ -315,12 +321,14 @@ function GetDesireHelper()
 	if ConsiderHeroMoveOutsideFountain() then
 		shouldMoveOutsideFountain = true
 		lastMoveOutsideFountainTime = DotaTime()
+		bot._outpostWhy = "fountain-out"
 		return Clamp(bot:GetActiveModeDesire() + 0.2, 0, 1.1)
 	end
 	local heroDesireFunc = heroSpecificDesire[botName]
 	if heroDesireFunc then
 		local heroDesire = heroDesireFunc()
 		if heroDesire and heroDesire > 0 then
+			bot._outpostWhy = "hero"
 			if heroDesire <= 1 then
 				return Clamp(heroDesire, 0, 0.6)
 			else
@@ -332,6 +340,7 @@ function GetDesireHelper()
 	local outpostDesire = ConsiderOutpostCapture()
 	if outpostDesire > 0 then
 		isCapturingOutpost = true
+		bot._outpostWhy = "capture"
 		return outpostDesire
 	end
 	local generalDesire = ConsiderGeneralRoamingInConditions()
@@ -1731,11 +1740,13 @@ function ConsiderGeneralRoamingInConditions()
 	end
 	if bot:HasModifier("modifier_item_mask_of_madness_berserk") then
 		if Fu.IsValid(botTarget) and hpRatio > 0.3 then
+			bot._outpostWhy = "mom-berserk"
 			return BOT_ACTION_DESIRE_VERYHIGH
 		end
 	end
 	if Fu.GetModifierTime(bot, "modifier_flask_healing") >= 1.5 then
 		if #closeEnemies >= 1 and hpRatio < 0.8 then
+			bot._outpostWhy = "flask"
 			return BOT_ACTION_DESIRE_VERYHIGH
 		end
 	end
@@ -1750,6 +1761,7 @@ function ConsiderGeneralRoamingInConditions()
 			bot:SetTarget(botTarget)
 			-- Think reuses this unit: this search reaches 1600, Think's own only attack range + 350.
 			bot._deathDelayTarget, bot._deathDelayTargetAt = botTarget, DotaTime()
+			bot._outpostWhy = "death-delay"
 			return BOT_ACTION_DESIRE_ABSOLUTE * 2
 		end
 	end
@@ -1762,6 +1774,7 @@ function ConsiderGeneralRoamingInConditions()
 				and hpRatio - 0.2 < Fu.GetHP(enemyHero)
 				and GetUnitToUnitDistance(bot, enemyHero) <= 850
 			then
+				bot._outpostWhy = "static-link"
 				return BOT_ACTION_DESIRE_ABSOLUTE * 1.1
 			end
 		end
@@ -1771,6 +1784,7 @@ function ConsiderGeneralRoamingInConditions()
 			return 0.4
 		end
 		if not closeEnemies or #closeEnemies == 0 then
+			bot._outpostWhy = "rupture"
 			return 0.5
 		end
 	end
@@ -1798,6 +1812,7 @@ function ConsiderGeneralRoamingInConditions()
 				and GetUnitToUnitDistance(bot, enemyHero) <= 900
 				and GetUnitToLocationDistance(bot, Fu.GetTeamFountain()) > 1000
 			then
+				bot._outpostWhy = "quills"
 				return RemapValClamped(quillStacks / hpRatio, 10, 50, BOT_ACTION_DESIRE_LOW, BOT_ACTION_DESIRE_VERYHIGH)
 			end
 		end
@@ -1806,6 +1821,7 @@ function ConsiderGeneralRoamingInConditions()
 		local enemyHero = GetTargetEnemy("npc_dota_hero_primal_beast")
 		local distance = GetUnitToUnitDistance(bot, enemyHero)
 		if enemyHero ~= nil and hpRatio - 0.2 < Fu.GetHP(enemyHero) and distance <= 500 and distance > 250 then
+			bot._outpostWhy = "trample"
 			return BOT_ACTION_DESIRE_VERYHIGH
 		end
 	end
@@ -1824,6 +1840,7 @@ function ConsiderGeneralRoamingInConditions()
 		if not hasLowHpEnemy then
 			local allyCount = #closeAllies
 			local currentHp = hpRatio
+			bot._outpostWhy = "chain-frost"
 			return Clamp(0.35 + 0.35 * (allyCount >= 2 and 1 or 0) + 0.3 * (currentHp < 0.6 and 1 or 0), 0.35, 0.55)
 		end
 		isChainFrostThreat = false
@@ -1843,6 +1860,7 @@ function ConsiderGeneralRoamingInConditions()
 				and droppedItem.item:GetName() == "item_aegis"
 				and GetUnitToLocationDistance(bot, droppedItem.location) < 300
 			then
+				bot._outpostWhy = "aegis"
 				return BOT_ACTION_DESIRE_VERYHIGH
 			end
 		end
@@ -1854,6 +1872,7 @@ function ConsiderGeneralRoamingInConditions()
 		or Fu.IsInTeamFight(bot, 1200)
 	shouldSpreadOut = not isFighting and not Fu.IsInLaningPhase() and Fu.Utils.ShouldBotsSpreadOut(bot, 450)
 	if shouldSpreadOut then
+		bot._outpostWhy = "spread"
 		return 0.91
 	end
 	if Fu.IsInLaningPhase() then
@@ -1886,11 +1905,13 @@ function ConsiderGeneralRoamingInConditions()
 				)
 			end
 			isReturningToHeal = true
+			bot._outpostWhy = "go-home"
 			return BOT_ACTION_DESIRE_ABSOLUTE * 1.5
 		end
 		if Fu.GetModifierCount(bot, "modifier_nevermore_shadowraze_debuff") >= 2 then
 			local enemyHero = GetTargetEnemy("npc_dota_hero_nevermore")
 			if enemyHero ~= nil and hpRatio < Fu.GetHP(enemyHero) and GetUnitToUnitDistance(bot, enemyHero) <= 1200 then
+				bot._outpostWhy = "shadowraze"
 				return BOT_ACTION_DESIRE_HIGH * 1.2
 			end
 		end
@@ -1901,6 +1922,7 @@ function ConsiderGeneralRoamingInConditions()
 				and hpRatio < Fu.GetHP(enemyHero)
 				and GetUnitToUnitDistance(bot, enemyHero) <= enemyHero:GetAttackRange() * 3
 			then
+				bot._outpostWhy = "mk-taps"
 				return BOT_ACTION_DESIRE_HIGH * 1.2
 			end
 		end
@@ -1911,6 +1933,7 @@ function ConsiderGeneralRoamingInConditions()
 				and hpRatio < Fu.GetHP(enemyHero)
 				and GetUnitToUnitDistance(bot, enemyHero) <= enemyHero:GetAttackRange() * 2
 			then
+				bot._outpostWhy = "viper"
 				return BOT_ACTION_DESIRE_HIGH * 1.2
 			end
 		end
@@ -1921,6 +1944,7 @@ function ConsiderGeneralRoamingInConditions()
 				and hpRatio < Fu.GetHP(enemyHero) + 0.2
 				and GetUnitToUnitDistance(bot, enemyHero) <= enemyHero:GetAttackRange() * 2
 			then
+				bot._outpostWhy = "huskar"
 				return BOT_ACTION_DESIRE_HIGH * 1.2
 			end
 		end
@@ -1931,6 +1955,7 @@ function ConsiderGeneralRoamingInConditions()
 				and hpRatio < Fu.GetHP(enemyHero) + 0.2
 				and GetUnitToUnitDistance(bot, enemyHero) <= enemyHero:GetAttackRange() * 3
 			then
+				bot._outpostWhy = "napalm"
 				return BOT_ACTION_DESIRE_HIGH * 1.2
 			end
 		end
@@ -1951,6 +1976,7 @@ function ConsiderGeneralRoamingInConditions()
 					and Fu.IsValidHero(nearbyEnemies[1])
 					and Fu.GetHP(nearbyEnemies) > 0.35
 				then
+					bot._outpostWhy = "tombstone"
 					return BOT_ACTION_DESIRE_HIGH * 1.2
 				end
 			end
@@ -1963,6 +1989,7 @@ function ConsiderGeneralRoamingInConditions()
 					and hpRatio < Fu.GetHP(enemyHero) + 0.1
 					and GetUnitToUnitDistance(bot, enemyHero) <= 750
 				then
+					bot._outpostWhy = "essence-shift"
 					return BOT_ACTION_DESIRE_ABSOLUTE * 1.1
 				end
 			end
@@ -1974,6 +2001,7 @@ function ConsiderGeneralRoamingInConditions()
 					and hpRatio < Fu.GetHP(enemyHero) + 0.1
 					and GetUnitToUnitDistance(bot, enemyHero) <= enemyHero:GetAttackRange() * 2.5
 				then
+					bot._outpostWhy = "glaives"
 					return BOT_ACTION_DESIRE_HIGH
 				end
 			end
@@ -1984,6 +2012,7 @@ function ConsiderGeneralRoamingInConditions()
 					and hpRatio < Fu.GetHP(enemyHero) + 0.1
 					and GetUnitToUnitDistance(bot, enemyHero) <= 450
 				then
+					bot._outpostWhy = "fury-swipes"
 					return BOT_ACTION_DESIRE_HIGH
 				end
 			end
@@ -1995,6 +2024,7 @@ function ConsiderGeneralRoamingInConditions()
 					and hpRatio < Fu.GetHP(enemyHero) + 0.1
 					and GetUnitToUnitDistance(bot, enemyHero) <= enemyHero:GetAttackRange() * 2
 				then
+					bot._outpostWhy = "poison-touch"
 					return BOT_ACTION_DESIRE_HIGH
 				end
 			end
@@ -2006,6 +2036,7 @@ function ConsiderGeneralRoamingInConditions()
 					and hpRatio < Fu.GetHP(enemyHero) + 0.1
 					and GetUnitToUnitDistance(bot, enemyHero) <= enemyHero:GetAttackRange() * 2
 				then
+					bot._outpostWhy = "maledict"
 					return BOT_ACTION_DESIRE_HIGH * 1.2
 				end
 			end
@@ -2024,10 +2055,14 @@ function ConsiderGeneralRoamingInConditions()
 						and Fu.IsInRange(bot, enemyHero, enemyHero:GetAttackRange() * 1.5 + 550)
 						and Fu.GetHP(enemyHero) > hpRatio - 0.15
 						and bot:WasRecentlyDamagedByAnyHero(5)
-						and hpRatio < 0.75
+						-- Under half HP, not 75% (game 176: `laning-take why=tower-retreat` took Wraith King 16 times before
+						-- 10:00 at 57-73% HP, flipping with laning every 1-3 s; 14 flips, 15 last hits). Above half HP the laning
+						-- mode's own back-offs decide: the two-hero burst step-out, the stand-off and its low-HP gate.
+						and hpRatio < 0.5
 						and hpRatio > 0.3
 					then
 						shouldRetreatToTower = true
+						bot._outpostWhy = "tower-retreat"
 						return BOT_ACTION_DESIRE_HIGH
 					end
 				end
