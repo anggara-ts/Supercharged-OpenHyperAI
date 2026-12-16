@@ -417,7 +417,7 @@ local function OrderLastHit(creep, walk, backupCore)
 	local pick = bot._lhPick
 	local picked = pick ~= nil and pick.creep == creep
 	LastHitTiming.Arm(bot, creep, {
-		damage = picked and pick.damage or attackDamage - 3,
+		damage = picked and pick.damage or attackDamage - LastHitTiming.LowRoll(bot),
 		allowEarly = picked and pick.allowEarly or false,
 		walk = walk,
 		backupCore = backupCore,
@@ -435,7 +435,7 @@ local function OrderLastHit(creep, walk, backupCore)
 		at = DotaTime(),
 		orderAt = GameTime(),
 		hp = creep:GetHealth(),
-		damage = picked and pick.damage or attackDamage - 3,
+		damage = picked and pick.damage or attackDamage - LastHitTiming.LowRoll(bot),
 		delay = picked and pick.delay or Fu.GetAttackProDelayTime(bot, creep),
 		lastHits = bot:GetLastHits(),
 		walk = walk,
@@ -700,7 +700,7 @@ local function WalkInTooLate(creep, delay, backup, class)
 		kind = "lh",
 		at = "skip",
 		T = delay,
-		damage = attackDamage - 3,
+		damage = attackDamage - LastHitTiming.LowRoll(bot),
 		old = "too-late",
 		oldDeath = death,
 		walk = true,
@@ -735,7 +735,7 @@ end
 -- (LastHitRules.PickScore). Before: the first creep in list order with the highest of ranged 3 / flagbearer 2 / melee 1,
 -- sure kills only.
 function GetBestLastHitCreep(creeps)
-	local damage = attackDamage - 3
+	local damage = attackDamage - LastHitTiming.LowRoll(bot)
 	local bonus = bot._lastHitBonus or 0
 	local allowEarly = AllowEarlyStart()
 	local best = nil
@@ -814,8 +814,17 @@ end
 -- classified for the moment our hit would land (sure, or early within 1.5 of our hits while enemy creeps or towers hit
 -- it), then the same order as last hits (sure first, creep value less a walk-in penalty, the hit that lands first).
 -- Before: only creeps already within one hit (no prediction), in range first, by value.
+-- The deny damage leaves out Quelling Blade's bonus (attackDamage has it for last hits): game 174, all four melee denies
+-- with Quelling Blade whose hit landed on a living creep left it at 1-4 HP (`[SHy-LH] hit-landed kind=deny alive=yes`:
+-- Wraith King hit=72 hp-after=3, hit=83 hp-after=1; Mars hit=70 hp-after=4), less than the +8 counted. Whether the bonus
+-- applies to an allied creep is not in the item's data (unverified); the shortfalls say it does not.
 function GetBestDenyCreep(creeps)
-	return require(GetScriptDirectory() .. "/lib/systems/deny_timing").Pick(bot, creeps, attackDamage, attackRange)
+	return require(GetScriptDirectory() .. "/lib/systems/deny_timing").Pick(
+		bot,
+		creeps,
+		bot:GetAttackDamage(),
+		attackRange
+	)
 end
 local nextMoveTime = 0
 local function ShiftTowerAggro(allyCreeps)
