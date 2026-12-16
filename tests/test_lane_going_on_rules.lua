@@ -47,6 +47,19 @@ T.test("going-on: game 183 0:50, Crystal Maiden at 62% vs Mars at 58%, losing th
 		theirDamage = 370 / 11.7 * 5,
 	}))
 	T.eq(allow, false)
+	T.eq(why, "hp", "62% is not 10% above 58%")
+	-- The same race with her 12% ahead on HP: the duel still keeps her laning.
+	allow, why = R.Decide(facts({
+		hp = 0.62,
+		targetHp = 0.5,
+		ours = 2,
+		theirs = 2,
+		targetHealth = 500,
+		ourDamage = 500 / 15.2 * 5,
+		health = 370,
+		theirDamage = 370 / 11.7 * 5,
+	}))
+	T.eq(allow, false)
 	T.eq(why, "duel")
 end)
 

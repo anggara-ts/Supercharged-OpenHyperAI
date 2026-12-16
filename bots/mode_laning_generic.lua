@@ -1785,6 +1785,14 @@ do
 						SafeToHarassHero(inRange),
 						DotaTime() >= (bot._harassResetNextAt or -999)
 					)
+					-- Not ahead of our wave, nor with two enemy heroes near (#469, game 183 0:34; lane_reset_gate.lua).
+					if noReset == nil then
+						noReset = require(GetScriptDirectory() .. "/lib/systems/lane_reset_gate").Block(
+							bot,
+							botLane,
+							allyLaneCreeps
+						)
+					end
 					if noReset == nil then
 						target = inRange
 						why = "reset"
