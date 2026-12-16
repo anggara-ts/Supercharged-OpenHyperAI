@@ -32,9 +32,9 @@ local function shortName(unit)
 	return (string.gsub(unit:GetUnitName() or "", "npc_dota_hero_", ""))
 end
 
-local function threats(bot)
+local function threats(bot, radius)
 	local list = {}
-	for _, enemy in ipairs(Fu.GetNearbyHeroes(bot, Rules.RADIUS, true, BOT_MODE_NONE) or {}) do
+	for _, enemy in ipairs(Fu.GetNearbyHeroes(bot, radius or Rules.RADIUS, true, BOT_MODE_NONE) or {}) do
 		if Fu.IsValidHero(enemy) and enemy:CanBeSeen() and not Fu.IsSuspiciousIllusion(enemy) then
 			local ok, damage = pcall(function()
 				return enemy:GetEstimatedDamageToTarget(true, bot, Rules.DURATION, DAMAGE_TYPE_ALL)
@@ -88,7 +88,8 @@ function X.Think(bot, ourT1)
 	if now > LANE_END and state == nil then
 		return false
 	end
-	local list = threats(bot)
+	-- While out, count heroes as far as KEEP_RADIUS: the stand-off spot lies past RADIUS (game 173 flip-flop).
+	local list = threats(bot, state ~= nil and Rules.KEEP_RADIUS or Rules.RADIUS)
 	local damages = {}
 	for index, entry in ipairs(list) do
 		damages[index] = entry.damage

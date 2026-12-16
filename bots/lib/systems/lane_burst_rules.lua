@@ -16,8 +16,16 @@ BurstRules.DURATION = 3.0
 -- At least this many enemy heroes near: one hero is a 1v1 trade, which the other laning rules handle.
 BurstRules.MIN_HEROES = 2
 -- Step out when HP < burst * LEAVE_FACTOR; come back when HP >= burst * BACK_FACTOR (hysteresis against a flip-flop).
-BurstRules.LEAVE_FACTOR = 1.2
-BurstRules.BACK_FACTOR = 1.5
+-- Game 173: the engine's estimate read about half the real damage. Wraith King at t=129-134 had burst=220 (Mars 98 +
+-- Lion 122) at 568-586 HP, lost about 330 HP in the next 4 s and died at 2:24; Crystal Maiden started at t=574 with
+-- hp=820 burst=800 and died 2 s later. 1.2 / 1.5 became 2.0 / 2.6. In game 173's burst-check samples (2+ heroes near,
+-- no step out) HP was under 2.0x the burst in about a quarter of them, under 1.2x in 6 of 82.
+BurstRules.LEAVE_FACTOR = 2.0
+BurstRules.BACK_FACTOR = 2.6
+-- While out, heroes are counted this far (the stand-off spot is STANDOFF_DIST from the nearest one): counted only within
+-- RADIUS, the step out ended with why=heroes as soon as it got there and started again on the way back (game 173 t=570-584:
+-- Wraith King 4 starts in 14 s).
+BurstRules.KEEP_RADIUS = 1500
 -- Stay out at least this long once out (the enemy heroes walk on; a stun's cooldown does not come back in 1 s).
 BurstRules.HOLD_MIN = 3
 -- A step out lasts at most this long; after it a new one may start at once if the numbers still say so.
