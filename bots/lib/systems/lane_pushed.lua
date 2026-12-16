@@ -2,7 +2,9 @@
 -- pull core out of lane, like support would pull a camp. being too far off side will make them vulnerable"). The rules
 -- are in lane_pushed_rules.lua (tests/test_lane_pushed_rules.lua). Called from the laning Think (before its last hits,
 -- harass and wait spot) and GetDesireRaw (the hold), both wrapped in mode_laning_generic.lua.
---   [SHy-LANE] t= <hero> pushed-out front-to-T1= act=camp|back camp=x,y type= why=   once per change of act or camp
+--   [SHy-LANE] t= <hero> pushed-out front-to-T1= act=camp|back camp=x,y type= why= camp-why=   once per change of act or
+--   camp; camp-why: for act=back, why the nearest camp did not pass (<why>:<x,y>:<dist>; why: empty | claimed | far |
+--   enemy | ally | level | armor | hp | lane-type | lane-far | lane-wave; "none": no camp known; "score": none scored)
 --   [SHy-LANE] t= <hero> pushed-in why=wave-back|enemy-wave|phase|tower|core front-to-T1=
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/lane_pushed_rules")
@@ -98,47 +100,96 @@ local function EnemyHeroSeenNear(loc, radius)
 	return false
 end
 
--- The camp for the outing: the best by FarmRules.CampScore among the camps Rules.CampOk lets through (near, not an
--- enemy camp with an enemy hero by it), within FarmRules.CampAllowed's laning-phase limits; nil when none passes.
-local function PickCamp(bot, state)
-	local now = DotaTime()
-	local camps = {}
-	for _, camp in ipairs(Fu.Role and Fu.Role["availableCampTable"] or {}) do
-		local loc = camp ~= nil and camp.cattr ~= nil and camp.cattr.location or nil
-		if loc ~= nil and now - (state.empty[CampKey(camp)] or -999) >= EMPTY_SKIP then
-			local enemySide = Fu.Site.IsEnemyCamp(camp)
-			local ok = Rules.CampOk({
-				dist = GetUnitToLocationDistance(bot, loc),
-				enemySide = enemySide,
-				enemyNear = enemySide and EnemyHeroSeenNear(loc, Rules.ENEMY_CAMP_CLEAR),
-			})
-			if ok then
-				camps[#camps + 1] = camp
+-- Every camp on the map once per team (GetNeutralSpawners), wrapped like the farm's camp table ({ idx, cattr }). The
+-- outing does not read Fu.Role.availableCampTable: the farm mode fills it on a minute mark only once its own desire gets
+-- that far, and fills it for the level of whichever bot refreshed it.
+local allCamps = nil
+local function AllCamps()
+	if allCamps == nil or #allCamps == 0 then
+		allCamps = {}
+		for _, spawner in pairs(GetNeutralSpawners() or {}) do
+			if spawner ~= nil and spawner.location ~= nil then
+				local camp = { idx = spawner.idx, cattr = spawner }
+				if not Fu.Site.IsCampBehindEnemyGates(camp) then
+					allCamps[#allCamps + 1] = camp
+				end
 			end
 		end
 	end
-	if #camps == 0 then
-		return nil, nil
-	end
-	-- laneCreeps 0: our own pushed wave next to the bot is why it leaves, not a reason to stay.
-	return Fu.Site.GetBestNeutralCamp(bot, camps, CampKey, state.campKey, 0)
+	return allCamps
 end
 
-local function LogOut(bot, state, frontToT1, info)
+-- The camp for the outing: the best by FarmRules.CampScore among the camps that pass here (not reached empty a moment
+-- ago, not pulled or stacked by an ally, near the bot or our T1's rim, not an enemy camp with an enemy hero by it, no
+-- farming ally nearer) and FarmRules.CampAllowed's laning-phase limits read at that distance. Returns camp, info and,
+-- when none passes, why for the nearest camp ("<why>:<x,y>:<dist>"; "none": no camp known).
+local function PickCamp(bot, state, backSpot)
+	local now = DotaTime()
+	local Pull = require(GetScriptDirectory() .. "/lib/systems/lane_pull")
+	local camps, gateDist = {}, {}
+	local nearestWhy, nearestDist = nil, math.huge
+	for _, camp in ipairs(AllCamps()) do
+		local loc = camp.cattr.location
+		local dist = Rules.CampDist(
+			GetUnitToLocationDistance(bot, loc),
+			backSpot ~= nil and Fu.GetLocationToLocationDistance(backSpot, loc) or nil
+		)
+		local why = nil
+		if now - (state.empty[CampKey(camp)] or -999) < EMPTY_SKIP then
+			why = "empty"
+		elseif Pull.IsCampClaimed ~= nil and Pull.IsCampClaimed(loc, bot) then
+			why = "claimed"
+		else
+			local enemySide = Fu.Site.IsEnemyCamp(camp)
+			local ok, okWhy = Rules.CampOk({
+				dist = dist,
+				enemySide = enemySide,
+				enemyNear = enemySide and EnemyHeroSeenNear(loc, Rules.ENEMY_CAMP_CLEAR),
+			})
+			if not ok then
+				why = okWhy
+			elseif not Fu.Site.IsTheClosestOne(bot, loc) then
+				why = "ally"
+			else
+				local allowed, allowedWhy = Fu.Site.CampAllowed(bot, camp, 0, dist, Rules.CAMP_DIST)
+				if not allowed then
+					why = allowedWhy
+				end
+			end
+		end
+		if why == nil then
+			camps[#camps + 1] = camp
+			gateDist[camp] = dist
+		elseif dist < nearestDist then
+			nearestWhy, nearestDist = string.format("%s:%s:%d", why, XY(loc), math.floor(dist)), dist
+		end
+	end
+	if #camps == 0 then
+		return nil, nil, nearestWhy or "none"
+	end
+	-- laneCreeps 0: our own pushed wave next to the bot is why it leaves, not a reason to stay.
+	local camp, info = Fu.Site.GetBestNeutralCamp(bot, camps, CampKey, state.campKey, 0, function(c)
+		return gateDist[c]
+	end, Rules.CAMP_DIST)
+	return camp, info, camp == nil and "score" or nil
+end
+
+local function LogOut(bot, state, frontToT1, info, campWhy)
 	local key = state.act .. ":" .. tostring(state.campKey)
 	if key == state.logKey then
 		return
 	end
 	state.logKey = key
 	Log(
-		"[SHy-LANE] t=%.0f %s pushed-out front-to-T1=%d act=%s camp=%s type=%s why=%s",
+		"[SHy-LANE] t=%.0f %s pushed-out front-to-T1=%d act=%s camp=%s type=%s why=%s camp-why=%s",
 		DotaTime(),
 		HeroName(bot),
 		math.floor(frontToT1),
 		state.act,
 		tostring(state.campKey or "-"),
 		info ~= nil and tostring(info.type) or "-",
-		state.why or "pushed"
+		state.why or "pushed",
+		campWhy or "-"
 	)
 end
 
@@ -196,7 +247,11 @@ function X.Think(bot, lane)
 	if LastHitReady(bot, enemyT1) then
 		return false
 	end
-	local camp, info = PickCamp(bot, state)
+	-- The wait at our T1's rim (also where a camp's distance is read from, Rules.CampDist).
+	local backSpot = ourT1 ~= nil
+			and Fu.GetXUnitsTowardsLocation2(ourT1:GetLocation(), front or bot:GetLocation(), Rules.BACK_RIM)
+		or nil
+	local camp, info, campWhy = PickCamp(bot, state, backSpot)
 	if camp ~= nil then
 		state.act, state.campKey, state.why = "camp", CampKey(camp), why
 		LogOut(bot, state, frontToT1, info)
@@ -224,11 +279,11 @@ function X.Think(bot, lane)
 	end
 	-- No camp passes: wait at our T1's rim on the lane until the wave comes back.
 	state.act, state.campKey, state.why = "back", nil, why
-	LogOut(bot, state, frontToT1, nil)
-	if ourT1 == nil then
+	LogOut(bot, state, frontToT1, nil, campWhy)
+	if ourT1 == nil or backSpot == nil then
 		return false
 	end
-	local spot = Fu.GetXUnitsTowardsLocation2(ourT1:GetLocation(), front or bot:GetLocation(), Rules.BACK_RIM)
+	local spot = backSpot
 	if GetUnitToLocationDistance(bot, spot) > 150 then
 		bot:Action_MoveToLocation(spot)
 	end

@@ -387,3 +387,19 @@ T.test("farm camp memory: no re-pick within 5 s of a level-gate drop, a drop by 
 	T.eq(R.UnsuitedWait(772, "mode-end", true, 770), false, "mode end: keep the memory")
 	T.eq(R.UnsuitedWait(772, "mode-not-suitable", true, nil), false, "no drop time")
 end)
+
+T.test("farm camp memory: the memory sits out 5 s after any mode-not-suitable drop (game 182 13:11, n=17)", function()
+	local R = rules()
+	T.eq(R.MemoryWait(791, "mode-not-suitable", 790.7), true, "dropped 0.3 s ago while the push mode held the bot")
+	T.eq(R.MemoryWait(796, "mode-not-suitable", 790.7), false, "5.3 s later: the memory may offer it again")
+	T.eq(R.MemoryWait(791, "mode-end", 790.7), false, "mode end: the memory stays")
+	T.eq(R.MemoryWait(791, "mode-not-suitable", nil), false, "no drop time")
+end)
+
+T.test("farm camp gate: a caller's laning-phase distance limit (pushed-lane outing)", function()
+	local R = rules()
+	local camp = { type = "small", level = 5, armor = 3, hp = 0.9, now = 250, dist = 1800, laneCreeps = 0 }
+	T.eq((R.CampAllowed(camp)), false, "1800 > 1500: too far for the plain laning-phase limit")
+	camp.laneDist = 2000
+	T.eq((R.CampAllowed(camp)), true, "the outing's own 2000 limit")
+end)

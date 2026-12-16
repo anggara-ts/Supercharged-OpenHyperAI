@@ -280,7 +280,8 @@ function FarmRules.CampType(campType)
 end
 
 -- c: { type, level, armor, hp (share of max), now (DotaTime), turbo, dist (bot to camp), laneCreeps (lane creeps of
--- either team within LANE_CREEP_RADIUS) }. Returns ok and why: "ok" | "level" | "armor" | "hp" | "lane-type" |
+-- either team within LANE_CREEP_RADIUS), laneDist (the laning-phase distance limit; nil: LANE_CAMP_DIST) }. Returns ok
+-- and why: "ok" | "level" | "armor" | "hp" | "lane-type" |
 -- "lane-far" | "lane-wave".
 function FarmRules.CampAllowed(c)
 	local campType = FarmRules.CampType(c.type)
@@ -298,7 +299,7 @@ function FarmRules.CampAllowed(c)
 		if campType ~= "small" and campType ~= "medium" then
 			return false, "lane-type"
 		end
-		if (c.dist or math.huge) > FarmRules.LANE_CAMP_DIST then
+		if (c.dist or math.huge) > (c.laneDist or FarmRules.LANE_CAMP_DIST) then
 			return false, "lane-far"
 		end
 		if (c.laneCreeps or 0) > 0 then
@@ -359,6 +360,15 @@ function FarmRules.UnsuitedWait(now, dropWhy, selfDrop, lastDropAt)
 		and selfDrop == true
 		and lastDropAt ~= nil
 		and now - lastDropAt < FarmRules.UNSUITED_WAIT
+end
+
+-- The camp memory (PickCamp's FindKeptCamp) skips a camp dropped as mode-not-suitable for UNSUITED_WAIT s after its
+-- latest drop, whichever mode was active (game 182 13:11: `camp-kept camp=3978,-5027 drop=mode-not-suitable age=0.3
+-- n=17` while the push mode held Wraith King: every farm think picked it from the memory and dropped it again).
+-- UnsuitedWait above stops the whole pick when farm itself dropped it; this one only hides the memory, so the plain
+-- value pick (which keeps the last camp for 30 s) still runs and the farm desire takes the same path as before.
+function FarmRules.MemoryWait(now, dropWhy, lastDropAt)
+	return dropWhy == "mode-not-suitable" and lastDropAt ~= nil and now - lastDropAt < FarmRules.UNSUITED_WAIT
 end
 
 return FarmRules

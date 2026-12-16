@@ -270,8 +270,22 @@ do
 		end
 		local keepKey = lastCampKey ~= nil and DotaTime() - (lastCampAt or -999) <= 30 and lastCampKey or nil
 		bot._farmValuePick = { keyOf = CampKey, keepKey = keepKey }
+		-- A camp dropped as mode-not-suitable a moment ago, under any mode: the memory sits this pick out
+		-- (FarmRules.MemoryWait, game 182 13:11 camp-kept n=17). Put back when nothing was picked.
+		local hiddenKey = nil
+		if
+			preferredCamp == nil
+			and keptCamp.key ~= nil
+			and FarmRules.MemoryWait(DotaTime(), keptCamp.why, keptCamp.lastAt)
+		then
+			hiddenKey = keptCamp.key
+			keptCamp.key = nil
+		end
 		local ok, picked = pcall(BasePickCamp, camps, why)
 		bot._farmValuePick = nil
+		if hiddenKey ~= nil and keptCamp.key == nil and preferredCamp == nil then
+			keptCamp.key = hiddenKey
+		end
 		if not ok then
 			error(picked, 0)
 		end

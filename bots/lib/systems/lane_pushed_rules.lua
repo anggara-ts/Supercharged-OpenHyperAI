@@ -15,7 +15,9 @@ PushedRules.PUSHED_DIST = 900
 PushedRules.RETURN_DIST = 1400
 -- ... or an enemy lane creep this close to our T1 (their next wave is at our tower).
 PushedRules.ENEMY_WAVE_DIST = 1200
--- A camp for it: this close to the bot.
+-- A camp for it: this close to the bot, or to the wait spot at our T1's rim (CampDist). Game 182: measured from the bot
+-- only, all 16 outings found no camp: a core at the enemy T1 rim has only large camps (level 7) within 2000, and the
+-- small and medium camps of its own lane (Radiant's 3978,-5027 for the bot lane) are 2800+ away but ~1400 from our T1.
 PushedRules.CAMP_DIST = 2000
 -- An enemy-side camp only with no enemy hero seen this close to it in the last few seconds.
 PushedRules.ENEMY_CAMP_CLEAR = 1500
@@ -70,6 +72,15 @@ function PushedRules.CampOk(c)
 		return false, "enemy"
 	end
 	return true, "ok"
+end
+
+-- The distance the outing reads for a camp: the nearer of the bot and the wait spot at our T1's rim (where the core
+-- goes when no camp passes; a camp by our own tower is a short walk on the way back).
+function PushedRules.CampDist(toBot, toBack)
+	if toBack == nil then
+		return toBot
+	end
+	return math.min(toBot or math.huge, toBack)
 end
 
 -- The laning desire while out: held at HOLD_DESIRE unless laning itself said (almost) nothing, e.g. its ancient-threat

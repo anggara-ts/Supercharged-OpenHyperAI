@@ -63,3 +63,16 @@ T.test("lane pushed: the laning desire holds while out, not over laning's own ze
 	T.eq(R.HoldDesire(true, 0), 0, "laning's zero (ancient threat, team push) stays")
 	T.eq(R.HoldDesire(false, 0.3), 0.3, "not out")
 end)
+
+T.test(
+	"pushed lane: a camp's distance is the nearer of the bot and our T1's rim (game 182: no camp in 16 outings)",
+	function()
+		local R = rules()
+		-- Wraith King at the Dire bot T1 rim (about 6100,-3200): Radiant's small camp 3978,-5027 is ~2800 from him but
+		-- ~1400 from the wait spot at our bot T1's rim.
+		T.eq(R.CampDist(2800, 1400), 1400, "the rim is nearer")
+		T.eq(R.CampDist(900, 1400), 900, "the bot is nearer")
+		T.eq(R.CampDist(2800, nil), 2800, "no rim spot (our T1 down)")
+		T.ok(R.CampDist(2800, 1400) <= R.CAMP_DIST, "within the outing's limit")
+	end
+)

@@ -665,8 +665,9 @@ Site.GetClosestNeutralSpwan = function(bot, camps)
 end
 -- The camp gate (FarmRules.CampAllowed, #140): the camp type's level, ancient armor, HP to start, and in the laning
 -- phase small / medium camps near the bot between waves only. laneCreeps: lane creeps of either team near the bot
--- (nil: counted here). Returns ok and why.
-Site.CampAllowed = function(bot, camp, laneCreeps)
+-- (nil: counted here). gateDist: the distance the laning-phase limit reads (nil: the bot's own); laneDist: that limit
+-- (nil: FarmRules.LANE_CAMP_DIST). Returns ok and why.
+Site.CampAllowed = function(bot, camp, laneCreeps, gateDist, laneDist)
 	if laneCreeps == nil then
 		laneCreeps = #(bot:GetNearbyLaneCreeps(FarmRules.LANE_CREEP_RADIUS, true) or {})
 			+ #(bot:GetNearbyLaneCreeps(FarmRules.LANE_CREEP_RADIUS, false) or {})
@@ -678,7 +679,8 @@ Site.CampAllowed = function(bot, camp, laneCreeps)
 		hp = bot:GetHealth() / math.max(1, bot:GetMaxHealth()),
 		now = DotaTime(),
 		turbo = IsModeTurbo(),
-		dist = GetUnitToLocationDistance(bot, camp.cattr.location),
+		dist = gateDist or GetUnitToLocationDistance(bot, camp.cattr.location),
+		laneDist = laneDist,
 		laneCreeps = laneCreeps,
 	})
 end
@@ -687,8 +689,9 @@ end
 -- walk counts 1.5 times, as in GetClosestNeutralSpwan. keyOf(camp) gives a camp's key; keepKey: the camp held a
 -- moment ago, kept unless another scores 30% more. Returns the camp and { score, gold, walk, kill, type,
 -- secondKey, secondScore } (nil, nil: no camp). laneCreeps: the lane creeps the laning-phase limit counts (nil: the
--- ones near the bot; lane_pushed.lua passes 0: its own pushed wave is why the core leaves).
-Site.GetBestNeutralCamp = function(bot, camps, keyOf, keepKey, laneCreeps)
+-- ones near the bot; lane_pushed.lua passes 0: its own pushed wave is why the core leaves). gateDistOf(camp) / laneDist:
+-- the laning-phase distance and limit for Site.CampAllowed (nil: the bot's own distance and LANE_CAMP_DIST).
+Site.GetBestNeutralCamp = function(bot, camps, keyOf, keepKey, laneCreeps, gateDistOf, laneDist)
 	if laneCreeps == nil then
 		laneCreeps = #(bot:GetNearbyLaneCreeps(FarmRules.LANE_CREEP_RADIUS, true) or {})
 			+ #(bot:GetNearbyLaneCreeps(FarmRules.LANE_CREEP_RADIUS, false) or {})
@@ -698,7 +701,11 @@ Site.GetBestNeutralCamp = function(bot, camps, keyOf, keepKey, laneCreeps)
 	local cands, campOf = {}, {}
 	for _, camp in ipairs(camps or {}) do
 		local loc = camp.cattr ~= nil and camp.cattr.location or nil
-		if loc ~= nil and Site.IsTheClosestOne(bot, loc) and Site.CampAllowed(bot, camp, laneCreeps) then
+		if
+			loc ~= nil
+			and Site.IsTheClosestOne(bot, loc)
+			and Site.CampAllowed(bot, camp, laneCreeps, gateDistOf ~= nil and gateDistOf(camp) or nil, laneDist)
+		then
 			local dist = GetUnitToLocationDistance(bot, loc)
 			if Site.IsEnemyCamp(camp) then
 				dist = dist * 1.5
