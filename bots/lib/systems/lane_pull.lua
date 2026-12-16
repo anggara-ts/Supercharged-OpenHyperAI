@@ -377,6 +377,7 @@ local function TryStart(bot, lane)
 		startAt = now,
 		modeSeenAt = now,
 		frontBefore = front,
+		amountBefore = amount,
 	}
 	Log(
 		"[SHy-PULL] t=%.0f %s start lane=%s camp=%s type=%s hitAt=%s pathPoint=%s pathDist=%d dist=%d front=%.2f frontToEnemyT1=%d amount=%.2f pos=%d",
@@ -398,11 +399,24 @@ local function TryStart(bot, lane)
 end
 
 local function PrintResult(bot, r)
-	local front = Front(r.lane)
+	local front, _, amountAfter = Front(r.lane)
+	-- Games 179 and 181 printed front-after=-1.00 with both T1s standing: say which read failed (front-why=), and the
+	-- engine's own lane amount before and after, which needs no tower.
+	local frontWhy = "ok"
+	if front == nil then
+		if LaneT1(GetTeam(), r.lane) == nil then
+			frontWhy = "our-t1"
+		elseif LaneT1(GetOpposingTeam(), r.lane) == nil then
+			frontWhy = "enemy-t1"
+		else
+			frontWhy = "front"
+		end
+	end
 	local ok = r.why == "met"
 	Log(
 		"[SHy-PULL] t=%.0f %s result ok=%s why=%s stop=%s lane=%s camp=%s type=%s phase=%s second=%s met=%s metAfter=%s"
-			.. " front-before=%.2f front-after=%.2f neutralsFollowed=%s hitAt=%s walkTo=%s",
+			.. " front-before=%.2f front-after=%.2f front-why=%s amount-before=%.2f amount-after=%.2f"
+			.. " neutralsFollowed=%s hitAt=%s walkTo=%s",
 		DotaTime(),
 		HeroName(bot),
 		ok and "yes" or "no",
@@ -417,6 +431,9 @@ local function PrintResult(bot, r)
 		r.metAfter ~= nil and string.format("%.1f", r.metAfter) or "-",
 		r.frontBefore or -1,
 		front or -1,
+		frontWhy,
+		r.amountBefore or -1,
+		amountAfter or -1,
 		r.followed and "yes" or "no",
 		r.hitLoc ~= nil and XY(r.hitLoc) or "-",
 		XY(r.walkTo)
