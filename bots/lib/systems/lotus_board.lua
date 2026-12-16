@@ -33,6 +33,23 @@ LotusBoard.LOG_EVERY = 10
 
 local boards = {}
 
+-- A bot's Healing Lotuses counted in Healing Lotuses, so a pickup that merges three into a Great Healing Lotus still
+-- raises it (7.42 items_all.txt: item_great_famango is the recipe of 3 item_famango, item_greater_famango of 2
+-- item_great_famango; the recipes consume the charges). Main slots, backpack and stash.
+LotusBoard.LOTUS_VALUE = { item_famango = 1, item_great_famango = 3, item_greater_famango = 6 }
+function LotusBoard.LotusValue(bot)
+	local total = 0
+	for slot = 0, 16 do
+		local item = bot:GetItemInSlot(slot)
+		local value = item ~= nil and item.GetName ~= nil and LotusBoard.LOTUS_VALUE[item:GetName()] or nil
+		if value ~= nil then
+			local charges = item.GetCurrentCharges ~= nil and item:GetCurrentCharges() or 1
+			total = total + value * math.max(1, type(charges) == "number" and charges or 1)
+		end
+	end
+	return total
+end
+
 function LotusBoard.Side(loc)
 	if loc == nil or loc.y == nil then
 		return nil

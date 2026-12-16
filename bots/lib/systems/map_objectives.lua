@@ -763,8 +763,7 @@ end
 -- Returns a short reason, or nil when the walk is fine.
 -- Writes this bot's lotus results to the team board (lotus_board.lua), from outside the stand code so it reads the
 -- same with any stand version:
---   a pickup: the Healing Lotus charges rose within PICKUP_DIST of a pool (a third lotus merging into a Great Healing
---             Lotus lowers the total and is missed here; the stand's end below still records the check);
+--   a pickup: the bot's Healing Lotus value (LotusBoard.LotusValue, merge-safe) rose within PICKUP_DIST of a pool;
 --   a stand's end: the bot's lotus skip mark was set for this spawn by a stand result (do=stalled on main; taken / gone
 --             / cap with the take-and-wait stand of PR #190). A full inventory (do=full) is not a check.
 local BOARD_PICKUP_DIST = 400
@@ -776,7 +775,7 @@ function MapObjectives.LotusBoardWatch(bot)
 	local LotusBoard = require(GetScriptDirectory() .. "/lib/systems/lotus_board")
 	local now = DotaTime()
 	local interval = MapObjectives.LotusInterval()
-	local have = LotusCharges(bot)
+	local have = LotusBoard.LotusValue(bot)
 	if bot._lotusBoardHave ~= nil and have > bot._lotusBoardHave then
 		local ploc, pdist = MapObjectives.PickClosestLocation(bot, (MapObjectives.GetLotusPoolLocations()))
 		if ploc ~= nil and type(pdist) == "number" and pdist <= BOARD_PICKUP_DIST then

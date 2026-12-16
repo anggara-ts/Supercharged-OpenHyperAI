@@ -120,3 +120,26 @@ T.test("lotus board: a take cut short does not read as an enemy take on the next
 	B.NoteEmpty(2, pool, 600, INTERVAL, false)
 	T.eq(rec.goneAt, nil, "nothing expected: not gone to the enemy")
 end)
+
+T.test("lotus board: lotus value counts a merged Great Healing Lotus as three", function()
+	local B = board()
+	local function item(name, charges)
+		return {
+			GetName = function()
+				return name
+			end,
+			GetCurrentCharges = function()
+				return charges
+			end,
+		}
+	end
+	local slots = { [0] = item("item_famango", 2), [3] = item("item_tango", 3) }
+	local bot = {
+		GetItemInSlot = function(_, slot)
+			return slots[slot]
+		end,
+	}
+	T.eq(B.LotusValue(bot), 2)
+	slots[0] = item("item_great_famango", 1)
+	T.eq(B.LotusValue(bot), 3, "the third pickup merged: still a rise")
+end)
