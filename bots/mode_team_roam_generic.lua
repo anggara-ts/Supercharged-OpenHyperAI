@@ -345,6 +345,31 @@ function GetDesireHelper()
 		isSupport = not isCore
 	end
 	ItemOpsDesire()
+	-- Laning phase: cover a nearby ally an enemy hero engages (#228, bots/lib/systems/lane_cover.lua); help-core and
+	-- help-ally below run only after it.
+	if Fu.IsInLaningPhase() then
+		local okCover, coverDesire, coverTarget =
+			pcall(require(GetScriptDirectory() .. "/lib/systems/lane_cover").Desire, bot)
+		if okCover and type(coverDesire) == "number" and coverDesire > 0 and Fu.IsValidHero(coverTarget) then
+			isEscapingTower, isAttackingTowerCreep = false, false
+			setEngageTarget(coverTarget)
+			engageTarget = coverTarget
+			roamWhy = "lane-cover"
+			return coverDesire
+		end
+		if not okCover and not bot._laneCoverErr then
+			bot._laneCoverErr = true
+			pcall(
+				print,
+				string.format(
+					"[SHy-ROAM] t=%.0f %s lane-cover-error err=%s",
+					DotaTime(),
+					botName,
+					tostring(coverDesire)
+				)
+			)
+		end
+	end
 	local helpTarget
 	if not Fu.IsInLaningPhase() then
 		helpTarget, isHelpingCore = TeamRoam.ConsiderHelpWhenCoreIsTargeted()
