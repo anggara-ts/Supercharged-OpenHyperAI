@@ -38,8 +38,48 @@ BurstRules.REARM = 6
 BurstRules.FEW_HEROES_SECS = 3
 -- Below this HP share the bot walks to our lane tower instead of the stand-off spot.
 BurstRules.TOWER_HP = 0.4
--- The stand-off spot: this far from the nearest of those heroes, toward our fountain.
+-- The stand-off spot: this far from the nearest of those heroes, back along our lane.
 BurstRules.STANDOFF_DIST = 1200
+-- The spot is stepped back along the lane path (live game 177, 2:40-2:50: the straight line toward our fountain from
+-- MudBot's Mars and Lion, past the bottom lane's corner, put Wraith King's and Crystal Maiden's spot ~1200 into our
+-- jungle, and they stood there 8-11 s away from the wave). Steps of LANE_STEP of the lane, at most LANE_STEPS of them.
+BurstRules.LANE_STEP = 0.01
+BurstRules.LANE_STEPS = 40
+-- A hero farther than this from the lane path is not on it: the bot's own place on the lane is the start instead; a bot
+-- itself this far off the lane keeps the old straight line toward the fountain.
+BurstRules.OFF_LANE = 1500
+
+local function dist2d(a, b)
+	return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
+end
+
+-- Which way along the lane is our side: -1 or 1 (the neighbouring point nearer our fountain). locAt(amount) -> {x, y}.
+function BurstRules.LaneSign(locAt, amount, fountain)
+	local lower = locAt(math.max(0, amount - 0.05))
+	local upper = locAt(math.min(1, amount + 0.05))
+	return dist2d(lower, fountain) <= dist2d(upper, fountain) and -1 or 1
+end
+
+-- The stand-off spot on the lane: from amount (the threat's or the bot's place on the lane) step toward our side (sign)
+-- until the point is at least standoff from the threat. limit: our lane tower's amount, or nil; stepping past it returns
+-- nil, "tower" (the caller stands behind the tower). Returns the point and its amount, or nil, "far" when no step is far
+-- enough (the caller keeps the straight line).
+function BurstRules.LaneSpot(locAt, amount, sign, threatLoc, standoff, limit)
+	for i = 0, BurstRules.LANE_STEPS do
+		local at = amount + sign * i * BurstRules.LANE_STEP
+		if at < 0 or at > 1 then
+			return nil, "far"
+		end
+		if limit ~= nil and (at - limit) * sign > 0 then
+			return nil, "tower"
+		end
+		local point = locAt(at)
+		if dist2d(point, threatLoc) >= standoff then
+			return point, at
+		end
+	end
+	return nil, "far"
+end
 
 -- damages: the engine's estimate for each visible enemy hero near (any order). The summed burst, or 0 with fewer than
 -- MIN_HEROES heroes.
