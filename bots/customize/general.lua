@@ -159,6 +159,10 @@ Customize.Push_Frequency = 1
 -- Valve mode GetDesire() still runs every frame for all modes — that part cannot be sampled away.
 Customize.ThinkLess = 1
 
+-- Trial (#456): true hands the lotus pool and wisdom shrine modes to Valve's own code for a game (our modes and the
+-- rune mode's lotus / shrine walk are off). Logs: [SHy-LOTUS] / [SHy-WISDOM] native-enter / native-exit.
+Customize.LotusWisdom_Native_Trial = false
+
 return Customize
 
 --[[
