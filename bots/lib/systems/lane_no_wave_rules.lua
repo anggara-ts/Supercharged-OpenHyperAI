@@ -225,6 +225,57 @@ function NoWaveRules.HugSpot(tower, fountain, creep, reach)
 	return { x = px, y = py }, "lh-tower"
 end
 
+-- With an enemy hero seen (live game 180, maintainer: "hugging tower when there are 2 enemies is still too far from the
+-- laning last hit i think ... just stand by outside visible enemy attack range + safe distance (eg 100), and keep as
+-- close to the dying creep when last hitting"): not 300 behind the tower any more, but on our side of the creep the bot
+-- would hit (an enemy creep our tower hits, else the lowest-HP enemy creep near the tower), as close as it can: a ranged
+-- bot within (range - HUG_REACH_PAD) of it, a melee bot NEAR_MELEE from it, and outside every visible enemy hero's
+-- attack range + NEAR_HERO_PAD. Angles up to NEAR_ARC_MAX either side of the creep -> our fountain line, then out to
+-- NEAR_OUT past that distance. No such point: the hug spot (or BehindTower when the hug spot is in a hero's reach too).
+NoWaveRules.NEAR_HERO_PAD = 100
+NoWaveRules.NEAR_MELEE = 120
+NoWaveRules.NEAR_OUT = 300
+NoWaveRules.NEAR_STEP = 50
+NoWaveRules.NEAR_ARC_STEP = 15
+NoWaveRules.NEAR_ARC_MAX = 90
+
+local function outOfReach(x, y, heroes)
+	for _, hero in ipairs(heroes or {}) do
+		local dx, dy = x - hero.x, y - hero.y
+		if math.sqrt(dx * dx + dy * dy) <= (hero.range or 0) + NoWaveRules.NEAR_HERO_PAD then
+			return false
+		end
+	end
+	return true
+end
+NoWaveRules.OutOfReach = outOfReach
+
+-- creep, fountain: { x, y }; reach: the ranged bot's range less HUG_REACH_PAD, nil for melee; heroes: { x, y, range } of
+-- the visible enemy heroes near. Returns the spot { x, y } or nil.
+function NoWaveRules.NearCreepSpot(creep, fountain, reach, heroes)
+	if creep == nil then
+		return nil
+	end
+	local base = math.atan2(fountain.y - creep.y, fountain.x - creep.x)
+	local inner = reach ~= nil and reach > 0 and reach or NoWaveRules.NEAR_MELEE
+	local radius = inner
+	while radius <= inner + NoWaveRules.NEAR_OUT do
+		local offset = 0
+		while offset <= NoWaveRules.NEAR_ARC_MAX do
+			for _, sign in ipairs(offset == 0 and { 1 } or { 1, -1 }) do
+				local angle = base + sign * math.rad(offset)
+				local x, y = creep.x + math.cos(angle) * radius, creep.y + math.sin(angle) * radius
+				if outOfReach(x, y, heroes) then
+					return { x = x, y = y }
+				end
+			end
+			offset = offset + NoWaveRules.NEAR_ARC_STEP
+		end
+		radius = radius + NoWaveRules.NEAR_STEP
+	end
+	return nil
+end
+
 -- s: { active (a hold runs), since (seconds it has run), start (Decide ended a back-off at our tower this think: gone and
 -- why=tower), fresh (creeps of ours above HOLD_FRESH_HP within HOLD_WAVE_RADIUS of the bot), waveBack (Decide's why is
 -- wave-back), towerUp (our lane T1 stands), time (DotaTime) }. Returns act ("start" | "keep" | "end" | nil) and why.

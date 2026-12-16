@@ -10,10 +10,13 @@
 --   (ours: our creeps with their wave, lastHp: the last one's HP or -1, enemies: their creeps near, dist: the nearest
 --   one, to: the step's direction or hold); a start within 3 s of the last printed one is quiet, and so is its end
 -- [SHy-LANE] t= <hero> no-wave-end why=wave-back|tower|no-enemy|free [act=fight] secs= hits= lost= hp=          once per back-off end
--- [SHy-LANE] t= <hero> no-wave-hold spot=hug-tower|behind-tower dist= allyCreeps= why=tower|switch hold=hug|lh-tower|behind
+-- [SHy-LANE] t= <hero> no-wave-hold spot=near-creep|hug-tower|behind-tower dist= allyCreeps= why=tower|switch
+--   hold=near|hug|lh-tower|behind
 --   a back-off reached our tower: the wait spot is by our lane T1 (Rules.Hold; game 176). hug-tower: no enemy hero
 --   seen within 1200 for 3 s, next to the tower on its lane side, a ranged bot within reach of the nearest enemy creep
---   the tower hits (hold=lh-tower; Rules.HugSpot, live game 179); behind-tower: 300 behind it. A start within 3 s of the
+--   the tower hits (hold=lh-tower; Rules.HugSpot, live game 179). An enemy hero seen: near-creep, on our side of the creep
+--   the bot would hit, in range and outside every visible enemy hero's attack range + 100 (Rules.NearCreepSpot, live
+--   game 180), else hug-tower when that is out of their reach, else behind-tower: 300 behind it. A start within 3 s of the
 --   last printed one is quiet; why=switch: the spot kind changed during the hold (at most every 3 s)
 -- [SHy-LANE] t= <hero> no-wave-hold-end why=wave|creep|time|tower secs= allyCreeps=     its end (quiet with a quiet start)
 --   (hits: creep hits taken while backing, counted as HP drops seen with a creep hit in the last 0.5 s and none from a
@@ -174,26 +177,68 @@ local function freshAllies(bot)
 	return count
 end
 
--- The hold's spot this think: the hug spot (Rules.HugSpot) with no enemy hero seen near for HUG_HERO_MEMORY s, else
--- behind the tower. Returns the spot (Vector), its kind ("hug-tower" | "behind-tower") and the hold note ("hug" |
--- "lh-tower" | "behind").
+-- The creep a bot holding by our tower would hit: the enemy creep hitting our tower nearest the bot, else the lowest-HP
+-- enemy creep within NEAR_TOWER of the tower. { x, y } or nil.
+local NEAR_TOWER = 1000
+local function holdCreep(bot, ourT1, enemyUnits)
+	local creep, best = nil, nil
+	for _, unit in ipairs(enemyUnits or {}) do
+		if Fu.IsValid(unit) and unit:IsAlive() and unit:GetAttackTarget() == ourT1 then
+			local d = GetUnitToUnitDistance(bot, unit)
+			if best == nil or d < best then
+				local loc = unit:GetLocation()
+				best, creep = d, { x = loc.x, y = loc.y }
+			end
+		end
+	end
+	if creep ~= nil then
+		return creep
+	end
+	local lowest = nil
+	for _, unit in ipairs(enemyUnits or {}) do
+		if Fu.IsValid(unit) and unit:IsAlive() and GetUnitToUnitDistance(unit, ourT1) <= NEAR_TOWER then
+			local hp = unit:GetHealth()
+			if lowest == nil or hp < lowest then
+				local loc = unit:GetLocation()
+				lowest, creep = hp, { x = loc.x, y = loc.y }
+			end
+		end
+	end
+	return creep
+end
+
+-- The hold's spot this think: the hug spot (Rules.HugSpot) with no enemy hero seen near for HUG_HERO_MEMORY s; with one
+-- seen, the near-creep spot (Rules.NearCreepSpot, live game 180), else the hug spot out of their reach, else behind the
+-- tower. Returns the spot (Vector), its kind ("near-creep" | "hug-tower" | "behind-tower") and the hold note ("near" |
+-- "hug" | "lh-tower" | "behind").
 local function holdSpot(bot, now, ourT1, enemyUnits)
 	local towerLoc = ourT1:GetLocation()
 	local fountain = Fu.GetTeamFountain()
+	local towerPoint, fountainPoint = { x = towerLoc.x, y = towerLoc.y }, { x = fountain.x, y = fountain.y }
+	local heroes = {}
 	for _, enemyHero in ipairs(bot:GetNearbyHeroes(Rules.HUG_HERO_RADIUS, true, BOT_MODE_NONE) or {}) do
 		if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) then
 			bot._noWaveHeroAt = now
-			break
+			local loc = enemyHero:GetLocation()
+			heroes[#heroes + 1] = { x = loc.x, y = loc.y, range = attackRangeOf(enemyHero) or 0 }
 		end
 	end
+	local range = attackRangeOf(bot) or 0
+	local reach = range > Rules.RANGED_MIN and range - Rules.HUG_REACH_PAD or nil
 	if bot._noWaveHeroAt ~= nil and now - bot._noWaveHeroAt < Rules.HUG_HERO_MEMORY then
-		local spot = Rules.BehindTower({ x = towerLoc.x, y = towerLoc.y }, { x = fountain.x, y = fountain.y })
+		local near = Rules.NearCreepSpot(holdCreep(bot, ourT1, enemyUnits), fountainPoint, reach, heroes)
+		if near ~= nil then
+			return Vector(near.x, near.y, towerLoc.z), "near-creep", "near"
+		end
+		local hug = Rules.HugSpot(towerPoint, fountainPoint, nil, nil)
+		if Rules.OutOfReach(hug.x, hug.y, heroes) then
+			return Vector(hug.x, hug.y, towerLoc.z), "hug-tower", "hug"
+		end
+		local spot = Rules.BehindTower(towerPoint, fountainPoint)
 		return Vector(spot.x, spot.y, towerLoc.z), "behind-tower", "behind"
 	end
-	local creep, reach = nil, nil
-	local range = attackRangeOf(bot) or 0
-	if range > Rules.RANGED_MIN then
-		reach = range - Rules.HUG_REACH_PAD
+	local creep = nil
+	if reach ~= nil then
 		local best = nil
 		for _, unit in ipairs(enemyUnits or {}) do
 			if Fu.IsValid(unit) and unit:IsAlive() and unit:GetAttackTarget() == ourT1 then
@@ -205,12 +250,7 @@ local function holdSpot(bot, now, ourT1, enemyUnits)
 			end
 		end
 	end
-	local spot, kind = Rules.HugSpot(
-		{ x = towerLoc.x, y = towerLoc.y },
-		{ x = fountain.x, y = fountain.y },
-		creep,
-		reach
-	)
+	local spot, kind = Rules.HugSpot(towerPoint, fountainPoint, creep, reach)
 	return Vector(spot.x, spot.y, towerLoc.z), "hug-tower", kind
 end
 

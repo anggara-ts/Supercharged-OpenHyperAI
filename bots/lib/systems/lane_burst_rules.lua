@@ -95,9 +95,10 @@ function BurstRules.Burst(damages)
 	return sum
 end
 
--- s: { active (a step out runs), hp (the bot's HP), burst (Burst above), heroes (enemy heroes near), since (seconds since
+-- s: { active (a step out runs), hp (the bot's HP), share (its HP share; nil: no harass check), attackers (enemy heroes
+-- attacking it), disabled (stunned / rooted / hexed), burst (Burst above), heroes (enemy heroes near), since (seconds since
 -- the step out started, when active), fewFor (seconds with fewer than MIN_HEROES near, while active), sinceEnd (seconds since the last one ended, nil: none yet) }. Returns act
--- ("start" | "keep" | "end" | nil) and why: for start "burst" or "burst-rearm", for end "heroes" (fewer than
+-- ("start" | "keep" | "end" | nil) and why: for start "burst" or "burst-rearm", for no start at a harass "share", for end "heroes" (fewer than
 -- MIN_HEROES near), "hp" (HP back above BACK_FACTOR * burst) or "cap" (HOLD_MAX).
 function BurstRules.Decide(s)
 	local hp = s.hp or 0
@@ -125,6 +126,14 @@ function BurstRules.Decide(s)
 	if heroes < BurstRules.MIN_HEROES or burst <= 0 then
 		return nil
 	end
+	if
+		s.share ~= nil
+		and s.share >= BurstRules.SAFE_SHARE
+		and (s.attackers or 0) < BurstRules.DANGER_ATTACKERS
+		and not s.disabled
+	then
+		return nil, "share"
+	end
 	if s.sinceEnd ~= nil and s.sinceEnd < BurstRules.REARM then
 		if hp < burst then
 			return "start", "burst-rearm"
@@ -136,6 +145,17 @@ function BurstRules.Decide(s)
 	end
 	return nil
 end
+
+-- A harass, not a kill lane (maintainer, live game 180: "hugging tower when there are 2 enemies is still too far from the laning last hit i think. also that mechanism that
+-- when harassed/hit by enemy, even only 1 hit will pull the hero toward nearby tower. that will keep away our bot from
+-- laning. just stand by outside visible enemy attack range + safe distance (eg 100), and keep as close to the dying creep
+-- when last hitting"). Game 180 before 10:00: 26 of 35 burst-back starts came at
+-- 60%+ HP (Lion at 83% after a trade: hp=545 burst=296, 545 < 2.0 x 296), and the bots stood 1200 from the nearest enemy
+-- hero for 349 s in all, with no last hits. Now no step out starts at SAFE_SHARE of max HP or more unless 2+ enemy heroes
+-- are attacking the bot or it is disabled: the lh-prep spot (attack range + 100 from every visible enemy hero,
+-- lane_lh_prep_rules.lua) keeps it out of their reach at the dying creep.
+BurstRules.SAFE_SHARE = 0.6
+BurstRules.DANGER_ATTACKERS = 2
 
 -- Where to: "tower" (our lane T1, when it stands) under TOWER_HP, else "standoff".
 function BurstRules.To(hpShare, hasTower)

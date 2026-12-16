@@ -3,8 +3,9 @@
 -- hit or deny to take this think, the bot stands just inside the attack range (50 in; live game 170, at least both hulls
 -- + 60 from the creep for melee: lane_lh_prep_rules.lua SpotDist) of the nearest lane creep under 50% HP (an
 -- enemy one for the last hit, one of ours for the deny), on its own side, as long as every visible enemy hero stays
--- farther from that spot than his attack range + 150 (a melee hero counts as range 350). When the spot is not safe it
--- takes the safe point on the line toward it, else it keeps the stand-off spot. Not by an enemy tower (750), into the
+-- farther from that spot than his attack range + 100 (150 before live game 180; a melee hero counts as range 350). When the
+-- spot is not safe it first takes a safe point around the creep still in range (safe=arc), else the safe point on the
+-- line toward it, else it keeps the stand-off spot. Not by an enemy tower (750), into the
 -- tower-exit zone or a deep tower's reach, under 45% HP (LaneTowerRules.STANDOFF_HP) or with 2+ creeps hitting it.
 -- The API side only; the rules are in lane_lh_prep_rules.lua (tests/test_lane_lh_prep_rules.lua).
 -- Sparring game vs mudbot (#386, t=397 / 408): Sniper walked to deny our siege creep among the enemy wave (safe=yes,
@@ -15,11 +16,11 @@
 -- Live game 178 (maintainer, 11:36): the pick is the candidate that dies soonest, not the nearest (lane_lh_prep_rules.lua
 -- PickSoonest: a deny needs to die DENY_MARGIN s sooner than the best last hit; a creep nobody hits is left while another
 -- one takes damage), and a second candidate within COVER_DIST of it pulls the spot toward it (CoverSpot).
--- [SHy-LANE] t= <hero> lh-prep creep= kind=lh|deny hp= dist= safe=yes|part nearest= creeps= pad= pick= death= cover=
+-- [SHy-LANE] t= <hero> lh-prep creep= kind=lh|deny hp= dist= safe=yes|arc|part nearest= creeps= pad= pick= death= cover=
 --   on a change of creep (or safe=), at most every 3 s per bot; hp: the creep's HP share, dist: bot to creep,
 --   nearest: the nearest visible enemy hero's distance to the spot (-1: none); creeps: enemy lane creeps that would
 --   target the bot at the edge spot itself (safe=part when it was moved back for them or a hero); pad: the margin kept
---   past each enemy hero's attack range (0 for a melee last hit at 60%+ HP, else 150)
+--   past each enemy hero's attack range (0 for a melee last hit at 60%+ HP, else 100)
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local DeepTower = require(GetScriptDirectory() .. "/lib/systems/deep_tower")
 local LaneTowerRules = require(GetScriptDirectory() .. "/lib/systems/lane_tower_rules")
@@ -220,7 +221,22 @@ function X.Think(bot, ctx)
 				cover = "yes"
 			end
 			heroPad = Rules.HeroPad(ctx.attackRange, list[index].kind, Fu.GetHP(bot))
-			place = Rules.SafeSpot(botPoint, edge, heroes, creeps, heroPad)
+			-- An unsafe edge spot first looks around the creep, still in range (live game 180; Rules.ArcSpot).
+			local picked = list[index]
+			local creepUnit = target.creep
+			local maxR = math.sqrt((target.spot.x - picked.x) ^ 2 + (target.spot.y - picked.y) ^ 2)
+			local minR = maxR
+			if Fu.IsValid(creepUnit) then
+				minR = creepUnit:GetBoundingRadius() + bot:GetBoundingRadius() + Rules.MIN_GAP
+			end
+			place = Rules.SafeSpot(
+				botPoint,
+				edge,
+				heroes,
+				creeps,
+				heroPad,
+				{ x = picked.x, y = picked.y, max = maxR, min = minR }
+			)
 			if place ~= nil then
 				break
 			end

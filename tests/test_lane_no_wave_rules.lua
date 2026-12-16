@@ -263,3 +263,23 @@ T.test("no wave: a ranged hold moves within reach of the creep the tower hits, a
 	T.ok(dist(spot, { x = 100, y = 800 }) <= 500.5, "within reach")
 	T.ok(spot.x <= R.HUG_MAX_FRONT + 0.5, "not past 250 in front")
 end)
+
+T.test(
+	"no-wave hold: with an enemy hero seen, stand near the creep out of every hero's reach + 100 (live game 180)",
+	function()
+		local R = rules()
+		local creep, fountain = { x = 0, y = 0 }, { x = -1000, y = 0 }
+		-- Ranged (reach 660), an enemy Sniper (550, needs 650) past the creep: in range on our side of it.
+		local spot = R.NearCreepSpot(creep, fountain, 660, { { x = 500, y = 0, range = 550 } })
+		T.near(spot.x, -660, 0.01)
+		T.near(spot.y, 0, 0.01)
+		-- Melee: next to the creep, outside Mars's 150 + 100.
+		spot = R.NearCreepSpot(creep, fountain, nil, { { x = 300, y = 0, range = 150 } })
+		T.near(spot.x, -R.NEAR_MELEE, 0.01)
+		-- No point within NEAR_OUT past the reach is out of his reach: none (the caller hugs the tower).
+		T.eq(R.NearCreepSpot(creep, fountain, 660, { { x = -400, y = 0, range = 2000 } }), nil)
+		T.eq(R.NearCreepSpot(nil, fountain, 660, {}), nil, "no creep")
+		T.eq(R.OutOfReach(0, 0, { { x = 250, y = 0, range = 150 } }), false, "250 is not past 150 + 100")
+		T.eq(R.OutOfReach(0, 0, { { x = 251, y = 0, range = 150 } }), true)
+	end
+)

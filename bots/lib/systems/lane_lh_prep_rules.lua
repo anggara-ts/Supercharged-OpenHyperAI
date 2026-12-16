@@ -39,8 +39,10 @@ function PrepRules.SpotDist(attackRange, creepBound, heroBound)
 	return math.max(inRange, creepHull + math.max(0, heroBound or 0) + PrepRules.MIN_GAP)
 end
 -- An enemy hero is kept this much farther from the spot than his attack range. A melee hero counts as range MELEE_REACH:
--- one step of his toward the spot (a plain margin for his move speed, not a computed chase).
-PrepRules.SAFE_PAD = 150
+-- one step of his toward the spot (a plain margin for his move speed, not a computed chase). 150 until live game 180
+-- (maintainer: "just stand by outside visible enemy attack range + safe distance (eg 100), and keep as close to the dying
+-- creep when last hitting").
+PrepRules.SAFE_PAD = 100
 PrepRules.MELEE_REACH = 350
 -- A melee laner going for a last hit keeps only the enemy hero's attack range (no SAFE_PAD) while its HP is at
 -- MELEE_PAD_HP or more (maintainer, game 172: "we can try melee hero attack range without +150 and let's see if that
@@ -276,9 +278,16 @@ end
 -- { x, y, acquire } for each enemy lane creep that would target the bot (see CREEP_PAD). Returns { x, y, safe = "yes" }
 -- for the spot itself, { x, y, safe = "part" } for the safe point on the line from the spot back to the bot nearest
 -- the spot, or nil (no safe point that gains ground: keep the stand-off spot). pad: the hero pad (HeroPad), nil: SAFE_PAD.
-function PrepRules.SafeSpot(bot, spot, heroes, creeps, pad)
+-- around (optional, ArcSpot): first a safe point still in range of the creep ({ safe = "arc" }).
+function PrepRules.SafeSpot(bot, spot, heroes, creeps, pad, around)
 	if safeAt(spot.x, spot.y, heroes, creeps, pad) then
 		return { x = spot.x, y = spot.y, safe = "yes" }
+	end
+	if around ~= nil then
+		local arc = PrepRules.ArcSpot(spot, around, heroes, creeps, pad)
+		if arc ~= nil then
+			return arc
+		end
 	end
 	local total = dist2(bot.x, bot.y, spot.x, spot.y)
 	if total <= PrepRules.LINE_STEP then
@@ -292,6 +301,40 @@ function PrepRules.SafeSpot(bot, spot, heroes, creeps, pad)
 			return { x = x, y = y, safe = "part" }
 		end
 		back = back + PrepRules.LINE_STEP
+	end
+	return nil
+end
+
+-- In reach of the creep but not where the edge spot is (live game 180, the maintainer's "keep as close to the dying creep
+-- when last hitting"): when the edge spot is inside an enemy hero's reach, points around the creep within the bot's
+-- attack range are tried before the old step back toward the bot (which leaves the range: every hit from there began
+-- with a walk). Turned ARC_STEP degrees at a time up to ARC_MAX either side of the edge spot's direction, and at each
+-- angle from the edge distance in toward the creep by ARC_RADIUS_STEP down to the hull guard.
+PrepRules.ARC_STEP = 15
+PrepRules.ARC_MAX = 90
+PrepRules.ARC_RADIUS_STEP = 50
+
+-- around: { x, y (the creep), max (the edge spot's distance from it), min (the hull guard) }. The safe point in the bot's
+-- range of the creep nearest in angle to the edge spot, { x, y, safe = "arc" }, or nil.
+function PrepRules.ArcSpot(spot, around, heroes, creeps, pad)
+	local dx, dy = spot.x - around.x, spot.y - around.y
+	local base = math.atan2(dy, dx)
+	local maxR = around.max or math.sqrt(dx * dx + dy * dy)
+	local minR = math.min(around.min or maxR, maxR)
+	local offset = 0
+	while offset <= PrepRules.ARC_MAX do
+		for _, sign in ipairs(offset == 0 and { 1 } or { 1, -1 }) do
+			local angle = base + sign * math.rad(offset)
+			local radius = maxR
+			while radius >= minR do
+				local x, y = around.x + math.cos(angle) * radius, around.y + math.sin(angle) * radius
+				if safeAt(x, y, heroes, creeps, pad) then
+					return { x = x, y = y, safe = "arc" }
+				end
+				radius = radius - PrepRules.ARC_RADIUS_STEP
+			end
+		end
+		offset = offset + PrepRules.ARC_STEP
 	end
 	return nil
 end

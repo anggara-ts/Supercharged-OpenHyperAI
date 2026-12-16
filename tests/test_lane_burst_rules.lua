@@ -184,3 +184,20 @@ T.test("lane burst: stepping past our tower hands over to the tower spot", funct
 	T.eq(spot, nil)
 	T.eq(why, "tower")
 end)
+
+T.test("lane burst: no step out at 60%+ HP unless 2+ heroes attack or a disable (live game 180)", function()
+	local R = rules()
+	-- Game 180 t=91: Lion hp=545 share=0.83 burst=296 stepped out to 1200 (545 < 2.0 x 296).
+	local s = { active = false, hp = 545, burst = 296, heroes = 2, share = 0.83, attackers = 0 }
+	local act, why = R.Decide(s)
+	T.eq(act, nil)
+	T.eq(why, "share")
+	s.attackers = 2
+	T.eq(R.Decide(s), "start", "two heroes attacking him")
+	s.attackers, s.disabled = 1, true
+	T.eq(R.Decide(s), "start", "stunned")
+	s.disabled, s.share = false, 0.55
+	T.eq(R.Decide(s), "start", "under SAFE_SHARE")
+	s.share = nil
+	T.eq(R.Decide(s), "start", "no share given: the old rule")
+end)

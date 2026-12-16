@@ -5,12 +5,13 @@
 -- DURATION) summed over them. When the bot's HP is below that times LEAVE_FACTOR it walks to the stand-off spot
 -- (STANDOFF_DIST from the nearest of them, back along our lane; the straight line toward our fountain only off the lane)
 -- or, under TOWER_HP, behind our lane T1, and gives no
--- last-hit / harass orders until the rule lets it back.
+-- last-hit / harass orders until the rule lets it back. Not at 60%+ HP (SAFE_SHARE) unless 2+ of them attack it or it is
+-- disabled (maintainer, live game 180: a harass hit is not a kill lane; burst-check reads skip=share then).
 -- [SHy-LANE] t= <hero> burst-back hp= share= burst= heroes= names=<hero>:<damage>,... to=standoff|tower why= spot=x,y
 --   laneDist= aim=lane|tower|line   once per start (laneDist: the spot's distance from the lane path)
 -- [SHy-LANE] t= <hero> burst-back-end why=heroes|hp|cap secs= hp= burst= heroes=
 --   once per end
--- [SHy-LANE] t= <hero> burst-check hp= share= burst= heroes= names=
+-- [SHy-LANE] t= <hero> burst-check hp= share= burst= heroes= names= skip=share|-
 --   diagnostic, while no step out runs and 2+ heroes are near: at most every CHECK_GAP s per bot (to read the estimate
 --   against the deaths that follow)
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
@@ -175,9 +176,22 @@ function X.Think(bot, ourT1)
 		end
 	end
 	local hp = bot:GetHealth()
+	local attackers = 0
+	for _, entry in ipairs(list) do
+		local okTarget, target = pcall(function()
+			return entry.unit:GetAttackTarget()
+		end)
+		if okTarget and target == bot then
+			attackers = attackers + 1
+		end
+	end
+	local okDisabled, disabled = pcall(Fu.IsDisabled, bot)
 	local act, why = Rules.Decide({
 		active = state ~= nil,
 		hp = hp,
+		share = Fu.GetHP(bot),
+		attackers = attackers,
+		disabled = okDisabled and disabled == true,
 		burst = burst,
 		heroes = #list,
 		since = state ~= nil and now - state.since or nil,
@@ -211,14 +225,15 @@ function X.Think(bot, ourT1)
 			pcall(
 				print,
 				string.format(
-					"[SHy-LANE] t=%.0f %s burst-check hp=%d share=%.2f burst=%d heroes=%d names=%s",
+					"[SHy-LANE] t=%.0f %s burst-check hp=%d share=%.2f burst=%d heroes=%d names=%s skip=%s",
 					now,
 					shortName(bot),
 					math.floor(hp),
 					Fu.GetHP(bot),
 					math.floor(burst),
 					#list,
-					names(list)
+					names(list),
+					why or "-"
 				)
 			)
 		end

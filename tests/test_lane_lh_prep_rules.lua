@@ -61,11 +61,11 @@ T.test("lh prep: gate on the bot's HP and creep aggro", function()
 	T.eq(R.Gate(0.9, 0.45, 1), true, "one creep on it: still steps up")
 end)
 
-T.test("lh prep: the spot is safe past every enemy hero's attack range + 150 (melee counts as 350)", function()
+T.test("lh prep: the spot is safe past every enemy hero's attack range + 100 (melee counts as 350)", function()
 	local R = rules()
 	local bot, spot = { x = 0, y = 0 }, { x = 400, y = 0 }
-	T.eq(R.HeroNeed(550), 700)
-	T.eq(R.HeroNeed(150), 500, "melee: 350 + 150")
+	T.eq(R.HeroNeed(550), 650, "live game 180: + 100, was + 150")
+	T.eq(R.HeroNeed(150), 450, "melee: 350 + 100")
 	local place = R.SafeSpot(bot, spot, { { x = 1101, y = 0, range = 550 } })
 	T.eq(place.safe, "yes", "701 from Sniper")
 	T.eq(place.x, 400)
@@ -76,10 +76,10 @@ end)
 T.test("lh prep: an unsafe spot falls back to the safe point on the line toward it, else none", function()
 	local R = rules()
 	local bot, spot = { x = 0, y = 0 }, { x = 400, y = 0 }
-	-- Sniper at 1000: the spot is 600 from him (needs 700): the first safe point back toward the bot is x = 300.
+	-- Sniper at 1000: the spot is 600 from him (needs 650): the first safe point back toward the bot is x = 300.
 	local place = R.SafeSpot(bot, spot, { { x = 1000, y = 0, range = 550 } })
 	T.eq(place.safe, "part")
-	T.near(place.x, 250, 0.01, "50-unit steps: 350 is 650 from him, 300 is 700 (not past), 250 is 750")
+	T.near(place.x, 300, 0.01, "50-unit steps: 350 is 650 from him (not past), 300 is 700")
 	-- A melee hero on the bot: no point on the line gains anything.
 	T.eq(R.SafeSpot(bot, spot, { { x = 100, y = 0, range = 150 } }), nil)
 	-- The spot within one step of the bot and not safe: none.
@@ -195,4 +195,24 @@ T.test("lh prep: a second candidate within 450 pulls the spot toward it, the pic
 	-- A spot already out of reach does not move.
 	local stay = R.CoverSpot({ x = -500, y = 0 }, { x = 0, y = 0 }, { x = 300, y = 0 }, 210)
 	T.eq(stay.x, -500)
+end)
+
+T.test("lh prep: an unsafe edge spot first looks around the creep, still in range (live game 180)", function()
+	local R = rules()
+	local bot = { x = -800, y = 0 }
+	-- Creep at the origin, edge spot 500 out toward a Sniper (range 550, needs 650) at 1000: in toward the creep on the
+	-- same line, 300 out is 700 from him: safe and still within the 500 reach.
+	local around = { x = 0, y = 0, max = 500, min = 100 }
+	local place = R.SafeSpot(bot, { x = 500, y = 0 }, { { x = 1000, y = 0, range = 550 } }, nil, nil, around)
+	T.eq(place.safe, "arc")
+	T.near(place.x, 300, 0.01)
+	T.near(place.y, 0, 0.01)
+	-- The Sniper 600 out on that line: nothing on it is safe, the arc turns until a point is (in range, 650+ from him).
+	place = R.SafeSpot(bot, { x = 500, y = 0 }, { { x = 600, y = 0, range = 550 } }, nil, nil, around)
+	T.eq(place.safe, "arc")
+	T.ok(math.sqrt(place.x ^ 2 + place.y ^ 2) <= 500 + 0.01, "in range of the creep")
+	T.ok(math.sqrt((place.x - 600) ^ 2 + place.y ^ 2) > 650, "out of his reach")
+	-- Without around: the old step back toward the bot.
+	place = R.SafeSpot(bot, { x = 500, y = 0 }, { { x = 1000, y = 0, range = 550 } })
+	T.eq(place.safe, "part")
 end)
