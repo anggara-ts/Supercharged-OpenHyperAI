@@ -2301,6 +2301,30 @@ T.test("bex: Horrors in the Mass is aimed inside its cast range", function()
 	end
 	local enemy = Stub.teams[GetOpposingTeam()][1]
 	enemy._loc = bot._loc + Vector(800, 0, 0)
+	-- Predicted 895 away: inside the 900 cast range, aimed at most 10 inside it (BexRules.HORRORS_AIM_INSET).
+	-- Since a93dc8128 (maintainer, 2026-12-14) the reach is the cast range only, so a spot predicted 1100 away (the old
+	-- test) gets no Horrors at all: the next test.
+	enemy.GetExtrapolatedLocation = function()
+		return bot._loc + Vector(895, 0, 0)
+	end
+	enemy.GetMovementDirectionStability = function()
+		return 1
+	end
+	X.SkillsComplement()
+	T.ok(spots[1] ~= nil, "a Horrors spot inside the cast range")
+	local dx, dy = spots[1] and spots[1].x - bot._loc.x or 9999, spots[1] and spots[1].y - bot._loc.y or 0
+	T.ok(math.sqrt(dx * dx + dy * dy) <= 900, "clamped to 900")
+end)
+
+T.test("bex: no Horrors in the Mass at a hero predicted past its cast range", function()
+	local X = loadBex()
+	local bot = massBex({ "bex_cosmic_horrors" })
+	local spots = {}
+	bot.Action_UseAbilityOnLocation = function(_, _, loc)
+		spots[#spots + 1] = loc
+	end
+	local enemy = Stub.teams[GetOpposingTeam()][1]
+	enemy._loc = bot._loc + Vector(800, 0, 0)
 	enemy.GetExtrapolatedLocation = function()
 		return bot._loc + Vector(1100, 0, 0)
 	end
@@ -2308,8 +2332,7 @@ T.test("bex: Horrors in the Mass is aimed inside its cast range", function()
 		return 1
 	end
 	X.SkillsComplement()
-	local dx, dy = spots[1] and spots[1].x - bot._loc.x or 9999, spots[1] and spots[1].y - bot._loc.y or 0
-	T.ok(math.sqrt(dx * dx + dy * dy) <= 900, "clamped to 900")
+	T.eq(spots[1], nil, "1100 is past the 900 cast range: no order")
 end)
 
 T.test("bex: no Engorge while a spell order in the Mass waits for its cooldown", function()

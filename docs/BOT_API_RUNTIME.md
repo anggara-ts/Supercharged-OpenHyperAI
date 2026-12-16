@@ -259,6 +259,14 @@ apart. A global written by a `require`d module (`bots/lib/`, `bots/heroes/`) is 
   4 of 6 (`[SHy-BEX] mass-cast-refused` 7 lines, `howling-mass-end casts=`). The refusals came with a second order in
   the same second (Horrors then Shriek / Grasp, or Horrors then a steer move), so the script now holds each spell order
   in the Mass until its cooldown shows (at most cast point + 1.0 s). Whether a lone order is ever refused is not known yet.
+  **Answer (games 126-143, 15 games with Bex):** lone orders are refused too, at about the same rate after the hold fix
+  as before it. Over those games 166 Mass spell orders were taken (`howling-mass-end casts=`: Grasp 84, Horrors 82)
+  and 52 refused (`mass-cast-refused`: Grasp 24, Horrors 27, Tendril 1), about 1 in 4. The refusals follow no
+  target, range or mode: Grasp on enemy heroes, creeps, towers and on herself, Horrors with no unit target, all with
+  the active mode unchanged (`mode=26 modeNow=26` on most lines) and the anchor still in cast range (`distNow=`).
+  Treated as an engine limit: the script orders the spell, retries a refused one once 1 s later (most retries are
+  taken: 6 second refusals, `n=2`, against 35 first ones; the oldest lines carry no `n=`), and then leaves that spell for the rest of
+  the Mass, so at most two orders per spell are spent.
 - **Swallowed heroes are not visible to the API during Engorge** (game 128): 0.5 s after the cast
   `[SHy-BEX] engorge-probe seen=0 invulnerable=0 mods=-`, so the swallowed heroes are not in
   `GetNearbyHeroes` / the enemy list at all. The engine console names the victim modifier `modifier_bex_engorge_victim`.
