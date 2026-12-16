@@ -16,6 +16,7 @@ local function facts(extra)
 		allyDist = 900,
 		allyAlive = true,
 		engaged = true,
+		fight = true,
 		ours = 2,
 		theirs = 2,
 		towerNear = true,
@@ -40,6 +41,7 @@ T.test("lane cover: the gates", function()
 		{ { allyAlive = false }, "dead" },
 		{ { allyDist = R.ALLY_RADIUS + 1 }, "far" },
 		{ { engaged = false }, "calm" },
+		{ { fight = false }, "trade" },
 		{ { theirs = 0 }, "calm" },
 		{ { retreating = true }, "retreat" },
 		{ { burstBack = true }, "retreat" },
@@ -80,4 +82,37 @@ T.test("lane cover: engaged needs an enemy hero near the ally", function()
 	T.eq(R.Engaged(false, true, 1.0, 1), false, "full HP")
 	T.eq(R.Engaged(true, true, 0.5, 0), false, "nobody near")
 	T.ok(R.DESIRE > 0.56 and R.DESIRE < 0.9, "above laning next to heroes, under the laning cap and retreat")
+end)
+
+T.test("lane cover: game 177 - a real fight, not a harass trade", function()
+	local R = rules()
+	T.eq(R.Fight(true, 0.9, false, 1), false, "one hero trading with a healthy ally")
+	T.eq(R.Fight(true, R.FIGHT_ALLY_HP - 0.01, false, 1), true, "the ally is low")
+	T.eq(R.Fight(true, 0.9, true, 1), true, "the ally is disabled")
+	T.eq(R.Fight(true, 0.9, false, R.FIGHT_HEROES), true, "two heroes on the ally")
+	T.eq(R.Fight(false, 0.3, true, 2), false, "not engaged")
+	T.ok(R.MIN_HP >= 0.7 and R.END_HP >= 0.5, "game 177: Mars covered Lion at 60% HP and Lion died anyway")
+	T.ok(R.ALLY_RADIUS <= 1000, "game 177: Wraith King walked 1100 to cover")
+	T.ok(R.THEIRS_RADIUS >= 1200, "theirs counts the second hero a little farther from the ally")
+	T.eq(R.Start(facts({ hp = 0.6 })), false, "a helper at 60% HP stays out")
+end)
+
+T.test("lane cover: game 177 - the safelane carry covers only a save", function()
+	local R = rules()
+	-- 0:35: Wraith King at 54% (here healthy) covering Crystal Maiden at 87%, 1054 away.
+	local ok, why = R.Start(facts({ carry = true, hp = 1.0, allyHp = 0.87, allyDist = 700, theirs = 1, ours = 2 }))
+	T.eq(ok, false)
+	T.eq(why, "carry")
+	ok, why = R.Start(facts({ carry = true, hp = 1.0, allyHp = 0.3, allyDist = R.CARRY_RADIUS + 50 }))
+	T.eq(ok, false)
+	T.eq(why, "far")
+	ok, why = R.Start(facts({ carry = true, hp = R.CARRY_MIN_HP - 0.05, allyHp = 0.3, allyDist = 600 }))
+	T.eq(ok, false)
+	T.eq(why, "carry")
+	T.eq(R.Start(facts({ carry = true, hp = 0.95, allyHp = 0.4, allyDist = 600 })), true, "a save: ally under 45%")
+	T.eq(
+		R.Start(facts({ carry = true, hp = 0.95, allyHp = 0.7, disabled = true, allyDist = 600 })),
+		true,
+		"disabled ally"
+	)
 end)

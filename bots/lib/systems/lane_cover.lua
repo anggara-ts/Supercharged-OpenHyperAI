@@ -2,11 +2,12 @@
 -- roam's desire (mode_team_roam_generic.lua) while Fu.IsInLaningPhase(): returns team roam's desire and the enemy hero
 -- to attack, and team roam's Think attacks it as its engage target (disables come from the normal cast logic).
 -- Logs:
--- [SHy-ROAM] t= <hero> lane-cover ally= enemy= dist= ours= theirs= tower= allyHp= hp=          start
+-- [SHy-ROAM] t= <hero> lane-cover ally= enemy= dist= ours= theirs= tower= allyHp= hp= disabled= carry=   start
 -- [SHy-ROAM] t= <hero> lane-cover-end why=dead|safe|tower|outnumbered|hp|retreat|far|cap|time secs= ally=   end
 --   (outnumbered also when team roam's sticky-engage abort drops the target: X.End)
--- [SHy-ROAM] t= <hero> lane-cover-skip why=hp|retreat|tower|outnumbered|late ally= enemy= ...  a gate kept the bot out,
---   once per engaged ally per SKIP_GAP s (the "calm" / "far" / "dead" reasons print nothing: no engagement to cover)
+-- [SHy-ROAM] t= <hero> lane-cover-skip why=trade|carry|far|hp|retreat|tower|outnumbered|late ally= enemy= ...  a gate
+--   kept the bot out, once per engaged ally per SKIP_GAP s (the "calm" / "dead" reasons print nothing: no engagement
+--   to cover; "far" is the carry's shorter reach, the ally list itself is read within ALLY_RADIUS)
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/lane_cover_rules")
 
@@ -25,27 +26,44 @@ local function visibleEnemy(unit)
 	return Fu.IsValidHero(unit) and unit:CanBeSeen() and not Fu.IsSuspiciousIllusion(unit)
 end
 
--- Enemy heroes within radius of loc, nearest first, and the nearest one attacking / targeting ally (or nil).
-local function enemiesNear(ally, radius)
-	local list, attacker, attackerDist, nearest, nearestDist = {}, nil, math.huge, nil, math.huge
+-- Enemy heroes near the ally: the count within THEIRS_RADIUS ("theirs"), the count within ENGAGE_RADIUS, the count of
+-- those attacking / targeting it, the nearest one attacking / targeting it (or nil) and the nearest one within
+-- ENGAGE_RADIUS (or nil).
+local function enemiesNear(ally)
+	local theirs, near, attackers = 0, 0, 0
+	local attacker, attackerDist, nearest, nearestDist = nil, math.huge, nil, math.huge
 	for _, enemy in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}) do
 		if visibleEnemy(enemy) then
 			local dist = GetUnitToUnitDistance(ally, enemy)
-			if dist <= radius then
-				list[#list + 1] = enemy
+			if dist <= Rules.THEIRS_RADIUS then
+				theirs = theirs + 1
+			end
+			if dist <= Rules.ENGAGE_RADIUS then
+				near = near + 1
 				if dist < nearestDist then
 					nearest, nearestDist = enemy, dist
 				end
 				local okT, target = pcall(function()
 					return enemy:GetAttackTarget()
 				end)
-				if okT and target == ally and dist < attackerDist then
-					attacker, attackerDist = enemy, dist
+				if okT and target == ally then
+					attackers = attackers + 1
+					if dist < attackerDist then
+						attacker, attackerDist = enemy, dist
+					end
 				end
 			end
 		end
 	end
-	return list, attacker, nearest
+	return theirs, near, attackers, attacker, nearest
+end
+
+-- The ally is stunned, rooted or hexed (a real fight: cover it).
+local function allyDisabled(ally)
+	local ok, disabled = pcall(function()
+		return Fu.IsHardDisabled(ally) or ally:IsRooted() or ally:IsStunned()
+	end)
+	return ok and disabled == true
 end
 
 -- Our heroes within radius of the ally (the ally counted), plus the bot when it is not among them.
@@ -88,10 +106,11 @@ end
 
 -- The facts about one ally for the rules.
 local function read(bot, ally)
-	local enemies, attacker, nearest = enemiesNear(ally, Rules.ENGAGE_RADIUS)
+	local theirs, near, attackers, attacker, nearest = enemiesNear(ally)
 	local okHit, recentlyHit = pcall(function()
 		return ally:WasRecentlyDamagedByAnyHero(Rules.HIT_SECS)
 	end)
+	recentlyHit = okHit and recentlyHit == true
 	local allyHp = Fu.GetHP(ally)
 	local enemy = attacker or nearest
 	if enemy == nil then
@@ -107,15 +126,22 @@ local function read(bot, ally)
 		},
 			nil
 	end
+	local engaged = Rules.Engaged(attacker ~= nil, recentlyHit, allyHp, near)
+	local disabled = allyDisabled(ally)
+	-- On the ally: those attacking it, or every one near it when it was hit (spells set no attack target).
+	local onAlly = recentlyHit and math.max(attackers, near) or attackers
 	return {
 		hp = Fu.GetHP(bot),
 		retreating = Fu.IsRetreating(bot),
 		burstBack = bot._burstBack ~= nil,
 		allyDist = GetUnitToUnitDistance(bot, ally),
 		allyAlive = ally:IsAlive(),
-		engaged = Rules.Engaged(attacker ~= nil, okHit and recentlyHit, allyHp, #enemies),
+		engaged = engaged,
+		fight = Rules.Fight(engaged, allyHp, disabled, onAlly),
+		disabled = disabled,
+		carry = Fu.GetPosition(bot) == 1,
 		ours = oursNear(bot, ally, Rules.OURS_RADIUS),
-		theirs = #enemies,
+		theirs = theirs,
 		towerNear = towerNear(GetTeam(), Rules.TOWER_RADIUS, ally),
 		dive = towerNear(GetOpposingTeam(), Rules.DIVE_RADIUS, bot, enemy),
 		allyHp = allyHp,
@@ -178,16 +204,20 @@ function X.Desire(bot)
 		end
 		return Rules.DESIRE, state.enemy
 	end
-	-- No cover runs: the nearest engaged ally within ALLY_RADIUS (not right after a cover ended).
+	-- No cover runs: the nearest engaged ally within ALLY_RADIUS, one in a real fight (Rules.Fight) before one in a
+	-- harass trade (not right after a cover ended).
 	if now < (bot._laneCoverRearmAt or -math.huge) then
 		return 0, nil
 	end
-	local best, bestFacts, bestEnemy, bestDist = nil, nil, nil, math.huge
+	local best, bestFacts, bestEnemy, bestDist, bestFight = nil, nil, nil, math.huge, false
 	for _, ally in pairs(Fu.GetNearbyHeroes(bot, Rules.ALLY_RADIUS, false, BOT_MODE_NONE) or {}) do
 		if Fu.IsValidHero(ally) and ally ~= bot and not ally:IsIllusion() then
 			local s, enemy = read(bot, ally)
-			if s.engaged and enemy ~= nil and s.allyDist < bestDist then
-				best, bestFacts, bestEnemy, bestDist = ally, s, enemy, s.allyDist
+			if s.engaged and enemy ~= nil then
+				local fight = s.fight == true
+				if (fight and not bestFight) or (fight == bestFight and s.allyDist < bestDist) then
+					best, bestFacts, bestEnemy, bestDist, bestFight = ally, s, enemy, s.allyDist, fight
+				end
 			end
 		end
 	end
@@ -197,20 +227,22 @@ function X.Desire(bot)
 	local ok, why = Rules.Start(bestFacts)
 	if not ok then
 		local key = shortName(best) .. ":" .. tostring(why)
-		if why ~= "calm" and why ~= "far" and why ~= "dead" then
+		if why ~= "calm" and why ~= "dead" then
 			if bot._laneCoverSkipKey ~= key or now >= (bot._laneCoverSkipAt or -math.huge) then
 				bot._laneCoverSkipKey, bot._laneCoverSkipAt = key, now + SKIP_GAP
 				log(
 					bot,
-					"lane-cover-skip why=%s ally=%s enemy=%s ours=%d theirs=%d tower=%s allyHp=%.2f hp=%.2f",
+					"lane-cover-skip why=%s ally=%s enemy=%s dist=%d ours=%d theirs=%d tower=%s allyHp=%.2f hp=%.2f disabled=%s",
 					why,
 					shortName(best),
 					shortName(bestEnemy),
+					math.floor(bestFacts.allyDist),
 					bestFacts.ours,
 					bestFacts.theirs,
 					tostring(bestFacts.towerNear),
 					bestFacts.allyHp,
-					bestFacts.hp
+					bestFacts.hp,
+					tostring(bestFacts.disabled)
 				)
 			end
 		end
@@ -219,7 +251,7 @@ function X.Desire(bot)
 	bot._laneCover = { ally = best, enemy = bestEnemy, since = now }
 	log(
 		bot,
-		"lane-cover ally=%s enemy=%s dist=%d ours=%d theirs=%d tower=%s allyHp=%.2f hp=%.2f",
+		"lane-cover ally=%s enemy=%s dist=%d ours=%d theirs=%d tower=%s allyHp=%.2f hp=%.2f disabled=%s carry=%s",
 		shortName(best),
 		shortName(bestEnemy),
 		math.floor(bestFacts.allyDist),
@@ -227,7 +259,9 @@ function X.Desire(bot)
 		bestFacts.theirs,
 		tostring(bestFacts.towerNear),
 		bestFacts.allyHp,
-		bestFacts.hp
+		bestFacts.hp,
+		tostring(bestFacts.disabled),
+		tostring(bestFacts.carry)
 	)
 	return Rules.DESIRE, bestEnemy
 end
