@@ -1018,6 +1018,13 @@ local function LaneStandOff()
 	if LaneTowerRules.CloseStandOff(attackRange, Fu.GetHP(bot), furthestEnemyAttackRange) then
 		standOff = math.min(standOff, LaneTowerRules.CLOSE_STANDOFF)
 	end
+	-- A ranged laner at 60%+ HP waits 150 inside its own range from the front, so our front creep is in range for a
+	-- deny (maintainer, live game 173; lane_standoff_rules.lua). Printed as standoff= on the [SHy-LANE] pos= line.
+	local closer =
+		require(GetScriptDirectory() .. "/lib/systems/lane_standoff_rules").Ranged(attackRange, Fu.GetHP(bot))
+	if closer ~= nil then
+		standOff = math.min(standOff, closer)
+	end
 	return standOff
 end
 -- The allied core (bot or human) within 1000 of this support, or nil. A support next to it takes backup last hits

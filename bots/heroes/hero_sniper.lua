@@ -3,6 +3,7 @@ local X = {}
 local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local ChargeTracker = require(GetScriptDirectory() .. "/lib/systems/charge_tracker")
+local LaneShrapnelRules = require(GetScriptDirectory() .. "/lib/systems/sniper_lane_shrapnel_rules")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
 local sTalentList = Fu.Skill.GetTalentList(bot)
@@ -242,6 +243,11 @@ function X.ConsiderQ()
 	local damage = (15 + 20 * (abilityLevel - 1)) * 11
 	local radius = shrapnelAbility:GetAOERadius()
 	local castPoint = shrapnelAbility:GetCastPoint()
+	-- Lane Shrapnel while our wave wins next to the enemy laner (#71, maintainer live game 173).
+	local okLane, laneDesire, laneLocation = pcall(X.ConsiderLaneQ, radius)
+	if okLane and laneDesire ~= nil and laneDesire > 0 then
+		return laneDesire, laneLocation
+	end
 	local botLocation = bot:GetLocation()
 	local laneCreeps = bot:GetNearbyLaneCreeps(1600, true)
 	local enemyHeroes = Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE)
@@ -529,6 +535,102 @@ function X.GetCastPoint(bot, target)
 	local distance = GetUnitToUnitDistance(bot, target)
 	local travelTime = distance / 2500
 	return castPoint + travelTime
+end
+-- Lane Shrapnel (#71, maintainer live game 173: "never use sharpnel when ally creep wave is winning"); the rules and
+-- the game-file values are in sniper_lane_shrapnel_rules.lua.
+-- [SHy-SNIPER] t= sniper lane-shrapnel target= ours= theirs= charges= mana= targetHp= dist=    each cast
+-- [SHy-SNIPER] t= sniper lane-shrapnel-skip why=range|charges|mana|spot target= ours= theirs= charges= mana=
+--   our wave wins but no cast, at most every 10 s
+local function isLaneCreep(unit)
+	local name = unit:GetUnitName() or ""
+	return string.find(name, "npc_dota_creep_", 1, true) ~= nil or string.find(name, "_siege", 1, true) ~= nil
+end
+local function laneCreepsNear(list, target, radius)
+	local count = 0
+	for _, creep in pairs(list or {}) do
+		if Fu.IsValid(creep) and isLaneCreep(creep) and GetUnitToUnitDistance(creep, target) <= radius then
+			count = count + 1
+		end
+	end
+	return count
+end
+function X.ConsiderLaneQ(radius)
+	if bot:GetActiveMode() ~= BOT_MODE_LANING or DotaTime() >= LaneShrapnelRules.LANE_END then
+		return 0
+	end
+	local target, targetDist = nil, nil
+	for _, enemyHero in pairs(Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}) do
+		if
+			Fu.IsValidHero(enemyHero)
+			and enemyHero:CanBeSeen()
+			and not Fu.IsSuspiciousIllusion(enemyHero)
+			and Fu.CanCastOnNonMagicImmune(enemyHero)
+			and not enemyHero:HasModifier("modifier_sniper_shrapnel_slow")
+		then
+			local dist = GetUnitToUnitDistance(bot, enemyHero)
+			if target == nil or dist < targetDist then
+				target, targetDist = enemyHero, dist
+			end
+		end
+	end
+	if target == nil then
+		return 0
+	end
+	local ours = laneCreepsNear(GetUnitList(UNIT_LIST_ALLIED_CREEPS), target, LaneShrapnelRules.NEAR)
+	local theirs = laneCreepsNear(GetUnitList(UNIT_LIST_ENEMY_CREEPS), target, LaneShrapnelRules.NEAR)
+	local spot = Fu.GetCorrectLoc(target, LaneShrapnelRules.LEAD)
+	local maxLead = LaneShrapnelRules.MaxLead(radius)
+	if Fu.GetLocationToLocationDistance(target:GetLocation(), spot) > maxLead then
+		spot = Fu.GetLocationTowardDistanceLocation(target, spot, maxLead)
+	end
+	local charges = ChargeTracker.Count(bot, shrapnelAbility)
+	local manaAfter = Fu.GetManaAfter(shrapnelAbility:GetManaCost())
+	local why = LaneShrapnelRules.Block({
+		time = DotaTime(),
+		laning = true,
+		ours = ours,
+		theirs = theirs,
+		dist = targetDist,
+		charges = charges,
+		manaAfter = manaAfter,
+		targetHp = Fu.GetHP(target),
+		castHere = X.IsAbiltyQCastedHere(spot, radius),
+	})
+	local targetName = string.gsub(target:GetUnitName(), "npc_dota_hero_", "")
+	if why == nil then
+		pcall(
+			print,
+			string.format(
+				"[SHy-SNIPER] t=%.0f sniper lane-shrapnel target=%s ours=%d theirs=%d charges=%s mana=%.2f targetHp=%.2f dist=%d",
+				DotaTime(),
+				targetName,
+				ours,
+				theirs,
+				tostring(charges),
+				manaAfter,
+				Fu.GetHP(target),
+				math.floor(targetDist)
+			)
+		)
+		return BOT_ACTION_DESIRE_HIGH, spot
+	end
+	if why ~= "wave" and DotaTime() >= (bot._laneShrapnelSkipAt or -999) then
+		bot._laneShrapnelSkipAt = DotaTime() + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-SNIPER] t=%.0f sniper lane-shrapnel-skip why=%s target=%s ours=%d theirs=%d charges=%s mana=%.2f",
+				DotaTime(),
+				why,
+				targetName,
+				ours,
+				theirs,
+				tostring(charges),
+				manaAfter
+			)
+		)
+	end
+	return 0
 end
 function X.IsAbiltyQCastedHere(location, radius)
 	if Fu.GetLocationToLocationDistance(lastShrapnelLocation, location) > radius * 1.14 then
