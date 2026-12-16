@@ -37,6 +37,14 @@ end
 -- one step of his toward the spot (a plain margin for his move speed, not a computed chase).
 PrepRules.SAFE_PAD = 150
 PrepRules.MELEE_REACH = 350
+-- A melee laner going for a last hit keeps only the enemy hero's attack range (no SAFE_PAD) while its HP is at
+-- MELEE_PAD_HP or more (maintainer, game 172: "we can try melee hero attack range without +150 and let's see if that
+-- put them in danger"). Game 171: all 14 of Wraith King's last-hit lh-prep lines had creeps=0; the spot was moved back
+-- by this hero margin (safe=part, MudBot's Lion / Crystal Maiden 512-786 from it with 750 needed), and 52% of his
+-- orders started 150+ outside his range. Denies and ranged laners keep the pad. MELEE_RANGE: attack range at or
+-- below this is melee (melee heroes are 150-250 in the 7.42 hero files; ranged start at 300+).
+PrepRules.MELEE_PAD_HP = 0.6
+PrepRules.MELEE_RANGE = 250
 -- When the spot is not safe, points on the line from it back to the bot are tried every LINE_STEP; a point within
 -- LINE_STEP of the bot gains nothing over the stand-off spot.
 PrepRules.LINE_STEP = 50
@@ -77,9 +85,18 @@ function PrepRules.Pick(creeps, s)
 	return best
 end
 
--- How far an enemy hero with this attack range must stay from the spot.
-function PrepRules.HeroNeed(range)
-	return math.max(range or 0, PrepRules.MELEE_REACH) + PrepRules.SAFE_PAD
+-- The pad kept past an enemy hero's attack range: 0 for a melee bot (botRange <= MELEE_RANGE) going for a last hit
+-- (kind "lh") at MELEE_PAD_HP or more, else SAFE_PAD.
+function PrepRules.HeroPad(botRange, kind, hp)
+	if (botRange or 0) <= PrepRules.MELEE_RANGE and kind == "lh" and (hp or 0) >= PrepRules.MELEE_PAD_HP then
+		return 0
+	end
+	return PrepRules.SAFE_PAD
+end
+
+-- How far an enemy hero with this attack range must stay from the spot (pad: HeroPad, nil: SAFE_PAD).
+function PrepRules.HeroNeed(range, pad)
+	return math.max(range or 0, PrepRules.MELEE_REACH) + (pad or PrepRules.SAFE_PAD)
 end
 
 local function dist2(ax, ay, bx, by)
@@ -92,9 +109,9 @@ function PrepRules.CreepNeed(acquire)
 	return (acquire or 600) + PrepRules.CREEP_PAD
 end
 
-local function safeAt(x, y, heroes, creeps)
+local function safeAt(x, y, heroes, creeps, pad)
 	for _, hero in ipairs(heroes or {}) do
-		if dist2(x, y, hero.x, hero.y) <= PrepRules.HeroNeed(hero.range) then
+		if dist2(x, y, hero.x, hero.y) <= PrepRules.HeroNeed(hero.range, pad) then
 			return false
 		end
 	end
@@ -130,9 +147,9 @@ end
 -- Where to stand. bot, spot: { x, y }; heroes: { x, y, range } for each visible enemy hero near; creeps (optional):
 -- { x, y, acquire } for each enemy lane creep that would target the bot (see CREEP_PAD). Returns { x, y, safe = "yes" }
 -- for the spot itself, { x, y, safe = "part" } for the safe point on the line from the spot back to the bot nearest
--- the spot, or nil (no safe point that gains ground: keep the stand-off spot).
-function PrepRules.SafeSpot(bot, spot, heroes, creeps)
-	if safeAt(spot.x, spot.y, heroes, creeps) then
+-- the spot, or nil (no safe point that gains ground: keep the stand-off spot). pad: the hero pad (HeroPad), nil: SAFE_PAD.
+function PrepRules.SafeSpot(bot, spot, heroes, creeps, pad)
+	if safeAt(spot.x, spot.y, heroes, creeps, pad) then
 		return { x = spot.x, y = spot.y, safe = "yes" }
 	end
 	local total = dist2(bot.x, bot.y, spot.x, spot.y)
@@ -143,7 +160,7 @@ function PrepRules.SafeSpot(bot, spot, heroes, creeps)
 	local back = PrepRules.LINE_STEP
 	while back < total - PrepRules.LINE_STEP do
 		local x, y = spot.x + ux * back, spot.y + uy * back
-		if safeAt(x, y, heroes, creeps) then
+		if safeAt(x, y, heroes, creeps, pad) then
 			return { x = x, y = y, safe = "part" }
 		end
 		back = back + PrepRules.LINE_STEP

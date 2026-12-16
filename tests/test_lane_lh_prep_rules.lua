@@ -127,3 +127,18 @@ T.test("lh prep: a line on a change of creep, at most every 3 s", function()
 	T.eq(R.ShouldLog(true, 12, 13), false)
 	T.eq(R.ShouldLog(true, 13, 13), true)
 end)
+
+T.test("lh-prep: a melee last hit keeps only the enemy hero's range above 60% HP (game 172 decision)", function()
+	local R = rules()
+	T.eq(R.HeroPad(150, "lh", 0.8), 0)
+	T.eq(R.HeroPad(150, "lh", 0.59), R.SAFE_PAD, "low HP keeps the pad")
+	T.eq(R.HeroPad(150, "deny", 0.8), R.SAFE_PAD, "denies keep the pad")
+	T.eq(R.HeroPad(550, "lh", 1.0), R.SAFE_PAD, "ranged keeps the pad")
+	T.eq(R.HeroNeed(600, 0), 600)
+	T.eq(R.HeroNeed(600), 750)
+	local bot, spot = { x = 0, y = 0 }, { x = 400, y = 0 }
+	-- Lion (range 600) 1050 from the bot, 650 from the spot: unsafe with the pad (750), safe without it.
+	local lion = { { x = 1050, y = 0, range = 600 } }
+	T.eq(R.SafeSpot(bot, spot, lion, {}, 0).safe, "yes")
+	T.eq(R.SafeSpot(bot, spot, lion, {}).safe, "part")
+end)

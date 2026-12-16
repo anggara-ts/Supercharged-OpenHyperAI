@@ -12,10 +12,11 @@
 -- enemy lane creep that would target him there (no target, the bot, or the creep he goes for), the 2-creep gate counts
 -- the creeps on him within 900 (as the creep-aggro step) instead of 500, and a bot standing past the creep (farther from
 -- our fountain) gets its spot on our side of the creep.
--- [SHy-LANE] t= <hero> lh-prep creep= kind=lh|deny hp= dist= safe=yes|part nearest= creeps=
+-- [SHy-LANE] t= <hero> lh-prep creep= kind=lh|deny hp= dist= safe=yes|part nearest= creeps= pad=
 --   on a change of creep (or safe=), at most every 3 s per bot; hp: the creep's HP share, dist: bot to creep,
 --   nearest: the nearest visible enemy hero's distance to the spot (-1: none); creeps: enemy lane creeps that would
---   target the bot at the edge spot itself (safe=part when it was moved back for them or a hero)
+--   target the bot at the edge spot itself (safe=part when it was moved back for them or a hero); pad: the margin kept
+--   past each enemy hero's attack range (0 for a melee last hit at 60%+ HP, else 150)
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local DeepTower = require(GetScriptDirectory() .. "/lib/systems/deep_tower")
 local LaneTowerRules = require(GetScriptDirectory() .. "/lib/systems/lane_tower_rules")
@@ -140,7 +141,7 @@ function X.Think(bot, ctx)
 	-- A pick whose spot is blocked, or has no safe point (enemy heroes or creeps, #386), is dropped and the next one
 	-- tried (a few creeps at most): a deny next to the creep fight must not cancel the step-up to a last hit.
 	local scan = nil
-	local index, target, creeps, edge, place = nil, nil, nil, nil, nil
+	local index, target, creeps, edge, place, heroPad = nil, nil, nil, nil, nil, nil
 	while true do
 		index = Rules.Pick(list, s)
 		if index == nil then
@@ -152,7 +153,8 @@ function X.Think(bot, ctx)
 			scan = scan or scanCreeps(bot)
 			creeps = creepThreats(bot, scan, target.creep)
 			edge = { x = target.spot.x, y = target.spot.y }
-			place = Rules.SafeSpot(botPoint, edge, heroes, creeps)
+			heroPad = Rules.HeroPad(ctx.attackRange, list[index].kind, Fu.GetHP(bot))
+			place = Rules.SafeSpot(botPoint, edge, heroes, creeps, heroPad)
 			if place ~= nil then
 				break
 			end
@@ -175,7 +177,7 @@ function X.Think(bot, ctx)
 		pcall(
 			print,
 			string.format(
-				"[SHy-LANE] t=%.0f %s lh-prep creep=%s kind=%s hp=%.2f dist=%d safe=%s nearest=%d creeps=%d",
+				"[SHy-LANE] t=%.0f %s lh-prep creep=%s kind=%s hp=%.2f dist=%d safe=%s nearest=%d creeps=%d pad=%d",
 				now,
 				shortName(bot:GetUnitName()),
 				shortName(target.creep:GetUnitName()),
@@ -184,7 +186,8 @@ function X.Think(bot, ctx)
 				math.floor(creep.dist),
 				place.safe,
 				nearest ~= nil and math.floor(nearest) or -1,
-				Rules.CreepsAt(edge, creeps)
+				Rules.CreepsAt(edge, creeps),
+				heroPad or Rules.SAFE_PAD
 			)
 		)
 	end
