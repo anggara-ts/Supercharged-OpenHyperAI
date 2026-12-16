@@ -35,15 +35,21 @@ Rules.HIT_SECS = 2
 -- Enemy heroes counted around the ally: never TP into more than MAX_ENEMIES.
 Rules.ENEMY_RADIUS = 1200
 Rules.MAX_ENEMIES = 2
--- "At our tower": the ally within this of the allied tower nearest it (it may fight under it), else it has to run
--- toward that tower. An ally farther out that is not running back is ahead in its lane (live game 178 8:00, maintainer:
--- "ally is not threatened and they are far in front of top t1"): skip why=forward. Was 1600 with no running check.
+-- The ally gates (maintainer, live game 178 after "why'd CM TP top lane? ally is not threatened and they are far in
+-- front of top t1"): "the ally must be threatened like defend_ally rule ... below certain HP threshold like <40% and
+-- the defended ally must be near tower and being chased by overcommited enemy so that the TP backup will be timely and
+-- not waste time". Live game 178: every cover went to an ally at 0.65-0.94 HP (t=481 Mars 0.76, ttd 53.6).
+-- Threatened: under THREAT_HP with an enemy hero on it (attacking or targeting it, or a hero hit in HIT_SECS); else
+-- skip why=safe.
+Rules.THREAT_HP = 0.40
+-- Near our tower (the allied tower nearest the ally, where the TP lands): within TOWER_NEAR of it, or within
+-- TOWER_NEAR_RUNNING and moving toward it; else skip why=forward.
 Rules.TOWER_NEAR = 1200
--- A threatened ally: dies within THREAT_TTD seconds at its recent loss rate (and after the channel plus the margin), or
--- is under LOW_HP with an enemy hero attacking or targeting it. Live game 178: every cover went to an ally at 0.65-0.94
--- HP with ttd 21 s to inf (t=481 Mars 0.76, ttd 53.6). skip why=safe.
-Rules.THREAT_TTD = 10
-Rules.LOW_HP = 0.45
+Rules.TOWER_NEAR_RUNNING = 1800
+-- Overcommitted enemy: a chasing enemy hero (within ENEMY_RADIUS of the ally) at most COMMIT_DIST from that tower: inside
+-- or at the edge of its attack range (700, npc_units.txt npc_dota_goodguys_tower1_* AttackRange), or past it toward our
+-- base. Else skip why=not-committed.
+Rules.COMMIT_DIST = 1000
 -- The landing (the TP point nearest the ally's spot PREDICT seconds ahead) at most this far from the ally now.
 Rules.PREDICT = 3
 Rules.LAND_MAX = 1500
@@ -120,18 +126,21 @@ function Rules.Engaged(attackers, recentHit)
 	return (attackers or 0) >= 1 or recentHit == true
 end
 
--- Threatened: dies within THREAT_TTD at its recent loss rate, or under LOW_HP with an attacker on it.
-function Rules.Threatened(ttd, hp, attackers)
-	if ttd ~= nil and ttd <= Rules.THREAT_TTD then
-		return true
-	end
-	return (hp or 1) < Rules.LOW_HP and (attackers or 0) >= 1
+-- Threatened: under THREAT_HP with an enemy hero on it.
+function Rules.Threatened(hp, onIt)
+	return (hp or 1) < Rules.THREAT_HP and onIt == true
 end
 
--- The ally's gates, once it is engaged. a: { pos, enemies (heroes within ENEMY_RADIUS), towerNear (bool: within
--- TOWER_NEAR of the allied tower nearest it), towardTower (bool: moving and facing that tower), ttd (seconds, nil:
--- unknown yet), hp, attackers (enemy heroes attacking or targeting it), channel (seconds), landToAlly }. Returns a
--- reason or nil.
+-- Near our tower: within TOWER_NEAR, or within TOWER_NEAR_RUNNING and running toward it.
+function Rules.NearTower(towerDist, towardTower)
+	local d = towerDist or math.huge
+	return d <= Rules.TOWER_NEAR or (d <= Rules.TOWER_NEAR_RUNNING and towardTower == true)
+end
+
+-- The ally's gates, once it is engaged. a: { pos, enemies (heroes within ENEMY_RADIUS), hp, onIt (bool: an enemy hero
+-- attacks or targets it, or a hero hit it in HIT_SECS), towerDist (ally to the allied tower nearest it), towardTower
+-- (bool: moving and facing that tower), enemyToTower (the nearest chasing enemy hero to that tower), ttd (seconds,
+-- nil: unknown yet), channel (seconds), landToAlly }. Returns a reason or nil.
 function Rules.AllyBlock(a)
 	if not Rules.IsCore(a.pos) then
 		return "not-core"
@@ -142,17 +151,20 @@ function Rules.AllyBlock(a)
 	if a.enemies > Rules.MAX_ENEMIES then
 		return "outnumbered"
 	end
-	if not a.towerNear and not a.towardTower then
+	if not Rules.Threatened(a.hp, a.onIt) then
+		return "safe"
+	end
+	if not Rules.NearTower(a.towerDist, a.towardTower) then
 		return "forward"
+	end
+	if (a.enemyToTower or math.huge) > Rules.COMMIT_DIST then
+		return "not-committed"
 	end
 	if a.ttd == nil then
 		return "ttd-unknown"
 	end
 	if a.ttd <= (a.channel or Rules.TP_CHANNEL) + Rules.TTD_MARGIN then
 		return "late"
-	end
-	if not Rules.Threatened(a.ttd, a.hp, a.attackers) then
-		return "safe"
 	end
 	if (a.landToAlly or math.huge) > Rules.LAND_MAX then
 		return "land-far"

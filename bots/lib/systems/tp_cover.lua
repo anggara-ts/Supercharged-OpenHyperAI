@@ -206,14 +206,27 @@ function M.Consider(bot, item)
 					local landToAlly = landing ~= nil and Dist(landing, allyLoc) or math.huge
 					local enemies = Fu.GetEnemiesNearLoc(allyLoc, Rules.ENEMY_RADIUS)
 					local ttd = Rules.TimeToDie(samples[key], now, ally:GetHealth())
+					-- The chasing enemy hero nearest that tower of ours (the overcommit check).
+					local enemyToTower = nil
+					if tower ~= nil then
+						for _, enemy in ipairs(enemies) do
+							if Fu.IsValidHero(enemy) then
+								local d = GetUnitToUnitDistance(enemy, tower)
+								if enemyToTower == nil or d < enemyToTower then
+									enemyToTower = d
+								end
+							end
+						end
+					end
 					local allyWhy = Rules.AllyBlock({
 						pos = allyPos,
 						enemies = #enemies,
-						towerNear = tower ~= nil and towerDist <= Rules.TOWER_NEAR,
-						towardTower = towardTower,
-						ttd = ttd,
 						hp = Fu.GetHP(ally),
-						attackers = attackers,
+						onIt = attackers >= 1 or ally:WasRecentlyDamagedByAnyHero(Rules.HIT_SECS),
+						towerDist = tower ~= nil and towerDist or nil,
+						towardTower = towardTower,
+						enemyToTower = enemyToTower,
+						ttd = ttd,
 						channel = channel,
 						landToAlly = landToAlly,
 					})
@@ -241,11 +254,13 @@ function M.Consider(bot, item)
 								why,
 								ally,
 								string.format(
-									" enemies=%d allyHp=%.2f ttd=%s hp=%.2f",
+									" enemies=%d allyHp=%.2f ttd=%s hp=%.2f towerDist=%d enemyToTower=%d",
 									#enemies,
 									Fu.GetHP(ally),
 									ttdText,
-									Fu.GetHP(bot)
+									Fu.GetHP(bot),
+									math.floor(tower ~= nil and towerDist or -1),
+									math.floor(enemyToTower or -1)
 								)
 							)
 						end
