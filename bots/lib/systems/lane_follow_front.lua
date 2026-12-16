@@ -1,5 +1,5 @@
--- Laning: a ranged laner follows our walking wave (#386, maintainer live game 179 9:00). While our wave walks out past
--- the bot and has met no enemy creep yet, it keeps (attack range - 100) behind our front-most lane creep, re-aimed every
+-- Laning: a laner follows our walking wave (#386, maintainer live game 179 9:00). While our wave walks out past
+-- the bot and has met no enemy creep yet, it keeps (attack range - 100) behind our front-most lane creep (a melee hero 250), re-aimed every
 -- think, instead of the lane-front wait spot (which does not move until the waves meet). The rules and the root cause
 -- are in lane_follow_front_rules.lua (tests/test_lane_follow_front_rules.lua). Called from the laning Think after the
 -- last hits, denies and lh-prep, before the wait spot.
@@ -42,9 +42,6 @@ end
 -- runs (lane_no_wave.lua: our wave is gone, its wait spot is by our tower).
 function X.Think(bot)
 	local range = bot:GetAttackRange() or 0
-	if range <= Rules.RANGED_MIN then
-		return false
-	end
 	local now = DotaTime()
 	local state = bot._followFront
 	if state ~= nil and now - state.seenAt > STALE_AFTER then
@@ -85,7 +82,7 @@ function X.Think(bot)
 				end
 			end
 			if not s.met then
-				local at = Rules.Spot(botAt, frontAt, range - Rules.FOLLOW_GAP)
+				local at = Rules.Spot(botAt, frontAt, Rules.Gap(range))
 				spot = Vector(at.x, at.y, botLoc.z)
 				s.unsafe = unsafe(bot, spot)
 			end

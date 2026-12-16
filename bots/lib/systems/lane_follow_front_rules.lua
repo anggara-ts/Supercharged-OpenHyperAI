@@ -8,13 +8,17 @@
 -- While our new wave walks out past the bot, the meeting point does not move, so nothing walks him after it: t=550-556
 -- `wait-still secs=5.7 kind=wait why=shift` (laning again after the outpost tower-retreat at t=544), then `lh-prep ...
 -- dist=704` at t=564. Now, while our wave walks with no enemy creep met yet, a ranged laner keeps FOLLOW_GAP inside its
--- attack range behind our front-most creep, re-aimed every think; once the waves meet the old wait spot takes over.
+-- attack range (a melee laner MELEE_GAP) behind our front-most creep, re-aimed every think; once the waves meet the old
+-- wait spot takes over.
 local FollowRules = {}
 
--- Attack range above this: a ranged hero (melee heroes keep the old wait spot).
+-- Attack range above this: a ranged hero; at or below it a melee hero, who follows MELEE_GAP behind the front creep.
 FollowRules.RANGED_MIN = 300
 -- The spot: (range - FOLLOW_GAP) from our front creep, on the bot's side of it.
 FollowRules.FOLLOW_GAP = 100
+-- A melee hero's spot: this far behind our front creep, between our melee and ranged creeps (maintainer, live game 179:
+-- "melee hero to follow front creep too, with some distance for safety. eg between ranged and front creep").
+FollowRules.MELEE_GAP = 250
 -- Walk when the front creep is more than (range - FOLLOW_GAP + ARRIVE) away, else stand (closer is fine: the wave walks
 -- on). Standing too keeps the old wait spot from walking the bot back behind the wave.
 FollowRules.ARRIVE = 40
@@ -60,15 +64,21 @@ function FollowRules.Spot(bot, front, gap)
 	return { x = front.x + (bot.x - front.x) / d * gap, y = front.y + (bot.y - front.y) / d * gap }
 end
 
+-- The follow distance from our front creep for an attack range: (range - FOLLOW_GAP) for a ranged hero, MELEE_GAP for a
+-- melee hero.
+function FollowRules.Gap(range)
+	if (range or 0) <= FollowRules.RANGED_MIN then
+		return FollowRules.MELEE_GAP
+	end
+	return range - FollowRules.FOLLOW_GAP
+end
+
 -- s: { range (the bot's attack range), blocked (the no-wave back-off or hold runs),
 -- fresh (fresh creeps of ours), passed (front creep's fountain distance less the bot's), met (an enemy lane creep
 -- within MET_RADIUS of the front creep), dist (bot to the front creep), unsafe (the spot is in an enemy tower's or
 -- hero's reach) }. Returns "move" | "stand" | nil (the old wait spot) and why.
 function FollowRules.Decide(s)
 	local range = s.range or 0
-	if range <= FollowRules.RANGED_MIN then
-		return nil, "melee"
-	end
 	if s.blocked then
 		return nil, "no-wave"
 	end
@@ -84,7 +94,7 @@ function FollowRules.Decide(s)
 	if s.unsafe then
 		return nil, "unsafe"
 	end
-	if (s.dist or 0) > range - FollowRules.FOLLOW_GAP + FollowRules.ARRIVE then
+	if (s.dist or 0) > FollowRules.Gap(range) + FollowRules.ARRIVE then
 		return "move", "follow"
 	end
 	return "stand", "follow"
