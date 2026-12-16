@@ -175,7 +175,7 @@ function X.Think(bot, ourT1)
 		end
 		return true
 	end
-	local shifted = state.orderSpot == nil or Fu.GetDistance(state.orderSpot, spot) > SPOT_SHIFT
+	local shifted = state.orderSpot == nil or (state.orderSpot - spot):Length2D() > SPOT_SHIFT
 	if shifted or now >= (state.orderAt or -math.huge) + ORDER_GAP then
 		bot:Action_MoveToLocation(spot)
 		state.orderSpot, state.orderAt = spot, now
