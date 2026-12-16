@@ -227,3 +227,39 @@ T.test("no wave: the hold spot is behind the tower, toward our fountain", functi
 	local same = R.BehindTower(tower, tower)
 	T.eq(same.x, tower.x, "tower on the fountain: the tower itself")
 end)
+
+T.test("no wave: no enemy hero seen, the hold hugs the tower on its lane side (live game 179)", function()
+	local R = rules()
+	local function dist(a, b)
+		return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
+	end
+	-- Radiant mid T1 and fountain (approximate): the lane side is away from the fountain.
+	local tower, fountain = { x = -1600, y = -1500 }, { x = -7100, y = -6600 }
+	local spot, kind = R.HugSpot(tower, fountain, nil, nil)
+	T.eq(kind, "hug")
+	T.near(dist(spot, tower), R.HUG_DIST, 0.5)
+	T.ok(dist(spot, fountain) > dist(tower, fountain), "on the lane side, not behind")
+	-- A melee bot (no reach) hugs the tower even with a creep at it.
+	local _, meleeKind = R.HugSpot(tower, fountain, { x = -1200, y = -1100 }, nil)
+	T.eq(meleeKind, "hug")
+end)
+
+T.test("no wave: a ranged hold moves within reach of the creep the tower hits, at most 250 in front", function()
+	local R = rules()
+	local function dist(a, b)
+		return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
+	end
+	-- Along the x axis: tower at 0, fountain at -5000, so "in front" is +x.
+	local tower, fountain = { x = 0, y = 0 }, { x = -5000, y = 0 }
+	-- A creep 500 beside the tower: the hug spot (150, 0) is 522 away, inside a 660 reach: no move.
+	local spot, kind = R.HugSpot(tower, fountain, { x = 0, y = 500 }, 660)
+	T.eq(kind, "lh-tower")
+	T.near(spot.x, R.HUG_DIST, 0.5)
+	-- A ranged creep 700 in front: the spot moves toward it but stops HUG_MAX_FRONT in front of the tower.
+	spot = R.HugSpot(tower, fountain, { x = 700, y = 0 }, 400)
+	T.near(spot.x, R.HUG_MAX_FRONT, 0.5)
+	-- A creep 600 off to the side: the spot is within reach of it, still at most 250 in front.
+	spot = R.HugSpot(tower, fountain, { x = 100, y = 800 }, 500)
+	T.ok(dist(spot, { x = 100, y = 800 }) <= 500.5, "within reach")
+	T.ok(spot.x <= R.HUG_MAX_FRONT + 0.5, "not past 250 in front")
+end)

@@ -160,11 +160,11 @@ end
 -- back when creep wave is gone and enemy heroes chased lion"). A back-off that reached our tower ended there
 -- (`no-wave-end why=tower`), and the laning wait spot (the lane front less the stand-off) then stood the bot on the
 -- lane side of the tower with no creep of ours: t=139-141 `no-wave-back wave=losing ... to=tower`, `no-wave-end
--- why=tower`, then `wait-still kind=wait`. Now, once a back-off reaches our tower, the wait spot is HOLD_BEHIND behind
--- our lane T1 (toward our fountain) until our next wave is there: HOLD_WAVE_MIN creeps of ours above HOLD_FRESH_HP within
--- HOLD_WAVE_RADIUS of the bot (why=wave), a creep of ours with the enemy wave again (Decide's wave-back: why=creep), or
--- HOLD_MAX s / the end of the laning phase (why=time). Our T1 gone ends it too (why=tower). Last hits and denies still
--- run: only the wait spot moves.
+-- why=tower`, then `wait-still kind=wait`. Now, once a back-off reaches our tower, the wait spot is by our lane T1 (the
+-- hug spot below with no enemy hero seen, else HOLD_BEHIND behind it toward our fountain) until our next wave is there:
+-- HOLD_WAVE_MIN creeps of ours above HOLD_FRESH_HP within HOLD_WAVE_RADIUS of the bot (why=wave), a creep of ours with
+-- the enemy wave again (Decide's wave-back: why=creep), or HOLD_MAX s / the end of the laning phase (why=time). Our T1
+-- gone ends it too (why=tower). Last hits and denies still run: only the wait spot moves.
 NoWaveRules.HOLD_BEHIND = 300
 NoWaveRules.HOLD_WAVE_RADIUS = 900
 NoWaveRules.HOLD_WAVE_MIN = 2
@@ -182,6 +182,47 @@ function NoWaveRules.BehindTower(tower, fountain, dist)
 		return { x = tower.x, y = tower.y }
 	end
 	return { x = tower.x + dx / length * dist, y = tower.y + dy / length * dist }
+end
+
+-- The hug spot (maintainer, live game 179 9:00, Sniper behind our mid T1 out of reach of the creeps the tower was
+-- hitting: "300 behind is too far if there is no enemy visible. probably try hugging the tower instead"; log t=520-543
+-- `no-wave-hold spot=behind-tower dist=702`, then `lh-tower` and `lh-prep ... dist=814`). With no enemy hero seen within
+-- HUG_HERO_RADIUS for HUG_HERO_MEMORY s, the hold is HUG_DIST from the tower's centre on its lane side (away from our
+-- fountain), for every hero: a melee bot's last hits step from there to the creeps the tower hits. A ranged bot (attack
+-- range above RANGED_MIN) moves on to within (range - HUG_REACH_PAD) of the nearest enemy creep hitting the tower, but
+-- never more than HUG_MAX_FRONT in front of the tower's centre. An enemy hero seen: BehindTower as before.
+NoWaveRules.HUG_DIST = 150
+NoWaveRules.HUG_MAX_FRONT = 250
+NoWaveRules.HUG_REACH_PAD = 50
+NoWaveRules.HUG_HERO_RADIUS = 1200
+NoWaveRules.HUG_HERO_MEMORY = 3
+NoWaveRules.RANGED_MIN = 300
+
+-- tower, fountain: { x, y }; creep: the nearest enemy creep hitting the tower { x, y } or nil; reach: the ranged bot's
+-- range less HUG_REACH_PAD, nil for a melee bot. Returns the spot { x, y } and its kind: "lh-tower" (moved toward the
+-- creep) or "hug".
+function NoWaveRules.HugSpot(tower, fountain, creep, reach)
+	local ux, uy = tower.x - fountain.x, tower.y - fountain.y
+	local length = math.sqrt(ux * ux + uy * uy)
+	if length < 1 then
+		ux, uy = 1, 0
+	else
+		ux, uy = ux / length, uy / length
+	end
+	local px, py = tower.x + ux * NoWaveRules.HUG_DIST, tower.y + uy * NoWaveRules.HUG_DIST
+	if creep == nil or reach == nil or reach <= 0 then
+		return { x = px, y = py }, "hug"
+	end
+	local dx, dy = px - creep.x, py - creep.y
+	local d = math.sqrt(dx * dx + dy * dy)
+	if d > reach then
+		px, py = creep.x + dx / d * reach, creep.y + dy / d * reach
+	end
+	local front = (px - tower.x) * ux + (py - tower.y) * uy
+	if front > NoWaveRules.HUG_MAX_FRONT then
+		px, py = px - ux * (front - NoWaveRules.HUG_MAX_FRONT), py - uy * (front - NoWaveRules.HUG_MAX_FRONT)
+	end
+	return { x = px, y = py }, "lh-tower"
 end
 
 -- s: { active (a hold runs), since (seconds it has run), start (Decide ended a back-off at our tower this think: gone and

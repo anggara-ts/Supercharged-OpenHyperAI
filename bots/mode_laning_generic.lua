@@ -2019,6 +2019,15 @@ do
 				return
 			end
 		end
+		-- Our wave walking out past a ranged laner (#386, live game 179): (range - 100) behind our front creep until the
+		-- waves meet, not the lane-front wait spot. lane_follow_front.lua; [SHy-LANE] follow-front.
+		do
+			local okFollow, followed =
+				pcall(require(GetScriptDirectory() .. "/lib/systems/lane_follow_front").Think, bot)
+			if okFollow and followed then
+				return
+			end
+		end
 		local allyFrontAmount = GetLaneFrontAmount(GetTeam(), botLane, false)
 		local enemyFrontAmount = GetLaneFrontAmount(GetOpposingTeam(), botLane, false)
 		local standOff = LaneStandOff()

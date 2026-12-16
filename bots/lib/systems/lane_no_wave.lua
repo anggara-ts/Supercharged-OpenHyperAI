@@ -10,8 +10,11 @@
 --   (ours: our creeps with their wave, lastHp: the last one's HP or -1, enemies: their creeps near, dist: the nearest
 --   one, to: the step's direction or hold); a start within 3 s of the last printed one is quiet, and so is its end
 -- [SHy-LANE] t= <hero> no-wave-end why=wave-back|tower|no-enemy|free [act=fight] secs= hits= lost= hp=          once per back-off end
--- [SHy-LANE] t= <hero> no-wave-hold spot=behind-tower dist= allyCreeps= why=tower       a back-off reached our tower: the
---   wait spot is behind our lane T1 (Rules.Hold; game 176); a start within 3 s of the last printed one is quiet
+-- [SHy-LANE] t= <hero> no-wave-hold spot=hug-tower|behind-tower dist= allyCreeps= why=tower|switch hold=hug|lh-tower|behind
+--   a back-off reached our tower: the wait spot is by our lane T1 (Rules.Hold; game 176). hug-tower: no enemy hero
+--   seen within 1200 for 3 s, next to the tower on its lane side, a ranged bot within reach of the nearest enemy creep
+--   the tower hits (hold=lh-tower; Rules.HugSpot, live game 179); behind-tower: 300 behind it. A start within 3 s of the
+--   last printed one is quiet; why=switch: the spot kind changed during the hold (at most every 3 s)
 -- [SHy-LANE] t= <hero> no-wave-hold-end why=wave|creep|time|tower secs= allyCreeps=     its end (quiet with a quiet start)
 --   (hits: creep hits taken while backing, counted as HP drops seen with a creep hit in the last 0.5 s and none from a
 --   hero or tower, so two hits between thinks count once; lost: share of max HP lost that way)
@@ -171,7 +174,63 @@ local function freshAllies(bot)
 	return count
 end
 
-local function updateHold(bot, now, ourT1, result)
+-- The hold's spot this think: the hug spot (Rules.HugSpot) with no enemy hero seen near for HUG_HERO_MEMORY s, else
+-- behind the tower. Returns the spot (Vector), its kind ("hug-tower" | "behind-tower") and the hold note ("hug" |
+-- "lh-tower" | "behind").
+local function holdSpot(bot, now, ourT1, enemyUnits)
+	local towerLoc = ourT1:GetLocation()
+	local fountain = Fu.GetTeamFountain()
+	for _, enemyHero in ipairs(bot:GetNearbyHeroes(Rules.HUG_HERO_RADIUS, true, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) then
+			bot._noWaveHeroAt = now
+			break
+		end
+	end
+	if bot._noWaveHeroAt ~= nil and now - bot._noWaveHeroAt < Rules.HUG_HERO_MEMORY then
+		local spot = Rules.BehindTower({ x = towerLoc.x, y = towerLoc.y }, { x = fountain.x, y = fountain.y })
+		return Vector(spot.x, spot.y, towerLoc.z), "behind-tower", "behind"
+	end
+	local creep, reach = nil, nil
+	local range = attackRangeOf(bot) or 0
+	if range > Rules.RANGED_MIN then
+		reach = range - Rules.HUG_REACH_PAD
+		local best = nil
+		for _, unit in ipairs(enemyUnits or {}) do
+			if Fu.IsValid(unit) and unit:IsAlive() and unit:GetAttackTarget() == ourT1 then
+				local d = GetUnitToUnitDistance(bot, unit)
+				if best == nil or d < best then
+					local loc = unit:GetLocation()
+					best, creep = d, { x = loc.x, y = loc.y }
+				end
+			end
+		end
+	end
+	local spot, kind = Rules.HugSpot(
+		{ x = towerLoc.x, y = towerLoc.y },
+		{ x = fountain.x, y = fountain.y },
+		creep,
+		reach
+	)
+	return Vector(spot.x, spot.y, towerLoc.z), "hug-tower", kind
+end
+
+local function holdLine(bot, now, hold, fresh, why)
+	pcall(
+		print,
+		string.format(
+			"[SHy-LANE] t=%.0f %s no-wave-hold spot=%s dist=%d allyCreeps=%d why=%s hold=%s",
+			now,
+			shortName(bot),
+			hold.kind,
+			math.floor(GetUnitToLocationDistance(bot, hold.spot)),
+			fresh,
+			why,
+			hold.note
+		)
+	)
+end
+
+local function updateHold(bot, now, ourT1, result, enemyUnits)
 	local hold = bot._noWaveHold
 	if hold ~= nil and now - (hold.seenAt or -999) > STALE_AFTER then
 		-- Left laning (or died) meanwhile: dropped without an end line.
@@ -197,26 +256,21 @@ local function updateHold(bot, now, ourT1, result)
 		holdEnd(bot, now, why, fresh)
 		return
 	end
+	local spot, kind, note = holdSpot(bot, now, ourT1, enemyUnits)
 	if act == "start" then
-		local towerLoc = ourT1:GetLocation()
-		local fountain = Fu.GetTeamFountain()
-		local spot = Rules.BehindTower({ x = towerLoc.x, y = towerLoc.y }, { x = fountain.x, y = fountain.y })
 		local quiet = not Rules.ShouldLogStart(now, bot._noWaveHoldLogAt)
-		hold = { at = now, spot = Vector(spot.x, spot.y, towerLoc.z), quiet = quiet }
+		hold = { at = now, spot = spot, kind = kind, note = note, quiet = quiet }
 		bot._noWaveHold = hold
 		if not quiet then
 			bot._noWaveHoldLogAt = now
-			pcall(
-				print,
-				string.format(
-					"[SHy-LANE] t=%.0f %s no-wave-hold spot=behind-tower dist=%d allyCreeps=%d why=%s",
-					now,
-					shortName(bot),
-					math.floor(GetUnitToLocationDistance(bot, hold.spot)),
-					fresh,
-					why
-				)
-			)
+			holdLine(bot, now, hold, fresh, why)
+		end
+	elseif hold ~= nil then
+		local changed = hold.kind ~= kind or hold.note ~= note
+		hold.spot, hold.kind, hold.note = spot, kind, note
+		if changed and not hold.quiet and Rules.ShouldLogStart(now, bot._noWaveHoldLogAt) then
+			bot._noWaveHoldLogAt = now
+			holdLine(bot, now, hold, fresh, "switch")
 		end
 	end
 	if hold ~= nil then
@@ -335,7 +389,7 @@ function X.Think(bot, ctx)
 		end
 	end
 	local result = Rules.Decide(s)
-	pcall(updateHold, bot, now, ctx.ourT1, result)
+	pcall(updateHold, bot, now, ctx.ourT1, result, enemyUnits)
 	bot._noWaveTowerAt = nil
 	if result.act == nil then
 		if result.gone and result.why == "tower" then
@@ -424,7 +478,8 @@ end
 -- The wait spot at the end of the laning Think while our wave is gone and the bot stands under our tower: its own
 -- place (else the lane front walks it back out to the enemy wave, and the back-off starts again). nil otherwise.
 function X.TowerHold(bot)
-	-- After a back-off reached our tower: behind our lane T1 until our next wave is there (Rules.Hold, game 176).
+	-- After a back-off reached our tower: by our lane T1 until our next wave is there (Rules.Hold, game 176; the hug
+	-- spot, live game 179).
 	local hold = bot._noWaveHold
 	if hold ~= nil and hold.spot ~= nil and hold.seenAt == DotaTime() then
 		return hold.spot
