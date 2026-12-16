@@ -595,7 +595,10 @@ function GetDesireRaw()
 	local bHumanSupport = IsHumanSupportOnTeam()
 	if overrideMode or (IsCoreRole() and bHumanSupport) then
 		if gameTime <= 9 * 60 then
-			local lastHitCreep, _ = GetBestLastHitCreep(enemyLaneCreeps)
+			-- Wider than enemyLaneCreeps for ranged heroes (#71, live game 184; lane_lh_scan.lua).
+			local lastHitCreep, _ = GetBestLastHitCreep(
+				require(GetScriptDirectory() .. "/lib/systems/lane_lh_scan").Creeps(bot, attackRange, enemyLaneCreeps)
+			)
 			local denyCreep = nil
 			if IsCoreRole() and bHumanSupport then
 				denyCreep = GetBestDenyCreep(allyLaneCreeps)
@@ -1448,7 +1451,11 @@ do
 			lastHitCreep = nil
 		end
 		if lastHitCreep == nil then
-			lastHitCreep = GetBestLastHitCreep(enemyLaneCreeps)
+			-- Wider than enemyLaneCreeps for ranged heroes (#71, live game 184: Sniper never reached their ranged creeps;
+			-- lane_lh_scan.lua, [SHy-LANE] lh-scan).
+			local LhScan = require(GetScriptDirectory() .. "/lib/systems/lane_lh_scan")
+			lastHitCreep = GetBestLastHitCreep(LhScan.Creeps(bot, attackRange, enemyLaneCreeps))
+			LhScan.NotePick(bot, lastHitCreep)
 		end
 		if Fu.IsValid(lastHitCreep) then
 			if
