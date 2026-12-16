@@ -195,10 +195,6 @@ local function FindKeptCamp(camps, why, nearest)
 		return nil
 	end
 	local now = DotaTime()
-	-- Dropped by the level gate a moment ago (#140): no pick this think, so no walk to it and back.
-	if FarmRules.UnsuitedWait(now, keptCamp.why, keptCamp.selfDrop, keptCamp.lastAt) then
-		return nil, nil, nil, true
-	end
 	for _, camp in ipairs(camps) do
 		if CampKey(camp) == keptCamp.key then
 			local loc = CampLoc(camp)
@@ -219,17 +215,10 @@ local function FindKeptCamp(camps, why, nearest)
 end
 local function PickCamp(camps, why)
 	camps = camps or {}
-	-- The best camp by gold per second (Fu.Site.GetBestNeutralCamp, #140), not the nearest one. The camp held in the
-	-- last 30 s stays unless another scores 30% more.
-	local keepKey = lastCampKey ~= nil and DotaTime() - lastCampAt <= 30 and lastCampKey or nil
-	local nearest, pickInfo = Fu.Site.GetBestNeutralCamp(bot, camps, CampKey, keepKey)
+	local nearest = Fu.Site.GetClosestNeutralSpwan(bot, camps)
 	local kept, keptDist, nearestDist = nil, nil, nil
-	local wait = false
 	if preferredCamp == nil then
-		kept, keptDist, nearestDist, wait = FindKeptCamp(camps, why, nearest)
-	end
-	if wait then
-		return
+		kept, keptDist, nearestDist = FindKeptCamp(camps, why, nearest)
 	end
 	if kept ~= nil then
 		local now = DotaTime()
@@ -262,32 +251,32 @@ local function PickCamp(camps, why)
 		SetPreferredCamp(kept, "kept")
 	else
 		SetPreferredCamp(nearest, why)
-		-- [SHy-FARM] camp-pick: once per new pick (a repeat of the same camp at most every 10 s).
-		local pickKey = nearest ~= nil and CampKey(nearest) or nil
-		local pickNow = DotaTime()
-		if pickInfo ~= nil and (pickKey ~= bot._campPickLogKey or pickNow >= (bot._campPickLogAt or -999)) then
-			bot._campPickLogKey = pickKey
-			bot._campPickLogAt = pickNow + 10
-			pcall(
-				print,
-				string.format(
-					"[SHy-FARM] t=%.0f %s camp-pick camp=%s type=%s score=%.2f gold=%d walk=%.1f kill=%.1f lvl=%d second=%s",
-					pickNow,
-					ShortName(bot),
-					pickKey,
-					pickInfo.type,
-					pickInfo.score,
-					pickInfo.gold,
-					pickInfo.walk,
-					pickInfo.kill,
-					bot:GetLevel(),
-					pickInfo.secondKey ~= nil and string.format("%s:%.2f", pickInfo.secondKey, pickInfo.secondScore)
-						or "-"
-				)
-			)
-		end
 	end
 	return preferredCamp
+end
+-- #140 (live game 180): the camp pick takes the camp worth the most gold per second, not the nearest one
+-- (Fu.Site.GetClosestNeutralSpwan answers with Site.PickValueCamp while this flag is set), and a camp the level gate
+-- dropped a moment ago is not picked again (FarmRules.UnsuitedWait: the pick / drop on every think walked the bot to it
+-- and back). A wrapper, so PickCamp keeps main's lines (other tracked PRs change them).
+do
+	local BasePickCamp = PickCamp
+	PickCamp = function(camps, why)
+		if
+			preferredCamp == nil
+			and keptCamp.key ~= nil
+			and FarmRules.UnsuitedWait(DotaTime(), keptCamp.why, keptCamp.selfDrop, keptCamp.lastAt)
+		then
+			return nil
+		end
+		local keepKey = lastCampKey ~= nil and DotaTime() - (lastCampAt or -999) <= 30 and lastCampKey or nil
+		bot._farmValuePick = { keyOf = CampKey, keepKey = keepKey }
+		local ok, picked = pcall(BasePickCamp, camps, why)
+		bot._farmValuePick = nil
+		if not ok then
+			error(picked, 0)
+		end
+		return picked
+	end
 end
 -- Where our wave on a camp's lane is compared with the camp, toward their Ancient: the camp's nearest lane,
 -- our lane front's distance to their Ancient and the camp's. Cached 2s per camp: farm's desire runs every

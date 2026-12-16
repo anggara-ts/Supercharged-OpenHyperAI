@@ -641,6 +641,10 @@ Site.HasArmorReduction = function(unit)
 		or unit:HasModifier("modifier_slardar_amplify_damage")
 end
 Site.GetClosestNeutralSpwan = function(bot, camps)
+	-- The farm mode's camp pick (#140): the best camp by gold per second (Site.PickValueCamp).
+	if bot._farmValuePick ~= nil then
+		return Site.PickValueCamp(bot, camps, bot._farmValuePick)
+	end
 	local closestDistance = 15000
 	local closestCamp = nil
 	for _, camp in ipairs(camps) do
@@ -717,6 +721,36 @@ Site.GetBestNeutralCamp = function(bot, camps, keyOf, keepKey)
 	info.secondKey = second ~= nil and cands[second].key or nil
 	info.secondScore = second ~= nil and cands[second].score or nil
 	return campOf[best], info
+end
+-- The farm mode's pick (#140): GetBestNeutralCamp plus its [SHy-FARM] camp-pick line, once per new pick (the same
+-- camp at most every 10 s). pick: { keyOf, keepKey } from mode_farm_generic.lua's PickCamp wrapper.
+Site.PickValueCamp = function(bot, camps, pick)
+	local camp, info = Site.GetBestNeutralCamp(bot, camps, pick.keyOf, pick.keepKey)
+	if camp == nil or info == nil then
+		return camp
+	end
+	local now = DotaTime()
+	if info.key ~= bot._campPickLogKey or now >= (bot._campPickLogAt or -999) then
+		bot._campPickLogKey = info.key
+		bot._campPickLogAt = now + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-FARM] t=%.0f %s camp-pick camp=%s type=%s score=%.2f gold=%d walk=%.1f kill=%.1f lvl=%d second=%s",
+				now,
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				tostring(info.key),
+				info.type,
+				info.score,
+				info.gold,
+				info.walk,
+				info.kill,
+				bot:GetLevel(),
+				info.secondKey ~= nil and string.format("%s:%.2f", tostring(info.secondKey), info.secondScore) or "-"
+			)
+		)
+	end
+	return camp
 end
 Site.IsTheClosestOne = function(bot, location)
 	local closestDistance = GetUnitToLocationDistance(bot, location)
