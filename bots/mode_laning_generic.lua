@@ -762,7 +762,7 @@ function GetBestLastHitCreep(creeps)
 	local damage = attackDamage - LastHitTiming.LowRoll(bot)
 	local bonus = bot._lastHitBonus or 0
 	local allowEarly = AllowEarlyStart()
-	local best = nil
+	local best, enemies = nil, nil
 	for _, creep in pairs(creeps) do
 		if Fu.IsValid(creep) and Fu.CanBeAttacked(creep) then
 			local attackDelay = Fu.GetAttackProDelayTime(bot, creep)
@@ -804,6 +804,29 @@ function GetBestLastHitCreep(creeps)
 			if class == "early" and LastHitTiming.Dropped(bot, creep) then
 				class = nil
 			end
+			-- A ranged enemy hero can take it before our re-swing (#71, game 187; LastHitRules.EarlyContested): no
+			-- early swing. An early pick is dropped, a sure one is timed sure-only ([SHy-LH] lh-skip why=contested).
+			local earlyOk = allowEarly
+			if class ~= nil and allowEarly then
+				local contest = require(GetScriptDirectory() .. "/lib/systems/lane_contest")
+				enemies = enemies or Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}
+				local contested, contestName, contestGap = contest.Contested(enemies, creep, ourHit)
+				if contested then
+					earlyOk = false
+					contest.Log(
+						bot,
+						"lh",
+						class == "early" and "skip" or "sure-only",
+						creep,
+						ourHit,
+						contestName,
+						contestGap
+					)
+					if class == "early" then
+						class = nil
+					end
+				end
+			end
 			local walk = GetUnitToUnitDistance(bot, creep) > attackRange
 			if class ~= nil and walk and WalkInTooLate(creep, attackDelay, false, class) then
 				class = nil
@@ -821,7 +844,7 @@ function GetBestLastHitCreep(creeps)
 						kind = kind,
 						early = class == "early",
 						turn = Fu.GetTurnTime(bot, creep),
-						allowEarly = allowEarly,
+						allowEarly = earlyOk,
 					}
 				end
 			end

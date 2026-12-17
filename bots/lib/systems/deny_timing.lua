@@ -23,6 +23,7 @@ local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rule
 local LastHitTiming = require(GetScriptDirectory() .. "/lib/systems/last_hit_timing")
 local DenyRules = require(GetScriptDirectory() .. "/lib/systems/deny_rules")
 local HpTimeline = require(GetScriptDirectory() .. "/lib/systems/hp_timeline")
+local LaneContest = require(GetScriptDirectory() .. "/lib/systems/lane_contest")
 
 local X = {}
 
@@ -529,20 +530,19 @@ function X.Pick(bot, creeps, damage, attackRange)
 				class = nil
 				X.LogSkip(bot, "hero-first", creep, delay, death, death, false)
 			end
-			-- An early swing a ranged enemy hero can beat to the creep (DenyRules.EarlyContested, #71 game 186): sure only.
-			if class == "early" and heroCase ~= "beat" then
-				local heroGaps = {}
-				for _, hero in pairs(enemies or {}) do
-					if Fu.IsValidHero(hero) and not hero:IsIllusion() then
-						local range = hero:GetAttackRange() or 0
-						if range > DenyRules.CONTEST_MIN_RANGE then
-							heroGaps[#heroGaps + 1] = GetUnitToUnitDistance(hero, creep) - range
-						end
-					end
-				end
-				if DenyRules.EarlyContested(creep:GetHealth(), ourHit, heroGaps) then
+			-- An early swing a ranged enemy hero can beat to the creep (LastHitRules.EarlyContested, #71 games 186-187):
+			-- sure only. Game 187: the gate dropped early picks (17 deny-skip why=contested), but a sure pick still went
+			-- to the per-frame timing with early swings allowed, and 11 early denies were cancelled and taken by the
+			-- enemy Sniper. A contested sure pick is now timed sure-only (pick.allowEarly false).
+			local sureOnly = false
+			if class ~= nil and heroCase ~= "beat" then
+				local contested, contestName, contestGap = LaneContest.Contested(enemies, creep, ourHit)
+				if contested and class == "early" then
 					class = nil
 					X.LogSkip(bot, "contested", creep, delay, death)
+				elseif contested then
+					sureOnly = true
+					LaneContest.Log(bot, "deny", "sure-only", creep, ourHit, contestName, contestGap)
 				end
 			end
 			local givenUp = X.Remembered(bot, creep)
@@ -614,7 +614,7 @@ function X.Pick(bot, creeps, damage, attackRange)
 						score = score,
 						kind = kind,
 						early = class == "early",
-						allowEarly = allowEarly and not capped,
+						allowEarly = allowEarly and not capped and not sureOnly,
 						heroBeat = heroCase == "beat",
 					}
 				end

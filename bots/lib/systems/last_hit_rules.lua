@@ -173,6 +173,28 @@ function LastHitRules.Classify(predictedHp, ourHit, incomingKills, allowEarly)
 	return nil
 end
 
+-- A contested early start (#71, games 186-187): a visible enemy ranged hero within its attack range + CONTEST_PAD of
+-- the creep, and the creep above CONTEST_HITS of our hit. Game 187: Sniper ordered last hits on creeps at 79-208 HP
+-- (1.4-3.7 of his 56 hit), cancelled when they survived, and MudBot's Sniper (level 8 against 7) took 23 of his 26
+-- misses; 11 early denies were cancelled the same way, all killer=hero. A contested creep gets no early swing (an
+-- early pick is dropped, a sure pick is timed sure-only), last hits and denies alike.
+-- creepHp: the creep's HP now; ourHit: our hit on it; heroGaps: each such hero's distance to the creep less its range.
+LastHitRules.CONTEST_HITS = 1.3
+LastHitRules.CONTEST_PAD = 150
+-- Ranged heroes only (the value deny_rules used since game 186): melee ranges sit well below it.
+LastHitRules.CONTEST_MIN_RANGE = 300
+function LastHitRules.EarlyContested(creepHp, ourHit, heroGaps)
+	if (creepHp or 0) <= (ourHit or 0) * LastHitRules.CONTEST_HITS then
+		return false
+	end
+	for _, gap in ipairs(heroGaps or {}) do
+		if gap <= LastHitRules.CONTEST_PAD then
+			return true
+		end
+	end
+	return false
+end
+
 -- An early start needs at least two looks inside the wind-up, or the hit is released before it can be checked.
 -- pointTime: the wind-up in seconds (attack point / attack speed); frameGap: seconds between looks.
 function LastHitRules.CanTimeWindup(pointTime, frameGap)

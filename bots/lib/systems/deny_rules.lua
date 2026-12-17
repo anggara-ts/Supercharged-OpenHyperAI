@@ -27,19 +27,12 @@ end
 -- hero within its attack range + CONTEST_PAD of the creep and the creep above CONTEST_HITS of our hit, no early swing:
 -- the deny waits for a sure read. A hero our swing beats (DenyRules.InRangeHero "beat") is not a contest.
 -- creepHp: the creep's HP now; ourHit: our hit on it; heroGaps: each such hero's distance to the creep less its range.
-DenyRules.CONTEST_HITS = 1.3
-DenyRules.CONTEST_PAD = 150
-DenyRules.CONTEST_MIN_RANGE = 300
+-- Game 187: the same rule now covers last hits (LastHitRules.EarlyContested, shared values).
+DenyRules.CONTEST_HITS = LastHitRules.CONTEST_HITS
+DenyRules.CONTEST_PAD = LastHitRules.CONTEST_PAD
+DenyRules.CONTEST_MIN_RANGE = LastHitRules.CONTEST_MIN_RANGE
 function DenyRules.EarlyContested(creepHp, ourHit, heroGaps)
-	if (creepHp or 0) <= (ourHit or 0) * DenyRules.CONTEST_HITS then
-		return false
-	end
-	for _, gap in ipairs(heroGaps or {}) do
-		if gap <= DenyRules.CONTEST_PAD then
-			return true
-		end
-	end
-	return false
+	return LastHitRules.EarlyContested(creepHp, ourHit, heroGaps)
 end
 
 -- Walk-in denies under hero harass (#71, game 103: 125 `deny missed launch=-1` against 120 `deny got`, 103 of the
