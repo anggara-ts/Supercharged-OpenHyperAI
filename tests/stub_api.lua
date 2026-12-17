@@ -518,7 +518,7 @@ function UnitImpl:GetSecondsPerAttack()
 	return 1.7
 end
 function UnitImpl:GetBoundingRadius()
-	return 24
+	return self._radius or 24
 end
 function UnitImpl:GetCurrentVisionRange()
 	return 1800
@@ -579,7 +579,7 @@ function UnitImpl:IsFacingLocation()
 	return true
 end
 function UnitImpl:GetAttackTarget()
-	return nil
+	return self._attackTarget
 end
 UnitImpl.GetTarget = UnitImpl.GetAttackTarget
 UnitImpl.GetAbilityTarget = UnitImpl.GetAttackTarget

@@ -53,3 +53,70 @@ T.test("unseen buildings: max HP from the last seen read or the game data, one l
 	fort._maxHp = nil
 	T.eq(fort:GetMaxHealth(), 4500, "the unseen Ancient")
 end)
+
+-- GetBoundingRadius (#348, the 5v5 game after game 190): refused on an unseen unit like GetMaxHealth. An unseen tower
+-- gets the radius last read for it, or for our own tower of the same tier and lane, or 144; any other unit 24.
+local function tower(name, team, radius)
+	local unit = building(name, 1800)
+	unit._team = team
+	unit._radius = radius
+	unit.IsBuilding = function()
+		return true
+	end
+	return unit
+end
+
+local function radiusLines()
+	local lines = {}
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, "unseen-read fn=GetBoundingRadius", 1, true) then
+			lines[#lines + 1] = line
+		end
+	end
+	return lines
+end
+
+T.test(
+	"unseen units: bounding radius from the last read, the mirror tower or a fixed value, no engine call (#348)",
+	function()
+		load()
+		local enemyTower = tower("npc_dota_badguys_tower1_bot", 3, 150)
+		T.eq(enemyTower:GetBoundingRadius(), 150, "seen: the engine value")
+		enemyTower._radius = nil -- an engine read would now return the stub's 24
+		enemyTower.seen = false
+		T.eq(enemyTower:GetBoundingRadius(), 150, "unseen after a seen read: the kept value")
+		T.eq(#radiusLines(), 1, "the unseen read prints once")
+		enemyTower:GetBoundingRadius()
+		T.eq(#radiusLines(), 1, "no repeat from the same call site")
+
+		local ourTop = tower("npc_dota_goodguys_tower2_top", 2, 140)
+		T.eq(ourTop:GetBoundingRadius(), 140, "our tower, seen")
+		local theirTop = tower("npc_dota_badguys_tower2_top", 3, nil)
+		theirTop.seen = false
+		T.eq(theirTop:GetBoundingRadius(), 140, "an enemy tower never seen: our mirror tower's radius")
+
+		local theirMid = tower("npc_dota_badguys_tower3_mid", 3, nil)
+		theirMid.seen = false
+		T.eq(theirMid:GetBoundingRadius(), 144, "a building with no read at all: 144")
+
+		local hero = T.stub.newUnit({ name = "npc_dota_hero_axe", team = 3 })
+		hero.CanBeSeen = function()
+			return false
+		end
+		hero._radius = 99
+		T.eq(hero:GetBoundingRadius(), 24, "an unseen unit with no read: 24, not the engine's value")
+	end
+)
+
+-- GetTarget (#348): the engine answers only for our own team ("not a teammate!"); an enemy has no readable target.
+T.test("GetTarget: nil for an enemy unit, the engine value for an ally (#348)", function()
+	load()
+	local bot = GetBot()
+	local target = T.stub.newUnit({ name = "npc_dota_creep_badguys_melee", team = 3 })
+	local ally = T.stub.newUnit({ name = "npc_dota_hero_axe", team = bot:GetTeam() })
+	ally._attackTarget = target
+	local enemy = T.stub.newUnit({ name = "npc_dota_hero_elder_titan", team = bot:GetTeam() == 2 and 3 or 2 })
+	enemy._attackTarget = target
+	T.eq(enemy:GetTarget(), nil, "enemy: nil")
+	T.eq(ally:GetTarget(), target, "ally: its target")
+end)
