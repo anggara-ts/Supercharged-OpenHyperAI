@@ -385,7 +385,25 @@ function GetDesireHelper()
 				engageTarget = helpTarget
 				local maxDesire = RemapValClamped(distance, 1000, 4000, 0.85, 0.4)
 				roamWhy = "help-core"
-				return RemapValClamped(hpRatio, 0.25, 0.7, BOT_MODE_DESIRE_NONE, maxDesire)
+				local helpDesire = RemapValClamped(hpRatio, 0.25, 0.7, BOT_MODE_DESIRE_NONE, maxDesire)
+				-- #165 (game 188): a help that team roam already runs is kept (it used to switch itself off here).
+				if bot:GetActiveMode() == BOT_MODE_TEAM_ROAM and DotaTime() >= (bot._helpCoreKeepLogAt or -99) then
+					bot._helpCoreKeepLogAt = DotaTime() + 5
+					local targetName = string.gsub(helpTarget:GetUnitName(), "npc_dota_hero_", "")
+					pcall(
+						print,
+						string.format(
+							"[SHy-ROAM] t=%.0f %s help-core-keep target=%s dist=%.0f desire=%.2f hp=%.2f",
+							DotaTime(),
+							(string.gsub(botName, "npc_dota_hero_", "")),
+							targetName,
+							distance,
+							helpDesire,
+							hpRatio
+						)
+					)
+				end
+				return helpDesire
 			end
 		end
 	end
@@ -901,7 +919,8 @@ function ConsiderHelpAlly()
 		ally ~= nil
 		and Fu.GetHP(bot) >= Fu.GetHP(ally)
 		and (not Fu.IsCore(bot) or Fu.IsCore(bot) and (not Fu.IsInLaningPhase() or Fu.IsInRange(bot, ally, 1600)))
-		and not Fu.IsGoingOnSomeone(bot)
+		-- #165 (game 188): stays on in team roam, its own mode (RoamRules.HelpCoreAllowed).
+		and RoamRules.HelpCoreAllowed(Fu.IsGoingOnSomeone(bot), bot:GetActiveMode() == BOT_MODE_TEAM_ROAM)
 		and not (Fu.IsRetreating(bot) and modeDesire > 0.8)
 	then
 		local alliesNearAlly = Fu.GetAlliesNearLoc(ally:GetLocation(), 1200)
@@ -2081,7 +2100,8 @@ function TeamRoam.ConsiderHelpWhenCoreIsTargeted()
 			core,
 			1600
 		)))
-		and not Fu.IsGoingOnSomeone(bot)
+		-- #165 (game 188): stays on in team roam, its own mode (RoamRules.HelpCoreAllowed).
+		and RoamRules.HelpCoreAllowed(Fu.IsGoingOnSomeone(bot), bot:GetActiveMode() == BOT_MODE_TEAM_ROAM)
 		and not (Fu.IsRetreating(bot) and modeDesire > 0.8)
 	then
 		local alliesNearCore = Fu.GetAlliesNearLoc(core:GetLocation(), 1200)
