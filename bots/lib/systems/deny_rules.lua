@@ -341,4 +341,29 @@ function DenyRules.WalkLost(walk, speed, bias, windup, death)
 	return arrive > death + DenyRules.WALK_LOST_SLACK
 end
 
+-- A melee core's walk-in deny while an ally laner trades (#71, game 189 0:40). Crystal Maiden opened with Frostbite
+-- (MudBot enemy_cast t=39.9) while Wraith King walked to a deny (keep-sure-held kind=deny t=41, deny missed walk=1
+-- launch=2.70 killer=hero t=45); MudBot's Mars and Lion then traded him from 0.84 to 0.38 HP. A melee core (attack
+-- range below MELEE_RANGE, position 1-3) does not open or keep a deny that needs a walk while an ally within
+-- ALLY_TRADE_RADIUS trades with ALLY_TRADE_HEROES or more enemy heroes within ALLY_TRADE_ENEMY_RADIUS of that ally:
+-- it stays at its spot, and joining the trade is left to the duel and engage rules. "Trades": the ally attacks an enemy
+-- hero, an enemy hero hit it in the last ALLY_TRADE_SECONDS, or an enemy hero's attack target is the ally (a spell
+-- cast on a hero is not readable from the API, the hits that follow it are).
+DenyRules.MELEE_RANGE = 300
+DenyRules.ALLY_TRADE_RADIUS = 900
+DenyRules.ALLY_TRADE_ENEMY_RADIUS = 700
+DenyRules.ALLY_TRADE_SECONDS = 2
+DenyRules.ALLY_TRADE_HEROES = 2
+function DenyRules.AllyTrading(attackingHero, hitByHero, targeted)
+	return attackingHero == true or hitByHero == true or targeted == true
+end
+-- attackRange: the bot's; position: 1-5; walk: the deny needs a walk into range; tradeHeroes: enemy heroes near the
+-- trading ally (0: no ally trades).
+function DenyRules.AllyTradeSkip(attackRange, position, walk, tradeHeroes)
+	return walk == true
+		and (attackRange or 0) < DenyRules.MELEE_RANGE
+		and (position or 5) <= 3
+		and (tradeHeroes or 0) >= DenyRules.ALLY_TRADE_HEROES
+end
+
 return DenyRules

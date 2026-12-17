@@ -831,6 +831,27 @@ function GetBestLastHitCreep(creeps)
 					end
 				end
 			end
+			-- A race an enemy ranged hero wins (#71, game 189; LastHitRules.RaceLost): its next hit kills the creep
+			-- RACE_MARGIN or more before ours lands, so no swing ([SHy-LH] lh-skip why=prepos act=hold race=).
+			if class ~= nil then
+				local contest = require(GetScriptDirectory() .. "/lib/systems/lane_contest")
+				enemies = enemies or Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}
+				local lost, raceName, raceGap, raceEta = contest.RaceLost(enemies, creep, attackDelay)
+				if lost then
+					class = nil
+					contest.Log(
+						bot,
+						"lh",
+						"hold",
+						creep,
+						ourHit,
+						raceName,
+						raceGap,
+						"prepos",
+						string.format(" race=%.2f/%.2f", attackDelay, raceEta)
+					)
+				end
+			end
 			local walk = GetUnitToUnitDistance(bot, creep) > attackRange
 			if class ~= nil and walk and WalkInTooLate(creep, attackDelay, false, class) then
 				class = nil

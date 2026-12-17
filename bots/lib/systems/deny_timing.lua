@@ -533,6 +533,18 @@ function X.Pick(bot, creeps, damage, attackRange)
 				class = nil
 				X.LogSkip(bot, "hero-first", creep, delay, death, death, false)
 			end
+			-- A melee core's walk-in waits while an ally laner trades with 2+ enemy heroes (#71, game 189 0:40;
+			-- DenyRules.AllyTradeSkip, lane_ally_trade.lua). A walk under way is dropped too.
+			if
+				class ~= nil
+				and walk
+				and require(GetScriptDirectory() .. "/lib/systems/lane_ally_trade").Skip(bot, creep, "pick")
+			then
+				class = nil
+				if X.WalkUnderWay(bot, creep) then
+					X.DropWalk(bot, creep, "ally-trade")
+				end
+			end
 			-- No contested-deny gate (#71, game 188). Games 186-187 dropped an early deny (and timed a sure one with no
 			-- early swing) when an enemy ranged hero could reach the creep; game 188 then had 7 denies before 10:00
 			-- (16 missed, 21 deny-skip why=contested) against 13-15 in games 171-172. A deny exists to beat the enemy's

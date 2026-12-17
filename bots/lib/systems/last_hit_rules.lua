@@ -611,4 +611,25 @@ LastHitRules.RECHECK_CANCEL = {
 	["core-hold"] = true,
 }
 
+-- A race the enemy hero wins (#71, game 189). With the contested skip narrowed in game 188, Sniper swung at creeps
+-- MudBot's Sniper took first: 28 misses before 10:00 (game 188: 18), 13 of them dying before his hit could land
+-- (game 188: 6), e.g. t=47 creep 40 HP, his hit 51, expected to land at 0.39 s, dead at 0.27 s. A creep an enemy
+-- ranged hero (within its attack range + RACE_REACH, its attack target the creep or none) kills with its own next hit,
+-- landing RACE_MARGIN or more before ours, gets no swing: the bot holds ([SHy-LH] lh-skip why=prepos act=hold race=).
+-- creepHp: the creep's HP now; ourEta: seconds until our hit lands; rivals: { { eta = seconds until its hit lands,
+-- hit = its hit after armour } }.
+LastHitRules.RACE_MARGIN = 0.15
+LastHitRules.RACE_REACH = 100
+function LastHitRules.RaceLost(creepHp, ourEta, rivals)
+	for _, rival in ipairs(rivals or {}) do
+		if
+			(rival.hit or 0) >= (creepHp or math.huge)
+			and (rival.eta or math.huge) < (ourEta or 0) - LastHitRules.RACE_MARGIN
+		then
+			return true, rival
+		end
+	end
+	return false, nil
+end
+
 return LastHitRules

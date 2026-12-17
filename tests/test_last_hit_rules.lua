@@ -504,3 +504,27 @@ T.test("contested early start: the pre-position candidate lives one frame (#71, 
 	T.eq(bot._lhPrepos, nil, "cleared when a creep was picked")
 	T.eq(Contest.Prepos(bot, 550, 600), nil, "no candidate: nothing to walk to")
 end)
+
+T.test("race lost: an enemy ranged hero's next hit kills it 0.15 s or more before ours (#71, game 189)", function()
+	local R = rules()
+	-- Game 189 t=47: creep 40 HP, Sniper's hit 51 expected at 0.39 s, the creep dead at 0.27 s (MudBot's Sniper).
+	local lost, rival = R.RaceLost(40, 0.39, { { eta = 0.22, hit = 51 } })
+	T.ok(lost, "0.22 s against our 0.39 s, his hit kills it")
+	T.eq(rival.eta, 0.22, "the rival returned")
+	-- t=351: expected 0.38, dead at 0.33 (0.05 s): within the margin, the swing stays.
+	T.eq(R.RaceLost(83, 0.38, { { eta = 0.33, hit = 85 } }), false, "0.05 s ahead is no lost race")
+	T.eq(R.RaceLost(40, 0.39, { { eta = 0.22, hit = 30 } }), false, "his hit does not kill it yet")
+	T.eq(R.RaceLost(40, 0.39, {}), false, "no rival")
+	T.eq(R.RaceLost(40, 0.39, nil), false, "no list")
+	T.eq(R.RaceLost(40, 0.39, { { eta = 0.30, hit = 60 }, { eta = 0.20, hit = 60 } }), true, "any rival that wins")
+	T.eq(R.RACE_MARGIN, 0.15, "margin")
+	T.eq(R.RACE_REACH, 100, "reach past its range")
+end)
+
+T.test("race lost: the laning pick holds instead of swinging (#71, game 189; source)", function()
+	local laning = T.read("bots/mode_laning_generic.lua")
+	T.ok(laning:find("contest.RaceLost(enemies, creep, attackDelay)", 1, true) ~= nil, "pick reads the race")
+	T.ok(laning:find('" race=%.2f/%.2f"', 1, true) ~= nil, "logged as why=prepos act=hold race=")
+	local contest = T.read("bots/lib/systems/lane_contest.lua")
+	T.ok(contest:find("(target == nil or target == creep)", 1, true) ~= nil, "a hero hitting another unit is no rival")
+end)

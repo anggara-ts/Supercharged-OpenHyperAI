@@ -5,6 +5,8 @@
 --     why=contested act=skip: an early pick dropped, no move; act=sure-only: a sure pick timed with no early swing.
 --     why=prepos (game 188): an early pick at LastHitRules.PREPOS_HITS+ of our hits; act=move: the bot walks to its
 --     attack spot (range - 50, away from the enemies) for the later sure hit; act=hold: already in range, no swing.
+--     why=prepos act=hold race=<ours>/<theirs> (game 189): a creep an enemy ranged hero kills with its next hit, landing
+--     LastHitRules.RACE_MARGIN or more before ours (LastHitRules.RaceLost): no swing.
 --     hits= the creep's HP in our hits; enemy= the nearest contesting hero; gap= its distance to the creep less its
 --     attack range. At most every 3 s per bot.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
@@ -44,8 +46,8 @@ function X.Contested(enemies, creep, ourHit)
 	return LastHitRules.EarlyContested(creep:GetHealth(), ourHit, gaps), name, gap
 end
 
--- why: "contested" (default) or "prepos".
-function X.Log(bot, kind, act, creep, ourHit, name, gap, why)
+-- why: "contested" (default) or "prepos"; extra: appended to the line (nil: nothing).
+function X.Log(bot, kind, act, creep, ourHit, name, gap, why, extra)
 	local now = DotaTime()
 	if now < (bot._lhContestLogAt or -99) then
 		return
@@ -54,7 +56,7 @@ function X.Log(bot, kind, act, creep, ourHit, name, gap, why)
 	pcall(
 		print,
 		string.format(
-			"[SHy-LH] t=%.0f %s lh-skip why=%s kind=%s act=%s hp=%d hits=%.2f enemy=%s gap=%d",
+			"[SHy-LH] t=%.0f %s lh-skip why=%s kind=%s act=%s hp=%d hits=%.2f enemy=%s gap=%d%s",
 			now,
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 			why or "contested",
@@ -63,9 +65,50 @@ function X.Log(bot, kind, act, creep, ourHit, name, gap, why)
 			creep:GetHealth(),
 			creep:GetHealth() / math.max(1, ourHit or 1),
 			name or "-",
-			gap or -1
+			gap or -1,
+			extra or ""
 		)
 	)
+end
+
+-- A race an enemy ranged hero wins (#71, game 189; LastHitRules.RaceLost): true, its name, gap and hit eta when a
+-- visible enemy ranged hero within its attack range + RACE_REACH of creep, attacking it or nothing, kills it with its
+-- next hit (DenyTiming.HeroNextHit: its wind-up or attack cooldown, walk and flight) RACE_MARGIN or more before ours.
+-- ourEta: seconds until our hit lands.
+function X.RaceLost(enemies, creep, ourEta)
+	if not Fu.IsValid(creep) or type(ourEta) ~= "number" then
+		return false
+	end
+	local DenyTiming = require(GetScriptDirectory() .. "/lib/systems/deny_timing")
+	local now = GameTime()
+	local rivals = {}
+	for _, hero in pairs(enemies or {}) do
+		if Fu.IsValidHero(hero) and not hero:IsIllusion() then
+			local range = hero:GetAttackRange() or 0
+			local gap = GetUnitToUnitDistance(hero, creep) - range
+			local target = hero:GetAttackTarget()
+			if
+				range > LastHitRules.CONTEST_MIN_RANGE
+				and gap < LastHitRules.RACE_REACH
+				and (target == nil or target == creep)
+			then
+				local ok, eta, hit = pcall(DenyTiming.HeroNextHit, creep, hero, now)
+				if ok and type(eta) == "number" and type(hit) == "number" then
+					rivals[#rivals + 1] = {
+						eta = eta,
+						hit = hit,
+						gap = gap,
+						name = (string.gsub(hero:GetUnitName(), "npc_dota_hero_", "")),
+					}
+				end
+			end
+		end
+	end
+	local lost, rival = LastHitRules.RaceLost(creep:GetHealth(), ourEta, rivals)
+	if not lost then
+		return false
+	end
+	return true, rival.name, rival.gap, rival.eta
 end
 
 -- The pick's pre-position candidate (#71, game 188), kept for this frame only (GameTime): Think reads it when no last

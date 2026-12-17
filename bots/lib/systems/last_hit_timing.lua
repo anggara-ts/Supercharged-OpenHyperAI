@@ -932,6 +932,26 @@ function X.KeepDecided(bot)
 		pcall(X.NoteWalkSkip, bot, st.creep, -1, okDeath and death or -1, okDeath and dps or 0, false)
 		sure = false
 	end
+	-- A kept sure deny that still needs a walk, by a melee core while an ally laner trades with 2+ enemy heroes
+	-- (#71, game 189 0:40: Wraith King's keep-sure-held kind=deny at t=41 while Crystal Maiden traded): dropped.
+	if sure then
+		local st = bot._lhTiming
+		if
+			st.kind == "deny"
+			and GetUnitToUnitDistance(bot, st.creep) > bot:GetAttackRange()
+			and require(GetScriptDirectory() .. "/lib/systems/lane_ally_trade").Skip(bot, st.creep, "keep")
+		then
+			st.sureUntil = GameTime() - 1
+			local attempt = bot._denyAttempt
+			if attempt ~= nil and attempt.creep == st.creep and attempt.dropped == nil then
+				attempt.dropped = "ally-trade"
+			end
+			if st.phase == "walk" then
+				X.Clear(bot)
+			end
+			sure = false
+		end
+	end
 	if not sure and not X.SwingDecided(bot) then
 		return false
 	end
