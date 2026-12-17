@@ -446,7 +446,8 @@ T.test("contested early start: pre-position at 2+ hits, skip closer to a sure re
 	-- Game 188 Sniper samples (hit 45 at t=25, 51 at t=50, 58 at t=173).
 	T.eq(R.ContestAct(114, 45), "prepos", "t=25: 2.53 hits, walk to the attack spot now")
 	T.eq(R.ContestAct(103, 51), "prepos", "t=50: 2.02 hits (he was 991 away, too late for the walk later)")
-	T.eq(R.ContestAct(102, 51), "skip", "just under 2 hits: skip, the sure pick times it")
+	T.eq(R.ContestAct(102, 51), "prepos", "exactly 2 hits: pre-position")
+	T.eq(R.ContestAct(101, 51), "skip", "just under 2 hits: skip, the sure pick times it")
 	T.eq(R.ContestAct(72, 51), "skip", "t=173: 1.41 hits")
 	T.eq(R.ContestAct(100, 0), "skip", "no hit read")
 	T.eq(R.ContestAct(nil, 51), "skip", "no HP read")
