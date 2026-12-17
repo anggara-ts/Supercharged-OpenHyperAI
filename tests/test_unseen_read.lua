@@ -54,13 +54,20 @@ T.test("unseen buildings: max HP from the last seen read or the game data, one l
 	T.eq(fort:GetMaxHealth(), 4500, "the unseen Ancient")
 end)
 
--- GetBoundingRadius (#348, the 5v5 game after game 190): refused on an unseen unit like GetMaxHealth. The radius is a
--- constant of the unit type, kept by name: an unseen tower gets the value read for its name or for our own tower of
--- the same tier and lane (the name without goodguys_ / badguys_), else 144 for a tower / barracks / Ancient, else 24.
+-- GetBoundingRadius (#348, the 5v5 game after game 190): refused on an unseen unit like GetMaxHealth. An unseen unit
+-- gets the value kept for its name, else (towers and barracks) for our own building of the same tier and lane, else the
+-- engine's value for its hull type from the hull probe (2026-12-18): tower / barracks 144, Radiant Ancient 298.726,
+-- Dire Ancient 373.962, fillers 96, melee creeps 16, ranged creeps 8, SMALL-hull heroes (Phantom Lancer) 8, else 24.
 local function tower(name, team, radius)
 	local unit = building(name, 1800)
 	unit._team = team
 	unit._radius = radius
+	return unit
+end
+
+local function unseen(name, team)
+	local unit = tower(name, team, 99) -- the engine's answer, never asked
+	unit.seen = false
 	return unit
 end
 
@@ -75,7 +82,7 @@ local function radiusLines()
 end
 
 T.test(
-	"unseen units: bounding radius kept by name, the mirror tower or a fixed value, no engine call (#348)",
+	"unseen units: bounding radius kept by name, the mirror tower or the hull value, no engine call (#348)",
 	function()
 		load()
 		local enemyTower = tower("npc_dota_badguys_tower1_bot", 3, 150)
@@ -99,23 +106,33 @@ T.test(
 
 		local ourTop = tower("npc_dota_goodguys_tower2_top", 2, 140)
 		T.eq(ourTop:GetBoundingRadius(), 140, "our tower, seen")
-		local theirTop = tower("npc_dota_badguys_tower2_top", 3, nil)
-		theirTop.seen = false
-		T.eq(theirTop:GetBoundingRadius(), 140, "an enemy tower never seen: our mirror tower's radius")
+		T.eq(unseen("npc_dota_badguys_tower2_top", 3):GetBoundingRadius(), 140, "enemy tower never seen: our mirror's")
 
-		local theirMid = tower("npc_dota_badguys_tower3_mid", 3, nil)
-		theirMid.seen = false
-		T.eq(theirMid:GetBoundingRadius(), 144, "a tower with no read at all: 144")
-		local theirRax = tower("npc_dota_badguys_range_rax_mid", 3, nil)
-		theirRax.seen = false
-		T.eq(theirRax:GetBoundingRadius(), 144, "a barracks with no read at all: 144")
+		T.eq(unseen("npc_dota_badguys_tower3_mid", 3):GetBoundingRadius(), 144, "a tower with no read: 144")
+		T.eq(unseen("npc_dota_badguys_range_rax_mid", 3):GetBoundingRadius(), 144, "a barracks with no read: 144")
+		T.eq(unseen("npc_dota_badguys_fillers", 3):GetBoundingRadius(), 96, "a filler: 96")
 
-		local hero = T.stub.newUnit({ name = "npc_dota_hero_axe", team = 3 })
-		hero.CanBeSeen = function()
-			return false
+		local ourFort = tower("npc_dota_goodguys_fort", 2, 298.726)
+		T.eq(ourFort:GetBoundingRadius(), 298.726, "our Ancient, seen")
+		T.eq(
+			unseen("npc_dota_badguys_fort", 3):GetBoundingRadius(),
+			373.962,
+			"the Dire Ancient: its own value, no mirror"
+		)
+		T.eq(unseen("npc_dota_goodguys_fort", 2):GetBoundingRadius(), 298.726, "the Radiant Ancient")
+
+		local function unseenUnit(name)
+			local unit = T.stub.newUnit({ name = name, team = 3 })
+			unit.CanBeSeen = function()
+				return false
+			end
+			unit._radius = 99
+			return unit:GetBoundingRadius()
 		end
-		hero._radius = 99
-		T.eq(hero:GetBoundingRadius(), 24, "an unseen unit with no read: 24, not the engine's value")
+		T.eq(unseenUnit("npc_dota_creep_badguys_melee"), 16, "a melee lane creep: 16")
+		T.eq(unseenUnit("npc_dota_creep_badguys_ranged"), 8, "a ranged lane creep: 8")
+		T.eq(unseenUnit("npc_dota_hero_phantom_lancer"), 8, "a SMALL-hull hero: 8")
+		T.eq(unseenUnit("npc_dota_hero_axe"), 24, "any other hero: 24, not the engine's value")
 	end
 )
 

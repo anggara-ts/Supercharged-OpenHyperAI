@@ -1325,29 +1325,57 @@ function CDOTA_Bot_Script:GetMaxHealth()
 	return maxHealth
 end
 -- GetBoundingRadius on a unit we cannot see is refused the same way (#348, the 5v5 game after game 190: many lines per
--- second for both teams' bottom T1 from the lane tower-reach checks). A unit's radius is a constant of its type, so it
--- is kept by name: the first visible read of a name keeps it under that name and under its mirror (the name without
--- goodguys_ / badguys_, so our own tower fills the value for the enemy's tower of the same tier and lane). A later
--- visible read is the engine call plus one table lookup. An unseen unit gets the kept value of its mirror, else a fixed
--- value, and the engine is not asked. Fixed values: a tower 144 and anything else 24, worked out from the logs (game
--- 190: 306 tower-reach lines `reach=868` = tower attack range 700 + tower radius + hero radius, with heroes at the usual
--- hero hull 24, so 144 for the tower, the tower hull size); a barracks or the Ancient never seen also gets 144 (not
--- verified, chosen as the larger, safer reach; the hull probe below prints the engine values to confirm both). An
--- unseen read prints `[SHy-API] unseen-read fn=GetBoundingRadius` once per unit per call site.
+-- second for both teams' bottom T1 from the lane tower-reach checks). An unseen unit is answered without the engine: the
+-- value kept from a visible read of the same name, else (towers and barracks only) the value kept for its mirror (the
+-- name without goodguys_ / badguys_: our own tower of the same tier and lane), else the engine's value for its hull
+-- type below. A visible read is the engine call plus one table lookup; the first one of each name is kept.
+-- The fixed values are the engine's own, from the one-shot hull probe below (2026-12-18, both teams, t=5:
+-- `[SHy-API] hull-radius team=radiant tower1=144 rax_melee=144 rax_range=144 fort=298.726 filler=96 creep_melee=16
+-- creep_ranged=8 heroes=phantom_lancer:8,storm_spirit:24,...`; Dire the same except fort=373.962). The two Ancients
+-- differ, so a fort has no mirror and each keeps its own value. Hull types are from the game data
+-- (local/game-data/2026-12-11/scripts/npc): towers DOTA_HULL_SIZE_TOWER, barracks BARRACKS, fillers FILLER, melee creeps
+-- REGULAR, ranged creeps SMALL; heroes HERO (24) from npc_dota_hero_base.txt, except the six hero files with
+-- "BoundsHullName" "DOTA_HULL_SIZE_SMALL" (8, Phantom Lancer confirmed by the probe). Siege creeps (DOTA_HULL_SIZE_SIEGE)
+-- were not probed and keep the default 24 (not verified). An unseen read prints
+-- `[SHy-API] unseen-read fn=GetBoundingRadius` once per unit per call site.
 local originalGetBoundingRadius = CDOTA_Bot_Script.GetBoundingRadius
 local radiusByName = {}
-local UNSEEN_BUILDING_RADIUS = 144
 local UNSEEN_UNIT_RADIUS = 24
+local FORT_RADIUS = { npc_dota_goodguys_fort = 298.726, npc_dota_badguys_fort = 373.962 }
+local SMALL_HULL_HEROES = {
+	npc_dota_hero_hoodwink = true,
+	npc_dota_hero_lycan = true,
+	npc_dota_hero_meepo = true,
+	npc_dota_hero_monkey_king = true,
+	npc_dota_hero_naga_siren = true,
+	npc_dota_hero_phantom_lancer = true,
+}
+local function IsTowerOrBarracks(unitName)
+	return string.find(unitName, "tower", 1, true) ~= nil or string.find(unitName, "_rax", 1, true) ~= nil
+end
 local function MirrorKey(unitName)
 	return (string.gsub(unitName, "goodguys_", ""):gsub("badguys_", ""))
 end
-local function UnseenRadius(mirrorKey)
-	if
-		string.find(mirrorKey, "tower", 1, true)
-		or string.find(mirrorKey, "rax", 1, true)
-		or string.find(mirrorKey, "fort", 1, true)
-	then
-		return UNSEEN_BUILDING_RADIUS
+local function UnseenRadius(unitName)
+	if FORT_RADIUS[unitName] ~= nil then
+		return FORT_RADIUS[unitName]
+	end
+	if IsTowerOrBarracks(unitName) then
+		return 144
+	end
+	if string.find(unitName, "filler", 1, true) then
+		return 96
+	end
+	if SMALL_HULL_HEROES[unitName] then
+		return 8
+	end
+	if string.find(unitName, "^npc_dota_creep_") then
+		if string.find(unitName, "_ranged", 1, true) then
+			return 8
+		end
+		if string.find(unitName, "_melee", 1, true) or string.find(unitName, "flagbearer", 1, true) then
+			return 16
+		end
 	end
 	return UNSEEN_UNIT_RADIUS
 end
@@ -1376,18 +1404,22 @@ function CDOTA_Bot_Script:GetBoundingRadius()
 		local radius = originalGetBoundingRadius(self)
 		if radiusByName[unitName] == nil and radius ~= nil then
 			radiusByName[unitName] = radius
-			radiusByName[MirrorKey(unitName)] = radius
+			if IsTowerOrBarracks(unitName) then
+				radiusByName[MirrorKey(unitName)] = radius
+			end
 		end
 		return radius
 	end
 	LogUnseenRadius(unitName)
-	local mirrorKey = MirrorKey(unitName)
-	return radiusByName[mirrorKey] or UnseenRadius(mirrorKey)
+	local kept = radiusByName[unitName]
+	if kept == nil and IsTowerOrBarracks(unitName) then
+		kept = radiusByName[MirrorKey(unitName)]
+	end
+	return kept or UnseenRadius(unitName)
 end
--- One-shot hull probe (#348): the radius of each hull type straight from the engine, so the next game confirms the
--- 144 / 24 fallbacks above. Neither npc_units.txt (it names the hull: towers DOTA_HULL_SIZE_TOWER, barracks BARRACKS,
--- the Ancient BUILDING, fillers FILLER, melee creeps REGULAR, ranged creeps SMALL, most heroes HERO, 12 heroes SMALL)
--- nor the online docs give the numbers. Once per team, the first think after 0:05, from our own (always visible)
+-- One-shot hull probe (#348): the radius of each hull type straight from the engine. It gave the fixed values above
+-- (neither the game data, which only names the hull type, nor the online docs give the numbers) and re-checks them
+-- after a patch: compare its line with the table above. Once per team, the first think after 0:05, from our own (always visible)
 -- units through the engine's own call: `[SHy-API] t= hull-radius team= tower1= rax_melee= rax_range= fort= filler=
 -- creep_melee= creep_ranged= heroes=<hero:radius,...>`; "-" for a unit it could not read.
 local hullProbeDone = {}
