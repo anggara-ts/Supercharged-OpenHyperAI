@@ -143,9 +143,53 @@ function LotusBoard.CheckIn(f)
 		return false, "claimed", marks
 	end
 	if not f.activeIsLotus and (f.activeDesire or 0) > LotusBoard.CHECK_DESIRE then
+		if LotusBoard.PushNear(f) then
+			return true, "push-near", marks
+		end
 		return false, "busy", marks
 	end
 	return true, "stale", marks
+end
+
+-- Live game 188, 12:45 (maintainer: "when pushing bot lane, no radiant bot take lotus"): every bot pushing bottom
+-- walked past the bottom pool with a lotus on it (marks=1) and logged `check-skip ... mode=10 why=busy`, because the
+-- push (0.61-0.95) is above CHECK_DESIRE. A push of the pool's own lane is not "busy" for one hero when it is within
+-- CHECK_DIST of the pool (checked before), nobody of theirs is at the pool now or was in the last RECHECK_AFTER s
+-- (checked before; the walk's own LotusBlock covers the path), its HP is PUSH_NEAR_HP or more and it is the team's
+-- pick (PushNearPick: pos 5, then pos 4, then the nearest). Fights, retreat, Roshan and the rest stay busy; a defend
+-- never gets here (MapObjectives' lotus desire returns 0 while defending).
+LotusBoard.PUSH_NEAR_HP = 0.5
+
+-- The push mode of the pool's lane ("top" -> push top, "bottom" -> push bot); nil for another side.
+function LotusBoard.PushModeFor(side)
+	if side == "top" then
+		return BOT_MODE_PUSH_TOWER_TOP
+	elseif side == "bottom" then
+		return BOT_MODE_PUSH_TOWER_BOT
+	end
+	return nil
+end
+
+-- Pure. f.activeMode, f.pushMode (LotusBoard.PushModeFor of the pool), f.hp, f.isPick.
+function LotusBoard.PushNear(f)
+	return f.pushMode ~= nil
+		and f.activeMode == f.pushMode
+		and (f.hp or 0) >= LotusBoard.PUSH_NEAR_HP
+		and f.isPick == true
+end
+
+-- Pure. cands: { { id, pos, dist } } of the heroes that may go (the caller filters: pushing the pool's lane, within
+-- CHECK_DIST, HP PUSH_NEAR_HP or more). The pos 5 goes, else the pos 4, else the nearest. Returns its id, or nil.
+function LotusBoard.PushNearPick(cands)
+	local best, bestKey = nil, nil
+	for _, c in ipairs(cands or {}) do
+		local rank = c.pos == 5 and 0 or (c.pos == 4 and 1 or 2)
+		local key = rank * 100000 + (c.dist or 99999)
+		if bestKey == nil or key < bestKey then
+			best, bestKey = c.id, key
+		end
+	end
+	return best
 end
 
 -- The hero walking for this pool holds it for the team (renewed each think).

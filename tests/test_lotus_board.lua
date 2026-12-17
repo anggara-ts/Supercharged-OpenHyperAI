@@ -143,3 +143,55 @@ T.test("lotus board: lotus value counts a merged Great Healing Lotus as three", 
 	slots[0] = item("item_great_famango", 1)
 	T.eq(B.LotusValue(bot), 3, "the third pickup merged: still a rise")
 end)
+
+T.test("lotus check-in: one hero pushing the pool's lane may check in (live game 188 12:45)", function()
+	local B = board()
+	-- t=765: Sniper pushing bottom (mode 10, desire 0.88), 1 spawn mark since the last check, nobody at the pool.
+	local rec = { side = "bottom", checkedAt = 600 }
+	local function check(over)
+		local f = {
+			rec = rec,
+			now = 765,
+			interval = INTERVAL,
+			dist = 1500,
+			foesNow = 0,
+			me = 1,
+			activeDesire = 0.88,
+			activeIsLotus = false,
+			activeMode = BOT_MODE_PUSH_TOWER_BOT,
+			pushMode = B.PushModeFor("bottom"),
+			hp = 0.9,
+			isPick = true,
+		}
+		for k, v in pairs(over or {}) do
+			f[k] = v
+		end
+		return B.CheckIn(f)
+	end
+	T.eq(B.PushModeFor("bottom"), BOT_MODE_PUSH_TOWER_BOT)
+	T.eq(B.PushModeFor("top"), BOT_MODE_PUSH_TOWER_TOP)
+	T.eq(B.PushModeFor(nil), nil)
+	T.eq(select(2, check()), "push-near", "the pick goes")
+	T.eq(select(2, check({ isPick = false })), "busy", "the others keep pushing")
+	T.eq(select(2, check({ activeMode = BOT_MODE_PUSH_TOWER_TOP })), "busy", "a push of another lane is busy")
+	T.eq(select(2, check({ activeMode = BOT_MODE_ATTACK })), "busy", "a fight is busy")
+	T.eq(select(2, check({ hp = 0.4 })), "busy", "under half HP")
+	T.eq(select(2, check({ foesNow = 1 })), "foes", "an enemy hero at the pool")
+	T.eq(select(2, check({ dist = B.CHECK_DIST + 1 })), "far")
+	T.eq(select(2, check({ now = 640 })), "fresh", "no mark since the last check")
+end)
+
+T.test("lotus check-in: the push-near pick is the pos 5, then the pos 4, then the nearest", function()
+	local B = board()
+	T.eq(
+		B.PushNearPick({
+			{ id = 1, pos = 1, dist = 300 },
+			{ id = 4, pos = 4, dist = 1200 },
+			{ id = 5, pos = 5, dist = 1700 },
+		}),
+		5
+	)
+	T.eq(B.PushNearPick({ { id = 2, pos = 2, dist = 300 }, { id = 4, pos = 4, dist = 1700 } }), 4)
+	T.eq(B.PushNearPick({ { id = 1, pos = 1, dist = 900 }, { id = 3, pos = 3, dist = 400 } }), 3)
+	T.eq(B.PushNearPick({}), nil)
+end)

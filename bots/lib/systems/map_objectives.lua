@@ -850,6 +850,33 @@ function MapObjectives.LotusLook(bot, laningNow)
 		return bot:GetActiveMode()
 	end)
 	activeDesire = okD and type(activeDesire) == "number" and activeDesire or 0
+	-- Live game 188 (LotusBoard.PushNear): pushing the pool's own lane, the team's pick may still check in.
+	local hpNow = bot:GetHealth() / math.max(1, bot:GetMaxHealth())
+	local pushMode = LotusBoard.PushModeFor(rec.side)
+	local isPick = false
+	if okM and pushMode ~= nil and activeMode == pushMode and hpNow >= LotusBoard.PUSH_NEAR_HP then
+		local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+		local cands = {}
+		for slot = 1, 5 do
+			local ally = GetTeamMember(slot)
+			if
+				ally ~= nil
+				and not ally:IsNull()
+				and ally:IsAlive()
+				and not ally:IsIllusion()
+				and ally:GetActiveMode() == pushMode
+				and ally:GetHealth() / math.max(1, ally:GetMaxHealth()) >= LotusBoard.PUSH_NEAR_HP
+			then
+				local allyDist = GetUnitToLocationDistance(ally, ploc)
+				if allyDist <= LotusBoard.CHECK_DIST then
+					cands[#cands + 1] = { id = ally:GetPlayerID(), pos = Fu.GetPosition(ally), dist = allyDist }
+				end
+			end
+		end
+		isPick = LotusBoard.PushNearPick(cands) == me
+		bot._lotusPushDesire = activeDesire
+	end
+	local walkingPushNear = okM and activeMode == BOT_MODE_RUNE and bot._lotusWhy == "push-near"
 	local ok, why, marks = LotusBoard.CheckIn({
 		rec = rec,
 		now = now,
@@ -858,8 +885,16 @@ function MapObjectives.LotusLook(bot, laningNow)
 		foesNow = foesNow,
 		me = me,
 		activeDesire = activeDesire,
-		activeIsLotus = okM and activeMode == BOT_MODE_RUNE and bot._lotusWhy == "check",
+		activeIsLotus = okM and activeMode == BOT_MODE_RUNE and (bot._lotusWhy == "check" or walkingPushNear),
+		activeMode = okM and activeMode or nil,
+		pushMode = pushMode,
+		hp = hpNow,
+		isPick = isPick,
 	})
+	-- The walk it started keeps its reason (and its desire) until the take or a skip.
+	if ok and walkingPushNear and hpNow >= LotusBoard.PUSH_NEAR_HP then
+		why = "push-near"
+	end
 	if ok then
 		local okW, walkBlock =
 			pcall(require(GetScriptDirectory() .. "/lib/systems/walk_safety").LotusBlock, bot, ploc, false)
@@ -869,6 +904,23 @@ function MapObjectives.LotusLook(bot, laningNow)
 	end
 	if why ~= "far" and why ~= "fresh" and why ~= "empty" and why ~= "no-spawn" then
 		LotusBoard.LogCheck(bot, rec, now, ok, why, marks, activeDesire, okM and activeMode or -1)
+	end
+	if ok and why == "push-near" then
+		-- [SHy-LOTUS] t= <hero> check-in why=push-near pool= dist= mode=: at most every LOG_EVERY s per bot.
+		if now >= (bot._lotusPushNearLogAt or -999) then
+			bot._lotusPushNearLogAt = now + LotusBoard.LOG_EVERY
+			print(
+				string.format(
+					"[SHy-LOTUS] t=%.0f %s check-in why=push-near pool=%s dist=%.0f mode=%s",
+					now,
+					(string.gsub(bot:GetUnitName() or "?", "npc_dota_hero_", "")),
+					tostring(rec.side),
+					pdist,
+					tostring(okM and activeMode or -1)
+				)
+			)
+		end
+		return "push-near", ploc, rec
 	end
 	if ok then
 		return "check", ploc, rec
@@ -1239,6 +1291,7 @@ function MapObjectives.ConsiderObjectiveDesire(bot)
 				local going = why == "pass-by"
 					or why == "pushed-look"
 					or why == "check"
+					or why == "push-near"
 					or why == "beside"
 					or why == "contest"
 					or why == "walk"
@@ -1347,6 +1400,8 @@ function MapObjectives.ConsiderObjectiveDesire(bot)
 				and (
 					beside
 					or contester
+					-- The push-near pick is the team's one hero for it (LotusBoard.PushNearPick, the claim).
+					or lotusLook == "push-near"
 					or MapObjectives.IsBestAllyForLocation(bot, loc, MapObjectives.LotusScore, true)
 				)
 			then
@@ -1362,6 +1417,15 @@ function MapObjectives.ConsiderObjectiveDesire(bot)
 					if lotusLook == "check" then
 						note("check")
 						return LotusBoard.CHECK_DESIRE, loc, "lotus", etaL
+					end
+					-- Live game 188: the push-near pick has to beat the push it is part of (0.61-0.95 at 12:45), and
+					-- gives the lane back after the take (the look ends once the pool is checked).
+					if lotusLook == "push-near" then
+						note("push-near")
+						return math.min(0.97, (bot._lotusPushDesire or LotusBoard.CHECK_DESIRE) + 0.05),
+							loc,
+							"lotus",
+							etaL
 					end
 				end
 				note(
