@@ -159,9 +159,14 @@ DuelRules.LANE_WAVE_RADIUS = 1200
 --   lane-creeps   LANE_CREEP_HITTERS or more enemy lane creeps attacking us (Lion: 6).
 --   lane-missing  an enemy hero seen near us in the last LANE_MISSING_SECONDS is out of sight now, while our HP share
 --                 is under LANE_MEAS_HP (Lion: missing=1 at 64%).
+-- Game 189 fix: Lion t=49 `duel-lane-stay act=edge toKill=20.0 toDie=8.2` with Impale spent, dead at t=62; the 8 s
+-- cap missed it by 0.2 s. lane-loses now takes toDie up to LANE_LOSES_SECONDS = 9, and with LANE_LOSES_CREEPS or more
+-- enemy lane creeps attacking us the ratio alone (Lion t=354 / 430 / 566: 5-7 creeps on him, each death 3-5 s later).
+-- The game 110 Huskar t=354 read (8.2 against 15.8, alone) is a leave now: he died at 5:58, 4 s after it.
 -- s: { toKill, toDie, hp, creepHitters, missing } (nil fields: not counted). The values are choices, not game data.
 DuelRules.LANE_LOSES_RATIO = 0.6
-DuelRules.LANE_LOSES_SECONDS = 8
+DuelRules.LANE_LOSES_SECONDS = 9
+DuelRules.LANE_LOSES_CREEPS = 2
 DuelRules.LANE_CREEP_HITTERS = 3
 DuelRules.LANE_CREEP_RADIUS = 500
 DuelRules.LANE_MISSING_SECONDS = 5
@@ -193,7 +198,7 @@ function DuelRules.LaneLoses(s)
 		s.toKill ~= nil
 		and s.toDie ~= nil
 		and s.toDie < DuelRules.LANE_LOSES_RATIO * s.toKill
-		and s.toDie < DuelRules.LANE_LOSES_SECONDS
+		and (s.toDie <= DuelRules.LANE_LOSES_SECONDS or (s.creepHitters or 0) >= DuelRules.LANE_LOSES_CREEPS)
 	then
 		return "lane-loses"
 	end
@@ -566,30 +571,64 @@ end
 -- `[SHy-FLIP] t=205 crystal_maiden hp=0.29 enemies=1 modes=retreat:0.34@187>laning:0.30@189>retreat:0.41@200>
 -- laning:0.30@201>retreat:0.40@202>laning:0.30@202>retreat:0.40@204`; Lion t=163 (retreat 0.30-0.31 against laning
 -- 0.25-0.26), Wraith King t=173, Sniper t=385. In the laning stage, with a seen enemy hero within LANE_SECOND_RADIUS,
--- a retreat of LANE_HOLD_MIN or more that is the active mode is kept LANE_HOLD_SECONDS after it last won on its own,
--- unless our HP share is back LANE_HOLD_HP_GAIN above the lowest it had in that retreat.
--- held: { d, at, hp } or nil; s: { now, desire, retreatActive, hp, enemyNear, inLane }. Returns the desire, the new
--- held and why it ended or held (hold | expired | hp | gone | nil). The values are choices, not game data.
-DuelRules.LANE_HOLD_SECONDS = 3
+-- a retreat of LANE_HOLD_MIN or more that is the active mode was kept 3 s after it last won on its own, unless our
+-- HP share was back LANE_HOLD_HP_GAIN above the lowest it had in that retreat (game 189 changed the ends, below).
+-- Game 189 fix (#330 item 70: 79 laning <> retreat flip pairs against 40, with 168 hold lines). The 3 s hold ran
+-- out and the next light retreat won again a few seconds later: Mars t=254-261 `lane-retreat-hold desire=0.00
+-- held=0.33`, `-end why=expired` at t=257, laning, retreat again at t=261; CM t=310-327 flipped every 3-4 s at 34% HP
+-- with no enemy hero in sight (no hold at all: it needed one near). Now:
+--   - the hold has no 3 s timer: it ends when our HP share is back LANE_HOLD_HP_GAIN above its lowest in the hold
+--     (why=hp), when no enemy hero is near and our HP share is LANE_SECOND_HP or more (why=gone), or after
+--     LANE_HOLD_MAX seconds at LANE_SECOND_HP or more, LANE_HOLD_LOW_MAX under it (why=cap);
+--   - under LANE_SECOND_HP it also holds with no enemy hero near (CM t=327);
+--   - after a hold ends, a new light retreat (under LANE_REENTER_DESIRE) at LANE_SECOND_HP or more is kept under
+--     laning (LANE_REENTER_CAP) for LANE_REENTER_SECONDS (why=reenter), so laning gets its turn without a flip back.
+-- held: { d, at, hp, start } while holding, { ended } after a hold ended, or nil; s: { now, desire, retreatActive, hp,
+-- enemyNear, inLane }. Returns the desire, the new held and why (hold | hp | gone | cap | reenter | nil). The values are
+-- choices, not game data.
 DuelRules.LANE_HOLD_HP_GAIN = 0.05
 DuelRules.LANE_HOLD_MIN = 0.25
+DuelRules.LANE_HOLD_MAX = 5
+DuelRules.LANE_HOLD_LOW_MAX = 15
+DuelRules.LANE_REENTER_SECONDS = 4
+DuelRules.LANE_REENTER_DESIRE = 0.5
+DuelRules.LANE_REENTER_CAP = 0.15
 function DuelRules.LaneRetreatHold(held, s)
-	if not s.inLane or not s.enemyNear then
-		return s.desire, nil, held ~= nil and "gone" or nil
+	local low = (s.hp or 1) < DuelRules.LANE_SECOND_HP
+	if not s.inLane then
+		return s.desire, nil, held ~= nil and held.d ~= nil and "gone" or nil
 	end
-	if held ~= nil then
-		if s.now - held.at > DuelRules.LANE_HOLD_SECONDS then
-			return s.desire, nil, "expired"
+	if held ~= nil and held.d ~= nil then
+		if not s.enemyNear and not low then
+			return s.desire, { ended = s.now }, "gone"
 		end
 		if s.hp >= held.hp + DuelRules.LANE_HOLD_HP_GAIN then
-			return s.desire, nil, "hp"
+			return s.desire, { ended = s.now }, "hp"
+		end
+		local cap = (held.hp < DuelRules.LANE_SECOND_HP) and DuelRules.LANE_HOLD_LOW_MAX or DuelRules.LANE_HOLD_MAX
+		if s.now - (held.start or held.at) > cap then
+			return s.desire, { ended = s.now }, "cap"
 		end
 		if s.desire < held.d then
 			return held.d, held, "hold"
 		end
+		return s.desire, { d = s.desire, at = s.now, hp = math.min(held.hp, s.hp), start = held.start or held.at }, nil
 	end
-	if s.retreatActive and s.desire >= DuelRules.LANE_HOLD_MIN then
-		return s.desire, { d = s.desire, at = s.now, hp = held ~= nil and math.min(held.hp, s.hp) or s.hp }, nil
+	if
+		held ~= nil
+		and held.ended ~= nil
+		and s.now - held.ended < DuelRules.LANE_REENTER_SECONDS
+		and not low
+		and s.desire < DuelRules.LANE_REENTER_DESIRE
+		and s.desire > DuelRules.LANE_REENTER_CAP
+	then
+		return DuelRules.LANE_REENTER_CAP, held, "reenter"
+	end
+	if held ~= nil and held.ended ~= nil and s.now - held.ended >= DuelRules.LANE_REENTER_SECONDS then
+		held = nil
+	end
+	if s.retreatActive and s.desire >= DuelRules.LANE_HOLD_MIN and (s.enemyNear or low) then
+		return s.desire, { d = s.desire, at = s.now, hp = s.hp, start = s.now }, nil
 	end
 	return s.desire, held, nil
 end
@@ -622,9 +661,21 @@ DuelRules.LOW_HP = 0.4
 DuelRules.LOW_DESIRE = 0.96
 DuelRules.HIGH_LEAVE_HP = 0.5
 DuelRules.FAST_DIE_SECONDS = 4
+-- Game 189 fix: Mars t=414 `duel-leave why=lane-missing lift=0.96`, t=415 `duel-take why=wins` ended the lift a second
+-- later and laning won (FLIP t=419: retreat 0.96 > laning 0.27 > retreat 0.39 > laning 0.30). In the laning stage a
+-- take read inside a lifted lane leave's keep (highUntil) no longer ends it; it runs out after LEAVE_KEEP.
 function DuelRules.LeaveLift(s)
 	local untilAt, highUntil = s.untilAt, s.highUntil
 	if s.verdict == "take" then
+		if
+			(s.now or 0) < DuelRules.LANING_SECONDS
+			and highUntil ~= nil
+			and untilAt ~= nil
+			and s.now < highUntil
+			and s.now < untilAt
+		then
+			return DuelRules.LOW_DESIRE, untilAt, highUntil
+		end
 		return nil, nil, nil
 	end
 	if s.verdict == "leave" then
@@ -654,9 +705,53 @@ function DuelRules.LeaveLift(s)
 	return DuelRules.LEAVE_DESIRE, untilAt, highUntil
 end
 
+-- Game 189 fix (Lion's 4 lane deaths): the duel's lane-creeps leave (3+ enemy lane creeps on us) covers only the duel
+-- read, not the fight modes. Lion t=430: attack 0.60-0.72 and team roam hunt-support/hero 0.64 with
+-- `creep-aggro-hold creeps=7`, 0.64 -> 0.13 in 3 s; t=566: attack 0.91 at 74% HP with 6 creeps, 0.74 -> 0.07 in 5 s;
+-- t=354: lane cover -> attack 0.77 with 5 creeps. Valve's attack mode (Lion's) has no script desire to cap, so in the
+-- laning stage, while the active mode is a fight mode (LANE_CREEP_FIGHT_MODES) and LANE_CREEP_HITTERS or more enemy
+-- lane creeps attack us, the retreat desire is lifted to LOW_DESIRE (over attack 0.95 and team roam) and kept
+-- LEAVE_KEEP seconds after the last such read. Not while a held duel take kills its target within
+-- LANE_CREEP_KILL_SECONDS (a kill worth the creep damage).
+-- s: { now, inLane, fightMode, creepHitters, untilAt, takeToKill }. Returns the desire (nil: none) and the new untilAt.
+DuelRules.LANE_CREEP_KILL_SECONDS = 3
+function DuelRules.LaneCreepCap(s)
+	local untilAt = s.untilAt
+	if not s.inLane then
+		return nil, nil
+	end
+	if s.takeToKill ~= nil and s.takeToKill <= DuelRules.LANE_CREEP_KILL_SECONDS then
+		return nil, nil
+	end
+	if s.fightMode and (s.creepHitters or 0) >= DuelRules.LANE_CREEP_HITTERS then
+		untilAt = s.now + DuelRules.LEAVE_KEEP
+	end
+	if untilAt ~= nil and s.now < untilAt then
+		return DuelRules.LOW_DESIRE, untilAt
+	end
+	return nil, nil
+end
+
 local function Short(unit)
 	return (string.gsub(unit:GetUnitName() or "?", "npc_dota_hero_", ""))
 end
+
+-- Enemy lane creeps within LANE_CREEP_RADIUS whose attack target is the bot.
+local function CreepHitters(bot)
+	local count = 0
+	for _, creep in ipairs(bot:GetNearbyLaneCreeps(DuelRules.LANE_CREEP_RADIUS, true) or {}) do
+		if creep ~= nil and not creep:IsNull() and creep:IsAlive() and creep:GetAttackTarget() == bot then
+			count = count + 1
+		end
+	end
+	return count
+end
+DuelRules.LANE_CREEP_FIGHT_MODES = {
+	[BOT_MODE_ATTACK] = "attack",
+	[BOT_MODE_TEAM_ROAM] = "team_roam",
+	[BOT_MODE_DEFEND_ALLY] = "defend_ally",
+	[BOT_MODE_ROAM] = "roam",
+}
 
 -- The same hero: handles compared by player ID (a handle may not compare equal to itself between reads).
 local function SameHero(a, b)
@@ -1279,6 +1374,43 @@ function DuelRules.WrapRetreat(getDesire)
 			if lift ~= nil and out < lift then
 				out = lift
 			end
+			-- Game 189 fix (DuelRules.LaneCreepCap): no fight mode under 3+ enemy lane creeps in the laning stage.
+			-- [SHy-FIGHT] t= <hero> lane-creep-cap mode= desire= creeps= (when it starts, at most every 2s).
+			local activeMode = bot:GetActiveMode()
+			local fightName = DuelRules.LANE_CREEP_FIGHT_MODES[activeMode]
+			if now < DuelRules.LANING_SECONDS and (fightName ~= nil or bot._laneCreepCapUntil ~= nil) then
+				local creeps = fightName ~= nil and CreepHitters(bot) or 0
+				local held = verdict == "take" and bot._duelHeld or nil
+				local capDesire
+				capDesire, bot._laneCreepCapUntil = DuelRules.LaneCreepCap({
+					now = now,
+					inLane = true,
+					fightMode = fightName ~= nil,
+					creepHitters = creeps,
+					untilAt = bot._laneCreepCapUntil,
+					takeToKill = held ~= nil and held.toKill or nil,
+				})
+				if capDesire ~= nil and out < capDesire then
+					if fightName ~= nil and now >= (bot._laneCreepCapLogAt or -999) then
+						bot._laneCreepCapLogAt = now + 2
+						pcall(
+							print,
+							string.format(
+								"[SHy-FIGHT] t=%.0f %s lane-creep-cap mode=%s desire=%.2f creeps=%d hp=%.2f",
+								now,
+								Short(bot),
+								fightName,
+								capDesire,
+								creeps,
+								bot:GetHealth() / math.max(1, bot:GetMaxHealth())
+							)
+						)
+					end
+					out = capDesire
+				end
+			elseif now >= DuelRules.LANING_SECONDS then
+				bot._laneCreepCapUntil = nil
+			end
 			local stillHit = bot:WasRecentlyDamagedByAnyHero(1.5)
 			local heldDesire, holding
 			if verdict == "take" then
@@ -1312,6 +1444,20 @@ function DuelRules.WrapRetreat(getDesire)
 			end
 			-- Game 188 fix (DuelRules.LaneRetreatHold): a lane retreat under 0.5 is kept too. A take clears it.
 			if verdict == "take" then
+				-- Game 189: a take ended the hold with no line (Mars t=415); it is logged now.
+				if bot._laneRetreatHold ~= nil and bot._laneRetreatHold.d ~= nil then
+					pcall(
+						print,
+						string.format(
+							"[SHy-FLIP] t=%.0f %s lane-retreat-hold-end why=take desire=%.2f hp=%.2f startHp=%.2f",
+							now,
+							Short(bot),
+							out,
+							bot:GetHealth() / math.max(1, bot:GetMaxHealth()),
+							bot._laneRetreatHold.hp
+						)
+					)
+				end
 				bot._laneRetreatHold = nil
 			else
 				local hpShare = bot:GetHealth() / math.max(1, bot:GetMaxHealth())
@@ -1330,9 +1476,26 @@ function DuelRules.WrapRetreat(getDesire)
 					enemyNear = enemyNear,
 					inLane = DuelRules.InLane(now, bot:GetActiveMode()) ~= nil,
 				})
-				-- [SHy-FLIP] t= <hero> lane-retreat-hold desire= held= hp= age= (every 2s while held) and
-				-- lane-retreat-hold-end why=expired|hp|gone (when a hold ends).
-				if laneWhy == "hold" and now >= (bot._laneRetreatHoldLogAt or -999) then
+				-- [SHy-FLIP] t= <hero> lane-retreat-hold desire= held= hp= age= (every 2s while held),
+				-- lane-retreat-hold-end why=hp|gone|cap|take (when a hold ends) and lane-retreat-reenter desire= hp=
+				-- (a light retreat kept under laning after a hold, every 2s).
+				local wasHolding = bot._laneRetreatHold ~= nil and bot._laneRetreatHold.d ~= nil
+				if laneWhy == "reenter" then
+					if now >= (bot._laneRetreatReenterLogAt or -999) then
+						bot._laneRetreatReenterLogAt = now + 2
+						pcall(
+							print,
+							string.format(
+								"[SHy-FLIP] t=%.0f %s lane-retreat-reenter desire=%.2f kept=%.2f hp=%.2f",
+								now,
+								Short(bot),
+								out,
+								laneOut,
+								hpShare
+							)
+						)
+					end
+				elseif laneWhy == "hold" and now >= (bot._laneRetreatHoldLogAt or -999) then
 					bot._laneRetreatHoldLogAt = now + 2
 					pcall(
 						print,
@@ -1343,10 +1506,10 @@ function DuelRules.WrapRetreat(getDesire)
 							out,
 							laneOut,
 							hpShare,
-							now - bot._laneRetreatHold.at
+							now - (bot._laneRetreatHold.start or bot._laneRetreatHold.at)
 						)
 					)
-				elseif laneWhy ~= nil and laneWhy ~= "hold" and bot._laneRetreatHold ~= nil then
+				elseif laneWhy ~= nil and laneWhy ~= "hold" and wasHolding then
 					pcall(
 						print,
 						string.format(

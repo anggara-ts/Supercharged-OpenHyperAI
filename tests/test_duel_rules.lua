@@ -284,9 +284,11 @@ T.test("duel: a lost lane read under half HP with a second enemy hero within 160
 		local verdict, why = laneRead(read[2], read[3], read[4], 1)
 		T.eq(verdict, "leave", "t=" .. read[1] .. ": leave with a second enemy hero near")
 		T.eq(why, "lane-outnumbered", "t=" .. read[1])
-		-- The same read with no second hero near stays a lane trade (game 106 decision).
-		T.eq(select(2, laneRead(read[2], read[3], read[4], 0)), "lane-trade", "t=" .. read[1] .. " alone")
-		T.eq(select(2, laneRead(read[2], read[3], read[4], nil)), "lane-trade", "t=" .. read[1] .. " not counted")
+		-- The same read with no second hero near stays a lane trade (game 106 decision), unless it is lane-loses
+		-- (game 189: toDie 9 s or less and under 0.6 of toKill; t=354 died 4 s later).
+		local alone = read[4] <= 9 and "lane-loses" or "lane-trade"
+		T.eq(select(2, laneRead(read[2], read[3], read[4], 0)), alone, "t=" .. read[1] .. " alone")
+		T.eq(select(2, laneRead(read[2], read[3], read[4], nil)), alone, "t=" .. read[1] .. " not counted")
 	end
 	-- At half HP or more a second hero near is still a lane trade.
 	T.eq(select(2, laneRead(0.55, 18.9, 10.4, 2)), "lane-trade", "55% HP")
@@ -757,7 +759,11 @@ T.test("duel: game 186 lane leaves: measured time, no wave, burst, tower (Sniper
 	T.eq(select(2, laneRead(0.72, 20, 10, { ourCreeps = nil })), "lane-trade", "not counted")
 	-- Bex t=313-315: 0.73 -> 0.32 in 2 s: a burst.
 	T.eq(select(2, laneRead(0.32, 24.6, 9, { hpDrop = 0.41 })), "lane-burst", "Bex HP fell 0.41")
-	T.eq(select(2, laneRead(0.6, 24.6, 9, { hpDrop = 0.2 })), "lane-trade", "0.2 is no burst")
+	T.eq(
+		select(2, laneRead(0.6, 24.6, 9.5, { hpDrop = 0.2 })),
+		"lane-trade",
+		"0.2 is no burst (9.5 s: over the game 189 lane-loses cap)"
+	)
 	T.eq(select(2, laneRead(0.7, 24.6, 9, { stunnedWithAlly = true })), "lane-burst", "stunned, the target's ally near")
 	-- Bex t=312: 926 from the Dire top T1 (range 700 + 300): a lost read there leaves.
 	T.eq(select(2, laneRead(0.73, 28.8, 12.3, { towerNear = true })), "lane-tower", "near their tower")
@@ -841,10 +847,10 @@ T.test("duel: game 188 lane leaves: badly lost, creep aggro, a hero out of sight
 	local verdict, why = laneRead(0.64, 16.0, 7.6)
 	T.eq(verdict, "leave", "Lion t=475: no edge stay")
 	T.eq(why, "lane-loses")
-	-- The game 106 / 110 / 186 reads with toDie of 8 s or more stay lane trades.
+	-- The game 106 / 186 reads with toDie over 9 s stay lane trades (game 189: the cap went from 8 to 9 s).
 	T.eq(select(2, laneRead(0.90, 32.5, 19.2)), "lane-trade", "Huskar game 106 t=372")
-	T.eq(select(2, laneRead(0.40, 15.8, 8.2)), "lane-trade", "Huskar game 110 t=354 alone")
-	T.eq(select(2, laneRead(0.6, 24.6, 9)), "lane-trade", "Bex 9 s")
+	T.eq(select(2, laneRead(0.40, 15.8, 8.2)), "lane-loses", "Huskar game 110 t=354 alone (dead 4 s later)")
+	T.eq(select(2, laneRead(0.6, 24.6, 9.5)), "lane-trade", "Bex 9.5 s")
 	-- 6 enemy creeps on him (`creep-aggro-hold start creeps=6`), in a closer read: lane-creeps.
 	T.eq(select(2, laneRead(0.79, 16.0, 12, { creepHitters = 6 })), "lane-creeps", "6 creeps on us")
 	T.eq(select(2, laneRead(0.79, 16.0, 12, { creepHitters = 2 })), "lane-trade", "2 creeps: a trade")
@@ -868,7 +874,7 @@ T.test("duel: game 188 lane leaves: badly lost, creep aggro, a hero out of sight
 	T.ok(string.find(src, "laneMissing = laneMissing,", 1, true) ~= nil, "Read passes the missing heroes")
 end)
 
-T.test("duel: game 188 a lane retreat under 0.5 is held 3 s (CM 3:20, #330 item 1)", function()
+T.test("duel: game 188/189 a lane retreat is held until HP, gone or its cap, then laning gets its turn", function()
 	local R = rules()
 	local function step(held, now, desire, active, hp, extra)
 		local s = {
@@ -884,39 +890,70 @@ T.test("duel: game 188 a lane retreat under 0.5 is held 3 s (CM 3:20, #330 item 
 		end
 		return R.LaneRetreatHold(held, s)
 	end
-	-- CM t=200: retreat 0.41 wins at 29% HP; t=201 it dropped under laning (0.30) and laning won.
+	-- Game 188, CM t=200: retreat 0.41 wins at 29% HP; t=201 it dropped under laning (0.30).
 	local out, held, why = step(nil, 200, 0.41, true, 0.29)
 	T.near(out, 0.41, 0.001, "t=200: retreat as is")
-	T.ok(held ~= nil, "t=200: held")
+	T.ok(held ~= nil and held.d ~= nil, "t=200: held")
 	out, held, why = step(held, 201, 0.28, true, 0.29)
 	T.near(out, 0.41, 0.001, "t=201: kept over laning 0.30")
 	T.eq(why, "hold")
-	out, held, why = step(held, 202.9, 0.28, true, 0.30)
-	T.near(out, 0.41, 0.001, "t=202.9: still kept")
-	out, held, why = step(held, 203.2, 0.28, true, 0.30)
-	T.near(out, 0.28, 0.001, "t=203.2: 3 s after its last win, let go")
-	T.eq(why, "expired")
-	T.eq(held, nil)
-	-- A retreat that keeps winning on its own refreshes the hold.
-	out, held = step(nil, 200, 0.41, true, 0.29)
-	out, held = step(held, 202.5, 0.42, true, 0.29)
-	out, held, why = step(held, 205, 0.28, true, 0.29)
-	T.near(out, 0.42, 0.001, "refreshed at 202.5: kept at 205")
+	-- Under half HP the old 3 s timer is gone: still held at t=206.
+	out, held, why = step(held, 206, 0.28, true, 0.30)
+	T.near(out, 0.41, 0.001, "t=206: still kept (under 50%, cap 15 s)")
+	out, held, why = step(held, 216, 0.28, true, 0.30)
+	T.eq(why, "cap", "t=216: 15 s cap under half HP")
 	-- HP back 5% above the lowest of the retreat (a salve): let go.
 	out, held = step(nil, 200, 0.41, true, 0.29)
 	out, held, why = step(held, 201, 0.28, true, 0.34)
 	T.near(out, 0.28, 0.001, "HP back: let go")
 	T.eq(why, "hp")
+	-- Game 189, Mars t=254-261 at 71-78% HP: retreat 0.33, then 0.00 for 2.5 s; the 3 s timer let laning in at
+	-- t=257 and retreat won again at t=261. Now: held to the 5 s cap, then a light retreat stays under laning 4 s.
+	out, held = step(nil, 254.4, 0.33, true, 0.71)
+	out, held, why = step(held, 257.0, 0.00, true, 0.74)
+	T.near(out, 0.33, 0.001, "t=257: still held (was expired)")
+	T.eq(why, "hold")
+	out, held, why = step(held, 259.5, 0.00, false, 0.75)
+	T.eq(why, "cap", "t=259.5: 5 s cap at 71%+")
+	out, held, why = step(held, 261.0, 0.33, false, 0.78)
+	T.near(out, 0.15, 0.001, "t=261: the light retreat stays under laning 0.30")
+	T.eq(why, "reenter")
+	out, held, why = step(held, 262.0, 0.60, false, 0.78)
+	T.near(out, 0.60, 0.001, "a real retreat (0.5+) is not kept down")
+	out, held, why = step(held, 264.0, 0.33, false, 0.78)
+	T.near(out, 0.33, 0.001, "4 s after the end: no re-entry cap")
+	-- Count the flips of the game's sequence: Mars t=254-270, retreat raw 0.33 at t=254-255 and again at t=261-262,
+	-- 0.00 between, laning 0.28. Game 189 (3 s timer): retreat, laning at 257, retreat at 261, laning at 264 = 4
+	-- changes; now at most 2 (into the retreat, back to laning).
+	local function flips(stepper)
+		local h, mode, changes = nil, "laning", 0
+		for i = 0, 32 do
+			local now = 254 + i * 0.5
+			local raw = ((now <= 255) or (now >= 261 and now <= 262)) and 0.33 or 0.0
+			local d
+			d, h = stepper(h, now, raw, mode == "retreat", 0.72)
+			local nextMode = (d > 0.28) and "retreat" or "laning"
+			if nextMode ~= mode then
+				changes = changes + 1
+			end
+			mode = nextMode
+		end
+		return changes
+	end
+	T.ok(flips(step) <= 2, "game-like sequence: at most 2 mode changes (" .. flips(step) .. ")")
 	-- Lion t=157-163: retreat 0.31 against laning 0.26.
 	out, held = step(nil, 160, 0.31, true, 0.62)
 	out = step(held, 160.5, 0.24, true, 0.62)
 	T.near(out, 0.31, 0.001, "Lion: kept")
-	-- No enemy hero near, or after the laning stage: no hold.
-	out, held = step(nil, 200, 0.41, true, 0.29)
-	out, held, why = step(held, 201, 0.28, true, 0.29, { enemyNear = false })
-	T.near(out, 0.28, 0.001, "no enemy near")
+	-- No enemy hero near at 50%+ HP: let go. Under 50% (CM t=327 at 34%, enemies=0) it holds.
+	out, held = step(nil, 200, 0.41, true, 0.62)
+	out, held, why = step(held, 201, 0.28, true, 0.62, { enemyNear = false })
+	T.near(out, 0.28, 0.001, "no enemy near at 62%")
 	T.eq(why, "gone")
-	T.eq(held, nil)
+	out, held = step(nil, 310, 0.39, true, 0.34, { enemyNear = false })
+	T.ok(held ~= nil and held.d ~= nil, "CM t=310: held with no enemy at 34%")
+	out, held, why = step(held, 313, 0.25, true, 0.34, { enemyNear = false })
+	T.near(out, 0.39, 0.001, "CM t=313: kept over laning 0.30")
 	out, held = step(nil, 700, 0.41, true, 0.29, { inLane = false })
 	T.eq(held, nil, "outside the laning stage: nothing held")
 	-- A retreat under 0.25, or one that is not the active mode, starts no hold.
@@ -926,5 +963,60 @@ T.test("duel: game 188 a lane retreat under 0.5 is held 3 s (CM 3:20, #330 item 
 	T.eq(held, nil, "not active")
 	local src = T.read("bots/lib/systems/duel_rules.lua")
 	T.ok(string.find(src, "lane-retreat-hold desire=%.2f", 1, true) ~= nil, "logged")
+	T.ok(string.find(src, "lane-retreat-reenter desire=%.2f", 1, true) ~= nil, "re-entry logged")
+	T.ok(string.find(src, "lane-retreat-hold-end why=take", 1, true) ~= nil, "a take end is logged")
 	T.ok(string.find(src, "DuelRules.LaneRetreatHold(bot._laneRetreatHold", 1, true) ~= nil, "WrapRetreat asks")
+end)
+
+T.test("duel: game 189 Lion's lane deaths: lane-loses at 8.2 s, creeps, and the creep cap on fight modes", function()
+	local R = rules()
+	local function laneRead(hp, toKill, toDie, extra)
+		local s = {
+			enemiesNear = 1,
+			myHealth = toDie * 100,
+			enemyHealth = toKill * 100,
+			myDps = 100,
+			enemyDps = 100,
+			hp = hp,
+			laning = true,
+			laneOthers = 0,
+			ourCreeps = 3,
+		}
+		for key, value in pairs(extra or {}) do
+			s[key] = value
+		end
+		return R.Verdict(s)
+	end
+	-- Lion t=49: `duel-lane-stay act=edge toKill=20.0 toDie=8.2`, dead at t=62.
+	local verdict, why = laneRead(0.70, 20.0, 8.2)
+	T.eq(verdict, "leave", "t=49: no edge stay")
+	T.eq(why, "lane-loses")
+	-- Over 9 s, the ratio alone with 2 enemy creeps on us.
+	T.eq(select(2, laneRead(0.70, 20.0, 11.0, { creepHitters = 2 })), "lane-loses", "11 s with 2 creeps")
+	T.eq(select(2, laneRead(0.70, 20.0, 11.0, { creepHitters = 1 })), "lane-trade", "11 s with 1 creep")
+	T.eq(select(2, laneRead(0.70, 16.0, 11.0, { creepHitters = 2 })), "lane-trade", "11 against 16: not under 0.6")
+	-- The creep cap: Lion t=566 attack 0.91 at 74% HP with 6 creeps; t=430 team roam 0.64 with 7.
+	local d, untilAt = R.LaneCreepCap({ now = 566, inLane = true, fightMode = true, creepHitters = 6 })
+	T.eq(d, 0.96, "t=566: retreat over attack 0.95")
+	d = R.LaneCreepCap({ now = 568, inLane = true, fightMode = false, creepHitters = 0, untilAt = untilAt })
+	T.eq(d, 0.96, "kept 3 s while retreating")
+	d = R.LaneCreepCap({ now = 569.5, inLane = true, fightMode = false, creepHitters = 0, untilAt = untilAt })
+	T.eq(d, nil, "ends after 3 s")
+	T.eq((R.LaneCreepCap({ now = 430, inLane = true, fightMode = true, creepHitters = 2 })), nil, "2 creeps: no cap")
+	T.eq((R.LaneCreepCap({ now = 430, inLane = true, fightMode = false, creepHitters = 7 })), nil, "laning: no cap")
+	T.eq((R.LaneCreepCap({ now = 700, inLane = false, fightMode = true, creepHitters = 7 })), nil, "after laning")
+	T.eq(
+		(R.LaneCreepCap({ now = 430, inLane = true, fightMode = true, creepHitters = 7, takeToKill = 2.5 })),
+		nil,
+		"a take that kills in 2.5 s goes on"
+	)
+	-- Mars t=414-415: a take one second after a lane leave does not end the lift in the laning stage.
+	local lift, u, h = R.LeaveLift({ verdict = "leave", why = "lane-missing", now = 414, hp = 0.61 })
+	T.eq(lift, 0.96, "t=414: lane-missing lifted")
+	lift = R.LeaveLift({ verdict = "take", now = 415, untilAt = u, highUntil = h, hp = 0.62 })
+	T.eq(lift, 0.96, "t=415: the take does not end it")
+	lift = R.LeaveLift({ verdict = "take", now = 417.5, untilAt = u, highUntil = h, hp = 0.62 })
+	T.eq(lift, nil, "after its 3 s the take wins")
+	local src = T.read("bots/lib/systems/duel_rules.lua")
+	T.ok(string.find(src, "lane-creep-cap mode=%s desire=%.2f creeps=%d", 1, true) ~= nil, "cap logged")
 end)
