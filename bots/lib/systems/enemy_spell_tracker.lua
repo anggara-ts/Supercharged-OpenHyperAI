@@ -249,8 +249,9 @@ function EnemySpells.BuffDuration(name, level)
 	return values[math.min(#values, level)]
 end
 
--- The cooldown to assume: the API's own GetCooldown() when it reads above 0 (it counts cooldown reduction), else
--- the game data. Returns the seconds (or nil) and the source: "api", "data" or "none".
+-- The cooldown to assume: apiCooldown when a caller has one above 0 (it would count cooldown reduction), else the
+-- game data. No caller passes one any more: GetCooldown() on an enemy handle is refused by the engine (#348).
+-- Returns the seconds (or nil) and the source: "api", "data" or "none".
 function EnemySpells.CooldownFor(name, level, apiCooldown)
 	if apiCooldown ~= nil and apiCooldown > 0 then
 		return apiCooldown, "api"
@@ -468,22 +469,16 @@ local function LogError(observer, where, err)
 	errorLogAt[where] = DotaTime() + 30
 	pcall(print, string.format("[SHy-ENEMYCD] t=%.0f %s error=%s:%s", DotaTime(), observer, where, tostring(err)))
 end
--- GetCooldown() of an enemy's ability or item: no value on an enemy handle in game 068, so nil when it errors.
-local function SafeCooldown(handle)
-	local ok, cooldown = pcall(function()
-		return handle:GetCooldown()
-	end)
-	return ok and cooldown or nil
-end
-
--- The level and GetCooldown() of a listed ability or item of the hero (items count as level 1), or nil when the hero
--- does not have it (not learned: level 0).
+-- The level of a listed ability or item of the hero (items count as level 1), or nil when the hero does not have it
+-- (not learned: level 0). GetCooldown() is not asked: on an enemy handle it never gave a value (game 068) and the
+-- engine refuses it with "'CDOTABaseAbility_BotScript::GetCooldown' called on an ability that is not a teammate!"
+-- (game 107, #348), so the cooldown comes from the game data (EnemySpells.CooldownFor).
 local function SpellOf(hero, spell)
 	if string.sub(spell, 1, 5) == "item_" then
 		for slot = 0, 5 do
 			local item = hero:GetItemInSlot(slot)
 			if item ~= nil and not item:IsNull() and item:GetName() == spell then
-				return 1, SafeCooldown(item)
+				return 1
 			end
 		end
 		return nil
@@ -492,7 +487,7 @@ local function SpellOf(hero, spell)
 	if ability == nil or ability:IsNull() then
 		return nil
 	end
-	return ability:GetLevel(), SafeCooldown(ability)
+	return ability:GetLevel()
 end
 
 -- The modifier's time left on the hero, or nil when it does not read (GetModifierByName gives the index).
@@ -514,9 +509,9 @@ end
 -- left (via=modifier).
 local function RecordAndLog(observer, hero, heroName, spell, via, now, level, apiCooldown, castAt, remaining)
 	if level == nil and hero ~= nil then
-		local okSpell, readLevel, readCooldown = pcall(SpellOf, hero, spell)
+		local okSpell, readLevel = pcall(SpellOf, hero, spell)
 		if okSpell then
-			level, apiCooldown = readLevel, readCooldown
+			level = readLevel
 		end
 	end
 	if EnemySpells.Record(heroName, spell, now, level, apiCooldown, via, castAt) then
@@ -614,23 +609,12 @@ function EnemySpells.Observe(observer, enemies)
 				if hero:HasModifier(modifier) then
 					-- Only the hero's own spell or item: Moonlight Shadow covers all of Mirana's allies, a Glimmer Cape
 					-- may come from a teammate.
-					local level, apiCooldown = SpellOf(hero, spell)
+					local level = SpellOf(hero, spell)
 					if level ~= nil and level > 0 then
 						local remaining = ModifierRemaining(hero, modifier)
 						local castAt =
 							EnemySpells.CastTimeFromRemaining(now, EnemySpells.BuffDuration(spell, level), remaining)
-						RecordAndLog(
-							observer,
-							hero,
-							heroName,
-							spell,
-							"modifier",
-							now,
-							level,
-							apiCooldown,
-							castAt,
-							remaining
-						)
+						RecordAndLog(observer, hero, heroName, spell, "modifier", now, level, nil, castAt, remaining)
 					end
 				end
 			end
@@ -751,15 +735,14 @@ local function OnCast(info)
 	if enemy and spell ~= nil and heroName ~= nil and (EnemySpells.COOLDOWNS[spell] ~= nil or probeInterest[spell]) then
 		local isHero = string.find(heroName, "^npc_dota_hero_") ~= nil
 		if isHero then
-			local level, apiCooldown = nil, nil
+			local level = nil
 			if ability ~= nil and type(ability) ~= "string" then
 				local okLevel, readLevel = pcall(function()
 					return ability:GetLevel()
 				end)
 				level = okLevel and readLevel or nil
-				apiCooldown = SafeCooldown(ability)
 			end
-			RecordAndLog("callback", caster, heroName, spell, "callback", DotaTime(), level, apiCooldown)
+			RecordAndLog("callback", caster, heroName, spell, "callback", DotaTime(), level, nil)
 		end
 	end
 end
