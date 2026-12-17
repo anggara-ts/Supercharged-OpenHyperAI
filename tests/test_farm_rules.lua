@@ -326,3 +326,80 @@ T.test("camp memory: a camp dropped on mode end is picked again within 30s unles
 	T.eq(R.ReuseDroppedCamp(110, "pick", "mode-end", 100, 6000, 900), false, "far across the map (TP)")
 	T.eq(R.ReuseDroppedCamp(110, "pick", "mode-end", nil, 1500, 900), false, "nothing remembered")
 end)
+
+T.test("camp gate: each camp type has its own level; ancient needs armor; HP to start (#140, live game 180)", function()
+	local R = rules()
+	local function ok(c)
+		c.now = c.now or 765
+		c.hp = c.hp or 1
+		c.armor = c.armor or 10
+		return (R.CampAllowed(c))
+	end
+	T.eq(ok({ type = "small", level = 3 }), true, "small from level 3")
+	T.eq(ok({ type = "small", level = 2 }), false, "small at level 2: no")
+	T.eq(ok({ type = "medium", level = 5 }), true, "medium from level 5")
+	T.eq(ok({ type = "large", level = 6 }), false, "large at level 6: no")
+	T.eq(ok({ type = "large", level = 7 }), true, "game 180: level-7 Wraith King may take a large camp at 12:45")
+	T.eq(ok({ type = "ancient", level = 10, armor = 5 }), false, "ancient needs armor 6")
+	T.eq(ok({ type = "ancient", level = 10, armor = 6 }), true, "ancient at level 10, armor 6")
+	T.eq(ok({ type = "small", level = 10, hp = 0.5 }), false, "under 60% HP: no camp")
+	T.eq(ok({ type = nil, level = 5 }), true, "unknown type counts as medium")
+	T.eq(select(2, R.CampAllowed({ type = "large", level = 6, hp = 1, now = 765 })), "level", "why level")
+end)
+
+T.test("camp gate: in the laning phase only a near small / medium camp between waves", function()
+	local R = rules()
+	local function why(c)
+		c.hp, c.armor = 1, 10
+		return select(2, R.CampAllowed(c))
+	end
+	T.eq(why({ type = "small", level = 5, now = 400, dist = 900, laneCreeps = 0 }), "ok", "near small camp, no wave")
+	T.eq(why({ type = "large", level = 9, now = 400, dist = 900, laneCreeps = 0 }), "lane-type", "large: after 10:00")
+	T.eq(why({ type = "medium", level = 6, now = 400, dist = 1800, laneCreeps = 0 }), "lane-far", "far camp")
+	T.eq(why({ type = "small", level = 5, now = 400, dist = 900, laneCreeps = 3 }), "lane-wave", "a wave is near")
+	T.eq(why({ type = "large", level = 9, now = 500, turbo = true, dist = 3000, laneCreeps = 2 }), "ok", "turbo: 8:00")
+end)
+
+T.test("camp score: gold per second of walk and kill; the held camp stays unless another is 30% better", function()
+	local R = rules()
+	local near = R.CampScore({ type = "small", dist = 600, speed = 300, dps = 60 })
+	local farLarge = R.CampScore({ type = "large", dist = 6000, speed = 300, dps = 60 })
+	local nearLarge = R.CampScore({ type = "large", dist = 600, speed = 300, dps = 60 })
+	T.ok(near > farLarge, "a near small camp beats a large camp 6000 away")
+	T.ok(nearLarge > near * 0.9, "a near large camp is about as good as a near small one at 60 dps")
+	local _, gold, walk, kill = R.CampScore({ type = "medium", dist = 900, speed = 300, dps = 50 })
+	T.eq(gold, R.CAMP_GOLD.medium, "gold by type")
+	T.near(walk, 3, 0.01, "walk = distance / speed")
+	T.near(kill, R.CAMP_HP.medium / 50, 0.01, "kill = camp HP / dps")
+	local cands = { { key = "a", score = 2.0 }, { key = "b", score = 2.4 }, { key = "c", score = 1.0 } }
+	T.eq(R.PickBest(cands, nil), 2, "no held camp: the best")
+	T.eq(R.PickBest(cands, "a"), 1, "held camp a: b is only 20% better, keep a")
+	T.eq(select(2, R.PickBest(cands, "a")), 2, "runner-up b")
+	T.eq(R.PickBest({ { key = "a", score = 1.0 }, { key = "b", score = 1.5 } }, "a"), 2, "50% better: switch")
+	T.eq(R.PickBest({}, nil), nil, "no camps")
+end)
+
+T.test("farm camp memory: no re-pick within 5 s of a level-gate drop, a drop by another mode is still kept", function()
+	local R = rules()
+	T.eq(R.UnsuitedWait(772, "mode-not-suitable", true, 770), true, "farm dropped it 2 s ago: wait")
+	T.eq(R.UnsuitedWait(776, "mode-not-suitable", true, 770), false, "6 s later: may pick it again")
+	T.eq(R.UnsuitedWait(772, "mode-not-suitable", false, 770), false, "another mode had the bot: keep the memory")
+	T.eq(R.UnsuitedWait(772, "mode-end", true, 770), false, "mode end: keep the memory")
+	T.eq(R.UnsuitedWait(772, "mode-not-suitable", true, nil), false, "no drop time")
+end)
+
+T.test("farm camp memory: the memory sits out 5 s after any mode-not-suitable drop (game 182 13:11, n=17)", function()
+	local R = rules()
+	T.eq(R.MemoryWait(791, "mode-not-suitable", 790.7), true, "dropped 0.3 s ago while the push mode held the bot")
+	T.eq(R.MemoryWait(796, "mode-not-suitable", 790.7), false, "5.3 s later: the memory may offer it again")
+	T.eq(R.MemoryWait(791, "mode-end", 790.7), false, "mode end: the memory stays")
+	T.eq(R.MemoryWait(791, "mode-not-suitable", nil), false, "no drop time")
+end)
+
+T.test("farm camp gate: a caller's laning-phase distance limit (pushed-lane outing)", function()
+	local R = rules()
+	local camp = { type = "small", level = 5, armor = 3, hp = 0.9, now = 250, dist = 1800, laneCreeps = 0 }
+	T.eq((R.CampAllowed(camp)), false, "1800 > 1500: too far for the plain laning-phase limit")
+	camp.laneDist = 2000
+	T.eq((R.CampAllowed(camp)), true, "the outing's own 2000 limit")
+end)
