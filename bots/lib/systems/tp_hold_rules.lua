@@ -490,4 +490,20 @@ function TpHoldRules.WalkTower(s)
 	return s.towerDist ~= nil and s.towerDist <= TpHoldRules.WALK_TOWER_DIST
 end
 
+-- A retreat TP the bot cannot live through (game 185 fix): 6:13 Crystal Maiden, `tpscroll why=撤退:2 mode=4 hp=0.03
+-- foes=2`, died one second into the channel. No dies / burst skip fired: no hero had hit her in the last 2 s (the burst
+-- read counts hitters only) and the loss rate read 0 between hits. Now the TP waits (why=dies-low) when
+--   * HP is under DIES_LOW_HP with an enemy hero within DIES_LOW_RANGE (it can reach her during the 3 s channel), or
+--   * her HP does not cover incoming3, the damage over the channel from the units attacking her now (heroes whose
+--     attack target she is or who hit her in the last 2 s, and creeps whose attack target she is).
+-- s: hpShare (0..1), hp (HP), foesNear (enemy heroes within DIES_LOW_RANGE), incoming3. Returns true when it waits.
+TpHoldRules.DIES_LOW_HP = 0.1
+TpHoldRules.DIES_LOW_RANGE = 1200
+function TpHoldRules.DiesLow(s)
+	if (s.foesNear or 0) >= 1 and (s.hpShare or 1) < TpHoldRules.DIES_LOW_HP then
+		return true
+	end
+	return s.hp ~= nil and (s.incoming3 or 0) > 0 and s.hp <= s.incoming3
+end
+
 return TpHoldRules

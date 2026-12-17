@@ -547,3 +547,25 @@ T.test("tp hold: a dies skip holds 3s; a laning TP from one hero walks to the to
 	T.ok(string.find(src, "TpHoldRules.DiesHeld(now, bot._tpDiesHoldUntil)", 1, true) ~= nil, "the wrapper holds")
 	T.ok(string.find(src, 'skipWhy = true, "walk-tower"', 1, true) ~= nil, "the wrapper walks")
 end)
+
+T.test(
+	"retreat TP: no TP at a sliver of HP with an enemy hero near, or into the attackers' channel damage (game 185)",
+	function()
+		local R = rules()
+		T.eq(
+			R.DiesLow({ hpShare = 0.03, hp = 20, foesNear = 2, incoming3 = 0 }),
+			true,
+			"game 185 6:13: CM at 3%, 2 foes"
+		)
+		T.eq(R.DiesLow({ hpShare = 0.03, hp = 20, foesNear = 0, incoming3 = 0 }), false, "nobody near: TP")
+		T.eq(
+			R.DiesLow({ hpShare = 0.3, hp = 200, foesNear = 1, incoming3 = 250 }),
+			true,
+			"the attackers kill her in the channel"
+		)
+		T.eq(R.DiesLow({ hpShare = 0.3, hp = 200, foesNear = 1, incoming3 = 120 }), false, "she outlives the channel")
+		local src = T.read("bots/ability_item_usage_generic.lua")
+		T.ok(string.find(src, 'skipWhy = true, "dies-low"', 1, true) ~= nil, "the wrapper skips dies-low")
+		T.ok(string.find(src, 'or skipWhy == "dies-low" then', 1, true) ~= nil, "dies-low holds too")
+	end
+)

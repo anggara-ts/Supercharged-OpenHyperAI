@@ -8753,10 +8753,36 @@ do
 				burstLine = string.format(" hitting=%d burst=%.0f regen=%.1f", hitting, burst, regen)
 			end
 		end
+		-- Game 185 fix (TpHoldRules.DiesLow): a TP at a sliver of HP with an enemy hero near, or one the current
+		-- attackers' damage over the channel kills.
+		if not dies then
+			local foesNear, incoming3 = 0, 0
+			for _, enemy in ipairs(bot:GetNearbyHeroes(TpHoldRules.DIES_LOW_RANGE, true, BOT_MODE_NONE) or {}) do
+				if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+					foesNear = foesNear + 1
+					if enemy:GetAttackTarget() == bot or bot:WasRecentlyDamagedByHero(enemy, 2.0) then
+						incoming3 = incoming3
+							+ (enemy:GetEstimatedDamageToTarget(true, bot, channel, DAMAGE_TYPE_ALL) or 0)
+					end
+				end
+			end
+			for _, creep in ipairs(bot:GetNearbyCreeps(900, true) or {}) do
+				if Fu.IsValid(creep) and creep:GetAttackTarget() == bot then
+					incoming3 = incoming3
+						+ (creep:GetEstimatedDamageToTarget(true, bot, channel, DAMAGE_TYPE_PHYSICAL) or 0)
+				end
+			end
+			if
+				TpHoldRules.DiesLow({ hpShare = Fu.GetHP(bot), hp = hpNow, foesNear = foesNear, incoming3 = incoming3 })
+			then
+				dies, skipWhy = true, "dies-low"
+				burstLine = string.format(" foes=%d incoming3=%.0f", foesNear, incoming3)
+			end
+		end
 		if not dies then
 			return desire, target, castType, castReason
 		end
-		if skipWhy == "dies" or skipWhy == "burst" then
+		if skipWhy == "dies" or skipWhy == "burst" or skipWhy == "dies-low" then
 			bot._tpDiesHoldUntil = now + TpHoldRules.DIES_HOLD
 		end
 		if now >= (bot._tpDiesLogAt or -999) then
