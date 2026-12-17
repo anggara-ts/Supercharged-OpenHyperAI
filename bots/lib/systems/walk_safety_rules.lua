@@ -119,21 +119,29 @@ function Rules.PathRisk(bot, goal, enemies, front, ourBase, spotEnemySide, allie
 	return nil
 end
 
--- Whether the way bot -> goal crosses our lane front (passes it within FRONT_CROSS between the two ends), and how far
--- the goal lies past the front: along front -> enemyBase, or (enemyBase nil) the straight-line distance to ourBase
--- beyond the front's.
+-- Whether the way bot -> goal crosses our lane front (passes it within FRONT_CROSS between the two ends, heading
+-- forward: the goal lies farther along the lane than the bot), and how far the goal lies past the front: along
+-- front -> enemyBase, or (enemyBase nil) the straight-line distance to ourBase beyond the front's.
+-- Game 186 fix: a bot standing at the front "crossed" it on every walk, also back toward our side (t=585: Crystal
+-- Maiden and Wraith King with our wave at their T1, the bottom pool 1386 behind the front, `skip why=path-front cross=yes
+-- along=-1386`). Walking back from the front does not cross their side of the lane fight.
 function Rules.FrontCross(bot, goal, front, ourBase, enemyBase)
 	local d, t = Rules.SegmentDist(front, bot, goal)
-	local cross = d <= Rules.FRONT_CROSS and t > 0 and t < 1
 	local fx, fy = 0, 0
 	if enemyBase ~= nil then
 		fx, fy = enemyBase.x - front.x, enemyBase.y - front.y
 	end
 	local len = math.sqrt(fx * fx + fy * fy)
+	local along, botAlong
 	if len > 0 then
-		return cross, ((goal.x - front.x) * fx + (goal.y - front.y) * fy) / len
+		along = ((goal.x - front.x) * fx + (goal.y - front.y) * fy) / len
+		botAlong = ((bot.x - front.x) * fx + (bot.y - front.y) * fy) / len
+	else
+		along = Dist(goal, ourBase) - Dist(front, ourBase)
+		botAlong = Dist(bot, ourBase) - Dist(front, ourBase)
 	end
-	return cross, Dist(goal, ourBase) - Dist(front, ourBase)
+	local cross = d <= Rules.FRONT_CROSS and t > 0 and t < 1 and along > botAlong
+	return cross, along
 end
 
 -- Whether now (game seconds) is within window seconds of a lotus spawn mark (every interval seconds, the first at

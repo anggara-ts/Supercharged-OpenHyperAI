@@ -120,6 +120,35 @@ T.test("walk safety: a way across our lane front with an enemy hero there stays 
 	T.eq(cross, true, "the way passes the front within 600")
 end)
 
+-- Game 186, t=585: Crystal Maiden and Wraith King with our wave at their bot T1 (ours=8 theirs=0) walk back to the bottom
+-- pool, 1386 behind the front; an enemy hero by the front. Before: cross=yes (the bot stood at the front) -> path-front.
+T.test("walk safety: a walk back from the front does not cross it (game 186)", function()
+	local R = rules()
+	local front = P(6300, -2900)
+	local me = P(6250, -2700) -- by the front, a step ahead of it
+	local pool = P(7504, -4405)
+	local cross, along = R.FrontCross(me, pool, front, OUR_BASE, ENEMY_BASE)
+	T.eq(cross, false, "heading back toward our side")
+	T.ok(along < 0, "the pool lies behind the front: " .. tostring(along))
+	local enemies = { P(6400, -2000) }
+	T.eq(R.PathRisk(me, pool, enemies, front, OUR_BASE, false, 2, ENEMY_BASE), nil, "no path-front")
+	-- The same walk the other way (from behind the pool to past the front) still crosses.
+	local cross2 = R.FrontCross(P(7504, -4405), P(6300, -2300), front, OUR_BASE, ENEMY_BASE)
+	T.eq(cross2, true, "heading forward through the front")
+end)
+
+-- Game 186, t=509 / t=520: Crystal Maiden ~5600 from the bottom pool, alone, the wave even (ours=4 theirs=4), MudBot's
+-- Mars 5759,-5875 and Lion 5686,-5578 at our bottom lane front, ~1000 from her way. cross=no along=1651: still path-front
+-- (the pool lies past the front and the heroes at the front stand by the way).
+T.test("walk safety: the game 186 8:29 walk past Mars and Lion at the front stays path-front", function()
+	local R = rules()
+	local front = P(5300, -6000)
+	local enemies = { P(5759, -5875), P(5686, -5578) }
+	local why, cross = R.PathRisk(P(-172, -4885), P(7504, -4405), enemies, front, OUR_BASE, false, 1, ENEMY_BASE)
+	T.eq(why, "path-front")
+	T.eq(cross, false, "not a crossing: the enemy heroes stand by the way")
+end)
+
 T.test("walk safety: lotus spawn marks", function()
 	local R = rules()
 	T.eq(R.NearMark(357, 180, 20), true, "3 s before 6:00")
