@@ -584,7 +584,14 @@ local function startWalkClock(bot, st)
 	local reach = DenyRules.WalkReach(bot:GetAttackRange(), bot:GetBoundingRadius(), creep:GetBoundingRadius())
 	local speed = math.max(100, bot:GetCurrentMovementSpeed())
 	st.walkReach = reach
-	st.walkExpect = Fu.GetTurnTime(bot, creep) + math.max(0, GetUnitToUnitDistance(bot, creep) - reach) / speed
+	-- A ranged walk-in to its side spot (lane_walk_spot.lua, #71 live game 186): the walk along that path.
+	local ok, walk = pcall(function()
+		return require(GetScriptDirectory() .. "/lib/systems/lane_walk_spot").WalkToReach(bot, creep, reach)
+	end)
+	if not ok or walk == nil then
+		walk = math.max(0, GetUnitToUnitDistance(bot, creep) - reach)
+	end
+	st.walkExpect = Fu.GetTurnTime(bot, creep) + walk / speed
 end
 
 -- The walk-in reached the creep (#71, game 183): the walk's own error (arrival - walkExpect) feeds the bot's walk bias
@@ -628,6 +635,11 @@ local function sureWalkLost(bot, st)
 	local walk = GetUnitToUnitDistance(bot, creep) - bot:GetAttackRange() - (creep:GetBoundingRadius() or 0)
 	if walk <= 0 then
 		return false
+	end
+	-- The side spot's detour (lane_walk_spot.lua, #71 live game 186).
+	local kept = bot._lhWalkSpot
+	if kept ~= nil and kept.id == creep and GameTime() - (kept.at or -math.huge) < 1 then
+		walk = walk + (kept.extra or 0)
 	end
 	local ok, death = pcall(X.DeathEta, bot, creep)
 	if not ok then

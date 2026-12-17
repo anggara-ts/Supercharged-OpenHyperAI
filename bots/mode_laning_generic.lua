@@ -1498,10 +1498,13 @@ do
 				do
 					local spot = bot:GetLocation()
 					if creepDistance > attackRange then
-						spot = Fu.GetXUnitsTowardsLocation2(
-							lastHitCreep:GetLocation(),
-							bot:GetLocation(),
-							attackRange - lastHitCreep:GetBoundingRadius()
+						-- The walk-in's own spot (a ranged laner: range - 50, away from the enemies; #71, live game 186).
+						spot = require(GetScriptDirectory() .. "/lib/systems/lane_walk_spot").Location(
+							bot,
+							lastHitCreep,
+							attackRange,
+							"lh",
+							false
 						)
 					end
 					local why, harasser = LastHitRisk(lastHitCreep, spot, creepDistance > attackRange)
@@ -1561,10 +1564,12 @@ do
 					OrderLastHit(lastHitCreep, true, backupCore)
 					if creepDistance > attackRange then
 						bot:Action_MoveDirectly(
-							Fu.GetXUnitsTowardsLocation2(
-								lastHitCreep:GetLocation(),
-								bot:GetLocation(),
-								attackRange - lastHitCreep:GetBoundingRadius()
+							require(GetScriptDirectory() .. "/lib/systems/lane_walk_spot").Location(
+								bot,
+								lastHitCreep,
+								attackRange,
+								"lh",
+								true
 							)
 						)
 					end
@@ -1573,9 +1578,13 @@ do
 				local pick = bot._lhPick
 				local early = pick ~= nil and pick.creep == lastHitCreep and pick.early
 				if creepDistance > attackRange then
-					local attackDistance = attackRange - lastHitCreep:GetBoundingRadius()
-					local moveLocation =
-						Fu.GetXUnitsTowardsLocation2(lastHitCreep:GetLocation(), bot:GetLocation(), attackDistance)
+					local moveLocation = require(GetScriptDirectory() .. "/lib/systems/lane_walk_spot").Location(
+						bot,
+						lastHitCreep,
+						attackRange,
+						"lh",
+						true
+					)
 					OrderLastHit(lastHitCreep, true)
 					bot:Action_MoveDirectly(moveLocation)
 					return

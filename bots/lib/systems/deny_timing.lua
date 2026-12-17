@@ -681,11 +681,14 @@ function X.Order(bot, creep, attackRange)
 	if distance > attackRange then
 		info.walk = true
 		LastHitTiming.Arm(bot, creep, info)
+		-- A ranged laner stops at range - 50, away from the enemies (#71, live game 186; lane_walk_spot.lua).
 		bot:Action_MoveDirectly(
-			Fu.GetXUnitsTowardsLocation2(
-				creep:GetLocation(),
-				bot:GetLocation(),
-				attackRange - creep:GetBoundingRadius()
+			require(GetScriptDirectory() .. "/lib/systems/lane_walk_spot").Location(
+				bot,
+				creep,
+				attackRange,
+				"deny",
+				true
 			)
 		)
 		return true

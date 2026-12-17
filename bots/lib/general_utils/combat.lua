@@ -427,6 +427,11 @@ local function installCombat(Fu)
 				delay = delay + (distance - attackRange - projectileOffset / 1.2) / moveSpeed
 				-- The measured walk-in bias (#71, live game 181; deny_rules.lua WalkBias, last_hit_timing.lua noteArrive).
 				delay = delay + (bot._lhWalkBias or 0)
+				-- The walk-in's side spot adds this much walk (lane_walk_spot.lua, #71 live game 186).
+				local kept = bot._lhWalkSpot
+				if kept ~= nil and kept.id == creep and GameTime() - (kept.at or -math.huge) < 1 then
+					delay = delay + (kept.extra or 0) / math.max(100, moveSpeed)
+				end
 			end
 		end
 		if attackRange < 326 and distance > attackRange + 50 and botName ~= "npc_dota_hero_templar_assassin" then
