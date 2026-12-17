@@ -829,7 +829,7 @@ function X.ConsiderNovaWave(radius, castRange, manaCost, damage, abilityLevel, k
 		lastNovaWaveSkipLog = DotaTime()
 		print(
 			string.format(
-				"[SHy-CM] t=%.0f crystal_maiden nova-wave-skip why=%s mode=%s rank=%d creeps=%d share=%.2f mana=%.0f reserve=%.0f",
+				"[SHy-CM] t=%.0f crystal_maiden nova-skip why=%s mode=%s rank=%d creeps=%d share=%.2f mana=%.0f reserve=%.0f",
 				DotaTime(),
 				why,
 				mode,
