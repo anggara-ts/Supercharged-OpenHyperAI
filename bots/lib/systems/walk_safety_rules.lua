@@ -125,6 +125,9 @@ end
 -- Game 186 fix: a bot standing at the front "crossed" it on every walk, also back toward our side (t=585: Crystal
 -- Maiden and Wraith King with our wave at their T1, the bottom pool 1386 behind the front, `skip why=path-front cross=yes
 -- along=-1386`). Walking back from the front does not cross their side of the lane fight.
+-- Game 187 fix: a walk that ends behind the front only passed beside it (t=536: Crystal Maiden to the bottom pool,
+-- `skip why=path-front cross=yes along=-371`; the ward walk at t=458 `cross=yes along=-316`). The goal must lie past the
+-- front (along > 0) for the way to cross it.
 function Rules.FrontCross(bot, goal, front, ourBase, enemyBase)
 	local d, t = Rules.SegmentDist(front, bot, goal)
 	local fx, fy = 0, 0
@@ -140,7 +143,7 @@ function Rules.FrontCross(bot, goal, front, ourBase, enemyBase)
 		along = Dist(goal, ourBase) - Dist(front, ourBase)
 		botAlong = Dist(bot, ourBase) - Dist(front, ourBase)
 	end
-	local cross = d <= Rules.FRONT_CROSS and t > 0 and t < 1 and along > botAlong
+	local cross = d <= Rules.FRONT_CROSS and t > 0 and t < 1 and along > 0 and along > botAlong
 	return cross, along
 end
 

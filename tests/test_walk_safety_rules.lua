@@ -149,6 +149,22 @@ T.test("walk safety: the game 186 8:29 walk past Mars and Lion at the front stay
 	T.eq(cross, false, "not a crossing: the enemy heroes stand by the way")
 end)
 
+-- Game 187, t=536 / t=458: Crystal Maiden walked toward the bottom pool; the way passed beside the front but ended
+-- behind it (`cross=yes along=-371`, the ward walk `cross=yes along=-316`). Not a crossing.
+T.test("walk safety: a walk ending behind the front does not cross it (game 187)", function()
+	local R = rules()
+	local front = P(6600, -4100)
+	local me = P(5806, -4900)
+	local pool = P(7504, -4405)
+	local cross, along = R.FrontCross(me, pool, front, OUR_BASE, ENEMY_BASE)
+	T.ok(along < 0, "the pool lies behind the front: " .. tostring(along))
+	T.eq(cross, false, "beside the front, not across it")
+	-- A goal past the front on the same side still crosses.
+	local cross2, along2 = R.FrontCross(me, P(7200, -3300), front, OUR_BASE, ENEMY_BASE)
+	T.ok(along2 > 0, "past the front: " .. tostring(along2))
+	T.eq(cross2, true, "heading through the front")
+end)
+
 T.test("walk safety: lotus spawn marks", function()
 	local R = rules()
 	T.eq(R.NearMark(357, 180, 20), true, "3 s before 6:00")
