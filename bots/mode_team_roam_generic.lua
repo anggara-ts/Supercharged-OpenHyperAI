@@ -1703,6 +1703,8 @@ function TeamRoam.WillBreakInvisible(unit)
 	end
 	return false
 end
+-- #404: Frostbite blocks our attack only on a non-ancient creep, not on a hero, Roshan or the Tormentor.
+TeamRoam.FrostbiteRules = require(GetScriptDirectory() .. "/lib/systems/frostbite_rules")
 function TeamRoam.CanBeAttacked(unit)
 	return unit ~= nil
 		and unit:IsAlive()
@@ -1711,7 +1713,7 @@ function TeamRoam.CanBeAttacked(unit)
 		and not unit:IsAttackImmune()
 		and not unit:IsInvulnerable()
 		and not unit:HasModifier("modifier_fountain_glyph")
-		and (unit:GetTeam() == team or not unit:HasModifier("modifier_crystal_maiden_frostbite"))
+		and not TeamRoam.FrostbiteRules.UnitBlocksAttack(unit, team)
 		and (
 			unit:GetTeam() ~= team
 			or unit:GetUnitName() ~= "npc_dota_wraith_king_skeleton_warrior"
