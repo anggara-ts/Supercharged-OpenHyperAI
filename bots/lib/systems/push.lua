@@ -3327,6 +3327,10 @@ function Push.GetPushDesireHelper(bot, lane)
 				end
 				if raisedWhy ~= nil and capReason == nil then
 					bot._pushRaisedAt, bot._pushRaisedWhy = DotaTime(), raisedWhy
+					-- The group-join this bot was asked into, read by the window-end walk (game 186 fix).
+					if advDesire == nil then
+						bot._groupJoinSeen = { at = DotaTime(), joiners = fiveJoiners, lane = lane }
+					end
 					if advDesire ~= nil then
 						LogAdvantagePush(bot, lane, adv, lockDesire, #alliesNearBot, gameState)
 					else
@@ -7791,6 +7795,9 @@ function Push.WindowEndWithdrawTick(bot)
 	end
 	state = state or {}
 	bot._windowEndWithdraw = state
+	-- The answer before this tick, for the latch (PushRules.WindowEndLatch, game 186 fix).
+	local prev = state.latch
+	state.latch = nil
 	state.at, state.active, state.why = now, false, nil
 	state.desire = PushRules.WINDOW_END_WITHDRAW_DESIRE
 	local adv = advantageByTeam[GetTeam()]
@@ -7814,10 +7821,27 @@ function Push.WindowEndWithdrawTick(bot)
 		or Fu.IsValidHero(target)
 			and target:GetTeam() ~= bot:GetTeam()
 			and GetUnitToUnitDistance(bot, target) <= radius
-	local alliesNear = #(Fu.GetAlliesNearLoc(bot:GetLocation(), radius) or {})
+	-- The allies near: the most seen within WINDOW_END_ALLIES_RADIUS over the last WINDOW_END_ALLIES_SECONDS (game 186
+	-- t=1629-1652: a group walking to the top T2 counted 2, 1, 2 allies within 1200 from one tick to the next).
+	local alliesNow = #(Fu.GetAlliesNearLoc(bot:GetLocation(), PushRules.WINDOW_END_ALLIES_RADIUS) or {})
+	local samples = state.allySamples or {}
+	state.allySamples = samples
+	samples[#samples + 1] = { t = now, n = alliesNow }
+	while #samples > 0 and samples[1].t < now - PushRules.WINDOW_END_ALLIES_SECONDS do
+		table.remove(samples, 1)
+	end
+	local alliesNear = alliesNow
+	for _, sample in ipairs(samples) do
+		alliesNear = math.max(alliesNear, sample.n)
+	end
 	local enemyHalf = Fu.IsInEnemyArea(bot)
 	local alliesAlive, enemiesAlive = Fu.GetNumOfAliveHeroes(false), Fu.GetNumOfAliveHeroes(true)
+	-- A group push this bot was asked into lately (the group-join in Push.GetPushDesireHelper), game 186 fix.
+	local join = bot._groupJoinSeen
+	local joinFresh = join ~= nil and now - join.at <= PushRules.WINDOW_END_ALLIES_SECONDS
+	local losing = adv.windowEndWhy == "losing-fight"
 	local withdraw, why = PushRules.WindowEndWithdraw({
+		joiners = joinFresh and join.joiners or nil,
 		windowOn = adv.desire ~= nil and now - (adv.at or -999) <= 2,
 		sinceEnd = now - adv.windowEndAt,
 		pushedIn = true,
@@ -7831,13 +7855,53 @@ function Push.WindowEndWithdrawTick(bot)
 		alliesAlive = alliesAlive,
 		enemiesAlive = enemiesAlive,
 		-- The losing-fight exit takes the whole group home (the allies / fight-wins stays are off).
-		losing = adv.windowEndWhy == "losing-fight",
+		losing = losing,
 	})
+	local changedAt, held
+	withdraw, why, changedAt, held = PushRules.WindowEndLatch(prev, now, withdraw, why, losing)
+	state.latch = { active = withdraw, why = why, changedAt = changedAt }
 	state.active, state.why = withdraw, why
+	-- Which of the two won when a group-join and the walk home both wanted this bot (game 186 fix): winner=join
+	-- (the group push keeps it there), or winner=home why=losing|fewer-alive|few-joiners|held (the walk goes on).
+	if joinFresh and now >= (bot._joinVsHomeLogAt or -999) and not Fu.IsMeepoClone(bot) then
+		local winner, whyWon = nil, nil
+		if not withdraw and why == "join" then
+			winner, whyWon = "join", "joiners=" .. tostring(join.joiners)
+		elseif withdraw then
+			winner = "home"
+			if held then
+				whyWon = "held"
+			elseif losing then
+				whyWon = "losing"
+			elseif alliesAlive < enemiesAlive then
+				whyWon = "fewer-alive"
+			else
+				whyWon = "few-joiners"
+			end
+		end
+		if winner ~= nil then
+			bot._joinVsHomeLogAt = now + 5
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s join-vs-home winner=%s why=%s lane=%s joiners=%d allies=%d alive=%d/%d",
+					now,
+					ShortHeroName(bot),
+					winner,
+					whyWon,
+					tostring(join.lane),
+					join.joiners or 0,
+					alliesNear - 1,
+					alliesAlive,
+					enemiesAlive
+				)
+			)
+		end
+	end
 	-- The allies stay is logged too, once per window end and why (game 132: it was silent, so the log could not show
 	-- why four bots stayed).
 	local logKey = withdraw and "loggedWithdraw"
-		or (why == "fight-wins" or why == "finishing" or why == "allies") and ("loggedStay-" .. why)
+		or (why == "fight-wins" or why == "finishing" or why == "allies" or why == "join") and ("loggedStay-" .. why)
 		or nil
 	if logKey ~= nil and state[logKey] ~= adv.windowEndAt and not Fu.IsMeepoClone(bot) then
 		state[logKey] = adv.windowEndAt

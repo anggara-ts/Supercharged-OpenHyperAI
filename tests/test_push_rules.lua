@@ -1623,6 +1623,52 @@ T.test("window end: allies near hold the bots there only while we are not fewer 
 	T.eq(pair(R.WindowEndWithdraw(s)), "false/fight-wins", "a fight the group wins still stays")
 end)
 
+T.test("window end: a group-join wins over the walk home, which holds 6s (game 186 t=1629-1652)", function()
+	local R = rules()
+	-- Bex at Radiant's push of Dire's top T2, 5/5 alive, one ally within 1200, `group-join ... rank=1/4`.
+	local s = {
+		windowOn = false,
+		sinceEnd = 8,
+		pushedIn = true,
+		enemyHalf = true,
+		towerNear = true,
+		alliesNear = 2,
+		alliesAlive = 5,
+		enemiesAlive = 5,
+	}
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/enemy-half", "no join: the walk home")
+	s.joiners = 4
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/join", "four joiners: the group push wins")
+	s.joiners = 2
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/enemy-half", "two joiners: too few, home")
+	s.joiners, s.enemiesAlive = 4, 4
+	T.eq(pair(R.WindowEndWithdraw(s)), "false/join", "more of ours alive")
+	s.alliesAlive = 3
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/enemy-half", "fewer of ours alive: home")
+	s.alliesAlive, s.losing = 5, true
+	T.eq(pair(R.WindowEndWithdraw(s)), "true/enemy-half", "a losing fight: home")
+
+	local function latch(prev, now, withdraw, why, losing)
+		local a, w, at, held = R.WindowEndLatch(prev, now, withdraw, why, losing)
+		return string.format("%s/%s/%s/%s", tostring(a), tostring(w), tostring(at), tostring(held))
+	end
+	T.eq(latch(nil, 100, true, "enemy-half"), "true/enemy-half/100/false", "first answer")
+	local walking = { active = true, why = "enemy-half", changedAt = 100 }
+	T.eq(latch(walking, 101, true, "enemy-half"), "true/enemy-half/100/false", "same answer keeps its time")
+	T.eq(latch(walking, 102, false, "allies"), "true/enemy-half/100/true", "t=1630: allies 1 -> 2 in 2s: held")
+	T.eq(latch(walking, 106, false, "allies"), "false/allies/106/false", "6s later the allies stay")
+	T.eq(latch(walking, 102, false, "join"), "false/join/102/false", "a group-join wins at once")
+	T.eq(latch(walking, 102, false, "window"), "false/window/102/false", "a new window wins at once")
+	T.eq(latch(walking, 102, false, "fight-wins"), "false/fight-wins/102/false", "a won fight at once")
+	local joined = { active = false, why = "join", changedAt = 100 }
+	T.eq(latch(joined, 102, true, "enemy-half"), "false/join/100/true", "the join gone for a moment: held")
+	T.eq(latch(joined, 102, true, "enemy-half", true), "true/enemy-half/102/false", "a losing fight: home at once")
+	T.eq(latch(joined, 107, true, "enemy-half"), "true/enemy-half/107/false", "6s later: home")
+	local window = { active = false, why = "window", changedAt = 100 }
+	T.eq(latch(window, 101, true, "enemy-half"), "true/enemy-half/101/false", "the window ends: home at once")
+	T.ok(R.WINDOW_END_ALLIES_RADIUS >= R.WINDOW_END_WITHDRAW_RADIUS, "the allies count reads at least as far")
+end)
+
 T.test("Aegis window: the losing-fight exit (maintainer decision 2026-12-13, game 133 t=2194-2304)", function()
 	local R = rules()
 	-- No enemy died for 40s (Keeper died at t=2230, the window ran to t=2304 and lost five heroes).

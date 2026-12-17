@@ -752,13 +752,15 @@ local function EnemyHalfWithdrawWhy()
 		if windowEnd.active then
 			return "window-end"
 		end
-		-- A fight it wins, a finish, allies or a new window stop that walk at once (no why=finish walk below).
+		-- A fight it wins, a finish, allies, a group push it joins (game 186 fix) or a new window stop that walk at once
+		-- (no why=finish walk below).
 		if
 			bot._farmWithdrawWhy == "window-end"
 			and (
 				windowEnd.why == "fight-wins"
 				or windowEnd.why == "finishing"
 				or windowEnd.why == "allies"
+				or windowEnd.why == "join"
 				or windowEnd.why == "window"
 			)
 		then

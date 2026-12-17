@@ -2204,6 +2204,15 @@ function PushRules.WindowEndWithdraw(s)
 	then
 		return false, "allies"
 	end
+	-- A group push this bot was asked into (game 186 fix) holds it there like allies near: the group-join called
+	-- WINDOW_END_WITHDRAW_ALLIES or more joiners, so the others are on their way.
+	if
+		not s.losing
+		and (s.joiners or 0) >= PushRules.WINDOW_END_WITHDRAW_ALLIES
+		and (s.alliesAlive == nil or s.enemiesAlive == nil or s.alliesAlive >= s.enemiesAlive)
+	then
+		return false, "join"
+	end
 	if s.finishing then
 		return false, "finishing"
 	end
@@ -2211,6 +2220,36 @@ function PushRules.WindowEndWithdraw(s)
 		return false, "fight-wins"
 	end
 	return true, s.enemyHalf and "enemy-half" or "tower"
+end
+
+-- The window-end walk's latch (#12, game 186 t=1629-1652 fix): Bex and Crystal Maiden switched between farm's walk
+-- home and the top T2 group push every 1-3s with no enemy near (`[SHy-FLIP] bex changes=6`, `crystal_maiden
+-- changes=14`): the allies count went 2 -> 1 -> 2 as the group walked, and the group-join came and went. A switch
+-- between the soft answers (allies / join -> enemy-half / tower, or back to allies) waits WINDOW_END_HOLD_SECONDS
+-- after the last switch; the others (a window, late, our half, not in, finishing, fight-wins, and the join taking
+-- over) apply at once, and so does a walk home from a losing fight. The allies near are the most seen within
+-- WINDOW_END_ALLIES_RADIUS over the last WINDOW_END_ALLIES_SECONDS (Push.WindowEndWithdrawTick). Numbers are
+-- choices, not game data.
+-- prev: { active =, why =, changedAt = } (nil: first answer). Returns withdraw, why, changedAt, held.
+PushRules.WINDOW_END_HOLD_SECONDS = 6
+PushRules.WINDOW_END_ALLIES_RADIUS = 1600
+PushRules.WINDOW_END_ALLIES_SECONDS = 3
+local WINDOW_END_SOFT = { allies = true, ["enemy-half"] = true, tower = true }
+function PushRules.WindowEndLatch(prev, now, withdraw, why, losing)
+	if prev == nil or prev.active == nil or prev.active == withdraw then
+		local changedAt = (prev ~= nil and prev.active == withdraw) and prev.changedAt or now
+		return withdraw, why, changedAt, false
+	end
+	local fromSoft = WINDOW_END_SOFT[prev.why] or prev.why == "join"
+	if
+		fromSoft
+		and WINDOW_END_SOFT[why]
+		and not (withdraw and losing)
+		and now - (prev.changedAt or -999) < PushRules.WINDOW_END_HOLD_SECONDS
+	then
+		return prev.active, prev.why, prev.changedAt, true
+	end
+	return withdraw, why, now, false
 end
 
 -- The Aegis window's losing-fight exit (#12, maintainer decision 2026-12-13: "the recommendation for back off when no
