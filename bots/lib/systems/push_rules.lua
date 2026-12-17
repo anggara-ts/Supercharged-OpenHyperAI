@@ -202,6 +202,69 @@ function PushRules.RouteEta(walkDist, tpDist, speed)
 	end
 	return walk, "walk"
 end
+-- The window TP's landing and go / walk (live game 190, 58:50: `tpscroll why=window-tp:tower_mid from=-5073,-4575
+-- to=-3592,-171`, `tp-landing building=#DOTA_OutpostName_South`; three heroes TP'd from our base to an outpost west
+-- of mid for the mid ranged barracks and walked back to the mid lane). Fu.GetNearbyLocationToTp picks the spot by the
+-- straight line, which favours an outpost off the lane. Now each spot is scored by the walk to the target along the
+-- lane (Push.LanePathDist): the walk from the spot to the lane (OFF_LANE_FACTOR: jungle paths bend, a choice), the lane
+-- itself between the two points, and the target's own distance from the lane.
+--   LanePathCost(offFrom, along, offTo): that walk in units.
+--   WindowTpLandingPick(cands): cands = { { kind = "tower"|"outpost"|"fountain", cost = } }; the cheapest lane spot (a
+--     tower or the fountain), an outpost only when it beats that by WINDOW_TP_OUTPOST_MARGIN (a lane push walks the lane,
+--     so an outpost is taken only when it is clearly better). Returns the index (nil: no candidate) and why:
+--     lane | outpost.
+--   WindowTpDecision(walkSecs, tpSecs): "faster" when the TP route (channel + cast + walk from the landing) is at least
+--     WINDOW_TP_MIN_SAVE seconds faster than walking, else "walk".
+PushRules.OFF_LANE_FACTOR = 1.5
+PushRules.WINDOW_TP_OUTPOST_MARGIN = 1500
+PushRules.WINDOW_TP_MIN_SAVE = 5
+function PushRules.LanePathCost(offFrom, along, offTo)
+	return (offFrom or 0) * PushRules.OFF_LANE_FACTOR + (along or 0) + (offTo or 0) * PushRules.OFF_LANE_FACTOR
+end
+function PushRules.WindowTpLandingPick(cands)
+	local laneBest, laneCost, outBest, outCost = nil, math.huge, nil, math.huge
+	for i, c in ipairs(cands or {}) do
+		if c.cost ~= nil then
+			if c.kind == "outpost" then
+				if c.cost < outCost then
+					outBest, outCost = i, c.cost
+				end
+			elseif c.cost < laneCost then
+				laneBest, laneCost = i, c.cost
+			end
+		end
+	end
+	if outBest ~= nil and outCost + PushRules.WINDOW_TP_OUTPOST_MARGIN < laneCost then
+		return outBest, "outpost"
+	end
+	if laneBest ~= nil then
+		return laneBest, "lane"
+	end
+	return outBest, outBest ~= nil and "outpost" or nil
+end
+function PushRules.WindowTpDecision(walkSecs, tpSecs)
+	if walkSecs == nil or tpSecs == nil then
+		return "walk"
+	end
+	if tpSecs + PushRules.WINDOW_TP_MIN_SAVE <= walkSecs then
+		return "faster"
+	end
+	return "walk"
+end
+-- Barracks names (live game 190, 59:00): the unit names are npc_dota_badguys_range_rax_mid and
+-- npc_dota_badguys_melee_rax_mid ("range", not "ranged"). push.lua matched "ranged", so a ranged barracks fell to the
+-- default building cost 2 and a T4 (1.8) beat it: Sniper and Drow Ranger hit badguys_tower4 at 59:47 while
+-- badguys_range_rax_mid stood (`step=hit-target target=badguys_tower4`).
+function PushRules.IsRangedBarracksName(name)
+	return type(name) == "string"
+		and string.find(name, "rax", 1, true) ~= nil
+		and string.find(name, "range", 1, true) ~= nil
+end
+function PushRules.IsMeleeBarracksName(name)
+	return type(name) == "string"
+		and string.find(name, "rax", 1, true) ~= nil
+		and string.find(name, "melee", 1, true) ~= nil
+end
 -- The group's time to a target: the mean RouteEta over `members` ({ x =, y =, speed = }), and how many of them take the
 -- TP route. 0, 0 with no member.
 function PushRules.GroupRouteEta(members, x, y, tpDist)

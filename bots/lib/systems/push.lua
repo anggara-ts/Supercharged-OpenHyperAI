@@ -1720,6 +1720,83 @@ local function WindowLane(bot, lane, adv)
 	Push.DeadHgWindowCheck(adv, bot)
 	return adv.lane
 end
+-- The walk between two points for a push on `lane` (live game 190, PushRules.LanePathCost): to the lane, along it
+-- (the lane's length between their amounts), and off it again. Falls back to the straight line when the lane read
+-- fails. The lane's length from its start is read once per lane (map geometry, LANE_STEPS points).
+Push.LANE_STEPS = 50
+Push.laneLength = {}
+function Push.LaneLengthAt(lane, amount)
+	local cum = Push.laneLength[lane]
+	if cum == nil then
+		cum = { [0] = 0 }
+		local prev = GetLocationAlongLane(lane, 0)
+		for i = 1, Push.LANE_STEPS do
+			local point = GetLocationAlongLane(lane, i / Push.LANE_STEPS)
+			cum[i] = cum[i - 1] + Fu.GetLocationToLocationDistance(prev, point)
+			prev = point
+		end
+		Push.laneLength[lane] = cum
+	end
+	local x = math.max(0, math.min(1, amount)) * Push.LANE_STEPS
+	local i = math.min(Push.LANE_STEPS - 1, math.floor(x))
+	return cum[i] + (cum[i + 1] - cum[i]) * (x - i)
+end
+function Push.LanePathDist(lane, from, to)
+	local okA, a = pcall(GetAmountAlongLane, lane, from)
+	local okB, b = pcall(GetAmountAlongLane, lane, to)
+	if not okA or not okB or a == nil or b == nil or a.amount == nil or b.amount == nil then
+		return Fu.GetLocationToLocationDistance(from, to)
+	end
+	local along = math.abs(Push.LaneLengthAt(lane, b.amount) - Push.LaneLengthAt(lane, a.amount))
+	return PushRules.LanePathCost(a.distance, along, b.distance)
+end
+-- The window TP's landing for a building on `lane` (live game 190, 58:50: from our base to the south outpost for the
+-- mid ranged barracks, then a walk back to the mid lane). Fu.GetNearbyLocationToTp scored our spots by the straight
+-- line; here each spot (575 toward the target from every live tower of ours, our outposts that are safe as there, the
+-- fountain) is scored by Push.LanePathDist, and an outpost needs to beat the best lane spot by a margin
+-- (PushRules.WindowTpLandingPick). Returns the landing, its lane path to the target and a name for the log; nil when
+-- the target is by our fountain.
+function Push.WindowTpSpot(location, lane)
+	local team = GetTeam()
+	local fountain = Fu.GetTeamFountain()
+	if Fu.GetLocationToLocationDistance(location, fountain) <= 2500 then
+		return nil
+	end
+	local cands = {}
+	local function add(kind, landing, name)
+		cands[#cands + 1] =
+			{ kind = kind, landing = landing, name = name, cost = Push.LanePathDist(lane, landing, location) }
+	end
+	for towerId = 0, 10 do
+		local tower = GetTower(team, towerId)
+		if tower ~= nil and tower:IsAlive() then
+			add(
+				"tower",
+				Fu.GetLocationTowardDistanceLocation(tower, location, 575),
+				(string.gsub(tower:GetUnitName(), "npc_dota_", ""))
+			)
+		end
+	end
+	for _, watchTower in pairs(Fu.Site.GetAllWatchTower() or {}) do
+		if
+			watchTower ~= nil
+			and watchTower:GetTeam() == team
+			and (
+				not Fu.IsEnemyHeroAroundLocation(watchTower:GetLocation(), 600)
+				or Fu.IsAllyHeroAroundLocation(watchTower:GetLocation(), 600)
+			)
+		then
+			add("outpost", Fu.GetLocationTowardDistanceLocation(watchTower, location, 575), "outpost")
+		end
+	end
+	add("fountain", fountain, "fountain")
+	local index = PushRules.WindowTpLandingPick(cands)
+	local pick = index ~= nil and cands[index] or nil
+	if pick == nil then
+		return nil
+	end
+	return pick.landing, pick.cost, pick.name
+end
 -- The window's lane by the clock (PushRules.WindowReachLane, #12 game 132 t=2169-2218: a wipe window picked Dire's top
 -- T2 about 10,800 from our heroes at our top T3, and no building took a hit). Every lane's next building gets the group's
 -- time to it, walking or by TP from our nearest TP spot to it (PushRules.GroupRouteEta); a pick that does not fit the
@@ -1743,17 +1820,19 @@ function Push.WindowReachPick(adv, pick, bot)
 		local building = getLaneTargetBuilding(lane)
 		if Push.IsBuildingStanding(building) then
 			local location = building:GetLocation()
-			local tpTo = Fu.GetNearbyLocationToTp(location)
-			local tpDist = tpTo ~= nil and Fu.GetLocationToLocationDistance(tpTo, location) or nil
+			-- The landing by the lane path (live game 190); GroupRouteEta multiplies by WINDOW_PATH_FACTOR, so the path
+			-- goes in divided by it.
+			local tpTo, tpPath, tpName = Push.WindowTpSpot(location, lane)
+			local tpDist = tpPath ~= nil and tpPath / PushRules.WINDOW_PATH_FACTOR or nil
 			local eta, tpCount = PushRules.GroupRouteEta(group.members, location.x, location.y, tpDist)
-			lanes[lane] = { eta = eta, tp = tpCount > 0, tpTo = tpTo }
+			lanes[lane] = { eta = eta, tp = tpCount > 0, tpTo = tpTo, tpPath = tpPath, tpName = tpName }
 			parts[#parts + 1] = string.format("%d:%.0f%s", lane, eta, tpCount > 0 and "tp" or "")
 		end
 	end
 	local reach, why = PushRules.WindowReachLane({ pick = pick, left = left, lanes = lanes })
 	local info = lanes[reach]
 	if info ~= nil then
-		adv.reach = { lane = reach, tp = info.tp, tpTo = info.tpTo }
+		adv.reach = { lane = reach, tp = info.tp, tpTo = info.tpTo, tpPath = info.tpPath, tpName = info.tpName }
 	end
 	-- One line per change of pick / lane / why in this window (game 136: 3146 identical lines, 42-51 per second
 	-- from t=2766, because every caller printed).
@@ -1793,31 +1872,41 @@ function Push.WindowTpTick(bot, lane, now)
 		return false
 	end
 	local location = target:GetLocation()
-	local walkDist = GetUnitToLocationDistance(bot, location)
-	local tpDist = Fu.GetLocationToLocationDistance(reach.tpTo, location)
-	local speed = bot:GetCurrentMovementSpeed()
-	local tpEta, route = PushRules.RouteEta(walkDist, tpDist, speed)
-	if route ~= "tp" then
-		return false
-	end
-	bot._windowTp = { at = now, lane = lane, to = reach.tpTo }
-	if now >= (bot._windowTpLogAt or -999) and not Fu.IsMeepoClone(bot) then
-		bot._windowTpLogAt = now + 10
+	-- Both routes by the lane path (live game 190): the bot's walk along the lane, and the TP (channel and cast) plus the
+	-- landing's walk. The TP only when it saves WINDOW_TP_MIN_SAVE seconds (PushRules.WindowTpDecision).
+	local pace = math.max(200, bot:GetCurrentMovementSpeed() or 0)
+	local walkPath = Push.LanePathDist(lane, bot:GetLocation(), location)
+	local tpPath = reach.tpPath or Fu.GetLocationToLocationDistance(reach.tpTo, location) * PushRules.WINDOW_PATH_FACTOR
+	local walkSecs = math.max(0, walkPath - PushRules.GROUP_ETA_REACH) / pace
+	local tpSecs = PushRules.TP_CHANNEL_SECONDS
+		+ PushRules.WINDOW_TP_EXTRA
+		+ math.max(0, tpPath - PushRules.GROUP_ETA_REACH) / pace
+	local decision = PushRules.WindowTpDecision(walkSecs, tpSecs)
+	-- [SHy-PUSH] window-tp pick= why=faster|walk walkSecs= tpSecs= lane= to= hp= : at most every 10s per bot, and on a
+	-- change of the decision.
+	if (now >= (bot._windowTpLogAt or -999) or bot._windowTpLogWhy ~= decision) and not Fu.IsMeepoClone(bot) then
+		bot._windowTpLogAt, bot._windowTpLogWhy = now + 10, decision
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s window-tp lane=%s to=%.0f,%.0f walk=%.0f tp=%.0f hp=%.2f",
+				"[SHy-PUSH] t=%.0f %s window-tp pick=%s why=%s walkSecs=%.0f tpSecs=%.0f lane=%s to=%.0f,%.0f hp=%.2f",
 				now,
 				ShortHeroName(bot),
+				tostring(reach.tpName or "-"),
+				decision,
+				walkSecs,
+				tpSecs,
 				tostring(lane),
 				reach.tpTo.x,
 				reach.tpTo.y,
-				math.max(0, walkDist * PushRules.WINDOW_PATH_FACTOR - PushRules.GROUP_ETA_REACH) / math.max(200, speed),
-				tpEta,
 				Fu.GetHP(bot)
 			)
 		)
 	end
+	if decision ~= "faster" then
+		return false
+	end
+	bot._windowTp = { at = now, lane = lane, to = reach.tpTo }
 	return true
 end
 -- The wipe's TP hold for this bot (PushRules.WipeTpHold): within reach of our lane front, unless that front is in our
@@ -5825,8 +5914,9 @@ end
 local function isMeleeBarracks(unit)
 	return isBarracks(unit) and not not unit and stringIncludes(unit:GetUnitName(), "melee")
 end
+-- The unit name is npc_dota_badguys_range_rax_mid: "range", not "ranged" (live game 190, PushRules.IsRangedBarracksName).
 local function isRangedBarracks(unit)
-	return isBarracks(unit) and not not unit and stringIncludes(unit:GetUnitName(), "ranged")
+	return unit ~= nil and PushRules.IsRangedBarracksName(unit:GetUnitName())
 end
 local function isExposedMeleeBarracks(unit)
 	if not isMeleeBarracks(unit) then
@@ -6232,6 +6322,61 @@ function Push.LogBaseFirst(bot, building, cost)
 		)
 	)
 end
+-- [SHy-PUSH] base-target-pick target= why=rax-first|t4-only|base-first lane= cost= dist= (live game 190, 59:00: Sniper
+-- and Drow Ranger hit badguys_tower4 while badguys_range_rax_mid stood, from the "ranged" name match fixed above).
+-- Printed when a push picks between a T4 and a standing barracks: a barracks while a T4 is in reach (rax-first), a T4
+-- while a barracks stands out of reach (t4-only), or a T4 by base-first's cost (base-first). On a change per bot, else
+-- at most every 10s.
+function Push.LogBaseTargetPick(bot, lane, building, cost)
+	if building == nil or Fu.IsMeepoClone(bot) then
+		return
+	end
+	local enemyTeam = GetOpposingTeam()
+	local why = nil
+	if isBaseTower(building) then
+		local raxStanding = false
+		for barracksId = 0, 5 do
+			local barracks = GetBarracks(enemyTeam, barracksId)
+			if barracks ~= nil and barracks:IsAlive() then
+				raxStanding = true
+				break
+			end
+		end
+		if raxStanding then
+			why = cost < baseTowerCost and "base-first" or "t4-only"
+		end
+	elseif isBarracks(building) then
+		for _, towerId in ipairs({ Tower.Base1, Tower.Base2 }) do
+			local t4 = GetTower(enemyTeam, towerId)
+			if t4 ~= nil and t4:IsAlive() and GetUnitToUnitDistance(bot, t4) <= maxTargetDistance then
+				why = "rax-first"
+				break
+			end
+		end
+	end
+	if why == nil then
+		return
+	end
+	local key = tostring(building:GetUnitName()) .. ":" .. why
+	local now = DotaTime()
+	if bot._baseTargetPickKey == key and now < (bot._baseTargetPickAt or -999) then
+		return
+	end
+	bot._baseTargetPickKey, bot._baseTargetPickAt = key, now + 10
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s base-target-pick target=%s why=%s lane=%s cost=%.2f dist=%d",
+			now,
+			ShortHeroName(bot),
+			(string.gsub(building:GetUnitName(), "npc_dota_", "")),
+			why,
+			tostring(lane),
+			cost or -1,
+			GetUnitToUnitDistance(bot, building)
+		)
+	)
+end
 local function pickPushTarget(bot, lane, targetLocation)
 	-- Keeps the team's building damage read for the base-first check (#316); at most every 0.5s per team.
 	Push.SampleBuildingDamage(DotaTime())
@@ -6309,6 +6454,9 @@ local function pickPushTarget(bot, lane, targetLocation)
 	end
 	if bestBuilding ~= nil and fortPassWhy ~= nil and fortPassWhy ~= "fort" then
 		Push.LogFortWindow(bot, fortPassWhy, bestBuilding, windowFort)
+	end
+	if bestBuilding ~= nil then
+		Push.LogBaseTargetPick(bot, lane, bestBuilding, bestCost)
 	end
 	if lockedTarget and isAttackableBuilding(lockedTarget) then
 		if bestBuilding and bestCost + switchTargetMargin < lockedCost then
@@ -8817,7 +8965,7 @@ function Push.FindBestHGTarget(bot, maxDistance, targetLocation)
 		return stringIncludes(building:GetUnitName(), "melee")
 	end
 	local function isRanged(building)
-		return stringIncludes(building:GetUnitName(), "ranged")
+		return PushRules.IsRangedBarracksName(building:GetUnitName())
 	end
 	local function isTier3Tower(building)
 		return building == GetTower(gameState.enemyTeam, Tower.Top3)
