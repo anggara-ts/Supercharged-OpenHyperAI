@@ -215,6 +215,82 @@ function RetreatRules.RoshanLeaveApplies(nearPit, roshanAlive, sinceFight, latch
 	return false, "not-in-fight"
 end
 
+-- A TP home under a death-preventing buff (#375): Shallow Grave (the bot can't drop below 1 HP) or False Promise
+-- (damage is held until it ends). Game 119 11:17 and the 7132d75 game 69:44: Dazzle graved himself, every retreat
+-- TP gate measured his HP loss as if he could die (`tp-skip why=dies ttd=1.2` with 5s of grave left) and his TP went
+-- out with ~1s of grave left, so he died in the channel. The time to die under the buff is the buff's time left.
+-- Game data (scripts/npc/heroes, 2026-12-11): dazzle_shallow_grave duration 4/4.5/5/5.5 (+1 talent), cast point 0.3;
+-- oracle_false_promise duration 7/8.5/10 (+1.5 talent), cast point 0.3; items.txt item_tpscroll AbilityChannelTime
+-- 3.0, DOTA_ABILITY_BEHAVIOR_ROOT_DISABLES (a root stops it as well as a stun).
+-- Unverified: whether a hero that TPs home under False Promise lives through the held damage when it ends (it gets
+-- the fountain's regen, doubled by heal_amp_pct 100, for the time left after the channel).
+
+-- Seconds of the buff left. ownUntil: the end the caster noted when the bot cast it on itself (DotaTime() + cast point
+-- + duration, Fu.NoteSaveCast); modLeft: the modifier's remaining time (0 when unread). The caller passes these only
+-- while the bot has the modifier. Both known: the smaller (a noted order may have landed later than noted).
+function RetreatRules.SaveBuffLeft(now, ownUntil, modLeft)
+	local own = ownUntil ~= nil and ownUntil - now or 0
+	local mod = modLeft or 0
+	if own > 0 and mod > 0 then
+		return math.min(own, mod)
+	end
+	return math.max(own, mod, 0)
+end
+
+-- Who leaves under the buff (maintainer, 2026-12-13: "huskar that is committing and being graved is the good combo.
+-- huskar can't die when passive bonus is max"). Only a hero that cast the save on itself, or one that was already
+-- retreating when the buff landed, TPs home; a hero fighting under an ally's grave keeps fighting.
+-- Retreating at the landing: retreat was the active mode, or the retreat desire was at least GRAVE_RETREAT_DESIRE
+-- within GRAVE_RETREAT_WINDOW seconds before the modifier was first seen (highAt: the last time it was; nil: never).
+-- Decided once when the modifier is first seen (Fu.NoteSaveLanding), so the mode change the buff causes (retreat
+-- switches off under a grave) doesn't flip it.
+RetreatRules.GRAVE_RETREAT_DESIRE = 0.9
+RetreatRules.GRAVE_RETREAT_WINDOW = 1.0
+function RetreatRules.RetreatingAtLanding(retreatActive, now, highAt)
+	if retreatActive then
+		return true
+	end
+	return highAt ~= nil and now - highAt <= RetreatRules.GRAVE_RETREAT_WINDOW
+end
+
+-- TP home now? Only while the buff covers the whole channel, so the bot can't die before it lands; then the usual
+-- TP gates (enemies near, allies fighting, the HP-loss death check, retreat mode) do not apply.
+--   left      seconds of the buff left (0: no buff, no answer); channel: the TP channel (3s)
+--   ttd       seconds until the bot reaches 0 HP at its HP loss rate (math.huge when it is not losing HP)
+--   hp        HP ratio; homeDist: distance from the fountain
+--   disabled  stunned, hexed, rooted or channeling: the TP can't be cast (or would end its own channel)
+--   selfCast  the bot cast the save on itself (its own note, Fu.NoteSaveCast, is still running)
+--   leaving   it was retreating when the buff landed (RetreatRules.RetreatingAtLanding)
+-- Returns: tp, why (nil when there is no buff).
+RetreatRules.GRAVE_TP_MARGIN = 0.5
+RetreatRules.GRAVE_TP_HP = 0.35
+RetreatRules.GRAVE_TP_HOME = 2500
+function RetreatRules.GraveTp(left, channel, ttd, hp, homeDist, disabled, selfCast, leaving)
+	if left == nil or left <= 0 then
+		return false, nil
+	end
+	if not selfCast and not leaving then
+		return false, "grave-fight"
+	end
+	if disabled then
+		return false, "grave-disabled"
+	end
+	if left < channel + RetreatRules.GRAVE_TP_MARGIN then
+		return false, "grave-short"
+	end
+	if homeDist < RetreatRules.GRAVE_TP_HOME then
+		return false, "grave-home"
+	end
+	-- Losing HP fast enough to sit at the floor before the buff ends: dead when it ends unless it leaves.
+	if ttd ~= nil and ttd <= left then
+		return true, "dies"
+	end
+	if hp <= RetreatRules.GRAVE_TP_HP then
+		return true, "low-hp"
+	end
+	return false, "grave-safe"
+end
+
 -- Would the bot die before its finishing hit lands? Then the retreat rules give no "finish the kill" exemption.
 -- Game 064, 22:23: Alchemist at 18% HP with 5 enemy heroes on him stayed in the creep wave because an enemy near him
 -- was one hit from death (creep-low-skip why=finish), and died the same second.

@@ -217,6 +217,8 @@ local function Cast(bot, option, target, enemies)
 	local ability, spec = option.ability, option.spec
 	if spec.cast == "self" then
 		bot:Action_UseAbilityOnEntity(ability, bot)
+		-- #375: a self Shallow Grave / False Promise notes its end for the TP home under it.
+		pcall(Fu.NoteSaveCast, bot, ability, bot)
 	elseif spec.cast == "unit" then
 		bot:Action_UseAbilityOnEntity(ability, target)
 	elseif spec.cast == "point" then
@@ -317,7 +319,9 @@ function LastWill.Think(bot)
 			LogNone(bot, now, "channel", state, list)
 			return false
 		end
-		if not Rules.TpBreak(ttd, tpLeft) then
+		-- #375: under Shallow Grave / False Promise the bot lives at least as long as the buff (the TP home under it,
+		-- Usage.GraveTp, is not broken for a disable such as Oracle's Fate's Edict).
+		if not Rules.TpBreak(math.max(ttd, Fu.SaveBuffLeft(bot)), tpLeft) then
 			LogNone(bot, now, "tp-lands", state, list)
 			return false
 		end
