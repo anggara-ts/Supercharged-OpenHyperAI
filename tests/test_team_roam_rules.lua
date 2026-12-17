@@ -243,6 +243,20 @@ T.test("team roam rules: HP lost in the last second", function()
 	T.eq(R.RecentLoss({ { t = 9.5, hp = 800 }, { t = 10, hp = 850 } }, 10), 0, "healed")
 end)
 
+T.test("team roam rules: the laner skips count in other modes near the lane front (#71, live game 187)", function()
+	local R = rules()
+	T.eq(R.LanerActive(true, false, nil), true, "the laning mode")
+	T.eq(R.LanerActive(false, true, 600), true, "live game 187 1:20: the rune mode in his lane")
+	T.eq(R.LanerActive(false, true, 1700), false, "far from the lane front")
+	T.eq(R.LanerActive(false, false, 300), false, "after the laning phase")
+	T.eq(R.LanerActive(false, true, nil), false, "no lane front")
+	T.eq(
+		R.NewHitSkipWhy("snipe", -419, {}, false, { laning = R.LanerActive(false, true, 600), ranged = true }),
+		"ranged-laner",
+		"the t=80 snipe in the rune mode"
+	)
+end)
+
 T.test("team roam rules: no snipe for a ranged laner, none during the no-wave back-off (#71, game 186)", function()
 	local R = rules()
 	-- Game 186: Sniper's snipes in range (gap -181..-418) started 6 deep orders; 8:19 a snipe right after no-wave-back.

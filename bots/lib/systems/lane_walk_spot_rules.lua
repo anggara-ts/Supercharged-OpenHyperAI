@@ -112,7 +112,10 @@ end
 -- Game 186: 6 of the 15 Sniper orders before 10:00 that started more than 250 inside his range came after a
 -- `wait-still`: the creep fight drifted onto him while he stood. The step-back holds WAIT_BACK_HOLD s, so the wait
 -- spot does not walk him straight back in; the last-hit and deny orders still go out during it.
-WalkSpotRules.WAIT_BACK = 250
+-- Live game 187 (0:40, maintainer: "as if he's hitting from half range"): with range - 250 the step-back started only
+-- at creep-dist 288 / 291 / 189 (range 550), about half his range. Now range - 120 (430 at 550, 590 at 710), to the
+-- range - 50 spot: 70 of slack, and the 1.5 s hold keeps it from flickering.
+WalkSpotRules.WAIT_BACK = 120
 WalkSpotRules.WAIT_BACK_HOLD = 1.5
 function WalkSpotRules.WaitBack(attackRange, nearestDist)
 	if not WalkSpotRules.Applies(attackRange) or nearestDist == nil then

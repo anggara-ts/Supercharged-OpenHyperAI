@@ -484,8 +484,16 @@ function X.Think(bot)
 				and not lhState.creep:IsNull()
 				and lhState.creep:IsAlive()
 			-- A ranged laner, and the no-wave back-off (bot._noWave, lane_no_wave.lua #387; nil without it): #71 game 186.
+			-- In the laning phase other modes near the lane front count too (rune, team roam; live game 187).
+			local frontDist = nil
+			if not laning and bot.isInLanePhase == true and type(GetLaneFrontLocation) == "function" then
+				local front = GetLaneFrontLocation(GetTeam(), bot:GetAssignedLane(), 0)
+				if front ~= nil then
+					frontDist = GetUnitToLocationDistance(bot, front)
+				end
+			end
 			local laner = {
-				laning = laning,
+				laning = Rules.LanerActive(laning, bot.isInLanePhase == true, frontDist),
 				ranged = bot:GetAttackRange() > Rules.RANGED_LANER,
 				backingOff = bot._noWave ~= nil,
 			}

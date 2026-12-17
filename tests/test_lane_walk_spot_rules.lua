@@ -94,15 +94,21 @@ T.test("walk spot: the walk until within reach on the way to the spot", function
 	T.near(R.WalkToReach({ x = -1000, y = 0 }, { x = -1000, y = 100 }, creep, 600), 100, 0.01, "never enters")
 end)
 
-T.test("walk spot rules: a ranged laner steps back when a creep comes within range - 250 (#71, game 186)", function()
-	local R = rules()
-	T.eq(R.WaitBack(710, 328), true, "game 186 t=445: a creep 328 away, range 710")
-	T.eq(R.WaitBack(710, 500), false, "460 is range - 250: 500 is fine")
-	T.eq(R.WaitBack(710, 459), true, "just inside range - 250")
-	T.eq(R.WaitBack(150, 50), false, "melee laners keep their spot")
-	T.eq(R.WaitBack(710, nil), false, "no enemy creep")
-	-- The spot it steps to: range - 50 from the creep, away from it.
-	local spot = R.Spot({ x = 0, y = 0 }, { x = 328, y = 0 }, 710, {}, { x = 2000, y = 0 })
-	T.near(dist(spot, { x = 0, y = 0 }), 660, 1, "range - 50 from the creep")
-	T.ok(spot.x > 328, "farther from the creep than before")
-end)
+T.test(
+	"walk spot rules: a ranged laner steps back when a creep comes within range - 120 (#71, games 186-187)",
+	function()
+		local R = rules()
+		T.eq(R.WaitBack(710, 328), true, "game 186 t=445: a creep 328 away, range 710")
+		T.eq(R.WaitBack(550, 288), true, "live game 187 t=30: 288 away, range 550")
+		T.eq(R.WaitBack(550, 420), true, "live game 187: 420 is inside range - 120 (430)")
+		T.eq(R.WaitBack(550, 470), false, "470 is fine at range 550")
+		T.eq(R.WaitBack(710, 600), false, "590 is range - 120: 600 is fine")
+		T.eq(R.WaitBack(710, 589), true, "just inside range - 120")
+		T.eq(R.WaitBack(150, 50), false, "melee laners keep their spot")
+		T.eq(R.WaitBack(710, nil), false, "no enemy creep")
+		-- The spot it steps to: range - 50 from the creep, away from it.
+		local spot = R.Spot({ x = 0, y = 0 }, { x = 328, y = 0 }, 710, {}, { x = 2000, y = 0 })
+		T.near(dist(spot, { x = 0, y = 0 }), 660, 1, "range - 50 from the creep")
+		T.ok(spot.x > 328, "farther from the creep than before")
+	end
+)

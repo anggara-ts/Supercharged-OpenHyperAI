@@ -275,13 +275,24 @@ end
 --   no-wave back-off walks it out of the enemy creeps' reach: bot._noWave of lane_no_wave.lua, #387) }.
 -- no-wave-back: no snipe while the back-off runs (#71, game 186 8:19: Sniper's `no-wave-back wave=none` at t=493, then
 --   `overlay-hit rule=snipe ... gap=-181` at t=494 put him back on the enemy wave; dead at t=499).
--- ranged-laner: no snipe at all for a ranged laner in the laning mode, in range too (#71, game 186: 6 of the 15 Sniper
+-- ranged-laner: no snipe at all for a ranged laner while LanerActive (the laning mode, or near its lane front in the
+--   laning phase), in range too (#71, game 186: 6 of the 15 Sniper
 --   orders before 10:00 that started more than 250 inside his range came right after an `overlay-hit rule=snipe`, gap
 --   -181..-418: the snipe hits from wherever he stands, the laning last-hit picks keep him at the range edge). The
 --   laning mode's own scan and timing take that creep.
 Rules.HUNT_GAP_MAX = 300
 Rules.ALLY_FIRST_RADIUS = 700
 Rules.RANGED_LANER = 300
+-- Whether the laner skips count this think (laner.laning). The laning mode, or any other mode (rune, team roam, ...)
+-- in the laning phase while the bot is within LANER_FRONT_RADIUS of its lane front. Live game 187 at 1:20: Sniper in
+-- the rune mode, still in his lane, took `overlay-hit rule=snipe ... mode=rune dist=132 gap=-419`.
+Rules.LANER_FRONT_RADIUS = 1600
+function Rules.LanerActive(laningMode, laningPhase, frontDist)
+	if laningMode then
+		return true
+	end
+	return laningPhase == true and frontDist ~= nil and frontDist <= Rules.LANER_FRONT_RADIUS
+end
 function Rules.NewHitSkipWhy(rule, gap, allyGaps, laningOwns, laner)
 	if type(rule) == "string" and string.sub(rule, 1, 5) == "hunt-" and gap > Rules.HUNT_GAP_MAX then
 		return "far"
