@@ -29,6 +29,11 @@
 --   the hold: mode= names it), time (the 20 s guard).
 --   Game 186: trade-lost (the bot lost 0.15 more HP ratio than the target) and hp (under 50% with two enemy heroes
 --   by the bot); LaneHarassRules.EngageStop.
+--   Live game 187: pushed-out (the pushed-lane outing holds the core) and tower (the target or our attack spot in an
+--   enemy tower's zone, no grace: a hero hit from there draws the tower; kill exception in lane_tower_reach.lua), both
+--   read by Watch (LaneHarassRules.EngageWatchStop), so they hold while another step owns the laning Think.
+-- [SHy-HARASS] engage-idle target= dist= range= since= hits=
+--   once per engage: the target in reach and no attack order from the engage for 1.5 s (live game 187).
 --   enemyCreeps= start= low=: the enemy lane creeps within 800 of the target at the last look / the start / the fewest
 --   since; ownCreeps= src=: our lane creeps within 700 of the target or of the bot at the last look and where they
 --   stood (target / bot / split / none). would=: the old stops that would have ended it and when (creeps@1.2,wave@3.0;
@@ -52,6 +57,8 @@ local LaneHarassRules = require(GetScriptDirectory() .. "/lib/systems/lane_haras
 local LastHitTiming = require(GetScriptDirectory() .. "/lib/systems/last_hit_timing")
 local EngageDisable = require(GetScriptDirectory() .. "/lib/systems/lane_engage_disable")
 local CoverCount = require(GetScriptDirectory() .. "/lib/systems/lane_cover_count")
+-- Live game 187: no hero attack that would draw an enemy tower (lane_tower_reach.lua, with its kill exception).
+local TowerReach = require(GetScriptDirectory() .. "/lib/systems/lane_tower_reach")
 
 local X = {}
 
@@ -67,6 +74,8 @@ local BACKUP_TARGET_RADIUS = 1200
 -- A hero this close to one of our towers counts as under it (the tower's attack range plus this margin).
 local OWN_TOWER_MARGIN = 100
 local SKIP_LOG_GAP = 10
+-- Live game 187: the engage's tower read runs this often (seconds) from Watch.
+local TOWER_LOOK = 0.2
 
 local function isLaneCreep(unit)
 	local name = unit:GetUnitName() or ""
@@ -420,6 +429,7 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 		-- One disable on him first (maintainer, game 171; lane_engage_disable.lua): while it winds up, no attack order.
 		local okDisable, casting = pcall(EngageDisable.Think, bot, engage, target)
 		if okDisable and casting then
+			engage.orderAt = now
 			return true
 		end
 		if not okDisable and not engage.disableErr then
@@ -434,6 +444,7 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 			)
 		end
 		bot:Action_AttackUnit(target, true)
+		engage.orderAt = now
 		return true
 	end
 	local best, bestState, skipWhy, skipTarget, skipState = nil, nil, nil, nil, nil
@@ -480,6 +491,7 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 					enemies = enemies,
 					allies = allies,
 					safeTarget = safeToHarass(enemyHero),
+					towerNear = (TowerReach.HeroAttackBlocked(bot, enemyHero, attackRange)),
 					underOurTower = underOurTower(bot, enemyHero),
 					walk = math.max(0, GetUnitToUnitDistance(bot, enemyHero) - attackRange),
 					timedHit = timedHit,
@@ -552,6 +564,7 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 		lastLoc = best:GetLocation(),
 		lost = 0,
 		back = 0,
+		orderAt = now,
 	}
 	print(
 		string.format(
@@ -621,6 +634,49 @@ function X.Watch(bot)
 				finish(bot, "target")
 			end
 		end
+	else
+		X.WatchInSight(bot, engage)
+	end
+end
+
+-- Live game 187: the frame stops while the target is in sight (LaneHarassRules.EngageWatchStop), run from Watch, so they
+-- hold even when another step owns the laning Think (lane_pushed's outing ran before it at t=126-137 and the engage's
+-- own stops never ran). Also the engage-idle line: the target in reach and no attack order from the engage.
+--   [SHy-HARASS] t= <hero> engage-idle target= dist= range= since= hits=   once per engage
+function X.WatchInSight(bot, engage)
+	local now = DotaTime()
+	local target = engage.target
+	local attackRange = bot:GetAttackRange() or 0
+	local dist = GetUnitToUnitDistance(bot, target)
+	local pushed = bot._lanePushed
+	-- The tower read (several tower handles and damage reads) at most every TOWER_LOOK seconds; the frames between keep
+	-- the last answer.
+	if now >= (engage.towerLookAt or -999) then
+		engage.towerLookAt = now + TOWER_LOOK
+		engage.towerNear = (TowerReach.HeroAttackBlocked(bot, target, attackRange))
+	end
+	local why = LaneHarassRules.EngageWatchStop({
+		pushedOut = pushed ~= nil and now - (pushed.seenAt or -999) <= 2,
+		towerNear = engage.towerNear,
+	})
+	if why ~= nil then
+		finish(bot, why)
+		return
+	end
+	if not engage.idleLogged and LaneHarassRules.EngageIdle(dist, attackRange, now - (engage.orderAt or engage.at)) then
+		engage.idleLogged = true
+		print(
+			string.format(
+				"[SHy-HARASS] t=%.0f %s engage-idle target=%s dist=%d range=%d since=%.1f hits=%d",
+				now,
+				shortName(bot),
+				engage.targetName,
+				dist,
+				attackRange,
+				now - (engage.orderAt or engage.at),
+				engage.hits
+			)
+		)
 	end
 end
 

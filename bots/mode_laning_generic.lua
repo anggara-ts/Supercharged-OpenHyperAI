@@ -205,6 +205,10 @@ end
 -- "toward our fountain", and holds that walk for 1s; for 3s after, the wait spot and the tower hit don't walk it back in.
 -- [SHy-LANE] tower-exit why= hp= heroes= gap= (nearest enemy hero: distance minus his attack range), at most every 3s
 -- or when why= changes.
+-- Live game 187: no idle stand inside, also with no enemy hero near (LaneTowerRules.IdleAct): a timed last hit goes
+-- on; else, with 2+ of our creeps holding the tower and it shooting one, the bot hits the tower; else it walks out.
+-- [SHy-LANE] tower-idle act=hit|exit why= holders= hp= heroes= tower= (stays ExitReason allowed), every 3s or on change
+-- [SHy-LANE] tower-idle act=kill (lane_tower_reach.lua): a hero that dies to our next 2 hits keeps laning on
 local function TowerExit()
 	local now = DotaTime()
 	if bot._towerExitUntil ~= nil and now < bot._towerExitUntil and bot._towerExitTo ~= nil then
@@ -238,9 +242,66 @@ local function TowerExit()
 				local target = tower:GetAttackTarget()
 				local towerOnMe = target == bot
 				local towerOnCreep = Fu.IsValid(target) and target:IsCreep()
-				local why = LaneTowerRules.ExitReason(towerOnMe, towerOnCreep, Fu.GetHP(bot), reachGap)
-				if why == nil then
+				local exitWhy = LaneTowerRules.ExitReason(towerOnMe, towerOnCreep, Fu.GetHP(bot), reachGap)
+				-- Live game 187 (maintainer: "attacking hero would aggro tower to him. it's better to attack the tower, or
+				-- walk back outside tower range for safety, not standing still inside"): no idle stand in here
+				-- (LaneTowerRules.IdleAct). A hero that dies to our next 2 hits while we survive the tower first
+				-- (lane_tower_reach.lua KillOk, tower-idle act=kill): laning goes on and may take him.
+				bot._inEnemyTowerReachAt = now
+				local TowerReach = require(GetScriptDirectory() .. "/lib/systems/lane_tower_reach")
+				local attackRange = bot:GetAttackRange() or 0
+				for _, enemyHero in pairs(nearbyEnemies or {}) do
+					if
+						Fu.IsValidHero(enemyHero)
+						and not Fu.IsSuspiciousIllusion(enemyHero)
+						and GetUnitToUnitDistance(bot, enemyHero) <= attackRange + 100
+						and TowerReach.KillOk(bot, enemyHero, tower)
+					then
+						return false
+					end
+				end
+				-- holders: our lane creeps in the tower's reach; switching: its creep dies to its next shot; busy: a
+				-- timed last hit or deny under way (laning takes it).
+				local holders = 0
+				for _, creep in pairs(bot:GetNearbyLaneCreeps(1600, false) or {}) do
+					if Fu.IsValid(creep) and GetUnitToUnitDistance(creep, tower) <= reach then
+						holders = holders + 1
+					end
+				end
+				local switching = towerOnCreep and target:GetHealth() <= (tower:GetAttackDamage() or 0)
+				local busy = Fu.IsValid(LastHitTiming.TimedHit(bot))
+				local act, why = LaneTowerRules.IdleAct(exitWhy, towerOnMe, busy, towerOnCreep, holders, switching)
+				if
+					act ~= nil
+					and exitWhy == nil
+					and (now >= (bot._towerIdleLogAt or -999) or bot._towerIdleAct ~= act)
+				then
+					bot._towerIdleLogAt = now + 3
+					bot._towerIdleAct = act
+					pcall(
+						print,
+						string.format(
+							"[SHy-LANE] t=%.0f %s tower-idle act=%s why=%s holders=%d hp=%.2f heroes=%d tower=%s",
+							now,
+							(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+							act,
+							why,
+							holders,
+							Fu.GetHP(bot),
+							heroes,
+							(string.gsub(tower:GetUnitName(), "npc_dota_", ""))
+						)
+					)
+				end
+				if act == nil then
 					return false
+				end
+				if act == "hit" then
+					LastHitTiming.Clear(bot)
+					if bot:GetAttackTarget() ~= tower then
+						bot:Action_AttackUnit(tower, true)
+					end
+					return true
 				end
 				local towerLoc = tower:GetLocation()
 				local away = (bot:GetLocation() - towerLoc):Normalized()
@@ -266,7 +327,7 @@ local function TowerExit()
 							why,
 							Fu.GetHP(bot),
 							heroes,
-							math.floor(reachGap),
+							reachGap ~= nil and math.floor(reachGap) or -1,
 							math.floor(dist),
 							math.floor(reach),
 							(string.gsub(tower:GetUnitName(), "npc_dota_", ""))
@@ -1232,18 +1293,23 @@ do
 		-- Safe for harass / wave-won engage: not by the enemy T1 or a deep tower. Defined here so a running engage
 		-- can keep AttackUnit on its target before last-hit / deny / creep-aggro / tower-exit (game 109 fix below).
 		local enemyT1Harass = GetLaneT1(GetOpposingTeam(), botLane)
+		local TowerReachHarass = require(GetScriptDirectory() .. "/lib/systems/lane_tower_reach")
 		local function SafeToHarassHero(hero)
 			if not Fu.IsValidHero(hero) or not Fu.CanBeAttacked(hero) or Fu.IsSuspiciousIllusion(hero) then
 				return false
 			end
-			if
-				enemyT1Harass ~= nil
-				and enemyT1Harass:IsAlive()
-				and (
-					GetUnitToUnitDistance(bot, enemyT1Harass) < (enemyT1Harass:GetAttackRange() or 700) + 180
-					or GetUnitToUnitDistance(hero, enemyT1Harass) < (enemyT1Harass:GetAttackRange() or 700) + 250
-				)
-			then
+			if enemyT1Harass ~= nil and enemyT1Harass:IsAlive() then
+				local t1Range = enemyT1Harass:GetAttackRange() or 700
+				local nearT1 = GetUnitToUnitDistance(bot, enemyT1Harass) < t1Range + 180
+					or GetUnitToUnitDistance(hero, enemyT1Harass) < t1Range + 250
+				if nearT1 and not TowerReachHarass.KillOk(bot, hero, enemyT1Harass) then
+					return false
+				end
+			end
+			-- Live game 187: any enemy tower's zone (LaneTowerRules.Reach + EXIT_MARGIN) around the hero or the spot
+			-- we would hit him from, all three enemy T1 handles too; a hero attack there draws the tower. Kill exception:
+			-- he dies to our next 2 hits and we survive (lane_tower_reach.lua, tower-idle act=kill).
+			if TowerReachHarass.HeroAttackBlocked(bot, hero, attackRange) then
 				return false
 			end
 			-- Early game: not from or into a tier-2+ enemy tower's range (#12, game 087 0:26: Puck harassed Marci

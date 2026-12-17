@@ -345,3 +345,20 @@ T.test("wave-won engage: the laning desire is held while it runs", function()
 		"over outpost 0.60 and roam 0.61, under Valve's attack 0.63+"
 	)
 end)
+
+-- Live game 187 (2:05-2:17, mid Sniper vs MudBot's Sniper): the engage started at t=125 with the target by the Dire mid
+-- T1, and while the pushed-lane outing said act=back (t=126) the bot stood idle in the T1's range (t=132). The tower
+-- read starts no engage and ends a running one at once; the outing wins over it.
+T.test("wave-won engage: no start by an enemy tower, the outing and the tower end it (live game 187)", function()
+	local R = rules()
+	T.eq(R.EngageBlock(engageState({ towerNear = true })), "tower", "t=125: the target by the Dire mid T1")
+	T.eq(R.EngageBlock(engageState({ towerNear = false })), nil, "away from the tower: starts as before")
+	T.eq(R.EngageWatchStop({ pushedOut = true, towerNear = false }), "pushed-out", "t=126: pushed-out act=back")
+	T.eq(R.EngageWatchStop({ pushedOut = false, towerNear = true }), "tower", "t=132: in the T1's zone, no grace")
+	T.eq(R.EngageWatchStop({ pushedOut = true, towerNear = true }), "pushed-out", "the outing is named first")
+	T.eq(R.EngageWatchStop({ pushedOut = false, towerNear = false }), nil, "neither: the engage goes on")
+	-- engage-idle: the target in reach (Sniper range 550 + 150) and no attack order for 1.5 s.
+	T.eq(R.EngageIdle(600, 550, 2.0), true, "in reach, 2 s without an order")
+	T.eq(R.EngageIdle(600, 550, 1.0), false, "an order 1 s ago")
+	T.eq(R.EngageIdle(803, 550, 5.0), false, "t=125 dist=803: out of reach, walking in")
+end)

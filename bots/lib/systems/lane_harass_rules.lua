@@ -86,6 +86,23 @@ LaneHarassRules.ENGAGE_FOG_HP_DROP = 0.15
 LaneHarassRules.ENGAGE_TRADE_LOST = 0.15
 LaneHarassRules.ENGAGE_TWO_HP = 0.5
 LaneHarassRules.ENGAGE_TWO_HEROES = 2
+-- Live game 187 (maintainer, 2:15: "he is moving towards front creep meeting point, when the meeting point is behind t1";
+-- then: "the issue is not the engage stickiness, but he's standing under tower attack range. lucky there are still
+-- creeps around them. attacking hero would aggro tower to him. it's better to attack the tower, or walk back outside
+-- tower range for safety, not standing still inside"). Mid Sniper's engage on the enemy Sniper started at t=125
+-- (dist=803) with the target by the Dire mid T1 and the bot stood idle in the T1's range (t=132 in-enemy-tower
+-- towerOnMe=false target=- hp=0.83 holders=1). An attack on a hero inside a tower's range draws the tower's aggro. The
+-- pushed-out rule had already said act=back at t=126, and lane_pushed's Think runs before the laning Think, so the
+-- engage's own stops never ran. Two ends, checked every frame by X.Watch (EngageWatchStop), and a start gate
+-- (EngageBlock why=tower):
+--   pushed-out  the pushed-lane outing (lane_pushed.lua) took the core out: it wins over the engage
+--   tower       the target, or the spot we would attack him from (our attack range from him, on our side), is in an
+--               enemy tower's zone (LaneTowerRules.Reach + EXIT_MARGIN, the zone TowerExit steps out of), unless he dies
+--               to our next 2 hits and we survive (lane_tower_reach.lua, LaneTowerRules.TowerKillOk)
+-- engage-idle (a log, no end): the target in reach (our attack range + ENGAGE_REACH_PAD) and no attack order from the
+-- engage for ENGAGE_IDLE_FOR seconds. Not game-data values: 150 is the start gate's walk-in margin.
+LaneHarassRules.ENGAGE_REACH_PAD = 150
+LaneHarassRules.ENGAGE_IDLE_FOR = 1.5
 -- Read: the enemy lane creeps within ENGAGE_WAVE_RADIUS of the target rose by ENGAGE_WAVE_RISE or more over the fewest
 -- seen since the start (game 105: counted by the bot, the walk to a target behind his creeps ended 19 engages). A wave
 -- is 3 or more creeps, so a rise of 2 is half of it in and one straggler does not count.
@@ -188,7 +205,7 @@ function LaneHarassRules.EngageBlock(s)
 	if (s.targetWave or 0) > LaneHarassRules.ENGAGE_TARGET_WAVE_CREEPS then
 		return "target-wave"
 	end
-	if not s.safeTarget then
+	if not s.safeTarget or s.towerNear then
 		return "tower"
 	end
 	if s.underOurTower then
@@ -302,6 +319,25 @@ function LaneHarassRules.EngageStop(s)
 		return "time"
 	end
 	return nil
+end
+
+-- Live game 187: the frame stops of a running engage while its target is in sight (X.Watch). Returns nil to go on, else
+-- why= for engage-end. s fields: pushedOut (the pushed-lane outing holds the bot), towerNear (see above). No walk-in grace:
+-- a hit on a hero from there draws the tower.
+function LaneHarassRules.EngageWatchStop(s)
+	if s.pushedOut then
+		return "pushed-out"
+	end
+	if s.towerNear then
+		return "tower"
+	end
+	return nil
+end
+
+-- Live game 187: the target in reach (dist within our attack range + ENGAGE_REACH_PAD) and no attack order from the
+-- engage for ENGAGE_IDLE_FOR seconds (something else owns the Think).
+function LaneHarassRules.EngageIdle(dist, attackRange, sinceOrder)
+	return dist <= attackRange + LaneHarassRules.ENGAGE_REACH_PAD and sinceOrder >= LaneHarassRules.ENGAGE_IDLE_FOR
 end
 
 -- The stops from before the maintainer's 2026-12-03 decision, now only read: would= on engage-end names which of them
