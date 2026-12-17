@@ -116,4 +116,79 @@ function Rules.EscapeAim(radius, leadAlong)
 	return math.min(shift, radius - Rules.INSIDE_PAD), aim
 end
 
+-- One aim for every Shrapnel on a hero (maintainer, live game 187: "why not all sharpnel aim for escape path? except
+-- when there is team fight that hold enemies on place"; and 10:00: "sniper throw sharpnel behind enemy escape path, not
+-- in front of it so it missed": the engage's one disable put it on his spot after the cast point only, so the 9% target
+-- walked out before the damage delay). Before, the fight casts had six aims (ahead / escape / predict / toward / beyond /
+-- retreat-mid) and the engage disable its own lead. Now bots/lib/systems/sniper_shrapnel_aim.lua asks AimKind, then:
+--   held    he (or 2+ enemy heroes in the radius) is stunned, rooted, hexed, taunted, slept or channelling: on him, or on
+--           the held heroes' centre
+--   chase   he walks toward us (a chaser while we back off): along his walk, so he walks into the slow
+--   escape  otherwise (fleeing or standing): EscapeAim, toward his fountain plus his walk that way
+-- Creep, neutral, Roshan and Tormentor casts keep their own spots (aim=creeps).
+-- s: { held (he is held), heldOthers (other held enemy heroes in the radius), moved (how far he walks in the lead time),
+-- towardCos (cosine between his walk and the line to us) }.
+Rules.HELD_GROUP = 2 -- held enemy heroes in the radius that make a held cluster (him included)
+Rules.CHASE_COS = 0.5 -- his walk within 60 degrees of the line to us
+function Rules.AimKind(s)
+	local heldCount = (s.held and 1 or 0) + (s.heldOthers or 0)
+	if s.held or heldCount >= Rules.HELD_GROUP then
+		return "held"
+	end
+	if (s.moved or 0) > Rules.LEAD_MIN and (s.towardCos or -1) >= Rules.CHASE_COS then
+		return "chase"
+	end
+	return "escape"
+end
+
+-- The largest shift s (0..shift) along the unit direction dx, dy from the target with the centre within range of the bot
+-- (|target + d * s - bot| <= range, solved as s^2 + 2ps + c = 0). A target already out of range: 0 (his own spot).
+function Rules.ClampShift(target, dx, dy, shift, bot, range)
+	if bot == nil or range == nil then
+		return shift
+	end
+	local tx, ty = target.x - bot.x, target.y - bot.y
+	local p = dx * tx + dy * ty
+	local c = tx * tx + ty * ty - range * range
+	local inRange = math.huge
+	if c > 0 then
+		inRange = 0
+	elseif p * p - c >= 0 then
+		inRange = -p + math.sqrt(p * p - c)
+	end
+	return math.max(0, math.min(shift, inRange))
+end
+
+-- The centre from plain coordinates ({x, y}): kind (AimKind), target (where he stands), ahead (where he will be after the
+-- cast point and the damage delay), fountain (his team's fountain), radius, bot and range (the centre stays in range).
+-- Returns x, y, aim, shift (centre to target).
+function Rules.AimCentre(kind, target, ahead, fountain, radius, bot, range)
+	radius = radius or 400
+	if kind == "held" then
+		return target.x, target.y, "held", 0
+	end
+	if kind == "chase" then
+		local mx, my = ahead.x - target.x, ahead.y - target.y
+		local moved = math.sqrt(mx * mx + my * my)
+		if moved < 1 then
+			return target.x, target.y, "chase", 0
+		end
+		mx, my = mx / moved, my / moved
+		local shift = Rules.ClampShift(target, mx, my, math.min(moved, radius - Rules.INSIDE_PAD), bot, range)
+		return target.x + mx * shift, target.y + my * shift, "chase", shift
+	end
+	local dx, dy = fountain.x - target.x, fountain.y - target.y
+	local toFountain = math.sqrt(dx * dx + dy * dy)
+	if toFountain < 1 then
+		return target.x, target.y, "escape", 0
+	end
+	dx, dy = dx / toFountain, dy / toFountain
+	-- How much nearer his fountain the predicted spot is.
+	local ax, ay = fountain.x - ahead.x, fountain.y - ahead.y
+	local leadAlong = toFountain - math.sqrt(ax * ax + ay * ay)
+	local shift, aim = Rules.EscapeAim(radius, leadAlong)
+	shift = Rules.ClampShift(target, dx, dy, shift, bot, range)
+	return target.x + dx * shift, target.y + dy * shift, aim, shift
+end
+
 return Rules
