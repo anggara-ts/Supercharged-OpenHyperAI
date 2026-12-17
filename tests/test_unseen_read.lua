@@ -131,3 +131,28 @@ T.test("GetTarget: nil for an enemy unit, the engine value for an ally (#348)", 
 	T.eq(enemy:GetTarget(), nil, "enemy: nil")
 	T.eq(ally:GetTarget(), target, "ally: its target")
 end)
+
+-- The one-shot hull probe (#348): one [SHy-API] hull-radius line per team after 0:05, never an error.
+T.test("hull probe: one line per team after 0:05, '-' for a unit it cannot read (#348)", function()
+	load()
+	local Overrides = require(GetScriptDirectory() .. "/lib/systems/global_overrides")
+	local function probeLines()
+		local lines = {}
+		for _, line in ipairs(T.stub.printed) do
+			if string.find(line, "hull-radius team=", 1, true) then
+				lines[#lines + 1] = line
+			end
+		end
+		return lines
+	end
+	T.stub.time = 3
+	Overrides.ProbeHullRadius()
+	T.eq(#probeLines(), 0, "not before 0:05")
+	T.stub.time = 6
+	Overrides.ProbeHullRadius()
+	Overrides.ProbeHullRadius()
+	local lines = probeLines()
+	T.eq(#lines, 1, "once per team")
+	T.ok(string.find(lines[1], "rax_melee=-", 1, true) ~= nil, "no barracks handle: '-'")
+	T.ok(string.find(lines[1], "heroes=[%a_]+:24") ~= nil, "our heroes with their radius: " .. lines[1])
+end)

@@ -1214,8 +1214,8 @@ end
 -- value, and the engine is not asked. Fixed values: a tower 144 and anything else 24, worked out from the logs (game
 -- 190: 306 tower-reach lines `reach=868` = tower attack range 700 + tower radius + hero radius, with heroes at the usual
 -- hero hull 24, so 144 for the tower, the tower hull size); a barracks or the Ancient never seen also gets 144 (not
--- verified, chosen as the larger, safer reach). An unseen read prints `[SHy-API] unseen-read fn=GetBoundingRadius`
--- once per unit per call site.
+-- verified, chosen as the larger, safer reach; the hull probe below prints the engine values to confirm both). An
+-- unseen read prints `[SHy-API] unseen-read fn=GetBoundingRadius` once per unit per call site.
 local originalGetBoundingRadius = CDOTA_Bot_Script.GetBoundingRadius
 local radiusByName = {}
 local UNSEEN_BUILDING_RADIUS = 144
@@ -1265,6 +1265,71 @@ function CDOTA_Bot_Script:GetBoundingRadius()
 	LogUnseenRadius(unitName)
 	local mirrorKey = MirrorKey(unitName)
 	return radiusByName[mirrorKey] or UnseenRadius(mirrorKey)
+end
+-- One-shot hull probe (#348): the radius of each hull type straight from the engine, so the next game confirms the
+-- 144 / 24 fallbacks above. Neither npc_units.txt (it names the hull: towers DOTA_HULL_SIZE_TOWER, barracks BARRACKS,
+-- the Ancient BUILDING, fillers FILLER, melee creeps REGULAR, ranged creeps SMALL, most heroes HERO, 12 heroes SMALL)
+-- nor the online docs give the numbers. Once per team, the first think after 0:05, from our own (always visible)
+-- units through the engine's own call: `[SHy-API] t= hull-radius team= tower1= rax_melee= rax_range= fort= filler=
+-- creep_melee= creep_ranged= heroes=<hero:radius,...>`; "-" for a unit it could not read.
+local hullProbeDone = {}
+local function HullRadiusOf(unit)
+	if unit == nil then
+		return "-"
+	end
+	local ok, radius = pcall(originalGetBoundingRadius, unit)
+	if not ok or type(radius) ~= "number" then
+		return "-"
+	end
+	return string.format("%g", radius)
+end
+local function FirstUnitNamed(listType, pattern)
+	local ok, units = pcall(GetUnitList, listType)
+	if not ok or type(units) ~= "table" then
+		return nil
+	end
+	for _, unit in ipairs(units) do
+		local okName, name = pcall(unit.GetUnitName, unit)
+		if okName and type(name) == "string" and string.find(name, pattern) then
+			return unit
+		end
+	end
+	return nil
+end
+local function ProbeHullRadius()
+	local team = GetTeam()
+	if hullProbeDone[team] or DotaTime() <= 5 then
+		return
+	end
+	hullProbeDone[team] = true
+	local heroes = {}
+	for slot = 1, 5 do
+		local okMember, member = pcall(GetTeamMember, slot)
+		if okMember and member ~= nil then
+			local okName, name = pcall(member.GetUnitName, member)
+			name = okName and string.gsub(tostring(name), "^npc_dota_hero_", "") or "?"
+			heroes[#heroes + 1] = name .. ":" .. HullRadiusOf(member)
+		end
+	end
+	local function read(getter, ...)
+		local ok, unit = pcall(getter, ...)
+		return HullRadiusOf(ok and unit or nil)
+	end
+	print(
+		string.format(
+			"[SHy-API] t=%.0f hull-radius team=%s tower1=%s rax_melee=%s rax_range=%s fort=%s filler=%s creep_melee=%s creep_ranged=%s heroes=%s",
+			DotaTime(),
+			team == TEAM_RADIANT and "radiant" or "dire",
+			read(GetTower, team, TOWER_MID_1),
+			read(GetBarracks, team, BARRACKS_MID_MELEE),
+			read(GetBarracks, team, BARRACKS_MID_RANGED),
+			read(GetAncient, team),
+			HullRadiusOf(FirstUnitNamed(UNIT_LIST_ALLIED_BUILDINGS, "filler")),
+			HullRadiusOf(FirstUnitNamed(UNIT_LIST_ALLIED_CREEPS, "^npc_dota_creep_%a+_melee")),
+			HullRadiusOf(FirstUnitNamed(UNIT_LIST_ALLIED_CREEPS, "^npc_dota_creep_%a+_ranged")),
+			table.concat(heroes, ",")
+		)
+	)
 end
 function CDOTA_Bot_Script:OriginalGetHealth()
 	return originalGetHealth(self)
@@ -1320,5 +1385,9 @@ require(GetScriptDirectory() .. "/lib/systems/aeon_hold").Install()
 -- counted. Last, so it is the outermost order wrapper (bots/lib/systems/order_restrict.lua). The engine's own
 -- HasModifier: the wrapper above answers false for a unit that can't be seen, and a swallowed unit is out of the world.
 require(GetScriptDirectory() .. "/lib/systems/order_restrict").Install(originalHasModifier)
-local GlobalOverrides = { orig_GetTeamPlayers = originalGetTeamPlayers, GetTeamPlayers = GetTeamPlayers }
+local GlobalOverrides = {
+	orig_GetTeamPlayers = originalGetTeamPlayers,
+	GetTeamPlayers = GetTeamPlayers,
+	ProbeHullRadius = ProbeHullRadius,
+}
 return GlobalOverrides
