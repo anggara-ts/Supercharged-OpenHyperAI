@@ -1,5 +1,7 @@
 -- Shared helper: hero state.
 local function installHeroState(Fu)
+	-- #404: Frostbite blocks our attack only on a non-ancient creep (bots/lib/systems/frostbite_rules.lua).
+	local FrostbiteRules = require(GetScriptDirectory() .. "/lib/systems/frostbite_rules")
 	function Fu.HasQueuedAction(bot)
 		if bot ~= GetBot() then
 			return false
@@ -262,7 +264,7 @@ local function installHeroState(Fu)
 				end
 			end
 		else
-			if unit:HasModifier("modifier_crystal_maiden_frostbite") or unit:HasModifier("modifier_fountain_glyph") then
+			if FrostbiteRules.UnitBlocksAttack(unit, GetTeam()) or unit:HasModifier("modifier_fountain_glyph") then
 				return true
 			end
 		end
