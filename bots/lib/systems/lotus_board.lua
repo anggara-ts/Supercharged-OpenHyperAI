@@ -25,7 +25,9 @@ LotusBoard.STOCK_CAP = 3
 -- Seen: one of our heroes this close to the pool, or the pool spot visible.
 LotusBoard.SEEN_DIST = 600
 -- Enemy heroes this close to the pool count as at the pool (the lotus mode's own poolFoes radius).
-LotusBoard.FOES_DIST = 1600
+-- 1200, not 1600 (game 185 5:09-5:19: Mars at 1595 from the bottom pool, standing by their T1, skipped every check-in
+-- with why=foes; #475 uses 1200 off a spawn mark too, and 2000 within 20 s of one).
+LotusBoard.FOES_DIST = 1200
 -- A give-up to enemy heroes at the pool is re-checked (CheckIn) once none has been seen there for this long.
 LotusBoard.RECHECK_AFTER = 10
 -- The board line is printed at most this often per bot.
