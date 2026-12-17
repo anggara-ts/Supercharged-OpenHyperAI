@@ -5,7 +5,10 @@
 --   [SHy-LANE] t= <hero> pushed-out front-to-T1= act=camp|back camp=x,y type= why= camp-why=   once per change of act or
 --   camp; camp-why: for act=back, why the nearest camp did not pass (<why>:<x,y>:<dist>; why: empty | claimed | far |
 --   enemy | ally | level | armor | hp | lane-type | lane-far | lane-wave; "none": no camp known; "score": none scored)
---   [SHy-LANE] t= <hero> pushed-in why=wave-back|enemy-wave|phase|tower|core front-to-T1=
+--   [SHy-LANE] t= <hero> pushed-in why=front-back|creeps-out|wave-near|enemy-wave|phase|tower|core front-to-T1=
+--   creeps= (enemy creeps outside their tower in reach) out= (within WAVE_NEAR of our front)
+--   pushed-out why=under-tower|under-tower-mid (game 185: only with our front in their tower's range and nothing to hit
+--   outside it; mid only while their tower hits our creeps)
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/lane_pushed_rules")
 local FarmRules = require(GetScriptDirectory() .. "/lib/systems/farm_rules")
@@ -65,6 +68,56 @@ local function NearestEnemyCreepTo(loc)
 		end
 	end
 	return best
+end
+
+-- Enemy lane creeps on our side of their T1 and outside its range (Rules.CreepOutside): inReach within the bot's attack
+-- range + Rules.REACH_PAD, near within Rules.WAVE_NEAR of our lane front.
+local function CreepsOutside(bot, enemyT1, front)
+	local base = Fu.GetTeamFountain()
+	if enemyT1 == nil or base == nil then
+		return 0, 0
+	end
+	local t1Loc = enemyT1:GetLocation()
+	local t1ToBase = Fu.GetLocationToLocationDistance(t1Loc, base)
+	local reach = bot:GetAttackRange() + Rules.REACH_PAD
+	local inReach, near = 0, 0
+	for _, creep in pairs(GetUnitList(UNIT_LIST_ENEMY_CREEPS) or {}) do
+		if
+			Fu.IsValid(creep)
+			and creep:IsAlive()
+			and string.find(creep:GetUnitName() or "", "npc_dota_creep_", 1, true)
+		then
+			local loc = creep:GetLocation()
+			if
+				Rules.CreepOutside({
+					toEnemyT1 = Fu.GetLocationToLocationDistance(loc, t1Loc),
+					toOurBase = Fu.GetLocationToLocationDistance(loc, base),
+					t1ToOurBase = t1ToBase,
+				})
+			then
+				if GetUnitToLocationDistance(bot, loc) <= reach then
+					inReach = inReach + 1
+				end
+				if front ~= nil and Fu.GetLocationToLocationDistance(loc, front) <= Rules.WAVE_NEAR then
+					near = near + 1
+				end
+			end
+		end
+	end
+	return inReach, near
+end
+
+-- Their T1 is hitting one of our lane creeps.
+local function TowerHittingOurCreep(enemyT1)
+	if enemyT1 == nil then
+		return false
+	end
+	local target = enemyT1:GetAttackTarget()
+	return target ~= nil
+		and Fu.IsValid(target)
+		and target:GetTeam() == GetTeam()
+		and not target:IsHero()
+		and string.find(target:GetUnitName() or "", "creep", 1, true) ~= nil
 end
 
 -- A last hit the bot can take where it stands: an enemy lane creep in range + 100 that one hit kills, not by their tower.
@@ -217,6 +270,11 @@ function X.Think(bot, lane)
 			frontToT1 = GetUnitToLocationDistance(enemyT1, loc)
 		end
 	end
+	local mid = lane == LANE_MID
+	local creepsInReach, creepsOut = 0, 0
+	if frontToT1 ~= nil and frontToT1 <= Rules.RETURN_DIST then
+		creepsInReach, creepsOut = CreepsOutside(bot, enemyT1, front)
+	end
 	local act, why = Rules.Decide({
 		core = Fu.GetPosition(bot) <= 3,
 		lanePhase = LanePhase(),
@@ -224,15 +282,21 @@ function X.Think(bot, lane)
 		out = state ~= nil,
 		enemyWaveToOurT1 = ourT1 ~= nil and NearestEnemyCreepTo(ourT1:GetLocation()) or nil,
 		lastHit = state == nil and LastHitReady(bot, enemyT1),
+		creepsInReach = creepsInReach,
+		creepsOut = creepsOut,
+		mid = mid,
+		towerHitting = mid and TowerHittingOurCreep(enemyT1),
 	})
 	if act ~= "out" then
 		if act == "in" then
 			Log(
-				"[SHy-LANE] t=%.0f %s pushed-in why=%s front-to-T1=%s",
+				"[SHy-LANE] t=%.0f %s pushed-in why=%s front-to-T1=%s creeps=%d out=%d",
 				now,
 				HeroName(bot),
 				why,
-				frontToT1 ~= nil and tostring(math.floor(frontToT1)) or "-"
+				frontToT1 ~= nil and tostring(math.floor(frontToT1)) or "-",
+				creepsInReach,
+				creepsOut
 			)
 			bot._lanePushed = nil
 		end
@@ -247,10 +311,17 @@ function X.Think(bot, lane)
 	if LastHitReady(bot, enemyT1) then
 		return false
 	end
-	-- The wait at our T1's rim (also where a camp's distance is read from, Rules.CampDist).
+	-- The wait at our T1's rim (also where a camp's distance is read from, Rules.CampDist). Mid: our side of the meeting
+	-- point, Rules.MID_BACK behind our lane front (game 185).
 	local backSpot = ourT1 ~= nil
 			and Fu.GetXUnitsTowardsLocation2(ourT1:GetLocation(), front or bot:GetLocation(), Rules.BACK_RIM)
 		or nil
+	if mid then
+		local okMid, midSpot = pcall(GetLaneFrontLocation, GetTeam(), lane, -Rules.MID_BACK)
+		if okMid and midSpot ~= nil then
+			backSpot = midSpot
+		end
+	end
 	local camp, info, campWhy = PickCamp(bot, state, backSpot)
 	if camp ~= nil then
 		state.act, state.campKey, state.why = "camp", CampKey(camp), why
@@ -280,7 +351,7 @@ function X.Think(bot, lane)
 	-- No camp passes: wait at our T1's rim on the lane until the wave comes back.
 	state.act, state.campKey, state.why = "back", nil, why
 	LogOut(bot, state, frontToT1, nil, campWhy)
-	if ourT1 == nil or backSpot == nil then
+	if backSpot == nil then
 		return false
 	end
 	local spot = backSpot
