@@ -175,15 +175,15 @@ end
 -- the attempt's hero-hit so far).
 -- Game 109: why=hero-close never fired; 27/32 walk=0 killer=hero had hero=- / hero-hit=0 (hero not yet on the creep
 -- at cancel), and 5 hero=beat fails often cancelled with launch=-1. beat: the pick already raced a hero — commit
--- within HERO_CLOSE_BEAT even with no chip this frame. near: an enemy hero is in attack range of the creep (may not
--- be targeting it yet) — commit within HERO_CLOSE_NEAR so a cancel+last-hit switch does not leave the creep to them.
+-- within HERO_CLOSE_BEAT even with no chip this frame.
+-- The "near" case (an enemy hero merely in attack range of the creep: commit within 0.45 of our hit, floor 20) is gone
+-- (maintainer, live game 173: "sniper still attack too fast"). In mid it fired on nearly every look; Sniper's
+-- release why=hero-close attempts before 10:00 ended got 10 of 38 (game 171: 4/15, 172: 1/6, 173: 5/17).
 DenyRules.HERO_CLOSE = 0.15
 DenyRules.HERO_CLOSE_FLOOR = 8
 DenyRules.HERO_CLOSE_BEAT = 0.5
 DenyRules.HERO_CLOSE_BEAT_FLOOR = 20
-DenyRules.HERO_CLOSE_NEAR = 0.45
-DenyRules.HERO_CLOSE_NEAR_FLOOR = 20
-function DenyRules.HeroCloseRelease(predictedHp, ourHit, heroDamage, beat, near)
+function DenyRules.HeroCloseRelease(predictedHp, ourHit, heroDamage, beat)
 	if type(predictedHp) ~= "number" or type(ourHit) ~= "number" or ourHit <= 0 then
 		return false
 	end
@@ -191,14 +191,12 @@ function DenyRules.HeroCloseRelease(predictedHp, ourHit, heroDamage, beat, near)
 		return false
 	end
 	local damage = heroDamage or 0
-	if damage <= 0 and not beat and not near then
+	if damage <= 0 and not beat then
 		return false
 	end
 	local slack = math.max(DenyRules.HERO_CLOSE_FLOOR, ourHit * DenyRules.HERO_CLOSE)
 	if beat and damage <= 0 then
 		slack = math.max(DenyRules.HERO_CLOSE_BEAT_FLOOR, ourHit * DenyRules.HERO_CLOSE_BEAT)
-	elseif near and damage <= 0 then
-		slack = math.max(DenyRules.HERO_CLOSE_NEAR_FLOOR, ourHit * DenyRules.HERO_CLOSE_NEAR)
 	end
 	return predictedHp - ourHit <= slack
 end

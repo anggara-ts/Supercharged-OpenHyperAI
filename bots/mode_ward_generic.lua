@@ -896,6 +896,10 @@ end
 -- ward mode until 0:30, or until an allied hero walks with it. Logs `ward-skip why=pre-horn` once per 10 s per bot and
 -- dropped spot.
 function WardMode.DropPreHornSpots(spots, kind)
+	-- Not past an enemy hero or across their side of our lane fight, at any time (#15, live game 179: Crystal Maiden
+	-- walked past MudBot's Mars and Lion at the first wave to the Dire-side bot-lane spot). Every observer and sentry
+	-- spot list passes here. walk_safety.lua; logs [SHy-WARD] ward-skip why=path-hero|path-front|spot-hero.
+	spots = require(GetScriptDirectory() .. "/lib/systems/walk_safety").DropRiskySpots(bot, spots, kind)
 	local now = DotaTime()
 	if spots == nil or now >= WardGoal.PRE_HORN_UNTIL then
 		return spots
