@@ -1207,21 +1207,31 @@ function CDOTA_Bot_Script:GetMaxHealth()
 	return maxHealth
 end
 -- GetBoundingRadius on a unit we cannot see is refused the same way (#348, the 5v5 game after game 190: many lines per
--- second for both teams' bottom T1 from the lane tower-reach checks). An unseen unit gets the radius last read for
--- that handle, else the one last read for its mirror (the name without goodguys_ / badguys_: our own tower of the same
--- tier and lane), else a fixed value, and the engine is not asked. Fixed values: a tower 144 and anything else 24,
--- worked out from the logs (game 190: 306 tower-reach lines `reach=868` = tower attack range 700 + tower radius
--- + hero radius, with heroes at the usual hero hull 24, so 144 for the tower, the tower hull size); a barracks or the
--- Ancient never seen also gets 144 (not verified, chosen as the larger, safer reach). The seen path keeps the value
--- per handle (weak keys) and does the name work once per building handle. A call that still gets here prints
--- `[SHy-API] unseen-read fn=GetBoundingRadius` once per unit per call site.
+-- second for both teams' bottom T1 from the lane tower-reach checks). A unit's radius is a constant of its type, so it
+-- is kept by name: the first visible read of a name keeps it under that name and under its mirror (the name without
+-- goodguys_ / badguys_, so our own tower fills the value for the enemy's tower of the same tier and lane). A later
+-- visible read is the engine call plus one table lookup. An unseen unit gets the kept value of its mirror, else a fixed
+-- value, and the engine is not asked. Fixed values: a tower 144 and anything else 24, worked out from the logs (game
+-- 190: 306 tower-reach lines `reach=868` = tower attack range 700 + tower radius + hero radius, with heroes at the usual
+-- hero hull 24, so 144 for the tower, the tower hull size); a barracks or the Ancient never seen also gets 144 (not
+-- verified, chosen as the larger, safer reach). An unseen read prints `[SHy-API] unseen-read fn=GetBoundingRadius`
+-- once per unit per call site.
 local originalGetBoundingRadius = CDOTA_Bot_Script.GetBoundingRadius
-local radiusByHandle = setmetatable({}, { __mode = "k" })
-local radiusByMirror = {}
-local UNSEEN_TOWER_RADIUS = 144
+local radiusByName = {}
+local UNSEEN_BUILDING_RADIUS = 144
 local UNSEEN_UNIT_RADIUS = 24
 local function MirrorKey(unitName)
 	return (string.gsub(unitName, "goodguys_", ""):gsub("badguys_", ""))
+end
+local function UnseenRadius(mirrorKey)
+	if
+		string.find(mirrorKey, "tower", 1, true)
+		or string.find(mirrorKey, "rax", 1, true)
+		or string.find(mirrorKey, "fort", 1, true)
+	then
+		return UNSEEN_BUILDING_RADIUS
+	end
+	return UNSEEN_UNIT_RADIUS
 end
 local function LogUnseenRadius(unitName)
 	local info = hasGetInfo and debug.getinfo(3, "Sl") or nil
@@ -1243,24 +1253,18 @@ function CDOTA_Bot_Script:GetBoundingRadius()
 	if self == nil then
 		return originalGetBoundingRadius(self)
 	end
+	local unitName = self:GetUnitName() or ""
 	if self:CanBeSeen() then
 		local radius = originalGetBoundingRadius(self)
-		if radiusByHandle[self] == nil and radius ~= nil and self:IsBuilding() then
-			radiusByMirror[MirrorKey(self:GetUnitName() or "")] = radius
+		if radiusByName[unitName] == nil and radius ~= nil then
+			radiusByName[unitName] = radius
+			radiusByName[MirrorKey(unitName)] = radius
 		end
-		radiusByHandle[self] = radius
 		return radius
 	end
-	local unitName = self:GetUnitName() or ""
 	LogUnseenRadius(unitName)
-	local kept = radiusByHandle[self] or radiusByMirror[MirrorKey(unitName)]
-	if kept ~= nil then
-		return kept
-	end
-	if self:IsBuilding() then
-		return UNSEEN_TOWER_RADIUS
-	end
-	return UNSEEN_UNIT_RADIUS
+	local mirrorKey = MirrorKey(unitName)
+	return radiusByName[mirrorKey] or UnseenRadius(mirrorKey)
 end
 function CDOTA_Bot_Script:OriginalGetHealth()
 	return originalGetHealth(self)

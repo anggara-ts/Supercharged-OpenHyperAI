@@ -54,15 +54,13 @@ T.test("unseen buildings: max HP from the last seen read or the game data, one l
 	T.eq(fort:GetMaxHealth(), 4500, "the unseen Ancient")
 end)
 
--- GetBoundingRadius (#348, the 5v5 game after game 190): refused on an unseen unit like GetMaxHealth. An unseen tower
--- gets the radius last read for it, or for our own tower of the same tier and lane, or 144; any other unit 24.
+-- GetBoundingRadius (#348, the 5v5 game after game 190): refused on an unseen unit like GetMaxHealth. The radius is a
+-- constant of the unit type, kept by name: an unseen tower gets the value read for its name or for our own tower of
+-- the same tier and lane (the name without goodguys_ / badguys_), else 144 for a tower / barracks / Ancient, else 24.
 local function tower(name, team, radius)
 	local unit = building(name, 1800)
 	unit._team = team
 	unit._radius = radius
-	unit.IsBuilding = function()
-		return true
-	end
 	return unit
 end
 
@@ -77,14 +75,16 @@ local function radiusLines()
 end
 
 T.test(
-	"unseen units: bounding radius from the last read, the mirror tower or a fixed value, no engine call (#348)",
+	"unseen units: bounding radius kept by name, the mirror tower or a fixed value, no engine call (#348)",
 	function()
 		load()
 		local enemyTower = tower("npc_dota_badguys_tower1_bot", 3, 150)
 		T.eq(enemyTower:GetBoundingRadius(), 150, "seen: the engine value")
+		enemyTower._radius = 160
+		T.eq(enemyTower:GetBoundingRadius(), 160, "seen again: still the engine's answer")
 		enemyTower._radius = nil -- an engine read would now return the stub's 24
 		enemyTower.seen = false
-		T.eq(enemyTower:GetBoundingRadius(), 150, "unseen after a seen read: the kept value")
+		T.eq(enemyTower:GetBoundingRadius(), 150, "unseen: the first value kept for the name")
 		T.eq(#radiusLines(), 1, "the unseen read prints once")
 		local function site(unit)
 			local value = unit:GetBoundingRadius() -- not a tail call: the frame must stay
@@ -105,7 +105,10 @@ T.test(
 
 		local theirMid = tower("npc_dota_badguys_tower3_mid", 3, nil)
 		theirMid.seen = false
-		T.eq(theirMid:GetBoundingRadius(), 144, "a building with no read at all: 144")
+		T.eq(theirMid:GetBoundingRadius(), 144, "a tower with no read at all: 144")
+		local theirRax = tower("npc_dota_badguys_range_rax_mid", 3, nil)
+		theirRax.seen = false
+		T.eq(theirRax:GetBoundingRadius(), 144, "a barracks with no read at all: 144")
 
 		local hero = T.stub.newUnit({ name = "npc_dota_hero_axe", team = 3 })
 		hero.CanBeSeen = function()
