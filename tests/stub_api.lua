@@ -842,9 +842,10 @@ function api.GetHeroAssists(pid)
 	checkPlayer(pid, "GetHeroAssists")
 	return 0
 end
+-- A hero in the fog: unit._seenLoc / unit._seenAge (time_since_seen) override its own spot and 0.
 function api.GetHeroLastSeenInfo(pid)
 	local unit = checkPlayer(pid, "GetHeroLastSeenInfo")
-	return { { location = unit._loc, time_since_seen = 0 } }
+	return { { location = unit._seenLoc or unit._loc, time_since_seen = unit._seenAge or 0 } }
 end
 function api.GetUnitList(listType)
 	local own, other = Stub.teams[Stub.bot._team], Stub.teams[opposing(Stub.bot._team)]
@@ -977,8 +978,9 @@ end
 function api.GetRoshanKillTime()
 	return 0
 end
+-- Stub.glyphCooldown (reset to 0: a charge ready) sets what our team's Glyph reads.
 function api.GetGlyphCooldown()
-	return 0
+	return Stub.glyphCooldown or 0
 end
 function api.GetItemCost()
 	return 500
@@ -1248,6 +1250,7 @@ function Stub.reset(opts)
 	randomState = 1
 	Stub.printed = {}
 	Stub.time = opts.time or 0
+	Stub.glyphCooldown = 0
 	local team = opts.team or RADIANT
 	local slot = opts.slot or 1
 	local names = {

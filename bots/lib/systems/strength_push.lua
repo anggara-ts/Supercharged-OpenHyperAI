@@ -445,6 +445,15 @@ local function LogCompare(state, team, now, why, i)
 		)
 	end
 end
+-- #388 (live game 131, second-opinion review): the defend forecast has a sent bot holding its defend lift under a
+-- pre-defend trade (DefendForecast.TeamPreDefend): no new window, and a running one ends (StrengthRules.Decide / EndWhy
+-- why=pre-defend). A forecast whose sent bots are all refused, or a given-up tower, does not hold the team.
+local function PreDefendNow(team)
+	local ok, on = pcall(function()
+		return require(GetScriptDirectory() .. "/lib/systems/defend_forecast").TeamPreDefend(team)
+	end)
+	return ok and on == true
+end
 local function TickTeam(bot)
 	local team = GetTeam()
 	local state = TeamState(team)
@@ -484,6 +493,7 @@ local function TickTeam(bot)
 				return state
 			end
 		end
+		i.preDefend = PreDefendNow(team)
 		local why = Rules.EndWhy(state, now, i)
 		if why ~= nil then
 			EndWindow(state, team, now, why, i)
@@ -492,6 +502,7 @@ local function TickTeam(bot)
 		end
 		return state
 	end
+	i.preDefend = PreDefendNow(team)
 	local ok, why, nwPct, lvlLead, lateWhy = Rules.Decide(i)
 	i.lateWhy = lateWhy
 	-- The Aegis taken during a Roshan first: push at once (the Aegis thresholds already apply in Decide).
@@ -578,7 +589,14 @@ end
 
 -- The lane push desire with the strength push: baseDesire (Push.GetPushDesire) raised to FLOOR on the window's lane
 -- for a bot that joins, kept under the bot's own retreat desire (mode_retreat_generic.lua bot._retreatFinalDesire).
+local DefendForecast = require(GetScriptDirectory() .. "/lib/systems/defend_forecast")
 function StrengthPush.LaneDesire(bot, lane, baseDesire)
+	-- #388: a bot the defend forecast sends to a tower leaves the push (its desire capped, a kill push excepted), and
+	-- the strength floor below does not pull it back (also when its desire was already under the cap).
+	local forecastCap, heldOff = DefendForecast.PushDesire(bot, baseDesire)
+	if heldOff then
+		return forecastCap
+	end
 	local base = type(baseDesire) == "number" and baseDesire or 0
 	-- A support the wave watch sent out of the push group for a creep wave at our tower (#333, game 101 t=773 / t=1755;
 	-- mode_farm_generic.lua FarmMode.WaveClaimDesire stamps bot._pushSpareClaimAt every desire of that claim): its

@@ -216,6 +216,13 @@ T.test("tempo: lane / farm TP waits while an enemy hero is near us or hits our t
 	T.eq(R.LaneTpBlocked(0, true), true, "enemy heroes on our tower")
 	T.eq(R.LaneTpBlocked(0, false), false, "nobody near: the TP goes")
 	T.eq(R.LaneTpBlocked(nil, nil), false, "nothing known: the TP goes")
+	-- #388, live game 131: Huskar's push TP at 0.21 (push-gate why=alone-join desire=0.21) while the mid T2 fell.
+	T.eq(R.PushTpLow(0.21), true, "game 131 Huskar: walks")
+	T.eq(R.PushTpLow(0.16), true, "game 130 Visage t=776: walks")
+	T.eq(R.PushTpLow(R.PUSH_TP_MIN_DESIRE), false, "at the floor: the TP goes")
+	T.eq(R.PushTpLow(0.55), false, "an ordinary push (game 130 average 0.55): the TP goes")
+	T.eq(R.PushTpLow(0.78), false, "a strength push: the TP goes")
+	T.eq(R.PushTpLow(nil), true, "no desire read: walks")
 end)
 
 T.test(
