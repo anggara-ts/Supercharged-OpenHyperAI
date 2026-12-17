@@ -601,7 +601,10 @@ function GetDesireRaw()
 	local bHumanSupport = IsHumanSupportOnTeam()
 	if overrideMode or (IsCoreRole() and bHumanSupport) then
 		if gameTime <= 9 * 60 then
-			local lastHitCreep, _ = GetBestLastHitCreep(enemyLaneCreeps)
+			-- Wider than enemyLaneCreeps for ranged heroes (#71, live game 184; lane_lh_scan.lua).
+			local lastHitCreep, _ = GetBestLastHitCreep(
+				require(GetScriptDirectory() .. "/lib/systems/lane_lh_scan").Creeps(bot, attackRange, enemyLaneCreeps)
+			)
 			local denyCreep = nil
 			if IsCoreRole() and bHumanSupport then
 				denyCreep = GetBestDenyCreep(allyLaneCreeps)
@@ -759,7 +762,7 @@ function GetBestLastHitCreep(creeps)
 	local damage = attackDamage - LastHitTiming.LowRoll(bot)
 	local bonus = bot._lastHitBonus or 0
 	local allowEarly = AllowEarlyStart()
-	local best = nil
+	local best, enemies, prepos = nil, nil, nil
 	for _, creep in pairs(creeps) do
 		if Fu.IsValid(creep) and Fu.CanBeAttacked(creep) then
 			local attackDelay = Fu.GetAttackProDelayTime(bot, creep)
@@ -798,8 +801,56 @@ function GetBestLastHitCreep(creeps)
 			-- An ally's swing kills it first, or (a support) a core is swinging at it: left to them ([SHy-LH] yield).
 			class = LastHitTiming.Yield(bot, creep, class, swingKill, attackDelay, skippedKill)
 			-- Dropped under creep aggro after repeated cancels (#223, game 102): only a sure hit, no early swing.
-			if class == "early" and LastHitTiming.Dropped(bot, creep) then
+			-- One cancel per creep (#71, game 188, LastHitTiming.EarlySpent): after it, a sure hit only.
+			if class == "early" and (LastHitTiming.Dropped(bot, creep) or LastHitTiming.EarlySpent(bot, creep)) then
 				class = nil
+			end
+			-- A ranged enemy hero in range can take it before our re-swing (#71, games 187-188;
+			-- LastHitRules.EarlyContested): no early swing. A sure pick is timed sure-only; an early pick is dropped
+			-- (why=contested act=skip) or, at 2+ of our hits (LastHitRules.ContestAct, game 188), kept as this frame's
+			-- pre-position candidate: Think walks to its attack spot when nothing else is ordered (why=prepos).
+			local earlyOk = allowEarly
+			if class ~= nil and allowEarly then
+				local contest = require(GetScriptDirectory() .. "/lib/systems/lane_contest")
+				enemies = enemies or Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}
+				local contested, contestName, contestGap = contest.Contested(enemies, creep, ourHit)
+				if contested then
+					earlyOk = false
+					local act = class == "early" and LastHitRules.ContestAct(creep:GetHealth(), ourHit) or "sure-only"
+					if act == "prepos" then
+						local hits = creep:GetHealth() / math.max(1, ourHit)
+						if prepos == nil or hits < prepos.hits then
+							prepos =
+								{ creep = creep, hits = hits, ourHit = ourHit, name = contestName, gap = contestGap }
+						end
+					else
+						contest.Log(bot, "lh", act, creep, ourHit, contestName, contestGap)
+					end
+					if class == "early" then
+						class = nil
+					end
+				end
+			end
+			-- A race an enemy ranged hero wins (#71, game 189; LastHitRules.RaceLost): its next hit kills the creep
+			-- RACE_MARGIN or more before ours lands, so no swing ([SHy-LH] lh-skip why=prepos act=hold race=).
+			if class ~= nil then
+				local contest = require(GetScriptDirectory() .. "/lib/systems/lane_contest")
+				enemies = enemies or Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}
+				local lost, raceName, raceGap, raceEta = contest.RaceLost(enemies, creep, attackDelay)
+				if lost then
+					class = nil
+					contest.Log(
+						bot,
+						"lh",
+						"hold",
+						creep,
+						ourHit,
+						raceName,
+						raceGap,
+						"prepos",
+						string.format(" race=%.2f/%.2f", attackDelay, raceEta)
+					)
+				end
 			end
 			local walk = GetUnitToUnitDistance(bot, creep) > attackRange
 			if class ~= nil and walk and WalkInTooLate(creep, attackDelay, false, class) then
@@ -818,7 +869,7 @@ function GetBestLastHitCreep(creeps)
 						kind = kind,
 						early = class == "early",
 						turn = Fu.GetTurnTime(bot, creep),
-						allowEarly = allowEarly,
+						allowEarly = earlyOk,
 					}
 				end
 			end
@@ -827,6 +878,8 @@ function GetBestLastHitCreep(creeps)
 	if best ~= nil and best.bonus then
 		bot._lastHitNeedsBonus = { creep = best.creep, at = DotaTime() }
 	end
+	-- A pre-position only when no creep is picked this frame (#71, game 188; lane_contest.lua NotePrepos).
+	require(GetScriptDirectory() .. "/lib/systems/lane_contest").NotePrepos(bot, best == nil and prepos or nil)
 	-- The pick only: the attempt for [SHy-LH] starts when Think orders the hit (OrderLastHit).
 	bot._lhPick = best
 	return best ~= nil and best.creep or nil
@@ -1454,7 +1507,11 @@ do
 			lastHitCreep = nil
 		end
 		if lastHitCreep == nil then
-			lastHitCreep = GetBestLastHitCreep(enemyLaneCreeps)
+			-- Wider than enemyLaneCreeps for ranged heroes (#71, live game 184: Sniper never reached their ranged creeps;
+			-- lane_lh_scan.lua, [SHy-LANE] lh-scan).
+			local LhScan = require(GetScriptDirectory() .. "/lib/systems/lane_lh_scan")
+			lastHitCreep = GetBestLastHitCreep(LhScan.Creeps(bot, attackRange, enemyLaneCreeps))
+			LhScan.NotePick(bot, lastHitCreep)
 		end
 		if Fu.IsValid(lastHitCreep) then
 			if
@@ -1497,10 +1554,13 @@ do
 				do
 					local spot = bot:GetLocation()
 					if creepDistance > attackRange then
-						spot = Fu.GetXUnitsTowardsLocation2(
-							lastHitCreep:GetLocation(),
-							bot:GetLocation(),
-							attackRange - lastHitCreep:GetBoundingRadius()
+						-- The walk-in's own spot (a ranged laner: range - 50, away from the enemies; #71, live game 186).
+						spot = require(GetScriptDirectory() .. "/lib/systems/lane_walk_spot").Location(
+							bot,
+							lastHitCreep,
+							attackRange,
+							"lh",
+							false
 						)
 					end
 					local why, harasser = LastHitRisk(lastHitCreep, spot, creepDistance > attackRange)
@@ -1560,10 +1620,12 @@ do
 					OrderLastHit(lastHitCreep, true, backupCore)
 					if creepDistance > attackRange then
 						bot:Action_MoveDirectly(
-							Fu.GetXUnitsTowardsLocation2(
-								lastHitCreep:GetLocation(),
-								bot:GetLocation(),
-								attackRange - lastHitCreep:GetBoundingRadius()
+							require(GetScriptDirectory() .. "/lib/systems/lane_walk_spot").Location(
+								bot,
+								lastHitCreep,
+								attackRange,
+								"lh",
+								true
 							)
 						)
 					end
@@ -1572,9 +1634,13 @@ do
 				local pick = bot._lhPick
 				local early = pick ~= nil and pick.creep == lastHitCreep and pick.early
 				if creepDistance > attackRange then
-					local attackDistance = attackRange - lastHitCreep:GetBoundingRadius()
-					local moveLocation =
-						Fu.GetXUnitsTowardsLocation2(lastHitCreep:GetLocation(), bot:GetLocation(), attackDistance)
+					local moveLocation = require(GetScriptDirectory() .. "/lib/systems/lane_walk_spot").Location(
+						bot,
+						lastHitCreep,
+						attackRange,
+						"lh",
+						true
+					)
 					OrderLastHit(lastHitCreep, true)
 					bot:Action_MoveDirectly(moveLocation)
 					return
@@ -1607,6 +1673,43 @@ do
 					~= false
 				then
 					return
+				end
+			end
+			-- Pre-position for a contested creep at 2+ of our hits (#71, game 188; LastHitRules.ContestAct): no early
+			-- swing, but walk now to its attack spot (range - 50, the side away from the enemies), so the sure hit needs
+			-- no walk. The spot passes the last-hit walk-in's checks (harass risk, enemy tower reach + 150 with no
+			-- creep-holder exception, deep tower, tower exit); otherwise nothing is ordered here.
+			-- [SHy-LH] lh-skip why=prepos act=move|hold.
+			local contest = require(GetScriptDirectory() .. "/lib/systems/lane_contest")
+			local prepos = contest.Prepos(bot, attackRange, 600)
+			if prepos ~= nil then
+				local creep = prepos.creep
+				if GetUnitToUnitDistance(bot, creep) <= attackRange then
+					contest.Log(bot, "lh", "hold", creep, prepos.ourHit, prepos.name, prepos.gap, "prepos")
+				else
+					local spot = require(GetScriptDirectory() .. "/lib/systems/lane_walk_spot").Location(
+						bot,
+						creep,
+						attackRange,
+						"lh",
+						false
+					)
+					local blocked = LastHitRisk(creep, spot, true) ~= nil
+					local tower = enemyTowers[1]
+					if
+						not blocked
+						and Fu.IsValidBuilding(tower)
+						and tower:IsAlive()
+						and GetUnitToLocationDistance(tower, spot) <= (tower:GetAttackRange() or 700) + 150
+					then
+						blocked = true
+					end
+					blocked = blocked or DeepTower.InReach(spot) ~= nil or InTowerExitZone(spot)
+					if not blocked then
+						contest.Log(bot, "lh", "move", creep, prepos.ourHit, prepos.name, prepos.gap, "prepos")
+						bot:Action_MoveDirectly(spot)
+						return
+					end
 				end
 			end
 		end
@@ -1849,6 +1952,18 @@ do
 			return
 		end
 		local pullWhy = LaneTowerRules.AggroPullWhy(attackRange, Fu.GetHP(bot), furthestEnemyAttackRange)
+		-- A ranged laner the enemy creeps drifted onto steps back to range - 50 (lane_walk_spot.lua WaitBack, #71 game
+		-- 186). Not while an aggro pull is wanted: that one draws the creeps on purpose.
+		if
+			pullWhy == nil
+			and require(GetScriptDirectory() .. "/lib/systems/lane_walk_spot").WaitBack(
+				bot,
+				attackRange,
+				enemyLaneCreeps
+			)
+		then
+			return
+		end
 		if pullWhy ~= nil and DotaTime() >= (bot._aggroNextAt or -999) then
 			-- Creeps within their own acquisition range less a pad (LaneTowerRules.InPullRange), not 500 for all.
 			local close = 0
