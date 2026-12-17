@@ -5,6 +5,7 @@ local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
 local CrystalNovaWaveRules = require(GetScriptDirectory() .. "/lib/systems/crystal_nova_wave_rules")
+local CmRoshRules = require(GetScriptDirectory() .. "/lib/systems/crystal_maiden_rosh_rules")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -130,6 +131,7 @@ function X.MinionThink(minion)
 end
 local lastShadowAmuletTime = 0
 local lastNovaWaveSkipLog = -100
+local lastRoshSkipLog = -100
 local aetherRange = 0
 local crystalNovaAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[1]), "sAbilityList[1]", "crystal_maiden")
 local frostbiteAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[2]), "sAbilityList[2]", "crystal_maiden")
@@ -385,10 +387,22 @@ function X.ConsiderQ()
 	if novaWaveDesire > 0 then
 		return novaWaveDesire, novaWaveLocation
 	end
-	if bot:GetActiveMode() == BOT_MODE_ROSHAN and bot:GetMana() >= 400 then
-		if Fu.IsRoshan(botTarget) then
-			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
+	-- Roshan (#476, live game 188): Frostbite first (its disarm stops his hits), a Nova only with Frostbite on cooldown
+	-- or not castable and mana for the next Frostbite (crystal_maiden_rosh_rules.lua).
+	local roshan = X.RoshanTarget()
+	if roshan ~= nil and Fu.IsInRange(bot, roshan, castRange) then
+		local frostbiteNow = X.RoshanFrostbite(roshan)
+		local cast, why = CmRoshRules.Nova({
+			frostbiteNow = frostbiteNow,
+			mana = bot:GetMana(),
+			novaCost = manaCost,
+			frostbiteCost = frostbiteAbility:GetManaCost(),
+			fieldKeep = X.FieldKeep(),
+		})
+		if cast then
+			return BOT_ACTION_DESIRE_HIGH, roshan:GetLocation()
 		end
+		X.RoshSkipLog("rosh-nova-skip", why)
 	end
 	local neutralCreeps = bot:GetNearbyNeutralCreeps(castRange + radius)
 	if Fu.IsValid(neutralCreeps[1]) then
@@ -416,11 +430,6 @@ function X.ConsiderQ()
 		end
 		if creepAoe.count >= 4 and weakestExtendedCreep ~= nil then
 			return BOT_ACTION_DESIRE_HIGH, creepAoe.targetloc
-		end
-	end
-	if Fu.IsDoingRoshan(bot) then
-		if Fu.IsRoshan(botTarget) and Fu.IsInRange(bot, botTarget, castRange) and Fu.IsAttacking(bot) then
-			return BOT_ACTION_DESIRE_HIGH, botTarget:GetLocation()
 		end
 	end
 	if Fu.IsDoingTormentor(bot) then
@@ -627,17 +636,80 @@ function X.ConsiderW()
 			end
 		end
 	end
-	if bot:GetActiveMode() == BOT_MODE_ROSHAN and bot:GetMana() >= 400 then
-		if
-			Fu.IsRoshan(botTarget)
-			and not Fu.IsDisabled(botTarget)
-			and not botTarget:IsDisarmed()
-			and Fu.IsInRange(botTarget, bot, castRange)
-		then
-			return BOT_ACTION_DESIRE_HIGH, botTarget
-		end
+	-- Roshan (#476, live game 188): in the Roshan mode or hitting him from another mode, with mana for Freezing Field
+	-- kept when it is ready soon, and only when the spell block lets it through.
+	local roshan = X.RoshanTarget()
+	if roshan ~= nil and X.RoshanFrostbite(roshan) then
+		print(
+			string.format(
+				"[SHy-CM] t=%.0f crystal_maiden rosh-frostbite mode=%d mana=%.0f cost=%.0f keep=%.0f roshHp=%.2f",
+				DotaTime(),
+				bot:GetActiveMode(),
+				bot:GetMana(),
+				frostbiteAbility:GetManaCost(),
+				X.FieldKeep(),
+				roshan:GetHealth() / math.max(1, roshan:GetMaxHealth())
+			)
+		)
+		return BOT_ACTION_DESIRE_HIGH, roshan
 	end
 	return BOT_ACTION_DESIRE_NONE, 0
+end
+-- The Roshan she is on (#476): her target, else her attack target, when it is Roshan; nil otherwise.
+function X.RoshanTarget()
+	if Fu.IsRoshan(botTarget) then
+		return botTarget
+	end
+	local attackTarget = bot:GetAttackTarget()
+	if Fu.IsRoshan(attackTarget) then
+		return attackTarget
+	end
+	return nil
+end
+-- Freezing Field's mana to keep (#476): its cost when learned and ready within CmRoshRules.FIELD_SOON.
+function X.FieldKeep()
+	if not freezingFieldAbility:IsTrained() then
+		return 0
+	end
+	return CmRoshRules.FieldKeep(freezingFieldAbility:GetManaCost(), freezingFieldAbility:GetCooldownTimeRemaining())
+end
+-- Would Frostbite go on Roshan this think (#476)? Logs a skip for mana or the spell block at most every 10s.
+function X.RoshanFrostbite(roshan)
+	if roshan == nil or not frostbiteAbility:IsFullyCastable() then
+		return false
+	end
+	local castRange = frostbiteAbility:GetCastRange() + 30 + aetherRange
+	local cast, why = CmRoshRules.Frostbite({
+		disabled = Fu.IsDisabled(roshan),
+		disarmed = roshan:IsDisarmed(),
+		inRange = Fu.IsInRange(roshan, bot, castRange),
+		canCast = Fu.CanCastOnTargetAdvanced(roshan),
+		mana = bot:GetMana(),
+		frostbiteCost = frostbiteAbility:GetManaCost(),
+		fieldKeep = X.FieldKeep(),
+	})
+	if not cast and (why == "mana" or why == "block") then
+		X.RoshSkipLog("rosh-frostbite-skip", why)
+	end
+	return cast
+end
+-- One skip line for the Roshan spells (#476), at most every 10s.
+function X.RoshSkipLog(what, why)
+	if DotaTime() < lastRoshSkipLog + 10 then
+		return
+	end
+	lastRoshSkipLog = DotaTime()
+	print(
+		string.format(
+			"[SHy-CM] t=%.0f crystal_maiden %s why=%s mode=%d mana=%.0f keep=%.0f",
+			DotaTime(),
+			what,
+			why,
+			bot:GetActiveMode(),
+			bot:GetMana(),
+			X.FieldKeep()
+		)
+	)
 end
 function X.ConsiderR()
 	if not freezingFieldAbility:IsFullyCastable() or bot:DistanceFromFountain() < 300 then
