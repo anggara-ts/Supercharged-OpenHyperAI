@@ -791,19 +791,42 @@ end
 PushRules.FRONT_HOLD_SECONDS = 8
 PushRules.FRONT_HOLD_RANGE = 2000
 PushRules.FRONT_HOLD_WINDOW_ALLIES = 3
+-- The fall-back to wait for our wave is a team decision (live game 188, 31:47, maintainer: "CM left behind and
+-- sometimes walk back to enemy tower when other 4 teammate went back to wait for ally creep wave"). Radiant pushed the
+-- Dire top T3 in a dead3/dead2 window with no creep at it; the tower hit Crystal Maiden (`tower-step-out why=damage`
+-- t=1896) and the other four walked back toward our wave, out of FRONT_HOLD_RANGE of the tower, so their hold asked
+-- nothing (their front-hold lines stop at t=1902). She stood 1959-1968 from the tower, inside the range, and her
+-- alliesNear (ours within 1600 of her, `allies=4`) still counted the four walking away: `front-hold why=window act=push`
+-- at t=1902 and t=1906 sent her back to the tower alone, and `why=step-out act=to-point` at t=1904 walked her back to
+-- her step-out point by the tower. othersNear counts only the other heroes that stay with the push: within
+-- FRONT_HOLD_RANGE of the tower and within FRONT_HOLD_GROUP_RADIUS of this bot or of the tower. A window push (back
+-- toward the tower) needs FRONT_HOLD_GROUP_OTHERS of them; a hold after a step-out (staying just out of the reach)
+-- needs FRONT_HOLD_STAY_OTHERS, so a pair still holds together. Fewer gives "group-back": the walk to our lane front
+-- runs, the same walk the group took. nil othersNear (not counted) keeps the old answers. Choices, not game data.
+PushRules.FRONT_HOLD_GROUP_OTHERS = 2
+PushRules.FRONT_HOLD_STAY_OTHERS = 1
+PushRules.FRONT_HOLD_GROUP_RADIUS = 1200
 function PushRules.FrontWalkHold(s)
 	if s.finish then
 		return "finish"
 	end
+	local tooFewToPush = s.othersNear ~= nil and s.othersNear < PushRules.FRONT_HOLD_GROUP_OTHERS
+	local groupLeft = s.othersNear ~= nil and s.othersNear < PushRules.FRONT_HOLD_STAY_OTHERS
 	if
 		s.window
 		and s.windowTargetDist ~= nil
 		and s.windowTargetDist <= PushRules.FRONT_HOLD_RANGE
 		and (s.alliesNear or 0) >= PushRules.FRONT_HOLD_WINDOW_ALLIES
 	then
+		if tooFewToPush then
+			return "group-back"
+		end
 		return "window"
 	end
 	if s.ownSince ~= nil and s.ownSince <= PushRules.FRONT_HOLD_SECONDS then
+		if groupLeft then
+			return "group-back"
+		end
 		return "step-out"
 	end
 	if
@@ -812,6 +835,9 @@ function PushRules.FrontWalkHold(s)
 		and s.groupTowerDist ~= nil
 		and s.groupTowerDist <= PushRules.FRONT_HOLD_RANGE
 	then
+		if groupLeft then
+			return "group-back"
+		end
 		return "group-step-out"
 	end
 	return nil

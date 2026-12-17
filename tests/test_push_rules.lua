@@ -1753,6 +1753,30 @@ T.test("front walk hold: no walk back after a step-out or in a window at its tar
 	T.eq(R.FrontWalkHold({ finish = true, window = true, alliesNear = 2 }), "finish", "the finish goes on")
 end)
 
+T.test("front walk hold: the fall-back is a team decision (live game 188 31:47)", function()
+	local R = rules()
+	-- t=1902/1906: Crystal Maiden 1959-1968 from the Dire top T3 in the window, `allies=4` within 1600 of her, but
+	-- the other four walked back past 2000 from the tower: none stays with the push.
+	local s = { window = true, windowTargetDist = 1968, alliesNear = 4, othersNear = 0 }
+	T.eq(R.FrontWalkHold(s), "group-back", "the group left: she walks back with it, not to the tower")
+	s.othersNear = 1
+	T.eq(R.FrontWalkHold(s), "group-back", "one other is too few to push back to the tower")
+	s.othersNear = 2
+	T.eq(R.FrontWalkHold(s), "window", "two others still at the tower: the window's push goes on")
+	-- t=1904: her own step-out 8s ago at most, nobody left at the tower.
+	s = { window = false, alliesNear = 4, ownSince = 4, othersNear = 0 }
+	T.eq(R.FrontWalkHold(s), "group-back", "alone after her step-out: no walk back to her step-out point")
+	s.othersNear = 1
+	T.eq(R.FrontWalkHold(s), "step-out", "a pair still holds after the step-out")
+	s = { window = false, alliesNear = 3, groupSince = 2, groupTowerDist = 900, othersNear = 0 }
+	T.eq(R.FrontWalkHold(s), "group-back", "a teammate's step-out, nobody left there: walk back")
+	-- Not counted (no tower to count at): the old answers.
+	s = { window = true, windowTargetDist = 400, alliesNear = 4, ownSince = 1 }
+	T.eq(R.FrontWalkHold(s), "window", "othersNear nil: as before")
+	-- The finish hold is not a group decision here (FinishTower arms it with 2 of ours).
+	T.eq(R.FrontWalkHold({ finish = true, othersNear = 0 }), "finish", "the finish goes on")
+end)
+
 T.test("finish arm: the measured loss from HP samples over the last 3s", function()
 	local R = rules()
 	local samples = { { t = 10, hp = 2500 } }

@@ -6698,7 +6698,9 @@ end
 --           stands; the tower falling, the wave coming back (front under 2000) or the seconds running out end it;
 --   nil     the walk runs.
 -- Line (on a change of why, else once per 3s per bot): [SHy-PUSH] front-hold
--- why=finish|window|step-out|group-step-out act=push|to-point|out|creep|hold lane= front= since= tower= towerDist= allies= hp=.
+-- why=finish|window|step-out|group-step-out act=push|to-point|out|creep|hold lane= front= since= tower= towerDist= allies= hp=;
+-- why=group-back act=walk lane= front= tower= towerDist= allies=<others still at the push> hp= (live game 188:
+-- the group fell back, this bot walks with it instead of back to the tower alone).
 function Push.FrontWalkHoldThink(bot, lane, distanceToFront)
 	if bot:WasRecentlyDamagedByAnyHero(3) then
 		return nil
@@ -6720,7 +6722,30 @@ function Push.FrontWalkHoldThink(bot, lane, distanceToFront)
 		and finishHold.lane == lane
 		and Push.IsBuildingStanding(finishHold.tower)
 		and GetUnitToUnitDistance(bot, finishHold.tower) <= PushRules.FRONT_HOLD_RANGE
+	-- Live game 188 31:47: the other heroes that stay with the push at the hold's tower (PushRules.FRONT_HOLD_GROUP_*).
+	local holdTower = windowOnLane and windowTarget or nil
+	if holdTower == nil and own ~= nil then
+		holdTower = own.tower
+	elseif holdTower == nil and group ~= nil then
+		holdTower = group.tower
+	end
+	local othersNear = nil
+	if holdTower ~= nil and Push.IsBuildingStanding(holdTower) then
+		othersNear = 0
+		for _, ally in ipairs(Fu.GetAlliesNearLoc(holdTower:GetLocation(), PushRules.FRONT_HOLD_RANGE) or {}) do
+			if
+				ally ~= bot
+				and (
+					GetUnitToUnitDistance(ally, bot) <= PushRules.FRONT_HOLD_GROUP_RADIUS
+					or GetUnitToUnitDistance(ally, holdTower) <= PushRules.FRONT_HOLD_GROUP_RADIUS
+				)
+			then
+				othersNear = othersNear + 1
+			end
+		end
+	end
 	local why = PushRules.FrontWalkHold({
+		othersNear = othersNear,
 		finish = finishOn,
 		window = windowOnLane,
 		windowTargetDist = windowTarget ~= nil and GetUnitToUnitDistance(bot, windowTarget) or nil,
@@ -6730,6 +6755,28 @@ function Push.FrontWalkHoldThink(bot, lane, distanceToFront)
 		groupTowerDist = group ~= nil and GetUnitToUnitDistance(bot, group.tower) or nil,
 	})
 	if why == nil then
+		return nil
+	end
+	if why == "group-back" then
+		-- The group fell back to wait for our wave: this bot follows (the walk to our lane front runs).
+		local log = bot._frontHoldLog
+		if (log == nil or log.why ~= why or now >= log.at + 3) and not Fu.IsMeepoClone(bot) then
+			bot._frontHoldLog = { at = now, why = why }
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s front-hold why=group-back act=walk lane=%s front=%d tower=%s towerDist=%d allies=%d hp=%.2f",
+					now,
+					ShortHeroName(bot),
+					tostring(lane),
+					math.floor(distanceToFront),
+					(string.gsub(holdTower:GetUnitName(), "npc_dota_", "")),
+					math.floor(GetUnitToUnitDistance(bot, holdTower)),
+					othersNear or -1,
+					Fu.GetHP(bot)
+				)
+			)
+		end
 		return nil
 	end
 	local result, act, tower, since = "push", "push", windowTarget, nil
