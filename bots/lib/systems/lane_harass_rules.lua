@@ -77,6 +77,15 @@ LaneHarassRules.ENGAGE_FOG_WALK = 1.0
 -- During a fog walk (hits>=1), end why=retreat when HP has fallen by this much from the engage start (game 111: Zeus
 -- 1.00→0.40 in 1.4 s while chasing into fog). Under ENGAGE_END_HP still ends at once.
 LaneHarassRules.ENGAGE_FOG_HP_DROP = 0.15
+-- Game 186 fix (CM 2:10): a 2v2 engage on Lion held 19.7 s while the trade went against her (traded=-0.33 at the end,
+-- HP 0.83 -> 0.40), and the 0.45 end came one second before Mars and Lion killed her. Two more ends, while the target is
+-- in sight (EngageStop):
+--   trade-lost  the bot has lost ENGAGE_TRADE_LOST more of its HP ratio than the target since the start
+--   hp          HP under ENGAGE_TWO_HP with ENGAGE_TWO_HEROES or more enemy heroes within 1600 of the bot
+-- Neither is a game-data value: 0.15 is the fog walk's drop, 0.5 the burst-back's two-hero read in that game.
+LaneHarassRules.ENGAGE_TRADE_LOST = 0.15
+LaneHarassRules.ENGAGE_TWO_HP = 0.5
+LaneHarassRules.ENGAGE_TWO_HEROES = 2
 -- Read: the enemy lane creeps within ENGAGE_WAVE_RADIUS of the target rose by ENGAGE_WAVE_RISE or more over the fewest
 -- seen since the start (game 105: counted by the bot, the walk to a target behind his creeps ended 19 engages). A wave
 -- is 3 or more creeps, so a rise of 2 is half of it in and one straggler does not count.
@@ -227,12 +236,16 @@ end
 --   hits          our attacks released on the target since the start (GetLastAttackTime while GetAttackTarget was him)
 --   lostFor       seconds since the target was last seen and attackable (0 or nil while he is)
 --   hp0           the bot's HP ratio at the engage start (fog walk HP-drop end; game 111)
+--   targetHp0     the target's HP ratio at the start; targetHp: now (in sight). Both or neither (game 186 trade-lost)
 -- Ends, in this order:
 --   kill     the target died
 --   target   he is alive but out of sight or not attackable (fog, invulnerable): at once when hits=0 (game 111: no
 --            blind fog walk), else after ENGAGE_FOG_WALK seconds; until then retreat / HP-drop / time end it (the bot
 --            walks to where he was last seen when hits>=1: game 110 fix)
 --   retreat  HP under ENGAGE_END_HP, or (in fog after a hit) HP fell by ENGAGE_FOG_HP_DROP from hp0 (game 111)
+--   trade-lost  (in sight) the bot lost ENGAGE_TRADE_LOST more HP ratio than the target since the start (hp0 - hp minus
+--            targetHp0 - targetHp; game 186)
+--   hp       (in sight) HP under ENGAGE_TWO_HP with ENGAGE_TWO_HEROES+ enemy heroes by the bot (enemiesByBot; game 186)
 --   tower    the chase reached the enemy tower (after a hit on him, or ENGAGE_HIT_GRACE: game 108 fix)
 --   backup   another enemy hero came (more near than at the start), or theirs now outnumber ours (same grace)
 --   time     the ENGAGE_MAX_TIME guard
@@ -262,6 +275,19 @@ function LaneHarassRules.EngageStop(s)
 	end
 	if s.hp < LaneHarassRules.ENGAGE_END_HP then
 		return "retreat"
+	end
+	-- Game 186: the trade turned against us, or low HP against two heroes. Both end at once (no walk-in grace: a bot
+	-- that loses the trade before its first hit is losing it anyway).
+	if
+		s.hp0 ~= nil
+		and s.targetHp0 ~= nil
+		and s.targetHp ~= nil
+		and (s.hp0 - s.hp) - (s.targetHp0 - s.targetHp) > LaneHarassRules.ENGAGE_TRADE_LOST
+	then
+		return "trade-lost"
+	end
+	if s.hp < LaneHarassRules.ENGAGE_TWO_HP and (s.enemiesByBot or 0) >= LaneHarassRules.ENGAGE_TWO_HEROES then
+		return "hp"
 	end
 	-- Walk-in grace: tower and backup wait for a released attack on him or ENGAGE_HIT_GRACE (game 108: ends in
 	-- 0.8-2.5 s with hit=no while the bot was still walking from 760-1000).

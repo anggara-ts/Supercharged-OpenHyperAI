@@ -155,7 +155,7 @@ end
 T.test("wave-won engage: holds until a kill or a retreat (maintainer 2026-12-03)", function()
 	local R = rules()
 	T.eq(R.EngageStop(stopState()), nil, "2v2, 70% HP, 4 s: goes on")
-	T.eq(R.EngageStop(stopState({ hp = 0.45, elapsed = 20 })), nil, "the limits themselves still go")
+	T.eq(R.EngageStop(stopState({ hp = 0.45, elapsed = 20, enemiesByBot = 1 })), nil, "the limits themselves still go")
 	T.eq(R.EngageStop(stopState({ targetDead = true, targetOk = false })), "kill", "he died")
 	T.eq(R.EngageStop(stopState({ targetOk = false })), "target", "alive but out of sight")
 	T.eq(R.EngageStop(stopState({ hp = 0.44 })), "retreat", "under 45% HP")
@@ -167,6 +167,30 @@ T.test("wave-won engage: holds until a kill or a retreat (maintainer 2026-12-03)
 	-- The enemy support who was already there at the start is not backup.
 	T.eq(R.EngageStop(stopState({ enemies = 2, enemiesStart = 2 })), nil, "same heroes as at the start")
 	T.eq(R.EngageStop(stopState({ enemies = 1, enemiesStart = 2 })), nil, "one left")
+end)
+
+-- Game 186 (CM 2:10): a 2v2 engage on Lion held 19.7 s, HP 0.83 -> 0.40 with traded=-0.33, and she died a second after
+-- the 0.45 end. trade-lost and hp end it earlier.
+T.test("wave-won engage: ends on a lost trade or low HP against two heroes (game 186)", function()
+	local R = rules()
+	T.eq(R.ENGAGE_TRADE_LOST, 0.15, "trade margin")
+	T.eq(R.ENGAGE_TWO_HP, 0.5, "two-hero HP")
+	-- CM at t=114: 0.83 -> 0.68 while Lion 0.78 -> 0.76.
+	T.eq(
+		R.EngageStop(stopState({ hp0 = 0.83, hp = 0.66, targetHp0 = 0.78, targetHp = 0.77, enemiesByBot = 1 })),
+		"trade-lost",
+		"she lost 0.17, he lost 0.01"
+	)
+	T.eq(
+		R.EngageStop(stopState({ hp0 = 0.83, hp = 0.70, targetHp0 = 0.78, targetHp = 0.70, enemiesByBot = 1 })),
+		nil,
+		"an even trade goes on"
+	)
+	T.eq(R.EngageStop(stopState({ hp0 = 0.9, hp = 0.6, targetHp0 = 0.9, targetHp = 0.5 })), nil, "a won trade goes on")
+	T.eq(R.EngageStop(stopState({ hp0 = 0.83, hp = 0.6 })), nil, "no target HP read (out of sight): no trade end")
+	T.eq(R.EngageStop(stopState({ hp = 0.48, enemiesByBot = 2 })), "hp", "under 50% against two heroes")
+	T.eq(R.EngageStop(stopState({ hp = 0.48, enemiesByBot = 1 })), nil, "under 50% against one hero goes on")
+	T.eq(R.EngageStop(stopState({ hp = 0.44, enemiesByBot = 2 })), "retreat", "under 45% is still why=retreat")
 end)
 
 -- Game 108: 3 why=tower ends in 0.8-1.0 s and 1 why=backup at 2.5 s, all hit=no while the bot walked from 760-1000.

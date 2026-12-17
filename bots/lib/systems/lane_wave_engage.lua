@@ -27,6 +27,8 @@
 --   the engage in under 1 s with hit=no). Else attack (the attack mode took over: a duel-take, the fight goes on there,
 --   so traded= is only its start), target (alive but out of sight), death (the bot died), mode (another mode won over
 --   the hold: mode= names it), time (the 20 s guard).
+--   Game 186: trade-lost (the bot lost 0.15 more HP ratio than the target) and hp (under 50% with two enemy heroes
+--   by the bot); LaneHarassRules.EngageStop.
 --   enemyCreeps= start= low=: the enemy lane creeps within 800 of the target at the last look / the start / the fewest
 --   since; ownCreeps= src=: our lane creeps within 700 of the target or of the bot at the last look and where they
 --   stood (target / bot / split / none). would=: the old stops that would have ended it and when (creeps@1.2,wave@3.0;
@@ -394,6 +396,8 @@ function X.Think(bot, allyLaneCreeps, enemyLaneCreeps, nearbyEnemies, attackRang
 			lostFor = engage.lostAt ~= nil and now - engage.lostAt or 0,
 			hp = Fu.GetHP(bot),
 			hp0 = engage.hp0,
+			targetHp0 = targetOk and engage.targetHp0 or nil,
+			targetHp = targetOk and Fu.GetHP(target) or nil,
 			safeTarget = targetOk and safeToHarass(target),
 			enemies = engage.enemiesNow or engage.enemiesStart,
 			enemiesStart = engage.enemiesStart,
