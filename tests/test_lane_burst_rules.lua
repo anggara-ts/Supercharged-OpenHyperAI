@@ -201,3 +201,21 @@ T.test("lane burst: no step out at 60%+ HP unless 2+ heroes attack or a disable 
 	s.share = nil
 	T.eq(R.Decide(s), "start", "no share given: the old rule")
 end)
+
+T.test("lane burst: a lethal burst steps out even at 60%+ HP (live game 188 decision)", function()
+	local R = rules()
+	-- Game 187 t=552: Crystal Maiden hp=584 share=0.77, Mars + Lion burst=800, nobody hitting her yet: skip=share, dead 3 s later.
+	local act, why = R.Decide({ active = false, hp = 584, burst = 800, heroes = 2, share = 0.77, attackers = 0 })
+	T.eq(act, "start")
+	T.eq(why, "lethal")
+	-- Game 187, her 6:00 death: burst 328 against 720 HP (share above SAFE_SHARE) is not lethal, so the harass skip stays.
+	act, why = R.Decide({ active = false, hp = 720, burst = 328, heroes = 2, share = 0.95, attackers = 0 })
+	T.eq(act, nil)
+	T.eq(why, "share")
+	-- Exactly lethal counts.
+	T.eq(select(2, R.Decide({ active = false, hp = 500, burst = 500, heroes = 2, share = 0.7 })), "lethal")
+	-- Below SAFE_SHARE the old reason stays.
+	T.eq(select(2, R.Decide({ active = false, hp = 400, burst = 800, heroes = 2, share = 0.5 })), "burst")
+	-- One hero near: other rules decide, as before.
+	T.eq(R.Decide({ active = false, hp = 300, burst = 800, heroes = 1, share = 0.7 }), nil)
+end)

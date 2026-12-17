@@ -98,7 +98,7 @@ end
 -- s: { active (a step out runs), hp (the bot's HP), share (its HP share; nil: no harass check), attackers (enemy heroes
 -- attacking it), disabled (stunned / rooted / hexed), burst (Burst above), heroes (enemy heroes near), since (seconds since
 -- the step out started, when active), fewFor (seconds with fewer than MIN_HEROES near, while active), sinceEnd (seconds since the last one ended, nil: none yet) }. Returns act
--- ("start" | "keep" | "end" | nil) and why: for start "burst" or "burst-rearm", for no start at a harass "share", for end "heroes" (fewer than
+-- ("start" | "keep" | "end" | nil) and why: for start "burst", "burst-rearm" or "lethal" (a burst of at least the bot's HP at a share the harass rule would skip), for no start at a harass "share", for end "heroes" (fewer than
 -- MIN_HEROES near), "hp" (HP back above BACK_FACTOR * burst) or "cap" (HOLD_MAX).
 function BurstRules.Decide(s)
 	local hp = s.hp or 0
@@ -126,12 +126,15 @@ function BurstRules.Decide(s)
 	if heroes < BurstRules.MIN_HEROES or burst <= 0 then
 		return nil
 	end
-	if
-		s.share ~= nil
+	-- A burst that could kill the bot outright always steps out, whatever its HP share (maintainer, live game 188: "that's
+	-- a good idea to protect squishy heroes"). Game 187 t=552: Crystal Maiden hp=584 (77%) against Mars + Lion burst=800
+	-- logged skip=share and died 3 s later. Below a lethal burst the SAFE_SHARE skip stays as it was; a start the share
+	-- would have skipped logs why=lethal.
+	local shareSafe = s.share ~= nil
 		and s.share >= BurstRules.SAFE_SHARE
 		and (s.attackers or 0) < BurstRules.DANGER_ATTACKERS
 		and not s.disabled
-	then
+	if shareSafe and hp > burst then
 		return nil, "share"
 	end
 	if s.sinceEnd ~= nil and s.sinceEnd < BurstRules.REARM then
@@ -141,7 +144,7 @@ function BurstRules.Decide(s)
 		return nil
 	end
 	if hp < burst * BurstRules.LEAVE_FACTOR then
-		return "start", "burst"
+		return "start", shareSafe and "lethal" or "burst"
 	end
 	return nil
 end
