@@ -1243,11 +1243,11 @@ do
 		-- can keep AttackUnit on its target before last-hit / deny / creep-aggro / tower-exit (game 109 fix below).
 		local enemyT1Harass = GetLaneT1(GetOpposingTeam(), botLane)
 		local function SafeToHarassHero(hero)
-			if not Fu.IsValidHero(hero) or not Fu.CanBeAttacked(hero) or Fu.IsSuspiciousIllusion(hero) then
-				return false
-			end
 			-- A burst step out by our wave (lane_burst.lua aim=wave) lets the last hits run, not a harass.
 			if bot._burstBack ~= nil then
+				return false
+			end
+			if not Fu.IsValidHero(hero) or not Fu.CanBeAttacked(hero) or Fu.IsSuspiciousIllusion(hero) then
 				return false
 			end
 			if
