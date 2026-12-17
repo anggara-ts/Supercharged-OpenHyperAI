@@ -751,4 +751,12 @@ function X.IsActive(bot)
 	return bot._lanePull ~= nil
 end
 
+-- Whether a bot of ours other than `bot` pulls or stacks the camp at this location (#140: a core leaving a pushed lane
+-- does not take the camp its support is pulling).
+function X.IsCampClaimed(location, bot)
+	local key = Stack.CampKey(location)
+	local claim = claims[TeamKey(key)]
+	return claim ~= nil and claim ~= bot or Stack.IsClaimed(key, bot)
+end
+
 return X
