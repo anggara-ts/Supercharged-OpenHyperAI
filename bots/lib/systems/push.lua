@@ -1882,8 +1882,25 @@ function Push.WindowTpTick(bot, lane, now)
 		+ PushRules.WINDOW_TP_EXTRA
 		+ math.max(0, tpPath - PushRules.GROUP_ETA_REACH) / pace
 	local decision = PushRules.WindowTpDecision(walkSecs, tpSecs)
-	-- [SHy-PUSH] window-tp pick= why=faster|walk walkSecs= tpSecs= lane= to= hp= : at most every 10s per bot, and on a
-	-- change of the decision.
+	-- "faster" only when the TP can go now (PushRules.WindowTpBlock, games 191-192); else why= names the blocker.
+	local offered = decision == "faster"
+	if offered then
+		local tp = Fu.GetItem2(bot, "item_tpscroll") or Fu.GetItem2(bot, "item_travel_boots")
+		local blocked = PushRules.WindowTpBlock({
+			hasTp = tp ~= nil,
+			tpReady = tp ~= nil and Fu.CanCastAbility(tp),
+			now = now,
+			holdUntil = bot._noTpUntil,
+			enemiesNear = #(Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}),
+			pushMode = Fu.IsPushing(bot),
+		})
+		if blocked ~= nil then
+			decision = blocked
+			offered = blocked == "mode"
+		end
+	end
+	-- [SHy-PUSH] window-tp pick= why=faster|walk|no-scroll|cd|hold|enemies|mode walkSecs= tpSecs= lane= to= hp= : at most
+	-- every 10s per bot, and on a change of the decision.
 	if (now >= (bot._windowTpLogAt or -999) or bot._windowTpLogWhy ~= decision) and not Fu.IsMeepoClone(bot) then
 		bot._windowTpLogAt, bot._windowTpLogWhy = now + 10, decision
 		pcall(
@@ -1903,7 +1920,7 @@ function Push.WindowTpTick(bot, lane, now)
 			)
 		)
 	end
-	if decision ~= "faster" then
+	if not offered then
 		return false
 	end
 	bot._windowTp = { at = now, lane = lane, to = reach.tpTo }

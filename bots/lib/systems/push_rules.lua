@@ -251,6 +251,30 @@ function PushRules.WindowTpDecision(walkSecs, tpSecs)
 	end
 	return "walk"
 end
+-- What keeps a "faster" window TP from going out (games 191-192: `window-tp why=faster` 9 times with no
+-- `tpscroll why=window-tp` after it; Jakiro's at t=1096 came 6s after his heal-trip TP). s = { hasTp (a TP scroll or
+-- Boots of Travel), tpReady (castable now), now, holdUntil (bot._noTpUntil), enemiesNear (enemy heroes within 1600: the
+-- TP rule's push branch needs none), pushMode (the bot's active mode is a push) }. Returns nil (it can go) or why:
+-- no-scroll | cd | hold | enemies | mode. "mode" is the only one where the route is still offered: the TP goes once the
+-- push mode is active.
+function PushRules.WindowTpBlock(s)
+	if not s.hasTp then
+		return "no-scroll"
+	end
+	if not s.tpReady then
+		return "cd"
+	end
+	if (s.now or 0) < (s.holdUntil or -math.huge) then
+		return "hold"
+	end
+	if (s.enemiesNear or 0) > 0 then
+		return "enemies"
+	end
+	if not s.pushMode then
+		return "mode"
+	end
+	return nil
+end
 -- Barracks names (live game 190, 59:00): the unit names are npc_dota_badguys_range_rax_mid and
 -- npc_dota_badguys_melee_rax_mid ("range", not "ranged"). push.lua matched "ranged", so a ranged barracks fell to the
 -- default building cost 2 and a T4 (1.8) beat it: Sniper and Drow Ranger hit badguys_tower4 at 59:47 while
@@ -2128,11 +2152,14 @@ end
 
 -- Aegis first (#12, maintainer decision 2026-11-22: "forcing a 5v5 on the enemy high ground with every enemy alive
 -- is a gamble; taking the Aegis first is safer"). Roshan comes before the high-ground push when:
---   every enemy is alive (s.enemiesAlive >= s.enemyPlayers), their base is open (s.baseOpen: a lane's next target is
+--   their base is open (s.baseOpen: a lane's next target is
 --   a T3 or deeper), Roshan is (assumed) alive, we don't hold the Aegis, no advantage window is open (dead enemies
 --   still push first), our base is not threatened, 4+ of ours are alive, and we are ahead or our creeps press a lane
 --   (s.ahead / s.pressureLanes; an even game has no high-ground push to replace, and a 5v5 Roshan there is the same
 --   gamble).
+-- A dead enemy no longer turns it off (game 191, 25:29: `aegis-first off why=enemy-dead alive=5/4` while 28% ahead,
+-- and Dire took the first Aegis by 28:14): with no advantage window open the dead hero opens no push, and Roshan is
+-- safer with one fewer defender. A window that does open (dead2, dead3, wipe) still pushes first (s.advantage).
 -- Returns on, why.
 function PushRules.RoshanFirst(s)
 	if s == nil then
@@ -2149,9 +2176,6 @@ function PushRules.RoshanFirst(s)
 	end
 	if not s.roshAlive then
 		return false, "rosh-dead"
-	end
-	if (s.enemiesAlive or 0) < (s.enemyPlayers or 5) then
-		return false, "enemy-dead"
 	end
 	if not s.baseOpen then
 		return false, "base-closed"

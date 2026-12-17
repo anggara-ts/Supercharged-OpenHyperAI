@@ -16,6 +16,10 @@ StrengthRules.DEFAULTS = {
 	nwLeadPct = 0.2, -- net worth lead (our - their) / their
 	lvlLeadAlone = 2.5, -- average level lead that is enough on its own (net worth not behind)
 	lvlLeadWithNw = 1.0, -- average level lead needed next to a net worth lead (net worth reads are a lower bound)
+	-- The level lead needed next to a net worth lead shrinks as that lead grows: lvlLeadWithNw at nwLeadPct, down to
+	-- 0 (levels not behind) at nwStrongPct, in a straight line (games 191-192: `strength-skip why=no-lead` with nwLead
+	-- 0.28 lvlLead 0.4 at 25:04, and nwLead 0.32 lvlLead 0.8 alive=5/3 at 36:46; both teams then lost the lead).
+	nwStrongPct = 0.3,
 	nwBehindPct = -0.05, -- net worth this far behind blocks the level route
 	lvlBehind = -1.0, -- average level this far behind: always skip
 	aegisFactor = 0.6, -- with the Aegis the lead thresholds are this much of normal
@@ -69,6 +73,15 @@ function StrengthRules.TeamTotal(playerIds, reads, now, maxAge, maxStale)
 	return total, stale
 end
 
+-- The average level lead needed next to a net worth lead of nwPct (StrengthRules.DEFAULTS nwStrongPct): the full
+-- lvlLeadWithNw at nwLeadPct, falling in a straight line to 0 at nwStrongPct (all scaled by factor).
+function StrengthRules.LvlNeedWithNw(nwPct, factor)
+	factor = factor or 1
+	local low, high = D.nwLeadPct * factor, D.nwStrongPct * factor
+	local share = (high - (nwPct or 0)) / math.max(0.0001, high - low)
+	return D.lvlLeadWithNw * factor * math.max(0, math.min(1, share))
+end
+
 -- The lead. i = { ourNw, theirNw (nil = unknown), ourLvl, theirLvl, aegis, factor (1 = start, endFactor = in a
 -- window) }. Returns ok, lead ("nw" | "lvl"), why (when not ok), nwPct (nil when unknown), lvlLead.
 function StrengthRules.Lead(i)
@@ -87,7 +100,7 @@ function StrengthRules.Lead(i)
 	if nwPct ~= nil and nwPct <= D.nwBehindPct then
 		return false, nil, "behind-nw", nwPct, lvlLead
 	end
-	if nwPct ~= nil and nwPct >= D.nwLeadPct * factor and lvlLead >= D.lvlLeadWithNw * factor then
+	if nwPct ~= nil and nwPct >= D.nwLeadPct * factor and lvlLead >= StrengthRules.LvlNeedWithNw(nwPct, factor) then
 		return true, "nw", nil, nwPct, lvlLead
 	end
 	if lvlLead >= D.lvlLeadAlone * factor then

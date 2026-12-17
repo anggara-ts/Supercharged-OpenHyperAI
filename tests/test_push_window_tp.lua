@@ -67,3 +67,24 @@ T.test("barracks names: the ranged barracks is range_rax (live game 190, 59:00)"
 	T.ok(src:find("base-target-pick target=%s why=%s", 1, true) ~= nil, "the pick is logged")
 	T.ok(src:find("window-tp pick=%s why=%s walkSecs=%.0f tpSecs=%.0f", 1, true) ~= nil, "the window TP is logged")
 end)
+
+T.test("window tp: faster only when the scroll can go now (games 191-192)", function()
+	local R = rules()
+	local ready = { hasTp = true, tpReady = true, now = 1096, holdUntil = -999, enemiesNear = 0, pushMode = true }
+	T.eq(R.WindowTpBlock(ready), nil, "scroll ready, no hold, no enemy, pushing: the TP goes")
+	local s = {}
+	for k, v in pairs(ready) do
+		s[k] = v
+	end
+	s.hasTp = false
+	T.eq(R.WindowTpBlock(s), "no-scroll", "no scroll")
+	-- Game 192 t=1096: Jakiro's window-tp said faster 6s after his heal-trip TP (t=1090): the scroll was on cooldown.
+	s.hasTp, s.tpReady = true, false
+	T.eq(R.WindowTpBlock(s), "cd", "scroll on cooldown")
+	s.tpReady, s.holdUntil = true, 1098
+	T.eq(R.WindowTpBlock(s), "hold", "a TP hold (bot._noTpUntil)")
+	s.holdUntil, s.enemiesNear = -999, 1
+	T.eq(R.WindowTpBlock(s), "enemies", "an enemy hero within 1600: the TP rule's push branch skips")
+	s.enemiesNear, s.pushMode = 0, false
+	T.eq(R.WindowTpBlock(s), "mode", "not in a push mode yet")
+end)

@@ -399,8 +399,13 @@ T.test("Roshan first: every enemy alive, their base open, Roshan up, no window (
 	s.ourAegis, s.roshAlive = nil, false
 	T.eq(select(2, R.RoshanFirst(s)), "rosh-dead", "Roshan down: push (hg-gather)")
 	s.roshAlive, s.enemiesAlive = true, 4
-	T.eq(select(2, R.RoshanFirst(s)), "enemy-dead", "an enemy dead")
-	s.enemiesAlive, s.baseOpen = 5, false
+	-- Game 191, 25:29: one enemy dead, no window open, 28% ahead: Roshan stays first (it was off with why=enemy-dead).
+	on, why = R.RoshanFirst(s)
+	T.ok(on, "an enemy dead and no window: Roshan still first")
+	T.eq(why, "ahead", "why")
+	s.advantage = true
+	T.eq(select(2, R.RoshanFirst(s)), "advantage", "an enemy dead with a window open: the window pushes")
+	s.advantage, s.enemiesAlive, s.baseOpen = nil, 5, false
 	T.eq(select(2, R.RoshanFirst(s)), "base-closed", "base closed")
 	s.baseOpen, s.ahead = true, false
 	T.eq(select(2, R.RoshanFirst(s)), "even", "even, no pressure")

@@ -101,6 +101,33 @@ T.test("strength: net worth route needs 20% and a level", function()
 	T.eq(why5, "no-lead-nw-unknown", "skip reason")
 end)
 
+T.test("strength: a bigger net worth lead needs less level lead (games 191-192)", function()
+	local R = rules()
+	T.near(R.LvlNeedWithNw(0.2, 1), 1.0, 0.001, "20%: the full level lead")
+	T.near(R.LvlNeedWithNw(0.25, 1), 0.5, 0.001, "25%: half a level")
+	T.near(R.LvlNeedWithNw(0.3, 1), 0, 0.001, "30%: levels not behind is enough")
+	T.near(R.LvlNeedWithNw(0.5, 1), 0, 0.001, "more: still 0")
+	-- Game 191, 25:04 (t=1504): nwLead 0.28, lvlLead 0.4 was strength-skip why=no-lead.
+	local ok, lead = R.Decide(inputs({ ourNw = 32800, theirNw = 25625, ourLvl = 12.4, theirLvl = 12.0 }))
+	T.eq(ok, true, "game 191: 28% and +0.4 levels pushes")
+	T.eq(lead, "nw", "net worth route")
+	-- Game 192, 33:36 (t=2016): nwLead 0.25, lvlLead 0.8.
+	ok = R.Decide(inputs({ ourNw = 50000, theirNw = 40000, ourLvl = 18.8, theirLvl = 18.0 }))
+	T.eq(ok, true, "game 192: 25% and +0.8 levels pushes")
+	-- Game 192, 36:46 (t=2206): nwLead 0.32, lvlLead 0.8, two of theirs dead.
+	ok = R.Decide(inputs({ ourNw = 52800, theirNw = 40000, ourLvl = 19.8, theirLvl = 19.0, aliveThem = 3 }))
+	T.eq(ok, true, "game 192: 32% and +0.8 levels pushes")
+	-- Still held: a big net worth lead with levels behind, an even game, and a small lead with no level lead.
+	local ok2, why2 = R.Decide(inputs({ ourNw = 52000, theirNw = 40000, ourLvl = 18.5, theirLvl = 19.0 }))
+	T.eq(ok2, false, "30% but half a level behind: no push")
+	T.eq(why2, "no-lead", "skip reason")
+	local ok3 = R.Decide(inputs({ ourNw = 41000, theirNw = 40000, ourLvl = 19.0, theirLvl = 19.0 }))
+	T.eq(ok3, false, "even game: no push")
+	local ok4, why4 = R.Decide(inputs({ ourNw = 49000, theirNw = 40000, ourLvl = 19.2, theirLvl = 19.0 }))
+	T.eq(ok4, false, "22.5% and +0.2 levels (needs 0.75): no push")
+	T.eq(why4, "no-lead", "skip reason")
+end)
+
 T.test("strength: base, defend, laning and alive counts hold it back", function()
 	local R = rules()
 	local ahead = { ourNw = 80000, theirNw = 60000, ourLvl = 20, theirLvl = 17 }
