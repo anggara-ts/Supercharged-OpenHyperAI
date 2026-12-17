@@ -52,13 +52,25 @@ CoverRules.KEEP_RADIUS = 1600
 -- Too late: the ally is below LATE_HP and the bot needs more than LATE_SECS to reach a chaser.
 CoverRules.LATE_HP = 0.15
 CoverRules.LATE_SECS = 1.5
+-- Game 184 9:10-9:22: Crystal Maiden (full HP) covered Wraith King at 40% HP, stunned, with MudBot's Mars and Lion on
+-- him (`lane-cover ally=skeleton_king allyHp=0.40 ours=2 theirs=2 disabled=true`, 828 away). He died 5 s later
+-- (Finger of Death: `burst-back ... burst=830 lion:552`), the cover ended why=dead, and she died 7 s after that, alone
+-- against both. "ours=2" counted the dying ally. Now an ally that is lost (AllyLost: under LOST_HP, or its time to die
+-- under LOST_SECS from the enemies' estimated damage) is not counted as a helper: the cover needs our other heroes
+-- (the bot included) to match the enemy heroes there, or our tower.
+CoverRules.LOST_HP = 0.45
+CoverRules.LOST_SECS = 3
+-- Too late as well: the ally dies (its time to die) before the bot reaches a chaser plus this margin (a hit or a
+-- disable needs a moment after arriving).
+CoverRules.LATE_MARGIN = 1
 
 -- s: { hp (the bot's HP share), retreating, burstBack (#448's step out runs), allyDist (bot to ally), allyAlive,
 -- engaged (an enemy hero near the ally attacks or targets it, or hit it within HIT_SECS), fight (CoverRules.Fight),
 -- disabled (the ally is stunned / rooted / hexed), carry (the bot plays position 1), ours (our heroes near the
 -- ally, the bot counted), theirs (enemy heroes within THEIRS_RADIUS of the ally), towerNear (our tower within
 -- TOWER_RADIUS of the ally), allyHp (its HP share), arriveSecs (the bot's time to reach a chaser), dive (the bot or
--- that enemy hero within DIVE_RADIUS of an enemy tower) }.
+-- that enemy hero within DIVE_RADIUS of an enemy tower), allyTtd (the ally's time to die from the enemy heroes' estimated
+-- damage near it, or nil when unread) }.
 -- Returns true, or false and why: hp | retreat | far | dead | calm | trade | carry | tower | outnumbered | late.
 function CoverRules.Start(s)
 	if not s.allyAlive then
@@ -91,20 +103,46 @@ function CoverRules.Start(s)
 	if s.dive then
 		return false, "tower"
 	end
-	if (s.theirs or 0) > (s.ours or 0) and not s.towerNear then
+	if CoverRules.Outnumbered(s) then
 		return false, "outnumbered"
 	end
 	if (s.allyHp or 0) < CoverRules.LATE_HP and (s.arriveSecs or 0) > CoverRules.LATE_SECS then
 		return false, "late"
 	end
+	if s.allyTtd ~= nil and s.allyTtd < (s.arriveSecs or 0) + CoverRules.LATE_MARGIN then
+		return false, "late"
+	end
 	return true
 end
 
+-- The ally is lost: under LOST_HP, or its time to die (allyTtd, nil: unread) at most LOST_SECS.
+function CoverRules.AllyLost(allyHp, allyTtd)
+	if (allyHp or 1) < CoverRules.LOST_HP then
+		return true
+	end
+	return allyTtd ~= nil and allyTtd <= CoverRules.LOST_SECS
+end
+
+-- The enemy heroes there outnumber ours (the bot counted) away from our tower; a lost ally (AllyLost) is not counted
+-- as ours (game 184 9:10).
+function CoverRules.Outnumbered(s)
+	if s.towerNear then
+		return false
+	end
+	local ours = s.ours or 0
+	if CoverRules.AllyLost(s.allyHp, s.allyTtd) then
+		ours = ours - 1
+	end
+	return (s.theirs or 0) > ours
+end
+
 -- While covering. s as Start, plus since (seconds since the start) and safeFor (seconds the ally has not been engaged,
--- 0 while it is). Returns nil to keep, or why to end: dead | safe | tower | outnumbered | hp | retreat | far | cap.
+-- 0 while it is). Returns nil to keep, or why to end: ally-dead | safe | tower | outnumbered | hp | retreat | far | cap.
+-- outnumbered also when the ally is lost (AllyLost) and the enemy heroes outnumber the rest of us: the bot leaves
+-- before he dies, not after (game 184: the cover ended why=dead at 9:15 and the retreat came too late).
 function CoverRules.Keep(s)
 	if not s.allyAlive then
-		return "dead"
+		return "ally-dead"
 	end
 	if s.retreating or s.burstBack then
 		return "retreat"
@@ -121,7 +159,7 @@ function CoverRules.Keep(s)
 	if s.dive then
 		return "tower"
 	end
-	if (s.theirs or 0) > (s.ours or 0) and not s.towerNear then
+	if CoverRules.Outnumbered(s) then
 		return "outnumbered"
 	end
 	if (s.since or 0) >= CoverRules.MAX_SECS then
