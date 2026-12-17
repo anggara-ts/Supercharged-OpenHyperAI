@@ -828,13 +828,11 @@ local function ChainHold(self, ability, target, targetKind)
 	end
 	return ok and hold == true, ok and redirect or nil
 end
--- [SHy-FIGHT] wraith-skip / wraith-probe (#482, bots/lib/systems/wraith_rules.lua): an enemy Wraith King in his Wraith
--- form dies when it ends, so no damage goes on him. A unit-target cast on him goes out only when it is a disable; an
--- attack goes to another enemy hero in reach, or is dropped (the bot's mode gives its next order). Loaded on first use.
+-- [SHy-FIGHT] wraith-skip (#482, bots/lib/systems/wraith_rules.lua): an enemy Wraith King in his Wraith form dies when
+-- it ends, so no damage goes on him. A unit-target cast on him goes out only when it is a disable; an attack order
+-- (Action_AttackUnit, ActionQueue_AttackUnit) goes to another enemy hero in reach, or is dropped (the bot's mode gives
+-- its next order). Valve's own attack mode gives its orders in the engine, where no hook sees them. Loaded on first use.
 local WraithRules = nil
-local wraithLogAt = {}
-local wraithProbeSeen = {}
-local wraithProbeAt = -999
 local function WraithLoad()
 	if WraithRules == nil then
 		local ok, rules = pcall(require, GetScriptDirectory() .. "/lib/systems/wraith_rules")
@@ -859,68 +857,56 @@ local function IsWraithUnit(unit)
 	return ok and yes == true
 end
 local function WraithLog(self, kind, extra)
-	local hero = (string.gsub(tostring(self:GetUnitName()), "npc_dota_hero_", ""))
-	local key = hero .. "|" .. kind
-	local now = DotaTime()
-	if now < (wraithLogAt[key] or -999) then
-		return
+	if WraithLoad() then
+		WraithRules.LogSkip(self:GetUnitName(), kind, extra)
 	end
-	wraithLogAt[key] = now + ((WraithRules and WraithRules.LOG_GAP) or 3)
-	pcall(
-		print,
+end
+-- An attack order on an enemy Wraith: the other enemy hero in reach it goes to (nil: drop the order). handled is false
+-- when the target is not a Wraith (the order goes out as given).
+local function WraithAttackRedirect(self, target)
+	if not IsEnemyHeroUnit(self, target) or not IsWraithUnit(target) then
+		return false, nil
+	end
+	local reach = self:GetAttackRange()
+	local candidates, units = {}, {}
+	local okList, list = pcall(function()
+		return self:GetNearbyHeroes(math.min(1600, reach + WraithRules.REDIRECT_PAD), true, BOT_MODE_NONE)
+	end)
+	for _, unit in ipairs(okList and list or {}) do
+		if unit ~= target and IsEnemyHeroUnit(self, unit) then
+			local okIll, illusion = pcall(function()
+				return unit:IsIllusion()
+			end)
+			units[#units + 1] = unit
+			candidates[#candidates + 1] = {
+				dist = GetUnitToUnitDistance(self, unit),
+				wraith = IsWraithUnit(unit),
+				illusion = okIll and illusion == true,
+			}
+		end
+	end
+	local pick = WraithRules.PickRedirect(candidates, reach)
+	if pick == nil then
+		WraithLog(self, "attack", "to=none")
+		return true, nil
+	end
+	local other = units[pick]
+	WraithLog(
+		self,
+		"attack",
 		string.format(
-			"[SHy-FIGHT] t=%.0f %s wraith-skip target=skeleton_king why=wraith kind=%s %s",
-			now,
-			hero,
-			kind,
-			extra
+			"to=%s dist=%d",
+			(string.gsub(tostring(other:GetUnitName()), "npc_dota_hero_", "")),
+			math.floor(candidates[pick].dist)
 		)
 	)
-end
--- The modifier names a seen enemy Wraith King carries, each once per game (is the Wraith's modifier name right?).
-local function WraithProbe(self, unit)
-	local now = DotaTime()
-	if now < wraithProbeAt + 1 then
-		return
-	end
-	wraithProbeAt = now
-	local okName, name = pcall(function()
-		return unit:GetUnitName()
-	end)
-	if not okName or name ~= "npc_dota_hero_skeleton_king" or not WraithLoad() then
-		return
-	end
-	local names = {}
-	pcall(function()
-		for i = 0, unit:NumModifiers() - 1 do
-			names[#names + 1] = unit:GetModifierName(i)
-		end
-	end)
-	local fresh = WraithRules.NewProbeNames(names, wraithProbeSeen)
-	if #fresh > 0 then
-		local hero = (string.gsub(tostring(self:GetUnitName()), "npc_dota_hero_", ""))
-		local okHp, hp = pcall(function()
-			return unit:GetHealth()
-		end)
-		pcall(
-			print,
-			string.format(
-				"[SHy-FIGHT] t=%.0f %s wraith-probe mods=%s wraith=%s hp=%d",
-				now,
-				hero,
-				table.concat(fresh, ","),
-				tostring(IsWraithUnit(unit)),
-				okHp and tonumber(hp) or -1
-			)
-		)
-	end
+	return true, other
 end
 -- A unit-target cast on an enemy Wraith: true when it must not go out (not a disable).
 local function WraithCastBlocked(self, ability, target)
 	if not IsEnemyHeroUnit(self, target) then
 		return false
 	end
-	WraithProbe(self, target)
 	if not IsWraithUnit(target) then
 		return false
 	end
@@ -1011,46 +997,30 @@ function CDOTA_Bot_Script:Action_AttackUnit(target, isOnce)
 		return
 	end
 	-- #482: no hits on an enemy Wraith: another enemy hero in reach takes the attack, or none goes out.
-	if IsEnemyHeroUnit(self, target) then
-		WraithProbe(self, target)
-		if IsWraithUnit(target) then
-			local reach = self:GetAttackRange()
-			local candidates, units = {}, {}
-			local okList, list = pcall(function()
-				return self:GetNearbyHeroes(math.min(1600, reach + WraithRules.REDIRECT_PAD), true, BOT_MODE_NONE)
-			end)
-			for _, unit in ipairs(okList and list or {}) do
-				if unit ~= target and IsEnemyHeroUnit(self, unit) then
-					local okIll, illusion = pcall(function()
-						return unit:IsIllusion()
-					end)
-					units[#units + 1] = unit
-					candidates[#candidates + 1] = {
-						dist = GetUnitToUnitDistance(self, unit),
-						wraith = IsWraithUnit(unit),
-						illusion = okIll and illusion == true,
-					}
-				end
-			end
-			local pick = WraithRules.PickRedirect(candidates, reach)
-			if pick ~= nil then
-				local other = units[pick]
-				WraithLog(
-					self,
-					"attack",
-					string.format(
-						"to=%s dist=%d",
-						(string.gsub(tostring(other:GetUnitName()), "npc_dota_hero_", "")),
-						math.floor(candidates[pick].dist)
-					)
-				)
-				return originalActionAttackUnit(self, other, isOnce)
-			end
-			WraithLog(self, "attack", "to=none")
+	local wraith, other = WraithAttackRedirect(self, target)
+	if wraith then
+		if other == nil then
 			return
 		end
+		return originalActionAttackUnit(self, other, isOnce)
 	end
 	return originalActionAttackUnit(self, target, isOnce)
+end
+-- #482: a queued attack on an enemy Wraith goes to another enemy hero in reach, or is not queued.
+local originalActionQueueAttackUnit = CDOTA_Bot_Script.ActionQueue_AttackUnit
+if originalActionQueueAttackUnit ~= nil then
+	function CDOTA_Bot_Script:ActionQueue_AttackUnit(target, isOnce)
+		if target ~= nil then
+			local wraith, other = WraithAttackRedirect(self, target)
+			if wraith then
+				if other == nil then
+					return
+				end
+				return originalActionQueueAttackUnit(self, other, isOnce)
+			end
+		end
+		return originalActionQueueAttackUnit(self, target, isOnce)
+	end
 end
 local originalGetAssignedLane = CDOTA_Bot_Script.GetAssignedLane
 function CDOTA_Bot_Script:GetAssignedLane()

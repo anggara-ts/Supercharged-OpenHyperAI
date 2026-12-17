@@ -59,13 +59,29 @@ T.test("wraith: an attack goes to the closest real hero in reach, else none", fu
 	T.eq(R.PickRedirect({}, 550), nil, "nobody else")
 end)
 
-T.test("wraith: the probe names each Wraith King modifier once", function()
+T.test("wraith: the skip line prints at most once per LOG_GAP per hero and kind", function()
 	local R = load()
-	local seen = {}
-	local first =
-		R.NewProbeNames({ "modifier_skeleton_king_vampiric_spirit", WRAITH, "modifier_item_phase_boots" }, seen)
-	T.eq(#first, 2)
-	T.eq(#R.NewProbeNames({ WRAITH }, seen), 0, "already logged")
+	local logAt = {}
+	T.eq(R.LogDue(logAt, "lion|hunt", 100), true, "first line")
+	T.eq(R.LogDue(logAt, "lion|hunt", 101), false, "inside the gap")
+	T.eq(R.LogDue(logAt, "lion|attack", 101), true, "another kind")
+	T.eq(R.LogDue(logAt, "lion|hunt", 100 + R.LOG_GAP), true, "after the gap")
+end)
+
+T.test("wraith: the skip line names the hero and the kind (game 188: no line showed Lion's hits)", function()
+	local R = load()
+	local printed = {}
+	local realPrint = _G.print
+	_G.print = function(line)
+		printed[#printed + 1] = line
+	end
+	R.LogSkip("npc_dota_hero_lion", "hunt", "rule=hunt-support")
+	R.LogSkip("npc_dota_hero_lion", "hunt", "rule=hunt-support")
+	_G.print = realPrint
+	T.eq(#printed, 1, "throttled")
+	T.ok(
+		string.find(printed[1], "lion wraith-skip target=skeleton_king why=wraith kind=hunt rule=hunt-support", 1, true)
+	)
 end)
 
 T.test("wraith: Fu.IsDamageWasted is true for an enemy Wraith only", function()

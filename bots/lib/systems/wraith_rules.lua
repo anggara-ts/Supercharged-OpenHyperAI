@@ -5,10 +5,20 @@
 -- a disable still stops his hits (maintainer, game 187: "can we make bots ignore hitting WK's wraith ... the damage
 -- would be wasted and better focusing other heroes. but bots can still disable wraith to prevent it hitting").
 --
--- The modifier: abilities_english.txt (client 7029) names modifier_skeleton_king_reincarnation_scepter_active
--- "Death Delay": "Became a wraith to delay death, but will die shortly." The ability's KV does not name its modifiers,
--- so the name comes from that tooltip only; `[SHy-FIGHT] wraith-probe` logs the modifier names a seen enemy Wraith
--- King carries, so a game shows whether it is right.
+-- The modifier: modifier_skeleton_king_reincarnation_scepter_active ("Death Delay" in abilities_english.txt, client
+-- 7029: "Became a wraith to delay death, but will die shortly."). Confirmed in game 188 (t=2782): the probe line
+-- `wraith-probe mods=modifier_skeleton_king_reincarnation_scepter_active wraith=true hp=1` on an enemy Wraith King at
+-- 1 HP, so the probe is gone.
+--
+-- Where the check runs (a damage target is never picked on a Wraith; disables still go out):
+-- - global_overrides.lua: the unit-target cast guard, and Action_AttackUnit / ActionQueue_AttackUnit (an attack order
+--   on him goes to another enemy hero in reach, or is dropped): `wraith-skip kind=nuke|attack`.
+-- - Fu.ConsiderTarget (targeting.lua) retargets off him; the team roam hero hunt (mode_team_roam_generic.lua) does not
+--   pick him and ends a running hunt on him: `wraith-skip kind=hunt`; our attack mode override
+--   (override_generic/mode_attack_generic.lua) scores him 0: `wraith-skip kind=attack`.
+-- - Not reachable from a script: Valve's own attack mode (most heroes) chooses its target and gives its attack orders
+--   in the engine, so neither the order hook nor a script picker sees them (game 188: no wraith-skip kind=attack while
+--   Lion's attack mode stayed on the Wraith at t=2784).
 --
 -- Pure rules (no API calls at load): tests/test_wraith_rules.lua. The game side is in global_overrides.lua (the cast
 -- guard and the attack order) and Fu.IsWraithForm / Fu.IsDamageWasted (general_utils/hero_state.lua).
@@ -117,16 +127,35 @@ function WraithRules.PickRedirect(candidates, reach)
 	return best
 end
 
--- Modifier names on an enemy Wraith King worth a probe line: those with "skeleton_king" in them not logged yet.
-function WraithRules.NewProbeNames(names, seen)
-	local fresh = {}
-	for _, name in ipairs(names or {}) do
-		if string.find(name, "skeleton_king", 1, true) and not seen[name] then
-			seen[name] = true
-			fresh[#fresh + 1] = name
-		end
+-- Log throttle for `[SHy-FIGHT] wraith-skip`: true when a line for this key is due at `now` (and books the next one).
+function WraithRules.LogDue(logAt, key, now)
+	if now < (logAt[key] or -math.huge) then
+		return false
 	end
-	return fresh
+	logAt[key] = now + WraithRules.LOG_GAP
+	return true
+end
+
+local skipLogAt = {}
+
+-- `[SHy-FIGHT] t= <hero> wraith-skip target=skeleton_king why=wraith kind=<hunt|attack|nuke> <extra>`, at most once per
+-- LOG_GAP per hero and kind. Called at run time only (DotaTime, print).
+function WraithRules.LogSkip(heroName, kind, extra)
+	local hero = (string.gsub(tostring(heroName), "npc_dota_hero_", ""))
+	local now = DotaTime()
+	if not WraithRules.LogDue(skipLogAt, hero .. "|" .. tostring(kind), now) then
+		return
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-FIGHT] t=%.0f %s wraith-skip target=skeleton_king why=wraith kind=%s %s",
+			now,
+			hero,
+			tostring(kind),
+			tostring(extra or "")
+		)
+	)
 end
 
 return WraithRules
