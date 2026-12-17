@@ -1089,12 +1089,15 @@ function MapObjectives.ConsiderObjectiveDesire(bot)
 			if contester then
 				-- A pushed lane does not hold the contester back; enemies at the pool only do when
 				-- they outnumber him and the allies with him (his lane partner).
+				-- The walk check (walk_safety.LotusBlock) was skipped for these blocks: it runs once they are lifted
+				-- (live game 185, 6:00: Crystal Maiden contested the spawn alone while Mars and Lion came in fog).
+				local WalkSafety = require(GetScriptDirectory() .. "/lib/systems/walk_safety")
 				if tripBlock == "lane-push" or tripBlock == "tower-push" then
-					tripBlock = nil
+					tripBlock = WalkSafety.ContesterBlock(bot, loc, beside, passBy)
 				elseif tripBlock == "pool-foes" then
 					local withHim = #(bot:GetNearbyHeroes(1600, false, BOT_MODE_NONE) or {})
 					if HeroesNearLoc(loc, 1600) <= math.max(1, withHim) then
-						tripBlock = nil
+						tripBlock = WalkSafety.ContesterBlock(bot, loc, beside, passBy)
 					end
 				end
 			end
