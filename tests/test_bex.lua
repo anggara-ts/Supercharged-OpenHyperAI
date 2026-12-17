@@ -1601,6 +1601,35 @@ T.test("bex rules: a farm Shriek wants 3 creeps, a harass Shriek a laner, both m
 	T.eq(BexRules.ShriekFarmWhy({ canSpend = false, creeps = 5, heroes = 1, laning = true }), nil, "no mana")
 end)
 
+T.test(
+	"bex: a farm Shriek waits for a nearby enemy hero or low HP, and stops when a fight finds her (game 185)",
+	function()
+		local BexRules = rules()
+		T.eq(BexRules.FarmShriekBlock({ why = "farm", hp = 0.6, heroNear = false }), nil, "healthy, nobody near: cast")
+		T.eq(BexRules.FarmShriekBlock({ why = "farm", hp = 0.6, heroNear = true }), "hero", "game 185 8:49: WK near")
+		T.eq(BexRules.FarmShriekBlock({ why = "farm", hp = 0.45, heroNear = false }), "hp")
+		T.eq(
+			BexRules.FarmShriekBlock({ why = "harass", hp = 0.45, heroNear = true }),
+			nil,
+			"a harass Shriek is not gated"
+		)
+		local stop, why = BexRules.FarmShriekStop({ why = "farm", hp = 0.6, startHp = 0.6, heroClose = true })
+		T.eq(stop, true)
+		T.eq(why, "farm-hero")
+		stop, why = BexRules.FarmShriekStop({ why = "farm", hp = 0.6, startHp = 0.6, hurtByHero = true })
+		T.eq(why, "farm-hit")
+		stop, why = BexRules.FarmShriekStop({ why = "farm", hp = 0.44, startHp = 0.6 })
+		T.eq(stop, true)
+		T.eq(why, "farm-hp", "16% lost since the order")
+		stop = BexRules.FarmShriekStop({ why = "farm", hp = 0.5, startHp = 0.6 })
+		T.eq(stop, false, "10% lost: keep channelling")
+		stop = BexRules.FarmShriekStop({ why = "farm", inMass = true, hp = 0.3, startHp = 0.6, heroClose = true })
+		T.eq(stop, false, "in the Mass the Mass rules decide")
+		stop = BexRules.FarmShriekStop({ why = "harass", hp = 0.6, startHp = 0.6, heroClose = true })
+		T.eq(stop, false, "not a farm Shriek")
+	end
+)
+
 local function manaBex(bot, mana, maxMana)
 	bot.GetMana = function()
 		return mana

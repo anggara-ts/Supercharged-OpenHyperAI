@@ -397,6 +397,47 @@ function BexRules.ShriekFarmWhy(o)
 	return nil
 end
 
+-- A farm Shriek (why=farm) is a 4s channel on creeps, so it waits while a fight can find her (game 185 8:49: a farm
+-- Shriek at 60% HP channelled its full 4.5s while MudBot's Wraith King walked in and hit her; 0.18 HP at the end, dead
+-- at 8:55). o: why, hp (0..1), heroNear (an enemy hero seen in the last FARM_SHRIEK_SEEN seconds within
+-- FARM_SHRIEK_HERO_DIST). Returns nil (cast) or why it waits: "hero" / "hp". Other whys (harass, lane combo) are not gated.
+BexRules.FARM_SHRIEK_MIN_HP = 0.5
+BexRules.FARM_SHRIEK_HERO_DIST = 1200
+BexRules.FARM_SHRIEK_SEEN = 5
+function BexRules.FarmShriekBlock(o)
+	if o.why ~= "farm" then
+		return nil
+	end
+	if (o.hp or 1) < BexRules.FARM_SHRIEK_MIN_HP then
+		return "hp"
+	end
+	if o.heroNear then
+		return "hero"
+	end
+	return nil
+end
+
+-- A running farm Shriek stops when a fight finds her. o: why, inMass, heroClose (a visible enemy hero within her attack
+-- range + FARM_STOP_HERO_PAD), hurtByHero (hero damage in the last second), hp, startHp (HP at the order). Returns
+-- stop (bool), why ("farm-hero" / "farm-hit" / "farm-hp").
+BexRules.FARM_STOP_HERO_PAD = 300
+BexRules.FARM_STOP_HP_DROP = 0.15
+function BexRules.FarmShriekStop(o)
+	if o.why ~= "farm" or o.inMass then
+		return false, nil
+	end
+	if o.hurtByHero then
+		return true, "farm-hit"
+	end
+	if o.heroClose then
+		return true, "farm-hero"
+	end
+	if o.startHp ~= nil and o.hp ~= nil and o.startHp - o.hp >= BexRules.FARM_STOP_HP_DROP then
+		return true, "farm-hp"
+	end
+	return false, nil
+end
+
 -- The combo (maintainer trial, 2026-12-12, #406: "cast 2nd skill to an ally unit/building near many enemies and
 -- instantly followed by skill 1. then scream 3rd skill towards those rooted enemies"): Eldritch Grasp, Cosmic Horrors
 -- and Shriek in a row, which needs all three ready and the mana for all three (AbilityManaCost: Grasp 80-110,

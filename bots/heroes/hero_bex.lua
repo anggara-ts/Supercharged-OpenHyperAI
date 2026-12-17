@@ -1139,7 +1139,47 @@ function X.ConsiderShriekFarm(length, creepsOnly)
 	if why == nil then
 		return BOT_ACTION_DESIRE_NONE, nil, nil
 	end
+	local block = BexRules.FarmShriekBlock({
+		why = why,
+		hp = Fu.GetHP(bot),
+		heroNear = why == "farm" and X.EnemySeenNear(BexRules.FARM_SHRIEK_HERO_DIST, BexRules.FARM_SHRIEK_SEEN)
+			or false,
+	})
+	if block ~= nil then
+		X.Log("shriek-farm-skip", 5, "shriek-farm-skip why=%s hp=%.2f creeps=%d", block, Fu.GetHP(bot), creeps or 0)
+		return BOT_ACTION_DESIRE_NONE, nil, nil
+	end
 	return BOT_ACTION_DESIRE_MODERATE, Vector(ax, ay, origin.z), why, creeps
+end
+
+-- An enemy hero within dist of her now, or last seen there within the last secs seconds (GetHeroLastSeenInfo, as
+-- danger_map.lua reads it). For the farm Shriek gate (BexRules.FarmShriekBlock).
+function X.EnemySeenNear(dist, secs)
+	local origin = bot:GetLocation()
+	for _, enemy in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}) do
+		if
+			Fu.IsValidHero(enemy)
+			and not Fu.IsSuspiciousIllusion(enemy)
+			and GetUnitToUnitDistance(bot, enemy) <= dist
+		then
+			return true
+		end
+	end
+	for _, pid in pairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+		if IsHeroAlive(pid) then
+			local okInfo, info = pcall(GetHeroLastSeenInfo, pid)
+			local seen = okInfo and info ~= nil and info[1] or nil
+			if
+				seen ~= nil
+				and seen.location ~= nil
+				and (seen.time_since_seen or 999) <= secs
+				and Fu.GetLocationToLocationDistance(origin, seen.location) <= dist
+			then
+				return true
+			end
+		end
+	end
+	return false
 end
 
 -- Order lock: after a spell order, no other spell order until that spell's cooldown shows or its cast point (plus
@@ -1346,6 +1386,7 @@ function X.FireShriek(pending, held, waited)
 		seen = {},
 		coneHp = {},
 		onCreeps = onCreeps,
+		startHp = Fu.GetHP(bot),
 		deaths = okDeaths and deaths or nil,
 		aliveAt = now,
 	}
@@ -1788,6 +1829,29 @@ function X.ConsiderShriekStop()
 		inMass = inMass,
 		hpLossPerSec = state.hpLossPerSec or 0,
 	})
+	if not stop then
+		-- A farm Shriek stops when a fight finds her (game 185 8:49-8:55, BexRules.FarmShriekStop).
+		local heroClose = false
+		for _, enemy in
+			pairs(bot:GetNearbyHeroes(bot:GetAttackRange() + BexRules.FARM_STOP_HERO_PAD, true, BOT_MODE_NONE) or {})
+		do
+			if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+				heroClose = true
+				break
+			end
+		end
+		stop, why = BexRules.FarmShriekStop({
+			why = state.why,
+			inMass = inMass,
+			heroClose = heroClose,
+			hurtByHero = bot:WasRecentlyDamagedByAnyHero(1.0),
+			hp = hp,
+			startHp = state.startHp,
+		})
+		if stop then
+			X.Log("shriek-stop-farm", 2, "shriek-stop why=%s hp=%.2f startHp=%.2f", why, hp, state.startHp or -1)
+		end
+	end
 	if not stop then
 		return
 	end
