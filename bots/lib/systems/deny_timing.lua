@@ -230,8 +230,12 @@ function X.HeroHitsBefore(bot, creep, delay)
 	local now = GameTime()
 	local total = 0
 	for _, hero in pairs(Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}) do
-		-- Game 109: threaten = GetAttackTarget==creep or in-range attack anim (X.HeroThreatensCreep).
-		if Fu.IsValidHero(hero) and X.HeroThreatensCreep(hero, creep) then
+		-- Only a hero whose attack target is this creep, as the last-hit forecast reads allied swings (X.AllySwings).
+		-- Game 188 (#71): the in-range attack-anim read (X.HeroThreatensCreep, game 109) counted the enemy Sniper's hit
+		-- on denies he never hit: Sniper's hit-landed kind=deny alive=yes at t=206 / 333 / 365 forecast 5 / 48 / 15 HP
+		-- before our hit, the creep had 56 / 108 / 74 (err=51 / 60 / 59, hero-hit=55 / 63 counted, killer=creep, hero=-).
+		-- The anim read still decides who contests the creep (hero-first, beat); it no longer lowers the HP forecast.
+		if Fu.IsValidHero(hero) and hero:GetAttackTarget() == creep then
 			local first, hit, interval = X.HeroNextHit(creep, hero, now)
 			if type(hit) == "number" and hit > 0 and first < delay then
 				local hits = 1

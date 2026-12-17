@@ -397,7 +397,8 @@ local function installCombat(Fu)
 		-- The turn to face the creep runs while the attack cooldown counts down, before the wind-up starts. Mid-swing on
 		-- this creep (below) the hero already faces it.
 		local turnTime = Fu.GetTurnTime(bot, creep)
-		local delay = attackPointTime + math.max(cooldownLeft * 0.98, turnTime)
+		-- LastHitRules.ORDER_LAG: the release comes about 0.04 s after turn + wind-up (games 188-189 measurement).
+		local delay = attackPointTime + math.max(cooldownLeft * 0.98, turnTime) + LastHitRules.ORDER_LAG
 		local distance = GetUnitToUnitDistance(bot, creep)
 		if
 			bot:CanBeSeen()

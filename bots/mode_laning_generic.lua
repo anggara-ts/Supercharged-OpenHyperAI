@@ -801,7 +801,8 @@ function GetBestLastHitCreep(creeps)
 			-- An ally's swing kills it first, or (a support) a core is swinging at it: left to them ([SHy-LH] yield).
 			class = LastHitTiming.Yield(bot, creep, class, swingKill, attackDelay, skippedKill)
 			-- Dropped under creep aggro after repeated cancels (#223, game 102): only a sure hit, no early swing.
-			if class == "early" and LastHitTiming.Dropped(bot, creep) then
+			-- One cancel per creep (#71, game 188, LastHitTiming.EarlySpent): after it, a sure hit only.
+			if class == "early" and (LastHitTiming.Dropped(bot, creep) or LastHitTiming.EarlySpent(bot, creep)) then
 				class = nil
 			end
 			-- A ranged enemy hero in range can take it before our re-swing (#71, games 187-188;

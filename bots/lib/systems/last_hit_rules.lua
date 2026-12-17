@@ -113,6 +113,15 @@ LastHitRules.KIND_VALUE = { flag = 4, siege = 3, ranged = 2, melee = 1 }
 -- on a swing whose average (46) kills, and his first minute had cancelled=10 cancel-lost=4. A swing the average roll
 -- kills is now taken: a low roll misses it now and then, while a cancel gives the creep to the enemy's deny.
 -- The arguments stay for the callers and the dmg-read line.
+-- Order lag (#71, games 188-189, maintainer: "it's like sniper missed by a millisecond"): an attack ordered now releases
+-- later than turn + wind-up. Measured on [SHy-LH] got / missed lines with walk=0 cancels=0 (launch = GetLastAttackTime -
+-- order time, less turn=): Sniper median 0.17 s in both games (n=24 each) against a wind-up of about 0.13 s (attack
+-- point 0.17 at his early attack speed of about 1.3); Wraith King median 0.52 s (game 188, n=12) against about 0.47 s
+-- (0.56 at about 1.18). About 0.04 s, between one and two frames, for both. Added to a fresh attack's predicted hit
+-- (Fu.GetAttackProDelayTime) and to the restart check after a cancel (CommitDecision); not to a swing already seen
+-- winding up, which is timed from its own start.
+LastHitRules.ORDER_LAG = 0.04
+
 LastHitRules.LOW_ROLL = 1
 function LastHitRules.LowRoll(_attackDamage, _variance)
 	return LastHitRules.LOW_ROLL
@@ -268,9 +277,25 @@ function LastHitRules.WindupDecision(s)
 	return "release", "sure"
 end
 
+-- Commit instead of a cancel that cannot pay off (#71, game 188: 8 of Sniper's 18 misses before 10:00 had 1-3 cancels,
+-- e.g. t=63 expect=0.32 launch=0.90 cancels=2, t=244 and t=584 cancels=3). A cancel at the last look ("survives")
+-- only helps when a fresh swing can still land on the creep alive: restartKills is "the other hits alone kill it
+-- before a restart's hit lands" (X.Predict's incomingKills at now + lag + wind-up + flight). When they do, the cancel
+-- loses the creep for certain while the release at least lands if the forecast is a little off (a release that
+-- survives costs nothing more: the creep is gone either way). Returns "release", "commit" then; else nil (keep the
+-- WindupDecision). Not for a backup's or a yield's cancel (those give the creep to an ally).
+function LastHitRules.CommitDecision(decision, why, restartKills)
+	if decision == "cancel" and why == "survives" and restartKills then
+		return "release", "commit"
+	end
+	return nil
+end
+
 -- After a cancel the bot holds (standing, facing the creep) and attacks again: at once when the hit is sure now,
 -- early again while it has cancelled fewer than MAX_EARLY_RESTARTS times on this creep, else it waits.
-LastHitRules.MAX_EARLY_RESTARTS = 3
+-- Game 188 (#71): one early restart at most. Each early restart winds up, is cancelled again at its last look and costs
+-- a full wind-up (cancels=2-3 on 5 of the 8 cancelled misses); after one cancel the bot waits for the sure read.
+LastHitRules.MAX_EARLY_RESTARTS = 1
 function LastHitRules.RestartDecision(kind, cancels)
 	if kind == "sure" then
 		return "sure"

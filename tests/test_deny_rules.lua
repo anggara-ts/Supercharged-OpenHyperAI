@@ -582,7 +582,12 @@ T.test("deny pick in range: winding-up hero without attack target still skips (g
 	end
 	T.eq(Deny.Pick(bot, { creep }, 63, 500), nil, "in-range anim hero kills first: no deny")
 	T.eq(skipLines("hero-first"), 1, "[SHy-LH] deny-skip why=hero-first")
-	T.eq(Deny.HeroHitsBefore(bot, creep, 0.5), 70, "HeroHitsBefore counts the anim threat")
+	-- Game 188 (#71): the anim read still skips the deny (above) but no longer lowers the HP forecast.
+	T.eq(Deny.HeroHitsBefore(bot, creep, 0.5), 0, "HeroHitsBefore: no attack target on the creep, no hit counted")
+	enemy.GetAttackTarget = function()
+		return creep
+	end
+	T.eq(Deny.HeroHitsBefore(bot, creep, 0.5), 70, "targeting the creep: its hit counts")
 end)
 
 T.test("deny pick in range: an enemy hero's hit that lands first skips the creep (game 106)", function()

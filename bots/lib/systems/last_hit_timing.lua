@@ -1058,6 +1058,12 @@ function X.Dropped(bot, creep)
 	return X.CreepMemory(bot, "_lhtDropped", creep) == true
 end
 
+-- The creep's early restarts are used up (#71, game 188: LastHitRules.MAX_EARLY_RESTARTS, one cancel per creep): the
+-- laning pick takes it again only as a sure hit, so a re-arm cannot open a second early swing that is cancelled again.
+function X.EarlySpent(bot, creep)
+	return (X.CreepMemory(bot, "_lhtCreepCancels", creep) or 0) >= Rules.MAX_EARLY_RESTARTS
+end
+
 -- Enemy lane creeps attacking the bot now (0 unless a creep hit it in the last 1.5s; the radius is
 -- LastHitOverlay.CreepAggro's).
 local function creepsOnBot(bot)
@@ -1211,6 +1217,31 @@ local function watchWindup(bot, st, now, recheck)
 	if decision == "cancel" and why == "survives" and lastLook and st.heroHits ~= nil then
 		if DenyRules.HeroCloseRelease(predictedHp, ourHit, st.heroHitCounted, heroBeat) then
 			decision, why = "release", "hero-close"
+		end
+	end
+	-- A cancel no restart can pay off (#71, game 188, LastHitRules.CommitDecision): the other hits kill the creep before
+	-- a fresh swing ordered now would land (order lag + wind-up + flight + a frame), so the swing is kept.
+	if decision == "cancel" and why == "survives" then
+		local restartDelay = Rules.ORDER_LAG + pointTime + X.TravelTime(bot, st.creep) + X.FrameGap(bot)
+		local restartHp, _, restartKills =
+			X.Predict(st.creep, st.damage, restartDelay, X.TowerShotBefore(bot, st.creep, restartDelay))
+		restartHp, restartKills = withHeroHits(bot, st, restartDelay, restartHp, restartKills)
+		local committed, commitWhy = Rules.CommitDecision(decision, why, restartKills)
+		if committed ~= nil then
+			throttledLog(
+				bot,
+				"commit",
+				"[SHy-LH] t=%.0f %s cancel-skip why=commit creep-hp=%d predicted=%.0f hit=%.0f restart=%.2f restart-hp=%.0f n=%d",
+				DotaTime(),
+				heroName(bot),
+				st.creep:GetHealth(),
+				predictedHp,
+				ourHit,
+				restartDelay,
+				restartHp,
+				st.cancels
+			)
+			decision, why = committed, commitWhy
 		end
 	end
 	if recheck and not (decision == "cancel" and Rules.RECHECK_CANCEL[why]) then

@@ -190,7 +190,7 @@ local function report(bot, rec, real)
 	pcall(
 		print,
 		string.format(
-			"[SHy-LH] t=%.0f %s eta-check kind=%s at=%s old=%s new=%s walk=%d T=%.2f De=%.2f Dl=%.2f old-death=%.2f real=%.2f ours=%d by=%s hp=%d A=%d hpTe=%d hpTl=%d hpTreal=%d hitters=%d heroes=%d dist=%d range=%d inrange=%d walkBias=%.2f",
+			"[SHy-LH] t=%.0f %s eta-check kind=%s at=%s old=%s new=%s walk=%d T=%.2f De=%.2f Dl=%.2f old-death=%.2f real=%.2f ours=%d by=%s hp=%d A=%d hpTe=%d hpTl=%d hpTreal=%d hitters=%d heroes=%d dist=%d range=%d inrange=%d walkBias=%.2f lag=%.2f",
 			DotaTime(),
 			heroName(bot),
 			rec.kind,
@@ -215,7 +215,8 @@ local function report(bot, rec, real)
 			rec.dist,
 			rec.range,
 			rec.inRange,
-			bot._lhWalkBias or 0
+			bot._lhWalkBias or 0,
+			LastHitRules.ORDER_LAG
 		)
 	)
 end

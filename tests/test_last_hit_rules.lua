@@ -111,6 +111,35 @@ T.test("restart after a cancel: sure at once, early a few times, then hold", fun
 	T.eq(R.RestartDecision(nil, 0), "hold")
 end)
 
+T.test("one cancel per creep, commit when a restart cannot land in time, order lag (#71, games 188-189)", function()
+	local R = rules()
+	-- Game 188: 8 of Sniper's 18 misses had 1-3 cancels (t=63 cancels=2, t=244 and t=584 cancels=3).
+	T.eq(R.MAX_EARLY_RESTARTS, 1, "one early restart at most")
+	T.eq(R.RestartDecision("early", 1), "hold", "after one cancel: wait for the sure read")
+	T.eq(R.RestartDecision("sure", 1), "sure", "a sure restart still goes")
+	-- t=63: predicted hit 0.32 s, released only at 0.90 s after two cancels; the creep died at 0.97 s. A restart
+	-- (lag 0.04 + wind-up 0.13 + flight 0.18 + a frame) could not land before the others' kill: keep the swing.
+	T.eq(R.CommitDecision("cancel", "survives", true), "release", "restart too late: commit")
+	T.eq(select(2, R.CommitDecision("cancel", "survives", true)), "commit")
+	T.eq(R.CommitDecision("cancel", "survives", false), nil, "a restart can still land: the cancel stays")
+	T.eq(R.CommitDecision("cancel", "core", true), nil, "a backup's cancel for its core stays")
+	T.eq(R.CommitDecision("cancel", "ally-swing", true), nil, "a yield stays")
+	T.eq(R.CommitDecision("release", "kills", true), nil, "a release is left alone")
+	-- Measured: Sniper's launch - turn median 0.17 s against a 0.13 s wind-up; Wraith King 0.52 s against 0.47 s.
+	T.near(R.ORDER_LAG, 0.04, 1e-9, "about 0.04 s after turn + wind-up")
+end)
+
+T.test("order lag: added to a fresh attack's predicted hit, not to a swing seen winding up (#71, game 188)", function()
+	local src = T.read("bots/lib/general_utils/combat.lua")
+	local from = src:find("function Fu.GetAttackProDelayTime", 1, true)
+	local body = src:sub(from, src:find("function Fu.GetCreepAttackActivityWillRealDamage", from, true))
+	T.ok(body:find("math.max(cooldownLeft * 0.98, turnTime) + LastHitRules.ORDER_LAG", 1, true) ~= nil, "fresh attack")
+	T.ok(body:find("delay = 0.9 * (attackPoint - bot:GetAnimCycle()) / attackSpeed", 1, true) ~= nil, "mid-swing: none")
+	local timing = T.read("bots/lib/systems/last_hit_timing.lua")
+	T.ok(timing:find("cancel-skip why=commit", 1, true) ~= nil, "[SHy-LH] cancel-skip why=commit")
+	T.ok(T.read("bots/lib/systems/hp_timeline.lua"):find("lag=%.2f", 1, true) ~= nil, "eta-check lag=")
+end)
+
 T.test("cancel drop: 2 cancels on a creep while lane creeps hit the bot (game 102, Sniper 7:28)", function()
 	local R = rules()
 	T.eq(R.CancelDrop(1, 4), false, "one cancel: keep timing it")
