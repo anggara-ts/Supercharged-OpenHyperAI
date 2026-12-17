@@ -151,3 +151,44 @@ T.test("techies blast: post-blast mines need a stunned hero near him", function(
 	T.eq(R.PostBlastPlant({ stunnedNear = 0 }), false, "t=1350: only creeps around, heroes 500 away")
 	T.eq(R.PostBlastPlant({ stunnedNear = 1 }), true, "one stunned hero near")
 end)
+
+-- Games 191-192: the escape spot was 1200 away (cast range + the shared 200 walk-in), so he walked to the range edge and
+-- stood in the 1.0 s cast point (`escape-not-cast why=unknown dist=991-999 range=1000`).
+T.test("techies blast: the escape spot is inside the real cast range", function()
+	local R = load()
+	T.eq(R.EscapeDistance(1000), 950, "game data range 1000, 50 inside")
+	T.eq(R.EscapeDistance(nil), 950, "no range read: the game data 1000")
+	T.eq(R.EscapeDistance(1200), 1150, "a longer range (talent / item) keeps the margin")
+	T.ok(R.EscapeDistance(1000) < 1000, "never at or past the edge")
+end)
+
+-- Game 192 t=1356: Blast Off ordered at 1356, the flight began about 1358.8 (a walk-in), and the post-blast mine
+-- decision (1.75 to 3.5 s after the order) closed before he could make it.
+T.test("techies blast: post-blast steps count from the landing seen, not the order", function()
+	local R = load()
+	local base = { orderAt = 1356, castPoint = 1.0, flight = 0.75 }
+	local function landed(o)
+		local all = {}
+		for k, v in pairs(base) do
+			all[k] = v
+		end
+		for k, v in pairs(o) do
+			all[k] = v
+		end
+		return R.LandedAt(all)
+	end
+	T.eq(landed({ now = 1357.9, cdRunning = false }), nil, "still walking in: wait")
+	T.near(landed({ now = 1359.6, flightAt = 1358.8, cdRunning = true }), 1359.55, 1e-6, "from the flight seen")
+	T.near(
+		landed({ now = 1358, cdRunning = true }),
+		1357.75,
+		1e-6,
+		"cast but no flight think seen: the nominal landing"
+	)
+	T.near(
+		landed({ now = 1360.5, cdRunning = false }),
+		1357.75,
+		1e-6,
+		"never cast after the grace: the nominal landing"
+	)
+end)

@@ -522,6 +522,8 @@ function X.SkillsComplement()
 		bot._escapeBlastAt = nil
 		bot._escapeBlastLoc = nil
 	end
+	-- When the flight of the last Blast Off began, for the post-blast steps (X.BlastLandedAt).
+	X.TrackBlastFlight()
 	-- Log only (game 138 fix): note a mine order's plant on the think it happens.
 	X.ReportLogError("mine-watch", pcall(X.WatchMineOrder))
 	-- The first mine of the post-blast triangle in the air. Before the gate below: the Delay queued behind Blast Off
@@ -2061,7 +2063,11 @@ function X.ConsiderBlastOff(ignoreMana)
 						return BOT_ACTION_DESIRE_HIGH, enemyHero:GetLocation(), "last-stand"
 					else
 						return BOT_ACTION_DESIRE_HIGH,
-							Fu.Site.GetXUnitsTowardsLocation(bot, Fu.GetTeamFountain(), castRange),
+							Fu.Site.GetXUnitsTowardsLocation(
+								bot,
+								Fu.GetTeamFountain(),
+								BlastRules.EscapeDistance(exactRange)
+							),
 							"escape"
 					end
 				end
@@ -2594,6 +2600,36 @@ local function BlastLandAt()
 	end
 	return bot._blastAt + blastOffAbility:GetCastPoint() + flight
 end
+-- The first think with Blast Off's cooldown running outside its cast phase after a (non-escape) Blast Off order: the
+-- flight began. Kept per order (bot._blastFlightFor).
+function X.TrackBlastFlight()
+	if bot._blastAt == nil or bot._blastFlightFor == bot._blastAt or not blastOffAbility:IsTrained() then
+		return
+	end
+	if blastOffAbility:GetCooldownTimeRemaining() > 0 and not blastOffAbility:IsInAbilityPhase() then
+		bot._blastFlightFor = bot._blastAt
+		bot._blastFlightAt = DotaTime()
+	end
+end
+-- When he lands from the last Blast Off (BlastRules.LandedAt): from the flight seen, else the order's nominal landing
+-- once the cast can no longer be coming; nil while it may still start (a walk-in to the cast range).
+function X.BlastLandedAt()
+	if bot._blastAt == nil then
+		return nil
+	end
+	local flight = blastOffAbility:GetSpecialValueFloat("duration")
+	if flight == nil or flight <= 0 then
+		flight = 0.75
+	end
+	return BlastRules.LandedAt({
+		now = DotaTime(),
+		orderAt = bot._blastAt,
+		flightAt = bot._blastFlightFor == bot._blastAt and bot._blastFlightAt or nil,
+		cdRunning = blastOffAbility:GetCooldownTimeRemaining() > 0,
+		castPoint = blastOffAbility:GetCastPoint(),
+		flight = flight,
+	})
+end
 -- Force Staff out after the landing combo (Veil, mines, Sticky Bomb come first in the order),
 -- once per Blast Off, from 0.5s to 6s after landing, when an enemy hero is within 800 and he is
 -- below 60% HP or two enemy heroes are on him. Force Staff pushes 600 the way he faces (Valve
@@ -2666,10 +2702,24 @@ function X.ConsiderPostBlastVeil()
 	end
 	return nil
 end
--- Sticky Bomb after the post-blast mine triangle (mines spent or not castable), once per Blast
--- Off, on the nearest enemy hero in range, up to 5s after the cast.
+-- Sticky Bomb after the post-blast mine decision (mines spent or not castable), once per Blast
+-- Off, on the nearest enemy hero in range, from the landing (X.BlastLandedAt) for 3.25 s.
 function X.ConsiderPostBlastSticky()
-	if bot._blastAt == nil or DotaTime() - bot._blastAt < 1.75 or DotaTime() - bot._blastAt > 5 then
+	if bot._blastAt == nil then
+		return nil
+	end
+	local landedAt = X.BlastLandedAt()
+	if landedAt == nil or DotaTime() < landedAt or DotaTime() - landedAt > 3.25 then
+		return nil
+	end
+	-- The mines first (game 192 t=1359: Sticky went out while the mine decision waited for the mid-air mine's result,
+	-- and the decision window closed during the Sticky cast): wait while the decision is still to come.
+	if
+		proximityMinesAbility:IsTrained()
+		and not proximityMinesAbility:IsHidden()
+		and bot._postBlastDecidedAt ~= bot._blastAt
+		and DotaTime() - landedAt <= 1.75
+	then
 		return nil
 	end
 	if
@@ -2909,6 +2959,20 @@ function X.EndAirMine(air, why)
 		)
 	)
 end
+-- Where his mine nearest the mid-air spot stands (within MineRules.AIR_MINE_NEAR), or nil: the two other corners keep
+-- the 350 spacing from the mine itself.
+function X.AirMineLocation(spot)
+	local best, bestDist = nil, MineRules.AIR_MINE_NEAR
+	for _, unit in pairs(GetUnitList(UNIT_LIST_ALLIES) or {}) do
+		if unit ~= nil and not unit:IsNull() and Techies.IsMines(unit) then
+			local dist = GetUnitToLocationDistance(unit, spot)
+			if dist <= bestDist then
+				best, bestDist = unit:GetLocation(), dist
+			end
+		end
+	end
+	return best
+end
 -- The mid-air mine's result, once: on the first think at or after the landing and at least
 -- MineRules.AIR_RESULT_AFTER after the order (the landing plan waits for it; it cannot start before the Delay queued to
 -- landing + 0.1 anyway). placed=yes when one of his mines stands at the vertex. toLand= is his distance from the
@@ -2984,11 +3048,17 @@ end
 -- used to run on every think and could plant after it had decided to back off (game 131 t=1137, 1270, 1413:
 -- mine-skip why=no-stunned-hero and post-blast-backoff, then three post-blast mine-order lines within a second).
 function X.ConsiderPostBlastMines()
-	if bot._blastAt == nil or bot._blastLoc == nil or DotaTime() - bot._blastAt > 3.5 then
+	if bot._blastAt == nil or bot._blastLoc == nil then
+		return
+	end
+	-- From the landing (X.BlastLandedAt), for 1.75 s: the old window of 1.75 to 3.5 s after the order closed before a
+	-- late cast landed (game 192 t=1356: a walk-in, the flight began 2.8 s after the order).
+	local landedAt = X.BlastLandedAt()
+	if landedAt == nil or DotaTime() - landedAt > 1.75 then
 		return
 	end
 	if
-		DotaTime() - bot._blastAt < 1.75
+		DotaTime() < landedAt
 		or bot._postBlastDecidedAt == bot._blastAt
 		or not proximityMinesAbility:IsTrained()
 		or proximityMinesAbility:IsHidden()
@@ -3025,11 +3095,15 @@ function X.ConsiderPostBlastMines()
 		-- it was aimed at): a center a few units off would put them under the 350 spacing from it. Otherwise all three
 		-- around him, as before.
 		local done = air ~= nil and air.placed and air.spot or nil
+		-- Measure from the mine itself when it stands a few units off its spot (the 350 spacing counts from it).
+		if done then
+			done = X.AirMineLocation(done) or done
+		end
 		local center = bot:GetLocation()
 		if done and air.center ~= nil and GetUnitToLocationDistance(bot, air.center) <= 150 then
 			center = air.center
 		end
-		X.StartMinePlan(X.MineTriangle(center, 210, done), "post-blast", center)
+		X.StartMinePlan(X.MineTriangle(center, done and MineRules.AIR_REST_RADIUS or 210, done), "post-blast", center)
 		if done and bot._minePlan ~= nil then
 			-- The 0.25 s between mines counts from the mid-air one.
 			bot._minePlan.castAt = air.orderedAt

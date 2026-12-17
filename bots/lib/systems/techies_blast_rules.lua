@@ -172,4 +172,34 @@ function TechiesBlastRules.EscapeMissWhy(o)
 	return "unknown"
 end
 
+-- The escape Blast Off lands this far inside its real cast range (games 191-192). It used the cast range plus the shared
+-- 200 walk-in bonus (Fu.GetProperCastRange), so the spot was 1200 away: he walked about 200 toward it first, then stood
+-- in the 1.0 s cast point while chased (`escape-not-cast why=unknown dist=991-999 range=1000`, 6 of 17 escapes in game
+-- 192). Inside the range the cast starts at once.
+TechiesBlastRules.ESCAPE_EDGE_MARGIN = 50
+-- How far toward the fountain the escape Blast Off aims: the real cast range (game data 1000) less the margin.
+function TechiesBlastRules.EscapeDistance(castRange)
+	local range = (castRange ~= nil and castRange >= 100) and castRange or 1000
+	return range - TechiesBlastRules.ESCAPE_EDGE_MARGIN
+end
+
+-- How long after the order a Blast Off may still start: a fight or chase spot up to 200 past the cast range is walked
+-- first (about 0.7 s at 300 speed), plus the turn.
+TechiesBlastRules.WALK_GRACE = 4.0
+-- When he lands, so the post-blast steps (the mine decision, Sticky Bomb) count from the real landing, not from the
+-- order (game 192 t=1356: ordered at 1356, the flight began about 1358.8, so the old window of 1.75 to 3.5 s after the
+-- order closed before he could decide, and no mine line followed the mid-air mine). o: now, orderAt, flightAt (the
+-- first think with Blast Off's cooldown running outside its cast phase, nil while unseen), cdRunning, castPoint,
+-- flight. Returns the landing time, or nil while the cast may still be coming (wait).
+function TechiesBlastRules.LandedAt(o)
+	local flight = o.flight or 0.75
+	if o.flightAt ~= nil then
+		return o.flightAt + flight
+	end
+	if not o.cdRunning and (o.now or 0) - (o.orderAt or 0) <= TechiesBlastRules.WALK_GRACE then
+		return nil
+	end
+	return (o.orderAt or 0) + (o.castPoint or 1.0) + flight
+end
+
 return TechiesBlastRules

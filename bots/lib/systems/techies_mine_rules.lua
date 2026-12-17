@@ -235,6 +235,13 @@ TechiesMineRules.AIR_MINE_NEAR = 120
 -- At the landing time he stands farther than this from the landing spot: the mid-air order cut the flight short.
 TechiesMineRules.AIR_FLIGHT_CUT = 150
 
+-- Radius of the two corners planted around a mid-air mine (games 191-192). At 210 the corners sit 364 from the mid-air
+-- mine, only 14 over the 350 placement spacing (techies_land_mines placement_radius 350, game files), so a mine a few
+-- units off its spot, a tree or a turned fallback left one or both out (game 192 t=1122: `mine-plan-end why=spots
+-- spots=0`; game 191 t=991, 1056, 1112, 1189: one corner of two). At 230 they sit about 381 from a mine at 210 and 398
+-- from each other.
+TechiesMineRules.AIR_REST_RADIUS = 230
+
 -- One think of the mid-air mine. o: now, castEnd (the first think that saw Blast Off's cooldown running outside its
 -- cast phase: the flight began; nil before), land (castEnd + flight), off (switched off for the game), ordered (sent
 -- for this Blast Off), disabled (silenced, stunned, hexed), spotOk (a vertex was found), enemyNear (an enemy hero the

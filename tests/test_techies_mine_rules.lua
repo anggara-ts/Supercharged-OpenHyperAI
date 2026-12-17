@@ -486,3 +486,64 @@ T.test("techies mines: a mid-air order that cuts the flight short switches it of
 	T.eq(#printedWith("mine-air-off why=flight-cut"), 1, "flight cut: off at once")
 	T.eq(bot._airOff, true, "no mid-air mine for the rest of the game")
 end)
+
+-- Games 191-192: around a mid-air mine at 210 the other corners at 210 sat 364 from it, 14 over the 350 placement
+-- spacing, and often one or both did not fit (game 192 t=1122 `why=spots spots=0`). At AIR_REST_RADIUS they clear it.
+T.test("techies mines: the corners around a mid-air mine keep a margin over the 350 spacing", function()
+	local R = load()
+	local r = R.AIR_REST_RADIUS
+	T.ok(r > 210, "wider than the 210 triangle")
+	local angles = R.TriangleAngles(0, 0, -210, 0, true)
+	local pts = {}
+	for i, angle in ipairs(angles) do
+		local x, y = math.cos(math.rad(angle)) * r, math.sin(math.rad(angle)) * r
+		pts[i] = { x, y }
+		local fromAir = math.sqrt((x + 210) ^ 2 + y ^ 2)
+		T.ok(fromAir >= 370, "corner " .. i .. " clears the mid-air mine by 20+: " .. fromAir)
+		-- A mine 20 off its spot toward the corner still leaves 350.
+		T.ok(fromAir - 20 >= 350, "corner " .. i .. " with the mine 20 off")
+	end
+	local between = math.sqrt((pts[1][1] - pts[2][1]) ^ 2 + (pts[1][2] - pts[2][2]) ^ 2)
+	T.ok(between >= 350, "the two corners 350+ apart: " .. between)
+	T.ok(r <= 300, "still close around him (mine radius 500)")
+end)
+
+-- In the hero script: the landing counts from the first think that sees the flight (game 192 t=1356: a walk-in, the
+-- flight 2.8 s after the order), and nothing is decided while the cast may still be coming.
+T.test("techies blast: the hero reads the landing from the flight it sees", function()
+	T.stub.reset({ hero = "npc_dota_hero_techies" })
+	local ok, X = T.stub.load("bots/heroes/hero_techies")
+	T.ok(ok, tostring(X))
+	local bot = T.stub.bot
+	local blast = bot:GetAbilityByName("techies_suicide")
+	local flightAt = 602.8
+	blast.IsTrained = function()
+		return true
+	end
+	blast.GetCastPoint = function()
+		return 1
+	end
+	blast.GetSpecialValueFloat = function()
+		return 0.75
+	end
+	blast.GetCooldownTimeRemaining = function()
+		return T.stub.time >= flightAt and 30 or 0
+	end
+	blast.IsInAbilityPhase = function()
+		return T.stub.time >= flightAt - 1 and T.stub.time < flightAt
+	end
+	bot._blastAt = 600
+	bot._blastLoc = Vector(0, 0, 0)
+	T.stub.time = 601.5
+	X.TrackBlastFlight()
+	T.eq(X.BlastLandedAt(), nil, "walking in: no landing yet")
+	T.stub.time = 602.2
+	X.TrackBlastFlight()
+	T.eq(X.BlastLandedAt(), nil, "in the cast point: no landing yet")
+	T.stub.time = 602.85
+	X.TrackBlastFlight()
+	T.near(X.BlastLandedAt(), 603.6, 1e-6, "from the flight seen at 602.85")
+	T.stub.time = 603.2
+	X.TrackBlastFlight()
+	T.near(X.BlastLandedAt(), 603.6, 1e-6, "kept for this order")
+end)
