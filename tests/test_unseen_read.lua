@@ -86,8 +86,16 @@ T.test(
 		enemyTower.seen = false
 		T.eq(enemyTower:GetBoundingRadius(), 150, "unseen after a seen read: the kept value")
 		T.eq(#radiusLines(), 1, "the unseen read prints once")
-		enemyTower:GetBoundingRadius()
-		T.eq(#radiusLines(), 1, "no repeat from the same call site")
+		local function site(unit)
+			local value = unit:GetBoundingRadius() -- not a tail call: the frame must stay
+			return value
+		end
+		site(enemyTower)
+		T.eq(#radiusLines(), 2, "a new call site prints once")
+		for _ = 1, 3 do
+			site(enemyTower)
+		end
+		T.eq(#radiusLines(), 2, "no repeat from the same call site")
 
 		local ourTop = tower("npc_dota_goodguys_tower2_top", 2, 140)
 		T.eq(ourTop:GetBoundingRadius(), 140, "our tower, seen")
