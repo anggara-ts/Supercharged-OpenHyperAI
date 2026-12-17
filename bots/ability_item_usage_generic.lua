@@ -13357,10 +13357,10 @@ function ItemUsageThink()
 	pcall(Usage.TrackTeleportJump)
 	pcall(Usage.WatchStillUnderHit)
 	pcall(Usage.WatchArrivals)
-	pcall(Usage.DumpBotApi)
-	pcall(Usage.DumpHeroAbilities)
 	-- [SHy-API] hull-radius: once per team after 0:05 (#348), the engine's radius per hull type.
 	pcall(require(GetScriptDirectory() .. "/lib/systems/global_overrides").ProbeHullRadius)
+	pcall(Usage.DumpBotApi)
+	pcall(Usage.DumpHeroAbilities)
 	pcall(Usage.ProbeHiddenItems)
 	-- [SHy-CURSE]: right-clicks on enemies under Winter's Curse (log only).
 	pcall(CurseLog.Watch, bot)
