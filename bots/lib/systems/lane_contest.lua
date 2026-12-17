@@ -1,10 +1,12 @@
--- A contested early start (#71, games 186-187; rule: LastHitRules.EarlyContested). The API side shared by the last-hit
--- pick (mode_laning_generic.lua GetBestLastHitCreep) and the deny pick (deny_timing.lua X.Pick): the visible enemy
--- ranged heroes' gaps to a creep, and one log line.
---   [SHy-LH] t= <hero> lh-skip why=contested kind=lh|deny act=skip|sure-only hp= hits= enemy= gap=
---     act=skip: an early pick dropped; act=sure-only: a sure pick timed with no early swing. hits= the creep's HP in
---     our hits; enemy= the nearest contesting hero; gap= its distance to the creep less its attack range. At most
---     every 3 s per bot.
+-- A contested early start (#71, games 186-188; rules: LastHitRules.EarlyContested and LastHitRules.ContestAct). The API
+-- side of the last-hit pick (mode_laning_generic.lua GetBestLastHitCreep): the visible enemy ranged heroes' gaps to a
+-- creep, and one log line. Denies stopped using it in game 188 (deny_timing.lua).
+--   [SHy-LH] t= <hero> lh-skip why=contested|prepos kind=lh act=skip|sure-only|move|hold hp= hits= enemy= gap=
+--     why=contested act=skip: an early pick dropped, no move; act=sure-only: a sure pick timed with no early swing.
+--     why=prepos (game 188): an early pick at LastHitRules.PREPOS_HITS+ of our hits; act=move: the bot walks to its
+--     attack spot (range - 50, away from the enemies) for the later sure hit; act=hold: already in range, no swing.
+--     hits= the creep's HP in our hits; enemy= the nearest contesting hero; gap= its distance to the creep less its
+--     attack range. At most every 3 s per bot.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rules")
 
@@ -42,7 +44,8 @@ function X.Contested(enemies, creep, ourHit)
 	return LastHitRules.EarlyContested(creep:GetHealth(), ourHit, gaps), name, gap
 end
 
-function X.Log(bot, kind, act, creep, ourHit, name, gap)
+-- why: "contested" (default) or "prepos".
+function X.Log(bot, kind, act, creep, ourHit, name, gap, why)
 	local now = DotaTime()
 	if now < (bot._lhContestLogAt or -99) then
 		return
@@ -51,9 +54,10 @@ function X.Log(bot, kind, act, creep, ourHit, name, gap)
 	pcall(
 		print,
 		string.format(
-			"[SHy-LH] t=%.0f %s lh-skip why=contested kind=%s act=%s hp=%d hits=%.2f enemy=%s gap=%d",
+			"[SHy-LH] t=%.0f %s lh-skip why=%s kind=%s act=%s hp=%d hits=%.2f enemy=%s gap=%d",
 			now,
 			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			why or "contested",
 			kind,
 			act,
 			creep:GetHealth(),
@@ -62,6 +66,27 @@ function X.Log(bot, kind, act, creep, ourHit, name, gap)
 			gap or -1
 		)
 	)
+end
+
+-- The pick's pre-position candidate (#71, game 188), kept for this frame only (GameTime): Think reads it when no last
+-- hit or deny was ordered. Among several, the one closest to a sure read (fewest of our hits) wins.
+function X.NotePrepos(bot, candidate)
+	bot._lhPrepos = candidate
+	if candidate ~= nil then
+		candidate.at = GameTime()
+	end
+end
+
+-- This frame's candidate, or nil. maxWalk: no pre-position walk longer than this past the attack range.
+function X.Prepos(bot, attackRange, maxWalk)
+	local prepos = bot._lhPrepos
+	if prepos == nil or prepos.at ~= GameTime() or not Fu.IsValid(prepos.creep) or not prepos.creep:IsAlive() then
+		return nil
+	end
+	if GetUnitToUnitDistance(bot, prepos.creep) > attackRange + (maxWalk or 600) then
+		return nil
+	end
+	return prepos
 end
 
 return X

@@ -24,12 +24,13 @@ end
 -- An early deny start against a ranged enemy hero who can take the creep (#71, game 186: of Sniper's deny attempts
 -- before 10:00, 8 of 11 missed and all 5 cancelled read killer=hero; most were early starts on a creep at 100-140 HP,
 -- cancelled because it survived, and MudBot's Sniper last-hit it during our re-swing). With a visible enemy ranged
--- hero within its attack range + CONTEST_PAD of the creep and the creep above CONTEST_HITS of our hit, no early swing:
--- the deny waits for a sure read. A hero our swing beats (DenyRules.InRangeHero "beat") is not a contest.
+-- hero within its attack range of the creep and the creep above CONTEST_HITS of our hit, no early swing: the deny
+-- waits for a sure read. A hero our swing beats (DenyRules.InRangeHero "beat") is not a contest.
 -- creepHp: the creep's HP now; ourHit: our hit on it; heroGaps: each such hero's distance to the creep less its range.
--- Game 187: the same rule now covers last hits (LastHitRules.EarlyContested, shared values).
+-- Game 187: the same rule now covers last hits (LastHitRules.EarlyContested, shared values). Game 188: the deny pick
+-- no longer applies it (deny_timing.lua): a contested deny may swing early again, to beat the enemy's last hit.
 DenyRules.CONTEST_HITS = LastHitRules.CONTEST_HITS
-DenyRules.CONTEST_PAD = LastHitRules.CONTEST_PAD
+DenyRules.CONTEST_GAP = LastHitRules.CONTEST_GAP
 DenyRules.CONTEST_MIN_RANGE = LastHitRules.CONTEST_MIN_RANGE
 function DenyRules.EarlyContested(creepHp, ourHit, heroGaps)
 	return LastHitRules.EarlyContested(creepHp, ourHit, heroGaps)

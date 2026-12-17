@@ -762,7 +762,7 @@ function GetBestLastHitCreep(creeps)
 	local damage = attackDamage - LastHitTiming.LowRoll(bot)
 	local bonus = bot._lastHitBonus or 0
 	local allowEarly = AllowEarlyStart()
-	local best, enemies = nil, nil
+	local best, enemies, prepos = nil, nil, nil
 	for _, creep in pairs(creeps) do
 		if Fu.IsValid(creep) and Fu.CanBeAttacked(creep) then
 			local attackDelay = Fu.GetAttackProDelayTime(bot, creep)
@@ -804,8 +804,10 @@ function GetBestLastHitCreep(creeps)
 			if class == "early" and LastHitTiming.Dropped(bot, creep) then
 				class = nil
 			end
-			-- A ranged enemy hero can take it before our re-swing (#71, game 187; LastHitRules.EarlyContested): no
-			-- early swing. An early pick is dropped, a sure one is timed sure-only ([SHy-LH] lh-skip why=contested).
+			-- A ranged enemy hero in range can take it before our re-swing (#71, games 187-188;
+			-- LastHitRules.EarlyContested): no early swing. A sure pick is timed sure-only; an early pick is dropped
+			-- (why=contested act=skip) or, at 2+ of our hits (LastHitRules.ContestAct, game 188), kept as this frame's
+			-- pre-position candidate: Think walks to its attack spot when nothing else is ordered (why=prepos).
 			local earlyOk = allowEarly
 			if class ~= nil and allowEarly then
 				local contest = require(GetScriptDirectory() .. "/lib/systems/lane_contest")
@@ -813,15 +815,16 @@ function GetBestLastHitCreep(creeps)
 				local contested, contestName, contestGap = contest.Contested(enemies, creep, ourHit)
 				if contested then
 					earlyOk = false
-					contest.Log(
-						bot,
-						"lh",
-						class == "early" and "skip" or "sure-only",
-						creep,
-						ourHit,
-						contestName,
-						contestGap
-					)
+					local act = class == "early" and LastHitRules.ContestAct(creep:GetHealth(), ourHit) or "sure-only"
+					if act == "prepos" then
+						local hits = creep:GetHealth() / math.max(1, ourHit)
+						if prepos == nil or hits < prepos.hits then
+							prepos =
+								{ creep = creep, hits = hits, ourHit = ourHit, name = contestName, gap = contestGap }
+						end
+					else
+						contest.Log(bot, "lh", act, creep, ourHit, contestName, contestGap)
+					end
 					if class == "early" then
 						class = nil
 					end
@@ -853,6 +856,8 @@ function GetBestLastHitCreep(creeps)
 	if best ~= nil and best.bonus then
 		bot._lastHitNeedsBonus = { creep = best.creep, at = DotaTime() }
 	end
+	-- A pre-position only when no creep is picked this frame (#71, game 188; lane_contest.lua NotePrepos).
+	require(GetScriptDirectory() .. "/lib/systems/lane_contest").NotePrepos(bot, best == nil and prepos or nil)
 	-- The pick only: the attempt for [SHy-LH] starts when Think orders the hit (OrderLastHit).
 	bot._lhPick = best
 	return best ~= nil and best.creep or nil
@@ -1646,6 +1651,43 @@ do
 					~= false
 				then
 					return
+				end
+			end
+			-- Pre-position for a contested creep at 2+ of our hits (#71, game 188; LastHitRules.ContestAct): no early
+			-- swing, but walk now to its attack spot (range - 50, the side away from the enemies), so the sure hit needs
+			-- no walk. The spot passes the last-hit walk-in's checks (harass risk, enemy tower reach + 150 with no
+			-- creep-holder exception, deep tower, tower exit); otherwise nothing is ordered here.
+			-- [SHy-LH] lh-skip why=prepos act=move|hold.
+			local contest = require(GetScriptDirectory() .. "/lib/systems/lane_contest")
+			local prepos = contest.Prepos(bot, attackRange, 600)
+			if prepos ~= nil then
+				local creep = prepos.creep
+				if GetUnitToUnitDistance(bot, creep) <= attackRange then
+					contest.Log(bot, "lh", "hold", creep, prepos.ourHit, prepos.name, prepos.gap, "prepos")
+				else
+					local spot = require(GetScriptDirectory() .. "/lib/systems/lane_walk_spot").Location(
+						bot,
+						creep,
+						attackRange,
+						"lh",
+						false
+					)
+					local blocked = LastHitRisk(creep, spot, true) ~= nil
+					local tower = enemyTowers[1]
+					if
+						not blocked
+						and Fu.IsValidBuilding(tower)
+						and tower:IsAlive()
+						and GetUnitToLocationDistance(tower, spot) <= (tower:GetAttackRange() or 700) + 150
+					then
+						blocked = true
+					end
+					blocked = blocked or DeepTower.InReach(spot) ~= nil or InTowerExitZone(spot)
+					if not blocked then
+						contest.Log(bot, "lh", "move", creep, prepos.ourHit, prepos.name, prepos.gap, "prepos")
+						bot:Action_MoveDirectly(spot)
+						return
+					end
 				end
 			end
 		end

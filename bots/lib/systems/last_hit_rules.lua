@@ -173,14 +173,16 @@ function LastHitRules.Classify(predictedHp, ourHit, incomingKills, allowEarly)
 	return nil
 end
 
--- A contested early start (#71, games 186-187): a visible enemy ranged hero within its attack range + CONTEST_PAD of
--- the creep, and the creep above CONTEST_HITS of our hit. Game 187: Sniper ordered last hits on creeps at 79-208 HP
--- (1.4-3.7 of his 56 hit), cancelled when they survived, and MudBot's Sniper (level 8 against 7) took 23 of his 26
--- misses; 11 early denies were cancelled the same way, all killer=hero. A contested creep gets no early swing (an
--- early pick is dropped, a sure pick is timed sure-only), last hits and denies alike.
+-- A contested early start (#71, games 186-188): a visible enemy ranged hero already in attack range of the creep (its
+-- gap, distance less range, below CONTEST_GAP), and the creep above CONTEST_HITS of our hit. Game 187: Sniper ordered
+-- last hits on creeps at 79-208 HP (1.4-3.7 of his 56 hit), cancelled when they survived, and MudBot's Sniper (level 8
+-- against 7) took 23 of his 26 misses. A contested creep gets no early swing (an early pick is dropped or pre-positioned,
+-- see ContestAct; a sure pick is timed sure-only). Game 188: the hero counted up to 150 outside his range too (it is
+-- in range only now), and denies no longer use the rule (7 denies before 10:00 against 13-15 in games 171-172: a deny
+-- is there to beat the enemy's last hit; deny_timing.lua).
 -- creepHp: the creep's HP now; ourHit: our hit on it; heroGaps: each such hero's distance to the creep less its range.
 LastHitRules.CONTEST_HITS = 1.3
-LastHitRules.CONTEST_PAD = 150
+LastHitRules.CONTEST_GAP = 0
 -- Ranged heroes only (the value deny_rules used since game 186): melee ranges sit well below it.
 LastHitRules.CONTEST_MIN_RANGE = 300
 function LastHitRules.EarlyContested(creepHp, ourHit, heroGaps)
@@ -188,11 +190,24 @@ function LastHitRules.EarlyContested(creepHp, ourHit, heroGaps)
 		return false
 	end
 	for _, gap in ipairs(heroGaps or {}) do
-		if gap <= LastHitRules.CONTEST_PAD then
+		if gap < LastHitRules.CONTEST_GAP then
 			return true
 		end
 	end
 	return false
+end
+
+-- What a contested early pick does instead of the swing (#71, game 188). At PREPOS_HITS or more of our hits the creep
+-- is a while from a sure read: the bot walks to its attack spot now (range - 50, the side away from the enemies;
+-- lane_walk_spot.lua), so the later sure hit needs no walk ("prepos"). Closer to a sure read it is "skip": no swing,
+-- no move, the sure pick times it. Game 188: 21 of Sniper's 39 contested skips were at 2+ hits; t=50 (2.02 hits) left
+-- him 991 away and the sure read then came too late for the walk (walk-skip why=too-late).
+LastHitRules.PREPOS_HITS = 2
+function LastHitRules.ContestAct(creepHp, ourHit)
+	if (ourHit or 0) > 0 and (creepHp or 0) >= ourHit * LastHitRules.PREPOS_HITS then
+		return "prepos"
+	end
+	return "skip"
 end
 
 -- An early start needs at least two looks inside the wind-up, or the hit is released before it can be checked.

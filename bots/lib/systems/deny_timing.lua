@@ -23,7 +23,6 @@ local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rule
 local LastHitTiming = require(GetScriptDirectory() .. "/lib/systems/last_hit_timing")
 local DenyRules = require(GetScriptDirectory() .. "/lib/systems/deny_rules")
 local HpTimeline = require(GetScriptDirectory() .. "/lib/systems/hp_timeline")
-local LaneContest = require(GetScriptDirectory() .. "/lib/systems/lane_contest")
 
 local X = {}
 
@@ -530,21 +529,10 @@ function X.Pick(bot, creeps, damage, attackRange)
 				class = nil
 				X.LogSkip(bot, "hero-first", creep, delay, death, death, false)
 			end
-			-- An early swing a ranged enemy hero can beat to the creep (LastHitRules.EarlyContested, #71 games 186-187):
-			-- sure only. Game 187: the gate dropped early picks (17 deny-skip why=contested), but a sure pick still went
-			-- to the per-frame timing with early swings allowed, and 11 early denies were cancelled and taken by the
-			-- enemy Sniper. A contested sure pick is now timed sure-only (pick.allowEarly false).
-			local sureOnly = false
-			if class ~= nil and heroCase ~= "beat" then
-				local contested, contestName, contestGap = LaneContest.Contested(enemies, creep, ourHit)
-				if contested and class == "early" then
-					class = nil
-					X.LogSkip(bot, "contested", creep, delay, death)
-				elseif contested then
-					sureOnly = true
-					LaneContest.Log(bot, "deny", "sure-only", creep, ourHit, contestName, contestGap)
-				end
-			end
+			-- No contested-deny gate (#71, game 188). Games 186-187 dropped an early deny (and timed a sure one with no
+			-- early swing) when an enemy ranged hero could reach the creep; game 188 then had 7 denies before 10:00
+			-- (16 missed, 21 deny-skip why=contested) against 13-15 in games 171-172. A deny exists to beat the enemy's
+			-- last hit, so it swings early again; the hero-first skip above still drops a deny the hero lands first.
 			local givenUp = X.Remembered(bot, creep)
 			-- A walk-in that lands too close to the creep's death, under hero harass, or that an enemy hero beats
 			-- (DenyRules.WalkInSkip, games 103-104): not opened ([SHy-LH] deny-skip). A creep skipped under harass
@@ -614,7 +602,7 @@ function X.Pick(bot, creeps, damage, attackRange)
 						score = score,
 						kind = kind,
 						early = class == "early",
-						allowEarly = allowEarly and not capped and not sureOnly,
+						allowEarly = allowEarly and not capped,
 						heroBeat = heroCase == "beat",
 					}
 				end
