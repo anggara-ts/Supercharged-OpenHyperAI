@@ -1715,7 +1715,10 @@ function Retreat.ShouldRun()
 	end
 	if (enemyAncientDistance <= 2000 or enemyFountainDistance <= 3000) and not isCommitted then
 		local nearbyAllyCreeps = bot:GetNearbyLaneCreeps(900, false)
-		local towerHitWithoutCreeps = bot:WasRecentlyDamagedByTower(3.0) and #nearbyAllyCreeps < 2
+		-- Only our creeps level with the bot or ahead of it count (#71, lane_cover_count.lua): creeps behind it do not
+		-- take the tower's shots.
+		local towerHitWithoutCreeps = bot:WasRecentlyDamagedByTower(3.0)
+			and require(GetScriptDirectory() .. "/lib/systems/lane_cover_count").Count(bot, nearbyAllyCreeps) < 2
 		if towerHitWithoutCreeps or hpRatio < 0.9 then
 			local canLastHitTarget = false
 			if

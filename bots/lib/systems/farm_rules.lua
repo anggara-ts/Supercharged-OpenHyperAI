@@ -74,6 +74,97 @@ function FarmRules.EnemyCampOpenWhileBehind(waveToAncient, campToAncient, campLa
 	return true, "wave-deeper"
 end
 
+-- Camp finish (#333, game 132; maintainer: "bots still often leave 1 unit in jungle camp, leave them without
+-- clearing"). A bot at its camp whose last neutrals die within a few seconds of its attacks keeps farm at a floor
+-- desire for at most FINISH_MAX seconds, so a push, a roam or a mild retreat walk does not take it away first.
+--   s.n, s.hp, s.maxHp  the camp's neutrals the bot would hit (count, HP left, their max HP)
+--   s.dps               the bot's attack damage per second (armor and evasion ignored: an estimate)
+--   s.botHp             the bot's HP ratio; s.enemies enemy heroes within 1200; s.teamFight Fu.IsInTeamFight
+--   s.dist              bot to the camp; s.elapsed seconds since the finish started (nil: not started)
+--   s.desire            farm's own desire this frame; 0 is a hard stop (siege, enemies at base, a fight nearby)
+--   s.hardExit          farm's exit reason is one that must not be floored (FINISH_HARD_EXIT)
+--   s.laning            laning phase (the laning mode owns the lane then)
+--   s.defendDesire      this bot's highest defend desire over the lanes, pre-defend lifts left out (Defend.LaneRead)
+--   s.preDefendDesire   its highest forecast pre-defend desire (why "pre-defend", #388)
+-- The floor (0.64) is above push (0.41-0.60 in game 132), roam, ward, rune, assemble and a retreat walk with no
+-- enemy near (0.14-0.35), and below a defend (0.75), a fight (attack 0.65-0.95), a real retreat (0.9+) and the
+-- strength/advantage push (0.78/0.80). Any defend at or above the floor that is not a forecast pre-defend wins (why
+-- "defend"), on any lane. A forecast pre-defend (SENT_DESIRE 0.75 in #388) is not urgent (the tower is not hit yet):
+-- FINISH_FLOOR_PREDEFEND (0.77) beats it, still under the strength push.
+-- Returns the floor (nil: none), why (nil reason / "ok") and the seconds the bot needs for the neutrals.
+FarmRules.FINISH_FLOOR = 0.64
+FarmRules.FINISH_FLOOR_PREDEFEND = 0.77
+FarmRules.FINISH_MAX = 5
+FarmRules.FINISH_KILL_SECS = 4
+FarmRules.FINISH_LOW_KILL_SECS = 6
+FarmRules.FINISH_LOW_HP_SHARE = 0.4
+FarmRules.FINISH_BOT_HP = 0.35
+FarmRules.FINISH_START_DIST = 700
+FarmRules.FINISH_KEEP_DIST = 900
+FarmRules.FINISH_HARD_EXIT = {
+	defend_ping = true,
+	serious_defend = true,
+	enemy_half_withdraw = true,
+	wave_claim = true,
+	idle_fallback = true,
+	low_hp = true,
+	aegis_push = true,
+	enemies_on_hg = true,
+	enemies_at_ancient = true,
+	retreating_ally = true,
+	teamfight_nearby = true,
+	early_exit = true,
+	dead = true,
+}
+-- Quick enough to start: the neutrals die within FINISH_KILL_SECS, or at most 2 creeps under FINISH_LOW_HP_SHARE of
+-- their max HP die within FINISH_LOW_KILL_SECS (a support's low dps).
+function FarmRules.FinishQuick(n, hp, maxHp, killSecs)
+	if killSecs <= FarmRules.FINISH_KILL_SECS then
+		return true
+	end
+	return n <= 2 and hp <= (maxHp or 0) * FarmRules.FINISH_LOW_HP_SHARE and killSecs <= FarmRules.FINISH_LOW_KILL_SECS
+end
+function FarmRules.FinishFloor(s)
+	local n, hp = s.n or 0, s.hp or 0
+	local killSecs = hp / math.max(s.dps or 0, 1)
+	if n <= 0 then
+		return nil, "cleared", 0
+	end
+	if (s.desire or 0) <= 0 or s.hardExit then
+		return nil, "hard", killSecs
+	end
+	if s.laning then
+		return nil, "laning", killSecs
+	end
+	if (s.enemies or 0) > 0 then
+		return nil, "enemy", killSecs
+	end
+	if s.teamFight then
+		return nil, "fight", killSecs
+	end
+	if (s.botHp or 0) <= FarmRules.FINISH_BOT_HP then
+		return nil, "hurt", killSecs
+	end
+	local started = s.elapsed ~= nil
+	if (s.dist or math.huge) > (started and FarmRules.FINISH_KEEP_DIST or FarmRules.FINISH_START_DIST) then
+		return nil, "left", killSecs
+	end
+	if started and s.elapsed >= FarmRules.FINISH_MAX then
+		return nil, "timeout", killSecs
+	end
+	if not started and not FarmRules.FinishQuick(n, hp, s.maxHp, killSecs) then
+		return nil, "slow", killSecs
+	end
+	local floor = FarmRules.FINISH_FLOOR
+	if (s.defendDesire or 0) >= floor then
+		return nil, "defend", killSecs
+	end
+	if (s.preDefendDesire or 0) >= floor then
+		floor = FarmRules.FINISH_FLOOR_PREDEFEND
+	end
+	return floor, "ok", killSecs
+end
+
 -- Idle fallback. A bot whose best (active) mode desire stays under maxDesire while it does nothing (not
 -- attacking or casting) for `after` seconds is idle (game 062, 30:30-31:50: Medusa, Leshrac and Nature's
 -- Prophet stood still ~80s with farm 0.06 and assemble 0.10 as the best modes).
@@ -211,6 +302,138 @@ function FarmRules.ReuseDroppedCamp(now, why, dropWhy, keptAt, keptDist, nearest
 		return false
 	end
 	return nearestDist == nil or keptDist <= nearestDist + FarmRules.CAMP_REMEMBER_MARGIN
+end
+
+-- Camp gate and camp value (#140, live game 180 12:50; maintainer: "can we gate by camp level? small camp can be
+-- soloed earlier. can we also make bot choose which camp to farm?"). Site.IsModeSuitableToFarm let a hero farm only
+-- from level 8: a level-7 Wraith King at 12:45-13:00 still had farm as his best mode (0.06, no other mode wanted him),
+-- so every think picked a camp, dropped it as mode-not-suitable and walked back (`[SHy-STUCK] mode=farm/0.06
+-- moved=242 path=882`, `camp-kept ... drop=mode-not-suitable n=31`). Now each camp type has its own level, and the
+-- pick takes the camp worth the most gold per second instead of the nearest one.
+--
+-- The levels are a first guess, to tune in games. Ancient keeps the old level 10 + armor 6 rule.
+FarmRules.CAMP_LEVEL = { small = 3, medium = 5, large = 7, ancient = 10 }
+FarmRules.ANCIENT_ARMOR = 6
+-- A camp is started only at this share of max HP or more.
+FarmRules.CAMP_START_HP = 0.6
+-- The laning phase: until 10:00 (8:00 in turbo) a camp is taken only between waves (no lane creep of either team
+-- within LANE_CREEP_RADIUS), only a small or medium camp, and only within LANE_CAMP_DIST: laning keeps priority.
+FarmRules.LANE_PHASE_END = 600
+FarmRules.LANE_PHASE_END_TURBO = 480
+FarmRules.LANE_CREEP_RADIUS = 1200
+FarmRules.LANE_CAMP_DIST = 1500
+-- A camp's total HP and average bounty per type, from scripts/npc/npc_units.txt (7.42 game files, 2026-12-11:
+-- StatusHealth, BountyGoldMin/Max) summed over a typical make-up of that camp type. The make-up is not in
+-- npc_units.txt (unverified, a camp can spawn several sets): small = kobolds 3 x 280 + tunneler 325 + taskmaster 400
+-- (1565 HP, ~53 gold) or gnolls 3 x 400 (1200, ~51); medium = wolves 2 x 500 + alpha 600 (1600, ~72) or centaurs
+-- outrunner 350 + khan 1100 (1450, ~68) or satyrs 2 x 300 + soulstealer 600 (1200, ~49); large = hellbears
+-- ursa warrior 950 + 2 x champion 700 (2350, ~132), dark trolls 2 x 500 + warlord 1100 (2100, ~82), wildkin
+-- 2 x 350 + enraged 950 (1650, ~89); ancient = black dragon 2000 + 2 x drake 950 (3900, ~156), thunder lizards
+-- 1700 + 2 x 800 (3300, ~152), granite golem 1500 + 2 x rock golem 800 (3100, ~142).
+FarmRules.CAMP_HP = { small = 1400, medium = 1450, large = 2050, ancient = 3400 }
+FarmRules.CAMP_GOLD = { small = 52, medium = 63, large = 97, ancient = 150 }
+-- A camp of unknown type counts as medium.
+FarmRules.DEFAULT_TYPE = "medium"
+-- The camp held a moment ago stays the pick unless another one scores this much better.
+FarmRules.KEEP_BETTER = 1.3
+
+function FarmRules.CampType(campType)
+	if FarmRules.CAMP_LEVEL[campType or ""] ~= nil then
+		return campType
+	end
+	return FarmRules.DEFAULT_TYPE
+end
+
+-- c: { type, level, armor, hp (share of max), now (DotaTime), turbo, dist (bot to camp), laneCreeps (lane creeps of
+-- either team within LANE_CREEP_RADIUS), laneDist (the laning-phase distance limit; nil: LANE_CAMP_DIST) }. Returns ok
+-- and why: "ok" | "level" | "armor" | "hp" | "lane-type" |
+-- "lane-far" | "lane-wave".
+function FarmRules.CampAllowed(c)
+	local campType = FarmRules.CampType(c.type)
+	if (c.level or 0) < FarmRules.CAMP_LEVEL[campType] then
+		return false, "level"
+	end
+	if campType == "ancient" and (c.armor or 0) < FarmRules.ANCIENT_ARMOR then
+		return false, "armor"
+	end
+	if (c.hp or 0) < FarmRules.CAMP_START_HP then
+		return false, "hp"
+	end
+	local laneEnd = c.turbo and FarmRules.LANE_PHASE_END_TURBO or FarmRules.LANE_PHASE_END
+	if (c.now or 0) < laneEnd then
+		if campType ~= "small" and campType ~= "medium" then
+			return false, "lane-type"
+		end
+		if (c.dist or math.huge) > (c.laneDist or FarmRules.LANE_CAMP_DIST) then
+			return false, "lane-far"
+		end
+		if (c.laneCreeps or 0) > 0 then
+			return false, "lane-wave"
+		end
+	end
+	return true, "ok"
+end
+
+-- c: { type, dist (walk distance; an enemy camp's is already weighted), speed (move speed), dps (attack damage per
+-- second, cleave and spells ignored) }. Returns score (gold per second of walk + kill), gold, walk s, kill s.
+function FarmRules.CampScore(c)
+	local campType = FarmRules.CampType(c.type)
+	local walk = (c.dist or 0) / math.max(100, c.speed or 300)
+	local kill = FarmRules.CAMP_HP[campType] / math.max(10, c.dps or 50)
+	local gold = FarmRules.CAMP_GOLD[campType]
+	return gold / math.max(1, walk + kill), gold, walk, kill
+end
+
+-- cands: { { key, score } } of the allowed camps; keepKey: the camp held a moment ago (nil: none). Returns the index
+-- of the pick and of the runner-up (nil when none). The held camp stays unless another scores KEEP_BETTER times more.
+function FarmRules.PickBest(cands, keepKey)
+	local best, second, keep = nil, nil, nil
+	for index, cand in ipairs(cands or {}) do
+		if best == nil or cand.score > cands[best].score then
+			second = best
+			best = index
+		elseif second == nil or cand.score > cands[second].score then
+			second = index
+		end
+		if keepKey ~= nil and cand.key == keepKey then
+			keep = index
+		end
+	end
+	if
+		keep ~= nil
+		and best ~= nil
+		and keep ~= best
+		and cands[best].score < cands[keep].score * FarmRules.KEEP_BETTER
+	then
+		if second == keep then
+			second = best
+		end
+		return keep, second
+	end
+	return best, second
+end
+
+-- A camp the farm mode dropped as mode-not-suitable while farm itself was the active mode (the level gate, not
+-- another mode taking the bot) is not picked again from the camp memory for UNSUITED_WAIT s after that drop: the
+-- pick / drop on every think walked the bot to the remembered camp and back (#140, live game 180).
+--   dropWhy     why the remembered camp was dropped
+--   selfDrop    farm was the active mode at that drop
+--   lastDropAt  the latest drop of that camp
+FarmRules.UNSUITED_WAIT = 5
+function FarmRules.UnsuitedWait(now, dropWhy, selfDrop, lastDropAt)
+	return dropWhy == "mode-not-suitable"
+		and selfDrop == true
+		and lastDropAt ~= nil
+		and now - lastDropAt < FarmRules.UNSUITED_WAIT
+end
+
+-- The camp memory (PickCamp's FindKeptCamp) skips a camp dropped as mode-not-suitable for UNSUITED_WAIT s after its
+-- latest drop, whichever mode was active (game 182 13:11: `camp-kept camp=3978,-5027 drop=mode-not-suitable age=0.3
+-- n=17` while the push mode held Wraith King: every farm think picked it from the memory and dropped it again).
+-- UnsuitedWait above stops the whole pick when farm itself dropped it; this one only hides the memory, so the plain
+-- value pick (which keeps the last camp for 30 s) still runs and the farm desire takes the same path as before.
+function FarmRules.MemoryWait(now, dropWhy, lastDropAt)
+	return dropWhy == "mode-not-suitable" and lastDropAt ~= nil and now - lastDropAt < FarmRules.UNSUITED_WAIT
 end
 
 return FarmRules

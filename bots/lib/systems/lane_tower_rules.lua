@@ -484,9 +484,9 @@ function LaneTowerRules.GlyphLeave(inPush, botInZone, targetInReach, targetDiesF
 	return nil
 end
 
--- The aggro pull's bait: the nearest enemy hero within BAIT_NEAR of the bot, else the first one (any distance; the
--- pull-result line shows whether a far bait still turns the creeps). dists: distances in list order. Returns the
--- index, or nil for an empty list.
+-- The aggro pull's bait: the nearest enemy hero within BAIT_NEAR of the bot, else nil (no pull). dists: distances in
+-- list order. A far bait is not used any more: game 109, 0 of 7 pulls on a bait 7000-15000 away turned a creep
+-- ([SHy-AGGRO] pull-result switched=0).
 function LaneTowerRules.PickBait(dists)
 	local best, bestDist = nil, math.huge
 	for i, dist in ipairs(dists or {}) do
@@ -494,13 +494,16 @@ function LaneTowerRules.PickBait(dists)
 			best, bestDist = i, dist
 		end
 	end
-	if best ~= nil then
-		return best
-	end
-	if dists ~= nil and #dists > 0 then
-		return 1
-	end
-	return nil
+	return best
+end
+
+-- Is an enemy lane creep close enough to be pulled? Within its own acquisition range (AGGRO_ACQUIRE: melee 500,
+-- ranged 600, siege 800) less PULL_RANGE_PAD, so a creep at the edge, or one stepping away, is not counted. Game 109:
+-- 3 of 24 pulls turned a creep while every creep within 500 counted alike, ranged or not; pull-result's dists= shows
+-- whether range was the reason.
+LaneTowerRules.PULL_RANGE_PAD = 50
+function LaneTowerRules.InPullRange(kind, dist)
+	return (dist or math.huge) <= LaneTowerRules.AggroAcquire(kind) - LaneTowerRules.PULL_RANGE_PAD
 end
 
 -- Short-range laning (#71, games 099 / 101 / 108): Spirit Breaker (melee pos 4) and Huskar (AttackRange 400, datafeed
