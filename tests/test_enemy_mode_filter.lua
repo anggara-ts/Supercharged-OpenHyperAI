@@ -5,8 +5,8 @@
 -- GetActiveMode on allies only).
 local T = ...
 
--- Modes that mean "no filter".
-local NO_FILTER = { BOT_MODE_NONE = true, BOT_MODE_DESIRE_NONE = true, ["BotMode.None"] = true }
+-- Modes that mean "no filter" (BOT_MODE_NONE is 0; role.lua passes the number).
+local NO_FILTER = { BOT_MODE_NONE = true, BOT_MODE_DESIRE_NONE = true, ["BotMode.None"] = true, ["0"] = true }
 
 T.test("enemy GetNearbyHeroes calls do not filter by bot mode", function()
 	local offenders = {}
