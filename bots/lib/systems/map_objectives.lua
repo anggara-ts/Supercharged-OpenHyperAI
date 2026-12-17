@@ -1074,6 +1074,17 @@ function MapObjectives.ConsiderObjectiveDesire(bot)
 			local mainRoom = Item.GetEmptyNonBackpackInventoryAmount(bot) > 0
 			local danger = loc ~= nil and MapObjectives.DangerousObjective(bot, loc, 1500)
 			local tripBlock = LotusTripBlock(bot, loc, dist, foes, friends)
+			-- The way there (#15 / #32, live game 179: Crystal Maiden walked past MudBot's wave and two heroes to contest
+			-- this pool with our wave losing, and died): not under 60% HP, not when just hit by a hero, not past an enemy
+			-- hero or across their side of our lane fight, not while our lane wave is losing. walk_safety.lua; logs
+			-- [SHy-LOTUS] skip why=hp|hit|path-hero|path-front|wave.
+			if tripBlock == nil and inLotus and not beside and not passBy then
+				local okW, walkBlock =
+					pcall(require(GetScriptDirectory() .. "/lib/systems/walk_safety").LotusBlock, bot, loc, beside)
+				if okW and walkBlock ~= nil then
+					tripBlock = walkBlock
+				end
+			end
 			local contester = loc ~= nil and MapObjectives.IsLotusContester(bot, loc)
 			if contester then
 				-- A pushed lane does not hold the contester back; enemies at the pool only do when

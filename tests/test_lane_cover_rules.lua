@@ -64,7 +64,7 @@ T.test("lane cover: keep until the ally is safe, dead, too far, or the bot is lo
 	local R = rules()
 	T.eq(R.Keep(facts({ since = 3, safeFor = 0 })), nil)
 	T.eq(R.Keep(facts({ since = 3, safeFor = R.SAFE_SECS })), "safe")
-	T.eq(R.Keep(facts({ since = 3, allyAlive = false })), "dead")
+	T.eq(R.Keep(facts({ since = 3, allyAlive = false })), "ally-dead")
 	T.eq(R.Keep(facts({ since = 3, hp = R.END_HP - 0.01 })), "hp")
 	T.eq(R.Keep(facts({ since = 3, hp = R.MIN_HP - 0.05 })), nil, "between END_HP and MIN_HP a running cover stays")
 	T.eq(R.Keep(facts({ since = 3, allyDist = R.KEEP_RADIUS + 1 })), "far")
@@ -115,4 +115,59 @@ T.test("lane cover: game 177 - the safelane carry covers only a save", function(
 		true,
 		"disabled ally"
 	)
+end)
+
+-- Game 184 9:10: Crystal Maiden at full HP covered Wraith King at 40% HP, stunned, against Mars and Lion, 828 away
+-- (`lane-cover ... ours=2 theirs=2 tower=false allyHp=0.40 disabled=true`); he died 5 s later and she 7 s after that.
+local function game184(extra)
+	local s = {
+		hp = 1.0,
+		retreating = false,
+		burstBack = false,
+		allyDist = 828,
+		allyAlive = true,
+		engaged = true,
+		fight = true,
+		disabled = true,
+		ours = 2,
+		theirs = 2,
+		towerNear = false,
+		allyHp = 0.40,
+		arriveSecs = 0.8,
+	}
+	for key, value in pairs(extra or {}) do
+		s[key] = value
+	end
+	return s
+end
+
+T.test("lane cover: game 184 - a lost ally is not a helper", function()
+	local R = rules()
+	local ok, why = R.Start(game184())
+	T.eq(ok, false, "Wraith King at 40% vs two: one helper against two")
+	T.eq(why, "outnumbered")
+	T.eq(R.Start(game184({ ours = 3 })), true, "two helpers besides him: an even fight")
+	T.eq(R.Start(game184({ towerNear = true })), true, "at our tower the cover still goes")
+	T.eq(R.Start(game184({ allyHp = 0.57, allyTtd = 6 })), true, "game 176's 57% ally, not dying fast: still covered")
+	local okTtd, whyTtd = R.Start(game184({ allyHp = 0.6, allyTtd = 2.5 }))
+	T.eq(okTtd, false, "a healthy-looking ally that dies within LOST_SECS counts as lost")
+	T.eq(whyTtd, "outnumbered")
+	T.eq(R.AllyLost(0.44, nil), true)
+	T.eq(R.AllyLost(0.6, nil), false, "unread time to die: HP alone")
+	T.eq(R.AllyLost(0.6, R.LOST_SECS), true)
+end)
+
+T.test("lane cover: late when the ally dies before the bot arrives", function()
+	local R = rules()
+	local ok, why = R.Start(facts({ allyTtd = 1.5, arriveSecs = 1.0 }))
+	T.eq(ok, false)
+	T.eq(why, "late", "dies in 1.5 s, the bot reaches a chaser in 1.0 s plus the margin")
+	T.eq(R.Start(facts({ allyTtd = 9, arriveSecs = 1.0, ours = 3 })), true, "time to help")
+end)
+
+T.test("lane cover: a running cover ends before a lost ally dies", function()
+	local R = rules()
+	T.eq(R.Keep(game184({ since = 1 })), "outnumbered", "game 184: leave at 9:10, not after his death at 9:15")
+	T.eq(R.Keep(game184({ since = 1, ours = 3 })), nil)
+	T.eq(R.Keep(game184({ since = 1, allyHp = 0.8, disabled = false })), nil, "a healthy ally 2v2: keep")
 end)
