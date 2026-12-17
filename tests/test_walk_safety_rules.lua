@@ -93,3 +93,64 @@ T.test("walk safety: a lone hero near the way does not stop a walk with an ally 
 	enemies[2] = P(5200, -4800)
 	T.eq(R.PathRisk(P(4000, -6000), P(6000, -4000), enemies, nil, nil, false, 2), "path-hero", "2 vs 2")
 end)
+
+-- Dire's ancient, roughly: "past the front" is measured along front -> enemy ancient.
+local ENEMY_BASE = P(5500, 4900)
+
+T.test("walk safety: the game 185 5:20 lotus walk with our wave at their T1 is not path-front", function()
+	local R = rules()
+	-- Crystal Maiden near our bot T1, our front ~870 from their bot T1, MudBot's Mars and Lion defending it (bb_sample
+	-- t=310 / t=316), 1400-1900 from the pool and off her way.
+	local enemies = { P(6096, -3655), P(6319, -3322) }
+	local front = P(6300, -2900)
+	T.eq(R.PathRisk(P(4000, -6000), P(7504, -4405), enemies, front, OUR_BASE, false, 1, ENEMY_BASE), nil)
+	local cross, along = R.FrontCross(P(4000, -6000), P(7504, -4405), front, OUR_BASE, ENEMY_BASE)
+	T.eq(cross, false)
+	T.ok(along < 0, "the pool lies behind the front along the lane: " .. tostring(along))
+	-- The old straight-line rule (no enemy ancient given) still calls it past the front.
+	T.eq(R.PathRisk(P(4000, -6000), P(7504, -4405), enemies, front, OUR_BASE, false, 1), "path-front")
+end)
+
+T.test("walk safety: a way across our lane front with an enemy hero there stays path-front", function()
+	local R = rules()
+	local enemies = { P(5600, -6800) }
+	local front = P(5600, -5700)
+	local why, cross = R.PathRisk(P(3000, -6200), P(7504, -4405), enemies, front, OUR_BASE, false, 1, ENEMY_BASE)
+	T.eq(why, "path-front")
+	T.eq(cross, true, "the way passes the front within 600")
+end)
+
+T.test("walk safety: lotus spawn marks", function()
+	local R = rules()
+	T.eq(R.NearMark(357, 180, 20), true, "3 s before 6:00")
+	T.eq(R.NearMark(190, 180, 20), true, "10 s after 3:00")
+	T.eq(R.NearMark(320, 180, 20), false, "5:20: 40 s before 6:00")
+	T.eq(R.NearMark(100, 180, 20), false)
+	T.eq(R.NearMark(5, 180, 20), false, "no lotus before the first mark")
+end)
+
+T.test("walk safety: the game 185 spawn contests (5:20 goes, 6:00 does not)", function()
+	local R = rules()
+	local pool = P(7504, -4405)
+	-- 6:00: Mars and Lion last seen near their T1 (bb_sample t=356-358), 1650-1800 from the pool, coming for the
+	-- spawn; Wraith King not with her.
+	local why, n = R.ContestBlock({
+		pool = pool,
+		enemies = { P(6262, -3293), P(6767, -2807) },
+		nearMark = true,
+		withUs = 1,
+	})
+	T.eq(why, "contest-outnumbered")
+	T.eq(n, 2)
+	T.eq(
+		R.ContestBlock({ pool = pool, enemies = { P(6262, -3293), P(6767, -2807) }, nearMark = true, withUs = 2 }),
+		nil,
+		"with her lane partner along"
+	)
+	-- 5:20: the same two ~1600 from the pool, mid-cycle: off the mark only 1200 of the pool counts.
+	why, n = R.ContestBlock({ pool = pool, enemies = { P(6096, -3655), P(6319, -3322) }, nearMark = false, withUs = 1 })
+	T.eq(why, nil)
+	T.eq(n, 0)
+	T.eq(R.LotusBlock({ hp = 0.9, ours = 3, theirs = 2, contest = "contest-outnumbered" }), "contest-outnumbered")
+	T.eq(R.LotusBlock({ hp = 0.9, ours = 7, theirs = 2 }), nil, "5:20: wave pushed, nothing blocks")
+end)
