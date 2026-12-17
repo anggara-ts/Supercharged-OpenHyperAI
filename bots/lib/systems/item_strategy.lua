@@ -353,6 +353,78 @@ function Strategy.PickFiller(list, candidates, partsOf, exclude)
 	return nil, "in-list"
 end
 
+-- Pure. A team item put in for its owner builds its own parts, so a standalone part of it listed after it would be
+-- bought a second time and sit idle (#15, game 137: Dazzle pos 5's Stratz list has a Headdress as the step toward
+-- its later Mekansm; with the team Mekansm moved up to right after the boots he built the Mekansm, then a second
+-- Headdress that sat in his backpack). Drops, after each inserted item, one standalone entry per part the inserted
+-- item consumes (Mekansm: Headdress, Ring of Regen, Chainmail, their recipes; tools/item-builds/items.json), unless
+-- the entries after it still build from that part more times than the standalone copies after it supply (a Drum of
+-- Endurance later in the list keeps one Headdress). A later item's part tree stops at the inserted items: Guardian
+-- Greaves build from the Mekansm, not from a second Headdress. Removes from out and early in place; returns the
+-- dropped names.
+function Strategy.DropInsertedParts(out, early, inserted, partsOf)
+	local dropped = {}
+	if partsOf == nil or #inserted == 0 then
+		return dropped
+	end
+	local stops = {}
+	for _, name in ipairs(inserted) do
+		stops[name] = true
+	end
+	-- How many entries after index i build from part (each counts once), and how many standalone copies follow.
+	local function LaterNeed(i, part)
+		local consumers, copies = 0, 0
+		for j = i + 1, #out do
+			if out[j] == part then
+				copies = copies + 1
+			elseif not stops[out[j]] then
+				-- Seeded with the inserted items, so the walk does not go into them.
+				local tree = {}
+				for name in pairs(stops) do
+					tree[name] = true
+				end
+				AddTree(out[j], tree, partsOf)
+				if tree[part] then
+					consumers = consumers + 1
+				end
+			end
+		end
+		return consumers, copies
+	end
+	for _, name in ipairs(inserted) do
+		local at = nil
+		for i = 1, #out do
+			if out[i] == name then
+				at = i
+				break
+			end
+		end
+		local consumes = {}
+		AddTree(name, consumes, partsOf)
+		consumes[name] = nil
+		if at ~= nil then
+			local i = at + 1
+			while i <= #out do
+				local part = out[i]
+				local drop = false
+				if consumes[part] then
+					local consumers, copies = LaterNeed(i, part)
+					drop = consumers <= copies
+				end
+				if drop then
+					consumes[part] = nil
+					dropped[#dropped + 1] = part
+					table.remove(out, i)
+					table.remove(early, i)
+				else
+					i = i + 1
+				end
+			end
+		end
+	end
+	return dropped
+end
+
 -- Pure. One bot's list under the plan:
 --   * a team item whose family belongs to another bot (or to no bot) comes out;
 --   * the flexible placeholder becomes this bot's pick;
@@ -363,13 +435,14 @@ end
 --   * filler (optional, { items = candidates, costOf = function(name) }): a stripped team item leaves a cheap item
 --     in its place (Strategy.PickFiller), unless this bot got a team item put in, or the entries before it cost more
 --     than FILLER_MAX_BEFORE.
+--   * a standalone part of an inserted item listed after it comes out (Strategy.DropInsertedParts).
 -- me: this bot's player ID, mine: its flexible pick. Returns the list, the names taken out, the names put in, the
 -- filler with why= when there is none ("inserted" | "late" | "in-list"; nil when nothing was stripped), the
--- upgrades of an inserted base item the list kept, and inserted item -> the entry it follows.
+-- upgrades of an inserted base item the list kept, inserted item -> the entry it follows, and the parts dropped.
 function Strategy.ApplyPlan(list, me, mine, owners, partsOf, filler)
 	-- An empty list (the Lone Druid bear) or a PvN one: nothing to plan.
 	if #list == 0 or string.find(tostring(list[1]), "^PvN_") ~= nil then
-		return list, {}, {}, nil, nil, {}, {}
+		return list, {}, {}, nil, nil, {}, {}, {}
 	end
 	local stripAt = nil
 	local firstBoots = nil
@@ -446,6 +519,7 @@ function Strategy.ApplyPlan(list, me, mine, owners, partsOf, filler)
 			end
 		end
 	end
+	local partDropped = Strategy.DropInsertedParts(out, early, inserted, partsOf)
 	local fillerItem, fillerWhy = nil, nil
 	if filler ~= nil and stripAt ~= nil then
 		local before = 0
@@ -511,7 +585,7 @@ function Strategy.ApplyPlan(list, me, mine, owners, partsOf, filler)
 			end
 		end
 	end
-	return out, stripped, inserted, fillerItem, fillerWhy, upgrades, after
+	return out, stripped, inserted, fillerItem, fillerWhy, upgrades, after, partDropped
 end
 
 -- Allies as the plan sees them. Same answer in every bot.
@@ -579,7 +653,7 @@ end
 -- plan changes).
 -- [SHy-TEAMITEMS] t= <hero> plan urn= mek= pipe= crimson= enemy= pick= inserted=<items> insertedAfter=<entries>
 --   upgrade= stripped=<hero>:<items>
---   filler=<item>|-:<why> pos=
+--   filler=<item>|-:<why> pos= partDropped=<items>
 function Strategy.ApplyTeamItems(bot, list)
 	if bot == nil or type(list) ~= "table" then
 		return list
@@ -600,7 +674,7 @@ function Strategy.ApplyTeamItems(bot, list)
 		end
 	end
 	local filler = { items = FillerCandidates(heroName, myPos), costOf = ItemCost }
-	local out, stripped, inserted, fillerItem, fillerWhy, upgrades, after =
+	local out, stripped, inserted, fillerItem, fillerWhy, upgrades, after, partDropped =
 		Strategy.ApplyPlan(list, myId, plan[myId], owners, PartsOf, filler)
 	-- insertedAfter=item_phase_boots: the entry each inserted item follows, in the order of inserted= (game 103 fix;
 	-- maintainer: "cheap boots first (tranquil/arcane/phase/power thread), then urn/mekansm").
@@ -627,7 +701,7 @@ function Strategy.ApplyTeamItems(bot, list)
 		fillerText = "-:" .. fillerWhy
 	end
 	local text = string.format(
-		"%s plan urn=%s mek=%s pipe=%s crimson=%s enemy=%s pick=%s inserted=%s insertedAfter=%s upgrade=%s stripped=%s:%s filler=%s pos=%s",
+		"%s plan urn=%s mek=%s pipe=%s crimson=%s enemy=%s pick=%s inserted=%s insertedAfter=%s upgrade=%s stripped=%s:%s filler=%s pos=%s partDropped=%s",
 		ShortName(heroName),
 		Owner("urn"),
 		Owner("mek"),
@@ -641,7 +715,8 @@ function Strategy.ApplyTeamItems(bot, list)
 		ShortName(heroName),
 		ShortItems(stripped),
 		fillerText,
-		tostring(myPos or "?")
+		tostring(myPos or "?"),
+		ShortItems(partDropped or {})
 	)
 	-- Game 102: the line printed three times per bot at t=-90 (the hero file loads from three root scripts).
 	if bot._teamItemsLine ~= text then
