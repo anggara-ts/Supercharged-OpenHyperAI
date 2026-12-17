@@ -1865,6 +1865,18 @@ do
 			return
 		end
 		local pullWhy = LaneTowerRules.AggroPullWhy(attackRange, Fu.GetHP(bot), furthestEnemyAttackRange)
+		-- A ranged laner the enemy creeps drifted onto steps back to range - 50 (lane_walk_spot.lua WaitBack, #71 game
+		-- 186). Not while an aggro pull is wanted: that one draws the creeps on purpose.
+		if
+			pullWhy == nil
+			and require(GetScriptDirectory() .. "/lib/systems/lane_walk_spot").WaitBack(
+				bot,
+				attackRange,
+				enemyLaneCreeps
+			)
+		then
+			return
+		end
 		if pullWhy ~= nil and DotaTime() >= (bot._aggroNextAt or -999) then
 			-- Creeps within their own acquisition range less a pad (LaneTowerRules.InPullRange), not 500 for all.
 			local close = 0
@@ -1958,12 +1970,6 @@ do
 					return
 				end
 			end
-		end
-		-- A ranged laner the enemy creeps drifted onto steps back to range - 50 (lane_walk_spot.lua WaitBack, #71 game 186).
-		if
-			require(GetScriptDirectory() .. "/lib/systems/lane_walk_spot").WaitBack(bot, attackRange, enemyLaneCreeps)
-		then
-			return
 		end
 		-- Short-range laner: wait at the edge of attack range of the enemy creep that is about to die
 		-- (2.5 hits or less), not 300 behind the wave. From there the last hit only needs the
