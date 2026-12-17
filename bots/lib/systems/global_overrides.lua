@@ -902,6 +902,22 @@ local function WraithAttackRedirect(self, target)
 	)
 	return true, other
 end
+-- #482: a queued attack on an enemy Wraith goes to another enemy hero in reach, or is not queued.
+local originalActionQueueAttackUnit = CDOTA_Bot_Script.ActionQueue_AttackUnit
+if originalActionQueueAttackUnit ~= nil then
+	function CDOTA_Bot_Script:ActionQueue_AttackUnit(target, isOnce)
+		if target ~= nil then
+			local wraith, other = WraithAttackRedirect(self, target)
+			if wraith then
+				if other == nil then
+					return
+				end
+				return originalActionQueueAttackUnit(self, other, isOnce)
+			end
+		end
+		return originalActionQueueAttackUnit(self, target, isOnce)
+	end
+end
 -- A unit-target cast on an enemy Wraith: true when it must not go out (not a disable).
 local function WraithCastBlocked(self, ability, target)
 	if not IsEnemyHeroUnit(self, target) then
@@ -1005,22 +1021,6 @@ function CDOTA_Bot_Script:Action_AttackUnit(target, isOnce)
 		return originalActionAttackUnit(self, other, isOnce)
 	end
 	return originalActionAttackUnit(self, target, isOnce)
-end
--- #482: a queued attack on an enemy Wraith goes to another enemy hero in reach, or is not queued.
-local originalActionQueueAttackUnit = CDOTA_Bot_Script.ActionQueue_AttackUnit
-if originalActionQueueAttackUnit ~= nil then
-	function CDOTA_Bot_Script:ActionQueue_AttackUnit(target, isOnce)
-		if target ~= nil then
-			local wraith, other = WraithAttackRedirect(self, target)
-			if wraith then
-				if other == nil then
-					return
-				end
-				return originalActionQueueAttackUnit(self, other, isOnce)
-			end
-		end
-		return originalActionQueueAttackUnit(self, target, isOnce)
-	end
 end
 local originalGetAssignedLane = CDOTA_Bot_Script.GetAssignedLane
 function CDOTA_Bot_Script:GetAssignedLane()
