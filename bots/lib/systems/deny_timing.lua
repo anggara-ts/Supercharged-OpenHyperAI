@@ -529,6 +529,22 @@ function X.Pick(bot, creeps, damage, attackRange)
 				class = nil
 				X.LogSkip(bot, "hero-first", creep, delay, death, death, false)
 			end
+			-- An early swing a ranged enemy hero can beat to the creep (DenyRules.EarlyContested, #71 game 186): sure only.
+			if class == "early" and heroCase ~= "beat" then
+				local heroGaps = {}
+				for _, hero in pairs(enemies or {}) do
+					if Fu.IsValidHero(hero) and not hero:IsIllusion() then
+						local range = hero:GetAttackRange() or 0
+						if range > DenyRules.CONTEST_MIN_RANGE then
+							heroGaps[#heroGaps + 1] = GetUnitToUnitDistance(hero, creep) - range
+						end
+					end
+				end
+				if DenyRules.EarlyContested(creep:GetHealth(), ourHit, heroGaps) then
+					class = nil
+					X.LogSkip(bot, "contested", creep, delay, death)
+				end
+			end
 			local givenUp = X.Remembered(bot, creep)
 			-- A walk-in that lands too close to the creep's death, under hero harass, or that an enemy hero beats
 			-- (DenyRules.WalkInSkip, games 103-104): not opened ([SHy-LH] deny-skip). A creep skipped under harass

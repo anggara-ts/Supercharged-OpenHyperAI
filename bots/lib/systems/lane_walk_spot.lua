@@ -127,6 +127,74 @@ function X.Location(bot, creep, attackRange, kind, log)
 	return kept.spot
 end
 
+-- The wait step-back (#71, game 186; WalkSpotRules.WaitBack). Called by the laning Think where it would walk to its wait
+-- spot (no last-hit or deny order this think). True when it gave a move: the caller returns.
+-- [SHy-LANE] t= <hero> wait-back creep-dist= range= to-dist= why=straight|arc|ours room=     a step-back start, at most
+--   every LOG_EVERY s per bot
+local SWING_PHASES = { windup = true, decided = true, attack = true }
+function X.WaitBack(bot, attackRange, enemyLaneCreeps)
+	if not Rules.Applies(attackRange) then
+		return false
+	end
+	local timing = bot._lhTiming
+	if timing ~= nil and SWING_PHASES[timing.phase] then
+		return false
+	end
+	local now = GameTime()
+	local held = bot._lhWaitBack
+	if held ~= nil and now < held.untilAt then
+		if GetUnitToLocationDistance(bot, held.spot) > 60 then
+			bot:Action_MoveToLocation(held.spot)
+		end
+		return true
+	end
+	local nearest, nearestDist = nil, nil
+	for _, creep in pairs(enemyLaneCreeps or {}) do
+		if Fu.IsValid(creep) and creep:IsAlive() then
+			local d = GetUnitToUnitDistance(bot, creep)
+			if nearestDist == nil or d < nearestDist then
+				nearest, nearestDist = creep, d
+			end
+		end
+	end
+	if nearest == nil or not Rules.WaitBack(attackRange, nearestDist) then
+		return false
+	end
+	local ok, spot, why, room = pcall(
+		Rules.Spot,
+		Point(nearest:GetLocation()),
+		Point(bot:GetLocation()),
+		attackRange,
+		Threats(bot),
+		Point(Fu.GetTeamFountain()),
+		Passable
+	)
+	if not ok or spot == nil then
+		return false
+	end
+	local to = Vector(spot.x, spot.y, bot:GetLocation().z)
+	bot._lhWaitBack = { spot = to, untilAt = now + Rules.WAIT_BACK_HOLD }
+	bot:Action_MoveToLocation(to)
+	if now < (bot._lhWaitBackLogAt or -math.huge) then
+		return true
+	end
+	bot._lhWaitBackLogAt = now + LOG_EVERY
+	pcall(
+		print,
+		string.format(
+			"[SHy-LANE] t=%.0f %s wait-back creep-dist=%d range=%d to-dist=%d why=%s room=%s",
+			DotaTime(),
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			math.floor(nearestDist),
+			math.floor(attackRange),
+			math.floor(GetUnitToLocationDistance(bot, to)),
+			tostring(why),
+			room ~= nil and tostring(math.floor(room)) or "-"
+		)
+	)
+	return true
+end
+
 -- The kept spot for creep (nil with none, or a stale one).
 local function Kept(bot, creep)
 	local kept = bot._lhWalkSpot

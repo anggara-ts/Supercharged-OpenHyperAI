@@ -107,6 +107,20 @@ function WalkSpotRules.Spot(creep, bot, range, threats, fountain, passable)
 	return best, why, bestRoom, straightRoom, math.max(0, Dist(bot, best) - straightWalk)
 end
 
+-- The wait step-back (#71, game 186): while waiting between hits, a ranged laner whose nearest enemy lane creep came
+-- within attack range - WAIT_BACK steps back to the walk-in spot (Spot: range - EDGE, the side away from the threats).
+-- Game 186: 6 of the 15 Sniper orders before 10:00 that started more than 250 inside his range came after a
+-- `wait-still`: the creep fight drifted onto him while he stood. The step-back holds WAIT_BACK_HOLD s, so the wait
+-- spot does not walk him straight back in; the last-hit and deny orders still go out during it.
+WalkSpotRules.WAIT_BACK = 250
+WalkSpotRules.WAIT_BACK_HOLD = 1.5
+function WalkSpotRules.WaitBack(attackRange, nearestDist)
+	if not WalkSpotRules.Applies(attackRange) or nearestDist == nil then
+		return false
+	end
+	return nearestDist < attackRange - WalkSpotRules.WAIT_BACK
+end
+
 -- Whether a kept spot still holds: the same creep, picked under KEEP_SECS ago, the creep moved under REPICK_MOVE.
 function WalkSpotRules.Keep(kept, creepId, creep, now)
 	return kept ~= nil

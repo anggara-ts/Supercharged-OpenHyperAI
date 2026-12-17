@@ -460,6 +460,10 @@ function X.Think(bot)
 	end
 	local state = X.State(bot, desire)
 	local skip = Rules.OverlaySkipWhy(state)
+	-- A snipe already held ends when the no-wave back-off starts (#71, game 186 8:19; lane_no_wave.lua, #387).
+	if skip == nil and why == "snipe" and bot._noWave ~= nil then
+		skip = "no-wave-back"
+	end
 	local s = stats(bot)
 	if skip == nil and (own == nil or own.unit ~= unit) then
 		-- A unit whose hold ran out (cap) gets no second one: the mode keeps the bot.
@@ -473,12 +477,19 @@ function X.Think(bot)
 			local gap = GetUnitToUnitDistance(bot, unit) - bot:GetAttackRange()
 			-- The laning mode runs its own last-hit order (last_hit_timing.lua bot._lhTiming on a live creep).
 			local lhState = bot._lhTiming
-			local laningOwns = bot:GetActiveMode() == BOT_MODE_LANING
+			local laning = bot:GetActiveMode() == BOT_MODE_LANING
+			local laningOwns = laning
 				and lhState ~= nil
 				and lhState.creep ~= nil
 				and not lhState.creep:IsNull()
 				and lhState.creep:IsAlive()
-			skip = Rules.NewHitSkipWhy(why, gap, allyCoreGaps(bot, unit), laningOwns)
+			-- A ranged laner, and the no-wave back-off (bot._noWave, lane_no_wave.lua #387; nil without it): #71 game 186.
+			local laner = {
+				laning = laning,
+				ranged = bot:GetAttackRange() > Rules.RANGED_LANER,
+				backingOff = bot._noWave ~= nil,
+			}
+			skip = Rules.NewHitSkipWhy(why, gap, allyCoreGaps(bot, unit), laningOwns, laner)
 			if skip ~= nil then
 				logSkip(bot, skip, why, unit, string.format("gap=%d", math.floor(gap)))
 				return false

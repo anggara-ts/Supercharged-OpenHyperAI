@@ -1959,6 +1959,12 @@ do
 				end
 			end
 		end
+		-- A ranged laner the enemy creeps drifted onto steps back to range - 50 (lane_walk_spot.lua WaitBack, #71 game 186).
+		if
+			require(GetScriptDirectory() .. "/lib/systems/lane_walk_spot").WaitBack(bot, attackRange, enemyLaneCreeps)
+		then
+			return
+		end
 		-- Short-range laner: wait at the edge of attack range of the enemy creep that is about to die
 		-- (2.5 hits or less), not 300 behind the wave. From there the last hit only needs the
 		-- attack, not a walk, so it lands in time. Not next to the enemy tower.

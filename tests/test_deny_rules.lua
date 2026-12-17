@@ -723,3 +723,14 @@ T.test("walk bias: fed by the walk's arrival, not by the creep's death (#71, gam
 	local timing = T.read("bots/lib/systems/last_hit_timing.lua")
 	T.ok(timing:find("DenyRules.WalkSample(", 1, true) ~= nil, "arrival sample")
 end)
+
+T.test("deny rules: no early deny a ranged enemy hero can take (#71, game 186)", function()
+	local R = rules()
+	-- Game 186: early starts on creeps at 100-140 HP, our hit 58-66, MudBot's Sniper in range: lost (killer=hero).
+	T.eq(R.EarlyContested(128, 58, { -200 }), true, "128 HP, a ranged hero in range")
+	T.eq(R.EarlyContested(128, 58, { 140 }), true, "a hero 140 outside its range still reaches it")
+	T.eq(R.EarlyContested(128, 58, { 400 }), false, "the hero too far")
+	T.eq(R.EarlyContested(70, 58, { -200 }), false, "70 HP is within 1.3 of our hit: the early swing stays")
+	T.eq(R.EarlyContested(128, 58, {}), false, "no ranged enemy hero")
+	T.eq(R.EarlyContested(128, 58, nil), false, "no list")
+end)

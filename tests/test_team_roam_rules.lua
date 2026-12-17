@@ -242,3 +242,26 @@ T.test("team roam rules: HP lost in the last second", function()
 	T.eq(R.RecentLoss(samples, 10), 80, "900 at 9.2 to 820 now; 1000 at 8.5 is older than 1s")
 	T.eq(R.RecentLoss({ { t = 9.5, hp = 800 }, { t = 10, hp = 850 } }, 10), 0, "healed")
 end)
+
+T.test("team roam rules: no snipe for a ranged laner, none during the no-wave back-off (#71, game 186)", function()
+	local R = rules()
+	-- Game 186: Sniper's snipes in range (gap -181..-418) started 6 deep orders; 8:19 a snipe right after no-wave-back.
+	T.eq(
+		R.NewHitSkipWhy("snipe", -382, {}, false, { laning = true, ranged = true }),
+		"ranged-laner",
+		"ranged, in range"
+	)
+	T.eq(R.NewHitSkipWhy("snipe", 120, {}, true, { laning = true, ranged = true }), "ranged-laner", "ranged, walk")
+	T.eq(
+		R.NewHitSkipWhy("snipe", -181, {}, false, { laning = true, ranged = false, backingOff = true }),
+		"no-wave-back",
+		"a melee laner backing off"
+	)
+	T.eq(R.NewHitSkipWhy("snipe", -181, {}, false, { laning = false, ranged = true }), nil, "ranged, not laning")
+	T.eq(R.NewHitSkipWhy("snipe", 0, {}, false, { laning = true, ranged = false }), nil, "melee laner in range")
+	T.eq(
+		R.NewHitSkipWhy("hunt-carry/lane", 72, {}, false, { laning = true, ranged = true }),
+		nil,
+		"hunts are not snipes"
+	)
+end)

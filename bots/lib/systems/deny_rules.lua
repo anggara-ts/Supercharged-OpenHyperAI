@@ -21,6 +21,27 @@ function DenyRules.Classify(predictedHp, ourHit, incomingKills, allowEarly, dps)
 	return LastHitRules.Classify(predictedHp, ourHit, incomingKills, allowEarly and (dps or 0) > 0)
 end
 
+-- An early deny start against a ranged enemy hero who can take the creep (#71, game 186: of Sniper's deny attempts
+-- before 10:00, 8 of 11 missed and all 5 cancelled read killer=hero; most were early starts on a creep at 100-140 HP,
+-- cancelled because it survived, and MudBot's Sniper last-hit it during our re-swing). With a visible enemy ranged
+-- hero within its attack range + CONTEST_PAD of the creep and the creep above CONTEST_HITS of our hit, no early swing:
+-- the deny waits for a sure read. A hero our swing beats (DenyRules.InRangeHero "beat") is not a contest.
+-- creepHp: the creep's HP now; ourHit: our hit on it; heroGaps: each such hero's distance to the creep less its range.
+DenyRules.CONTEST_HITS = 1.3
+DenyRules.CONTEST_PAD = 150
+DenyRules.CONTEST_MIN_RANGE = 300
+function DenyRules.EarlyContested(creepHp, ourHit, heroGaps)
+	if (creepHp or 0) <= (ourHit or 0) * DenyRules.CONTEST_HITS then
+		return false
+	end
+	for _, gap in ipairs(heroGaps or {}) do
+		if gap <= DenyRules.CONTEST_PAD then
+			return true
+		end
+	end
+	return false
+end
+
 -- Walk-in denies under hero harass (#71, game 103: 125 `deny missed launch=-1` against 120 `deny got`, 103 of the
 -- misses walk-ins; Huskar walked in 4 times at 8:01-8:05 while Sniper and Dark Willow hit him and died at 8:10). The
 -- creep's death is predicted from the enemy creeps and towers only, so an enemy hero's hit makes it die before our
