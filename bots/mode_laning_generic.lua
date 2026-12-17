@@ -269,8 +269,30 @@ local function TowerExit()
 					end
 				end
 				local switching = towerOnCreep and target:GetHealth() <= (tower:GetAttackDamage() or 0)
-				local busy = Fu.IsValid(LastHitTiming.TimedHit(bot))
+				-- Live game 188 (t=459 `in-enemy-tower holders=4 act=2`, no tower-idle line, 213 from the Dire mid T1 at
+				-- t=462): the log does not say which path walked him in. Two could: the pushed-lane outing handing
+				-- the think back for a last hit (lane_pushed.lua LastHitReady, now only a hit with no walk outside the
+				-- danger zone), or this busy, which counted a timed hit still needing a walk deeper in. Busy now means
+				-- a swing that needs no walk (the creep within attack range + SWING_PAD); tower-idle act=busy logs it.
+				local timedCreep = LastHitTiming.TimedHit(bot)
+				local busy = Fu.IsValid(timedCreep)
+					and GetUnitToUnitDistance(bot, timedCreep)
+						<= attackRange + require(GetScriptDirectory() .. "/lib/systems/lane_danger_rules").SWING_PAD
 				local act, why = LaneTowerRules.IdleAct(exitWhy, towerOnMe, busy, towerOnCreep, holders, switching)
+				if act == nil and why == "busy" and now >= (bot._towerBusyLogAt or -999) then
+					bot._towerBusyLogAt = now + 3
+					pcall(
+						print,
+						string.format(
+							"[SHy-LANE] t=%.0f %s tower-idle act=busy creep=%d dist=%d holders=%d",
+							now,
+							(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+							math.floor(timedCreep:GetHealth()),
+							GetUnitToUnitDistance(bot, timedCreep),
+							holders
+						)
+					)
+				end
 				if
 					act ~= nil
 					and exitWhy == nil
@@ -2100,6 +2122,22 @@ do
 			return held
 		end
 		return desire
+	end
+end
+-- No laning spot inside an enemy tower's reach + 150 (maintainer, live game 188: "no waiting spot in dangerous area").
+-- Every move and creep attack the laning Think gives (the pushed-lane wrapper above included) passes the danger zone
+-- check in lane_danger.lua; [SHy-LANE] tower-clamp-front.
+do
+	local LaneDanger = require(GetScriptDirectory() .. "/lib/systems/lane_danger")
+	LaneDanger.Install(CDOTA_Bot_Script)
+	local LaneThinkGuarded = Think
+	function Think()
+		bot._laneDangerOn = true
+		local ok, err = pcall(LaneThinkGuarded)
+		bot._laneDangerOn = false
+		if not ok then
+			error(err, 0)
+		end
 	end
 end
 -- One bot per team (the announcer) posts the welcome in team chat. The position lines go first. The language pair
