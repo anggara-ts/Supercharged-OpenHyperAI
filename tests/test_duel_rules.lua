@@ -802,3 +802,17 @@ T.test("duel: game 186 edge spot never inside their tower range", function()
 	local R = rules()
 	T.eq(R.LaneEdge(true, "lane-burst", 20, 12, 0.5), true, "a held edge stays through a lane leave read")
 end)
+
+T.test("hero hit: no hit with 2+ enemy creeps near, unless it kills or our creeps hold them (live game 187)", function()
+	T.stub.reset({ hero = "npc_dota_hero_sniper" })
+	package.loaded[GetScriptDirectory() .. "/lib/systems/hero_hit_aggro_rules"] = nil
+	local R = require(GetScriptDirectory() .. "/lib/systems/hero_hit_aggro_rules")
+	-- Live game 187 at 1:23: Sniper by MudBot's Sniper at full HP (~700), 4 enemy creeps around him, his hit ~45.
+	T.eq(R.HitDrawsAggro(4, 1, 700, 45), true, "4 enemy creeps, full-HP target: no hit")
+	T.eq(R.HitDrawsAggro(1, 0, 700, 45), false, "one enemy creep: the hit is fine")
+	T.eq(R.HitDrawsAggro(0, 0, 700, 45), false, "no creeps")
+	T.eq(R.HitDrawsAggro(3, 0, 80, 45), false, "dies to two hits: take it")
+	T.eq(R.HitDrawsAggro(3, 0, 100, 45), true, "needs three hits: no")
+	T.eq(R.HitDrawsAggro(2, 5, 700, 45), false, "our creeps outnumber theirs by 3: they keep the aggro")
+	T.eq(R.HitDrawsAggro(2, 4, 700, 45), true, "outnumber by 2 only: no")
+end)
