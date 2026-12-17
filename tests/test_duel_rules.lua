@@ -226,13 +226,14 @@ T.test("duel: in the laning stage a lost read is a leave only in real danger (ga
 	for _, read in ipairs({
 		{ 372, 0.90, 32.5, 19.2 },
 		{ 440, 0.91, 32.9, 22.6 },
-		{ 494, 0.46, 16.8, 7.1 },
 		{ 214, 0.42, 16.1, 11.0 },
 	}) do
 		local verdict, why = laneRead(read[2], read[3], read[4], true)
 		T.eq(verdict, nil, "t=" .. read[1] .. ": no leave in lane")
 		T.eq(why, "lane-trade", "t=" .. read[1])
 	end
+	-- Game 188 fix (lane-loses): the t=494 read at 46% HP dies in 7.1 s against 16.8 s, a leave now.
+	T.eq(select(2, laneRead(0.46, 16.8, 7.1, true)), "lane-loses", "t=494: lane-loses since game 188")
 	-- t=466: hp=0.21 toKill=12.3 toDie=3.9 still leaves, dies in under 6s.
 	local verdict, why = laneRead(0.21, 12.3, 3.9, true)
 	T.eq(verdict, "leave", "t=466: leave")
@@ -815,4 +816,115 @@ T.test("hero hit: no hit with 2+ enemy creeps near, unless it kills or our creep
 	T.eq(R.HitDrawsAggro(3, 0, 100, 45), true, "needs three hits: no")
 	T.eq(R.HitDrawsAggro(2, 5, 700, 45), false, "our creeps outnumber theirs by 3: they keep the aggro")
 	T.eq(R.HitDrawsAggro(2, 4, 700, 45), true, "outnumber by 2 only: no")
+end)
+
+T.test("duel: game 188 lane leaves: badly lost, creep aggro, a hero out of sight (Lion 7:57)", function()
+	local R = rules()
+	local function laneRead(hp, toKill, toDie, extra)
+		local s = {
+			enemiesNear = 1,
+			myHealth = toDie * 100,
+			enemyHealth = toKill * 100,
+			myDps = 100,
+			enemyDps = 100,
+			hp = hp,
+			laning = true,
+			laneOthers = 0,
+			ourCreeps = 3,
+		}
+		for key, value in pairs(extra or {}) do
+			s[key] = value
+		end
+		return R.Verdict(s)
+	end
+	-- Lion t=475: `duel-lane-stay hp=0.64 toKill=16.0 toDie=7.6 act=edge`, dead at t=477.
+	local verdict, why = laneRead(0.64, 16.0, 7.6)
+	T.eq(verdict, "leave", "Lion t=475: no edge stay")
+	T.eq(why, "lane-loses")
+	-- The game 106 / 110 / 186 reads with toDie of 8 s or more stay lane trades.
+	T.eq(select(2, laneRead(0.90, 32.5, 19.2)), "lane-trade", "Huskar game 106 t=372")
+	T.eq(select(2, laneRead(0.40, 15.8, 8.2)), "lane-trade", "Huskar game 110 t=354 alone")
+	T.eq(select(2, laneRead(0.6, 24.6, 9)), "lane-trade", "Bex 9 s")
+	-- 6 enemy creeps on him (`creep-aggro-hold start creeps=6`), in a closer read: lane-creeps.
+	T.eq(select(2, laneRead(0.79, 16.0, 12, { creepHitters = 6 })), "lane-creeps", "6 creeps on us")
+	T.eq(select(2, laneRead(0.79, 16.0, 12, { creepHitters = 2 })), "lane-trade", "2 creeps: a trade")
+	-- An enemy hero out of sight (`death ... missing=1`) under 75% HP: lane-missing.
+	T.eq(select(2, laneRead(0.70, 16.0, 12, { laneMissing = 1 })), "lane-missing", "missing at 70%")
+	T.eq(select(2, laneRead(0.80, 16.0, 12, { laneMissing = 1 })), "lane-trade", "missing at 80%: a trade")
+	-- Not counted (nil) changes nothing.
+	T.eq(select(2, laneRead(0.70, 16.0, 12, { laneMissing = nil, creepHitters = nil })), "lane-trade", "not counted")
+	-- A won read is untouched.
+	T.eq((laneRead(0.6, 3, 12, { creepHitters = 6, laneMissing = 1 })), "take", "a won read")
+	-- The new leaves are lifted like the other lane dangers, and logged.
+	for _, leaveWhy in ipairs({ "lane-loses", "lane-creeps", "lane-missing" }) do
+		T.eq((R.LeaveLift({ verdict = "leave", why = leaveWhy, now = 475, hp = 0.64 })), 0.96, leaveWhy .. " lifted")
+		T.eq(R.LANE_LEAVE_LOGGED[string.sub(leaveWhy, 6)], true, leaveWhy .. " logged")
+	end
+	-- The edge does not apply to a leave read (game 184: only a lane trade starts it).
+	T.eq(R.LaneEdge(false, "lane-loses", 16.0, 7.6, 0.64), false, "no new edge on a leave")
+	local src = T.read("bots/lib/systems/duel_rules.lua")
+	T.ok(string.find(src, "ecreeps=%s missing=%s", 1, true) ~= nil, "duel-lane-leave prints ecreeps= / missing=")
+	T.ok(string.find(src, "creepHitters = creepHitters,", 1, true) ~= nil, "Read passes the creep hitters")
+	T.ok(string.find(src, "laneMissing = laneMissing,", 1, true) ~= nil, "Read passes the missing heroes")
+end)
+
+T.test("duel: game 188 a lane retreat under 0.5 is held 3 s (CM 3:20, #330 item 1)", function()
+	local R = rules()
+	local function step(held, now, desire, active, hp, extra)
+		local s = {
+			now = now,
+			desire = desire,
+			retreatActive = active,
+			hp = hp,
+			enemyNear = true,
+			inLane = true,
+		}
+		for key, value in pairs(extra or {}) do
+			s[key] = value
+		end
+		return R.LaneRetreatHold(held, s)
+	end
+	-- CM t=200: retreat 0.41 wins at 29% HP; t=201 it dropped under laning (0.30) and laning won.
+	local out, held, why = step(nil, 200, 0.41, true, 0.29)
+	T.near(out, 0.41, 0.001, "t=200: retreat as is")
+	T.ok(held ~= nil, "t=200: held")
+	out, held, why = step(held, 201, 0.28, true, 0.29)
+	T.near(out, 0.41, 0.001, "t=201: kept over laning 0.30")
+	T.eq(why, "hold")
+	out, held, why = step(held, 202.9, 0.28, true, 0.30)
+	T.near(out, 0.41, 0.001, "t=202.9: still kept")
+	out, held, why = step(held, 203.2, 0.28, true, 0.30)
+	T.near(out, 0.28, 0.001, "t=203.2: 3 s after its last win, let go")
+	T.eq(why, "expired")
+	T.eq(held, nil)
+	-- A retreat that keeps winning on its own refreshes the hold.
+	out, held = step(nil, 200, 0.41, true, 0.29)
+	out, held = step(held, 202.5, 0.42, true, 0.29)
+	out, held, why = step(held, 205, 0.28, true, 0.29)
+	T.near(out, 0.42, 0.001, "refreshed at 202.5: kept at 205")
+	-- HP back 5% above the lowest of the retreat (a salve): let go.
+	out, held = step(nil, 200, 0.41, true, 0.29)
+	out, held, why = step(held, 201, 0.28, true, 0.34)
+	T.near(out, 0.28, 0.001, "HP back: let go")
+	T.eq(why, "hp")
+	-- Lion t=157-163: retreat 0.31 against laning 0.26.
+	out, held = step(nil, 160, 0.31, true, 0.62)
+	out = step(held, 160.5, 0.24, true, 0.62)
+	T.near(out, 0.31, 0.001, "Lion: kept")
+	-- No enemy hero near, or after the laning stage: no hold.
+	out, held = step(nil, 200, 0.41, true, 0.29)
+	out, held, why = step(held, 201, 0.28, true, 0.29, { enemyNear = false })
+	T.near(out, 0.28, 0.001, "no enemy near")
+	T.eq(why, "gone")
+	T.eq(held, nil)
+	out, held = step(nil, 700, 0.41, true, 0.29, { inLane = false })
+	T.eq(held, nil, "outside the laning stage: nothing held")
+	-- A retreat under 0.25, or one that is not the active mode, starts no hold.
+	out, held = step(nil, 200, 0.2, true, 0.29)
+	T.eq(held, nil, "under 0.25")
+	out, held = step(nil, 200, 0.41, false, 0.29)
+	T.eq(held, nil, "not active")
+	local src = T.read("bots/lib/systems/duel_rules.lua")
+	T.ok(string.find(src, "lane-retreat-hold desire=%.2f", 1, true) ~= nil, "logged")
+	T.ok(string.find(src, "DuelRules.LaneRetreatHold(bot._laneRetreatHold", 1, true) ~= nil, "WrapRetreat asks")
 end)
