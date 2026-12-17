@@ -549,4 +549,56 @@ function RoshanRules.PeekUnseenBlocks(unseen, escorted)
 	return (unseen or 0) >= RoshanRules.PEEK_UNSEEN_COUNT and not escorted
 end
 
+-- Who steps out of Roshan's hits (game 188 t=1500-1510): the step-out read Roshan's attack target only. Roshan walked
+-- to the other pit at the 25:00 day / night change with the team hitting him on the way (roshHp 0.36 -> 0.30), he
+-- went in and out of our vision, and Lion died to him at 45% HP in Roshan mode with no step-out line and no enemy
+-- hero within 4000. A hero also counts as hit when it is within STEP_OUT_HIT_RANGE of Roshan, a creep hit it in the
+-- last second and no enemy hero did. Whether WasRecentlyDamagedByCreep counts Roshan is unverified: the step-out line
+-- says via=target|hit, and `rosh-hit-trace` shows what a hurt hitter saw. Returns step, via.
+RoshanRules.STEP_OUT_HIT_RANGE = 400
+function RoshanRules.StepOutTarget(targetIsMe, dist, hitByCreep, hitByHero)
+	if targetIsMe == true then
+		return true, "target"
+	end
+	if
+		hitByCreep == true
+		and hitByHero ~= true
+		and type(dist) == "number"
+		and dist <= RoshanRules.STEP_OUT_HIT_RANGE
+	then
+		return true, "hit"
+	end
+	return false, "-"
+end
+
+-- A low Roshan walking out of our vision (game 188 t=1516-1519): at the day / night change Roshan walked from the top
+-- pit to the bottom one at 30% HP. Once he was out of sight the take location fell back to the clock pit 4400-7400
+-- away, and the finish checks counted the allies there (none): Mars dropped `few-hitters hitting=0` and then all four
+-- `finish-unsafe(pit=0 foes=0)`, with no enemy hero seen. Roshan was back at full HP for the next take at 27:24.
+-- The finish keeps (the group walks after him to the take location) while he is unseen, was last seen at or under
+-- SWITCH_FINISH_BELOW within CHASE_FINISH_AGE seconds (the last-seen HP window), no enemy hero was seen near the
+-- bot, the take location or where he was last seen, and two or more allied heroes (the bot included) are within
+-- FINISH_HITTER_RANGE of the bot.
+-- s = { seen, roshRatio, age, foesNear, alliesNear }. Returns keep, why (safe-finish | seen | roshan-high | old | foes
+-- | alone).
+RoshanRules.CHASE_FINISH_AGE = RoshanRules.HP_SEEN_WINDOW
+function RoshanRules.ChaseFinishKeeps(s)
+	if s.seen == true then
+		return false, "seen"
+	end
+	if type(s.roshRatio) ~= "number" or s.roshRatio > RoshanRules.SWITCH_FINISH_BELOW then
+		return false, "roshan-high"
+	end
+	if type(s.age) ~= "number" or s.age > RoshanRules.CHASE_FINISH_AGE then
+		return false, "old"
+	end
+	if (s.foesNear or 0) > 0 then
+		return false, "foes"
+	end
+	if (s.alliesNear or 0) < 2 then
+		return false, "alone"
+	end
+	return true, "safe-finish"
+end
+
 return RoshanRules

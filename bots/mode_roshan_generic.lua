@@ -96,7 +96,19 @@ local function AdjustDesireForHealth(desire)
 		bot._roshCutWhy = "step-out"
 		return RoshanRules.StepOutDesire(desire, BOT_MODE_DESIRE_HIGH)
 	end
-	if desire > 0 and Fu.Utils.IsValidUnit(roshan) and roshan:GetAttackTarget() == bot then
+	-- Roshan's attack target, or near him and hit by a creep with no enemy hero hitting (RoshanRules.StepOutTarget,
+	-- game 188 t=1510: Lion died to Roshan walking to the other pit with no step-out line).
+	local stepVia = "-"
+	local stepCheck = false
+	if desire > 0 and Fu.Utils.IsValidUnit(roshan) then
+		stepCheck, stepVia = RoshanRules.StepOutTarget(
+			roshan:GetAttackTarget() == bot,
+			GetUnitToUnitDistance(bot, roshan),
+			bot:WasRecentlyDamagedByCreep(1.0),
+			bot:WasRecentlyDamagedByAnyHero(1.0)
+		)
+	end
+	if stepCheck then
 		-- Untested on Roshan: fall back to his attack damage over 3s if the estimate fails or reads 0.
 		local okD, estimate = pcall(function()
 			return roshan:GetEstimatedDamageToTarget(true, bot, 3.0, DAMAGE_TYPE_PHYSICAL)
@@ -158,18 +170,40 @@ local function AdjustDesireForHealth(desire)
 			pcall(
 				print,
 				string.format(
-					"[SHy-ROSH] t=%.0f %s step-out hp=%d roshDmg3s=%d factor=%.2f roshHp=%.2f",
+					"[SHy-ROSH] t=%.0f %s step-out hp=%d roshDmg3s=%d factor=%.2f roshHp=%.2f via=%s",
 					DotaTime(),
 					(string.gsub(botName, "npc_dota_hero_", "")),
 					bot:GetHealth(),
 					math.floor(roshDmg),
 					stepOutFactor,
-					Fu.GetHP(roshan)
+					Fu.GetHP(roshan),
+					stepVia
 				)
 			)
 			bot._roshCutWhy = "step-out"
 			return RoshanRules.StepOutDesire(desire, BOT_MODE_DESIRE_HIGH)
 		end
+	end
+	-- What a hurt hitter in the take saw when no step-out came (game 188 t=1510, Lion): Roshan seen, his attack target,
+	-- the distance and whether a creep hit. Every 2s per bot, only under 50% HP in Roshan mode.
+	if
+		desire > 0
+		and bot:GetActiveMode() == BOT_MODE_ROSHAN
+		and Fu.GetHP(bot) < 0.5
+		and DotaTime() >= (bot._roshHitTraceAt or -999)
+	then
+		bot._roshHitTraceAt = DotaTime() + 2
+		local seenNow = Fu.Utils.IsValidUnit(roshan)
+		local roshTarget = seenNow and roshan:GetAttackTarget() or nil
+		RoshLog(
+			"rosh-hit-trace hp=%d seen=%s target=%s dist=%d creepHit=%s heroHit=%s",
+			bot:GetHealth(),
+			tostring(seenNow),
+			roshTarget ~= nil and (string.gsub(tostring(roshTarget:GetUnitName()), "npc_dota_hero_", "")) or "-",
+			seenNow and math.floor(GetUnitToUnitDistance(bot, roshan)) or -1,
+			tostring(bot:WasRecentlyDamagedByCreep(1.0)),
+			tostring(bot:WasRecentlyDamagedByAnyHero(1.0))
+		)
 	end
 	if desire <= 0 then
 		return desire
@@ -747,7 +781,7 @@ local function RoshanHpSeen()
 	states.roshSeenHp = states.roshSeenHp or {}
 	if Fu.Utils.IsValidUnit(roshan) and roshan:CanBeSeen() then
 		local ratio = roshan:GetHealth() / math.max(1, roshan:GetMaxHealth())
-		states.roshSeenHp[GetTeam()] = { at = DotaTime(), ratio = ratio }
+		states.roshSeenHp[GetTeam()] = { at = DotaTime(), ratio = ratio, loc = roshan:GetLocation() }
 		return ratio
 	end
 	local seen = states.roshSeenHp[GetTeam()]
@@ -1026,7 +1060,50 @@ function GetDesireHelper()
 				end
 			end
 		end
-		if safeFinish and alliesAtRoshan < 2 and pitGroup >= 2 and not soloFinish then
+		-- Roshan walked out of our vision while low (RoshanRules.ChaseFinishKeeps, game 188 t=1516-1519: the day / night
+		-- change took him to the other pit at 30%; few-hitters, then finish-unsafe(pit=0 foes=0) counted the empty clock
+		-- pit). The finish keeps and the group walks to the take location after him.
+		local fewHitters = safeFinish and alliesAtRoshan < 2 and pitGroup >= 2 and not soloFinish
+		local finishes = safeFinish and (pitGroup >= 2 or soloFinish)
+		if (fewHitters or not finishes) and not Fu.Utils.IsValidUnit(roshan) then
+			local seen = (Fu.Utils.GameStates.roshSeenHp or {})[GetTeam()]
+			local foesNear = 0
+			local foeChecks = { bot:GetLocation() }
+			if roshanLocation ~= nil then
+				table.insert(foeChecks, roshanLocation)
+			end
+			if seen ~= nil and seen.loc ~= nil then
+				table.insert(foeChecks, seen.loc)
+			end
+			for _, loc in ipairs(foeChecks) do
+				foesNear = math.max(foesNear, #(Fu.GetLastSeenEnemiesNearLoc(loc, 1600) or {}))
+			end
+			local chaseState = {
+				seen = false,
+				roshRatio = seen ~= nil and seen.ratio or nil,
+				age = seen ~= nil and DotaTime() - seen.at or nil,
+				foesNear = foesNear,
+				alliesNear = #(Fu.GetAlliesNearLoc(bot:GetLocation(), RoshanRules.FINISH_HITTER_RANGE) or {}),
+			}
+			local chaseKeep = RoshanRules.ChaseFinishKeeps(chaseState)
+			if chaseKeep then
+				if DotaTime() >= (bot._roshChaseLogAt or -999) then
+					bot._roshChaseLogAt = DotaTime() + 5
+					RoshLog(
+						"drop-skip why=safe-finish was=%s roshHp=%.2f age=%.0f allies=%d foes=%d dist=%d",
+						fewHitters and "few-hitters" or tostring(safeFinish and "finish-no-dps" or finishWhy),
+						chaseState.roshRatio,
+						chaseState.age,
+						chaseState.alliesNear,
+						foesNear,
+						roshanLocation ~= nil and math.floor(GetUnitToLocationDistance(bot, roshanLocation)) or -1
+					)
+				end
+				local chaseDesire = RemapValClamped(chaseState.roshRatio, 0.8, 0.0, 0.9, 1.0)
+				return Ret(chaseDesire, "finishing", chaseDesire)
+			end
+		end
+		if fewHitters then
 			return Ret(BOT_MODE_DESIRE_NONE, "few-hitters")
 		end
 		if steppedOut > 0 and safeFinish and DotaTime() >= (bot._roshSteppedLogAt or -999) then

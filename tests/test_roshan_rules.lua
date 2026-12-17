@@ -525,3 +525,48 @@ T.test("rosh peek: not alone into enemies unseen for 10s (game 106 fix A.6, 30:1
 	T.ok(not R.PeekUnseenBlocks(2, false), "two unseen: goes")
 	T.eq(R.PEEK_UNSEEN_SECONDS, 10, "unseen for 10s")
 end)
+
+T.test("step-out trigger: Roshan's target, or hit by a creep next to him (game 188 t=1510, Lion)", function()
+	local R = rules()
+	local step, via = R.StepOutTarget(true, 150, false, false)
+	T.ok(step, "his attack target steps out")
+	T.eq(via, "target", "via=target")
+	step, via = R.StepOutTarget(false, 200, true, false)
+	T.ok(step, "Lion next to a walking Roshan, a creep hit him, no enemy hero did")
+	T.eq(via, "hit", "via=hit")
+	T.ok(not R.StepOutTarget(false, 200, true, true), "an enemy hero hit him too: not Roshan's step-out")
+	T.ok(not R.StepOutTarget(false, 900, true, false), "a creep hit him far from Roshan (a camp)")
+	T.ok(not R.StepOutTarget(false, 200, false, false), "not hit at all")
+	T.eq(R.STEP_OUT_HIT_RANGE, 400, "within 400 of Roshan")
+end)
+
+T.test("chase finish: a low Roshan walking out of vision keeps the take (game 188 t=1516-1519)", function()
+	local R = rules()
+	-- t=1519: last seen at 0.30 (t=1508), about 11s ago, no enemy hero near, four of ours walking together.
+	local keep, why = R.ChaseFinishKeeps({ seen = false, roshRatio = 0.30, age = 11, foesNear = 0, alliesNear = 4 })
+	T.ok(keep, "the finish keeps instead of finish-unsafe(pit=0 foes=0)")
+	T.eq(why, "safe-finish", "why=safe-finish")
+	T.eq(
+		select(2, R.ChaseFinishKeeps({ seen = true, roshRatio = 0.30, age = 0, foesNear = 0, alliesNear = 4 })),
+		"seen"
+	)
+	T.eq(
+		select(2, R.ChaseFinishKeeps({ seen = false, roshRatio = 0.55, age = 5, foesNear = 0, alliesNear = 4 })),
+		"roshan-high",
+		"over SWITCH_FINISH_BELOW (0.4): the old checks decide"
+	)
+	T.eq(
+		select(2, R.ChaseFinishKeeps({ seen = false, roshRatio = 0.30, age = 16, foesNear = 0, alliesNear = 4 })),
+		"old",
+		"last seen more than the 15s window ago"
+	)
+	T.eq(
+		select(2, R.ChaseFinishKeeps({ seen = false, roshRatio = 0.30, age = 5, foesNear = 1, alliesNear = 4 })),
+		"foes"
+	)
+	T.eq(
+		select(2, R.ChaseFinishKeeps({ seen = false, roshRatio = 0.30, age = 5, foesNear = 0, alliesNear = 1 })),
+		"alone"
+	)
+	T.eq(R.CHASE_FINISH_AGE, R.HP_SEEN_WINDOW, "the last-seen HP window")
+end)
