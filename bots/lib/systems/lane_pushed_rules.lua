@@ -8,11 +8,23 @@
 -- it back when the waves meet again on our side.
 local PushedRules = {}
 
--- Pushed: our lane front within this of the standing enemy T1 (tower attack range 700, scripts/npc/npc_units.txt, plus
--- 200: the trigger of the support's camp pull, lane_pull_rules.lua), or past it.
-PushedRules.PUSHED_DIST = 900
+-- Pushed: our lane front inside the standing enemy T1's attack range plus a little (tower attack range 700,
+-- scripts/npc/npc_units.txt), or past it. Game 185 (maintainer, live: "1:20-2:20 sniper standing too far from creep wave
+-- meeting point"): the old 900 / 1400 took mid Sniper out at t=71 (front-to-T1=838) and only let him back at t=156
+-- (front-to-T1=1631), 85 s with no last-hit attempt while the waves kept fighting outside their tower's range. Games
+-- 183-184: 7 and 9 Sniper outings before 10:00.
+PushedRules.TOWER_RANGE = 700
+PushedRules.PUSHED_DIST = PushedRules.TOWER_RANGE + 100
 -- Back to the lane: our front this far from the enemy T1 again (the wave came back) ...
-PushedRules.RETURN_DIST = 1400
+PushedRules.RETURN_DIST = PushedRules.TOWER_RANGE + 300
+-- An enemy lane creep on our side of their T1 and outside its range is farmable: within the bot's attack range plus this
+-- it keeps the core in (or brings it back, creeps-out) ...
+PushedRules.REACH_PAD = 300
+-- ... and within this of our lane front it brings an outing back (wave-near), and keeps a mid laner in.
+PushedRules.WAVE_NEAR = 1500
+-- Mid: while out with no camp, the wait is this far behind our lane front on our side (the meeting point), not at our
+-- T1's rim (the short mid lane: the next wave meets ours well before our tower).
+PushedRules.MID_BACK = 900
 -- ... or an enemy lane creep this close to our T1 (their next wave is at our tower).
 PushedRules.ENEMY_WAVE_DIST = 1200
 -- A camp for it: this close to the bot, or to the wait spot at our T1's rim (CampDist). Game 182: measured from the bot
@@ -30,10 +42,12 @@ PushedRules.FLOOR_FROM = 0.2
 
 -- s: { core (pos 1-3), lanePhase, frontToT1 (our front to the standing enemy T1; nil: no T1), out (already out),
 -- enemyWaveToOurT1 (nearest enemy lane creep to our T1; nil: none), lastHit (a last hit ready in range + 100, not by the
--- enemy tower) }. Returns act ("out" | "in" | nil: laning as usual) and why.
---   "out"  stay out or go out ("pushed")
---   "in"   an outing ends ("wave-back" | "enemy-wave" | "phase" | "tower")
---   nil    not out ("core" | "phase" | "tower" | "last-hit" | "lane")
+-- enemy tower), creepsInReach (enemy lane creeps on our side of their T1, outside its range, within the bot's attack
+-- range + REACH_PAD), creepsOut (the same within WAVE_NEAR of our front), mid (the bot's lane is mid), towerHitting (their
+-- T1 is hitting one of our creeps) }. Returns act ("out" | "in" | nil: laning as usual) and why.
+--   "out"  stay out or go out ("under-tower" | "under-tower-mid")
+--   "in"   an outing ends ("front-back" | "creeps-out" | "wave-near" | "enemy-wave" | "phase" | "tower" | "core")
+--   nil    not out ("core" | "phase" | "tower" | "last-hit" | "lane" | "creeps-out" | "mid-no-tower")
 function PushedRules.Decide(s)
 	if not s.core then
 		return s.out and "in" or nil, "core"
@@ -44,22 +58,49 @@ function PushedRules.Decide(s)
 	if s.frontToT1 == nil then
 		return s.out and "in" or nil, "tower"
 	end
+	local outWhy = s.mid and "under-tower-mid" or "under-tower"
 	if s.out then
 		if s.frontToT1 > PushedRules.RETURN_DIST then
-			return "in", "wave-back"
+			return "in", "front-back"
+		end
+		if (s.creepsInReach or 0) > 0 then
+			return "in", "creeps-out"
+		end
+		if (s.creepsOut or 0) > 0 then
+			return "in", "wave-near"
 		end
 		if s.enemyWaveToOurT1 ~= nil and s.enemyWaveToOurT1 <= PushedRules.ENEMY_WAVE_DIST then
 			return "in", "enemy-wave"
 		end
-		return "out", "pushed"
+		return "out", outWhy
 	end
 	if s.lastHit then
 		return nil, "last-hit"
 	end
-	if s.frontToT1 <= PushedRules.PUSHED_DIST then
-		return "out", "pushed"
+	if s.frontToT1 > PushedRules.PUSHED_DIST then
+		return nil, "lane"
 	end
-	return nil, "lane"
+	if (s.creepsInReach or 0) > 0 then
+		return nil, "creeps-out"
+	end
+	if s.mid then
+		if not s.towerHitting then
+			return nil, "mid-no-tower"
+		end
+		if (s.creepsOut or 0) > 0 then
+			return nil, "creeps-out"
+		end
+	end
+	return "out", outWhy
+end
+
+-- An enemy lane creep counts as farmable outside their tower: on our side of their T1 (nearer our base than the tower
+-- is) and outside its attack range. d: { toEnemyT1, toOurBase, t1ToOurBase }.
+function PushedRules.CreepOutside(d)
+	if d.toEnemyT1 == nil or d.toOurBase == nil or d.t1ToOurBase == nil then
+		return false
+	end
+	return d.toEnemyT1 > PushedRules.TOWER_RANGE and d.toOurBase < d.t1ToOurBase
 end
 
 -- A camp the outing may take before the score: c = { dist (bot to camp), enemySide, enemyNear (an enemy hero seen within
