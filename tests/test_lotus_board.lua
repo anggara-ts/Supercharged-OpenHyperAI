@@ -195,3 +195,46 @@ T.test("lotus check-in: the push-near pick is the pos 5, then the pos 4, then th
 	T.eq(B.PushNearPick({ { id = 1, pos = 1, dist = 900 }, { id = 3, pos = 3, dist = 400 } }), 3)
 	T.eq(B.PushNearPick({}), nil)
 end)
+
+T.test(
+	"lotus check-in: a push-near check-in holds the pool, a stopped walk holds it for everyone (game 189)",
+	function()
+		local B = board()
+		local rec = { side = "top", checkedAt = 600 }
+		local function check(over)
+			local f = {
+				rec = rec,
+				now = 1734,
+				interval = INTERVAL,
+				dist = 1727,
+				foesNow = 0,
+				me = 3,
+				activeDesire = 0.99,
+				activeIsLotus = false,
+				activeMode = BOT_MODE_PUSH_TOWER_TOP,
+				pushMode = B.PushModeFor("top"),
+				hp = 1.0,
+				isPick = true,
+			}
+			for k, v in pairs(over or {}) do
+				f[k] = v
+			end
+			return B.CheckIn(f)
+		end
+		-- Lion (id 4) checks in at t=1734.
+		T.eq(select(2, check({ me = 4 })), "push-near", "Lion goes")
+		B.PushNearClaim(rec, 4, 1734)
+		T.eq(select(2, check({ me = 3 })), "held-claim", "Mars on the same pool is held")
+		T.eq(select(2, check({ me = 5, now = 1760 })), "held-claim", "CM at t=1760: still Lion's (30 s, not 3)")
+		T.eq(select(2, check({ me = 4, now = 1738 })), "push-near", "Lion's own check-in is not held")
+		-- His walk stops on the wave at t=1739: nobody checks in again until t=1769.
+		B.PushNearGiveUp(rec, 1739)
+		T.eq(select(2, check({ me = 4, now = 1746 })), "held-giveup", "Lion at t=1746")
+		T.eq(select(2, check({ me = 4, now = 1756 })), "held-giveup", "Lion at t=1756")
+		T.eq(select(2, check({ me = 5, now = 1760 })), "held-giveup", "CM at t=1760")
+		T.eq(select(2, check({ me = 5, now = 1770 })), "push-near", "after 30 s the pool is open again")
+		-- Lion's walk from t=735 stopped at 0.57 HP (t=744): a check-in under 0.7 is not started.
+		T.eq(select(2, check({ me = 4, now = 1800, hp = 0.59 })), "busy", "under PUSH_NEAR_HP")
+		T.ok(B.PUSH_NEAR_HP > B.PUSH_NEAR_KEEP_HP, "a walk under way keeps going down to the walk's own floor")
+	end
+)

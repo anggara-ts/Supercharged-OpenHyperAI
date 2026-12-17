@@ -144,6 +144,10 @@ function LotusBoard.CheckIn(f)
 	end
 	if not f.activeIsLotus and (f.activeDesire or 0) > LotusBoard.CHECK_DESIRE then
 		if LotusBoard.PushNear(f) then
+			local held = LotusBoard.PushNearHeld(rec, f.me, f.now)
+			if held ~= nil then
+				return false, held, marks
+			end
 			return true, "push-near", marks
 		end
 		return false, "busy", marks
@@ -158,7 +162,49 @@ end
 -- (checked before; the walk's own LotusBlock covers the path), its HP is PUSH_NEAR_HP or more and it is the team's
 -- pick (PushNearPick: pos 5, then pos 4, then the nearest). Fights, retreat, Roshan and the rest stay busy; a defend
 -- never gets here (MapObjectives' lotus desire returns 0 while defending).
-LotusBoard.PUSH_NEAR_HP = 0.5
+-- Game 189 (#472 item 8): 12 push-near check-ins, 0 takes; Lion checked in at t=735 near 0.6 HP and the walk's own
+-- HP check (walk_safety_rules.lua LOTUS_MIN_HP 0.6) stopped him (`skip why=hp`). The check-in now asks for
+-- LOTUS_MIN_HP plus a margin, so a walk that will be stopped by its own HP check is not started.
+LotusBoard.PUSH_NEAR_HP = 0.7
+-- Game 189, top pool t=1734-1760: Mars and Lion checked in on one frame, Lion's walk stopped on the wave
+-- (`skip why=wave` t=1739), he checked in again at t=1746 and t=1756, and Crystal Maiden at t=1760 once his 3 s claim
+-- ran out; none took a lotus. A push-near check-in holds the pool for PUSH_NEAR_HOLD s: for the others from the check-in
+-- (rec.pushHoldBy / pushHoldUntil), and for everyone once its walk was stopped (rec.pushGiveUpUntil).
+LotusBoard.PUSH_NEAR_HOLD = 30
+-- A push-near walk already under way keeps its reason down to the walk's own HP floor (walk_safety_rules.lua
+-- LOTUS_MIN_HP), so it is not dropped between 0.6 and PUSH_NEAR_HP before its own check would stop it.
+LotusBoard.PUSH_NEAR_KEEP_HP = 0.6
+
+-- Pure. Why a push-near check-in at rec is held for me now ("held-claim" | "held-giveup"), or nil.
+function LotusBoard.PushNearHeld(rec, me, now)
+	if rec == nil then
+		return nil
+	end
+	if now < (rec.pushGiveUpUntil or -999) then
+		return "held-giveup"
+	end
+	if rec.pushHoldBy ~= nil and rec.pushHoldBy ~= me and now < (rec.pushHoldUntil or -999) then
+		return "held-claim"
+	end
+	return nil
+end
+
+-- A push-near check-in starts: the pool is this hero's for PUSH_NEAR_HOLD s (renewed only by a new check-in).
+function LotusBoard.PushNearClaim(rec, me, now)
+	if rec ~= nil and (rec.pushHoldBy ~= me or now >= (rec.pushHoldUntil or -999)) then
+		rec.pushHoldBy = me
+		rec.pushHoldUntil = now + LotusBoard.PUSH_NEAR_HOLD
+	end
+end
+
+-- A push-near walk was stopped by its walk checks (walk_safety.lua LotusBlock): no push-near check-in at the pool for
+-- PUSH_NEAR_HOLD s, for anyone.
+function LotusBoard.PushNearGiveUp(rec, now)
+	if rec ~= nil then
+		rec.pushGiveUpUntil = now + LotusBoard.PUSH_NEAR_HOLD
+		rec.pushHoldBy = nil
+	end
+end
 
 -- The push mode of the pool's lane ("top" -> push top, "bottom" -> push bot); nil for another side.
 function LotusBoard.PushModeFor(side)

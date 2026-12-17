@@ -892,15 +892,21 @@ function MapObjectives.LotusLook(bot, laningNow)
 		isPick = isPick,
 	})
 	-- The walk it started keeps its reason (and its desire) until the take or a skip.
-	if ok and walkingPushNear and hpNow >= LotusBoard.PUSH_NEAR_HP then
+	if ok and walkingPushNear and hpNow >= LotusBoard.PUSH_NEAR_KEEP_HP then
 		why = "push-near"
 	end
 	if ok then
+		-- A new push-near check-in asks the walk checks with a margin (game 189: 12 check-ins, 0 takes, each stopped a
+		-- few seconds later by `skip why=hp|wave`): walk_safety.lua LotusBlock strict.
+		local strict = why == "push-near" and not walkingPushNear
 		local okW, walkBlock =
-			pcall(require(GetScriptDirectory() .. "/lib/systems/walk_safety").LotusBlock, bot, ploc, false)
+			pcall(require(GetScriptDirectory() .. "/lib/systems/walk_safety").LotusBlock, bot, ploc, false, strict)
 		if okW and walkBlock ~= nil then
 			ok, why = false, "unsafe"
 		end
+	end
+	if ok and why == "push-near" and not walkingPushNear then
+		LotusBoard.PushNearClaim(rec, me, now)
 	end
 	if why ~= "far" and why ~= "fresh" and why ~= "empty" and why ~= "no-spawn" then
 		LotusBoard.LogCheck(bot, rec, now, ok, why, marks, activeDesire, okM and activeMode or -1)
@@ -1264,6 +1270,12 @@ function MapObjectives.ConsiderObjectiveDesire(bot)
 					pcall(require(GetScriptDirectory() .. "/lib/systems/walk_safety").LotusBlock, bot, loc, beside)
 				if okW and walkBlock ~= nil then
 					tripBlock = walkBlock
+					-- A push-near walk stopped by its walk checks holds the pool for everyone (LotusBoard.PushNearGiveUp,
+					-- game 189 top pool t=1734-1760).
+					if lotusLook == "push-near" then
+						local LotusBoard = require(GetScriptDirectory() .. "/lib/systems/lotus_board")
+						LotusBoard.PushNearGiveUp(LotusBoard.Get(GetTeam(), loc), DotaTime())
+					end
 				end
 			end
 			local contester = loc ~= nil and MapObjectives.IsLotusContester(bot, loc)
