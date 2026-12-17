@@ -536,6 +536,28 @@ function X.ConsiderCosmicHorrors()
 		if canSpend then
 			local aoe = bot:FindAoELocation(true, false, bot:GetLocation(), castRange, radius, 0, 0)
 			if BexRules.FarmHorrors({ creeps = aoe.count, canSpend = true }) then
+				-- Only when the farm Shriek it opens can follow (live game 187, BexRules.FarmHorrorsBlock).
+				local block = BexRules.FarmHorrorsBlock({
+					withdraw = DotaTime() < (bot._farmWithdrawUntil or -1) or bot:GetActiveMode() == BOT_MODE_RETREAT,
+					hp = Fu.GetHP(bot),
+					heroNear = X.EnemySeenNear(BexRules.FARM_SHRIEK_HERO_DIST, BexRules.FARM_SHRIEK_SEEN),
+					shriekCd = shriekAbility:GetLevel() > 0 and shriekAbility:GetCooldownTimeRemaining() or nil,
+					mana = bot:GetMana(),
+					horrorsCost = cosmicHorrorsAbility:GetManaCost(),
+					shriekCost = shriekAbility:GetManaCost(),
+				})
+				if block ~= nil then
+					X.Log(
+						"horror-farm-skip",
+						5,
+						"horror-farm-skip why=%s hp=%.2f creeps=%d mode=%d",
+						block,
+						Fu.GetHP(bot),
+						aoe.count or 0,
+						bot:GetActiveMode()
+					)
+					return BOT_ACTION_DESIRE_NONE, nil, nil
+				end
 				local spot = X.ClampToRange(aoe.targetloc, castRange - BexRules.HORRORS_AIM_INSET)
 				return BOT_ACTION_DESIRE_MODERATE, spot, "farm", GetUnitToLocationDistance(bot, spot)
 			end

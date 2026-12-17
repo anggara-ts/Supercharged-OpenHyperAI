@@ -1628,6 +1628,29 @@ T.test("bex rules: a farm Shriek wants 3 creeps, a harass Shriek a laner, both m
 	T.eq(BexRules.ShriekFarmWhy({ canSpend = false, creeps = 5, heroes = 1, laning = true }), nil, "no mana")
 end)
 
+T.test("bex: a farm Horrors waits when its farm Shriek could not follow (live game 187, 21:05)", function()
+	local BexRules = rules()
+	local ok = { hp = 0.96, shriekCd = 0, mana = 400, horrorsCost = 100, shriekCost = 100 }
+	local function with(extra)
+		local o = {}
+		for k, v in pairs(ok) do
+			o[k] = v
+		end
+		for k, v in pairs(extra) do
+			o[k] = v
+		end
+		return o
+	end
+	T.eq(BexRules.FarmHorrorsBlock(ok), nil, "healthy, alone, Shriek ready, mana for both: cast")
+	T.eq(BexRules.FarmHorrorsBlock(with({ withdraw = true })), "withdraw", "21:01 enemy-half-withdraw walking her home")
+	T.eq(BexRules.FarmHorrorsBlock(with({ heroNear = true })), "hero", "21:06 shriek-farm-skip why=hero: same gate")
+	T.eq(BexRules.FarmHorrorsBlock(with({ hp = 0.45 })), "hp")
+	T.eq(BexRules.FarmHorrorsBlock(with({ shriekCd = 0.8 })), nil, "Shriek back within 1s")
+	T.eq(BexRules.FarmHorrorsBlock(with({ shriekCd = 4 })), "shriek-cd")
+	T.eq(BexRules.FarmHorrorsBlock(with({ shriekCd = false })), "shriek-cd", "Shriek not learned")
+	T.eq(BexRules.FarmHorrorsBlock(with({ mana = 150 })), "mana", "mana for the glob but not the Shriek")
+end)
+
 T.test(
 	"bex: a farm Shriek waits for a nearby enemy hero or low HP, and stops when a fight finds her (game 185)",
 	function()

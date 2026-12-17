@@ -262,6 +262,31 @@ function BexRules.FarmHorrors(o)
 	return (o.creeps or 0) >= BexRules.FARM_HORRORS_CREEPS and o.canSpend == true
 end
 
+-- The farm glob only opens a farm Shriek, so it waits whenever that Shriek could not follow (live game 187, 21:05: a
+-- farm Horrors went out while the farm mode walked her home (`enemy-half-withdraw why=fewer-alive`), the farm Shriek was
+-- skipped next second (`shriek-farm-skip why=hero`), and the glob fell on creeps she left). o: withdraw (a walk home or
+-- retreat is on), hp (0..1), heroNear (as FarmShriekBlock), shriekCd (seconds left on the Shriek; not a number when not learned),
+-- mana, horrorsCost, shriekCost. Returns nil (cast) or why it waits: "withdraw" / "hp" / "hero" / "shriek-cd" / "mana".
+BexRules.FARM_HORRORS_SHRIEK_CD = 1
+function BexRules.FarmHorrorsBlock(o)
+	if o.withdraw then
+		return "withdraw"
+	end
+	if (o.hp or 1) < BexRules.FARM_SHRIEK_MIN_HP then
+		return "hp"
+	end
+	if o.heroNear then
+		return "hero"
+	end
+	if type(o.shriekCd) ~= "number" or o.shriekCd > BexRules.FARM_HORRORS_SHRIEK_CD then
+		return "shriek-cd"
+	end
+	if (o.mana or 0) < (o.horrorsCost or 0) + (o.shriekCost or 0) then
+		return "mana"
+	end
+	return nil
+end
+
 -- The lane combo (maintainer lane plan, 2026-12-13, game 135, he played Bex: "cast horror to an area with many creeps and
 -- a hero / while horror projectile is mid air bex can start shriek early and hopefully the horror would land in shriek
 -- area, rooting enemies / horror units will spawn for each enemy units in the area / when shriek clear enemy creeps in
