@@ -217,7 +217,8 @@ function X.ConsiderSpearOfMars()
 			Fu.IsValidTarget(botTarget)
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.IsInRange(bot, botTarget, spearRange)
-			and not Fu.IsDisabled(botTarget)
+			-- A rooted target (Frostbite, #228 game 174) cannot step out of the spear's line: keep him a target.
+			and not Fu.IsHardDisabled(botTarget)
 			and not botTarget:HasModifier("modifier_necrolyte_reapers_scythe")
 		then
 			local spearTargetLocation = X.GetSpearToLocation(spearRange, spearWidth, castPoint, spearSpeed, botTarget)

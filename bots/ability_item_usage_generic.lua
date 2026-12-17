@@ -7355,6 +7355,32 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			end
 		end
 	end
+	-- Wave watch (#333): the farm mode holds a claimed enemy wave that is a long walk away (the claim chose the TP, its
+	-- spot is our tower on that lane; mode_farm_generic.lua sets it every desire of the claim).
+	if
+		activeMode == BOT_MODE_FARM
+		and nearbyEnemyCount == 0
+		and bot._waveClaimTpTo ~= nil
+		and DotaTime() - (bot._waveClaimTpAt or -999) <= 1
+		and GetUnitToLocationDistance(bot, bot._waveClaimTpTo) > 3000
+		and not Usage.JustTeleported()
+	then
+		if DotaTime() >= (bot._waveTpLogAt or -999) then
+			bot._waveTpLogAt = DotaTime() + 10
+			pcall(
+				print,
+				string.format(
+					"[SHy-TP] t=%.0f %s wave-claim-tp to=%.0f,%.0f dist=%d",
+					DotaTime(),
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					bot._waveClaimTpTo.x,
+					bot._waveClaimTpTo.y,
+					math.floor(GetUnitToLocationDistance(bot, bot._waveClaimTpTo))
+				)
+			)
+		end
+		return BOT_ACTION_DESIRE_ABSOLUTE, bot._waveClaimTpTo, castType, "wave-claim"
+	end
 	if Fu.IsDefending(bot) and modeDesire > BOT_MODE_DESIRE_LOW and nearbyEnemyCount == 0 then
 		local defendLane, towerLabel = LANE_MID, "tower_mid"
 		if activeMode == BOT_MODE_DEFEND_TOWER_TOP then
@@ -7969,6 +7995,28 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 	end
 	return BOT_ACTION_DESIRE_NONE
 end
+-- #228 TP cover (maintainer after game 177: "helper can TP to other lane if to cover ally core if enemy chase near our
+-- tower"): when the TP rule has nothing to do, a support may teleport to the TP point nearest a core of ours that one
+-- or two enemy heroes chase near our tower (bots/lib/systems/tp_cover.lua). Wrapped inside the hold / charge / no-TP
+-- wrappers below, so those still apply to it. [SHy-TP] tp-cover / tp-cover-skip / tp-cover-result.
+do
+	local tpRuleBase = Usage.ConsiderItemDesire["item_tpscroll"]
+	Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
+		local TpCover = require(GetScriptDirectory() .. "/lib/systems/tp_cover")
+		local desire, target, castType, castReason = tpRuleBase(item)
+		if desire ~= nil and desire > 0 and target ~= nil then
+			return desire, target, castType, castReason
+		end
+		if Usage.TpGatesClosed() or bot.healInBase or #bot:GetNearbyTowers(888, true) > 0 then
+			return desire, target, castType, castReason
+		end
+		local ok, landing, reason = pcall(TpCover.Consider, bot, item)
+		if ok and landing ~= nil then
+			return BOT_ACTION_DESIRE_HIGH, landing, "ground", reason
+		end
+		return desire, target, castType, castReason
+	end
+end
 -- Teleports held back (game 037, 24:09-27:28, 15-2 at our bottom lane):
 -- - base siege (3+ enemy heroes at a T3, barracks, T4 or the Ancient, kept 10s: defend.lua
 --   GetBaseSiege): no TP to a spot more than 5000 from our Ancient (Hoodwink t=1572 TP'd out of the
@@ -8043,7 +8091,7 @@ do
 			pcall(
 				print,
 				string.format(
-					"[SHy-TP] t=%.0f %s tp-hold why=%s reason=%s mode=%s enemies=%d allies=%d to=%.0f,%.0f",
+					"[SHy-TP] t=%.0f %s tp-hold why=%s reason=%s mode=%s enemies=%d allies=%d to=%.0f,%.0f alive=%s",
 					DotaTime(),
 					(string.gsub(botName, "npc_dota_hero_", "")),
 					why,
@@ -8052,7 +8100,13 @@ do
 					enemies,
 					allies,
 					target.x,
-					target.y
+					target.y,
+					-- alive= the enemy heroes alive when a base siege holds it (#405: defend.lua clears one under 3).
+					why == "base-siege"
+							and Fu.Utils.GameStates ~= nil
+							and Fu.Utils.GameStates.baseSiege ~= nil
+							and tostring(Fu.Utils.GameStates.baseSiege.alive)
+						or "-"
 				)
 			)
 		end
@@ -13312,6 +13366,10 @@ function ItemUsageThink()
 	-- Valve's watcher mode on trial (#111): [SHy-WATCHER] native-* logs and the stalled-visit rescue. While the bot
 	-- channels in a watcher visit, no item order this frame (it would end the channel).
 	local okWatcher, watcherHold = pcall(require(GetScriptDirectory() .. "/lib/systems/watcher_native").Observe, bot)
+	-- Valve's lotus / wisdom modes on trial (#456): [SHy-LOTUS] / [SHy-WISDOM] native-* logs; nothing while it is off.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/objective_native").Observe, bot)
+	-- #228 TP cover: the result line (arrival, then RESULT_AFTER s) every think, not only with the throttled TP rule.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/tp_cover").Tick, bot)
 	if okWatcher and watcherHold then
 		PartEnd("watchers", tWatch)
 		_perfDone()

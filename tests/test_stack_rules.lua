@@ -41,9 +41,11 @@ T.test("start: pos 4/5 only, from 3:00 to 20:00, in the pick window", function()
 	T.eq(R.CanStart(facts({ pos = 4 })), true)
 	T.eq(select(2, R.CanStart(facts({ time = 2 * 60 + 20 }))), "too-early")
 	T.eq(select(2, R.CanStart(facts({ time = 20 * 60 + 20 }))), "too-late")
-	-- :10 is before the window, :45 after it (the bot could not reach a camp by :47).
+	-- :10 is before the window, :50 after it (no camp can be reached by :50). A bot already at its camp starts as
+	-- late as :49 (game 132 fix: the window is :47-:50).
 	T.eq(select(2, R.CanStart(facts({ time = 5 * 60 + 10 }))), "not-pick-window")
-	T.eq(select(2, R.CanStart(facts({ time = 5 * 60 + 45 }))), "not-pick-window")
+	T.eq(R.CanStart(facts({ time = 5 * 60 + 49 })), true)
+	T.eq(select(2, R.CanStart(facts({ time = 5 * 60 + 50 }))), "not-pick-window")
 end)
 
 T.test("start: one stack per two minutes in the lane phase, every minute after 10:00", function()
@@ -130,7 +132,7 @@ local function camp(over)
 	local c = {
 		ourSide = true,
 		type = "large",
-		time = 5 * 60 + 35,
+		time = 5 * 60 + 42,
 		dist = 2000,
 		speed = 300,
 		enemyNear = false,
@@ -143,18 +145,29 @@ local function camp(over)
 	return c
 end
 
-T.test("camp: ours, arriving between :39 and :47, not claimed, no enemy; ancients only after 10:00", function()
+T.test("camp: ours, arriving between :47 and :50, not claimed, no enemy; ancients only after 10:00", function()
 	local R = rules()
-	-- 2000 - 650 = 1350 at 300/s = 4.5s, x1.5 for the path = 6.75s: from :35 it arrives at :41.75.
-	T.eq(R.CampOk(camp()), true)
+	-- 2000 - 650 = 1350 at 300/s = 4.5s, x1.3 for the path = 5.85s: from :42 it arrives at :47.85.
+	local c = camp()
+	T.eq(R.CampOk(c), true)
+	T.near(c.eta, 5.85, 0.001)
+	T.near(R.WalkEta(2000, 300), 5.85, 0.001)
+	-- Already at the wait spot: no walk.
+	T.eq(R.WalkEta(500, 300), 0)
 	T.eq(select(2, R.CampOk(camp({ ourSide = false }))), "not-our-side")
 	T.eq(select(2, R.CampOk(camp({ type = "ancient" }))), "ancient-early")
-	T.eq(R.CampOk(camp({ type = "ancient", time = 11 * 60 + 35 })), true)
+	T.eq(R.CampOk(camp({ type = "ancient", time = 11 * 60 + 42 })), true)
 	T.eq(select(2, R.CampOk(camp({ dist = 4000 }))), "far")
 	-- Leaving at :20 it would stand at the camp for half a minute: wait.
 	T.eq(select(2, R.CampOk(camp({ time = 5 * 60 + 20 }))), "early")
-	-- 3400: 13.75s, from :39 that is :52.75.
+	-- From :35 it arrives at :40.85: the old window (:39-:47) took it, the bot stood at the camp from :40.
+	T.eq(select(2, R.CampOk(camp({ time = 5 * 60 + 35 }))), "early")
+	-- 3400: 2750 / 300 x 1.3 = 11.92s, from :39 that is :50.92.
 	T.eq(select(2, R.CampOk(camp({ time = 5 * 60 + 39, dist = 3400 }))), "late")
+	T.eq(R.CampOk(camp({ time = 5 * 60 + 38, dist = 3400 })), true)
+	-- A late arrival can't be made up (the pull second is fixed): the window ends by the earliest attack order.
+	T.ok(R.WAIT_BY <= R.EARLIEST_ORDER, "arrive by the earliest order")
+	T.ok(R.PICK_UNTIL >= R.WAIT_BY, "a bot at its camp can still start")
 	T.eq(select(2, R.CampOk(camp({ claimed = true }))), "claimed")
 	T.eq(select(2, R.CampOk(camp({ enemyNear = true }))), "enemy")
 	T.eq(select(2, R.CampOk(camp({ dangerous = true }))), "enemy")
@@ -162,9 +175,10 @@ end)
 
 T.test("pick: the nearest allowed camp, enemy checks only for allowed camps, each camp keeps its reason", function()
 	local R = rules()
-	local t = 5 * 60 + 38
-	local far = camp({ time = t, dist = 2400 })
-	local near = camp({ time = t, dist = 1200 })
+	-- From :43: 1800 arrives at :47.98, 2200 at :49.72.
+	local t = 5 * 60 + 43
+	local far = camp({ time = t, dist = 2200 })
+	local near = camp({ time = t, dist = 1800 })
 	local enemySide = camp({ time = t, dist = 500, ourSide = false })
 	T.eq(R.PickCamp({ far, enemySide, near }), near)
 	T.eq(enemySide.why, "not-our-side")
@@ -178,23 +192,51 @@ T.test("pick: the nearest allowed camp, enemy checks only for allowed camps, eac
 	T.eq(picked, far)
 	T.eq(near.why, "enemy")
 	T.eq(#asked, 2)
-	T.eq(asked[1], 1200)
+	T.eq(asked[1], 1800)
 	T.eq(R.PickCamp({ enemySide }), nil)
 	T.eq(R.PickCamp({}), nil)
 end)
 
 T.test("pick: a nearer camp that is still early wins over a farther one that could go now", function()
 	local R = rules()
-	local t = 5 * 60 + 30
-	-- 1200: arrives :32.75 (early); 2500: arrives :39.25 (ok).
+	local t = 5 * 60 + 38
+	-- 1200: arrives :40.38 (early); 3200: arrives :49.05 (ok).
 	local near = camp({ time = t, dist = 1200 })
-	local far = camp({ time = t, dist = 2500 })
+	local far = camp({ time = t, dist = 3200 })
 	T.eq(R.PickCamp({ near, far }), nil)
 	T.eq(near.why, "early")
 	T.eq(R.AnyEarly({ near, far }), true)
 	T.eq(R.AnyEarly({ far }), false)
 	-- Alone, the farther camp goes.
-	T.eq(R.PickCamp({ camp({ time = t, dist = 2500 }) }) ~= nil, true)
+	T.eq(R.PickCamp({ camp({ time = t, dist = 3200 }) }) ~= nil, true)
+end)
+
+-- Game 132, 9:40: Dazzle (speed 305) stood at the small camp at -3911,4829 from 9:40 (wait dist=627) for a pull at
+-- 9:55.0. The maintainer asked for an arrival around 9:50. From about 1077 away the walk is 427 / 305 x 1.3 = 1.82s.
+T.test("pick: game 132, a support 1077 from the camp waits in lane until :46 and arrives at :47-:50", function()
+	local R = rules()
+	local function dazzle(sec)
+		return camp({ type = "small", time = 9 * 60 + sec, dist = 1077, speed = 305 })
+	end
+	T.near(R.WalkEta(1077, 305), 1.82, 0.01)
+	-- :37 and :45 are early: no camp, no skip line, the bot stays in lane.
+	local c37 = dazzle(37)
+	T.eq(R.PickCamp({ c37 }), nil)
+	T.eq(c37.why, "early")
+	T.eq(R.AnyEarly({ c37 }), true)
+	T.eq(select(2, R.CampOk(dazzle(45))), "early")
+	-- :46 goes (arrives :47.82), :48.5 is too late (:50.32).
+	T.eq(R.PickCamp({ dazzle(46) }) ~= nil, true)
+	T.eq(select(2, R.CampOk(dazzle(48.5))), "late")
+end)
+
+T.test("arrive: the real walk is logged once per stack against the estimate", function()
+	local src = T.read("bots/lib/systems/stack.lua")
+	T.ok(
+		string.find(src, "arrive camp=%s type=%s sec=%.1f planned=%.1f walk=%.1f est=%.1f", 1, true) ~= nil,
+		"arrive line"
+	)
+	T.ok(string.find(src, "plannedSec = sec + (camp.eta or 0)", 1, true) ~= nil, "planned from the pick")
 end)
 
 T.test("order second: the hit lands at the camp's pull second; a walk starts it earlier, never before :50", function()
@@ -241,6 +283,10 @@ T.test("wait, no creep: out of sight is stepped in on, not empty; in sight and e
 	-- In sight, no creep: hold until :48, then empty.
 	T.eq(R.NoCreepAction(true, 650, 45, false), "hold")
 	T.eq(R.NoCreepAction(true, 650, 48, false), "empty")
+	-- Game 132 fix: the bot arrives at :47-:50, so it first waits WAIT_GRACE seconds at the wait spot.
+	T.eq(R.NoCreepAction(true, 650, 49, false, 0.5), "hold")
+	T.eq(R.NoCreepAction(true, 650, 49, false, R.WAIT_GRACE), "empty")
+	T.eq(R.NoCreepAction(true, 650, 2, true, 0), "empty")
 	T.eq(R.NoCreepAction(true, 650, 2, true), "empty")
 	-- Out of sight: step in, at any second before the latest hit.
 	T.eq(R.NoCreepAction(false, 650, 42, false), "step")
@@ -248,6 +294,8 @@ T.test("wait, no creep: out of sight is stepped in on, not empty; in sight and e
 	-- Stepped in to STEP_MIN and still out of sight: hold, then unknown (never "empty").
 	T.eq(R.NoCreepAction(false, R.STEP_MIN, 45, false), "hold")
 	T.eq(R.NoCreepAction(false, R.STEP_MIN, 49, false), "unseen")
+	T.eq(R.NoCreepAction(false, R.STEP_MIN, 49, false, 1), "hold")
+	T.eq(R.NoCreepAction(false, R.STEP_MIN, 49, false, 3), "unseen")
 	T.eq(R.NoCreepAction(false, 650, R.LATEST_HIT, false), "unseen")
 	T.eq(R.NoCreepAction(false, 650, 3, true), "unseen")
 end)

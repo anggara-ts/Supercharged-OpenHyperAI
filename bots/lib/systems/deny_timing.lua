@@ -17,11 +17,12 @@
 --     lands after ours can (DenyRules.InRangeHero), else -. hero-hit= the most enemy-hero damage not yet released that
 --     the per-frame timing counted on it (an in-range deny, at the last look of a wind-up or in classifyNow; 0: none).
 --     Game 109: enemy heroes that threaten the creep (GetAttackTarget==creep or in-range attack anim) count in the
---     in-range pick and in hero-hit=; a last-look cancel next to a beat or a near hero can release why=hero-close.
+--     in-range pick and in hero-hit=; a last-look cancel next to a beat or a hero chip can release why=hero-close.
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rules")
 local LastHitTiming = require(GetScriptDirectory() .. "/lib/systems/last_hit_timing")
 local DenyRules = require(GetScriptDirectory() .. "/lib/systems/deny_rules")
+local HpTimeline = require(GetScriptDirectory() .. "/lib/systems/hp_timeline")
 
 local X = {}
 
@@ -246,7 +247,7 @@ end
 
 -- True when any visible enemy hero stands within its attack range of the creep (plus the reach margin). Used at a
 -- deny's last look (game 109): a cancel then switches to a last hit and the nearby hero takes the creep (phase=off,
--- hero=-); HeroCloseRelease with near= commits instead.
+-- hero=-). HeroCloseRelease no longer takes it (live game 173: near-only releases mostly missed); kept for diagnostics.
 function X.EnemyHeroNearCreep(bot, creep)
 	if creep == nil or creep:IsNull() then
 		return false
@@ -453,7 +454,7 @@ end
 -- hit lands after ours can is taken with its hits counted and an early swing allowed (deny-hero-beat). The pick is
 -- kept on bot._denyPick for X.Order.
 function X.Pick(bot, creeps, damage, attackRange)
-	damage = damage - 3
+	damage = damage - LastHitTiming.LowRoll(bot)
 	local allowEarly = LastHitTiming.EarlyAllowed(bot)
 	-- The heroes near the bot: read on the first deniable creep; the harass read on the first walk-in only.
 	local harassed, harassRead, heroes, enemies = false, false, nil, nil
@@ -540,7 +541,9 @@ function X.Pick(bot, creeps, damage, attackRange)
 				if underWay then
 					X.DropWalk(bot, creep, "kept-harassed")
 				end
-			elseif class ~= nil and walk then
+			elseif class ~= nil and walk and not LastHitTiming.SureAttack(bot, creep) then
+				-- A walk-in whose attack the per-frame timing already ordered on a sure read is not skipped or dropped
+				-- here (LastHitTiming.SureAttack; game 157: 21 of 22 dropped that way were lost).
 				local why, heroEta = nil, nil
 				if underWay then
 					why = DenyRules.WalkOnSkip(delay, death, harassed)
@@ -555,6 +558,16 @@ function X.Pick(bot, creeps, damage, attackRange)
 						X.Remember(bot, creep, "harassed")
 					end
 					X.LogSkip(bot, why, creep, delay, death, heroEta, underWay)
+					-- The one-timeline check (hp_timeline.lua, [SHy-LH] eta-check kind=deny at=skip): logs only.
+					pcall(HpTimeline.Note, bot, creep, {
+						kind = "deny",
+						at = "skip",
+						T = delay,
+						damage = damage,
+						old = why,
+						oldDeath = death,
+						walk = true,
+					})
 					if underWay then
 						X.DropWalk(bot, creep, why)
 					end
@@ -611,7 +624,7 @@ local function noteAttempt(bot, creep, pick, walk)
 		at = DotaTime(),
 		orderAt = GameTime(),
 		hp = creep:GetHealth(),
-		damage = pick ~= nil and pick.damage or bot:GetAttackDamage() - 3,
+		damage = pick ~= nil and pick.damage or bot:GetAttackDamage() - LastHitTiming.LowRoll(bot),
 		delay = pick ~= nil and pick.delay or Fu.GetAttackProDelayTime(bot, creep),
 		denies = bot:GetDenies(),
 		walk = walk,
@@ -637,9 +650,10 @@ function X.Order(bot, creep, attackRange)
 	end
 	local givenUp = X.Remembered(bot, creep)
 	local info = {
-		damage = pick ~= nil and pick.damage or bot:GetAttackDamage() - 3,
+		damage = pick ~= nil and pick.damage or bot:GetAttackDamage() - LastHitTiming.LowRoll(bot),
 		allowEarly = pick ~= nil and pick.allowEarly and givenUp ~= "cancels" or false,
 		walk = false,
+		kind = "deny",
 	}
 	local distance = GetUnitToUnitDistance(bot, creep)
 	-- In range (game 106 fix): the enemy heroes' coming hits on it, counted by the per-frame prediction. A walk-in
@@ -651,6 +665,15 @@ function X.Order(bot, creep, attackRange)
 		return false
 	end
 	noteAttempt(bot, creep, pick, distance > attackRange)
+	-- The one-timeline check (hp_timeline.lua, [SHy-LH] eta-check kind=deny at=order): logs only.
+	pcall(HpTimeline.Note, bot, creep, {
+		kind = "deny",
+		at = "order",
+		T = pick ~= nil and pick.delay or Fu.GetAttackProDelayTime(bot, creep),
+		damage = info.damage,
+		old = pick ~= nil and (pick.early and "early" or "sure") or "-",
+		walk = distance > attackRange,
+	})
 	if LastHitTiming.Holding(bot, creep) then
 		LastHitTiming.Arm(bot, creep, info)
 		return true

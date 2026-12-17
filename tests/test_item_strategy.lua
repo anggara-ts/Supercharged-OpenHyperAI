@@ -19,6 +19,10 @@ local PARTS = {
 	item_magic_wand = { "item_magic_stick", "item_branches", "item_branches", "item_recipe_magic_wand" },
 	item_bracer = { "item_circlet", "item_gauntlets", "item_recipe_bracer" },
 	item_null_talisman = { "item_circlet", "item_mantle", "item_recipe_null_talisman" },
+	item_guardian_greaves = { "item_arcane_boots", "item_mekansm", "item_recipe_guardian_greaves" },
+	item_arcane_boots = { "item_boots", "item_ring_of_basilius", "item_wizard_hat", "item_recipe_arcane_boots" },
+	item_holy_locket = { "item_magic_wand", "item_crown", "item_recipe_holy_locket" },
+	item_ancient_janggo = { "item_headdress", "item_belt_of_strength", "item_wind_lace", "item_recipe_ancient_janggo" },
 }
 local function partsOf(name)
 	return PARTS[name]
@@ -253,6 +257,7 @@ T.test("ApplyTeamItems prints its plan line once per bot (game 102: three times 
 		if string.find(line, "[SHy-TEAMITEMS]", 1, true) then
 			lines = lines + 1
 			T.ok(string.find(line, "filler=", 1, true) ~= nil, line)
+			T.ok(string.find(line, "partDropped=", 1, true) ~= nil, line)
 		end
 	end
 	T.eq(lines, 1, "one line for three loads")
@@ -474,4 +479,94 @@ T.test("lane observer: skipped beyond our tower while an enemy hero was seen nea
 	T.ok(not R.SkipPushedSpot(behind, base, { tower }, { { x = 2200, y = -6000, ago = 1 } }), "behind our tower")
 	T.ok(not R.SkipPushedSpot(beyond, base, { tower }, { { x = 6500, y = 900, ago = 8 } }), "seen 8 s ago")
 	T.ok(not R.SkipPushedSpot(beyond, base, { tower }, { { x = 9000, y = 5000, ago = 1 } }), "far away")
+end)
+
+-- #15, game 137: Dazzle pos 5 owned the team Mekansm, moved up to right after his Arcane Boots, but his Stratz list kept
+-- the standalone Headdress (the step toward its later Mekansm): he built the Mekansm, then a second Headdress that sat
+-- idle in his backpack.
+local function dazzleList()
+	-- hero_dazzle.lua pos_5 (Stratz 7.42).
+	return {
+		"item_tango",
+		"item_blood_grenade",
+		"item_double_branches",
+		"item_magic_stick",
+		"item_faerie_fire",
+		"item_magic_wand",
+		"item_ring_of_basilius",
+		"item_arcane_boots",
+		"item_holy_locket",
+		"item_headdress",
+		"item_glimmer_cape",
+		"item_mekansm",
+		"item_force_staff",
+		"item_guardian_greaves",
+		"item_aeon_disk",
+		"item_ultimate_scepter",
+		"item_aghanims_shard",
+		"item_moon_shard",
+		"item_ultimate_scepter_2",
+	}
+end
+
+T.test(
+	"the Mekansm owner drops the standalone Headdress listed after the inserted Mekansm (game 137: Dazzle)",
+	function()
+		local S = load("item_strategy")
+		local out, stripped, inserted, _, _, upgrades, after, partDropped =
+			S.ApplyPlan(dazzleList(), 105, nil, { urn = 104, mek = 105 }, partsOf)
+		T.eq(table.concat(inserted, ","), "item_mekansm")
+		T.eq(after.item_mekansm, "item_arcane_boots", "Mekansm right after the boots")
+		T.ok(not has(out, "item_headdress"), table.concat(out, ","))
+		T.eq(
+			table.concat(partDropped, ","),
+			"item_headdress",
+			"the Guardian Greaves build from the Mekansm, not a Headdress"
+		)
+		T.eq(table.concat(upgrades, ","), "item_guardian_greaves")
+		T.ok(has(out, "item_ring_of_basilius"), "the starting Ring of Basilius still builds the Arcane Boots")
+		T.eq(#stripped, 0, "nothing stripped")
+		T.eq(#out, #dazzleList() - 1, "one entry less: Headdress out, Mekansm moved")
+	end
+)
+
+T.test("a bot that does not own the Mekansm keeps its list as today", function()
+	local S = load("item_strategy")
+	local out, _, inserted, _, _, _, _, partDropped =
+		S.ApplyPlan(dazzleList(), 104, nil, { urn = 104, mek = 105 }, partsOf)
+	T.ok(has(out, "item_headdress"), "the Headdress stays")
+	T.ok(not has(out, "item_mekansm") and not has(out, "item_guardian_greaves"), "the Mekansm family is pos 5's")
+	T.eq(table.concat(inserted, ","), "item_urn_of_shadows", "pos 4 gets the Urn")
+	T.eq(#partDropped, 0, "nothing dropped")
+end)
+
+T.test("a later item that builds from the part keeps one standalone copy", function()
+	local S = load("item_strategy")
+	-- A Drum of Endurance (Headdress, Belt of Strength, Wind Lace; items.json) after the Headdress.
+	local list = { "item_tango", "item_arcane_boots", "item_headdress", "item_force_staff", "item_ancient_janggo" }
+	local out, _, _, _, _, _, _, partDropped = S.ApplyPlan(list, 105, nil, { mek = 105 }, partsOf)
+	T.eq(
+		table.concat(out, ","),
+		"item_tango,item_arcane_boots,item_mekansm,item_headdress,item_force_staff,item_ancient_janggo"
+	)
+	T.eq(#partDropped, 0, "the Drum needs it")
+	-- Two Headdresses and one Drum: one Headdress goes.
+	list = { "item_tango", "item_arcane_boots", "item_headdress", "item_headdress", "item_ancient_janggo" }
+	out, _, _, _, _, _, _, partDropped = S.ApplyPlan(list, 105, nil, { mek = 105 }, partsOf)
+	T.eq(table.concat(out, ","), "item_tango,item_arcane_boots,item_mekansm,item_headdress,item_ancient_janggo")
+	T.eq(table.concat(partDropped, ","), "item_headdress")
+	-- A Drum before the Headdress builds its own: the Headdress after it goes.
+	list = { "item_tango", "item_arcane_boots", "item_ancient_janggo", "item_headdress", "item_blink" }
+	out, _, _, _, _, _, _, partDropped = S.ApplyPlan(list, 105, nil, { mek = 105 }, partsOf)
+	T.eq(table.concat(out, ","), "item_tango,item_arcane_boots,item_mekansm,item_ancient_janggo,item_blink")
+	T.eq(table.concat(partDropped, ","), "item_headdress")
+end)
+
+T.test("the Urn owner drops a standalone Urn part listed after the inserted Urn; a part before it stays", function()
+	local S = load("item_strategy")
+	local list = { "item_tango", "item_circlet", "item_tranquil_boots", "item_ring_of_protection", "item_force_staff" }
+	local out, _, inserted, _, _, _, _, partDropped = S.ApplyPlan(list, 104, nil, { urn = 104 }, partsOf)
+	T.eq(table.concat(inserted, ","), "item_urn_of_shadows")
+	T.eq(table.concat(out, ","), "item_tango,item_circlet,item_tranquil_boots,item_urn_of_shadows,item_force_staff")
+	T.eq(table.concat(partDropped, ","), "item_ring_of_protection")
 end)
