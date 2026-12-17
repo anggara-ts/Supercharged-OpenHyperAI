@@ -415,6 +415,48 @@ local function BaseSiegeBuildings(team)
 	end
 	return list
 end
+-- #405 (game 138, 68:54): Radiant's heroes died in Dire's base (t=4109-4131) and the kept siege (n=3) still held Dire's
+-- dead4 window TPs (`[SHy-TP] tp-hold why=base-siege reason=window-tp:tower_bot` t=4135-4146, one enemy alive). The
+-- record was only overwritten at 3+ and never cleared. Every check now recounts a kept siege and clears it when fewer
+-- than BASE_SIEGE_HEROES enemy heroes are alive (IsHeroAlive, no vision needed: an enemy team with 3+ dead, an
+-- advantage window, never holds it) or when every alive one was last seen away from it, however long ago (they left).
+-- An alive hero out of sight there keeps the record, and each reader's own age limit (siege.at) ends it as before.
+-- Line, once per clear: [SHy-DEFEND] base-siege-clear why=dead|left alive= near= was= age=.
+local function AliveEnemyHeroes()
+	local alive = 0
+	for _, playerId in ipairs(GetTeamPlayers(GetOpposingTeam())) do
+		if IsHeroAlive(playerId) then
+			alive = alive + 1
+		end
+	end
+	return alive
+end
+local function BaseSiegeRecount(states, now)
+	local siege = states.baseSiege
+	local alive = AliveEnemyHeroes()
+	local near = countRecentlySeenEnemies(siege.loc, 1800, math.huge)
+	local why = (alive < BASE_SIEGE_HEROES and "dead") or (near == 0 and "left") or nil
+	if why == nil then
+		siege.alive = alive
+		return
+	end
+	states.baseSiege = nil
+	-- Every clear prints (once per siege): age= says how long the record had been held.
+	pcall(
+		print,
+		string.format(
+			"[SHy-DEFEND] t=%.0f %s base-siege-clear why=%s alive=%d near=%d was=%d age=%.0f lane=%s",
+			now,
+			GetTeam() == TEAM_RADIANT and "radiant" or "dire",
+			why,
+			alive,
+			near,
+			siege.n or 0,
+			now - siege.at,
+			laneNames[siege.lane] or "base"
+		)
+	)
+end
 function Defend.GetBaseSiege()
 	Fu.Utils.GameStates = Fu.Utils.GameStates or {}
 	local states = Fu.Utils.GameStates
@@ -429,7 +471,15 @@ function Defend.GetBaseSiege()
 			end
 		end
 		if best >= BASE_SIEGE_HEROES and bestEntry ~= nil then
-			states.baseSiege = { n = best, loc = bestEntry[1]:GetLocation(), lane = bestEntry[2], at = now }
+			states.baseSiege = {
+				n = best,
+				loc = bestEntry[1]:GetLocation(),
+				lane = bestEntry[2],
+				at = now,
+				alive = AliveEnemyHeroes(),
+			}
+		elseif states.baseSiege ~= nil then
+			BaseSiegeRecount(states, now)
 		end
 	end
 	local siege = states.baseSiege
