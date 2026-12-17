@@ -77,7 +77,7 @@ end
 -- Game 186, 13:29: a save Shriek for Wraith King at 0.37 HP, 223 from the Dire bot T1 (range 700); she died in it.
 T.test("bex rules: no save Shriek under an enemy tower at low HP (game 186)", function()
 	local R = rules()
-	T.eq(R.SAVE_TOWER_CHANNEL, 4.3, "cast point 0.3 + channel 4.0")
+	T.near(R.SAVE_TOWER_CHANNEL, 4.3, 1e-9, "cast point 0.3 + channel 4.0")
 	local game186 = { towerDist = 223, towerRange = 700, hp = 0.37, allyToDie = 6, selfToDie = 2.5 }
 	T.eq(R.SaveShriekTowerBlock(game186), "tower", "the game 186 save")
 	T.eq(R.SaveShriekTowerBlock({ towerDist = 223, towerRange = 700, hp = 0.6 }), nil, "healthy: goes")
