@@ -1831,11 +1831,16 @@ function X.ConsiderShriekStop()
 	})
 	if not stop then
 		-- A farm Shriek stops when a fight finds her (game 185 8:49-8:55, BexRules.FarmShriekStop).
+		-- Close: within the longer of her attack range and the enemy hero's, plus FARM_STOP_HERO_PAD.
 		local heroClose = false
-		for _, enemy in
-			pairs(bot:GetNearbyHeroes(bot:GetAttackRange() + BexRules.FARM_STOP_HERO_PAD, true, BOT_MODE_NONE) or {})
-		do
-			if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+		local myRange = bot:GetAttackRange()
+		for _, enemy in pairs(bot:GetNearbyHeroes(1600, true, BOT_MODE_NONE) or {}) do
+			if
+				Fu.IsValidHero(enemy)
+				and not Fu.IsSuspiciousIllusion(enemy)
+				and GetUnitToUnitDistance(bot, enemy)
+					<= math.max(myRange, enemy:GetAttackRange()) + BexRules.FARM_STOP_HERO_PAD
+			then
 				heroClose = true
 				break
 			end
@@ -1848,9 +1853,6 @@ function X.ConsiderShriekStop()
 			hp = hp,
 			startHp = state.startHp,
 		})
-		if stop then
-			X.Log("shriek-stop-farm", 2, "shriek-stop why=%s hp=%.2f startHp=%.2f", why, hp, state.startHp or -1)
-		end
 	end
 	if not stop then
 		return

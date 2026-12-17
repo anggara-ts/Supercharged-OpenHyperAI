@@ -417,9 +417,9 @@ function BexRules.FarmShriekBlock(o)
 	return nil
 end
 
--- A running farm Shriek stops when a fight finds her. o: why, inMass, heroClose (a visible enemy hero within her attack
--- range + FARM_STOP_HERO_PAD), hurtByHero (hero damage in the last second), hp, startHp (HP at the order). Returns
--- stop (bool), why ("farm-hero" / "farm-hit" / "farm-hp").
+-- A running farm Shriek stops when a fight finds her. o: why, inMass, heroClose (a visible enemy hero within the longer
+-- of her attack range and its own, + FARM_STOP_HERO_PAD), hurtByHero (hero damage in the last second), hp, startHp (HP
+-- at the order). Returns stop (bool), why ("farm-hero" / "farm-hit" / "farm-hp"; the Shriek's end line shows it as how=).
 BexRules.FARM_STOP_HERO_PAD = 300
 BexRules.FARM_STOP_HP_DROP = 0.15
 function BexRules.FarmShriekStop(o)
