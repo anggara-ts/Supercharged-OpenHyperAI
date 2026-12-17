@@ -616,12 +616,26 @@ function RoshanWindow.TakeLocation(bot)
 	if bot ~= nil and bot._roshCommitPit ~= nil and now < (bot._roshCommitUntil or -999) then
 		commitPit = bot._roshCommitPit
 	end
-	return RoshanRules.TakeLocation(
+	local loc, src = RoshanRules.TakeLocation(
 		seen ~= nil and seen.loc or nil,
 		seen ~= nil and now - seen.at or nil,
 		commitPit,
-		Fu.GetCurrentRoshanLocation()
+		Fu.GetCurrentRoshanLocation(),
+		{ Utils.RadiantRoshanLoc, Utils.DireRoshanLoc }
 	)
+	-- #404 game 189: a commit made at a spot on Roshan's walk between the lairs follows him to the clock pit.
+	if src == "follow-lair" and bot ~= nil and now >= (bot._roshFollowLairLogAt or -999) then
+		bot._roshFollowLairLogAt = now + 5
+		RoshLog(
+			"%s follow-lair from=%d,%d to=%d,%d",
+			ShortName(bot),
+			math.floor(commitPit.x),
+			math.floor(commitPit.y),
+			math.floor(loc.x),
+			math.floor(loc.y)
+		)
+	end
+	return loc, src
 end
 RoshanWindow._Tick = Tick
 

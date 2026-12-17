@@ -477,14 +477,63 @@ end
 -- (the pit it committed at) until the commit ends; else the clock pit. Returns the location and its source:
 -- "seen" | "commit" | "pit".
 RoshanRules.SEEN_MEMORY = 3
-function RoshanRules.TakeLocation(seenLoc, seenAge, commitPit, clockPit)
+-- lairs (optional, #404 game 189): { radiantLair, direLair }. A commit made while Roshan walked between the lairs kept
+-- the spot where he was seen (game 189 t=1819, 19s after the 30:00 change: the five bots hovered at -1000,600 for 60s
+-- with Roshan out of sight, `[SHy-STUCK] mode=roshan/0.96 moved=35-58`, then dropped). A commit spot that is no lair
+-- follows the clock pit, where he walks to: src "follow-lair".
+function RoshanRules.TakeLocation(seenLoc, seenAge, commitPit, clockPit, lairs)
 	if seenLoc ~= nil and seenAge ~= nil and seenAge <= RoshanRules.SEEN_MEMORY then
 		return seenLoc, "seen"
 	end
 	if commitPit ~= nil then
+		if lairs ~= nil and clockPit ~= nil and not RoshanRules.AtLair(commitPit, lairs) then
+			return clockPit, "follow-lair"
+		end
 		return commitPit, "commit"
 	end
 	return clockPit, "pit"
+end
+
+-- True when loc is within LAIR_RANGE of one of the lairs ({ radiantLair, direLair }, Vectors or {x=, y=} tables).
+RoshanRules.LAIR_RANGE = 700
+function RoshanRules.AtLair(loc, lairs)
+	if loc == nil or lairs == nil then
+		return false
+	end
+	for _, lair in ipairs(lairs) do
+		if lair ~= nil then
+			local dx, dy = loc.x - lair.x, loc.y - lair.y
+			if dx * dx + dy * dy <= RoshanRules.LAIR_RANGE * RoshanRules.LAIR_RANGE then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+-- Seconds since the last lair change (day / night: every PIT_SWITCH_PERIOD from PIT_SWITCH_FIRST on), or nil before
+-- the first one.
+function RoshanRules.SinceLairChange(now)
+	local t = now or 0
+	if t < RoshanRules.PIT_SWITCH_FIRST then
+		return nil
+	end
+	return (t - RoshanRules.PIT_SWITCH_FIRST) % RoshanRules.PIT_SWITCH_PERIOD
+end
+
+-- No new commit while Roshan walks between the lairs (#404, game 189 t=1819: commit 19s after the 30:00 change,
+-- Roshan seen at t=1821/1826 on the way and never again, the group hovered 60s and dropped `why=even(5v5)` /
+-- `nobody-acked`). The walk takes LAIR_MOVE_SECONDS at most (unverified: the lairs are about 8,000 apart and his walk
+-- speed is not in the datafeed; 40s is an estimate, the commit-skip and follow-lair lines will show it).
+-- seenAtLair: Roshan is seen standing within LAIR_RANGE of a lair: he arrived, the take may start. Returns true when
+-- blocked.
+RoshanRules.LAIR_MOVE_SECONDS = 40
+function RoshanRules.LairMoveBlocks(now, seenAtLair)
+	if seenAtLair then
+		return false
+	end
+	local since = RoshanRules.SinceLairChange(now)
+	return since ~= nil and since < RoshanRules.LAIR_MOVE_SECONDS
 end
 
 -- Seconds until the clock pit changes sides (Fu.GetCurrentRoshanLocation: day / night every 300s of DotaTime, Dire's

@@ -1798,6 +1798,7 @@ function Think()
 	-- per gather. The old commit-wait (pending beyond RoshanRules.COMMIT_RANGE, and not a tight window, and not the
 	-- 40s cap) could not run: full and arrived already mean nobody is that far.
 	local commitFit = finishing and "finishing" or "-"
+	local lairHold = false
 	if safe and not committed and not finishing and (full or arrived or windowTight or capped) then
 		-- Stragglers count only when the gather waits for them (not windowTight, not capped: cursor review fix A.2).
 		local fitOk, fitWhy, atPit = GroupFitAt(roshanLocation, not windowTight and not capped)
@@ -1812,6 +1813,26 @@ function Think()
 				fitOk = false
 				dropKind = "pit-switch"
 				dropWhy = string.format("pit-switch(kill=%.0f switch=%.0f)", killTime, switchLeft)
+			end
+		end
+		-- No commit while Roshan walks between the lairs (RoshanRules.LairMoveBlocks, #404 game 189 t=1819), unless he
+		-- is seen standing at a lair. Not a drop: the gather keeps waiting, so the commit comes once he is there.
+		if fitOk and not humanOrder then
+			local seenAtLair = Fu.Utils.IsValidUnit(roshan)
+				and roshan:CanBeSeen()
+				and RoshanRules.AtLair(roshan:GetLocation(), { Fu.Utils.RadiantRoshanLoc, Fu.Utils.DireRoshanLoc })
+			if RoshanRules.LairMoveBlocks(now, seenAtLair) then
+				lairHold = true
+				if now >= (bot._roshLairSkipLogAt or -999) then
+					bot._roshLairSkipLogAt = now + 5
+					RoshLog(
+						"commit-skip why=lair-move since=%.0f seen=%s grouped=%d/%d",
+						RoshanRules.SinceLairChange(now) or -1,
+						Fu.Utils.IsValidUnit(roshan) and "yes" or "no",
+						grouped,
+						required
+					)
+				end
 			end
 		end
 		if not fitOk then
@@ -1846,7 +1867,7 @@ function Think()
 			return
 		end
 	end
-	if safe and (full or arrived or windowTight or capped) then
+	if safe and not lairHold and (full or arrived or windowTight or capped) then
 		local fresh = not committed
 		bot._roshCommitUntil = now + 25
 		committed = true
@@ -1878,7 +1899,7 @@ function Think()
 			RoshLog("armor-seen armor=%.1f", value)
 		end
 	end
-	local ready = safe and (committed or full or arrived or windowTight or capped)
+	local ready = safe and (committed or (not lairHold and (full or arrived or windowTight or capped)))
 	if not ready and now >= (bot._roshGatherLogAt or -999) then
 		bot._roshGatherLogAt = now + 5
 		local _, safeWhy = IsRoshanEngageSafe(roshanLocation, finishing)

@@ -570,3 +570,36 @@ T.test("chase finish: a low Roshan walking out of vision keeps the take (game 18
 	)
 	T.eq(R.CHASE_FINISH_AGE, R.HP_SEEN_WINDOW, "the last-seen HP window")
 end)
+
+T.test("roshan rules: no commit while Roshan walks between the lairs (#404, game 189 t=1819)", function()
+	local R = rules()
+	local radiant, dire = { x = -2984, y = 2349 }, { x = 2980, y = -2816 }
+	local lairs = { radiant, dire }
+	-- Game 189: commit at t=1819, 19s after the 30:00 change, Roshan seen on his walk.
+	T.eq(R.SinceLairChange(1819), 19, "19s after the 30:00 change")
+	T.ok(R.LairMoveBlocks(1819, false), "blocked while he walks")
+	T.ok(not R.LairMoveBlocks(1819, true), "seen standing at a lair: he arrived")
+	T.ok(not R.LairMoveBlocks(1845, false), "45s after the change: no block")
+	T.ok(not R.LairMoveBlocks(600, false), "before the first change at 15:00 nothing moves")
+	T.eq(R.SinceLairChange(899), nil, "no change before 15:00")
+	T.eq(R.SinceLairChange(900), 0, "the first change at 15:00")
+	T.ok(R.AtLair({ x = -2800, y = 2500 }, lairs), "a spot inside the Radiant lair")
+	T.ok(not R.AtLair({ x = -1000, y = 600 }, lairs), "game 189's hover spot is no lair")
+end)
+
+T.test("roshan rules: a commit spot that is no lair follows the clock pit (#404, game 189 t=1844-1875)", function()
+	local R = rules()
+	local radiant, dire = { x = -2984, y = 2349 }, { x = 2980, y = -2816 }
+	local lairs = { radiant, dire }
+	local hover = { x = -1000, y = 600 }
+	local loc, src = R.TakeLocation(nil, nil, hover, dire, lairs)
+	T.eq(src, "follow-lair", "the hover spot follows him")
+	T.eq(loc, dire, "to the clock pit")
+	loc, src = R.TakeLocation(nil, nil, radiant, dire, lairs)
+	T.eq(src, "commit", "a commit at a lair keeps its pit (game 105 fix A.1)")
+	T.eq(loc, radiant)
+	loc, src = R.TakeLocation(hover, 1, hover, dire, lairs)
+	T.eq(src, "seen", "Roshan seen: go to him")
+	loc, src = R.TakeLocation(nil, nil, hover, dire, nil)
+	T.eq(src, "commit", "no lairs given: the old answer")
+end)
