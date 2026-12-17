@@ -1195,3 +1195,13 @@ do
 		return roshanThink(...)
 	end
 end
+-- Defend forecast (#388, live game 188 t=2317, bots/lib/systems/defend_forecast.lua): a bot the forecast sent to a tower
+-- keeps its Roshan desire under the defend lift unless it is committed to a take (a peek or a gather no longer takes a
+-- defender away). Log [SHy-DEFEND] forecast-rosh-hold.
+do
+	local DefendForecast = require(GetScriptDirectory() .. "/lib/systems/defend_forecast")
+	local roshanGetDesire = GetDesire
+	GetDesire = function(...)
+		return DefendForecast.RoshanDesire(bot, roshanGetDesire(...))
+	end
+end

@@ -7203,8 +7203,46 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 				return BOT_ACTION_DESIRE_NONE
 			end
 		end
-		local fountainTpLocation = GetLaneFrontLocation(GetTeam(), lane, -500)
 		local laneNames = { [LANE_TOP] = "top", [LANE_MID] = "mid", [LANE_BOT] = "bot" }
+		-- #388 (live game 188, t=2314-2318): a bot the defend forecast sent TPs out of the fountain to the forecast lane,
+		-- with the defend TP's target and reason, not to its own lane. Sniper was sent to the top T2 from the fountain and
+		-- the TP out took him to the bottom T2 (his lane by position): the TP was spent (forecast-absent why=tp-spent)
+		-- and the top fight had three of ours. Log [SHy-TP] fountain-tp why=forecast.
+		do
+			local forecastLane, byForecast =
+				require(GetScriptDirectory() .. "/lib/systems/defend_forecast_rules").FountainTpLane(
+					require(GetScriptDirectory() .. "/lib/systems/defend_forecast").SentLane(bot),
+					lane
+				)
+			if byForecast then
+				local defendSpot = Usage.GetDefendTPLocation(forecastLane)
+				local far = defendSpot ~= nil and GetUnitToLocationDistance(bot, defendSpot) > 3500
+				if DotaTime() >= (bot._fountainForecastLogAt or -999) then
+					bot._fountainForecastLogAt = DotaTime() + 10
+					pcall(
+						print,
+						string.format(
+							"[SHy-TP] t=%.0f %s fountain-tp why=forecast lane=%s own=%s act=%s",
+							DotaTime(),
+							(string.gsub(botName, "npc_dota_hero_", "")),
+							tostring(laneNames[forecastLane] or forecastLane),
+							tostring(laneNames[lane] or lane),
+							far and "tp" or "walk"
+						)
+					)
+				end
+				if far then
+					bot._defendTpCandidateLane = forecastLane
+					return BOT_ACTION_DESIRE_HIGH,
+						defendSpot,
+						castType,
+						"前往守塔:tower_" .. tostring(laneNames[forecastLane] or forecastLane)
+				end
+				-- The forecast tower is a short walk: no TP out to another lane.
+				return BOT_ACTION_DESIRE_NONE
+			end
+		end
+		local fountainTpLocation = GetLaneFrontLocation(GetTeam(), lane, -500)
 		-- Printed every think while at the fountain (6,541 lines in one game); once per 10s now.
 		if DotaTime() >= (bot._diagFountainLogAt or -999) then
 			bot._diagFountainLogAt = DotaTime() + 10
@@ -7364,6 +7402,8 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		and DotaTime() - (bot._waveClaimTpAt or -999) <= 1
 		and GetUnitToLocationDistance(bot, bot._waveClaimTpTo) > 3000
 		and not Usage.JustTeleported()
+		-- #388 (live game 188): a bot the defend forecast sent keeps its TP for the forecast tower.
+		and require(GetScriptDirectory() .. "/lib/systems/defend_forecast").SentLane(bot) == nil
 	then
 		if DotaTime() >= (bot._waveTpLogAt or -999) then
 			bot._waveTpLogAt = DotaTime() + 10

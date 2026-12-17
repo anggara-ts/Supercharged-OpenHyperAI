@@ -839,3 +839,55 @@ T.test("base split (#388): a wave clearer within 6s goes instead of the nearest 
 	T.eq(assign.b, "top")
 	T.eq(assign.a, nil)
 end)
+
+T.test("forecast: a walk within the enemy's take time reaches the tower (live game 188, Lion t=2311)", function()
+	local R = rules()
+	-- Lion's TP was used 49s before (fountain TP out, t=2262): eta=16 by walk against theirTake=18 (t=2311).
+	T.eq(R.WalkReach(16, 18), true, "16s walk, 18s take + 5s slack")
+	T.eq(R.WalkReach(16, 26), true, "t=2283: 26s take")
+	T.eq(R.WalkReach(10, nil), true, "within REACH_WALK without a take time")
+	T.eq(R.WalkReach(16, nil), false, "no take time: the 11s cut")
+	T.eq(R.WalkReach(16, math.huge), false, "an unknown take time: the 11s cut")
+	T.eq(R.WalkReach(30, 15), false, "game 130 earth_spirit: eta=30 against theirTake=15 stays late")
+	T.eq(R.WalkReach(nil, 18), false)
+	-- In the plan: Lion is a candidate now, not late.
+	local acts = R.Plan({
+		enemies = 3,
+		decision = "pre-defend",
+		theirTake = 18,
+		bots = {
+			{ id = 1, eta = 3, free = false, sentFor = 30 }, -- crystal_maiden, kept
+			{ id = 2, eta = 2, free = false, sentFor = 30 }, -- mars, kept
+			{ id = 3, eta = 1, free = false, sentFor = 30 }, -- skeleton_king, kept
+			{ id = 4, eta = 16, free = true, reach = R.WalkReach(16, 18), value = { disable = true } }, -- lion
+		},
+		previous = { [1] = "pre-defend", [2] = "pre-defend", [3] = "pre-defend" },
+	})
+	T.eq(acts[4].act, "pre-defend", "need = enemies + 1 = 4: Lion is the fourth")
+	T.eq(acts[4].late, nil)
+end)
+
+T.test("forecast: a sent bot's fountain TP goes to the forecast lane (live game 188, Sniper t=2318)", function()
+	local R = rules()
+	local lane, byForecast = R.FountainTpLane(1, 3)
+	T.eq(lane, 1, "sent to top, own lane bottom: top")
+	T.eq(byForecast, true)
+	lane, byForecast = R.FountainTpLane(nil, 3)
+	T.eq(lane, 3, "not sent: its own lane")
+	T.eq(byForecast, false)
+end)
+
+T.test("forecast: a sent bot's Roshan peek stays under the defend lift (live game 188, Lion t=2317)", function()
+	local R = rules()
+	local desire, capped = R.SentRoshDesire(true, false, 0.88)
+	T.eq(capped, true, "Lion's peek at 0.88 while sent")
+	T.ok(desire < R.SENT_DESIRE, "under the 0.75 defend lift")
+	desire, capped = R.SentRoshDesire(true, true, 0.88)
+	T.eq(desire, 0.88, "a committed take is kept")
+	T.eq(capped, false)
+	desire, capped = R.SentRoshDesire(false, false, 0.88)
+	T.eq(desire, 0.88, "not sent: unchanged")
+	desire, capped = R.SentRoshDesire(true, false, 0.4)
+	T.eq(desire, 0.4, "already under the cap")
+	T.eq(capped, false)
+end)

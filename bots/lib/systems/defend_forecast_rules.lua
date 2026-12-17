@@ -256,6 +256,22 @@ function DefendForecastRules.Late(b, theirTake)
 		and b.eta > theirTake + DefendForecastRules.LATE_SLACK
 end
 
+-- Can a bot without a TP walk to the forecast tower in time? (live game 188, t=2283-2311). The walk cut is REACH_WALK
+-- seconds (the defend mode's own T1 / T2 cut), or, when the forecast knows the enemy's take time, that time plus
+-- LATE_SLACK: a pre-defend starts before the hits, so a longer walk still arrives first. Lion (TP used 49s earlier on a
+-- fountain TP out) read eta=16 against theirTake=18-26, was marked late (reach=false) twice and kept farming; the
+-- fight came at t=2326 with three of ours and he arrived at t=2343, after two deaths. walkSecs: the walk in seconds;
+-- theirTake: the enemy's take time (nil or math.huge: unknown).
+function DefendForecastRules.WalkReach(walkSecs, theirTake)
+	if walkSecs == nil then
+		return false
+	end
+	if walkSecs <= DefendForecastRules.REACH_WALK then
+		return true
+	end
+	return theirTake ~= nil and theirTake ~= math.huge and walkSecs <= theirTake + DefendForecastRules.LATE_SLACK
+end
+
 -- Who does what for a forecast. s:
 --   enemies    enemy heroes in the forecast
 --   decision   TradeHeld(): "keep-push" or "pre-defend"
@@ -432,6 +448,28 @@ function DefendForecastRules.SentDesire(act, desire, why)
 		return desire, false
 	end
 	return DefendForecastRules.SENT_DESIRE, true
+end
+-- The fountain TP out of a bot the forecast sent (live game 188, t=2314-2318): Sniper was sent to the top T2 from our
+-- fountain (forecast-act act=pre-defend eta=16), and the fountain TP out sent him to the bottom T2 (his own lane, chosen
+-- by position and mode), so the TP was spent (forecast-absent why=tp-spent) and the top fight had three of ours. A sent
+-- bot's fountain TP goes to the forecast lane. Returns the lane to TP to and whether the forecast chose it.
+function DefendForecastRules.FountainTpLane(sentLane, ownLane)
+	if sentLane ~= nil then
+		return sentLane, true
+	end
+	return ownLane, false
+end
+
+-- The Roshan mode's desire for a bot the forecast sent (live game 188, t=2317: Lion's Roshan peek at 0.88). A sent bot
+-- in the Roshan mode is released (Rules.Plan, drop=release:Roshan), so a peek or a gather that outbids the defend lift
+-- (SENT_DESIRE) took a defender away. A take the bot is already committed to (the Roshan mode's commit) is kept.
+-- Returns the desire and whether it was capped.
+DefendForecastRules.ROSH_SENT_CAP = DefendForecastRules.SENT_DESIRE - 0.05
+function DefendForecastRules.SentRoshDesire(sent, committed, desire)
+	if not sent or committed or type(desire) ~= "number" or desire <= DefendForecastRules.ROSH_SENT_CAP then
+		return desire, false
+	end
+	return DefendForecastRules.ROSH_SENT_CAP, true
 end
 -- Returns the desire and whether the bot is held off the push (true for a sent bot even when its desire was already
 -- under the cap: the caller must then not raise it, e.g. the strength-push floor; game 130, shadow_demon t=3206 got

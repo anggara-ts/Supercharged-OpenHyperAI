@@ -1687,7 +1687,13 @@ function Defend.GetDefendDesireHelper(bot, lane)
 	local canTp = Fu.CanCastAbility(tpScroll)
 	local canFurionTeleport = Fu.CanCastAbility(bot:GetAbilityByName("furion_teleportation"))
 	local canKeenTeleport = Fu.CanCastAbility(bot:GetAbilityByName("tinker_keen_teleport"))
-	local canReach = canTp or canFurionTeleport or canKeenTeleport or walkTime <= 11
+	-- #388 (live game 188): a bot the defend forecast sent walks in time when its walk is within the enemy's take time
+	-- (DefendForecast.SentWalkReach), not only within 11s; Lion (eta=16 against theirTake=18-26) was left farming.
+	local canReach = canTp
+		or canFurionTeleport
+		or canKeenTeleport
+		or walkTime <= 11
+		or DefendForecast.SentWalkReach(bot, lane, walkTime)
 	local shouldDefend = Defend.ShouldDefend(bot, building, 1600)
 	-- Creeps alone on our high ground (T3 or deeper, no enemy hero near). Any hero already
 	-- there clears it; if nobody is, the closest support or anyone within 4000 comes. The

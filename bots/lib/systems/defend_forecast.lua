@@ -361,12 +361,13 @@ local function TpReady(unit)
 	return Fu.CanCastAbility(Fu.Utils.GetItemFromFullInventory(unit, "item_tpscroll"))
 end
 -- defend.lua canReach (the T1 / T2 defence): a TP, Nature's Prophet's or Tinker's teleport ready, or a walk within
--- Rules.REACH_WALK seconds.
-local function CanReach(unit, tpReady, dist, speed)
+-- Rules.REACH_WALK seconds, or within the enemy's take time (Rules.WalkReach; defend.lua reads the same for a sent bot
+-- through DefendForecast.SentWalkReach).
+local function CanReach(unit, tpReady, dist, speed, theirTake)
 	return tpReady
 		or Fu.CanCastAbility(unit:GetAbilityByName("furion_teleportation"))
 		or Fu.CanCastAbility(unit:GetAbilityByName("tinker_keen_teleport"))
-		or dist / math.max(100, speed or 0) <= Rules.REACH_WALK
+		or Rules.WalkReach(dist / math.max(100, speed or 0), theirTake)
 end
 
 local function OurBots(team)
@@ -1023,7 +1024,7 @@ local function Tick()
 			free = free,
 			pusher = push ~= nil and push.pushers[id] == true,
 			value = DefendForecast.BotValue(member),
-			reach = CanReach(member, tpReady, dist, speed),
+			reach = CanReach(member, tpReady, dist, speed, contest ~= nil and Rules.CONTEST_ETA or theirTake),
 			release = release,
 			releaseWhy = releaseWhy,
 			sentFor = st.sentAt[id] ~= nil and now - st.sentAt[id] or nil,
@@ -1259,6 +1260,56 @@ function DefendForecast.SentTpSpot(bot, lane)
 		return nil
 	end
 	return loc
+end
+
+-- The forecast lane of a bot the current plan sends (pre-defend or split), else nil. A read only, no tick: the fountain
+-- TP out (ability_item_usage_generic.lua, Rules.FountainTpLane) and the farm wave-claim TP read it.
+function DefendForecast.SentLane(bot)
+	local act = CurrentAct(bot)
+	if act == nil or not Rules.IsSent(act.act) then
+		return nil
+	end
+	return act.lane
+end
+
+-- defend.lua's T1 / T2 reach cut for a sent bot without a TP (live game 188): the walk counts when it is within the
+-- enemy's take time (Rules.WalkReach), not only within Rules.REACH_WALK, so the forecast's pick is not refused by the
+-- defend mode it was picked for (forecast-skip why=tower-low-or-no-tp). A read only.
+function DefendForecast.SentWalkReach(bot, lane, walkSecs)
+	local act = CurrentAct(bot)
+	if act == nil or act.lane ~= lane or not Rules.IsSent(act.act) then
+		return false
+	end
+	local st = teams[GetTeam()]
+	return Rules.WalkReach(walkSecs, st ~= nil and st.theirTake or nil)
+end
+
+-- mode_roshan_generic.lua GetDesire hook (live game 188, t=2317): a sent bot's Roshan desire stays under the defend
+-- lift (Rules.SentRoshDesire) unless it is committed to a take. Logs [SHy-DEFEND] forecast-rosh-hold (every 10s).
+function DefendForecast.RoshanDesire(bot, desire)
+	local act = CurrentAct(bot)
+	local sent = act ~= nil and Rules.IsSent(act.act)
+	if not sent then
+		return desire
+	end
+	local now = DotaTime()
+	local committed = bot._roshCommitUntil ~= nil and now < bot._roshCommitUntil
+	local result, capped = Rules.SentRoshDesire(sent, committed, desire)
+	if capped and now >= (bot._forecastRoshLogAt or -999) and not Fu.IsMeepoClone(bot) then
+		bot._forecastRoshLogAt = now + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEFEND] t=%.0f %s forecast-rosh-hold lane=%s was=%.2f desire=%.2f",
+				now,
+				ShortName(bot),
+				tostring(LANE_NAMES[act.lane]),
+				desire,
+				result
+			)
+		)
+	end
+	return result
 end
 
 -- Defend.GetDefendDesire hook: a bot the forecast sends reads Rules.SENT_DESIRE on the forecast lane, over the cuts
