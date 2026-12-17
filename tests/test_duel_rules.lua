@@ -702,3 +702,86 @@ T.test("duel: a badly lost lane trade keeps the laner at the edge (game 184 fix,
 	local src = T.read("bots/mode_laning_generic.lua")
 	T.ok(string.find(src, '"/lib/systems/lane_duel_edge").Apply, bot)', 1, true) ~= nil, "the laning Think asks")
 end)
+
+T.test("duel: game 186 lane leaves: measured time, no wave, burst, tower (Sniper 8:19, Bex 5:21)", function()
+	local R = rules()
+	-- A lost lane read with toKill and toDie in seconds (both sides 100 damage per second), plus the game 186 fields.
+	local function laneRead(hp, toKill, toDie, extra)
+		local s = {
+			enemiesNear = 1,
+			myHealth = toDie * 100,
+			enemyHealth = toKill * 100,
+			myDps = 100,
+			enemyDps = 100,
+			hp = hp,
+			laning = true,
+			laneOthers = 0,
+			ourCreeps = 3,
+		}
+		for key, value in pairs(extra or {}) do
+			s[key] = value
+		end
+		return R.Verdict(s)
+	end
+	-- A plain lost trade still stays (game 106 decision).
+	T.eq(select(2, laneRead(0.73, 28.8, 12.3)), "lane-trade", "Bex t=313 read alone")
+	-- Sniper t=496: hp=0.42 toDie=7.2 toDieMeas=3.1: the measured time leaves.
+	local verdict, why, _, toDie = laneRead(0.42, 20, 7.2, { toDieMeas = 3.1 })
+	T.eq(verdict, "leave", "Sniper t=496")
+	T.eq(why, "lane-meas")
+	T.near(toDie, 3.1, 0.01, "the measured time is read out")
+	-- A short measured burst at high HP stays a trade (LANE_MEAS_HP).
+	T.eq(select(2, laneRead(0.9, 20, 12, { toDieMeas = 5 })), "lane-trade", "90% HP")
+	-- A measured time over the estimate changes nothing (Bex: 20.4 against 12.3).
+	T.eq(select(2, laneRead(0.73, 28.8, 12.3, { toDieMeas = 20.4 })), "lane-trade", "Bex meas 20.4")
+	-- Sniper t=493: our wave gone.
+	T.eq(select(2, laneRead(0.72, 20, 10, { ourCreeps = 0 })), "lane-no-wave", "no creep of ours")
+	T.eq(select(2, laneRead(0.72, 20, 10, { ourCreeps = nil })), "lane-trade", "not counted")
+	-- Bex t=313-315: 0.73 -> 0.32 in 2 s: a burst.
+	T.eq(select(2, laneRead(0.32, 24.6, 9, { hpDrop = 0.41 })), "lane-burst", "Bex HP fell 0.41")
+	T.eq(select(2, laneRead(0.6, 24.6, 9, { hpDrop = 0.2 })), "lane-trade", "0.2 is no burst")
+	T.eq(select(2, laneRead(0.7, 24.6, 9, { stunnedWithAlly = true })), "lane-burst", "stunned, the target's ally near")
+	-- Bex t=312: 926 from the Dire top T1 (range 700 + 300): a lost read there leaves.
+	T.eq(select(2, laneRead(0.73, 28.8, 12.3, { towerNear = true })), "lane-tower", "near their tower")
+	T.eq(select(2, laneRead(0.73, 28.8, 12.3, { towerOnUs = true })), "lane-tower", "under their tower")
+	-- A won or even read under their tower in lane is still no verdict, and outside the lane as before.
+	T.eq(select(2, laneRead(0.9, 5, 12, { towerOnUs = true })), "tower", "won read under the tower")
+	T.eq(
+		select(
+			2,
+			R.Verdict({
+				enemiesNear = 1,
+				towerOnUs = true,
+				myHealth = 500,
+				enemyHealth = 2000,
+				myDps = 100,
+				enemyDps = 100,
+			})
+		),
+		"tower",
+		"after the lane"
+	)
+	-- The new leaves are lifted like the other lane dangers.
+	for _, leaveWhy in ipairs({ "lane-meas", "lane-no-wave", "lane-burst", "lane-tower" }) do
+		T.eq((R.LeaveLift({ verdict = "leave", why = leaveWhy, now = 300, hp = 0.5 })), 0.96, leaveWhy .. " lifted")
+	end
+end)
+
+T.test("duel: game 186 HP drop over the last 3 s", function()
+	local R = rules()
+	local samples = {}
+	T.near(R.SampleHpDrop(samples, 313, 0.73), 0, 0.001, "first sample")
+	T.near(R.SampleHpDrop(samples, 314, 0.55), 0.18, 0.001)
+	T.near(R.SampleHpDrop(samples, 315, 0.32), 0.41, 0.001, "Bex 0.73 -> 0.32")
+	T.near(R.SampleHpDrop(samples, 316.5, 0.30), 0.25, 0.001, "the 313 sample is gone")
+	T.ok(#samples <= 4, "old samples dropped")
+	T.near(R.SampleHpDrop(samples, 316.6, 0.30), 0.25, 0.001, "no sample inside 0.25 s")
+end)
+
+T.test("duel: game 186 edge spot never inside their tower range", function()
+	local src = T.read("bots/lib/systems/lane_duel_edge.lua")
+	T.ok(string.find(src, "X.SpotNearEnemyTower(bot, spot)", 1, true) ~= nil, "the edge step checks the tower")
+	T.ok(string.find(src, "DuelRules.LANE_TOWER_PAD", 1, true) ~= nil, "same pad as the leave")
+	local R = rules()
+	T.eq(R.LaneEdge(true, "lane-burst", 20, 12, 0.5), true, "a held edge stays through a lane leave read")
+end)

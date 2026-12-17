@@ -126,6 +126,77 @@ function DuelRules.LaneDanger(hp, toDie, others)
 	return nil
 end
 
+-- Game 186 fix (#330): four more lane-trade leaves. Two laning deaths that game came right after a
+-- `duel-lane-stay ... act=edge` line:
+--   Sniper 8:19 mid: t=493 our wave was gone (`no-wave-back wave=none ours=0`), t=496 `duel-lane-stay hp=0.42
+--   toDie=7.2 toDieMeas=3.1 act=edge` (the stay read the estimate, not the measured 3.1 s), left at 0.26, dead at t=499;
+--   HP 0.81 -> 0.06 in 6 s against MudBot's Sniper a level up and his creeps.
+--   Bex 5:21 top: t=312 `tower-exit ... dist=926 reach=868 tower=badguys_tower1_top`, t=313 `duel-lane-stay hp=0.73
+--   toDie=12.3 toDieMeas=20.4 act=edge` against Wraith King; 2 s later 0.32 (his stun and hits), dead at t=321.
+-- So a lost lane read (why=lane-trade) is a leave too when:
+--   lane-tower   an enemy tower within its attack range + LANE_TOWER_PAD of us (Bex: 926 against 700 + 300)
+--   lane-burst   our HP share fell LANE_BURST_DROP or more over the last LANE_BURST_SECONDS (Bex: 0.73 -> 0.32), or we
+--                are stunned while another enemy hero is within LANE_STUN_ALLY_RADIUS of the target
+--   lane-meas    the measured time to die (toDieMeas, the HP really lost over ~2 s) is under LANE_DANGER_SECONDS while
+--                our HP share is under LANE_MEAS_HP (Sniper: 3.1 s at 0.42; the estimate read 7.2)
+--   lane-no-wave no lane creep of ours within LANE_WAVE_RADIUS (Sniper t=493: ours=0)
+-- s: { hp, toDieMeas, towerNear, hpDrop, stunnedWithAlly, ourCreeps (nil: not counted) }. Returns the why or nil.
+-- The values are choices, not game data (the tower range is read from the tower).
+DuelRules.LANE_TOWER_PAD = 300
+DuelRules.LANE_BURST_DROP = 0.25
+DuelRules.LANE_BURST_SECONDS = 3
+DuelRules.LANE_STUN_ALLY_RADIUS = 900
+DuelRules.LANE_MEAS_HP = 0.75
+DuelRules.LANE_WAVE_RADIUS = 1200
+DuelRules.LANE_LEAVES = {
+	["lane-dying"] = true,
+	["lane-low"] = true,
+	["lane-outnumbered"] = true,
+	["lane-tower"] = true,
+	["lane-burst"] = true,
+	["lane-meas"] = true,
+	["lane-no-wave"] = true,
+}
+function DuelRules.LaneLeave(s)
+	if s.towerNear then
+		return "lane-tower"
+	end
+	if (s.hpDrop or 0) >= DuelRules.LANE_BURST_DROP or s.stunnedWithAlly then
+		return "lane-burst"
+	end
+	if
+		s.toDieMeas ~= nil
+		and s.toDieMeas > 0
+		and s.toDieMeas < DuelRules.LANE_DANGER_SECONDS
+		and (s.hp or 1) < DuelRules.LANE_MEAS_HP
+	then
+		return "lane-meas"
+	end
+	if s.ourCreeps ~= nil and s.ourCreeps <= 0 then
+		return "lane-no-wave"
+	end
+	return nil
+end
+
+-- The HP share lost over the last LANE_BURST_SECONDS: samples { t, hp } kept on the bot (one every 0.25 s at most,
+-- older than LANE_BURST_SECONDS dropped). Returns the highest sampled share minus the current one (0 when none).
+function DuelRules.SampleHpDrop(samples, now, hp)
+	local last = samples[#samples]
+	if last == nil or now - last.t >= 0.25 then
+		samples[#samples + 1] = { t = now, hp = hp }
+	end
+	while samples[1] ~= nil and now - samples[1].t > DuelRules.LANE_BURST_SECONDS do
+		table.remove(samples, 1)
+	end
+	local top = hp
+	for _, sample in ipairs(samples) do
+		if sample.hp > top then
+			top = sample.hp
+		end
+	end
+	return top - hp
+end
+
 -- Measured damage (#325, games 114-115, build 100b45d). The estimates (GetEstimatedDamageToTarget over 3s, per bot)
 -- miss what a lone hero does to a team that hits him: game 114 t=2268-2274, five Dire bots read
 -- `duel-take why=team-wins target=bristleback toKill=4.6-7.1 toDie=7.3-15.3`, and Windrunner, Outworld Destroyer,
@@ -237,14 +308,17 @@ end
 -- stage, DuelRules.InLane), laneOthers (in the laning stage: other enemy heroes within LANE_SECOND_RADIUS),
 -- toDieMeas / teamDpsMeas (measured, see MEAS_DYING_SECONDS above; nil when unknown), myAtk / teamAtk (attack damage
 -- per second against the target, the bot's and the fighting team's with the bot's; nil when unknown: the old read,
--- DuelRules.ToKill) }.
+-- DuelRules.ToKill), and in the laning stage (game 186 fix, DuelRules.LaneLeave): towerNear, hpDrop, stunnedWithAlly,
+-- ourCreeps }.
 -- Returns verdict ("take" | "leave" | nil), why, timeToKill, timeToDie (both after the measured caps), and the burst
 -- and attack rate the toKill used (nil when the attack rate is unknown).
 function DuelRules.Verdict(s)
 	if (s.enemiesNear or 0) ~= 1 then
 		return nil, "not-1v1"
 	end
-	if s.towerOnUs then
+	-- In the laning stage a lost read under the tower is a leave (game 186 fix, DuelRules.LaneLeave why=lane-tower):
+	-- the read goes on below; any other read there gives no verdict, as before.
+	if s.towerOnUs and not s.laning then
 		return nil, "tower"
 	end
 	local team = (s.allies or 1) >= 2
@@ -265,6 +339,9 @@ function DuelRules.Verdict(s)
 	local toDie = (s.myHealth or 0) / math.max(1, s.enemyDps or 0)
 	if toDieMeas ~= nil and toDieMeas < toDie then
 		toDie = toDieMeas
+	end
+	if s.towerOnUs and not (toDie < toKill and not teamRead) then
+		return nil, "tower", toKill, toDie, burst, killAtk
 	end
 	if toKill <= toDie * DuelRules.TAKE_MARGIN then
 		return "take", team and "team-wins" or "wins", toKill, toDie, burst, killAtk
@@ -289,6 +366,18 @@ function DuelRules.Verdict(s)
 		end
 		if s.laning then
 			local danger = DuelRules.LaneDanger(s.hp, toDie, s.laneOthers)
+				or DuelRules.LaneLeave({
+					hp = s.hp,
+					toDieMeas = s.toDieMeas,
+					towerNear = s.towerOnUs or s.towerNear,
+					hpDrop = s.hpDrop,
+					stunnedWithAlly = s.stunnedWithAlly,
+					ourCreeps = s.ourCreeps,
+				})
+			-- The time to die read out (the edge, the logs): the measured one when it is shorter (game 186 fix).
+			if s.toDieMeas ~= nil and s.toDieMeas > 0 and s.toDieMeas < toDie then
+				toDie = s.toDieMeas
+			end
 			if danger == nil then
 				return nil, "lane-trade", toKill, toDie, burst, killAtk
 			end
@@ -447,12 +536,7 @@ function DuelRules.LeaveLift(s)
 		return nil, nil, nil
 	end
 	if s.verdict == "leave" then
-		if
-			DuelRules.DYING_LEAVES[s.why]
-			or s.why == "lane-dying"
-			or s.why == "lane-low"
-			or s.why == "lane-outnumbered"
-		then
+		if DuelRules.DYING_LEAVES[s.why] or DuelRules.LANE_LEAVES[s.why] then
 			untilAt = s.now + DuelRules.LEAVE_KEEP
 			highUntil = untilAt
 		elseif (s.now or 0) < DuelRules.LANING_SECONDS then
@@ -596,6 +680,11 @@ function DuelRules.Read(bot)
 		bot._duelHeld = nil
 		return nil, nil
 	end
+	-- The HP share lost over the last LANE_BURST_SECONDS (game 186 fix, lane-burst): sampled before the no-read return
+	-- below, so the samples from before the first hero hit are there.
+	bot._duelLaneHpSamples = bot._duelLaneHpSamples or {}
+	local hpDrop =
+		DuelRules.SampleHpDrop(bot._duelLaneHpSamples, now, bot:GetHealth() / math.max(1, bot:GetMaxHealth()))
 	local heroHit = bot:WasRecentlyDamagedByAnyHero(2.0)
 	-- Not hit and nothing held: no read (the enemy list below is only needed for a held verdict's gap).
 	if not heroHit and bot._duelHeld == nil then
@@ -608,10 +697,18 @@ function DuelRules.Read(bot)
 		end
 	end
 	local target = enemies[1]
-	local towerOnUs = false
-	for _, tower in ipairs(bot:GetNearbyTowers(900, true) or {}) do
+	-- towerOnUs: an enemy tower within 900. towerNear (game 186 fix, lane-tower): within its attack range +
+	-- LANE_TOWER_PAD.
+	local towerOnUs, towerNear = false, false
+	for _, tower in ipairs(bot:GetNearbyTowers(1100, true) or {}) do
 		if tower ~= nil and not tower:IsNull() and tower:IsAlive() then
-			towerOnUs = true
+			local dist = GetUnitToUnitDistance(bot, tower)
+			if dist <= 900 then
+				towerOnUs = true
+			end
+			if dist <= (tower:GetAttackRange() or 700) + DuelRules.LANE_TOWER_PAD then
+				towerNear = true
+			end
 		end
 	end
 	local hp = bot:GetHealth() / math.max(1, bot:GetMaxHealth())
@@ -789,9 +886,12 @@ function DuelRules.Read(bot)
 	local targetHealth, teamDpsMeas = SampleTarget(bot, target, now)
 	-- In the laning stage: the other enemy heroes within LANE_SECOND_RADIUS (the second laner just outside RADIUS;
 	-- game 110, DuelRules.LaneDanger why=lane-outnumbered). Only seen heroes: an unseen one is not listed.
-	local laneOthers = nil
+	-- Game 186 fix (DuelRules.LaneLeave): ourCreeps = our lane creeps within LANE_WAVE_RADIUS; stunnedWithAlly = we
+	-- are stunned and another enemy hero is within LANE_STUN_ALLY_RADIUS of the target.
+	local laneOthers, ourCreeps, stunnedWithAlly = nil, nil, false
 	if laneBy ~= nil then
 		laneOthers = 0
+		local stunned = bot:IsStunned()
 		for _, enemy in ipairs(bot:GetNearbyHeroes(DuelRules.LANE_SECOND_RADIUS, true, BOT_MODE_NONE) or {}) do
 			if
 				enemy ~= nil
@@ -801,14 +901,22 @@ function DuelRules.Read(bot)
 				and not SameHero(enemy, target)
 			then
 				laneOthers = laneOthers + 1
+				if stunned and GetUnitToUnitDistance(enemy, target) <= DuelRules.LANE_STUN_ALLY_RADIUS then
+					stunnedWithAlly = true
+				end
 			end
 		end
+		ourCreeps = #(bot:GetNearbyLaneCreeps(DuelRules.LANE_WAVE_RADIUS, false) or {})
 	end
 	local verdict, why, toKill, toDie, burst, atk = DuelRules.Verdict({
 		laning = laneBy ~= nil,
 		laneOthers = laneOthers,
 		enemiesNear = #enemies,
 		towerOnUs = towerOnUs,
+		towerNear = towerNear,
+		hpDrop = hpDrop,
+		stunnedWithAlly = stunnedWithAlly,
+		ourCreeps = ourCreeps,
 		myHealth = bot:GetHealth(),
 		enemyHealth = targetHealth,
 		myDps = myDps,
@@ -904,6 +1012,36 @@ function DuelRules.Read(bot)
 				burst or -1,
 				atk or -1,
 				edge and "edge" or "stay"
+			)
+		)
+	end
+	-- Game 186 fix: a lost lane read that LaneLeave turned into a leave, every 3s per bot.
+	-- [SHy-FIGHT] t= <hero> duel-lane-leave why=meas|no-wave|burst|tower target= hp= toKill= toDie= toDieMeas= drop=
+	-- creeps= tower= stun=
+	local laneLeaveWhy = verdict == "leave" and string.match(why or "", "^lane%-(.+)$") or nil
+	if
+		laneLeaveWhy ~= nil
+		and (laneLeaveWhy == "meas" or laneLeaveWhy == "no-wave" or laneLeaveWhy == "burst" or laneLeaveWhy == "tower")
+		and now >= (bot._duelLaneLeaveLogAt or -999)
+	then
+		bot._duelLaneLeaveLogAt = now + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-FIGHT] t=%.0f %s duel-lane-leave why=%s target=%s hp=%.2f toKill=%.1f toDie=%.1f toDieMeas=%.1f drop=%.2f creeps=%s tower=%s stun=%s kept=%s",
+				now,
+				Short(bot),
+				laneLeaveWhy,
+				Short(target),
+				hp,
+				toKill or -1,
+				toDie or -1,
+				toDieMeas or -1,
+				hpDrop,
+				tostring(ourCreeps or "-"),
+				tostring(towerNear),
+				tostring(stunnedWithAlly),
+				tostring(kept or "-")
 			)
 		)
 	end
@@ -1074,7 +1212,7 @@ function DuelRules.LaneEdge(prevActive, why, toKill, toDie, hp)
 		return true
 	end
 	if prevActive and (hp or 1) < DuelRules.EDGE_HP then
-		return why == "lane-trade" or why == "lane-dying" or why == "lane-low" or why == "lane-outnumbered"
+		return why == "lane-trade" or DuelRules.LANE_LEAVES[why] == true
 	end
 	return false
 end

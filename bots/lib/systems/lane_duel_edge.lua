@@ -25,6 +25,19 @@ local function SureCreepInRange(bot)
 	return false
 end
 
+-- Is spot within an enemy tower's attack range + DuelRules.LANE_TOWER_PAD (game 186 fix)?
+function X.SpotNearEnemyTower(bot, spot)
+	for _, tower in ipairs(bot:GetNearbyTowers(1600, true) or {}) do
+		if
+			Fu.IsValidBuilding(tower)
+			and GetUnitToLocationDistance(tower, spot) <= (tower:GetAttackRange() or 700) + DuelRules.LANE_TOWER_PAD
+		then
+			return true
+		end
+	end
+	return false
+end
+
 -- Returns true when it ordered the step out (the laning Think then ends for this frame).
 function X.Apply(bot)
 	local edge = bot._laneEdge
@@ -44,6 +57,13 @@ function X.Apply(bot)
 	local away = bot:GetLocation() - from
 	local length = math.max(1, math.sqrt(away.x * away.x + away.y * away.y))
 	local spot = from + Vector(away.x / length, away.y / length, 0) * (reach + 50)
+	-- Game 186 fix: no edge spot within an enemy tower's attack range + LANE_TOWER_PAD (Bex 5:21 stood 926 from the Dire
+	-- top T1 in an edge stay and died there); step toward our fountain instead.
+	if X.SpotNearEnemyTower(bot, spot) then
+		local home = Fu.GetTeamFountain() - bot:GetLocation()
+		local homeLength = math.max(1, math.sqrt(home.x * home.x + home.y * home.y))
+		spot = bot:GetLocation() + Vector(home.x / homeLength, home.y / homeLength, 0) * 400
+	end
 	bot:Action_MoveToLocation(spot)
 	if DotaTime() >= (bot._duelEdgeLogAt or -999) then
 		bot._duelEdgeLogAt = DotaTime() + 3
