@@ -106,16 +106,16 @@ LastHitRules.KIND_VALUE = { flag = 4, siege = 3, ranged = 2, melee = 1 }
 -- says his spread is +-1 around the 63 average, so the read is the half spread. At 1:42 he cancelled a swing on a 64 HP
 -- (predicted) creep with hit=62; the real low roll is 64. A sane positive read is now used as it is, below 3 too; 0 or
 -- unread keeps the old 3.
-LastHitRules.LOW_ROLL_MIN = 3
-LastHitRules.VARIANCE_SANE = 0.25
-function LastHitRules.LowRoll(attackDamage, variance)
-	if type(variance) ~= "number" or variance < 0 or variance > (attackDamage or 0) * LastHitRules.VARIANCE_SANE then
-		return LastHitRules.LOW_ROLL_MIN
-	end
-	if variance == 0 then
-		return LastHitRules.LOW_ROLL_MIN
-	end
-	return variance
+-- Live game 185 (maintainer: "my request to calculate based on lowest attack damage make him more hesitate to last hit,
+-- and be late because enemy sniper would deny first. let's revert?"): the low roll is now a flat 1 for every hero, the
+-- average roll less a rounding margin. Sniper reads variance=3 (datafeed hero_id=35: damage 40-46), so the old 3 and the
+-- variance gave the same hit; the margin itself was the hesitation: game 185 0:57 cancel predicted=44 hit=43 why=survives
+-- on a swing whose average (46) kills, and his first minute had cancelled=10 cancel-lost=4. A swing the average roll
+-- kills is now taken: a low roll misses it now and then, while a cancel gives the creep to the enemy's deny.
+-- The arguments stay for the callers and the dmg-read line.
+LastHitRules.LOW_ROLL = 1
+function LastHitRules.LowRoll(_attackDamage, _variance)
+	return LastHitRules.LOW_ROLL
 end
 
 function LastHitRules.CreepKind(unitName)
