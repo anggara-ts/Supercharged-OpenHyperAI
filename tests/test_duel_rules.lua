@@ -430,25 +430,42 @@ T.test("duel: measured HP loss caps toDie and the team's damage (games 114-115, 
 	T.eq(select(2, R.Verdict(riki)), "team", "Riki t=1715: no verdict (nothing measured)")
 end)
 
-T.test("duel: the measured values are not used in the laning stage (game 106 decision)", function()
-	local R = rules()
-	-- The Huskar lane trades of game 106, with a nuke in the last 2s (measured toDie 1.5s): still lane trades.
-	for _, read in ipairs({ { 372, 0.90, 32.5, 19.2 }, { 440, 0.91, 32.9, 22.6 }, { 494, 0.46, 16.8, 7.1 } }) do
-		local verdict, why = R.Verdict({
+T.test(
+	"duel: the measured values are not used in the laning stage above 75% HP (game 106 decision, game 186)",
+	function()
+		local R = rules()
+		-- The Huskar lane trades of game 106 at 90% HP, with a nuke in the last 2s (measured toDie 1.5s): still lane
+		-- trades. Game 186 fix: under LANE_MEAS_HP (0.75) the measured time counts (DuelRules.LaneLeave why=lane-meas), so
+		-- the t=494 read at 46% HP is a leave now.
+		local t494 = R.Verdict({
 			enemiesNear = 1,
-			myHealth = read[4] * 100,
-			enemyHealth = read[3] * 100,
+			myHealth = 710,
+			enemyHealth = 1680,
 			myDps = 100,
 			enemyDps = 100,
-			hp = read[2],
+			hp = 0.46,
 			laning = true,
 			toDieMeas = 1.5,
 			teamDpsMeas = 10,
 		})
-		T.eq(verdict, nil, "t=" .. read[1] .. ": no leave in lane")
-		T.eq(why, "lane-trade", "t=" .. read[1])
+		T.eq(t494, "leave", "t=494 at 46% HP: a leave since game 186")
+		for _, read in ipairs({ { 372, 0.90, 32.5, 19.2 }, { 440, 0.91, 32.9, 22.6 } }) do
+			local verdict, why = R.Verdict({
+				enemiesNear = 1,
+				myHealth = read[4] * 100,
+				enemyHealth = read[3] * 100,
+				myDps = 100,
+				enemyDps = 100,
+				hp = read[2],
+				laning = true,
+				toDieMeas = 1.5,
+				teamDpsMeas = 10,
+			})
+			T.eq(verdict, nil, "t=" .. read[1] .. ": no leave in lane")
+			T.eq(why, "lane-trade", "t=" .. read[1])
+		end
 	end
-end)
+)
 
 T.test("duel: a measured leave ends a held take and is lifted over attack (games 114-115)", function()
 	local R = rules()
