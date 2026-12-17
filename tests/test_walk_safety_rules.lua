@@ -199,3 +199,26 @@ T.test("walk safety: the game 185 spawn contests (5:20 goes, 6:00 does not)", fu
 	T.eq(R.LotusBlock({ hp = 0.9, ours = 3, theirs = 2, contest = "contest-outnumbered" }), "contest-outnumbered")
 	T.eq(R.LotusBlock({ hp = 0.9, ours = 7, theirs = 2 }), nil, "5:20: wave pushed, nothing blocks")
 end)
+
+T.test(
+	"walk safety rules: a new push-near check-in asks the lotus walk checks with a margin (#472, game 189)",
+	function()
+		local R = rules()
+		local strict = { hpMargin = R.STRICT_HP_MARGIN, waveMargin = R.STRICT_WAVE_MARGIN }
+		-- The walk stops under 0.6 HP; a new check-in needs 0.7 (game 189: Lion checked in at t=735 and his walk stopped at 0.57 HP, t=744).
+		T.eq(R.LotusBlock({ hp = 0.65, ours = 4, theirs = 2 }), nil, "a walk under way at 0.65")
+		T.eq(
+			R.LotusBlock({ hp = 0.65, ours = 4, theirs = 2, hpMargin = strict.hpMargin }),
+			"hp",
+			"a new check-in at 0.65"
+		)
+		-- An even wave lets a walk go on, but a new check-in waits for ours to lead by one.
+		T.eq(R.LotusBlock({ hp = 0.9, ours = 4, theirs = 4 }), nil, "even wave, walk under way")
+		T.eq(
+			R.LotusBlock({ hp = 0.9, ours = 4, theirs = 4, waveMargin = strict.waveMargin }),
+			"wave",
+			"even wave, new check-in"
+		)
+		T.eq(R.LotusBlock({ hp = 0.9, ours = 5, theirs = 4, waveMargin = strict.waveMargin }), nil, "ours lead by one")
+	end
+)

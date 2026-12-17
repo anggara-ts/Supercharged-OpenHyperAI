@@ -8504,7 +8504,7 @@ do
 			pcall(
 				print,
 				string.format(
-					"[SHy-TP] t=%.0f %s tp-hold why=%s reason=%s mode=%s enemies=%d allies=%d to=%.0f,%.0f",
+					"[SHy-TP] t=%.0f %s tp-hold why=%s reason=%s mode=%s enemies=%d allies=%d to=%.0f,%.0f alive=%s",
 					DotaTime(),
 					(string.gsub(botName, "npc_dota_hero_", "")),
 					why,
@@ -8513,7 +8513,13 @@ do
 					enemies,
 					allies,
 					target.x,
-					target.y
+					target.y,
+					-- alive= the enemy heroes alive when a base siege holds it (#405: defend.lua clears one under 3).
+					why == "base-siege"
+							and Fu.Utils.GameStates ~= nil
+							and Fu.Utils.GameStates.baseSiege ~= nil
+							and tostring(Fu.Utils.GameStates.baseSiege.alive)
+						or "-"
 				)
 			)
 		end

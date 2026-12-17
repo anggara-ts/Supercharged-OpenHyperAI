@@ -44,12 +44,46 @@ LanePullRules.LOTUS_LEAD = 15
 LanePullRules.LOTUS_AFTER = 10
 LanePullRules.STACK_YIELD_FROM = 35
 
--- Which task the support's wave is for: "lotus", "stack" or "pull".
+-- Lotus first (#32, maintainer, live game 183 7:20: "creep wave pushed far. CM/WK did not take lotus but CM correctly
+-- coming to small creep camp to pull. they could take lotus first"). In the laning phase the lotus mode looked at a pool
+-- only up to 45 s after its spawn (map_objectives.lua nearSpawn); its pass-by (any time) ran only after the laning
+-- phase. So a lotus left in the pool after a contest was never walked for again: game 183 had no [SHy-LOTUS] line for
+-- Crystal Maiden or Wraith King from the 6:06 give-up (why=outside, poolFoes=2) to 7:50, while our wave sat at the Dire
+-- T1 and Crystal Maiden went to pull at 7:26. The lotus count cannot be read (MapObjectives.LotusCountOnUnit is nil), so
+-- the trip is a look; a stand that ends (a take, or nothing to take: LotusPluckStalled) marks the pool checked for the
+-- team (LotusCheckedThisMark) until the next spawn. While our wave is at their T1 (PUSHED_DIST) nothing is lost in
+-- lane, so in the laning phase the lotus mode runs its pass-by for a hero whose lane is pushed (map_objectives.lua
+-- "pushed-look"), with the walk safety checks (walk_safety.lua LotusBlock) the other walks have. Not while this hero
+-- runs a pull (a pull already leading neutrals is not dropped).
+-- f: { pushed, poolDist, poolFoes (enemy heroes within 1600 of the pool), checked, pulling }. Returns ok, why.
+LanePullRules.PUSHED_LOOK_RANGE = 2500
+
+function LanePullRules.PushedLook(f)
+	if not f.pushed then
+		return false, "not-pushed"
+	end
+	if f.pulling then
+		return false, "pulling"
+	end
+	if f.poolDist == nil or f.poolDist > LanePullRules.PUSHED_LOOK_RANGE then
+		return false, "far"
+	end
+	if (f.poolFoes or 0) > 0 then
+		return false, "pool-foes"
+	end
+	if f.checked then
+		return false, "checked"
+	end
+	return true, "ok"
+end
+
+-- Which task the support's wave is for: "lotus", "lotus-first", "stack" or "pull".
 --   f.time            DotaTime()
 --   f.lotusInterval   seconds between lotus marks (MapObjectives.LotusInterval)
 --   f.toLotusMark     seconds to the next lotus mark
 --   f.lotusInReach    a lotus pool is within the lotus mode's walk for this bot
 --   f.lastStackAt     DotaTime() of this bot's last stack start (nil: none)
+--   f.lotusFirst      the lotus mode is on a pushed-lane look for this bot (PushedLook): the pull waits for it
 function LanePullRules.Schedule(f)
 	local interval = f.lotusInterval or 180
 	if f.lotusInReach and f.toLotusMark ~= nil then
@@ -58,6 +92,9 @@ function LanePullRules.Schedule(f)
 		if f.toLotusMark <= LanePullRules.LOTUS_LEAD or (afterFirst and sinceMark <= LanePullRules.LOTUS_AFTER) then
 			return "lotus"
 		end
+	end
+	if f.lotusFirst then
+		return "lotus-first"
 	end
 	if f.time >= StackRules.START_TIME and f.time < StackRules.END_TIME then
 		local gapOk = f.lastStackAt == nil
