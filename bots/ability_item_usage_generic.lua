@@ -12985,6 +12985,9 @@ function Usage.ProbeHiddenItems()
 	)
 end
 function Usage.DumpBotApi()
+	-- [SHy-API] hull-radius: once per team after 0:05 (#348), the engine's radius per hull type. Called here, before
+	-- the Radiant-only dump gate, so both teams run it (it returns at once after its line).
+	pcall(require(GetScriptDirectory() .. "/lib/systems/global_overrides").ProbeHullRadius)
 	if _G.OHA_API_DUMPED or GetTeam() ~= TEAM_RADIANT then
 		return
 	end
@@ -13357,8 +13360,6 @@ function ItemUsageThink()
 	pcall(Usage.TrackTeleportJump)
 	pcall(Usage.WatchStillUnderHit)
 	pcall(Usage.WatchArrivals)
-	-- [SHy-API] hull-radius: once per team after 0:05 (#348), the engine's radius per hull type.
-	pcall(require(GetScriptDirectory() .. "/lib/systems/global_overrides").ProbeHullRadius)
 	pcall(Usage.DumpBotApi)
 	pcall(Usage.DumpHeroAbilities)
 	pcall(Usage.ProbeHiddenItems)
