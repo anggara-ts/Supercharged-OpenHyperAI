@@ -8643,6 +8643,191 @@ end
 -- gets here: Usage.TpGatesClosed already closes the TP rule while rooted.
 -- [SHy-TP] t= <hero> tp-skip why=dies|burst|roshan|tower reason= ttd= hp= rate= channel= [hitting= burst= regen=]
 -- [roshanDist= roshanOnBot=], at most every 2s.
+-- Game 185 fix: the input of TpHoldRules.ReachPlan. Enemy heroes in sight within REACH_SCAN (speed, attack range and one
+-- attack's damage read from the unit, kept per player for when he goes into the fog) and those seen in the last
+-- REACH_UNSEEN seconds at their last-seen spot. held: the time left of a root or stun of ours on him (REACH_DISABLES).
+-- safeIn: seconds to walk to our nearest standing tower (into its 600 cover) or to an ally hero. disable: her own ready
+-- root or stun (name, ability, duration from its special value, cast range, cast point), nil when none.
+-- Spell ranges of the chasers are not read (spellRange 0): an enemy ability's cast range from the API is unverified.
+function Usage.TpReachInput(TpHoldRules, chan)
+	local scan = 3000
+	local seenCache = bot._tpChaserSeen or {}
+	bot._tpChaserSeen = seenCache
+	local chasers, visible = {}, {}
+	local disable = nil
+	for name, data in pairs(TpHoldRules.REACH_DISABLES) do
+		local ability = bot:GetAbilityByName(name)
+		if ability ~= nil and not ability:IsNull() and ability:GetLevel() > 0 and ability:IsFullyCastable() then
+			disable = {
+				name = name,
+				ability = ability,
+				duration = ability:GetSpecialValueFloat(data.key) or 0,
+				range = ability:GetCastRange() or 0,
+				castPoint = ability:GetCastPoint() or 0,
+			}
+			break
+		end
+	end
+	for _, enemy in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}) do
+		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+			local dist = GetUnitToUnitDistance(bot, enemy)
+			local name = string.gsub(enemy:GetUnitName(), "npc_dota_hero_", "")
+			local entry = {
+				name = name,
+				speed = enemy:GetCurrentMovementSpeed(),
+				range = enemy:GetAttackRange(),
+				hit = enemy:GetAttackDamage(),
+			}
+			local okPid, pid = pcall(function()
+				return enemy:GetPlayerID()
+			end)
+			if okPid and pid ~= nil then
+				visible[pid] = true
+				seenCache[pid] = entry
+			end
+			if dist <= scan then
+				local held = 0
+				for _, data in pairs(TpHoldRules.REACH_DISABLES) do
+					held = math.max(held, Fu.GetModifierTime(enemy, data.modifier) or 0)
+				end
+				chasers[#chasers + 1] = {
+					name = name,
+					unit = enemy,
+					dist = dist,
+					speed = entry.speed,
+					range = entry.range,
+					hit = entry.hit,
+					held = held,
+					unseen = 0,
+					spellRange = 0,
+					canDisable = Fu.CanCastOnNonMagicImmune(enemy) and Fu.CanCastOnTargetAdvanced(enemy),
+				}
+			end
+		end
+	end
+	for _, pid in pairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+		if not visible[pid] and IsHeroAlive(pid) then
+			local okInfo, info = pcall(GetHeroLastSeenInfo, pid)
+			local seen = okInfo and info ~= nil and info[1] or nil
+			if seen ~= nil and seen.location ~= nil and (seen.time_since_seen or 999) <= TpHoldRules.REACH_UNSEEN then
+				local dist = GetUnitToLocationDistance(bot, seen.location)
+				if dist <= scan then
+					local known = seenCache[pid] or {}
+					chasers[#chasers + 1] = {
+						name = known.name or ("pid" .. tostring(pid)),
+						dist = dist,
+						speed = known.speed,
+						range = known.range,
+						hit = known.hit,
+						held = 0,
+						unseen = seen.time_since_seen or 0,
+						spellRange = 0,
+						canDisable = false,
+					}
+				end
+			end
+		end
+	end
+	local mySpeed = bot:GetCurrentMovementSpeed() or 0
+	local safeIn = nil
+	if mySpeed > 0 then
+		for towerId = TOWER_TOP_1, TOWER_BASE_2 do
+			local tower = GetTower(GetTeam(), towerId)
+			if tower ~= nil and tower:IsAlive() then
+				local walk = math.max(0, GetUnitToUnitDistance(bot, tower) - 600) / mySpeed
+				if safeIn == nil or walk < safeIn then
+					safeIn = walk
+				end
+			end
+		end
+		for _, ally in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
+			if Fu.IsValidHero(ally) and ally ~= bot and not Fu.IsSuspiciousIllusion(ally) then
+				local allyDist = GetUnitToUnitDistance(bot, ally)
+				if allyDist <= scan then
+					local walk = math.max(0, allyDist - 300) / mySpeed
+					if safeIn == nil or walk < safeIn then
+						safeIn = walk
+					end
+				end
+			end
+		end
+	end
+	return {
+		chan = chan,
+		hpShare = Fu.GetHP(bot),
+		hp = bot:GetHealth(),
+		mySpeed = mySpeed,
+		safeIn = safeIn,
+		disable = disable,
+		chasers = chasers,
+	}
+end
+-- Game 185 fix: a retreat TP's channel (stamped by the TP wrapper when it lets a retreat TP go). Every 0.2s while she
+-- channels, the reach plan is read again with the channel left; when a chaser can now reach her before it ends and
+-- walking keeps her alive (plan=walk: as fast as him, or she gets to our tower or an ally first), the TP is cancelled
+-- (Action_ClearActions, then a move toward our fountain). Otherwise the channel goes on. A move order alone did not
+-- end a bot's TP in the team-fight cancel (5 of 5 `tp-cancel-result stopped=no`), so this one clears the actions
+-- first; tp-cancel-result says whether it worked. [SHy-TP] tp-cancel why=reach ..., then tp-cancel-result.
+function Usage.WatchRetreatTp()
+	local stampAt = bot._retreatTpAt
+	if stampAt == nil then
+		return
+	end
+	local now = DotaTime()
+	if bot._retreatTpCancelAt ~= nil then
+		if now - bot._retreatTpCancelAt >= 0.5 or now < bot._retreatTpCancelAt then
+			pcall(
+				print,
+				string.format(
+					"[SHy-TP] t=%.0f %s tp-cancel-result why=reach stopped=%s after=%.1f hp=%.2f",
+					now,
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					bot:HasModifier("modifier_teleporting") and "no" or "yes",
+					now - bot._retreatTpCancelAt,
+					Fu.GetHP(bot)
+				)
+			)
+			bot._retreatTpAt, bot._retreatTpCancelAt = nil, nil
+		end
+		return
+	end
+	local TpHoldRules = require(GetScriptDirectory() .. "/lib/systems/tp_hold_rules")
+	if now < stampAt or now - stampAt > TpHoldRules.TP_CHANNEL + 2 or not bot:IsAlive() then
+		bot._retreatTpAt = nil
+		return
+	end
+	if not bot:HasModifier("modifier_teleporting") or now < (bot._retreatTpCheckAt or -999) then
+		return
+	end
+	bot._retreatTpCheckAt = now + 0.2
+	local left = Fu.GetModifierTime(bot, "modifier_teleporting") or 0
+	local input = Usage.TpReachInput(TpHoldRules, left)
+	local plan = TpHoldRules.ReachPlan(input)
+	if plan == nil or plan.plan ~= "walk" then
+		return
+	end
+	local here = bot:GetLocation()
+	local home = Fu.GetTeamFountain()
+	bot:Action_ClearActions(true)
+	bot:Action_MoveToLocation(here + (home - here):Normalized() * 300)
+	bot._retreatTpCancelAt = now
+	pcall(
+		print,
+		string.format(
+			"[SHy-TP] t=%.0f %s tp-cancel why=reach hero=%s dist=%.0f reach=%.1f left=%.1f speed=%.0f/%.0f walk=%s hp=%.2f",
+			now,
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			tostring(plan.chaser.name),
+			plan.chaser.dist or -1,
+			plan.reach or -1,
+			left,
+			plan.chaser.speed or -1,
+			input.mySpeed or -1,
+			tostring(plan.walk),
+			Fu.GetHP(bot)
+		)
+	)
+end
 do
 	local tpRuleDies = Usage.ConsiderItemDesire["item_tpscroll"]
 	Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
@@ -8753,36 +8938,46 @@ do
 				burstLine = string.format(" hitting=%d burst=%.0f regen=%.1f", hitting, burst, regen)
 			end
 		end
-		-- Game 185 fix (TpHoldRules.DiesLow): a TP at a sliver of HP with an enemy hero near, or one the current
-		-- attackers' damage over the channel kills.
+		-- Game 185 fix (TpHoldRules.ReachPlan): no TP a chaser reaches during the channel; she walks instead, or roots him
+		-- first (plan=disable-tp), and keeps the scroll when nothing helps (plan=walk-caught).
 		if not dies then
-			local foesNear, incoming3 = 0, 0
-			for _, enemy in ipairs(bot:GetNearbyHeroes(TpHoldRules.DIES_LOW_RANGE, true, BOT_MODE_NONE) or {}) do
-				if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
-					foesNear = foesNear + 1
-					if enemy:GetAttackTarget() == bot or bot:WasRecentlyDamagedByHero(enemy, 2.0) then
-						incoming3 = incoming3
-							+ (enemy:GetEstimatedDamageToTarget(true, bot, channel, DAMAGE_TYPE_ALL) or 0)
-					end
-				end
+			local reachChan = channel
+			local okChan, itemChan = pcall(function()
+				return item:GetChannelTime()
+			end)
+			if okChan and type(itemChan) == "number" and itemChan > 0 then
+				reachChan = itemChan
 			end
-			for _, creep in ipairs(bot:GetNearbyCreeps(900, true) or {}) do
-				if Fu.IsValid(creep) and creep:GetAttackTarget() == bot then
-					incoming3 = incoming3
-						+ (creep:GetEstimatedDamageToTarget(true, bot, channel, DAMAGE_TYPE_PHYSICAL) or 0)
+			local input = Usage.TpReachInput(TpHoldRules, reachChan)
+			local plan = TpHoldRules.ReachPlan(input)
+			if plan ~= nil then
+				dies, skipWhy = true, "reach"
+				local chaser = plan.chaser
+				local cast = "-"
+				if plan.plan == "disable-tp" and input.disable ~= nil and Fu.IsValidHero(chaser.unit) then
+					bot:Action_UseAbilityOnEntity(input.disable.ability, chaser.unit)
+					cast = input.disable.name
 				end
-			end
-			if
-				TpHoldRules.DiesLow({ hpShare = Fu.GetHP(bot), hp = hpNow, foesNear = foesNear, incoming3 = incoming3 })
-			then
-				dies, skipWhy = true, "dies-low"
-				burstLine = string.format(" foes=%d incoming3=%.0f", foesNear, incoming3)
+				burstLine = string.format(
+					" hero=%s dist=%.0f reach=%.1f chan=%.1f speed=%.0f/%.0f walk=%s plan=%s cast=%s unseen=%.1f",
+					tostring(chaser.name),
+					chaser.dist or -1,
+					plan.reach or -1,
+					reachChan,
+					chaser.speed or -1,
+					input.mySpeed or -1,
+					tostring(plan.walk),
+					plan.plan,
+					cast,
+					chaser.unseen or 0
+				)
 			end
 		end
 		if not dies then
+			bot._retreatTpAt = now
 			return desire, target, castType, castReason
 		end
-		if skipWhy == "dies" or skipWhy == "burst" or skipWhy == "dies-low" then
+		if skipWhy == "dies" or skipWhy == "burst" then
 			bot._tpDiesHoldUntil = now + TpHoldRules.DIES_HOLD
 		end
 		if now >= (bot._tpDiesLogAt or -999) then
@@ -14021,6 +14216,8 @@ function ItemUsageThink()
 	pcall(Usage.DumpHeroAbilities)
 	-- #328 (game 105 fix): a team-fight TP's channel into a lost fight is cancelled.
 	pcall(Usage.WatchFightTp)
+	-- Game 185 fix: a retreat TP's channel that a chaser now reaches is cancelled when walking keeps her alive.
+	pcall(Usage.WatchRetreatTp)
 	pcall(Usage.ProbeHiddenItems)
 	-- [SHy-CURSE]: right-clicks on enemies under Winter's Curse (log only).
 	pcall(CurseLog.Watch, bot)

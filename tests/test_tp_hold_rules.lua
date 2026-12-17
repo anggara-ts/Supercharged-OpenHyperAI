@@ -549,23 +549,86 @@ T.test("tp hold: a dies skip holds 3s; a laning TP from one hero walks to the to
 end)
 
 T.test(
-	"retreat TP: no TP at a sliver of HP with an enemy hero near, or into the attackers' channel damage (game 185)",
+	"retreat TP: a chaser who reaches her in the channel means walk, root then TP, or keep walking (game 185)",
 	function()
 		local R = rules()
-		T.eq(
-			R.DiesLow({ hpShare = 0.03, hp = 20, foesNear = 2, incoming3 = 0 }),
-			true,
-			"game 185 6:13: CM at 3%, 2 foes"
+		-- Game 185 6:13: Mars 600-900 from Crystal Maiden at 310 speed, attack range 250 (the maintainer's numbers), CM at 3%.
+		local mars =
+			{ name = "mars", dist = 700, speed = 310, range = 250, hit = 60, held = 0, unseen = 0, canDisable = true }
+		local plan = R.ReachPlan({ chan = 3, hpShare = 0.03, hp = 20, mySpeed = 280, chasers = { mars } })
+		T.ok(plan ~= nil, "Mars reaches her in the channel: no TP")
+		T.near(
+			plan.reach,
+			(700 - 250 - 100) / 310,
+			0.01,
+			"reach = gap / his speed; her speed does not count in the channel"
 		)
-		T.eq(R.DiesLow({ hpShare = 0.03, hp = 20, foesNear = 0, incoming3 = 0 }), false, "nobody near: TP")
 		T.eq(
-			R.DiesLow({ hpShare = 0.3, hp = 200, foesNear = 1, incoming3 = 250 }),
-			true,
-			"the attackers kill her in the channel"
+			plan.plan,
+			"walk-caught",
+			"he is faster, nothing ready: she keeps walking and keeps the scroll (maintainer)"
 		)
-		T.eq(R.DiesLow({ hpShare = 0.3, hp = 200, foesNear = 1, incoming3 = 120 }), false, "she outlives the channel")
+		T.near(plan.catch, (700 - 350) / 30, 0.01, "caught walking after gap / (his speed - hers)")
+		-- He is faster and close, Frostbite ready (Valve datafeed: 600 range, 0.3 cast point, 1.5/2/2.5/3 s).
+		local frostbite = { name = "crystal_maiden_frostbite", duration = 2, range = 600, castPoint = 0.3 }
+		mars.dist = 600
+		plan =
+			R.ReachPlan({ chan = 3, hpShare = 0.03, hp = 20, mySpeed = 280, chasers = { mars }, disable = frostbite })
+		T.eq(
+			plan.plan,
+			"walk-caught",
+			"a 2 s root: 0.81 + 2 - 0.3 is under the 3.3 s channel, so it does not save the TP"
+		)
+		frostbite.duration = 3
+		plan =
+			R.ReachPlan({ chan = 3, hpShare = 0.03, hp = 20, mySpeed = 280, chasers = { mars }, disable = frostbite })
+		T.eq(plan.plan, "disable-tp", "a 3 s root covers the channel: Frostbite, then TP")
+		mars.canDisable = false
+		plan =
+			R.ReachPlan({ chan = 3, hpShare = 0.03, hp = 20, mySpeed = 280, chasers = { mars }, disable = frostbite })
+		T.eq(plan.plan, "walk-caught", "magic immune: no root")
+		mars.canDisable = true
+		mars.held = 2.7
+		T.eq(
+			R.ReachPlan({ chan = 3, hpShare = 0.03, hp = 20, mySpeed = 280, chasers = { mars } }),
+			nil,
+			"rooted: TP now"
+		)
+		mars.held = 0
+		-- She is faster: walking keeps the gap.
+		plan = R.ReachPlan({ chan = 3, hpShare = 0.03, hp = 20, mySpeed = 330, chasers = { mars } })
+		T.eq(plan.plan, "walk")
+		T.eq(plan.walk, "keep")
+		-- He is faster but our tower is closer than his catch: walk.
+		plan = R.ReachPlan({ chan = 3, hpShare = 0.03, hp = 20, mySpeed = 280, safeIn = 2, chasers = { mars } })
+		T.eq(plan.plan, "walk")
+		-- A chaser 2000 away: TP.
+		mars.dist = 2000
+		T.eq(
+			R.ReachPlan({ chan = 3, hpShare = 0.03, hp = 20, mySpeed = 280, chasers = { mars } }),
+			nil,
+			"2000 away: TP"
+		)
+		-- Healthy: one attack does not kill her, so a reachable hero does not stop the TP.
+		mars.dist = 700
+		T.eq(R.ReachPlan({ chan = 3, hpShare = 0.6, hp = 500, mySpeed = 280, chasers = { mars } }), nil, "60% HP: TP")
+		-- Fogged: counts 1 s after seen; not 2.5 s after and farther than 3 s of his speed; never 4 s after.
+		local lion = { name = "lion", dist = 800, speed = 300, range = 600, hit = 50, unseen = 1 }
+		T.ok(
+			R.ReachPlan({ chan = 3, hpShare = 0.03, hp = 20, mySpeed = 280, chasers = { lion } }) ~= nil,
+			"seen 1 s ago"
+		)
+		lion.dist, lion.unseen = 1000, 2.5
+		T.eq(
+			R.ReachPlan({ chan = 3, hpShare = 0.03, hp = 20, mySpeed = 280, chasers = { lion } }),
+			nil,
+			"lost in the fog"
+		)
+		lion.dist, lion.unseen = 600, 4
+		T.eq(R.ReachPlan({ chan = 3, hpShare = 0.03, hp = 20, mySpeed = 280, chasers = { lion } }), nil, "seen 4 s ago")
 		local src = T.read("bots/ability_item_usage_generic.lua")
-		T.ok(string.find(src, 'skipWhy = true, "dies-low"', 1, true) ~= nil, "the wrapper skips dies-low")
-		T.ok(string.find(src, 'or skipWhy == "dies-low" then', 1, true) ~= nil, "dies-low holds too")
+		T.ok(string.find(src, 'dies, skipWhy = true, "reach"', 1, true) ~= nil, "the wrapper skips why=reach")
+		T.ok(string.find(src, "pcall(Usage.WatchRetreatTp)", 1, true) ~= nil, "the channel is watched")
+		T.ok(string.find(src, 'skipWhy == "dies" or skipWhy == "burst" then', 1, true) ~= nil, "reach is not held 3 s")
 	end
 )

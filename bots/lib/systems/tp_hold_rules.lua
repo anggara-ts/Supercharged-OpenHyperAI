@@ -490,20 +490,102 @@ function TpHoldRules.WalkTower(s)
 	return s.towerDist ~= nil and s.towerDist <= TpHoldRules.WALK_TOWER_DIST
 end
 
--- A retreat TP the bot cannot live through (game 185 fix): 6:13 Crystal Maiden, `tpscroll why=撤退:2 mode=4 hp=0.03
--- foes=2`, died one second into the channel. No dies / burst skip fired: no hero had hit her in the last 2 s (the burst
--- read counts hitters only) and the loss rate read 0 between hits. Now the TP waits (why=dies-low) when
---   * HP is under DIES_LOW_HP with an enemy hero within DIES_LOW_RANGE (it can reach her during the 3 s channel), or
---   * her HP does not cover incoming3, the damage over the channel from the units attacking her now (heroes whose
---     attack target she is or who hit her in the last 2 s, and creeps whose attack target she is).
--- s: hpShare (0..1), hp (HP), foesNear (enemy heroes within DIES_LOW_RANGE), incoming3. Returns true when it waits.
-TpHoldRules.DIES_LOW_HP = 0.1
-TpHoldRules.DIES_LOW_RANGE = 1200
-function TpHoldRules.DiesLow(s)
-	if (s.foesNear or 0) >= 1 and (s.hpShare or 1) < TpHoldRules.DIES_LOW_HP then
-		return true
-	end
-	return s.hp ~= nil and (s.incoming3 or 0) > 0 and s.hp <= s.incoming3
+-- Can a chaser reach the bot during a retreat TP's channel (game 185 fix)? 6:13 Crystal Maiden, chased by Mars and Lion,
+-- started `tpscroll why=撤退:2` at 3% HP; nothing had hit her during the chase (`creep-low tp-keep hp=0.03 ttd=-1.0`),
+-- so no damage-based skip could fire. Mars was 600-900 away at the start (5576,-4316 at t=366, 4342,-4408 at t=374.4;
+-- she channelled at about 4008,-4439), caught her about 1.5 s in, and she died in the channel. Maintainer: "can she
+-- decide whether safe to TP".
+-- The channel: she stands still, so a chaser closes at his full speed and her own speed does not count there:
+--   reach = max(0, dist - (his attack range + REACH_PAD) - spellRange) / his speed + held
+-- (held: seconds he still cannot move, a root or stun of ours on him). A chaser is a threat when reach < the channel
+-- left + REACH_MARGIN and what he lands would kill her (her HP share under REACH_LOW_HP, or her HP no more than one of
+-- his attacks).
+-- The walk away instead uses both speeds: the gap closes at (his speed - hers). Then:
+--   * she is as fast or faster: walking keeps the gap (walk=keep), plan=walk; she TPs once out of reach.
+--   * he is faster: caught after catch = max(0, dist - his reach) / (his speed - hers) + held. If she gets to our tower or
+--     an ally first (safeIn < catch): plan=walk.
+--   * a ready root or stun of hers that he is in cast range of (disable: name, duration, range, castPoint) makes the
+--     channel safe (reach + duration - castPoint >= channel + margin): plan=disable-tp, cast it, then TP.
+--   * nothing helps: plan=walk-caught, she keeps walking and keeps the scroll. Maintainer (2026-12-17): "nothing helps,
+--     keep walking anyway. she can tp back to lane when respawn. your version will most likely waste a TP".
+-- s: chan (channel seconds left), hpShare, hp, mySpeed, safeIn (seconds to our tower or allies; nil: none), disable (nil:
+-- none ready), chasers: list of { name, dist, speed, range, hit (one attack's damage), held, unseen (seconds since seen;
+-- 0 visible), spellRange (0: unknown), canDisable (in sight, and her disable can target him) }. Returns nil (the TP is safe) or { plan, chaser, reach, catch, walk }.
+TpHoldRules.REACH_PAD = 100
+TpHoldRules.REACH_MARGIN = 0.3
+TpHoldRules.REACH_LOW_HP = 0.25
+-- A fogged chaser counts up to REACH_UNSEEN seconds after he was seen, and not once he is REACH_LOST seconds out of sight
+-- and farther than three seconds of his speed (the maintainer's rule from the same note). Choices.
+TpHoldRules.REACH_UNSEEN = 3
+TpHoldRules.REACH_LOST = 2
+-- A fogged chaser's speed and range when none was read while he was in sight. Choices.
+TpHoldRules.REACH_DEFAULT_SPEED = 300
+TpHoldRules.REACH_DEFAULT_RANGE = 150
+function TpHoldRules.ReachTime(c)
+	local speed = math.max(c.speed or TpHoldRules.REACH_DEFAULT_SPEED, 1)
+	local gap = (c.dist or 0)
+		- (c.range or TpHoldRules.REACH_DEFAULT_RANGE)
+		- TpHoldRules.REACH_PAD
+		- (c.spellRange or 0)
+	return math.max(0, gap) / speed + (c.held or 0)
 end
+function TpHoldRules.ReachCounts(c)
+	local unseen = c.unseen or 0
+	if unseen > TpHoldRules.REACH_UNSEEN then
+		return false
+	end
+	local speed = c.speed or TpHoldRules.REACH_DEFAULT_SPEED
+	return not (unseen >= TpHoldRules.REACH_LOST and (c.dist or 0) > speed * 3)
+end
+function TpHoldRules.ReachPlan(s)
+	local chan = (s.chan or TpHoldRules.TP_CHANNEL) + TpHoldRules.REACH_MARGIN
+	local worst, worstReach = nil, nil
+	for _, c in ipairs(s.chasers or {}) do
+		if TpHoldRules.ReachCounts(c) then
+			local lethal = (s.hpShare or 1) < TpHoldRules.REACH_LOW_HP or (s.hp ~= nil and s.hp <= (c.hit or 0))
+			local reach = TpHoldRules.ReachTime(c)
+			if lethal and reach < chan and (worstReach == nil or reach < worstReach) then
+				worst, worstReach = c, reach
+			end
+		end
+	end
+	if worst == nil then
+		return nil
+	end
+	local his = worst.speed or TpHoldRules.REACH_DEFAULT_SPEED
+	local mine = s.mySpeed or 0
+	local result = { chaser = worst, reach = worstReach }
+	if mine >= his then
+		result.plan, result.walk = "walk", "keep"
+		return result
+	end
+	local gap = (worst.dist or 0) - (worst.range or TpHoldRules.REACH_DEFAULT_RANGE) - TpHoldRules.REACH_PAD
+	result.catch = math.max(0, gap) / (his - mine) + (worst.held or 0)
+	result.walk = string.format("caught:%.1f", result.catch)
+	if s.safeIn ~= nil and s.safeIn < result.catch then
+		result.plan = "walk"
+		return result
+	end
+	local disable = s.disable
+	if
+		disable ~= nil
+		and worst.canDisable
+		and (worst.dist or math.huge) <= (disable.range or 0)
+		and worstReach + (disable.duration or 0) - (disable.castPoint or 0) >= chan
+	then
+		result.plan = "disable-tp"
+		return result
+	end
+	result.plan = "walk-caught"
+	return result
+end
+
+-- Own roots and stuns the reach plan may cast before a retreat TP, with the special value that holds their duration
+-- and the modifier they put on the target (its time left is the chaser's held). crystal_maiden_frostbite: Valve
+-- datafeed herodata hero_id=5 (2026-12-17): duration 1.5/2/2.5/3, AbilityCastRange 600, AbilityCastPoint 0.3; the
+-- duration is read in game with GetSpecialValueFloat("duration"). Other heroes' disables are not listed yet.
+TpHoldRules.REACH_DISABLES = {
+	crystal_maiden_frostbite = { key = "duration", modifier = "modifier_crystal_maiden_frostbite" },
+}
 
 return TpHoldRules
