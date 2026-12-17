@@ -761,6 +761,59 @@ end
 -- no spell to give, she keeps out of the attacker's reach: bot._yieldFrom makes the defend steps yield (defend.lua).
 -- Returns true when an order went out.
 local SAVE_RANGE, SAVE_HP = 1100, 0.6
+
+-- Seconds until a unit dies to the enemy heroes within 1400 of it (the X.ToDie estimate), nil when none hits it.
+function X.UnitToDie(unit)
+	local incoming = 0
+	for _, enemy in pairs(Fu.GetEnemiesNearLoc(unit:GetLocation(), 1400) or {}) do
+		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+			incoming = incoming + (enemy:GetEstimatedDamageToTarget(true, unit, 3.0, DAMAGE_TYPE_ALL) or 0)
+		end
+	end
+	return BexRules.ToDie(unit:GetHealth(), incoming)
+end
+
+-- True when a save Shriek for ally would hold her inside an enemy tower's reach at low HP (BexRules.SaveShriekTowerBlock,
+-- game 186: died at 13:29 in a save Shriek 223 from the Dire bot T1 at 0.37 HP). Logs shriek-skip why=tower.
+function X.SaveShriekUnderTower(ally)
+	local tower, towerDist = nil, math.huge
+	for _, unit in pairs(bot:GetNearbyTowers(1100, true) or {}) do
+		if Fu.IsValidBuilding(unit) then
+			local dist = GetUnitToUnitDistance(bot, unit)
+			if dist < towerDist then
+				tower, towerDist = unit, dist
+			end
+		end
+	end
+	if tower == nil then
+		return false
+	end
+	local towerRange = tower:GetAttackRange()
+	local allyToDie, selfToDie = X.UnitToDie(ally), X.ToDie()
+	local why = BexRules.SaveShriekTowerBlock({
+		towerDist = towerDist,
+		towerRange = towerRange,
+		hp = Fu.GetHP(bot),
+		allyToDie = allyToDie,
+		selfToDie = selfToDie,
+	})
+	if why == nil then
+		return false
+	end
+	X.Log(
+		"shriek-skip-tower",
+		3,
+		"shriek-skip why=%s kind=save ally=%s dist=%.0f range=%.0f hp=%.2f allyToDie=%.1f toDie=%.1f",
+		why,
+		Short(ally),
+		towerDist,
+		towerRange,
+		Fu.GetHP(bot),
+		allyToDie or -1,
+		selfToDie or -1
+	)
+	return true
+end
 function X.ConsiderSave()
 	if context.isRetreating then
 		return false
@@ -834,7 +887,11 @@ function X.ConsiderSave()
 			end
 		end
 		-- The Shriek only at a held attacker (X.GateShriek; game 130: 9 save Shrieks): the Horrors above, or a disable.
-		if Fu.CanCastAbility(shriekAbility) and Fu.IsInRange(bot, attacker, X.ShriekLength() - 150) then
+		if
+			Fu.CanCastAbility(shriekAbility)
+			and Fu.IsInRange(bot, attacker, X.ShriekLength() - 150)
+			and not X.SaveShriekUnderTower(ally)
+		then
 			local verdict, aim, root = X.GateShriek("save", Fu.GetCorrectLoc(attacker, 0.5))
 			if verdict == "cast" then
 				logSave("shriek")

@@ -74,6 +74,33 @@ local function rules()
 	return require(GetScriptDirectory() .. "/lib/systems/bex_rules")
 end
 
+-- Game 186, 13:29: a save Shriek for Wraith King at 0.37 HP, 223 from the Dire bot T1 (range 700); she died in it.
+T.test("bex rules: no save Shriek under an enemy tower at low HP (game 186)", function()
+	local R = rules()
+	T.eq(R.SAVE_TOWER_CHANNEL, 4.3, "cast point 0.3 + channel 4.0")
+	local game186 = { towerDist = 223, towerRange = 700, hp = 0.37, allyToDie = 6, selfToDie = 2.5 }
+	T.eq(R.SaveShriekTowerBlock(game186), "tower", "the game 186 save")
+	T.eq(R.SaveShriekTowerBlock({ towerDist = 223, towerRange = 700, hp = 0.6 }), nil, "healthy: goes")
+	T.eq(R.SaveShriekTowerBlock({ towerDist = 900, towerRange = 700, hp = 0.37 }), nil, "outside range + 100")
+	T.eq(R.SaveShriekTowerBlock({ towerDist = 790, towerRange = 700, hp = 0.37 }), "tower", "inside range + 100")
+	T.eq(R.SaveShriekTowerBlock({ hp = 0.2 }), nil, "no tower near")
+	T.eq(
+		R.SaveShriekTowerBlock({ towerDist = 223, towerRange = 700, hp = 0.37, allyToDie = 2, selfToDie = 6 }),
+		nil,
+		"the ally dies within the channel and she outlives it: the save goes"
+	)
+	T.eq(
+		R.SaveShriekTowerBlock({ towerDist = 223, towerRange = 700, hp = 0.37, allyToDie = 2, selfToDie = 3 }),
+		"tower",
+		"both would die: no"
+	)
+	T.eq(
+		R.SaveShriekTowerBlock({ towerDist = 223, towerRange = 700, hp = 0.37, allyToDie = 2 }),
+		nil,
+		"nothing hits her: the save goes"
+	)
+end)
+
 T.test("bex rules: the Shriek cone (80 wide at Bex, 300 at 1100)", function()
 	local R = rules()
 	-- Aimed along +x from the origin.

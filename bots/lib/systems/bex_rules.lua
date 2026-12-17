@@ -1419,4 +1419,27 @@ function BexRules.TendrilLineSpot(bx, by, points, o)
 	return best
 end
 
+-- A save Shriek under an enemy tower (game 186, 13:29): Bex at 0.37 HP, 223 from the Dire bot T1, cast a save Shriek for
+-- Wraith King (`shriek-cast why=save ... hp=0.37`) and died in it (`chase-stop why=low-hp ... enemyDmg=475`). The
+-- Shriek holds her still for its cast point and channel (AbilityCastPoint 0.3 + AbilityChannelTime 4.0,
+-- npc_dota_hero_bex.txt). No save Shriek within the tower's attack range + SAVE_TOWER_MARGIN under SAVE_TOWER_HP, unless
+-- the ally would die within the channel and she would not. o: towerDist (nil: no enemy tower near), towerRange, hp,
+-- allyToDie, selfToDie (seconds, nil: nothing hits them). Returns "tower" or nil.
+BexRules.SAVE_TOWER_MARGIN = 100
+BexRules.SAVE_TOWER_HP = 0.45
+BexRules.SAVE_TOWER_CHANNEL = 0.3 + 4.0
+function BexRules.SaveShriekTowerBlock(o)
+	if o.towerDist == nil or o.towerDist > (o.towerRange or 700) + BexRules.SAVE_TOWER_MARGIN then
+		return nil
+	end
+	if (o.hp or 0) >= BexRules.SAVE_TOWER_HP then
+		return nil
+	end
+	local channel = BexRules.SAVE_TOWER_CHANNEL
+	if o.allyToDie ~= nil and o.allyToDie <= channel and (o.selfToDie == nil or o.selfToDie > channel) then
+		return nil
+	end
+	return "tower"
+end
+
 return BexRules
