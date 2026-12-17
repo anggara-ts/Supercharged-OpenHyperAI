@@ -48,6 +48,23 @@ local function IsAttackable(unit)
 		and not unit:IsInvulnerable()
 		and not unit:IsAttackImmune()
 end
+-- [SHy-MINION] t= <owner> skip-immobile unit= why=name|speed0 : once per unit handle, a summon that can neither move
+-- nor attack (why=name, MinionUtils.IsImmobileSummon) gets no orders, or one with base move speed 0 no move order.
+local function LogSkipImmobile(bot, minion, why)
+	if minion._shyImmobileLogged then
+		return
+	end
+	minion._shyImmobileLogged = true
+	print(
+		string.format(
+			"[SHy-MINION] t=%.0f %s skip-immobile unit=%s why=%s",
+			DotaTime(),
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			minion:GetUnitName(),
+			why
+		)
+	)
+end
 local function SimpleAttackThink(bot, minion)
 	local currentTarget = minion:GetAttackTarget()
 	if
@@ -85,6 +102,14 @@ local function SimpleAttackThink(bot, minion)
 				return
 			end
 		end
+	end
+	-- A unit that cannot move (base move speed 0: an immobile summon not in the name lists, e.g. an attacking
+	-- turret) gets no move order: the engine refuses it and keeps retrying the standing move every server tick.
+	-- GetBaseMovementSpeed() being 0 for such units is from the game files ("MovementSpeed" 0), unverified at runtime.
+	local baseSpeed = minion:GetBaseMovementSpeed()
+	if baseSpeed ~= nil and baseSpeed <= 0 then
+		LogSkipImmobile(bot, minion, "speed0")
+		return
 	end
 	minion:Action_MoveToLocation(bot:GetLocation())
 end
@@ -178,6 +203,10 @@ function X.MinionThink(minion)
 		return
 	end
 	if MinionUtils.CantBeControlled(minion) or MinionUtils.IsShamanFowlPlayChicken(minion) then
+		return
+	end
+	if MinionUtils.IsImmobileSummon(minion) then
+		LogSkipImmobile(bot, minion, "name")
 		return
 	end
 	if thinkInterval >= simpleAttackInterval then
