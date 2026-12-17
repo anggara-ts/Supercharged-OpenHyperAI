@@ -560,6 +560,130 @@ function RuneMode.LogRiverWait(what, why, wait, dist)
 end
 -- A water spawn farther than this waits while the bot's lane is busy (RuneMode.LaneBusy).
 RuneMode.WATER_LANE_NEAR = 1000
+-- Visible enemy heroes' distances to loc (RuneRules.EnemyCloser).
+function RuneMode.EnemyDistsTo(loc)
+	local dists = {}
+	for _, enemy in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}) do
+		if Fu.IsValidHero(enemy) and not enemy:IsIllusion() then
+			dists[#dists + 1] = GetUnitToLocationDistance(enemy, loc)
+		end
+	end
+	return dists
+end
+-- A laning core keeps its wave instead of a river rune walk while the wave is even (the laning mode pushes it; the
+-- walk starts once RuneRules.WaveSafeToLeave reads it safe for RuneRules.FREE_CONFIRM s, still in the spawn window).
+--   [SHy-RUNE] t= <hero> rune-prepush spot= spawn= wave=<lane read>   once per spawn.
+function RuneMode.LogPrepush(spawnTime, id)
+	if bot._runePrepushLogged == spawnTime then
+		return
+	end
+	bot._runePrepushLogged = spawnTime
+	local _, why = RuneMode.LaneBusyNow()
+	pcall(
+		print,
+		string.format(
+			"[SHy-RUNE] t=%.0f %s rune-prepush spot=%d spawn=%d wave=%s",
+			DotaTime(),
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			id,
+			spawnTime,
+			tostring(why)
+		)
+	)
+end
+-- The walk back to the lane after a river rune trip of a laning core (game 189: Sniper walked from the rune straight
+-- into the mid river, where the enemy Sniper and his creeps stood). RuneRules.ReturnRoute: direct, or first to a point
+-- RUNE_RETURN_BACK behind our front when the straight way passes the enemy laner or his wave. The detour walk holds at
+-- RUNE_RETURN_DESIRE (above laning, ~0.3; below fights and retreat) until within RUNE_RETURN_NEAR of the point,
+-- RUNE_RETURN_FOR s, or a hero hits the bot.
+--   [SHy-RUNE] t= <hero> rune-return route=direct|detour why= dist= heroes= creeps= back=x,y   once per trip.
+RuneMode.RUNE_RETURN_BACK = -700
+RuneMode.RUNE_RETURN_DESIRE = 0.6
+RuneMode.RUNE_RETURN_NEAR = 300
+RuneMode.RUNE_RETURN_FOR = 10
+RuneMode.RUNE_RETURN_FRONT_NEAR = 900
+function RuneMode.StartLaneReturn(why)
+	if not bot:IsAlive() or not Fu.IsInLaningPhase() or (Fu.GetPosition(bot) or 5) > 3 then
+		return
+	end
+	local lane = bot:GetAssignedLane()
+	local front = GetLaneFrontLocation(GetTeam(), lane, 0)
+	if front == nil or GetUnitToLocationDistance(bot, front) < RuneMode.RUNE_RETURN_FRONT_NEAR then
+		return
+	end
+	local heroes = {}
+	for _, enemy in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}) do
+		if Fu.IsValidHero(enemy) and not enemy:IsIllusion() then
+			local at = enemy:GetLocation()
+			heroes[#heroes + 1] = { x = at.x, y = at.y, range = enemy:GetAttackRange() }
+		end
+	end
+	local creeps = {}
+	for _, creep in pairs(GetUnitList(UNIT_LIST_ENEMY_CREEPS) or {}) do
+		if
+			creep ~= nil
+			and creep:IsAlive()
+			and string.find(creep:GetUnitName() or "", "guys", 1, true) ~= nil
+			and GetUnitToLocationDistance(creep, front) <= 1500
+		then
+			local at = creep:GetLocation()
+			creeps[#creeps + 1] = { x = at.x, y = at.y }
+		end
+	end
+	local me = bot:GetLocation()
+	local route = RuneRules.ReturnRoute({ x = me.x, y = me.y }, { x = front.x, y = front.y }, heroes, creeps)
+	local back = GetLaneFrontLocation(GetTeam(), lane, RuneMode.RUNE_RETURN_BACK)
+	if route == "detour" and back ~= nil then
+		bot._laneReturn = { loc = back, t0 = DotaTime() }
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-RUNE] t=%.0f %s rune-return route=%s why=%s dist=%d heroes=%d creeps=%d back=%s",
+			DotaTime(),
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			route,
+			tostring(why),
+			GetUnitToLocationDistance(bot, front),
+			#heroes,
+			#creeps,
+			back ~= nil and string.format("%d,%d", back.x, back.y) or "-"
+		)
+	)
+end
+-- The detour's state: "walk", or nil when it ended (here) or none runs.
+function RuneMode.LaneReturnStep()
+	local ret = bot._laneReturn
+	if ret == nil then
+		return nil
+	end
+	local now = DotaTime()
+	local why = nil
+	if not bot:IsAlive() then
+		why = "dead"
+	elseif GetUnitToLocationDistance(bot, ret.loc) <= RuneMode.RUNE_RETURN_NEAR then
+		why = "arrived"
+	elseif now - ret.t0 > RuneMode.RUNE_RETURN_FOR then
+		why = "time"
+	elseif bot:WasRecentlyDamagedByAnyHero(1.0) then
+		why = "hit"
+	end
+	if why ~= nil then
+		bot._laneReturn = nil
+		pcall(
+			print,
+			string.format(
+				"[SHy-RUNE] t=%.0f %s rune-return-end why=%s took=%.1f",
+				now,
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				why,
+				now - ret.t0
+			)
+		)
+		return nil
+	end
+	return "walk"
+end
 function RuneMode.WaterWalk()
 	local now = DotaTime()
 	local waterWalk = bot._waterWalk
@@ -571,6 +695,7 @@ function RuneMode.WaterWalk()
 			if now >= waterWalk.t0 then
 				RuneMode.LogRiverWait("water-walk-end", bot:IsAlive() and "time" or "dead", waterWalk, walkDist)
 			end
+			pcall(RuneMode.StartLaneReturn, "time")
 			return nil
 		end
 		if walkDist <= 200 then
@@ -601,13 +726,22 @@ function RuneMode.WaterWalk()
 					-- rune"; Phantom Assassin walked ~1900 to the 2:00 and 4:00 spots while lane-busy deferred every
 					-- other rune trip): a spawn farther than RuneMode.WATER_LANE_NEAR waits on RuneMode.LaneBusy.
 					-- Re-checked every think in the window, so the walk starts once the wave is cleared.
-					if
-						allowed
-						and spawnTime > 0
-						and GetUnitToLocationDistance(bot, loc) > RuneMode.WATER_LANE_NEAR
-						and RuneMode.LaneBusy()
-					then
-						allowed, skipWhy = false, "lane-busy"
+					if allowed and spawnTime > 0 then
+						local spotDist = GetUnitToLocationDistance(bot, loc)
+						-- A laning core asks for any spot farther than RuneRules.WAVE_SPOT_NEAR (game 189, 4:00:
+						-- Sniper walked 825 to the spot under the old 1000 cut and the mid wave was lost), and not
+						-- when an enemy hero is closer to the spot: he takes it, the walk only leaves the wave.
+						local laningCore = Fu.IsInLaningPhase() and (Fu.GetPosition(bot) or 5) <= 3
+						if laningCore and spotDist > RuneRules.WAVE_SPOT_NEAR then
+							if RuneMode.LaneBusy() then
+								allowed, skipWhy = false, "wave-even"
+								RuneMode.LogPrepush(spawnTime, id)
+							elseif RuneRules.EnemyCloser(spotDist, RuneMode.EnemyDistsTo(loc)) then
+								allowed, skipWhy = false, "enemy-closer"
+							end
+						elseif spotDist > RuneMode.WATER_LANE_NEAR and RuneMode.LaneBusy() then
+							allowed, skipWhy = false, "lane-busy"
+						end
 					end
 					-- [SHy-RUNE] river-walk-skip why=not-own|ward-trip spot= dist= spawn= mode=: once per spawn, spot and bot.
 					if not allowed and not bot._waterDone[key .. ":skip"] then
@@ -1183,6 +1317,9 @@ local function EndLeftover(why)
 			hold.nearTake and "yes" or "no"
 		)
 	)
+	if taken then
+		pcall(RuneMode.StartLaneReturn, "leftover")
+	end
 end
 -- From the pick-up branch of Think, on the spot (within 130) of a rune RuneRules.IsLeftover says is a leftover.
 function RuneMode.LeftoverStart(id, loc, runeType, dist)
@@ -1596,6 +1733,11 @@ function GetDesireRaw()
 			end
 			if spotEmpty then
 				SpawnHoldEnd("empty")
+				-- The trip is over: end it now and walk back to the lane (RuneMode.StartLaneReturn).
+				local emptyWalk = bot._waterWalk
+				bot._waterWalk = nil
+				RuneMode.LogRiverWait("water-walk-end", "empty", emptyWalk, spotDist)
+				pcall(RuneMode.StartLaneReturn, "empty")
 				return give(BOT_MODE_DESIRE_NONE, "water-empty")
 			end
 			-- Not after a release (a failed pick-up order let go of this spawn's rune, RuneMode.RiverReleaseDesire).
@@ -1626,6 +1768,13 @@ function GetDesireRaw()
 				return give(RiverWalkDesire(bot._waterWalk, spotDist, RIVER_HOLD_DESIRE), "river-item-" .. waterState)
 			end
 			return give(RIVER_HOLD_DESIRE, "river-item-" .. waterState)
+		end
+	end
+	-- The walk back to the lane around the enemy laner after a river rune trip (RuneMode.StartLaneReturn).
+	do
+		local okL, laneReturn = pcall(RuneMode.LaneReturnStep)
+		if okL and laneReturn ~= nil then
+			return give(RuneMode.RUNE_RETURN_DESIRE, "lane-return")
 		end
 	end
 	-- Back to a river rune left after the hold (RuneMode.RiverBountyReturn); before the lane-busy defer below.
@@ -2176,6 +2325,11 @@ function Think()
 	if release ~= nil and release.step then
 		bot:Action_MoveToLocation(release.loc)
 		doing("river-step")
+		return
+	end
+	if bot._laneReturn ~= nil and bot._waterWalk == nil then
+		bot:Action_MoveToLocation(bot._laneReturn.loc)
+		doing("lane-return")
 		return
 	end
 	if bot._waterWalk ~= nil then
@@ -2978,18 +3132,21 @@ function RuneMode.LaneBusyNow()
 	if theirs == 0 then
 		return false, "no-wave"
 	end
-	-- Pushed: the front within 1600 of their T1 (was 1000), or our creeps at the front clearly
-	-- outnumber theirs (game 023, 3:00: Disruptor's lane pushed, he was by the bottom lotus pool
-	-- and the deferral still held).
+	-- Pushed: the front within 1600 of their T1 (game 023, 3:00: Disruptor's lane pushed, he was by the bottom lotus
+	-- pool and the deferral still held) and on their side of the lane, with our creeps at least as many (game 189,
+	-- t=116: the mid front at the river read "pushed" at 4/4 and Sniper left for the 2:00 rune). Winning only with at
+	-- most one enemy creep left (games 159 and 166). RuneRules.WaveSafeToLeave.
 	local t1 = LANE_T1[lane] and GetTower(GetOpposingTeam(), LANE_T1[lane]) or nil
-	if t1 ~= nil and GetUnitToLocationDistance(t1, front) <= 1600 then
-		return false, "pushed"
-	end
+	local ourT1 = LANE_T1[lane] and GetTower(GetTeam(), LANE_T1[lane]) or nil
 	local ours = RuneMode.LaneCreepsNear(UNIT_LIST_ALLIED_CREEPS, front, 1000)
-	-- Winning only with at most one enemy creep left (maintainer, games 159 and 166: the rune trip left a wave that was
-	-- not cleared; game 166: Phantom Assassin read "winning" from 0:47 to 3:35 and walked to both water spawns).
-	if ours >= theirs + 2 and theirs <= 1 then
-		return false, "winning"
+	local safe, why = RuneRules.WaveSafeToLeave(
+		theirs,
+		ours,
+		t1 ~= nil and GetUnitToLocationDistance(t1, front) or nil,
+		ourT1 ~= nil and GetUnitToLocationDistance(ourT1, front) or nil
+	)
+	if safe then
+		return false, why
 	end
 	return true, string.format("wave:%d/%d", theirs, ours)
 end
@@ -3000,6 +3157,17 @@ function RuneMode.LaneBusy()
 		return held.busy
 	end
 	local busy, why = RuneMode.LaneBusyNow()
+	-- A free read counts once it held RuneRules.FREE_CONFIRM s (game 189 t=112 -> 116: wave 4/4, then one free read
+	-- as the waves met at the river): until then the lane stays busy, re-checked when the confirm time is up.
+	if busy then
+		bot._laneFreeSince = nil
+	elseif held ~= nil and held.busy then
+		bot._laneFreeSince = bot._laneFreeSince or now
+		if not RuneRules.FreeConfirmed(bot._laneFreeSince, now) then
+			bot._laneBusyHeld = { busy = true, from = now - RuneMode.LANE_BUSY_HOLD + RuneRules.FREE_CONFIRM }
+			return true
+		end
+	end
 	if held == nil or held.busy ~= busy then
 		pcall(
 			print,

@@ -963,4 +963,100 @@ function RuneRules.PathFightPick(s)
 	return nil, "none"
 end
 
+-- A laning core and its wave at a river rune (maintainer, game 189: "sniper often take rune when the creep wave meet
+-- at the middle river. he left the wave for rune, radiant wave lose. and when he back from taking rune, he took path
+-- to the middle river where enemy sniper and creeps wait for him. should have waited the creep to push a bit ... then
+-- it's safer to take rune"). Game 189: Sniper's 2:00 walk started at t=116 when the lane read `lane-busy=false
+-- why=pushed` four seconds after `wave:4/4` (the mid front at the river is within 1600 of their mid T1); his 4:00 walk
+-- (t=232, 825 from the spot) was under the old 1000 cut and never asked; by t=241-248 the wave was gone
+-- (`no-wave-back wave=dying`, `duel-lane-leave why=no-wave`).
+
+-- "Pushed" only when the front is this close to their T1 and at most this share of its distance to our T1 (a mid
+-- front at the river is within 1600 of their mid T1 but not pushed), with our creeps at least as many as theirs.
+RuneRules.PUSHED_T1_DIST = 1600
+RuneRules.PUSHED_T1_SHARE = 0.5
+-- Whether a lane wave can be left. theirs / ours: lane creeps within 1000 of our front; toTheirT1 / toOurT1: the
+-- front's distance to their / our T1 of that lane (nil: tower gone). Returns ok, why ("no-wave", "pushed",
+-- "winning", "wave-even").
+function RuneRules.WaveSafeToLeave(theirs, ours, toTheirT1, toOurT1)
+	theirs, ours = theirs or 0, ours or 0
+	if theirs == 0 then
+		return true, "no-wave"
+	end
+	if
+		toTheirT1 ~= nil
+		and toTheirT1 <= RuneRules.PUSHED_T1_DIST
+		and (toOurT1 == nil or toTheirT1 <= RuneRules.PUSHED_T1_SHARE * toOurT1)
+		and ours >= theirs
+	then
+		return true, "pushed"
+	end
+	-- Winning only with at most one enemy creep left (games 159 and 166: a rune trip left a wave not cleared).
+	if ours >= theirs + 2 and theirs <= 1 then
+		return true, "winning"
+	end
+	return false, "wave-even"
+end
+
+-- A "free" lane answer counts only after it held this long (game 189 t=112 -> 116: wave 4/4, then free for one read
+-- as the waves met). Busy counts at once.
+RuneRules.FREE_CONFIRM = 2
+-- freeSince: when the lane first read free in this run (nil: it reads busy). Returns whether the lane counts free.
+function RuneRules.FreeConfirmed(freeSince, now)
+	return freeSince ~= nil and now - freeSince >= RuneRules.FREE_CONFIRM
+end
+
+-- An enemy hero closer to the rune spot than the bot takes it first: the walk only leaves the wave ("enemy-closer").
+function RuneRules.EnemyCloser(botDist, enemyDists)
+	for _, d in ipairs(enemyDists or {}) do
+		if d < botDist then
+			return true
+		end
+	end
+	return false
+end
+
+-- A spot this close needs no wave check (the bot stays by its wave).
+RuneRules.WAVE_SPOT_NEAR = 400
+
+-- The walk back to the lane after a river rune trip. Direct to the lane front, unless the straight way passes an enemy
+-- hero within his attack range + RETURN_HERO_PAD or RETURN_CREEPS enemy lane creeps within RETURN_CREEP_PAD of it:
+-- then first to a point on our side of the front (behind our creeps).
+RuneRules.RETURN_HERO_PAD = 200
+RuneRules.RETURN_CREEP_PAD = 500
+RuneRules.RETURN_CREEPS = 2
+local function Dist2(a, b)
+	local dx, dy = a.x - b.x, a.y - b.y
+	return math.sqrt(dx * dx + dy * dy)
+end
+local function SegDist(p, a, b)
+	local vx, vy = b.x - a.x, b.y - a.y
+	local len2 = vx * vx + vy * vy
+	if len2 <= 0 then
+		return Dist2(p, a)
+	end
+	local t = math.max(0, math.min(1, ((p.x - a.x) * vx + (p.y - a.y) * vy) / len2))
+	return Dist2(p, { x = a.x + vx * t, y = a.y + vy * t })
+end
+RuneRules.SegDist = SegDist
+-- bot, front: points; heroes: { x, y, range } enemy heroes seen; creeps: points of enemy lane creeps. Returns
+-- "direct" or "detour".
+function RuneRules.ReturnRoute(bot, front, heroes, creeps)
+	for _, h in ipairs(heroes or {}) do
+		if SegDist(h, bot, front) <= (h.range or 600) + RuneRules.RETURN_HERO_PAD then
+			return "detour"
+		end
+	end
+	local near = 0
+	for _, c in ipairs(creeps or {}) do
+		if SegDist(c, bot, front) <= RuneRules.RETURN_CREEP_PAD then
+			near = near + 1
+		end
+	end
+	if near >= RuneRules.RETURN_CREEPS then
+		return "detour"
+	end
+	return "direct"
+end
+
 return RuneRules

@@ -929,3 +929,65 @@ T.test("rune rules: path-fight on the walk to the shrine or the pool", function(
 	s.prev = 1
 	T.eq(R.PathFightPick(s), 1, "hit-me: keeps its target")
 end)
+
+T.test("rune rules: a laning core leaves its wave for a river rune only when it is safe (game 189)", function()
+	local R = load()
+	-- Game 189, t=112-116: mid wave 4/4 at the river. The front there is within 1600 of their mid T1 (the old
+	-- "pushed" read that sent Sniper to the 2:00 rune), but no closer to it than to ours.
+	local ok, why = R.WaveSafeToLeave(4, 4, 1400, 1600)
+	T.eq(ok, false, "even wave at the river: stay")
+	T.eq(why, "wave-even")
+	-- Really pushed: the front by their T1, our creeps at least as many.
+	ok, why = R.WaveSafeToLeave(3, 4, 700, 2300)
+	T.eq(ok, true, "front by their T1")
+	T.eq(why, "pushed")
+	T.eq((R.WaveSafeToLeave(4, 3, 700, 2300)), false, "by their T1 but outnumbered: still even")
+	ok, why = R.WaveSafeToLeave(0, 3, 1400, 1600)
+	T.eq(ok, true)
+	T.eq(why, "no-wave")
+	ok, why = R.WaveSafeToLeave(1, 4, 1400, 1600)
+	T.eq(ok, true, "one enemy creep left against four")
+	T.eq(why, "winning")
+	T.eq((R.WaveSafeToLeave(2, 4, 1400, 1600)), false, "two left: games 159/166, the wave was not cleared")
+	T.eq((R.WaveSafeToLeave(3, 4, 1400, nil)), false, "our T1 gone: not pushed at 1400")
+end)
+
+T.test("rune rules: a free lane read counts after it held 2 s (game 189 t=112 -> 116)", function()
+	local R = load()
+	T.eq(R.FreeConfirmed(nil, 116), false, "busy")
+	T.eq(R.FreeConfirmed(116, 116), false, "first free read: not yet")
+	T.eq(R.FreeConfirmed(116, 117.9), false)
+	T.eq(R.FreeConfirmed(116, 118), true, "held 2 s")
+end)
+
+T.test("rune rules: an enemy hero closer to the rune spot takes it first", function()
+	local R = load()
+	T.eq(R.EnemyCloser(2198, { 1500 }), true, "the enemy mid at the river is closer")
+	T.eq(R.EnemyCloser(825, { 1500, 3000 }), false)
+	T.eq(R.EnemyCloser(825, {}), false, "no enemy seen")
+end)
+
+T.test("rune rules: the walk back from a river rune goes around the enemy laner (game 189)", function()
+	local R = load()
+	-- Game 189: the Dire Sniper stood at the mid river (133,163) with his creeps; our Sniper came back from a river
+	-- spot straight to the front through them.
+	local bot, front = { x = 1150, y = -1750 }, { x = 0, y = 0 }
+	T.eq(R.ReturnRoute(bot, front, { { x = 133, y = 163, range = 550 } }, {}), "detour", "enemy Sniper by the way")
+	T.eq(
+		R.ReturnRoute(bot, front, {}, { { x = 300, y = -400 }, { x = 350, y = -300 } }),
+		"detour",
+		"two enemy lane creeps on the way"
+	)
+	T.eq(R.ReturnRoute(bot, front, {}, { { x = 300, y = -400 } }), "direct", "one creep only")
+	T.eq(R.ReturnRoute(bot, front, { { x = 3000, y = 3000, range = 550 } }, {}), "direct", "enemy far off the way")
+end)
+
+T.test("rune mode: the lane-return walk and the wave gate are wired (game 189)", function()
+	local src = T.read("bots/mode_rune_generic.lua")
+	T.ok(src:find("rune-prepush", 1, true) ~= nil, "prepush log")
+	T.ok(src:find("rune-return route=", 1, true) ~= nil, "return log")
+	T.ok(src:find('"wave-even"', 1, true) ~= nil and src:find('"enemy-closer"', 1, true) ~= nil, "skip reasons")
+	T.ok(src:find("RuneRules.WaveSafeToLeave", 1, true) ~= nil, "LaneBusyNow uses the shared rule")
+	T.ok(src:find("RuneRules.FreeConfirmed", 1, true) ~= nil, "free read confirmed")
+	T.ok(src:find('doing("lane-return")', 1, true) ~= nil, "Think walks the detour")
+end)
