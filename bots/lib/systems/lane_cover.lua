@@ -2,8 +2,9 @@
 -- roam's desire (mode_team_roam_generic.lua) while Fu.IsInLaningPhase(): returns team roam's desire and the enemy hero
 -- to attack, and team roam's Think attacks it as its engage target (disables come from the normal cast logic).
 -- Logs:
--- [SHy-ROAM] t= <hero> lane-cover ally= enemy= dist= ours= theirs= tower= allyHp= hp= disabled= carry=   start
--- [SHy-ROAM] t= <hero> lane-cover-end why=dead|safe|tower|outnumbered|hp|retreat|far|cap|time secs= ally=   end
+-- [SHy-ROAM] t= <hero> lane-cover ally= enemy= dist= ours= theirs= tower= allyHp= hp= disabled= carry= allyTtd=   start
+-- [SHy-ROAM] t= <hero> lane-cover-end why=ally-dead|safe|tower|outnumbered|hp|retreat|far|cap|time secs= ally= allyHp=
+--   allyTtd= ours= theirs=   end (outnumbered: also a lost ally, lane_cover_rules.lua AllyLost, game 184)
 --   (outnumbered also when team roam's sticky-engage abort drops the target: X.End)
 -- [SHy-ROAM] t= <hero> lane-cover-skip why=trade|carry|far|hp|retreat|tower|outnumbered|late ally= enemy= ...  a gate
 --   kept the bot out, once per engaged ally per SKIP_GAP s (the "calm" / "dead" reasons print nothing: no engagement
@@ -27,11 +28,12 @@ local function visibleEnemy(unit)
 end
 
 -- Enemy heroes near the ally: the count within THEIRS_RADIUS ("theirs"), the count within ENGAGE_RADIUS, the count of
--- those attacking / targeting it, the nearest one attacking / targeting it (or nil) and the nearest one within
--- ENGAGE_RADIUS (or nil).
+-- those attacking / targeting it, the nearest one attacking / targeting it (or nil), the nearest one within
+-- ENGAGE_RADIUS (or nil) and the list of those within ENGAGE_RADIUS.
 local function enemiesNear(ally)
 	local theirs, near, attackers = 0, 0, 0
 	local attacker, attackerDist, nearest, nearestDist = nil, math.huge, nil, math.huge
+	local nearList = {}
 	for _, enemy in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}) do
 		if visibleEnemy(enemy) then
 			local dist = GetUnitToUnitDistance(ally, enemy)
@@ -40,6 +42,7 @@ local function enemiesNear(ally)
 			end
 			if dist <= Rules.ENGAGE_RADIUS then
 				near = near + 1
+				nearList[#nearList + 1] = enemy
 				if dist < nearestDist then
 					nearest, nearestDist = enemy, dist
 				end
@@ -55,7 +58,21 @@ local function enemiesNear(ally)
 			end
 		end
 	end
-	return theirs, near, attackers, attacker, nearest
+	return theirs, near, attackers, attacker, nearest, nearList
+end
+
+-- Seconds until the ally dies to the enemy heroes near it (their estimated damage over TTD_WINDOW s, spells
+-- included), or nil when none is read.
+local TTD_WINDOW = 5
+local function allyTimeToDie(ally, nearList)
+	if #nearList == 0 then
+		return nil
+	end
+	local ok, damage = pcall(Fu.GetTotalEstimatedDamageToTarget, nearList, ally)
+	if not ok or type(damage) ~= "number" or damage <= 0 then
+		return nil
+	end
+	return ally:GetHealth() / (damage / TTD_WINDOW)
 end
 
 -- The ally is stunned, rooted or hexed (a real fight: cover it).
@@ -106,7 +123,7 @@ end
 
 -- The facts about one ally for the rules.
 local function read(bot, ally)
-	local theirs, near, attackers, attacker, nearest = enemiesNear(ally)
+	local theirs, near, attackers, attacker, nearest, nearList = enemiesNear(ally)
 	local okHit, recentlyHit = pcall(function()
 		return ally:WasRecentlyDamagedByAnyHero(Rules.HIT_SECS)
 	end)
@@ -146,6 +163,7 @@ local function read(bot, ally)
 		dive = towerNear(GetOpposingTeam(), Rules.DIVE_RADIUS, bot, enemy),
 		allyHp = allyHp,
 		arriveSecs = arriveSecs(bot, enemy),
+		allyTtd = allyTimeToDie(ally, nearList),
 	},
 		enemy
 end
@@ -154,8 +172,23 @@ local function log(bot, fmt, ...)
 	pcall(print, string.format("[SHy-ROAM] t=%.0f %s " .. fmt, DotaTime(), shortName(bot), ...))
 end
 
-local function finish(bot, state, why)
-	log(bot, "lane-cover-end why=%s secs=%.1f ally=%s", why, DotaTime() - state.since, shortName(state.ally))
+local function ttdText(ttd)
+	return ttd ~= nil and string.format("%.1f", math.min(ttd, 99)) or "-"
+end
+
+-- s: the last facts read (nil when the ally could not be read).
+local function finish(bot, state, why, s)
+	log(
+		bot,
+		"lane-cover-end why=%s secs=%.1f ally=%s allyHp=%.2f allyTtd=%s ours=%d theirs=%d",
+		why,
+		DotaTime() - state.since,
+		shortName(state.ally),
+		s ~= nil and s.allyHp or 0,
+		ttdText(s ~= nil and s.allyTtd or nil),
+		s ~= nil and s.ours or 0,
+		s ~= nil and s.theirs or 0
+	)
 	bot._laneCover = nil
 	bot._laneCoverRearmAt = DotaTime() + Rules.REARM_SECS
 end
@@ -179,8 +212,8 @@ function X.Desire(bot)
 	end
 	if state ~= nil then
 		local ally = state.ally
-		if not Fu.IsValidHero(ally) then
-			finish(bot, state, "dead")
+		if not Fu.IsValidHero(ally) or not ally:IsAlive() then
+			finish(bot, state, "ally-dead")
 			return 0, nil
 		end
 		local s, enemy = read(bot, ally)
@@ -193,7 +226,7 @@ function X.Desire(bot)
 		s.safeFor = state.safeSince ~= nil and now - state.safeSince or 0
 		local why = Rules.Keep(s)
 		if why ~= nil then
-			finish(bot, state, why)
+			finish(bot, state, why, s)
 			return 0, nil
 		end
 		if visibleEnemy(enemy) then
@@ -232,7 +265,7 @@ function X.Desire(bot)
 				bot._laneCoverSkipKey, bot._laneCoverSkipAt = key, now + SKIP_GAP
 				log(
 					bot,
-					"lane-cover-skip why=%s ally=%s enemy=%s dist=%d ours=%d theirs=%d tower=%s allyHp=%.2f hp=%.2f disabled=%s",
+					"lane-cover-skip why=%s ally=%s enemy=%s dist=%d ours=%d theirs=%d tower=%s allyHp=%.2f hp=%.2f disabled=%s allyTtd=%s arrive=%.1f",
 					why,
 					shortName(best),
 					shortName(bestEnemy),
@@ -242,7 +275,9 @@ function X.Desire(bot)
 					tostring(bestFacts.towerNear),
 					bestFacts.allyHp,
 					bestFacts.hp,
-					tostring(bestFacts.disabled)
+					tostring(bestFacts.disabled),
+					ttdText(bestFacts.allyTtd),
+					bestFacts.arriveSecs or 0
 				)
 			end
 		end
@@ -251,7 +286,7 @@ function X.Desire(bot)
 	bot._laneCover = { ally = best, enemy = bestEnemy, since = now }
 	log(
 		bot,
-		"lane-cover ally=%s enemy=%s dist=%d ours=%d theirs=%d tower=%s allyHp=%.2f hp=%.2f disabled=%s carry=%s",
+		"lane-cover ally=%s enemy=%s dist=%d ours=%d theirs=%d tower=%s allyHp=%.2f hp=%.2f disabled=%s carry=%s allyTtd=%s",
 		shortName(best),
 		shortName(bestEnemy),
 		math.floor(bestFacts.allyDist),
@@ -261,7 +296,8 @@ function X.Desire(bot)
 		bestFacts.allyHp,
 		bestFacts.hp,
 		tostring(bestFacts.disabled),
-		tostring(bestFacts.carry)
+		tostring(bestFacts.carry),
+		ttdText(bestFacts.allyTtd)
 	)
 	return Rules.DESIRE, bestEnemy
 end
