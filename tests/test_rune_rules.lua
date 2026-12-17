@@ -949,7 +949,8 @@ T.test("rune rules: a laning core leaves its wave for a river rune only when it 
 	T.eq(ok, true, "one enemy creep left against four")
 	T.eq(why, "winning")
 	T.eq((R.WaveSafeToLeave(2, 4, 1400, 1600)), false, "two left: games 159/166, the wave was not cleared")
-	T.eq((R.WaveSafeToLeave(3, 4, 1400, nil)), false, "our T1 gone: not pushed at 1400")
+	T.eq((R.WaveSafeToLeave(3, 4, 1400, nil)), true, "our T1 gone: the distance to their T1 alone decides")
+	T.eq((R.WaveSafeToLeave(3, 4, 1700, nil)), false, "our T1 gone, front 1700 from theirs: even")
 end)
 
 T.test("rune rules: a free lane read counts after it held 2 s (game 189 t=112 -> 116)", function()
