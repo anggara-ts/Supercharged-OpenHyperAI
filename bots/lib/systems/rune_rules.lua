@@ -597,30 +597,60 @@ end
 -- LOTUS_AREA: the bot fights and casts without walking back while within it (inside the 350 radius). Stand time counts
 -- only in the pluck ring (LOTUS_RING): the bot walks to 140 and a pickup is proven there (game 074: taken at 132; the
 -- old comment in map_objectives says the pool's lip never granted one), so a bot fighting at 250 doesn't read "gone" on
--- a lotus that may still be there. LOTUS_HOLD_CAP: backstop, wall seconds from the bot's first think within LOTUS_NEAR
--- after the spawn (a pause for retreat counts too); it also ends a stand whose lotus was taken but whose take step never
--- ran.
+-- a lotus that may still be there. LOTUS_HOLD_CAP: backstop, wall seconds from the bot's arrival at the pool (its first
+-- think within LOTUS_ARRIVE after the spawn; a pause for retreat counts too); it also ends a stand whose lotus was taken
+-- but whose take step never ran.
+-- Game 187 fix (t=274.6, Bex: `stand-result result=cap stood=0.0 held=10.1 dist=437`): the cap used to count from the
+-- first think within LOTUS_NEAR. Bex came within 800 at 264.5, the lotus walk gave way to the wave and the laning mode
+-- (she went back to 1661), and the 10 s ran out while she walked back in, before she ever stood in the pool. Now the walk
+-- has its own limit: think seconds while within LOTUS_NEAR and not arrived (a pause in another mode adds nothing), at
+-- most (distance at the walk's start - LOTUS_ARRIVE) / move speed + LOTUS_WALK_PAD; a walk that leaves LOTUS_NEAR and
+-- comes back starts a new limit. LOTUS_WALK_BACKSTOP wall seconds after the first walk in end it too. The stand cap
+-- counts from the arrival.
 RuneRules.LOTUS_AREA = 300
 RuneRules.LOTUS_RING = 150
 RuneRules.LOTUS_NEAR = 800
 RuneRules.LOTUS_STAND_WAIT = 2.5
 RuneRules.LOTUS_STAND_WAIT_CONTESTED = 3.5
 RuneRules.LOTUS_HOLD_CAP = 10
+RuneRules.LOTUS_ARRIVE = 200
+RuneRules.LOTUS_WALK_PAD = 3
+-- Move speed when the caller gives none (a support's early boots-less speed is about 300).
+RuneRules.LOTUS_WALK_SPEED = 300
+RuneRules.LOTUS_WALK_BACKSTOP = 20
 -- A think gap longer than this (the rune mode lost, e.g. paused for retreat) counts as no time stood in the ring.
 RuneRules.LOTUS_THINK_GAP = 0.5
 function RuneRules.NewLotusStand(mark, value)
-	return { mark = mark, base = value, stood = 0 }
+	return { mark = mark, base = value, stood = 0, walked = 0 }
 end
--- Wall seconds since the stand began (its first think within LOTUS_NEAR after the spawn), 0 before that.
+-- Wall seconds since the bot arrived at the pool (its first think within LOTUS_ARRIVE after the spawn), 0 before that.
 function RuneRules.LotusHeld(stand, now)
-	return stand.since ~= nil and now - stand.since or 0
+	return stand.arrivedAt ~= nil and now - stand.arrivedAt or 0
 end
--- One think of a stand. mark: the spawn this stand is for; dist: bot to pool; contested: an enemy hero in the pool.
--- stood (in the ring) counts think time only, so a pause in another mode adds nothing; held is wall time (the cap).
--- Returns "wait" | "taken" | "gone" | "cap", stood and held. gone / cap stay; taken can still become cap.
-function RuneRules.LotusStandStep(stand, now, value, dist, contested)
+-- Think seconds of the walk in (within LOTUS_NEAR, not arrived yet).
+function RuneRules.LotusWalked(stand)
+	return stand.walked or 0
+end
+-- Whether the stand's cap has run out: LOTUS_HOLD_CAP after the arrival, or the walk's limit before it.
+function RuneRules.LotusCapped(stand, now)
+	if stand.arrivedAt ~= nil then
+		return now - stand.arrivedAt >= RuneRules.LOTUS_HOLD_CAP
+	end
+	if stand.since == nil then
+		return false
+	end
+	if now - stand.since >= RuneRules.LOTUS_WALK_BACKSTOP then
+		return true
+	end
+	return not stand.walkOut and (stand.walked or 0) >= (stand.walkLimit or 0)
+end
+-- One think of a stand. mark: the spawn this stand is for; dist: bot to pool; contested: an enemy hero in the pool;
+-- speed: the bot's move speed (nil: LOTUS_WALK_SPEED). stood (in the ring) and walked (on the way in) count think time
+-- only, so a pause in another mode adds nothing; held is wall time since the arrival (the cap).
+-- Returns "wait" | "taken" | "gone" | "cap", stood, held and walked. gone / cap stay; taken can still become cap.
+function RuneRules.LotusStandStep(stand, now, value, dist, contested, speed)
 	if stand.result == "gone" or stand.result == "cap" then
-		return stand.result, stand.stood, RuneRules.LotusHeld(stand, now)
+		return stand.result, stand.stood, RuneRules.LotusHeld(stand, now), RuneRules.LotusWalked(stand)
 	end
 	if now < stand.mark then
 		-- Waiting for the spawn: nothing to take yet.
@@ -632,7 +662,7 @@ function RuneRules.LotusStandStep(stand, now, value, dist, contested)
 			-- A lotus left in the pool from before: taken.
 			stand.result = "taken"
 		end
-		return stand.result or "wait", 0, 0
+		return stand.result or "wait", 0, 0, 0
 	end
 	local dt = 0
 	if stand.lastAt ~= nil then
@@ -642,19 +672,34 @@ function RuneRules.LotusStandStep(stand, now, value, dist, contested)
 		end
 	end
 	stand.lastAt = now
-	if stand.since == nil and dist <= RuneRules.LOTUS_NEAR then
-		stand.since = now
+	if stand.arrivedAt == nil then
+		if dist > RuneRules.LOTUS_NEAR then
+			-- Gone out of the pool's reach (another mode took the bot away): the next walk in starts a new limit.
+			stand.walkOut = stand.since ~= nil
+		elseif stand.since == nil or stand.walkOut then
+			stand.since = stand.since or now
+			stand.walkOut = nil
+			stand.walked = 0
+			local v = (speed ~= nil and speed > 0) and speed or RuneRules.LOTUS_WALK_SPEED
+			stand.walkLimit = math.max(0, dist - RuneRules.LOTUS_ARRIVE) / v + RuneRules.LOTUS_WALK_PAD
+		end
+		if dist <= RuneRules.LOTUS_ARRIVE then
+			stand.arrivedAt = now
+		elseif stand.since ~= nil and not stand.walkOut then
+			stand.walked = (stand.walked or 0) + dt
+		end
 	end
 	local held = RuneRules.LotusHeld(stand, now)
+	local walked = RuneRules.LotusWalked(stand)
 	if stand.result == "taken" then
-		if held >= RuneRules.LOTUS_HOLD_CAP then
+		if RuneRules.LotusCapped(stand, now) then
 			stand.result = "cap"
 		end
-		return stand.result, stand.stood, held
+		return stand.result, stand.stood, held, walked
 	end
 	if value > stand.base then
 		stand.result = "taken"
-		return "taken", stand.stood, held
+		return "taken", stand.stood, held, walked
 	end
 	if value < stand.base then
 		-- Eaten or given away while standing: not a pickup, count from here.
@@ -666,10 +711,10 @@ function RuneRules.LotusStandStep(stand, now, value, dist, contested)
 	local wait = contested and RuneRules.LOTUS_STAND_WAIT_CONTESTED or RuneRules.LOTUS_STAND_WAIT
 	if stand.stood >= wait then
 		stand.result = "gone"
-	elseif held >= RuneRules.LOTUS_HOLD_CAP then
+	elseif RuneRules.LotusCapped(stand, now) then
 		stand.result = "cap"
 	end
-	return stand.result or "wait", stand.stood, held
+	return stand.result or "wait", stand.stood, held, walked
 end
 
 -- At the pool (#32, maintainer 2026-11-23: "being hit by hero/creep should apply same mechanism like being hit in

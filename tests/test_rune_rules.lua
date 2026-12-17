@@ -440,14 +440,14 @@ end)
 
 -- Runs a stand from 'from' to 'to' in 0.1s thinks at one distance; returns the first result that isn't "wait" (or
 -- "wait"), the time it came, and stood / held.
-local function standRun(R, stand, from, to, value, dist, contested)
+local function standRun(R, stand, from, to, value, dist, contested, speed)
 	local t = from
-	local result, stood, held = R.LotusStandStep(stand, t, value, dist, contested)
+	local result, stood, held, walked = R.LotusStandStep(stand, t, value, dist, contested, speed)
 	while result == "wait" and t < to - 1e-6 do
 		t = t + 0.1
-		result, stood, held = R.LotusStandStep(stand, t, value, dist, contested)
+		result, stood, held, walked = R.LotusStandStep(stand, t, value, dist, contested, speed)
 	end
-	return result, t, stood, held
+	return result, t, stood, held, walked
 end
 
 T.test("rune rules: the lotus stand reads taken or gone from the bot's own lotuses (game 074)", function()
@@ -494,13 +494,14 @@ T.test("rune rules: lotus stand time counts in the pluck ring only, keeps across
 	local _, _, gapStood, gapHeld = standRun(R, gap, 185, 185, 0, 132, false)
 	T.eq(gapStood, 0, "a 5s gap (another mode, a retreat pause) is not standing")
 	T.eq(gapHeld, 5, "held is wall time (the cap)")
-	-- Never in the ring: the cap ends it after 10s of thinks within 800.
+	-- Never arriving: the walk's own limit ends it ((500 - 200) / 300 + 3 = 4 s of walking within 800; game 187 fix).
 	local away = R.NewLotusStand(180, 0)
 	T.eq(standRun(R, away, 185, 186, 0, 1300, false), "wait", "walking, not near yet")
-	local capped, at, _, held = standRun(R, away, 186.1, 200, 0, 500, false)
-	T.eq(capped, "cap", "10s near without standing in the ring: cap")
-	T.near(at, 196.1, 0.15, "10s after it came within 800")
-	T.ok(held <= R.LOTUS_HOLD_CAP + 0.15, "held= is the cap")
+	local capped, at, _, held, walked = standRun(R, away, 186.1, 200, 0, 500, false)
+	T.eq(capped, "cap", "4s walking within 800 without arriving: cap")
+	T.near(at, 190.1, 0.15, "the walk limit, 4s after it came within 800")
+	T.eq(held, 0, "never arrived: no stand time")
+	T.near(walked, 4, 0.15, "walked= is the walk limit")
 	-- Taken but never leaving (the take step missed it): the cap still ends it.
 	local taken = R.NewLotusStand(180, 0)
 	T.eq(R.LotusStandStep(taken, 180, 1, 132, false), "taken", "taken at once")
@@ -511,6 +512,33 @@ T.test("rune rules: lotus stand time counts in the pluck ring only, keeps across
 	end
 	T.eq(after, "cap", "held 10s more after taken: cap")
 	T.near(t, 190, 0.15, "10s after the stand began")
+end)
+
+-- Game 187, t=274.6: Bex came within 800 of the top pool at 264.5 (575 away), the wave and the laning mode took her back
+-- to 1661, and she walked in again from 272. The old cap (10 s of wall time from 264.5) ended the stand at 437 before she
+-- ever stood in the pool (`stand-result result=cap stood=0.0 held=10.1 dist=437`). Now the walk has its own limit, restarted
+-- on the second walk in, and the stand cap counts from the arrival.
+T.test("rune rules: the lotus stand cap counts from the arrival, the walk has its own limit (game 187)", function()
+	local R = load()
+	local stand = R.NewLotusStand(180, 0)
+	T.eq(standRun(R, stand, 264.5, 265, 0, 575, false, 300), "wait", "first walk in")
+	T.eq(standRun(R, stand, 265.1, 273.9, 0, 1661, false, 300), "wait", "taken back to the lane: no walk time")
+	-- Walking in again from 700 at 300 move speed (30 a 0.1 s think): (700 - 200) / 300 + 3 = 4.7 s allowed. The old cap
+	-- (10 s of wall time from 264.5) would have ended it at 274.5, half way in.
+	local t = 274
+	local walked = 0
+	for dist = 700, 210, -30 do
+		local result, _, _, w = R.LotusStandStep(stand, t, 0, dist, false, 300)
+		walked = w
+		T.eq(result, "wait", "walking in at " .. dist)
+		t = t + 0.1
+	end
+	T.ok(t > 275.5, "walked past the old cap time: " .. t)
+	local res, at, stood = standRun(R, stand, t, t + 5, 0, 132, false, 300)
+	T.eq(res, "gone", "she stood in the pool and nothing came: gone, not cap")
+	T.near(stood, R.LOTUS_STAND_WAIT, 0.15, "stood the wait")
+	T.ok(at > 274.6, "ended after the old cap")
+	T.ok(walked < 4.7, "the second walk stayed inside its limit: " .. walked)
 end)
 
 T.test("rune rules: the lotus hold gives way when retreat asks (game 074)", function()

@@ -1573,7 +1573,7 @@ function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 				end
 				local state = bot._lotusYield or { mark = spawnMark }
 				local retreatDesire = RetreatDesireNow(bot)
-				local capped = stand ~= nil and RuneRules.LotusHeld(stand, DotaTime()) >= RuneRules.LOTUS_HOLD_CAP
+				local capped = stand ~= nil and RuneRules.LotusCapped(stand, DotaTime())
 				local open = window and (stand == nil or stand.result == nil)
 				local far = type(dist) == "number" and dist > RuneRules.LOTUS_RESUME_DIST
 				-- No resume into enemy heroes at the pool, seen there now (last 1s) or within LOTUS_POOL_FOES_MEMORY
@@ -2185,7 +2185,8 @@ end
 
 -- The lotus stand (#32, game 074): remember the bot's lotuses when it comes to the pool for a spawn, then read the
 -- result from them (RuneRules.LotusStandStep). [SHy-LOTUS] stand-result result=taken|gone|cap item=<lotuses now>
--- value=<before>-><now> stood=<s in the pluck ring> held=<s of thinks within 800 after the spawn> late=<s since the spawn>.
+-- value=<before>-><now> walked=<think s on the way in> stood=<s in the pluck ring> held=<s since the arrival within 200>
+-- late=<s since the spawn>.
 -- Returns true when the stand ended without a lotus (gone / cap: the spawn is skipped, _lotusSkipMark).
 function MapObjectives.LotusStandThink(bot, loc, dist)
 	local now = DotaTime()
@@ -2203,7 +2204,8 @@ function MapObjectives.LotusStandThink(bot, loc, dist)
 		stand.from = value
 		bot._lotusStand = stand
 	end
-	local result, stood, held = RuneRules.LotusStandStep(stand, now, value, dist, EnemyInLotusRing(bot, loc))
+	local result, stood, held, walked =
+		RuneRules.LotusStandStep(stand, now, value, dist, EnemyInLotusRing(bot, loc), bot:GetCurrentMovementSpeed())
 	if result == "wait" or result == stand.logged then
 		return result == "gone" or result == "cap"
 	end
@@ -2215,13 +2217,14 @@ function MapObjectives.LotusStandThink(bot, loc, dist)
 		pcall(
 			print,
 			string.format(
-				"[SHy-LOTUS] t=%.1f %s stand-result result=%s item=%s value=%d->%d stood=%.1f held=%.1f late=%.1f dist=%d stock=%d",
+				"[SHy-LOTUS] t=%.1f %s stand-result result=%s item=%s value=%d->%d walked=%.1f stood=%.1f held=%.1f late=%.1f dist=%d stock=%d",
 				now,
 				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 				result,
 				LotusItemsText(bot),
 				stand.from or 0,
 				value,
+				walked,
 				stood,
 				held,
 				now - key,
