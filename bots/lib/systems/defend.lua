@@ -489,21 +489,43 @@ function Defend.GetBaseSiege()
 	end
 	return nil
 end
--- Where heroes gather before taking on a siege: 900 from our Ancient toward the fountain (the T4s).
+-- The defend lane rules for GroupUpPoint / SiegeGroupUp: the module-wide DefendLaneRules local is declared further
+-- down, after these functions (same module, require returns the loaded one).
+local HoldRules = require(GetScriptDirectory() .. "/lib/systems/defend_lane_rules")
+-- Where heroes gather before taking on a siege: at the standing T4s, just behind them (DefendLaneRules.T4HoldPoint,
+-- #294 game 122 49:04-50:20: the old point, 900 from our Ancient toward the fountain, was ~350 from the fountain, and
+-- Lone Druid and Keeper of the Light waited there while the T4s fell). With both T4s down: the old point.
+-- Returns the point and "t4" | "fountain".
 local function GroupUpPoint(team)
 	local ancient = GetAncient(team)
 	if ancient == nil then
 		return nil
 	end
-	return Fu.AdjustLocationWithOffsetTowardsFountain(ancient:GetLocation(), 900)
+	local ancientLoc = ancient:GetLocation()
+	local t4s = {}
+	for _, tower in ipairs({ GetTower(team, Tower.Base1), GetTower(team, Tower.Base2) }) do
+		if isAliveBuilding(tower) then
+			local loc = tower:GetLocation()
+			t4s[#t4s + 1] = { x = loc.x, y = loc.y }
+		end
+	end
+	local x, y = HoldRules.T4HoldPoint(t4s, { x = ancientLoc.x, y = ancientLoc.y })
+	if x ~= nil then
+		return Vector(x, y, ancientLoc.z), "t4"
+	end
+	return Fu.AdjustLocationWithOffsetTowardsFountain(ancientLoc, 900), "fountain"
 end
 -- Game 037, 24:09-27:28 (15-2): heroes went into the siege one at a time, by TP, by walking from
--- the fountain after respawn, and from the jungle. A bot away from the siege (over 1800 from it)
+-- the fountain after respawn, and from the jungle. A bot away from the siege (over 1800 from it, or at the group point:
+-- HoldRules.AtSiege)
 -- waits at the group point until 3 allies are with him (him included, within 1600 of him or of the
 -- point), or 2 allies are already at the siege or teleporting to it.
 local function SiegeGroupUp(bot, siege)
-	local point = GroupUpPoint(GetTeam())
-	if point == nil or GetUnitToLocationDistance(bot, siege.loc) <= 1800 then
+	local point, spot = GroupUpPoint(GetTeam())
+	if
+		point == nil
+		or HoldRules.AtSiege(GetUnitToLocationDistance(bot, siege.loc), GetUnitToLocationDistance(bot, point))
+	then
 		return nil
 	end
 	local grouped, engaged = 1, 0
@@ -525,7 +547,7 @@ local function SiegeGroupUp(bot, siege)
 	if grouped >= 3 or engaged >= 2 then
 		return nil
 	end
-	return { point = point, grouped = grouped, engaged = engaged }
+	return { point = point, grouped = grouped, engaged = engaged, spot = spot }
 end
 local GROUP_UP_DESIRE = 0.7
 function getClosestPosition(positions, location)
@@ -833,15 +855,75 @@ end
 -- Enemy creeps this close to their lane front are its wave (map-scale choice: one lane wave's spread).
 local WAVE_FRONT_RADIUS = 1200
 local baseAssign = { at = -999, active = false, assign = {}, rims = {}, logKey = {} }
+-- The base-assign line's tail (#294): free= the bots no rim kept from the last second, pool= the bots a rim 3+ enemy
+-- heroes walk to sends together (DefendLaneRules.PoolGroupRims). kept=<hero>:<rim>:<secs> the bots StickyRims kept on
+-- this rim and how long they have had it, split=<rim>:<hero>,... one defender per needy rim when two or more rims each
+-- have one, heroEta= the seconds the nearest enemy hero on the way needs to reach this rim (RimHeroesOnWay); each only
+-- when there is something to show (#294, live game on 7132d75, 57:27).
+local function BaseAssignExtra(free, pool, names, rim, info)
+	local lane = rim.lane
+	local text = string.format(" free=%d", free or 0)
+	if pool ~= nil and #pool > 0 then
+		local who = {}
+		for _, id in ipairs(pool) do
+			who[#who + 1] = names[id] or tostring(id)
+		end
+		table.sort(who)
+		text = text .. " pool=" .. table.concat(who, ",")
+	end
+	local kept, split = {}, {}
+	for id, k in pairs(info ~= nil and info.kept or {}) do
+		if k.lane == lane then
+			kept[#kept + 1] =
+				string.format("%s:%s:%.0f", names[id] or tostring(id), laneNames[k.lane] or k.lane, k.secs)
+		end
+	end
+	for _, s in ipairs(info ~= nil and info.split or {}) do
+		split[#split + 1] = string.format("%s:%s", laneNames[s.lane] or s.lane, names[s.id] or tostring(s.id))
+	end
+	if #kept > 0 then
+		table.sort(kept)
+		text = text .. " kept=" .. table.concat(kept, ",")
+	end
+	if #split > 0 then
+		text = text .. " split=" .. table.concat(split, ",")
+	end
+	if rim.heroEta ~= nil then
+		text = text .. string.format(" heroEta=%.0f", rim.heroEta)
+	end
+	if info ~= nil and info.gather == lane then
+		if info.gatherHeld ~= nil then
+			text = text .. string.format(" gather=held left=%.0f", info.gatherHeld)
+		else
+			text = text .. " gather=on"
+		end
+		text = text .. string.format(" heroes=%d ours=%d", rim.heroesOnWay or 0, rim.alliedNear or 0)
+	end
+	-- #294 (live game on 38657b6): a creep-only rim needs one defender (two for a siege / mega creep); pusherKept= the
+	-- pushing bots no rim took.
+	if rim.creepOnly then
+		text = text .. string.format(" creepOnly=on pusherKept=%d", info ~= nil and info.pusherKept or 0)
+		-- #294 (game 136): a hero rim short of its need with no gather; this creep-only rim needs nobody meanwhile.
+		if info ~= nil and info.heroShort ~= nil then
+			text = text .. " heroShort=on heroLane=" .. tostring(laneNames[info.heroShort] or info.heroShort)
+		end
+	end
+	return text
+end
 local function BaseAssignment()
 	local now = DotaTime()
 	if now - baseAssign.at < 1 then
 		return baseAssign
 	end
-	local previous = baseAssign.keep or {}
 	local logKey = baseAssign.logKey or {}
 	local lastThreat = baseAssign.lastThreat or {}
 	local heldHero = baseAssign.heldHero
+	-- Each bot's rim and since when (DefendLaneRules.RimMoves / StickyRims, #294 live game on 7132d75, 57:27).
+	local since = baseAssign.since or {}
+	-- #294 (live game on 38657b6, 50:00-52:10): the last gather (GATHER_HOLD), when each bot was last seen pushing
+	-- (PUSHER_LATCH) and the base-assign-move-skip throttle; the rim-cap line's last key and pick (#405 item, game 138).
+	local gatherMemo, pusherAt, skipLog, capLog =
+		baseAssign.gatherMemo or {}, baseAssign.pusherAt or {}, baseAssign.skipLog or {}, baseAssign.capLog or {}
 	baseAssign = {
 		at = now,
 		active = false,
@@ -851,6 +933,11 @@ local function BaseAssignment()
 		logKey = logKey,
 		lastThreat = lastThreat,
 		heldHero = heldHero,
+		since = since,
+		gatherMemo = gatherMemo,
+		pusherAt = pusherAt,
+		skipLog = skipLog,
+		capLog = capLog,
 	}
 	local ancient = GetAncient(ourTeam)
 	if ancient == nil or not ancient:IsAlive() then
@@ -934,9 +1021,32 @@ local function BaseAssignment()
 		end
 	end
 	local ancientHit = AncientBeingHit(ancient)
+	-- The enemy heroes' last sightings, for the heroes walking up each lane (DefendLaneRules.RimHeroesOnWay, #294).
+	local enemySeen = {}
+	-- The enemy-dead window cap (DefendLaneRules.WindowCapOn, #405 item "(game 138, 68:55-69:31)"): enemy heroes dead
+	-- (IsHeroAlive) and how long WINDOW_CAP_DEAD of them stay dead (KillWindow.NthLongestLeft: its respawn estimate,
+	-- learned from our own deaths, comes with #87; without it the time is unknown and the cap stays off).
+	local enemyDead = 0
+	for _, playerId in ipairs(GetTeamPlayers(GetOpposingTeam())) do
+		if not IsHeroAlive(playerId) then
+			enemyDead = enemyDead + 1
+		end
+		if IsHeroAlive(playerId) then
+			local info = GetHeroLastSeenInfo(playerId)
+			local last = info ~= nil and info[1] or nil
+			if last ~= nil and last.location ~= nil then
+				enemySeen[#enemySeen + 1] = { x = last.location.x, y = last.location.y, age = last.time_since_seen }
+			end
+		end
+	end
 	for _, rim in ipairs(rimList) do
 		local radius = rim == baseRim and DefendLaneRules.BASE_RADIUS or 1600
 		rim.heroes = #Fu.GetLastSeenEnemiesNearLoc(rim == baseRim and ancientLoc or rim.loc, radius)
+		-- heroEta: the nearest of them, in seconds; far ones do not make a group rim (#294, live 7132d75, 57:27).
+		rim.heroesOnWay, rim.heroEta = 0, nil
+		if rim ~= baseRim then
+			rim.heroesOnWay, rim.heroEta = DefendLaneRules.RimHeroesOnWay(enemySeen, rim.front, rim.loc)
+		end
 		rim.why = DefendLaneRules.RimThreat({
 			heroes = rim.heroes,
 			enemyAtRim = rim.enemyAtRim,
@@ -947,7 +1057,12 @@ local function BaseAssignment()
 			waveCreeps = rim.waveCreeps,
 			waveAllied = rim.waveAllied,
 		})
-		rim.need = DefendLaneRules.RimNeed(rim.why, rim.why == "early" and rim.waveCreeps or rim.enemyNear, rim.siege)
+		rim.need = DefendLaneRules.RimNeedWithHeroes(
+			rim.why,
+			DefendLaneRules.RimNeed(rim.why, rim.why == "early" and rim.waveCreeps or rim.enemyNear, rim.siege),
+			rim.heroesOnWay,
+			rim.heroEta
+		)
 		if rim.why ~= nil then
 			lastThreat[rim.lane] = now
 		end
@@ -971,9 +1086,140 @@ local function BaseAssignment()
 			names[member:GetPlayerID()] = string.gsub(member:GetUnitName(), "npc_dota_hero_", "")
 		end
 	end
-	local assign, count, keep, held, switchWhy = DefendLaneRules.AssignRims(rimList, bots, previous, heldHero, now)
+	-- #294 (live game on 77ed2d5, 40:55): each bot's distance to the hold point (a held bot there counts as present for
+	-- LoneRimHold), and a rim with nothing left to do keeps no bots while another needs them (FreeIdleRims).
+	local holdPoint = GroupUpPoint(ourTeam)
+	local botById = {}
+	for _, b in ipairs(bots) do
+		botById[b.id] = b
+	end
+	for i = 1, #GetTeamPlayers(ourTeam) do
+		local member = GetTeamMember(i)
+		local entry = member ~= nil and botById[member:GetPlayerID()] or nil
+		if entry ~= nil and holdPoint ~= nil then
+			entry.holdDist = GetUnitToLocationDistance(member, holdPoint)
+		end
+		-- #294 (live game on 38657b6): a bot in a push mode, or raised by the strength push, is a pusher for PUSHER_LATCH
+		-- seconds (the last pick for a creep-only rim).
+		if entry ~= nil then
+			local mode = member:GetActiveMode()
+			if
+				mode == BotMode.PushTowerTop
+				or mode == BotMode.PushTowerMid
+				or mode == BotMode.PushTowerBot
+				or now - (member._strengthPushAt or -999) <= 2
+			then
+				pusherAt[entry.id] = now
+			end
+			entry.pusher = now - (pusherAt[entry.id] or -999) <= DefendLaneRules.PUSHER_LATCH
+		end
+	end
+	-- A bot keeps its rim 10s and until its wave is cleared, one bot per needy rim first (StickyRims, #294 live game on
+	-- 7132d75, 57:27); a rim 3+ enemy heroes walk to takes the bots as one group (PoolGroupRims), and nobody goes alone
+	-- there: its bots hold at the T4s until 2 can go (LoneRimHold, #294, game 122). DefendLaneRules.PlanRims runs them.
+	local window = nil
+	if enemyDead >= DefendLaneRules.WINDOW_CAP_DEAD then
+		local KillWindow = require(GetScriptDirectory() .. "/lib/systems/kill_window")
+		window = {
+			dead = enemyDead,
+			respawnLeft = KillWindow.NthLongestLeft ~= nil and KillWindow.NthLongestLeft(
+				DefendLaneRules.WINDOW_CAP_DEAD
+			) or nil,
+		}
+	end
+	local plan = DefendLaneRules.PlanRims(
+		rimList,
+		bots,
+		{ since = since, heldHero = heldHero, now = now, gather = gatherMemo, window = window }
+	)
+	local assign, count, held, switchWhy = plan.assign, plan.count, plan.held, plan.switchWhy
+	local freeBots, pooled, loneHold = plan.freeBots, plan.pooled, plan.loneHold
 	baseAssign.assign, baseAssign.rims, baseAssign.count, baseAssign.keep, baseAssign.heldHero =
-		assign, byLane, count, keep, held
+		assign, byLane, count, plan.keep, held
+	baseAssign.loneHold = loneHold
+	-- [SHy-DEFEND] base-assign-move: a bot that changed rims this second (on change only).
+	for _, move in ipairs(plan.moves) do
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEFEND] t=%.0f %s base-assign-move from=%s to=%s why=%s held=%.0f",
+				now,
+				names[move.id] or tostring(move.id),
+				tostring(laneNames[move.from] or move.from),
+				tostring(laneNames[move.to] or move.to),
+				move.why,
+				move.held
+			)
+		)
+	end
+	-- [SHy-DEFEND] base-assign-move-skip: a move DefendLaneRules.MoveHold kept back (#294, live game on 38657b6); on a
+	-- new from/to, else once per 5s per bot.
+	for _, hold in ipairs(plan.holds or {}) do
+		local key = tostring(hold.from) .. ">" .. tostring(hold.to)
+		local last = skipLog[hold.id]
+		if last == nil or last.key ~= key or now - last.at >= 5 then
+			skipLog[hold.id] = { key = key, at = now }
+			pcall(
+				print,
+				string.format(
+					"[SHy-DEFEND] t=%.0f %s base-assign-move-skip why=hold from=%s to=%s left=%.0f",
+					now,
+					names[hold.id] or tostring(hold.id),
+					tostring(laneNames[hold.from] or hold.from),
+					tostring(laneNames[hold.to] or hold.to),
+					hold.left
+				)
+			)
+		end
+	end
+	-- [SHy-DEFEND] rim-cap: the enemy-dead window cap's pick (kept=0|1, who=<hero>:<rim>, released= the bots taken off a
+	-- rim this second); when the cap starts, then on change only, and one rim-cap-end when the window closes.
+	local cap = plan.info.rimCap
+	local capKey = nil
+	if cap ~= nil then
+		local released = {}
+		for _, id in ipairs(cap.released) do
+			released[#released + 1] = names[id] or tostring(id)
+		end
+		local who = cap.kept ~= nil
+				and string.format(
+					"%s:%s",
+					names[cap.kept] or tostring(cap.kept),
+					tostring(laneNames[cap.lane] or cap.lane)
+				)
+			or "-"
+		capKey = who .. "|" .. table.concat(released, ",")
+		if capLog.who == nil or capKey ~= capLog.key and (#released > 0 or who ~= capLog.who) then
+			pcall(
+				print,
+				string.format(
+					"[SHy-DEFEND] t=%.0f %s rim-cap why=enemy-dead dead=%d respawnLeft=%.0f rims=%d kept=%d who=%s released=%s",
+					now,
+					ourTeam == TEAM_DIRE and "dire" or "radiant",
+					cap.dead or 0,
+					cap.respawnLeft or -1,
+					cap.rims or 0,
+					cap.kept ~= nil and 1 or 0,
+					who,
+					#released > 0 and table.concat(released, ",") or "-"
+				)
+			)
+		end
+		capLog.who = who
+	elseif capLog.who ~= nil then
+		capLog.who = nil
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEFEND] t=%.0f %s rim-cap-end dead=%d respawnLeft=%s",
+				now,
+				ourTeam == TEAM_DIRE and "dire" or "radiant",
+				enemyDead,
+				window ~= nil and window.respawnLeft ~= nil and string.format("%.0f", window.respawnLeft) or "-"
+			)
+		)
+	end
+	capLog.key = capKey
 	if held ~= nil and heldHero ~= nil and held.lane ~= heldHero.lane then
 		pcall(
 			print,
@@ -996,13 +1242,34 @@ local function BaseAssignment()
 		end
 		table.sort(who)
 		local assigned = #who > 0 and table.concat(who, ",") or "-"
-		local key = string.format("%s|%d|%s", tostring(rim.why), rim.need, assigned)
+		local lone, heldName = "-", "-"
+		for id, lane in pairs(loneHold) do
+			if lane == rim.lane then
+				lone, heldName = "hold", names[id] or tostring(id)
+			end
+		end
+		-- #294 (game 136): bots taken off a rim 3+ heroes walk to from far that is not the gather's (LoneRimHold),
+		-- free to push or farm instead of waiting at the T4s: `lone=release released=<names>`.
+		local released = {}
+		for id, lane in pairs(plan.loneRelease or {}) do
+			if lane == rim.lane then
+				released[#released + 1] = names[id] or tostring(id)
+			end
+		end
+		if #released > 0 then
+			table.sort(released)
+			lone = "release"
+			heldName = heldName .. " released=" .. table.concat(released, ",")
+		end
+		local group = (rim.heroesOnWay or 0) >= DefendLaneRules.RIM_GROUP_HEROES
+		local key =
+			string.format("%s|%d|%s|%s|%s", tostring(rim.why), rim.need, assigned, lone .. heldName, tostring(group))
 		if key ~= logKey[rim.lane] then
 			logKey[rim.lane] = key
 			pcall(
 				print,
 				string.format(
-					"[SHy-DEFEND] t=%.0f %s base-assign lane=%s rim=%.0f,%.0f wave=%d atRim=%d ours=%d heroes=%d next=%d nextOurs=%d nextEta=%.0f need=%d assigned=%s why=%s",
+					"[SHy-DEFEND] t=%.0f %s base-assign lane=%s rim=%.0f,%.0f wave=%d atRim=%d ours=%d heroes=%d next=%d nextOurs=%d nextEta=%.0f need=%d assigned=%s why=%s heroesSeen=%d lone=%s held=%s",
 					now,
 					ourTeam == TEAM_DIRE and "dire" or "radiant",
 					tostring(laneNames[rim.lane] or rim.lane),
@@ -1017,7 +1284,10 @@ local function BaseAssignment()
 					rim.waveEta or -1,
 					rim.need,
 					assigned,
-					tostring(rim.why or "none")
+					tostring(rim.why or "none"),
+					rim.heroesOnWay or 0,
+					lone,
+					heldName .. BaseAssignExtra(freeBots, pooled[rim.lane], names, rim, plan.info)
 				)
 			)
 		end
@@ -1478,7 +1748,7 @@ function Defend.GetDefendDesireHelper(bot, lane)
 					pcall(
 						print,
 						string.format(
-							"[SHy-DEFEND] t=%.0f %s group-up lane=%s siege=%d at=%.0f,%.0f grouped=%d engaged=%d dist=%d fountainDist=%d",
+							"[SHy-DEFEND] t=%.0f %s group-up lane=%s siege=%d at=%.0f,%.0f grouped=%d engaged=%d dist=%d fountainDist=%d spot=%s",
 							DotaTime(),
 							(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 							tostring(laneNames[siegeLane]),
@@ -1488,7 +1758,8 @@ function Defend.GetDefendDesireHelper(bot, lane)
 							group.grouped,
 							group.engaged,
 							math.floor(GetUnitToLocationDistance(bot, group.point)),
-							math.floor(bot:DistanceFromFountain())
+							math.floor(bot:DistanceFromFountain()),
+							tostring(group.spot)
 						)
 					)
 				end
@@ -2352,22 +2623,36 @@ local function EarlyStart(bot, rimLane, rim)
 		Fu.CanCastAbility(tp),
 		rim.tpWalk
 	)
-	local start = DefendLaneRules.StartEarly(rim.waveEta, myEta)
-	local key = tostring(rimLane) .. "|" .. tostring(start) .. "|" .. via
-	if key ~= bot._rimEarlyKey or DotaTime() >= (bot._rimEarlyLogAt or -999) then
+	-- #165, game 138: once started, the bot keeps going until the wave arrives or the rim clears
+	-- (DefendLaneRules.StartEarlyLatched). startAgo: on start=true, seconds since it started; on start=false, seconds
+	-- since its last start for this lane (999: none).
+	local now = DotaTime()
+	local prior = bot._rimEarlyLatch
+	local start, held, latch = DefendLaneRules.StartEarlyLatched(prior, rimLane, rim.waveEta, myEta, now)
+	bot._rimEarlyLatch = latch
+	local key = tostring(rimLane) .. "|" .. tostring(start) .. "|" .. tostring(held) .. "|" .. via
+	if key ~= bot._rimEarlyKey or now >= (bot._rimEarlyLogAt or -999) then
 		bot._rimEarlyKey = key
-		bot._rimEarlyLogAt = DotaTime() + 5
+		bot._rimEarlyLogAt = now + 5
+		local startAgo = 999
+		if latch ~= nil then
+			startAgo = now - latch.since
+		elseif prior ~= nil and prior.lane == rimLane and prior.seen ~= nil then
+			startAgo = now - prior.seen
+		end
 		pcall(
 			print,
 			string.format(
-				"[SHy-DEFEND] t=%.0f %s rim-early lane=%s waveEta=%.0f myEta=%.0f via=%s start=%s next=%d nextOurs=%d",
-				DotaTime(),
+				"[SHy-DEFEND] t=%.0f %s rim-early lane=%s waveEta=%.0f myEta=%.0f via=%s start=%s held=%s startAgo=%.1f next=%d nextOurs=%d",
+				now,
 				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 				tostring(laneNames[rimLane] or rimLane),
 				rim.waveEta or -1,
 				myEta,
 				via,
 				tostring(start),
+				held and "on" or "off",
+				startAgo,
 				rim.waveCreeps or 0,
 				rim.waveAllied or 0
 			)
@@ -2392,13 +2677,28 @@ local function BaseAssignDesire(bot, lane, desire, why)
 	else
 		local rim = assignment.rims[rimLane]
 		-- An early rim (the next wave still on its way): raise only once this bot would reach the rim with or just
-		-- after the wave (DefendLaneRules.StartEarly), not as soon as the wave is seen.
-		local start = rim ~= nil and (rim.why ~= "early" or EarlyStart(bot, rimLane, rim))
+		-- after the wave (DefendLaneRules.StartEarly), not as soon as the wave is seen. With 3+ enemy heroes walking up
+		-- behind it (#294) the rim's bots go now, together, instead of each timing its own walk to the wave.
+		local start = rim ~= nil
+			and (
+				rim.why ~= "early"
+				or (rim.heroesOnWay or 0) >= DefendLaneRules.RIM_GROUP_HEROES
+				or EarlyStart(bot, rimLane, rim)
+			)
 		if start and rim.alive and rim.why ~= "heroes" and not BASE_ASSIGN_NO_RAISE[why or ""] then
 			local floor = (rim.enemyNear >= 6 or rim.siege) and 0.85 or 0.7
 			if floor > desire then
 				result, reason = floor, "base-assign"
 			end
+		elseif
+			rimLane == "base"
+			and assignment.loneHold ~= nil
+			and assignment.loneHold[bot:GetPlayerID()] ~= nil
+			and not BASE_ASSIGN_NO_RAISE[why or ""]
+			and desire < 0.7
+		then
+			-- Held off a rim 3+ enemy heroes walk to (#294): wait at the T4s for the others, not farm into them.
+			result, reason = 0.7, "lone-hold"
 		end
 	end
 	bot._defendWhy = reason
@@ -2545,8 +2845,6 @@ end
 -- had no caller). Every path issues one order through DefendStep, which logs
 -- [SHy-DEFEND] hg-step step= lane= why= dist= ancDist= (each step at most every 5s). Teleports stay with the TP rule
 -- (ability_item_usage_generic.lua: DefendLaneRules.DefendTpBlock and the bot._defendTpAt stamp); this only holds it.
--- How far out from the rim a bot walks to meet a wave (map-scale choice: the ramp below the T3, not the T2 area).
-local STEP_DOWN = 1600
 local function StableOffset(bot)
 	local now = DotaTime()
 	if bot._defendOffset == nil or now >= (bot._defendOffsetUntil or -999) then
@@ -2568,7 +2866,7 @@ local function DefendStep(bot, lane, step, why, order, target, info)
 		pcall(
 			print,
 			string.format(
-				"[SHy-DEFEND] t=%.0f %s hg-step step=%s last=%s since=%.1f lane=%s why=%s dist=%d ancDist=%d spot=%s toSpot=%d tier=%d wave=%d heroes=%d allies=%d order=%s target=%s",
+				"[SHy-DEFEND] t=%.0f %s hg-step step=%s last=%s since=%.1f lane=%s why=%s dist=%d ancDist=%d spot=%s toSpot=%d tier=%d wave=%d heroes=%d allies=%d order=%s target=%s%s",
 				now,
 				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 				step,
@@ -2585,7 +2883,14 @@ local function DefendStep(bot, lane, step, why, order, target, info)
 				info.heroes or 0,
 				info.allies or 0,
 				order,
-				order == "attack" and (string.gsub(target:GetUnitName() or "?", "^npc_dota_", "")) or "-"
+				order == "attack" and (string.gsub(target:GetUnitName() or "?", "^npc_dota_", "")) or "-",
+				info.allyFight ~= nil
+						and string.format(
+							" ally=%s rimDist=%d",
+							info.allyFight,
+							math.floor(info.allyFightRimDist or -1)
+						)
+					or ""
 			)
 		)
 	end
@@ -2608,6 +2913,33 @@ local function CreepScore(creep)
 		score = score + 8000
 	end
 	return score
+end
+-- The enemy creep to hit at our Ancient when no enemy hero is attackable there (#294, maintainer game 104 38:00: Spirit
+-- Breaker and Huskar paced between the home spot and an attack-move while 4-6 lane creeps took the Ancient from 0.37
+-- to 0.03). From the team's 1s creep cache (EnemyCreepLanes, lane "base" = within DefendLaneRules.BASE_RADIUS of the
+-- Ancient, summons included), so a bot far from the Ancient sees them too. Only creeps hitting the Ancient or within
+-- BASE_CREEP_REACH of it, so nobody walks out to a wave at the T4s; the best by CreepScore (siege first), a creep on
+-- the Ancient over one that is not. Returns the creep and how many such creeps there are.
+local BASE_CREEP_REACH = 900
+local function BaseCreepTarget(ancient)
+	if ancient == nil or not ancient:IsAlive() then
+		return nil, 0
+	end
+	local best, bestScore, count = nil, -math.huge, 0
+	for _, entry in ipairs(EnemyCreepLanes()) do
+		local unit = entry.unit
+		if entry.lane == "base" and Fu.IsValid(unit) and Fu.CanBeAttacked(unit) then
+			local onAncient = unit:GetAttackTarget() == ancient
+			if onAncient or GetUnitToUnitDistance(unit, ancient) <= BASE_CREEP_REACH then
+				count = count + 1
+				local score = CreepScore(unit) + (onAncient and 100000 or 0)
+				if score > bestScore then
+					best, bestScore = unit, score
+				end
+			end
+		end
+	end
+	return best, count
 end
 -- A lone TP into 3+ enemy heroes waits until 2 allies are there or teleporting there (game 037: Kez, Meepo, Night Stalker
 -- and Hoodwink TP'd into the bottom siege one after another). Holds the TP rule through bot._noTpUntil.
@@ -3234,6 +3566,155 @@ local function LaneDefendThink(bot, lane, building, info)
 	end
 	return DefendStep(bot, lane, "lane-defend", "hold", "attack-move", vectorAdd(defendLocation, offset), info)
 end
+-- Does an enemy lane creep fight one of our heroes: its attack target is one of them, or one of them attacks it (#294,
+-- game 122)? Both ways, since a hero's own attack target can read nil between swings and during a cast. allies: our
+-- real heroes (Fu.GetAlliesNearLoc, humans included). Returns that hero or nil.
+local function RimCreepFightsAlly(creep, allies)
+	local target = creep:GetAttackTarget()
+	for _, ally in ipairs(allies) do
+		if target == ally or ally:GetAttackTarget() == creep then
+			return ally
+		end
+	end
+	return nil
+end
+-- Lone poke (#294, live game on 7132d75, 35:50; DefendLaneRules.LonePokeSpot): a bot held at the T4s off a lane rim
+-- (LoneRimHold) with a long-range area spell ready steps out on the rim-Ancient line to a spot that reaches the heroes
+-- or the wave there, casts, and walks back (the hold's own move once the spell is used). Returns true when it gave this
+-- think's order. Log: [SHy-DEFEND] lone-poke act=step|cast|back|skip why= spot= heroDist= spell= aim= on change
+-- (act + why; a skip at most every 5s).
+function Defend.LonePokeStep(bot, heldLane, info)
+	local name = string.gsub(bot:GetUnitName() or "", "npc_dota_hero_", "")
+	local entry = DefendLaneRules.LONE_POKE_SPELLS[name]
+	if entry == nil then
+		return false
+	end
+	local now = DotaTime()
+	local state = bot._lonePoke or { act = "idle" }
+	bot._lonePoke = state
+	local function report(act, why, spot, heroDist)
+		local key = act .. "/" .. tostring(why)
+		if act == "idle" then
+			state.act, state.key = act, key
+			return
+		end
+		if key ~= state.key and (act ~= "skip" or now >= (state.skipLogAt or -999)) then
+			if act == "skip" then
+				state.skipLogAt = now + 5
+			end
+			pcall(
+				print,
+				string.format(
+					"[SHy-DEFEND] t=%.0f %s lone-poke act=%s why=%s spot=%s heroDist=%d spell=%s aim=%s lane=%s",
+					now,
+					name,
+					act,
+					tostring(why),
+					spot ~= nil and string.format("%d,%d", math.floor(spot.x), math.floor(spot.y)) or "-",
+					math.floor(math.min(heroDist or -1, 99999)),
+					entry.name,
+					tostring(state.aimKind or "-"),
+					tostring(laneNames[heldLane] or heldLane)
+				)
+			)
+		end
+		state.act, state.key = act, key
+	end
+	local ability = bot:GetAbilityByName(entry.name)
+	if not Fu.CanCastAbility(ability) then
+		-- Used (by this step, the hero file or the hold poke) while out on the poke, or no longer ready: back to the hold.
+		-- A cast that another script gave while this step walked shows as act=cast why=seen first.
+		if
+			state.act == "step"
+			and ability ~= nil
+			and not ability:IsNull()
+			and ((ability:GetCooldownTimeRemaining() or 0) > 0 or ability:IsHidden())
+		then
+			report("cast", "seen", bot:GetLocation(), nil)
+		elseif state.act == "step" or state.act == "cast" then
+			report("back", state.act == "cast" and "cast" or "not-ready", nil, nil)
+		elseif state.act ~= "back" then
+			report("idle", "not-ready")
+		end
+		return false
+	end
+	local reach = ability:GetCastRange() or 0
+	if entry.travel ~= nil then
+		local travel = ability:GetSpecialValueInt(entry.travel) or 0
+		reach = reach > 0 and math.min(reach, travel) or travel
+	end
+	local ancient = GetAncient(ourTeam)
+	if ancient == nil or reach <= 0 then
+		report("skip", "no-data", nil, nil)
+		return false
+	end
+	local rimLoc = getHighGroundWaitPoint(ourTeam, heldLane)
+	local rim = { x = rimLoc.x, y = rimLoc.y }
+	local ancientLoc = ancient:GetLocation()
+	-- Every visible enemy hero for the distance rule; the aim: the hero nearest the rim within LONE_POKE_TARGET_RADIUS,
+	-- else the held lane's creep nearest it.
+	local heroes, aim, aimKind, aimDist = {}, nil, nil, DefendLaneRules.LONE_POKE_TARGET_RADIUS
+	for _, enemy in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}) do
+		if Fu.IsValidHero(enemy) then
+			local loc = enemy:GetLocation()
+			heroes[#heroes + 1] = { x = loc.x, y = loc.y }
+			local d = GetUnitToLocationDistance(enemy, rimLoc)
+			if d <= aimDist and not Fu.IsSuspiciousIllusion(enemy) then
+				aim, aimKind, aimDist = loc, "hero", d
+			end
+		end
+	end
+	if aim == nil then
+		for _, creepEntry in ipairs(EnemyCreepLanes()) do
+			local creep = creepEntry.unit
+			if creepEntry.lane == heldLane and Fu.IsValid(creep) then
+				local d = GetUnitToLocationDistance(creep, rimLoc)
+				if d <= aimDist then
+					aim, aimKind, aimDist = creep:GetLocation(), "creep", d
+				end
+			end
+		end
+	end
+	if aim == nil then
+		if state.act == "step" then
+			report("back", "no-target", nil, nil)
+		elseif state.act ~= "back" then
+			report("idle", "no-target")
+		end
+		return false
+	end
+	state.aimKind = aimKind
+	local spirit = bot:HasModifier("modifier_keeper_of_the_light_spirit_form")
+	local minHeroDist = DefendLaneRules.LonePokeHeroDist(spirit)
+	local aimPoint = { x = aim.x, y = aim.y }
+	local botLoc = bot:GetLocation()
+	local ancientPoint = { x = ancientLoc.x, y = ancientLoc.y }
+	local canHere, hereDist = DefendLaneRules.LonePokeFrom(
+		{ x = botLoc.x, y = botLoc.y },
+		rim,
+		ancientPoint,
+		aimPoint,
+		heroes,
+		reach,
+		minHeroDist
+	)
+	if canHere then
+		report("cast", aimKind, botLoc, hereDist)
+		bot:Action_UseAbilityOnLocation(ability, aim)
+		return true
+	end
+	local x, y, heroDist = DefendLaneRules.LonePokeSpot(rim, ancientPoint, aimPoint, heroes, reach, minHeroDist)
+	if x == nil then
+		-- y is the reason here. Keep the hold (the caller's order).
+		report("skip", y, nil, heroDist)
+		return false
+	end
+	local spot = Vector(x, y, ancientLoc.z)
+	report("step", spirit and "walk-spirit" or "walk", spot, heroDist)
+	info.spotLoc = spot
+	bot:Action_MoveToLocation(spot)
+	return true
+end
 function Defend.DefendThink(bot, lane)
 	if Fu.CanNotUseAction(bot) then
 		-- A bot holding behind a tower that casts (its own spell rules): lane-chip act=cast (#303).
@@ -3308,15 +3789,29 @@ function Defend.DefendThink(bot, lane)
 		if baseRim ~= nil then
 			heroesAtAncient = math.max(heroesAtAncient, baseRim.heroes or 0)
 		end
-		info.heroes, info.spotLoc, info.spotLane = heroesAtAncient, homeSpot, "base"
+		-- A bot held off a lane rim 3+ enemy heroes walk to (DefendLaneRules.LoneRimHold, #294) waits at the T4s.
+		local loneHeld = assignment.loneHold ~= nil and assignment.loneHold[bot:GetPlayerID()] ~= nil
+		local baseSpot = loneHeld and GroupUpPoint(ourTeam) or homeSpot
+		local baseWhy = loneHeld and "lone-hold" or "base-rim"
+		info.heroes, info.spotLoc, info.spotLane = heroesAtAncient, baseSpot, "base"
 		local target, targetDist = NearestAttackableHero(ancientLoc, DefendLaneRules.BASE_RADIUS + 400, bot)
 		if target ~= nil and targetDist <= 1600 then
-			return DefendStep(bot, lane, "ancient-heroes", "base-rim", "attack", target, info)
+			return DefendStep(bot, lane, "ancient-heroes", baseWhy, "attack", target, info)
 		end
-		if GetUnitToLocationDistance(bot, homeSpot) > 600 then
-			return DefendStep(bot, lane, "ancient-heroes", "base-rim", "move", homeSpot, info)
+		local creep, creepCount = BaseCreepTarget(ancient)
+		if creep ~= nil then
+			info.wave = creepCount
+			return DefendStep(bot, lane, "ancient-creeps", baseWhy, "attack", creep, info)
 		end
-		return DefendStep(bot, lane, "ancient-heroes", "base-rim", "attack-move", vectorAdd(ancientLoc, offset), info)
+		-- Held with a long-range spell ready: poke the rim from a safe spot behind our tower (#294, live 35:50).
+		if loneHeld and Defend.LonePokeStep(bot, assignment.loneHold[bot:GetPlayerID()], info) then
+			return
+		end
+		if GetUnitToLocationDistance(bot, baseSpot) > 600 then
+			return DefendStep(bot, lane, "ancient-heroes", baseWhy, "move", baseSpot, info)
+		end
+		local holdAt = loneHeld and baseSpot or ancientLoc
+		return DefendStep(bot, lane, "ancient-heroes", baseWhy, "attack-move", vectorAdd(holdAt, offset), info)
 	end
 	-- Group-up (GetDefendDesireHelper): go to the group point and hold there; hit an enemy hero that comes within reach.
 	if
@@ -3355,6 +3850,12 @@ function Defend.DefendThink(bot, lane)
 		if target ~= nil and targetDist <= 1600 then
 			return DefendStep(bot, lane, "ancient-heroes", "fight", "attack", target, info)
 		end
+		-- A hero seen at the Ancient but not attackable now (dead, fogged, out of reach): the creeps on it first.
+		local creep, creepCount = BaseCreepTarget(ancient)
+		if creep ~= nil then
+			info.wave = creepCount
+			return DefendStep(bot, lane, "ancient-creeps", "fight", "attack", creep, info)
+		end
 		if GetUnitToLocationDistance(bot, homeSpot) > 600 then
 			return DefendStep(bot, lane, "ancient-heroes", "walk", "move", homeSpot, info)
 		end
@@ -3388,26 +3889,57 @@ function Defend.DefendThink(bot, lane)
 	DefendTpHold(bot, lane, rim)
 	-- The wave: an assigned bot meets only its own rim's wave (no walking to another rim); otherwise the lane's wave and
 	-- the base creeps.
-	local best, bestScore, nearest, nearestDist = nil, -1, nil, math.huge
-	for _, entry in ipairs(EnemyCreepLanes()) do
-		local creep = entry.unit
-		local mine = entry.lane == spotLane or rimLane == nil and entry.lane == "base"
-		if
-			mine
-			and Fu.IsValid(creep)
-			and (entry.lane == "base" or GetUnitToLocationDistance(creep, rim) <= STEP_DOWN)
-			and Fu.CanBeAttacked(creep)
-		then
-			info.wave = info.wave + 1
-			local d = GetUnitToUnitDistance(bot, creep)
-			if d <= 1200 then
-				local score = CreepScore(creep)
-				if score > bestScore then
-					best, bestScore = creep, score
+	-- A creep of the rim's lane fighting one of our heroes up to DefendLaneRules.ALLY_FIGHT_RADIUS out widens the wave
+	-- to that radius for ALLY_FIGHT_HOLD seconds (#294, game 122 39:42: Huskar fought the mega wave ~1200 out alone
+	-- while Templar Assassin, Lone Druid and the bear stood on the rim with `hg-spot wave=0`).
+	local creepLanes = EnemyCreepLanes()
+	local engagedAlly, rimFightAllies = nil, nil
+	if spotLane ~= "base" then
+		for _, entry in ipairs(creepLanes) do
+			local creep = entry.unit
+			if
+				entry.lane == spotLane
+				and Fu.IsValid(creep)
+				and DefendLaneRules.InAllyFightBand(GetUnitToLocationDistance(creep, rim))
+			then
+				rimFightAllies = rimFightAllies or Fu.GetAlliesNearLoc(rim, DefendLaneRules.ALLY_FIGHT_RADIUS + 1000)
+				engagedAlly = RimCreepFightsAlly(creep, rimFightAllies)
+				if engagedAlly ~= nil then
+					break
 				end
 			end
-			if d < nearestDist then
-				nearest, nearestDist = creep, d
+		end
+	end
+	if bot._rimFightLane ~= spotLane then
+		bot._rimFightLane, bot._rimFightAt, bot._rimFightAlly = spotLane, nil, nil
+	end
+	if engagedAlly ~= nil then
+		bot._rimFightAt = now
+		bot._rimFightAlly = string.gsub(engagedAlly:GetUnitName() or "?", "npc_dota_hero_", "")
+	end
+	local waveRadius = DefendLaneRules.RimWaveRadius(engagedAlly ~= nil, bot._rimFightAt, now)
+	local best, bestScore, nearest, nearestDist = nil, -1, nil, math.huge
+	-- The best / nearest creep's distance to the rim when only the widened radius counts it (nil: inside the step-down).
+	local bestOut, nearestOut = nil, nil
+	for _, entry in ipairs(creepLanes) do
+		local creep = entry.unit
+		local mine = entry.lane == spotLane or rimLane == nil and entry.lane == "base"
+		if mine and Fu.IsValid(creep) and Fu.CanBeAttacked(creep) then
+			local isBase = entry.lane == "base"
+			local rimDist = not isBase and GetUnitToLocationDistance(creep, rim) or nil
+			local inWave, widened = DefendLaneRules.InRimWave(isBase, rimDist, waveRadius)
+			if inWave then
+				info.wave = info.wave + 1
+				local d = GetUnitToUnitDistance(bot, creep)
+				if d <= 1200 then
+					local score = CreepScore(creep)
+					if score > bestScore then
+						best, bestScore, bestOut = creep, score, widened and rimDist or nil
+					end
+				end
+				if d < nearestDist then
+					nearest, nearestDist, nearestOut = creep, d, widened and rimDist or nil
+				end
 			end
 		end
 	end
@@ -3475,6 +4007,20 @@ function Defend.DefendThink(bot, lane)
 			return DefendStep(bot, lane, "hg-wait", "lone-wave", "attack-move", vectorAdd(backSpot, offset), info)
 		end
 	end
+	-- The wave creep it walks to is out past the step-down, counted only because an ally fights that wave (#294, game
+	-- 122): why=ally-fighting ally= rimDist=, printed at once on entry (the 5s per-step throttle would hide it), at most
+	-- once per 5s (best / nearest can swap between a creep inside and one outside the step-down as they take damage).
+	local allyFightOut = step == "hg-near" and best ~= nil and bestOut
+		or step == "hg-wave" and nearest ~= nil and nearestOut
+		or nil
+	if allyFightOut ~= nil then
+		why = "ally-fighting"
+		info.allyFight, info.allyFightRimDist = bot._rimFightAlly or "?", allyFightOut
+		if not bot._hgAllyFightOn and now - (bot._hgAllyFightLogAt or -999) >= 5 then
+			info.forceLog, bot._hgAllyFightLogAt = true, now
+		end
+	end
+	bot._hgAllyFightOn = allyFightOut ~= nil
 	if step == "hg-fight" then
 		-- Only a hero within reach of the bot: no chase down the ramp, out of the T3's range.
 		local attackRange = bot:GetAttackRange()

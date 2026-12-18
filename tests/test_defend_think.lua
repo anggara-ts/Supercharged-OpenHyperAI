@@ -151,7 +151,7 @@ T.test("defend think: meet the wave at the rim, not further than the step-down",
 end)
 
 T.test(
-	"defend think: heroes at the rim: back alone, fight with the team; heroes at the Ancient call everyone home",
+	"defend think: heroes at the rim: wait at the T4s alone, fight with the team; heroes at the Ancient call everyone home",
 	function()
 		local g = setup()
 		local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
@@ -165,14 +165,23 @@ T.test(
 		for i = 1, 3 do
 			dire[i]._loc = Vector(MID_T3.x - 180 + 60 * i, MID_T3.y - 180, 0)
 		end
-		-- Our other four far away (top lane): alone against three, back to the Ancient (the T3 is down).
+		-- Our other four far away (top lane): alone against three, the rim's bots wait at the T4s by the Ancient
+		-- (DefendLaneRules.LoneRimHold, #294 game 122; before: hg-back to the Ancient).
 		local radiant = Stub.teams[TEAM_RADIANT]
 		for i = 2, 5 do
 			radiant[i]._loc = Vector(-6000, 3000, 0)
 		end
 		local order = think(g)
-		T.eq(lastStep(), "hg-back")
-		T.ok(dist(order[2], ANCIENT) <= 800, "back at the Ancient")
+		T.eq(lastStep(), "ancient-heroes")
+		local lastLine = ""
+		for i = #Stub.printed, 1, -1 do
+			if string.find(Stub.printed[i], "hg-step step=", 1, true) then
+				lastLine = Stub.printed[i]
+				break
+			end
+		end
+		T.ok(string.find(lastLine, "why=lone-hold", 1, true) ~= nil, "held: " .. lastLine)
+		T.ok(dist(order[2], ANCIENT) <= 800, "back at the T4s by the Ancient")
 		-- Three allies by the Ancient, within reach of the rim (2500): four against three, fight at the rim.
 		for i = 2, 4 do
 			radiant[i]._loc = Vector(ANCIENT.x + 300, ANCIENT.y + 300 * i, 0)
@@ -187,6 +196,96 @@ T.test(
 )
 
 T.test(
+	"defend think: a held Keeper steps out, casts Illuminate at the rim and walks back (#294, live 35:50)",
+	function()
+		local g = setup()
+		local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+		Fu.WeAreStronger = function()
+			return false
+		end
+		g.bot.GetUnitName = function()
+			return "npc_dota_hero_keeper_of_the_light"
+		end
+		-- Illuminate ready: cast range 1800, the wave travels range 1550 (the game-file note in defend_lane_rules.lua).
+		local illuminate = g.bot:GetAbilityByName("keeper_of_the_light_illuminate")
+		local cooldown = 0
+		illuminate.IsTrained = function()
+			return true
+		end
+		illuminate.IsFullyCastable = function()
+			return cooldown == 0
+		end
+		illuminate.GetCooldownTimeRemaining = function()
+			return cooldown
+		end
+		illuminate.GetCastRange = function()
+			return 1800
+		end
+		illuminate.GetSpecialValueInt = function(_, key)
+			return key == "range" and 1550 or 0
+		end
+		g.bot.Action_UseAbilityOnLocation = function(_, ability, loc)
+			g.orders[#g.orders + 1] = { "cast", loc, ability }
+		end
+		local function lonePoke()
+			for i = #Stub.printed, 1, -1 do
+				local act = string.match(Stub.printed[i], "lone%-poke act=(%S+ why=%S+)")
+				if act ~= nil then
+					return act
+				end
+			end
+			return nil
+		end
+		think(g) -- the T3 seen standing
+		g.towers[g.Dota.Tower.Mid3]._alive = false
+		-- Three heroes on the rim, our other four far away: Keeper is held at the T4s (as in the test above).
+		local dire = Stub.teams[TEAM_DIRE]
+		for i = 1, 3 do
+			dire[i]._loc = Vector(MID_T3.x - 180 + 60 * i, MID_T3.y - 180, 0)
+		end
+		for i = 2, 5 do
+			Stub.teams[TEAM_RADIANT][i]._loc = Vector(-6000, 3000, 0)
+		end
+		-- The rim: 250 behind where the T3 stood, toward the Ancient.
+		local length = dist(MID_T3, ANCIENT)
+		local rim = {
+			x = MID_T3.x + (ANCIENT.x - MID_T3.x) / length * 250,
+			y = MID_T3.y + (ANCIENT.y - MID_T3.y) / length * 250,
+		}
+		local order = think(g)
+		T.eq(lonePoke(), "step why=walk")
+		T.eq(order[1], "move")
+		local spot = order[2]
+		T.ok(dist(spot, rim) >= 1100 and dist(spot, rim) <= 1450, "within reach of the rim: " .. dist(spot, rim))
+		T.ok(dist(spot, ANCIENT) < dist(rim, ANCIENT), "behind the rim")
+		for i = 1, 3 do
+			T.ok(dist(spot, dire[i]._loc) >= 1200, "1200 from every hero")
+		end
+		-- At the spot: cast at the hero nearest the rim.
+		g.bot._loc = Vector(spot.x, spot.y, 0)
+		order = think(g)
+		T.eq(lonePoke(), "cast why=hero")
+		T.eq(order[1], "cast")
+		T.eq(order[3], illuminate)
+		T.ok(dist(order[2], rim) <= 200, "aimed at the rim's hero")
+		-- Used: back to the hold, the hold's own order.
+		cooldown = 10
+		order = think(g)
+		T.eq(lonePoke(), "back why=cast")
+		T.ok(order[1] ~= "cast", "no second cast")
+		-- Ready again with a wave that travels only 1100 (under the 1200 rule): no spot, the hold stays.
+		cooldown = 0
+		illuminate.GetSpecialValueInt = function(_, key)
+			return key == "range" and 1100 or 0
+		end
+		g.bot._loc = Vector(ANCIENT.x + 300, ANCIENT.y + 300, 0)
+		order = think(g)
+		T.ok(order[1] ~= "cast", "no cast")
+		T.eq(lonePoke(), "skip why=too-close")
+	end
+)
+
+T.test(
 	"defend think: hg-fight entered again after another step holds 3s before hg-back (#294, game 100 t=2539)",
 	function()
 		local g = setup()
@@ -194,6 +293,11 @@ T.test(
 		Fu.WeAreStronger = function()
 			return false
 		end
+		-- This test is about the hg-fight / hg-back hold; the lone-bot hold at the T4s (#294 game 122) would take the
+		-- lone bot off the rim first, so it is switched off here.
+		local Rules = require(GetScriptDirectory() .. "/lib/systems/defend_lane_rules")
+		local groupHeroes = Rules.RIM_GROUP_HEROES
+		Rules.RIM_GROUP_HEROES = 99
 		think(g) -- the T3 seen standing
 		g.towers[g.Dota.Tower.Mid3]._alive = false
 		local dire = Stub.teams[TEAM_DIRE]
@@ -242,6 +346,7 @@ T.test(
 				or tonumber(string.match(Stub.printed[i], "hg%-step step=hg%-back last=hg%-fight since=(%S+)"))
 		end
 		T.ok(since ~= nil and since >= 3 and since < 4, "since= counts from the re-entry: " .. tostring(since))
+		Rules.RIM_GROUP_HEROES = groupHeroes
 	end
 )
 
