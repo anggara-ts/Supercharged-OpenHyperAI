@@ -1843,7 +1843,21 @@ function ItemPurchaseThink()
 			and courierValue == 0
 			and not Fu.HasItem(bot, "item_ward_sentry")
 		then
-			Purchase(bot, "item_dust", "support-dust", "item_dust")
+			-- Dust only works from a main slot, and a Dust that lands in the backpack never gets there: the engine
+			-- undoes a pull into an occupied main slot (swap_rules.lua). Game 201: four supports bought Dust with six
+			-- main items, it sat in the backpack all game (21 pull-skip lines) and no Dust was ever used.
+			if Item.GetEmptyNonBackpackInventoryAmount(bot) >= 1 then
+				Purchase(bot, "item_dust", "support-dust", "item_dust")
+			elseif now >= (bot._dustBuySkipLogAt or -999) then
+				bot._dustBuySkipLogAt = now + 60
+				print(
+					string.format(
+						"[SHy-DUST] t=%.0f %s skip-buy why=main-full",
+						DotaTime(),
+						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", ""))
+					)
+				)
+			end
 		end
 	end
 	if Fu.IsInLaningPhase() and not string.find(botName, "lone_druid") then
