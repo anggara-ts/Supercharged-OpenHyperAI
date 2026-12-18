@@ -110,8 +110,8 @@ do
 	local rawIsCornered = AbilityContext.IsCornered
 	AbilityContext.IsCornered = function(unit)
 		local frame = GameTime()
-		local cached = unit ~= nil and unit._corneredFrame == frame and unit._corneredResult
-		if cached ~= nil then
+		if unit ~= nil and unit._corneredFrame == frame and unit._corneredResult ~= nil then
+			local cached = unit._corneredResult
 			return cached[1], cached[2], cached[3]
 		end
 		local cornered, nearest, foes = rawIsCornered(unit)

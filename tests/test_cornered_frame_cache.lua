@@ -11,9 +11,13 @@ T.test("AbilityContext.IsCornered: keeps one answer per frame, re-reads on the n
 	bot.IsRooted = function()
 		return true
 	end
+	-- No allies near: otherwise the "at most one friend" rule answers false on its own.
+	for i = 2, 5 do
+		Stub.teams[TEAM_RADIANT][i]._alive = false
+	end
 	local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 
-	-- No enemy near: the answer is false, with no scans worth keeping.
+	-- No enemy near: the answer is false.
 	T.eq(AbilityContext.IsCornered(bot), false, "no enemies: not cornered")
 
 	-- Three enemies walk in during the same frame. The cached answer stands.
