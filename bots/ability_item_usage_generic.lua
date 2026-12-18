@@ -1,5 +1,11 @@
 -- Casts abilities and uses items while the bot is already in some other mode.
 local Usage = {}
+-- Dev-only full-game profiler (bots/dev/perf_profile.lua). A normal build, and every Workshop copy,
+-- gets the no-op: nothing on main requires the dev folder. Block-scoped so no chunk local is added.
+do
+	local ok, mod = pcall(require, GetScriptDirectory() .. "/dev/perf_profile")
+	Usage.Profile = ok and mod or { Tick = function() end, WrapItems = function() end }
+end
 -- Difficulty levels (#232): reactive and cast rolls, smoke gate, late last hits (a field: this chunk is near the
 -- 200-locals limit).
 Usage.Difficulty = require(GetScriptDirectory() .. "/lib/systems/difficulty_hooks")
@@ -16497,6 +16503,8 @@ local function MuteCloneChat()
 	)
 end
 function ItemUsageThink()
+	-- Dev profiler: natural (non-amplified) mode / item timing for a full game.
+	pcall(Usage.Profile.Tick, bot)
 	-- [SHy-PERFSUM] parts= (#52): back-to-back laps, each ended by the next PerfParts.Lap or the end of the think.
 	PerfParts.Lap("trackers")
 	local _perfT0 = nil
@@ -17318,4 +17326,6 @@ do
 	Perf.WrapDetailIn(Dispel, "ShouldUseSelfDispelItem", "Dispel.Self")
 	Perf.WrapDetailIn(Dispel, "ShouldUseAllyDispelItem", "Dispel.Ally")
 end
+-- Dev profiler: wrap each item rule after Perf's own detail wrapping is in place.
+pcall(Usage.Profile.WrapItems, Usage)
 return Usage
