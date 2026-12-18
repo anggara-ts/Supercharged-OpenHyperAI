@@ -1,5 +1,11 @@
 -- Casts abilities and uses items while the bot is already in some other mode.
 local Usage = {}
+-- Dev-only benchmark harness (bots/dev/perf_stress.lua). A normal build, and every Workshop copy,
+-- gets the no-op: nothing on main requires the dev folder. Block-scoped so no chunk local is added.
+do
+	local ok, mod = pcall(require, GetScriptDirectory() .. "/dev/perf_stress")
+	Usage.Stress = ok and mod or { Tick = function() end }
+end
 -- Difficulty levels (#232): reactive and cast rolls, smoke gate, late last hits (a field: this chunk is near the
 -- 200-locals limit).
 Usage.Difficulty = require(GetScriptDirectory() .. "/lib/systems/difficulty_hooks")
@@ -16497,6 +16503,8 @@ local function MuteCloneChat()
 	)
 end
 function ItemUsageThink()
+	-- Dev benchmark: one function per game-time window, 100x per frame (no-op in normal builds).
+	pcall(Usage.Stress.Tick, bot, Usage, BotBuild)
 	-- [SHy-PERFSUM] parts= (#52): back-to-back laps, each ended by the next PerfParts.Lap or the end of the think.
 	PerfParts.Lap("trackers")
 	local _perfT0 = nil
@@ -17318,4 +17326,6 @@ do
 	Perf.WrapDetailIn(Dispel, "ShouldUseSelfDispelItem", "Dispel.Self")
 	Perf.WrapDetailIn(Dispel, "ShouldUseAllyDispelItem", "Dispel.Ally")
 end
+-- Dev benchmark: the stress harness amplifies the item loop and needs to call it directly.
+Usage.ConsiderItems = ConsiderItems
 return Usage

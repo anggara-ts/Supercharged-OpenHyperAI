@@ -247,6 +247,11 @@ local function installMapInfo(Fu)
 		end
 		return turboNow
 	end
+	-- Dev-only hook for the per-frame stress benchmark (bots/dev/perf_stress.lua): make the next
+	-- IsModeTurbo call scan the allied units again instead of returning this frame's cached answer.
+	function Fu.ResetTurboCacheForBenchmark()
+		turboAt = nil
+	end
 	function Fu.CheckTimeOfDay()
 		local dayNightCycle = 600
 		local cycleTime = DotaTime() % dayNightCycle
