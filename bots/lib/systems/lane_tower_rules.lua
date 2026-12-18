@@ -59,6 +59,52 @@ function LaneTowerRules.ExitReason(towerOnMe, towerOnCreep, hp, reachGap)
 	return nil
 end
 
+-- Live game 187 (maintainer, 2:15: "the issue is not the engage stickiness, but he's standing under tower attack range.
+-- lucky there are still creeps around them. attacking hero would aggro tower to him. it's better to attack the tower, or
+-- walk back outside tower range for safety, not standing still inside"). Mid Sniper stood idle inside the Dire mid T1's
+-- range (t=132 `in-enemy-tower towerOnMe=false target=- hp=0.83 holders=1`): ExitReason lets a bot stay there while the
+-- tower shoots a creep at 70%+ HP, and returns nil (stay) with no enemy hero near at all. Now nobody stands idle inside:
+--   exit   ExitReason's own reasons first, and the tower on the bot always
+--   nil    a last hit or deny under way (busy) goes on: laning takes it
+--   hit    the tower shoots a creep, HOLDERS or more of our lane creeps stand in its reach and it is not about to switch
+--          (its creep dies to its next shot): the bot hits the tower. An attack on a tower does not draw its aggro; an
+--          attack on a hero inside its range does (Dota's tower aggro rule).
+--   exit   otherwise (why=holders: fewer than HOLDERS creeps hold it; why=idle: the tower is free or about to switch)
+-- Returns act, why. HOLDERS is not a game value: one creep dies to two tower shots and the tower then turns.
+LaneTowerRules.HOLDERS = 2
+function LaneTowerRules.IdleAct(exitWhy, towerOnMe, busy, towerOnCreep, holders, switching)
+	if towerOnMe then
+		return "exit", "tower-on-me"
+	end
+	if exitWhy ~= nil then
+		return "exit", exitWhy
+	end
+	if busy then
+		return nil, "busy"
+	end
+	if towerOnCreep and (holders or 0) >= LaneTowerRules.HOLDERS and not switching then
+		return "hit", "holders"
+	end
+	if (holders or 0) < LaneTowerRules.HOLDERS then
+		return "exit", "holders"
+	end
+	return "exit", "idle"
+end
+
+-- Live game 187: the kill exception to "no hero attack inside an enemy tower's reach" (maintainer, through the lead: the
+-- attack goes out when the target dies to our next 2 hits and we survive 2 tower shots plus his hits). The lane duel's
+-- creep-aggro rule (#330) uses the same 2 hits. targetHp: his HP; ourHit: our attack's damage to him after armor;
+-- botHp: our HP; towerHit / targetHit: one tower shot / one of his attacks on us after armor. Not covered: a ready nuke
+-- plus one hit (spell damage is not read here).
+LaneTowerRules.KILL_HITS = 2
+LaneTowerRules.KILL_TOWER_SHOTS = 2
+function LaneTowerRules.TowerKillOk(targetHp, ourHit, botHp, towerHit, targetHit)
+	if (ourHit or 0) <= 0 or targetHp > ourHit * LaneTowerRules.KILL_HITS then
+		return false
+	end
+	return botHp > (towerHit or 0) * LaneTowerRules.KILL_TOWER_SHOTS + (targetHit or 0) * LaneTowerRules.KILL_HITS
+end
+
 -- Retreat over Valve's evasive mode by an enemy tower (game 071 5:47-5:55: Largo at 58% HP, inside Dire's T1 range, hit
 -- by Phantom Assassin; evasive at 0.60 held him there until he died). Returns "start", "hold" or nil.
 --   evasive   the active mode is evasive maneuvers
