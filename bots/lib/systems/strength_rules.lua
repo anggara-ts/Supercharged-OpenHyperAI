@@ -111,7 +111,8 @@ end
 
 -- Whether the team may start (or keep) a strength push. i = the Lead inputs plus
 --   laning (bool), baseThreat (bool: enemy heroes or creeps at our base), defendDesire (max over lanes),
---   defendPing (bool), aliveUs, aliveThem, ultsReady, ultsTotal (our cores with a learned ultimate), and for the
+--   defendPing (bool), preDefend (bool: the defend forecast holds the team, DefendForecast.TeamPreDefend), aliveUs,
+--   aliveThem, ultsReady, ultsTotal (our cores with a learned ultimate), and for the
 --   late-even push now, teamSize, ultsReadyAll (StrengthRules.LateEven).
 -- Returns ok, why (the skip reason, or the kind when ok: "nw", "lvl" or "late-even"), nwPct, lvlLead, lateWhy (the
 -- LateEven verdict when there was no lead).
@@ -127,6 +128,10 @@ function StrengthRules.Decide(i)
 	end
 	if (i.defendDesire or 0) >= D.defendDesire then
 		return false, "defend"
+	end
+	-- #388 (live game 131): the defend forecast's sent bots hold their defend lift (DefendForecast.TeamPreDefend).
+	if i.preDefend then
+		return false, "pre-defend"
 	end
 	local aliveUs, aliveThem = i.aliveUs or 0, i.aliveThem or 0
 	if aliveUs < D.minAlive or aliveUs < aliveThem then
@@ -275,6 +280,9 @@ function StrengthRules.EndWhy(state, now, i)
 	end
 	if (i.defendDesire or 0) >= D.defendDesire then
 		return "defend"
+	end
+	if i.preDefend then
+		return "pre-defend"
 	end
 	-- A late-even window (StrengthRules.LateEven) started without a lead: no lead check.
 	if state.kind == "late-even" then

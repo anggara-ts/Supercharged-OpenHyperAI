@@ -1,0 +1,488 @@
+-- bots/lib/systems/defend_forecast.lua (#388) against the stub API: game 122 from Dire's side. Radiant's five take
+-- Dire's bottom T1 and stay; Dire's five push the Radiant mid T1. Dire keeps the push while it wins the race, then
+-- sends its bots to the bottom T2 before the first hit.
+local T = ...
+local Stub = T.stub
+
+local function building(name, team, x, y, hp, maxHp)
+	local unit = Stub.newUnit({ name = name, team = team, loc = Vector(x, y, 0), hero = false, hp = hp, maxHp = maxHp })
+	unit.IsBuilding = function()
+		return true
+	end
+	return unit
+end
+
+local function lines(word)
+	local found = {}
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, word, 1, true) then
+			found[#found + 1] = line
+		end
+	end
+	return found
+end
+
+local function setup()
+	local bot = Stub.reset({ hero = "npc_dota_hero_juggernaut", team = TEAM_DIRE, time = 850 })
+	local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
+	local g = { bot = bot, Dota = Dota }
+	g.t1 = building("npc_dota_badguys_tower1_bot", TEAM_DIRE, 6200, -1600, 1800, 1800)
+	g.t2 = building("npc_dota_badguys_tower2_bot", TEAM_DIRE, 6300, 400, 2500, 2500)
+	Stub.towers[TEAM_DIRE][Dota.Tower.Bot1] = g.t1
+	Stub.towers[TEAM_DIRE][Dota.Tower.Bot2] = g.t2
+	-- Our push target: the Radiant mid T1 at half HP, then its T2.
+	g.midT1 = building("npc_dota_goodguys_tower1_mid", TEAM_RADIANT, -1600, -1400, 900, 1800)
+	g.midT2 = building("npc_dota_goodguys_tower2_mid", TEAM_RADIANT, -3500, -3000, 2500, 2500)
+	Stub.towers[TEAM_RADIANT][Dota.Tower.Mid1] = g.midT1
+	Stub.towers[TEAM_RADIANT][Dota.Tower.Mid2] = g.midT2
+	for _, unit in ipairs(Stub.teams[TEAM_DIRE]) do
+		unit._level = 14
+		unit._loc = Vector(-1500, -1300, 0)
+		unit.GetActiveMode = function()
+			return Dota.BotMode.PushTowerMid
+		end
+		-- A TP ready: the T2 is a 27s walk, which the defend mode refuses without one (canReach, game 130).
+		local tp = Stub.newAbility("item_tpscroll", unit, false)
+		tp.IsTrained = function()
+			return true
+		end
+		tp.IsFullyCastable = function()
+			return true
+		end
+		unit._items[15] = tp
+	end
+	for _, unit in ipairs(Stub.teams[TEAM_RADIANT]) do
+		unit._level = 14
+		unit._loc = Vector(6000, -1500, 0)
+	end
+	g.Forecast = require(GetScriptDirectory() .. "/lib/systems/defend_forecast")
+	return g
+end
+
+T.test("defend forecast: keep the push while it wins the race, then pre-defend the next tower", function()
+	local g = setup()
+	local F, bot = g.Forecast, g.bot
+	-- 850: the T1 stands with their five at it (its own forecast).
+	T.eq(F.DefendDesire(bot, LANE_BOT, 0, "no-heroes"), 0, "our push wins: nobody is sent")
+	-- 856: the T1 fell, they stay. Our mid T1 push (900 HP, five of ours at it) still wins against the full T2.
+	g.t1._alive = false
+	Stub.time = 856
+	T.eq(F.DefendDesire(bot, LANE_BOT, 0, "no-heroes"), 0, "keep-push")
+	local lane = lines("forecast-lane")
+	T.ok(#lane >= 1, "a forecast-lane line")
+	T.ok(string.find(lane[#lane], "lane=bot tier=2", 1, true), "the bottom T2: " .. lane[#lane])
+	T.ok(string.find(lane[#lane], "why=tower-fell", 1, true), "why=tower-fell: " .. lane[#lane])
+	T.ok(string.find(lane[#lane], "trade=keep-push", 1, true), "trade=keep-push: " .. lane[#lane])
+	T.eq(F.PushDesire(bot, 0.65), 0.65, "a pusher keeps its push")
+	-- 858: the mid T1 fell; the next target (the full mid T2, 2500 away) is slower than their T2 take: pre-defend.
+	g.midT1._alive = false
+	Stub.time = 858
+	T.eq(F.DefendDesire(bot, LANE_BOT, 0.1, "no-heroes"), 0.75, "sent to the bottom T2")
+	T.eq(bot._defendWhy, "pre-defend")
+	T.eq(F.DefendDesire(bot, LANE_MID, 0.1, "no-heroes"), 0.1, "other lanes unchanged")
+	-- A sent bot whose defend reason may not be lifted (here the level cut) keeps its push and gives up its slot.
+	local zuus = Stub.teams[TEAM_DIRE][2]
+	T.eq(F.DefendDesire(zuus, LANE_BOT, 0.1, "level"), 0.1, "the level cut is never lifted")
+	T.eq(F.PushDesire(zuus, 0.65), 0.65, "no lift, no push cap")
+	T.ok(#lines("forecast-skip") >= 1, "a forecast-skip line")
+	T.eq(F.PushDesire(bot, 0.65), 0.3, "its push is capped")
+	T.ok(#lines("forecast-act act=pre-defend") >= 1, "forecast-act lines")
+	-- Before the hits it waits behind the tower.
+	local spot, why = F.HoldSpot(bot, LANE_BOT, g.t2)
+	T.ok(spot ~= nil, "a hold spot")
+	T.eq(why, "wait")
+	T.eq(F.HoldSpot(bot, LANE_MID, g.t2), nil, "not for another lane")
+	-- 860: the T2's first hit: one forecast-check line, with our heroes counted there (none: they are still walking).
+	g.t2._hp = 2400
+	Stub.time = 860
+	F.DefendDesire(bot, LANE_BOT, 0.1, "no-heroes")
+	g.t2._hp = 2300
+	Stub.time = 862
+	F.DefendDesire(bot, LANE_BOT, 0.1, "no-heroes")
+	T.ok(#lines("zuus forecast-act act=keep-") >= 1, "zuus's slot went to another bot")
+	local check = lines("forecast-check")
+	T.eq(#check, 1, "once per forecast")
+	T.ok(string.find(check[1], "ours=0", 1, true), check[1])
+	T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
+end)
+
+T.test(
+	"defend forecast (game 130): a small swing keeps the trade; a sent bot at push desire 0 is held off it",
+	function()
+		local g = setup()
+		local F, bot = g.Forecast, g.bot
+		-- 850: their five at our bottom T1 (theirTake 6), our five at the mid T1 with 900 HP (ourTake 3): keep-push.
+		F.DefendDesire(bot, LANE_BOT, 0, "no-heroes")
+		T.ok(string.find(lines("forecast-lane")[1], "trade=keep-push", 1, true), lines("forecast-lane")[1])
+		-- 857: our take time swings to 6.7 (radiant t=821-823: 13/15 then 15/13). Theirs is not 3s faster: kept.
+		g.midT1._hp = 2000
+		Stub.time = 857
+		T.eq(F.DefendDesire(bot, LANE_BOT, 0, "no-heroes"), 0, "still nobody sent")
+		local keep = lines("forecast-keep why=margin")
+		T.eq(#keep, 1, "one forecast-keep line")
+		T.ok(string.find(keep[1], "trade=keep-push", 1, true), keep[1])
+		-- 859: ours 9.7, theirs 6: 3s or more, pre-defend; all five are sent.
+		g.midT1._hp = 2900
+		Stub.time = 859
+		T.eq(F.DefendDesire(bot, LANE_BOT, 0, "no-heroes"), 0.75)
+		-- Shadow Demon t=3206: a sent bot whose push desire is 0 is held off the push, so the strength floor (0.78) is
+		-- not applied over it (strength_push.lua).
+		local desire, heldOff = F.PushDesire(bot, 0)
+		T.eq(desire, 0)
+		T.eq(heldOff, true)
+		-- 860: a bot in its own TP channel stays sent (min-time), and no forecast-act line drops it.
+		local dropped = #lines("juggernaut forecast-act act=keep-")
+		bot.IsChanneling = function()
+			return true
+		end
+		Stub.time = 860
+		-- The defend mode reads no TP ready during the channel (tower-low-or-no-tp): lifted for the channel, no skip.
+		T.eq(F.DefendDesire(bot, LANE_BOT, 0.1, "tower-low-or-no-tp"), 0.75, "kept through the TP channel")
+		T.eq(#lines("juggernaut forecast-skip"), 0, "no forecast-skip during its own TP")
+		T.eq(#lines("juggernaut forecast-act act=keep-"), dropped, "not dropped")
+		T.eq(#lines("juggernaut forecast-keep why=min-time"), 1, "one forecast-keep line")
+		T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
+	end
+)
+
+-- Maintainer after game 131: "when both team have same number of heroes alive and available to defend, then try to
+-- defend." The bottom T2 under 25% with their five at it: our five can TP in (eta 3), so it is contested, not given up.
+-- Live game 137: a tower is given up only to a hero push (their heroes within Rules.GIVE_UP_RADIUS of it), under 25% only
+-- while our Glyph is not ready (glyph: true keeps it ready, so the T2 is not given up at 20%).
+local AT_T2 = Vector(6100, -700, 0)
+local function contestSetup(glyph)
+	local g = setup()
+	local F, bot = g.Forecast, g.bot
+	F.DefendDesire(bot, LANE_BOT, 0, "no-heroes")
+	g.t1._alive = false
+	Stub.time = 856
+	F.DefendDesire(bot, LANE_BOT, 0, "no-heroes")
+	-- Their five come up to the T2 (1118 from it) and our Glyph is spent.
+	for _, unit in ipairs(Stub.teams[TEAM_RADIANT]) do
+		unit._loc = AT_T2
+	end
+	Stub.glyphCooldown = glyph and 0 or 300
+	g.t2._hp = 500
+	Stub.time = 858
+	F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
+	return g, F, bot
+end
+local function setTp(ready)
+	for _, unit in ipairs(Stub.teams[TEAM_DIRE]) do
+		unit._items[15].IsFullyCastable = function()
+			return ready
+		end
+	end
+end
+
+T.test("defend forecast (game 131 fix): a given-up tower is contested when we are as many as they are", function()
+	local g, F, bot = contestSetup()
+	local on = lines("contest-on")
+	T.eq(#on, 1, "one contest-on line")
+	T.ok(string.find(on[1], "lane=bot tier=2 hp=0.20 ours=5 theirs=5", 1, true), on[1])
+	T.eq(#lines("forecast-end"), 0, "the forecast is not given up")
+	T.eq(F.Contested(LANE_BOT, 2), true, "the defend mode lifts the HP cut")
+	T.eq(F.Contested(LANE_BOT, 1), false, "another tier")
+	T.eq(F.Contested(LANE_MID, 2), false, "another lane")
+	T.eq(F.ContestCounted(bot, LANE_BOT), true, "a counted bot TPs in without the lone-TP hold")
+	T.eq(F.GivenUpTower(g.t2), false, "a contested tower keeps its save Glyph")
+	-- 860: our TPs are gone and the walk is 26s: one of ours or none can come. The contest drops at once (alone) and
+	-- the tower is given up: its forecast ends, and it gets no save Glyph.
+	setTp(false)
+	Stub.time = 860
+	F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
+	local off = lines("contest-off")
+	T.eq(#off, 1, "one contest-off line")
+	T.ok(string.find(off[1], "why=alone", 1, true), off[1])
+	T.eq(#lines("forecast-end lane=bot tier=2 why=given-up"), 1, "given up")
+	T.eq(F.Contested(LANE_BOT, 2), false)
+	T.eq(F.GivenUpTower(g.t2), true, "given up: no save Glyph")
+	-- 862: the TPs are back, but no new contest for CONTEST_RETRY seconds.
+	setTp(true)
+	Stub.time = 862
+	F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
+	T.eq(#lines("contest-on"), 1, "no new contest within the wait")
+	T.eq(F.GivenUpTower(g.t2), true)
+	-- 871: after the wait the tower gets a forecast again and is contested.
+	Stub.time = 871
+	F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
+	T.eq(#lines("contest-on"), 2, "contested again")
+	T.eq(F.Contested(LANE_BOT, 2), true)
+	-- 872-878: their five leave (seen far away); once the 5s peak has no hero, the contest ends: held.
+	for _, unit in ipairs(Stub.teams[TEAM_RADIANT]) do
+		unit._loc = Vector(-6000, -6000, 0)
+	end
+	Stub.time = 872
+	F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
+	T.eq(#lines("contest-end"), 0, "their heroes were near within the last 5s")
+	Stub.time = 878
+	F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
+	local ended = lines("contest-end")
+	T.eq(#ended, 1, "one contest-end line")
+	T.ok(string.find(ended[1], "result=held", 1, true), ended[1])
+	T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
+end)
+
+T.test(
+	"defend forecast (game 131 fix): the 10% floor drops a contest; a contested tower that falls is logged",
+	function()
+		local g, F, bot = contestSetup()
+		T.eq(#lines("contest-on"), 1)
+		-- 860: under 10% HP (the floor, decided by the maintainer in live game 131): given up again.
+		g.t2._hp = 200
+		Stub.time = 860
+		F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
+		local off = lines("contest-off")
+		T.eq(#off, 1)
+		T.ok(string.find(off[1], "why=hp", 1, true), off[1])
+		T.eq(F.GivenUpTower(g.t2), true)
+		-- A fresh game: contested, then the tower falls.
+		g, F, bot = contestSetup()
+		g.t2._alive = false
+		Stub.time = 860
+		F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
+		local ended = lines("contest-end")
+		T.eq(#ended, 1)
+		T.ok(string.find(ended[1], "result=fell", 1, true), ended[1])
+		T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
+	end
+)
+
+T.test(
+	"defend forecast (game 132 fix, live game 137): a given-up tower is held while their heroes are in the fog at it",
+	function()
+		-- Game 132: radiant mid T2, t=2301 given up, t=2304 a new forecast sent three bots with no contest: the heroes had
+		-- dropped out of the given-up read (5s) while the forecast still counted them. Live game 137: once no hero has been
+		-- at it for Rules.GIVE_UP_HOLD seconds (creeps alone), it is defended again (given-up-release why=creeps-only).
+		local g, F, bot = contestSetup()
+		setTp(false)
+		Stub.time = 860
+		F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
+		T.eq(#lines("forecast-end lane=bot tier=2 why=given-up"), 1, "given up")
+		local gaveUp = lines("given-up-on lane=bot tier=2")
+		T.eq(#gaveUp, 1, "one given-up line")
+		T.ok(string.find(gaveUp[1], "hp=0.20 heroes=5 heroAge=0 glyph=false floor=0.25", 1, true), gaveUp[1])
+		-- Their five walk into the fog at the T2: last seen there, the age growing.
+		for _, unit in ipairs(Stub.teams[TEAM_RADIANT]) do
+			unit._loc = Vector(-6000, -6000, 0)
+			unit._seenLoc = AT_T2
+		end
+		local laneLines, sentLines = #lines("forecast-lane"), #lines("forecast-act act=pre-defend")
+		for _, at in ipairs({ 862, 866, 870 }) do
+			Stub.time = at
+			for _, unit in ipairs(Stub.teams[TEAM_RADIANT]) do
+				unit._seenAge = at - 860
+			end
+			F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
+			T.eq(F.GivenUpTower(g.t2), true, "still given up at " .. at)
+			T.eq(F.TowerLow(g.t2), true, "the defend mode still refuses it at " .. at)
+		end
+		T.eq(#lines("forecast-lane"), laneLines, "no new forecast for the given-up tower")
+		T.eq(#lines("forecast-act act=pre-defend"), sentLines, "nobody sent")
+		T.eq(#lines("given-up-release"), 0, "no release within the window")
+		-- 871: nobody at it for over 10s (the creeps alone hit it): defended again.
+		Stub.time = 871
+		for _, unit in ipairs(Stub.teams[TEAM_RADIANT]) do
+			unit._seenAge = 11
+		end
+		F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
+		local released = lines("given-up-release lane=bot tier=2")
+		T.eq(#released, 1, "one given-up-release line")
+		T.ok(
+			string.find(released[1], "heroes=0 heroAge=- glyph=false floor=0.25 why=creeps-only", 1, true),
+			released[1]
+		)
+		T.eq(F.GivenUpTower(g.t2), false)
+		T.eq(F.TowerLow(g.t2), false, "creeps alone: the defend mode defends it")
+		T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
+	end
+)
+
+T.test(
+	"defend forecast (live game 137): the Glyph lowers the give-up to 10%; creeps alone never give a tower up",
+	function()
+		-- Hero push at 20% with our Glyph ready: defended (no given-up, no contest needed).
+		local g, F, bot = contestSetup(true)
+		T.eq(#lines("given-up-on lane="), 0, "not given up at 20% with the Glyph ready")
+		T.eq(#lines("forecast-end"), 0)
+		T.eq(#lines("contest-on"), 0, "no contest: it was never given up")
+		T.eq(F.GivenUpTower(g.t2), false)
+		T.eq(F.TowerLow(g.t2), false)
+		-- 860: under 10% with their heroes there: given up although the Glyph is ready.
+		g.t2._hp = 200
+		Stub.time = 860
+		F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
+		local gaveUp = lines("given-up-on lane=bot tier=2")
+		T.eq(#gaveUp, 1, "one given-up line")
+		T.ok(string.find(gaveUp[1], "hp=0.08 heroes=5 heroAge=0 glyph=true floor=0.10", 1, true), gaveUp[1])
+		T.eq(F.GivenUpTower(g.t2), true)
+		T.eq(F.TowerLow(g.t2), true)
+		-- A fresh game, Glyph spent: given up at 20% against their five (858), then they leave (seen far away) and the
+		-- creeps alone take it to 4%: defended.
+		g, F, bot = contestSetup()
+		for _, unit in ipairs(Stub.teams[TEAM_RADIANT]) do
+			unit._loc = Vector(-6000, -6000, 0)
+		end
+		g.t2._hp = 100
+		Stub.time = 860
+		F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
+		T.eq(F.TowerLow(g.t2), false, "creeps alone at 4%: defended")
+		T.eq(F.GivenUpTower(g.t2), false)
+		local released = lines("given-up-release lane=bot tier=2")
+		T.eq(#released, 1, "one given-up-release line")
+		T.ok(
+			string.find(released[1], "hp=0.04 heroes=0 heroAge=- glyph=false floor=0.25 why=creeps-only", 1, true),
+			released[1]
+		)
+		-- A fresh game, hero push at 20% with the Glyph ready; the save Glyph is cast (859: the 7s between uses, cd=5):
+		-- still not given up (the Glyph's own cast must not flip the floor back to 25%).
+		g, F, bot = contestSetup(true)
+		Stub.glyphCooldown = 5
+		Stub.time = 859
+		F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
+		T.eq(#lines("given-up-on lane="), 0, "not given up during the Glyph's 7s")
+		T.eq(F.TowerLow(g.t2), false)
+		-- 860: no charge left (the refill time): the 25% floor, given up.
+		Stub.glyphCooldown = 300
+		Stub.time = 860
+		F.DefendDesire(bot, LANE_BOT, 0.1, "lane")
+		local gaveUp2 = lines("given-up-on lane=bot tier=2")
+		T.eq(#gaveUp2, 1, "given up once the Glyph is spent")
+		T.ok(string.find(gaveUp2[1], "hp=0.20 heroes=5 heroAge=0 glyph=false floor=0.25", 1, true), gaveUp2[1])
+		T.eq(F.TowerLow(g.t2), true)
+		T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
+	end
+)
+
+T.test("defend forecast (game 132 fix): a sent bot still far after 10s prints forecast-absent once", function()
+	local g = setup()
+	local F, bot = g.Forecast, g.bot
+	F.DefendDesire(bot, LANE_BOT, 0, "no-heroes")
+	g.t1._alive = false
+	Stub.time = 856
+	F.DefendDesire(bot, LANE_BOT, 0, "no-heroes")
+	g.midT1._alive = false
+	Stub.time = 858
+	T.eq(F.DefendDesire(bot, LANE_BOT, 0.1, "no-heroes"), 0.75, "sent with a TP ready")
+	-- 869: still at the mid T1 in its push mode, 8000 away, TP still ready.
+	Stub.time = 869
+	F.DefendDesire(bot, LANE_BOT, 0.1, "no-heroes")
+	local absent = lines("juggernaut forecast-absent")
+	T.eq(#absent, 1, "one line")
+	T.ok(string.find(absent[1], "why=mode", 1, true), absent[1])
+	T.ok(string.find(absent[1], "tp=true/true", 1, true), absent[1])
+	Stub.time = 871
+	F.DefendDesire(bot, LANE_BOT, 0.1, "no-heroes")
+	T.eq(#lines("juggernaut forecast-absent"), 1, "once per send")
+	T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
+end)
+
+T.test("defend forecast: no forecast while enemies are at our base, nor for two heroes", function()
+	local g = setup()
+	local F, bot = g.Forecast, g.bot
+	for i, unit in ipairs(Stub.teams[TEAM_RADIANT]) do
+		if i <= 3 then
+			unit._loc = Vector(-6000, -6000, 0)
+		end
+	end
+	g.t1._alive = false
+	Stub.time = 900
+	T.eq(F.DefendDesire(bot, LANE_BOT, 0.1, "no-heroes"), 0.1)
+	T.eq(#lines("forecast-lane"), 0, "two heroes near the T2 are no forecast")
+	Stub.teams[TEAM_RADIANT][1]._loc = Vector(5000, 3500, 0)
+	Stub.time = 902
+	T.eq(F.DefendDesire(bot, LANE_BOT, 0.1, "no-heroes"), 0.1)
+	T.eq(#lines("forecast-lane"), 0, "a hero at our Ancient: the base defence's job")
+	T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
+end)
+
+T.test("lone pick: one bot answers creeps alone at our Ancient", function()
+	local g = setup()
+	local at = Stub.ancients[TEAM_DIRE]:GetLocation()
+	local picked = 0
+	for _, unit in ipairs(Stub.teams[TEAM_DIRE]) do
+		local mine = g.Forecast.LonePick(unit, at, { 4, 5, 3 }, "ancient-creeps")
+		T.eq(type(mine), "boolean")
+		if mine then
+			picked = picked + 1
+		end
+	end
+	T.eq(picked, 1, "exactly one bot")
+	T.eq(#lines("lone-pick at=ancient-creeps"), 1, "one line until the pick changes")
+	T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
+end)
+
+T.test("lone pick (game 130): a bot fighting far away is not picked while another can come; the pick stays", function()
+	-- Radiant t=2377-2404: the pick changed eight times between bots in attack mode 20-65s away; none came.
+	local g = setup()
+	local at = Stub.ancients[TEAM_DIRE]:GetLocation()
+	local units = Stub.teams[TEAM_DIRE]
+	for i, unit in ipairs(units) do
+		unit._items[15] = nil
+		unit._loc = Vector(at.x - 3000 * i, at.y, 0)
+	end
+	units[1]._loc = Vector(at.x - 1000, at.y, 0)
+	units[1].GetActiveMode = function()
+		return g.Dota.BotMode.Attack
+	end
+	local function picked()
+		local who = nil
+		for _, unit in ipairs(units) do
+			if g.Forecast.LonePick(unit, at, { 1, 2, 3, 4, 5 }, "hg-creeps") then
+				who = unit
+			end
+		end
+		return who
+	end
+	T.eq(picked(), units[2], "the nearest is in a fight: the next one (20s) comes")
+	local pickedAt = Stub.time
+	-- unit 3 comes within 5s of unit 2 (16.7s against 20s): unit 2 stays picked (its minimum time, game 132 fix).
+	units[3]._loc = Vector(at.x - 5000, at.y, 0)
+	Stub.time = Stub.time + 1
+	T.eq(picked(), units[2], "kept")
+	T.ok(#lines("pick=min-time") >= 1, "pick=min-time")
+	-- unit 3 is now 6.7s away, more than 5s faster: unit 2 stays until its minimum time is over, read each second.
+	units[3]._loc = Vector(at.x - 2000, at.y, 0)
+	while Stub.time + 1 < pickedAt + 8 do
+		Stub.time = Stub.time + 1
+		T.eq(picked(), units[2], "min-time at " .. tostring(Stub.time - pickedAt))
+	end
+	Stub.time = pickedAt + 8
+	T.eq(picked(), units[3], "after the minimum time the 13s faster bot goes")
+	-- A previous pick read over 3s ago is none: unit 2 nearer again, but unit 3 was read 4s ago, so the best goes.
+	units[2]._loc = Vector(at.x - 1500, at.y, 0)
+	Stub.time = Stub.time + 4
+	T.eq(picked(), units[2], "a stale pick is not kept")
+	-- Every bot in a fight: the nearest is picked anyway.
+	for _, unit in ipairs(units) do
+		unit.GetActiveMode = function()
+			return g.Dota.BotMode.Attack
+		end
+	end
+	Stub.time = Stub.time + 1
+	T.ok(picked() ~= nil, "every bot in a fight: one is picked anyway")
+	T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
+end)
+
+T.test("defender value: a hero's ready spell counts, a spell on cooldown does not", function()
+	local g = setup()
+	local lina = Stub.teams[TEAM_DIRE][2]
+	lina._name = "npc_dota_hero_lina"
+	local slave = lina:GetAbilityByName("lina_dragon_slave")
+	slave.IsTrained = function()
+		return true
+	end
+	slave.IsFullyCastable = function()
+		return true
+	end
+	local value = g.Forecast.BotValue(lina)
+	T.eq(value.clear, true)
+	T.eq(value.clearSpell, "lina_dragon_slave")
+	T.eq(value.disable, false, "Light Strike Array not learned")
+	slave.IsFullyCastable = function()
+		return false
+	end
+	Stub.time = Stub.time + 1
+	T.eq(g.Forecast.BotValue(lina).clear, false, "on cooldown")
+	T.eq(g.Forecast.BotValue(g.bot).clear, false, "juggernaut's Blade Fury not learned")
+end)
