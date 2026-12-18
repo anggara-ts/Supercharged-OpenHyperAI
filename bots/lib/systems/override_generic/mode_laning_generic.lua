@@ -270,9 +270,55 @@ function X.Think()
 	if enemyFrontAmount < allyFrontAmount then
 		moveLocation = GetLaneFrontLocation(GetOpposingTeam(), lane, -standOffDistance)
 	end
+	-- Game 133 (#386): these heroes (Utils.BuggyHeroesDueToValveTooLazy) jittered here (a move to a random point within
+	-- 300 every 0.05-0.2 s) and never stepped up to a dying creep, while the other laners stand still and step up.
+	-- Step up first (lane_lh_prep.lua, same input as bots/mode_laning_generic.lua), then stand still at the stand-off spot
+	-- (lane_wait_still.lua: a new move only when the spot moves 150 or the bot is pushed 150 off; no random offset).
+	do
+		local onBot = 0
+		for _, creep in pairs(enemyCreeps) do
+			if Fu.IsValid(creep) and creep:GetAttackTarget() == bot then
+				onBot = onBot + 1
+			end
+		end
+		local okPrep, prepped = pcall(require(GetScriptDirectory() .. "/lib/systems/lane_lh_prep").Think, bot, {
+			attackRange = attackRange,
+			damage = bot:GetAttackDamage(),
+			enemyCreeps = enemyCreeps,
+			allyCreeps = allyCreeps,
+			enemyTower = enemyTowers[1],
+			enemies = nearbyEnemies,
+			onBot = onBot,
+		})
+		if not okPrep and not bot._lhPrepErr then
+			bot._lhPrepErr = true
+			pcall(
+				print,
+				string.format(
+					"[SHy-LANE] t=%.0f %s lh-prep-error error=%s",
+					DotaTime(),
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					tostring(prepped)
+				)
+			)
+		elseif okPrep and prepped then
+			return
+		end
+	end
 	if DotaTime() >= nextMoveTime then
-		bot:Action_MoveToLocation(moveLocation + RandomVector(300))
-		nextMoveTime = DotaTime() + RandomFloat(0.05, 0.2)
+		local waitOk = pcall(
+			require(GetScriptDirectory() .. "/lib/systems/lane_wait_still").Wait,
+			bot,
+			moveLocation,
+			"wait",
+			nil,
+			false,
+			nil
+		)
+		if not waitOk then
+			bot:Action_MoveToLocation(moveLocation)
+		end
+		nextMoveTime = DotaTime() + RandomFloat(0.3, 0.9)
 	end
 end
 function GetBestLastHitCreep(creeps)
