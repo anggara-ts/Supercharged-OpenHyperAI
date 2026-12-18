@@ -1,0 +1,299 @@
+-- Who takes the Aegis, and which item it puts aside for it (#15). Pure, no bot API calls, so
+-- tests/test_roshan_drop_rules.lua can load it. bots/lib/systems/item.lua feeds it the team and the bag.
+--
+-- 7.42 game file (scripts/npc/items.txt, item_aegis): AllowedInBackpack 0, SpeciallyBannedFromNeutralSlot 1,
+-- ItemDroppable 0, disappear_time 300. So the Aegis goes into a main slot only: with the six main slots full
+-- the pick-up fails ("Can't pick up item, no room in inventory", game 070 at 31:09), and once taken it can't be
+-- passed on. Maintainer (2026-12-13, replacing 2026-12-03 "aegis to core first unless inventory full"): "still give
+-- it to the most kill in the team. should the carry/mid underfarmed, give it to the offlaner. also in previous game
+-- i see the most kill didn't take aegis, probably because the inventory is full when actually they had null
+-- tallisman and could have dropped/moved it to the backpack to spare slot for aegis." Game 133, t=2192: Visage
+-- (pos 3, 2 kills, free slot) got it over Necrophos (pos 2, 9 kills, full bag). So: among the cores (pos 1-3) that
+-- can stay, the most kills (then KDA, then the nearer); full main slots are no reason to pass a hero over (an item is
+-- put aside for him); an underfarmed pos 1/2 (net worth under the offlaner's) hands it to the offlaner; supports only
+-- when no core can take it. Maintainer (game 138, 61:25): "bex dropped chasm stone to take aegis instead of giving it
+-- to TA that has empty backpack slot". With all nine slots full the item put aside can't come back (one item stays
+-- on the ground), so a core whose nine slots are full (bagFull) goes after a core with any free slot. An item put aside is the cheapest one the bot can spare (boots or a passive like
+-- Octarine Core only if it must), and it is never sold.
+local RoshanDropRules = {}
+
+-- Allies within this range of the Aegis count as near (the walking range the claim already used).
+RoshanDropRules.NEAR = 4000
+-- A claimer keeps the claim while within this range; a new pick only happens when it is released.
+RoshanDropRules.KEEP = 6000
+-- Game 084, 35:00: the claim went to Lina (best KDA) at 23% HP, 1091 from the Aegis, in retreat, while Lone Druid
+-- stood 207 from it; she put her Null Talisman down, teleported home for a heal and the Aegis and the Talisman were
+-- lost. A claimer that can stay comes first: HP at least FIT_HP, not retreating, within FIT_DIST of the Aegis.
+RoshanDropRules.FIT_HP = 0.35
+RoshanDropRules.FIT_DIST = 800
+-- The claimer so far hands the claim over when it has to leave (retreating, or HP under LEAVE_HP: lower than
+-- FIT_HP, so a claimer hit once at the pit doesn't flip it) and an ally who can stay is there.
+RoshanDropRules.LEAVE_HP = 0.25
+-- An item is put on the ground for a Roshan item only this close to it (game 084: Lina dropped hers on the way).
+RoshanDropRules.DROP_RANGE = 300
+
+-- 7.42 game file: ItemDroppable 0. These can't be put on the ground, so they are never the item put aside.
+RoshanDropRules.UNDROPPABLE = {
+	item_aegis = true,
+	item_eldwurms_edda = true,
+	item_black_grimoire = true,
+	item_grisgris = true,
+}
+
+function RoshanDropRules.Kda(kills, deaths, assists)
+	return ((kills or 0) + (assists or 0)) / math.max(1, deaths or 0)
+end
+
+local function IsCore(c)
+	return (c.pos or 3) <= 3
+end
+
+-- Why this candidate has to leave the pit: "retreat", "low-hp", or nil (it can stay).
+function RoshanDropRules.Leaving(c)
+	if c.retreating then
+		return "retreat"
+	end
+	if (c.hp or 1) < RoshanDropRules.LEAVE_HP then
+		return "low-hp"
+	end
+	return nil
+end
+
+-- Healthy, staying and at the Aegis: the first choice for a new claim.
+function RoshanDropRules.Fit(c)
+	return not c.retreating
+		and (c.hp or 1) >= RoshanDropRules.FIT_HP
+		and (c.dist or math.huge) <= RoshanDropRules.FIT_DIST
+end
+
+-- Why a candidate is picked when nothing else decides: "most-kills" (a core: a free main slot no longer matters),
+-- "support-free" (pos 4-5 with a free main slot) or "put-aside" (pos 4-5, the six main slots are full: an item has
+-- to be put aside for it).
+function RoshanDropRules.Rank(c)
+	if IsCore(c) then
+		return "most-kills"
+	end
+	return c.freeSlot == true and "support-free" or "put-aside"
+end
+
+-- a goes before b: one with a free slot (main or backpack) before one whose nine slots are full (bagFull: an item
+-- would stay on the ground), then a core (pos 1-3) before a support, then the most kills, then the higher KDA, then
+-- the nearer to the Aegis, then the lower position, then the lower player ID, so every bot of the team computes the
+-- same order. A support with room goes before a core whose bag is full (maintainer, 2026-12-13, game 138: "give aegis
+-- to supports if all 3 cores items are full including their backpack. this case is rarely happen, 3 cores should have
+-- spare slot"); a core with room still goes before every support.
+function RoshanDropRules.Before(a, b)
+	if (a.bagFull == true) ~= (b.bagFull == true) then
+		return b.bagFull == true
+	end
+	if IsCore(a) ~= IsCore(b) then
+		return IsCore(a)
+	end
+	if (a.kills or 0) ~= (b.kills or 0) then
+		return (a.kills or 0) > (b.kills or 0)
+	end
+	if math.abs((a.kda or 0) - (b.kda or 0)) > 1e-6 then
+		return (a.kda or 0) > (b.kda or 0)
+	end
+	if math.abs((a.dist or 0) - (b.dist or 0)) > 1 then
+		return (a.dist or 0) < (b.dist or 0)
+	end
+	if (a.pos or 3) ~= (b.pos or 3) then
+		return (a.pos or 3) < (b.pos or 3)
+	end
+	return (a.id or 99) < (b.id or 99)
+end
+
+local function Best(cands, accept)
+	local best = nil
+	for _, c in ipairs(cands) do
+		if accept(c) and (best == nil or RoshanDropRules.Before(c, best)) then
+			best = c
+		end
+	end
+	return best
+end
+
+-- cands: one entry per allied hero: { id, kills, nw (net worth), kda, pos, dist (to the Aegis), alive, human, canTake (a free main
+-- slot or an item it can put aside), freeSlot (a free main slot: nothing has to be put aside), bagFull (all nine
+-- slots full: the item put aside can't come back; nil counts as not full), hp (0-1), retreating }. o: { current = id of the claimer so far, excluded = { [id] = true } released claimers,
+-- humanWait = true while a human near still gets the first go }. Every tier below picks the first by Before (a
+-- core, then the most kills, then KDA, then the nearer).
+-- Returns the claimer's entry (nil: nobody), why, and on a handover why the claimer so far left (Leaving); on
+-- why "underfarmed" the fourth value is the pos 1/2 entry that was passed over. Before puts a core with a free slot
+-- ahead of a bagFull core in every tier (fit, handover, walk, weak, far):
+--   kept       the claimer so far, still alive, able and within KEEP (staying, or nobody fit to take over)
+--   handover   the claimer so far has to leave and a fit bot near takes over; the caller excludes the old one
+--   human      a human ally is near and still gets the first go (bots leave it to the player)
+--   most-kills, support-free, put-aside
+--              the first of the fit bots (Fit: HP, not retreating, within FIT_DIST); why is its Rank
+--   underfarmed that first bot is pos 1 or 2 with a net worth under the offlaner's (pos 3, alive, able, near,
+--              staying): the offlaner takes it, unless his nine slots are full and the first bot's are not
+--   walk       nobody fit: the first of the bots near that can stay (further than FIT_DIST)
+--   weak       nobody near can stay: the first of the bots near (one that has to leave still beats nobody)
+--   far        nobody near can take it: the first of the rest within KEEP
+function RoshanDropRules.AegisClaimer(cands, o)
+	o = o or {}
+	local excluded = o.excluded or {}
+	local function able(c)
+		return c.alive and c.canTake and not excluded[c.id]
+	end
+	local function nearBot(c)
+		return not c.human and able(c) and (c.dist or math.huge) <= RoshanDropRules.NEAR
+	end
+	local function fitBot(c)
+		return nearBot(c) and RoshanDropRules.Fit(c)
+	end
+	if o.current ~= nil then
+		for _, c in ipairs(cands) do
+			if
+				c.id == o.current
+				and able(c)
+				and (c.dist or math.huge) <= RoshanDropRules.KEEP
+				and (not c.human or o.humanWait)
+			then
+				local leaving = not c.human and RoshanDropRules.Leaving(c) or nil
+				if leaving ~= nil then
+					local successor = Best(cands, function(other)
+						return other ~= c and fitBot(other)
+					end)
+					if successor ~= nil then
+						return successor, "handover", leaving
+					end
+				end
+				return c, "kept"
+			end
+		end
+	end
+	if o.humanWait then
+		local human = Best(cands, function(c)
+			return c.human and c.alive and not excluded[c.id] and (c.dist or math.huge) <= RoshanDropRules.NEAR
+		end)
+		if human ~= nil then
+			return human, "human"
+		end
+	end
+	local fit = Best(cands, fitBot)
+	if fit ~= nil then
+		if fit.pos == 1 or fit.pos == 2 then
+			local offlaner = Best(cands, function(c)
+				return c.pos == 3 and nearBot(c) and RoshanDropRules.Leaving(c) == nil
+			end)
+			if
+				offlaner ~= nil
+				and (fit.nw or 0) < (offlaner.nw or 0)
+				and not (offlaner.bagFull == true and fit.bagFull ~= true)
+			then
+				return offlaner, "underfarmed", nil, fit
+			end
+		end
+		return fit, RoshanDropRules.Rank(fit)
+	end
+	local staying = Best(cands, function(c)
+		return nearBot(c) and RoshanDropRules.Leaving(c) == nil
+	end)
+	if staying ~= nil then
+		return staying, "walk"
+	end
+	local near = Best(cands, nearBot)
+	if near ~= nil then
+		return near, "weak"
+	end
+	local far = Best(cands, function(c)
+		return not c.human and able(c) and (c.dist or math.huge) <= RoshanDropRules.KEEP
+	end)
+	if far ~= nil then
+		return far, "far"
+	end
+	return nil, "nobody"
+end
+
+-- items: the six main slots, { slot, name, cost, keep } for each filled one (keep: an item the bag code never
+-- moves out, e.g. Black King Bar, Gem, wards, Divine Rapier). Returns the entry to put aside so the Aegis fits:
+-- the cheapest that is not a keep item, else the cheapest keep item; never one that can't be dropped. nil when
+-- a main slot is free (nothing to put aside) or every item is undroppable.
+function RoshanDropRules.AsideItem(items)
+	local filled = 0
+	local best = nil
+	for _, it in ipairs(items) do
+		filled = filled + 1
+		if not RoshanDropRules.UNDROPPABLE[it.name] then
+			local itKeep, bestKeep = it.keep == true, best ~= nil and best.keep == true
+			local cost, bestCost = it.cost or 0, best ~= nil and (best.cost or 0) or 0
+			if
+				best == nil
+				or (bestKeep and not itKeep)
+				or (bestKeep == itKeep and (cost < bestCost or (cost == bestCost and it.slot < best.slot)))
+			then
+				best = it
+			end
+		end
+	end
+	if filled < 6 then
+		return nil
+	end
+	return best
+end
+
+-- Which items put down for a Roshan item come back, once the bot fetches them (#15, game 128, 44:09-44:49: Sniper
+-- took the Aegis with all nine slots full, the refill chain put four items down, three came back and the Magic Wand
+-- could not fit; he sent a pick-up order every think for 29 s, "Can't pick up item, no room", and stood still until
+-- the 30 s timeout). A bag that is full when the chain starts always leaves one item behind: it has to be the
+-- cheapest, and it is let go at once instead of after 30 s.
+-- waiting: the items on the ground, { cost = } each (other fields kept); free: empty slots 0-8; spares: the costs of
+-- the backpack items that may be left on the ground to make room (Item's RoshanFetchRoom). Room is free + #spares:
+-- the dearest items of both sets fit (a spare before a waiting item of the same cost), the rest stay down.
+-- Returns fetch (the waiting items that fit, dearest first) and leave (the waiting items that don't).
+function RoshanDropRules.FetchPlan(waiting, free, spares)
+	local pool = {}
+	for index, it in ipairs(waiting or {}) do
+		pool[#pool + 1] = { cost = it.cost or 0, waiting = it, order = index }
+	end
+	for index, cost in ipairs(spares or {}) do
+		pool[#pool + 1] = { cost = cost or 0, order = index }
+	end
+	table.sort(pool, function(a, b)
+		if a.cost ~= b.cost then
+			return a.cost > b.cost
+		end
+		if (a.waiting == nil) ~= (b.waiting == nil) then
+			return a.waiting == nil
+		end
+		return a.order < b.order
+	end)
+	local room = math.max(0, free or 0) + #(spares or {})
+	local fetch, leave = {}, {}
+	for rank, it in ipairs(pool) do
+		if it.waiting ~= nil then
+			if rank <= room then
+				fetch[#fetch + 1] = it.waiting
+			else
+				leave[#leave + 1] = it.waiting
+			end
+		end
+	end
+	return fetch, leave
+end
+
+-- Match 9142687804 ~43:25: the claimer dropped staff_of_wizardry for the Aegis, the drop never landed (still in a
+-- main slot), and within 1s RoshanReturnTarget treated it as picked-up why=gone; RoshanRestoreDue then cleared the
+-- aside with already-main hadAegis=no, so drop-again never ran and the Aegis was lost. Hold completing an Aegis
+-- aside/return until the bot has held the Aegis, or the Aegis is confirmed gone and the claim is no longer pending.
+-- o: { forAegis, hadAegis, slot (-1 absent, 0-5 main, 6+ pack), aegisOnGround, claiming }.
+-- Returns "still-held" | "await-aegis" to keep the entry, or nil to allow the normal done path.
+function RoshanDropRules.AsideHoldWhy(o)
+	o = o or {}
+	if not o.forAegis or o.hadAegis then
+		return nil
+	end
+	local slot = o.slot or -1
+	if (o.aegisOnGround or o.claiming) and slot >= 0 and slot <= 5 then
+		return "still-held"
+	end
+	if o.aegisOnGround or o.claiming then
+		return "await-aegis"
+	end
+	return nil
+end
+
+return RoshanDropRules
