@@ -6,6 +6,11 @@ do
 	local ok, mod = pcall(require, GetScriptDirectory() .. "/dev/perf_profile")
 	Usage.Profile = ok and mod or { Tick = function() end, WrapItems = function() end }
 end
+-- Dev-only verification counters for the game-198 report (bots/dev/verify_hot_entries.lua).
+do
+	local ok, mod = pcall(require, GetScriptDirectory() .. "/dev/verify_hot_entries")
+	Usage.Verify = ok and mod or { Tick = function() end, Install = function() end }
+end
 -- Difficulty levels (#232): reactive and cast rolls, smoke gate, late last hits (a field: this chunk is near the
 -- 200-locals limit).
 Usage.Difficulty = require(GetScriptDirectory() .. "/lib/systems/difficulty_hooks")
@@ -16505,6 +16510,8 @@ end
 function ItemUsageThink()
 	-- Dev profiler: natural (non-amplified) mode / item timing for a full game.
 	pcall(Usage.Profile.Tick, bot)
+	-- Dev benchmark: verify the duplicate-call claims from the game-198 report.
+	pcall(Usage.Verify.Tick, bot)
 	-- [SHy-PERFSUM] parts= (#52): back-to-back laps, each ended by the next PerfParts.Lap or the end of the think.
 	PerfParts.Lap("trackers")
 	local _perfT0 = nil
@@ -17328,4 +17335,6 @@ do
 end
 -- Dev profiler: wrap each item rule after Perf's own detail wrapping is in place.
 pcall(Usage.Profile.WrapItems, Usage)
+-- Dev benchmark: install call counters after all tpscroll / dust wrappers are in place.
+pcall(Usage.Verify.Install, Usage)
 return Usage
