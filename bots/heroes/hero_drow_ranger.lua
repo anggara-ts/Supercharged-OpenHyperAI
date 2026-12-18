@@ -595,7 +595,15 @@ function X.ConsiderGlacier()
 	end
 	local attackRange = bot:GetAttackRange()
 	local enemiesInRange = Fu.GetNearbyHeroes(bot, attackRange, true, BOT_MODE_NONE)
-	local attackingEnemies = Fu.GetNearbyHeroes(bot, attackRange, true, BOT_MODE_ATTACK)
+	-- Enemy heroes attacking Drow. The engine filters by bot mode only for allies: an enemy query with BOT_MODE_ATTACK
+	-- printed "Attempting to call GetNearbyHeroes() on enemies when filtering by bot mode!" every think (31,602 lines in
+	-- game 190, with MudBot's Drow, which has the same upstream line) and returned nothing useful.
+	local attackingEnemies = {}
+	for _, enemyHero in ipairs(enemiesInRange or {}) do
+		if Fu.IsValidHero(enemyHero) and enemyHero:GetAttackTarget() == bot then
+			attackingEnemies[#attackingEnemies + 1] = enemyHero
+		end
+	end
 	botTarget = Fu.GetProperTarget(bot)
 	local nearbyAllies = Fu.GetAlliesNearLoc(bot:GetLocation(), 500)
 	-- #enemiesInRange >= 1: an ally within 500 alone cast it (any desire above 0 casts), so Glacier went out every
