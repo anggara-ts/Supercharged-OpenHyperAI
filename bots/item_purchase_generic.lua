@@ -1846,15 +1846,20 @@ function ItemPurchaseThink()
 			-- Dust only works from a main slot, and a Dust that lands in the backpack never gets there: the engine
 			-- undoes a pull into an occupied main slot (swap_rules.lua). Game 201: four supports bought Dust with six
 			-- main items, it sat in the backpack all game (21 pull-skip lines) and no Dust was ever used.
-			if Item.GetEmptyNonBackpackInventoryAmount(bot) >= 1 then
+			-- Game 202: the stash rides out in the same courier trip, so its items take the free main slots first
+			-- (Bex bought Dust behind Sobi Mask, Ring of Protection and Circlet; the Dust went to the backpack).
+			local mainFree, stashed = Item.GetEmptyNonBackpackInventoryAmount(bot), Item.GetStashItemCount(bot)
+			if mainFree > stashed then
 				Purchase(bot, "item_dust", "support-dust", "item_dust")
 			elseif now >= (bot._dustBuySkipLogAt or -999) then
 				bot._dustBuySkipLogAt = now + 60
 				print(
 					string.format(
-						"[SHy-DUST] t=%.0f %s skip-buy why=main-full",
+						"[SHy-DUST] t=%.0f %s skip-buy why=main-full free=%d stash=%d",
 						DotaTime(),
-						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", ""))
+						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+						mainFree,
+						stashed
 					)
 				)
 			end

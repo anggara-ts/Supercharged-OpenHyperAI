@@ -1346,6 +1346,10 @@ end
 function Item.GetEmptyNonBackpackInventoryAmount(hero)
 	return CountEmptySlots(hero, 0, 5)
 end
+-- Items waiting in the stash (slots 9-14); the courier brings them in its next trip.
+function Item.GetStashItemCount(hero)
+	return 6 - CountEmptySlots(hero, 9, 14)
+end
 -- Greater Healing Lotus (item_greater_famango) stacks up to 3 per slot.
 Item.GREATER_FAMANGO = "item_greater_famango"
 Item.GREATER_FAMANGO_MAX_STACK = 3
