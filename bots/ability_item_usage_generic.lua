@@ -9342,7 +9342,17 @@ Usage.ConsiderItemDesire["item_dust"] = function(item)
 	if dustSlot < 0 or dustSlot > 5 then
 		return BOT_ACTION_DESIRE_NONE
 	end
-	return DustDesire(item)
+	-- #486: UseDustNow (self-items gate) and the item loop both ask this rule on the same frame.
+	-- The answer cannot change within a frame, so compute the enemy scans once and reuse it.
+	local frame = GameTime()
+	if bot._dustDecideFrame == frame then
+		local cached = bot._dustDecideResult
+		return cached[1], cached[2], cached[3], cached[4]
+	end
+	local desire, target, castType, castReason = DustDesire(item)
+	bot._dustDecideFrame = frame
+	bot._dustDecideResult = { desire, target, castType, castReason }
+	return desire, target, castType, castReason
 end
 -- Every Dust use says why (#15, game 048 22:27: Radiant dusted the bottom lane with no Dire hero near; the
 -- fog-vanish, Radiance and unseen-damage uses printed nothing).
@@ -9377,7 +9387,9 @@ end
 DustDesire = function(item)
 	local radius = 1050
 	bot._invisCapable = bot._invisCapable or {}
-	for _, enemy in pairs(Fu.GetEnemiesNearLoc(bot:GetLocation(), 1600) or {}) do
+	-- #486: both loops below used to fetch the same 1600-unit enemy list separately.
+	local nearbyEnemies = Fu.GetEnemiesNearLoc(bot:GetLocation(), 1600) or {}
+	for _, enemy in pairs(nearbyEnemies) do
 		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
 			local playerId = enemy:GetPlayerID()
 			if bot._invisCapable[playerId] ~= true and Fu.HasInvisibilityOrItem(enemy) then
@@ -9392,7 +9404,7 @@ DustDesire = function(item)
 	do
 		local now = DotaTime()
 		bot._invisSeen = bot._invisSeen or {}
-		for _, enemy in pairs(Fu.GetEnemiesNearLoc(bot:GetLocation(), 1600) or {}) do
+		for _, enemy in pairs(nearbyEnemies) do
 			if
 				Fu.IsValidHero(enemy)
 				and Fu.IsUnitWillGoInvisible(enemy)
