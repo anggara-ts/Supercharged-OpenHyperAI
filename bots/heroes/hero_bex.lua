@@ -349,6 +349,7 @@ function X.SkillsComplement()
 			-- Shriek follows while the glob flies (same window as harass-open).
 			bot._bexHarassOpen = DotaTime() + 3
 			bot._bexFarmGlobUntil = DotaTime() + 3
+			X.StartFarmSpawn(cosmicHorrorsLocation)
 		end
 		return
 	end
@@ -3268,6 +3269,18 @@ function X.StartLaneCombo(spot)
 	X.LogLaneCombo("horrors", bot._bexLaneCombo)
 end
 
+-- A farm glob is ordered: measure what it hits when it lands, like a lane combo's (X.TrackLaneCombo prints
+-- horrors-spawned ... why=farm). Maintainer, live game 187: "bex threw horror without any valid target. it hit nothing".
+function X.StartFarmSpawn(spot)
+	bot._bexLaneSpawn = {
+		spot = spot,
+		landAt = DotaTime() + cosmicHorrorsAbility:GetCastPoint() + 0.75,
+		plannedCreeps = X.FarmShriekCreepsNear(spot, ImpactRadius()),
+		plannedHeroes = 0,
+		why = "farm",
+	}
+end
+
 -- [SHy-BEX] lane-combo step=horrors|shriek|grasp: once per step.
 function X.LogLaneCombo(step, combo)
 	X.Log(
@@ -3304,6 +3317,13 @@ function X.TrackLaneCombo()
 					creeps = creeps + 1
 				end
 			end
+			if spawn.why == "farm" then
+				for _, creep in pairs(bot:GetNearbyNeutralCreeps(1600) or {}) do
+					if Fu.IsValid(creep) and GetUnitToLocationDistance(creep, spawn.spot) <= radius then
+						creeps = creeps + 1
+					end
+				end
+			end
 			spawn.hitCreeps, spawn.hitHeroes = creeps, #HittableHeroesNear(spawn.spot, radius)
 		end
 		if now >= spawn.landAt + 1.0 then
@@ -3320,12 +3340,13 @@ function X.TrackLaneCombo()
 			X.Log(
 				"horrors-spawned",
 				0,
-				"horrors-spawned n=%d creepsHit=%d heroesHit=%d plannedCreeps=%d plannedHeroes=%d",
+				"horrors-spawned n=%d creepsHit=%d heroesHit=%d plannedCreeps=%d plannedHeroes=%d why=%s",
 				count,
 				spawn.hitCreeps or -1,
 				spawn.hitHeroes or -1,
 				spawn.plannedCreeps,
-				spawn.plannedHeroes
+				spawn.plannedHeroes,
+				spawn.why or "lane-combo"
 			)
 			bot._bexLaneSpawn = nil
 		end
