@@ -2520,6 +2520,30 @@ function Think()
 					end
 				end
 			end
+			-- Live game 187 (#325): no hero hit that turns the enemy creeps around the bot onto it.
+			local AggroRules = require(GetScriptDirectory() .. "/lib/systems/hero_hit_aggro_rules")
+			local enemyNear = #(bot:GetNearbyLaneCreeps(AggroRules.RADIUS, true) or {})
+			if enemyNear >= AggroRules.MIN_CREEPS then
+				local ourNear = #(bot:GetNearbyLaneCreeps(AggroRules.RADIUS, false) or {})
+				local hit = enemy:GetActualIncomingDamage(bot:GetAttackDamage(), DAMAGE_TYPE_PHYSICAL)
+				if AggroRules.HitDrawsAggro(enemyNear, ourNear, enemy:GetHealth(), hit) then
+					if DotaTime() >= (bot._heroHitAggroLogAt or -999) then
+						bot._heroHitAggroLogAt = DotaTime() + 3
+						print(
+							string.format(
+								"[SHy-LANE] t=%.0f %s hero-hit-skip why=creep-aggro src=rune target=%s creeps=%d ours=%d hp=%.2f",
+								DotaTime(),
+								(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+								(string.gsub(enemy:GetUnitName(), "npc_dota_hero_", "")),
+								enemyNear,
+								ourNear,
+								hpRatio
+							)
+						)
+					end
+					return false
+				end
+			end
 			local myDmg = bot:GetEstimatedDamageToTarget(false, enemy, 5.0, DAMAGE_TYPE_ALL)
 			local theirDmg = enemy:GetEstimatedDamageToTarget(true, bot, 5.0, DAMAGE_TYPE_ALL)
 			return 1.5 * myDmg > theirDmg
