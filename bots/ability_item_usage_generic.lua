@@ -3416,7 +3416,12 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 					end
 				end
 			end
-			if #alliesNearTarget >= enemyCountNearTarget and weAreStronger then
+			-- A hero file may veto the initiate (bot._blinkInitiateGate, #406 Bex: only with the Mass up and its gate open).
+			if
+				#alliesNearTarget >= enemyCountNearTarget
+				and weAreStronger
+				and (bot._blinkInitiateGate == nil or bot._blinkInitiateGate(botTarget))
+			then
 				local blinkDistance = Min(castRange, GetUnitToUnitDistance(bot, botTarget))
 				local blinkLocation = Fu.GetUnitTowardDistanceLocation(bot, botTarget, blinkDistance)
 					+ RandomVector(150)

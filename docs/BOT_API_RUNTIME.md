@@ -236,6 +236,59 @@ apart. A global written by a `require`d module (`bots/lib/`, `bots/heroes/`) is 
 
 `ProcsMagicStick`, `ToggleAutoCast`
 
+## Bex & Bogg (client 7029, #406)
+
+- **Shriek of Shuggoth is no engine channel.** It has `AbilityChannelTime 4.0` but no `DOTA_ABILITY_BEHAVIOR_CHANNELLED`,
+  so `bot:IsChanneling()` stays false while it runs; Shriek Stop shows (`IsHidden()` false) and the Shriek's cooldown
+  starts (`[SHy-BEX] shriek-probe channel=false stop=true cd=true`, 2026-12-12 games). Inside The Howling Mass the radial
+  Shriek is cast and deals damage (`shriek-end why=mass coneDmg=311`).
+- **The Shriek still behaves as a channel for orders, in The Howling Mass too**, although `IsChanneling()` is false
+  (above). The game file gives it `AbilityChannelTime 4.0` and `AbilityCastAnimation ACT_DOTA_CHANNEL_ABILITY_3`
+  (`npc_dota_hero_bex.txt`, client 7029), and the tooltip calls it CHANNELED. One game (2026-12-13) is consistent with
+  a spell order cutting the Mass Shriek and the Mass's move orders not cutting it: of 17 Mass Shrieks, 10 ran 4.3-4.4 s
+  while she rolled; the two that ended right after a spell order of ours ran 1.6 s (an Eldritch Grasp) and 0.6 s (a
+  Cosmic Horrors the game then refused); one Grasp did not cut it (4.3 s, one of the 10). The other early ends had another cause: the
+  Mass ending in the same second (2.0 s, 2.1 s), very likely a silence (0.8 s, Muerta's The Calling up) or her own
+  Shriek Stop (`how=dying`, twice). The script now holds
+  every spell order in the Mass while the Shriek runs unless she is in danger, and `shriek-end` prints `cutBy=` (our
+  last order meanwhile), `disabled=` and `massOn=`, so the next games settle it. Track the Shriek with the script's own
+  state (Shriek Stop visible, the cooldown), not `IsChanneling()`.
+- **Move orders steer The Howling Mass** (`howling-mass-steer` distance to the target 1424, then 12;
+  `howling-mass-end moved=1530`).
+- **Spell orders during The Howling Mass are taken only sometimes** (game 128): Cosmic Horrors 3 of 8, Eldritch Grasp
+  4 of 6 (`[SHy-BEX] mass-cast-refused` 7 lines, `howling-mass-end casts=`). The refusals came with a second order in
+  the same second (Horrors then Shriek / Grasp, or Horrors then a steer move), so the script now holds each spell order
+  in the Mass until its cooldown shows (at most cast point + 1.0 s). Whether a lone order is ever refused is not known yet.
+  **Answer (games 126-143, 15 games with Bex):** lone orders are refused too, at about the same rate after the hold fix
+  as before it. Over those games 166 Mass spell orders were taken (`howling-mass-end casts=`: Grasp 84, Horrors 82)
+  and 52 refused (`mass-cast-refused`: Grasp 24, Horrors 27, Tendril 1), about 1 in 4. The refusals follow no
+  target, range or mode: Grasp on enemy heroes, creeps, towers and on herself, Horrors with no unit target, all with
+  the active mode unchanged (`mode=26 modeNow=26` on most lines) and the anchor still in cast range (`distNow=`).
+  Treated as an engine limit: the script orders the spell, retries a refused one once 1 s later (most retries are
+  taken: 6 second refusals, `n=2`, against 35 first ones; the oldest lines carry no `n=`), and then leaves that spell for the rest of
+  the Mass, so at most two orders per spell are spent.
+- **Swallowed heroes are not visible to the API during Engorge** (game 128): 0.5 s after the cast
+  `[SHy-BEX] engorge-probe seen=0 invulnerable=0 mods=-`, so the swallowed heroes are not in
+  `GetNearbyHeroes` / the enemy list at all. The engine console names the victim modifier `modifier_bex_engorge_victim`.
+  At 2392 two heroes were swallowed while the script counted one in the radius (`engorge why=finish heroes=1`).
+- **Eldritch Grasp takes an allied tower as its target** (game 132). The game file allows it
+  (`AbilityUnitTargetType` HERO | BASIC | BUILDING | OTHER, `AbilityUnitTargetTeam` FRIENDLY,
+  `AbilityUnitTargetFlags` INVULNERABLE, `npc_dota_hero_bex.txt` client 7029), and the game took it: in the Mass,
+  `eldritch-grasp anchor=npc_dota_badguys_tower2_mid kind=tower` at 2681, then `engorge ... cdGrasp=15.0` at 2684;
+  `tower4` at 3055 (`howling-mass-end casts=grasp`) and at 4057 (`cdGrasp=11.3`). The one refusal on a tower
+  (`mass-cast-refused spell=grasp n=1` at 2408, the retry on the same tower n=2 at 2410) is not a target rule: a creep
+  anchor was refused the same way at 3383. Its cause is not known yet; the refusal line now names the anchor, its
+  distance at the order and at the check, and the active mode at both.
+- **A Mass order can vanish with the cast hold on** (game 132, t=1755): the order went out with the outpost hold
+  active (`howling-mass ... held=true`) and `bot._castHoldUntil` on for 2.1 s, so every mode Think we own was
+  skipped by `OhaCastGuard`, yet the modifier never showed (`howling-mass-missed secs=2.2 disabled=false`). She was
+  about 1800 from the group spot afterwards (1375 at the order), so something moved her in the 1.0 s cast point. Which
+  mode was active in between is unknown: `[SHy-FLIP]` is sampled after the item think's hold check, so it has no
+  sample during a hold (it shows outpost at 1755 and defend at 1757 only). The missed line came 2.2 s after the order,
+  not 1.5 s: no item think reached the hero script during the hold. `howling-mass-missed` now prints `phase=` (the
+  last sample in the cast phase), `thinks=` / `gap=` (hero-script thinks), `reads=` (outpost desire reads, which go
+  on under the hold), `far=` (how far she was moved) and `modes=`.
+
 ## Global functions
 
 `AddAvoidanceZone`, `AddConditionalAvoidanceZone`, `AttackUnits`, `CMBanHero`, `CMPickHero`, `Clamp`, `ConsiderMove`, `CreateHTTPRequest`, `CreateRemoteHTTPRequest`, `DebugDrawCircle`, `DebugDrawLine`, `DebugDrawText`, `DebugPause`, `DebuggerBreak`, `DotaTime`, `GameTime`, `GeneratePath`, `GetAdjustedDesireValue`, `GetAllTrees`, `GetAmountAlongLane`, `GetAncient`, `GetAvoidanceZones`, `GetBarracks`, `GetBot`, `GetBotAbilityByHandle`, `GetBotByHandle`, `GetCMCaptain`, `GetCMPhaseTimeRemaining`, `GetCourier`, `GetCourierForPlayer`, `GetCourierState`, `GetDefendLaneDesire`, `GetDroppedItemList`, `GetFarmLaneDesire`, `GetGameMode`, `GetGameState`, `GetGameStateTimeRemaining`, `GetGlyphCooldown`, `GetHeightLevel`, `GetHeroAssists`, `GetHeroDeaths`, `GetHeroKills`, `GetHeroLastSeenInfo`, `GetHeroLevel`, `GetHeroPickState`, `GetIncomingTeleports`, `GetItemComponents`, `GetItemCost`, `GetItemStockCount`, `GetLaneFrontAmount`, `GetLaneFrontLocation`, `GetLinearProjectileByHandle`, `GetLinearProjectiles`, `GetLocationAlongLane`, `GetNeutralSpawners`, `GetNumCouriers`, `GetOpposingTeam`, `GetOutpost`, `GetPushLaneDesire`, `GetRoamDesire`, `GetRoamTarget`, `GetRoshanDesire`, `GetRoshanKillTime`, `GetRuneSpawnLocation`, `GetRuneStatus`, `GetRuneTimeSinceSeen`, `GetRuneType`, `GetScriptDirectory`, `GetSelectedHeroName`, `GetShopLocation`, `GetShrine`, `GetShrineCooldown`, `GetTeam`, `GetTeamForPlayer`, `GetTeamMember`, `GetTeamPlayers`, `GetTimeOfDay`, `GetTower`, `GetTowerAttackTarget`, `GetTreeLocation`, `GetUnitList`, `GetUnitPotentialValue`, `GetUnitToLocationDistance`, `GetUnitToLocationDistanceSqr`, `GetUnitToUnitDistance`, `GetUnitToUnitDistanceSqr`, `GetWorldBounds`, `HandleIdleBotState`, `InstallCastCallback`, `InstallChatCallback`, `InstallCourierDeathCallback`, `InstallDamageCallback`, `InstallRoshanDeathCallback`, `IsCMBannedHero`, `IsCMPickedHero`, `IsCourierAvailable`, `IsFlyingCourier`, `IsHeroAlive`, `IsInCMBanPhase`, `IsInCMPickPhase`, `IsItemPurchasedFromSecretShop`, `IsItemPurchasedFromSideShop`, `IsLanMode`, `IsLocationPassable`, `IsLocationVisible`, `IsPlayerBot`, `IsPlayerInHeroSelectionControl`, `IsRadiusVisible`, `IsShrineHealing`, `IsTeamPlayer`, `LoadCustomize`, `Max`, `Min`, `Msg`, `OHA_RAW_PRINT`, `OhaCastGuard`, `PointToLineDistance`, `QAngle`, `RandomFloat`, `RandomFloatWrapper`, `RandomInt`, `RandomVector`, `RealTime`, `RemapValClamped`, `RemoveAvoidanceZone`, `RollPercentage`, `SafeAbility`, `SafeCall`, `Script_RandomFloat`, `Script_RemapVal`, `SelectHero`, `SetCMCaptain`, `ShouldSkipBotThink`, `UseAstralPull`, `UseCyclone`, `UseDispelMagic`, `UseHurlBoulder`, `UseWindWalk`, `Vector`, `VerifyLastSwap`, `Warning`, `_HandleIdleBotStateInner`, `assert`, `collectgarbage`, `dofile`, `error`, `gcinfo`, `getfenv`, `getmetatable`, `ipairs`, `load`, `loadfile`, `loadstring`, `log`, `module`, `newproxy`, `next`, `pairs`, `pcall`, `print`, `printstack`, `rawequal`, `rawget`, `rawset`, `require`, `select`, `setfenv`, `setmetatable`, `tonumber`, `tostring`, `type`, `unpack`, `xpcall`

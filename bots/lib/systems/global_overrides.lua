@@ -71,6 +71,10 @@ local OHA_MUTED = {
 	-- Proven in games 075-095 (PR #233, all items pass); muted 2026-11-30. Death, isolated-pick, farm-keep and camp-switch
 	-- lines still print (rare decisions / read by open issues #165, #307).
 	"^%[SHy%-DANGER%] t=%S+ %S+ farm%-skip", -- 1622 lines in game 095
+	-- Proven in games 134-203 (PR #407, all items pass); muted 2026-12-19. The cast, combo, steer and result lines
+	-- still print.
+	"^%[SHy%-BEX%] t=%S+ %S+ madness%-read ", -- 212 lines in game 203
+	"^%[SHy%-BEX%] t=%S+ %S+ horrors%-hold why=far%-past", -- 78 lines in game 203
 }
 -- A team with the same hero more than once (a mirror lineup, Allow_Repeated_Heroes): the bot's own hero name right
 -- after t= in its [SHy-*] lines gets its position, "juggernaut" -> "juggernaut.p2" (maintainer, 2026-12-15: game

@@ -135,6 +135,11 @@ local heroPositions = {
 	[HeroName.Zeus] = { 5, 43, 22, 94, 57 },
 	[HeroName.Kez] = { 46, 51, 5, 3, 3 },
 	[HeroName.Largo] = { 5, 25, 48, 55, 54 },
+	-- #406: set by hand, not by tools/role-weights/gen.js: Dotabuff had no rows for Bex & Bogg (new in client 7029,
+	-- 2026-12-11). Maintainer trial (2026-12-12): mid first ("bex is more suitable for mid"), pos 4 and 5 smaller (the
+	-- game file's roles: Support, Disabler, Initiator). All under 50, so the draft keeps her only by chance (and
+	-- hero_selection's weak-hero list caps her). Regenerate once Dotabuff lists the hero.
+	[HeroName.Bex] = { 5, 45, 5, 25, 20 },
 }
 function M.GetHeroPositions()
 	return heroPositions
