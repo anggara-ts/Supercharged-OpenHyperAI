@@ -39,6 +39,7 @@ unverified secondary source: its claims that matter to us are listed on #243 to 
   `[SHy-INSTANCE] ... second-instance` line: whether the extra unit is the soul or the body, whether its player ID is
   the main hero's, and what it is (alive, modifiers) after the Projection ends.
 - **On a Dire team with a human, the `GetTeamPlayers` order is not the `GetTeamMember` slot order** (games 086 and 087, #222). The human had player ID 1 on Dire (bots 6-9). Our wrapped `GetTeamPlayers` (`bots/lib/systems/global_overrides.lua`) read `6,1,7,8,9`, the human second (`[SHy-MATCH] ... dire=zuus,marci,...`), while a `GetTeamMember(1..5)` loop listed the human first (`[SHy-DEFEND] tower-undefended ... bots=marci:...,zuus:...`). So `GetTeamMember(i)` is not the hero of `GetTeamPlayers(team)[i]` there: find a member by its own `IsBot()` / `GetPlayerID()`, as `human_orders.lua` does. Unverified: the engine's own `GetTeamPlayers` order before our wrapper reorders it, and whether code that keys `Role.RoleAssignment` or `!Xpos` by the `GetTeamPlayers` index pairs it with `GetTeamMember` anywhere.
+- **A handle method called with one argument more than it takes does not read** (#111, test game on test/next 63eb5ea). The human objective probe called every method as `unit[method](unit, nil)` and found no human, while plain `member:IsBot()` reads in the same game did (`[SHy-GLYPH] ... humans=1`). Its fallback then called `IsPlayerBot(nil)`, and the console printed `IsPlayerBot parameter 1: expected integer but got void.` 10 times every 5 s (2 teams x 5 slots per probe refresh), so `IsBot()` and `GetPlayerID()` both failed with the extra `nil`. Pass a method only the arguments it takes. `IsPlayerBot(nil)` prints that warning instead of raising, and does not read false. The failure of the extra argument is inferred from the warning rate; `[SHy-HUMAN] objective-probe-scan ... extraArg=` reads it directly in the next game with that build.
 - **Tested in 7.42 games (063-064):**
   - `Action_ClearActions(true)` stops an attack wind-up: 70 of 70 stops held (`[SHy-LH] cancel-result stopped=yes method=clear`, #157).
   - The time left on an enemy hero's `modifier_teleporting` counts down with the clock (`[SHy-ALCHEMIST] tp-left ... real=yes`, 4 of 4, #122/#166), so it is the real remaining TP time.
@@ -99,8 +100,13 @@ since #110. Issue #109.
   mode walks a bot to a watcher and channels `ability_lamp_use` itself: 20 channels in one game, each followed by the
   watcher's vision. `GetAbilityByName("ability_lamp_use")` returned nil when the visit started (600-900 away) and a
   castable handle during the channel (~200 away). So the ability exists only during Valve's visit, and a
-  replacement mode never sees it. Whether the same is true of Valve's outpost mode and `ability_capture` is
-  untested: our `mode_outpost_generic.lua` replaces that mode. Confirmed for Twin Gates: the #226
+  replacement mode never sees it. **Valve's outpost mode does not get `ability_capture` (#111, two trial games with
+  `Customize.Outpost_Native_Trial = true`).** It walked bots to the outposts (game 130: 163 visits, closest ~120),
+  but `GetAbilityByName("ability_capture")` was nil on every visit (`[SHy-OUTPOST] native-exit ... capture=nil
+  captureMax=nil`), the only `native-channel` lines were TP scrolls, and the end-of-match count was 0 outposts. So,
+  unlike the watcher's lamp, the capture ability never appears, and replacing the mode loses nothing.
+  Game files: `ability_capture` is a channelled unit-target ability, cast range 300, `base_capture_time` 6.0.
+  Confirmed for Twin Gates: the #226
   interaction probe walked a bot of each team to a gate (within ~140) and ordered `Action_MoveToUnit`,
   `Action_AttackUnit` and `Action_UseShrine` on it; no order started a channel and the warp ability never came
   (`[SHy-PROBE] interact kind=gate step=summary result=no why=never-came ... channel=false`, 4 tries in games

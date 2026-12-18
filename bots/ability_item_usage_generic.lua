@@ -16387,6 +16387,9 @@ function ItemUsageThink()
 	-- Difficulty (#232): danger episodes end on time; recent retreat / evasive mode for the reactive casts.
 	pcall(Usage.Difficulty.Tick, bot)
 	pcall(Usage.DumpBotApi)
+	-- [SHy-HUMAN] objective (#111, log only): what a human ally's outpost capture / watcher use looks like to the bot
+	-- API. Above the watcher / outpost observers below: they return early while a bot channels.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/human_objective_probe").Tick, bot)
 	pcall(Usage.DumpHeroAbilities)
 	-- #328 (game 105 fix): a team-fight TP's channel into a lost fight is cancelled.
 	pcall(Usage.WatchFightTp)
@@ -16404,6 +16407,14 @@ function ItemUsageThink()
 	-- #228 TP cover: the result line (arrival, then RESULT_AFTER s) every think, not only with the throttled TP rule.
 	pcall(require(GetScriptDirectory() .. "/lib/systems/tp_cover").Tick, bot)
 	if okWatcher and watcherHold then
+		PartEnd("watchers", tWatch)
+		_perfDone()
+		return
+	end
+	-- Valve's outpost mode on trial (#111, Customize.Outpost_Native_Trial; nothing while it is off): [SHy-OUTPOST]
+	-- native-* logs and the stalled-visit rescue. No item order while the bot channels a capture.
+	local okOutpost, outpostHold = pcall(require(GetScriptDirectory() .. "/lib/systems/outpost_native").Observe, bot)
+	if okOutpost and outpostHold then
 		PartEnd("watchers", tWatch)
 		_perfDone()
 		return
