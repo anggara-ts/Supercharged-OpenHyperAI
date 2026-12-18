@@ -1318,10 +1318,11 @@ if ChatGuard.originalChat == nil and CDOTA_Bot_Script.ActionImmediate_Chat ~= ni
 		return ChatGuard.originalChat(self, text, allChat)
 	end
 end
+-- Order counts (#486): [SHy-ORDERS] per bot every 30s, around the order overrides above. The wrappers installed after
+-- it (Aeon Disk hold, Bex swallow) see an order first, so an order they drop is not counted.
+require(GetScriptDirectory() .. "/lib/systems/order_stats").Install(CDOTA_Bot_Script)
 -- Aeon Disk hold (#47): IsFullyCastable and the cast orders hold pure damage spells while the caster or the
 -- enemy they are aimed at has the Aeon Disk buff (bots/lib/systems/aeon_hold.lua). After the cast guards above.
 require(GetScriptDirectory() .. "/lib/systems/aeon_hold").Install()
--- Order counts (#486): [SHy-ORDERS] per bot every 30s. Installed last, so each order is counted once.
-require(GetScriptDirectory() .. "/lib/systems/order_stats").Install(CDOTA_Bot_Script)
 local GlobalOverrides = { orig_GetTeamPlayers = originalGetTeamPlayers, GetTeamPlayers = GetTeamPlayers }
 return GlobalOverrides

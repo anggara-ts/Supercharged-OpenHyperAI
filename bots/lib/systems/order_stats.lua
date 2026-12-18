@@ -185,7 +185,7 @@ local function Count(unit, kind, atPoint, a)
 	end
 end
 
--- Wraps every order method the unit class has. Call once, after every other override of these methods (it counts,
+-- Wraps every order method the unit class has (it counts,
 -- then calls whatever was there).
 local installedOn = nil
 
