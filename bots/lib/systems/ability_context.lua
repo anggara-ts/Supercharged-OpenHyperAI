@@ -103,4 +103,23 @@ function AbilityContext.Build(bot)
 	end
 	return ctx
 end
+-- #486: Build() and the ability-item think both ask IsCornered on the same frame. The two
+-- nearby-hero scans and the trapped checks cannot change within a frame, so cache the answer
+-- on the unit by GameTime() and only run the original once. Nothing outlives the frame.
+do
+	local rawIsCornered = AbilityContext.IsCornered
+	AbilityContext.IsCornered = function(unit)
+		local frame = GameTime()
+		local cached = unit ~= nil and unit._corneredFrame == frame and unit._corneredResult
+		if cached ~= nil then
+			return cached[1], cached[2], cached[3]
+		end
+		local cornered, nearest, foes = rawIsCornered(unit)
+		if unit ~= nil then
+			unit._corneredFrame = frame
+			unit._corneredResult = { cornered, nearest, foes }
+		end
+		return cornered, nearest, foes
+	end
+end
 return AbilityContext
