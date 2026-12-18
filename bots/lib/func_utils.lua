@@ -23,6 +23,7 @@ require(GetScriptDirectory() .. "/lib/general_utils/lane_strategy")(Fu)
 require(GetScriptDirectory() .. "/lib/general_utils/projectile")(Fu)
 require(GetScriptDirectory() .. "/lib/general_utils/hero_info")(Fu)
 require(GetScriptDirectory() .. "/lib/general_utils/special_units")(Fu)
+require(GetScriptDirectory() .. "/lib/general_utils/channel_save")(Fu)
 require(GetScriptDirectory() .. "/lib/general_utils/init_debug")(Fu)
 -- Difficulty levels (#232): the projectile checks the hero files dodge with react to a share of threats below Hard.
 require(GetScriptDirectory() .. "/lib/systems/difficulty_hooks").InstallFu(Fu)
