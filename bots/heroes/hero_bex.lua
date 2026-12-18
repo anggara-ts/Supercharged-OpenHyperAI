@@ -547,6 +547,11 @@ function X.ConsiderCosmicHorrors()
 					horrorsCost = cosmicHorrorsAbility:GetManaCost(),
 					shriekCost = shriekAbility:GetManaCost(),
 				})
+				-- FindAoELocation also counts non-creep units (game 202, 35:33: Templar Assassin's Psionic Traps), and a clump
+				-- past the Shriek's scan walks out of it. Count the creeps the follow-up Shriek will see (X.FarmShriekCreepsNear).
+				if block == nil and X.FarmShriekCreepsNear(aoe.targetloc, radius) < BexRules.FARM_HORRORS_CREEPS then
+					block = "no-creeps"
+				end
 				if block ~= nil then
 					X.Log(
 						"horror-farm-skip",
@@ -1175,6 +1180,24 @@ function X.FarmShriekNone(why, creeps)
 			bot:GetMana() / math.max(1, bot:GetMaxMana())
 		)
 	end
+end
+-- Creeps the farm Shriek counts (lane creeps; neutrals too while farming; attackable, within its scan of
+-- ShriekLength() - 100) that stand within radius of spot. The farm Horrors needs FARM_HORRORS_CREEPS of them.
+function X.FarmShriekCreepsNear(spot, radius)
+	local scan = X.ShriekLength() - 100
+	local count = 0
+	local function addCreeps(list)
+		for _, creep in pairs(list or {}) do
+			if Fu.IsValid(creep) and Fu.CanBeAttacked(creep) and GetUnitToLocationDistance(creep, spot) <= radius then
+				count = count + 1
+			end
+		end
+	end
+	addCreeps(bot:GetNearbyLaneCreeps(scan, true))
+	if Fu.IsFarming(bot) then
+		addCreeps(bot:GetNearbyNeutralCreeps(scan))
+	end
+	return count
 end
 function X.ConsiderShriekFarm(length, creepsOnly)
 	local laning, farming = Fu.IsLaning(bot), Fu.IsFarming(bot)
