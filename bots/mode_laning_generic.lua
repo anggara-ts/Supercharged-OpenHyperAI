@@ -1157,6 +1157,13 @@ local function LaneStandOff()
 	if LaneTowerRules.CloseStandOff(attackRange, Fu.GetHP(bot), furthestEnemyAttackRange) then
 		standOff = math.min(standOff, LaneTowerRules.CLOSE_STANDOFF)
 	end
+	-- A ranged laner at 60%+ HP waits 150 inside its own range from the front, so our front creep is in range for a
+	-- deny (maintainer, live game 173; lane_standoff_rules.lua). Printed as standoff= on the [SHy-LANE] pos= line.
+	local closer =
+		require(GetScriptDirectory() .. "/lib/systems/lane_standoff_rules").Ranged(attackRange, Fu.GetHP(bot))
+	if closer ~= nil then
+		standOff = math.min(standOff, closer)
+	end
 	return standOff
 end
 -- The allied core (bot or human) within 1000 of this support, or nil. A support next to it takes backup last hits
@@ -2256,9 +2263,12 @@ do
 		local allyFrontAmount = GetLaneFrontAmount(GetTeam(), botLane, false)
 		local enemyFrontAmount = GetLaneFrontAmount(GetOpposingTeam(), botLane, false)
 		local standOff = LaneStandOff()
-		local waitLocation = GetLaneFrontLocation(GetTeam(), botLane, -standOff)
+		-- Not inside the enemy tower's range (#71, live game 179: our front at the Dire mid T1 put Sniper's wait spot
+		-- inside it, and he flip-flopped between laning and tower-escape). lane_tower_clamp.lua; [SHy-LANE] tower-clamp.
+		local TowerClamp = require(GetScriptDirectory() .. "/lib/systems/lane_tower_clamp")
+		local waitLocation = TowerClamp.Clamp(bot, GetLaneFrontLocation(GetTeam(), botLane, -standOff))
 		if enemyFrontAmount < allyFrontAmount then
-			waitLocation = GetLaneFrontLocation(GetOpposingTeam(), botLane, -standOff)
+			waitLocation = TowerClamp.Clamp(bot, GetLaneFrontLocation(GetOpposingTeam(), botLane, -standOff))
 		end
 		-- Our wave gone and the bot under our tower (#386): wait there, not at the lane front by the enemy wave.
 		do
