@@ -145,3 +145,61 @@ T.test("ward goal pre-horn: segment distance", function()
 	T.near(Goal.SegmentDistance(0, 0, 10, 0, -4, 3), 5, 1e-9, "past the start: to the end point")
 	T.near(Goal.SegmentDistance(0, 0, 0, 0, 3, 4), 5, 1e-9, "a point segment")
 end)
+
+T.test("ward goal: a held spot stays through the minimum hold, then only a clearly closer spot wins", function()
+	local Goal = Load()
+	local sw = Goal.ShouldSwitch
+	T.eq(select(2, sw(false, 0, 1, 500, 100)), "invalid", "gone from the list")
+	T.eq(sw(true, 0, 3, 1000, 100), false, "closer but inside the 8s hold")
+	T.eq(sw(true, 0, 9, 1000, 900), false, "after the hold, only 10% closer")
+	T.eq(sw(true, 0, 9, 1000, 750), true, "25% closer wins")
+	T.eq(select(2, sw(true, 0, 9, 1000, 700)), "better", "reason")
+end)
+
+T.test("ward goal: the kind walked goes first, and a walkable shift is no new target (game 128)", function()
+	-- Game 128, t=723-730: Techies' goal went observer -4876,624 > sentry uber-radiant-top > observer -4826,624 in 7 s
+	-- (`changed=3 switch=new`); the observer spot had been moved 50 to walkable ground at 723.
+	local Goal = Load()
+	local observer = { location = { x = -4876, y = 624 } }
+	T.eq(Goal.SpotKey(observer), "-4876,624", "as written")
+	observer.ping = observer.location
+	observer.location = { x = -4826, y = 624 }
+	T.eq(Goal.SpotKey(observer), "-4876,624", "the walkable shift keeps the key")
+	local state = {}
+	Run(Goal, state, Goal.SpotKey(observer), 723, 724.9)
+	local _, changed = Goal.Step(state, Goal.SpotKey(observer), 725)
+	T.eq(changed, 0, "no change counted for the shift")
+	-- the kinds: an observer goal, then (its spot failing a check) a sentry goal
+	local first, second = Goal.KindOrder(nil, 700)
+	T.eq(first .. "," .. second, "observer,sentry", "no goal yet: observer first")
+	local kindState = Goal.NoteKind(nil, "observer", 723)
+	T.eq((Goal.KindOrder(kindState, 724)), "observer", "an observer goal: observer first")
+	kindState = Goal.NoteKind(kindState, "sentry", 725)
+	for now = 725, 730, 1 do
+		kindState = Goal.NoteKind(kindState, "sentry", now)
+	end
+	first, second = Goal.KindOrder(kindState, 730)
+	T.eq(first .. "," .. second, "sentry,observer", "at 730 the sentry walk goes on: the observer can't take it back")
+	T.eq(kindState.since, 725, "one sentry goal since 725")
+	kindState = Goal.NoteKind(kindState, "sentry", 733)
+	T.eq((Goal.KindOrder(kindState, 733)), "observer", "after the 8 s hold the observer goes first again")
+	local idle = Goal.NoteKind(nil, "sentry", 725)
+	T.eq((Goal.KindOrder(idle, 731)), "observer", "a sentry goal not walked for over 5 s: observer first")
+end)
+
+T.test("ward goal: a path through an enemy tower's reach is refused", function()
+	local Goal = Load()
+	local towers = { { 5000, -3000, 868 } }
+	local idx = Goal.TowerPathRisk(6500, -3800, 2588, -1248, towers)
+	T.eq(idx, 1, "walk past the tower")
+	T.eq(Goal.TowerPathRisk(6500, -3800, 7309, -4419, towers), nil, "spot away from the tower")
+	T.eq(Goal.TowerPathRisk(0, 0, 100, 100, towers), nil, "far away")
+	T.eq(Goal.TowerPathRisk(0, 0, 100, 100, nil), nil, "no towers")
+end)
+
+T.test("ward goal: inside an enemy tower's reach", function()
+	local Goal = Load()
+	local towers = { { 5000, -3000, 868 } }
+	T.eq(Goal.InTowerReach(5500, -3300, towers), 1, "inside")
+	T.eq(Goal.InTowerReach(6500, -3800, towers), nil, "outside")
+end)

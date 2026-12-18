@@ -150,8 +150,6 @@ X["sSellList"] = {
 	"item_quelling_blade",
 	"item_ultimate_scepter",
 	"item_null_talisman",
-	"item_cyclone",
-	"item_magic_wand",
 }
 if Fu.Role.IsPvNMode() or Fu.Role.IsAllShadow() then
 	X["sBuyList"], X["sSellList"] = { "PvN_mid" }, {}

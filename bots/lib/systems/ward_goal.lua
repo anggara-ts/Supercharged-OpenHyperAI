@@ -16,6 +16,42 @@ function WardGoal.Key(x, y)
 	return string.format("%d,%d", math.floor(x + 0.5), math.floor(y + 0.5))
 end
 
+-- A spot's key as written: spot.ping is the point before ValidateSpot's walkable shift (bots/mode_ward_generic.lua),
+-- so the shift (game 128, t=723: `spot-moved from=-4876,624 to=-4826,624`) is not counted as a new target.
+function WardGoal.SpotKey(spot)
+	local at = spot.ping or spot.location
+	return WardGoal.Key(at.x, at.y)
+end
+
+-- Which ward kind the desire tries first (#15, game 128, t=723-730: Techies' goal went observer -4876,624 > sentry
+-- uber-radiant-top > observer -4826,624 in 7 s, `changed=3 switch=new`, and he planted nothing). The observer branch
+-- always went first, so a sentry goal was dropped the moment the observer branch had a spot again. Now a sentry goal
+-- keeps going first for HOLD_MIN while the bot walks it (seen within KIND_GAP), as a spot hold does; the observer
+-- branch takes over before that only when the sentry one has no spot or its spot fails a desire check. After HOLD_MIN
+-- the observer goes first again (observers stay the first pick; a run of sentry spots can't hold it off). Inside one
+-- kind the spot hold (ShouldSwitch: HOLD_MIN, SWITCH_GAIN) decides. state: { kind, since, seen } from NoteKind.
+-- Returns the two kinds in order.
+WardGoal.KIND_GAP = 5
+function WardGoal.KindOrder(state, now)
+	if
+		state ~= nil
+		and state.kind == "sentry"
+		and now - state.seen <= WardGoal.KIND_GAP
+		and now - state.since < WardGoal.HOLD_MIN
+	then
+		return "sentry", "observer"
+	end
+	return "observer", "sentry"
+end
+-- The kind walked this think (the ward Think); returns the state.
+function WardGoal.NoteKind(state, kind, now)
+	if state == nil or state.kind ~= kind or now - state.seen > WardGoal.KIND_GAP then
+		return { kind = kind, since = now, seen = now }
+	end
+	state.seen = now
+	return state
+end
+
 -- One ward think. state: the bot's own table (starts empty), key: Key() of the spot walked to, now: DotaTime().
 -- A target that differs from the last think's counts as a change. Every change and every new pick (the first think,
 -- or the first after GAP without one) owes a line; it goes out once THROTTLE has passed since the last one, so a
@@ -94,6 +130,55 @@ function WardGoal.PreHornRisk(now, botX, botY, spotX, spotY, runes, allies)
 		local pathDist = WardGoal.SegmentDistance(botX, botY, spotX, spotY, rx, ry)
 		if pathDist <= WardGoal.RUNE_PATH_RADIUS then
 			return "rune-path", i, pathDist
+		end
+	end
+	return nil
+end
+
+-- Goal hysteresis (#15, game 150, 6:30: Winter Wyvern's sentry goal flipped between two contest spots every 2-4s as
+-- "the closest spot" changed while she walked, and the walk led under the Dire bottom tower). A picked spot is kept
+-- until it is invalid (planted, warded, taken off the list), or HOLD_MIN seconds have passed and a new spot is at least
+-- SWITCH_GAIN closer. The 8s and 25% are this rule's own choice (not game data).
+WardGoal.HOLD_MIN = 8
+WardGoal.SWITCH_GAIN = 0.25
+
+-- heldValid: the held spot is still on the list; heldSince / now: DotaTime(); heldDist / newDist: bot to each spot.
+-- Returns true plus why ("invalid" or "better") when the goal switches to the new pick, false when the held one stays.
+function WardGoal.ShouldSwitch(heldValid, heldSince, now, heldDist, newDist)
+	if not heldValid then
+		return true, "invalid"
+	end
+	if now - heldSince < WardGoal.HOLD_MIN then
+		return false
+	end
+	if newDist <= heldDist * (1 - WardGoal.SWITCH_GAIN) then
+		return true, "better"
+	end
+	return false
+end
+
+-- No ward trip through an enemy tower's reach: a spot is dropped when the straight line from the bot to it passes
+-- within the tower's reach (centre to centre, attack range + both radii) + TOWER_PATH_PAD of an alive enemy tower.
+-- towers: { { x, y, reach }, ... }. Returns the tower's index and the distance, or nil when the trip is clear.
+WardGoal.TOWER_PATH_PAD = 150
+function WardGoal.TowerPathRisk(botX, botY, spotX, spotY, towers)
+	for i = 1, #(towers or {}) do
+		local tower = towers[i]
+		local dist = WardGoal.SegmentDistance(botX, botY, spotX, spotY, tower[1], tower[2])
+		if dist <= tower[3] + WardGoal.TOWER_PATH_PAD then
+			return i, dist
+		end
+	end
+	return nil
+end
+
+-- Is the bot inside an enemy tower's reach? Returns the tower's index and the distance, or nil.
+function WardGoal.InTowerReach(botX, botY, towers)
+	for i = 1, #(towers or {}) do
+		local tower = towers[i]
+		local dist = math.sqrt((botX - tower[1]) ^ 2 + (botY - tower[2]) ^ 2)
+		if dist <= tower[3] then
+			return i, dist
 		end
 	end
 	return nil

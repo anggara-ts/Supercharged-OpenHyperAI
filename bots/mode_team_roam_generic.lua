@@ -193,6 +193,8 @@ end
 function GetDesire()
 	roamWhy = "none"
 	roamNoHold = false
+	-- The enemy hero this think's desire is for (help-core, help-ally, a hero hunt), else nil: Smoke reads it (#15).
+	bot._roamHeroTarget = nil
 	offerUnit, offerDesire, offerWhy = nil, 0, nil
 	LastHitOverlay.Offer(bot, nil)
 	snipeWinLast, snipeModeWin, snipeCreep = snipeModeWin, false, nil
@@ -417,6 +419,7 @@ function GetDesireHelper()
 			if distance < 3000 or Fu.GetHP(helpTarget) < 0.3 then
 				setEngageTarget(helpTarget)
 				engageTarget = helpTarget
+				bot._roamHeroTarget = helpTarget
 				local maxDesire = RemapValClamped(distance, 1000, 4000, 0.85, 0.4)
 				roamWhy = "help-core"
 				local helpDesire = RemapValClamped(hpRatio, 0.25, 0.7, BOT_MODE_DESIRE_NONE, maxDesire)
@@ -448,6 +451,7 @@ function GetDesireHelper()
 		if isHelpingAlly then
 			setEngageTarget(helpTarget)
 			engageTarget = helpTarget
+			bot._roamHeroTarget = helpTarget
 			roamWhy = "help-ally"
 			return RemapValClamped(hpRatio, 0.3, 0.7, BOT_MODE_DESIRE_NONE, 0.4)
 		end
@@ -813,6 +817,7 @@ function GetDesireHelper()
 			if okK and RoamRules.HuntNeedsMode(kind) then
 				engageTarget = attackTarget
 				bot:SetTarget(attackTarget)
+				bot._roamHeroTarget = kind == "hero" and attackTarget or nil
 				roamWhy = HuntWhy(prefix, attackTarget)
 				if attackTarget ~= runningHunt then
 					huntStartAt = DotaTime()
@@ -2630,7 +2635,9 @@ function TrySellOrDropItem()
 				-- Sell only. A consumable dropped in the field was picked straight back up
 				-- (by the engine's own item mode, nothing of ours picks these), then dropped
 				-- again 3s later: Bristleback looped a Clarity at 55:30.
-				if slot >= 6 and slot <= 8 and bot:DistanceFromFountain() <= 300 then
+				-- Not the Magic Wand: it goes only for room, by the purchase script's full-inventory rule (#15,
+				-- maintainer after game 106: "wand only sold when need a room").
+				if itemName ~= "item_magic_wand" and slot >= 6 and slot <= 8 and bot:DistanceFromFountain() <= 300 then
 					pcall(
 						print,
 						string.format(
@@ -2657,10 +2664,10 @@ function Fu.FindLeastExpensiveItemSlot()
 		then
 			local itemName = bot:GetItemInSlot(slot):GetName()
 			if
-				GetItemCost(itemName) < lowestCost
+				Fu.Item.SwapOutValue(itemName) < lowestCost
 				and not (itemName == "item_ward_observer" or itemName == "item_ward_sentry")
 			then
-				lowestCost = GetItemCost(itemName)
+				lowestCost = Fu.Item.SwapOutValue(itemName)
 				cheapestSlot = slot
 			end
 		end

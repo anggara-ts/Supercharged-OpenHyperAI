@@ -104,7 +104,7 @@ sRoleItemsBuyList["pos_4"] = {
 -- Stratz 7.42, week of 19 Nov 2026: pos 5 has 727 matches, built from pos 4 (1,028) (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = sRoleItemsBuyList["pos_4"]
 X["sBuyList"] = sRoleItemsBuyList[sRole]
-X["sSellList"] = { "item_shivas_guard", "item_magic_wand", "item_cyclone", "item_magic_wand" }
+X["sSellList"] = {}
 if Fu.Role.IsPvNMode() or Fu.Role.IsAllShadow() then
 	X["sBuyList"], X["sSellList"] = { "PvN_mid" }, {}
 end
