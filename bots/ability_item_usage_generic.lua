@@ -13285,6 +13285,30 @@ function Usage.WatchArrivals()
 		end
 	end
 	local prev = bot._arrivalPrev
+	-- Game 202: Dust in a main slot was in the backpack one courier trip later with no swap line (Bex 16:14 after
+	-- Chainmail, Techies 15:58 after Wizard Hat), and the pull back is undone (#15). Say what the slots held.
+	local dustSlot = bot:FindItemSlot("item_dust")
+	if dustSlot >= 6 and dustSlot <= 8 and (bot._dustMainSlot or -1) >= 0 then
+		local names = {}
+		for slot = 0, 8 do
+			local item = bot:GetItemInSlot(slot)
+			names[#names + 1] = slot
+				.. "="
+				.. ((item ~= nil and not item:IsNull()) and (string.gsub(item:GetName(), "^item_", "")) or "-")
+		end
+		pcall(
+			print,
+			string.format(
+				"[SHy-DUST] t=%.0f %s to-backpack from=%d to=%d slots=%s",
+				now,
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				bot._dustMainSlot,
+				dustSlot,
+				table.concat(names, ",")
+			)
+		)
+	end
+	bot._dustMainSlot = (dustSlot >= 0 and dustSlot <= 5) and dustSlot or -1
 	bot._arrivalPrev = { count = count, disp = disp }
 	if prev == nil then
 		return
