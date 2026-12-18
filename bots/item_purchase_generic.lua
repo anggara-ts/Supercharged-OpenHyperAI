@@ -46,6 +46,27 @@ end
 local ItemPurchase = {}
 -- How often the think's logic runs (#52): a field, so this chunk gets no new local.
 ItemPurchase.Rules = require(GetScriptDirectory() .. "/lib/systems/purchase_rules")
+
+-- Seconds until this bot's buyback is ready (PurchaseRules.BuybackCooldownLeft: the engine value is a ready-at game
+-- time). [SHy-BUY] buyback-cd prints once per new engine value so a game shows the reading.
+function ItemPurchase.BuybackLeft(bot)
+	local raw = bot:GetBuybackCooldown()
+	local left = ItemPurchase.Rules.BuybackCooldownLeft(raw, GameTime())
+	if raw ~= bot._bbCdRawSeen then
+		bot._bbCdRawSeen = raw
+		print(
+			string.format(
+				"[SHy-BUY] t=%.0f %s buyback-cd raw=%.0f game=%.0f left=%.0f",
+				DotaTime(),
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				raw or -1,
+				GameTime(),
+				left
+			)
+		)
+	end
+	return left
+end
 if bot:IsInvulnerable() or not bot:IsHero() or bot:IsIllusion() then
 	return
 end
@@ -1227,7 +1248,7 @@ local function BuyBasicItem()
 			keepBuybackGold = true
 		end
 		lastBuybackCheckTime = DotaTime()
-	elseif keepBuybackGold == true and bot:GetBuybackCooldown() <= 10 then
+	elseif keepBuybackGold == true and ItemPurchase.BuybackLeft(bot) <= 10 then
 		-- Buyback reserve. Game 036: Primal Beast bought nothing 38:26-52:43 and Lion nothing after
 		-- 40:00. Supports (pos 4-5) keep no reserve, and a core holds one item at most 3 min; then
 		-- it buys and the next item can be held again. [SHy-BUY] hold-for-buyback logs the wait.
@@ -1269,8 +1290,25 @@ local function BuyBasicItem()
 	if bot._bbHoldItem ~= nil and bot._bbHoldItem ~= bot.currBuyingBasicItem then
 		bot._bbHoldItem, bot._bbHoldSince, bot._bbHoldReleased = nil, nil, nil
 	end
-	if #bot.currBuyingBasicItemList == 1 or Role.IsPvNMode() then
+	-- #420: the last component of an item no longer drops the buyback reserve. requiredGold is only above
+	-- nextItemCost when the reserve raised it, so the old "last component" case did nothing else (game 136, 80:07:
+	-- Muerta bought a 1600 Scepter recipe from 2859 gold, then died with 2603 against a 3512 buyback and stayed dead
+	-- while the base fell). PvN mode keeps no reserve, as before.
+	if Role.IsPvNMode() then
 		requiredGold = nextItemCost
+	elseif
+		#bot.currBuyingBasicItemList == 1
+		and requiredGold > nextItemCost
+		and bot:GetGold() >= nextItemCost
+		and DotaTime() >= (bot._bbLastLogAt or -999)
+	then
+		bot._bbLastLogAt = DotaTime() + 30
+		BuyLog(
+			"hold-for-buyback last=yes item=%s gold=%d need=%d",
+			ShortItem(bot.currBuyingBasicItem),
+			bot:GetGold(),
+			math.floor(requiredGold)
+		)
 	end
 	if not bot.hasBuyShard and DotaTime() > 12 * 60 then
 		local shardTimeLeft = 15 * 60 - DotaTime()
