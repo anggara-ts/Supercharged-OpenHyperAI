@@ -348,6 +348,7 @@ function X.SkillsComplement()
 		elseif cosmicHorrorsWhy == "farm" then
 			-- Shriek follows while the glob flies (same window as harass-open).
 			bot._bexHarassOpen = DotaTime() + 3
+			bot._bexFarmGlobUntil = DotaTime() + 3
 		end
 		return
 	end
@@ -1160,9 +1161,25 @@ end
 -- mana to spend (BexRules.CanSpend: 80% or more, or the combo still paid for after it). The cone goes where it hits the
 -- most, a hero counting as 3 creeps, so an aim through the laner and his wave wins. Not near an enemy tower.
 -- creepsOnly: the cone at creeps alone (a harass Shriek the root gate turned down). Returns desire, location, why, creeps.
+-- Game 195: 10 of 23 farm globs had no farm Shriek after them and no skip line. Within 3s of a farm glob, say which
+-- check turned the follow-up Shriek down (mode / spend / tower / cone).
+function X.FarmShriekNone(why, creeps)
+	if DotaTime() < (bot._bexFarmGlobUntil or -1) then
+		X.Log(
+			"shriek-farm-none",
+			3,
+			"shriek-farm-none why=%s creeps=%d mode=%d mp=%.2f",
+			why,
+			creeps or 0,
+			bot:GetActiveMode(),
+			bot:GetMana() / math.max(1, bot:GetMaxMana())
+		)
+	end
+end
 function X.ConsiderShriekFarm(length, creepsOnly)
 	local laning, farming = Fu.IsLaning(bot), Fu.IsFarming(bot)
 	if not (laning or farming or Fu.IsPushing(bot)) then
+		X.FarmShriekNone("mode", 0)
 		return BOT_ACTION_DESIRE_NONE, nil, nil
 	end
 	local canSpend = BexRules.CanSpend({
@@ -1180,6 +1197,7 @@ function X.ConsiderShriekFarm(length, creepsOnly)
 		canSpend = true
 	end
 	if not canSpend or X.NearEnemyTower() then
+		X.FarmShriekNone(canSpend and "tower" or "spend", 0)
 		return BOT_ACTION_DESIRE_NONE, nil, nil
 	end
 	local points = {}
@@ -1216,6 +1234,7 @@ function X.ConsiderShriekFarm(length, creepsOnly)
 		why = BexRules.ShriekFarmWhy({ canSpend = true, creeps = creeps, heroes = heroes, laning = laning })
 	end
 	if why == nil then
+		X.FarmShriekNone("cone", creeps)
 		return BOT_ACTION_DESIRE_NONE, nil, nil
 	end
 	local block = BexRules.FarmShriekBlock({
