@@ -402,6 +402,134 @@ end
 function DefendLaneRules.StartEarly(waveEta, myEta)
 	return waveEta ~= nil and myEta ~= nil and myEta >= waveEta - DefendLaneRules.EARLY_MARGIN
 end
+-- Base defence in a kill window (#400, live game on 7132d75, 46:33; maintainer: "dazzle did not defend top t3" and
+-- "didn't someone has to be assigned to defend the high ground? 2 lanes were pushed and i thought dazzle meant to be
+-- assigned to defend"). At t=2788 the enemy five were dead (`advantage-push why=wipe ... desire=0.90`), the top rim had
+-- 13 creeps and no enemy hero, and the base assignment gave it bex, dazzle, huskar and templar_assassin. Three of them
+-- pushed bot ~11,500 away, held there at 0.99 (`wipe-tp-hold`), so they never came; Dazzle, ~1,000 from our Ancient,
+-- read top at 0.85 under the window's 0.90 and walked across the map. In a kill window (WINDOW_DEAD+ enemy heroes
+-- dead):
+--   BaseAssignSkip   (below; since game 132 in or out of a window) a bot that would need longer than a threatened
+--                    rim's wave plus FAR_PUSH_GRACE, for every threatened rim, is no defender: the rim goes to the
+--                    next nearest bot or stays short. A pusher in the window counts walking, not the TP: the window
+--                    holds its TP (`wipe-tp-hold`; game above: bex / huskar read `rim-early ... myEta=4 via=tp` and
+--                    stayed).
+--   WindowBaseFloor  an assigned bot's rim floor rises to WINDOW_BASE_FLOOR, above the window's push desire (0.90,
+--                    PushRules.Advantage), so it defends its rim instead of joining the window.
+-- Not while enemy heroes are at a rim (everyone is pulled there). Choices, not game data.
+DefendLaneRules.WINDOW_DEAD = 2
+DefendLaneRules.WINDOW_BASE_FLOOR = 0.92
+DefendLaneRules.FAR_PUSH_GRACE = 10
+function DefendLaneRules.PushWindowOpen(enemiesDead)
+	return (enemiesDead or 0) >= DefendLaneRules.WINDOW_DEAD
+end
+-- Who the base assignment leaves out (#400, game 132), for creep-only rims: a bot that could not get there in time or
+-- is busy with something worth more. Game 132: at t=4047 / 4054 the bottom rim (an "early" wave, then 10 creeps
+-- "pushed" against our 9) took muerta, techies and lina out of a fight at the enemy T4 (5 of ours against 4); muerta
+-- left a banner at 2 pips, walked 13,000 home and TPed at t=4071, lina died at t=4062 and visage alone at t=4063. At
+-- t=2305-2320 muerta flipped between assigned and skipped every few seconds because the old skip read his push mode
+-- and the "early" rim turned "pushed" (its threat time fell to 0). s:
+--   window      a kill window is open (PushWindowOpen)
+--   pushing     the bot's active mode is a push mode
+--   speed       its move speed
+--   tpReady     its TP is ready. In a kill window a pusher's TP does not count: the window holds it (`wipe-tp-hold`)
+--   roshan      the bot is in the Roshan mode or committed to the take
+--   retreating  the bot is in the retreat mode
+--   enemyHalf   the bot is nearer the enemy Ancient than ours
+--   heroesNear  enemy heroes seen within BASE_SKIP_FIGHT_RADIUS of the bot
+--   rims        { lane, why (RimThreat), waveEta, dist (the bot's distance to the rim), tpWalk (walk from the TP
+--               landing) }
+--   latch       the bot's last skip { lane, why, at } (nil: none), now the game time
+-- Enemy heroes at a rim or the Ancient losing HP pull everyone: no skip. Else, with a threatened rim:
+--   roshan      never take a bot off Roshan
+--   fight       a bot fighting enemy heroes in the enemy half (any mode but retreat) stays in the fight. The radius is
+--               the push's enemy count (push.lua, 1600): game 132 read huskar 1185 and bex 1159 from muerta
+--   far         no threatened rim reachable within its threat time (WaveEta for an "early" or "pushed" rim, 0 for a
+--               wave at the rim) plus FAR_PUSH_GRACE, walking or by a ready TP
+-- A skip is latched for its rim: it holds while that rim stays threatened, the bot is more than BASE_SKIP_ARRIVED
+-- from it and BASE_SKIP_LATCH seconds have not passed since the last fresh skip, so a mode flip or the ETA crossing
+-- the grace line back and forth does not reassign the bot every few seconds. Returns skip, why, the rim's lane, the
+-- bot's ETA to it, the rim's threat time and the latch to keep (nil: none). Choices, not game data.
+DefendLaneRules.BASE_SKIP_FIGHT_RADIUS = 1600
+DefendLaneRules.BASE_SKIP_ARRIVED = 1600
+DefendLaneRules.BASE_SKIP_LATCH = 30
+function DefendLaneRules.BaseAssignSkip(s)
+	local canTp = s.tpReady and not (s.window and s.pushing)
+	local threatened = {}
+	local bestRim, bestEta, bestThreat = nil, nil, nil
+	local inTime = false
+	for _, rim in ipairs(s.rims or {}) do
+		if rim.why == "heroes" or rim.why == "ancient-hit" then
+			return false
+		end
+		if rim.why ~= nil and rim.dist ~= nil then
+			threatened[rim.lane] = rim
+			local threat = (rim.why == "early" or rim.why == "pushed") and (rim.waveEta or 0) or 0
+			local eta = DefendLaneRules.DefenderEta(rim.dist, s.speed, canTp, rim.tpWalk)
+			if eta <= threat + DefendLaneRules.FAR_PUSH_GRACE then
+				inTime = true
+			end
+			if bestEta == nil or eta < bestEta then
+				bestRim, bestEta, bestThreat = rim, eta, threat
+			end
+		end
+	end
+	if bestRim == nil then
+		return false
+	end
+	local why = nil
+	if s.roshan then
+		why = "roshan"
+	elseif s.enemyHalf and not s.retreating and (s.heroesNear or 0) > 0 then
+		why = "fight"
+	elseif not inTime then
+		why = "far"
+	end
+	if why ~= nil then
+		return true, why, bestRim.lane, bestEta, bestThreat, { lane = bestRim.lane, why = why, at = s.now or 0 }
+	end
+	local latch = s.latch
+	local rim = latch ~= nil and threatened[latch.lane] or nil
+	if
+		rim ~= nil
+		and rim.dist > DefendLaneRules.BASE_SKIP_ARRIVED
+		and (s.now or 0) - (latch.at or 0) <= DefendLaneRules.BASE_SKIP_LATCH
+	then
+		local threat = (rim.why == "early" or rim.why == "pushed") and (rim.waveEta or 0) or 0
+		return true,
+			latch.why,
+			rim.lane,
+			(DefendLaneRules.DefenderEta(rim.dist, s.speed, canTp, rim.tpWalk)),
+			threat,
+			latch
+	end
+	return false
+end
+-- The rim floor of an assigned bot (0.85 or 0.7) in a kill window: WINDOW_BASE_FLOOR, when the bot reaches the rim in
+-- time: eta (DefenderEta: walk, or a ready TP) at most threat (the wave's ETA for an "early" rim, else 0) plus
+-- FAR_PUSH_GRACE. A far bot that was not in a push mode at the assignment (attack, roam, farm right after the kills)
+-- keeps the old floor and so stays with the push. Returns the floor and whether it was raised.
+function DefendLaneRules.WindowBaseFloor(floor, window, eta, threat)
+	local inTime = (eta or math.huge) <= (threat or 0) + DefendLaneRules.FAR_PUSH_GRACE
+	if window and inTime and floor < DefendLaneRules.WINDOW_BASE_FLOOR then
+		return DefendLaneRules.WINDOW_BASE_FLOOR, true
+	end
+	return floor, false
+end
+-- The push's kill floor (push.lua: 0.91 after a kill, 0.99 with 2+ dead and the bot at 40% HP or more) beats every rim
+-- floor (0.7, 0.85, WINDOW_BASE_FLOOR). A bot the base assignment holds on a rim with an enemy wave at it gets no kill
+-- floor, on any lane (live game on 38657b6, t=3343: Huskar held on the mid rim, wave=8, went push_tower_mid at 0.99
+-- over his 0.92 rim floor and walked into the wave at 0.40 HP). The defend side stamps the hold each time it reads the
+-- rim floor (defend.lua basePushWindow.Floor); KILL_PUSH_HOLD_FRESH is how old that stamp may be, because the order
+-- of the modes' GetDesire calls in a think is not known (a choice: about one base-assign refresh plus a margin).
+DefendLaneRules.KILL_PUSH_HOLD_FRESH = 1.5
+function DefendLaneRules.KillPushRimHold(holdAt, wave, now)
+	if holdAt == nil or now == nil or (wave or 0) < 1 then
+		return false
+	end
+	local age = now - holdAt
+	return age >= 0 and age <= DefendLaneRules.KILL_PUSH_HOLD_FRESH
+end
 -- Defenders a rim needs: everyone for enemy heroes there (the high-ground fight rules decide fight or fall back), else
 -- 1 per CREEPS_PER_HERO creeps (at least 1), +1 for a siege or mega creep, at most 5.
 function DefendLaneRules.RimNeed(why, creeps, siege)
@@ -1870,6 +1998,116 @@ function DefendLaneRules.LaneStayBack(now, even, backUntil, evenSince)
 		return false
 	end
 	return evenSince == nil or now - evenSince < DefendLaneRules.LANE_EVEN_SECONDS
+end
+
+-- An enemy hero on the lane we defend (#400, maintainer 2026-12-12: "if enemy were visible on top lane, waiting behind
+-- tower is better"). A hero counts while it is visible or was seen in the last LANE_HERO_SECS, and stands
+--   on the lane (LANE_WIDTH from the lane's path) between our T3 spot and the enemy's T1 (the enemy end of the lane once
+--   their T1 is down), or within LANE_FRONT_RADIUS of the enemy's lane front, or within LANE_WAVE_RADIUS of the wave.
+-- Map-scale choices, not game data. heroes: { { seenAgo =, laneDist =, amount =, frontDist =, waveDist = }, ... };
+-- laneFrom / laneTo: GetAmountAlongLane amounts of the two ends (either order). Returns the index of the first such
+-- hero and where it stands ("wave", "front", "lane"), or nil.
+DefendLaneRules.LANE_HERO_SECS = 4
+DefendLaneRules.LANE_WIDTH = 1200
+DefendLaneRules.LANE_FRONT_RADIUS = 2000
+DefendLaneRules.LANE_WAVE_RADIUS = 1600
+function DefendLaneRules.LaneHero(heroes, laneFrom, laneTo)
+	local low = math.min(laneFrom or 0, laneTo or 1)
+	local high = math.max(laneFrom or 0, laneTo or 1)
+	for i, h in ipairs(heroes or {}) do
+		if (h.seenAgo or math.huge) <= DefendLaneRules.LANE_HERO_SECS then
+			if (h.waveDist or math.huge) <= DefendLaneRules.LANE_WAVE_RADIUS then
+				return i, "wave"
+			end
+			if (h.frontDist or math.huge) <= DefendLaneRules.LANE_FRONT_RADIUS then
+				return i, "front"
+			end
+			if
+				(h.laneDist or math.huge) <= DefendLaneRules.LANE_WIDTH
+				and h.amount ~= nil
+				and h.amount >= low
+				and h.amount <= high
+			then
+				return i, "lane"
+			end
+		end
+	end
+	return nil
+end
+
+-- Meet a wave below the rim (#400, maintainer at 37:00 of the test game on df7ed7d: "kotl dropped farming and tp top t3
+-- to defend, but just waiting behind tower not clearing creep wave a few range outside the tower"). The high-ground
+-- steps meet only creeps within 1600 of the rim (the step-down, #294: no chase down the ramp into heroes); the wave
+-- that fought our creeps there stood 1600-2600 from the rim (the base-assign wave radius), so the bot held the rim.
+-- With no enemy hero on the lane (LaneHero) and the bot above MEET_MIN_HP it walks out to the wave, at most MEET_LEASH
+-- from the rim (about 1750 from the T3: its 700 attack range, unverified for every tier, plus ~1050; a map-scale
+-- choice), and hits it. s:
+--   waveRimDist  the rim distance of the lane's nearest enemy creep past the step-down (nil: none)
+--   waveAtRim    a creep of the lane is within the step-down (the existing steps meet it)
+--   botRimDist   the bot's distance to the rim: a walk out from the rim, not from a walk in (a bot further than
+--                MEET_LEASH + MEET_BOT_SLACK goes to the rim first, so it does not path to the wave through the jungle)
+--   hp           the bot's HP ratio
+--   laneHero     LaneHero found a hero
+-- Returns true, or false and why ("no-wave", "far", "lane-hero", "low-hp").
+-- MEET_FROM: the high-ground steps' step-down (defend.lua's STEP_DOWN on main), where hg-meet starts.
+DefendLaneRules.MEET_FROM = 1600
+DefendLaneRules.MEET_REACH = DefendLaneRules.HIGH_GROUND_RADIUS
+DefendLaneRules.MEET_LEASH = 2000
+DefendLaneRules.MEET_MIN_HP = 0.5
+DefendLaneRules.MEET_BOT_SLACK = 600
+function DefendLaneRules.HighGroundMeet(s)
+	if s.waveAtRim or s.waveRimDist == nil or s.waveRimDist > DefendLaneRules.MEET_REACH then
+		return false, "no-wave"
+	end
+	if (s.botRimDist or math.huge) > DefendLaneRules.MEET_LEASH + DefendLaneRules.MEET_BOT_SLACK then
+		return false, "far"
+	end
+	if s.laneHero then
+		return false, "lane-hero"
+	end
+	if (s.hp or 0) <= DefendLaneRules.MEET_MIN_HP then
+		return false, "low-hp"
+	end
+	return true
+end
+
+-- A ranged defender sent back by LoneWaveBackOff still hits the creeps on our building (#400, maintainer at 42:00 of the
+-- test game on df7ed7d: "kotl stand still behind ancient when barracks are being hit by creeps. no enemy heroes visible
+-- nearby"). Only with no enemy hero on the lane (LaneHero) and an attack range of RANGED_MIN or more (melee keeps the
+-- back-off). The creep hitting a building nearest to the bot, when the spot the bot hits it from (where it stands, or
+-- its attack range from the creep) stays LONE_HIT_MARGIN outside the attack range of every creep not hitting a
+-- building. Choices, not game data. s:
+--   attackRange  the bot's attack range
+--   laneHero     LaneHero found a hero
+--   cands        { { hitsBuilding =, botDist =, clearance = <the least of (distance from the hit spot to a creep not
+--                hitting a building - that creep's attack range); nil when there is none> }, ... }
+-- Returns the index to hit, or nil and why ("lane-hero", "melee", "no-creep", "too-close").
+-- LONE_HIT_HOLD: after a switch between hitting and waiting, a "too-close" or "no-creep" read keeps hitting the same creep
+-- (while it lives) for this long, so the order does not flip every think (a choice, like HG_STEP_HOLD).
+DefendLaneRules.RANGED_MIN = 300
+DefendLaneRules.LONE_HIT_MARGIN = 150
+DefendLaneRules.LONE_HIT_HOLD = 2
+function DefendLaneRules.LoneWaveHit(s)
+	if s.laneHero then
+		return nil, "lane-hero"
+	end
+	if (s.attackRange or 0) < DefendLaneRules.RANGED_MIN then
+		return nil, "melee"
+	end
+	local best, bestDist, any = nil, math.huge, false
+	for i, c in ipairs(s.cands or {}) do
+		if c.hitsBuilding then
+			any = true
+			local safe = c.clearance == nil or c.clearance >= DefendLaneRules.LONE_HIT_MARGIN
+			if safe and (c.botDist or math.huge) < bestDist then
+				best, bestDist = i, c.botDist or math.huge
+			end
+		end
+	end
+	if best ~= nil then
+		return best
+	end
+	return nil, any and "too-close" or "no-creep"
 end
 
 -- The one base lane a bot defends while the base is under threat (#294). Two rules used to pick it on their own: the
