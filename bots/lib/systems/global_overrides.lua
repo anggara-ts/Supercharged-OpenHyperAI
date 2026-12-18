@@ -1041,8 +1041,11 @@ function CDOTA_Bot_Script:GetAssignedLane()
 	return originalGetAssignedLane(self)
 end
 local originalGetTarget = CDOTA_Bot_Script.GetTarget
+-- The engine answers GetTarget only for our own team ("called on an entity (...) that is not a teammate!" in the in-game
+-- console, every think a script asks it about an enemy hero; #348, the 5v5 game after game 190). An enemy has no
+-- readable mode target: nil, as for a non-bot.
 function CDOTA_Bot_Script:GetTarget()
-	if not self or not self:IsBot() then
+	if not self or not self:IsBot() or self:GetTeam() ~= GetTeam() then
 		return nil
 	end
 	return originalGetTarget(self)
@@ -1330,17 +1333,224 @@ function CDOTA_Bot_Script:GetHealth()
 	return health
 end
 local originalGetMaxHealth = CDOTA_Bot_Script.GetMaxHealth
+-- GetMaxHealth on a unit we cannot see is refused by the engine ("called on an entity (...) that cannot be seen!") and
+-- every refusal prints to the in-game console (#348; games 133-134: the enemy barracks near the high ground, FPS ~30).
+-- So an unseen unit gets its last seen max HP (kept per unit name; a building's name is unique per team) or, for a
+-- building never seen, the base health of its npc_units.txt entry (game data 2026-12-11), and the engine is not asked.
+-- A call that still gets here prints `[SHy-API] unseen-read` once per unit per call site.
+local seenMaxHealth = {}
+local unseenReadLogged = {}
+local BUILDING_BASE_HEALTH = {
+	{ "_tower1_", 1800 },
+	{ "_tower2_", 2500 },
+	{ "_tower3_", 2500 },
+	{ "_tower4", 2600 },
+	{ "melee_rax", 2200 },
+	{ "range_rax", 1300 },
+	{ "_fort", 4500 },
+}
+local function UnseenMaxHealth(unitName)
+	local kept = seenMaxHealth[unitName]
+	if kept ~= nil then
+		return kept
+	end
+	for i = 1, #BUILDING_BASE_HEALTH do
+		if string.find(unitName, BUILDING_BASE_HEALTH[i][1], 1, true) then
+			return BUILDING_BASE_HEALTH[i][2]
+		end
+	end
+	return 666 -- the unseen GetHealth value: a ratio of 1
+end
+local function LogUnseenRead(unitName)
+	-- The game's bot VM has no debug library (game 136: 30 errors "attempt to index global 'debug'" from here).
+	local info = hasGetInfo and debug.getinfo(3, "Sl") or nil
+	local from = info and (info.short_src .. ":" .. tostring(info.currentline)) or "?"
+	local key = unitName .. "@" .. from
+	if not unseenReadLogged[key] then
+		unseenReadLogged[key] = true
+		print(string.format("[SHy-API] t=%.0f unseen-read fn=GetMaxHealth unit=%s from=%s", DotaTime(), unitName, from))
+	end
+end
 function CDOTA_Bot_Script:GetMaxHealth()
-	if self ~= nil and self:GetUnitName() == "npc_dota_hero_medusa" then
+	if self == nil then
+		return originalGetMaxHealth(self)
+	end
+	local unitName = self:GetUnitName()
+	if not self:CanBeSeen() then
+		LogUnseenRead(unitName)
+		return UnseenMaxHealth(unitName)
+	end
+	local maxHealth = originalGetMaxHealth(self)
+	if unitName == "npc_dota_hero_medusa" then
 		local absorbRatio = 0.95
 		if self:GetLevel() < 12 then
 			absorbRatio = 0.5
 		end
 		local damagePerMana = 2.6
 		local bonusMaxHealth = self:GetMaxMana() * damagePerMana * absorbRatio
-		return originalGetMaxHealth(self) + bonusMaxHealth
+		return maxHealth + bonusMaxHealth
 	end
-	return originalGetMaxHealth(self)
+	if seenMaxHealth[unitName] ~= maxHealth then
+		seenMaxHealth[unitName] = maxHealth
+	end
+	return maxHealth
+end
+-- GetBoundingRadius on a unit we cannot see is refused the same way (#348, the 5v5 game after game 190: many lines per
+-- second for both teams' bottom T1 from the lane tower-reach checks). An unseen unit is answered without the engine: the
+-- value kept from a visible read of the same name, else (towers and barracks only) the value kept for its mirror (the
+-- name without goodguys_ / badguys_: our own tower of the same tier and lane), else the engine's value for its hull
+-- type below. A visible read is the engine call plus one table lookup; the first one of each name is kept.
+-- The fixed values are the engine's own, from the one-shot hull probe below (2026-12-18, both teams, t=5:
+-- `[SHy-API] hull-radius team=radiant tower1=144 rax_melee=144 rax_range=144 fort=298.726 filler=96 creep_melee=16
+-- creep_ranged=8 heroes=phantom_lancer:8,storm_spirit:24,...`; Dire the same except fort=373.962). The two Ancients
+-- differ, so a fort has no mirror and each keeps its own value. Hull types are from the game data
+-- (local/game-data/2026-12-11/scripts/npc): towers DOTA_HULL_SIZE_TOWER, barracks BARRACKS, fillers FILLER, melee creeps
+-- REGULAR, ranged creeps SMALL; heroes HERO (24) from npc_dota_hero_base.txt, except the six hero files with
+-- "BoundsHullName" "DOTA_HULL_SIZE_SMALL" (8, Phantom Lancer confirmed by the probe). Siege creeps (DOTA_HULL_SIZE_SIEGE)
+-- were not probed and keep the default 24 (not verified). An unseen read prints
+-- `[SHy-API] unseen-read fn=GetBoundingRadius` once per unit per call site.
+local originalGetBoundingRadius = CDOTA_Bot_Script.GetBoundingRadius
+local radiusByName = {}
+local UNSEEN_UNIT_RADIUS = 24
+local FORT_RADIUS = { npc_dota_goodguys_fort = 298.726, npc_dota_badguys_fort = 373.962 }
+local SMALL_HULL_HEROES = {
+	npc_dota_hero_hoodwink = true,
+	npc_dota_hero_lycan = true,
+	npc_dota_hero_meepo = true,
+	npc_dota_hero_monkey_king = true,
+	npc_dota_hero_naga_siren = true,
+	npc_dota_hero_phantom_lancer = true,
+}
+local function IsTowerOrBarracks(unitName)
+	return string.find(unitName, "tower", 1, true) ~= nil or string.find(unitName, "_rax", 1, true) ~= nil
+end
+local function MirrorKey(unitName)
+	return (string.gsub(unitName, "goodguys_", ""):gsub("badguys_", ""))
+end
+local function UnseenRadius(unitName)
+	if FORT_RADIUS[unitName] ~= nil then
+		return FORT_RADIUS[unitName]
+	end
+	if IsTowerOrBarracks(unitName) then
+		return 144
+	end
+	if string.find(unitName, "filler", 1, true) then
+		return 96
+	end
+	if SMALL_HULL_HEROES[unitName] then
+		return 8
+	end
+	if string.find(unitName, "^npc_dota_creep_") then
+		if string.find(unitName, "_ranged", 1, true) then
+			return 8
+		end
+		if string.find(unitName, "_melee", 1, true) or string.find(unitName, "flagbearer", 1, true) then
+			return 16
+		end
+	end
+	return UNSEEN_UNIT_RADIUS
+end
+local function LogUnseenRadius(unitName)
+	local info = hasGetInfo and debug.getinfo(3, "Sl") or nil
+	local from = info and (info.short_src .. ":" .. tostring(info.currentline)) or "?"
+	local key = "radius:" .. unitName .. "@" .. from
+	if not unseenReadLogged[key] then
+		unseenReadLogged[key] = true
+		print(
+			string.format(
+				"[SHy-API] t=%.0f unseen-read fn=GetBoundingRadius unit=%s from=%s",
+				DotaTime(),
+				unitName,
+				from
+			)
+		)
+	end
+end
+function CDOTA_Bot_Script:GetBoundingRadius()
+	if self == nil then
+		return originalGetBoundingRadius(self)
+	end
+	local unitName = self:GetUnitName() or ""
+	if self:CanBeSeen() then
+		local radius = originalGetBoundingRadius(self)
+		if radiusByName[unitName] == nil and radius ~= nil then
+			radiusByName[unitName] = radius
+			if IsTowerOrBarracks(unitName) then
+				radiusByName[MirrorKey(unitName)] = radius
+			end
+		end
+		return radius
+	end
+	LogUnseenRadius(unitName)
+	local kept = radiusByName[unitName]
+	if kept == nil and IsTowerOrBarracks(unitName) then
+		kept = radiusByName[MirrorKey(unitName)]
+	end
+	return kept or UnseenRadius(unitName)
+end
+-- One-shot hull probe (#348): the radius of each hull type straight from the engine. It gave the fixed values above
+-- (neither the game data, which only names the hull type, nor the online docs give the numbers) and re-checks them
+-- after a patch: compare its line with the table above. Once per team, the first think after 0:05, from our own (always visible)
+-- units through the engine's own call: `[SHy-API] t= hull-radius team= tower1= rax_melee= rax_range= fort= filler=
+-- creep_melee= creep_ranged= heroes=<hero:radius,...>`; "-" for a unit it could not read.
+local hullProbeDone = {}
+local function HullRadiusOf(unit)
+	if unit == nil then
+		return "-"
+	end
+	local ok, radius = pcall(originalGetBoundingRadius, unit)
+	if not ok or type(radius) ~= "number" then
+		return "-"
+	end
+	return string.format("%g", radius)
+end
+local function FirstUnitNamed(listType, pattern)
+	local ok, units = pcall(GetUnitList, listType)
+	if not ok or type(units) ~= "table" then
+		return nil
+	end
+	for _, unit in ipairs(units) do
+		local okName, name = pcall(unit.GetUnitName, unit)
+		if okName and type(name) == "string" and string.find(name, pattern) then
+			return unit
+		end
+	end
+	return nil
+end
+local function ProbeHullRadius()
+	local team = GetTeam()
+	if hullProbeDone[team] or DotaTime() <= 5 then
+		return
+	end
+	hullProbeDone[team] = true
+	local heroes = {}
+	for slot = 1, 5 do
+		local okMember, member = pcall(GetTeamMember, slot)
+		if okMember and member ~= nil then
+			local okName, name = pcall(member.GetUnitName, member)
+			name = okName and string.gsub(tostring(name), "^npc_dota_hero_", "") or "?"
+			heroes[#heroes + 1] = name .. ":" .. HullRadiusOf(member)
+		end
+	end
+	local function read(getter, ...)
+		local ok, unit = pcall(getter, ...)
+		return HullRadiusOf(ok and unit or nil)
+	end
+	print(
+		string.format(
+			"[SHy-API] t=%.0f hull-radius team=%s tower1=%s rax_melee=%s rax_range=%s fort=%s filler=%s creep_melee=%s creep_ranged=%s heroes=%s",
+			DotaTime(),
+			team == TEAM_RADIANT and "radiant" or "dire",
+			read(GetTower, team, TOWER_MID_1),
+			read(GetBarracks, team, BARRACKS_MID_MELEE),
+			read(GetBarracks, team, BARRACKS_MID_RANGED),
+			read(GetAncient, team),
+			HullRadiusOf(FirstUnitNamed(UNIT_LIST_ALLIED_BUILDINGS, "filler")),
+			HullRadiusOf(FirstUnitNamed(UNIT_LIST_ALLIED_CREEPS, "^npc_dota_creep_%a+_melee")),
+			HullRadiusOf(FirstUnitNamed(UNIT_LIST_ALLIED_CREEPS, "^npc_dota_creep_%a+_ranged")),
+			table.concat(heroes, ",")
+		)
+	)
 end
 function CDOTA_Bot_Script:OriginalGetHealth()
 	return originalGetHealth(self)
@@ -1392,5 +1602,13 @@ end
 -- Aeon Disk hold (#47): IsFullyCastable and the cast orders hold pure damage spells while the caster or the
 -- enemy they are aimed at has the Aeon Disk buff (bots/lib/systems/aeon_hold.lua). After the cast guards above.
 require(GetScriptDirectory() .. "/lib/systems/aeon_hold").Install()
-local GlobalOverrides = { orig_GetTeamPlayers = originalGetTeamPlayers, GetTeamPlayers = GetTeamPlayers }
+-- The orders of a unit Bex has swallowed are dropped: the engine refuses them (#348, game 138); a Mad unit's are
+-- counted. Last, so it is the outermost order wrapper (bots/lib/systems/order_restrict.lua). The engine's own
+-- HasModifier: the wrapper above answers false for a unit that can't be seen, and a swallowed unit is out of the world.
+require(GetScriptDirectory() .. "/lib/systems/order_restrict").Install(originalHasModifier)
+local GlobalOverrides = {
+	orig_GetTeamPlayers = originalGetTeamPlayers,
+	GetTeamPlayers = GetTeamPlayers,
+	ProbeHullRadius = ProbeHullRadius,
+}
 return GlobalOverrides
