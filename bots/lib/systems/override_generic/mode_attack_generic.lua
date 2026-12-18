@@ -185,6 +185,15 @@ function AttackMode.GetDesire()
 			if not Fu.CanBeAttacked(enemyHero) then
 				score = score * 0.2
 			end
+			-- #482: an enemy Wraith King in his Wraith form dies when it ends; no attack target (disables still go out).
+			if Fu.IsDamageWasted(enemyHero) then
+				score = 0
+				require(GetScriptDirectory() .. "/lib/systems/wraith_rules").LogSkip(
+					bot:GetUnitName(),
+					"attack",
+					"src=attack-mode"
+				)
+			end
 			if score > bestScore then
 				bestTarget = enemyHero
 				bestScore = score

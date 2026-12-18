@@ -347,6 +347,36 @@ function GetDesireHelper()
 		isSupport = not isCore
 	end
 	ItemOpsDesire()
+	-- Laning phase: cover a nearby ally an enemy hero engages (#228, bots/lib/systems/lane_cover.lua; it returns 0 after
+	-- the laning phase and ends a running cover there). help-core and help-ally below run only after it.
+	do
+		local LaneCover = require(GetScriptDirectory() .. "/lib/systems/lane_cover")
+		local okCover, coverDesire, coverTarget = pcall(LaneCover.Desire, bot)
+		if okCover and type(coverDesire) == "number" and coverDesire > 0 and Fu.IsValidHero(coverTarget) then
+			if ShouldAbortStickyEngage(bot, coverTarget) then
+				-- Think would drop the target and stand still at this desire.
+				LaneCover.End(bot, "outnumbered")
+			else
+				isEscapingTower, isAttackingTowerCreep, towerCreepStartTime = false, false, 0
+				setEngageTarget(coverTarget)
+				engageTarget = coverTarget
+				roamWhy = "lane-cover"
+				return coverDesire
+			end
+		end
+		if not okCover and not bot._laneCoverErr then
+			bot._laneCoverErr = true
+			pcall(
+				print,
+				string.format(
+					"[SHy-ROAM] t=%.0f %s lane-cover-error err=%s",
+					DotaTime(),
+					botName,
+					tostring(coverDesire)
+				)
+			)
+		end
+	end
 	local helpTarget
 	if not Fu.IsInLaningPhase() then
 		helpTarget, isHelpingCore = TeamRoam.ConsiderHelpWhenCoreIsTargeted()
@@ -358,7 +388,25 @@ function GetDesireHelper()
 				bot._roamHeroTarget = helpTarget
 				local maxDesire = RemapValClamped(distance, 1000, 4000, 0.85, 0.4)
 				roamWhy = "help-core"
-				return RemapValClamped(hpRatio, 0.25, 0.7, BOT_MODE_DESIRE_NONE, maxDesire)
+				local helpDesire = RemapValClamped(hpRatio, 0.25, 0.7, BOT_MODE_DESIRE_NONE, maxDesire)
+				-- #165 (game 188): a help that team roam already runs is kept (it used to switch itself off here).
+				if bot:GetActiveMode() == BOT_MODE_TEAM_ROAM and DotaTime() >= (bot._helpCoreKeepLogAt or -99) then
+					bot._helpCoreKeepLogAt = DotaTime() + 5
+					local targetName = string.gsub(helpTarget:GetUnitName(), "npc_dota_hero_", "")
+					pcall(
+						print,
+						string.format(
+							"[SHy-ROAM] t=%.0f %s help-core-keep target=%s dist=%.0f desire=%.2f hp=%.2f",
+							DotaTime(),
+							(string.gsub(botName, "npc_dota_hero_", "")),
+							targetName,
+							distance,
+							helpDesire,
+							hpRatio
+						)
+					)
+				end
+				return helpDesire
 			end
 		end
 	end
@@ -667,6 +715,15 @@ function GetDesireHelper()
 	end
 	if runningHunt ~= nil and bot:GetActiveMode() == BOT_MODE_TEAM_ROAM then
 		local valid = Fu.IsValid(runningHunt) and TeamRoam.CanBeAttacked(runningHunt)
+		-- #482: a hunt on Wraith King ends when he turns into his Wraith (he dies when it ends; damage is wasted).
+		if valid and Fu.IsDamageWasted(runningHunt) then
+			require(GetScriptDirectory() .. "/lib/systems/wraith_rules").LogSkip(
+				bot:GetUnitName(),
+				"hunt",
+				"running=yes"
+			)
+			valid = false
+		end
 		local exitWhy = RoamRules.HuntExitWhy(
 			valid,
 			valid and GetUnitToUnitDistance(bot, runningHunt) or 0,
@@ -709,6 +766,15 @@ function GetDesireHelper()
 		if attackTarget == nil and isSupport then
 			attackTarget, targetDesire = TeamRoam.SupportFindTarget()
 			prefix = "hunt-support"
+		end
+		-- #482: no hunt on an enemy Wraith King in his Wraith form (disables still go out from the hero's own rules).
+		if attackTarget ~= nil and Fu.IsDamageWasted(attackTarget) then
+			require(GetScriptDirectory() .. "/lib/systems/wraith_rules").LogSkip(
+				bot:GetUnitName(),
+				"hunt",
+				"rule=" .. tostring(prefix)
+			)
+			attackTarget = nil
 		end
 		if attackTarget ~= nil then
 			local clampedDesire =
@@ -876,7 +942,8 @@ function ConsiderHelpAlly()
 		ally ~= nil
 		and Fu.GetHP(bot) >= Fu.GetHP(ally)
 		and (not Fu.IsCore(bot) or Fu.IsCore(bot) and (not Fu.IsInLaningPhase() or Fu.IsInRange(bot, ally, 1600)))
-		and not Fu.IsGoingOnSomeone(bot)
+		-- #165 (game 188): stays on in team roam, its own mode (RoamRules.HelpCoreAllowed).
+		and RoamRules.HelpCoreAllowed(Fu.IsGoingOnSomeone(bot), bot:GetActiveMode() == BOT_MODE_TEAM_ROAM)
 		and not (Fu.IsRetreating(bot) and modeDesire > 0.8)
 	then
 		local alliesNearAlly = Fu.GetAlliesNearLoc(ally:GetLocation(), 1200)
@@ -1678,6 +1745,8 @@ function TeamRoam.WillBreakInvisible(unit)
 	end
 	return false
 end
+-- #404: Frostbite blocks our attack only on a non-ancient creep, not on a hero, Roshan or the Tormentor.
+TeamRoam.FrostbiteRules = require(GetScriptDirectory() .. "/lib/systems/frostbite_rules")
 function TeamRoam.CanBeAttacked(unit)
 	return unit ~= nil
 		and unit:IsAlive()
@@ -1686,7 +1755,7 @@ function TeamRoam.CanBeAttacked(unit)
 		and not unit:IsAttackImmune()
 		and not unit:IsInvulnerable()
 		and not unit:HasModifier("modifier_fountain_glyph")
-		and (unit:GetTeam() == team or not unit:HasModifier("modifier_crystal_maiden_frostbite"))
+		and not TeamRoam.FrostbiteRules.UnitBlocksAttack(unit, team)
 		and (
 			unit:GetTeam() ~= team
 			or unit:GetUnitName() ~= "npc_dota_wraith_king_skeleton_warrior"
@@ -2054,7 +2123,8 @@ function TeamRoam.ConsiderHelpWhenCoreIsTargeted()
 			core,
 			1600
 		)))
-		and not Fu.IsGoingOnSomeone(bot)
+		-- #165 (game 188): stays on in team roam, its own mode (RoamRules.HelpCoreAllowed).
+		and RoamRules.HelpCoreAllowed(Fu.IsGoingOnSomeone(bot), bot:GetActiveMode() == BOT_MODE_TEAM_ROAM)
 		and not (Fu.IsRetreating(bot) and modeDesire > 0.8)
 	then
 		local alliesNearCore = Fu.GetAlliesNearLoc(core:GetLocation(), 1200)
