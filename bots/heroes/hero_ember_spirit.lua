@@ -105,8 +105,6 @@ X["sSellList"] = {
 	"item_quelling_blade",
 	"item_shivas_guard",
 	"item_wraith_band",
-	"item_ultimate_scepter",
-	"item_magic_wand",
 	"item_octarine_core",
 	"item_bottle",
 }

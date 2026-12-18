@@ -124,8 +124,6 @@ X["sBuyList"] = sRoleItemsBuyList[sRole]
 -- fix: pairs are { owned, sold }; they were reversed (owning a Magic Wand sold the Black King Bar,
 -- owning a Null Talisman sold Scythe of Vyse / Shiva's Guard)
 X["sSellList"] = {
-	"item_black_king_bar",
-	"item_magic_wand",
 	"item_sheepstick",
 	"item_null_talisman",
 	"item_shivas_guard",
