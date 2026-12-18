@@ -1,0 +1,286 @@
+-- Pure rules for where Techies plants a Proximity Mine (#376): plain numbers in, so tests/test_techies_mine_rules.lua
+-- can check them without the bot API. Game files (local/game-data/2026-12-11/scripts/npc/heroes/
+-- npc_dota_hero_techies.txt, techies_land_mines): AbilityCastRange 450, AbilityCastPoint 0.0, AbilityCooldown 0.25
+-- (between two mines), AbilityCharges 3 (+1 talent), AbilityChargeRestoreTime 14/13/12, placement_radius 350.
+local TechiesMineRules = {}
+
+-- A spot this much past the cast range is a short step, not a walk across the fight.
+TechiesMineRules.NEAR_SLACK = 150
+-- The engage branch's spot (Techies.GetGoodPlaceForMiningNear): skip it past cast range + this.
+TechiesMineRules.ENGAGE_SLACK = 200
+
+-- The angle (degrees) of the triangle's first vertex: toward Techies (fx, fy) from the center (cx, cy), so the
+-- first mine is the near one. 90 (map north) when he stands on the center. The old triangle always started at 90:
+-- with Techies south of a tower he walked past it to plant the far mine first (sparring game t=943, dist=979).
+function TechiesMineRules.StartAngle(cx, cy, fx, fy)
+	local dx, dy = fx - cx, fy - cy
+	if dx * dx + dy * dy < 1 then
+		return 90
+	end
+	return math.deg(math.atan2(dy, dx))
+end
+
+-- The spots ({ x, y, ... }) sorted nearest to (fx, fy) first. A new table; ties keep their order.
+function TechiesMineRules.SortNearest(spots, fx, fy)
+	local keyed = {}
+	for i, spot in ipairs(spots) do
+		local dx, dy = spot.x - fx, spot.y - fy
+		keyed[i] = { spot = spot, d = dx * dx + dy * dy, i = i }
+	end
+	table.sort(keyed, function(a, b)
+		if a.d ~= b.d then
+			return a.d < b.d
+		end
+		return a.i < b.i
+	end)
+	local out = {}
+	for i, entry in ipairs(keyed) do
+		out[i] = entry.spot
+	end
+	return out
+end
+
+-- Which spot of a triangle to plant now. o: dists (distance from Techies to each spot, nearest first), charges,
+-- range (the mine's cast range). With charges for every spot left, the nearest one, wherever it is. With fewer
+-- charges than the triangle needs (or one charge), only a spot within range + NEAR_SLACK: he does not walk ~1000 to
+-- plant a lone mine (sparring game t=958-997: charges=1 at dist 974, 885, 1322). Returns the index or nil, and why
+-- (all | near | far | none).
+function TechiesMineRules.PickTriangleSpot(o)
+	local dists = o.dists or {}
+	if #dists == 0 then
+		return nil, "none"
+	end
+	if o.charges >= #dists and o.charges > 1 then
+		return 1, "all"
+	end
+	if dists[1] <= o.range + TechiesMineRules.NEAR_SLACK then
+		return 1, "near"
+	end
+	return nil, "far"
+end
+
+-- Any mine order with one charge left: only within range + NEAR_SLACK.
+function TechiesMineRules.LastChargeOk(dist, charges, range)
+	return charges > 1 or dist <= range + TechiesMineRules.NEAR_SLACK
+end
+
+-- The engage branch's spot: within range + ENGAGE_SLACK, else none.
+function TechiesMineRules.EngageSpotOk(dist, range)
+	return dist <= range + TechiesMineRules.ENGAGE_SLACK
+end
+
+-- The same spot ordered again within this many seconds is one order (game 119 t=1776-1779 and the sparring game
+-- t=2022-2025: ~35 identical mine-order lines for one spot in 3 s).
+TechiesMineRules.REORDER_WINDOW = 1.0
+-- Spots closer than this are the same spot.
+TechiesMineRules.SAME_SPOT = 50
+
+-- One mine order per spot. o: sameSpot (the last order went within SAME_SPOT of this one), age (seconds since it),
+-- underWay (he is still on that cast order: walking to it or in its cast). Returns "hold" (do nothing, the order is
+-- running), "resend" (order again, no log: it was replaced by another order) or "new" (log and order).
+function TechiesMineRules.OrderStep(o)
+	if not o.sameSpot or o.age == nil or o.age >= TechiesMineRules.REORDER_WINDOW then
+		return "new"
+	end
+	if o.underWay then
+		return "hold"
+	end
+	return "resend"
+end
+
+-- One target spot per mine order (game 133 t=2290-2299 and game 134 t=2606-2614: the fight branch re-aimed at a
+-- moving enemy every think and sent 4 to 6 orders to spots 55-100 apart with the charges unchanged, so the walk
+-- restarted each time and no mine went down). o: has (an order is out), chargesThen (charges when it was sent),
+-- charges (now), age (seconds since it was sent). Returns "new" (no order out, or its charge was spent: a new spot
+-- may be picked), "keep" (same spot, no new log) or "drop" (PLAN_SECONDS without a plant: log it, pick anew).
+-- Game 138 fix (log only): 48 `mine-order-drop why=no-plant` lines, 35 of them with age 15-143 s: the order was only
+-- judged at the next mine order, a charge had come back by then (one every 14/13/12 s) and hid the plant. Now o.planted
+-- (a charge drop or the 0.25 s cooldown seen on a think after the order, X.WatchMineOrder) is "new", and an order older
+-- than o.refill (the charge restore time) is "expire": cleared without a no-plant line, since it can't be judged.
+function TechiesMineRules.OrderPlan(o)
+	if not o.has or o.planted or (o.charges or 0) < (o.chargesThen or 0) then
+		return "new"
+	end
+	if o.refill ~= nil and (o.age or 0) >= o.refill then
+		return "expire"
+	end
+	if (o.age or 0) >= TechiesMineRules.PLAN_SECONDS then
+		return "drop"
+	end
+	return "keep"
+end
+-- The order went down when a charge was spent or the 0.25 s cooldown between mines runs (no order is sent while it
+-- runs: TechiesMineRules.CanOrder). o: chargesThen, charges, cdLeft.
+function TechiesMineRules.OrderPlanted(o)
+	return (o.charges or 0) < (o.chargesThen or 0) or (o.cdLeft or 0) > 0
+end
+
+-- The tower, Roshan and Tormentor mines keep mana for one Blast Off and one Reactive Tazer (game 138 t=2309-2333:
+-- Roshan-pit mines, then `tazer-skip mp=267 reserve=235 spare=-28`). Valve datafeed hero_id=105 (7.42): techies_land_mines
+-- mana 125/175/225, techies_suicide 100/125/150/175, techies_reactive_tazer 60. o: mana, mineCost, blastCost (0 when
+-- Blast Off is not learned), tazerCost (0 when not learned). Returns ok, spare (mana after the mine beyond the reserve),
+-- reserve.
+function TechiesMineRules.ObjectiveManaOk(o)
+	local reserve = (o.blastCost or 0) + (o.tazerCost or 0)
+	local spare = (o.mana or 0) - (o.mineCost or 0) - reserve
+	return spare >= 0, spare, reserve
+end
+-- A kept order that something replaced is sent again after this many seconds.
+TechiesMineRules.RESEND_GAP = 0.3
+
+-- The fight branch's aimed mine: a point on the line from Techies (bx, by) to the enemy (ex, ey), at most
+-- range - INSIDE_MARGIN from Techies (the mine's real cast range 450, not the 800 of the attack-range rule), so the
+-- cast starts at once. Returns x, y.
+TechiesMineRules.INSIDE_MARGIN = 50
+function TechiesMineRules.InsideSpot(bx, by, ex, ey, range)
+	local dx, dy = ex - bx, ey - by
+	local len = math.sqrt(dx * dx + dy * dy)
+	local reach = range - TechiesMineRules.INSIDE_MARGIN
+	if len <= reach or len < 1 then
+		return ex, ey
+	end
+	return bx + dx / len * reach, by + dy / len * reach
+end
+
+-- The game numbers (game files above). COOLDOWN is the wait between two mines; a charge comes back every
+-- RESTORE[level] seconds.
+TechiesMineRules.COOLDOWN = 0.25
+TechiesMineRules.CHARGES = 3
+TechiesMineRules.RESTORE = { 14, 13, 12 }
+
+-- One gate for every mine order (maintainer, 2026-12-13: "techies mine now has 0.25s cooldown. have we adjust to
+-- it?"): no order while the ability's cooldown runs (cdLeft > 0) or with no charge left. An order sent during the
+-- 0.25 s is refused by the game. GetCooldownTimeRemaining reads only that short cooldown on a charge ability (old
+-- [SHy-CHARGES] probes: Lich Frost Shield and Shadow Demon Disruption read cd=0.2-0.3, Techies' mines cd=0.0 with
+-- no charge left). Returns ok and why (cd | charges).
+function TechiesMineRules.CanOrder(cdLeft, charges)
+	if (cdLeft or 0) > 0 then
+		return false, "cd"
+	end
+	if (charges or 0) <= 0 then
+		return false, "charges"
+	end
+	return true, nil
+end
+
+-- A post-blast or triangle plan: one mine per think, the next spot only once the cooldown is over and the previous
+-- mine went down (its cast was seen). The old code queued all three behind each other in one think, with no wait for
+-- the 0.25 s, and counted three charges spent whatever happened.
+-- How long a plan runs, and how long an order may stay unseen before it is sent again.
+TechiesMineRules.PLAN_SECONDS = 2
+TechiesMineRules.RESEND_AFTER = 0.5
+-- Tries per spot (first order + resends) before the spot is given up (refused: tree, mine too close, ...).
+TechiesMineRules.TRIES = 2
+-- A cooldown read longer than this is not the 0.25 s between mines (none seen yet): the plan stops (why=cd).
+TechiesMineRules.LONG_CD = 1
+
+-- o: i (the step, 1..), n (mines in the plan), now, untilTime, ordered (step i's order is out and its cast not seen
+-- yet), orderAge, tries (orders sent for step i), sinceCast (seconds since the order of the last mine seen going down,
+-- nil before the first), cdLeft, charges. The next mine waits COOLDOWN after the last one even when the cooldown
+-- reads 0 (whether the mines' 0.25 s reads in GetCooldownTimeRemaining is unverified). Returns an action and why:
+-- "end" (done | timeout | cd | charges), "wait" (landing | cd), "resend", "skip" (give up this spot), "plant".
+function TechiesMineRules.PlanStep(o)
+	if o.i > o.n then
+		return "end", "done"
+	end
+	if o.now >= o.untilTime then
+		return "end", "timeout"
+	end
+	if o.ordered then
+		if (o.orderAge or 0) < TechiesMineRules.RESEND_AFTER then
+			return "wait", "landing"
+		end
+		if (o.tries or 1) < TechiesMineRules.TRIES then
+			return "resend", "unseen"
+		end
+		return "skip", "unseen"
+	end
+	if o.sinceCast ~= nil and o.sinceCast < TechiesMineRules.COOLDOWN then
+		return "wait", "cd"
+	end
+	local ok, why = TechiesMineRules.CanOrder(o.cdLeft, o.charges)
+	if not ok then
+		if why == "cd" and o.cdLeft <= TechiesMineRules.LONG_CD then
+			return "wait", "cd"
+		end
+		return "end", why
+	end
+	return "plant", nil
+end
+
+-- The triangle's vertex angles (degrees) around (cx, cy): the first faces (fx, fy) (StartAngle), the others 120 and
+-- 240 further. skipFirst: that first vertex already has a mine (the mid-air one; (fx, fy) is then that mine), so only
+-- the other two.
+function TechiesMineRules.TriangleAngles(cx, cy, fx, fy, skipFirst)
+	local start = TechiesMineRules.StartAngle(cx, cy, fx, fy)
+	if skipFirst then
+		return { start + 120, start + 240 }
+	end
+	return { start, start + 120, start + 240 }
+end
+
+-- The mid-air mine (#376). Maintainer, 2026-12-13: "techies can plant mine when he is mid air blast off. so for the
+-- triangle let's try to start plant one in the direction where blast off start to plant early even before landing.
+-- then plant the rest 2". Game files (techies_suicide): AbilityCastPoint 1.0, then the flight, duration 0.75, cast
+-- range 1000, radius 400. He flies on the line from where he cast to the landing spot, so the vertex on the start side
+-- (radius from the landing toward the start) comes within the mine's 450 cast range during the flight.
+-- One result line at the landing, at least this long after the order.
+TechiesMineRules.AIR_RESULT_AFTER = 0.3
+-- Failed mid-air mines (not placed) before the rest of the game plants after landing only.
+TechiesMineRules.AIR_FAILS_OFF = 2
+-- Kept inside the cast range: there is no walking in the air.
+TechiesMineRules.AIR_RANGE_MARGIN = 25
+-- A mine of his this close to the vertex is the mid-air one.
+TechiesMineRules.AIR_MINE_NEAR = 120
+-- At the landing time he stands farther than this from the landing spot: the mid-air order cut the flight short.
+TechiesMineRules.AIR_FLIGHT_CUT = 150
+
+-- Radius of the two corners planted around a mid-air mine (games 191-192). At 210 the corners sit 364 from the mid-air
+-- mine, only 14 over the 350 placement spacing (techies_land_mines placement_radius 350, game files), so a mine a few
+-- units off its spot, a tree or a turned fallback left one or both out (game 192 t=1122: `mine-plan-end why=spots
+-- spots=0`; game 191 t=991, 1056, 1112, 1189: one corner of two). At 230 they sit about 381 from a mine at 210 and 398
+-- from each other.
+TechiesMineRules.AIR_REST_RADIUS = 230
+
+-- One think of the mid-air mine. o: now, castEnd (the first think that saw Blast Off's cooldown running outside its
+-- cast phase: the flight began; nil before), land (castEnd + flight), off (switched off for the game), ordered (sent
+-- for this Blast Off), disabled (silenced, stunned, hexed), spotOk (a vertex was found), enemyNear (an enemy hero the
+-- blast can stun is near the landing), dist (Techies now to the vertex), range (the mine's cast range), cdLeft,
+-- charges, sinceLast (seconds since his last mine order). Never during the cast point: an order then would cancel
+-- Blast Off. Returns "order", "wait" (not yet; why says what is missing) or "skip" (not this Blast Off), and why.
+function TechiesMineRules.AirStep(o)
+	if o.off then
+		return "skip", "off"
+	end
+	if o.ordered then
+		return "skip", "ordered"
+	end
+	if o.castEnd == nil or o.now < o.castEnd then
+		return "wait", "cast-point"
+	end
+	if o.now >= o.land then
+		return "skip", "landed"
+	end
+	if o.disabled then
+		return "wait", "disabled"
+	end
+	if not o.spotOk then
+		return "wait", "spot"
+	end
+	if not o.enemyNear then
+		return "wait", "no-hero"
+	end
+	if (o.sinceLast or 99) < TechiesMineRules.COOLDOWN then
+		return "wait", "cd"
+	end
+	local ok, why = TechiesMineRules.CanOrder(o.cdLeft, o.charges)
+	if not ok then
+		return "wait", why
+	end
+	if o.dist > o.range - TechiesMineRules.AIR_RANGE_MARGIN then
+		return "wait", "far"
+	end
+	return "order", nil
+end
+
+return TechiesMineRules

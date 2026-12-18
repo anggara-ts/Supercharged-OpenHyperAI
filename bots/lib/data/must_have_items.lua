@@ -1364,13 +1364,13 @@ return {
 	},
 	techies = {
 		[1] = {
-			{ "item_aether_lens", 5500 },
+			{ "item_kaya", 5500, done = { "item_yasha_and_kaya" } },
 		},
 		[2] = {
-			{ "item_aether_lens", 5500 },
+			{ "item_kaya", 5500, done = { "item_yasha_and_kaya" } },
 		},
 		[3] = {
-			{ "item_aether_lens", 7000 },
+			{ "item_kaya", 7000, done = { "item_yasha_and_kaya" } },
 		},
 	},
 	templar_assassin = {
