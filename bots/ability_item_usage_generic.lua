@@ -8668,6 +8668,25 @@ local function TpHoldReason(target)
 	end
 	return nil
 end
+-- Live game 122: a group defend TP (defend.lua DefendTpHold, `defend-tp group`) goes in together, so it gets no
+-- lone-into hold; only its own spot (the tower; this target is the enemy lane front at it), and only while defend.lua
+-- keeps it fresh. A filter on TpHoldReason's answer, so the count above stays as it is.
+do
+	local countHold = TpHoldReason
+	TpHoldReason = function(target, ...)
+		local why, enemies, allies = countHold(target, ...)
+		if
+			why ~= nil
+			and string.find(why, "lone-into-", 1, true) ~= nil
+			and (bot._defendTpGroupUntil or -999) >= DotaTime()
+			and bot._defendTpGroupSpot ~= nil
+			and Fu.GetLocationToLocationDistance(target, bot._defendTpGroupSpot) <= 3000
+		then
+			return nil
+		end
+		return why, enemies, allies
+	end
+end
 do
 	local tpRule = Usage.ConsiderItemDesire["item_tpscroll"]
 	Usage.ConsiderItemDesire["item_tpscroll"] = function(item)

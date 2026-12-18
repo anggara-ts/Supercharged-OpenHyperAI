@@ -604,4 +604,63 @@ function DefendLaneRules.CommitZero(
 	return nil, priority, true
 end
 
+-- Group defend TP (#303, live game 122, 14:51-15:22): after the Radiant took the mid T1, four Dire bots wanted to defend
+-- their bottom T2 ~7400 away against 4 heroes; each held its TP until 2 allies were there or teleporting there
+-- (`defend-tp hold ... allies=0`, game 037's rule against a lone TP into 3+), so each waited for the others and they all
+-- walked; the T2 fell 30s later. Now each held bot notes itself as wanting to TP to the spot, and the others noted count
+-- as coming. Map-scale choices, not game data:
+--   TP_GROUP_RADIUS  a note for a spot this close is the same spot (one tower)
+--   TP_GROUP_WINDOW  a note this old still counts (the TP rule rechecks about every 0.3s; a bot that stops noting -
+--                    dead, left the defend, TPed - drops out after this)
+--   TP_GROUP_NEED    others needed besides this bot (game 037: not alone, and not one after another; 3 go in together)
+DefendLaneRules.TP_GROUP_RADIUS = 1000
+DefendLaneRules.TP_GROUP_WINDOW = 1.5
+DefendLaneRules.TP_GROUP_NEED = 2
+-- Is a held defend TP released?
+--   notes        { [playerId] = { x =, y =, at = } }: bots that want to TP (alive, TP ready, not channelling when noted)
+--   selfId       this bot's player ID (its own note, and a sub-unit sharing it like the Spirit Bear, never counts)
+--   spot         { x =, y = }: the spot this bot wants to TP to
+--   now          game time
+--   thereIds     player IDs of our heroes at the spot (or nil); a list
+--   teleportIds  player IDs of our heroes teleporting to the spot; a list
+-- Each player ID counts once (a noted bot that started its TP is also teleporting). Returns
+--   release      true when the others (there, teleporting, noted) are at least TP_GROUP_NEED
+--   why          "there" when those there or teleporting alone are enough (the game 037 rule), "group" when the noted
+--                bots made the difference, nil when held
+--   others       the distinct others counted
+--   noted        how many of them came only from a note
+function DefendLaneRules.DefendTpGroup(notes, selfId, spot, now, thereIds, teleportIds)
+	local seen, arrived, noted = {}, 0, 0
+	for _, list in ipairs({ thereIds or {}, teleportIds or {} }) do
+		for _, id in ipairs(list) do
+			if id ~= selfId and not seen[id] then
+				seen[id] = true
+				arrived = arrived + 1
+			end
+		end
+	end
+	for id, note in pairs(notes or {}) do
+		if
+			id ~= selfId
+			and not seen[id]
+			and note ~= nil
+			and now - (note.at or -999) <= DefendLaneRules.TP_GROUP_WINDOW
+		then
+			local dx, dy = (note.x or 0) - spot.x, (note.y or 0) - spot.y
+			if dx * dx + dy * dy <= DefendLaneRules.TP_GROUP_RADIUS * DefendLaneRules.TP_GROUP_RADIUS then
+				seen[id] = true
+				noted = noted + 1
+			end
+		end
+	end
+	local others = arrived + noted
+	if arrived >= DefendLaneRules.TP_GROUP_NEED then
+		return true, "there", others, noted
+	end
+	if others >= DefendLaneRules.TP_GROUP_NEED then
+		return true, "group", others, noted
+	end
+	return false, nil, others, noted
+end
+
 return DefendLaneRules

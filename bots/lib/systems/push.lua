@@ -28,7 +28,7 @@ local function arraySome(self, callback, thisArg)
 	return false
 end
 local Push = {}
-local refreshThreatState, getGameState, getLocationState, getUnitState, discountLaneCost, getLaneTargetBuilding, enemyAncient, lastThreatTick, teamPushLane, enemyHeroesAtAncient, enemyHeroesOnHighGround, laneFrontHasEnemies, wasDefendPinged, recentDefendTime, maxPushDesire, lockedPushLane, lockedPushLaneUntil, isBotOnlyGame, pushAfterDefendUntil, lastDefendDesire, pushAfterDefendSeconds, stateCacheSeconds, gameStateCache, locationStateCache, unitStateCache, ancientThreatRadius, laneTargetCache
+local refreshThreatState, getGameState, getLocationState, getUnitState, discountLaneCost, getLaneTargetBuilding, enemyAncient, lastThreatTick, teamPushLane, enemyHeroesAtAncient, enemyHeroesOnHighGround, laneFrontHasEnemies, wasDefendPinged, recentDefendTime, maxPushDesire, lockedPushLane, lockedPushLaneUntil, cohesionBoosts, pushAfterDefendUntil, lastDefendDesire, pushAfterDefendSeconds, stateCacheSeconds, gameStateCache, locationStateCache, unitStateCache, ancientThreatRadius, laneTargetCache
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
 local Barracks = Dota.Barracks
@@ -3167,9 +3167,29 @@ function Push.GetPushDesireHelper(bot, lane)
 			i = i + 1
 		end
 	end
-	if isBotOnlyGame == nil then
-		isBotOnlyGame = not Fu.Utils.IsHumanPlayerInTeam(GetTeam())
-			and not Fu.Utils.IsHumanPlayerInTeam(GetOpposingTeam())
+	-- The cohesion boosts below (lane lock, push floors, supports following a lane, push after a defend) were off in any
+	-- game with a human on either team, which also took them from the bots next to the human (#303). Now they apply to
+	-- every team that has bots (TeamGroup.CohesionBoosts); one line per team says so.
+	if cohesionBoosts == nil then
+		local botCount = 0
+		for _, playerId in ipairs(GetTeamPlayers(GetTeam())) do
+			if IsPlayerBot(playerId) then
+				botCount = botCount + 1
+			end
+		end
+		cohesionBoosts = Fu.TeamGroup.CohesionBoosts(botCount)
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f cohesion-boosts team=%s on=%s bots=%d human_on_team=%s human_on_other=%s",
+				DotaTime(),
+				GetTeam() == Team.Radiant and "radiant" or "dire",
+				tostring(cohesionBoosts),
+				botCount,
+				tostring(Fu.Utils.IsHumanPlayerInTeam(GetTeam())),
+				tostring(Fu.Utils.IsHumanPlayerInTeam(GetOpposingTeam()))
+			)
+		)
 	end
 	-- Finish a tower the group can kill (#12, game 047 ~18:00: Radiant went back and forth under Dire's bottom T2 while
 	-- it was nearly dead, the backdoor and low-HP caps holding push at 0.25). Under 25% HP, or the damage of the allies
@@ -3333,7 +3353,7 @@ function Push.GetPushDesireHelper(bot, lane)
 		end
 		return false
 	end
-	if isBotOnlyGame and not gameState.isLaningPhase and not gameState.isEarlyGame then
+	if cohesionBoosts and not gameState.isLaningPhase and not gameState.isEarlyGame then
 		if pushingTeammates >= 2 and lane == teamPushLane then
 			local laneFront = GetLaneFrontLocation(team, lane, 0)
 			local ourFountainTpPoint = team == Team.Radiant and radiantFountainTpPoint or direFountainTpPoint
@@ -3597,7 +3617,7 @@ function Push.GetPushDesireHelper(bot, lane)
 			groupHurt = true
 		end
 	end
-	if isBotOnlyGame then
+	if cohesionBoosts then
 		if not gameState.isLaningPhase then
 			pushDesire = math.max(pushDesire, 0.02)
 		end
@@ -3633,7 +3653,7 @@ function Push.GetPushDesireHelper(bot, lane)
 			end
 		end
 	end
-	if isBotOnlyGame then
+	if cohesionBoosts then
 		local defendDesire = GetDefendLaneDesire(lane)
 		local previousDefendDesire = lastDefendDesire[lane] or 0
 		lastDefendDesire[lane] = defendDesire
@@ -3760,15 +3780,12 @@ function Push.WhichLaneToPush(bot, lane)
 			if botLaneTarget ~= nil then
 				botCost = botCost + GetUnitToUnitDistance(allyHero, botLaneTarget) * 0.9 * 0.4
 			end
-			if Fu.IsCore(allyHero) and allyHero and not allyHero:IsBot() then
-				topCost = topCost * 0.2
-				midCost = midCost * 0.2
-				botCost = botCost * 0.2
-			elseif not Fu.IsCore(allyHero) then
-				topCost = topCost * 1.5
-				midCost = midCost * 1.5
-				botCost = botCost * 1.5
-			end
+			-- A human core no longer pulls the team push lane to where they stand (x0.2 before #303): the human is
+			-- one hero like the others, and the bots do not walk into a lane in pieces after them.
+			local laneWeight = Fu.TeamGroup.LaneCostWeight(Fu.IsCore(allyHero))
+			topCost = topCost * laneWeight
+			midCost = midCost * laneWeight
+			botCost = botCost * laneWeight
 			topLaneCost = topLaneCost + topCost
 			midLaneCost = midLaneCost + midCost
 			botLaneCost = botLaneCost + botCost
@@ -3995,7 +4012,7 @@ recentDefendTime = 0
 maxPushDesire = 0.525
 lockedPushLane = nil
 lockedPushLaneUntil = 0
-isBotOnlyGame = nil
+cohesionBoosts = nil
 pushAfterDefendUntil = {}
 lastDefendDesire = {}
 pushAfterDefendSeconds = 10
