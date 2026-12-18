@@ -2744,6 +2744,13 @@ function X.ConsiderEngorge()
 		killSoon = killSoon,
 		mad = mad,
 	})
+	-- Game 195, 21:13-21:14: engorge-skip why=mad, then 1s later `engorge why=tower` with mad=0 on a hero the probe
+	-- showed with modifier_bex_madness_debuff. A Mad skip holds every Engorge but the save for 2s.
+	if why == "mad" then
+		bot._bexEngorgeMadUntil = DotaTime() + 2
+	elseif cast and why ~= "save" and DotaTime() < (bot._bexEngorgeMadUntil or -1) then
+		cast, why = false, "mad"
+	end
 	if not cast then
 		-- [SHy-BEX] engorge-skip why=mad: once per 3s.
 		if why == "mad" and DotaTime() >= (bot._bexEngorgeMadLogAt or -99) then
