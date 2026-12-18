@@ -2505,7 +2505,9 @@ heroSpecificDesire["npc_dota_hero_ringmaster"] = function()
 	-- toward the fountain).
 	local now = DotaTime()
 	local wantAt = bot._ringmasterHoldWantAt
-	if (wantAt ~= nil and now - wantAt < 0.6) or now < (bot._castHoldUntil or -1) then
+	-- Nil-safe: (bot._castHoldUntil or -1) is a hold in the pre-game, where DotaTime() is negative (#406).
+	local holdUntil = bot._castHoldUntil
+	if (wantAt ~= nil and now - wantAt < 0.6) or (holdUntil ~= nil and now < holdUntil) then
 		bot._outpostHoldUntil = now + 0.5
 		return BOT_DESIRE_OVERRIDE * 1.5
 	end
@@ -2516,6 +2518,36 @@ heroSpecificDesire["npc_dota_hero_ringmaster"] = function()
 		if highPriorityAbility:IsInAbilityPhase() or bot:HasModifier("modifier_ringmaster_tame_the_beasts") then
 			return BOT_DESIRE_OVERRIDE * 1.5
 		end
+	end
+	return BOT_MODE_DESIRE_NONE
+end
+heroSpecificDesire["npc_dota_hero_bex"] = function()
+	-- #406, game 126: every Shriek was cut right after its cast point (no CHANNELLED behavior in npc_dota_hero_bex.txt,
+	-- so no channel guard saw it) and 5 Howling Mass orders were replaced in their 1.0s cast point. hero_bex.lua asks
+	-- for this hold before the order (bot._bexHoldWantAt) and holds until the Shriek ends or the Mass is up
+	-- (bot._castHoldUntil); this Think gives no order meanwhile.
+	local now = DotaTime()
+	-- Game 132 review: the desire reads go on while the hold keeps the item think (and so the hero script) away, so a
+	-- Mass cast point is sampled here too (hero_bex.lua X.SampleMassWait, printed by howling-mass-missed).
+	if bot._bexMassSample ~= nil then
+		pcall(bot._bexMassSample)
+	end
+	-- The retreat mode at 0.9 or more breaks the hold (hero_bex.lua X.RetreatBreak, rule in bex_rules.lua; game 138:
+	-- 7 of her 13 deaths show this hold at 1.50 in the last 3.5s, over a retreat read up to 0.98).
+	if bot._bexRetreatBreak ~= nil then
+		local okBreak, breaks = pcall(bot._bexRetreatBreak)
+		if okBreak and breaks then
+			return BOT_MODE_DESIRE_NONE
+		end
+	end
+	local wantAt = bot._bexHoldWantAt
+	-- No hold without a cast: (bot._castHoldUntil or -1) held her through the whole pre-game, where DotaTime() is
+	-- negative (live game 2026-12-12: [SHy-STUCK] t=-49 bex mode=outpost/1.50).
+	local holdUntil = bot._castHoldUntil
+	if (wantAt ~= nil and now - wantAt < 0.6) or (holdUntil ~= nil and now < holdUntil) then
+		-- 0.5s past this read, as Ringmaster's: desires are read about 0.3s apart, and an idle Think walks off.
+		bot._outpostHoldUntil = now + 0.5
+		return BOT_DESIRE_OVERRIDE * 1.5
 	end
 	return BOT_MODE_DESIRE_NONE
 end

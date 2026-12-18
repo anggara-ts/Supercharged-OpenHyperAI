@@ -563,4 +563,12 @@ return {
 		sCnName = "拉尔戈",
 		sEnName = "Largo",
 	},
+	-- #406: name from the game's abilities_english.txt ("npc_dota_hero_bex:n"); no Chinese name in the files read,
+	-- so the English one stands in for it.
+	["npc_dota_hero_bex"] = {
+		sNormName = "Bex & Bogg",
+		sShortName = "bex",
+		sCnName = "Bex & Bogg",
+		sEnName = "Bex & Bogg",
+	},
 }
