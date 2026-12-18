@@ -101,6 +101,33 @@ T.test("strength: net worth route needs 20% and a level", function()
 	T.eq(why5, "no-lead-nw-unknown", "skip reason")
 end)
 
+T.test("strength: a bigger net worth lead needs less level lead (games 191-192)", function()
+	local R = rules()
+	T.near(R.LvlNeedWithNw(0.2, 1), 1.0, 0.001, "20%: the full level lead")
+	T.near(R.LvlNeedWithNw(0.25, 1), 0.5, 0.001, "25%: half a level")
+	T.near(R.LvlNeedWithNw(0.3, 1), 0, 0.001, "30%: levels not behind is enough")
+	T.near(R.LvlNeedWithNw(0.5, 1), 0, 0.001, "more: still 0")
+	-- Game 191, 25:04 (t=1504): nwLead 0.28, lvlLead 0.4 was strength-skip why=no-lead.
+	local ok, lead = R.Decide(inputs({ ourNw = 32800, theirNw = 25625, ourLvl = 12.4, theirLvl = 12.0 }))
+	T.eq(ok, true, "game 191: 28% and +0.4 levels pushes")
+	T.eq(lead, "nw", "net worth route")
+	-- Game 192, 33:36 (t=2016): nwLead 0.25, lvlLead 0.8.
+	ok = R.Decide(inputs({ ourNw = 50000, theirNw = 40000, ourLvl = 18.8, theirLvl = 18.0 }))
+	T.eq(ok, true, "game 192: 25% and +0.8 levels pushes")
+	-- Game 192, 36:46 (t=2206): nwLead 0.32, lvlLead 0.8, two of theirs dead.
+	ok = R.Decide(inputs({ ourNw = 52800, theirNw = 40000, ourLvl = 19.8, theirLvl = 19.0, aliveThem = 3 }))
+	T.eq(ok, true, "game 192: 32% and +0.8 levels pushes")
+	-- Still held: a big net worth lead with levels behind, an even game, and a small lead with no level lead.
+	local ok2, why2 = R.Decide(inputs({ ourNw = 52000, theirNw = 40000, ourLvl = 18.5, theirLvl = 19.0 }))
+	T.eq(ok2, false, "30% but half a level behind: no push")
+	T.eq(why2, "no-lead", "skip reason")
+	local ok3 = R.Decide(inputs({ ourNw = 41000, theirNw = 40000, ourLvl = 19.0, theirLvl = 19.0 }))
+	T.eq(ok3, false, "even game: no push")
+	local ok4, why4 = R.Decide(inputs({ ourNw = 49000, theirNw = 40000, ourLvl = 19.2, theirLvl = 19.0 }))
+	T.eq(ok4, false, "22.5% and +0.2 levels (needs 0.75): no push")
+	T.eq(why4, "no-lead", "skip reason")
+end)
+
 T.test("strength: base, defend, laning and alive counts hold it back", function()
 	local R = rules()
 	local ahead = { ourNw = 80000, theirNw = 60000, ourLvl = 20, theirLvl = 17 }
@@ -452,4 +479,56 @@ T.test("strength: Roshan reasons with a suffix (#87 timer+pressure) count as the
 	})
 	T.eq(on, true, "Roshan first with #87's timer+pressure reasons")
 	T.eq(why, "rosh-ok", "reason")
+end)
+
+T.test("strength push: lane hint for an advantage window and the Aegis window (game 101)", function()
+	T.stub.reset({ hero = "npc_dota_hero_alchemist" })
+	T.stub.time = 1633
+	local S = require(GetScriptDirectory() .. "/lib/systems/strength_push")
+	local state = S.State()
+	local t4 = T.stub.newUnit({ name = "npc_dota_badguys_tower4", maxHp = 2600 })
+	state.active, state.lane, state.target = false, nil, nil
+	state.roshanLane, state.roshanTarget, state.roshanEndAt = nil, nil, nil
+	T.eq(S.LaneHint(nil, true), nil, "nothing to hint")
+	state.active, state.lane, state.target = true, 2, t4
+	local lane, target, why = S.LaneHint(nil, false)
+	T.eq(lane, 2, "a running window: its lane")
+	T.ok(target == t4, "and its target")
+	T.eq(why, "strength", "why")
+	state.active = false
+	state.roshanLane, state.roshanTarget, state.roshanEndAt = 2, t4, 1633
+	T.stub.time = 1680
+	T.eq(S.LaneHint(nil, false), nil, "not an Aegis window: no hint from the ended window")
+	lane, target, why = S.LaneHint(nil, true)
+	T.eq(lane, 2, "the Aegis window: the lane of the window that ended for the Aegis")
+	T.eq(why, "aegis-strength", "why")
+	T.stub.time = 1633 + S.ROSH_HINT_SECONDS + 1
+	T.eq(S.LaneHint(nil, true), nil, "too long after")
+	state.roshanLane, state.roshanTarget, state.roshanEndAt = nil, nil, nil
+end)
+
+-- #12, game 104 fix 6: 29:45-30:31 the five waited at the lane front for the high ground, hgMode=go came at 30:29 and
+-- the window ended why=timeout at 30:31, 46s after the arrival.
+T.test("strength push: a target inside their base starts its hold clock at the high-ground go", function()
+	local R = require(GetScriptDirectory() .. "/lib/systems/strength_rules")
+	local i = { targetAlive = true, aliveUs = 5, aliveThem = 5 }
+	local state = { kind = "late-even", startedAt = 1785, aliveAtStart = 5, arrivedAt = 1790, highGround = true }
+	T.eq(R.EndWhy(state, 1831, i), nil, "41s at the front, no go yet: waits")
+	T.eq(R.EndWhy(state, 1835, i), "no-hg-go", "no go 45s after the arrival")
+	state.hgGoAt = 1823
+	T.eq(R.EndWhy(state, 1835, i), nil, "the go at 1823: 12s held")
+	T.eq(R.EndWhy(state, 1863, i), "timeout", "40s after the go")
+	state.highGround = nil
+	T.eq(R.EndWhy(state, 1831, i), "timeout", "an outer target: the clock runs from the arrival, as before")
+	-- Game 105 fix A.3: a tier 3 tower counts too (t=1613 strength push on badguys_tower3_mid, go at 1637, timeout at
+	-- 1658 with hgGo=21).
+	T.ok(R.HighGroundTier(3), "tier 3: from the go")
+	T.ok(R.HighGroundTier(4), "barracks, T4, Ancient: from the go")
+	T.ok(not R.HighGroundTier(2), "tier 2: from the arrival")
+	T.ok(not R.HighGroundTier(nil), "no tier: from the arrival")
+	local t3 =
+		{ kind = "late-even", startedAt = 1613, aliveAtStart = 5, arrivedAt = 1612, highGround = R.HighGroundTier(3) }
+	t3.hgGoAt = 1637
+	T.eq(R.EndWhy(t3, 1658, i), nil, "21s after the go: still held")
+	T.eq(R.EndWhy(t3, 1677, i), "timeout", "40s after the go")
 end)

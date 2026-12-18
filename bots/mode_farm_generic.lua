@@ -167,6 +167,24 @@ local function SetPreferredCamp(camp, why)
 		return
 	end
 	campSwitchCount = campSwitchCount + 1
+	-- More than 3 switches in 20s (FarmRules.CampFlipStep, #12 game 132): one [SHy-FARM] camp-flip line per 20s.
+	bot._campFlipTimes = bot._campFlipTimes or {}
+	local flipN, flipping = FarmRules.CampFlipStep(bot._campFlipTimes, now)
+	if flipping and now >= (bot._campFlipLogAt or -999) then
+		bot._campFlipLogAt = now + FarmRules.CAMP_FLIP_WINDOW
+		pcall(
+			print,
+			string.format(
+				"[SHy-FARM] t=%.0f %s camp-flip n=%d why=%s from=%s to=%s",
+				now,
+				ShortName(bot),
+				flipN,
+				switchWhy,
+				prevKey,
+				toKey
+			)
+		)
+	end
 	if now >= campSwitchLogAt then
 		campSwitchLogAt = now + 5
 		pcall(
@@ -215,6 +233,21 @@ local function FindKeptCamp(camps, why, nearest)
 end
 local function PickCamp(camps, why)
 	camps = camps or {}
+	-- During an enemy-half withdraw and for a while after a window-end walk (#12 game 132 fix): our own camps in our
+	-- half only, the window-end goal camp first. Was any camp, which the withdraw dropped again (withdraw>pick).
+	local setWhy = why
+	if FarmMode.OwnHalfOnly() then
+		local goalCamp = FarmMode.WindowEndGoalCamp()
+		if goalCamp ~= nil then
+			bot._windowEndGoal.used = true
+			SetPreferredCamp(goalCamp, "window-end-goal")
+			return preferredCamp
+		end
+		camps = FarmMode.OwnHalfCamps(camps)
+		if why == "pick" then
+			setWhy = "own-half"
+		end
+	end
 	local nearest = Fu.Site.GetClosestNeutralSpwan(bot, camps)
 	local kept, keptDist, nearestDist = nil, nil, nil
 	if preferredCamp == nil then
@@ -250,7 +283,7 @@ local function PickCamp(camps, why)
 		keptFrom.key, keptFrom.at = keptCamp.key, keptCamp.at
 		SetPreferredCamp(kept, "kept")
 	else
-		SetPreferredCamp(nearest, why)
+		SetPreferredCamp(nearest, setWhy)
 	end
 	return preferredCamp
 end
@@ -758,6 +791,28 @@ local function BehindLaneNear(radius)
 	return nil
 end
 local function EnemyHalfWithdrawWhy()
+	-- After a push window ended, a bot that pushed in it and stands in their half or at their tower with too few allies
+	-- (push.lua Push.WindowEndWithdrawTick, #12 game 131 fix): before the laning / 10-minute gates and the camp skip.
+	local windowEnd = bot._windowEndWithdraw
+	if windowEnd ~= nil and DotaTime() - windowEnd.at <= 1 then
+		if windowEnd.active then
+			return "window-end"
+		end
+		-- A fight it wins, a finish, allies, a group push it joins (game 186 fix) or a new window stop that walk at once
+		-- (no why=finish walk below).
+		if
+			bot._farmWithdrawWhy == "window-end"
+			and (
+				windowEnd.why == "fight-wins"
+				or windowEnd.why == "finishing"
+				or windowEnd.why == "allies"
+				or windowEnd.why == "join"
+				or windowEnd.why == "window"
+			)
+		then
+			bot._farmWithdrawTo, bot._farmWithdrawWhy = nil, nil
+		end
+	end
 	if Fu.IsInLaningPhase() or DotaTime() < 10 * 60 or not Fu.IsInEnemyArea(bot) then
 		return nil
 	end
@@ -801,6 +856,28 @@ local function EnemyHalfWithdrawWhy()
 	local enemiesNear = #Fu.GetLastSeenEnemiesNearLoc(bot:GetLocation(), 2500)
 	local alliesNear = #Fu.GetAlliesNearLoc(bot:GetLocation(), 1600)
 	if enemiesNear > alliesNear then
+		-- Not for a bot pushing within 3000 of their Ancient (#12, game 068 50:33-51:01: four Dire at Radiant's open
+		-- Ancient were walked home at 0.5 because the five Radiant last seen at their fountain counted as near).
+		-- Push and retreat keep their own enemy checks there.
+		local enemyAncient = GetAncient(GetOpposingTeam())
+		if
+			DotaTime() - (bot._pushActiveAt or -999) <= 2
+			and enemyAncient ~= nil
+			and GetUnitToUnitDistance(bot, enemyAncient) <= 3000
+		then
+			FarmLog(
+				"[SHy-FARM] t=%.0f %s withdraw-skip why=outnumbered-at-ancient push=%.2f enemies=%d allies=%d dist=%d",
+				DotaTime(),
+				ShortName(bot),
+				bot.pushDesire or 0,
+				enemiesNear,
+				alliesNear,
+				math.floor(GetUnitToUnitDistance(bot, enemyAncient))
+			)
+			-- A walk home already started would go on as why=finish.
+			bot._farmWithdrawTo = nil
+			return nil
+		end
 		return "outnumbered"
 	end
 	return nil
@@ -987,6 +1064,214 @@ local function IdleTarget()
 		local center = Vector(sumX / n, sumY / n, 0)
 		if GetUnitToLocationDistance(bot, center) > 1500 then
 			return center, "team", nil
+		end
+	end
+	return nil
+end
+-- Their half by the enemy-half withdraw's own test (Fu.IsInEnemyArea), for a spot (FarmRules.InEnemyHalf).
+function FarmMode.LocInEnemyHalf(loc)
+	local ownAncient, enemyAncient = GetAncient(GetTeam()), GetAncient(GetOpposingTeam())
+	if loc == nil or ownAncient == nil or enemyAncient == nil then
+		return false
+	end
+	return FarmRules.InEnemyHalf(
+		GetUnitToLocationDistance(enemyAncient, loc),
+		GetUnitToLocationDistance(ownAncient, loc)
+	)
+end
+-- While the enemy-half withdraw walks, and FarmRules.WINDOW_END_OWN_HALF seconds after a window-end walk, the camp
+-- pick takes our own camps in our half only (#12 game 132 fix).
+function FarmMode.OwnHalfOnly()
+	local now = DotaTime()
+	return (bot._farmWithdrawUntil or -1) > now or (bot._windowEndOwnHalfUntil or -1) > now
+end
+-- push.lua's window-end withdraw is on for this bot (read by the farm desire's walk on this think).
+function FarmMode.WindowEndWalkStarting()
+	local windowEnd = bot._windowEndWithdraw
+	return windowEnd ~= nil and windowEnd.active == true and DotaTime() - windowEnd.at <= 1
+end
+-- The window-end walk's desire (#12, game 132 t=1754-1769 fix; PushRules.WindowEndHold): the walk's own desire (0.7),
+-- or above attack mode (0.96) once attack held the bot at or above it, latched for the rest of that window end
+-- (bot._windowEndHeld = endAt; push.lua rewrites bot._windowEndWithdraw every 0.25s, so the latch lives apart).
+-- [SHy-PUSH] window-end-withdraw-held over=attack desire= attack= hp= (once per window end per bot).
+function FarmMode.WindowEndWalkDesire()
+	local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
+	local state = bot._windowEndWithdraw
+	local endAt = state.endAt
+	local activeMode = bot:GetActiveMode()
+	local attackDesire = bot:GetActiveModeDesire()
+	local desire, held, why = PushRules.WindowEndHold({
+		base = state.desire,
+		attackActive = activeMode == BOT_MODE_ATTACK,
+		attackDesire = attackDesire,
+		held = endAt ~= nil and bot._windowEndHeld == endAt,
+		hurt = FarmMode.WindowEndHurt(),
+	})
+	if held and why == "over-attack" then
+		bot._windowEndHeld = endAt
+		-- Once per window end: not through FarmLog, whose shared 5s throttle the enemy-half-withdraw line just used.
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s window-end-withdraw-held over=attack desire=%.2f attack=%.2f hp=%.2f",
+				DotaTime(),
+				ShortName(bot),
+				desire,
+				attackDesire,
+				Fu.GetHP(bot)
+			)
+		)
+	end
+	return desire
+end
+-- The window-end walk is held over attack mode for this window end (FarmMode.WindowEndWalkDesire), and not hurt.
+function FarmMode.WindowEndHeld()
+	local state = bot._windowEndWithdraw
+	return state ~= nil and state.endAt ~= nil and bot._windowEndHeld == state.endAt and not FarmMode.WindowEndHurt()
+end
+-- Hit by an enemy hero in the last second under PushRules.WINDOW_END_HELD_HURT_HP: the hold lets retreat take over.
+function FarmMode.WindowEndHurt()
+	local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
+	return Fu.GetHP(bot) < PushRules.WINDOW_END_HELD_HURT_HP and bot:WasRecentlyDamagedByAnyHero(1)
+end
+-- Within FarmRules.WINDOW_END_GOAL_RANGE of the hero too: game 132's Templar Assassin picked 336,7696 across the map.
+function FarmMode.OwnHalfCamps(camps)
+	local own = {}
+	for _, camp in ipairs(camps or {}) do
+		local loc = CampLoc(camp)
+		if
+			loc ~= nil
+			and not Fu.Site.IsEnemyCamp(camp)
+			and not FarmMode.LocInEnemyHalf(loc)
+			and GetUnitToLocationDistance(bot, loc) <= FarmRules.WINDOW_END_GOAL_RANGE
+		then
+			own[#own + 1] = camp
+		end
+	end
+	return own
+end
+-- The walk-home goal after a push window ends (#12, game 132 t=1415-1459; FarmRules.WindowEndGoal): the nearest of
+-- our lane waves and own camps in our half that no ally's goal holds, once per window end (push.lua stamps endAt).
+-- The withdraw walks there instead of to our nearest tower; a camp goal becomes the farm's camp when the walk ends.
+-- [SHy-PUSH] window-end-goal kind=wave|camp|none at= dist= key= cands= taken= (once per window end per bot).
+function FarmMode.PickWindowEndGoal()
+	local now = DotaTime()
+	local state = bot._windowEndWithdraw
+	local endAt = state ~= nil and state.endAt or nil
+	local goal = bot._windowEndGoal
+	if goal ~= nil and endAt ~= nil and goal.endAt == endAt then
+		return goal.loc ~= nil and goal or nil
+	end
+	local taken, takenCount = {}, 0
+	for slot = 1, #GetTeamPlayers(GetTeam()) do
+		local member = GetTeamMember(slot)
+		local other = member ~= nil and member ~= bot and member:IsAlive() and member._windowEndGoal or nil
+		if other ~= nil and other.key ~= nil and now - other.at <= FarmRules.WINDOW_END_GOAL_CLAIM then
+			taken[other.key] = true
+			takenCount = takenCount + 1
+		end
+	end
+	local cands = {}
+	local ownAncient, enemyAncient = GetAncient(GetTeam()), GetAncient(GetOpposingTeam())
+	local ownFountain, enemyFountain = Fu.GetTeamFountain(), Fu.GetEnemyFountain()
+	for _, lane in ipairs(lanes) do
+		local front = GetLaneFrontLocation(GetTeam(), lane, 0)
+		local enemyHalf = front == nil
+			or ownAncient == nil
+			or enemyAncient == nil
+			or not FarmRules.WaveOnOurSide(
+				GetUnitToLocationDistance(enemyAncient, front),
+				GetUnitToLocationDistance(ownAncient, front),
+				Fu.GetDistance(front, ownFountain),
+				Fu.GetDistance(front, enemyFountain)
+			)
+		if
+			front ~= nil
+			and not enemyHalf
+			and not LaneBehind(lane)
+			and IsLocationPassable(front)
+			and #Fu.GetLastSeenEnemiesNearLoc(front, 1600) == 0
+			and SpotDangerWhy(front, false, "lane" .. lane, true) == nil
+		then
+			local key = "lane" .. lane
+			cands[#cands + 1] = {
+				kind = "wave",
+				key = key,
+				loc = front,
+				dist = GetUnitToLocationDistance(bot, front),
+				enemyHalf = enemyHalf,
+				enemyCamp = false,
+				taken = taken[key] == true,
+			}
+		end
+	end
+	for _, camp in ipairs(Fu.Role["availableCampTable"] or {}) do
+		local loc = CampLoc(camp)
+		local enemyCamp = Fu.Site.IsEnemyCamp(camp)
+		if
+			loc ~= nil
+			and not enemyCamp
+			and not FarmMode.LocInEnemyHalf(loc)
+			and (not Fu.Site.IsAncientCamp(camp) or bot:GetLevel() >= 10 and bot:GetArmor() >= 6)
+			and not Fu.Site.IsCampDangerous(bot, camp)
+			and SpotDangerWhy(loc, false, CampKey(camp), false) == nil
+		then
+			local key = CampKey(camp)
+			cands[#cands + 1] = {
+				kind = "camp",
+				key = key,
+				loc = loc,
+				camp = camp,
+				dist = GetUnitToLocationDistance(bot, loc),
+				enemyHalf = false,
+				enemyCamp = enemyCamp,
+				taken = taken[key] == true,
+			}
+		end
+	end
+	local best = FarmRules.WindowEndGoal(cands)
+	goal = {
+		endAt = endAt,
+		at = now,
+		kind = best ~= nil and best.kind or "none",
+		key = best ~= nil and best.key or nil,
+		loc = best ~= nil and best.loc or nil,
+		camp = best ~= nil and best.camp or nil,
+	}
+	bot._windowEndGoal = goal
+	if not Fu.IsMeepoClone(bot) then
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUSH] t=%.0f %s window-end-goal kind=%s at=%s dist=%d key=%s cands=%d taken=%d",
+				now,
+				ShortName(bot),
+				goal.kind,
+				goal.loc ~= nil and string.format("%.0f,%.0f", goal.loc.x, goal.loc.y) or "-",
+				best ~= nil and math.floor(best.dist) or -1,
+				tostring(goal.key or "-"),
+				#cands,
+				takenCount
+			)
+		)
+	end
+	return best ~= nil and goal or nil
+end
+-- The goal camp, once, after the walk (PickCamp): still in the team's camp table and allowed.
+function FarmMode.WindowEndGoalCamp()
+	local goal = bot._windowEndGoal
+	if
+		goal == nil
+		or goal.camp == nil
+		or goal.used
+		or (bot._farmWithdrawUntil or -1) > DotaTime()
+		or DotaTime() - goal.at > FarmRules.WINDOW_END_GOAL_KEEP
+	then
+		return nil
+	end
+	for _, camp in ipairs(Fu.Role["availableCampTable"] or {}) do
+		if CampKey(camp) == goal.key then
+			return CampAllowed(camp) and camp or nil
 		end
 	end
 	return nil
@@ -1183,6 +1468,23 @@ function GetDesire()
 	if bot._farmExitReason == "enemy_half_withdraw" and (bot._farmWithdrawUntil or -1) > DotaTime() then
 		bot._farmCommitUntil = nil
 		bot._farmCommitFloor = nil
+		-- The window-end walk (game 131 fix) fades lower: Lina walked out at 0.61-0.70 HP, where 0.3-0.7 put it under
+		-- team roam's hunt (0.64); a hurt bot's retreat still takes over.
+		if bot._farmWithdrawWhy == "window-end" then
+			-- Held over attack (game 132 fix): fades lower still, so 0.3-0.45 HP does not hand the bot back to attack.
+			if FarmMode.WindowEndHeld() then
+				local PushRules = require(GetScriptDirectory() .. "/lib/systems/push_rules")
+				return desire
+					* RemapValClamped(
+						Fu.GetHP(bot),
+						PushRules.WINDOW_END_HELD_FADE_LOW,
+						PushRules.WINDOW_END_HELD_FADE_HIGH,
+						0,
+						1
+					)
+			end
+			return desire * RemapValClamped(Fu.GetHP(bot), 0.2, 0.45, 0, 1)
+		end
 		return desire * RemapValClamped(Fu.GetHP(bot), 0.3, 0.7, 0, 1)
 	end
 	-- #333: a support sent out of a push group for a wave (FarmMode.WaveClaimDesire, kind=push) skips the push
@@ -1393,7 +1695,14 @@ function GetDesireHelper()
 	end
 	-- [SHy-CAMP] survey, once per team (site.lua keeps the flag).
 	Fu.Site.SurveyCamps(bot)
-	if preferredCamp == nil and noAltKeep == nil then
+	-- Not while the enemy-half withdraw walks or a window-end walk is about to start (#12 game 132): the withdraw below
+	-- dropped that pick again every think.
+	if
+		preferredCamp == nil
+		and noAltKeep == nil
+		and (bot._farmWithdrawUntil or -1) <= DotaTime()
+		and not FarmMode.WindowEndWalkStarting()
+	then
 		PickCamp(availableCamps, "pick")
 	end
 	if DotaTime() - lastCacheCleanupTime > Utils.CachedVarsCleanTime then
@@ -1457,12 +1766,28 @@ function GetDesireHelper()
 		withdrawWhy = "finish"
 	end
 	if withdrawWhy ~= nil and bot:IsAlive() then
+		-- No camp is picked while the walk holds (top of this function), so this drops only the camp from before it.
 		SetPreferredCamp(nil, "withdraw")
 		if bot._farmWithdrawTo == nil or DotaTime() - (bot._farmWithdrawStart or -99) > 25 then
-			bot._farmWithdrawTo = NearestOwnTower()
+			-- A window-end walk goes to a goal in our half (a wave or own camp, FarmMode.PickWindowEndGoal), else
+			-- to our nearest tower (game 132: the tower, then ~45s of camp picks across the map).
+			local goal = withdrawWhy == "window-end" and FarmMode.PickWindowEndGoal() or nil
+			bot._farmWithdrawTo = goal ~= nil and goal.loc or NearestOwnTower()
 			bot._farmWithdrawStart = DotaTime()
+		elseif withdrawWhy == "window-end" and GetUnitToLocationDistance(bot, bot._farmWithdrawTo) <= 600 then
+			-- At the goal while push still calls for the walk (an enemy tower near): on to our nearest tower, so the
+			-- walk never holds the bot at their tower.
+			bot._farmWithdrawTo = NearestOwnTower()
 		end
 		local to = bot._farmWithdrawTo
+		-- The walk's own why (a why=finish step keeps it): GetDesire's HP fade and the window-end stop read it.
+		if withdrawWhy ~= "finish" then
+			bot._farmWithdrawWhy = withdrawWhy
+		end
+		-- Own camps in our half only for a while after a window-end walk (FarmMode.OwnHalfOnly).
+		if bot._farmWithdrawWhy == "window-end" then
+			bot._windowEndOwnHalfUntil = DotaTime() + FarmRules.WINDOW_END_OWN_HALF
+		end
 		bot.farmLocation = to
 		bot._farmWithdrawUntil = DotaTime() + 1
 		bot._farmExitReason = "enemy_half_withdraw"
@@ -1479,10 +1804,16 @@ function GetDesireHelper()
 			Fu.GetNumOfAliveHeroes(false),
 			Fu.GetNumOfAliveHeroes(true)
 		)
+		-- The window-end walk home outranks team roam's hunts (push_rules.lua WINDOW_END_WITHDRAW_DESIRE), and attack
+		-- mode once attack held the bot (FarmMode.WindowEndWalkDesire, game 132 fix).
+		if withdrawWhy == "window-end" then
+			return FarmMode.WindowEndWalkDesire()
+		end
 		return FARM_WITHDRAW_DESIRE
 	end
 	bot._farmWithdrawUntil = nil
 	bot._farmWithdrawTo = nil
+	bot._farmWithdrawWhy = nil
 	local maxDefendDesire =
 		math.max(GetDefendLaneDesire(LANE_TOP), GetDefendLaneDesire(LANE_MID), GetDefendLaneDesire(LANE_BOT))
 	if maxDefendDesire > 0.5 then
@@ -3027,6 +3358,38 @@ function FarmMode.IsLocCanBeSeen(location)
 end
 -- Hold the desire through short dips while this mode is active (bots/lib/systems/mode_hold.lua).
 GetDesire = require(GetScriptDirectory() .. "/lib/systems/mode_hold").Wrap(GetDesire, "farm", BOT_MODE_FARM)
+-- Group push (#12): push.lua marks a bot it wants in a group push (advantage window, or a joiner of a push with all
+-- enemies alive) with bot._groupPushJoin = { at, desire, why }. Farm (0.6-0.77 in games 066/067) stays under that
+-- push for the second the mark is fresh, so the bot walks to the lane instead of the next camp.
+do
+	local farmGetDesire = GetDesire
+	GetDesire = function(...)
+		local desire = farmGetDesire(...)
+		local join = bot._groupPushJoin
+		if type(desire) ~= "number" or join == nil or DotaTime() - (join.at or -999) > 1.0 then
+			return desire
+		end
+		local under = math.max(0, (join.desire or 0) - 0.1)
+		if desire <= under then
+			return desire
+		end
+		if DotaTime() >= (bot._farmYieldPushLogAt or -999) then
+			bot._farmYieldPushLogAt = DotaTime() + 8
+			pcall(
+				print,
+				string.format(
+					"[SHy-FARM] t=%.0f %s yield-group-push farm=%.2f push=%.2f why=%s",
+					DotaTime(),
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					desire,
+					join.desire or 0,
+					tostring(join.why)
+				)
+			)
+		end
+		return under
+	end
+end
 
 -- [SHy-ERROR] trap (farm). From ~11:20 every game an unwrapped entry point fails and the engine only
 -- prints "Script Runtime Error: error in error handling" (its handler cannot run, typically a stack

@@ -16,6 +16,10 @@ StrengthRules.DEFAULTS = {
 	nwLeadPct = 0.2, -- net worth lead (our - their) / their
 	lvlLeadAlone = 2.5, -- average level lead that is enough on its own (net worth not behind)
 	lvlLeadWithNw = 1.0, -- average level lead needed next to a net worth lead (net worth reads are a lower bound)
+	-- The level lead needed next to a net worth lead shrinks as that lead grows: lvlLeadWithNw at nwLeadPct, down to
+	-- 0 (levels not behind) at nwStrongPct, in a straight line (games 191-192: `strength-skip why=no-lead` with nwLead
+	-- 0.28 lvlLead 0.4 at 25:04, and nwLead 0.32 lvlLead 0.8 alive=5/3 at 36:46; both teams then lost the lead).
+	nwStrongPct = 0.3,
 	nwBehindPct = -0.05, -- net worth this far behind blocks the level route
 	lvlBehind = -1.0, -- average level this far behind: always skip
 	aegisFactor = 0.6, -- with the Aegis the lead thresholds are this much of normal
@@ -25,6 +29,7 @@ StrengthRules.DEFAULTS = {
 	holdSeconds = 40, -- window length from the arrival at the lane front (the card asks ~30-45s)
 	gatherSeconds = 45, -- no 2+ allies at the lane front this long after the start: end
 	extendSeconds = 20, -- extra hold while the target is still losing HP
+	hgGoSeconds = 45, -- a target inside their base: no high-ground go this long after the arrival ends it (a choice)
 	cooldown = 20, -- seconds after an end before a new window
 	cooldownAfterFall = 5, -- after the target fell (chain to the next building)
 	maxNwAge = 120, -- an enemy net worth read older than this is stale
@@ -68,6 +73,15 @@ function StrengthRules.TeamTotal(playerIds, reads, now, maxAge, maxStale)
 	return total, stale
 end
 
+-- The average level lead needed next to a net worth lead of nwPct (StrengthRules.DEFAULTS nwStrongPct): the full
+-- lvlLeadWithNw at nwLeadPct, falling in a straight line to 0 at nwStrongPct (all scaled by factor).
+function StrengthRules.LvlNeedWithNw(nwPct, factor)
+	factor = factor or 1
+	local low, high = D.nwLeadPct * factor, D.nwStrongPct * factor
+	local share = (high - (nwPct or 0)) / math.max(0.0001, high - low)
+	return D.lvlLeadWithNw * factor * math.max(0, math.min(1, share))
+end
+
 -- The lead. i = { ourNw, theirNw (nil = unknown), ourLvl, theirLvl, aegis, factor (1 = start, endFactor = in a
 -- window) }. Returns ok, lead ("nw" | "lvl"), why (when not ok), nwPct (nil when unknown), lvlLead.
 function StrengthRules.Lead(i)
@@ -86,7 +100,7 @@ function StrengthRules.Lead(i)
 	if nwPct ~= nil and nwPct <= D.nwBehindPct then
 		return false, nil, "behind-nw", nwPct, lvlLead
 	end
-	if nwPct ~= nil and nwPct >= D.nwLeadPct * factor and lvlLead >= D.lvlLeadWithNw * factor then
+	if nwPct ~= nil and nwPct >= D.nwLeadPct * factor and lvlLead >= StrengthRules.LvlNeedWithNw(nwPct, factor) then
 		return true, "nw", nil, nwPct, lvlLead
 	end
 	if lvlLead >= D.lvlLeadAlone * factor then
@@ -202,6 +216,13 @@ end
 -- The hold clock runs from the arrival, so the walk does not eat the window; gatherSeconds without an arrival ends
 -- it, and a target still losing HP at the end of the hold gets up to extendSeconds more. Our ultimates are not
 -- checked here: they are cast in the fight the push starts. Returns the end reason or nil.
+-- A strength-push target whose hold clock runs from the high-ground go (StrengthRules.EndWhy state.highGround): a tier 3
+-- tower, or tier 4 (barracks, T4, Ancient; strength_push.lua LaneTarget). Game 105 fix A.3: at t=1613 a strength push
+-- on badguys_tower3_mid got its go at t=1637 and ended why=timeout at t=1658 (hgGo=21: the clock had run from the
+-- arrival); Earth Spirit and Death Prophet died at that T3 at t=1675-1682.
+function StrengthRules.HighGroundTier(tier)
+	return (tier or 0) >= 3
+end
 function StrengthRules.EndWhy(state, now, i)
 	if not i.targetAlive then
 		return "building-down"
@@ -211,8 +232,25 @@ function StrengthRules.EndWhy(state, now, i)
 			return "no-gather"
 		end
 	else
-		local held = now - state.arrivedAt
-		if held >= D.holdSeconds and not (i.targetDropping and held < D.holdSeconds + D.extendSeconds) then
+		-- A target inside their base (state.highGround): the hold clock starts at the high-ground go (state.hgGoAt, game
+		-- 104 fix 6), not at the arrival below it; without a go hgGoSeconds after the arrival: "no-hg-go".
+		local clockAt = state.arrivedAt
+		if state.highGround then
+			if state.hgGoAt == nil then
+				if now - state.arrivedAt >= D.hgGoSeconds then
+					return "no-hg-go"
+				end
+				clockAt = nil
+			else
+				clockAt = math.max(state.arrivedAt, state.hgGoAt)
+			end
+		end
+		local held = clockAt ~= nil and now - clockAt or 0
+		if
+			clockAt ~= nil
+			and held >= D.holdSeconds
+			and not (i.targetDropping and held < D.holdSeconds + D.extendSeconds)
+		then
 			return "timeout"
 		end
 	end
