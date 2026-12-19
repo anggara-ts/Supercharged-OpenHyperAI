@@ -11,6 +11,7 @@ local Axe = require(GetScriptDirectory() .. "/lib/hero/rubick_hero/axe")
 local Bane = require(GetScriptDirectory() .. "/lib/hero/rubick_hero/bane")
 local Batrider = require(GetScriptDirectory() .. "/lib/hero/rubick_hero/batrider")
 local Beastmaster = require(GetScriptDirectory() .. "/lib/hero/rubick_hero/beastmaster")
+local Bex = require(GetScriptDirectory() .. "/lib/hero/rubick_hero/bex")
 local Bloodseeker = require(GetScriptDirectory() .. "/lib/hero/rubick_hero/bloodseeker")
 local BountyHunter = require(GetScriptDirectory() .. "/lib/hero/rubick_hero/bounty_hunter")
 local Brewmaster = require(GetScriptDirectory() .. "/lib/hero/rubick_hero/brewmaster")
@@ -43,6 +44,7 @@ local stolenSpellHandlers = {
 	Bane,
 	Batrider,
 	Beastmaster,
+	Bex,
 	Bloodseeker,
 	BountyHunter,
 	Brewmaster,

@@ -285,7 +285,8 @@ function deathsSection(summary) {
 		const m = lines[i].match(/^\s+-?\d+:\d+\s+(\S+) #(\d+)/);
 		if (seen.has(m[1] + "#" + m[2])) continue;
 		seen.add(m[1] + "#" + m[2]);
-		const side = team[m[1]] || "?";
+		// A mirror lineup tags heroes with their position (global_overrides.lua: "juggernaut.p2").
+		const side = team[m[1]] || team[m[1].replace(/\.p\d$/, "")] || "?";
 		per[side][m[1]] = (per[side][m[1]] || 0) + 1;
 	}
 	for (const side of ["radiant", "dire", "?"]) {
