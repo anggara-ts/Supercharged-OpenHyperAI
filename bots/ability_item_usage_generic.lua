@@ -5332,6 +5332,46 @@ Usage.ConsiderItemDesire["item_invis_sword"] = function(item)
 	end
 	return BOT_ACTION_DESIRE_NONE
 end
+-- Lotus Orb's dispel on an ally: rooted, silenced or disarmed by an enemy, with an enemy hero near (a debuff with no
+-- enemy around is not worth the Lotus). A state the hero put on himself is not dispelled: Largo is disarmed for as long as
+-- Amphibian Rhapsody plays (game files: "He is disarmed"; live game 5282e6b 59:00: Lotus on himself, no enemy near),
+-- Mask of Madness silences its user, Fate's Edict disarms. Returns why (root / silence / disarm) or nil, and logs
+-- [SHy-ITEM] lotus-dispel once per cast.
+Usage.LOTUS_DISPEL_ENEMY_RADIUS = 1600
+function Usage.LotusDispelWhy(ally)
+	local why = nil
+	if ally:IsRooted() then
+		why = "root"
+	elseif ally:IsSilenced() and not ally:HasModifier("modifier_item_mask_of_madness_berserk") then
+		why = "silence"
+	elseif
+		ally:IsDisarmed()
+		and not ally:HasModifier("modifier_oracle_fates_edict")
+		and not ally:HasModifier("modifier_largo_amphibian_rhapsody_self")
+	then
+		why = "disarm"
+	end
+	if why == nil then
+		return nil
+	end
+	local enemies = Fu.GetNearbyHeroes(ally, Usage.LOTUS_DISPEL_ENEMY_RADIUS, true, BOT_MODE_NONE)
+	if enemies == nil or #enemies == 0 then
+		return nil
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-ITEM] t=%.0f %s lotus-dispel on=%s why=%s enemies=%d hp=%.2f",
+			DotaTime(),
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			(string.gsub(ally:GetUnitName(), "npc_dota_hero_", "")),
+			why,
+			#enemies,
+			Fu.GetHP(ally)
+		)
+	)
+	return why
+end
 Usage.ConsiderItemDesire["item_lotus_orb"] = function(item)
 	local castRange = 1000 + castRangeBonus
 	local castType = "unit"
@@ -5357,11 +5397,7 @@ Usage.ConsiderItemDesire["item_lotus_orb"] = function(item)
 				castReason = "反弹弹道"
 				return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 			end
-			if
-				ally:IsRooted()
-				or ally:IsSilenced() and not ally:HasModifier("modifier_item_mask_of_madness_berserk")
-				or ally:IsDisarmed() and not ally:HasModifier("modifier_oracle_fates_edict")
-			then
+			if Usage.LotusDispelWhy(ally) ~= nil then
 				hEffectTarget = ally
 				castReason = "驱散队友:" .. Fu.Chat.GetNormName(hEffectTarget)
 				return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
