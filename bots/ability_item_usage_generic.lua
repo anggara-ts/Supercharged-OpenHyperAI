@@ -13835,6 +13835,9 @@ function ItemUsageThink()
 	pcall(require(GetScriptDirectory() .. "/lib/systems/tp_cover").Tick, bot)
 	-- #510 Rupture / Minefield Sign: stand still when moving costs more ([SHy-HOLDSTILL]); before the watcher return.
 	pcall(require(GetScriptDirectory() .. "/lib/systems/hold_still").Tick, bot)
+	-- PR #327: step out of a lingering enemy ground area (Shrapnel, Freezing Field, Static Storm), any mode, after
+	-- the hold-still tick (its stand wins) ([SHy-AOE] step-out).
+	pcall(require(GetScriptDirectory() .. "/lib/systems/ground_aoe").Tick, bot)
 	if okWatcher and watcherHold then
 		PartEnd("watchers", tWatch)
 		_perfDone()

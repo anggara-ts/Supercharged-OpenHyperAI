@@ -861,8 +861,10 @@ end
 -- it keeps holding for FRONT_HOLD_SECONDS even if the numbers look good again (they flip as heroes walk in).
 -- s: creepsNear (allied lane creeps within the range of the tower), frontToTower (our lane front to the tower),
 -- towerHp, groupDps (our attack damage on the tower per second), towerDps (the tower's damage per second on this bot),
--- health (this bot's HP), stepOutSince (seconds since this bot's step-out on this tower, nil: none).
--- Returns "go" or "hold", and fallSecs (nil when the group does no damage). Choices, not game data.
+-- health (this bot's HP), stepOutSince (seconds since this bot's step-out on this tower, nil: none); and for a window
+-- (PushRules.TowerNoCreepWindowGo, checked after the step-out hold): windowLeft, windowDps, heroes, backdoor.
+-- Returns "go" or "hold", fallSecs (nil when the group does no damage) and "window" when the window let it go.
+-- Choices, not game data.
 PushRules.TOWER_NO_CREEP_CREEP_RANGE = 700
 PushRules.TOWER_NO_CREEP_FRONT_RANGE = 600
 PushRules.TOWER_NO_CREEP_FALL_SECONDS = 5
@@ -878,6 +880,10 @@ function PushRules.TowerNoCreepHold(s)
 	if s.stepOutSince ~= nil and s.stepOutSince <= PushRules.FRONT_HOLD_SECONDS then
 		return "hold", fallSecs
 	end
+	local windowGo, windowFall = PushRules.TowerNoCreepWindowGo(s)
+	if windowGo then
+		return "go", windowFall, "window"
+	end
 	if fallSecs ~= nil and fallSecs <= PushRules.TOWER_NO_CREEP_FALL_SECONDS then
 		local taken = (s.towerDps or 0) * fallSecs
 		if taken <= PushRules.TOWER_NO_CREEP_HP_SHARE * (s.health or 0) then
@@ -885,6 +891,96 @@ function PushRules.TowerNoCreepHold(s)
 		end
 	end
 	return "hold", fallSecs
+end
+
+-- The no-creep hold gives way to a big window (PR #327, live game 5037a70 63:19-63:27: four enemies dead for 60+ s,
+-- `window=59 dmg5s=2650`, and the group stood 2000 from Dire's 1152 HP mid T3 printing `groupDps=0 act=hold`: the
+-- group's damage was read only within 1600 of the tower, so a group out there never read any). The group goes in
+-- when its damage, after the backdoor protection, takes the tower within TOWER_NO_CREEP_WINDOW_SHARE of the window
+-- and the tower's hits, shared over the heroes, stay under TOWER_NO_CREEP_HP_SHARE of this bot's HP.
+-- s (besides TowerNoCreepHold's): windowLeft (seconds left in the advantage window on this lane, nil: none),
+-- windowDps (the heroes' attack damage on the tower per second, read wherever they stand), heroes (how many of ours
+-- that is), backdoor (the tower has backdoor protection: game data npc_units.txt gives `backdoor_protection` to the
+-- T2s and `backdoor_protection_in_base` to the T3s, T4s, barracks and Ancient, none to the T1s; with no creep of ours
+-- near, it is on).
+-- Backdoor protection (npc_abilities.txt, 2026-12-11): radius 900, activation_time 15, regen_rate 90; the tooltip
+-- says the structure "takes reduced damage" but no value is in the game data (unverified). TOWER_NO_CREEP_BACKDOOR_SHARE
+-- is the share of the heroes' damage that stays, read from #501's own measurement (live game 5282e6b 60:14: estimate
+-- 1964 per 5s, and the T4s lost 1201 HP in 19s with no creep at them: (1201 / 19 + 90) / (1964 / 5) = 0.39). That read
+-- also holds heroes who were not hitting, so it errs low (safe). TOWER_NO_CREEP_WINDOW_WALK: seconds to walk in (as
+-- TempoRules.BASE_FIRST_WALK). Share and walk are choices, not game data. Returns go, fallSecs (walk included; nil when
+-- not checked or the regen beats the damage).
+PushRules.TOWER_NO_CREEP_BACKDOOR_SHARE = 0.4
+PushRules.TOWER_NO_CREEP_BACKDOOR_REGEN = 90
+PushRules.TOWER_NO_CREEP_WINDOW_SHARE = 0.5
+PushRules.TOWER_NO_CREEP_WINDOW_WALK = 6
+function PushRules.TowerNoCreepWindowGo(s)
+	if s.windowLeft == nil or s.windowLeft <= 0 or (s.windowDps or 0) <= 0 then
+		return false, nil
+	end
+	local rate = s.windowDps
+	if s.backdoor then
+		rate = rate * PushRules.TOWER_NO_CREEP_BACKDOOR_SHARE - PushRules.TOWER_NO_CREEP_BACKDOOR_REGEN
+	end
+	if rate <= 0 then
+		return false, nil
+	end
+	local fallSecs = (s.towerHp or 0) / rate + PushRules.TOWER_NO_CREEP_WINDOW_WALK
+	if fallSecs > PushRules.TOWER_NO_CREEP_WINDOW_SHARE * s.windowLeft then
+		return false, fallSecs
+	end
+	local taken = (s.towerDps or 0) * fallSecs / math.max(1, s.heroes or 1)
+	return taken <= PushRules.TOWER_NO_CREEP_HP_SHARE * (s.health or 0), fallSecs
+end
+
+-- No creep of ours on the enemy high ground (maintainer, live game 5037a70 63:19: "if no ally creep in enemy high
+-- ground, get out of high ground instead of standing still. not waiting there"; "leave high ground, or move to nearby
+-- lane t3 if t2 already down and ally creep is there"). Is a held tower on the high ground? The T3s and T4s (the
+-- barracks and the Ancient are no towers: the no-creep hold never holds at them).
+function PushRules.IsHighGroundTowerName(name)
+	return type(name) == "string"
+		and (string.find(name, "tower3", 1, true) ~= nil or string.find(name, "tower4", 1, true) ~= nil)
+end
+-- Which lane's T3 the group moves to instead: another lane whose enemy T2 is down, whose T3 stands, and with our
+-- creeps within NO_CREEP_SWITCH_CREEP_RANGE of that T3; the nearest one (dist: from the held tower, straight line).
+-- lanes: [lane] = { t2Down =, t3Standing =, creeps = (ours near its T3), dist = }. Returns the lane or nil (leave).
+PushRules.NO_CREEP_SWITCH_CREEP_RANGE = 1500
+function PushRules.NoCreepSwitchLane(current, lanes)
+	local best, bestDist = nil, math.huge
+	for lane = 1, 3 do
+		local info = lanes ~= nil and lanes[lane] or nil
+		if
+			lane ~= current
+			and info ~= nil
+			and info.t2Down
+			and info.t3Standing
+			and (info.creeps or 0) > 0
+			and (info.dist or math.huge) < bestDist
+		then
+			best, bestDist = lane, info.dist or math.huge
+		end
+	end
+	return best
+end
+-- Where the group leaves the high ground to: down the lane it came from, LEAVE_HG_PAST past the T3's reach from the
+-- lane's T3 spot, toward our side of the lane. anchor: the T3 spot { x, y }; toward: a point of the lane on our side of
+-- it (GetLocationAlongLane); bot: { x, y }; reach: the T3's attack range. Returns x, y, done (the bot is already that
+-- far down the lane: it holds where it is). A choice, not game data: the T3 ramps are about 500 long.
+PushRules.LEAVE_HG_PAST = 600
+function PushRules.LeaveHighGroundPoint(anchor, toward, bot, reach)
+	local dx, dy = toward.x - anchor.x, toward.y - anchor.y
+	local length = math.sqrt(dx * dx + dy * dy)
+	if length < 1 then
+		return nil, nil, false
+	end
+	dx, dy = dx / length, dy / length
+	local away = (reach or PushRules.T3_REACH) + PushRules.LEAVE_HG_PAST
+	local x, y = anchor.x + dx * away, anchor.y + dy * away
+	local done = false
+	if bot ~= nil then
+		done = (bot.x - anchor.x) * dx + (bot.y - anchor.y) * dy >= away
+	end
+	return x, y, done
 end
 
 -- Finish hold (#12, game 072 10:11-10:38): once a tower can be finished (FinishTower: 2+ allies whose 5s damage beats

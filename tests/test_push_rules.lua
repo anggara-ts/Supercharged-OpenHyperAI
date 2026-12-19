@@ -1884,6 +1884,80 @@ T.test("tower with no creeps: hold unless it falls in 5s and the bot survives (l
 	T.eq((R.TowerNoCreepHold(s)), "go", "past FRONT_HOLD_SECONDS the numbers decide")
 end)
 
+T.test("tower with no creeps: a big window takes a backdoored tower (live game 5037a70 63:19-63:27)", function()
+	local R = rules()
+	-- t=3798-3804: four enemies dead for 60+ s, `window=59 dmg5s=2650`; the group 2000 from Dire's 1152 HP mid T3 read
+	-- `groupDps=0` and held. 530 dps x 0.4 - 90 regen = 122/s: 9.4 s + 6 s walk = 15.4 s, under half of 59 s.
+	local s = {
+		creepsNear = 0,
+		frontToTower = 1281,
+		towerHp = 1152,
+		groupDps = 0,
+		towerDps = 150,
+		health = 2000,
+		windowLeft = 59,
+		windowDps = 2650 / 5,
+		heroes = 4,
+		backdoor = true,
+	}
+	local verdict, fall, why = R.TowerNoCreepHold(s)
+	T.eq(verdict, "go", "the window takes the T3: go in")
+	T.eq(why, "window", "the window let it go")
+	T.near(fall, 1152 / (530 * 0.4 - 90) + 6, 0.01, "fallSecs with the walk")
+	-- The T4 at t=3795 (2600 HP, window 68): 21.3 + 6 = 27.3 s, under 34.
+	s.towerHp, s.windowLeft = 2600, 68
+	T.eq((R.TowerNoCreepHold(s)), "go", "a full T4 in a 68 s window: go")
+	s.windowLeft = 40
+	T.eq((R.TowerNoCreepHold(s)), "hold", "27.3 s is over half of a 40 s window: hold")
+	s.towerHp, s.windowLeft = 1152, nil
+	T.eq((R.TowerNoCreepHold(s)), "hold", "no window: the old rule (no damage read: hold)")
+	s.windowLeft, s.windowDps = 59, 200
+	T.eq((R.TowerNoCreepHold(s)), "hold", "200 x 0.4 = 80 is under the 90 regen: never falls, hold")
+	s.backdoor = true
+	s.windowDps, s.stepOutSince = 530, 3
+	T.eq((R.TowerNoCreepHold(s)), "hold", "a step-out 3 s ago still holds first")
+	s.stepOutSince, s.health = nil, 300
+	T.eq((R.TowerNoCreepHold(s)), "hold", "150 x 15.4 s over 4 heroes = 579 is over 60% of 300 HP: hold")
+	local go = R.TowerNoCreepWindowGo({ windowLeft = 59, windowDps = 200, towerHp = 1152, health = 1600, heroes = 4 })
+	T.ok(go, "a T1 (no backdoor): the full 200 dps, 5.8 + 6 s: go")
+end)
+
+T.test("high ground with no creeps: switch to another lane's T3 with our creeps, else leave", function()
+	local R = rules()
+	T.ok(R.IsHighGroundTowerName("npc_dota_badguys_tower3_mid"), "T3")
+	T.ok(R.IsHighGroundTowerName("npc_dota_badguys_tower4"), "T4")
+	T.ok(not R.IsHighGroundTowerName("npc_dota_badguys_tower2_mid"), "T2 is not")
+	local lanes = {
+		{ t2Down = true, t3Standing = true, creeps = 1, dist = 4200 },
+		{ t2Down = true, t3Standing = true, creeps = 0, dist = 0 },
+		{ t2Down = true, t3Standing = true, creeps = 1, dist = 3100 },
+	}
+	T.eq(R.NoCreepSwitchLane(2, lanes), 3, "the nearest T3 with our creeps")
+	lanes[3].t2Down = false
+	T.eq(R.NoCreepSwitchLane(2, lanes), 1, "a lane with its T2 standing does not count")
+	lanes[1].creeps = 0
+	T.eq(R.NoCreepSwitchLane(2, lanes), nil, "no creeps at another T3: leave")
+	lanes[1].creeps, lanes[1].t3Standing = 1, false
+	T.eq(R.NoCreepSwitchLane(2, lanes), nil, "a fallen T3 is no target")
+	lanes[2].creeps = 1
+	T.eq(R.NoCreepSwitchLane(2, lanes), nil, "never the held lane itself")
+end)
+
+T.test("high ground with no creeps: the leave point is down the lane past the T3's reach", function()
+	local R = rules()
+	-- Dire mid T3 spot (4024, 3445), the mid lane toward Radiant to the south-west.
+	local anchor = { x = 4024, y = 3445 }
+	local toward = { x = 2524, y = 1945 }
+	local x, y, done = R.LeaveHighGroundPoint(anchor, toward, { x = 4300, y = 3600 }, 700)
+	local dist = math.sqrt((x - anchor.x) ^ 2 + (y - anchor.y) ^ 2)
+	T.near(dist, 700 + R.LEAVE_HG_PAST, 0.01, "reach + 600 from the spot")
+	T.ok(x < anchor.x and y < anchor.y, "toward our side")
+	T.ok(not done, "a bot on the high ground still walks")
+	local _, _, below = R.LeaveHighGroundPoint(anchor, toward, { x = 2900, y = 2300 }, 700)
+	T.ok(below, "a bot already 1600 down the lane holds there")
+	T.eq((R.LeaveHighGroundPoint(anchor, anchor, nil, 700)), nil, "no direction: nil")
+end)
+
 T.test("gather act: the creep hit last stays the target when its creep turns away (game 107 fix A.4)", function()
 	local R = rules()
 	-- Game 107 19:22: Dark Willow `act=creeps why=hit attackers=1`, then the creep turned to our wave.

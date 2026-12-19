@@ -402,6 +402,11 @@ function OhaCastGuard(bot)
 	if holdStill ~= nil and holdStill.untilAt ~= nil and DotaTime() < holdStill.untilAt then
 		return true
 	end
+	-- Stepping out of an enemy ground area (PR #327, bots/lib/systems/ground_aoe.lua): no mode walks it back in meanwhile.
+	local aoeStep = bot._aoeStep
+	if aoeStep ~= nil and aoeStep.untilAt ~= nil and DotaTime() < aoeStep.untilAt then
+		return true
+	end
 	return bot:IsCastingAbility() or bot:IsChanneling()
 end
 function SafeCall(fn, fallback, name)

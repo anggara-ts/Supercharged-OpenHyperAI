@@ -6680,7 +6680,10 @@ end
 -- Called where the push would approach a tower (not in attack range yet). Returns true when it gave an order: a bot
 -- inside the reach + HELD_TOWER_MARGIN walks out (Push.StepOutPick), else it stands. Resumes when allied creeps are
 -- within TOWER_NO_CREEP_CREEP_RANGE of the tower or our lane front is within TOWER_NO_CREEP_FRONT_RANGE of it.
--- Line (once per 3s per bot): [SHy-PUSH] tower-no-creep-hold tower= towerHp= groupDps= fallSecs= front= act=out|hold.
+-- Line (once per 3s per bot, and on a change of act): [SHy-PUSH] tower-no-creep-hold tower= towerHp= groupDps=
+-- fallSecs= front= act=out|hold|leave-hg ramp= to=|switch-lane lane= tower=; act=go why=window window= windowDps=
+-- heroes= fallSecs= when a window lets the group in (PR #327, live game 5037a70 63:19). On the enemy high ground (a T3
+-- or T4) a bot out of reach no longer stands: Push.NoCreepLeaveHighGround.
 function Push.TowerNoCreepHoldThink(bot, lane, tower)
 	if not Push.IsBuildingStanding(tower) or not tower:IsTower() or Fu.IsMeepoClone(bot) then
 		return false
@@ -6718,7 +6721,14 @@ function Push.TowerNoCreepHoldThink(bot, lane, tower)
 	end)
 	local now = DotaTime()
 	local own = bot._stepOutFrontHold
-	local verdict, fallSecs = PushRules.TowerNoCreepHold({
+	-- A window on this lane: the heroes' damage wherever they stand (Push.NoCreepWindowDps), the backdoor applied.
+	local windowOnLane, windowLeft = Push.AdvantageWindowOnLane(lane)
+	local windowDps, windowHeroes = 0, 0
+	if windowOnLane and windowLeft ~= nil then
+		windowDps, windowHeroes = Push.NoCreepWindowDps(tower)
+	end
+	local towerName = tower:GetUnitName()
+	local verdict, fallSecs, goWhy = PushRules.TowerNoCreepHold({
 		creepsNear = creepsNear,
 		frontToTower = frontToTower,
 		towerHp = tower:GetHealth(),
@@ -6726,12 +6736,36 @@ function Push.TowerNoCreepHoldThink(bot, lane, tower)
 		towerDps = okDps and towerDps or 0,
 		health = bot:GetHealth(),
 		stepOutSince = (own ~= nil and own.tower == tower) and now - own.at or nil,
+		windowLeft = windowOnLane and windowLeft or nil,
+		windowDps = windowDps,
+		heroes = windowHeroes,
+		backdoor = string.find(towerName, "tower1", 1, true) == nil,
 	})
 	if verdict ~= "hold" then
+		-- The window let the group in (PushRules.TowerNoCreepWindowGo). Once per 3s per bot.
+		if goWhy == "window" and now >= (bot._noCreepHoldLogAt or -999) then
+			bot._noCreepHoldLogAt = now + 3
+			bot._noCreepHoldLogAct = "go"
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s tower-no-creep-hold tower=%s towerHp=%d act=go why=window window=%.0f windowDps=%d heroes=%d fallSecs=%s",
+					now,
+					ShortHeroName(bot),
+					(string.gsub(towerName, "npc_dota_", "")),
+					tower:GetHealth(),
+					windowLeft or 0,
+					math.floor(windowDps),
+					windowHeroes,
+					fallSecs ~= nil and string.format("%.1f", fallSecs) or "-"
+				)
+			)
+		end
 		return false
 	end
 	local reach = TowerReach(bot, tower)
 	local act = "hold"
+	local extra = ""
 	if GetUnitToUnitDistance(bot, tower) < reach + PushRules.STEP_OUT_PAST_REACH - 50 then
 		act = "out"
 		local x, y = Push.StepOutPick(bot, tower, nil, lane)
@@ -6742,15 +6776,21 @@ function Push.TowerNoCreepHoldThink(bot, lane, tower)
 				Fu.AdjustLocationWithOffsetTowardsFountain(towerLoc, reach + PushRules.STEP_OUT_PAST_REACH)
 			)
 		end
+	elseif PushRules.IsHighGroundTowerName(towerName) then
+		-- No creep of ours on the enemy high ground: no waiting there (maintainer, live game 5037a70 63:19). Another
+		-- lane's T3 with our creeps at it (its T2 down), else down the nearest ramp (Push.NoCreepLeaveHighGround).
+		act, extra = Push.NoCreepLeaveHighGround(bot, lane, tower)
 	else
 		bot:Action_MoveToLocation(bot:GetLocation())
 	end
-	if now >= (bot._noCreepHoldLogAt or -999) then
+	-- A change of act prints at once (the leave and the switch start), else once per 3s.
+	if now >= (bot._noCreepHoldLogAt or -999) or act ~= bot._noCreepHoldLogAct then
 		bot._noCreepHoldLogAt = now + 3
+		bot._noCreepHoldLogAct = act
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s tower-no-creep-hold tower=%s towerHp=%d groupDps=%d fallSecs=%s front=%d act=%s",
+				"[SHy-PUSH] t=%.0f %s tower-no-creep-hold tower=%s towerHp=%d groupDps=%d fallSecs=%s front=%d act=%s%s",
 				now,
 				ShortHeroName(bot),
 				(string.gsub(tower:GetUnitName(), "npc_dota_", "")),
@@ -6758,11 +6798,182 @@ function Push.TowerNoCreepHoldThink(bot, lane, tower)
 				groupDps,
 				fallSecs ~= nil and string.format("%.1f", fallSecs) or "-",
 				frontToTower == math.huge and -1 or math.floor(frontToTower),
-				act
+				act,
+				extra
 			)
 		)
 	end
 	return true
+end
+-- The heroes' attack damage per second on a tower, read wherever they stand (PushRules.TowerNoCreepWindowGo): each
+-- alive member of the team within NO_CREEP_WINDOW_RADIUS of it, one attack after the tower's armor (the engine's
+-- GetActualIncomingDamage, else the Dota armor formula as Push.TowerLastHitDamage) over its seconds per attack
+-- (TempoRules.HeroBuildingDmg5s). Once per NO_CREEP_WINDOW_GAP seconds per team and tower. Returns dps, heroes.
+Push.NO_CREEP_WINDOW_RADIUS = 3000
+Push.NO_CREEP_WINDOW_GAP = 0.5
+Push.noCreepWindowDpsCache = {}
+function Push.NoCreepWindowDps(tower)
+	local team = GetTeam()
+	local now = DotaTime()
+	local cache = Push.noCreepWindowDpsCache[team]
+	if cache ~= nil and cache.tower == tower and now - cache.at < Push.NO_CREEP_WINDOW_GAP then
+		return cache.dps, cache.heroes
+	end
+	local hits = {}
+	for i = 1, 5 do
+		local member = GetTeamMember(i)
+		if
+			member ~= nil
+			and member:IsAlive()
+			and not member:IsIllusion()
+			and GetUnitToUnitDistance(member, tower) <= Push.NO_CREEP_WINDOW_RADIUS
+		then
+			local ok, perHit = pcall(function()
+				local raw = member:GetAttackDamage() or 0
+				local reduced = tower:GetActualIncomingDamage(raw, DAMAGE_TYPE_PHYSICAL)
+				if type(reduced) ~= "number" or reduced <= 0 then
+					local armor = tower:GetArmor() or 0
+					reduced = raw * (1 - 0.06 * armor / (1 + 0.06 * math.abs(armor)))
+				end
+				return reduced
+			end)
+			if ok and type(perHit) == "number" and perHit > 0 then
+				hits[#hits + 1] = { damage = perHit, secondsPerAttack = member:GetSecondsPerAttack() or 1 }
+			end
+		end
+	end
+	local dps = TempoRules.HeroBuildingDmg5s(hits) / 5
+	Push.noCreepWindowDpsCache[team] = { at = now, tower = tower, dps = dps, heroes = #hits }
+	return dps, #hits
+end
+-- The other lanes for a high-ground no-creep hold (PushRules.NoCreepSwitchLane): per lane 1..3 { t2Down, t3Standing,
+-- creeps (ours within NO_CREEP_SWITCH_CREEP_RANGE of its T3), dist (from `from`, straight line), t3 }. Once per
+-- NO_CREEP_SWITCH_GAP seconds per team (the distances from the first caller's held tower).
+Push.NO_CREEP_SWITCH_GAP = 1
+Push.noCreepSwitchCache = {}
+function Push.NoCreepSwitchLanes(from)
+	local team = GetTeam()
+	local now = DotaTime()
+	local cache = Push.noCreepSwitchCache[team]
+	if cache ~= nil and now - cache.at < Push.NO_CREEP_SWITCH_GAP then
+		return cache.lanes
+	end
+	local enemy = GetOpposingTeam()
+	local lanes = {}
+	local range = PushRules.NO_CREEP_SWITCH_CREEP_RANGE
+	local creeps = GetUnitList(UnitType.AlliedCreeps) or {}
+	for lane, ids in ipairs({
+		{ Tower.Top2, Tower.Top3 },
+		{ Tower.Mid2, Tower.Mid3 },
+		{ Tower.Bot2, Tower.Bot3 },
+	}) do
+		local t3 = GetTower(enemy, ids[2])
+		local info = { t2Down = not Push.IsBuildingStanding(GetTower(enemy, ids[1])), t3Standing = false, creeps = 0 }
+		if Push.IsBuildingStanding(t3) then
+			info.t3Standing, info.t3 = true, t3
+			local t3Loc = t3:GetLocation()
+			info.dist = from ~= nil and getLocationToLocationDistance(from, t3Loc) or 0
+			if info.t2Down then
+				for _, creep in ipairs(creeps) do
+					if
+						creep ~= nil
+						and not creep:IsNull()
+						and creep:IsAlive()
+						and creep:IsCreep()
+						and GetUnitToLocationDistance(creep, t3Loc) <= range
+					then
+						info.creeps = 1
+						break
+					end
+				end
+			end
+		end
+		lanes[lane] = info
+	end
+	Push.noCreepSwitchCache[team] = { at = now, lanes = lanes }
+	return lanes
+end
+-- High-ground no-creep hold (maintainer, live game 5037a70 63:19: "leave high ground, or move to nearby lane t3 if t2
+-- already down and ally creep is there"). Gives this bot its order and returns act, extra for the hold's line:
+--   switch-lane  another lane's T3 with our creeps at it (PushRules.NoCreepSwitchLane): in a window on this lane the
+--                window's lane and target become that lane and T3 (every pusher follows); this bot walks out of the T3's
+--                reach + 200, or attacks it once our creeps are at it (TOWER_NO_CREEP_CREEP_RANGE) and it is in range;
+--   leave-hg     down the ramp nearest the bot (the lane's T3 spot, Push.EnemyT3Info) to
+--                PushRules.LeaveHighGroundPoint; a bot already that far down holds there (act=hold).
+function Push.NoCreepLeaveHighGround(bot, lane, tower)
+	local lanes = Push.NoCreepSwitchLanes(tower:GetLocation())
+	local switchLane = PushRules.NoCreepSwitchLane(lane, lanes)
+	if switchLane ~= nil then
+		local t3 = lanes[switchLane].t3
+		local adv = advantageByTeam[GetTeam()]
+		if adv ~= nil and adv.lane == lane and Push.AdvantageActive(GetTeam()) then
+			adv.lane, adv.laneTarget, adv.baseFirstTarget = switchLane, t3, nil
+		end
+		local t3Loc = t3:GetLocation()
+		local attackRange = bot:GetAttackRange()
+		local creepsAt = false
+		for _, creep in ipairs(GetUnitList(UnitType.AlliedCreeps) or {}) do
+			if
+				creep ~= nil
+				and not creep:IsNull()
+				and creep:IsAlive()
+				and creep:IsCreep()
+				and GetUnitToLocationDistance(creep, t3Loc) <= PushRules.TOWER_NO_CREEP_CREEP_RANGE
+			then
+				creepsAt = true
+				break
+			end
+		end
+		if creepsAt and GetUnitToUnitDistance(bot, t3) <= attackRange + 150 then
+			bot:Action_AttackUnit(t3, true)
+		elseif creepsAt then
+			bot:Action_MoveToLocation(Fu.AdjustLocationWithOffsetTowardsFountain(t3Loc, attackRange))
+		else
+			bot:Action_MoveToLocation(
+				Fu.AdjustLocationWithOffsetTowardsFountain(t3Loc, TowerReach(bot, t3) + PushRules.STEP_OUT_PAST_REACH)
+			)
+		end
+		return "switch-lane",
+			string.format(" lane=%d tower=%s", switchLane, (string.gsub(t3:GetUnitName(), "npc_dota_", "")))
+	end
+	-- The ramp nearest the bot: the lane T3 spot closest to it.
+	local spots = Push.EnemyT3Info()
+	local rampLane, rampSpot, rampDist = nil, nil, math.huge
+	for laneId, info in pairs(spots or {}) do
+		if info.spot ~= nil then
+			local dist = GetUnitToLocationDistance(bot, Vector(info.spot.x, info.spot.y, 0))
+			if dist < rampDist then
+				rampLane, rampSpot, rampDist = laneId, info.spot, dist
+			end
+		end
+	end
+	local fountain = Fu.GetTeamFountain()
+	if rampSpot == nil or fountain == nil then
+		bot:Action_MoveToLocation(Fu.AdjustLocationWithOffsetTowardsFountain(tower:GetLocation(), 1600))
+		return "leave-hg", " ramp=-"
+	end
+	-- Our side of that lane: the lane point 0.1 either side of the spot that is nearer our fountain.
+	local spotVec = Vector(rampSpot.x, rampSpot.y, 0)
+	local okAmount, along = pcall(GetAmountAlongLane, rampLane, spotVec)
+	local amount = okAmount and type(along) == "table" and along.amount or 0.5
+	local lower = GetLocationAlongLane(rampLane, math.max(0, amount - 0.1))
+	local upper = GetLocationAlongLane(rampLane, math.min(1, amount + 0.1))
+	local toward = getLocationToLocationDistance(lower, fountain) <= getLocationToLocationDistance(upper, fountain)
+			and lower
+		or upper
+	local botLoc = bot:GetLocation()
+	local x, y, done = PushRules.LeaveHighGroundPoint(
+		rampSpot,
+		{ x = toward.x, y = toward.y },
+		{ x = botLoc.x, y = botLoc.y },
+		PushRules.T3_REACH
+	)
+	if done or x == nil then
+		bot:Action_MoveToLocation(botLoc)
+		return "hold", string.format(" ramp=%d", rampLane)
+	end
+	bot:Action_MoveToLocation(Vector(x, y, botLoc.z))
+	return "leave-hg", string.format(" ramp=%d to=%d,%d", rampLane, math.floor(x), math.floor(y))
 end
 -- The last tower step-out per team (#324): { at =, lane =, tower = }; a bot's own is bot._stepOutFrontHold (with x, y).
 Push.stepOutFrontByTeam = {}
