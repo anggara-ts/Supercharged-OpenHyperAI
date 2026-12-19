@@ -183,4 +183,31 @@ function DodgeRules.TrackingSpeed(measured, abilitySpeed)
 	return DodgeRules.DEFAULT_SPEED, "default"
 end
 
+-- DOTA_UNIT_TARGET_TEAM_FRIENDLY (the game's enum value 1; the global may be nil in the bot VM, see rubick.lua).
+DodgeRules.TARGET_TEAM_FRIENDLY = 1
+-- Live game 213, t=946 and t=1279: Puck spent Phase Shift on her ally Io's Tether
+-- (`[SHy-PUCK] phase dodge spell=wisp_tether ... why=dodge-projectile`): the projectile had no caster, and a
+-- projectile without a caster passed the "enemy caster" filter. Tether is AbilityUnitTargetTeam
+-- DOTA_UNIT_TARGET_TEAM_FRIENDLY (local/game-data/2026-12-11/scripts/npc/heroes/npc_dota_hero_wisp.txt), so it can
+-- only ever fly at an ally of its caster. Is a tracking projectile a friendly spell, not a threat? Returns
+-- true, by ("target-team" | "caster" | "name"), else false.
+--   targetTeam  the ability's GetTargetTeam() (nil or 0: unknown). Only exactly FRIENDLY counts: BOTH (3) spells
+--               such as Mist Coil can be cast by an enemy at us.
+--   casterTeam  the caster's team (the projectile's caster, else the ability's GetCaster()), nil when unknown
+--   unitTeam    the team of the unit the projectile flies at
+--   allyByName  the spell is on the ally-only name list (Skill.sAllyUnitAbilityIndex), the fallback when the API
+--               answers neither (whether GetTargetTeam / GetCaster answer on a projectile's ability is unverified)
+function DodgeRules.FriendlySpellProjectile(targetTeam, casterTeam, unitTeam, allyByName)
+	if targetTeam == DodgeRules.TARGET_TEAM_FRIENDLY then
+		return true, "target-team"
+	end
+	if casterTeam ~= nil and unitTeam ~= nil and casterTeam == unitTeam then
+		return true, "caster"
+	end
+	if allyByName == true then
+		return true, "name"
+	end
+	return false
+end
+
 return DodgeRules

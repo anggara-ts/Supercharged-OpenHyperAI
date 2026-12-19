@@ -132,3 +132,23 @@ T.test("dodge rules: which tool answers which skillshot, and when it is worth it
 		T.ok(spec.radius > 0 and spec.speed > 0 and spec.range > 0 and type(spec.why) == "string", name)
 	end
 end)
+
+T.test("dodge rules: a friendly spell's projectile is not a threat (live game 213, Io's Tether)", function()
+	local R = rules()
+	-- Tether: AbilityUnitTargetTeam DOTA_UNIT_TARGET_TEAM_FRIENDLY (local/game-data/2026-12-11 npc_dota_hero_wisp.txt)
+	T.eq(R.FriendlySpellProjectile(1, nil, TEAM_RADIANT, false), true, "allies-only spell, no caster: skipped")
+	T.eq(select(2, R.FriendlySpellProjectile(1, nil, TEAM_RADIANT, false)), "target-team", "by=target-team")
+	-- an enemy spell (ENEMY = 2) with no caster known: kept
+	T.eq(R.FriendlySpellProjectile(2, nil, TEAM_RADIANT, false), false, "enemy spell, no caster: kept")
+	-- BOTH (3, e.g. Mist Coil): decided by the caster's team
+	T.eq(R.FriendlySpellProjectile(3, TEAM_DIRE, TEAM_RADIANT, false), false, "both, enemy caster: kept")
+	local friendly, by = R.FriendlySpellProjectile(3, TEAM_RADIANT, TEAM_RADIANT, false)
+	T.eq(friendly, true, "both, ally caster: skipped")
+	T.eq(by, "caster", "by=caster")
+	-- the API answers nothing: the ally-only name list decides
+	friendly, by = R.FriendlySpellProjectile(nil, nil, TEAM_RADIANT, true)
+	T.eq(friendly, true, "no API answer, ally-only name: skipped")
+	T.eq(by, "name", "by=name")
+	T.eq(R.FriendlySpellProjectile(nil, nil, TEAM_RADIANT, false), false, "nothing known: kept")
+	T.eq(R.FriendlySpellProjectile(0, nil, nil, false), false, "target team 0, no teams: kept")
+end)

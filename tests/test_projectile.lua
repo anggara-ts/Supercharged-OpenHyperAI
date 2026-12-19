@@ -421,3 +421,57 @@ T.test("[SHy-DODGE]: too-late only on first sight; reader errors print [SHy-ERRO
 	T.eq(Usage.TimedTrackingProjectile(euls, bot, throwing, 2000), nil, "tracking error: no dodge")
 	T.ok(string.find(Stub.printed[2] or "", "dodge tracking", 1, true), Stub.printed[2])
 end)
+
+T.test("projectile finders: an ally's Tether without a caster is not a threat (live game 213, t=1279)", function()
+	local Fu, bot, enemy, ally = load()
+	Stub.time = 1279
+	-- game 213: Puck shifted on ally Io's Tether; the projectile had no caster, so the enemy-caster filter passed it
+	local tether = projectileAt(bot, 300, nil, nil)
+	tether.ability = Stub.newAbility("wisp_tether", ally, false)
+	tether.ability._targetTeam = 1
+	incoming(bot, { tether })
+	Stub.printed = {}
+	T.eq(Fu.FindUnitTargetProjectileIncoming(bot, 1200), nil, "tether: FindUnitTargetProjectileIncoming")
+	T.eq(Fu.IsUnitTargetProjectileIncoming(bot, 1200), false, "tether: IsUnitTargetProjectileIncoming")
+	T.eq(Fu.FindProjectileIncoming(bot, 1200), nil, "tether: FindProjectileIncoming")
+	T.eq(Fu.FindNotAttackProjectileIncoming(bot, 1200), nil, "tether: FindNotAttackProjectileIncoming")
+	T.eq(Fu.FindUnitTargetProjectileThreat(bot, 1200, 1), nil, "tether: no dodge threat for Phase Shift")
+	local line = Stub.printed[1] or ""
+	T.ok(string.find(line, "dodge-skip why=ally-spell spell=wisp_tether target=self by=target-team", 1, true), line)
+	T.eq(#Stub.printed, 1, "one skip line per 5s")
+	-- no target team from the API, but the ability's caster is an ally: skipped (by=caster)
+	local coil = projectileAt(bot, 300, nil, nil)
+	coil.ability = Stub.newAbility("abaddon_death_coil", ally, false)
+	incoming(bot, { coil })
+	T.eq(Fu.FindUnitTargetProjectileIncoming(bot, 1200), nil, "no caster, the ability's caster is an ally: skipped")
+	-- the ability's caster is an enemy: kept
+	local bolt = projectileAt(bot, 300, nil, nil)
+	bolt.ability = Stub.newAbility("sven_storm_bolt", enemy, false)
+	incoming(bot, { bolt })
+	T.eq(Fu.FindUnitTargetProjectileIncoming(bot, 1200), bolt, "no caster, the ability's caster is an enemy: kept")
+	T.eq(Fu.FindProjectileIncoming(bot, 1200), bolt, "enemy bolt: FindProjectileIncoming")
+	-- a handle without GetTargetTeam / GetCaster: kept, no error
+	local bare = projectileAt(bot, 300, nil, nil)
+	bare.ability = {
+		GetName = function()
+			return "sven_storm_bolt"
+		end,
+		GetBehavior = function()
+			return 0
+		end,
+	}
+	incoming(bot, { bare })
+	T.eq(Fu.FindUnitTargetProjectileIncoming(bot, 1200), bare, "bare handle: kept")
+	-- the ally-only name list is the fallback when the API answers nothing
+	local bareTether = projectileAt(bot, 300, nil, nil)
+	bareTether.ability = {
+		GetName = function()
+			return "wisp_tether"
+		end,
+		GetBehavior = function()
+			return 0
+		end,
+	}
+	incoming(bot, { bareTether })
+	T.eq(Fu.FindUnitTargetProjectileIncoming(bot, 1200), nil, "bare tether handle: skipped by name")
+end)

@@ -1,5 +1,8 @@
 -- Shared helper: projectile.
 local function installProjectile(Fu)
+	-- Projectile timing for the dodge items (#134). Pure math in bots/lib/systems/dodge_rules.lua.
+	local DodgeRules = require(GetScriptDirectory() .. "/lib/systems/dodge_rules")
+	Fu.DodgeRules = DodgeRules
 	function Fu.IsAllyUnitSpell(abilityName)
 		return Fu.Skill["sAllyUnitAbilityIndex"][abilityName] == true
 	end
@@ -91,6 +94,7 @@ local function installProjectile(Fu)
 				and (projectile.caster == nil or projectile.caster:GetTeam() ~= GetTeam())
 				and (projectile.ability ~= nil and not Fu.IsOnlyProjectileSpell(projectile.ability:GetName()) and (projectile.ability:GetName() ~= "medusa_mystic_snake" or projectile.caster == nil or projectile.caster:GetUnitName() == "npc_dota_hero_medusa"))
 				and not Fu.IsEndedChargeProjectile(unit, projectile)
+				and not Fu.IsFriendlySpellProjectile(unit, projectile)
 				and (accept == nil or accept(projectile))
 			then
 				return projectile
@@ -110,6 +114,66 @@ local function installProjectile(Fu)
 	function Fu.IsAttackModifierProjectile(abilityName)
 		return Fu.AttackModifierProjectiles[abilityName] == true
 	end
+	-- One API read on a handle, nil when the handle lacks the method or the call errors (pcall: whether a
+	-- projectile's ability answers GetTargetTeam / GetCaster in game is unverified).
+	local function safeCall(handle, method)
+		local kind = type(handle)
+		if kind ~= "table" and kind ~= "userdata" or handle[method] == nil then
+			return nil
+		end
+		local ok, value = pcall(handle[method], handle)
+		if ok then
+			return value
+		end
+		return nil
+	end
+	-- Live game 213 (t=946, t=1279): a projectile from a friendly spell (ally Io's Tether) without a caster passed the
+	-- finders' "enemy caster" filter, and Puck spent Phase Shift on it. True when DodgeRules.FriendlySpellProjectile
+	-- says the projectile at `unit` is a friendly spell: the ability targets allies only, its caster (the
+	-- projectile's, else the ability's GetCaster()) is on the unit's team, or the name is on the ally-only list.
+	-- [SHy-DODGE] t= <reader> dodge-skip why=ally-spell spell= target= by=target-team|caster|name (the reading bot,
+	-- at most every 5s).
+	function Fu.IsFriendlySpellProjectile(unit, projectile)
+		local ability = projectile.ability
+		if ability == nil then
+			return false
+		end
+		local name = safeCall(ability, "GetName")
+		local caster = projectile.caster
+		if caster == nil then
+			caster = safeCall(ability, "GetCaster")
+		end
+		local casterTeam = nil
+		if caster ~= nil and safeCall(caster, "IsNull") ~= true then
+			casterTeam = safeCall(caster, "GetTeam")
+		end
+		local friendly, by = DodgeRules.FriendlySpellProjectile(
+			safeCall(ability, "GetTargetTeam"),
+			casterTeam,
+			safeCall(unit, "GetTeam"),
+			name ~= nil and Fu.IsAllyUnitSpell(name)
+		)
+		if not friendly then
+			return false
+		end
+		local reader = GetBot()
+		local now = DotaTime()
+		if reader ~= nil and (reader._friendlySpellSkipLogAt == nil or now >= reader._friendlySpellSkipLogAt) then
+			reader._friendlySpellSkipLogAt = now + 5
+			print(
+				string.format(
+					"[SHy-DODGE] t=%.0f %s dodge-skip why=ally-spell spell=%s target=%s by=%s",
+					now,
+					(string.gsub(reader:GetUnitName(), "npc_dota_hero_", "")),
+					tostring(name),
+					unit == reader and "self"
+						or (string.gsub(tostring(safeCall(unit, "GetUnitName")), "npc_dota_hero_", "")),
+					by
+				)
+			)
+		end
+		return true
+	end
 	function Fu.IsUnitTargetProjectileIncoming(unit, range)
 		return Fu.FindUnitTargetProjectileIncoming(unit, range) ~= nil
 	end
@@ -126,6 +190,7 @@ local function installProjectile(Fu)
 					projectile.ability:GetName()
 				))
 				and not Fu.IsEndedChargeProjectile(unit, projectile)
+				and not Fu.IsFriendlySpellProjectile(unit, projectile)
 				and (accept == nil or accept(projectile))
 			then
 				return projectile
@@ -324,6 +389,7 @@ local function installProjectile(Fu)
 				and GetUnitToLocationDistance(unit, projectile.location) < range
 				and (projectile.caster == nil or projectile.caster:GetTeam() ~= unit:GetTeam())
 				and (projectile.ability ~= nil and (projectile.ability:GetName() ~= "medusa_mystic_snake" or projectile.caster == nil or projectile.caster:GetUnitName() == "npc_dota_hero_medusa"))
+				and not Fu.IsFriendlySpellProjectile(unit, projectile)
 				and (accept == nil or accept(projectile))
 			then
 				return projectile
@@ -332,9 +398,6 @@ local function installProjectile(Fu)
 		return nil
 	end
 
-	-- Projectile timing for the dodge items (#134). Pure math in bots/lib/systems/dodge_rules.lua.
-	local DodgeRules = require(GetScriptDirectory() .. "/lib/systems/dodge_rules")
-	Fu.DodgeRules = DodgeRules
 	-- [SHy-API] (#134): the fields a projectile table really has (the docs and this API differ), once per script
 	-- VM and kind, e.g. "location=userdata ability=table velocity=userdata radius=number".
 	local fieldsLogged = {}

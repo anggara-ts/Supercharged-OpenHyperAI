@@ -323,6 +323,10 @@ end
 function AbilityImpl:GetCaster()
 	return self._caster
 end
+-- AbilityUnitTargetTeam (0 unless a test sets _targetTeam; 1 = DOTA_UNIT_TARGET_TEAM_FRIENDLY).
+function AbilityImpl:GetTargetTeam()
+	return self._targetTeam or 0
+end
 function AbilityImpl:IsTalent()
 	return string.find(self._name, "^special_bonus") ~= nil
 end
