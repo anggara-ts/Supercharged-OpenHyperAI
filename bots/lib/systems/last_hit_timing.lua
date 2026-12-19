@@ -822,6 +822,13 @@ function X.IsTiming(bot)
 	return st ~= nil and (st.phase == "hold" or st.phase == "windup" or st.phase == "decided")
 end
 
+-- For a spell cast: the timed swing is winding up or its release is decided, so a cast order now would cancel it (#36,
+-- Puck's lane Orb). A "hold" (waiting for the creep's HP) is not a swing.
+function X.Swinging(bot)
+	local st = bot._lhTiming
+	return st ~= nil and (st.phase == "windup" or st.phase == "decided")
+end
+
 -- A swing whose release is decided ([SHy-LH] release) and has not launched yet (#71, game 110 fix): TA 4:21 and Sniper
 -- 6:03 printed release, then the next laning Think's pick no longer returned that creep (walk-skip why=too-late: the
 -- pick counts a fresh walk and wind-up), so nothing re-armed it, Tick dropped the state and the wave-won engage's

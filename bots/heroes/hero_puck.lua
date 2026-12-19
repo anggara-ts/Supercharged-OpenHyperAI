@@ -7,6 +7,9 @@ local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
 local EscapeRules = require(GetScriptDirectory() .. "/lib/systems/escape_rules")
 local DodgeRules = require(GetScriptDirectory() .. "/lib/systems/dodge_rules")
 local OrbPath = require(GetScriptDirectory() .. "/lib/systems/orb_path_rules")
+local OrbLastHit = require(GetScriptDirectory() .. "/lib/systems/orb_lasthit_rules")
+local LastHitRules = require(GetScriptDirectory() .. "/lib/systems/last_hit_rules")
+local LastHitTiming = require(GetScriptDirectory() .. "/lib/systems/last_hit_timing")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -2020,6 +2023,7 @@ end
 function X.SkillsComplement()
 	pcall(X.SampleHp)
 	pcall(X.TrackOrbPath)
+	pcall(X.CheckOrbLastHitResult)
 	-- The escape-low Rift goes out here, before a Phase Shift wait returns and never reaches ConsiderWaningRift
 	-- (game 092: rift-low why=lapsed orders=0).
 	local okRift, riftOrdered = pcall(X.LowRiftTick)
@@ -2268,7 +2272,13 @@ function X.SkillsComplement()
 	if illusoryOrbDesire > 0 then
 		-- Bots can't make the orb fly straight: no alt-cast, and neither a full-range aim nor facing the point first
 		-- changed the curve (games 044-045, discussion #50). Aim at the target point; the path probe measures it.
+		-- The last-hit Orb aims far along its line (OrbLastHit.AIM_DIST): the probe's lines since then say the Orb
+		-- strays less the farther it is aimed.
 		X.NoteOrbCast(illusoryOrbLocation, X.orbWhy)
+		if X.orbWhy == "lasthit" then
+			X.NoteOrbLastHit()
+		end
+		X.orbLastHit = nil
 		bot:Action_UseAbilityOnLocation(illusoryOrbAbility, illusoryOrbLocation)
 		return
 	end
@@ -2403,6 +2413,230 @@ function X.ConsiderIllusoryOrb()
 	end
 	return desire, location
 end
+-- The nearest real enemy hero (not an illusion, not disabled) within EscapeRules.HARASS_THREAT_RANGE, and its
+-- distance; nil, nil when none. Read by the lane Orb's safety test (EscapeRules.OrbHarassSafe).
+function X.OrbThreat()
+	local threat, threatDist = nil, nil
+	for _, enemyHero in pairs(Fu.GetNearbyHeroes(bot, EscapeRules.HARASS_THREAT_RANGE, true, BOT_MODE_NONE) or {}) do
+		if
+			Fu.IsValidHero(enemyHero)
+			and not Fu.IsSuspiciousIllusion(enemyHero)
+			and not Fu.IsDisabled(enemyHero)
+			and (threatDist == nil or GetUnitToUnitDistance(bot, enemyHero) < threatDist)
+		then
+			threat, threatDist = enemyHero, GetUnitToUnitDistance(bot, enemyHero)
+		end
+	end
+	return threat, threatDist
+end
+local function heroShort(unit)
+	return unit ~= nil and (string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")) or "-"
+end
+-- [SHy-PUCK] orb-lasthit-skip why=few|mana|hp|threat|tower|swing kills= ..., at most once per 5s per why.
+function X.LogOrbLastHitSkip(why, line, extra)
+	bot._orbLastHitSkipAt = bot._orbLastHitSkipAt or {}
+	if DotaTime() < (bot._orbLastHitSkipAt[why] or -999) then
+		return
+	end
+	bot._orbLastHitSkipAt[why] = DotaTime() + 5
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUCK] t=%.0f puck orb-lasthit-skip why=%s kills=%d kinds=%s hero=%s mana=%.2f hp=%.2f%s",
+			DotaTime(),
+			why,
+			line ~= nil and line.kills or 0,
+			line ~= nil and #line.kinds > 0 and table.concat(line.kinds, ",") or "-",
+			line ~= nil and line.hero and "yes" or "no",
+			Fu.GetMP(bot),
+			Fu.GetHP(bot),
+			extra or ""
+		)
+	)
+end
+-- Lane Orb last hits (#36, games 207-211, maintainer 2026-12-19; the rules and the game data are in
+-- bots/lib/systems/orb_lasthit_rules.lua). Every enemy lane creep within 1600 gets its HP when the Orb gets there
+-- (cast point + distance / orb_speed: HP + regen - the attacks already on their way, Fu.GetTotalAttackWillRealDamage,
+-- as Fu.WillKillTarget reads it) and the Orb's damage after its resistance (GetActualIncomingDamage). The creep her
+-- timed attack is on, else the best one her next attack kills, is left to the attack. Lines toward each creep the Orb
+-- kills, the nearest enemy hero (where it will be) and their midpoints; the best one goes out when OrbLastHit.Decide
+-- says so, aimed OrbLastHit.AIM_DIST along it. Then mana (OrbLastHit.SpareMana: the Rift stays), the escape test
+-- (EscapeRules.OrbHarassSafe, as the harass), no enemy tower within OrbLastHit.TOWER_RANGE and no timed swing in its
+-- wind-up (the cast would cancel it). Not while retreating.
+-- Returns the aim location (nil: no cast) and the handles of the creeps the Orb kills (the harass line's through=).
+function X.ConsiderOrbLastHit(castPoint, radius, damage)
+	local killable = {}
+	if Fu.IsRetreating(bot) or damage == nil or damage <= 0 then
+		return nil, killable
+	end
+	local here = bot:GetLocation()
+	local maxDist = illusoryOrbAbility:GetSpecialValueInt("max_distance")
+	if maxDist == nil or maxDist <= 0 then
+		maxDist = 1950
+	end
+	local orbSpeed = illusoryOrbAbility:GetSpecialValueInt("orb_speed")
+	if orbSpeed == nil or orbSpeed <= 0 then
+		orbSpeed = 750
+	end
+	-- Inside the cast range (1950), so the order does not walk her first.
+	local orbRange = illusoryOrbAbility:GetCastRange()
+	local aimDist = OrbLastHit.AIM_DIST
+	if type(orbRange) == "number" and orbRange > 500 then
+		aimDist = math.min(aimDist, orbRange - 50)
+	end
+	local attackRange = bot:GetAttackRange()
+	local attackDamage = bot:GetAttackDamage()
+	local enemyHeroes = {}
+	for _, enemyHero in pairs(Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(enemyHero) and not Fu.IsSuspiciousIllusion(enemyHero) then
+			enemyHeroes[#enemyHeroes + 1] = enemyHero
+		end
+	end
+	local timedCreep = LastHitTiming.TimedHit(bot)
+	local creeps, timedListed = {}, false
+	local maxDelay = castPoint
+	for _, creep in pairs(bot:GetNearbyLaneCreeps(1600, true) or {}) do
+		if Fu.IsValid(creep) and Fu.CanBeAttacked(creep) then
+			local dist = GetUnitToUnitDistance(bot, creep)
+			local delay = castPoint + dist / orbSpeed
+			local hp = creep:GetHealth()
+				+ creep:GetHealthRegen() * delay
+				+ 0.8
+				- Fu.GetTotalAttackWillRealDamage(creep, delay)
+			local kind = LastHitRules.CreepKind(creep:GetUnitName())
+			local dmg = OrbLastHit.Damage(damage, kind, creep:GetActualIncomingDamage(damage, DAMAGE_TYPE_MAGICAL))
+			local timed = creep == timedCreep
+			if timed or (hp > 0 and dmg >= hp) then
+				local contested = false
+				for _, enemyHero in ipairs(enemyHeroes) do
+					if
+						GetUnitToUnitDistance(enemyHero, creep)
+						<= enemyHero:GetAttackRange() + OrbLastHit.CONTEST_MARGIN
+					then
+						contested = true
+						break
+					end
+				end
+				local loc = creep:GetLocation()
+				creeps[#creeps + 1] = {
+					x = loc.x,
+					y = loc.y,
+					hp = hp,
+					dmg = dmg,
+					kind = kind,
+					timed = timed,
+					attackGets = dist <= attackRange + 100
+						and creep:GetActualIncomingDamage(attackDamage, DAMAGE_TYPE_PHYSICAL) >= hp,
+					lost = contested or dist > attackRange + OrbLastHit.REACH_MARGIN,
+					handle = creep,
+				}
+				timedListed = timedListed or timed
+				if OrbLastHit.Kills(creeps[#creeps]) then
+					killable[#killable + 1] = creep
+					maxDelay = math.max(maxDelay, delay)
+				end
+			end
+		end
+	end
+	if #killable == 0 then
+		return nil, killable
+	end
+	-- The enemy hero the line may also hit: the nearest one the Orb can damage, where it will be when the Orb gets there.
+	local hero, heroUnit, heroDist = nil, nil, nil
+	for _, enemyHero in ipairs(enemyHeroes) do
+		local dist = GetUnitToUnitDistance(bot, enemyHero)
+		if Fu.CanCastOnNonMagicImmune(enemyHero) and dist <= maxDist and (heroDist == nil or dist < heroDist) then
+			heroUnit, heroDist = enemyHero, dist
+		end
+	end
+	if heroUnit ~= nil then
+		local at = heroUnit:GetExtrapolatedLocation(castPoint + heroDist / orbSpeed)
+		hero = { x = at.x, y = at.y }
+	end
+	local busy = timedCreep ~= nil and not timedListed
+	local line = OrbLastHit.Best(here.x, here.y, creeps, hero, radius, maxDist, aimDist, busy)
+	local cast, why = OrbLastHit.Decide(line)
+	if not cast then
+		X.LogOrbLastHitSkip("few", line)
+		return nil, killable
+	end
+	local orbCost, riftCost = illusoryOrbAbility:GetManaCost(), waningRiftAbility:GetManaCost()
+	if not OrbLastHit.SpareMana(bot:GetMana(), bot:GetMaxMana(), orbCost, riftCost) then
+		X.LogOrbLastHitSkip("mana", line, string.format(" cost=%d rift=%d", orbCost, riftCost))
+		return nil, killable
+	end
+	local threat, threatDist = X.OrbThreat()
+	local safe, unsafeWhy = EscapeRules.OrbHarassSafe(Fu.GetHP(bot), threatDist)
+	if not safe then
+		X.LogOrbLastHitSkip(
+			tostring(unsafeWhy),
+			line,
+			string.format(" near=%s dist=%d", heroShort(threat), threatDist or -1)
+		)
+		return nil, killable
+	end
+	if #(bot:GetNearbyTowers(OrbLastHit.TOWER_RANGE, true) or {}) > 0 then
+		X.LogOrbLastHitSkip("tower", line)
+		return nil, killable
+	end
+	if LastHitTiming.Swinging(bot) then
+		X.LogOrbLastHitSkip("swing", line)
+		return nil, killable
+	end
+	X.orbLastHit = {
+		kills = line.kills,
+		kinds = table.concat(line.kinds, ","),
+		hero = line.hero and heroShort(heroUnit) or "-",
+		score = line.score,
+		why = why,
+		arrive = maxDelay,
+	}
+	return Vector(line.ax, line.ay, here.z), killable
+end
+-- At the cast (SkillsComplement): [SHy-PUCK] orb-lasthit why= kills= kinds= hero= score= mana=, and a check
+-- OrbLastHit.RESULT_WAIT s after the last creep's arrival: [SHy-PUCK] orb-lasthit-result got= expected= (last hits
+-- gained in that window; any other last hit then counts too).
+function X.NoteOrbLastHit()
+	local info = X.orbLastHit
+	X.orbLastHit = nil
+	if info == nil then
+		return
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUCK] t=%.0f puck orb-lasthit why=%s kills=%d kinds=%s hero=%s score=%.1f mana=%.2f",
+			DotaTime(),
+			info.why,
+			info.kills,
+			info.kinds ~= "" and info.kinds or "-",
+			info.hero,
+			info.score,
+			Fu.GetMP(bot)
+		)
+	)
+	bot._orbLastHitCheck = {
+		dueAt = DotaTime() + info.arrive + OrbLastHit.RESULT_WAIT,
+		lastHits = bot:GetLastHits(),
+		kills = info.kills,
+	}
+end
+function X.CheckOrbLastHitResult()
+	local pending = bot._orbLastHitCheck
+	if pending == nil or DotaTime() < pending.dueAt then
+		return
+	end
+	bot._orbLastHitCheck = nil
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUCK] t=%.0f puck orb-lasthit-result got=%d expected=%d",
+			DotaTime(),
+			bot:GetLastHits() - pending.lastHits,
+			pending.kills
+		)
+	)
+end
 function X.ConsiderIllusoryOrbRaw()
 	if not illusoryOrbAbility:IsFullyCastable() or bot:HasModifier("modifier_puck_phase_shift") then
 		return BOT_ACTION_DESIRE_NONE, 0
@@ -2500,19 +2734,18 @@ function X.ConsiderIllusoryOrbRaw()
 		end
 	end
 	if Fu.IsLaning(bot) then
-		local killableCreepCount = 0
-		local killableCreeps = {}
-		local laneCreeps = bot:GetNearbyLaneCreeps(castRange, true)
 		local nearbyEnemyHeroes = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
-		for _, creep in pairs(laneCreeps) do
-			if Fu.IsValid(creep) and creep:GetHealth() <= damage then
-				killableCreepCount = killableCreepCount + 1
-				table.insert(killableCreeps, creep)
-			end
+		-- Last hits first (X.ConsiderOrbLastHit; it replaces the old "2+ creeps with HP under the damage, aim at their
+		-- centre" rule). killableCreeps: the creeps the Orb kills, for the harass line's through=.
+		local okLh, lastHitLocation, killableCreeps = pcall(X.ConsiderOrbLastHit, castPoint, radius, damage)
+		if okLh and lastHitLocation ~= nil then
+			X.orbWhy = "lasthit"
+			return BOT_ACTION_DESIRE_HIGH, lastHitLocation
 		end
-		if killableCreepCount >= 2 and mpRatio > 0.25 and nearbyEnemyHeroes ~= nil and #nearbyEnemyHeroes >= 1 then
-			return BOT_ACTION_DESIRE_HIGH, Fu.GetCenterOfUnits(killableCreeps)
+		if not okLh then
+			X.LogStepError("ConsiderOrbLastHit", lastHitLocation)
 		end
+		killableCreeps = okLh and killableCreeps or {}
 		-- Harass on spare mana (game 064: 3 orbs in 5 minutes of lane; the rule above needs 2 killable creeps): mana
 		-- for Rift stays after the orb, and the pool is nearly full or the regen pays the orb back over its cooldown
 		-- (datafeed hero 13: Orb 90-120 mana, 12-9s; Phase Shift costs none). Aimed at the nearest enemy hero within
@@ -2529,19 +2762,7 @@ function X.ConsiderIllusoryOrbRaw()
 		-- Keep the Orb for the Orb + Jaunt escape when an enemy hero is close or she is hurt (EscapeRules.OrbHarassSafe,
 		-- game 067 3:55). [SHy-PUCK] orb-harass-skip why=threat|hp near= dist= hp=, at most once per 5s.
 		if okSpare and spare and not Fu.IsRetreating(bot) then
-			local threat, threatDist = nil, nil
-			for _, enemyHero in
-				pairs(Fu.GetNearbyHeroes(bot, EscapeRules.HARASS_THREAT_RANGE, true, BOT_MODE_NONE) or {})
-			do
-				if
-					Fu.IsValidHero(enemyHero)
-					and not Fu.IsSuspiciousIllusion(enemyHero)
-					and not Fu.IsDisabled(enemyHero)
-					and (threatDist == nil or GetUnitToUnitDistance(bot, enemyHero) < threatDist)
-				then
-					threat, threatDist = enemyHero, GetUnitToUnitDistance(bot, enemyHero)
-				end
-			end
+			local threat, threatDist = X.OrbThreat()
 			local safe, why = EscapeRules.OrbHarassSafe(Fu.GetHP(bot), threatDist)
 			if not safe then
 				spare = false
