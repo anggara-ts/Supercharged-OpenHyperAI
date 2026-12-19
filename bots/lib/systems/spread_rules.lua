@@ -1,0 +1,291 @@
+-- Pure rules for standing apart while the team waits at one spot (#517). Plain values in, so
+-- tests/test_spread_rules.lua checks them without the bot API; spread.lua feeds them once a second per team.
+--
+-- Maintainer, live game 5037a70: "bots are too packed when gathering and pushing together, vulnerable to area damage
+-- like echo slam, blackhole, or reverse polarity", then "hopefully won't add too much complexity to drop fps". Game
+-- 211 read `[SHy-PUSH] glyph-end ... spread=54` / 73 / 80 (the closest waiting ally at a Glyphed tower).
+--
+-- Three parts:
+--   * Slots: the bots waiting at one spot stand side by side across the lane, GAP apart, centred on the spot. The
+--     offset is across the lane axis only, so no bot stands nearer the enemy than the spot it was given.
+--   * Hold-back: against an enemy draft with a big area spell whose caster is out of sight (past HOLD_AFTER), one
+--     follower of a waiting group of HOLD_MIN_GROUP+ waits HoldDistance behind the group's centre. No enemy cooldown
+--     is read (fair-play rule, #478): only the draft, whether the hero is alive and whether it is seen.
+--   * The death tag: a listed area spell cast near a bot just before it died.
+local SpreadRules = {}
+
+-- Between two neighbouring slots (units). Five bots stand -500, -250, 0, 250, 500 across the lane.
+SpreadRules.GAP = 250
+-- A wait a bot reported this long ago (seconds) still counts; a bot that stops calling drops out of its group.
+SpreadRules.WAIT_TTL = 1.5
+-- Waiting bots whose spots are this close (units) are one group (one Glyph wait, one tower hold).
+SpreadRules.GROUP_RADIUS = 800
+-- The fewest waiting bots that get slots.
+SpreadRules.MIN_SLOTTED = 2
+-- Hold-back: from this game time (6:00, the ultimates' level 6), for a group of at least this many waiting bots
+-- (the follower leaves at least two), released after this many seconds with no threat, and not started again for
+-- REARM seconds after a release.
+SpreadRules.HOLD_AFTER = 360
+SpreadRules.HOLD_MIN_GROUP = 3
+SpreadRules.HOLD_QUIET = 10
+SpreadRules.REARM = 10
+-- An enemy hero not seen for longer than this (seconds) is out of sight.
+SpreadRules.UNSEEN_AFTER = 1
+-- The follower's distance behind the group's centre: the spell's radius + HOLD_MARGIN, kept within HOLD_MIN..HOLD_MAX.
+SpreadRules.HOLD_MARGIN = 200
+SpreadRules.HOLD_MIN = 700
+SpreadRules.HOLD_MAX = 900
+-- The death tag: a listed cast this long before the death (seconds, the death line's t= is the last snapshot alive, up
+-- to 0.5s before the death) and within the spell's radius + DEATH_MARGIN of the bot's last snapshot.
+SpreadRules.DEATH_WINDOW = 4
+SpreadRules.DEATH_MARGIN = 150
+-- The pack line: allies within these distances (units). 430 is Reverse Polarity's pull, 700 Echo Slam's range.
+SpreadRules.PACK_NEAR = 430
+SpreadRules.PACK_FAR = 700
+SpreadRules.PACK_MIN = 3
+
+-- Area spells, local/game-data/2026-12-11/scripts/npc/heroes/npc_dota_hero_<hero>.txt (AbilityValues):
+--   earthshaker_echo_slam       echo_slam_damage_range 700, no target (around Earthshaker)
+--   enigma_black_hole           radius 420, point target
+--   magnataur_reverse_polarity  pull_radius 430, no target (around Magnus)
+--   faceless_void_chronosphere  radius 500, point target
+--   tidehunter_ravage           radius 1250, no target (around Tidehunter)
+--   dark_seer_vacuum            radius 325 400 475 550 (not an ultimate; the level-4 value), point target
+--   treant_overgrowth           radius 800, no target (around Treant)
+--   warlock_rain_of_chaos       aoe 600 (Chaotic Offering's internal name), point target
+-- hold = false: no hold-back for it. Ravage's 1250 is past what HOLD_MAX (900) behind the centre can clear, so a
+-- follower there would still be caught; the death tag still counts it.
+SpreadRules.AREA = {
+	earthshaker_echo_slam = { hero = "npc_dota_hero_earthshaker", radius = 700, aroundCaster = true, hold = true },
+	enigma_black_hole = { hero = "npc_dota_hero_enigma", radius = 420, hold = true },
+	magnataur_reverse_polarity = { hero = "npc_dota_hero_magnataur", radius = 430, aroundCaster = true, hold = true },
+	faceless_void_chronosphere = { hero = "npc_dota_hero_faceless_void", radius = 500, hold = true },
+	tidehunter_ravage = { hero = "npc_dota_hero_tidehunter", radius = 1250, aroundCaster = true, hold = false },
+	dark_seer_vacuum = { hero = "npc_dota_hero_dark_seer", radius = 550, hold = true },
+	treant_overgrowth = { hero = "npc_dota_hero_treant", radius = 800, aroundCaster = true, hold = true },
+	warlock_rain_of_chaos = { hero = "npc_dota_hero_warlock", radius = 600, hold = true },
+}
+-- The hold-back threat of each hero: { spell =, radius = } (heroes with a hold = true spell only).
+SpreadRules.THREAT_BY_HERO = {}
+for spell, entry in pairs(SpreadRules.AREA) do
+	if entry.hold then
+		SpreadRules.THREAT_BY_HERO[entry.hero] = { spell = spell, radius = entry.radius }
+	end
+end
+
+local function Clamp(value, low, high)
+	if value < low then
+		return low
+	end
+	if value > high then
+		return high
+	end
+	return value
+end
+
+local function Distance(ax, ay, bx, by)
+	return math.sqrt((ax - bx) * (ax - bx) + (ay - by) * (ay - by))
+end
+
+-- The follower's distance behind the group's centre for a spell of this radius.
+function SpreadRules.HoldDistance(radius)
+	return Clamp((radius or 0) + SpreadRules.HOLD_MARGIN, SpreadRules.HOLD_MIN, SpreadRules.HOLD_MAX)
+end
+
+-- The unit vector from (nx, ny) to (fx, fy): the lane axis toward the enemy when f is the lane point farther from our
+-- fountain. nil when the points are within 1 unit.
+function SpreadRules.Axis(nx, ny, fx, fy)
+	local dx, dy = fx - nx, fy - ny
+	local length = math.sqrt(dx * dx + dy * dy)
+	if length < 1 then
+		return nil
+	end
+	return dx / length, dy / length
+end
+
+-- Slot k of n (1-based) -> its signed offset across the lane, centred: n = 5 gives -2, -1, 0, 1, 2 times gap.
+function SpreadRules.SlotLateral(k, n, gap)
+	return (k - (n + 1) / 2) * (gap or SpreadRules.GAP)
+end
+
+-- Groups the waits: list of { id =, kind =, lane =, sx =, sy = } (the spot each bot was given). Waits of one kind and
+-- lane whose spots are within radius of the group's first spot share a group. Input order is kept inside a group.
+-- Returns a list of groups, each { kind =, lane =, cx =, cy = (the mean spot), members = { wait, ... } }.
+function SpreadRules.Groups(waits, radius)
+	radius = radius or SpreadRules.GROUP_RADIUS
+	local groups = {}
+	for _, wait in ipairs(waits or {}) do
+		local home = nil
+		for _, group in ipairs(groups) do
+			local first = group.members[1]
+			if
+				group.kind == wait.kind
+				and group.lane == wait.lane
+				and Distance(first.sx, first.sy, wait.sx, wait.sy) <= radius
+			then
+				home = group
+				break
+			end
+		end
+		if home == nil then
+			home = { kind = wait.kind, lane = wait.lane, members = {} }
+			groups[#groups + 1] = home
+		end
+		home.members[#home.members + 1] = wait
+	end
+	for _, group in ipairs(groups) do
+		local sx, sy = 0, 0
+		for _, wait in ipairs(group.members) do
+			sx, sy = sx + wait.sx, sy + wait.sy
+		end
+		group.cx, group.cy = sx / #group.members, sy / #group.members
+	end
+	return groups
+end
+
+-- The slots of one group. members: list of { id =, x =, y = } (where each bot stands now); cx, cy: the group's centre;
+-- ax, ay: the lane axis toward the enemy (unit). The bots are ranked by where they stand across the lane (ties by id),
+-- so nobody walks across a neighbour to reach its slot. Returns map id -> { k =, n =, lateral =, dx =, dy = } (dx, dy:
+-- the offset to add to the bot's own spot: across the lane only, nothing along the axis).
+function SpreadRules.Assign(members, cx, cy, ax, ay, gap)
+	local px, py = -ay, ax
+	local ranked = {}
+	for _, member in ipairs(members or {}) do
+		ranked[#ranked + 1] = { id = member.id, lat = (member.x - cx) * px + (member.y - cy) * py }
+	end
+	table.sort(ranked, function(a, b)
+		if a.lat ~= b.lat then
+			return a.lat < b.lat
+		end
+		return a.id < b.id
+	end)
+	local slots = {}
+	local n = #ranked
+	for k, entry in ipairs(ranked) do
+		local lateral = SpreadRules.SlotLateral(k, n, gap)
+		slots[entry.id] = { k = k, n = n, lateral = lateral, dx = px * lateral, dy = py * lateral }
+	end
+	return slots
+end
+
+-- The follower of a hold-back: candidates { id =, pos = (team position 1-5), speed = }. Position 5 first, then 4,
+-- else the slowest (ties by id). nil for an empty list.
+function SpreadRules.PickFollower(candidates)
+	local best, bestScore = nil, nil
+	for _, c in ipairs(candidates or {}) do
+		-- Lower is better: pos 5, pos 4, then by movement speed.
+		local score = c.pos == 5 and -2 or c.pos == 4 and -1 or 0
+		score = score * 10000 + (c.speed or 0)
+		if bestScore == nil or score < bestScore or (score == bestScore and c.id < best.id) then
+			best, bestScore = c, score
+		end
+	end
+	return best and best.id or nil
+end
+
+-- One step of the team's hold-back (once a second). hold: the current hold or nil ({ vs =, spell =, radius =,
+-- follower =, since =, lastThreat = }). s: now, gameTime (DotaTime), rearmAt, threat (nil, or { vs =, spell =,
+-- radius = }: a listed hero in the enemy draft, alive and out of sight), groupN (the largest waiting group's size),
+-- follower (the id PickFollower gave for that group), vsAlive (the held hero is alive), castSeenAt (when the held hero
+-- was last seen casting, or nil), fight (an ally at the group was hit by a hero just now).
+-- Returns the new hold (nil when none), and an event "start" | "end" | nil with its why.
+function SpreadRules.HoldStep(hold, s)
+	local now = s.now
+	if hold ~= nil then
+		if not s.vsAlive then
+			return nil, "end", "dead"
+		end
+		if s.castSeenAt ~= nil and s.castSeenAt >= hold.since then
+			return nil, "end", "seen-cast"
+		end
+		if s.fight then
+			return nil, "end", "fight"
+		end
+		if s.threat ~= nil and s.threat.vs == hold.vs and (s.groupN or 0) >= SpreadRules.HOLD_MIN_GROUP then
+			hold.lastThreat = now
+		end
+		if now - (hold.lastThreat or hold.since) >= SpreadRules.HOLD_QUIET then
+			return nil, "end", "quiet"
+		end
+		return hold, nil, nil
+	end
+	if
+		s.threat ~= nil
+		and s.follower ~= nil
+		and not s.fight
+		and (s.gameTime or 0) >= SpreadRules.HOLD_AFTER
+		and now >= (s.rearmAt or -1)
+		and (s.groupN or 0) >= SpreadRules.HOLD_MIN_GROUP
+	then
+		return {
+			vs = s.threat.vs,
+			spell = s.threat.spell,
+			radius = s.threat.radius,
+			follower = s.follower,
+			since = now,
+			lastThreat = now,
+		},
+			"start",
+			"unseen"
+	end
+	return nil, nil, nil
+end
+
+-- The pack read for member i of members ({ x =, y = } each): allies within PACK_NEAR and PACK_FAR, and the closest
+-- ally's distance (-1 with no other member).
+function SpreadRules.Pack(members, i)
+	local me = members[i]
+	local near, far, closest = 0, 0, nil
+	for j, other in ipairs(members) do
+		if j ~= i then
+			local d = Distance(me.x, me.y, other.x, other.y)
+			if d <= SpreadRules.PACK_NEAR then
+				near = near + 1
+			end
+			if d <= SpreadRules.PACK_FAR then
+				far = far + 1
+			end
+			if closest == nil or d < closest then
+				closest = d
+			end
+		end
+	end
+	return near, far, closest or -1
+end
+
+-- The listed cast that most likely caught a bot that died at diedAt with its last snapshot at (x, y): casts is a list
+-- of { spell =, at =, x =, y =, radius =, caught = }; the latest one from DEATH_WINDOW before diedAt to 1s after it,
+-- within its radius + DEATH_MARGIN. nil when none.
+function SpreadRules.CastNearDeath(casts, x, y, diedAt)
+	local best = nil
+	for _, cast in ipairs(casts or {}) do
+		if
+			cast.at >= diedAt - SpreadRules.DEATH_WINDOW
+			and cast.at <= diedAt + 1
+			and Distance(cast.x, cast.y, x, y) <= cast.radius + SpreadRules.DEATH_MARGIN
+			and (best == nil or cast.at > best.at)
+		then
+			best = cast
+		end
+	end
+	return best
+end
+
+-- Whether a defend step (defend.lua DefendStep: step, why, order) is a wait at one spot whose walk also aims at the
+-- spot plus the offset, so a slot never sends the bot back and forth between a walk and a hold: the lane hold and its
+-- walk, the outnumbered step back, the group-up and the high-ground rim spot. Not a fight, a creep hit, the walk to
+-- heroes at the building, the Ancient or the hg-wait / hg-back steps (their walk goes to the spot itself).
+function SpreadRules.IsDefendWait(step, why, order)
+	if order == "attack" then
+		return false
+	end
+	if step == "lane-defend" then
+		return why == "hold" or why == "walk"
+	end
+	if step == "group-up" then
+		return why ~= "enemy-in-reach"
+	end
+	return step == "lane-back" or step == "hg-spot"
+end
+
+return SpreadRules

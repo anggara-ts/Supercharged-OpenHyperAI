@@ -1,0 +1,607 @@
+-- Standing apart while the team waits at one spot (#517). The rules are spread_rules.lua
+-- (tests/test_spread_rules.lua); this file feeds them from the game.
+--
+-- Cost (maintainer, live game 5037a70: "hopefully won't add too much complexity to drop fps"):
+--   * The work runs once a second per team (Spread.Tick, from MatchTrace.Tick): one Lua state per team
+--     (docs/BOT_API_RUNTIME.md), so the module table is the team's. It reads the five team members (GetTeamMember),
+--     at most one IsLocationPassable per slot and two lane points per new wait group; the enemy draft once; per
+--     second IsHeroAlive / GetHeroLastSeenInfo only for the listed area-spell heroes in it. No unit list scan.
+--   * A waiting bot's think only writes its wait (Spread.WaitGoal, Spread.NoteDefendStep) and reads its slot.
+--   * The death tag and the "seen casting" release come from the cast callback the team already has installed
+--     (enemy_spell_tracker.lua AddCastListener; bramble_probe.lua installs it for every bot): a name lookup per cast.
+--
+-- Where it applies (hooks):
+--   push.lua PushThink: the Glyph wait (`glyph`) and the backdoor wait outside a tower (`backdoor`), WaitGoal.
+--   defend.lua: DefendStep reports the step (NoteDefendStep), StableOffset gives the slot (DefendOffset) for the lane
+--   hold, the step back, the group-up and the rim spot (SpreadRules.IsDefendWait).
+-- Nothing changes while a bot walks into a fight, hits something, or is in another mode.
+--
+-- Logs:
+--   [SHy-SPREAD] t= <hero> pack mode= allies430= allies700= closest= spot= slot= wait= : a bot in a push, defend or
+--     team-roam mode with 3+ allies within 700, at most every 5s per bot. spot= the kind of wait it is slotted in (-:
+--     none), slot= k/n or back (the hold-back follower), wait=settled once the slot is 3s old.
+--   [SHy-SPREAD] t= <hero> slot kind= lane= k= n= lateral= shrink= : the bot's slot changed (at most every 3s per bot).
+--   [SHy-SPREAD] t= holdback hero= vs= why=unseen spell= dist= group= kind= / holdback-end hero= vs= why= held=
+--   [SHy-SPREAD] t= area-cast by= spell= caught= radius= : a listed enemy area spell, with our heroes within its radius.
+--   [SHy-DEATH] ... aoe=<spell> caught= ago= : the death came within 4s of a listed cast that reached the bot.
+local Spread = {}
+
+local SpreadRules = require(GetScriptDirectory() .. "/lib/systems/spread_rules")
+Spread.Rules = SpreadRules
+
+-- How often the team pass runs (seconds).
+Spread.TICK = 1
+-- The pack line, per bot (seconds); the slot line, per bot.
+Spread.PACK_LOG_EVERY = 5
+Spread.SLOT_LOG_EVERY = 3
+-- A slot this old (seconds) is settled on the pack line.
+Spread.SETTLED_AFTER = 3
+-- Listed casts kept for the death tag (seconds: a death prints at the respawn, up to about 100s later), at most CAST_KEEP.
+Spread.CAST_TTL = 150
+Spread.CAST_KEEP = 20
+-- The hold-back's fight read: an ally this close to the group's centre hit by a hero within FIGHT_WINDOW seconds.
+Spread.FIGHT_RADIUS = 1200
+Spread.FIGHT_WINDOW = 1.5
+
+local states = {}
+
+local function State(team)
+	local state = states[team]
+	if state == nil then
+		state = {
+			nextTick = -999,
+			waits = {},
+			slots = {},
+			axes = {},
+			axisCount = 0,
+			packLogAt = {},
+			slotLogAt = {},
+			casts = {},
+			castSeen = {},
+			hold = nil,
+			rearmAt = -1,
+			draft = nil,
+		}
+		states[team] = state
+	end
+	return state
+end
+Spread.State = State
+
+-- Clears every team's state (tests).
+function Spread.Reset()
+	states = {}
+end
+
+local function ShortName(unit)
+	local ok, name = pcall(function()
+		return unit:GetUnitName()
+	end)
+	return ok and type(name) == "string" and (string.gsub(name, "npc_dota_hero_", "")) or "?"
+end
+
+local modeNames = nil
+local function ModeName(mode)
+	if modeNames == nil then
+		modeNames = {
+			[BOT_MODE_PUSH_TOWER_TOP] = "push_top",
+			[BOT_MODE_PUSH_TOWER_MID] = "push_mid",
+			[BOT_MODE_PUSH_TOWER_BOT] = "push_bot",
+			[BOT_MODE_DEFEND_TOWER_TOP] = "defend_top",
+			[BOT_MODE_DEFEND_TOWER_MID] = "defend_mid",
+			[BOT_MODE_DEFEND_TOWER_BOT] = "defend_bot",
+			[BOT_MODE_TEAM_ROAM] = "team_roam",
+		}
+	end
+	return modeNames[mode]
+end
+
+-- A wait at `spot` this think (push: "glyph", "backdoor"): returns the spot plus the bot's slot offset once the team
+-- pass gave it one for this kind of wait, else the spot plus RandomVector(noise) as before (noise 0 or nil: the spot).
+function Spread.WaitGoal(bot, spot, lane, kind, noise)
+	local id = bot:GetPlayerID()
+	local state = State(GetTeam())
+	local wait = state.waits[id] or {}
+	wait.id, wait.at, wait.kind, wait.lane, wait.sx, wait.sy = id, DotaTime(), kind, lane, spot.x, spot.y
+	state.waits[id] = wait
+	local slot = state.slots[id]
+	if slot ~= nil and slot.kind == kind then
+		return Vector(spot.x + slot.dx, spot.y + slot.dy, spot.z)
+	end
+	if noise ~= nil and noise > 0 then
+		local v = RandomVector(noise)
+		return Vector(spot.x + v.x, spot.y + v.y, spot.z)
+	end
+	return spot
+end
+
+-- defend.lua DefendStep: this think's step. A wait step (SpreadRules.IsDefendWait) keeps the bot's defend wait at
+-- spotLoc (the building, group point or rim the step is about); any other step ends it at once.
+function Spread.NoteDefendStep(bot, lane, step, why, order, spotLoc)
+	local id = bot:GetPlayerID()
+	local state = State(GetTeam())
+	if spotLoc == nil or not SpreadRules.IsDefendWait(step, why, order) then
+		local old = state.waits[id]
+		if old ~= nil and old.kind == "defend" then
+			state.waits[id] = nil
+		end
+		return
+	end
+	local wait = state.waits[id] or {}
+	wait.id, wait.at, wait.kind, wait.lane, wait.sx, wait.sy = id, DotaTime(), "defend", lane, spotLoc.x, spotLoc.y
+	state.waits[id] = wait
+end
+
+-- defend.lua StableOffset: the bot's slot offset while it is in a defend wait, else nil (the old random offset).
+function Spread.DefendOffset(bot, now)
+	local id = bot:GetPlayerID()
+	local state = State(GetTeam())
+	local wait = state.waits[id]
+	if wait == nil or wait.kind ~= "defend" or now - wait.at > SpreadRules.WAIT_TTL then
+		return nil
+	end
+	local slot = state.slots[id]
+	if slot == nil or slot.kind ~= "defend" then
+		return nil
+	end
+	return Vector(slot.dx, slot.dy, 0)
+end
+
+-- The lane axis toward the enemy at (x, y): the lane points 3% either way, the one farther from our fountain ahead.
+-- Kept per lane and 400-unit cell (the lane does not move); falls back to our fountain -> spot.
+local function LaneAxis(state, lane, x, y, z)
+	local key = tostring(lane) .. ":" .. math.floor(x / 400) .. ":" .. math.floor(y / 400)
+	local cached = state.axes[key]
+	if cached ~= nil then
+		return cached[1], cached[2]
+	end
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	local fountain = Fu.GetTeamFountain()
+	local ax, ay = nil, nil
+	if type(lane) == "number" then
+		local ok, before, after = pcall(function()
+			local amount = GetAmountAlongLane(lane, Vector(x, y, z)).amount
+			return GetLocationAlongLane(lane, math.max(0, amount - 0.03)),
+				GetLocationAlongLane(lane, math.min(1, amount + 0.03))
+		end)
+		if ok and before ~= nil and after ~= nil then
+			local db = (before.x - fountain.x) ^ 2 + (before.y - fountain.y) ^ 2
+			local da = (after.x - fountain.x) ^ 2 + (after.y - fountain.y) ^ 2
+			if da >= db then
+				ax, ay = SpreadRules.Axis(before.x, before.y, after.x, after.y)
+			else
+				ax, ay = SpreadRules.Axis(after.x, after.y, before.x, before.y)
+			end
+		end
+	end
+	if ax == nil then
+		ax, ay = SpreadRules.Axis(fountain.x, fountain.y, x, y)
+	end
+	if ax == nil then
+		ax, ay = 1, 0
+	end
+	if state.axisCount >= 64 then
+		state.axes, state.axisCount = {}, 0
+	end
+	state.axes[key] = { ax, ay }
+	state.axisCount = state.axisCount + 1
+	return ax, ay
+end
+
+local function Passable(x, y, z)
+	local ok, passable = pcall(IsLocationPassable, Vector(x, y, z))
+	return not ok or passable ~= false
+end
+
+-- The enemy draft's listed area-spell heroes (read once), each { pid =, hero =, vs =, spell =, radius =, alive = };
+-- refreshes alive and returns the first alive one out of sight, or nil.
+local function ReadThreat(state)
+	if state.draft == nil then
+		local draft = {}
+		local ok = pcall(function()
+			for _, pid in ipairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+				local hero = GetSelectedHeroName(pid)
+				local threat = hero ~= nil and SpreadRules.THREAT_BY_HERO[hero] or nil
+				if threat ~= nil then
+					draft[#draft + 1] = {
+						pid = pid,
+						hero = hero,
+						vs = (string.gsub(hero, "npc_dota_hero_", "")),
+						spell = threat.spell,
+						radius = threat.radius,
+						alive = true,
+					}
+				end
+			end
+		end)
+		if not ok then
+			return nil
+		end
+		state.draft = draft
+	end
+	local first = nil
+	for _, entry in ipairs(state.draft) do
+		local okAlive, alive = pcall(IsHeroAlive, entry.pid)
+		entry.alive = not okAlive or alive ~= false
+		if entry.alive and first == nil then
+			local okSeen, info = pcall(GetHeroLastSeenInfo, entry.pid)
+			local last = okSeen and type(info) == "table" and info[1] or nil
+			local unseen = last == nil or (last.time_since_seen or 999) > SpreadRules.UNSEEN_AFTER
+			if unseen then
+				first = entry
+			end
+		end
+	end
+	return first
+end
+
+local function DraftEntry(state, vs)
+	for _, entry in ipairs(state.draft or {}) do
+		if entry.vs == vs then
+			return entry
+		end
+	end
+	return nil
+end
+
+local function FightAt(members, cx, cy)
+	for _, member in ipairs(members) do
+		local dx, dy = member.x - cx, member.y - cy
+		if dx * dx + dy * dy <= Spread.FIGHT_RADIUS * Spread.FIGHT_RADIUS then
+			local ok, hit = pcall(function()
+				return member.unit:WasRecentlyDamagedByAnyHero(Spread.FIGHT_WINDOW)
+			end)
+			if ok and hit then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local function LogHold(now, hold, event, why, byId, extra)
+	local follower = byId[hold.follower]
+	local name = follower ~= nil and ShortName(follower.unit) or tostring(hold.follower)
+	if event == "start" then
+		pcall(
+			print,
+			string.format(
+				"[SHy-SPREAD] t=%.0f holdback hero=%s vs=%s why=%s spell=%s dist=%d group=%d kind=%s",
+				now,
+				name,
+				hold.vs,
+				why,
+				hold.spell,
+				SpreadRules.HoldDistance(hold.radius),
+				extra.groupN or 0,
+				tostring(extra.kind)
+			)
+		)
+	else
+		pcall(
+			print,
+			string.format(
+				"[SHy-SPREAD] t=%.0f holdback-end hero=%s vs=%s why=%s held=%.0f",
+				now,
+				name,
+				hold.vs,
+				why,
+				now - hold.since
+			)
+		)
+	end
+end
+
+-- The team pass: groups the waits, steps the hold-back, gives slots, prints the pack lines. Every bot's think calls it
+-- (MatchTrace.Tick); it runs once a second per team.
+local InstallListener
+function Spread.Tick(_)
+	local now = DotaTime()
+	local state = State(GetTeam())
+	if now < state.nextTick then
+		return
+	end
+	state.nextTick = now + Spread.TICK
+	InstallListener()
+	local members, byId = {}, {}
+	for i = 1, 5 do
+		local unit = GetTeamMember(i)
+		if unit ~= nil and unit:IsAlive() then
+			local loc = unit:GetLocation()
+			local member = { unit = unit, id = unit:GetPlayerID(), x = loc.x, y = loc.y, z = loc.z }
+			members[#members + 1] = member
+			byId[member.id] = member
+		end
+	end
+	local waits = {}
+	for id, wait in pairs(state.waits) do
+		if now - wait.at > SpreadRules.WAIT_TTL or byId[id] == nil then
+			state.waits[id] = nil
+		else
+			waits[#waits + 1] = wait
+		end
+	end
+	table.sort(waits, function(a, b)
+		return a.id < b.id
+	end)
+	local groups = SpreadRules.Groups(waits)
+	local biggest = nil
+	for _, group in ipairs(groups) do
+		if biggest == nil or #group.members > #biggest.members then
+			biggest = group
+		end
+	end
+	local groupN = biggest ~= nil and #biggest.members or 0
+
+	-- The hold-back: only read the enemy draft while a hold runs or a group could get one.
+	if state.hold ~= nil or (now >= SpreadRules.HOLD_AFTER and groupN >= SpreadRules.HOLD_MIN_GROUP) then
+		local threat = ReadThreat(state)
+		local follower = nil
+		if state.hold == nil and threat ~= nil and now >= state.rearmAt and biggest ~= nil then
+			local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+			local candidates = {}
+			for _, wait in ipairs(biggest.members) do
+				local member = byId[wait.id]
+				local okPos, pos = pcall(Fu.GetPosition, member.unit)
+				local okSpeed, speed = pcall(function()
+					return member.unit:GetCurrentMovementSpeed()
+				end)
+				candidates[#candidates + 1] = {
+					id = wait.id,
+					pos = okPos and pos or 3,
+					speed = okSpeed and speed or 300,
+				}
+			end
+			follower = SpreadRules.PickFollower(candidates)
+		end
+		local held = state.hold
+		local entry = held ~= nil and DraftEntry(state, held.vs) or nil
+		local hold, event, why = SpreadRules.HoldStep(state.hold, {
+			now = now,
+			gameTime = now,
+			rearmAt = state.rearmAt,
+			threat = threat,
+			groupN = groupN,
+			follower = follower,
+			vsAlive = entry == nil or entry.alive,
+			castSeenAt = entry ~= nil and state.castSeen[entry.hero] or nil,
+			fight = biggest ~= nil and FightAt(members, biggest.cx, biggest.cy) or false,
+		})
+		if event == "start" then
+			LogHold(now, hold, event, why, byId, { groupN = groupN, kind = biggest and biggest.kind })
+		elseif event == "end" then
+			LogHold(now, held, event, why, byId, {})
+			state.rearmAt = now + SpreadRules.REARM
+		end
+		state.hold = hold
+	end
+
+	-- Slots per group (the follower of a hold-back in its group stands behind the centre instead).
+	local slots = {}
+	local hold = state.hold
+	for _, group in ipairs(groups) do
+		local cz = byId[group.members[1].id].z
+		local ax, ay = nil, nil
+		local others = {}
+		for _, wait in ipairs(group.members) do
+			if hold ~= nil and wait.id == hold.follower and #group.members >= SpreadRules.HOLD_MIN_GROUP then
+				ax, ay = LaneAxis(state, group.lane, group.cx, group.cy, cz)
+				local back = SpreadRules.HoldDistance(hold.radius)
+				local gx, gy = group.cx - ax * back, group.cy - ay * back
+				if not Passable(gx, gy, cz) then
+					back = SpreadRules.HOLD_MIN
+					gx, gy = group.cx - ax * back, group.cy - ay * back
+				end
+				slots[wait.id] = {
+					kind = group.kind,
+					follower = true,
+					dx = gx - wait.sx,
+					dy = gy - wait.sy,
+					k = 0,
+					n = #group.members,
+					lateral = 0,
+				}
+			else
+				local member = byId[wait.id]
+				others[#others + 1] = { id = wait.id, x = member.x, y = member.y, sx = wait.sx, sy = wait.sy }
+			end
+		end
+		if #others >= SpreadRules.MIN_SLOTTED then
+			if ax == nil then
+				ax, ay = LaneAxis(state, group.lane, group.cx, group.cy, cz)
+			end
+			local assigned = SpreadRules.Assign(others, group.cx, group.cy, ax, ay)
+			for _, other in ipairs(others) do
+				local slot = assigned[other.id]
+				slot.kind, slot.lane, slot.shrink = group.kind, group.lane, "no"
+				if not Passable(other.sx + slot.dx, other.sy + slot.dy, cz) then
+					if Passable(other.sx + slot.dx / 2, other.sy + slot.dy / 2, cz) then
+						slot.dx, slot.dy, slot.lateral, slot.shrink = slot.dx / 2, slot.dy / 2, slot.lateral / 2, "half"
+					else
+						slot.dx, slot.dy, slot.lateral, slot.shrink = 0, 0, 0, "centre"
+					end
+				end
+				slots[other.id] = slot
+			end
+		end
+	end
+	for id, slot in pairs(slots) do
+		local old = state.slots[id]
+		if
+			old ~= nil
+			and old.kind == slot.kind
+			and old.k == slot.k
+			and old.n == slot.n
+			and old.follower == slot.follower
+		then
+			slot.since = old.since
+		else
+			slot.since = now
+			local member = byId[id]
+			if member ~= nil and not slot.follower and now >= (state.slotLogAt[id] or -999) then
+				state.slotLogAt[id] = now + Spread.SLOT_LOG_EVERY
+				pcall(
+					print,
+					string.format(
+						"[SHy-SPREAD] t=%.0f %s slot kind=%s lane=%s k=%d n=%d lateral=%d shrink=%s",
+						now,
+						ShortName(member.unit),
+						tostring(slot.kind),
+						tostring(slot.lane),
+						slot.k,
+						slot.n,
+						math.floor(slot.lateral),
+						tostring(slot.shrink)
+					)
+				)
+			end
+		end
+	end
+	state.slots = slots
+
+	-- The pack lines.
+	for i, member in ipairs(members) do
+		if now >= (state.packLogAt[member.id] or -999) then
+			local okMode, mode = pcall(function()
+				return member.unit:GetActiveMode()
+			end)
+			local modeName = okMode and ModeName(mode) or nil
+			local okBot, isBot = pcall(IsPlayerBot, member.id)
+			if modeName ~= nil and (not okBot or isBot) then
+				local near, far, closest = SpreadRules.Pack(members, i)
+				if far >= SpreadRules.PACK_MIN then
+					state.packLogAt[member.id] = now + Spread.PACK_LOG_EVERY
+					local slot = slots[member.id]
+					pcall(
+						print,
+						string.format(
+							"[SHy-SPREAD] t=%.0f %s pack mode=%s allies430=%d allies700=%d closest=%d spot=%s slot=%s wait=%s",
+							now,
+							ShortName(member.unit),
+							modeName,
+							near,
+							far,
+							math.floor(closest),
+							slot ~= nil and tostring(slot.kind) or "-",
+							slot == nil and "-" or slot.follower and "back" or (slot.k .. "/" .. slot.n),
+							slot == nil and "-" or (now - slot.since >= Spread.SETTLED_AFTER and "settled" or "walk")
+						)
+					)
+				end
+			end
+		end
+	end
+end
+
+-- The cast listener (enemy_spell_tracker.lua, both teams' casts): an enemy listed hero's cast while it can be seen
+-- releases a hold-back on it; a listed area spell is kept for the death tag, with our heroes within its radius.
+function Spread.OnCast(cast)
+	if type(cast) ~= "table" or cast.spell == nil or cast.team == nil then
+		return
+	end
+	local team = GetTeam()
+	if cast.team == team then
+		return
+	end
+	local area = SpreadRules.AREA[cast.spell]
+	local threat = cast.heroName ~= nil and SpreadRules.THREAT_BY_HERO[cast.heroName] or nil
+	if area == nil and threat == nil then
+		return
+	end
+	local state = State(team)
+	local now = DotaTime()
+	local caster = cast.caster
+	if threat ~= nil and caster ~= nil then
+		local okSeen, seen = pcall(function()
+			return caster:CanBeSeen()
+		end)
+		if okSeen and seen then
+			state.castSeen[cast.heroName] = now
+		end
+	end
+	if area == nil then
+		return
+	end
+	local location = nil
+	if not area.aroundCaster and cast.location ~= nil and (cast.location.x ~= 0 or cast.location.y ~= 0) then
+		location = cast.location
+	elseif caster ~= nil then
+		local okLoc, loc = pcall(function()
+			return caster:GetLocation()
+		end)
+		location = okLoc and loc or nil
+	end
+	if location == nil then
+		return
+	end
+	local caught = 0
+	for i = 1, 5 do
+		local unit = GetTeamMember(i)
+		if unit ~= nil and unit:IsAlive() then
+			local loc = unit:GetLocation()
+			if (loc.x - location.x) ^ 2 + (loc.y - location.y) ^ 2 <= area.radius * area.radius then
+				caught = caught + 1
+			end
+		end
+	end
+	local kept = {}
+	for _, old in ipairs(state.casts) do
+		if now - old.at <= Spread.CAST_TTL then
+			kept[#kept + 1] = old
+		end
+	end
+	if #kept >= Spread.CAST_KEEP then
+		table.remove(kept, 1)
+	end
+	kept[#kept + 1] = {
+		spell = cast.spell,
+		at = now,
+		x = location.x,
+		y = location.y,
+		radius = area.radius,
+		caught = caught,
+	}
+	state.casts = kept
+	pcall(
+		print,
+		string.format(
+			"[SHy-SPREAD] t=%.0f %s area-cast spell=%s caught=%d radius=%d",
+			now,
+			(string.gsub(tostring(cast.heroName), "npc_dota_hero_", "")),
+			cast.spell,
+			caught,
+			area.radius
+		)
+	)
+end
+
+local listenerInstalled = false
+InstallListener = function()
+	if listenerInstalled then
+		return
+	end
+	listenerInstalled = true
+	local ok, EnemySpells = pcall(require, GetScriptDirectory() .. "/lib/systems/enemy_spell_tracker")
+	if ok and EnemySpells ~= nil and EnemySpells.AddCastListener ~= nil then
+		EnemySpells.AddCastListener(Spread.OnCast)
+	end
+end
+
+-- The [SHy-DEATH] tag for a death at diedAt with the last snapshot snap ({ x =, y = }): " aoe=<spell> caught=<n>
+-- ago=<s>" when a listed area spell was cast near the bot just before (SpreadRules.CastNearDeath), else "".
+function Spread.DeathTag(snap, diedAt)
+	-- Never throws: the death line must print once (DeathWatch would print it again on the next think).
+	local ok, tag = pcall(function()
+		if snap == nil then
+			return ""
+		end
+		local cast = SpreadRules.CastNearDeath(State(GetTeam()).casts, snap.x, snap.y, diedAt)
+		if cast == nil then
+			return ""
+		end
+		return string.format(" aoe=%s caught=%d ago=%.1f", cast.spell, cast.caught, diedAt - cast.at)
+	end)
+	return ok and tag or ""
+end
+
+return Spread
