@@ -1081,26 +1081,12 @@ local function BaseAssignment()
 	-- HG_HERO_LATCH s after its last sighting), where the heroes inside stand (point: their centre), and the enemy creeps
 	-- in the zone (prio: a siege / mega creep or one hitting the Ancient). Log: [SHy-DEFEND] hg-zone, once per switch.
 	local zone = creepLaneCache.zone
-	local hg = { creeps = 0, list = {}, botNear = {}, big = false, heroes = 0, near = 0 }
-	local insideAt, nearAt, px, py = nil, nil, 0, 0
-	for _, s in ipairs(enemySeen) do
-		local place = DefendLaneRules.HgZonePlace(zone, s)
-		local seenAt = now - (s.age or math.huge)
-		local fresh = now - seenAt < DefendLaneRules.HG_HERO_LATCH
-		if place ~= nil then
-			nearAt = math.max(nearAt or -math.huge, seenAt)
-			hg.near = hg.near + (fresh and 1 or 0)
-		end
-		if place == "inside" then
-			insideAt = math.max(insideAt or -math.huge, seenAt)
-			if fresh then
-				hg.heroes, px, py = hg.heroes + 1, px + s.x, py + s.y
-			end
-		end
-	end
-	hg.mode, hg.why = DefendLaneRules.HgZoneMode(insideAt, nearAt, now)
-	if hg.heroes > 0 then
-		hg.point = Vector(px / hg.heroes, py / hg.heroes, ancientLoc.z)
+	local hg = { creeps = 0, list = {}, botNear = {}, big = false }
+	local zoneRead
+	hg.mode, hg.why, zoneRead = DefendLaneRules.HgZoneRead(zone, enemySeen, hgMemo, now)
+	hg.heroes, hg.near = zoneRead.heroes, zoneRead.near
+	if zoneRead.point ~= nil then
+		hg.point = Vector(zoneRead.point.x, zoneRead.point.y, ancientLoc.z)
 	end
 	for _, entry in ipairs(EnemyCreepLanes()) do
 		local unit = entry.unit
@@ -1253,6 +1239,8 @@ local function BaseAssignment()
 	baseAssign.assign, baseAssign.rims, baseAssign.count, baseAssign.keep, baseAssign.heldHero =
 		assign, byLane, count, plan.keep, held
 	baseAssign.loneHold = loneHold
+	-- The rim the team gathers on (StickyRims; its bots do not sweep: DefendThink).
+	baseAssign.gather = plan.info.gather
 	-- [SHy-DEFEND] base-assign-release: a bot StickyRims let go of an idle rim (RimIdleRelease; once per release).
 	for id, r in pairs(plan.info.released or {}) do
 		if assign[id] ~= r.lane then
@@ -1448,13 +1436,14 @@ local function BaseModeLane(bot)
 	end
 	return lane, why
 end
--- The defend mode lane of a bot with a rim (rim: its BaseAssignment lane or "base"). In the high-ground zone's heroes
--- state, and in its sweep state with creeps in the zone, every base defender runs the same zone step whatever its defend
--- mode, so it keeps the base lane it is defending (why=hg-zone) instead of switching modes for its rim's lane
--- (#294, maintainer 2026-12-19). Otherwise the rim's lane (BaseModeLane for "base").
+-- The defend mode lane of a bot with a rim (rim: its BaseAssignment lane or "base"). In the high-ground zone's sweep
+-- state with creeps in the zone every base defender runs the same sweep step whatever its defend mode, so it keeps the
+-- base lane it is defending (why=hg-zone) instead of switching modes for its rim's lane (#294, maintainer 2026-12-19).
+-- Otherwise the rim's lane (BaseModeLane for "base"). The heroes state has no floor to back a kept lane, so it keeps
+-- the rim's lane too.
 local function RimModeLane(bot, rim)
 	local hg = baseAssign.active and baseAssign.hg or nil
-	if hg ~= nil and (hg.mode == "heroes" or hg.mode == "sweep" and hg.creeps > 0) then
+	if hg ~= nil and hg.mode == "sweep" and hg.creeps > 0 then
 		local current = ({
 			[BotMode.DefendTowerTop] = Lane.Top,
 			[BotMode.DefendTowerMid] = Lane.Mid,
@@ -3589,14 +3578,19 @@ function Defend.DefendThink(bot, lane)
 	local assignment = BaseAssignment()
 	local rawRim = assignment.active and assignment.assign[bot:GetPlayerID()] or nil
 	-- The high-ground zone rule (#294, maintainer 2026-12-19: "yes please try to build high ground rule"; BaseAssignment
-	-- hg). Sweep state: a bot with a rim hits the zone creep nearest to it (HgSweepStep), not while an enemy hero hits it
-	-- or in a siege group-up.
+	-- hg). Sweep state: a bot with a rim hits the zone creep nearest to it (HgSweepStep), not while an enemy hero hits it,
+	-- in a siege group-up, held at the T4s (LoneRimHold), or on a rim that gathers for RIM_GROUP_HEROES+ heroes walking up
+	-- (those are further out than the zone's "near").
 	local hg = assignment.active and assignment.hg or nil
+	local sweepRim = rawRim ~= nil and assignment.rims ~= nil and assignment.rims[rawRim] or nil
 	if
 		rawRim ~= nil
 		and hg ~= nil
 		and hg.mode == "sweep"
 		and IsBaseLane(lane)
+		and not (assignment.loneHold ~= nil and assignment.loneHold[bot:GetPlayerID()] ~= nil)
+		and assignment.gather ~= rawRim
+		and (sweepRim == nil or (sweepRim.heroesOnWay or 0) < DefendLaneRules.RIM_GROUP_HEROES)
 		and (bot._defendGroupUpUntil or -1) <= now
 		and not bot:WasRecentlyDamagedByAnyHero(2)
 		and HgSweepStep(bot, lane, hg, rawRim, info)

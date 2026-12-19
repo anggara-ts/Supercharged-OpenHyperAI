@@ -2153,8 +2153,8 @@ function DefendLaneRules.InHgZone(zone, p)
 end
 -- The zone's state for the team:
 --   "heroes"  an enemy hero past a T3 (inside) within HG_HERO_LATCH: the base defenders group where those heroes stand
---   "lanes"   an enemy hero at a T3 front or near the zone (or on the way to a rim) within HG_HERO_LATCH, none
---             inside: the per-lane rims as before, so the bots group at that lane before the heroes arrive
+--   "lanes"   an enemy hero at a T3 front or near the zone within HG_HERO_LATCH, none inside: the per-lane rims as
+--             before, so the bots group at that lane before the heroes arrive
 --   "sweep"   no enemy hero in or near the zone for HG_HERO_LATCH: every base defender hits the zone creep nearest to
 --             it, whatever its lane
 -- Both hero states end only HG_HERO_LATCH seconds after the last sighting, so a hero who steps into the fog, or one
@@ -2169,6 +2169,48 @@ function DefendLaneRules.HgZoneMode(insideAt, nearAt, now)
 		return "lanes", "hero-near"
 	end
 	return "sweep", "no-heroes"
+end
+-- The team's zone read, once a second (defend.lua BaseAssignment): the enemy heroes' sightings, kept in memo so the
+-- latches outlive the sighting that started them (the engine keeps only each hero's latest sighting: a hero seen inside,
+-- then at the T3 front a second later, must still hold the heroes state).
+--   sightings  list of { x, y, age } (age: seconds since seen)
+--   memo       { insideAt, nearAt, point } kept by the caller between reads (updated in place)
+-- Returns the state, why, and { heroes = fresh sightings inside, near = fresh sightings in or near the zone, point =
+-- the heroes state's threat point: the centre of the fresh sightings inside, else of those at a T3 front, else the
+-- last inside centre; nil outside the heroes state }. Fresh: seen within HG_HERO_LATCH.
+function DefendLaneRules.HgZoneRead(zone, sightings, memo, now)
+	local inside, front, near = { n = 0, x = 0, y = 0 }, { n = 0, x = 0, y = 0 }, 0
+	for _, s in ipairs(sightings or {}) do
+		local place = DefendLaneRules.HgZonePlace(zone, s)
+		local age = s.age or math.huge
+		local fresh = age < DefendLaneRules.HG_HERO_LATCH
+		if place ~= nil then
+			memo.nearAt = math.max(memo.nearAt or -math.huge, now - age)
+			near = near + (fresh and 1 or 0)
+		end
+		if place == "inside" then
+			memo.insideAt = math.max(memo.insideAt or -math.huge, now - age)
+		end
+		local sum = place == "inside" and inside or place == "front" and front or nil
+		if fresh and sum ~= nil then
+			sum.n, sum.x, sum.y = sum.n + 1, sum.x + s.x, sum.y + s.y
+		end
+	end
+	if inside.n > 0 then
+		memo.point = { x = inside.x / inside.n, y = inside.y / inside.n }
+	end
+	local mode, why = DefendLaneRules.HgZoneMode(memo.insideAt, memo.nearAt, now)
+	local point = nil
+	if mode == "heroes" then
+		if inside.n > 0 then
+			point = memo.point
+		elseif front.n > 0 then
+			point = { x = front.x / front.n, y = front.y / front.n }
+		else
+			point = memo.point
+		end
+	end
+	return mode, why, { heroes = inside.n, near = near, point = point }
 end
 -- The creep a zone defender hits: the nearest, except that a priority creep (siege / mega, or one hitting the Ancient)
 -- up to HG_SIEGE_PICK further wins. The last pick is kept HG_TARGET_LATCH seconds while it is still a candidate (alive,

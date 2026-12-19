@@ -39,20 +39,9 @@ local function pastT3(ancient, t3, out)
 	local length = math.sqrt(dx * dx + dy * dy)
 	return { x = t3.x + dx / length * out, y = t3.y + dy / length * out }
 end
--- The team's read in defend.lua BaseAssignment: the latest sighting inside / in or near the zone, then the state.
-local function modeAt(R, zone, sightings, now)
-	local insideAt, nearAt = nil, nil
-	for _, s in ipairs(sightings) do
-		local place = R.HgZonePlace(zone, s)
-		local seenAt = now - s.age
-		if place ~= nil then
-			nearAt = math.max(nearAt or -math.huge, seenAt)
-		end
-		if place == "inside" then
-			insideAt = math.max(insideAt or -math.huge, seenAt)
-		end
-	end
-	return (R.HgZoneMode(insideAt, nearAt, now))
+-- The team's read in defend.lua BaseAssignment (DefendLaneRules.HgZoneRead), with the memo it keeps between reads.
+local function modeAt(R, zone, sightings, now, memo)
+	return (R.HgZoneRead(zone, sightings, memo or {}, now))
 end
 
 T.test("hg zone: inside the T3 line, in front of a T3, near, outside", function()
@@ -159,42 +148,169 @@ T.test(
 	function()
 		local R = rules()
 		local zone = zoneOf(R, DIRE_ANCIENT, DIRE_T3)
+		-- One read a second, the team's memo kept between them; the engine gives only each hero's latest sighting.
+		local memo = {}
 		local function hero(out, age)
 			local p = pastT3(DIRE_ANCIENT, DIRE_T3.bot, out)
 			return { { x = p.x, y = p.y, age = age or 0 } }
 		end
-		T.eq(modeAt(R, zone, hero(2000), 0), "lanes", "walking up the bottom ramp: the bottom rim gathers")
-		T.eq(modeAt(R, zone, hero(300), 5), "lanes", "hitting the bottom T3, not inside yet")
-		T.eq(modeAt(R, zone, hero(-400), 8), "heroes", "past the T3")
+		local function read(sightings, now)
+			local mode, why, info = R.HgZoneRead(zone, sightings, memo, now)
+			return mode, why, info
+		end
+		T.eq((read(hero(2000), 0)), "lanes", "walking up the bottom ramp: the bottom rim gathers")
+		T.eq((read(hero(300), 5)), "lanes", "hitting the bottom T3, not inside yet")
+		local mode, why, info = read(hero(-400), 8)
+		T.eq(mode, "heroes", "past the T3")
+		T.eq(why, "hero-inside")
+		T.eq(info.heroes, 1)
+		local inside = pastT3(DIRE_ANCIENT, DIRE_T3.bot, -400)
+		T.near(info.point.x, inside.x, 1, "the threat point: where the hero stands")
 		-- Into the fog for 3s: the last sighting (inside, t=8) still counts.
 		for t = 9, 11 do
-			T.eq(modeAt(R, zone, hero(-400, t - 8), t), "heroes", "in the fog at t=" .. t)
+			T.eq((read(hero(-400, t - 8), t)), "heroes", "in the fog at t=" .. t)
 		end
-		T.eq(modeAt(R, zone, hero(-600), 12), "heroes", "seen again")
-		-- Back out in front of the T3: the heroes state holds HG_HERO_LATCH s after the last inside sighting (t=12).
-		local insideLast = 12
-		local function back(t)
-			-- The team's memory: the inside sighting at t=12 plus the hero now at the T3 front.
-			local insideP = pastT3(DIRE_ANCIENT, DIRE_T3.bot, -600)
-			local frontP = pastT3(DIRE_ANCIENT, DIRE_T3.bot, 300)
-			local insideAt = insideLast
-			local nearAt = t
-			T.eq(R.HgZonePlace(zone, insideP), "inside")
-			T.eq(R.HgZonePlace(zone, frontP), "front")
-			return (R.HgZoneMode(insideAt, nearAt, t))
-		end
-		T.eq(back(13), "heroes")
-		T.eq(back(21.9), "heroes", "9.9s after the last inside sighting")
-		T.eq(back(22), "lanes", "10s: back to the lane rims")
-		-- The hero leaves the zone at t=22: the lanes state holds 10s, then the sweep.
-		T.eq((R.HgZoneMode(insideLast, 22, 31.9)), "lanes")
-		local mode, why = R.HgZoneMode(insideLast, 22, 32)
+		T.eq((read(hero(-600), 12)), "heroes", "seen again")
+		-- Seen at the T3 front a second later: the engine's latest sighting is no longer inside, the memo still is.
+		local front = pastT3(DIRE_ANCIENT, DIRE_T3.bot, 300)
+		mode, _, info = read(hero(300), 13)
+		T.eq(mode, "heroes", "stepped back out: held")
+		T.near(info.point.x, front.x, 1, "the threat point follows him to the T3 front")
+		T.eq((read(hero(300), 21.9)), "heroes", "9.9s after the last inside sighting")
+		T.eq((read(hero(300), 22)), "lanes", "10s: back to the lane rims")
+		-- He walks out of the zone (out of sight down the lane) at t=22: the lanes state holds 10s, then the sweep.
+		T.eq((read(hero(4000), 23)), "lanes")
+		T.eq((read(hero(4000, 9.9), 31.9)), "lanes")
+		mode, why, info = read(hero(4000, 10), 32)
 		T.eq(mode, "sweep")
 		T.eq(why, "no-heroes")
+		T.eq(info.point, nil, "no threat point outside the heroes state")
 		-- Three switches over 32s, none within 10s of the one before (lanes -> heroes t=8, -> lanes t=22, -> sweep t=32).
-		local _, heroesWhy = R.HgZoneMode(8, 8, 8)
-		T.eq(heroesWhy, "hero-inside")
 		local _, lanesWhy = R.HgZoneMode(nil, 0, 0)
 		T.eq(lanesWhy, "hero-near")
 	end
 )
+
+-- The defend Think end to end (setup as in tests/test_defend_think.lua): Radiant, the mid T3 down, top and bottom T3s
+-- standing.
+local ANCIENT = { x = -5500, y = -5000 }
+local MID_T3 = { x = -4000, y = -3500 }
+local function building(name, loc)
+	local unit = T.stub.newUnit({ name = name, team = TEAM_RADIANT, loc = Vector(loc.x, loc.y, 0), hero = false })
+	unit.IsBuilding = function()
+		return true
+	end
+	return unit
+end
+local function setup()
+	local Stub = T.stub
+	local bot = Stub.reset({ hero = "npc_dota_hero_huskar", team = TEAM_RADIANT, time = 2500 })
+	local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
+	Stub.ancients[TEAM_RADIANT] = building("npc_dota_goodguys_fort", ANCIENT)
+	local towers = Stub.towers[TEAM_RADIANT]
+	towers[Dota.Tower.Mid3] = building("npc_dota_goodguys_tower3_mid", MID_T3)
+	towers[Dota.Tower.Top3] = building("npc_dota_goodguys_tower3_top", { x = -6600, y = -1800 })
+	towers[Dota.Tower.Bot3] = building("npc_dota_goodguys_tower3_bot", { x = -3800, y = -6100 })
+	towers[Dota.Tower.Base1] = building("npc_dota_goodguys_tower4", { x = -5000, y = -4700 })
+	towers[Dota.Tower.Base2] = building("npc_dota_goodguys_tower4", { x = -5300, y = -4400 })
+	_G.GetBarracks = function()
+		return nil
+	end
+	local creeps = {}
+	local listAll = GetUnitList
+	_G.GetUnitList = function(listType)
+		if listType == UNIT_LIST_ENEMY_CREEPS then
+			return creeps
+		end
+		return listAll(listType)
+	end
+	_G.GetAmountAlongLane = function(lane)
+		return { amount = 0.3, distance = lane == LANE_MID and 100 or 3000 }
+	end
+	-- Our other four far away (the enemy base), so this bot is the one the rims take.
+	for i = 2, 5 do
+		Stub.teams[TEAM_RADIANT][i]._loc = Vector(6000, 6000, 0)
+	end
+	local orders = {}
+	bot.Action_MoveToLocation = function(_, loc)
+		orders[#orders + 1] = { "move", loc }
+	end
+	bot.Action_AttackMove = function(_, loc)
+		orders[#orders + 1] = { "attack-move", loc }
+	end
+	bot.Action_AttackUnit = function(_, unit)
+		orders[#orders + 1] = { "attack", unit:GetLocation(), unit }
+	end
+	local Defend = require(GetScriptDirectory() .. "/lib/systems/defend")
+	return { bot = bot, Defend = Defend, Dota = Dota, orders = orders, towers = towers, creeps = creeps }
+end
+local function think(g)
+	T.stub.time = T.stub.time + 3
+	local before = #g.orders
+	g.Defend.DefendThink(g.bot, LANE_MID)
+	T.eq(#g.orders, before + 1, "one order per think")
+	return g.orders[#g.orders]
+end
+local function lastLine(pattern)
+	for i = #T.stub.printed, 1, -1 do
+		if string.find(T.stub.printed[i], pattern) then
+			return T.stub.printed[i]
+		end
+	end
+	return nil
+end
+local function dist(a, b)
+	return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
+end
+
+T.test(
+	"hg zone think: game 210, the base defender hits a creep on the T4s that the old Ancient step skipped",
+	function()
+		local g = setup()
+		g.bot._loc = Vector(-5200, -4800, 0)
+		think(g) -- the T3s seen standing
+		g.towers[g.Dota.Tower.Mid3]._alive = false
+		-- A creep ~1060 from the Ancient by the T4s, hitting nothing: BaseCreepBonus gave it no score (not a target).
+		local creep = T.stub.newUnit({
+			name = "npc_dota_creep_badguys_melee_upgraded",
+			team = TEAM_DIRE,
+			loc = Vector(-4700, -4300, 0),
+		})
+		g.creeps[#g.creeps + 1] = creep
+		local order = think(g)
+		T.eq(order[1], "attack", "attacks it")
+		T.eq(order[3], creep)
+		local step = lastLine("hg%-step step=")
+		T.ok(step ~= nil and string.find(step, "step=hg-sweep", 1, true) ~= nil, "step=hg-sweep: " .. tostring(step))
+		T.ok(string.find(step or "", "kept=", 1, true) ~= nil, "kept= on the line")
+		local zoneLine = lastLine("hg%-zone mode=")
+		T.ok(
+			zoneLine ~= nil and string.find(zoneLine, "mode=sweep", 1, true) ~= nil,
+			"hg-zone mode=sweep: " .. tostring(zoneLine)
+		)
+	end
+)
+
+T.test("hg zone think: a hero past the mid T3 at the top barracks side: the defender groups where he stands", function()
+	local g = setup()
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	Fu.WeAreStronger = function()
+		return true
+	end
+	g.bot._loc = Vector(-3000, -2800, 0)
+	think(g) -- the T3s seen standing
+	g.towers[g.Dota.Tower.Mid3]._alive = false
+	-- One Dire hero ~1770 from the Ancient, past the mid T3 line and ~900 from the mid rim.
+	local heroLoc = { x = -5000, y = -3300 }
+	T.stub.teams[TEAM_DIRE][1]._loc = Vector(heroLoc.x, heroLoc.y, 0)
+	local order = think(g)
+	local step = lastLine("hg%-step step=")
+	T.ok(step ~= nil and string.find(step, "why=zone-heroes", 1, true) ~= nil, "why=zone-heroes: " .. tostring(step))
+	T.ok(string.find(step or "", "spot=zone", 1, true) ~= nil, "spot=zone")
+	T.ok(dist(order[2], heroLoc) <= 300, "goes where the hero stands: " .. dist(order[2], heroLoc))
+	local zoneLine = lastLine("hg%-zone mode=")
+	T.ok(
+		zoneLine ~= nil and string.find(zoneLine, "mode=heroes", 1, true) ~= nil,
+		"hg-zone mode=heroes: " .. tostring(zoneLine)
+	)
+end)
