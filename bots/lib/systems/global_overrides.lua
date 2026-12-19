@@ -1322,6 +1322,12 @@ if ChatGuard.originalChat == nil and CDOTA_Bot_Script.ActionImmediate_Chat ~= ni
 		return ChatGuard.originalChat(self, text, allChat)
 	end
 end
+-- MEASUREMENT BUILD ONLY (#507): repeated identical move orders are left out in odd game minutes
+-- ([SHy-ORDERDEDUP], bots/dev/order_dedupe.lua), around the order overrides above and before the Aeon Disk hold.
+-- PR #508 does not merge with this line in it.
+pcall(function()
+	require(GetScriptDirectory() .. "/dev/order_dedupe").Install(CDOTA_Bot_Script)
+end)
 -- Aeon Disk hold (#47): IsFullyCastable and the cast orders hold pure damage spells while the caster or the
 -- enemy they are aimed at has the Aeon Disk buff (bots/lib/systems/aeon_hold.lua). After the cast guards above.
 require(GetScriptDirectory() .. "/lib/systems/aeon_hold").Install()

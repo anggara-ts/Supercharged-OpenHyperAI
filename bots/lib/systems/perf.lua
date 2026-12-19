@@ -318,7 +318,8 @@ local function Finish(name, startedAt, kbBefore, ...)
 	end
 	local kbDelta = kbBefore ~= nil and (memoryKb() - kbBefore) or nil
 	if watchAfter ~= nil then
-		watchAfter(seconds, kbDelta)
+		-- MEASUREMENT BUILD ONLY (#507): name is passed for bots/dev/cpu_outside.lua; goes with PR #508.
+		watchAfter(seconds, kbDelta, name)
 	end
 	Record(name, seconds, kbDelta)
 	return ...
@@ -447,7 +448,8 @@ function Perf.Wrap(name, fn)
 	end
 	return function(...)
 		if watchBefore ~= nil then
-			watchBefore()
+			-- MEASUREMENT BUILD ONLY (#507): name is passed for bots/dev/cpu_outside.lua; goes with PR #508.
+			watchBefore(name)
 		end
 		return Finish(name, RealTime(), memoryKb ~= nil and memoryKb() or nil, fn(...))
 	end
