@@ -157,15 +157,25 @@ function CpuOutside.FormatGaps(now, heroName, team, g)
 	)
 end
 
+-- Busy Lua until the clock has moved ms on. Stops early on a clock that does not move (the tests' stub, where
+-- RealTime() is the frame's time) and after BURN_SPIN_MAX reads, so it can never hang a think.
+CpuOutside.BURN_SPIN_MAX = 1000000
 local function burn(ms)
 	local start = RealTime()
 	local stop = start + ms / 1000
 	local spin = 0
-	while RealTime() < stop do
+	while true do
+		local now = RealTime()
+		if now >= stop or spin >= CpuOutside.BURN_SPIN_MAX or (spin >= 1000 and now <= start) then
+			break
+		end
 		spin = spin + 1
 	end
 	return RealTime() - start
 end
+
+-- For the tests: the burn returns on a clock that does not move.
+CpuOutside.Burn = burn
 
 local function count(list)
 	return type(list) == "table" and #list or -1
