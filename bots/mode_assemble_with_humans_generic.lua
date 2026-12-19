@@ -27,6 +27,10 @@ end
 if bot.tormentor_kill_time == nil then
 	bot.tormentor_kill_time = 0
 end
+-- On X, not new chunk locals: this root script counts toward the engine's local limit (AGENTS.md).
+X.TakeRules = require(GetScriptDirectory() .. "/lib/systems/tormentor_take_rules")
+-- Team levels of this frame for TakeRules.LevelAverages (reused buffers, filled in GetDesireHelper's member loop).
+X.levels, X.levelIsCore, X.levelCount = {}, {}, 0
 local coresNearTormentor = 0
 local supportsNearTormentor = 0
 local hasHumanAlly = false
@@ -71,6 +75,7 @@ function GetDesireHelper()
 	local supportLevelSum = 0
 	coresNearTormentor = 0
 	supportsNearTormentor = 0
+	X.levelCount = 0
 	for i = 1, 5 do
 		local member = GetTeamMember(i)
 		if member ~= nil then
@@ -127,19 +132,10 @@ function GetDesireHelper()
 					end
 				end
 			end
-			if Fu.IsCore(member) then
-				if memberLevel < 13 then
-					coreLevelSum = 0
-				else
-					coreLevelSum = coreLevelSum + memberLevel
-				end
-			else
-				if memberLevel < 11 then
-					supportLevelSum = 0
-				else
-					supportLevelSum = supportLevelSum + memberLevel
-				end
-			end
+			-- Every member that exists, alive or dead: averaged after the late gate below (TakeRules.LevelAverages).
+			X.levelCount = X.levelCount + 1
+			X.levels[X.levelCount] = memberLevel
+			X.levelIsCore[X.levelCount] = Fu.IsCore(member)
 			if member.tormentor_state == true then
 				bot.tormentor_state = true
 			end
@@ -156,11 +152,25 @@ function GetDesireHelper()
 		end
 	end
 	if
-		#alliesNearTormentor <= 1
-		and humansNearTormentor == 0
-		and DotaTime() > (Fu.IsModeTurbo() and 25 * 60 or 40 * 60)
+		X.TakeRules.IsLate(DotaTime(), Fu.IsModeTurbo())
+		and X.TakeRules.LateGateWhy(true, bot.tormentor_state == true, humansNearTormentor, X.HealthyAlliesNear())
 	then
-		return BOT_MODE_DESIRE_NONE, "late_no_allies"
+		-- After 40:00 (25:00 Turbo) a new call needs 3 healthy allies within 4000 of the Tormentor; a running call
+		-- (state on, any bot of the team) goes on (#495, TakeRules.LateGateWhy).
+		return BOT_MODE_DESIRE_NONE, "late_few_allies"
+	end
+	-- Team levels (#495): averages of the members that exist (TakeRules.LevelAverages), not the old running sums that
+	-- went back to 0 at every member under the bar. coreLevelSum / supportLevelSum hold 3x and 2x the averages here, so
+	-- the "/ 3" and "/ 2" further down (left as they are) turn them into the averages.
+	do
+		local coreAvg, suppAvg, coreOld, suppOld = X.TakeRules.LevelAverages(X.levels, X.levelIsCore, X.levelCount)
+		coreLevelSum = coreAvg * 3
+		supportLevelSum = suppAvg * 2
+		X.coreAvg, X.suppAvg = coreAvg, suppAvg
+		X.oldLevelsBlocked = not X.TakeRules.LevelsReady(coreOld, suppOld)
+		if bot.tormentor_state ~= true then
+			X.callOkLogged = false
+		end
 	end
 	local enemyAncient = GetAncient(GetOpposingTeam())
 	if
@@ -349,6 +359,7 @@ function GetDesireHelper()
 			desire = BOT_MODE_DESIRE_HIGH
 		end
 		local nearbyEnemies = Fu.GetEnemiesNearLoc(bot:GetLocation(), 1200)
+		X.LogCallOk(#alliesNearTormentor, humansNearTormentor)
 		return desire - #nearbyEnemies * BOT_MODE_DESIRE_VERYHIGH / 5, "do_tormentor"
 	end
 	if bot.tormentor_state == false then
@@ -625,6 +636,51 @@ function X.DidHumanPingedOrAtLocation()
 		return true
 	end
 	return false
+end
+-- Allied heroes alive with TakeRules.LATE_ALLY_HP or more, within TakeRules.LATE_ALLY_RADIUS of our Tormentor (the
+-- late gate, #495). This bot counts too.
+function X.HealthyAlliesNear()
+	local location = Fu.GetTormentorLocation(GetTeam())
+	local count = 0
+	for i = 1, 5 do
+		local member = GetTeamMember(i)
+		if
+			member ~= nil
+			and member:IsAlive()
+			and Fu.GetHP(member) >= X.TakeRules.LATE_ALLY_HP
+			and GetUnitToLocationDistance(member, location) <= X.TakeRules.LATE_ALLY_RADIUS
+		then
+			count = count + 1
+		end
+	end
+	return count
+end
+-- [SHy-TORMENTOR] call-ok: once per call per bot, when the call goes on only through the new rules (#495): the team's
+-- levels pass on average but not by the old running sums, and/or it is late with at most one ally at the Tormentor.
+function X.LogCallOk(alliesAtTormentor, humansNear)
+	if X.callOkLogged then
+		return
+	end
+	local why = X.TakeRules.CallOkWhy(
+		X.oldLevelsBlocked == true,
+		X.TakeRules.OldLateBlocked(X.TakeRules.IsLate(DotaTime(), Fu.IsModeTurbo()), alliesAtTormentor, humansNear)
+	)
+	if why == nil then
+		return
+	end
+	X.callOkLogged = true
+	pcall(
+		print,
+		string.format(
+			"[SHy-TORMENTOR] t=%.0f %s call-ok why=%s coreAvg=%.1f suppAvg=%.1f alliesNear4000=%d",
+			DotaTime(),
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			why,
+			X.coreAvg or 0,
+			X.suppAvg or 0,
+			X.HealthyAlliesNear()
+		)
+	)
 end
 if SafeCall then
 	local getDesire = GetDesire

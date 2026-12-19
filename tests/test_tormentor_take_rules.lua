@@ -88,3 +88,93 @@ T.test("Fu.IsDoingTormentor: true on our take, logged once per take", function()
 	T.ok(Fu.IsDoingTormentor(bot), "next take")
 	T.eq(#doingLines(), 2, "a line for the next take")
 end)
+
+-- The team's level bar (#495, game 207: `not-ready why=supp_lvl_low suppLvl=0.0`). The old running sums went back to 0
+-- at every member under the bar, so the answer depended on the member order.
+local function levels(rows)
+	local lv, core = {}, {}
+	for i, row in ipairs(rows) do
+		lv[i], core[i] = row[1], row[2]
+	end
+	return lv, core, #rows
+end
+
+T.test("tormentor rules: level averages do not depend on the member order", function()
+	local _, R = load()
+	-- Cores 15, 12, 14 and 14, 15, 12; supports 12, 12.
+	local coreAvg, suppAvg, coreOld, suppOld =
+		R.LevelAverages(levels({ { 15, true }, { 12, true }, { 14, true }, { 12, false }, { 12, false } }))
+	T.near(coreAvg, 41 / 3, 1e-9, "cores 15, 12, 14 average")
+	T.near(suppAvg, 12, 1e-9, "supports average")
+	T.near(coreOld, 14 / 3, 1e-9, "old sum: 4.7")
+	T.near(suppOld, 12, 1e-9, "old supports")
+	T.ok(R.LevelsReady(coreAvg, suppAvg), "averages pass")
+	T.ok(not R.LevelsReady(coreOld, suppOld), "the old sums blocked")
+	local coreAvg2, _, coreOld2 =
+		R.LevelAverages(levels({ { 14, true }, { 15, true }, { 12, true }, { 12, false }, { 12, false } }))
+	T.near(coreAvg2, coreAvg, 1e-9, "same average in the other order")
+	T.eq(coreOld2, 0, "old sum: 0 in this order")
+end)
+
+T.test("tormentor rules: one support under 11 no longer blocks the team", function()
+	local _, R = load()
+	local coreAvg, suppAvg, _, suppOld =
+		R.LevelAverages(levels({ { 16, true }, { 15, false }, { 14, true }, { 10, false }, { 15, true } }))
+	T.near(suppAvg, 12.5, 1e-9, "supports 15 and 10")
+	T.eq(suppOld, 0, "old: the support at 10 came last and reset the sum")
+	T.ok(R.LevelsReady(coreAvg, suppAvg), "the team goes")
+	-- The bars themselves are the same: on average under 13 / 11 still blocks.
+	local c, s = R.LevelAverages(levels({ { 13, true }, { 12, true }, { 13, true }, { 11, false }, { 11, false } }))
+	T.ok(not R.LevelsReady(c, s), "cores average 12.7")
+	c, s = R.LevelAverages(levels({ { 13, true }, { 13, true }, { 13, true }, { 11, false }, { 10, false } }))
+	T.ok(not R.LevelsReady(c, s), "supports average 10.5")
+	c, s = R.LevelAverages(levels({ { 13, true }, { 13, true }, { 13, true }, { 11, false }, { 11, false } }))
+	T.ok(R.LevelsReady(c, s), "exactly at the bars")
+	-- coreLevelSum holds 3x the average and is divided by 3 in the mode: the bar still holds exactly.
+	T.ok(c * 3 / 3 >= R.CORE_LEVEL and s * 2 / 2 >= R.SUPPORT_LEVEL, "scaled and divided back")
+end)
+
+T.test("tormentor rules: only the members that exist count; an empty group averages 0", function()
+	local _, R = load()
+	local c, s = R.LevelAverages(levels({ { 14, true }, { 14, true }, { 12, false } }))
+	T.near(c, 14, 1e-9, "two cores")
+	T.near(s, 12, 1e-9, "one support")
+	T.ok(R.LevelsReady(c, s), "four members missing a core and a support still go")
+	c, s = R.LevelAverages(levels({ { 20, true }, { 20, true }, { 20, true } }))
+	T.eq(s, 0, "no support: 0, not NaN")
+	T.ok(not R.LevelsReady(c, s), "an empty group does not pass its bar")
+	c, s = R.LevelAverages({}, {}, 0)
+	T.eq(c, 0, "no member")
+	T.eq(s, 0, "no member")
+	T.ok(not R.LevelsReady(nil, nil), "nil levels")
+end)
+
+T.test("tormentor rules: the late gate stops a new call, not a running one", function()
+	local _, R = load()
+	T.ok(not R.IsLate(40 * 60, false), "40:00 is not late yet")
+	T.ok(R.IsLate(40 * 60 + 1, false), "after 40:00")
+	T.ok(not R.IsLate(25 * 60, true), "Turbo 25:00")
+	T.ok(R.IsLate(25 * 60 + 1, true), "Turbo after 25:00")
+	-- Before 40:00 nothing changes: no gate.
+	T.eq(R.LateGateWhy(false, false, 0, 0), nil, "early, nobody near")
+	-- After 40:00, no call yet.
+	T.eq(R.LateGateWhy(true, false, 0, 0), "late_few_allies", "nobody near")
+	T.eq(R.LateGateWhy(true, false, 0, 2), "late_few_allies", "two healthy allies near")
+	T.eq(R.LateGateWhy(true, false, 0, 3), nil, "three healthy allies near: a call may start")
+	T.eq(R.LateGateWhy(true, false, 1, 0), nil, "a human near the Tormentor")
+	-- A running call goes on for every bot, also the ones still on the walk.
+	T.eq(R.LateGateWhy(true, true, 0, 0), nil, "call running")
+	T.eq(R.LateGateWhy(true, true, 0, 1), nil, "call running, one ally near")
+end)
+
+T.test("tormentor rules: the call-ok why names the old gate the call passes", function()
+	local _, R = load()
+	T.ok(R.OldLateBlocked(true, 1, 0), "old: late, one ally at the Tormentor")
+	T.ok(not R.OldLateBlocked(true, 2, 0), "old: two allies at the Tormentor")
+	T.ok(not R.OldLateBlocked(true, 0, 1), "old: a human near")
+	T.ok(not R.OldLateBlocked(false, 0, 0), "old: not late")
+	T.eq(R.CallOkWhy(false, false), nil, "nothing new: no line")
+	T.eq(R.CallOkWhy(true, false), "levels-avg")
+	T.eq(R.CallOkWhy(false, true), "late-allies")
+	T.eq(R.CallOkWhy(true, true), "levels-avg,late-allies")
+end)
