@@ -397,6 +397,11 @@ function OhaCastGuard(bot)
 	if bot._castHoldUntil ~= nil and DotaTime() < bot._castHoldUntil then
 		return true
 	end
+	-- Standing still under Rupture / in an active minefield (#510, bots/lib/systems/hold_still.lua): no mode moves it.
+	local holdStill = bot._holdStill
+	if holdStill ~= nil and holdStill.untilAt ~= nil and DotaTime() < holdStill.untilAt then
+		return true
+	end
 	return bot:IsCastingAbility() or bot:IsChanneling()
 end
 function SafeCall(fn, fallback, name)
