@@ -3416,7 +3416,12 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 					end
 				end
 			end
-			if #alliesNearTarget >= enemyCountNearTarget and weAreStronger then
+			-- A hero file may veto the initiate (bot._blinkInitiateGate, #406 Bex: only with the Mass up and its gate open).
+			if
+				#alliesNearTarget >= enemyCountNearTarget
+				and weAreStronger
+				and (bot._blinkInitiateGate == nil or bot._blinkInitiateGate(botTarget))
+			then
 				local blinkDistance = Min(castRange, GetUnitToUnitDistance(bot, botTarget))
 				local blinkLocation = Fu.GetUnitTowardDistanceLocation(bot, botTarget, blinkDistance)
 					+ RandomVector(150)
@@ -7355,6 +7360,32 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			end
 		end
 	end
+	-- Wave watch (#333): the farm mode holds a claimed enemy wave that is a long walk away (the claim chose the TP, its
+	-- spot is our tower on that lane; mode_farm_generic.lua sets it every desire of the claim).
+	if
+		activeMode == BOT_MODE_FARM
+		and nearbyEnemyCount == 0
+		and bot._waveClaimTpTo ~= nil
+		and DotaTime() - (bot._waveClaimTpAt or -999) <= 1
+		and GetUnitToLocationDistance(bot, bot._waveClaimTpTo) > 3000
+		and not Usage.JustTeleported()
+	then
+		if DotaTime() >= (bot._waveTpLogAt or -999) then
+			bot._waveTpLogAt = DotaTime() + 10
+			pcall(
+				print,
+				string.format(
+					"[SHy-TP] t=%.0f %s wave-claim-tp to=%.0f,%.0f dist=%d",
+					DotaTime(),
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					bot._waveClaimTpTo.x,
+					bot._waveClaimTpTo.y,
+					math.floor(GetUnitToLocationDistance(bot, bot._waveClaimTpTo))
+				)
+			)
+		end
+		return BOT_ACTION_DESIRE_ABSOLUTE, bot._waveClaimTpTo, castType, "wave-claim"
+	end
 	if Fu.IsDefending(bot) and modeDesire > BOT_MODE_DESIRE_LOW and nearbyEnemyCount == 0 then
 		local defendLane, towerLabel = LANE_MID, "tower_mid"
 		if activeMode == BOT_MODE_DEFEND_TOWER_TOP then
@@ -7969,6 +8000,28 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 	end
 	return BOT_ACTION_DESIRE_NONE
 end
+-- #228 TP cover (maintainer after game 177: "helper can TP to other lane if to cover ally core if enemy chase near our
+-- tower"): when the TP rule has nothing to do, a support may teleport to the TP point nearest a core of ours that one
+-- or two enemy heroes chase near our tower (bots/lib/systems/tp_cover.lua). Wrapped inside the hold / charge / no-TP
+-- wrappers below, so those still apply to it. [SHy-TP] tp-cover / tp-cover-skip / tp-cover-result.
+do
+	local tpRuleBase = Usage.ConsiderItemDesire["item_tpscroll"]
+	Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
+		local TpCover = require(GetScriptDirectory() .. "/lib/systems/tp_cover")
+		local desire, target, castType, castReason = tpRuleBase(item)
+		if desire ~= nil and desire > 0 and target ~= nil then
+			return desire, target, castType, castReason
+		end
+		if Usage.TpGatesClosed() or bot.healInBase or #bot:GetNearbyTowers(888, true) > 0 then
+			return desire, target, castType, castReason
+		end
+		local ok, landing, reason = pcall(TpCover.Consider, bot, item)
+		if ok and landing ~= nil then
+			return BOT_ACTION_DESIRE_HIGH, landing, "ground", reason
+		end
+		return desire, target, castType, castReason
+	end
+end
 -- Teleports held back (game 037, 24:09-27:28, 15-2 at our bottom lane):
 -- - base siege (3+ enemy heroes at a T3, barracks, T4 or the Ancient, kept 10s: defend.lua
 --   GetBaseSiege): no TP to a spot more than 5000 from our Ancient (Hoodwink t=1572 TP'd out of the
@@ -8043,7 +8096,7 @@ do
 			pcall(
 				print,
 				string.format(
-					"[SHy-TP] t=%.0f %s tp-hold why=%s reason=%s mode=%s enemies=%d allies=%d to=%.0f,%.0f",
+					"[SHy-TP] t=%.0f %s tp-hold why=%s reason=%s mode=%s enemies=%d allies=%d to=%.0f,%.0f alive=%s",
 					DotaTime(),
 					(string.gsub(botName, "npc_dota_hero_", "")),
 					why,
@@ -8052,7 +8105,13 @@ do
 					enemies,
 					allies,
 					target.x,
-					target.y
+					target.y,
+					-- alive= the enemy heroes alive when a base siege holds it (#405: defend.lua clears one under 3).
+					why == "base-siege"
+							and Fu.Utils.GameStates ~= nil
+							and Fu.Utils.GameStates.baseSiege ~= nil
+							and tostring(Fu.Utils.GameStates.baseSiege.alive)
+						or "-"
 				)
 			)
 		end
@@ -9288,7 +9347,17 @@ Usage.ConsiderItemDesire["item_dust"] = function(item)
 	if dustSlot < 0 or dustSlot > 5 then
 		return BOT_ACTION_DESIRE_NONE
 	end
-	return DustDesire(item)
+	-- #486: UseDustNow (self-items gate) and the item loop both ask this rule on the same frame.
+	-- The answer cannot change within a frame, so compute the enemy scans once and reuse it.
+	local frame = GameTime()
+	if bot._dustDecideFrame == frame then
+		local cached = bot._dustDecideResult
+		return cached[1], cached[2], cached[3], cached[4]
+	end
+	local desire, target, castType, castReason = DustDesire(item)
+	bot._dustDecideFrame = frame
+	bot._dustDecideResult = { desire, target, castType, castReason }
+	return desire, target, castType, castReason
 end
 -- Every Dust use says why (#15, game 048 22:27: Radiant dusted the bottom lane with no Dire hero near; the
 -- fog-vanish, Radiance and unseen-damage uses printed nothing).
@@ -9323,7 +9392,9 @@ end
 DustDesire = function(item)
 	local radius = 1050
 	bot._invisCapable = bot._invisCapable or {}
-	for _, enemy in pairs(Fu.GetEnemiesNearLoc(bot:GetLocation(), 1600) or {}) do
+	-- #486: both loops below used to fetch the same 1600-unit enemy list separately.
+	local nearbyEnemies = Fu.GetEnemiesNearLoc(bot:GetLocation(), 1600) or {}
+	for _, enemy in pairs(nearbyEnemies) do
 		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
 			local playerId = enemy:GetPlayerID()
 			if bot._invisCapable[playerId] ~= true and Fu.HasInvisibilityOrItem(enemy) then
@@ -9338,7 +9409,7 @@ DustDesire = function(item)
 	do
 		local now = DotaTime()
 		bot._invisSeen = bot._invisSeen or {}
-		for _, enemy in pairs(Fu.GetEnemiesNearLoc(bot:GetLocation(), 1600) or {}) do
+		for _, enemy in pairs(nearbyEnemies) do
 			if
 				Fu.IsValidHero(enemy)
 				and Fu.IsUnitWillGoInvisible(enemy)
@@ -13312,6 +13383,10 @@ function ItemUsageThink()
 	-- Valve's watcher mode on trial (#111): [SHy-WATCHER] native-* logs and the stalled-visit rescue. While the bot
 	-- channels in a watcher visit, no item order this frame (it would end the channel).
 	local okWatcher, watcherHold = pcall(require(GetScriptDirectory() .. "/lib/systems/watcher_native").Observe, bot)
+	-- Valve's lotus / wisdom modes on trial (#456): [SHy-LOTUS] / [SHy-WISDOM] native-* logs; nothing while it is off.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/objective_native").Observe, bot)
+	-- #228 TP cover: the result line (arrival, then RESULT_AFTER s) every think, not only with the throttled TP rule.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/tp_cover").Tick, bot)
 	if okWatcher and watcherHold then
 		PartEnd("watchers", tWatch)
 		_perfDone()

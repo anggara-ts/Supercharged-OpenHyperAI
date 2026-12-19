@@ -415,6 +415,48 @@ local function BaseSiegeBuildings(team)
 	end
 	return list
 end
+-- #405 (game 138, 68:54): Radiant's heroes died in Dire's base (t=4109-4131) and the kept siege (n=3) still held Dire's
+-- dead4 window TPs (`[SHy-TP] tp-hold why=base-siege reason=window-tp:tower_bot` t=4135-4146, one enemy alive). The
+-- record was only overwritten at 3+ and never cleared. Every check now recounts a kept siege and clears it when fewer
+-- than BASE_SIEGE_HEROES enemy heroes are alive (IsHeroAlive, no vision needed: an enemy team with 3+ dead, an
+-- advantage window, never holds it) or when every alive one was last seen away from it, however long ago (they left).
+-- An alive hero out of sight there keeps the record, and each reader's own age limit (siege.at) ends it as before.
+-- Line, once per clear: [SHy-DEFEND] base-siege-clear why=dead|left alive= near= was= age=.
+local function AliveEnemyHeroes()
+	local alive = 0
+	for _, playerId in ipairs(GetTeamPlayers(GetOpposingTeam())) do
+		if IsHeroAlive(playerId) then
+			alive = alive + 1
+		end
+	end
+	return alive
+end
+local function BaseSiegeRecount(states, now)
+	local siege = states.baseSiege
+	local alive = AliveEnemyHeroes()
+	local near = countRecentlySeenEnemies(siege.loc, 1800, math.huge)
+	local why = (alive < BASE_SIEGE_HEROES and "dead") or (near == 0 and "left") or nil
+	if why == nil then
+		siege.alive = alive
+		return
+	end
+	states.baseSiege = nil
+	-- Every clear prints (once per siege): age= says how long the record had been held.
+	pcall(
+		print,
+		string.format(
+			"[SHy-DEFEND] t=%.0f %s base-siege-clear why=%s alive=%d near=%d was=%d age=%.0f lane=%s",
+			now,
+			GetTeam() == TEAM_RADIANT and "radiant" or "dire",
+			why,
+			alive,
+			near,
+			siege.n or 0,
+			now - siege.at,
+			laneNames[siege.lane] or "base"
+		)
+	)
+end
 function Defend.GetBaseSiege()
 	Fu.Utils.GameStates = Fu.Utils.GameStates or {}
 	local states = Fu.Utils.GameStates
@@ -429,7 +471,15 @@ function Defend.GetBaseSiege()
 			end
 		end
 		if best >= BASE_SIEGE_HEROES and bestEntry ~= nil then
-			states.baseSiege = { n = best, loc = bestEntry[1]:GetLocation(), lane = bestEntry[2], at = now }
+			states.baseSiege = {
+				n = best,
+				loc = bestEntry[1]:GetLocation(),
+				lane = bestEntry[2],
+				at = now,
+				alive = AliveEnemyHeroes(),
+			}
+		elseif states.baseSiege ~= nil then
+			BaseSiegeRecount(states, now)
 		end
 	end
 	local siege = states.baseSiege
@@ -2749,9 +2799,49 @@ local function StableOffset(bot)
 	end
 	return bot._defendOffset
 end
+-- A hero that cannot help an ally against an attacker (bot._yieldFrom, until bot._yieldUntil; set by hero_bex.lua's
+-- save rule, #406) does not step into that attacker's attack range + 250: the step becomes a move to that distance on
+-- the line from him to the bot (maintainer, 2026-12-12, live game 33:00: "bex just walk past DP on top lane behind dire
+-- top t2"; she died to Death Prophet alone 3s after the defend walk took her in). Returns order, target or nil.
+local function YieldStep(bot, now, targetLoc)
+	local from = bot._yieldFrom
+	if from == nil or now >= (bot._yieldUntil or -1) or not Fu.IsValidHero(from) then
+		return nil
+	end
+	local keep = from:GetAttackRange() + 250
+	if GetUnitToLocationDistance(from, targetLoc) > keep then
+		return nil
+	end
+	local fromLoc, botLoc = from:GetLocation(), bot:GetLocation()
+	local dx, dy = botLoc.x - fromLoc.x, botLoc.y - fromLoc.y
+	local len = math.sqrt(dx * dx + dy * dy)
+	if len < 1 then
+		dx, dy, len = 1, 0, 1
+	end
+	return "move", Vector(fromLoc.x + dx / len * keep, fromLoc.y + dy / len * keep, botLoc.z)
+end
+
 local function DefendStep(bot, lane, step, why, order, target, info)
 	local now = DotaTime()
 	local targetLoc = order == "attack" and target:GetLocation() or target
+	local yieldOrder, yieldTarget = YieldStep(bot, now, targetLoc)
+	if yieldOrder ~= nil then
+		if now >= (bot._yieldLogAt or -999) then
+			bot._yieldLogAt = now + 3
+			pcall(
+				print,
+				string.format(
+					"[SHy-DEFEND] t=%.0f %s yield step=%s from=%s dist=%d",
+					now,
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					step,
+					(string.gsub(bot._yieldFrom:GetUnitName(), "npc_dota_hero_", "")),
+					math.floor(GetUnitToUnitDistance(bot, bot._yieldFrom))
+				)
+			)
+		end
+		order, target, targetLoc = yieldOrder, yieldTarget, yieldTarget
+	end
 	-- The step this think took, for DefendLaneRules.HighGroundPairEntered on the next think (#294, game 100).
 	bot._hgPrevStep, bot._hgPrevStepAt = step, now
 	-- Throttled per step name, so two steps that alternate print at most twice per 5s.

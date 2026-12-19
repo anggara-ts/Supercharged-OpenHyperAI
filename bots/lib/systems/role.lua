@@ -366,16 +366,10 @@ Role.GetPositionForCM = function(bot)
 end
 Role.GetRoleFromId = function(bot)
 	local teamPlayerIds = GetTeamPlayers(bot:GetTeam())
-	local heroName = bot:GetUnitName()
 	local teamKey = bot:GetTeam() == Team.Radiant and "TEAM_RADIANT" or "TEAM_DIRE"
-	do
-		local i = 0
-		while i < #teamPlayerIds do
-			if GetSelectedHeroName(teamPlayerIds[i + 1]) == heroName then
-				return Role.RoleAssignment[teamKey][i + 1]
-			end
-			i = i + 1
-		end
+	local slotIndex = TeamOrder.IndexOf(teamPlayerIds, bot:GetPlayerID())
+	if slotIndex ~= nil and slotIndex <= 5 then
+		return Role.RoleAssignment[teamKey][slotIndex]
 	end
 	return nil
 end
@@ -416,7 +410,9 @@ Role.GetPosition = function(bot)
 				do
 					local i = 0
 					while i < #teamPlayerIds do
-						if GetSelectedHeroName(teamPlayerIds[i + 1]) == heroName then
+						local memberId = teamPlayerIds[i + 1]
+						-- Same hero on every slot (Allow_Repeated_Heroes): match player ID, not first hero name.
+						if GetSelectedHeroName(memberId) == heroName and memberId == playerId then
 							position = Role.RoleAssignment[teamKey][i + 1]
 							break
 						end

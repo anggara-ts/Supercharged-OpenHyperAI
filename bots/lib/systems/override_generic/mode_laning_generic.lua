@@ -12,6 +12,9 @@ function X.OnEnd() end
 local targetLane
 local tangoDesire, tangoTree, tangoSlot
 local nextMoveTime = 0
+-- Cores that right-click the enemy laner here as supports do (#406, maintainer, 2026-12-12, live game: "she's also not
+-- harassing enemy hero"): a mid Bex on this override only had the offside poke. [SHy-HARASS] why=override-core.
+local coreHarassHeroes = { npc_dota_hero_bex = true }
 function X.GetDesire()
 	local isBear = bot.isBear or string.find(bot:GetUnitName(), "lone_druid_bear")
 	if isBear then
@@ -249,9 +252,22 @@ function X.Think()
 		end
 	end
 	local isBear = bot.isBear or string.find(bot:GetUnitName(), "lone_druid_bear")
-	if not Fu.IsCore(bot) and not isBear and Fu.GetHP(bot) > 0.5 and not CreepAggroUnsafe(bot) then
+	local coreHarass = coreHarassHeroes[bot:GetUnitName()] == true
+	if (not Fu.IsCore(bot) or coreHarass) and not isBear and Fu.GetHP(bot) > 0.5 and not CreepAggroUnsafe(bot) then
 		local harassTarget = GetHarassTarget(nearbyEnemies)
 		if Fu.IsValidHero(harassTarget) then
+			if coreHarass and DotaTime() >= (bot._overrideHarassLogAt or -999) then
+				bot._overrideHarassLogAt = DotaTime() + 5
+				print(
+					string.format(
+						"[SHy-HARASS] t=%.0f %s hit target=%s why=override-core hp=%.2f",
+						DotaTime(),
+						string.gsub(bot:GetUnitName(), "npc_dota_hero_", ""),
+						string.gsub(harassTarget:GetUnitName(), "npc_dota_hero_", ""),
+						Fu.GetHP(bot)
+					)
+				)
+			end
 			bot:Action_AttackUnit(harassTarget, true)
 			return
 		end
