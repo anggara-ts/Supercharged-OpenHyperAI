@@ -422,6 +422,38 @@ function LargoRules.DispelDirectionOk(allyRetreating, enemyNearerAlly, allyGap, 
 	return true, nil
 end
 
+-- The engage lick (pulls an ally chasing a hero 375 toward Largo, datafeed hero_id=155; with Largo on the line from
+-- the ally to its target the pull goes toward the enemy). Live game 61:20 (maintainer: "largo still lick ally closer
+-- to the enemy"): t=3676 Puck, Largo and Bloodseeker all hard-retreat (healthy-outnumbered, why=fast-death); t=3681
+-- bloodseeker last-will-none ttd=1.34 hp=0.46, then lick-cast target=bloodseeker why=ally-engage, and Bloodseeker
+-- back in retreat (desire 0.98) a second later, with Puck fleeing at 18%. o (EngageLickState): meRetreating, allyHp,
+-- allyHit (hit by a hero in the last 2s), enemiesNearAlly / alliesNearAlly (heroes within ENGAGE_RADIUS of the ally,
+-- the ally and Largo counted), teamBreaking (a bot ally near Largo retreats under ENGAGE_BREAK_HP).
+--   engage-retreat      Largo retreats, or the team is breaking off: no one follows the pull up.
+--   engage-low-hp       the ally is under ENGAGE_MIN_HP, or under ENGAGE_HIT_HP while heroes hit it: the pull puts it
+--                       375 deeper into a fight it then has to win, and at 46% with heroes on it Bloodseeker had 1.3s
+--                       to live. 0.5 is the bar the heal song treats as hurt in a fight; 0.6 with hero damage on it
+--                       leaves a margin for the burst that comes with it.
+--   engage-outnumbered  more enemy heroes than ours around the ally.
+-- Returns ok, why.
+LargoRules.ENGAGE_RADIUS = 1200
+LargoRules.ENGAGE_MIN_HP = 0.5
+LargoRules.ENGAGE_HIT_HP = 0.6
+LargoRules.ENGAGE_BREAK_HP = 0.3
+function LargoRules.EngageLickOk(o)
+	if o.meRetreating or o.teamBreaking then
+		return false, "engage-retreat"
+	end
+	local hp = o.allyHp or 1
+	if hp < LargoRules.ENGAGE_MIN_HP or o.allyHit and hp < LargoRules.ENGAGE_HIT_HP then
+		return false, "engage-low-hp"
+	end
+	if (o.enemiesNearAlly or 0) > (o.alliesNearAlly or 0) then
+		return false, "engage-outnumbered"
+	end
+	return true, nil
+end
+
 -- The save lick (pulls a retreating ally pull_distance_ally 375 toward Largo, datafeed hero_id=155). Game 081 35:07
 -- (maintainer: "largo licked me to near enemy when i run away"): t=2107 lick-cast target=vengefulspirit why=ally-save
 -- on the human, toward enemies. Never on a human (they steer their own escape), not with an enemy hero within

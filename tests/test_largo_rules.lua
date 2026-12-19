@@ -251,6 +251,23 @@ T.test("largo: a dispel lick does not pull a running or exposed ally toward the 
 	T.ok(R.DispelDirectionOk(true, false, 900, 1100, 5000, 5375), "an enemy seen: the enemy gap decides")
 end)
 
+T.test("largo: no engage lick for a team that is breaking off", function()
+	local R = load()
+	local function why(o)
+		return tostring(select(2, R.EngageLickOk(o)))
+	end
+	local fine = { allyHp = 0.9, allyHit = true, enemiesNearAlly = 2, alliesNearAlly = 3 }
+	T.ok(R.EngageLickOk(fine), "a healthy ally chasing with the team")
+	T.ok(R.EngageLickOk({ allyHp = 0.55, allyHit = false, enemiesNearAlly = 1, alliesNearAlly = 1 }), "even, not hit")
+	-- Live game 61:20: Bloodseeker at 46%, cornered, Puck fleeing at 18%.
+	T.eq(why({ allyHp = 0.46, allyHit = true, enemiesNearAlly = 2, alliesNearAlly = 3 }), "engage-low-hp", "46%")
+	T.eq(why({ allyHp = 0.55, allyHit = true, enemiesNearAlly = 1, alliesNearAlly = 3 }), "engage-low-hp", "55%, hit")
+	T.eq(why({ allyHp = 0.9, meRetreating = true, alliesNearAlly = 3 }), "engage-retreat", "Largo retreats")
+	T.eq(why({ allyHp = 0.9, teamBreaking = true, alliesNearAlly = 3 }), "engage-retreat", "an ally runs at 18%")
+	T.eq(why({ allyHp = 0.9, enemiesNearAlly = 4, alliesNearAlly = 3 }), "engage-outnumbered", "4 against 3")
+	T.ok(R.EngageLickOk({ allyHp = 0.9, enemiesNearAlly = 3, alliesNearAlly = 3 }), "3 against 3")
+end)
+
 T.test("largo: Croak of Genius on himself or an ally", function()
 	local R = load()
 	local function pick(o)
