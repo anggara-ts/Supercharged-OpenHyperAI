@@ -689,7 +689,9 @@ T.test("glyph stay: only a T1 with a bigger wave, HP 50%+, not outnumbered, towe
 	T.eq(R.GlyphStayBlock(s), "hp-lost", "a quarter of max HP lost in the stay")
 	s.hpLost, s.towerOnMe = 0.1, true
 	T.eq(R.GlyphStayBlock(s), "tower-on-me", "the tower stayed on us")
-	s.towerOnMe, s.heroNear = false, true
+	s.towerOnMe, s.deflectWalk = false, true
+	T.eq(R.GlyphStayBlock(s), "deflect-walk", "the deflect's walk-out runs")
+	s.deflectWalk, s.heroNear = false, true
 	T.eq(R.GlyphStayBlock(s), nil, "a hero near while we outnumber them: stay (and fight)")
 	s.allies = 1
 	T.eq(R.GlyphStayBlock(s), "hero-near", "a hero near at even numbers: no stay")

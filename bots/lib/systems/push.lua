@@ -5255,6 +5255,10 @@ local function GlyphWaitThink(bot, lane)
 		creeps = creeps,
 		waveBigger = tier == 1 and PushRules.GlyphWaveBigger(ours, theirs),
 		towerOnMe = towerOnMe,
+		-- The deflect's walk-out on this tower is running (not its wait while our creeps tank).
+		deflectWalk = type(bot._deaggroWalk) == "table"
+			and bot._deaggroWalk.waiting == false
+			and bot._deaggroWalk.tower == tower,
 		heroNear = heroNear,
 		hpLost = hpLost,
 		stayOff = sameWait ~= nil and sameWait.stayOff == true,

@@ -1621,7 +1621,8 @@ end
 -- Why a tier 1 Glyph wait may not "stay" (nil: it may). Checked in this order: "tier" (tier 2+), "off" (this wait
 -- left the stay already), "wave" (our wave is not bigger, or unknown), "low-hp" (under GLYPH_STAY_HP), "hp-lost"
 -- (GLYPH_STAY_HP_LOST or more of max HP lost since the stay started), "outnumbered" (more enemy heroes than ours),
--- "tower-on-me" (the tower stayed on this bot: the deflect had its chance), "hero-near" (an enemy hero within
+-- "tower-on-me" (the tower stayed on this bot: the deflect had its chance), "deflect-walk" (the walk-out after a
+-- deflect is running), "hero-near" (an enemy hero within
 -- GLYPH_FIGHT_REACH while we do not outnumber them). Choices from the plan, not game data.
 PushRules.GLYPH_STAY_HP = 0.5
 PushRules.GLYPH_STAY_HP_LOST = 0.25
@@ -1647,6 +1648,11 @@ function PushRules.GlyphStayBlock(s)
 	end
 	if s.towerOnMe then
 		return "tower-on-me"
+	end
+	-- The deflect's walk-out started (ability_item_usage_generic.lua Usage.WalkAfterDeflect: our creeps in the reach
+	-- are down to 1, an enemy hero came, or 6s): it moves the bot from the item think, after this mode's order.
+	if s.deflectWalk then
+		return "deflect-walk"
 	end
 	if s.heroNear and (s.allies or 0) <= (s.enemies or 0) then
 		return "hero-near"
