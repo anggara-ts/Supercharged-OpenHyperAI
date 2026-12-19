@@ -194,13 +194,13 @@ T.test("push: a Glyph wait on the lane gives each bot its own dice slot and hold
 	tower.IsBuilding = function()
 		return true
 	end
-	-- Three bots 1000 west of the tower (its reach is 748): + lat is south of the walk west, so slot 1 at lat +80,
-	-- slot 2 on the path, slot 3 at lat -80.
+	-- Three bots 850 west of the tower (its reach is 748; the slots stand 898 to 1138 out): + lat is south of the walk
+	-- west, so slot 1 stands at lat +80, slot 2 on the path, slot 3 at lat -80.
 	local bots, moves = {}, {}
 	for i = 1, 5 do
 		local member = ourTeam[i]
 		if i <= 3 then
-			member._loc = Vector(-1000, -3000 - (2 - i) * 80, 0)
+			member._loc = Vector(-850, -3000 - (2 - i) * 80, 0)
 			member._level = 20
 			member.GetNearbyTowers = function(_, _, enemy)
 				return enemy and { tower } or {}
