@@ -149,17 +149,6 @@ return {
 			{ "item_black_king_bar", 17500 },
 		},
 	},
-	bex = {
-		[1] = {
-			{ "item_blink", 7000 },
-		},
-		[2] = {
-			{ "item_blink", 7000, done = { "item_overwhelming_blink" } },
-		},
-		[3] = {
-			{ "item_blink", 7000, done = { "item_overwhelming_blink" } },
-		},
-	},
 	bloodseeker = {
 		[1] = {
 			{ "item_mjollnir", 11500 },

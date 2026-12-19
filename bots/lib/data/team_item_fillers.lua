@@ -75,13 +75,6 @@ return {
 		[4] = { "item_ring_of_basilius", "item_magic_wand", "item_bracer", "item_null_talisman" },
 		[5] = { "item_magic_wand", "item_ring_of_basilius", "item_bracer", "item_null_talisman" },
 	},
-	bex = {
-		[1] = { "item_magic_wand", "item_null_talisman", "item_wraith_band" },
-		[2] = { "item_magic_wand", "item_null_talisman", "item_soul_ring" },
-		[3] = { "item_magic_wand", "item_null_talisman", "item_bracer", "item_soul_ring" },
-		[4] = { "item_ring_of_basilius", "item_magic_wand", "item_null_talisman" },
-		[5] = { "item_ring_of_basilius", "item_magic_wand", "item_null_talisman" },
-	},
 	bloodseeker = {
 		[1] = { "item_magic_wand", "item_wraith_band" },
 		[2] = { "item_wraith_band", "item_magic_wand" },
