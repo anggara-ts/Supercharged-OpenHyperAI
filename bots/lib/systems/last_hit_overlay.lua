@@ -424,6 +424,12 @@ local function noteReplaced(bot)
 	end
 end
 
+-- Our next hit on the unit kills it when it lands (the snipe's own test, TeamRoam.GetLastHitCreep: the hero's attack
+-- damage less 1, no Quelling Blade bonus), for RoamRules.PushHitSkipWhy (#400).
+local function killsNow(bot, unit)
+	return Fu.WillKillTarget(unit, bot:GetAttackDamage() - 1, DAMAGE_TYPE_PHYSICAL, Fu.GetAttackProDelayTime(bot, unit))
+end
+
 function X.Think(bot)
 	local now = DotaTime()
 	-- Every frame, so the HP samples behind the creep-damage rule have no gaps.
@@ -476,6 +482,21 @@ function X.Think(bot)
 				logSkip(bot, skip, why, unit, string.format("gap=%d", math.floor(gap)))
 				return false
 			end
+			-- In a push mode only a hit that lands now: no deny, no walk, no wait for the creep's HP (#400,
+			-- RoamRules.PushHitSkipWhy). [SHy-ROAM] overlay-skip why=push detail=deny|walk|wait gap=.
+			local detail
+			skip, detail = Rules.PushHitSkipWhy(
+				holdModeName(bot:GetActiveMode()) or "?",
+				unit:GetTeam() == bot:GetTeam(),
+				gap,
+				function()
+					return killsNow(bot, unit)
+				end
+			)
+			if skip ~= nil then
+				logSkip(bot, skip, why, unit, string.format("%s gap=%d", detail, math.floor(gap)))
+				return false
+			end
 		end
 	end
 	if skip ~= nil then
@@ -515,7 +536,7 @@ function X.Think(bot)
 			pcall(
 				print,
 				string.format(
-					"[SHy-ROAM] t=%.0f %s overlay-hit rule=%s unit=%s mode=%s des=%.2f modeDes=%.2f dist=%.0f",
+					"[SHy-ROAM] t=%.0f %s overlay-hit rule=%s unit=%s mode=%s des=%.2f modeDes=%.2f dist=%.0f push=%s deny=%s gap=%d",
 					now,
 					shortName(bot),
 					why,
@@ -523,7 +544,10 @@ function X.Think(bot)
 					modeName,
 					desire,
 					bot:GetActiveModeDesire(),
-					GetUnitToUnitDistance(bot, unit)
+					GetUnitToUnitDistance(bot, unit),
+					Rules.PUSH_MODES[modeName] and "yes" or "no",
+					unit:GetTeam() == bot:GetTeam() and "yes" or "no",
+					try.gap
 				)
 			)
 		end
