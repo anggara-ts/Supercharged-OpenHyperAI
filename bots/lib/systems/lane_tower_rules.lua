@@ -195,9 +195,13 @@ function LaneTowerRules.DeflectWalkReady(creepCount)
 	return (creepCount or 0) <= LaneTowerRules.DEFLECT_WALK_MAX_CREEPS
 end
 
--- Keep walking out while still inside the tower zone (reach + EXIT_MARGIN), or while dist has
--- dipped GLYPH_DIP under the hold's farthest point (#12 game 109: sniper after result=switched
--- walked 290→205 into the tower; same class as glyph-leave dip).
+-- Keep walking out until past the exit distance (reach + EXIT_MARGIN + EXIT_STEP, DeflectExitDistance: the exit= of
+-- the walk line), or while dist has dipped GLYPH_DIP under the hold's farthest point (#12 game 109: sniper after
+-- result=switched walked 290→205 into the tower; same class as glyph-leave dip).
+-- Live game 2026-12-19 (Puck under the Dire top T2, t=1742-1752): the walk used to end at reach + EXIT_MARGIN (968)
+-- although it aimed past the exit (1118). Every walk ended at dist 968-976 a second after it started, the push mode
+-- walked Puck back into the reach round the trees, the tower hit him again and the next walk started (at 852): eight
+-- walks in ten seconds, HP 0.64 -> 0.42 ([SHy-STUCK] moved=5 path=594).
 function LaneTowerRules.DeflectWalkHold(dist, reach, now, untilTime, maxDist)
 	if type(now) ~= "number" or type(untilTime) ~= "number" or now > untilTime then
 		return false
@@ -205,7 +209,7 @@ function LaneTowerRules.DeflectWalkHold(dist, reach, now, untilTime, maxDist)
 	if type(dist) ~= "number" or type(reach) ~= "number" then
 		return false
 	end
-	if LaneTowerRules.InZone(dist, reach) then
+	if dist <= LaneTowerRules.DeflectExitDistance(reach) then
 		return true
 	end
 	return LaneTowerRules.GlyphHoldDipped(maxDist, dist)
@@ -425,6 +429,50 @@ function LaneTowerRules.DeflectLaneGoal(ax, ay, lx, ly, radius)
 		return nil
 	end
 	return lx, ly, "lane"
+end
+
+-- The deflect walk-out's goals lie this far from the tower: one EXIT_STEP past the exit distance, so the walk ends
+-- (DeflectWalkHold) before the bot reaches its goal and stops there short of the exit.
+function LaneTowerRules.DeflectGoalRadius(reach)
+	return LaneTowerRules.DeflectExitDistance(reach) + LaneTowerRules.EXIT_STEP
+end
+
+-- The deflect walk-out's first goal: straight away from the enemy fountain through the tower, on the line from that
+-- fountain through the tower, extended past it to `radius` (maintainer, live game 2026-12-19: "a place near top dire t2
+-- that often trap bots because of tree placement. they need to choose path north of it. line up dire fountain with
+-- t2"; and 2026-12-12, the Glyph note: "away from the tower may lead sideways, away from the enemy fountain follows the
+-- lane"). Puck at -1043,5679 under the Dire top T2 (-129,6016): the lane point (-1328,5612) lay south-west, into the
+-- trees, and the push mode's step-out north; this goal is about -1395,5952, north on the lane.
+-- (ax, ay): tower -> bot. (fx, fy): tower -> the enemy fountain. nil (the lane goal, then the ring goals apply) when
+-- the bot stands beyond the tower (on the enemy fountain's side: a . g < 0), or when the straight line from the bot to
+-- the goal comes more than GLYPH_DIP closer to the tower than the bot stands now (a bot off to the side: that walk
+-- would pass the tower). Returns the goal's offset from the tower (x, y) and "fountain-line".
+function LaneTowerRules.DeflectFountainLineGoal(ax, ay, fx, fy, radius)
+	if type(fx) ~= "number" or type(fy) ~= "number" or type(radius) ~= "number" or radius <= 0 then
+		return nil
+	end
+	local length = math.sqrt(fx * fx + fy * fy)
+	if length < 1e-6 then
+		return nil
+	end
+	local gx, gy = -fx / length * radius, -fy / length * radius
+	ax, ay = ax or 0, ay or 0
+	if ax * gx + ay * gy < 0 then
+		return nil
+	end
+	-- The nearest point to the tower on the segment bot -> goal.
+	local sx, sy = gx - ax, gy - ay
+	local segment = sx * sx + sy * sy
+	if segment > 1e-6 then
+		local along = -(ax * sx + ay * sy) / segment
+		if along > 0 and along < 1 then
+			local cx, cy = ax + sx * along, ay + sy * along
+			if math.sqrt(ax * ax + ay * ay) - math.sqrt(cx * cx + cy * cy) > LaneTowerRules.GLYPH_DIP then
+				return nil
+			end
+		end
+	end
+	return gx, gy, "fountain-line"
 end
 
 -- Seconds until health reaches 0 at this damage per second. nil when health or the damage is unknown.

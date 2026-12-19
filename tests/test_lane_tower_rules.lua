@@ -204,11 +204,15 @@ T.test("tower-deflect creep pick: never a siege creep, lower HP then nearer (#12
 	T.eq(R.BetterDeflectCreep("siege", 1.0, 500, nil, nil, nil), false, "a lone siege is no candidate")
 	T.eq(R.DeflectExitDistance(868), 868 + R.EXIT_MARGIN + R.EXIT_STEP, "stand-off past the zone")
 	T.eq(R.DeflectWalkHold(900, 868, 10, 13), true, "still in zone: keep walking")
-	T.eq(R.DeflectWalkHold(969, 868, 10, 13), false, "past the margin: done")
+	-- Live game 2026-12-19 (Puck, Dire top T2): the walk ends past the exit distance (1118), not the margin (968).
+	T.eq(R.DeflectWalkHold(974, 868, 10, 13), true, "past the margin, short of the exit: keep walking")
+	T.eq(R.DeflectWalkHold(1118, 868, 10, 13), true, "on the exit distance: keep walking")
+	T.eq(R.DeflectWalkHold(1119, 868, 10, 13), false, "past the exit: done")
 	T.eq(R.DeflectWalkHold(500, 868, 14, 13), false, "hold timed out")
 	-- Game 109: sniper/DW dipped after result=switched; keep the hold while under the peak.
 	T.eq(R.DeflectWalkHold(940, 868, 10, 13, 980), true, "dipped under peak: keep walking")
-	T.eq(R.DeflectWalkHold(970, 868, 10, 13, 980), false, "past margin, not dipped enough")
+	T.eq(R.DeflectWalkHold(1130, 868, 10, 13, 1140), false, "past the exit, not dipped enough")
+	T.eq(R.DeflectWalkHold(1130, 868, 10, 13, 1160), true, "past the exit but dipped under the peak: keep walking")
 	-- Walk out only when 0–1 ally creeps remain under the tower (maintainer, 2026-12-04).
 	T.eq(R.DeflectWalkReady(0), true, "no creeps: walk")
 	T.eq(R.DeflectWalkReady(1), true, "one creep: walk")

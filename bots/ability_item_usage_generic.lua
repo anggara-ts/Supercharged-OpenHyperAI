@@ -11896,11 +11896,16 @@ function Usage.WalkAfterDeflect(force)
 	-- A walk that gains under 50 in a second re-paths (game 120 t=1477-1480: Sniper stood at 805 of 868 for 3 s while
 	-- the tower hit him): a path straight away from the tower, then a move straight away with no path
 	-- (LaneTowerRules.DeflectWalkMove). A stun, root or hex is not a stall: the window starts again after it.
-	-- The lane goal (Usage.DeflectLanePoint, below) counts progress toward its point instead: a bot off to the side
-	-- walks along the lane first, and its distance from the tower rises slowly there.
+	-- The fountain-line and lane goals (Usage.DeflectGoalPoint, below) count progress toward their point instead: a bot
+	-- off to the side walks along the lane first, and its distance from the tower rises slowly there.
 	local safe = LaneTowerRules.DeflectExitDistance(reach)
-	local laneGoal = Usage.DeflectLanePoint(tower, safe)
-	local progressKind = laneGoal ~= nil and "lane" or "tower"
+	-- Picked once per walk: a goal that flipped between kinds as the bot moves would reset the progress every flip.
+	local laneGoal, laneGoalKind = walk.pathGoal, walk.pathGoalKind
+	if laneGoal == nil then
+		laneGoal, laneGoalKind = Usage.DeflectGoalPoint(tower, LaneTowerRules.DeflectGoalRadius(reach))
+		walk.pathGoal, walk.pathGoalKind = laneGoal, laneGoalKind
+	end
+	local progressKind = laneGoalKind or "tower"
 	if walk.progressKind ~= progressKind then
 		walk.progress = nil
 		walk.progressKind = progressKind
@@ -11925,8 +11930,9 @@ function Usage.WalkAfterDeflect(force)
 		end
 	end
 	if not LaneTowerRules.DeflectWalkHold(dist, reach, now, walk.untilAt or now, walk.maxDist) then
-		-- why=out: past the tower's reach + margin; why=timeout: its time ran out first (game 206 verify item). A walk
-		-- that ends on the think it started prints nothing (as before), so a re-arm each think cannot flood the log.
+		-- why=out: past the exit distance (exit= on the walk line); why=timeout: its time ran out first (game 206 verify
+		-- item). A walk that ends on the think it started prints nothing (as before), so a re-arm each think cannot flood
+		-- the log.
 		if now > (walk.startedAt or now) then
 			Usage.EndDeflectWalk(now > (walk.untilAt or now) and "timeout" or "out", "walk", dist)
 		else
@@ -11940,11 +11946,12 @@ function Usage.WalkAfterDeflect(force)
 	end
 	local towerLoc = tower:GetLocation()
 	local botLoc = bot:GetLocation()
-	-- The lane point toward our base, past the exit distance, with a pathed move whatever the stalls, dips or the
-	-- tower's target (maintainer, game 206: "away from enemy fountain-t2 line (along the lane path)"). The ring goals
-	-- below only when the tower has no lane point or the bot stands beyond the tower (Usage.DeflectLanePoint).
+	-- The spot on the enemy fountain -> tower line past the exit distance (goal=fountain-line, live game 2026-12-19), else
+	-- the lane point toward our base (goal=lane), with a pathed move whatever the stalls, dips or the tower's target
+	-- (maintainer, game 206: "away from enemy fountain-t2 line (along the lane path)"). The ring goals below only when
+	-- neither applies (Usage.DeflectGoalPoint).
 	if laneGoal ~= nil then
-		walk.goalKind = "lane"
+		walk.goalKind = laneGoalKind
 		if stalled then
 			Usage.LogDeflectRepath(walk, tower, dist, reach, "path", laneGoal)
 		end
@@ -11999,9 +12006,10 @@ function Usage.DeflectActiveName()
 	return okName and type(name) == "string" and name or "other"
 end
 -- [SHy-AGGRO] tower-deflect-walk dist= maxDist= reach= exit= dips= creeps= hp= onMe= [why=dip step= active=]
--- [why=creeps-timeout] [from=] [move= stalls=] goal=lane|bent|away goalAt=x,y: once a second (and on the first think
--- and every dip). goal=lane is the lane point toward our base (Usage.DeflectLanePoint), bent the ring spot bent toward
--- our fountain, away the ring spot straight away from the tower.
+-- [why=creeps-timeout] [from=] [move= stalls=] goal=fountain-line|lane|bent|away goalAt=x,y: once a second (and on the
+-- first think and every dip). goal=fountain-line is the spot on the enemy fountain -> tower line past the tower
+-- (LaneTowerRules.DeflectFountainLineGoal), lane the lane point toward our base (Usage.DeflectLanePoint), bent the ring
+-- spot bent toward our fountain, away the ring spot straight away from the tower.
 function Usage.LogDeflectWalk(walk, force, dipped, dipStep, dist, reach, safe, creeps, towerOnMe, move, goal)
 	local now = DotaTime()
 	if force or dipped or now - (bot._deaggroWalkLogAt or -99) >= 1 then
@@ -12373,6 +12381,33 @@ function Usage.DeflectLanePoint(tower, radius)
 		return nil
 	end
 	return Vector(towerLoc.x + gx, towerLoc.y + gy, botLoc.z)
+end
+-- The deflect walk-out's goal and its kind (Usage.WalkAfterDeflect): the spot `radius` from the tower on the line from
+-- the enemy fountain through the tower ("fountain-line", LaneTowerRules.DeflectFountainLineGoal) when it is passable;
+-- else the lane point ("lane", Usage.DeflectLanePoint); nil when neither applies (the ring goals).
+function Usage.DeflectGoalPoint(tower, radius)
+	local towerLoc = tower:GetLocation()
+	local botLoc = bot:GetLocation()
+	local fountain = Fu.GetEnemyFountain()
+	local gx, gy = LaneTowerRules.DeflectFountainLineGoal(
+		botLoc.x - towerLoc.x,
+		botLoc.y - towerLoc.y,
+		fountain.x - towerLoc.x,
+		fountain.y - towerLoc.y,
+		radius
+	)
+	if gx ~= nil then
+		local point = Vector(towerLoc.x + gx, towerLoc.y + gy, botLoc.z)
+		local okPass, passable = pcall(IsLocationPassable, point)
+		if not okPass or passable ~= false then
+			return point, "fountain-line"
+		end
+	end
+	local lanePoint = Usage.DeflectLanePoint(tower, radius)
+	if lanePoint ~= nil then
+		return lanePoint, "lane"
+	end
+	return nil, nil
 end
 -- Seconds of Glyph left on the tower (modifier remaining when the API gives one), else the 7s structure duration.
 -- Used to stamp hold.untilAt so a lost-sight HasModifier flicker does not end the walk-out (game 108 t=1074).

@@ -103,6 +103,35 @@ T.test("deflect walk: the lane goal, along the lane toward our base (maintainer,
 	T.near(gy, 0, 0.01, "same direction")
 end)
 
+T.test("deflect walk: the fountain-line goal, straight away from the enemy fountain (live game 2026-12-19)", function()
+	local R = rules()
+	-- Exit 868 + 100 + 150 = 1118; the goals lie one more EXIT_STEP out, 1268.
+	T.eq(R.DeflectGoalRadius(868), 1268, "goal radius: one step past the exit")
+	-- Puck (Radiant) at -1043,5679 under the Dire top T2 (-129,6016, the push hit-target line); Dire fountain
+	-- 6928,6372 (bots/lib/general_utils/map_info.lua). The lane point (-1328,5612) lay south-west in the trees; the
+	-- maintainer: "they need to choose path north of it. line up dire fountain with t2".
+	local gx, gy, kind = R.DeflectFountainLineGoal(-1043 + 129, 5679 - 6016, 6928 + 129, 6372 - 6016, 1268)
+	T.eq(kind, "fountain-line", "Puck: the fountain-line goal")
+	T.near(-129 + gx, -1395, 2, "Puck: goal x, west along the lane")
+	T.near(6016 + gy, 5952, 2, "Puck: goal y, north of the lane point (5612)")
+	-- Sniper (Dire) at -5922,-544 under the Radiant top T2 (-6501,-872, game 206); Radiant fountain -6619,-6336.
+	gx, gy, kind = R.DeflectFountainLineGoal(579, 328, -6619 + 6501, -6336 + 872, 1268)
+	T.eq(kind, "fountain-line", "Sniper: the fountain-line goal")
+	T.near(-6501 + gx, -6474, 2, "Sniper: goal x, on the top lane (it runs north there)")
+	T.near(-872 + gy, 396, 2, "Sniper: goal y, north toward the Dire end, next to the lane point (-6400,250)")
+	-- The other tower spot the game-206 lines allow (-6100,-900): Sniper still east of the line, a sane goal north.
+	gx, gy, kind = R.DeflectFountainLineGoal(-5922 + 6100, -544 + 900, -6619 + 6100, -6336 + 900, 1268)
+	T.eq(kind, "fountain-line", "Sniper, tower at -6100,-900: the fountain-line goal")
+	T.ok(-900 + gy > 300 and math.abs(-6100 + gx - -6000) < 150, "Sniper, tower at -6100,-900: north on the lane")
+	-- Beyond the tower (on the enemy fountain's side): the walk would pass the tower.
+	T.eq(R.DeflectFountainLineGoal(500, -100, 7057, 356, 1268), nil, "Puck east of the T2: no fountain-line goal")
+	T.eq(R.DeflectFountainLineGoal(0, -600, -118, -5464, 1268), nil, "Sniper south of the T2: no fountain-line goal")
+	-- Off to the side: the straight line to the goal comes about 80 closer to the tower than the bot stands (702 -> 619).
+	T.eq(R.DeflectFountainLineGoal(-50, 700, 7057, 356, 1268), nil, "beside the tower: the lane goal applies")
+	T.eq(R.DeflectFountainLineGoal(-914, -337, nil, nil, 1268), nil, "no fountain: nil")
+	T.eq(R.DeflectFountainLineGoal(-914, -337, 0, 0, 1268), nil, "fountain on the tower: nil")
+end)
+
 -- The item think on the stub: a no-creep back-off under an enemy tower on a straight lane. Stub top lane: y = 3000,
 -- x from -6000 (amount 0) to 6000 (amount 1), the Dire end east; the Radiant tower stands at -2000,3000.
 local function walkSetup(botX, botY)
@@ -163,15 +192,19 @@ local function countPrinted(text)
 	return n
 end
 
-T.test("deflect walk smoke: a back-off walks the lane with a pathed move, and the push Think yields", function()
+T.test("deflect walk smoke: a back-off walks the fountain line (pathed), and the push Think yields", function()
 	local bot, Usage, tower, orders = walkSetup(-1500, 3400)
 	T.eq(Usage.BackOffTower(tower, "no-creep"), "walk", "the walk-out starts")
 	local last = orders[#orders]
 	T.ok(last ~= nil and last.kind == "path", "a pathed move")
-	-- Reach 700, exit 950: the first lane step past it toward the Dire end, -800,3000.
-	T.ok(last ~= nil and math.abs(last.x - -800) < 1 and math.abs(last.y - 3000) < 1, "the lane point toward our base")
+	-- Reach 700, exit 950, goal radius 1100: on the line from the Radiant fountain (-6619,-6336) through the tower
+	-- (-2000,3000), extended past it: -1512,3986.
+	T.ok(
+		last ~= nil and math.abs(last.x - -1512) < 2 and math.abs(last.y - 3986) < 2,
+		"the fountain-line spot past the tower"
+	)
 	T.eq(countPrinted("tower-deflect-walk dist="), 1, "one walk line")
-	T.eq(countPrinted("goal=lane goalAt="), 1, "goal kind and spot on the walk line")
+	T.eq(countPrinted("goal=fountain-line goalAt="), 1, "goal kind and spot on the walk line")
 	-- Every Lua mode Think wrapped by SafeCall is held while the walk moves the bot; one yield line per walk.
 	require(GetScriptDirectory() .. "/lib/systems/global_overrides")
 	function bot:GetActiveMode()
@@ -192,11 +225,42 @@ T.test("deflect walk smoke: a back-off walks the lane with a pathed move, and th
 	T.eq(ran, 1, "the walk timed out: the push Think runs again")
 end)
 
+T.test("deflect walk smoke: a fountain-line spot that is not passable falls back to the lane point", function()
+	local _, Usage, tower, orders = walkSetup(-1500, 3400)
+	IsLocationPassable = function()
+		return false
+	end
+	T.eq(Usage.BackOffTower(tower, "no-creep"), "walk", "the walk-out starts")
+	local last = orders[#orders]
+	T.ok(last ~= nil and last.kind == "path", "a pathed move")
+	-- The first lane step at least 1100 from the tower toward the Dire end: -800,3000.
+	T.ok(last ~= nil and math.abs(last.x - -800) < 1 and math.abs(last.y - 3000) < 1, "the lane point toward our base")
+	T.eq(countPrinted("goal=lane goalAt="), 1, "goal=lane on the walk line")
+end)
+
+T.test("deflect walk smoke: the walk ends past the exit distance, not at the margin (live game 2026-12-19)", function()
+	local bot, Usage, tower = walkSetup(-1500, 3400)
+	local t0 = T.stub.time
+	T.eq(Usage.BackOffTower(tower, "no-creep"), "walk", "the walk-out starts")
+	-- 880 from the tower: past reach + margin (800), short of the exit (950). The old hold ended here.
+	bot._loc = Vector(-2000 + 880 * 0.44344, 3000 + 880 * 0.89628, 0)
+	T.stub.time = t0 + 0.4
+	T.eq(Usage.WalkAfterDeflect(), true, "past the margin: still walking")
+	T.eq(countPrinted("tower-deflect-walk-end"), 0, "no end line yet")
+	bot._loc = Vector(-2000 + 960 * 0.44344, 3000 + 960 * 0.89628, 0)
+	T.stub.time = t0 + 0.8
+	T.eq(Usage.WalkAfterDeflect(), false, "past the exit: the walk ends")
+	T.eq(countPrinted("tower-deflect-walk-end why=out"), 1, "why=out past the exit")
+	T.eq(bot._deaggroWalk, nil, "no walk state")
+end)
+
 T.test("deflect walk smoke: beyond the tower the ring goal is used", function()
-	local _, Usage, tower, orders = walkSetup(-2500, 3300)
+	-- South-west of the tower, on the Radiant fountain's side and beyond it along the lane.
+	local _, Usage, tower, orders = walkSetup(-2300, 2500)
 	T.eq(Usage.BackOffTower(tower, "no-creep"), "walk", "the walk-out starts")
 	T.ok(#orders >= 1, "a move order")
 	T.eq(countPrinted("goal=lane"), 0, "no lane goal beyond the tower")
+	T.eq(countPrinted("goal=fountain-line"), 0, "no fountain-line goal beyond the tower")
 end)
 
 T.test("deflect walk smoke: a walk that stands still ends on its third stalled second, then rests", function()
