@@ -452,6 +452,26 @@ function DuelRules.Verdict(s)
 	return nil, "even", toKill, toDie, burst, killAtk
 end
 
+-- The Aegis carrier's lost duel (#503): live game 5282e6b, 70:25, Radiant's Bloodseeker held the Aegis and printed
+-- `duel-leave why=loses target=huskar hp=0.44 targetHp=0.40 toKill=4.0 toDie=3.7`, a near-even duel left with a second
+-- life in hand. A why=loses leave of a bot that holds the Aegis becomes no verdict (why=aegis-fight: the fight goes on,
+-- no lift) when RetreatRules.AegisFight says the kill fits the Aegis time to die (toDie x 2 + 5). Only why=loses: the
+-- team and measured dying leaves and the lane leaves are unchanged. No "take" either: the defend mode would start a
+-- new attack on it.
+--   verdict, why, toKill, toDie   DuelRules.Verdict's answer; hasAegis: the bot holds item_aegis
+--   allies   our fighting heroes near the target, the bot counted; enemies: enemy heroes near (1 in a duel)
+-- Returns the verdict, its why and the Aegis time to die (nil when the rule did not apply).
+function DuelRules.AegisLeave(verdict, why, hasAegis, toKill, toDie, allies, enemies)
+	if verdict ~= "leave" or why ~= "loses" or not hasAegis then
+		return verdict, why, nil
+	end
+	local stay, _, toDieAegis = RetreatRules.AegisFight(toKill, toDie, allies, enemies)
+	if stay then
+		return nil, "aegis-fight", toDieAegis
+	end
+	return verdict, why, toDieAegis
+end
+
 -- A verdict is kept VERDICT_HOLD_SECONDS after its last agreeing read (game 102 fix; the retreat hold keeps its own 2s,
 -- HOLD_SECONDS). Inside it a different read replaces it only on a real change: our HP fell REVISIT_DROP, another
 -- hero, a why=team-dying leave, or the read moved READ_MOVE against the held verdict on the side that counts:
@@ -1144,8 +1164,27 @@ function DuelRules.Read(bot)
 		myAtk = myAtk,
 		teamAtk = teamAtk,
 	})
+	-- #503: the Aegis carrier counts its second life before a why=loses leave (DuelRules.AegisLeave). A held why=loses
+	-- leave is dropped then, so the hold does not walk the bot out of the fight the rule keeps.
+	local aegisToDie = nil
+	if verdict == "leave" and why == "loses" then
+		verdict, why, aegisToDie =
+			DuelRules.AegisLeave(verdict, why, bot:FindItemSlot("item_aegis") >= 0, toKill, toDie, allies, #enemies)
+		if
+			why == "aegis-fight"
+			and bot._duelHeld ~= nil
+			and bot._duelHeld.verdict == "leave"
+			and bot._duelHeld.why == "loses"
+		then
+			bot._duelHeld = nil
+		end
+	end
 	local prevHeld = bot._duelHeld
 	local kept, wasHeld, revisit = DuelRules.Keep(prevHeld, now, hp, verdict, target, why, toKill, toDie)
+	-- [SHy-RETREAT] aegis-fight why=duel-loses: only when the bot is not left walking out on a held leave.
+	if why == "aegis-fight" and kept ~= "leave" then
+		RetreatRules.LogAegisFight(bot, now, Short(bot), "duel-loses", toKill, toDie, aegisToDie, allies, #enemies, hp)
+	end
 	-- The hold kept a verdict against a different read: every 3s per bot ([SHy-FIGHT] duel-hold).
 	if wasHeld and verdict ~= nil and verdict ~= kept and now >= (bot._duelHoldLogAt or -999) then
 		bot._duelHoldLogAt = now + 3
