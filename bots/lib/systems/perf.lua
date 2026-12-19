@@ -318,14 +318,15 @@ local function Finish(name, startedAt, kbBefore, ...)
 	end
 	local kbDelta = kbBefore ~= nil and (memoryKb() - kbBefore) or nil
 	if watchAfter ~= nil then
-		watchAfter(seconds, kbDelta)
+		watchAfter(seconds, kbDelta, name)
 	end
 	Record(name, seconds, kbDelta)
 	return ...
 end
 
--- before() runs ahead of every timed call and of its clock; after(seconds, kbDelta) gets what the totals get (kbDelta
--- is nil when Lua memory cannot be read). Both must not raise an error: they run inside every think. nil, nil ends it.
+-- before(name) runs ahead of every timed call and of its clock; after(seconds, kbDelta, name) gets what the totals
+-- get (kbDelta is nil when Lua memory cannot be read). name is the timed call's (bots/dev/cpu_outside.lua reads it).
+-- Both must not raise an error: they run inside every think. nil, nil ends it.
 function Perf.Watch(before, after)
 	watchBefore, watchAfter = before, after
 end
@@ -447,7 +448,7 @@ function Perf.Wrap(name, fn)
 	end
 	return function(...)
 		if watchBefore ~= nil then
-			watchBefore()
+			watchBefore(name)
 		end
 		return Finish(name, RealTime(), memoryKb ~= nil and memoryKb() or nil, fn(...))
 	end

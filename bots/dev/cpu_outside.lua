@@ -20,7 +20,19 @@
 -- [SHy-UNITS] once per UNITS_WINDOW game seconds per team: units this team can see, by list, plus the dropped items,
 --   the linear projectiles and the avoidance zones. A count that climbs with the CPU names the suspect.
 --
--- Cost: two RealTime(), one GameTime() and two collectgarbage("count") per timed call, plus the lists once a minute.
+-- [SHy-CPUGAP] once per GAP_WINDOW game seconds per team (game 206 follow-up): the time between two of this team's
+--   timed calls in one frame, summed by the pair of calls around it (prev>next; a leading + when the bot changed
+--   between them, so the gap holds the engine's work for a bot). gapMs= all gaps per frame, botGapMs= the + gaps,
+--   top= the largest pairs as pair=ms per frame/calls per frame. Game 206: Dire's window wrapped Radiant's (Dire span
+--   = Radiant span + Dire timed + 0.6 ms on all 108 pairs), so one large Dire gap is Radiant's turn.
+-- Test load (game 206 follow-up): is a millisecond of bot work per server tick a millisecond of frame time? Radiant's
+--   state burns BURN_MS of busy Lua at its first timed call of each frame in every odd game minute from 1:00
+--   (burn=on), none in the even ones. Compare the CapFrameX frame time of the on and off minutes: the same-thread
+--   reading of game 206 predicts about 0.9 ms of frame time per ms burnt. [SHy-CPU] burn=on|off marks each switch,
+--   and the [SHy-CPU] window line ends with burnMs= (the burn per frame, which is in neither spanMs nor timedMs).
+--
+-- Cost: two RealTime(), one GameTime(), one GetBot() and two collectgarbage("count") per timed call, plus the lists
+-- once a minute, plus the burn.
 local Perf = require(GetScriptDirectory() .. "/lib/systems/perf")
 
 local CpuOutside = {}
@@ -28,6 +40,18 @@ local CpuOutside = {}
 CpuOutside.WINDOW = 30
 CpuOutside.UNITS_WINDOW = 60
 CpuOutside.LATE_MS = 40
+CpuOutside.GAP_WINDOW = 60
+CpuOutside.GAP_TOP = 8
+CpuOutside.BURN_MS = 3
+CpuOutside.BURN_PERIOD = 60
+
+-- Is the test load on at game time `now` for `team`? Radiant only, odd periods from BURN_PERIOD on.
+function CpuOutside.BurnOn(now, team)
+	if team ~= TEAM_RADIANT or now == nil or now < CpuOutside.BURN_PERIOD then
+		return false
+	end
+	return math.floor(now / CpuOutside.BURN_PERIOD) % 2 == 1
+end
 
 local function readKb()
 	return collectgarbage("count")
@@ -47,8 +71,18 @@ local function newWindow(now)
 		timedSum = 0,
 		freedKb = 0,
 		allocKb = 0,
+		burnSum = 0,
 	}
 end
+
+-- Gap totals: pair -> { ms = seconds summed, n = gaps }.
+local G = nil
+local function newGaps(now)
+	return { since = now, frames = 0, pairs = {} }
+end
+
+local lastName, lastBot = nil, nil
+local burnState = nil
 
 -- The frame that is running.
 local frameGt, frameFirst, frameLast, frameTimed = nil, nil, nil, 0
@@ -71,7 +105,7 @@ function CpuOutside.Format(now, heroName, team, w, kb)
 	local spanMs = w.spanSum / frames * 1000
 	local timedMs = w.timedSum / frames * 1000
 	return string.format(
-		"[SHy-CPU] t=%.0f %s team=%s frames=%d tickMs=%.1f tickMax=%.0f late=%d spanMs=%.2f timedMs=%.2f betweenMs=%.2f outFreedKb=%.0f outAllocKb=%.0f kb=%.0f",
+		"[SHy-CPU] t=%.0f %s team=%s frames=%d tickMs=%.1f tickMax=%.0f late=%d spanMs=%.2f timedMs=%.2f betweenMs=%.2f outFreedKb=%.0f outAllocKb=%.0f kb=%.0f burnMs=%.2f",
 		now,
 		heroName,
 		team,
@@ -84,8 +118,53 @@ function CpuOutside.Format(now, heroName, team, w, kb)
 		spanMs - timedMs,
 		w.freedKb / secs,
 		w.allocKb / secs,
-		kb
+		kb,
+		(w.burnSum or 0) / frames * 1000
 	)
+end
+
+-- g: { frames, pairs = { [pair] = { ms, n } } }. Pairs sorted by time, the largest GAP_TOP listed.
+function CpuOutside.FormatGaps(now, heroName, team, g)
+	local frames = math.max(g.frames, 1)
+	local list, total, botTotal = {}, 0, 0
+	for pair, v in pairs(g.pairs) do
+		list[#list + 1] = { pair = pair, ms = v.ms, n = v.n }
+		total = total + v.ms
+		if string.sub(pair, 1, 1) == "+" then
+			botTotal = botTotal + v.ms
+		end
+	end
+	table.sort(list, function(a, b)
+		if a.ms ~= b.ms then
+			return a.ms > b.ms
+		end
+		return a.pair < b.pair
+	end)
+	local top = {}
+	for i = 1, math.min(#list, CpuOutside.GAP_TOP) do
+		top[#top + 1] = string.format("%s=%.2f/%.1f", list[i].pair, list[i].ms / frames * 1000, list[i].n / frames)
+	end
+	return string.format(
+		"[SHy-CPUGAP] t=%.0f %s team=%s frames=%d gapMs=%.2f botGapMs=%.2f pairs=%d top=%s",
+		now,
+		heroName,
+		team,
+		g.frames,
+		total / frames * 1000,
+		botTotal / frames * 1000,
+		#list,
+		#top > 0 and table.concat(top, ",") or "-"
+	)
+end
+
+local function burn(ms)
+	local start = RealTime()
+	local stop = start + ms / 1000
+	local spin = 0
+	while RealTime() < stop do
+		spin = spin + 1
+	end
+	return RealTime() - start
 end
 
 local function count(list)
@@ -124,7 +203,45 @@ local function logUnits(now, heroName, team)
 	)
 end
 
-local function before()
+-- The bot whose think runs (a player ID: a handle need not be the same table on every call).
+local function botId()
+	local bot = GetBot()
+	return bot ~= nil and bot:GetPlayerID() or -1
+end
+
+-- The time since the last timed call of this frame, under the pair of calls around it.
+local function addGap(now, name)
+	if G == nil or lastName == nil then
+		return
+	end
+	local pair = (botId() ~= lastBot and "+" or "") .. lastName .. ">" .. (name or "?")
+	local v = G.pairs[pair]
+	if v == nil then
+		v = { ms = 0, n = 0 }
+		G.pairs[pair] = v
+	end
+	v.ms = v.ms + (now - frameLast)
+	v.n = v.n + 1
+end
+
+-- The test load, at this team's first timed call of a frame (before the frame's span starts).
+local function testLoad()
+	local team = GetTeam()
+	local on = CpuOutside.BurnOn(DotaTime(), team)
+	if on ~= burnState then
+		burnState = on
+		if team == TEAM_RADIANT then
+			print(string.format("[SHy-CPU] t=%.0f burn=%s ms=%d", DotaTime(), on and "on" or "off", CpuOutside.BURN_MS))
+		end
+	end
+	if on and W ~= nil then
+		W.burnSum = W.burnSum + burn(CpuOutside.BURN_MS)
+		return true
+	end
+	return false
+end
+
+local function before(name)
 	local now = RealTime()
 	local gt = GameTime()
 	local kb = readKb()
@@ -149,21 +266,33 @@ local function before()
 				W.late = W.late + 1
 			end
 		end
+		if testLoad() then
+			now = RealTime()
+		end
 		frameGt, frameFirst, frameLast, frameTimed = gt, now, now, 0
+		lastName = nil
+		if G ~= nil then
+			G.frames = G.frames + 1
+		end
+	else
+		addGap(now, name)
 	end
 end
 
-local function after(seconds)
+local function after(seconds, _, name)
 	frameLast = RealTime()
 	frameTimed = frameTimed + (seconds or 0)
 	lastEndKb = readKb()
+	lastName, lastBot = name or "?", botId()
 	local now = DotaTime()
 	if W == nil then
 		W = newWindow(now)
+		G = newGaps(now)
 		return
 	end
 	local printUnits = unitsNextAt == nil or now >= unitsNextAt
-	if now - W.since < CpuOutside.WINDOW and not printUnits then
+	local printGaps = G ~= nil and now - G.since >= CpuOutside.GAP_WINDOW
+	if now - W.since < CpuOutside.WINDOW and not printUnits and not printGaps then
 		return
 	end
 	local bot = GetBot()
@@ -172,6 +301,10 @@ local function after(seconds)
 	if now - W.since >= CpuOutside.WINDOW then
 		print(CpuOutside.Format(now, heroName, team, W, lastEndKb))
 		W = newWindow(now)
+	end
+	if printGaps then
+		print(CpuOutside.FormatGaps(now, heroName, team, G))
+		G = newGaps(now)
 	end
 	if printUnits then
 		unitsNextAt = now + CpuOutside.UNITS_WINDOW
@@ -191,13 +324,21 @@ function CpuOutside.Install()
 	if not okKb then
 		return false
 	end
-	Perf.Watch(function()
-		pcall(before)
-	end, function(seconds)
-		pcall(after, seconds)
+	Perf.Watch(function(name)
+		pcall(before, name)
+	end, function(seconds, kbDelta, name)
+		pcall(after, seconds, kbDelta, name)
 	end)
 	CpuOutside.installed = true
-	print(string.format("[SHy-CPU] t=%.0f installed window=%ds", DotaTime(), CpuOutside.WINDOW))
+	print(
+		string.format(
+			"[SHy-CPU] t=%.0f installed window=%ds gapWindow=%ds burnMs=%d",
+			DotaTime(),
+			CpuOutside.WINDOW,
+			CpuOutside.GAP_WINDOW,
+			CpuOutside.BURN_MS
+		)
+	)
 	return true
 end
 
