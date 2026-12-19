@@ -17,7 +17,10 @@ local tTalentTree = { ["t25"] = { 10, 0 }, ["t20"] = { 0, 10 }, ["t15"] = { 10, 
 local nAbilityBuildList = { 1, 2, 1, 2, 1, 6, 1, 2, 2, 3, 6, 3, 3, 3, 6 }
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTree)
 local sRoleItemsBuyList = {}
--- Pos 4 and 5: no Boots of Travel, Guardian Greaves are the one pair of boots.
+-- Pos 4 and 5: no Boots of Travel, Guardian Greaves are the one pair of boots. The Shard comes before the Lotus Orb
+-- (maintainer, live game 5282e6b): its Encore gives Largo every unit-target buff he puts on an ally (game files:
+-- largo_encore_shard), so Croak of Genius, Glimmer Cape and the Lotus Orb that follows work on both of them; 1400 gold
+-- against the Lotus's 3850 (items.txt).
 -- Stratz 7.41f, week of 9 Nov 2026: pos 4, 7,677 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
@@ -31,11 +34,11 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_holy_locket",
 	"item_glimmer_cape",
 	"item_mekansm",
+	"item_aghanims_shard",
 	"item_lotus_orb",
 	"item_guardian_greaves",
 	"item_force_staff",
 	"item_solar_crest",
-	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
@@ -52,11 +55,11 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_holy_locket",
 	"item_glimmer_cape",
 	"item_mekansm",
+	"item_aghanims_shard",
 	"item_lotus_orb",
 	"item_guardian_greaves",
 	"item_force_staff",
 	"item_solar_crest",
-	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
