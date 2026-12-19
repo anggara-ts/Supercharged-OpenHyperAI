@@ -270,13 +270,19 @@ T.test(
 		g.bot._loc = Vector(-5200, -4800, 0)
 		think(g) -- the T3s seen standing
 		g.towers[g.Dota.Tower.Mid3]._alive = false
-		-- A creep ~1060 from the Ancient by the T4s, hitting nothing: BaseCreepBonus gave it no score (not a target).
+		-- Two creeps ~1060 from the Ancient by the T4s, hitting nothing: BaseCreepBonus gave them no score (no target).
+		-- (Two: one creep alone is no threat to the base rim, DefendLaneRules.RimThreat, so nobody is assigned.)
 		local creep = T.stub.newUnit({
 			name = "npc_dota_creep_badguys_melee_upgraded",
 			team = TEAM_DIRE,
 			loc = Vector(-4700, -4300, 0),
 		})
 		g.creeps[#g.creeps + 1] = creep
+		g.creeps[#g.creeps + 1] = T.stub.newUnit({
+			name = "npc_dota_creep_badguys_melee_upgraded",
+			team = TEAM_DIRE,
+			loc = Vector(-4650, -4350, 0),
+		})
 		local order = think(g)
 		T.eq(order[1], "attack", "attacks it")
 		T.eq(order[3], creep)
