@@ -198,6 +198,15 @@ T.test("Abaddon pos 3/4/5 buy Caduceus", function()
 	end
 end)
 
+-- #114, maintainer in live game 5037a70: "puck daedalus is not suitable with our gameplay ... lets change to scythe".
+T.test("Puck pos 1/2/3 buy Scythe of Vyse, not Daedalus", function()
+	for slot = 1, 3 do
+		local list = buyList("hero_puck", slot)
+		T.ok(indexOf(list, "item_sheepstick") ~= nil, "pos " .. slot .. " has item_sheepstick")
+		T.ok(indexOf(list, "item_greater_crit") == nil, "pos " .. slot .. " has no item_greater_crit")
+	end
+end)
+
 -- #114, maintainer in game 204: "riki to upgrade boots of travel to boots of travel 2. also check all builds that has
 -- travel but not upgraded" (77 lists on main stopped at Boots of Travel).
 -- Lists another open PR rewrites by hand get Travel 2 there (#396: Techies).
@@ -247,14 +256,5 @@ T.test("Clinkz: Aghanim's Shard before the Scepter and the Blessing in every pos
 			local at = indexOf(list, later)
 			T.ok(at == nil or shard < at, "pos " .. slot .. " Shard before " .. later)
 		end
-	end
-end)
-
--- #114, maintainer in live game 5037a70: "puck daedalus is not suitable with our gameplay ... lets change to scythe".
-T.test("Puck pos 1/2/3 buy Scythe of Vyse, not Daedalus", function()
-	for slot = 1, 3 do
-		local list = buyList("hero_puck", slot)
-		T.ok(indexOf(list, "item_sheepstick") ~= nil, "pos " .. slot .. " has item_sheepstick")
-		T.ok(indexOf(list, "item_greater_crit") == nil, "pos " .. slot .. " has no item_greater_crit")
 	end
 end)
