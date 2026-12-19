@@ -13478,6 +13478,8 @@ function ItemUsageThink()
 	pcall(require(GetScriptDirectory() .. "/lib/systems/objective_native").Observe, bot)
 	-- #228 TP cover: the result line (arrival, then RESULT_AFTER s) every think, not only with the throttled TP rule.
 	pcall(require(GetScriptDirectory() .. "/lib/systems/tp_cover").Tick, bot)
+	-- #510 Rupture / Minefield Sign: stand still when moving costs more ([SHy-HOLDSTILL]); before the watcher return.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/hold_still").Tick, bot)
 	if okWatcher and watcherHold then
 		PartEnd("watchers", tWatch)
 		_perfDone()

@@ -1846,6 +1846,18 @@ do
 	local retreatGetDesire = GetDesire
 	GetDesire = function(...)
 		local desire = retreatGetDesire(...)
+		-- #510: standing still under Rupture / in an active minefield (bots/lib/systems/hold_still.lua). Valve's retreat
+		-- Think (this file has none) would walk the bot home and no guard reaches it, so retreat steps aside meanwhile.
+		local holdStill = bot._holdStill
+		if
+			type(desire) == "number"
+			and desire > 0
+			and holdStill ~= nil
+			and holdStill.untilAt ~= nil
+			and DotaTime() < holdStill.untilAt
+		then
+			desire = BOT_MODE_DESIRE_NONE
+		end
 		if type(desire) == "number" then
 			local last = bot._retreatFinalDesire
 			if last == nil then
