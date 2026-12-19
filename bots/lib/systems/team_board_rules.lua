@@ -1,0 +1,332 @@
+-- Pure rules of the team blackboard (team_board.lua, #466): entry expiry, a hero's fight readiness, the power read at a
+-- fight spot, and the team's engage call at a defend spot. They take plain numbers and tables, so
+-- tests/test_team_board_rules.lua can pin them with game values; team_board.lua is the only code that reads the bot API.
+--
+-- The engage call (maintainer, live game a725c4a: "for this decision per team, do we implement in that team blackboard?
+-- check for skill readiness, and initiate when all are ready to follow up"). The 16:10 case: Radiant held their top T2
+-- against four heroes until t=955, then went in on head count alone (`lane-initiate why=allies-grouped power=no
+-- allyRaw=570 enemyRaw=646`), each bot on its own read (Largo `why=stronger allyRaw=373 enemyRaw=125` from a 1600 read
+-- while Bloodseeker still waited, Techies `blast-skip why=initiate2-outnumbered`); Largo died at t=966, Bloodseeker at
+-- t=969. One call per spot, read by every defender:
+--   hold         fewer of us at the spot than FollowersNeeded, or the power read is against us;
+--   chip         a hold while enemy heroes stand inside our tower's range: hit from outside their reach, the tower works;
+--   ready-check  enough of us there and the read not against us: wait for an opener and enough fight-ready followers,
+--                at most READY_CHECK_MAX seconds, then go with who is ready if the read still is not against us;
+--   go           the opener goes first; the followers commit when it cast, or FOLLOW_MAX seconds after the go.
+-- A call is latched LATCH_SECONDS: it changes before that only to go from a ready-check (ready, or its timeout), at the
+-- ready-check timeout, on an override, and between hold and chip (the same "do not engage" call). Override: our tower
+-- under TOWER_FALLING_HP or an ally caught (disabled while heroes hit it) goes with whoever is ready, unless the read is
+-- clearly losing (LOSING_RATIO): then hold.
+--
+-- The numbers are map-scale choices of the maintainer's decision (issue #466, 2026-12-19), not game data.
+local TeamBoardRules = {}
+
+-- An entry without its own expiry lives this long (seconds).
+TeamBoardRules.DEFAULT_TTL = 2
+-- A hero writes its readiness at most this often (seconds); the entry lives READY_TTL.
+TeamBoardRules.READY_EVERY = 1
+TeamBoardRules.READY_TTL = 2.5
+-- The call's inputs (heroes at the spot, the power read) are refreshed at most this often per spot (seconds).
+TeamBoardRules.CALL_EVERY = 0.5
+-- A call stays at least this long (seconds), except for the changes listed at the top.
+TeamBoardRules.LATCH_SECONDS = 5
+-- A ready-check waits at most this long for an opener and its followers (seconds).
+TeamBoardRules.READY_CHECK_MAX = 4
+-- On a go, the followers commit at the latest this long after it (seconds), cast or not (a hero file may refuse the cast:
+-- Techies' blast-skip at t=959).
+TeamBoardRules.FOLLOW_MAX = 1
+-- Enemy heroes at the spot (in sight, or seen there in the last FOG_SEEN seconds) that make a team call; below that the
+-- old lane rules decide (the grouped push of #303: GROUP_ENEMIES).
+TeamBoardRules.MIN_ENEMIES = 3
+TeamBoardRules.FOG_SEEN = 5
+-- Our heroes within this distance of the spot are at it (defend.lua's defendRadius).
+TeamBoardRules.PRESENT_RADIUS = 1600
+-- Tower HP ratio under which the tower is falling (the override; defend.lua gives a lane up under 0.25 too).
+TeamBoardRules.TOWER_FALLING_HP = 0.25
+-- Power ratio (ours / theirs) bands: under AGAINST_RATIO the read is against us, under LOSING_RATIO clearly losing,
+-- FOR_RATIO and up for us; between AGAINST_RATIO and FOR_RATIO even.
+TeamBoardRules.AGAINST_RATIO = 0.9
+TeamBoardRules.LOSING_RATIO = 0.6
+TeamBoardRules.FOR_RATIO = 1.1
+-- A hero under this HP ratio does not count as fight-ready.
+TeamBoardRules.READY_HP = 0.3
+-- A go at the ready-check timeout needs at least this many fight-ready heroes at the spot.
+TeamBoardRules.GO_MIN_READY = 2
+-- The board line repeats at most this often while the call is not hold (seconds).
+TeamBoardRules.LOG_EVERY = 5
+
+-- Spells that start a fight, from the hero files' ability names (checked in the 2026-12-11 game data,
+-- scripts/npc/heroes/npc_dota_hero_<name>.txt). Blast Off is techies_suicide. Any castable ultimate that targets enemies
+-- is an opener too (the generic rule: the bot API does not say which spell stuns).
+TeamBoardRules.OPENERS = {
+	primal_beast_onslaught = true,
+	primal_beast_pulverize = true,
+	puck_dream_coil = true,
+	puck_illusory_orb = true,
+	largo_catchy_lick = true,
+	techies_suicide = true,
+	bloodseeker_rupture = true,
+}
+
+-- The key fight items a readiness entry reports (main slots).
+TeamBoardRules.KEY_ITEMS = {
+	item_blink = "blink",
+	item_overwhelming_blink = "blink",
+	item_swift_blink = "blink",
+	item_arcane_blink = "blink",
+	item_black_king_bar = "bkb",
+	item_force_staff = "force",
+	item_hurricane_pike = "force",
+}
+
+-- The fallback head count when team_group_rules.lua (#303) is not loaded: the same numbers as its FollowersNeeded
+-- (MIN_FOLLOWERS 2, INITIATE_SLACK 1, BIG_PUSH_ENEMIES 4 needs at least BIG_PUSH_MIN_GROUPED 3): 2 against 3, 3
+-- against 4, 4 against 5.
+function TeamBoardRules.FollowersNeeded(enemies)
+	enemies = enemies or 0
+	local floor = enemies >= 4 and 3 or 2
+	return math.max(floor, enemies - 1)
+end
+
+-- Is an entry still on the board at now?
+function TeamBoardRules.IsLive(entry, now)
+	return entry ~= nil and entry.expires ~= nil and now < entry.expires
+end
+
+-- Does an ability's target team (ABILITY_TARGET_TEAM: 1 friendly, 2 enemy, 3 both) include enemies?
+function TeamBoardRules.TargetsEnemy(targetTeam)
+	return type(targetTeam) == "number" and targetTeam % 4 >= 2
+end
+
+-- A hero's fight readiness from its spells: spells = { { name, castable, ult, enemy }, ... } (castable: trained, not
+-- passive or hidden, off cooldown with the mana for it). Returns fightReady (a castable spell that targets enemies, or a
+-- castable ultimate), opener (the listed opener ready, else a castable enemy ultimate; nil when none) and listed (the
+-- opener is one of OPENERS).
+function TeamBoardRules.Readiness(spells)
+	local fightReady, opener, listed = false, nil, false
+	for _, spell in ipairs(spells or {}) do
+		if spell.castable then
+			if spell.enemy or spell.ult then
+				fightReady = true
+			end
+			if TeamBoardRules.OPENERS[spell.name] then
+				if not listed then
+					opener, listed = spell.name, true
+				end
+			elseif spell.ult and spell.enemy and opener == nil then
+				opener = spell.name
+			end
+		end
+	end
+	return fightReady, opener, listed
+end
+
+-- The HP weight of a hero's power: 0.5 at a quarter HP or less, 1 at full (Fu.WeAreStronger's readiness range).
+function TeamBoardRules.HpWeight(hp)
+	hp = hp or 1
+	local w = 0.5 + 0.5 * (hp - 0.25) / 0.75
+	return math.max(0.5, math.min(1, w))
+end
+
+-- A hero's power, the same formula as Fu.WeAreStronger's raw read (combat.lua): log(1 + raw offensive power) *
+-- sqrt(attack damage * attack speed * 5), times its HP weight.
+function TeamBoardRules.HeroPower(rawOffensive, attackDamage, attackSpeed, hp)
+	local swing = math.max(0, (attackDamage or 0) * (attackSpeed or 0) * 5)
+	return math.log(1 + math.max(0, rawOffensive or 0)) * math.sqrt(swing) * TeamBoardRules.HpWeight(hp)
+end
+
+-- The enemy side of the read: the power of the heroes in sight plus, for each enemy counted at the spot but not in
+-- sight (fog), the average power of those in sight. A read that sees fewer than are there is not in our favour.
+function TeamBoardRules.EnemyPower(seenPower, seen, counted)
+	seen, counted = seen or 0, counted or 0
+	if seen <= 0 then
+		return seenPower or 0
+	end
+	return (seenPower or 0) + (seenPower or 0) / seen * math.max(0, counted - seen)
+end
+
+-- The power read: "blind" (no enemy hero in sight to read), "losing", "against", "even" or "for", and the ratio.
+function TeamBoardRules.PowerTag(ally, enemy, seen)
+	if (seen or 0) <= 0 then
+		return "blind", 0
+	end
+	if (enemy or 0) <= 0 then
+		return "for", 99
+	end
+	local ratio = (ally or 0) / enemy
+	if ratio < TeamBoardRules.LOSING_RATIO then
+		return "losing", ratio
+	elseif ratio < TeamBoardRules.AGAINST_RATIO then
+		return "against", ratio
+	elseif ratio < TeamBoardRules.FOR_RATIO then
+		return "even", ratio
+	end
+	return "for", ratio
+end
+
+-- Counts the readiness entries at the spot: entries = { { alive, dist, hp, fightReady, opener, listed, caught, name,
+-- pid }, ... } (a human: fightReady assumed). Returns present, ready, the opener entry (a listed opener first, then
+-- the nearest), and caught (an ally at the spot disabled while heroes hit it).
+function TeamBoardRules.Count(entries)
+	local present, ready, opener, caught = 0, 0, nil, false
+	for _, entry in ipairs(entries or {}) do
+		if entry.alive ~= false and (entry.dist or math.huge) <= TeamBoardRules.PRESENT_RADIUS then
+			present = present + 1
+			if entry.caught then
+				caught = true
+			end
+			if entry.fightReady and (entry.hp or 1) >= TeamBoardRules.READY_HP and not entry.caught then
+				ready = ready + 1
+				if entry.opener ~= nil then
+					if
+						opener == nil
+						or (entry.listed and not opener.listed)
+						or (entry.listed == opener.listed and (entry.dist or 0) < (opener.dist or 0))
+					then
+						opener = entry
+					end
+				end
+			end
+		end
+	end
+	return present, ready, opener, caught
+end
+
+local RANK = { hold = 0, chip = 0, ["ready-check"] = 1, go = 2 }
+function TeamBoardRules.Rank(state)
+	return RANK[state] or 0
+end
+
+local function newCall(prev, state, why, now, s)
+	local call = {
+		state = state,
+		why = why,
+		since = now,
+		latchUntil = now + TeamBoardRules.LATCH_SECONDS,
+		checkSince = state == "ready-check" and now or nil,
+		goAt = state == "go" and now or nil,
+		opener = nil,
+	}
+	if state == "go" then
+		local opener = s.opener
+		call.opener = opener ~= nil and opener.name or nil
+		call.openerPid = opener ~= nil and opener.pid or nil
+		call.openerSpell = opener ~= nil and opener.opener or nil
+	end
+	if prev ~= nil and TeamBoardRules.Rank(prev.state) == TeamBoardRules.Rank(state) then
+		-- Same state with a new reason, or hold <-> chip: keep the clocks, so an enemy stepping in and out of the
+		-- tower's range does not restart the latch.
+		call.since, call.latchUntil = prev.since, prev.latchUntil
+		call.checkSince = prev.checkSince
+		if prev.state == state then
+			call.goAt = prev.goAt
+			call.opener, call.openerPid, call.openerSpell = prev.opener, prev.openerPid, prev.openerSpell
+		end
+	end
+	return call
+end
+
+-- The next call at a spot. call = the current one (nil: none yet); s = {
+--   need       heroes of ours the call needs at the spot (FollowersNeeded of the enemies there)
+--   present    our heroes at the spot (Count)
+--   ready      fight-ready heroes of ours at the spot (Count)
+--   opener     the opener entry (Count), or nil
+--   caught     an ally at the spot caught (Count)
+--   power      PowerTag's tag
+--   towerHp    the tower's HP ratio (nil: unknown)
+--   inTower    enemy heroes inside our tower's attack range
+-- }. Returns the call and whether its state changed.
+function TeamBoardRules.Step(call, s, now)
+	local prev = call
+	local prevState = prev ~= nil and prev.state or nil
+	local power = s.power
+	local against = power == "against" or power == "losing" or power == "blind"
+	local present, ready, need = s.present or 0, s.ready or 0, s.need or 1
+	local want, why, free = nil, nil, prev == nil
+	local falling = s.towerHp ~= nil and s.towerHp <= TeamBoardRules.TOWER_FALLING_HP
+	if prevState == "go" and now < prev.latchUntil then
+		return prev, false
+	end
+	if falling or s.caught then
+		local reason = falling and "tower-falling" or "ally-caught"
+		if power == "losing" or power == "blind" or ready < 1 then
+			want, why = "hold", reason .. "-losing"
+		else
+			want, why = "go", reason
+		end
+		-- An override acts at once, through the latch (a go's latch is kept above).
+		free = true
+	elseif prevState == "ready-check" then
+		local timedOut = now - (prev.checkSince or now) >= TeamBoardRules.READY_CHECK_MAX
+		if s.opener ~= nil and ready >= need and not against then
+			want, why, free = "go", "ready", true
+		elseif timedOut then
+			free = true
+			if not against and ready >= TeamBoardRules.GO_MIN_READY then
+				want, why = "go", "timeout"
+			else
+				want, why = "hold", against and "timeout-power" or "timeout-unready"
+			end
+		else
+			want, why = "ready-check", s.opener ~= nil and "followers" or "opener"
+		end
+	elseif present < need then
+		want, why = "hold", "short"
+	elseif against then
+		want, why = "hold", "power"
+	elseif prevState == "go" then
+		want, why = "go", "kept"
+	elseif s.opener ~= nil and ready >= need then
+		want, why = "go", "ready"
+	else
+		want, why = "ready-check", s.opener ~= nil and "followers" or "opener"
+	end
+	if want == "hold" and (s.inTower or 0) > 0 then
+		want = "chip"
+	end
+	if prevState == "go" and want == "go" then
+		-- A go that still holds (or an override that keeps it) re-latches: it ends LATCH_SECONDS after the last read
+		-- that kept it.
+		prev.latchUntil = now + TeamBoardRules.LATCH_SECONDS
+		return prev, false
+	end
+	if prevState ~= nil and TeamBoardRules.Rank(want) == TeamBoardRules.Rank(prevState) then
+		-- hold <-> chip, or a ready-check that goes on: no latch between them.
+		free = true
+	end
+	if prevState ~= nil and not free and now < prev.latchUntil then
+		return prev, false
+	end
+	if prevState == want and prev.why == why then
+		return prev, false
+	end
+	return newCall(prev, want, why, now, s), prevState ~= want
+end
+
+-- May a follower commit on a go call? The opener itself always may. s = { isOpener, openerCast (its opener spell left
+-- ready or is being cast), openerAlive }. Returns ok and why: "opener", "no-opener", "cast", "opener-dead", "timer", or
+-- "wait".
+function TeamBoardRules.Release(call, now, s)
+	if call == nil or call.state ~= "go" then
+		return false, "no-go"
+	end
+	s = s or {}
+	if s.isOpener then
+		return true, "opener"
+	end
+	if call.opener == nil then
+		return true, "no-opener"
+	end
+	if s.openerCast then
+		return true, "cast"
+	end
+	if s.openerAlive == false then
+		return true, "opener-dead"
+	end
+	if now >= (call.goAt or now) + TeamBoardRules.FOLLOW_MAX then
+		return true, "timer"
+	end
+	return false, "wait"
+end
+
+return TeamBoardRules

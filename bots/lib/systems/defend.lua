@@ -2750,6 +2750,11 @@ local function LaneDefendThink(bot, lane, building, info)
 	local allies = Fu.GetAlliesNearLoc(defendLocation, defendRadius)
 	info.heroes, info.allies, info.spotLoc = #enemies, #allies, defendLocation
 	if #enemies >= 1 then
+		-- 3+ enemy heroes at the tower: every defender follows the team's engage call (#466, team_board.lua).
+		local TeamBoard = require(GetScriptDirectory() .. "/lib/systems/team_board")
+		if TeamBoard.LaneStep(bot, lane, laneNames[lane], building, enemies, info, DefendStep) then
+			return
+		end
 		local ancient = GetAncient(ourTeam)
 		local ancientLow = ancient ~= nil and ancient:IsAlive() and Fu.GetHP(ancient) < 0.5
 		local now = DotaTime()

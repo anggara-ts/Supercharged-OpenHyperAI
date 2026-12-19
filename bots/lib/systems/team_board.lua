@@ -1,0 +1,514 @@
+-- Team blackboard (#466). The game runs one Lua state per team (docs/BOT_API_RUNTIME.md), so a module table is a board
+-- every bot of the team reads each frame; the team key keeps a test (both teams in one state) apart, as in
+-- lotus_board.lua. Entries carry a writer, a kind, a key, a spot, a time and an expiry, are overwritten by their writer
+-- and expire on their own. The pure rules are team_board_rules.lua (tests/test_team_board_rules.lua).
+--
+-- Kinds so far:
+--   ready   a hero's fight readiness at a defend spot (key: its player id), written at most once a second by the hero
+--           itself in the defend Think, or by the bot that refreshes the spot's call for an ally there that does not
+--           run the defend Think (a human, or a bot in another mode): alive, HP, mana, distance to the spot,
+--           fightReady, its opener spell, Blink / BKB / Force ready, caught, power.
+-- Calls: one engage call per defend spot (a T1 / T2 with MIN_ENEMIES or more enemy heroes at it), hold / chip /
+-- ready-check / go, refreshed at most every CALL_EVERY seconds by whichever defender thinks first, read by all
+-- (LaneStep, from defend.lua's LaneDefendThink). The help requests and focus calls of #466 are later kinds on this
+-- board.
+--
+-- Logs: [SHy-BOARD] engage (on a state change, and every LOG_EVERY s while the call is not hold) and the followers'
+-- [SHy-DEFEND] lane-initiate why=board (once per go per bot).
+local TeamBoard = {}
+
+local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+local Rules = require(GetScriptDirectory() .. "/lib/systems/team_board_rules")
+TeamBoard.Rules = Rules
+
+-- Where a bot waits on a hold / ready-check: this far behind the tower, toward our fountain; FAR_HOLD_BEHIND on a hold
+-- for too few of us against 4+ (team_group_rules.lua HOLD_BEHIND / FAR_HOLD_BEHIND, #303).
+TeamBoard.HOLD_BEHIND = 700
+TeamBoard.FAR_HOLD_BEHIND = 1500
+-- A chip stays out of every enemy hero's attack range plus this (units).
+TeamBoard.CHIP_BUFFER = 100
+-- A ranged hero (attack range at least this) walks to a chip spot; a melee one holds.
+TeamBoard.CHIP_MIN_RANGE = 400
+
+local boards = {}
+
+local function Board(team)
+	local board = boards[team]
+	if board == nil then
+		board = { entries = {}, calls = {} }
+		boards[team] = board
+	end
+	return board
+end
+TeamBoard.Board = Board
+
+-- Clears every team's board (tests).
+function TeamBoard.Reset()
+	boards = {}
+end
+
+-- Writes an entry (a table of its own fields) under kind / key; ttl in seconds (DEFAULT_TTL). Returns the entry.
+function TeamBoard.Write(team, kind, key, entry, ttl, now)
+	now = now or DotaTime()
+	local board = Board(team)
+	local list = board.entries[kind]
+	if list == nil then
+		list = {}
+		board.entries[kind] = list
+	end
+	entry.kind, entry.key, entry.at = kind, key, now
+	entry.expires = now + (ttl or Rules.DEFAULT_TTL)
+	list[key] = entry
+	return entry
+end
+
+-- The live entry under kind / key, or nil (an expired one is dropped).
+function TeamBoard.Read(team, kind, key, now)
+	now = now or DotaTime()
+	local list = Board(team).entries[kind]
+	local entry = list ~= nil and list[key] or nil
+	if entry ~= nil and not Rules.IsLive(entry, now) then
+		list[key] = nil
+		return nil
+	end
+	return entry
+end
+
+-- Every live entry of a kind (expired ones are dropped).
+function TeamBoard.List(team, kind, now)
+	now = now or DotaTime()
+	local out = {}
+	local list = Board(team).entries[kind]
+	if list == nil then
+		return out
+	end
+	for key, entry in pairs(list) do
+		if Rules.IsLive(entry, now) then
+			out[#out + 1] = entry
+		else
+			list[key] = nil
+		end
+	end
+	return out
+end
+
+local function ShortName(unit)
+	return (string.gsub(unit:GetUnitName() or "?", "npc_dota_hero_", ""))
+end
+
+-- The spells of a hero for TeamBoardRules.Readiness (talents, passives and hidden slots left out).
+local function ScanSpells(unit)
+	local spells = {}
+	for slot = 0, 15 do
+		local ability = unit:GetAbilityInSlot(slot)
+		if
+			ability ~= nil
+			and not ability:IsNull()
+			and not ability:IsTalent()
+			and ability:IsTrained()
+			and not ability:IsPassive()
+			and not ability:IsHidden()
+		then
+			spells[#spells + 1] = {
+				name = ability:GetName(),
+				castable = ability:IsFullyCastable() and ability:IsActivated(),
+				ult = ability:IsUltimate(),
+				enemy = Rules.TargetsEnemy(ability:GetTargetTeam()),
+				handle = ability,
+			}
+		end
+	end
+	return spells
+end
+
+-- A hero's readiness entry at a spot (cached: rescanned at most every READY_EVERY s; the distance is fresh). writer is
+-- the bot that writes it (the hero itself in its defend Think, or the bot refreshing the spot's call).
+function TeamBoard.Readiness(unit, spotLoc, writer, now)
+	now = now or DotaTime()
+	local team, pid = unit:GetTeam(), unit:GetPlayerID()
+	local entry = TeamBoard.Read(team, "ready", pid, now)
+	if entry ~= nil and now - entry.at < Rules.READY_EVERY then
+		entry.dist = GetUnitToLocationDistance(unit, spotLoc)
+		entry.alive = unit:IsAlive()
+		return entry
+	end
+	local alive = unit:IsAlive()
+	local hp = Fu.GetHP(unit)
+	local human = not IsPlayerBot(pid)
+	local spells = alive and ScanSpells(unit) or {}
+	local fightReady, opener, listed = Rules.Readiness(spells)
+	local openerAbility = nil
+	if opener ~= nil then
+		for _, spell in ipairs(spells) do
+			if spell.name == opener then
+				openerAbility = spell.handle
+				break
+			end
+		end
+	end
+	local items = {}
+	for slot = 0, 5 do
+		local item = unit:GetItemInSlot(slot)
+		local kind = item ~= nil and Rules.KEY_ITEMS[item:GetName()] or nil
+		if kind ~= nil and item:IsFullyCastable() then
+			items[kind] = true
+		end
+	end
+	local disabled = alive and (unit:IsStunned() or unit:IsRooted() or unit:IsHexed())
+	entry = {
+		writer = ShortName(writer or unit),
+		name = ShortName(unit),
+		pid = pid,
+		unit = unit,
+		human = human,
+		alive = alive,
+		hp = hp,
+		mana = unit:GetMana(),
+		dist = GetUnitToLocationDistance(unit, spotLoc),
+		spot = spotLoc,
+		fightReady = fightReady,
+		-- A human does not open on our call: its readiness counts, its opener does not.
+		opener = (not human) and opener or nil,
+		listed = (not human) and listed or false,
+		openerAbility = (not human) and openerAbility or nil,
+		blink = items.blink == true,
+		bkb = items.bkb == true,
+		force = items.force == true,
+		caught = disabled == true and unit:WasRecentlyDamagedByAnyHero(1.5),
+		power = alive
+				and Rules.HeroPower(unit:GetRawOffensivePower(), unit:GetAttackDamage(), unit:GetAttackSpeed(), hp)
+			or 0,
+	}
+	return TeamBoard.Write(team, "ready", pid, entry, Rules.READY_TTL, now)
+end
+
+local function Dist2(a, b)
+	local dx, dy = a.x - b.x, a.y - b.y
+	return math.sqrt(dx * dx + dy * dy)
+end
+
+-- Enemy heroes seen near the spot in the last FOG_SEEN seconds (in sight now included).
+local function FogCount(spotLoc)
+	local count = 0
+	for _, pid in ipairs(GetTeamPlayers(GetOpposingTeam()) or {}) do
+		if IsHeroAlive(pid) then
+			local info = GetHeroLastSeenInfo(pid)
+			local last = info ~= nil and info[1] or nil
+			if
+				last ~= nil
+				and last.time_since_seen <= Rules.FOG_SEEN
+				and Dist2(last.location, spotLoc) <= Rules.PRESENT_RADIUS
+			then
+				count = count + 1
+			end
+		end
+	end
+	return count
+end
+
+local function TowerRange(building)
+	local range = building.GetAttackRange ~= nil and building:GetAttackRange() or 0
+	return math.max(700, range) + 50
+end
+
+local function Need(enemies)
+	local TeamGroup = Fu.TeamGroup
+	if TeamGroup ~= nil and TeamGroup.FollowersNeeded ~= nil then
+		return TeamGroup.FollowersNeeded(enemies, false)
+	end
+	return Rules.FollowersNeeded(enemies)
+end
+
+-- The inputs of a spot's call (TeamBoardRules.Step's s), read once per CALL_EVERY.
+local function ReadSpot(bot, building, enemies, now)
+	local spotLoc = building:GetLocation()
+	local towerRange = TowerRange(building)
+	local seen, seenPower, inTower = 0, 0, 0
+	for _, enemy in ipairs(enemies or {}) do
+		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+			seen = seen + 1
+			seenPower = seenPower
+				+ Rules.HeroPower(
+					enemy:GetRawOffensivePower(),
+					enemy:GetAttackDamage(),
+					enemy:GetAttackSpeed(),
+					Fu.GetHP(enemy)
+				)
+			if GetUnitToUnitDistance(enemy, building) <= towerRange then
+				inTower = inTower + 1
+			end
+		end
+	end
+	local counted = math.max(seen, FogCount(spotLoc))
+	local entries, allyPower = {}, 0
+	for slot = 1, 5 do
+		local member = GetTeamMember(slot)
+		if
+			member ~= nil
+			and member:IsAlive()
+			and GetUnitToLocationDistance(member, spotLoc) <= Rules.PRESENT_RADIUS
+		then
+			local entry = TeamBoard.Readiness(member, spotLoc, bot, now)
+			entries[#entries + 1] = entry
+			allyPower = allyPower + (entry.power or 0)
+		end
+	end
+	-- Our tower counts as Fu.WeAreStronger counts it: sqrt(damage * attack speed * 5).
+	allyPower = allyPower + math.sqrt(math.max(0, building:GetAttackDamage() * building:GetAttackSpeed() * 5))
+	local enemyPower = Rules.EnemyPower(seenPower, seen, counted)
+	local power, ratio = Rules.PowerTag(allyPower, enemyPower, seen)
+	local present, ready, opener, caught = Rules.Count(entries)
+	return {
+		enemies = counted,
+		seen = seen,
+		need = Need(counted),
+		present = present,
+		ready = ready,
+		opener = opener,
+		caught = caught,
+		power = power,
+		ratio = ratio,
+		ally = allyPower,
+		enemy = enemyPower,
+		towerHp = Fu.GetHP(building),
+		inTower = inTower,
+	}
+end
+
+local function LogCall(bot, spot, call, s, now, changed)
+	pcall(
+		print,
+		string.format(
+			"[SHy-BOARD] t=%.0f %s engage spot=%s state=%s why=%s ready=%d/%d opener=%s power=%s r=%.2f ally=%d enemy=%d enemies=%d seen=%d need=%d tower_hp=%.2f in_tower=%d caught=%s change=%s",
+			now,
+			ShortName(bot),
+			spot,
+			call.state,
+			tostring(call.why),
+			s.ready or 0,
+			s.present or 0,
+			call.opener or (s.opener ~= nil and s.opener.name) or "-",
+			tostring(s.power),
+			s.ratio or 0,
+			math.floor(s.ally or 0),
+			math.floor(s.enemy or 0),
+			s.enemies or 0,
+			s.seen or 0,
+			s.need or 0,
+			s.towerHp or -1,
+			s.inTower or 0,
+			tostring(s.caught == true),
+			tostring(changed)
+		)
+	)
+end
+
+-- The spot's call record { spot, call, inputs }, refreshed at most every CALL_EVERY s; nil call while fewer than
+-- MIN_ENEMIES enemy heroes are at the spot.
+function TeamBoard.EngageCall(bot, spot, building, enemies, now)
+	now = now or DotaTime()
+	local board = Board(bot:GetTeam())
+	local rec = board.calls[spot]
+	if rec == nil then
+		rec = { spot = spot }
+		board.calls[spot] = rec
+	end
+	if rec.inputs ~= nil and now < (rec.refreshAt or -999) then
+		return rec
+	end
+	rec.refreshAt = now + Rules.CALL_EVERY
+	-- A call nobody refreshed for a latch (the fight there ended, everyone left) starts over.
+	if rec.call ~= nil and now - (rec.readAt or now) > Rules.LATCH_SECONDS then
+		rec.call = nil
+	end
+	rec.readAt = now
+	local s = ReadSpot(bot, building, enemies, now)
+	rec.inputs = s
+	if s.enemies < Rules.MIN_ENEMIES then
+		if rec.call ~= nil then
+			LogCall(bot, spot, { state = "off", why = "small" }, s, now, true)
+		end
+		rec.call = nil
+		return rec
+	end
+	local call, changed = Rules.Step(rec.call, s, now)
+	if changed and call.state == "go" and s.opener ~= nil then
+		call.openerUnit, call.openerAbility = s.opener.unit, s.opener.openerAbility
+	end
+	rec.call = call
+	if changed or (call.state ~= "hold" and now >= (rec.logAt or -999)) then
+		rec.logAt = now + Rules.LOG_EVERY
+		LogCall(bot, spot, call, s, now, changed)
+	end
+	return rec
+end
+
+-- The nearest attackable enemy hero (to the bot) within PRESENT_RADIUS of the spot.
+local function NearestHero(bot, spotLoc, enemies)
+	local best, bestDist = nil, math.huge
+	for _, enemy in ipairs(enemies or {}) do
+		if
+			Fu.IsValidHero(enemy)
+			and Fu.CanBeAttacked(enemy)
+			and GetUnitToLocationDistance(enemy, spotLoc) <= Rules.PRESENT_RADIUS
+		then
+			local d = GetUnitToUnitDistance(bot, enemy)
+			if d < bestDist then
+				best, bestDist = enemy, d
+			end
+		end
+	end
+	return best, bestDist
+end
+
+-- Is loc inside an enemy hero's attack range plus CHIP_BUFFER?
+local function InReach(loc, enemies)
+	for _, enemy in ipairs(enemies or {}) do
+		if
+			Fu.IsValidHero(enemy)
+			and GetUnitToLocationDistance(enemy, loc) <= enemy:GetAttackRange() + TeamBoard.CHIP_BUFFER
+		then
+			return true
+		end
+	end
+	return false
+end
+
+-- A bot's own wait spot: behind the tower, spread a little by its player id.
+local function HoldSpot(bot, spotLoc, behind)
+	local base = Fu.AdjustLocationWithOffsetTowardsFountain(spotLoc, behind)
+	local angle = (bot:GetPlayerID() % 5) * 2 * math.pi / 5
+	return Vector(base.x + 150 * math.cos(angle), base.y + 150 * math.sin(angle), base.z or 0)
+end
+
+-- The chip: hit an enemy hero inside our tower's range from outside every enemy hero's reach (a melee bot holds).
+-- Returns order, target, or nil.
+local function ChipOrder(bot, building, enemies)
+	local towerRange = TowerRange(building)
+	local range = bot:GetAttackRange()
+	local best, bestDist = nil, math.huge
+	for _, enemy in ipairs(enemies or {}) do
+		if
+			Fu.IsValidHero(enemy)
+			and Fu.CanBeAttacked(enemy)
+			and GetUnitToUnitDistance(enemy, building) <= towerRange
+		then
+			local d = GetUnitToUnitDistance(bot, enemy)
+			if d < bestDist then
+				best, bestDist = enemy, d
+			end
+		end
+	end
+	if best == nil then
+		return nil
+	end
+	if bestDist <= range + 50 and not InReach(bot:GetLocation(), enemies) then
+		return "attack", best
+	end
+	if range < TeamBoard.CHIP_MIN_RANGE then
+		return nil
+	end
+	local spot = Fu.Utils.GetOffsetLocationTowardsTargetLocation(best:GetLocation(), Fu.GetTeamFountain(), range - 50)
+	if InReach(spot, enemies) then
+		return nil
+	end
+	return "move", spot
+end
+
+local function LogInitiate(bot, laneName, info, call, s, role, release, now)
+	pcall(
+		print,
+		string.format(
+			"[SHy-DEFEND] t=%.0f %s lane-initiate lane=%s tier=%d why=board role=%s release=%s after=%.1f opener=%s enemies=%d ready=%d/%d power=%s r=%.2f",
+			now,
+			ShortName(bot),
+			tostring(laneName),
+			info.tier or 0,
+			role,
+			release,
+			now - (call.goAt or now),
+			call.opener or "-",
+			s.enemies or 0,
+			s.ready or 0,
+			s.present or 0,
+			tostring(s.power),
+			s.ratio or 0
+		)
+	)
+end
+
+-- The defend Think's step at a T1 / T2 with enemy heroes at it, by the team's engage call. stepFn is defend.lua's
+-- DefendStep(bot, lane, step, why, order, target, info). Returns true when it gave the order; false when there is no
+-- call (fewer than MIN_ENEMIES enemy heroes there, or a human's defend order is on), so the old lane rules decide.
+function TeamBoard.LaneStep(bot, lane, laneName, building, enemies, info, stepFn)
+	if bot._defendWhy == "order" or not Fu.IsValidBuilding(building) then
+		return false
+	end
+	local now = DotaTime()
+	local spotLoc = building:GetLocation()
+	local spot = tostring(laneName) .. tostring(info.tier or 0)
+	-- The defender writes its own readiness first (cached within the second).
+	TeamBoard.Readiness(bot, spotLoc, bot, now)
+	local rec = TeamBoard.EngageCall(bot, spot, building, enemies, now)
+	local call, s = rec.call, rec.inputs
+	if call == nil then
+		return false
+	end
+	local state = call.state
+	if state == "go" then
+		local isOpener = call.openerPid ~= nil and call.openerPid == bot:GetPlayerID()
+		local openerCast, openerAlive = false, true
+		local opener = call.openerUnit
+		if not isOpener and opener ~= nil then
+			openerAlive = not opener:IsNull() and opener:IsAlive()
+			local ability = call.openerAbility
+			openerCast = openerAlive
+				and (
+					opener:IsCastingAbility()
+					or (
+						ability ~= nil
+						and not ability:IsNull()
+						and (ability:IsInAbilityPhase() or not ability:IsFullyCastable())
+					)
+				)
+		end
+		local ok, release =
+			Rules.Release(call, now, { isOpener = isOpener, openerCast = openerCast, openerAlive = openerAlive })
+		if ok then
+			if bot._boardGoAt ~= call.goAt then
+				bot._boardGoAt = call.goAt
+				LogInitiate(bot, laneName, info, call, s, isOpener and "opener" or "follower", release, now)
+			end
+			local target = NearestHero(bot, spotLoc, enemies)
+			if target ~= nil then
+				stepFn(bot, lane, "lane-fight", "board", "attack", target, info)
+			else
+				stepFn(bot, lane, "lane-defend", "board", "move", spotLoc, info)
+			end
+			return true
+		end
+		-- Wait for the opener at its back, so the commit lands within about a second of its cast.
+		local waitAt = HoldSpot(bot, spotLoc, TeamBoard.HOLD_BEHIND)
+		if opener ~= nil and openerAlive then
+			waitAt = Fu.AdjustLocationWithOffsetTowardsFountain(opener:GetLocation(), 300)
+		end
+		stepFn(bot, lane, "lane-hold", "board-wait", "move", waitAt, info)
+		return true
+	end
+	if (s.inTower or 0) > 0 then
+		local order, target = ChipOrder(bot, building, enemies)
+		if order ~= nil then
+			stepFn(bot, lane, "lane-chip", "board-" .. state, order, target, info)
+			return true
+		end
+	end
+	local behind = TeamBoard.HOLD_BEHIND
+	if state ~= "ready-check" and (s.present or 0) < (s.need or 0) and (s.enemies or 0) >= 4 then
+		behind = TeamBoard.FAR_HOLD_BEHIND
+	end
+	-- A move, not an attack-move: an attack-move would walk the waiting bot into the first hero that passes.
+	stepFn(bot, lane, "lane-hold", "board-" .. state, "move", HoldSpot(bot, spotLoc, behind), info)
+	return true
+end
+
+return TeamBoard
