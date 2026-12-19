@@ -46,7 +46,6 @@ local strings = {
 		},
 		doomed_beg = {
 			"Please spare me.",
-			"ampun bang",
 			"Mercy! I have a family.",
 			"Okay, okay, I surrender.",
 			"Not the face!",
@@ -374,6 +373,7 @@ local strings = {
 			"饶命啊",
 			"大哥别杀我",
 			"我错了，放过我吧",
+			"手下留情！",
 		},
 		fretbots_wel_msgs = {
 			{
@@ -611,11 +611,10 @@ local strings = {
 			"Похоже, нас ждёт хорошая игра.",
 		},
 		doomed_beg = {
-			"Please spare me.",
-			"ampun bang",
-			"Mercy! I have a family.",
-			"Okay, okay, I surrender.",
-			"Not the face!",
+			"Пощади, пожалуйста.",
+			"Не бей, у меня семья!",
+			"Всё, всё, сдаюсь.",
+			"Только не по лицу!",
 		},
 		fretbots_wel_msgs = {
 			{
@@ -914,11 +913,10 @@ local strings = {
 			"これは良い試合になりそうな予感がする。",
 		},
 		doomed_beg = {
-			"Please spare me.",
-			"ampun bang",
-			"Mercy! I have a family.",
-			"Okay, okay, I surrender.",
-			"Not the face!",
+			"お願い、見逃して。",
+			"命だけは助けて！",
+			"参った、降参です。",
+			"顔はやめて！",
 		},
 		fretbots_wel_msgs = {
 			{
@@ -1168,11 +1166,10 @@ local strings = {
 			"First blood, seperti yang sudah tertulis. Bintangnya cuma agak kaget.",
 		},
 		doomed_beg = {
-			"Please spare me.",
 			"ampun bang",
-			"Mercy! I have a family.",
-			"Okay, okay, I surrender.",
-			"Not the face!",
+			"Bang, kasihani aku. Ada anak istri di rumah.",
+			"Iya iya, aku nyerah.",
+			"Jangan mukaku!",
 		},
 		got_a_kill = {
 			"Kamu jatuh seperti cara kamu main: berani, singkat, dan tanpa rencana.",
