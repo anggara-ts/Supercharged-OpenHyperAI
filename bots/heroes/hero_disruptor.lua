@@ -22,27 +22,27 @@ end
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
--- Stratz 7.42, week of 19 Nov 2026: pos 4, 50,736 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 31,154 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
 	"item_magic_stick",
 	"item_double_branches",
-	"item_enchanted_mango",
+	"item_clarity",
 	"item_magic_wand",
 	"item_arcane_boots",
 	"item_blink",
 	"item_glimmer_cape",
 	"item_ultimate_scepter",
 	"item_aeon_disk",
-	"item_ultimate_scepter_2",
 	"item_cyclone",
+	"item_ultimate_scepter_2",
 	"item_refresher",
 	"item_wind_waker",
 	"item_aghanims_shard",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 5, 117,745 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 69,685 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",

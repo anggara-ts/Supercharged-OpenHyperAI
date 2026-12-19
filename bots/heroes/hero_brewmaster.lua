@@ -14,7 +14,7 @@ local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
 local sUtilityList = { "item_crimson_guard", "item_pipe" }
 local sUtility = sUtilityList[RandomInt(1, #sUtilityList)]
--- Stratz 7.42, week of 19 Nov 2026: pos 1 has 328 matches, built from pos 3 (30,128) (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1 has 252 matches, built from pos 3 (19,401) (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
@@ -22,7 +22,6 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_quelling_blade",
 	"item_bracer",
 	"item_magic_wand",
-	"item_urn_of_shadows",
 	"item_phase_boots",
 	"item_ultimate_scepter",
 	"item_blink",
@@ -30,34 +29,31 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_refresher",
 	"item_ultimate_scepter_2",
 	"item_hand_of_midas",
+	"item_octarine_core",
 	"item_overwhelming_blink",
 	"item_aghanims_shard",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 2,592 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 1,616 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
-	"item_circlet",
 	"item_quelling_blade",
+	"item_circlet",
 	"item_bracer",
 	"item_magic_wand",
 	"item_phase_boots",
-	"item_blink",
 	"item_ultimate_scepter",
-	"item_buckler",
-	"item_travel_boots",
+	"item_blink",
 	"item_assault",
+	"item_black_king_bar",
 	"item_ultimate_scepter_2",
-	"item_vladmir",
 	"item_octarine_core",
 	"item_hand_of_midas",
-	"item_overwhelming_blink",
 	"item_aghanims_shard",
 	"item_moon_shard",
-	"item_travel_boots_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 3, 30,128 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 19,401 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
@@ -65,7 +61,6 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_quelling_blade",
 	"item_bracer",
 	"item_magic_wand",
-	"item_urn_of_shadows",
 	"item_phase_boots",
 	"item_ultimate_scepter",
 	"item_blink",
@@ -74,6 +69,7 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_assault",
 	"item_ultimate_scepter_2",
 	"item_hand_of_midas",
+	"item_octarine_core",
 	"item_overwhelming_blink",
 	"item_aghanims_shard",
 	"item_moon_shard",

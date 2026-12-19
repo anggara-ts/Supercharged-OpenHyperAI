@@ -24,7 +24,7 @@ else
 	nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList[2])
 end
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 7,677 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 4, 5,450 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -32,20 +32,17 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_magic_stick",
 	"item_enchanted_mango",
 	"item_magic_wand",
-	"item_ring_of_basilius",
 	"item_arcane_boots",
 	"item_holy_locket",
 	"item_glimmer_cape",
-	"item_mekansm",
 	"item_lotus_orb",
-	"item_guardian_greaves",
-	"item_force_staff",
 	"item_solar_crest",
+	"item_kaya_and_sange",
 	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 5, 8,059 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 5, 4,977 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -53,45 +50,23 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_double_branches",
 	"item_enchanted_mango",
 	"item_magic_wand",
-	"item_ring_of_basilius",
 	"item_arcane_boots",
 	"item_holy_locket",
 	"item_glimmer_cape",
-	"item_mekansm",
 	"item_lotus_orb",
-	"item_guardian_greaves",
-	"item_force_staff",
 	"item_solar_crest",
+	"item_force_staff",
 	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
 -- No Boots of Travel: this build's Guardian Greaves / Boots of Bearing are its one pair of boots.
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 11,750 matches (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 3, 10,859 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_gauntlets",
 	"item_double_branches",
 	"item_bracer",
-	"item_soul_ring",
-	"item_magic_wand",
-	"item_phase_boots",
-	"item_kaya_and_sange",
-	"item_ultimate_scepter",
-	"item_black_king_bar",
-	"item_ultimate_scepter_2",
-	"item_crellas_crozier",
-	"item_sphere",
-	"item_aghanims_shard",
-	"item_moon_shard",
-}
--- Stratz 7.42, week of 19 Nov 2026: pos 2, 1,748 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_2"] = {
-	"item_tango",
-	"item_double_branches",
-	"item_faerie_fire",
-	"item_gauntlets",
-	"item_quelling_blade",
 	"item_magic_wand",
 	"item_soul_ring",
 	"item_phase_boots",
@@ -100,12 +75,31 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_black_king_bar",
 	"item_shivas_guard",
 	"item_ultimate_scepter_2",
-	"item_spirit_vessel",
-	"item_phylactery",
+	"item_crellas_crozier",
+	"item_consecrated_wraps",
 	"item_aghanims_shard",
 	"item_moon_shard",
 }
--- Stratz 7.42, week of 19 Nov 2026: pos 1 has 133 matches, built from pos 3 (10,828) (tools/item-builds/generate.js).
+-- Stratz 7.42a, week of 10 Dec 2026: pos 2, 1,050 matches (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_2"] = {
+	"item_tango",
+	"item_double_branches",
+	"item_faerie_fire",
+	"item_gauntlets",
+	"item_magic_wand",
+	"item_soul_ring",
+	"item_phase_boots",
+	"item_kaya_and_sange",
+	"item_ultimate_scepter",
+	"item_black_king_bar",
+	"item_aghanims_shard",
+	"item_shivas_guard",
+	"item_ultimate_scepter_2",
+	"item_veil_of_discord",
+	"item_lotus_orb",
+	"item_moon_shard",
+}
+-- Stratz 7.42a, week of 10 Dec 2026: pos 1 has 125 matches, built from pos 3 (10,859) (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = sRoleItemsBuyList["pos_3"]
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = { "item_black_king_bar", "item_quelling_blade" }
