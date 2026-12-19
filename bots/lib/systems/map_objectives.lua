@@ -1165,6 +1165,179 @@ end
 
 -- A lotus trip while a T1 is being hit, or while heroes are already at the pool.
 -- Returns a short reason, or nil when the walk is fine.
+-- Writes this bot's lotus results to the team board (lotus_board.lua), from outside the stand code so it reads the
+-- same with any stand version:
+--   a pickup: the bot's Healing Lotus value (LotusBoard.LotusValue, merge-safe) rose within PICKUP_DIST of a pool;
+--   a stand's end: the bot's lotus skip mark was set for this spawn by a stand result (do=stalled on main; taken / gone
+--             / cap with the take-and-wait stand of PR #190). A full inventory (do=full) is not a check.
+local BOARD_PICKUP_DIST = 400
+local BOARD_STAND_ENDS = { stalled = true, taken = true, gone = true, cap = true }
+function MapObjectives.LotusBoardWatch(bot)
+	if IsMeepoCloneBot(bot) then
+		return
+	end
+	local LotusBoard = require(GetScriptDirectory() .. "/lib/systems/lotus_board")
+	local now = DotaTime()
+	local interval = MapObjectives.LotusInterval()
+	local have = LotusBoard.LotusValue(bot)
+	if bot._lotusBoardHave ~= nil and have > bot._lotusBoardHave then
+		local ploc, pdist = MapObjectives.PickClosestLocation(bot, (MapObjectives.GetLotusPoolLocations()))
+		if ploc ~= nil and type(pdist) == "number" and pdist <= BOARD_PICKUP_DIST then
+			LotusBoard.NoteTaken(GetTeam(), ploc, now, interval)
+			bot._lotusBoardTookAt = now
+		end
+	end
+	bot._lotusBoardHave = have
+	local mark = math.floor(math.max(0, now) / interval) * interval
+	if
+		bot._lotusSkipMark == mark
+		and bot._lotusSkipPool ~= nil
+		and bot._lotusBoardEndMark ~= mark
+		and BOARD_STAND_ENDS[bot._lotusDo or ""]
+	then
+		bot._lotusBoardEndMark = mark
+		local tookAny = bot._lotusBoardTookAt ~= nil and now - bot._lotusBoardTookAt <= 30
+		LotusBoard.NoteEmpty(GetTeam(), bot._lotusSkipPool, now, interval, tookAny)
+	end
+end
+
+-- Looks at the closest pool outside its spawn window (#32, game 183; the team board is lotus_board.lua):
+--   "pushed-look": in the laning phase, our wave in this hero's lane at the enemy T1 (lane_pull_rules.lua PushedLook);
+--   "check": any phase, the team has not stood in the pool for LotusBoard.STALE s and this hero is not busy
+--            (LotusBoard.CheckIn: maintainer, "hero near lotus pool will check if the nearby pool last check was long
+--            time ago and they are not in the middle of other priority desire").
+-- Writes what this hero sees of the pool to the board. Returns the look's kind (nil: none), the pool and its record.
+function MapObjectives.LotusLook(bot, laningNow)
+	local LotusBoard = require(GetScriptDirectory() .. "/lib/systems/lotus_board")
+	local PullRules = require(GetScriptDirectory() .. "/lib/systems/lane_pull_rules")
+	local now = DotaTime()
+	local interval = MapObjectives.LotusInterval()
+	local ploc, pdist = MapObjectives.PickClosestLocation(bot, (MapObjectives.GetLotusPoolLocations()))
+	if
+		ploc == nil
+		or type(pdist) ~= "number"
+		or pdist > math.max(PullRules.PUSHED_LOOK_RANGE, LotusBoard.CHECK_DIST)
+	then
+		return nil
+	end
+	local foesNow = HeroesNearLoc(ploc, LotusBoard.FOES_DIST)
+	local okVis, visible = pcall(IsLocationVisible, ploc)
+	local seen = pdist <= LotusBoard.SEEN_DIST or okVis and visible == true
+	local rec = LotusBoard.NoteSeen(GetTeam(), ploc, now, seen, foesNow)
+	local me = bot:GetPlayerID()
+	local claimed = rec.claimBy ~= nil and rec.claimBy ~= me and now < (rec.claimUntil or -999)
+	local checked = MapObjectives.LotusCheckedThisMark(ploc) or LotusBoard.ExpectedStock(rec, now, interval) < 1
+	if laningNow and pdist <= PullRules.PUSHED_LOOK_RANGE then
+		local okPull, LanePull = pcall(require, GetScriptDirectory() .. "/lib/systems/lane_pull")
+		if okPull and LanePull ~= nil then
+			local okPushed, pushed = pcall(LanePull.LanePushed, bot:GetAssignedLane())
+			pushed = okPushed and pushed == true
+			local ok, why = PullRules.PushedLook({
+				pushed = pushed,
+				pulling = LanePull.IsActive(bot),
+				poolDist = pdist,
+				poolFoes = foesNow,
+				checked = checked or claimed,
+			})
+			if pushed then
+				LotusBoard.Log(bot, rec, now, interval, "pushed-look", why)
+			end
+			if ok then
+				return "pushed-look", ploc, rec
+			end
+		end
+	end
+	local okD, activeDesire = pcall(function()
+		return bot:GetActiveModeDesire()
+	end)
+	local okM, activeMode = pcall(function()
+		return bot:GetActiveMode()
+	end)
+	activeDesire = okD and type(activeDesire) == "number" and activeDesire or 0
+	-- Live game 188 (LotusBoard.PushNear): pushing the pool's own lane, the team's pick may still check in.
+	local hpNow = bot:GetHealth() / math.max(1, bot:GetMaxHealth())
+	local pushMode = LotusBoard.PushModeFor(rec.side)
+	local isPick = false
+	if okM and pushMode ~= nil and activeMode == pushMode and hpNow >= LotusBoard.PUSH_NEAR_HP then
+		local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+		local cands = {}
+		for slot = 1, 5 do
+			local ally = GetTeamMember(slot)
+			if
+				ally ~= nil
+				and not ally:IsNull()
+				and ally:IsAlive()
+				and not ally:IsIllusion()
+				and ally:GetActiveMode() == pushMode
+				and ally:GetHealth() / math.max(1, ally:GetMaxHealth()) >= LotusBoard.PUSH_NEAR_HP
+			then
+				local allyDist = GetUnitToLocationDistance(ally, ploc)
+				if allyDist <= LotusBoard.CHECK_DIST then
+					cands[#cands + 1] = { id = ally:GetPlayerID(), pos = Fu.GetPosition(ally), dist = allyDist }
+				end
+			end
+		end
+		isPick = LotusBoard.PushNearPick(cands) == me
+		bot._lotusPushDesire = activeDesire
+	end
+	local walkingPushNear = okM and activeMode == BOT_MODE_RUNE and bot._lotusWhy == "push-near"
+	local ok, why, marks = LotusBoard.CheckIn({
+		rec = rec,
+		now = now,
+		interval = interval,
+		dist = pdist,
+		foesNow = foesNow,
+		me = me,
+		activeDesire = activeDesire,
+		activeIsLotus = okM and activeMode == BOT_MODE_RUNE and (bot._lotusWhy == "check" or walkingPushNear),
+		activeMode = okM and activeMode or nil,
+		pushMode = pushMode,
+		hp = hpNow,
+		isPick = isPick,
+	})
+	-- The walk it started keeps its reason (and its desire) until the take or a skip.
+	if ok and walkingPushNear and hpNow >= LotusBoard.PUSH_NEAR_KEEP_HP then
+		why = "push-near"
+	end
+	if ok then
+		-- A new push-near check-in asks the walk checks with a margin (game 189: 12 check-ins, 0 takes, each stopped a
+		-- few seconds later by `skip why=hp|wave`): walk_safety.lua LotusBlock strict.
+		local strict = why == "push-near" and not walkingPushNear
+		local okW, walkBlock =
+			pcall(require(GetScriptDirectory() .. "/lib/systems/walk_safety").LotusBlock, bot, ploc, false, strict)
+		if okW and walkBlock ~= nil then
+			ok, why = false, "unsafe"
+		end
+	end
+	if ok and why == "push-near" and not walkingPushNear then
+		LotusBoard.PushNearClaim(rec, me, now)
+	end
+	if why ~= "far" and why ~= "fresh" and why ~= "empty" and why ~= "no-spawn" then
+		LotusBoard.LogCheck(bot, rec, now, ok, why, marks, activeDesire, okM and activeMode or -1)
+	end
+	if ok and why == "push-near" then
+		-- [SHy-LOTUS] t= <hero> check-in why=push-near pool= dist= mode=: at most every LOG_EVERY s per bot.
+		if now >= (bot._lotusPushNearLogAt or -999) then
+			bot._lotusPushNearLogAt = now + LotusBoard.LOG_EVERY
+			print(
+				string.format(
+					"[SHy-LOTUS] t=%.0f %s check-in why=push-near pool=%s dist=%.0f mode=%s",
+					now,
+					(string.gsub(bot:GetUnitName() or "?", "npc_dota_hero_", "")),
+					tostring(rec.side),
+					pdist,
+					tostring(okM and activeMode or -1)
+				)
+			)
+		end
+		return "push-near", ploc, rec
+	end
+	if ok then
+		return "check", ploc, rec
+	end
+	return nil
+end
+
 local function LotusTripBlock(bot, loc, dist, foes, friends)
 	if loc == nil then
 		return nil
@@ -1500,6 +1673,8 @@ function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 		-- the mark had already ended. Pass-by now also runs from 6s after the mark. A bot that needs
 		-- it (under 50% HP or 35% mana: a lotus restores both) detours up to 2500 instead of 1000.
 		local passBy = false
+		local lotusLook = nil
+		pcall(MapObjectives.LotusBoardWatch, bot)
 		local needy = MapObjectives.LotusNeedy(bot)
 		if spawnOpen and (not nearSpawn or toNext > 32 and sinceLast > 6) then
 			local okLP, laningNow = pcall(function()
@@ -1520,6 +1695,12 @@ function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 				then
 					passBy = true
 				end
+			end
+			-- The pushed-lane look and the check-in (#32; MapObjectives.LotusLook).
+			if okLP and not passBy then
+				local okLook, look = pcall(MapObjectives.LotusLook, bot, laningNow == true)
+				lotusLook = okLook and look or nil
+				passBy = lotusLook ~= nil
 			end
 		end
 		if nearSpawn or passBy then
@@ -1661,6 +1842,12 @@ function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 			-- 1200 of him, so a laner who said "Taking lotus" turned back a second later (6:05).
 			-- Near the bot only being outnumbered stops it.
 			local foesAtPool = HeroesNearLoc(loc, 1200)
+			-- The team board: enemy heroes at the pool (the give-up the check-in waits out; lotus_board.lua).
+			if loc ~= nil then
+				local LotusBoard = require(GetScriptDirectory() .. "/lib/systems/lotus_board")
+				local nearPool = type(dist) == "number" and dist <= LotusBoard.SEEN_DIST
+				LotusBoard.NoteSeen(GetTeam(), loc, DotaTime(), nearPool, HeroesNearLoc(loc, LotusBoard.FOES_DIST))
+			end
 			if
 				count ~= nil
 				and count > 0
@@ -1686,11 +1873,17 @@ function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 			-- this pool with our wave losing, and died): not under 60% HP, not when just hit by a hero, not past an enemy
 			-- hero or across their side of our lane fight, not while our lane wave is losing. walk_safety.lua; logs
 			-- [SHy-LOTUS] skip why=hp|hit|path-hero|path-front|wave.
-			if tripBlock == nil and inLotus and not beside and not passBy then
+			if tripBlock == nil and inLotus and not beside and (lotusLook ~= nil or not passBy) then
 				local okW, walkBlock =
 					pcall(require(GetScriptDirectory() .. "/lib/systems/walk_safety").LotusBlock, bot, loc, beside)
 				if okW and walkBlock ~= nil then
 					tripBlock = walkBlock
+					-- A push-near walk stopped by its walk checks holds the pool for everyone (LotusBoard.PushNearGiveUp,
+					-- game 189 top pool t=1734-1760).
+					if lotusLook == "push-near" then
+						local LotusBoard = require(GetScriptDirectory() .. "/lib/systems/lotus_board")
+						LotusBoard.PushNearGiveUp(LotusBoard.Get(GetTeam(), loc), DotaTime())
+					end
 				end
 			end
 			local contester = loc ~= nil and MapObjectives.IsLotusContester(bot, loc)
@@ -1744,7 +1937,13 @@ function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 				-- beside, contest, walk) and not going; the "not going" line carries the reason. Game 037
 				-- printed every reason change (723 flips, Meepo bodies 153), so now only the flip, and
 				-- Meepo clones stay quiet. (mode_lotus_pool_generic.lua never runs: no such bot mode.)
-				local going = why == "pass-by" or why == "beside" or why == "contest" or why == "walk"
+				local going = why == "pass-by"
+					or why == "pushed-look"
+					or why == "check"
+					or why == "push-near"
+					or why == "beside"
+					or why == "contest"
+					or why == "walk"
 				if going ~= (bot._lotusGoingLogged == true) then
 					bot._lotusGoingLogged = going
 				else
@@ -1874,10 +2073,37 @@ function MapObjectives.ConsiderObjectiveDesireRaw(bot)
 				and (
 					beside
 					or contester
+					-- The push-near pick is the team's one hero for it (LotusBoard.PushNearPick, the claim).
+					or lotusLook == "push-near"
 					or MapObjectives.IsBestAllyForLocation(bot, loc, MapObjectives.LotusScore, true)
 				)
 			then
-				note(passBy and "pass-by" or (beside and "beside" or (contester and "contest" or "walk")))
+				if lotusLook == "pushed-look" then
+					-- The support's pull waits while this is fresh (lane_pull.lua X.Task, [SHy-PULL] skip why=lotus-first).
+					bot._lotusPushedLookAt = DotaTime()
+				end
+				if lotusLook ~= nil then
+					-- One hero per pool (lotus_board.lua Claim), renewed every think of the walk.
+					local LotusBoard = require(GetScriptDirectory() .. "/lib/systems/lotus_board")
+					LotusBoard.Claim(LotusBoard.Get(GetTeam(), loc), bot:GetPlayerID(), DotaTime())
+					-- A check-in yields to anything with a reason (CHECK_DESIRE).
+					if lotusLook == "check" then
+						note("check")
+						return LotusBoard.CHECK_DESIRE, loc, "lotus", etaL
+					end
+					-- Live game 188: the push-near pick has to beat the push it is part of (0.61-0.95 at 12:45), and
+					-- gives the lane back after the take (the look ends once the pool is checked).
+					if lotusLook == "push-near" then
+						note("push-near")
+						return math.min(0.97, (bot._lotusPushDesire or LotusBoard.CHECK_DESIRE) + 0.05),
+							loc,
+							"lotus",
+							etaL
+					end
+				end
+				note(
+					lotusLook or (passBy and "pass-by" or (beside and "beside" or (contester and "contest" or "walk")))
+				)
 				local desire = RemapValClamped(dist, maxWalk, 0, BOT_MODE_DESIRE_MODERATE, BOT_MODE_DESIRE_ABSOLUTE)
 				if beside then
 					-- Has to beat laning and a nearby fight, or Think never runs and they never say it. It no longer

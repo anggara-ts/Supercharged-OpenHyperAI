@@ -711,6 +711,15 @@ function GetDesireHelper()
 	end
 	if runningHunt ~= nil and bot:GetActiveMode() == BOT_MODE_TEAM_ROAM then
 		local valid = Fu.IsValid(runningHunt) and TeamRoam.CanBeAttacked(runningHunt)
+		-- #482: a hunt on Wraith King ends when he turns into his Wraith (he dies when it ends; damage is wasted).
+		if valid and Fu.IsDamageWasted(runningHunt) then
+			require(GetScriptDirectory() .. "/lib/systems/wraith_rules").LogSkip(
+				bot:GetUnitName(),
+				"hunt",
+				"running=yes"
+			)
+			valid = false
+		end
 		local exitWhy = RoamRules.HuntExitWhy(
 			valid,
 			valid and GetUnitToUnitDistance(bot, runningHunt) or 0,
@@ -753,6 +762,15 @@ function GetDesireHelper()
 		if attackTarget == nil and isSupport then
 			attackTarget, targetDesire = TeamRoam.SupportFindTarget()
 			prefix = "hunt-support"
+		end
+		-- #482: no hunt on an enemy Wraith King in his Wraith form (disables still go out from the hero's own rules).
+		if attackTarget ~= nil and Fu.IsDamageWasted(attackTarget) then
+			require(GetScriptDirectory() .. "/lib/systems/wraith_rules").LogSkip(
+				bot:GetUnitName(),
+				"hunt",
+				"rule=" .. tostring(prefix)
+			)
+			attackTarget = nil
 		end
 		if attackTarget ~= nil then
 			local clampedDesire =

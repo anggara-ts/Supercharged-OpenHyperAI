@@ -234,7 +234,7 @@ local function installHeroState(Fu)
 		return unit:HasModifier("modifier_ghost_state")
 			or unit:HasModifier("modifier_item_ethereal_blade_ethereal")
 			or unit:HasModifier("modifier_necrolyte_death_seeker")
-			or unit:HasModifier("modifier_necrolyte_sadist_active")
+			or unit:HasModifier("modifier_necrolyte_ghost_shroud_active")
 			or unit:HasModifier("modifier_pugna_decrepify")
 	end
 	function Fu.HasForbiddenModifier(unit)
@@ -502,6 +502,20 @@ local function installHeroState(Fu)
 				or target:HasModifier("modifier_item_aeon_disk_buff")
 				or target:HasModifier("modifier_abaddon_borrowed_time")
 			)
+	end
+	-- #482: Wraith King in his Wraith form (Vampiric Spirit) dies when it ends; damage on him is wasted, a disable is
+	-- not (bots/lib/systems/wraith_rules.lua).
+	function Fu.IsWraithForm(unit)
+		if not Fu.IsValidHero(unit) then
+			return false
+		end
+		local WraithRules = require(GetScriptDirectory() .. "/lib/systems/wraith_rules")
+		return WraithRules.IsWraith(function(name)
+			return unit:HasModifier(name)
+		end)
+	end
+	function Fu.IsDamageWasted(unit)
+		return Fu.IsWraithForm(unit) and unit:GetTeam() ~= GetTeam()
 	end
 	function Fu.CanIgnoreLowHp(unit)
 		if not Fu.IsUnitValid(unit) then
