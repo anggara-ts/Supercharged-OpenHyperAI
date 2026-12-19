@@ -46,6 +46,8 @@ OrbLastHit.CONTEST_MARGIN = 150
 OrbLastHit.REACH_MARGIN = 200
 -- No last-hit Orb with an enemy tower this close to Puck (tower attack range 700).
 OrbLastHit.TOWER_RANGE = 850
+-- The cast hold after the order: cast point (0.1) + this, so no attack order cuts the Orb in its cast point.
+OrbLastHit.CAST_HOLD = 0.15
 -- The result check waits this long after the last creep's Orb arrival (orb-lasthit-result).
 OrbLastHit.RESULT_WAIT = 0.5
 -- Fallback resistance when the engine's damage read is missing (npc_units.txt base values).

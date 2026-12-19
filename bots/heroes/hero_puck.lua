@@ -2277,6 +2277,13 @@ function X.SkillsComplement()
 		X.NoteOrbCast(illusoryOrbLocation, X.orbWhy)
 		if X.orbWhy == "lasthit" then
 			X.NoteOrbLastHit()
+			-- The cast hold through the cast point (0.1, game files) + 0.15: the per-frame last-hit timing
+			-- (LastHitTiming.Tick) and the laning mode give attack orders on low creeps, which would cut the cast.
+			-- The item think skips them while bot._castHoldUntil runs (ability_item_usage_generic.lua, OhaCastGuard).
+			bot._castHoldUntil = math.max(
+				bot._castHoldUntil or -1,
+				DotaTime() + illusoryOrbAbility:GetCastPoint() + OrbLastHit.CAST_HOLD
+			)
 		end
 		X.orbLastHit = nil
 		bot:Action_UseAbilityOnLocation(illusoryOrbAbility, illusoryOrbLocation)
@@ -2593,7 +2600,7 @@ function X.ConsiderOrbLastHit(castPoint, radius, damage)
 	}
 	return Vector(line.ax, line.ay, here.z), killable
 end
--- At the cast (SkillsComplement): [SHy-PUCK] orb-lasthit why= kills= kinds= hero= score= mana=, and a check
+-- At the cast (SkillsComplement): [SHy-PUCK] orb-lasthit cast why= kills= kinds= hero= score= mana=, and a check
 -- OrbLastHit.RESULT_WAIT s after the last creep's arrival: [SHy-PUCK] orb-lasthit-result got= expected= (last hits
 -- gained in that window; any other last hit then counts too).
 function X.NoteOrbLastHit()
@@ -2605,7 +2612,7 @@ function X.NoteOrbLastHit()
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUCK] t=%.0f puck orb-lasthit why=%s kills=%d kinds=%s hero=%s score=%.1f mana=%.2f",
+			"[SHy-PUCK] t=%.0f puck orb-lasthit cast why=%s kills=%d kinds=%s hero=%s score=%.1f mana=%.2f",
 			DotaTime(),
 			info.why,
 			info.kills,
