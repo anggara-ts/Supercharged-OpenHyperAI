@@ -3,7 +3,7 @@
 	"week": "2026-12-10",
 	"patch": "7.42a",
 	"minMatches": 1000,
-	"totals": {"data":501,"neighbour":85,"alias":10,"kept":44},
+	"totals": {"data":496,"neighbour":85,"alias":10,"kept":44},
 	"heroes": {
 		"abaddon": {
 			"1": {"status":"data","matches":11634,"from":1,"fromMatches":11634,"notes":[],"dropped":["item_manta (24%): does not fit before item_manta (the list reaches it at minute 38, players buy it at 29)","item_black_king_bar (18%): slots at item_black_king_bar","item_berserkers_sabatons (18%): does not fit before item_berserkers_sabatons (the list reaches it at minute 56, players buy it at 43)"],"gaps":[],"cost":44110,"mustHave":["item_radiance (67%, until 11000)","item_ultimate_scepter (79%, until 16500)","item_blink (51%, until 19000)"]},
