@@ -1,5 +1,7 @@
 -- Shared helper: hero state.
 local function installHeroState(Fu)
+	-- #404: Frostbite blocks our attack only on a non-ancient creep (bots/lib/systems/frostbite_rules.lua).
+	local FrostbiteRules = require(GetScriptDirectory() .. "/lib/systems/frostbite_rules")
 	function Fu.HasQueuedAction(bot)
 		if bot ~= GetBot() then
 			return false
@@ -262,7 +264,7 @@ local function installHeroState(Fu)
 				end
 			end
 		else
-			if unit:HasModifier("modifier_crystal_maiden_frostbite") or unit:HasModifier("modifier_fountain_glyph") then
+			if FrostbiteRules.UnitBlocksAttack(unit, GetTeam()) or unit:HasModifier("modifier_fountain_glyph") then
 				return true
 			end
 		end
@@ -500,6 +502,20 @@ local function installHeroState(Fu)
 				or target:HasModifier("modifier_item_aeon_disk_buff")
 				or target:HasModifier("modifier_abaddon_borrowed_time")
 			)
+	end
+	-- #482: Wraith King in his Wraith form (Vampiric Spirit) dies when it ends; damage on him is wasted, a disable is
+	-- not (bots/lib/systems/wraith_rules.lua).
+	function Fu.IsWraithForm(unit)
+		if not Fu.IsValidHero(unit) then
+			return false
+		end
+		local WraithRules = require(GetScriptDirectory() .. "/lib/systems/wraith_rules")
+		return WraithRules.IsWraith(function(name)
+			return unit:HasModifier(name)
+		end)
+	end
+	function Fu.IsDamageWasted(unit)
+		return Fu.IsWraithForm(unit) and unit:GetTeam() ~= GetTeam()
 	end
 	function Fu.CanIgnoreLowHp(unit)
 		if not Fu.IsUnitValid(unit) then

@@ -183,7 +183,9 @@ function M.DropRiskySpots(bot, spots, kind)
 end
 
 -- Why a lotus walk to the pool at loc is off, or nil (beside: already next to it).
-function M.LotusBlock(bot, loc, beside)
+-- strict (a new push-near check-in, #472 game 189): the HP and wave checks ask for a margin (walk_safety_rules.lua
+-- LotusBlock hpMargin / waveMargin).
+function M.LotusBlock(bot, loc, beside, strict)
 	if loc == nil or beside then
 		return nil
 	end
@@ -224,6 +226,8 @@ function M.LotusBlock(bot, loc, beside)
 		theirs = theirs,
 		risk = risk,
 		contest = contest,
+		hpMargin = strict and Rules.STRICT_HP_MARGIN or 0,
+		waveMargin = strict and Rules.STRICT_WAVE_MARGIN or 0,
 	})
 	if why ~= nil then
 		LogOnce(

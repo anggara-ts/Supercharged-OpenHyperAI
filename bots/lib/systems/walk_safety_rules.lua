@@ -181,11 +181,17 @@ end
 --   s.ours / s.theirs  lane creeps at our lane front
 --   s.risk     PathRisk's answer
 --   s.contest  ContestBlock's answer
+--   s.hpMargin / s.waveMargin  a new push-near check-in's margins (STRICT_*; 0 for a walk under way)
+-- #472 game 189: 12 push-near check-ins, 0 takes; each walk was stopped a few seconds later by this check
+-- (Lion at 0.57 HP `skip why=hp` t=744, the wave 4 v 5 `skip why=wave`). The check-in asks for a margin so the walk it
+-- starts is not stopped by the next swing of the lane.
+Rules.STRICT_HP_MARGIN = 0.1
+Rules.STRICT_WAVE_MARGIN = 1
 function Rules.LotusBlock(s)
 	if s.beside then
 		return nil
 	end
-	if (s.hp or 1) < Rules.LOTUS_MIN_HP then
+	if (s.hp or 1) < Rules.LOTUS_MIN_HP + (s.hpMargin or 0) then
 		return "hp"
 	end
 	if s.hit then
@@ -194,7 +200,7 @@ function Rules.LotusBlock(s)
 	if s.risk ~= nil then
 		return s.risk
 	end
-	if (s.theirs or 0) > (s.ours or 0) then
+	if (s.theirs or 0) + (s.waveMargin or 0) > (s.ours or 0) then
 		return "wave"
 	end
 	if s.contest ~= nil then

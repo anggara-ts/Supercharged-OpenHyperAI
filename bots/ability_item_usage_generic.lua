@@ -428,8 +428,12 @@ local function LevelUpAbilities()
 			bot.ohaTalentOrder = nil
 		elseif orderedTalent:GetLevel() >= 1 then
 			bot.ohaTalentOrder = nil
-			if abilityLevelUpList[1] == talentOrder.name then
-				table.remove(abilityLevelUpList, 1)
+			-- A talent ordered without a point (#488) is not the list's first entry.
+			for index = 1, #abilityLevelUpList do
+				if abilityLevelUpList[index] == talentOrder.name then
+					table.remove(abilityLevelUpList, index)
+					break
+				end
 			end
 			print(
 				string.format(
@@ -448,6 +452,10 @@ local function LevelUpAbilities()
 			)
 		elseif not talentOrder.rejected and DotaTime() > talentOrder.time + 3 then
 			talentOrder.rejected = true
+			if talentOrder.points == 0 then
+				-- The game wants a point for a talent after all (#488): no more orders without one this game.
+				bot.ohaFreeTalentRefused = true
+			end
 			print(
 				string.format(
 					"[SHy-TALENT] t=%.0f %s rejected talent=%s level=%d required=%s canUpgrade=%s points=%d attr=%d",
@@ -461,6 +469,53 @@ local function LevelUpAbilities()
 					talentOrder.attributes
 				)
 			)
+		end
+	end
+	-- A due talent without a point (#488, Skill.GetDueTalentIndex): a tier's first talent whose level is reached,
+	-- ordered once per hero level while the bot has no point (levels 15-17 and 19-22 give a bot none). The order
+	-- is checked like any other above: learned= / rejected= with points=0. One refusal ends it for the game, and
+	-- the old way (the talent with the next point: 23 / 24) still follows.
+	if
+		bot.ohaFreeTalentLevel ~= level
+		and not bot.ohaFreeTalentRefused
+		and level >= 10
+		and level <= 25
+		and #abilityLevelUpList >= 1
+		and bot:GetAbilityPoints() == 0
+		and (bot.ohaTalentOrder == nil or bot.ohaTalentOrder.rejected)
+		and GetGameMode() ~= GAMEMODE_ARDM
+		and botName ~= "npc_dota_hero_meepo"
+		and not Fu.IsTryingtoUseAbility(bot)
+	then
+		bot.ohaFreeTalentLevel = level
+		local talentList = nil
+		local dueIndex, dueLevel = Fu.Skill.GetDueTalentIndex(abilityLevelUpList, level, function(name)
+			local listed = name ~= nil and bot:GetAbilityByName(name) or nil
+			if listed == nil or listed:IsNull() or not listed:IsTalent() or listed:GetLevel() >= 1 then
+				return nil
+			end
+			talentList = talentList or Fu.Skill.GetTalentList(bot)
+			return Fu.Skill.GetTalentHeroLevel(talentList, name, function(otherName)
+				local otherTalent = bot:GetAbilityByName(otherName)
+				return otherTalent ~= nil and otherTalent:GetLevel() >= 1
+			end)
+		end)
+		if dueIndex ~= nil then
+			local dueName = abilityLevelUpList[dueIndex]
+			local dueTalent = bot:GetAbilityByName(dueName)
+			local attributes = bot:GetAbilityByName("special_bonus_attributes")
+			bot.ohaTalentOrder = {
+				name = dueName,
+				level = level,
+				time = DotaTime(),
+				talentLevel = dueLevel,
+				firstPick = true,
+				required = dueTalent:GetHeroLevelRequiredToUpgrade(),
+				canUpgrade = dueTalent:CanAbilityBeUpgraded(),
+				points = 0,
+				attributes = attributes ~= nil and attributes:GetLevel() or -1,
+			}
+			bot:ActionImmediate_LevelAbility(dueName)
 		end
 	end
 	if #abilityLevelUpList >= 1 and bot:GetAbilityPoints() > 0 then
@@ -3416,7 +3471,12 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 					end
 				end
 			end
-			if #alliesNearTarget >= enemyCountNearTarget and weAreStronger then
+			-- A hero file may veto the initiate (bot._blinkInitiateGate, #406 Bex: only with the Mass up and its gate open).
+			if
+				#alliesNearTarget >= enemyCountNearTarget
+				and weAreStronger
+				and (bot._blinkInitiateGate == nil or bot._blinkInitiateGate(botTarget))
+			then
 				local blinkDistance = Min(castRange, GetUnitToUnitDistance(bot, botTarget))
 				local blinkLocation = Fu.GetUnitTowardDistanceLocation(bot, botTarget, blinkDistance)
 					+ RandomVector(150)
@@ -5272,6 +5332,46 @@ Usage.ConsiderItemDesire["item_invis_sword"] = function(item)
 	end
 	return BOT_ACTION_DESIRE_NONE
 end
+-- Lotus Orb's dispel on an ally: rooted, silenced or disarmed by an enemy, with an enemy hero near (a debuff with no
+-- enemy around is not worth the Lotus). A state the hero put on himself is not dispelled: Largo is disarmed for as long as
+-- Amphibian Rhapsody plays (game files: "He is disarmed"; live game 5282e6b 59:00: Lotus on himself, no enemy near),
+-- Mask of Madness silences its user, Fate's Edict disarms. Returns why (root / silence / disarm) or nil, and logs
+-- [SHy-ITEM] lotus-dispel once per cast.
+Usage.LOTUS_DISPEL_ENEMY_RADIUS = 1600
+function Usage.LotusDispelWhy(ally)
+	local why = nil
+	if ally:IsRooted() then
+		why = "root"
+	elseif ally:IsSilenced() and not ally:HasModifier("modifier_item_mask_of_madness_berserk") then
+		why = "silence"
+	elseif
+		ally:IsDisarmed()
+		and not ally:HasModifier("modifier_oracle_fates_edict")
+		and not ally:HasModifier("modifier_largo_amphibian_rhapsody_self")
+	then
+		why = "disarm"
+	end
+	if why == nil then
+		return nil
+	end
+	local enemies = Fu.GetNearbyHeroes(ally, Usage.LOTUS_DISPEL_ENEMY_RADIUS, true, BOT_MODE_NONE)
+	if enemies == nil or #enemies == 0 then
+		return nil
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-ITEM] t=%.0f %s lotus-dispel on=%s why=%s enemies=%d hp=%.2f",
+			DotaTime(),
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			(string.gsub(ally:GetUnitName(), "npc_dota_hero_", "")),
+			why,
+			#enemies,
+			Fu.GetHP(ally)
+		)
+	)
+	return why
+end
 Usage.ConsiderItemDesire["item_lotus_orb"] = function(item)
 	local castRange = 1000 + castRangeBonus
 	local castType = "unit"
@@ -5297,11 +5397,7 @@ Usage.ConsiderItemDesire["item_lotus_orb"] = function(item)
 				castReason = "反弹弹道"
 				return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 			end
-			if
-				ally:IsRooted()
-				or ally:IsSilenced() and not ally:HasModifier("modifier_item_mask_of_madness_berserk")
-				or ally:IsDisarmed() and not ally:HasModifier("modifier_oracle_fates_edict")
-			then
+			if Usage.LotusDispelWhy(ally) ~= nil then
 				hEffectTarget = ally
 				castReason = "驱散队友:" .. Fu.Chat.GetNormName(hEffectTarget)
 				return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
@@ -8091,7 +8187,7 @@ do
 			pcall(
 				print,
 				string.format(
-					"[SHy-TP] t=%.0f %s tp-hold why=%s reason=%s mode=%s enemies=%d allies=%d to=%.0f,%.0f",
+					"[SHy-TP] t=%.0f %s tp-hold why=%s reason=%s mode=%s enemies=%d allies=%d to=%.0f,%.0f alive=%s",
 					DotaTime(),
 					(string.gsub(botName, "npc_dota_hero_", "")),
 					why,
@@ -8100,7 +8196,13 @@ do
 					enemies,
 					allies,
 					target.x,
-					target.y
+					target.y,
+					-- alive= the enemy heroes alive when a base siege holds it (#405: defend.lua clears one under 3).
+					why == "base-siege"
+							and Fu.Utils.GameStates ~= nil
+							and Fu.Utils.GameStates.baseSiege ~= nil
+							and tostring(Fu.Utils.GameStates.baseSiege.alive)
+						or "-"
 				)
 			)
 		end
@@ -9336,7 +9438,17 @@ Usage.ConsiderItemDesire["item_dust"] = function(item)
 	if dustSlot < 0 or dustSlot > 5 then
 		return BOT_ACTION_DESIRE_NONE
 	end
-	return DustDesire(item)
+	-- #486: UseDustNow (self-items gate) and the item loop both ask this rule on the same frame.
+	-- The answer cannot change within a frame, so compute the enemy scans once and reuse it.
+	local frame = GameTime()
+	if bot._dustDecideFrame == frame then
+		local cached = bot._dustDecideResult
+		return cached[1], cached[2], cached[3], cached[4]
+	end
+	local desire, target, castType, castReason = DustDesire(item)
+	bot._dustDecideFrame = frame
+	bot._dustDecideResult = { desire, target, castType, castReason }
+	return desire, target, castType, castReason
 end
 -- Every Dust use says why (#15, game 048 22:27: Radiant dusted the bottom lane with no Dire hero near; the
 -- fog-vanish, Radiance and unseen-damage uses printed nothing).
@@ -9371,7 +9483,9 @@ end
 DustDesire = function(item)
 	local radius = 1050
 	bot._invisCapable = bot._invisCapable or {}
-	for _, enemy in pairs(Fu.GetEnemiesNearLoc(bot:GetLocation(), 1600) or {}) do
+	-- #486: both loops below used to fetch the same 1600-unit enemy list separately.
+	local nearbyEnemies = Fu.GetEnemiesNearLoc(bot:GetLocation(), 1600) or {}
+	for _, enemy in pairs(nearbyEnemies) do
 		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
 			local playerId = enemy:GetPlayerID()
 			if bot._invisCapable[playerId] ~= true and Fu.HasInvisibilityOrItem(enemy) then
@@ -9386,7 +9500,7 @@ DustDesire = function(item)
 	do
 		local now = DotaTime()
 		bot._invisSeen = bot._invisSeen or {}
-		for _, enemy in pairs(Fu.GetEnemiesNearLoc(bot:GetLocation(), 1600) or {}) do
+		for _, enemy in pairs(nearbyEnemies) do
 			if
 				Fu.IsValidHero(enemy)
 				and Fu.IsUnitWillGoInvisible(enemy)
