@@ -119,6 +119,11 @@ TeamGroupRules.JOIN_MIN_GROUPED = 2
 -- (FOG_COUNT_SEEN, the danger map's 1200 radius) read 4 at t=1352. LaneEnemies takes the larger.
 TeamGroupRules.FORECAST_RADIUS = 2500
 TeamGroupRules.FORECAST_SEEN = 10
+-- A real power=no (LaneStronger's weaker) keeps holding this long after the last such read (PowerNoHeld, game 212):
+-- from the hold point 1500 back the read can stop counting the enemies at the tower (raw_r=1600), and a read that
+-- counts nobody is not a "yes", so the group would walk straight back in on the head count. Choice, not game data
+-- (the 5s the lane fog count keeps an enemy).
+TeamGroupRules.POWER_NO_SECONDS = 5
 
 -- Is a unit at dist from the point present? A bot is present within radius; a human only within PRESENT_RADIUS too.
 function TeamGroupRules.IsPresent(isHuman, dist, radius)
@@ -213,8 +218,9 @@ end
 -- them and reads the fight as theirs (weaker) holds with why "power-no" (FAR_HOLD_BEHIND back) before any initiate:
 -- stronger (the head count), allies-grouped and join-fight (game 212 t=1352: Techies and Puck went in on
 -- stronger_src=count power=no allyRaw=759 enemyRaw=780 enemies=4 grouped=4 need=3; four of ours died at t=1354-1360).
--- Not while the tower is falling (the tower-falling rule above decides), not on a human's order, and not for a fight
--- the bot already started (committed: a kept fight goes on, so a read near even does not flip it out mid-fight).
+-- Not while the tower is falling (the tower-falling rule above decides) and not on a human's order; a fight the bot
+-- already started (committed) holds too, or one initiate think would keep it in for COMMIT_SECONDS whatever the read.
+-- weaker stays on POWER_NO_SECONDS after the last real no (PowerNoHeld), so a flicker near even does not flip it.
 function TeamGroupRules.LaneDecision(s)
 	local enemies = s.enemies or 0
 	local need = TeamGroupRules.FollowersNeeded(enemies, s.committed)
@@ -234,7 +240,7 @@ function TeamGroupRules.LaneDecision(s)
 		-- the grouped need below decide, else it holds out of the tower's reach (tower-falling-outnumbered).
 		floor = "tower-falling"
 	end
-	if s.weaker and not s.committed and floor == nil and enemies >= TeamGroupRules.BIG_PUSH_ENEMIES then
+	if s.weaker and floor == nil and enemies >= TeamGroupRules.BIG_PUSH_ENEMIES then
 		return "hold", "power-no", need
 	end
 	if s.stronger and (s.grouped or 0) >= TeamGroupRules.StrongerNeeded(enemies) then
@@ -301,6 +307,46 @@ end
 -- forecast's count (ForecastCount, game 212); the largest of the three is used.
 function TeamGroupRules.LaneEnemies(visible, fog, forecast)
 	return math.max(visible or 0, fog or 0, forecast or 0)
+end
+
+-- Which count made LaneEnemies: "seen" (the heroes in sight), "fog" or "forecast" (the larger, fog on a tie).
+function TeamGroupRules.LaneSrc(visible, fog, forecast)
+	local count = TeamGroupRules.LaneEnemies(visible, fog, forecast)
+	if (visible or 0) >= count then
+		return "seen"
+	end
+	if (fog or 0) >= count then
+		return "fog"
+	end
+	return "forecast"
+end
+
+-- A real power=no holds POWER_NO_SECONDS after the last one (game 212). lastNoAt: when the last weaker read came (nil:
+-- none). Returns held (weaker now, or within POWER_NO_SECONDS of the last) and the new lastNoAt.
+function TeamGroupRules.PowerNoHeld(lastNoAt, weaker, now)
+	if weaker then
+		return true, now
+	end
+	if lastNoAt ~= nil and now - lastNoAt <= TeamGroupRules.POWER_NO_SECONDS then
+		return true, lastNoAt
+	end
+	return false, lastNoAt
+end
+
+-- PowerNoHeld on the bot, per lane: bot._lanePowerNo = { at, lane, held } (held: kept on by an earlier read, for the
+-- lane-hold line's power_src=held). Returns the weaker to give LaneDecision.
+function TeamGroupRules.PowerNo(bot, weaker, lane)
+	local state = bot._lanePowerNo
+	if state == nil then
+		state = {}
+		bot._lanePowerNo = state
+	end
+	if state.lane ~= lane then
+		state.at, state.lane = nil, lane
+	end
+	local held, at = TeamGroupRules.PowerNoHeld(state.at, weaker == true, DotaTime())
+	state.at, state.held = at, held and weaker ~= true
+	return held
 end
 
 -- The forecast's count at a tower (FORECAST_RADIUS, FORECAST_SEEN): enemies = the danger map's entries { x =, y =,

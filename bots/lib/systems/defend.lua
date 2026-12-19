@@ -2624,8 +2624,8 @@ end
 -- own lone-into check (ability_item_usage_generic.lua TpHoldReason) pass for that spot.
 -- [SHy-TP] defend-tp hold ... noted= (every 5s while held), defend-tp group n= (on each release).
 -- Game 212: of five releases only one landed 3; the released bots that walked had been noted while the TP rule itself
--- would not teleport them (4000-5000 from the tower, near the lane, an enemy hero near). DefendTpCanGo now asks the TP
--- rule's own gates too (DefendLaneRules.DefendTpReach) and says why not: the hold and group lines print self=.
+-- would not teleport them (4000-5000 from the tower). DefendTpCanGo now asks the TP rule's own gates too
+-- (DefendLaneRules.DefendTpReach) and says why not: the hold and group lines print self=.
 local tpGroupNotes = {}
 local function DefendTpCanGo(bot, lane, spot, now)
 	if bot:IsChanneling() or bot:IsUsingAbility() or bot:HasModifier("modifier_teleporting") then
@@ -2642,14 +2642,9 @@ local function DefendTpCanGo(bot, lane, spot, now)
 	then
 		return false, "no-tp"
 	end
-	local botLocation = bot:GetLocation()
-	local along = GetAmountAlongLane(lane, botLocation)
 	local why = DefendLaneRules.DefendTpReach({
 		enemyTowers = #(bot:GetNearbyTowers(DefendLaneRules.TP_REACH_TOWER_RADIUS, true) or {}),
-		enemiesNear = #Fu.GetLastSeenEnemiesNearLoc(botLocation, DefendLaneRules.TP_REACH_ENEMY_RADIUS),
-		laneDist = along ~= nil and along.distance or 0,
-		laneAmount = along ~= nil and along.amount or 0,
-		frontAmount = GetLaneFrontAmount(GetTeam(), lane, false),
+		enemiesNear = #(Fu.GetNearbyHeroes(bot, DefendLaneRules.TP_REACH_ENEMY_RADIUS, true) or {}),
 		spotDist = GetUnitToLocationDistance(bot, spot),
 		atFountainLate = bot:GetLevel() > 12 and bot:DistanceFromFountain() < 600,
 	})
@@ -2852,7 +2847,7 @@ local function LaneGroupHold(bot, lane, building, enemies, allies, group, info)
 	if group.fog ~= nil then
 		fields[#fields + 1] = { "fog", group.fog }
 		fields[#fields + 1] = { "seen", #enemies }
-		fields[#fields + 1] = { "src", "fog" }
+		fields[#fields + 1] = { "src", group.src or "fog" }
 	end
 	if group.floor ~= nil then
 		fields[#fields + 1] = { "floor", group.floor }
@@ -2864,6 +2859,7 @@ local function LaneGroupHold(bot, lane, building, enemies, allies, group, info)
 		fields[#fields + 1] = { "allyRaw", math.floor((read.allyRaw or 0) + 0.5) }
 		fields[#fields + 1] = { "enemyRaw", math.floor((read.enemyRaw or 0) + 0.5) }
 		fields[#fields + 1] = { "raw_enemies", read.enemies or 0 }
+		fields[#fields + 1] = { "power_src", (bot._lanePowerNo or {}).held and "held" or "read" }
 	end
 	-- The throttle key: a change of floor or fog prints at once (a far-hold followed by a floored far-hold would not).
 	local logWhy = group.why .. "|" .. tostring(group.floor) .. "|" .. tostring(group.fog)
@@ -3131,7 +3127,7 @@ local function LaneDefendThink(bot, lane, building, info)
 				committed = now < (bot._teamGroupCommitUntil or -999),
 				order = bot._defendWhy == "order",
 				engaged = engaged,
-				weaker = weaker,
+				weaker = Fu.TeamGroup.PowerNo(bot, weaker, lane),
 			})
 			if action ~= nil then
 				group = {
@@ -3142,6 +3138,7 @@ local function LaneDefendThink(bot, lane, building, info)
 					towerHp = towerHp,
 					enemies = laneEnemies,
 					fog = laneEnemies > #enemies and laneEnemies or nil,
+					src = Fu.TeamGroup.LaneSrc(#enemies, fog, forecast),
 					floor = floor,
 					engaged = engaged,
 				}
@@ -3174,7 +3171,7 @@ local function LaneDefendThink(bot, lane, building, info)
 					{ "seen", #enemies },
 					{ "fog", fog },
 					{ "forecast", forecast },
-					{ "src", laneEnemies > #enemies and "fog" or "seen" },
+					{ "src", Fu.TeamGroup.LaneSrc(#enemies, fog, forecast) },
 					{ "engaged", group.engaged or 0 },
 				}, group.enemies or #enemies, group.grouped, strongerSrc, powerTag, bot._weAreStrongerRead)
 			)

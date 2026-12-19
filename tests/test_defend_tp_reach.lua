@@ -7,17 +7,9 @@ local function rules()
 	return require(GetScriptDirectory() .. "/lib/systems/defend_lane_rules")
 end
 
--- A bot the TP rule teleports: far from the lane path and from the tower, nothing near it.
+-- A bot the TP rule can teleport: far from the tower, nothing near it.
 local function far(over)
-	local s = {
-		enemyTowers = 0,
-		enemiesNear = 0,
-		laneDist = 7000,
-		laneAmount = 0.5,
-		frontAmount = 0.5,
-		spotDist = 9000,
-		atFountainLate = false,
-	}
+	local s = { enemyTowers = 0, enemiesNear = 0, spotDist = 9000, atFountainLate = false }
 	for k, v in pairs(over or {}) do
 		s[k] = v
 	end
@@ -27,8 +19,7 @@ end
 T.test("tp reach: the TP rule's own numbers", function()
 	local R = rules()
 	T.eq(R.TP_REACH_SPOT, 5000, "tpDistance 5500 - 500")
-	T.eq(R.TP_REACH_LANE, 5500, "tpDistance")
-	T.eq(R.TP_REACH_FRONT_SHARE, 0.2, "a fifth of the lane front amount")
+	T.eq(R.TP_REACH_LANE, nil, "no lane path test: the forecast's TP sends a sent bot near the path")
 	T.eq(R.TP_REACH_ENEMY_RADIUS, 1600)
 	T.eq(R.TP_REACH_TOWER_RADIUS, 888)
 end)
@@ -49,14 +40,12 @@ T.test("tp reach: a bot 4000-5000 from the tower is not noted (game 212 t=727, t
 	T.eq(R.DefendTpReach(far({ spotDist = 5601, atFountainLate = true })), nil)
 end)
 
--- Game 212 t=2916: Dire's four were released 10700-12000 from their mid T3 rim while pushing the Radiant bottom T2, with
--- Radiant heroes about; none printed a defend-tp-try.
-T.test("tp reach: near the lane path, an enemy hero or an enemy tower near: not noted (game 212 t=2916)", function()
+-- Game 212 t=2921: Radiant's five TP'd from ~3500,3000 to the bottom T2 (~10000 away, foes=0): still noted. Warlock
+-- t=1802 from 6358,6062 to the bottom T2 at 6400,384 (5678, foes=0): noted.
+T.test("tp reach: the bots that did TP stay noted; an enemy hero or tower near: not noted", function()
 	local R = rules()
-	T.eq(R.DefendTpReach(far({ laneDist = 5200, laneAmount = 0.5, frontAmount = 0.8 })), "near-lane")
-	-- Behind a fifth of the lane front: the rule picks a TP spot even near the lane.
-	T.eq(R.DefendTpReach(far({ laneDist = 5200, laneAmount = 0.1, frontAmount = 0.8 })), nil)
-	T.eq(R.DefendTpReach(far({ laneDist = 5501 })), nil, "past the lane distance")
+	T.eq(R.DefendTpReach(far({ spotDist = 10050 })), nil, "Radiant t=2921")
+	T.eq(R.DefendTpReach(far({ spotDist = 5678 })), nil, "Warlock t=1802")
 	T.eq(R.DefendTpReach(far({ enemiesNear = 1 })), "enemy-near")
 	T.eq(R.DefendTpReach(far({ enemyTowers = 1, enemiesNear = 1 })), "enemy-tower", "the tower check comes first")
 end)

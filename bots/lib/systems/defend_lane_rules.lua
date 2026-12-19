@@ -598,24 +598,21 @@ end
 
 -- Would the defend TP rule teleport this bot (ability_item_usage_generic.lua, item_tpscroll's defend branch)? Only such
 -- a bot notes itself for a group defend TP (game 212, build 5037a70: of five `defend-tp group` releases only Radiant's
--- t=2920 landed 3). The bots that walked had been noted while the TP rule would not teleport them:
---   * t=727 Bloodseeker 4862 and t=2167-2177 Techies, Largo, Puck and Primal Beast 4000-4800 from the tower: past
---     DefendTpHold's 4000 but inside the rule's tpDistance - 500 (5500 - 500; it prints no defend-tp-try);
---   * t=2916 Dire's four, 10700-12000 from their mid T3 rim, were pushing the Radiant bottom T2 (~1000,-6400), by
---     estimate ~5200 from the mid lane's diagonal (under 5500), with Radiant heroes about: the rule printed no
---     defend-tp-try for any of them, so it never picked a TP spot (unverified which gate; the lane one is likeliest).
--- The rule's own gates, in its order: no enemy tower within TP_REACH_TOWER_RADIUS (its first return), no enemy hero
--- within TP_REACH_ENEMY_RADIUS (nearbyEnemyCount == 0), the bot more than TP_REACH_LANE from the lane path or behind
--- TP_REACH_FRONT_SHARE of our lane front amount (where it picks a defend TP spot), and more than TP_REACH_SPOT from the
--- spot (the lane and spot limits gain TP_REACH_FOUNTAIN_EXTRA at level 13+ within 600 of the fountain, as tpDistance
--- does). The rule measures the last one to its own TP spot (Usage.GetDefendTPLocation), this to the tower: an
--- approximation. The numbers are the rule's, not game data.
---   s = { enemyTowers, enemiesNear, laneDist, laneAmount, frontAmount, spotDist, atFountainLate }
--- Returns nil when the rule would TP, else why not: "enemy-tower", "enemy-near", "near-lane" or "near-spot".
+-- t=2920 landed 3). Bloodseeker at t=727 (4862 from the top T1) and Techies, Largo, Puck and Primal Beast at
+-- t=2167-2177 (4000-4800 from the mid T2) were noted and counted, past DefendTpHold's 4000 but not past the rule's
+-- 5000 (tpDistance 5500 - 500 to its TP spot; the forecast's sent-bot TP, #388, also needs more than 5000 from the
+-- tower), so they walked and printed no defend-tp-try. The gates here are those every defend TP path of the rule shares:
+-- no enemy tower within TP_REACH_TOWER_RADIUS (its first return), no enemy hero within TP_REACH_ENEMY_RADIUS (a hero in
+-- sight; the rule counts one seen in the last 2s, nearbyEnemyCount == 0), and more than TP_REACH_SPOT from the spot
+-- (TP_REACH_FOUNTAIN_EXTRA more at level 13+ within 600 of the fountain, as tpDistance). Not the rule's "far from the
+-- lane path" test: in a build with #388 a forecast-sent bot near the lane path TPs anyway (game 212 t=2921, Radiant's
+-- five at ~3500,3000, `defend-tp-try ... src=forecast`, the one release that worked). The rule measures the distance to
+-- its own TP spot (the enemy lane front, or the forecast tower), this to the tower: an approximation. The numbers are
+-- the rule's, not game data.
+--   s = { enemyTowers, enemiesNear, spotDist, atFountainLate }
+-- Returns nil when the rule could TP, else why not: "enemy-tower", "enemy-near" or "near-spot".
 DefendLaneRules.TP_REACH_TOWER_RADIUS = 888
 DefendLaneRules.TP_REACH_ENEMY_RADIUS = 1600
-DefendLaneRules.TP_REACH_LANE = 5500
-DefendLaneRules.TP_REACH_FRONT_SHARE = 0.2
 DefendLaneRules.TP_REACH_SPOT = 5000
 DefendLaneRules.TP_REACH_FOUNTAIN_EXTRA = 600
 function DefendLaneRules.DefendTpReach(s)
@@ -626,10 +623,6 @@ function DefendLaneRules.DefendTpReach(s)
 		return "enemy-near"
 	end
 	local extra = s.atFountainLate and DefendLaneRules.TP_REACH_FOUNTAIN_EXTRA or 0
-	local behindFront = (s.laneAmount or 0) < (s.frontAmount or 0) * DefendLaneRules.TP_REACH_FRONT_SHARE
-	if (s.laneDist or 0) <= DefendLaneRules.TP_REACH_LANE + extra and not behindFront then
-		return "near-lane"
-	end
 	if (s.spotDist or 0) <= DefendLaneRules.TP_REACH_SPOT + extra then
 		return "near-spot"
 	end

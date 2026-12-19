@@ -510,7 +510,7 @@ T.test("defend.lua uses the fog guard and logs it", function()
 		"fog count for every bot, not only a lone one"
 	)
 	T.ok(string.find(src, "Fu.TeamGroup.LaneStronger({", 1, true) ~= nil, "stronger read from the tower count")
-	T.ok(string.find(src, '{ "src", laneEnemies > #enemies and "fog" or "seen" }', 1, true) ~= nil, "src= logged")
+	T.ok(string.find(src, '{ "src", Fu.TeamGroup.LaneSrc(#enemies, fog, forecast) }', 1, true) ~= nil, "src= logged")
 end)
 
 -- Game 122 t=1897, Dire top T2: five Radiant heroes killed Dazzle there at t=1893 (death enemies=5); three were in sight
@@ -770,9 +770,10 @@ T.test("power: what a power=no does not hold (#303, game 212)", function()
 	-- A falling tower: the tower-falling rule decides (grouped to the need goes in).
 	action, why = decide(R, { enemies = 4, present = 4, grouped = 4, towerHp = 0.3, weaker = true })
 	T.eq(why, "allies-grouped", "tower falling")
-	-- A fight the bot already started goes on; a human's order goes in.
+	-- A fight the bot already started holds too (one initiate would otherwise keep it in for 6s); a human's order goes in.
 	action, why = decide(R, { enemies = 4, present = 4, grouped = 4, towerHp = 1, committed = true, weaker = true })
-	T.eq(action, "initiate", "committed")
+	T.eq(action, "hold", "committed")
+	T.eq(why, "power-no")
 	action, why = decide(R, { enemies = 5, present = 1, grouped = 1, towerHp = 1, order = true, weaker = true })
 	T.eq(why, "order")
 end)
@@ -795,13 +796,51 @@ T.test("forecast count: last seen within 2500 of the tower in the last 10s (#303
 	T.eq(R.LaneEnemies(4, 1, 2), 4, "the heroes in sight when more")
 end)
 
+T.test("power: a real no keeps holding for POWER_NO_SECONDS, a blind read does not lift it (game 212)", function()
+	local R = rules()
+	T.eq(R.POWER_NO_SECONDS, 5)
+	-- t=1352 no; from the hold point the read then counts nobody (blind / no without enemies): still held.
+	local held, at = R.PowerNoHeld(nil, true, 1352)
+	T.eq(held, true)
+	T.eq(at, 1352)
+	held, at = R.PowerNoHeld(at, false, 1355)
+	T.eq(held, true, "3s after a real no")
+	T.eq(at, 1352, "the last real no stays the mark")
+	held, at = R.PowerNoHeld(at, true, 1356)
+	T.eq(held, true, "another real no")
+	T.eq(at, 1356)
+	held = R.PowerNoHeld(at, false, 1361)
+	T.eq(held, true, "at the limit")
+	held = R.PowerNoHeld(at, false, 1361.5)
+	T.eq(held, false, "past it")
+	T.eq((R.PowerNoHeld(nil, false, 1352)), false, "never a real no")
+	-- On a bot: per lane, and power_src=held only when an earlier read keeps it.
+	local bot = {}
+	T.eq(R.PowerNo(bot, true, 1), true)
+	T.eq(bot._lanePowerNo.held, false, "this read")
+	T.eq(R.PowerNo(bot, false, 1), true, "the same second, a blind read")
+	T.eq(bot._lanePowerNo.held, true, "kept by the earlier read")
+	T.eq(R.PowerNo(bot, false, 2), false, "another lane starts over")
+end)
+
+T.test("lane src: which count made the enemies (game 212)", function()
+	local R = rules()
+	T.eq(R.LaneSrc(4, 2, 3), "seen")
+	T.eq(R.LaneSrc(1, 4, 4), "fog", "fog on a tie")
+	T.eq(R.LaneSrc(1, 4, 5), "forecast", "game 212 t=1352 with the t=1349 forecast")
+	T.eq(R.LaneSrc(0, nil, nil), "seen")
+end)
+
 T.test("defend.lua passes the power read and the forecast count to the lane decision (game 212)", function()
 	local src = T.read("bots/lib/systems/defend.lua")
 	T.ok(
 		string.find(src, "local even, strongerSrc, powerTag, weaker = Fu.TeamGroup.LaneStronger({", 1, true) ~= nil,
 		"weaker read"
 	)
-	T.ok(string.find(src, "weaker = weaker,", 1, true) ~= nil, "passed to LaneDecision")
+	T.ok(
+		string.find(src, "weaker = Fu.TeamGroup.PowerNo(bot, weaker, lane),", 1, true) ~= nil,
+		"passed to LaneDecision"
+	)
 	T.ok(string.find(src, '{ "forecast", forecast },', 1, true) ~= nil, "forecast= on the lane-initiate line")
 	T.ok(string.find(src, 'if group.why == "power-no" then', 1, true) ~= nil, "the power-no hold prints the read")
 end)
