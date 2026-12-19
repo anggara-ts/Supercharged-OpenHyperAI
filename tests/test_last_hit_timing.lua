@@ -191,6 +191,49 @@ T.test("the laning Think dropping the hit clears the timing", function()
 	T.ok(not Timing.IsTiming(bot))
 end)
 
+-- Game 110 fix (TA 4:21, Sniper 6:03): [SHy-LH] release, then the next laning Think's pick left the creep out
+-- (walk-skip why=too-late), the state was dropped and the wave-won engage's attack replaced the swing (launch=-1.00).
+T.test("a decided swing is kept by the laning Think until it launches (game 110 fix)", function()
+	local _, Timing, bot, creep, state = setup(40)
+	Stub.time = 700
+	Timing.Arm(bot, creep, { damage = 45, allowEarly = true })
+	state.activity = 1503
+	frames(Timing, bot, creep, 3, 45)
+	T.eq(bot._lhTiming.phase, "decided", "release decided")
+	-- The next laning Think does not re-arm it; its keep step runs before the pick.
+	Stub.time = Stub.time + 1 / 30
+	Timing.BeginThink(bot)
+	T.ok(Timing.KeepDecided(bot), "kept")
+	T.ok(Timing.KeepDecided(bot), "kept again in the same swing")
+	Timing.Tick(bot)
+	T.eq(bot._lhTiming ~= nil and bot._lhTiming.phase, "decided", "not dropped by the Tick")
+	T.ok(Timing.IsTiming(bot), "the engage start's last-hit gate still sees it")
+	T.eq(Timing.Stats(bot).swingKept, 1, "counted once per swing")
+	T.eq(#state.orders, 0, "no order")
+	-- The attack launches: nothing left to keep.
+	state.lastAttack = GameTime()
+	Stub.time = Stub.time + 1 / 30
+	Timing.Tick(bot)
+	T.eq(bot._lhTiming.phase, "released", "release seen")
+	T.ok(not Timing.KeepDecided(bot), "launched: not kept")
+end)
+
+T.test("a decided swing past its attack point + 0.1 s is not kept", function()
+	local _, Timing, bot, creep, state = setup(40)
+	Stub.time = 800
+	Timing.Arm(bot, creep, { damage = 45, allowEarly = true })
+	state.activity = 1503
+	frames(Timing, bot, creep, 3, 45)
+	T.eq(bot._lhTiming.phase, "decided", "release decided")
+	-- The stub's wind-up is 0.5 s: 0.7 s later the swing should have launched long ago.
+	Stub.time = Stub.time + 0.7
+	T.ok(not Timing.SwingDecided(bot), "past the attack point + 0.1 s")
+	Timing.BeginThink(bot)
+	T.ok(not Timing.KeepDecided(bot), "not kept")
+	Timing.Tick(bot)
+	T.eq(bot._lhTiming, nil, "the Think's drop applies as before")
+end)
+
 T.test("the previous attack's backswing (also activity 1503) does not start the wind-up clock", function()
 	local _, Timing, bot, creep, state = setup(60)
 	Stub.time = 600
@@ -940,4 +983,69 @@ T.test("creep aggro: no drop without creeps on the bot (the hold after a cancel 
 	frames(Timing, bot, creep, 8, 45)
 	T.ok(bot._lhTiming ~= nil and bot._lhTiming.phase == "hold", "holding (3 cancels: no early restart)")
 	T.ok(not Timing.Dropped(bot, creep))
+end)
+
+-- #71 game 106: a deny counts the enemy heroes' hits not released yet (deny_timing.lua X.HeroHitsBefore via
+-- info.heroHits), but only at the last look: an earlier look would release on "kills" at once and read the swing as
+-- sure, so a hero hit that never comes could not be cancelled.
+T.test("wind-up: a deny counts the enemy heroes' coming hits at the last look only (game 106)", function()
+	local _, Timing, bot, creep, state = setup(60)
+	creep._team = bot:GetTeam()
+	Stub.time = 100
+	local calls = 0
+	local function heroHits()
+		calls = calls + 1
+		return 20
+	end
+	local function armFrames(count)
+		for _ = 1, count do
+			Stub.time = Stub.time + 1 / 30
+			Timing.Arm(bot, creep, { damage = 45, allowEarly = true, heroHits = heroHits })
+			Timing.Tick(bot)
+		end
+	end
+	Timing.Arm(bot, creep, { damage = 45, allowEarly = true, heroHits = heroHits })
+	state.activity = 1503
+	armFrames(3)
+	T.eq(bot._lhTiming.phase, "windup", "watching the wind-up")
+	T.eq(bot._lhTiming.early, true, "the first look reads the creep's own HP: an early swing")
+	T.eq(calls, 0, "the hero hits are not read before the last look")
+	for _ = 1, 30 do
+		armFrames(1)
+		if bot._lhTiming.phase ~= "windup" then
+			break
+		end
+	end
+	T.eq(bot._lhTiming.phase, "decided", "released: the hero's 20 brings the 60 HP within our 45")
+	T.ok(calls >= 1, "read at the last look")
+	T.eq(bot._lhTiming.heroHitCounted, 20, "the counted damage is kept for the deny line's hero-hit=")
+	T.eq(#state.orders, 0, "no cancel")
+end)
+
+T.test("a walk-in's sure attack is kept by the next laning Think until its landing", function()
+	local _, Timing, bot, creep, state = setup(40)
+	Stub.time = 1300
+	local ordered = false
+	bot.Action_AttackUnit = function()
+		ordered = true
+		state.orders[#state.orders + 1] = "attack"
+	end
+	bot.GetAttackTarget = function()
+		return ordered and creep or nil
+	end
+	Timing.Arm(bot, creep, { damage = 45, allowEarly = false, walk = true })
+	Stub.time = Stub.time + 1 / 30
+	Timing.Tick(bot)
+	T.eq(state.orders[#state.orders], "attack", "the walk-in attacks once the hit is sure")
+	T.ok(Timing.SureAttack(bot, creep), "a sure attack on its way")
+	T.eq(Timing.TimedHit(bot), creep, "counted as the hit being timed")
+	-- The next laning Think does not pick the creep (game 157: the deny pick's walk-late rule): it keeps the attack.
+	Stub.time = Stub.time + 0.3
+	Timing.BeginThink(bot)
+	T.ok(Timing.KeepDecided(bot), "kept by the Think")
+	Stub.time = Stub.time + 1 / 30
+	Timing.Tick(bot)
+	T.ok(bot._lhTiming ~= nil, "not dropped at the next Tick")
+	Stub.time = Stub.time + 5
+	T.eq(Timing.SureAttack(bot, creep), false, "past its landing: no longer kept")
 end)

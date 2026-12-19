@@ -3,12 +3,13 @@ local Usage = {}
 local PerfParts = require(GetScriptDirectory() .. "/lib/systems/perf")
 -- Perf.Part helpers for ItemUsageThink (#52).
 local function PartStart()
-	return RealTime ~= nil and RealTime() or nil
+	-- Ends the running lap (PerfParts.Lap below, #52 game 129: a third of the think was in no part).
+	return PerfParts.Lap(nil)
 end
 local function PartEnd(name, startedAt)
-	if startedAt ~= nil then
-		PerfParts.Part(name, RealTime() - startedAt)
-	end
+	-- The lap that starts after each timed part; the next PerfParts.Lap in ItemUsageThink ends it.
+	local after = name == "watchers" and "last-will" or name == "items" and "last-stand" or "dispel"
+	PerfParts.PartSince(name, startedAt, after)
 end
 local bot = GetBot()
 local botName = bot:GetUnitName()
@@ -38,6 +39,7 @@ local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_con
 local GlyphRules = require(GetScriptDirectory() .. "/lib/systems/glyph_rules")
 local SpecialUnits = require(GetScriptDirectory() .. "/lib/hero/special_units")
 local ForeignItems = require(GetScriptDirectory() .. "/lib/systems/foreign_items")
+local AeonHold = require(GetScriptDirectory() .. "/lib/systems/aeon_hold")
 CustomLoader.ThinkLess = CustomLoader.Enable and CustomLoader.ThinkLess or 1
 -- One table, not three chunk locals: this file's main chunk has to stay under Lua's 200-local limit.
 local Ping = { lastHumanPingTime = -1, pingLoggerId = nil, pingLoggerAt = -999 }
@@ -224,7 +226,7 @@ local function CheckArdmHeroSwap()
 	end
 	return false
 end
--- "I will play position 1 (Safelane)": the position name from the `!pos` list (#210, maintainer 2026-11-23).
+-- "I play position 1 (Safelane)": the position name from the `!pos` list (#210, maintainer 2026-11-23).
 local function PlayPosLine(position)
 	local PosRules = require(GetScriptDirectory() .. "/lib/systems/pos_command_rules")
 	return Localization.Get("say_play_pos")
@@ -286,6 +288,9 @@ local function LevelUpAbilities()
 			pcall(function()
 				bot:ActionImmediate_Chat(PlayPosLine(position), false)
 				bot.announcedRole = position
+				if TeamMemory.Get(GetTeam(), "posSaidAt") == nil then
+					TeamMemory.Set(GetTeam(), "posSaidAt", DotaTime())
+				end
 			end)
 		end
 	elseif position ~= lastPosition then
@@ -423,8 +428,12 @@ local function LevelUpAbilities()
 			bot.ohaTalentOrder = nil
 		elseif orderedTalent:GetLevel() >= 1 then
 			bot.ohaTalentOrder = nil
-			if abilityLevelUpList[1] == talentOrder.name then
-				table.remove(abilityLevelUpList, 1)
+			-- A talent ordered without a point (#488) is not the list's first entry.
+			for index = 1, #abilityLevelUpList do
+				if abilityLevelUpList[index] == talentOrder.name then
+					table.remove(abilityLevelUpList, index)
+					break
+				end
 			end
 			print(
 				string.format(
@@ -443,6 +452,10 @@ local function LevelUpAbilities()
 			)
 		elseif not talentOrder.rejected and DotaTime() > talentOrder.time + 3 then
 			talentOrder.rejected = true
+			if talentOrder.points == 0 then
+				-- The game wants a point for a talent after all (#488): no more orders without one this game.
+				bot.ohaFreeTalentRefused = true
+			end
 			print(
 				string.format(
 					"[SHy-TALENT] t=%.0f %s rejected talent=%s level=%d required=%s canUpgrade=%s points=%d attr=%d",
@@ -456,6 +469,53 @@ local function LevelUpAbilities()
 					talentOrder.attributes
 				)
 			)
+		end
+	end
+	-- A due talent without a point (#488, Skill.GetDueTalentIndex): a tier's first talent whose level is reached,
+	-- ordered once per hero level while the bot has no point (levels 15-17 and 19-22 give a bot none). The order
+	-- is checked like any other above: learned= / rejected= with points=0. One refusal ends it for the game, and
+	-- the old way (the talent with the next point: 23 / 24) still follows.
+	if
+		bot.ohaFreeTalentLevel ~= level
+		and not bot.ohaFreeTalentRefused
+		and level >= 10
+		and level <= 25
+		and #abilityLevelUpList >= 1
+		and bot:GetAbilityPoints() == 0
+		and (bot.ohaTalentOrder == nil or bot.ohaTalentOrder.rejected)
+		and GetGameMode() ~= GAMEMODE_ARDM
+		and botName ~= "npc_dota_hero_meepo"
+		and not Fu.IsTryingtoUseAbility(bot)
+	then
+		bot.ohaFreeTalentLevel = level
+		local talentList = nil
+		local dueIndex, dueLevel = Fu.Skill.GetDueTalentIndex(abilityLevelUpList, level, function(name)
+			local listed = name ~= nil and bot:GetAbilityByName(name) or nil
+			if listed == nil or listed:IsNull() or not listed:IsTalent() or listed:GetLevel() >= 1 then
+				return nil
+			end
+			talentList = talentList or Fu.Skill.GetTalentList(bot)
+			return Fu.Skill.GetTalentHeroLevel(talentList, name, function(otherName)
+				local otherTalent = bot:GetAbilityByName(otherName)
+				return otherTalent ~= nil and otherTalent:GetLevel() >= 1
+			end)
+		end)
+		if dueIndex ~= nil then
+			local dueName = abilityLevelUpList[dueIndex]
+			local dueTalent = bot:GetAbilityByName(dueName)
+			local attributes = bot:GetAbilityByName("special_bonus_attributes")
+			bot.ohaTalentOrder = {
+				name = dueName,
+				level = level,
+				time = DotaTime(),
+				talentLevel = dueLevel,
+				firstPick = true,
+				required = dueTalent:GetHeroLevelRequiredToUpgrade(),
+				canUpgrade = dueTalent:CanAbilityBeUpgraded(),
+				points = 0,
+				attributes = attributes ~= nil and attributes:GetLevel() or -1,
+			}
+			bot:ActionImmediate_LevelAbility(dueName)
 		end
 	end
 	if #abilityLevelUpList >= 1 and bot:GetAbilityPoints() > 0 then
@@ -1112,6 +1172,34 @@ do
 		)
 	end
 end
+-- The team's reply bot says the `!sp` result. Queued by Localization.TakeLanguageCommand, because a chat
+-- callback cannot speak (game 078). One line, then the note is cleared, so the other bots stay quiet.
+function Usage.SayLanguageReply()
+	if bot.isBear ~= nil or bot:IsIllusion() or Fu.IsMeepoClone(bot) then
+		return
+	end
+	local line = TeamMemory.Get(GetTeam(), "langReply")
+	if type(line) ~= "string" or line == "" then
+		return
+	end
+	if bot:GetPlayerID() ~= Fu.Role.GetReplyMemberID() then
+		return
+	end
+	TeamMemory.Set(GetTeam(), "langReply", nil)
+	local said = pcall(function()
+		bot:ActionImmediate_Chat(line, TeamMemory.Get(GetTeam(), "langReplyAll") == true)
+	end) and "yes" or "error"
+	print(
+		string.format(
+			"[SHy-CHAT] t=%.0f %s lang said=%s locale=%s all=%s",
+			DotaTime(),
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			said,
+			tostring(Localization.GetLocale()),
+			tostring(TeamMemory.Get(GetTeam(), "langReplyAll") == true)
+		)
+	)
+end
 function Usage.SetReplyHumanTime(chatEvent)
 	pcall(LogHeardAny, chatEvent)
 	local chatText = chatEvent.string
@@ -1140,10 +1228,27 @@ function Usage.SetReplyHumanTime(chatEvent)
 	if require(GetScriptDirectory() .. "/lib/systems/human_orders").OnChat(chatEvent) then
 		return
 	end
-	if string.find(chatText, "!sp") or string.find(chatText, "!speak") then
-		local command, language = Fu.Utils.TrimString(chatText):match("^(%S+)%s+(.*)$")
-		log("Set to speak: %s", language)
-		Fu.Customize.Localization = language
+	-- The other team's `!sp` confirmation (said in all chat): follow its language, silently.
+	if
+		Localization.FollowLanguageReply(
+			chatText,
+			IsPlayerBot(senderPlayerId) and GetTeamForPlayer(senderPlayerId) ~= GetTeam()
+		)
+	then
+		print(
+			string.format(
+				"[SHy-CHAT] t=%.0f %s lang-follow locale=%s",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				tostring(Localization.GetLocale())
+			)
+		)
+		return
+	end
+	-- `!sp ru` and `!speak ru`. One bot confirms a set language in all chat (Usage.SayLanguageReply), so the
+	-- other team's scripts follow it. A code this script has no lines for is refused in team chat, so a mistype
+	-- is not silent. `!sp jp` is Japanese.
+	if Localization.TakeLanguageCommand(chatText, GetTeam()) then
 		return
 	end
 	-- Position commands (#210): `!pos` asks the bots for their positions; none of them gets a chat reply.
@@ -1987,6 +2092,10 @@ local function ConsiderItems()
 		if itemName == "item_ancient_janggo" or itemName == "item_boots_of_bearing" then
 			Usage.LogDrumCharges(item, ready)
 		end
+		-- (#414) A wanted escape Blink on cooldown or in its damage lock: [SHy-ITEM] blink-escape-skip.
+		if not ready and itemName ~= nil and Usage.BLINK_ITEMS[itemName] then
+			Usage.BlinkSkipCheck(item, false)
+		end
 		if smokeFromBag and item ~= nil and not item:IsNull() then
 			local cooldown = item:GetCooldownTimeRemaining()
 			ready = not (type(cooldown) == "number" and cooldown > 0)
@@ -2135,6 +2244,11 @@ function Usage.IsItemInStash(itemName)
 	return false
 end
 function Usage.WillBreakInvisible(unit)
+	-- Weaver's escape Shukuchi (bots/heroes/hero_weaver.lua sets _shukuchiEscape): no item until it ends (#161). Before the
+	-- IsInvisible read, so it does not depend on it.
+	if unit._shukuchiEscape ~= nil and unit:HasModifier("modifier_weaver_shukuchi") then
+		return true
+	end
 	if not unit:IsInvisible() then
 		return false
 	end
@@ -2468,6 +2582,11 @@ function Usage.LogDodge(item, target, why, projectile, caster, ability, timing)
 	-- (#134) One dodge per target per think: the items after this one in the same think see it and keep their
 	-- charge (each item's order would replace the previous one anyway).
 	bot._dodgeChosen = { t = now, target = target }
+	-- (#343, game 104 fix) one dodge per Spirit Breaker charge, whichever path answered it (Usage.ChargeDodged)
+	if why == "charge" or Fu.IsChargeTrackingProjectile(projectile) then
+		bot._chargeDodgedAt = bot._chargeDodgedAt or {}
+		bot._chargeDodgedAt[Usage.ChargeDodgeKey(target)] = now
+	end
 	bot._dodgeLogAt = bot._dodgeLogAt or {}
 	if now < (bot._dodgeLogAt[itemName] or -99) then
 		return
@@ -2568,6 +2687,11 @@ function Usage.TimedTrackingProjectile(item, target, finder, searchRange)
 	local timing, late = nil, nil
 	local ok, found = pcall(finder, target, searchRange, function(projectile)
 		Fu.LogTrackingProjectileFields(projectile)
+		-- (#343, game 104 fix) a charge another item answered already: not again
+		if Fu.IsChargeTrackingProjectile(projectile) and Usage.ChargeDodged(target) then
+			pcall(Usage.LogChargeSkip, item, target, "dodged")
+			return false
+		end
 		local window, tti, src, first = Fu.TrackingProjectileWindow(target, projectile, castPoint)
 		if window == "now" then
 			timing = { kind = "tracking", tti = tti, src = src }
@@ -2613,6 +2737,80 @@ function Usage.LinearThreat(item, target, tool)
 		return nil
 	end
 	return threat, { kind = "linear", tti = threat.tti, src = threat.src }
+end
+-- #343: an enemy Spirit Breaker's charge at `target` (Fu.IncomingCharge) that this item should answer now: it lands
+-- within the item's reaction time plus DodgeRules.SLACK (DodgeRules.Window on the charge's ETA), the same timing as a
+-- stun projectile. Returns the breaker, his charge ability (LogDodge's spell=; nil when he has none by that name) and
+-- the timing (kind=charge, src= the verdict: heading | closing), or nil. A charge landing before the item can work
+-- prints too-late (at most every 3s per item) and keeps the item.
+-- Game 104 fix: the charge is also listed in the target's incoming tracking projectiles (t=1295, Death Prophet's
+-- Eul's: why=projectile kind=tracking tti=0.38). Eul's and Linken's read that path first in the same think; BKB's
+-- projectile read comes after this one under narrower gates (an enemy within 600, going on someone or retreating), so
+-- a listed charge is not skipped here: one item per charge comes from Usage.ChargeDodged, whichever read answered.
+-- A listed charge shows as src=<verdict>+listed on the dodge line.
+-- [SHy-DODGE] t= <hero> charge-skip item= target= why=dodged (at most every 3s per item).
+function Usage.ChargeThreat(item, target)
+	if DodgeChosenThisThink(target) then
+		return nil
+	end
+	local ok, breaker, eta, verdict = pcall(Fu.IncomingCharge, target)
+	if not ok then
+		LogDodgeError("charge", breaker)
+		return nil
+	end
+	if breaker == nil or eta == nil then
+		return nil
+	end
+	if Usage.ChargeDodged(target) then
+		pcall(Usage.LogChargeSkip, item, target, "dodged")
+		return nil
+	end
+	local window = Fu.DodgeRules.Window(eta, DodgeCastPoint(item))
+	if window == "late" then
+		pcall(LogDodgeTooLate, item, target, "spirit_breaker_charge_of_darkness", eta, verdict)
+		return nil
+	end
+	if window ~= "now" then
+		return nil
+	end
+	local okAbility, ability = pcall(breaker.GetAbilityByName, breaker, "spirit_breaker_charge_of_darkness")
+	local src = verdict
+	if Fu.IsChargeInTrackingProjectiles(target) then
+		src = tostring(verdict) .. "+listed"
+	end
+	return breaker, okAbility and ability or nil, { kind = "charge", tti = eta, src = src }
+end
+-- Did an item answer a Spirit Breaker charge at `target` within IncomingChargeRules.DODGED_HOLD? (stamped by LogDodge)
+function Usage.ChargeDodged(target)
+	local stamps = bot._chargeDodgedAt
+	return stamps ~= nil and Fu.IncomingChargeRules.DodgedRecently(stamps[Usage.ChargeDodgeKey(target)], DotaTime())
+end
+-- The stamp's key: the player ID, else the unit name (as Fu.IncomingCharge keys its state), not the handle.
+function Usage.ChargeDodgeKey(target)
+	local okId, playerId = pcall(target.GetPlayerID, target)
+	if okId and playerId ~= nil and playerId >= 0 then
+		return playerId
+	end
+	return target:GetUnitName()
+end
+function Usage.LogChargeSkip(item, target, why)
+	local itemName = item:GetName()
+	local now = DotaTime()
+	bot._chargeSkipLogAt = bot._chargeSkipLogAt or {}
+	if now < (bot._chargeSkipLogAt[itemName] or -99) then
+		return
+	end
+	bot._chargeSkipLogAt[itemName] = now + 3
+	print(
+		string.format(
+			"[SHy-DODGE] t=%.0f %s charge-skip item=%s target=%s why=%s",
+			now,
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			(string.gsub(itemName, "^item_", "")),
+			target == bot and "self" or (string.gsub(target:GetUnitName(), "npc_dota_hero_", "")),
+			why
+		)
+	)
 end
 function Usage.WatchDodgeResults()
 	local pending = bot._dodgePending
@@ -2671,6 +2869,14 @@ Usage.ConsiderItemDesire["item_black_king_bar"] = function(item)
 		if threat ~= nil then
 			pcall(Usage.LogDodge, item, bot, threat.spec.why, threat.projectile, nil, nil, timing)
 			castReason = "防御弹道"
+			return BOT_ACTION_DESIRE_HIGH, bot, castType, castReason
+		end
+		-- #343: Spirit Breaker's charge about to land: the charge does not pierce debuff immunity (datafeed hero 71,
+		-- spirit_breaker_charge_of_darkness immunity 4), so BKB keeps the bash's stun off.
+		local breaker, chargeAbility, chargeTiming = Usage.ChargeThreat(item, bot)
+		if breaker ~= nil then
+			pcall(Usage.LogDodge, item, bot, "charge", nil, breaker, chargeAbility, chargeTiming)
+			castReason = "防御冲锋"
 			return BOT_ACTION_DESIRE_HIGH, bot, castType, castReason
 		end
 	end
@@ -2775,7 +2981,304 @@ function Usage.LogBlinkInitiate(what, wait, allyCount, enemyCount, stronger)
 		)
 	)
 end
+-- Blink escape before the hits, retreat-home and travel blinks (#414); the pure rules are in blink_rules.lua.
+Usage.BlinkRules = require(GetScriptDirectory() .. "/lib/systems/blink_rules")
+Usage.BLINK_ITEMS = {
+	item_blink = true,
+	item_overwhelming_blink = true,
+	item_swift_blink = true,
+	item_arcane_blink = true,
+}
+-- Seconds since an enemy hero damaged the bot when within the Blink damage lock (3s, datafeed item_id=1
+-- blink_damage_cooldown), else nil. Roshan's damage also locks Blink; WasRecentlyDamagedByAnyHero does not see it
+-- (unverified whether Blink then shows the lock as its cooldown).
+function Usage.BlinkDamagedSecs()
+	if not bot:WasRecentlyDamagedByAnyHero(Usage.BlinkRules.DAMAGE_LOCK) then
+		return nil
+	end
+	local ok, secs = pcall(bot.TimeSinceDamagedByAnyHero, bot)
+	if not ok or type(secs) ~= "number" or secs < 0 or secs > Usage.BlinkRules.DAMAGE_LOCK then
+		return 0
+	end
+	return secs
+end
+-- Where the escape goes: our Ancient while far from home (as the old retreat branch), the fountain near it.
+function Usage.BlinkHome()
+	if bot:DistanceFromFountain() > 2500 then
+		return GetAncient(GetTeam()):GetLocation()
+	end
+	return Fu.GetTeamFountain()
+end
+-- The retreat mode republishes its final desire every think (mode_retreat_generic.lua bot._retreatFinalDesire), so
+-- a 0.98 that loses to the attack mode is gone on the next think. Latch it when seen at 0.9 or more; called first in
+-- ItemUsageThink (before the gates that skip a frame while casting) and by BlinkEscapeState.
+function Usage.BlinkSampleWantOut()
+	local last = bot._retreatFinalDesire
+	if
+		last ~= nil
+		and last.d ~= nil
+		and last.d >= Usage.BlinkRules.ESCAPE_DESIRE
+		and DotaTime() - (last.t or -999) <= 0.5
+	then
+		local latch = bot._blinkWantOut
+		if latch == nil then
+			latch = {}
+			bot._blinkWantOut = latch
+		end
+		latch.d, latch.t = last.d, last.t
+	end
+end
+-- What the escape rule reads (BlinkRules.EscapeWhy) and the visible enemy heroes within the Blink range
+-- ({ x =, y = }), or nil when no retreat signal is on (the cheap reads first: this runs in the item think).
+-- Signals: the latched retreat desire of 0.9+ (up to 1s old), the outnumbered leave hold (bot._outnumberedLeaveUntil,
+-- nil where the retreat rule has none), the active retreat mode, and a live retreat desire that goes home.
+function Usage.BlinkEscapeState()
+	local Rules = Usage.BlinkRules
+	local now = DotaTime()
+	Usage.BlinkSampleWantOut()
+	local last = bot._retreatFinalDesire
+	local liveDesire = nil
+	if last ~= nil and last.d ~= nil and now - (last.t or -999) <= Rules.MAX_AGE then
+		liveDesire = last.d
+	end
+	local latch = bot._blinkWantOut
+	local desire, age = nil, nil
+	if latch ~= nil then
+		desire, age = latch.d, now - latch.t
+	end
+	local wantOut = desire ~= nil and age <= Rules.MAX_AGE
+	local leaveHold = now < (bot._outnumberedLeaveUntil or -1)
+	local retreating = Fu.IsRetreating(bot)
+	local activeDesire = bot:GetActiveModeDesire()
+	local signal = leaveHold or retreating or wantOut or Rules.GoingHome(false, liveDesire, activeDesire)
+	if not signal then
+		return nil
+	end
+	local here = bot:GetLocation()
+	local points, closing = {}, {}
+	for _, enemy in pairs(bot:GetNearbyHeroes(Rules.ENEMY_RADIUS, true, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+			local loc = enemy:GetLocation()
+			local nextLoc = enemy:GetExtrapolatedLocation(0.5)
+			points[#points + 1] = { x = loc.x, y = loc.y }
+			closing[#closing + 1] = {
+				d = GetUnitToLocationDistance(bot, loc),
+				dNext = nextLoc ~= nil and GetUnitToLocationDistance(bot, nextLoc) or nil,
+			}
+		end
+	end
+	return {
+		desire = desire,
+		desireAge = age,
+		liveDesire = liveDesire,
+		activeDesire = activeDesire,
+		leaveHold = leaveHold,
+		retreating = retreating,
+		enemies = #points,
+		closing = Rules.Closing(closing),
+		hp = Fu.GetHP(bot),
+		fountainDist = bot:DistanceFromFountain(),
+		x = here.x,
+		y = here.y,
+	},
+		points
+end
+-- [SHy-ITEM] blink-escape / blink-escape-skip / blink-travel, at most once a second per kind, and a skip line only
+-- when its reason changes or every 3s.
+function Usage.LogBlink(kind, key, text)
+	local now = DotaTime()
+	bot._blinkEscLog = bot._blinkEscLog or {}
+	local entry = bot._blinkEscLog[kind]
+	if entry ~= nil and now < entry.at + 1 then
+		return
+	end
+	if entry ~= nil and kind == "skip" and key == entry.key and now < entry.at + 3 then
+		return
+	end
+	bot._blinkEscLog[kind] = { at = now, key = key }
+	pcall(
+		print,
+		string.format("[SHy-ITEM] t=%.0f %s %s", now, (string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")), text)
+	)
+end
+function Usage.LogBlinkSkip(skip, escapeWhy, secs, s)
+	Usage.LogBlink(
+		"skip",
+		skip .. escapeWhy,
+		string.format(
+			"blink-escape-skip why=%s for=%s secs=%.1f hp=%.2f enemies=%d mode=%d fountainDist=%d",
+			skip,
+			escapeWhy,
+			secs or 0,
+			s.hp,
+			s.enemies,
+			bot:GetActiveMode() or -1,
+			math.floor(s.fountainDist)
+		)
+	)
+end
+-- A wanted escape Blink that can't go out (dispatcher: item not ready; the consider: rooted). Evaluated at most
+-- twice a second per bot.
+function Usage.BlinkSkipCheck(item, rooted)
+	local now = DotaTime()
+	if now < (bot._blinkSkipCheckAt or -1) then
+		return
+	end
+	bot._blinkSkipCheckAt = now + 0.5
+	local s = Usage.BlinkEscapeState()
+	if s == nil then
+		return
+	end
+	local why = Usage.BlinkRules.EscapeWhy(s)
+	if why == nil then
+		return
+	end
+	local cooldown = item ~= nil and not item:IsNull() and item:GetCooldownTimeRemaining() or 0
+	local skip, secs = Usage.BlinkRules.SkipWhy({
+		rooted = rooted,
+		leashed = bot:HasModifier("modifier_slark_pounce_leash"),
+		damagedSecs = Usage.BlinkDamagedSecs(),
+		cooldown = type(cooldown) == "number" and cooldown or 0,
+	})
+	Usage.LogBlinkSkip(skip or "not-ready", why, secs, s)
+end
+-- The escape (#414): out before the hits when the retreat rule wants out and enemy heroes close in, even while
+-- another mode is active (live game 7132d75, t=1696-1705: Bex at full HP, retreat desire 0.98, attack mode active,
+-- no Blink, hit from t=1709 when the damage lock held it), and home when hurt and alone (t=1716: 3% HP, no enemy in
+-- sight, 4751 from the fountain, walked). Returns desire, location.
+function Usage.BlinkEscape(castRange)
+	local Rules = Usage.BlinkRules
+	local s, points = Usage.BlinkEscapeState()
+	if s == nil then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local why = Rules.EscapeWhy(s)
+	if why == nil then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local skip, secs = Rules.SkipWhy({
+		leashed = bot:HasModifier("modifier_slark_pounce_leash"),
+		damagedSecs = Usage.BlinkDamagedSecs(),
+	})
+	if skip ~= nil then
+		Usage.LogBlinkSkip(skip, why, secs, s)
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local home = Usage.BlinkHome()
+	local z = bot:GetLocation().z
+	local x, y, angle, range = Rules.EscapePoint(s.x, s.y, home.x, home.y, castRange - 1, points, function(px, py)
+		return IsLocationPassable(Vector(px, py, z))
+	end)
+	if x == nil then
+		Usage.LogBlinkSkip("not-safe-point", why, 0, s)
+		return BOT_ACTION_DESIRE_NONE
+	end
+	Usage.LogBlink(
+		"escape",
+		why,
+		string.format(
+			"blink-escape cast=yes why=%s hp=%.2f enemies=%d mode=%d desire=%.2f age=%.1f point=%d,%d angle=%d range=%d fountainDist=%d",
+			why,
+			s.hp,
+			s.enemies,
+			bot:GetActiveMode() or -1,
+			s.desire or -1,
+			s.desireAge ~= nil and math.min(s.desireAge, 99) or -1,
+			math.floor(x),
+			math.floor(y),
+			angle,
+			range,
+			math.floor(s.fountainDist)
+		)
+	)
+	return BOT_ACTION_DESIRE_HIGH, Vector(x, y, z)
+end
+-- The farthest of our T3 towers from our Ancient, kept once all three were read (the base ring), or nil.
+function Usage.BlinkRingDist()
+	if Usage._blinkRingDist ~= nil then
+		return Usage._blinkRingDist
+	end
+	local ancient = GetAncient(GetTeam())
+	if ancient == nil then
+		return nil
+	end
+	local best, count = nil, 0
+	for _, towerId in ipairs({ TOWER_TOP_3, TOWER_MID_3, TOWER_BOT_3 }) do
+		local tower = GetTower(GetTeam(), towerId)
+		if tower ~= nil and not tower:IsNull() and tower:IsAlive() then
+			local dist = GetUnitToUnitDistance(tower, ancient)
+			best = math.max(best or 0, dist)
+			count = count + 1
+		end
+	end
+	if count == 3 then
+		Usage._blinkRingDist = best
+	end
+	return best
+end
+-- The travel blink (#414, maintainer: "it is safe to blink when bots are in safe zone like high ground"): walking
+-- home inside our base with no enemy hero seen near for 5s, blink toward the fountain so the 15s cooldown is back
+-- before the next fight. Never outside the base. Returns desire, location.
+function Usage.BlinkTravel(castRange)
+	local Rules = Usage.BlinkRules
+	local now = DotaTime()
+	if now < (bot._blinkTravelAt or -999) + Rules.COOLDOWN then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local fountainDist = bot:DistanceFromFountain()
+	if fountainDist <= Rules.FOUNTAIN_MIN + Rules.TRAVEL_MIN_SAVED then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	-- Going home: the retreat mode is active (or its live desire leads the active mode's), and moving toward the
+	-- fountain.
+	local last = bot._retreatFinalDesire
+	local liveDesire = last ~= nil and now - (last.t or -999) <= Rules.MAX_AGE and last.d or nil
+	if not Rules.GoingHome(Fu.IsRetreating(bot), liveDesire, bot:GetActiveModeDesire()) then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local hp, mp = Fu.GetHP(bot), Fu.GetMP(bot)
+	local here = bot:GetLocation()
+	local fountain = Fu.GetTeamFountain()
+	local velocity = bot:GetVelocity()
+	local heading = velocity ~= nil and Rules.Heading(here.x, here.y, velocity.x, velocity.y, fountain.x, fountain.y)
+	local ancient = GetAncient(GetTeam())
+	local ancientDist = ancient ~= nil and GetUnitToUnitDistance(bot, ancient) or 99999
+	local ring = Usage.BlinkRingDist()
+	local inBase = Rules.InBase(ancientDist, ring)
+	if not inBase or not heading then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local seen = Fu.GetLastSeenEnemiesNearLoc(here, Rules.TRAVEL_SEEN_RADIUS) or {}
+	local dist = Rules.TravelDistance(fountainDist, castRange - 1)
+	local ok = Rules.Travel({ inBase = inBase, headingHome = heading, seenNear = #seen, saved = dist })
+	if not ok then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local point = Fu.GetLocationTowardDistanceLocation(bot, fountain, dist)
+	if not IsLocationPassable(point) then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	bot._blinkTravelAt = now
+	Usage.LogBlink(
+		"travel",
+		"travel",
+		string.format(
+			"blink-travel dist=%d saved=%d fountainDist=%d ancientDist=%d ring=%d hp=%.2f mp=%.2f",
+			math.floor(dist),
+			math.floor(dist),
+			math.floor(fountainDist),
+			math.floor(ancientDist),
+			math.floor(ring or -1),
+			hp,
+			mp
+		)
+	)
+	return BOT_ACTION_DESIRE_HIGH, point
+end
 Usage.ConsiderItemDesire["item_blink"] = function(item)
+	-- detail=blink.* (#52, game 129: Bex 316 ms per 5 min, the dearest item rule): the time of each step, up to the
+	-- step that returns. Timing only.
+	local perfAt = PerfParts.Clock()
 	local castRange = 1200
 	if item:GetName() == "item_arcane_blink" then
 		castRange = 1400
@@ -2803,6 +3306,9 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 	end
 	local heroName = bot:GetUnitName()
 	if bot:IsRooted() or bot:HasModifier("modifier_nyx_assassin_vendetta") then
+		if bot:IsRooted() then
+			Usage.BlinkSkipCheck(item, true)
+		end
 		return BOT_ACTION_DESIRE_NONE
 	end
 	if Fu.IsStuck(bot) then
@@ -2836,7 +3342,19 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 			return BOT_ACTION_DESIRE_HIGH, blinkLocation, "ground", nil
 		end
 	end
+	perfAt = PerfParts.DetailSince("blink.retreat", perfAt)
 	attackingAllies = bot:GetNearbyHeroes(1600, false, BOT_MODE_ATTACK)
+	-- (#414) The escape before the hits and the retreat-home blink (any active mode), then the travel blink in base.
+	if not brewHold and not Fu.IsRealInvisible(bot) then
+		local escapeDesire, escapeLocation = Usage.BlinkEscape(castRange)
+		if escapeDesire > 0 then
+			return escapeDesire, escapeLocation, "ground", nil
+		end
+		local travelDesire, travelLocation = Usage.BlinkTravel(castRange)
+		if travelDesire > 0 then
+			return travelDesire, travelLocation, "ground", nil
+		end
+	end
 	if
 		#attackingAllies <= 1
 		and (botTarget == nil or not botTarget:IsHero())
@@ -2872,6 +3390,7 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 			end
 		end
 	end
+	perfAt = PerfParts.DetailSince("blink.farm", perfAt)
 	-- (#134) A dangerous skillshot about to hit: Blink to the side of its line (a Blink toward base can stay on the
 	-- line, the shot usually flies that way), on the side of our base, plus the part of the way home along it.
 	do
@@ -2902,6 +3421,7 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 			return BOT_ACTION_DESIRE_HIGH, retreatLocation, "ground", nil
 		end
 	end
+	perfAt = PerfParts.DetailSince("blink.dodge", perfAt)
 	if Fu.IsGoingOnSomeone(bot) then
 		if
 			bot.shouldBlink ~= nil
@@ -2951,7 +3471,12 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 					end
 				end
 			end
-			if #alliesNearTarget >= enemyCountNearTarget and weAreStronger then
+			-- A hero file may veto the initiate (bot._blinkInitiateGate, #406 Bex: only with the Mass up and its gate open).
+			if
+				#alliesNearTarget >= enemyCountNearTarget
+				and weAreStronger
+				and (bot._blinkInitiateGate == nil or bot._blinkInitiateGate(botTarget))
+			then
 				local blinkDistance = Min(castRange, GetUnitToUnitDistance(bot, botTarget))
 				local blinkLocation = Fu.GetUnitTowardDistanceLocation(bot, botTarget, blinkDistance)
 					+ RandomVector(150)
@@ -2974,6 +3499,7 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 			end
 		end
 	end
+	PerfParts.DetailSince("blink.initiate", perfAt)
 	return BOT_ACTION_DESIRE_NONE
 end
 Usage.ConsiderItemDesire["item_overwhelming_blink"] = function(item)
@@ -3397,6 +3923,16 @@ Usage.ConsiderItemDesire["item_cyclone"] = function(item)
 			pcall(Usage.LogDodge, item, bot, threat.spec.why, threat.projectile, nil, nil, timing)
 			hEffectTarget = bot
 			castReason = "防御弹道:" .. Fu.Chat.GetNormName(hEffectTarget)
+			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
+		end
+		-- #343: Spirit Breaker's charge about to land: the self-cyclone is invulnerable when he arrives. One sample
+		-- (game 104 t=1295, on the projectile path above): the charge ended at the cyclone (his charge-end-read
+		-- took=0.7 targetDist=192, targetState=invulnerable) and the bash missed (result hit=false).
+		local breaker, chargeAbility, chargeTiming = Usage.ChargeThreat(item, bot)
+		if breaker ~= nil then
+			pcall(Usage.LogDodge, item, bot, "charge", nil, breaker, chargeAbility, chargeTiming)
+			hEffectTarget = bot
+			castReason = "防御冲锋:" .. Fu.Chat.GetNormName(hEffectTarget)
 			return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 		end
 	end
@@ -4796,6 +5332,46 @@ Usage.ConsiderItemDesire["item_invis_sword"] = function(item)
 	end
 	return BOT_ACTION_DESIRE_NONE
 end
+-- Lotus Orb's dispel on an ally: rooted, silenced or disarmed by an enemy, with an enemy hero near (a debuff with no
+-- enemy around is not worth the Lotus). A state the hero put on himself is not dispelled: Largo is disarmed for as long as
+-- Amphibian Rhapsody plays (game files: "He is disarmed"; live game 5282e6b 59:00: Lotus on himself, no enemy near),
+-- Mask of Madness silences its user, Fate's Edict disarms. Returns why (root / silence / disarm) or nil, and logs
+-- [SHy-ITEM] lotus-dispel once per cast.
+Usage.LOTUS_DISPEL_ENEMY_RADIUS = 1600
+function Usage.LotusDispelWhy(ally)
+	local why = nil
+	if ally:IsRooted() then
+		why = "root"
+	elseif ally:IsSilenced() and not ally:HasModifier("modifier_item_mask_of_madness_berserk") then
+		why = "silence"
+	elseif
+		ally:IsDisarmed()
+		and not ally:HasModifier("modifier_oracle_fates_edict")
+		and not ally:HasModifier("modifier_largo_amphibian_rhapsody_self")
+	then
+		why = "disarm"
+	end
+	if why == nil then
+		return nil
+	end
+	local enemies = Fu.GetNearbyHeroes(ally, Usage.LOTUS_DISPEL_ENEMY_RADIUS, true, BOT_MODE_NONE)
+	if enemies == nil or #enemies == 0 then
+		return nil
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-ITEM] t=%.0f %s lotus-dispel on=%s why=%s enemies=%d hp=%.2f",
+			DotaTime(),
+			(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+			(string.gsub(ally:GetUnitName(), "npc_dota_hero_", "")),
+			why,
+			#enemies,
+			Fu.GetHP(ally)
+		)
+	)
+	return why
+end
 Usage.ConsiderItemDesire["item_lotus_orb"] = function(item)
 	local castRange = 1000 + castRangeBonus
 	local castType = "unit"
@@ -4821,11 +5397,7 @@ Usage.ConsiderItemDesire["item_lotus_orb"] = function(item)
 				castReason = "反弹弹道"
 				return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 			end
-			if
-				ally:IsRooted()
-				or ally:IsSilenced() and not ally:HasModifier("modifier_item_mask_of_madness_berserk")
-				or ally:IsDisarmed() and not ally:HasModifier("modifier_oracle_fates_edict")
-			then
+			if Usage.LotusDispelWhy(ally) ~= nil then
 				hEffectTarget = ally
 				castReason = "驱散队友:" .. Fu.Chat.GetNormName(hEffectTarget)
 				return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
@@ -5855,6 +6427,15 @@ Usage.ConsiderItemDesire["item_sphere"] = function(item)
 			if projectile == nil then
 				caster, ability = Fu.FindWillBeCastUnitTargetSpell(ally, 1200)
 			end
+			-- #343: Spirit Breaker's charge at the ally about to land. Charge of Darkness is a unit-target spell
+			-- (datafeed hero 71, behavior unit target); that Linken's blocks it on contact is unverified (no game data).
+			if projectile == nil and caster == nil then
+				local breaker, chargeAbility, chargeTiming = Usage.ChargeThreat(item, ally)
+				if breaker ~= nil then
+					pcall(Usage.LogDodge, item, ally, "charge", nil, breaker, chargeAbility, chargeTiming)
+					return BOT_ACTION_DESIRE_HIGH, ally, castType, "帮助队友"
+				end
+			end
 			if projectile ~= nil or caster ~= nil or bot:GetHealth() < 150 then
 				if projectile ~= nil or caster ~= nil then
 					local why = projectile ~= nil and "projectile" or "will-cast"
@@ -6419,10 +7000,9 @@ function Usage.CanJuke()
 	then
 		return true
 	end
-	if
-		Fu.GetModifierTime(bot, "modifier_dazzle_shallow_grave") > 3.0
-		or Fu.GetModifierTime(bot, "modifier_oracle_false_promise_timer") > 3.0
-	then
+	-- #375: a grave that outlasts the TP channel (and its margin), on a bot that leaves under it (self-cast, or
+	-- retreating when it landed: Usage.LeavesUnderSave); the caster's own note counts (Usage.SaveBuffLeft).
+	if Usage.SaveBuffCoversTp(3.0) and Usage.LeavesUnderSave() then
 		return true
 	end
 	local enemyPlayers = GetTeamPlayers(GetOpposingTeam())
@@ -6815,6 +7395,8 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 	if
 		(bot:GetActiveMode() == BOT_MODE_SIDE_SHOP or bot:GetActiveMode() == BOT_MODE_WATCHER)
 		and DotaTime() >= (Fu.IsModeTurbo() and 10 or 20) * 60
+		-- Not a trip of Valve's watcher mode to a watcher (#111, bots/lib/systems/watcher_native.lua).
+		and not (bot._watcherNativeVisit ~= nil and bot._watcherNativeVisit.trip == "watcher")
 		and nearbyEnemyCount == 0
 		-- Was "not A or not B or not C", true almost always (game 036: 7 Tormentor TPs, 0 kills).
 		and not Fu.IsInTeamFight(bot, 1200)
@@ -6868,6 +7450,32 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 				return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 			end
 		end
+	end
+	-- Wave watch (#333): the farm mode holds a claimed enemy wave that is a long walk away (the claim chose the TP, its
+	-- spot is our tower on that lane; mode_farm_generic.lua sets it every desire of the claim).
+	if
+		activeMode == BOT_MODE_FARM
+		and nearbyEnemyCount == 0
+		and bot._waveClaimTpTo ~= nil
+		and DotaTime() - (bot._waveClaimTpAt or -999) <= 1
+		and GetUnitToLocationDistance(bot, bot._waveClaimTpTo) > 3000
+		and not Usage.JustTeleported()
+	then
+		if DotaTime() >= (bot._waveTpLogAt or -999) then
+			bot._waveTpLogAt = DotaTime() + 10
+			pcall(
+				print,
+				string.format(
+					"[SHy-TP] t=%.0f %s wave-claim-tp to=%.0f,%.0f dist=%d",
+					DotaTime(),
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					bot._waveClaimTpTo.x,
+					bot._waveClaimTpTo.y,
+					math.floor(GetUnitToLocationDistance(bot, bot._waveClaimTpTo))
+				)
+			)
+		end
+		return BOT_ACTION_DESIRE_ABSOLUTE, bot._waveClaimTpTo, castType, "wave-claim"
 	end
 	if Fu.IsDefending(bot) and modeDesire > BOT_MODE_DESIRE_LOW and nearbyEnemyCount == 0 then
 		local defendLane, towerLabel = LANE_MID, "tower_mid"
@@ -7483,6 +8091,28 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 	end
 	return BOT_ACTION_DESIRE_NONE
 end
+-- #228 TP cover (maintainer after game 177: "helper can TP to other lane if to cover ally core if enemy chase near our
+-- tower"): when the TP rule has nothing to do, a support may teleport to the TP point nearest a core of ours that one
+-- or two enemy heroes chase near our tower (bots/lib/systems/tp_cover.lua). Wrapped inside the hold / charge / no-TP
+-- wrappers below, so those still apply to it. [SHy-TP] tp-cover / tp-cover-skip / tp-cover-result.
+do
+	local tpRuleBase = Usage.ConsiderItemDesire["item_tpscroll"]
+	Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
+		local TpCover = require(GetScriptDirectory() .. "/lib/systems/tp_cover")
+		local desire, target, castType, castReason = tpRuleBase(item)
+		if desire ~= nil and desire > 0 and target ~= nil then
+			return desire, target, castType, castReason
+		end
+		if Usage.TpGatesClosed() or bot.healInBase or #bot:GetNearbyTowers(888, true) > 0 then
+			return desire, target, castType, castReason
+		end
+		local ok, landing, reason = pcall(TpCover.Consider, bot, item)
+		if ok and landing ~= nil then
+			return BOT_ACTION_DESIRE_HIGH, landing, "ground", reason
+		end
+		return desire, target, castType, castReason
+	end
+end
 -- Teleports held back (game 037, 24:09-27:28, 15-2 at our bottom lane):
 -- - base siege (3+ enemy heroes at a T3, barracks, T4 or the Ancient, kept 10s: defend.lua
 --   GetBaseSiege): no TP to a spot more than 5000 from our Ancient (Hoodwink t=1572 TP'd out of the
@@ -7557,7 +8187,7 @@ do
 			pcall(
 				print,
 				string.format(
-					"[SHy-TP] t=%.0f %s tp-hold why=%s reason=%s mode=%s enemies=%d allies=%d to=%.0f,%.0f",
+					"[SHy-TP] t=%.0f %s tp-hold why=%s reason=%s mode=%s enemies=%d allies=%d to=%.0f,%.0f alive=%s",
 					DotaTime(),
 					(string.gsub(botName, "npc_dota_hero_", "")),
 					why,
@@ -7566,9 +8196,58 @@ do
 					enemies,
 					allies,
 					target.x,
-					target.y
+					target.y,
+					-- alive= the enemy heroes alive when a base siege holds it (#405: defend.lua clears one under 3).
+					why == "base-siege"
+							and Fu.Utils.GameStates ~= nil
+							and Fu.Utils.GameStates.baseSiege ~= nil
+							and tostring(Fu.Utils.GameStates.baseSiege.alive)
+						or "-"
 				)
 			)
+		end
+		return BOT_ACTION_DESIRE_NONE
+	end
+end
+function Usage.ChargeBlocksTp(item, castReason)
+	local ok, breaker, eta, verdict = pcall(Fu.IncomingCharge, bot)
+	if not ok or breaker == nil then
+		return false
+	end
+	local okChannel, channel = pcall(item.GetChannelTime, item)
+	if not okChannel or type(channel) ~= "number" or channel <= 0 then
+		channel = nil
+	end
+	if not Fu.IncomingChargeRules.TpBlocked(eta, channel) then
+		return false
+	end
+	if DotaTime() >= (bot._tpChargeLogAt or -999) then
+		bot._tpChargeLogAt = DotaTime() + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-TP] t=%.0f %s tp-skip why=charge eta=%.1f dist=%d verdict=%s reason=%s",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				eta or -1,
+				GetUnitToUnitDistance(bot, breaker),
+				tostring(verdict),
+				tostring(castReason)
+			)
+		)
+	end
+	return true
+end
+-- #343: no TP channel that an enemy Spirit Breaker's charge lands in (Fu.IncomingCharge: his charge heading at the
+-- bot within 2500; IncomingChargeRules.TpBlocked: the ETA within the channel, 3s from the handle or the datafeed, plus
+-- 0.3s). Every TP reason goes through here (heal trip, defend, push, retreat). Before game 103 only Dark Willow had
+-- this (#203). [SHy-TP] t= <hero> tp-skip why=charge eta= dist= verdict= reason= (at most every 3s).
+do
+	local tpRuleCharge = Usage.ConsiderItemDesire["item_tpscroll"]
+	Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
+		local desire, target, castType, castReason = tpRuleCharge(item)
+		if desire == nil or desire <= 0 or not Usage.ChargeBlocksTp(item, castReason) then
+			return desire, target, castType, castReason
 		end
 		return BOT_ACTION_DESIRE_NONE
 	end
@@ -8660,7 +9339,25 @@ local function SmokeDesireRaw(item)
 		if pushLane ~= nil and #allyHeroes >= 3 and not waveAhead then
 			local tower = SmokeNextEnemyTower(pushLane)
 			local dist = tower ~= nil and GetUnitToUnitDistance(bot, tower) or 0
-			if dist > 2500 then
+			-- Only for a rotation to a lane the group is not on yet (#12, game 091; SmokeRules.PushSmokeOk).
+			local okAlong, along = pcall(GetAmountAlongLane, pushLane, bot:GetLocation())
+			local laneDist = okAlong and type(along) == "table" and along.distance or nil
+			local rotationOk = require(GetScriptDirectory() .. "/lib/systems/smoke_rules").PushSmokeOk(laneDist)
+			if dist > 2500 and not rotationOk and DotaTime() >= (bot._smokeSameLaneLogAt or -999) then
+				bot._smokeSameLaneLogAt = DotaTime() + 10
+				pcall(
+					print,
+					string.format(
+						"[SHy-ITEM] t=%.0f %s smoke-skip why=same-lane lane=%d dist=%d tower-dist=%d",
+						DotaTime(),
+						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+						pushLane,
+						math.floor(laneDist or -1),
+						math.floor(dist)
+					)
+				)
+			end
+			if dist > 2500 and rotationOk then
 				SmokeLog(string.format("push-group lane=%d tower-dist=%d", pushLane, math.floor(dist)), #allyHeroes)
 				return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 			end
@@ -8741,7 +9438,17 @@ Usage.ConsiderItemDesire["item_dust"] = function(item)
 	if dustSlot < 0 or dustSlot > 5 then
 		return BOT_ACTION_DESIRE_NONE
 	end
-	return DustDesire(item)
+	-- #486: UseDustNow (self-items gate) and the item loop both ask this rule on the same frame.
+	-- The answer cannot change within a frame, so compute the enemy scans once and reuse it.
+	local frame = GameTime()
+	if bot._dustDecideFrame == frame then
+		local cached = bot._dustDecideResult
+		return cached[1], cached[2], cached[3], cached[4]
+	end
+	local desire, target, castType, castReason = DustDesire(item)
+	bot._dustDecideFrame = frame
+	bot._dustDecideResult = { desire, target, castType, castReason }
+	return desire, target, castType, castReason
 end
 -- Every Dust use says why (#15, game 048 22:27: Radiant dusted the bottom lane with no Dire hero near; the
 -- fog-vanish, Radiance and unseen-damage uses printed nothing).
@@ -8776,7 +9483,9 @@ end
 DustDesire = function(item)
 	local radius = 1050
 	bot._invisCapable = bot._invisCapable or {}
-	for _, enemy in pairs(Fu.GetEnemiesNearLoc(bot:GetLocation(), 1600) or {}) do
+	-- #486: both loops below used to fetch the same 1600-unit enemy list separately.
+	local nearbyEnemies = Fu.GetEnemiesNearLoc(bot:GetLocation(), 1600) or {}
+	for _, enemy in pairs(nearbyEnemies) do
 		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
 			local playerId = enemy:GetPlayerID()
 			if bot._invisCapable[playerId] ~= true and Fu.HasInvisibilityOrItem(enemy) then
@@ -8791,7 +9500,7 @@ DustDesire = function(item)
 	do
 		local now = DotaTime()
 		bot._invisSeen = bot._invisSeen or {}
-		for _, enemy in pairs(Fu.GetEnemiesNearLoc(bot:GetLocation(), 1600) or {}) do
+		for _, enemy in pairs(nearbyEnemies) do
 			if
 				Fu.IsValidHero(enemy)
 				and Fu.IsUnitWillGoInvisible(enemy)
@@ -10356,7 +11065,7 @@ end
 -- (values, 7.42 sources) are in bots/lib/systems/glyph_rules.lua. Our own charge count is only valid because of this
 -- guard (no one else on the team casts).
 -- lastAt: our last Glyph per building name; allyLoc: our heroes' locations at the last tick (walking in or not);
--- lastHelpLog: the last glyph-skip why=no-help line per building.
+-- lastHelpLog: the last save glyph-skip line (no-help, t1-last-charge, ...) per building.
 local GlyphState =
 	{ charges = nil, towerHp = {}, pending = nil, lastWaitLog = -100, lastAt = {}, allyLoc = {}, lastHelpLog = {} }
 local GLYPH_TOWERS = {
@@ -10481,9 +11190,10 @@ local function GlyphCast(why, building, name, enemies, allies, help, tp, rule)
 	)
 end
 -- Save a dying building (#12). A repeat on the same building within 20s, or our last charge, needs one of our heroes
--- there or walking in (GlyphRules.ShouldSpendSave); else keep the charge and say so (at most every 10s per building).
+-- there or walking in (GlyphRules.ShouldSpendSave); a T1 tower never gets our last charge or a repeat; else keep the
+-- charge and say so (at most every 10s per building). tier: the tower's tier, nil for the barracks and the Ancient.
 -- true when the Glyph was cast.
-local function GlyphTrySave(kind, building, name, radius, prevLoc, now)
+local function GlyphTrySave(kind, building, name, radius, prevLoc, now, tier)
 	local enemies = GlyphEnemiesNear(building, radius)
 	local allies = GlyphAlliesFighting(building, enemies)
 	local help, tp = GlyphHelpComing(building, prevLoc)
@@ -10491,6 +11201,7 @@ local function GlyphTrySave(kind, building, name, radius, prevLoc, now)
 	local sinceSame = last ~= nil and now - last or nil
 	local ok, why, rule = GlyphRules.ShouldSpendSave({
 		kind = kind,
+		tier = tier,
 		charges = GlyphState.charges.charges,
 		sinceSame = sinceSame,
 		allies = allies,
@@ -10504,12 +11215,13 @@ local function GlyphTrySave(kind, building, name, radius, prevLoc, now)
 		GlyphState.lastHelpLog[name] = now
 		print(
 			string.format(
-				"[SHy-GLYPH] t=%.0f %s glyph-skip why=%s rule=%s tower=%s enemies=%d allies=%d help=%d tp=%d hp=%.2f team=%d charges=%d since=%s",
+				"[SHy-GLYPH] t=%.0f %s glyph-skip why=%s rule=%s tower=%s tier=%s enemies=%d allies=%d help=%d tp=%d hp=%.2f team=%d charges=%d since=%s",
 				now,
 				string.gsub(botName, "npc_dota_hero_", ""),
 				why,
 				rule or "none",
 				name,
+				tier ~= nil and tostring(tier) or "-",
 				#enemies,
 				allies,
 				help,
@@ -10524,17 +11236,32 @@ local function GlyphTrySave(kind, building, name, radius, prevLoc, now)
 	return false
 end
 local function UseGlyphIfNeeded()
-	if
-		DotaTime() < 60
-		or bot ~= GetTeamMember(1)
-		or not GetTeamMember(2):IsBot()
-		or not GetTeamMember(3):IsBot()
-		or not GetTeamMember(4):IsBot()
-		or not GetTeamMember(5):IsBot()
-	then
+	-- The team's first bot decides, also on a team with a human (maintainer, 2026-11-30: "allow bots to use glyph
+	-- even with human team"; #303). Before, a human anywhere in the team meant no bot ever cast it. A Glyph the human
+	-- casts shows in GetGlyphCooldown, and GlyphRules.Sync below takes that charge off our count.
+	if DotaTime() < 60 or bot ~= Fu.GetFirstBotInTeam() then
 		return
 	end
 	local now = DotaTime()
+	if GlyphState.casterLogged == nil then
+		GlyphState.casterLogged = true
+		local humans = 0
+		for i = 1, 5 do
+			local member = GetTeamMember(i)
+			if member ~= nil and not member:IsBot() then
+				humans = humans + 1
+			end
+		end
+		print(
+			string.format(
+				"[SHy-GLYPH] t=%.0f %s caster team=%d humans=%d",
+				now,
+				string.gsub(botName, "npc_dota_hero_", ""),
+				team,
+				humans
+			)
+		)
+	end
 	if GlyphState.charges == nil then
 		GlyphState.charges = GlyphRules.NewCharges()
 	end
@@ -10613,7 +11340,7 @@ local function UseGlyphIfNeeded()
 			)
 		then
 			local radius = (tower:GetAttackRange() or GlyphRules.TOWER_RANGE) + GlyphRules.RANGE_MARGIN
-			if GlyphTrySave("tower", tower, info.name, radius, prevLoc, now) then
+			if GlyphTrySave("tower", tower, info.name, radius, prevLoc, now, info.tier) then
 				return
 			end
 		end
@@ -10829,11 +11556,21 @@ function Usage.LogStuck()
 		-- casting/channel are always false here (the check above returns first); kept so the line is complete.
 		local activeAbility = bot:GetCurrentActiveAbility()
 		local activeName = activeAbility ~= nil and not activeAbility:IsNull() and activeAbility:GetName() or "-"
+		-- The last ability or item ordered (global_overrides.lua cast wrappers): GetCurrentActiveAbility read nil in a
+		-- use-ability stall (#203, game 101 t=1660 Dark Willow: action=6 using=true active=-).
+		local lastCast = "-"
+		local lastAbility = bot._lastCastAbility
+		if lastAbility ~= nil and bot._lastCastAt ~= nil then
+			local okName, lastName = pcall(function()
+				return lastAbility:GetName()
+			end)
+			lastCast = string.format("%s@%.1f", okName and tostring(lastName) or "?", now - bot._lastCastAt)
+		end
 		pcall(
 			print,
 			string.format(
 				"[SHy-STUCK] t=%.0f %s mode=%s/%.2f action=%s moved=%d path=%d at=%.0f,%.0f hp=%.2f enemies=%d"
-					.. " queued=%d using=%s casting=%s channel=%s active=%s%s",
+					.. " queued=%d using=%s casting=%s channel=%s active=%s last=%s%s",
 				now,
 				(string.gsub(botName, "npc_dota_hero_", "")),
 				StuckModeName(bot:GetActiveMode()),
@@ -10850,18 +11587,19 @@ function Usage.LogStuck()
 				tostring(bot:IsCastingAbility()),
 				tostring(bot:IsChanneling()),
 				activeName,
+				lastCast,
 				-- A camp stack (#229) runs inside the ward mode and stands still while it waits: say so.
 				bot._stack ~= nil and (" stack=" .. tostring(bot._stack.phase)) or ""
 			)
 		)
 	end
 end
--- An enemy tower shooting at the bot: an attack order on an allied lane creep that stands inside
--- the tower range makes the tower switch to it. Only a creep already within the bot's attack
--- range (+50) is used, so there is no walk: walking to a creep would keep the hero under the
--- tower longer and break a chase or a run. One order, then 2s before another; the mode's own
--- next order carries on (move, chase). Any HP: the order alone moves the tower's aggro, even on a
--- full-HP creep the hero cannot actually hit.
+-- An enemy tower shooting at the bot: an attack order on an allied lane creep that stands inside the tower range makes
+-- the tower switch to it. Maintainer, 2026-12-05 (PR #360): "tower deflect also works by issuing attack command to any
+-- ally creep within that tower range, even if the creep is outside hero attack range". So any of our lane creeps in
+-- the tower's reach is a candidate (siege first), at any HP and in any mode, and Usage.StopDeflectChase stops the walk
+-- to an out-of-range creep right after the order. One order, then 2s before another; the mode's own next order
+-- carries on (move, chase).
 -- Logs [SHy-AGGRO] tower-deflect, and 0.8s later one result line (Usage.WatchDeflectResult).
 local function DeathCount()
 	local ok, deaths = pcall(GetHeroDeaths, bot:GetPlayerID())
@@ -10898,74 +11636,933 @@ function Usage.WatchDeflectResult(force)
 	pcall(
 		print,
 		string.format(
-			"[SHy-AGGRO] t=%.0f %s tower-deflect result=%s after=%.1f hp=%.2f dist=%d",
+			"[SHy-AGGRO] t=%.0f %s tower-deflect result=%s after=%.1f hp=%.2f dist=%d creepDist=%d atkRange=%d inRange=%d",
 			now,
 			(string.gsub(botName, "npc_dota_hero_", "")),
 			result,
 			now - (bot._deaggroAt or now),
 			Fu.GetHP(bot),
-			math.floor(dist)
+			math.floor(dist),
+			math.floor(bot._deaggroCreepDist or 0),
+			math.floor(bot._deaggroAtkRange or 0),
+			LaneTowerRules.DeflectInRange(bot._deaggroCreepDist, bot._deaggroAtkRange) and 1 or 0
+		)
+	)
+	-- Game 108 ~22:50 Viper: result=switched but he kept attacking the T3 rim (hp 0.43→0.30). Walk fully
+	-- outside the tower zone once the ally wave is gone (0–1 creeps left in range); Usage.WalkAfterDeflect.
+	-- Not in retreat mode: the retreat mode walks out on its own, and the walk-out's early return would block the escape
+	-- items and spells (the deflect order itself still happens).
+	if result == "switched" and towerValid and Usage.DeflectWalkRetreating() then
+		Usage.EndDeflectWalk("retreat", "start", dist)
+	elseif result == "switched" and towerValid then
+		bot._deaggroWalk = {
+			tower = tower,
+			reach = reach,
+			untilAt = now + 3,
+			fromDist = dist,
+			maxDist = dist,
+			lastDist = dist,
+			startedAt = now,
+			waiting = true,
+			-- Enemy heroes already in the fight at the deflect order; a new one near is backup (DeflectBackupCount).
+			enemiesAtStart = bot._deaggroEnemies or {},
+		}
+		Usage.WalkAfterDeflect(true)
+	end
+end
+-- Player IDs of the visible enemy heroes (no illusions) within the backup radius of the bot: a list and a set.
+function Usage.DeflectEnemyIds()
+	local ids, nearest = {}, nil
+	for _, hero in pairs(Fu.GetNearbyHeroes(bot, LaneTowerRules.DEFLECT_BACKUP_RADIUS, true, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(hero) and not Fu.IsSuspiciousIllusion(hero) then
+			local ok, id = pcall(hero.GetPlayerID, hero)
+			if ok and id ~= nil then
+				ids[#ids + 1] = id
+				local heroDist = GetUnitToUnitDistance(bot, hero)
+				if nearest == nil or heroDist < nearest then
+					nearest = heroDist
+				end
+			end
+		end
+	end
+	return ids, nearest
+end
+function Usage.DeflectEnemySet()
+	local set = {}
+	for _, id in ipairs((Usage.DeflectEnemyIds())) do
+		set[id] = true
+	end
+	return set
+end
+-- Our lane creeps inside this tower's reach (its attack range + both radii), the deflect's candidates and the
+-- walk-out's tank count alike. The search is from the bot (1600, the API's limit), never from the enemy tower.
+function Usage.DeflectCreepsInTowerRange(tower)
+	local okRange, rawRange = pcall(tower.GetAttackRange, tower)
+	local towerRadius = tower:GetBoundingRadius()
+	local creeps = {}
+	for _, creep in pairs(bot:GetNearbyLaneCreeps(1600, false) or {}) do
+		if Fu.IsValid(creep) then
+			local towerReach = LaneTowerRules.Reach(okRange and rawRange or nil, towerRadius, creep:GetBoundingRadius())
+			if LaneTowerRules.DeflectCandidate(GetUnitToUnitDistance(tower, creep), towerReach) then
+				creeps[#creeps + 1] = creep
+			end
+		end
+	end
+	return creeps
+end
+-- Right after a deflect order on a creep out of the bot's attack range: stop the walk to it (the order already moved
+-- the tower's aggro, maintainer 2026-12-05), so a melee hero does not walk deeper under the tower. Once per order.
+-- Game 111: GetAttackTarget never showed the creep during that walk (stopped=0 target=none|other every time), so the
+-- cancel is by timer + creepDist vs atkRange (LaneTowerRules.DeflectStopChase), not by GetAttackTarget.
+function Usage.StopDeflectChase()
+	local creep = bot._deaggroCreep
+	if creep == nil then
+		return false
+	end
+	local now = DotaTime()
+	local elapsed = now - (bot._deaggroAt or now)
+	if elapsed < LaneTowerRules.DEFLECT_STOP_AFTER then
+		return false
+	end
+	bot._deaggroCreep = nil
+	if not bot:IsAlive() or not Fu.IsValid(creep) then
+		return false
+	end
+	local creepDist = GetUnitToUnitDistance(bot, creep)
+	local attackRange = bot:GetAttackRange()
+	local stop = LaneTowerRules.DeflectStopChase(elapsed, creepDist, attackRange)
+	-- target= is diagnostic only (game 111: usually none|other while the walk is real); stopped= follows the timer
+	-- and distance rule.
+	local okTarget, target = pcall(bot.GetAttackTarget, bot)
+	local targetName = "none"
+	if okTarget and target == creep then
+		targetName = "creep"
+	elseif okTarget and target ~= nil then
+		targetName = "other"
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-AGGRO] t=%.0f %s tower-deflect-stop stopped=%d target=%s after=%.2f creepDist=%d atkRange=%d hp=%.2f mode=%s",
+			now,
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			stop and 1 or 0,
+			targetName,
+			elapsed,
+			math.floor(creepDist),
+			math.floor(attackRange),
+			Fu.GetHP(bot),
+			StuckModeName(bot:GetActiveMode())
+		)
+	)
+	if not stop then
+		return false
+	end
+	bot:Action_ClearActions(true)
+	return true
+end
+-- Retreat mode (or Fu.IsRetreating) for the deflect walk-out's yield, as #297's Glyph walk-out reads it.
+function Usage.DeflectWalkRetreating()
+	return Fu.IsRetreating(bot) or bot:GetActiveMode() == BOT_MODE_RETREAT
+end
+-- [SHy-AGGRO] tower-deflect-walk-end why=retreat|low-hp phase=start|walk: the walk-out is not started (start) or ends
+-- (walk) so the items, Last Stand and the hero's spells run on this think (LaneTowerRules.DeflectWalkYield). Once per
+-- walk-out: the hold is gone after it.
+function Usage.EndDeflectWalk(why, phase, dist)
+	bot._deaggroWalk = nil
+	pcall(
+		print,
+		string.format(
+			"[SHy-AGGRO] t=%.0f %s tower-deflect-walk-end why=%s phase=%s dist=%d hp=%.2f mode=%s",
+			DotaTime(),
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			why,
+			phase,
+			math.floor(dist or 0),
+			Fu.GetHP(bot),
+			StuckModeName(bot:GetActiveMode())
 		)
 	)
 end
+-- After a successful tower-deflect switch: keep stepping past reach + margin + EXIT_STEP (#12 game 108).
+-- Walk only when 0–1 ally creeps remain in tower range (maintainer, 2026-12-04); while 2+ still tank,
+-- stay and hit. Game 109: fountain-offset path dipped into the tower — GlyphExitDir + dip hold.
+-- force: issue the move on the first think that starts the hold (WatchDeflectResult).
+function Usage.WalkAfterDeflect(force)
+	local walk = bot._deaggroWalk
+	if walk == nil then
+		return false
+	end
+	local now = DotaTime()
+	local tower = walk.tower
+	if not bot:IsAlive() or not Fu.IsValidBuilding(tower) or not tower:IsAlive() then
+		bot._deaggroWalk = nil
+		return false
+	end
+	local dist = GetUnitToUnitDistance(bot, tower)
+	-- In retreat mode or under 40% HP the hold ends here and returns false, so the items, Last Stand and the hero's
+	-- spells run on this think (Force Staff, Blink, BKB, salve, escape spells); the retreat mode walks out.
+	local yieldWhy = LaneTowerRules.DeflectWalkYield(Usage.DeflectWalkRetreating(), Fu.GetHP(bot))
+	if yieldWhy ~= nil then
+		Usage.EndDeflectWalk(yieldWhy, "walk", dist)
+		return false
+	end
+	local reach = walk.reach or LaneTowerRules.Reach(nil, tower:GetBoundingRadius(), bot:GetBoundingRadius())
+	-- Allied lane creeps still inside this tower's reach (same tank pool the deflect used).
+	local creeps = #Usage.DeflectCreepsInTowerRange(tower)
+	local waited = now - (walk.startedAt or now)
+	-- Enemy heroes that came within DEFLECT_BACKUP_RADIUS since the switch: walk out whatever the creep count
+	-- (maintainer, 2026-12-04: "especially when enemy backups are coming").
+	local why, backup, heroDist = nil, 0, nil
+	if walk.waiting then
+		local ids
+		ids, heroDist = Usage.DeflectEnemyIds()
+		backup = LaneTowerRules.DeflectBackupCount(walk.enemiesAtStart, ids)
+		why = LaneTowerRules.DeflectWalkWhy(creeps, waited, backup)
+	end
+	if walk.waiting and why == nil then
+		-- Wave still tanks: do not walk, keep the pending hold, allow another deflect if aggro returns.
+		walk.untilAt = math.max(walk.untilAt or now, now + 1.5)
+		if force or now - (bot._deaggroWalkLogAt or -99) >= 1 then
+			bot._deaggroWalkLogAt = now
+			pcall(
+				print,
+				string.format(
+					"[SHy-AGGRO] t=%.0f %s tower-deflect-walk skip why=creeps n=%d dist=%d reach=%d waited=%.1f hp=%.2f",
+					now,
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					creeps,
+					math.floor(dist),
+					math.floor(reach),
+					waited,
+					Fu.GetHP(bot)
+				)
+			)
+		end
+		return false
+	end
+	if walk.waiting then
+		walk.waiting = false
+		walk.untilAt = now + 3
+		walk.maxDist = dist
+		walk.lastDist = dist
+		walk.creepsAtStart = creeps
+		walk.why = why
+		if why == "backup" then
+			-- One line on the switch to walking, outside the walk line's 1s throttle.
+			pcall(
+				print,
+				string.format(
+					"[SHy-AGGRO] t=%.0f %s tower-deflect-walk why=backup heroes=%d heroDist=%d dist=%d creeps=%d waited=%.1f hp=%.2f",
+					now,
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					backup,
+					math.floor(heroDist or 0),
+					math.floor(dist),
+					creeps,
+					waited,
+					Fu.GetHP(bot)
+				)
+			)
+		end
+	end
+	local dipped = LaneTowerRules.GlyphHoldDipped(walk.lastDist or dist, dist)
+	local underPeak = LaneTowerRules.GlyphHoldDipped(walk.maxDist, dist)
+	walk.lastDist = dist
+	walk.maxDist = math.max(walk.maxDist or 0, dist)
+	if dipped then
+		walk.dips = (walk.dips or 0) + 1
+		-- A path that walks back in must not time out mid-dip while still in the zone.
+		if LaneTowerRules.InZone(dist, reach) then
+			walk.untilAt = math.max(walk.untilAt or now, now + 1.5)
+		end
+	end
+	if not LaneTowerRules.DeflectWalkHold(dist, reach, now, walk.untilAt or now, walk.maxDist) then
+		bot._deaggroWalk = nil
+		return false
+	end
+	local safe = LaneTowerRules.DeflectExitDistance(reach)
+	local radius = math.max(dist, safe)
+	if dipped or underPeak then
+		radius = math.max(dist + 300, safe)
+	end
+	-- Never aim at a fixed fountain-side point from the tower: that path crosses the tower when the bot
+	-- stands on the far side (game 109). GlyphExitDir keeps the walk from coming closer.
+	local towerLoc = tower:GetLocation()
+	local botLoc = bot:GetLocation()
+	local fountain = Fu.GetTeamFountain()
+	local dx, dy = LaneTowerRules.GlyphExitDir(
+		botLoc.x - towerLoc.x,
+		botLoc.y - towerLoc.y,
+		fountain.x - towerLoc.x,
+		fountain.y - towerLoc.y
+	)
+	local goal = Vector(towerLoc.x + dx * radius, towerLoc.y + dy * radius, botLoc.z)
+	if force or dipped or now - (bot._deaggroWalkLogAt or -99) >= 1 then
+		bot._deaggroWalkLogAt = now
+		pcall(
+			print,
+			string.format(
+				"[SHy-AGGRO] t=%.0f %s tower-deflect-walk dist=%d maxDist=%d reach=%d exit=%d dips=%d creeps=%d hp=%.2f%s%s",
+				now,
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				math.floor(dist),
+				math.floor(walk.maxDist or 0),
+				math.floor(reach),
+				math.floor(safe),
+				walk.dips or 0,
+				creeps,
+				Fu.GetHP(bot),
+				dipped and " why=dip" or "",
+				walk.why == "creeps-timeout" and " why=creeps-timeout" or ""
+			)
+		)
+	end
+	if (walk.dips or 0) >= 2 then
+		bot:Action_MoveDirectly(goal)
+	else
+		bot:Action_MoveToLocation(goal)
+	end
+	return true
+end
+-- One tower attack stream per second, after armour, minus regen. Glyph multishot (tooltip
+-- DOTA_Tooltip_ability_fountain_glyph, cited in glyph_rules.lua) adds 5 targets; it does not add extra hits on the
+-- same unit. Whether a multishot shot equals the primary hit is unverified, so this counts one full stream: the bot
+-- is treated as taking the shot, and leaves unless the target dies even sooner. nil when the attack cannot be read.
+-- One table, not six top-level locals: this file's main chunk is near Lua's limit of 200 locals (game 093:
+-- "main function has more than 200 local variables", every bot lost its ability script).
+local GlyphLeave = { KILL_WINDOW = 2 }
+function GlyphLeave.TowerDamagePerSecond(tower)
+	local okDamage, attackDamage = pcall(function()
+		return tower:GetAttackDamage()
+	end)
+	-- GetAttackSpeed is a multiplier, not hits per second (docs/BOT_API_RUNTIME.md, Attack timing).
+	-- The tower's hit rate is GetSecondsPerAttack, the same divisor push.lua uses for survive time.
+	local okInterval, interval = pcall(function()
+		return tower:GetSecondsPerAttack()
+	end)
+	if
+		not (
+			okDamage
+			and okInterval
+			and type(attackDamage) == "number"
+			and type(interval) == "number"
+			and attackDamage > 0
+			and interval > 0
+		)
+	then
+		return nil
+	end
+	local raw = attackDamage / math.max(0.5, interval)
+	local incoming = raw
+	local okIncoming, reduced = pcall(function()
+		return bot:GetActualIncomingDamage(raw, DAMAGE_TYPE_PHYSICAL)
+	end)
+	if okIncoming and type(reduced) == "number" and reduced > 0 then
+		incoming = reduced
+	end
+	local regen = 0
+	local okRegen, recovered = pcall(function()
+		return bot:GetHealthRegen()
+	end)
+	if okRegen and type(recovered) == "number" and recovered > 0 then
+		regen = recovered
+	end
+	return incoming - regen
+end
+-- GetEstimatedDamageToTarget's contents are not documented (same note as rubick.lua). Two seconds, then per second.
+function GlyphLeave.DamagePerSecond(attacker, victim)
+	local ok, dealt = pcall(function()
+		return attacker:GetEstimatedDamageToTarget(true, victim, GlyphLeave.KILL_WINDOW, DAMAGE_TYPE_ALL)
+	end)
+	if not ok or type(dealt) ~= "number" or dealt <= 0 then
+		return 0
+	end
+	return dealt / GlyphLeave.KILL_WINDOW
+end
+function GlyphLeave.UnitHealth(unit)
+	local ok, health = pcall(function()
+		return unit:GetHealth()
+	end)
+	if not ok or type(health) ~= "number" then
+		return nil
+	end
+	return health
+end
+-- A unit that itself has the Glyph is invulnerable (tooltip: structures 7s, lane creeps 3s): it does not die first.
+function GlyphLeave.TargetDiesFirst(tower, target)
+	if target:HasModifier("modifier_fountain_glyph") then
+		return false
+	end
+	-- An enemy hero within 1200 is damage the tower formula does not count. Staying to finish a creep
+	-- while that hero is there is the dive (game 092, Clinkz under the tower).
+	local enemies = Fu.GetNearbyHeroes(bot, 1200, true, BOT_MODE_NONE)
+	if enemies ~= nil and #enemies > 0 then
+		return false
+	end
+	local targetSeconds =
+		LaneTowerRules.SecondsUntilDead(GlyphLeave.UnitHealth(target), GlyphLeave.DamagePerSecond(bot, target))
+	-- A kill slower than the 2s window is not "dies first": the bot would still eat the Glyph shots.
+	if type(targetSeconds) ~= "number" or targetSeconds > GlyphLeave.KILL_WINDOW then
+		return false
+	end
+	local botSeconds =
+		LaneTowerRules.SecondsUntilDead(GlyphLeave.UnitHealth(bot), GlyphLeave.TowerDamagePerSecond(tower))
+	return LaneTowerRules.DiesFirst(targetSeconds, botSeconds)
+end
+-- The point on the tower's lane toward our base, at least `radius` from the tower (#12 game 106): the lane whose path
+-- passes within 1200 of the tower, stepped along it toward the end nearer our fountain. nil when no lane passes near
+-- (the base towers) or the lane ends first.
+function GlyphLeave.LanePoint(tower, radius)
+	local towerLoc = tower:GetLocation()
+	local lane, laneDist = nil, 1200
+	for _, candidate in ipairs({ LANE_TOP, LANE_MID, LANE_BOT }) do
+		local along = GetAmountAlongLane(candidate, towerLoc)
+		if along ~= nil and along.distance < laneDist then
+			lane, laneDist = candidate, along.distance
+		end
+	end
+	if lane == nil then
+		return nil
+	end
+	local amount = GetAmountAlongLane(lane, towerLoc).amount
+	local fountain = Fu.GetTeamFountain()
+	local function Dist(a, b)
+		return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
+	end
+	-- Our end of the lane: the side whose nearby point is nearer our fountain.
+	local lower = GetLocationAlongLane(lane, math.max(0, amount - 0.05))
+	local upper = GetLocationAlongLane(lane, math.min(1, amount + 0.05))
+	local sign = Dist(lower, fountain) <= Dist(upper, fountain) and -1 or 1
+	for step = 0.025, 0.5, 0.025 do
+		local at = amount + sign * step
+		if at < 0 or at > 1 then
+			return nil
+		end
+		local point = GetLocationAlongLane(lane, at)
+		if Dist(point, towerLoc) >= radius then
+			return point
+		end
+	end
+	return nil
+end
+-- The kind of the last goal StandOff / AwayPoint chose (lane | fountain | away), for the hold's lines.
+GlyphLeave.goalKind = nil
+-- A spot at least reach + margin + step from the tower, never closer than the bot already is
+-- (LaneTowerRules.GlyphHomeGoal): the lane point toward our base when the straight walk there never comes closer to
+-- the tower (game 106: the fountain direction led into the enemy jungle); otherwise away from the tower bent toward our
+-- fountain (a bot beyond the tower is not sent back across it, game 100 t=700-706). Straight away from the tower when
+-- that spot is not walkable.
+function GlyphLeave.StandOff(tower, reach, dist)
+	local towerLoc = tower:GetLocation()
+	local botLoc = bot:GetLocation()
+	local radius = math.max(dist, reach + LaneTowerRules.EXIT_MARGIN + LaneTowerRules.EXIT_STEP)
+	local lanePoint = GlyphLeave.LanePoint(tower, radius)
+	local fountain = Fu.GetTeamFountain()
+	local gx, gy, kind = LaneTowerRules.GlyphHomeGoal(
+		botLoc.x - towerLoc.x,
+		botLoc.y - towerLoc.y,
+		lanePoint ~= nil and lanePoint.x - towerLoc.x or nil,
+		lanePoint ~= nil and lanePoint.y - towerLoc.y or nil,
+		fountain.x - towerLoc.x,
+		fountain.y - towerLoc.y,
+		radius
+	)
+	local goal = Vector(towerLoc.x + gx, towerLoc.y + gy, botLoc.z)
+	if not IsLocationPassable(goal) then
+		local ax, ay = LaneTowerRules.GlyphExitDir(botLoc.x - towerLoc.x, botLoc.y - towerLoc.y, 0, 0)
+		goal = Vector(towerLoc.x + ax * radius, towerLoc.y + ay * radius, botLoc.z)
+		kind = "away"
+	end
+	GlyphLeave.goalKind = kind
+	return goal
+end
+-- The goal of a stalled walk-out (LaneTowerRules.GlyphHoldMove "away" and "direct"), 300 past where the bot stands
+-- and at least past the reach: the lane point toward our base when the straight walk there never comes closer to the
+-- tower (game 106 t=993: straight away led into the enemy jungle), otherwise straight away from the tower (no bend).
+function GlyphLeave.AwayPoint(tower, reach, dist)
+	local towerLoc = tower:GetLocation()
+	local botLoc = bot:GetLocation()
+	local radius = math.max(dist + 300, reach + LaneTowerRules.EXIT_MARGIN + LaneTowerRules.EXIT_STEP)
+	local lanePoint = GlyphLeave.LanePoint(tower, radius)
+	if lanePoint ~= nil then
+		local gx, gy, kind = LaneTowerRules.GlyphHomeGoal(
+			botLoc.x - towerLoc.x,
+			botLoc.y - towerLoc.y,
+			lanePoint.x - towerLoc.x,
+			lanePoint.y - towerLoc.y,
+			0,
+			0,
+			radius
+		)
+		if kind == "lane" then
+			GlyphLeave.goalKind = kind
+			return Vector(towerLoc.x + gx, towerLoc.y + gy, botLoc.z)
+		end
+	end
+	local ax, ay = LaneTowerRules.GlyphExitDir(botLoc.x - towerLoc.x, botLoc.y - towerLoc.y, 0, 0)
+	GlyphLeave.goalKind = "away"
+	return Vector(towerLoc.x + ax * radius, towerLoc.y + ay * radius, botLoc.z)
+end
+-- Seconds of Glyph left on the tower (modifier remaining when the API gives one), else the 7s structure duration.
+-- Used to stamp hold.untilAt so a lost-sight HasModifier flicker does not end the walk-out (game 108 t=1074).
+function GlyphLeave.Remaining(tower)
+	local okIdx, idx = pcall(function()
+		return tower:GetModifierByName("modifier_fountain_glyph")
+	end)
+	if okIdx and type(idx) == "number" and idx >= 0 then
+		local okDur, dur = pcall(function()
+			return tower:GetModifierRemainingDuration(idx)
+		end)
+		if okDur and type(dur) == "number" and dur >= 0 then
+			return dur
+		end
+	end
+	return LaneTowerRules.GLYPH_STRUCTURE_SECONDS
+end
+-- A stalled walk-out (LaneTowerRules.GlyphHoldStalled): the first stall walks a path straight away, from the second
+-- the bot moves straight away with no path. Line: [SHy-AGGRO] glyph-leave-repath why=stalled|push-stalled n=
+-- move=away|direct dist= reach= hp= mode=, at most once per stalled second (push-stalled: once, at the start of a
+-- walk-out after the push's own exit stalled, LaneTowerRules.GlyphHoldSeed).
+function GlyphLeave.Repath(hold, tower, dist, why)
+	local move = LaneTowerRules.GlyphHoldMove(hold.stalls)
+	if move == "away" then
+		hold.goal = GlyphLeave.AwayPoint(tower, hold.reach, dist)
+		hold.home = GlyphLeave.goalKind
+	elseif move == "direct" then
+		GlyphLeave.AwayPoint(tower, hold.reach, dist)
+		hold.home = GlyphLeave.goalKind
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-AGGRO] t=%.0f %s glyph-leave-repath why=%s n=%d move=%s home=%s dist=%d reach=%d hp=%.2f mode=%s",
+			DotaTime(),
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			why or "stalled",
+			hold.stalls or 0,
+			move,
+			tostring(hold.home),
+			math.floor(dist),
+			math.floor(hold.reach or 0),
+			Fu.GetHP(bot),
+			StuckModeName(bot:GetActiveMode())
+		)
+	)
+end
+-- why=finish stays on the kill, why=zone walks out of the reach, why=target walks off an attack into it.
+function GlyphLeave.Log(why, dist, reach)
+	local now = DotaTime()
+	if why == bot._glyphLeaveWhy and now - (bot._glyphLeaveLogAt or -99) < 3 then
+		return
+	end
+	bot._glyphLeaveWhy = why
+	bot._glyphLeaveLogAt = now
+	pcall(
+		print,
+		string.format(
+			"[SHy-AGGRO] t=%.0f %s glyph-leave why=%s mode=%s dist=%d reach=%d",
+			now,
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			why,
+			StuckModeName(bot:GetActiveMode()),
+			math.floor(dist),
+			math.floor(reach)
+		)
+	)
+end
+-- Ends the walk-out hold (bot._glyphLeaveHold). Line: [SHy-AGGRO] glyph-leave-end why=glyph-ended|fell|far|push|death
+-- held= fromDist= maxDist= backIn= (walks back inside the reach during the hold) reach= mode= (where it started)
+-- home= (the last goal's kind: lane | fountain | away). On why=death, held= runs to the hold's last live think
+-- (hold.liveAt), not to the respawn.
+function GlyphLeave.EndHold(why, dist)
+	local hold = bot._glyphLeaveHold
+	bot._glyphLeaveHold = nil
+	if hold == nil then
+		return
+	end
+	local endAt = why == "death" and hold.liveAt or DotaTime()
+	pcall(
+		print,
+		string.format(
+			"[SHy-AGGRO] t=%.0f %s glyph-leave-end why=%s held=%.1f fromDist=%d dist=%d maxDist=%d backIn=%d reach=%d mode=%s stalls=%d home=%s hp=%.2f",
+			DotaTime(),
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			why,
+			endAt - (hold.start or endAt),
+			math.floor(hold.fromDist or 0),
+			math.floor(dist or hold.lastDist or 0),
+			math.floor(hold.maxDist or 0),
+			hold.backIn or 0,
+			math.floor(hold.reach or 0),
+			tostring(hold.mode),
+			hold.stalls or 0,
+			tostring(hold.home),
+			Fu.GetHP(bot)
+		)
+	)
+end
+-- Outside push mode, walk out of a Glyphed enemy tower (#12, game 092: tower-deflect-skip why=glyph ran in attack
+-- mode and the heroes stayed; the walk-out exists only in push). Do not attack a unit standing inside that tower's
+-- reach unless that unit dies before the bot (LaneTowerRules.GlyphLeave). Runs from the item think, after the mode's
+-- Think, so the move replaces the attack. One [SHy-AGGRO] glyph-leave per entry into the reach, and not again for 3s.
+-- Push mode is left alone (its own Think walks out), except a running walk-out under 40% HP.
+function Usage.LeaveGlyphedTower()
+	-- A hold from before a death ends as why=death (game 106: Earth Spirit died at t=996 in a walk-out, and the hold
+	-- printed why=fell held=32.5 at t=1025, after his respawn). The item think does not run while the bot is dead, so
+	-- the death shows as a higher death count (GetHeroDeaths) than when the hold started.
+	if bot._glyphLeaveHold ~= nil then
+		local okDeaths, deaths = pcall(GetHeroDeaths, bot:GetPlayerID())
+		local startDeaths = bot._glyphLeaveHold.deaths
+		if okDeaths and type(deaths) == "number" and type(startDeaths) == "number" and deaths > startDeaths then
+			bot._glyphLeaveOn = nil
+			GlyphLeave.EndHold("death")
+		end
+	end
+	if bot._glyphLeaveHold ~= nil and bot:IsAlive() then
+		bot._glyphLeaveHold.liveAt = DotaTime()
+	end
+	local pushing = Fu.IsPushing(bot)
+	-- Push walks out on its own. Drop a leave started in another mode so the next one logs. Under 40% HP a walk-out
+	-- that is running keeps going (LaneTowerRules.GlyphHoldKeepInPush, game 104 t=947 Earth Spirit).
+	if pushing and (bot._glyphLeaveHold == nil or not LaneTowerRules.GlyphHoldKeepInPush(Fu.GetHP(bot))) then
+		bot._glyphLeaveOn = nil
+		GlyphLeave.EndHold("push")
+		return false
+	end
+	if not bot:IsAlive() then
+		GlyphLeave.EndHold("death")
+		return false
+	end
+	if bot:IsInvulnerable() then
+		return false
+	end
+	-- #322 (push.lua GlyphWaitThink glyph-fight) stamps the Glyph's time left while it fights under a tier 1.
+	if (bot._glyphFightUntil or -1) > DotaTime() and Fu.GetHP(bot) >= 0.5 then
+		return false
+	end
+	if bot:IsStunned() or bot:IsRooted() or bot:IsHexed() or bot:IsChanneling() then
+		return false
+	end
+	-- A walk-out that started holds for the Glyph's duration in every mode (LaneTowerRules.GlyphLeaveHold, game 100
+	-- t=703-706: farm withdraw and evasive mode walked Sniper back in): inside, the same stand-off spot; outside, the
+	-- mode acts until it walks the bot back in. Game 108 t=1074-1076: a HasModifier flicker ended the hold
+	-- (glyph-ended) while the Glyph was still up, then a new leave started closer in; and an "out" think fell through
+	-- into a why=target leave that let dist fall (968 -> 815) before glyph-leave-end.
+	local hold = bot._glyphLeaveHold
+	if hold ~= nil then
+		local tower = hold.tower
+		if tower == nil or tower:IsNull() or not tower:IsAlive() then
+			GlyphLeave.EndHold("fell")
+		else
+			local dist = GetUnitToUnitDistance(bot, tower)
+			local now = DotaTime()
+			local glyphed = tower:HasModifier("modifier_fountain_glyph")
+			if glyphed then
+				hold.untilAt = now + GlyphLeave.Remaining(tower)
+			end
+			local state = LaneTowerRules.GlyphLeaveHold(glyphed, dist, hold.reach, hold.untilAt, now)
+			-- Outside the zone the mode may act, but a dip back toward the tower takes the walk over again.
+			local resumeDip = false
+			if state == "out" and LaneTowerRules.GlyphHoldDipped(hold.maxDist, dist) then
+				state = "walk"
+				resumeDip = true
+			end
+			if state == "walk" then
+				local dipped = resumeDip or LaneTowerRules.GlyphHoldDipped(hold.lastDist or dist, dist)
+				if dipped then
+					hold.backIn = (hold.backIn or 0) + 1
+				end
+				hold.lastDist = dist
+				hold.maxDist = math.max(hold.maxDist or 0, dist)
+				GlyphLeave.Log(pushing and "push-hold" or "hold", dist, hold.reach)
+				hold.progress = hold.progress or {}
+				local stalled = LaneTowerRules.GlyphHoldStalled(hold.progress, dist, now)
+				if stalled or dipped then
+					hold.stalls = (hold.stalls or 0) + 1
+					GlyphLeave.Repath(hold, tower, dist, dipped and "dip" or "stalled")
+				end
+				if LaneTowerRules.GlyphHoldMove(hold.stalls) == "direct" then
+					bot:Action_MoveDirectly(GlyphLeave.AwayPoint(tower, hold.reach, dist))
+				else
+					bot:Action_MoveToLocation(hold.goal)
+				end
+				return true
+			elseif state == "out" then
+				hold.lastDist = dist
+				hold.maxDist = math.max(hold.maxDist or 0, dist)
+				hold.progress = nil
+				-- Do not fall through into a new leave decision: that restarted DW closer in (game 108).
+				if pushing then
+					bot._glyphLeaveOn = nil
+				end
+				return false
+			else
+				GlyphLeave.EndHold(dist > LaneTowerRules.GLYPH_HOLD_FAR and "far" or "glyph-ended", dist)
+			end
+		end
+	end
+	if pushing then
+		-- The kept walk-out is out of the reach or over: push's own Think acts from here. A kept hold stays (for a
+		-- walk back in) until HP is 0.4 or more, when the check at the top ends it.
+		bot._glyphLeaveOn = nil
+		return false
+	end
+	local towers = {}
+	for _, tower in pairs(bot:GetNearbyTowers(1200, true) or {}) do
+		if Fu.IsValidBuilding(tower) and tower:IsAlive() and tower:HasModifier("modifier_fountain_glyph") then
+			local okRange, rawRange = pcall(function()
+				return tower:GetAttackRange()
+			end)
+			local reach =
+				LaneTowerRules.Reach(okRange and rawRange or nil, tower:GetBoundingRadius(), bot:GetBoundingRadius())
+			towers[#towers + 1] = {
+				tower = tower,
+				reach = reach,
+				dist = GetUnitToUnitDistance(bot, tower),
+			}
+		end
+	end
+	if #towers == 0 then
+		bot._glyphLeaveOn = nil
+		return false
+	end
+	-- The attack target is the unit the shots are for. GetTarget also returns a move goal, so it
+	-- counts only inside attack range + 300.
+	local target = nil
+	local okAttack, attacking = pcall(function()
+		return bot:GetAttackTarget()
+	end)
+	if okAttack and Fu.IsValid(attacking) and attacking ~= bot then
+		target = attacking
+	end
+	if target == nil then
+		local okTarget, got = pcall(function()
+			return bot:GetTarget()
+		end)
+		if
+			okTarget
+			and Fu.IsValid(got)
+			and got ~= bot
+			and GetUnitToUnitDistance(bot, got) <= bot:GetAttackRange() + 300
+		then
+			target = got
+		end
+	end
+	local focus, botInZone, targetInReach, diesFirst = nil, false, false, false
+	local deepest = nil
+	for i = 1, #towers do
+		local info = towers[i]
+		if LaneTowerRules.InZone(info.dist, info.reach) then
+			if deepest == nil or info.dist - info.reach < deepest.dist - deepest.reach then
+				deepest = info
+			end
+		end
+	end
+	if deepest ~= nil then
+		focus = deepest
+		botInZone = true
+		if target ~= nil and GetUnitToUnitDistance(target, deepest.tower) <= deepest.reach then
+			targetInReach = true
+			diesFirst = GlyphLeave.TargetDiesFirst(deepest.tower, target)
+		end
+	elseif target ~= nil then
+		for i = 1, #towers do
+			local info = towers[i]
+			if GetUnitToUnitDistance(target, info.tower) <= info.reach then
+				focus = info
+				targetInReach = true
+				diesFirst = GlyphLeave.TargetDiesFirst(info.tower, target)
+				break
+			end
+		end
+	end
+	local decision = LaneTowerRules.GlyphLeave(false, botInZone, targetInReach, diesFirst)
+	local why = nil
+	if decision == "finish" then
+		why = "finish"
+	elseif decision == "leave" and botInZone then
+		why = "zone"
+	elseif decision == "leave" then
+		why = "target"
+	end
+	if why ~= nil and focus ~= nil then
+		GlyphLeave.Log(why, focus.dist, focus.reach)
+	end
+	if decision ~= "leave" or focus == nil then
+		bot._glyphLeaveOn = nil
+		return false
+	end
+	if focus.dist <= focus.reach then
+		bot._glyphLeaveOn = focus.tower
+	else
+		bot._glyphLeaveOn = nil
+	end
+	local goal = GlyphLeave.StandOff(focus.tower, focus.reach, focus.dist)
+	-- Every leave holds for the Glyph's duration (zone or target): a target-only leave with no hold let Sniper's
+	-- dist line stand alone (game 108 t=1076 dist=1096) while a later leave printed lower (t=1504 dist=963). The
+	-- push's Glyph wait on this tower already stalled (#87's bot._glyphWait, when that code is in the build): this
+	-- walk-out starts from its stalls, not from scratch (LaneTowerRules.GlyphHoldSeed, game 104 t=949).
+	local wait = bot._glyphWait
+	local seed = 0
+	if type(wait) == "table" and wait.tower == focus.tower then
+		seed = LaneTowerRules.GlyphHoldSeed(type(wait.exit) == "table" and wait.exit.stalled == true, wait.repaths)
+	end
+	local now = DotaTime()
+	local newHold = {
+		tower = focus.tower,
+		reach = focus.reach,
+		goal = goal,
+		start = now,
+		untilAt = now + GlyphLeave.Remaining(focus.tower),
+		fromDist = focus.dist,
+		maxDist = focus.dist,
+		lastDist = focus.dist,
+		mode = StuckModeName(bot:GetActiveMode()),
+		stalls = seed,
+		home = GlyphLeave.goalKind,
+	}
+	local okDeaths, deaths = pcall(GetHeroDeaths, bot:GetPlayerID())
+	newHold.deaths = okDeaths and type(deaths) == "number" and deaths or nil
+	bot._glyphLeaveHold = newHold
+	if seed > 0 then
+		GlyphLeave.Repath(newHold, focus.tower, focus.dist, "push-stalled")
+		if LaneTowerRules.GlyphHoldMove(seed) == "direct" then
+			bot:Action_MoveDirectly(GlyphLeave.AwayPoint(focus.tower, focus.reach, focus.dist))
+			return true
+		end
+		goal = newHold.goal
+	end
+	bot:Action_MoveToLocation(goal)
+	return true
+end
 function Usage.DeflectTowerAggro()
 	local now = DotaTime()
-	if not bot:IsAlive() or bot:IsInvulnerable() or now < (bot._deaggroAt or -99) + 2 then
-		return false
-	end
-	-- The laning mode is walking the bot out of the tower's range (#71 tower-exit): an attack order would stop it.
-	if bot._towerExitUntil ~= nil and now < bot._towerExitUntil then
-		return false
-	end
-	-- Walk out instead (game 034, 26:47-26:59: Phoenix kept getting a deflect order every 2s after
-	-- it failed, each one cancelling the push mode's step out of range; he went from 85% to 9% HP
-	-- under the tower, logged idle). No deflect below 60% HP or while retreating (the modes walk
-	-- the bot out from there), and none for 6s after one that did not move the tower's aggro.
-	if Fu.GetHP(bot) < 0.6 or bot:GetActiveMode() == BOT_MODE_RETREAT or now < (bot._deaggroFailedAt or -99) + 6 then
+	if not bot:IsAlive() or bot:IsInvulnerable() then
 		return false
 	end
 	for _, tower in pairs(bot:GetNearbyTowers(1000, true) or {}) do
 		if Fu.IsValidBuilding(tower) and tower:GetAttackTarget() == bot then
-			local reach = bot:GetAttackRange() + 50
-			local towerReach = tower:GetAttackRange() or 700
-			local best, bestScore = nil, math.huge
-			for _, creep in pairs(bot:GetNearbyLaneCreeps(reach + 200, false) or {}) do
-				if
-					Fu.IsValid(creep)
-					and GetUnitToUnitDistance(bot, creep) <= reach
-					and GetUnitToUnitDistance(tower, creep) <= towerReach
-				then
-					local score = GetUnitToUnitDistance(bot, creep)
-					if score < bestScore then
-						best, bestScore = creep, score
+			-- A Glyphed tower (#12, game 091 t=1657: Wraith King's deflect inside the bottom T2's multishot ended
+			-- still-on-me): the multishot hits 5 more targets, so moving its aggro to a creep does not take it off the
+			-- bot. Push mode walks out on its own. Outside push, Usage.LeaveGlyphedTower walks out (game 092: this
+			-- skip ran in attack mode and the heroes stayed). At most one line per 3s.
+			if tower:HasModifier("modifier_fountain_glyph") then
+				if now - (bot._deaggroGlyphLogAt or -99) >= 3 then
+					bot._deaggroGlyphLogAt = now
+					pcall(
+						print,
+						string.format(
+							"[SHy-AGGRO] t=%.0f %s tower-deflect-skip why=glyph tower=%s dist=%d hp=%.2f mode=%s",
+							now,
+							(string.gsub(botName, "npc_dota_hero_", "")),
+							(string.gsub(tower:GetUnitName(), "npc_dota_", "")),
+							GetUnitToUnitDistance(bot, tower),
+							Fu.GetHP(bot),
+							StuckModeName(bot:GetActiveMode())
+						)
+					)
+				end
+				return false
+			end
+			-- Every other case deflects (maintainer, 2026-12-05): any HP, any mode, since the order alone moves the
+			-- tower's aggro. Kept guards (LaneTowerRules.DeflectGate): 2s between orders; the laning mode's tower-exit
+			-- walk and a running post-switch walk-out are not cancelled by an attack order; and none for 6s after one
+			-- that left the tower on the bot (game 034 Phoenix, re-ordered every 2s, 85% to 9% HP).
+			local walk = bot._deaggroWalk
+			local why = LaneTowerRules.DeflectGate(
+				now,
+				bot._deaggroAt,
+				bot._deaggroFailedAt,
+				bot._towerExitUntil ~= nil and now < bot._towerExitUntil,
+				walk ~= nil and not walk.waiting and now <= (walk.untilAt or -99)
+			)
+			local creeps = nil
+			if why == nil then
+				-- Candidates: every one of our lane creeps inside the tower's reach, whatever the bot's attack range;
+				-- siege first, then lower HP, then nearer (LaneTowerRules.BetterDeflectCreep).
+				creeps = Usage.DeflectCreepsInTowerRange(tower)
+				local best, bestKind, bestHp, bestDist = nil, nil, nil, nil
+				for _, creep in ipairs(creeps) do
+					local kind = LaneTowerRules.DeflectCreepKind(creep:GetUnitName())
+					local hp = Fu.GetHP(creep)
+					local dist = GetUnitToUnitDistance(bot, creep)
+					if LaneTowerRules.BetterDeflectCreep(kind, hp, dist, bestKind, bestHp, bestDist) then
+						best, bestKind, bestHp, bestDist = creep, kind, hp, dist
 					end
 				end
-			end
-			if best ~= nil then
-				-- The previous attempt's result first, if nothing printed it yet.
-				Usage.WatchDeflectResult(true)
-				bot._deaggroAt = now
-				bot._deaggroTower = tower
-				bot._deaggroChecked = false
-				bot._deaggroDeaths = DeathCount()
-				pcall(
-					print,
-					string.format(
-						"[SHy-AGGRO] t=%.0f %s tower-deflect creepHp=%.2f dist=%d mode=%s",
-						now,
-						(string.gsub(botName, "npc_dota_hero_", "")),
-						Fu.GetHP(best),
-						GetUnitToUnitDistance(bot, best),
-						StuckModeName(bot:GetActiveMode())
+				if best ~= nil then
+					-- The previous attempt's result first, if nothing printed it yet.
+					Usage.WatchDeflectResult(true)
+					local attackRange = bot:GetAttackRange()
+					bot._deaggroAt = now
+					bot._deaggroTower = tower
+					bot._deaggroChecked = false
+					bot._deaggroDeaths = DeathCount()
+					bot._deaggroCreep = best
+					bot._deaggroCreepDist = bestDist
+					bot._deaggroAtkRange = attackRange
+					bot._deaggroEnemies = Usage.DeflectEnemySet()
+					pcall(
+						print,
+						string.format(
+							"[SHy-AGGRO] t=%.0f %s tower-deflect creepHp=%.2f dist=%d creepDist=%d atkRange=%d inRange=%d kind=%s hp=%.2f mode=%s oldGate=%s",
+							now,
+							(string.gsub(botName, "npc_dota_hero_", "")),
+							bestHp or Fu.GetHP(best),
+							math.floor(bestDist),
+							math.floor(bestDist),
+							math.floor(attackRange),
+							LaneTowerRules.DeflectInRange(bestDist, attackRange) and 1 or 0,
+							bestKind or "melee",
+							Fu.GetHP(bot),
+							StuckModeName(bot:GetActiveMode()),
+							LaneTowerRules.DeflectOldGate(Fu.GetHP(bot), bot:GetActiveMode() == BOT_MODE_RETREAT)
+						)
 					)
-				)
-				bot:Action_AttackUnit(best, true)
-				return true
+					bot:Action_AttackUnit(best, true)
+					return true
+				end
+				why = "no-creep"
 			end
+			Usage.LogDeflectSkip(tower, why, creeps)
 			return false
 		end
 	end
 	return false
+end
+-- [SHy-AGGRO] tower-deflect-skip: the tower shoots the bot and no deflect is ordered. siege= is the nearest of our siege
+-- creeps within 1600 of the bot, inside the tower's reach or not (- when none), creeps= the candidates in its reach.
+-- At most one line per 3s per bot.
+function Usage.LogDeflectSkip(tower, why, creeps)
+	local now = DotaTime()
+	if now - (bot._deaggroSkipLogAt or -99) < 3 then
+		return
+	end
+	bot._deaggroSkipLogAt = now
+	local siegeDist = nil
+	for _, creep in pairs(bot:GetNearbyLaneCreeps(1600, false) or {}) do
+		if Fu.IsValid(creep) and LaneTowerRules.DeflectCreepKind(creep:GetUnitName()) == "siege" then
+			local creepDist = GetUnitToUnitDistance(bot, creep)
+			if siegeDist == nil or creepDist < siegeDist then
+				siegeDist = creepDist
+			end
+		end
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-AGGRO] t=%.0f %s tower-deflect-skip why=%s siege=%s creeps=%d dist=%d hp=%.2f mode=%s",
+			now,
+			(string.gsub(botName, "npc_dota_hero_", "")),
+			why,
+			siegeDist ~= nil and tostring(math.floor(siegeDist)) or "-",
+			#(creeps or Usage.DeflectCreepsInTowerRange(tower)),
+			math.floor(GetUnitToUnitDistance(bot, tower)),
+			Fu.GetHP(bot),
+			StuckModeName(bot:GetActiveMode())
+		)
+	)
 end
 -- [SHy-HOMEWALK]: a healthy bot (HP 80%+, mana 40%+) closing on its fountain for 4s+ while
 -- outside it, after 10:00. Shows the mode and action behind walks home nobody asked for (game
@@ -11844,7 +13441,11 @@ local function MuteCloneChat()
 	)
 end
 function ItemUsageThink()
+	-- [SHy-PERFSUM] parts= (#52): back-to-back laps, each ended by the next PerfParts.Lap or the end of the think.
+	PerfParts.Lap("trackers")
 	local _perfT0 = nil
+	-- (#414) Latch a retreat desire of 0.9+ for the Blink escape, before any gate below can skip this frame.
+	pcall(Usage.BlinkSampleWantOut)
 	if MatchTrace.PerfEnabled and MatchTrace.PerfEnabled() and RealTime then
 		_perfT0 = RealTime()
 	end
@@ -11858,6 +13459,8 @@ function ItemUsageThink()
 	pcall(TrackCyclone)
 	-- Ability charges for every bot (the API has no ability-charge read); before any gate below.
 	pcall(ChargeTracker.Tick, bot)
+	-- The bot's own Aeon Disk buff turns on the hold of its pure damage spells (#47); before any gate below.
+	pcall(AeonHold.Track, bot)
 	local tWatch = PartStart()
 	pcall(Usage.TrackTeleportJump)
 	pcall(Usage.WatchStillUnderHit)
@@ -11868,9 +13471,56 @@ function ItemUsageThink()
 	-- [SHy-CURSE]: right-clicks on enemies under Winter's Curse (log only).
 	pcall(CurseLog.Watch, bot)
 	pcall(Usage.LogHomeWalk)
+	-- Valve's watcher mode on trial (#111): [SHy-WATCHER] native-* logs and the stalled-visit rescue. While the bot
+	-- channels in a watcher visit, no item order this frame (it would end the channel).
+	local okWatcher, watcherHold = pcall(require(GetScriptDirectory() .. "/lib/systems/watcher_native").Observe, bot)
+	-- Valve's lotus / wisdom modes on trial (#456): [SHy-LOTUS] / [SHy-WISDOM] native-* logs; nothing while it is off.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/objective_native").Observe, bot)
+	-- #228 TP cover: the result line (arrival, then RESULT_AFTER s) every think, not only with the throttled TP rule.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/tp_cover").Tick, bot)
+	-- #510 Rupture / Minefield Sign: stand still when moving costs more ([SHy-HOLDSTILL]); before the watcher return.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/hold_still").Tick, bot)
+	if okWatcher and watcherHold then
+		PartEnd("watchers", tWatch)
+		_perfDone()
+		return
+	end
 	pcall(Usage.WatchDodgeResults)
 	pcall(Usage.WatchDeflectResult)
 	PartEnd("watchers", tWatch)
+	-- Last will (#48): a bot about to die casts its self-save or a disable on the attacker, before the last-hit,
+	-- deflect and kite steps below can take the frame (bots/lib/systems/last_will.lua).
+	do
+		local okWill, willCast = pcall(require(GetScriptDirectory() .. "/lib/systems/last_will").Think, bot)
+		if not okWill and not bot._lastWillErr then
+			-- Once per bot: a broken hook would silently drop every last-will cast.
+			bot._lastWillErr = true
+			pcall(
+				print,
+				string.format("[SHy-CORNERED] t=%.0f %s last-will error=%s", DotaTime(), botName, tostring(willCast))
+			)
+		elseif okWill and willCast then
+			_perfDone()
+			return
+		end
+	end
+	PerfParts.Lap("holds")
+	-- Stop walking to an out-of-range deflect creep right after the order (#12, maintainer 2026-12-05).
+	do
+		local okStop, stopped = pcall(Usage.StopDeflectChase)
+		if okStop and stopped then
+			_perfDone()
+			return
+		end
+	end
+	-- After a successful deflect switch, keep walking out of the tower zone (#12 game 108).
+	do
+		local okWalk, walking = pcall(Usage.WalkAfterDeflect)
+		if okWalk and walking then
+			_perfDone()
+			return
+		end
+	end
 	local okQ, cleared = pcall(Usage.WatchStuckQueue)
 	if okQ and cleared then
 		return
@@ -11892,6 +13542,7 @@ function ItemUsageThink()
 		_perfDone()
 		return
 	end
+	PerfParts.Lap("self-items")
 	do
 		local okX, dropped = pcall(Usage.DropForeignItems)
 		if okX and dropped then
@@ -11913,7 +13564,24 @@ function ItemUsageThink()
 			_perfDone()
 			return
 		end
+		-- Laning and retreat stop walking into an enemy Bramble Maze (#310): bots/lib/systems/maze_avoid.lua.
+		local okM, mazeStep = pcall(function()
+			return require(GetScriptDirectory() .. "/lib/systems/maze_avoid").Step(bot)
+		end)
+		if not okM and not bot._mazeAvoidErr then
+			-- Once per bot: a broken step would silently leave every maze unavoided.
+			bot._mazeAvoidErr = true
+			pcall(
+				print,
+				string.format("[SHy-BRAMBLE] t=%.0f %s step-out-error err=%s", DotaTime(), botName, tostring(mazeStep))
+			)
+		elseif okM and mazeStep then
+			_perfDone()
+			return
+		end
 	end
+	-- glyph: Techies' M.A.D. hold and the Glyphed-tower walk-out.
+	PerfParts.Lap("glyph")
 	-- A hero script holding for a cast it just ordered (Techies' M.A.D. plant): no item order
 	-- that would replace it.
 	if BotBuild ~= nil and BotBuild.MadHoldActive ~= nil then
@@ -11922,6 +13590,14 @@ function ItemUsageThink()
 			return
 		end
 	end
+	-- A Glyphed tower outside push mode: walk out before a last hit or a deflect attack sticks under it.
+	-- The last-hit return stays above the deflect. Putting the deflect first replaced last hits for every hero.
+	local okGlyph, leaving = pcall(Usage.LeaveGlyphedTower)
+	if okGlyph and leaving then
+		_perfDone()
+		return
+	end
+	PerfParts.Lap("last-hit")
 	-- Laning last hits every frame (#71): the attack on the right frame, the wind-up release / cancel. While it owns
 	-- the hit, no kiting step, item or spell order replaces it. It lets go while an enemy tower hits the bot, so the
 	-- tower-aggro step below still runs.
@@ -11934,17 +13610,21 @@ function ItemUsageThink()
 		_perfDone()
 		return
 	end
-	-- Tower aggro: one attack order on an allied lane creep under the tower, never a walk.
+	PerfParts.Lap("tower-aggro")
+	-- Tower aggro: one attack order on an allied lane creep in the tower's range (Usage.StopDeflectChase cancels the walk
+	-- to it), or a throttled tower-deflect-skip line saying why not.
 	local okDeaggro, deaggroed = pcall(Usage.DeflectTowerAggro)
 	if okDeaggro and deaggroed then
 		return
 	end
+	PerfParts.Lap("kite")
 	-- Kiting for ranged heroes in every mode: a step away from a melee hero, lane creep or neutral hitting them, between
 	-- attacks (#72; the override attack mode kites from its own Think).
 	local okKite, kited = pcall(SpecialUnits.TryKiteInAttack, bot)
 	if okKite and kited then
 		return
 	end
+	PerfParts.Lap("logs")
 	LogHumanPing()
 	pcall(Usage.LogStuck)
 	pcall(Usage.LogModeFlip)
@@ -11984,6 +13664,7 @@ function ItemUsageThink()
 		_perfDone()
 		return
 	end
+	PerfParts.Lap("roam-hits")
 	-- Team roam's last hit (snipe, or a hunt on a creep) without a mode change (#165). No return: items below may
 	-- still replace the order, as they could while team roam ran as a mode.
 	local okLH, errLH = pcall(LastHitOverlay.Think, bot)
@@ -12134,7 +13815,18 @@ local function PickChatLine(key)
 		localizationLib = ok and loadedLib or false
 	end
 	if localizationLib and localizationLib.Get then
-		local lines = localizationLib.Get(key)
+		local lines = (localizationLib.GetAllChat or localizationLib.Get)(key)
+		-- Once per game per bot (saidGgWin / saidGgLose): which gg list the all-chat line came from.
+		print(
+			string.format(
+				"[SHy-CHAT] t=%.0f %s gg key=%s locale=%s neutral=%s",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				key,
+				tostring(localizationLib.GetLocale and localizationLib.GetLocale()),
+				tostring(lines ~= nil and lines == localizationLib.NEUTRAL_GG)
+			)
+		)
 		if lines and type(lines) == "table" and #lines > 0 then
 			return lines[RandomInt(1, #lines)]
 		end
@@ -12221,6 +13913,7 @@ function AbilityLevelUpThink()
 	end
 	Usage.AnswerPosRequest()
 	Usage.AnswerPosSwapReply()
+	Usage.SayLanguageReply()
 	if bot.lastLevelUpFrameProcessTime == nil then
 		bot.lastLevelUpFrameProcessTime = DotaTime()
 	end
@@ -12272,6 +13965,136 @@ CourierUsageThink = OHA_Guard("CourierUsageThink", CourierUsageThink)
 AbilityLevelUpThink = OHA_Guard("AbilityLevelUpThink", AbilityLevelUpThink)
 Usage.AbilityUsageThink = AbilityUsageThink
 Usage.ItemUsageThink = ItemUsageThink
+-- #375 (game 119 11:17; the 7132d75 game 69:44): a TP home under Shallow Grave / False Promise. The buff's time left is
+-- the bot's time to die (RetreatRules.SaveBuffLeft / GraveTp; durations from the game data are cited there). While it
+-- covers the TP channel + 0.5s and the bot is losing HP or low, it TPs to the fountain at once, in any mode, without
+-- the retreat TP's gates (enemies near, allies attacking, the HP-loss death check, the low-HP projectile check, retreat
+-- mode itself): they assumed the bot could die in the channel. Only a hero that cast the save on itself or was
+-- already retreating when it landed (Usage.GraveLeaving; maintainer, 2026-12-13: "huskar that is committing and being
+-- graved is the good combo"): a hero fighting under an ally's grave keeps fighting (tp-skip why=grave-fight). A stun,
+-- hex, root or own channel, the fountain within 2500, an incoming Spirit Breaker charge or a hero script's no-TP window
+-- stop it. Placed just before the throttle, so it sits outside every other TP wrapper and decides first.
+-- bot._graveTpUntil keeps retreat mode up until the channel starts (mode_retreat_generic.lua).
+-- [SHy-TP] t= <hero> tp-grave left= channel= why= ttd= hp= and
+-- [SHy-TP] t= <hero> tp-skip why=grave-fight|grave-short|grave-disabled|grave-home|grave-safe left= channel= ttd= hp=
+-- (one of them at most every 2s, only under the buff).
+function Usage.SaveBuffLeft()
+	return Fu.SaveBuffLeft(bot)
+end
+-- Does the bot leave under its buff? selfCast: its own note (Fu.NoteSaveCast) is still running; leaving: it was
+-- retreating when the buff landed (Fu.NoteSaveLanding, from retreat's desire).
+function Usage.GraveLeaving()
+	local selfCast = (bot._graveUntil or -999) > DotaTime()
+	local leaving = bot._saveLanding ~= nil and bot._saveLanding.leaving == true
+	return selfCast, leaving
+end
+function Usage.LeavesUnderSave()
+	local selfCast, leaving = Usage.GraveLeaving()
+	return selfCast or leaving
+end
+function Usage.SaveBuffCoversTp(channel)
+	local RetreatRules = require(GetScriptDirectory() .. "/lib/systems/retreat_rules")
+	return Usage.SaveBuffLeft() >= channel + RetreatRules.GRAVE_TP_MARGIN
+end
+function Usage.GraveTp(item)
+	local ChargeRules = require(GetScriptDirectory() .. "/lib/systems/charge_rules")
+	local RetreatRules = require(GetScriptDirectory() .. "/lib/systems/retreat_rules")
+	local now = DotaTime()
+	local hpNow = bot:GetHealth()
+	-- The bot's HP every 0.1s while the TP rule runs (every think in danger), so the loss rate is known when the
+	-- buff lands.
+	local samples = bot._graveHpSamples or {}
+	bot._graveHpSamples = samples
+	local last = samples[#samples]
+	if last ~= nil and now < last.t then
+		for i = #samples, 1, -1 do
+			samples[i] = nil
+		end
+		last = nil
+	end
+	if last == nil or now - last.t >= 0.1 then
+		ChargeRules.PushSample(samples, now, hpNow)
+	end
+	local left = Usage.SaveBuffLeft()
+	if left <= 0 or bot:HasModifier("modifier_teleporting") or now < (bot._noTpUntil or -999) then
+		return nil
+	end
+	local channel = 3.0
+	local okChannel, itemChannel = pcall(item.GetChannelTime, item)
+	if okChannel and type(itemChannel) == "number" and itemChannel > 0 then
+		channel = itemChannel
+	end
+	local ttd = ChargeRules.TimeToDie(hpNow, ChargeRules.LossRate(samples, now, hpNow))
+	local hp = Fu.GetHP(bot)
+	local disabled = bot:IsStunned() or bot:IsHexed() or bot:IsRooted() or bot:IsChanneling()
+	local selfCast, leaving = Usage.GraveLeaving()
+	local tp, why =
+		RetreatRules.GraveTp(left, channel, ttd, hp, bot:DistanceFromFountain(), disabled, selfCast, leaving)
+	if why == nil then
+		return nil
+	end
+	local logIt = now >= (bot._graveTpLogAt or -999)
+	if logIt then
+		bot._graveTpLogAt = now + 2
+	end
+	if not tp then
+		if logIt then
+			pcall(
+				print,
+				string.format(
+					"[SHy-TP] t=%.0f %s tp-skip why=%s left=%.1f channel=%.1f ttd=%.1f hp=%.2f",
+					now,
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					why,
+					left,
+					channel,
+					ttd,
+					hp
+				)
+			)
+		end
+		return nil
+	end
+	if Usage.ChargeBlocksTp(item, "撤退:grave") then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	if logIt then
+		pcall(
+			print,
+			string.format(
+				"[SHy-TP] t=%.0f %s tp-grave left=%.1f channel=%.1f why=%s ttd=%.1f hp=%.2f",
+				now,
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				left,
+				channel,
+				why,
+				ttd,
+				hp
+			)
+		)
+	end
+	bot._graveTpUntil = now + channel + 1
+	return BOT_ACTION_DESIRE_HIGH, Fu.GetTeamFountain(), "ground", "撤退:grave"
+end
+do
+	local tpRuleGrave = Usage.ConsiderItemDesire["item_tpscroll"]
+	if tpRuleGrave ~= nil then
+		Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
+			local ok, desire, target, castType, castReason = pcall(Usage.GraveTp, item)
+			if not ok and not bot._graveTpErr then
+				-- Once per bot: a broken rule falls back to the usual TP rule.
+				bot._graveTpErr = true
+				pcall(
+					print,
+					string.format("[SHy-TP] t=%.0f %s grave-tp-error err=%s", DotaTime(), botName, tostring(desire))
+				)
+			elseif ok and desire ~= nil then
+				return desire, target, castType, castReason
+			end
+			return tpRuleGrave(item)
+		end
+	end
+end
 -- TP rule throttle (#52, game 063: item_tpscroll 23.8s of detail time over the game, the biggest item rule).
 -- Placed after every wrapper of the rule (hold, worth, heal trip) so it covers all of them. A "no TP" answer is
 -- kept for TP_RECHECK seconds per bot: TP decisions do not need every think. The rule runs every think while
@@ -12365,6 +14188,7 @@ do
 		"UseDustNow",
 		"WalkOutOfSnakes",
 		"DeflectTowerAggro",
+		"LeaveGlyphedTower",
 		"LogStuck",
 		"LogModeFlip",
 		"BannerFromBackpack",
