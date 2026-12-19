@@ -388,7 +388,7 @@ local function installCombat(Fu)
 	function Fu.GetAttackProDelayTime(bot, creep)
 		if creep == nil then
 			log("[ERROR] nil creep target")
-			log("Stack Trace:", debug.traceback())
+			log("Stack Trace:", debug ~= nil and debug.traceback ~= nil and debug.traceback() or "-")
 			return 0
 		end
 		local botName = bot:GetUnitName()

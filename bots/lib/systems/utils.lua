@@ -166,7 +166,7 @@ do
 	local function wrapErrorToString(self, toStringFn)
 		return function(self)
 			local description = toStringFn(self)
-			local caller = debug.getinfo(3, "f")
+			local caller = debug ~= nil and debug.getinfo(3, "f") or nil
 			local isClassicLua = stringIncludes(_VERSION, "Lua 5.0") or _VERSION == "Lua 5.1"
 			if isClassicLua or caller and caller.func ~= error then
 				return description
@@ -679,6 +679,8 @@ Utils.BuggyHeroesDueToValveTooLazy = {
 	[HeroName.Hoodwink] = true,
 	[HeroName.IO] = true,
 	[HeroName.Kez] = true,
+	-- #406: "BotImplemented" "0" in client 7029 npc_dota_hero_bex.txt, like Kez, Hoodwink, Marci and Muerta.
+	[HeroName.Bex] = true,
 }
 Utils.HighGroundTowers = { Tower.Top3, Tower.Mid3, Tower.Bot3, Tower.Base1, Tower.Base2 }
 Utils.FirstTierTowers = { Tower.Top1, Tower.Mid1, Tower.Bot1 }

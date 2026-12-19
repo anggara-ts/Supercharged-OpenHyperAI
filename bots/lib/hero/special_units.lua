@@ -849,6 +849,12 @@ function X.GetDewardDesire(bot, attackRange, nearbyEnemies)
 	if underFire and bestDist > attackRange + 150 then
 		return 0, nil
 	end
+	-- The way to the ward and what stands at it (#15, live game 183 9:30; deward_rules.lua): not past an enemy hero or
+	-- across their side of our lane fight, not into their wave, not to a ward their heroes guard and outnumber us at.
+	local okSkip, skipWhy = pcall(X.DewardSkip, bot, best, bestDist, attackRange)
+	if okSkip and skipWhy ~= nil then
+		return 0, nil
+	end
 
 	-- Game 036, 35:11-35:22: three of four Radiant deaths were hitting a ward at 1.10 with 5-33% HP
 	-- and 5 enemies around (1.10-1.25 beats retreat and attack). Below 50% HP with 2+ enemy heroes
@@ -902,6 +908,64 @@ function X.GetDewardDesire(bot, attackRange, nearbyEnemies)
 		DewardLog("capped-enemies-near", desire)
 	end
 	return desire, best
+end
+-- Why the bot should not walk to this enemy ward, or nil (deward_rules.lua Skip, #15 live game 183). Logs
+-- [SHy-DEWARD] t= <hero> skip why=path-hero|path-front|creeps|hero dist= creeps=<theirs>/<ours> guards= allies=
+-- at most every DewardRules.LOG_GAP s per bot.
+function X.DewardSkip(thinkingBot, ward, dist, attackRange)
+	local DewardRules = require(GetScriptDirectory() .. "/lib/systems/deward_rules")
+	local wardLoc = ward:GetLocation()
+	local okRisk, risk = pcall(require(GetScriptDirectory() .. "/lib/systems/walk_safety").Risk, thinkingBot, wardLoc)
+	local enemyCreeps, ourCreeps = 0, 0
+	for _, creep in pairs(GetUnitList(UNIT_LIST_ENEMY_CREEPS) or {}) do
+		if Fu.IsValid(creep) and GetUnitToLocationDistance(creep, wardLoc) <= DewardRules.CREEP_RADIUS then
+			enemyCreeps = enemyCreeps + 1
+		end
+	end
+	for _, creep in pairs(GetUnitList(UNIT_LIST_ALLIED_CREEPS) or {}) do
+		if Fu.IsValid(creep) and GetUnitToLocationDistance(creep, wardLoc) <= DewardRules.CREEP_RADIUS then
+			ourCreeps = ourCreeps + 1
+		end
+	end
+	local guards = 0
+	for _, enemy in pairs(GetUnitList(UNIT_LIST_ENEMY_HEROES) or {}) do
+		if
+			Fu.IsValidHero(enemy)
+			and not Fu.IsSuspiciousIllusion(enemy)
+			and GetUnitToLocationDistance(enemy, wardLoc) <= (enemy:GetAttackRange() or 0) + DewardRules.HERO_PAD
+		then
+			guards = guards + 1
+		end
+	end
+	local allies = #(Fu.GetAlliesNearLoc(thinkingBot:GetLocation(), 1200) or {})
+	local why = DewardRules.Skip({
+		dist = dist,
+		attackRange = attackRange,
+		heroHit = thinkingBot:WasRecentlyDamagedByAnyHero(2.0),
+		risk = okRisk and risk or nil,
+		enemyCreeps = enemyCreeps,
+		ourCreeps = ourCreeps,
+		guards = guards,
+		allies = math.max(1, allies),
+	})
+	if why ~= nil and DotaTime() >= (thinkingBot._dewardSkipLogAt or -999) then
+		thinkingBot._dewardSkipLogAt = DotaTime() + DewardRules.LOG_GAP
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEWARD] t=%.0f %s skip why=%s dist=%d creeps=%d/%d guards=%d allies=%d",
+				DotaTime(),
+				(string.gsub(thinkingBot:GetUnitName(), "npc_dota_hero_", "")),
+				why,
+				math.floor(dist or 0),
+				enemyCreeps,
+				ourCreeps,
+				guards,
+				allies
+			)
+		)
+	end
+	return why
 end
 -- Kiting (#72; user request 2026-11-17, global helper since game 063): a ranged bot that is attacking steps away
 -- from a melee unit hitting it between its own attacks, instead of standing still. Kinds:

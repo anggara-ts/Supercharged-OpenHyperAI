@@ -5,8 +5,8 @@
 local OHA_MUTED = {
 	-- #355: pre-horn river ward skip (830 lines in game 108; effect: no lone pre-horn death).
 	"^%[SHy%-WARD%] t=%S+ %S+ ward%-skip why=pre%-horn",
-	-- #356: melee/short-range creep-aggro pull (72 lines in game 109; effect: SB/Huskar CS not zero-stuck).
-	"^%[SHy%-AGGRO%] t=%S+ %S+ pull",
+	-- #356: the creep-aggro pull's own line ([SHy-AGGRO] pull and pull-result stay: game 109, 3 of 24 pulls turned a
+	-- creep, so whether a pull works is not measured yet).
 	"^%[SHy%-LANE%] t=%S+ %S+ aggro%-pull why=",
 	-- #361: Grip silence in fights (15 silence lines in game 109; effect verified). Keep grip why=kill / skip.
 	"^%[SHy%-EARTHSPIRIT%] t=%S+ grip why=silence",
@@ -71,7 +71,57 @@ local OHA_MUTED = {
 	-- Proven in games 075-095 (PR #233, all items pass); muted 2026-11-30. Death, isolated-pick, farm-keep and camp-switch
 	-- lines still print (rare decisions / read by open issues #165, #307).
 	"^%[SHy%-DANGER%] t=%S+ %S+ farm%-skip", -- 1622 lines in game 095
+	-- Proven in games 134-203 (PR #407, all items pass); muted 2026-12-19. The cast, combo, steer and result lines
+	-- still print.
+	"^%[SHy%-BEX%] t=%S+ %S+ madness%-read ", -- 212 lines in game 203
+	"^%[SHy%-BEX%] t=%S+ %S+ horrors%-hold why=far%-past", -- 78 lines in game 203
 }
+-- A team with the same hero more than once (a mirror lineup, Allow_Repeated_Heroes): the bot's own hero name right
+-- after t= in its [SHy-*] lines gets its position, "juggernaut" -> "juggernaut.p2" (maintainer, 2026-12-15: game
+-- 158's five Juggernauts per side could not be told apart in the log). Worked out once per bot when its position is
+-- set (bot.assignedRole); false: no repeat, the line stays as it is. A line about another unit is left alone.
+local function heroPositionTag(bot)
+	local tag = bot._logHeroTag
+	if tag ~= nil then
+		return tag
+	end
+	if bot.assignedRole == nil then
+		return false
+	end
+	local name = bot:GetUnitName()
+	local same = 0
+	for _, playerId in ipairs(GetTeamPlayers(bot:GetTeam()) or {}) do
+		if GetSelectedHeroName(playerId) == name then
+			same = same + 1
+		end
+	end
+	tag = same > 1 and { short = (string.gsub(name, "npc_dota_hero_", "")), pos = bot.assignedRole } or false
+	bot._logHeroTag = tag
+	return tag
+end
+local function tagHeroPosition(msg)
+	local okBot, bot = pcall(GetBot)
+	if not okBot or bot == nil or type(bot) ~= "table" and type(bot) ~= "userdata" then
+		return msg
+	end
+	local okTag, tag = pcall(heroPositionTag, bot)
+	if not okTag or not tag then
+		return msg
+	end
+	local _, prefixEnd = string.find(msg, "^%[SHy%-[%w_]+%] t=%S+ ")
+	if prefixEnd == nil then
+		return msg
+	end
+	local nameEnd = prefixEnd + #tag.short
+	if string.sub(msg, prefixEnd + 1, nameEnd) ~= tag.short then
+		return msg
+	end
+	local after = string.sub(msg, nameEnd + 1, nameEnd + 1)
+	if after ~= "" and after ~= " " then
+		return msg
+	end
+	return string.sub(msg, 1, nameEnd) .. ".p" .. tostring(tag.pos) .. string.sub(msg, nameEnd + 1)
+end
 if _G.OHA_RAW_PRINT == nil then
 	_G.OHA_RAW_PRINT = print
 	print = function(msg, ...)
@@ -81,6 +131,7 @@ if _G.OHA_RAW_PRINT == nil then
 					return
 				end
 			end
+			msg = tagHeroPosition(msg)
 		end
 		return _G.OHA_RAW_PRINT(msg, ...)
 	end
@@ -344,6 +395,11 @@ function OhaCastGuard(bot)
 	end
 	-- A hero file's own hold (Puck's Phase Shift: the API shows neither the channel nor the modifier, #36).
 	if bot._castHoldUntil ~= nil and DotaTime() < bot._castHoldUntil then
+		return true
+	end
+	-- Standing still under Rupture / in an active minefield (#510, bots/lib/systems/hold_still.lua): no mode moves it.
+	local holdStill = bot._holdStill
+	if holdStill ~= nil and holdStill.untilAt ~= nil and DotaTime() < holdStill.untilAt then
 		return true
 	end
 	return bot:IsCastingAbility() or bot:IsChanneling()
@@ -759,6 +815,135 @@ local function LogCurseCast(self, ability, target)
 		pcall(CurseLog.OnCast, self, ability, target)
 	end
 end
+-- [SHy-CHAIN] (bots/lib/systems/chain_rules.lua, #228): a listed stun or hex ordered on an enemy hero whose running
+-- stun outlasts the new one's landing is held (refused, the bot attacks him) until the time left is down to what it
+-- needs, so the stuns follow each other instead of overlapping; one ordered on another hero while the team focuses
+-- one goes to the focus hero (focus follow). Loaded on first use.
+local ChainRules = nil
+local function ChainHold(self, ability, target, targetKind)
+	if ChainRules == nil then
+		local ok, chain = pcall(require, GetScriptDirectory() .. "/lib/systems/chain_rules")
+		ChainRules = ok and chain or false
+	end
+	if not ChainRules then
+		return false
+	end
+	local ok, hold, redirect = pcall(ChainRules.OnCast, self, ability, target, targetKind)
+	if not ok and not ChainRules.errorPrinted then
+		-- Once per game: a broken hook would silently remove the rule.
+		ChainRules.errorPrinted = true
+		local hero = (string.gsub(tostring(self:GetUnitName()), "npc_dota_hero_", ""))
+		pcall(print, string.format("[SHy-CHAIN] t=%.0f %s error where=cast err=%s", DotaTime(), hero, tostring(hold)))
+	end
+	return ok and hold == true, ok and redirect or nil
+end
+-- [SHy-FIGHT] wraith-skip (#482, bots/lib/systems/wraith_rules.lua): an enemy Wraith King in his Wraith form dies when
+-- it ends, so no damage goes on him. A unit-target cast on him goes out only when it is a disable; an attack order
+-- (Action_AttackUnit, ActionQueue_AttackUnit) goes to another enemy hero in reach, or is dropped (the bot's mode gives
+-- its next order). Valve's own attack mode gives its orders in the engine, where no hook sees them. Loaded on first use.
+local WraithRules = nil
+local function WraithLoad()
+	if WraithRules == nil then
+		local ok, rules = pcall(require, GetScriptDirectory() .. "/lib/systems/wraith_rules")
+		WraithRules = ok and rules or false
+	end
+	return WraithRules
+end
+local function IsEnemyHeroUnit(self, unit)
+	local ok, yes = pcall(function()
+		return unit:IsHero() and unit:GetTeam() ~= self:GetTeam() and unit:CanBeSeen() and unit:IsAlive()
+	end)
+	return ok and yes == true
+end
+local function IsWraithUnit(unit)
+	local rules = WraithLoad()
+	if not rules then
+		return false
+	end
+	local ok, yes = pcall(rules.IsWraith, function(name)
+		return unit:HasModifier(name)
+	end)
+	return ok and yes == true
+end
+local function WraithLog(self, kind, extra)
+	if WraithLoad() then
+		WraithRules.LogSkip(self:GetUnitName(), kind, extra)
+	end
+end
+-- An attack order on an enemy Wraith: the other enemy hero in reach it goes to (nil: drop the order). handled is false
+-- when the target is not a Wraith (the order goes out as given).
+local function WraithAttackRedirect(self, target)
+	if not IsEnemyHeroUnit(self, target) or not IsWraithUnit(target) then
+		return false, nil
+	end
+	local reach = self:GetAttackRange()
+	local candidates, units = {}, {}
+	local okList, list = pcall(function()
+		return self:GetNearbyHeroes(math.min(1600, reach + WraithRules.REDIRECT_PAD), true, BOT_MODE_NONE)
+	end)
+	for _, unit in ipairs(okList and list or {}) do
+		if unit ~= target and IsEnemyHeroUnit(self, unit) then
+			local okIll, illusion = pcall(function()
+				return unit:IsIllusion()
+			end)
+			units[#units + 1] = unit
+			candidates[#candidates + 1] = {
+				dist = GetUnitToUnitDistance(self, unit),
+				wraith = IsWraithUnit(unit),
+				illusion = okIll and illusion == true,
+			}
+		end
+	end
+	local pick = WraithRules.PickRedirect(candidates, reach)
+	if pick == nil then
+		WraithLog(self, "attack", "to=none")
+		return true, nil
+	end
+	local other = units[pick]
+	WraithLog(
+		self,
+		"attack",
+		string.format(
+			"to=%s dist=%d",
+			(string.gsub(tostring(other:GetUnitName()), "npc_dota_hero_", "")),
+			math.floor(candidates[pick].dist)
+		)
+	)
+	return true, other
+end
+-- #482: a queued attack on an enemy Wraith goes to another enemy hero in reach, or is not queued.
+local originalActionQueueAttackUnit = CDOTA_Bot_Script.ActionQueue_AttackUnit
+if originalActionQueueAttackUnit ~= nil then
+	function CDOTA_Bot_Script:ActionQueue_AttackUnit(target, isOnce)
+		if target ~= nil then
+			local wraith, other = WraithAttackRedirect(self, target)
+			if wraith then
+				if other == nil then
+					return
+				end
+				return originalActionQueueAttackUnit(self, other, isOnce)
+			end
+		end
+		return originalActionQueueAttackUnit(self, target, isOnce)
+	end
+end
+-- A unit-target cast on an enemy Wraith: true when it must not go out (not a disable).
+local function WraithCastBlocked(self, ability, target)
+	if not IsEnemyHeroUnit(self, target) then
+		return false
+	end
+	if not IsWraithUnit(target) then
+		return false
+	end
+	local okName, name = pcall(function()
+		return ability:GetName()
+	end)
+	if okName and WraithRules.CastAllowed(name) then
+		return false
+	end
+	WraithLog(self, "nuke", "spell=" .. tostring(okName and name or "?"))
+	return true
+end
 local function GuardCast(method, targetKind)
 	local original = CDOTA_Bot_Script[method]
 	if original == nil then
@@ -788,9 +973,22 @@ local function GuardCast(method, targetKind)
 			CastRefused(self, ability, method, "nil-tree")
 			return nil
 		end
+		if targetKind == "entity" and WraithCastBlocked(self, ability, target) then
+			return nil
+		end
 		self._lastCastAbility, self._lastCastAt = ability, DotaTime()
 		if targetKind == "entity" then
 			LogCurseCast(self, ability, target)
+		end
+		if targetKind == "entity" or targetKind == "location" then
+			-- The chain may hold the disable, or send it to the team's focus hero (redirect: a unit or his spot).
+			local hold, redirect = ChainHold(self, ability, target, targetKind)
+			if hold then
+				return nil
+			end
+			if redirect ~= nil then
+				target = redirect
+			end
 		end
 		-- A no-target cast takes only the ability. Do not hand the engine an extra nil.
 		if targetKind == "none" then
@@ -822,6 +1020,14 @@ function CDOTA_Bot_Script:Action_AttackUnit(target, isOnce)
 			getStackTrace(2)
 		)
 		return
+	end
+	-- #482: no hits on an enemy Wraith: another enemy hero in reach takes the attack, or none goes out.
+	local wraith, other = WraithAttackRedirect(self, target)
+	if wraith then
+		if other == nil then
+			return
+		end
+		return originalActionAttackUnit(self, other, isOnce)
 	end
 	return originalActionAttackUnit(self, target, isOnce)
 end
