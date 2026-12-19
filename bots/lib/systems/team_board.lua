@@ -496,8 +496,8 @@ local function HoldSpot(bot, spotLoc, behind)
 end
 
 -- The chip: hit an enemy hero inside our tower's range from outside every enemy hero's reach (a melee bot holds).
--- Returns order, target, or nil.
-local function ChipOrder(bot, building, enemies)
+-- standOnly (a far hold): only the chip from where the bot stands, no walk to a chip spot. Returns order, target, or nil.
+local function ChipOrder(bot, building, enemies, standOnly)
 	local towerRange = TowerRange(building)
 	local range = bot:GetAttackRange()
 	local best, bestDist = nil, math.huge
@@ -519,7 +519,7 @@ local function ChipOrder(bot, building, enemies)
 	if bestDist <= range + 50 and not InReach(bot:GetLocation(), enemies) then
 		return "attack", best
 	end
-	if range < TeamBoard.CHIP_MIN_RANGE then
+	if standOnly or range < TeamBoard.CHIP_MIN_RANGE then
 		return nil
 	end
 	local spot = Fu.Utils.GetOffsetLocationTowardsTargetLocation(best:GetLocation(), Fu.GetTeamFountain(), range - 50)
@@ -551,6 +551,38 @@ local function LogInitiate(bot, laneName, info, call, s, role, release, now)
 			s.present or 0,
 			tostring(s.power),
 			s.ratio or 0
+		)
+	)
+end
+
+-- A hold / chip step's spot, per bot when the spot or the far reason changes, else at most every LOG_EVERY s (a hold
+-- <-> chip flip each read does not print each time):
+-- `[SHy-BOARD] t= <hero> hold-spot spot= state= why= order=hold|attack|move hold_behind= far=short|power|power-losing|
+-- power-blind|no chip=-|none|stand-only enemies= present= need= power=` (hold_behind=0 on a chip order).
+local function LogHold(bot, spot, call, s, farWhy, behind, order, now)
+	local isChip = order == "attack" or order == "move"
+	local key = tostring(spot) .. ":" .. tostring(farWhy)
+	if bot._boardHoldKey == key and now < (bot._boardHoldLogAt or -999) then
+		return
+	end
+	bot._boardHoldKey, bot._boardHoldLogAt = key, now + Rules.LOG_EVERY
+	pcall(
+		print,
+		string.format(
+			"[SHy-BOARD] t=%.0f %s hold-spot spot=%s state=%s why=%s order=%s hold_behind=%d far=%s chip=%s enemies=%d present=%d need=%d power=%s",
+			now,
+			ShortName(bot),
+			tostring(spot),
+			tostring(call.state),
+			tostring(call.why),
+			isChip and order or "hold",
+			isChip and 0 or behind,
+			farWhy or "no",
+			isChip and "-" or tostring(order),
+			s.enemies or 0,
+			s.present or 0,
+			s.need or 0,
+			tostring(s.power)
 		)
 	)
 end
@@ -633,17 +665,21 @@ function TeamBoard.LaneStep(bot, lane, laneName, building, enemies, info, stepFn
 		stepFn(bot, lane, "lane-hold", waitWhy, "move", waitAt, info)
 		return true
 	end
+	-- The far hold (TeamBoardRules.FarHold: 4+ enemies, too few of us or a hold for power) keeps only a chip the bot can
+	-- make where it stands; it does not walk in to chip (live game 213 t=1002: Huskar's chip walk, then Rupture).
+	local far, farWhy = Rules.FarHold(state, call.why, s)
+	local chip = "-"
 	if (s.inTower or 0) > 0 then
-		local order, target = ChipOrder(bot, building, enemies)
+		local order, target = ChipOrder(bot, building, enemies, far)
 		if order ~= nil then
+			LogHold(bot, spot, call, s, farWhy, TeamBoard.HOLD_BEHIND, order, now)
 			stepFn(bot, lane, "lane-chip", "board-" .. state, order, target, info)
 			return true
 		end
+		chip = far and "stand-only" or "none"
 	end
-	local behind = TeamBoard.HOLD_BEHIND
-	if state ~= "ready-check" and (s.present or 0) < (s.need or 0) and (s.enemies or 0) >= 4 then
-		behind = TeamBoard.FAR_HOLD_BEHIND
-	end
+	local behind = far and TeamBoard.FAR_HOLD_BEHIND or TeamBoard.HOLD_BEHIND
+	LogHold(bot, spot, call, s, farWhy, behind, chip, now)
 	-- A move, not an attack-move: an attack-move would walk the waiting bot into the first hero that passes.
 	stepFn(bot, lane, "lane-hold", "board-" .. state, "move", HoldSpot(bot, spotLoc, behind), info)
 	return true

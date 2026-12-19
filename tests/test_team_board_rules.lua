@@ -660,3 +660,81 @@ T.test("team board: defend think at a T1 follows the call with 3 enemy heroes, t
 	T.eq(#orders, 2, "one order")
 	T.ok(printedMatch("engage spot=mid1 state=off why=small") ~= nil, "the call is off")
 end)
+
+-- Live game 213, t=1004 (16:44), Dire mid T1: `state=chip why=power ready=3/3 power=losing enemies=4 in_tower=4`. Three of
+-- ours, three needed, so the old rule (far only when present < need) held Huskar 700 behind a tower four heroes stood
+-- under; he was Ruptured and died at t=1011.
+T.test("team board rules: a hold or chip for power against 4+ waits at the far spot (game 213 t=1004)", function()
+	local R = rules()
+	local s = { enemies = 4, present = 3, need = 3, power = "losing", inTower = 4 }
+	local far, why = R.FarHold("chip", "power", s)
+	T.ok(far, "the game 213 inputs: far")
+	T.eq(why, "power")
+	T.eq(
+		select(2, R.FarHold("hold", "timeout-power", { enemies = 4, present = 3, need = 3, power = "against" })),
+		"power"
+	)
+	T.eq(select(2, R.FarHold("hold", "tower-falling-losing", s)), "power-losing", "a losing read")
+	T.eq(
+		select(2, R.FarHold("hold", "ally-caught-losing", { enemies = 5, present = 4, need = 4, power = "blind" })),
+		"power-blind"
+	)
+	T.eq(
+		select(2, R.FarHold("hold", "short", { enemies = 4, present = 2, need = 3, power = "even" })),
+		"short",
+		"the old case"
+	)
+	-- Near: three enemies, a ready-check, or a timeout on an even read with enough of us.
+	T.eq(R.FarHold("chip", "power", { enemies = 3, present = 2, need = 2, power = "losing" }), false, "three enemies")
+	T.eq(R.FarHold("ready-check", "opener", s), false, "a ready-check stays near")
+	T.eq(R.FarHold("go", "ready", s), false, "a go")
+	T.eq(
+		R.FarHold("hold", "timeout-unready", { enemies = 4, present = 3, need = 3, power = "even" }),
+		false,
+		"a timeout on an even read"
+	)
+	T.eq(R.FarHold("hold", "power", nil), false, "no inputs")
+end)
+
+T.test("team board: a ranged defender out of chip range holds 1500 back against 4 on a losing read", function()
+	local Stub = T.stub
+	local bot = Stub.reset({ hero = "npc_dota_hero_huskar", team = TEAM_RADIANT, time = 1004 })
+	local B = require(GetScriptDirectory() .. "/lib/systems/team_board")
+	B.Reset()
+	local tower = towerUnit("npc_dota_goodguys_tower2_top", TOP_T2)
+	local ours, theirs = Stub.teams[TEAM_RADIANT], Stub.teams[TEAM_DIRE]
+	bot.GetAttackRange = function()
+		return 400
+	end
+	at(bot, TOP_T2.x, TOP_T2.y - 400)
+	at(ours[2], TOP_T2.x + 100, TOP_T2.y - 600)
+	at(ours[3], TOP_T2.x - 100, TOP_T2.y - 600)
+	at(ours[4], 5000, 5000)
+	at(ours[5], 5000, 5200)
+	local enemies = {}
+	for i = 1, 4 do
+		at(theirs[i], TOP_T2.x - 300 + 150 * i, TOP_T2.y + 300)
+		theirs[i].GetRawOffensivePower = function()
+			return 100000
+		end
+		theirs[i].GetAttackDamage = function()
+			return 500
+		end
+		theirs[i].GetAttackSpeed = function()
+			return 2
+		end
+		enemies[i] = theirs[i]
+	end
+	local steps = {}
+	local function stepFn(_, _, step, why, order, target)
+		steps[#steps + 1] = { step = step, why = why, order = order, target = target }
+	end
+	T.ok(B.LaneStep(bot, LANE_TOP, "top", tower, enemies, { tier = 2 }, stepFn))
+	T.ok(printedMatch("engage spot=top2 state=chip why=power") ~= nil, "the board line: chip for power")
+	T.eq(steps[1].step, "lane-hold", "no walk in to chip on the far hold")
+	local d = math.sqrt((steps[1].target.x - TOP_T2.x) ^ 2 + (steps[1].target.y - TOP_T2.y) ^ 2)
+	T.ok(d >= 1300 and d <= 1700, "the far hold spot, 1500 behind the tower (got " .. d .. ")")
+	local line = printedMatch("hold%-spot spot=top2")
+	T.ok(line ~= nil, "the hold-spot line")
+	T.ok(string.find(line, "order=hold hold_behind=1500 far=power", 1, true) ~= nil, line)
+end)

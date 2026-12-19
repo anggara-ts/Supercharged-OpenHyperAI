@@ -360,6 +360,35 @@ function TeamBoardRules.Step(call, s, now)
 	return newCall(prev, want, why, now, s), prevState ~= want
 end
 
+-- Does a hold or chip call wait at the far hold spot (team_board.lua FAR_HOLD_BEHIND, 1500 behind the tower) instead
+-- of the near one (HOLD_BEHIND, 700)? Against FAR_HOLD_ENEMIES or more enemy heroes at the spot, when too few of us are
+-- there (present < need), or when the hold is for power: the call's why is "power" / "timeout-power", or the read is
+-- losing or blind. Live game 213, t=1004 (16:44), Dire mid T1: `state=chip why=power ready=3/3 power=losing enemies=4
+-- in_tower=4`; present = need = 3, so Huskar waited 700 behind a tower four heroes stood under, was Ruptured and died at
+-- t=1011, while the lane rule seconds before had said `lane-hold why=power-no hold_behind=1500`. A ready-check (and a
+-- go's wait) stays near: the team is about to go in. Returns far (bool) and why ("short", "power", "power-losing",
+-- "power-blind", or nil when near).
+TeamBoardRules.FAR_HOLD_ENEMIES = 4
+function TeamBoardRules.FarHold(state, why, s)
+	s = s or {}
+	if state ~= "hold" and state ~= "chip" then
+		return false, nil
+	end
+	if (s.enemies or 0) < TeamBoardRules.FAR_HOLD_ENEMIES then
+		return false, nil
+	end
+	if (s.present or 0) < (s.need or 0) then
+		return true, "short"
+	end
+	if why == "power" or why == "timeout-power" then
+		return true, "power"
+	end
+	if s.power == "losing" or s.power == "blind" then
+		return true, "power-" .. s.power
+	end
+	return false, nil
+end
+
 -- Does a go at a spot hold for a bot this far from it (dist), so the go's step comes before the defend forecast's
 -- pre-defend hold (#388, live game 5037a70 t=875-881: Puck `lane-fight why=board`, then `forecast-hold why=hold-only`
 -- in the same second)? The call must be a go inside its latch, refreshed by a defender in the last fresh seconds, and
