@@ -66,11 +66,9 @@ local modeLocaleKeys = {
 	[BOT_MODE_ATTACK] = "mode_fighting",
 	[BOT_MODE_ROAM] = "mode_roaming",
 	[BOT_MODE_TEAM_ROAM] = "mode_fighting",
-	[BOT_MODE_SIDE_SHOP] = "mode_tormentor",
+	-- Our Tormentor mode (mode_assemble_with_humans_generic.lua, #495); Valve's watcher and side shop modes are not it.
+	[BOT_MODE_ASSEMBLE_WITH_HUMANS or 15] = "mode_tormentor",
 }
-if BOT_MODE_WATCHER then
-	modeLocaleKeys[BOT_MODE_WATCHER] = "mode_tormentor"
-end
 -- Short modes that used to print as "busy".
 if BOT_MODE_WARD then
 	modeLocaleKeys[BOT_MODE_WARD] = "mode_warding"

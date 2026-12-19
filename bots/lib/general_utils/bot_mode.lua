@@ -1,4 +1,5 @@
 -- Shared helper: bot mode.
+local TormentorRules = require(GetScriptDirectory() .. "/lib/systems/tormentor_rules")
 local function installBotMode(Fu)
 	function Fu.IsInTeamFight(unit, radius)
 		if not Fu.IsUnitValid(unit) then
@@ -194,12 +195,39 @@ local function installBotMode(Fu)
 		end
 		return alliesCount
 	end
+	-- On our Tormentor take: the assemble-with-humans mode (our Tormentor mode) active while the unit's Tormentor state
+	-- is on (bots/lib/systems/tormentor_rules.lua, #495). Not Valve's watcher or side shop mode any more. The state is
+	-- read first: it is off for most of the game, and then no engine call is made. Prints
+	-- `[SHy-TORMENTOR] doing-tormentor` on the first true of each take per unit.
 	function Fu.IsDoingTormentor(unit)
 		if not Fu.IsUnitValid(unit) then
 			return false
 		end
-		local mode = unit:GetActiveMode()
-		return mode == BOT_MODE_SIDE_SHOP or mode == BOT_MODE_WATCHER
+		local state = unit.tormentor_state
+		if state ~= true then
+			if unit._doingTormentorLogged then
+				unit._doingTormentorLogged = nil
+			end
+			return false
+		end
+		if not TormentorRules.IsTake(unit:GetActiveMode(), state) then
+			return false
+		end
+		if not unit._doingTormentorLogged then
+			unit._doingTormentorLogged = true
+			pcall(function()
+				print(
+					string.format(
+						"[SHy-TORMENTOR] t=%.0f %s doing-tormentor dist=%d hp=%.2f",
+						DotaTime(),
+						(string.gsub(unit:GetUnitName(), "npc_dota_hero_", "")),
+						math.floor(GetUnitToLocationDistance(unit, Fu.GetTormentorLocation(unit:GetTeam()))),
+						Fu.GetHP(unit)
+					)
+				)
+			end)
+		end
+		return true
 	end
 	function Fu.IsAnyAllyDefending(unit, lane)
 		for _, allyHero in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES)) do

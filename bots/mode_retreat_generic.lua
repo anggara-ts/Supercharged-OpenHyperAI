@@ -3,6 +3,8 @@ local Retreat = {}
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local LaneTowerRules = require(GetScriptDirectory() .. "/lib/systems/lane_tower_rules")
 local RetreatRules = require(GetScriptDirectory() .. "/lib/systems/retreat_rules")
+-- On the Retreat table, not a chunk local (the root-script locals limit, AGENTS.md).
+Retreat.TormentorRules = require(GetScriptDirectory() .. "/lib/systems/tormentor_rules")
 local bot = GetBot()
 local hpRatio, mpRatio, botName, botHealth, healthRegen, manaRegen, botLocation, botTarget
 local botLevel, activeMode
@@ -1068,15 +1070,48 @@ function GetDesireHelper()
 	else
 		bot._roshLeaveLatched = nil
 	end
+	-- The Tormentor take too (#495): Fu.IsDoingTormentor now holds for the whole take, the walk and the gather wait
+	-- included, so a bot caught by enemy heroes on the way leaves like one at Roshan.
+	local doingTormentor = Fu.IsDoingTormentor(bot)
 	if
-		Fu.IsDoingRoshan(bot)
+		(Fu.IsDoingRoshan(bot) or doingTormentor)
 		and bot:WasRecentlyDamagedByAnyHero(2.0)
 		and not Fu.WeAreStronger(bot, 1200)
 		and (Fu.GetEnemyCount(bot, 1400) >= 1 or #(Fu.GetLastSeenEnemiesNearLoc(bot:GetLocation(), 1400) or {}) >= 1)
 	then
+		if doingTormentor and DotaTime() >= (bot._tormentorLeaveLogAt or -999) then
+			bot._tormentorLeaveLogAt = DotaTime() + 5
+			pcall(
+				print,
+				string.format(
+					"[SHy-RETREAT] t=%.0f %s tormentor-leave why=hero-hit hp=%.2f enemies=%d",
+					DotaTime(),
+					HeroName(),
+					hpRatio,
+					Fu.GetEnemyCount(bot, 1400)
+				)
+			)
+		end
 		return RetreatTag(229, BOT_MODE_DESIRE_ABSOLUTE)
 	end
-	if Fu.IsDoingRoshan(bot) or Fu.IsDoingTormentor(bot) then
+	-- The Tormentor half holds only near the Tormentor (#495, Retreat.TormentorRules.RetreatExempt): on the walk and at
+	-- the gather spot a hurt bot retreats by the ordinary rules below.
+	local tormentorExempt = doingTormentor
+		and Retreat.TormentorRules.RetreatExempt(GetUnitToLocationDistance(bot, Fu.GetTormentorLocation(GetTeam())))
+	if doingTormentor and not tormentorExempt and hpRatio < 0.5 and DotaTime() >= (bot._tormentorFarLogAt or -999) then
+		bot._tormentorFarLogAt = DotaTime() + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-RETREAT] t=%.0f %s tormentor-exempt-off why=far dist=%d hp=%.2f",
+				DotaTime(),
+				HeroName(),
+				math.floor(GetUnitToLocationDistance(bot, Fu.GetTormentorLocation(GetTeam()))),
+				hpRatio
+			)
+		)
+	end
+	if Fu.IsDoingRoshan(bot) or tormentorExempt then
 		-- Roshan's hits count as creep hits: the low-HP creep rule runs before the exemption (game 063, #145). Not for
 		-- Huskar (he wants to be low; the HP rewrite for him comes later, and Fu.ShouldLeaveRoshanFight skips him too).
 		if botName ~= "npc_dota_hero_huskar" then
