@@ -11029,7 +11029,8 @@ end
 -- (values, 7.42 sources) are in bots/lib/systems/glyph_rules.lua. Our own charge count is only valid because of this
 -- guard (no one else on the team casts).
 -- lastAt: our last Glyph per building name; allyLoc: our heroes' locations at the last tick (walking in or not);
--- lastHelpLog: the last save glyph-skip line (no-help, t1-last-charge, ...) per building.
+-- lastHelpLog: the last save glyph-skip line (no-help, t1-last-charge, ...) per building; lastOverlapAt: our last
+-- fight-overlap Glyph (GlyphRules.FIGHT_REPEAT; nil until one).
 local GlyphState =
 	{ charges = nil, towerHp = {}, pending = nil, lastWaitLog = -100, lastAt = {}, allyLoc = {}, lastHelpLog = {} }
 local GLYPH_TOWERS = {
@@ -11135,6 +11136,9 @@ local function GlyphCast(why, building, name, enemies, allies, help, tp, rule, t
 	GlyphRules.Spend(GlyphState.charges, DotaTime())
 	GlyphState.pending = { building = building, name = name, why = why }
 	GlyphState.lastAt[name] = DotaTime()
+	if why == "fight-overlap" then
+		GlyphState.lastOverlapAt = DotaTime()
+	end
 	print(
 		string.format(
 			"[SHy-GLYPH] t=%.0f %s glyph why=%s tower=%s towers=%s enemies=%d allies=%d hp=%.2f team=%d charges=%d help=%d tp=%d rule=%s alone=%s",
@@ -11388,6 +11392,7 @@ local function UseGlyphIfNeeded()
 				fortified = tower:HasModifier("modifier_fountain_glyph"),
 				towers = towers,
 				overlapEnemies = overlapEnemies,
+				sinceOverlap = GlyphState.lastOverlapAt ~= nil and now - GlyphState.lastOverlapAt or nil,
 			})
 			if ok and glyphCd <= 0 then
 				local help, tp = GlyphHelpComing(tower, prevLoc)

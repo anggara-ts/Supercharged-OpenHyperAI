@@ -82,11 +82,15 @@ function GlyphRules.Overlap(ids, index, need)
 	return towers, best
 end
 
--- Fight case. f = { tier, enemies, aliveEnemies, allies, hit, charges, fortified, towers, overlapEnemies }:
+-- Seconds after a fight-overlap Glyph in which no other fight Glyph goes out (saves still may).
+GlyphRules.FIGHT_REPEAT = 30
+
+-- Fight case. f = { tier, enemies, aliveEnemies, allies, hit, charges, fortified, towers, overlapEnemies,
+-- sinceOverlap }:
 -- tier 1..4 of the tower; enemies = distinct enemy heroes inside its range (+ margin); allies = our heroes within
 -- ALLY_RADIUS that attack those enemies or are hit by them; hit = an enemy hero or creep attacks the tower or its HP
 -- fell since the last sample; charges = Glyph charges by our own count (GlyphRules.Charges); towers / overlapEnemies =
--- GlyphRules.Overlap (nil: one tower).
+-- GlyphRules.Overlap (nil: one tower); sinceOverlap = seconds since our last fight-overlap Glyph (nil: none).
 -- Returns ok, reason (the reason says what blocked it, or "fight" / "fight-overlap").
 function GlyphRules.ShouldFight(f)
 	if f.fortified then
@@ -102,6 +106,12 @@ function GlyphRules.ShouldFight(f)
 	end
 	if f.allies < 1 then
 		return false, "no-allies"
+	end
+	-- After a fight-overlap Glyph, no second fight Glyph of either kind for FIGHT_REPEAT s (from that cast): the
+	-- fortification and the 7s between uses end together, so the same group would otherwise take the second charge 7s
+	-- later. A save (ShouldSpendSave, its own repeat rule) may still use it (lead decision, live game on 1c4f294).
+	if f.sinceOverlap ~= nil and f.sinceOverlap < GlyphRules.FIGHT_REPEAT then
+		return false, "fight-repeat"
 	end
 	-- Two or more towers cover the needed enemies (both T4s, a T4 next to a T3): the Glyph gives each of them multishot
 	-- (5 additional targets, tooltip) for 7s, so all of those enemies are hit by every covering tower whether or not

@@ -106,6 +106,25 @@ T.test("glyph rules: two towers covering the enemies (fight-overlap)", function(
 	)
 end)
 
+T.test("glyph rules: no second fight Glyph within 30 s of a fight-overlap", function()
+	local R = load()
+	local overlap = { enemies = 3, allies = 1, hit = false, charges = 1, towers = 2, overlapEnemies = 3 }
+	-- fight-overlap at t (charges 2 -> 1); t+8: the same group still in the overlap.
+	overlap.sinceOverlap = 8
+	local ok, why = R.ShouldFight(fight(overlap))
+	T.eq(ok, false, "a second fight-overlap 8 s later is refused")
+	T.eq(why, "fight-repeat", "why=fight-repeat")
+	local _, single = R.ShouldFight(fight({ hit = true, charges = 2, sinceOverlap = 8 }))
+	T.eq(single, "fight-repeat", "a one-tower fight Glyph is refused too")
+	overlap.sinceOverlap = R.FIGHT_REPEAT
+	T.eq(select(2, R.ShouldFight(fight(overlap))), "fight-overlap", "30 s later it may go out again")
+	-- A save at t+8 may still use the second charge (one of ours fighting at the T4).
+	local saveOk, saveWhy =
+		R.ShouldSpendSave({ kind = "tower", tier = 4, charges = 1, sinceSame = 8, allies = 1, coming = 0 })
+	T.eq(saveOk, true, "a save at t+8 is allowed")
+	T.eq(saveWhy, "save", "why=save")
+end)
+
 T.test("glyph rules: overlap count", function()
 	local R = load()
 	local towers, shared = R.Overlap({ { 1, 2, 3 }, { 1, 2, 3 } }, 1, 3)
