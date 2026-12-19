@@ -449,9 +449,11 @@ T.test("lone pick (game 130): a bot fighting far away is not picked while anothe
 	end
 	Stub.time = pickedAt + 8
 	T.eq(picked(), units[3], "after the minimum time the 13s faster bot goes")
-	-- A previous pick read over 3s ago is none: unit 2 nearer again, but unit 3 was read 4s ago, so the best goes.
+	-- A previous pick read over LONE_STALE (8s, game 212) ago is none: unit 2 nearer again (5s against 6.7s, which
+	-- would keep unit 3), but unit 3 was read 9s ago, so the best goes.
+	local R = require(GetScriptDirectory() .. "/lib/systems/defend_forecast_rules")
 	units[2]._loc = Vector(at.x - 1500, at.y, 0)
-	Stub.time = Stub.time + 4
+	Stub.time = Stub.time + R.LONE_STALE + 1
 	T.eq(picked(), units[2], "a stale pick is not kept")
 	-- Every bot in a fight: the nearest is picked anyway.
 	for _, unit in ipairs(units) do
@@ -485,4 +487,75 @@ T.test("defender value: a hero's ready spell counts, a spell on cooldown does no
 	Stub.time = Stub.time + 1
 	T.eq(g.Forecast.BotValue(lina).clear, false, "on cooldown")
 	T.eq(g.Forecast.BotValue(g.bot).clear, false, "juggernaut's Blade Fury not learned")
+end)
+
+T.test(
+	"defend forecast (game 212 fix): a hold-only bot waits 1200+ back; the commit gate lets a sent bot through",
+	function()
+		local g = setup()
+		local F, bot = g.Forecast, g.bot
+		-- Three of ours too hurt to go (under Rules.MIN_HP): two of ours against their five, a hold-only send.
+		local units = Stub.teams[TEAM_DIRE]
+		for i = 3, 5 do
+			units[i]._hp = 100
+		end
+		F.DefendDesire(bot, LANE_BOT, 0, "no-heroes")
+		g.t1._alive = false
+		g.midT1._alive = false
+		Stub.time = 856
+		F.DefendDesire(bot, LANE_BOT, 0.1, "no-heroes")
+		local acts = lines("forecast-act act=pre-defend")
+		T.ok(#acts >= 1, "a pre-defend send")
+		local holder = nil
+		for _, unit in ipairs(units) do
+			local spot, why = F.HoldSpot(unit, LANE_BOT, g.t2)
+			if spot ~= nil then
+				holder = unit
+				T.eq(why, "hold-only", "the group 1900 from the tower: about to arrive")
+				T.ok(
+					GetUnitToLocationDistance(g.t2, spot) >= 1200,
+					"out of reach: " .. tostring(GetUnitToLocationDistance(g.t2, spot))
+				)
+			end
+		end
+		T.ok(holder ~= nil, "a sent bot has a hold spot")
+		T.ok(#lines("forecast-hold-spot why=hold-only") >= 1, "a forecast-hold-spot line")
+		-- The commit gate: Valve's pick of another lane does not zero the forecast lane of the sent bot.
+		T.eq(F.SentGatePass(holder, LANE_BOT, "committed-other", nil), true)
+		T.eq(F.SentGatePass(holder, LANE_MID, "committed-other", nil), false, "another lane")
+		T.eq(F.SentGatePass(holder, LANE_BOT, "other-lane", LANE_BOT), false, "a base assignment")
+		T.ok(#lines("forecast-gate-pass") >= 1, "a forecast-gate-pass line")
+		-- The lone TP spot: none without a pick.
+		T.eq(F.LoneTpSpot(holder), nil)
+		T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
+	end
+)
+
+T.test("lone pick (game 212 fix): a counted TP is ordered, and one left unused stops counting", function()
+	local g = setup()
+	local at = Stub.ancients[TEAM_DIRE]:GetLocation()
+	local units = Stub.teams[TEAM_DIRE]
+	-- Every bot far from the Ancient with a TP ready (setup): the pick's arrival time counts the TP.
+	for i, unit in ipairs(units) do
+		unit._loc = Vector(at.x - 7000 - 500 * i, at.y, 0)
+	end
+	local function picked()
+		local who = nil
+		for _, unit in ipairs(units) do
+			if g.Forecast.LonePick(unit, at, { 1, 2, 3, 4, 5 }, "ancient-creeps") then
+				who = unit
+			end
+		end
+		return who
+	end
+	local who = picked()
+	T.ok(who ~= nil, "a pick")
+	T.ok(#lines("via=tp") >= 1, "the TP counted: " .. tostring(lines("lone-pick")[1]))
+	T.ok(g.Forecast.LoneTpSpot(who) ~= nil, "the defend TP rule gets the spot")
+	-- 4s on, the TP still ready and not channelled: the walk counts from then on.
+	Stub.time = Stub.time + 4
+	picked()
+	T.eq(#lines("lone-tp-unused"), 1, "one lone-tp-unused line")
+	T.eq(g.Forecast.LoneTpSpot(who), nil, "no TP spot after it went unused")
+	T.eq(#lines("[SHy-ERROR]"), 0, "no script error")
 end)

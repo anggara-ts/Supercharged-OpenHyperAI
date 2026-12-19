@@ -9,13 +9,16 @@
 -- Hooks (small, so other work on the defend and push files stays apart):
 --   DefendForecast.DefendDesire  bots/lib/systems/defend.lua, the Defend.GetDefendDesire wrapper: a sent bot reads
 --                                Rules.SENT_DESIRE on the forecast lane (only over the cuts in Rules.LIFT).
---   DefendForecast.PushDesire    bots/lib/systems/strength_push.lua, StrengthPush.LaneDesire: a sent bot's push is
---                                capped and the strength floor does not pull it back.
+--   DefendForecast.PushDesire    bots/lib/systems/strength_push.lua, StrengthPush.LaneDesire (every push mode's
+--                                GetDesire goes through it): a sent bot's push is capped and the strength floor does
+--                                not pull it back.
+--   DefendForecast.SentGatePass  defend.lua's commit gate: Valve's lane pick does not zero a sent bot's forecast lane.
 --   DefendForecast.HoldSpot      Defend.DefendThink for a T1 / T2: a sent bot waits behind the tower before the hits,
---                                and a hold-only bot (1-2 of ours against 3+) stays there.
+--                                and a hold-only bot (1-2 of ours against 3+) waits 1200+ back, out of the group's reach.
 --   DefendForecast.BotValue      the defender value (bots/lib/data/defend_value_spells.lua), read live.
 --   DefendForecast.LonePick      the bot that answers creeps alone at our high ground / Ancient.
--- The TP to a far tower is the defend mode's own TP rule (ability_item_usage_generic.lua), as for any defence.
+-- The TP to a far tower is the defend mode's own TP rule (ability_item_usage_generic.lua), as for any defence; it asks
+-- DefendForecast.SentTpSpot (src=forecast) and DefendForecast.LoneTpSpot (src=lone).
 --
 -- Logs ([SHy-DEFEND], once per change, each at most every few seconds):
 --   forecast-lane lane= tier= enemies= seenAge= why=tower-fell|group-near|wave trade=keep-push|pre-defend ...
@@ -29,6 +32,9 @@
 --                  first loses HP: ours = our heroes there; the forecast worked when ours>=1; sent=0 when nobody could
 --                  arrive in time; sentNear = sent bots within Rules.ABSENT_DIST, nearestSent = the nearest one's distance)
 --   forecast-end tradeFlips= churn=, forecast-skip (a sent bot whose defend reason the forecast may not lift), lone-pick
+--   lone-pick ... via=tp|walk, lone-tp-unused dist= walkEta= (game 212: a counted TP not cast, the walk counts then)
+--   forecast-hold-spot why=wait|hold-only back= groupEta= fromGroup= (game 212: a hold-only bot's spot, on change)
+--   forecast-gate-pass lane= why=other-lane|committed-other (game 212: Valve's lane pick let through for a sent bot)
 --   forecast-farm camp= dist= theirTake= back= hp= (a sent bot farms a camp near the hold spot instead of standing)
 --   forecast-farm-end why=recall|enemy|ended|cleared|hp|stayer secs= back=
 --   forecast-farm-skip why=recall|camp|stayer|hp|enemy camp= dist= theirTake= (a waiting bot that does not farm)
@@ -93,8 +99,6 @@ local FINISH_HP = 0.25
 local FINISH_DIST = 1200
 local ENEMY_REACH = 700
 local OUR_REACH = 600
--- A sent bot waits this far behind its tower (toward our fountain) before the hits.
-local HOLD_BEHIND = 350
 -- No bot is pulled out of its lane before 10:00. Not the bots' own laning flag (bot.isInLanePhase, the laning mode): it
 -- stays on until 15:00 for a bot under level 16 with low net worth, and game 122's forecast case was at 14:15.
 local LANING_END = 600
@@ -1262,6 +1266,44 @@ function DefendForecast.SentTpSpot(bot, lane)
 	return loc
 end
 
+-- The defend TP rule's target for the lone pick (game 212): the TP spot its arrival time counted (LonePick, read
+-- within 2s), while the bot is more than Rules.TP_SENT_DIST from it, else nil. A read only.
+function DefendForecast.LoneTpSpot(bot)
+	local tp = bot._loneTp
+	if tp == nil or DotaTime() - tp.at > 2 or GetUnitToLocationDistance(bot, tp.loc) <= Rules.TP_SENT_DIST then
+		return nil
+	end
+	return tp.loc
+end
+
+-- defend.lua's commit gate (game 212, Rules.SentGatePass): true when Valve's lane pick would zero the forecast lane of
+-- a bot sent there; the gate then lets it through, and the forecast lifts the lane's desire. Logs [SHy-DEFEND]
+-- forecast-gate-pass once per reason, at most every 10s per bot. A read only.
+function DefendForecast.SentGatePass(bot, lane, reason, assigned)
+	local act = CurrentAct(bot)
+	local sentLane = (act ~= nil and Rules.IsSent(act.act)) and act.lane or nil
+	if not Rules.SentGatePass(sentLane, lane, reason, assigned) then
+		return false
+	end
+	local now = DotaTime()
+	if (bot._gatePassWhy ~= reason or now >= (bot._gatePassLogAt or -999)) and not Fu.IsMeepoClone(bot) then
+		bot._gatePassWhy, bot._gatePassLogAt = reason, now + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEFEND] t=%.0f %s forecast-gate-pass lane=%s why=%s act=%s mode=%s",
+				now,
+				ShortName(bot),
+				tostring(LANE_NAMES[lane]),
+				tostring(reason),
+				act.act,
+				tostring(BotMode[bot:GetActiveMode()] or bot:GetActiveMode())
+			)
+		)
+	end
+	return true
+end
+
 -- The forecast lane of a bot the current plan sends (pre-defend or split), else nil. A read only, no tick: the fountain
 -- TP out (ability_item_usage_generic.lua, Rules.FountainTpLane) and the farm wave-claim TP read it.
 function DefendForecast.SentLane(bot)
@@ -1486,23 +1528,92 @@ local function CreepsAt(st, loc)
 	return n
 end
 
+-- The hold-only spots behind a tower (Rules.HoldOnlyWalk): along the lane path toward our base, one per
+-- Rules.HOLD_ONLY_BEHIND distance, kept per tower for the game (towers do not move); the toward-fountain offset where
+-- the lane gives none.
+local holdOnlySpots = {}
+local function HoldOnlySpots(lane, towerLoc)
+	local key = lane .. ":" .. math.floor(towerLoc.x) .. ":" .. math.floor(towerLoc.y)
+	local spots = holdOnlySpots[key]
+	if spots ~= nil then
+		return spots
+	end
+	spots = {}
+	local along = GetAmountAlongLane(lane, towerLoc)
+	local amount = along ~= nil and along.amount or nil
+	if amount ~= nil then
+		local fountain = Fu.GetTeamFountain()
+		local back = GetLocationAlongLane(lane, math.max(0, amount - 0.05))
+		local ahead = GetLocationAlongLane(lane, math.min(1, amount + 0.05))
+		local towardBase = Dist(back, fountain) < Dist(ahead, fountain) and -1 or 1
+		spots = Rules.HoldOnlyWalk(amount, towardBase, function(a)
+			return GetLocationAlongLane(lane, a)
+		end, function(p)
+			return Dist(p, towerLoc)
+		end, IsLocationPassable)
+	end
+	for i = #spots + 1, #Rules.HOLD_ONLY_BEHIND do
+		spots[i] = Fu.AdjustLocationWithOffsetTowardsFountain(towerLoc, Rules.HOLD_ONLY_BEHIND[i])
+	end
+	holdOnlySpots[key] = spots
+	return spots
+end
+
 -- Defend.DefendThink hook for a T1 / T2: where a sent bot waits, or nil (the lane-defence rules play it). Before the
--- hits (no enemy hero or creep at the tower) it waits HOLD_BEHIND behind the tower; a hold-only bot (1-2 of ours against
--- 3+) stays there while their heroes are at the tower. Returns the spot and why ("wait" | "hold-only").
+-- hits (no enemy hero or creep at the tower) it waits Rules.HOLD_BEHIND behind the tower. A hold-only bot (1-2 of ours
+-- against 3+) waits out of the group's reach (Rules.HoldKind, Rules.HoldOnlyPick: 1200+ back on the lane, 1400+ from
+-- the group), from the send on, and does not walk to the tower for creeps once the group is within
+-- Rules.HOLD_LEAVE_ETA seconds (game 212). Returns the spot and why ("wait" | "hold-only").
 function DefendForecast.HoldSpot(bot, lane, building)
 	local act = CurrentAct(bot)
 	if act == nil or act.lane ~= lane or (act.act ~= "pre-defend" and act.act ~= "split") or building == nil then
 		return nil
 	end
+	local st = teams[GetTeam()]
 	local towerLoc = building:GetLocation()
 	local heroes = #Fu.GetLastSeenEnemiesNearLoc(towerLoc, 1600)
 	if heroes > 0 and not act.holdOnly then
 		return nil
 	end
-	if heroes == 0 and CreepsAt(teams[GetTeam()], towerLoc) > 0 then
+	local forecast = st.forecast
+	local why, far = Rules.HoldKind({
+		holdOnly = act.holdOnly == true,
+		heroes = heroes,
+		creeps = (heroes == 0) and CreepsAt(st, towerLoc) or 0,
+		groupDist = forecast ~= nil and forecast.enemyDist ~= math.huge and forecast.enemyDist or nil,
+	})
+	if why == nil then
 		return nil
 	end
-	return Fu.AdjustLocationWithOffsetTowardsFountain(towerLoc, HOLD_BEHIND), heroes > 0 and "hold-only" or "wait"
+	if far then
+		local spot = Rules.HoldOnlyPick(HoldOnlySpots(lane, towerLoc), forecast ~= nil and forecast.enemyLoc or nil)
+		-- hold-spot: once per change of spot / why, at most every 5s per bot.
+		local logKey = string.format("%s|%.0f|%.0f", why, spot.x, spot.y)
+		local now = DotaTime()
+		if bot._holdSpotLogKey ~= logKey and now >= (bot._holdSpotLogAt or -999) and not Fu.IsMeepoClone(bot) then
+			bot._holdSpotLogKey, bot._holdSpotLogAt = logKey, now + 5
+			local eta =
+				Rules.GroupEta(forecast ~= nil and forecast.enemyDist ~= math.huge and forecast.enemyDist or nil)
+			pcall(
+				print,
+				string.format(
+					"[SHy-DEFEND] t=%.0f %s forecast-hold-spot why=%s lane=%s back=%.0f groupEta=%s fromGroup=%s heroes=%d",
+					now,
+					ShortName(bot),
+					why,
+					tostring(LANE_NAMES[lane]),
+					Dist(spot, towerLoc),
+					eta ~= nil and string.format("%.0f", eta) or "-",
+					(forecast ~= nil and forecast.enemyLoc ~= nil)
+							and string.format("%.0f", Dist(spot, forecast.enemyLoc))
+						or "-",
+					heroes
+				)
+			)
+		end
+		return spot, why
+	end
+	return Fu.AdjustLocationWithOffsetTowardsFountain(towerLoc, Rules.HOLD_BEHIND), why
 end
 
 -- The end of a camp farm during a hold: forecast-farm-end (once per farm), and the time it ended for Rules.FARM_RETRY.
@@ -1651,7 +1762,9 @@ end
 -- is, and the last pick stays while it arrives within Rules.LONE_KEEP seconds of the new best (pick=kept).
 -- Game 132 (radiant t=2832-2838, muerta > lina > muerta > lina in 6s): the last pick stays Rules.LONE_MIN seconds unless
 -- it died or is in retreat / Roshan, also through a fight (pick=min-time); a pick read over Rules.LONE_STALE seconds ago
--- is no previous pick (Rules.LoneHold). Returns true when that is this bot. Log: [SHy-DEFEND] lone-pick on change.
+-- is no previous pick (Rules.LoneHold). Game 212: Roshan drops the pick only for a free bot (the new best not busy),
+-- and the arrival time counts a TP only where it is cast (Rules.LoneTpCounts, LoneTpSpot, lone-tp-unused).
+-- Returns true when that is this bot. Log: [SHy-DEFEND] lone-pick on change.
 local LonePickRead
 function DefendForecast.LonePick(bot, loc, positions, tag)
 	local ok, picked = pcall(LonePickRead, bot, loc, positions, tag)
@@ -1679,18 +1792,32 @@ function LonePickRead(bot, loc, positions, tag)
 		local list = {}
 		for _, member in ipairs(OurBots(GetTeam())) do
 			local mode = member:GetActiveMode()
+			local tpReady = TpReady(member)
+			-- Game 212: the TP counts only where the defend TP rule casts it (Rules.LoneTpCounts).
+			local unusedAt = member._loneTpUnusedAt
+			local tpCounts = tpLoc ~= nil
+				and Rules.LoneTpCounts(
+					tpReady,
+					GetUnitToLocationDistance(member, tpLoc),
+					unusedAt ~= nil and now - unusedAt or nil
+				)
+			local eta, via = DefendLaneRules.DefenderEta(
+				GetUnitToLocationDistance(member, loc),
+				member:GetCurrentMovementSpeed(),
+				tpCounts,
+				tpWalk
+			)
 			list[#list + 1] = {
 				id = member:GetPlayerID(),
-				eta = DefendLaneRules.DefenderEta(
-					GetUnitToLocationDistance(member, loc),
-					member:GetCurrentMovementSpeed(),
-					TpReady(member),
-					tpWalk
-				),
+				unit = member,
+				eta = eta,
+				via = via,
+				tpReady = tpReady,
 				value = DefendForecast.BotValue(member),
 				name = ShortName(member),
 				listed = inPositions[Fu.GetPosition(member)] == true,
 				busy = RELEASE_MODES[mode] == true or FIGHT_MODES[mode] == true,
+				retreat = mode == BotMode.Retreat,
 				released = RELEASE_MODES[mode] == true,
 				fight = FIGHT_MODES[mode] == true,
 			}
@@ -1740,8 +1867,10 @@ function LonePickRead(bot, loc, positions, tag)
 					pickedFor = cached.pickedAt ~= nil and now - cached.pickedAt or nil,
 					readAgo = readAgo,
 					present = true,
+					retreat = previous.retreat,
 					released = previous.released,
 					busy = previous.fight,
+					bestBusy = chosen.busy,
 					keptEta = previous.eta,
 					bestEta = chosen.eta,
 				})
@@ -1755,12 +1884,55 @@ function LonePickRead(bot, loc, positions, tag)
 				and cached.pickedAt ~= nil
 				and (readAgo or math.huge) <= Rules.LONE_STALE
 			pickedAt = samePick and cached.pickedAt or now
-			local logKey = tostring(pickId) .. ((pick == "kept" or pick == "min-time") and ("|" .. pick) or "")
+			-- Game 212: the pick's counted TP is ordered (DefendForecast.LoneTpSpot); one still unused
+			-- Rules.LONE_TP_GRACE seconds on is not counted again for Rules.LONE_TP_RETRY (lone-tp-unused).
+			local tpAt = nil
+			if chosen.via == "tp" then
+				tpAt = (samePick and cached.via == "tp" and cached.tpAt) or now
+				local unit = chosen.unit
+				if
+					Rules.LoneTpUnused({
+						via = chosen.via,
+						pickedFor = now - tpAt,
+						tpReady = chosen.tpReady,
+						channeling = unit:IsChanneling(),
+					})
+				then
+					unit._loneTpUnusedAt, unit._loneTp = now, nil
+					chosen.via, tpAt = "walk", nil
+					chosen.eta = DefendLaneRules.DefenderEta(
+						GetUnitToLocationDistance(unit, loc),
+						unit:GetCurrentMovementSpeed(),
+						false,
+						nil
+					)
+					pcall(
+						print,
+						string.format(
+							"[SHy-DEFEND] t=%.0f %s lone-tp-unused at=%s spot=%.0f,%.0f dist=%.0f walkEta=%.0f mode=%s",
+							now,
+							chosen.name,
+							tostring(tag),
+							loc.x,
+							loc.y,
+							GetUnitToLocationDistance(unit, loc),
+							chosen.eta,
+							tostring(BotMode[unit:GetActiveMode()] or unit:GetActiveMode())
+						)
+					)
+				else
+					unit._loneTp = { at = now, loc = tpLoc }
+				end
+			end
+			local logKey = tostring(pickId)
+				.. ((pick == "kept" or pick == "min-time") and ("|" .. pick) or "")
+				.. "|"
+				.. tostring(chosen.via)
 			if cached == nil or cached.logKey ~= logKey then
 				pcall(
 					print,
 					string.format(
-						"[SHy-DEFEND] t=%.0f %s lone-pick at=%s spot=%.0f,%.0f pick=%s who=%s value=%s eta=%.0f nearest=%s nearestEta=%.0f busy=%d",
+						"[SHy-DEFEND] t=%.0f %s lone-pick at=%s spot=%.0f,%.0f pick=%s who=%s value=%s eta=%.0f via=%s nearest=%s nearestEta=%.0f busy=%d",
 						now,
 						TeamName(),
 						tostring(tag),
@@ -1770,13 +1942,14 @@ function LonePickRead(bot, loc, positions, tag)
 						chosen.name,
 						tostring(chosen.value ~= nil and chosen.value.clearSpell or "-"),
 						chosen.eta,
+						tostring(chosen.via),
 						nearest.name,
 						nearest.eta,
 						busy
 					)
 				)
 			end
-			cached = { at = now, id = pickId, logKey = logKey, pickedAt = pickedAt }
+			cached = { at = now, id = pickId, logKey = logKey, pickedAt = pickedAt, via = chosen.via, tpAt = tpAt }
 		else
 			cached = { at = now, id = nil, logKey = cached ~= nil and cached.logKey or nil }
 		end

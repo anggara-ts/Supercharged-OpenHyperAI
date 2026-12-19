@@ -7561,11 +7561,16 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		end
 		-- #388 (live game on build 38657b6, t=601-691): the rule above never TPs a bot that is near the lane's path, such
 		-- as a mid laner sent to a side T1. A bot the defend forecast sent from more than 5000 TPs to the forecast tower
-		-- (DefendForecast.SentTpSpot); the [SHy-TP] defend-tp-try / skip line below says src=forecast.
+		-- (DefendForecast.SentTpSpot); the [SHy-TP] defend-tp-try / skip line below says src=forecast. Game 212: the lone
+		-- pick for creeps at our high ground / Ancient TPs where its arrival time counted a TP (LoneTpSpot, src=lone).
 		local forecastTp = false
 		if tpLocation == nil then
 			tpLocation = require(GetScriptDirectory() .. "/lib/systems/defend_forecast").SentTpSpot(bot, defendLane)
-			forecastTp = tpLocation ~= nil
+			forecastTp = tpLocation ~= nil and "forecast" or false
+		end
+		if tpLocation == nil then
+			tpLocation = require(GetScriptDirectory() .. "/lib/systems/defend_forecast").LoneTpSpot(bot)
+			forecastTp = tpLocation ~= nil and "lone" or false
 		end
 		-- #53, game 066 81:55 / 82:35: Elder Titan TP'd to mid's far end, walked 10,000 back to his high ground and TP'd
 		-- out the same way again. No repeat to the same lane within 20s, and no TP away from our base while enemy creeps
@@ -7621,7 +7626,7 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 						tostring(baseThreat),
 						tostring(bot._defendTpLane),
 						bot._defendTpAt ~= nil and string.format("%.0f", DotaTime() - bot._defendTpAt) or "-",
-						forecastTp and "forecast" or "lane"
+						forecastTp or "lane"
 					)
 				)
 			end

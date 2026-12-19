@@ -891,3 +891,150 @@ T.test("forecast: a sent bot's Roshan peek stays under the defend lift (live gam
 	T.eq(desire, 0.4, "already under the cap")
 	T.eq(capped, false)
 end)
+
+T.test("lone pick (game 212 fix): Roshan drops the pick only for a free bot; retreat always does", function()
+	local R = rules()
+	local base = { pickedFor = 2, readAgo = 1, present = true, keptEta = 18, bestEta = 18 }
+	local function hold(over)
+		local s = {}
+		for k, v in pairs(base) do
+			s[k] = v
+		end
+		for k, v in pairs(over) do
+			s[k] = v
+		end
+		return R.LoneHold(s)
+	end
+	-- Radiant t=1928-1937, busy=5: the pick at Roshan and every other bot at Roshan or in a fight too: kept.
+	local keep, why = hold({ released = true, bestBusy = true })
+	T.eq(keep, true)
+	T.eq(why, "min-time")
+	T.eq((hold({ released = true, bestBusy = false })), false, "at Roshan with a free bot to come: the free one")
+	T.eq((hold({ retreat = true, released = true, bestBusy = true })), false, "retreat always drops it")
+	T.eq((hold({ present = false, bestBusy = true })), false, "dead")
+	T.eq((hold({ pickedFor = R.LONE_MIN, released = true, bestBusy = true })), false, "after LONE_MIN: no Roshan keep")
+	-- A gap in the reads shorter than the minimum time is the same pick (LONE_STALE = LONE_MIN).
+	T.eq(R.LONE_STALE >= R.LONE_MIN, true)
+	T.eq((hold({ readAgo = 4 })), true, "a 4s gap in the reads (t=1928 -> 1932)")
+	-- The t=1928-1937 replay, every bot busy: techies, then the nearest each read is another Roshan bot.
+	local reads = {
+		{ t = 1928, best = "techies" },
+		{ t = 1932, best = "primal_beast" },
+		{ t = 1934, best = "largo" },
+		{ t = 1936, best = "techies" },
+		{ t = 1937, best = "largo" },
+	}
+	local pick, pickedAt, lastRead, changes = nil, nil, nil, 0
+	for _, r in ipairs(reads) do
+		local chosen = r.best
+		if pick ~= nil and pick ~= chosen then
+			local stays = R.LoneHold({
+				pickedFor = r.t - pickedAt,
+				readAgo = r.t - lastRead,
+				present = true,
+				released = true,
+				bestBusy = true,
+				keptEta = 20,
+				bestEta = 18,
+			})
+			if stays then
+				chosen = pick
+			end
+		end
+		if chosen ~= pick then
+			if pick ~= nil then
+				changes = changes + 1
+			end
+			pick, pickedAt = chosen, r.t
+		end
+		lastRead = r.t
+	end
+	T.eq(changes, 0, "techies stays through 1937 (under LONE_MIN)")
+	T.eq(pick, "techies")
+end)
+
+T.test("lone pick (game 212 fix): a TP counts only where it is cast, and an unused one stops counting", function()
+	local R = rules()
+	-- Dire t=4258: Pudge 6435 from the Ancient with a TP ready: counted (the defend TP rule casts it past 5000).
+	T.eq(R.LoneTpCounts(true, 6435, nil), true)
+	T.eq(R.LoneTpCounts(true, 4000, nil), false, "near: it walks")
+	T.eq(R.LoneTpCounts(false, 9000, nil), false, "no TP")
+	T.eq(R.LoneTpCounts(true, 9000, 5), false, "a TP went unused 5s ago")
+	T.eq(R.LoneTpCounts(true, 9000, R.LONE_TP_RETRY + 1), true)
+	-- Unused: still ready and not channelling LONE_TP_GRACE seconds after the TP was counted.
+	T.eq(R.LoneTpUnused({ via = "tp", pickedFor = R.LONE_TP_GRACE, tpReady = true, channeling = false }), true)
+	T.eq(R.LoneTpUnused({ via = "tp", pickedFor = 1, tpReady = true, channeling = false }), false, "too soon")
+	T.eq(R.LoneTpUnused({ via = "tp", pickedFor = 5, tpReady = true, channeling = true }), false, "channelling it")
+	T.eq(R.LoneTpUnused({ via = "tp", pickedFor = 5, tpReady = false, channeling = false }), false, "cast")
+	T.eq(R.LoneTpUnused({ via = "walk", pickedFor = 5, tpReady = true, channeling = false }), false, "walk")
+end)
+
+T.test("hold-only spot (game 212 fix): out of the group's reach from the send on", function()
+	local R = rules()
+	-- Not hold-only: the old wait at HOLD_BEHIND, and the defence once heroes or creeps are at the tower.
+	local why, far = R.HoldKind({ holdOnly = false, heroes = 0, creeps = 0 })
+	T.eq(why, "wait")
+	T.eq(far, false)
+	T.eq((R.HoldKind({ holdOnly = false, heroes = 2 })), nil)
+	T.eq((R.HoldKind({ holdOnly = false, creeps = 3 })), nil)
+	-- Warlock, dire bot T2, t=1634-1640: hold-only, the group of five in the fog (heroes=0) about 2 walks away.
+	why, far = R.HoldKind({ holdOnly = true, heroes = 0, creeps = 0, groupDist = 4500 })
+	T.eq(why, "wait", "the group 12.7s out: it may farm")
+	T.eq(far, true, "but at the far spot")
+	why, far = R.HoldKind({ holdOnly = true, heroes = 0, creeps = 2, groupDist = 3000 })
+	T.eq(why, "hold-only", "creeps at the tower with the group 7.7s out: it does not walk in (t=1634 lane-fog)")
+	T.eq(far, true)
+	T.eq((R.HoldKind({ holdOnly = true, heroes = 0, creeps = 2, groupDist = 6000 })), nil, "creeps alone, group far")
+	why, far = R.HoldKind({ holdOnly = true, heroes = 3, creeps = 0 })
+	T.eq(why, "hold-only")
+	T.eq(far, true)
+	T.near(R.GroupEta(R.HOLD_GROUP_REACH + 300 * 8), 8, 0.01)
+	T.eq(R.GroupEta(nil), nil)
+	-- The spot: the first one 1400+ from the group, else the farthest.
+	local spots = { Vector(0, 1200, 0), Vector(0, 1600, 0), Vector(0, 2000, 0) }
+	T.eq(R.HoldOnlyPick(spots, nil), spots[1])
+	T.eq(R.HoldOnlyPick(spots, Vector(0, -800, 0)), spots[1], "the group at the tower's far side")
+	T.eq(R.HoldOnlyPick(spots, Vector(0, 100, 0)), spots[2], "the group past the tower")
+	T.eq(R.HoldOnlyPick(spots, Vector(0, 1500, 0)), spots[3], "the group on the spots: the farthest")
+	T.eq(R.HoldOnlyPick({}, nil), nil)
+	-- The walk back along a straight lane (amount 0 at our base): one spot per distance, all behind the tower.
+	local tower = Vector(6000, 0, 0)
+	local function point(a)
+		return Vector(-6000 + 12000 * a, 0, 0)
+	end
+	local function dist(p)
+		return math.abs(p.x - tower.x)
+	end
+	local walked = R.HoldOnlyWalk(1, -1, point, dist, function()
+		return true
+	end)
+	T.eq(#walked, #R.HOLD_ONLY_BEHIND)
+	for i, spot in ipairs(walked) do
+		T.ok(dist(spot) >= R.HOLD_ONLY_BEHIND[i], "spot " .. i .. " back " .. dist(spot))
+		T.ok(dist(spot) < R.HOLD_ONLY_BEHIND[i] + 100, "spot " .. i .. " not much farther")
+		T.ok(spot.x < tower.x, "toward our base")
+	end
+	-- A point that is not passable is skipped for the next one.
+	local skipped = R.HoldOnlyWalk(1, -1, point, dist, function(p)
+		return dist(p) > 1300 or dist(p) < 1200
+	end)
+	T.ok(dist(skipped[1]) > 1300, "past the blocked stretch")
+end)
+
+T.test(
+	"push yield and commit gate (game 212 fix): a sent bot leaves a one-kill push; Valve's lane pick lets it go",
+	function()
+		local R = rules()
+		local sent = { act = "pre-defend" }
+		-- Radiant t=2164-2167: the top push read 0.91 (push.lua's one-kill floor): capped now.
+		T.eq(R.PushCap(sent, 0.91), R.PUSH_CAP)
+		T.eq(R.PushCap(sent, 0.99), 0.99, "two kills: left alone")
+		-- t=2151-2162: defend.lua's commit gate zeroed the mid lane (committed-other / other-lane).
+		T.eq(R.SentGatePass(2, 2, "committed-other", nil), true)
+		T.eq(R.SentGatePass(2, 2, "other-lane", nil), true)
+		T.eq(R.SentGatePass(2, 2, "other-lane", 1), false, "a base-lane assignment keeps its rim")
+		T.eq(R.SentGatePass(1, 2, "other-lane", nil), false, "sent to another lane")
+		T.eq(R.SentGatePass(nil, 2, "other-lane", nil), false, "not sent")
+		T.eq(R.SentGatePass(2, 2, "defending-other", nil), false, "another gate")
+	end
+)

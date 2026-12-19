@@ -1334,7 +1334,8 @@ function Defend.GetDefendDesireHelper(bot, lane)
 		if DotaTime() >= commitUntil then
 			bot._defendCommitLane = 0
 		end
-	elseif reason ~= nil then
+	-- #388 (game 212): Valve's lane pick does not refuse a bot the defend forecast sent to this lane (SentGatePass).
+	elseif reason ~= nil and not DefendForecast.SentGatePass(bot, lane, reason, gateAssigned) then
 		if nextCommit ~= nil then
 			bot._defendCommitLane = nextCommit
 			bot._defendCommitUntil = DotaTime() + 5

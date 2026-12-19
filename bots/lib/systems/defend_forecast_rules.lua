@@ -396,18 +396,26 @@ end
 --   pickedFor  seconds since the bot became the pick (nil: no previous pick)
 --   readAgo    seconds since the pick was last read (older than LONE_STALE: no previous pick)
 --   present    the bot is alive and ours
---   released   it is in retreat or at Roshan (it leaves)
+--   retreat    it is in retreat (it leaves)
+--   released   it is in retreat or at Roshan
 --   busy       it is in a fight (attack, saving an ally)
+--   bestBusy   the new best is itself in retreat, at Roshan or in a fight (every bot is: busy= equals the bot count)
 --   keptEta, bestEta  its arrival time and the new best's
--- Kept LONE_MIN seconds whatever the arrival times and fights ("min-time") unless it died or leaves; after that while it
--- is not in a fight and arrives within LONE_KEEP seconds of the new best ("kept"). Returns keep, why.
+-- Kept LONE_MIN seconds whatever the arrival times and fights ("min-time") unless it died or retreats, or went to Roshan
+-- while the new best is free; after that while it is not in a fight or at Roshan and arrives within LONE_KEEP seconds
+-- of the new best ("kept"). Returns keep, why.
+-- Game 212 (radiant t=1928-1937, busy=5, the five at Roshan and in a fight 8000 away): techies > primal_beast > largo >
+-- techies > largo in 9s. Roshan voided the hold although the new best was at Roshan too, so it swapped one Roshan bot
+-- for another each read. A pick read within LONE_STALE (8s: LONE_MIN, so the minimum time is not cut by a short gap in
+-- the reads) is still the previous pick.
 DefendForecastRules.LONE_MIN = 8
-DefendForecastRules.LONE_STALE = 3
+DefendForecastRules.LONE_STALE = 8
 function DefendForecastRules.LoneHold(s)
 	if
 		s.pickedFor == nil
 		or not s.present
-		or s.released
+		or s.retreat
+		or (s.released and not s.bestBusy)
 		or (s.readAgo or math.huge) > DefendForecastRules.LONE_STALE
 	then
 		return false, nil
@@ -415,18 +423,135 @@ function DefendForecastRules.LoneHold(s)
 	if s.pickedFor < DefendForecastRules.LONE_MIN then
 		return true, "min-time"
 	end
-	if not s.busy and DefendForecastRules.KeepLone(s.keptEta, s.bestEta) then
+	if not s.busy and not s.released and DefendForecastRules.KeepLone(s.keptEta, s.bestEta) then
 		return true, "kept"
 	end
 	return false, nil
 end
 
+-- The lone pick's TP (game 212, dire t=4258: Pudge was picked for creeps at our Ancient at eta=3, a TP counted, and
+-- walked 6435 with no TP line; t=4130 Sniper eta=3 the same). The arrival time counts the TP only where it is ordered:
+-- past TP_COUNT_DIST from the TP spot (the defend TP rule TPs only past its own tpDistance - 500, TP_SENT_DIST), and not
+-- for LONE_TP_RETRY seconds after a counted TP went unused. The pick's TP spot goes to the defend TP rule
+-- (DefendForecast.LoneTpSpot, [SHy-TP] defend-tp-try src=lone). LoneTpUnused: the pick counted a TP LONE_TP_GRACE
+-- seconds ago or more, it is not channelling it, and the TP is still ready (a block in the defend TP rule: an enemy
+-- near, the 20s repeat): its arrival time is the walk from then on. s: { via, pickedFor, tpReady, channeling }.
+DefendForecastRules.LONE_TP_GRACE = 3
+DefendForecastRules.LONE_TP_RETRY = 20
+function DefendForecastRules.LoneTpCounts(tpReady, tpDist, unusedAgo)
+	return DefendForecastRules.TpCounts(tpReady, tpDist)
+		and (unusedAgo == nil or unusedAgo > DefendForecastRules.LONE_TP_RETRY)
+end
+function DefendForecastRules.LoneTpUnused(s)
+	return s.via == "tp"
+		and (s.pickedFor or 0) >= DefendForecastRules.LONE_TP_GRACE
+		and s.tpReady == true
+		and not s.channeling
+end
+
+-- The hold-only spot (game 212). A hold-only bot (SPLIT_MAX or fewer of ours against HOLD_ONLY_ENEMIES or more) waited
+-- 350 behind its tower, inside the group's reach: Warlock (dire bot T2, t=1640, forecast-hold why=hold-only at the
+-- spot) was hit by five at t=1643 and died at t=1646; Techies (radiant bot T2, t=3287) died at t=3293, both alone. It
+-- went there with the group in the fog (heroes=0 near the tower) and the creeps-at-tower branch walked it to the tower
+-- (Warlock t=1634 lane-fog, Techies t=3278).
+-- HoldKind: where a sent bot waits on its T1 / T2. s: { holdOnly, heroes (enemy heroes seen within 1600 of the tower),
+-- creeps (enemy creeps at the tower), groupDist (the forecast group's distance to the tower, nil: unknown) }. Returns
+-- nil (the lane-defence rules play it), or why ("wait" | "hold-only") and far (the hold-only spot, not the near one):
+--   * not hold-only: heroes or creeps at the tower: nil (the defence); else "wait" at HOLD_BEHIND;
+--   * hold-only: at the far spot from the send on. "hold-only" while their heroes are at the tower or the group arrives
+--     within HOLD_LEAVE_ETA seconds (a walk from groupDist - the group's reach); creeps alone with the group further
+--     out: nil (the bot clears them); else "wait" (it may farm a camp).
+DefendForecastRules.HOLD_BEHIND = 350
+DefendForecastRules.HOLD_ONLY_BEHIND = { 1200, 1600, 2000 }
+DefendForecastRules.HOLD_LEAVE_ETA = 8
+DefendForecastRules.HOLD_GROUP_REACH = 700
+DefendForecastRules.HOLD_GROUP_SAFE = 1400
+function DefendForecastRules.GroupEta(groupDist)
+	if groupDist == nil then
+		return nil
+	end
+	return math.max(0, groupDist - DefendForecastRules.HOLD_GROUP_REACH) / DefendForecastRules.HERO_SPEED
+end
+function DefendForecastRules.HoldKind(s)
+	local heroes, creeps = s.heroes or 0, s.creeps or 0
+	if not s.holdOnly then
+		if heroes > 0 or creeps > 0 then
+			return nil, false
+		end
+		return "wait", false
+	end
+	local eta = DefendForecastRules.GroupEta(s.groupDist)
+	if heroes > 0 or (eta ~= nil and eta <= DefendForecastRules.HOLD_LEAVE_ETA) then
+		return "hold-only", true
+	end
+	if creeps > 0 then
+		return nil, false
+	end
+	return "wait", true
+end
+-- HoldOnlyPick: the hold-only spot among spots (behind the tower on our side of the lane, near to far: one per
+-- HOLD_ONLY_BEHIND distance): the first at least HOLD_GROUP_SAFE from the group's last seen spot (nil: the first), else
+-- the farthest.
+function DefendForecastRules.HoldOnlyPick(spots, groupLoc)
+	if spots == nil or #spots == 0 then
+		return nil
+	end
+	if groupLoc == nil then
+		return spots[1]
+	end
+	for _, spot in ipairs(spots) do
+		local dx, dy = spot.x - groupLoc.x, spot.y - groupLoc.y
+		if dx * dx + dy * dy >= DefendForecastRules.HOLD_GROUP_SAFE * DefendForecastRules.HOLD_GROUP_SAFE then
+			return spot
+		end
+	end
+	return spots[#spots]
+end
+-- HoldOnlyWalk: the lane path from the tower toward our base, as amounts along the lane. towerAmount: the tower's
+-- amount; towardBase: -1 or 1 (the side whose point is nearer our fountain); point(amount) the lane point;
+-- dist(point) its distance to the tower; passable(point). Returns one spot per HOLD_ONLY_BEHIND distance (fewer when the
+-- lane ends first). The lane path is walkable; passable() guards the odd point that is not.
+DefendForecastRules.HOLD_WALK_STEP = 0.005
+function DefendForecastRules.HoldOnlyWalk(towerAmount, towardBase, point, dist, passable)
+	local spots, want = {}, 1
+	local amount = towerAmount
+	local steps = DefendForecastRules.HOLD_ONLY_BEHIND
+	for _ = 1, 200 do
+		amount = amount + towardBase * DefendForecastRules.HOLD_WALK_STEP
+		if amount < 0 or amount > 1 or want > #steps then
+			break
+		end
+		local p = point(amount)
+		if p ~= nil and dist(p) >= steps[want] and passable(p) then
+			spots[#spots + 1] = p
+			want = want + 1
+		end
+	end
+	return spots
+end
+
 -- A sent bot's desire for the forecast lane's defend mode: above farm (StrengthPush.FARM_CAP 0.7) and a normal push
 -- (0.525-0.65), below the strength-push floor (0.78, which the forecast turns off for a sent bot) and the base rules.
 DefendForecastRules.SENT_DESIRE = 0.75
--- A sent bot's push desire is capped here (a kill push at 0.9+ is left alone).
+-- A sent bot's push desire is capped here (a two-kill push, 0.99 in push.lua, is left alone).
+-- Game 212 (radiant t=2151-2167): four bots sent to the mid T2 stayed in PushTowerTop (13 forecast-absent why=mode in
+-- the game). Their top push read 0.91, push.lua's one-kill floor (`push-gate why=defend-ping was=0.91` at t=2167),
+-- over the old 0.9 bar, so it was never capped although the trade had chosen pre-defend. A one-kill window on another
+-- lane does not outweigh the trade's read; two kills (0.99) still do.
 DefendForecastRules.PUSH_CAP = 0.3
-DefendForecastRules.KILL_PUSH = 0.9
+DefendForecastRules.KILL_PUSH = 0.95
+-- The same bots, t=2151-2162: before the kill floor, defend.lua's commit gate refused them the mid lane
+-- (forecast-absent skip=committed-other / other-lane): Valve's lane desire times the tier weight picked another lane
+-- and zeroed mid. A refused lift keeps the push (forecast-skip, Refused), so they stayed on it. SentGatePass: the gate
+-- does not zero the forecast lane of a bot sent there (sentLane == lane) when it is Valve's pick or a 5s commit to it
+-- (no base-lane assignment: assigned == nil; a bot the base defence assigned keeps its rim).
+DefendForecastRules.GATE_REASONS = { ["other-lane"] = true, ["committed-other"] = true }
+function DefendForecastRules.SentGatePass(sentLane, lane, reason, assigned)
+	return sentLane ~= nil
+		and sentLane == lane
+		and assigned == nil
+		and DefendForecastRules.GATE_REASONS[reason or ""] == true
+end
 -- Defend reasons the forecast may lift (bots/lib/systems/defend.lua bot._defendWhy): the cuts that only say "nobody
 -- is hitting the tower yet" or "someone else is closer", and the push-group cut (the trade decides that one). Never an
 -- order, the level / laning cuts, Roshan, a tower that is low or out of reach, the outnumbered cuts or the base rules.
