@@ -529,16 +529,16 @@ return {
 	},
 	huskar = {
 		[1] = {
-			{ "item_armlet", 5500, done = { "item_berserkers_sabatons" } },
-			{ "item_black_king_bar", 12500 },
-		},
-		[2] = {
-			{ "item_armlet", 5500, done = { "item_berserkers_sabatons" } },
-			{ "item_blink", 8500 },
+			{ "item_armlet", 5500 },
 			{ "item_black_king_bar", 15000 },
 		},
+		[2] = {
+			{ "item_armlet", 5500 },
+			{ "item_blink", 8500 },
+			{ "item_black_king_bar", 18000 },
+		},
 		[3] = {
-			{ "item_armlet", 5500, done = { "item_berserkers_sabatons" } },
+			{ "item_armlet", 5500 },
 			{ "item_black_king_bar", 18000 },
 		},
 	},
@@ -617,16 +617,8 @@ return {
 		},
 	},
 	largo = {
-		[1] = {
-			{ "item_kaya_and_sange", 10500 },
-			{ "item_ultimate_scepter", 15500, done = { "item_ultimate_scepter_2" } },
-		},
 		[2] = {
 			{ "item_ultimate_scepter", 15000, done = { "item_ultimate_scepter_2" } },
-		},
-		[3] = {
-			{ "item_kaya_and_sange", 10500 },
-			{ "item_ultimate_scepter", 15500, done = { "item_ultimate_scepter_2" } },
 		},
 	},
 	legion_commander = {
@@ -1386,10 +1378,10 @@ return {
 	},
 	techies = {
 		[1] = {
-			{ "item_aether_lens", 5000 },
+			{ "item_aether_lens", 5500 },
 		},
 		[2] = {
-			{ "item_aether_lens", 5000 },
+			{ "item_aether_lens", 5500 },
 		},
 		[3] = {
 			{ "item_aether_lens", 7000 },

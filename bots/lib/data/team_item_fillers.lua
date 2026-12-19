@@ -697,11 +697,11 @@ return {
 		[5] = { "item_magic_wand", "item_bracer", "item_ring_of_basilius" },
 	},
 	techies = {
-		[1] = { "item_soul_ring", "item_magic_wand", "item_null_talisman" },
+		[1] = { "item_magic_wand", "item_soul_ring", "item_null_talisman", "item_bracer" },
 		[2] = { "item_soul_ring", "item_magic_wand", "item_null_talisman" },
 		[3] = { "item_magic_wand", "item_soul_ring", "item_null_talisman", "item_bracer" },
-		[4] = { "item_ring_of_basilius", "item_magic_wand", "item_soul_ring", "item_null_talisman" },
-		[5] = { "item_ring_of_basilius", "item_magic_wand", "item_soul_ring", "item_null_talisman" },
+		[4] = { "item_magic_wand", "item_soul_ring", "item_ring_of_basilius", "item_null_talisman" },
+		[5] = { "item_magic_wand", "item_ring_of_basilius", "item_soul_ring", "item_null_talisman" },
 	},
 	templar_assassin = {
 		[1] = { "item_magic_wand", "item_wraith_band" },

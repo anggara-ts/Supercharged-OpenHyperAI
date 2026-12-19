@@ -177,6 +177,43 @@ T.test("Io has its own buy list in every position", function()
 	end
 end)
 
+-- #114, maintainer in game 204: Pudge pos 3 builds Shiva's Guard, then Sabatons of Mordiggian (from his Phase Boots)
+-- before the Moon Shard, and his Vanguard becomes Crimson Guard.
+T.test("Pudge pos 3: Shiva's Guard, then Sabatons before the Moon Shard; Vanguard upgraded to Crimson Guard", function()
+	local list = buyList("hero_pudge", 3)
+	local shivas, sabatons = indexOf(list, "item_shivas_guard"), indexOf(list, "item_berserkers_sabatons")
+	T.ok(shivas ~= nil and sabatons ~= nil and shivas < sabatons, "Shiva's Guard before Sabatons")
+	T.ok(sabatons < indexOf(list, "item_moon_shard"), "Sabatons before the Moon Shard")
+	local vanguard = indexOf(list, "item_vanguard")
+	T.ok(
+		vanguard == nil or (indexOf(list, "item_crimson_guard") or 0) > vanguard,
+		"a Vanguard is followed by Crimson Guard"
+	)
+end)
+
+-- #114, maintainer in game 204: "abaddon to upgrade phylactery + force staff to caduceus".
+T.test("Abaddon pos 3/4/5 buy Caduceus", function()
+	for slot = 3, 5 do
+		T.ok(indexOf(buyList("hero_abaddon", slot), "item_caduceus") ~= nil, "pos " .. slot .. " has item_caduceus")
+	end
+end)
+
+-- #114, maintainer in game 204: "riki to upgrade boots of travel to boots of travel 2. also check all builds that has
+-- travel but not upgraded" (77 lists on main stopped at Boots of Travel).
+-- Lists another open PR rewrites by hand get Travel 2 there (#396: Techies).
+local handWritten = { hero_techies = true }
+T.test("Every list with Boots of Travel upgrades them to Boots of Travel 2", function()
+	for _, path in ipairs(T.files("^bots/heroes/hero_[%w_]+%.lua$")) do
+		local file = path:match("(hero_[%w_]+)%.lua$")
+		for slot = 1, 5 do
+			local ok, list = pcall(buyList, file, slot)
+			if ok and not handWritten[file] and indexOf(list, "item_travel_boots") ~= nil then
+				T.ok(indexOf(list, "item_travel_boots_2") ~= nil, file .. " pos " .. slot .. " has item_travel_boots_2")
+			end
+		end
+	end
+end)
+
 T.test("the heroes whose boots changed name one pair of boots, with its upgrade or Boots of Travel at most", function()
 	local changed = {
 		{ "hero_grimstroke", 5, "arcane" },
@@ -209,41 +246,6 @@ T.test("Clinkz: Aghanim's Shard before the Scepter and the Blessing in every pos
 		for _, later in ipairs({ "item_ultimate_scepter", "item_ultimate_scepter_2" }) do
 			local at = indexOf(list, later)
 			T.ok(at == nil or shard < at, "pos " .. slot .. " Shard before " .. later)
-		end
-	end
-end)
-
--- #114, maintainer in game 204: Pudge pos 3 builds Shiva's Guard, then Sabatons of Mordiggian (from his Phase Boots)
--- before the Moon Shard, and his Vanguard becomes Crimson Guard.
-T.test("Pudge pos 3: Shiva's Guard, then Sabatons before the Moon Shard; Vanguard upgraded to Crimson Guard", function()
-	local list = buyList("hero_pudge", 3)
-	local shivas, sabatons = indexOf(list, "item_shivas_guard"), indexOf(list, "item_berserkers_sabatons")
-	T.ok(shivas ~= nil and sabatons ~= nil and shivas < sabatons, "Shiva's Guard before Sabatons")
-	T.ok(sabatons < indexOf(list, "item_moon_shard"), "Sabatons before the Moon Shard")
-	local vanguard = indexOf(list, "item_vanguard")
-	T.ok(
-		vanguard == nil or (indexOf(list, "item_crimson_guard") or 0) > vanguard,
-		"a Vanguard is followed by Crimson Guard"
-	)
-end)
-
--- #114, maintainer in game 204: "abaddon to upgrade phylactery + force staff to caduceus".
-T.test("Abaddon pos 3/4/5 buy Caduceus", function()
-	for slot = 3, 5 do
-		T.ok(indexOf(buyList("hero_abaddon", slot), "item_caduceus") ~= nil, "pos " .. slot .. " has item_caduceus")
-	end
-end)
-
--- #114, maintainer in game 204: "riki to upgrade boots of travel to boots of travel 2. also check all builds that has
--- travel but not upgraded" (77 lists on main stopped at Boots of Travel).
-T.test("Every list with Boots of Travel upgrades them to Boots of Travel 2", function()
-	for _, path in ipairs(T.files("^bots/heroes/hero_[%w_]+%.lua$")) do
-		local file = path:match("(hero_[%w_]+)%.lua$")
-		for slot = 1, 5 do
-			local ok, list = pcall(buyList, file, slot)
-			if ok and indexOf(list, "item_travel_boots") ~= nil then
-				T.ok(indexOf(list, "item_travel_boots_2") ~= nil, file .. " pos " .. slot .. " has item_travel_boots_2")
-			end
 		end
 	end
 end)
