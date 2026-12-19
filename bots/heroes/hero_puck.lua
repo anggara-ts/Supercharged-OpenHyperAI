@@ -28,7 +28,7 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_devastator",
 	sMagicImmuneItem,
 	"item_ultimate_scepter",
-	"item_greater_crit",
+	"item_sheepstick",
 	"item_ultimate_scepter_2",
 	"item_wind_waker",
 	"item_overwhelming_blink",
