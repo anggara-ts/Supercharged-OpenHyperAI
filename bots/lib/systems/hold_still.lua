@@ -16,13 +16,15 @@
 -- per think; with an enemy Techies also a 1 s enemy-unit scan for the sign (the probe and the fallback check).
 --
 -- Logs (on change only):
--- [SHy-HOLDSTILL] t= <hero> why=rupture|minefield act=stand|move reason=cheaper|tower|zone|danger|fight|ending|cap
---   left= enemies= hp= cost= threat= mode=
+-- [SHy-HOLDSTILL] t= <hero> why=rupture|minefield act=stand|move
+--   reason=cheaper|no-escape|tower|zone|danger|fight|ending|cap left= enemies= hp= cost= threat= mode=
 -- [SHy-HOLDSTILL] t= <hero> why= end stood= moved= hpLost= walkCost= restops=
 --   stood: seconds stood; moved: distance moved while standing; hpLost: HP lost while standing; walkCost: what walking
 --   at the bot's speed for the stood seconds would have cost (Rules.MoveCost)
--- [SHy-HOLDSTILL] t= <hero> probe sign=<dist> heroMods=<names> signMods=<names> (an enemy Minefield Sign within 1100;
---   at most PROBE_MAX lines per bot per game, when the names change)
+-- [SHy-HOLDSTILL] t= <hero> probe sign=<dist> heroMods=<names> signMods=<names> (an enemy Minefield Sign within 1100,
+--   or sign=-1 signMods=unseen: a "minefield" modifier on the hero and no sign found; at most PROBE_MAX lines per bot
+--   per game, when the names change)
+-- [SHy-HOLDSTILL] t= <hero> error=<message> (the first 3 tick errors)
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/hold_still_rules")
 
@@ -97,6 +99,31 @@ local function modifierNames(unit, filter)
 	return #names > 0 and table.concat(names, ",") or "none"
 end
 
+-- The probe line, at most PROBE_MAX per bot per game, when the names change. sign: the sign's distance (-1: the hero
+-- has a minefield modifier but no enemy sign is in the list).
+function X.Probe(bot, now, state, sign, heroMods, signMods)
+	if state.probes >= PROBE_MAX then
+		return
+	end
+	local key = heroMods .. "|" .. signMods
+	if key == state.lastProbe then
+		return
+	end
+	state.lastProbe = key
+	state.probes = state.probes + 1
+	pcall(
+		print,
+		string.format(
+			"[SHy-HOLDSTILL] t=%.0f %s probe sign=%d heroMods=%s signMods=%s",
+			now,
+			heroName(bot),
+			sign,
+			heroMods,
+			signMods
+		)
+	)
+end
+
 -- Enemy Minefield Sign within reach: the probe (which modifiers do the hero and the sign show?) and the fallback
 -- check (the sign shows its active-minefield modifier and the bot stands in its aura). Returns true when the fallback
 -- says the bot is in an active minefield.
@@ -111,39 +138,24 @@ local function scanSign(bot, now)
 	end
 	state.at = now
 	state.active = false
+	-- The hero's own modifiers with "minefield" in the name: logged even when the sign unit is never found.
+	local heroMinefieldMods = modifierNames(bot, "minefield")
+	local signFound = false
 	local okU, units = pcall(GetUnitList, UNIT_LIST_ENEMIES)
-	if not okU or type(units) ~= "table" then
-		return false
-	end
-	for _, unit in pairs(units) do
-		if Fu.IsValid(unit) and unit:GetUnitName() == Rules.MINEFIELD_SIGN_UNIT then
+	for _, unit in pairs(okU and type(units) == "table" and units or {}) do
+		if unit ~= nil and not unit:IsNull() and unit:IsAlive() and unit:GetUnitName() == Rules.MINEFIELD_SIGN_UNIT then
 			local dist = GetUnitToUnitDistance(bot, unit)
 			if dist <= Rules.MINEFIELD_AURA_RADIUS + 100 then
+				signFound = true
 				if dist <= Rules.MINEFIELD_AURA_RADIUS and unit:HasModifier(Rules.MINEFIELD_SIGN_MODIFIER) then
 					state.active = true
 				end
-				if state.probes < PROBE_MAX then
-					local heroMods = modifierNames(bot, nil)
-					local signMods = modifierNames(unit, nil)
-					local key = heroMods .. "|" .. signMods
-					if key ~= state.lastProbe then
-						state.lastProbe = key
-						state.probes = state.probes + 1
-						pcall(
-							print,
-							string.format(
-								"[SHy-HOLDSTILL] t=%.0f %s probe sign=%d heroMods=%s signMods=%s",
-								now,
-								heroName(bot),
-								math.floor(dist),
-								heroMods,
-								signMods
-							)
-						)
-					end
-				end
+				X.Probe(bot, now, state, math.floor(dist), modifierNames(bot, nil), modifierNames(unit, nil))
 			end
 		end
+	end
+	if not signFound and heroMinefieldMods ~= "none" then
+		X.Probe(bot, now, state, -1, modifierNames(bot, nil), "unseen")
 	end
 	return state.active
 end
@@ -168,25 +180,43 @@ local function inEnemyZone(bot)
 	end
 	local team = bot:GetTeam()
 	for _, zone in pairs(zones) do
-		if zone ~= nil and zone.location ~= nil then
-			local enemy = false
-			local caster = zone.caster
-			if caster ~= nil and caster.GetTeam ~= nil then
-				local okT, casterTeam = pcall(caster.GetTeam, caster)
-				enemy = okT and casterTeam ~= nil and casterTeam ~= team
-			elseif type(zone.playerid) == "number" and zone.playerid >= 0 then
-				enemy = GetTeamForPlayer(zone.playerid) ~= team
-			end
+		if
+			zone ~= nil
+			and zone.location ~= nil
+			and GetUnitToLocationDistance(bot, zone.location) <= (zone.radius or 0) + bot:GetBoundingRadius()
+		then
 			local abilityName = ""
 			if zone.ability ~= nil then
 				local okN, name = pcall(zone.ability.GetName, zone.ability)
 				abilityName = okN and tostring(name) or ""
 			end
-			if
-				enemy
-				and not string.find(abilityName, "minefield", 1, true)
-				and GetUnitToLocationDistance(bot, zone.location) <= (zone.radius or 0) + bot:GetBoundingRadius()
-			then
+			-- Whose zone: the caster's team, else the player id, else (as the retreat's evasive log does, the API's
+			-- fields are not verified) the ability name against our heroes' names; unknown counts as an enemy's.
+			local enemy = nil
+			local caster = zone.caster
+			if caster ~= nil and caster.GetTeam ~= nil then
+				local okT, casterTeam = pcall(caster.GetTeam, caster)
+				if okT and casterTeam ~= nil then
+					enemy = casterTeam ~= team
+				end
+			end
+			local playerId = zone.playerid or zone.player
+			if enemy == nil and type(playerId) == "number" and playerId >= 0 then
+				enemy = GetTeamForPlayer(playerId) ~= team
+			end
+			if enemy == nil then
+				enemy = true
+				for _, ally in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES) or {}) do
+					if Fu.IsValid(ally) then
+						local short = string.gsub(ally:GetUnitName(), "npc_dota_hero_", "")
+						if string.sub(abilityName, 1, #short + 1) == short .. "_" then
+							enemy = false
+							break
+						end
+					end
+				end
+			end
+			if enemy and not string.find(abilityName, "minefield", 1, true) then
 				return true
 			end
 		end
@@ -330,7 +360,7 @@ local function standOrders(bot, now, hold)
 	end
 end
 
-function X.Tick(bot)
+local function tick(bot)
 	if bot == nil then
 		return
 	end
@@ -375,9 +405,13 @@ function X.Tick(bot)
 		local left
 		if why == "rupture" then
 			left = Fu.GetModifierTime(bot, Rules.RUPTURE_MODIFIER)
+			if Rules.Refreshed(hold.lastLeft, left) then
+				hold.startAt = now
+			end
 		else
 			left = Rules.MinefieldLeft(Fu.GetModifierTime(bot, Rules.MINEFIELD_HERO_MODIFIER), hold.startAt, now)
 		end
+		hold.lastLeft = left
 		local s = facts(bot, why, left)
 		s.channelling = bot:IsCastingAbility() or bot:IsChanneling()
 		local act, reason = Rules.Decide(s)
@@ -410,6 +444,26 @@ function X.Tick(bot)
 		standOrders(bot, now, hold)
 	else
 		hold.untilAt = nil
+	end
+end
+
+-- The tick runs under pcall in ItemUsageThink, which would hide an error: the first ERROR_MAX print here.
+local ERROR_MAX = 3
+local errors = 0
+function X.Tick(bot)
+	local ok, err = pcall(tick, bot)
+	if not ok and errors < ERROR_MAX then
+		errors = errors + 1
+		local okName, name = pcall(heroName, bot)
+		pcall(
+			print,
+			string.format(
+				"[SHy-HOLDSTILL] t=%.0f %s error=%s",
+				DotaTime(),
+				okName and name or "?",
+				(string.gsub(tostring(err), "\n", " | "))
+			)
+		)
 	end
 end
 

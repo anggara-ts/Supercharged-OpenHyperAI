@@ -64,7 +64,7 @@ end
 --   threat (Rules.Threat of the visible enemy heroes within THREAT_RADIUS), enemies, allies (heroes within
 --   THREAT_RADIUS, the bot counted in allies), recentlyHit (hit by an enemy hero in the last 1.5 s),
 --   inTowerReach (inside an enemy tower's attack reach), inZone (inside an enemy damaging ground effect),
---   channelling (casting or channelling: a TP home stands already) }
+--   channelling (casting or channelling: a TP home stands already), cost (Rules.MoveCost of walking the time left) }
 -- Returns act ("stand" | "move" | nil: leave the bot alone) and reason.
 function Rules.Decide(s)
 	if s.channelling then
@@ -80,6 +80,10 @@ function Rules.Decide(s)
 		return "move", "zone"
 	end
 	if (s.threat or 0) >= (s.health or 0) then
+		-- Walking out costs more than the bot has: running only kills it faster; it stands and hits back.
+		if (s.cost or 0) >= (s.health or 0) then
+			return "stand", "no-escape"
+		end
 		return "move", "danger"
 	end
 	if (s.enemies or 0) >= 2 and (s.enemies or 0) > math.max(1, s.allies or 1) and s.recentlyHit then
@@ -99,6 +103,12 @@ end
 -- The longest hold for why, in seconds.
 function Rules.MaxStand(why)
 	return Rules.MAX_STAND[why] or 11
+end
+
+-- A second Rupture on the bot (Scepter: 2 charges) refreshes the modifier: its time left went up. The hold's clock
+-- (and so the MaxStand cap) restarts then.
+function Rules.Refreshed(lastLeft, left)
+	return type(lastLeft) == "number" and type(left) == "number" and left > lastLeft + 0.5
 end
 
 -- The minefield's time left when the hero modifier gives no duration (an aura): MINEFIELD_DURATION from the first

@@ -174,3 +174,82 @@ T.test("hold still: an enemy Bloodseeker without Rupture on the bot keeps no hol
 	T.eq(bot._holdStillFoes.rupture, true)
 	T.eq(bot._holdStill, nil)
 end)
+
+T.test("hold still: walking out is no escape when the walk alone costs more than the bot's HP", function()
+	local R = rules()
+	local act, reason = R.Decide(facts({ threat = 1200, enemies = 1, cost = 1500 }))
+	T.eq(act, "stand")
+	T.eq(reason, "no-escape")
+	act, reason = R.Decide(facts({ threat = 1200, enemies = 1, cost = 500 }))
+	T.eq(act, "move")
+	T.eq(reason, "danger")
+end)
+
+T.test("hold still: a second Rupture (more time left than before) restarts the hold's clock", function()
+	local R = rules()
+	T.eq(R.Refreshed(3, 9), true)
+	T.eq(R.Refreshed(3, 2.8), false)
+	T.eq(R.Refreshed(nil, 9), false)
+end)
+
+-- The engine side under the stub: a ruptured Warlock with an enemy Bloodseeker far away stands, is stopped once,
+-- and logs the end of the stand when Rupture is gone.
+T.test("hold still: the tick stands a ruptured bot once and ends the stand with the debuff", function()
+	local bot = T.stub.reset({
+		hero = "npc_dota_hero_warlock",
+		time = 600,
+		enemies = {
+			"npc_dota_hero_bloodseeker",
+			"npc_dota_hero_lion",
+			"npc_dota_hero_sniper",
+			"npc_dota_hero_lich",
+			"npc_dota_hero_tusk",
+		},
+	})
+	local HoldStill = require(GetScriptDirectory() .. "/lib/systems/hold_still")
+	local ruptured = true
+	local clears = 0
+	bot.HasModifier = function(_, name)
+		return ruptured and name == "modifier_bloodseeker_rupture"
+	end
+	bot.NumModifiers = function()
+		return ruptured and 1 or 0
+	end
+	bot.GetModifierName = function(_, i)
+		return (ruptured and i == 0) and "modifier_bloodseeker_rupture" or nil
+	end
+	bot.GetModifierRemainingDuration = function()
+		return 6
+	end
+	bot.GetCurrentMovementSpeed = function()
+		return 300
+	end
+	bot.Action_ClearActions = function()
+		clears = clears + 1
+	end
+	T.stub.printed = {}
+	HoldStill.Tick(bot)
+	local function printed(word)
+		for _, line in ipairs(T.stub.printed) do
+			if string.find(line, word, 1, true) then
+				return line
+			end
+		end
+		return nil
+	end
+	T.eq(printed("error="), nil)
+	T.ok(printed("why=rupture act=stand reason=cheaper") ~= nil, "the stand line")
+	T.eq(HoldStill.Holding(bot), true)
+	T.eq(clears, 1)
+	T.stub.time = 600.1
+	HoldStill.Tick(bot)
+	T.eq(clears, 1, "stopped once, not every think")
+	T.eq(HoldStill.Holding(bot), true)
+	ruptured = false
+	T.stub.time = 601
+	HoldStill.Tick(bot)
+	T.eq(printed("error="), nil)
+	T.ok(printed("why=rupture end stood=") ~= nil, "the end line")
+	T.eq(bot._holdStill, nil)
+	T.eq(HoldStill.Holding(bot), false)
+end)
