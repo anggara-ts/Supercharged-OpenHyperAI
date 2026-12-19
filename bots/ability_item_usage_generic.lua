@@ -7299,10 +7299,11 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 		end
 	end
 	-- Our Tormentor take (Fu.IsDoingTormentor, #495). This read the side shop / watcher mode, so it ran on Valve's
-	-- watcher trips and never on a take (game 204: every `tp-skip` line was a watcher trip). Earlier guards kept the
-	-- watcher trips out (before 20:00 / 10:00 in Turbo, at 0:10 Snapfire and Phoenix TP'd to the tower nearest the
-	-- Tormentor and walked back; #111 watcher visits); a take never is one, and our Tormentor state is off before the
-	-- first Tormentor spawns.
+	-- watcher trips and never on a take: all 12 `[SHy-TORMENTOR] tp-skip` lines of game 204 came in the second a
+	-- watcher visit ended (`[SHy-WATCHER] native-exit why=rescue`, once `native-cast`), after the old visit guard had
+	-- let go. Those guards (before 20:00 / 10:00 in Turbo: at 0:10 Snapfire and Phoenix TP'd to the tower nearest the
+	-- Tormentor and walked back; not a #111 watcher visit) are not needed now: a take is never a watcher trip, and our
+	-- Tormentor state is off before the first Tormentor spawns.
 	if
 		Fu.IsDoingTormentor(bot)
 		and nearbyEnemyCount == 0

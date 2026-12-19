@@ -1094,22 +1094,28 @@ function GetDesireHelper()
 		end
 		return RetreatTag(229, BOT_MODE_DESIRE_ABSOLUTE)
 	end
-	-- The Tormentor half holds only near the Tormentor (#495, Retreat.TormentorRules.RetreatExempt): on the walk and at
-	-- the gather spot a hurt bot retreats by the ordinary rules below.
-	local tormentorExempt = doingTormentor
-		and Retreat.TormentorRules.RetreatExempt(GetUnitToLocationDistance(bot, Fu.GetTormentorLocation(GetTeam())))
-	if doingTormentor and not tormentorExempt and hpRatio < 0.5 and DotaTime() >= (bot._tormentorFarLogAt or -999) then
-		bot._tormentorFarLogAt = DotaTime() + 10
-		pcall(
-			print,
-			string.format(
-				"[SHy-RETREAT] t=%.0f %s tormentor-exempt-off why=far dist=%d hp=%.2f",
-				DotaTime(),
-				HeroName(),
-				math.floor(GetUnitToLocationDistance(bot, Fu.GetTormentorLocation(GetTeam()))),
-				hpRatio
+	-- The Tormentor half holds only in the Tormentor fight (#495, Retreat.TormentorRules.RetreatExempt: the target is
+	-- the Tormentor, within 1600 of it): on the walk and at the gather spot a hurt bot retreats by the ordinary rules
+	-- below.
+	local tormentorExempt = false
+	if doingTormentor then
+		local tormentorDistance = GetUnitToLocationDistance(bot, Fu.GetTormentorLocation(GetTeam()))
+		local targetIsTormentor = Fu.IsTormentor(botTarget)
+		tormentorExempt = Retreat.TormentorRules.RetreatExempt(tormentorDistance, targetIsTormentor)
+		if not tormentorExempt and hpRatio < 0.5 and DotaTime() >= (bot._tormentorExemptOffLogAt or -999) then
+			bot._tormentorExemptOffLogAt = DotaTime() + 10
+			pcall(
+				print,
+				string.format(
+					"[SHy-RETREAT] t=%.0f %s tormentor-exempt-off why=%s dist=%d hp=%.2f",
+					DotaTime(),
+					HeroName(),
+					targetIsTormentor and "far" or "no-fight",
+					math.floor(tormentorDistance),
+					hpRatio
+				)
 			)
-		)
+		end
 	end
 	if Fu.IsDoingRoshan(bot) or tormentorExempt then
 		-- Roshan's hits count as creep hits: the low-HP creep rule runs before the exemption (game 063, #145). Not for

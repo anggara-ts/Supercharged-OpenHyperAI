@@ -12,9 +12,10 @@ local TormentorRules = {}
 -- BOT_MODE_ASSEMBLE_WITH_HUMANS is 15 in the game's bot API (docs/BOT_API_RUNTIME.md, the [SHy-API] dump).
 TormentorRules.MODE = BOT_MODE_ASSEMBLE_WITH_HUMANS or 15
 
--- The retreat mode's Tormentor exemption (no retreat above 20% HP, like at Roshan) only holds this close to the
--- Tormentor: the Tormentor's hits are the reason for it, and a take also covers the walk across the map and the wait
--- at the gather spot (Fu.GetTormentorWaitingLocation is ~1350 from the Tormentor, bots/lib/general_utils/map_info.lua).
+-- The retreat mode's Tormentor exemption (no retreat above 20% HP, like at Roshan) only holds in the Tormentor fight:
+-- the bot's target is the Tormentor and it is within this distance of the Tormentor. A take also covers the walk across
+-- the map and the wait at the gather spot, and distance alone can't tell the wait from the fight: the four gather spots
+-- (Fu.GetTormentorWaitingLocation, bots/lib/general_utils/map_info.lua) are ~870 to ~1360 from their Tormentor.
 TormentorRules.RETREAT_EXEMPT_RADIUS = 1600
 
 -- Is a unit in this active mode, with this Tormentor state, on our Tormentor take?
@@ -22,9 +23,11 @@ function TormentorRules.IsTake(activeMode, tormentorState)
 	return tormentorState == true and activeMode == TormentorRules.MODE
 end
 
--- Does the retreat mode's Tormentor exemption hold at this distance from the Tormentor?
-function TormentorRules.RetreatExempt(distanceToTormentor)
-	return distanceToTormentor ~= nil and distanceToTormentor <= TormentorRules.RETREAT_EXEMPT_RADIUS
+-- Does the retreat mode's Tormentor exemption hold? targetIsTormentor: the bot's target is the Tormentor.
+function TormentorRules.RetreatExempt(distanceToTormentor, targetIsTormentor)
+	return targetIsTormentor == true
+		and distanceToTormentor ~= nil
+		and distanceToTormentor <= TormentorRules.RETREAT_EXEMPT_RADIUS
 end
 
 return TormentorRules

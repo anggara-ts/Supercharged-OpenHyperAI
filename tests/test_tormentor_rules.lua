@@ -41,13 +41,16 @@ T.test("tormentor rules: the take is the assemble-with-humans mode with the Torm
 	T.ok(not R.IsTake(BOT_MODE_ROSHAN, true), "another mode while the state is on")
 end)
 
-T.test("tormentor rules: the retreat exemption holds only near the Tormentor", function()
+T.test("tormentor rules: the retreat exemption holds only in the Tormentor fight", function()
 	local _, R = load()
-	T.ok(R.RetreatExempt(0), "at the Tormentor")
-	T.ok(R.RetreatExempt(R.RETREAT_EXEMPT_RADIUS), "at the edge")
-	T.ok(not R.RetreatExempt(R.RETREAT_EXEMPT_RADIUS + 1), "past it")
-	T.ok(not R.RetreatExempt(6000), "on the walk")
-	T.ok(not R.RetreatExempt(nil), "no distance")
+	T.ok(R.RetreatExempt(300, true), "hitting the Tormentor")
+	T.ok(R.RetreatExempt(R.RETREAT_EXEMPT_RADIUS, true), "target is the Tormentor, at the edge")
+	T.ok(not R.RetreatExempt(R.RETREAT_EXEMPT_RADIUS + 1, true), "past it")
+	-- The gather spots are ~870 to ~1360 from their Tormentor (map_info.lua): waiting there is not the fight.
+	T.ok(not R.RetreatExempt(870, false), "waiting at the Dire day gather spot")
+	T.ok(not R.RetreatExempt(1360, false), "waiting at the Radiant day gather spot")
+	T.ok(not R.RetreatExempt(6000, false), "on the walk")
+	T.ok(not R.RetreatExempt(nil, true), "no distance")
 end)
 
 T.test("Fu.IsDoingTormentor: watcher and side shop trips are not the Tormentor", function()
