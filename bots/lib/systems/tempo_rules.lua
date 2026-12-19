@@ -237,7 +237,8 @@ end
 -- Dire heroes dead (`alive=1`) the bots left `badguys_melee_rax_top`, hit from t=2098 to 2106, for a T4 at t=2121;
 -- the T4 read `hp=1299 dmg5s=1011` at 2157, the window ended at 2168 with both T4s standing, and the barracks stood
 -- 7 more minutes. The Ancient needs both T4s, so one T4 taken in a window gains nothing a barracks would not.
---   hpLeft     HP of the base-first targets left: both T4s (the alive ones), or the Ancient once both are down
+--   hpLeft     HP of the base-first targets left: the alive T4s and the Ancient (#501), or the Ancient once both are
+--              down
 --   dmg5s      the team's damage to the T4s over 5s: measured while a T4 has been hit for 5s, otherwise the heroes'
 --              estimate (TempoRules.HeroBuildingDmg5s) (nil or 0: none)
 --   windowLeft seconds until the next enemy hero respawns (KillWindow.WindowLeft; nil: none dead)
@@ -256,18 +257,91 @@ end
 -- barracks is hit (t=1594).
 TempoRules.BASE_FIRST_WALK = 6
 TempoRules.BASE_FIRST_MARGIN = 0.75
-function TempoRules.BaseFirstFits(hpLeft, dmg5s, windowLeft, barracksHit, raw)
+-- Backdoor protection on the T4s (#501, live game 5282e6b 60:14): with no enemy creep within `radius` for
+-- `activation_time` seconds a base building regenerates `regen_rate` HP per second (npc_abilities.txt
+-- `backdoor_protection_in_base`: radius 900, regen_rate 90, activation_time 15; npc_units.txt gives it to the T3s,
+-- the T4s and the Ancient). Whether it also cuts the damage taken is unverified (the ability lists no such value), so
+-- the estimate may still err high. The check read `need=19 window=41 dmg5s=1964 hpLeft=5200` with no Radiant creep at
+-- the T4s, and the group took 1201 HP off them in 19s.
+TempoRules.BACKDOOR_RADIUS = 900
+TempoRules.BACKDOOR_REGEN = 90
+TempoRules.BACKDOOR_ACTIVATION = 15
+-- Is a T4's backdoor protection off? creepsNow: our lane creeps within BACKDOOR_RADIUS of it now; secondsSinceCreep:
+-- since one was last seen there (nil: never). It stays off for BACKDOOR_ACTIVATION seconds after the last creep, so a
+-- wave that dies does not flip the answer at once.
+function TempoRules.BackdoorOff(creepsNow, secondsSinceCreep)
+	if (creepsNow or 0) > 0 then
+		return true
+	end
+	return secondsSinceCreep ~= nil and secondsSinceCreep < TempoRules.BACKDOOR_ACTIVATION
+end
+
+-- Seconds the team needs for the live T4s and then the Ancient, the walk left out (#501). towers: one entry per live
+-- T4, { hp = its HP, covered = TempoRules.BackdoorOff }; ancientHp: the Ancient's HP; dps: the team's damage per
+-- second; measured: dps is the T4s' measured HP loss, which already has the regen in it. A T4 with its protection on
+-- takes BACKDOOR_REGEN less per second while it is hit (the T4s are hit one after the other). The Ancient's own
+-- protection is left out (#501 asks for the T4s). Returns nil when there is no damage or a T4's regen is not below the
+-- team's damage (it never falls).
+function TempoRules.BaseFallSeconds(towers, ancientHp, dps, measured)
+	if dps == nil or dps <= 0 then
+		return nil
+	end
+	local seconds = 0
+	for _, tower in ipairs(towers or {}) do
+		local rate = dps
+		if not measured and not tower.covered then
+			rate = dps - TempoRules.BACKDOOR_REGEN
+		end
+		if rate <= 0 then
+			return nil
+		end
+		seconds = seconds + (tower.hp or 0) / rate
+	end
+	return seconds + (ancientHp or 0) / dps
+end
+
+-- base (#501; nil: not checked, the answers above). The maintainer's rule (live game 5282e6b 60:30: "i'd prefer go to
+-- barracks first than t4. mega creep will help the team push the lane and the team can focus other lane or that lane
+-- easier"): barracks first; a T4 first only when the window can end the game (both T4s and the Ancient: hpLeft then
+-- holds all three) with our creeps at a T4, or when no enemy barracks stands.
+--   towers / ancientHp / measured  TempoRules.BaseFallSeconds's input
+--   covered           live T4s with their protection off (TempoRules.BackdoorOff)
+--   barracksStanding  an enemy barracks is alive
+-- New why values: backdoor (a barracks stands and no live T4 has our creeps near: each regenerates) and no-end (a
+-- barracks stands and no damage read or no window shows the game ending; unmeasured and no-window keep their old
+-- answers only when no barracks stands). short also covers a T4 that regenerates as fast as the team hits it (need
+-- nil).
+function TempoRules.BaseFirstFits(hpLeft, dmg5s, windowLeft, barracksHit, raw, base)
 	if (hpLeft or 0) <= 0 then
 		return true, 0, "fits"
 	end
 	if raw then
 		return false, nil, "raw"
 	end
+	local standing = base ~= nil and base.barracksStanding == true
+	if standing and #(base.towers or {}) > 0 and (base.covered or 0) <= 0 then
+		return false, nil, "backdoor"
+	end
 	if dmg5s == nil or dmg5s <= 0 then
+		if standing then
+			return false, nil, "no-end"
+		end
 		return not barracksHit, nil, "unmeasured"
 	end
-	local need = hpLeft / (dmg5s / 5) + TempoRules.BASE_FIRST_WALK
+	local need
+	if base ~= nil then
+		local seconds = TempoRules.BaseFallSeconds(base.towers, base.ancientHp, dmg5s / 5, base.measured)
+		if seconds == nil then
+			return false, nil, "short"
+		end
+		need = seconds + TempoRules.BASE_FIRST_WALK
+	else
+		need = hpLeft / (dmg5s / 5) + TempoRules.BASE_FIRST_WALK
+	end
 	if windowLeft == nil then
+		if standing then
+			return false, need, "no-end"
+		end
 		return not barracksHit, need, "no-window"
 	end
 	if need <= TempoRules.BASE_FIRST_MARGIN * windowLeft then
