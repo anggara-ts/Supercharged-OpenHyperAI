@@ -26,7 +26,7 @@
 -- now dropped when it is dead, its spot is far behind our lane front, or it was held 4 s with no hit
 -- (lane_lh_prep_rules.lua Drop):
 -- [SHy-LANE] t= <hero> prep-drop why=dead|behind|stale creep= secs= front= behind=
---   once per drop (behind: once per creep); secs: how long the creep was held, front: the bot to our lane front,
+--   once per drop (behind: on a new creep, at most every 3 s per bot); secs: how long the creep was held, front: the bot to our lane front,
 --   behind: how far the creep's spot is behind that front
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local DeepTower = require(GetScriptDirectory() .. "/lib/systems/deep_tower")
@@ -46,6 +46,8 @@ local CREEP_SCAN = 1600
 local HOLD_GAP = 1
 -- Creeps dropped as stale, kept to skip in the pick (a few at most: one per held creep).
 local STALE_KEEP = 4
+-- A prep-drop why=behind line at most this often per bot (two behind candidates can alternate between thinks).
+local BEHIND_LOG_GAP = 3
 
 local function shortName(name)
 	name = string.gsub(name or "", "npc_dota_hero_", "")
@@ -240,6 +242,8 @@ end
 -- Returns true when it handled the think (moving to the spot or standing on it).
 function X.Think(bot, ctx)
 	local now = DotaTime()
+	-- The lane the wait-still line measures front= on (lane_wait_still.lua), the same as this line's.
+	bot._lhPrepLane = ctx.lane
 	-- The held creep (live game 206): a gap in the lh-prep thinks, or an attack order now, was another rule's last hit,
 	-- deny or harass, so the stale clock starts again. A dead or gone creep ends the wait on its spot.
 	local hold = bot._lhPrepHold
@@ -310,8 +314,12 @@ function X.Think(bot, ctx)
 		local candidate = units[index].creep
 		local behind = Rules.BehindFront((units[index].spot - fountain):Length2D(), frontToFountain)
 		local dropWhy = Rules.Drop({ behind = behind, range = ctx.attackRange, death = Rules.Death(list[index]) })
-		if dropWhy == "behind" and bot._lhPrepBehindLogged ~= candidate then
-			bot._lhPrepBehindLogged = candidate
+		if
+			dropWhy == "behind"
+			and bot._lhPrepBehindLogged ~= candidate
+			and now >= (bot._lhPrepBehindLogAt or -math.huge)
+		then
+			bot._lhPrepBehindLogged, bot._lhPrepBehindLogAt = candidate, now + BEHIND_LOG_GAP
 			local held = bot._lhPrepHold
 			local secs = (held ~= nil and held.creep == candidate) and (now - held.since) or 0
 			logDrop(bot, now, "behind", shortName(candidate:GetUnitName()), secs, front, behind)

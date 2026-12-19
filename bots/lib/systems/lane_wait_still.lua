@@ -10,8 +10,8 @@
 --   when a still wait of 1 s or more ends, at most every 5 s per bot (why=left: another laning rule gave an order, or the
 --   bot left laning; why=prep: a still wait at the wait spot ended for an lh-prep step-up; why=prep-*: lh-prep let its
 --   creep go (lane_lh_prep.lua prep-drop: dead, stale, or no pick left); enemy: the nearest visible enemy hero's distance
---   then, -1: none; at: where the bot stood; front: from there to our lane front, GetLaneFrontLocation of its assigned
---   lane; live game 206)
+--   then, -1: none; at: where the bot stood; front: from there to our lane front, GetLaneFrontLocation of the laning
+--   lane lh-prep last saw, else the assigned one; live game 206)
 -- [SHy-LANE] t= <hero> meld-hold kind= hp=      once per Meld: the wait / lh-prep move held so Meld stays on
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/lane_wait_still_rules")
@@ -52,7 +52,7 @@ local function finish(bot, now, why, endAt)
 		end
 	end
 	local at = still.at
-	local front = GetLaneFrontLocation(GetTeam(), bot:GetAssignedLane(), 0)
+	local front = GetLaneFrontLocation(GetTeam(), bot._lhPrepLane or bot:GetAssignedLane(), 0)
 	pcall(
 		print,
 		string.format(
@@ -76,7 +76,13 @@ end
 function X.End(bot, why)
 	local still = bot._waitStill
 	if still ~= nil and still.kind == "prep" then
-		finish(bot, DotaTime(), why)
+		local now = DotaTime()
+		-- Not seen for a while (the bot's own hit, a retreat): it ended when last seen, as in X.Wait.
+		if now - still.seenAt > STALE_AFTER then
+			finish(bot, now, "left", still.seenAt)
+		else
+			finish(bot, now, why)
+		end
 	end
 end
 
