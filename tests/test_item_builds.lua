@@ -213,3 +213,31 @@ T.test("Clinkz: Aghanim's Shard before the Scepter and the Blessing in every pos
 		end
 	end
 end)
+
+-- #376 (maintainer, 2026-12-07): Techies buys Magic Wand, Boots of Speed, Soul Ring, then Arcane Boots in every
+-- position; no Tranquil Boots (pins.json keeps the lists).
+T.test("Techies: Magic Wand, Boots, Soul Ring, then Arcane Boots in every position, no Tranquil Boots", function()
+	local order = { "item_magic_wand", "item_boots", "item_soul_ring", "item_arcane_boots" }
+	for slot = 1, 5 do
+		local list = buyList("hero_techies", slot)
+		local last = 0
+		for _, name in ipairs(order) do
+			local at = indexOf(list, name)
+			T.ok(at ~= nil and at > last, "pos " .. slot .. " " .. name .. " in order")
+			last = at
+		end
+		T.eq(indexOf(list, "item_tranquil_boots"), nil, "pos " .. slot .. " no Tranquil Boots")
+	end
+end)
+
+-- #376 (maintainer, 2026-12-07): "replace aether lens with kaya -> yasha and kaya. buy shard before scepter".
+T.test("Techies: Kaya then Yasha and Kaya instead of Aether Lens, the Shard before the Scepter", function()
+	for slot = 1, 5 do
+		local list = buyList("hero_techies", slot)
+		local kaya, yk = indexOf(list, "item_kaya"), indexOf(list, "item_yasha_and_kaya")
+		T.ok(kaya ~= nil and yk ~= nil and kaya < yk, "pos " .. slot .. " Kaya, then Yasha and Kaya")
+		local shard, scepter = indexOf(list, "item_aghanims_shard"), indexOf(list, "item_ultimate_scepter")
+		T.ok(shard ~= nil and scepter ~= nil and shard < scepter, "pos " .. slot .. " Shard before the Scepter")
+		T.eq(indexOf(list, "item_aether_lens"), nil, "pos " .. slot .. " no Aether Lens")
+	end
+end)

@@ -1,0 +1,194 @@
+-- bots/lib/systems/techies_blast_rules.lua (#376): Blast Off to save an ally and onto two heroes without a kill.
+-- Numbers from the sparring game t=2065-2071: Techies 0.87 HP, Viper rooted at 0.65 and hit by Beastmaster and
+-- Earthshaker (2v2), `blast-skip why=no-kill`, Viper died at t=2071.
+local T = ...
+
+local function load()
+	T.stub.reset({ hero = "npc_dota_hero_techies" })
+	return require(GetScriptDirectory() .. "/lib/systems/techies_blast_rules")
+end
+
+local function pair(ok, why)
+	return tostring(ok) .. " " .. tostring(why)
+end
+
+T.test("techies blast: save an ally being hit", function()
+	local R = load()
+	local function save(over)
+		local o = {
+			techiesHp = 0.87,
+			allyHp = 0.65,
+			allyDisabled = true,
+			hitters = 2,
+			caught = 2,
+			allyDist = 300,
+			allies = 2,
+			enemies = 2,
+		}
+		for k, v in pairs(over or {}) do
+			o[k] = v
+		end
+		return pair(R.Save(o))
+	end
+	T.eq(save(), "true save", "t=2067: Viper rooted at 0.65, both hitters caught, 2v2")
+	T.eq(save({ allyDisabled = false, allyHp = 0.57 }), "true save", "t=2067 later: Viper at 0.57")
+	T.eq(save({ allyDisabled = false }), "false ally-ok", "0.65 and free: she can walk")
+	T.eq(save({ caught = 1 }), "true save", "one hitter caught is enough")
+	T.eq(save({ caught = 0 }), "false no-catch", "the landing stuns nobody")
+	T.eq(save({ hitters = 0 }), "false not-hit", "nobody on her")
+	T.eq(save({ techiesHp = 0.34 }), "false low-hp", "Techies too low for the 20% cost")
+	T.eq(save({ allies = 2, enemies = 5 }), "false outnumbered", "into three more enemies")
+	T.eq(save({ allies = 2, enemies = 4 }), "true save", "two more enemies still allowed")
+	T.eq(save({ allyDist = 1300 }), "false ally-far", "ally too far from the landing")
+end)
+
+T.test("techies blast: onto two heroes without a kill", function()
+	local R = load()
+	local function go(over)
+		local o = { techiesHp = 0.87, enemiesIn = 2, near = 3, enemies = 2 }
+		for k, v in pairs(over or {}) do
+			o[k] = v
+		end
+		return pair(R.Initiate2(o))
+	end
+	T.eq(go(), "true initiate-2", "two heroes in the radius, three of ours within 600 of the landing")
+	T.eq(go({ enemiesIn = 1 }), "false one-hero", "one hero in the radius")
+	T.eq(go({ enemies = 4 }), "false outnumbered", "four enemies near: three of ours plus Techies is not more")
+	T.eq(go({ techiesHp = 0.3 }), "false low-hp", "Techies too low")
+	-- Game 138 deaths after initiate-2 at equal numbers (Techies counted within 1200): now Techies is left out and
+	-- only allies within 600 count; with Techies our side must be larger (near >= enemies).
+	T.eq(go({ near = 1, enemies = 2 }), "false outnumbered", "t=248: 2v2 with Techies counted, dead at 254")
+	T.eq(go({ near = 2, enemies = 3 }), "false outnumbered", "t=1444: 3v3 with Techies counted, dead at 1447")
+	T.eq(go({ near = 3, enemies = 3 }), "true initiate-2", "3 others near plus Techies against 3: our side larger")
+	T.eq(go({ near = 2, enemies = 2 }), "true initiate-2", "3v2 with Techies counted: two others near the landing")
+	T.eq(go({ near = 4, enemies = 2 }), "true initiate-2", "t=2335: five of ours, two of theirs")
+	T.eq(go({ near = 0, enemies = 2 }), "false outnumbered", "nobody of ours near the landing")
+end)
+
+T.test("techies blast: initiate-2 under a tower only when the tower is low", function()
+	local R = load()
+	local function blocks(towerDist, towerHp)
+		return R.TowerBlocks({ towerDist = towerDist, towerHp = towerHp, allies = 3, lowOnly = true })
+	end
+	-- Game 138: the block lifted by three of ours (Techies counted) on each of these, and he died after 1350 and 1444.
+	T.eq(blocks(784, 0.39), true, "t=1217-1218: tower at 0.39")
+	T.eq(blocks(630, 0.53), true, "t=1349-1350: tower at 0.53, dead at 1353")
+	T.eq(blocks(167, 1.0), true, "t=1443-1444: full-HP Dire mid T2, dead at 1447")
+	T.eq(blocks(109, 0.93), true, "t=2850: tower at 0.93")
+	T.eq(blocks(630, 0.2), false, "a tower below 25% still lifts it")
+	T.eq(blocks(1000, 1.0), false, "tower out of reach")
+	T.eq(
+		R.TowerBlocks({ towerDist = 630, towerHp = 0.53, allies = 3 }),
+		false,
+		"save and channel: three of ours lift it"
+	)
+end)
+
+-- Game 138: 5 `escape-not-cast` lines (t=370, 756, 2280, 2951, 3180) with stun/hex/silence false and no reason.
+T.test("techies blast: why an escape Blast Off was not cast", function()
+	local R = load()
+	local function why(over)
+		local o = { alive = true, age = 1.6, mana = 500, cost = 175, dist = 900, range = 1000 }
+		for k, v in pairs(over or {}) do
+			o[k] = v
+		end
+		return tostring(R.EscapeMissWhy(o))
+	end
+	T.eq(why({ age = 50 }), "nil", "t=2280: 50 s after the t=2230 order, after his death and respawn: stale")
+	T.eq(why({ alive = false }), "nil", "dead: nothing to report")
+	T.eq(why({ mana = 100 }), "mana", "not enough mana")
+	T.eq(why({ disabled = true }), "disabled", "stunned, hexed or silenced")
+	T.eq(why({ otherCast = "item_magic_wand" }), "other-cast", "act=6 at t=756, 2951, 3180: another cast, maybe")
+	T.eq(why({ dist = 1200 }), "out-of-range", "the spot is past the cast range: a walk first")
+	T.eq(why({ rooted = true }), "rooted", "rooted")
+	T.eq(why({ moving = true }), "replaced", "t=370 (act=2): a move order replaced it")
+	T.eq(why(), "unknown", "nothing seen")
+end)
+
+-- Game 132: t=1750 a blast on Keeper of the Light's farming Illuminate 196 from the Dire tower (Techies alone, died at
+-- t=1752); t=1067 a blast into his Illuminate with five Dire heroes near (died at t=1069). Maintainer 2026-12-13: any
+-- channel, Illuminate included, when the landing is not under an enemy tower and not outnumbered; 1v1 is fine.
+T.test("techies blast: onto any channel when the landing is safe", function()
+	local R = load()
+	local function go(over)
+		local o = { allies = 1, enemies = 1, kills = false }
+		for k, v in pairs(over or {}) do
+			o[k] = v
+		end
+		return pair(R.Channel(o))
+	end
+	T.eq(go(), "true channel", "a lone farming Illuminate, 1v1, no tower")
+	T.eq(go({ towerDist = 196, towerHp = 1 }), "false channel-tower", "t=1750 spot: 196 from a full-HP tower, 1v1")
+	T.eq(go({ towerDist = 196, towerHp = 1, allies = 3, enemies = 2 }), "true channel", "three of ours lift the tower")
+	T.eq(go({ towerDist = 196, towerHp = 0.2 }), "true channel", "the tower below 25%")
+	T.eq(go({ allies = 1, enemies = 5 }), "false channel-outnumbered", "t=1067: 1 v 5")
+	T.eq(go({ allies = 1, enemies = 2 }), "false channel-outnumbered", "a second enemy hero near him, Techies alone")
+	T.eq(go({ allies = 2, enemies = 2 }), "true channel", "2v2")
+	T.eq(go({ allies = 1, enemies = 2, kills = true }), "true channel", "the combo kills him: numbers lifted")
+	T.eq(go({ towerDist = 196, towerHp = 1, kills = true }), "false channel-tower", "a kill does not lift the tower")
+end)
+
+T.test("techies blast: channel kind for the log only", function()
+	local R = load()
+	T.eq(R.ChannelWorth(true, nil), "tp", "modifier_teleporting")
+	T.eq(R.ChannelWorth(false, "item_tpscroll"), "tp", "the TP scroll by name")
+	T.eq(R.ChannelWorth(false, "pudge_dismember"), "ult", "a channelled ultimate")
+	T.eq(R.ChannelWorth(false, "keeper_of_the_light_illuminate"), "other", "Illuminate")
+	T.eq(R.ChannelWorth(false, nil), "other", "the API gave no ability")
+end)
+
+T.test("techies blast: no landing under a healthy enemy tower", function()
+	local R = load()
+	T.eq(R.TowerBlocks({ towerDist = 700, towerHp = 1, allies = 2 }), true, "2v2 under a full-HP tower")
+	T.eq(R.TowerBlocks({ towerDist = 1000, towerHp = 1, allies = 2 }), false, "tower out of reach")
+	T.eq(R.TowerBlocks({ towerDist = nil, allies = 1 }), false, "no tower")
+	T.eq(R.TowerBlocks({ towerDist = 700, towerHp = 0.2, allies = 1 }), false, "tower below 25%")
+	T.eq(R.TowerBlocks({ towerDist = 700, towerHp = 1, allies = 3 }), false, "three of ours near")
+end)
+
+T.test("techies blast: post-blast mines need a stunned hero near him", function()
+	local R = load()
+	T.eq(R.PostBlastPlant({ stunnedNear = 0 }), false, "t=1350: only creeps around, heroes 500 away")
+	T.eq(R.PostBlastPlant({ stunnedNear = 1 }), true, "one stunned hero near")
+end)
+
+-- Games 191-192: the escape spot was 1200 away (cast range + the shared 200 walk-in), so he walked to the range edge and
+-- stood in the 1.0 s cast point (`escape-not-cast why=unknown dist=991-999 range=1000`).
+T.test("techies blast: the escape spot is inside the real cast range", function()
+	local R = load()
+	T.eq(R.EscapeDistance(1000), 950, "game data range 1000, 50 inside")
+	T.eq(R.EscapeDistance(nil), 950, "no range read: the game data 1000")
+	T.eq(R.EscapeDistance(1200), 1150, "a longer range (talent / item) keeps the margin")
+	T.ok(R.EscapeDistance(1000) < 1000, "never at or past the edge")
+end)
+
+-- Game 192 t=1356: Blast Off ordered at 1356, the flight began about 1358.8 (a walk-in), and the post-blast mine
+-- decision (1.75 to 3.5 s after the order) closed before he could make it.
+T.test("techies blast: post-blast steps count from the landing seen, not the order", function()
+	local R = load()
+	local base = { orderAt = 1356, castPoint = 1.0, flight = 0.75 }
+	local function landed(o)
+		local all = {}
+		for k, v in pairs(base) do
+			all[k] = v
+		end
+		for k, v in pairs(o) do
+			all[k] = v
+		end
+		return R.LandedAt(all)
+	end
+	T.eq(landed({ now = 1357.9, cdRunning = false }), nil, "still walking in: wait")
+	T.near(landed({ now = 1359.6, flightAt = 1358.8, cdRunning = true }), 1359.55, 1e-6, "from the flight seen")
+	T.near(
+		landed({ now = 1358, cdRunning = true }),
+		1357.75,
+		1e-6,
+		"cast but no flight think seen: the nominal landing"
+	)
+	T.near(
+		landed({ now = 1360.5, cdRunning = false }),
+		1357.75,
+		1e-6,
+		"never cast after the grace: the nominal landing"
+	)
+end)
