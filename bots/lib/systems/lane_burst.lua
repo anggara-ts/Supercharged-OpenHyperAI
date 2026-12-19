@@ -5,12 +5,14 @@
 -- DURATION) summed over them. When the bot's HP is below that times LEAVE_FACTOR it walks to the stand-off spot
 -- (STANDOFF_DIST from the nearest of them, back along our lane; the straight line toward our fountain only off the lane)
 -- or, under TOWER_HP, behind our lane T1, and gives no
--- last-hit / harass orders until the rule lets it back.
--- [SHy-LANE] t= <hero> burst-back hp= share= burst= heroes= names=<hero>:<damage>,... to=standoff|tower why= spot=x,y
---   laneDist= aim=lane|tower|line   once per start (laneDist: the spot's distance from the lane path)
--- [SHy-LANE] t= <hero> burst-back-end why=heroes|hp|cap secs= hp= burst= heroes=
+-- last-hit / harass orders until the rule lets it back. Not at 60%+ HP (SAFE_SHARE) unless 2+ of them attack it or it is
+-- disabled (maintainer, live game 180: a harass hit is not a kill lane; burst-check reads skip=share then).
+-- [SHy-LANE] t= <hero> burst-back hp= share= burst= heroes= names=<hero>:<damage>,... chain= to=standoff|tower why=
+--   spot=x,y laneDist= aim=lane|tower|line|wave   once per start (laneDist: the spot's distance from the lane path;
+--   chain: seconds of ready disables added to the burst window, game 189; aim=wave: by our wave at our tower)
+-- [SHy-LANE] t= <hero> burst-back-end why=heroes|hp|safe|cap secs= hp= burst= heroes=
 --   once per end
--- [SHy-LANE] t= <hero> burst-check hp= share= burst= heroes= names=
+-- [SHy-LANE] t= <hero> burst-check hp= share= burst= heroes= names= chain= skip=share|-
 --   diagnostic, while no step out runs and 2+ heroes are near: at most every CHECK_GAP s per bot (to read the estimate
 --   against the deaths that follow)
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
@@ -33,17 +35,108 @@ local function shortName(unit)
 	return (string.gsub(unit:GetUnitName() or "", "npc_dota_hero_", ""))
 end
 
+local function estimate(enemy, bot, window)
+	local ok, damage = pcall(function()
+		return enemy:GetEstimatedDamageToTarget(true, bot, window, DAMAGE_TYPE_ALL)
+	end)
+	return (ok and type(damage) == "number") and damage or 0
+end
+
 local function threats(bot, radius)
 	local list = {}
 	for _, enemy in ipairs(Fu.GetNearbyHeroes(bot, radius or Rules.RADIUS, true, BOT_MODE_NONE) or {}) do
 		if Fu.IsValidHero(enemy) and enemy:CanBeSeen() and not Fu.IsSuspiciousIllusion(enemy) then
-			local ok, damage = pcall(function()
-				return enemy:GetEstimatedDamageToTarget(true, bot, Rules.DURATION, DAMAGE_TYPE_ALL)
-			end)
-			list[#list + 1] = { unit = enemy, damage = (ok and type(damage) == "number") and damage or 0 }
+			list[#list + 1] = { unit = enemy, damage = estimate(enemy, bot, Rules.DURATION) }
 		end
 	end
 	return list
+end
+
+-- The chain read is kept this long per bot (six ability slots per enemy hero per read).
+local CHAIN_GAP = 0.5
+local ABILITY_SLOTS = 6
+
+-- A ready disable's duration from the ability's own values, else the listed default (chain_rules.lua DISABLES and
+-- Rules.CHAIN_EXTRA hold the key and the default). Visible heroes only: their cooldowns are what a player sees by
+-- selecting them.
+local function readyDisableSecs(enemy, ability, dist)
+	local name = ability:GetName()
+	local spec = Rules.CHAIN_EXTRA[name]
+	if spec == nil then
+		local entry = require(GetScriptDirectory() .. "/lib/systems/chain_rules").DISABLES[name]
+		spec = entry ~= nil and entry.duration or nil
+	end
+	if spec == nil or ability:GetLevel() <= 0 or ability:GetCooldownTimeRemaining() > 0 then
+		return 0
+	end
+	if enemy:GetMana() < ability:GetManaCost() then
+		return 0
+	end
+	if dist > (ability:GetCastRange() or 0) + Rules.CHAIN_RANGE_PAD then
+		return 0
+	end
+	local value = ability:GetSpecialValueFloat(spec[1])
+	if type(value) ~= "number" or value <= 0 then
+		value = spec[2]
+	end
+	return value
+end
+
+-- The chain seconds for the heroes in list (Rules.ChainSecs), read at most every CHAIN_GAP.
+local function chainSecs(bot, list, now)
+	local cache = bot._burstChain
+	if cache ~= nil and now - cache.at < CHAIN_GAP then
+		return cache.secs
+	end
+	local ready = {}
+	for _, entry in ipairs(list) do
+		local enemy = entry.unit
+		local dist = GetUnitToUnitDistance(bot, enemy)
+		for slot = 0, ABILITY_SLOTS - 1 do
+			local okAbility, ability = pcall(function()
+				return enemy:GetAbilityInSlot(slot)
+			end)
+			if okAbility and ability ~= nil then
+				local okSecs, secs = pcall(readyDisableSecs, enemy, ability, dist)
+				if okSecs and secs > 0 then
+					ready[#ready + 1] = { hero = enemy:GetPlayerID(), secs = secs }
+				end
+			end
+		end
+	end
+	local secs = Rules.ChainSecs(ready)
+	bot._burstChain = { at = now, secs = secs }
+	return secs
+end
+
+-- The spot by our tower inside the bot's reach of our wave (Rules.TowerWaveSpot), or nil.
+local function waveSpot(bot, ourT1, list)
+	if ourT1 == nil or not Fu.IsValidBuilding(ourT1) or not ourT1:IsAlive() then
+		return nil
+	end
+	local creeps = {}
+	for _, creep in ipairs(bot:GetNearbyLaneCreeps(1600, false) or {}) do
+		if Fu.IsValid(creep) and creep:IsAlive() then
+			local loc = creep:GetLocation()
+			creeps[#creeps + 1] = { x = loc.x, y = loc.y }
+		end
+	end
+	if #creeps == 0 then
+		return nil
+	end
+	local threatList = {}
+	for _, entry in ipairs(list) do
+		local loc = entry.unit:GetLocation()
+		threatList[#threatList + 1] =
+			{ x = loc.x, y = loc.y, r = (entry.unit:GetAttackRange() or 0) + Rules.THREAT_PAD }
+	end
+	local towerLoc = ourT1:GetLocation()
+	local reach = math.max(bot:GetAttackRange() - 30, 110)
+	local point = Rules.TowerWaveSpot(creeps, { x = towerLoc.x, y = towerLoc.y }, threatList, reach)
+	if point == nil then
+		return nil
+	end
+	return Vector(point.x, point.y, towerLoc.z)
 end
 
 local function names(list)
@@ -132,6 +225,13 @@ local function spotFor(bot, to, ourT1, list, state)
 		return nil, state.aim
 	end
 	local spot, aim = laneSpot(bot, nearest, ourT1, fountain)
+	if aim == "tower" then
+		-- The stand-off lies past our T1 (the wave sits at the tower): by the wave inside the tower's cover instead.
+		local byWave = waveSpot(bot, ourT1, list)
+		if byWave ~= nil then
+			return byWave, "wave"
+		end
+	end
 	if spot ~= nil then
 		return spot, aim
 	end
@@ -162,6 +262,17 @@ function X.Think(bot, ourT1)
 	end
 	-- While out, count heroes as far as KEEP_RADIUS: the stand-off spot lies past RADIUS (game 173 flip-flop).
 	local list = threats(bot, state ~= nil and Rules.KEEP_RADIUS or Rules.RADIUS)
+	-- Two or more ready disables in reach: the burst over the whole chain (game 189 5:00).
+	local chain = 0
+	if #list >= Rules.MIN_HEROES then
+		chain = chainSecs(bot, list, now)
+		if chain > 0 then
+			local window = Rules.Window(chain)
+			for _, entry in ipairs(list) do
+				entry.damage = estimate(entry.unit, bot, window)
+			end
+		end
+	end
 	local damages = {}
 	for index, entry in ipairs(list) do
 		damages[index] = entry.damage
@@ -175,10 +286,24 @@ function X.Think(bot, ourT1)
 		end
 	end
 	local hp = bot:GetHealth()
+	local attackers = 0
+	for _, entry in ipairs(list) do
+		local okTarget, target = pcall(function()
+			return entry.unit:GetAttackTarget()
+		end)
+		if okTarget and target == bot then
+			attackers = attackers + 1
+		end
+	end
+	local okDisabled, disabled = pcall(Fu.IsDisabled, bot)
 	local act, why = Rules.Decide({
 		active = state ~= nil,
 		hp = hp,
+		share = Fu.GetHP(bot),
+		attackers = attackers,
+		disabled = okDisabled and disabled == true,
 		burst = burst,
+		chain = chain,
 		heroes = #list,
 		since = state ~= nil and now - state.since or nil,
 		fewFor = state ~= nil and state.fewSince ~= nil and now - state.fewSince or 0,
@@ -211,14 +336,16 @@ function X.Think(bot, ourT1)
 			pcall(
 				print,
 				string.format(
-					"[SHy-LANE] t=%.0f %s burst-check hp=%d share=%.2f burst=%d heroes=%d names=%s",
+					"[SHy-LANE] t=%.0f %s burst-check hp=%d share=%.2f burst=%d heroes=%d names=%s chain=%.1f skip=%s",
 					now,
 					shortName(bot),
 					math.floor(hp),
 					Fu.GetHP(bot),
 					math.floor(burst),
 					#list,
-					names(list)
+					names(list),
+					chain,
+					why or "-"
 				)
 			)
 		end
@@ -235,7 +362,7 @@ function X.Think(bot, ourT1)
 		pcall(
 			print,
 			string.format(
-				"[SHy-LANE] t=%.0f %s burst-back hp=%d share=%.2f burst=%d heroes=%d names=%s to=%s why=%s spot=%d,%d laneDist=%d aim=%s",
+				"[SHy-LANE] t=%.0f %s burst-back hp=%d share=%.2f burst=%d heroes=%d names=%s chain=%.1f to=%s why=%s spot=%d,%d laneDist=%d aim=%s",
 				now,
 				shortName(bot),
 				math.floor(hp),
@@ -243,6 +370,7 @@ function X.Think(bot, ourT1)
 				math.floor(burst),
 				#list,
 				names(list),
+				chain,
 				to,
 				why,
 				math.floor(shown.x),
@@ -256,6 +384,12 @@ function X.Think(bot, ourT1)
 	end
 	state.aim = aim
 	state.to = to
+	-- By the wave at our tower: the laning mode gives the last-hit orders while the bot stays within WAVE_LEASH of the
+	-- spot (harass stays off while a step out runs: mode_laning_generic.lua SafeToHarassHero).
+	if aim == "wave" and spot ~= nil and GetUnitToLocationDistance(bot, spot) <= Rules.WAVE_LEASH then
+		state.spot = spot
+		return false
+	end
 	if spot == nil or GetUnitToLocationDistance(bot, spot) <= ARRIVE then
 		state.spot = spot or state.spot
 		-- Standing out: an attack order from before (a creep in the wave) would walk it back in.
