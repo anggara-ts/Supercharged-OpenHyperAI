@@ -134,6 +134,10 @@ local function Observe(self, method, a)
 				-- The last sent order stays as it was: the next repeat is compared with it, not with this one.
 				return true
 			end
+			-- Off: the order is sent, but the reference stays as the on-minutes would keep it, so wouldSkip= counts
+			-- exactly what the rule would leave out (not a chain of refreshed references).
+			w.sent = w.sent + 1
+			return false
 		else
 			w.busyNo = w.busyNo + 1
 		end

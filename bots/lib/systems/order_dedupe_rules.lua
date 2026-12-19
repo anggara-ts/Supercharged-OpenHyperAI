@@ -16,8 +16,10 @@ Rules.SAME_DIST = 50
 Rules.WINDOW = 0.2
 
 -- The order methods that may be skipped, and the action type a unit reports while it carries one out
--- (docs/BOT_API_RUNTIME.md: BOT_ACTION_TYPE_MOVE_TO = 2, MOVE_TO_DIRECTLY = 3, ATTACKMOVE = 5). MOVE_TO for
--- Action_MoveToLocation is what ability_item_usage_generic.lua already reads; the other two are by name (unverified).
+-- (docs/BOT_API_RUNTIME.md: BOT_ACTION_TYPE_MOVE_TO = 2, MOVE_TO_DIRECTLY = 3, ATTACKMOVE = 5). Game 206's
+-- [SHy-STUCK] action= values: 2 on 248 lines (walking bots), 5 on 46 (all in push / defend modes, which attack-move),
+-- 3 once. MOVE_TO for Action_MoveToLocation is also what ability_item_usage_generic.lua reads; MOVE_TO_DIRECTLY for
+-- Action_MoveDirectly is by name (one line, unconfirmed).
 Rules.MOVES = {
 	Action_MoveToLocation = 2,
 	Action_MoveDirectly = 3,
