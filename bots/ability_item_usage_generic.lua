@@ -7298,14 +7298,14 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 			return BOT_ACTION_DESIRE_HIGH, roshanTpLocation, "ground", "tp_roshan"
 		end
 	end
-	-- Side shop / watcher mode only means Tormentor once our Tormentor mode can run (20:00,
-	-- 10:00 in Turbo). Before that it is the engine's own watcher trip: at 0:10 Snapfire and
-	-- earlier Phoenix TP'd to the tower nearest the Tormentor and walked back to their lane.
+	-- Our Tormentor take (Fu.IsDoingTormentor, #495). This read the side shop / watcher mode, so it ran on Valve's
+	-- watcher trips and never on a take: all 12 `[SHy-TORMENTOR] tp-skip` lines of game 204 came in the second a
+	-- watcher visit ended (`[SHy-WATCHER] native-exit why=rescue`, once `native-cast`), after the old visit guard had
+	-- let go. Those guards (before 20:00 / 10:00 in Turbo: at 0:10 Snapfire and Phoenix TP'd to the tower nearest the
+	-- Tormentor and walked back; not a #111 watcher visit) are not needed now: a take is never a watcher trip, and our
+	-- Tormentor state is off before the first Tormentor spawns.
 	if
-		(bot:GetActiveMode() == BOT_MODE_SIDE_SHOP or bot:GetActiveMode() == BOT_MODE_WATCHER)
-		and DotaTime() >= (Fu.IsModeTurbo() and 10 or 20) * 60
-		-- Not a trip of Valve's watcher mode to a watcher (#111, bots/lib/systems/watcher_native.lua).
-		and not (bot._watcherNativeVisit ~= nil and bot._watcherNativeVisit.trip == "watcher")
+		Fu.IsDoingTormentor(bot)
 		and nearbyEnemyCount == 0
 		-- Was "not A or not B or not C", true almost always (game 036: 7 Tormentor TPs, 0 kills).
 		and not Fu.IsInTeamFight(bot, 1200)

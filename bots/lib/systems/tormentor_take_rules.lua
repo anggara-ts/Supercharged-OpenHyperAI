@@ -1,0 +1,137 @@
+-- Shared bot system: pure Tormentor rules (#495), no bot API calls, so they are tested without a game.
+--
+-- Our Tormentor take runs in mode_assemble_with_humans_generic.lua: that file replaces Valve's assemble-with-humans
+-- mode, and its GetDesire is above zero only for the take (`bot.tormentor_state` true, reason do_tormentor) or for the
+-- lone scout walk that checks whether the Tormentor is up (state still false, reason scout_go). So "doing the
+-- Tormentor" is that mode active while the state is on. It used to read BOT_MODE_SIDE_SHOP / BOT_MODE_WATCHER (the
+-- upstream layout, where the Tormentor ran in a side shop mode file): game 204 shows the take as
+-- `modes=assemble_with_humans:0.60` and side_shop 0 times, so the Tormentor branches never fired during a take, and
+-- they fired during Valve's own watcher visits instead.
+local TormentorRules = {}
+
+-- BOT_MODE_ASSEMBLE_WITH_HUMANS is 15 in the game's bot API (docs/BOT_API_RUNTIME.md, the [SHy-API] dump).
+TormentorRules.MODE = BOT_MODE_ASSEMBLE_WITH_HUMANS or 15
+
+-- The retreat mode's Tormentor exemption (no retreat above 20% HP, like at Roshan) only holds in the Tormentor fight:
+-- the bot's target is the Tormentor and it is within this distance of the Tormentor. A take also covers the walk across
+-- the map and the wait at the gather spot, and distance alone can't tell the wait from the fight: the four gather spots
+-- (Fu.GetTormentorWaitingLocation, bots/lib/general_utils/map_info.lua) are ~870 to ~1360 from their Tormentor.
+TormentorRules.RETREAT_EXEMPT_RADIUS = 1600
+
+-- Is a unit in this active mode, with this Tormentor state, on our Tormentor take?
+function TormentorRules.IsTake(activeMode, tormentorState)
+	return tormentorState == true and activeMode == TormentorRules.MODE
+end
+
+-- Does the retreat mode's Tormentor exemption hold? targetIsTormentor: the bot's target is the Tormentor.
+function TormentorRules.RetreatExempt(distanceToTormentor, targetIsTormentor)
+	return targetIsTormentor == true
+		and distanceToTormentor ~= nil
+		and distanceToTormentor <= TormentorRules.RETREAT_EXEMPT_RADIUS
+end
+
+-- The team's level bar for a call: cores on average at this level or more, and supports at this one.
+TormentorRules.CORE_LEVEL = 13
+TormentorRules.SUPPORT_LEVEL = 11
+
+-- Average core and support level of the members that exist. levels[i] and isCore[i] for i = 1..count. A group with no
+-- member averages 0, so it does not pass its bar (in a normal game slots 1..5 always hold 3 cores and 2 supports).
+-- Also returns the old answer (coreOld, suppOld): a running sum that went back to 0 at every member under the bar,
+-- divided by 3 and 2. It depended on the member order (cores 15, 12, 14 gave 4.7 and 14, 15, 12 gave 0), so one support
+-- under 11 blocked the call for the whole team (game 207: `not-ready why=supp_lvl_low suppLvl=0.0`). Only the call-ok
+-- line reads the old answer, to say when the old rule would have blocked.
+function TormentorRules.LevelAverages(levels, isCore, count)
+	local coreSum, coreCount, suppSum, suppCount = 0, 0, 0, 0
+	local coreOld, suppOld = 0, 0
+	for i = 1, count or 0 do
+		local level = levels[i] or 0
+		if isCore[i] then
+			coreSum, coreCount = coreSum + level, coreCount + 1
+			coreOld = level < TormentorRules.CORE_LEVEL and 0 or coreOld + level
+		else
+			suppSum, suppCount = suppSum + level, suppCount + 1
+			suppOld = level < TormentorRules.SUPPORT_LEVEL and 0 or suppOld + level
+		end
+	end
+	local coreAvg = coreCount > 0 and coreSum / coreCount or 0
+	local suppAvg = suppCount > 0 and suppSum / suppCount or 0
+	return coreAvg, suppAvg, coreOld / 3, suppOld / 2
+end
+
+-- Do the team's levels allow a call?
+function TormentorRules.LevelsReady(coreLevel, suppLevel)
+	return (coreLevel or 0) >= TormentorRules.CORE_LEVEL and (suppLevel or 0) >= TormentorRules.SUPPORT_LEVEL
+end
+
+-- Late game: after 40:00 (25:00 in Turbo) a call needs a group near the Tormentor already.
+function TormentorRules.IsLate(time, turbo)
+	return time > (turbo and 25 or 40) * 60
+end
+
+-- A late call needs this many allied heroes, alive, at this HP or more, within this distance of the Tormentor.
+TormentorRules.LATE_ALLY_MIN = 3
+TormentorRules.LATE_ALLY_HP = 0.5
+TormentorRules.LATE_ALLY_RADIUS = 4000
+
+-- The late gate (#495). nil: go on; "late_few_allies": no new call. It stops only a bot that is not part of a running
+-- call (callOn false). It used to return for every bot when at most one ally stood within 900 of the Tormentor: nobody
+-- stands there before a call, so after 40:00 no call could start (game 207: 106 `not-ready why=late_no_allies`), and a
+-- running call stopped for every bot still on the walk. A human near the Tormentor still lets a call start.
+function TormentorRules.LateGateWhy(isLate, callOn, humansNear, healthyAlliesNear)
+	if not isLate or callOn or (humansNear or 0) > 0 then
+		return nil
+	end
+	if (healthyAlliesNear or 0) >= TormentorRules.LATE_ALLY_MIN then
+		return nil
+	end
+	return "late_few_allies"
+end
+
+-- The old late gate, for the call-ok line only: late, at most one ally within 900 of the Tormentor, no human near.
+function TormentorRules.OldLateBlocked(isLate, alliesAtTormentor, humansNear)
+	return isLate == true and (alliesAtTormentor or 0) <= 1 and (humansNear or 0) == 0
+end
+
+-- The call-ok line's why: the old rules this call passes only through the new ones, or nil (nothing to log).
+function TormentorRules.CallOkWhy(oldLevelsBlocked, oldLateBlocked)
+	if oldLevelsBlocked and oldLateBlocked then
+		return "levels-avg,late-allies"
+	end
+	if oldLevelsBlocked then
+		return "levels-avg"
+	end
+	if oldLateBlocked then
+		return "late-allies"
+	end
+	return nil
+end
+
+-- The take line (#495): a bot that saw the Tormentor under this HP during a call, and sees it gone within TAKEN_WINDOW
+-- seconds while an ally stands within TAKEN_RADIUS of the spot and the spot is in vision, logs the take. No line said
+-- the Tormentor died before (the engine's end-of-game `tormentor_kills:` matched the Roshan kills in games 200-207).
+TormentorRules.TAKEN_HP = 0.30
+TormentorRules.TAKEN_WINDOW = 5
+TormentorRules.TAKEN_RADIUS = 900
+
+-- What a bot's last sight of the Tormentor means now. lastHp / lastSeenAt: its last read during a call (nil: none);
+-- alive: the Tormentor is still there (its handle alive, or found near the bot); alliesNearSpot: allied heroes within
+-- TAKEN_RADIUS of the spot; spotVisible: the spot is in our vision.
+-- Returns "none" (nothing kept), "wait" (keep the read), "drop" (forget it: too old, or it was not low) or "taken".
+function TormentorRules.TakeOutcome(lastHp, lastSeenAt, now, alive, alliesNearSpot, spotVisible)
+	if lastHp == nil or lastSeenAt == nil then
+		return "none"
+	end
+	if now - lastSeenAt > TormentorRules.TAKEN_WINDOW then
+		return "drop"
+	end
+	if alive then
+		return "wait"
+	end
+	if lastHp < TormentorRules.TAKEN_HP and (alliesNearSpot or 0) >= 1 and spotVisible == true then
+		return "taken"
+	end
+	-- Gone at high HP (out of vision, or a stale handle), or nobody near to see it: wait for the window to pass.
+	return "wait"
+end
+
+return TormentorRules

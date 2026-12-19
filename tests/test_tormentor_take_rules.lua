@@ -1,0 +1,197 @@
+-- bots/lib/systems/tormentor_take_rules.lua and Fu.IsDoingTormentor (#495). Our Tormentor take runs in
+-- mode_assemble_with_humans_generic.lua (BOT_MODE_ASSEMBLE_WITH_HUMANS, `bot.tormentor_state`); Fu.IsDoingTormentor read
+-- the side shop / watcher modes, so in game 204 (take logged as `modes=assemble_with_humans:0.60`, side_shop 0 times)
+-- no Tormentor branch fired during a take, and they fired during Valve's watcher visits instead.
+local T = ...
+local Stub = T.stub
+
+local WATCHER = BOT_MODE_WATCHER or 28
+
+local function load()
+	local bot = Stub.reset({ hero = "npc_dota_hero_lich", time = 1500 })
+	local R = require(GetScriptDirectory() .. "/lib/systems/tormentor_take_rules")
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	return bot, R, Fu
+end
+
+local function setMode(unit, mode)
+	unit.GetActiveMode = function()
+		return mode
+	end
+end
+
+local function doingLines()
+	local found = {}
+	for _, line in ipairs(Stub.printed) do
+		if string.find(line, "[SHy-TORMENTOR]", 1, true) and string.find(line, "doing-tormentor", 1, true) then
+			found[#found + 1] = line
+		end
+	end
+	return found
+end
+
+T.test("tormentor rules: the take is the assemble-with-humans mode with the Tormentor state on", function()
+	local _, R = load()
+	T.eq(R.MODE, 15, "BOT_MODE_ASSEMBLE_WITH_HUMANS (docs/BOT_API_RUNTIME.md)")
+	T.ok(R.IsTake(15, true), "our mode, state on")
+	T.ok(not R.IsTake(15, false), "our mode, state off: the scout walk (scout_go)")
+	T.ok(not R.IsTake(15, nil), "our mode, state never set")
+	T.ok(not R.IsTake(WATCHER, true), "Valve's watcher mode is not a take")
+	T.ok(not R.IsTake(BOT_MODE_SIDE_SHOP, true), "side shop mode is not a take")
+	T.ok(not R.IsTake(BOT_MODE_ROSHAN, true), "another mode while the state is on")
+end)
+
+T.test("tormentor rules: the retreat exemption holds only in the Tormentor fight", function()
+	local _, R = load()
+	T.ok(R.RetreatExempt(300, true), "hitting the Tormentor")
+	T.ok(R.RetreatExempt(R.RETREAT_EXEMPT_RADIUS, true), "target is the Tormentor, at the edge")
+	T.ok(not R.RetreatExempt(R.RETREAT_EXEMPT_RADIUS + 1, true), "past it")
+	-- The gather spots are ~870 to ~1360 from their Tormentor (map_info.lua): waiting there is not the fight.
+	T.ok(not R.RetreatExempt(870, false), "waiting at the Dire day gather spot")
+	T.ok(not R.RetreatExempt(1360, false), "waiting at the Radiant day gather spot")
+	T.ok(not R.RetreatExempt(6000, false), "on the walk")
+	T.ok(not R.RetreatExempt(nil, true), "no distance")
+end)
+
+T.test("Fu.IsDoingTormentor: watcher and side shop trips are not the Tormentor", function()
+	local bot, _, Fu = load()
+	bot.tormentor_state = true
+	setMode(bot, WATCHER)
+	T.ok(not Fu.IsDoingTormentor(bot), "watcher mode")
+	setMode(bot, BOT_MODE_SIDE_SHOP)
+	T.ok(not Fu.IsDoingTormentor(bot), "side shop mode")
+	bot.tormentor_state = false
+	setMode(bot, BOT_MODE_ASSEMBLE_WITH_HUMANS)
+	T.ok(not Fu.IsDoingTormentor(bot), "our mode with the state off (scout walk)")
+	T.eq(#doingLines(), 0, "no doing-tormentor line")
+end)
+
+T.test("Fu.IsDoingTormentor: true on our take, logged once per take", function()
+	local bot, _, Fu = load()
+	bot.tormentor_state = true
+	setMode(bot, BOT_MODE_ASSEMBLE_WITH_HUMANS)
+	T.ok(Fu.IsDoingTormentor(bot), "take on")
+	T.ok(Fu.IsDoingTormentor(bot), "still on")
+	T.eq(#doingLines(), 1, "one line for the take")
+	local line = doingLines()[1]
+	T.ok(string.find(line, "lich", 1, true) ~= nil and string.find(line, "t=", 1, true) ~= nil, "names the hero and t=")
+	-- Another mode wins for a moment inside the take: no second line when ours comes back.
+	setMode(bot, BOT_MODE_RETREAT)
+	T.ok(not Fu.IsDoingTormentor(bot), "retreat active")
+	setMode(bot, BOT_MODE_ASSEMBLE_WITH_HUMANS)
+	T.ok(Fu.IsDoingTormentor(bot), "back on")
+	T.eq(#doingLines(), 1, "same take, still one line")
+	-- The take ends (state off) and a new one starts: a new line.
+	bot.tormentor_state = false
+	T.ok(not Fu.IsDoingTormentor(bot), "take over")
+	bot.tormentor_state = true
+	T.ok(Fu.IsDoingTormentor(bot), "next take")
+	T.eq(#doingLines(), 2, "a line for the next take")
+end)
+
+-- The team's level bar (#495, game 207: `not-ready why=supp_lvl_low suppLvl=0.0`). The old running sums went back to 0
+-- at every member under the bar, so the answer depended on the member order.
+local function levels(rows)
+	local lv, core = {}, {}
+	for i, row in ipairs(rows) do
+		lv[i], core[i] = row[1], row[2]
+	end
+	return lv, core, #rows
+end
+
+T.test("tormentor rules: level averages do not depend on the member order", function()
+	local _, R = load()
+	-- Cores 15, 12, 14 and 14, 15, 12; supports 12, 12.
+	local coreAvg, suppAvg, coreOld, suppOld =
+		R.LevelAverages(levels({ { 15, true }, { 12, true }, { 14, true }, { 12, false }, { 12, false } }))
+	T.near(coreAvg, 41 / 3, 1e-9, "cores 15, 12, 14 average")
+	T.near(suppAvg, 12, 1e-9, "supports average")
+	T.near(coreOld, 14 / 3, 1e-9, "old sum: 4.7")
+	T.near(suppOld, 12, 1e-9, "old supports")
+	T.ok(R.LevelsReady(coreAvg, suppAvg), "averages pass")
+	T.ok(not R.LevelsReady(coreOld, suppOld), "the old sums blocked")
+	local coreAvg2, _, coreOld2 =
+		R.LevelAverages(levels({ { 14, true }, { 15, true }, { 12, true }, { 12, false }, { 12, false } }))
+	T.near(coreAvg2, coreAvg, 1e-9, "same average in the other order")
+	T.eq(coreOld2, 0, "old sum: 0 in this order")
+end)
+
+T.test("tormentor rules: one support under 11 no longer blocks the team", function()
+	local _, R = load()
+	local coreAvg, suppAvg, _, suppOld =
+		R.LevelAverages(levels({ { 16, true }, { 15, false }, { 14, true }, { 10, false }, { 15, true } }))
+	T.near(suppAvg, 12.5, 1e-9, "supports 15 and 10")
+	T.eq(suppOld, 0, "old: the support at 10 came last and reset the sum")
+	T.ok(R.LevelsReady(coreAvg, suppAvg), "the team goes")
+	-- The bars themselves are the same: on average under 13 / 11 still blocks.
+	local c, s = R.LevelAverages(levels({ { 13, true }, { 12, true }, { 13, true }, { 11, false }, { 11, false } }))
+	T.ok(not R.LevelsReady(c, s), "cores average 12.7")
+	c, s = R.LevelAverages(levels({ { 13, true }, { 13, true }, { 13, true }, { 11, false }, { 10, false } }))
+	T.ok(not R.LevelsReady(c, s), "supports average 10.5")
+	c, s = R.LevelAverages(levels({ { 13, true }, { 13, true }, { 13, true }, { 11, false }, { 11, false } }))
+	T.ok(R.LevelsReady(c, s), "exactly at the bars")
+	-- coreLevelSum holds 3x the average and is divided by 3 in the mode: the bar still holds exactly.
+	T.ok(c * 3 / 3 >= R.CORE_LEVEL and s * 2 / 2 >= R.SUPPORT_LEVEL, "scaled and divided back")
+end)
+
+T.test("tormentor rules: only the members that exist count; an empty group averages 0", function()
+	local _, R = load()
+	local c, s = R.LevelAverages(levels({ { 14, true }, { 14, true }, { 12, false } }))
+	T.near(c, 14, 1e-9, "two cores")
+	T.near(s, 12, 1e-9, "one support")
+	T.ok(R.LevelsReady(c, s), "four members missing a core and a support still go")
+	c, s = R.LevelAverages(levels({ { 20, true }, { 20, true }, { 20, true } }))
+	T.eq(s, 0, "no support: 0, not NaN")
+	T.ok(not R.LevelsReady(c, s), "an empty group does not pass its bar")
+	c, s = R.LevelAverages({}, {}, 0)
+	T.eq(c, 0, "no member")
+	T.eq(s, 0, "no member")
+	T.ok(not R.LevelsReady(nil, nil), "nil levels")
+end)
+
+T.test("tormentor rules: the late gate stops a new call, not a running one", function()
+	local _, R = load()
+	T.ok(not R.IsLate(40 * 60, false), "40:00 is not late yet")
+	T.ok(R.IsLate(40 * 60 + 1, false), "after 40:00")
+	T.ok(not R.IsLate(25 * 60, true), "Turbo 25:00")
+	T.ok(R.IsLate(25 * 60 + 1, true), "Turbo after 25:00")
+	-- Before 40:00 nothing changes: no gate.
+	T.eq(R.LateGateWhy(false, false, 0, 0), nil, "early, nobody near")
+	-- After 40:00, no call yet.
+	T.eq(R.LateGateWhy(true, false, 0, 0), "late_few_allies", "nobody near")
+	T.eq(R.LateGateWhy(true, false, 0, 2), "late_few_allies", "two healthy allies near")
+	T.eq(R.LateGateWhy(true, false, 0, 3), nil, "three healthy allies near: a call may start")
+	T.eq(R.LateGateWhy(true, false, 1, 0), nil, "a human near the Tormentor")
+	-- A running call goes on for every bot, also the ones still on the walk.
+	T.eq(R.LateGateWhy(true, true, 0, 0), nil, "call running")
+	T.eq(R.LateGateWhy(true, true, 0, 1), nil, "call running, one ally near")
+end)
+
+T.test("tormentor rules: the call-ok why names the old gate the call passes", function()
+	local _, R = load()
+	T.ok(R.OldLateBlocked(true, 1, 0), "old: late, one ally at the Tormentor")
+	T.ok(not R.OldLateBlocked(true, 2, 0), "old: two allies at the Tormentor")
+	T.ok(not R.OldLateBlocked(true, 0, 1), "old: a human near")
+	T.ok(not R.OldLateBlocked(false, 0, 0), "old: not late")
+	T.eq(R.CallOkWhy(false, false), nil, "nothing new: no line")
+	T.eq(R.CallOkWhy(true, false), "levels-avg")
+	T.eq(R.CallOkWhy(false, true), "late-allies")
+	T.eq(R.CallOkWhy(true, true), "levels-avg,late-allies")
+end)
+
+T.test(
+	"tormentor rules: the take line needs a low HP read, then the Tormentor gone in vision with an ally near",
+	function()
+		local _, R = load()
+		local now = 1500
+		T.eq(R.TakeOutcome(nil, nil, now, false, 3, true), "none", "nothing read")
+		T.eq(R.TakeOutcome(0.12, now - 0.1, now, false, 3, true), "taken", "seen at 12%, gone next frame")
+		T.eq(R.TakeOutcome(0.12, now - 0.1, now, true, 3, true), "wait", "still alive")
+		T.eq(R.TakeOutcome(0.12, now - 0.1, now, false, 0, true), "wait", "nobody near the spot")
+		T.eq(R.TakeOutcome(0.12, now - 0.1, now, false, 3, false), "wait", "spot out of vision")
+		T.eq(R.TakeOutcome(0.80, now - 0.1, now, false, 3, true), "wait", "gone at 80%: not a kill")
+		T.eq(R.TakeOutcome(R.TAKEN_HP, now - 0.1, now, false, 3, true), "wait", "at the HP bar exactly: not under it")
+		T.eq(R.TakeOutcome(0.12, now - R.TAKEN_WINDOW - 0.1, now, false, 3, true), "drop", "read too old")
+		T.eq(R.TakeOutcome(0.80, now - R.TAKEN_WINDOW - 0.1, now, true, 3, true), "drop", "old read, still alive")
+	end
+)
