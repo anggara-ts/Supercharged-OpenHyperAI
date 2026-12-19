@@ -700,6 +700,30 @@ local function HardRetreatDesire(lastStand)
 		toDie = (botHealth or bot:GetHealth()) / math.max(1, incoming / 3)
 	end
 	local leave, leaveWhy = RetreatRules.OutnumberedLeave(toKill, toDie)
+	-- #503: the Aegis carrier counts its second life (RetreatRules.AegisFight: toDie x 2 + 5) before it leaves; it
+	-- stays when the kill fits that time and it is not alone against 3+ (the enemy heroes the leave counted). No hero
+	-- target in reach (toKill nil) still leaves. [SHy-RETREAT] aegis-fight why=fast-death|pre-hit|dies-first|slow-kill.
+	if leave and Fu.IsHaveAegis(bot) then
+		local aegisEnemies = math.max(enemiesNearby, farVisible)
+		local aegisStay, _, toDieAegis = RetreatRules.AegisFight(toKill, toDie, alliesNearby, aegisEnemies)
+		if aegisStay then
+			RetreatRules.LogAegisFight(
+				bot,
+				now,
+				HeroName(),
+				fastDeath and "fast-death" or preHit and "pre-hit" or leaveWhy,
+				toKill,
+				toDie,
+				toDieAegis,
+				alliesNearby,
+				aegisEnemies,
+				hpRatio
+			)
+			-- No hold either: the 2s hold above would turn into the hurt retreat under 70% HP on the next think.
+			bot._hardRetreatUntil = nil
+			leave, leaveWhy = false, "aegis-fight"
+		end
+	end
 	if preHit or fastDeath then
 		if not leave then
 			-- A kill in reach: the pre-hit and fast-death rules do not take the fight away (and set no hold).

@@ -495,6 +495,74 @@ function RetreatRules.AegisStay(hasAegis, hp)
 	return hasAegis == true and (hp or 0) > RetreatRules.AEGIS_STAY_HP
 end
 
+-- The Aegis carrier's second life in a fight (#503). Live game 5282e6b, 45:37: Dire's Sniper held the Aegis at 96% HP
+-- and left (`hard-retreat healthy-outnumbered ... allies=4 visible=5 why=fast-death toKill=2.2 toDie=2.2`), and four of
+-- his allies died in the next 4s; 70:10-70:25 Radiant's Bloodseeker left with it twice (`why=fast-death toKill=3.5
+-- toDie=2.9`, then `duel-leave why=loses toKill=4.0 toDie=3.7`). Maintainer: "when a hero is holding aegis, we need to
+-- tune desire to escape ... running away wasted the opportunity to win the fight".
+-- item_aegis (game files): the holder comes back AEGIS_REVIVE_SECONDS after dying, at the death spot, with full HP and
+-- mana. So while the bot holds it, its time to die is about two lives plus the wait (the enemies are still there when
+-- it comes back): toDie x 2 + 5.
+RetreatRules.AEGIS_REVIVE_SECONDS = 5
+function RetreatRules.AegisToDie(toDie)
+	if toDie == nil then
+		return nil
+	end
+	return toDie * 2 + RetreatRules.AEGIS_REVIVE_SECONDS
+end
+
+-- Does the Aegis carrier stay in a fight a leave rule (the healthy-outnumbered leave, the lost duel) would walk it out
+-- of? Only while it holds the Aegis (the caller asks). It stays when its side kills the target within the Aegis time
+-- to die, and it is not alone against AEGIS_ALONE_ENEMIES or more enemy heroes.
+--   toKill   seconds for the bot (and its allies near) to kill its hero target; nil or <= 0: unknown, no stay
+--   toDie    seconds for the enemy heroes near to kill the bot (one life); nil: unknown, no stay
+--   allies   our heroes near, the bot counted (as HardRetreatOutnumbered); enemies: enemy heroes near
+-- Returns stay, why ("fits"; "no-target", "no-read", "alone", "lost"), and the Aegis time to die (nil when unknown).
+RetreatRules.AEGIS_ALONE_ENEMIES = 3
+function RetreatRules.AegisFight(toKill, toDie, allies, enemies)
+	local toDieAegis = RetreatRules.AegisToDie(toDie)
+	if toKill == nil or toKill <= 0 then
+		return false, "no-target", toDieAegis
+	end
+	if toDieAegis == nil then
+		return false, "no-read", nil
+	end
+	if (allies or 1) < 2 and (enemies or 0) >= RetreatRules.AEGIS_ALONE_ENEMIES then
+		return false, "alone", toDieAegis
+	end
+	if toKill >= toDieAegis then
+		return false, "lost", toDieAegis
+	end
+	return true, "fits", toDieAegis
+end
+
+-- [SHy-RETREAT] aegis-fight: one line per changed decision, at most every AEGIS_FIGHT_LOG_SECONDS per bot (the time is
+-- kept on the bot table as _aegisFightLogAt). rule: the leave it replaced (fast-death, pre-hit, dies-first, slow-kill,
+-- no-target, duel-loses). Returns whether it printed.
+RetreatRules.AEGIS_FIGHT_LOG_SECONDS = 3
+function RetreatRules.LogAegisFight(bot, now, name, rule, toKill, toDie, toDieAegis, allies, enemies, hp)
+	if now < (bot._aegisFightLogAt or -999) then
+		return false
+	end
+	bot._aegisFightLogAt = now + RetreatRules.AEGIS_FIGHT_LOG_SECONDS
+	pcall(
+		print,
+		string.format(
+			"[SHy-RETREAT] t=%.0f %s aegis-fight why=%s toKill=%.1f toDie=%.1f toDieAegis=%.1f allies=%d enemies=%d hp=%.2f",
+			now,
+			name or "?",
+			tostring(rule),
+			toKill or -1,
+			toDie or -1,
+			toDieAegis or -1,
+			allies or -1,
+			enemies or -1,
+			hp or -1
+		)
+	)
+	return true
+end
+
 -- The high-ground bonus (mode_retreat_generic.lua: +0.15, and +0.05 per enemy hero on our high ground over our alive
 -- count, while enemy heroes stand on our high ground and we are not stronger) is skipped for a healthy defender with
 -- an ally beside it. Game 102: Keeper of the Light, 84-94% HP with allies near, read retreat 0.54-0.55 (that bonus

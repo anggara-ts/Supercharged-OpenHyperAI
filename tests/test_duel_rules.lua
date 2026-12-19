@@ -1020,3 +1020,29 @@ T.test("duel: game 189 Lion's lane deaths: lane-loses at 8.2 s, creeps, and the 
 	local src = T.read("bots/lib/systems/duel_rules.lua")
 	T.ok(string.find(src, "lane-creep-cap mode=%s desire=%.2f creeps=%d", 1, true) ~= nil, "cap logged")
 end)
+
+-- #503 (live game 5282e6b, 70:25): Bloodseeker held the Aegis and printed `duel-leave why=loses target=huskar hp=0.44
+-- targetHp=0.40 toKill=4.0 toDie=3.7 allies=1`. With the Aegis (time to die 3.7 x 2 + 5 = 12.4) the duel goes on.
+T.test("duel: the Aegis carrier keeps a near-even lost duel (Bloodseeker 70:25)", function()
+	local R = rules()
+	local s = { enemiesNear = 1, myHealth = 740, enemyHealth = 800, myDps = 200, enemyDps = 200, hp = 0.44, allies = 1 }
+	local verdict, why, toKill, toDie = R.Verdict(s)
+	T.eq(verdict, "leave", "the read without the Aegis")
+	T.eq(why, "loses")
+	T.near(toKill, 4.0, 1e-9, "toKill")
+	T.near(toDie, 3.7, 1e-9, "toDie")
+	local aegisVerdict, aegisWhy, toDieAegis = R.AegisLeave(verdict, why, true, toKill, toDie, 1, 1)
+	T.eq(aegisVerdict, nil, "with the Aegis: no leave")
+	T.eq(aegisWhy, "aegis-fight")
+	T.near(toDieAegis, 12.4, 1e-9, "Aegis time to die")
+	T.eq((R.AegisLeave(verdict, why, false, toKill, toDie, 1, 1)), "leave", "without the Aegis: leaves")
+	-- Lost even with the second life: 30s to kill against 12.4.
+	T.eq((R.AegisLeave("leave", "loses", true, 30, 3.7, 1, 1)), "leave", "lost anyway")
+	-- Other leaves are unchanged, and a take stays a take.
+	T.eq((R.AegisLeave("leave", "team-dying", true, 4.0, 1.5, 2, 1)), "leave", "team-dying unchanged")
+	T.eq((R.AegisLeave("take", "wins", true, 2.0, 9.0, 1, 1)), "take", "take unchanged")
+	local src = T.read("bots/lib/systems/duel_rules.lua")
+	local aegisAt = string.find(src, 'DuelRules.AegisLeave(verdict, why, bot:FindItemSlot("item_aegis") >= 0', 1, true)
+	local keepAt = string.find(src, "DuelRules.Keep(prevHeld, now, hp, verdict, target, why, toKill, toDie)", 1, true)
+	T.ok(aegisAt ~= nil and keepAt ~= nil and aegisAt < keepAt, "Read asks before the hold")
+end)
