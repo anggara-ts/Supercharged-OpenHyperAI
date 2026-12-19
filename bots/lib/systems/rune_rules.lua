@@ -1059,4 +1059,77 @@ function RuneRules.ReturnRoute(bot, front, heroes, creeps)
 	return "direct"
 end
 
+-- Is a river spot contested (#32, game 213)? enemies / allies: heroes within 900 of the spot (the bot counted in
+-- allies); hit: a hero hit the bot in the last 1.5 s. More enemies than allies always is. A hit counts only when our
+-- side is not ahead there: at the horn Riki stood on the bottom bounty with Pudge and Sniper, Io hit him once, and
+-- the old rule (any hit with an enemy at the spot) ended all three walks (`water-skip why=contested enemies=1
+-- allies=3 hit=true`); Radiant Puck took the rune at 1:17.
+function RuneRules.SpotContested(enemies, allies, hit)
+	return enemies > allies or hit and enemies >= 1 and enemies >= allies
+end
+
+-- A river rune our team saw lying and walked away from (#32, game 213: the Dire left the horn bounty up at 0:08 to
+-- chase Io; from then the spot was out of their vision and its status read missing at 0:20 and 1:00, up at 0:40,
+-- while the rune lay there until 1:17). Out of vision the status can't be trusted either way (game 062 kept taken
+-- runes "up"), so the team keeps its last sighting: per team and spot, the spawn it was seen up in. A sighting of the
+-- spot empty clears it. memory: RuneRules.riverLeft (one table per team VM, like passClaims).
+RuneRules.riverLeft = {}
+-- visible: the spot is in our vision now; up: it reads available with a bounty or water type; missing: it reads
+-- missing. Returns whether the team knows the rune is still there for this spawn.
+function RuneRules.RiverLeftUp(memory, key, spawn, visible, up, missing)
+	if visible then
+		if up then
+			memory[key] = spawn
+		elseif missing then
+			memory[key] = nil
+		end
+		return up
+	end
+	return memory[key] == spawn
+end
+
+-- The mid's power-rune check through the laning phase (#32, game 213: nobody checked the 6:00 or 8:00 power rune;
+-- both spots read unknown from 6:03 to 7:43, the old window stopped at 6:00 and the lane-busy defer held the mid in
+-- lane). 2:00 and 4:00 are water runes (the river walk, RuneMode.WaterWalk); the check starts with the 6:00 spawn.
+-- A check starts POWER_CHECK_BEFORE s before an even-minute spawn up to POWER_CHECK_START_AFTER s after it, for the
+-- nearer river spot within POWER_CHECK_RANGE, and is not held back by a busy lane (one spawn every 2 minutes, and
+-- a power rune is the mid's main gank tool). It runs at POWER_CHECK_DESIRE (above an active laning mode, ~0.56-0.66;
+-- below fights and retreat) until the spot is seen empty or taken, the bot is in danger, or POWER_CHECK_FOR s after
+-- the spawn.
+RuneRules.POWER_CHECK_FROM = 6 * 60
+RuneRules.POWER_CHECK_CYCLE = 120
+RuneRules.POWER_CHECK_BEFORE = 5
+RuneRules.POWER_CHECK_START_AFTER = 5
+RuneRules.POWER_CHECK_RANGE = 2500
+RuneRules.POWER_CHECK_FOR = 15
+RuneRules.POWER_CHECK_DESIRE = 0.7
+-- The spawn a new check is for, or nil outside the start window.
+function RuneRules.PowerCheckSpawn(now)
+	local spawn = math.floor((now + RuneRules.POWER_CHECK_BEFORE) / RuneRules.POWER_CHECK_CYCLE)
+		* RuneRules.POWER_CHECK_CYCLE
+	if spawn < RuneRules.POWER_CHECK_FROM or now - spawn > RuneRules.POWER_CHECK_START_AFTER then
+		return nil
+	end
+	return spawn
+end
+-- One think of a running check: "go", or "end" and why. sinceSpawn: now - spawn (negative before it); dist: to the
+-- spot; missing: the spot reads missing; visible: the spot is in our vision; danger: outnumbered or low HP.
+-- Before the spawn the spot reads missing from the last rune; unseen after it, it reads unknown (game 213), so a
+-- missing read ends the check once the spot is seen, or 3 s after the spawn.
+function RuneRules.PowerCheckStep(sinceSpawn, dist, missing, visible, danger)
+	if danger then
+		return "end", "danger"
+	end
+	if sinceSpawn > RuneRules.POWER_CHECK_FOR then
+		return "end", "timeout"
+	end
+	if dist > RuneRules.POWER_CHECK_RANGE + 1000 then
+		return "end", "far"
+	end
+	if missing and (sinceSpawn >= 1 and visible or sinceSpawn >= 3) then
+		return "end", "missing"
+	end
+	return "go"
+end
+
 return RuneRules

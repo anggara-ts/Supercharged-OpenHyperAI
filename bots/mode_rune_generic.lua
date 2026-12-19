@@ -883,16 +883,26 @@ local RIVER_RETURN_GIVE_UP = 60
 local RIVER_RETURN_ON_SPOT = 6
 local RIVER_RETURN_TRIES = 3
 local RIVER_SPOT_RADIUS = 200
-local function RiverRuneSeenUp(id)
-	if GetRuneStatus(id) ~= RUNE_STATUS_AVAILABLE then
-		return false
-	end
+-- In vision: it reads available with a bounty or water type. Out of vision: the team saw it up in this spawn and not
+-- empty since (RuneRules.RiverLeftUp; game 213, the horn bounty the Dire left up while they chased Io).
+local function RiverRuneSeenUp(id, spawn)
 	local okV, visible = pcall(IsLocationVisible, GetRuneSpawnLocation(id))
-	if not okV or not visible then
-		return false
+	visible = okV and visible == true
+	local status = GetRuneStatus(id)
+	local up = false
+	if visible and status == RUNE_STATUS_AVAILABLE then
+		local okT, runeType = pcall(GetRuneType, id)
+		up = okT and (runeType == RUNE_BOUNTY or RUNE_WATER ~= nil and runeType == RUNE_WATER)
 	end
-	local okT, runeType = pcall(GetRuneType, id)
-	return okT and (runeType == RUNE_BOUNTY or RUNE_WATER ~= nil and runeType == RUNE_WATER)
+	return RuneRules.RiverLeftUp(
+		RuneRules.riverLeft,
+		GetTeam() .. ":" .. id,
+		spawn,
+		visible,
+		up,
+		status == RUNE_STATUS_MISSING
+	),
+		visible
 end
 local function FreeForRiverReturn(unit)
 	local mode = unit:GetActiveMode()
@@ -906,7 +916,7 @@ local function RiverSpotContested(loc)
 	if GetUnitToLocationDistance(bot, loc) > 900 then
 		alliesAtSpot = alliesAtSpot + 1
 	end
-	return enemiesAtSpot > alliesAtSpot or bot:WasRecentlyDamagedByAnyHero(1.5) and enemiesAtSpot >= 1
+	return RuneRules.SpotContested(enemiesAtSpot, alliesAtSpot, bot:WasRecentlyDamagedByAnyHero(1.5))
 end
 -- Another ally is on it already: its own return for this spot and spawn, or standing on the spot in rune / item mode.
 local function RiverReturnClaimed(id, spawn, loc)
@@ -960,9 +970,12 @@ function RuneMode.RiverBountyReturn()
 	if riverReturn ~= nil then
 		local dist = GetUnitToLocationDistance(bot, riverReturn.loc)
 		RuneMode.NoteRiverWait(riverReturn, dist, now)
+		-- In vision any read but available is gone (a rune lying off the spot reads type -1); out of vision the
+		-- team's last sighting counts (RiverRuneSeenUp).
+		local knownUp, visible = RiverRuneSeenUp(riverReturn.id, riverReturn.spawn)
 		if not bot:IsAlive() then
 			EndRiverReturn("dead")
-		elseif GetRuneStatus(riverReturn.id) ~= RUNE_STATUS_AVAILABLE then
+		elseif visible and GetRuneStatus(riverReturn.id) ~= RUNE_STATUS_AVAILABLE or not visible and not knownUp then
 			EndRiverReturn("gone")
 		elseif now > riverReturn.spawn + RIVER_RETURN_GIVE_UP then
 			EndRiverReturn("timeout")
@@ -989,7 +1002,15 @@ function RuneMode.RiverBountyReturn()
 		return nil
 	end
 	local spawn = math.floor(now / RuneCycle(RUNE_POWERUP_1)) * RuneCycle(RUNE_POWERUP_1)
-	if now > spawn + RIVER_RETURN_GIVE_UP or not FreeForRiverReturn(bot) then
+	if now > spawn + RIVER_RETURN_GIVE_UP then
+		return nil
+	end
+	-- Every bot's sighting counts for the team's memory, a fighting one's too (it left the rune to fight).
+	local knownUp = {}
+	for _, id in ipairs({ RUNE_POWERUP_1, RUNE_POWERUP_2 }) do
+		knownUp[id] = RiverRuneSeenUp(id, spawn)
+	end
+	if not FreeForRiverReturn(bot) then
 		return nil
 	end
 	bot._riverReturnDone = bot._riverReturnDone or {}
@@ -1000,7 +1021,7 @@ function RuneMode.RiverBountyReturn()
 		if
 			(bot._riverReturnDone[key] or 0) < RIVER_RETURN_TRIES
 			and dist <= RIVER_RETURN_RANGE
-			and RiverRuneSeenUp(id)
+			and knownUp[id]
 			and not RiverSpotContested(loc)
 			and not RiverReturnClaimed(id, spawn, loc)
 			-- After a release (RuneMode.RiverReleaseDesire) not while still on the spot (game 080, 0:09: Io's return
@@ -1028,7 +1049,7 @@ function RuneMode.RiverBountyReturn()
 				pcall(
 					print,
 					string.format(
-						"[SHy-RUNE] t=%.0f %s river-bounty-return spot=%d dist=%d type=%s since=%.0fs mode=%s try=%d",
+						"[SHy-RUNE] t=%.0f %s river-bounty-return spot=%d dist=%d type=%s since=%.0fs mode=%s try=%d seen=%s",
 						now,
 						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 						id,
@@ -1036,7 +1057,8 @@ function RuneMode.RiverBountyReturn()
 						tostring(okT and runeType),
 						now - spawn,
 						ModeTag(bot:GetActiveMode()),
-						bot._riverReturnDone[key]
+						bot._riverReturnDone[key],
+						IsLocationVisible(loc) and "now" or "memory"
 					)
 				)
 				return dist <= RIVER_SPOT_RADIUS and "near" or "walk"
@@ -1675,18 +1697,20 @@ function GetDesireRaw()
 			if GetUnitToLocationDistance(bot, spot) > 900 then
 				alliesAtSpot = alliesAtSpot + 1
 			end
+			-- A hit counts only when our side is not ahead at the spot (RuneRules.SpotContested, game 213).
 			local hitByHero = bot:WasRecentlyDamagedByAnyHero(1.5)
-			if enemiesAtSpot > alliesAtSpot or hitByHero and enemiesAtSpot >= 1 then
+			if RuneRules.SpotContested(enemiesAtSpot, alliesAtSpot, hitByHero) then
 				if DotaTime() >= (bot._waterContestLogAt or -999) then
 					bot._waterContestLogAt = DotaTime() + 5
 					pcall(
 						print,
 						string.format(
-							"[SHy-RUNE] t=%.0f %s water-skip why=contested enemies=%d allies=%d hit=%s hp=%.2f",
+							"[SHy-RUNE] t=%.0f %s water-skip why=contested enemies=%d allies=%d margin=%d hit=%s hp=%.2f",
 							DotaTime(),
 							(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 							enemiesAtSpot,
 							alliesAtSpot,
+							enemiesAtSpot - alliesAtSpot,
 							tostring(hitByHero),
 							Fu.GetHP(bot)
 						)
@@ -1785,6 +1809,13 @@ function GetDesireRaw()
 				returnState == "near" and RIVER_RETURN_HOLD_DESIRE or RIVER_RETURN_WALK_DESIRE,
 				"river-bounty-return-" .. returnState
 			)
+		end
+	end
+	-- The mid's even-minute power-rune check (RuneMode.PowerCheckDesire): before the lane-busy defer below.
+	do
+		local okP, powerDesire = pcall(RuneMode.PowerCheckDesire)
+		if okP and powerDesire ~= nil then
+			return give(powerDesire, "power-window")
 		end
 	end
 	-- Laning first (user call): while the bot's lane needs it, runes, lotus pools and wisdom
@@ -3192,6 +3223,93 @@ function RuneMode.NoteLaneDefer()
 	end
 	bot._laneDeferLogAt = now + 10
 	pcall(print, string.format("[SHy-RUNE] %s t=%.0f lane-busy defer", HeroTag(), now))
+end
+-- The mid's power-rune check from the 6:00 spawn through the laning phase (RuneRules.PowerCheckSpawn and
+-- PowerCheckStep, #32 game 213). Returns its desire while a check runs, nil otherwise. Think walks to the spot through
+-- bot.rune.normal (standing 280 off it while it reads missing or unknown) and takes the rune once it shows.
+--   [SHy-RUNE] t= <hero> power-window spot= spawn= status= dist= lane=busy|free des=   once per spawn
+--   [SHy-RUNE] t= <hero> power-window-end why=danger|timeout|far|missing spot= status= dist= took=
+function RuneMode.PowerCheckDesire()
+	local now = DotaTime()
+	local danger = not bot:IsAlive() or #nearbyEnemies > #nearbyAllies or hpRatio < 0.4
+	local check = bot._powerCheck
+	if check == nil then
+		if botPosition ~= 2 or danger or not Fu.IsInLaningPhase() then
+			return nil
+		end
+		local spawn = RuneRules.PowerCheckSpawn(now)
+		if spawn == nil or bot._powerCheckSpawn == spawn then
+			return nil
+		end
+		local bestId, bestDist = nil, RuneRules.POWER_CHECK_RANGE
+		for _, id in ipairs({ RUNE_POWERUP_1, RUNE_POWERUP_2 }) do
+			local dist = GetUnitToLocationDistance(bot, GetRuneSpawnLocation(id))
+			if
+				dist < bestDist
+				and not RuneMode.IsHumanDangerPingedRune(id)
+				and not RuneMode.IsAllyWithBottleCloser(id)
+			then
+				bestId, bestDist = id, dist
+			end
+		end
+		if bestId == nil then
+			return nil
+		end
+		bot._powerCheckSpawn = spawn
+		check = { id = bestId, spawn = spawn, t0 = now, loc = GetRuneSpawnLocation(bestId) }
+		bot._powerCheck = check
+		pcall(
+			print,
+			string.format(
+				"[SHy-RUNE] t=%.0f %s power-window spot=%d spawn=%d status=%s dist=%d lane=%s des=%.2f",
+				now,
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				bestId,
+				spawn,
+				StatusTag(GetRuneStatus(bestId)),
+				bestDist,
+				RuneMode.LaneBusy() and "busy" or "free",
+				RuneRules.POWER_CHECK_DESIRE
+			)
+		)
+	end
+	local dist = GetUnitToLocationDistance(bot, check.loc)
+	local status = GetRuneStatus(check.id)
+	local okV, visible = pcall(IsLocationVisible, check.loc)
+	local step, why = RuneRules.PowerCheckStep(
+		now - check.spawn,
+		dist,
+		status == RUNE_STATUS_MISSING,
+		okV and visible == true,
+		danger
+	)
+	if step == "end" then
+		bot._powerCheck = nil
+		pcall(
+			print,
+			string.format(
+				"[SHy-RUNE] t=%.0f %s power-window-end why=%s spot=%d status=%s dist=%d took=%.0f",
+				now,
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				tostring(why),
+				check.id,
+				StatusTag(status),
+				dist,
+				now - check.t0
+			)
+		)
+		if why ~= "danger" then
+			pcall(RuneMode.StartLaneReturn, "power-" .. tostring(why))
+		end
+		return nil
+	end
+	if bot.rune and bot.rune.normal then
+		bot.rune.normal.location = check.id
+		bot.rune.normal.distance = dist
+		bot.rune.normal.status = status
+		bot.rune.normal.type = GetRuneType(check.id)
+	end
+	return RuneRules.POWER_CHECK_DESIRE
 end
 function RuneMode.ClosestAvailableRune(maxDist)
 	local best, bestDist = nil, maxDist or 700
