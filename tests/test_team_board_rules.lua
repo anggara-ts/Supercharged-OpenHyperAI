@@ -25,8 +25,12 @@ local function spot955(R, over)
 		towerHp = 0.89,
 		inTower = 0,
 	}
+	-- opener = false in over: no opener (a nil in a table constructor would not override).
 	for k, v in pairs(over or {}) do
 		s[k] = v
+	end
+	if s.opener == false then
+		s.opener = nil
 	end
 	return s
 end
@@ -70,7 +74,7 @@ end)
 
 T.test("team board rules: grouped and the read not against us: ready-check, then go when the opener is up", function()
 	local R = rules()
-	local s = spot955(R, { power = "even", opener = nil })
+	local s = spot955(R, { power = "even", opener = false })
 	local call = R.Step(nil, s, 955)
 	T.eq(call.state, "ready-check")
 	T.eq(call.why, "opener")
@@ -87,7 +91,7 @@ end)
 
 T.test("team board rules: the ready-check waits at most 4 s", function()
 	local R = rules()
-	local s = spot955(R, { power = "even", opener = nil, ready = 3 })
+	local s = spot955(R, { power = "even", opener = false, ready = 3 })
 	local call = R.Step(nil, s, 955)
 	T.eq(call.state, "ready-check")
 	call = R.Step(call, s, 958)
@@ -97,15 +101,15 @@ T.test("team board rules: the ready-check waits at most 4 s", function()
 	T.eq(go.why, "timeout")
 	T.eq(go.opener, nil)
 	-- At the timeout with the read against us: hold.
-	local held = R.Step(call, spot955(R, { opener = nil }), 959)
+	local held = R.Step(call, spot955(R, { opener = false }), 959)
 	T.eq(held.state, "hold")
 	T.eq(held.why, "timeout-power")
 	-- At the timeout with one hero ready: hold.
-	local unready = R.Step(call, spot955(R, { power = "even", opener = nil, ready = 1 }), 959)
+	local unready = R.Step(call, spot955(R, { power = "even", opener = false, ready = 1 }), 959)
 	T.eq(unready.state, "hold")
 	T.eq(unready.why, "timeout-unready")
 	-- A power flip against us inside the 4 s does not end the ready-check.
-	T.eq(R.Step(call, spot955(R, { opener = nil }), 957).state, "ready-check")
+	T.eq(R.Step(call, spot955(R, { opener = false }), 957).state, "ready-check")
 end)
 
 T.test("team board rules: a falling tower or a caught ally overrides the hold, unless clearly losing", function()
@@ -130,7 +134,7 @@ T.test("team board rules: a call is latched about 5 s", function()
 	local R = rules()
 	-- A hold stays a hold for 5 s, though the read turns even.
 	local hold = R.Step(nil, spot955(R), 955)
-	local s = spot955(R, { power = "even", opener = nil })
+	local s = spot955(R, { power = "even", opener = false })
 	T.eq(R.Step(hold, s, 957).state, "hold", "2 s in: latched")
 	T.eq(R.Step(hold, s, 960.1).state, "ready-check", "after 5 s")
 	-- hold <-> chip is free, and keeps the latch's clock.
@@ -166,8 +170,8 @@ T.test("team board rules: followers commit when the opener cast, or 1 s after th
 	T.eq(why, "timer")
 	ok, why = R.Release(go, 955.2, { openerAlive = false })
 	T.eq(why, "opener-dead")
-	local noOpener = R.Step(nil, spot955(R, { power = "even", opener = nil, ready = 3 }), 955)
-	noOpener = R.Step(noOpener, spot955(R, { power = "even", opener = nil, ready = 3 }), 959)
+	local noOpener = R.Step(nil, spot955(R, { power = "even", opener = false, ready = 3 }), 955)
+	noOpener = R.Step(noOpener, spot955(R, { power = "even", opener = false, ready = 3 }), 959)
 	T.eq(noOpener.state, "go")
 	ok, why = R.Release(noOpener, 959, {})
 	T.eq(why, "no-opener")
