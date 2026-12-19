@@ -11709,9 +11709,10 @@ end
 function Usage.DeflectWalkRetreating()
 	return Fu.IsRetreating(bot) or bot:GetActiveMode() == BOT_MODE_RETREAT
 end
--- [SHy-AGGRO] tower-deflect-walk-end why=retreat|low-hp|stalled phase=start|walk: the walk-out is not started (start) or ends
--- (walk) so the items, Last Stand and the hero's spells run on this think (LaneTowerRules.DeflectWalkYield). Once per
--- walk-out: the hold is gone after it.
+-- [SHy-AGGRO] tower-deflect-walk-end why=retreat|low-hp|channel|stalled|out|timeout phase=start|walk: the walk-out is not
+-- started (start) or ends (walk), so the items, Last Stand and the hero's spells run on this think
+-- (LaneTowerRules.DeflectWalkYield); stalled: three stalled seconds; out / timeout: it left the reach, or its time ran
+-- out. Once per walk-out: the hold is gone after it.
 function Usage.EndDeflectWalk(why, phase, dist)
 	bot._deaggroWalk = nil
 	pcall(
@@ -11869,7 +11870,8 @@ function Usage.WalkAfterDeflect(force)
 		end
 	end
 	if not LaneTowerRules.DeflectWalkHold(dist, reach, now, walk.untilAt or now, walk.maxDist) then
-		bot._deaggroWalk = nil
+		-- why=out: past the tower's reach + margin; why=timeout: its time ran out first (game 206 verify item).
+		Usage.EndDeflectWalk(now > (walk.untilAt or now) and "timeout" or "out", "walk", dist)
 		return false
 	end
 	local radius = math.max(dist, safe)
