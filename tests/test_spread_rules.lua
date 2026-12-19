@@ -268,7 +268,10 @@ T.test("spread pass: four bots holding one defend spot get slots 250 apart acros
 	T.stub.time = T.stub.time + 6
 	g.hold(targets)
 	g.Spread.Tick(g.bots[1])
-	T.eq(g.printed("[SHy-SPREAD]", "pack", "wait=settled", "gap=250"), 4, "settled, 250 from the nearest")
+	-- The two middle bots still have 3 allies within 700 and print, settled, 250 from the nearest; the two ends have only
+	-- two allies within 700 now (500 and 750 away), so they no longer count as packed.
+	T.eq(g.printed("[SHy-SPREAD]", "pack", "wait=settled", "gap=250", "allies430=2", "allies700=3"), 2, "middle bots")
+	T.eq(g.printed("[SHy-SPREAD]", "pack", "wait=settled"), 2, "the ends print no pack line")
 	-- A bot that stops holding (a fight step) drops its slot at once.
 	g.Spread.NoteDefendStep(g.bots[1], LANE_MID, "lane-fight", "heroes-at-building", "attack", g.spot, nil)
 	T.eq(g.Spread.DefendOffset(g.bots[1], T.stub.time), nil, "no slot in a fight")
