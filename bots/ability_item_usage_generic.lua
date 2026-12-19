@@ -11129,18 +11129,20 @@ local function GlyphHelpComing(building, prevLoc)
 	end
 	return count, tp
 end
-local function GlyphCast(why, building, name, enemies, allies, help, tp, rule)
+-- towers: the fight's covering towers (GlyphRules.Overlap), nil for a save.
+local function GlyphCast(why, building, name, enemies, allies, help, tp, rule, towers)
 	bot:ActionImmediate_Glyph()
 	GlyphRules.Spend(GlyphState.charges, DotaTime())
 	GlyphState.pending = { building = building, name = name, why = why }
 	GlyphState.lastAt[name] = DotaTime()
 	print(
 		string.format(
-			"[SHy-GLYPH] t=%.0f %s glyph why=%s tower=%s enemies=%d allies=%d hp=%.2f team=%d charges=%d help=%d tp=%d rule=%s alone=%s",
+			"[SHy-GLYPH] t=%.0f %s glyph why=%s tower=%s towers=%s enemies=%d allies=%d hp=%.2f team=%d charges=%d help=%d tp=%d rule=%s alone=%s",
 			DotaTime(),
 			string.gsub(botName, "npc_dota_hero_", ""),
 			why,
 			name,
+			towers ~= nil and tostring(towers) or "-",
 			enemies,
 			allies,
 			building:GetHealth() / building:GetMaxHealth(),
@@ -11354,49 +11356,66 @@ local function UseGlyphIfNeeded()
 	if need == nil then
 		return
 	end
+	-- Pass 1: the enemy heroes inside each T2+ tower's range (+ margin), and their player IDs for GlyphRules.Overlap.
+	local fightTowers, fightIds = {}, {}
 	for _, info in ipairs(GLYPH_TOWERS) do
 		local tower = GetTower(team, info.id)
 		if info.tier >= 2 and tower ~= nil and tower:GetHealth() > 0 and tower:CanBeSeen() then
 			local enemies =
 				GlyphEnemiesNear(tower, (tower:GetAttackRange() or GlyphRules.TOWER_RANGE) + GlyphRules.RANGE_MARGIN)
-			if #enemies >= need then
-				local allies = GlyphAlliesFighting(tower, enemies)
-				local ok, why = GlyphRules.ShouldFight({
-					tier = info.tier,
-					enemies = #enemies,
-					aliveEnemies = aliveEnemies,
-					allies = allies,
-					hit = GlyphRules.HpFalling(prevHp[info.id], tower:GetHealth()) or GlyphTowerAttacked(tower),
-					charges = GlyphState.charges.charges,
-					fortified = tower:HasModifier("modifier_fountain_glyph"),
-				})
-				if ok and glyphCd <= 0 then
-					local help, tp = GlyphHelpComing(tower, prevLoc)
-					GlyphCast("fight", tower, info.name, #enemies, allies, help, tp, nil)
-					return
-				end
-				-- A fight under the tower that did not get the Glyph: say why (at most every 10s).
-				if ok then
-					why = "cooldown"
-				end
-				if allies >= 1 and why ~= "fortified" and now - GlyphState.lastWaitLog >= 10 then
-					GlyphState.lastWaitLog = now
-					print(
-						string.format(
-							"[SHy-GLYPH] t=%.0f %s glyph-skip why=%s tower=%s enemies=%d allies=%d hp=%.2f team=%d charges=%d cd=%.1f",
-							now,
-							string.gsub(botName, "npc_dota_hero_", ""),
-							why,
-							info.name,
-							#enemies,
-							allies,
-							tower:GetHealth() / tower:GetMaxHealth(),
-							team,
-							GlyphState.charges.charges,
-							glyphCd
-						)
+			local ids = {}
+			for i, enemy in ipairs(enemies) do
+				ids[i] = enemy:GetPlayerID()
+			end
+			fightTowers[#fightTowers + 1] = { info = info, tower = tower, enemies = enemies }
+			fightIds[#fightIds + 1] = ids
+		end
+	end
+	-- Pass 2: the fight Glyph per tower; two or more towers covering the same enemies fire it without the hit and
+	-- reserve rules (GlyphRules.ShouldFight, why=fight-overlap).
+	for index, entry in ipairs(fightTowers) do
+		local info, tower, enemies = entry.info, entry.tower, entry.enemies
+		if #enemies >= need then
+			local allies = GlyphAlliesFighting(tower, enemies)
+			local towers, overlapEnemies = GlyphRules.Overlap(fightIds, index, need)
+			local ok, why = GlyphRules.ShouldFight({
+				tier = info.tier,
+				enemies = #enemies,
+				aliveEnemies = aliveEnemies,
+				allies = allies,
+				hit = GlyphRules.HpFalling(prevHp[info.id], tower:GetHealth()) or GlyphTowerAttacked(tower),
+				charges = GlyphState.charges.charges,
+				fortified = tower:HasModifier("modifier_fountain_glyph"),
+				towers = towers,
+				overlapEnemies = overlapEnemies,
+			})
+			if ok and glyphCd <= 0 then
+				local help, tp = GlyphHelpComing(tower, prevLoc)
+				GlyphCast(why, tower, info.name, #enemies, allies, help, tp, nil, towers)
+				return
+			end
+			-- A fight under the tower that did not get the Glyph: say why (at most every 10s).
+			if ok then
+				why = "cooldown"
+			end
+			if allies >= 1 and why ~= "fortified" and now - GlyphState.lastWaitLog >= 10 then
+				GlyphState.lastWaitLog = now
+				print(
+					string.format(
+						"[SHy-GLYPH] t=%.0f %s glyph-skip why=%s tower=%s towers=%d enemies=%d allies=%d hp=%.2f team=%d charges=%d cd=%.1f",
+						now,
+						string.gsub(botName, "npc_dota_hero_", ""),
+						why,
+						info.name,
+						towers,
+						#enemies,
+						allies,
+						tower:GetHealth() / tower:GetMaxHealth(),
+						team,
+						GlyphState.charges.charges,
+						glyphCd
 					)
-				end
+				)
 			end
 		end
 	end

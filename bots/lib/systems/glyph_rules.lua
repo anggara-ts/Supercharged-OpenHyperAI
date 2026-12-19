@@ -47,11 +47,47 @@ function GlyphRules.HpFalling(prevHp, hp)
 	return prevHp ~= nil and hp < prevHp
 end
 
--- Fight case. f = { tier, enemies, aliveEnemies, allies, hit, charges, fortified }:
+-- Towers that cover the same enemy heroes (live game on 1c4f294, 45:30: three Radiant heroes stood inside the range of
+-- both Dire T4s with a Dire hero there, and the fight Glyph was blocked by not-hit, then by reserve). ids = per tower
+-- (tier 2+, alive, seen) the list of enemy player IDs inside its range (+ margin); index = the tower being decided.
+-- A tower counts when it shares at least `need` of this tower's enemies (pairwise, not one common area of 3+ towers).
+-- Returns towers (1 + the other towers that count) and overlapEnemies (the most enemies this tower shares with one
+-- other tower; this tower's own count when no other counts).
+function GlyphRules.Overlap(ids, index, need)
+	local own = ids[index] or {}
+	local mine = {}
+	for _, id in ipairs(own) do
+		mine[id] = true
+	end
+	local towers, best = 1, 0
+	for i, list in ipairs(ids) do
+		if i ~= index then
+			local shared = 0
+			for _, id in ipairs(list) do
+				if mine[id] then
+					shared = shared + 1
+				end
+			end
+			if need ~= nil and shared >= need then
+				towers = towers + 1
+				if shared > best then
+					best = shared
+				end
+			end
+		end
+	end
+	if towers == 1 then
+		best = #own
+	end
+	return towers, best
+end
+
+-- Fight case. f = { tier, enemies, aliveEnemies, allies, hit, charges, fortified, towers, overlapEnemies }:
 -- tier 1..4 of the tower; enemies = distinct enemy heroes inside its range (+ margin); allies = our heroes within
 -- ALLY_RADIUS that attack those enemies or are hit by them; hit = an enemy hero or creep attacks the tower or its HP
--- fell since the last sample; charges = Glyph charges by our own count (GlyphRules.Charges).
--- Returns ok, reason (the reason says what blocked it).
+-- fell since the last sample; charges = Glyph charges by our own count (GlyphRules.Charges); towers / overlapEnemies =
+-- GlyphRules.Overlap (nil: one tower).
+-- Returns ok, reason (the reason says what blocked it, or "fight" / "fight-overlap").
 function GlyphRules.ShouldFight(f)
 	if f.fortified then
 		return false, "fortified"
@@ -66,6 +102,17 @@ function GlyphRules.ShouldFight(f)
 	end
 	if f.allies < 1 then
 		return false, "no-allies"
+	end
+	-- Two or more towers cover the needed enemies (both T4s, a T4 next to a T3): the Glyph gives each of them multishot
+	-- (5 additional targets, tooltip) for 7s, so all of those enemies are hit by every covering tower whether or not
+	-- the towers are hit yet, and it may spend the last charge: the base towers are the last line, and two multishots
+	-- now are worth more than a later save (maintainer, live game on 1c4f294, 45:30: "3 radiant heroes under 2 t4
+	-- attack range, best time to use glyph").
+	if (f.towers or 1) >= 2 and (f.overlapEnemies or 0) >= need then
+		if f.charges < 1 then
+			return false, "no-charge"
+		end
+		return true, "fight-overlap"
 	end
 	if not f.hit then
 		return false, "not-hit"
