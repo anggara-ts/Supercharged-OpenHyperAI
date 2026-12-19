@@ -4610,17 +4610,18 @@ end
 -- On the lane (#402, maintainer, sparring game 27:00 at Dire's top T2: "they should back off to the left (according to
 -- lane direction, away from dire base and the tower line) instead of southwest into the trees"): when the tower stands
 -- on the pushed lane (GlyphLanePath), every spot of the wait is on the lane path back toward our side, at most
--- GlyphLaneRules.LATERAL_MAX (150) to its side: the slot spots line up along the lane (GlyphLaneRules.SlotSpot,
--- reach + 150 to + 390), the side-steps go out and in along it (GlyphLaneRules.Step), the step-backs and the clamp
--- go to the lane spot at their distance, the exits drop points outside the corridor (own, the arc's sides), and the
--- tower's hit sends the bot to the lane point first (GlyphLaneRules.CorridorExits). Without a lane path (a lane-done
--- push on another lane's tower) the arc stays.
+-- GlyphLaneRules.LATERAL_MAX (150) to its side: the bots take the slots of a fixed dice-five on the lane (reach + 150
+-- to + 390; #87 game 211 fix, Push.GlyphDiceSlot), walk there and hold, with no side-steps; the step-backs and the
+-- clamp go to the lane spot at their distance, the exits drop points outside the corridor (own, the arc's sides), and
+-- the tower's hit sends the bot to the lane point first (GlyphLaneRules.CorridorExits). Without a lane path (a
+-- lane-done push on another lane's tower) the arc and its side-steps stay.
 -- Lines (on change): [SHy-PUSH] glyph-wait lane= tower= mode= why= left= src= allies= enemies= creeps= dist= reach=,
 -- glyph-wait-repath why=stalled|tower-hit from= to=, and glyph-end why= held= maxDist= holdMaxDist= (the farthest
 -- from the tower after the first 2s, step-backs included) moves= (move goals given: out of range, side-steps,
 -- step-backs) backs= (step-backs started) spread= (closest waiting ally on the thinks with nothing to hit after 2s;
 -- -1 when nobody waited with it) reach= repaths= inReach= (seconds inside the tower's reach while the wait ran)
--- spot=lane|arc.
+-- spot=lane|arc, then slotSpread= or shiftSpread= (only when read: Push.GlyphSlotSpread). On the lane, once per bot
+-- per wait: glyph-slot slot= lat= depth= shift= gap= (gap: to the nearest other slot held then; left out when none is).
 local GLYPH_MODIFIER = "modifier_fountain_glyph"
 local GLYPH_THREAT_RADIUS = 800
 local GLYPH_BACK_STEP = 300
@@ -4678,7 +4679,7 @@ local function GlyphWaitEnd(bot, why)
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUSH] t=%.0f %s glyph-end why=%s lane=%s tower=%s held=%.1f mode=%s allies=%d enemies=%d creeps=%d maxDist=%d holdMaxDist=%d moves=%d backs=%d spread=%d reach=%d repaths=%d edge=%d gaps=%d off=%s inReach=%.1f spot=%s",
+			"[SHy-PUSH] t=%.0f %s glyph-end why=%s lane=%s tower=%s held=%.1f mode=%s allies=%d enemies=%d creeps=%d maxDist=%d holdMaxDist=%d moves=%d backs=%d spread=%d reach=%d repaths=%d edge=%d gaps=%d off=%s inReach=%.1f spot=%s%s",
 			DotaTime(),
 			ShortHeroName(bot),
 			why,
@@ -4700,7 +4701,9 @@ local function GlyphWaitEnd(bot, why)
 			wait.gaps or 0,
 			Push.GlyphOffText(wait, DotaTime()),
 			wait.inReach or 0,
-			wait.lanePath ~= nil and "lane" or "arc"
+			wait.lanePath ~= nil and "lane" or "arc",
+			(wait.slotSpread ~= nil and string.format(" slotSpread=%d", math.floor(wait.slotSpread)) or "")
+				.. (wait.shiftSpread ~= nil and string.format(" shiftSpread=%d", math.floor(wait.shiftSpread)) or "")
 		)
 	)
 end
@@ -5110,6 +5113,227 @@ function Push.GlyphStayThink(bot, wait, tower, s)
 	wait.goal = wait.stayGoal
 	bot:Action_MoveToLocation(wait.stayGoal)
 	return true
+end
+-- #87 (game 211 fix, maintainer 2026-12-20): the dice-five slot of this bot in a Glyph wait on the lane
+-- (GlyphLaneRules.DiceSlots / AssignSlots). The first bot to pick works out the five spots for the tower once (each
+-- spot checked for walkable ground once, the middle's creep shift read once from our creeps then) and gives a slot to
+-- every bot then waiting at that tower out of the stay (its own wait seen in the last 0.5s); a bot that joins later
+-- takes the lowest free slot, and nobody changes slot while the wait lasts. The plan lives on the waits
+-- (wait.dicePlan), so it ends with them. Returns wait.dice: { index =, lat =, depth =, along =, shift =, spot = } or
+-- { none = true } (no slot free: holds where it stands).
+function Push.GlyphDiceSlot(bot, wait, tower, towerLocation, reach, z, now)
+	if wait.dice ~= nil then
+		return wait.dice
+	end
+	local function liveWait(member)
+		local memberWait = member ~= nil and member._glyphWait or nil
+		if
+			memberWait ~= nil
+			and memberWait.tower == tower
+			and now - (memberWait.seenAt or -999) <= 0.5
+			and member:IsAlive()
+		then
+			return memberWait
+		end
+		return nil
+	end
+	local plan, members = nil, {}
+	for i = 1, 5 do
+		local member = GetTeamMember(i)
+		if member ~= nil and member ~= bot then
+			members[#members + 1] = member
+		end
+	end
+	members[#members + 1] = bot
+	for _, member in ipairs(members) do
+		local memberWait = liveWait(member)
+		if plan == nil and memberWait ~= nil and memberWait.dicePlan ~= nil then
+			plan = memberWait.dicePlan
+		end
+	end
+	if plan == nil then
+		local creeps = {}
+		local okList, allied = pcall(GetUnitList, UNIT_LIST_ALLIED_CREEPS)
+		for _, creep in ipairs(okList and allied or {}) do
+			if Fu.IsValid(creep) and creep:IsAlive() and GetUnitToUnitDistance(creep, tower) <= reach + 900 then
+				local location = creep:GetLocation()
+				creeps[#creeps + 1] = { x = location.x, y = location.y }
+			end
+		end
+		plan = {
+			tower = tower,
+			reach = reach,
+			owner = {},
+			slots = GlyphLaneRules.DiceSlots({
+				spot = function(lat, depth)
+					return GlyphLaneRules.Spot(
+						wait.lanePath,
+						towerLocation.x,
+						towerLocation.y,
+						reach + GlyphLaneRules.WAIT_LINE + depth,
+						lat
+					)
+				end,
+				passable = function(x, y)
+					return IsLocationPassable(Vector(x, y, z))
+				end,
+				creeps = creeps,
+			}),
+		}
+	end
+	-- Held slots: an owner whose wait still runs with this plan keeps its slot.
+	local taken = {}
+	for index, owner in pairs(plan.owner) do
+		local ownerWait = liveWait(owner)
+		if ownerWait ~= nil and ownerWait.dice ~= nil and ownerWait.dice.index == index then
+			taken[index] = true
+		else
+			plan.owner[index] = nil
+		end
+	end
+	-- The bots with no slot yet: this one, and every other one waiting at the tower on the lane out of the stay (its
+	-- lane frame set, or not worked out yet).
+	local newBots, newWaits, input = {}, {}, {}
+	for _, member in ipairs(members) do
+		local memberWait = liveWait(member)
+		if
+			memberWait ~= nil
+			and memberWait.dice == nil
+			and (member == bot or (not memberWait.staying and (memberWait.lanePath ~= nil or memberWait.baseX == nil)))
+		then
+			local location = member:GetLocation()
+			newBots[#newBots + 1] = member
+			newWaits[#newWaits + 1] = memberWait
+			input[#input + 1] = {
+				lat = GlyphLaneRules.Lateral(wait.lanePath, location.x, location.y) or 0,
+				along = GetUnitToUnitDistance(member, tower),
+			}
+		end
+	end
+	local picks = GlyphLaneRules.AssignSlots({ slots = plan.slots, taken = taken, bots = input })
+	for i, member in ipairs(newBots) do
+		local index = picks[i]
+		local memberWait = newWaits[i]
+		memberWait.dicePlan = plan
+		if index ~= nil then
+			local slot = plan.slots[index]
+			plan.owner[index] = member
+			taken[index] = true
+			memberWait.dice = {
+				index = index,
+				lat = slot.lat,
+				depth = slot.depth,
+				along = reach + GlyphLaneRules.WAIT_LINE + slot.depth,
+				shift = slot.shift,
+				moved = slot.moved,
+				blocked = slot.blocked,
+				spot = slot.x ~= nil and Vector(slot.x, slot.y, z) or nil,
+			}
+		else
+			memberWait.dice = { none = true }
+		end
+	end
+	-- The bot asking has a live wait (GlyphWaitThink set seenAt this think), so it got its pick above.
+	return wait.dice or { none = true }
+end
+-- The glyph-slot line, once per bot per wait (gap: to the nearest other slot held in the plan then; left out when no
+-- other one is held, so `gap>=` rules read only real gaps).
+function Push.GlyphDiceLog(bot, wait, now)
+	local dice = wait.dice
+	if dice == nil or dice.logged or Fu.IsMeepoClone(bot) then
+		return
+	end
+	dice.logged = true
+	local plan = wait.dicePlan
+	local gap = nil
+	if dice.index ~= nil and plan ~= nil then
+		local held = {}
+		for index in pairs(plan.owner) do
+			held[index] = true
+		end
+		gap = GlyphLaneRules.SlotGap(plan.slots, dice.index, held)
+	end
+	local count = 0
+	for _ in pairs(plan ~= nil and plan.owner or {}) do
+		count = count + 1
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s glyph-slot tower=%s slot=%s lat=%d depth=%d shift=%d%s n=%d moved=%s blocked=%s",
+			now,
+			ShortHeroName(bot),
+			wait.name,
+			dice.index ~= nil and tostring(dice.index) or "none",
+			math.floor(dice.lat or 0),
+			math.floor(dice.depth or 0),
+			dice.shift or 0,
+			gap ~= nil and string.format(" gap=%d", math.floor(gap)) or "",
+			count,
+			dice.moved and "yes" or "no",
+			dice.blocked and "yes" or "no"
+		)
+	)
+end
+-- Holding at a slot (#87): no move order. A move or attack order still running is stopped once (a hold after an
+-- attack would otherwise follow the target into the reach); a cast or channel is left alone. The idle nudge
+-- (global_overrides HandleIdleBotState: 5s idle walks the bot to its lane front, toward the tower) is reset while it
+-- holds on purpose.
+function Push.GlyphHold(bot, wait, spot)
+	wait.goal = spot
+	if bot._idleCheck ~= nil then
+		bot._idleCheck.idleSince = 0
+	end
+	if bot:IsCastingAbility() or bot:IsChanneling() then
+		return true
+	end
+	local action = bot:GetCurrentActionType()
+	if
+		action == BOT_ACTION_TYPE_MOVE_TO
+		or action == BOT_ACTION_TYPE_MOVE_TO_DIRECTLY
+		or action == BOT_ACTION_TYPE_ATTACK
+		or action == BOT_ACTION_TYPE_ATTACKMOVE
+	then
+		bot:Action_ClearActions(true)
+	end
+	return true
+end
+-- The spread of the dice slots as it really stands (#87): while this bot holds at its slot, its distance to the nearest
+-- other bot of the plan that holds at its own slot (within HOLD + 20), read only when at least two others do. The
+-- latest reading is kept: wait.slotSpread, or wait.shiftSpread when the middle slot moved for our creeps (its two
+-- near corners stand about 141 away by design, GlyphLaneRules.MIDDLE_SHIFT). glyph-end prints the one read, and
+-- neither when nothing was read, so a rule on slotSpread= sees only real readings of the plain pattern.
+function Push.GlyphSlotSpread(bot, wait)
+	local plan = wait.dicePlan
+	if plan == nil then
+		return
+	end
+	local nearest, holders = nil, 0
+	for _, owner in pairs(plan.owner) do
+		local ownerWait = owner ~= bot and owner._glyphWait or nil
+		local ownerDice = ownerWait ~= nil and ownerWait.dicePlan == plan and ownerWait.dice or nil
+		if
+			ownerDice ~= nil
+			and ownerDice.spot ~= nil
+			and owner:IsAlive()
+			and GetUnitToLocationDistance(owner, ownerDice.spot) <= GlyphLaneRules.HOLD + 20
+		then
+			holders = holders + 1
+			local distance = GetUnitToUnitDistance(bot, owner)
+			if nearest == nil or distance < nearest then
+				nearest = distance
+			end
+		end
+	end
+	if holders < 2 then
+		return
+	end
+	local shifted = plan.slots[GlyphLaneRules.MIDDLE] ~= nil and (plan.slots[GlyphLaneRules.MIDDLE].shift or 0) ~= 0
+	if shifted then
+		wait.shiftSpread = nearest
+	else
+		wait.slotSpread = nearest
+	end
 end
 -- Returns true when it gave the bot an order this think.
 local function GlyphWaitThink(bot, lane)
@@ -5773,16 +5997,14 @@ local function GlyphWaitThink(bot, lane)
 	-- reach. It ends when the bot is at its slot's angle, a step is not walkable or would pass within reach + 25 of the
 	-- tower, or the arc's walk time + 1s (at most 5s) is up; then the side-step below takes over. Not while it backs
 	-- off. Line, once per wait when it ends: glyph-wait-slot why=arrived|timeout|in-reach|blocked|spot-blocked.
-	-- On the lane (#402) the slot's spot is on the lane (GlyphLaneRules.SlotSpot: a box from reach + 150 to + 390,
-	-- 150 either side of the path, slot 3 in its centre; the path itself when that spot is not walkable), one straight
-	-- walk along the lane; the same ends, and the line adds spot=lane along= lat= (the bot's distance from the lane
-	-- path when it ended).
+	-- On the lane (#402; #87 game 211 fix) the slot is the bot's place in the dice-five (Push.GlyphDiceSlot: five spots
+	-- from reach + 150 to + 390, 150 either side of the path, the middle on it), one straight walk along the lane; the
+	-- same ends (arrived: within GlyphLaneRules.HOLD; spot-blocked: no slot or nothing walkable), and the line adds
+	-- spot=lane along= lat= (the bot's distance from the lane path when it ended). The walk itself does not end with
+	-- them: the bot walks to its slot and holds there for the rest of the wait (below), with no side-steps.
 	if wait.lanePath ~= nil and wait.slotGoal == nil and now >= (wait.backUntil or -999) then
-		local along, lat = GlyphLaneRules.SlotSpot(wait.edgeSlot, reach)
-		local spot = GlyphLaneSpot(wait, towerLocation, along, lat, botLocation.z)
-		if spot ~= nil and not IsLocationPassable(spot) then
-			spot = GlyphLaneSpot(wait, towerLocation, along, 0, botLocation.z)
-		end
+		local dice = Push.GlyphDiceSlot(bot, wait, tower, towerLocation, reach, botLocation.z, now)
+		local spot = dice.spot
 		local speed = math.max(150, bot:GetCurrentMovementSpeed() or 0)
 		local walk = spot ~= nil and GetUnitToLocationDistance(bot, spot) or 0
 		wait.slotGoal = {
@@ -5790,17 +6012,18 @@ local function GlyphWaitThink(bot, lane)
 			untilAt = now + math.min(5, walk / speed + 1),
 			arc = 0,
 			spot = spot,
-			along = along,
+			along = dice.along or 0,
 		}
-		if spot == nil or not IsLocationPassable(spot) then
+		if spot == nil or dice.blocked then
 			wait.slotGoal.endWhy = "spot-blocked"
 		end
 	end
 	if wait.lanePath ~= nil then
+		Push.GlyphDiceLog(bot, wait, now)
 		local laneSlot = wait.slotGoal
-		if laneSlot and laneSlot.endWhy == nil and now >= (wait.backUntil or -999) then
+		if laneSlot and laneSlot.endWhy == nil and laneSlot.spot ~= nil and now >= (wait.backUntil or -999) then
 			local spot = laneSlot.spot
-			if GetUnitToLocationDistance(bot, spot) <= GlyphLaneRules.ARRIVE then
+			if GetUnitToLocationDistance(bot, spot) <= GlyphLaneRules.HOLD then
 				laneSlot.endWhy = "arrived"
 			elseif now >= laneSlot.untilAt then
 				laneSlot.endWhy = "timeout"
@@ -5809,8 +6032,6 @@ local function GlyphWaitThink(bot, lane)
 				< reach + 25
 			then
 				laneSlot.endWhy = "in-reach"
-			else
-				return moveTo(spot)
 			end
 		end
 	elseif wait.slotGoal == nil and now >= (wait.backUntil or -999) then
@@ -5881,7 +6102,7 @@ local function GlyphWaitThink(bot, lane)
 					now,
 					ShortHeroName(bot),
 					wait.name,
-					wait.edgeSlot or 0,
+					(wait.lanePath ~= nil and wait.dice ~= nil and wait.dice.index) or wait.edgeSlot or 0,
 					slotGoal.endWhy,
 					slotGoal.arc or 0,
 					math.abs(
@@ -5905,42 +6126,46 @@ local function GlyphWaitThink(bot, lane)
 			)
 		end
 	end
+	-- #87 (game 211 fix, maintainer 2026-12-20: "whichever that dont make them stuck or stumbled upon each other an
+	-- creep wave"): on the lane the bot walks to its dice slot and holds there, within GlyphLaneRules.HOLD, with no
+	-- move order (Push.GlyphHold), instead of game 078's never-stand-still side-steps: in the 300-wide corridor those
+	-- could not keep 300 apart and paced the bots in and out (game 211: glyph-end spread=54, 73 and 80). A walk whose
+	-- straight line would pass inside the tower's reach goes out to the slot's side of the path first. While it backs
+	-- off past its slot it holds out there until the back-off ends; no slot (a sixth bot): it holds where it stands.
+	if wait.lanePath ~= nil then
+		local dice = wait.dice
+		local spot = dice ~= nil and dice.spot or nil
+		if spot ~= nil and now < (wait.backUntil or -999) and (dice.along or 0) < radius - 100 then
+			spot = nil
+		end
+		if spot ~= nil and GetUnitToLocationDistance(bot, spot) > GlyphLaneRules.HOLD then
+			if
+				PushRules.PointToSegment(towerLocation.x, towerLocation.y, botLocation.x, botLocation.y, spot.x, spot.y)
+				< reach + 25
+			then
+				local outSpot = GlyphLaneSpot(
+					wait,
+					towerLocation,
+					math.max(distance, reach + GlyphLaneRules.WAIT_LINE),
+					dice.lat or 0,
+					botLocation.z
+				)
+				if outSpot ~= nil and IsLocationPassable(outSpot) then
+					return moveTo(outSpot)
+				end
+			end
+			return moveTo(spot)
+		end
+		if spot ~= nil then
+			Push.GlyphSlotSpread(bot, wait)
+		end
+		return Push.GlyphHold(bot, wait, spot or botLocation)
+	end
 	-- Side-step along the edge (at the step-back distance while backing): a new step every 0.5-1s or on arrival,
 	-- alternating, away from the other waiting allies.
 	if wait.goal == nil or now >= (wait.stepAt or -999) or GetUnitToLocationDistance(bot, wait.goal) < 50 then
 		local interval = RandomFloat(0.5, 1.0)
 		local step = math.min(350, math.max(150, bot:GetCurrentMovementSpeed() * interval))
-		-- #402: on the lane, out and in along the lane path (side 1: away from the tower), from reach + 150 (the
-		-- step-back distance while backing) to cap - 100, at most 150 to the side of the path.
-		if wait.lanePath ~= nil then
-			local minAlong = math.min(math.max(reach + GlyphLaneRules.SLOT_FIRST, radius), cap - 100)
-			local maxAlong = cap - 100
-			if wait.laneSide == nil then
-				wait.laneSide = distance < (minAlong + maxAlong) / 2 and 1 or -1
-			end
-			local x, y, side = GlyphLaneRules.Step({
-				along = distance,
-				lat = botLat or 0,
-				x = botLocation.x,
-				y = botLocation.y,
-				step = math.min(step, 250),
-				side = wait.laneSide,
-				minAlong = minAlong,
-				maxAlong = maxAlong,
-				spot = function(along, lat)
-					return GlyphLaneRules.Spot(wait.lanePath, towerLocation.x, towerLocation.y, along, lat)
-				end,
-				allies = allyGoals,
-				minGap = PushRules.GLYPH_SPREAD,
-				passable = function(x, y)
-					return IsLocationPassable(Vector(x, y, botLocation.z))
-				end,
-			})
-			if x ~= nil then
-				wait.laneSide, wait.stepAt = -side, now + interval
-				return moveTo(Vector(x, y, botLocation.z))
-			end
-		end
 		if wait.side == nil then
 			-- Start toward the side of the tower -> fountain line the bot is on (away from the middle), so bots that
 			-- start on the same think don't slide as a clump.
