@@ -882,6 +882,39 @@ function DefendLaneRules.RimCleared(rim)
 	end
 	return rim.waveEta == nil or (rim.waveCreeps or 0) == 0 or rim.waveEta > DefendLaneRules.STICKY_NEXT_WAVE
 end
+-- An idle rim (#294, live game on b6e489d, 30:15-31:27): nothing to defend there this second. Radiant's top rim read
+-- `base-assign lane=top wave=0 atRim=0 heroes=0 next=5 nextOurs=5 nextEta=13 need=0 assigned=primal_beast why=none
+-- kept=primal_beast:top:1` from t=1815 to t=1887: our creeps held the next wave at the lane front, so its ETA stayed
+-- 13-15s and RimCleared never let go, and the assignment's 0.70 floor (`base-desire lane=top desire=0.00->0.70
+-- why=base-assign was=no-heroes` every 5s) held Primal Beast on the top T3 for 72s while 2-4 enemy heroes took the mid
+-- T2 (`given-up-on lane=mid tier=2 hp=0.17`) and Techies died in the fight.
+-- Idle: no threat (why nil), need 0, no enemy creep near or at the rim, no enemy hero there or on the way within
+-- LONE_HOLD_HERO_ETA.
+--   rim  { why, need, enemyNear, enemyAtRim, heroes, heroesOnWay, heroEta }
+function DefendLaneRules.RimIdle(rim)
+	return rim ~= nil
+		and rim.why == nil
+		and (rim.need or 0) == 0
+		and (rim.enemyNear or 0) == 0
+		and (rim.enemyAtRim or 0) == 0
+		and (rim.heroes or 0) == 0
+		and ((rim.heroesOnWay or 0) == 0 or not HeroesNear(rim.heroEta))
+end
+-- An idle rim gives its bot no defend floor unless the next wave is in this bot's early-start window (StartEarly: it
+-- would reach the rim with or after that wave). The bot then reads the desire the normal defend rules gave.
+--   rim    as RimIdle, plus waveEta / waveCreeps (the next wave); myEta: this bot's seconds to the rim
+function DefendLaneRules.RimIdleFloor(rim, myEta)
+	if not DefendLaneRules.RimIdle(rim) then
+		return true
+	end
+	return (rim.waveCreeps or 0) > 0 and DefendLaneRules.StartEarly(rim.waveEta, myEta)
+end
+-- A rim idle for IDLE_RELEASE seconds or more (rim.idleSecs, kept by defend.lua) keeps no bot: StickyRims (also within
+-- STICKY_MIN) and the window cap's KeptHere let go ([SHy-DEFEND] base-assign-release). A choice.
+DefendLaneRules.IDLE_RELEASE = 5
+function DefendLaneRules.RimIdleRelease(rim)
+	return rim ~= nil and (rim.idleSecs or 0) >= DefendLaneRules.IDLE_RELEASE
+end
 -- The lane rim RIM_GROUP_HEROES or more enemy heroes walk to, whatever their ETA (StickyRims' gather step, #294, game
 -- 133): the one with the most heroes, then the nearest. GATHER_FAR: a bot at least this far from it (map units, a
 -- choice) may stay on a creep-only rim.
@@ -1120,11 +1153,12 @@ end
 -- { kept = { [bot id] = { lane, secs } }, moved = { [bot id] = "heroes" | "split" },
 --   split = list of { lane, id } (one defender per rim, when two or more rims that need defenders each have one),
 --   gather = the gathering rim's lane, gatherHeld = the seconds its hold has left (nil: GatherRim named it),
---   heroShort = the lane of a hero rim short of its need with no gather (creep-only rims get nobody meanwhile) }.
+--   heroShort = the lane of a hero rim short of its need with no gather (creep-only rims get nobody meanwhile),
+--   released = { [bot id] = { lane, secs = idle seconds, held = seconds it had the rim } } let go by RimIdleRelease }.
 function DefendLaneRules.StickyRims(rims, bots, since, now, memo)
 	since, rims, bots = since or {}, rims or {}, bots or {}
 	local byLane, previous, sticky = {}, {}, {}
-	local info = { kept = {}, moved = {}, split = {} }
+	local info = { kept = {}, moved = {}, split = {}, released = {} }
 	local pull = false
 	for _, rim in ipairs(rims) do
 		byLane[rim.lane] = rim
@@ -1139,7 +1173,10 @@ function DefendLaneRules.StickyRims(rims, bots, since, now, memo)
 			previous[b.id] = s.lane
 			-- A negative age (the clock went back) counts as expired.
 			local secs = now - (s.at or now)
-			if (secs >= 0 and secs < DefendLaneRules.STICKY_MIN) or not DefendLaneRules.RimCleared(rim) then
+			if DefendLaneRules.RimIdleRelease(rim) then
+				-- Idle IDLE_RELEASE seconds: let go (AssignRims keeps the bot only if the rim is alive another way).
+				info.released[b.id] = { lane = s.lane, secs = rim.idleSecs, held = math.max(0, secs) }
+			elseif (secs >= 0 and secs < DefendLaneRules.STICKY_MIN) or not DefendLaneRules.RimCleared(rim) then
 				sticky[b.id] = true
 				info.kept[b.id] = { lane = s.lane, secs = math.max(0, secs) }
 				rim.alive = true
@@ -1491,12 +1528,15 @@ local function HasIncumbent(rim, since)
 	return false
 end
 -- A bot holds this rim and StickyRims would keep it there: it has had the rim under STICKY_MIN seconds, or the rim's
--- wave is not cleared (RimCleared).
+-- wave is not cleared (RimCleared), and the rim has not been idle IDLE_RELEASE seconds (RimIdleRelease).
 local function KeptHere(rim, since, now)
 	for _, entry in pairs(since or {}) do
 		if entry.on and not entry.pull and entry.lane == rim.lane then
 			local secs = (now or 0) - (entry.at or now or 0)
-			if (secs >= 0 and secs < DefendLaneRules.STICKY_MIN) or not DefendLaneRules.RimCleared(rim) then
+			if
+				not DefendLaneRules.RimIdleRelease(rim)
+				and ((secs >= 0 and secs < DefendLaneRules.STICKY_MIN) or not DefendLaneRules.RimCleared(rim))
+			then
 				return true
 			end
 		end
@@ -1699,7 +1739,7 @@ function DefendLaneRules.PlanRims(rims, bots, s)
 		{ before = before, loneHold = plan.loneHold, moved = info.moved, pull = plan.held ~= nil }
 	)
 	if plan.held ~= nil then
-		info.kept, info.split = {}, {}
+		info.kept, info.split, info.released = {}, {}, {}
 	end
 	return plan
 end

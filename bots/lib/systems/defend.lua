@@ -923,6 +923,8 @@ local function BaseAssignment()
 	-- (PUSHER_LATCH) and the base-assign-move-skip throttle; the rim-cap line's last key and pick (#405 item, game 138).
 	local gatherMemo, pusherAt, skipLog, capLog =
 		baseAssign.gatherMemo or {}, baseAssign.pusherAt or {}, baseAssign.skipLog or {}, baseAssign.capLog or {}
+	-- Since when each rim has been idle (DefendLaneRules.RimIdle; #294, live game on b6e489d, 30:15).
+	local idleSince = baseAssign.idleSince or {}
 	baseAssign = {
 		at = now,
 		active = false,
@@ -937,6 +939,7 @@ local function BaseAssignment()
 		pusherAt = pusherAt,
 		skipLog = skipLog,
 		capLog = capLog,
+		idleSince = idleSince,
 	}
 	local ancient = GetAncient(ourTeam)
 	if ancient == nil or not ancient:IsAlive() then
@@ -1066,6 +1069,13 @@ local function BaseAssignment()
 			lastThreat[rim.lane] = now
 		end
 		rim.alive = DefendLaneRules.RimAlive(rim.why, rim.enemyNear, now - (lastThreat[rim.lane] or -999))
+		-- Idle seconds: StickyRims lets a kept bot go after IDLE_RELEASE of them (DefendLaneRules.RimIdleRelease).
+		if DefendLaneRules.RimIdle(rim) then
+			idleSince[rim.lane] = idleSince[rim.lane] or now
+		else
+			idleSince[rim.lane] = nil
+		end
+		rim.idleSecs = idleSince[rim.lane] ~= nil and now - idleSince[rim.lane] or 0
 	end
 	local bots, names = {}, {}
 	for i = 1, #GetTeamPlayers(ourTeam) do
@@ -1136,6 +1146,23 @@ local function BaseAssignment()
 	baseAssign.assign, baseAssign.rims, baseAssign.count, baseAssign.keep, baseAssign.heldHero =
 		assign, byLane, count, plan.keep, held
 	baseAssign.loneHold = loneHold
+	-- [SHy-DEFEND] base-assign-release: a bot StickyRims let go of an idle rim (RimIdleRelease; once per release).
+	for id, r in pairs(plan.info.released or {}) do
+		if assign[id] ~= r.lane then
+			pcall(
+				print,
+				string.format(
+					"[SHy-DEFEND] t=%.0f %s base-assign-release bot=%s lane=%s why=idle secs=%.0f held=%.0f",
+					now,
+					ourTeam == TEAM_DIRE and "dire" or "radiant",
+					names[id] or tostring(id),
+					tostring(laneNames[r.lane] or r.lane),
+					r.secs or 0,
+					r.held or 0
+				)
+			)
+		end
+	end
 	-- [SHy-DEFEND] base-assign-move: a bot that changed rims this second (on change only).
 	for _, move in ipairs(plan.moves) do
 		pcall(
@@ -2616,6 +2643,7 @@ local function BaseAssignDesire(bot, lane, desire, why)
 	end
 	local rimLane = assignment.assign[bot:GetPlayerID()]
 	local result, reason = desire, why
+	local idle = false
 	if rimLane == nil then
 		result, reason = 0, "base-not-needed"
 	elseif (rimLane == "base" and BaseModeLane(bot) or rimLane) ~= lane then
@@ -2631,6 +2659,18 @@ local function BaseAssignDesire(bot, lane, desire, why)
 				or (rim.heroesOnWay or 0) >= DefendLaneRules.RIM_GROUP_HEROES
 				or EarlyStart(bot, rimLane, rim)
 			)
+		-- An idle rim (need 0, no wave or hero there) gives no floor unless the next wave is in this bot's early-start
+		-- window (DefendLaneRules.RimIdleFloor, #294 live game on b6e489d, 30:15): the bot reads the normal desire.
+		if start and rim.alive and DefendLaneRules.RimIdle(rim) then
+			local myEta = DefendLaneRules.DefenderEta(
+				GetUnitToLocationDistance(bot, rim.loc),
+				bot:GetCurrentMovementSpeed(),
+				false,
+				nil
+			)
+			start = DefendLaneRules.RimIdleFloor(rim, myEta)
+			idle = not start and desire < 0.7
+		end
 		if start and rim.alive and rim.why ~= "heroes" and not BASE_ASSIGN_NO_RAISE[why or ""] then
 			local floor = (rim.enemyNear >= 6 or rim.siege) and 0.85 or 0.7
 			if floor > desire then
@@ -2649,10 +2689,11 @@ local function BaseAssignDesire(bot, lane, desire, why)
 	end
 	bot._defendWhy = reason
 	-- Throttled per lane: the three lanes' reads of one think give different reasons.
-	local key = tostring(rimLane) .. "|" .. tostring(reason)
+	-- why=base-idle: the floor an idle rim did not give (desire unchanged).
+	local key = tostring(rimLane) .. "|" .. tostring(reason) .. (idle and "|idle" or "")
 	bot._baseAssignLog = bot._baseAssignLog or {}
 	local last = bot._baseAssignLog[lane] or {}
-	if result ~= desire and (key ~= last.key or DotaTime() >= (last.at or -999)) then
+	if (result ~= desire or idle) and (key ~= last.key or DotaTime() >= (last.at or -999)) then
 		bot._baseAssignLog[lane] = { key = key, at = DotaTime() + 5 }
 		pcall(
 			print,
@@ -2664,7 +2705,7 @@ local function BaseAssignDesire(bot, lane, desire, why)
 				tostring(laneNames[rimLane] or rimLane or "none"),
 				desire,
 				result,
-				reason,
+				idle and "base-idle" or reason,
 				tostring(why)
 			)
 		)
