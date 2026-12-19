@@ -1055,6 +1055,7 @@ T.test("rune mode: the contest rule, the river memory and the power check are wi
 	T.eq(contested, 2, "the water walk and RiverSpotContested use the shared rule")
 	T.ok(src:find("water-skip why=contested enemies=%d allies=%d margin=%d", 1, true) ~= nil, "margin field")
 	T.ok(src:find("RuneRules.RiverLeftUp(", 1, true) ~= nil, "river return reads the team memory")
+	T.ok(src:find("try=%d from=%s", 1, true) ~= nil, "the return line says vision or memory")
 	T.ok(src:find("power-window spot=%d spawn=%d", 1, true) ~= nil, "power check start log")
 	T.ok(src:find("power-window-end why=%s", 1, true) ~= nil, "power check end log")
 	local checkAt = src:find("pcall(RuneMode.PowerCheckDesire)", 1, true)

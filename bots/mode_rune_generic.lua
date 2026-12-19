@@ -1049,7 +1049,7 @@ function RuneMode.RiverBountyReturn()
 				pcall(
 					print,
 					string.format(
-						"[SHy-RUNE] t=%.0f %s river-bounty-return spot=%d dist=%d type=%s since=%.0fs mode=%s try=%d seen=%s",
+						"[SHy-RUNE] t=%.0f %s river-bounty-return spot=%d dist=%d type=%s since=%.0fs mode=%s try=%d from=%s",
 						now,
 						(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 						id,
@@ -1058,7 +1058,7 @@ function RuneMode.RiverBountyReturn()
 						now - spawn,
 						ModeTag(bot:GetActiveMode()),
 						bot._riverReturnDone[key],
-						IsLocationVisible(loc) and "now" or "memory"
+						IsLocationVisible(loc) and "vision" or "memory"
 					)
 				)
 				return dist <= RIVER_SPOT_RADIUS and "near" or "walk"
