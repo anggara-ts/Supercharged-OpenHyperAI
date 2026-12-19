@@ -175,6 +175,8 @@ function TeamBoard.Readiness(unit, spotLoc, writer, now)
 		opener = (not human) and opener or nil,
 		listed = (not human) and listed or false,
 		openerAbility = (not human) and openerAbility or nil,
+		-- The opener spell's cast range (TeamBoardRules.OpenReach); 0 when it reports none.
+		castRange = (not human and openerAbility ~= nil) and (tonumber(openerAbility:GetCastRange()) or 0) or 0,
 		blink = items.blink == true,
 		bkb = items.bkb == true,
 		force = items.force == true,
@@ -300,15 +302,17 @@ local function ReadSpot(bot, building, enemies, now)
 end
 
 local function LogCall(bot, spot, call, s, now, changed)
-	-- The named opener's distance to the enemies, as read now (-1: no opener, or the read names another than the go's).
-	local opener, openerReach = s.opener, -1
+	-- The named opener's distance to the enemies and its allowed reach (TeamBoardRules.OpenReach), as read now (-1: no
+	-- opener, or the read names another than the go's).
+	local opener, openerReach, openerLimit = s.opener, -1, -1
 	if opener ~= nil and (call.opener == nil or opener.name == call.opener) then
 		openerReach = math.floor(opener.enemyDist or opener.dist or -1)
+		openerLimit = math.floor(Rules.OpenReach(opener))
 	end
 	pcall(
 		print,
 		string.format(
-			"[SHy-BOARD] t=%.0f %s engage spot=%s state=%s why=%s ready=%d/%d opener=%s opener_reach=%d opener_skip=%d power=%s r=%.2f ally=%d enemy=%d enemies=%d seen=%d need=%d tower_hp=%.2f in_tower=%d caught=%s change=%s",
+			"[SHy-BOARD] t=%.0f %s engage spot=%s state=%s why=%s ready=%d/%d opener=%s opener_reach=%d opener_limit=%d opener_skip=%d power=%s r=%.2f ally=%d enemy=%d enemies=%d seen=%d need=%d tower_hp=%.2f in_tower=%d caught=%s change=%s",
 			now,
 			ShortName(bot),
 			spot,
@@ -318,6 +322,7 @@ local function LogCall(bot, spot, call, s, now, changed)
 			s.present or 0,
 			call.opener or (s.opener ~= nil and s.opener.name) or "-",
 			openerReach,
+			openerLimit,
 			s.skipped or 0,
 			tostring(s.power),
 			s.ratio or 0,

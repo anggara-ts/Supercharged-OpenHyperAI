@@ -44,11 +44,14 @@ TeamBoardRules.PRESENT_RADIUS = 1600
 -- A hero counts as ready (and may open) only this close to the spot: within reach of the fight. A hero 1500 out
 -- (Bloodseeker at t=955, toSpot=1701) would follow seconds late. The hold spot is 700 behind the tower, spread 150.
 TeamBoardRules.READY_REACH = 1100
--- The opener must also be within READY_REACH of the nearest enemy hero seen at the spot, and running the defend Think
--- (it stamped the board in the last DEFEND_FRESH seconds): live game 5037a70 t=872, the go named Primal Beast, whose
--- entry another defender wrote while he was out of the defend Think; he opened 2.7 s later (`role=opener after=2.7`),
--- 1330 from Huskar.
+-- The opener must also be in reach of the nearest enemy hero seen at the spot (TeamBoardRules.OpenReach: its listed
+-- opener spell's cast range + OPEN_WALK, else READY_REACH) and running the defend Think (it stamped the board in the
+-- last DEFEND_FRESH seconds). Live game 5037a70 t=872: the go named Primal Beast, who gave no defend step for 2.7 s
+-- (`role=opener after=2.7`) and was 1330 from Huskar at t=874. A flat 1100 to the enemies was too short: the board's
+-- hold spot is 700 behind the tower and its range ~750, so an enemy outside it is ~1450 from a holding hero.
 TeamBoardRules.DEFEND_FRESH = 1
+-- The walk an opener may make before its spell's cast range (units; a map-scale choice of the maintainer, 2026-12-19).
+TeamBoardRules.OPEN_WALK = 400
 -- A go's step comes before the defend forecast's pre-defend hold (#388) while the bot is this close to the spot: the
 -- spot radius, as every defender there reads the call.
 TeamBoardRules.GO_REACH = 1600
@@ -180,8 +183,19 @@ function TeamBoardRules.PowerTag(ally, enemy, seen)
 	return "for", ratio
 end
 
--- May a ready entry open? It has an opener spell, runs the defend Think (inDefend) and is within READY_REACH of the
--- nearest enemy hero seen at the spot (enemyDist; nil: none seen, the spot distance counts).
+-- How close to the nearest enemy hero an opener must be: a listed opener spell with a cast range (read from the ability
+-- handle: Onslaught, Catchy Lick, Blast Off and Dream Coil each have their own) reaches castRange + OPEN_WALK; any other
+-- opener (a generic enemy ultimate, or a spell that reports no cast range) READY_REACH.
+function TeamBoardRules.OpenReach(entry)
+	local castRange = entry ~= nil and entry.listed and tonumber(entry.castRange) or nil
+	if castRange ~= nil and castRange > 0 then
+		return castRange + TeamBoardRules.OPEN_WALK
+	end
+	return TeamBoardRules.READY_REACH
+end
+
+-- May a ready entry open? It has an opener spell, runs the defend Think (inDefend) and the nearest enemy hero seen at the
+-- spot is within OpenReach (enemyDist; nil: none seen, the spot distance counts).
 function TeamBoardRules.CanOpen(entry)
 	if entry.opener == nil or entry.inDefend ~= true then
 		return false
@@ -190,11 +204,11 @@ function TeamBoardRules.CanOpen(entry)
 	if reach == nil then
 		reach = entry.dist
 	end
-	return (reach or math.huge) <= TeamBoardRules.READY_REACH
+	return (reach or math.huge) <= TeamBoardRules.OpenReach(entry)
 end
 
 -- Counts the readiness entries at the spot: entries = { { alive, dist, enemyDist, inDefend, hp, fightReady, opener,
--- listed, caught, name, pid }, ... }. Returns present (within PRESENT_RADIUS), ready (fight-ready within READY_REACH),
+-- listed, castRange, caught, name, pid }, ... }. Returns present (within PRESENT_RADIUS), ready (fight-ready within READY_REACH),
 -- the opener entry (ready and CanOpen: a listed opener first, then the nearest to the enemies), caught (an ally at the
 -- spot disabled while heroes hit it) and skipped (ready heroes with an opener spell that CanOpen refused).
 function TeamBoardRules.Count(entries)

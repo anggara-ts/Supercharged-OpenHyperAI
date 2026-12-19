@@ -419,6 +419,42 @@ T.test(
 	end
 )
 
+T.test("team board rules: the opener's reach is its spell's cast range + 400, else 1100", function()
+	local R = rules()
+	-- At the hold spot 700 behind the tower, the enemy outside the tower's range is 1450 away: a 1600-range opener opens.
+	local holder = {
+		name = "primal_beast",
+		pid = 1,
+		dist = 700,
+		enemyDist = 1450,
+		inDefend = true,
+		hp = 0.9,
+		fightReady = true,
+		opener = "primal_beast_onslaught",
+		listed = true,
+		castRange = 1600,
+	}
+	T.eq(R.OpenReach(holder), 2000)
+	T.ok(R.CanOpen(holder), "1450 is within 1600 + 400")
+	local present, ready, best, _, skipped = R.Count({ holder })
+	T.eq(present, 1)
+	T.eq(ready, 1)
+	T.eq(best.name, "primal_beast")
+	T.eq(skipped, 0)
+	-- A short-range listed opener at the same spot: Dream Coil-like 750 + 400 = 1150 does not reach 1450.
+	holder.castRange = 750
+	T.eq(R.OpenReach(holder), 1150)
+	T.eq(R.CanOpen(holder), false)
+	-- No cast range reported, or a generic (not listed) ultimate: 1100.
+	holder.castRange = 0
+	T.eq(R.OpenReach(holder), 1100)
+	holder.castRange, holder.listed = 1600, false
+	T.eq(R.OpenReach(holder), 1100, "a generic ultimate opener")
+	-- Out of the defend Think: never, whatever the range.
+	holder.listed, holder.inDefend = true, false
+	T.eq(R.CanOpen(holder), false)
+end)
+
 T.test("team board rules: a go in reach wins over the forecast hold; hold, chip and an old go do not", function()
 	local R = rules()
 	local go = R.Step(nil, spot872(R), 878.6)
