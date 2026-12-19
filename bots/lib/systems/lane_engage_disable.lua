@@ -3,17 +3,25 @@
 -- engage in lane_wave_engage.lua before its attack order.
 -- Game 171 (build fefdba7): 4 wave-won engages in 10 minutes, all attack only; the heroes' own spell logic casts on a
 -- hero only outside laning mode (Fu.IsGoingOnSomeone).
--- [SHy-HARASS] t= <hero> engage-disable spell= target= mana= targetHp= dist= range=
+-- [SHy-HARASS] t= <hero> engage-disable spell= target= mana= targetHp= dist= range= aim=unit|lead|held|chase|escape|escape-lead
+--   shift= (centre to target; -1 for a unit-target spell)
 --   once per cast order (mana: the bot's mana ratio before the cast)
 -- [SHy-HARASS] t= <hero> engage-disable-skip why=mana|range|not-ready spell= target= mana= targetHp= dist=
 --   once per engage, the first time a known spell is held back
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local Rules = require(GetScriptDirectory() .. "/lib/systems/lane_engage_disable_rules")
+local ShrapnelAim = require(GetScriptDirectory() .. "/lib/systems/sniper_shrapnel_aim")
 
 local X = {}
 
 -- Travel speed for a point spell's lead (Earth Spike's line: the hero file's own lead uses 1600); nil: no travel.
 local POINT_SPEED = { lion_impale = 1600 }
+-- Delayed area spells aimed by their own shared aim (maintainer, live game 187, 10:00: "sniper throw sharpnel behind
+-- enemy escape path, not in front of it so it missed"): the lead above is the cast point only, but Shrapnel first hits
+-- after its damage delay (1.2 s in the game files), so a fleeing target walked out of it
+-- (`engage-disable spell=sniper_shrapnel target=sniper targetHp=0.09 dist=977`). Now it goes where every Sniper
+-- Shrapnel on a hero goes (sniper_shrapnel_aim.lua: held, chase or escape side).
+local SHARED_AIM = { sniper_shrapnel = ShrapnelAim.Spot }
 
 local function shortName(unit)
 	return (string.gsub(unit:GetUnitName() or "", "npc_dota_hero_", ""))
@@ -81,18 +89,24 @@ function X.Think(bot, engage, target)
 		return false
 	end
 	local castPoint = ability:GetCastPoint()
+	local aim, shift = "unit", -1
 	if spell.cast == "unit" then
 		bot:Action_UseAbilityOnEntity(ability, target)
+	elseif SHARED_AIM[name] ~= nil then
+		local spot
+		spot, aim, shift = SHARED_AIM[name](bot, ability, target, range)
+		bot:Action_UseAbilityOnLocation(ability, spot)
 	else
 		local lead = Rules.Lead(castPoint, dist, POINT_SPEED[name])
 		bot:Action_UseAbilityOnLocation(ability, target:GetExtrapolatedLocation(lead))
+		aim = "lead"
 	end
 	engage.disableTried = true
 	engage.disableAt = now
 	engage.disableHoldUntil = now + castPoint + Rules.CAST_HOLD_PAD
 	print(
 		string.format(
-			"[SHy-HARASS] t=%.0f %s engage-disable spell=%s target=%s mana=%.2f targetHp=%.2f dist=%d range=%d",
+			"[SHy-HARASS] t=%.0f %s engage-disable spell=%s target=%s mana=%.2f targetHp=%.2f dist=%d range=%d aim=%s shift=%d",
 			now,
 			shortName(bot),
 			name,
@@ -100,7 +114,9 @@ function X.Think(bot, engage, target)
 			Fu.GetMP(bot),
 			Fu.GetHP(target),
 			dist,
-			range
+			range,
+			aim,
+			shift
 		)
 	)
 	return true
