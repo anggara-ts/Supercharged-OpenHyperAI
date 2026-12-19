@@ -727,7 +727,7 @@ end
 local rallyOffset = 900
 local pitAttackDistance = 300
 function Think()
-	if OhaCastGuard ~= nil and OhaCastGuard(GetBot(), "ROSHAN_Think") then
+	if OhaCastGuard ~= nil and OhaCastGuard(GetBot()) then
 		return
 	end
 	if not bot:IsAlive() or Fu.CanNotUseAction(bot) then

@@ -11870,8 +11870,13 @@ function Usage.WalkAfterDeflect(force)
 		end
 	end
 	if not LaneTowerRules.DeflectWalkHold(dist, reach, now, walk.untilAt or now, walk.maxDist) then
-		-- why=out: past the tower's reach + margin; why=timeout: its time ran out first (game 206 verify item).
-		Usage.EndDeflectWalk(now > (walk.untilAt or now) and "timeout" or "out", "walk", dist)
+		-- why=out: past the tower's reach + margin; why=timeout: its time ran out first (game 206 verify item). A walk
+		-- that ends on the think it started prints nothing (as before), so a re-arm each think cannot flood the log.
+		if now > (walk.startedAt or now) then
+			Usage.EndDeflectWalk(now > (walk.untilAt or now) and "timeout" or "out", "walk", dist)
+		else
+			bot._deaggroWalk = nil
+		end
 		return false
 	end
 	local radius = math.max(dist, safe)

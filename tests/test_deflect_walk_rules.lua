@@ -174,6 +174,9 @@ T.test("deflect walk smoke: a back-off walks the lane with a pathed move, and th
 	T.eq(countPrinted("goal=lane goalAt="), 1, "goal kind and spot on the walk line")
 	-- Every Lua mode Think wrapped by SafeCall is held while the walk moves the bot; one yield line per walk.
 	require(GetScriptDirectory() .. "/lib/systems/global_overrides")
+	function bot:GetActiveMode()
+		return BOT_MODE_PUSH_TOWER_TOP
+	end
 	local ran = 0
 	local pushThink = SafeCall(function()
 		ran = ran + 1
@@ -182,7 +185,7 @@ T.test("deflect walk smoke: a back-off walks the lane with a pathed move, and th
 	pushThink()
 	T.eq(ran, 0, "push Think held during the walk")
 	T.eq(countPrinted("tower-deflect-walk-yield mode=push_tower_top"), 1, "one yield line")
-	T.ok(OhaCastGuard(bot, "FARM_Think"), "farm's own guard call holds too")
+	T.ok(OhaCastGuard(bot), "farm's, ward's and Roshan's own guard call holds too")
 	T.stub.time = T.stub.time + 3.5
 	pushThink()
 	T.eq(ran, 1, "the walk timed out: the push Think runs again")
@@ -211,4 +214,9 @@ T.test("deflect walk smoke: a walk that stands still ends on its third stalled s
 	T.eq(Usage.BackOffTower(tower, "no-creep"), "stalled", "resting: no new walk on this tower")
 	T.stub.time = t0 + 7
 	T.eq(Usage.BackOffTower(tower, "no-creep"), "walk", "after the rest: a new walk")
+	-- On purpose: it keeps the stall count (DEFLECT_STALL_CARRY 5 s > the 3 s rest), so a bot still stuck there gives
+	-- up after one more stalled second, not three.
+	T.stub.time = t0 + 8
+	Usage.WalkAfterDeflect()
+	T.eq(countPrinted("tower-deflect-walk-end why=stalled"), 2, "the re-armed walk ends on its first stall")
 end)

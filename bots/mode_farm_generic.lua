@@ -2146,7 +2146,7 @@ local function CampNeutrals(bot, campLoc)
 	return found
 end
 function Think()
-	if OhaCastGuard ~= nil and OhaCastGuard(GetBot(), "FARM_Think") then
+	if OhaCastGuard ~= nil and OhaCastGuard(GetBot()) then
 		return
 	end
 	if IsDebug then
