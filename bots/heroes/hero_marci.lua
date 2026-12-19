@@ -41,7 +41,6 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_greater_crit",
 	"item_abyssal_blade",
 	"item_ultimate_scepter_2",
-	"item_armlet",
 	"item_satanic",
 	"item_aghanims_shard",
 	"item_moon_shard",

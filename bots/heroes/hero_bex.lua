@@ -51,44 +51,38 @@ local sRoleItemsBuyList = {}
 -- too"): the Shard (HasShardUpgrade) makes a dying horror split into two Lesser Horrors and The Howling Mass release
 -- horrors; the Scepter grants Tendril from Beyond (IsGrantedByScepter). Kaya is for mid Bex only; support Bex skips it
 -- (maintainer, 2026-12-13: "kaya for mid bex, support bex can skip kaya").
--- Stratz 7.42a, week of 10 Dec 2026: pos 4, 263,026 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
 	"item_double_branches",
-	"item_mantle",
 	"item_magic_stick",
 	"item_magic_wand",
 	"item_arcane_boots",
-	"item_blink",
-	"item_aghanims_shard",
-	"item_ultimate_scepter",
-	"item_shivas_guard",
-	"item_rod_of_atos",
 	"item_glimmer_cape",
-	"item_ultimate_scepter_2",
-	"item_gungir",
+	"item_aghanims_shard",
 	"item_solar_crest",
+	"item_aether_lens",
+	"item_ultimate_scepter",
+	"item_force_staff",
+	"item_ultimate_scepter_2",
+	"item_sheepstick",
 	"item_moon_shard",
 }
--- Stratz 7.42a, week of 10 Dec 2026: pos 5, 217,921 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
-	"item_double_branches",
-	"item_mantle",
 	"item_magic_stick",
+	"item_branches",
+	"item_clarity",
 	"item_magic_wand",
 	"item_arcane_boots",
-	"item_blink",
 	"item_glimmer_cape",
 	"item_aghanims_shard",
-	"item_ultimate_scepter",
-	"item_rod_of_atos",
-	"item_black_king_bar",
-	"item_ultimate_scepter_2",
-	"item_gungir",
 	"item_aether_lens",
+	"item_force_staff",
+	"item_ultimate_scepter",
+	"item_lotus_orb",
+	"item_ultimate_scepter_2",
 	"item_moon_shard",
 }
 -- Mid (maintainer trial, 2026-12-12): a channel caster that stands still and disarmed for 4s (Shriek), built like the
@@ -101,70 +95,33 @@ sRoleItemsBuyList["pos_5"] = {
 -- stun does not break the Shriek; Shiva's Guard (bonus_armor 17, half of it on every horror); Boots of Travel replaces
 -- Arcane before Octarine (maintainer, 2026-12-14: "replace arcane boots with boots of travel before buying octarine
 -- core"); Octarine Core for the cooldowns of the three spells.
--- Stratz 7.42a, week of 10 Dec 2026: pos 2, 154,550 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_faerie_fire",
-	"item_mantle",
 	"item_circlet",
+	"item_mantle",
 	"item_null_talisman",
+	"item_bottle",
 	"item_magic_wand",
-	"item_power_treads",
-	"item_blink",
+	"item_arcane_boots",
+	"item_aether_lens",
+	"item_kaya",
+	"item_yasha_and_kaya",
 	"item_aghanims_shard",
+	"item_blink",
 	"item_ultimate_scepter",
+	"item_black_king_bar",
 	"item_shivas_guard",
 	"item_ultimate_scepter_2",
-	"item_rod_of_atos",
+	"item_travel_boots",
 	"item_octarine_core",
-	"item_overwhelming_blink",
-	"item_aether_lens",
 	"item_moon_shard",
+	"item_travel_boots_2", -- #114: Boots of Travel are upgraded (maintainer, game 204)
 }
 -- A safe or off lane slot (a forced test pick) gets the mid list.
--- Stratz 7.42a, week of 10 Dec 2026: pos 1, 6,868 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_1"] = {
-	"item_tango",
-	"item_double_branches",
-	"item_circlet",
-	"item_mantle",
-	"item_faerie_fire",
-	"item_null_talisman",
-	"item_magic_wand",
-	"item_power_treads",
-	"item_blink",
-	"item_aghanims_shard",
-	"item_ultimate_scepter",
-	"item_shivas_guard",
-	"item_ultimate_scepter_2",
-	"item_witch_blade",
-	"item_kaya_and_sange",
-	"item_rod_of_atos",
-	"item_moon_shard",
-}
--- Stratz 7.42a, week of 10 Dec 2026: pos 3, 49,600 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_3"] = {
-	"item_tango",
-	"item_double_branches",
-	"item_circlet",
-	"item_mantle",
-	"item_faerie_fire",
-	"item_null_talisman",
-	"item_magic_wand",
-	"item_power_treads",
-	"item_blink",
-	"item_aghanims_shard",
-	"item_ultimate_scepter",
-	"item_shivas_guard",
-	"item_ultimate_scepter_2",
-	"item_rod_of_atos",
-	"item_consecrated_wraps",
-	"item_overwhelming_blink",
-	"item_octarine_core",
-	"item_gungir",
-	"item_moon_shard",
-}
+sRoleItemsBuyList["pos_1"] = sRoleItemsBuyList["pos_2"]
+sRoleItemsBuyList["pos_3"] = sRoleItemsBuyList["pos_2"]
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = { "item_black_king_bar", "item_quelling_blade" }
 if Fu.Role.IsPvNMode() or Fu.Role.IsAllShadow() then

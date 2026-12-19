@@ -67,6 +67,7 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_aeon_disk",
 	"item_blink",
 	"item_moon_shard",
+	"item_travel_boots_2", -- #114: Boots of Travel are upgraded (maintainer, game 204)
 }
 -- Stratz 7.42, week of 19 Nov 2026: pos 2, 1,017 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {

@@ -80,6 +80,7 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
+	"item_travel_boots_2", -- #114: Boots of Travel are upgraded (maintainer, game 204)
 }
 -- Stratz 7.42, week of 19 Nov 2026: pos 1 has 252 matches, built from pos 2 (1,287) (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
@@ -100,6 +101,7 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
+	"item_travel_boots_2", -- #114: Boots of Travel are upgraded (maintainer, game 204)
 }
 -- Stratz 7.42, week of 19 Nov 2026: pos 2, 1,287 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
@@ -120,6 +122,7 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
+	"item_travel_boots_2", -- #114: Boots of Travel are upgraded (maintainer, game 204)
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = { "item_ultimate_scepter", "item_magic_wand", "item_cyclone", "item_magic_wand" }

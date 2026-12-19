@@ -92,6 +92,7 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
+	"item_travel_boots_2", -- #114: Boots of Travel are upgraded (maintainer, game 204)
 }
 -- Stratz 7.42, week of 19 Nov 2026: pos 5 has 743 matches, built from pos 4 (1,354) (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = sRoleItemsBuyList["pos_4"]
