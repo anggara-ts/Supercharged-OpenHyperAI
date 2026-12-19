@@ -24,6 +24,19 @@ unverified secondary source: its claims that matter to us are listed on #243 to 
   (+10 Eidolon attack speed) and Riki (+50 Smoke Screen radius). The talent's own `"value"` and `"bonus_<key>"` read 0
   (`talentValue=0.00 talentBonus=0.00` in every line), so a hero script adds nothing for the talent. Proven for flat
   links only; a percent link (Dawnbreaker's `"+80%"` hammer range and speed) is watched by `talent_watch.lua`.
+- **A bot's points from level 15** (#45, #488). Every hero with the attribute bonus (`special_bonus_attributes`) gets
+  no point at hero levels 15-17 and 19-22: the game puts those seven levels into the attribute bonus by itself, before
+  the script's next think (`[SHy-SKILL] level-up level=15 points=0 attr=1` ... `level=22 points=0 attr=7`, the same on
+  every hero in games 050-051 and 202-205). Points a bot still holds stay (`level=15 points=3 attr=1`). Invoker, who has
+  no attribute bonus, gets a point at each of those levels. So a bot sees 23 points: 1-14, 18 and 23-30.
+  Since 7.40 talents use their own talent points, at levels 10, 15, 20, 25 and 27-30 (patch notes, General Changes;
+  `https://www.dota2.com/datafeed/patchnoteslist?language=english` lists the versions). The game caps learned talents
+  at that count: a 7th talent at level 28 was refused with `points=1 canUpgrade=true` and learned at 29 (game 085).
+  **A bot cannot learn a talent without an ability point** (game 206): every one of the ten bots that reached level 15
+  ordered its due talent there with `GetAbilityPoints() == 0`, and the game refused all ten
+  (`[SHy-TALENT] rejected talent=... level=15 canUpgrade=true points=0`; Riki the same at 16). The same talents were
+  learned at once when a point came (level 23, `points=1`). So a bot pays an ability point for every talent, and the
+  level 15 and 20 talents wait for the next point (18, or 23-24) unless a point is held for them.
 - **`GetRoshanKillTime()` is not on the `DotaTime()` clock** (game 084, #12): it read about 195s ahead for both kills. The kill at t~2097 (Aegis claimed at t=2099) was counted from 2292, so the "11 minutes after the kill" call came at t=2952 (2292 + 660). The kill at t~3016 (Aegis claimed at t=3018) gave `[SHy-ROSH] seen-alive since-kill=406` at t=3617, so a kill time of 3211. That fits `GameTime()`, which also counts the time before the horn, but it is unverified. `Fu.GetRoshanKillTime()` (`bots/lib/general_utils/map_info.lua`) keeps the `DotaTime()` of the first read of a new value instead, and logs `[SHy-ROSH] kill-time raw= dota= game= rawAhead=` once per kill to settle it.
 - **Roshan's spell block can't be read** (game 104, #12): `HasModifier("modifier_roshan_spell_block")` read true and `GetAbilityByName("roshan_spell_block"):GetCooldownTimeRemaining()` read -1.0 in all 16 reads of two takes, also 1s after each pop (`[SHy-ROSH] spellblock-read mod=yes abilityCd=-1.0`, `spellblock-result ... mod=yes abilityCd=-1.0`). Neither tells whether the block is up. `bots/lib/systems/roshan_spells.lua` keeps its own timer from the pop instead (15s cooldown, npc_abilities.txt `roshan_spell_block` AbilityCooldown 15.0) and treats a negative cooldown as no read.
 - Item management beyond buy/sell: `ActionImmediate_DisassembleItem`, `ActionImmediate_SetItemCombineLock`, `ActionImmediate_SwapItems`.
