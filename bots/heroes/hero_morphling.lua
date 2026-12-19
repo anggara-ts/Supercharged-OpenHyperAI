@@ -168,9 +168,11 @@ local function ThinkAsReplicatedHero(ability)
 	if heroName == nil then
 		return
 	end
-	if not heroModuleCache[heroName] then
-		heroModuleCache[heroName] =
-			require(GetScriptDirectory() .. "/heroes/" .. string.gsub(heroName, "npc_dota_", ""))
+	if heroModuleCache[heroName] == nil then
+		-- A hero spell_list knows but with no hero file (a new hero, #406) must not stop Morphling's think: the
+		-- failed load is remembered as false, so it is tried once.
+		local ok, module = pcall(require, GetScriptDirectory() .. "/heroes/" .. string.gsub(heroName, "npc_dota_", ""))
+		heroModuleCache[heroName] = ok and type(module) == "table" and module or false
 	end
 	local heroModule = heroModuleCache[heroName]
 	if heroModule and heroModule.SkillsComplement then

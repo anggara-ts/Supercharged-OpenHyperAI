@@ -14,9 +14,10 @@ local tTalentTreeList = {
 	{ ["t25"] = { 10, 0 }, ["t20"] = { 10, 0 }, ["t15"] = { 0, 10 }, ["t10"] = { 10, 0 } },
 	{ ["t25"] = { 0, 10 }, ["t20"] = { 0, 10 }, ["t15"] = { 10, 0 }, ["t10"] = { 10, 0 } },
 }
+-- Pos 2: Light Strike Array at level 2 (maintainer, 2026-12-07, #398: "add 1 level of array in the first 3 level").
 local tAllAbilityBuildList = {
 	{ 2, 3, 3, 1, 3, 6, 3, 2, 2, 2, 6, 1, 1, 1, 6 },
-	{ 1, 3, 1, 3, 1, 6, 1, 3, 3, 2, 6, 2, 2, 2, 6 },
+	{ 1, 2, 1, 3, 1, 6, 1, 3, 3, 3, 6, 2, 2, 2, 6 },
 	{
 		2,
 		1,
@@ -187,14 +188,12 @@ local fierySoulAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[3]), "sAb
 local lagunaBladeAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[6]), "sAbilityList[6]", "lina")
 local flameCloakAbility = SafeAbility(bot:GetAbilityByName("lina_flame_cloak"), "lina_flame_cloak", "lina")
 local talent2 = SafeAbility(bot:GetAbilityByName(sTalentList[2]), "sTalentList[2]", "lina")
-local talent4 = SafeAbility(bot:GetAbilityByName(sTalentList[4]), "sTalentList[4]", "lina")
 local talent7 = SafeAbility(bot:GetAbilityByName(sTalentList[7]), "sTalentList[7]", "lina")
 local dragonSlaveDesire, dragonSlaveLocation
 local lightStrikeArrayDesire, lightStrikeArrayLocation
 local lagunaBladeDesire, lagunaBladeTarget
 local flameCloakDesire
 local aetherRange = 0
-local lsaBonusDamage = 0
 local botLevel, mpRatio, hpRatio, nearbyEnemies, nearbyAllies
 function X.SkillsComplement()
 	if Fu.CanNotUseAbility(bot) or bot:IsInvisible() then
@@ -202,16 +201,12 @@ function X.SkillsComplement()
 	end
 	local context = AbilityContext.Build(bot)
 	aetherRange = context.aetherRange
-	lsaBonusDamage = 0
 	botLevel = context.level
 	mpRatio = context.mp
 	hpRatio = context.hp
 	botTarget = context.target
 	nearbyEnemies = context.enemies
 	nearbyAllies = context.allies
-	if talent4:IsTrained() then
-		lsaBonusDamage = lsaBonusDamage + talent4:GetSpecialValueInt("value")
-	end
 	flameCloakDesire = X.ConsiderFlameCloak()
 	if flameCloakDesire > 0 then
 		bot:Action_UseAbility(flameCloakAbility)
@@ -280,38 +275,11 @@ function X.ConsiderQ()
 		castLocation = heroAoe.targetloc
 		return BOT_ACTION_DESIRE_HIGH, castLocation, "Q消耗"
 	end
-	-- Lane harass keeps the mana for Light Strike Array + Laguna Blade (X.ComboReserve), so the harass never costs
-	-- the kill combo; it fired at 30% mana with no reserve.
-	if
-		Fu.IsLaning(bot)
-		and mpRatio > 0.3
-		and not Fu.IsRetreating(bot)
-		and NukerRules.CanSpend(bot:GetMana(), manaCost, X.ComboReserve())
-	then
-		local nearestEnemy = nil
-		local nearestDistance = 99999
-		for _, enemyHero in pairs(enemyHeroes) do
-			if Fu.IsValidHero(enemyHero) and Fu.CanCastOnNonMagicImmune(enemyHero) then
-				local distance = GetUnitToUnitDistance(bot, enemyHero)
-				if distance < nearestDistance then
-					nearestDistance = distance
-					nearestEnemy = enemyHero
-				end
-			end
-		end
-		if nearestEnemy ~= nil then
-			local creepAoe = bot:FindAoELocation(true, false, bot:GetLocation(), castRange, radius + 50, 0, damage)
-			if creepAoe.count >= 2 and GetUnitToLocationDistance(nearestEnemy, creepAoe.targetloc) < radius + 100 then
-				return BOT_ACTION_DESIRE_HIGH, creepAoe.targetloc, "Q补刀+消耗" .. Fu.Chat.GetNormName(nearestEnemy)
-			end
-			-- Harass a hero only when it pushes them out of the lane (NukerRules.HarassPushesOut: 60% HP or less after
-			-- the hit, where the retreat mode sends a bot home); it went at any hero under 70% HP.
-			local slaveDamage = damage * X.SpellMultiplier(nearestEnemy)
-			if NukerRules.HarassPushesOut(nearestEnemy:GetHealth(), nearestEnemy:GetMaxHealth(), slaveDamage) then
-				X.LogCombo("slave", "harass", nearestEnemy, "no", slaveDamage)
-				castLocation = nearestEnemy:GetExtrapolatedLocation(castPoint)
-				return BOT_ACTION_DESIRE_HIGH, castLocation, "Q对线消耗" .. Fu.Chat.GetNormName(nearestEnemy)
-			end
+	-- Lane Dragon Slave on the creep wave and the enemy heroes (#398, X.ConsiderLaneSlave). Not while retreating.
+	if Fu.IsLaning(bot) and not Fu.IsRetreating(bot) then
+		castLocation = X.ConsiderLaneSlave(castRange, castPoint, manaCost, damage, enemyHeroes)
+		if castLocation ~= nil then
+			return BOT_ACTION_DESIRE_HIGH, castLocation, "Q对线"
 		end
 	end
 	if Fu.IsInTeamFight(bot, 1200) then
@@ -422,6 +390,135 @@ function X.ComboReserve()
 		reserve = reserve + lightStrikeArrayAbility:GetManaCost()
 	end
 	return reserve
+end
+-- Dragon Slave's full cooldown; the datafeed value for its level when the API reads 0 (datafeed hero_id 25:
+-- AbilityCooldown 11/10/9/8).
+function X.SlaveCooldown()
+	local cooldown = dragonSlaveAbility:GetCooldown() or 0
+	if cooldown <= 0 then
+		cooldown = ({ 11, 10, 9, 8 })[math.max(1, math.min(4, dragonSlaveAbility:GetLevel()))]
+	end
+	return cooldown
+end
+-- Is she inside an enemy tower's attack range? The lane wave waits outside it. Tower attack range: the API value,
+-- 700 when it reads 0, plus 150 for the tower's and her hull (unverified). Whether a spell cast on a hero draws the
+-- tower's aggro is unverified; standing in its range gets her hit either way.
+function X.InEnemyTowerRange()
+	for _, tower in pairs(bot:GetNearbyTowers(1000, true)) do
+		if
+			Fu.IsValidBuilding(tower)
+			and GetUnitToUnitDistance(bot, tower) <= math.max(tower:GetAttackRange() or 0, 700) + 150
+		then
+			return true
+		end
+	end
+	return false
+end
+-- Lane Dragon Slave (#398). The maintainer, 2026-12-13: "lina don't spam dragon slave for last hitting creeps or
+-- harassing enemy even when full mana". Fiery Soul and her mana pool make the wave her lane tool: with spare mana
+-- (NukerRules.SpareMana: her regen pays the wave back before it is ready again, or she is at full mana, and the mana
+-- for Light Strike Array + Laguna Blade stays, X.ComboReserve) she sends it through 2+ creeps it kills or at the
+-- nearest enemy hero. Without spare mana the old rules hold: creeps only with a hero on the line, a hero only when
+-- the hit pushes it out of the lane. NukerRules.LaneSlave picks the line. Returns where to cast, or nil.
+function X.ConsiderLaneSlave(castRange, castPoint, manaCost, damage, enemyHeroes)
+	local origin = bot:GetLocation()
+	local reserve = X.ComboReserve()
+	local spare =
+		NukerRules.SpareMana(bot:GetMana(), bot:GetMaxMana(), manaCost, X.SlaveCooldown(), bot:GetManaRegen(), reserve)
+	local heroes, heroUnits = {}, {}
+	for _, enemyHero in pairs(enemyHeroes) do
+		if Fu.IsValidHero(enemyHero) and Fu.CanCastOnNonMagicImmune(enemyHero) then
+			heroUnits[#heroUnits + 1] = enemyHero
+		end
+	end
+	table.sort(heroUnits, function(a, b)
+		return GetUnitToUnitDistance(bot, a) < GetUnitToUnitDistance(bot, b)
+	end)
+	for i, enemyHero in ipairs(heroUnits) do
+		local aim = enemyHero:GetExtrapolatedLocation(castPoint)
+		local slaveDamage = damage * X.SpellMultiplier(enemyHero)
+		heroes[i] = {
+			x = aim.x,
+			y = aim.y,
+			aim = aim,
+			pushOut = NukerRules.HarassPushesOut(enemyHero:GetHealth(), enemyHero:GetMaxHealth(), slaveDamage),
+		}
+	end
+	local creeps = {}
+	for _, creep in pairs(bot:GetNearbyLaneCreeps(castRange, true)) do
+		if Fu.IsValid(creep) and not creep:HasModifier("modifier_fountain_glyph") then
+			local location = creep:GetLocation()
+			creeps[#creeps + 1] = {
+				x = location.x,
+				y = location.y,
+				aim = location,
+				kill = creep:GetHealth() <= damage * X.SpellMultiplier(creep),
+			}
+		end
+	end
+	-- Width from the ability (datafeed hero_id 25: dragon_slave_width_initial 275, dragon_slave_width_end 200).
+	local widthStart = dragonSlaveAbility:GetSpecialValueInt("dragon_slave_width_initial")
+	local widthEnd = dragonSlaveAbility:GetSpecialValueInt("dragon_slave_width_end")
+	local choice = NukerRules.LaneSlave({
+		ox = origin.x,
+		oy = origin.y,
+		length = castRange,
+		widthStart = widthStart > 0 and widthStart or 275,
+		widthEnd = widthEnd > 0 and widthEnd or 200,
+		creeps = creeps,
+		heroes = heroes,
+		spare = spare,
+		canSpend = mpRatio > 0.3 and NukerRules.CanSpend(bot:GetMana(), manaCost, reserve),
+		inTowerRange = X.InEnemyTowerRange(),
+	})
+	if choice.why == nil then
+		X.LogSlaveSkip(choice.skip, choice.kills, #heroes, spare)
+		return nil
+	end
+	local hero = choice.hero and heroUnits[choice.hero]
+	X.LogSlave(choice.why, choice.kills, hero, spare)
+	if choice.aim == "hero" then
+		return heroes[choice.index].aim
+	end
+	return creeps[choice.index].aim
+end
+function X.LogSlave(why, kills, hero, spare)
+	if why == bot._linaSlaveWhy and DotaTime() < (bot._linaSlaveLogAt or -999) then
+		return
+	end
+	bot._linaSlaveWhy = why
+	bot._linaSlaveLogAt = DotaTime() + 3
+	pcall(
+		print,
+		string.format(
+			"[SHy-LINA] t=%.0f lina slave why=%s creeps=%d hero=%s mana=%d spare=%s",
+			DotaTime(),
+			why,
+			kills,
+			hero and hero:GetUnitName() or "none",
+			math.floor(bot:GetMana()),
+			spare and "yes" or "no"
+		)
+	)
+end
+-- She has the wave ready at full mana in lane and finds nothing to send it at: at most every 10s.
+function X.LogSlaveSkip(why, kills, heroCount, spare)
+	if bot:GetMana() < bot:GetMaxMana() * NukerRules.FULL_MANA_RATIO or DotaTime() < (bot._linaSlaveSkipAt or -999) then
+		return
+	end
+	bot._linaSlaveSkipAt = DotaTime() + 10
+	pcall(
+		print,
+		string.format(
+			"[SHy-LINA] t=%.0f lina slave-skip why=%s creeps=%d heroes=%d mana=%d spare=%s",
+			DotaTime(),
+			why,
+			kills,
+			heroCount,
+			math.floor(bot:GetMana()),
+			spare and "yes" or "no"
+		)
+	)
 end
 -- Her magical damage on this target per point of spell damage: her spell amp, the target's magic resistance.
 function X.SpellMultiplier(target)
@@ -569,7 +666,9 @@ function X.ConsiderW()
 	local castRange = lightStrikeArrayAbility:GetCastRange() + aetherRange
 	local castPoint = lightStrikeArrayAbility:GetCastPoint() + 0.5
 	local manaCost = lightStrikeArrayAbility:GetManaCost()
-	local damage = lightStrikeArrayAbility:GetSpecialValueInt("light_strike_array_damage") + lsaBonusDamage
+	-- Includes the talent once learned: special_bonus_unique_lina_3 "+110" is linked into
+	-- "light_strike_array_damage" (7.42 npc_dota_hero_lina.txt); the talent's own "value" read 0 (#46).
+	local damage = lightStrikeArrayAbility:GetSpecialValueInt("light_strike_array_damage")
 	local damageType = DAMAGE_TYPE_MAGICAL
 	local radius = lightStrikeArrayAbility:GetSpecialValueInt("light_strike_array_aoe")
 	local enemyHeroes = Fu.GetNearbyHeroes(bot, castRange + radius * 0.5, true, BOT_MODE_NONE)

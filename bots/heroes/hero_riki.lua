@@ -593,7 +593,7 @@ function X.ConsiderAS()
 			then
 				return BOT_ACTION_DESIRE_HIGH, botTarget, "AS-追击"
 			end
-			local enemyHeroesInRange = Fu.GetNearbyHeroes(bot, castRange, true, BOT_ACTION_DESIRE_NONE)
+			local enemyHeroesInRange = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
 			if #enemyHeroesInRange >= 2 then
 				for _, enemyHero in pairs(enemyHeroesInRange) do
 					if

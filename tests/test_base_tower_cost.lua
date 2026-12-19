@@ -151,3 +151,97 @@ T.test("base-first window: no scratched barracks (#335, game 103)", function()
 	T.eq((R.BaseFirstWindowAllows("npc_dota_badguys_tower3_mid", 0.1)), false, "another lane's T3")
 	T.eq((R.BaseFirstWindowAllows(nil, 0.1)), false, "no name")
 end)
+
+-- #501, live game 5282e6b 60:14: `base-first-check fits=true need=19 window=41 dmg5s=1964 hpLeft=5200 t4=2` took
+-- Dire's T4s over the standing mid barracks with no Radiant creep at them; in 19s the group took 1201 HP off them.
+-- The maintainer: barracks first; a T4 first only when the window ends the game (both T4s and the Ancient) with our
+-- creeps at a T4, or when no barracks stands. T4 2600 HP, Ancient 4500 (npc_units.txt); backdoor_protection_in_base
+-- radius 900, regen_rate 90, activation_time 15 (npc_abilities.txt).
+T.test("base-first: barracks first unless the window ends the game with creeps at a T4 (#501)", function()
+	local R = rules()
+	T.eq(R.BACKDOOR_RADIUS, 900)
+	T.eq(R.BACKDOOR_REGEN, 90)
+	T.eq(R.BACKDOOR_ACTIVATION, 15)
+	local bare = { { hp = 2600, covered = false }, { hp = 2600, covered = false } }
+	local fits, need, why = R.BaseFirstFits(5200 + 4500, 1964, 41, false, false, {
+		towers = bare,
+		ancientHp = 4500,
+		covered = 0,
+		barracksStanding = true,
+	})
+	T.eq(fits, false, "60:14: no creep of ours at either T4 and the mid barracks stands")
+	T.eq(why, "backdoor")
+	T.eq(need, nil)
+	-- The same read with our wave at both T4s: 9700 HP at 392.8 per second is 24.7s, plus the walk, in 45s (33.75).
+	local covered = { { hp = 2600, covered = true }, { hp = 2600, covered = true } }
+	local base = { towers = covered, ancientHp = 4500, covered = 2, barracksStanding = true }
+	fits, need, why = R.BaseFirstFits(9700, 1964, 45, false, false, base)
+	T.eq(fits, true, "creeps at the T4s and a window for the T4s and the Ancient")
+	T.eq(why, "fits")
+	T.near(need, 9700 / (1964 / 5) + R.BASE_FIRST_WALK, 0.001, "the Ancient is in the time needed")
+	-- Without the Ancient this read needed 19s, under three quarters of a 30s window (22.5); with it, 30.7s is not.
+	T.eq((R.BaseFirstFits(5200, 1964, 30, false)), true, "the old rule: both T4s only")
+	T.eq(select(3, R.BaseFirstFits(9700, 1964, 30, false, false, base)), "short", "the T4s and the Ancient: short")
+	-- The real loss, 1201 in 19s (63 per second, 316 per 5s, measured): far too slow.
+	base.measured = true
+	T.eq(select(3, R.BaseFirstFits(9700, 316, 41, true, false, base)), "short", "the measured 63 per second")
+end)
+
+T.test("base-first: the T4 regen when no creep of ours is near (#501)", function()
+	local R = rules()
+	-- Backdoor protection stays off for 15s after the last creep.
+	T.eq(R.BackdoorOff(0, nil), false, "no creep ever seen")
+	T.eq(R.BackdoorOff(3, nil), true, "creeps there now")
+	T.eq(R.BackdoorOff(0, 10), true, "the wave died 10s ago")
+	T.eq(R.BackdoorOff(0, 15), false, "15s without a creep: on again")
+	-- Each bare T4 takes 90 less per second; a covered one and the Ancient the full damage.
+	local towers = { { hp = 2600, covered = false }, { hp = 2600, covered = true } }
+	T.near(R.BaseFallSeconds(towers, 4500, 300, false), 2600 / 210 + 2600 / 300 + 4500 / 300, 0.001, "one bare T4")
+	-- A measured read already has the regen in it.
+	T.near(R.BaseFallSeconds(towers, 4500, 300, true), 9700 / 300, 0.001, "measured: no second regen")
+	-- A T4 that regenerates as fast as it is hit never falls.
+	T.eq(R.BaseFallSeconds({ { hp = 2600, covered = false } }, 4500, 90, false), nil, "90 per second on a bare T4")
+	T.eq(R.BaseFallSeconds(towers, 4500, 0, false), nil, "no damage")
+	-- No barracks left: no backdoor rule, but the regen is in the time: 2 x 2600 / 303 + 4500 / 393 + 6 = 34.6 in a
+	-- 41s window (30.75) is short; with no regen it would have been 30.7 (fits).
+	local bare = { { hp = 2600, covered = false }, { hp = 2600, covered = false } }
+	local fits, need, why = R.BaseFirstFits(9700, 1965, 41, false, false, {
+		towers = bare,
+		ancientHp = 4500,
+		covered = 0,
+		barracksStanding = false,
+	})
+	T.eq(fits, false, "no barracks, both T4s regenerate")
+	T.eq(why, "short")
+	T.near(need, 5200 / 303 + 4500 / 393 + R.BASE_FIRST_WALK, 0.001)
+	T.eq(select(3, R.BaseFirstFits(9700, 400, 60, false, false, { towers = bare, covered = 0 })), "short", "80/s")
+	-- One T4 covered is enough to lift the backdoor rule (the team takes that one first).
+	local one = { towers = towers, ancientHp = 4500, covered = 1, barracksStanding = true }
+	T.eq(select(3, R.BaseFirstFits(9700, 2500, 60, false, false, one)), "fits", "one T4 has our creeps")
+	-- Both T4s down: the Ancient alone, no backdoor rule (no live T4).
+	local ancientOnly = { towers = {}, ancientHp = 3000, covered = 0, barracksStanding = true }
+	T.eq(select(3, R.BaseFirstFits(3000, 1500, 30, true, false, ancientOnly)), "fits", "the Ancient after the T4s")
+end)
+
+T.test("base-first: with a barracks standing, no damage read or no window keeps the barracks (#501)", function()
+	local R = rules()
+	local towers = { { hp = 2600, covered = true }, { hp = 2600, covered = true } }
+	local standing = { towers = towers, ancientHp = 4500, covered = 2, barracksStanding = true }
+	local fits, _, why = R.BaseFirstFits(9700, 0, 45, false, false, standing)
+	T.eq(fits, false, "no damage read, an untouched barracks stands")
+	T.eq(why, "no-end")
+	fits, _, why = R.BaseFirstFits(9700, 2500, nil, false, false, standing)
+	T.eq(fits, false, "no window")
+	T.eq(why, "no-end")
+	-- No barracks left: the old unmeasured / no-window answers.
+	local none = { towers = towers, ancientHp = 4500, covered = 2, barracksStanding = false }
+	T.eq((R.BaseFirstFits(9700, 0, 45, false, false, none)), true, "unmeasured, no barracks")
+	T.eq(select(3, R.BaseFirstFits(9700, 0, 45, false, false, none)), "unmeasured")
+	T.eq((R.BaseFirstFits(9700, 2500, nil, false, false, none)), true, "no window, no barracks")
+	T.eq(select(3, R.BaseFirstFits(9700, 2500, nil, false, false, none)), "no-window")
+	-- raw and nothing-left keep their place ahead of the new rules.
+	T.eq(select(3, R.BaseFirstFits(9700, 3433, 27, true, true, standing)), "raw")
+	T.eq(select(3, R.BaseFirstFits(0, 0, nil, true, false, standing)), "fits")
+	-- The cost: anything but fits keeps the barracks first.
+	T.eq(R.BaseTowerCost(1.8, 1, 0.8, 5, fits), 1.8)
+end)

@@ -173,3 +173,17 @@ T.test("team order: Role.GetPosition's fallback reads the entry at the player's 
 	Role.RoleAssignment.TEAM_DIRE = { 1, 2, 4, 3, 5 }
 	T.eq(Role.GetPosition(bot), 4, "the entry at index 3")
 end)
+
+T.test("team order: Role.GetPosition uses slot when every pick is the same hero", function()
+	Stub.reset({ hero = "npc_dota_hero_bloodseeker", slot = 3, time = 600 })
+	local Role = require(GetScriptDirectory() .. "/lib/systems/role")
+	Role.HeroPositions = {}
+	local hero = "npc_dota_hero_bloodseeker"
+	for slot = 1, 5 do
+		GetTeamMember(slot)._name = hero
+	end
+	Role.RoleAssignment.TEAM_RADIANT = { 1, 2, 3, 4, 5 }
+	local bot = GetBot()
+	bot.assignedRole = nil
+	T.eq(Role.GetPosition(bot), 3, "slot 3 is pos 3, not first bloodseeker")
+end)

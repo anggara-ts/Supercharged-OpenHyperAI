@@ -1,5 +1,7 @@
 -- Shared helper: hero state.
 local function installHeroState(Fu)
+	-- #404: Frostbite blocks our attack only on a non-ancient creep (bots/lib/systems/frostbite_rules.lua).
+	local FrostbiteRules = require(GetScriptDirectory() .. "/lib/systems/frostbite_rules")
 	function Fu.HasQueuedAction(bot)
 		if bot ~= GetBot() then
 			return false
@@ -232,7 +234,7 @@ local function installHeroState(Fu)
 		return unit:HasModifier("modifier_ghost_state")
 			or unit:HasModifier("modifier_item_ethereal_blade_ethereal")
 			or unit:HasModifier("modifier_necrolyte_death_seeker")
-			or unit:HasModifier("modifier_necrolyte_sadist_active")
+			or unit:HasModifier("modifier_necrolyte_ghost_shroud_active")
 			or unit:HasModifier("modifier_pugna_decrepify")
 	end
 	function Fu.HasForbiddenModifier(unit)
@@ -262,7 +264,7 @@ local function installHeroState(Fu)
 				end
 			end
 		else
-			if unit:HasModifier("modifier_crystal_maiden_frostbite") or unit:HasModifier("modifier_fountain_glyph") then
+			if FrostbiteRules.UnitBlocksAttack(unit, GetTeam()) or unit:HasModifier("modifier_fountain_glyph") then
 				return true
 			end
 		end
@@ -282,11 +284,36 @@ local function installHeroState(Fu)
 		end
 		return false
 	end
+	-- Chain disables (#228, bots/lib/systems/chain_rules.lua): while this bot holds a stun for an enemy hero, that
+	-- hero counts as free once his stun is about to end, so the hero file orders the next stun in time. Loaded on
+	-- first use; with no hold anywhere it costs one compare.
+	local chainRules = nil
+	-- True when this bot holds a chained disable on the enemy hero and its time left is down to what it needs.
+	local function ChainReleased(unit)
+		if chainRules == nil then
+			local ok, chain = pcall(require, GetScriptDirectory() .. "/lib/systems/chain_rules")
+			chainRules = ok and chain or false
+		end
+		if chainRules and chainRules.live > 0 then
+			local ok, free = pcall(chainRules.ReleaseEarly, GetBot(), unit)
+			if ok and free then
+				return true
+			end
+			if not ok and not chainRules.errorPrinted then
+				chainRules.errorPrinted = true
+				print(string.format("[SHy-CHAIN] t=%.0f - error where=isdisabled err=%s", DotaTime(), tostring(free)))
+			end
+		end
+		return false
+	end
 	function Fu.IsDisabled(unit)
 		if not Fu.IsUnitValid(unit) then
 			return false
 		end
 		if unit:GetTeam() ~= GetTeam() and unit:CanBeSeen() then
+			if ChainReleased(unit) then
+				return false
+			end
 			return unit:IsRooted() or unit:IsStunned() or unit:IsHexed() or unit:IsNightmared() or Fu.IsTaunted(unit)
 		else
 			if unit:IsStunned() and Fu.GetRemainStunTime(unit) > 0.8 then
@@ -301,6 +328,23 @@ local function installHeroState(Fu)
 			end
 			return unit:IsRooted() or unit:IsHexed() or unit:IsNightmared() or Fu.IsTaunted(unit)
 		end
+	end
+	-- For a stun or hex target pick (#228, game 174 7:52: Crystal Maiden's Frostbite rooted and disarmed Lion, and
+	-- Wraith King's Wraithfire Blast went to Mars because every pick skipped Fu.IsDisabled / IsDisarmed heroes). A
+	-- root or a disarm alone leaves the enemy hero able to cast and channel, so he stays a target; the cast guard
+	-- (chain_rules.lua, root-follow) times the stun to land as the root ends, or at once on a channel or a kill.
+	-- Allies and unseen units: the same answer as Fu.IsDisabled.
+	function Fu.IsHardDisabled(unit)
+		if not Fu.IsUnitValid(unit) then
+			return false
+		end
+		if unit:GetTeam() ~= GetTeam() and unit:CanBeSeen() then
+			if ChainReleased(unit) then
+				return false
+			end
+			return unit:IsStunned() or unit:IsHexed() or unit:IsNightmared() or Fu.IsTaunted(unit)
+		end
+		return Fu.IsDisabled(unit)
 	end
 	function Fu.IsTaunted(unit)
 		if not Fu.IsUnitValid(unit) then
@@ -459,12 +503,84 @@ local function installHeroState(Fu)
 				or target:HasModifier("modifier_abaddon_borrowed_time")
 			)
 	end
+	-- #482: Wraith King in his Wraith form (Vampiric Spirit) dies when it ends; damage on him is wasted, a disable is
+	-- not (bots/lib/systems/wraith_rules.lua).
+	function Fu.IsWraithForm(unit)
+		if not Fu.IsValidHero(unit) then
+			return false
+		end
+		local WraithRules = require(GetScriptDirectory() .. "/lib/systems/wraith_rules")
+		return WraithRules.IsWraith(function(name)
+			return unit:HasModifier(name)
+		end)
+	end
+	function Fu.IsDamageWasted(unit)
+		return Fu.IsWraithForm(unit) and unit:GetTeam() ~= GetTeam()
+	end
 	function Fu.CanIgnoreLowHp(unit)
 		if not Fu.IsUnitValid(unit) then
 			return false
 		end
 		return Fu.GetModifierTime(unit, "modifier_dazzle_shallow_grave") > 0.6
 			or Fu.GetModifierTime(unit, "modifier_oracle_false_promise_timer") > 0.6
+	end
+	-- #375: a bot that casts Shallow Grave or False Promise on itself notes when it ends (bot._graveUntil: now + cast
+	-- point + the ability's duration), for the TP home under it (ability_item_usage_generic.lua, Usage.GraveTp). An
+	-- ally's cast is read from the modifier there.
+	function Fu.NoteSaveCast(bot, ability, target)
+		if bot == nil or ability == nil or target ~= bot then
+			return
+		end
+		local name = ability:GetName()
+		if name ~= "dazzle_shallow_grave" and name ~= "oracle_false_promise" then
+			return
+		end
+		local duration = ability:GetSpecialValueFloat("duration") or 0
+		if duration > 0 then
+			bot._graveUntil = DotaTime() + (ability:GetCastPoint() or 0) + duration
+		end
+	end
+	-- #375 (maintainer, 2026-12-13): was the bot already retreating when Shallow Grave / False Promise landed on it?
+	-- Called every frame with retreat's final desire (mode_retreat_generic.lua): it keeps the last time that desire was
+	-- high (bot._retreatHighAt), and when the modifier is first seen notes bot._saveLanding = { at, leaving }
+	-- (RetreatRules.RetreatingAtLanding), kept until the modifier is gone.
+	function Fu.NoteSaveLanding(bot, desire)
+		local RetreatRules = require(GetScriptDirectory() .. "/lib/systems/retreat_rules")
+		local now = DotaTime()
+		local graved = bot:HasModifier("modifier_dazzle_shallow_grave")
+			or bot:HasModifier("modifier_oracle_false_promise_timer")
+		if not graved then
+			bot._saveLanding = nil
+			if type(desire) == "number" and desire >= RetreatRules.GRAVE_RETREAT_DESIRE then
+				bot._retreatHighAt = now
+			end
+			return
+		end
+		if bot._saveLanding == nil then
+			bot._saveLanding = {
+				at = now,
+				leaving = RetreatRules.RetreatingAtLanding(
+					bot:GetActiveMode() == BOT_MODE_RETREAT,
+					now,
+					bot._retreatHighAt
+				),
+			}
+		end
+	end
+	-- Seconds of Shallow Grave / False Promise left on the unit (0 without one): the modifier's time and the caster's
+	-- note (RetreatRules.SaveBuffLeft).
+	function Fu.SaveBuffLeft(unit)
+		local modName = nil
+		if unit:HasModifier("modifier_dazzle_shallow_grave") then
+			modName = "modifier_dazzle_shallow_grave"
+		elseif unit:HasModifier("modifier_oracle_false_promise_timer") then
+			modName = "modifier_oracle_false_promise_timer"
+		end
+		if modName == nil then
+			return 0
+		end
+		local RetreatRules = require(GetScriptDirectory() .. "/lib/systems/retreat_rules")
+		return RetreatRules.SaveBuffLeft(DotaTime(), unit._graveUntil, Fu.GetModifierTime(unit, modName))
 	end
 	function Fu.DoesSomeoneHaveModifier(units, modifierName)
 		-- Was `not Fu.IsUnitValid(units)`: a list is not a unit, so this always returned false.
