@@ -1,4 +1,4 @@
--- bots/lib/systems/tormentor_rules.lua and Fu.IsDoingTormentor (#495). Our Tormentor take runs in
+-- bots/lib/systems/tormentor_take_rules.lua and Fu.IsDoingTormentor (#495). Our Tormentor take runs in
 -- mode_assemble_with_humans_generic.lua (BOT_MODE_ASSEMBLE_WITH_HUMANS, `bot.tormentor_state`); Fu.IsDoingTormentor read
 -- the side shop / watcher modes, so in game 204 (take logged as `modes=assemble_with_humans:0.60`, side_shop 0 times)
 -- no Tormentor branch fired during a take, and they fired during Valve's watcher visits instead.
@@ -9,7 +9,7 @@ local WATCHER = BOT_MODE_WATCHER or 28
 
 local function load()
 	local bot = Stub.reset({ hero = "npc_dota_hero_lich", time = 1500 })
-	local R = require(GetScriptDirectory() .. "/lib/systems/tormentor_rules")
+	local R = require(GetScriptDirectory() .. "/lib/systems/tormentor_take_rules")
 	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 	return bot, R, Fu
 end

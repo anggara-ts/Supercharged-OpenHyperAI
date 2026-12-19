@@ -4,7 +4,7 @@ local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local LaneTowerRules = require(GetScriptDirectory() .. "/lib/systems/lane_tower_rules")
 local RetreatRules = require(GetScriptDirectory() .. "/lib/systems/retreat_rules")
 -- On the Retreat table, not a chunk local (the root-script locals limit, AGENTS.md).
-Retreat.TormentorRules = require(GetScriptDirectory() .. "/lib/systems/tormentor_rules")
+Retreat.TormentorRules = require(GetScriptDirectory() .. "/lib/systems/tormentor_take_rules")
 local bot = GetBot()
 local hpRatio, mpRatio, botName, botHealth, healthRegen, manaRegen, botLocation, botTarget
 local botLevel, activeMode
