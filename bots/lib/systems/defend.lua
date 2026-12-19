@@ -761,6 +761,18 @@ local function EnemyCreepLanes()
 	end
 	local ancient = GetAncient(ourTeam)
 	local list = {}
+	-- The high-ground zone (DefendLaneRules.HgZone, #294 maintainer 2026-12-19): our Ancient and the T3 spots, standing
+	-- or fallen. Each creep is tagged with its zonePlace (DefendLaneRules.HgZonePlace) and inZone (inside the T3 line or
+	-- in front of a T3).
+	local spots = {}
+	Tier3Spot(ourTeam, Lane.Top)
+	for _, lane in ipairs(creepLaneIds) do
+		local spot = (tier3Spots[ourTeam] or {})[lane]
+		if spot ~= nil then
+			spots[#spots + 1] = spot
+		end
+	end
+	local zone = ancient ~= nil and DefendLaneRules.HgZone(ancient:GetLocation(), spots) or nil
 	-- origin: the lane a base creep came up (its last lane outside the base, else its nearest lane path), for the base
 	-- rim's mode lane (DefendLaneRules.BaseRimLane, #294 live game on 1c4f294, 56:00).
 	local origin = creepLaneCache.origin or setmetatable({}, { __mode = "k" })
@@ -782,10 +794,12 @@ local function EnemyCreepLanes()
 				lane = lane,
 				origin = lane == "base" and (origin[unit] or DefendLaneRules.CreepLane(distances, creepLaneIds, nil))
 					or lane,
+				zonePlace = DefendLaneRules.HgZonePlace(zone, location),
 			}
+			list[#list].inZone = list[#list].zonePlace == "inside" or list[#list].zonePlace == "front"
 		end
 	end
-	creepLaneCache = { at = now, list = list, origin = origin }
+	creepLaneCache = { at = now, list = list, origin = origin, zone = zone }
 	return list
 end
 -- The lane's furthest building and its tier. Read again when the cached one (1s) has died, so a lane whose building
@@ -937,6 +951,8 @@ local function BaseAssignment()
 		baseAssign.gatherMemo or {}, baseAssign.pusherAt or {}, baseAssign.skipLog or {}, baseAssign.capLog or {}
 	-- Since when each rim has been idle (DefendLaneRules.RimIdle; #294, live game on b6e489d, 30:15).
 	local idleSince = baseAssign.idleSince or {}
+	-- The high-ground zone's last state and since when (DefendLaneRules.HgZoneMode, #294 maintainer 2026-12-19).
+	local hgMemo = baseAssign.hgMemo or {}
 	baseAssign = {
 		at = now,
 		active = false,
@@ -952,6 +968,7 @@ local function BaseAssignment()
 		skipLog = skipLog,
 		capLog = capLog,
 		idleSince = idleSince,
+		hgMemo = hgMemo,
 	}
 	local ancient = GetAncient(ourTeam)
 	if ancient == nil or not ancient:IsAlive() then
@@ -1059,6 +1076,72 @@ local function BaseAssignment()
 			end
 		end
 	end
+	-- The high-ground zone rule (#294, maintainer 2026-12-19: "yes please try to build high ground rule"): the zone's
+	-- state from the enemy heroes' sightings (DefendLaneRules.HgZoneMode: heroes / lanes / sweep, each hero state held
+	-- HG_HERO_LATCH s after its last sighting), where the heroes inside stand (point: their centre), and the enemy creeps
+	-- in the zone (prio: a siege / mega creep or one hitting the Ancient). Log: [SHy-DEFEND] hg-zone, once per switch.
+	local zone = creepLaneCache.zone
+	local hg = { creeps = 0, list = {}, botNear = {}, big = false, heroes = 0, near = 0 }
+	local insideAt, nearAt, px, py = nil, nil, 0, 0
+	for _, s in ipairs(enemySeen) do
+		local place = DefendLaneRules.HgZonePlace(zone, s)
+		local seenAt = now - (s.age or math.huge)
+		local fresh = now - seenAt < DefendLaneRules.HG_HERO_LATCH
+		if place ~= nil then
+			nearAt = math.max(nearAt or -math.huge, seenAt)
+			hg.near = hg.near + (fresh and 1 or 0)
+		end
+		if place == "inside" then
+			insideAt = math.max(insideAt or -math.huge, seenAt)
+			if fresh then
+				hg.heroes, px, py = hg.heroes + 1, px + s.x, py + s.y
+			end
+		end
+	end
+	hg.mode, hg.why = DefendLaneRules.HgZoneMode(insideAt, nearAt, now)
+	if hg.heroes > 0 then
+		hg.point = Vector(px / hg.heroes, py / hg.heroes, ancientLoc.z)
+	end
+	for _, entry in ipairs(EnemyCreepLanes()) do
+		local unit = entry.unit
+		if entry.inZone and Fu.IsValid(unit) then
+			local big = IsBigCreep(unit)
+			hg.list[#hg.list + 1] =
+				{ unit = unit, prio = big or unit:GetAttackTarget() == ancient, front = entry.zonePlace == "front" }
+			hg.big = hg.big or big
+		end
+	end
+	hg.creeps = #hg.list
+	if hgMemo.mode ~= hg.mode then
+		pcall(
+			print,
+			string.format(
+				"[SHy-DEFEND] t=%.0f %s hg-zone mode=%s from=%s why=%s since=%.0f heroes=%d near=%d creeps=%d",
+				now,
+				ourTeam == TEAM_DIRE and "dire" or "radiant",
+				hg.mode,
+				tostring(hgMemo.mode or "-"),
+				hg.why,
+				hgMemo.at ~= nil and now - hgMemo.at or -1,
+				hg.heroes,
+				hg.near,
+				hg.creeps
+			)
+		)
+		hgMemo.mode, hgMemo.at = hg.mode, now
+	end
+	baseAssign.hg = hg
+	-- The nearest zone creep's distance to a point (nil: no zone creep).
+	local function NearestZoneCreep(loc)
+		local best = nil
+		for _, c in ipairs(hg.list) do
+			local d = GetUnitToLocationDistance(c.unit, loc)
+			if best == nil or d < best then
+				best = d
+			end
+		end
+		return best
+	end
 	for _, rim in ipairs(rimList) do
 		local radius = rim == baseRim and DefendLaneRules.BASE_RADIUS or 1600
 		rim.heroes = #Fu.GetLastSeenEnemiesNearLoc(rim == baseRim and ancientLoc or rim.loc, radius)
@@ -1087,8 +1170,10 @@ local function BaseAssignment()
 			lastThreat[rim.lane] = now
 		end
 		rim.alive = DefendLaneRules.RimAlive(rim.why, rim.enemyNear, now - (lastThreat[rim.lane] or -999))
-		-- Idle seconds: StickyRims lets a kept bot go after IDLE_RELEASE of them (DefendLaneRules.RimIdleRelease).
-		if DefendLaneRules.RimIdle(rim) then
+		-- Idle seconds: StickyRims lets a kept bot go after IDLE_RELEASE of them (DefendLaneRules.RimIdleRelease). In the
+		-- zone's sweep state a zone creep within HG_SWEEP_REACH of the rim keeps it (its bot sweeps that creep).
+		local sweepHolds = hg.creeps > 0 and DefendLaneRules.HgSweepHolds(hg.mode, NearestZoneCreep(rim.loc))
+		if DefendLaneRules.RimIdle(rim) and not sweepHolds then
 			idleSince[rim.lane] = idleSince[rim.lane] or now
 		else
 			idleSince[rim.lane] = nil
@@ -1111,6 +1196,10 @@ local function BaseAssignment()
 			end
 			bots[#bots + 1] = { id = member:GetPlayerID(), dist = dist }
 			names[member:GetPlayerID()] = string.gsub(member:GetUnitName(), "npc_dota_hero_", "")
+			-- The sweep floor's reach (BaseAssignDesire): this bot's nearest zone creep.
+			if hg.creeps > 0 then
+				hg.botNear[member:GetPlayerID()] = NearestZoneCreep(member:GetLocation())
+			end
 		end
 	end
 	-- #294 (live game on 77ed2d5, 40:55): each bot's distance to the hold point (a held bot there counts as present for
@@ -1359,6 +1448,27 @@ local function BaseModeLane(bot)
 	end
 	return lane, why
 end
+-- The defend mode lane of a bot with a rim (rim: its BaseAssignment lane or "base"). In the high-ground zone's heroes
+-- state, and in its sweep state with creeps in the zone, every base defender runs the same zone step whatever its defend
+-- mode, so it keeps the base lane it is defending (why=hg-zone) instead of switching modes for its rim's lane
+-- (#294, maintainer 2026-12-19). Otherwise the rim's lane (BaseModeLane for "base").
+local function RimModeLane(bot, rim)
+	local hg = baseAssign.active and baseAssign.hg or nil
+	if hg ~= nil and (hg.mode == "heroes" or hg.mode == "sweep" and hg.creeps > 0) then
+		local current = ({
+			[BotMode.DefendTowerTop] = Lane.Top,
+			[BotMode.DefendTowerMid] = Lane.Mid,
+			[BotMode.DefendTowerBot] = Lane.Bot,
+		})[bot:GetActiveMode()]
+		if current ~= nil and IsBaseLane(current) then
+			return current, "hg-zone"
+		end
+	end
+	if rim == "base" then
+		return BaseModeLane(bot)
+	end
+	return rim, "assigned"
+end
 function Defend.ShouldDefend(bot, building, radius)
 	if not isAliveBuilding(building) then
 		return false
@@ -1558,8 +1668,8 @@ function Defend.GetDefendDesireHelper(bot, lane)
 		rawRim = assignmentNow.assign[bot:GetPlayerID()]
 	end
 	local assignedLane, assignedWhy = rawRim, "assigned"
-	if rawRim == "base" then
-		assignedLane, assignedWhy = BaseModeLane(bot)
+	if rawRim ~= nil then
+		assignedLane, assignedWhy = RimModeLane(bot, rawRim)
 	end
 	local basePriority = (gameState.enemiesAtAncient or 0) >= 2
 	-- A T1/T2 rim assignment must not zero the other lanes. Only a base lane, or a base under 2+ heroes, does.
@@ -2674,9 +2784,15 @@ local function BaseAssignDesire(bot, lane, desire, why)
 	local rimLane = assignment.assign[bot:GetPlayerID()]
 	local result, reason = desire, why
 	local idle = false
+	-- The zone's sweep state with a zone creep within HG_SWEEP_REACH of this bot (#294, maintainer 2026-12-19): the
+	-- floor on its defend lane (RimModeLane) even when its own rim is idle; the bot sweeps the zone creeps.
+	local hg = assignment.hg
+	local sweepFloor = hg ~= nil
+		and hg.creeps > 0
+		and DefendLaneRules.HgSweepHolds(hg.mode, hg.botNear[bot:GetPlayerID()])
 	if rimLane == nil then
 		result, reason = 0, "base-not-needed"
-	elseif (rimLane == "base" and BaseModeLane(bot) or rimLane) ~= lane then
+	elseif RimModeLane(bot, rimLane) ~= lane then
 		result, reason = 0, "base-assigned-other"
 	else
 		local rim = assignment.rims[rimLane]
@@ -2691,7 +2807,7 @@ local function BaseAssignDesire(bot, lane, desire, why)
 			)
 		-- An idle rim (need 0, no wave or hero there) gives no floor unless the next wave is in this bot's early-start
 		-- window (DefendLaneRules.RimIdleFloor, #294 live game on b6e489d, 30:15): the bot reads the normal desire.
-		if start and rim.alive and DefendLaneRules.RimIdle(rim) then
+		if start and rim.alive and DefendLaneRules.RimIdle(rim) and not sweepFloor then
 			local myEta = DefendLaneRules.DefenderEta(
 				GetUnitToLocationDistance(bot, rim.loc),
 				bot:GetCurrentMovementSpeed(),
@@ -2701,8 +2817,14 @@ local function BaseAssignDesire(bot, lane, desire, why)
 			start = DefendLaneRules.RimIdleFloor(rim, myEta)
 			idle = not start and desire < 0.7
 		end
-		if start and rim.alive and rim.why ~= "heroes" and not BASE_ASSIGN_NO_RAISE[why or ""] then
-			local floor = (rim.enemyNear >= 6 or rim.siege) and 0.85 or 0.7
+		local floor = nil
+		if start and rim.alive and rim.why ~= "heroes" then
+			floor = (rim.enemyNear >= 6 or rim.siege) and 0.85 or 0.7
+		end
+		if sweepFloor then
+			floor = math.max(floor or 0, (hg.creeps >= 6 or hg.big) and 0.85 or 0.7)
+		end
+		if floor ~= nil and not BASE_ASSIGN_NO_RAISE[why or ""] then
 			if floor > desire then
 				result, reason = floor, "base-assign"
 			end
@@ -2720,7 +2842,13 @@ local function BaseAssignDesire(bot, lane, desire, why)
 	bot._defendWhy = reason
 	-- Throttled per lane: the three lanes' reads of one think give different reasons.
 	-- why=base-idle: the floor an idle rim did not give (desire unchanged).
-	local key = tostring(rimLane) .. "|" .. tostring(reason) .. (idle and "|idle" or "")
+	-- why=hg-sweep: the floor came with the zone's sweep state.
+	local sweepRaised = sweepFloor and reason == "base-assign"
+	local key = tostring(rimLane)
+		.. "|"
+		.. tostring(reason)
+		.. (idle and "|idle" or "")
+		.. (sweepRaised and "|sweep" or "")
 	bot._baseAssignLog = bot._baseAssignLog or {}
 	local last = bot._baseAssignLog[lane] or {}
 	if (result ~= desire or idle) and (key ~= last.key or DotaTime() >= (last.at or -999)) then
@@ -2735,7 +2863,7 @@ local function BaseAssignDesire(bot, lane, desire, why)
 				tostring(laneNames[rimLane] or rimLane or "none"),
 				desire,
 				result,
-				idle and "base-idle" or reason,
+				idle and "base-idle" or sweepRaised and "hg-sweep" or reason,
 				tostring(why)
 			)
 		)
@@ -2941,13 +3069,15 @@ local function DefendStep(bot, lane, step, why, order, target, info)
 				info.allies or 0,
 				order,
 				order == "attack" and (string.gsub(target:GetUnitName() or "?", "^npc_dota_", "")) or "-",
-				info.allyFight ~= nil
+				(
+					info.allyFight ~= nil
 						and string.format(
 							" ally=%s rimDist=%d",
 							info.allyFight,
 							math.floor(info.allyFightRimDist or -1)
 						)
 					or ""
+				) .. (info.zoneKept ~= nil and (" kept=" .. (info.zoneKept and "on" or "off")) or "")
 			)
 		)
 	end
@@ -3381,6 +3511,53 @@ function Defend.LonePokeStep(bot, heldLane, info)
 	bot:Action_MoveToLocation(spot)
 	return true
 end
+-- The zone creep a base defender hits (DefendLaneRules.HgSweepTarget; #294, maintainer 2026-12-19): from the team's 1s
+-- list of zone creeps (BaseAssignment hg.list), within radius of the bot (nil: any), the nearest, a siege / mega creep
+-- or one on the Ancient first; the last pick kept HG_TARGET_LATCH s (bot._hgZoneTarget). Returns the pick
+-- ({ key = creep, dist, prio, front }, nil: none), the candidate count and whether the last pick was kept.
+local function ZoneCreepPick(bot, hg, radius)
+	local cands = {}
+	for _, c in ipairs(hg.list) do
+		local unit = c.unit
+		if Fu.IsValid(unit) and Fu.CanBeAttacked(unit) then
+			local d = GetUnitToUnitDistance(bot, unit)
+			if radius == nil or d <= radius then
+				cands[#cands + 1] = { key = unit, dist = d, prio = c.prio, front = c.front }
+			end
+		end
+	end
+	local pick, memo, kept = DefendLaneRules.HgSweepTarget(cands, bot._hgZoneTarget, DotaTime())
+	bot._hgZoneTarget = memo
+	return pick, #cands, kept
+end
+-- The zone's sweep state (no enemy hero in or near our high ground for HG_HERO_LATCH s): a bot with a rim hits the zone
+-- creep nearest to it, whatever its lane or rim, so nobody idles on an empty lane spot or walks past creeps to reach its
+-- own (game 210, 56:00: Huskar paced between the creeps on the Ancient and his spot while the rest hit the T4s). A wave
+-- in front of a T3 too big for the heroes there (LoneWaveBackOff) is left to the rim code's hg-wait; inside the T3 line
+-- there is no building left to fall back to. Log: hg-step step=hg-sweep dist= target= kept=. Returns true when it
+-- gave the order.
+local function HgSweepStep(bot, lane, hg, rawRim, info)
+	local pick, count, kept = ZoneCreepPick(bot, hg, nil)
+	if pick == nil then
+		return false
+	end
+	local creepLoc = pick.key:GetLocation()
+	if pick.front then
+		local wave = 0
+		for _, c in ipairs(hg.list) do
+			if Fu.IsValid(c.unit) and GetUnitToLocationDistance(c.unit, creepLoc) <= 1200 then
+				wave = wave + 1
+			end
+		end
+		local helpers = AlliesWithin(bot, creepLoc, 2500)
+		if DefendLaneRules.LoneWaveBackOff(wave, helpers, Fu.GetPosition(bot) >= 4, Fu.GetHP(bot)) then
+			return false
+		end
+	end
+	info.wave, info.spotLane, info.spotLoc, info.zoneKept = count, "zone", creepLoc, kept
+	DefendStep(bot, lane, "hg-sweep", rawRim == "base" and "base-rim" or "zone", "attack", pick.key, info)
+	return true
+end
 function Defend.DefendThink(bot, lane)
 	if Fu.CanNotUseAction(bot) then
 		return
@@ -3411,7 +3588,38 @@ function Defend.DefendThink(bot, lane)
 	-- A !def order or a T1/T2 defend uses this Think too: only a base lane walks to the Ancient.
 	local assignment = BaseAssignment()
 	local rawRim = assignment.active and assignment.assign[bot:GetPlayerID()] or nil
-	if rawRim == "base" and IsBaseLane(lane) then
+	-- The high-ground zone rule (#294, maintainer 2026-12-19: "yes please try to build high ground rule"; BaseAssignment
+	-- hg). Sweep state: a bot with a rim hits the zone creep nearest to it (HgSweepStep), not while an enemy hero hits it
+	-- or in a siege group-up.
+	local hg = assignment.active and assignment.hg or nil
+	if
+		rawRim ~= nil
+		and hg ~= nil
+		and hg.mode == "sweep"
+		and IsBaseLane(lane)
+		and (bot._defendGroupUpUntil or -1) <= now
+		and not bot:WasRecentlyDamagedByAnyHero(2)
+		and HgSweepStep(bot, lane, hg, rawRim, info)
+	then
+		return
+	end
+	-- Heroes state: the threat point is where the enemy heroes inside our T3 line stand (hg.point). A bot with a rim
+	-- groups there (the high-ground step below, with that point as its rim and the zone creeps within HG_GROUP_RADIUS
+	-- as its wave), unless they stand at the Ancient (the base rim's steps and ancient-heroes below) or the bot is held
+	-- at the T4s (LoneRimHold).
+	local heroPoint = nil
+	if
+		rawRim ~= nil
+		and hg ~= nil
+		and hg.mode == "heroes"
+		and hg.point ~= nil
+		and IsBaseLane(lane)
+		and not (assignment.loneHold ~= nil and assignment.loneHold[bot:GetPlayerID()] ~= nil)
+		and Fu.GetLocationToLocationDistance(hg.point, ancientLoc) > DefendLaneRules.BASE_RADIUS
+	then
+		heroPoint = hg.point
+	end
+	if rawRim == "base" and IsBaseLane(lane) and heroPoint == nil then
 		local heroesAtAncient = ancient ~= nil
 				and #Fu.GetLastSeenEnemiesNearLoc(ancientLoc, DefendLaneRules.BASE_RADIUS)
 			or 0
@@ -3514,8 +3722,15 @@ function Defend.DefendThink(bot, lane)
 	if rimLane ~= nil then
 		spotLane = rimLane
 	end
+	local zoneHeroes = heroPoint ~= nil and rimLane ~= nil
+	if zoneHeroes then
+		spotLane = "zone"
+	end
 	info.spotLane = spotLane
-	local rim = spotLane == "base" and homeSpot or getHighGroundWaitPoint(ourTeam, spotLane)
+	local rim = heroPoint
+	if not zoneHeroes then
+		rim = spotLane == "base" and homeSpot or getHighGroundWaitPoint(ourTeam, spotLane)
+	end
 	DefendTpHold(bot, lane, rim)
 	-- The wave: an assigned bot meets only its own rim's wave (no walking to another rim); otherwise the lane's wave and
 	-- the base creeps.
@@ -3524,7 +3739,7 @@ function Defend.DefendThink(bot, lane)
 	-- while Templar Assassin, Lone Druid and the bear stood on the rim with `hg-spot wave=0`).
 	local creepLanes = EnemyCreepLanes()
 	local engagedAlly, rimFightAllies = nil, nil
-	if spotLane ~= "base" then
+	if spotLane ~= "base" and not zoneHeroes then
 		for _, entry in ipairs(creepLanes) do
 			local creep = entry.unit
 			if
@@ -3551,24 +3766,33 @@ function Defend.DefendThink(bot, lane)
 	local best, bestScore, nearest, nearestDist = nil, -1, nil, math.huge
 	-- The best / nearest creep's distance to the rim when only the widened radius counts it (nil: inside the step-down).
 	local bestOut, nearestOut = nil, nil
-	for _, entry in ipairs(creepLanes) do
-		local creep = entry.unit
-		local mine = entry.lane == spotLane or rimLane == nil and entry.lane == "base"
-		if mine and Fu.IsValid(creep) and Fu.CanBeAttacked(creep) then
-			local isBase = entry.lane == "base"
-			local rimDist = not isBase and GetUnitToLocationDistance(creep, rim) or nil
-			local inWave, widened = DefendLaneRules.InRimWave(isBase, rimDist, waveRadius)
-			if inWave then
-				info.wave = info.wave + 1
-				local d = GetUnitToUnitDistance(bot, creep)
-				if d <= 1200 then
-					local score = CreepScore(creep)
-					if score > bestScore then
-						best, bestScore, bestOut = creep, score, widened and rimDist or nil
+	if zoneHeroes then
+		-- The heroes state's wave: the zone creeps within HG_GROUP_RADIUS of the bot, nearest first (siege first).
+		local pick, count, kept = ZoneCreepPick(bot, hg, DefendLaneRules.HG_GROUP_RADIUS)
+		info.wave, info.zoneKept = count, kept
+		if pick ~= nil then
+			best, nearest, nearestDist = pick.key, pick.key, pick.dist
+		end
+	else
+		for _, entry in ipairs(creepLanes) do
+			local creep = entry.unit
+			local mine = entry.lane == spotLane or rimLane == nil and entry.lane == "base"
+			if mine and Fu.IsValid(creep) and Fu.CanBeAttacked(creep) then
+				local isBase = entry.lane == "base"
+				local rimDist = not isBase and GetUnitToLocationDistance(creep, rim) or nil
+				local inWave, widened = DefendLaneRules.InRimWave(isBase, rimDist, waveRadius)
+				if inWave then
+					info.wave = info.wave + 1
+					local d = GetUnitToUnitDistance(bot, creep)
+					if d <= 1200 then
+						local score = CreepScore(creep)
+						if score > bestScore then
+							best, bestScore, bestOut = creep, score, widened and rimDist or nil
+						end
 					end
-				end
-				if d < nearestDist then
-					nearest, nearestDist, nearestOut = creep, d, widened and rimDist or nil
+					if d < nearestDist then
+						nearest, nearestDist, nearestOut = creep, d, widened and rimDist or nil
+					end
 				end
 			end
 		end
@@ -3618,10 +3842,14 @@ function Defend.DefendThink(bot, lane)
 	end
 	local why = rimLane ~= nil and "base-assigned"
 		or (baseDefence and "base-unassigned" or (tier == 3 and "t3" or "lane"))
+	if zoneHeroes then
+		why = "zone-heroes"
+	end
 	-- With the T3 standing, just behind it; once it is down, back to the Ancient (hg-back and hg-wait).
 	local backSpot = homeSpot
 	-- isAliveBuilding, not Fu.IsValidBuilding: that rejects an invulnerable T3 (Glyph, or its T2 still up; game 069).
-	if tier == 3 and isAliveBuilding(GetTower(ourTeam, tier3TowerIds[lane])) then
+	-- The heroes state: they are past the T3 already, so back to the Ancient.
+	if tier == 3 and isAliveBuilding(GetTower(ourTeam, tier3TowerIds[lane])) and not zoneHeroes then
 		backSpot = Fu.AdjustLocationWithOffsetTowardsFountain(rim, 400)
 	end
 	-- A wave too big for the heroes there or TPing in (DefendLaneRules.LoneWaveBackOff, #294 game 099 32:30: Dark

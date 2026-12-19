@@ -2087,4 +2087,131 @@ function DefendLaneRules.CommitZero(
 	return nil, priority, true
 end
 
+-- The high-ground zone rule (#294, maintainer 2026-12-19: "yes please try to build high ground rule"). Inside our
+-- high ground the base defence follows one zone instead of a spot per lane: game 210 (56:00-56:25) Huskar defended the
+-- Ancient alone and paced between the creeps on it and his spot while the rest of the wave hit the T4s; game 208
+-- (30:15-31:27) Primal Beast stood at an empty top T3. The zone is the area inside our T3 line plus HG_ZONE_FRONT in
+-- front of each T3 spot (standing or fallen: defend.lua Tier3Spot). Map-scale choices, not game data:
+--   HG_ZONE_FRONT    a wave hitting a T3 stands within this of it
+--   HG_ZONE_NEAR     an enemy hero this close to a T3 spot is near the zone (about 8s of walk at HERO_SPEED)
+--   HG_HERO_LATCH    the zone's hero states last this long after the last sighting that made them (seen or last seen
+--                    in the fog: the sighting's own time, so a hero 3s in the fog still counts)
+--   HG_TARGET_LATCH  a sweeping bot keeps its creep target this long (or until it dies)
+--   HG_GROUP_RADIUS  in the heroes state the bots hit only the creeps this close to them (the group)
+--   HG_SIEGE_PICK    a siege / mega creep, or a creep on the Ancient, wins over a nearer creep up to this much nearer
+--   HG_SWEEP_REACH   a zone creep this close keeps a bot's defend floor and its rim from the idle release
+DefendLaneRules.HG_ZONE_FRONT = 800
+DefendLaneRules.HG_ZONE_NEAR = 2500
+DefendLaneRules.HG_HERO_LATCH = 10
+DefendLaneRules.HG_TARGET_LATCH = 2
+DefendLaneRules.HG_GROUP_RADIUS = 600
+DefendLaneRules.HG_SIEGE_PICK = 600
+DefendLaneRules.HG_SWEEP_REACH = 2500
+-- The zone from our Ancient and the T3 spots ({x, y} each; a lane whose T3 was never seen is left out). nil without
+-- an Ancient or a T3 spot.
+function DefendLaneRules.HgZone(ancient, spots)
+	if ancient == nil then
+		return nil
+	end
+	local zone = { ancient = { x = ancient.x, y = ancient.y }, spots = {} }
+	for _, spot in ipairs(spots or {}) do
+		zone.spots[#zone.spots + 1] = { x = spot.x, y = spot.y, reach = PlaneDist(spot, ancient) }
+	end
+	if #zone.spots == 0 then
+		return nil
+	end
+	return zone
+end
+-- Where a point is: "inside" (past the T3 line: no further from our Ancient than the T3 spot nearest to it),
+-- "front" (within HG_ZONE_FRONT of a T3 spot), "near" (within HG_ZONE_NEAR of one), or nil (outside).
+function DefendLaneRules.HgZonePlace(zone, p)
+	if zone == nil or p == nil then
+		return nil
+	end
+	local nearest, nearestDist = nil, math.huge
+	for _, spot in ipairs(zone.spots) do
+		local d = PlaneDist(spot, p)
+		if d < nearestDist then
+			nearest, nearestDist = spot, d
+		end
+	end
+	if PlaneDist(zone.ancient, p) <= nearest.reach then
+		return "inside"
+	end
+	if nearestDist <= DefendLaneRules.HG_ZONE_FRONT then
+		return "front"
+	end
+	if nearestDist <= DefendLaneRules.HG_ZONE_NEAR then
+		return "near"
+	end
+	return nil
+end
+-- A creep in the zone: inside or in front of a T3.
+function DefendLaneRules.InHgZone(zone, p)
+	local place = DefendLaneRules.HgZonePlace(zone, p)
+	return place == "inside" or place == "front"
+end
+-- The zone's state for the team:
+--   "heroes"  an enemy hero past a T3 (inside) within HG_HERO_LATCH: the base defenders group where those heroes stand
+--   "lanes"   an enemy hero at a T3 front or near the zone (or on the way to a rim) within HG_HERO_LATCH, none
+--             inside: the per-lane rims as before, so the bots group at that lane before the heroes arrive
+--   "sweep"   no enemy hero in or near the zone for HG_HERO_LATCH: every base defender hits the zone creep nearest to
+--             it, whatever its lane
+-- Both hero states end only HG_HERO_LATCH seconds after the last sighting, so a hero who steps into the fog, or one
+-- that flickers in and out of sight, does not flip the state (the Huskar back-and-forth at 56:32 was such a switch).
+--   insideAt / nearAt  game time of the latest sighting inside / in or near the zone (nil: none)
+-- Returns the state and why ("hero-inside" | "hero-near" | "no-heroes").
+function DefendLaneRules.HgZoneMode(insideAt, nearAt, now)
+	if insideAt ~= nil and now - insideAt < DefendLaneRules.HG_HERO_LATCH then
+		return "heroes", "hero-inside"
+	end
+	if nearAt ~= nil and now - nearAt < DefendLaneRules.HG_HERO_LATCH then
+		return "lanes", "hero-near"
+	end
+	return "sweep", "no-heroes"
+end
+-- The creep a zone defender hits: the nearest, except that a priority creep (siege / mega, or one hitting the Ancient)
+-- up to HG_SIEGE_PICK further wins. The last pick is kept HG_TARGET_LATCH seconds while it is still a candidate (alive,
+-- in the zone, and within the radius the caller used).
+--   cands  list of { key = <any>, dist = distance to the bot, prio = true for a priority creep }
+--   memo   the last pick { key, at } (nil: none)
+-- Returns the candidate (nil: none), the new memo, and true when the last pick was kept.
+function DefendLaneRules.HgSweepTarget(cands, memo, now)
+	cands = cands or {}
+	if memo ~= nil and now - (memo.at or -math.huge) < DefendLaneRules.HG_TARGET_LATCH then
+		for _, c in ipairs(cands) do
+			if c.key == memo.key then
+				return c, memo, true
+			end
+		end
+	end
+	local nearest = nil
+	for _, c in ipairs(cands) do
+		if nearest == nil or c.dist < nearest.dist then
+			nearest = c
+		end
+	end
+	if nearest == nil then
+		return nil, nil, false
+	end
+	local pick = nearest
+	if not nearest.prio then
+		for _, c in ipairs(cands) do
+			if
+				c.prio
+				and c.dist <= nearest.dist + DefendLaneRules.HG_SIEGE_PICK
+				and (not pick.prio or c.dist < pick.dist)
+			then
+				pick = c
+			end
+		end
+	end
+	return pick, { key = pick.key, at = now }, false
+end
+-- In the sweep state a zone creep within HG_SWEEP_REACH of a bot (or a rim) keeps the bot's defend floor and the rim
+-- from the idle release; with none that close (or no zone creep) the idle rules apply as before.
+function DefendLaneRules.HgSweepHolds(mode, nearestDist)
+	return mode == "sweep" and nearestDist ~= nil and nearestDist <= DefendLaneRules.HG_SWEEP_REACH
+end
+
 return DefendLaneRules
