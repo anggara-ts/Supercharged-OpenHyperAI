@@ -431,6 +431,21 @@ function LaneTowerRules.DeflectLaneGoal(ax, ay, lx, ly, radius)
 	return lx, ly, "lane"
 end
 
+-- No deflect and no walk-out while the bot is about to kill its hero target (live game 2026-12-19, 41:15-41:25,
+-- Bloodseeker under the Dire top T2: Warlock at 0.34 then 0.11 HP, `going-on-skip ... toKill=0.8 toDie=8.9` and
+-- `duel-take why=wins ... toKill=0.6 toDie=8.4`, while a no-creep walk-out started under him five times, its mode hold
+-- made his attack mode wait, and Warlock lived). toKill / toDie: seconds, as lane_going_on_rules.SecondsToKill gives
+-- them (toDie counts the tower's hits too). A sure kill: toKill at most DEFLECT_KILL_SECS and toDie at least
+-- DEFLECT_KILL_EDGE times toKill.
+LaneTowerRules.DEFLECT_KILL_SECS = 1.5
+LaneTowerRules.DEFLECT_KILL_EDGE = 3
+function LaneTowerRules.DeflectSureKill(toKill, toDie)
+	if type(toKill) ~= "number" or type(toDie) ~= "number" or toKill < 0 then
+		return false
+	end
+	return toKill <= LaneTowerRules.DEFLECT_KILL_SECS and toDie >= toKill * LaneTowerRules.DEFLECT_KILL_EDGE
+end
+
 -- The deflect walk-out's goals lie this far from the tower: one EXIT_STEP past the exit distance, so the walk ends
 -- (DeflectWalkHold) before the bot reaches its goal and stops there short of the exit.
 function LaneTowerRules.DeflectGoalRadius(reach)

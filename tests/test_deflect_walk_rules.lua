@@ -132,6 +132,25 @@ T.test("deflect walk: the fountain-line goal, straight away from the enemy fount
 	T.eq(R.DeflectFountainLineGoal(-914, -337, 0, 0, 1268), nil, "fountain on the tower: nil")
 end)
 
+T.test(
+	"deflect walk: no walk-out in a sure kill on the bot's hero target (live game 2026-12-19, Bloodseeker)",
+	function()
+		local R = rules()
+		-- Bloodseeker on Warlock under the Dire top T2: going-on-skip toKill=0.8 toDie=8.9, duel-take toKill=0.6 toDie=8.4.
+		T.eq(R.DeflectSureKill(0.8, 8.9), true, "Warlock at 0.34: a sure kill")
+		T.eq(R.DeflectSureKill(0.6, 8.4), true, "Warlock at 0.11: a sure kill")
+		-- With the tower's hits in toDie the race is still won: 0.8 s against about 5 s.
+		T.eq(R.DeflectSureKill(0.8, 5.0), true, "the tower's hits counted: still a sure kill")
+		T.eq(R.DeflectSureKill(0.8, 2.0), false, "toDie not 3x toKill: deflect and walk out as before")
+		T.eq(R.DeflectSureKill(2.0, 20), false, "a kill slower than 1.5 s: as before")
+		T.eq(R.DeflectSureKill(math.huge, 9), false, "no damage on the target: as before")
+		T.eq(R.DeflectSureKill(nil, 9), false, "unknown: as before")
+		-- The numbers come from the laning going-on rule's helper (5 s of estimated damage).
+		local GoingOn = require(GetScriptDirectory() .. "/lib/systems/lane_going_on_rules")
+		T.near(GoingOn.SecondsToKill(400, 2500), 0.8, 0.001, "400 HP at 2500 per 5 s: 0.8 s")
+	end
+)
+
 -- The item think on the stub: a no-creep back-off under an enemy tower on a straight lane. Stub top lane: y = 3000,
 -- x from -6000 (amount 0) to 6000 (amount 1), the Dire end east; the Radiant tower stands at -2000,3000.
 local function walkSetup(botX, botY)
@@ -254,6 +273,26 @@ T.test("deflect walk smoke: the walk ends past the exit distance, not at the mar
 	T.eq(bot._deaggroWalk, nil, "no walk state")
 end)
 
+T.test("deflect walk smoke: a sure kill ends a running walk-out and its mode hold (live game 2026-12-19)", function()
+	local bot, Usage, tower = walkSetup(-1500, 3400)
+	local t0 = T.stub.time
+	T.eq(Usage.BackOffTower(tower, "no-creep"), "walk", "no hero target: the walk-out starts")
+	local warlock =
+		T.stub.newUnit({ name = "npc_dota_hero_warlock", team = TEAM_RADIANT, loc = Vector(-1400, 3400, 0) })
+	-- The kill estimate itself is LaneTowerRules.DeflectSureKill's (above); here only its wiring.
+	Usage.DeflectSureKill = function()
+		return warlock, 0.6, 8.4
+	end
+	T.stub.time = t0 + 0.3
+	T.eq(Usage.WalkAfterDeflect(), false, "the walk-out ends")
+	T.eq(bot._deaggroWalk, nil, "no walk state, so no mode hold")
+	T.eq(countPrinted("tower-deflect-skip why=kill target=warlock toKill=0.6 toDie=8.4"), 1, "the kill skip line")
+	T.eq(countPrinted("walk=end"), 1, "walk=end: a running walk-out ended for it")
+	T.eq(countPrinted("tower-deflect-walk-end why=kill"), 1, "the walk end line")
+	T.eq(Usage.DeflectKillSkip(tower, false), true, "a new deflect or back-off is skipped too")
+	T.eq(countPrinted("tower-deflect-skip why=kill"), 1, "throttled: one line per 3 s")
+end)
+
 T.test("deflect walk smoke: beyond the tower the ring goal is used", function()
 	-- South-west of the tower, on the Radiant fountain's side and beyond it along the lane.
 	local _, Usage, tower, orders = walkSetup(-2300, 2500)
@@ -261,6 +300,13 @@ T.test("deflect walk smoke: beyond the tower the ring goal is used", function()
 	T.ok(#orders >= 1, "a move order")
 	T.eq(countPrinted("goal=lane"), 0, "no lane goal beyond the tower")
 	T.eq(countPrinted("goal=fountain-line"), 0, "no fountain-line goal beyond the tower")
+	-- The ring spot lies one step past the exit (950): the walk can pass the exit before it gets there.
+	local last = orders[#orders]
+	local towerLoc = tower:GetLocation()
+	T.ok(
+		last ~= nil and math.sqrt((last.x - towerLoc.x) ^ 2 + (last.y - towerLoc.y) ^ 2) > 951,
+		"ring goal past the exit"
+	)
 end)
 
 T.test("deflect walk smoke: a walk that stands still ends on its third stalled second, then rests", function()

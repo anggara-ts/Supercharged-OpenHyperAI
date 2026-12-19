@@ -11764,10 +11764,11 @@ end
 function Usage.DeflectWalkRetreating()
 	return Fu.IsRetreating(bot) or bot:GetActiveMode() == BOT_MODE_RETREAT
 end
--- [SHy-AGGRO] tower-deflect-walk-end why=retreat|low-hp|channel|stalled|out|timeout phase=start|walk: the walk-out is not
+-- [SHy-AGGRO] tower-deflect-walk-end why=retreat|low-hp|channel|kill|stalled|out|timeout phase=start|walk: the walk-out is not
 -- started (start) or ends (walk), so the items, Last Stand and the hero's spells run on this think
--- (LaneTowerRules.DeflectWalkYield); stalled: three stalled seconds; out / timeout: it left the reach, or its time ran
--- out. Once per walk-out: the hold is gone after it.
+-- (LaneTowerRules.DeflectWalkYield); kill: the bot kills its hero target first (Usage.DeflectKillSkip); stalled: three
+-- stalled seconds; out / timeout: it got past the exit distance, or its time ran out. Once per walk-out: the hold is
+-- gone after it.
 function Usage.EndDeflectWalk(why, phase, dist)
 	bot._deaggroWalk = nil
 	pcall(
@@ -11805,6 +11806,12 @@ function Usage.WalkAfterDeflect(force)
 	local yieldWhy = LaneTowerRules.DeflectWalkYield(Usage.DeflectWalkRetreating(), Fu.GetHP(bot), bot:IsChanneling())
 	if yieldWhy ~= nil then
 		Usage.EndDeflectWalk(yieldWhy, "walk", dist)
+		return false
+	end
+	-- A sure kill on the bot's hero target ends a moving walk-out, and its mode hold with it (live game 2026-12-19,
+	-- Bloodseeker on Warlock under the Dire top T2; Usage.DeflectKillSkip). The post-switch creep wait moves nothing.
+	if not walk.waiting and Usage.DeflectKillSkip(tower, true) then
+		Usage.EndDeflectWalk("kill", "walk", dist)
 		return false
 	end
 	local reach = walk.reach or LaneTowerRules.Reach(nil, tower:GetBoundingRadius(), bot:GetBoundingRadius())
@@ -11940,9 +11947,12 @@ function Usage.WalkAfterDeflect(force)
 		end
 		return false
 	end
-	local radius = math.max(dist, safe)
+	-- The ring goals lie one EXIT_STEP past the exit too (DeflectGoalRadius): a goal on the exit distance itself is
+	-- reached without passing it, and the walk would end stalled there instead of why=out.
+	local ringRadius = LaneTowerRules.DeflectGoalRadius(reach)
+	local radius = math.max(dist, ringRadius)
 	if dipped or underPeak then
-		radius = math.max(dist + 300, safe)
+		radius = math.max(dist + 300, ringRadius)
 	end
 	local towerLoc = tower:GetLocation()
 	local botLoc = bot:GetLocation()
@@ -11974,7 +11984,7 @@ function Usage.WalkAfterDeflect(force)
 	if (walk.stalls or 0) >= 1 or (towerOnMe and move ~= "path") then
 		-- Straight away from the tower (no bend toward the fountain), always farther than the bot stands now; the
 		-- bent goal only when that spot is not walkable.
-		local awayRadius = math.max(dist + 300, safe)
+		local awayRadius = math.max(dist + 300, ringRadius)
 		local ax, ay = LaneTowerRules.GlyphExitDir(botLoc.x - towerLoc.x, botLoc.y - towerLoc.y, 0, 0)
 		local away = Vector(towerLoc.x + ax * awayRadius, towerLoc.y + ay * awayRadius, botLoc.z)
 		local okPass, passable = pcall(IsLocationPassable, away)
@@ -12133,7 +12143,8 @@ function Usage.OrderDeflect(tower, creeps, during)
 	bot:Action_AttackUnit(best, true)
 	return true, siegeCount
 end
--- [SHy-AGGRO] tower-deflect-walk-repath why=stalled n= move=path|away|direct goal=lane|away|bent goalAt=x,y dist= goalDist=
+-- [SHy-AGGRO] tower-deflect-walk-repath why=stalled n= move=path|away|direct goal=fountain-line|lane|away|bent goalAt=x,y
+-- dist= goalDist=
 -- reach= target= active= hp= mode= from= action=: once per stalled second of a deflect walk-out (not counted while stunned, rooted or hexed). target= (the bot's attack
 -- target) and active= (the ability it is using) show whether another order kept the bot in place; the walk lines after
 -- it show whether dist rises.
@@ -12408,6 +12419,73 @@ function Usage.DeflectGoalPoint(tower, radius)
 		return lanePoint, "lane"
 	end
 	return nil, nil
+end
+-- The bot's enemy hero target when it kills it before the tower and the enemy heroes near kill the bot
+-- (LaneTowerRules.DeflectSureKill), else nil. Returns target, toKill, toDie (seconds). The numbers are the laning
+-- going-on rule's (lane_going_on_rules.SecondsToKill over GetEstimatedDamageToTarget's 5 s, heroes within
+-- COUNT_RADIUS); toDie adds the tower's hits (GlyphLeave.TowerDamagePerSecond). The target: the attack target, else
+-- the mode's target within attack range + 300 (a walk-out's move clears the attack target).
+function Usage.DeflectSureKill(tower)
+	local target = nil
+	local okAttack, attacking = pcall(bot.GetAttackTarget, bot)
+	if okAttack and Fu.IsValidHero(attacking) then
+		target = attacking
+	else
+		local okTarget, got = pcall(bot.GetTarget, bot)
+		if okTarget and Fu.IsValidHero(got) and GetUnitToUnitDistance(bot, got) <= bot:GetAttackRange() + 300 then
+			target = got
+		end
+	end
+	if target == nil or target:GetTeam() == bot:GetTeam() or Fu.IsSuspiciousIllusion(target) then
+		return nil
+	end
+	local GoingOnRules = require(GetScriptDirectory() .. "/lib/systems/lane_going_on_rules")
+	local ours = { bot }
+	for _, ally in pairs(Fu.GetNearbyHeroes(bot, GoingOnRules.COUNT_RADIUS, false, BOT_MODE_NONE) or {}) do
+		if ally ~= bot then
+			ours[#ours + 1] = ally
+		end
+	end
+	local enemies = Fu.GetNearbyHeroes(bot, GoingOnRules.COUNT_RADIUS, true, BOT_MODE_NONE) or {}
+	local toKill = GoingOnRules.SecondsToKill(target:GetHealth(), Fu.GetTotalEstimatedDamageToTarget(ours, target))
+	local towerPerSecond = math.max(0, GlyphLeave.TowerDamagePerSecond(tower) or 0)
+	local toDie = GoingOnRules.SecondsToKill(
+		bot:GetHealth(),
+		Fu.GetTotalEstimatedDamageToTarget(enemies, bot) + towerPerSecond * GoingOnRules.DAMAGE_SECS
+	)
+	if not LaneTowerRules.DeflectSureKill(toKill, toDie) then
+		return nil
+	end
+	return target, toKill, toDie
+end
+-- [SHy-AGGRO] tower-deflect-skip why=kill target= toKill= toDie= dist= hp= mode= walk=none|end: no deflect and no
+-- walk-out, the bot kills its hero target first (Usage.DeflectSureKill); walk=end when a running walk-out ended for it
+-- (its tower-deflect-walk-end why=kill follows). At most one line per 3 s per bot. True: skip.
+function Usage.DeflectKillSkip(tower, walking)
+	local okKill, target, toKill, toDie = pcall(Usage.DeflectSureKill, tower)
+	if not okKill or target == nil then
+		return false
+	end
+	local now = DotaTime()
+	if now - (bot._deaggroKillLogAt or -99) >= 3 then
+		bot._deaggroKillLogAt = now
+		pcall(
+			print,
+			string.format(
+				"[SHy-AGGRO] t=%.0f %s tower-deflect-skip why=kill target=%s toKill=%.1f toDie=%.1f dist=%d hp=%.2f mode=%s walk=%s",
+				now,
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				(string.gsub(target:GetUnitName(), "npc_dota_hero_", "")),
+				toKill,
+				math.min(toDie, 999),
+				math.floor(GetUnitToUnitDistance(bot, tower)),
+				Fu.GetHP(bot),
+				StuckModeName(bot:GetActiveMode()),
+				walking and "end" or "none"
+			)
+		)
+	end
+	return true
 end
 -- Seconds of Glyph left on the tower (modifier remaining when the API gives one), else the 7s structure duration.
 -- Used to stamp hold.untilAt so a lost-sight HasModifier flicker does not end the walk-out (game 108 t=1074).
@@ -12768,6 +12846,11 @@ function Usage.DeflectTowerAggro()
 						)
 					)
 				end
+				return false
+			end
+			-- The bot is about to kill its hero target (Usage.DeflectKillSkip): neither the deflect's attack order on a
+			-- creep nor a back-off walk-out pulls it off the kill (live game 2026-12-19, Bloodseeker on Warlock).
+			if Usage.DeflectKillSkip(tower, false) then
 				return false
 			end
 			-- Every other case deflects (maintainer, 2026-12-05): any HP, any mode, since the order alone moves the
