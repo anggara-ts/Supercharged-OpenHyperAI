@@ -2929,6 +2929,18 @@ function Defend.DefendThink(bot, lane)
 			return DefendStep(bot, lane, "back-off", "hit-outnumbered", "move", away, info)
 		end
 	end
+	-- #466: the team's go at this T1 / T2 (the bot within the call's reach) comes before any pre-defend hold. Live game
+	-- 5037a70 t=875-881: the defend forecast's hold (#388, `forecast-hold why=wait|hold-only`) took Puck's think in the
+	-- same second as the go's `lane-fight why=board`. LaneStep logs hg-step why=board-over-forecast when it did.
+	if building ~= nil and tier ~= nil and tier <= 2 then
+		local TeamBoard = require(GetScriptDirectory() .. "/lib/systems/team_board")
+		if TeamBoard.GoHere(bot, tostring(laneNames[lane]) .. tostring(tier), now) then
+			if TeamBoard.Rules.OverForecast(bot._hgPrevStep, bot._hgPrevStepAt, bot._defendWhy, now) then
+				info.boardOver = "forecast"
+			end
+			return LaneDefendThink(bot, lane, building, info)
+		end
+	end
 	local baseDefence = building == nil or tier >= 4
 	if not baseDefence and tier <= 2 then
 		DefendTpHold(bot, lane, building:GetLocation())

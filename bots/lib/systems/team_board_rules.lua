@@ -44,6 +44,16 @@ TeamBoardRules.PRESENT_RADIUS = 1600
 -- A hero counts as ready (and may open) only this close to the spot: within reach of the fight. A hero 1500 out
 -- (Bloodseeker at t=955, toSpot=1701) would follow seconds late. The hold spot is 700 behind the tower, spread 150.
 TeamBoardRules.READY_REACH = 1100
+-- The opener must also be within READY_REACH of the nearest enemy hero seen at the spot, and running the defend Think
+-- (it stamped the board in the last DEFEND_FRESH seconds): live game 5037a70 t=872, the go named Primal Beast, whose
+-- entry another defender wrote while he was out of the defend Think; he opened 2.7 s later (`role=opener after=2.7`),
+-- 1330 from Huskar.
+TeamBoardRules.DEFEND_FRESH = 1
+-- A go's step comes before the defend forecast's pre-defend hold (#388) while the bot is this close to the spot: the
+-- spot radius, as every defender there reads the call.
+TeamBoardRules.GO_REACH = 1600
+-- A previous forecast step counts this long for the board-over-forecast log (seconds).
+TeamBoardRules.OVER_FORECAST_SECONDS = 2
 -- Tower HP ratio under which the tower is falling (the override; defend.lua gives a lane up under 0.25 too).
 TeamBoardRules.TOWER_FALLING_HP = 0.25
 -- Power ratio (ours / theirs) bands: under AGAINST_RATIO the read is against us, under LOSING_RATIO clearly losing,
@@ -170,11 +180,25 @@ function TeamBoardRules.PowerTag(ally, enemy, seen)
 	return "for", ratio
 end
 
--- Counts the readiness entries at the spot: entries = { { alive, dist, hp, fightReady, opener, listed, caught, name,
--- pid }, ... }. Returns present (within PRESENT_RADIUS), ready (fight-ready within READY_REACH), the opener entry
--- (ready, a listed opener first, then the nearest), and caught (an ally at the spot disabled while heroes hit it).
+-- May a ready entry open? It has an opener spell, runs the defend Think (inDefend) and is within READY_REACH of the
+-- nearest enemy hero seen at the spot (enemyDist; nil: none seen, the spot distance counts).
+function TeamBoardRules.CanOpen(entry)
+	if entry.opener == nil or entry.inDefend ~= true then
+		return false
+	end
+	local reach = entry.enemyDist
+	if reach == nil then
+		reach = entry.dist
+	end
+	return (reach or math.huge) <= TeamBoardRules.READY_REACH
+end
+
+-- Counts the readiness entries at the spot: entries = { { alive, dist, enemyDist, inDefend, hp, fightReady, opener,
+-- listed, caught, name, pid }, ... }. Returns present (within PRESENT_RADIUS), ready (fight-ready within READY_REACH),
+-- the opener entry (ready and CanOpen: a listed opener first, then the nearest to the enemies), caught (an ally at the
+-- spot disabled while heroes hit it) and skipped (ready heroes with an opener spell that CanOpen refused).
 function TeamBoardRules.Count(entries)
-	local present, ready, opener, caught = 0, 0, nil, false
+	local present, ready, opener, caught, skipped = 0, 0, nil, false, 0
 	for _, entry in ipairs(entries or {}) do
 		if entry.alive ~= false and (entry.dist or math.huge) <= TeamBoardRules.PRESENT_RADIUS then
 			present = present + 1
@@ -188,11 +212,15 @@ function TeamBoardRules.Count(entries)
 				and (entry.dist or math.huge) <= TeamBoardRules.READY_REACH
 			then
 				ready = ready + 1
-				if entry.opener ~= nil then
+				if entry.opener ~= nil and not TeamBoardRules.CanOpen(entry) then
+					skipped = skipped + 1
+				elseif entry.opener ~= nil then
+					local reach = entry.enemyDist or entry.dist or 0
+					local best = opener ~= nil and (opener.enemyDist or opener.dist or 0) or 0
 					if
 						opener == nil
 						or (entry.listed and not opener.listed)
-						or (entry.listed == opener.listed and (entry.dist or 0) < (opener.dist or 0))
+						or (entry.listed == opener.listed and reach < best)
 					then
 						opener = entry
 					end
@@ -200,7 +228,7 @@ function TeamBoardRules.Count(entries)
 			end
 		end
 	end
-	return present, ready, opener, caught
+	return present, ready, opener, caught, skipped
 end
 
 local RANK = { hold = 0, chip = 0, ["ready-check"] = 1, go = 2 }
@@ -316,6 +344,31 @@ function TeamBoardRules.Step(call, s, now)
 		return prev, false
 	end
 	return newCall(prev, want, why, now, s), prevState ~= want
+end
+
+-- Does a go at a spot hold for a bot this far from it (dist), so the go's step comes before the defend forecast's
+-- pre-defend hold (#388, live game 5037a70 t=875-881: Puck `lane-fight why=board`, then `forecast-hold why=hold-only`
+-- in the same second)? The call must be a go inside its latch, refreshed by a defender in the last fresh seconds, and
+-- the bot within GO_REACH. A hold, chip or ready-check call never overrides the forecast.
+function TeamBoardRules.GoHolds(call, readAt, now, dist, fresh)
+	if call == nil or call.state ~= "go" or now >= (call.latchUntil or -math.huge) then
+		return false
+	end
+	if now - (readAt or -math.huge) > (fresh or 2) then
+		return false
+	end
+	return (dist or math.huge) <= TeamBoardRules.GO_REACH
+end
+
+-- Did the go take the think from the defend forecast? The bot's previous defend step was a forecast one (forecast-hold,
+-- forecast-farm) in the last OVER_FORECAST_SECONDS, or the forecast lifted its defend desire (defendWhy pre-defend).
+function TeamBoardRules.OverForecast(prevStep, prevStepAt, defendWhy, now)
+	if defendWhy == "pre-defend" then
+		return true
+	end
+	return type(prevStep) == "string"
+		and string.sub(prevStep, 1, 9) == "forecast-"
+		and now - (prevStepAt or -math.huge) <= TeamBoardRules.OVER_FORECAST_SECONDS
 end
 
 -- May a follower commit on a go call? The opener itself always may. s = { isOpener, openerCast (its opener spell left

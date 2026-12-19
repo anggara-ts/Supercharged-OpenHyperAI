@@ -13,8 +13,9 @@
 -- (LaneStep, from defend.lua's LaneDefendThink). The help requests and focus calls of #466 are later kinds on this
 -- board.
 --
--- Logs: [SHy-BOARD] engage (on a state change, and every LOG_EVERY s while the call is not hold) and the followers'
--- [SHy-DEFEND] lane-initiate why=board (once per go per bot).
+-- Logs: [SHy-BOARD] engage (on a state change, and every LOG_EVERY s while the call is not hold), the followers'
+-- [SHy-DEFEND] lane-initiate why=board (once per go per bot), and [SHy-DEFEND] hg-step why=board-over-forecast (once per
+-- go per bot: the go took the think from the defend forecast's pre-defend hold, defend.lua).
 local TeamBoard = {}
 
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
@@ -35,7 +36,7 @@ local boards = {}
 local function Board(team)
 	local board = boards[team]
 	if board == nil then
-		board = { entries = {}, calls = {} }
+		board = { entries = {}, calls = {}, defendAt = {} }
 		boards[team] = board
 	end
 	return board
@@ -209,6 +210,20 @@ local function FogCount(spotLoc)
 	return count
 end
 
+-- The distance from a unit to the nearest enemy hero seen at the spot (nil: none seen).
+local function NearestEnemyDist(unit, enemies)
+	local best = nil
+	for _, enemy in ipairs(enemies or {}) do
+		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+			local d = GetUnitToUnitDistance(unit, enemy)
+			if best == nil or d < best then
+				best = d
+			end
+		end
+	end
+	return best
+end
+
 local function TowerRange(building)
 	local range = building.GetAttackRange ~= nil and building:GetAttackRange() or 0
 	return math.max(700, range) + 50
@@ -244,6 +259,7 @@ local function ReadSpot(bot, building, enemies, now)
 	end
 	local counted = math.max(seen, FogCount(spotLoc))
 	local entries, allyPower = {}, 0
+	local defendAt = Board(bot:GetTeam()).defendAt
 	for slot = 1, 5 do
 		local member = GetTeamMember(slot)
 		if
@@ -252,6 +268,9 @@ local function ReadSpot(bot, building, enemies, now)
 			and GetUnitToLocationDistance(member, spotLoc) <= Rules.PRESENT_RADIUS
 		then
 			local entry = TeamBoard.Readiness(member, spotLoc, bot, now)
+			-- Fresh each read: the opener must be near the enemies and in the defend Think (TeamBoardRules.CanOpen).
+			entry.enemyDist = NearestEnemyDist(member, enemies)
+			entry.inDefend = now - (defendAt[entry.pid] or -math.huge) <= Rules.DEFEND_FRESH
 			entries[#entries + 1] = entry
 			allyPower = allyPower + (entry.power or 0)
 		end
@@ -260,9 +279,10 @@ local function ReadSpot(bot, building, enemies, now)
 	allyPower = allyPower + math.sqrt(math.max(0, building:GetAttackDamage() * building:GetAttackSpeed() * 5))
 	local enemyPower = Rules.EnemyPower(seenPower, seen, counted)
 	local power, ratio = Rules.PowerTag(allyPower, enemyPower, seen)
-	local present, ready, opener, caught = Rules.Count(entries)
+	local present, ready, opener, caught, skipped = Rules.Count(entries)
 	return {
 		entries = entries,
+		skipped = skipped,
 		enemies = counted,
 		seen = seen,
 		need = Need(counted),
@@ -283,7 +303,7 @@ local function LogCall(bot, spot, call, s, now, changed)
 	pcall(
 		print,
 		string.format(
-			"[SHy-BOARD] t=%.0f %s engage spot=%s state=%s why=%s ready=%d/%d opener=%s power=%s r=%.2f ally=%d enemy=%d enemies=%d seen=%d need=%d tower_hp=%.2f in_tower=%d caught=%s change=%s",
+			"[SHy-BOARD] t=%.0f %s engage spot=%s state=%s why=%s ready=%d/%d opener=%s opener_reach=%d opener_skip=%d power=%s r=%.2f ally=%d enemy=%d enemies=%d seen=%d need=%d tower_hp=%.2f in_tower=%d caught=%s change=%s",
 			now,
 			ShortName(bot),
 			spot,
@@ -292,6 +312,8 @@ local function LogCall(bot, spot, call, s, now, changed)
 			s.ready or 0,
 			s.present or 0,
 			call.opener or (s.opener ~= nil and s.opener.name) or "-",
+			s.opener ~= nil and math.floor(s.opener.enemyDist or s.opener.dist or -1) or -1,
+			s.skipped or 0,
 			tostring(s.power),
 			s.ratio or 0,
 			math.floor(s.ally or 0),
@@ -414,6 +436,17 @@ function TeamBoard.CallNear(unit, radius, now)
 	return best
 end
 
+-- Does the team's go at a spot key ("top1", ...) hold for the bot (TeamBoardRules.GoHolds)? defend.lua asks it before
+-- the defend forecast's pre-defend hold (#388), so a go's step wins. A read only (no refresh). Returns true or false.
+function TeamBoard.GoHere(bot, spot, now)
+	now = now or DotaTime()
+	local rec = Board(bot:GetTeam()).calls[spot]
+	if rec == nil or rec.call == nil or rec.loc == nil then
+		return false
+	end
+	return Rules.GoHolds(rec.call, rec.readAt, now, GetUnitToLocationDistance(bot, rec.loc), TeamBoard.FRESH_SECONDS)
+end
+
 -- The nearest attackable enemy hero (to the bot) within PRESENT_RADIUS of the spot.
 local function NearestHero(bot, spotLoc, enemies)
 	local best, bestDist = nil, math.huge
@@ -486,11 +519,14 @@ local function ChipOrder(bot, building, enemies)
 	return "move", spot
 end
 
+-- after= counts from the go's own start (call.goAt: set when the call changes into go, kept by a re-latch); waited= is the
+-- part of it this bot spent in the defend Think under the go (after - waited: it was in another mode, live game 5037a70
+-- t=872-875: Largo and Puck in attack mode).
 local function LogInitiate(bot, laneName, info, call, s, role, release, now)
 	pcall(
 		print,
 		string.format(
-			"[SHy-DEFEND] t=%.0f %s lane-initiate lane=%s tier=%d why=board role=%s release=%s after=%.1f opener=%s enemies=%d ready=%d/%d power=%s r=%.2f",
+			"[SHy-DEFEND] t=%.0f %s lane-initiate lane=%s tier=%d why=board role=%s release=%s after=%.1f waited=%.1f opener=%s enemies=%d ready=%d/%d power=%s r=%.2f",
 			now,
 			ShortName(bot),
 			tostring(laneName),
@@ -498,6 +534,7 @@ local function LogInitiate(bot, laneName, info, call, s, role, release, now)
 			role,
 			release,
 			now - (call.goAt or now),
+			now - (bot._boardGoSeenAt or now),
 			call.opener or "-",
 			s.enemies or 0,
 			s.ready or 0,
@@ -518,8 +555,9 @@ function TeamBoard.LaneStep(bot, lane, laneName, building, enemies, info, stepFn
 	local now = DotaTime()
 	local spotLoc = building:GetLocation()
 	local spot = tostring(laneName) .. tostring(info.tier or 0)
-	-- The defender writes its own readiness first (cached within the second).
+	-- The defender writes its own readiness first (cached within the second) and stamps that it runs the defend Think.
 	TeamBoard.Readiness(bot, spotLoc, bot, now)
+	Board(bot:GetTeam()).defendAt[bot:GetPlayerID()] = now
 	local rec = TeamBoard.EngageCall(bot, spot, building, enemies, now)
 	local call, s = rec.call, rec.inputs
 	if call == nil then
@@ -527,6 +565,19 @@ function TeamBoard.LaneStep(bot, lane, laneName, building, enemies, info, stepFn
 	end
 	local state = call.state
 	if state == "go" then
+		if bot._boardGoSeen ~= call.goAt then
+			bot._boardGoSeen, bot._boardGoSeenAt = call.goAt, now
+		end
+		-- The go took the think from the defend forecast's hold (defend.lua sets info.boardOver): its own line, once per
+		-- go per bot (DefendStep throttles per step name, and the plain why=board step may have printed this second).
+		local goWhy, waitWhy = "board", "board-wait"
+		if info.boardOver == "forecast" then
+			goWhy, waitWhy = "board-over-forecast", "board-over-forecast"
+			if bot._boardOverGoAt ~= call.goAt then
+				bot._boardOverGoAt = call.goAt
+				info.forceLog = true
+			end
+		end
 		local isOpener = call.openerPid ~= nil and call.openerPid == bot:GetPlayerID()
 		local openerCast, openerAlive = false, true
 		local opener = call.openerUnit
@@ -558,9 +609,9 @@ function TeamBoard.LaneStep(bot, lane, laneName, building, enemies, info, stepFn
 			end
 			local target = NearestHero(bot, spotLoc, enemies)
 			if target ~= nil then
-				stepFn(bot, lane, "lane-fight", "board", "attack", target, info)
+				stepFn(bot, lane, "lane-fight", goWhy, "attack", target, info)
 			else
-				stepFn(bot, lane, "lane-defend", "board", "move", spotLoc, info)
+				stepFn(bot, lane, "lane-defend", goWhy, "move", spotLoc, info)
 			end
 			return true
 		end
@@ -569,7 +620,7 @@ function TeamBoard.LaneStep(bot, lane, laneName, building, enemies, info, stepFn
 		if opener ~= nil and openerAlive then
 			waitAt = Fu.AdjustLocationWithOffsetTowardsFountain(opener:GetLocation(), 300)
 		end
-		stepFn(bot, lane, "lane-hold", "board-wait", "move", waitAt, info)
+		stepFn(bot, lane, "lane-hold", waitWhy, "move", waitAt, info)
 		return true
 	end
 	if (s.inTower or 0) > 0 then

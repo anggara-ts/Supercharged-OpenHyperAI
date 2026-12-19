@@ -198,8 +198,26 @@ T.test("team board rules: readiness from the spells, and the count at the spot",
 	T.eq(opener, nil)
 	T.ok(R.TargetsEnemy(2) and R.TargetsEnemy(3) and not R.TargetsEnemy(1) and not R.TargetsEnemy(nil))
 	local present, ready, best, caught = R.Count({
-		{ name = "sniper", dist = 400, hp = 0.9, fightReady = true, opener = "sniper_assassinate", listed = false },
-		{ name = "largo", dist = 900, hp = 0.8, fightReady = true, opener = "largo_catchy_lick", listed = true },
+		{
+			name = "sniper",
+			dist = 400,
+			enemyDist = 700,
+			inDefend = true,
+			hp = 0.9,
+			fightReady = true,
+			opener = "sniper_assassinate",
+			listed = false,
+		},
+		{
+			name = "largo",
+			dist = 900,
+			enemyDist = 900,
+			inDefend = true,
+			hp = 0.8,
+			fightReady = true,
+			opener = "largo_catchy_lick",
+			listed = true,
+		},
 		{ name = "techies", dist = 500, hp = 0.2, fightReady = true, opener = "techies_suicide", listed = true },
 		{ name = "lion", dist = 600, hp = 0.9, fightReady = true, caught = true },
 		{ name = "far", dist = 2500, hp = 1, fightReady = true },
@@ -232,6 +250,8 @@ T.test("team board rules: a hero 1500 out is at the spot but not ready to follow
 			name = "primal_beast",
 			pid = 1,
 			dist = 400,
+			enemyDist = 600,
+			inDefend = true,
 			hp = 0.9,
 			fightReady = true,
 			opener = "primal_beast_onslaught",
@@ -271,6 +291,151 @@ T.test("team board rules: the ready-check timeout holds when too few of us are l
 	local short = R.Step(call, spot955(R, { power = "even", opener = false, present = 2, ready = 2 }), 959)
 	T.eq(short.state, "hold")
 	T.eq(short.why, "timeout-short")
+end)
+
+-- Live game 5037a70, 14:40, Radiant top T1 (tower at 23%) against Huskar, Riki and Sniper. t=872 Largo's refresh called
+-- `state=go why=tower-falling ready=1/4 opener=primal_beast`; the call went `off why=small` at t=877 (two enemies) and a
+-- new go came at t=878 (`ready=3/4`). Puck's `role=follower release=cast after=2.4` at t=881 counts from that new go.
+local function spot872(R, over)
+	local s = {
+		need = R.FollowersNeeded(3),
+		present = 4,
+		ready = 1,
+		opener = PB,
+		caught = false,
+		power = "for",
+		towerHp = 0.23,
+		inTower = 1,
+	}
+	for k, v in pairs(over or {}) do
+		s[k] = v
+	end
+	if s.opener == false then
+		s.opener = nil
+	end
+	return s
+end
+
+T.test(
+	"team board rules: a re-latched go keeps its go time; only a change into go starts a new one (t=872-881)",
+	function()
+		local R = rules()
+		local chip = R.Step(nil, spot872(R, { power = "losing", ready = 2 }), 870)
+		T.eq(chip.state, "chip", "t=870: tower-falling-losing, a hero under our tower")
+		local go, changed = R.Step(chip, spot872(R), 872.3)
+		T.eq(go.state, "go")
+		T.eq(go.why, "tower-falling")
+		T.ok(changed)
+		T.eq(go.goAt, 872.3)
+		-- Refreshes inside the latch and after it (the go still holds, so it re-latches): the go time stays.
+		local kept = R.Step(go, spot872(R, { ready = 2 }), 874.6)
+		T.eq(kept.goAt, 872.3, "inside the latch")
+		kept = R.Step(kept, spot872(R, { ready = 2, towerHp = 0.5, power = "for" }), 877.4)
+		T.eq(kept.state, "go")
+		T.eq(kept.why, "tower-falling", "the re-latched go keeps its reason too")
+		T.eq(kept.goAt, 872.3, "a re-latch is not a new go")
+		T.ok(kept.latchUntil > 882, "the latch moved on")
+		-- The opener's release counts from the go time it started with, and the opener goes at once.
+		T.eq((R.Release(kept, 872.3, { isOpener = true })), true)
+		local ok, why = R.Release(kept, 873.5, { openerAlive = true })
+		T.eq(ok, true)
+		T.eq(why, "timer")
+		-- Off (team_board.lua drops the call under MIN_ENEMIES), then a new go at t=878: a new go time.
+		local fresh = R.Step(nil, spot872(R, { ready = 3, present = 4, need = R.FollowersNeeded(4) }), 878.6)
+		T.eq(fresh.state, "go")
+		T.eq(fresh.goAt, 878.6)
+		-- go -> hold -> go: the second go is a new go (a go of its own: Step re-latched the one above in place).
+		local first = R.Step(nil, spot872(R), 872.3)
+		local held = R.Step(first, spot872(R, { power = "losing", towerHp = 0.5, inTower = 0 }), 877.4)
+		T.eq(held.state, "hold")
+		local again = R.Step(held, spot872(R, { towerHp = 0.2 }), 879)
+		T.eq(again.state, "go")
+		T.eq(again.goAt, 879)
+	end
+)
+
+T.test(
+	"team board rules: the opener is a ready hero in reach of the enemies and in the defend Think (t=872)",
+	function()
+		local R = rules()
+		-- Primal Beast: 400 from the tower, but out of the defend Think (another defender wrote his entry).
+		local primal = {
+			name = "primal_beast",
+			pid = 1,
+			dist = 400,
+			enemyDist = 800,
+			inDefend = false,
+			hp = 0.4,
+			fightReady = true,
+			opener = "primal_beast_onslaught",
+			listed = true,
+		}
+		-- Largo: in the defend Think, near the tower, but 1330 from the nearest enemy (Primal Beast's t=874 distance).
+		local largo = {
+			name = "largo",
+			pid = 2,
+			dist = 350,
+			enemyDist = 1330,
+			inDefend = true,
+			hp = 0.66,
+			fightReady = true,
+			opener = "largo_catchy_lick",
+			listed = true,
+		}
+		-- Techies: in the defend Think and 900 from Riki.
+		local techies = {
+			name = "techies",
+			pid = 3,
+			dist = 600,
+			enemyDist = 900,
+			inDefend = true,
+			hp = 0.35,
+			fightReady = true,
+			opener = "techies_suicide",
+			listed = true,
+		}
+		local present, ready, best, _, skipped = R.Count({ primal, largo, techies })
+		T.eq(present, 3)
+		T.eq(ready, 3, "all three are fight-ready at the spot")
+		T.eq(best.name, "techies", "the next one in reach opens")
+		T.eq(skipped, 2, "Primal Beast (not in the defend Think) and Largo (out of reach of the enemies)")
+		T.ok(not R.CanOpen(primal) and not R.CanOpen(largo) and R.CanOpen(techies))
+		-- Nobody in reach: no opener; the go at the override then releases its followers at once.
+		techies.enemyDist = 1200
+		present, ready, best, _, skipped = R.Count({ primal, largo, techies })
+		T.eq(best, nil)
+		T.eq(skipped, 3)
+		local go = R.Step(nil, spot872(R, { ready = ready, opener = false }), 872)
+		T.eq(go.state, "go")
+		T.eq(go.opener, nil)
+		T.eq(select(2, R.Release(go, 872, { openerAlive = true })), "no-opener")
+		-- No enemy seen: the spot distance counts.
+		T.ok(R.CanOpen({ opener = "x", inDefend = true, dist = 500 }))
+		-- Two in reach: the nearer to the enemies.
+		techies.enemyDist = 900
+		primal.inDefend, primal.enemyDist = true, 700
+		_, _, best = R.Count({ techies, primal })
+		T.eq(best.name, "primal_beast")
+	end
+)
+
+T.test("team board rules: a go in reach wins over the forecast hold; hold, chip and an old go do not", function()
+	local R = rules()
+	local go = R.Step(nil, spot872(R), 878.6)
+	T.ok(R.GoHolds(go, 880.8, 881, 351, 2), "t=881: Puck 351 from the hold spot, the go 2.4 s old, refreshed 0.2 s ago")
+	T.eq(R.GoHolds(go, 880.8, 881, 2500, 2), false, "out of the call's reach")
+	T.eq(R.GoHolds(go, 878.6, 881.5, 351, 2), false, "nobody refreshed the call for 2.9 s")
+	T.eq(R.GoHolds(go, 878.6, go.latchUntil, 351, 6), false, "the latch ran out")
+	local hold = R.Step(nil, spot872(R, { power = "losing", towerHp = 0.5, inTower = 0 }), 878.6)
+	T.eq(hold.state, "hold")
+	T.eq(R.GoHolds(hold, 878.6, 879, 351, 2), false, "a hold leaves the forecast its hold")
+	T.eq(R.GoHolds(nil, 878.6, 879, 351, 2), false)
+	-- The log reads the previous defend step and the forecast's desire lift.
+	T.ok(R.OverForecast("forecast-hold", 880.5, "lane", 881))
+	T.ok(R.OverForecast("lane-fight", 875, "pre-defend", 876))
+	T.eq(R.OverForecast("forecast-hold", 876, "lane", 881), false, "5 s ago")
+	T.eq(R.OverForecast("lane-hold", 880.5, "lane", 881), false)
+	T.eq(R.OverForecast(nil, nil, nil, 881), false)
 end)
 
 -- The stub game: a tower building, our heroes and theirs placed around it.
@@ -361,7 +526,20 @@ T.test("team board: a go, the opener first and a follower 1 s later", function()
 	Stub.time = 956.1
 	T.ok(B.LaneStep(ours[2], LANE_TOP, "top", tower, enemies, info, stepFn))
 	T.eq(steps[3].step, "lane-fight")
-	T.ok(printedMatch("lane%-initiate.-why=board role=follower release=timer") ~= nil, "the follower's line")
+	T.ok(
+		printedMatch("lane%-initiate.-why=board role=follower release=timer.-waited=1%.1") ~= nil,
+		"the follower's line"
+	)
+	-- defend.lua asks GoHere before the forecast hold: Bloodseeker is in reach of the go, the hero far away is not.
+	T.ok(B.GoHere(ours[3], "top2"), "in the call's reach")
+	T.eq(B.GoHere(ours[5], "top2"), false, "out of the call's reach")
+	T.eq(B.GoHere(ours[3], "mid1"), false, "no call there")
+	-- A think the go took from the forecast hold: the step says so.
+	local overInfo = { tier = 2, boardOver = "forecast" }
+	T.ok(B.LaneStep(ours[3], LANE_TOP, "top", tower, enemies, overInfo, stepFn))
+	T.eq(steps[4].step, "lane-fight")
+	T.eq(steps[4].why, "board-over-forecast")
+	T.ok(overInfo.forceLog, "its own hg-step line, past DefendStep's per-step throttle")
 end)
 
 T.test("team board: a ranged defender chips a hero under the tower while the read is against us", function()
