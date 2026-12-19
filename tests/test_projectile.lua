@@ -279,6 +279,57 @@ T.test("tracking window: closing speed between thinks", function()
 	T.eq(found ~= nil and found.ability:GetName(), "sven_storm_bolt", "the near one passes the time check")
 end)
 
+-- A unit-target spell projectile whose ability answers projectile_speed.
+local function shotAt(unit, distance, abilityName, caster, speed)
+	local projectile = projectileAt(unit, distance, abilityName, caster)
+	projectile.ability._behavior = ABILITY_BEHAVIOR_UNIT_TARGET
+	projectile.ability.GetSpecialValueInt = function(_, key)
+		return key == "projectile_speed" and speed or 0
+	end
+	return projectile
+end
+
+T.test("unit-target threat: time to hit by range or time (live game 5037a70)", function()
+	local Fu, bot, enemy = load()
+	Stub.time = 600
+	local hull = 24
+	-- One sample, the spell's speed: Assassinate 2500 at 400 -> (400 - hull) / 2500.
+	incoming(bot, { shotAt(bot, 400, "sniper_assassinate", enemy, 2500) })
+	local threat = Fu.FindUnitTargetProjectileThreat(bot, 400.5, nil)
+	T.ok(threat ~= nil, "within range")
+	T.eq(threat.src, "ability", "one sample: the ability speed")
+	T.near(threat.tti, (400 - hull) / 2500, 1e-6, "tti from 2500")
+	T.eq(threat.name, "sniper_assassinate", "name")
+	-- The old boolean helper is unchanged.
+	T.eq(Fu.IsUnitTargetProjectileIncoming(bot, 400.5), true, "boolean helper")
+end)
+
+T.test("unit-target threat: a fast shot past the range is caught by time; two samples measure it", function()
+	local Fu, bot, enemy = load()
+	Stub.time = 600
+	local hull = 24
+	-- 1500 away at 2500: 0.59s, outside range 400 and outside 0.46s: none (but sampled).
+	incoming(bot, { shotAt(bot, 1500, "sniper_assassinate", enemy, 2500) })
+	T.eq(Fu.FindUnitTargetProjectileThreat(bot, 400, 0.46), nil, "far and slow enough")
+	-- 0.1s later at 1200: closing 3000/s (measured, not the 2500 value) -> 0.39s: caught by time.
+	Stub.time = 600.1
+	incoming(bot, { shotAt(bot, 1200, "sniper_assassinate", enemy, 2500) })
+	local threat = Fu.FindUnitTargetProjectileThreat(bot, 400, 0.46)
+	T.ok(threat ~= nil, "caught by time")
+	T.eq(threat.src, "measured", "two samples: measured")
+	T.near(threat.tti, (1200 - hull) / 3000, 1e-6, "tti from the measured speed")
+	-- Range only (no time limit): not yet.
+	T.eq(Fu.FindUnitTargetProjectileThreat(bot, 400, nil), nil, "range only")
+	-- No ability speed and one sample: the default speed.
+	local Fu2, bot2, enemy2 = load()
+	Stub.time = 700
+	incoming(bot2, { shotAt(bot2, 300, "lion_finger_of_death", enemy2, nil) })
+	local slow = Fu2.FindUnitTargetProjectileThreat(bot2, 400, 0.46)
+	T.ok(slow ~= nil, "within range")
+	T.eq(slow.src, "default", "default speed")
+	T.near(slow.tti, (300 - hull) / Fu2.DodgeRules.DEFAULT_SPEED, 1e-6, "tti default")
+end)
+
 T.test("[SHy-DODGE]: Eul's and Blink answer a Sacred Arrow; the line has kind and tti", function()
 	local bot = Stub.reset({ hero = "npc_dota_hero_lich", time = 600 })
 	local ok, Usage = Stub.load("ability_item_usage_generic")

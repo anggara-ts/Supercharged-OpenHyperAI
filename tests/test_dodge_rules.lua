@@ -95,6 +95,27 @@ T.test("dodge rules: closing speed from two samples", function()
 	T.eq(R.ClosingSpeed(900, 10, 1000, 10.1), nil, "moving away")
 end)
 
+T.test("dodge rules: tracking projectile speed and time to hit (live game 5037a70)", function()
+	local R = rules()
+	-- Two samples give the speed: 250 closer in 0.1s is 2500/s, and it wins over the spell's value.
+	local measured = R.ClosingSpeed(1100, 600, 850, 600.1)
+	T.near(measured, 2500, 1e-6, "two samples: 2500")
+	local speed, src = R.TrackingSpeed(measured, 1000)
+	T.near(speed, 2500, 1e-6, "measured speed first")
+	T.eq(src, "measured", "src measured")
+	-- One sample: the spell's projectile_speed (Assassinate 2500, local/game-data/2026-12-11).
+	speed, src = R.TrackingSpeed(R.ClosingSpeed(nil, nil, 850, 600), 2500)
+	T.eq(speed, 2500, "one sample: the ability speed")
+	T.eq(src, "ability", "src ability")
+	-- Neither: the default.
+	speed, src = R.TrackingSpeed(nil, 0)
+	T.eq(speed, R.DEFAULT_SPEED, "no ability speed: default")
+	T.eq(src, "default", "src default")
+	T.eq(select(2, R.TrackingSpeed(nil, nil)), "default", "nil ability speed: default")
+	-- A 2500-speed shot 400 away lands in 0.16s.
+	T.near(R.TimeToImpact(400, (R.TrackingSpeed(nil, 2500))), 0.16, 1e-9, "Assassinate at 400: 0.16s")
+end)
+
 T.test("dodge rules: which tool answers which skillshot, and when it is worth it", function()
 	local R = rules()
 	local arrow, hook, wave = R.LINEAR.mirana_arrow, R.LINEAR.pudge_meat_hook, R.LINEAR.queenofpain_sonic_wave

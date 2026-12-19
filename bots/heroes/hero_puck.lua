@@ -1398,20 +1398,66 @@ function X.TombstoneDistance()
 	end
 	return best
 end
--- Time to impact and spell of the skillshot a dodge Phase Shift is for: the linear-projectile finder of the
--- skillshot dodge (#134) when the build has it (pcall: absent on builds without it), else nil, "-" (the tracking
--- projectile rules on main have no speed, so no time to impact).
-function X.PhaseDodgeThreat()
-	if Fu.FindLinearProjectileIncoming == nil then
-		return nil, "-"
-	end
-	local ok, threat = pcall(Fu.FindLinearProjectileIncoming, bot, phaseShiftAbility:GetCastPoint(), "cyclone")
-	if not ok or type(threat) ~= "table" or type(threat.tti) ~= "number" then
-		return nil, "-"
-	end
-	return threat.tti, tostring(threat.name or "-")
+-- (live game 5037a70, t=673) A tracking dodge fires by time as well as range: a shot that lands within
+-- EscapeRules.PHASE_NOW_TTI plus her reaction time (DodgeRules.ReactTime: latency 0.1 + cast point 0.01, datafeed
+-- hero 13), 0.46s. Sniper's Assassinate flies at 2500 (local/game-data/2026-12-11 npc_dota_hero_sniper.txt,
+-- projectile_speed), so 400 units were 0.16s: the 0.2s dodge wait let it land first (result=late how=cant-cast).
+function X.TrackingDodgeMaxTti()
+	return EscapeRules.PHASE_NOW_TTI + DodgeRules.ReactTime(phaseShiftAbility:GetCastPoint())
 end
--- [SHy-PUCK] phase dodge spell= tti= waited= result=cast|late how=now|waited|cant-cast|expired why=, one per dodge.
+-- The unit-target projectile a dodge Phase Shift is for (Fu.FindUnitTargetProjectileThreat: within range, or
+-- landing within X.TrackingDodgeMaxTti), or nil. pcall: absent on builds without the helper.
+function X.TrackingDodgeThreat(range)
+	if Fu.FindUnitTargetProjectileThreat == nil then
+		return nil
+	end
+	local ok, threat = pcall(Fu.FindUnitTargetProjectileThreat, bot, range, X.TrackingDodgeMaxTti())
+	if ok and type(threat) == "table" and type(threat.tti) == "number" then
+		return threat
+	end
+	return nil
+end
+-- Time to impact, spell and speed source of the projectile a dodge Phase Shift is for: the sooner of the linear
+-- skillshot (#134, Fu.FindLinearProjectileIncoming) and the tracking projectile (X.TrackingDodgeThreat, range
+-- 600: the dodge-stun range, a superset of the dodge-projectile 400), else nil, "-", "-".
+function X.PhaseDodgeThreat()
+	local tti, spell, src = nil, "-", "-"
+	if Fu.FindLinearProjectileIncoming ~= nil then
+		local ok, threat = pcall(Fu.FindLinearProjectileIncoming, bot, phaseShiftAbility:GetCastPoint(), "cyclone")
+		if ok and type(threat) == "table" and type(threat.tti) == "number" then
+			tti, spell, src = threat.tti, tostring(threat.name or "-"), "linear-" .. tostring(threat.src)
+		end
+	end
+	local tracking = X.TrackingDodgeThreat(600)
+	if tracking ~= nil and (tti == nil or tracking.tti < tti) then
+		tti, spell, src = tracking.tti, tostring(tracking.name), tostring(tracking.src)
+	end
+	return tti, spell, src
+end
+-- (live game 5037a70) Sniper's Assassinate is on her (its 2s cast point; the modifier the dodge-will-cast rule
+-- reads): Phase Shift is kept for the shot (why=dodge-projectile), so no other shift and no Phase-Orb escape spends
+-- it first. [SHy-PUCK] phase hold-for=assassinate skip=shift|phase-orb hp=, once per 3s.
+function X.HoldPhaseForAssassinate(skip)
+	if not bot:HasModifier("modifier_sniper_assassinate") then
+		return false
+	end
+	if DotaTime() >= (bot._assassinateHoldLogAt or -99) then
+		bot._assassinateHoldLogAt = DotaTime() + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-PUCK] t=%.0f puck phase hold-for=assassinate skip=%s hp=%.2f",
+				DotaTime(),
+				tostring(skip),
+				Fu.GetHP(bot)
+			)
+		)
+	end
+	return true
+end
+-- [SHy-PUCK] phase dodge spell= tti= waited= result=cast|late how=now|waited|cant-cast|expired why= src=, one per
+-- dodge. src: where the time to hit came from (measured | ability | default for a tracking projectile,
+-- linear-<src> for a skillshot, - when none).
 -- result=late: the cast went out after the hit time, or never (stunned first: cant-cast; threat gone: expired).
 function X.LogPhaseDodge(want, result, how)
 	bot._phaseDodgeWant = nil
@@ -1420,14 +1466,15 @@ function X.LogPhaseDodge(want, result, how)
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUCK] t=%.0f phase dodge spell=%s tti=%.2f waited=%.2f result=%s how=%s why=%s",
+			"[SHy-PUCK] t=%.0f phase dodge spell=%s tti=%.2f waited=%.2f result=%s how=%s why=%s src=%s",
 			DotaTime(),
 			tostring(want.spell),
 			want.tti or -1,
 			waited,
 			result,
 			tostring(how),
-			tostring(want.why)
+			tostring(want.why),
+			tostring(want.src)
 		)
 	)
 end
@@ -2131,11 +2178,14 @@ function X.SkillsComplement()
 	-- A dodge whose hit is closer than the wait: cast in this think (game 067, t=3039: Impale tti=0.20, the 0.2s
 	-- wait let the stun land first, canCast=false the next think; she died at 3041). Phase Shift's cast point is
 	-- 0.01 (datafeed hero 13). The cast hold below still starts with the order.
-	local dodgeTti, dodgeSpell = nil, "-"
+	-- (live game 5037a70) A tracking projectile has a time to hit too (X.PhaseDodgeThreat), so a fast shot (Sniper's
+	-- Assassinate, 2500) casts in this think instead of waiting.
+	local dodgeTti, dodgeSpell, dodgeSrc = nil, "-", "-"
 	if phaseShiftDesire > 0 and string.sub(tostring(X.phaseWhy), 1, 5) == "dodge" then
-		dodgeTti, dodgeSpell = X.PhaseDodgeThreat()
+		dodgeTti, dodgeSpell, dodgeSrc = X.PhaseDodgeThreat()
 		if bot._phaseDodgeWant == nil then
-			bot._phaseDodgeWant = { at = DotaTime(), spell = dodgeSpell, tti = dodgeTti, why = X.phaseWhy }
+			bot._phaseDodgeWant =
+				{ at = DotaTime(), spell = dodgeSpell, tti = dodgeTti, why = X.phaseWhy, src = dodgeSrc }
 		end
 	end
 	-- A close dodge casts in this think only once the hold is up, or when the hit is too close to wait
@@ -3057,7 +3107,8 @@ function X.ConsiderPhaseShift()
 		X.phaseWhy = "siphon"
 		return BOT_ACTION_DESIRE_HIGH
 	end
-	if Fu.IsUnitTargetProjectileIncoming(bot, 400) then
+	-- Within 400, or landing within X.TrackingDodgeMaxTti (live game 5037a70: Assassinate at 2500).
+	if X.TrackingDodgeThreat(400) ~= nil then
 		X.phaseWhy = "dodge-projectile"
 		return BOT_ACTION_DESIRE_HIGH
 	end
@@ -3087,6 +3138,9 @@ function X.ConsiderPhaseShift()
 			X.phaseWhy = "dodge-will-cast"
 			return BOT_ACTION_DESIRE_HIGH
 		end
+	end
+	if X.HoldPhaseForAssassinate("shift") then
+		return BOT_ACTION_DESIRE_NONE
 	end
 	-- Roshan on her under 40% HP (game 050, 29:49-29:53: she died to Roshan from 58% with Phase Shift unused; every
 	-- rule above reacts to heroes). The shift drops his attack; she walks out after it.
@@ -3413,6 +3467,9 @@ function X.ConsiderPhaseOrb()
 			and #nearbyEnemies >= #nearbyAllies
 			and (isRetreating or Fu.GetHP(bot) < 0.4 and bot:WasRecentlyDamagedByAnyHero(2))
 		then
+			if X.HoldPhaseForAssassinate("phase-orb") then
+				return BOT_ACTION_DESIRE_NONE, 0
+			end
 			local escapePoint = X.EscapePoint(castRange)
 			X.LogEscapeAction("phase-orb", "outnumbered", escapePoint)
 			return BOT_ACTION_DESIRE_HIGH, escapePoint, phaseDuration
@@ -3427,6 +3484,9 @@ function X.ConsiderPhaseOrb()
 			then
 				local enemyAllies = Fu.GetNearbyHeroes(nearbyEnemyHeroes[1], 1000, false, BOT_MODE_NONE)
 				if enemyAllies ~= nil and #enemyAllies > #nearbyAllies then
+					if X.HoldPhaseForAssassinate("phase-orb") then
+						return BOT_ACTION_DESIRE_NONE, 0
+					end
 					local escapePoint = X.EscapePoint(castRange)
 					X.LogEscapeAction("phase-orb", "retreat", escapePoint)
 					return BOT_ACTION_DESIRE_HIGH, escapePoint, phaseDuration
