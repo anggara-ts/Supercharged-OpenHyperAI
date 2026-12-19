@@ -4598,13 +4598,15 @@ end
 -- enemy tower within 1600 has the Glyph, PushThink keeps the bot at it, just outside its range at every tier
 -- (PushRules.GlyphWait; game 078 dropped the tier 1 "stay": "standing still is bad. enemy could easily land disables
 -- or setup team fight to standstill heroes"), hitting creeps and heroes outside the tower's range, and the finish hold
--- resumes when the Glyph ends. The edge is an arc centred on the lane back toward our side. With nothing to hit the
--- bot never stands still: it side-steps along the edge every 0.5-1s, alternating, at least 300 from the other waiting
--- allies, on passable ground (PushRules.GlyphSideStep), and steps further back
--- (up to the tower's reach + 500) while an enemy hero it can't hit is within 800 or a hero, creep or tower hit it in
--- the last second. Inside the reach it walks out to passable exit points (PushRules.GlyphExitPoints: its own bearing
--- near the lane, straight back along the lane, the lane path; lane-back first once the tower hits it) and takes the
--- next one when it gains nothing for 1s (games 089 and 091: one order into the trees beside the lane).
+-- resumes when the Glyph ends. The exception (#87, maintainer, live game 2026-12-19): at a tier 1 with our wave bigger
+-- than theirs the bot stays in the tower's area and keeps attacking (Push.GlyphStayThink, mode=stay).
+-- The edge is an arc centred on the lane back toward our side. With nothing to hit the bot never stands still: it
+-- side-steps along the edge every 0.5-1s, alternating, at least 300 from the other waiting allies, on passable ground
+-- (PushRules.GlyphSideStep), and steps further back (up to the tower's reach + 500) while an enemy hero it can't hit
+-- is within 800 or a hero, creep or tower hit it in the last second. Inside the reach it walks out to passable exit
+-- points (PushRules.GlyphExitPoints: its own bearing near the lane, straight back along the lane, the lane path;
+-- lane-back first once the tower hits it) and takes the next one when it gains nothing for 1s (games 089 and 091: one
+-- order into the trees beside the lane).
 -- On the lane (#402, maintainer, sparring game 27:00 at Dire's top T2: "they should back off to the left (according to
 -- lane direction, away from dire base and the tower line) instead of southwest into the trees"): when the tower stands
 -- on the pushed lane (GlyphLanePath), every spot of the wait is on the lane path back toward our side, at most
@@ -4667,6 +4669,11 @@ local function GlyphWaitEnd(bot, why)
 	bot._glyphWait = nil
 	if wait == nil or Fu.IsMeepoClone(bot) then
 		return
+	end
+	-- #87: a stay that lasted to the wait's end (glyph-stay-end why=glyph-ended|glyph-fell|glyph-left|...).
+	if wait.stayStart ~= nil and not wait.stayOff then
+		wait.stayOff = true
+		Push.GlyphStayEnd(bot, wait, "glyph-" .. why, Fu.GetHP(bot))
 	end
 	pcall(
 		print,
@@ -4878,6 +4885,232 @@ local function GlyphWaitingAllies(bot, tower, now)
 	end
 	return points, here
 end
+-- The tier 1 Glyph "stay" (#87, maintainer, live game 2026-12-19; PushRules.GlyphWait). Lines:
+-- [SHy-PUSH] glyph-stay-step act=hero|creeps|tower|hold (on change, at most once a second) and glyph-stay-end (once per
+-- stay). Glyphed creeps and the glyphed tower are targetable but take no damage (game files,
+-- DOTA_Tooltip_modifier_fountain_glyph_Description "Impervious to damage"), so the bot attacks them and its first
+-- damaging hit lands when the creeps' 3s end. Spells stay off them: the cast checks' Fu.CanBeAttacked and
+-- Fu.HasForbiddenModifier refuse a non-hero with modifier_fountain_glyph, and only attack orders are given here.
+-- Our heroes' time to kill `target` (their 2s damage estimate within 1200 of it) and this bot's time to die to the
+-- tower (when `underTower`: its attack after our armour, per second) and the enemy heroes within 1200 of the target.
+-- Either may be nil (no estimate).
+function Push.GlyphStayFightTimes(bot, tower, target, underTower)
+	local targetLoc = target:GetLocation()
+	local damage2s = 0
+	for _, ally in ipairs(Fu.GetAlliesNearLoc(targetLoc, 1200) or {}) do
+		if Fu.IsValidHero(ally) and not ally:IsIllusion() then
+			local ok, estimate = pcall(function()
+				return ally:GetEstimatedDamageToTarget(true, target, 2.0, DAMAGE_TYPE_ALL)
+			end)
+			if ok and type(estimate) == "number" and estimate > 0 then
+				damage2s = damage2s + estimate
+			end
+		end
+	end
+	local killSeconds = damage2s > 0 and target:GetHealth() / (damage2s / 2) or nil
+	local dps = 0
+	if underTower then
+		local okTower, towerDps = pcall(function()
+			return bot:GetActualIncomingDamage(tower:GetAttackDamage(), DAMAGE_TYPE_PHYSICAL)
+				/ math.max(0.5, tower:GetSecondsPerAttack())
+		end)
+		if not okTower or type(towerDps) ~= "number" then
+			return killSeconds, nil
+		end
+		dps = towerDps
+	end
+	for _, enemy in ipairs(Fu.GetEnemiesNearLoc(targetLoc, 1200) or {}) do
+		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+			local ok, estimate = pcall(function()
+				return enemy:GetEstimatedDamageToTarget(true, bot, 2.0, DAMAGE_TYPE_ALL)
+			end)
+			if ok and type(estimate) == "number" and estimate > 0 then
+				dps = dps + estimate / 2
+			end
+		end
+	end
+	local dieSeconds = dps > 0 and bot:GetHealth() / dps or math.huge
+	return killSeconds, dieSeconds
+end
+-- glyph-stay-end: why (a PushRules.GlyphStayBlock reason, the wait's back reason, or glyph-<why> when the wait ended),
+-- held (seconds), hpLost (share of max HP since the stay started), the waves, the acts taken (thinks), and swings: the
+-- thinks the bot's attack target was a unit that still had the Glyph (proof that it swings at damage-immune units).
+function Push.GlyphStayEnd(bot, wait, why, hp)
+	if Fu.IsMeepoClone(bot) then
+		return
+	end
+	local acts = wait.stayActs or {}
+	pcall(
+		print,
+		string.format(
+			"[SHy-PUSH] t=%.0f %s glyph-stay-end why=%s tower=%s held=%.1f hpLost=%.2f hp=%.2f ours=%s theirs=%s hero=%d creeps=%d tower=%d hold=%d swings=%d",
+			DotaTime(),
+			ShortHeroName(bot),
+			tostring(why),
+			tostring(wait.name),
+			DotaTime() - (wait.stayStart or DotaTime()),
+			math.max(0, (wait.stayHp or hp or 0) - (hp or 0)),
+			hp or 0,
+			tostring(wait.stayOurs),
+			tostring(wait.stayTheirs),
+			acts.hero or 0,
+			acts.creeps or 0,
+			acts.tower or 0,
+			acts.hold or 0,
+			wait.staySwings or 0
+		)
+	)
+end
+-- One think of the stay. s: now, reach, hp, allies, enemies, hero / heroDist (the lowest-HP attackable enemy hero
+-- within GLYPH_FIGHT_REACH of the bot, or nil), ours (our wave: x, y summed, n). Always gives an order: returns true.
+function Push.GlyphStayThink(bot, wait, tower, s)
+	local now = s.now
+	local left = PushRules.GlyphLeft(GlyphRemaining(tower), now - wait.start)
+	local secs = math.max(0, PushRules.GLYPH_STRUCTURE_SECONDS - left)
+	-- The Glyph does not cover heroes. Under the tower's reach (the bot or the hero) the tower's shots count.
+	local fight, fightWhy = false, "no-hero"
+	local hero = s.hero
+	if hero ~= nil then
+		local underTower = GetUnitToUnitDistance(bot, tower) <= s.reach or GetUnitToUnitDistance(hero, tower) <= s.reach
+		local killSeconds, dieSeconds = Push.GlyphStayFightTimes(bot, tower, hero, underTower)
+		fight, fightWhy = PushRules.GlyphStayFight({
+			hp = s.hp,
+			allies = s.allies,
+			enemies = s.enemies,
+			targetDist = s.heroDist,
+			underTower = underTower,
+			killSeconds = killSeconds,
+			dieSeconds = dieSeconds,
+		})
+	end
+	-- The enemy lane creeps at the tower, lowest HP first, glyphed ones too (targetable, no damage for 3s); not past
+	-- the bot's attack range + 300 (no chase).
+	local creep, creepHealth = nil, math.huge
+	local attackRange = bot:GetAttackRange()
+	for _, enemyCreep in ipairs(bot:GetNearbyLaneCreeps(math.min(attackRange + 300, 1600), true) or {}) do
+		if
+			Fu.IsValid(enemyCreep)
+			and not enemyCreep:IsAttackImmune()
+			and GetUnitToUnitDistance(enemyCreep, tower) <= PushRules.GLYPH_STAY_WAVE_RADIUS
+			and enemyCreep:GetHealth() < creepHealth
+		then
+			creep, creepHealth = enemyCreep, enemyCreep:GetHealth()
+		end
+	end
+	local act = PushRules.GlyphStayStep({
+		fight = fight,
+		creep = creep ~= nil,
+		secs = secs,
+		tower = tower:CanBeSeen() and not tower:IsAttackImmune(),
+	})
+	-- Usage.LeaveGlyphedTower (item think) leaves a bot above 50% HP alone while this stamp is ahead, so a switch to
+	-- Valve's attack mode does not walk it out.
+	bot._glyphFightUntil = now + math.max(1, left)
+	wait.stayActs = wait.stayActs or { hold = 0, creeps = 0, hero = 0, tower = 0 }
+	wait.stayActs[act] = (wait.stayActs[act] or 0) + 1
+	wait.stayLastAct = act
+	local unit = act == "hero" and hero or act == "creeps" and creep or act == "tower" and tower or nil
+	-- The swing check: the attack target the engine reports is the ordered unit and it still has the Glyph.
+	if unit ~= nil and act ~= "hero" and unit:HasModifier(GLYPH_MODIFIER) then
+		local okTarget, attacking = pcall(function()
+			return bot:GetAttackTarget()
+		end)
+		if okTarget and attacking == unit then
+			wait.staySwings = (wait.staySwings or 0) + 1
+		end
+	end
+	if (act ~= wait.stayAct or unit ~= wait.stayUnit) and now >= (wait.stayLogAt or -999) then
+		wait.stayAct, wait.stayUnit, wait.stayLogAt = act, unit, now + 1
+		if not Fu.IsMeepoClone(bot) then
+			local targetName, immune = "-", "-"
+			if unit ~= nil then
+				targetName = unit:IsHero() and ShortHeroName(unit) or (string.gsub(unit:GetUnitName(), "npc_dota_", ""))
+				immune = act ~= "hero" and unit:HasModifier(GLYPH_MODIFIER) and "yes" or "no"
+			end
+			pcall(
+				print,
+				string.format(
+					"[SHy-PUSH] t=%.0f %s glyph-stay-step act=%s why=%s tower=%s secs=%.1f immune=%s target=%s dist=%d reach=%d hp=%.2f allies=%d enemies=%d ours=%s theirs=%s",
+					now,
+					ShortHeroName(bot),
+					act,
+					fightWhy,
+					wait.name,
+					secs,
+					immune,
+					targetName,
+					math.floor(GetUnitToUnitDistance(bot, tower)),
+					math.floor(s.reach),
+					s.hp,
+					s.allies,
+					s.enemies,
+					tostring(wait.stayOurs),
+					tostring(wait.stayTheirs)
+				)
+			)
+		end
+	end
+	if unit ~= nil then
+		wait.goal = nil
+		bot:Action_AttackUnit(unit, true)
+		return true
+	end
+	-- Nothing to attack: a short re-position behind our creep line (away from the tower) about once a second, a new
+	-- spot 150-250 behind it and 100-200 to the other side each time, so no disable lands on a still hero.
+	local botLocation = bot:GetLocation()
+	if
+		wait.stayGoal == nil
+		or now >= (wait.stayStepAt or -999)
+		or GetUnitToLocationDistance(bot, wait.stayGoal) < 50
+	then
+		local towerLocation = tower:GetLocation()
+		local ours = s.ours
+		local cx, cy = botLocation.x, botLocation.y
+		if ours ~= nil and (ours.n or 0) > 0 then
+			cx, cy = ours.x / ours.n, ours.y / ours.n
+		end
+		-- The lane axis toward our side, kept apart from wait.baseX (the edge wait builds its lane frame when that is
+		-- unset).
+		if wait.stayBaseX == nil then
+			wait.stayBaseX, wait.stayBaseY = GlyphEdgeDirection(tower, wait.lane, bot)
+		end
+		local bx, by = wait.stayBaseX, wait.stayBaseY
+		wait.staySide = -(wait.staySide or 1)
+		local x, y = PushRules.GlyphStayHoldPoint(
+			towerLocation.x,
+			towerLocation.y,
+			cx,
+			cy,
+			bx,
+			by,
+			RandomFloat(150, 250),
+			wait.staySide * RandomFloat(100, 200)
+		)
+		local goal = Vector(x, y, botLocation.z)
+		if not IsLocationPassable(goal) then
+			-- The other side, then straight behind the creeps.
+			x, y = PushRules.GlyphStayHoldPoint(
+				towerLocation.x,
+				towerLocation.y,
+				cx,
+				cy,
+				bx,
+				by,
+				200,
+				-wait.staySide * 150
+			)
+			goal = Vector(x, y, botLocation.z)
+			if not IsLocationPassable(goal) then
+				x, y = PushRules.GlyphStayHoldPoint(towerLocation.x, towerLocation.y, cx, cy, bx, by, 200, 0)
+				goal = Vector(x, y, botLocation.z)
+			end
+		end
+		wait.stayGoal, wait.stayStepAt = goal, now + RandomFloat(0.8, 1.2)
+	end
+	wait.goal = wait.stayGoal
+	bot:Action_MoveToLocation(wait.stayGoal)
+	return true
+end
 -- Returns true when it gave the bot an order this think.
 local function GlyphWaitThink(bot, lane)
 	-- The Glyph covers every building of theirs: a wait starts only at a tower the bot is at (within 1200, the finish
@@ -4958,23 +5191,81 @@ local function GlyphWaitThink(bot, lane)
 		#(Fu.GetEnemiesNearLoc(towerLocation, 1200) or {}),
 		#(Fu.GetEnemiesNearLoc(bot:GetLocation(), 1600) or {})
 	)
+	local tier = PushRules.TowerTier(tower:GetUnitName()) or 1
+	-- #87 stay: both waves within GLYPH_STAY_WAVE_RADIUS of a tier 1, by summed HP (PushRules.GlyphWaveBigger), and
+	-- the centre of ours (the hold spot is behind it).
+	local waveRadius = PushRules.GLYPH_STAY_WAVE_RADIUS
+	local ours, theirs = { hp = 0, n = 0, x = 0, y = 0 }, { hp = 0, n = 0 }
 	local creeps = 0
 	for _, creep in ipairs(bot:GetNearbyLaneCreeps(1600, false) or {}) do
-		if Fu.IsValid(creep) and GetUnitToUnitDistance(creep, tower) <= reach then
-			creeps = creeps + 1
+		if Fu.IsValid(creep) then
+			local toTower = GetUnitToUnitDistance(creep, tower)
+			if toTower <= reach then
+				creeps = creeps + 1
+			end
+			if tier == 1 and toTower <= waveRadius then
+				local location = creep:GetLocation()
+				ours.hp, ours.n = ours.hp + creep:GetHealth(), ours.n + 1
+				ours.x, ours.y = ours.x + location.x, ours.y + location.y
+			end
 		end
 	end
-	local tier = PushRules.TowerTier(tower:GetUnitName()) or 1
-	local mode, why = PushRules.GlyphWait({
+	local hp = Fu.GetHP(bot)
+	-- The stay's reads that need this wait's history (a new wait, or one on another tower, has none yet).
+	local sameWait = wait ~= nil and wait.tower == tower and wait or nil
+	local stayHero, stayHeroDist, heroNear = nil, nil, false
+	local towerOnMe, hpLost = false, 0
+	if tier == 1 then
+		for _, creep in ipairs(bot:GetNearbyLaneCreeps(1600, true) or {}) do
+			if Fu.IsValid(creep) and GetUnitToUnitDistance(creep, tower) <= waveRadius then
+				theirs.hp, theirs.n = theirs.hp + creep:GetHealth(), theirs.n + 1
+			end
+		end
+		for _, enemy in ipairs(Fu.GetEnemiesNearLoc(bot:GetLocation(), PushRules.GLYPH_FIGHT_REACH) or {}) do
+			if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+				heroNear = true
+				if Fu.CanBeAttacked(enemy) and (stayHero == nil or Fu.GetHP(enemy) < Fu.GetHP(stayHero)) then
+					stayHero, stayHeroDist = enemy, GetUnitToUnitDistance(bot, enemy)
+				end
+			end
+		end
+		-- The tower on this bot for GLYPH_STAY_TOWER_SECONDS: the deflect (Usage.DeflectTowerAggro, which deflects
+		-- at a T1 this bot stays at) had its chance.
+		if sameWait ~= nil then
+			if tower:GetAttackTarget() == bot then
+				sameWait.towerOnSince = sameWait.towerOnSince or now
+			else
+				sameWait.towerOnSince = nil
+			end
+			-- Not while it fights a hero under the tower: the tower turns on a hero who hits a hero there, and that fight
+			-- already counted its shots (PushRules.GlyphStayFight's dieSeconds).
+			towerOnMe = sameWait.towerOnSince ~= nil
+				and now - sameWait.towerOnSince >= PushRules.GLYPH_STAY_TOWER_SECONDS
+				and sameWait.stayLastAct ~= "hero"
+			if sameWait.stayHp ~= nil then
+				hpLost = math.max(0, sameWait.stayHp - hp)
+			end
+		end
+	end
+	local waitInput = {
 		tier = tier,
-		hp = Fu.GetHP(bot),
+		hp = hp,
 		allies = allies,
 		enemies = enemies,
 		creeps = creeps,
-	})
+		waveBigger = tier == 1 and PushRules.GlyphWaveBigger(ours, theirs),
+		towerOnMe = towerOnMe,
+		heroNear = heroNear,
+		hpLost = hpLost,
+		stayOff = sameWait ~= nil and sameWait.stayOff == true,
+	}
+	local mode, why = PushRules.GlyphWait(waitInput)
 	-- #322: under a glyphed tier 1, an enemy hero in reach is fought when we outnumber them (PushRules.GlyphFight).
+	-- A staying bot has its own hero rule (PushRules.GlyphStayFight, in Push.GlyphStayThink).
 	local fightTarget, fightWhy = nil, "multishot"
-	if tier == 1 and mode ~= "back" then
+	if mode == "stay" then
+		fightWhy = "stay"
+	elseif tier == 1 and mode ~= "back" then
 		local targetDist = nil
 		for _, enemy in ipairs(Fu.GetEnemiesNearLoc(towerLocation, 1200) or {}) do
 			if Fu.IsValidHero(enemy) and not enemy:IsIllusion() and Fu.CanBeAttacked(enemy) then
@@ -5040,6 +5331,22 @@ local function GlyphWaitThink(bot, lane)
 	if not wait.regain and mode ~= "back" and now - wait.start >= 2 then
 		wait.holdMaxDist = math.max(wait.holdMaxDist, distance)
 	end
+	-- #87 stay: its start, and its end once (a wait that left the stay does not come back, PushRules.GlyphStayBlock).
+	wait.stayOurs = string.format("%d/%d", math.floor(ours.hp), ours.n)
+	wait.stayTheirs = string.format("%d/%d", math.floor(theirs.hp), theirs.n)
+	wait.staying = mode == "stay"
+	if mode == "stay" and wait.stayStart == nil then
+		wait.stayStart, wait.stayHp = now, hp
+		wait.stayActs = { hold = 0, creeps = 0, hero = 0, tower = 0 }
+		wait.staySwings = 0
+	elseif mode ~= "stay" and wait.stayStart ~= nil and not wait.stayOff then
+		wait.stayOff = true
+		local endWhy = why
+		if why == "tier1" then
+			endWhy = PushRules.GlyphStayBlock(waitInput) or why
+		end
+		Push.GlyphStayEnd(bot, wait, endWhy, hp)
+	end
 	if (mode ~= wait.mode or why ~= wait.why) and now >= (wait.logAt or -999) then
 		wait.mode, wait.why, wait.logAt = mode, why, now + 1
 		if not Fu.IsMeepoClone(bot) then
@@ -5047,7 +5354,7 @@ local function GlyphWaitThink(bot, lane)
 			pcall(
 				print,
 				string.format(
-					"[SHy-PUSH] t=%.0f %s glyph-wait lane=%s tower=%s tier=%d mode=%s why=%s left=%.1f src=%s allies=%d enemies=%d creeps=%d dist=%d reach=%d hp=%.2f fight=%s",
+					"[SHy-PUSH] t=%.0f %s glyph-wait lane=%s tower=%s tier=%d mode=%s why=%s left=%.1f src=%s allies=%d enemies=%d creeps=%d dist=%d reach=%d hp=%.2f fight=%s ours=%s theirs=%s",
 					now,
 					ShortHeroName(bot),
 					tostring(lane),
@@ -5063,10 +5370,27 @@ local function GlyphWaitThink(bot, lane)
 					math.floor(distance),
 					math.floor(reach),
 					Fu.GetHP(bot),
-					fightWhy
+					fightWhy,
+					wait.stayOurs,
+					wait.stayTheirs
 				)
 			)
 		end
+	end
+	-- #87: a staying bot attacks (a hero we outnumber, the enemy creeps, the tower) or re-positions behind our creeps;
+	-- none of the walk-out, the step-back or the edge below.
+	if mode == "stay" then
+		wait.exit = nil
+		return Push.GlyphStayThink(bot, wait, tower, {
+			now = now,
+			reach = reach,
+			hp = hp,
+			allies = allies,
+			enemies = enemies,
+			hero = stayHero,
+			heroDist = stayHeroDist,
+			ours = ours,
+		})
 	end
 	if fightTarget ~= nil then
 		wait.goal = nil

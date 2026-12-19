@@ -12769,7 +12769,13 @@ function Usage.DeflectTowerAggro()
 			-- still-on-me): the multishot hits 5 more targets, so moving its aggro to a creep does not take it off the
 			-- bot. Push mode walks out on its own. Outside push, Usage.LeaveGlyphedTower walks out (game 092: this
 			-- skip ran in attack mode and the heroes stayed). At most one line per 3s.
-			if tower:HasModifier("modifier_fountain_glyph") then
+			-- Not for a bot that stays at this glyphed tier 1 (#87, push.lua Push.GlyphStayThink): a T1 has no multishot,
+			-- so the deflect moves its shots to our creep, and the stay leaves only when it does not (1s).
+			local glyphStay = bot._glyphWait
+			if
+				tower:HasModifier("modifier_fountain_glyph")
+				and not (type(glyphStay) == "table" and glyphStay.staying == true and glyphStay.tower == tower)
+			then
 				if now - (bot._deaggroGlyphLogAt or -99) >= 3 then
 					bot._deaggroGlyphLogAt = now
 					pcall(

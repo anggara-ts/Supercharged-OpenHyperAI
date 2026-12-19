@@ -1584,7 +1584,21 @@ end
 -- to t1 glyph ... standing still under t1 ... i like how they dont attack creep under shield"; "agree to walk back and
 -- wait at the edge. but standing still is bad. enemy could easily land disables or setup team fight to standstill
 -- heroes"): game 078 t=508 Puck stood under Dire's mid T1 at 49% HP in mode=stay.
--- s: tier, hp, allies, enemies (heroes within 1200 of the tower), creeps (ours in its range). Returns mode, why.
+-- The tier 1 "stay" came back in another form (maintainer, live game 2026-12-19: "when enemy activated glyph, no need
+-- to leave t1 attack tower area if there are many ally creeps to tank tower attack ... but still consider the 3s enemy
+-- creep immunity"; "standing still is bad, but attacking glyphed creeps/t1 is okay i think, let's try"; "3 creeps is
+-- still to few, lets compare creep count with enemies'. if our wave is bigger we can stay. just make sure we don't
+-- ignore or run from enemy heroes if we outnumber them"):
+--   "stay"  - a tier 1 only (no multishot, so the tower shoots one target: our creeps), when our wave at the tower is
+--             bigger than theirs (PushRules.GlyphWaveBigger), HP 50%+, no more enemy heroes than ours, and the tower
+--             has not stayed on this bot (PushRules.GlyphStayBlock). The bot never stands still there: it attacks
+--             (PushRules.GlyphStayStep). Glyphed units are targetable but take no damage (game files:
+--             DOTA_Tooltip_modifier_fountain_glyph_Description "Impervious to damage"), so an attack on them is a
+--             swing that lands for real once the creeps' 3s end. Once a wait leaves "stay" it does not come back
+--             (s.stayOff), so the bots do not walk in and out under the tower.
+-- s: tier, hp, allies, enemies (heroes within 1200 of the tower), creeps (ours in its range), and for "stay": waveBigger
+-- (bool), towerOnMe (the tower has been on this bot for GLYPH_STAY_TOWER_SECONDS), heroNear (an enemy hero within
+-- GLYPH_FIGHT_REACH of the bot), hpLost (share of max HP lost since the stay started), stayOff. Returns mode, why.
 function PushRules.GlyphWait(s)
 	if (s.hp or 1) < 0.3 then
 		return "back", "low-hp"
@@ -1598,7 +1612,134 @@ function PushRules.GlyphWait(s)
 	if (s.creeps or 0) < 1 then
 		return "edge", "no-creeps"
 	end
+	if PushRules.GlyphStayBlock(s) == nil then
+		return "stay", "bigger-wave"
+	end
 	return "edge", "tier1"
+end
+
+-- Why a tier 1 Glyph wait may not "stay" (nil: it may). Checked in this order: "tier" (tier 2+), "off" (this wait
+-- left the stay already), "wave" (our wave is not bigger, or unknown), "low-hp" (under GLYPH_STAY_HP), "hp-lost"
+-- (GLYPH_STAY_HP_LOST or more of max HP lost since the stay started), "outnumbered" (more enemy heroes than ours),
+-- "tower-on-me" (the tower stayed on this bot: the deflect had its chance), "hero-near" (an enemy hero within
+-- GLYPH_FIGHT_REACH while we do not outnumber them). Choices from the plan, not game data.
+PushRules.GLYPH_STAY_HP = 0.5
+PushRules.GLYPH_STAY_HP_LOST = 0.25
+PushRules.GLYPH_STAY_TOWER_SECONDS = 1
+function PushRules.GlyphStayBlock(s)
+	if (s.tier or 1) >= 2 then
+		return "tier"
+	end
+	if s.stayOff then
+		return "off"
+	end
+	if s.waveBigger ~= true then
+		return "wave"
+	end
+	if (s.hp or 1) < PushRules.GLYPH_STAY_HP then
+		return "low-hp"
+	end
+	if (s.hpLost or 0) >= PushRules.GLYPH_STAY_HP_LOST then
+		return "hp-lost"
+	end
+	if (s.enemies or 0) > (s.allies or 0) then
+		return "outnumbered"
+	end
+	if s.towerOnMe then
+		return "tower-on-me"
+	end
+	if s.heroNear and (s.allies or 0) <= (s.enemies or 0) then
+		return "hero-near"
+	end
+	return nil
+end
+
+-- Is our wave at the tower bigger than theirs? ours, theirs: { hp = summed health, n = count } of the lane creeps
+-- within GLYPH_STAY_WAVE_RADIUS of the tower (a siege creep counts by its HP). Bigger HP wins; equal HP: more creeps.
+-- No creep of ours: false.
+PushRules.GLYPH_STAY_WAVE_RADIUS = 900
+function PushRules.GlyphWaveBigger(ours, theirs)
+	local ourHp, ourCount = (ours or {}).hp or 0, (ours or {}).n or 0
+	local theirHp, theirCount = (theirs or {}).hp or 0, (theirs or {}).n or 0
+	if ourCount < 1 or ourHp <= 0 then
+		return false
+	end
+	if ourHp ~= theirHp then
+		return ourHp > theirHp
+	end
+	return ourCount > theirCount
+end
+
+-- An enemy hero while staying at a glyphed tier 1 (maintainer: "don't ignore or run from enemy heroes if we outnumber
+-- them"). Heroes are not covered by the Glyph. Replaces GlyphFight's allies >= enemies + 2 for this mode: when we
+-- outnumber them (allies > enemies), the hero is fought unless the tower and their heroes kill this bot first.
+-- s: hp, allies, enemies, targetDist (nil: no hero), underTower (the bot or the hero inside the tower's reach: the
+-- tower turns on a hero who hits a hero under it), killSeconds (our heroes' time to kill it), dieSeconds (this bot's
+-- time to die to the tower and their heroes). Unknown times: fight only with two heroes more (the old rule).
+-- Returns fight (bool), why.
+function PushRules.GlyphStayFight(s)
+	if s.targetDist == nil then
+		return false, "no-hero"
+	end
+	if (s.hp or 1) < PushRules.GLYPH_STAY_HP then
+		return false, "low-hp"
+	end
+	if (s.allies or 0) <= (s.enemies or 0) then
+		return false, "not-outnumbering"
+	end
+	if s.targetDist > PushRules.GLYPH_FIGHT_REACH then
+		return false, "far"
+	end
+	if not s.underTower then
+		return true, "outnumber"
+	end
+	if type(s.killSeconds) == "number" and type(s.dieSeconds) == "number" then
+		if s.killSeconds < s.dieSeconds then
+			return true, "kills-first"
+		end
+		return false, "dies-first"
+	end
+	if (s.allies or 0) >= (s.enemies or 0) + 2 then
+		return true, "outnumber-unknown"
+	end
+	return false, "unknown"
+end
+
+-- What a staying bot does this think (never stands still). s: fight (an enemy hero to fight, GlyphStayFight),
+-- creep (an enemy lane creep to attack: during the creeps' 3s too, they are targetable, the first hit that does damage
+-- lands as it ends), secs (seconds since the Glyph went up: GLYPH_STRUCTURE_SECONDS - its time left), tower (the
+-- tower can be attacked). Returns "hero", "creeps", "tower" (from GLYPH_STRUCTURE_SECONDS) or "hold" (a short
+-- re-position behind our creeps, PushRules.GlyphStayHoldPoint).
+function PushRules.GlyphStayStep(s)
+	if s.fight then
+		return "hero"
+	end
+	if s.creep then
+		return "creeps"
+	end
+	if s.tower and (s.secs or 0) >= PushRules.GLYPH_STRUCTURE_SECONDS then
+		return "tower"
+	end
+	return "hold"
+end
+
+-- A hold spot behind our creep line: from the centre of our creeps (cx, cy) `back` further along (bx, by) (the unit
+-- vector tower -> our side), and `lat` to the side (signed). Never closer to the tower (tx, ty) than that centre:
+-- if it would be, it is moved out along the tower -> spot line to the centre's distance + back. Returns x, y.
+function PushRules.GlyphStayHoldPoint(tx, ty, cx, cy, bx, by, back, lat)
+	local x = cx + bx * back - by * lat
+	local y = cy + by * back + bx * lat
+	local centre = math.sqrt((cx - tx) ^ 2 + (cy - ty) ^ 2)
+	local dx, dy = x - tx, y - ty
+	local dist = math.sqrt(dx * dx + dy * dy)
+	local want = centre + back
+	if dist < want then
+		if dist < 1 then
+			dx, dy, dist = bx, by, 1
+		end
+		x, y = tx + dx / dist * want, ty + dy / dist * want
+	end
+	return x, y
 end
 
 -- A hero under a glyphed tier 1 (#322, game 097 11:32, maintainer: "radiant team should have ganked lanaya instead

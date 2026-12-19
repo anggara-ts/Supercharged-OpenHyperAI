@@ -163,6 +163,120 @@ T.test("push: a glyphed enemy tower keeps the bot at it (glyph-wait), the end pr
 	T.ok(printed("moves=2 backs=0 spread=-1"), "glyph-end counts the moves (out of range, one side-step), no ally")
 end)
 
+-- #87 (maintainer, live game 2026-12-19): at a glyphed T1 with our wave bigger than theirs the bot stays and attacks
+-- (glyphed creeps are targetable, they only take no damage), and re-positions behind our creeps with nothing to hit.
+T.test("push: a glyphed T1 with our bigger wave: the bot stays, attacks, re-positions (glyph-stay)", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich" })
+	T.stub.time = 1300
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local bot = GetBot()
+	bot._level = 20
+	local enemyTeam = GetOpposingTeam()
+	local ourTeam = T.stub.teams[GetTeam()]
+	for i = 1, #ourTeam do
+		if ourTeam[i] ~= bot then
+			ourTeam[i]._loc = Vector(-6000, -6000, 0)
+		end
+	end
+	for _, enemy in ipairs(T.stub.teams[enemyTeam]) do
+		enemy._loc = Vector(-6000, 6000, 0)
+	end
+	bot._loc = Vector(6000, -2800, 0)
+	local towerName = enemyTeam == TEAM_DIRE and "npc_dota_badguys_tower1_bot" or "npc_dota_goodguys_tower1_bot"
+	local tower = T.stub.newUnit({ name = towerName, team = enemyTeam, loc = Vector(6100, -2200, 0), hero = false })
+	local glyphed = true
+	local function glyph(_, name)
+		return glyphed and name == "modifier_fountain_glyph"
+	end
+	tower.HasModifier = glyph
+	-- 5s of the Glyph left (2s in: the creeps' immunity is still on, the tower's 7s are not over).
+	tower.GetModifierRemainingDuration = function()
+		return glyphed and 5 or 0
+	end
+	tower.IsTower = function()
+		return true
+	end
+	tower.GetAttackRange = function()
+		return 700
+	end
+	tower.IsBuilding = function()
+		return true
+	end
+	-- Three of ours under the tower (1650 HP) against one of theirs (300 HP, glyphed).
+	local ours = {}
+	for i, at in ipairs({ { 6050, -2550 }, { 6000, -2500 }, { 6150, -2600 } }) do
+		ours[i] = T.stub.newUnit({
+			name = "npc_dota_creep_melee",
+			team = GetTeam(),
+			loc = Vector(at[1], at[2], 0),
+			hero = false,
+			maxHp = 550,
+		})
+	end
+	local theirCreep = T.stub.newUnit({
+		name = "npc_dota_creep_melee",
+		team = enemyTeam,
+		loc = Vector(6100, -2350, 0),
+		hero = false,
+		maxHp = 550,
+		hp = 300,
+	})
+	theirCreep.HasModifier = glyph
+	local theirs = { theirCreep }
+	bot.GetNearbyTowers = function(_, _, enemy)
+		return enemy and { tower } or {}
+	end
+	bot.GetNearbyLaneCreeps = function(_, _, enemy)
+		return enemy and theirs or ours
+	end
+	local moved, attacked = nil, nil
+	bot.Action_MoveToLocation = function(_, location)
+		moved = location
+	end
+	bot.Action_AttackUnit = function(_, unit)
+		attacked = unit
+	end
+	local function printed(pattern)
+		for _, line in ipairs(T.stub.printed) do
+			if string.find(tostring(line), pattern, 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+	local ok, err = pcall(function()
+		Push.PushThink(bot, 3)
+	end)
+	T.ok(ok, tostring(err))
+	T.ok(bot._glyphWait ~= nil and bot._glyphWait.staying == true, "bigger wave at a T1: stay")
+	T.ok(printed("mode=stay why=bigger-wave"), "glyph-wait mode=stay line")
+	T.ok(attacked == theirCreep, "the glyphed enemy creep is attacked (targetable, no damage)")
+	T.ok(printed("glyph-stay-step act=creeps"), "glyph-stay-step act=creeps line")
+	T.ok(printed("immune=yes"), "the creep still had the Glyph")
+	-- Their creep gone: nothing to hit, a move behind our creeps, not a stand-still.
+	theirs = {}
+	attacked, moved = nil, nil
+	T.stub.time = 1301.5
+	ok, err = pcall(function()
+		Push.PushThink(bot, 3)
+	end)
+	T.ok(ok, tostring(err))
+	T.ok(attacked == nil and moved ~= nil, "nothing to hit: a move order")
+	local fromTower = moved ~= nil and math.sqrt((moved.x - 6100) ^ 2 + (moved.y + 2200) ^ 2) or 0
+	-- Our creeps' centre is about 350 from the tower; the spot is 150+ behind it.
+	T.ok(fromTower >= 480, "the hold spot is behind our creeps: " .. fromTower)
+	-- The Glyph ends: the wait and the stay end.
+	glyphed = false
+	T.stub.time = 1303
+	ok, err = pcall(function()
+		Push.GetPushDesire(bot, 3)
+	end)
+	T.ok(ok, tostring(err))
+	T.ok(bot._glyphWait == nil, "episode closed")
+	T.ok(printed("glyph-stay-end why=glyph-ended"), "glyph-stay-end line")
+	T.ok(printed("glyph-end why=ended lane=3"), "glyph-end line")
+end)
+
 T.test("push: a lone bot walks to this lane's push group instead of dropping (alone-join, game 085 35:17)", function()
 	T.stub.reset({ hero = "npc_dota_hero_lich" })
 	T.stub.time = 1800

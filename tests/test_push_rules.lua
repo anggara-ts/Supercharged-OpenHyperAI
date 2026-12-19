@@ -624,12 +624,12 @@ T.test("finish hold: a Glyph pauses it instead of dropping it (game 074 t=1308-1
 	T.eq(select(2, R.FinishHold(s)), "glyph", "seen and Glyphed: kept")
 end)
 
-T.test("glyph wait: edge at every tier (game 078: no stay under a T1), back when outnumbered or low", function()
+T.test("glyph wait: edge at every tier without a bigger wave (game 078), back when outnumbered or low", function()
 	local R = rules()
 	-- Game 074's case: a glyphed T1, our creeps under it, 3 of ours and no enemy hero. Game 078 (maintainer): wait at
-	-- the edge, not under the tower.
+	-- the edge, not under the tower. #87: a stay needs our wave bigger than theirs (waveBigger), not given here.
 	local s = { tier = 1, hp = 1, allies = 3, enemies = 0, creeps = 3 }
-	T.eq(pair(R.GlyphWait(s)), "edge/tier1", "T1 with creeps: edge, no stay")
+	T.eq(pair(R.GlyphWait(s)), "edge/tier1", "T1 with creeps, waves not compared: edge")
 	s.creeps = 0
 	T.eq(pair(R.GlyphWait(s)), "edge/no-creeps", "T1 without creeps: just outside its range")
 	s.creeps, s.tier = 3, 2
@@ -657,6 +657,95 @@ T.test("glyph fight: a hero under a glyphed T1 is taken when we outnumber them",
 	T.eq(pair(R.GlyphFight(s)), "false/far", "too far")
 	s.targetDist = nil
 	T.eq(pair(R.GlyphFight(s)), "false/no-hero", "no hero")
+end)
+
+-- #87 (maintainer, live game 2026-12-19): "3 creeps is still to few, lets compare creep count with enemies'. if our
+-- wave is bigger we can stay".
+T.test("glyph stay: our wave against theirs, by summed HP, count on a tie", function()
+	local R = rules()
+	T.eq(R.GlyphWaveBigger({ hp = 2400, n = 5 }, { hp = 1800, n = 4 }), true, "more HP: bigger")
+	T.eq(R.GlyphWaveBigger({ hp = 1200, n = 3 }, { hp = 1800, n = 2 }), false, "more creeps, less HP: not bigger")
+	-- A siege creep counts by its HP: one catapult and two melee against four melee.
+	T.eq(R.GlyphWaveBigger({ hp = 935 + 2 * 550, n = 3 }, { hp = 4 * 480, n = 4 }), true, "siege counts by its HP")
+	T.eq(R.GlyphWaveBigger({ hp = 1000, n = 3 }, { hp = 1000, n = 2 }), true, "equal HP: more creeps")
+	T.eq(R.GlyphWaveBigger({ hp = 1000, n = 2 }, { hp = 1000, n = 2 }), false, "equal: not bigger")
+	T.eq(R.GlyphWaveBigger({ hp = 0, n = 0 }, { hp = 0, n = 0 }), false, "no creeps of ours")
+	T.eq(R.GlyphWaveBigger({ hp = 300, n = 1 }, nil), true, "theirs gone")
+end)
+
+T.test("glyph stay: only a T1 with a bigger wave, HP 50%+, not outnumbered, tower not on us", function()
+	local R = rules()
+	local s = { tier = 1, hp = 0.9, allies = 2, enemies = 1, creeps = 3, waveBigger = true }
+	T.eq(pair(R.GlyphWait(s)), "stay/bigger-wave", "T1, bigger wave")
+	s.tier = 2
+	T.eq(pair(R.GlyphWait(s)), "edge/multishot", "T2: the multishot, never a stay")
+	s.tier, s.waveBigger = 1, false
+	T.eq(pair(R.GlyphWait(s)), "edge/tier1", "their wave is as big")
+	T.eq(R.GlyphStayBlock(s), "wave", "block why: wave")
+	s.waveBigger, s.hp = true, 0.45
+	T.eq(pair(R.GlyphWait(s)), "edge/tier1", "under 50% HP")
+	T.eq(R.GlyphStayBlock(s), "low-hp", "block why: low-hp")
+	s.hp, s.hpLost = 0.9, 0.25
+	T.eq(R.GlyphStayBlock(s), "hp-lost", "a quarter of max HP lost in the stay")
+	s.hpLost, s.towerOnMe = 0.1, true
+	T.eq(R.GlyphStayBlock(s), "tower-on-me", "the tower stayed on us")
+	s.towerOnMe, s.heroNear = false, true
+	T.eq(R.GlyphStayBlock(s), nil, "a hero near while we outnumber them: stay (and fight)")
+	s.allies = 1
+	T.eq(R.GlyphStayBlock(s), "hero-near", "a hero near at even numbers: no stay")
+	s.allies, s.heroNear, s.stayOff = 2, false, true
+	T.eq(R.GlyphStayBlock(s), "off", "a wait that left the stay does not come back")
+	s.stayOff, s.creeps = false, 0
+	T.eq(pair(R.GlyphWait(s)), "edge/no-creeps", "none of ours in the tower's range")
+	s.creeps, s.enemies = 3, 3
+	T.eq(pair(R.GlyphWait(s)), "back/outnumbered", "outnumbered: back, as before")
+end)
+
+T.test("glyph stay: a hero is fought when we outnumber them and kill it before the tower kills us", function()
+	local R = rules()
+	local s = { hp = 0.8, allies = 3, enemies = 2, targetDist = 500, underTower = false }
+	T.eq(pair(R.GlyphStayFight(s)), "true/outnumber", "3 against 2, outside the tower's reach")
+	s.underTower, s.killSeconds, s.dieSeconds = true, 2.5, 6
+	T.eq(pair(R.GlyphStayFight(s)), "true/kills-first", "under the tower, we kill first")
+	s.killSeconds = 8
+	T.eq(pair(R.GlyphStayFight(s)), "false/dies-first", "under the tower, it kills us first")
+	s.killSeconds, s.dieSeconds = nil, nil
+	T.eq(pair(R.GlyphStayFight(s)), "false/unknown", "unknown times, one more hero only")
+	s.allies = 4
+	T.eq(pair(R.GlyphStayFight(s)), "true/outnumber-unknown", "unknown times, two more heroes")
+	s.allies = 2
+	T.eq(pair(R.GlyphStayFight(s)), "false/not-outnumbering", "even numbers")
+	s.allies, s.hp = 3, 0.4
+	T.eq(pair(R.GlyphStayFight(s)), "false/low-hp", "low HP")
+	s.hp, s.targetDist = 0.8, 1000
+	T.eq(pair(R.GlyphStayFight(s)), "false/far", "too far")
+	s.targetDist = nil
+	T.eq(pair(R.GlyphStayFight(s)), "false/no-hero", "no hero")
+end)
+
+T.test("glyph stay: each think attacks something, else re-positions; never stands still", function()
+	local R = rules()
+	T.eq(R.GlyphStayStep({ fight = true, creep = true, secs = 1, tower = true }), "hero", "a hero we fight first")
+	-- Glyphed creeps are targetable (no damage for 3s): attacked from the start.
+	T.eq(R.GlyphStayStep({ creep = true, secs = 0.5, tower = true }), "creeps", "0-3s: the creeps")
+	T.eq(R.GlyphStayStep({ creep = true, secs = 4, tower = true }), "creeps", "3-7s: the creeps")
+	T.eq(R.GlyphStayStep({ creep = false, secs = 4, tower = true }), "hold", "3-7s, no creep: re-position")
+	T.eq(R.GlyphStayStep({ creep = false, secs = 7, tower = true }), "tower", "from 7s: the tower")
+	T.eq(R.GlyphStayStep({ creep = false, secs = 7, tower = false }), "hold", "a tower it can't attack: re-position")
+end)
+
+T.test("glyph stay: the hold spot is behind our creeps, never closer to the tower", function()
+	local R = rules()
+	-- Tower at the origin, our side straight down (b = 0,-1), our creeps' centre at (0, -500).
+	local x, y = R.GlyphStayHoldPoint(0, 0, 0, -500, 0, -1, 200, 0)
+	T.near(x, 0, 1e-6, "straight behind: x")
+	T.near(y, -700, 1e-6, "straight behind: y")
+	x, y = R.GlyphStayHoldPoint(0, 0, 0, -500, 0, -1, 200, 150)
+	T.ok(math.sqrt(x * x + y * y) >= 700 - 1e-6, "to the side: still centre + back from the tower")
+	T.ok(math.abs(x) > 100, "to the side: moved sideways")
+	-- A centre on the tower's far side of the axis: pulled out to centre + back from the tower.
+	x, y = R.GlyphStayHoldPoint(0, 0, 0, 300, 0, -1, 200, 0)
+	T.near(math.sqrt(x * x + y * y), 500, 1e-6, "past the tower: out to centre + back")
 end)
 
 T.test("glyph wait: edge point stays on the arc toward our fountain", function()
