@@ -452,3 +452,63 @@ T.test("lone wave: a lone support leaves a big wave to the next building (#294, 
 	T.eq(R.LoneWaveBackOff(9, 1, false, 0.9), false, "a healthy core stays")
 	T.eq(R.LoneWaveBackOff(9, 1, false, 0.4), true, "a hurt core steps back")
 end)
+
+T.test("group defend TP: four held bots no longer wait for each other (#303, live game 122 14:51)", function()
+	local R = rules()
+	-- Dire bottom T2 at 6400,384, four bots ~7400 away, each held with allies=0. Player IDs 11..14 (not 1..5).
+	local spot = { x = 6400, y = 384 }
+	local notes = {}
+	local function think(id, now, there, teleporting)
+		notes[id] = { x = spot.x, y = spot.y, at = now }
+		return R.DefendTpGroup(notes, id, spot, now, there or {}, teleporting or {})
+	end
+	-- Frame 1, in think order: the first two see too few others, the third sees two.
+	T.eq((think(11, 891.0)), false, "first alone")
+	T.eq((think(12, 891.0)), false, "second sees one")
+	local release, why, others, noted = think(13, 891.0)
+	T.eq(release, true, "third sees two noted")
+	T.eq(why, "group")
+	T.eq(others, 2)
+	T.eq(noted, 2)
+	T.eq((think(14, 891.0)), true, "fourth")
+	-- Frame 2 (0.3s on): the first two release too.
+	T.eq((think(11, 891.3)), true, "first on the next think")
+	T.eq((think(12, 891.3)), true, "second on the next think")
+	-- 11 is now teleporting and still has its note: one player, counted once.
+	local _, _, others2 = R.DefendTpGroup(notes, 12, spot, 891.6, {}, { 11 })
+	T.eq(others2, 3, "11, 13 and 14 once each")
+	-- Its note is gone after the window, the TP still counts: the others stay released.
+	notes[11] = nil
+	notes[13] = { x = spot.x, y = spot.y, at = 892.0 }
+	T.eq((R.DefendTpGroup(notes, 12, spot, 892.1, {}, { 11 })), true, "stays released once 11 moved to teleporting")
+end)
+
+T.test("group defend TP: game 037's no lone TP into 3+ still holds", function()
+	local R = rules()
+	local spot = { x = -1234, y = -1232 }
+	-- Dark Willow alone against 5 at mid (game 122 t=881): held.
+	local release, why, others = R.DefendTpGroup({ [11] = { x = spot.x, y = spot.y, at = 881 } }, 11, spot, 881, {}, {})
+	T.eq(release, false, "alone")
+	T.eq(why, nil)
+	T.eq(others, 0)
+	-- One other: still held (3 go in together).
+	local two = { [11] = { x = spot.x, y = spot.y, at = 881 }, [12] = { x = spot.x, y = spot.y, at = 881 } }
+	T.eq((R.DefendTpGroup(two, 11, spot, 881, {}, {})), false, "two")
+	-- Lone Druid and his Spirit Bear share a player ID: one player, not two.
+	T.eq((R.DefendTpGroup(two, 11, spot, 881, { 12 }, { 12 })), false, "the bear and Lone Druid count once")
+	-- An old note (over 1.5s) or a note for another tower does not count.
+	local stale = {
+		[12] = { x = spot.x, y = spot.y, at = 879 },
+		[13] = { x = spot.x + 3000, y = spot.y, at = 881 },
+	}
+	T.eq((R.DefendTpGroup(stale, 11, spot, 881, {}, { 14 })), false, "stale and far notes")
+	-- The game 037 rule itself: two allies there or teleporting there, no notes needed.
+	local r1, w1 = R.DefendTpGroup({}, 11, spot, 881, { 12 }, { 13 })
+	T.eq(r1, true)
+	T.eq(w1, "there")
+	-- A note within the radius counts.
+	local near = { [12] = { x = spot.x + 600, y = spot.y + 600, at = 880 } }
+	local r2, w2 = R.DefendTpGroup(near, 11, spot, 881, { 13 }, {})
+	T.eq(r2, true, "one there plus one noted nearby")
+	T.eq(w2, "group")
+end)

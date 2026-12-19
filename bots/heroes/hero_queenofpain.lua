@@ -279,7 +279,7 @@ function X.ConsiderQ()
 			and Fu.IsInRange(botTarget, bot, castRange)
 			and Fu.CanBeAttacked(botTarget)
 			and isAttacking
-			and not botTarget:HasModifier("modifier_roshan_spell_block")
+			and not Fu.IsSpellBlockUp(botTarget)
 		then
 			return BOT_ACTION_DESIRE_HIGH, botTarget, ""
 		end
