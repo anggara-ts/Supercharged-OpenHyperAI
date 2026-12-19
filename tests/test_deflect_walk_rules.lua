@@ -130,6 +130,16 @@ local function walkSetup(botX, botY)
 	function tower:GetAttackTarget()
 		return bot
 	end
+	-- A lane tower's 700 attack range (npc_units.txt, 7.42) and no hull radii: reach 700, exit 950.
+	function tower:GetAttackRange()
+		return 700
+	end
+	function tower:GetBoundingRadius()
+		return 0
+	end
+	function bot:GetBoundingRadius()
+		return 0
+	end
 	local orders = {}
 	function bot:Action_MoveToLocation(loc)
 		orders[#orders + 1] = { kind = "path", x = loc.x, y = loc.y }
@@ -158,7 +168,7 @@ T.test("deflect walk smoke: a back-off walks the lane with a pathed move, and th
 	T.eq(Usage.BackOffTower(tower, "no-creep"), "walk", "the walk-out starts")
 	local last = orders[#orders]
 	T.ok(last ~= nil and last.kind == "path", "a pathed move")
-	-- Reach 700 on the stub (no bounding radii), exit 950: the first lane step past it toward the Dire end, -800,3000.
+	-- Reach 700, exit 950: the first lane step past it toward the Dire end, -800,3000.
 	T.ok(last ~= nil and math.abs(last.x - -800) < 1 and math.abs(last.y - 3000) < 1, "the lane point toward our base")
 	T.eq(countPrinted("tower-deflect-walk dist="), 1, "one walk line")
 	T.eq(countPrinted("goal=lane goalAt="), 1, "goal kind and spot on the walk line")
