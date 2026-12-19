@@ -12,7 +12,10 @@ local BlastRules = require(GetScriptDirectory() .. "/lib/systems/techies_blast_r
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
-local tTalentTreeList = { ["t25"] = { 10, 0 }, ["t20"] = { 10, 0 }, ["t15"] = { 0, 10 }, ["t10"] = { 10, 0 } }
+-- Level 10: +1 Proximity Mines max charges (3 -> 4, special_bonus_unique_techies_6, game files) over +150 mana
+-- (maintainer, live game 5282e6b: "game changing ... improve techies combo"). { left, right }: the first number is the
+-- talent listed second in the hero KV (the log of that game: t10 { 10, 0 } learned special_bonus_mp_150).
+local tTalentTreeList = { ["t25"] = { 10, 0 }, ["t20"] = { 10, 0 }, ["t15"] = { 0, 10 }, ["t10"] = { 0, 10 } }
 -- 1 Sticky Bomb, 2 Reactive Tazer, 3 Blast Off, 6 Proximity Mines (ultimate). Entries skip
 -- talent levels (talent picks are unchanged); ultimate points stay at levels 6, 12 and 17.
 -- One point in each at levels 1-3, then Sticky Bomb maxed first (level 7), Blast Off next
