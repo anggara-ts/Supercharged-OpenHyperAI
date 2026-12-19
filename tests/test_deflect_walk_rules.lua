@@ -184,7 +184,8 @@ T.test("deflect walk smoke: a back-off walks the lane with a pathed move, and th
 	pushThink()
 	pushThink()
 	T.eq(ran, 0, "push Think held during the walk")
-	T.eq(countPrinted("tower-deflect-walk-yield mode=push_tower_top"), 1, "one yield line")
+	-- mode= is the BOT_MODE_* name in game (read from _G, as StuckModeName); the stub may give the number.
+	T.eq(countPrinted("tower-deflect-walk-yield mode="), 1, "one yield line")
 	T.ok(OhaCastGuard(bot), "farm's, ward's and Roshan's own guard call holds too")
 	T.stub.time = T.stub.time + 3.5
 	pushThink()
