@@ -924,7 +924,7 @@ T.test("lone pick (game 212 fix): Roshan drops the pick only for a free bot; ret
 		{ t = 1936, best = "techies" },
 		{ t = 1937, best = "largo" },
 	}
-	local pick, pickedAt, lastRead, changes = nil, nil, nil, 0
+	local pick, pickedAt, lastRead, changes, changedAt = nil, nil, nil, 0, nil
 	for _, r in ipairs(reads) do
 		local chosen = r.best
 		if pick ~= nil and pick ~= chosen then
@@ -943,14 +943,17 @@ T.test("lone pick (game 212 fix): Roshan drops the pick only for a free bot; ret
 		end
 		if chosen ~= pick then
 			if pick ~= nil then
-				changes = changes + 1
+				changes, changedAt = changes + 1, r.t
 			end
 			pick, pickedAt = chosen, r.t
 		end
 		lastRead = r.t
 	end
-	T.eq(changes, 0, "techies stays through 1937 (under LONE_MIN)")
-	T.eq(pick, "techies")
+	-- Four changes in 9s before; now one, at t=1937, once techies' LONE_MIN is over.
+	T.eq(changes, 1, "one change")
+	T.eq(changedAt, 1937)
+	T.ok(changedAt - 1928 >= R.LONE_MIN, "not before LONE_MIN")
+	T.eq(pick, "largo")
 end)
 
 T.test("lone pick (game 212 fix): a TP counts only where it is cast, and an unused one stops counting", function()
