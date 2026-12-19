@@ -231,6 +231,26 @@ T.test("largo: a dispel lick never drags a fighting ally out of its range", func
 	T.ok(R.DispelPullOk(true, nil, 150, 375, false), "no target")
 end)
 
+T.test("largo: a dispel lick does not pull a running or exposed ally toward the enemy", function()
+	local R = load()
+	-- Game 206 61:23: Puck fleeing ahead of Largo, the enemies behind Largo: the pull takes it 375 closer.
+	T.eq(select(2, R.DispelDirectionOk(true, false, 900, 525)), "pull-toward-enemy", "retreating, pulled back")
+	T.eq(select(2, R.DispelDirectionOk(false, true, 500, 300)), "pull-toward-enemy", "enemy nearer to the ally")
+	T.ok(R.DispelDirectionOk(true, false, 500, 500), "retreating, no closer")
+	T.ok(R.DispelDirectionOk(true, true, 400, 700), "retreating, pulled away from the enemy")
+	T.ok(R.DispelDirectionOk(false, false, 500, 300), "fighting next to Largo: the pull direction does not matter")
+	T.ok(R.DispelDirectionOk(true, false, math.huge, math.huge), "no enemy hero near, no fountain distances")
+	-- No enemy hero in sight (the 61:23 Puck): a retreating ally is not pulled away from our fountain.
+	T.eq(
+		select(2, R.DispelDirectionOk(true, false, math.huge, math.huge, 5000, 5375)),
+		"pull-from-home",
+		"retreating, none seen, pulled away from home"
+	)
+	T.ok(R.DispelDirectionOk(true, false, math.huge, math.huge, 5000, 4700), "retreating, none seen, pulled home")
+	T.ok(R.DispelDirectionOk(false, false, math.huge, math.huge, 5000, 5375), "not retreating: home does not matter")
+	T.ok(R.DispelDirectionOk(true, false, 900, 1100, 5000, 5375), "an enemy seen: the enemy gap decides")
+end)
+
 T.test("largo: Croak of Genius on himself or an ally", function()
 	local R = load()
 	local function pick(o)

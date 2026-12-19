@@ -390,9 +390,9 @@ local function NearestEnemyGap(location, enemies)
 	return gap
 end
 
--- A save lick only on a bot ally, with no enemy hero near Largo, and when the pull (pull_distance_ally toward Largo)
--- takes the ally farther from the nearest enemy hero (LargoRules.SaveLickOk, game 081 35:07). Logs the verdict.
-function X.SaveLickSafe(allyHero, pullDistanceAlly, enemiesNearAlly)
+-- The nearest enemy hero's distance (from the given list) to the ally now and to the spot a lick pulls it to
+-- (pull_distance_ally toward Largo, at most up to Largo), math.huge when there is none, and that spot.
+function X.PullGaps(allyHero, pullDistanceAlly, enemies)
 	local allyLocation = allyHero:GetLocation()
 	local distToMe = GetUnitToUnitDistance(allyHero, bot)
 	local pulledLocation = allyLocation
@@ -400,9 +400,27 @@ function X.SaveLickSafe(allyHero, pullDistanceAlly, enemiesNearAlly)
 		pulledLocation =
 			Fu.GetXUnitsTowardsLocation2(allyLocation, bot:GetLocation(), math.min(pullDistanceAlly, distToMe))
 	end
+	return NearestEnemyGap(allyLocation, enemies), NearestEnemyGap(pulledLocation, enemies), pulledLocation
+end
+
+-- Whether one of the given enemy heroes is nearer to the ally than to Largo.
+function X.EnemyNearerToAlly(allyHero, enemies)
+	for _, enemyHero in pairs(enemies) do
+		if
+			Fu.IsValidHero(enemyHero)
+			and GetUnitToUnitDistance(enemyHero, allyHero) < GetUnitToUnitDistance(enemyHero, bot)
+		then
+			return true
+		end
+	end
+	return false
+end
+
+-- A save lick only on a bot ally, with no enemy hero near Largo, and when the pull (pull_distance_ally toward Largo)
+-- takes the ally farther from the nearest enemy hero (LargoRules.SaveLickOk, game 081 35:07). Logs the verdict.
+function X.SaveLickSafe(allyHero, pullDistanceAlly, enemiesNearAlly)
 	local enemiesNearMe = #Fu.GetEnemiesNearLoc(bot:GetLocation(), LargoRules.SAVE_ENEMY_RADIUS)
-	local allyGap = NearestEnemyGap(allyLocation, enemiesNearAlly)
-	local pulledGap = NearestEnemyGap(pulledLocation, enemiesNearAlly)
+	local allyGap, pulledGap = X.PullGaps(allyHero, pullDistanceAlly, enemiesNearAlly)
 	local isHuman = Fu.IsHumanPlayer(allyHero)
 	local ok, why = LargoRules.SaveLickOk(isHuman, enemiesNearMe, allyGap, pulledGap)
 	-- human= / enemiesNearMe= / allyGap= / pulledGap=: the save is a bot ally pulled away from the enemy.
@@ -498,8 +516,44 @@ function X.ConsiderCatchLick(onceShown)
 			and allyHero:WasRecentlyDamagedByAnyHero(2.0)
 		then
 			local allyIsGoingOnSomeone = Fu.IsGoingOnSomeone(allyHero)
-			local debuff = X.AllyDispelModifier(allyHero, allyIsGoingOnSomeone, Fu.IsRetreating(allyHero))
+			local allyIsRetreating = Fu.IsRetreating(allyHero)
+			local debuff = X.AllyDispelModifier(allyHero, allyIsGoingOnSomeone, allyIsRetreating)
+			-- No dispel that pulls a running ally, or one with an enemy hero nearer to it than to Largo, back toward
+			-- the nearest enemy hero (#198, game 206 61:23: Puck at 15% fleeing ahead of Largo, licked back).
+			local directionOk = true
 			if debuff ~= nil then
+				local enemiesNearAlly = Fu.GetEnemiesNearLoc(allyHero:GetLocation(), LargoRules.DISPEL_ENEMY_RADIUS)
+				local allyGap, pulledGap, pulledLocation = X.PullGaps(allyHero, pullDistanceAlly, enemiesNearAlly)
+				local fountain = Fu.GetTeamFountain()
+				local homeDist = GetUnitToLocationDistance(allyHero, fountain)
+				local pulledHomeDist = Fu.GetLocationToLocationDistance(pulledLocation, fountain)
+				local directionWhy
+				directionOk, directionWhy = LargoRules.DispelDirectionOk(
+					allyIsRetreating,
+					X.EnemyNearerToAlly(allyHero, enemiesNearAlly),
+					allyGap,
+					pulledGap,
+					homeDist,
+					pulledHomeDist
+				)
+				if not directionOk then
+					-- allyGap= / pulledGap=: the nearest enemy hero to the ally now and after the pull (9999: none);
+					-- home= / pulledHome=: its distance to our fountain now and after the pull.
+					LogLargo(
+						"lick-hold-pull",
+						5,
+						"lick-hold ally=%s debuff=%s why=%s allyGap=%d pulledGap=%d home=%d pulledHome=%d",
+						ShortName(allyHero),
+						debuff,
+						directionWhy,
+						math.min(9999, allyGap),
+						math.min(9999, pulledGap),
+						homeDist,
+						pulledHomeDist
+					)
+				end
+			end
+			if debuff ~= nil and directionOk then
 				-- No dispel that drags an ally fighting in range of its target out of that range (#198).
 				local allyTarget = Fu.GetProperTarget(allyHero)
 				local distToTarget = Fu.IsValidHero(allyTarget) and GetUnitToUnitDistance(allyHero, allyTarget) or nil

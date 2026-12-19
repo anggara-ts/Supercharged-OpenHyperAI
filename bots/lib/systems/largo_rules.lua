@@ -396,6 +396,32 @@ function LargoRules.DispelPullOk(allyFighting, distToTarget, attackRange, pullDi
 	return true
 end
 
+-- The direction of a dispel lick (pull_distance_ally 375 toward Largo, datafeed hero_id=155; game files: "pulling it
+-- back a short distance, applying a basic dispel"). Game 206 61:23: Puck at 15% ran to our fountain ahead of Largo,
+-- and a Fatal Bonds dispel licked it back toward the enemies. For an ally that is retreating, or that has an enemy
+-- hero nearer to it than to Largo (enemyNearerAlly), the pulled spot may not be nearer to the nearest enemy hero
+-- (within DISPEL_ENEMY_RADIUS of the ally) than the ally is now. allyGap / pulledGap: math.huge with no enemy hero
+-- seen. In that game no enemy hero was in sight of Puck (puck duel-gap why=none-near enemies=0) while the Fatal Bonds
+-- caster chased it, so with no enemy hero seen a retreating ally is not pulled farther from our fountain either
+-- (homeDist / pulledHomeDist: the ally's distance to it now and after the pull).
+-- Returns ok, why ("pull-toward-enemy" | "pull-from-home").
+LargoRules.DISPEL_ENEMY_RADIUS = 1600
+function LargoRules.DispelDirectionOk(allyRetreating, enemyNearerAlly, allyGap, pulledGap, homeDist, pulledHomeDist)
+	if not allyRetreating and not enemyNearerAlly then
+		return true, nil
+	end
+	if allyGap == math.huge then
+		if allyRetreating and homeDist ~= nil and pulledHomeDist ~= nil and pulledHomeDist > homeDist then
+			return false, "pull-from-home"
+		end
+		return true, nil
+	end
+	if pulledGap < allyGap then
+		return false, "pull-toward-enemy"
+	end
+	return true, nil
+end
+
 -- The save lick (pulls a retreating ally pull_distance_ally 375 toward Largo, datafeed hero_id=155). Game 081 35:07
 -- (maintainer: "largo licked me to near enemy when i run away"): t=2107 lick-cast target=vengefulspirit why=ally-save
 -- on the human, toward enemies. Never on a human (they steer their own escape), not with an enemy hero within
