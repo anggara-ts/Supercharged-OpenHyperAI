@@ -1068,22 +1068,72 @@ function RuneRules.SpotContested(enemies, allies, hit)
 	return enemies > allies or hit and enemies >= 1 and enemies >= allies
 end
 
+-- The team's rune check record (#32, game 213; maintainer: "yes team record would be good"), like the lotus pools'
+-- check-in board. A rune's status is not to be trusted from afar: at 5:05 the top water rune lay on its spot while
+-- Radiant's read flipped up / missing (4:02-5:08) and Puck turned back 844 away on a missing read. So a bot standing
+-- within SPOT_CHECK_NEAR of a spot notes what it found there, per team and spot, with the spawn cycle the check
+-- belongs to: "up" (reads available), "taken" (an earlier check of this cycle found it up), "empty". A missing read in
+-- the first SPOT_CHECK_SETTLE s of a cycle is not noted (the new rune may not show yet). checks: RuneRules.runeChecks
+-- (one table per team VM, like passClaims), keyed by team and rune id.
+RuneRules.SPOT_CHECK_NEAR = 150
+RuneRules.SPOT_CHECK_SETTLE = 1
+RuneRules.runeChecks = {}
+-- Notes a check. cycle: the start of the spot's current spawn cycle. Returns whether the record changed (a new cycle
+-- or a new finding: one log line per check), and the finding (nil when not noted).
+function RuneRules.NoteCheck(checks, key, cycle, now, available, by)
+	local prev = checks[key]
+	if prev ~= nil and prev.cycle ~= cycle then
+		prev = nil
+	end
+	local found = "empty"
+	if available then
+		found = "up"
+	elseif prev ~= nil and prev.found ~= "empty" then
+		found = "taken"
+	elseif now - cycle < RuneRules.SPOT_CHECK_SETTLE then
+		return false, nil
+	end
+	checks[key] = { cycle = cycle, at = now, found = found, by = by }
+	return prev == nil or prev.found ~= found, found
+end
+-- The check of this cycle, or nil.
+function RuneRules.CheckThisCycle(checks, key, cycle)
+	local check = checks[key]
+	if check ~= nil and check.cycle == cycle then
+		return check
+	end
+	return nil
+end
+-- A check of this cycle that found the spot empty or taken: nobody else needs to walk there.
+function RuneRules.CheckedEmpty(check)
+	return check ~= nil and check.found ~= "up"
+end
+-- A bot walking to a river spot keeps going on a missing read until it is within SPOT_CHECK_NEAR, while no check of
+-- this cycle found it empty (the missing read alone is not trusted for river spots, game 213 5:05).
+-- dist: to the spot; check: CheckThisCycle.
+function RuneRules.KeepWalkOnMissing(isRiver, missing, dist, check)
+	return isRiver and missing and dist > RuneRules.SPOT_CHECK_NEAR and not RuneRules.CheckedEmpty(check)
+end
+RuneRules.SPOT_CHECK_FOR = 8
+RuneRules.SPOT_CHECK_DESIRE = 0.7
+RuneRules.SPOT_CHECK_RANGE = 1600
+
 -- A river rune our team saw lying and walked away from (#32, game 213: the Dire left the horn bounty up at 0:08 to
 -- chase Io; from then the spot was out of their vision and its status read missing at 0:20 and 1:00, up at 0:40,
--- while the rune lay there until 1:17). Out of vision the status can't be trusted either way (game 062 kept taken
--- runes "up"), so the team keeps its last sighting: per team and spot, the spawn it was seen up in. A sighting of the
--- spot empty clears it. memory: RuneRules.riverLeft (one table per team VM, like passClaims).
+-- while the rune lay there until 1:17). Out of close range the status can't be trusted either way (game 062 kept
+-- taken runes "up"), so the team keeps its last sighting: per team and spot, the spawn it was seen up in. Only a check
+-- on the spot (the record above) that found it empty or taken clears it. memory: RuneRules.riverLeft (one table per
+-- team VM). visible: the spot is in our vision now; up: it reads available with a bounty or water type;
+-- checkedEmpty: RuneRules.CheckedEmpty of this cycle's check. Returns whether the team knows the rune is still there.
 RuneRules.riverLeft = {}
--- visible: the spot is in our vision now; up: it reads available with a bounty or water type; missing: it reads
--- missing. Returns whether the team knows the rune is still there for this spawn.
-function RuneRules.RiverLeftUp(memory, key, spawn, visible, up, missing)
-	if visible then
-		if up then
-			memory[key] = spawn
-		elseif missing then
-			memory[key] = nil
-		end
-		return up
+function RuneRules.RiverLeftUp(memory, key, spawn, visible, up, checkedEmpty)
+	if checkedEmpty then
+		memory[key] = nil
+		return false
+	end
+	if visible and up then
+		memory[key] = spawn
+		return true
 	end
 	return memory[key] == spawn
 end
@@ -1113,10 +1163,10 @@ function RuneRules.PowerCheckSpawn(now)
 	return spawn
 end
 -- One think of a running check: "go", or "end" and why. sinceSpawn: now - spawn (negative before it); dist: to the
--- spot; missing: the spot reads missing; visible: the spot is in our vision; danger: outnumbered or low HP.
--- Before the spawn the spot reads missing from the last rune; unseen after it, it reads unknown (game 213), so a
--- missing read ends the check once the spot is seen, or 3 s after the spawn.
-function RuneRules.PowerCheckStep(sinceSpawn, dist, missing, visible, danger)
+-- spot; checked: this spawn's check of the spot (the team record) or nil; danger: outnumbered or low HP.
+-- A missing read from afar is not trusted (game 213); the check ends when a bot on the spot found it empty or taken
+-- (the rune picked up, by this bot too), or when another ally found it up there (that ally takes it).
+function RuneRules.PowerCheckStep(sinceSpawn, dist, checked, danger, me)
 	if danger then
 		return "end", "danger"
 	end
@@ -1126,8 +1176,11 @@ function RuneRules.PowerCheckStep(sinceSpawn, dist, missing, visible, danger)
 	if dist > RuneRules.POWER_CHECK_RANGE + 1000 then
 		return "end", "far"
 	end
-	if missing and (sinceSpawn >= 1 and visible or sinceSpawn >= 3) then
-		return "end", "missing"
+	if checked ~= nil and checked.found ~= "up" then
+		return "end", checked.found
+	end
+	if checked ~= nil and checked.by ~= me then
+		return "end", "ally-on-it"
 	end
 	return "go"
 end

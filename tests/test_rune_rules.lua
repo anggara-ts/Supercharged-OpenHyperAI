@@ -1004,22 +1004,51 @@ T.test("rune rules: a hit does not make a spot contested while our side is ahead
 	T.eq(R.SpotContested(0, 1, true), false, "hit with no enemy hero at the spot")
 end)
 
-T.test("rune rules: the team remembers a river rune it left up while the spot is out of vision (game 213)", function()
+T.test("rune rules: the team's rune check record (game 213)", function()
+	local R = load()
+	local checks = {}
+	local function note(...)
+		local changed, found = R.NoteCheck(...)
+		return tostring(changed) .. ":" .. tostring(found)
+	end
+	-- 5:05: Puck reaches the top spot (cycle 240) and the water rune is there.
+	T.eq(note(checks, "2:0", 240, 305, true, "puck"), "true:up", "first check: up, logged")
+	T.eq(note(checks, "2:0", 240, 305.25, true, "puck"), "false:up", "same finding: no new line")
+	T.eq(note(checks, "2:0", 240, 306, false, "puck"), "true:taken", "up, then missing: taken")
+	T.eq(R.CheckThisCycle(checks, "2:0", 240).by, "puck", "who checked")
+	T.eq(R.CheckThisCycle(checks, "2:0", 360), nil, "a new cycle has no check yet")
+	T.eq(R.CheckedEmpty(R.CheckThisCycle(checks, "2:0", 240)), true, "taken counts as checked empty")
+	-- A new cycle: a missing read in its first second is not noted (the rune may not show yet).
+	T.eq(note(checks, "2:0", 360, 360.4, false, "puck"), "false:nil", "settling")
+	T.eq(note(checks, "2:0", 360, 361.5, false, "puck"), "true:empty", "then empty")
+	T.eq(note(checks, "2:0", 360, 362, true, "sniper"), "true:up", "a rune shows later")
+	T.eq(R.CheckedEmpty(nil), false, "no check")
+	T.eq(R.CheckedEmpty({ found = "up" }), false, "found up")
+end)
+
+T.test("rune rules: a missing read on the way to an unchecked river spot is checked on the spot (game 213)", function()
+	local R = load()
+	-- 5:08: Puck 844 from the top water rune, the read turned missing, nobody had checked it this cycle.
+	T.eq(R.KeepWalkOnMissing(true, true, 844, nil), true, "walk on to the spot")
+	T.eq(R.KeepWalkOnMissing(true, true, 120, nil), false, "on the spot: the read counts")
+	T.eq(R.KeepWalkOnMissing(true, true, 844, { found = "empty" }), false, "an ally found it empty")
+	T.eq(R.KeepWalkOnMissing(true, true, 844, { found = "up" }), true, "an ally saw it up there")
+	T.eq(R.KeepWalkOnMissing(false, true, 844, nil), false, "jungle spots keep the API read")
+	T.eq(R.KeepWalkOnMissing(true, false, 844, nil), false, "not missing")
+end)
+
+T.test("rune rules: the team remembers a river rune it left up until a check finds it gone (game 213)", function()
 	local R = load()
 	local memory = {}
 	-- Seen up at the horn, then the team walks off to chase.
 	T.eq(R.RiverLeftUp(memory, "3:1", 0, true, true, false), true, "in vision and up")
-	T.eq(R.RiverLeftUp(memory, "3:1", 0, false, false, true), true, "unseen: a missing read is not trusted")
-	T.eq(R.RiverLeftUp(memory, "3:1", 0, false, true, false), true, "unseen: still remembered")
+	T.eq(R.RiverLeftUp(memory, "3:1", 0, false, false, false), true, "unseen: still remembered")
+	T.eq(R.RiverLeftUp(memory, "3:1", 0, true, false, false), true, "a missing read from afar is not trusted")
 	T.eq(R.RiverLeftUp(memory, "3:1", 120, false, false, false), false, "a later spawn is not remembered")
 	T.eq(R.RiverLeftUp(memory, "2:1", 0, false, false, false), false, "the other team's memory is its own")
-	-- Seen empty: forgotten.
-	T.eq(R.RiverLeftUp(memory, "3:1", 0, true, false, true), false, "in vision and missing")
-	T.eq(R.RiverLeftUp(memory, "3:1", 0, false, false, false), false, "forgotten after the empty sighting")
-	-- In vision, available but untyped (a rune off the spot): neither noted nor cleared.
-	R.RiverLeftUp(memory, "3:0", 0, true, true, false)
-	T.eq(R.RiverLeftUp(memory, "3:0", 0, true, false, false), false, "untyped read now")
-	T.eq(R.RiverLeftUp(memory, "3:0", 0, false, false, false), true, "the earlier sighting stays")
+	-- A check on the spot found it empty or taken: forgotten.
+	T.eq(R.RiverLeftUp(memory, "3:1", 0, true, true, true), false, "checked empty wins over a read")
+	T.eq(R.RiverLeftUp(memory, "3:1", 0, false, false, false), false, "forgotten")
 end)
 
 T.test("rune rules: the mid's power-rune check window from the 6:00 spawn (game 213)", function()
@@ -1036,17 +1065,21 @@ T.test("rune rules: the mid's power-rune check window from the 6:00 spawn (game 
 	T.eq(R.PowerCheckSpawn(483), 480, "8:03")
 end)
 
-T.test("rune rules: a running power-rune check ends when the spot is seen empty, in danger, or late", function()
+T.test("rune rules: a running power-rune check ends on a check of the spot, in danger, or late", function()
 	local R = load()
-	T.eq(R.PowerCheckStep(-4, 1800, true, false, false), "go", "before the spawn the old missing read is ignored")
-	T.eq(R.PowerCheckStep(-1, 200, true, true, false), "go", "on the spot before the spawn")
-	T.eq(R.PowerCheckStep(2, 1500, false, false, false), "go", "unknown after the spawn: keep walking")
-	T.eq(select(2, R.PowerCheckStep(2, 300, true, true, false)), "missing", "seen empty or taken")
-	T.eq(R.PowerCheckStep(2, 1500, true, false, false), "go", "unseen missing just after the spawn")
-	T.eq(select(2, R.PowerCheckStep(3, 1500, true, false, false)), "missing", "unseen missing 3s after the spawn")
-	T.eq(select(2, R.PowerCheckStep(2, 900, false, false, true)), "danger", "outnumbered or low")
-	T.eq(select(2, R.PowerCheckStep(16, 900, false, false, false)), "timeout", "15s after the spawn")
-	T.eq(select(2, R.PowerCheckStep(5, 3600, false, false, false)), "far", "dragged off")
+	T.eq(R.PowerCheckStep(-4, 1800, nil, false, "puck"), "go", "before the spawn")
+	T.eq(R.PowerCheckStep(2, 1500, nil, false, "puck"), "go", "nobody checked it: keep walking")
+	T.eq(R.PowerCheckStep(2, 0, { found = "up", by = "puck" }, false, "puck"), "go", "on it and up: take it")
+	T.eq(select(2, R.PowerCheckStep(2, 0, { found = "empty", by = "puck" }, false, "puck")), "empty", "seen empty")
+	T.eq(select(2, R.PowerCheckStep(3, 0, { found = "taken", by = "puck" }, false, "puck")), "taken", "picked up")
+	T.eq(
+		select(2, R.PowerCheckStep(2, 900, { found = "up", by = "lion" }, false, "puck")),
+		"ally-on-it",
+		"an ally stands on it"
+	)
+	T.eq(select(2, R.PowerCheckStep(2, 900, nil, true, "puck")), "danger", "outnumbered or low")
+	T.eq(select(2, R.PowerCheckStep(16, 900, nil, false, "puck")), "timeout", "15s after the spawn")
+	T.eq(select(2, R.PowerCheckStep(5, 3600, nil, false, "puck")), "far", "dragged off")
 end)
 
 T.test("rune mode: the contest rule, the river memory and the power check are wired (game 213)", function()
@@ -1058,6 +1091,12 @@ T.test("rune mode: the contest rule, the river memory and the power check are wi
 	T.ok(src:find("try=%d from=%s", 1, true) ~= nil, "the return line says vision or memory")
 	T.ok(src:find("power-window spot=%d spawn=%d", 1, true) ~= nil, "power check start log")
 	T.ok(src:find("power-window-end why=%s", 1, true) ~= nil, "power check end log")
+	T.ok(src:find("rune-check spot=%d cycle=%d found=%s by=%s", 1, true) ~= nil, "check record log")
+	T.ok(src:find("rune-check-skip spot=%d why=checked-by=%s", 1, true) ~= nil, "checked-by skip log")
+	T.ok(src:find("rune-check-walk spot=%d", 1, true) ~= nil, "walk-on-missing log")
+	T.ok(src:find('doing("spot-check")', 1, true) ~= nil, "Think walks the spot check")
+	T.ok(src:find("or powerCheckHere)", 1, true) ~= nil, "Think walks onto the spot during a power check")
+	T.ok(src:find("river-memory spot=%d", 1, true) ~= nil, "river memory log")
 	local checkAt = src:find("pcall(RuneMode.PowerCheckDesire)", 1, true)
 	local deferAt = src:find("local laneBusy = RuneMode.LaneBusy()", 1, true)
 	T.ok(checkAt ~= nil and deferAt ~= nil and checkAt < deferAt, "the check runs before the lane-busy defer")
