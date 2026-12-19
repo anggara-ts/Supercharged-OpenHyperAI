@@ -12,7 +12,7 @@ local tAllAbilityBuildList = { { 2, 1, 2, 3, 2, 6, 2, 3, 3, 3, 6, 1, 1, 1, 6 } }
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 1, 73,180 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 1, 78,993 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_quelling_blade",
@@ -22,18 +22,17 @@ sRoleItemsBuyList["pos_1"] = {
 	"item_magic_wand",
 	"item_phase_boots",
 	"item_radiance",
+	"item_armlet",
 	"item_blink",
 	"item_aghanims_shard",
 	"item_buckler",
 	"item_black_king_bar",
 	"item_assault",
-	"item_ultimate_scepter",
 	"item_swift_blink",
 	"item_ultimate_scepter_2",
-	"item_harpoon",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 186,064 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 3, 193,501 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_quelling_blade",
@@ -49,11 +48,11 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_black_king_bar",
 	"item_assault",
 	"item_ultimate_scepter_2",
-	"item_harpoon",
+	"item_monkey_king_bar",
 	"item_overwhelming_blink",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 6,184 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 2, 7,181 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_quelling_blade",
@@ -71,41 +70,20 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_ultimate_scepter",
 	"item_ultimate_scepter_2",
 	"item_abyssal_blade",
-	"item_swift_blink",
+	"item_overwhelming_blink",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 4,103 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 4, 4,198 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_quelling_blade",
 	"item_branches",
 	"item_magic_stick",
 	"item_gauntlets",
-	"item_bracer",
 	"item_magic_wand",
+	"item_bracer",
 	"item_phase_boots",
 	"item_radiance",
-	"item_blink",
-	"item_aghanims_shard",
-	"item_buckler",
-	"item_ultimate_scepter",
-	"item_assault",
-	"item_ultimate_scepter_2",
-	"item_armlet",
-	"item_harpoon",
-	"item_overwhelming_blink",
-	"item_moon_shard",
-}
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 1,765 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_5"] = {
-	"item_tango",
-	"item_branches",
-	"item_quelling_blade",
-	"item_magic_stick",
-	"item_gauntlets",
-	"item_bracer",
-	"item_magic_wand",
-	"item_phase_boots",
 	"item_blink",
 	"item_aghanims_shard",
 	"item_buckler",
@@ -113,9 +91,29 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_black_king_bar",
 	"item_assault",
 	"item_ultimate_scepter_2",
-	"item_echo_sabre",
+	"item_basher",
 	"item_abyssal_blade",
 	"item_moon_shard",
+}
+-- Stratz 7.42, week of 19 Nov 2026: pos 5, 1,705 matches (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_5"] = {
+	"item_tango",
+	"item_branches",
+	"item_quelling_blade",
+	"item_gauntlets",
+	"item_magic_stick",
+	"item_bracer",
+	"item_magic_wand",
+	"item_phase_boots",
+	"item_blink",
+	"item_aghanims_shard",
+	"item_ultimate_scepter",
+	"item_black_king_bar",
+	"item_basher",
+	"item_invis_sword",
+	"item_abyssal_blade",
+	"item_moon_shard",
+	"item_ultimate_scepter_2",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = { "item_black_king_bar", "item_quelling_blade" }
@@ -125,8 +123,7 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = true
-X["bDeafaultItem"] = false
+X["bDefaultItem"] = false
 function X.MinionThink(minionUnit)
 	if Minion.IsValidUnit(minionUnit) and minionUnit:GetUnitName() ~= "npc_dota_wraith_king_skeleton_warrior" then
 		Minion.IllusionThink(minionUnit)
@@ -215,7 +212,30 @@ function X.ConsiderQ()
 			end
 		end
 	end
+	-- Stun picks skip only a stunned / hexed hero (Fu.IsHardDisabled): a rooted or disarmed one (Frostbite) can still
+	-- cast, and the cast guard times the stun to land as the root ends (#228, game 174 7:52). The retreat and Roshan
+	-- picks keep Fu.IsDisabled: a rooted chaser no longer chases.
 	if Fu.IsInTeamFight(bot, 1200) then
+		-- Kill focus first (Chain.KillFocus): the hero Wraith King is going on, or the lowest HP our nearby team's burst
+		-- kills; the most dangerous hero only when there is none (#228, game 174: went on Lion, stunned Mars).
+		local focusTarget, focusWhy, focusBurst = X.KillFocusTarget(enemiesInCastRange, nearbyAllies)
+		if focusTarget ~= nil then
+			if DotaTime() >= (bot._killFocusLogAt or -999) then
+				bot._killFocusLogAt = DotaTime() + 3
+				pcall(
+					print,
+					string.format(
+						"[SHy-CHAIN] t=%.0f skeleton_king kill-focus hero=%s hp=%d burst=%d why=%s",
+						DotaTime(),
+						(string.gsub(focusTarget:GetUnitName(), "npc_dota_hero_", "")),
+						focusTarget:GetHealth(),
+						focusBurst or 0,
+						focusWhy
+					)
+				)
+			end
+			return BOT_ACTION_DESIRE_HIGH, focusTarget
+		end
 		local bestTarget = nil
 		local highestDamage = 0
 		for _, enemyHero in pairs(enemiesInCastRange) do
@@ -223,8 +243,7 @@ function X.ConsiderQ()
 				Fu.IsValid(enemyHero)
 				and Fu.CanCastOnNonMagicImmune(enemyHero)
 				and Fu.CanCastOnTargetAdvanced(enemyHero)
-				and not Fu.IsDisabled(enemyHero)
-				and not enemyHero:IsDisarmed()
+				and not Fu.IsHardDisabled(enemyHero)
 			then
 				local estimatedDamage = enemyHero:GetEstimatedDamageToTarget(false, bot, 3.0, DAMAGE_TYPE_PHYSICAL)
 				if estimatedDamage > highestDamage then
@@ -243,7 +262,7 @@ function X.ConsiderQ()
 				Fu.IsValid(enemyHero)
 				and Fu.CanCastOnNonMagicImmune(enemyHero)
 				and Fu.CanCastOnTargetAdvanced(enemyHero)
-				and not Fu.IsDisabled(enemyHero)
+				and not Fu.IsHardDisabled(enemyHero)
 				and Fu.GetAttackEnemysAllyCreepCount(enemyHero, 1400) >= 4
 			then
 				return BOT_ACTION_DESIRE_HIGH, enemyHero
@@ -257,8 +276,7 @@ function X.ConsiderQ()
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.CanCastOnTargetAdvanced(botTarget)
 			and Fu.IsInRange(botTarget, bot, castRange + 80)
-			and not Fu.IsDisabled(botTarget)
-			and not botTarget:IsDisarmed()
+			and not Fu.IsHardDisabled(botTarget)
 		then
 			if abilityLevel >= 3 or mpRatio > 0.68 or Fu.GetHP(botTarget) < 0.38 or hpRatio < 0.25 then
 				return BOT_ACTION_DESIRE_HIGH, botTarget
@@ -327,8 +345,7 @@ function X.ConsiderQ()
 				Fu.IsValid(enemyHero)
 				and Fu.CanCastOnNonMagicImmune(enemyHero)
 				and Fu.CanCastOnTargetAdvanced(enemyHero)
-				and not Fu.IsDisabled(enemyHero)
-				and not enemyHero:IsDisarmed()
+				and not Fu.IsHardDisabled(enemyHero)
 				and bot:IsFacingLocation(enemyHero:GetLocation(), 45)
 			then
 				return BOT_ACTION_DESIRE_HIGH, enemyHero
@@ -346,13 +363,47 @@ function X.ConsiderQ()
 				Fu.IsValid(enemyHero)
 				and Fu.CanCastOnNonMagicImmune(enemyHero)
 				and Fu.CanCastOnTargetAdvanced(enemyHero)
-				and not Fu.IsDisabled(enemyHero)
+				and not Fu.IsHardDisabled(enemyHero)
 			then
 				return BOT_ACTION_DESIRE_HIGH, enemyHero
 			end
 		end
 	end
 	return 0
+end
+-- The team-fight stun's kill target (Chain.KillFocus): the hero the bot is going on, else the lowest HP hero our nearby
+-- team's 3 s burst (GetEstimatedDamageToTarget of each ally within 1200 and the bot) covers. Returns hero, why, burst.
+function X.KillFocusTarget(enemiesInCastRange, nearbyAllies)
+	local Chain = require(GetScriptDirectory() .. "/lib/systems/chain_rules")
+	local goingOn = Fu.IsGoingOnSomeone(bot) and Fu.GetProperTarget(bot) or nil
+	local heroes, list = {}, {}
+	for _, enemyHero in pairs(enemiesInCastRange or {}) do
+		if
+			Fu.IsValidHero(enemyHero)
+			and not Fu.IsSuspiciousIllusion(enemyHero)
+			and Fu.CanCastOnNonMagicImmune(enemyHero)
+			and Fu.CanCastOnTargetAdvanced(enemyHero)
+			and not Fu.IsHardDisabled(enemyHero)
+		then
+			local burst = 0
+			for _, ally in pairs(nearbyAllies or {}) do
+				if Fu.IsValidHero(ally) and not Fu.IsSuspiciousIllusion(ally) then
+					local ok, damage =
+						pcall(ally.GetEstimatedDamageToTarget, ally, true, enemyHero, 3.0, DAMAGE_TYPE_ALL)
+					if ok and type(damage) == "number" then
+						burst = burst + damage
+					end
+				end
+			end
+			heroes[#heroes + 1] = enemyHero
+			list[#list + 1] = { hp = enemyHero:GetHealth(), burst = burst, target = goingOn == enemyHero }
+		end
+	end
+	local index, why = Chain.KillFocus(list)
+	if index == nil then
+		return nil
+	end
+	return heroes[index], why, list[index].burst
 end
 function X.ConsiderW()
 	if

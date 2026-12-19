@@ -29,50 +29,52 @@ if sRole == "pos_2" then
 	nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList[1])
 end
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 1 has 391 matches, built from pos 2 (1,539) (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 1 has 805 matches, built from pos 2 (4,434) (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_faerie_fire",
 	"item_circlet",
+	"item_mantle",
 	"item_magic_wand",
 	"item_power_treads",
 	"item_ultimate_scepter",
 	"item_blink",
 	"item_desolator",
-	"item_hydras_breath",
-	"item_ultimate_scepter_2",
-	"item_overwhelming_blink",
-	"item_devastator",
-	"item_skadi",
 	"item_aghanims_shard",
+	"item_skadi",
+	"item_ultimate_scepter_2",
+	"item_devastator",
+	"item_orchid",
+	"item_bloodthorn",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 1,539 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 2, 4,434 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_faerie_fire",
 	"item_circlet",
+	"item_mantle",
 	"item_magic_wand",
 	"item_power_treads",
 	"item_ultimate_scepter",
 	"item_blink",
 	"item_desolator",
-	"item_hydras_breath",
-	"item_ultimate_scepter_2",
-	"item_overwhelming_blink",
-	"item_devastator",
-	"item_skadi",
 	"item_aghanims_shard",
+	"item_skadi",
+	"item_ultimate_scepter_2",
+	"item_devastator",
+	"item_orchid",
+	"item_bloodthorn",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 22,950 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 4, 51,522 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
-	"item_magic_stick",
 	"item_double_branches",
+	"item_magic_stick",
 	"item_faerie_fire",
 	"item_magic_wand",
 	"item_ring_of_basilius",
@@ -80,20 +82,20 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_holy_locket",
 	"item_headdress",
 	"item_glimmer_cape",
+	"item_force_staff",
 	"item_guardian_greaves",
-	"item_aghanims_shard",
-	"item_ultimate_scepter",
 	"item_aeon_disk",
-	"item_octarine_core",
+	"item_phylactery",
+	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 77,280 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 5, 170,299 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
-	"item_magic_stick",
 	"item_double_branches",
+	"item_magic_stick",
 	"item_faerie_fire",
 	"item_magic_wand",
 	"item_ring_of_basilius",
@@ -101,17 +103,34 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_holy_locket",
 	"item_headdress",
 	"item_glimmer_cape",
+	"item_mekansm",
+	"item_force_staff",
 	"item_guardian_greaves",
-	"item_aghanims_shard",
 	"item_aeon_disk",
 	"item_ultimate_scepter",
-	"item_cyclone",
-	"item_wind_waker",
+	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3 has 632 matches, built from pos 2 (1,539) (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_3"] = sRoleItemsBuyList["pos_2"]
+-- Stratz 7.42, week of 19 Nov 2026: pos 3, 1,519 matches (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_3"] = {
+	"item_tango",
+	"item_blood_grenade",
+	"item_double_branches",
+	"item_circlet",
+	"item_faerie_fire",
+	"item_magic_wand",
+	"item_power_treads",
+	"item_ultimate_scepter",
+	"item_blink",
+	"item_force_staff",
+	"item_octarine_core",
+	"item_witch_blade",
+	"item_devastator",
+	"item_aghanims_shard",
+	"item_moon_shard",
+	"item_ultimate_scepter_2",
+}
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = { "item_ultimate_scepter", "item_magic_wand" }
 if Fu.Role.IsPvNMode() or Fu.Role.IsAllShadow() then
@@ -120,8 +139,7 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
-X["bDeafaultItem"] = true
+X["bDefaultItem"] = true
 function X.MinionThink(minion)
 	if Minion.IsValidUnit(minion) then
 		Minion.IllusionThink(minion)
@@ -135,7 +153,6 @@ local nothlProjectionAbility =
 	SafeAbility(bot:GetAbilityByName("dazzle_nothl_projection"), "dazzle_nothl_projection", "dazzle")
 local nothlProjectionEndAbility =
 	SafeAbility(bot:GetAbilityByName("dazzle_nothl_projection_end"), "dazzle_nothl_projection_end", "dazzle")
-local talent3 = SafeAbility(bot:GetAbilityByName(sTalentList[3]), "sTalentList[3]", "dazzle")
 local talent4 = SafeAbility(bot:GetAbilityByName(sTalentList[4]), "sTalentList[4]", "dazzle")
 local talent6 = SafeAbility(bot:GetAbilityByName(sTalentList[6]), "sTalentList[6]", "dazzle")
 local poisonTouchDesire, poisonTouchTarget
@@ -144,6 +161,10 @@ local shadowWaveDesire, shadowWaveTarget
 local ultimateDesire, ultimateTarget
 local unusedDesire, unusedTarget
 local nothlProjectionDesire, nothlProjectionLocation, nothlProjectionEndDesire
+-- Shard: Through the Realm (#184). Datafeed 7.42 (hero_id 50): only during Nothl Projection, no target, no cost;
+-- pulls his body to the spirit and ends the projection there (a normal end sends the spirit back to the body).
+-- Not castable while the body is rooted or leashed.
+local throughTheRealmAbility
 local aetherRange = 0
 local shadowWaveBonusDamage = 0
 local mpRatio, hpRatio, nearbyEnemies, nearbyAllies
@@ -167,6 +188,8 @@ function X.SkillsComplement()
 		SafeAbility(bot:GetAbilityByName("dazzle_nothl_projection"), "dazzle_nothl_projection", "dazzle")
 	nothlProjectionEndAbility =
 		SafeAbility(bot:GetAbilityByName("dazzle_nothl_projection_end"), "dazzle_nothl_projection_end", "dazzle")
+	throughTheRealmAbility =
+		SafeAbility(bot:GetAbilityByName("dazzle_through_the_realm"), "dazzle_through_the_realm", "dazzle")
 	local context = AbilityContext.Build(bot)
 	aetherRange = context.aetherRange
 	mpRatio = context.mp
@@ -189,6 +212,7 @@ function X.SkillsComplement()
 		end
 		Fu.SetQueuePtToINT(bot, true)
 		bot:ActionQueue_UseAbilityOnEntity(shallowGraveAbility, shallowGraveTarget)
+		pcall(Fu.NoteSaveCast, bot, shallowGraveAbility, shallowGraveTarget)
 		return
 	end
 	if invisOnlyGrave then
@@ -198,6 +222,11 @@ function X.SkillsComplement()
 	if nothlProjectionDesire > 0 then
 		Fu.SetQueuePtToINT(bot, true)
 		bot:ActionQueue_UseAbilityOnLocation(nothlProjectionAbility, nothlProjectionLocation)
+		return
+	end
+	local throughTheRealmWhy = X.ConsiderThroughTheRealm()
+	if throughTheRealmWhy ~= nil then
+		bot:ActionQueue_UseAbility(throughTheRealmAbility)
 		return
 	end
 	nothlProjectionEndDesire = X.ConsiderNothlProjectionEnd()
@@ -272,6 +301,96 @@ function X.ConsiderNothlProjection()
 	end
 	return BOT_ACTION_DESIRE_NONE, nil
 end
+-- The body left behind by Nothl Projection: the allied Dazzle unit with the body debuff (nil if the engine does not
+-- list it; the [SHy-GRANTED] line says body=missing then). The unit found is kept while it has the debuff; the
+-- ally list is scanned at most once per 2 s.
+function X.FindNothlBody()
+	local body = bot._nothlBody
+	if
+		body ~= nil
+		and not body:IsNull()
+		and body:IsAlive()
+		and body:HasModifier("modifier_dazzle_nothl_projection_physical_body_debuff")
+	then
+		return body
+	end
+	bot._nothlBody = nil
+	if DotaTime() < (bot._nothlBodyScanAt or -999) then
+		return nil
+	end
+	bot._nothlBodyScanAt = DotaTime() + 2
+	for _, unit in pairs(GetUnitList(UNIT_LIST_ALLIES) or {}) do
+		if
+			unit ~= nil
+			and unit ~= bot
+			and not unit:IsNull()
+			and unit:IsAlive()
+			and unit:HasModifier("modifier_dazzle_nothl_projection_physical_body_debuff")
+		then
+			bot._nothlBody = unit
+			return unit
+		end
+	end
+	return nil
+end
+-- Rescue: the body is hurt or hit and more enemies stand at the body than at the spirit, so pull it out. Stay: the
+-- projection ends within 1 s while the spirit fights a hero within 700 and is not outnumbered, so Dazzle stays in
+-- the fight instead of flying back to the body. Returns the reason, or nil. The spell has no cooldown, so after an
+-- order the next try waits 3 s (a refused order, e.g. a leashed body, would repeat every think).
+function X.ConsiderThroughTheRealm()
+	if
+		DotaTime() < (bot._realmRetryAt or -999) or not bot:HasModifier("modifier_dazzle_nothl_projection_soul_debuff")
+	then
+		return nil
+	end
+	local soulModifier = bot:GetModifierByName("modifier_dazzle_nothl_projection_soul_debuff")
+	if soulModifier == nil or soulModifier < 0 or not Fu.CanCastAbility(throughTheRealmAbility) then
+		return nil
+	end
+	local body = X.FindNothlBody()
+	if body ~= nil and (body:IsRooted() or GetUnitToUnitDistance(bot, body) < 600) then
+		return nil
+	end
+	local enemiesAtSoul = #Fu.GetEnemiesNearLoc(bot:GetLocation(), 900)
+	local why = nil
+	if body ~= nil then
+		local enemiesAtBody = #Fu.GetEnemiesNearLoc(body:GetLocation(), 900)
+		if
+			(Fu.GetHP(body) < 0.5 or body:WasRecentlyDamagedByAnyHero(1.5))
+			and enemiesAtBody >= 1
+			and enemiesAtSoul < enemiesAtBody
+		then
+			why = "rescue"
+		end
+	end
+	if
+		why == nil
+		and bot:GetModifierRemainingDuration(soulModifier) <= 1.0
+		and (Fu.IsGoingOnSomeone(bot) or Fu.IsInTeamFight(bot, 1200))
+		and Fu.IsValidHero(botTarget)
+		and Fu.IsInRange(bot, botTarget, 700)
+		and (body == nil or Fu.GetHP(body) > 0.4)
+		and enemiesAtSoul <= #Fu.GetAlliesNearLoc(bot:GetLocation(), 900) + 1
+	then
+		why = "stay"
+	end
+	if why ~= nil then
+		bot._realmRetryAt = DotaTime() + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-GRANTED] t=%.0f dazzle cast=dazzle_through_the_realm why=%s body=%s dist=%d bodyHp=%.2f enemiesAtSoul=%d",
+				DotaTime(),
+				why,
+				body ~= nil and "found" or "missing",
+				body ~= nil and math.floor(GetUnitToUnitDistance(bot, body)) or -1,
+				body ~= nil and Fu.GetHP(body) or -1,
+				enemiesAtSoul
+			)
+		)
+	end
+	return why
+end
 function X.ConsiderNothlProjectionEnd()
 	if not Fu.CanCastAbility(nothlProjectionEndAbility) then
 		return BOT_ACTION_DESIRE_NONE, nil
@@ -312,11 +431,9 @@ function X.ConsiderQ()
 	local searchRadius = 600
 	local castPoint = poisonTouchAbility:GetCastPoint()
 	local manaCost = poisonTouchAbility:GetManaCost()
+	-- "damage" includes the level 15 talent once learned: special_bonus_unique_dazzle_3 "+50" is linked into it
+	-- (7.42 npc_dota_hero_dazzle.txt); the talent's own "value" read 0 (#46).
 	local damagePerSecond = poisonTouchAbility:GetSpecialValueInt("damage")
-	-- Level 15 talent T3 "+50 Poison Touch DPS" (7.42; the old DPS talent was T6, now -15s Nothl Projection cooldown).
-	if talent3:IsTrained() then
-		damagePerSecond = damagePerSecond + talent3:GetSpecialValueInt("value")
-	end
 	local duration = poisonTouchAbility:GetSpecialValueInt("duration")
 	local nDamage = damagePerSecond * duration
 	local damageType = DAMAGE_TYPE_PHYSICAL
@@ -480,8 +597,6 @@ function X.ConsiderW()
 	local manaCost = shallowGraveAbility:GetManaCost()
 	local nDamage = shallowGraveAbility:GetAbilityDamage()
 	local damageType = DAMAGE_TYPE_PHYSICAL
-	local enemiesInCastRange = Fu.GetAroundEnemyHeroList(castRange)
-	local enemiesInExtendedRange = Fu.GetAroundEnemyHeroList(castRange + 200)
 	local castTarget = nil
 	local castReason = nil
 	for _, ally in pairs(nearbyAllies) do

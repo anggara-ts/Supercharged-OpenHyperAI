@@ -14,7 +14,7 @@ local tAllAbilityBuildList = { { 1, 3, 1, 2, 3, 6, 1, 1, 3, 3, 6, 2, 2, 2, 6 } }
 local nAbilityBuildList = Fu.Skill.GetRandomBuild(tAllAbilityBuildList)
 local nTalentBuildList = Fu.Skill.GetTalentBuild(tTalentTreeList)
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 162,970 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 4, 163,078 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -33,7 +33,7 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_aghanims_shard",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 267,588 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 5, 258,027 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -44,36 +44,35 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_tranquil_boots",
 	"item_blink",
 	"item_glimmer_cape",
-	"item_aghanims_shard",
 	"item_ultimate_scepter",
-	"item_ultimate_scepter_2",
+	"item_aeon_disk",
 	"item_cyclone",
+	"item_ultimate_scepter_2",
 	"item_echo_sabre",
-	"item_ancient_janggo",
+	"item_aghanims_shard",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 1, 3,100 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 1, 2,517 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
-	"item_blood_grenade",
 	"item_double_branches",
 	"item_faerie_fire",
-	"item_circlet",
+	"item_magic_stick",
 	"item_magic_wand",
-	"item_power_treads",
+	"item_tranquil_boots",
 	"item_blink",
 	"item_echo_sabre",
 	"item_ultimate_scepter",
 	"item_black_king_bar",
 	"item_travel_boots",
 	"item_ultimate_scepter_2",
-	"item_swift_blink",
-	"item_hand_of_midas",
+	"item_aether_lens",
 	"item_monkey_king_bar",
+	"item_swift_blink",
 	"item_aghanims_shard",
 	"item_moon_shard",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 66,420 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 2, 51,427 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
@@ -95,7 +94,7 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_moon_shard",
 	"item_travel_boots_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 4,182 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 3, 3,444 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_blood_grenade",
@@ -108,13 +107,11 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_echo_sabre",
 	"item_ultimate_scepter",
 	"item_black_king_bar",
-	"item_travel_boots",
 	"item_ultimate_scepter_2",
-	"item_silver_edge",
 	"item_aether_lens",
+	"item_glimmer_cape",
 	"item_aghanims_shard",
 	"item_moon_shard",
-	"item_travel_boots_2",
 }
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = { "item_black_king_bar", "item_quelling_blade", "item_octarine_core", "item_hand_of_midas" }
@@ -124,10 +121,9 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
 -- Cast when cornered (retreating into 3+ enemies with no way out), before running further.
 X["LastStandSpells"] = { { name = "lion_voodoo", kind = "unit" } }
-X["bDeafaultItem"] = true
+X["bDefaultItem"] = true
 function X.MinionThink(minionUnit)
 	Minion.MinionThink(minionUnit)
 end
@@ -136,7 +132,6 @@ local hexAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[2]), "sAbilityL
 local manaDrainAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[3]), "sAbilityList[3]", "lion")
 local fingerOfDeathAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[6]), "sAbilityList[6]", "lion")
 local talent4 = SafeAbility(bot:GetAbilityByName(sTalentList[4]), "sTalentList[4]", "lion")
-local talent5 = SafeAbility(bot:GetAbilityByName(sTalentList[5]), "sTalentList[5]", "lion")
 -- Hex AoE talent is special_bonus_unique_lion_4 = sTalentList[7] (Valve data: Ability16; it adds
 -- "radius" 250 to Voodoo). sTalentList[8] is lion_2, the Earth Spike +600 range talent.
 local talent7 = SafeAbility(bot:GetAbilityByName(sTalentList[7]), "sTalentList[7]", "lion")
@@ -456,9 +451,8 @@ function X.ConsiderW()
 				Fu.IsValid(enemyHero)
 				and Fu.CanCastOnNonMagicImmune(enemyHero)
 				and Fu.CanCastOnTargetAdvanced(enemyHero)
-				and not Fu.IsDisabled(enemyHero)
+				and not Fu.IsHardDisabled(enemyHero)
 				and not Fu.IsTaunted(enemyHero)
-				and not enemyHero:IsDisarmed()
 			then
 				local damageToBot = enemyHero:GetEstimatedDamageToTarget(false, bot, 3.0, DAMAGE_TYPE_PHYSICAL)
 				if damageToBot > maxDamageToBot then
@@ -485,9 +479,10 @@ function X.ConsiderW()
 			and Fu.CanCastOnNonMagicImmune(botTarget)
 			and Fu.CanCastOnTargetAdvanced(botTarget)
 			and Fu.IsInRange(bot, botTarget, castRange + 150)
-			and not Fu.IsDisabled(botTarget)
+			-- A rooted or disarmed target (Frostbite) can still cast: Hex him; the cast guard times it to the root's end
+			-- (#228, game 174).
+			and not Fu.IsHardDisabled(botTarget)
 			and not Fu.IsTaunted(botTarget)
-			and not botTarget:IsDisarmed()
 		then
 			if talent7:IsTrained() then
 				return BOT_ACTION_DESIRE_HIGH, botTarget, "W-进攻:" .. Fu.Chat.GetNormName(botTarget)
@@ -600,7 +595,6 @@ function X.ConsiderE()
 	local manaCost = manaDrainAbility:GetManaCost()
 	local damage = manaDrainAbility:GetAbilityDamage()
 	local damageType = DAMAGE_TYPE_MAGICAL
-	local enemiesInRange = Fu.GetNearbyHeroes(bot, castRange, true, BOT_MODE_NONE)
 	local duration = manaDrainAbility:GetSpecialValueFloat("duration")
 	local drainAmount = manaDrainAbility:GetSpecialValueInt("mana_per_second") * duration
 	local missingMana = bot:GetMaxMana() - bot:GetMana()
@@ -812,8 +806,9 @@ function X.ConsiderR()
 	return BOT_ACTION_DESIRE_NONE
 end
 function X.GetAbilityRDamageBonus()
-	local talentBonus = talent5:IsTrained() and talent5:GetSpecialValueInt("value") or 0
-	local damagePerKill = fingerOfDeathAbility:GetSpecialValueInt("damage_per_kill") + talentBonus
+	-- Includes the talent once learned: special_bonus_unique_lion_8 "+20" is linked into "damage_per_kill"
+	-- (7.42 npc_dota_hero_lion.txt); the talent's own "value" read 0 (#46).
+	local damagePerKill = fingerOfDeathAbility:GetSpecialValueInt("damage_per_kill")
 	local killCounterModifier = "modifier_lion_finger_of_death_kill_counter"
 	local killCount = Fu.GetModifierCount(bot, killCounterModifier)
 	return killCount * damagePerKill

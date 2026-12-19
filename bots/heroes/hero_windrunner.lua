@@ -48,28 +48,26 @@ end
 local sUtilityList = { "item_heavens_halberd", "item_nullifier" }
 local sUtility = sUtilityList[RandomInt(1, #sUtilityList)]
 local sRoleItemsBuyList = {}
--- Stratz 7.41f, week of 9 Nov 2026: pos 1, 49,031 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 1, 31,397 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
 	"item_tango",
 	"item_double_branches",
 	"item_double_circlet",
 	"item_faerie_fire",
-	"item_magic_wand",
 	"item_null_talisman",
+	"item_magic_wand",
 	"item_bracer",
 	"item_power_treads",
 	"item_mjollnir",
-	"item_dragon_lance",
 	"item_black_king_bar",
-	"item_hydras_breath",
 	"item_greater_crit",
+	"item_satanic",
 	"item_aghanims_shard",
-	"item_ultimate_scepter",
 	"item_ultimate_scepter_2",
+	"item_hurricane_pike",
 	"item_moon_shard",
-	"item_swift_blink",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 2, 88,453 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 2, 83,380 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_2"] = {
 	"item_tango",
 	"item_double_branches",
@@ -84,12 +82,12 @@ sRoleItemsBuyList["pos_2"] = {
 	"item_lesser_crit",
 	"item_mjollnir",
 	"item_greater_crit",
-	"item_aghanims_shard",
 	"item_diffusal_blade",
+	"item_aghanims_shard",
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 3, 33,229 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 3, 28,162 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
 	"item_tango",
 	"item_double_branches",
@@ -112,8 +110,29 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_travel_boots_2",
 }
 -- Support builds: Dotabuff 7-day meta has Windranger most often at support-off (pos 4).
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 107,212 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 4, 114,274 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
+	"item_tango",
+	"item_blood_grenade",
+	"item_double_branches",
+	"item_circlet",
+	"item_faerie_fire",
+	"item_magic_wand",
+	"item_arcane_boots",
+	"item_maelstrom",
+	"item_blink",
+	"item_lesser_crit",
+	"item_black_king_bar",
+	"item_greater_crit",
+	"item_diffusal_blade",
+	"item_mjollnir",
+	"item_aghanims_shard",
+	"item_moon_shard",
+	"item_ultimate_scepter_2",
+}
+-- One pair of boots in this build (user rule; tools/boots-check.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 5, 47,066 matches (tools/item-builds/generate.js).
+sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
 	"item_double_branches",
@@ -131,26 +150,6 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
--- One pair of boots in this build (user rule; tools/boots-check.js).
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 44,089 matches (tools/item-builds/generate.js).
-sRoleItemsBuyList["pos_5"] = {
-	"item_tango",
-	"item_blood_grenade",
-	"item_double_branches",
-	"item_circlet",
-	"item_faerie_fire",
-	"item_magic_wand",
-	"item_arcane_boots",
-	"item_maelstrom",
-	"item_blink",
-	"item_aghanims_shard",
-	"item_black_king_bar",
-	"item_diffusal_blade",
-	"item_greater_crit",
-	"item_mjollnir",
-	"item_moon_shard",
-	"item_ultimate_scepter_2",
-}
 X["sBuyList"] = sRoleItemsBuyList[sRole]
 X["sSellList"] = { "item_black_king_bar", "item_quelling_blade" }
 if Fu.Role.IsPvNMode() or Fu.Role.IsAllShadow() then
@@ -159,8 +158,7 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
-X["bDeafaultItem"] = false
+X["bDefaultItem"] = false
 function X.MinionThink(hMinionUnit)
 	Minion.MinionThink(hMinionUnit)
 end
@@ -382,7 +380,6 @@ function X.ConsiderPowershot()
 	local damage = powershotAbility:GetSpecialValueInt("powershot_damage")
 	local attackRange = bot:GetAttackRange()
 	local manaRatio = mpRatio
-	local nearbyAllies = Fu.GetNearbyHeroes(bot, 1600, false, BOT_MODE_NONE)
 	local nearbyEnemies = Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE)
 	for _, enemyHero in pairs(nearbyEnemies) do
 		if
@@ -527,7 +524,6 @@ function X.ConsiderWindrun()
 		return BOT_ACTION_DESIRE_NONE
 	end
 	local manaAfter = Fu.GetManaAfter(windrunAbility:GetManaCost())
-	local nearbyAllies = Fu.GetNearbyHeroes(bot, 1600, false, BOT_MODE_NONE)
 	local nearbyEnemies = Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE)
 	if isGoingOnSomeone then
 		if
@@ -615,7 +611,6 @@ function X.ConsiderFocusFire()
 	-- Now: attacks in about 5s, at twice the current rate for the bonus attack speed (estimate).
 	local attackCount = 10 / math.max(0.2, bot:GetSecondsPerAttack())
 	local attackDamage = bot:GetAttackDamage()
-	local nearbyAllies = Fu.GetNearbyHeroes(bot, 1600, false, BOT_MODE_NONE)
 	local nearbyEnemies = Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE)
 	for _, enemyHero in pairs(nearbyEnemies) do
 		if

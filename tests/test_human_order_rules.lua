@@ -612,12 +612,12 @@ T.test("human orders: reply lines per language", function()
 		"Leshrac, which lane? !push top / mid / bot",
 		"!push with !push"
 	)
-	for _, locale in ipairs({ "zh", "ru", "ja" }) do
+	for _, locale in ipairs({ "zh", "ru", "ja", "id" }) do
 		local line = Lines.Get(locale, "which_lane", "Leshrac", nil, { cmd = "!def" })
 		T.ok(line:find("!def", 1, true) ~= nil and line:find("!push", 1, true) == nil, locale .. " names !def")
 		T.ok(line:find("{cmd}", 1, true) == nil, locale .. " fills {cmd}")
 	end
-	for _, locale in ipairs({ "en", "zh", "ru", "ja" }) do
+	for _, locale in ipairs({ "en", "zh", "ru", "ja", "id" }) do
 		for key in pairs(Lines.en) do
 			T.ok(Lines[locale][key] ~= nil, locale .. " has " .. key)
 		end
@@ -731,4 +731,13 @@ T.test("human orders: a single ping takes only bots in the force-near range", fu
 	-- A Roshan ping still asks the whole team.
 	obey = R.PickResponders("rosh", { { id = 4, dist = 9000, state = "ok" } }, 5, { now = 1500 })
 	T.eq(#obey, 1, "Roshan: from anywhere")
+end)
+
+T.test("human orders: a forced walk stops before enemy heroes on its way (#307, game 095 t=3641)", function()
+	local R = rules()
+	T.eq(R.WalkBlocked(4, 1), true, "Dawnbreaker alone, four Dire heroes ahead")
+	T.eq(R.WalkBlocked(2, 1), false, "two heroes: walk on")
+	T.eq(R.WalkBlocked(3, 3), false, "as many of ours with the bot")
+	T.eq(R.WalkBlocked(4, 3), true, "outnumbered by more than the group")
+	T.eq(R.WalkBlocked(nil, nil), false, "nothing seen")
 end)

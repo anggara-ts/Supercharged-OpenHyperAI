@@ -4,6 +4,7 @@ local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
+local CastRules = require(GetScriptDirectory() .. "/lib/systems/hero_cast_rules")
 local sTalentList = Fu.Skill.GetTalentList(bot)
 local sAbilityList = Fu.Skill.GetAbilityList(bot)
 local sRole = Fu.Item.GetRoleItemsBuyList(bot)
@@ -38,48 +39,49 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_moon_shard",
 	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 4, 1,558 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 4, 5,329 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_4"] = {
 	"item_tango",
 	"item_blood_grenade",
 	"item_double_branches",
-	"item_magic_stick",
 	"item_faerie_fire",
+	"item_magic_stick",
 	"item_magic_wand",
 	"item_ring_of_basilius",
 	"item_headdress",
 	"item_arcane_boots",
 	"item_ancient_janggo",
 	"item_mekansm",
+	"item_vladmir",
 	"item_aghanims_shard",
 	"item_guardian_greaves",
-	"item_ultimate_scepter",
-	"item_ultimate_scepter_2",
-	"item_glimmer_cape",
 	"item_force_staff",
-	"item_spirit_vessel",
-	"item_shivas_guard",
+	"item_solar_crest",
+	"item_glimmer_cape",
 	"item_moon_shard",
+	"item_ultimate_scepter_2",
 }
--- Stratz 7.41f, week of 9 Nov 2026: pos 5, 5,001 matches (tools/item-builds/generate.js).
+-- Stratz 7.42, week of 19 Nov 2026: pos 5, 17,736 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
 	"item_tango",
 	"item_blood_grenade",
 	"item_double_branches",
-	"item_magic_stick",
 	"item_faerie_fire",
+	"item_magic_stick",
 	"item_magic_wand",
 	"item_ring_of_basilius",
 	"item_headdress",
 	"item_arcane_boots",
 	"item_ancient_janggo",
 	"item_mekansm",
+	"item_vladmir",
 	"item_aghanims_shard",
 	"item_guardian_greaves",
 	"item_ultimate_scepter",
-	"item_glimmer_cape",
-	"item_sheepstick",
+	"item_solar_crest",
 	"item_ultimate_scepter_2",
+	"item_glimmer_cape",
+	"item_force_staff",
 }
 -- Maintainer (2026-11-21): Chen pos 1 and pos 2 follow the pos 4 support list. Stratz has 58 / 126 matches
 -- there, and they build Basilius, Headdress, Mekansm and Drum, not the old Dagon / Octarine list (#9).
@@ -93,8 +95,7 @@ end
 nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"] =
 	Fu.SetUserHeroInit(nAbilityBuildList, nTalentBuildList, X["sBuyList"], X["sSellList"])
 X["sSkillList"] = Fu.Skill.GetSkillList(sAbilityList, nAbilityBuildList, sTalentList, nTalentBuildList)
-X["bDeafaultAbility"] = false
-X["bDeafaultItem"] = false
+X["bDefaultItem"] = false
 function X.MinionThink(minionUnit)
 	Minion.MinionThink(minionUnit)
 end
@@ -403,6 +404,32 @@ function X.ConsiderGatherCreeps()
 	end
 	return BOT_ACTION_DESIRE_NONE
 end
+-- Hand of God heals every allied hero on the map. It went out only for a core under 50% HP; a support (or
+-- Chen) about to die never counted (#47). Supports count under 35% (CastRules.HandOfGodWorth).
+local function HandOfGodCandidate(allyHero)
+	return Fu.IsValidHero(allyHero)
+		and not allyHero:IsIllusion()
+		and not allyHero:IsAttackImmune()
+		and not allyHero:IsInvulnerable()
+		and not allyHero:HasModifier("modifier_necrolyte_reapers_scythe")
+		and not allyHero:HasModifier("modifier_oracle_false_promise_timer")
+end
+local function LogHandOfGod(allyHero, why)
+	if DotaTime() >= (bot._ohaHandOfGodLogAt or -999) then
+		bot._ohaHandOfGodLogAt = DotaTime() + 5
+		pcall(
+			print,
+			string.format(
+				"[SHy-CHEN] t=%.0f chen hand-of-god ally=%s hp=%.2f core=%s why=%s",
+				DotaTime(),
+				(string.gsub(allyHero:GetUnitName(), "npc_dota_hero_", "")),
+				Fu.GetHP(allyHero),
+				tostring(Fu.IsCore(allyHero)),
+				why
+			)
+		)
+	end
+end
 function X.ConsiderHandOfGod()
 	if not handOfGodAbility:IsFullyCastable() then
 		return BOT_ACTION_DESIRE_NONE
@@ -412,34 +439,23 @@ function X.ConsiderHandOfGod()
 		local alliesNearFight = Fu.GetAlliesNearLoc(teamFightLocation, 1600)
 		for _, allyHero in pairs(alliesNearFight) do
 			if
-				Fu.IsValidHero(allyHero)
-				and Fu.IsCore(allyHero)
-				and Fu.GetHP(allyHero) < 0.5
-				and not allyHero:IsIllusion()
-				and not allyHero:IsAttackImmune()
-				and not allyHero:IsInvulnerable()
-				and not allyHero:HasModifier("modifier_necrolyte_reapers_scythe")
-				and not allyHero:HasModifier("modifier_oracle_false_promise_timer")
+				HandOfGodCandidate(allyHero)
+				and CastRules.HandOfGodWorth(Fu.GetHP(allyHero), Fu.IsCore(allyHero), true)
 			then
+				LogHandOfGod(allyHero, "teamfight")
 				return BOT_ACTION_DESIRE_HIGH
 			end
 		end
 	end
 	for _, allyHero in pairs(GetUnitList(UNIT_LIST_ALLIED_HEROES)) do
-		local enemiesNearAlly = Fu.GetNearbyHeroes(allyHero, 1200, true, BOT_MODE_NONE)
 		if
-			Fu.IsValidHero(allyHero)
+			HandOfGodCandidate(allyHero)
 			and Fu.IsRetreating(allyHero)
 			and allyHero:GetActiveModeDesire() >= 0.65
-			and Fu.IsCore(allyHero)
-			and Fu.GetHP(allyHero) < 0.5
 			and allyHero:WasRecentlyDamagedByAnyHero(1)
-			and not allyHero:IsIllusion()
-			and not allyHero:IsAttackImmune()
-			and not allyHero:IsInvulnerable()
-			and not allyHero:HasModifier("modifier_necrolyte_reapers_scythe")
-			and not allyHero:HasModifier("modifier_oracle_false_promise_timer")
+			and CastRules.HandOfGodWorth(Fu.GetHP(allyHero), Fu.IsCore(allyHero), true)
 		then
+			local enemiesNearAlly = Fu.GetNearbyHeroes(allyHero, 1200, true, BOT_MODE_NONE)
 			if
 				enemiesNearAlly ~= nil
 				and #enemiesNearAlly >= 1
@@ -447,6 +463,7 @@ function X.ConsiderHandOfGod()
 				and Fu.IsChasingTarget(enemiesNearAlly[1], allyHero)
 				and not Fu.IsSuspiciousIllusion(enemiesNearAlly[1])
 			then
+				LogHandOfGod(allyHero, "chased")
 				return BOT_ACTION_DESIRE_HIGH
 			end
 		end

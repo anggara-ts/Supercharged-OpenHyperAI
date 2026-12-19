@@ -1,7 +1,8 @@
 -- Shared bot system: pure rules that keep an even game moving (#12, no bot API calls, tested with plain numbers in
 -- tests/test_tempo_rules.lua). Maintainer, 2026-11-25 (game 084): "the bot farms too long is the most users reported
 -- and boring". The callers: bots/lib/systems/push.lua (lane-front gate), bots/mode_retreat_generic.lua (early-game
--- anti-dive), bots/lib/systems/roshan_window.lua (Roshan in the respawn window).
+-- anti-dive), bots/lib/systems/roshan_window.lua (Roshan in the respawn window), bots/lib/systems/deep_tower.lua
+-- (early-game deep tower), bots/ability_item_usage_generic.lua (lane / farm TP away from a fight).
 local TempoRules = {}
 
 -- Lane-front push gate. Before: 2+ enemy heroes within 2200 of the lane front cancelled every push on that lane,
@@ -15,6 +16,7 @@ local TempoRules = {}
 -- systems agree; the defenders' tower is why a 3v2 stays blocked. Returns blocked, why ("outnumbered" / "fewer-alive"
 -- when blocked, "outnumber" when 2+ enemies are there and we keep pushing, nil with under 2 enemies).
 TempoRules.LANE_FRONT_MIN_ENEMIES = 2
+TempoRules.ALIVE_LEAD = 2
 function TempoRules.LaneFrontBlocks(enemies, allies, aliveUs, aliveThem)
 	enemies, allies = enemies or 0, allies or 0
 	if enemies < TempoRules.LANE_FRONT_MIN_ENEMIES then
@@ -24,6 +26,14 @@ function TempoRules.LaneFrontBlocks(enemies, allies, aliveUs, aliveThem)
 		return true, "fewer-alive"
 	end
 	if enemies >= allies + 1 then
+		-- Game 098, 52:28-54:31 (t=3148-3271): both Dire T4s fell at 51:39-52:02 and Radiant, 5 alive against 2-3
+		-- with the Aegis, logged `push-gate why=lane-front-enemies gate=outnumbered lane=2 enemies=2 allies=1
+		-- alive=5/2`: allies count only ours already at the front or in the mid push mode, which this gate keeps
+		-- them out of. The Ancient fell 149s after the second T4. With ALIVE_LEAD more of us alive the gate lets
+		-- the push gather.
+		if (aliveUs or 0) >= (aliveThem or 0) + TempoRules.ALIVE_LEAD then
+			return false, "alive-lead"
+		end
 		return true, "outnumbered"
 	end
 	return false, "outnumber"
@@ -52,6 +62,32 @@ end
 function TempoRules.TowerTier(unitName)
 	local tier = type(unitName) == "string" and unitName:match("tower(%d)") or nil
 	return tier ~= nil and tonumber(tier) or nil
+end
+
+-- Early-game deep tower (#12, game 087 0:26-0:31): Puck, Largo and a third Radiant hero harassed Marci from past
+-- Dire's mid T1 into the mid T2's range (`[SHy-HARASS] t=26 puck hit target=marci`), and the T2 shot Puck from 0.82
+-- to 0.06 HP in 3.5s. The laning harass only knew the lane's T1, and the anti-dive above never saw the T2: a T2 is
+-- invulnerable while its T1 stands, and Fu.IsValidBuilding (so every tower list the checks read) skips invulnerable
+-- units. In the early game (Fu.IsEarlyGame: before 12:00, 7:00 in Turbo) no harass, last hit or dive inside a tier-2+
+-- enemy tower's range: its attack range (700 when unknown, the fallback the other tower checks use) plus
+-- DEEP_TOWER_SLACK, the margin of the anti-dive's tower test. A tier-1 tower keeps its own rules.
+-- tier: 1-4 (nil: not a tower, never blocks); dist: from the tower to the spot; early: Fu.IsEarlyGame().
+TempoRules.DEEP_TOWER_SLACK = 200
+function TempoRules.DeepTowerBlocks(tier, dist, range, early)
+	if not early or tier == nil or tier < 2 or dist == nil then
+		return false
+	end
+	return dist < (range or 700) + TempoRules.DEEP_TOWER_SLACK
+end
+
+-- Lane / farm TP away from a fight (#12, game 087 11:42-11:50): Zeus TP'd from mid to his bot lane at full HP with
+-- an enemy and an ally next to him (`tpscroll why=出去发育 ... foes=1 allies=1`), and Lion and Puck ganked the
+-- maintainer there. The laning TP and the farm TP from the fountain wait while a visible enemy hero is within 1600 of
+-- the bot or of an allied hero within 1600 of it (enemies), or enemy heroes hit our tower within 1600 of the bot
+-- (towerHit). Returns blocked.
+TempoRules.TP_DANGER_RADIUS = 1600
+function TempoRules.LaneTpBlocked(enemies, towerHit)
+	return (enemies or 0) >= 1 or towerHit == true
 end
 
 -- Roshan respawn window. Roshan respawns 8-11 minutes after his death (turbo: half; the commonly cited respawn time,
@@ -152,5 +188,152 @@ end
 -- A call that hasn't killed Roshan after CALL_MAX seconds gives up for CALL_BLOCK seconds.
 TempoRules.CALL_MAX = 150
 TempoRules.CALL_BLOCK = 180
+
+-- Base towers before barracks once the enemy can't defend (game 096, 30:30-30:57: four Dire heroes dead, `alive=5/1`,
+-- the Radiant bots hit the bottom melee and ranged barracks, touched a T4 for 6s and went back to the barracks; the
+-- T4s stood until 36:37). The push target cost (push.lua getBuildingCost) put barracks at 0-0.1 and the base towers
+-- and Ancient at 1.8, whatever the enemy count. Now with BASE_FIRST_ALIVE or fewer enemy heroes alive the base towers
+-- and the Ancient cost BASE_FIRST_COST, under the barracks: the game ends while the defenders are dead. A T4 is only
+-- picked once it can be attacked (a T3 down); the Ancient once both T4s are down. -0.6 beats a locked barracks (the
+-- 0.25 switch margin) up to about 1000 farther away.
+-- Game 099 (40:25, `alive=5/2`, three Dire heroes dead for 35s more): the bots left a T4 630-990 away for the top melee
+-- barracks 1700 away, and the T4 stood at 744 HP when Dire respawned. So two alive (three or more dead) counts too: a
+-- 5v2 at the T4 is a won fight, and the barracks do not end the game.
+-- Not for a hurt hero (hp under BASE_FIRST_HP, #324's window keeps him on the push at 20%+): the T4 shoots him, the
+-- barracks don't, so he keeps the usual order. Not when we are not more alive than them (a 2v2 is no wipe).
+-- hp and alliesAlive may be nil (not checked).
+TempoRules.BASE_FIRST_ALIVE = 2
+TempoRules.BASE_FIRST_COST = -0.6
+TempoRules.BASE_FIRST_HP = 0.4
+-- fits: TempoRules.BaseFirstFits's answer (nil: not checked); false keeps the usual order (barracks first).
+function TempoRules.BaseTowerCost(normalCost, enemiesAlive, hp, alliesAlive, fits)
+	if enemiesAlive == nil or enemiesAlive > TempoRules.BASE_FIRST_ALIVE then
+		return normalCost
+	end
+	if fits == false then
+		return normalCost
+	end
+	if hp ~= nil and hp < TempoRules.BASE_FIRST_HP then
+		return normalCost
+	end
+	if alliesAlive ~= nil and alliesAlive <= enemiesAlive then
+		return normalCost
+	end
+	return TempoRules.BASE_FIRST_COST
+end
+
+-- Base-first only when the window lets it end in a building that matters (#316, game 100 35:21-36:08): with four
+-- Dire heroes dead (`alive=1`) the bots left `badguys_melee_rax_top`, hit from t=2098 to 2106, for a T4 at t=2121;
+-- the T4 read `hp=1299 dmg5s=1011` at 2157, the window ended at 2168 with both T4s standing, and the barracks stood
+-- 7 more minutes. The Ancient needs both T4s, so one T4 taken in a window gains nothing a barracks would not.
+--   hpLeft     HP of the base-first targets left: both T4s (the alive ones), or the Ancient once both are down
+--   dmg5s      the team's damage to the T4s over 5s: measured while a T4 has been hit for 5s, otherwise the heroes'
+--              estimate (TempoRules.HeroBuildingDmg5s) (nil or 0: none)
+--   windowLeft seconds until the next enemy hero respawns (KillWindow.WindowLeft; nil: none dead)
+--   barracksHit an enemy barracks has taken hits (HP under its maximum)
+-- Returns fits (true: base-first may go on), the seconds needed (nil when not measured) and why:
+-- fits | short (the window is too short) | unmeasured / no-window (no damage read or no window: base-first only while
+-- no barracks has taken hits, so a hit barracks is kept).
+-- BASE_FIRST_WALK: seconds for the walk between the two T4s and onto the first one (about 1000 apart; a choice, not
+-- game data).
+-- BASE_FIRST_MARGIN (#335, game 101 18:29): the time needed must fit in three quarters of the window, not all of it.
+-- At t=1109 `need=11-14 window=16` went, then the read fell to `need=25` two seconds later and neither T4 fell; a
+-- respawned hero, a Glyph or a hero who stops to fight eats the rest of the window. A choice, not game data.
+-- raw (#335, game 102 t=1574-1575): the estimate took the heroes' raw attack because the T4 read no damage after its
+-- armor (src=estimate-raw: `dmg5s=3433` one second, `953` the next with the same hpLeft). That read is unknown, never
+-- "fits": false, why "raw" (the usual order, barracks first), and not the unmeasured rule, which goes base-first when no
+-- barracks is hit (t=1594).
+TempoRules.BASE_FIRST_WALK = 6
+TempoRules.BASE_FIRST_MARGIN = 0.75
+function TempoRules.BaseFirstFits(hpLeft, dmg5s, windowLeft, barracksHit, raw)
+	if (hpLeft or 0) <= 0 then
+		return true, 0, "fits"
+	end
+	if raw then
+		return false, nil, "raw"
+	end
+	if dmg5s == nil or dmg5s <= 0 then
+		return not barracksHit, nil, "unmeasured"
+	end
+	local need = hpLeft / (dmg5s / 5) + TempoRules.BASE_FIRST_WALK
+	if windowLeft == nil then
+		return not barracksHit, need, "no-window"
+	end
+	if need <= TempoRules.BASE_FIRST_MARGIN * windowLeft then
+		return true, need, "fits"
+	end
+	return false, need, "short"
+end
+
+-- What a base-first window may hit (#335, game 103 31:50-32:14): base-first fit (`need=23 window=36`) and the window's
+-- target became `badguys_tower4` (#87's window-target why=base-first), but its T4 filter lets through any barracks below
+-- full HP, so Lina and Death Prophet hit `badguys_melee_rax_top` for 20s and only Lina touched the T4. While the
+-- window's target came from base-first: a T4, the Ancient, or a barracks under BASE_FIRST_RAX_HP (one the group nearly
+-- has). name: the building's unit name; hpRatio its HP / max HP. Read by #87's push.lua (Push.T4WindowAllowsUnit) when
+-- both PRs are in the build. Returns allowed and why: t4 | fort | rax-low | base-first (skipped).
+-- BASE_FIRST_RAX_HP: a choice, not game data (a 30% barracks falls in a few seconds to the group at it).
+TempoRules.BASE_FIRST_RAX_HP = 0.3
+function TempoRules.BaseFirstWindowAllows(name, hpRatio)
+	if type(name) ~= "string" then
+		return false, "base-first"
+	end
+	if string.find(name, "tower4", 1, true) ~= nil then
+		return true, "t4"
+	end
+	if string.find(name, "_fort", 1, true) ~= nil then
+		return true, "fort"
+	end
+	if string.find(name, "rax", 1, true) ~= nil and (hpRatio or 1) < TempoRules.BASE_FIRST_RAX_HP then
+		return true, "rax-low"
+	end
+	return false, "base-first"
+end
+
+-- The team's damage to a T4 over 5s while no T4 is being hit (#335, game 101 18:29): the read then came from the mid
+-- barracks (`dmg5s=3265`, spells and creeps on a barracks), and the T4s took far less once the bots got there.
+-- hits: one entry per allied hero near the enemy base, { damage = one attack on the T4 after its armor (the engine's
+-- GetActualIncomingDamage), secondsPerAttack = GetSecondsPerAttack() }. Right-clicks only: spells and creeps are left
+-- out, so the estimate errs low. Returns the HP the T4 would lose in 5s (0: nobody near).
+function TempoRules.HeroBuildingDmg5s(hits)
+	local perSecond = 0
+	for _, hit in ipairs(hits or {}) do
+		if (hit.damage or 0) > 0 then
+			perSecond = perSecond + hit.damage / math.max(0.1, hit.secondsPerAttack or 1)
+		end
+	end
+	return perSecond * 5
+end
+
+-- Which damage read the base-first check uses (#335). The measured T4 HP loss only while the team really hits a T4:
+-- at least BASE_MEASURE_HITTERS allies, and half of the heroes near the base, have had a T4 (or the Ancient) as their
+-- attack target for BASE_MEASURE_SECONDS. Otherwise the heroes' estimate: creeps chipping a T4 while the team hits a
+-- barracks (game 101 t=1835-1912: the T4s lost about 13 HP/s with no base-first target) would read as a slow team.
+--   measured   the T4s' HP loss over the last 5s;  hitters / hittersFor  allies attacking a T4 now / for how long
+--   heroesNear allies near the enemy base;  estimate  TempoRules.HeroBuildingDmg5s
+-- Returns dmg5s and the source: measured | estimate.
+TempoRules.BASE_MEASURE_HITTERS = 2
+TempoRules.BASE_MEASURE_SECONDS = 5
+function TempoRules.BaseDamageSource(measured, hitters, hittersFor, heroesNear, estimate)
+	local enough = math.max(TempoRules.BASE_MEASURE_HITTERS, math.ceil((heroesNear or 0) / 2))
+	if (hitters or 0) >= enough and (hittersFor or 0) >= TempoRules.BASE_MEASURE_SECONDS and (measured or 0) > 0 then
+		return measured, "measured"
+	end
+	return estimate or 0, "estimate"
+end
+
+-- The fillers (npc_dota_<team>_fillers, the small base buildings) come after every tower, barracks and the Ancient,
+-- and never while a T4 stands (#316, game 099 t=2688-2717: with the last T4 Glyphed or 2549 away, the push cost a
+-- filler 663 away at 2.12 and the T4 at 2.25, and Death Prophet hit the fillers for 12s while the T4 stood; the
+-- fillers' default cost was 2, the T4's 1.8, and the distance term flipped them). FILLER_COST is above the Ancient's
+-- worst case (1.8 + 0.35 * 2600 / 2000 + the target-location term), so a filler is only picked when no other building
+-- is in range. t4Standing: either enemy T4 alive, attackable or not (a Glyphed T4 can't be attacked for a few seconds
+-- and must not hand the push to the fillers). Returns math.huge (never) while one stands.
+TempoRules.FILLER_COST = 5
+function TempoRules.FillerCost(t4Standing)
+	if t4Standing then
+		return math.huge
+	end
+	return TempoRules.FILLER_COST
+end
 
 return TempoRules
