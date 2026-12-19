@@ -4620,14 +4620,17 @@ end
 -- from the tower after the first 2s, step-backs included) moves= (move goals given: out of range, side-steps,
 -- step-backs) backs= (step-backs started) spread= (closest waiting ally on the thinks with nothing to hit after 2s;
 -- -1 when nobody waited with it) reach= repaths= inReach= (seconds inside the tower's reach while the wait ran)
--- spot=lane|arc, then slotSpread= or shiftSpread= (only when read: Push.GlyphSlotSpread). On the lane, once per bot
--- per wait: glyph-slot slot= lat= depth= shift= gap= (gap: to the nearest other slot held then; left out when none is).
+-- spot=lane|arc, then slotSpread= or bentSpread= (only when read: Push.GlyphSlotSpread). On the lane, once per bot
+-- per wait: glyph-slot plain= slot= lat= depth= shift= gap= (gap: to the nearest other slot held then; left out when
+-- none is).
 local GLYPH_MODIFIER = "modifier_fountain_glyph"
 local GLYPH_THREAT_RADIUS = 800
 local GLYPH_BACK_STEP = 300
 local GLYPH_BACK_MAX = 500
 -- A Glyph wait not run for longer than this (seconds) was left in between (GlyphWaitThink gaps=).
 Push.GLYPH_GAP = 0.5
+-- Seconds into a Glyph wait before the dice slots are picked (#87, Push.GlyphDiceSlot).
+Push.GLYPH_PICK_DELAY = 0.3
 local function IsStandingTower(unit)
 	return unit ~= nil and not unit:IsNull() and unit:IsAlive() and unit:CanBeSeen()
 end
@@ -4703,7 +4706,7 @@ local function GlyphWaitEnd(bot, why)
 			wait.inReach or 0,
 			wait.lanePath ~= nil and "lane" or "arc",
 			(wait.slotSpread ~= nil and string.format(" slotSpread=%d", math.floor(wait.slotSpread)) or "")
-				.. (wait.shiftSpread ~= nil and string.format(" shiftSpread=%d", math.floor(wait.shiftSpread)) or "")
+				.. (wait.bentSpread ~= nil and string.format(" bentSpread=%d", math.floor(wait.bentSpread)) or "")
 		)
 	)
 end
@@ -5191,15 +5194,22 @@ function Push.GlyphDiceSlot(bot, wait, tower, towerLocation, reach, z, now)
 			plan.owner[index] = nil
 		end
 	end
-	-- The bots with no slot yet: this one, and every other one waiting at the tower on the lane out of the stay (its
-	-- lane frame set, or not worked out yet).
+	-- The bots with no slot yet: this one, and every other one waiting at the tower on the lane, not in the stay and not
+	-- backing off for low HP or numbers (mode=back; its lane frame set, or not worked out yet).
 	local newBots, newWaits, input = {}, {}, {}
 	for _, member in ipairs(members) do
 		local memberWait = liveWait(member)
 		if
 			memberWait ~= nil
 			and memberWait.dice == nil
-			and (member == bot or (not memberWait.staying and (memberWait.lanePath ~= nil or memberWait.baseX == nil)))
+			and (
+				member == bot
+				or (
+					not memberWait.staying
+					and memberWait.mode ~= "back"
+					and (memberWait.lanePath ~= nil or memberWait.baseX == nil)
+				)
+			)
 		then
 			local location = member:GetLocation()
 			newBots[#newBots + 1] = member
@@ -5236,8 +5246,27 @@ function Push.GlyphDiceSlot(bot, wait, tower, towerLocation, reach, z, now)
 	-- The bot asking has a live wait (GlyphWaitThink set seenAt this think), so it got its pick above.
 	return wait.dice or { none = true }
 end
+-- True when every slot held in the plan (and `index`) stands where the dice five puts it: no creep shift of the middle,
+-- no move for unwalkable ground. Its gaps are then the pattern's own (about 192 at the least).
+function Push.GlyphDicePlain(plan, index)
+	if plan == nil then
+		return false
+	end
+	local function plain(slot)
+		return slot ~= nil and (slot.shift or 0) == 0 and not slot.moved and not slot.blocked
+	end
+	if index ~= nil and not plain(plan.slots[index]) then
+		return false
+	end
+	for held in pairs(plan.owner) do
+		if not plain(plan.slots[held]) then
+			return false
+		end
+	end
+	return true
+end
 -- The glyph-slot line, once per bot per wait (gap: to the nearest other slot held in the plan then; left out when no
--- other one is held, so `gap>=` rules read only real gaps).
+-- other one is held, so `gap>=` rules read only real gaps; plain=yes: Push.GlyphDicePlain).
 function Push.GlyphDiceLog(bot, wait, now)
 	local dice = wait.dice
 	if dice == nil or dice.logged or Fu.IsMeepoClone(bot) then
@@ -5260,10 +5289,11 @@ function Push.GlyphDiceLog(bot, wait, now)
 	pcall(
 		print,
 		string.format(
-			"[SHy-PUSH] t=%.0f %s glyph-slot tower=%s slot=%s lat=%d depth=%d shift=%d%s n=%d moved=%s blocked=%s",
+			"[SHy-PUSH] t=%.0f %s glyph-slot tower=%s plain=%s slot=%s lat=%d depth=%d shift=%d%s n=%d moved=%s blocked=%s",
 			now,
 			ShortHeroName(bot),
 			wait.name,
+			Push.GlyphDicePlain(plan, dice.index) and "yes" or "no",
 			dice.index ~= nil and tostring(dice.index) or "none",
 			math.floor(dice.lat or 0),
 			math.floor(dice.depth or 0),
@@ -5300,9 +5330,10 @@ function Push.GlyphHold(bot, wait, spot)
 end
 -- The spread of the dice slots as it really stands (#87): while this bot holds at its slot, its distance to the nearest
 -- other bot of the plan that holds at its own slot (within HOLD + 20), read only when at least two others do. The
--- latest reading is kept: wait.slotSpread, or wait.shiftSpread when the middle slot moved for our creeps (its two
--- near corners stand about 141 away by design, GlyphLaneRules.MIDDLE_SHIFT). glyph-end prints the one read, and
--- neither when nothing was read, so a rule on slotSpread= sees only real readings of the plain pattern.
+-- latest reading is kept: wait.slotSpread when the held slots are the plain pattern (Push.GlyphDicePlain), else
+-- wait.bentSpread (the middle moved for our creeps: its two near corners stand about 141 away by design; or a slot
+-- moved off unwalkable ground). glyph-end prints the one read, and neither when nothing was read, so a rule on
+-- slotSpread= sees only real readings of the plain pattern.
 function Push.GlyphSlotSpread(bot, wait)
 	local plan = wait.dicePlan
 	if plan == nil then
@@ -5328,11 +5359,10 @@ function Push.GlyphSlotSpread(bot, wait)
 	if holders < 2 then
 		return
 	end
-	local shifted = plan.slots[GlyphLaneRules.MIDDLE] ~= nil and (plan.slots[GlyphLaneRules.MIDDLE].shift or 0) ~= 0
-	if shifted then
-		wait.shiftSpread = nearest
-	else
+	if Push.GlyphDicePlain(plan) then
 		wait.slotSpread = nearest
+	else
+		wait.bentSpread = nearest
 	end
 end
 -- Returns true when it gave the bot an order this think.
@@ -6002,7 +6032,14 @@ local function GlyphWaitThink(bot, lane)
 	-- same ends (arrived: within GlyphLaneRules.HOLD; spot-blocked: no slot or nothing walkable), and the line adds
 	-- spot=lane along= lat= (the bot's distance from the lane path when it ended). The walk itself does not end with
 	-- them: the bot walks to its slot and holds there for the rest of the wait (below), with no side-steps.
-	if wait.lanePath ~= nil and wait.slotGoal == nil and now >= (wait.backUntil or -999) then
+	-- The pick waits Push.GLYPH_PICK_DELAY into the wait: the bots think one after another, so on the Glyph's first
+	-- think only the first bot has a wait yet, and it would pick alone instead of with the others by their order.
+	if
+		wait.lanePath ~= nil
+		and wait.slotGoal == nil
+		and now >= (wait.backUntil or -999)
+		and now - wait.start >= Push.GLYPH_PICK_DELAY
+	then
 		local dice = Push.GlyphDiceSlot(bot, wait, tower, towerLocation, reach, botLocation.z, now)
 		local spot = dice.spot
 		local speed = math.max(150, bot:GetCurrentMovementSpeed() or 0)
@@ -6138,7 +6175,26 @@ local function GlyphWaitThink(bot, lane)
 		if spot ~= nil and now < (wait.backUntil or -999) and (dice.along or 0) < radius - 100 then
 			spot = nil
 		end
-		if spot ~= nil and GetUnitToLocationDistance(bot, spot) > GlyphLaneRules.HOLD then
+		-- Backed off twice in this wait (an enemy hero in front of the tower sends it back each time it returns): it
+		-- stays out where it is, behind its slot, for the rest of the wait instead of walking in again.
+		if spot ~= nil and (wait.backs or 0) >= 2 and distance > (dice.along or 0) + GlyphLaneRules.HOLD then
+			spot = nil
+		end
+		-- Arrived: within ARRIVE, or within HOLD for 1s (another unit on the spot). Then it holds while within HOLD.
+		local slotDistance = spot ~= nil and GetUnitToLocationDistance(bot, spot) or 0
+		if spot ~= nil then
+			if slotDistance > GlyphLaneRules.HOLD then
+				wait.atSlot, wait.nearSlotAt = nil, nil
+			elseif slotDistance <= GlyphLaneRules.ARRIVE then
+				wait.atSlot = true
+			else
+				wait.nearSlotAt = wait.nearSlotAt or now
+				if now - wait.nearSlotAt >= 1 then
+					wait.atSlot = true
+				end
+			end
+		end
+		if spot ~= nil and not wait.atSlot then
 			if
 				PushRules.PointToSegment(towerLocation.x, towerLocation.y, botLocation.x, botLocation.y, spot.x, spot.y)
 				< reach + 25

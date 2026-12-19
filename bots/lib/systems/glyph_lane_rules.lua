@@ -41,9 +41,13 @@ GlyphLaneRules.MIDDLE = 3
 GlyphLaneRules.CREEP_NEAR = 200
 GlyphLaneRules.CREEP_SIDE = 300
 GlyphLaneRules.MIDDLE_SHIFT = 75
--- An unwalkable slot moves toward the centre line in steps of this, then toward the wait line.
+-- An unwalkable slot moves toward the centre line in steps of this, then toward the wait line, to a spot at least
+-- MIN_APART from the slots placed before it (the shifted middle's 141 still fits); none: the slot has no spot.
 GlyphLaneRules.FALLBACK_STEP = 50
--- A bot this close to its slot holds there: no move order, so no jitter.
+GlyphLaneRules.MIN_APART = 135
+-- A bot walks to within ARRIVE of its slot, then holds there while it stays within HOLD: no move order, so no jitter
+-- (a bot that stopped at HOLD would stand short on its walk line, nearer the bot in front).
+GlyphLaneRules.ARRIVE = 25
 GlyphLaneRules.HOLD = 60
 
 local function Clamp(value, low, high)
@@ -170,15 +174,24 @@ function GlyphLaneRules.CorridorExits(points, s)
 end
 
 -- The first walkable spot for a slot at (lat, depth): toward the centre line in FALLBACK_STEP steps, then the same
--- one step nearer the wait line, down to the wait line itself. Returns lat, depth, x, y, or nil when none is walkable.
-local function WalkableSlot(s, lat, depth)
+-- one step nearer the wait line, down to the wait line itself; a spot under MIN_APART from a slot in `placed` is
+-- skipped (two bots on one spot). Returns lat, depth, x, y, or nil when there is none.
+local function WalkableSlot(s, lat, depth, placed)
 	local step = GlyphLaneRules.FALLBACK_STEP
+	local function apart(x, y)
+		for _, slot in ipairs(placed) do
+			if slot.x ~= nil and Distance(x, y, slot.x, slot.y) < GlyphLaneRules.MIN_APART then
+				return false
+			end
+		end
+		return true
+	end
 	local tryDepth = depth
 	while true do
 		local tryLat = lat
 		while true do
 			local x, y = s.spot(tryLat, tryDepth)
-			if x ~= nil and (s.passable == nil or s.passable(x, y)) then
+			if x ~= nil and apart(x, y) and (s.passable == nil or s.passable(x, y)) then
 				return tryLat, tryDepth, x, y
 			end
 			if tryLat == 0 then
@@ -236,7 +249,7 @@ end
 -- The five slot spots of one Glyph wait, worked out once (by the first bot to pick a slot). s: spot (function(lat,
 -- depth) -> x, y, or nil past the lane path's end), passable (optional function(x, y) -> bool), creeps ({ x =, y = }
 -- of our creeps). Returns a list of 5 { lat =, depth =, x =, y =, shift = (the middle's creep shift: 0, 75 or -75),
--- moved = (an unwalkable spot was moved), blocked = (nothing walkable: the planned spot is kept) }.
+-- moved = (an unwalkable spot was moved), blocked = (nothing walkable and apart: no x, y; no bot takes it) }.
 function GlyphLaneRules.DiceSlots(s)
 	local slots = {}
 	for index, layout in ipairs(GlyphLaneRules.DICE) do
@@ -244,13 +257,12 @@ function GlyphLaneRules.DiceSlots(s)
 		local shift = index == GlyphLaneRules.MIDDLE and MiddleShift(s, lat, depth) or 0
 		lat = lat + shift
 		local slot = { lat = lat, depth = depth, shift = shift, moved = false, blocked = false }
-		local fitLat, fitDepth, x, y = WalkableSlot(s, lat, depth)
+		local fitLat, fitDepth, x, y = WalkableSlot(s, lat, depth, slots)
 		if fitLat ~= nil then
 			slot.moved = fitLat ~= lat or fitDepth ~= depth
 			slot.lat, slot.depth, slot.x, slot.y = fitLat, fitDepth, x, y
 		else
 			slot.blocked = true
-			slot.x, slot.y = s.spot(lat, depth)
 		end
 		slots[index] = slot
 	end
@@ -260,10 +272,11 @@ end
 -- Which slot each newly waiting bot takes. s: slots (DiceSlots), taken ({ [index] = true }: slots other bots of this
 -- wait already hold; nobody gives one up while the wait lasts), bots ({ lat =, along = } of each bot with no slot yet:
 -- its lateral and its distance from the tower now). The new bots take the lowest free slots (the first N of the
--- order). They keep their order by lateral: the i-th bot by lat takes the i-th of those slots by lat, and in a column
--- of slots with one lat the bot nearer the tower takes the front one, so no bot walks across a neighbour. (A greedy
--- "nearest free slot" does cross: bots at lat 100 and 140, the first takes +150 and the second is sent to -150.)
--- Returns a list parallel to s.bots: the slot index, or nil when no slot is free (a sixth waiter).
+-- order; a slot with no spot is skipped). They keep their order by lateral: the i-th bot by lat takes the i-th of those
+-- slots by lat, and in a column of slots with one lat the bot nearer the tower takes the front one, so no bot walks
+-- across a neighbour. (A greedy "nearest free slot" does cross: bots at lat 100 and 140, the first takes +150 and the
+-- second is sent to -150.) A lone bot takes the free slot of the lowest free row nearest its own lat, so it stays on
+-- its side. Returns a list parallel to s.bots: the slot index, or nil when no slot is free (a sixth waiter).
 function GlyphLaneRules.AssignSlots(s)
 	local bots, slots, taken = s.bots or {}, s.slots or {}, s.taken or {}
 	local chosen = {}
@@ -271,9 +284,25 @@ function GlyphLaneRules.AssignSlots(s)
 		if #chosen >= #bots then
 			break
 		end
-		if not taken[index] then
+		if not taken[index] and slots[index].x ~= nil then
 			chosen[#chosen + 1] = index
 		end
+	end
+	if #bots == 1 and #chosen == 1 then
+		local row, best = slots[chosen[1]].depth, chosen[1]
+		local botLat = bots[1].lat or 0
+		for index = 1, #slots do
+			local slot = slots[index]
+			if
+				not taken[index]
+				and slot.x ~= nil
+				and slot.depth == row
+				and math.abs(slot.lat - botLat) < math.abs(slots[best].lat - botLat)
+			then
+				best = index
+			end
+		end
+		return { best }
 	end
 	local function nearerTower(a, b)
 		local alongA, alongB = bots[a].along or 0, bots[b].along or 0

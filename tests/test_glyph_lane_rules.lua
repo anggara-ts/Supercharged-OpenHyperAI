@@ -142,7 +142,28 @@ T.test("glyph lane: 1-2 bots stand in the front row; a later bot takes the next 
 	T.ok(picks[1] ~= picks[2], "two slots")
 	T.eq(slots[picks[2]].lat, -150, "lat -40 takes -150")
 	T.eq(slots[picks[1]].lat, 150, "lat 20 takes +150")
-	T.eq(R.AssignSlots({ slots = slots, taken = {}, bots = { { lat = 90, along = 900 } } })[1], 1, "one bot: front")
+	T.eq(
+		R.AssignSlots({ slots = slots, taken = {}, bots = { { lat = 90, along = 900 } } })[1],
+		2,
+		"one bot: front, its side"
+	)
+	T.eq(
+		R.AssignSlots({ slots = slots, taken = {}, bots = { { lat = -90, along = 900 } } })[1],
+		1,
+		"one bot at -90: front -150"
+	)
+	-- A lone late bot takes the free slot of the row on its own side.
+	local three = { [1] = true, [2] = true, [3] = true }
+	T.eq(
+		R.AssignSlots({ slots = slots, taken = three, bots = { { lat = 100, along = 900 } } })[1],
+		5,
+		"lat 100: back +150"
+	)
+	T.eq(
+		R.AssignSlots({ slots = slots, taken = three, bots = { { lat = -100, along = 900 } } })[1],
+		4,
+		"lat -100: back -150"
+	)
 	-- Joining later: the slots held stay held, the newcomer takes the lowest free one.
 	picks = R.AssignSlots({ slots = slots, taken = { [1] = true, [2] = true }, bots = { { lat = 140, along = 900 } } })
 	T.eq(picks[1], 3, "third bot: the middle")
@@ -225,7 +246,24 @@ T.test("glyph lane: an unwalkable slot moves toward the path, then toward the wa
 	T.eq(slots[5].depth, 140, "slot 5 two steps toward the wait line")
 	T.eq(slots[4].depth, 140, "slot 4 too")
 	T.eq(slots[1].depth, 0, "the front row untouched")
-	-- Nothing walkable: the planned spot is kept and marked.
+	-- The back row blocked off the centre line: the back corners do not land on one spot or on the middle; they come
+	-- forward at their own lat, every pair stays apart.
+	local offCentre = {}
+	for _, lat in ipairs({ 150, 100, 50, -50, -100, -150 }) do
+		offCentre[#offCentre + 1] = { lat, 240 }
+	end
+	slots = R.DiceSlots({ spot = spot, passable = blocking(offCentre) })
+	T.eq(slots[4].lat, -150, "slot 4 lat")
+	T.eq(slots[4].depth, 190, "slot 4 one step forward ((0, 240) is 120 from the middle)")
+	T.eq(slots[5].lat, 150, "slot 5 lat")
+	T.eq(slots[5].depth, 190, "slot 5 one step forward")
+	for i = 1, 5 do
+		for j = i + 1, 5 do
+			local gap = math.sqrt((slots[i].x - slots[j].x) ^ 2 + (slots[i].y - slots[j].y) ^ 2)
+			T.ok(gap >= R.MIN_APART, "slots " .. i .. " and " .. j .. " apart after the fallback: " .. gap)
+		end
+	end
+	-- Nothing walkable: no spot, and no bot takes the slot.
 	slots = R.DiceSlots({
 		spot = spot,
 		passable = function()
@@ -233,8 +271,8 @@ T.test("glyph lane: an unwalkable slot moves toward the path, then toward the wa
 		end,
 	})
 	T.ok(slots[2].blocked, "blocked")
-	T.eq(slots[2].lat, 150, "planned lat kept")
-	T.ok(slots[2].x ~= nil, "planned spot kept")
+	T.eq(slots[2].x, nil, "no spot")
+	T.eq(R.AssignSlots({ slots = slots, taken = {}, bots = { { lat = 0, along = 900 } } })[1], nil, "no slot to take")
 end)
 
 T.test("glyph lane: lateral of the bots in the game (t=1621-1623 [SHy-STUCK] spots)", function()

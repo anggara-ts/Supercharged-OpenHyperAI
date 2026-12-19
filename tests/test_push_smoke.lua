@@ -163,6 +163,124 @@ T.test("push: a glyphed enemy tower keeps the bot at it (glyph-wait), the end pr
 	T.ok(printed("moves=2 backs=0 spread=-1"), "glyph-end counts the moves (out of range, one side-step), no ally")
 end)
 
+-- #87 game 211 fix (maintainer 2026-12-20): three bots at a glyphed tower on the pushed lane take three dice slots in
+-- their order across the lane, walk there, hold with no move order, and the end line reads the slot spread.
+T.test("push: a Glyph wait on the lane gives each bot its own dice slot and holds there (glyph-slot)", function()
+	T.stub.reset({ hero = "npc_dota_hero_lich" })
+	T.stub.time = 1300
+	local Push = require(GetScriptDirectory() .. "/lib/systems/push")
+	local enemyTeam = GetOpposingTeam()
+	local ourTeam = T.stub.teams[GetTeam()]
+	for _, enemy in ipairs(T.stub.teams[enemyTeam]) do
+		enemy._loc = Vector(-6000, 6000, 0)
+	end
+	-- The stub's bottom lane runs along y = -3000 (GetLocationAlongLane), and every unit is at 0.5 of it: the tower
+	-- stands on the lane, and the lane runs west from it toward our fountain.
+	local towerName = enemyTeam == TEAM_DIRE and "npc_dota_badguys_tower1_bot" or "npc_dota_goodguys_tower1_bot"
+	local tower = T.stub.newUnit({ name = towerName, team = enemyTeam, loc = Vector(0, -3000, 0), hero = false })
+	local glyphed = true
+	tower.HasModifier = function(_, name)
+		return glyphed and name == "modifier_fountain_glyph"
+	end
+	tower.CanBeSeen = function()
+		return true
+	end
+	tower.IsTower = function()
+		return true
+	end
+	tower.GetAttackRange = function()
+		return 700
+	end
+	tower.IsBuilding = function()
+		return true
+	end
+	-- Three bots 1000 west of the tower (its reach is 748): + lat is south of the walk west, so slot 1 at lat +80,
+	-- slot 2 on the path, slot 3 at lat -80.
+	local bots, moves = {}, {}
+	for i = 1, 5 do
+		local member = ourTeam[i]
+		if i <= 3 then
+			member._loc = Vector(-1000, -3000 - (2 - i) * 80, 0)
+			member._level = 20
+			member.GetNearbyTowers = function(_, _, enemy)
+				return enemy and { tower } or {}
+			end
+			member.Action_MoveToLocation = function(_, location)
+				moves[i] = location
+			end
+			bots[i] = member
+		else
+			member._loc = Vector(-6000, -6000, 0)
+		end
+	end
+	local function thinkAll(time)
+		T.stub.time = time
+		for i = 1, 3 do
+			T.stub.bot = bots[i]
+			moves[i] = nil
+			local ok, err = pcall(function()
+				Push.PushThink(bots[i], 3)
+			end)
+			T.ok(ok, tostring(err))
+		end
+	end
+	local function count(pattern)
+		local n = 0
+		for _, line in ipairs(T.stub.printed) do
+			if string.find(tostring(line), pattern, 1, true) then
+				n = n + 1
+			end
+		end
+		return n
+	end
+	thinkAll(1300)
+	for i = 1, 3 do
+		T.ok(bots[i]._glyphWait ~= nil and bots[i]._glyphWait.lanePath ~= nil, "bot " .. i .. " waits on the lane")
+		T.eq(bots[i]._glyphWait.dice, nil, "bot " .. i .. ": no pick on the first think")
+	end
+	thinkAll(1300.4)
+	local dice, held = {}, {}
+	for i = 1, 3 do
+		dice[i] = bots[i]._glyphWait.dice
+		T.ok(dice[i] ~= nil and dice[i].index ~= nil and dice[i].spot ~= nil, "bot " .. i .. " has a slot")
+		T.ok(not held[dice[i].index], "bot " .. i .. " has its own slot")
+		held[dice[i].index] = true
+		T.ok(moves[i] ~= nil, "bot " .. i .. " walks to its slot")
+	end
+	T.ok(dice[3].lat < dice[2].lat and dice[2].lat < dice[1].lat, "slots keep the bots' order across the lane")
+	T.eq(dice[2].index, 3, "the bot on the path takes the middle")
+	T.eq(count("glyph-slot tower="), 3, "one glyph-slot line per bot")
+	T.eq(count("plain=yes"), 3, "the plain pattern")
+	-- At their slots: no move order, and the spread is read.
+	for i = 1, 3 do
+		bots[i]._loc = dice[i].spot
+	end
+	thinkAll(1301)
+	for i = 1, 3 do
+		T.eq(moves[i], nil, "bot " .. i .. " holds at its slot with no move order")
+		T.ok(bots[i]._glyphWait.slotSpread ~= nil, "bot " .. i .. " read the slot spread")
+		T.ok(
+			(bots[i]._glyphWait.slotSpread or 0) >= 150,
+			"bot " .. i .. " 150+ from the nearest: " .. tostring(bots[i]._glyphWait.slotSpread)
+		)
+	end
+	thinkAll(1301.5)
+	T.eq(count("glyph-slot tower="), 3, "still one glyph-slot line per bot")
+	-- The Glyph ends: each end line carries slotSpread=.
+	glyphed = false
+	T.stub.time = 1303
+	for i = 1, 3 do
+		T.stub.bot = bots[i]
+		local ok, err = pcall(function()
+			Push.GetPushDesire(bots[i], 3)
+		end)
+		T.ok(ok, tostring(err))
+		T.ok(bots[i]._glyphWait == nil, "bot " .. i .. " wait closed")
+	end
+	T.eq(count("glyph-end why=ended lane=3"), 3, "three glyph-end lines")
+	T.eq(count(" slotSpread="), 3, "each with slotSpread=")
+end)
+
 -- #87 (maintainer, live game 2026-12-19): at a glyphed T1 with our wave bigger than theirs the bot stays and attacks
 -- (glyphed creeps are targetable, they only take no damage), and re-positions behind our creeps with nothing to hit.
 T.test("push: a glyphed T1 with our bigger wave: the bot stays, attacks, re-positions (glyph-stay)", function()
