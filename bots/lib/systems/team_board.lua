@@ -300,6 +300,11 @@ local function ReadSpot(bot, building, enemies, now)
 end
 
 local function LogCall(bot, spot, call, s, now, changed)
+	-- The named opener's distance to the enemies, as read now (-1: no opener, or the read names another than the go's).
+	local opener, openerReach = s.opener, -1
+	if opener ~= nil and (call.opener == nil or opener.name == call.opener) then
+		openerReach = math.floor(opener.enemyDist or opener.dist or -1)
+	end
 	pcall(
 		print,
 		string.format(
@@ -312,7 +317,7 @@ local function LogCall(bot, spot, call, s, now, changed)
 			s.ready or 0,
 			s.present or 0,
 			call.opener or (s.opener ~= nil and s.opener.name) or "-",
-			s.opener ~= nil and math.floor(s.opener.enemyDist or s.opener.dist or -1) or -1,
+			openerReach,
 			s.skipped or 0,
 			tostring(s.power),
 			s.ratio or 0,
