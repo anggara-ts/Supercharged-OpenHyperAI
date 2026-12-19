@@ -106,4 +106,32 @@ function TormentorRules.CallOkWhy(oldLevelsBlocked, oldLateBlocked)
 	return nil
 end
 
+-- The take line (#495): a bot that saw the Tormentor under this HP during a call, and sees it gone within TAKEN_WINDOW
+-- seconds while an ally stands within TAKEN_RADIUS of the spot and the spot is in vision, logs the take. No line said
+-- the Tormentor died before (the engine's end-of-game `tormentor_kills:` matched the Roshan kills in games 200-207).
+TormentorRules.TAKEN_HP = 0.30
+TormentorRules.TAKEN_WINDOW = 5
+TormentorRules.TAKEN_RADIUS = 900
+
+-- What a bot's last sight of the Tormentor means now. lastHp / lastSeenAt: its last read during a call (nil: none);
+-- alive: the Tormentor is still there (its handle alive, or found near the bot); alliesNearSpot: allied heroes within
+-- TAKEN_RADIUS of the spot; spotVisible: the spot is in our vision.
+-- Returns "none" (nothing kept), "wait" (keep the read), "drop" (forget it: too old, or it was not low) or "taken".
+function TormentorRules.TakeOutcome(lastHp, lastSeenAt, now, alive, alliesNearSpot, spotVisible)
+	if lastHp == nil or lastSeenAt == nil then
+		return "none"
+	end
+	if now - lastSeenAt > TormentorRules.TAKEN_WINDOW then
+		return "drop"
+	end
+	if alive then
+		return "wait"
+	end
+	if lastHp < TormentorRules.TAKEN_HP and (alliesNearSpot or 0) >= 1 and spotVisible == true then
+		return "taken"
+	end
+	-- Gone at high HP (out of vision, or a stale handle), or nobody near to see it: wait for the window to pass.
+	return "wait"
+end
+
 return TormentorRules

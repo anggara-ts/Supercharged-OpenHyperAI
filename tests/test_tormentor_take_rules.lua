@@ -178,3 +178,20 @@ T.test("tormentor rules: the call-ok why names the old gate the call passes", fu
 	T.eq(R.CallOkWhy(false, true), "late-allies")
 	T.eq(R.CallOkWhy(true, true), "levels-avg,late-allies")
 end)
+
+T.test(
+	"tormentor rules: the take line needs a low HP read, then the Tormentor gone in vision with an ally near",
+	function()
+		local _, R = load()
+		local now = 1500
+		T.eq(R.TakeOutcome(nil, nil, now, false, 3, true), "none", "nothing read")
+		T.eq(R.TakeOutcome(0.12, now - 0.1, now, false, 3, true), "taken", "seen at 12%, gone next frame")
+		T.eq(R.TakeOutcome(0.12, now - 0.1, now, true, 3, true), "wait", "still alive")
+		T.eq(R.TakeOutcome(0.12, now - 0.1, now, false, 0, true), "wait", "nobody near the spot")
+		T.eq(R.TakeOutcome(0.12, now - 0.1, now, false, 3, false), "wait", "spot out of vision")
+		T.eq(R.TakeOutcome(0.80, now - 0.1, now, false, 3, true), "wait", "gone at 80%: not a kill")
+		T.eq(R.TakeOutcome(R.TAKEN_HP, now - 0.1, now, false, 3, true), "wait", "at the HP bar exactly: not under it")
+		T.eq(R.TakeOutcome(0.12, now - R.TAKEN_WINDOW - 0.1, now, false, 3, true), "drop", "read too old")
+		T.eq(R.TakeOutcome(0.80, now - R.TAKEN_WINDOW - 0.1, now, true, 3, true), "drop", "old read, still alive")
+	end
+)

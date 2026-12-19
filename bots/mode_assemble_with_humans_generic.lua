@@ -59,6 +59,7 @@ function GetDesire()
 			tostring(reason or "none")
 		)
 	end
+	X.TrackTake()
 	return RemapValClamped(Fu.GetHP(bot), 0, 0.8, 0, desire)
 end
 function GetDesireHelper()
@@ -681,6 +682,69 @@ function X.LogCallOk(alliesAtTormentor, humansNear)
 			X.HealthyAlliesNear()
 		)
 	)
+end
+-- [SHy-TORMENTOR] taken (#495): during a call, a bot within TakeRules.TAKEN_RADIUS of the Tormentor keeps its last HP
+-- read; when the Tormentor is gone soon after a read under TakeRules.TAKEN_HP (TakeRules.TakeOutcome), the team logs
+-- the take once. Runs every GetDesire, also after the call's state went off at the kill.
+function X.TrackTake()
+	if bot.tormentor_state ~= true and X.takeAt == nil then
+		X.takeStart = nil
+		return
+	end
+	local now = DotaTime()
+	local spot = Fu.GetTormentorLocation(GetTeam())
+	local distance = GetUnitToLocationDistance(bot, spot)
+	local found = nil
+	if Fu.IsTormentor(tormentorUnit) then
+		found = tormentorUnit
+	elseif distance <= 1600 then
+		for _, creep in pairs(bot:GetNearbyNeutralCreeps(1600)) do
+			if Fu.IsTormentor(creep) then
+				found = creep
+				break
+			end
+		end
+	end
+	if found ~= nil and bot.tormentor_state == true and distance <= X.TakeRules.TAKEN_RADIUS then
+		X.takeUnit, X.takeHp, X.takeAt = found, Fu.GetHP(found), now
+		X.takeStart = X.takeStart or now
+		return
+	end
+	local outcome = X.TakeRules.TakeOutcome(
+		X.takeHp,
+		X.takeAt,
+		now,
+		found ~= nil or Fu.IsTormentor(X.takeUnit),
+		#Fu.GetAlliesNearLoc(spot, X.TakeRules.TAKEN_RADIUS),
+		IsLocationVisible(spot)
+	)
+	if outcome == "taken" then
+		local logged = false
+		for i = 1, 5 do
+			local member = GetTeamMember(i)
+			if member ~= nil and (member.tormentor_taken_at or -999) > now - 60 then
+				logged = true
+			end
+		end
+		if not logged then
+			bot.tormentor_taken_at = now
+			pcall(
+				print,
+				string.format(
+					"[SHy-TORMENTOR] t=%.0f %s taken lastHp=%.2f secs=%.0f hitters=%d by=%s",
+					now,
+					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+					X.takeHp,
+					now - (X.takeStart or now),
+					#Fu.GetAlliesNearLoc(spot, X.TakeRules.TAKEN_RADIUS),
+					GetTeam() == TEAM_RADIANT and "radiant" or "dire"
+				)
+			)
+		end
+	end
+	if outcome == "taken" or outcome == "drop" then
+		X.takeUnit, X.takeHp, X.takeAt, X.takeStart = nil, nil, nil, nil
+	end
 end
 if SafeCall then
 	local getDesire = GetDesire
