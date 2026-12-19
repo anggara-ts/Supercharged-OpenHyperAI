@@ -78,3 +78,60 @@ T.test("engage disable: a hero without a listed spell gives no order", function(
 	T.eq(Disable.Think(bot, engage, T.stub.teams[TEAM_DIRE][3]), false)
 	T.eq(engage.disableNone, true)
 end)
+
+-- Live game 187, 10:00 (maintainer: "sniper throw sharpnel behind enemy escape path, not in front of it so it missed"):
+-- the engage's Shrapnel on the fleeing enemy Sniper (9% HP, 977 away) went on his spot after the cast point only. Now
+-- it goes through the shared Shrapnel aim: his escape side plus his walk over the cast point and the damage delay.
+T.test("engage disable: Sniper's Shrapnel on a fleeing target lands on his escape path (live game 187)", function()
+	local bot = T.stub.reset({ hero = "npc_dota_hero_sniper", time = 600 })
+	local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
+	local Disable = require(GetScriptDirectory() .. "/lib/systems/lane_engage_disable")
+	local enemy = T.stub.teams[TEAM_DIRE][3]
+	local fountain = Fu.GetEnemyFountain()
+	local away = (fountain - bot:GetLocation()):Normalized()
+	enemy._loc = bot:GetLocation() + away * 977
+	enemy._hp = enemy._maxHp * 0.09
+	-- He runs home at 330.
+	enemy.GetExtrapolatedLocation = function(self, delay)
+		return self._loc + away * 330 * (delay or 0)
+	end
+	enemy.GetMovementDirectionStability = function()
+		return 1
+	end
+	bot._maxMana = 400
+	bot._mana = 400
+	local shrapnel = bot:GetAbilityByName("sniper_shrapnel")
+	shrapnel.GetLevel = function()
+		return 2
+	end
+	shrapnel.IsFullyCastable = function()
+		return true
+	end
+	shrapnel.GetCastRange = function()
+		return 1800
+	end
+	shrapnel.GetManaCost = function()
+		return 75
+	end
+	shrapnel.GetCastPoint = function()
+		return 0.3
+	end
+	shrapnel.GetAOERadius = function()
+		return 425
+	end
+	shrapnel.GetSpecialValueFloat = function(_, key)
+		return key == "damage_delay" and 1.2 or 0
+	end
+	local cast = {}
+	bot.Action_UseAbilityOnLocation = function(_, ability, loc)
+		cast[#cast + 1] = { ability = ability, loc = loc }
+	end
+	T.eq(Disable.Think(bot, {}, enemy), true, "the cast order")
+	T.eq(#cast, 1)
+	local spot = cast[1].loc
+	local ahead = (spot - enemy._loc):Dot(away)
+	T.ok(ahead >= 330 * 1.5 - 425, "the centre is ahead of him on his way home: " .. ahead)
+	T.ok((spot - enemy._loc):Length2D() <= 425 - 60, "he stands inside the circle when it lands")
+	T.ok(printed("engage-disable spell=sniper_shrapnel") ~= nil, "the cast line")
+	T.ok(string.find(printed("engage-disable spell=sniper_shrapnel"), "aim=escape", 1, true) ~= nil, "aim=escape")
+end)
