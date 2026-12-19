@@ -510,28 +510,49 @@ function X.ConsiderCatchLick(onceShown)
 						onLine = lineInfo and lineInfo.within and lineInfo.distance <= 600
 					end
 					if onLine then
-						-- No engage pull for a team that is breaking off (#198, live game 61:20: Bloodseeker at 46%,
-						-- cornered, licked toward the enemy while Puck fled at 18%).
-						local engage = X.EngageLickState(allyHero)
-						local engageOk, engageWhy = LargoRules.EngageLickOk(engage)
-						if engageOk then
-							return BOT_ACTION_DESIRE_HIGH, allyHero, "ally-engage"
-						end
-						-- hp= / hit= (hit by a hero in 2s) / enemies= / allies= (heroes within 1200 of the ally) /
-						-- breaking= (a bot ally near Largo retreats under 30%) / meRetreating=.
-						LogLargo(
-							"lick-skip-engage",
-							5,
-							"lick-skip ally=%s why=%s hp=%.2f hit=%s enemies=%d allies=%d breaking=%s meRetreating=%s",
-							ShortName(allyHero),
-							engageWhy,
-							engage.allyHp,
-							Bool(engage.allyHit),
-							engage.enemiesNearAlly,
-							engage.alliesNearAlly,
-							Bool(engage.teamBreaking),
-							Bool(engage.meRetreating)
+						-- An engage pull must bring the ally closer to its target (live game a725c4a ~16:20: Bloodseeker
+						-- chasing Huskar was licked back and Huskar escaped).
+						local distToMe = GetUnitToUnitDistance(allyHero, bot)
+						local pulledLocation = Fu.GetXUnitsTowardsLocation2(
+							allyHero:GetLocation(),
+							bot:GetLocation(),
+							math.min(pullDistanceAlly, distToMe)
 						)
+						local gapBefore = GetUnitToUnitDistance(allyHero, allyTarget)
+						local gapAfter = GetUnitToLocationDistance(allyTarget, pulledLocation)
+						if not LargoRules.EngagePullCloser(gapBefore, gapAfter) then
+							LogLargo(
+								"lick-skip-engage-pull",
+								5,
+								"lick-skip target=%s why=engage-pull-away gapBefore=%.0f gapAfter=%.0f",
+								ShortName(allyHero),
+								gapBefore,
+								gapAfter
+							)
+						else
+							-- No engage pull for a team that is breaking off (#198, live game 61:20: Bloodseeker at
+							-- 46%, cornered, licked toward the enemy while Puck fled at 18%).
+							local engage = X.EngageLickState(allyHero)
+							local engageOk, engageWhy = LargoRules.EngageLickOk(engage)
+							if engageOk then
+								return BOT_ACTION_DESIRE_HIGH, allyHero, "ally-engage"
+							end
+							-- hp= / hit= (hit by a hero in 2s) / enemies= / allies= (heroes within 1200 of the ally) /
+							-- breaking= (a bot ally near Largo retreats under 30%) / meRetreating=.
+							LogLargo(
+								"lick-skip-engage",
+								5,
+								"lick-skip ally=%s why=%s hp=%.2f hit=%s enemies=%d allies=%d breaking=%s meRetreating=%s",
+								ShortName(allyHero),
+								engageWhy,
+								engage.allyHp,
+								Bool(engage.allyHit),
+								engage.enemiesNearAlly,
+								engage.alliesNearAlly,
+								Bool(engage.teamBreaking),
+								Bool(engage.meRetreating)
+							)
+						end
 					end
 				end
 			end

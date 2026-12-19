@@ -454,6 +454,17 @@ function LargoRules.EngageLickOk(o)
 	return true, nil
 end
 
+-- An engage pull must bring the ally at least ENGAGE_PULL_GAIN closer to its target (gap before minus gap after), so
+-- Largo standing to the side or behind doesn't pull a chasing ally back (live game a725c4a ~16:20: Bloodseeker
+-- chasing Huskar was licked back and Huskar escaped).
+LargoRules.ENGAGE_PULL_GAIN = 100
+function LargoRules.EngagePullCloser(gapBefore, gapAfter)
+	if type(gapBefore) ~= "number" or type(gapAfter) ~= "number" then
+		return false
+	end
+	return gapBefore - gapAfter >= LargoRules.ENGAGE_PULL_GAIN
+end
+
 -- The save lick (pulls a retreating ally pull_distance_ally 375 toward Largo, datafeed hero_id=155). Game 081 35:07
 -- (maintainer: "largo licked me to near enemy when i run away"): t=2107 lick-cast target=vengefulspirit why=ally-save
 -- on the human, toward enemies. Never on a human (they steer their own escape), not with an enemy hero within
