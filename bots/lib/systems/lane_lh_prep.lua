@@ -20,7 +20,14 @@
 --   on a change of creep (or safe=), at most every 3 s per bot; hp: the creep's HP share, dist: bot to creep,
 --   nearest: the nearest visible enemy hero's distance to the spot (-1: none); creeps: enemy lane creeps that would
 --   target the bot at the edge spot itself (safe=part when it was moved back for them or a hero); pad: the margin kept
---   past each enemy hero's attack range (0 for a melee last hit at 60%+ HP, else 100)
+--   past each enemy hero's attack range (0 for a melee last hit at 60%+ HP, else 100); front: the bot's distance to our
+--   lane front (GetLaneFrontLocation)
+-- Live game 206 (maintainer, 6:26): Sniper held our untouched siege creep's spot by our tower for 37 s. The held creep is
+-- now dropped when it is dead, its spot is far behind our lane front, or it was held 4 s with no hit
+-- (lane_lh_prep_rules.lua Drop):
+-- [SHy-LANE] t= <hero> prep-drop why=dead|behind|stale creep= secs= front= behind=
+--   once per drop (behind: once per creep); secs: how long the creep was held, front: the bot to our lane front,
+--   behind: how far the creep's spot is behind that front
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local DeepTower = require(GetScriptDirectory() .. "/lib/systems/deep_tower")
 local LaneTowerRules = require(GetScriptDirectory() .. "/lib/systems/lane_tower_rules")
@@ -34,11 +41,76 @@ local X = {}
 -- target it at the spot are looked for this far from the bot (the spot can be ~1200 away, a siege creep acquires at 800).
 local ON_BOT_RADIUS = 900
 local CREEP_SCAN = 1600
+-- The held creep's stale clock starts again when lh-prep was not run for this long: another laning rule (a last hit, a
+-- deny, a harass) had the think. lh-prep runs every think it has the bot (~0.03-0.1 s apart).
+local HOLD_GAP = 1
+-- Creeps dropped as stale, kept to skip in the pick (a few at most: one per held creep).
+local STALE_KEEP = 4
 
 local function shortName(name)
 	name = string.gsub(name or "", "npc_dota_hero_", "")
 	name = string.gsub(name, "npc_dota_", "")
 	return name
+end
+
+local function alive(unit)
+	return Fu.IsValid(unit) and unit:IsAlive()
+end
+
+-- Our lane front (GetLaneFrontLocation of our team) and its distance to our fountain. lane: the laning mode's lane, nil:
+-- the assigned one.
+function X.Front(bot, lane)
+	local front = GetLaneFrontLocation(GetTeam(), lane or bot:GetAssignedLane(), 0)
+	return front, (front - Fu.GetTeamFountain()):Length2D()
+end
+
+local function logDrop(bot, now, why, creepName, secs, front, behind)
+	pcall(
+		print,
+		string.format(
+			"[SHy-LANE] t=%.0f %s prep-drop why=%s creep=%s secs=%.1f front=%d behind=%d",
+			now,
+			shortName(bot:GetUnitName()),
+			why,
+			creepName or "-",
+			secs or 0,
+			front ~= nil and math.floor(GetUnitToLocationDistance(bot, front)) or -1,
+			behind ~= nil and math.floor(behind) or 0
+		)
+	)
+end
+
+local function isStale(bot, creep)
+	for _, entry in ipairs(bot._lhPrepStale or {}) do
+		if entry == creep then
+			return true
+		end
+	end
+	return false
+end
+
+local function setStale(bot, creep, on)
+	local kept = {}
+	for _, entry in ipairs(bot._lhPrepStale or {}) do
+		if entry ~= creep and alive(entry) then
+			kept[#kept + 1] = entry
+		end
+	end
+	if on then
+		kept[#kept + 1] = creep
+		if #kept > STALE_KEEP then
+			table.remove(kept, 1)
+		end
+	end
+	bot._lhPrepStale = kept
+end
+
+-- The held creep is let go: the still wait on its spot ends too (lane_wait_still.lua End), so the wait spot or the
+-- follow-front runs from a fresh start.
+local function release(bot, why)
+	bot._lhPrepHold = nil
+	bot._lhPrepCreep = nil
+	WaitStill.End(bot, why)
 end
 
 -- The units hitting something near the bot, once per think: { target, dps } (attack damage over seconds per attack;
@@ -164,9 +236,25 @@ end
 -- From the laning Think, where the old short-range wait spot was (after the last hits, denies, harass and aggro pull,
 -- before the wait spot). ctx: { attackRange, damage (the bot's attack damage), enemyCreeps, allyCreeps (lane creeps near
 -- the bot), enemyTower (the nearest enemy tower within 1200, may be nil), enemies (enemy heroes near), inExitZone
--- (function), onBot (enemy lane creeps hitting the bot) }. Returns true when it handled the think (moving to the spot
--- or standing on it).
+-- (function), onBot (enemy lane creeps hitting the bot), lane (the laning mode's lane, nil: the assigned one) }.
+-- Returns true when it handled the think (moving to the spot or standing on it).
 function X.Think(bot, ctx)
+	local now = DotaTime()
+	-- The held creep (live game 206): a gap in the lh-prep thinks, or an attack order now, was another rule's last hit,
+	-- deny or harass, so the stale clock starts again. A dead or gone creep ends the wait on its spot.
+	local hold = bot._lhPrepHold
+	if hold ~= nil then
+		local gap = now - hold.seenAt
+		if not alive(hold.creep) then
+			if gap <= HOLD_GAP then
+				logDrop(bot, now, "dead", hold.name, now - hold.since, X.Front(bot, ctx.lane), nil)
+			end
+			release(bot, "prep-dead")
+			hold = nil
+		elseif gap > HOLD_GAP or bot:GetCurrentActionType() == BOT_ACTION_TYPE_ATTACK then
+			hold.since = now
+		end
+	end
 	local okGate = Rules.Gate(Fu.GetHP(bot), LaneTowerRules.STANDOFF_HP, math.max(ctx.onBot or 0, creepsOnBot(bot)))
 	if not okGate then
 		bot._lhPrepCreep = nil
@@ -181,6 +269,19 @@ function X.Think(bot, ctx)
 	addCreeps(list, units, bot, ctx.enemyCreeps, "lh", ctx.attackRange, enemyTower, ctx.inExitZone, hitters)
 	addCreeps(list, units, bot, ctx.allyCreeps, "deny", ctx.attackRange, enemyTower, ctx.inExitZone, hitters)
 	local s = { shortRange = LaneTowerRules.IsShortRange(ctx.attackRange), damage = ctx.damage }
+	-- A creep dropped as stale stays out of the pick until it dies soon (live game 206, Rules.StaleCleared).
+	for i, entry in ipairs(list) do
+		local creep = units[i].creep
+		if isStale(bot, creep) then
+			if Rules.StaleCleared(Rules.Death(entry)) then
+				setStale(bot, creep, false)
+			else
+				entry.blocked = true
+			end
+		end
+	end
+	local fountain = Fu.GetTeamFountain()
+	local front, frontToFountain = X.Front(bot, ctx.lane)
 	local heroes = {}
 	local nearest = nil
 	for _, enemyHero in pairs(ctx.enemies or {}) do
@@ -199,10 +300,23 @@ function X.Think(bot, ctx)
 	while true do
 		index, pickWhy, pickDeath = Rules.PickSoonest(list, s)
 		if index == nil then
+			if bot._lhPrepHold ~= nil then
+				release(bot, "prep-end")
+			end
 			bot._lhPrepCreep = nil
 			return false
 		end
-		if not list[index].spotFn() then
+		-- Not a spot far behind our lane front for a creep that does not die soon (live game 206, Rules.Drop).
+		local candidate = units[index].creep
+		local behind = Rules.BehindFront((units[index].spot - fountain):Length2D(), frontToFountain)
+		local dropWhy = Rules.Drop({ behind = behind, range = ctx.attackRange, death = Rules.Death(list[index]) })
+		if dropWhy == "behind" and bot._lhPrepBehindLogged ~= candidate then
+			bot._lhPrepBehindLogged = candidate
+			local held = bot._lhPrepHold
+			local secs = (held ~= nil and held.creep == candidate) and (now - held.since) or 0
+			logDrop(bot, now, "behind", shortName(candidate:GetUnitName()), secs, front, behind)
+		end
+		if dropWhy ~= "behind" and not list[index].spotFn() then
 			target = units[index]
 			scan = scan or scanCreeps(bot)
 			creeps = creepThreats(bot, scan, target.creep)
@@ -250,16 +364,32 @@ function X.Think(bot, ctx)
 			nearest = d
 		end
 	end
-	local now = DotaTime()
-	local changed = bot._lhPrepCreep ~= target.creep or bot._lhPrepSafe ~= place.safe
-	bot._lhPrepCreep, bot._lhPrepSafe = target.creep, place.safe
+	-- Held with no last-hit or deny order for STALE_SECS, and it does not die soon: let it go (live game 206).
+	hold = bot._lhPrepHold
+	if hold == nil or hold.creep ~= target.creep then
+		hold = { creep = target.creep, name = shortName(target.creep:GetUnitName()), since = now, seenAt = now }
+		bot._lhPrepHold = hold
+	end
+	hold.seenAt = now
+	local heldFor = now - hold.since
+	if Rules.Drop({ held = heldFor, death = Rules.Death(list[index]) }) == "stale" then
+		local behind = Rules.BehindFront((spot - fountain):Length2D(), frontToFountain)
+		logDrop(bot, now, "stale", hold.name, heldFor, front, behind)
+		setStale(bot, target.creep, true)
+		release(bot, "prep-stale")
+		return false
+	end
+	-- changed: against the last creep printed, so a change inside the log gap still prints once the gap ends.
+	local changed = bot._lhPrepLogged ~= target.creep or bot._lhPrepLoggedSafe ~= place.safe
+	bot._lhPrepCreep = target.creep
 	if Rules.ShouldLog(changed, now, bot._lhPrepLogAt) then
 		bot._lhPrepLogAt = now + Rules.LOG_GAP
+		bot._lhPrepLogged, bot._lhPrepLoggedSafe = target.creep, place.safe
 		local creep = list[index]
 		pcall(
 			print,
 			string.format(
-				"[SHy-LANE] t=%.0f %s lh-prep creep=%s kind=%s hp=%.2f dist=%d safe=%s nearest=%d creeps=%d pad=%d pick=%s death=%.1f cover=%s",
+				"[SHy-LANE] t=%.0f %s lh-prep creep=%s kind=%s hp=%.2f dist=%d safe=%s nearest=%d creeps=%d pad=%d pick=%s death=%.1f cover=%s front=%d",
 				now,
 				shortName(bot:GetUnitName()),
 				shortName(target.creep:GetUnitName()),
@@ -272,7 +402,8 @@ function X.Think(bot, ctx)
 				heroPad or Rules.SAFE_PAD,
 				pickWhy or "-",
 				pickDeath or -1,
-				cover
+				cover,
+				math.floor(GetUnitToLocationDistance(bot, front))
 			)
 		)
 	end

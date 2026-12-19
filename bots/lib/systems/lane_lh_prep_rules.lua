@@ -339,10 +339,68 @@ function PrepRules.ArcSpot(spot, around, heroes, creeps, pad)
 	return nil
 end
 
--- Print a line? On a change of creep (or of safe), at most every LOG_GAP s.
+-- Print a line? On a change of creep (or of safe), at most every LOG_GAP s. lane_lh_prep.lua compares with the last
+-- creep printed, not the last one picked, so a change inside the gap prints once the gap ends. Live game 206: a change
+-- of pick 1-2 s after a line was swallowed, and the next 37 s on that same pick printed no lh-prep line.
 PrepRules.LOG_GAP = 3
 function PrepRules.ShouldLog(changed, now, nextAt)
 	return changed and now >= (nextAt or -math.huge)
+end
+
+-- When the held lh-prep creep is dropped. Maintainer, live game 206 6:26: "sniper waited too far from creep wave, he's
+-- standing beside the tower ... should still near front creep wave to farm last hits".
+-- What the log of t=373-411 shows for Dire Sniper:
+-- * lh-prep took our siege creep at 24% HP (`lh-prep creep=badguys_siege kind=deny hp=0.24 pick=nearest death=-1.0`).
+-- * Nobody hit it, because siege creeps trail the wave. It stayed under 50% HP and stayed the pick for its whole life:
+--   10% at t=421, killed by the tower at t=430.
+-- * Its spot, a full attack range behind the siege, was by our mid T1. He stood there 37 s (`wait-still kind=prep`
+--   lines) with no last-hit or deny order (`cancel ... since=37.70` at t=411), while the wave fought outside his scan.
+-- Now the pick is dropped when:
+-- * dead: the held creep is dead or gone. The wait ends; the bot takes the next pick or the wait spot.
+-- * behind: the spot is more than the bot's attack range + BEHIND_PAD behind our lane front (nearer our fountain),
+--   and the creep does not die within SOON_SECS (nobody hits it, or only slowly). A creep by our tower that dies within
+--   SOON_SECS is still taken: it is the soonest kill (PickSoonest picked it).
+-- * stale: the same creep has been held more than STALE_SECS with no last-hit or deny order, and it does not die within
+--   SOON_SECS. It is left out of the pick until it dies within SOON_SECS (StaleCleared), so it is not held again on the
+--   next think.
+-- Whether the front wave holds creeps that die soon is not judged here. The lh-prep scan does not reach the front
+-- (enemy creeps within 800 of the bot, ours within 1200), so the exception is a behind creep that dies soon.
+PrepRules.BEHIND_PAD = 200
+PrepRules.SOON_SECS = 3
+PrepRules.STALE_SECS = 4
+
+local function diesSoon(death)
+	return death ~= nil and death <= PrepRules.SOON_SECS
+end
+
+-- How far the spot is behind our lane front: the front's distance to our fountain minus the spot's (positive: the spot
+-- is nearer our fountain than the front).
+function PrepRules.BehindFront(spotFountainDist, frontFountainDist)
+	return (frontFountainDist or 0) - (spotFountainDist or 0)
+end
+
+-- s: { alive (false: the held creep is dead or gone), behind (BehindFront of its spot, nil: not known), range (the bot's
+-- attack range), death (Death of the creep, nil: nobody hits it), held (seconds it has been the pick with no last-hit or
+-- deny order, nil: 0) }. Returns why ("dead" | "behind" | "stale"), or nil to keep it.
+function PrepRules.Drop(s)
+	if s.alive == false then
+		return "dead"
+	end
+	if diesSoon(s.death) then
+		return nil
+	end
+	if s.behind ~= nil and s.behind > (s.range or 0) + PrepRules.BEHIND_PAD then
+		return "behind"
+	end
+	if (s.held or 0) > PrepRules.STALE_SECS then
+		return "stale"
+	end
+	return nil
+end
+
+-- A creep dropped as stale can be picked again once it dies within SOON_SECS (death: its Death now, nil: not hit).
+function PrepRules.StaleCleared(death)
+	return diesSoon(death)
 end
 
 return PrepRules

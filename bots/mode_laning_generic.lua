@@ -2060,6 +2060,7 @@ do
 				enemies = nearbyEnemies,
 				inExitZone = InTowerExitZone,
 				onBot = onBot,
+				lane = botLane,
 			})
 			if not okPrep and not bot._lhPrepErr then
 				bot._lhPrepErr = true
