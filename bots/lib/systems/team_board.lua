@@ -109,11 +109,14 @@ local function ScanSpells(unit)
 			and not ability:IsPassive()
 			and not ability:IsHidden()
 		then
+			local targetTeam = ability:GetTargetTeam()
 			spells[#spells + 1] = {
 				name = ability:GetName(),
 				castable = ability:IsFullyCastable() and ability:IsActivated(),
 				ult = ability:IsUltimate(),
-				enemy = Rules.TargetsEnemy(ability:GetTargetTeam()),
+				enemy = Rules.TargetsEnemy(targetTeam),
+				-- A point or area spell with no target team (ABILITY_BEHAVIOR_POINT 16 | AOE 32, BOT_API_RUNTIME.md).
+				area = targetTeam == 0 and bit.band(ability:GetBehavior() or 0, 48) ~= 0,
 				handle = ability,
 			}
 		end
@@ -259,6 +262,7 @@ local function ReadSpot(bot, building, enemies, now)
 	local power, ratio = Rules.PowerTag(allyPower, enemyPower, seen)
 	local present, ready, opener, caught = Rules.Count(entries)
 	return {
+		entries = entries,
 		enemies = counted,
 		seen = seen,
 		need = Need(counted),
@@ -317,26 +321,43 @@ function TeamBoard.EngageCall(bot, spot, building, enemies, now)
 		return rec
 	end
 	rec.refreshAt = now + Rules.CALL_EVERY
-	-- A call nobody refreshed for a latch (the fight there ended, everyone left) starts over.
-	if rec.call ~= nil and now - (rec.readAt or now) > Rules.LATCH_SECONDS then
+	-- A call nobody refreshed for two latches (the fight there ended, everyone left) starts over.
+	if rec.call ~= nil and now - (rec.readAt or now) > 2 * Rules.LATCH_SECONDS then
 		rec.call = nil
 	end
 	rec.readAt = now
 	local s = ReadSpot(bot, building, enemies, now)
 	rec.inputs = s
 	if s.enemies < Rules.MIN_ENEMIES then
+		-- Fewer than MIN_ENEMIES: the old lane rules decide, once the call's latch is over (an enemy at the edge of the
+		-- spot does not flip the team between the call and each bot's own read).
+		if rec.call ~= nil and now < rec.call.latchUntil then
+			return rec
+		end
 		if rec.call ~= nil then
 			LogCall(bot, spot, { state = "off", why = "small" }, s, now, true)
 		end
 		rec.call = nil
 		return rec
 	end
+	local prevState = rec.call ~= nil and rec.call.state or nil
 	local call, changed = Rules.Step(rec.call, s, now)
-	if changed and call.state == "go" and s.opener ~= nil then
-		call.openerUnit, call.openerAbility = s.opener.unit, s.opener.openerAbility
+	if changed and call.state == "go" then
+		if s.opener ~= nil then
+			call.openerUnit, call.openerAbility = s.opener.unit, s.opener.openerAbility
+		end
+		-- Who was in reach at the go: their commit is a follower's; anyone else joins later.
+		call.goPids = {}
+		for _, entry in ipairs(s.entries or {}) do
+			if (entry.dist or math.huge) <= Rules.READY_REACH then
+				call.goPids[entry.pid] = true
+			end
+		end
 	end
 	rec.call = call
-	if changed or (call.state ~= "hold" and now >= (rec.logAt or -999)) then
+	-- A hold <-> chip change prints only with the throttle (an enemy stepping in and out of the tower's range).
+	local rankChange = changed and Rules.Rank(prevState) ~= Rules.Rank(call.state)
+	if rankChange or prevState == nil or ((changed or call.state ~= "hold") and now >= (rec.logAt or -999)) then
 		rec.logAt = now + Rules.LOG_EVERY
 		LogCall(bot, spot, call, s, now, changed)
 	end
@@ -477,7 +498,13 @@ function TeamBoard.LaneStep(bot, lane, laneName, building, enemies, info, stepFn
 		if ok then
 			if bot._boardGoAt ~= call.goAt then
 				bot._boardGoAt = call.goAt
-				LogInitiate(bot, laneName, info, call, s, isOpener and "opener" or "follower", release, now)
+				local role = "joiner"
+				if isOpener then
+					role = "opener"
+				elseif call.goPids ~= nil and call.goPids[bot:GetPlayerID()] then
+					role = "follower"
+				end
+				LogInitiate(bot, laneName, info, call, s, role, release, now)
 			end
 			local target = NearestHero(bot, spotLoc, enemies)
 			if target ~= nil then

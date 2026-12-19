@@ -41,6 +41,9 @@ TeamBoardRules.MIN_ENEMIES = 3
 TeamBoardRules.FOG_SEEN = 5
 -- Our heroes within this distance of the spot are at it (defend.lua's defendRadius).
 TeamBoardRules.PRESENT_RADIUS = 1600
+-- A hero counts as ready (and may open) only this close to the spot: within reach of the fight. A hero 1500 out
+-- (Bloodseeker at t=955, toSpot=1701) would follow seconds late. The hold spot is 700 behind the tower, spread 150.
+TeamBoardRules.READY_REACH = 1100
 -- Tower HP ratio under which the tower is falling (the override; defend.lua gives a lane up under 0.25 too).
 TeamBoardRules.TOWER_FALLING_HP = 0.25
 -- Power ratio (ours / theirs) bands: under AGAINST_RATIO the read is against us, under LOSING_RATIO clearly losing,
@@ -98,15 +101,18 @@ function TeamBoardRules.TargetsEnemy(targetTeam)
 	return type(targetTeam) == "number" and targetTeam % 4 >= 2
 end
 
--- A hero's fight readiness from its spells: spells = { { name, castable, ult, enemy }, ... } (castable: trained, not
--- passive or hidden, off cooldown with the mana for it). Returns fightReady (a castable spell that targets enemies, or a
--- castable ultimate), opener (the listed opener ready, else a castable enemy ultimate; nil when none) and listed (the
--- opener is one of OPENERS).
+-- A hero's fight readiness from its spells: spells = { { name, castable, ult, enemy, area }, ... } (castable: trained,
+-- not passive or hidden, off cooldown with the mana for it; enemy: its target team includes enemies; area: a point or
+-- area spell with no target team). Returns fightReady (a castable spell that targets enemies, an area spell, an
+-- ultimate or a listed opener), opener (the listed opener ready, else a castable enemy ultimate; nil when none) and
+-- listed (the opener is one of OPENERS). Area spells count because the game files give many point nukes and disables
+-- no target team (2026-12-11 data: puck_illusory_orb and puck_dream_coil have no AbilityUnitTargetTeam); a point
+-- blink counts too, an over-count the power read still gates.
 function TeamBoardRules.Readiness(spells)
 	local fightReady, opener, listed = false, nil, false
 	for _, spell in ipairs(spells or {}) do
 		if spell.castable then
-			if spell.enemy or spell.ult then
+			if spell.enemy or spell.ult or spell.area or TeamBoardRules.OPENERS[spell.name] then
 				fightReady = true
 			end
 			if TeamBoardRules.OPENERS[spell.name] then
@@ -165,8 +171,8 @@ function TeamBoardRules.PowerTag(ally, enemy, seen)
 end
 
 -- Counts the readiness entries at the spot: entries = { { alive, dist, hp, fightReady, opener, listed, caught, name,
--- pid }, ... } (a human: fightReady assumed). Returns present, ready, the opener entry (a listed opener first, then
--- the nearest), and caught (an ally at the spot disabled while heroes hit it).
+-- pid }, ... }. Returns present (within PRESENT_RADIUS), ready (fight-ready within READY_REACH), the opener entry
+-- (ready, a listed opener first, then the nearest), and caught (an ally at the spot disabled while heroes hit it).
 function TeamBoardRules.Count(entries)
 	local present, ready, opener, caught = 0, 0, nil, false
 	for _, entry in ipairs(entries or {}) do
@@ -175,7 +181,12 @@ function TeamBoardRules.Count(entries)
 			if entry.caught then
 				caught = true
 			end
-			if entry.fightReady and (entry.hp or 1) >= TeamBoardRules.READY_HP and not entry.caught then
+			if
+				entry.fightReady
+				and (entry.hp or 1) >= TeamBoardRules.READY_HP
+				and not entry.caught
+				and (entry.dist or math.huge) <= TeamBoardRules.READY_REACH
+			then
 				ready = ready + 1
 				if entry.opener ~= nil then
 					if
@@ -262,10 +273,14 @@ function TeamBoardRules.Step(call, s, now)
 			want, why, free = "go", "ready", true
 		elseif timedOut then
 			free = true
-			if not against and ready >= TeamBoardRules.GO_MIN_READY then
-				want, why = "go", "timeout"
+			if against then
+				want, why = "hold", "timeout-power"
+			elseif present < need then
+				want, why = "hold", "timeout-short"
+			elseif ready < TeamBoardRules.GO_MIN_READY then
+				want, why = "hold", "timeout-unready"
 			else
-				want, why = "hold", against and "timeout-power" or "timeout-unready"
+				want, why = "go", "timeout"
 			end
 		else
 			want, why = "ready-check", s.opener ~= nil and "followers" or "opener"

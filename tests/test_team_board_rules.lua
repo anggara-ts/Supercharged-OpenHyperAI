@@ -224,3 +224,217 @@ T.test("team board: the module loads; entries expire and each team keeps its own
 	T.eq(B.Read(2, "ready", 7, 102), nil, "expired")
 	T.eq(#B.List(2, "ready", 102), 0)
 end)
+
+T.test("team board rules: a hero 1500 out is at the spot but not ready to follow (Bloodseeker at t=955)", function()
+	local R = rules()
+	local present, ready, best = R.Count({
+		{
+			name = "primal_beast",
+			pid = 1,
+			dist = 400,
+			hp = 0.9,
+			fightReady = true,
+			opener = "primal_beast_onslaught",
+			listed = true,
+		},
+		{
+			name = "techies",
+			pid = 2,
+			dist = 1500,
+			hp = 0.9,
+			fightReady = true,
+			opener = "techies_suicide",
+			listed = true,
+		},
+		{ name = "bloodseeker", pid = 3, dist = 1500, hp = 0.9, fightReady = true },
+	})
+	T.eq(present, 3)
+	T.eq(ready, 1, "the two at 1500 are not in reach")
+	T.eq(best.name, "primal_beast")
+	local call = R.Step(nil, {
+		need = R.FollowersNeeded(3),
+		present = present,
+		ready = ready,
+		opener = best,
+		power = "even",
+		towerHp = 1,
+		inTower = 0,
+	}, 955)
+	T.eq(call.state, "ready-check")
+	T.eq(call.why, "followers")
+end)
+
+T.test("team board rules: the ready-check timeout holds when too few of us are left there", function()
+	local R = rules()
+	local call = R.Step(nil, spot955(R, { power = "even", opener = false }), 955)
+	T.eq(call.state, "ready-check")
+	local short = R.Step(call, spot955(R, { power = "even", opener = false, present = 2, ready = 2 }), 959)
+	T.eq(short.state, "hold")
+	T.eq(short.why, "timeout-short")
+end)
+
+-- The stub game: a tower building, our heroes and theirs placed around it.
+local TOP_T2 = { x = -6200, y = -800 }
+local MID_T1 = { x = -1500, y = -1200 }
+
+local function towerUnit(name, loc)
+	local unit = T.stub.newUnit({
+		name = name,
+		team = TEAM_RADIANT,
+		loc = Vector(loc.x, loc.y, 0),
+		hero = false,
+		maxHp = 2500,
+	})
+	unit.IsBuilding = function()
+		return true
+	end
+	return unit
+end
+
+-- One castable spell on the hero (target team enemy, ABILITY_TARGET_TEAM_ENEMY = 2).
+local function castable(hero, name)
+	T.stub.setSlots(hero, { { name = name } })
+	local ability = hero:GetAbilityInSlot(0)
+	ability.IsTrained = function()
+		return true
+	end
+	ability.IsFullyCastable = function()
+		return true
+	end
+	ability.GetTargetTeam = function()
+		return 2
+	end
+	return ability
+end
+
+local function at(unit, x, y)
+	unit._loc = Vector(x, y, 0)
+end
+
+local function printedMatch(pattern)
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, pattern) then
+			return line
+		end
+	end
+	return nil
+end
+
+T.test("team board: a go, the opener first and a follower 1 s later", function()
+	local Stub = T.stub
+	local bot = Stub.reset({ hero = "npc_dota_hero_primal_beast", team = TEAM_RADIANT, time = 955 })
+	local B = require(GetScriptDirectory() .. "/lib/systems/team_board")
+	B.Reset()
+	local tower = towerUnit("npc_dota_goodguys_tower2_top", TOP_T2)
+	local ours, theirs = Stub.teams[TEAM_RADIANT], Stub.teams[TEAM_DIRE]
+	castable(ours[1], "primal_beast_onslaught")
+	castable(ours[2], "largo_catchy_lick")
+	castable(ours[3], "bloodseeker_rupture")
+	for i = 1, 3 do
+		at(ours[i], TOP_T2.x - 100 * i, TOP_T2.y - 600)
+		at(theirs[i], TOP_T2.x + 100 * i, TOP_T2.y + 300)
+	end
+	local enemies = { theirs[1], theirs[2], theirs[3] }
+	local steps = {}
+	local function stepFn(unit, _, step, why, order)
+		steps[#steps + 1] = { unit = unit, step = step, why = why, order = order }
+	end
+	local info = { tier = 2 }
+	T.ok(B.LaneStep(bot, LANE_TOP, "top", tower, enemies, info, stepFn), "the board gave the order")
+	T.eq(steps[1].step, "lane-fight", "the opener goes")
+	T.eq(steps[1].order, "attack")
+	T.ok(printedMatch("%[SHy%-BOARD%].-engage spot=top2 state=go why=ready") ~= nil, "the board line")
+	T.ok(printedMatch("lane%-initiate.-why=board role=opener") ~= nil, "the opener's line")
+	-- Largo waits for the cast at Primal Beast's back.
+	T.ok(B.LaneStep(ours[2], LANE_TOP, "top", tower, enemies, info, stepFn))
+	T.eq(steps[2].step, "lane-hold")
+	T.eq(steps[2].why, "board-wait")
+	-- 1.1 s later, Onslaught still up (the hero file did not cast): he commits anyway.
+	Stub.time = 956.1
+	T.ok(B.LaneStep(ours[2], LANE_TOP, "top", tower, enemies, info, stepFn))
+	T.eq(steps[3].step, "lane-fight")
+	T.ok(printedMatch("lane%-initiate.-why=board role=follower release=timer") ~= nil, "the follower's line")
+end)
+
+T.test("team board: a ranged defender chips a hero under the tower while the read is against us", function()
+	local Stub = T.stub
+	local bot = Stub.reset({ hero = "npc_dota_hero_sniper", team = TEAM_RADIANT, time = 955 })
+	local B = require(GetScriptDirectory() .. "/lib/systems/team_board")
+	B.Reset()
+	local tower = towerUnit("npc_dota_goodguys_tower2_top", TOP_T2)
+	local ours, theirs = Stub.teams[TEAM_RADIANT], Stub.teams[TEAM_DIRE]
+	bot.GetAttackRange = function()
+		return 550
+	end
+	at(bot, TOP_T2.x, TOP_T2.y - 300)
+	at(ours[2], TOP_T2.x + 100, TOP_T2.y - 600)
+	at(theirs[1], TOP_T2.x, TOP_T2.y + 200)
+	at(theirs[2], TOP_T2.x + 300, TOP_T2.y + 300)
+	at(theirs[3], TOP_T2.x - 300, TOP_T2.y + 300)
+	for i = 1, 3 do
+		theirs[i].GetRawOffensivePower = function()
+			return 300
+		end
+		theirs[i].GetAttackDamage = function()
+			return 100
+		end
+		theirs[i].GetAttackSpeed = function()
+			return 1
+		end
+	end
+	local steps = {}
+	local function stepFn(_, _, step, why, order)
+		steps[#steps + 1] = { step = step, why = why, order = order }
+	end
+	T.ok(B.LaneStep(bot, LANE_TOP, "top", tower, { theirs[1], theirs[2], theirs[3] }, { tier = 2 }, stepFn))
+	T.eq(steps[1].step, "lane-chip")
+	T.eq(steps[1].order, "attack")
+	T.ok(printedMatch("engage spot=top2 state=chip why=power") ~= nil, "the board line")
+end)
+
+T.test("team board: defend think at a T1 follows the call with 3 enemy heroes, the old rules with 1", function()
+	local Stub = T.stub
+	local bot = Stub.reset({ hero = "npc_dota_hero_juggernaut", team = TEAM_RADIANT, time = 900 })
+	local Dota = require(GetScriptDirectory() .. "/lib/dota/index")
+	Stub.ancients[TEAM_RADIANT] = towerUnit("npc_dota_goodguys_fort", { x = -5500, y = -5000 })
+	local towers = Stub.towers[TEAM_RADIANT]
+	towers[Dota.Tower.Mid1] = towerUnit("npc_dota_goodguys_tower1_mid", MID_T1)
+	towers[Dota.Tower.Mid3] = towerUnit("npc_dota_goodguys_tower3_mid", { x = -4000, y = -3500 })
+	towers[Dota.Tower.Top3] = towerUnit("npc_dota_goodguys_tower3_top", { x = -6600, y = -1800 })
+	towers[Dota.Tower.Bot3] = towerUnit("npc_dota_goodguys_tower3_bot", { x = -3800, y = -6100 })
+	towers[Dota.Tower.Base1] = towerUnit("npc_dota_goodguys_tower4", { x = -5000, y = -4700 })
+	towers[Dota.Tower.Base2] = towerUnit("npc_dota_goodguys_tower4", { x = -5300, y = -4400 })
+	_G.GetAmountAlongLane = function(lane)
+		return { amount = 0.3, distance = lane == LANE_MID and 100 or 3000 }
+	end
+	local theirs = Stub.teams[TEAM_DIRE]
+	at(bot, MID_T1.x - 500, MID_T1.y - 500)
+	-- Out of the tower's range (750), within the spot (1600): a hold, not a chip.
+	for i = 1, 3 do
+		at(theirs[i], MID_T1.x + 600 + 200 * i, MID_T1.y + 300)
+	end
+	local orders = {}
+	bot.Action_MoveToLocation = function(_, loc)
+		orders[#orders + 1] = { "move", loc }
+	end
+	bot.Action_AttackMove = function(_, loc)
+		orders[#orders + 1] = { "attack-move", loc }
+	end
+	bot.Action_AttackUnit = function(_, unit)
+		orders[#orders + 1] = { "attack", unit:GetLocation(), unit }
+	end
+	local Defend = require(GetScriptDirectory() .. "/lib/systems/defend")
+	local B = require(GetScriptDirectory() .. "/lib/systems/team_board")
+	B.Reset()
+	Defend.DefendThink(bot, LANE_MID)
+	T.eq(#orders, 1, "one order")
+	T.ok(printedMatch("engage spot=mid1 state=hold why=short") ~= nil, "alone against three: hold")
+	T.ok(printedMatch("hg%-step step=lane%-hold.-why=board%-hold") ~= nil, "the hold step")
+	-- Two leave; after the call's latch the old lane rules decide again.
+	at(theirs[2], 5000, 5000)
+	at(theirs[3], 5000, 5100)
+	Stub.time = 906
+	Defend.DefendThink(bot, LANE_MID)
+	T.eq(#orders, 2, "one order")
+	T.ok(printedMatch("engage spot=mid1 state=off why=small") ~= nil, "the call is off")
+end)
