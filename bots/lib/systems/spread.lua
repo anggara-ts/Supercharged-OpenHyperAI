@@ -21,8 +21,9 @@
 -- Logs:
 --   [SHy-SPREAD] t= <hero> pack mode= allies430= allies700= closest= spot= slot= wait= : a bot in a push, defend or
 --     team-roam mode with 3+ allies within 700, at most every 5s per bot. spot= the kind of wait it is slotted in (-:
---     none), slot= k/n or back (the hold-back follower), wait=settled once the slot is 3s old and the bot is within 100
---     of its goal, gap= the distance to the nearest settled bot of its wait group (-1: none).
+--     none), slot= k/n or back (the hold-back follower), wait=settled once the slot is 3s old, the bot is within 100 of
+--     its goal and another bot of its group is at its own (wait=arrived: none is yet), gap= the distance to the nearest
+--     such bot (-1: none).
 --   [SHy-SPREAD] t= <hero> error where=tick err= : the team pass failed (at most every 30s).
 --   [SHy-SPREAD] t= <hero> slot kind= lane= k= n= lateral= shrink= : the bot's slot changed (at most every 3s per bot).
 --   [SHy-SPREAD] t= holdback hero= vs= why=unseen spell= dist= group= kind= / holdback-end hero= vs= why= held= back=
@@ -530,6 +531,16 @@ TickTeam = function(state, now)
 				if far >= SpreadRules.PACK_MIN then
 					state.packLogAt[member.id] = now + Spread.PACK_LOG_EVERY
 					local slot = slots[member.id]
+					-- settled: the slot is SETTLED_AFTER old, the bot is at its goal and so is another bot of its group
+					-- (arrived: no other one is yet, so there is no gap to read).
+					local gap = Gap(member.id)
+					local waitText = "-"
+					if slot ~= nil then
+						waitText = "walk"
+						if now - slot.since >= Spread.SETTLED_AFTER and arrived[member.id] then
+							waitText = gap >= 0 and "settled" or "arrived"
+						end
+					end
 					pcall(
 						print,
 						string.format(
@@ -542,12 +553,8 @@ TickTeam = function(state, now)
 							math.floor(closest),
 							slot ~= nil and tostring(slot.kind) or "-",
 							slot == nil and "-" or slot.follower and "back" or (slot.k .. "/" .. slot.n),
-							slot == nil and "-"
-								or (
-									now - slot.since >= Spread.SETTLED_AFTER and arrived[member.id] and "settled"
-									or "walk"
-								),
-							math.floor(Gap(member.id))
+							waitText,
+							math.floor(gap)
 						)
 					)
 				end
