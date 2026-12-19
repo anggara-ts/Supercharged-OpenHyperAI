@@ -317,6 +317,7 @@ function TeamBoard.EngageCall(bot, spot, building, enemies, now)
 		rec = { spot = spot }
 		board.calls[spot] = rec
 	end
+	rec.loc = building:GetLocation()
 	if rec.inputs ~= nil and now < (rec.refreshAt or -999) then
 		return rec
 	end
@@ -362,6 +363,55 @@ function TeamBoard.EngageCall(bot, spot, building, enemies, now)
 		LogCall(bot, spot, call, s, now, changed)
 	end
 	return rec
+end
+
+-- Reads a call without refreshing it, for hero files (#515: Primal Beast's Onslaught will wait for the call). A call
+-- counts while a defender refreshed it in the last FRESH_SECONDS. Returns a plain table { spot, state, why, opener
+-- (hero short name or nil), openerPid, ready, present, need, power, goAt } or nil.
+TeamBoard.FRESH_SECONDS = 2
+local function CallView(rec, now)
+	local call = rec ~= nil and rec.call or nil
+	if call == nil or now - (rec.readAt or -999) > TeamBoard.FRESH_SECONDS then
+		return nil
+	end
+	local s = rec.inputs or {}
+	return {
+		spot = rec.spot,
+		state = call.state,
+		why = call.why,
+		opener = call.opener or (s.opener ~= nil and s.opener.name) or nil,
+		openerPid = call.openerPid or (s.opener ~= nil and s.opener.pid) or nil,
+		ready = s.ready or 0,
+		present = s.present or 0,
+		need = s.need or 0,
+		power = s.power,
+		goAt = call.goAt,
+	}
+end
+
+-- The call at a spot key ("top2", "mid1", ...) of a team, or nil.
+function TeamBoard.CallAt(team, spot, now)
+	return CallView(Board(team).calls[spot], now or DotaTime())
+end
+
+-- The live call whose tower is nearest to the unit, within radius (PRESENT_RADIUS), or nil: what a hero file asks
+-- ("is my team's engage call here go, and am I its opener?").
+function TeamBoard.CallNear(unit, radius, now)
+	now = now or DotaTime()
+	radius = radius or Rules.PRESENT_RADIUS
+	local best, bestDist = nil, math.huge
+	for _, rec in pairs(Board(unit:GetTeam()).calls) do
+		if rec.loc ~= nil then
+			local d = GetUnitToLocationDistance(unit, rec.loc)
+			if d <= radius and d < bestDist then
+				local view = CallView(rec, now)
+				if view ~= nil then
+					best, bestDist = view, d
+				end
+			end
+		end
+	end
+	return best
 end
 
 -- The nearest attackable enemy hero (to the bot) within PRESENT_RADIUS of the spot.
