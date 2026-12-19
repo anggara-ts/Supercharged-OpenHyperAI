@@ -2516,6 +2516,46 @@ Usage.ConsiderItemDesire["item_armlet"] = function(item)
 	end
 	return TurnOff("not-worth")
 end
+-- Sabatons of Mordiggian (item_berserkers_sabatons, 7.42: Phase Boots + Armlet + 2000; game data 2026-12-11): the same
+-- kind of toggle as the Armlet it is built from (Mordiggian's Oath: +40 damage, +30 Strength, +5 armor, phased
+-- movement, 45 HP/s drain, and the drain or switching off cannot kill), so the Armlet rule decides it (maintainer,
+-- game 204: Pudge builds it late). [SHy-ITEM] sabatons-toggle on every switch, at most once per 3s.
+Usage.ConsiderItemDesire["item_berserkers_sabatons"] = function(item)
+	local desire, target, kind = Usage.ConsiderItemDesire["item_armlet"](item)
+	if desire > 0 and DotaTime() >= (bot._sabatonsLogAt or -99) then
+		bot._sabatonsLogAt = DotaTime() + 3
+		print(
+			string.format(
+				"[SHy-ITEM] t=%.0f %s sabatons-toggle to=%s why=%s hp=%.2f",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				item:GetToggleState() and "off" or "on",
+				tostring(bot._armletWhy),
+				Fu.GetHP(bot)
+			)
+		)
+	end
+	return desire, target, kind
+end
+-- Caduceus (7.42: Force Staff + Phylactery + 600; game data 2026-12-11): its active is Force Staff's Force (same "force"
+-- shared cooldown, 550 range, 850 on an enemy), and Empower Spell is passive, so the Force Staff rule decides it
+-- (maintainer, game 204: Abaddon upgrades the two into it). [SHy-ITEM] caduceus-force on each cast, at most once per 3s.
+Usage.ConsiderItemDesire["item_caduceus"] = function(item)
+	local desire, target, kind, reason = Usage.ConsiderItemDesire["item_force_staff"](item)
+	if desire > 0 and DotaTime() >= (bot._caduceusLogAt or -99) then
+		bot._caduceusLogAt = DotaTime() + 3
+		print(
+			string.format(
+				"[SHy-ITEM] t=%.0f %s caduceus-force target=%s why=%s",
+				DotaTime(),
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				Fu.IsValid(target) and (string.gsub(target:GetUnitName(), "npc_dota_hero_", "")) or tostring(target),
+				tostring(reason)
+			)
+		)
+	end
+	return desire, target, kind, reason
+end
 -- [SHy-DODGE] (#134): a defensive item used against an incoming spell (Blink, Eul's / Wind Waker, BKB, Lotus Orb,
 -- Linken's), and 1.5s later whether the target was hit by a hero anyway, so a game shows if the dodge was in time.
 -- projectile: from Fu.Find*ProjectileIncoming or Fu.FindLinearProjectileIncoming; caster / ability: from
