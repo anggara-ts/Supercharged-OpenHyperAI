@@ -1178,11 +1178,17 @@ function DuelRules.Read(bot)
 		then
 			bot._duelHeld = nil
 		end
+		-- The lift of an earlier leave (DuelRules.LeaveLift, read by WrapRetreat) would keep the retreat up for its
+		-- LEAVE_KEEP: it ends with the stay.
+		if why == "aegis-fight" then
+			bot._duelLeaveUntil = nil
+			bot._duelLeaveHighUntil = nil
+		end
 	end
 	local prevHeld = bot._duelHeld
 	local kept, wasHeld, revisit = DuelRules.Keep(prevHeld, now, hp, verdict, target, why, toKill, toDie)
-	-- [SHy-RETREAT] aegis-fight why=duel-loses: only when the bot is not left walking out on a held leave.
-	if why == "aegis-fight" and kept ~= "leave" then
+	-- [SHy-RETREAT] aegis-fight why=duel-loses: only when the bot is not left walking out on a held leave or a lift.
+	if why == "aegis-fight" and kept ~= "leave" and (bot._duelLeaveUntil == nil or now >= bot._duelLeaveUntil) then
 		RetreatRules.LogAegisFight(bot, now, Short(bot), "duel-loses", toKill, toDie, aegisToDie, allies, #enemies, hp)
 	end
 	-- The hold kept a verdict against a different read: every 3s per bot ([SHy-FIGHT] duel-hold).
