@@ -1041,8 +1041,11 @@ function CDOTA_Bot_Script:GetAssignedLane()
 	return originalGetAssignedLane(self)
 end
 local originalGetTarget = CDOTA_Bot_Script.GetTarget
+-- The engine answers GetTarget only for our own team: on an enemy (bot or not) it returns nil and, with developer on,
+-- prints "'CDOTA_Bot_Script::GetTarget' called on an entity ... that is not a teammate!" (main-only game, 2026-12-19:
+-- several lines per second from Fu.GetHeroCountAttackingTarget and Fu.GetProperTarget's callers). Answer nil here.
 function CDOTA_Bot_Script:GetTarget()
-	if not self or not self:IsBot() then
+	if not self or not self:IsBot() or self:GetTeam() ~= GetTeam() then
 		return nil
 	end
 	return originalGetTarget(self)

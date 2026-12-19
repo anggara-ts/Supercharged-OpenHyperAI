@@ -193,6 +193,9 @@ local function DumpWards()
 			if
 				ancient ~= nil
 				and not ancient:IsNull()
+				-- An unseen (enemy) Ancient has no HP to read: GetHealth answers 666 (global_overrides) and the engine
+				-- prints "GetMaxHealth called on an entity ... that cannot be seen!".
+				and ancient:CanBeSeen()
 				and ancient:GetHealth() > 0
 				and ancient:GetHealth() / math.max(1, ancient:GetMaxHealth()) < 0.15
 			then
