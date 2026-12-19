@@ -500,9 +500,10 @@ end
 -- his allies died in the next 4s; 70:10-70:25 Radiant's Bloodseeker left with it twice (`why=fast-death toKill=3.5
 -- toDie=2.9`, then `duel-leave why=loses toKill=4.0 toDie=3.7`). Maintainer: "when a hero is holding aegis, we need to
 -- tune desire to escape ... running away wasted the opportunity to win the fight".
--- item_aegis (game files): the holder comes back AEGIS_REVIVE_SECONDS after dying, at the death spot, with full HP and
--- mana. So while the bot holds it, its time to die is about two lives plus the wait (the enemies are still there when
--- it comes back): toDie x 2 + 5.
+-- item_aegis (Valve datafeed, itemdata item_id=117: reincarnate_time 5, "full health and mana ... at the location where
+-- you died"): the holder comes back AEGIS_REVIVE_SECONDS after dying, at the death spot, with full HP and mana. So
+-- while the bot holds it, its time to die is about two lives plus the wait (the enemies are still there when it comes
+-- back): toDie x 2 + 5.
 RetreatRules.AEGIS_REVIVE_SECONDS = 5
 function RetreatRules.AegisToDie(toDie)
 	if toDie == nil then
