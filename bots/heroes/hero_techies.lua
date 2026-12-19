@@ -2190,71 +2190,120 @@ end
 function X.MineCharges()
 	return ChargeTracker.Count(bot, proximityMinesAbility) or 3
 end
--- Three spots 120 degrees apart around center. At radius 210 they sit ~364 apart, past the
--- 350 minimum mine spacing, and the target in the middle is near full damage from each.
--- Skips spots that are not passable or too close to an existing mine.
--- A spot a mine can actually go: walkable (covers cliffs and map objects), no tree within 120,
--- no building within 250, no mine too close, and 350 from the other spots of this triangle.
-function X.MineSpotOk(spot, chosen)
-	if not IsLocationPassable(spot) or Techies.IsOtherMinesClose(spot) then
-		return false
-	end
-	for _, other in ipairs(chosen) do
-		if (other.x - spot.x) ^ 2 + (other.y - spot.y) ^ 2 < 350 * 350 then
-			return false
+-- What stands around a triangle, read once per triangle (the old check read the trees, mines and buildings again for
+-- every spot it tried). Returns a function(x, y) for MineRules.TriangleSpots: nil when a mine can go there, else why:
+-- impassable (IsLocationPassable covers cliffs and map objects), mine (one of his within Techies.nMinMineDistance,
+-- the 350 placement_radius), tree (within 120) or building (within 250). The 120 and 250 are older bot rules, not
+-- game values (unverified).
+function X.MineSpotCheck(center, radius)
+	local reach = radius + 70
+	local mines, trees, buildings = {}, {}, {}
+	local mineReach = reach + Techies.nMinMineDistance
+	for _, unit in pairs(GetUnitList(UNIT_LIST_ALLIES) or {}) do
+		if
+			unit ~= nil
+			and not unit:IsNull()
+			and Techies.IsMines(unit)
+			and GetUnitToLocationDistance(unit, center) <= mineReach
+		then
+			mines[#mines + 1] = unit:GetLocation()
 		end
 	end
-	for _, tree in pairs(bot:GetNearbyTrees(math.min(1600, GetUnitToLocationDistance(bot, spot) + 200)) or {}) do
+	local treeReach = math.min(1600, GetUnitToLocationDistance(bot, center) + reach + 120)
+	for _, tree in pairs(bot:GetNearbyTrees(treeReach) or {}) do
 		local treeLocation = GetTreeLocation(tree)
-		if treeLocation ~= nil and (treeLocation.x - spot.x) ^ 2 + (treeLocation.y - spot.y) ^ 2 < 120 * 120 then
-			return false
+		if treeLocation ~= nil then
+			trees[#trees + 1] = treeLocation
 		end
 	end
 	for _, list in ipairs({ UNIT_LIST_ALLIED_BUILDINGS, UNIT_LIST_ENEMY_BUILDINGS }) do
 		for _, building in pairs(GetUnitList(list) or {}) do
-			if building ~= nil and not building:IsNull() and GetUnitToLocationDistance(building, spot) < 250 then
-				return false
+			if
+				building ~= nil
+				and not building:IsNull()
+				and GetUnitToLocationDistance(building, center) < reach + 250
+			then
+				buildings[#buildings + 1] = building:GetLocation()
 			end
 		end
 	end
-	return true
+	local function near(list, x, y, dist, inclusive)
+		local limit = dist * dist
+		for _, loc in ipairs(list) do
+			local d = (loc.x - x) ^ 2 + (loc.y - y) ^ 2
+			if d < limit or (inclusive and d == limit) then
+				return true
+			end
+		end
+		return false
+	end
+	return function(x, y)
+		if not IsLocationPassable(Vector(x, y, center.z)) then
+			return "impassable"
+		end
+		if near(mines, x, y, Techies.nMinMineDistance, true) then
+			return "mine"
+		end
+		if near(trees, x, y, 120, false) then
+			return "tree"
+		end
+		if near(buildings, x, y, 250, false) then
+			return "building"
+		end
+		return nil
+	end
 end
+-- Three spots 120 degrees apart around center (MineRules.TriangleSpots): at radius 210 they sit ~364 apart, past the
+-- 350 minimum mine spacing, and the target in the middle is near full damage from each. A blocked spot (tree,
+-- building, cliff, a mine of his) is tried turned, shorter or longer (MineRules.SpotCandidates).
 -- The first vertex faces Techies (MineRules.StartAngle) and the spots come back nearest-first, so
 -- spots[1] is the mine he can plant without walking past the center (it used to start at map
 -- north whatever side he stood on).
 -- done: a mine already stands at the first vertex (the mid-air one, X.ConsiderAirMine): the first vertex faces it and
 -- only the other two come back, 350+ from it.
+-- Returns the spots and the info of MineRules.TriangleSpots (rejects, missing, first) for X.LogSpotReject; no line
+-- here (it runs every think from X.PickProximityMine).
 function X.MineTriangle(center, radius, done)
 	local spots = {}
 	if center == nil then
-		return spots
+		return spots, { rejects = {}, missing = 0 }
 	end
 	local here = bot:GetLocation()
 	local face = done or here
-	local angles = MineRules.TriangleAngles(center.x, center.y, face.x, face.y, done ~= nil)
-	-- Blocked spot (tree, building, cliff): try a slightly turned or shorter/longer spot first.
-	local turns = { 0, 20, -20 }
-	local radii = { radius, radius - 50, radius + 40 }
-	local chosen = { done }
-	for _, base in ipairs(angles) do
-		local placed = false
-		for _, ringRadius in ipairs(radii) do
-			for _, turn in ipairs(turns) do
-				local angle = math.rad(base + turn)
-				local spot = center + Vector(math.cos(angle) * ringRadius, math.sin(angle) * ringRadius, 0)
-				if X.MineSpotOk(spot, chosen) then
-					spots[#spots + 1] = spot
-					chosen[#chosen + 1] = spot
-					placed = true
-					break
-				end
-			end
-			if placed then
-				break
-			end
-		end
+	local found, info = MineRules.TriangleSpots({
+		cx = center.x,
+		cy = center.y,
+		angles = MineRules.TriangleAngles(center.x, center.y, face.x, face.y, done ~= nil),
+		radius = radius,
+		done = done,
+		spotOk = X.MineSpotCheck(center, radius),
+	})
+	for i, spot in ipairs(found) do
+		spots[i] = Vector(spot.x, spot.y, center.z)
 	end
-	return MineRules.SortNearest(spots, here.x, here.y)
+	return MineRules.SortNearest(spots, here.x, here.y), info
+end
+-- [SHy-TECHIES] mine-spot-reject: a triangle came back short of the spots it wanted (from=post-blast | air), with the
+-- reasons of every spot tried (rej=) and of the first missing vertex's nominal spot (first=). Every 3 s at most.
+function X.LogSpotReject(from, found, wanted, radius, airDone, info)
+	if info == nil or (info.missing or 0) <= 0 or DotaTime() < (bot._spotRejectLogAt or -999) then
+		return
+	end
+	bot._spotRejectLogAt = DotaTime() + 3
+	pcall(
+		print,
+		string.format(
+			"[SHy-TECHIES] t=%.0f techies mine-spot-reject from=%s found=%d of=%d radius=%d air=%s first=%s rej=%s",
+			DotaTime(),
+			from,
+			found,
+			wanted,
+			radius,
+			airDone and "yes" or "no",
+			info.first or "-",
+			MineRules.RejectText(info.rejects)
+		)
+	)
 end
 -- The spot of a triangle to plant now (MineRules.PickTriangleSpot): the nearest one; with fewer
 -- charges than spots (or one charge) only when it is within cast range + 150. Returns the spot or nil; the spot is
@@ -2800,8 +2849,9 @@ end
 -- cast phase is the flight's start (an order in the cast point would cancel Blast Off). The flight modifier's name is
 -- not in the game files, so modifier_techies_suicide_leap is a guess that is only printed (mod=). Lines: mine-air
 -- order=yes, then mine-air-result once (placed=yes when one of his mines stands at the vertex); mine-air order=no
--- why=<last reason> when the flight passed without one; two results placed=no switch it off for the game
--- (mine-air-off). Returns true when it sent an order this think.
+-- why=<last reason> when the flight passed without one; two results placed=no (or one real flight cut) switch it
+-- off for MineRules.AIR_OFF_SECONDS or until the next level (mine-air-off, then mine-air-on). Returns true when it
+-- sent an order this think.
 function X.ConsiderAirMine()
 	if
 		bot._blastAt == nil
@@ -2850,7 +2900,9 @@ function X.ConsiderAirMine()
 		air.castEnd = now
 		air.land = now + flight
 		air.center = bot._blastLoc
-		air.spot = X.MineTriangle(bot._blastLoc, 210)[1] or false
+		local airSpots, airInfo = X.MineTriangle(bot._blastLoc, 210)
+		air.spot = airSpots[1] or false
+		X.LogSpotReject("air", #airSpots, 3, 210, false, airInfo)
 		if not bot._airModsLogged then
 			-- Once per game: his modifiers in the air, so a game shows the flight modifier's real name.
 			bot._airModsLogged = true
@@ -2893,7 +2945,7 @@ function X.ConsiderAirMine()
 		now = now,
 		castEnd = air.castEnd,
 		land = air.land,
-		off = bot._airOff,
+		off = X.AirMineOff(now),
 		ordered = false,
 		disabled = bot:IsSilenced() or bot:IsStunned() or bot:IsHexed() or not bot:IsAlive(),
 		spotOk = air.spot ~= false,
@@ -2982,9 +3034,9 @@ end
 -- The mid-air mine's result, once: on the first think at or after the landing and at least
 -- MineRules.AIR_RESULT_AFTER after the order (the landing plan waits for it; it cannot start before the Delay queued to
 -- landing + 0.1 anyway). placed=yes when one of his mines stands at the vertex. toLand= is his distance from the
--- landing spot then: past MineRules.AIR_FLIGHT_CUT the order cut the flight short, which switches the air mine off at
--- once (mine-air-off why=flight-cut). cd= / charges= are printed apart (the charge count can also move on the Tazer's
--- mana drop after landing).
+-- landing spot then: past MineRules.AIR_FLIGHT_CUT_FAR with the mine cast, the order cut the flight short, which
+-- switches the air mine off at once (mine-air-off why=flight-cut, MineRules.AirVerdict). cd= / charges= are printed
+-- apart (the charge count can also move on the Tazer's mana drop after landing).
 function X.AirMineResult(air, now)
 	local cdLeft = proximityMinesAbility:GetCooldownTimeRemaining() or 0
 	if cdLeft > 0 then
@@ -3009,45 +3061,89 @@ function X.AirMineResult(air, now)
 	local toLand = GetUnitToLocationDistance(bot, bot._blastLoc)
 	air.placed = mineNear
 	air.ended = true
+	local chargesNow = X.MineCharges()
+	-- MineRules.AirVerdict: a flight cut only with the mine really cast (standing, cooldown seen or a charge spent) and
+	-- toLand past AIR_FLIGHT_CUT_FAR; a mine never cast is a fail (game 212 t=2052: charges=4 chargesAt=4 cd=no
+	-- toLand=163 switched it off for the game as a flight cut).
+	local verdict, fails, offWhy = MineRules.AirVerdict({
+		placed = mineNear,
+		cdSeen = air.cdSeen == true,
+		chargeUsed = chargesNow < (air.chargesAt or 0),
+		toLand = toLand,
+		fails = bot._airFails or 0,
+	})
+	bot._airFails = fails
 	pcall(
 		print,
 		string.format(
 			"[SHy-TECHIES] t=%.0f techies mine-air-result placed=%s charges=%d chargesAt=%d cd=%s mod=%s"
-				.. " landed=%s toLand=%d queued=%d age=%.2f",
+				.. " landed=%s toLand=%d queued=%d age=%.2f verdict=%s fails=%d",
 			now,
 			mineNear and "yes" or "no",
-			X.MineCharges(),
+			chargesNow,
 			air.chargesAt or 0,
 			air.cdSeen and "seen" or "no",
 			bot:HasModifier("modifier_techies_suicide_leap") and "yes" or "no",
 			now >= air.land and "yes" or "no",
 			math.floor(toLand),
 			bot:NumQueuedActions(),
-			age
+			age,
+			verdict,
+			fails
 		)
 	)
-	local offWhy = nil
-	if toLand > MineRules.AIR_FLIGHT_CUT then
-		offWhy = "flight-cut"
-	elseif not mineNear then
-		bot._airFails = (bot._airFails or 0) + 1
-		if bot._airFails >= MineRules.AIR_FAILS_OFF then
-			offWhy = "refused"
-		end
-	end
 	if offWhy ~= nil and not bot._airOff then
 		bot._airOff = true
+		bot._airOffAt = now
+		bot._airOffLevel = proximityMinesAbility:GetLevel()
 		pcall(
 			print,
 			string.format(
-				"[SHy-TECHIES] t=%.0f techies mine-air-off why=%s fails=%d toLand=%d",
+				"[SHy-TECHIES] t=%.0f techies mine-air-off why=%s fails=%d toLand=%d for=%d level=%d",
 				now,
 				offWhy,
-				bot._airFails or 0,
-				math.floor(toLand)
+				fails,
+				math.floor(toLand),
+				MineRules.AIR_OFF_SECONDS,
+				bot._airOffLevel or 0
 			)
 		)
 	end
+end
+-- Whether the mid-air mine is switched off now (MineRules.AirOffActive): it comes back MineRules.AIR_OFF_SECONDS
+-- after it went off, or on the next level of Proximity Mines, with the fail count reset (it used to stay off for the
+-- rest of the game: game 212, 20 Blast Offs with why=off from 34:12 to 76:00). One mine-air-on line when it does.
+function X.AirMineOff(now)
+	if not bot._airOff then
+		return false
+	end
+	local level = proximityMinesAbility:GetLevel()
+	local off, why = MineRules.AirOffActive({
+		off = true,
+		offAt = bot._airOffAt,
+		offLevel = bot._airOffLevel,
+		now = now,
+		level = level,
+	})
+	if off then
+		return true
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-TECHIES] t=%.0f techies mine-air-on why=%s offFor=%d level=%d fails=%d",
+			now,
+			why or "?",
+			math.floor(now - (bot._airOffAt or now)),
+			level or 0,
+			bot._airFails or 0
+		)
+	)
+	bot._airOff = false
+	bot._airOffAt = nil
+	bot._airOffLevel = nil
+	bot._airFails = 0
+	return false
 end
 -- Decides once per Blast Off, after landing (1.75s to 3.5s after the order: 1s cast point and 0.75s flight,
 -- Valve data): a mine plan around him (X.StartMinePlan) or the back-off (X.RunPostBlastBackoff), never both. It
@@ -3109,7 +3205,10 @@ function X.ConsiderPostBlastMines()
 		if done and air.center ~= nil and GetUnitToLocationDistance(bot, air.center) <= 150 then
 			center = air.center
 		end
-		X.StartMinePlan(X.MineTriangle(center, done and MineRules.AIR_REST_RADIUS or 210, done), "post-blast", center)
+		local radius = done and MineRules.AIR_REST_RADIUS or 210
+		local spots, spotInfo = X.MineTriangle(center, radius, done)
+		X.LogSpotReject("post-blast", #spots, done and 2 or 3, radius, done ~= nil, spotInfo)
+		X.StartMinePlan(spots, "post-blast", center)
 		if done and bot._minePlan ~= nil then
 			-- The 0.25 s between mines counts from the mid-air one.
 			bot._minePlan.castAt = air.orderedAt
@@ -3166,7 +3265,19 @@ function X.StartMinePlan(spots, kind, center)
 		)
 		return
 	end
-	local plan = { spots = {}, n = n, i = 1, planted = 0, kind = kind, center = center }
+	-- found / startCharges / byMana: which bound set n, printed on the mine-plan-end line (game 212: planted=1 of=1
+	-- with 3 charges, and the line could not say whether the spots or the mana cut it).
+	local plan = {
+		spots = {},
+		n = n,
+		i = 1,
+		planted = 0,
+		kind = kind,
+		center = center,
+		found = #spots,
+		startCharges = charges,
+		byMana = byMana,
+	}
 	for i = 1, n do
 		plan.spots[i] = spots[i]
 	end
@@ -3183,13 +3294,17 @@ function X.EndMinePlan(why)
 	pcall(
 		print,
 		string.format(
-			"[SHy-TECHIES] t=%.0f techies mine-plan-end planted=%d of=%d why=%s kind=%s charges=%d",
+			"[SHy-TECHIES] t=%.0f techies mine-plan-end planted=%d of=%d why=%s kind=%s charges=%d spots=%d"
+				.. " startCharges=%d byMana=%d",
 			DotaTime(),
 			plan.planted,
 			plan.n,
 			why,
 			plan.kind or "?",
-			X.MineCharges()
+			X.MineCharges(),
+			plan.found or 0,
+			plan.startCharges or 0,
+			math.min(plan.byMana or 0, 99)
 		)
 	)
 end

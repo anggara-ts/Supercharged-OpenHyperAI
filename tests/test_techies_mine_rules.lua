@@ -484,7 +484,163 @@ T.test("techies mines: a mid-air order that cuts the flight short switches it of
 	T.eq(#results, 1, "one result line")
 	T.ok(string.find(results[1] or "", "placed=yes", 1, true) ~= nil, "the mine went down: " .. tostring(results[1]))
 	T.eq(#printedWith("mine-air-off why=flight-cut"), 1, "flight cut: off at once")
-	T.eq(bot._airOff, true, "no mid-air mine for the rest of the game")
+	T.eq(bot._airOff, true, "switched off")
+end)
+
+-- Game 212 t=2052: `mine-air-result placed=no charges=4 chargesAt=4 cd=no toLand=163` -> `mine-air-off
+-- why=flight-cut`, and no mid-air mine for the last 40 minutes. A mine never cast cannot cut the flight.
+T.test("techies mines: the mid-air verdict needs a cast for a flight cut", function()
+	local R = load()
+	local function verdict(o)
+		local v, fails, offWhy = R.AirVerdict(o)
+		return v .. " " .. fails .. " " .. tostring(offWhy)
+	end
+	T.eq(
+		verdict({ placed = false, cdSeen = false, chargeUsed = false, toLand = 163, fails = 0 }),
+		"fail 1 nil",
+		"game 212: never cast, 163 off the spot: a fail, still on"
+	)
+	T.eq(
+		verdict({ placed = false, cdSeen = false, chargeUsed = false, toLand = 900, fails = 0 }),
+		"fail 1 nil",
+		"never cast, however far: a fail"
+	)
+	T.eq(
+		verdict({ placed = false, cdSeen = false, chargeUsed = false, toLand = 20, fails = 1 }),
+		"fail 2 refused",
+		"the second fail switches it off"
+	)
+	T.eq(verdict({ placed = true, toLand = 50, fails = 1 }), "ok 1 nil", "placed on a normal landing")
+	T.eq(verdict({ placed = true, toLand = 163, fails = 0 }), "ok 0 nil", "cast, 163 off: not well past the cut")
+	T.eq(verdict({ placed = true, toLand = 635, fails = 0 }), "flight-cut 0 flight-cut", "cast and stopped short")
+	T.eq(verdict({ placed = false, cdSeen = true, toLand = 635 }), "flight-cut 0 flight-cut", "cooldown seen: a cast")
+	T.eq(
+		verdict({ placed = false, chargeUsed = true, toLand = 635 }),
+		"flight-cut 0 flight-cut",
+		"charge spent: a cast"
+	)
+	T.eq(verdict({ placed = false, chargeUsed = true, toLand = 40 }), "fail 1 nil", "cast but no mine at the vertex")
+	T.ok(R.AIR_FLIGHT_CUT_FAR > 163, "the game 212 reading stays under the cut")
+end)
+
+T.test("techies mines: the switched-off air mine comes back on time or the next level", function()
+	local R = load()
+	local base = { off = true, offAt = 2052, offLevel = 2, now = 2100, level = 2 }
+	local function active(o)
+		local merged = {}
+		for k, v in pairs(base) do
+			merged[k] = v
+		end
+		for k, v in pairs(o) do
+			merged[k] = v
+		end
+		local off, why = R.AirOffActive(merged)
+		return tostring(off) .. " " .. tostring(why)
+	end
+	T.eq(active({}), "true nil", "48 s later: still off")
+	T.eq(active({ now = 2052 + R.AIR_OFF_SECONDS }), "false time", "back after AIR_OFF_SECONDS")
+	T.eq(active({ level = 3 }), "false level", "back on the next level")
+	T.eq(active({ off = false }), "false nil", "never off")
+	T.ok(R.AIR_OFF_SECONDS >= 120 and R.AIR_OFF_SECONDS <= 300, "a few minutes")
+end)
+
+T.test("techies mines: a mid-air order never cast is a fail, not a flight cut", function()
+	T.stub.reset({ hero = "npc_dota_hero_techies" })
+	local ok, X = T.stub.load("bots/heroes/hero_techies")
+	T.ok(ok, tostring(X))
+	local bot = T.stub.bot
+	-- No mine goes down and he stops where he ordered it (toLand ~600), with no cooldown and no charge spent.
+	T.eq(#runAirFlight(false, 600, X, bot, true), 1, "ordered")
+	local results = printedWith("mine-air-result")
+	T.eq(#results, 1, "one result line")
+	T.ok(string.find(results[1] or "", "verdict=fail fails=1", 1, true) ~= nil, tostring(results[1]))
+	T.eq(#printedWith("mine-air-off"), 0, "one fail: still on")
+	T.eq(#runAirFlight(true, 640, X, bot), 1, "the next Blast Off still gets a mid-air mine")
+end)
+
+T.test("techies mines: the air mine switched off comes back after AIR_OFF_SECONDS", function()
+	local R = load()
+	T.stub.reset({ hero = "npc_dota_hero_techies" })
+	local ok, X = T.stub.load("bots/heroes/hero_techies")
+	T.ok(ok, tostring(X))
+	local bot = T.stub.bot
+	runAirFlight(false, 600, X, bot)
+	runAirFlight(false, 640, X, bot)
+	T.eq(#printedWith("mine-air-off why=refused"), 1, "two fails: off")
+	T.eq(#runAirFlight(false, 700, X, bot), 0, "a minute later: still off")
+	T.eq(#runAirFlight(true, 650 + R.AIR_OFF_SECONDS, X, bot), 1, "after AIR_OFF_SECONDS: a mid-air mine again")
+	T.eq(#printedWith("mine-air-on why=time"), 1, "said once")
+	T.eq(bot._airFails, 0, "the fail count starts over")
+end)
+
+-- Game 212 t=1561, 1756 and 2329: `mine-plan-end planted=1 of=1` with 3 charges. The old fallbacks moved a spot 40-80,
+-- less than a tree's 120, and around a mid-air mine the shorter and turned-in ones sat under the 350 spacing from it.
+T.test("techies mines: the corners around a mid-air mine still fit with their nominal spots blocked", function()
+	local R = load()
+	local r = R.AIR_REST_RADIUS
+	local done = { x = -210, y = 0 }
+	local angles = R.TriangleAngles(0, 0, done.x, done.y, true)
+	-- Block the old nine spots of both corners (a tree, a building).
+	local blocked = {}
+	for _, angle in ipairs(angles) do
+		for i, cand in ipairs(R.SpotCandidates(0, 0, angle, r)) do
+			if i <= 9 then
+				blocked[#blocked + 1] = cand
+			end
+		end
+	end
+	local function spotOk(x, y)
+		for _, b in ipairs(blocked) do
+			if math.abs(b.x - x) < 1e-6 and math.abs(b.y - y) < 1e-6 then
+				return "tree"
+			end
+		end
+		return nil
+	end
+	local spots, info = R.TriangleSpots({ cx = 0, cy = 0, angles = angles, radius = r, done = done, spotOk = spotOk })
+	T.eq(#spots, 2, "both corners found")
+	T.eq(info.missing, 0, "none missing")
+	T.ok((info.rejects.tree or 0) > 0, "the blocked spots counted")
+	local all = { done, spots[1], spots[2] }
+	for i = 1, 3 do
+		for j = i + 1, 3 do
+			local d = math.sqrt((all[i].x - all[j].x) ^ 2 + (all[i].y - all[j].y) ^ 2)
+			T.ok(d >= R.PLACEMENT, "mines " .. i .. " and " .. j .. " keep the 350 spacing: " .. d)
+		end
+	end
+	for i, spot in ipairs(spots) do
+		local fromCenter = math.sqrt(spot.x ^ 2 + spot.y ^ 2)
+		T.ok(fromCenter <= r + 70 + 1e-6, "corner " .. i .. " stays in the mine's 500 of the middle: " .. fromCenter)
+	end
+end)
+
+T.test("techies mines: the triangle spots keep the old order first and name what blocked them", function()
+	local R = load()
+	local cands = R.SpotCandidates(0, 0, 0, 210)
+	T.ok(cands[1].first == true and math.abs(cands[1].x - 210) < 1e-6, "the nominal spot first")
+	T.near(math.sqrt(cands[4].x ^ 2 + cands[4].y ^ 2), 160, 1e-6, "then 50 shorter, as before")
+	T.near(math.sqrt(cands[7].x ^ 2 + cands[7].y ^ 2), 250, 1e-6, "then 40 longer, as before")
+	T.ok(#cands > 9, "then the wider ones")
+	-- Nothing free: every vertex missing, the reasons counted, first= from the nominal spot.
+	local spots, info = R.TriangleSpots({
+		cx = 0,
+		cy = 0,
+		angles = { 0, 120, 240 },
+		radius = 210,
+		spotOk = function()
+			return "building"
+		end,
+	})
+	T.eq(#spots, 0, "no spot")
+	T.eq(info.missing, 3, "three missing")
+	T.eq(info.first, "building", "first=")
+	T.eq(R.RejectText(info.rejects), "building:" .. (#cands * 3), "rej=")
+	T.eq(R.RejectText({}), "-", "none")
+	T.eq(R.RejectText({ tree = 2, mine = 1 }), "mine:1,tree:2", "sorted")
+	-- All free: the three nominal spots, as before.
+	local free = R.TriangleSpots({ cx = 0, cy = 0, angles = { 0, 120, 240 }, radius = 210, spotOk = function() end })
+	T.eq(#free, 3, "three")
+	T.near(free[2].x, 210 * math.cos(math.rad(120)), 1e-6, "nominal second vertex")
 end)
 
 -- Games 191-192: around a mid-air mine at 210 the other corners at 210 sat 364 from it, 14 over the 350 placement

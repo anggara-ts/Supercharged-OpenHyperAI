@@ -219,6 +219,99 @@ function TechiesMineRules.TriangleAngles(cx, cy, fx, fy, skipFirst)
 	return { start, start + 120, start + 240 }
 end
 
+-- Two mines closer than this cannot both stand (techies_land_mines placement_radius 350, game files 2026-12-11).
+TechiesMineRules.PLACEMENT = 350
+
+-- The spots tried for one triangle vertex at baseDeg (degrees) around (cx, cy), in order: first the old nine (radius,
+-- radius - 50, radius + 40, each turned 0, +20, -20), then turned up to 60 degrees and out to radius + 70 (game 212
+-- t=1561, 1756, 2329: `mine-plan-end planted=1 of=1` with 3 charges; the old nine move a spot 40-80, less than the
+-- 120 a tree keeps clear, and around a mid-air mine most of them sit under the 350 spacing from it). The mine's radius
+-- is 500 (game files), so a mine radius + 70 out still covers the middle. Each: { x, y, first } (first: the nominal
+-- spot, for the reject line's first=).
+function TechiesMineRules.SpotCandidates(cx, cy, baseDeg, radius)
+	local out, seen = {}, {}
+	local function add(r, turn)
+		local key = r .. "/" .. turn
+		if seen[key] then
+			return
+		end
+		seen[key] = true
+		local angle = math.rad(baseDeg + turn)
+		out[#out + 1] = { x = cx + math.cos(angle) * r, y = cy + math.sin(angle) * r, first = #out == 0 }
+	end
+	for _, r in ipairs({ radius, radius - 50, radius + 40 }) do
+		for _, turn in ipairs({ 0, 20, -20 }) do
+			add(r, turn)
+		end
+	end
+	for _, r in ipairs({ radius, radius + 40, radius + 70 }) do
+		for _, turn in ipairs({ 0, 20, -20, 40, -40, 60, -60 }) do
+			add(r, turn)
+		end
+	end
+	return out
+end
+
+-- The spots of a triangle. o: cx, cy (the middle), angles (TriangleAngles), radius, done ({ x, y } of the mine that
+-- already stands at the first vertex, or nil), spotOk (function(x, y) returning nil when a mine can go there, else
+-- a reason: impassable | mine | tree | building). A spot keeps PLACEMENT from done and from the spots chosen before it
+-- (why=spacing). Returns the spots ({ x, y } per vertex that found one, in vertex order) and info: rejects (reason ->
+-- count over every spot tried), missing (vertices with no spot), first (the nominal spot's reason of the first
+-- missing vertex, or nil).
+function TechiesMineRules.TriangleSpots(o)
+	local spots, chosen = {}, {}
+	local info = { rejects = {}, missing = 0, first = nil }
+	if o.done ~= nil then
+		chosen[1] = o.done
+	end
+	local limit = TechiesMineRules.PLACEMENT * TechiesMineRules.PLACEMENT
+	for _, base in ipairs(o.angles or {}) do
+		local got, firstWhy = nil, nil
+		for _, cand in ipairs(TechiesMineRules.SpotCandidates(o.cx, o.cy, base, o.radius)) do
+			local why = nil
+			for _, other in ipairs(chosen) do
+				if (other.x - cand.x) ^ 2 + (other.y - cand.y) ^ 2 < limit then
+					why = "spacing"
+					break
+				end
+			end
+			if why == nil then
+				why = o.spotOk(cand.x, cand.y)
+			end
+			if why == nil then
+				got = cand
+				break
+			end
+			info.rejects[why] = (info.rejects[why] or 0) + 1
+			if cand.first then
+				firstWhy = why
+			end
+		end
+		if got ~= nil then
+			spots[#spots + 1] = { x = got.x, y = got.y }
+			chosen[#chosen + 1] = got
+		else
+			info.missing = info.missing + 1
+			info.first = info.first or firstWhy
+		end
+	end
+	return spots, info
+end
+
+-- The reject counts as one sorted field, e.g. "spacing:4,tree:9" ("-" when none).
+function TechiesMineRules.RejectText(rejects)
+	local keys = {}
+	for why in pairs(rejects or {}) do
+		keys[#keys + 1] = why
+	end
+	table.sort(keys)
+	local parts = {}
+	for i, why in ipairs(keys) do
+		parts[i] = why .. ":" .. rejects[why]
+	end
+	return #parts > 0 and table.concat(parts, ",") or "-"
+end
+
 -- The mid-air mine (#376). Maintainer, 2026-12-13: "techies can plant mine when he is mid air blast off. so for the
 -- triangle let's try to start plant one in the direction where blast off start to plant early even before landing.
 -- then plant the rest 2". Game files (techies_suicide): AbilityCastPoint 1.0, then the flight, duration 0.75, cast
@@ -226,14 +319,56 @@ end
 -- (radius from the landing toward the start) comes within the mine's 450 cast range during the flight.
 -- One result line at the landing, at least this long after the order.
 TechiesMineRules.AIR_RESULT_AFTER = 0.3
--- Failed mid-air mines (not placed) before the rest of the game plants after landing only.
+-- Failed mid-air mines (not placed) before it is switched off (planting after landing only, AIR_OFF_SECONDS).
 TechiesMineRules.AIR_FAILS_OFF = 2
 -- Kept inside the cast range: there is no walking in the air.
 TechiesMineRules.AIR_RANGE_MARGIN = 25
 -- A mine of his this close to the vertex is the mid-air one.
 TechiesMineRules.AIR_MINE_NEAR = 120
--- At the landing time he stands farther than this from the landing spot: the mid-air order cut the flight short.
+-- A normal landing ends this close to the landing spot (games 191-212: toLand=15-50 at the result line).
 TechiesMineRules.AIR_FLIGHT_CUT = 150
+-- Farther than this at the landing time, with the mine really cast, the mid-air order cut the flight short. Game 212
+-- t=2052: toLand=163 with no mine cast (charges=4 chargesAt=4 cd=no) read as a cut and switched the air mine off for
+-- the remaining 40 minutes; a real cut stops him where he cast it, about one cast range (450) short.
+TechiesMineRules.AIR_FLIGHT_CUT_FAR = 2 * TechiesMineRules.AIR_FLIGHT_CUT
+-- Once switched off, the air mine comes back after this long, or on the next level of Proximity Mines.
+TechiesMineRules.AIR_OFF_SECONDS = 180
+
+-- The mid-air mine's result. o: placed (one of his mines stands at the vertex), cdSeen (the mines' cooldown ran after
+-- the order), chargeUsed (the charge count dropped), toLand (his distance from the landing spot at the landing time),
+-- fails (failed mid-air mines so far). A mine that stands, a cooldown or a charge drop is a cast. A flight cut needs a
+-- cast and toLand past AIR_FLIGHT_CUT_FAR; a mine that is not there is a fail, and AIR_FAILS_OFF fails switch it off.
+-- Returns the verdict (ok | fail | flight-cut), the new fails count and offWhy (flight-cut | refused | nil).
+function TechiesMineRules.AirVerdict(o)
+	local fails = o.fails or 0
+	local cast = o.placed or o.cdSeen or o.chargeUsed
+	if cast and (o.toLand or 0) > TechiesMineRules.AIR_FLIGHT_CUT_FAR then
+		return "flight-cut", fails, "flight-cut"
+	end
+	if o.placed then
+		return "ok", fails, nil
+	end
+	fails = fails + 1
+	if fails >= TechiesMineRules.AIR_FAILS_OFF then
+		return "fail", fails, "refused"
+	end
+	return "fail", fails, nil
+end
+
+-- Whether the switched-off air mine stays off. o: off, offAt, offLevel (Proximity Mines' level then), now, level.
+-- Returns true while off, else false and why it came back (level | time; nil when it was never off).
+function TechiesMineRules.AirOffActive(o)
+	if not o.off then
+		return false, nil
+	end
+	if (o.level or 0) > (o.offLevel or 0) then
+		return false, "level"
+	end
+	if o.now - (o.offAt or o.now) >= TechiesMineRules.AIR_OFF_SECONDS then
+		return false, "time"
+	end
+	return true, nil
+end
 
 -- Radius of the two corners planted around a mid-air mine (games 191-192). At 210 the corners sit 364 from the mid-air
 -- mine, only 14 over the 350 placement spacing (techies_land_mines placement_radius 350, game files), so a mine a few
