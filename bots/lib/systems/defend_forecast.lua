@@ -1118,7 +1118,9 @@ local function Tick()
 						tostring(BotMode[b.mode] or b.mode),
 						tostring(info.tp == true),
 						tostring(b.tpReady == true),
-						tostring(unit ~= nil and unit._forecastSkipWhy or "-")
+						-- skip=: the refusal that holds now (Refused, SKIP_HOLD), else "-". Game 212: the field was
+						-- never cleared and showed a refusal from minutes before (t=2162 read t=1895's).
+						tostring((unit ~= nil and Refused(unit, contest, now)) and unit._forecastSkipWhy or "-")
 					)
 				)
 			end
@@ -1267,10 +1269,14 @@ function DefendForecast.SentTpSpot(bot, lane)
 end
 
 -- The defend TP rule's target for the lone pick (game 212): the TP spot its arrival time counted (LonePick, read
--- within 2s), while the bot is more than Rules.TP_SENT_DIST from it, else nil. A read only.
+-- within 2s), while the bot is more than Rules.TP_SENT_DIST from it, else nil. Not for a bot the forecast sent to a
+-- T1 / T2 (its TP is SentTpSpot's, or it walks there). A read only.
 function DefendForecast.LoneTpSpot(bot)
 	local tp = bot._loneTp
 	if tp == nil or DotaTime() - tp.at > 2 or GetUnitToLocationDistance(bot, tp.loc) <= Rules.TP_SENT_DIST then
+		return nil
+	end
+	if DefendForecast.SentLane(bot) ~= nil then
 		return nil
 	end
 	return tp.loc
