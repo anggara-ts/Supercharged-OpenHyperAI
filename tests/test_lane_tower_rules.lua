@@ -587,14 +587,24 @@ T.test("tower-deflect walk-out yields to escape items in retreat or under 40% HP
 	T.eq(R.DEFLECT_WALK_ESCAPE_HP, 0.4)
 end)
 
-T.test("pull bait: the nearest hero within 1000, else the first one", function()
+T.test("pull bait: the nearest hero within 1000, else none", function()
 	local R = rules()
 	-- Game 071: Undying's bait (Puck) was 7800-8200 away in every pull.
 	T.eq(R.PickBait({ 7947, 900, 640 }), 3, "nearest near one")
 	T.eq(R.PickBait({ 1000, 7947 }), 1, "1000 counts as near")
-	T.eq(R.PickBait({ 15048, 8178 }), 1, "no near one: the first, as before")
+	T.eq(R.PickBait({ 15048, 8178 }), nil, "no near one: no pull (game 109: 0 of 7 far baits turned a creep)")
 	T.eq(R.PickBait({}), nil, "none visible")
 	T.eq(R.PickBait(nil), nil, "no list")
+end)
+
+T.test("pull range: each creep's own acquisition range less the pad", function()
+	local R = rules()
+	T.ok(R.InPullRange("melee", 450), "melee at 450")
+	T.eq(R.InPullRange("melee", 470), false, "melee past 500 - 50")
+	T.ok(R.InPullRange("ranged", 540), "ranged at 540")
+	T.eq(R.InPullRange("ranged", 560), false, "ranged past 600 - 50")
+	T.ok(R.InPullRange("siege", 700), "siege at 700")
+	T.eq(R.InPullRange("melee", nil), false, "no distance")
 end)
 
 T.test("creep-aggro step: acquisition ranges from npc_units.txt", function()

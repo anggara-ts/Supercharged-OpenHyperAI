@@ -129,6 +129,8 @@ local HeroDisplayNames = {
 		npc_dota_hero_ringmaster = "RingMaster",
 		npc_dota_hero_kez = "Kez",
 		npc_dota_hero_largo = "Largo",
+		-- #406: abilities_english.txt "npc_dota_hero_bex:n". The other languages fall back to this name.
+		npc_dota_hero_bex = "Bex & Bogg",
 	},
 	zh = {
 		npc_dota_hero_abaddon = "亚巴顿",

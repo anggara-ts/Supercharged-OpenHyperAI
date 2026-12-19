@@ -131,14 +131,19 @@ end
 local stiflingDaggerAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[1]), "sAbilityList[1]", "phantom_assassin")
 local phantomStrikeAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[2]), "sAbilityList[2]", "phantom_assassin")
 local blurAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[3]), "sAbilityList[3]", "phantom_assassin")
-local fanOfKnivesAbility = SafeAbility(bot:GetAbilityByName(sAbilityList[4]), "sAbilityList[4]", "phantom_assassin")
+-- Scepter: Fan of Knives (#184), by name: the slot list only lines up while the granted spell sits in slot 3.
+local fanOfKnivesAbility = SafeAbility(
+	bot:GetAbilityByName("phantom_assassin_fan_of_knives"),
+	"phantom_assassin_fan_of_knives",
+	"phantom_assassin"
+)
 local immaterialAbility =
 	SafeAbility(bot:GetAbilityByName("phantom_assassin_immaterial"), "phantom_assassin_immaterial", "phantom_assassin")
 local stiflingDaggerDesire, stiflingDaggerTarget
 local phantomStrikeDesire, phantomStrikeTarget
 local blurDesire
 local fanOfKnivesDesire, fanOfKnivesTarget
-local lastDaggerCreep
+local lastDaggerCreep -- luacheck: ignore (only Phantom Strike read it; set where #118 logs the dagger last hit)
 local botLevel, mpRatio, hpRatio
 -- Was an accidental global (#13): set from the ability context each think.
 local aetherRange = 0
@@ -159,8 +164,25 @@ function X.SkillsComplement()
 		bot:ActionQueue_UseAbility(blurAbility)
 		return
 	end
-	fanOfKnivesDesire = X.ConsiderAS()
+	local fanOfKnivesWhy, fanOfKnivesTarget
+	fanOfKnivesDesire, fanOfKnivesWhy, fanOfKnivesTarget = X.ConsiderAS()
 	if fanOfKnivesDesire > 0 then
+		-- [SHy-GRANTED] the order, at most once per 3 s (a refused order repeats every think).
+		if DotaTime() >= (bot._grantedLogAt or -999) then
+			bot._grantedLogAt = DotaTime() + 3
+			pcall(
+				print,
+				string.format(
+					"[SHy-GRANTED] t=%.0f phantom_assassin cast=phantom_assassin_fan_of_knives why=%s target=%s dist=%d hp=%.2f",
+					DotaTime(),
+					fanOfKnivesWhy or "-",
+					fanOfKnivesTarget ~= nil and (string.gsub(fanOfKnivesTarget:GetUnitName(), "npc_dota_hero_", ""))
+						or "-",
+					fanOfKnivesTarget ~= nil and math.floor(GetUnitToUnitDistance(bot, fanOfKnivesTarget)) or -1,
+					hpRatio or 0
+				)
+			)
+		end
 		Fu.SetQueuePtToINT(bot, false)
 		bot:ActionQueue_UseAbility(fanOfKnivesAbility)
 		return
@@ -209,7 +231,7 @@ function X.ConsiderQ()
 				or enemyHero:IsChanneling() and Fu.CanKillTarget(enemyHero, damage * 4.5, damageType)
 			)
 		then
-			return BOT_ACTION_DESIRE_HIGH, enemyHero
+			return X.HeroCast("dagger", enemyHero, "kill")
 		end
 	end
 	if Fu.IsGoingOnSomeone(bot) then
@@ -220,14 +242,14 @@ function X.ConsiderQ()
 			and Fu.CanCastOnTargetAdvanced(target)
 			and Fu.IsInRange(target, bot, castRange + 50)
 		then
+			-- In lane time only to finish a low target (a trade at full mana was a harass); later as before.
+			local finishing = Fu.GetHP(target) < 0.38
 			if
-				abilityLevel >= 3
-				or mpRatio > 0.6
-				or hpRatio < 0.4
-				or Fu.GetHP(target) < 0.38
-				or DotaTime() > 6 * 60
+				finishing
+				or not X.IsLaneTime()
+					and (abilityLevel >= 3 or mpRatio > 0.6 or hpRatio < 0.4 or DotaTime() > 6 * 60)
 			then
-				return BOT_ACTION_DESIRE_HIGH, target
+				return X.HeroCast("dagger", target, finishing and "finish" or "attack")
 			end
 		end
 	end
@@ -308,8 +330,9 @@ function X.ConsiderQ()
 		local weakestCreep = Fu.GetVulnerableWeakestUnit(bot, false, true, castRange + 100)
 		local weakestHero = Fu.GetVulnerableWeakestUnit(bot, true, true, castRange + 40)
 		if weakestCreep == nil or not Fu.CanKillTarget(weakestCreep, (damage + extraDamage) * 2, damageType) then
-			if weakestHero ~= nil and (Fu.GetHP(weakestHero) <= 0.48 or Fu.IsInRange(bot, weakestHero, 400)) then
-				return BOT_ACTION_DESIRE_HIGH, weakestHero
+			-- Was HP <= 0.48 or within 400 (a harass): the dagger stays for creeps unless the hero is low.
+			if weakestHero ~= nil and Fu.GetHP(weakestHero) <= 0.35 then
+				return X.HeroCast("dagger", weakestHero, "lane-low-hero")
 			end
 		end
 		for _, enemyHero in pairs(enemiesInRange) do
@@ -317,6 +340,9 @@ function X.ConsiderQ()
 				Fu.IsValid(enemyHero)
 				and Fu.CanCastOnNonMagicImmune(enemyHero)
 				and GetUnitToUnitDistance(bot, enemyHero) <= castRange + 80
+				-- Only a hero that is healing HP (game 166: six daggers on MudBot's Phantom Assassin at full HP, a clarity
+				-- or bottle restoring mana).
+				and Fu.GetHP(enemyHero) < 0.85
 				and (
 					enemyHero:HasModifier("modifier_flask_healing")
 					or enemyHero:HasModifier("modifier_clarity_potion")
@@ -324,7 +350,7 @@ function X.ConsiderQ()
 					or enemyHero:HasModifier("modifier_rune_regen")
 				)
 			then
-				return BOT_ACTION_DESIRE_HIGH, enemyHero
+				return X.HeroCast("dagger", enemyHero, "break-regen")
 			end
 		end
 	end
@@ -418,6 +444,33 @@ function X.ConsiderQ()
 	end
 	return 0
 end
+-- Lane time (maintainer, game 165: "PA should not use blink to harass. only for chasing/running away"; "early game
+-- PA dagger is wiser for farming than harassing"): the laning phase or the first 9 minutes.
+function X.IsLaneTime()
+	return Fu.IsInLaningPhase() or DotaTime() < 9 * 60
+end
+-- A dagger or Phantom Strike with the rule that chose it: [SHy-PA] dagger|strike target= (a hero, or a creep's unit
+-- name), at most once per 3 s per spell. Returns the cast (desire, target).
+function X.HeroCast(spell, target, why)
+	local key = "_paCastLogAt_" .. spell
+	if Fu.IsValid(target) and DotaTime() >= (bot[key] or -999) then
+		bot[key] = DotaTime() + 3
+		pcall(
+			print,
+			string.format(
+				"[SHy-PA] t=%.0f phantom_assassin %s target=%s why=%s target-hp=%.2f dist=%d lane=%s",
+				DotaTime(),
+				spell,
+				(string.gsub(target:GetUnitName(), "npc_dota_hero_", "")),
+				why,
+				Fu.GetHP(target),
+				GetUnitToUnitDistance(bot, target),
+				tostring(X.IsLaneTime())
+			)
+		)
+	end
+	return BOT_ACTION_DESIRE_HIGH, target
+end
 function X.ConsiderW()
 	if not phantomStrikeAbility:IsFullyCastable() then
 		return BOT_ACTION_DESIRE_NONE, 0
@@ -435,8 +488,11 @@ function X.ConsiderW()
 	local enemyTowers = bot:GetNearbyTowers(1400, true)
 	local aliveEnemyCount = Fu.GetNumOfAliveHeroes(true)
 	local target = Fu.GetProperTarget(bot)
+	-- In lane time not on a creep (maintainer, game 166: "PA still blink to creep and leave it without any hit"): her
+	-- attack target is often a lane creep one hit kills, and the last-hit timing need not hit it after the blink.
 	if
 		Fu.IsValid(target)
+		and (target:IsHero() or not X.IsLaneTime())
 		and not target:IsAttackImmune()
 		and Fu.CanCastOnNonMagicImmune(target)
 		and GetUnitToUnitDistance(bot, target) <= castRange + 80
@@ -445,7 +501,7 @@ function X.ConsiderW()
 			or target:IsChanneling() and Fu.CanKillTarget(target, damage * 2.28, damageType)
 		)
 	then
-		return BOT_ACTION_DESIRE_HIGH, target
+		return X.HeroCast("strike", target, "kill")
 	end
 	if
 		Fu.IsGoingOnSomeone(bot)
@@ -461,14 +517,20 @@ function X.ConsiderW()
 			local enemiesNearTarget = Fu.GetNearbyHeroes(target, 800, false, BOT_MODE_NONE)
 			local alliesNearTarget = Fu.GetNearbyHeroes(target, 800, true, BOT_MODE_NONE)
 			local enemiesAroundTarget = Fu.GetNearbyHeroes(target, 1600, false, BOT_MODE_NONE)
+			-- In lane time only a kill or a chase (a low target out of attack range), not a trade.
+			local killNow = Fu.WillKillTarget(target, attackDamage * 3, DAMAGE_TYPE_PHYSICAL, 1.0)
+			local chasing = Fu.GetHP(target) < 0.5 and GetUnitToUnitDistance(bot, target) > bot:GetAttackRange() + 150
 			if
-				Fu.WillKillTarget(target, attackDamage * 3, DAMAGE_TYPE_PHYSICAL, 1.0)
-				or #enemiesNearTarget <= #alliesNearTarget
-				or #enemiesAroundTarget <= 1
-				or GetUnitToUnitDistance(bot, target) <= 400
-				or aliveEnemyCount <= 2
+				(not X.IsLaneTime() or killNow or chasing)
+				and (
+					killNow
+					or #enemiesNearTarget <= #alliesNearTarget
+					or #enemiesAroundTarget <= 1
+					or GetUnitToUnitDistance(bot, target) <= 400
+					or aliveEnemyCount <= 2
+				)
 			then
-				return BOT_ACTION_DESIRE_HIGH, target
+				return X.HeroCast("strike", target, killNow and "kill-3hits" or chasing and "chase" or "attack")
 			end
 		end
 	end
@@ -493,28 +555,12 @@ function X.ConsiderW()
 				end
 			end
 			if bestJumpUnit ~= nil then
-				return BOT_ACTION_DESIRE_HIGH, bestJumpUnit
+				return X.HeroCast("strike", bestJumpUnit, "escape")
 			end
 		end
 	end
-	if bot:GetActiveMode() == BOT_MODE_LANING and #enemiesNearby == 0 and #enemyTowers == 0 then
-		local laneCreeps = bot:GetNearbyLaneCreeps(castRange + 80, true)
-		local creepType = "ranged"
-		for _, creep in pairs(laneCreeps) do
-			if
-				Fu.IsValid(creep)
-				and creep ~= lastDaggerCreep
-				and not creep:HasModifier("modifier_fountain_glyph")
-				and Fu.IsKeyWordUnit(creepType, creep)
-				and GetUnitToUnitDistance(creep, bot) > 400
-			then
-				local hitTime = castPoint * 3
-				if Fu.WillKillTarget(creep, damage + bonusDamage, damageType, hitTime) then
-					return BOT_ACTION_DESIRE_HIGH, creep
-				end
-			end
-		end
-	end
+	-- No Phantom Strike to a lane creep (maintainer, game 165: "PA blink to creep without hitting, wasting it. PA should
+	-- not use blink to laning farm"). It blinked to a ranged creep 400+ away with no enemy hero near.
 	if
 		Fu.IsFarming(bot)
 		and (bot:GetAttackTarget() == nil or not bot:GetAttackTarget():IsBuilding())
@@ -547,6 +593,7 @@ function X.ConsiderW()
 	if
 		(Fu.IsPushing(bot) or Fu.IsDefending(bot) or Fu.IsFarming(bot))
 		and botLevel >= 8
+		and not X.IsLaneTime()
 		and #enemiesNearby == 0
 		and #alliesNearby <= 2
 	then
@@ -561,7 +608,7 @@ function X.ConsiderW()
 			)
 		then
 			if not Fu.IsEnemyHeroAroundLocation(target:GetLocation(), 660) then
-				return BOT_ACTION_DESIRE_HIGH, target
+				return X.HeroCast("strike", target, "farm")
 			end
 		end
 	end
@@ -760,14 +807,14 @@ function X.ConsiderAS()
 	if Fu.IsRetreating(bot) or Fu.IsInTeamFight(bot, 800) then
 		for _, enemyHero in pairs(enemiesInRadius) do
 			if Fu.CanCastOnMagicImmune(enemyHero) then
-				return BOT_ACTION_DESIRE_MODERATE
+				return BOT_ACTION_DESIRE_MODERATE, Fu.IsRetreating(bot) and "retreat" or "teamfight", enemyHero
 			end
 		end
 	end
 	if Fu.IsGoingOnSomeone(bot) then
 		local target = Fu.GetProperTarget(bot)
 		if Fu.IsValidHero(target) and Fu.CanCastOnMagicImmune(target) and Fu.IsInRange(bot, target, radius - 160) then
-			return BOT_ACTION_DESIRE_MODERATE
+			return BOT_ACTION_DESIRE_MODERATE, "engage", target
 		end
 	end
 	return 0

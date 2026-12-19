@@ -67,6 +67,124 @@ function NukerRules.HarassPushesOut(hp, maxHp, damage)
 	return (hp - damage) / maxHp <= NukerRules.HARASS_PUSH_OUT_HP
 end
 
+-- A lane Dragon Slave on creeps alone goes when its line kills at least this many lane creeps.
+NukerRules.LANE_WAVE_KILLS = 2
+
+-- Is the point (px, py) inside Dragon Slave's line cast from (ox, oy) towards (tx, ty)? The wave travels `length` from
+-- the caster whatever the aim point, and narrows from widthStart to widthEnd (datafeed hero_id 25:
+-- dragon_slave_distance 1075, dragon_slave_width_initial 275, dragon_slave_width_end 200).
+function NukerRules.OnSlaveLine(ox, oy, tx, ty, px, py, length, widthStart, widthEnd)
+	local dx, dy = tx - ox, ty - oy
+	local norm = math.sqrt(dx * dx + dy * dy)
+	if norm <= 0 or length <= 0 then
+		return false
+	end
+	dx, dy = dx / norm, dy / norm
+	local along = (px - ox) * dx + (py - oy) * dy
+	if along < 0 or along > length then
+		return false
+	end
+	local across = math.abs((px - ox) * dy - (py - oy) * dx)
+	return across <= widthStart + (widthEnd - widthStart) * along / length
+end
+
+-- Lina's Dragon Slave in lane (#398). The maintainer, 2026-12-13: "lina don't spam dragon slave for last hitting creeps
+-- or harassing enemy even when full mana". s is a table of plain values:
+--   ox, oy                       Lina's position
+--   length, widthStart, widthEnd the wave's reach and width
+--   creeps   { {x =, y =, kill =}, ... }  enemy lane creeps in range; kill: the wave's damage kills it
+--   heroes   { {x =, y =, pushOut =}, ... }  enemy heroes in range, nearest first, where they are after the cast
+--            point; pushOut: NukerRules.HarassPushesOut
+--   spare        NukerRules.SpareMana: the regen pays the wave back before it is ready again, or her mana is full
+--   canSpend     the old allowance without spare mana (some mana left, the combo reserve kept)
+--   inTowerRange she stands inside an enemy tower's attack range
+-- Each killable creep and each hero is tried as the aim. With spare mana: the line that kills LANE_WAVE_KILLS creeps
+-- (one that also hits a hero first: "lane-both", else "lane-wave"), else the nearest hero ("lane-harass"). Without
+-- it, the old rules: creeps only together with a hero on the line ("lane-both"), a hero only when the hit pushes it
+-- out of the lane ("lane-harass").
+-- Returns { why =, aim = "creep" | "hero", index =, kills =, hero = (index of a hero on the line or nil) }, or
+-- { skip = reason, kills = most kills on one line }.
+function NukerRules.LaneSlave(s)
+	if s.inTowerRange then
+		return { skip = "tower", kills = 0 }
+	end
+	if not s.spare and not s.canSpend then
+		return { skip = "mana", kills = 0 }
+	end
+	local function line(aim, index, tx, ty)
+		local result = { aim = aim, index = index, kills = 0 }
+		for _, creep in ipairs(s.creeps) do
+			if
+				creep.kill
+				and NukerRules.OnSlaveLine(s.ox, s.oy, tx, ty, creep.x, creep.y, s.length, s.widthStart, s.widthEnd)
+			then
+				result.kills = result.kills + 1
+			end
+		end
+		for i, hero in ipairs(s.heroes) do
+			if NukerRules.OnSlaveLine(s.ox, s.oy, tx, ty, hero.x, hero.y, s.length, s.widthStart, s.widthEnd) then
+				result.hero = i
+				break
+			end
+		end
+		return result
+	end
+	local function better(a, b)
+		if b == nil then
+			return true
+		end
+		local aBoth = a.kills >= NukerRules.LANE_WAVE_KILLS and a.hero ~= nil
+		local bBoth = b.kills >= NukerRules.LANE_WAVE_KILLS and b.hero ~= nil
+		if aBoth ~= bBoth then
+			return aBoth
+		end
+		return a.kills > b.kills
+	end
+	local best
+	local heroLines = {}
+	for i, creep in ipairs(s.creeps) do
+		if creep.kill then
+			local candidate = line("creep", i, creep.x, creep.y)
+			if better(candidate, best) then
+				best = candidate
+			end
+		end
+	end
+	for i, hero in ipairs(s.heroes) do
+		local candidate = line("hero", i, hero.x, hero.y)
+		heroLines[i] = candidate
+		if better(candidate, best) then
+			best = candidate
+		end
+	end
+	local bestKills = best and best.kills or 0
+	if best ~= nil and best.kills >= NukerRules.LANE_WAVE_KILLS and best.hero ~= nil then
+		best.why = "lane-both"
+		return best
+	end
+	if s.spare then
+		if best ~= nil and best.kills >= NukerRules.LANE_WAVE_KILLS then
+			best.why = "lane-wave"
+			return best
+		end
+		if heroLines[1] ~= nil then
+			heroLines[1].why = "lane-harass"
+			return heroLines[1]
+		end
+		return { skip = "no-hero-few-kills", kills = bestKills }
+	end
+	for i, hero in ipairs(s.heroes) do
+		if hero.pushOut then
+			heroLines[i].why = "lane-harass"
+			return heroLines[i]
+		end
+	end
+	if #s.heroes == 0 then
+		return { skip = "no-hero-few-kills", kills = bestKills }
+	end
+	return { skip = "no-push-out", kills = bestKills }
+end
+
 -- Lina's solo combo, Light Strike Array -> Dragon Slave -> Laguna Blade, on one enemy hero. s is a table of plain values:
 --   disabled                   the target is stunned / rooted / hexed now, or her Light Strike Array is on its way to it
 --   hp                         the target's current HP

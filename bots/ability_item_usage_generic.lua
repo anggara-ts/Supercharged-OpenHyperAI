@@ -3,12 +3,13 @@ local Usage = {}
 local PerfParts = require(GetScriptDirectory() .. "/lib/systems/perf")
 -- Perf.Part helpers for ItemUsageThink (#52).
 local function PartStart()
-	return RealTime ~= nil and RealTime() or nil
+	-- Ends the running lap (PerfParts.Lap below, #52 game 129: a third of the think was in no part).
+	return PerfParts.Lap(nil)
 end
 local function PartEnd(name, startedAt)
-	if startedAt ~= nil then
-		PerfParts.Part(name, RealTime() - startedAt)
-	end
+	-- The lap that starts after each timed part; the next PerfParts.Lap in ItemUsageThink ends it.
+	local after = name == "watchers" and "last-will" or name == "items" and "last-stand" or "dispel"
+	PerfParts.PartSince(name, startedAt, after)
 end
 local bot = GetBot()
 local botName = bot:GetUnitName()
@@ -38,6 +39,7 @@ local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_con
 local GlyphRules = require(GetScriptDirectory() .. "/lib/systems/glyph_rules")
 local SpecialUnits = require(GetScriptDirectory() .. "/lib/hero/special_units")
 local ForeignItems = require(GetScriptDirectory() .. "/lib/systems/foreign_items")
+local AeonHold = require(GetScriptDirectory() .. "/lib/systems/aeon_hold")
 CustomLoader.ThinkLess = CustomLoader.Enable and CustomLoader.ThinkLess or 1
 -- One table, not three chunk locals: this file's main chunk has to stay under Lua's 200-local limit.
 local Ping = { lastHumanPingTime = -1, pingLoggerId = nil, pingLoggerAt = -999 }
@@ -426,8 +428,12 @@ local function LevelUpAbilities()
 			bot.ohaTalentOrder = nil
 		elseif orderedTalent:GetLevel() >= 1 then
 			bot.ohaTalentOrder = nil
-			if abilityLevelUpList[1] == talentOrder.name then
-				table.remove(abilityLevelUpList, 1)
+			-- A talent ordered without a point (#488) is not the list's first entry.
+			for index = 1, #abilityLevelUpList do
+				if abilityLevelUpList[index] == talentOrder.name then
+					table.remove(abilityLevelUpList, index)
+					break
+				end
 			end
 			print(
 				string.format(
@@ -446,6 +452,10 @@ local function LevelUpAbilities()
 			)
 		elseif not talentOrder.rejected and DotaTime() > talentOrder.time + 3 then
 			talentOrder.rejected = true
+			if talentOrder.points == 0 then
+				-- The game wants a point for a talent after all (#488): no more orders without one this game.
+				bot.ohaFreeTalentRefused = true
+			end
 			print(
 				string.format(
 					"[SHy-TALENT] t=%.0f %s rejected talent=%s level=%d required=%s canUpgrade=%s points=%d attr=%d",
@@ -459,6 +469,53 @@ local function LevelUpAbilities()
 					talentOrder.attributes
 				)
 			)
+		end
+	end
+	-- A due talent without a point (#488, Skill.GetDueTalentIndex): a tier's first talent whose level is reached,
+	-- ordered once per hero level while the bot has no point (levels 15-17 and 19-22 give a bot none). The order
+	-- is checked like any other above: learned= / rejected= with points=0. One refusal ends it for the game, and
+	-- the old way (the talent with the next point: 23 / 24) still follows.
+	if
+		bot.ohaFreeTalentLevel ~= level
+		and not bot.ohaFreeTalentRefused
+		and level >= 10
+		and level <= 25
+		and #abilityLevelUpList >= 1
+		and bot:GetAbilityPoints() == 0
+		and (bot.ohaTalentOrder == nil or bot.ohaTalentOrder.rejected)
+		and GetGameMode() ~= GAMEMODE_ARDM
+		and botName ~= "npc_dota_hero_meepo"
+		and not Fu.IsTryingtoUseAbility(bot)
+	then
+		bot.ohaFreeTalentLevel = level
+		local talentList = nil
+		local dueIndex, dueLevel = Fu.Skill.GetDueTalentIndex(abilityLevelUpList, level, function(name)
+			local listed = name ~= nil and bot:GetAbilityByName(name) or nil
+			if listed == nil or listed:IsNull() or not listed:IsTalent() or listed:GetLevel() >= 1 then
+				return nil
+			end
+			talentList = talentList or Fu.Skill.GetTalentList(bot)
+			return Fu.Skill.GetTalentHeroLevel(talentList, name, function(otherName)
+				local otherTalent = bot:GetAbilityByName(otherName)
+				return otherTalent ~= nil and otherTalent:GetLevel() >= 1
+			end)
+		end)
+		if dueIndex ~= nil then
+			local dueName = abilityLevelUpList[dueIndex]
+			local dueTalent = bot:GetAbilityByName(dueName)
+			local attributes = bot:GetAbilityByName("special_bonus_attributes")
+			bot.ohaTalentOrder = {
+				name = dueName,
+				level = level,
+				time = DotaTime(),
+				talentLevel = dueLevel,
+				firstPick = true,
+				required = dueTalent:GetHeroLevelRequiredToUpgrade(),
+				canUpgrade = dueTalent:CanAbilityBeUpgraded(),
+				points = 0,
+				attributes = attributes ~= nil and attributes:GetLevel() or -1,
+			}
+			bot:ActionImmediate_LevelAbility(dueName)
 		end
 	end
 	if #abilityLevelUpList >= 1 and bot:GetAbilityPoints() > 0 then
@@ -2035,6 +2092,10 @@ local function ConsiderItems()
 		if itemName == "item_ancient_janggo" or itemName == "item_boots_of_bearing" then
 			Usage.LogDrumCharges(item, ready)
 		end
+		-- (#414) A wanted escape Blink on cooldown or in its damage lock: [SHy-ITEM] blink-escape-skip.
+		if not ready and itemName ~= nil and Usage.BLINK_ITEMS[itemName] then
+			Usage.BlinkSkipCheck(item, false)
+		end
 		if smokeFromBag and item ~= nil and not item:IsNull() then
 			local cooldown = item:GetCooldownTimeRemaining()
 			ready = not (type(cooldown) == "number" and cooldown > 0)
@@ -2183,6 +2244,11 @@ function Usage.IsItemInStash(itemName)
 	return false
 end
 function Usage.WillBreakInvisible(unit)
+	-- Weaver's escape Shukuchi (bots/heroes/hero_weaver.lua sets _shukuchiEscape): no item until it ends (#161). Before the
+	-- IsInvisible read, so it does not depend on it.
+	if unit._shukuchiEscape ~= nil and unit:HasModifier("modifier_weaver_shukuchi") then
+		return true
+	end
 	if not unit:IsInvisible() then
 		return false
 	end
@@ -2915,7 +2981,304 @@ function Usage.LogBlinkInitiate(what, wait, allyCount, enemyCount, stronger)
 		)
 	)
 end
+-- Blink escape before the hits, retreat-home and travel blinks (#414); the pure rules are in blink_rules.lua.
+Usage.BlinkRules = require(GetScriptDirectory() .. "/lib/systems/blink_rules")
+Usage.BLINK_ITEMS = {
+	item_blink = true,
+	item_overwhelming_blink = true,
+	item_swift_blink = true,
+	item_arcane_blink = true,
+}
+-- Seconds since an enemy hero damaged the bot when within the Blink damage lock (3s, datafeed item_id=1
+-- blink_damage_cooldown), else nil. Roshan's damage also locks Blink; WasRecentlyDamagedByAnyHero does not see it
+-- (unverified whether Blink then shows the lock as its cooldown).
+function Usage.BlinkDamagedSecs()
+	if not bot:WasRecentlyDamagedByAnyHero(Usage.BlinkRules.DAMAGE_LOCK) then
+		return nil
+	end
+	local ok, secs = pcall(bot.TimeSinceDamagedByAnyHero, bot)
+	if not ok or type(secs) ~= "number" or secs < 0 or secs > Usage.BlinkRules.DAMAGE_LOCK then
+		return 0
+	end
+	return secs
+end
+-- Where the escape goes: our Ancient while far from home (as the old retreat branch), the fountain near it.
+function Usage.BlinkHome()
+	if bot:DistanceFromFountain() > 2500 then
+		return GetAncient(GetTeam()):GetLocation()
+	end
+	return Fu.GetTeamFountain()
+end
+-- The retreat mode republishes its final desire every think (mode_retreat_generic.lua bot._retreatFinalDesire), so
+-- a 0.98 that loses to the attack mode is gone on the next think. Latch it when seen at 0.9 or more; called first in
+-- ItemUsageThink (before the gates that skip a frame while casting) and by BlinkEscapeState.
+function Usage.BlinkSampleWantOut()
+	local last = bot._retreatFinalDesire
+	if
+		last ~= nil
+		and last.d ~= nil
+		and last.d >= Usage.BlinkRules.ESCAPE_DESIRE
+		and DotaTime() - (last.t or -999) <= 0.5
+	then
+		local latch = bot._blinkWantOut
+		if latch == nil then
+			latch = {}
+			bot._blinkWantOut = latch
+		end
+		latch.d, latch.t = last.d, last.t
+	end
+end
+-- What the escape rule reads (BlinkRules.EscapeWhy) and the visible enemy heroes within the Blink range
+-- ({ x =, y = }), or nil when no retreat signal is on (the cheap reads first: this runs in the item think).
+-- Signals: the latched retreat desire of 0.9+ (up to 1s old), the outnumbered leave hold (bot._outnumberedLeaveUntil,
+-- nil where the retreat rule has none), the active retreat mode, and a live retreat desire that goes home.
+function Usage.BlinkEscapeState()
+	local Rules = Usage.BlinkRules
+	local now = DotaTime()
+	Usage.BlinkSampleWantOut()
+	local last = bot._retreatFinalDesire
+	local liveDesire = nil
+	if last ~= nil and last.d ~= nil and now - (last.t or -999) <= Rules.MAX_AGE then
+		liveDesire = last.d
+	end
+	local latch = bot._blinkWantOut
+	local desire, age = nil, nil
+	if latch ~= nil then
+		desire, age = latch.d, now - latch.t
+	end
+	local wantOut = desire ~= nil and age <= Rules.MAX_AGE
+	local leaveHold = now < (bot._outnumberedLeaveUntil or -1)
+	local retreating = Fu.IsRetreating(bot)
+	local activeDesire = bot:GetActiveModeDesire()
+	local signal = leaveHold or retreating or wantOut or Rules.GoingHome(false, liveDesire, activeDesire)
+	if not signal then
+		return nil
+	end
+	local here = bot:GetLocation()
+	local points, closing = {}, {}
+	for _, enemy in pairs(bot:GetNearbyHeroes(Rules.ENEMY_RADIUS, true, BOT_MODE_NONE) or {}) do
+		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
+			local loc = enemy:GetLocation()
+			local nextLoc = enemy:GetExtrapolatedLocation(0.5)
+			points[#points + 1] = { x = loc.x, y = loc.y }
+			closing[#closing + 1] = {
+				d = GetUnitToLocationDistance(bot, loc),
+				dNext = nextLoc ~= nil and GetUnitToLocationDistance(bot, nextLoc) or nil,
+			}
+		end
+	end
+	return {
+		desire = desire,
+		desireAge = age,
+		liveDesire = liveDesire,
+		activeDesire = activeDesire,
+		leaveHold = leaveHold,
+		retreating = retreating,
+		enemies = #points,
+		closing = Rules.Closing(closing),
+		hp = Fu.GetHP(bot),
+		fountainDist = bot:DistanceFromFountain(),
+		x = here.x,
+		y = here.y,
+	},
+		points
+end
+-- [SHy-ITEM] blink-escape / blink-escape-skip / blink-travel, at most once a second per kind, and a skip line only
+-- when its reason changes or every 3s.
+function Usage.LogBlink(kind, key, text)
+	local now = DotaTime()
+	bot._blinkEscLog = bot._blinkEscLog or {}
+	local entry = bot._blinkEscLog[kind]
+	if entry ~= nil and now < entry.at + 1 then
+		return
+	end
+	if entry ~= nil and kind == "skip" and key == entry.key and now < entry.at + 3 then
+		return
+	end
+	bot._blinkEscLog[kind] = { at = now, key = key }
+	pcall(
+		print,
+		string.format("[SHy-ITEM] t=%.0f %s %s", now, (string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")), text)
+	)
+end
+function Usage.LogBlinkSkip(skip, escapeWhy, secs, s)
+	Usage.LogBlink(
+		"skip",
+		skip .. escapeWhy,
+		string.format(
+			"blink-escape-skip why=%s for=%s secs=%.1f hp=%.2f enemies=%d mode=%d fountainDist=%d",
+			skip,
+			escapeWhy,
+			secs or 0,
+			s.hp,
+			s.enemies,
+			bot:GetActiveMode() or -1,
+			math.floor(s.fountainDist)
+		)
+	)
+end
+-- A wanted escape Blink that can't go out (dispatcher: item not ready; the consider: rooted). Evaluated at most
+-- twice a second per bot.
+function Usage.BlinkSkipCheck(item, rooted)
+	local now = DotaTime()
+	if now < (bot._blinkSkipCheckAt or -1) then
+		return
+	end
+	bot._blinkSkipCheckAt = now + 0.5
+	local s = Usage.BlinkEscapeState()
+	if s == nil then
+		return
+	end
+	local why = Usage.BlinkRules.EscapeWhy(s)
+	if why == nil then
+		return
+	end
+	local cooldown = item ~= nil and not item:IsNull() and item:GetCooldownTimeRemaining() or 0
+	local skip, secs = Usage.BlinkRules.SkipWhy({
+		rooted = rooted,
+		leashed = bot:HasModifier("modifier_slark_pounce_leash"),
+		damagedSecs = Usage.BlinkDamagedSecs(),
+		cooldown = type(cooldown) == "number" and cooldown or 0,
+	})
+	Usage.LogBlinkSkip(skip or "not-ready", why, secs, s)
+end
+-- The escape (#414): out before the hits when the retreat rule wants out and enemy heroes close in, even while
+-- another mode is active (live game 7132d75, t=1696-1705: Bex at full HP, retreat desire 0.98, attack mode active,
+-- no Blink, hit from t=1709 when the damage lock held it), and home when hurt and alone (t=1716: 3% HP, no enemy in
+-- sight, 4751 from the fountain, walked). Returns desire, location.
+function Usage.BlinkEscape(castRange)
+	local Rules = Usage.BlinkRules
+	local s, points = Usage.BlinkEscapeState()
+	if s == nil then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local why = Rules.EscapeWhy(s)
+	if why == nil then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local skip, secs = Rules.SkipWhy({
+		leashed = bot:HasModifier("modifier_slark_pounce_leash"),
+		damagedSecs = Usage.BlinkDamagedSecs(),
+	})
+	if skip ~= nil then
+		Usage.LogBlinkSkip(skip, why, secs, s)
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local home = Usage.BlinkHome()
+	local z = bot:GetLocation().z
+	local x, y, angle, range = Rules.EscapePoint(s.x, s.y, home.x, home.y, castRange - 1, points, function(px, py)
+		return IsLocationPassable(Vector(px, py, z))
+	end)
+	if x == nil then
+		Usage.LogBlinkSkip("not-safe-point", why, 0, s)
+		return BOT_ACTION_DESIRE_NONE
+	end
+	Usage.LogBlink(
+		"escape",
+		why,
+		string.format(
+			"blink-escape cast=yes why=%s hp=%.2f enemies=%d mode=%d desire=%.2f age=%.1f point=%d,%d angle=%d range=%d fountainDist=%d",
+			why,
+			s.hp,
+			s.enemies,
+			bot:GetActiveMode() or -1,
+			s.desire or -1,
+			s.desireAge ~= nil and math.min(s.desireAge, 99) or -1,
+			math.floor(x),
+			math.floor(y),
+			angle,
+			range,
+			math.floor(s.fountainDist)
+		)
+	)
+	return BOT_ACTION_DESIRE_HIGH, Vector(x, y, z)
+end
+-- The farthest of our T3 towers from our Ancient, kept once all three were read (the base ring), or nil.
+function Usage.BlinkRingDist()
+	if Usage._blinkRingDist ~= nil then
+		return Usage._blinkRingDist
+	end
+	local ancient = GetAncient(GetTeam())
+	if ancient == nil then
+		return nil
+	end
+	local best, count = nil, 0
+	for _, towerId in ipairs({ TOWER_TOP_3, TOWER_MID_3, TOWER_BOT_3 }) do
+		local tower = GetTower(GetTeam(), towerId)
+		if tower ~= nil and not tower:IsNull() and tower:IsAlive() then
+			local dist = GetUnitToUnitDistance(tower, ancient)
+			best = math.max(best or 0, dist)
+			count = count + 1
+		end
+	end
+	if count == 3 then
+		Usage._blinkRingDist = best
+	end
+	return best
+end
+-- The travel blink (#414, maintainer: "it is safe to blink when bots are in safe zone like high ground"): walking
+-- home inside our base with no enemy hero seen near for 5s, blink toward the fountain so the 15s cooldown is back
+-- before the next fight. Never outside the base. Returns desire, location.
+function Usage.BlinkTravel(castRange)
+	local Rules = Usage.BlinkRules
+	local now = DotaTime()
+	if now < (bot._blinkTravelAt or -999) + Rules.COOLDOWN then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local fountainDist = bot:DistanceFromFountain()
+	if fountainDist <= Rules.FOUNTAIN_MIN + Rules.TRAVEL_MIN_SAVED then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	-- Going home: the retreat mode is active (or its live desire leads the active mode's), and moving toward the
+	-- fountain.
+	local last = bot._retreatFinalDesire
+	local liveDesire = last ~= nil and now - (last.t or -999) <= Rules.MAX_AGE and last.d or nil
+	if not Rules.GoingHome(Fu.IsRetreating(bot), liveDesire, bot:GetActiveModeDesire()) then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local hp, mp = Fu.GetHP(bot), Fu.GetMP(bot)
+	local here = bot:GetLocation()
+	local fountain = Fu.GetTeamFountain()
+	local velocity = bot:GetVelocity()
+	local heading = velocity ~= nil and Rules.Heading(here.x, here.y, velocity.x, velocity.y, fountain.x, fountain.y)
+	local ancient = GetAncient(GetTeam())
+	local ancientDist = ancient ~= nil and GetUnitToUnitDistance(bot, ancient) or 99999
+	local ring = Usage.BlinkRingDist()
+	local inBase = Rules.InBase(ancientDist, ring)
+	if not inBase or not heading then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local seen = Fu.GetLastSeenEnemiesNearLoc(here, Rules.TRAVEL_SEEN_RADIUS) or {}
+	local dist = Rules.TravelDistance(fountainDist, castRange - 1)
+	local ok = Rules.Travel({ inBase = inBase, headingHome = heading, seenNear = #seen, saved = dist })
+	if not ok then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	local point = Fu.GetLocationTowardDistanceLocation(bot, fountain, dist)
+	if not IsLocationPassable(point) then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	bot._blinkTravelAt = now
+	Usage.LogBlink(
+		"travel",
+		"travel",
+		string.format(
+			"blink-travel dist=%d saved=%d fountainDist=%d ancientDist=%d ring=%d hp=%.2f mp=%.2f",
+			math.floor(dist),
+			math.floor(dist),
+			math.floor(fountainDist),
+			math.floor(ancientDist),
+			math.floor(ring or -1),
+			hp,
+			mp
+		)
+	)
+	return BOT_ACTION_DESIRE_HIGH, point
+end
 Usage.ConsiderItemDesire["item_blink"] = function(item)
+	-- detail=blink.* (#52, game 129: Bex 316 ms per 5 min, the dearest item rule): the time of each step, up to the
+	-- step that returns. Timing only.
+	local perfAt = PerfParts.Clock()
 	local castRange = 1200
 	if item:GetName() == "item_arcane_blink" then
 		castRange = 1400
@@ -2943,6 +3306,9 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 	end
 	local heroName = bot:GetUnitName()
 	if bot:IsRooted() or bot:HasModifier("modifier_nyx_assassin_vendetta") then
+		if bot:IsRooted() then
+			Usage.BlinkSkipCheck(item, true)
+		end
 		return BOT_ACTION_DESIRE_NONE
 	end
 	if Fu.IsStuck(bot) then
@@ -2976,7 +3342,19 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 			return BOT_ACTION_DESIRE_HIGH, blinkLocation, "ground", nil
 		end
 	end
+	perfAt = PerfParts.DetailSince("blink.retreat", perfAt)
 	attackingAllies = bot:GetNearbyHeroes(1600, false, BOT_MODE_ATTACK)
+	-- (#414) The escape before the hits and the retreat-home blink (any active mode), then the travel blink in base.
+	if not brewHold and not Fu.IsRealInvisible(bot) then
+		local escapeDesire, escapeLocation = Usage.BlinkEscape(castRange)
+		if escapeDesire > 0 then
+			return escapeDesire, escapeLocation, "ground", nil
+		end
+		local travelDesire, travelLocation = Usage.BlinkTravel(castRange)
+		if travelDesire > 0 then
+			return travelDesire, travelLocation, "ground", nil
+		end
+	end
 	if
 		#attackingAllies <= 1
 		and (botTarget == nil or not botTarget:IsHero())
@@ -3012,6 +3390,7 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 			end
 		end
 	end
+	perfAt = PerfParts.DetailSince("blink.farm", perfAt)
 	-- (#134) A dangerous skillshot about to hit: Blink to the side of its line (a Blink toward base can stay on the
 	-- line, the shot usually flies that way), on the side of our base, plus the part of the way home along it.
 	do
@@ -3042,6 +3421,7 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 			return BOT_ACTION_DESIRE_HIGH, retreatLocation, "ground", nil
 		end
 	end
+	perfAt = PerfParts.DetailSince("blink.dodge", perfAt)
 	if Fu.IsGoingOnSomeone(bot) then
 		if
 			bot.shouldBlink ~= nil
@@ -3091,7 +3471,12 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 					end
 				end
 			end
-			if #alliesNearTarget >= enemyCountNearTarget and weAreStronger then
+			-- A hero file may veto the initiate (bot._blinkInitiateGate, #406 Bex: only with the Mass up and its gate open).
+			if
+				#alliesNearTarget >= enemyCountNearTarget
+				and weAreStronger
+				and (bot._blinkInitiateGate == nil or bot._blinkInitiateGate(botTarget))
+			then
 				local blinkDistance = Min(castRange, GetUnitToUnitDistance(bot, botTarget))
 				local blinkLocation = Fu.GetUnitTowardDistanceLocation(bot, botTarget, blinkDistance)
 					+ RandomVector(150)
@@ -3114,6 +3499,7 @@ Usage.ConsiderItemDesire["item_blink"] = function(item)
 			end
 		end
 	end
+	PerfParts.DetailSince("blink.initiate", perfAt)
 	return BOT_ACTION_DESIRE_NONE
 end
 Usage.ConsiderItemDesire["item_overwhelming_blink"] = function(item)
@@ -6578,10 +6964,9 @@ function Usage.CanJuke()
 	then
 		return true
 	end
-	if
-		Fu.GetModifierTime(bot, "modifier_dazzle_shallow_grave") > 3.0
-		or Fu.GetModifierTime(bot, "modifier_oracle_false_promise_timer") > 3.0
-	then
+	-- #375: a grave that outlasts the TP channel (and its margin), on a bot that leaves under it (self-cast, or
+	-- retreating when it landed: Usage.LeavesUnderSave); the caster's own note counts (Usage.SaveBuffLeft).
+	if Usage.SaveBuffCoversTp(3.0) and Usage.LeavesUnderSave() then
 		return true
 	end
 	local enemyPlayers = GetTeamPlayers(GetOpposingTeam())
@@ -7029,6 +7414,32 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 				return BOT_ACTION_DESIRE_HIGH, hEffectTarget, castType, castReason
 			end
 		end
+	end
+	-- Wave watch (#333): the farm mode holds a claimed enemy wave that is a long walk away (the claim chose the TP, its
+	-- spot is our tower on that lane; mode_farm_generic.lua sets it every desire of the claim).
+	if
+		activeMode == BOT_MODE_FARM
+		and nearbyEnemyCount == 0
+		and bot._waveClaimTpTo ~= nil
+		and DotaTime() - (bot._waveClaimTpAt or -999) <= 1
+		and GetUnitToLocationDistance(bot, bot._waveClaimTpTo) > 3000
+		and not Usage.JustTeleported()
+	then
+		if DotaTime() >= (bot._waveTpLogAt or -999) then
+			bot._waveTpLogAt = DotaTime() + 10
+			pcall(
+				print,
+				string.format(
+					"[SHy-TP] t=%.0f %s wave-claim-tp to=%.0f,%.0f dist=%d",
+					DotaTime(),
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					bot._waveClaimTpTo.x,
+					bot._waveClaimTpTo.y,
+					math.floor(GetUnitToLocationDistance(bot, bot._waveClaimTpTo))
+				)
+			)
+		end
+		return BOT_ACTION_DESIRE_ABSOLUTE, bot._waveClaimTpTo, castType, "wave-claim"
 	end
 	if Fu.IsDefending(bot) and modeDesire > BOT_MODE_DESIRE_LOW and nearbyEnemyCount == 0 then
 		local defendLane, towerLabel = LANE_MID, "tower_mid"
@@ -7644,6 +8055,28 @@ Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
 	end
 	return BOT_ACTION_DESIRE_NONE
 end
+-- #228 TP cover (maintainer after game 177: "helper can TP to other lane if to cover ally core if enemy chase near our
+-- tower"): when the TP rule has nothing to do, a support may teleport to the TP point nearest a core of ours that one
+-- or two enemy heroes chase near our tower (bots/lib/systems/tp_cover.lua). Wrapped inside the hold / charge / no-TP
+-- wrappers below, so those still apply to it. [SHy-TP] tp-cover / tp-cover-skip / tp-cover-result.
+do
+	local tpRuleBase = Usage.ConsiderItemDesire["item_tpscroll"]
+	Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
+		local TpCover = require(GetScriptDirectory() .. "/lib/systems/tp_cover")
+		local desire, target, castType, castReason = tpRuleBase(item)
+		if desire ~= nil and desire > 0 and target ~= nil then
+			return desire, target, castType, castReason
+		end
+		if Usage.TpGatesClosed() or bot.healInBase or #bot:GetNearbyTowers(888, true) > 0 then
+			return desire, target, castType, castReason
+		end
+		local ok, landing, reason = pcall(TpCover.Consider, bot, item)
+		if ok and landing ~= nil then
+			return BOT_ACTION_DESIRE_HIGH, landing, "ground", reason
+		end
+		return desire, target, castType, castReason
+	end
+end
 -- Teleports held back (game 037, 24:09-27:28, 15-2 at our bottom lane):
 -- - base siege (3+ enemy heroes at a T3, barracks, T4 or the Ancient, kept 10s: defend.lua
 --   GetBaseSiege): no TP to a spot more than 5000 from our Ancient (Hoodwink t=1572 TP'd out of the
@@ -7718,7 +8151,7 @@ do
 			pcall(
 				print,
 				string.format(
-					"[SHy-TP] t=%.0f %s tp-hold why=%s reason=%s mode=%s enemies=%d allies=%d to=%.0f,%.0f",
+					"[SHy-TP] t=%.0f %s tp-hold why=%s reason=%s mode=%s enemies=%d allies=%d to=%.0f,%.0f alive=%s",
 					DotaTime(),
 					(string.gsub(botName, "npc_dota_hero_", "")),
 					why,
@@ -7727,7 +8160,13 @@ do
 					enemies,
 					allies,
 					target.x,
-					target.y
+					target.y,
+					-- alive= the enemy heroes alive when a base siege holds it (#405: defend.lua clears one under 3).
+					why == "base-siege"
+							and Fu.Utils.GameStates ~= nil
+							and Fu.Utils.GameStates.baseSiege ~= nil
+							and tostring(Fu.Utils.GameStates.baseSiege.alive)
+						or "-"
 				)
 			)
 		end
@@ -8963,7 +9402,17 @@ Usage.ConsiderItemDesire["item_dust"] = function(item)
 	if dustSlot < 0 or dustSlot > 5 then
 		return BOT_ACTION_DESIRE_NONE
 	end
-	return DustDesire(item)
+	-- #486: UseDustNow (self-items gate) and the item loop both ask this rule on the same frame.
+	-- The answer cannot change within a frame, so compute the enemy scans once and reuse it.
+	local frame = GameTime()
+	if bot._dustDecideFrame == frame then
+		local cached = bot._dustDecideResult
+		return cached[1], cached[2], cached[3], cached[4]
+	end
+	local desire, target, castType, castReason = DustDesire(item)
+	bot._dustDecideFrame = frame
+	bot._dustDecideResult = { desire, target, castType, castReason }
+	return desire, target, castType, castReason
 end
 -- Every Dust use says why (#15, game 048 22:27: Radiant dusted the bottom lane with no Dire hero near; the
 -- fog-vanish, Radiance and unseen-damage uses printed nothing).
@@ -8998,7 +9447,9 @@ end
 DustDesire = function(item)
 	local radius = 1050
 	bot._invisCapable = bot._invisCapable or {}
-	for _, enemy in pairs(Fu.GetEnemiesNearLoc(bot:GetLocation(), 1600) or {}) do
+	-- #486: both loops below used to fetch the same 1600-unit enemy list separately.
+	local nearbyEnemies = Fu.GetEnemiesNearLoc(bot:GetLocation(), 1600) or {}
+	for _, enemy in pairs(nearbyEnemies) do
 		if Fu.IsValidHero(enemy) and not Fu.IsSuspiciousIllusion(enemy) then
 			local playerId = enemy:GetPlayerID()
 			if bot._invisCapable[playerId] ~= true and Fu.HasInvisibilityOrItem(enemy) then
@@ -9013,7 +9464,7 @@ DustDesire = function(item)
 	do
 		local now = DotaTime()
 		bot._invisSeen = bot._invisSeen or {}
-		for _, enemy in pairs(Fu.GetEnemiesNearLoc(bot:GetLocation(), 1600) or {}) do
+		for _, enemy in pairs(nearbyEnemies) do
 			if
 				Fu.IsValidHero(enemy)
 				and Fu.IsUnitWillGoInvisible(enemy)
@@ -13698,7 +14149,11 @@ local function MuteCloneChat()
 	)
 end
 function ItemUsageThink()
+	-- [SHy-PERFSUM] parts= (#52): back-to-back laps, each ended by the next PerfParts.Lap or the end of the think.
+	PerfParts.Lap("trackers")
 	local _perfT0 = nil
+	-- (#414) Latch a retreat desire of 0.9+ for the Blink escape, before any gate below can skip this frame.
+	pcall(Usage.BlinkSampleWantOut)
 	if MatchTrace.PerfEnabled and MatchTrace.PerfEnabled() and RealTime then
 		_perfT0 = RealTime()
 	end
@@ -13712,6 +14167,8 @@ function ItemUsageThink()
 	pcall(TrackCyclone)
 	-- Ability charges for every bot (the API has no ability-charge read); before any gate below.
 	pcall(ChargeTracker.Tick, bot)
+	-- The bot's own Aeon Disk buff turns on the hold of its pure damage spells (#47); before any gate below.
+	pcall(AeonHold.Track, bot)
 	local tWatch = PartStart()
 	pcall(Usage.TrackTeleportJump)
 	pcall(Usage.WatchStillUnderHit)
@@ -13725,6 +14182,10 @@ function ItemUsageThink()
 	-- Valve's watcher mode on trial (#111): [SHy-WATCHER] native-* logs and the stalled-visit rescue. While the bot
 	-- channels in a watcher visit, no item order this frame (it would end the channel).
 	local okWatcher, watcherHold = pcall(require(GetScriptDirectory() .. "/lib/systems/watcher_native").Observe, bot)
+	-- Valve's lotus / wisdom modes on trial (#456): [SHy-LOTUS] / [SHy-WISDOM] native-* logs; nothing while it is off.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/objective_native").Observe, bot)
+	-- #228 TP cover: the result line (arrival, then RESULT_AFTER s) every think, not only with the throttled TP rule.
+	pcall(require(GetScriptDirectory() .. "/lib/systems/tp_cover").Tick, bot)
 	if okWatcher and watcherHold then
 		PartEnd("watchers", tWatch)
 		_perfDone()
@@ -13749,6 +14210,7 @@ function ItemUsageThink()
 			return
 		end
 	end
+	PerfParts.Lap("holds")
 	-- Stop walking to an out-of-range deflect creep right after the order (#12, maintainer 2026-12-05).
 	do
 		local okStop, stopped = pcall(Usage.StopDeflectChase)
@@ -13786,6 +14248,7 @@ function ItemUsageThink()
 		_perfDone()
 		return
 	end
+	PerfParts.Lap("self-items")
 	do
 		local okX, dropped = pcall(Usage.DropForeignItems)
 		if okX and dropped then
@@ -13823,6 +14286,8 @@ function ItemUsageThink()
 			return
 		end
 	end
+	-- glyph: Techies' M.A.D. hold and the Glyphed-tower walk-out.
+	PerfParts.Lap("glyph")
 	-- A hero script holding for a cast it just ordered (Techies' M.A.D. plant): no item order
 	-- that would replace it.
 	if BotBuild ~= nil and BotBuild.MadHoldActive ~= nil then
@@ -13843,6 +14308,7 @@ function ItemUsageThink()
 		_perfDone()
 		return
 	end
+	PerfParts.Lap("last-hit")
 	-- Laning last hits every frame (#71): the attack on the right frame, the wind-up release / cancel. While it owns
 	-- the hit, no kiting step, item or spell order replaces it. It lets go while an enemy tower hits the bot, so the
 	-- tower-aggro step below still runs.
@@ -13855,18 +14321,21 @@ function ItemUsageThink()
 		_perfDone()
 		return
 	end
+	PerfParts.Lap("tower-aggro")
 	-- Tower aggro: one attack order on an allied lane creep in the tower's range (Usage.StopDeflectChase cancels the walk
 	-- to it), or a throttled tower-deflect-skip line saying why not.
 	local okDeaggro, deaggroed = pcall(Usage.DeflectTowerAggro)
 	if okDeaggro and deaggroed then
 		return
 	end
+	PerfParts.Lap("kite")
 	-- Kiting for ranged heroes in every mode: a step away from a melee hero, lane creep or neutral hitting them, between
 	-- attacks (#72; the override attack mode kites from its own Think).
 	local okKite, kited = pcall(SpecialUnits.TryKiteInAttack, bot)
 	if okKite and kited then
 		return
 	end
+	PerfParts.Lap("logs")
 	LogHumanPing()
 	pcall(Usage.LogStuck)
 	pcall(Usage.LogModeFlip)
@@ -13906,6 +14375,7 @@ function ItemUsageThink()
 		_perfDone()
 		return
 	end
+	PerfParts.Lap("roam-hits")
 	-- Team roam's last hit (snipe, or a hunt on a creep) without a mode change (#165). No return: items below may
 	-- still replace the order, as they could while team roam ran as a mode.
 	local okLH, errLH = pcall(LastHitOverlay.Think, bot)
@@ -14169,6 +14639,136 @@ CourierUsageThink = OHA_Guard("CourierUsageThink", CourierUsageThink)
 AbilityLevelUpThink = OHA_Guard("AbilityLevelUpThink", AbilityLevelUpThink)
 Usage.AbilityUsageThink = AbilityUsageThink
 Usage.ItemUsageThink = ItemUsageThink
+-- #375 (game 119 11:17; the 7132d75 game 69:44): a TP home under Shallow Grave / False Promise. The buff's time left is
+-- the bot's time to die (RetreatRules.SaveBuffLeft / GraveTp; durations from the game data are cited there). While it
+-- covers the TP channel + 0.5s and the bot is losing HP or low, it TPs to the fountain at once, in any mode, without
+-- the retreat TP's gates (enemies near, allies attacking, the HP-loss death check, the low-HP projectile check, retreat
+-- mode itself): they assumed the bot could die in the channel. Only a hero that cast the save on itself or was
+-- already retreating when it landed (Usage.GraveLeaving; maintainer, 2026-12-13: "huskar that is committing and being
+-- graved is the good combo"): a hero fighting under an ally's grave keeps fighting (tp-skip why=grave-fight). A stun,
+-- hex, root or own channel, the fountain within 2500, an incoming Spirit Breaker charge or a hero script's no-TP window
+-- stop it. Placed just before the throttle, so it sits outside every other TP wrapper and decides first.
+-- bot._graveTpUntil keeps retreat mode up until the channel starts (mode_retreat_generic.lua).
+-- [SHy-TP] t= <hero> tp-grave left= channel= why= ttd= hp= and
+-- [SHy-TP] t= <hero> tp-skip why=grave-fight|grave-short|grave-disabled|grave-home|grave-safe left= channel= ttd= hp=
+-- (one of them at most every 2s, only under the buff).
+function Usage.SaveBuffLeft()
+	return Fu.SaveBuffLeft(bot)
+end
+-- Does the bot leave under its buff? selfCast: its own note (Fu.NoteSaveCast) is still running; leaving: it was
+-- retreating when the buff landed (Fu.NoteSaveLanding, from retreat's desire).
+function Usage.GraveLeaving()
+	local selfCast = (bot._graveUntil or -999) > DotaTime()
+	local leaving = bot._saveLanding ~= nil and bot._saveLanding.leaving == true
+	return selfCast, leaving
+end
+function Usage.LeavesUnderSave()
+	local selfCast, leaving = Usage.GraveLeaving()
+	return selfCast or leaving
+end
+function Usage.SaveBuffCoversTp(channel)
+	local RetreatRules = require(GetScriptDirectory() .. "/lib/systems/retreat_rules")
+	return Usage.SaveBuffLeft() >= channel + RetreatRules.GRAVE_TP_MARGIN
+end
+function Usage.GraveTp(item)
+	local ChargeRules = require(GetScriptDirectory() .. "/lib/systems/charge_rules")
+	local RetreatRules = require(GetScriptDirectory() .. "/lib/systems/retreat_rules")
+	local now = DotaTime()
+	local hpNow = bot:GetHealth()
+	-- The bot's HP every 0.1s while the TP rule runs (every think in danger), so the loss rate is known when the
+	-- buff lands.
+	local samples = bot._graveHpSamples or {}
+	bot._graveHpSamples = samples
+	local last = samples[#samples]
+	if last ~= nil and now < last.t then
+		for i = #samples, 1, -1 do
+			samples[i] = nil
+		end
+		last = nil
+	end
+	if last == nil or now - last.t >= 0.1 then
+		ChargeRules.PushSample(samples, now, hpNow)
+	end
+	local left = Usage.SaveBuffLeft()
+	if left <= 0 or bot:HasModifier("modifier_teleporting") or now < (bot._noTpUntil or -999) then
+		return nil
+	end
+	local channel = 3.0
+	local okChannel, itemChannel = pcall(item.GetChannelTime, item)
+	if okChannel and type(itemChannel) == "number" and itemChannel > 0 then
+		channel = itemChannel
+	end
+	local ttd = ChargeRules.TimeToDie(hpNow, ChargeRules.LossRate(samples, now, hpNow))
+	local hp = Fu.GetHP(bot)
+	local disabled = bot:IsStunned() or bot:IsHexed() or bot:IsRooted() or bot:IsChanneling()
+	local selfCast, leaving = Usage.GraveLeaving()
+	local tp, why =
+		RetreatRules.GraveTp(left, channel, ttd, hp, bot:DistanceFromFountain(), disabled, selfCast, leaving)
+	if why == nil then
+		return nil
+	end
+	local logIt = now >= (bot._graveTpLogAt or -999)
+	if logIt then
+		bot._graveTpLogAt = now + 2
+	end
+	if not tp then
+		if logIt then
+			pcall(
+				print,
+				string.format(
+					"[SHy-TP] t=%.0f %s tp-skip why=%s left=%.1f channel=%.1f ttd=%.1f hp=%.2f",
+					now,
+					(string.gsub(botName, "npc_dota_hero_", "")),
+					why,
+					left,
+					channel,
+					ttd,
+					hp
+				)
+			)
+		end
+		return nil
+	end
+	if Usage.ChargeBlocksTp(item, "撤退:grave") then
+		return BOT_ACTION_DESIRE_NONE
+	end
+	if logIt then
+		pcall(
+			print,
+			string.format(
+				"[SHy-TP] t=%.0f %s tp-grave left=%.1f channel=%.1f why=%s ttd=%.1f hp=%.2f",
+				now,
+				(string.gsub(botName, "npc_dota_hero_", "")),
+				left,
+				channel,
+				why,
+				ttd,
+				hp
+			)
+		)
+	end
+	bot._graveTpUntil = now + channel + 1
+	return BOT_ACTION_DESIRE_HIGH, Fu.GetTeamFountain(), "ground", "撤退:grave"
+end
+do
+	local tpRuleGrave = Usage.ConsiderItemDesire["item_tpscroll"]
+	if tpRuleGrave ~= nil then
+		Usage.ConsiderItemDesire["item_tpscroll"] = function(item)
+			local ok, desire, target, castType, castReason = pcall(Usage.GraveTp, item)
+			if not ok and not bot._graveTpErr then
+				-- Once per bot: a broken rule falls back to the usual TP rule.
+				bot._graveTpErr = true
+				pcall(
+					print,
+					string.format("[SHy-TP] t=%.0f %s grave-tp-error err=%s", DotaTime(), botName, tostring(desire))
+				)
+			elseif ok and desire ~= nil then
+				return desire, target, castType, castReason
+			end
+			return tpRuleGrave(item)
+		end
+	end
+end
 -- TP rule throttle (#52, game 063: item_tpscroll 23.8s of detail time over the game, the biggest item rule).
 -- Placed after every wrapper of the rule (hold, worth, heal trip) so it covers all of them. A "no TP" answer is
 -- kept for TP_RECHECK seconds per bot: TP decisions do not need every think. The rule runs every think while

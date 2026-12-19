@@ -14,6 +14,16 @@ function Rules.AdjustDesire(desire, isPushing, inLaningPhase)
 	return desire
 end
 
+-- Help-core (ConsiderHelpWhenCoreIsTargeted): may it run while the bot is "going on someone" (attack, roam, team
+-- roam, defend ally)? Not in another fight mode (it would pull the bot off its own target), but yes in team roam
+-- itself: help-core's own mode. Game 188 (t=1326-1331, Sniper, Lion, Mars, CM; WK t=654, Mars t=809): team roam won
+-- with help-core (raw 0.81, cut to 0.5 under the push cap, above push_tower_bot 0.41); once team roam ran, the
+-- "going on someone" gate switched help-core off, its desire fell under the push, the push won back, and help-core
+-- came back on the next think: 15 changes in 5 s, at 0 s dwell (67 push <> team_roam [SHy-FLIP] windows).
+function Rules.HelpCoreAllowed(goingOnSomeone, inTeamRoam)
+	return not goingOnSomeone or inTeamRoam == true
+end
+
 -- The hunt's targets that still need team roam as a mode: an enemy hero or a courier (a chase). Every other hunt
 -- target (lane creep, deny, neutral, tower, an ally to deny) is one hit on a unit next to the bot, done by the
 -- overlay without a mode change. kind = HuntKind's word in mode_team_roam_generic.lua.
