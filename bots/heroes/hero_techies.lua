@@ -52,6 +52,7 @@ sRoleItemsBuyList["pos_4"] = {
 	"item_wind_waker",
 	"item_meteor_hammer",
 	"item_moon_shard",
+	"item_travel_boots_2", -- #114: Boots of Travel are upgraded (maintainer, game 204)
 }
 -- Stratz 7.42, week of 19 Nov 2026: pos 5, 81,263 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_5"] = {
@@ -74,6 +75,7 @@ sRoleItemsBuyList["pos_5"] = {
 	"item_wind_waker",
 	"item_ethereal_blade",
 	"item_moon_shard",
+	"item_travel_boots_2", -- #114: Boots of Travel are upgraded (maintainer, game 204)
 }
 -- Stratz 7.42, week of 19 Nov 2026: pos 3, 2,798 matches (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_3"] = {
@@ -97,6 +99,7 @@ sRoleItemsBuyList["pos_3"] = {
 	"item_wind_waker",
 	"item_meteor_hammer",
 	"item_moon_shard",
+	"item_travel_boots_2", -- #114: Boots of Travel are upgraded (maintainer, game 204)
 }
 -- Stratz 7.42, week of 19 Nov 2026: pos 1 has 851 matches, built from pos 2 (11,112) (tools/item-builds/generate.js).
 sRoleItemsBuyList["pos_1"] = {
