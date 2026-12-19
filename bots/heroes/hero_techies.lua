@@ -2283,13 +2283,18 @@ function X.MineTriangle(center, radius, done)
 	end
 	return MineRules.SortNearest(spots, here.x, here.y), info
 end
--- [SHy-TECHIES] mine-spot-reject: a triangle came back short of the spots it wanted (from=post-blast | air), with the
--- reasons of every spot tried (rej=) and of the first missing vertex's nominal spot (first=). Every 3 s at most.
+-- [SHy-TECHIES] mine-spot-reject: a triangle came back short of the spots it wanted (from=post-blast | air |
+-- triangle), with the reasons of every spot tried (rej=) and of the first missing vertex's nominal spot (first=).
+-- Every 3 s at most per from=: the air line and the post-blast line of one Blast Off come under a second apart.
 function X.LogSpotReject(from, found, wanted, radius, airDone, info)
-	if info == nil or (info.missing or 0) <= 0 or DotaTime() < (bot._spotRejectLogAt or -999) then
+	if info == nil or (info.missing or 0) <= 0 then
 		return
 	end
-	bot._spotRejectLogAt = DotaTime() + 3
+	bot._spotRejectLogAt = bot._spotRejectLogAt or {}
+	if DotaTime() < (bot._spotRejectLogAt[from] or -999) then
+		return
+	end
+	bot._spotRejectLogAt[from] = DotaTime() + 3
 	pcall(
 		print,
 		string.format(
@@ -3468,7 +3473,8 @@ function X.PickProximityMine()
 		and GetUnitToUnitDistance(bot, botTarget) <= castRange + 210
 		and not botTarget:HasModifier("modifier_necrolyte_reapers_scythe")
 	then
-		local spots = X.MineTriangle(botTarget:GetLocation(), 210)
+		local spots, spotInfo = X.MineTriangle(botTarget:GetLocation(), 210)
+		X.LogSpotReject("triangle", #spots, 3, 210, false, spotInfo)
 		local spot = X.PickTriangleSpot(spots, "triangle")
 		if spot ~= nil and GetUnitToLocationDistance(bot, spot) <= castRange + 100 then
 			X.LogTechies("triangle", #spots, botTarget:GetLocation())

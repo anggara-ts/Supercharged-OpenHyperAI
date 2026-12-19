@@ -703,3 +703,22 @@ T.test("techies blast: the hero reads the landing from the flight it sees", func
 	X.TrackBlastFlight()
 	T.near(X.BlastLandedAt(), 603.6, 1e-6, "kept for this order")
 end)
+
+-- One Blast Off prints its air line and its post-blast line under a second apart: each from= has its own 3 s.
+T.test("techies mines: the spot-reject line is throttled per source", function()
+	T.stub.reset({ hero = "npc_dota_hero_techies" })
+	local ok, X = T.stub.load("bots/heroes/hero_techies")
+	T.ok(ok, tostring(X))
+	local info = { rejects = { tree = 3 }, missing = 1, first = "tree" }
+	T.stub.time = 600
+	X.LogSpotReject("air", 2, 3, 210, false, info)
+	T.stub.time = 600.8
+	X.LogSpotReject("post-blast", 1, 2, 230, true, info)
+	T.stub.time = 601.5
+	X.LogSpotReject("air", 2, 3, 210, false, info)
+	X.LogSpotReject("post-blast", 2, 2, 230, true, { rejects = {}, missing = 0 })
+	local lines = printedWith("mine-spot-reject")
+	T.eq(#lines, 2, "one air line and one post-blast line")
+	T.ok(string.find(lines[2] or "", "from=post-blast found=1 of=2", 1, true) ~= nil, tostring(lines[2]))
+	T.ok(string.find(lines[2] or "", "first=tree rej=tree:3", 1, true) ~= nil, tostring(lines[2]))
+end)
