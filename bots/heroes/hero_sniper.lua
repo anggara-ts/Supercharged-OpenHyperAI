@@ -3,6 +3,8 @@ local X = {}
 local bot = GetBot()
 local Fu = require(GetScriptDirectory() .. "/lib/func_utils")
 local ChargeTracker = require(GetScriptDirectory() .. "/lib/systems/charge_tracker")
+local LaneShrapnelRules = require(GetScriptDirectory() .. "/lib/systems/sniper_lane_shrapnel_rules")
+local ShrapnelAim = require(GetScriptDirectory() .. "/lib/systems/sniper_shrapnel_aim")
 local AbilityContext = require(GetScriptDirectory() .. "/lib/systems/ability_context")
 local Minion = require(GetScriptDirectory() .. "/lib/hero/minion")
 local sTalentList = Fu.Skill.GetTalentList(bot)
@@ -247,7 +249,11 @@ function X.ConsiderQ()
 	local abilityLevel = shrapnelAbility:GetLevel()
 	local damage = (15 + 20 * (abilityLevel - 1)) * 11
 	local radius = shrapnelAbility:GetAOERadius()
-	local castPoint = shrapnelAbility:GetCastPoint()
+	-- Lane Shrapnel while our wave wins next to the enemy laner (#71, maintainer live game 173).
+	local okLane, laneDesire, laneLocation = pcall(X.ConsiderLaneQ, radius)
+	if okLane and laneDesire ~= nil and laneDesire > 0 then
+		return laneDesire, laneLocation
+	end
 	local botLocation = bot:GetLocation()
 	local laneCreeps = bot:GetNearbyLaneCreeps(1600, true)
 	local enemyHeroes = Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE)
@@ -256,7 +262,9 @@ function X.ConsiderQ()
 	if creepAoe == nil or Fu.GetInLocLaneCreepCount(bot, 1600, radius, creepAoe.targetloc) <= 2 then
 		creepAoeCount = 0
 	end
-	local heroAoe = bot:FindAoELocation(true, true, botLocation, castRange, radius - 30, 0.8, 0)
+	-- The heroes' cluster where it will be at the first damage (cast point + damage delay), not 0.8 s ahead.
+	local heroAoe =
+		bot:FindAoELocation(true, true, botLocation, castRange, radius - 30, ShrapnelAim.LeadTime(shrapnelAbility), 0)
 	-- Typo fix: the field is .count (FindAoELocation); .cout was always nil, so this 2+ hero Shrapnel never fired.
 	if
 		#enemyHeroes >= 2
@@ -265,6 +273,7 @@ function X.ConsiderQ()
 		and (bot:GetActiveMode() ~= BOT_MODE_RETREAT or bot:GetActiveMode() == BOT_MODE_RETREAT and bot:GetActiveModeDesire() < 0.6)
 		and not X.IsAbiltyQCastedHere(heroAoe.targetloc, radius)
 	then
+		X.LogFightShrapnel(nil, "cluster", heroAoe.targetloc)
 		return BOT_ACTION_DESIRE_HIGH, heroAoe.targetloc
 	end
 	if
@@ -274,48 +283,23 @@ function X.ConsiderQ()
 		and Fu.IsInRange(botTarget, bot, castRange + 300)
 		and (abilityLevel >= 3 or bot:GetMana() >= retainMana)
 		and not X.IsAbiltyQCastedHere(botTarget:GetLocation(), radius)
+		and not Fu.IsSuspiciousIllusion(botTarget)
+		and not X.FightRecastBlocked(botTarget, radius)
 	then
-		if
-			botTarget:IsFacingLocation(Fu.GetEnemyFountain(), 30)
-			and Fu.GetHP(botTarget) < 0.4
-			and Fu.IsRunning(botTarget)
-		then
-			for offset = 0, 800, 200 do
-				local aheadLocation =
-					Fu.GetLocationTowardDistanceLocation(botTarget, Fu.GetEnemyFountain(), radius + 800 - offset)
-				if GetUnitToLocationDistance(bot, aheadLocation) <= castRange + 200 then
-					return BOT_ACTION_DESIRE_HIGH, aheadLocation
-				end
-			end
+		-- One aim for every Shrapnel on a hero (maintainer, live game 187: "why not all sharpnel aim for escape path? except
+		-- when there is team fight that hold enemies on place"): held -> on him (or the held heroes' centre), walking toward
+		-- us -> along his walk, else his escape side (sniper_shrapnel_aim.lua). Before: six aims (ahead / escape / predict /
+		-- toward / beyond / escape), some of them behind a fleeing target.
+		local spot, aim = ShrapnelAim.Spot(bot, shrapnelAbility, botTarget)
+		if not X.IsAbiltyQCastedHere(spot, radius) then
+			X.LogFightShrapnel(botTarget, aim, spot)
+			return BOT_ACTION_DESIRE_HIGH, spot
 		end
-		local predictedLocation = Fu.GetCorrectLoc(botTarget, castPoint + 1.8)
-		if
-			Fu.GetLocationToLocationDistance(botTarget:GetLocation(), predictedLocation) > 300
-			and botTarget:GetMovementDirectionStability() > 0.4
-		then
-			return BOT_ACTION_DESIRE_HIGH, predictedLocation
-		end
-		local distance = GetUnitToUnitDistance(bot, botTarget)
-		if botTarget:IsFacingLocation(botLocation, 30) and Fu.IsMoving(botTarget) then
-			if distance > 400 then
-				distance = distance - 200
-			end
-			return BOT_ACTION_DESIRE_HIGH, Fu.GetUnitTowardDistanceLocation(bot, botTarget, distance)
-		end
-		if bot:IsFacingLocation(botTarget:GetLocation(), 30) then
-			if distance <= castRange - 200 then
-				distance = distance + 400
-			else
-				distance = castRange + 300
-			end
-			return BOT_ACTION_DESIRE_HIGH, Fu.GetUnitTowardDistanceLocation(bot, botTarget, distance)
-		end
-		return BOT_ACTION_DESIRE_HIGH,
-			Fu.GetLocationTowardDistanceLocation(botTarget, Fu.GetEnemyFountain(), radius / 2)
 	end
 	if Fu.IsRetreating(bot) and not bot:IsInvisible() then
 		local retreatAoe = bot:FindAoELocation(true, true, botLocation, castRange - 400, radius, 1.5, 0)
 		if retreatAoe.count >= 2 and not X.IsAbiltyQCastedHere(retreatAoe.targetloc, radius) then
+			X.LogFightShrapnel(nil, "chase", retreatAoe.targetloc)
 			return BOT_ACTION_DESIRE_HIGH, retreatAoe.targetloc
 		end
 		if bot:GetActiveModeDesire() > 0.8 then
@@ -326,9 +310,11 @@ function X.ConsiderQ()
 					and bot:WasRecentlyDamagedByHero(enemyHero, 2.0)
 					and Fu.CanCastOnNonMagicImmune(enemyHero)
 				then
-					local midpoint = (botLocation + enemyHero:GetLocation()) / 2
-					if not X.IsAbiltyQCastedHere(midpoint, radius) then
-						return BOT_ACTION_DESIRE_HIGH, midpoint
+					-- The shared aim (live game 187): a chaser walking at us gets it along his walk (aim=chase).
+					local spot, aim = ShrapnelAim.Spot(bot, shrapnelAbility, enemyHero)
+					if not X.IsAbiltyQCastedHere(spot, radius) and not X.FightRecastBlocked(enemyHero, radius) then
+						X.LogFightShrapnel(enemyHero, aim, spot)
+						return BOT_ACTION_DESIRE_HIGH, spot
 					end
 				end
 			end
@@ -346,6 +332,7 @@ function X.ConsiderQ()
 		and (botLevel < 20 or GetUnitToLocationDistance(bot, creepAoe.targetloc) >= 1100)
 		and not X.IsAbiltyQCastedHere(creepAoe.targetloc, radius)
 	then
+		X.LogFightShrapnel(nil, "creeps", creepAoe.targetloc)
 		return BOT_ACTION_DESIRE_HIGH, creepAoe.targetloc
 	end
 	if Fu.IsFarming(bot) and bot:GetMana() >= retainMana then
@@ -357,6 +344,7 @@ function X.ConsiderQ()
 		then
 			local neutralAoe = bot:FindAoELocation(true, false, botLocation, castRange, radius, 0.8, 0)
 			if neutralAoe.count >= 5 then
+				X.LogFightShrapnel(nil, "creeps", neutralAoe.targetloc)
 				return BOT_ACTION_DESIRE_HIGH, neutralAoe.targetloc
 			end
 		end
@@ -394,6 +382,7 @@ function X.ConsiderQ()
 		if #neutralCreeps >= 3 then
 			local neutralAoe = bot:FindAoELocation(true, false, botLocation, castRange, radius, 0.8, 0)
 			if neutralAoe.count >= 3 and not X.IsAbiltyQCastedHere(neutralAoe.targetloc, radius) then
+				X.LogFightShrapnel(nil, "creeps", neutralAoe.targetloc)
 				return BOT_ACTION_DESIRE_HIGH, neutralAoe.targetloc
 			end
 		end
@@ -743,6 +732,162 @@ function X.GetCastPoint(bot, target)
 	local distance = GetUnitToUnitDistance(bot, target)
 	local travelTime = distance / 2500
 	return castPoint + travelTime
+end
+-- Lane Shrapnel (#71, maintainer live game 173: "never use sharpnel when ally creep wave is winning"); the rules and
+-- the game-file values are in sniper_lane_shrapnel_rules.lua.
+-- [SHy-SNIPER] t= sniper lane-shrapnel target= ours= theirs= charges= mana= targetHp= dist=    each cast
+-- [SHy-SNIPER] t= sniper lane-shrapnel-skip why=range|charges|mana|spot target= ours= theirs= charges= mana=
+--   our wave wins but no cast, at most every 10 s
+local function isLaneCreep(unit)
+	local name = unit:GetUnitName() or ""
+	return string.find(name, "npc_dota_creep_", 1, true) ~= nil or string.find(name, "_siege", 1, true) ~= nil
+end
+local function laneCreepsNear(list, target, radius)
+	local count = 0
+	for _, creep in pairs(list or {}) do
+		if Fu.IsValid(creep) and isLaneCreep(creep) and GetUnitToUnitDistance(creep, target) <= radius then
+			count = count + 1
+		end
+	end
+	return count
+end
+function X.ConsiderLaneQ(radius)
+	if bot:GetActiveMode() ~= BOT_MODE_LANING or DotaTime() >= LaneShrapnelRules.LANE_END then
+		return 0
+	end
+	local target, targetDist = nil, nil
+	for _, enemyHero in pairs(Fu.GetNearbyHeroes(bot, 1600, true, BOT_MODE_NONE) or {}) do
+		if
+			Fu.IsValidHero(enemyHero)
+			and enemyHero:CanBeSeen()
+			and not Fu.IsSuspiciousIllusion(enemyHero)
+			and Fu.CanCastOnNonMagicImmune(enemyHero)
+			and not enemyHero:HasModifier("modifier_sniper_shrapnel_slow")
+		then
+			local dist = GetUnitToUnitDistance(bot, enemyHero)
+			if target == nil or dist < targetDist then
+				target, targetDist = enemyHero, dist
+			end
+		end
+	end
+	if target == nil then
+		return 0
+	end
+	local ours = laneCreepsNear(GetUnitList(UNIT_LIST_ALLIED_CREEPS), target, LaneShrapnelRules.NEAR)
+	local theirs = laneCreepsNear(GetUnitList(UNIT_LIST_ENEMY_CREEPS), target, LaneShrapnelRules.NEAR)
+	-- The shared aim (live game 187): his escape side plus his walk home (live game 184: aim=lead put it on him), on
+	-- him while he is held, along his walk while he walks at us.
+	local spot, aim, shift = ShrapnelAim.Spot(bot, shrapnelAbility, target)
+	local charges = ChargeTracker.Count(bot, shrapnelAbility)
+	local manaAfter = Fu.GetManaAfter(shrapnelAbility:GetManaCost())
+	local why = LaneShrapnelRules.Block({
+		time = DotaTime(),
+		laning = true,
+		ours = ours,
+		theirs = theirs,
+		dist = targetDist,
+		charges = charges,
+		manaAfter = manaAfter,
+		targetHp = Fu.GetHP(target),
+		castHere = X.IsAbiltyQCastedHere(spot, radius),
+		sinceCast = DotaTime() - lastShrapnelTime,
+	})
+	local targetName = string.gsub(target:GetUnitName(), "npc_dota_hero_", "")
+	if why == nil then
+		pcall(
+			print,
+			string.format(
+				"[SHy-SNIPER] t=%.0f sniper lane-shrapnel target=%s ours=%d theirs=%d charges=%s mana=%.2f targetHp=%.2f dist=%d aim=%s shift=%d",
+				DotaTime(),
+				targetName,
+				ours,
+				theirs,
+				tostring(charges),
+				manaAfter,
+				Fu.GetHP(target),
+				math.floor(targetDist),
+				aim,
+				math.floor(shift)
+			)
+		)
+		return BOT_ACTION_DESIRE_HIGH, spot
+	end
+	if why ~= "wave" and DotaTime() >= (bot._laneShrapnelSkipAt or -999) then
+		bot._laneShrapnelSkipAt = DotaTime() + 10
+		pcall(
+			print,
+			string.format(
+				"[SHy-SNIPER] t=%.0f sniper lane-shrapnel-skip why=%s target=%s ours=%d theirs=%d charges=%s mana=%.2f",
+				DotaTime(),
+				why,
+				targetName,
+				ours,
+				theirs,
+				tostring(charges),
+				manaAfter
+			)
+		)
+	end
+	return 0
+end
+-- [SHy-SNIPER] fight-shrapnel target= aim= shift= (shift: centre to target; -1 for a spot not aimed at one hero), at most
+-- every 2 s (the fight casts had no line: promised in #452).
+function X.LogFightShrapnel(target, aim, spot)
+	-- The cast on this target, for the per-target gap (X.FightRecastBlocked).
+	if Fu.IsValidHero(target) then
+		bot._fightShrapnelTarget, bot._fightShrapnelAt, bot._fightShrapnelSpot = target, DotaTime(), spot
+	end
+	if DotaTime() < (bot._fightShrapnelLogAt or -999) then
+		return
+	end
+	bot._fightShrapnelLogAt = DotaTime() + 2
+	local name, shift = "-", -1
+	if Fu.IsValidHero(target) then
+		name = string.gsub(target:GetUnitName(), "npc_dota_hero_", "")
+		shift = math.floor(Fu.GetLocationToLocationDistance(target:GetLocation(), spot))
+	end
+	pcall(
+		print,
+		string.format(
+			"[SHy-SNIPER] t=%.0f sniper fight-shrapnel target=%s aim=%s shift=%d charges=%s mode=%d",
+			DotaTime(),
+			name,
+			aim,
+			shift,
+			tostring(ChargeTracker.Count(bot, shrapnelAbility)),
+			bot:GetActiveMode()
+		)
+	)
+end
+-- One fight Shrapnel per target per LaneShrapnelRules.FIGHT_GAP s, unless he left the earlier circle toward his
+-- fountain (live game 184, 10:25: three casts in 3.2 s on one walking hero). Prints fight-shrapnel-skip why=recent.
+function X.FightRecastBlocked(target, radius)
+	if target == nil or bot._fightShrapnelTarget ~= target or bot._fightShrapnelSpot == nil then
+		return false
+	end
+	local since = DotaTime() - (bot._fightShrapnelAt or -999)
+	local leftToEscape = false
+	local enemyFountain = Fu.GetEnemyFountain()
+	if enemyFountain ~= nil then
+		local here = target:GetLocation()
+		leftToEscape = Fu.GetLocationToLocationDistance(here, bot._fightShrapnelSpot) > radius
+			and Fu.GetLocationToLocationDistance(here, enemyFountain)
+				< Fu.GetLocationToLocationDistance(bot._fightShrapnelSpot, enemyFountain)
+	end
+	local blocked = LaneShrapnelRules.FightRecastBlocked(since, leftToEscape)
+	if blocked and DotaTime() >= (bot._fightShrapnelSkipAt or -999) then
+		bot._fightShrapnelSkipAt = DotaTime() + 2
+		pcall(
+			print,
+			string.format(
+				"[SHy-SNIPER] t=%.0f sniper fight-shrapnel-skip why=recent target=%s since=%.1f",
+				DotaTime(),
+				(string.gsub(target:GetUnitName(), "npc_dota_hero_", "")),
+				since
+			)
+		)
+	end
+	return blocked
 end
 function X.IsAbiltyQCastedHere(location, radius)
 	if Fu.GetLocationToLocationDistance(lastShrapnelLocation, location) > radius * 1.14 then
