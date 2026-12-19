@@ -157,16 +157,18 @@ function CpuOutside.FormatGaps(now, heroName, team, g)
 	)
 end
 
--- Busy Lua until the clock has moved ms on. Stops early on a clock that does not move (the tests' stub, where
--- RealTime() is the frame's time) and after BURN_SPIN_MAX reads, so it can never hang a think.
-CpuOutside.BURN_SPIN_MAX = 1000000
+-- Busy Lua until the clock has moved ms on, and at most BURN_SPIN_MAX reads, so it can never hang a think. Game
+-- 207: an early stop "after 1000 reads with no move" ended every burn at ~0.2 ms (burnMs=0.16-0.36 against 3):
+-- RealTime() moves in steps coarser than 1000 reads, so only the read cap guards a clock that never moves (the
+-- tests' stub). 200000 reads are ~40 ms at the measured ~0.2 us a read, once, on a clock that is stuck.
+CpuOutside.BURN_SPIN_MAX = 200000
 local function burn(ms)
 	local start = RealTime()
 	local stop = start + ms / 1000
 	local spin = 0
 	while true do
 		local now = RealTime()
-		if now >= stop or spin >= CpuOutside.BURN_SPIN_MAX or (spin >= 1000 and now <= start) then
+		if now >= stop or spin >= CpuOutside.BURN_SPIN_MAX then
 			break
 		end
 		spin = spin + 1
