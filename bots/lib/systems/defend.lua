@@ -761,6 +761,9 @@ local function EnemyCreepLanes()
 	end
 	local ancient = GetAncient(ourTeam)
 	local list = {}
+	-- origin: the lane a base creep came up (its last lane outside the base, else its nearest lane path), for the base
+	-- rim's mode lane (DefendLaneRules.BaseRimLane, #294 live game on 1c4f294, 56:00).
+	local origin = creepLaneCache.origin or setmetatable({}, { __mode = "k" })
 	for _, unit in pairs(GetUnitList(UNIT_LIST_ENEMY_CREEPS) or {}) do
 		if Fu.IsValid(unit) then
 			local location = unit:GetLocation()
@@ -770,10 +773,19 @@ local function EnemyCreepLanes()
 				distances[lane] = along ~= nil and along.distance or nil
 			end
 			local ancientDist = ancient ~= nil and GetUnitToUnitDistance(unit, ancient) or nil
-			list[#list + 1] = { unit = unit, lane = DefendLaneRules.CreepLane(distances, creepLaneIds, ancientDist) }
+			local lane = DefendLaneRules.CreepLane(distances, creepLaneIds, ancientDist)
+			if lane ~= "base" then
+				origin[unit] = lane
+			end
+			list[#list + 1] = {
+				unit = unit,
+				lane = lane,
+				origin = lane == "base" and (origin[unit] or DefendLaneRules.CreepLane(distances, creepLaneIds, nil))
+					or lane,
+			}
 		end
 	end
-	creepLaneCache = { at = now, list = list }
+	creepLaneCache = { at = now, list = list, origin = origin }
 	return list
 end
 -- The lane's furthest building and its tier. Read again when the cached one (1s) has died, so a lane whose building
@@ -983,8 +995,14 @@ local function BaseAssignment()
 	for _, rim in ipairs(rimList) do
 		byLane[rim.lane] = rim
 	end
+	-- The base rim's creeps by the lane they came up (DefendLaneRules.BaseRimLane: its bots' defend mode lane).
+	baseRim.laneWeight = {}
 	for _, entry in ipairs(EnemyCreepLanes()) do
 		local rim = byLane[entry.lane]
+		if rim == baseRim and entry.origin ~= nil and Fu.IsValid(entry.unit) then
+			baseRim.laneWeight[entry.origin] = (baseRim.laneWeight[entry.origin] or 0)
+				+ (IsBigCreep(entry.unit) and DefendLaneRules.BASE_BIG_CREEP_WEIGHT or 1)
+		end
 		if rim ~= nil and Fu.IsValid(entry.unit) then
 			local d = rim == baseRim and 0 or GetUnitToLocationDistance(entry.unit, rim.loc)
 			if d <= DefendLaneRules.HIGH_GROUND_RADIUS then
@@ -1320,23 +1338,26 @@ local function BaseAssignment()
 	end
 	return baseAssign
 end
--- The defend mode a bot uses for the "base" rim: its current defend lane when that lane is a base lane, else the
--- first base lane, so the mode doesn't flip between equal lanes.
+-- The defend mode a bot uses for the "base" rim (DefendLaneRules.BaseRimLane): the lane whose creeps are at the
+-- Ancient / the T4s (#294, live game on 1c4f294, 56:00), else its current defend lane when that lane is a base lane,
+-- else the first base lane, so the mode doesn't flip between equal lanes. Returns the lane and why.
 local function BaseModeLane(bot)
 	local current = ({
 		[BotMode.DefendTowerTop] = Lane.Top,
 		[BotMode.DefendTowerMid] = Lane.Mid,
 		[BotMode.DefendTowerBot] = Lane.Bot,
 	})[bot:GetActiveMode()]
-	if current ~= nil and IsBaseLane(current) then
-		return current
-	end
+	local isBase = {}
 	for _, lane in ipairs(creepLaneIds) do
-		if IsBaseLane(lane) then
-			return lane
-		end
+		isBase[lane] = IsBaseLane(lane)
 	end
-	return Lane.Mid
+	local baseRim = baseAssign.rims ~= nil and baseAssign.rims.base or nil
+	local lane, why =
+		DefendLaneRules.BaseRimLane(baseRim ~= nil and baseRim.laneWeight or nil, current, isBase, creepLaneIds)
+	if lane == nil then
+		return Lane.Mid, "first"
+	end
+	return lane, why
 end
 function Defend.ShouldDefend(bot, building, radius)
 	if not isAliveBuilding(building) then
@@ -1536,7 +1557,10 @@ function Defend.GetDefendDesireHelper(bot, lane)
 	if assignmentNow.active then
 		rawRim = assignmentNow.assign[bot:GetPlayerID()]
 	end
-	local assignedLane = rawRim == "base" and BaseModeLane(bot) or rawRim
+	local assignedLane, assignedWhy = rawRim, "assigned"
+	if rawRim == "base" then
+		assignedLane, assignedWhy = BaseModeLane(bot)
+	end
 	local basePriority = (gameState.enemiesAtAncient or 0) >= 2
 	-- A T1/T2 rim assignment must not zero the other lanes. Only a base lane, or a base under 2+ heroes, does.
 	local gateAssigned = assignedLane
@@ -1884,18 +1908,24 @@ function Defend.GetDefendDesireHelper(bot, lane)
 		if why == "seen" then
 			why = seenWhy
 		end
+		-- why=creeps-at-ancient: the base rim's creeps moved this bot off its current defend lane (#294, 1c4f294 56:00).
+		local conflictWhy = why == "assigned" and assignedWhy or why
+		if conflictWhy == "creeps-at-ancient" then
+			conflict = true
+		end
 		if conflict and DotaTime() >= (bot._baseLaneConflictLogAt or -999) and not Fu.IsMeepoClone(bot) then
 			bot._baseLaneConflictLogAt = DotaTime() + 5
 			pcall(
 				print,
 				string.format(
-					"[SHy-DEFEND] t=%.0f %s base-lane-conflict own=%s(%s) assigned=%s fixed=%s hg=%d anc=%d",
+					"[SHy-DEFEND] t=%.0f %s base-lane-conflict own=%s(%s) assigned=%s fixed=%s why=%s hg=%d anc=%d",
 					DotaTime(),
 					(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
 					tostring(laneNames[seenLane]),
 					tostring(seenWhy),
 					tostring(laneNames[assignedLane]),
 					tostring(laneNames[baseLane]),
+					tostring(conflictWhy),
 					enemiesOnHG or 0,
 					enemiesAtAncient or 0
 				)
@@ -2945,9 +2975,10 @@ end
 -- Breaker and Huskar paced between the home spot and an attack-move while 4-6 lane creeps took the Ancient from 0.37
 -- to 0.03). From the team's 1s creep cache (EnemyCreepLanes, lane "base" = within DefendLaneRules.BASE_RADIUS of the
 -- Ancient, summons included), so a bot far from the Ancient sees them too. Only creeps hitting the Ancient or within
--- BASE_CREEP_REACH of it, so nobody walks out to a wave at the T4s; the best by CreepScore (siege first), a creep on
--- the Ancient over one that is not. Returns the creep and how many such creeps there are.
-local BASE_CREEP_REACH = 900
+-- DefendLaneRules.BASE_CREEP_REACH of it (a wave only walking past the T4s is not chased), and creeps hitting one of our
+-- units (a T4, a hero) anywhere in the base (DefendLaneRules.BaseCreepBonus, #294 live game on 1c4f294, 56:00); the
+-- best by CreepScore (siege first), a creep on the Ancient first, then one on our units. Returns the creep and how many
+-- such creeps there are.
 local function BaseCreepTarget(ancient)
 	if ancient == nil or not ancient:IsAlive() then
 		return nil, 0
@@ -2956,10 +2987,13 @@ local function BaseCreepTarget(ancient)
 	for _, entry in ipairs(EnemyCreepLanes()) do
 		local unit = entry.unit
 		if entry.lane == "base" and Fu.IsValid(unit) and Fu.CanBeAttacked(unit) then
-			local onAncient = unit:GetAttackTarget() == ancient
-			if onAncient or GetUnitToUnitDistance(unit, ancient) <= BASE_CREEP_REACH then
+			local attackTarget = unit:GetAttackTarget()
+			local onAncient = attackTarget == ancient
+			local onOurs = not onAncient and Fu.IsValid(attackTarget) and attackTarget:GetTeam() == ourTeam
+			local bonus = DefendLaneRules.BaseCreepBonus(onAncient, onOurs, GetUnitToUnitDistance(unit, ancient))
+			if bonus ~= nil then
 				count = count + 1
-				local score = CreepScore(unit) + (onAncient and 100000 or 0)
+				local score = CreepScore(unit) + bonus
 				if score > bestScore then
 					best, bestScore = unit, score
 				end

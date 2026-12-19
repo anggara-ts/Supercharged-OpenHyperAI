@@ -105,6 +105,61 @@ function DefendLaneRules.CreepLane(distances, lanes, ancientDist)
 	end
 	return best
 end
+-- The defend mode lane of a bot on the "base" rim (#294, live game on 1c4f294, 56:00-56:25). Dire's Huskar held the
+-- base rim alone in defend_tower_top (his mode when he got the rim) while the siege group at the Ancient had come up
+-- the bottom lane: `base-lane-conflict own=bot(fallback) assigned=top fixed=top`, `base-desire lane=bot rim=base
+-- desire=0.85->0.00 why=base-assigned-other was=hg-creeps-big`, and top raised to 0.70 instead. The lane is the one
+-- whose creeps are at the Ancient / the T4s (weights: the base rim's creeps by the lane they came up, a siege or mega
+-- creep BASE_BIG_CREEP_WEIGHT, a choice); on a tie the bot's current lane. With no creeps there: the current lane, else
+-- the first base lane (as before).
+--   weights  { [lane] = weight } (nil: none)
+--   current  the bot's current defend lane (nil: not defending)
+--   isBase   { [lane] = true } the lanes down to their T3 or deeper
+--   lanes    the lane ids in order (ties between other lanes go to the first)
+-- Returns the lane (nil: no base lane) and why: "creeps-at-ancient" (the creeps chose a lane other than the current
+-- one), "current", "first".
+DefendLaneRules.BASE_BIG_CREEP_WEIGHT = 3
+function DefendLaneRules.BaseRimLane(weights, current, isBase, lanes)
+	weights, isBase = weights or {}, isBase or {}
+	local best, bestWeight = nil, 0
+	for _, lane in ipairs(lanes or {}) do
+		local w = weights[lane] or 0
+		if isBase[lane] and w > bestWeight then
+			best, bestWeight = lane, w
+		end
+	end
+	local onCurrent = current ~= nil and isBase[current]
+	if best ~= nil and not (onCurrent and (weights[current] or 0) >= bestWeight) then
+		return best, "creeps-at-ancient"
+	end
+	if onCurrent then
+		return current, "current"
+	end
+	for _, lane in ipairs(lanes or {}) do
+		if isBase[lane] then
+			return lane, "first"
+		end
+	end
+	return nil, "first"
+end
+-- Which enemy creep at our Ancient the base rim hits (#294, same game, 56:00-56:25): only creeps hitting the Ancient or
+-- within BASE_CREEP_REACH of it counted, so with the rest of the wave on the T4s, 900-1400 out, Huskar's step went
+-- `ancient-creeps ... order=attack` -> `ancient-heroes ... wave=0 heroes=0 order=move toSpot=600-850` every ~5s and
+-- walked him back to the home spot. A creep hitting one of our units (a T4, a hero, a creep) within the base counts too.
+-- Returns the score bonus (a creep on the Ancient first, then one on our units) or nil (not a target).
+DefendLaneRules.BASE_CREEP_REACH = 900
+function DefendLaneRules.BaseCreepBonus(onAncient, onOurs, ancientDist)
+	if onAncient then
+		return 100000
+	end
+	if onOurs then
+		return 50000
+	end
+	if ancientDist ~= nil and ancientDist <= DefendLaneRules.BASE_CREEP_REACH then
+		return 0
+	end
+	return nil
+end
 -- Does a creep of creepLane, anchorDist from the lane's furthest building (tier), count as that lane's threat? Base
 -- creeps count for every lane whose furthest building is the T4s or the Ancient.
 function DefendLaneRules.CountsForLane(creepLane, lane, tier, anchorDist)
