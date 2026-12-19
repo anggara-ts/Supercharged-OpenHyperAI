@@ -2139,6 +2139,29 @@ PushRules.GATHER_OWN_BASE_MIN_SECONDS = 3
 --                the fight rules (the own-base hit has the same 1600 read).
 --   window       a base window runs (its T4 or Ancient is the target): a banner away from our base is left, as a far
 --                wave is (GatherActWindowSkip).
+--   summon       (#12, live game on build 1c4f294, 47:28, maintainer: "4 radiant heroes just standing still close to
+--                each other being hit by warlock golem near dire outpost") an enemy unit that is not a lane creep, a
+--                hero, a neutral, Roshan or a Tormentor (a Warlock golem, any summon or controlled unit: Push.GatherSummon)
+--                hits the bot or an ally next to it, or stands next to the bot. The gather read only lane creeps: the
+--                golem's hits counted as `attackers=1` (WasRecentlyDamagedByCreep) with no target and no damage
+--                (`act=wait why=no-target ... toDie=99.0 target=-`), so Bloodseeker, Puck, Primal Beast and Largo
+--                stepped 700 back and held for 20s while it followed them and hit Puck down to 0.30. Only at t=2854 did
+--                Puck's push step hit it (`wave-hit target=warlock_golem hp=1377`).
+--   summonKill   seconds the bot and its allies near the summon need to kill it (GatherSummonKillSeconds)
+--   summonOnMe   the summon hits this bot
+--   summonLatched the bot already hits it (its creep latch): the kill limit is GATHER_SUMMON_KEEP_SECONDS, so an
+--                estimate near the line does not flip hit / step away every think
+-- A summon the group kills within GATHER_SUMMON_KILL_SECONDS is hit ("creeps", "summon"), unless the bot stands under an
+-- enemy tower or dies before it falls (toDie). Otherwise the bot it hits steps away from it ("wait", "summon"), and
+-- the push's step runs for the others. It goes before the wait's hold and the no-target step-out: a summon follows the
+-- bot, so a wait out of its range never ends. GATHER_SUMMON_* are choices, not game data.
+PushRules.GATHER_SUMMON_KILL_SECONDS = 6
+PushRules.GATHER_SUMMON_KEEP_SECONDS = 9
+-- An enemy summon this close to the bot counts though its attack target reads nil, and an ally this close to the bot is
+-- "next to it" (the gather's hit is on the summon, so a farther ally fights it on its own gather).
+PushRules.GATHER_SUMMON_RANGE = 700
+-- Allies within this distance of the summon add their hits to summonKill.
+PushRules.GATHER_SUMMON_ALLY_RANGE = 1200
 function PushRules.GatherAct(s)
 	if (s.heroesNear or 0) > 0 then
 		return nil, "heroes"
@@ -2151,6 +2174,16 @@ function PushRules.GatherAct(s)
 		and (s.bannerOwnBase or not s.underTower and (s.hp or 1) >= PushRules.GATHER_CREEP_MIN_HP)
 	then
 		return "banner", "protected"
+	end
+	if s.summon and not s.underTower then
+		local limit = s.summonLatched and PushRules.GATHER_SUMMON_KEEP_SECONDS or PushRules.GATHER_SUMMON_KILL_SECONDS
+		local kill = s.summonKill or math.huge
+		if kill <= limit and (s.toDie or math.huge) > math.max(PushRules.GATHER_OWN_BASE_MIN_SECONDS, kill) then
+			return "creeps", "summon"
+		end
+		if s.summonOnMe then
+			return "wait", "summon"
+		end
 	end
 	if s.ownBase and (s.toDie or math.huge) >= PushRules.GATHER_OWN_BASE_MIN_SECONDS then
 		return "creeps", "own-base"
@@ -2197,6 +2230,23 @@ end
 PushRules.GATHER_BANNER_REACH = 1600
 function PushRules.GatherBannerReach(dist, radius)
 	return dist ~= nil and dist <= math.max(radius or 0, PushRules.GATHER_BANNER_REACH)
+end
+-- A lane creep's unit name (melee, ranged, flagbearer, upgraded and mega creeps, siege): the gather's lane-creep reads
+-- already cover it, so PushRules.GatherAct summon never counts it.
+function PushRules.IsLaneCreepName(name)
+	name = name or ""
+	return string.find(name, "creep_goodguys", 1, true) ~= nil
+		or string.find(name, "creep_badguys", 1, true) ~= nil
+		or string.find(name, "goodguys_siege", 1, true) ~= nil
+		or string.find(name, "badguys_siege", 1, true) ~= nil
+end
+-- Seconds the group needs to kill a summon (PushRules.GatherAct summonKill): its health over the group's attack damage
+-- per second after its armour (dps: the engine's GetActualIncomingDamage on the summon). math.huge with no damage.
+function PushRules.GatherSummonKillSeconds(hp, dps)
+	if (dps or 0) <= 0 then
+		return math.huge
+	end
+	return math.max(0, hp or 0) / dps
 end
 -- Is a gather act at our own base (PushRules.GatherAct ownBase)? s:
 --   heroesNear    enemy heroes within 1600 of the bot (one makes it a fight: the old rules)
@@ -2280,9 +2330,15 @@ end
 --   act, where   PushRules.GatherAct's act and the caller's where
 --   windowDist   the bot's distance to the window's target (nil: no such window)
 -- Returns true when the creep step is skipped. GATHER_WINDOW_FAR: the plan's "about 1500" (a choice, not game data).
+-- why: GatherAct's why. A summon hit (why=summon) is never skipped: unlike a wave, a summon follows the group to the
+-- window's target.
 PushRules.GATHER_WINDOW_FAR = 1500
-function PushRules.GatherActWindowSkip(act, where, windowDist)
-	return act == "creeps" and where == "front" and windowDist ~= nil and windowDist > PushRules.GATHER_WINDOW_FAR
+function PushRules.GatherActWindowSkip(act, where, windowDist, why)
+	return act == "creeps"
+		and why ~= "summon"
+		and where == "front"
+		and windowDist ~= nil
+		and windowDist > PushRules.GATHER_WINDOW_FAR
 end
 
 -- A lane our creeps press (#12, maintainer idea 2026-11-22): the lane's next target is their T3 or deeper (tier 3+:

@@ -7726,6 +7726,15 @@ function Push.PushThink(bot, lane)
 		if not creepOnMe then
 			creepOnMe = bot:WasRecentlyDamagedByCreep(1.0)
 		end
+		-- An enemy summon on us or next to the bot (Push.GatherSummon; live game on build 1c4f294 47:28): the gather act
+		-- decides on it though no creep hits this bot (it hits an ally next to it). Read from the push's cached creep
+		-- list, once per botState (0.2s).
+		if not creepOnMe then
+			if botState.summonNear == nil then
+				botState.summonNear = Push.GatherSummon(bot, botState.nearbyCreeps) ~= nil
+			end
+			creepOnMe = botState.summonNear
+		end
 		-- targetLocation can be the hero's own spot once they are ahead of the wave, so moving there
 		-- left them standing in the creeps that were already hitting them.
 		-- With no enemy hero near, the wave on it is hit (it was a 700 step back, then the walk in again: game 099
@@ -8686,7 +8695,8 @@ end
 -- first (act=banner why=protected), and no protected creep is ever the target.
 -- Line: [SHy-PUSH] gather-act act= why= where= attackers= toDie= hp= camp= waited= target= spotDist= banner=<dist to the
 -- nearest enemy banner|-> protected=<protected creeps within 1200> inBanner=<1: an act=creeps target a banner protects>
--- (on change, else every 5s).
+-- summon=<the enemy summon on us (Push.GatherSummon)|-> kill=<seconds the group needs for it|-> (on change, else every
+-- 5s). target= names the unit hit (act=creeps / banner) or stepped away from (why=summon).
 -- Seconds since this bot's gather wait began, or nil when it is not waiting (no wait answer in the last second: the
 -- bot left push mode, or the wait ended).
 function Push.GatherWaitAge(bot)
@@ -8852,6 +8862,53 @@ do
 		return ok and protected == true
 	end
 end
+-- A unit's attack damage per second (attack damage over seconds per attack), 0 when the engine gives no number.
+function Push.UnitAttackDps(unit)
+	local ok, value = pcall(function()
+		return unit:GetAttackDamage() / math.max(0.3, unit:GetSecondsPerAttack())
+	end)
+	return ok and type(value) == "number" and value > 0 and value or 0
+end
+-- The enemy summon a gather act fights (PushRules.GatherAct summon; #12, live game on build 1c4f294 47:28: a Warlock
+-- golem hit four of ours by the Dire outpost while the gather read only lane creeps). units: the bot's nearby enemy
+-- creeps (GetNearbyCreeps, which holds summons: the push's wave-hit found the golem there, `target=warlock_golem`).
+-- A summon: a unit that is not a hero, a lane creep (PushRules.IsLaneCreepName), a neutral, Roshan, a Tormentor or a
+-- banner (Fu.IsRoshan matches "roshans_banner" too), that can be attacked, passes keep (nil: any), and either hits
+-- the bot or an allied hero within PushRules.GATHER_SUMMON_RANGE of it, or stands within that range of the bot (an
+-- enemy unit's attack target may read nil; unverified). Returns the summon (one hitting the bot first, then the lowest
+-- HP) and whether it hits the bot, or nil.
+function Push.GatherSummon(bot, units, keep)
+	local range = PushRules.GATHER_SUMMON_RANGE
+	local best, bestOnMe = nil, false
+	local team = bot:GetTeam()
+	for _, unit in ipairs(units or {}) do
+		if
+			Fu.IsValid(unit)
+			and unit:GetTeam() ~= TEAM_NEUTRAL
+			and not PushRules.IsLaneCreepName(unit:GetUnitName())
+			and not unit:IsHero()
+			and not Fu.IsRoshan(unit)
+			and not Fu.IsTormentor(unit)
+			and Fu.CanBeAttacked(unit)
+			and (keep == nil or keep(unit))
+		then
+			local attackTarget = unit:GetAttackTarget()
+			local onMe = attackTarget == bot
+			local onUs = onMe
+				or attackTarget ~= nil
+					and Fu.IsValidHero(attackTarget)
+					and attackTarget:GetTeam() == team
+					and GetUnitToUnitDistance(bot, attackTarget) <= range
+			if
+				(onUs or GetUnitToUnitDistance(bot, unit) <= range)
+				and (best == nil or onMe and not bestOnMe or onMe == bestOnMe and unit:GetHealth() < best:GetHealth())
+			then
+				best, bestOnMe = unit, onMe
+			end
+		end
+	end
+	return best, bestOnMe
+end
 function Push.GatherAct(bot, where, spot, windowTarget)
 	-- Standing enemy towers near: the bot under one waits; a creep inside one's reach is not a target (a melee bot
 	-- would walk under it).
@@ -8925,6 +8982,46 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 				target = creep
 			end
 		end
+	end
+	-- An enemy summon on us (PushRules.GatherAct summon, Push.GatherSummon): outside every enemy tower's reach and not
+	-- under a banner. One hitting the bot counts as an attacker and its hits go into toDie; a bot hit by a creep with no
+	-- lane creep on it and the summon in the summon's attack range + 200 counts it as on the bot too (its attack target
+	-- may read nil). summonKill: seconds the bot and its allies within PushRules.GATHER_SUMMON_ALLY_RANGE of the summon
+	-- need for it, after its armour (GetActualIncomingDamage on the summon).
+	local summon, summonOnMe = Push.GatherSummon(bot, bot:GetNearbyCreeps(1200, true), function(unit)
+		return outsideTowers(unit) and not Push.GatherCreepProtected(unit, bannerLocs)
+	end)
+	local summonKill = nil
+	if summon ~= nil then
+		if
+			not summonOnMe
+			and attackers == 0
+			and bot:WasRecentlyDamagedByCreep(1.0)
+			and GetUnitToUnitDistance(bot, summon) <= summon:GetAttackRange() + 200
+		then
+			summonOnMe = true
+		end
+		if summonOnMe then
+			attackers = attackers + 1
+			creepDps = creepDps + Push.UnitAttackDps(summon)
+		end
+		local groupDps = Push.UnitAttackDps(bot)
+		for _, ally in ipairs(bot:GetNearbyHeroes(1600, false, BotMode.None) or {}) do
+			if
+				ally ~= bot
+				and Fu.IsValidHero(ally)
+				and GetUnitToUnitDistance(ally, summon) <= PushRules.GATHER_SUMMON_ALLY_RANGE
+			then
+				groupDps = groupDps + Push.UnitAttackDps(ally)
+			end
+		end
+		local okDealt, dealt = pcall(function()
+			return summon:GetActualIncomingDamage(groupDps, DAMAGE_TYPE_PHYSICAL)
+		end)
+		summonKill = PushRules.GatherSummonKillSeconds(
+			summon:GetHealth(),
+			okDealt and type(dealt) == "number" and dealt > 0 and dealt or groupDps
+		)
 	end
 	-- Hit by a creep that no longer targets it (the push's old creep check): the wave in reach.
 	if attackers == 0 and where == "front" and bot:WasRecentlyDamagedByCreep(1.0) then
@@ -9024,7 +9121,15 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 		bannerOwnBase = bannerOwnBase,
 		bannerHeroes = bannerHeroes,
 		window = windowTarget ~= nil,
+		summon = summon ~= nil,
+		summonKill = summonKill,
+		summonOnMe = summonOnMe,
+		summonLatched = summon ~= nil and latchUnit == summon,
 	})
+	-- A summon hit or step away (PushRules.GatherAct summon): the summon is the target, and the line names it.
+	if why == "summon" then
+		target = summon
+	end
 	local ownBase = why == "own-base"
 	if ownBase or act == "banner" then
 		-- A wait, its spot or its block from before ends here: the push's step no longer walks the bot off the wave.
@@ -9063,7 +9168,13 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 		act, why = "wait", "block-hold"
 	end
 	local spotLocation = nil
-	if act == "wait" then
+	if act == "wait" and why == "summon" then
+		-- A summon on the bot that the group does not kill soon (PushRules.GatherAct summon): it follows, so a spot
+		-- held out of its range never ends the hits. A fresh step toward our fountain every think keeps the bot moving
+		-- off it; no spot hold, so the wait ends as soon as the summon leaves it.
+		bot._gatherSpotHold = nil
+		spotLocation = Fu.AdjustLocationWithOffsetTowardsFountain(bot:GetLocation(), 500)
+	elseif act == "wait" then
 		local spotHold = bot._gatherSpotHold
 		if spotHold == nil and blocked and PushRules.GatherSpotBlocks(why) then
 			-- Still pressed, finishing the 2s hold, or near a tower during the block: stand at the last spot
@@ -9199,7 +9310,7 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 	local windowDist = windowTarget ~= nil and not windowTarget:IsNull() and GetUnitToUnitDistance(bot, windowTarget)
 		or nil
 	-- A wave at our own base is hit even in a base window (the window's target is across the map from it).
-	if not ownBase and PushRules.GatherActWindowSkip(act, where, windowDist) then
+	if not ownBase and PushRules.GatherActWindowSkip(act, where, windowDist, why) then
 		bot._gatherWaitState = nil
 		if bot._gatherCreepLatch ~= nil then
 			Push.EndGatherLatch(bot, "window-far")
@@ -9279,7 +9390,7 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 		pcall(
 			print,
 			string.format(
-				"[SHy-PUSH] t=%.0f %s gather-act act=%s why=%s where=%s attackers=%d toDie=%.1f hp=%.2f camp=%s waited=%.1f target=%s spotDist=%s banner=%s protected=%d inBanner=%d",
+				"[SHy-PUSH] t=%.0f %s gather-act act=%s why=%s where=%s attackers=%d toDie=%.1f hp=%.2f camp=%s waited=%.1f target=%s spotDist=%s banner=%s protected=%d inBanner=%d summon=%s kill=%s",
 				now,
 				ShortHeroName(bot),
 				act,
@@ -9290,14 +9401,16 @@ function Push.GatherAct(bot, where, spot, windowTarget)
 				Fu.GetHP(bot),
 				camp ~= nil and camp.key or "-",
 				waitAge or -1,
-				(act == "creeps" or act == "banner")
+				(act == "creeps" or act == "banner" or why == "summon")
 						and target ~= nil
 						and (string.gsub(target:GetUnitName(), "npc_dota_", ""))
 					or "-",
 				spotLocation ~= nil and tostring(math.floor(GetUnitToLocationDistance(bot, spotLocation))) or "-",
 				bannerDist ~= nil and tostring(math.floor(bannerDist)) or "-",
 				protectedNear,
-				act == "creeps" and Push.GatherCreepProtected(target, bannerLocs) and 1 or 0
+				act == "creeps" and Push.GatherCreepProtected(target, bannerLocs) and 1 or 0,
+				summon ~= nil and (string.gsub(summon:GetUnitName(), "npc_dota_", "")) or "-",
+				summonKill ~= nil and summonKill < 99 and string.format("%.1f", summonKill) or "-"
 			)
 		)
 	end
