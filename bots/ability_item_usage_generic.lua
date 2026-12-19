@@ -1,6 +1,11 @@
 -- Casts abilities and uses items while the bot is already in some other mode.
 local Usage = {}
 local PerfParts = require(GetScriptDirectory() .. "/lib/systems/perf")
+-- MEASUREMENT BUILD ONLY (#486): [SHy-CPU] / [SHy-UNITS], the CPU our timers do not see (bots/dev/cpu_outside.lua).
+-- This PR does not merge; the line goes with it.
+pcall(function()
+	require(GetScriptDirectory() .. "/dev/cpu_outside").Install()
+end)
 -- Perf.Part helpers for ItemUsageThink (#52).
 local function PartStart()
 	-- Ends the running lap (PerfParts.Lap below, #52 game 129: a third of the think was in no part).

@@ -181,6 +181,9 @@ end
 
 -- Both hooks run inside every timed call and must never raise (Perf.Watch).
 function CpuOutside.Install()
+	if CpuOutside.installed then
+		return true
+	end
 	if RealTime == nil or GameTime == nil then
 		return false
 	end
@@ -193,6 +196,7 @@ function CpuOutside.Install()
 	end, function(seconds)
 		pcall(after, seconds)
 	end)
+	CpuOutside.installed = true
 	print(string.format("[SHy-CPU] t=%.0f installed window=%ds", DotaTime(), CpuOutside.WINDOW))
 	return true
 end

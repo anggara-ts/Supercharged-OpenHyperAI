@@ -1325,10 +1325,5 @@ end
 -- Aeon Disk hold (#47): IsFullyCastable and the cast orders hold pure damage spells while the caster or the
 -- enemy they are aimed at has the Aeon Disk buff (bots/lib/systems/aeon_hold.lua). After the cast guards above.
 require(GetScriptDirectory() .. "/lib/systems/aeon_hold").Install()
--- MEASUREMENT BUILD ONLY (#486): [SHy-CPU] / [SHy-UNITS], the CPU our timers do not see (bots/dev/cpu_outside.lua).
--- This PR does not merge; the line goes with it.
-pcall(function()
-	require(GetScriptDirectory() .. "/dev/cpu_outside").Install()
-end)
 local GlobalOverrides = { orig_GetTeamPlayers = originalGetTeamPlayers, GetTeamPlayers = GetTeamPlayers }
 return GlobalOverrides
