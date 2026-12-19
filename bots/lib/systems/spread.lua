@@ -11,17 +11,22 @@
 --     (enemy_spell_tracker.lua AddCastListener; bramble_probe.lua installs it for every bot): a name lookup per cast.
 --
 -- Where it applies (hooks):
---   push.lua PushThink: the Glyph wait (`glyph`) and the backdoor wait outside a tower (`backdoor`), WaitGoal.
+--   push.lua PushThink: main's Glyph wait (`glyph`), WaitGoal. (#87's Glyph lane wait, GlyphWaitThink, runs before it in
+--   a build with #87 and is not hooked here.)
 --   defend.lua: DefendStep reports the step (NoteDefendStep), StableOffset gives the slot (DefendOffset) for the lane
---   hold, the step back, the group-up and the rim spot (SpreadRules.IsDefendWait).
+--   hold, the step back, the group-up and the rim spot, and #303's lane-hold / lane-fog holds, which add StableOffset
+--   too (SpreadRules.IsDefendWait).
 -- Nothing changes while a bot walks into a fight, hits something, or is in another mode.
 --
 -- Logs:
 --   [SHy-SPREAD] t= <hero> pack mode= allies430= allies700= closest= spot= slot= wait= : a bot in a push, defend or
 --     team-roam mode with 3+ allies within 700, at most every 5s per bot. spot= the kind of wait it is slotted in (-:
---     none), slot= k/n or back (the hold-back follower), wait=settled once the slot is 3s old.
+--     none), slot= k/n or back (the hold-back follower), wait=settled once the slot is 3s old and the bot is within 100
+--     of its goal, gap= the distance to the nearest settled bot of its wait group (-1: none).
+--   [SHy-SPREAD] t= <hero> error where=tick err= : the team pass failed (at most every 30s).
 --   [SHy-SPREAD] t= <hero> slot kind= lane= k= n= lateral= shrink= : the bot's slot changed (at most every 3s per bot).
---   [SHy-SPREAD] t= holdback hero= vs= why=unseen spell= dist= group= kind= / holdback-end hero= vs= why= held=
+--   [SHy-SPREAD] t= holdback hero= vs= why=unseen spell= dist= group= kind= / holdback-end hero= vs= why= held= back=
+--     maxBack= (the follower's distance behind the group's centre along the lane, at the end and the most seen)
 --   [SHy-SPREAD] t= area-cast by= spell= caught= radius= : a listed enemy area spell, with our heroes within its radius.
 --   [SHy-DEATH] ... aoe=<spell> caught= ago= : the death came within 4s of a listed cast that reached the bot.
 local Spread = {}
@@ -34,8 +39,9 @@ Spread.TICK = 1
 -- The pack line, per bot (seconds); the slot line, per bot.
 Spread.PACK_LOG_EVERY = 5
 Spread.SLOT_LOG_EVERY = 3
--- A slot this old (seconds) is settled on the pack line.
+-- A slot this old (seconds), with the bot within ARRIVE (units) of the goal it was sent to, is settled on the pack line.
 Spread.SETTLED_AFTER = 3
+Spread.ARRIVE = 100
 -- Listed casts kept for the death tag (seconds: a death prints at the respawn, up to about 100s later), at most CAST_KEEP.
 Spread.CAST_TTL = 150
 Spread.CAST_KEEP = 20
@@ -96,7 +102,7 @@ local function ModeName(mode)
 	return modeNames[mode]
 end
 
--- A wait at `spot` this think (push: "glyph", "backdoor"): returns the spot plus the bot's slot offset once the team
+-- A wait at `spot` this think (push: "glyph"): returns the spot plus the bot's slot offset once the team
 -- pass gave it one for this kind of wait, else the spot plus RandomVector(noise) as before (noise 0 or nil: the spot).
 function Spread.WaitGoal(bot, spot, lane, kind, noise)
 	local id = bot:GetPlayerID()
@@ -105,19 +111,21 @@ function Spread.WaitGoal(bot, spot, lane, kind, noise)
 	wait.id, wait.at, wait.kind, wait.lane, wait.sx, wait.sy = id, DotaTime(), kind, lane, spot.x, spot.y
 	state.waits[id] = wait
 	local slot = state.slots[id]
+	local goal = spot
 	if slot ~= nil and slot.kind == kind then
-		return Vector(spot.x + slot.dx, spot.y + slot.dy, spot.z)
-	end
-	if noise ~= nil and noise > 0 then
+		goal = Vector(spot.x + slot.dx, spot.y + slot.dy, spot.z)
+	elseif noise ~= nil and noise > 0 then
 		local v = RandomVector(noise)
-		return Vector(spot.x + v.x, spot.y + v.y, spot.z)
+		goal = Vector(spot.x + v.x, spot.y + v.y, spot.z)
 	end
-	return spot
+	wait.gx, wait.gy = goal.x, goal.y
+	return goal
 end
 
 -- defend.lua DefendStep: this think's step. A wait step (SpreadRules.IsDefendWait) keeps the bot's defend wait at
--- spotLoc (the building, group point or rim the step is about); any other step ends it at once.
-function Spread.NoteDefendStep(bot, lane, step, why, order, spotLoc)
+-- spotLoc (the building, group point or rim the step is about); any other step ends it at once. target: the step's
+-- move / attack-move point (where the bot is sent: the pack line's wait=settled reads it).
+function Spread.NoteDefendStep(bot, lane, step, why, order, spotLoc, target)
 	local id = bot:GetPlayerID()
 	local state = State(GetTeam())
 	if spotLoc == nil or not SpreadRules.IsDefendWait(step, why, order) then
@@ -129,6 +137,11 @@ function Spread.NoteDefendStep(bot, lane, step, why, order, spotLoc)
 	end
 	local wait = state.waits[id] or {}
 	wait.id, wait.at, wait.kind, wait.lane, wait.sx, wait.sy = id, DotaTime(), "defend", lane, spotLoc.x, spotLoc.y
+	if type(target) == "table" or type(target) == "userdata" then
+		wait.gx, wait.gy = target.x, target.y
+	else
+		wait.gx, wait.gy = nil, nil
+	end
 	state.waits[id] = wait
 end
 
@@ -281,12 +294,14 @@ local function LogHold(now, hold, event, why, byId, extra)
 		pcall(
 			print,
 			string.format(
-				"[SHy-SPREAD] t=%.0f holdback-end hero=%s vs=%s why=%s held=%.0f",
+				"[SHy-SPREAD] t=%.0f holdback-end hero=%s vs=%s why=%s held=%.0f back=%d maxBack=%d",
 				now,
 				name,
 				hold.vs,
 				why,
-				now - hold.since
+				now - hold.since,
+				math.floor(hold.back or -1),
+				math.floor(hold.maxBack or -1)
 			)
 		)
 	end
@@ -295,13 +310,25 @@ end
 -- The team pass: groups the waits, steps the hold-back, gives slots, prints the pack lines. Every bot's think calls it
 -- (MatchTrace.Tick); it runs once a second per team.
 local InstallListener
-function Spread.Tick(_)
+local TickTeam
+local errorLogAt = -999
+function Spread.Tick(bot)
 	local now = DotaTime()
 	local state = State(GetTeam())
 	if now < state.nextTick then
 		return
 	end
 	state.nextTick = now + Spread.TICK
+	local ok, err = pcall(TickTeam, state, now)
+	if not ok and now >= errorLogAt then
+		errorLogAt = now + 30
+		pcall(
+			print,
+			string.format("[SHy-SPREAD] t=%.0f %s error where=tick err=%s", now, ShortName(bot), tostring(err))
+		)
+	end
+end
+TickTeam = function(state, now)
 	InstallListener()
 	local members, byId = {}, {}
 	for i = 1, 5 do
@@ -392,6 +419,10 @@ function Spread.Tick(_)
 					back = SpreadRules.HOLD_MIN
 					gx, gy = group.cx - ax * back, group.cy - ay * back
 				end
+				local member = byId[wait.id]
+				local behindNow = (group.cx - member.x) * ax + (group.cy - member.y) * ay
+				hold.back = behindNow
+				hold.maxBack = math.max(hold.maxBack or behindNow, behindNow)
 				slots[wait.id] = {
 					kind = group.kind,
 					follower = true,
@@ -459,7 +490,34 @@ function Spread.Tick(_)
 	end
 	state.slots = slots
 
-	-- The pack lines.
+	-- The pack lines. A waiting bot has arrived within ARRIVE of the goal it was last sent to; gap= is its distance to
+	-- the nearest bot of its wait group that has arrived too (-1: none).
+	local groupOf, arrived = {}, {}
+	for _, group in ipairs(groups) do
+		for _, wait in ipairs(group.members) do
+			groupOf[wait.id] = group
+			local member = byId[wait.id]
+			arrived[wait.id] = wait.gx ~= nil
+				and (member.x - wait.gx) ^ 2 + (member.y - wait.gy) ^ 2 <= Spread.ARRIVE * Spread.ARRIVE
+		end
+	end
+	local function Gap(id)
+		local group = groupOf[id]
+		if group == nil or not arrived[id] then
+			return -1
+		end
+		local me, best = byId[id], nil
+		for _, wait in ipairs(group.members) do
+			if wait.id ~= id and arrived[wait.id] then
+				local other = byId[wait.id]
+				local d = math.sqrt((me.x - other.x) ^ 2 + (me.y - other.y) ^ 2)
+				if best == nil or d < best then
+					best = d
+				end
+			end
+		end
+		return best or -1
+	end
 	for i, member in ipairs(members) do
 		if now >= (state.packLogAt[member.id] or -999) then
 			local okMode, mode = pcall(function()
@@ -475,7 +533,7 @@ function Spread.Tick(_)
 					pcall(
 						print,
 						string.format(
-							"[SHy-SPREAD] t=%.0f %s pack mode=%s allies430=%d allies700=%d closest=%d spot=%s slot=%s wait=%s",
+							"[SHy-SPREAD] t=%.0f %s pack mode=%s allies430=%d allies700=%d closest=%d spot=%s slot=%s wait=%s gap=%d",
 							now,
 							ShortName(member.unit),
 							modeName,
@@ -484,7 +542,12 @@ function Spread.Tick(_)
 							math.floor(closest),
 							slot ~= nil and tostring(slot.kind) or "-",
 							slot == nil and "-" or slot.follower and "back" or (slot.k .. "/" .. slot.n),
-							slot == nil and "-" or (now - slot.since >= Spread.SETTLED_AFTER and "settled" or "walk")
+							slot == nil and "-"
+								or (
+									now - slot.since >= Spread.SETTLED_AFTER and arrived[member.id] and "settled"
+									or "walk"
+								),
+							math.floor(Gap(member.id))
 						)
 					)
 				end

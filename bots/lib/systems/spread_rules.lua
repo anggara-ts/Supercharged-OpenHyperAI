@@ -273,8 +273,10 @@ end
 
 -- Whether a defend step (defend.lua DefendStep: step, why, order) is a wait at one spot whose walk also aims at the
 -- spot plus the offset, so a slot never sends the bot back and forth between a walk and a hold: the lane hold and its
--- walk, the outnumbered step back, the group-up and the high-ground rim spot. Not a fight, a creep hit, the walk to
--- heroes at the building, the Ancient or the hg-wait / hg-back steps (their walk goes to the spot itself).
+-- walk, the outnumbered step back, the group-up hold and its direct walk, the high-ground rim spot, and #303's
+-- lane-hold / lane-fog moves (their hold spot adds StableOffset). Not a fight, a creep hit, the walk to heroes at the
+-- building, a group-up walk around enemies (GroupUpWalk's route point, or the bot's own spot), the Ancient or the
+-- hg-wait / hg-back steps (their walk goes to the spot itself).
 function SpreadRules.IsDefendWait(step, why, order)
 	if order == "attack" then
 		return false
@@ -283,9 +285,9 @@ function SpreadRules.IsDefendWait(step, why, order)
 		return why == "hold" or why == "walk"
 	end
 	if step == "group-up" then
-		return why ~= "enemy-in-reach"
+		return why == "hold" or why == "walk"
 	end
-	return step == "lane-back" or step == "hg-spot"
+	return step == "lane-back" or step == "hg-spot" or step == "lane-hold" or step == "lane-fog"
 end
 
 return SpreadRules

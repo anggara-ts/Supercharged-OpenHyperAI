@@ -185,8 +185,131 @@ T.test("defend waits: holds and their walks, not fights", function()
 	T.ok(R.IsDefendWait("lane-back", "outnumbered", "move"), "step back")
 	T.ok(R.IsDefendWait("group-up", "hold", "attack-move"), "group-up hold")
 	T.ok(not R.IsDefendWait("group-up", "enemy-in-reach", "attack"), "group-up fight")
+	T.ok(R.IsDefendWait("group-up", "walk", "move"), "group-up direct walk (aims at point + offset)")
+	T.ok(not R.IsDefendWait("group-up", "walk-around", "move"), "group-up walk around: a route point, not the spot")
+	T.ok(R.IsDefendWait("lane-hold", "hold", "move"), "#303 lane hold (its spot adds StableOffset)")
 	T.ok(not R.IsDefendWait("lane-fight", "heroes-at-building", "attack"), "lane fight")
 	T.ok(not R.IsDefendWait("hg-wait", "lone-wave", "attack-move"), "hg-wait walks to the spot itself")
 	T.ok(not R.IsDefendWait("ancient-heroes", "hold", "attack-move"), "heroes at the Ancient")
 	T.ok(R.IsDefendWait("hg-spot", "rim", "attack-move"), "rim spot")
+end)
+
+-- bots/lib/systems/spread.lua: the team pass in the stub (four Radiant bots hold one defend spot on the mid lane).
+local function spreadGame(opts)
+	opts = opts or {}
+	local Stub = T.stub
+	Stub.reset({ team = TEAM_RADIANT, time = opts.time or 600 })
+	if opts.unseen then
+		_G.GetHeroLastSeenInfo = function()
+			return { { location = Vector(5000, 5000, 0), time_since_seen = 10 } }
+		end
+	end
+	local Spread = require(GetScriptDirectory() .. "/lib/systems/spread")
+	local team = Stub.teams[TEAM_RADIANT]
+	local spot = Vector(0, 0, 0)
+	local bots = {}
+	for i = 1, 4 do
+		local unit = team[i]
+		unit._loc = Vector(0, -75 + (i - 1) * 50, 0)
+		unit.GetActiveMode = function()
+			return BOT_MODE_DEFEND_TOWER_MID
+		end
+		bots[i] = unit
+	end
+	local function hold(targets)
+		for i, unit in ipairs(bots) do
+			local target = targets and targets[i] or spot
+			Spread.NoteDefendStep(unit, LANE_MID, "lane-defend", "hold", "attack-move", spot, target)
+		end
+	end
+	local function printed(...)
+		local words = { ... }
+		local count = 0
+		for _, line in ipairs(Stub.printed) do
+			local all = true
+			for _, word in ipairs(words) do
+				if not string.find(line, word, 1, true) then
+					all = false
+				end
+			end
+			if all then
+				count = count + 1
+			end
+		end
+		return count
+	end
+	return { Stub = Stub, Spread = Spread, bots = bots, spot = spot, hold = hold, printed = printed }
+end
+
+T.test("spread pass: four bots holding one defend spot get slots 250 apart across the lane, then settle", function()
+	local g = spreadGame()
+	g.hold()
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.printed("[SHy-SPREAD]", "error"), 0, "no error line")
+	-- The stub's mid lane runs along x (GetLocationAlongLane), so across the lane is y.
+	local offsets = {}
+	for i, unit in ipairs(g.bots) do
+		local offset = g.Spread.DefendOffset(unit, T.stub.time)
+		T.ok(offset ~= nil, "bot " .. i .. " has a slot")
+		T.near(offset.x, 0, 1e-6, "nothing along the lane, bot " .. i)
+		offsets[i] = offset
+	end
+	T.near(offsets[1].y, -375, 1e-6, "the bot at y=-75 takes the -y end")
+	T.near(offsets[4].y, 375, 1e-6, "the bot at y=+75 takes the +y end")
+	T.near(offsets[2].y - offsets[1].y, 250, 1e-6, "250 apart")
+	T.eq(g.printed("[SHy-SPREAD]", "slot kind=defend", "n=4"), 4, "a slot line per bot")
+	T.eq(g.printed("[SHy-SPREAD]", "pack", "wait=walk"), 4, "pack lines while they walk to the slots")
+	-- They walk to their slots; 6s later the pack line reads settled and gap=250.
+	local targets = {}
+	for i, unit in ipairs(g.bots) do
+		targets[i] = Vector(offsets[i].x, offsets[i].y, 0)
+		unit._loc = targets[i]
+	end
+	T.stub.time = T.stub.time + 6
+	g.hold(targets)
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.printed("[SHy-SPREAD]", "pack", "wait=settled", "gap=250"), 4, "settled, 250 from the nearest")
+	-- A bot that stops holding (a fight step) drops its slot at once.
+	g.Spread.NoteDefendStep(g.bots[1], LANE_MID, "lane-fight", "heroes-at-building", "attack", g.spot, nil)
+	T.eq(g.Spread.DefendOffset(g.bots[1], T.stub.time), nil, "no slot in a fight")
+end)
+
+T.test("spread pass: hold-back against an unseen Earthshaker, released when he dies", function()
+	local g = spreadGame({ unseen = true })
+	g.hold()
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.printed("[SHy-SPREAD]", "error"), 0, "no error line")
+	T.eq(g.printed("[SHy-SPREAD]", "holdback", "vs=earthshaker", "why=unseen", "dist=900"), 1, "hold-back line")
+	local followers, slotted = 0, 0
+	for _, unit in ipairs(g.bots) do
+		local offset = g.Spread.DefendOffset(unit, T.stub.time)
+		T.ok(offset ~= nil, "every bot has a spot")
+		if offset.x < -800 then
+			followers = followers + 1
+			T.near(offset.x, -900, 1e-6, "900 behind the centre (Echo Slam 700 + 200)")
+		else
+			slotted = slotted + 1
+		end
+	end
+	T.eq(followers, 1, "one follower")
+	T.eq(slotted, 3, "three in slots")
+	-- Earthshaker dies: the hold-back ends.
+	_G.IsHeroAlive = function(pid)
+		return pid ~= T.stub.PLAYER_IDS[TEAM_DIRE][4]
+	end
+	T.stub.time = T.stub.time + 1
+	g.hold()
+	g.Spread.Tick(g.bots[1])
+	T.eq(g.printed("[SHy-SPREAD]", "holdback-end", "vs=earthshaker", "why=dead"), 1, "released: dead")
+end)
+
+T.test("spread pass: no hold-back before 6:00 or while Earthshaker is seen", function()
+	local early = spreadGame({ unseen = true, time = 300 })
+	early.hold()
+	early.Spread.Tick(early.bots[1])
+	T.eq(early.printed("[SHy-SPREAD]", "holdback"), 0, "5:00: none")
+	local seen = spreadGame({ time = 600 })
+	seen.hold()
+	seen.Spread.Tick(seen.bots[1])
+	T.eq(seen.printed("[SHy-SPREAD]", "holdback"), 0, "seen: none")
 end)

@@ -2531,7 +2531,8 @@ end
 local function DefendStep(bot, lane, step, why, order, target, info)
 	local now = DotaTime()
 	-- #517: a wait step keeps the bot in its wait group for the slots (spread.lua); any other step ends it.
-	require(GetScriptDirectory() .. "/lib/systems/spread").NoteDefendStep(bot, lane, step, why, order, info.spotLoc)
+	local Spread = require(GetScriptDirectory() .. "/lib/systems/spread")
+	Spread.NoteDefendStep(bot, lane, step, why, order, info.spotLoc, target)
 	local targetLoc = order == "attack" and target:GetLocation() or target
 	local yieldOrder, yieldTarget = YieldStep(bot, now, targetLoc)
 	if yieldOrder ~= nil then
