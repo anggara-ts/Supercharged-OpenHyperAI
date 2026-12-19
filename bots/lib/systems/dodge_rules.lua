@@ -169,4 +169,18 @@ function DodgeRules.ClosingSpeed(prevDistance, prevTime, distance, time)
 	return speed
 end
 
+-- The speed to time a tracking projectile with: the speed measured from two samples (ClosingSpeed), else the
+-- spell's own projectile_speed value (one sample so far), else DEFAULT_SPEED. Returns speed, src
+-- ("measured" | "ability" | "default"). Live game 5037a70, t=673: Sniper's Assassinate (projectile_speed 2500,
+-- local/game-data/2026-12-11 npc_dota_hero_sniper.txt) had no time to hit at 400 and hit Puck first.
+function DodgeRules.TrackingSpeed(measured, abilitySpeed)
+	if measured ~= nil and measured > 0 then
+		return measured, "measured"
+	end
+	if type(abilitySpeed) == "number" and abilitySpeed > 0 then
+		return abilitySpeed, "ability"
+	end
+	return DodgeRules.DEFAULT_SPEED, "default"
+end
+
 return DodgeRules
