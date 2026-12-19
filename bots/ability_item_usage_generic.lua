@@ -11701,15 +11701,15 @@ function Usage.StopDeflectChase()
 	return true
 end
 -- A walk-out is moving the bot now (not the post-switch creep wait, and within its time).
+-- The same rule holds every Lua mode Think meanwhile (OhaCastGuard, LaneTowerRules.DeflectWalkModeHold).
 function Usage.DeflectWalkRunning(now)
-	local walk = bot._deaggroWalk
-	return walk ~= nil and not walk.waiting and now <= (walk.untilAt or -99)
+	return LaneTowerRules.DeflectWalkActive(bot._deaggroWalk, now)
 end
 -- Retreat mode (or Fu.IsRetreating) for the deflect walk-out's yield, as #297's Glyph walk-out reads it.
 function Usage.DeflectWalkRetreating()
 	return Fu.IsRetreating(bot) or bot:GetActiveMode() == BOT_MODE_RETREAT
 end
--- [SHy-AGGRO] tower-deflect-walk-end why=retreat|low-hp phase=start|walk: the walk-out is not started (start) or ends
+-- [SHy-AGGRO] tower-deflect-walk-end why=retreat|low-hp|stalled phase=start|walk: the walk-out is not started (start) or ends
 -- (walk) so the items, Last Stand and the hero's spells run on this think (LaneTowerRules.DeflectWalkYield). Once per
 -- walk-out: the hold is gone after it.
 function Usage.EndDeflectWalk(why, phase, dist)
@@ -11840,30 +11840,58 @@ function Usage.WalkAfterDeflect(force)
 	-- A walk that gains under 50 in a second re-paths (game 120 t=1477-1480: Sniper stood at 805 of 868 for 3 s while
 	-- the tower hit him): a path straight away from the tower, then a move straight away with no path
 	-- (LaneTowerRules.DeflectWalkMove). A stun, root or hex is not a stall: the window starts again after it.
+	-- The lane goal (Usage.DeflectLanePoint, below) counts progress toward its point instead: a bot off to the side
+	-- walks along the lane first, and its distance from the tower rises slowly there.
+	local safe = LaneTowerRules.DeflectExitDistance(reach)
+	local laneGoal = Usage.DeflectLanePoint(tower, safe)
+	local progressKind = laneGoal ~= nil and "lane" or "tower"
+	if walk.progressKind ~= progressKind then
+		walk.progress = nil
+		walk.progressKind = progressKind
+	end
+	local progressValue = laneGoal ~= nil and -GetUnitToLocationDistance(bot, laneGoal) or dist
 	local stalled = false
 	if bot:IsStunned() or bot:IsRooted() or bot:IsHexed() then
 		walk.progress = nil
 	else
 		walk.progress = walk.progress or {}
-		stalled = LaneTowerRules.GlyphHoldStalled(walk.progress, dist, now)
+		stalled = LaneTowerRules.GlyphHoldStalled(walk.progress, progressValue, now)
 	end
 	if stalled then
 		walk.stalls = (walk.stalls or 0) + 1
 		bot._deaggroStall = { tower = tower, stalls = walk.stalls, at = now }
+		-- The third stalled second ends the walk (game 206: 11 re-paths in a row under the top T2); no back-off on this
+		-- tower for DEFLECT_STALL_REST, so the mode acts (Usage.BackOffTower).
+		if LaneTowerRules.DeflectWalkGiveUp(walk.stalls) then
+			bot._deaggroStallEnd = { tower = tower, at = now }
+			Usage.EndDeflectWalk("stalled", "walk", dist)
+			return false
+		end
 	end
 	if not LaneTowerRules.DeflectWalkHold(dist, reach, now, walk.untilAt or now, walk.maxDist) then
 		bot._deaggroWalk = nil
 		return false
 	end
-	local safe = LaneTowerRules.DeflectExitDistance(reach)
 	local radius = math.max(dist, safe)
 	if dipped or underPeak then
 		radius = math.max(dist + 300, safe)
 	end
-	-- Never aim at a fixed fountain-side point from the tower: that path crosses the tower when the bot
-	-- stands on the far side (game 109). GlyphExitDir keeps the walk from coming closer.
 	local towerLoc = tower:GetLocation()
 	local botLoc = bot:GetLocation()
+	-- The lane point toward our base, past the exit distance, with a pathed move whatever the stalls, dips or the
+	-- tower's target (maintainer, game 206: "away from enemy fountain-t2 line (along the lane path)"). The ring goals
+	-- below only when the tower has no lane point or the bot stands beyond the tower (Usage.DeflectLanePoint).
+	if laneGoal ~= nil then
+		walk.goalKind = "lane"
+		if stalled then
+			Usage.LogDeflectRepath(walk, tower, dist, reach, "path", laneGoal)
+		end
+		Usage.LogDeflectWalk(walk, force, dipped, dipStep, dist, reach, safe, creeps, towerOnMe, "path", laneGoal)
+		bot:Action_MoveToLocation(laneGoal)
+		return true
+	end
+	-- Never aim at a fixed fountain-side point from the tower: that path crosses the tower when the bot
+	-- stands on the far side (game 109). GlyphExitDir keeps the walk from coming closer.
 	local fountain = Fu.GetTeamFountain()
 	local dx, dy = LaneTowerRules.GlyphExitDir(
 		botLoc.x - towerLoc.x,
@@ -11872,6 +11900,7 @@ function Usage.WalkAfterDeflect(force)
 		fountain.y - towerLoc.y
 	)
 	local goal = Vector(towerLoc.x + dx * radius, towerLoc.y + dy * radius, botLoc.z)
+	walk.goalKind = "bent"
 	local move = LaneTowerRules.DeflectWalkMove(walk.stalls, walk.dips, towerOnMe)
 	if (walk.stalls or 0) >= 1 or (towerOnMe and move ~= "path") then
 		-- Straight away from the tower (no bend toward the fountain), always farther than the bot stands now; the
@@ -11890,12 +11919,35 @@ function Usage.WalkAfterDeflect(force)
 	if stalled then
 		Usage.LogDeflectRepath(walk, tower, dist, reach, move, goal)
 	end
+	Usage.LogDeflectWalk(walk, force, dipped, dipStep, dist, reach, safe, creeps, towerOnMe, move, goal)
+	if move == "direct" then
+		bot:Action_MoveDirectly(goal)
+	else
+		bot:Action_MoveToLocation(goal)
+	end
+	return true
+end
+-- The ability the bot is using now, for the walk lines (none when it uses none).
+function Usage.DeflectActiveName()
+	local okActive, active = pcall(bot.GetCurrentActiveAbility, bot)
+	if not okActive or active == nil then
+		return "none"
+	end
+	local okName, name = pcall(active.GetName, active)
+	return okName and type(name) == "string" and name or "other"
+end
+-- [SHy-AGGRO] tower-deflect-walk dist= maxDist= reach= exit= dips= creeps= hp= onMe= [why=dip step= active=]
+-- [why=creeps-timeout] [from=] [move= stalls=] goal=lane|bent|away goalAt=x,y: once a second (and on the first think
+-- and every dip). goal=lane is the lane point toward our base (Usage.DeflectLanePoint), bent the ring spot bent toward
+-- our fountain, away the ring spot straight away from the tower.
+function Usage.LogDeflectWalk(walk, force, dipped, dipStep, dist, reach, safe, creeps, towerOnMe, move, goal)
+	local now = DotaTime()
 	if force or dipped or now - (bot._deaggroWalkLogAt or -99) >= 1 then
 		bot._deaggroWalkLogAt = now
 		pcall(
 			print,
 			string.format(
-				"[SHy-AGGRO] t=%.0f %s tower-deflect-walk dist=%d maxDist=%d reach=%d exit=%d dips=%d creeps=%d hp=%.2f onMe=%d%s%s%s%s",
+				"[SHy-AGGRO] t=%.0f %s tower-deflect-walk dist=%d maxDist=%d reach=%d exit=%d dips=%d creeps=%d hp=%.2f onMe=%d%s%s%s%s goal=%s goalAt=%d,%d",
 				now,
 				(string.gsub(botName, "npc_dota_hero_", "")),
 				math.floor(dist),
@@ -11916,25 +11968,13 @@ function Usage.WalkAfterDeflect(force)
 				-- Or the straight-away move under fire (DeflectWalkMove towerOnMe).
 				((walk.stalls or 0) >= 1 or move ~= "path")
 						and string.format(" move=%s stalls=%d", move, walk.stalls or 0)
-					or ""
+					or "",
+				walk.goalKind or "bent",
+				math.floor(goal.x),
+				math.floor(goal.y)
 			)
 		)
 	end
-	if move == "direct" then
-		bot:Action_MoveDirectly(goal)
-	else
-		bot:Action_MoveToLocation(goal)
-	end
-	return true
-end
--- The ability the bot is using now, for the walk lines (none when it uses none).
-function Usage.DeflectActiveName()
-	local okActive, active = pcall(bot.GetCurrentActiveAbility, bot)
-	if not okActive or active == nil then
-		return "none"
-	end
-	local okName, name = pcall(active.GetName, active)
-	return okName and type(name) == "string" and name or "other"
 end
 -- A deflect from a running walk-out (game 122 t=2016-2018, Techies: the no-creep walk-out ran 3 s with 2-4 of our
 -- creeps in the tower's reach and no deflect, because the walk-out returns before Usage.DeflectTowerAggro). When the
@@ -12023,8 +12063,8 @@ function Usage.OrderDeflect(tower, creeps, during)
 	bot:Action_AttackUnit(best, true)
 	return true, siegeCount
 end
--- [SHy-AGGRO] tower-deflect-walk-repath why=stalled n= move=away|direct goal=away|bent dist= goalDist= reach= target=
--- active= hp= mode= from=: once per stalled second of a deflect walk-out (not counted while stunned, rooted or hexed). target= (the bot's attack
+-- [SHy-AGGRO] tower-deflect-walk-repath why=stalled n= move=path|away|direct goal=lane|away|bent goalAt=x,y dist= goalDist=
+-- reach= target= active= hp= mode= from= action=: once per stalled second of a deflect walk-out (not counted while stunned, rooted or hexed). target= (the bot's attack
 -- target) and active= (the ability it is using) show whether another order kept the bot in place; the walk lines after
 -- it show whether dist rises.
 function Usage.LogDeflectRepath(walk, tower, dist, reach, move, goal)
@@ -12041,6 +12081,7 @@ function Usage.LogDeflectRepath(walk, tower, dist, reach, move, goal)
 	local towerLoc = tower:GetLocation()
 	local okTarget, target = pcall(bot.GetAttackTarget, bot)
 	local okActive, active = pcall(bot.GetCurrentActiveAbility, bot)
+	local okAction, action = pcall(bot.GetCurrentActionType, bot)
 	local activeName = "none"
 	if okActive and active ~= nil then
 		local okName, name = pcall(active.GetName, active)
@@ -12049,12 +12090,14 @@ function Usage.LogDeflectRepath(walk, tower, dist, reach, move, goal)
 	pcall(
 		print,
 		string.format(
-			"[SHy-AGGRO] t=%.0f %s tower-deflect-walk-repath why=stalled n=%d move=%s goal=%s dist=%d goalDist=%d reach=%d target=%s active=%s hp=%.2f mode=%s from=%s",
+			"[SHy-AGGRO] t=%.0f %s tower-deflect-walk-repath why=stalled n=%d move=%s goal=%s goalAt=%d,%d dist=%d goalDist=%d reach=%d target=%s active=%s hp=%.2f mode=%s from=%s action=%s",
 			DotaTime(),
 			(string.gsub(botName, "npc_dota_hero_", "")),
 			walk.stalls or 0,
 			move,
 			walk.goalKind or "bent",
+			math.floor(goal.x),
+			math.floor(goal.y),
 			math.floor(dist),
 			math.floor(math.sqrt((goal.x - towerLoc.x) ^ 2 + (goal.y - towerLoc.y) ^ 2)),
 			math.floor(reach),
@@ -12062,7 +12105,9 @@ function Usage.LogDeflectRepath(walk, tower, dist, reach, move, goal)
 			activeName,
 			Fu.GetHP(bot),
 			StuckModeName(bot:GetActiveMode()),
-			walk.from or "switch"
+			walk.from or "switch",
+			-- The order the bot runs now (BOT_ACTION_TYPE_*): a move that is not the walk's shows another think's order.
+			tostring(okAction and action or "?")
 		)
 	)
 end
@@ -12244,6 +12289,28 @@ function GlyphLeave.AwayPoint(tower, reach, dist)
 	local ax, ay = LaneTowerRules.GlyphExitDir(botLoc.x - towerLoc.x, botLoc.y - towerLoc.y, 0, 0)
 	GlyphLeave.goalKind = "away"
 	return Vector(towerLoc.x + ax * radius, towerLoc.y + ay * radius, botLoc.z)
+end
+-- The deflect walk-out's lane goal (game 206, LaneTowerRules.DeflectLaneGoal): the Glyph leave's lane point toward our
+-- base, at least `radius` from the tower. nil when the tower has no lane point or the bot stands beyond the tower.
+-- Defined here, below GlyphLeave, and called through Usage from Usage.WalkAfterDeflect, which sits above it.
+function Usage.DeflectLanePoint(tower, radius)
+	local lanePoint = GlyphLeave.LanePoint(tower, radius)
+	if lanePoint == nil then
+		return nil
+	end
+	local towerLoc = tower:GetLocation()
+	local botLoc = bot:GetLocation()
+	local gx, gy = LaneTowerRules.DeflectLaneGoal(
+		botLoc.x - towerLoc.x,
+		botLoc.y - towerLoc.y,
+		lanePoint.x - towerLoc.x,
+		lanePoint.y - towerLoc.y,
+		radius
+	)
+	if gx == nil then
+		return nil
+	end
+	return Vector(towerLoc.x + gx, towerLoc.y + gy, botLoc.z)
 end
 -- Seconds of Glyph left on the tower (modifier remaining when the API gives one), else the 7s structure duration.
 -- Used to stamp hold.untilAt so a lost-sight HasModifier flicker does not end the walk-out (game 108 t=1074).
@@ -12651,6 +12718,12 @@ function Usage.BackOffTower(tower, why)
 		return yieldWhy
 	end
 	local now = DotaTime()
+	-- A walk-out on this tower just ended stalled (LaneTowerRules.DeflectWalkGiveUp): the mode acts for
+	-- DEFLECT_STALL_REST before the next one (logged walk=stalled on the skip line).
+	local stallEnd = bot._deaggroStallEnd
+	if stallEnd ~= nil and stallEnd.tower == tower and LaneTowerRules.DeflectStallResting(stallEnd.at, now) then
+		return "stalled"
+	end
 	local okRange, rawRange = pcall(tower.GetAttackRange, tower)
 	local reach = LaneTowerRules.Reach(okRange and rawRange or nil, tower:GetBoundingRadius(), bot:GetBoundingRadius())
 	local dist = GetUnitToUnitDistance(bot, tower)

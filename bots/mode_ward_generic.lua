@@ -571,7 +571,7 @@ local function GiveUpWardSpot(why)
 	)
 end
 function Think()
-	if OhaCastGuard ~= nil and OhaCastGuard(GetBot()) then
+	if OhaCastGuard ~= nil and OhaCastGuard(GetBot(), "WARD_Think") then
 		return
 	end
 	DumpWards()

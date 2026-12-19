@@ -385,13 +385,49 @@ local function LastHitHold(bot)
 	end
 	return LastHitOverlay ~= false and LastHitOverlay.HoldModeThink(bot)
 end
-function OhaCastGuard(bot)
+-- Also skipped while a tower-deflect walk-out moves the bot (#371, game 206 t=1503-1515: Sniper's walk-out under the
+-- Radiant top T2 ran while push_tower_top, then attack, was the mode; the walk's move goes out from ItemUsageThink).
+-- LaneTowerRules.DeflectWalkModeHold reads bot._deaggroWalk, the walk-out's state. One line per walk:
+-- [SHy-AGGRO] t= <hero> tower-deflect-walk-yield mode=<the held Think's mode>. Loaded on first use.
+local DeflectWalkRules = nil
+local function DeflectWalkHold(bot, thinkName)
+	if bot._deaggroWalk == nil then
+		return false
+	end
+	if DeflectWalkRules == nil then
+		local ok, rules = pcall(require, GetScriptDirectory() .. "/lib/systems/lane_tower_rules")
+		DeflectWalkRules = ok and rules or false
+	end
+	if DeflectWalkRules == false then
+		return false
+	end
+	local hold, first = DeflectWalkRules.DeflectWalkModeHold(bot._deaggroWalk, DotaTime())
+	if first then
+		local mode = type(thinkName) == "string" and string.lower((string.gsub(thinkName, "_Think$", "")))
+			or tostring(bot:GetActiveMode())
+		pcall(
+			print,
+			string.format(
+				"[SHy-AGGRO] t=%.0f %s tower-deflect-walk-yield mode=%s",
+				DotaTime(),
+				(string.gsub(bot:GetUnitName(), "npc_dota_hero_", "")),
+				mode
+			)
+		)
+	end
+	return hold
+end
+-- thinkName: the held Think's name (SafeCall's, e.g. PUSH_TOWER_TOP_Think), for the deflect walk-out's yield line.
+function OhaCastGuard(bot, thinkName)
 	-- The last-hit overlay holds its hit (#165); checked first so it sits apart from other guard edits (#36).
 	if bot ~= nil and bot:IsAlive() and LastHitHold(bot) then
 		return true
 	end
 	if bot == nil or not bot:IsAlive() then
 		return false
+	end
+	if DeflectWalkHold(bot, thinkName) then
+		return true
 	end
 	-- A hero file's own hold (Puck's Phase Shift: the API shows neither the channel nor the modifier, #36).
 	if bot._castHoldUntil ~= nil and DotaTime() < bot._castHoldUntil then
@@ -404,7 +440,7 @@ function SafeCall(fn, fallback, name)
 	return function(...)
 		if isThink then
 			local guardOk, guarded = pcall(function()
-				return OhaCastGuard(GetBot())
+				return OhaCastGuard(GetBot(), name)
 			end)
 			if guardOk and guarded then
 				return fallback

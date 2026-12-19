@@ -49,3 +49,156 @@ T.test("deflect walk: no pathed walk back toward a tower that shoots the bot (ga
 	T.eq(R.DeflectWalkMove(0, 2, false), "direct", "tower off the bot: two dips, direct as before")
 	T.eq(R.DeflectWalkMove(0, 0, nil), "path", "unknown target: as before")
 end)
+
+T.test("deflect walk: a running walk holds the mode Thinks, one yield line (game 206)", function()
+	local R = rules()
+	T.eq(R.DeflectWalkActive(nil, 10), false, "no walk")
+	T.eq(R.DeflectWalkActive({ waiting = true, untilAt = 13 }, 10), false, "post-switch creep wait")
+	T.eq(R.DeflectWalkActive({ waiting = false, untilAt = 13 }, 10), true, "walking")
+	T.eq(R.DeflectWalkActive({ waiting = false, untilAt = 13 }, 13.1), false, "timed out: holds nothing")
+	T.eq(R.DeflectWalkActive({ waiting = false }, 10), false, "no end time")
+	local walk = { waiting = false, untilAt = 13 }
+	local hold, first = R.DeflectWalkModeHold(walk, 10)
+	T.eq(hold, true, "held")
+	T.eq(first, true, "first held Think: the yield line")
+	hold, first = R.DeflectWalkModeHold(walk, 10.5)
+	T.eq(hold, true, "still held")
+	T.eq(first, false, "no second line for this walk")
+	hold, first = R.DeflectWalkModeHold(walk, 14)
+	T.eq(hold, false, "over: the mode acts")
+	T.eq(first, false, "no line")
+end)
+
+T.test("deflect walk: the third stalled second ends it, then a rest on that tower (game 206)", function()
+	local R = rules()
+	T.eq(R.DeflectWalkGiveUp(1), false, "one stall: re-path")
+	T.eq(R.DeflectWalkGiveUp(2), false, "two stalls: re-path")
+	T.eq(R.DeflectWalkGiveUp(3), true, "three: the walk ends why=stalled")
+	T.eq(R.DeflectWalkGiveUp(nil), false, "no count")
+	T.eq(R.DeflectStallResting(1512, 1513), true, "1 s after: no back-off walk")
+	T.eq(R.DeflectStallResting(1512, 1515.5), false, "3.5 s after: a new walk may start")
+	T.eq(R.DeflectStallResting(nil, 1513), false, "never stalled")
+end)
+
+T.test("deflect walk: the lane goal, along the lane toward our base (maintainer, game 206)", function()
+	local R = rules()
+	-- Sniper (Dire) under the Radiant top T2: tower near -6501,-872 (the push hit-target line), Sniper at -5922,-544,
+	-- east-north-east of it; the top lane runs north there, so the lane point toward the Dire end is about -6400,250
+	-- (approximate: GetLocationAlongLane was not logged). tower -> bot (579, 328), tower -> lane point (101, 1122).
+	local gx, gy, kind = R.DeflectLaneGoal(579, 328, 101, 1122, 1118)
+	T.eq(kind, "lane", "off to the side of the lane: still the lane goal (the move is pathed)")
+	T.near(gx, 101, 0.01, "the lane point x")
+	T.near(gy, 1122, 0.01, "the lane point y")
+	-- GlyphHomeGoal's stricter rule (a . l >= |a|^2: 426495 < 442825 here) gives the bent ring for this spot.
+	T.eq(select(3, R.GlyphHomeGoal(579, 328, 101, 1122, 0, 0, 1118)), "fountain", "Glyph rule: the bent ring")
+	T.eq(select(3, R.GlyphHomeGoal(700, 100, 101, 1122, 0, 0, 1118)), "fountain", "further to the side: the ring")
+	T.eq(select(3, R.DeflectLaneGoal(700, 100, 101, 1122, 1118)), "lane", "deflect rule: the lane")
+	-- Beyond the tower (toward the enemy base): the path back along the lane passes the tower, so the ring goals.
+	T.eq(R.DeflectLaneGoal(-100, -600, 101, 1122, 1118), nil, "beyond the tower: no lane goal")
+	T.eq(R.DeflectLaneGoal(579, 328, nil, nil, 1118), nil, "no lane point (a base tower): the ring goals")
+	-- A lane point nearer than the exit distance is pushed out to it.
+	gx, gy, kind = R.DeflectLaneGoal(300, 0, 500, 0, 1118)
+	T.eq(kind, "lane", "short lane point")
+	T.near(gx, 1118, 0.01, "pushed out to the exit distance")
+	T.near(gy, 0, 0.01, "same direction")
+end)
+
+-- The item think on the stub: a no-creep back-off under an enemy tower on a straight lane. Stub top lane: y = 3000,
+-- x from -6000 (amount 0) to 6000 (amount 1), the Dire end east; the Radiant tower stands at -2000,3000.
+local function walkSetup(botX, botY)
+	local bot = T.stub.reset({ hero = "npc_dota_hero_sniper", team = TEAM_DIRE, time = 1503 })
+	bot._loc = Vector(botX, botY, 0)
+	GetAmountAlongLane = function(lane, loc)
+		if lane == LANE_TOP then
+			return { amount = (loc.x + 6000) / 12000, distance = math.abs(loc.y - 3000) }
+		end
+		return { amount = 0.5, distance = 5000 }
+	end
+	local tower = T.stub.newUnit({
+		name = "npc_dota_goodguys_tower2_top",
+		team = TEAM_RADIANT,
+		loc = Vector(-2000, 3000, 0),
+		hero = false,
+		maxHp = 2500,
+	})
+	function tower:IsBuilding()
+		return true
+	end
+	function tower:CanBeSeen()
+		return true
+	end
+	function tower:GetAttackTarget()
+		return bot
+	end
+	local orders = {}
+	function bot:Action_MoveToLocation(loc)
+		orders[#orders + 1] = { kind = "path", x = loc.x, y = loc.y }
+	end
+	function bot:Action_MoveDirectly(loc)
+		orders[#orders + 1] = { kind = "direct", x = loc.x, y = loc.y }
+	end
+	local ok, Usage = T.stub.load("ability_item_usage_generic")
+	T.ok(ok, "ability_item_usage_generic loads: " .. tostring(Usage))
+	T.stub.printed = {}
+	return bot, Usage, tower, orders
+end
+
+local function countPrinted(text)
+	local n = 0
+	for _, line in ipairs(T.stub.printed) do
+		if string.find(line, text, 1, true) then
+			n = n + 1
+		end
+	end
+	return n
+end
+
+T.test("deflect walk smoke: a back-off walks the lane with a pathed move, and the push Think yields", function()
+	local bot, Usage, tower, orders = walkSetup(-1500, 3400)
+	T.eq(Usage.BackOffTower(tower, "no-creep"), "walk", "the walk-out starts")
+	local last = orders[#orders]
+	T.ok(last ~= nil and last.kind == "path", "a pathed move")
+	-- Reach 700 on the stub (no bounding radii), exit 950: the first lane step past it toward the Dire end, -800,3000.
+	T.ok(last ~= nil and math.abs(last.x - -800) < 1 and math.abs(last.y - 3000) < 1, "the lane point toward our base")
+	T.eq(countPrinted("tower-deflect-walk dist="), 1, "one walk line")
+	T.eq(countPrinted("goal=lane goalAt="), 1, "goal kind and spot on the walk line")
+	-- Every Lua mode Think wrapped by SafeCall is held while the walk moves the bot; one yield line per walk.
+	require(GetScriptDirectory() .. "/lib/systems/global_overrides")
+	local ran = 0
+	local pushThink = SafeCall(function()
+		ran = ran + 1
+	end, nil, "PUSH_TOWER_TOP_Think")
+	pushThink()
+	pushThink()
+	T.eq(ran, 0, "push Think held during the walk")
+	T.eq(countPrinted("tower-deflect-walk-yield mode=push_tower_top"), 1, "one yield line")
+	T.ok(OhaCastGuard(bot, "FARM_Think"), "farm's own guard call holds too")
+	T.stub.time = T.stub.time + 3.5
+	pushThink()
+	T.eq(ran, 1, "the walk timed out: the push Think runs again")
+end)
+
+T.test("deflect walk smoke: beyond the tower the ring goal is used", function()
+	local _, Usage, tower, orders = walkSetup(-2500, 3300)
+	T.eq(Usage.BackOffTower(tower, "no-creep"), "walk", "the walk-out starts")
+	T.ok(#orders >= 1, "a move order")
+	T.eq(countPrinted("goal=lane"), 0, "no lane goal beyond the tower")
+end)
+
+T.test("deflect walk smoke: a walk that stands still ends on its third stalled second, then rests", function()
+	local bot, Usage, tower = walkSetup(-1500, 3400)
+	local t0 = T.stub.time
+	T.eq(Usage.BackOffTower(tower, "no-creep"), "walk", "the walk-out starts")
+	bot._deaggroWalk.untilAt = t0 + 10
+	for step = 1, 3 do
+		T.stub.time = t0 + step
+		Usage.WalkAfterDeflect()
+	end
+	T.eq(countPrinted("tower-deflect-walk-repath why=stalled"), 2, "two re-path lines")
+	T.eq(countPrinted("tower-deflect-walk-end why=stalled"), 1, "then the walk ends")
+	T.eq(bot._deaggroWalk, nil, "no walk state")
+	T.stub.time = t0 + 4
+	T.eq(Usage.BackOffTower(tower, "no-creep"), "stalled", "resting: no new walk on this tower")
+	T.stub.time = t0 + 7
+	T.eq(Usage.BackOffTower(tower, "no-creep"), "walk", "after the rest: a new walk")
+end)

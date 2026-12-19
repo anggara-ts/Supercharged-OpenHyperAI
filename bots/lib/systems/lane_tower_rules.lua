@@ -361,6 +361,72 @@ function LaneTowerRules.DeflectStallSeed(lastStalls, lastAt, now)
 	return lastStalls
 end
 
+-- A walk-out is moving the bot now: started (not the post-switch creep wait) and within its time. Read by the item
+-- think (Usage.DeflectWalkRunning) and by OhaCastGuard (global_overrides.lua), which holds every Lua mode Think
+-- meanwhile (game 206 t=1503-1515: Sniper's walk-out under the Radiant top T2 ran in push_tower_top, then attack, and
+-- the mode's own steps were ordered on the same frames). walk: bot._deaggroWalk, or nil.
+function LaneTowerRules.DeflectWalkActive(walk, now)
+	if type(walk) ~= "table" or walk.waiting or type(now) ~= "number" then
+		return false
+	end
+	return type(walk.untilAt) == "number" and now <= walk.untilAt
+end
+
+-- OhaCastGuard's question for one mode Think: hold it (the walk-out is running), and is this the first held Think of
+-- this walk (one [SHy-AGGRO] tower-deflect-walk-yield line per walk)? Returns hold, firstYield.
+function LaneTowerRules.DeflectWalkModeHold(walk, now)
+	if not LaneTowerRules.DeflectWalkActive(walk, now) then
+		return false, false
+	end
+	local first = walk.yielded ~= true
+	walk.yielded = true
+	return true, first
+end
+
+-- A walk-out that stood still this many seconds ends (tower-deflect-walk-end why=stalled) instead of re-pathing again:
+-- game 206 t=1503-1515, Sniper logged 11 stalled re-paths in a row (1.00 -> 0.47 HP) until the retreat mode took
+-- over. The third stalled second ends it, so a walk prints at most two re-path lines.
+LaneTowerRules.DEFLECT_WALK_MAX_STALLS = 3
+function LaneTowerRules.DeflectWalkGiveUp(stalls)
+	return type(stalls) == "number" and stalls >= LaneTowerRules.DEFLECT_WALK_MAX_STALLS
+end
+
+-- After a stalled end, no back-off walk-out on the same tower for this many seconds: the mode acts meanwhile (else
+-- the back-off re-arms on the next think and the walk holds the bot under the tower again).
+LaneTowerRules.DEFLECT_STALL_REST = 3
+function LaneTowerRules.DeflectStallResting(endedAt, now)
+	if type(endedAt) ~= "number" or type(now) ~= "number" then
+		return false
+	end
+	return now - endedAt < LaneTowerRules.DEFLECT_STALL_REST
+end
+
+-- The deflect walk-out's goal on the tower's lane (maintainer, game 206: "should be away from enemy fountain-t2 line
+-- (along the lane path)"; the Glyph leave's lane point, GlyphLeave.LanePoint). Game 206 t=1503-1515: Sniper's goal
+-- away from the Radiant top T2, bent toward his fountain ("bent", goalDist=1117) and the straight-away spot (not
+-- passable) both pointed into the trees beside the lane, and a direct move stood against them for 12 s.
+-- (ax, ay): tower -> bot. (lx, ly): tower -> the lane point toward our base (nil when the tower has none), pushed out
+-- to `radius` when it is nearer. The lane point is the goal unless the bot stands beyond the tower (a . l < 0: the
+-- path back along the lane would pass the tower). Unlike GlyphHomeGoal, a bot off to the side takes the lane too: the
+-- move to it is pathed (Action_MoveToLocation), so it follows the walkable lane, not a chord into the trees.
+-- Returns the goal's offset from the tower (x, y) and "lane", or nil when the ring goals apply.
+function LaneTowerRules.DeflectLaneGoal(ax, ay, lx, ly, radius)
+	if lx == nil or ly == nil then
+		return nil
+	end
+	local length = math.sqrt(lx * lx + ly * ly)
+	if length < 1e-6 then
+		return nil
+	end
+	if type(radius) == "number" and length < radius then
+		lx, ly = lx * radius / length, ly * radius / length
+	end
+	if (ax or 0) * lx + (ay or 0) * ly < 0 then
+		return nil
+	end
+	return lx, ly, "lane"
+end
+
 -- Seconds until health reaches 0 at this damage per second. nil when health or the damage is unknown.
 -- math.huge when the damage does not reduce health: the unit does not die from it.
 function LaneTowerRules.SecondsUntilDead(health, damagePerSecond)
