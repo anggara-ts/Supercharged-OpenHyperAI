@@ -215,6 +215,71 @@ function FarmRules.CanSwitchCamp(now, chosenAt, hard)
 	return hard or chosenAt == nil or now - chosenAt >= FarmRules.CAMP_KEEP
 end
 
+-- Their half, by the test the enemy-half withdraw uses (Fu.IsInEnemyArea, map_info.lua): a spot more than
+-- ENEMY_HALF_MARGIN closer to their Ancient than to ours. Distances, so a camp or lane front reads the same as a hero.
+FarmRules.ENEMY_HALF_MARGIN = 1280
+function FarmRules.InEnemyHalf(toEnemyAncient, toOwnAncient)
+	return toEnemyAncient + FarmRules.ENEMY_HALF_MARGIN < toOwnAncient
+end
+-- A lane front as a walk-home goal: out of their half and nearer our fountain than theirs. The half test alone is
+-- loose in the corners (Radiant's bottom T1, 4460,-6378, reads as Dire's half by Ancient distance), and a goal there
+-- would hold the walk at their tower. Camps use their side (Site.IsEnemyCamp) instead.
+function FarmRules.WaveOnOurSide(toEnemyAncient, toOwnAncient, toOwnFountain, toEnemyFountain)
+	return not FarmRules.InEnemyHalf(toEnemyAncient, toOwnAncient) and toOwnFountain < toEnemyFountain
+end
+
+-- Window-end goal (#12, game 132 t=1415-1459): after a push window ended, four Dire bots walked home from Radiant's
+-- bottom T2 while the farm picked a camp each think that the withdraw dropped again (`camp-switch why=withdraw>pick`:
+-- Radiant's 3978,-5027, then 336,7696 across the map), so they walked ~45s with no goal. The walk home now goes to a
+-- goal: the nearest of our lane waves and our own camps that is not in their half, not an enemy camp, not taken by an
+-- ally's goal and within WINDOW_END_GOAL_RANGE. For WINDOW_END_OWN_HALF seconds after the walk the camp pick takes our
+-- own camps in our half only.
+--   cands: { kind = "wave"|"camp", key =, dist =, enemyHalf =, enemyCamp =, taken = }
+-- Returns the chosen candidate, or nil (the walk goes to our nearest tower, kind=none).
+FarmRules.WINDOW_END_GOAL_RANGE = 7000
+FarmRules.WINDOW_END_OWN_HALF = 20
+FarmRules.WINDOW_END_GOAL_CLAIM = 30
+-- A goal camp not reached by then (the walk is at most 25s, the own-half pick 20s after it) is not taken.
+FarmRules.WINDOW_END_GOAL_KEEP = 60
+function FarmRules.WindowEndGoal(cands, range)
+	range = range or FarmRules.WINDOW_END_GOAL_RANGE
+	local best = nil
+	for _, cand in ipairs(cands or {}) do
+		if
+			not cand.enemyHalf
+			and not cand.enemyCamp
+			and not cand.taken
+			and cand.dist ~= nil
+			and cand.dist <= range
+			and (best == nil or cand.dist < best.dist)
+		then
+			best = cand
+		end
+	end
+	return best
+end
+
+-- Camp flip-flop count (game 132: camp-switch lines every few seconds while walking home). times: the bot's
+-- switch times, pruned here to the last CAMP_FLIP_WINDOW seconds, now added. Returns the count and whether it is
+-- above CAMP_FLIP_MAX ([SHy-FARM] camp-flip, printed once per window).
+FarmRules.CAMP_FLIP_WINDOW = 20
+FarmRules.CAMP_FLIP_MAX = 3
+function FarmRules.CampFlipStep(times, now)
+	local kept = 0
+	for i = 1, #times do
+		if now - times[i] < FarmRules.CAMP_FLIP_WINDOW then
+			kept = kept + 1
+			times[kept] = times[i]
+		end
+	end
+	for i = #times, kept + 1, -1 do
+		times[i] = nil
+	end
+	times[kept + 1] = now
+	local n = kept + 1
+	return n, n > FarmRules.CAMP_FLIP_MAX
+end
+
 -- Camp memory: farm drops its camp whenever the mode ends, the mode does not suit farming or the enemy-half
 -- withdraw fires, and the next pick took the camp nearest to where the bot then stood. A short team_roam
 -- snipe or a mode flip therefore changed the camp (game 063: 1334 camp switches, 92 back-and-forth pairs

@@ -208,8 +208,29 @@ function X.LogAggroSkip(bot, at, rule, aggro)
 	)
 end
 
--- The state OverlaySkipWhy reads.
-function X.State(bot, desire)
+-- Farm's withdraw walks the bot home (bot._farmWithdrawUntil: the enemy-half / window-end walk) and the unit stands
+-- inside an enemy tower's attack range + WITHDRAW_TOWER_SLACK (#12, game 132 t=1762: Visage's overlay hit a
+-- flagbearer by Dire's mid T2 during the walk, `overlay-hit rule=hunt-carry/lane mode=farm`; he died there at t=1769).
+-- Team roam's snipe already skips a creep in their half during the walk (TeamRoam.LastHitWithdrawWhy); its hunt on a
+-- creep did not.
+local WITHDRAW_TOWER_SLACK = 100
+function X.WithdrawTowerHit(bot, unit)
+	if unit == nil or (bot._farmWithdrawUntil or -1) <= DotaTime() then
+		return false
+	end
+	for _, tower in ipairs(bot:GetNearbyTowers(1600, true) or {}) do
+		if
+			Fu.IsValidBuilding(tower)
+			and GetUnitToUnitDistance(tower, unit) <= tower:GetAttackRange() + WITHDRAW_TOWER_SLACK
+		then
+			return true
+		end
+	end
+	return false
+end
+
+-- The state OverlaySkipWhy reads (unit: the unit the hit would go to).
+function X.State(bot, desire, unit)
 	local mode = bot:GetActiveMode()
 	local busy = busyWhy(bot)
 	return {
@@ -228,6 +249,7 @@ function X.State(bot, desire)
 		busy = busy ~= nil,
 		busyWhy = busy,
 		valveMode = not X.ModeHoldable(bot),
+		withdrawTower = X.WithdrawTowerHit(bot, unit),
 	}
 end
 
@@ -458,7 +480,7 @@ function X.Think(bot)
 		end
 		return false
 	end
-	local state = X.State(bot, desire)
+	local state = X.State(bot, desire, unit)
 	local skip = Rules.OverlaySkipWhy(state)
 	local s = stats(bot)
 	if skip == nil and (own == nil or own.unit ~= unit) then

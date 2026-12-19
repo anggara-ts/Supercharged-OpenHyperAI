@@ -266,6 +266,89 @@ T.test("camp keep window: no switch to a closer camp within 5s, a hard reason sw
 	T.eq(R.CanSwitchCamp(102, nil, false), true, "nothing picked")
 end)
 
+-- #12 game 132 (Dire, t=1415-1459): spots from the log against the Ancients (approximate map points, about 200 off
+-- at most; the game reads the real Ancients). The walk-home test marks the heroes at Radiant's bottom T2 as in their
+-- half, and none of the camps the farm switched between; Radiant's 3978,-5027 reads as our half, so the camp's side
+-- (Site.IsEnemyCamp) is what keeps it out of the walk-home goal.
+local DIRE_ANCIENT, RADIANT_ANCIENT = { x = 5500, y = 4950 }, { x = -5900, y = -5400 }
+local function direEnemyHalf(R, x, y)
+	local function dist(a)
+		return math.sqrt((a.x - x) ^ 2 + (a.y - y) ^ 2)
+	end
+	return R.InEnemyHalf(dist(RADIANT_ANCIENT), dist(DIRE_ANCIENT))
+end
+T.test(
+	"enemy half: game 132's withdrawing heroes are in their half, the camps they switched between are not",
+	function()
+		local R = rules()
+		T.eq(direEnemyHalf(R, 3429, -5607), true, "Templar Assassin at window-end-withdraw")
+		T.eq(direEnemyHalf(R, 2827, -6307), true, "Dazzle at window-end-withdraw")
+		T.eq(direEnemyHalf(R, 6300, -1841), false, "the withdraw point (our bottom T1)")
+		for _, camp in ipairs({ { 3978, -5027 }, { 3392, -1408 }, { -2596, 3850 }, { 336, 7696 }, { 1224, 4176 } }) do
+			T.eq(direEnemyHalf(R, camp[1], camp[2]), false, "camp " .. camp[1] .. "," .. camp[2])
+		end
+		T.eq(R.InEnemyHalf(5000, 6280), false, "1280 closer is not enough")
+		T.eq(R.InEnemyHalf(5000, 6281), true, "more than 1280 closer")
+	end
+)
+
+-- Fountains: mode_farm_generic.lua's base points.
+local DIRE_FOUNTAIN, RADIANT_FOUNTAIN = { x = 7023, y = 6450 }, { x = -7174, y = -6671 }
+T.test("wave goal side: a lane front at their corner T1 is not ours though the Ancient test says so", function()
+	local R = rules()
+	local function direWave(x, y)
+		local function dist(a)
+			return math.sqrt((a.x - x) ^ 2 + (a.y - y) ^ 2)
+		end
+		return R.WaveOnOurSide(dist(RADIANT_ANCIENT), dist(DIRE_ANCIENT), dist(DIRE_FOUNTAIN), dist(RADIANT_FOUNTAIN))
+	end
+	T.eq(direEnemyHalf(R, 4460, -6378), false, "Radiant's bottom T1 by the Ancient test alone")
+	T.eq(direWave(4460, -6378), false, "Radiant's bottom T1: nearer their fountain")
+	T.eq(direWave(2827, -6307), false, "Dazzle's spot at Radiant's bottom T2")
+	T.eq(direWave(6300, -1841), true, "our bottom T1")
+	T.eq(direWave(500, 300), true, "mid, just on our side")
+	T.eq(direWave(-3000, 5900), true, "our top T1")
+end)
+
+T.test("window-end goal: nearest own wave or camp in our half, not taken, within range", function()
+	local R = rules()
+	-- Templar Assassin at 3429,-5607 (game 132 t=1428).
+	local function cands()
+		return {
+			{ kind = "camp", key = "3978,-5027", dist = 800, enemyHalf = false, enemyCamp = true },
+			{ kind = "wave", key = "lane3", dist = 900, enemyHalf = true, enemyCamp = false },
+			{ kind = "camp", key = "3392,-1408", dist = 4200, enemyHalf = false, enemyCamp = false },
+			{ kind = "camp", key = "4352,48", dist = 5730, enemyHalf = false, enemyCamp = false },
+			{ kind = "wave", key = "lane2", dist = 6500, enemyHalf = false, enemyCamp = false },
+			{ kind = "camp", key = "336,7696", dist = 13600, enemyHalf = false, enemyCamp = false },
+		}
+	end
+	T.eq(R.WindowEndGoal(cands()).key, "3392,-1408", "Radiant's camp and the wave in their half are out")
+	local list = cands()
+	list[3].taken = true
+	T.eq(R.WindowEndGoal(list).key, "4352,48", "an ally's goal is taken: the next one")
+	list[4].taken = true
+	T.eq(R.WindowEndGoal(list).key, "lane2", "a wave in our half")
+	list[5].taken = true
+	T.eq(R.WindowEndGoal(list), nil, "the camp across the map is past the range: none (our nearest tower)")
+	T.eq(R.WindowEndGoal(list, 20000).key, "336,7696", "range")
+	T.eq(R.WindowEndGoal({}), nil, "no candidates")
+end)
+
+T.test("camp flip: more than 3 switches within 20s", function()
+	local R = rules()
+	local times = {}
+	T.eq(select(2, R.CampFlipStep(times, 0)), false, "1")
+	T.eq(select(2, R.CampFlipStep(times, 5)), false, "2")
+	T.eq(select(2, R.CampFlipStep(times, 10)), false, "3")
+	local n, flip = R.CampFlipStep(times, 15)
+	T.eq(n, 4, "4 in 15s")
+	T.eq(flip, true, "flip")
+	n, flip = R.CampFlipStep(times, 31)
+	T.eq(n, 2, "0, 5 and 10 are older than 20s")
+	T.eq(flip, false, "no flip")
+end)
+
 -- Site.IsEnemyCamp read `camp.team` off farm's { idx, cattr } wrapper (nil), so every camp was an enemy camp.
 T.test("Site.IsEnemyCamp: side by position (engine team by the river), through farm's wrapper too", function()
 	T.stub.reset({ hero = "npc_dota_hero_dazzle", team = TEAM_RADIANT })
