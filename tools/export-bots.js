@@ -44,7 +44,9 @@ const LINEUP_FILE = "customize/general.lua";
 const BUILD_INFO_FILE = "customize/build_info.lua";
 // Literal targets that may be absent: customize/version.lua loads build_info with pcall.
 const OPTIONAL_TARGETS = new Set(["customize/build_info"]);
-const SCRIPT_REQUIRE = /\b(?:require|dofile)\s*(?:\(\s*|,\s*)GetScriptDirectory\(\)\s*\.\.\s*"\/([^"]+)"(\s*\.\.)?/g;
+// pcall(require, GetScriptDirectory() .. "/x") (the comma form, group 1) loads an optional module: a file a PR not merged
+// yet brings (wave_watch.lua's roshan_rules, #87). tests/test_requires.lua lists those by name; missing here is no error.
+const SCRIPT_REQUIRE = /\b(?:require|dofile)\s*(\(\s*|,\s*)GetScriptDirectory\(\)\s*\.\.\s*"\/([^"]+)"(\s*\.\.)?/g;
 const BOTS_REQUIRE = /\brequire\s*\(?\s*"bots[./]([^"]+)"/g;
 const IS_WINDOWS = process.platform === "win32";
 
@@ -167,7 +169,7 @@ function missingRequires(files) {
 		const source = content.toString("utf8");
 		const targets = [];
 		for (const match of source.matchAll(SCRIPT_REQUIRE)) {
-			if (!match[2]) targets.push(match[1]);
+			if (!match[3] && !match[1].startsWith(",")) targets.push(match[2]);
 		}
 		for (const match of source.matchAll(BOTS_REQUIRE)) targets.push(match[1].replace(/\./g, "/"));
 		for (const raw of targets) {
@@ -626,6 +628,7 @@ function selfTest() {
 		["a.lua", Buffer.from([
 			'local X = require(GetScriptDirectory() .. "/lib/x")',
 			'local ok = pcall(require, GetScriptDirectory() .. "/customize/build_info")',
+			'local ok2, R = pcall(require, GetScriptDirectory() .. "/lib/systems/not_merged_yet")',
 			'local H = dofile(GetScriptDirectory() .. "/heroes/" .. name)',
 			'local C = require("bots.customize.general")',
 		].join("\n"))],

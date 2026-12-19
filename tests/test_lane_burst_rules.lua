@@ -125,3 +125,62 @@ T.test("lane burst: game 173 numbers start now; the keep radius covers the stand
 	T.eq(R.Decide({ active = false, hp = 430, burst = 220, heroes = 2 }), "start", "under 2.0x")
 	T.ok(R.KEEP_RADIUS > R.STANDOFF_DIST, "a bot at the stand-off spot still counts the heroes it left")
 end)
+
+-- A bottom-lane-like path: along x from (-6000,-6000) to the corner (6000,-6000), then up along y to (6000,6000).
+local function cornerLane(amount)
+	local d = 24000 * amount
+	if d <= 12000 then
+		return { x = -6000 + d, y = -6000 }
+	end
+	return { x = 6000, y = -6000 + (d - 12000) }
+end
+
+local function lineDist(p)
+	-- Distance of p from the corner path above.
+	local dx = math.abs(p.y + 6000) -- off the horizontal leg
+	local dy = math.abs(p.x - 6000) -- off the vertical leg
+	if p.x <= 6000 and p.y <= -6000 + 1 then
+		return dx
+	end
+	return math.min(dx, dy)
+end
+
+T.test("lane burst: the stand-off spot steps back along the lane, not into the jungle (live game 177)", function()
+	local R = rules()
+	local fountain = { x = -7000, y = -6700 }
+	-- Threat past the corner, on the vertical leg (MudBot's Mars at 6234,-4779 in game 177, lane-local here).
+	local threat = { x = 6000, y = -4800 }
+	local amount = (12000 + 1200) / 24000
+	local sign = R.LaneSign(cornerLane, amount, fountain)
+	T.eq(sign, -1, "our side is toward the lower amount")
+	local spot, at = R.LaneSpot(cornerLane, amount, sign, threat, R.STANDOFF_DIST, nil)
+	T.ok(spot ~= nil, "a spot on the lane")
+	T.ok(lineDist(spot) <= 300, "on the lane path, not in the jungle")
+	T.ok(math.sqrt((spot.x - threat.x) ^ 2 + (spot.y - threat.y) ^ 2) >= R.STANDOFF_DIST, "at least the stand-off away")
+	T.ok(at < amount, "back toward our side")
+	-- The old straight line toward the fountain ended ~1200 off the path.
+	local dx, dy = fountain.x - threat.x, fountain.y - threat.y
+	local len = math.sqrt(dx * dx + dy * dy)
+	local old = { x = threat.x + dx / len * R.STANDOFF_DIST, y = threat.y + dy / len * R.STANDOFF_DIST }
+	T.ok(lineDist(old) > 300, "the old spot was off the lane")
+end)
+
+T.test("lane burst: on a straight lane the spot is the stand-off back along it", function()
+	local R = rules()
+	local threat = { x = 0, y = -6000 }
+	local amount = 6000 / 24000
+	local spot = R.LaneSpot(cornerLane, amount, -1, threat, R.STANDOFF_DIST, nil)
+	T.ok(spot ~= nil)
+	T.ok(math.abs(spot.y + 6000) < 1, "on the lane")
+	T.ok(spot.x <= -1200 and spot.x > -1200 - 24000 * R.LANE_STEP - 1, "about the stand-off behind the threat")
+end)
+
+T.test("lane burst: stepping past our tower hands over to the tower spot", function()
+	local R = rules()
+	local threat = { x = 0, y = -6000 }
+	local amount = 6000 / 24000
+	local towerAmount = (6000 - 600) / 24000
+	local spot, why = R.LaneSpot(cornerLane, amount, -1, threat, R.STANDOFF_DIST, towerAmount)
+	T.eq(spot, nil)
+	T.eq(why, "tower")
+end)

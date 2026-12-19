@@ -537,6 +537,8 @@ function GetDesireRaw()
 			end
 		end
 	end
+	-- The lane for the "covering creeps" reads of the other modes (#71, lane_cover_count.lua).
+	require(GetScriptDirectory() .. "/lib/systems/lane_cover_count").SetLane(bot, botLane)
 	attackDamage = bot:GetAttackDamage()
 	if bot:GetItemSlotType(bot:FindItemSlot("item_quelling_blade")) == ITEM_SLOT_TYPE_MAIN then
 		if bot:GetAttackRange() > 310 or bot:GetUnitName() == "npc_dota_hero_templar_assassin" then
@@ -572,7 +574,13 @@ function GetDesireRaw()
 	then
 		local firstEnemy = nearbyEnemies[1]
 		local distance = Fu.IsValidHero(firstEnemy) and GetUnitToUnitDistance(bot, firstEnemy) or -1
-		if distance >= 0 and distance < 1000 and Fu.GetHP(firstEnemy) < 0.6 then
+		-- Only a won chase (#469, game 183: our HP, the hero count, kill before we die, no enemy tower; lane_going_on.lua).
+		if
+			distance >= 0
+			and distance < 1000
+			and Fu.GetHP(firstEnemy) < 0.6
+			and require(GetScriptDirectory() .. "/lib/systems/lane_going_on").Allow(bot, firstEnemy)
+		then
 			return LanePhase.LogZero(bot, "going-on", 0.1, function()
 				return string.format(
 					" enemy=%s dist=%d enemyHp=%.2f hit=%s",
@@ -1328,6 +1336,34 @@ do
 				return
 			end
 		end
+		-- Ahead of our whole wave with an enemy hero or their wave near: back behind our lane front (#71, maintainer
+		-- after game 177: "he's the front most and vulnerable while ally creep is behind them"). Not during a timed
+		-- last hit / deny or a wave-won engage. lane_cover_count.lua; [SHy-LANE] ahead-of-wave / ahead-of-wave-end.
+		do
+			local okAhead, stepped =
+				pcall(require(GetScriptDirectory() .. "/lib/systems/lane_cover_count").Think, bot, {
+					lane = botLane,
+					allyCreeps = allyLaneCreeps,
+					enemyCreeps = enemyLaneCreeps,
+					enemies = nearbyEnemies,
+					swing = Fu.IsValid(LastHitTiming.TimedHit(bot)),
+					engage = bot._waveEngage ~= nil,
+				})
+			if not okAhead and not bot._aheadErr then
+				bot._aheadErr = true
+				pcall(
+					print,
+					string.format(
+						"[SHy-LANE] t=%.0f %s ahead-of-wave-error error=%s",
+						DotaTime(),
+						botName,
+						tostring(stepped)
+					)
+				)
+			elseif okAhead and stepped then
+				return
+			end
+		end
 		-- A free enemy wave (#71, live game 56070de 0:38-2:00): enemy lane creeps in front with none of ours fighting
 		-- them and no enemy hero set to punish: hit them (or walk them under our tower when they hit us) instead of
 		-- waiting for last hits that never come. lane_free_wave.lua; [SHy-LANE] free-wave act=hit|tower|stop.
@@ -1595,7 +1631,11 @@ do
 			and enemyTowers[1]:GetAttackTarget():IsCreep()
 			and not InTowerExitZone(enemyTowers[1]:GetLocation())
 		then
-			if #allyLaneCreeps >= 3 then
+			-- Only our creeps level with the bot or ahead of it count (#71, lane_cover_count.lua): creeps behind it do not
+			-- hold the tower's aggro off it.
+			local covering =
+				require(GetScriptDirectory() .. "/lib/systems/lane_cover_count").Count(bot, allyLaneCreeps, botLane)
+			if covering >= 3 then
 				bot:Action_AttackUnit(enemyTowers[1], true)
 				return
 			end
@@ -1745,6 +1785,14 @@ do
 						SafeToHarassHero(inRange),
 						DotaTime() >= (bot._harassResetNextAt or -999)
 					)
+					-- Not ahead of our wave, nor with two enemy heroes near (#469, game 183 0:34; lane_reset_gate.lua).
+					if noReset == nil then
+						noReset = require(GetScriptDirectory() .. "/lib/systems/lane_reset_gate").Block(
+							bot,
+							botLane,
+							allyLaneCreeps
+						)
+					end
 					if noReset == nil then
 						target = inRange
 						why = "reset"
@@ -1960,6 +2008,33 @@ function PickOneAnnouncer()
 	end
 	bot.isAnnouncer = playerId == lowestBotId
 	hasPickedAnnouncer = true
+end
+-- A core leaves a lane pushed into the enemy tower for a camp, or waits at our T1 (#140, maintainer, live game 180: "lane
+-- pushed too far should pull core out of lane, like support would pull a camp"). lane_pushed.lua; [SHy-LANE]
+-- pushed-out / pushed-in. Wraps Think and GetDesireRaw here (block locals, no new chunk local or global), so their own
+-- lines stay as they are.
+do
+	local LaneThinkBase = Think
+	function Think()
+		local okPushed, handled = pcall(require(GetScriptDirectory() .. "/lib/systems/lane_pushed").Think, bot, botLane)
+		if okPushed and handled then
+			return
+		end
+		if not okPushed and not bot._lanePushedErr then
+			bot._lanePushedErr = true
+			pcall(print, string.format("[SHy-LANE] t=%.0f pushed-error error=%s", DotaTime(), tostring(handled)))
+		end
+		LaneThinkBase()
+	end
+	local LaneDesireBase = GetDesireRaw
+	function GetDesireRaw()
+		local desire = LaneDesireBase()
+		local okHold, held = pcall(require(GetScriptDirectory() .. "/lib/systems/lane_pushed").Desire, bot, desire)
+		if okHold and type(held) == "number" then
+			return held
+		end
+		return desire
+	end
 end
 -- One bot per team (the announcer) posts the welcome in team chat. The position lines go first. The language pair
 -- follows ChatRules.WELCOME_LANG_AFTER_POS seconds after the team's first one (maintainer 2026-12-07, #382), the
